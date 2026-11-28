@@ -72,6 +72,8 @@ check([v.unlock for v in zv.VEHICLES[3:]] == ['mid', 'mid', 'mid', 'late', 'late
 check([v.row for v in zv.VEHICLES if v.capture] == ['ZW_V4_OBJ279'], 'V4 alone can be captured')
 check(zv.BY_ROW['ZW_V7_1K17'].behavior == 'heat' and zv.BY_ROW['ZW_V8_TV8'].behavior == 'fallout', 'V7 heat, V8 fallout')
 check(zv.BY_ROW['ZW_V5_OBJ760'].behavior == 'skim' and zv.BY_ROW['ZW_V9_VZ9'].behavior == 'saucer', 'V5 skim, V9 saucer')
+check([v.row for v in zv.VEHICLES if v.ride] == ['ZW_V5_OBJ760'] and zv.BY_ROW['ZW_V5_OBJ760'].ride == zv.V5_RIDE and
+      zv.V5_RIDE[0] > 0.6 and zv.V5_RIDE[1] > 0.0, 'only V5 rides on its cushion: higher, with travel')
 check(zv.BY_ROW['ZW_V6_AH56'].flying and zv.BY_ROW['ZW_V9_VZ9'].flying, 'V6 / V9 fly')
 check(zv.BY_ROW['ZW_V4_OBJ279'].durability > zv.BY_ROW['ZW_V3_MBT70'].durability
       and zv.BY_ROW['ZW_V4_OBJ279'].logistics_cost == zv.LOGISTICS_GAUGE == zv.BY_ROW['ZW_V8_TV8'].logistics_cost,
@@ -134,6 +136,12 @@ else:
         else:
             check(abs(setup[1][1] - v.speed) < 1e-4 and abs(setup[1][2] - v.force) < 1e-6, f'{v.row}: speed / force')
         check(m['game_object_durability'] == v.durability, f'{v.row}: durability')
+        if 'car_base_wheel' in m and not v.model:   # a model vehicle's wheels are its model's
+            stock_wheels = sgo.load(data=game.read('OBJECT', f'{v.stock.upper()}.SGO'))['car_base_wheel']
+            want = [[*w[:3], *(v.ride or w[3:5]), *w[5:]] for w in stock_wheels]
+            check(len(m['car_base_wheel']) == len(stock_wheels) and all(
+                a[0] == b[0] and all(abs(x - y) < 1e-5 for x, y in zip(a[2:10], b[2:10])) and a[10:] == b[10:]
+                for a, b in zip(m['car_base_wheel'], want)), f'{v.row}: wheels (ride {v.ride or "stock"})')
         kept = [w[0] for w in setup[-1] if any(w[0] == f'app:/weapon/{k}.sgo' for k in zv.KEPT_WEAPONS)]
         scanned = [p for p in gen_vehicle_weapons.weapons_of(built[v.rel]) if p not in kept]
         check(scanned == [g.path for g in v.guns], f'{v.row}: weapon scan')

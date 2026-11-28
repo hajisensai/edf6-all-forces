@@ -199,6 +199,7 @@ def vehicle_sgo(v: zv.ZwVehicle, stock: bytes, model: Model | None = None) -> by
     DSGO with its model selected (_with_model)."""
     _need((model is not None) == bool(v.model), f'{v.row}: model {v.model!r} and its built files')
     if stock[:4] == b'DSGO':
+        _need(not v.ride, f'{v.row}: a ride height on a DSGO hull')
         doc = dsgo.parse(stock)
         root = doc.root
         _need(root.get('xgs_scene_object_class') == v.cls, f'{v.stock}: class {root.get("xgs_scene_object_class")}')
@@ -220,7 +221,22 @@ def vehicle_sgo(v: zv.ZwVehicle, stock: bytes, model: Model | None = None) -> by
     setup = _setup_plain(_as_sgo(members['vehicle_setup']), v)
     members['vehicle_setup'] = setup
     members['mission_setup'] = copy.deepcopy(setup)
+    if v.ride:
+        _ride(members, v)
     return sgo.write_depth_first(version, members)
+
+
+def _ride(members: dict, v: zv.ZwVehicle) -> None:
+    """Every car_base_wheel row's rest length [3] and travel [4] set to v.ride (a CarBase hull's wheels:
+    [bone, dir, offset, rest, travel, ...])."""
+    wheels = members.get('car_base_wheel')
+    _need(isinstance(wheels, list) and wheels, f'{v.stock}: no car_base_wheel')
+    rest, travel = v.ride
+    _need(0.0 < rest <= 3.0 and 0.0 <= travel <= 2.0, f'{v.row}: ride {v.ride}')
+    for w in wheels:
+        _need(isinstance(w, list) and len(w) >= 5 and isinstance(w[0], str), f'{v.stock}: a car_base_wheel row {w!r}')
+        w[3] = float(rest)
+        w[4] = float(travel)
 
 
 def build(root: str) -> dict[str, bytes]:
