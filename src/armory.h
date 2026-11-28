@@ -58,8 +58,9 @@ void MapShown() noexcept;
 // nothing of the select's windows), true when painted.
 bool WaitingOverSelect() noexcept;
 bool PaintOverSelect(unsigned char* ctx) noexcept;
-// The world map's title bar (worldmap.cpp): a tab other than the map's clicked; the select is closed the stock way and
-// the next frame its screen (the HQ / the room) has its input, room_ui opens 整备 at `tab` (TakeOpenAsk: once, -1 none).
+// The world map (worldmap.cpp, B / Esc): 出击准备 asked back; the select is closed the stock way and
+// the next frame its screen (the HQ / the room) has its input, room_ui opens 整备 at `tab` (armory_tabs.h: a drawer, or
+// kMission the hub bare; TakeOpenAsk: once, -1 none).
 void AskOpen(int tab) noexcept;
 int TakeOpenAsk() noexcept;
 // Closed at once, nothing committed (a mission starting, the screen forgotten, the plugin turned off).

@@ -1,7 +1,7 @@
 #pragma once
-// The 整备 screen's tabs, one table for both strips that show them: 整备's own title bar (armory.cpp kPages, in this
-// order) and the world map's copy of it (worldmap.cpp, worldmap_logic.h kTabCount / kMapTab: the map is 任务).
-// 任务 stays last: in HQ stepping onto it opens the map, so Q / E reach every other tab without passing it.
+// The names of 出击准备's pages: the hub's drawers (armory_nav.h Kind, armory.cpp kPages, in this order), then 任务 (the
+// mission select). There is no tab strip any more (docs/plan-2026-11-28-armory-redesign.md): the index is what
+// armory.h AskOpen takes, a drawer opened over the hub, or kMission: the hub bare (the world map's B / Esc).
 #include "hudtext.h"
 
 namespace crew::armory::tabs {

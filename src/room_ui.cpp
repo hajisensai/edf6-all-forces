@@ -798,7 +798,7 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
     const Plan plan=PlanFrame(hasInput,st.menu.open);
     // The toggle only opens 整备 (its own keys close it, armory_logic.h); the 对战 dialogs own every key while up.
     if(plan.step && press.toggle && !st.menu.open && !armoryui::IsOpen() && !st.armoryTake)OpenArmory(self);
-    // The world map's title bar asked 整备 at a tab (its select closing the stock way over this screen): opened at once,
+    // The world map asked 出击准备 back (its select closing the stock way over this screen): opened at once,
     // drawn over the select while it slides away and waiting for this screen's input (armory_logic.h Arrival), so no
     // frame of the select's windows moving or of this screen's own menu shows between the map and 整备.
     if(!st.menu.open && !armoryui::IsOpen() && !st.armoryTake) {

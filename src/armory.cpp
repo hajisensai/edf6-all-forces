@@ -374,12 +374,12 @@ sp::hardpointview::HardpointView hardpointView;   // the vehicle / mech drawer (
 LookGame lookGame;
 ar::look::Texts lookTexts;
 ar::look::LookPage lookPage;
-// The hub's drawers (armory_nav.h Kind), in the order of armory_tabs.h's pages (the world map's strip opens them by
-// tab; its 任务 tab, tabs::kMission, is the map itself: the hub opens bare).
+// The hub's drawers (armory_nav.h Kind), in the order of armory_tabs.h's pages (AskOpen opens one by its index;
+// tabs::kMission, the mission select, opens the hub bare).
 ar::Page* const kPages[]={&weaponsPage,&squadPage,&vehiclePage,&lookPage};
 constexpr int kPageCount=static_cast<int>(std::size(kPages));
 static_assert(kPageCount==ar::nav::kKinds && ar::nav::kWeapons==ar::tabs::kPlayer && ar::nav::kSquads==ar::tabs::kSquad &&
-              ar::nav::kVehicles==ar::tabs::kVehicle && ar::nav::kLook==ar::tabs::kLook,"a tab of the map's strip is its drawer");
+              ar::nav::kVehicles==ar::tabs::kVehicle && ar::nav::kLook==ar::tabs::kLook,"a page's index is its drawer");
 
 // The hub's class buttons: the weapons page's classes, written through weapon_equip at once (WeaponsGame::UseClass).
 class HubClasses final : public ar::nav::Classes {
@@ -617,7 +617,7 @@ void WeaponsView(bool active) noexcept {
 }
 bool openRoom=false;   // opened over the room (else the HQ)
 bool mapAsked=false;   // the mission select asked (the hub's sortie, Esc / B on the HQ's hub): room_ui opens it
-int openTab=-1;        // the world map's title bar asked 整备 open at this tab (the next frame the screen has its input)
+int openTab=-1;        // the world map asked 出击准备 open at this page (armory_tabs.h; the next frame the screen has its input)
 
 void FillWords() noexcept {
     words.title=hudtext::Tr(Tx::armoryTitle);
@@ -998,7 +998,7 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     openOn=self;
     gone.store(nullptr);
     latched=true;
-    // resets the state, its note too: the notes below come after. A page's tab (the map's strip): that drawer.
+    // resets the state, its note too: the notes below come after. A page's index (AskOpen): that drawer.
     ar::nav::Open(hub,ReadInput(true),hubDef,tab>=0 && tab<kPageCount ? tab : -1);
     if(!presetsOn) {
         wchar_t note[ar::kTextMost];

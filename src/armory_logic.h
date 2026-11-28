@@ -888,7 +888,7 @@ inline bool HandoffFrame(HandoffState& h,bool hasInput,bool selectDrawn) noexcep
     return h.phase!=Handoff::none;
 }
 
-// 整备 asked by the world map's title bar (armory.h AskOpen) opens on the screen under the select at once, while the
+// 整备 asked by the world map (B / Esc, armory.h AskOpen) opens on the screen under the select at once, while the
 // select is still closing the stock way over it: it waits. Waiting it is drawn (over the select by the select's own draw,
 // worldmap.cpp; on its screen once the select is gone) but reads nothing and takes nothing, and the screen having no
 // input is not "something came over 整备": the screen is not closed for it, and there is nothing to write (the screen

@@ -1468,7 +1468,7 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
         const bool back=BackPressed(ctx);
         if(back && !t.eatBack) {
             Log("WORLDMAP select %p: B / Esc: back to 出击准备",static_cast<void*>(self));
-            crew::armoryui::AskOpen(crew::armory::tabs::kPlayer);
+            crew::armoryui::AskOpen(crew::armory::tabs::kMission);   // the hub bare, not a drawer
         }
         const unsigned strip=kNavBits|(t.chose ? kConfirmBit : 0u)|(t.eatBack ? kBackBit : 0u);
         if(CopyStripped(ctx,stripped,strip)) {
@@ -1874,7 +1874,7 @@ void DrawKeyBar() noexcept {
         keys[n++]=Caps(Tr(Tx::mapKeyDiff),L"X",nullptr,L"\x2190\x2192",nullptr);
         keys[n++]=Caps(Tr(Tx::mapKeyChapter),L"LB",L"RB",L"Q",L"E");
     }
-    keys[n++]=Caps(Tr(Tx::mapKeyView),L"R",nullptr,nullptr,nullptr);
+    keys[n++]=Caps(Tr(Tx::mapKeyView),nullptr,nullptr,nullptr,nullptr);   // the mouse: no key cap
     keys[n++]=Caps(Tr(Tx::mapKeyMedal),L"Y",nullptr,nullptr,nullptr);
     keys[n++]=Caps(Tr(Tx::mapKeyBack),L"B",nullptr,L"Esc",nullptr,true);
     uichrome::DrawBottomBar(ChromeCanvas(),keys,n);
