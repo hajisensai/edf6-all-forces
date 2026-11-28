@@ -48,7 +48,7 @@ enum class Item : std::uint8_t {
     zwVehicle0=96,           // .. zwVehicle0+9: zw_vehicle_catalog.h kZwVehicles[k], the Vehicler's vehicle (support_spawn.cpp)
     end=128,
 };
-inline constexpr int kBodyItems=41,kCatchItems=7,kSoldierItems=17,kLowBodies=40;
+inline constexpr int kBodyItems=40,kCatchItems=7,kSoldierItems=17,kLowBodies=40;
 // jet_internal.h Body's indexes this file names (static_assert against Body in preload_set.cpp).
 namespace body {
 enum : int { strike=0, fighter=1, bomber401=2, bomber501_2=3, interceptor=4, multirole=5, carrier=6, drone=7, blast=8,
@@ -92,7 +92,7 @@ struct Set {
 // What a call weapon (calls.inc kCallRows, by its row id) reaches of the plugin's own, into `out`. The vehicle request
 // rows bring their object through the weapon's own resource (the game preloads an equipped weapon's); what the plugin adds
 // is what flies with it: a requested jet's twin fires the NPC body's weapons (stores.inc kJetWeapons, preloaded by the
-// body's mark), a carrier launches its drones, the thrown drones are the plugin's bodies, the Dreadnought's hangar
+// body's mark), a carrier launches its one drone body (jet_internal.h CarrierDrone), the thrown drones are the plugin's bodies, the Dreadnought's hangar
 // launches its four fighters and its turrets fire their rounds. Every other row (the ground vehicles, the guns, the
 // player jets PJET_*: their own SGO) reaches nothing of the plugin's preload.
 inline constexpr std::wstring_view kCallPrefix=L"EDF6VC_CALL_";
@@ -110,8 +110,8 @@ inline void AddCallItems(std::wstring_view row,Set& out) noexcept {
         {L"FLY_GUNSHIP",{body::gunship,-1,-1,-1},false},
         {L"FLY_DRONE",{body::drone,-1,-1,-1},false},
         {L"FLY_CARRIER",{body::carrier,body::drone,-1,-1},false},
-        {L"FLY_BLAST_CARRIER",{body::blastCarrier,body::blast,body::drone,-1},false},
-        {L"FLY_DOLL_CARRIER",{body::dollCarrier,body::doll,body::drone,-1},false},
+        {L"FLY_BLAST_CARRIER",{body::blastCarrier,body::blast,-1,-1},false},
+        {L"FLY_DOLL_CARRIER",{body::dollCarrier,body::doll,-1,-1},false},
         {L"THROW_BLAST",{body::blast,-1,-1,-1},false},
         {L"THROW_DOLL",{body::doll,-1,-1,-1},false},
         {L"THROW_DRONE",{body::drone,-1,-1,-1},false},

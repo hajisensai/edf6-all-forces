@@ -147,14 +147,25 @@
 
 ### 6.6 武库鸟：ACE COMBAT 7 的 Arsenal Bird 与 M101（2026-11-28，取代 2026-11-26 的 TU-1600 天顶截击机）
 
-用户原话与设计决定见 `docs/feedback-2026-11-28-arsenal-bird.md`。一个机体两种用法，支援栏同一行「武库鸟 · 守点 / 跟随 / 出击」：
+用户原话与设计决定见 `docs/feedback-2026-11-28-arsenal-bird.md`，与 AC7 的对照见 `docs/plan-2026-11-28-arsenal-bird-ac7.md`。
+2026-11-28 起只有**一架机**（「合并，删出击…照原版实现」），支援栏一行「武库鸟 · 守点 / 跟随」：
 
-- **导弹模式**：`tools/calls.py` `sortie_missile_rain`（7808，键名 `SORTIE_MISSILE_RAIN` 不变），即原来的天顶截击机出击，改名「武库鸟·出击」，
-  Body::salvoInterceptor（标记 7070，`vcobjects.SALVO_JET`）换上武库鸟模型。
-- **无人机模式**：新增 `ARSENAL_BIRD` / `ARSENAL_BIRD_F`（7122 / 7123，守点 / 跟随，`JetRole::arsenalCarrier`），Body::arsenalCarrier
-  （标记 7071，`vcobjects.ARSENAL_CARRIER_JET`）：母舰的耐久、挂载、AI（`jet_carrier.cpp`：每 1.5 秒放一架、回收到机腹下的停靠点、10 秒装弹、
-  损失的 30 秒补一架、绕锚点盘旋），放出的是 Body::m101Drone（标记 7072，`vcobjects.M101_JET`：机炮无人机的耐久、武器和 AI，换 M101 模型）。
-  机炮无人机按母舰取机体（`BodyRow::gunDrone`，`jet.cpp GunDroneOf`），联机仍是 `SupportDroneKind::gun`，每台机器从母舰标记解析出 M101。
+- **呼叫**：`ARSENAL_BIRD` / `ARSENAL_BIRD_F`（7122 / 7123，`JetRole::arsenalCarrier`）→ Body::arsenalCarrier（标记 7071，
+  `vcobjects.ARSENAL_CARRIER_JET`）。原来的「武库鸟·出击」（7808 `SORTIE_MISSILE_RAIN`，Body::salvoInterceptor 7070）已删，
+  武器表行号按退役行保留（`tools/calls.py retired`）。
+- **机种**：自己的 `Role::arsenal`（`jet_internal.h kKinds`）：旋翼飞法但不悬停，巡航 45 m/s，目标 / 锚点上方 300 m，
+  燃料 15 × `JetFuelSec`（AC7 微波供能），2200 m 内找目标，3000 m 内用垂发。
+- **母机参数**（`CarrierSpec`，`kArsenalCarrier`；悬停母舰是 `kHoverCarrier`）：同时在空 12 架（`kCarrierDrones` 由 6 提到 12，
+  悬停母舰仍用前 6 个）、弹仓 80 架、每 1.5 秒成对放出；翼下舱位一对一对沿翼展排开（离中线 15 m 起，每对再外 15 m，最外 90 m，
+  机体原点下 8 m）；奇数舱位是护卫，绕母机巡逻（`EscortsMother`），偶数的出击；回收距离 30 m。不悬停：不为回收停住、
+  挨打不侧移、放无人机不减速，沿 600 m 半径的圆以 25 m/s 机头朝前飞，站点就是锚点（不向目标靠）。
+- **垂发**（`jet_combat.cpp VlsFire`）：沿用原来的齐射导弹 `STORES['SALVO']`（每次触发 256 枚，分 32 轮、1.55 秒打完，分裂子弹），
+  挂在机背新骨骼 `ab_vls`（`salvo_model.VLS_BONE`，机身中央顶面，实测 y 12.92 m）；冷发射由「下坠」改为「向上弹出」
+  （`SALVO_DROP_GRAVITY` −4）。载弹 1024 枚（4 次齐射），有锁定就打，两次至少隔 12 秒，不需要机头对准；对空对地都打
+  （直接找齐射挂载，不走按目标类型选弹的 `PickStore`）。另挂两枚 AIM-9X（凑满 506 的四个挂架，玩家驾驶时可用）。
+- **M101**（Body::m101Drone，标记 7072）：机炮 + AIM-9X × 2（AC7 的配置）+ AGM-114 × 2（打 EDF 的地面目标）。
+  联机仍是 `SupportDroneKind::gun`，每台机器从母舰标记解析出 M101。
+- 房间协议 28（`mod_room.h`）。
 
 来源与整理：
 
@@ -165,7 +176,8 @@
   游戏坐标 (x, y, z) = (-Y, Z, X) / 100，镜像后绕向正好是游戏的（实测体积为正，不翻面）；最低点为 y 0，x、z 居中。补顶点法线
   （45° 自动平滑，源文件没有）；机体 5521 个 V 落在下一格（-1..0，UE 按 wrap 采样）的三角形上移一格。SOURCE.txt 记署名与改动，
   `arsenal_bird.json` 记骨骼、材质、尺寸。
-- 尺寸：武库鸟按原尺寸，**106.6 × 14.9 × 22.8 m**（翼展 × 高 × 长），111267 三角形全保留（一个材质，不跑 `mesh_simplify`：
+- 尺寸：模型目录里是 mod 网格自己的尺度 106.6 × 14.9 × 22.8 m（AC7 设定翼展 1100 m）；按用户 2026-11-28「缩小点吧，200m 或者一百米」
+  生成时放大 1.877 倍（`salvo_model.MODELS['arsenal_bird'].scale`），**200 × 27.9 × 42.8 m**（翼展 × 高 × 长），111267 三角形全保留（一个材质，不跑 `mesh_simplify`：
   四叶螺旋桨和薄舵面最先被塌缩吃掉）。M101 **3.24 × 1.53 × 5.70 m**，4384 三角形。
 - M101 缩放依据：源模型只有 1.33 m 长，放在 5.7 m 的原有机炮无人机（`EDF6VC_DRONE.MRAB`，pd607 ×3，`jet_models.RECIPES`）旁边像一枚导弹；
   插件的无人机 AI、碰撞和武器都按那架的尺寸定，所以按长度对齐放大 4.2897 倍（`DRONE_LENGTH` 5.7 m）。
@@ -173,19 +185,20 @@
   法线是 BC5（只有 R / G），按 DirectX 绿通道（实测 G 朝下 0.54 / 0.80）重建 Z；MREC（R 金属 / G 粗糙 / B 自发光）重排成插件的
   R 粗糙度 / G 金属度，B（M101 灯的自发光）没有槽位，丢掉。材质沿用 V505 船体材质换贴图（同 C-130）。
 - 无喷口：武库鸟是螺旋桨推进，M101 的尾焰也没建模，两个模型都没有喷口骨骼，插件对没有喷口骨骼的模型不画尾焰（`src/booster.cpp ExhaustOf`）。
-- 生成：`pylib/salvo_model.py`，骨架同 C-130：`mdl` → 模型骨骼 → `globalSRT` → `body` → 机体，再挂 `hp_gun` / `hp_store`。
+- 生成：`pylib/salvo_model.py`，骨架同 C-130：`mdl` → 模型骨骼 → `globalSRT` → `body` → 机体，武库鸟再挂垂发骨骼 `ab_vls`，
+  最后挂 `hp_gun` / `hp_store`。
   `tools/make_jets.py` `salvo_files` 写出 `EDF6VC_SALVO_INTERCEPTOR.MRAB`（机体，两种模式共用）、`EDF6VC_M101.MRAB` 与各自的碰撞
-  （`aircraft_collision.SALVO_FILES`，属于 `PACK_FILES`），以及 `EDF6VC_JET_SALVO_INTERCEPTOR.SGO` / `EDF6VC_JET_ARSENAL_CARRIER.SGO` /
-  `EDF6VC_JET_M101.SGO`。安装器缓存的模型输入是 `jets` → `arsenal_bird/`，发布包（`build_release.RELEASE_MODELS`）带这个目录。
-- 发射点：256 枚导弹从 `hp_store` 出膛，偏移沿用原版导弹舱的四个炮口偏移（`vcobjects.hardpoint_muzzles`，所有战机共用）。
+  （`aircraft_collision.SALVO_FILES`，属于 `PACK_FILES`），以及 `EDF6VC_JET_ARSENAL_CARRIER.SGO` / `EDF6VC_JET_M101.SGO`。安装器缓存的模型输入是 `jets` → `arsenal_bird/`，发布包（`build_release.RELEASE_MODELS`）带这个目录。
+- 发射点：垂发从 `ab_vls` 出膛（见上）；其余挂载从 `hp_store`，偏移沿用原版导弹舱的四个炮口偏移（`vcobjects.hardpoint_muzzles`，所有战机共用）。
   `jet_hardpoints.with_hardpoints` 把 `hp_store` 放在**机腹**中线（没有起落架骨骼时取机身纵向中部，在炮口都在蒙皮内、离地不少于
-  `GROUND_CLEAR` 的前提下取最高处）：实测武库鸟 `hp_store` (0, 3.46, -0.02)、`hp_gun` (0, 2.59, -0.02)；M101 `hp_store` (0, 1.29, 0)、
+  `GROUND_CLEAR` 的前提下取最高处）：实测（200 m 版）武库鸟 `hp_store` (0, 5.89, 0.02)、`hp_gun` (0, 5.47, 0.02)；M101 `hp_store` (0, 1.29, 0)、
   `hp_gun` (0, 0.86, 0)。没有发射器网格，发光只来自导弹本身。
-- 可登乘：武库鸟（无人机模式，按 Helicarrier 的旋翼母舰行，`playerjet_kinds.h kArsenalCatch`）和 M101（按机炮无人机的固定翼行）都在
-  `kBoardable`，SGO 驾驶座收四个兵种（`BOARDABLE_MARKS`）；没有请求来自驾的孪生（模型在模型包里），接机用玩家战斗机。导弹模式只飞一轮就离开地图，不可登乘。
-- 缺 `arsenal_bird/` 目录时，`make_jets` 打一行提示，不写这两个模型、碰撞和三个 SGO；插件规划时找不到预载的 SGO，三个呼叫都不出动（同 6.4），
+- 可登乘：武库鸟（按 Helicarrier 的旋翼母舰行、`Role::arsenal` 的数值，`playerjet_kinds.h kArsenalCatch`）和 M101（按机炮无人机的固定翼行）都在
+  `kBoardable`，SGO 驾驶座收四个兵种（`BOARDABLE_MARKS`）；没有请求来自驾的孪生（模型在模型包里），接机用玩家战斗机。
+- 缺 `arsenal_bird/` 目录时，`make_jets` 打一行提示，不写这两个模型、碰撞和两个 SGO；插件规划时找不到预载的 SGO，两个呼叫都不出动（同 6.4），
   不退回旧外观。
-- 需实机确认：机头朝向与大小观感（107 m 翼展，编队与盘旋半径是否够）；导弹从机腹出膛的观感；M101 从机腹放出 / 回收的位置；玩家驾驶 107 m 飞翼按旋翼母舰飞的手感；碰撞与着地；质量 339.7 t（§8）下的撞击与满挂手感。
+- 需实机确认：200 m 翼展在 300 m 高、600 m 半径盘旋下的观感与是否擦到高楼 / 山；垂发向上弹出（负重力）再点火的样子、锁定后是否真的打（机头不对准时）；
+  12 架 M101 从翼下舱位成对放出、护卫绕母机、回收的位置；玩家驾驶 200 m 飞翼的手感；碰撞与着地；质量仍按 339.7 t（§8，没跟着放大）下的撞击。
 
 ## 7. 验证
 
@@ -226,7 +239,7 @@
 | X-Morph 空中炮艇 7052（4.8 × 2.8 × 9.2 m） | Folland Gnat F.1 | 6 t → 2.8 t | 同上 | 同上 |
 | X-Morph 重型突击炮艇 7053（12.3 × 4.0 × 14.5 m） | Su-25 | 15 t → 12.4 t | 9,800 + 3,200 L ×0.8 | Wikipedia Su-25 |
 | X-Morph 重型轰炸机 7054（20.1 × 2.8 × 15.0 m） | A-6E | 30 t → 19.3 t | 12,093 + 9,030 L ×0.8 | Wikipedia A-6 Intruder |
-| 武库鸟 7070 / 7071（106.6 × 14.9 × 22.8 m；2026-11-26 的 TU-1600 是 240 t） | Stratolaunch（117 m 翼展、73 m 长、15 m 高） | 20 t（借 7003）→ 339.7 t | 226,796 空重 + 112,874 燃油（最大起飞 589,670 − 外挂 250,000；Wikipedia 无油量数字，按差值） | Wikipedia Scaled Composites Stratolaunch |
+| 武库鸟 7071（称重时 106.6 × 14.9 × 22.8 m，2026-11-28 放大到 200 m 后未改；7070 已删；2026-11-26 的 TU-1600 是 240 t） | Stratolaunch（117 m 翼展、73 m 长、15 m 高） | 20 t（借 7003）→ 339.7 t | 226,796 空重 + 112,874 燃油（最大起飞 589,670 − 外挂 250,000；Wikipedia 无油量数字，按差值） | Wikipedia Scaled Composites Stratolaunch |
 | M101 无人机 7072（3.24 × 1.53 × 5.70 m） | 同无人机 7006（BQM-167A） | 0.7 t（`JET_MASSES[7006]`） | 同无人机 | 同无人机 |
 | 沙扎比 7401、无畏舰 7601 | 不是飞机 | 71.2 t / 1e8 不变 | 设定值 / 超级航母排水量 | — |
 

@@ -784,15 +784,16 @@ SALVO_CHILDREN = 4
 # the rounds go over every enemy locked, one each first, the rest evenly.
 SALVO_VOLLEY = 8
 SALVO_VOLLEY_GAP = 3
-SALVO_MARK = 7070.0
-SALVO_JET = 'edf6tr_jet_salvo_interceptor_mission'
 SALVO_MODEL = 'EDF6VC_SALVO_INTERCEPTOR.MRAB'
-SALVO_OBJECT = 'EDF6VC_JET_SALVO_INTERCEPTOR.SGO'
-# The Arsenal Bird's two modes (pylib/salvo_model.py, the model pack's arsenal_bird folder): the missile mode is the salvo
-# (SALVO_JET, in SALVO_MODEL); the drone mode the carrier ARSENAL_CARRIER_JET in the same model (src/jet_internal.h
-# Body::arsenalCarrier: the carrier kind's arms, durability and AI under a mark of its own), launching M101s (M101_JET,
-# Body::m101Drone: the gun drone's arms, durability and AI in the M101's model). Both only with the model folder.
+# The Arsenal Bird (pylib/salvo_model.py, the model pack's arsenal_bird folder; docs/feedback-2026-11-28-arsenal-bird.md):
+# the carrier ARSENAL_CARRIER_JET in SALVO_MODEL (src/jet_internal.h Body::arsenalCarrier, Role::arsenal: a carrier of
+# its own kind under a mark of its own) firing the salvo from its VLS over its wing (_ARSENAL: ARSENAL_VLS_BONE,
+# src/jet_combat.cpp VlsFire) as it launches M101s (M101_JET, Body::m101Drone: the gun drone's durability and AI in the
+# M101's model, AC7's gun and air-to-air missiles: _M101). Both only with the model folder.
 ARSENAL_CARRIER_MARK = 7071.0
+# Its VLS: salvo_model's bone on the top of its hull (the salvo leaves from it, up), and its load: four full salvos.
+ARSENAL_VLS_BONE = 'ab_vls'
+ARSENAL_VLS_ROUNDS = SALVO_ROUNDS * 4
 # Named as the Helicarriers are (no '_mission': the range parks no twin of it, the model pack's model).
 ARSENAL_CARRIER_JET = 'edf6tr_arsenal_carrier'
 ARSENAL_CARRIER_OBJECT = 'EDF6VC_JET_ARSENAL_CARRIER.SGO'
@@ -807,12 +808,14 @@ M101_OBJECT = 'EDF6VC_JET_M101.SGO'
 # times factor each frame plus AmmoGravityFactor's gravity; own speed AmmoSpeed and no trail), then the motor (own
 # speed + CP[4] a frame to CP[6], the inherited velocity x0.9 a frame and no gravity).
 # Then after Ace Combat 7's Arsenal Bird (the user, 2026-11-26: 「天顶截击机 要 飞行要塞武库鸟 那种…发射的导弹感觉不对劲，发光也
-# 不对劲」; its rhythm only, none of its assets): a cold launch -- the rounds are let go dark, drift down clear of the jet
-# for 0.4 s with no flame, no smoke and no glow, then the motor lights bright and lays a long white trail.
+# 不对劲」; its rhythm only, none of its assets): a cold launch -- the rounds are let go dark, drift clear of the jet
+# for 0.4 s with no flame, no smoke and no glow, then the motor lights bright and lays a long white trail. Since
+# 2026-11-28 they leave the Arsenal Bird's VLS on top of its wing (the user: 「武库鸟好像顶上有垂发」): popped up, not
+# dropped (a negative SALVO_DROP_GRAVITY).
 SALVO_LOCK_CONE = 1.40          # rad, LockonAngle both halves: about 80 deg off the nose (front hemisphere only, 0x22DF30)
 SALVO_EJECT = 0.15              # m a frame off the rail (AmmoSpeed): let go, not pushed (9 m/s: it hangs by the jet)
 SALVO_DROP = (24.0, 1.0)        # CP[7]: 0.4 s dark before the motor lights, the launcher's speed kept
-SALVO_DROP_GRAVITY = 4.0        # AmmoGravityFactor, felt only before ignition: ~4.7 m of drop, 22 m/s down when it lights
+SALVO_DROP_GRAVITY = -4.0       # AmmoGravityFactor, felt only before ignition: ~4.7 m up out of the VLS, 22 m/s up when it lights
 SALVO_FAN = 0.3                 # rad, FireAccuracy: the rounds leave in a 17 deg cone (polar angle uniform in [0, it])
 SALVO_ACCEL = 0.27              # m a frame per frame (CP[4]): own speed SALVO_CHILD_SPEED at the split
 SALVO_TOP = 12.0                # m a frame (CP[6])
@@ -972,10 +975,14 @@ def _load(*stores: tuple[str, int]) -> tuple[str, ...]:
 # just four).
 _FIGHTER = _load(('AAM_M', 4), ('AAM_S', 2))
 _INTERCEPTOR = _load(('AAM_L', 4), ('AAM_M', 2), ('AAM_S', 2))
-_SALVO = _load(('SALVO', SALVO_ROUNDS))
+# The Arsenal Bird's: its VLS's salvos (ARSENAL_VLS_BONE), and two AIM-9X under it so it has the 506's four holders.
+_ARSENAL = _load(('SALVO', ARSENAL_VLS_ROUNDS), ('AAM_S', 2))
 _MULTIROLE = _load(('AAM_M', 2), ('AAM_S', 2), ('AGM', 2), ('RKT', 19), ('MK82', 4))
 _STRIKE = _load(('AGM', 6), ('RKT', 38), ('MK82', 6), ('AAM_S', 2))
 _DRONE = _load(('AGM_L', 4))
+# The M101: AC7's gun and air-to-air missiles, and two Hellfires for the ground war the gun drone fights (the user,
+# 2026-11-28: 「无人机武器之类的挂载可以换一下」).
+_M101 = _load(('AAM_S', 2), ('AGM_L', 2))
 _SHIP = _load(('ESSM', 32))
 # The X-Morph jets' (XM_JETS): their gun pair (the jets' gatling with the game's numbers, XM_GUN_FILES; a unit with no gun
 # the jets' own guns), then their stores.
@@ -986,7 +993,7 @@ XM_LOADS: dict[str, tuple[str, ...]] = {
     u.key: (tuple(_weapon(f) for f, (_s, k) in XM_GUN_FILES.items() if k == u.key) or _GUNS)
     + tuple(_weapon(store_file(xm_store(u, a), a.rounds)) for a in u.air['stores'])
     for u in xm_units.ported('jet')}
-HOMING_WEAPONS = tuple(w for jet_weapons in (_FIGHTER, _INTERCEPTOR, _SALVO, _MULTIROLE, _STRIKE, _DRONE, _SHIP)
+HOMING_WEAPONS = tuple(w for jet_weapons in (_FIGHTER, _INTERCEPTOR, _ARSENAL, _MULTIROLE, _STRIKE, _DRONE, _M101, _SHIP)
                        for w in jet_weapons if store_of(w) and STORES[store_of(w)[0]].role in ('air', 'ground'))
 _ARMS = _FIGHTER
 # The blast drones' charge (src/jet.cpp Detonate: weapon 2, fired by 0x2021 once next to the enemy): the
@@ -1055,10 +1062,10 @@ JET_MASSES = {
 # ...the support aircraft weigh what their kinds do (SUPPORT_JETS: the same arms, the same payload; src/support_loadout.h
 # kVehicleBodies payloadKg)
 JET_MASSES.update({mark: JET_MASSES[kind_mark] for _n, mark, _m, _k, kind_mark in SUPPORT_JETS.values()})
-# ...the Arsenal Bird, both modes (106.6 x 14.9 x 22.8 m, salvo_model): the Stratolaunch its size (117 m across, 73 m
-# long, 15 m high). Wikipedia gives no fuel figure: its 589,670 kg maximum takeoff weight less its 250,000 kg external
+# ...the Arsenal Bird (200 x 27.9 x 42.8 m since 2026-11-28, salvo_model; weighed at 106.6 m across, kept): the
+# Stratolaunch the size it was (117 m across, 73 m long, 15 m high). Wikipedia gives no fuel figure: its 589,670 kg maximum takeoff weight less its 250,000 kg external
 # payload, 339,670 kg, is the empty aircraft (226,796 kg) with the fuel it takes off with
-JET_MASSES[SALVO_MARK] = JET_MASSES[ARSENAL_CARRIER_MARK] = 339700.0
+JET_MASSES[ARSENAL_CARRIER_MARK] = 339700.0
 # ...and its M101 drone (3.2 x 1.5 x 5.7 m, scaled to the gun drone's length: tools/prep_arsenal_bird.py): the drones'
 JET_MASSES[M101_MARK] = JET_MASSES[7006.0]
 # ...and the support's C-130s (C130_JETS): the AC-130 the gunship's (C130_GUNSHIP_MARK), the paratroop plane the same
@@ -1102,7 +1109,7 @@ CREATURE_SOUNDS: dict[str, tuple[str, dict[int, str], str]] = {
                   {3: '蜂ヒットエフェクト', 4: '蜂ダメージ', 6: '敵共通血しぶき小', 7: '敵共通血しぶき小',
                    8: '蜂死亡'}, '蜂ダメージ'),
 }
-STORE_FILES = tuple(sorted({w.split('/')[-1].upper() for w in (*_FIGHTER, *_INTERCEPTOR, *_SALVO, *_MULTIROLE, *_STRIKE, *_DRONE, *_SHIP,
+STORE_FILES = tuple(sorted({w.split('/')[-1].upper() for w in (*_FIGHTER, *_INTERCEPTOR, *_ARSENAL, *_MULTIROLE, *_STRIKE, *_DRONE, *_M101, *_SHIP,
                                                                  *(w for load in XM_LOADS.values() for w in load))
                             if store_of(w)}))
 JET_WEAPON_FILES = (*JET_GUN_FILES, *JET_BLAST_FILES, *STORE_FILES, *PRIMER_GUN_FILES, *XM_GUN_FILES)
@@ -1473,14 +1480,12 @@ JETS: dict[str, Jet] = {
     # bomber501_2 (dark paint) with elevons, x 0.65: 16 m across
     'edf6tr_jet_interceptor_mission': Jet(7003.0, 900.0, _INTERCEPTOR, ('app:/object/edf6vc_interceptor.mrab', 'bomber501_2.mdb'),
                                           'EDF6VC_INTERCEPTOR.MRAB', 'bomber501'),
-    SALVO_JET: Jet(SALVO_MARK, 1250.0, _SALVO, (f'app:/object/{SALVO_MODEL.lower()}', 'edf6vc_salvo_interceptor.mdb'),
-                   SALVO_MODEL, 'body', 'body'),
-    # the Arsenal Bird's drone mode: the carrier kind's durability and arms (its drones do the fighting) in the same model
-    ARSENAL_CARRIER_JET: Jet(ARSENAL_CARRIER_MARK, 8000.0, _ARMS,
+    # the Arsenal Bird: the carrier kind's durability, its VLS (_ARSENAL) and its drones in the same model
+    ARSENAL_CARRIER_JET: Jet(ARSENAL_CARRIER_MARK, 8000.0, _ARSENAL,
                              (f'app:/object/{SALVO_MODEL.lower()}', 'edf6vc_salvo_interceptor.mdb'), SALVO_MODEL, 'body',
-                             'body'),
-    # ...and the M101 it launches: the gun drone's durability and arms (edf6tr_jet_drone) in the M101's model
-    M101_JET: Jet(M101_MARK, 300.0, _DRONE, (f'app:/object/{M101_MODEL.lower()}', 'edf6vc_m101.mdb'), M101_MODEL, 'body',
+                             'body', weapon_bones=('hp_gun', 'hp_gun', ARSENAL_VLS_BONE, 'hp_store')),
+    # ...and the M101 it launches: the gun drone's durability (edf6tr_jet_drone) in the M101's model, its own arms
+    M101_JET: Jet(M101_MARK, 300.0, _M101, (f'app:/object/{M101_MODEL.lower()}', 'edf6vc_m101.mdb'), M101_MODEL, 'body',
                   'body'),
     # The enemy fighter (src/jet_internal.h kBodies Body::enemyFighter): the interceptor's model, a fighter's arms; the plugin
     # puts it on the enemy team on first sight, so it fights the player and their jets.

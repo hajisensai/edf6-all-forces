@@ -22,8 +22,8 @@
 // (Missile): it fires them from its role's missileRange and turns away, and closes in with the guns only once
 // they are spent. None reloads; out of ammo, out of fuel (Cfg().jetFuelSec times its role's fuel, a launched
 // sortie Cfg().jetSortieSec) or below kWithdrawHp of its HP it flies off and is deleted out of the player's sight.
-// Two ways in: a mission places one (the test range's CreateFriend: it guards the player), or JetLaunch
-// makes one at run time (the airstrike takeovers, airstrike.cpp; jet_spawn.cpp).
+// Two ways in: a mission places one (the test range's CreateFriend: it guards the player), or the plugin makes one
+// at run time (jet_spawn.cpp: the support aircraft, the drones, the airstrike takeovers, airstrike.cpp).
 // Time is the plugin's game clock (GameMs): wall time that stops while no vehicle updates (pause menu,
 // loading), so a pause neither burns fuel nor makes a jet look gone.
 // A table entry belongs to one object (Jet::ref): its address and the control block of its weak-this (object
@@ -291,7 +291,7 @@ void Arm(Jet& j,const Kind& kind,unsigned char* v,const float* pos,const float* 
     if(kind.weapon==Weapon::guns){Fire(j,v,pos,nose,lead,gunsOk,missileOk,arms,ms);return;}
     v[kFireGun]=0;v[kFireMissile]=0;
     if(kind.weapon==Weapon::shells)GunshipFire(j,v,pos,ms);
-    else if(kind.weapon==Weapon::drones)LaunchDrones(j,pos,nose,ms);
+    else if(kind.weapon==Weapon::drones){LaunchDrones(j,pos,nose,ms);VlsFire(j,kind,pos,arms,ms);}
 }
 
 // Once a game frame (JetReap): every entry whose jet is finished is let go of; with JetPilot turned off, every
@@ -364,7 +364,7 @@ Jet* NewEntry(unsigned char* v,ULONGLONG ms) noexcept {
     if(!j)return nullptr;
     *j=Jet{};
     j->ref=ref;HoldRef(ref);
-    j->role=role;j->carrier.drones=drones;j->carrier.gunDrone=GunDroneOf(v);j->carrier.sorties=kCarrierSorties;j->drone.slot=-1;
+    j->role=role;j->carrier.drones=drones;j->carrier.gunDrone=GunDroneOf(v);j->carrier.sorties=CarrierOf(role).sorties;j->drone.slot=-1;
     j->crewless=CrewlessJet(v);
     j->liftFans=LiftFanJet(v);
     j->bornAt=j->modeAt=j->seen=ms;
@@ -513,7 +513,7 @@ int JetCommandUnits(CommandUnit* out,int most) noexcept {
                 out[n].high=j.high;
                 out[n].sprints=KindOf(j).flight!=FlightModel::rotor;   // a wing's afterburner (a rotor carrier has none)
                 out[n].decoys=j.flares>0;
-                out[n].withdraws=j.launched;   // a call's (JetLaunch): WITHDRAW flies it off (SupportWithdrawVehicle)
+                out[n].withdraws=j.launched;   // a call's (jet_spawn.cpp): WITHDRAW flies it off (SupportWithdrawVehicle)
                 ++n;
             }
     } __except(EXCEPTION_EXECUTE_HANDLER){}
@@ -753,7 +753,9 @@ void JetFrame(unsigned char* v) noexcept {
     }
     // The player's carrier sends its drones to a point (PlayerLaunchDrone): they work round that.
     const bool ordered=mother && mother->carrier.ordered;
-    const float* anchor=gunner ? GunnerAnchor(*j,crewOrder) : ordered ? mother->carrier.order : mother ? j->anchor :
+    // The Arsenal Bird's escorts (EscortsMother) work round it, wherever it flies.
+    const float* anchor=gunner ? GunnerAnchor(*j,crewOrder) : ordered ? mother->carrier.order :
+                        mother ? (EscortsMother(*j,*mother) ? reinterpret_cast<const float*>(mother->Vehicle()+kPosition) : j->anchor) :
                         CommandAnchor(*j,follow,follow && !j->launched ? player.pos : j->anchor);
     const float* viewer=follow ? player.pos : mother ? reinterpret_cast<const float*>(mother->Vehicle()+kPosition) : anchor;
     // Worked round from inside its soft edge (airbound.h): a strike point, a guard post or a commanded point out past it
@@ -788,7 +790,7 @@ void JetFrame(unsigned char* v) noexcept {
     if(!moving && j->phase==jetphase::Phase::fly && j->mode!=Mode::takeoff)
         PickTarget(*j,v,pos,targetAnchor,targetRange,dt,ms);
     else j->t.target=nullptr;
-    if(j->t.target){const float to[3]={j->t.aim[0]-pos[0],j->t.aim[1]-pos[1],j->t.aim[2]-pos[2]};PickStore(arms,SortieStoreFlyer(*j,j->t.flyer),Len(to));}
+    if(j->t.target){const float to[3]={j->t.aim[0]-pos[0],j->t.aim[1]-pos[1],j->t.aim[2]-pos[2]};PickStore(arms,j->t.flyer,Len(to));}
     if(kind.weapon==Weapon::charge && j->t.target && !jetphase::Leaving(j->phase)) {
         // Its run at the target (airchase::Step): within its trigger it goes off; held off it (by its body, from any side)
         // within its charge's blast, as well; farther out it keeps after it.

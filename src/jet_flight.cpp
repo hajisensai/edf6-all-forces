@@ -611,7 +611,7 @@ constexpr float kTurnWide=1.15f;
 // A call's jet made in the air (ActivateSupportAircraft): flying along `nose` at the cruise its stores let it hold
 // (HeldSpeed, as JetSteer flies it). Made at the clean cruise, a missile rain's interceptor (its stores' drag share 0.88:
 // its pass's 155 m/s held as 113) came in at 220 m/s and slowed for 4 s, its turn on a stock map's arrival wider than
-// the ground, and the soft edge banked it 50-85 deg off its lane (2026-11-27 log; jet_obstacle_sim --rain-suite).
+// the ground, and the soft edge banked it 50-85 deg off its lane (2026-11-27 log).
 void AirborneStart(Jet& j,const Kind& k,const float* nose) noexcept {
     const float cruise=HeldSpeed(j.burden,k.cruise);
     for(int i=0;i<3;++i)j.m.vel[i]=nose[i]*cruise;

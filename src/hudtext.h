@@ -59,7 +59,7 @@ inline constexpr WordEntry kWords[]={
     // a plugin unit's kind (jet_internal.h kKinds, hud.cpp HudSee, ground.cpp, heli.cpp kHeliTypes)
     {"strike",Tx::kindStrike},{"fighter",Tx::kindFighter},{"interceptor",Tx::kindInterceptor},{"multirole",Tx::kindMultirole},
     {"carrier",Tx::kindCarrier},{"drone",Tx::kindDrone},{"blast",Tx::kindBlast},{"doll",Tx::kindDoll},{"gunship",Tx::kindGunship},
-    {"primer",Tx::kindPrimer},{"centipede",Tx::kindCentipede},{"dragonfly",Tx::kindDragonfly},{"jet",Tx::kindJet},
+    {"primer",Tx::kindPrimer},{"centipede",Tx::kindCentipede},{"dragonfly",Tx::kindDragonfly},{"arsenal",Tx::kindArsenal},{"jet",Tx::kindJet},
     {"heli",Tx::kindHeli},{"base",Tx::kindHeliBase},{"crawler",Tx::kindCrawler},{"CRAWLER",Tx::unitCrawler},{"MECH",Tx::unitMech},
     {"drill",Tx::kindDrill},{"npc",Tx::kindNpc},
     // NPC class and control-state identifiers (npcai.cpp).

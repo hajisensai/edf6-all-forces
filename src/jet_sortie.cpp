@@ -8,10 +8,6 @@
 //                on a line drawn on the map (runHalf) it lays its bombs along that line, a gap apart (SortieFire)
 //   missilePass  level kMissilePassAlt over the mark along its line at its attack speed, the nose put on each target
 //                ahead in turn for its air-to-ground missiles (each at another target: SortieStruck), on past the mark
-//   missileRain  flies its lane level at kRainAlt over the mark (never diving at a ground target, never turning
-//                after one: sortie::RainWant), holds its fire until over the target area with its nose settled and
-//                the target at least kRainSlope under it (sortie::RainHoldStep, RainSteep), then releases its
-//                magazine on its first native lock at a target still ahead on the lane (sortie::RainAhead).
 //   gunshipLap   the gunship's own circle round the mark and its shells, one lap counted (sortie::Lap), then away
 // Every pass that finds nothing to strike gives up after kSearchMs, or once past the mark on its line.
 #include "jet_internal.h"
@@ -51,7 +47,7 @@ void CountMissile(Jet& j) noexcept {
     j.t.lockAt=0;
     Log("JET v=%p sortie: missile %d away",j.Vehicle(),s.fired);
 }
-const char* const kPassNames[]={"none","gun run","missile pass","missile rain","gunship lap","heli strafe","heli circle"};
+const char* const kPassNames[]={"none","gun run","missile pass","gunship lap","heli strafe","heli circle"};
 // The strafe's nose on `aim`: the guns and rockets fire along the nose, which rides the angle of attack above the path,
 // so the path is aimed under the line to it by the nose's offset (as jet_combat.cpp GunToward); no steeper than
 // kNoseDown, and up off it below `floorY`.
@@ -190,22 +186,17 @@ bool SortieStruck(const Jet& j,const void* object) noexcept {
     return false;
 }
 
-bool SortieStoreFlyer(const Jet& j,bool flyer) noexcept {
-    return flyer || (j.sortie.pass==SortiePass::missileRain && !j.sortie.done);
-}
-
 // A marked strafe (a gun run along a line) passes its targets in a few seconds: its missiles go on a sortie's dwell and
 // gap, not the dogfight's 2.5 s each (which let at most one go a pass).
 bool MarkedStrafe(const Sortie& s) noexcept { return s.pass==SortiePass::gunRun && s.runHalf>0.0f; }
 ULONGLONG SortieLockMs(const Jet& j,ULONGLONG stock) noexcept {
     const SortiePass p=j.sortie.pass;
-    return !j.sortie.done && (p==SortiePass::missilePass || p==SortiePass::missileRain || MarkedStrafe(j.sortie)) ?
+    return !j.sortie.done && (p==SortiePass::missilePass || MarkedStrafe(j.sortie)) ?
            sortie::kLockMs : stock;
 }
 ULONGLONG SortieMissileGapMs(const Jet& j,ULONGLONG stock) noexcept {
     const SortiePass p=j.sortie.pass;
     if(j.sortie.done)return stock;
-    if(p==SortiePass::missileRain)return sortie::kRainBurstMs;
     return p==SortiePass::missilePass || MarkedStrafe(j.sortie) ? sortie::kMissileGapMs : stock;
 }
 
@@ -248,43 +239,6 @@ bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const
             NoseOn(pos,j.t.aim,mark+120.0f,want);
             *missileOk=MissileReach(kind,arms)>0.0f;
         } else Run(j,pos,mark+mapcmd::JetOver(sortie::kMissilePassAlt,j.high),600.0f,want);
-        return true;
-    }
-    case SortiePass::missileRain: {
-        CountMissile(j);
-        *speed=sortie::kRainSpeed;
-        const float off[3]={pos[0]-s.line.at[0],0.0f,pos[2]-s.line.at[2]};
-        const float dist=Len(off);
-        const bool outsideWindow=dist<sortie::kRainTo || along>sortie::kRainTo || ms-s.begun>2*sortie::kSearchMs;
-        if((s.fired>0 && arms.missiles<=0) || (outsideWindow && !sortie::SalvoDraining(ms,j.t.missileAt))) {
-            Log("JET v=%p missile rain: leaving with %d missiles remaining",j.Vehicle(),arms.missiles);
-            Done(j,arms.missiles<=0 ? "sortie: salvo complete" : "sortie: firing window ended",ms);
-            std::memcpy(want,nose,12);
-            return true;
-        }
-        if(j.t.target && dist<sortie::kRainFrom && !outsideWindow && arms.missiles>0) {
-            // Level at kRainAlt along its lane, the nose up on the target only when it is above (sortie::RainWant: a dive
-            // at a ground target sends the fanned rounds into the ground short of it). Not toward the target: the one it
-            // picked short of the mark (the nearest) went under it inside its turn, and steering level after it there
-            // S-turned it at 70-80 deg of bank over the field for 15 s, its window on it gone before its hold opened
-            // (2026-11-27 17:44:07-17:44:33 log, 「这个天顶飞机 飞行有问题吧」). The salvo's cone takes what is under the
-            // lane, and its pick prefers what is still ahead on it (jet_combat.cpp VisitTarget, sortie::RainAhead).
-            float level[3];Run(j,pos,mark+sortie::kRainAlt,600.0f,level);
-            sortie::RainWant(level,pos,j.t.aim,want);
-            // Held until it is over the target area with its nose settled and the target steep enough under it
-            // (sortie::RainHoldStep, RainSteep).
-            float n[3]={nose[0],nose[1],nose[2]};
-            const float cosOff=Normalize(n) ? Dot(n,want) : -1.0f;
-            const float noseOff=std::acos(cosOff>1.0f ? 1.0f : cosOff<-1.0f ? -1.0f : cosOff);
-            const int was=s.phase;
-            const bool open=sortie::RainHoldStep(s.phase,s.phaseAt,dist,noseOff,sortie::RainSteep(pos,j.t.aim,mark),ms);
-            if(open && was!=2)Log("JET v=%p missile rain: open fire %.0f m from the mark, nose %.2f rad off, %llu ms after it came",
-                                  j.Vehicle(),dist,noseOff,ms-s.begun);
-            *missileOk=open && arms.missileRange>0.0f;
-        } else {
-            if(s.phase==1)s.phase=0;   // off its aim: the hold starts again (an open pass stays open)
-            Run(j,pos,mark+sortie::kRainAlt,600.0f,want);
-        }
         return true;
     }
     case SortiePass::gunshipLap: {

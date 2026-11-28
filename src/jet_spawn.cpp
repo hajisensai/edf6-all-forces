@@ -1,7 +1,7 @@
 // The jets' bodies (jet.cpp): the SGOs (jet_internal.h kBodies), their preload for a mission, spawning a jet
-// (JetLaunch and the airstrike takeovers) or a support aircraft (PrepareSupportAircraft), the body's fix-ups and its
+// (Launch: the gun drones, the carriers' drones; the airstrike takeovers) or a support aircraft (PrepareSupportAircraft), the body's fix-ups and its
 // far rendering.
-// Run-time spawning (docs/mission-airstrike-re.md §3): JetLaunch makes a jet exactly like the script's
+// Run-time spawning (docs/mission-airstrike-re.md §3): Launch makes a jet exactly like the script's
 // CreateFriend: CreateObject on the preloaded SGO, team friend, RideAi(true). Only RideAi with true reads the
 // SGO's mission_setup (0x633063 -> slot 46), which is what writes the jet mark, the weapons and the heli
 // parameters; it then flies at its strike point from the first frame.
@@ -349,27 +349,31 @@ namespace {
 Body DroneBody(SupportDroneKind kind,const void* parent) noexcept {
     return kind==SupportDroneKind::blast ? Body::blast : kind==SupportDroneKind::doll ? Body::doll : GunDroneOf(parent);
 }
+// What a drone of `kind` needs whatever its body (the body is its carrier's: DroneBody).
+bool DroneKindReady(SupportDroneKind kind) noexcept {
+    return static_cast<unsigned>(kind)<=static_cast<unsigned>(SupportDroneKind::doll) &&
+        image && HooksOk() && Cfg().jetPilot && spawnOk && (kind!=SupportDroneKind::doll || DollReady()) &&
+        At<void*>(image,kObjectMgr);
+}
 }
 bool SupportDroneReady() noexcept {return SupportDroneReady(SupportDroneKind::gun);}
-bool SupportDroneReady(SupportDroneKind kind) noexcept {
-    return static_cast<unsigned>(kind)<=static_cast<unsigned>(SupportDroneKind::doll) &&
-        image && HooksOk() && Cfg().jetPilot && spawnOk && Preloaded(DroneBody(kind,nullptr)) &&
-        (kind!=SupportDroneKind::doll || DollReady()) && At<void*>(image,kObjectMgr);
-}
+// A drone of `kind` with no carrier (the submarine's, the thrown ones): the plain bodies.
+bool SupportDroneReady(SupportDroneKind kind) noexcept {return DroneKindReady(kind) && Preloaded(DroneBody(kind,nullptr));}
+// A drone of `kind` off carrier `parent`: only the one its mark launches (jet_internal.h CarrierDrone), in its body.
 bool CarrierSupportDroneReady(const ObjRef& parent,SupportDroneKind kind,unsigned slot) noexcept {
     __try {
-        if(slot>=kCarrierDrones || !SupportDroneReady(kind) || !Alive(parent))return false;
+        if(slot>=kCarrierDrones || !DroneKindReady(kind) || !Alive(parent))return false;
         const auto* v=static_cast<const unsigned char*>(parent.obj);
         Role role{},drones{};unsigned char nativeId[32]{};
         if(v[kDead] || !IsJetVehicle(v,&role,&drones) || KindOf(role).weapon!=Weapon::drones ||
+           slot>=static_cast<unsigned>(CarrierOf(role).places) ||
            !Preloaded(DroneBody(kind,v)) || !ReadNativeObjectId(v,nativeId))return false;
-        return kind==SupportDroneKind::gun || (kind==SupportDroneKind::blast && drones==Role::blast) ||
-            (kind==SupportDroneKind::doll && drones==Role::doll);
+        return DroneBody(kind,v)==CarrierDrone(drones,GunDroneOf(v));
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 static unsigned char* PrepareDrone(const float* exactMatrix,const float* anchor,const void* parent,SupportDroneKind kind) noexcept {
     __try {
-        if(!exactMatrix || !anchor || !SupportDroneReady(kind) || !Preloaded(DroneBody(kind,parent)) || !SlotFree())return nullptr;
+        if(!exactMatrix || !anchor || !DroneKindReady(kind) || !Preloaded(DroneBody(kind,parent)) || !SlotFree())return nullptr;
         for(unsigned i=0;i<16;++i)if(!std::isfinite(exactMatrix[i]))return nullptr;
         for(unsigned i=0;i<3;++i)if(!std::isfinite(anchor[i]))return nullptr;
         SupportDroneRecord* slot=nullptr;
@@ -545,19 +549,16 @@ void AddSupportAircraftItems(const SupportAircraft& spec,preload::Set& out) noex
     if(!SupportSpecValid(spec))return;
     const Body body=SupportBody(spec);
     out.Add(preload::Body(static_cast<int>(body)));
-    // A carrier's drones (jet_carrier.cpp: its own blast / doll ones when their body is there, else its gun drone).
+    // A carrier's one drone body (jet_internal.h CarrierDrone: the Arsenal Bird's M101 alone, not the plain drone).
     const BodyRow& row=Row(body);
-    if(KindOf(row.role).weapon==Weapon::drones) {
-        out.Add(preload::Body(static_cast<int>(row.gunDrone)));
-        out.Add(preload::Body(static_cast<int>(KindOf(row.drones).body)));
-    }
+    if(KindOf(row.role).weapon==Weapon::drones)out.Add(preload::Body(static_cast<int>(CarrierDrone(row))));
 }
 
 bool SupportAircraftReady(const SupportAircraft& spec) noexcept {
     if(!spawnOk || !SupportSpecValid(spec))return false;
-    // A carrier comes with its gun drone (the Arsenal Bird's M101: the same model pack), or not at all.
+    // A carrier comes with the drone it launches (the Arsenal Bird's M101: the same model pack), or not at all.
     const BodyRow& row=Row(SupportBody(spec));
-    return Preloaded(row.body) && (KindOf(row.role).weapon!=Weapon::drones || Preloaded(row.gunDrone));
+    return Preloaded(row.body) && (KindOf(row.role).weapon!=Weapon::drones || Preloaded(CarrierDrone(row)));
 }
 
 bool SupportRunLoad(const SupportAircraft& spec,const VehicleLoadout* pylons,sortie::RunLoad* load,float* speed) noexcept {
@@ -679,26 +680,6 @@ void PreloadJets() noexcept {
         for(auto& p:preloaded)p=false;
         ResetShells();
     }
-}
-
-bool JetLaunch(JetRole as,const float* from,const float* heading,const float* target,DWORD fuelSec,const void* source,
-               bool escort) noexcept {
-    const int row=static_cast<int>(as);
-    if(row<0 || row>=kLaunchCount)return false;
-    // The body its role flies in; not there this mission, its kind's plain body (a blast or doll carrier: the
-    // carrier, with gun drones), then the fighter.
-    const Body want=kLaunchRows[row].body;
-    Body b=want;
-    if(!Preloaded(b))b=KindOf(Row(b).role).body;
-    if(!Preloaded(b))b=Body::fighter;
-    __try {
-        Jet* const j=Launch(b,from,heading,target,fuelSec,KindOf(Row(b).role).cruise,source);
-        if(!j)return false;
-        j->escort=escort;
-        if(b!=want)Log("JET v=%p launched as %s: %ls not preloaded",j->Vehicle(),Row(b).name,Row(want).file);
-        return true;
-    }
-    __except(FaultLog("JET launch",GetExceptionInformation())){return false;}
 }
 
 unsigned char* JetLaunchDrone(const float* from,const float* heading,const float* target,DWORD fuelSec,const void* source,
