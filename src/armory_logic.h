@@ -138,8 +138,11 @@ struct View {
 // e.g. the weapons page's category, letter jump and search box.
 enum Key : int {
     kUp,kDown,kLeft,kRight,kConfirm,kCancel,kTabPrev,kTabNext,kSubPrev,kSubNext,kStore,kPresetMenu,kBackspace,
-    kToggle,kAltPrev,kAltNext,kJumpPrev,kJumpNext,kSearch,kMouseLeft,kMouseRight,kDigit1,kDigit8=kDigit1+7,kKeyCount
+    kToggle,kAltPrev,kAltNext,kJumpPrev,kJumpNext,kSearch,kMouseLeft,kMouseRight,kDigit1,kDigit8=kDigit1+7,
+    // the hub's (armory_nav.h): Space / pad START the sortie (the mission select), W / S the cursor up / down
+    kSortie,kKeyW,kKeyS,kKeyCount
 };
+static_assert(kKeyCount<=32,"Input::stickKeys holds a bit per key");
 struct Input {
     bool held[kKeyCount]{};
     bool pointer=false;   // x / y valid (the cursor over the window, design units)
@@ -692,6 +695,7 @@ constexpr RowWidths RowWidthsOf(const skin::Rect& r,bool value,bool chip) noexce
 inline constexpr float kHintInset=60,kHintGap=40,kHintNoteShare=0.45f,kHintRowSize=19;
 inline constexpr float kHintRowTop[2]={2,26};
 
+inline void BuildPopup(const State& s,const Presets& ps,const Words& w,Layer* layer) noexcept;
 // The frame's picture of the screen (the UI thread builds it, the render thread paints it: src/armory_draw.cpp).
 inline void Build(const State& s,Page* const* pages,int npages,const Presets& ps,const Words& w,View* out,
                   const StatusLines* status=nullptr) noexcept {
@@ -807,9 +811,15 @@ inline void Build(const State& s,Page* const* pages,int npages,const Presets& ps
             base.Say(status->text[i],x0+width*static_cast<float>(i),L::kHint.y1+8,20,status->warn[i] ? kStatusWarn : skin::kText,
                      Align::left,status->warn[i],width-24);
     }
-    // popup
+    BuildPopup(s,ps,w,&out->layer[1]);
+}
+
+// The popup (none: nothing) over the screen, on its own layer: the preset actions, the delete question, the name box,
+// the close prompt. The hub (armory_nav.h) draws the same one over its cards.
+inline void BuildPopup(const State& s,const Presets& ps,const Words& w,Layer* layer) noexcept {
+    using namespace detail;
     if(s.popup==Popup::none)return;
-    Layer& top=out->layer[1];
+    Layer& top=*layer;
     top.quads.Box(skin::Rect{0,0,skin::kWidth,skin::kHeight},0x90000000u);
     const skin::Rect box=PopupBox();
     skin::Panel(&top.quads,box);
