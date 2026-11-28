@@ -322,7 +322,7 @@ inline constexpr Kind kKinds[kRoleCount]={
     // CarrierSpec flies it on round its circle, nose first), powered from the ground (microwaves): 15 times the fuel, the
     // mission long. Its own missiles (its VLS: pylib/vcobjects.py STORES['VLS']) from missileRange in; its drones reach
     // the rest (range).
-    {Role::arsenal,"arsenal",Prefer::any,FlightModel::rotor,Weapon::drones,Pose::thrusters,&kCarrierLean, 45.0f,45.0f,25.0f, 3.0f,3.0f,
+    {Role::arsenal,"arsenal",Prefer::any,FlightModel::rotor,Weapon::drones,Pose::thrusters,&kCarrierLean, 45.0f,45.0f,25.0f, 4.0f,4.0f,
      1.0f,0.25f, 300.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 450.0f,80.0f, 0.0f,0.0f, 2200.0f, 3000.0f,15.0f, 0.0f,false,Body::arsenalCarrier},
 };
 constexpr bool KindsInOrder() noexcept {

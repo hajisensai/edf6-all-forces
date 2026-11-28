@@ -366,6 +366,7 @@ bool CarrierSupportDroneReady(const ObjRef& parent,SupportDroneKind kind,unsigne
         const auto* v=static_cast<const unsigned char*>(parent.obj);
         Role role{},drones{};unsigned char nativeId[32]{};
         if(v[kDead] || !IsJetVehicle(v,&role,&drones) || KindOf(role).weapon!=Weapon::drones ||
+           slot>=static_cast<unsigned>(CarrierOf(role).places) ||
            !Preloaded(DroneBody(kind,v)) || !ReadNativeObjectId(v,nativeId))return false;
         return DroneBody(kind,v)==CarrierDrone(drones,GunDroneOf(v));
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}

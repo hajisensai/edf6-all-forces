@@ -1599,7 +1599,7 @@ def store_looks() -> None:
         if kind(name) == 'SALVO':
             cp = got['Ammo_CustomParameter']
             assert got['AmmoClass'] == 'MissileBullet02' and len(cp) == 17 and cp[12][0] == 1
-            assert got['AmmoCount'] == got['FireBurstCount'] == vc.SALVO_ROUNDS and got['FireCount'] == 1
+            assert got['FireBurstCount'] == vc.SALVO_ROUNDS and got['AmmoCount'] == vc.ARSENAL_VLS_ROUNDS and got['FireCount'] == 1
             assert got['FireBurstInterval'] == vc.SALVO_VOLLEY_GAP
             assert cp[15][2] == vc.SALVO_CHILDREN and cp[15][4] == 'MissileBullet01'
             near = lambda a, b: all(abs(x - y) < 1e-5 for x, y in zip(a, b, strict=True))  # noqa: E731

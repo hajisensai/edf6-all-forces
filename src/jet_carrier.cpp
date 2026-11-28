@@ -257,7 +257,7 @@ Jet* CarrierEntry(const ObjRef& parent,bool create) noexcept {
 }
 bool ReserveCarrierSupportDroneImpl(const ObjRef& parent,unsigned slot,std::uint64_t token) noexcept {
     if(slot>=kCarrierDrones || !token || token==kCarrierDroneRequestQueued)return false;
-    Jet* c=CarrierEntry(parent,true);if(!c)return false;
+    Jet* c=CarrierEntry(parent,true);if(!c || slot>=static_cast<unsigned>(CarrierOf(c->role).places))return false;
     auto& held=c->carrier.transaction[slot];
     if(held.token==token)return true;
     const bool guest=InSession() && !OnlineHostOnly();
