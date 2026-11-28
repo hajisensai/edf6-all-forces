@@ -9,9 +9,11 @@
 //                 each kTrailEvery; pressed in the air: a dive straight down, a slash where it lands
 //   M2 Firmament  held: a charge (kLanceMin..kLanceFull); released: a dash along the view (ground or air), its path one
 //                 strike of points hit in turn (a straight pierce through everything on it), a burst at its end
-//   M3 Stars      held kRingHold and released: the twin blades thrown as a ring that goes out, circles once round the thrower
-//                 and comes back (RingAt), hitting where it is each kRingEvery; who it cuts is marked (the runtime's), and
-//                 once it is back the marks burst one after another (kMarkStagger)
+//   M3 Stars      each press: a twin cut (the stock swing's dance; Out.twin, its look); held kRingHold (Out.ringReady: the
+//                 ring formed) and released: the twin blades thrown as a ring that goes out, circles once round the thrower
+//                 and comes back to the hand (RingAt); the runtime cuts each enemy its path passes once (runeblade_proj_logic.h
+//                 RingCut: through any number of them) and marks it; once it is back the marks burst one after another
+//                 (kMarkStagger) where their enemies are then
 //   M4 Fallstar   in the air, held then released: the ether drained (none: refused), a fall straight down; on the ground the
 //                 smash: its damage and radius grow with the height fallen, its shock wave spreading in waves
 //   M5 Afterglow  held: the stance, its dial lighting kDialTicks ticks; released full: one line across the front (cut), every
@@ -19,7 +21,8 @@
 //   R2 Firefly    with a melee arm in hand and Firefly in the ranged slot: the secondary trigger fires one of its 6 rounds
 //                 from the hip; the combo's count and window are left as they are (the swing goes on)
 //   R3 Septenary  held: an array raised each kArrayEvery while the ether pays kArrayCost (at most 7, the Big Dipper's
-//                 shape, ArrayOffset); released: one homing bolt from each at the enemies (the runtime's aim)
+//                 shape, ArrayOffset); released: one bolt from each (runeblade_proj_logic.h: it arcs out and homes on its
+//                 enemy in flight, flown by the plugin)
 // Frames are the game's (60 a second). Velocities are metres a second, places metres (the soldier's +0x6B0 / +0x90).
 #pragma once
 #include "runeblade_ether.h"
@@ -55,8 +58,8 @@ constexpr float kDiveSpeed=45.0f,kDiveRadius=5.0f,kDiveDamage=1.5f;
 constexpr int kDiveMost=150;
 constexpr int kLanceMin=20,kLanceFull=60,kLanceFrames=16,kLancePoints=8,kLanceStagger=2;
 constexpr float kLanceSlow=40.0f,kLanceFast=75.0f,kLanceRadius=2.5f,kLanceDamage=0.6f,kLanceBurst=4.0f,kLanceBurstDamage=1.0f;
-constexpr int kRingHold=20,kRingFrames=90,kRingEvery=3,kMarkStagger=4,kMarksMost=32;
-constexpr float kRingReach=12.0f,kRingRadius=2.5f,kRingDamage=0.3f,kMarkRadius=3.0f,kMarkDamage=0.8f;
+constexpr int kRingHold=20,kRingFrames=90,kMarkStagger=4,kMarksMost=32;
+constexpr float kRingReach=12.0f,kRingRadius=2.5f,kMarkRadius=3.0f,kMarkDamage=0.8f;
 constexpr int kSmashMin=15,kSmashMost=240,kSmashWaves=3,kSmashEvery=6;
 constexpr float kSmashSpeed=80.0f,kSmashPerMetre=0.1f,kSmashMostScale=5.0f,kSmashRadius=6.0f,kSmashRadiusPerMetre=0.2f,
                 kSmashMostRadius=14.0f,kSmashGrow=4.0f;
@@ -209,7 +212,9 @@ struct Out {
     bool refused=false;      // M4 released with no ether
     bool ringThrown=false;   // the ring left this frame (from `ringFrom`, `ringYaw`)
     V3 ringFrom{}; float ringYaw=0.0f;
-    bool ringOut=false; V3 ringAt{};   // the ring's place this frame (mark who it cuts)
+    bool ringOut=false; V3 ringAt{},ringPrev{};   // the ring's place this frame and the last (cut who it passes)
+    bool ringReady=false;    // M3: the hold reached kRingHold (the ring formed in the hands)
+    int twin=0;              // M3: a twin cut this frame (1, 2 in turn; 0 none)
     bool ringBack=false;     // the ring is back: burst the marks
     bool markLine=false;     // M5's cut: mark every one within strike[0]'s line
     int dial=0;              // M5's lit ticks
@@ -234,6 +239,7 @@ struct Machine {
     int ringFrame=-1; V3 ringFrom{}; float ringYaw=0.0f;
     int rounds=kFireflyRounds,cool=0,reload=0;
     int arrays=0;
+    int twin=0;                     // M3's last twin cut
     Arm arm=Arm::none;
 };
 
@@ -262,7 +268,7 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
     if(m.ringFrame>=0) {
         ++m.ringFrame;
         o.ringOut=true;o.ringAt=RingAt(m.ringFrom,f.pos,m.ringYaw,m.ringFrame);
-        if(m.ringFrame%kRingEvery==0)o.Push(detail::At(Arm::stars,Effect::ring,o.ringAt,kRingRadius,f.base*kRingDamage));
+        o.ringPrev=RingAt(m.ringFrom,f.pos,m.ringYaw,m.ringFrame-1);
         if(m.ringFrame>=kRingFrames){o.ringBack=true;m.ringFrame=-1;}
     }
     // A switch of arm ends what the last one was doing (a dash, a fall keep their velocity: the game's own from here).
@@ -334,9 +340,9 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
         } else detail::Idle(m);
         break;
     case Arm::stars:
-        if(m.phase==Phase::idle && pressed){m.phase=Phase::ringHold;m.frames=0;}
+        if(m.phase==Phase::idle && pressed){m.phase=Phase::ringHold;m.frames=0;m.twin=m.twin%2+1;o.twin=m.twin;}
         if(m.phase!=Phase::ringHold)break;
-        if(f.held){++m.frames;break;}
+        if(f.held){if(++m.frames==kRingHold && m.ringFrame<0)o.ringReady=true;break;}
         if(m.frames>=kRingHold && m.ringFrame<0) {
             m.ringFrame=0;m.ringFrom=f.pos;m.ringYaw=f.yaw;
             o.ringThrown=true;o.ringFrom=f.pos;o.ringYaw=f.yaw;

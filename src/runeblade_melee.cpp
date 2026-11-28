@@ -15,6 +15,10 @@
 //    here); every strike, ring and bolt goes to every peer (ZWRM), who shows it with damage 0 owned by that player's copy.
 //  - The effects (runeblade_fx.h): each strike, hit and bolt drawn where it is made or shown, the moments no strike carries
 //    (M2's charge, M4's fall, M5's stance and marks, M1's cuts, R1's rounds) told to the peers as ZWRM cues.
+//  - M3's ring and R3's bolts (runeblade_proj.h): the ring's path is the logic's, its cuts here (each enemy its path passes,
+//    once a throw: a strike at it, a mark following it, told as strikes and ringMark cues); back in the hand, the marks
+//    burst one after another where their enemies are then (one gone: where it was cut). The bolts are flown by the plugin
+//    (runeblade_proj.cpp: arcing out, homing in flight), each told as a ZWRM `seek` so every peer flies the same one.
 //  - M5's marks follow their enemies: each marked enemy kept (a weak reference) with its aim point's offset, and its burst
 //    made kIaidoDelay later where the enemy is then (one that left the scene: none); the peers get the mark (the enemy's
 //    net reference) for its dial and the burst as a strike.
@@ -27,6 +31,8 @@
 #include "runeblade_ether.h"
 #include "runeblade_fx.h"
 #include "runeblade_fx_logic.h"
+#include "runeblade_proj.h"
+#include "runeblade_proj_logic.h"
 #include "campaign.h"
 #include "mission_packs.h"
 #include "objref.h"
@@ -65,9 +71,8 @@ constexpr std::size_t kLook=0x1240,kTrigger=0xD70,kAirFrames=0x1264,kVel=0x6B0,k
 constexpr std::size_t kInHand=0x13E,kSecondHeld=0x13C,kAmmoDamage=0x89C,kRoundsLeft=0xBE8;   // rounds: layout.h kWeaponAmmo
 constexpr std::uint64_t kWeaponsMost=8;
 constexpr int kEquipEvery=30;            // frames between the game status' slot reads
-constexpr float kSeek=150.0f;            // R3's bolts: enemies this near
-constexpr float kBoltSpeed=4.0f,kBoltSize=1.2f,kFireflySpeed=6.0f,kFireflySize=0.6f;
-constexpr int kBoltLife=60,kFireflyLife=40;
+constexpr float kFireflySpeed=6.0f,kFireflySize=0.6f;
+constexpr int kFireflyLife=40;
 constexpr int kRemoteRings=8;
 constexpr unsigned kGameStatus=0x20B2890;
 constexpr std::size_t kRecordSize=12;
@@ -92,6 +97,11 @@ struct Local {
     Follow follow[rb::kMarksMost]{};
     int follows=0,markIn=-1;
     float markBase=0.0f;
+    // M3's ring: who it cut this throw (each once), each followed to its burst; where it was cut.
+    rb::Marks ringMarks;
+    Follow ringFollow[rb::kMarksMost]{};
+    rb::V3 ringCutAt[rb::kMarksMost]{};
+    int arraysShown=0;            // R3's arrays last shown / told
     int hold=0;                   // M5's draw: frames the RuneBlade is held (runeblade_fx_logic.h kCleaveHold)
     int charge=0; bool fall=false; int stance=0;   // the cues last told
     bool granted=false;
@@ -129,6 +139,12 @@ void FireBolt(void* owner,rb::V3 from,rb::V3 dir,float speed,float size,int life
     b.color[0]=firefly ? 1.0f : 0.6f;b.color[1]=firefly ? 0.85f : 0.4f;b.color[2]=firefly ? 0.4f : 1.0f;
     b.custom=reinterpret_cast<const edf41c::SgoNode*>(kPlainLaser);
     edf41c::Fire(owner,m,b);
+}
+
+// One cut of M3's ring at the enemy's lock point.
+rb::Strike RingCutStrike(rb::V3 at,float base) noexcept {
+    rb::Strike c;c.arm=rb::Arm::stars;c.effect=rb::Effect::ring;c.from=at;c.radius=1.5f;c.damage=base*rb::proj::kRingCut;
+    return c;
 }
 
 // ---- the channel's sends ----
@@ -197,13 +213,23 @@ void Mark(void* ctx,const void* object,const float* aim) noexcept {
     const int before=me.marks.count;
     if(me.marks.Add(reinterpret_cast<std::uintptr_t>(object)) && me.marks.count>before){me.markAt[before]=p;me.markObj[before]=object;}
 }
+// M3's ring: the enemies its frame's path passes (runeblade_proj_logic.h Touches), each once a throw.
+struct RingScan { rb::V3 prev{},at{}; const void* cut[rb::kMarksMost]{}; rb::V3 where[rb::kMarksMost]{}; int n=0; };
+void RingCut(void* ctx,const void* object,const float* aim) noexcept {
+    auto* k=static_cast<RingScan*>(ctx);
+    if(!object || !aim || k->n>=rb::kMarksMost)return;
+    const rb::V3 p{aim[0],aim[1],aim[2]};
+    if(!rb::proj::Touches(k->prev,k->at,p,rb::kRingRadius))return;
+    if(!me.ringMarks.Add(reinterpret_cast<std::uintptr_t>(object)))return;
+    k->cut[k->n]=object;k->where[k->n]=p;++k->n;
+}
 struct Seek { rb::V3 from{}; const void* best[rb::kArraysMost]{}; rb::V3 at[rb::kArraysMost]{}; float d[rb::kArraysMost]{}; int n=0; };
 void SeekNear(void* ctx,const void* object,const float* aim) noexcept {
     auto* k=static_cast<Seek*>(ctx);
     if(!object || !aim)return;
     const rb::V3 p{aim[0],aim[1],aim[2]};
     const float d=rb::Len(rb::Add(p,rb::Mul(k->from,-1.0f)));
-    if(!(d<=kSeek))return;
+    if(!(d<=rb::proj::kSeekReach))return;
     int i=k->n<rb::kArraysMost ? k->n++ : rb::kArraysMost-1;
     if(i==rb::kArraysMost-1 && k->n==rb::kArraysMost && d>=k->d[i])return;
     for(;i>0 && k->d[i-1]>d;--i){k->best[i]=k->best[i-1];k->at[i]=k->at[i-1];k->d[i]=k->d[i-1];}
@@ -263,6 +289,7 @@ void Drive(unsigned char* s) noexcept {
     if(s!=me.soldier){me=Local{};me.soldier=s;rb::Reset(me.m);}
     if(!me.granted){me.granted=true;GrantRuneBladeArms(nullptr);}
     rb::fx::Tick();
+    rb::proj::Step();
     if(--me.equipIn<=0){ReadSlots();me.equipIn=kEquipEvery;}
     const int hand=SlotInHand(s);
     const unsigned char* const w=hand>=0 ? WeaponAt(s,static_cast<std::uint64_t>(hand)) : nullptr;
@@ -295,14 +322,56 @@ void Drive(unsigned char* s) noexcept {
     if(o.spend>0.0f)crew::runeblade::EtherSpend(s,o.spend);
     if(o.drain)crew::runeblade::EtherDrain(static_cast<void*>(s));
     const std::int32_t team=At<std::int32_t>(s,kTeam);
+    // M3: the twin cuts, the ring formed, thrown, flying (its cuts), back (the marks' bursts).
+    if(o.twin){rb::proj::Twin(f.pos,f.yaw,o.twin);SendCue(s,zwrb::Cue::twin,static_cast<std::uint16_t>(o.twin),f.pos,{0.0f,0.0f,1.0f},f.yaw);}
+    if(o.ringReady){rb::proj::RingReady(f.pos,f.yaw);SendCue(s,zwrb::Cue::ringReady,0,f.pos,{0.0f,0.0f,1.0f},f.yaw);}
     if(o.ringThrown) {
-        me.marks.Clear();
+        for(Local::Follow& m:me.ringFollow)m.obj=WeakRef{};
+        me.ringMarks.Clear();
+        rb::proj::RingStart(s,rb::RingAt(o.ringFrom,f.pos,o.ringYaw,0));
         if(InSession()){zwrb::Msg m;m.kind=zwrb::Kind::ring;m.s.arm=rb::Arm::stars;m.s.from=o.ringFrom;m.yaw=o.ringYaw;if(MyRef(s,m.player))Send(m);}
     }
-    if(o.ringOut){MarkScan k{o.ringAt,{0.0f,0.0f,1.0f},0.0f,rb::kRingRadius};VisitEnemiesOf(team,&Mark,&k);}
+    if(o.ringOut) {
+        rb::proj::RingMove(s,o.ringAt);
+        RingScan k;k.prev=o.ringPrev;k.at=o.ringAt;
+        const int start=me.ringMarks.count;
+        VisitEnemiesOf(team,&RingCut,&k);
+        const int left=me.m.ringFrame>=0 ? rb::kRingFrames-me.m.ringFrame : 0;
+        for(int j=0;j<k.n;++j) {
+            const int i=start+j;
+            if(i>=rb::kMarksMost)break;
+            Strike(s,RingCutStrike(k.where[j],f.base),f.yaw);
+            const void* enemy=k.cut[j];
+            const float* ep=reinterpret_cast<const float*>(static_cast<const unsigned char*>(enemy)+kPosition);
+            me.ringFollow[i].obj=ObjRef::Of(enemy);
+            me.ringFollow[i].offset={k.where[j].x-ep[0],k.where[j].y-ep[1],k.where[j].z-ep[2]};
+            me.ringCutAt[i]=k.where[j];
+            const int frames=left+i*rb::kMarkStagger+6;
+            rb::proj::RingMark(enemy,k.where[j],frames,i);
+            unsigned char ref[32];
+            if(InSession() && EncodeNetRef(enemy,ref) && !netref::IsPlayer(ref))
+                SendCue(s,zwrb::Cue::ringMark,static_cast<std::uint16_t>(frames),{},{0.0f,0.0f,1.0f},0.0f,ref);
+        }
+    }
     if(o.ringBack) {
-        for(int i=0;i<me.marks.count;++i)Strike(s,rb::MarkBurst(rb::Arm::stars,i,me.markAt[i],f.base),f.yaw);
-        me.marks.Clear();
+        rb::proj::RingEnd(s);
+        for(int i=0;i<me.ringMarks.count;++i) {
+            Local::Follow& m=me.ringFollow[i];
+            rb::V3 at=me.ringCutAt[i];
+            if(m.obj && objref::Exists(m.obj)) {
+                const float* ep=reinterpret_cast<const float*>(m.obj.Obj()+kPosition);
+                at={ep[0]+m.offset.x,ep[1]+m.offset.y,ep[2]+m.offset.z};
+            }
+            Strike(s,rb::MarkBurst(rb::Arm::stars,i,at,f.base),f.yaw);
+            m.obj=WeakRef{};
+        }
+        me.ringMarks.Clear();
+    }
+    // R3: the arrays raised (shown, told when their count changes).
+    if(o.arrays!=me.arraysShown) {
+        me.arraysShown=o.arrays;
+        rb::proj::Arrays(s,o.arrays);
+        SendCue(s,zwrb::Cue::arrays,static_cast<std::uint16_t>(o.arrays));
     }
     const rb::V3 look=rb::LookDir(f.pitch,f.yaw);
     if(o.markLine && o.strikes) {
@@ -360,13 +429,19 @@ void Drive(unsigned char* s) noexcept {
     };
     if(o.firefly)bolt(rb::Arm::firefly,rb::Effect::firefly,rb::Add(rb::Add(f.pos,{0.0f,1.4f,0.0f}),look),look,kFireflySpeed,kFireflySize,
                       kFireflyLife,f.rangedBase);
-    if(o.salvo>0) {
+    if(o.salvo>0) {   // one bolt from each array, each at another of the nearest enemies (fewer: round again)
         Seek k;k.from=f.pos;
         VisitEnemiesOf(team,&SeekNear,&k);
-        for(int i=0;i<o.salvo;++i) {
+        for(int i=0;i<o.salvo && i<rb::kArraysMost;++i) {
             const rb::V3 from=rb::Add(f.pos,rb::ArrayOffset(i,f.yaw));
-            const rb::V3 dir=k.n ? rb::Unit(rb::Add(k.at[i%k.n],rb::Mul(from,-1.0f)),look) : look;
-            bolt(rb::Arm::septenary,rb::Effect::bolt,from,dir,kBoltSpeed,kBoltSize,kBoltLife,f.base);
+            const void* target=k.n ? k.best[i%k.n] : nullptr;
+            rb::proj::Fire(s,i,from,f.yaw,f.pitch,target,f.base*rb::proj::kBoltDamage);
+            if(!InSession())continue;
+            zwrb::Msg m;m.kind=zwrb::Kind::seek;m.s.arm=rb::Arm::septenary;m.index=static_cast<std::uint8_t>(i);
+            m.s.from=from;m.yaw=f.yaw;m.pitch=f.pitch;
+            unsigned char ref[32]{};
+            if(target && EncodeNetRef(target,ref) && !netref::IsPlayer(ref))std::memcpy(m.target,ref,sizeof(m.target));
+            if(MyRef(s,m.player))Send(m);
         }
     }
     me.q.Step([&](const rb::Hit& h){BlastAt(s,h,h.damage);rb::fx::OnHit(h);});
@@ -400,6 +475,16 @@ void ShowCue(const zwrb::Msg& m,const void* soldier) noexcept {
     case zwrb::Cue::stance: rb::fx::Stance(soldier,m.value!=0);break;
     case zwrb::Cue::slash: rb::fx::Slash(soldier,m.value,m.s.from,m.s.length);break;
     case zwrb::Cue::shot: rb::fx::Shot(m.s.from,m.s.dir,m.s.length);break;
+    case zwrb::Cue::twin: rb::proj::Twin(m.s.from,m.s.length,m.value);break;
+    case zwrb::Cue::ringReady: rb::proj::RingReady(m.s.from,m.s.length);break;
+    case zwrb::Cue::arrays: rb::proj::Arrays(soldier,m.value);break;
+    case zwrb::Cue::ringMark: {
+        NetResolved r{};
+        if(!ResolveNetRef(m.target,NetLife::live,&r) || !r.found || !r.obj.obj)break;
+        const float* p=reinterpret_cast<const float*>(static_cast<const unsigned char*>(r.obj.obj)+kPosition);
+        rb::proj::RingMark(r.obj.obj,{p[0],p[1]+1.5f,p[2]},m.value,m.value);
+        break;
+    }
     case zwrb::Cue::mark: {
         NetResolved r{};
         if(!ResolveNetRef(m.target,NetLife::live,&r) || !r.found || !r.obj.obj)break;
@@ -409,18 +494,25 @@ void ShowCue(const zwrb::Msg& m,const void* soldier) noexcept {
     }
     }
 }
-void Update(const CommandNetworkContext&,std::uint64_t) noexcept {
-    rb::fx::Tick();
+// A peer's ring flown round its player's copy (shown only: its cuts and bursts come as that machine's strikes).
+void FlyRemoteRings() noexcept {
     for(RemoteRing& r:rings) {
         if(!r.used)continue;
         void* owner=PlayerOfSlot(r.slot);
-        if(!owner || ++r.frame>rb::kRingFrames){r.used=false;continue;}
-        if(r.frame%rb::kRingEvery)continue;
+        if(!owner){r.used=false;continue;}
+        if(++r.frame>rb::kRingFrames){rb::proj::RingEnd(owner);r.used=false;continue;}
         const float* p=reinterpret_cast<const float*>(static_cast<unsigned char*>(owner)+kPosition);
-        const rb::V3 at=rb::RingAt(r.from,{p[0],p[1],p[2]},r.yaw,r.frame);
-        rb::Strike s;s.arm=rb::Arm::stars;s.effect=rb::Effect::ring;s.from=at;s.radius=rb::kRingRadius;
-        remoteQ.Push(s,static_cast<std::uint32_t>(r.slot));
+        rb::proj::RingMove(owner,rb::RingAt(r.from,{p[0],p[1],p[2]},r.yaw,r.frame));
     }
+}
+void FlyRemoteRingsGuarded() noexcept {
+    __try { FlyRemoteRings(); }
+    __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+void Update(const CommandNetworkContext&,std::uint64_t) noexcept {
+    rb::fx::Tick();
+    rb::proj::Step();
+    FlyRemoteRingsGuarded();
     remoteQ.Step([](const rb::Hit& h){ShowGuarded(h);});
 }
 bool Receive(std::uint32_t,const char* puid,const void* bytes,std::size_t size,std::uint64_t) noexcept {
@@ -433,12 +525,22 @@ bool Receive(std::uint32_t,const char* puid,const void* bytes,std::size_t size,s
         m.s.damage=0.0f;
         if(remoteQ.Push(m.s,static_cast<std::uint32_t>(who.slot)))rb::fx::OnStrike(m.s,who.player.obj,std::atan2(-m.s.dir.z,m.s.dir.x));
         break;
-    case zwrb::Kind::ring:
+    case zwrb::Kind::ring: {
         for(RemoteRing& r:rings)if(!r.used){r.used=true;r.slot=who.slot;r.frame=0;r.from=m.s.from;r.yaw=m.yaw;break;}
+        const float* p=reinterpret_cast<const float*>(static_cast<const unsigned char*>(who.player.obj)+kPosition);
+        rb::proj::RingStart(who.player.obj,rb::RingAt(m.s.from,{p[0],p[1],p[2]},m.yaw,0));
         break;
+    }
+    case zwrb::Kind::seek: {
+        const void* target=nullptr;
+        NetResolved r{};
+        if(!netref::IsNone(m.target) && ResolveNetRef(m.target,NetLife::live,&r) && r.found)target=r.obj.obj;
+        rb::proj::Fire(const_cast<void*>(who.player.obj),m.index,m.s.from,m.yaw,m.pitch,target,0.0f);
+        break;
+    }
     case zwrb::Kind::bolt:
-        FireBolt(const_cast<void*>(who.player.obj),m.s.from,m.s.dir,m.s.length,m.s.radius,
-                 m.s.effect==rb::Effect::firefly ? kFireflyLife : kBoltLife,0.0f,m.s.effect==rb::Effect::firefly);
+        if(m.s.effect!=rb::Effect::firefly)break;   // R3's bolts are `seek` (version 3)
+        FireBolt(const_cast<void*>(who.player.obj),m.s.from,m.s.dir,m.s.length,m.s.radius,kFireflyLife,0.0f,true);
         if(m.s.effect==rb::Effect::firefly) {
             const std::int32_t team=At<std::int32_t>(who.player.obj,kTeam);
             rb::fx::Firefly(m.s.from,m.s.dir,m.s.length,kFireflyLife,HitAlong(team,m.s.from,m.s.dir,m.s.length*static_cast<float>(kFireflyLife)));
@@ -452,6 +554,7 @@ void ResetNet() noexcept {
     remoteQ.Clear();
     for(RemoteRing& r:rings)r.used=false;
     rb::fx::Reset();
+    rb::proj::Reset();
 }
 }  // namespace
 

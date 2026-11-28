@@ -7102,6 +7102,15 @@
    ],
    "scripts": []
   },
+  "runeblade_proj": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
   "runeblade_weapons": {
    "labels": [
     "plugin-core",

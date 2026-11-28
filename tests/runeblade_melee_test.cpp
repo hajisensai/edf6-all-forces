@@ -116,7 +116,7 @@ void Stars() {
     int out=0,hits=0;bool back=false;
     for(int i=0;i<rb::kRingFrames+5 && !back;++i){o=rb::Step(m,f);out+=o.ringOut;hits+=o.strikes;back=o.ringBack;}
     Check(back && out==rb::kRingFrames,"back after its flight");
-    Check(hits==rb::kRingFrames/rb::kRingEvery,"hits each kRingEvery");
+    Check(hits==0,"its cuts are the runtime's (each enemy once, runeblade_proj_logic.h)");
     const rb::V3 home{5.0f,0.0f,0.0f};
     const rb::V3 start=rb::RingAt({0,0,0},home,0.0f,0),mid=rb::RingAt({0,0,0},home,0.0f,rb::kRingFrames/2),
                  end=rb::RingAt({0,0,0},home,0.0f,rb::kRingFrames);
