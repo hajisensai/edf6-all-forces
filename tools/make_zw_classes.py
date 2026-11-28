@@ -37,6 +37,7 @@ import sgo  # noqa: E402
 import vcobjects as vc  # noqa: E402
 sys.path.insert(0, HERE)
 import make_runeblade_fx as rune_fx  # noqa: E402
+import make_runeblade_look as rune_look  # noqa: E402
 
 OWNER = 'zwclass'   # pylib/ledger.py
 CONFIG = ('DEFAULTPACKAGE', 'CONFIG.SGO')
@@ -105,7 +106,7 @@ RUNEBLADE = CLASSES[1]
 
 def files_of(c: SoldierClass) -> list[str]:
     return ([c.battle(n) for n in range(1, APPEARANCES + 1)] + [c.menu(n) for n in range(1, APPEARANCES + 1)]
-            + [c.custom_color, c.npc(False), c.npc(True)] + (rune_fx.files() if c == RUNEBLADE else []))
+            + [c.custom_color, c.npc(False), c.npc(True)] + (rune_fx.files() + rune_look.files() if c == RUNEBLADE else []))
 
 
 # Every file this tool writes -> (what it is made from, its state). 'placeholder': the Ranger's model / colours stand in
@@ -116,6 +117,7 @@ ASSETS: dict[str, tuple[str, str]] = {
     **{c.custom_color: ('SoldierInit[0][5][0]', 'placeholder') for c in CLASSES},
     **{c.npc(leader): (NPC_TEMPLATE + ('_LEADER' if leader else ''), 'placeholder') for c in CLASSES for leader in (False, True)},
     **{rel: ('tools/make_runeblade_fx.py', 'generated') for rel in rune_fx.files()},   # drawn here: the class's own
+    **{rel: ('tools/make_runeblade_look.py', 'generated') for rel in rune_look.files()},   # its CAS: Ranger + Fencer melee
 }
 
 # The text keys (TEXTTABLE_STEAM.<LANG>.TXT_SGO; LANG as the game names them: CN traditional, SC simplified).
@@ -335,6 +337,11 @@ def build(root: str) -> dict[str, bytes]:
         for leader in (False, True):
             out[c.npc(leader)] = npc_sgo(game.read('OBJECT', NPC_TEMPLATE + ('_LEADER' if leader else '') + '.SGO'), c)
     out.update(rune_fx.build(game))
+    # the Rune Blade's bodies play its own CAS (the Fencer's melee states grafted in) and MAB (their clips' events)
+    look, clips = rune_look.build(game)
+    for rel in [RUNEBLADE.battle(n) for n in range(1, APPEARANCES + 1)] + [RUNEBLADE.npc(x) for x in (False, True)]:
+        out[rel] = rune_look.battle_sgo(out[rel], game.read, clips)
+    out.update(look)
     if set(out) != set(ASSETS):
         raise AssertionError('build and ASSETS disagree')
     return out

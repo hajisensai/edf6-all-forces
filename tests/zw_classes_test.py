@@ -81,7 +81,10 @@ for lang in zc.TEXT_LANGS:
 # files: every one registered as a placeholder, the paths SoldierInit writes map onto them
 check(set(zc.ASSETS) == {p for c in zc.CLASSES for p in zc.files_of(c)}, 'ASSETS is every file written')
 fx_files = set(rune_fx.files())
-check(all(state == 'placeholder' for rel, (_, state) in zc.ASSETS.items() if rel not in fx_files), 'models: placeholders')
+look_files = set(rl.files())
+check(all(state == 'placeholder' for rel, (_, state) in zc.ASSETS.items() if rel not in fx_files | look_files),
+      'models: placeholders')
+check(look_files <= set(zc.ASSETS) and all(zc.ASSETS[rel][1] == 'generated' for rel in look_files), 'runeblade CAS: generated')
 check(rl.bad_fx() == [], f'motions name unknown fx {rl.bad_fx()}')
 check(fx_files <= set(zc.ASSETS) and all(zc.ASSETS[rel][1] == 'generated' for rel in fx_files), 'rune fx: generated')
 for c in zc.CLASSES:
@@ -122,8 +125,16 @@ else:
         rune_fx.check(built[f'OBJECT/{rune_fx.out_arc(key)}'], key)
         check(dsgo.parse(built[f'OBJECT/{rune_fx.out_sgo(key)}']).root.get('xgs_scene_object_class') == 'FarEventObject',
               f'rune fx {key}: object class')
-    gaps = rl.missing_motions(vc.Game(game_root).read)
-    check(gaps == [], f'runeblade motions the stock CAS lacks: {gaps}')
+    gaps = rl.missing_motions(vc.Game(game_root).read, built[rl.CAS_OUT])
+    check(gaps == [], f'runeblade motions its CAS lacks: {gaps}')
+    import cas_legacy  # noqa: E402
+    import mab_legacy  # noqa: E402
+    rune_clips = [c.name for c in cas_legacy.cas_layout(built[rl.CAS_OUT]).canm.clips]
+    rune = zc.RUNEBLADE
+    for rel in [rune.battle(n) for n in range(1, zc.APPEARANCES + 1)] + [rune.npc(x) for x in (False, True)]:
+        am = dsgo.parse(built[rel]).root.get('animation_model')
+        check(am.items[1] == rl.CAS_APP and list(mab_legacy.mab_events(am.items[2].data)) == rune_clips,
+              f'{rel}: plays the Rune Blade CAS, its MAB a track per clip in clip order')
     for c in zc.CLASSES:
         for n in range(1, zc.APPEARANCES + 1):
             check(dsgo.parse(built[c.battle(n)]).root.get('xgs_scene_object_class') == c.factory,
