@@ -305,6 +305,64 @@ void Room() {
     for(int i=0;i<4;++i)r.Tap(kRight);
     const nv::HubEffects e=r.Tap(kConfirm);
     Check(e.pvp && !r.h.screen.open,"the 对战 card asks the 对战 pages");
+    Rig host;
+    host.hub.pvp=true;
+    const nv::HubEffects he=host.Tap(kSortie);
+    Check(he.sortie && !he.arm && !host.h.screen.open,"the room's host: Space is still the mission select");
+}
+
+// The room's guest (阶段 5): ≡ / Space / the button toggle 准备 and the screen stays; a 「房主选的关」 card opens the
+// mission select; the room's layout narrows the cards for the member column, which Build draws.
+bool Said(const View& v,const wchar_t* s) {
+    for(int i=0;i<v.layer[0].nt;++i)if(!std::wcscmp(v.layer[0].texts[i].s,s))return true;
+    return false;
+}
+void RoomGuest() {
+    Rig r;
+    r.hub.pvp=true;r.hub.guest=true;
+    r.hw.ready=L"READY";r.hw.unready=L"UNREADY";r.hw.sortie=L"SORTIE";r.hw.select=L"HOSTPICK";r.hw.hintArm=L"HINTARM";
+    r.hw.hint[nv::kHintSortie]=L"HINTSORTIE";
+    Check(nv::CardCount(r.hub,nv::kVehicleCards)==3+1+1+1,"the guest: a 对战 card and the host's mission card");
+    nv::HubEffects e=r.Tap(kSortie);
+    Check(e.arm && !e.sortie && r.h.screen.open,"Space: 准备, the screen stays");
+    e=r.Click((nv::geo::kSortie.x0+nv::geo::kSortie.x1)/2,(nv::geo::kSortie.y0+nv::geo::kSortie.y1)/2);
+    Check(e.arm && !e.sortie && r.h.screen.open,"the button: 准备 too");
+    View v;
+    nv::Build(r.h,r.hub,r.ps,r.w,r.hw,nullptr,&v);
+    Check(Said(v,L"READY") && !Said(v,L"SORTIE") && Said(v,L"HINTARM") && !Said(v,L"HINTSORTIE"),
+          "the button and the hint say 准备");
+    r.hub.armed=true;
+    nv::Build(r.h,r.hub,r.ps,r.w,r.hw,nullptr,&v);
+    Check(Said(v,L"UNREADY"),"armed: the button says 取消准备");
+    // from a drawer: 准备 without leaving it, nothing committed
+    r.Tap(kConfirm);
+    Check(r.h.drawer==nv::kWeapons,"a weapon drawer");
+    const int commits=r.weapons.commits;
+    e=r.Tap(kSortie);
+    Check(e.arm && r.h.drawer==nv::kWeapons && r.h.screen.open && r.weapons.commits==commits,"in a drawer: 准备, it stays open");
+    r.Tap(kCancel);
+    Check(r.h.drawer<0,"closed");
+    // the host's mission card: the last vehicle card
+    r.Tap(kDown);r.Tap(kDown);
+    for(int i=0;i<5;++i)r.Tap(kRight);
+    Check(nv::CardAt(r.hub,nv::kVehicleCards,r.h.index[nv::kVehicleCards]).special==nv::Special::select,"on the host's mission card");
+    Check(r.h.first[nv::kVehicleCards]==6-nv::VisibleOf(r.hub,nv::kVehicleCards),"the row scrolled by the room's window");
+    e=r.Tap(kConfirm);
+    Check(e.sortie && !r.h.screen.open,"the host's mission card: the mission select");
+    // the room's layout: the cards end before the member column; the panel drawn
+    Rig d;
+    d.hub.pvp=true;d.hub.guest=true;
+    Check(nv::geo::Card(nv::kVehicleCards,nv::VisibleOf(d.hub,nv::kVehicleCards)-1,true).x1<=crew::armory::roomview::geo::kMembers.x0,
+          "the room's cards leave the member column free");
+    crew::armory::roomview::Panel panel;
+    crew::armory::CopyText(panel.membersHead,crew::armory::kTextMost,L"MEMBERS");
+    d.hub.room=&panel;
+    nv::Build(d.h,d.hub,d.ps,d.w,d.hw,nullptr,&v);
+    Check(Said(v,L"MEMBERS"),"the member column drawn");
+    // a click on a room card hits by the room's layout
+    const skin::Rect c=nv::geo::Card(nv::kSquadCards,1,true);
+    d.Click(c.x0+5,c.y0+5);
+    Check(d.h.drawer==nv::kSquads,"a click on a room card opens it");
 }
 
 void Preview() {
@@ -390,6 +448,7 @@ int main() {
     Presets_();
     Typing();
     Room();
+    RoomGuest();
     Preview();
     Bars();
     RandomWalk();
