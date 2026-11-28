@@ -56,10 +56,10 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址均为 RVA。证据等级：**H** = �
 - 武器页的洞在预览钩子没装上（`InstallPreviewHooks` 失败）时仍然留着，洞里没有模型、露出 HQ 画面。L（代码推断，未处理）
 - 旧菜单单位页标题里的状态行（保存结果、生成器进度、房间同步、房主设置、PvP 等待）整备里还没有显示位置。
 
-## 6. 支援编成 / 载具页（阶段 3，`src/support_pages.h`）
+## 6. 支援编成 / 载具抽屉（阶段 3；数据与编辑 `src/support_edit_logic.h`，抽屉 `squad_view_logic.h` / `hardpoint_view_logic.h`）
 
 - 数据：打开整备时拷一份 `room_ui` 刚从 ini 读的 `roommenu::Menu`，两页共用（`sp::Model`）；编辑一律走 `room_menu.h`（`detail::Change`、`AddSoldier`、`Materialise`、挂载增删），与旧菜单同一套解析 / 校验。H（代码）
-- 保存：每页 `Commit` 只写**自己那页**改过的单位（`CollectSave` → `roomui::SaveItems` → 按页过滤），一次 `SaveSupportLoadouts`（全成或全不成），成功后 `StartVariantGeneration`，与预设切换同一路径（`armory.cpp SaveSupport`）。没有保存对话框：抽屉关闭（或切方案 / 存方案 / 撤销 / 出击之前，`armory_nav.h CommitView`）时提交，写不进就留在抽屉里并写明原因。方案是快照：当前与方案不同标「已修改」，由玩家「更新」或「另存」，可撤销。预设切换后两页从 ini 重读（`sp::Reload`）。H（代码；离线测试 `support_pages`）
+- 保存：每页 `Commit` 只写**自己那页**改过的单位（`CollectSave` → `roomui::SaveItems` → 按页过滤），一次 `SaveSupportLoadouts`（全成或全不成），成功后 `StartVariantGeneration`，与预设切换同一路径（`armory.cpp SaveSupport`）。没有保存对话框：抽屉关闭（或切方案 / 存方案 / 撤销 / 出击之前，`armory_nav.h CommitView`）时提交，写不进就留在抽屉里并写明原因。方案是快照：当前与方案不同标「已修改」，由玩家「更新」或「另存」，可撤销。预设切换后两页从 ini 重读（`sp::Reload`）。H（代码；离线测试 `support_edit_logic`）
 - 开火键列：喷气机 / 直升机等的挂载显示「随主武器循环」，坦克的显示「随主炮」，依据 `docs/multi-weapon-keys.md` 的默认 `key=0`（挂载跟主武器循环）。**M**：那份表里把部分挂载映射到额外键 3～6 / 副扳机的车型（派生种类 `<KIND>_K<key>`）在本页**没有区分**，仍显示默认文字。
 - 3D 视口：`room_ui.cpp DrivePreview` 每帧问 `armoryui::PreviewWanted`，变了才 `ShowPreview` / `SetViewPlacement`（相机为页面当前视角预设），否则 `HidePreview` + `ClearViewPlacement`。页面在视口处给 `Build` 留洞（`Hole`），模型在 3D 阶段画在所有 UI 之下。H（代码）；模型是否确实出现在洞里、位置 / 大小是否对：**L**（未实机）
 - 视口的限制（代码事实，H）：
@@ -75,7 +75,7 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址均为 RVA。证据等级：**H** = �
   - 房间协议 15 → **16**（`mod_room.h`）：v3 读者会整字拒收 v4，旧版客人的招募 / 掩护 / 开镜散布会退回本机 ini，所以旧版不能进房（全员同版本，AF_PROFILE 公告所需协议）。
   - 仍只是**显示**：客人本机的提前拒绝（`support_dispatch.cpp` `Request` 里 `SupportCfg().Enabled(index)`）和打击（strike）的停用检查仍读本机 ini；真正的裁决在房主。要把客人本机的提前拒绝也改成房主规则，需另改 `support_dispatch.cpp` 并补 `support_dispatch_test`。
   - 需实机确认：客人进房后 1–2 秒内面板从「等待」变为房主规则；房主改 ini 保存后客人面板跟着变；房主 `SupportPtScale=0` 时客人显示价格 0。
-- 小队页签（第 1/2/3 小队）：鼠标点击，或在士兵列表 / 士兵字段里按 A/D、右摇杆左右（`kAltPrev/kAltNext`，`SquadPage::Key`）切到上 / 下一小队的第一名士兵（循环）；单位列表里不响应。提示栏写明（`spSquadHintCentre/Details`）。Z / C 在单列页面上切换视角预设。H（代码）
+- 小队页签（第 1/2/3 小队）：鼠标点击，或按 A/D、右摇杆左右（`kAltPrev/kAltNext`，`squad_view_logic.h SquadView`）切到上 / 下一小队的第一名士兵（循环）。底栏键由抽屉的 `Hints` 给（`ui_chrome`）。视角预设由抽屉的视角按钮切换（`sp::Viewport::Cycle`）。H（代码）
 - 载具页「开火键」列（`sp::PylonFireKey`）：挂载码 1..10 对应的武器文件 `EDF6VC_<NAME>_<发数>.SGO` 按 `StoreSpecOfPrefix` 取 `StoreSpec::fireKey`；支援坦克上 3..6 显示「开火键 n：键盘键 / 手柄键」（本机 `VehicleFire<n>Key/Button`），其余显示「随主炮（切换键 切换弹种）」；战机（`jet_combat.cpp` 不看 fireKey）总是「随主武器（切换键）」，切换键 = `PlayerJetSwitchKey` / LB。目前 stores.inc 里挂载用的文件 fireKey 全是 0，所以实际都显示切换键。H（代码）
 - 游戏强制收走整备画面（失去输入 / 换画面 / 选关对象析构）时**写入**抽屉里的修改（`CommitEdits`，与关闭抽屉同一条提交路径，记日志）；写不进时修改留在页上不丢，下次打开在提示栏说明原因（`armoryEditsUnwritten`）。H（代码）
 - 状态条（`ar::StatusLines`，提示栏下最多 4 行，警告为红）：房间开始被挂起（`RoomSyncStartHeldLine`）、PvP 等待、上次保存结果、生成器状态（500 ms 读一次状态文件）、房间同步行、房主设置行。H（代码）

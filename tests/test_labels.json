@@ -260,8 +260,10 @@
   },
   "armory_look_logic": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
-    "plugin-native"
+    "plugin-native",
+    "plugin-net"
    ],
    "scripts": []
   },
@@ -7918,6 +7920,17 @@
    ],
    "scripts": []
   },
+  "support_edit_logic": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "support_entry": {
    "labels": [
     "plugin-core",
@@ -8002,17 +8015,6 @@
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-support"
-   ],
-   "scripts": []
-  },
-  "support_pages": {
-   "labels": [
-    "plugin-air",
-    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "plugin-net",

@@ -34,7 +34,7 @@
 - 保留：`room_menu.h` 数据模型与校验、`loadout_store`、`loadout_preset.h` / `armory_presets.cpp`、`weapon_equip.cpp`（GS+0x6E98 / +0x6E90 唯一写入）、`weapon_page_logic.h`（系列折叠、过滤、对比、NEW / UP 标记）、`room_sync`、`ui_gpu` / `ui_text` / `text_fit.h`、`room_preview`（含多视图）、`menu_callouts.h`（挂点投影）。
 - 替换：
   - `armory_logic.h` 的三列焦点状态机 → 新 `armory_nav.h`：枢纽卡片网格 + 一层抽屉的导航与按键状态机（纯逻辑，离线测）。
-  - `support_pages.h` 的行表 → 小队编队视图、载具挂点视图的纯逻辑（`squad_view_logic.h`、`hardpoint_view_logic.h`）。
+  - `support_pages.h` 的行表 → 小队编队视图、载具挂点视图的纯逻辑（`squad_view_logic.h`、`hardpoint_view_logic.h`）。（已完成：行表删掉，`support_pages.h` 只剩纯数据 / 编辑接口，改名 `support_edit_logic.h`。）
   - 保存模型 → `armory_edit.h`：编辑会话、撤销栈（支援部分快照为 ini 键表，武器部分快照为 6 兵种 × 槽位行名）、方案已修改判定（与方案快照比较）。
   - `worldmap_logic.h` 的聚堆 / 拆堆、↑↓ 剧情跳转、页签条 → 列表优先的选关模型（`mission_list_logic.h`），地图镜头跟随所选任务。瓦片、投影、航线、绘制管线保留。
   - 画面交接：一个通用的「插件拥有屏幕」状态机（`screen_owner_logic.h`），HQ / 房间 / 选关共用，取代 `ar::Handoff` 和 worldmap 的 Slide / Still 门。
