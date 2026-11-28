@@ -5,7 +5,9 @@
 //  - the throw: lighter faster, heavier slower, its energy growing with the mass (a car hits harder than an ant);
 //  - the impact: a free fall at the world's gravity is no impact, a stop from speed is one of that speed, a character's
 //    landing is one of the fall it landed with, two blows inside kImpactGapS count once, a thing at rest ends its flight;
-//  - the estimates: an insect's sphere of r 1.5 m comes to about 2 t.
+//  - the estimates: an insect's sphere of r 1.5 m comes to about 2 t;
+//  - a radial's mask: which of the team walk's objects it takes (a corpse, a vehicle no friend rides; never a player, a live
+//    friend, a friend's vehicle), the masks the wire accepts, the nearest kept when its list is full.
 // Exit code 1 when one fails. Built on request only:
 // cmake --build build --target gravity_check && build\gravity_check.exe
 #include "../src/gravity_logic.h"
@@ -123,7 +125,42 @@ void PrintCases() {
 }
 }  // namespace
 
+void RadialChecks() {
+    using namespace gravmath;
+    Expect(RadialMaskOk(kRadialEnemies) && RadialMaskOk(kRadialAll) && !RadialMaskOk(0) && !RadialMaskOk(8) &&
+           !RadialMaskOk(kRadialAll|16),"a mask names some of the three kinds and nothing else");
+    Expect(!RadialWalksTeams(kRadialEnemies) && RadialWalksTeams(kRadialCorpses) && RadialWalksTeams(kRadialVehicles) &&
+           RadialWalksTeams(kRadialAll),"the team walk only for corpses or vehicles (the enemies: their lock points)");
+    RadialSeen corpse;corpse.dead=true;
+    RadialSeen liveFriend;   // a live character the walk finds: a friend (an enemy is the lock points')
+    RadialSeen playerCorpse;playerCorpse.dead=true;playerCorpse.player=true;
+    RadialSeen livePlayer;livePlayer.player=true;
+    RadialSeen emptyVehicle;emptyVehicle.vehicle=true;
+    RadialSeen wreck;wreck.vehicle=true;wreck.dead=true;
+    RadialSeen friendVehicle;friendVehicle.vehicle=true;friendVehicle.friendAboard=true;
+    Expect(RadialWalkTakes(kRadialCorpses,corpse) && RadialWalkTakes(kRadialAll,corpse),"a corpse with the corpses");
+    Expect(!RadialWalkTakes(kRadialEnemies,corpse) && !RadialWalkTakes(kRadialVehicles,corpse),"a corpse not without them");
+    for(const unsigned char m:{kRadialEnemies,kRadialCorpses,kRadialVehicles,kRadialAll}) {
+        Expect(!RadialWalkTakes(m,liveFriend),"a live friend on foot never",m);
+        Expect(!RadialWalkTakes(m,playerCorpse) && !RadialWalkTakes(m,livePlayer),"a player never, dead or alive",m);
+        Expect(!RadialWalkTakes(m,friendVehicle),"a vehicle a friend rides never",m);
+    }
+    Expect(RadialWalkTakes(kRadialVehicles,emptyVehicle) && RadialWalkTakes(kRadialVehicles,wreck),"an empty vehicle, a wreck");
+    Expect(!RadialWalkTakes(kRadialCorpses,wreck) && !RadialWalkTakes(kRadialEnemies|kRadialCorpses,emptyVehicle),
+           "a vehicle only with the vehicles");
+    Expect(!RadialWalkTakes(0,corpse) && !RadialWalkTakes(8,emptyVehicle),"no mask, or an unknown one: nothing");
+    // The nearest kept: room first, then the farthest gives way to a nearer one.
+    float dist[3]={30.0f,10.0f,50.0f};
+    Expect(RadialSlot(dist,2,3,99.0f)==2,"room: appended whatever its distance");
+    Expect(RadialSlot(dist,3,3,20.0f)==2,"full: the farthest (50 m) gives way to 20 m");
+    Expect(RadialSlot(dist,3,3,50.0f)==-1 && RadialSlot(dist,3,3,60.0f)==-1,"full: none as far or farther taken");
+    Expect(RadialSlot(dist,0,0,1.0f)==-1,"a list of none takes nothing");
+    // What a radial cannot move: past the lift (gravity.cpp Radial: HoldCap 0).
+    Expect(HoldCap(kMostLiftKg+1.0f)==0.0f && HoldCap(40000.0f)>0.0f,"a 40 t tank pulled, past kMostLiftKg not");
+}
+
 int main() {
+    RadialChecks();
     CarryChecks();
     ThrowChecks();
     FlightChecks();

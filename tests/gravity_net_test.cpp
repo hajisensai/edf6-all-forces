@@ -3,8 +3,11 @@
 //    ID, a number not finite refused;
 //  - the grab inbox: a hold starts a grab and later holds carry it, a throw or a let-go ends it, a late hold of an ended
 //    grab or an older one of the same run is nothing, a throw of a grab never held still throws, a silent hold lets go,
-//    a new run (the sender restarted) starts over, peers apart.
+//    a new run (the sender restarted) starts over, peers apart;
+//  - version 5: a radial's mask (gravity_logic.h kRadial*) round trips, a radial without one or with an unknown bit is
+//    refused, any other kind's mask must be zero (on both ends).
 #include "../src/gravity_net_protocol.h"
+#include "../src/gravity_logic.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -108,7 +111,7 @@ void FlightChecks() {
     Check(in.Receive(1,MakeGrab(GrabKind::flight,7,1),1200)==GrabEvent::flight,"its flight's states follow");
     Check(in.Receive(1,MakeGrab(GrabKind::flight,7,2),1210)==GrabEvent::none,"a flight of another grab is nothing");
     Check(in.Receive(1,MakeGrab(GrabKind::hold,7,2),1300)==GrabEvent::started,"the next grab");
-    Grab radial=MakeGrab(GrabKind::radial,7,2);radial.goal[0]=30.0f;radial.goal[1]=-25.0f;
+    Grab radial=MakeGrab(GrabKind::radial,7,2);radial.goal[0]=30.0f;radial.goal[1]=-25.0f;radial.mask=gravmath::kRadialEnemies;
     Check(in.Receive(1,radial,1310)==GrabEvent::radial && in.Holding(1,1310),"a radial beside a hold leaves the hold");
     Check(in.Receive(1,MakeGrab(GrabKind::letGo,7,2),1400)==GrabEvent::letGo,"its let-go");
     Check(in.Receive(1,MakeGrab(GrabKind::flight,7,2),1410)==GrabEvent::none,"a flight of a grab let go is nothing");
@@ -126,13 +129,45 @@ void FlightChecks() {
     Check(Encode(flight,bytes,sizeof(bytes)) && Decode(bytes,sizeof(bytes),back) && back.kind==GrabKind::flight,"a flight round trip");
 }
 
+// Version 5: a radial says what it moves (gravity_logic.h kRadial*), the same on every machine.
+void MaskChecks() {
+    using namespace gravmath;
+    Check(kVersion==5,"GRVT / FGUN version 5 (the radial's mask)");
+    unsigned char bytes[kGrabWire];Grab back{};
+    Grab radial=MakeGrab(GrabKind::radial,7,3);radial.goal[0]=70.0f;radial.goal[1]=-16.0f;
+    const unsigned char masks[]={kRadialEnemies,kRadialCorpses,kRadialVehicles,kRadialEnemies|kRadialCorpses,kRadialAll};
+    bool ok=true;
+    for(const unsigned char m:masks) {
+        radial.mask=m;back=Grab{};
+        ok=ok && Encode(radial,bytes,sizeof(bytes)) && bytes[144]==m && Decode(bytes,sizeof(bytes),back) && back.mask==m;
+    }
+    Check(ok,"a radial's every mask round trips (byte 144)");
+    radial.mask=0;
+    Check(!Encode(radial,bytes,sizeof(bytes)),"a radial moving nothing is refused");
+    radial.mask=8;
+    Check(!Encode(radial,bytes,sizeof(bytes)),"a radial with an unknown kind of thing is refused");
+    radial.mask=kRadialAll;
+    Check(Encode(radial,bytes,sizeof(bytes)),"the black hole's radial encodes");
+    unsigned char copy[kGrabWire];
+    std::memcpy(copy,bytes,sizeof(copy));copy[144]=0;
+    Check(!Decode(copy,sizeof(copy),back),"a radial read with no mask is refused");
+    std::memcpy(copy,bytes,sizeof(copy));copy[144]=0x81;
+    Check(!Decode(copy,sizeof(copy),back),"a radial read with an unknown bit is refused");
+    Grab hold=MakeGrab(GrabKind::hold,7,4);
+    Check(Encode(hold,bytes,sizeof(bytes)) && bytes[144]==0,"a hold sends no mask");
+    hold.mask=kRadialEnemies;
+    Check(!Encode(hold,bytes,sizeof(bytes)),"a hold with a mask is refused");
+    hold.mask=0;Encode(hold,bytes,sizeof(bytes));bytes[144]=1;
+    Check(!Decode(bytes,sizeof(bytes),back),"a hold read with a mask is refused");
+}
+
 // EDF6Coop extension ABI 2: a hold and a flight go as state messages (unreliable, the newest kept), the rest reliable.
 void StateChecks() {
     unsigned char bytes[kGrabWire];
     const GrabKind kinds[]={GrabKind::hold,GrabKind::thrown,GrabKind::letGo,GrabKind::flight,GrabKind::radial};
     bool ok=true;
     for(const GrabKind kind:kinds) {
-        Grab g=MakeGrab(kind,7,1);if(kind==GrabKind::radial){g.goal[0]=30.0f;g.goal[1]=10.0f;}
+        Grab g=MakeGrab(kind,7,1);if(kind==GrabKind::radial){g.goal[0]=30.0f;g.goal[1]=10.0f;g.mask=gravmath::kRadialEnemies;}
         ok=ok && Encode(g,bytes,sizeof(bytes)) && GrabState(bytes,sizeof(bytes))==(kind==GrabKind::hold || kind==GrabKind::flight);
     }
     Check(ok,"a hold and a flight are states; a throw, a let-go, a radial are not");
@@ -166,6 +201,7 @@ int main() {
     WireChecks();
     InboxChecks();
     FlightChecks();
+    MaskChecks();
     StateChecks();
     // Two grabs of one thing: the same winner seen from both machines.
     Check(OtherOutranks(false,true,"0002b","0002a") && !OtherOutranks(true,false,"0002a","0002b"),"the host's grab wins, from both sides");
