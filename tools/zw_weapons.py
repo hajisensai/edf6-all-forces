@@ -511,6 +511,31 @@ CARBINE = {
 CARBINE_COLOR = [0.9, 0.6, 2.8, 1.0]   # blue-violet (the plan's RuneBlade colour (0.6, 0.4, 1), HDR-bright as Blazer's)
 NAME_KEYS = {'JA': 'name.ja', 'EN': 'name.en', 'CN': 'name.cn', 'KR': 'name.kr', 'SC': 'name.sc'}
 
+# The hand a weapon hangs on (ModelConstraint [0]). WeaponBase's ctor (0x68AF70..0x68AFA7) looks up that name plus its
+# owner weapon set's suffix (soldier_weapon_slot item [3], weapon set +0x30 -> InitParam +0x58, 0x58F50B) in the owner's
+# skeleton and keeps the bone at weapon +0xE88; the soldier's slot 5 (0x59B498 -> 0x68FD00) reads [+0xE88]+0xB0 every
+# frame, unchecked. Both new classes are the Ranger body (tools/make_zw_classes.py battle_sgo checks its one set's
+# suffix is none), so a weapon must name the full bone: the Fencer templates of the melee rows say 'arms' (the Fencer's
+# sets add '_r' / '_l'), which is no bone of p505_ranger.mdb (arms_r / arms_l): +0xE88 null, the mission start crashed
+# reading 0xB0 at 0x68FD28 (docs/feedback-1129-newclass-crash.md). The melee states are the Fencer's right set's
+# (tools/make_runeblade_look.py MELEE_R), so 'arms' becomes 'arms_r'.
+BODY_HANDS = ('arms_r', 'arms_l')            # the Ranger body's hand bones (tests/runeblade_weapons_test.py: in its MDB)
+SUFFIXED_HANDS = {'arms': 'arms_r'}          # a template's suffixed name -> the right hand of a set without suffix
+
+
+def hold_on_body(root: Node) -> None:
+    """ModelConstraint [0] as a bone of the Ranger body (BODY_HANDS); raises on a name it has no rule for."""
+    try:
+        mc = root.get('ModelConstraint')
+    except KeyError:
+        return   # no model to hang (Weapon_Accessory rows have none)
+    if not isinstance(mc, Node) or not mc.items or not isinstance(mc.items[0], str):
+        raise ValueError(f'ModelConstraint {dsgo.to_py(mc)}: not [bone, ...]')
+    hand = SUFFIXED_HANDS.get(mc.items[0], mc.items[0])
+    if hand not in BODY_HANDS:
+        raise ValueError(f'ModelConstraint [0] {mc.items[0]!r}: no bone of the Ranger body ({BODY_HANDS})')
+    mc.items[0] = hand
+
 
 def build_sgo(w: Weapon, template: bytes) -> bytes:
     """Its SGO from its template's stock one (a DSGO)."""
@@ -566,6 +591,7 @@ def build_sgo(w: Weapon, template: bytes) -> bytes:
             root.set('AmmoHitSizeAdjust', rune_mark(t.mark))
     else:
         raise ValueError(w.kind)
+    hold_on_body(root)
     return dsgo.compact(doc)
 
 

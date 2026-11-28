@@ -69,12 +69,62 @@ for n in zw.RUNE_MARKS.values():
           'apart from the drones / barrages / Andryusha')
     check(1.0 < zw.rune_mark(n) < 1.001, 'hit radius as good as 1.0')
 
+# the hand bone (zw.hold_on_body): the Fencer templates' suffixed 'arms' is no bone of the Ranger body, whose one weapon
+# set has no suffix (0x68AF70); a weapon without that bone has weapon +0xE88 null and 0x68FD28 reads 0xB0 at the mission
+# start (docs/feedback-1129-newclass-crash.md)
+import dsgo  # noqa: E402
+
+
+def _held(bone: str) -> dsgo.Node:
+    root = dsgo.Node([])
+    root.set('ModelConstraint', dsgo.Node([bone]))
+    return root
+
+
+for given, want in (('arms', 'arms_r'), ('arms_r', 'arms_r'), ('arms_l', 'arms_l')):
+    root = _held(given)
+    zw.hold_on_body(root)
+    check(root.get('ModelConstraint').items == [want], f'{given} -> {want}')
+for bad in ('armsFlip', 'backWeapon', 'te_r'):
+    try:
+        zw.hold_on_body(_held(bad))
+        refused = False
+    except ValueError:
+        refused = True
+    check(refused, f'{bad}: refused (no rule for it on the Ranger body)')
+nothing = dsgo.Node([])
+zw.hold_on_body(nothing)
+check(nothing.items == [], 'a row without ModelConstraint (Weapon_Accessory) untouched')
+
 # with the game: SGOs and text rows from the stock templates (CI has no game)
 game_root = gamedir.find()
 if game_root is None:
     print('runeblade_weapons: no game here, Root.cpk part skipped')
 else:
-    import dsgo  # noqa: E402
+    import make_zw_classes as zc  # noqa: E402
+    import mdb  # noqa: E402
+    # the bodies the new classes are built on: the player's (make_zw_classes.battle_sgo: the Ranger's battle SGO, its
+    # model kept) and the support NPC's (make_zw_classes.NPC_TEMPLATE, which loads the Rune Blade's npc_second melee row).
+    # Both have one weapon set without suffix: every weapon of class 4 / 5 hangs on one of their bones, the Fencer
+    # templates' too
+    def body_bones(rel: str) -> tuple[str, set[str]]:
+        body = dsgo.parse(cw.stock(game_root, rel)).root
+        check(dsgo.to_py(body.get('soldier_weapon_slot'))[0][3] == 0.0, f'{rel}: its weapon set has no suffix')
+        arc, mdb_name = dsgo.to_py(body.get('animation_model'))[0][:2]
+        rab = mdb.rab_read(cw.stock(game_root, 'OBJECT/' + arc.rsplit('/', 1)[1].upper()))
+        md = mdb.mdb_read(next(f for f in rab.files if f.name.lower() == mdb_name.lower()).data)
+        return mdb_name, {md.name_of(b.name) for b in md.bones}
+
+    for rel in ('OBJECT/P505_RANGER.SGO', f'OBJECT/{zc.NPC_TEMPLATE}.SGO'):
+        mdb_name, bones = body_bones(rel)
+        check(set(zw.BODY_HANDS) <= bones, f'BODY_HANDS {zw.BODY_HANDS} on {mdb_name}')
+        for w in zw.WEAPONS:
+            sgo = dsgo.parse(zw.build_sgo(w, cw.stock(game_root, f'WEAPON/{w.template.upper()}.SGO'))).root
+            try:
+                hand = sgo.get('ModelConstraint').items[0]
+            except KeyError:
+                continue
+            check(hand in bones, f'{w.id}: hangs on {hand!r}, no bone of {mdb_name} (weapon +0xE88 null, 0x68FD28)')
     table = dsgo.parse(cw.stock(game_root, 'WEAPON/WEAPONTABLE.SGO'))
     rows = cw._rows(table, 'WEAPON/WEAPONTABLE.SGO')
     ids = [r.items[0] for r in rows]
