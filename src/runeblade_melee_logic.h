@@ -216,6 +216,11 @@ struct Out {
     int arrays=0;            // R3's raised arrays
     int salvo=0;             // R3: fire this many bolts (arrays 0..salvo-1)
     bool firefly=false;      // R2: one round
+    // What the effects show (runeblade_fx.h; nothing of the hits): M1's cut this frame (its stage, 0 none), M2's charge
+    // (0 none, 1..3 its level), the dash / the fall moving this frame, M5's stance held.
+    int slash=0;
+    int lance=0;
+    bool dash=false,fall=false,stance=false;
     bool Push(const Strike& s) noexcept { if(strikes>=kOutStrikes || !Valid(s))return false; strike[strikes++]=s; return true; }
 };
 enum class Phase : std::uint8_t { idle,dive,lanceCharge,lanceDash,ringHold,smashCharge,smashFall,stance,arrays };
@@ -233,6 +238,8 @@ struct Machine {
 };
 
 inline void Reset(Machine& m) noexcept { m=Machine{}; }
+// M2's charge level for the effects: 1 below kLanceMin (no dash yet), 2 from it, 3 full.
+constexpr int LanceLevel(int frames) noexcept { return frames>=kLanceFull ? 3 : frames>=kLanceMin ? 2 : 1; }
 
 namespace detail {
 inline void Idle(Machine& m) noexcept { m.phase=Phase::idle; m.frames=0; }
@@ -276,13 +283,13 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
             o.Push(detail::At(Arm::daybreak,Effect::dive,f.pos,kDiveRadius,f.base*kDiveDamage));
             detail::Idle(m);
         } else if(++m.frames>kDiveMost)detail::Idle(m);
-        else {o.velocity=true;o.vel={0.0f,-kDiveSpeed,0.0f};}
+        else {o.velocity=true;o.vel={0.0f,-kDiveSpeed,0.0f};o.fall=true;}
         return o;
     case Phase::lanceDash:
         if(++m.frames>kLanceFrames) {
             o.Push(detail::At(Arm::firmament,Effect::burst,Add(f.pos,Mul(m.dashDir,1.5f)),kLanceBurst,f.base*kLanceBurstDamage));
             detail::Idle(m);
-        } else {o.velocity=true;o.vel=Mul(m.dashDir,m.dashSpeed);}
+        } else {o.velocity=true;o.vel=Mul(m.dashDir,m.dashSpeed);o.dash=true;}
         return o;
     case Phase::smashFall:
         if(!f.air) {
@@ -294,7 +301,7 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
             o.Push(s);
             detail::Idle(m);
         } else if(++m.frames>kSmashMost)detail::Idle(m);
-        else {o.velocity=true;o.vel={0.0f,-kSmashSpeed,0.0f};}
+        else {o.velocity=true;o.vel={0.0f,-kSmashSpeed,0.0f};o.fall=true;}
         return o;
     default: break;
     }
@@ -303,7 +310,7 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
     case Arm::daybreak:
         if(!pressed)break;
         if(f.air){m.phase=Phase::dive;m.frames=0;o.velocity=true;o.vel={0.0f,-kDiveSpeed,0.0f};m.comboStep=0;m.comboLeft=0;break;}
-        m.comboStep=m.comboStep%kComboStages+1;m.comboLeft=kComboWindow;
+        m.comboStep=m.comboStep%kComboStages+1;m.comboLeft=kComboWindow;o.slash=m.comboStep;
         if(m.comboStep==kComboStages) {   // stage 3: its trail stays 0.5 s across the front
             const V3 right=Right(f.yaw),centre=Add(Add(f.pos,V3{0.0f,1.0f,0.0f}),Mul(Flat(f.yaw),kTrailReach));
             Strike s=detail::At(Arm::daybreak,Effect::trail,Add(centre,Mul(right,-kTrailWidth*0.5f)),kTrailRadius,f.base*kTrailDamage);
@@ -314,7 +321,7 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
     case Arm::firmament:
         if(m.phase==Phase::idle && pressed){m.phase=Phase::lanceCharge;m.frames=0;}
         if(m.phase!=Phase::lanceCharge)break;
-        if(f.held){if(m.frames<kLanceFull)++m.frames;break;}
+        if(f.held){if(m.frames<kLanceFull)++m.frames;o.lance=LanceLevel(m.frames);break;}
         if(released && m.frames>=kLanceMin) {
             const float k=static_cast<float>(m.frames-kLanceMin)/static_cast<float>(kLanceFull-kLanceMin);
             m.dashDir=look;m.dashSpeed=kLanceSlow+(kLanceFast-kLanceSlow)*k;
@@ -352,7 +359,7 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
     case Arm::afterglow:
         if(m.phase==Phase::idle && pressed){m.phase=Phase::stance;m.frames=0;}
         if(m.phase!=Phase::stance)break;
-        if(f.held){if(m.frames<kDialTicks*kStanceTick)++m.frames;o.dial=m.frames/kStanceTick;break;}
+        if(f.held){if(m.frames<kDialTicks*kStanceTick)++m.frames;o.dial=m.frames/kStanceTick;o.stance=true;break;}
         if(m.frames/kStanceTick>=kDialTicks) {
             const V3 dir=Flat(f.yaw);
             Strike s=detail::At(Arm::afterglow,Effect::iaido,Add(f.pos,V3{0.0f,1.0f,0.0f}),kIaidoRadius,f.base*kIaidoDamage);
