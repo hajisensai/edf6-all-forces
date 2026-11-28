@@ -81,10 +81,10 @@ public:
         top_=0;filter_=-1;hoverKnown_=false;
         if(Slots()>0){
             pos_.row=detail::Clamp(row,0,Slots()-1);
-            page_->Relocate(&pos_,1);
+            page_->Relocate(&pos_);
             const int at=wlist::FindRowLine(page_->Lines(pos_),page_->Equipped(pos_.sub,pos_.row));
             if(at>=0)pos_.item=at;   // 再打开同一槽：也落在装着的那把上
-            page_->Relocate(&pos_,1);
+            page_->Relocate(&pos_);
             Follow();
         }
     }
@@ -92,7 +92,7 @@ public:
         if(Slots()<=0)return;
         page_->StartTyping();
         if(n>0)page_->Type(chars,n);
-        page_->Relocate(&pos_,1);
+        page_->Relocate(&pos_);
         filter_=-1;
         Follow();
     }
@@ -103,13 +103,13 @@ public:
         const int slots=Slots();
         if(slots<=0)return false;
         pos_.row=detail::Clamp(pos_.row,0,slots-1);
-        page_->Relocate(&pos_,1);
+        page_->Relocate(&pos_);
         if(page_->Typing()){
             if(in.ntyped>0)page_->Type(in.typed,in.ntyped<8 ? in.ntyped : 8);
             const bool cancel=press[kCancel];
             for(const int key:{kConfirm,kCancel,kBackspace})
-                if(press[key])page_->Key(pos_,1,key,in);
-            page_->Relocate(&pos_,1);
+                if(press[key])page_->Key(pos_,key);
+            page_->Relocate(&pos_);
             Follow();
             return cancel || press[kMouseRight];
         }
@@ -125,7 +125,7 @@ public:
         if(filter_<0)dcat+=(right ? 1 : 0)-(left ? 1 : 0);
         else filter_=detail::Clamp(filter_+(right ? 1 : 0)-(left ? 1 : 0),0,geo::kFilters-1);
         if(dcat)StepCategory(dcat>0 ? 1 : -1);
-        if(press[kJumpPrev] || press[kJumpNext]){page_->Key(pos_,1,press[kJumpNext] ? kJumpNext : kJumpPrev,in);filter_=-1;}
+        if(press[kJumpPrev] || press[kJumpNext]){page_->Key(pos_,press[kJumpNext] ? kJumpNext : kJumpPrev);filter_=-1;}
         if(press[kSearch]){page_->StartTyping();filter_=-1;}
         if(press[kStore] && filter_<0)page_->FavouriteAt(pos_);
         // 上下
@@ -151,7 +151,7 @@ public:
             else page_->ActAt(pos_);
         }
         if(press[kCancel] && filter_>=0){filter_=-1;took=true;}
-        page_->Relocate(&pos_,1);
+        page_->Relocate(&pos_);
         Follow();
         return took;
     }
@@ -289,7 +289,7 @@ private:
     void SetSlot(int slot) noexcept {
         if(slot==pos_.row)return;
         pos_.row=slot;pos_.item=0;top_=0;
-        page_->Relocate(&pos_,1);   // 换了槽：光标到这一槽的装备上
+        page_->Relocate(&pos_);   // 换了槽：光标到这一槽的装备上
     }
     void StepCategory(int d) {
         const std::vector<int> cats=page_->Categories(pos_);

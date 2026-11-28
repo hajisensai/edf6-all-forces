@@ -544,21 +544,11 @@ void FillWeaponTexts() noexcept {
     t.all=hudtext::Tr(Tx::armoryWpAll);
     t.search=hudtext::Tr(Tx::armoryWpSearch);
     t.owned=hudtext::Tr(Tx::armoryWpOwned);
-    t.equip=hudtext::Tr(Tx::armoryWpEquip);
     t.expand=hudtext::Tr(Tx::armoryWpExpand);
     t.collapse=hudtext::Tr(Tx::armoryWpCollapse);
-    t.favourite=hudtext::Tr(Tx::armoryWpFavourite);
-    t.source=hudtext::Tr(Tx::armoryWpSource);
-    t.showUnowned=hudtext::Tr(Tx::armoryWpShowUnowned);
-    t.favouritesOnly=hudtext::Tr(Tx::armoryWpFavOnly);
-    t.on=hudtext::Tr(Tx::armoryWpOn);
-    t.off=hudtext::Tr(Tx::armoryWpOff);
-    t.level=hudtext::Tr(Tx::armoryWpLevel);
     t.badgeNew=hudtext::Tr(Tx::armoryWpNew);
     t.badgeUp=hudtext::Tr(Tx::armoryWpUp);
     t.previewOther=hudtext::Tr(Tx::armoryWpPreviewOther);
-    t.useClass=hudtext::Tr(Tx::armoryWpUseClass);
-    t.useClassFailed=hudtext::Tr(Tx::armoryWpUseClassFailed);
     t.verdict[static_cast<int>(wlist::Verdict::notOwned)]=hudtext::Tr(Tx::armoryWpNotOwned);
     t.verdict[static_cast<int>(wlist::Verdict::capped)]=hudtext::Tr(Tx::armoryWpCapped);
     t.verdict[static_cast<int>(wlist::Verdict::wrongSlot)]=hudtext::Tr(Tx::armoryWpWrongSlot);
@@ -616,10 +606,10 @@ void WeaponsView(bool active) noexcept {
         ar::Pos at{};
         at.sub=wequip::CurrentClass(0);
         at.row=hub.section==ar::nav::kWeaponCards ? hub.index[ar::nav::kWeaponCards] : 0;
-        weaponsPage.Tick(at,0,true);
+        weaponsPage.Tick(at,false,true);
         return;
     }
-    weaponsPage.Tick(weaponView.At(),1,active && hub.drawer==ar::nav::kWeapons && state.popup==ar::Popup::none);
+    weaponsPage.Tick(weaponView.At(),true,active && hub.drawer==ar::nav::kWeapons && state.popup==ar::Popup::none);
 }
 bool openRoom=false;   // opened over the room (else the HQ)
 bool mapAsked=false;   // the mission select asked (the hub's sortie, Esc / B on the HQ's hub): room_ui opens it
