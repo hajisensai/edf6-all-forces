@@ -221,7 +221,7 @@ void ZoneEnd(ZoneRec& z) noexcept {
 // Every machine: each sees its fallout hulls die (ZwMadeHulls records every machine's copies) and keeps the zone's clock and
 // picture itself. The damage (`deal`: offline, or the host) stays one machine's: the host's blast is owned by the wreck, a
 // registered vehicle whose seat 0 is empty, so the room's hit rule judges it on the host and sends each guest player's hit
-// to that guest's machine (edf-coop-stable docs/net-re/damage.md 9.2 #7): the guests are hurt by it, not by a copy of it.
+// to that guest's machine (edf-coop-stable:docs/net-re/damage.md 9.2 #7): the guests are hurt by it, not by a copy of it.
 void Fallout(bool deal) noexcept {
     unsigned char* hulls[kHullsMost]{};int kinds[kHullsMost]{};
     const int n=ZwMadeHulls(hulls,kinds,kHullsMost);
