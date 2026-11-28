@@ -216,7 +216,7 @@ void ExplainPackRefusal(std::int64_t content,bool unread,const packs::Admission&
                         std::uint64_t repeatMs) noexcept {
     wchar_t text[512]{};
     if(unread || !packs::Explain(content,a,local,text,sizeof(text)/sizeof(text[0])))
-        swprintf_s(text,L"无法读取房间的任务包（内容编号）。\n\n请稍后重试，或请房主重新创建房间。");
+        swprintf_s(text,L"无法读取房间的任务包（内容编号）。\n\n请稍后重试，或请开房者重新创建房间。");
     char key[96]{};
     std::snprintf(key,sizeof(key),"room-pack;%lld;%s;%s;%d",static_cast<long long>(content),
                   unread ? "content-read-failed" : packs::Reason(a.verdict),a.host.id ? a.host.digest : "-",a.host.rows);
@@ -285,7 +285,7 @@ void JoinRoom(void* h,const JoinOptions* o,void* client,Callback cb) {
         wchar_t text[512]{};
         swprintf_s(text,L"这个房间是%ls版本的全军出击（房间协议 %lld），本机是房间协议 %lld。\n\n联机要求房间内所有人使用同一版本的全军出击，"
                    L"旧版本不能进房。请%ls后再加入。",other<kAllForcesRoomProtocol ? L"旧" : L"新",static_cast<long long>(other),
-                   static_cast<long long>(kAllForcesRoomProtocol),other<kAllForcesRoomProtocol ? L"让房主更新到与本机相同的版本" : L"把本机全军出击更新到房主的版本");
+                   static_cast<long long>(kAllForcesRoomProtocol),other<kAllForcesRoomProtocol ? L"让开房者更新到与本机相同的版本" : L"把本机全军出击更新到开房者的版本");
         notice::Post("room-protocol",L"全军出击：无法加入联机房间",text,0);
     }
 }

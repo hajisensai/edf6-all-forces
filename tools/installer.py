@@ -799,7 +799,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
                                                                        if rel.upper().startswith('WEAPON/')})
         turret = ({**turret[0], **handed}, turret[1])
         stock = files, skipped
-    print(tr('游骑兵的霰弹枪改成像突击步枪那样握持（原版霰弹枪与移植霰弹枪；只读 Root.cpk，不修改它）……',
+    print(tr('突击兵的霰弹枪改成像突击步枪那样握持（原版霰弹枪与移植霰弹枪；只读 Root.cpk，不修改它）……',
              'Making the Ranger hold shotguns like assault rifles (stock and ported shotguns; reads Root.cpk without changing it)...'))
     holds = make_stock_holds.build(game)
     root41 = find_edf41(game)
@@ -859,7 +859,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     call_weapons.install(game, weapons)
     # The new player classes' battle / menu SGOs and colour sets (plan-2026-11-28-new-classes: the SoldierInit the
     # plugin adds names them; their weapon rows came with the call weapons, their texts go on last: install_zw_texts)
-    print(tr('写入新兵种（载具手、刻印剑士）的战斗与菜单 SGO、配色（模型暂用游骑兵的占位）……',
+    print(tr('写入新兵种（载具手、刻印剑士）的战斗与菜单 SGO、配色（模型暂用突击兵的占位）……',
              'Writing the new classes\' (Vehicler, Rune Blade) battle and menu SGOs and colour sets (the Ranger\'s models '
              'stand in for now)...'))
     for path in make_zw_classes.install(game, make_zw_classes.build(game)):
@@ -883,7 +883,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('  跳过', '  Skipped'), obj, why)
     edf41_objects.install(game, objects41)
     outfits41, skipped_outfits = edf41_outfits.build(game, material_compat=material_compat)
-    print(tr('写入 EDF4.1 外观（游骑兵、空降兵、飞翼、剑兵各一套，作为新增外观；预先转换好，不需要装 4.1；'
+    print(tr('写入 EDF4.1 外观（突击兵、空袭兵、飞翼潜行兵、剑兵各一套，作为新增外观；预先转换好，不需要装 4.1；'
              f'不替换任何原版文件，在战前外观菜单里选「{edf41_outfits.ITEM_ZH}」才使用；'
              'EDF4.1 任务包里外观为「配合任务」或外观更改未解锁时默认使用）……',
              'Writing the EDF4.1 outfits (one each for the Ranger, Air Raider, Wing Diver and Fencer, as extra outfits; '
@@ -1446,7 +1446,7 @@ def write_loadout_files(game: str) -> bool:
         print(tr('写入', 'Writing'), written)
     cleanup_variants(game)   # before the pending list is cleared: what it names is still wanted this time
     for name in support_loadout.clear_pending(game, files):
-        print(tr('已生成联机时房主预设需要、本机缺少的文件', 'Generated a file an online host\'s presets needed and this machine lacked:'), name)
+        print(tr('已生成联机时开房者预设需要、本机缺少的文件', 'Generated a file an online host\'s presets needed and this machine lacked:'), name)
     return not errors
 
 
@@ -1495,7 +1495,7 @@ def write_menu_preview(game: str) -> bool:
     try:
         files = menu_preview.build(rootcpk.Game(game), game)
     except Exception as e:   # never stops the install: said, and the plugin logs the missing file
-        print(tr('！ 房间 3D 预览用的游骑兵菜单模型没有生成（预览将显示玩家的游骑兵）：',
+        print(tr('！ 房间 3D 预览用的突击兵菜单模型没有生成（预览将显示玩家的突击兵）：',
                  '! The Ranger menu model of the room\'s 3D preview was not generated (the preview shows the player\'s Ranger): ')
               + f'{type(e).__name__}: {e}')
         return False

@@ -43,40 +43,40 @@ RANGER_RIFLES: tuple[tuple[str, str], ...] = (
 # "改成拿玩家武器") is the rifle Ranger's soldier on its own model (pylib/xm_infantry.py STOCK: N601_COMMON_RANGER_AF,
 # whose first weapon is AiSoldierRifle01) and in X-Morph: Defense a machine-gun infantry: the Ranger's assault rifles.
 SERIES: tuple[tuple[str, str, str, int, tuple[tuple[str, str], ...]], ...] = (
-    ('rifle', '游骑兵·步枪', 'Ranger', 0, RANGER_RIFLES),
-    ('flame', '游骑兵·火焰', 'Ranger', 6, (
+    ('rifle', '突击兵·步枪', 'Ranger', 0, RANGER_RIFLES),
+    ('flame', '突击兵·火焰', 'Ranger', 6, (
         ('Burner', r'^Burner$'), ('Flamethrower', r'Flamethrower'), ('Flame Cannon', r'^(Flame|Magma) Cannon$'))),
-    ('rocket', '游骑兵·火箭', 'Ranger', 3, (
+    ('rocket', '突击兵·火箭', 'Ranger', 3, (
         ('Grant', r'^Grant '), ('Cascade', r'^Cascade '), ('Leopard', r'^Leopard '), ('Goliath', r'^Goliath '),
         ('Hornet', r'Hornet$'), ('Volcano', r'Volcano'), ('Ibis', r'^Ibis '))),
-    ('shotgun', '游骑兵·霰弹', 'Ranger', 1, (
+    ('shotgun', '突击兵·霰弹', 'Ranger', 1, (
         ('Slaughter', r'^Slaughter '), ('SGN', r'^SGN-'), ('Slugger Shot', r'^Slugger Shot'), ('Herring', r'Herring$'),
         ('Breacher', r'Breacher$'), ('Monsoon', r'^Monsoon'), ('Blazer', r'Blazer'), ('Buster Shot', r'^Buster Shot$'),
         ('Fracture', r'^Fracture$'))),
-    ('sniper', '游骑兵·狙击', 'Ranger', 2, (
+    ('sniper', '突击兵·狙击', 'Ranger', 2, (
         ('KFF', r'^KFF '), ('NP', r'^NP\d'), ('Flounder', r'^Flounder '), ('Lysander', r'Lysander'), ('Fang', r'Fang$'),
         ('Dunkel', r'^Dunkel '), ('Eagle', r'^Eagle '), ('Ptarmigan', r'^Ptarmigan '), ('Pylon', r'^Pylon '),
         ('Penetrator', r'^Penetrator'), ('Planet', r'^Planet '))),
-    ('lance', '翼人·长矛', 'WingDiver', 100, (
+    ('lance', '飞翼潜行兵·长矛', 'WingDiver', 100, (
         ('Power Lance', r'^Power Lance'), ('Dragoon Lance', r'^Dragoon Lance'),
         ('Multi Lance', r'^(Double|Triple|Twin) Lance'), ('Monster Lance', r'^Monster Lance$'))),
-    ('laser', '翼人·激光', 'WingDiver', 101, (
+    ('laser', '飞翼潜行兵·激光', 'WingDiver', 101, (
         ('Mag Blaster', r'Mag Blaster'), ('Destroyer Blaster', r'^Destroyer Blaster'), ('Reflectron', r'^Reflectron '),
         ('Spine Blaster', r'^Spine Blaster'))),
-    ('monster', '翼人·狙击', 'WingDiver', 104, (
+    ('monster', '飞翼潜行兵·狙击', 'WingDiver', 104, (
         ('Closed Laser', r'^Closed (Long )?Laser'), ('Bolt Shooter', r'^Bolt Shooter'), ('Monster', r'^Monster'),
         ('Raijin', r'^Raijin'), ('Cosmic Laser', r'^Cosmic Laser'))),
-    ('izuna', '翼人·雷链', 'WingDiver', 102, (
+    ('izuna', '飞翼潜行兵·雷链', 'WingDiver', 102, (
         ('Lightning Bow', r'^Lightning (Rapid )?Bow'),)),
-    ('thunderbow', '翼人·雷弓', 'WingDiver', 102, (
+    ('thunderbow', '飞翼潜行兵·雷弓', 'WingDiver', 102, (
         ('Thunder Crossbow', r'^Thunder Crossbow'),)),
-    ('cannon', '重装·重炮', 'Fencer', 204, (
+    ('cannon', '剑兵·重炮', 'Fencer', 204, (
         ('Hand Cannon', r'Hand Cannon$'), ('Cannon Shot', r'Cannon Shot$'), ('Canister Cannon', r'Canister Cannon$'))),
-    ('midcannon', '重装·中炮', 'Fencer', 203, (
+    ('midcannon', '剑兵·中炮', 'Fencer', 203, (
         ('Galleon', r'^Galleon '),)),
-    ('pilebanker', '重装·打桩', 'Fencer', 201, (
+    ('pilebanker', '剑兵·打桩', 'Fencer', 201, (
         ('Blasthole Spear', r'^Blasthole Spear'), ('Blast Twin Spears', r'^Blast Twin Spears'))),
-    ('fshotgun', '重装·霰弹', 'Fencer', 203, (
+    ('fshotgun', '剑兵·霰弹', 'Fencer', 203, (
         ('Dexter', r'^Dexter Automatic Shotgun'),)),
     ('xminfantry', 'X-Morph 步兵', 'Ranger', 0, RANGER_RIFLES),
 )

@@ -24,7 +24,6 @@ namespace nav=crew::armory::nav;
 struct Words {
     const wchar_t* title=L"Weapons";
     const wchar_t* subtitle=L"%ls · %ls";        // 兵种名、槽名（Texts::slotFormat）
-    const wchar_t* preview=L"";                  // 3D 面板的说明
     const wchar_t* source=L"Source";
     const wchar_t* ownedOnly=L"Owned only";
     const wchar_t* favourites=L"Favourites";
@@ -196,8 +195,6 @@ public:
                   (geo::kPreviewPanel.y0+geo::kPreviewPanel.y1)/2-14,24,skin::kTextDim,Align::centre,false,
                   geo::kPreviewPanel.W()-40);
         }
-        b.Say(words_->preview,geo::kPreviewPanel.x0+16,geo::kPreviewPanel.y0+10,20,skin::kTextDim,Align::left,false,
-              geo::kPreviewPanel.W()-32);
         skin::Panel(&b.quads,geo::kDrawer);
         // 标题（armory_nav.h DrawHeading：侧抽屉的标题区）、兵种 · 槽、槽芯片、搜索框
         const int slots=Slots();

@@ -25,7 +25,7 @@
 // member's play reaches (its catalog, its equipped call weapons, PreloadMode applied), p= the room's set as this member
 // last saw it (its n= and every other member's). The host's p= is what every member preloads at the mission's sync
 // (preload::AtSync): the set must be the same on every machine, a body one machine lacks is an object it cannot make.
-// The support rules (2026-11-24, docs/armory-re.md §6「房主规则」): whether a support may be called (SupportDisabled) is
+// The support rules (2026-11-24, docs/armory-re.md §6「开房者规则」): whether a support may be called (SupportDisabled) is
 // the host's rule (support_dispatch.cpp Plan refuses by the host's SupportCfg), and the pt a call costs is its pt times
 // the host's SupportPtScale (support_points.cpp: the host keeps the pool). So a guest's 整备 support page shows the host's:
 // the word carries the host's SupportDisabled mask (d=, SupportConfig::disabled, 1..16 upper-case hex digits) and its

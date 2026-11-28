@@ -86,7 +86,7 @@ ac = constants(armory)
 arrays = {name: bytes(int(b, 16) for b in re.findall(r'0x([0-9A-Fa-f]{2})', body))
           for name, body in re.findall(r'const unsigned char (k\w+Sig)\[\]=\{([^}]*)\};', armory, re.S)}
 uses = re.findall(r'\{(k\w+|0x[0-9A-Fa-f]+),(k\w+Sig),sizeof\(\2\)\}', armory)
-check(len(arrays) == 3 and sorted(n for _, n in uses) == sorted(arrays),
+check(len(arrays) == 4 and sorted(n for _, n in uses) == sorted(arrays),
       f'every armory.cpp signature array is checked once: {sorted(arrays)}, {uses}')
 for rva_text, name in uses:
     rva = int(rva_text, 16) if rva_text.startswith('0x') else ac[rva_text]
@@ -98,6 +98,11 @@ for slot, vtable, cls in (('kHqDrawSlot', 0x1804DD8, 'HUiHQMain'), ('kRoomDrawSl
     check(qword(ac[slot]) - base == ac['kStockDraw'], f'{slot} holds {qword(ac[slot]) - base:#x}, not HUiBase::Draw')
     check(f'{vtable:#X}'.replace('0X', '0x') in armory, f'armory.cpp names the vtable {vtable:#x}')
 check(ac['kStockDraw'] == 0x7FA970 and img[0x7FA970:0x7FA975] == bytes.fromhex('48895c2418'), 'HUiBase::Draw 0x7FA970')
+# DrawOver leaves the screen's own draw out under 整备 but for its first step: [+0x15D] = [+0x15C], right after the
+# prologue of the same function (0x7FA970 + 0x30), the offsets armory.cpp writes.
+check(ac['kShown'] == 0x15C and ac['kShownDrawn'] == 0x15D and
+      arrays['kDrawnSig'][3:5] == bytes([0x5C, 0x01]) and arrays['kDrawnSig'][12:14] == bytes([0x5D, 0x01]),
+      'kDrawnSig copies [rcx+0x15C] to [rcx+0x15D], the two offsets armory.cpp names')
 # The same vtables room_ui.cpp hooks OnUpdate / the destructor in (slot 1).
 rc = constants(source('room_ui.cpp'))
 check(rc['kHqSlot'] == ac['kHqDrawSlot'] - 8 and rc['kRoomSlot'] == ac['kRoomDrawSlot'] - 8,

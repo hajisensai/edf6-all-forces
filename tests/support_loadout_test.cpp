@@ -60,7 +60,7 @@ int main() {
                                L"pilebanker#715:773+aHandGrenade01",L"pilebanker#123456:773",
                                L"pilebanker#７１５:７７３",L"pilebanker#715:7²",L"pilebanker#715:773*２"};
     for(const wchar_t* text:badHands){p=Preset(text,4,&ok,why);Check(!ok && p.count==0 && why[0],"a malformed hand refused whole, the reason named");}
-    p=Preset(L"rifle#715:773",4,&ok,why);Check(!ok && std::wcsstr(why,L"重装"),"hands on a Ranger: only a Fencer takes them");
+    p=Preset(L"rifle#715:773",4,&ok,why);Check(!ok && std::wcsstr(why,L"剑兵"),"hands on a Ranger: only a Fencer takes them");
     p=Preset(L"pilebanker#715:773,rifle",12,&ok);
     {SupportLoadout l=PresetLoadout(p);
      Check(PresetHandsFor(p,l,0)==FencerHands{715,773} && !PresetHandsFor(p,l,1).On(),"a seat's hands");

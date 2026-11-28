@@ -418,7 +418,7 @@ void LoadConfig() noexcept {
     Log("CONFIG enemyControl=%d",n.enemyControl);
     Log("CONFIG rangePlace=%d all=%d",n.rangePlace,n.rangePlaceAll);
     Log("CONFIG roomLoadout=%d preSync=%d key=0x%X button=0x%X",n.roomLoadout,n.roomPreSync,n.roomLoadoutKey,n.roomLoadoutButton);
-    Log("CONFIG hqAutoMissionSelect=%d",n.hqAutoMissionSelect);
+    Log("CONFIG autoSortiePrep=%d",n.autoSortiePrep);
     Log("CONFIG allClassesRide=%d",n.allClassesRide);
     Log("CONFIG stockStores=%d seatSwitch=%d nextKey=0x%X numberKeys=%d button=0x%X pilot=%d online=%d list=%d",n.stockStores,n.seatSwitch,
         n.seatNextKey,n.seatNumberKeys,n.seatButton,n.seatPilot,n.seatSwitchOnline,n.seatList);

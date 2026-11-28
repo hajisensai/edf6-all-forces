@@ -205,6 +205,8 @@ void Texts() {
         GenerateStatus s;s.state=GenerateState::failed;wcscpy_s(s.message,L"boom");
         Expect(GenerateLine(s,out,kLineMost) && Has(out,L"boom"),"generator failure with its message");
         s.state=GenerateState::idle;Expect(!GenerateLine(s,out,kLineMost) && !out[0],"idle: no line");
+        s.state=GenerateState::ok;wcscpy_s(s.message,L"none needed");
+        Expect(!GenerateLine(s,out,kLineMost) && !out[0],"done: no 「文件就绪」 line (2026-11-29)");
         Expect(Same(Title(true),hudtext::Tr(Tx::roomTitleUnsaved)) && Same(Title(false),hudtext::Tr(Tx::roomTitle)),"title");
     }
     hudtext::Use(hudtext::Lang::zhCN);
@@ -378,13 +380,13 @@ void Save() {
 }
 }  // namespace
 
-// The HQ's mission select opened by itself: once per HQ object, only with the HQ the input owner and the F2 menu down.
+// 出击准备 opened by itself (AutoSortiePrep): once per HQ / room object, only with the screen the input owner and nothing of ours up.
 void AutoOpen() {
-    Expect(AutoOpenDue(true,false,true,false),"a fresh HQ the input owner, the menu down: opened");
-    Expect(!AutoOpenDue(false,false,true,false),"HqAutoMissionSelect / Enabled off: never");
-    Expect(!AutoOpenDue(true,true,true,false),"this HQ object tried already (opened, or a step failed): never again");
-    Expect(!AutoOpenDue(true,false,false,false),"something of the game's over the HQ (opening, notice, sub-screen, transition): waited");
-    Expect(!AutoOpenDue(true,false,true,true),"the F2 menu up or its key still held: waited");
+    Expect(AutoOpenDue(true,false,true,false),"a fresh HQ / room the input owner, nothing of ours up: opened");
+    Expect(!AutoOpenDue(false,false,true,false),"AutoSortiePrep / Enabled off: never");
+    Expect(!AutoOpenDue(true,true,true,false),"this screen object tried already (opened, then closed by the player): never again");
+    Expect(!AutoOpenDue(true,false,false,false),"something of the game's over the screen (opening, notice, sub-screen, transition): waited");
+    Expect(!AutoOpenDue(true,false,true,true),"整备 / the 对战 pages up or a key still held: waited");
     Expect(!AutoOpenDue(true,false,false,true) && !AutoOpenDue(false,true,false,true),"nothing due: never");
 }
 

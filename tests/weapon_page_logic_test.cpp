@@ -127,7 +127,7 @@ public:
 wpage::Texts MakeTexts() {
     wpage::Texts t;
     t.name=L"武器";
-    t.cls[0]=L"游骑兵";t.cls[1]=L"翼装";t.cls[2]=L"空袭";t.cls[3]=L"剑士";t.cls[4]=L"载具手";t.cls[5]=L"刻印剑士";
+    t.cls[0]=L"突击兵";t.cls[1]=L"翼装";t.cls[2]=L"空袭";t.cls[3]=L"剑士";t.cls[4]=L"载具手";t.cls[5]=L"刻印剑士";
     t.slotFormat=L"槽位 %d";
     t.empty=L"（空）";t.notReady=L"未载入";t.noWeapons=L"没有武器";t.all=L"全部";t.search=L"搜索";
     t.owned=L"持有";t.previewOther=L"只显示当前兵种";

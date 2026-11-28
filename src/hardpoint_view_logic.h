@@ -2,7 +2,7 @@
 // 整备的「载具 / 机甲」抽屉（设计稿 Vehicle.dc.html）：左边分组列表（机甲单独放最前，不再藏在「我召唤的·机甲」里；我召唤的、
 // 战机、地面载具、乘员；已改 / 本房间禁用标记），中间 3D 与挂点图（挂点位置用 menu_callouts 的骨骼投影，按编号标在模型上；
 // 投影不到时机甲按位置示意、战机列在右边，并写明），下面载重条，右边这台的挂点 / 项目列表（编号与图上一致）和所选项的字段。
-// 数据与规则全在 support_edit_logic.h 的 VehicleEdit（项目、字段、编辑、保存批次、3D 规格、CalloutSpots、联机时房主规则），
+// 数据与规则全在 support_edit_logic.h 的 VehicleEdit（项目、字段、编辑、保存批次、3D 规格、CalloutSpots、联机时开房者规则），
 // 这里只是抽屉的光标、3D 视口（Viewport）与画面；标题区是 armory_nav.h 的 DrawHeading。
 //
 // 键位（抽屉外壳 armory_nav.h 管预设、Ctrl+Z、出击、关闭）：

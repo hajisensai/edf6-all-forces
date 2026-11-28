@@ -777,7 +777,7 @@ bool RangeEnemyRequestNotice(std::uint32_t request,support_net::RequestStatus st
     switch(status) {
     case support_net::RequestStatus::accepted:break;
     case support_net::RequestStatus::active:text=L"全员已创建并登记，已启用原生联机同步";result=kDebugSpawnDone;break;
-    case support_net::RequestStatus::refused:text=L"房主或成员拒绝生成（测试场、资源加载或版本不一致：旧版本只认敌人行）";result=kDebugSpawnRefused;break;
+    case support_net::RequestStatus::refused:text=L"开房者或成员拒绝生成（测试场、资源加载或版本不一致：旧版本只认敌人行）";result=kDebugSpawnRefused;break;
     case support_net::RequestStatus::timeout:text=L"成员加载或生成确认超时，已取消并回滚本次生成";result=kDebugSpawnFailed;break;
     case support_net::RequestStatus::cancelled:text=L"成员生成失败，本次生成已回滚";result=kDebugSpawnFailed;break;
     case support_net::RequestStatus::interrupted:text=L"联机参与者或连接已变化，本次生成中断";result=kDebugSpawnFailed;break;

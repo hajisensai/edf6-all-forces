@@ -177,9 +177,9 @@ class DriverTest(unittest.TestCase):
                 drive.run_options(bad)
 
     def test_hq_keeps_the_hq_menu(self):
-        self.assertEqual(drive.run_options(['--hq'])[1]['ini'], ('HqAutoMissionSelect=0',))
-        self.assertEqual(drive.run_options(['--hq', '--ini', 'A=1'])[1]['ini'], ('A=1', 'HqAutoMissionSelect=0'))
-        self.assertEqual(drive.run_options(['--hq', '--ini', 'HqAutoMissionSelect=1'])[1]['ini'], ('HqAutoMissionSelect=1',))
+        self.assertEqual(drive.run_options(['--hq'])[1]['ini'], ('AutoSortiePrep=0',))
+        self.assertEqual(drive.run_options(['--hq', '--ini', 'A=1'])[1]['ini'], ('A=1', 'AutoSortiePrep=0'))
+        self.assertEqual(drive.run_options(['--hq', '--ini', 'AutoSortiePrep=1'])[1]['ini'], ('AutoSortiePrep=1',))
         self.assertEqual(drive.run_options(['--ini', 'A=1'])[1]['ini'], ('A=1',))
 
     def test_cycle_command_text(self):

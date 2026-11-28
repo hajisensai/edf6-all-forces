@@ -63,14 +63,14 @@ PENDING = 'EDF6VehicleCrew.variants_pending.txt'   # src/support_variants.cpp No
 
 # src/support_loadout.h kSupportKindNames, in SupportWeapon order, with src/support_soldier.cpp kBodies' templates.
 KINDS: tuple[tuple[str, str, str], ...] = (
-    ('rifle', '游骑兵·步枪', 'N601_COMMON_RANGER_AF'), ('flame', '游骑兵·火焰', 'N601_COMMON_RANGER_FL'),
-    ('rocket', '游骑兵·火箭', 'N601_COMMON_RANGER_RL'), ('shotgun', '游骑兵·霰弹', 'N601_COMMON_RANGER_SG'),
-    ('sniper', '游骑兵·狙击', 'N601_COMMON_RANGER_SN'),
-    ('lance', '翼人·长矛', 'N606_AIPALEWING_LANCE'), ('laser', '翼人·激光', 'N606_AIPALEWING_LR'),
-    ('monster', '翼人·狙击', 'N606_AIPALEWING_MS'), ('izuna', '翼人·雷链', 'N606_AIPALEWING_IZN'),
-    ('thunderbow', '翼人·雷弓', 'N606_AIPALEWING_TB'),
-    ('cannon', '重装·重炮', 'N607_AIHEAVYARMOR_SC'), ('midcannon', '重装·中炮', 'N607_AIHEAVYARMOR_SMC'),
-    ('pilebanker', '重装·打桩', 'N607_AIHEAVYARMOR_SP'), ('fshotgun', '重装·霰弹', 'N607_AIHEAVYARMOR_SSG'),
+    ('rifle', '突击兵·步枪', 'N601_COMMON_RANGER_AF'), ('flame', '突击兵·火焰', 'N601_COMMON_RANGER_FL'),
+    ('rocket', '突击兵·火箭', 'N601_COMMON_RANGER_RL'), ('shotgun', '突击兵·霰弹', 'N601_COMMON_RANGER_SG'),
+    ('sniper', '突击兵·狙击', 'N601_COMMON_RANGER_SN'),
+    ('lance', '飞翼潜行兵·长矛', 'N606_AIPALEWING_LANCE'), ('laser', '飞翼潜行兵·激光', 'N606_AIPALEWING_LR'),
+    ('monster', '飞翼潜行兵·狙击', 'N606_AIPALEWING_MS'), ('izuna', '飞翼潜行兵·雷链', 'N606_AIPALEWING_IZN'),
+    ('thunderbow', '飞翼潜行兵·雷弓', 'N606_AIPALEWING_TB'),
+    ('cannon', '剑兵·重炮', 'N607_AIHEAVYARMOR_SC'), ('midcannon', '剑兵·中炮', 'N607_AIHEAVYARMOR_SMC'),
+    ('pilebanker', '剑兵·打桩', 'N607_AIHEAVYARMOR_SP'), ('fshotgun', '剑兵·霰弹', 'N607_AIHEAVYARMOR_SSG'),
     # The X-Morph infantry: the installer's own bodies (EDF6VC_XM_SMALL_INFANTRY[_LEADER].SGO), not a Root.cpk template.
     ('xminfantry', 'X-Morph 步兵', 'EDF6VC_XM_SMALL_INFANTRY'),
     # The new classes' support soldiers: make_zw_classes.py's own bodies (EDF6VC_ZW_*[_LEADER].SGO), no looks.
@@ -199,14 +199,14 @@ def ascii_number(t: str, most: int) -> bool:
 def hands(text: str, k: str) -> tuple[int, int]:
     """A preset's #R:L for kind `k` as the plugin reads it (ParseSupportPreset, HandsFit): (right, left) weapon rows."""
     if KIND_CLASS[k] != 2:
-        raise Invalid(tr('只有重装兵能指定左右手武器：#', 'only a Fencer takes its two hands: #') + text)
+        raise Invalid(tr('只有剑兵能指定左右手武器：#', 'only a Fencer takes its two hands: #') + text)
     right, colon, left = text.partition(':')
     ok = colon and all(ascii_number(t.strip(), 5) for t in (right, left))
     if not ok:
         raise Invalid(tr('左右手应为 #右手行号:左手行号（武器表行号）：#', 'the hands are #RIGHT:LEFT (weapon table rows): #') + text)
     r, l = int(right.strip()), int(left.strip())
     if not fencer_hand(r) or not fencer_hand(l):
-        raise Invalid(tr('不是重装兵的手持武器（武器表 200-205 类）：#', 'not a Fencer hand weapon (weapon table 200-205): #') + text)
+        raise Invalid(tr('不是剑兵的手持武器（武器表 200-205 类）：#', 'not a Fencer hand weapon (weapon table 200-205): #') + text)
     return r, l
 
 
@@ -216,7 +216,7 @@ def pack(text: str, k: str) -> str:
     if row is None:
         raise Invalid(tr(f'未知或不支持的背包武器：{text.strip()}', f'unknown or unsupported backpack weapon: {text.strip()}'))
     if row[2] != KIND_CLASS[k]:
-        raise Invalid((tr('重装兵没有背包武器：', 'Fencers carry no backpack weapon: ') if KIND_CLASS[k] == 2 else
+        raise Invalid((tr('剑兵没有背包武器：', 'Fencers carry no backpack weapon: ') if KIND_CLASS[k] == 2 else
                        tr('背包武器与兵种不符：', 'the backpack weapon does not fit the class: ')) + text.strip())
     return row[1]
 
@@ -1240,7 +1240,7 @@ def preset_help() -> str:
     return tr('  写法：兵种[@主色[:副色]][#右手:左手][*人数]，逗号分隔，按座位顺序，每 4 人第一位是队长。\n'
               f'  兵种：{kinds}\n'
               '  颜色：6 位十六进制 RRGGBB（如 1E3A8A），X = 保留原色；例：lance@1E3A8A*4,cannon*4,rifle@X:FFFFFF*4\n'
-              '  重装兵左右手：#右手行号:左手行号（武器表行号，任意重装手持武器），例：pilebanker#715:773*4（爆破长枪 + 德克斯特霰弹：冲跳）\n'
+              '  剑兵左右手：#右手行号:左手行号（武器表行号，任意重装手持武器），例：pilebanker#715:773*4（爆破长枪 + 德克斯特霰弹：冲跳）\n'
               '  直接回车 = 不改；输入 - = 清除（恢复该单位默认兵员）。',
               '  Write CLASS[@MAIN[:SECOND]][#RIGHT:LEFT][*COUNT], comma separated, in seat order; the first of every 4 leads them.\n'
               f'  Classes: {kinds}\n'

@@ -1,7 +1,7 @@
 #pragma once
 // 整备的房间版（设计稿 Room.dc.html，docs/plan-2026-11-28-armory-redesign.md 阶段 5）：右边成员列（每人一行：名字、兵种、
 // 准备 / 模型生成中 / 还在配，点的颜色同稿：绿已准备、琥珀忙、灰还在配、红坏了；本机一行描橙边），下面「开始条件」面板
-// （房主开始闸门 room_sync_logic.h HoldOf 的原话，缺谁写谁），中间卡片下面「房主规则」只读面板（价格倍率、禁用的支援）。
+// （开房者开始闸门 room_sync_logic.h HoldOf 的原话，缺谁写谁），中间卡片下面「开房者规则」只读面板（价格倍率、禁用的支援）。
 // 纯数据与画法：成员由 room_sync.h RoomMembers 给（运行时转成这里的 Member），文字由运行时给（hudtext），这里不碰
 // 游戏、不碰 Coop。准备键本身在 armory_nav.h（HubEffects::arm，客人的 ≡ / Space / 顶栏按钮）。
 #include "armory_logic.h"

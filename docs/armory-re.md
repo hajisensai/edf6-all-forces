@@ -12,7 +12,7 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址均为 RVA。证据等级：**H** = �
 | `ui::HUiRoom`（联机房间） | `0x180AC40` | `0x180AC50` | `HUiBase::Draw 0x7FA970` | H |
 
 - vtable 由 RTTI 确认（`vtable[-1]` 的 CompleteObjectLocator → `.?AVHUiHQMain@ui@@` / `.?AVHUiRoom@ui@@`），离线审计 `tests/armory_native_audit.py`（ctest `armory_native`，`EDF6_NATIVE_DLL`）逐项核对本节与 §2、§4 的地址。H
-- 两个画面都没有重写 Draw，槽里都是基类的 `0x7FA970`（入口字节 `48 89 5C 24 18 48 89 74 24 20 55 57 41 56 48 8D` 作为签名检查）。插件读槽里**当前**的值并链在它后面（别的插件可能先挂了），先调原函数、再画整备。H
+- 两个画面都没有重写 Draw，槽里都是基类的 `0x7FA970`（入口字节 `48 89 5C 24 18 48 89 74 24 20 55 57 41 56 48 8D` 作为签名检查）。插件读槽里**当前**的值并链在它后面（别的插件可能先挂了）。整备画出来的那一帧**不调**原函数，只做它的第一步 `0x7FA9A0`：`movzx eax,byte [rcx+15Ch]; mov rbx,rdx; mov [rcx+15Dh],al`（把「显示」标志抄到「已画」，它的更新会读；签名 `kDrawnSig`），其余（`0x7EC790` 画本画面的布局树：HQ 主菜单按钮「选择任务 / 确认战历 / 游戏设置、操作说明书 / 系统设置 / 返回标题」与说明行「选择任务，开始游戏。」都在这棵树里）不画；整备没画出东西的帧（无视图 / 设备）照常调原函数。原先是先调原函数再画整备，整备给 3D 预览留的洞里就透出原版菜单（2026-11-29 反馈「原版的东西还是在后面」）。与 `ui_chrome.cpp` 不画 `HUiMainFrame` 同一做法。H（代码 / 汇编）；实机 L
 - OnUpdate 槽（`0x1804DE0` / `0x180AC48`）与析构槽沿用 `docs/room-ui-re.md`，由 `room_ui.cpp` 挂；整备的生命周期跟随它们（§3）。H
 
 ## 2. 绘制上下文（与世界地图共用的约定）
@@ -32,7 +32,7 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址均为 RVA。证据等级：**H** = �
   - 画面失去输入（`GetInput 0x8DAD00` 用真实 ctx 返回空：游戏弹窗、子画面、过场）——此时各页 `Commit` 后关闭；M
   - 画面对象换了或其析构函数跑了（`RoomGoneHook` / `HqGoneHook` 调 `armoryui::ScreenGone`，Draw 侧立刻不再画在它上面，并释放 GPU 资源）；H（析构钩子本身见 `docs/room-ui-re.md`）
   - 任务开始（`ResetRoomUi` → 下一帧 `ForgetMenu` → `armoryui::Forget`，不提交）；`Enabled` / `RoomLoadout` 运行中改成 0（`Off`）。H（代码路径）
-- HQ 自动打开选关（`HqAutoMissionSelect`）在整备打开或其关闭键仍按住时不触发。H（代码路径，`tests/room_ui_wiring_guard.py`）
+- 进本部 / 建房 / 进房自动打开出击准备（`AutoSortiePrep`，2026-11-29 取代 HQ 自动打开选关 `HqAutoMissionSelect`：「默认打开房间应该是在出击准备这里，而不是地图」）：每个画面对象一次（`room_ui.cpp AutoOpenArmory`，析构清标记），只在画面可操作、整备 / 对战页没开、没有键按着时；整备被别的路径先打开也算开过，玩家关掉后停在原版菜单不再自动开。世界地图只从整备的「出击」打开。H（代码路径，`tests/room_ui_wiring_guard.py`）；实机 L
 
 ## 4. 整备方案：写玩家装备与支援配置
 
@@ -50,7 +50,7 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址均为 RVA。证据等级：**H** = �
 - 武器页（阶段 5，`weapon_page_logic.h`，离线测试 `weapon_page_logic_test`）：列表列 = 兵种分页（Z / C、LT / RT）下每槽一行；中间列头两行是类别标签（A / D、右摇杆左右，或点）与来源开关 EDF6 / EDF5 / EDF4.1 + 搜索框；下面是系列折叠的武器列表（「▸ 系列 持有 n/m Lv a–b」，超上限 / 未持有 / 重复的灰显）；详情列上方 7 行（设计坐标 {1328,130,1792,530}）留洞给 3D 预览（`Page::Hole` → 背景菱形与面板绕开它画，`roompreview::SetViewPlacement` 把玩家模型放进去，镜头「正面」），下面是装备 / 展开、收藏、来源、显示未持有、只看收藏与属性对比（目前只有等级，▲▼）。确认即写 GS（同原版，无「保存」步骤）。光标所指的武器经 `ShowPlayerWeapon` 让玩家试拿，换槽 / 离开本页时换回已装备的。收藏存 ini `[VehicleCrew] WeaponFavourites`（逗号分隔的武器 id）。
 - 搜索**没有屏幕键盘**：键盘按 Tab（或点搜索框）直接打字（窗口子类化拿 WM_CHAR，与方案改名同一路径），Enter 保留、Esc 清空、Backspace 删字；手柄用首字跳转（PgUp / PgDn，右摇杆上下）在列表里按名字首字循环跳。匹配不分大小写与全半角，片假名 = 平假名。
 - 新增按键（`armory_logic.h Key`）：`kAltPrev / kAltNext`（A / D，右摇杆左右）、`kJumpPrev / kJumpNext`（PgUp / PgDn，右摇杆上下，阈值 16000）、`kSearch`（Tab）。这些只给页面（`Page::Key`）用，框架本身不处理；页面拿走的键当帧不再给框架。
-- 3D 预览留洞未实机：HQ 画面在整备之后画的东西（顶栏 / 底栏、弹窗）可能盖住洞；洞只在看**当前兵种**时留（视图只能显示当前兵种的玩家模型）。L
+- 3D 预览留洞未实机：HQ 画面自己的布局树已不画（§1），但它之外在整备之后画的东西（弹窗等别的 UI 对象）仍可能盖住洞；洞只在看**当前兵种**时留（视图只能显示当前兵种的玩家模型）。L
 - 只处理 1P（GS 玩家 0）；分屏 2P 的装备整备不改。
 - 3D 预览：武器页（玩家本人模型拿着光标所指的武器，放在详情列的洞里）与支援编成 / 载具页（中栏视口，§6）。三页共用原版那一个视图，放置只由 `room_ui.cpp DrivePreview` 按 `armoryui::PreviewWanted` 设 / 清（`own` = 玩家本人模型、不挂 override；此时 `TickPreview(false)`，与武器页原先的行为一致），各页不再自己调 `SetViewPlacement` / `ClearViewPlacement`，避免切页那一帧互相清掉。H（代码）；实机效果 L（未实机）。
 - 武器页的洞在预览钩子没装上（`InstallPreviewHooks` 失败）时仍然留着，洞里没有模型、露出 HQ 画面。L（代码推断，未处理）

@@ -140,11 +140,12 @@ inline Plan PlanFrame(bool hasInput,bool open) noexcept {
     return Plan{hasInput,hasInput && open};
 }
 
-// --- The HQ opens its own mission select by itself (docs/worldmap-hq-open-re.md §5.1) ---
-// Once per HQ screen object (`tried`: this object was tried already, opened or not; a new object, even at a dead one's
-// address, is untried): Enabled && HqAutoMissionSelect (`on`), only while the HQ itself would read input (`hasInput`:
+// --- The HQ and the room open 出击准备 (整备) by themselves (2026-11-29: 「默认打开房间应该是在出击准备这里，而不是地图」) ---
+// Once per screen object (`tried`: this object was tried already, opened or not; a new object, even at a dead one's
+// address, is untried): Enabled && AutoSortiePrep (`on`), only while the screen itself would read input (`hasInput`:
 // 0x8DAD00 with the real ctx, nothing of the game's over it: the opening, a notice, a sub-screen, a transition) and never
-// while the support loadout menu (F2) is up or its closing key still held (`menuBusy`): that frame is simply waited out.
+// while 整备 / the 对战 pages are up or a closing key is still held (`menuBusy`): that frame is simply waited out. Closed
+// by the player, the screen stays on its stock menu (tried): the world map opens from 整备's sortie only.
 inline bool AutoOpenDue(bool on,bool tried,bool hasInput,bool menuBusy) noexcept {
     return on && !tried && hasInput && !menuBusy;
 }
@@ -257,13 +258,13 @@ inline const wchar_t* Title(bool dirty) noexcept { return hudtext::Tr(dirty ? Tx
 inline void EntryLine(const wchar_t* toggleName,wchar_t* out,std::size_t n) noexcept {
     detail::Put(out,n,hudtext::Tr(Tx::roomEntry),toggleName && *toggleName ? toggleName : L"-");
 }
-// The generator's state as a line (armory.cpp FillStatus, the 整备 status strip); false when there is nothing to say (idle).
+// The generator's state as a line (armory.cpp FillStatus, the 整备 status strip); false when there is nothing to say (idle,
+// or done: 「文件就绪」 said nothing the player acts on, 2026-11-29 「删掉没用的垃圾说明」).
 inline bool GenerateLine(const GenerateStatus& s,wchar_t* out,std::size_t n) noexcept {
     if(!out || !n)return false;
     out[0]=0;
     switch(s.state) {
     case GenerateState::running: detail::Put(out,n,L"%ls",hudtext::Tr(Tx::roomGenRunning)); return true;
-    case GenerateState::ok: detail::Put(out,n,hudtext::Tr(Tx::roomGenOk),s.message); return true;
     case GenerateState::failed: detail::Put(out,n,hudtext::Tr(Tx::roomGenFailed),s.message); return true;
     case GenerateState::missing: detail::Put(out,n,L"%ls",hudtext::Tr(Tx::roomGenMissing)); return true;
     default: return false;

@@ -870,7 +870,7 @@ int main() {
     {const int before=netRequests;fixtureHoldRefused=true;
      check(!SupportCallAt(0,target,note,128) && netRequests==before && SupportPoints()==fixturePt.start,
            "the price not held: no request sent, nothing taken");
-     check(std::wcsstr(note,L"房主确认")!=nullptr,"the HUD says why");
+     check(std::wcsstr(note,L"开房者确认")!=nullptr,"the HUD says why");
      fixtureHoldRefused=false;}
     // A request not taken (the transport not ready): the held price goes back as it was (nothing spent, no refund).
     ResetSupportDispatch();fixtureMs+=40000;fixturePool.Start(fixturePt);
@@ -946,9 +946,9 @@ int main() {
     check(std::wcsstr(note,L"调度中")!=nullptr,"accepted means automatic dispatch and is not overwritten by another peer's planner");
     configuredHooks.notice(firstRequest,support_net::RequestStatus::refused);
     Status(L"other peer deployment active");SupportCallStatus(note,128);
-    check(std::wcsstr(note,L"房主拒绝")!=nullptr,"local refusal is persistent despite unrelated host deployment progress");
+    check(std::wcsstr(note,L"开房者拒绝")!=nullptr,"local refusal is persistent despite unrelated host deployment progress");
     configuredHooks.notice(firstRequest,support_net::RequestStatus::active);SupportCallStatus(note,128);
-    check(std::wcsstr(note,L"房主拒绝")!=nullptr,"late active cannot reopen the same rejected request");
+    check(std::wcsstr(note,L"开房者拒绝")!=nullptr,"late active cannot reopen the same rejected request");
     SupportCallAt(0,target,note,128);const auto secondRequest=noticeRequest;
     configuredHooks.notice(firstRequest,support_net::RequestStatus::cancelled);SupportCallStatus(note,128);
     check(std::wcsstr(note,L"调度中")!=nullptr,"old cancellation cannot overwrite a newer local request");

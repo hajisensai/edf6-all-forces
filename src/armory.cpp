@@ -4,7 +4,10 @@
 //    ID3D11DeviceContext* at +8 and its viewport {x, y, w, h} at +0x398 (docs/worldmap-select-re.md §2, the same
 //    contract worldmap.cpp checks, kViewportSig / kDeviceSig).
 //  - The UI thread builds the frame's View (armory_logic.h Build) and publishes it under viewLock; the render thread
-//    paints the published copy after the screen's own draw, when the screen object drawing is the one it was opened on.
+//    paints the published copy in place of the screen's own layout draw (only its first step, the +0x15C -> +0x15D flag
+//    copy at 0x7FA9A0, kept), when the screen object drawing is the one it was opened on: the hub leaves a hole for the
+//    3D preview, and the stock HQ / room menu drawn under it showed through (2026-11-29). A frame it paints nothing in
+//    (no view, no device) draws stock.
 #include "armory.h"
 #include "armory_draw.h"
 #include "armory_edit.h"
@@ -77,8 +80,13 @@ const unsigned char kDrawSig[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x74,0x24,0x2
 const unsigned char kViewportSig[]={0x0F,0x11,0x81,0x98,0x03,0x00,0x00};   // 0x113E90B: movups [rcx+398h],xmm0
 const unsigned char kDeviceSig[]={0x48,0x8B,0x49,0x08};                     // 0x113E928: mov rcx,[rcx+8]
 struct Sig { unsigned rva; const unsigned char* bytes; std::size_t size; };
+// 0x7FA9A0: movzx eax,byte [rcx+15Ch]; mov rbx,rdx; mov [rcx+15Dh],al: the stock draw's first step copies the shown flag
+// to the drawn one (its update reads it, 0x7FB13D); the one step of it kept when 整备 leaves the screen's own draw out
+// (DrawOver; the same contract as ui_chrome.cpp's frame, docs/worldmap-select-re.md §11.3).
+const unsigned char kDrawnSig[]={0x0F,0xB6,0x81,0x5C,0x01,0x00,0x00,0x48,0x8B,0xDA,0x88,0x81,0x5D,0x01,0x00,0x00};
+constexpr std::size_t kShown=0x15C,kShownDrawn=0x15D;
 const Sig kSigs[]={{kStockDraw,kDrawSig,sizeof(kDrawSig)},{0x113E90B,kViewportSig,sizeof(kViewportSig)},
-                   {0x113E928,kDeviceSig,sizeof(kDeviceSig)}};
+                   {0x113E928,kDeviceSig,sizeof(kDeviceSig)},{0x7FA9A0,kDrawnSig,sizeof(kDrawnSig)}};
 
 using DrawFn=std::uint64_t(__fastcall*)(unsigned char*,unsigned char*);
 DrawFn nextHqDraw=nullptr,nextRoomDraw=nullptr;
@@ -629,15 +637,11 @@ void FillWords() noexcept {
     words.popupHint=hudtext::Tr(Tx::armoryHintPopup);
     words.renameHint=hudtext::Tr(Tx::armoryHintRename);
     hubWords.title=hudtext::Tr(Tx::armoryHubTitle);
-    hubWords.subtitle=hudtext::Tr(openRoomNow ? Tx::armoryRoomSubtitle : Tx::armoryHubSubtitle);
     hubWords.presets=hudtext::Tr(Tx::armoryHubPresets);
     hubWords.modified=hudtext::Tr(Tx::armoryHubModified);
     hubWords.sortie=hudtext::Tr(Tx::armoryHubSortie);
     hubWords.classes=hudtext::Tr(Tx::armoryHubClasses);
-    hubWords.preview=hudtext::Tr(Tx::armoryHubPreview);
-    hubWords.turn=hudtext::Tr(Tx::armoryHubTurn);
     hubWords.weapons=hudtext::Tr(Tx::armoryHubWeapons);
-    hubWords.weaponsNote=hudtext::Tr(Tx::armoryHubWeaponsNote);
     hubWords.squads=hudtext::Tr(Tx::armoryHubSquads);
     hubWords.vehicles=hudtext::Tr(Tx::armoryHubVehicles);
     hubWords.look=hudtext::Tr(Tx::armoryHubLook);
@@ -686,7 +690,6 @@ void FillWords() noexcept {
     FillLookTexts();
     ar::wview::Words& v=weaponViewWords;
     v.title=hudtext::Tr(Tx::armoryWvTitle);
-    v.preview=hudtext::Tr(Tx::armoryWvPreview);
     v.source=hudtext::Tr(Tx::armoryWvSource);
     v.ownedOnly=hudtext::Tr(Tx::armoryWvOwnedOnly);
     v.favourites=hudtext::Tr(Tx::armoryWvFavourites);
@@ -875,20 +878,21 @@ bool ReadDrawCtx(const unsigned char* ctx,ID3D11DeviceContext** device,int* vp) 
     } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
 }
 ar::View painting;   // the render thread's copy (under gpuLock)
-// `opaque`: on a base covering the whole viewport first (painted over the select: armory_logic.h Arrival).
-void Paint(unsigned char* ctx,bool opaque=false) noexcept {
+// `opaque`: on a base covering the whole viewport first (painted over the select: armory_logic.h Arrival). False:
+// nothing painted this frame (not open, no device, the GPU not ready).
+bool Paint(unsigned char* ctx,bool opaque=false) noexcept {
     ID3D11DeviceContext* device=nullptr;
     int vp[4]{};
-    if(!ReadDrawCtx(ctx,&device,vp) || vp[2]<=0 || vp[3]<=0)return;
+    if(!ReadDrawCtx(ctx,&device,vp) || vp[2]<=0 || vp[3]<=0)return false;
     std::lock_guard<std::mutex> hold(gpuLock);
     {
         std::lock_guard<std::mutex> view(viewLock);
-        if(!published.open)return;
+        if(!published.open)return false;
         std::memcpy(static_cast<void*>(&painting),&published,sizeof(ar::View));
     }
     if(!renderer)renderer=new(std::nothrow) uigpu::Renderer();
     if(!labels)labels=new(std::nothrow) uitext::Labels();
-    if(!renderer || !labels)return;
+    if(!renderer || !labels)return false;
     const uigpu::Viewport viewport{static_cast<float>(vp[0]),static_cast<float>(vp[1]),static_cast<float>(vp[2]),
                                    static_cast<float>(vp[3])};
     const uigpu::Renderer::Begun begun=renderer->Begin(device,viewport);
@@ -896,9 +900,9 @@ void Paint(unsigned char* ctx,bool opaque=false) noexcept {
         if(gpuBroken.exchange(1)==0)Log("ARMORY the screen cannot be drawn on this device: %s",renderer->Why());
         renderer->Reset();
         labels->Reset();
-        return;
+        return false;
     }
-    if(begun!=uigpu::Renderer::Begun::ok)return;
+    if(begun!=uigpu::Renderer::Begun::ok)return false;
     struct Ender { uigpu::Renderer* r; ~Ender() { r->End(); } } ender{renderer};
     if(opaque)renderer->Rect(0.f,0.f,ar::skin::kWidth,ar::skin::kHeight,ar::skin::kDiamondDark);
     {
@@ -910,12 +914,18 @@ void Paint(unsigned char* ctx,bool opaque=false) noexcept {
     }
     ar::Paint(*renderer,*labels,painting,hudtext::InUse(),++drawFrame);
     uichrome::CoverStockFrame();   // the whole screen is ours: the stock frame not over it (ui_chrome.h)
+    return true;
 }
+// 整备 on this screen: the screen's own layout is not drawn under it (the 2026-11-29 feedback: the stock HQ menu 「确认
+// 战历 / 游戏设置、操作说明书 / 系统设置 / 返回标题」 and its info box showed through the 3D preview's hole, which
+// leaves the 3D scene, drawn before every UI layer, uncovered). Of the stock draw only its first step (kDrawnSig): its
+// update reads the same visibility as if it had drawn. Nothing painted this frame: the screen drawn as stock.
 std::uint64_t DrawOver(DrawFn next,unsigned char* self,unsigned char* ctx) noexcept {
-    const std::uint64_t result=next(self,ctx);
-    if(ctx && self && drawOn.load()==self && gone.load()!=self && !gpuBroken.load() && !(holding.load() && mapShown.load()))
-        Paint(ctx);
-    return result;
+    if(!ctx || !self || drawOn.load()!=self || gone.load()==self || gpuBroken.load() || (holding.load() && mapShown.load()))
+        return next(self,ctx);
+    self[kShownDrawn]=self[kShown];
+    if(Paint(ctx))return 0;   // HUiBase::Draw returns nothing (its rax is left over from its last call, unread)
+    return next(self,ctx);
 }
 std::uint64_t __fastcall HqDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextHqDraw,self,ctx); }
 std::uint64_t __fastcall RoomDrawHook(unsigned char* self,unsigned char* ctx) { return DrawOver(nextRoomDraw,self,ctx); }
@@ -1204,8 +1214,7 @@ bool WaitingOverSelect() noexcept { return overSelect.load(); }
 bool PaintOverSelect(unsigned char* ctx) noexcept {
     unsigned char* const on=drawOn.load();
     if(!ctx || !overSelect.load() || !on || gone.load()==on || gpuBroken.load())return false;
-    Paint(ctx,true);
-    return true;
+    return Paint(ctx,true);
 }
 void AskOpen(int tab) noexcept { openTab=tab>=0 && tab<ar::tabs::kCount ? tab : -1; }
 int TakeOpenAsk() noexcept {

@@ -319,19 +319,19 @@ inline bool Explain(std::int64_t dlc,const Admission& a,const Pack* local,wchar_
             L"（EDF4.1 的任务包需要本机有 EDF4.1 或 EDF4.1 素材包）。",name,static_cast<long long>(dlc));
         return true;
     case Verdict::kNoIdentity:
-        std::swprintf(out,size,L"房间的任务包是「%ls」，但房主的全军出击没有发布任务包身份（旧版本），"
+        std::swprintf(out,size,L"房间的任务包是「%ls」，但开房者的全军出击没有发布任务包身份（旧版本），"
             L"无法确认两边的关卡列表一致。\n\n请双方更新到同一版本的全军出击。",name);
         return true;
     case Verdict::kMalformed: case Verdict::kOtherPack:
         std::swprintf(out,size,L"房间的任务包信息与它的内容编号对不上（「%ls」），无法核对。\n\n请双方更新到同一版本的全军出击。",name);
         return true;
     case Verdict::kOtherVersion:
-        std::swprintf(out,size,L"房间的「%ls」任务包与本机的版本不同（房主 %hs / %d 关，本机 %hs / %d 关）："
+        std::swprintf(out,size,L"房间的「%ls」任务包与本机的版本不同（开房者 %hs / %d 关，本机 %hs / %d 关）："
             L"同一个关号在两边会是不同的关。\n\n请双方使用同一版本的全军出击，并重新运行安装器。",
             name,a.host.digest,a.host.rows,local ? local->digest : "-",local ? local->rows : 0);
         return true;
     case Verdict::kRowsMissing:
-        std::swprintf(out,size,L"本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），房主可以选这些关。\n\n"
+        std::swprintf(out,size,L"本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），开房者可以选这些关。\n\n"
             L"请补齐资源后重新运行安装器（EDF4.1 的任务包需要 EDF4.1 或 EDF4.1 素材包）。",
             name,a.missingHere,a.firstMissingHere+1);
         return true;

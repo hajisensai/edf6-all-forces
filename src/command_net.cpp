@@ -137,7 +137,7 @@ std::uint32_t SubmitMapCommand(const ObjRef& requester,const ObjRef* units,unsig
     const mapcmd::Command& command,const ObjRef& focus,wchar_t* note,std::size_t noteSize,
     const std::uint32_t* formationSlots,std::uint32_t formationTotal,bool queued) noexcept {
     SupportNetTick();
-    if(!commands.Ready()) {Note(note,noteSize,L"房主尚未启用联机 NPC 指挥，请确认版本并等待本关同步");return 0;}
+    if(!commands.Ready()) {Note(note,noteSize,L"开房者尚未启用联机 NPC 指挥，请确认版本并等待本关同步");return 0;}
     if(!units || !count || count>kCommandNetUnits) {Note(note,noteSize,L"请选择 1～16 个 NPC 小队，超出数量不会截断执行");return 0;}
     command_net::Request request;request.count=count;request.command=command;request.flags=queued ? command_net::kQueued : 0u;
     if(formationSlots && formationTotal) {
@@ -156,8 +156,8 @@ std::uint32_t SubmitMapCommand(const ObjRef& requester,const ObjRef* units,unsig
     }
     if(!command_net::ValidRequest(request)) {Note(note,noteSize,L"命令目标或单位选择无效");return 0;}
     const auto id=commands.Submit(request,localPuid,GetTickCount64());
-    if(!id){Note(note,noteSize,L"上一条指挥请求仍在等待房主结果");return 0;}
-    Note(note,noteSize,commands.Result().state==CommandNetworkState::pending ? L"已请求房主执行，等待真实指挥结果" : L"指挥请求已有结果");
+    if(!id){Note(note,noteSize,L"上一条指挥请求仍在等待开房者结果");return 0;}
+    Note(note,noteSize,commands.Result().state==CommandNetworkState::pending ? L"已请求开房者执行，等待真实指挥结果" : L"指挥请求已有结果");
     return id;
 }
 } // namespace crew

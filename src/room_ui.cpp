@@ -250,7 +250,6 @@ struct Screen { const char* name; unsigned slot,stock,goneSlot,goneStock; bool r
 Screen screens[2]={{"room",kRoomSlot,kRoomUpdate,kRoomGoneSlot,kRoomGone,true,nullptr,nullptr,false},
                    {"hq",kHqSlot,kHqUpdate,kHqGoneSlot,kHqGone,false,nullptr,nullptr,false}};
 bool nativeEntryOk=false;
-bool autoMissionOk=false;   // HqAutoMissionSelect at load and kAutoMissionSigs checked
 bool previewOk=false;   // room_preview.h InstallPreviewHooks: the 整备 pages' 3D viewport
 bool pressOk=false;         // kAutoMissionSigs checked (the stock ButtonApply press: 整备's 任务 tab opens the world map)
 bool padOk=false;   // the game's pad table checked (else the keyboard alone)
@@ -701,9 +700,10 @@ void DriveDialog(bool hasInput) noexcept {
     }
 }
 
-// --- The HQ's mission select opened by itself, once per HQ screen object ---
-// The HQ object it was tried on (opened or not), cleared by that object's destructor (HqGoneHook): a new HQ at its address
-// is a new HQ (every return from a mission builds one: docs/worldmap-hq-open-re.md §1).
+// --- 出击准备 opened by itself, once per HQ / room screen object (room_ui_logic.h AutoOpenDue) ---
+// The screen object it was tried on (opened or not), cleared by that object's destructor (HqGoneHook / RoomGoneHook): a
+// new screen at its address is a new screen (every return from a mission builds a new HQ: docs/worldmap-hq-open-re.md §1;
+// every room created / joined a new HUiRoom).
 std::atomic<unsigned char*> autoTried{nullptr};
 Shared* __fastcall ApplyInfoTarget(ApplyInfo* info) noexcept { return info->target; }
 void* const kApplyInfoVtable[]={reinterpret_cast<void*>(&ApplyInfoTarget)};
@@ -718,19 +718,6 @@ const char* Press(unsigned char* self,Shared& button) noexcept {
         reinterpret_cast<ButtonApplyFn>(image+kButtonApply)(self,&info);
     } __except(EXCEPTION_EXECUTE_HANDLER){ return "the press faulted"; }
     return nullptr;
-}
-// After the HQ's own update (its frame done, as when the player's confirm is handled by it).
-void AutoOpenMission(unsigned char* self,void* ctx,bool menuBusy) noexcept {
-    if(!autoMissionOk)return;
-    bool hasInput=false;
-    __try { hasInput=reinterpret_cast<GetInputFn>(image+kGetInput)(self,ctx)!=nullptr; } __except(EXCEPTION_EXECUTE_HANDLER){ hasInput=false; }
-    if(!AutoOpenDue(Cfg().enabled && Cfg().hqAutoMissionSelect,autoTried.load()==self,hasInput,menuBusy))return;
-    autoTried.store(self);   // once, whatever follows: a step that fails leaves the HQ as it is (the player clicks it)
-    Shared button=Find(self,L"ButtonGotoSelectMission");
-    const char* why=Press(self,button);
-    Release(button);
-    if(why)Log("HQAUTO the HQ %p: mission select not opened (%s): the HQ menu as it is",self,why);
-    else Log("HQAUTO the HQ %p: its mission select opened (ButtonGotoSelectMission pressed the stock ButtonApply way)",self);
 }
 // 整备 asked for the world map (armory.h TakeMapRequest): the screen's own mission select button pressed the stock way,
 // after the screen's own update (as when the player confirms it). Disabled (a room guest before the host's pick): not.
@@ -750,6 +737,18 @@ bool OpenMissionSelect(unsigned char* self) noexcept {
 void AutoGone(unsigned char* self) noexcept {
     unsigned char* tried=self;
     autoTried.compare_exchange_strong(tried,nullptr);
+}
+// In the followed screen's frame, after the other ways 整备 opens (the toggle, the world map's ask back) and before
+// 整备's own frame: opened over the screen's stock menu the first frame it reads input. Opened another way first, this
+// screen counts as tried all the same (closed by the player, it is not opened again). The world map is opened from
+// 整备's sortie only (2026-11-29: the HQ used to open the mission select by itself, HqAutoMissionSelect, retired).
+void AutoOpenArmory(unsigned char* self,bool hasInput,bool menuBusy) noexcept {
+    if(autoTried.load()==self)return;
+    if(armoryui::IsOpen()){autoTried.store(self);return;}
+    if(!AutoOpenDue(Cfg().enabled && Cfg().autoSortiePrep,false,hasInput,menuBusy))return;
+    autoTried.store(self);   // once per screen object: closed by the player, the stock menu stays
+    OpenArmory(self);
+    Log("ROOMUI 整备 opened by itself on the %s %p (AutoSortiePrep)",st.room ? "room" : "HQ",static_cast<void*>(self));
 }
 
 // --- One frame of either screen ---
@@ -808,6 +807,7 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
             Log("ROOMUI 整备 opened at tab %d from the world map%s",tab,hasInput ? "" : " (waiting for the screen's input)");
         }
     }
+    AutoOpenArmory(self,hasInput,st.menu.open || st.dialog.control || st.gate.latched || st.armoryTake || AnyDown(down));
     st.armoryTake=armoryui::Frame(self,hasInput,down.toggle);
     // Open the next screen only after the closing input is released; otherwise the same Esc also closes the map.
     const bool mapAsked=hasInput && !st.armoryTake && armoryui::TakeMapRequest();
@@ -852,18 +852,8 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
     return result;
 }
 std::uint64_t __fastcall RoomHook(unsigned char* self,void* ctx) { return Frame(screens[0],self,ctx); }
-std::uint64_t __fastcall HqHook(unsigned char* self,void* ctx) {
-    const std::uint64_t result=Frame(screens[1],self,ctx);
-    if(self==st.self)AutoOpenMission(self,ctx,st.menu.open || st.dialog.control || st.gate.latched || st.armoryTake || armoryui::IsOpen());
-    return result;
-}
-// RoomLoadout=0 at load: the HQ's own update and the mission select opened, nothing of the menu.
-std::uint64_t __fastcall HqAutoHook(unsigned char* self,void* ctx) {
-    const std::uint64_t result=screens[1].next(self,ctx);
-    AutoOpenMission(self,ctx,false);
-    return result;
-}
-void* __fastcall RoomGoneHook(unsigned char* self,unsigned flags) { armoryui::ScreenGone(self); NoteGone(self); return screens[0].gone(self,flags); }
+std::uint64_t __fastcall HqHook(unsigned char* self,void* ctx) { return Frame(screens[1],self,ctx); }
+void* __fastcall RoomGoneHook(unsigned char* self,unsigned flags) { armoryui::ScreenGone(self); NoteGone(self); AutoGone(self); return screens[0].gone(self,flags); }
 void* __fastcall HqGoneHook(unsigned char* self,unsigned flags) { armoryui::ScreenGone(self); NoteGone(self); AutoGone(self); return screens[1].gone(self,flags); }
 
 bool AllMatch(const Sig* sigs,std::size_t n,const char* what,const char* then) noexcept {
@@ -921,23 +911,15 @@ bool InstallRoomUi() noexcept {
     // RoomLoadout=0 at load: nothing is installed, nothing checked (config.h: both screens untouched; the room pre-sync never
     // runs). Turning it on takes a restart. Enabled (the plugin's live switch) and RoomLoadout turned 0 later: the frames
     // pass straight through (Off).
-    // HqAutoMissionSelect=0 too: the same. RoomLoadout=0 with it on: only the HQ chained, for that alone (HqAutoHook).
-    if(!Cfg().roomLoadout && !Cfg().hqAutoMissionSelect) {
-        Log("HOOK roomui off (RoomLoadout=0 and HqAutoMissionSelect=0 at load): nothing installed, both screens untouched, no room pre-sync");
+    if(!Cfg().roomLoadout) {
+        Log("HOOK roomui off (RoomLoadout=0 at load): nothing installed, both screens untouched, no room pre-sync");
         return false;
     }
     if(!AllMatch(kDrawSigs,std::size(kDrawSigs),"the layout calls",kUntouched) ||
        !AllMatch(kScreenSigs,std::size(kScreenSigs),"the screens' updates",kUntouched))
         return false;
-    pressOk=AllMatch(kAutoMissionSigs,std::size(kAutoMissionSigs),"the HQ's mission select button press",
-                     "the HQ opens on its menu as stock; 整备's 任务 tab does not open the world map");
-    autoMissionOk=Cfg().hqAutoMissionSelect && pressOk;
-    Log("HOOK roomui hq auto mission select=%d (HqAutoMissionSelect=%d)",autoMissionOk,Cfg().hqAutoMissionSelect);
-    if(!Cfg().roomLoadout) {
-        const bool hq=autoMissionOk && Chain(screens[1],reinterpret_cast<void*>(&HqAutoHook),reinterpret_cast<void*>(&HqGoneHook));
-        Log("HOOK roomui RoomLoadout=0 at load: no menu, the room untouched; the HQ chained for its mission select alone=%d",hq);
-        return hq;
-    }
+    pressOk=AllMatch(kAutoMissionSigs,std::size(kAutoMissionSigs),"the screens' mission select button press",
+                     "整备's sortie does not open the world map");
     nativeEntryOk=AllMatch(kNativeMenuSigs,std::size(kNativeMenuSigs),"the native menu button contracts","hotkey menu still available");
     if(nativeEntryOk) {
         const auto* const table=reinterpret_cast<const void* const*>(image+kHqActionTable);

@@ -63,11 +63,11 @@ void TopBar() {
 void BottomBar() {
     Check(Near(uc::kFootTop,1016.f) && Near(uc::kFootCentre,1049.f),"footer 64 tall at the bottom, content centred under its edge");
     Check(Near(uc::PadWidth(10.f),34.f) && Near(uc::PadWidth(30.f),46.f),"pad button: round at 34, a pill when wider");
-    // The Main board's footer: A Enter 更改 / Y F 方案 / ≡ Space 选关出击 ... B Esc 返回 (right).
+    // The Main board's footer: A Enter 更改 / Y F 方案 / ≡ Space 选择任务 ... B Esc 返回 (right).
     const uc::Key keys[]={{{L"A",nullptr},{L"Enter",nullptr},L"更改",false},
                           {{L"Y",nullptr},{L"F",nullptr},L"方案",false},
                           {{L"B",nullptr},{L"Esc",nullptr},L"返回",true},
-                          {{L"≡",nullptr},{L"Space",nullptr},L"选关出击",false}};
+                          {{L"≡",nullptr},{L"Space",nullptr},L"选择任务",false}};
     const uc::Measured m[]={{{12.f,0.f},{44.f,0.f},40.f},{{12.f,0.f},{10.f,0.f},40.f},{{12.f,0.f},{30.f,0.f},40.f},
                             {{12.f,0.f},{50.f,0.f},80.f}};
     uc::Placed out[4];

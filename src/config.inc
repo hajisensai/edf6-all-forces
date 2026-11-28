@@ -586,8 +586,8 @@
     bool roomPreSync=true;          // ...and the room pre-sync with it (room_sync.h: generate what the host lists; 0: none)
     int roomLoadoutKey=0x71;        // ...its key (F2; a Windows virtual-key code, 0: none)
     int roomLoadoutButton=192;      // ...and pad combination (XInput button bits, all held: 0xC0 L3 + R3; 0 none)
-    bool hqAutoMissionSelect=true;  // the offline HQ opens its own mission select once per HQ screen (room_ui.cpp AutoOpenMission,
-                                    // docs/worldmap-hq-open-re.md; also with RoomLoadout=0; 0: the HQ as stock)
+    bool autoSortiePrep=true;       // the offline HQ and the online room open 出击准备 (整备) once per screen object (room_ui.cpp AutoOpenArmory;
+                                    // needs RoomLoadout; 0: the stock menu, 出击准备 from its button / the toggle)
     bool auraVehicles=true;         // aura.cpp: the command / repair / ammo trucks' auras (docs/feature-aura-vehicles.md)
     float auraRadius=60.0f;         // ...an aura's radius (m)
     float auraCommandAttack=0.3f;   // ...the command truck: the attack bonus (0.3 = +30%)
@@ -1101,7 +1101,7 @@
     n.roomPreSync=ReadBool(L"RoomPreSync",n.roomPreSync);
     n.roomLoadoutKey=ReadInt(L"RoomLoadoutKey",static_cast<DWORD>(n.roomLoadoutKey));
     n.roomLoadoutButton=ReadInt(L"RoomLoadoutButton",static_cast<DWORD>(n.roomLoadoutButton));
-    n.hqAutoMissionSelect=ReadBool(L"HqAutoMissionSelect",n.hqAutoMissionSelect);
+    n.autoSortiePrep=ReadBool(L"AutoSortiePrep",n.autoSortiePrep);
     n.auraVehicles=ReadBool(L"AuraVehicles",n.auraVehicles);
     n.auraRadius=ReadFloat(L"AuraRadius",n.auraRadius);
     n.auraCommandAttack=ReadFloat(L"AuraCommandAttack",n.auraCommandAttack);
@@ -1466,6 +1466,7 @@
     {L"NpcFormationKey","superseded by NpcFormationCycleKey (U by default since 2026-10-26: T is the stock Shotcut)"},
     {L"SazabiCannonKey","superseded by SazabiMegaCannonKey (X by default since 2026-10-26: E is the stock get-off)"},
     {L"PlayerJetGearButton","superseded by PlayerJetGearPadButton (the d-pad down held, since 2026-10-26: L3 is the free look)"},
+    {L"HqAutoMissionSelect","superseded by AutoSortiePrep (2026-11-29: the HQ and the room open 出击准备, not the mission map)"},
 #else
 #error define one of EDF6_CONFIG_FIELDS / _LOAD / _VALIDATE / _RETIRED before including config.inc
 #endif

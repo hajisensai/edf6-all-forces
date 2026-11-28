@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import gen
 import sgo
 
-CLASSES = ['游骑兵 Ranger', '飞行翼 Wing Diver', '空袭兵 Air Raider', '重装兵 Fencer']
+CLASSES = ['突击兵 Ranger', '飞翼潜行兵 Wing Diver', '空袭兵 Air Raider', '剑兵 Fencer']
 SLOT_NAMES = [
     ['主武器 1', '主武器 2', '投掷 / 放置', '支援装备 / 载具'],
     ['主武器 1', '主武器 2', '特殊武器', '能量核心'],
