@@ -1,14 +1,13 @@
 #pragma once
-// 整备界面的「外观」页：换外观（GS+0x6E94，含 EDF4.1 外观）与配色（原版 HUiHQColorSelect 写的同一块），框架
-// armory_logic.h 上的一页，纯逻辑：游戏侧经 Game 接口，运行时 src/armory.cpp 接 GameStatus / outfit41 / roompreview，
-// 离线测试 tests/armory_look_logic_test.cpp 接假的。原版整备里的外观 / 配色入口已随原版兵种选择一起去掉（c043e1f7）。
+// 整备的「外观」：换外观（GS+0x6E94，含 EDF4.1 外观）与配色（原版 HUiHQColorSelect 写的同一块）的数据与编辑
+// （LookEdit），纯逻辑：游戏侧经 Game 接口，运行时 src/armory.cpp 接 GameStatus / outfit41 / roompreview，离线测试
+// tests/armory_look_logic_test.cpp 接假的。抽屉的光标与画面是 src/look_view_logic.h 的 LookView，出击准备的外观卡读
+// CardLine / Swatches。原版整备里的外观 / 配色入口已随原版兵种选择一起去掉（c043e1f7）。
 //
-// 布局（三列）：
-//   列表   上方兵种分页（Z / C、LT / RT），三行：外观（值是现在穿的）、主色、副色（值是选中的色号，带色块）。
-//   中间   外观行：随任务、外观 1..4（未解锁时原版不让换，只剩随任务）、EDF4.1 外观（outfit41 装了且本兵种有）；
-//          主色 / 副色行：12 个色块（原版配色界面的同一组，GameStatus 里每兵种每外观一块）。◆ 现在的选择，确认键
-//          立即写（像原版一样没有「保存」一步），写完 3D 预览重建。
-//   详情   上方 7 行留给 3D 预览（Hole：只能显示当前兵种），没有字段。
+// 每兵种三行：外观（值是现在穿的）、主色、副色（值是选中的色号，带色块）。
+//   外观行的选项：随任务、外观 1..4（未解锁时原版不让换，只剩随任务，Locked 说明）、EDF4.1 外观（outfit41 装了且本兵种
+//   有）；主色 / 副色行：12 个色块（原版配色界面的同一组，GameStatus 里每兵种每外观一块）。◆ 现在的选择，Activate
+//   立即写（像原版一样没有「保存」一步），写完 3D 预览重建（只能显示当前兵种：CanPreview）。
 // 外观是每个玩家一格（不分兵种）；配色改的是本兵种「现在穿的外观」（随任务时按任务解析，0xD8700）那一块。
 #include "armory_logic.h"
 #include <cstddef>
@@ -118,24 +117,23 @@ struct Texts {
     const wchar_t* locked=L"";                 // 外观切换未解锁（灰显说明行）
     const wchar_t* failed=L"";                 // 没写成
     const wchar_t* notReady=L"";
-    const wchar_t* previewOther=L"";           // 不是当前兵种：3D 预览只显示当前兵种
-    const wchar_t* hints[3]{};
+    const wchar_t* previewOff=L"";             // 3D 预览没开
+    const wchar_t* previewOther=L"";           // 3D 预览只显示当前兵种（读不到当前兵种时）
+    // 抽屉（look_view_logic.h）：标题路径的上一级、底栏各键做什么
+    const wchar_t* hub=L"";
+    const wchar_t* hintRow=L"";                // ↑↓：外观 / 主色 / 副色
+    const wchar_t* hintPick=L"";               // ←→：选项
+    const wchar_t* hintUse=L"";                // A：换上
+    const wchar_t* hintClass=L"";              // LT / RT：兵种
+    const wchar_t* hintBack=L"";               // B：关闭
 };
 
-namespace geo {
-// 3D 预览的洞：详情列头 7 行（Row(2,0..6)，与武器页同一处）。
-inline skin::Rect Preview() noexcept {
-    const skin::Rect a=skin::layout::Row(2,0), b=skin::layout::Row(2,6);
-    return skin::Rect{a.x0,a.y0,a.x1,b.y1};
-}
-}  // namespace geo
-inline constexpr int kHeaderDetails=7;
-inline constexpr int kRowOutfit=0, kRowPrimary=1, kRowSecondary=2;
+inline constexpr int kRowOutfit=0, kRowPrimary=1, kRowSecondary=2, kRows=3;
 
-class LookPage final : public Page {
+class LookEdit {
 public:
     void Attach(Game* game,const Texts* texts) noexcept { game_=game;texts_=texts;Refresh(); }
-    // 重读（打开整备、每帧 Relocate、写完之后）：GameStatus 可能被别处改过（武器页换兵种、房间同步）。
+    // 重读（打开整备、抽屉每帧、写完之后）：GameStatus 可能被别处改过（换兵种、房间同步、方案切换）。
     void Refresh() noexcept {
         ready_=game_ && texts_ && game_->Ready();
         shown_=kStockClasses;
@@ -152,22 +150,23 @@ public:
             havePalette_[c]=ready_ && c<shown_ && ValidOutfit(worn_) && game_->ReadColours(c,worn_,&palette_[c]);
         }
     }
-
-    // ---- Page ----
-    const wchar_t* Name() const noexcept override { return texts_ ? texts_->name : L""; }
-    int Subs() const noexcept override { return shown_; }
-    const wchar_t* SubName(int sub) const noexcept override {
-        return texts_ && sub>=0 && sub<shown_ ? texts_->cls[sub] : L"";
+    bool Ready() const noexcept { return ready_; }
+    const Texts* Words() const noexcept { return texts_; }
+    int Classes() const noexcept { return shown_; }
+    const wchar_t* ClassName(int cls) const noexcept {
+        return texts_ && cls>=0 && cls<shown_ ? texts_->cls[cls] : L"";
     }
-    int Rows(int sub) const noexcept override {
-        if(!ready_ || sub<0 || sub>=shown_)return 0;
-        return havePalette_[sub] ? 3 : 1;
+    // 兵种 cls 的行数：外观一行，配色读得到再加主色 / 副色两行；读不到 0。
+    int Rows(int cls) const noexcept {
+        if(!ready_ || cls<0 || cls>=shown_)return 0;
+        return havePalette_[cls] ? kRows : 1;
     }
-    void RowLine(int sub,int row,Line* out) const noexcept override {
+    void RowLine(int cls,int row,Line* out) const noexcept {
+        if(Rows(cls)<=row || row<0)return;
         if(row==kRowOutfit){
             CopyText(out->label,kTextMost,texts_->outfit);
             Option opts[kOptionMost];
-            const int n=OptionsOf(sub,opts);
+            const int n=OptionsOf(cls,opts);
             const int at=OptionIndex(opts,n,outfit_,chosen41_);
             if(at>=0)OptionName(opts[at],out->value);
             else NumberedName(outfit_,out->value);
@@ -175,121 +174,93 @@ public:
         }
         const int ch=row-kRowPrimary;
         CopyText(out->label,kTextMost,ch==0 ? texts_->primary : texts_->secondary);
-        const int sel=palette_[sub].selected[ch];
+        const int sel=palette_[cls].selected[ch];
         if(sel>=0 && sel<kSwatches){
             std::swprintf(out->value,kTextMost,texts_->colour,sel+1);
-            out->chip=Argb(palette_[sub].rgba[ch][sel]);
+            out->chip=Argb(palette_[cls].rgba[ch][sel]);
         }else CopyText(out->value,kTextMost,L"-");
     }
-    int Items(const Pos& p) const noexcept override {
-        if(Rows(p.sub)<=p.row || p.row<0)return 0;
-        if(p.row==kRowOutfit){
+    // 一行的选项数（外观：可换的外观；配色：12 个色块）。
+    int Items(int cls,int row) const noexcept {
+        if(Rows(cls)<=row || row<0)return 0;
+        if(row==kRowOutfit){
             Option opts[kOptionMost];
-            return OptionsOf(p.sub,opts)+(unlocked_ ? 0 : 1);   // 未解锁：末尾一行灰显说明
+            return OptionsOf(cls,opts);
         }
         return kSwatches;
     }
-    void ItemLine(const Pos& p,Line* out) const noexcept override {
-        if(p.row==kRowOutfit){
+    // 外观切换没解锁（外观行只剩随任务 / 4.1，抽屉写一行说明 Texts::locked）。
+    bool Locked() const noexcept { return ready_ && !unlocked_; }
+    void ItemLine(int cls,int row,int item,Line* out) const noexcept {
+        if(item<0 || item>=Items(cls,row))return;
+        if(row==kRowOutfit){
             Option opts[kOptionMost];
-            const int n=OptionsOf(p.sub,opts);
-            if(p.item>=n){CopyText(out->label,kTextMost,texts_->locked);out->dim=true;return;}
+            const int n=OptionsOf(cls,opts);
             wchar_t name[kTextMost];
-            OptionName(opts[p.item],name);
-            Mark(out->label,p.item==OptionIndex(opts,n,outfit_,chosen41_),name);
+            OptionName(opts[item],name);
+            Mark(out->label,item==OptionIndex(opts,n,outfit_,chosen41_),name);
             out->acts=true;
             return;
         }
-        const int ch=p.row-kRowPrimary;
-        if(ch<0 || ch>=kChannels || p.item<0 || p.item>=kSwatches)return;
+        const int ch=row-kRowPrimary;
         wchar_t name[kTextMost];
-        std::swprintf(name,kTextMost,texts_->colour,p.item+1);
-        Mark(out->label,palette_[p.sub].selected[ch]==p.item,name);
-        out->chip=Argb(palette_[p.sub].rgba[ch][p.item]);
+        std::swprintf(name,kTextMost,texts_->colour,item+1);
+        Mark(out->label,palette_[cls].selected[ch]==item,name);
+        out->chip=Argb(palette_[cls].rgba[ch][item]);
         out->acts=true;
     }
-    int Fields(const Pos&) const noexcept override { return 0; }
-    void FieldLine(const Pos&,Line*) const noexcept override {}
-    bool Activate(const Pos& p) noexcept override {
-        if(!ready_ || Rows(p.sub)<=p.row || p.row<0)return false;
-        bool ok=false;
-        if(p.row==kRowOutfit){
+    // 本行现在的选择是第几项，-1 没有。
+    int Current(int cls,int row) const noexcept {
+        if(Rows(cls)<=row || row<0)return -1;
+        if(row==kRowOutfit){
             Option opts[kOptionMost];
-            const int n=OptionsOf(p.sub,opts);
-            if(p.item<0 || p.item>=n)return false;
-            if(p.item==OptionIndex(opts,n,outfit_,chosen41_))return false;   // 已经是它
-            ok=game_->PickOutfit(opts[p.item]);
+            const int n=OptionsOf(cls,opts);
+            return OptionIndex(opts,n,outfit_,chosen41_);
+        }
+        const int sel=palette_[cls].selected[row-kRowPrimary];
+        return sel>=0 && sel<kSwatches ? sel : -1;
+    }
+    // 换上第 item 项，立即写（已经是它：不写，false）；没写成留一句 note。
+    bool Activate(int cls,int row,int item) noexcept {
+        if(item<0 || item>=Items(cls,row))return false;
+        bool ok=false;
+        if(row==kRowOutfit){
+            Option opts[kOptionMost];
+            const int n=OptionsOf(cls,opts);
+            if(item==OptionIndex(opts,n,outfit_,chosen41_))return false;
+            ok=game_->PickOutfit(opts[item]);
         }else{
-            const int ch=p.row-kRowPrimary;
-            if(!ValidColour(p.sub,worn_,ch,p.item))return false;
-            if(palette_[p.sub].selected[ch]==p.item)return false;
-            ok=game_->PickColour(p.sub,worn_,ch,p.item);
+            const int ch=row-kRowPrimary;
+            if(!ValidColour(cls,worn_,ch,item))return false;
+            if(palette_[cls].selected[ch]==item)return false;
+            ok=game_->PickColour(cls,worn_,ch,item);
         }
         if(!ok)note_=texts_->failed;
         Refresh();
-        placed_=false;   // 外观换了：配色行跟着换块，光标重放
         return ok;
     }
-    void Draw(const Pos& p,int column,Layer* l) const noexcept override {
-        if(column==0 && !ready_){
-            const skin::Rect r=skin::layout::Row(0,1);
-            l->Say(texts_ ? texts_->notReady : L"",r.x0+22,r.y0+12,24,skin::kTextDim,Align::left,false,r.W()-40);
-        }
-        // 详情列没有字段，框架不为它调 Draw：预览洞那里的说明随中间列一起画
-        if(column==1 && Rows(p.sub)>0){
-            skin::Rect hole{};
-            if(!Hole(p,&hole)){
-                const skin::Rect r=geo::Preview();
-                l->Say(texts_->previewOther,(r.x0+r.x1)/2,(r.y0+r.y1)/2-14,24,skin::kTextDim,Align::centre,false,
-                       r.W()-40);
-            }
-        }
-    }
-    int Header(int column) const noexcept override { return column==2 ? kHeaderDetails : 0; }
-    bool Hole(const Pos& p,skin::Rect* out) const noexcept override {
-        if(!ready_ || Rows(p.sub)<=0 || game_->CurrentClass()!=p.sub)return false;
-        *out=geo::Preview();
-        return true;
-    }
-    void Relocate(Pos* p,int /*column*/) noexcept override {
-        Refresh();
-        if(Rows(p->sub)<=0){lastSub_=-1;return;}
-        if(!placed_ || p->sub!=lastSub_ || p->row!=lastRow_){
-            // 换了行：光标放到现在的选择上
-            const int at=Current(*p);
-            if(at>=0)p->item=at;
-            else if(p->sub!=lastSub_ || p->row!=lastRow_)p->item=0;
-        }
-        lastSub_=p->sub;lastRow_=p->row;placed_=true;
-    }
-    bool TakeNote(wchar_t* out,std::size_t cap) noexcept override {
+    // 3D 预览能显示 cls：只能显示玩家现在的兵种。
+    bool CanPreview(int cls) const noexcept { return Rows(cls)>0 && game_->CurrentClass()==cls; }
+    bool TakeNote(wchar_t* out,std::size_t cap) noexcept {
         if(!note_)return false;
         CopyText(out,cap,note_);
         note_=nullptr;
         return true;
     }
-    const wchar_t* Hint(const Pos&,int column) const noexcept override {
-        if(!texts_)return nullptr;
-        return column>=0 && column<3 && texts_->hints[column] && texts_->hints[column][0] ? texts_->hints[column] : nullptr;
+    // 外观卡：外观行，外加现在穿的主色 / 副色色块（读不到配色：没有色块）。
+    int Swatches(int cls,std::uint32_t* out,int most) const noexcept {
+        int n=0;
+        if(Rows(cls)<kRows)return 0;
+        for(int ch=0;ch<kChannels && n<most;++ch){
+            const int sel=palette_[cls].selected[ch];
+            if(sel>=0 && sel<kSwatches)out[n++]=Argb(palette_[cls].rgba[ch][sel]);
+        }
+        return n;
     }
-
-    bool Ready() const noexcept { return ready_; }
 
 private:
-    int OptionsOf(int sub,Option* out) const noexcept {
-        return Options(unlocked_,sub>=0 && sub<kClasses && offered41_[sub],out);
-    }
-    // 本行现在的选择在中间列第几项，-1 没有。
-    int Current(const Pos& p) const noexcept {
-        if(p.row==kRowOutfit){
-            Option opts[kOptionMost];
-            const int n=OptionsOf(p.sub,opts);
-            return OptionIndex(opts,n,outfit_,chosen41_);
-        }
-        const int ch=p.row-kRowPrimary;
-        if(ch<0 || ch>=kChannels)return -1;
-        const int sel=palette_[p.sub].selected[ch];
-        return sel>=0 && sel<kSwatches ? sel : -1;
+    int OptionsOf(int cls,Option* out) const noexcept {
+        return Options(unlocked_,cls>=0 && cls<kClasses && offered41_[cls],out);
     }
     void NumberedName(int outfit,wchar_t* out) const noexcept {
         if(ValidOutfit(outfit))std::swprintf(out,kTextMost,texts_->numbered,outfit+1);
@@ -314,8 +285,6 @@ private:
     bool havePalette_[kClasses]{};
     Palette palette_[kClasses]{};
     const wchar_t* note_=nullptr;
-    int lastSub_=-1, lastRow_=-1;
-    bool placed_=false;
 };
 
 }  // namespace crew::armory::look

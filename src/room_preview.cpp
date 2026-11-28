@@ -287,7 +287,7 @@ bool SetOverride(int slot,const PreviewSpec& spec) noexcept {
     if(spec.body!=VehicleBody::none) {
         if(!VehicleFileOf(spec.body,spec.load,false,file,std::size(file)) || !VehicleFileOf(spec.body,spec.load,true,path,std::size(path)))
             return false;
-        // A loaded variant not there yet (edited, not generated) is the page's to say (support_pages.h FileThere).
+        // A loaded variant not there yet (edited, not generated) is the page's to say (support_edit_logic.h FileThere).
         static bool said[kVehicleBodyLast+1]{},saidCas=false;
         if(!spec.load.On() && !Present(file,said[static_cast<int>(spec.body)]))return false;
         if(spec.load.On() && !Generated(file))return false;

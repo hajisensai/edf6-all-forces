@@ -19,6 +19,7 @@
 #include <vector>
 
 namespace crew::armory::wview {
+namespace nav=crew::armory::nav;
 
 struct Words {
     const wchar_t* title=L"Weapons";
@@ -39,6 +40,7 @@ namespace geo {
 inline constexpr skin::Rect kPreviewPanel{48,128,668,948};
 inline constexpr skin::Rect kPreviewHole{56,170,660,900};
 inline constexpr skin::Rect kDrawer{720,0,1920,1016};
+inline constexpr skin::Rect kHeading{720,0,1920,108};   // the drawer's title area (DrawHeading, no bar)
 inline constexpr skin::Rect kSearch{1520,28,1880,72};
 inline constexpr skin::Rect kCompare{1428,216,1880,996};
 inline constexpr skin::Rect kEquip{1452,920,1856,976};
@@ -157,8 +159,7 @@ public:
     bool Takes(int key) const noexcept override { return key==kStore; }
     bool TakeNote(wchar_t* out,std::size_t cap) noexcept override { return page_ && page_->TakeNote(out,cap); }
     bool Hole(skin::Rect* out) const noexcept override {
-        skin::Rect page{};
-        if(!preview_ || !page_ || !page_->Hole(pos_,&page))return false;   // 只在玩家当前兵种（模型就是玩家自己）
+        if(!preview_ || !page_ || !page_->CanPreview(pos_))return false;   // 只在玩家当前兵种（模型就是玩家自己）
         *out=geo::kPreviewHole;
         return true;
     }
@@ -198,10 +199,10 @@ public:
         b.Say(words_->preview,geo::kPreviewPanel.x0+16,geo::kPreviewPanel.y0+10,20,skin::kTextDim,Align::left,false,
               geo::kPreviewPanel.W()-32);
         skin::Panel(&b.quads,geo::kDrawer);
-        // 标题、兵种 · 槽、槽芯片、搜索框
-        b.Say(words_->title,760,22,32,skin::kText,Align::left,true,400);
+        // 标题（armory_nav.h DrawHeading：侧抽屉的标题区）、兵种 · 槽、槽芯片、搜索框
         const int slots=Slots();
         if(slots<=0){
+            nav::DrawHeading(b,geo::kHeading,nav::Heading{words_->title,nullptr,nullptr,400},false);
             b.Say(page_->Loaded() ? t.noWeapons : t.notReady,760,120,24,skin::kTextDim,Align::left,false,1100);
             return;
         }
@@ -209,7 +210,7 @@ public:
         SlotName(pos_.row,slotName);
         std::swprintf(line,kTextMost,words_->subtitle,pos_.sub>=0 && pos_.sub<wpage::kClasses ? t.cls[pos_.sub] : L"",
                       slotName);
-        b.Say(line,760,70,20,skin::kTextDim,Align::left,false,400);
+        nav::DrawHeading(b,geo::kHeading,nav::Heading{words_->title,line,nullptr,400},false);
         for(int i=0;i<slots && i<6;++i){
             const skin::Rect r=geo::Slot(i);
             const bool at=i==pos_.row;

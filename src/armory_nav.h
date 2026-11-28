@@ -6,8 +6,9 @@
 // the look card, and in the room the 对战 card); a one-line notice and a bottom bar listing only the keys usable now.
 // The top / bottom bars are the shared ones (src/ui_chrome.h, View::chrome): the top bar also says the mission 出击
 // starts (Hub::mission; the room: the host's pick).
-// A card opens its page (the old three-column page, armory_logic.h, unchanged) as a drawer over the hub; B closes the
-// drawer (its edits committed, no save prompt) back to the card it came from.
+// A card opens its drawer (DrawerView: the weapons, squads, vehicles / mech, look drawers, each drawn its own way over a
+// pure edit interface: weapon_page_logic.h, support_edit_logic.h, armory_look_logic.h) over the hub; B closes the
+// drawer (its edits committed, no save prompt) back to the card it came from. The cards read their rows from Cards.
 //
 // Keys (Flow.dc.html), edge-triggered as armory_logic.h's:
 //   cursor         arrows / pad D-pad / left stick (the runtime maps the stick onto the arrows), W / S; in the hub A / D
@@ -19,28 +20,37 @@
 //                  a chip (right click: its popup); the current preset's name says 已修改 when what is in force is not
 //                  it (src/armory_edit.h: every change takes effect at once, a preset is a snapshot)
 //   undo           Ctrl+Z (hub and drawers; a drawer's kept edits are written first, then undone with the rest)
-//   sections       LB / RB: the hub's card rows; in a drawer the page's category (kAltPrev / kAltNext)
-//   class          LT / RT: the previous / next class, written at once (hub, weapons and look drawers); the squad /
-//                  vehicle drawers keep Z / C as their 3D view's camera (Page::Cycle)
+//   sections       LB / RB: the hub's card rows; in a drawer what the drawer says (its bottom bar)
+//   class          LT / RT: the previous / next class, written at once (the hub, the look drawer: StepsClass); the
+//                  weapons drawer has them as its slot, the squad / vehicle drawers as their 3D view's camera
 //   preview        the right stick / dragging the preview turns the player's model (Spin)
 //   sortie         Space / START: the mission select (the 任务 tab is gone)
 //   search         typing a character no key above uses (or Tab) opens the weapons drawer with its search box
-// The weapons / look pages show one class (their sub = the player's class, pinned every frame): a sub tab clicked, or
-// LT / RT, writes the class (Classes::Use) and the page follows; refused, the page stays and says why.
+// The weapons / look drawers show one class (DrawerKeys::cls, the player's, every frame): LT / RT in the look drawer
+// writes the class (Classes::Use) and the drawer follows; refused, it stays and says why.
 #include "armory_logic.h"
 #include "room_view_logic.h"
 #include <cwchar>
 
 namespace crew::armory::nav {
 
-// The pages the hub's cards open (the order of armory_tabs.h's first four tabs).
+// The drawers the hub's cards open (the order of armory_tabs.h's first four tabs).
 enum Kind : int { kWeapons, kSquads, kVehicles, kLook, kKinds };
-struct Pages { Page* page[kKinds]{}; };
+// A kind's cards on the hub: how many for the player's class `cls` (-1 not known), and card `row` as a line.
+class Cards {
+public:
+    virtual int Count(int cls) const noexcept=0;
+    virtual void CardLine(int cls,int row,Line* out) const noexcept=0;
+    // The colour swatches the card shows (the look card: the worn outfit's colours), at most `most`.
+    virtual int Swatches(int /*cls*/,std::uint32_t* /*out*/,int /*most*/) const noexcept { return 0; }
+protected:
+    ~Cards()=default;
+};
 inline constexpr int kHintsShown=6;
 
-// A drawer drawn its own way (the design boards Weapons / Squad / Vehicle.dc.html) instead of the three-column page:
-// it keeps its own cursor and picture over the page it edits (the page stays the hub's card source). The hub runs the
-// shell round it (the popup, Ctrl+Z, 1..8, Y / F, the sortie, closing), the view the rest.
+// A drawer (the design boards Weapons / Squad / Vehicle.dc.html, Main.dc.html's look card): it keeps its own cursor and
+// picture over the edit interface it changes. The hub runs the shell round it (the popup, Ctrl+Z, 1..8, Y / F, the
+// sortie, closing; LT / RT the class when StepsClass), the view the rest.
 struct DrawerKeys {
     const Input* in=nullptr;
     bool press[kKeyCount]{};    // went down this frame
@@ -61,9 +71,37 @@ public:
     virtual bool TakeNote(wchar_t* /*out*/,std::size_t /*cap*/) noexcept { return false; }
     // The rect of the screen the 3D preview shows through (false: none now).
     virtual bool Hole(skin::Rect* /*out*/) const noexcept { return false; }
+    // LT / RT step the player's class (the hub writes it; the view follows DrawerKeys::cls), not passed to Frame.
+    virtual bool StepsClass() const noexcept { return false; }
 protected:
     ~DrawerView()=default;
 };
+
+// Every drawer's title (the one heading the design boards draw: Squad / Vehicle.dc.html `.bar`, Weapons.dc.html's
+// panel head): the title, under it the path / subtitle, the right end a summary. `bar`: a full-screen drawer's beige bar
+// across the top (dark ink); else a side drawer's head over its own dark panel (light ink) in `area`.
+struct Heading {
+    const wchar_t* title=nullptr;
+    const wchar_t* path=nullptr;    // under the title (null: none)
+    const wchar_t* right=nullptr;   // right-aligned at the end (null: none)
+    float width=460;                // the title's and the path's room (a drawer's own controls sit past it)
+};
+// The path under a drawer's title: 出击准备 › <title>.
+inline void HeadingPath(const wchar_t* hub,const wchar_t* title,wchar_t* out,std::size_t cap) noexcept {
+    _snwprintf_s(out,cap,_TRUNCATE,L"%ls \x203A %ls",hub ? hub : L"",title ? title : L"");
+}
+inline constexpr skin::Rect kHeadingBar{0,0,skin::kWidth,80};
+inline void DrawHeading(Layer& b,const skin::Rect& area,const Heading& h,bool bar) noexcept {
+    const float x=area.x0+(bar ? 48.f : 40.f),x1=area.x1-(bar ? 48.f : 40.f),w=x1-x;
+    const std::uint32_t ink=bar ? uichrome::kBarInk : skin::kText,dim=bar ? uichrome::kBarInk : skin::kTextDim;
+    if(bar)b.quads.Vertical(area,uichrome::kBarTop,uichrome::kBarBottom);
+    const float titleSize=bar ? 30.f : 32.f,pathSize=bar ? 17.f : 20.f;
+    const float titleY=area.y0+(bar ? 10.f : 22.f),pathY=area.y0+(bar ? 48.f : 70.f);
+    const float room=h.width<w ? h.width : w;
+    if(h.title)b.Say(h.title,x,titleY,titleSize,ink,Align::left,true,room);
+    if(h.path)b.Say(h.path,x,pathY,pathSize,dim,Align::left,false,room);
+    if(h.right)b.Say(h.right,x1,area.y0+(bar ? 26.f : 22.f),20,ink,Align::right,true,w-room-24);
+}
 
 // The player's class, as the game has it.
 class Classes {
@@ -77,8 +115,8 @@ protected:
 };
 
 struct Hub {
-    Pages pages;
-    DrawerView* views[kKinds]{};   // a drawer drawn its own way (null: the page's three columns)
+    const Cards* cards[kKinds]{};  // each kind's cards (null: none)
+    DrawerView* views[kKinds]{};   // each kind's drawer (null: its cards open nothing)
     Classes* classes=nullptr;
     bool pvp=false;       // the room: a 对战 card, the room's layout (Room.dc.html: the member column on the right)
     bool preview=false;   // the 3D preview is on (the hub leaves its hole)
@@ -210,18 +248,20 @@ inline int ClassCount(const Hub& h) noexcept {
     const int n=h.classes ? h.classes->Count() : 0;
     return n<0 ? 0 : n>kClassMost ? kClassMost : n;
 }
+// Kind `kind`'s cards for the player's class (no Cards: none).
+inline int KindCards(const Hub& h,int kind) noexcept {
+    const Cards* c=kind>=0 && kind<kKinds ? h.cards[kind] : nullptr;
+    const int n=c ? c->Count(CurrentClass(h)) : 0;
+    return n<0 ? 0 : n;
+}
+// The look card (one, when the look drawer has rows for the player's class).
+inline int LookCards(const Hub& h) noexcept { return KindCards(h,kLook)>0 ? 1 : 0; }
 inline int CardCount(const Hub& h,int section) noexcept {
-    const Pages& p=h.pages;
     switch(section){
     case kClassRow: return ClassCount(h);
-    case kWeaponCards: {
-        const int cur=CurrentClass(h);
-        return p.page[kWeapons] && cur>=0 ? p.page[kWeapons]->Rows(cur) : 0;
-    }
-    case kSquadCards: return p.page[kSquads] ? p.page[kSquads]->Rows(0) : 0;
-    case kVehicleCards:
-        return (p.page[kVehicles] ? p.page[kVehicles]->Rows(0) : 0)+(p.page[kLook] ? 1 : 0)+(h.pvp ? 1 : 0)
-               +(h.pvp && h.guest ? 1 : 0);
+    case kWeaponCards: return CurrentClass(h)>=0 ? KindCards(h,kWeapons) : 0;
+    case kSquadCards: return KindCards(h,kSquads);
+    case kVehicleCards: return KindCards(h,kVehicles)+LookCards(h)+(h.pvp ? 1 : 0)+(h.pvp && h.guest ? 1 : 0);
     default: return 0;
     }
 }
@@ -231,9 +271,9 @@ inline Card CardAt(const Hub& h,int section,int i) noexcept {
     case kWeaponCards: return Card{kWeapons,i,Special::none};
     case kSquadCards: return Card{kSquads,i,Special::none};
     case kVehicleCards: {
-        const int vehicles=h.pages.page[kVehicles] ? h.pages.page[kVehicles]->Rows(0) : 0;
+        const int vehicles=KindCards(h,kVehicles);
         if(i<vehicles)return Card{kVehicles,i,Special::none};
-        const int look=h.pages.page[kLook] ? 1 : 0;
+        const int look=LookCards(h);
         if(i==vehicles && look)return Card{kLook,0,Special::look};
         if(i==vehicles+look+1 && h.guest)return Card{-1,0,Special::select};
         return Card{-1,0,Special::pvp};
@@ -291,30 +331,16 @@ inline int SearchChars(const Input& in,wchar_t* out) noexcept {
     return n;
 }
 
-// The drawer of `kind` at `row`: its class the player's, on the items when `toItems` and the row has some.
-inline void OpenDrawer(HubState& h,const Hub& hub,int kind,int row,bool toItems) noexcept {
-    Page* p=kind>=0 && kind<kKinds ? hub.pages.page[kind] : nullptr;
-    if(!p)return;
+// The drawer of `kind` opened on card `row`, on the player's class.
+inline void OpenDrawer(HubState& h,const Hub& hub,int kind,int row) noexcept {
+    DrawerView* v=kind>=0 && kind<kKinds ? hub.views[kind] : nullptr;
+    if(!v)return;
     State& s=h.screen;
-    if(DrawerView* v=hub.views[kind]){
-        s.tab=0;s.column=0;s.pos=Pos{};
-        v->Open(row,CurrentClass(hub));
-        h.drawer=kind;
-        return;
-    }
-    s.tab=0;s.column=0;
-    s.pos=Pos{};
-    s.top[0]=s.top[1]=s.top[2]=0;
-    const int cur=CurrentClass(hub);
-    if(p->Subs()>0 && cur>=0)s.pos.sub=cur;
-    s.pos.row=row;
-    armory::detail::Clamp(s,*p);
-    if(toItems && armory::detail::Count(*p,s.pos,1)>0)s.column=1;
-    armory::detail::Clamp(s,*p);
+    s.tab=0;s.column=0;s.pos=Pos{};
+    v->Open(row,CurrentClass(hub));
     h.drawer=kind;
 }
-// Closed when its edits are written (a failed commit keeps it open and says why).
-// The view drawer's edits written (false: refused, the reason on the note).
+// The drawer's edits written (false: refused, the reason on the note).
 inline bool CommitView(State& s,DrawerView& v) noexcept {
     wchar_t why[kTextMost]{};
     if(v.Commit(why,kTextMost))return true;
@@ -323,9 +349,7 @@ inline bool CommitView(State& s,DrawerView& v) noexcept {
 }
 inline bool CloseDrawer(HubState& h,const Hub& hub) noexcept {
     DrawerView* v=h.drawer>=0 ? hub.views[h.drawer] : nullptr;
-    Page* p=h.drawer>=0 ? hub.pages.page[h.drawer] : nullptr;
-    if(v){if(!CommitView(h.screen,*v))return false;}
-    else if(p && !armory::detail::CommitPage(h.screen,*p))return false;
+    if(v && !CommitView(h.screen,*v))return false;   // closed when its edits are written (refused: it stays, says why)
     h.drawer=-1;
     h.screen.column=0;
     return true;
@@ -371,7 +395,7 @@ inline void Activate(HubState& h,const Hub& hub,const HubWords& w,HubEffects* e)
     const Card c=CardAt(hub,sec,i);
     if(c.special==Special::pvp){e->pvp=true;Close(h.screen);return;}
     if(c.special==Special::select){e->sortie=true;Close(h.screen);return;}
-    OpenDrawer(h,hub,c.kind,c.row,true);
+    OpenDrawer(h,hub,c.kind,c.row);
 }
 
 inline void Turn(Spin& s,float dYaw,float dPitch) noexcept {
@@ -410,13 +434,10 @@ inline void HubFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w
     // typing: the weapons drawer's search
     wchar_t chars[8]{};
     const int nchars=SearchChars(in,chars);
-    Page* weapons=hub.pages.page[kWeapons];
+    DrawerView* weapons=hub.views[kWeapons];
     if((nchars>0 || Pressed(s,in,kSearch)) && weapons && CardCount(hub,kWeaponCards)>0){
-        OpenDrawer(h,hub,kWeapons,h.section==kWeaponCards ? h.index[kWeaponCards] : 0,true);
-        if(DrawerView* v=hub.views[kWeapons]){v->Search(chars,nchars);return;}
-        weapons->Key(s.pos,s.column,kSearch,in);
-        if(weapons->Typing() && nchars>0)weapons->Type(chars,nchars);
-        if(s.column==0 && armory::detail::Count(*weapons,s.pos,1)>0)s.column=1;
+        OpenDrawer(h,hub,kWeapons,h.section==kWeaponCards ? h.index[kWeaponCards] : 0);
+        weapons->Search(chars,nchars);
         return;
     }
     // presets
@@ -496,8 +517,9 @@ inline void HubFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w
     if(Pressed(s,in,kCancel)){e->fx.close=true;e->fx.backToTasks=true;Close(s);}
 }
 
-// A drawer drawn its own way: the shell round the view (the popup, the presets, Ctrl+Z, the sortie, closing).
-inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w,const Input& in,HubEffects* e) noexcept {
+// The open drawer: the shell round its view (the popup, the presets, Ctrl+Z, the sortie, the class, closing).
+inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w,const HubWords& hw,const Input& in,
+                      HubEffects* e) noexcept {
     State& s=h.screen;
     DrawerView& v=*hub.views[h.drawer];
     if(s.noteFrames>0 && --s.noteFrames==0)s.note[0]=0;
@@ -536,6 +558,13 @@ inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& 
         wchar_t chars[8]{};
         const int nchars=SearchChars(in,chars);
         if(nchars>0){v.Search(chars,nchars);use.ntyped=0;}
+        // LT / RT: the player's class (the look drawer), written at once; the view follows it in DrawerKeys::cls
+        if(v.StepsClass()){
+            const int d=(k.press[kSubNext] ? 1 : 0)-(k.press[kSubPrev] ? 1 : 0);
+            k.press[kSubNext]=k.press[kSubPrev]=false;
+            if(d)StepClass(h,hub,hw,d,e);
+            k.cls=CurrentClass(hub);
+        }
     }
     const bool took=v.Frame(k);
     const bool back=k.press[kCancel] || (k.press[kMouseRight] && in.pointer);
@@ -543,77 +572,9 @@ inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& 
     done();
 }
 
-inline void DrawerFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w,const HubWords& hw,
-                        const Input& in,HubEffects* e) noexcept {
-    State& s=h.screen;
-    Page* const page=hub.pages.page[h.drawer];
-    Page& p=*page;
-    const bool classPage=p.Subs()>0;
-    const int cur=CurrentClass(hub);
-    // the page shows the player's class (a preset switch, a class written elsewhere: it follows)
-    if(classPage && cur>=0 && s.pos.sub!=cur){
-        s.pos=Pos{cur,s.pos.row,0,0};
-        s.top[1]=s.top[2]=0;
-        if(s.column>1)s.column=1;
-    }
-    // LB / RB: the page's category (kAltPrev / kAltNext); W / S: up / down
-    Input use=in;
-    use.held[kAltPrev]=in.held[kAltPrev] || in.held[kTabPrev];
-    use.held[kAltNext]=in.held[kAltNext] || in.held[kTabNext];
-    use.held[kTabPrev]=use.held[kTabNext]=false;
-    use.held[kUp]=in.held[kUp] || in.held[kKeyW];
-    use.held[kDown]=in.held[kDown] || in.held[kKeyS];
-    const bool free=s.popup==Popup::none && !p.Typing();
-    if(free){
-        const bool blank=Pressed(s,use,kMouseRight) && use.pointer && armory::detail::ChipAt(ps,use.x,use.y)<0;
-        if((Pressed(s,use,kCancel) && s.column<=1) || blank){
-            if(CloseDrawer(h,hub))armory::Latch(s,in);
-            else armory::Latch(s,use);
-            return;
-        }
-        if(Pressed(s,use,kSortie)){
-            if(hub.guest)e->arm=true;
-            else if(armory::detail::CommitPage(s,p)){h.drawer=-1;e->sortie=true;Close(s);}
-            armory::Latch(s,use);
-            return;
-        }
-        if(classPage){
-            const int d=(Pressed(s,use,kSubNext) ? 1 : 0)-(Pressed(s,use,kSubPrev) ? 1 : 0);
-            if(Pressed(s,use,kSubNext))s.prev[kSubNext]=true;   // taken: not the page's sub tabs
-            if(Pressed(s,use,kSubPrev))s.prev[kSubPrev]=true;
-            if(d && armory::detail::CommitPage(s,p)){
-                StepClass(h,hub,hw,d,e);
-                const int now=CurrentClass(hub);
-                if(now>=0 && now!=s.pos.sub){s.pos=Pos{now,s.pos.row,0,0};s.top[1]=s.top[2]=0;}
-            }
-        }
-        // typing a character no key uses starts the weapons search
-        wchar_t chars[8]{};
-        const int nchars=h.drawer==kWeapons ? SearchChars(use,chars) : 0;
-        if(nchars>0 && p.Key(s.pos,s.column,kSearch,use) && p.Typing()){
-            p.Type(chars,nchars);
-            if(s.column==0 && armory::detail::Count(p,s.pos,1)>0)s.column=1;
-        }
-        use.ntyped=0;
-    }
-    const int subBefore=s.pos.sub;
-    Page* one[1]={page};
-    const Effects fx=armory::Step(s,one,1,ps,w,use);
-    e->fx=fx;
-    if(!s.open){h.drawer=-1;return;}
-    // a sub tab clicked: the class it names written (refused: the page stays on the player's)
-    if(classPage && s.pos.sub!=subBefore){
-        const int to=s.pos.sub;
-        s.pos.sub=subBefore;
-        UseClass(h,hub,hw,to,e);
-        const int now=CurrentClass(hub);
-        if(now>=0)s.pos=Pos{now,0,0,0};
-        armory::detail::Clamp(s,p);
-    }
-}
 }  // namespace detail
 
-// Open on the hub (`drawer` >= 0: with that page open as the drawer, as the world map's title bar asks): the keys held
+// Open on the hub (`drawer` >= 0: with that drawer open, as the world map's title bar asks): the keys held
 // now count as already down.
 inline void Open(HubState& h,const Input& in,const Hub& hub,int drawer=-1) noexcept {
     h=HubState{};
@@ -621,7 +582,7 @@ inline void Open(HubState& h,const Input& in,const Hub& hub,int drawer=-1) noexc
     const int cur=CurrentClass(hub);
     h.index[kClassRow]=cur>0 ? cur : 0;
     detail::ClampHub(h,hub);
-    if(drawer>=0 && drawer<kKinds)detail::OpenDrawer(h,hub,drawer,0,false);
+    if(drawer>=0 && drawer<kKinds)detail::OpenDrawer(h,hub,drawer,0);
 }
 
 // One UI frame. Nothing happens while closed.
@@ -630,24 +591,19 @@ inline HubEffects Step(HubState& h,const Hub& hub,const Presets& ps,const Words&
     HubEffects e;
     State& s=h.screen;
     if(!s.open)return e;
-    if(h.drawer>=0 && (h.drawer>=kKinds || !hub.pages.page[h.drawer]))h.drawer=-1;
-    if(h.drawer>=0 && hub.views[h.drawer]){
-        detail::ViewFrame(h,hub,ps,w,in,&e);
-        detail::ClampHub(h,hub);
-        return e;
-    }
+    if(h.drawer>=0 && (h.drawer>=kKinds || !hub.views[h.drawer]))h.drawer=-1;
     if(h.drawer>=0){
-        detail::DrawerFrame(h,hub,ps,w,hw,in,&e);
+        detail::ViewFrame(h,hub,ps,w,hw,in,&e);
         detail::ClampHub(h,hub);
         return e;
     }
     if(s.noteFrames>0 && --s.noteFrames==0)s.note[0]=0;
     detail::ClampHub(h,hub);
     detail::HubFrame(h,hub,ps,w,hw,in,&e);
-    // a page's note (an equip refused, a class not written) shows on the hub's notice line
-    for(Page* p:hub.pages.page){
+    // a drawer's note (an equip refused, a class not written) shows on the hub's notice line
+    for(DrawerView* v:hub.views){
         wchar_t note[kTextMost]{};
-        if(p && p->TakeNote(note,kTextMost) && note[0])Note(s,note);
+        if(v && v->TakeNote(note,kTextMost) && note[0])Note(s,note);
     }
     armory::Latch(s,in);   // a drawer opened this frame too: the key that opened it does not fire in it
     detail::ClampHub(h,hub);
@@ -756,11 +712,6 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
         BuildPopup(s,ps,w,&out->layer[1]);
         return;
     }
-    if(h.drawer>=0 && h.drawer<kKinds && hub.pages.page[h.drawer]){
-        Page* one[1]={hub.pages.page[h.drawer]};
-        armory::Build(s,one,1,ps,w,out,status);
-        return;
-    }
     out->open=true;
     Layer& b=out->layer[0];
     const skin::Rect screen{0,0,skin::kWidth,skin::kHeight};
@@ -850,15 +801,22 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
             else if(c.special==Special::select)CopyText(line.label,kTextMost,hw.select);
             else if(c.special==Special::look){
                 Line l;
-                hub.pages.page[kLook]->RowLine(cur>=0 ? cur : 0,0,&l);
+                hub.cards[kLook]->CardLine(cur,0,&l);
                 CopyText(line.label,kTextMost,hw.look);
                 CopyText(line.value,kTextMost,l.value[0] ? l.value : l.label);
             }else{
-                Page* p=hub.pages.page[c.kind];
-                p->RowLine(c.kind==kWeapons ? cur : 0,c.row,&line);
+                hub.cards[c.kind]->CardLine(cur,c.row,&line);
             }
-            detail::DrawCard(b,geo::Card(sec,v,hub.pvp),line,h.section==sec && h.index[sec]==i && s.popup==Popup::none,
-                             sec==kWeaponCards);
+            const skin::Rect r=geo::Card(sec,v,hub.pvp);
+            detail::DrawCard(b,r,line,h.section==sec && h.index[sec]==i && s.popup==Popup::none,sec==kWeaponCards);
+            if(c.special==Special::look){   // the worn outfit's colours (Main.dc.html's look card: three swatches)
+                std::uint32_t sw[3]{};
+                const int ns=hub.cards[kLook]->Swatches(cur,sw,3);
+                for(int k=0;k<ns;++k){
+                    const float x1=r.x1-14-static_cast<float>(ns-1-k)*46;
+                    b.quads.Box(skin::Rect{x1-40,r.y0+12,x1,r.y0+52},sw[k]);
+                }
+            }
         }
     }
     if(hub.pvp && hub.room)roomview::Draw(b,*hub.room);

@@ -29,12 +29,13 @@
 #include "room_view_logic.h"
 #include "support_call.h"
 #include "support_config.h"
-#include "support_pages.h"
+#include "support_edit_logic.h"
 #include "support_points_logic.h"
 #include "weapon_equip.h"
 #include "weapon_page_logic.h"
 #include "squad_view_logic.h"
 #include "hardpoint_view_logic.h"
+#include "look_view_logic.h"
 #include "weapon_view_logic.h"
 #include "worldmap.h"
 #include "worldmap_logic.h"
@@ -361,24 +362,43 @@ public:
 
 // --- The UI thread's state ---
 sp::Model support;            // the 支援编成 / 载具 pages' working copy (big: static)
-sp::SquadPage squadPage;
-sp::VehiclePage vehiclePage;
+sp::SquadEdit squadEdit;
+sp::VehicleEdit vehicleEdit;
 WeaponsGame weaponsGame;
 wlist::Catalog weaponCatalog;
 ar::wpage::Texts weaponTexts;
 ar::wpage::WeaponsPage weaponsPage;
 ar::wview::Words weaponViewWords;
 ar::wview::WeaponView weaponView;   // the weapons drawer (Weapons.dc.html) over weaponsPage
-sp::squadview::SquadView squadView;   // the squad drawer (Squad.dc.html) over squadPage
-sp::hardpointview::HardpointView hardpointView;   // the vehicle / mech drawer (Vehicle.dc.html) over vehiclePage
+sp::squadview::SquadView squadView;   // the squad drawer (Squad.dc.html) over squadEdit
+sp::hardpointview::HardpointView hardpointView;   // the vehicle / mech drawer (Vehicle.dc.html) over vehicleEdit
 LookGame lookGame;
 ar::look::Texts lookTexts;
-ar::look::LookPage lookPage;
-// The hub's drawers (armory_nav.h Kind), in the order of armory_tabs.h's pages (AskOpen opens one by its index;
+ar::look::LookEdit lookEdit;
+ar::lookview::LookView lookView;     // the look drawer over lookEdit
+ar::lookview::LookCards lookCards;   // the hub's look card
+// The hub's cards (armory_nav.h Cards) read the edit interfaces: the weapons card the player's class's slots, the
+// squad / vehicle cards the units.
+class WeaponCards final : public ar::nav::Cards {
+public:
+    int Count(int cls) const noexcept override { return cls>=0 ? weaponsPage.Rows(cls) : 0; }
+    void CardLine(int cls,int row,ar::Line* out) const noexcept override { weaponsPage.RowLine(cls,row,out); }
+};
+template<class Edit>
+class UnitCards final : public ar::nav::Cards {
+public:
+    explicit UnitCards(const Edit* edit) noexcept : edit_(edit) {}
+    int Count(int) const noexcept override { return edit_->Rows(); }
+    void CardLine(int,int row,ar::Line* out) const noexcept override { edit_->RowLine(row,out); }
+private:
+    const Edit* edit_;
+};
+WeaponCards weaponCards;
+UnitCards<sp::SquadEdit> squadCards{&squadEdit};
+UnitCards<sp::VehicleEdit> vehicleCards{&vehicleEdit};
+// The hub's drawers (armory_nav.h Kind) in the order of armory_tabs.h's pages (AskOpen opens one by its index;
 // tabs::kMission, the mission select, opens the hub bare).
-ar::Page* const kPages[]={&weaponsPage,&squadPage,&vehiclePage,&lookPage};
-constexpr int kPageCount=static_cast<int>(std::size(kPages));
-static_assert(kPageCount==ar::nav::kKinds && ar::nav::kWeapons==ar::tabs::kPlayer && ar::nav::kSquads==ar::tabs::kSquad &&
+static_assert(ar::nav::kKinds==4 && ar::nav::kWeapons==ar::tabs::kPlayer && ar::nav::kSquads==ar::tabs::kSquad &&
               ar::nav::kVehicles==ar::tabs::kVehicle && ar::nav::kLook==ar::tabs::kLook,"a page's index is its drawer");
 
 // The hub's class buttons: the weapons page's classes, written through weapon_equip at once (WeaponsGame::UseClass).
@@ -512,8 +532,8 @@ void FillEnv(bool room,bool previewOn) noexcept {
     FillFireKeys(e);
 }
 void BindSupport() noexcept {
-    squadPage.Bind(&support);
-    vehiclePage.Bind(&support);
+    squadEdit.Bind(&support);
+    vehicleEdit.Bind(&support);
 }
 
 void FillWeaponTexts() noexcept {
@@ -559,9 +579,6 @@ void FillWeaponTexts() noexcept {
     t.verdict[static_cast<int>(wlist::Verdict::wrongSlot)]=hudtext::Tr(Tx::armoryWpWrongSlot);
     t.verdict[static_cast<int>(wlist::Verdict::duplicate)]=hudtext::Tr(Tx::armoryWpDuplicate);
     t.verdict[static_cast<int>(wlist::Verdict::absent)]=hudtext::Tr(Tx::armoryWpAbsent);
-    t.hints[0]=hudtext::Tr(Tx::armoryWpHintList);
-    t.hints[1]=hudtext::Tr(Tx::armoryWpHintCentre);
-    t.hints[2]=hudtext::Tr(Tx::armoryWpHintDetails);
     t.typingHint=hudtext::Tr(Tx::armoryWpHintTyping);
     t.lang=static_cast<int>(hudtext::InUse());
 }
@@ -581,10 +598,14 @@ void FillLookTexts() noexcept {
     t.locked=hudtext::Tr(Tx::armoryLookLocked);
     t.failed=hudtext::Tr(Tx::armoryLookFailed);
     t.notReady=hudtext::Tr(Tx::armoryLookNotReady);
+    t.previewOff=hudtext::Tr(Tx::spPreviewOff);
     t.previewOther=hudtext::Tr(Tx::armoryWpPreviewOther);
-    t.hints[0]=hudtext::Tr(Tx::armoryLookHintList);
-    t.hints[1]=hudtext::Tr(Tx::armoryLookHintCentre);
-    t.hints[2]=nullptr;
+    t.hub=hudtext::Tr(Tx::armoryHubTitle);
+    t.hintRow=hudtext::Tr(Tx::armoryLookHintRow);
+    t.hintPick=hudtext::Tr(Tx::armoryLookHintPick);
+    t.hintUse=hudtext::Tr(Tx::armoryLookHintUse);
+    t.hintClass=hudtext::Tr(Tx::armoryLookHintClass);
+    t.hintBack=hudtext::Tr(Tx::armoryUnitHintBack);
 }
 
 // The favourites ([VehicleCrew] WeaponFavourites, ids comma-separated) as the ini has them now.
@@ -630,13 +651,8 @@ void FillWords() noexcept {
     words.actions[ar::kActUndo]=hudtext::Tr(Tx::armoryActUndo);
     words.confirmDelete=hudtext::Tr(Tx::armoryConfirmDelete);
     words.renameTitle=hudtext::Tr(Tx::armoryRenameTitle);
-    words.hints[0]=hudtext::Tr(Tx::armoryHintList);
-    words.hints[1]=hudtext::Tr(Tx::armoryHintCentre);
-    words.hints[2]=hudtext::Tr(Tx::armoryHintDetails);
-    words.hints[3]=hudtext::Tr(Tx::armoryHintPopup);
-    words.hints[4]=hudtext::Tr(Tx::armoryHintRename);
-    // a drawer's root: back to the hub (armory_nav.h DrawerFrame)
-    words.rootExit=hudtext::Tr(Tx::armoryHubBack);
+    words.popupHint=hudtext::Tr(Tx::armoryHintPopup);
+    words.renameHint=hudtext::Tr(Tx::armoryHintRename);
     hubWords.title=hudtext::Tr(Tx::armoryHubTitle);
     hubWords.subtitle=hudtext::Tr(openRoomNow ? Tx::armoryRoomSubtitle : Tx::armoryHubSubtitle);
     hubWords.presets=hudtext::Tr(Tx::armoryHubPresets);
@@ -833,10 +849,11 @@ void FillPresets() noexcept {
 // refuse, the ini locked) keeps them on the page: logged, said at the next open, written when the drawer next closes.
 void CommitEdits(const char* why) noexcept {
     if(!state.open)return;
-    for(ar::Page* p:kPages) {
+    for(int k=0;k<ar::nav::kKinds;++k) {
+        ar::nav::DrawerView* v=hubDef.views[k];
         wchar_t said[ar::kTextMost]{};
-        if(p->Commit(said,std::size(said)))continue;
-        Log("ARMORY the %ls page's edits not written as %s: %ls (kept on the page)",p->Name(),why,said);
+        if(!v || v->Commit(said,std::size(said)))continue;
+        Log("ARMORY drawer %d's edits not written as %s: %ls (kept in the drawer)",k,why,said);
         ar::CopyText(editsUnwritten,ar::kTextMost,said[0] ? said : L"-");
     }
     if(written){written=false;Observe();}
@@ -966,7 +983,7 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     support.saver=&SaveSupport;support.saverContext=nullptr;
     FillEnv(room,previewOn);
     BindSupport();
-    squadPage.aspect=previewOn ? roompreview::ScreenAspectNow() : 16.f/9.f;
+    squadView.aspect=previewOn ? roompreview::ScreenAspectNow() : 16.f/9.f;
     try {
         weaponsGame.built=wequip::BuildCatalog(&weaponCatalog);
     } catch(...) { weaponsGame.built=false; }
@@ -974,10 +991,16 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     weaponsPage.Attach(&weaponsGame,&weaponCatalog,&weaponTexts);
     weaponsPage.SetFavourites(ReadWeaponFavourites());
     weaponView.Attach(&weaponsPage,&weaponViewWords,previewOn);
-    squadView.Attach(&squadPage,previewOn);
-    hardpointView.Attach(&vehiclePage,previewOn);
-    lookPage.Attach(&lookGame,&lookTexts);
-    for(int k=0;k<ar::nav::kKinds;++k)hubDef.pages.page[k]=kPages[k];
+    squadView.Attach(&squadEdit,previewOn);
+    hardpointView.Attach(&vehicleEdit,previewOn);
+    lookEdit.Attach(&lookGame,&lookTexts);
+    lookView.Attach(&lookEdit,previewOn);
+    lookCards.Attach(&lookEdit);
+    hubDef.cards[ar::nav::kWeapons]=&weaponCards;
+    hubDef.cards[ar::nav::kSquads]=&squadCards;
+    hubDef.cards[ar::nav::kVehicles]=&vehicleCards;
+    hubDef.cards[ar::nav::kLook]=&lookCards;
+    hubDef.views[ar::nav::kLook]=&lookView;
     hubDef.views[ar::nav::kWeapons]=&weaponView;
     hubDef.views[ar::nav::kSquads]=&squadView;
     hubDef.views[ar::nav::kVehicles]=&hardpointView;
@@ -999,7 +1022,7 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     gone.store(nullptr);
     latched=true;
     // resets the state, its note too: the notes below come after. A page's index (AskOpen): that drawer.
-    ar::nav::Open(hub,ReadInput(true),hubDef,tab>=0 && tab<kPageCount ? tab : -1);
+    ar::nav::Open(hub,ReadInput(true),hubDef,tab>=0 && tab<ar::nav::kKinds ? tab : -1);
     if(!presetsOn) {
         wchar_t note[ar::kTextMost];
         _snwprintf_s(note,_TRUNCATE,hudtext::Tr(Tx::armoryPresetsOff),why);
@@ -1105,7 +1128,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         if(rewrote) {
             roomsync::RoomSyncNudge();   // the room's start gate reads the switched-in set's files at once
             weaponsPage.Refresh();
-            lookPage.Refresh();
+            lookEdit.Refresh();
             if(iniRead)sp::Reload(support,iniRead,iniContext);   // the support keys rewritten: shown as written
             BindSupport();
         }
@@ -1151,11 +1174,9 @@ bool PreviewWanted(roompreview::PreviewSpec* spec,roompreview::ViewRect* rect,ro
         return true;
     }
     if(hub.drawer==ar::nav::kLook) {
-        // the player's own model (holding the weapon under the cursor / in the outfit and colours written), in the
-        // details column's hole (front camera)
+        // the player's own model (in the outfit and colours written) in the drawer's 3D panel (front camera)
         ar::skin::Rect hole{};
-        const ar::Page& page=lookPage;
-        if(state.popup!=ar::Popup::none || !page.Hole(state.pos,&hole))return false;
+        if(state.popup!=ar::Popup::none || !lookView.Hole(&hole))return false;
         if(rect)*rect=roompreview::ViewRect{hole.x0,hole.y0,hole.x1-hole.x0,hole.y1-hole.y0};
         if(camera)*camera=roompreview::PresetOf(roompreview::CameraPreset::front);
         if(own)*own=true;
@@ -1165,24 +1186,24 @@ bool PreviewWanted(roompreview::PreviewSpec* spec,roompreview::ViewRect* rect,ro
         // the selected soldier's squad side by side (or he alone) in the drawer's 3D panel, the page's camera
         if(state.popup!=ar::Popup::none || !squadView.Hole(nullptr))return false;
         const ar::Pos at=squadView.PreviewAt();
-        if(!squadPage.PreviewOf(at,spec))return false;
+        if(!squadEdit.PreviewOf(at,spec))return false;
         if(squad) {
-            squad->count=squadPage.SquadOf(at,squad->soldier);
+            squad->count=squadEdit.SquadOf(at,squad->soldier);
             if(squad->count<2)squad->count=0;
             else if(spec)*spec=squad->soldier[0];
         }
-        if(rect)*rect=squadPage.AreaRect();
-        if(camera)*camera=squadPage.Camera();
+        if(rect)*rect=squadView.View().AreaRect();
+        if(camera)*camera=squadView.View().Camera();
         return true;
     }
     if(hub.drawer!=ar::nav::kVehicles)return false;
     // the vehicle (or the crew item's soldier) in the drawer's 3D panel, the page's camera
     if(state.popup!=ar::Popup::none || !hardpointView.Hole(nullptr))return false;
     const ar::Pos at=hardpointView.PreviewAt();
-    if(!vehiclePage.PreviewOf(at,spec))return false;
+    if(!vehicleEdit.PreviewOf(at,spec))return false;
     if(squad)squad->count=0;
-    if(rect)*rect=vehiclePage.AreaRect();
-    if(camera)*camera=vehiclePage.Camera();
+    if(rect)*rect=hardpointView.View().AreaRect();
+    if(camera)*camera=hardpointView.View().Camera();
     return true;
 }
 

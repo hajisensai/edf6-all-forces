@@ -22,15 +22,15 @@ struct PreviewSpec {
     VehicleBody body=VehicleBody::none;
     VehicleLoadout load{};   // off: the stock vehicle
 };
-// Whether Mods\<modsFile> (OBJECT\EDF6VC_LO_TANK_<hex>.SGO) is there: support_pages.h Env::fileThere.
+// Whether Mods\<modsFile> (OBJECT\EDF6VC_LO_TANK_<hex>.SGO) is there: support_edit_logic.h Env::fileThere.
 bool PreviewFileThere(const wchar_t* modsFile) noexcept;
 // The model matrix and screen aspect the view drew the previewed vehicle with in its last update (preview_camera.h
-// Place with that frame's stand yaw: a vehicle turns); false: no vehicle placed and drawn now. support_pages.h
+// Place with that frame's stand yaw: a vehicle turns); false: no vehicle placed and drawn now. support_edit_logic.h
 // Env::placed.
 bool PreviewPlacement(Matrix4* matrix,float* aspect) noexcept;
 // The callouts of unified file Mods\<modsFile> (OBJECT\EDF6VC_LO_*.SGO; menu_callouts.h FileOf), read once per file (the
 // last one kept); false, logged once a file, when that file is missing or not a callouts file: the install is broken,
-// the callouts stay in their schematic places. support_pages.h Env::callouts.
+// the callouts stay in their schematic places. support_edit_logic.h Env::callouts.
 bool PreviewCallouts(const wchar_t* modsFile,menucallouts::Callouts* out) noexcept;
 
 // Installs the hooks the preview needs; false (and logged) when the code does not match: the menu then runs without it.

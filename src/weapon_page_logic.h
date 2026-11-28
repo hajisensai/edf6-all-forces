@@ -1,21 +1,23 @@
 #pragma once
-// 整备界面的「武器」页（docs/plan-2026-11-24-ui-rewrite.md 阶段 5），框架 armory_logic.h 上的一页，纯逻辑：游戏侧
-// （读装备 / 写一格 / 3D 预览 / 存收藏）经 Game 接口，运行时 src/armory.cpp 接 wequip / roompreview / ini，离线测试
-// tests/weapon_page_logic_test.cpp 接假的。列表、判定、搜索、收藏、光标归位都是 weapon_list_logic.h 的。
+// 整备的「武器」数据与编辑（docs/plan-2026-11-24-ui-rewrite.md 阶段 5），纯逻辑：游戏侧（读装备 / 写一格 / 3D
+// 预览 / 存收藏）经 Game 接口，运行时 src/armory.cpp 接 wequip / roompreview / ini，离线测试
+// tests/weapon_page_logic_test.cpp 接假的。列表、判定、搜索、收藏、光标归位都是 weapon_list_logic.h 的。抽屉的光标与
+// 画面是 src/weapon_view_logic.h 的 WeaponView，出击准备的武器卡读 Rows / RowLine。
 //
-// 布局（三列）：
-//   列表   上方兵种分页（Z / C、LT / RT），每个槽一行，值是这一槽当前装备的名字。
-//   中间   头两行页面自己画：类别标签（A / D、右摇杆左右，或点），来源开关 EDF6 / EDF5 / EDF4.1 与搜索框（点）。
-//          下面是本槽的武器列表：同系列两把以上折叠成「▸ 系列名 持有 n/m Lv a–b」，确认键展开 / 折叠；单把或展开后的
+// 内容（Pos：sub 兵种、row 槽、item 武器列表的行、field 字段）：
+//   槽     每个槽一行（Rows / RowLine），值是这一槽当前装备的名字。
+//   筛选   类别（StepCategory / SetCategory）、来源 EDF6 / EDF5 / EDF4.1、显示未持有、只看收藏、搜索。
+//   列表   本槽的武器列表：同系列两把以上折叠成「▸ 系列名 持有 n/m Lv a–b」，确认键展开 / 折叠；单把或展开后的
 //          成员确认键直接装备（像原版一样立即写进 GameStatus，没有「保存」一步）；超过等级上限、未持有、本兵种别的槽
 //          已装（不可重复的槽）的灰显，确认时在提示栏说原因。◆ 本槽装着，★ 收藏；值前的 NEW / UP 与原版选择界面同一判定
 //          （WeaponRecord flags，只读不清，wlist::BadgeOf）。
-//   详情   上方 7 行留给 3D 预览（Hole：玩家拿着光标所指的武器，只能显示当前兵种），下面是操作与筛选：装备 / 展开、
+//   字段   3D 预览（CanPreview：玩家拿着光标所指的武器，只能显示当前兵种）；操作与筛选：装备 / 展开、
 //          收藏、来源、显示未持有、只看收藏、换成这个兵种（不是当前兵种的页；原版兵种选择入口已去掉），以及与本槽当前装备的对比：等级，和原版说明栏的每一行属性（数据与格式同
 //          0xD8A90 / 0xD9B80，按标签配对；▲ 光标这把更好 ▼ 更差 = 相同，说不出方向的不标）。
 // 搜索不做屏幕键盘：键盘按 Tab（或点搜索框）直接打字，Enter 保留、Esc 清空；手柄用首字跳转（PgUp / PgDn、右摇杆
 // 上下）在列表里按名字首字循环跳。搜索的匹配不分大小写与全半角，片假名与平假名等同（wlist::Fold）。
 #include "armory_logic.h"
+#include "armory_skin.h"
 #include "weapon_category_names.h"
 #include "weapon_list_logic.h"
 #include <algorithm>
@@ -82,7 +84,6 @@ struct Texts {
     const wchar_t* useClass=L"Use this class";  // 详情列「换成这个兵种」（不是当前兵种的页才有）
     const wchar_t* useClassFailed=L"";          // 换兵种没写成
     const wchar_t* verdict[8]{};                // wlist::Verdict 顺序：装备不了的原因（ok / same / header 不用）
-    const wchar_t* hints[3]{};                  // 三列的提示栏
     const wchar_t* typingHint=L"";              // 打字时的提示栏
     int lang=0;                                 // hudtext::Lang（名字的语言）
 };
@@ -97,31 +98,7 @@ inline constexpr const wchar_t* kSourceNames[3]={L"EDF6",L"EDF5",L"EDF4.1"};
 // 来源字段左右切换的组合：全部、只 6、只 5、只 4.1。
 inline constexpr unsigned kSourceCycle[4]={0xFu,kSourceBits[0],kSourceBits[1],kSourceBits[2]};
 
-// 中间列头部的几何（Draw 与鼠标共用）。
-namespace geo {
-inline skin::Rect CategoryTab(int i,int n) noexcept {
-    const skin::Rect r=skin::layout::Row(1,0);
-    const float w=r.W()/static_cast<float>(n>0 ? n : 1);
-    return skin::Rect{r.x0+w*static_cast<float>(i),r.y0,r.x0+w*static_cast<float>(i+1)-4,r.y1};
-}
-inline skin::Rect SourceChip(int i) noexcept {
-    const skin::Rect r=skin::layout::Row(1,1);
-    const float x=r.x0+static_cast<float>(i)*104.0f;
-    return skin::Rect{x,r.y0+4,x+98,r.y1-4};
-}
-inline skin::Rect SearchBox() noexcept {
-    const skin::Rect r=skin::layout::Row(1,1);
-    return skin::Rect{r.x0+3*104.0f+8,r.y0,r.x1,r.y1};
-}
-// 3D 预览的洞：详情列头 7 行（Row(2,0..6)）。
-inline skin::Rect Preview() noexcept {
-    const skin::Rect a=skin::layout::Row(2,0), b=skin::layout::Row(2,6);
-    return skin::Rect{a.x0,a.y0,a.x1,b.y1};
-}
-}  // namespace geo
-inline constexpr int kHeaderCentre=2, kHeaderDetails=7;
-
-class WeaponsPage final : public Page {
+class WeaponsPage final {
 public:
     void Attach(Game* game,const wlist::Catalog* catalog,const Texts* texts) noexcept {
         game_=game;catalog_=catalog;texts_=texts;
@@ -144,28 +121,27 @@ public:
         ++gen_;
     }
 
-    // ---- Page ----
-    const wchar_t* Name() const noexcept override { return texts_ ? texts_->name : L""; }
-    int Subs() const noexcept override { return shown_; }
-    const wchar_t* SubName(int sub) const noexcept override {
+    const wchar_t* Name() const noexcept { return texts_ ? texts_->name : L""; }
+    int Subs() const noexcept { return shown_; }
+    const wchar_t* SubName(int sub) const noexcept {
         return texts_ && sub>=0 && sub<shown_ ? texts_->cls[sub] : L"";
     }
-    int Rows(int sub) const noexcept override {
+    int Rows(int sub) const noexcept {
         return Ready() && sub>=0 && sub<kClasses && have_[sub] ? (std::min)(catalog_->SlotCount(sub),wlist::kSlotsMost) : 0;
     }
-    void RowLine(int sub,int row,Line* out) const noexcept override {
+    void RowLine(int sub,int row,Line* out) const noexcept {
         std::swprintf(out->label,kTextMost,texts_->slotFormat,row+1);
         const int r=Equipped(sub,row);
         const wlist::Entry* e=r>=0 ? catalog_->ByRow(r) : nullptr;
         if(e)CopyName(out->value,e->Name(texts_->lang));
         else CopyText(out->value,kTextMost,r>=0 ? L"?" : texts_->empty);
     }
-    int Items(const Pos& p) const noexcept override {
+    int Items(const Pos& p) const noexcept {
         if(Rows(p.sub)<=0)return 0;
         const int n=static_cast<int>(LinesOf(p).size());
         return n>0 ? n : 1;   // 空列表也留一行（说明），详情列的筛选还能进得去
     }
-    void ItemLine(const Pos& p,Line* out) const noexcept override {
+    void ItemLine(const Pos& p,Line* out) const noexcept {
         const wlist::Line* ln=LineAt(p);
         if(!ln){CopyText(out->label,kTextMost,texts_->noWeapons);out->dim=true;return;}
         const wlist::Entry& e=catalog_->entries[ln->entry];
@@ -194,8 +170,8 @@ public:
         }
         CopyName(out->label,label);
     }
-    int Fields(const Pos& p) const noexcept override { return static_cast<int>(FieldsOf(p).size()); }
-    void FieldLine(const Pos& p,Line* out) const noexcept override {
+    int Fields(const Pos& p) const noexcept { return static_cast<int>(FieldsOf(p).size()); }
+    void FieldLine(const Pos& p,Line* out) const noexcept {
         const std::vector<Field> fs=FieldsOf(p);
         if(p.field<0 || p.field>=static_cast<int>(fs.size()))return;
         const wlist::Line* ln=LineAt(p);
@@ -257,7 +233,7 @@ public:
         }
         }
     }
-    bool Step(const Pos& p,int delta) noexcept override {
+    bool Step(const Pos& p,int delta) noexcept {
         const std::vector<Field> fs=FieldsOf(p);
         if(p.field<0 || p.field>=static_cast<int>(fs.size()))return false;
         switch(fs[static_cast<std::size_t>(p.field)]){
@@ -274,7 +250,7 @@ public:
         default:return false;
         }
     }
-    bool Activate(const Pos& p) noexcept override {
+    bool Activate(const Pos& p) noexcept {
         const std::vector<Field> fs=FieldsOf(p);
         if(p.field<0 || p.field>=static_cast<int>(fs.size()))return false;
         switch(fs[static_cast<std::size_t>(p.field)]){
@@ -285,30 +261,9 @@ public:
         default:return Step(p,1);
         }
     }
-    void Draw(const Pos& p,int column,Layer* l) const noexcept override {
-        if(column==0 && !Ready()){
-            const skin::Rect r=skin::layout::Row(0,1);
-            l->Say(texts_ ? texts_->notReady : L"",r.x0+22,r.y0+12,24,skin::kTextDim,Align::left,false,r.W()-40);
-        }
-        if(column==1 && Rows(p.sub)>0)DrawCentreHeader(p,l);
-        if(column==2 && Rows(p.sub)>0){
-            skin::Rect hole{};
-            if(!Hole(p,&hole)){
-                const skin::Rect r=geo::Preview();
-                l->Say(texts_->previewOther,(r.x0+r.x1)/2,(r.y0+r.y1)/2-14,24,skin::kTextDim,Align::centre,false,
-                       r.W()-40);
-            }
-        }
-    }
-    int Header(int column) const noexcept override {
-        return column==1 ? kHeaderCentre : column==2 ? kHeaderDetails : 0;
-    }
-    bool Hole(const Pos& p,skin::Rect* out) const noexcept override {
-        if(!Ready() || Rows(p.sub)<=0 || game_->CurrentClass()!=p.sub)return false;
-        *out=geo::Preview();
-        return true;
-    }
-    bool Key(Pos& p,int column,int key,const Input& in) noexcept override {
+    // The 3D preview can show the player holding p's weapon: only the player's class now.
+    bool CanPreview(const Pos& p) const noexcept { return Ready() && Rows(p.sub)>0 && game_->CurrentClass()==p.sub; }
+    bool Key(Pos& p,int column,int key,const Input& /*in*/) noexcept {
         if(Rows(p.sub)<=0)return false;
         if(typing_){
             switch(key){
@@ -330,12 +285,11 @@ public:
             if(column!=1 || !LineAt(p))return false;
             Act(p);
             return true;
-        case kMouseLeft:return in.pointer && ClickHeader(p,in.x,in.y);
         default:return false;
         }
     }
-    bool Typing() const noexcept override { return typing_; }
-    void Type(const wchar_t* chars,int n) noexcept override {
+    bool Typing() const noexcept { return typing_; }
+    void Type(const wchar_t* chars,int n) noexcept {
         for(int i=0;i<n;++i){
             const wchar_t c=chars[i];
             if(c<0x20 || c==0x7F || search_.size()>=kSearchMost)continue;
@@ -343,7 +297,7 @@ public:
             ++gen_;
         }
     }
-    void Relocate(Pos* p,int /*column*/) noexcept override {
+    void Relocate(Pos* p,int /*column*/) noexcept {
         if(Rows(p->sub)<=0){lastSub_=-1;return;}
         if(p->sub!=lastSub_ || p->row!=lastRow_){
             // 换了槽：类别回到全部，光标放到这一槽当前装备上（展开它的系列）
@@ -370,18 +324,12 @@ public:
         const std::vector<Field> fs=FieldsOf(*p);
         if(p->field>=0 && p->field<static_cast<int>(fs.size()))lastField_=fs[static_cast<std::size_t>(p->field)];
     }
-    bool TakeNote(wchar_t* out,std::size_t cap) noexcept override {
+    bool TakeNote(wchar_t* out,std::size_t cap) noexcept {
         if(!note_)return false;
         CopyText(out,cap,note_);
         note_=nullptr;
         return true;
     }
-    const wchar_t* Hint(const Pos&,int column) const noexcept override {
-        if(!texts_)return nullptr;
-        if(typing_)return texts_->typingHint;
-        return column>=0 && column<3 && texts_->hints[column] ? texts_->hints[column] : nullptr;
-    }
-
     // 每帧（Step 之后）：3D 预览。active 假（整备关了 / 不在本页）时把试拿的武器换回装备。
     void Tick(const Pos& p,int column,bool active) noexcept {
         if(!Ready())return;
@@ -667,53 +615,6 @@ private:
         for(std::size_t i=0;i<lines.size();++i)
             if(lines[i].kind!=wlist::LineKind::child && Initial(p,lines[i])==want)return static_cast<int>(i);
         return -1;
-    }
-    bool ClickHeader(Pos& p,float x,float y) {
-        const std::vector<int> cats=Categories(p);
-        const int n=static_cast<int>(cats.size());
-        for(int i=0;i<n;++i)
-            if(geo::CategoryTab(i,n).Contains(x,y)){category_=cats[static_cast<std::size_t>(i)];++gen_;return true;}
-        for(int i=0;i<3;++i)
-            if(geo::SourceChip(i).Contains(x,y)){
-                const unsigned next=sources_^kSourceBits[i];
-                if(next&0x7u)sources_=next;   // 不许全关
-                ++gen_;
-                return true;
-            }
-        if(geo::SearchBox().Contains(x,y)){typing_=true;return true;}
-        return skin::layout::Row(1,0).Contains(x,y) || skin::layout::Row(1,1).Contains(x,y);
-    }
-    void DrawCentreHeader(const Pos& p,Layer* l) const {
-        const std::vector<int> cats=Categories(p);
-        const int n=static_cast<int>(cats.size());
-        for(int i=0;i<n;++i){
-            const skin::Rect r=geo::CategoryTab(i,n);
-            const int c=cats[static_cast<std::size_t>(i)];
-            const bool at=c==category_;
-            skin::Tab(&l->quads,r,at);
-            wchar_t name[kTextMost]{};
-            const wchar_t* known=c<0 ? texts_->all : wlist::CategoryShortName(c,texts_->lang);
-            if(known)CopyText(name,kTextMost,known);
-            else std::swprintf(name,kTextMost,L"#%d",c);
-            l->Say(name,(r.x0+r.x1)/2,r.y0+14,20,skin::TextOn(at),Align::centre,at,r.W()-8);
-        }
-        for(int i=0;i<3;++i){
-            const skin::Rect r=geo::SourceChip(i);
-            const bool on=(sources_&kSourceBits[i])!=0;
-            skin::Chip(&l->quads,r,on,false);
-            l->Say(kSourceNames[i],(r.x0+r.x1)/2,r.y0+10,20,skin::TextOn(on),Align::centre,on,r.W()-8);
-        }
-        const skin::Rect box=geo::SearchBox();
-        skin::Cell(&l->quads,box);
-        if(typing_)skin::Cursor(&l->quads,box);
-        wchar_t shown[kTextMost]{};
-        if(search_.empty() && !typing_){
-            CopyText(shown,kTextMost,texts_->search);
-            l->Say(shown,box.x0+16,box.y0+12,22,skin::kTextDim,Align::left,false,box.W()-32);
-        }else{
-            CopyName(shown,search_+(typing_ ? L"_" : L""));
-            l->Say(shown,box.x0+16,box.y0+12,22,skin::kText,Align::left,false,box.W()-32);
-        }
     }
 };
 

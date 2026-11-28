@@ -20,7 +20,7 @@ bool Installed() noexcept;
 
 // --- The UI thread (room_ui.cpp Frame) ---
 // Opened on screen object `self` over a copy of `units` (room_ui's menu, loaded from the ini just now through `read`;
-// the 支援编成 / 载具 pages edit the copy and save their own lines, src/support_pages.h). `read` reloads them after a
+// the 支援编成 / 载具 pages edit the copy and save their own lines, src/support_edit_logic.h). `read` reloads them after a
 // preset switch; `previewOn`: the 3D preview's hooks are in (room_preview.h InstallPreviewHooks). The keys held now
 // count as already down (the key that opened it does nothing inside). `tab` >= 0: opened at that page (armory.cpp
 // kPages: 0 武器, 1 支援编成, 2 载具, 3 任务), else at the last one. `waitInput` (asked by the world map's title bar while

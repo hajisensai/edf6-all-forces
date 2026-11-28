@@ -2,7 +2,8 @@
 // 整备的「小队编队」抽屉（设计稿 Squad.dc.html）：顶栏（标题、◀ 小队呼叫 ▶、已改 / 本房间禁用、恢复默认），三个小队面板
 // （每队四名士兵的卡片，第一名是队长，末尾虚线「＋添加」），左下 3D（这一小队并排同屏，所选的脚下橙圈；只能显示一个时就
 // 只显示所选士兵并在面板上写明），右下所选士兵的字段（兵种、主色、副色、背包，◀▶ 改）与复制 / 移除。
-// 数据与规则全在 support_pages.h 的 SquadPage（字段、编辑、保存批次、3D 规格、并排几人），这里只是抽屉的光标与画面。
+// 数据与规则全在 support_edit_logic.h 的 SquadEdit（字段、编辑、保存批次、3D 规格、并排几人、联机时房主规则），这里只是
+// 抽屉的光标、3D 视口（Viewport：镜头、自由视角）与画面；标题区是 armory_nav.h 的 DrawHeading。
 //
 // 键位（抽屉外壳 armory_nav.h 管预设、Ctrl+Z、出击、关闭）：
 //   ← → / 滚轮          卡片间移动（士兵、＋添加、恢复默认）
@@ -10,16 +11,16 @@
 //   字段里 ↑↓ 选、← → / 滚轮改、A 执行复制 / 移除、B 回卡片（在第一项再按 ↑ 也回）
 //   A / D（键盘）       第 1 / 2 / 3 小队
 //   LB RB / Q E         换小队呼叫
-//   LT RT / Z C / 点击  换镜头；拖动 / 右摇杆转、滚轮（在 3D 上）缩放（UnitsPage::Look）
+//   LT RT / Z C / 点击  换镜头；拖动 / 右摇杆转、滚轮（在 3D 上）缩放（Viewport::Look）
 //   B / Esc             字段里回卡片，否则关抽屉
 #include "armory_nav.h"
-#include "support_pages.h"
+#include "support_edit_logic.h"
 
 namespace crew::supportpages::squadview {
 namespace nav=crew::armory::nav;
 
 namespace geo {
-inline constexpr skin::Rect kTitleBar{0,0,skin::kWidth,80};
+inline constexpr skin::Rect kTitleBar=nav::kHeadingBar;
 inline constexpr skin::Rect kUnitPrev{560,18,604,62};
 inline constexpr skin::Rect kUnitNext{1180,18,1224,62};
 inline constexpr skin::Rect kReset{1640,18,1872,62};
@@ -29,7 +30,7 @@ inline constexpr skin::Rect kView3D{48,340,1088,944};
 inline constexpr skin::Rect kHole{56,388,1080,936};      // the 3D shows through it (under the panel's caption)
 inline constexpr skin::Rect kDetails{1120,340,1872,944};
 inline constexpr float kFieldX0=1144,kFieldX1=1848,kFieldY0=420,kFieldPitch=60,kFieldH=52;
-inline constexpr int kPanels=kSquadTabs;                  // 12 seats at most: three squads of four
+inline constexpr int kPanels=kSquadPanels;                 // 12 seats at most: three squads of four
 inline skin::Rect Squad(int k) noexcept {
     const float x=kSquadX0+static_cast<float>(k)*(kSquadW+kSquadGap);
     return skin::Rect{x,kSquadY0,x+kSquadW,kSquadY0+kSquadH};
@@ -48,11 +49,14 @@ inline rp::ViewRect HoleRect() noexcept { return rp::ViewRect{kHole.x0,kHole.y0,
 
 class SquadView final : public nav::DrawerView {
 public:
-    void Attach(SquadPage* page,bool preview=true) noexcept {
-        page_=page;preview_=preview;
-        if(page_)page_->area=geo::kHole;   // the page's Look and the runtime's placement use this drawer's 3D panel
+    void Attach(SquadEdit* edit,bool preview=true) noexcept {
+        page_=edit;preview_=preview;
+        vp_.area=geo::kHole;   // the view's Look and the runtime's placement use this drawer's 3D panel
     }
-    // The cursor (row: the squad call; item: SquadPage's items: the soldiers / own load, ＋添加 at Soldiers(), 恢复默认
+    // The 3D viewport (its camera, 自由 turned by hand, the panel it shows in): the runtime places the model by it.
+    const Viewport& View() const noexcept { return vp_; }
+    float aspect=16.f/9.f;   // the screen's (room_preview.cpp reads the window's; the runtime sets it): the floor rings
+    // The cursor (row: the squad call; item: SquadEdit's items: the soldiers / own load, ＋添加 at Soldiers(), 恢复默认
     // after it; field: the soldier's field while Region() is 1).
     const ar::Pos& At() const noexcept { return pos_; }
     int Region() const noexcept { return region_; }   // 0 the cards, 1 the selected soldier's fields
@@ -74,24 +78,24 @@ public:
     void Open(int row,int) noexcept override {
         pos_=ar::Pos{0,row,0,0};
         region_=0;hoverKnown_=false;
-        if(page_ && page_->Rows(0)>0)pos_.row=ar::detail::Clamp(row,0,page_->Rows(0)-1);
+        if(page_ && page_->Rows()>0)pos_.row=ar::detail::Clamp(row,0,page_->Rows()-1);
         Settle();
     }
     bool Frame(const nav::DrawerKeys& k) noexcept override {
         const ar::Input& in=*k.in;
         const bool* press=k.press;
-        if(!page_ || page_->Rows(0)<=0)return false;
+        if(!page_ || page_->Rows()<=0)return false;
         Settle();
         bool took=false;
         // look round the 3D (drag, right stick, the wheel over it)
-        const int looked=preview_ ? page_->Look(PreviewAt(),1,in) : 0;
+        const int looked=preview_ ? vp_.Look(in,Hole(nullptr),page_->StandYaw()) : 0;
         const int wheel=looked&ar::kLookWheel ? 0 : in.wheel;
         // the squad call
         const int dunit=(press[ar::kTabNext] ? 1 : 0)-(press[ar::kTabPrev] ? 1 : 0);
-        if(dunit)SetUnit(ar::detail::Wrap(pos_.row+dunit,page_->Rows(0)));
+        if(dunit)SetUnit(ar::detail::Wrap(pos_.row+dunit,page_->Rows()));
         // the camera
         const int dcam=(press[ar::kSubNext] ? 1 : 0)-(press[ar::kSubPrev] ? 1 : 0);
-        if(dcam)page_->Cycle(PreviewAt(),dcam);
+        if(dcam)vp_.Cycle(dcam);
         // 第 1 / 2 / 3 小队 (A / D from the keyboard: the right stick turns the 3D)
         const bool keyA=press[ar::kAltPrev] && !(in.stickKeys&ar::KeyBit(ar::kAltPrev));
         const bool keyD=press[ar::kAltNext] && !(in.stickKeys&ar::KeyBit(ar::kAltNext));
@@ -130,14 +134,13 @@ public:
         return took;
     }
     bool Commit(wchar_t* why,std::size_t cap) noexcept override { return !page_ || page_->Commit(why,cap); }
-    bool TakeNote(wchar_t* out,std::size_t cap) noexcept override { return page_ && page_->TakeNote(out,cap); }
     // The 3D panel's hole: the preview on and the selected soldier has a model (a unit with no soldiers set has none).
     bool Hole(ar::skin::Rect* out) const noexcept override {
         const Env* e=page_ ? page_->EnvOf() : nullptr;
         const rm::Unit* u=Unit();
         if(!preview_ || !e || !e->previewOn || !u || u->squad.count<=0)return false;
         const ar::Pos p=PreviewAt();
-        if(page_->VehicleShown(p) || !page_->PreviewOf(p,nullptr))return false;
+        if(!page_->PreviewOf(p,nullptr))return false;
         if(out)*out=geo::kHole;
         return true;
     }
@@ -172,8 +175,10 @@ public:
             skin::Diamonds(&b.quads,screen);
             skin::Panel(&b.quads,geo::kView3D);
         }
-        skin::Panel(&b.quads,geo::kTitleBar);
-        b.Say(hudtext::Tr(Tx::armorySqTitle),48,22,32,skin::kText,ar::Align::left,true,460);
+        wchar_t path[ar::kTextMost]{};
+        nav::HeadingPath(hudtext::Tr(Tx::armoryHubTitle),hudtext::Tr(Tx::armorySqTitle),path,ar::kTextMost);
+        nav::DrawHeading(b,geo::kTitleBar,nav::Heading{hudtext::Tr(Tx::armorySqTitle),path,nullptr,
+                                                       geo::kUnitPrev.x0-64},true);
         const rm::Unit* u=Unit();
         if(!u){
             b.Say(hudtext::Tr(Tx::armorySqNone),48,130,24,skin::kTextDim,ar::Align::left,false,1800);
@@ -186,7 +191,8 @@ public:
     }
 
 private:
-    SquadPage* page_=nullptr;
+    SquadEdit* page_=nullptr;
+    Viewport vp_{};
     bool preview_=true;
     ar::Pos pos_{};
     int region_=0;
@@ -194,7 +200,7 @@ private:
     float hoverX_=0,hoverY_=0;
 
     const rm::Unit* Unit() const noexcept { return page_ ? page_->UnitOfRow(pos_.row) : nullptr; }
-    // SquadPage's items: the soldiers (or the unit's own load when none), ＋添加, 恢复默认.
+    // SquadEdit's items: the soldiers (or the unit's own load when none), ＋添加, 恢复默认.
     int Soldiers() const noexcept {
         const rm::Unit* u=Unit();
         return !u ? 0 : u->squad.count>0 ? u->squad.count : 1;
@@ -227,10 +233,10 @@ private:
         for(int i=pos_.item+d;i>=0 && i<=last;i+=d)
             if(Navigable(i)){pos_.item=i;return;}
     }
-    // The cursor kept on something there (after an edit, a removal, another squad call) and told to the page.
+    // The cursor kept on something there (after an edit, a removal, another squad call).
     void Settle() noexcept {
-        if(!page_ || page_->Rows(0)<=0){pos_=ar::Pos{};region_=0;return;}
-        pos_.row=ar::detail::Clamp(pos_.row,0,page_->Rows(0)-1);
+        if(!page_ || page_->Rows()<=0){pos_=ar::Pos{};region_=0;return;}
+        pos_.row=ar::detail::Clamp(pos_.row,0,page_->Rows()-1);
         const int last=Soldiers()+1;
         pos_.item=ar::detail::Clamp(pos_.item,0,last);
         if(!Navigable(pos_.item)){
@@ -244,7 +250,6 @@ private:
             else pos_.field=ar::detail::Clamp(pos_.field,0,n-1);
         }
         if(region_==0)pos_.field=0;
-        page_->Relocate(&pos_,region_==1 ? 2 : 1);   // a soldier focused: the 3D shows the soldiers, not the vehicle
     }
     void SetUnit(int row) noexcept {
         if(row==pos_.row)return;
@@ -268,10 +273,10 @@ private:
         }
     }
     bool Click(float x,float y) noexcept {
-        if(geo::kUnitPrev.Contains(x,y)){SetUnit(ar::detail::Wrap(pos_.row-1,page_->Rows(0)));return true;}
-        if(geo::kUnitNext.Contains(x,y)){SetUnit(ar::detail::Wrap(pos_.row+1,page_->Rows(0)));return true;}
+        if(geo::kUnitPrev.Contains(x,y)){SetUnit(ar::detail::Wrap(pos_.row-1,page_->Rows()));return true;}
+        if(geo::kUnitNext.Contains(x,y)){SetUnit(ar::detail::Wrap(pos_.row+1,page_->Rows()));return true;}
         for(int c=0;c<rp::kCameraPresetCount;++c)
-            if(CamButton(c,geo::kHole).Contains(x,y)){page_->SetCamera(c);return true;}
+            if(CamButton(c,geo::kHole).Contains(x,y)){vp_.SetCamera(c);return true;}
         const int last=Soldiers()+1;
         for(int i=0;i<=last;++i){
             skin::Rect r;
@@ -311,14 +316,14 @@ private:
         const Env& e=*page_->EnvOf();
         wchar_t name[ar::kTextMost]{};
         roomdialog::UnitLine(u,name,ar::kTextMost);
-        const int units=page_->Rows(0);
+        const int units=page_->Rows();
         if(units>1){
             skin::Button(&b.quads,geo::kUnitPrev,false);
             skin::Button(&b.quads,geo::kUnitNext,false);
             b.Say(L"\x25C0",(geo::kUnitPrev.x0+geo::kUnitPrev.x1)/2,geo::kUnitPrev.y0+8,24,skin::kText,ar::Align::centre);
             b.Say(L"\x25B6",(geo::kUnitNext.x0+geo::kUnitNext.x1)/2,geo::kUnitNext.y0+8,24,skin::kText,ar::Align::centre);
         }
-        b.Say(name,(geo::kUnitPrev.x1+geo::kUnitNext.x0)/2,24,28,skin::kText,ar::Align::centre,true,
+        b.Say(name,(geo::kUnitPrev.x1+geo::kUnitNext.x0)/2,24,28,uichrome::kBarInk,ar::Align::centre,true,
               geo::kUnitNext.x0-geo::kUnitPrev.x1-16);
         float x=geo::kUnitNext.x1+20;
         if(rm::UnitChanged(u)){
@@ -328,7 +333,7 @@ private:
         }
         const HostRule& r=page_->RuleOfRow(pos_.row);
         if(e.online && e.rulesKnown && r.listed && !r.enabled)
-            b.Say(hudtext::Tr(Tx::armoryUnitDisabled),x,29,22,ar::kStatusWarn,ar::Align::left,true,geo::kReset.x0-x-16);
+            b.Say(hudtext::Tr(Tx::armoryUnitDisabled),x,29,22,kRuleOffColour,ar::Align::left,true,geo::kReset.x0-x-16);
         if(CanReset()){
             const bool at=pos_.item==Soldiers()+1;
             skin::Button(&b.quads,geo::kReset,at);
@@ -395,23 +400,23 @@ private:
         static constexpr Tx kCams[rp::kCameraPresetCount]={Tx::spCamFree,Tx::spCamFront,Tx::spCamSide,Tx::spCamTop,Tx::spCamClose};
         for(int c=0;c<rp::kCameraPresetCount;++c){
             const skin::Rect r=CamButton(c,geo::kHole);
-            const bool at=c==page_->CameraIndex();
+            const bool at=c==vp_.CameraIndex();
             skin::Tab(&b.quads,r,at);
             b.Say(hudtext::Tr(kCams[c]),(r.x0+r.x1)/2,r.y0+6,20,skin::TextOn(at),ar::Align::centre,false,r.W()-8);
         }
         // the floor rings: each where the preview places that soldier (its column of the hole, the same camera)
-        const rp::ViewCamera cam=page_->Camera();
+        const rp::ViewCamera cam=vp_.Camera();
         const ar::Pos p=PreviewAt();
         if(together<2){
             float feet[2];
-            rp::FeetOf(geo::HoleRect(),cam,page_->aspect,feet);
+            rp::FeetOf(geo::HoleRect(),cam,aspect,feet);
             if(geo::kHole.Contains(feet[0],feet[1]))detail::Ring(&b.quads,feet[0],feet[1],60,16,5,kRing);
             return;
         }
         const int at=p.item%rp::kSquadMost;
         for(int c=0;c<together;++c){
             float feet[2];
-            rp::FeetOf(rp::SquadRectOf(geo::HoleRect(),together,c),cam,page_->aspect,feet);
+            rp::FeetOf(rp::SquadRectOf(geo::HoleRect(),together,c),cam,aspect,feet);
             if(!geo::kHole.Contains(feet[0],feet[1]))continue;   // 特写: the feet under the panel
             detail::Ring(&b.quads,feet[0],feet[1],together>2 ? 44.f : 56.f,16,5,c==at ? kRing : kRingOther);
         }
@@ -446,6 +451,16 @@ private:
                 }
                 if(at)skin::Cursor(&b.quads,r);
             }
+        }
+        // online: the host's rule for this call (read-only; a guest's until the host's word came: waiting)
+        const Env& e=*page_->EnvOf();
+        if(e.online){
+            wchar_t rule[ar::kTextMost]{};
+            bool refused=false;
+            RuleText(e,page_->RuleOfRow(pos_.row),rule,ar::kTextMost,&refused);
+            b.Say(rule,x,d.y1-120,22,refused ? kRuleOffColour : skin::kText,ar::Align::left,true,w);
+            b.Say(hudtext::Tr(e.host ? Tx::spHostRules : Tx::spGuestRules),x,d.y1-88,18,skin::kTextDim,ar::Align::left,
+                  false,w);
         }
         b.Say(hudtext::Tr(Tx::armorySqNote),x,d.y1-48,20,skin::kTextDim,ar::Align::left,false,w);
     }

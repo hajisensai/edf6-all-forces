@@ -2,16 +2,17 @@
 // 整备的「载具 / 机甲」抽屉（设计稿 Vehicle.dc.html）：左边分组列表（机甲单独放最前，不再藏在「我召唤的·机甲」里；我召唤的、
 // 战机、地面载具、乘员；已改 / 本房间禁用标记），中间 3D 与挂点图（挂点位置用 menu_callouts 的骨骼投影，按编号标在模型上；
 // 投影不到时机甲按位置示意、战机列在右边，并写明），下面载重条，右边这台的挂点 / 项目列表（编号与图上一致）和所选项的字段。
-// 数据与规则全在 support_pages.h 的 VehiclePage（项目、字段、编辑、保存批次、3D 规格、CalloutSpots），这里只是抽屉的光标与画面。
+// 数据与规则全在 support_edit_logic.h 的 VehicleEdit（项目、字段、编辑、保存批次、3D 规格、CalloutSpots、联机时房主规则），
+// 这里只是抽屉的光标、3D 视口（Viewport）与画面；标题区是 armory_nav.h 的 DrawHeading。
 //
 // 键位（抽屉外壳 armory_nav.h 管预设、Ctrl+Z、出击、关闭）：
 //   列表   ↑↓ / W S / 滚轮 选载具，→ / A 进挂点列表，LB RB / Q E 跳分组
 //   挂点   ↑↓ 选，A：有字段进字段、否则执行（＋添加挂架 / 恢复默认 / 改装），← / B 回列表
 //   字段   ↑↓ 选，← → / 滚轮改，A 执行（移除），B 回挂点
-//   LT RT / Z C / 点击 换镜头；拖动 / 右摇杆转、滚轮（在 3D 上）缩放（UnitsPage::Look）；点图上的挂点选中它
+//   LT RT / Z C / 点击 换镜头；拖动 / 右摇杆转、滚轮（在 3D 上）缩放（Viewport::Look）；点图上的挂点选中它
 //   B / Esc 在列表上关抽屉
 #include "armory_nav.h"
-#include "support_pages.h"
+#include "support_edit_logic.h"
 
 namespace crew::supportpages::hardpointview {
 namespace nav=crew::armory::nav;
@@ -32,7 +33,7 @@ inline Tx GroupName(int g) noexcept {
 }
 
 namespace geo {
-inline constexpr skin::Rect kTitleBar{0,0,skin::kWidth,80};
+inline constexpr skin::Rect kTitleBar=nav::kHeadingBar;
 inline constexpr skin::Rect kList{48,112,560,1000};
 inline constexpr float kLineX0=64,kLineX1=544,kLineY0=128,kLinePitch=46,kLineH=42;
 inline constexpr int kLinesShown=18;
@@ -58,11 +59,13 @@ inline skin::Rect Field(int f) noexcept {
 
 class HardpointView final : public nav::DrawerView {
 public:
-    void Attach(VehiclePage* page,bool preview=true) noexcept {
-        page_=page;preview_=preview;
-        if(page_)page_->area=geo::kHole;   // the page's Look and the runtime's placement use this drawer's 3D panel
+    void Attach(VehicleEdit* edit,bool preview=true) noexcept {
+        page_=edit;preview_=preview;
+        vp_.area=geo::kHole;   // the view's Look and the runtime's placement use this drawer's 3D panel
     }
-    // The cursor (row: VehiclePage's unit row; item: its item; field: the item's field while Region() is 2).
+    // The 3D viewport (its camera, 自由 turned by hand, the panel it shows in): the runtime places the model by it.
+    const Viewport& View() const noexcept { return vp_; }
+    // The cursor (row: VehicleEdit's unit row; item: its item; field: the item's field while Region() is 2).
     const ar::Pos& At() const noexcept { return pos_; }
     const ar::Pos& PreviewAt() const noexcept { return pos_; }   // what the 3D shows (the crew item: his soldier)
     int Region() const noexcept { return region_; }   // 0 the list, 1 the unit's items, 2 the item's fields
@@ -74,7 +77,7 @@ public:
         if(!page_)return 0;
         for(int g=0;g<kGroups;++g){
             bool header=false;
-            for(int r=0;r<page_->Rows(0);++r){
+            for(int r=0;r<page_->Rows();++r){
                 const rm::Unit* u=page_->UnitOfRow(r);
                 if(!u || GroupOf(*u)!=g)continue;
                 if(!header){if(n<most)out[n]=ListLine{g,-1};++n;header=true;}
@@ -93,13 +96,13 @@ public:
     bool Frame(const nav::DrawerKeys& k) noexcept override {
         const ar::Input& in=*k.in;
         const bool* press=k.press;
-        if(!page_ || page_->Rows(0)<=0)return false;
+        if(!page_ || page_->Rows()<=0)return false;
         Settle();
         bool took=false;
-        const int looked=preview_ ? page_->Look(pos_,1,in) : 0;
+        const int looked=preview_ ? vp_.Look(in,Hole(nullptr),page_->StandYaw()) : 0;
         const int wheel=looked&ar::kLookWheel ? 0 : in.wheel;
         const int dcam=(press[ar::kSubNext] ? 1 : 0)-(press[ar::kSubPrev] ? 1 : 0);
-        if(dcam)page_->Cycle(pos_,dcam);
+        if(dcam)vp_.Cycle(dcam);
         const int dgroup=(press[ar::kTabNext] ? 1 : 0)-(press[ar::kTabPrev] ? 1 : 0);
         if(dgroup)JumpGroup(dgroup);
         const int dy=(press[ar::kDown] || press[ar::kKeyS] ? 1 : 0)-(press[ar::kUp] || press[ar::kKeyW] ? 1 : 0);
@@ -139,7 +142,6 @@ public:
         return took;
     }
     bool Commit(wchar_t* why,std::size_t cap) noexcept override { return !page_ || page_->Commit(why,cap); }
-    bool TakeNote(wchar_t* out,std::size_t cap) noexcept override { return page_ && page_->TakeNote(out,cap); }
     bool Hole(ar::skin::Rect* out) const noexcept override {
         const Env* e=page_ ? page_->EnvOf() : nullptr;
         if(!preview_ || !e || !e->previewOn || !page_->PreviewOf(pos_,nullptr))return false;
@@ -174,8 +176,9 @@ public:
             skin::Diamonds(&b.quads,screen);
             skin::Panel(&b.quads,geo::kView3D);
         }
-        skin::Panel(&b.quads,geo::kTitleBar);
-        b.Say(hudtext::Tr(Tx::armoryHpTitle),48,22,32,skin::kText,ar::Align::left,true,600);
+        wchar_t path[ar::kTextMost]{};
+        nav::HeadingPath(hudtext::Tr(Tx::armoryHubTitle),hudtext::Tr(Tx::armoryHpTitle),path,ar::kTextMost);
+        nav::DrawHeading(b,geo::kTitleBar,nav::Heading{hudtext::Tr(Tx::armoryHpTitle),path,nullptr,600},true);
         DrawList(b);
         const rm::Unit* u=Unit();
         if(!u)return;
@@ -185,7 +188,8 @@ public:
     }
 
 private:
-    VehiclePage* page_=nullptr;
+    VehicleEdit* page_=nullptr;
+    Viewport vp_{};
     bool preview_=true;
     ar::Pos pos_{};
     int region_=0,top_=0;
@@ -226,8 +230,8 @@ private:
         Settle();
     }
     void Settle() noexcept {
-        if(!page_ || page_->Rows(0)<=0){pos_=ar::Pos{};region_=0;top_=0;return;}
-        pos_.row=ar::detail::Clamp(pos_.row,0,page_->Rows(0)-1);
+        if(!page_ || page_->Rows()<=0){pos_=ar::Pos{};region_=0;top_=0;return;}
+        pos_.row=ar::detail::Clamp(pos_.row,0,page_->Rows()-1);
         const int items=Items();
         pos_.item=items>0 ? ar::detail::Clamp(pos_.item,0,items-1) : 0;
         if(region_==2){
@@ -237,7 +241,6 @@ private:
         }
         if(region_<2)pos_.field=0;
         if(region_==0)pos_.item=0;
-        page_->Relocate(&pos_,region_);
         // the list scrolled to the cursor
         ListLine l[rm::kMostUnits+kGroups];
         const int n=List(l,rm::kMostUnits+kGroups);
@@ -272,7 +275,7 @@ private:
     }
     bool Click(float x,float y) noexcept {
         for(int c=0;c<rp::kCameraPresetCount;++c)
-            if(CamButton(c,geo::kHole).Contains(x,y)){page_->SetCamera(c);return true;}
+            if(CamButton(c,geo::kHole).Contains(x,y)){vp_.SetCamera(c);return true;}
         if(const rm::Unit* u=Unit()){
             CalloutSpot s[kCalloutSpotsMost];
             const int spots=Spots(*u,s);
@@ -312,7 +315,7 @@ private:
         const HostRule& r=page_->RuleOfRow(row);
         float x=x1;
         if(e.online && e.rulesKnown && r.listed && !r.enabled){
-            b.Say(hudtext::Tr(Tx::armoryUnitDisabled),x,y,18,ar::kStatusWarn,ar::Align::right,true,170);
+            b.Say(hudtext::Tr(Tx::armoryUnitDisabled),x,y,18,kRuleOffColour,ar::Align::right,true,170);
             x-=180;
         }
         if(rm::UnitChanged(u)){
@@ -336,7 +339,7 @@ private:
             const bool at=ln.row==pos_.row;
             skin::Cell(&b.quads,r);
             ar::Line line;
-            page_->RowLine(0,ln.row,&line);
+            page_->RowLine(ln.row,&line);
             b.Say(line.label,r.x0+14,r.y0+10,22,line.dim ? skin::kTextDim : skin::kText,ar::Align::left,at,r.W()-210);
             Tags(b,*u,ln.row,r.x1-10,r.y0+10);
             if(at && region_==0)skin::Cursor(&b.quads,r);
@@ -374,7 +377,7 @@ private:
                                                                Tx::spCamClose};
             for(int c=0;c<rp::kCameraPresetCount;++c){
                 const skin::Rect r=CamButton(c,geo::kHole);
-                const bool at=c==page_->CameraIndex();
+                const bool at=c==vp_.CameraIndex();
                 skin::Tab(&b.quads,r,at);
                 b.Say(hudtext::Tr(kCams[c]),(r.x0+r.x1)/2,r.y0+6,20,skin::TextOn(at),ar::Align::centre,false,r.W()-8);
             }
@@ -423,15 +426,25 @@ private:
         if(f>0)b.quads.Box(skin::Rect{bar.x0,bar.y0,bar.x0+bar.W()*f,bar.y1},over ? ar::kStatusWarn : skin::kCursor);
         detail::Frame(&b.quads,bar,skin::kCellEdge);
     }
-    ItemRef ItemAt(const rm::Unit& u) const noexcept { return VehiclePage::ItemOf(u,pos_.item); }
+    ItemRef ItemAt(const rm::Unit& u) const noexcept { return VehicleEdit::ItemOf(u,pos_.item); }
     void DrawDetails(ar::Layer& b,const rm::Unit& u) const noexcept {
         const skin::Rect& d=geo::kDetails;
         skin::Panel(&b.quads,d);
         const float x=d.x0+16,w=d.W()-32;
         ar::Line head;
-        page_->RowLine(0,pos_.row,&head);
+        page_->RowLine(pos_.row,&head);
         b.Say(head.label,x,d.y0+18,26,skin::kText,ar::Align::left,true,w);
         Tags(b,u,pos_.row,d.x1-16,d.y0+56);
+        // online: the host's rule for this call (read-only; a guest's until the host's word came: waiting)
+        const Env& e=*page_->EnvOf();
+        if(e.online){
+            wchar_t rule[ar::kTextMost]{};
+            bool refused=false;
+            RuleText(e,page_->RuleOfRow(pos_.row),rule,ar::kTextMost,&refused);
+            b.Say(rule,x,d.y1-68,20,refused ? kRuleOffColour : skin::kText,ar::Align::left,true,w);
+            b.Say(hudtext::Tr(e.host ? Tx::spHostRules : Tx::spGuestRules),x,d.y1-38,16,skin::kTextDim,ar::Align::left,
+                  false,w);
+        }
         CalloutSpot s[kCalloutSpotsMost];
         const int spots=Spots(u,s);
         const int items=Items();

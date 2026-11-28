@@ -6,7 +6,7 @@
 // pose (the same space the preview's model matrix places, preview_camera.h Place), metres. Tags: weapon0..weapon3 (a
 // mech's slots in SLOTS order: the weapon's middle, an empty slot its row bone), frame / core (the mech's waist / chest
 // bone), pylon0..pylon<n-1> (a jet's stores, in pylon order). The plugin projects them through the matrix the view drew
-// the model with (room_preview.h PreviewPlacement) and lays the callout boxes out beside them (support_pages.h).
+// the model with (room_preview.h PreviewPlacement) and lays the callout boxes out beside them (support_edit_logic.h).
 #pragma once
 #include "preview_camera.h"
 #include <cmath>
