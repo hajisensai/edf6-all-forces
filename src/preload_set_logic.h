@@ -87,7 +87,7 @@ struct Set {
 // What a call weapon (calls.inc kCallRows, by its row id) reaches of the plugin's own, into `out`. The vehicle request
 // rows bring their object through the weapon's own resource (the game preloads an equipped weapon's); what the plugin adds
 // is what flies with it: a requested jet's twin fires the NPC body's weapons (stores.inc kJetWeapons, preloaded by the
-// body's mark), a carrier launches its drones, the thrown drones are the plugin's bodies, the Dreadnought's hangar
+// body's mark), a carrier launches its one drone body (jet_internal.h CarrierDrone), the thrown drones are the plugin's bodies, the Dreadnought's hangar
 // launches its four fighters and its turrets fire their rounds. Every other row (the ground vehicles, the guns, the
 // player jets PJET_*: their own SGO) reaches nothing of the plugin's preload.
 inline constexpr std::wstring_view kCallPrefix=L"EDF6VC_CALL_";
@@ -102,8 +102,8 @@ inline void AddCallItems(std::wstring_view row,Set& out) noexcept {
         {L"FLY_GUNSHIP",{body::gunship,-1,-1,-1},false},
         {L"FLY_DRONE",{body::drone,-1,-1,-1},false},
         {L"FLY_CARRIER",{body::carrier,body::drone,-1,-1},false},
-        {L"FLY_BLAST_CARRIER",{body::blastCarrier,body::blast,body::drone,-1},false},
-        {L"FLY_DOLL_CARRIER",{body::dollCarrier,body::doll,body::drone,-1},false},
+        {L"FLY_BLAST_CARRIER",{body::blastCarrier,body::blast,-1,-1},false},
+        {L"FLY_DOLL_CARRIER",{body::dollCarrier,body::doll,-1,-1},false},
         {L"THROW_BLAST",{body::blast,-1,-1,-1},false},
         {L"THROW_DOLL",{body::doll,-1,-1,-1},false},
         {L"THROW_DRONE",{body::drone,-1,-1,-1},false},

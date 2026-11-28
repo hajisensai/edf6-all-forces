@@ -14,8 +14,14 @@ using namespace crew::preload;
 void CallRows() {
     Set s;
     AddCallItems(L"EDF6VC_CALL_FLY_BLAST_CARRIER",s);
-    Expect(s.Has(Body(body::blastCarrier)) && s.Has(Body(body::blast)) && s.Has(Body(body::drone)) && s.Count()==3,
-           "a blast carrier brings its blast drones and the gun drone");
+    Expect(s.Has(Body(body::blastCarrier)) && s.Has(Body(body::blast)) && s.Count()==2,
+           "a blast carrier brings its blast drones alone (jet_internal.h CarrierDrone), not the gun drone");
+    s=Set{};
+    AddCallItems(L"EDF6VC_CALL_FLY_DOLL_CARRIER",s);
+    Expect(s.Has(Body(body::dollCarrier)) && s.Has(Body(body::doll)) && s.Count()==2,"a doll carrier brings its dolls alone");
+    s=Set{};
+    AddCallItems(L"EDF6VC_CALL_FLY_CARRIER",s);
+    Expect(s.Has(Body(body::carrier)) && s.Has(Body(body::drone)) && s.Count()==2,"a carrier brings its gun drone");
     s=Set{};
     AddCallItems(L"EDF6VC_CALL_DREADNOUGHT",s);
     Expect(s.Has(Body(body::dnFighter)) && s.Has(Body(body::dnDefender)) && s.Has(Body(body::dnBomber)) &&

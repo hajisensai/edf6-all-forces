@@ -115,12 +115,12 @@ const FlyerMemo& Probe(const void* object,const float* p,ULONGLONG ms) noexcept 
 }
 bool Flies(const void* object,const float* p,ULONGLONG ms) noexcept { return Probe(object,p,ms).flyer; }
 
-// Whether jet `j` sends charge drones at its targets: a charge drone itself, or a carrier launching them (LaunchOne: its
-// own drones when their body is there). They fly at the target and have to touch it: one out of their range is let go.
+// Whether jet `j` sends charge drones at its targets: a charge drone itself, or a carrier launching them (LaunchOne:
+// jet_internal.h CarrierDrone). They fly at the target and have to touch it: one out of their range is let go.
 bool Charges(const Jet& j) noexcept {
     const Kind& k=KindOf(j);
-    const Kind& own=KindOf(j.carrier.drones);
-    return k.weapon==Weapon::charge || (k.weapon==Weapon::drones && own.weapon==Weapon::charge && Preloaded(own.body));
+    return k.weapon==Weapon::charge ||
+        (k.weapon==Weapon::drones && KindOf(Row(CarrierDrone(j.carrier.drones,j.carrier.gunDrone)).role).weapon==Weapon::charge);
 }
 
 // A target it lets be for its edge (airbound.h, jet_flight.cpp SoftEdge): flying back in from past its soft edge,

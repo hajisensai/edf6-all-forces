@@ -22,8 +22,8 @@
 // (Missile): it fires them from its role's missileRange and turns away, and closes in with the guns only once
 // they are spent. None reloads; out of ammo, out of fuel (Cfg().jetFuelSec times its role's fuel, a launched
 // sortie Cfg().jetSortieSec) or below kWithdrawHp of its HP it flies off and is deleted out of the player's sight.
-// Two ways in: a mission places one (the test range's CreateFriend: it guards the player), or JetLaunch
-// makes one at run time (the airstrike takeovers, airstrike.cpp; jet_spawn.cpp).
+// Two ways in: a mission places one (the test range's CreateFriend: it guards the player), or the plugin makes one
+// at run time (jet_spawn.cpp: the support aircraft, the drones, the airstrike takeovers, airstrike.cpp).
 // Time is the plugin's game clock (GameMs): wall time that stops while no vehicle updates (pause menu,
 // loading), so a pause neither burns fuel nor makes a jet look gone.
 // A table entry belongs to one object (Jet::ref): its address and the control block of its weak-this (object
@@ -513,7 +513,7 @@ int JetCommandUnits(CommandUnit* out,int most) noexcept {
                 out[n].high=j.high;
                 out[n].sprints=KindOf(j).flight!=FlightModel::rotor;   // a wing's afterburner (a rotor carrier has none)
                 out[n].decoys=j.flares>0;
-                out[n].withdraws=j.launched;   // a call's (JetLaunch): WITHDRAW flies it off (SupportWithdrawVehicle)
+                out[n].withdraws=j.launched;   // a call's (jet_spawn.cpp): WITHDRAW flies it off (SupportWithdrawVehicle)
                 ++n;
             }
     } __except(EXCEPTION_EXECUTE_HANDLER){}

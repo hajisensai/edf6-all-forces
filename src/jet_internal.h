@@ -331,6 +331,19 @@ constexpr bool KindsInOrder() noexcept {
 }
 static_assert(KindsInOrder(),"kKinds is indexed by Role, each row's body is of its role, rotor craft lean, charges trigger and blast");
 constexpr const Kind& KindOf(Role r) noexcept { return kKinds[static_cast<int>(r)]; }
+// The one drone body a carrier launches: its own charge drones (blast, doll) when its mark names them, else its gun
+// drone (BodyRow::gunDrone: the Arsenal Bird's M101, every other carrier's the drone). Launch (jet_carrier.cpp
+// LaunchOne), the mission's preload (jet_spawn.cpp AddSupportAircraftItems) and the readiness checks all take this
+// one body: a carrier whose drone is not there this mission launches none, it does not swap in another.
+constexpr Body CarrierDrone(Role drones,Body gunDrone) noexcept {
+    return KindOf(drones).weapon==Weapon::charge ? KindOf(drones).body : gunDrone;
+}
+constexpr Body CarrierDrone(const BodyRow& r) noexcept { return CarrierDrone(r.drones,r.gunDrone); }
+static_assert(CarrierDrone(Row(Body::carrier))==Body::drone && CarrierDrone(Row(Body::supCarrier))==Body::drone &&
+              CarrierDrone(Row(Body::blastCarrier))==Body::blast && CarrierDrone(Row(Body::supBlastCarrier))==Body::blast &&
+              CarrierDrone(Row(Body::dollCarrier))==Body::doll && CarrierDrone(Row(Body::supDollCarrier))==Body::doll &&
+              CarrierDrone(Row(Body::arsenalCarrier))==Body::m101Drone,
+              "each carrier launches one drone body (preload_set_logic.h kReach's carrier rows say the same)");
 
 // The roles a launch asks for (jet.h JetRole) and the body each flies in. The blast and doll carriers are
 // carriers whose own bodies' marks name their drones. The support deployment's strike jet, fighter, interceptor and
@@ -569,7 +582,7 @@ struct Jet {
     Prefer loadPrefer;       // LoadoutPrefer of its stores
     const char* why;         // why it withdrew
     ULONGLONG emptyFrame;    // the game frame its rider was put off for the reap (JetReap: the delete waits for it), 0 none
-    bool launched;           // made by JetLaunch: anchor is its strike point
+    bool launched;           // made at run time (jet_spawn.cpp: a call's, a drone): anchor is its strike point
     bool crewless=false;     // its body's BodyRow::crewless (NewEntry)
     bool liftFans=false;     // its body is the support's Helicarrier (LiftFanJet, NewEntry): its thrusters reach as
                              // nacelle_reach.h kHelicarrier, not the V508's pods (jet_flight.cpp Thrusters)

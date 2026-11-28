@@ -1,7 +1,7 @@
 """Source guard: the debug spawn tool never launches a crewed aircraft without its crew. Since the real crews (#88) an
-aircraft JetLaunch / HeliLaunch makes in the air has no pilot (HeliFrame turns it away at "only NPC pilots") and falls
+aircraft made directly in the air has no pilot (HeliFrame turns it away at "only NPC pilots") and falls
 (2026-10-09 log); #103 makes Launch refuse crewed bodies and HeliLaunch is going away. So in src/debug_spawn.cpp:
-  - no JetLaunch / HeliLaunch / HeliCalled / SpawnJet / PrepareSupportAircraft call at all;
+  - no HeliLaunch / HeliCalled / SpawnJet / PrepareSupportAircraft call at all;
   - the crewed aircraft rows are support calls (SupportCallAt / SupportCallComposedAt with the caller's way in: the map's air support, real crew seated aboard), each key
     one of the calls tools/calls.py ships (src/calls.inc), and none of them a drone-only or submarine call;
   - the one launched aircraft is the gun drone (JetLaunchDrone), which flies with no one aboard;
@@ -27,7 +27,7 @@ def main() -> int:
     read = lambda rel: open(os.path.join(root, rel), encoding='utf-8').read()  # noqa: E731
     cpp, header, calls = code_only(read('src/debug_spawn.cpp')), code_only(read('src/debug_spawn.h')), read('src/calls.inc')
     failures: list[str] = []
-    for banned in ('JetLaunch', 'HeliLaunch', 'HeliCalled', 'SpawnJet', 'PrepareSupportAircraft', 'JetLaunchThrown'):
+    for banned in ('HeliLaunch', 'HeliCalled', 'SpawnJet', 'PrepareSupportAircraft', 'JetLaunchThrown'):
         if re.search(rf'\b{banned}\s*\(', cpp):
             failures.append(f'debug_spawn.cpp calls {banned}: a crewed aircraft without its crew falls')
     if not re.search(r'\bSupportCall(?:Composed)?At\s*\(', cpp):

@@ -10,7 +10,7 @@
 //  - a stock ground vehicle: CreateObject + its mission_setup (support_spawn.cpp ApplyMissionSetup), empty, friend team;
 //  - the plugin's crewed aircraft (jets, helis): a support call (support_dispatch.cpp SupportCallAt, the map's air support):
 //    planned from the map's edge to the crosshair's point, made in the air with its real crew seated aboard. Never
-//    JetLaunch / HeliLaunch: since the real crews (#88) an aircraft made there has no pilot and falls (2026-10-09 log);
+//    made directly in the air: since the real crews (#88) an aircraft made there has no pilot and falls (2026-10-09 log);
 //  - the gun drone: JetLaunchDrone (jet_spawn.cpp; a drone flies with no one aboard, #103);
 //  - a stock enemy: the steps the script's CreateEnemy (0x1AD220 -> 0x1D8900) takes: CreateObject, SetTeam(enemy),
 //    SetLevel, the active flag's 0x548D50;

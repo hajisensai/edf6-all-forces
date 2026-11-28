@@ -212,7 +212,7 @@ using SubShotFn=std::uintptr_t(__fastcall*)(void*,unsigned char*);
 using BombStepFn=void(__fastcall*)(unsigned char*,const void*);
 SubShotFn nextSubShot=nullptr;
 BombStepFn nextBombStep=nullptr;
-const char kThrowSource='t';   // the thrown drones' flight source (JetLaunch's `source`)
+const char kThrowSource='t';   // the thrown drones' flight source (JetLaunchThrown's `source`)
 
 // The bombs of ours thrown and not yet landed: the bullet, what it releases, when. Game thread only (the fire step
 // and the bullets' updates). A bomb converts within kThrowFuseMs, so an entry older than kBombStaleMs is one whose
