@@ -638,10 +638,11 @@ support::Refusal AirRouteFor(const SupportAircraft& spec,const float* target,con
         }
         return true;
     };
-    // Far enough out for its pass to be flown straight in (sortie_plan.h StraightRunIn; a jet's gun run).
+    // Far enough out for its pass to be flown straight in (sortie_plan.h StraightRunIn; a jet's gun run), on its line
+    // either way (support::AirRoute eitherWay: the line is turned onto the route's heading, support_dispatch.cpp Plan).
     const float runIn=SupportRunIn(spec,runHalf);
     const auto refusal=support::AirRoute(area,reach,target,observer,direction,altitude,SupportPassTurn(spec),entry,EntryHeight,*route,
-                                         runIn);
+                                         runIn,runHalf>0.0f);
     if(logged && refusal==support::Refusal::none)
         Log("SUPPORT air entry (%.0f,%.0f,%.0f): %.0f m from the target (its run in %.0f m), %.0f m from the caller (draws to %.0f m: "
             "%s), the physical square +-%.0f",route->from[0],route->from[1],route->from[2],support::FlatDistance(route->from,target),

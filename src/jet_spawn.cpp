@@ -516,7 +516,7 @@ float SupportPassTurn(const SupportAircraft& spec) noexcept {
 float SupportRunIn(const SupportAircraft& spec,float runHalf) noexcept {
     if(spec.jet<0 || spec.heli>=0 || spec.transportPlane)return 0.0f;
     const Kind& k=KindOf(Row(SupportBody(spec)).role);
-    return sortie::StraightRunIn(static_cast<SortiePass>(spec.sortie)==SortiePass::gunRun,runHalf,k.attack,k.diveStart);
+    return sortie::StraightRunIn(static_cast<SortiePass>(spec.sortie)==SortiePass::gunRun,runHalf,k.attack);
 }
 
 void SupportAircraftFrame(unsigned char* v) noexcept {

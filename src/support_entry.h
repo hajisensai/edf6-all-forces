@@ -50,9 +50,12 @@ inline float PassEnd(const PlayArea& area,const Reach& reach,const float* at,flo
 // `runIn`: m from the target the entry stands at least, the straight run in its pass needs to be flown without a turn
 // (sortie_plan.h StraightRunIn), as far as the physical square holds on that bearing (`farthest`): an entry nearer than
 // that had the jet past its line's start, or the target inside its turn, as it came in, and it flew a lap first.
+// `eitherWay`: a gun run's line (flown either way down it, the same ground under fire): its exact reverse is tried next
+// after `preferred`, before the bearings round (one of those is off the line, the jet beside it by hundreds of m at its
+// start: support_dispatch.cpp Plan turns the line onto whichever heading the route has, so it flies its line straight in).
 template<class Clear,class Height>
 Refusal AirRoute(const PlayArea& area,const Reach& reach,const float* target,const float* observer,const float* preferred,
-                 float altitude,float turn,Clear clear,Height height,Route& route,float runIn=0.0f) noexcept {
+                 float altitude,float turn,Clear clear,Height height,Route& route,float runIn=0.0f,bool eitherWay=false) noexcept {
     if(!area.ground || !std::isfinite(target[0]+target[1]+target[2]) ||
        !(area.hi[0]-area.lo[0]>2*kEntryInset && area.hi[1]-area.lo[1]>2*kEntryInset))return Refusal::noArea;
     if(target[0]<area.lo[0] || target[0]>area.hi[0] || target[2]<area.lo[1] || target[2]>area.hi[1])return Refusal::noEntry;
@@ -65,9 +68,11 @@ Refusal AirRoute(const PlayArea& area,const Reach& reach,const float* target,con
     // where that corridor is not clear. A bearing 22.5 deg off put the entry beside the line by hundreds of metres at its
     // start, and the jet flew a lap to line up (jet_sortie.cpp).
     const float preferredLength=std::sqrt(preferred[0]*preferred[0]+preferred[2]*preferred[2]);
-    for(int b=preferredLength>1e-4f ? -1 : 0;b<kAirBearings;++b) {
-        const float a=6.28318531f*static_cast<float>(b)/kAirBearings;
-        const float ux=b<0 ? -preferred[0]/preferredLength : std::cos(a),uz=b<0 ? -preferred[2]/preferredLength : std::sin(a);   // target -> entry
+    // b -2: back along `preferred` (the entry behind the target, in on that heading); -1: its reverse (eitherWay only).
+    for(int b=preferredLength>1e-4f ? -2 : 0;b<kAirBearings;++b) {
+        if(b==-1 && !eitherWay)continue;
+        const float a=6.28318531f*static_cast<float>(b)/kAirBearings,back=b==-1 ? -1.0f : 1.0f;
+        const float ux=b<0 ? -back*preferred[0]/preferredLength : std::cos(a),uz=b<0 ? -back*preferred[2]/preferredLength : std::sin(a);   // target -> entry
         const float closest=ExitAlong(entryLo,entryHi,target[0],target[2],ux,uz),farthest=ExitAlong(plo,phi,target[0],target[2],ux,uz);
         if(farthest<closest || farthest<kMinJourney)continue;
         // Visibility is not an admission condition. Use the nearest physically valid off-map entry.
@@ -100,7 +105,7 @@ Refusal AirRoute(const PlayArea& area,const Reach& reach,const float* target,con
         const float align=candidate.heading[0]*preferred[0]+candidate.heading[2]*preferred[2];
         const float score=align;
         if(!found || score>best){found=true;best=score;route=candidate;}
-        if(b<0 && found)break;   // the heading asked for: none better
+        if(b<0 && found)break;   // the heading asked for (or its line's reverse): none better
     }
     return found ? Refusal::none : Refusal::noEntry;
 }

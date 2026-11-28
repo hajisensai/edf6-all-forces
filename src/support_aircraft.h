@@ -44,7 +44,7 @@ support::Refusal PlanTakeoffSupport(const SupportAircraft& spec,const float* tar
 // jet_flight.cpp FerryTurn), 0 for one that flies no passes (support_entry.h AirRoute `turn`).
 float SupportPassTurn(const SupportAircraft&) noexcept;
 // m from the target (a marked run's centre) its entry stands at least so its pass is flown straight in, no lap first
-// (sortie_plan.h StraightRunIn by its kind's attack speed and dive start: a jet's gun run, marked or not); 0 for the rest.
+// (sortie_plan.h StraightRunIn by its kind's attack speed: a jet's gun run down its line); 0 for the rest.
 float SupportRunIn(const SupportAircraft&,float runHalf) noexcept;
 // Whether its hull can be made this mission (its SGO installed and preloaded: jet_spawn.cpp PreloadJets).
 bool SupportAircraftReady(const SupportAircraft&) noexcept;

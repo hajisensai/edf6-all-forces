@@ -641,6 +641,13 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         // lacks the pylons' file, so stock: DecideVariant).
         const std::uint64_t hullVariant=HullVariant(catalog);
         float aim[3]={target[0],target[1],target[2]};
+        // Every ground run flies a line (2026-11-29, the user: 「那个入场轰炸又绕圈去了」): a request with none (no map: a
+        // radio call, the debug spawn) gets its least one centred on the target, along the way in the route takes below;
+        // never a dogfight's dive at a point with its lap round it (jet_sortie.cpp gunRun).
+        if(SupportGroundRun(static_cast<int>(catalog)) && !(plan.run.half>0.0f)) {
+            plan.run.half=std::fmax(RunLeastOf(catalog,hullVariant),sortie::kRunMin)*0.5f;
+            Log("SUPPORT plan catalog=%u: no line asked for, its least %.0f m one on the target",catalog,2.0f*plan.run.half);
+        }
         if(plan.run.half>0.0f) {
             const float least=RunLeastOf(catalog,hullVariant);
             if(2.0f*plan.run.half+0.5f<least) {
@@ -667,6 +674,17 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
             else if(refusal==support::Refusal::noArea)Refuse(catalog,"the measured play area is too small for an entry",L"本图场地过小，无法安排空中入场");
             else Refuse(catalog,"no clear air corridor from any map edge",L"从地图边缘到目标没有净空的空中航线");
             return PlanResult::refused;
+        }
+        // A line's way is the route's (support::AirRoute: the way asked for, else its reverse, else the clear bearing
+        // nearest it), its centre and length kept: its jets made on it produced, heading down it, never beside it.
+        if(plan.run.half>0.0f) {
+            const float x=route.heading[0],z=route.heading[2],length=std::hypot(x,z);
+            if(length>1e-4f) {
+                if(sortie::HasHeading(plan.run) && plan.run.x*x/length+plan.run.z*z/length<0.999f)
+                    Log("SUPPORT plan catalog=%u: its line turned from (%.2f,%.2f) to the route's (%.2f,%.2f)",catalog,plan.run.x,
+                        plan.run.z,x/length,z/length);
+                plan.run.x=x/length;plan.run.z=z/length;
+            }
         }
         // Created in the air at the edge, in formation, flying in (support_entry.h AirFormationSlot); the real crew are
         // made inside their aircraft (the same matrix) and seated at once at spawn.

@@ -56,6 +56,18 @@ int main() {
           "the void off the map is no reason to refuse");
     auto tower=[](float,float,float,float& h){h=250;return true;};
     check(AirRoute(area,stock,target,observer,preferred,150,0,clear,tower,route)==Refusal::none && route.from[1]==400,"tall corridor terrain raises arrival");
+    // A gun run's line (eitherWay; 2026-11-29: 「那个入场轰炸又绕圈去了」): the corridor behind the target (from z < 0, in
+    // heading +z) blocked, it comes in down its line the other way (heading -z exactly), never on a bearing beside it;
+    // without eitherWay (a call with no line) the clear bearing nearest the heading asked for, as before.
+    {
+        const auto southBlocked=[](const float* from,const float*){return from[2]>-1.0f;};
+        check(AirRoute(area,stock,target,observer,preferred,150,0,southBlocked,mapGround(area),route,0.0f,true)==Refusal::none &&
+              std::fabs(route.heading[0])<1e-4f && route.heading[2]< -0.9999f,"a line's run comes in down it the other way, not beside it");
+        check(AirRoute(area,stock,target,observer,preferred,150,0,southBlocked,mapGround(area),route)==Refusal::none &&
+              route.heading[2]> -0.9999f,"a call with no line: the clear bearing nearest its heading, not its reverse first");
+        check(AirRoute(area,stock,target,observer,preferred,150,0,clear,mapGround(area),route,0.0f,true)==Refusal::none &&
+              route.heading[2]>0.9999f,"its line's way first, where clear");
+    }
     const float outside[3]={2000,0,0};
     check(AirRoute(area,stock,outside,observer,preferred,150,0,clear,ground,route)==Refusal::noEntry,"map pointer past the usable area cannot order support into the void");
     // The physical square holds no place past the draw distance (ViewDistance 4000 on the stock world, the caller at the
