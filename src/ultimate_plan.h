@@ -1,13 +1,16 @@
 // The ultimate strike's show without the game (src/ultimate.cpp drives it, tools/ultimate_check.cpp checks it; no EDF.dll in
 // here): its timeline in frames, the seeded random stream every machine replays it from, and what each frame of it fires
 // (docs/plan-2026-10-19-ultimate.md; the user, 2026-10-19: 「特效拉满 昏天暗地」「不怕性能问题，误伤也没关系」).
-//   charge  the sky darkens; the magic circles open one by one; aim beams from the sky circles fall onto the edge of the
-//           area and close in on its centre
-//   storm   lightning bolts from the lowest sky circle all over the area, a burst where each lands; at its end the gather:
-//           the bolts stop, every circle draws in and sends its light to the top circle's centre
-//   cannon  the main beam from the top circle straight down on the centre, a shock wave; rings of blasts run out from it to
-//           the edge, the last with the great shock wave
-//   after   fires and smoke over the area; the sky comes back
+//   charge  the sky darkens; the magic circles open one by one and the rune column (ultimate_runes.h: Small Magic's
+//           "Explosion" look, the maintainer 2026-11-28) stacks up from the ground a layer at a time; aim beams from the sky
+//           circles fall onto the edge of the area and close in on its centre
+//   storm   lightning bolts from the lowest sky circle all over the area, a burst where each lands, the column still
+//           stacking; at its end the gather: the bolts stop, every circle draws in and sends its light to the top circle's
+//           centre, the column draws together; its last kSlam frames the slam: the column and the sky circles come
+//           crashing down onto the centre
+//   cannon  the impact: the main beam (a pillar of light where the column fell) on the centre, a flash, a shock wave; rings
+//           of blasts run out from it to the edge, the last with the great shock wave; a crater left glowing
+//   after   fires and smoke over the area, the crater cooling; the sky comes back
 // Every ray starts on a circle (the user, 2026-10-20: 「射线出发点应该在法阵上吧」); the gather is their 「最后一发时法阵增加
 // 一个向中间蓄力的细节」, the shock waves 「最后的爆炸加个冲击波」.
 #pragma once
@@ -33,6 +36,8 @@ constexpr float kSkyDarkSec=8.0f;            // the charge's fade into the dark 
 constexpr int kGather=150;                   // the storm's last 2.5 s: the circles gather their light for the shot
 constexpr int kGatherAt=kStormEnd-kGather;
 constexpr int kBoltCalm=40;                  // frames the bolts take to die out once the gather begins
+constexpr int kSlam=24;                      // the gather's last 0.4 s: the column and the sky circles come crashing down
+constexpr int kSlamAt=kStormEnd-kSlam;       // (it lands on the cannon's first frame, the main beam's and the first ring's)
 
 constexpr float kRadius=220.0f;           // m: the area the strike clears
 constexpr int kAims=9;                    // the aim beams: three from each sky circle
@@ -97,8 +102,9 @@ inline float Smooth(float t) noexcept { t=t<0.0f ? 0.0f : t>1.0f ? 1.0f : t; ret
 // frame, opened out from nothing, turned, drawn in for the gather and closed away in the after. The ground's three lie on the
 // area, each `lift` m over its own plane (src/ultimate.cpp CirclePlane: kPlaneOver over the highest ground under its disc as
 // it opens out past its size, never more than kPlaneMost over the centre: the user, 2026-10-20, 「法阵会进入地里一部分」), the
-// sky's three rise to `lift` m over the centre. Their sizes are the models'
-// own (kModelRadius: the pattern's radius in metres) times `size`. The shock waves' model is the last.
+// sky's three rise to `lift` m over the centre and come down with the rune column in the slam (kSlamAt .. kStormEnd: gone
+// on the impact). Their sizes are the models' own (kModelRadius: the pattern's radius in metres) times `size`. The shock
+// waves' model is the last.
 enum class CircleModel : unsigned char { outer, star, core, sky, shock };
 constexpr int kModelCount=5;
 constexpr float kModelRadius[kModelCount]={220.0f,176.0f,72.0f,160.0f,100.0f};   // pylib/magic_circle.py LAYERS' radius
@@ -157,13 +163,16 @@ inline float Squeeze(int frame) noexcept {
     }
     return 1.0f;
 }
-// Circle `i` on frame `frame`: whether it is there (not yet spawned, or closed and gone: not), its scale (of its model),
-// its angle about the vertical and its lift.
+// Circle `i` on frame `frame`: whether it is there (not yet spawned, or closed and gone: not; a sky circle gone on the
+// impact), its scale (of its model), its angle about the vertical and its lift.
+inline int CircleGoneAt(int i) noexcept {
+    return kCircles[i].sky ? kStormEnd : kCircleCloseAt+i*kCircleStagger+kCircleClose;
+}
 inline CirclePose CircleAt(int i,int frame) noexcept {
     const CircleSpec& c=kCircles[i];
     CirclePose p{};
     const int closeAt=kCircleCloseAt+i*kCircleStagger;
-    if(frame<c.appear || frame>=closeAt+kCircleClose)return p;
+    if(frame<c.appear || frame>=CircleGoneAt(i))return p;
     p.shown=true;
     const float t=static_cast<float>(frame-c.appear);
     const float open=t>=kCircleOpen ? 1.0f : EaseOutBack(t/kCircleOpen);
@@ -178,6 +187,10 @@ inline CirclePose CircleAt(int i,int frame) noexcept {
     if(frame>=closeAt)p.angle+=c.spin*4.0f*static_cast<float>(frame-closeAt)/kFps;   // it whirls as it closes
     const float rise=c.sky ? (t>=kCircleRise ? 1.0f : 1.0f-(1.0f-t/kCircleRise)*(1.0f-t/kCircleRise)) : 1.0f;
     p.lift=c.lift*rise;
+    if(c.sky && frame>=kSlamAt) {   // the slam: down with the column, accelerating, landing on the impact
+        const float d=static_cast<float>(frame-kSlamAt)/kSlam;
+        p.lift*=1.0f-d*d;
+    }
     return p;
 }
 // The point at `rim` of circle `i`'s radius and `angle` on its own turn, on frame `frame`: x, z offsets from the centre and
@@ -238,7 +251,7 @@ inline int BoltsAt(std::uint64_t seed,int frame,Bolt* out) noexcept {
     return n;
 }
 
-// The gather's rays (show frames kGatherAt..kStormEnd): kGatherEach from the rim of each circle but the top one, pulses of
+// The gather's rays (show frames kGatherAt..kSlamAt: the slam takes the circles down): kGatherEach from the rim of each circle but the top one, pulses of
 // light running from the rim to the top circle's centre (where the main beam starts). A pulse is a short laser (kGatherReach
 // m: pylib/vcobjects.py ULT_GATHER's speed x life) fired each frame from a point sliding along the ray, from the rim to
 // kGatherReach short of the centre (it ends on the centre, never past it), over kGatherPulse frames, again and again.
@@ -250,7 +263,7 @@ static_assert(kSkyTop==kCircleCount-1,"the gather's rays come from every circle 
 struct GatherRay { bool shown; int circle; float angle,slide,size; };   // slide: 0 at the rim .. 1 at the farthest start
 inline GatherRay GatherAt(int k,int frame) noexcept {
     GatherRay g{};
-    if(k<0 || k>=kGatherRays || frame<kGatherAt || frame>=kStormEnd)return g;
+    if(k<0 || k>=kGatherRays || frame<kGatherAt || frame>=kSlamAt)return g;
     g.shown=true;
     g.circle=k/kGatherEach;
     g.angle=2.0f*kPi*static_cast<float>(k%kGatherEach)/kGatherEach+0.6f*static_cast<float>(g.circle);
@@ -293,11 +306,12 @@ inline float BeamScale(int frame) noexcept {
 
 // The shock waves (the user, 2026-10-20: 「最后的爆炸加个冲击波之类的感觉」): flat rings of light (the SHOCK model) running out
 // from the centre at `speed` m/s from show frame `at` until `reach` m, on the ground or at a sky circle's height (`lift` over
-// the plane / the centre). The great one goes with the last ring of blasts, the others with the beam.
+// the plane / the centre; a `sky` one bursts nothing). The great one goes with the last ring of blasts, the others with the
+// impact.
 struct WaveSpec { int at; float speed,reach,lift; bool sky; float spin; };
 constexpr WaveSpec kWaves[]={
-    {kStormEnd+6,300.0f,1.6f*kRadius,3.0f,false,0.5f},         // the beam lands
-    {kStormEnd,420.0f,2.2f*kRadius,600.0f,true,-0.8f},         // the top circle lets go (kCircles[kSkyTop].lift)
+    {kStormEnd+6,300.0f,1.6f*kRadius,3.0f,false,0.5f},         // the column lands
+    {kStormEnd,420.0f,2.2f*kRadius,40.0f,true,-0.8f},          // the air blast over the impact (was the top circle's)
     {kLastRing,380.0f,3.0f*kRadius,3.0f,false,0.35f},          // the last ring: the final blast's
     {kLastRing+18,300.0f,2.2f*kRadius,3.0f,false,-0.5f},       // and its echo
 };
@@ -379,20 +393,15 @@ inline int BurstsAt(std::uint64_t seed,int frame,Burst* out,int most) noexcept {
     return n;
 }
 
-// ---- the looks, on a budget ----
+// ---- the looks ----
 // A player, 2026-10-31 (docs/feedback-2026-10-31-ultimate-fx.md): 「天罚导弹的爆炸光效持续过久 使用后几乎需要一段时间……才会
-// 恢复 并且低配置玩家使用后会很卡 几乎没有战斗能力」. Every burst's round (BurstsAt) is a SolidBullet01 charge with its blast
-// radius (pylib/vcobjects.py ult_rounds: the gunship's charge), whose own explosion is the burst seen; before, each burst drew
-// a stock effect on top of it as well: an Explosion(20) for each of ~1000 bolt landings and 624 wave fronts' bursts, a Smoke
-// (ExplosionWind) of 25 / 40 for each of those 624 (stock: 0.1 .. 2), an Explosion_Big of 27.5 for each of the 148 ring
-// blasts (stock 1, the 4.1 ports' at most 6; it makes an ExplosionWind, a Blazing and a quake of its own: docs/edf41-classes.md
-// Explosion_Big), the after 60 Blazing(6) and 20 Smoke(25), a 110 m StencilLight 8 frames long for every bolt (~27 at once).
-// Now the bursts' rounds are their explosions, and on top of them only what LooksAt lists, every frame, within these:
-// sizes no larger than the stock code's (kStock*), the counts and lights at once capped (tools/ultimate_check.cpp counts a
-// whole show). The damage, the rounds and their SGOs' radii are as they were.
-constexpr float kStockExplosionMost=6.0f;   // Explosion_Big's size, the 4.1 ports' largest (src/edf41mother.cpp: 6)
-constexpr float kStockSmokeMost=2.0f;       // ExplosionWind's size, the stock's largest (src/edf41mother.cpp Smoke: 0.1 .. 2)
-constexpr float kStockBlazeMost=1.5f;       // Blazing's size, the 4.1 ports' largest (src/edf41mother.cpp: 0.25 .. 1.5)
+// 恢复」. Every burst's round (BurstsAt) is a SolidBullet01 charge with its blast radius (pylib/vcobjects.py ult_rounds: the
+// gunship's charge), whose own explosion is the burst seen; before, each burst drew a stock effect on top of it as well (an
+// Explosion(20) for each of ~1000 bolt landings, a 110 m StencilLight 8 frames long for every bolt, ...). Now the bursts'
+// rounds are their explosions, and on top of them what LooksAt lists. The caps that came with that (the whole show's
+// smoke and fires, the lights at once, no size past the stock code's) are gone (the maintainer, 2026-11-28: 「加的特效预算
+// 上限（烟火 ≤12、光 ≤5）删掉」); the column's own looks are ultimate_runes.h's. The damage, the rounds and their SGOs'
+// radii are as they were.
 constexpr float kBlastLook=6.0f;            // a ring blast's Explosion (the plain one: no smoke, no fire of its own)
 constexpr float kDustSize=2.0f;             // the great shock wave's dust where its front crosses kDustAt
 constexpr float kDustAt=0.9f*kRadius;
@@ -401,12 +410,8 @@ constexpr int kFireEvery=10,kFireFor=2*kFps;   // the after's fires: one every k
 constexpr float kFireSize=1.5f;
 constexpr int kFireSmokeEvery=3;            // of those fires, every third smokes
 constexpr float kFireSmoke=2.0f;
-constexpr int kMostSmokes=12,kMostFires=12;    // a show's whole (tools/ultimate_check.cpp)
-static_assert(kBlastLook<=kStockExplosionMost && kDustSize<=kStockSmokeMost && kFireSmoke<=kStockSmokeMost &&
-              kFireSize<=kStockBlazeMost,"no look larger than the stock code's");
-// The lights (StencilLight, alive `frames` frames from the frame it is made). A light of kBigLight m or more is big (it
-// covers most of the screen): at most kMostBigLights of a show's at once; the bolts' at most kMostBoltLights (one made every
-// kBoltLightEvery frames, on the frame's first bolt), every light of a show at most kMostLights.
+// The lights (StencilLight, alive `frames` frames from the frame it is made): the bolts' one every kBoltLightEvery frames
+// (on the frame's first bolt), the charge's, the gather's and the main beam's flashes.
 constexpr int kBoltLightEvery=2,kBoltLightFrames=8;
 constexpr float kBoltLightRadius=80.0f;     // was 110 m, one for every bolt
 constexpr int kChargeLightEvery=30,kChargeLightFrames=30;   // the charge's crimson (was 40 frames: two at once)
@@ -415,11 +420,7 @@ constexpr int kGatherLightEvery=10,kGatherLightFrames=10;   // the gather's gold
 constexpr float kGatherLightFrom=40.0f,kGatherLightGrow=160.0f;
 constexpr int kBeamLightEvery=12,kBeamLightFrames=12;       // the main beam's violet (was one every 10 frames, 14 long)
 constexpr float kBeamLightRadius=kRadius;
-constexpr float kBigLight=150.0f;
-constexpr int kMostBoltLights=4,kMostBigLights=1,kMostLights=kMostBoltLights+kMostBigLights;
-static_assert((kBoltLightFrames+kBoltLightEvery-1)/kBoltLightEvery<=kMostBoltLights && kChargeLightFrames<=kChargeLightEvery &&
-              kGatherLightFrames<=kGatherLightEvery && kBeamLightFrames<=kBeamLightEvery,"the lights within their caps");
-constexpr int kMaxLooksAFrame=40;           // a ring's blasts (at most 23), the great wave's dust (8), a light
+constexpr int kMaxLooksAFrame=40;           // the list's room: a ring's blasts (at most 23), the great wave's dust (8), a light
 
 enum class LookKind : unsigned char { explosion, smoke, blaze, light };
 // Where: the ground under the offset (`at`), the centre (on the ground), the top sky circle's centre (the main beam's start).

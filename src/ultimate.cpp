@@ -7,9 +7,12 @@
 //  - the bursts on the ground (ultimate_plan.h BurstsAt: the bolts' landings, the rings' blasts, the ground shock waves'
 //    fronts): each one a round and the explosion drawn with it, one point and one radius (BurstsFrame; the user, 2026-10-25:
 //    「天罚的伤害和实际落点是不是不一样啊，感觉外面的闪电爆炸没伤害」);
-//  - the looks on top (ultimate_plan.h LooksAt, on a budget: a player, 2026-10-31, 「低配置玩家使用后会很卡」): a ring
-//    blast's plain explosion, the great shock wave's dust, the after's few fires and smoke, StencilLight flashes; and camera
-//    quakes;
+//  - the looks on top (ultimate_plan.h LooksAt): a ring blast's plain explosion, the great shock wave's dust, the after's
+//    fires and smoke, StencilLight flashes; and camera quakes;
+//  - the rune column (ultimate_runes.h; the maintainer, 2026-11-28, of Small Magic's "Explosion": 「咱们的天罚换成这个特效，
+//    这个帅多了」): gpufx shapes (gpufx/gpufx_shapes.h) drawn from the show frame (RunesFrame): the rune layers stacking up,
+//    drawing together and crashing down, the beams, the impact's flash, the shock waves' rune rings, the seal and the
+//    crater; only this machine's picture (every machine draws its own from the same frame), no damage;
 //  - the sky: the game's own light fade manager, what the missions' EventLightTool_EnvFadeAnimation calls (EnvFade below),
 //    faded into the dark at the start and back to what it was (a snapshot of the renderer's values) at the end;
 //  - the circles and shock waves: flat disc objects of the plugin's (far_object.h, pylib/magic_circle.py);
@@ -40,7 +43,9 @@
 #include "ultimate_net.h"
 #include "ultimate_net_protocol.h"
 #include "ultimate_plan.h"
+#include "ultimate_runes.h"
 #include "ultimate_show.h"
+#include "gpufx/gpufx_shapes.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -214,6 +219,8 @@ struct Show {
     int thunder=-100;        // the storm frame of the last thunder
     ULONGLONG keptAt=0;      // this machine's: when its last keep went out (GetTickCount64)
     int bursts=0,burstsLost=0;   // BurstsFrame: played, and of them not shown for want of their round (the caller there)
+    bool craterMade=false;   // the crater's shapes spawned (once a show: they outlive it)
+    bool runesSaid=false;    // the rune column could not be drawn (gpufx off): said once
 };
 Show shows[kMaxShows];
 Table table;
@@ -278,9 +285,10 @@ void CircleWorld(const Show& s,int i,int frame,float rim,float angle,float* out)
     CirclePoint(i,frame,rim,angle,p);
     out[0]=s.at[0]+p[0];out[1]=CircleBase(s,i)+p[1];out[2]=s.at[2]+p[2];
 }
-// Where the main beam starts on frame `frame`: the top sky circle's centre.
+// Where the main beam starts on frame `frame`: the top sky circle's centre (coming down in the slam); from the impact on,
+// the top of the column that fell (kColumnTop over the centre: the pillar's top).
 void BeamTop(const Show& s,int frame,float* out) noexcept {
-    out[0]=s.at[0];out[1]=s.at[1]+CircleAt(kSkyTop,frame).lift;out[2]=s.at[2];
+    out[0]=s.at[0];out[1]=s.at[1]+(frame>=kStormEnd ? kColumnTop : CircleAt(kSkyTop,frame).lift);out[2]=s.at[2];
 }
 
 // ---- the sounds: the player's recordings (jetaudio.h UltClip: tools/sound_pack.py) or the game's own cues ----
@@ -517,7 +525,7 @@ const float* LightColour(LightTint t) noexcept {
     }
     return kBoltLight;
 }
-// The looks of show frame `frame` (ultimate_plan.h LooksAt: what to draw on top of the bursts' rounds, on its budget), each
+// The looks of show frame `frame` (ultimate_plan.h LooksAt: what to draw on top of the bursts' rounds), each
 // at its place; a burst's look only where its round is (`shown`), on the ground found for it (`ground`).
 void LooksFrame(const Show& s,int frame,const Burst* bursts,int count,const bool* shown,const float* ground) noexcept {
     Look looks[kMaxLooksAFrame];
@@ -567,6 +575,120 @@ void BurstsFrame(Show& s,int frame) noexcept {
 
 void AfterFrame(Show& s,int f) noexcept {
     if(f==0)DropRounds(s);   // its fires and smoke: BurstsFrame's looks
+}
+
+// ---- the rune column (ultimate_runes.h), gpufx shapes ----
+// Drawn once a tick for the frame the show is on (a catch-up's frames between not drawn: the picture is the frame's), each
+// shape alive that one frame (Envelope life 0: gpufx draws it once at its age 0), so every value is the frame's own (a
+// layer's height, size, turn and brightness change every frame). The crater is the exception: spawned once with its own
+// life, it stays after the show (gpufx's mission reset clears it).
+namespace sh=gpufx::shapes;
+constexpr sh::Envelope kOneFrame{0.0f,0.0f,0.0f};
+const float kWhite[3]={1.0f,1.0f,1.0f};
+void Mix(const float* a,const float* b,float t,float* out) noexcept { for(int i=0;i<3;++i)out[i]=a[i]+(b[i]-a[i])*t; }
+float ColumnBase(const Show& s) noexcept { return s.plane[kGroundCircles-1]; }   // the core ground circle's plane
+// A flat rune disc this frame. False: not made (gpufx off).
+bool Rune(float x,float y,float z,float radius,float angle,const float* color,float intensity,float line,std::uint32_t seed,
+          float soft) noexcept {
+    if(!(intensity>0.0f) || !(radius>0.0f))return true;
+    sh::RuneDisc d{};
+    d.center[0]=x;d.center[1]=y;d.center[2]=z;
+    d.radius=radius;d.lineWidth=line;
+    std::memcpy(d.color,color,sizeof(d.color));Mix(color,kWhite,0.6f,d.core);
+    d.intensity=intensity;d.rotation=angle;d.spin=0.0f;d.revealTime=0.0f;d.seed=seed;d.soft=soft;d.env=kOneFrame;
+    return sh::Spawn(d)!=0;
+}
+bool BeamShape(const float* from,const float* to,float radius,float coreWidth,const float* color,float intensity,float flicker,
+               float farFade,std::uint32_t seed) noexcept {
+    if(!(intensity>0.0f) || !(radius>0.0f))return true;
+    sh::Beam b{};
+    std::memcpy(b.from,from,sizeof(b.from));std::memcpy(b.to,to,sizeof(b.to));
+    b.radius=radius;b.coreWidth=coreWidth;std::memcpy(b.color,color,sizeof(b.color));
+    b.intensity=intensity;b.flicker=flicker;b.flickerHz=18.0f;b.farFade=farFade;b.seed=seed;b.soft=2.0f;b.env=kOneFrame;
+    return sh::Spawn(b)!=0;
+}
+const float kAxisColor[3]={1.0f,0.62f,0.22f},kSlamColor[3]={1.0f,0.45f,0.15f},kPillarColor[3]={1.0f,0.5f,0.2f};
+const float kHazeColor[3]={0.9f,0.2f,0.3f},kFlashColor[3]={1.0f,0.55f,0.25f},kWaveColor[3]={1.0f,0.35f,0.1f};
+const float kSealColor[3]={1.0f,0.3f,0.06f},kCrackColor[3]={1.0f,0.35f,0.08f},kCrackCore[3]={1.0f,0.85f,0.5f};
+// The crater (once a show, on the impact or a seek past it): the wide scorched crack field and its hot core.
+void Crater(Show& s,int frame) noexcept {
+    if(s.craterMade || frame<kStormEnd)return;
+    s.craterMade=true;
+    const float life=CraterLifeAt(frame),since=static_cast<float>(frame-kStormEnd)/kFps;
+    if(!(life>0.0f))return;
+    sh::GroundCrack c{};
+    std::memcpy(c.center,s.at,sizeof(c.center));
+    c.radius=kCraterRadius;c.thickness=12.0f;c.cells=10.0f;c.crackWidth=0.06f;
+    std::memcpy(c.color,kCrackColor,sizeof(c.color));std::memcpy(c.core,kCrackCore,sizeof(c.core));
+    c.intensity=4.0f;c.glowLife=kCraterHeat>since+0.5f ? kCraterHeat-since : 0.5f;c.scorch=0.85f;
+    c.seed=static_cast<std::uint32_t>(s.seed>>8)|1u;
+    c.env=sh::Envelope{life,0.05f,kCraterFadeOut};
+    const bool wide=sh::Spawn(c)!=0;
+    c.radius=kCraterCoreRadius;c.thickness=8.0f;c.cells=4.0f;c.intensity=6.0f;
+    c.glowLife=kCraterCoreHeat>since+0.5f ? kCraterCoreHeat-since : 0.5f;c.seed^=0x5A5Au;
+    const bool core=sh::Spawn(c)!=0;
+    Log("ULTIMATE show %08X:%u: the crater at (%.0f,%.0f,%.0f), %.0f s left%s",s.key.origin,s.key.serial,s.at[0],s.at[1],s.at[2],
+        life,wide && core ? "" : ": not made (gpufx off)");
+}
+void RunesFrame(Show& s,int frame) noexcept {
+    if(frame<0 || frame>=kAfterEnd)return;
+    bool made=true;
+    const float base=ColumnBase(s);
+    const float x=s.at[0],z=s.at[2];
+    // the layers, each a disc and its inner disc turning the other way
+    for(int i=0;i<kLayers;++i) {
+        const LayerPose p=LayerAt(i,frame);
+        if(!p.shown)continue;
+        const float k=LayerIntensity(i)*p.glow,y=base+p.lift;
+        const float* const col=kLayerColor[i];
+        float inner[3];Mix(col,kLayerColor[(i+3)%kLayers],0.5f,inner);
+        const float soft=p.lift<10.0f ? 2.0f : 1.0f;
+        made=Rune(x,y,z,p.radius,p.angle,col,k,LayerLine(i),LayerSeed(s.seed,i),soft) && made;
+        made=Rune(x,y+0.2f,z,p.radius*kInnerSize,p.inner,inner,0.8f*k,LayerLine(i)*1.3f,LayerSeed(s.seed,i+kLayers),soft) && made;
+    }
+    // the axis through the gathering column, the slam's beam behind the falling one
+    const AxisBeam a=AxisAt(frame);
+    if(a.shown) {
+        const float from[3]={x,base+a.from,z},to[3]={x,base+a.to,z};
+        const bool slam=frame>=kSlamAt;
+        made=BeamShape(from,to,a.radius,slam ? 0.4f : 0.3f,slam ? kSlamColor : kAxisColor,6.0f*a.glow,0.12f,slam ? 0.0f : 0.15f,
+                       static_cast<std::uint32_t>(s.seed)|1u) && made;
+    }
+    // the pillar for the cannon (the main beam's size) and its haze
+    const float pillar=PillarAt(frame);
+    if(pillar>0.0f) {
+        float top[3];BeamTop(s,frame,top);
+        made=BeamShape(top,s.at,pillar,0.35f,kPillarColor,7.0f,0.1f,0.0f,static_cast<std::uint32_t>(s.seed>>16)|1u) && made;
+        made=BeamShape(top,s.at,pillar*kPillarHaze,0.0f,kHazeColor,1.5f,0.05f,0.0f,static_cast<std::uint32_t>(s.seed>>24)|1u) && made;
+    }
+    // the impact's flash
+    const ImpactPose im=ImpactAt(frame);
+    if(im.shown && im.radius>0.0f) {
+        sh::GlowSphere g{};
+        std::memcpy(g.center,s.at,sizeof(g.center));g.center[1]+=0.3f*im.radius;
+        g.radius=im.radius;std::memcpy(g.color,kFlashColor,sizeof(g.color));
+        g.intensity=im.glow;g.hardness=0.5f;g.soft=4.0f;g.env=kOneFrame;
+        made=sh::Spawn(g)!=0 && made;
+    }
+    // a rune ring on every shock wave's front
+    for(int w=0;w<kWaveCount;++w) {
+        const float k=WaveRuneGlow(w,frame);
+        if(!(k>0.0f))continue;
+        const WavePose p=WaveAt(w,frame);
+        const float y=(kWaves[w].sky ? s.at[1] : s.plane[0])+kWaves[w].lift;
+        made=Rune(x,y,z,p.radius,p.angle,kWaveColor,k,0.004f,LayerSeed(s.seed,100+w),3.0f) && made;
+    }
+    // the seal burnt into the ground, and the crater
+    const float seal=SealGlow(frame);
+    if(seal>0.0f)
+        made=Rune(x,s.at[1]+0.3f,z,kSealRadius,0.05f*static_cast<float>(frame-kStormEnd)/kFps,kSealColor,seal,0.006f,
+                  LayerSeed(s.seed,200),3.0f) && made;
+    Crater(s,frame);
+    if(!made && !s.runesSaid) {
+        s.runesSaid=true;
+        Log("ULTIMATE show %08X:%u: the rune column is not drawn (gpufx is off: GpuFx in the ini); its circles, rounds and "
+            "sky play on",s.key.origin,s.key.serial);
+    }
 }
 
 // Every round the show fires preloaded this mission: a show is the bursts' rounds as much as its beams (a show begun
@@ -674,6 +796,7 @@ void Seek(Show& s,int frame) noexcept {
 void Tick(int i) noexcept {
     Show& s=shows[i];
     CheckCaller(s);
+    const int before=s.done;
     if(s.seekTo>=0) {
         const int to=s.seekTo;
         s.seekTo=-1;
@@ -683,6 +806,9 @@ void Tick(int i) noexcept {
     const TickPlan p=PlanTick(s.done,frame);
     if(p.seek && p.from<kAfterEnd)Seek(s,p.from);
     else for(int f=p.from;f<=p.to && f<kAfterEnd;++f)Play(s,f);
+    // The column drawn for the frame the show is on now, once a tick a frame was played (paused: none, and gpufx keeps the
+    // last frame's shapes; one-frame shapes spawned then would pile up unstepped).
+    if(s.done>before)RunesFrame(s,s.done);
     if(frame>=kAfterEnd || s.done>=kAfterEnd-1){s.done=kAfterEnd;Finish(i,"its time");return;}
     // The plugin's voices go quiet without a beat (paused: no tick, no beat): the recordings play on with the show.
     if(s.heard && audio::Running())audio::Beat(GameEffectVolume());
