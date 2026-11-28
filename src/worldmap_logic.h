@@ -347,9 +347,9 @@ inline int Victim(const int* level,const unsigned* used,int n,unsigned now,int r
 }
 
 // --- The opening animation ---
-// Where the map shows what it is about (a place framed, LB / LT's zoom): the middle of its open area, left of the
-// select's kept windows (OverPanels: x from 842).
-inline constexpr Pixel kMapFocus{582.f,540.f};
+// Where the map shows what it is about (a place framed, LT / RT's zoom): between the left list and the right column
+// (mission_list_logic.h kFocusX / kFocusY).
+inline constexpr Pixel kMapFocus{1060.f,528.f};
 // A view of one place: `spanDeg` degrees of longitude across the screen (the region round it), the place at `at`
 // (as far as the clamp lets it: not past a pole), not past MostZoom.
 inline View FramePlace(MapPoint p,const Screen& s,float spanDeg=24.f,Pixel at=kMapFocus) noexcept {
@@ -439,8 +439,9 @@ inline constexpr Area kPanel{1396.f,196.f,1860.f,884.f};   // clear of the main 
 inline constexpr float kPanelHeading=60.f;   // the place's name
 inline constexpr float kPanelRow=40.f;       // a mission's line
 inline constexpr int kPanelRows=static_cast<int>((kPanel.y1-kPanel.y0-kPanelHeading)/kPanelRow);
-// Where the map is seen whole: left of the kept windows, under the title bar, over the key guide.
-inline constexpr Area kOpenArea{36.f,196.f,806.f,930.f};
+// Where the map is seen whole: between the left list and the right column, under the top bar, over the key bar
+// (mission_list_logic.h kMapArea, kept clear of the pins' labels).
+inline constexpr Area kOpenArea{600.f,140.f,1520.f,930.f};
 inline bool In(Area a,Pixel p) noexcept { return p.x>=a.x0 && p.x<a.x1 && p.y>=a.y0 && p.y<a.y1; }
 // The mouse over the panel is the panel's (a line clicked), not the map's.
 inline bool OverPanel(Pixel p) noexcept { return In(kPanel,p); }
@@ -794,19 +795,19 @@ inline Motion MotionStep(MotionTrack& t,bool readable,float x,float y) noexcept 
     if(t.still>=2){t.rested=true;return Motion::rest;}
     return t.rested ? Motion::leaving : Motion::entering;
 }
-// What the select's draw puts over the stock draw: nothing (the map is not drawn: the stock list as it is), the map over
-// the empty frame (at rest), the whole map with the panel and the title bar (moving), or 整备 (opened from the map's
-// title bar, its screen still under this closing select: armory.h PaintOverSelect).
-enum class SelectCover : std::uint8_t { none, frames, whole, armory };
+// What the select's draw puts over the stock draw: nothing (the map is not drawn: the stock list as it is), the whole
+// new screen (the map, the list, the right column, the bars: always the whole screen, at rest too: none of the stock
+// select's windows is kept), or 整备 (出击准备 opened from the map, its screen still under this closing select: armory.h
+// PaintOverSelect).
+enum class SelectCover : std::uint8_t { none, whole, armory };
 inline SelectCover CoverFor(bool mapped,Motion m,bool armoryWaiting) noexcept {
     if(armoryWaiting && m!=Motion::rest)return SelectCover::armory;
-    if(!mapped)return SelectCover::none;
-    return m==Motion::rest ? SelectCover::frames : SelectCover::whole;
+    return mapped ? SelectCover::whole : SelectCover::none;
 }
 // The new screen is on (整备 held for the map may stop drawing, armory.h MapShown): the map drew over the stock draw, or,
 // the map not drawn, the stock select is at rest.
 inline bool MapInPlace(SelectCover c,bool coverDrawn,Motion m) noexcept {
-    if(c==SelectCover::frames || c==SelectCover::whole)return coverDrawn || m==Motion::rest;
+    if(c==SelectCover::whole)return coverDrawn || m==Motion::rest;
     return c==SelectCover::none && m==Motion::rest;
 }
 
