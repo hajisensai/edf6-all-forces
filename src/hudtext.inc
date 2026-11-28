@@ -1408,6 +1408,8 @@ HUDTEXT(mapKeyPack,L"Mission pack",L"换任务包",L"換任務包",L"パック�
 HUDTEXT(mapKeyView,L"Drag / wheel: view the map",L"拖动·滚轮 看地图",L"拖動·滾輪 看地圖",L"ドラッグ・ホイール 地図")
 HUDTEXT(mapKeyBack,L"Sortie prep",L"回出击准备",L"回出擊準備",L"出撃準備へ")
 HUDTEXT(mapKeyMedal,L"Change medal",L"变换勋章",L"變換勳章",L"勲章切替")
+HUDTEXT(mapKeyStack,L"Missions here",L"同点任务",L"同點任務",L"同地点の任務")
+HUDTEXT(mapStackHead,L"%ls: %d missions",L"%ls：%d 个任务",L"%ls：%d 個任務",L"%ls：任務 %d 件")
 HUDTEXT(mapLaunchNone,L"As equipped (no presets: make them in the armory)",L"当前装备（还没有方案：在整备里新建）",L"目前裝備（還沒有方案：在整備裡新建）",L"現在の装備（プリセットなし：整備で作成）")
 HUDTEXT(mapLaunchWaiting,L"Making the files (%ls): starts when done; move the cursor to cancel",L"正在生成文件（%ls）：完成后自动出击，移动光标取消",L"正在產生檔案（%ls）：完成後自動出擊，移動游標取消",L"ファイル生成中（%ls）：完了後に出撃、カーソル移動で取消")
 HUDTEXT(mapLaunchFailed,L"Not started, the files were not made: %ls. Confirm again to start with the files as they are",L"未出击，文件生成失败：%ls。再次确认则按现有文件出击",L"未出擊，檔案產生失敗：%ls。再次確認則按現有檔案出擊",L"未出撃、ファイル生成失敗：%ls。もう一度決定で現在のファイルのまま出撃")
