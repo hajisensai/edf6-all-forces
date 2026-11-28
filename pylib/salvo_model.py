@@ -13,11 +13,13 @@ and R roughness / G metal / B 0 map (_rml), and arsenal_bird.json (each model's 
 The skeleton (preorder; the frame the C-130's: c130_model.py), for each:
   mdl (root: the V506 MAB's locators hang on it, vcobjects.JET_MAB_ROOT) -> <model> (the skinned object's bone),
   globalSRT -> body (the V506's anchor, at c130_model.BODY_AT; no geometry) -> <hull> (the airframe, at the origin) ->
-  [the Arsenal Bird's VLS_BONE: on the top of its hull, its centre, where its salvos leave from (vcobjects._ARSENAL)] ->
+  [the Arsenal Bird's VLS_BONE: on the top of its hull, its centre, where its salvos leave from (vcobjects._ARSENAL);
+  its PROP_BONES: each of its propellers' blade sets, at its hub, the plugin spins them (src/jet_flight.cpp Props)] ->
   hp_gun, hp_store (jet_hardpoints.with_hardpoints: placed on its belly for the stock muzzles, as on every jet model
   vcobjects.HARDPOINT_FILES names).
 Sizes: the folder's at Spec.scale (the Arsenal Bird 200 m across, the maintainer 2026-11-28: 「缩小点吧，200m或者一百米」;
 the folder's 106.56 m is the mod mesh's own scale, AC7's is 1100 m).
+The M101's wings: stowed in the folder's model (AC7's weapon mesh, folded under its body); unfold_m101 opens them.
 No nozzle bones: the Arsenal Bird flies on propellers and the M101's exhaust is not modelled, and the plugin draws no
 flame for a model without them (src/booster.cpp ExhaustOf).
 The salvo's missiles leave from VLS_BONE at the stock missile pod's four muzzle offsets (vcobjects.STORES['SALVO']):
@@ -52,19 +54,47 @@ class Spec:
     min_triangles: int          # fewer: the folder is not tools/prep_arsenal_bird.py's
     size: tuple[float, float, float]   # m: span, height, length as built (the folder's x scale, within SIZE_SLACK)
     scale: float = 1.0          # what the folder's model (tools/prep_arsenal_bird.py's) is scaled by
+    folded: bool = False        # its wings stowed in the folder's model: unfold_m101 opens them
 
 
 # The archives' names are the jets' (vcobjects.SALVO_MODEL, M101_MODEL; jet_models.SALVO_FILE, M101_FILE).
 MODELS = {
     'arsenal_bird': Spec('EDF6VC_SALVO_INTERCEPTOR.MRAB', 'edf6vc_salvo_interceptor.mdb', 'ab_hull', 110000,
                          (200.0, 27.93, 42.85), 200.0 / 106.56),
-    'm101': Spec('EDF6VC_M101.MRAB', 'edf6vc_m101.mdb', 'm101_hull', 4300, (3.24, 1.53, 5.70)),
+    'm101': Spec('EDF6VC_M101.MRAB', 'edf6vc_m101.mdb', 'm101_hull', 4300, (6.37, 1.01, 5.70), folded=True),
 }
 ARCHIVE = MODELS['arsenal_bird'].archive
 # The Arsenal Bird's VLS (vcobjects.ARSENAL_VLS_BONE): a transform-only bone on its hull, its salvos' holder.
 VLS_BONE = 'ab_vls'
 # Over the top of the hull within VLS_REACH of its centre (x, z: shares of its span, length) the VLS stands highest.
 VLS_REACH = (0.05, 0.2)
+# The Arsenal Bird's propellers (the user, 2026-11-29: 「螺旋桨不动」): PROP_ENGINES pushers along its trailing edge, each a
+# contra-rotating pair of PROP_BLADES-blade sets one behind the other, the blades loose pieces of the hull's mesh (the
+# hubs and spinners part of it, round about their axis). Each set rigid on a bone of its own at its hub, in order of the
+# engines' x, the forward set first (src/jet_flight.cpp kPropNames, Props spins them about their local z, the nose's
+# axis). A blade: a connected piece behind the middle (z < 0), thin along z (less than PROP_THIN, at most a third of its
+# reach across) and PROP_REACH across; an engine's blades lie within PROP_LINK of each other across, the engines further.
+PROP_ENGINES = 8
+PROP_SETS = 2
+PROP_BLADES = 4
+PROP_BONES = tuple(f'ab_prop{k:02d}' for k in range(PROP_ENGINES * PROP_SETS))
+PROP_THIN = 1.7
+PROP_REACH = (2.5, 9.5)
+PROP_LINK = 7.5
+# The M101's wings (the user, 2026-11-29: 「无人机甚至没展开」): the mod's mesh is AC7's stowed one, its outer wing panels
+# folded down and in under the body about hinges along z at its sides, the whole of it rolled a few degrees about z.
+# unfold_m101 rolls it back (its two hinges level) and swings each panel, with the pieces lying on it, about its hinge
+# out level. A panel: a connected flat piece (its least spread under M101_FLAT of its most) at least M101_PANEL long
+# along z, tilted more than M101_FOLD degrees from level; its hinge the line along z through its outermost vertices
+# (within M101_EDGE of its reach across). On it: a piece every vertex of which lies within M101_ON of its plane and
+# whose centre is more than M101_ROOT from the hinge (the body's hinge fittings right at it stay).
+M101_FLAT = 0.06
+M101_PANEL = 2.0
+M101_FOLD = 30.0
+M101_EDGE = 0.02
+M101_ON = 0.1
+M101_ROOT = 0.25
+M101_ROLL = 10.0              # degrees: the most the hinges may be off level (more: not the mod's M101)
 SIZE_SLACK = 0.05
 
 
@@ -106,7 +136,121 @@ def skeleton(name: str) -> list[tuple[str, str | None]]:
     """(bone, parent) in preorder: the V506's frame, then the hull (hardpoints: added after)."""
     hull = MODELS[name].hull
     out = [('mdl', None), (name, 'mdl'), ('globalSRT', 'mdl'), ('body', 'globalSRT'), (hull, 'body')]
-    return out + [(VLS_BONE, hull)] if name == 'arsenal_bird' else out
+    return out + [(VLS_BONE, hull)] + [(b, hull) for b in PROP_BONES] if name == 'arsenal_bird' else out
+
+
+def _blade(part: om.Part) -> tuple[float, float, float] | None:
+    """The centre of `part` (one connected piece) if it is a propeller blade (PROP_THIN, PROP_REACH), else None."""
+    lo, hi = part.box()
+    size = [hi[k] - lo[k] for k in range(3)]
+    across = max(size[0], size[1])
+    centre = tuple((lo[k] + hi[k]) / 2.0 for k in range(3))
+    ok = size[2] < PROP_THIN and across > 3.0 * size[2] and PROP_REACH[0] < across < PROP_REACH[1] and centre[2] < 0.0
+    return centre if ok else None  # type: ignore[return-value]
+
+
+def split_props(parts: list[om.Part]) -> tuple[list[om.Part], list[tuple[om.Part, tuple[float, float, float]]]]:
+    """(`parts` without their propeller blades, [(a blade set, its hub)] in PROP_BONES' order): the Arsenal Bird's
+    blades (_blade) grouped by engine (PROP_LINK), each engine's split by depth into its PROP_SETS sets, the forward one
+    first; the hub the mean of a set's blade centres. A model whose blades do not come to PROP_ENGINES engines of
+    PROP_SETS x PROP_BLADES is not tools/prep_arsenal_bird.py's."""
+    import numpy as np
+    rest: list[om.Part] = []
+    blades: list[tuple[om.Part, np.ndarray]] = []
+    for part in parts:
+        keep = []
+        for piece in om.components(part):
+            c = _blade(piece)
+            if c is None:
+                keep.append(piece)
+            else:
+                blades.append((piece, np.array(c)))
+        if keep:
+            rest.append(om.merge(keep, part.name))
+    engines: list[list[tuple[om.Part, np.ndarray]]] = []
+    for b in blades:
+        near = [e for e in engines if any(np.hypot(*(b[1][:2] - o[1][:2])) < PROP_LINK for o in e)]
+        merged = [b]
+        for e in near:
+            merged += e
+            engines.remove(e)
+        engines.append(merged)
+    sizes = sorted(len(e) for e in engines)
+    _req(sizes == [PROP_SETS * PROP_BLADES] * PROP_ENGINES,
+         f'propellers: {len(blades)} blades on {len(engines)} engines {sizes}, not {PROP_ENGINES} of '
+         f'{PROP_SETS} x {PROP_BLADES}')
+    out = []
+    for e in sorted(engines, key=lambda e: float(np.mean([c[0] for _p, c in e]))):
+        e = sorted(e, key=lambda b: -float(b[1][2]))     # forward first
+        for k in range(PROP_SETS):
+            group = e[k * PROP_BLADES:(k + 1) * PROP_BLADES]
+            if k:
+                _req(float(e[k * PROP_BLADES - 1][1][2]) - float(group[0][1][2]) > PROP_THIN * 0.25,
+                     f'propellers: an engine sets not one behind the other ({[round(float(c[2]), 2) for _p, c in e]})')
+            hub = np.mean([c for _p, c in group], axis=0)
+            out.append((om.merge([p for p, _c in group], f'{PROP_BONES[len(out)]}'), tuple(float(x) for x in hub)))
+    return rest, out
+
+
+def _turned(part: om.Part, about: tuple[float, float], angle: float) -> om.Part:
+    """`part` turned `angle` radians about the z axis through (x, y) `about`, positions and normals."""
+    import math
+    c, s = math.cos(angle), math.sin(angle)
+
+    def pos(p):  # noqa: ANN001, ANN202
+        x, y = p[0] - about[0], p[1] - about[1]
+        return (about[0] + c * x - s * y, about[1] + s * x + c * y, p[2])
+
+    def nrm(n):  # noqa: ANN001, ANN202
+        return (c * n[0] - s * n[1], s * n[0] + c * n[1], n[2])
+    return replace(part, verts=[replace(v, pos=pos(v.pos), normal=nrm(v.normal)) for v in part.verts])
+
+
+def unfold_m101(parts: list[om.Part]) -> list[om.Part]:
+    """The M101's `parts` (the model folder's, in its space) with its wings out (M101_*): rolled level by its two
+    hinges, each folded panel and the pieces on it turned about its hinge until it reaches straight out to its side.
+    A model without exactly two folded panels, one each side, is not tools/prep_arsenal_bird.py's."""
+    import math
+    import numpy as np
+    pieces = [(c, k) for k, part in enumerate(parts) for c in om.components(part)]
+
+    def plane(c: om.Part):  # noqa: ANN202 - (centre, normal, least / most spread)
+        P = np.array(c.positions())
+        ctr = P.mean(0)
+        _u, s, vt = np.linalg.svd(P - ctr, full_matrices=False)
+        return ctr, vt[2], (float(s[2] / s[0]) if s[0] > 0 else 1.0)
+    panels = []
+    for k, (c, _n) in enumerate(pieces):
+        lo, hi = c.box()
+        ctr, n, flat = plane(c)
+        if flat < M101_FLAT and hi[2] - lo[2] >= M101_PANEL and abs(n[1]) < math.cos(math.radians(M101_FOLD)):
+            P = np.array(c.positions())
+            edge = P[np.abs(P[:, 0]) > np.abs(P[:, 0]).max() - M101_EDGE]
+            panels.append((k, ctr, n, (float(edge[:, 0].mean()), float(edge[:, 1].mean()))))
+    _req(len(panels) == 2 and panels[0][3][0] * panels[1][3][0] < 0,
+         f'm101: {len(panels)} folded wing panels {[tuple(round(x, 2) for x in p[3]) for p in panels]}, not one each side')
+    panels.sort(key=lambda p: p[3][0])
+    (lx, ly), (rx, ry) = panels[0][3], panels[1][3]
+    roll = -math.atan2(ry - ly, rx - lx)
+    _req(abs(math.degrees(roll)) < M101_ROLL, f'm101: its hinges {math.degrees(roll):.1f} degrees off level')
+    owner: dict[int, int] = {}
+    for j, (k, ctr, n, hinge) in enumerate(panels):
+        owner[k] = j
+        for i, (c, _n) in enumerate(pieces):
+            if i in owner:
+                continue
+            P = np.array(c.positions())
+            mid = P.mean(0)
+            if np.abs((P - ctr) @ n).max() < M101_ON and math.hypot(mid[0] - hinge[0], mid[1] - hinge[1]) > M101_ROOT:
+                owner[i] = j
+    out: dict[int, list[om.Part]] = {}
+    for i, (c, at) in enumerate(pieces):
+        if i in owner:     # out to its side (+x or -x as it is once rolled level): the hinge -> panel's centre direction
+            _k, ctr, _nn, hinge = panels[owner[i]]
+            out_angle = (0.0 if hinge[0] > 0.0 else math.pi) - roll
+            c = _turned(c, hinge, out_angle - math.atan2(ctr[1] - hinge[1], ctr[0] - hinge[0]))
+        out.setdefault(at, []).append(_turned(c, (0.0, 0.0), roll))
+    return [om.merge(v, parts[k].name) for k, v in sorted(out.items())]
 
 
 def skeleton_bones(name: str) -> int:
@@ -145,6 +289,8 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
     names = [n for n, _ in bones]
     obj = om.read_obj(os.path.join(folder, f'{name}.obj'))
     parts = om.obj_parts(obj, om.Conversion(flip_v=True))
+    if spec.folded:
+        parts = unfold_m101(parts)
     lo = min(v.pos[1] for p in parts for v in p.verts)
     xs = [v.pos[0] for p in parts for v in p.verts]
     zs = [v.pos[2] for p in parts for v in p.verts]
@@ -155,9 +301,17 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
         return replace(p, verts=[replace(v, pos=tuple((v.pos[k] + shift[k]) * k_ for k in range(3))) for v in p.verts])
     _req(all(p.name == name for p in parts), f'{name}.obj: objects {sorted({p.name for p in parts})}, not one {name}')
     hull = names.index(spec.hull)
-    pieces = [(moved(p), hull) for p in parts]
     pivots = {'mdl': (0.0, 0.0, 0.0), name: (0.0, 0.0, 0.0), 'globalSRT': (0.0, 0.0, 0.0), 'body': c130_model.BODY_AT,
               spec.hull: (0.0, 0.0, 0.0)}
+    moved_parts = [moved(p) for p in parts]
+    if PROP_BONES[0] in names:
+        moved_parts, sets = split_props(moved_parts)
+        pieces = [(p, hull) for p in moved_parts]
+        for bone, (p, hub) in zip(PROP_BONES, sets):
+            pieces.append((p, names.index(bone)))
+            pivots[bone] = hub
+    else:
+        pieces = [(p, hull) for p in moved_parts]
     if VLS_BONE in names:
         span, _h, length = spec.size
         top = [v.pos[1] for p, _b in pieces for v in p.verts
@@ -214,8 +368,9 @@ def build_archive(game, name: str = 'arsenal_bird') -> tuple[bytes, dict, Mdb]: 
 
 def check_archive(arc: bytes, name: str = 'arsenal_bird') -> None:
     """Re-read `arc`: archive and model round-trip; the V506 frame's bones first, then the hull; no nozzle bones; its
-    hardpoints (hp_gun, hp_store: transform-only bones on the hull); one object on the kind-2 bone `name`; every texture
-    member in place; bind x inverse bind the identity; every vertex 100 % on the hull; the model standing on its origin.
+    hardpoints (hp_gun, hp_store) and VLS_BONE transform-only bones on the hull, its PROP_BONES skinned bones on it; one
+    object on the kind-2 bone `name`; every texture member in place; bind x inverse bind the identity; every vertex 100 %
+    on the hull or a propeller bone, each of those with some; the model standing on its origin.
     A cockpit grafted in later (pylib/cockpits.py: its marker bones, its kit's materials) is left out of the bones' and the
     meshes' checks."""
     import cockpits
@@ -233,10 +388,15 @@ def check_archive(arc: bytes, name: str = 'arsenal_bird') -> None:
     _req(len([n for n in names if not cockpits.grafted_bone(n)]) == skeleton_bones(name), f'{len(names)} bones {names}')
     _req(not any(n.startswith(jet_models.NOZZLE_BONE) for n in names), f'{name}: nozzle bones {names}')
     hull = names.index(spec.hull)
-    extra = [n for n, _p in skeleton(name)[5:]]
+    extra = [n for n, _p in skeleton(name)[5:] if n not in PROP_BONES]
     for b in (*jet_hardpoints.HARDPOINT_BONES, *extra):
         _req(b in names and md.bones[names.index(b)].parent == hull and md.bones[names.index(b)].kind == 0,
              f'{b}: not a transform-only bone on {spec.hull}')
+    props = [n for n, _p in skeleton(name) if n in PROP_BONES]
+    for b in props:
+        _req(b in names and md.bones[names.index(b)].parent == hull and md.bones[names.index(b)].kind == 3,
+             f'{b}: not a skinned bone on {spec.hull}')
+    skinned = {hull: 0, **{names.index(b): 0 for b in props}}
     bad = om.texture_problems(rab, md, spec.mdb)
     _req(not bad, 'textures: ' + '; '.join(bad))
     _req(len(md.objects) == 1 and md.bones[md.objects[0].bone].kind == 2, 'not one object on a kind-2 bone')
@@ -248,7 +408,6 @@ def check_archive(arc: bytes, name: str = 'arsenal_bird') -> None:
         err = max(abs(p[k] - (1.0 if k in (0, 5, 10, 15) else 0.0)) for k in range(16))
         _req(err < 1e-4, f'bone {md.name_of(b.name)}: bind x inverse bind off identity by {err}')
     lo = 1e9
-    count = 0
     for j, me in enumerate(md.objects[0].meshes):
         idx = struct.unpack(f'<{len(me.indices) // 2}H', me.indices)
         _req(bool(idx) and len(idx) % 3 == 0 and max(idx) < me.nverts < 0x10000, f'mesh {j}: index buffer')
@@ -257,10 +416,11 @@ def check_archive(arc: bytes, name: str = 'arsenal_bird') -> None:
         bi, bw = g.skin_columns(me)
         for p, r, wt in zip(g.mesh_positions(me), bi, bw):
             own = cockpits.own_bone(md, int(r[0]))   # a cockpit shell region's child stands for its bone
-            _req(own == spec.hull and abs(wt[0] - 1.0) < 1e-3, f'mesh {j}: skin {r} {wt}')
-            count += 1
+            at = names.index(own) if own in names else -1
+            _req(at in skinned and abs(wt[0] - 1.0) < 1e-3, f'mesh {j}: skin {r} {wt}')
+            skinned[at] += 1
             lo = min(lo, p[1])
-    _req(count > 0, 'no vertices on the hull')
+    _req(all(skinned.values()), f'bones without vertices: {[names[b] for b, n in skinned.items() if not n]}')
     _req(-0.05 < lo < 0.05, f'its lowest point at y {lo:.3f}, not the origin')
 
 

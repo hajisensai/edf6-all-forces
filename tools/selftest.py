@@ -504,6 +504,25 @@ def jet_weapons_hang_on_their_hardpoints() -> None:
 
 
 @test
+def arsenal_props_as_the_model_splits_them() -> None:
+    """src/jet_flight.cpp's propeller bones (kPropNames, kPropBones) are pylib/salvo_model.py's PROP_BONES, each engine's
+    sets in a row (SpinProps turns odd ones the other way), the Arsenal Bird's kind posing them (Pose::props), and every
+    jet's HeliFrame calling JetPropellers before the branches that leave out other machines' copies and the player's."""
+    import salvo_model
+    text = src('src/jet_flight.cpp')
+    names = re.search(r'kPropNames\[kPropBones\]=\{([^}]*)\}', text)
+    count = re.search(r'constexpr int kPropBones=(\d+);', text)
+    assert names and count, 'kPropNames / kPropBones not found in src/jet_flight.cpp'
+    assert tuple(re.findall(r'L"([^"]+)"', names.group(1))) == salvo_model.PROP_BONES
+    assert int(count.group(1)) == len(salvo_model.PROP_BONES) == salvo_model.PROP_ENGINES * salvo_model.PROP_SETS == 16
+    assert all(len(n) < 16 for n in salvo_model.PROP_BONES)   # BoneRecord506 compares 16 characters
+    assert re.search(r'\{Role::arsenal,"arsenal",[^}]*Pose::props', src('src/jet_internal.h'))
+    heli = src('src/heli.cpp').split('void HeliFrame(unsigned char* vehicle) noexcept {', 1)[1]
+    at = heli.index('if(IsJet(vehicle))JetPropellers(vehicle);')
+    assert at < heli.index('if(IsJet(vehicle) && JetFliesItself(vehicle))') < heli.index('if(!NpcDriver(vehicle))')
+
+
+@test
 def gear_legs_as_the_models_fold_them() -> None:
     """src/gear.cpp's legs (kLegNames, kLegUp) are pylib/jet_gear.py's (LEGS, LEG_UP): the plugin folds each leg by the
     angle its model was measured to fold level at; every fixed-wing model recipe names a gear spec, hover craft none

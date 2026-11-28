@@ -4455,6 +4455,18 @@
    ],
    "scripts": []
   },
+  "jet_cruise_suite": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "jet_edge_suite": {
    "labels": [
     "plugin-air",
@@ -9768,6 +9780,34 @@
    "uses": [
     "ROOT",
     "arrival_smoke_is_drawn_where_it_is_laid",
+    "os",
+    "re",
+    "src"
+   ]
+  },
+  "arsenal_props_as_the_model_splits_them": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "native-codec",
+    "plugin-air",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tools/selftest.py"
+   ],
+   "uses": [
+    "ROOT",
+    "arsenal_props_as_the_model_splits_them",
     "os",
     "re",
     "src"

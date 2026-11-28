@@ -82,8 +82,9 @@ enum class FlightModel { wing, rotor };
 // it flies (the gunship: GunshipFire), drones it launches (the carrier: LaunchDrones), or a charge it carries
 // into the enemy (the blast and doll drones: Detonate), or the Primer creatures' own (primer.cpp: enemies).
 enum class Weapon { guns, shells, drones, charge, primer };
-// The bones it moves: elevons (Elevons), the carrier's nacelles (Thrusters), the Primer fighter's wings (Flap), or none.
-enum class Pose { none, elevons, thrusters, flap };
+// The bones it moves: elevons (Elevons), the carrier's nacelles (Thrusters), the Primer fighter's wings (Flap), the
+// Arsenal Bird's propellers (SpinProps: on every machine, whoever flies it), or none.
+enum class Pose { none, elevons, thrusters, flap, props };
 // How a rotor craft shows its thrust: `pitchShare` of the fore-and-aft part leans its body (1: all, as a
 // drone's rotors; the carrier's nacelles take the rest, kCarrierPitchShare), and `drag` m/s^2 per m/s of its
 // speed is the thrust that would hold that speed (kThrustDrag; 0: none shown). `respond`: s its velocity takes
@@ -323,7 +324,7 @@ inline constexpr Kind kKinds[kRoleCount]={
     // CarrierSpec flies it on round its circle, nose first), powered from the ground (microwaves): 15 times the fuel, the
     // mission long. Its own missiles (its VLS: pylib/vcobjects.py STORES['VLS']) from missileRange in; its drones reach
     // the rest (range).
-    {Role::arsenal,"arsenal",Prefer::any,FlightModel::rotor,Weapon::drones,Pose::thrusters,&kCarrierLean, 45.0f,45.0f,25.0f, 4.0f,4.0f,
+    {Role::arsenal,"arsenal",Prefer::any,FlightModel::rotor,Weapon::drones,Pose::props,&kCarrierLean, 45.0f,45.0f,25.0f, 4.0f,4.0f,
      1.0f,0.25f, 300.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 450.0f,80.0f, 0.0f,0.0f, 2200.0f, 3000.0f,15.0f, 0.0f,false,Body::arsenalCarrier},
 };
 constexpr bool KindsInOrder() noexcept {
@@ -397,19 +398,25 @@ constexpr ULONGLONG kDroneOut=~0ull;
 constexpr int kCarrierSorties=18;
 // A carrier's drones and flight, by its kind (CarrierOf): `places` drones out at once (places 0..places-1), `sorties`
 // launches, `perLaunch` leaving together; its bays `below` m under it, a pair each side of it from `bayIn` m out along
-// its span, each pair `bayStep` further (0: all under its middle); its drones docked within `dock` m; its orbit (radius,
-// m/s) round its station, which `shift` m toward its target but `standoff` m off it (0: its anchor); whether it hovers
-// (holds still for a drone docking, sidesteps hits, slows to launch, faces its target) and whether its odd places
-// escort it (jet_carrier.cpp EscortsMother).
+// its span, each pair `bayStep` further (0: all under its middle); its drones docked within `dock` m of the point
+// `dockBelow` m under it; its orbit (radius, m/s) round its station, which `shift` m toward its target but `standoff` m off
+// it (0: its anchor); whether it hovers (holds still for a drone docking, sidesteps hits, slows to launch, faces its
+// target, its drones leave toward their target; one that never hovers flies Cruise and its drones leave along its
+// nose) and whether its odd places escort it (jet_carrier.cpp EscortsMother). Its position is its model's lowest point
+// (the V506's origin: its collision box stands on it), so `below` and `dockBelow` are under its airframe's bottom.
 struct CarrierSpec {
     int places,sorties,perLaunch;
-    float below,bayIn,bayStep,dock,orbit,orbitSpeed,shift,standoff;
+    float below,bayIn,bayStep,dock,dockBelow,orbit,orbitSpeed,shift,standoff;
     bool hovers,escorts;
 };
-inline constexpr CarrierSpec kHoverCarrier{6,kCarrierSorties,1, 25.0f,0.0f,0.0f,25.0f, 260.0f,15.0f, 500.0f,700.0f, true,false};
+inline constexpr CarrierSpec kHoverCarrier{6,kCarrierSorties,1, 25.0f,0.0f,0.0f,25.0f,15.0f, 260.0f,15.0f, 500.0f,700.0f, true,false};
 // The Arsenal Bird (Role::arsenal, 200 m across): AC7's MQ-101s in their dozens from bays all along under its wing,
-// launched in pairs, half kept round it; it flies its beat (no shift) wide and slow, never stopping.
-inline constexpr CarrierSpec kArsenalCarrier{12,80,2, 8.0f,15.0f,15.0f,30.0f, 600.0f,25.0f, 0.0f,0.0f, false,true};
+// launched in pairs, half kept round it; it flies its beat (no shift) wide and slow, never stopping. Its collision is its
+// airframe all along its 200 m span (pylib/aircraft_collision.py cells; its wing 7-16 m over its bottom): its drones are let
+// go 10 m under it along its nose (out from under its 43 m chord in a fraction of a second, not across its span under it:
+// 2026-11-29 log, M101s sent sideways under the wing climbed into it, the carrier knocked to 173 deg of bank), and come back
+// to a point 40 m under it, docking within 25 m of it, under its airframe (the Helicarrier's 15 m and 30 m reach into it).
+inline constexpr CarrierSpec kArsenalCarrier{12,80,2, 10.0f,15.0f,15.0f,25.0f,40.0f, 600.0f,25.0f, 0.0f,0.0f, false,true};
 constexpr const CarrierSpec& CarrierOf(Role r) noexcept { return r==Role::arsenal ? kArsenalCarrier : kHoverCarrier; }
 static_assert(kHoverCarrier.places<=kCarrierDrones && kArsenalCarrier.places<=kCarrierDrones && kArsenalCarrier.places%2==0 &&
               kArsenalCarrier.bayIn+static_cast<float>(kArsenalCarrier.places/2-1)*kArsenalCarrier.bayStep<100.0f,
@@ -432,6 +439,8 @@ struct Motion {
     float acc[3];            // a rotor craft's eased acceleration (see Lean::respond)
     float power;             // its engine, 0..1: a rotor craft's share of its full thrust `thrust` takes (Hover); a wing's
                              // lever, following the thrust its speed command takes (JetSteer, wing_engine.h)
+    float bank;              // a cruising carrier's bank (rad, + into a turn the x->z way round; Cruise)
+    float along;             // ...its eased acceleration along its track (m/s^2; Cruise)
     ULONGLONG thrustLogAt;   // Thrusters' last log
     std::uint8_t sweep;      // Ahead's next stretch of its track
     float obstTop,obstAt[3]; // the highest thing Ahead found on its track: its top, where its face was hit
@@ -852,12 +861,23 @@ float BombLead(float speed) noexcept;
 // `npcGoal`: clamp autonomous goals to the NPC soft band; player control and its hail pass false.
 void Hover(Jet& j,const Kind& k,const unsigned char* v,const float* pos,const float* goal,const float* face,float speed,float climb,
            float dt,float lift=0.0f,bool npcGoal=true) noexcept;
+// A carrier that never hovers (CarrierSpec::hovers false: the Arsenal Bird) along its track toward `goal` at `speed`:
+// banked turns, eased speed and climb (jet_flight.cpp; its numbers here: tools/jet_obstacle_sim.cpp --cruise-suite holds
+// a flight to them): the bank at most kCruiseBank (rad), its turn onto the goal in kCruiseTurnTau s, its bank onto that in
+// kCruiseBankTau s; its climb kCruiseClimbGain of the height to go a second, at most kCruiseClimbShare of its speed, the
+// vertical speed changed at most kCruiseVyAcc m/s^2.
+inline constexpr float kCruiseBank=0.35f,kCruiseTurnTau=6.0f,kCruiseBankTau=1.5f;
+inline constexpr float kCruiseClimbGain=0.1f,kCruiseClimbShare=0.2f,kCruiseVyAcc=0.6f;
+void Cruise(Jet& j,const Kind& k,const unsigned char* v,const float* pos,const float* goal,float speed,float climb,float dt) noexcept;
 // A wing's step toward `want` at `speed`: the path, the body's attitude onto it, its pose (elevons).
 void Wing(Jet& j,const Kind& k,unsigned char* v,const float* pos,float clear,const float* nose,float* want,float speed,float dt,
           ULONGLONG ms) noexcept;
 // `clear`: the bottom's clearance over the ground (playerjet FloorClear); near it the nacelles keep over it
 // (nacelle_reach.h). The NPCs' carriers keep kMinAlt * 2 over the ground: none.
 void Thrusters(Jet& j,const Kind& k,unsigned char* v,float dt,ULONGLONG ms,float clear=1e9f) noexcept;
+// The Arsenal Bird's propellers turned to where game time `ms` has them (jet_flight.cpp kPropNames): v any copy of it, run
+// here or on another machine, an NPC's or a player's (crew::JetPropellers, from HeliFrame).
+void SpinProps(unsigned char* v,ULONGLONG ms) noexcept;
 void ResetWalls() noexcept;
 constexpr float kHoverClimb=12.0f;     // m/s up or down at the most
 constexpr float kHoverLeave=500.0f;    // m: leaving, it heads this far along its way out
@@ -926,7 +946,6 @@ void ResetTargets() noexcept;
 // Metadata gathered for a carrier owned elsewhere may become an autonomous
 // carrier after its actual native pilot/authority changes.
 bool CarrierMetadataReady(Jet& carrier,ULONGLONG ms) noexcept;
-constexpr float kDockBelow=15.0f;
 constexpr float kTriggerHeld=4.0f;
 constexpr ULONGLONG kDroneSortieMs=30000,kIdleMs=4000,kKamikazeSortieMs=90000;
 Jet* MotherOf(const Jet& d) noexcept;

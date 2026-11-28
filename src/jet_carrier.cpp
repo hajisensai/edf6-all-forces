@@ -18,7 +18,7 @@ namespace {
 // The carrier and its drones (LaunchDrones, Recover): CarrierOf(its role).perLaunch drones every kLaunchGapMs while
 // the carrier has a target, from its bays (BayAt: CarrierSpec::below under it, spread across its span); back after
 // kDroneSortieMs out (or damaged, out of ammo or fuel, no target for kIdleMs, the carrier leaving), docked within
-// CarrierSpec::dock of the point kDockBelow under it, ready again kRearmMs later. A drone shot down is lost: the carrier
+// CarrierSpec::dock of the point CarrierSpec::dockBelow under it, ready again kRearmMs later. A drone shot down is lost: the carrier
 // has a new one kReplaceMs later.
 constexpr ULONGLONG kLaunchGapMs=1500,kRearmMs=10000,kReplaceMs=30000;
 // The way back: a drone far off heads for a point kDockBehind behind and kDockUnder under the dock (along
@@ -184,8 +184,11 @@ int LaunchOne(Jet& c,const float* pos,const float* nose,const float* aim,const v
     cs.launchAt=ms;
     float from[3];
     BayAt(spec,i,pos,nose,from);
+    // Toward its target from a hovering carrier; along the nose of one that never hovers (CarrierSpec::hovers: out from
+    // under its wing the short way, then on to its target).
     float heading[3]={aim[0]-from[0],0.0f,aim[2]-from[2]};
-    if(!Normalize(heading)){heading[0]=nose[0];heading[2]=nose[2];}
+    if(!spec.hovers || !Normalize(heading)){heading[0]=nose[0];heading[1]=0.0f;heading[2]=nose[2];}
+    if(!Normalize(heading)){heading[0]=0.0f;heading[2]=1.0f;}
     // The one drone its body's mark launches (jet_internal.h CarrierDrone: its blast / doll drones, else its gun drone,
     // online SupportDroneKind::gun, which every peer makes of the carrier's mark: jet_spawn.cpp GunDroneOf). Not there
     // this mission (an install without its file): it launches none.
@@ -302,13 +305,14 @@ Jet* MotherOf(const Jet& d) noexcept {
     return nullptr;
 }
 
-// A drone's way back (jetphase::Phase::recover): at the point kDockBelow under its carrier where the carrier will be
-// half a second on, at the carrier's speed plus what the distance adds; true once within CarrierSpec::dock.
+// A drone's way back (jetphase::Phase::recover): at the point CarrierSpec::dockBelow under its carrier where the carrier
+// will be half a second on, at the carrier's speed plus what the distance adds; true once within CarrierSpec::dock.
 bool Recover(const Jet& d,const Jet& mother,const float* pos,float* want,float* speed) noexcept {
-    const float dockDist=CarrierOf(mother.role).dock;
+    const CarrierSpec& spec=CarrierOf(mother.role);
+    const float dockDist=spec.dock;
     const float* mp=reinterpret_cast<const float*>(mother.Vehicle()+kPosition);
     const float* mv=mother.m.vel;
-    const float dock[3]={mp[0]+mv[0]*0.5f,mp[1]-kDockBelow+mv[1]*0.5f,mp[2]+mv[2]*0.5f};
+    const float dock[3]={mp[0]+mv[0]*0.5f,mp[1]-spec.dockBelow+mv[1]*0.5f,mp[2]+mv[2]*0.5f};
     const float to[3]={dock[0]-pos[0],dock[1]-pos[1],dock[2]-pos[2]};
     const float dist=Len(to),own=Len(mv);
     if(dist<dockDist)return true;
@@ -353,7 +357,11 @@ void CarrierGoal(Jet& c,const Kind& k,const float* pos,const float* anchor,float
         const float dist=Len(rel),way=c.wing%2 ? 1.0f : -1.0f;
         const float a=(dist>1.0f ? std::atan2(rel[2],rel[0]) : 0.0f)+kOrbitLead*way;
         goal[0]=st[0]+std::cos(a)*spec.orbit;goal[1]=height;goal[2]=st[2]+std::sin(a)*spec.orbit;
-        *speed=dist>spec.orbit*1.5f ? k.cruise : spec.hovers && ms-c.carrier.launchAt<kLaunchHoldMs ? kLaunchSpeed : spec.orbitSpeed;
+        // A hovering one: at its cruise out past half its orbit again, else at its orbit's speed. One that never hovers (Cruise)
+        // eases from the one to the other between its orbit and half as far again: a step between them was a lurch
+        // (2026-11-29 log: the Arsenal Bird's command 45 -> 25 m/s at once on the line).
+        if(spec.hovers)*speed=dist>spec.orbit*1.5f ? k.cruise : ms-c.carrier.launchAt<kLaunchHoldMs ? kLaunchSpeed : spec.orbitSpeed;
+        else *speed=spec.orbitSpeed+(k.cruise-spec.orbitSpeed)*Clamp((dist-spec.orbit)/(spec.orbit*0.5f),0.0f,1.0f);
     }
     std::memcpy(face,c.t.target && spec.hovers ? c.t.aim : goal,12);
 }

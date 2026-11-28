@@ -246,7 +246,7 @@ constexpr float kChargeLead=2.0f;
 
 // A rotor craft's step (FlightModel::rotor): kind.alt over its anchor, facing its target: a carrier about its
 // station, a charge at its target; leaving, along `want` (Away's way out, climbing). A carrier's nacelles follow
-// its thrust.
+// its thrust; the Arsenal Bird's propellers turn (Props).
 void Rotor(Jet& j,const Kind& kind,unsigned char* v,Jet* mother,const float* pos,const float* anchor,const float* want,float height,
            float hp,float hpMax,float dt,ULONGLONG ms) noexcept {
     float goal[3]={anchor[0],height,anchor[2]},face[3];
@@ -260,7 +260,7 @@ void Rotor(Jet& j,const Kind& kind,unsigned char* v,Jet* mother,const float* pos
         // 28-110 m under its target; the user: the drones and their carrier are to attack the flyers).
         climb=j.t.target && j.t.flyer ? kind.cruise : kind.cruise*0.5f;
         const float* mp=mother ? reinterpret_cast<const float*>(mother->Vehicle()+kPosition) : nullptr;
-        if(j.phase==jetphase::Phase::recover && mp){goal[0]=mp[0];goal[1]=mp[1]-kDockBelow;goal[2]=mp[2];}
+        if(j.phase==jetphase::Phase::recover && mp){goal[0]=mp[0];goal[1]=mp[1]-CarrierOf(mother->role).dockBelow;goal[2]=mp[2];}
         else if(j.t.target) {
             // Where the target will be kChargeLead on (its velocity, PickTarget): Hover closes on its goal at half the gap a
             // second, which behind a target moving at v stays 2v off it (26 m under a flyer climbing 13 m/s, outside even
@@ -280,7 +280,9 @@ void Rotor(Jet& j,const Kind& kind,unsigned char* v,Jet* mother,const float* pos
         if(MapRay(top,bottom,hit)>=0.0f && goal[1]<hit[1]+kMinAlt*2.0f)goal[1]=hit[1]+kMinAlt*2.0f;
     }
     if(!faced)std::memcpy(face,j.t.target ? j.t.aim : goal,12);
-    Hover(j,kind,v,pos,goal,face,speed,climb,dt);
+    // A carrier that never hovers (the Arsenal Bird) flies along its track, banking into its turns (Cruise), leaving too.
+    if(kind.weapon==Weapon::drones && !CarrierOf(kind.role).hovers)Cruise(j,kind,v,pos,goal,speed,climb,dt);
+    else Hover(j,kind,v,pos,goal,face,speed,climb,dt);
     if(kind.pose==Pose::thrusters)Thrusters(j,kind,v,dt,ms);
 }
 
@@ -981,6 +983,11 @@ int jet::BreakLocks(const void* target,float chance) noexcept {
 
 bool IsJet(const void* vehicle) noexcept {
     return IsJetVehicle(static_cast<const unsigned char*>(vehicle),nullptr,nullptr);
+}
+
+void JetPropellers(unsigned char* vehicle) noexcept {
+    Role role{};
+    if(IsJetVehicle(vehicle,&role,nullptr) && KindOf(role).pose==Pose::props)SpinProps(vehicle,GameMs());
 }
 
 bool IsPrimerVehicle(const void* vehicle) noexcept {

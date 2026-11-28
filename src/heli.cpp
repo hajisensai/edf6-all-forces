@@ -3291,6 +3291,9 @@ void HeliFrame(unsigned char* vehicle) noexcept {
         return;
     }
     ReplicaOff(vehicle);
+    // A jet's propellers (the Arsenal Bird's) turn on every machine, whoever runs it and whoever flies it: before the
+    // branches below, which leave out another machine's copies and the player's.
+    if(IsJet(vehicle))JetPropellers(vehicle);
     // The plugin's launched drones have no one aboard (jet_internal.h Unmanned): flown as its NPC-piloted jets are.
     if(IsJet(vehicle) && JetFliesItself(vehicle)) {
         AssistOff(vehicle);

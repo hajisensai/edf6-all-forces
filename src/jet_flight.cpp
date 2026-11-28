@@ -432,6 +432,73 @@ void Thrusters(Jet& j,const Kind& k,unsigned char* v,float dt,ULONGLONG ms,float
     }
 }
 
+// The Arsenal Bird's propellers (pylib/salvo_model.py PROP_BONES; the user, 2026-11-29: 「螺旋桨不动」): the blade sets of
+// its eight pushers, each rigid on a bone at its hub, in order of the engines' x, each engine's forward set first, turning
+// about the bone's local z (the nose's axis): local = Rz(theta) x bind (row vectors), the bind its skeleton's (BoneBind506).
+// Each engine's two sets turn opposite ways (contra-rotating), the left wing's the right's mirror, a turn every
+// kPropTurnMs of game time: the angle is the time's, so every machine shows its copy the same with nothing sent, and no
+// state is kept but the bones' places (PropBones, looked up again when the instance's bone array is another).
+namespace {
+constexpr int kPropBones=16;
+const wchar_t* const kPropNames[kPropBones]={L"ab_prop00",L"ab_prop01",L"ab_prop02",L"ab_prop03",L"ab_prop04",L"ab_prop05",
+                                           L"ab_prop06",L"ab_prop07",L"ab_prop08",L"ab_prop09",L"ab_prop10",L"ab_prop11",
+                                           L"ab_prop12",L"ab_prop13",L"ab_prop14",L"ab_prop15"};
+constexpr ULONGLONG kPropTurnMs=400;   // 2.5 turns a second: 15 degrees a frame at 60 Hz, a quarter of the 4 blades' 90
+// Model instances whose propellers are looked up (more Arsenal Birds at once than this: looked up again as they come).
+constexpr int kPropModels=4;
+struct PropBones {
+    const unsigned char* bones;   // the instance's bone array they are in (null: free)
+    std::int32_t count;           // ...its bone count
+    const void* name0;            // the first one's name pointer (its skeleton's): another model in a reused array differs
+    int at[kPropBones];           // each one's index in it
+    float bind[kPropBones][16];
+    bool ok;                      // all there (else: an install without them, said once)
+};
+PropBones propBones[kPropModels];
+int propNext;
+
+PropBones* PropsOf(unsigned char* v) noexcept {
+    const unsigned char* inst=v+kModelInst506;
+    const auto bones=At<const unsigned char*>(inst,kInstBones506);
+    const auto count=At<std::int32_t>(inst,kInstBoneCount);
+    if(!bones || count<=0 || count>256)return nullptr;
+    for(auto& p:propBones) {
+        if(p.bones!=bones || p.count!=count)continue;
+        if(!p.ok || At<const void*>(bones+static_cast<std::size_t>(p.at[0])*kBoneStride,0)==p.name0)return &p;
+        p.bones=nullptr;   // a reused array: another model's bones now
+    }
+    PropBones& p=propBones[propNext];
+    propNext=(propNext+1)%kPropModels;
+    p=PropBones{};p.bones=bones;p.count=count;
+    int found=0;
+    for(int i=0;i<kPropBones;++i) {
+        const unsigned char* rec=BoneRecord506(inst,kPropNames[i]);
+        if(!rec || !BoneBind506(inst,rec,p.bind[i]))continue;
+        p.at[i]=static_cast<int>((rec-bones)/static_cast<std::ptrdiff_t>(kBoneStride));
+        ++found;
+    }
+    p.ok=found==kPropBones;
+    if(p.ok)p.name0=At<const void*>(bones+static_cast<std::size_t>(p.at[0])*kBoneStride,0);
+    Log("JET v=%p propellers: %d of %d found among %d bones",v,found,kPropBones,count);
+    return &p;
+}
+}  // namespace
+
+void SpinProps(unsigned char* v,ULONGLONG ms) noexcept {
+    const PropBones* p=PropsOf(v);
+    if(!p || !p->ok)return;
+    auto* const bones=At<unsigned char*>(v+kModelInst506,kInstBones506);
+    const float turn=2.0f*kPi*static_cast<float>(ms%kPropTurnMs)/static_cast<float>(kPropTurnMs);
+    for(int i=0;i<kPropBones;++i) {
+        const float* b=p->bind[i];
+        const float way=(i%2 ? -1.0f : 1.0f)*(b[12]>=0.0f ? 1.0f : -1.0f);
+        const float c=std::cos(turn*way),s=std::sin(turn*way);
+        float o[16];
+        for(int x=0;x<4;++x){o[x]=c*b[x]+s*b[4+x];o[4+x]=-s*b[x]+c*b[4+x];o[8+x]=b[8+x];o[12+x]=b[12+x];}
+        std::memcpy(bones+static_cast<std::size_t>(p->at[i])*kBoneStride+kBoneLocal506,o,64);
+    }
+}
+
 // A unit direction to `goal`.
 void Toward(const float* pos,const float* goal,float* out) noexcept {
     out[0]=goal[0]-pos[0];out[1]=goal[1]-pos[1];out[2]=goal[2]-pos[2];
@@ -888,6 +955,76 @@ void Hover(Jet& j,const Kind& k,const unsigned char* v,const float* pos,const fl
     const float along=Dot(nose,up);
     for(int i=0;i<3;++i)nose[i]-=up[i]*along;
     Normalize(nose);
+    Attitude(j,k,v,nose,up);
+}
+
+// A carrier that never hovers (the Arsenal Bird: 200 m across, AC7's flies its beat slow and nose first) flies as the
+// aircraft it looks like, not as Hover's rotor craft (which slid its velocity onto the goal whatever its nose did, and
+// swung the nose onto it at its roll rate: the user, 2026-11-29: 「武库鸟的移动是什么垃圾东西」):
+//  - along its track: its velocity is its heading times its speed, never sideways;
+//  - it turns by banking, coordinated (yaw rate g tan(bank) / speed): the bank it wants turns its heading onto the goal in
+//    kCruiseTurnTau, at most kCruiseBank, and the bank closes on that in kCruiseBankTau at most its kind's roll rate, so a
+//    turn rolls in, holds and rolls out instead of snapping;
+//  - its speed closes on the one asked for (at least its kind's minSpeed: it never stops) in its Lean's respond, at its
+//    thrust / brake, the acceleration eased at its Lean's jerk;
+//  - its climb: kCruiseClimbGain of the height to go a second, at most kCruiseClimbShare of its speed (a shallow path),
+//    the vertical speed changed at most kCruiseVyAcc;
+//  - its nose along its path (climbing, up), its wings banked.
+// j.m.thrust and j.m.power as Hover's (its sound and flames read them).
+void Cruise(Jet& j,const Kind& k,const unsigned char* v,const float* pos,const float* goal,float speed,float climb,float dt) noexcept {
+    const Lean& how=*k.lean;
+    Motion& mo=j.m;
+    float inside[3];
+    std::memcpy(inside,goal,12);
+    if(SoftEdgeHolds(j))airbound::ClampIn(JetSoftBox(j),inside,0.0f);
+    // Its heading: its track (the velocity set last frame), else its nose.
+    float head[3]={mo.vel[0],0.0f,mo.vel[2]};
+    float s=Len(head);
+    if(!Normalize(head)) {
+        const float* m=reinterpret_cast<const float*>(v+kMatrix);
+        head[0]=m[8];head[1]=0.0f;head[2]=m[10];
+        if(!Normalize(head)){head[0]=0.0f;head[2]=1.0f;}
+        s=0.0f;
+    }
+    // Its speed.
+    const float sw=Clamp(speed,k.minSpeed,k.cruise);
+    const float respond=how.respond>dt ? how.respond : dt;
+    const float aw=Clamp((sw-s)/respond,-k.brake,k.thrust);
+    const float jerk=how.jerk>0.0f ? how.jerk*dt : 1e9f;
+    mo.along+=Clamp(aw-mo.along,-jerk,jerk);
+    s=std::fmax(s+mo.along*dt,0.0f);
+    // Its turn: the heading error the x->z way round (+: the goal that way), the bank that turns it, the turn that bank makes.
+    float to[3]={inside[0]-pos[0],0.0f,inside[2]-pos[2]};
+    float err=0.0f;
+    if(Normalize(to))err=std::atan2(head[0]*to[2]-head[2]*to[0],head[0]*to[0]+head[2]*to[2]);
+    const float sv=std::fmax(s,1.0f);
+    const float yawMost=kG*std::tan(kCruiseBank)/sv;
+    const float bankWant=std::atan(Clamp(err/kCruiseTurnTau,-yawMost,yawMost)*sv/kG);
+    mo.bank+=Clamp((bankWant-mo.bank)/kCruiseBankTau,-k.roll,k.roll)*dt;
+    const float yaw=kG*std::tan(mo.bank)/sv*dt;
+    const float c=std::cos(yaw),sn=std::sin(yaw);
+    const float hx=head[0]*c-head[2]*sn,hz=head[0]*sn+head[2]*c;
+    head[0]=hx;head[2]=hz;
+    Normalize(head);
+    // Its climb.
+    const float climbMost=std::fmin(climb,kCruiseClimbShare*sv);
+    const float vyWant=Clamp((inside[1]-pos[1])*kCruiseClimbGain,-climbMost,climbMost);
+    const float vyStep=Clamp(vyWant-mo.vel[1],-kCruiseVyAcc*dt,kCruiseVyAcc*dt);
+    mo.acc[0]=head[0]*mo.along;mo.acc[1]=vyStep/(dt>0.0f ? dt : 1.0f);mo.acc[2]=head[2]*mo.along;
+    mo.vel[0]=head[0]*s;mo.vel[1]+=vyStep;mo.vel[2]=head[2]*s;
+    // The thrust it takes (along its track: the acceleration and the drag shown; up: gravity), its engine's share.
+    for(int i=0;i<3;++i)mo.thrust[i]=head[i]*(mo.along+how.drag*s);
+    mo.thrust[1]=kG+mo.acc[1];
+    mo.power=hover::Power(mo.thrust,hover::Budget{k.thrust,0.0f,how.jerk},kG);
+    // Its body: the nose along its path, the wings banked into the turn (lift toward the turn's centre, `side`).
+    float nose[3]={head[0]*sv,mo.vel[1],head[2]*sv};
+    Normalize(nose);
+    const float side[3]={-head[2],0.0f,head[0]};
+    const float cb=std::cos(mo.bank),sb=std::sin(mo.bank);
+    float up[3]={side[0]*sb,cb,side[2]*sb};
+    const float along=Dot(nose,up);
+    for(int i=0;i<3;++i)up[i]-=nose[i]*along;
+    Normalize(up);
     Attitude(j,k,v,nose,up);
 }
 
