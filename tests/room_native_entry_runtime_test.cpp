@@ -40,6 +40,10 @@ bool StartVariantGeneration(wchar_t*,std::size_t) noexcept {UnexpectedRoomDepend
 GenerateStatus VariantGenerationStatus() noexcept {UnexpectedRoomDependency();return GenerateStatus{};}
 bool OnlineHostOnly() noexcept {UnexpectedRoomDependency();return false;}
 const SupportConfig& SupportCfg() noexcept {UnexpectedRoomDependency();static SupportConfig value{};return value;}
+namespace roomshare {
+bool InstallRoomShare() noexcept {return true;}
+void RoomShareTick(bool,bool) noexcept {}
+}
 namespace roompreview {
 bool InstallPreviewHooks() noexcept {UnexpectedRoomDependency();return false;}
 void ShowPreview(const PreviewSpec&) noexcept {UnexpectedRoomDependency();}
