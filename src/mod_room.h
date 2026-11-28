@@ -92,8 +92,12 @@ namespace crew {
 //      so every entry after them moved by two, and a gun drone is its carrier's (jet_spawn.cpp DroneBody: the Arsenal
 //      Bird's resolve to the M101, mark 7072). An older build would read another catalog id and make the gun drone a
 //      carrier launches in the stock drone body.
+//  28 (2026-11-28): the Arsenal Bird in one airframe: the sortie call 7808 is gone (the catalog lost one entry, every entry
+//      after it moved up by one), JetRole::salvo / Body::salvoInterceptor are deleted (the later body indexes and preload
+//      bits moved up); the carrier carries its own vertical-launch missiles. An older build would read another catalog id
+//      and another body index.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=27;  // the Arsenal Bird: two catalog entries, M101 gun drones
+constexpr std::int64_t kAllForcesRoomProtocol=28;  // the Arsenal Bird in one airframe: no missile sortie, bodies moved up
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

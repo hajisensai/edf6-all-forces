@@ -784,14 +784,11 @@ SALVO_CHILDREN = 4
 # the rounds go over every enemy locked, one each first, the rest evenly.
 SALVO_VOLLEY = 8
 SALVO_VOLLEY_GAP = 3
-SALVO_MARK = 7070.0
-SALVO_JET = 'edf6tr_jet_salvo_interceptor_mission'
 SALVO_MODEL = 'EDF6VC_SALVO_INTERCEPTOR.MRAB'
-SALVO_OBJECT = 'EDF6VC_JET_SALVO_INTERCEPTOR.SGO'
-# The Arsenal Bird's two modes (pylib/salvo_model.py, the model pack's arsenal_bird folder): the missile mode is the salvo
-# (SALVO_JET, in SALVO_MODEL); the drone mode the carrier ARSENAL_CARRIER_JET in the same model (src/jet_internal.h
-# Body::arsenalCarrier: the carrier kind's arms, durability and AI under a mark of its own), launching M101s (M101_JET,
-# Body::m101Drone: the gun drone's arms, durability and AI in the M101's model). Both only with the model folder.
+# The Arsenal Bird (pylib/salvo_model.py, the model pack's arsenal_bird folder): the carrier ARSENAL_CARRIER_JET in
+# SALVO_MODEL (src/jet_internal.h Body::arsenalCarrier: the carrier kind's arms, durability and AI under a mark of its
+# own), launching M101s (M101_JET, Body::m101Drone: the gun drone's arms, durability and AI in the M101's model). Both
+# only with the model folder.
 ARSENAL_CARRIER_MARK = 7071.0
 # Named as the Helicarriers are (no '_mission': the range parks no twin of it, the model pack's model).
 ARSENAL_CARRIER_JET = 'edf6tr_arsenal_carrier'
@@ -1055,10 +1052,10 @@ JET_MASSES = {
 # ...the support aircraft weigh what their kinds do (SUPPORT_JETS: the same arms, the same payload; src/support_loadout.h
 # kVehicleBodies payloadKg)
 JET_MASSES.update({mark: JET_MASSES[kind_mark] for _n, mark, _m, _k, kind_mark in SUPPORT_JETS.values()})
-# ...the Arsenal Bird, both modes (106.6 x 14.9 x 22.8 m, salvo_model): the Stratolaunch its size (117 m across, 73 m
+# ...the Arsenal Bird (106.6 x 14.9 x 22.8 m, salvo_model): the Stratolaunch its size (117 m across, 73 m
 # long, 15 m high). Wikipedia gives no fuel figure: its 589,670 kg maximum takeoff weight less its 250,000 kg external
 # payload, 339,670 kg, is the empty aircraft (226,796 kg) with the fuel it takes off with
-JET_MASSES[SALVO_MARK] = JET_MASSES[ARSENAL_CARRIER_MARK] = 339700.0
+JET_MASSES[ARSENAL_CARRIER_MARK] = 339700.0
 # ...and its M101 drone (3.2 x 1.5 x 5.7 m, scaled to the gun drone's length: tools/prep_arsenal_bird.py): the drones'
 JET_MASSES[M101_MARK] = JET_MASSES[7006.0]
 # ...and the support's C-130s (C130_JETS): the AC-130 the gunship's (C130_GUNSHIP_MARK), the paratroop plane the same
@@ -1473,9 +1470,7 @@ JETS: dict[str, Jet] = {
     # bomber501_2 (dark paint) with elevons, x 0.65: 16 m across
     'edf6tr_jet_interceptor_mission': Jet(7003.0, 900.0, _INTERCEPTOR, ('app:/object/edf6vc_interceptor.mrab', 'bomber501_2.mdb'),
                                           'EDF6VC_INTERCEPTOR.MRAB', 'bomber501'),
-    SALVO_JET: Jet(SALVO_MARK, 1250.0, _SALVO, (f'app:/object/{SALVO_MODEL.lower()}', 'edf6vc_salvo_interceptor.mdb'),
-                   SALVO_MODEL, 'body', 'body'),
-    # the Arsenal Bird's drone mode: the carrier kind's durability and arms (its drones do the fighting) in the same model
+    # the Arsenal Bird: the carrier kind's durability and arms (its drones do the fighting) in the same model
     ARSENAL_CARRIER_JET: Jet(ARSENAL_CARRIER_MARK, 8000.0, _ARMS,
                              (f'app:/object/{SALVO_MODEL.lower()}', 'edf6vc_salvo_interceptor.mdb'), SALVO_MODEL, 'body',
                              'body'),

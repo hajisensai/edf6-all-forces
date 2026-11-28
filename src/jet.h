@@ -41,7 +41,7 @@ void PreloadJets() noexcept;                       // from the mission's player 
 // blastCarrier / dollCarrier: a carrier whose drones blow up next to the enemy (the doll ones carrying a
 // singing, dancing hololive doll); after `carrier`, as they are no role of their own. arsenalCarrier: the Arsenal Bird's
 // drone mode, a carrier launching M101s (appended: the order is the calls' and the room's).
-enum class JetRole { strike, fighter, interceptor, multirole, carrier, blastCarrier, dollCarrier, gunship, salvo, arsenalCarrier };
+enum class JetRole { strike, fighter, interceptor, multirole, carrier, blastCarrier, dollCarrier, gunship, arsenalCarrier };
 // A gun drone (the carrier's drone body, EDF6VC_JET_DRONE.SGO) with no carrier: launched at run time, it works round `target` (the player while seen, `escort`) and withdraws, to be deleted, as a launched
 // jet does (fuel, damage, ammo). The vehicle, or nullptr (not preloaded this mission, kMaxJets flying).
 unsigned char* JetLaunchDrone(const float* from,const float* heading,const float* target,DWORD fuelSec,const void* source,

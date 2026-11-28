@@ -48,30 +48,10 @@ def constants() -> list[tuple[str, object, str]]:
         ('kUltBlastRadius', float(vc.ULT_BLAST_RADIUS), 'pylib/vcobjects.py ULT_BLAST_RADIUS: a ring\'s blast'),
         ('kUltSparkRadius', float(vc.ULT_SPARK_RADIUS), 'pylib/vcobjects.py ULT_SPARK_RADIUS'),
         ('kUltGatherReach', float(vc.ULT_GATHER_REACH), 'pylib/vcobjects.py ULT_GATHER_REACH'),
-        # the salvo (src/salvo_volley.h, src/sortie_plan.h) and the glow declaration (src/gpufx/gpufx_glow.h)
+        # the salvo (src/salvo_volley.h) and the glow declaration (src/gpufx/gpufx_glow.h)
         ('kSalvoRounds', int(vc.SALVO_ROUNDS), 'pylib/vcobjects.py SALVO_ROUNDS'),
         ('kSalvoVolley', int(vc.SALVO_VOLLEY), 'pylib/vcobjects.py SALVO_VOLLEY: rounds a volley'),
         ('kSalvoVolleyGap', int(vc.SALVO_VOLLEY_GAP), 'pylib/vcobjects.py SALVO_VOLLEY_GAP: frames between volleys'),
-        ('kSalvoChildSpeed', vc.SALVO_CHILD_SPEED * 60.0, 'pylib/vcobjects.py SALVO_CHILD_SPEED x 60: m/s'),
-        # the salvo's rounds as its SGO flies them (src/salvo_flight.h): m and frames
-        ('kSalvoEject', float(vc.SALVO_EJECT), 'pylib/vcobjects.py SALVO_EJECT: AmmoSpeed'),
-        ('kSalvoDropFrames', int(vc.SALVO_DROP[0]), 'pylib/vcobjects.py SALVO_DROP[0]: CP[7][0]'),
-        ('kSalvoDropKeep', float(vc.SALVO_DROP[1]), 'pylib/vcobjects.py SALVO_DROP[1]: CP[7][1]'),
-        ('kSalvoDropGravity', float(vc.SALVO_DROP_GRAVITY), 'pylib/vcobjects.py SALVO_DROP_GRAVITY'),
-        ('kSalvoLockCone', float(vc.SALVO_LOCK_CONE), 'pylib/vcobjects.py SALVO_LOCK_CONE: LockonAngle, rad off the nose'),
-        ('kSalvoFan', float(vc.SALVO_FAN), 'pylib/vcobjects.py SALVO_FAN: FireAccuracy'),
-        ('kSalvoAccel', float(vc.SALVO_ACCEL), 'pylib/vcobjects.py SALVO_ACCEL: CP[4]'),
-        ('kSalvoTurn', float(vc.SALVO_TURN), 'pylib/vcobjects.py SALVO_TURN: CP[5]'),
-        ('kSalvoTop', float(vc.SALVO_TOP), 'pylib/vcobjects.py SALVO_TOP: CP[6]'),
-        ('kSalvoHomingDelay', int(vc.SALVO_HOMING_DELAY), 'pylib/vcobjects.py SALVO_HOMING_DELAY: CP[8]'),
-        ('kSalvoSplitAfter', int(vc.SALVO_SPLIT_AFTER), 'pylib/vcobjects.py SALVO_SPLIT_AFTER: CP[12][1]'),
-        ('kSalvoSplitCone', float(vc.SALVO_SPLIT_CONE), 'pylib/vcobjects.py SALVO_SPLIT_CONE: CP[13][2]'),
-        ('kSalvoChildren', int(vc.SALVO_CHILDREN), 'pylib/vcobjects.py SALVO_CHILDREN: CP[15][2]'),
-        ('kSalvoChildAccel', float(vc.SALVO_CHILD_ACCEL), 'pylib/vcobjects.py SALVO_CHILD_ACCEL'),
-        ('kSalvoChildTurn', float(vc.SALVO_CHILD_TURN), 'pylib/vcobjects.py SALVO_CHILD_TURN'),
-        ('kSalvoChildTop', float(vc.SALVO_CHILD_TOP), 'pylib/vcobjects.py SALVO_CHILD_TOP'),
-        ('kSalvoChildHomingDelay', int(vc.SALVO_CHILD_HOMING_DELAY), 'pylib/vcobjects.py SALVO_CHILD_HOMING_DELAY'),
-        ('kSalvoChildTopLow', float(vc.SALVO_CHILD_SPREAD[0]), 'pylib/vcobjects.py SALVO_CHILD_SPREAD[0]'),
         ('kGlowMark', float(vc.GLOW_MARK), 'pylib/vcobjects.py GLOW_MARK'),
     ]
 

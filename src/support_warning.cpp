@@ -121,7 +121,7 @@ bool AirSpec(int catalog,SupportAircraft* spec) noexcept {
 bool FlownOutline(const SupportAircraft& spec,const float* from,const float* mark,Kept& route,Kept& ring) noexcept {
     const auto pass=static_cast<SortiePass>(spec.sortie);
     float beyond=0.0f;
-    if(pass==SortiePass::gunRun || pass==SortiePass::missilePass || pass==SortiePass::missileRain)beyond=sortie::kPassBeyond;
+    if(pass==SortiePass::gunRun || pass==SortiePass::missilePass)beyond=sortie::kPassBeyond;
     if(pass==SortiePass::heliStrafe)beyond=sortie::kHeliPassBeyond;
     float pts[4][3];
     const int n=warning::Route(from,mark,beyond,pts);

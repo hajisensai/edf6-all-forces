@@ -1141,7 +1141,6 @@
   "commander_logic": {
    "labels": [
     "plugin-air",
-    "plugin-core",
     "plugin-native",
     "plugin-support"
    ],
@@ -5564,7 +5563,6 @@
   "npc_tier": {
    "labels": [
     "plugin-air",
-    "plugin-core",
     "plugin-native",
     "plugin-support",
     "test-data"

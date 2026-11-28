@@ -2,9 +2,8 @@
 COMBAT 7 mod "Arsenal Bird (AIAS)" (never in the repository), two archives built at install from the model folder
 tools/prep_arsenal_bird.py makes and the player's own Root.cpk:
 
-  EDF6VC_SALVO_INTERCEPTOR.MRAB   the airframe (MODELS['arsenal_bird']): one model, two uses, the missile mode (the
-                                  salvo sortie, tools/calls.py sortie_missile_rain: vcobjects.SALVO_JET) and the drone
-                                  mode (the carrier launching M101s: vcobjects.ARSENAL_CARRIER_JET)
+  EDF6VC_SALVO_INTERCEPTOR.MRAB   the airframe (MODELS['arsenal_bird']): the carrier launching M101s
+                                  (vcobjects.ARSENAL_CARRIER_JET)
   EDF6VC_M101.MRAB                the M101 the drone mode launches (MODELS['m101']: vcobjects.M101_JET)
 
 The folder holds <model>.obj / .mtl in game space and metres (+Y up, +Z the nose, +X its left, standing on its lowest

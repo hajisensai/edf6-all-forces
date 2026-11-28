@@ -109,8 +109,8 @@ enum class Body { strike, fighter, bomber401, bomber501_2, interceptor, multirol
                   gunship, blastCarrier, dollCarrier, enemyFighter, primerFighter, centipede, dragonfly, heliMedic,
                   heliTransport, transportPlane, dnFighter, dnDefender, dnBomber, dnInterceptor, xmFighter, xmAttack,
                   xmHeavyAttack, xmBomber, supStrike, supFighter, supInterceptor, supMultirole, c130Gunship, supCarrier,
-                  supBlastCarrier, supDollCarrier, salvoInterceptor, arsenalCarrier, m101Drone };
-constexpr int kBodyCount=41;
+                  supBlastCarrier, supDollCarrier, arsenalCarrier, m101Drone };
+constexpr int kBodyCount=40;
 struct BodyRow {
     Body body;
     const wchar_t* sgo;
@@ -210,10 +210,8 @@ inline constexpr BodyRow kBodies[kBodyCount]={
      Role::blast,"supBlastCarrier"},
     {Body::supDollCarrier,L"app:/object/edf6vc_helicarrier_doll.sgo",L"EDF6VC_HELICARRIER_DOLL.SGO",7069.0f,Role::carrier,
      Role::doll,"supDollCarrier"},
-    {Body::salvoInterceptor,L"app:/object/edf6vc_jet_salvo_interceptor.sgo",L"EDF6VC_JET_SALVO_INTERCEPTOR.SGO",
-     7070.0f,Role::interceptor,Role::drone,"salvoInterceptor"},
-    // The Arsenal Bird's drone mode (the maintainer, 2026-11-28: 「一个是无人机模式，一个是全是导弹的模式」; its missile mode is
-    // Body::salvoInterceptor in the same model): the support carrier's arms, durability and AI under a mark of its own,
+    // The Arsenal Bird's drone mode (the maintainer, 2026-11-28: 「一个是无人机模式，一个是全是导弹的模式」; the missile mode
+    // was cut, the carrier fires its own missiles): the support carrier's arms, durability and AI under a mark of its own,
     // launching the M101s under its wing instead of the gun drone (pylib/vcobjects.py ARSENAL_CARRIER_JET, M101_JET;
     // tools/make_jets.py salvo_files). It has no lift fans: Thrusters finds none and leaves it be. Only with the model pack
     // installed (pylib/salvo_model.py): without, neither is there.
@@ -348,13 +346,13 @@ static_assert(CarrierDrone(Row(Body::carrier))==Body::drone && CarrierDrone(Row(
 // The roles a launch asks for (jet.h JetRole) and the body each flies in. The blast and doll carriers are
 // carriers whose own bodies' marks name their drones. The support deployment's strike jet, fighter, interceptor and
 // multirole fly their kinds' Dreadnought-model bodies, its carriers the Helicarrier ones and its gunship the AC-130; the
-// Arsenal Bird's two modes its salvo and its M101 carrier, one model
+// Arsenal Bird's M101 carrier, in a model of its own
 // (Body::sup*, Body::c130Gunship; the plain bodies stay the player's parked / requested twins' and the test range's).
 struct LaunchRow { JetRole as; Body body; };
 inline constexpr LaunchRow kLaunchRows[]={
     {JetRole::strike,Body::supStrike},{JetRole::fighter,Body::supFighter},{JetRole::interceptor,Body::supInterceptor},
     {JetRole::multirole,Body::supMultirole},{JetRole::carrier,Body::supCarrier},{JetRole::blastCarrier,Body::supBlastCarrier},
-    {JetRole::dollCarrier,Body::supDollCarrier},{JetRole::gunship,Body::c130Gunship},{JetRole::salvo,Body::salvoInterceptor},
+    {JetRole::dollCarrier,Body::supDollCarrier},{JetRole::gunship,Body::c130Gunship},
     {JetRole::arsenalCarrier,Body::arsenalCarrier},
 };
 constexpr int kLaunchCount=static_cast<int>(sizeof(kLaunchRows)/sizeof(kLaunchRows[0]));
@@ -889,7 +887,6 @@ bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const
 // Its bombs (the carpet's, the hit and run's), after the fire step.
 void SortieFire(Jet& j,const unsigned char* v,const float* pos,const Arms& arms,ULONGLONG ms) noexcept;
 bool SortieStruck(const Jet& j,const void* object) noexcept;      // a target one of its missiles went at already
-bool SortieStoreFlyer(const Jet& j,bool flyer) noexcept;          // PickStore's: the missile rain's air-to-air stores
 ULONGLONG SortieLockMs(const Jet& j,ULONGLONG stock) noexcept;    // Fire's lock hold and missile gap for a sortie's pass
 ULONGLONG SortieMissileGapMs(const Jet& j,ULONGLONG stock) noexcept;
 void JetLog(const Jet& j,const unsigned char* v,const float* pos,const Arms& a,float speed,float clear,ULONGLONG ms) noexcept;

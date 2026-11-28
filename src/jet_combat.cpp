@@ -152,11 +152,6 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     // A sortie strikes the ground (jet_sortie.cpp), each missile at another target (SortieStruck).
     const Prefer prefer=k.j->sortie.pass!=SortiePass::none ? Prefer::ground : k.j->loadSet ? k.j->loadPrefer : KindOf(*k.j).prefer;
     if(SortieStruck(*k.j,object))score+=4000.0f;
-    // The rain flies its lane and does not turn after a target (jet_sortie.cpp): one passed or too near counts farther.
-    const Sortie& s=k.j->sortie;
-    if(s.pass==SortiePass::missileRain && !s.done &&
-       !sortie::RainAhead(s.line,k.pos,std::sqrt(k.j->m.vel[0]*k.j->m.vel[0]+k.j->m.vel[2]*k.j->m.vel[2]),p))
-        score+=sortie::kRainPassedScore;
     // One a flight-mate is on counts farther (flight_spread.h): each its own while there are others to go round.
     int mates=0;
     for(int i=0;i<k.claims;++i)if(k.claimed[i]==object)++mates;
@@ -609,21 +604,16 @@ void Fire(Jet& j,unsigned char* v,const float* pos,const float* nose,const float
         }
         const float to[3]={t.aim[0]-pos[0],t.aim[1]-pos[1],t.aim[2]-pos[2]};
         const float tdist=Len(to),off=tdist>1.0f ? std::acos(Clamp(Dot(to,nose)/tdist,-1.0f,1.0f)) : 0.0f;
-        const bool salvo=j.sortie.pass==SortiePass::missileRain;
-        const float missileReach=salvo ? a.missileRange : MissileReach(k,a);
-        const float level=std::sqrt(j.m.vel[0]*j.m.vel[0]+j.m.vel[2]*j.m.vel[2]);
-        if(!missileOk || !(salvo ? sortie::RainTrigger(pos,nose,level,t.aim) : off<=kMissileCone))t.lockAt=0;
+        const float missileReach=MissileReach(k,a);
+        if(!missileOk || off>kMissileCone)t.lockAt=0;
         else if(!t.lockAt)t.lockAt=ms;
         missile=missileOk && a.missiles>0 && a.locked>0 && t.lockAt && ms-t.lockAt>=SortieLockMs(j,kLockMs) && tdist>kMissileMin &&
                 tdist<missileReach && ms-t.missileAt>SortieMissileGapMs(j,kMissileMs) && !FriendInLine(pos,t.aim,v);
-        if(salvo)
-            missile=missile && sortie::SalvoLocked(a.missiles,a.locked);
         if(missile && a.pick>=0)
-            missile=!HoldFire(v,t.target,pos,salvo ? sortie::kRainRoundSpeed : At<float>(a.stores[a.pick].weapon,kWeaponSpeed)*60.0f,
-                              salvo ? 0.0f : At<float>(a.stores[a.pick].weapon,kWeaponGravity)*kGravity);
+            missile=!HoldFire(v,t.target,pos,At<float>(a.stores[a.pick].weapon,kWeaponSpeed)*60.0f,
+                              At<float>(a.stores[a.pick].weapon,kWeaponGravity)*kGravity);
         if(missile) {
             t.missileAt=ms;
-            if(Cfg().debug && j.sortie.pass==SortiePass::missileRain && a.pick>=0)LogSalvoLocks(a.stores[a.pick].weapon);
             if(Cfg().debug)Log("JET v=%p missiles: %s, %.0f m, %.1f deg off the nose, held %.1f s, %d locked",v,
                              a.pick>=0 ? a.stores[a.pick].spec->name : "stock",tdist,off*180.0f/kPi,
                              static_cast<float>(ms-t.lockAt)*0.001f,a.locked);

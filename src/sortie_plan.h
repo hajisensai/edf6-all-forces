@@ -5,8 +5,6 @@
 //   Lap    a circle round the mark counted as it is flown (the heli's death circle, the gunship's marking lap)
 // and the few numbers each pass is made of.
 #pragma once
-#include "salvo_volley.h"
-#include "py_consts.inc"
 #include <cmath>
 
 namespace crew {
@@ -19,101 +17,7 @@ constexpr float kMaxOffset=80.0f;         // m: a formation's aircraft at most t
 constexpr float kPassBeyond=900.0f;       // m past the mark along its line a level pass ends (it withdraws)
 constexpr float kMissilePassAlt=320.0f;   // m over the mark: the missile pass
 constexpr float kBombLeastAlt=66.0f;      // m over the mark: lower, a bomb's own blast reaches the jet (none let go)
-// The rain flies level at kRainAlt over the mark (RainWant: its nose never down at a ground target) and opens fire only
-// once its height over the target is at least kRainSlope of its distance out (RainSteep). Its rounds leave in a
-// kSalvoFan fan and split in a kSalvoSplitCone cone, and PN (N = 3) brings a round started off the line of sight back
-// onto it by a bow below it that grows with the range, so what decides whether the low ones clear the ground is the
-// line of sight's slope, not the height alone (tools/sortie_check.cpp RainClearance, src/salvo_flight.h: at a slope of
-// 1/3 under 1% come down off the target, at 0.2 from 400 m 8%, at 0.16 from 320 m 14%). The dive it once flew at the
-// target (to mark+110) opened fire ~2000 m out 150-190 m up and put a third or more of the rounds into the ground
-// hundreds of metres short (player report 2026-11-27: 「一堆导弹全炸地上了」).
-constexpr float kRainAlt=400.0f;
-constexpr float kRainSlope=1.0f/3.0f;
-// From `pos` the target at `aim` is steep enough under it to open fire on: its height over the ground there (`floorY`,
-// the mark's, or the target's own when lower) at least kRainSlope of the distance (level); a target above it always is
-// (its rounds climb to it, away from the ground).
-inline bool RainSteep(const float* pos,const float* aim,float floorY) noexcept {
-    if(aim[1]>=pos[1])return true;
-    const float dx=pos[0]-aim[0],dz=pos[2]-aim[2];
-    const float floor=aim[1]<floorY ? aim[1] : floorY;
-    return pos[1]-floor>=kRainSlope*std::sqrt(dx*dx+dz*dz);
-}
-constexpr float kRainFrom=4000.0f,kRainTo=450.0f,kRainSpeed=155.0f;
-// The 256 rounds go in volleys (salvo_volley.h: 8 every 3 frames, the last 1.55 s after the first). Keep flying the
-// pass while the burst is draining, and as long before the next trigger.
-constexpr unsigned long long kRainBurstMs=2000;
-static_assert(salvo::VolleyFrames(salvo::kRounds)*1000/60<kRainBurstMs,"the pass outlasts the burst");
-constexpr bool SalvoDraining(unsigned long long now,unsigned long long firedAt) noexcept {
-    return firedAt!=0 && now>=firedAt && now-firedAt<=kRainBurstMs;
-}
-// One lock is enough (after the lock dwell, kLockMs): the burst fires the whole magazine whatever it was started with,
-// over every enemy locked by then and since (src/lockon.cpp SalvoVolley).
-constexpr bool SalvoLocked(int loaded,int locked) noexcept { return loaded>0 && locked>0; }
-// The salvo's AI trigger: its rounds fan out and turn onto their locks themselves, so the jet fires with its aim as far
-// off the nose as the weapon locks (pylib/vcobjects.py SALVO_LOCK_CONE, 1.40 rad). Level over a ground target (RainWant)
-// the aim is atan(height / distance) under the nose: from 500 m up it is 0.8 rad off 486 m out. The 0.8 rad this was
-// while the rain still dived nose-on at the target (before 2026-11-27) shut the trigger from there in, wherever its hold
-// had opened: a rain held by the soft edge until 290 m out (2026-11-27 15:35:01 log, 「这个天顶根本没开火」) opened 719 m
-// from the mark, never had its aim inside 0.8 rad and took all 256 rounds home.
-constexpr float kRainFireCone=pyconst::kSalvoLockCone;
-// s the burst takes from its first volley to its last (salvo_volley.h).
-constexpr float kRainBurstS=static_cast<float>(salvo::VolleyFrames(salvo::kRounds))/60.0f;
-// m: the least a volley's rounds need from where they go to their target on the ground to turn down onto it.
-constexpr float kRainNear=400.0f;
-// The salvo's trigger from `pos` with its nose `nose` (unit), flying `speed` m/s (horizontal): the aim at `aim` inside
-// the cone, and, under it, where its last volley goes (the burst's run on, level along the nose) still short of the
-// target and kRainNear from it. Nearer, the last volleys go over it or too close to turn down onto it and come down past
-// or short (at 155 m/s from 500 m up 45 of 1024 wasted from 150 m out, from 300 m up 105 from 300 m out; every first
-// volley this lets go from 250 to 600 m up wastes at most 4: tools/sortie_check.cpp RainTriggerCheck).
-inline bool RainTrigger(const float* pos,const float* nose,float speed,const float* aim) noexcept {
-    const float to[3]={aim[0]-pos[0],aim[1]-pos[1],aim[2]-pos[2]};
-    const float l=std::sqrt(to[0]*to[0]+to[1]*to[1]+to[2]*to[2]);
-    const float hn=std::sqrt(nose[0]*nose[0]+nose[2]*nose[2]);
-    if(l<=1.0f || !(speed>=0.0f))return false;
-    if((to[0]*nose[0]+to[1]*nose[1]+to[2]*nose[2])/l<std::cos(kRainFireCone))return false;
-    if(aim[1]>=pos[1])return true;   // a flier above it: its rounds climb to it, away from the ground
-    if(hn<=1e-4f)return false;
-    const float run=speed*kRainBurstS,ux=nose[0]/hn,uz=nose[2]/hn;
-    const float last[3]={to[0]-ux*run,to[1],to[2]-uz*run};   // the target from where the last volley goes
-    return to[0]*ux+to[2]*uz>=run && last[0]*last[0]+last[1]*last[1]+last[2]*last[2]>=kRainNear*kRainNear;
-}
-// What its rounds fly at, for the fire-or-hold check (wastedfire HoldFire): the children's launch speed, m/s
-// (SALVO_CHILD_SPEED x 60), with no gravity (the carrier's AmmoGravityFactor acts only in the drop before ignition).
-constexpr float kRainRoundSpeed=pyconst::kSalvoChildSpeed;
-// The rain's hold before it opens fire (the user, 2026-11-26: 「不需要一进场就发射其实，可以稍微等一会」): its nose goes on the
-// target from kRainFrom out, but it fires only once inside kRainOpen of the mark (over the target area) and after its
-// nose has stayed within kRainSteadyCone of its aim for kRainHoldMs on end (a turn or a pull-up starts the count again),
-// and with the target steep enough under it (`steep`: RainSteep); once open it stays open for the rest of the pass, so
-// the lock's dwell and the burst are not cut off by a wobble.
-constexpr float kRainOpen=2400.0f;           // m from the mark (level): over the target area
-constexpr float kRainSteadyCone=0.25f;       // rad between the nose and its aim: the nose settled
-constexpr unsigned long long kRainHoldMs=2500;
-static_assert(kRainOpen<kRainFrom && kRainOpen>kRainTo+kRainSpeed*(kRainHoldMs+kRainBurstMs)/1000.0f,
-              "the hold and the burst fit between kRainOpen and the end of the window");
-static_assert(kRainSteadyCone<kRainFireCone,"settled is tighter than the fire cone");
-// Level at kRainAlt the trigger's cone holds the target until it is nearly under the jet: from where RainSteep opens
-// (kRainAlt / kRainSlope out) in to under kRainAlt / 4 (tan 1.4 = 5.8), not shut at 0.97 x the height as 0.8 rad was.
-static_assert(kRainFireCone>1.3f && kRainFireCone<1.5707963f,"the salvo fires on a target well under its level nose");
-// One step of the hold. `phase` 0 waiting, 1 settled since `since`, 2 open; true: it may fire now.
-inline bool RainHoldStep(int& phase,unsigned long long& since,float dist,float noseOff,bool steep,unsigned long long now) noexcept {
-    if(phase==2)return true;
-    if(!(dist<kRainOpen) || !(noseOff<=kRainSteadyCone)){phase=0;return false;}
-    if(phase!=1){phase=1;since=now;}
-    if(now-since<kRainHoldMs || !steep)return false;
-    phase=2;
-    return true;
-}
-// The rain's nose: `level` (unit: its Level flight at kRainAlt toward the target) unless the line of sight from `pos`
-// to `aim` climbs more (a target in the air above it: the nose on it); never the dive down at a ground target.
-inline void RainWant(const float* level,const float* pos,const float* aim,float* want) noexcept {
-    float los[3]={aim[0]-pos[0],aim[1]-pos[1],aim[2]-pos[2]};
-    const float l=std::sqrt(los[0]*los[0]+los[1]*los[1]+los[2]*los[2]);
-    const bool up=l>1.0f && los[1]/l>level[1];
-    for(int i=0;i<3;++i)want[i]=up ? los[i]/l : level[i];
-}
 constexpr unsigned long long kLockMs=700,kMissileGapMs=700;   // a sortie's missiles: the nose held, then one a gap
-static_assert(kRainAlt/kRainSlope<kRainOpen && kRainAlt/kRainSlope>kRainTo+kRainSpeed*(kLockMs+kRainBurstMs)/1000.0f,
-              "level at kRainAlt the rain turns steep inside kRainOpen, early enough for the lock's dwell and the burst");
 constexpr unsigned long long kSearchMs=45000;   // a pass that found nothing to strike this long after it came gives up
 constexpr float kRunMin=100.0f,kRunMax=2400.0f;
 // A call's way in (the user, 2026-11-26: 「叫支援的时候应该可以调整入场方向」): (x, z) the unit heading it flies in on, or
@@ -292,13 +196,6 @@ inline void Ahead(const Line& l,const float* p,float lead,float* out) noexcept {
     for(int i=0;i<3;++i)out[i]=l.at[i]+l.dir[i]*a;
 }
 
-// The rain flies its lane level (jet_sortie.cpp): a target it can still let its burst go at from it, its nose along the
-// line (RainTrigger with that nose). One it has passed, or is too near to for the burst's run, scores kRainPassedScore
-// farther in its pick (jet_combat.cpp VisitTarget), so a target ahead on the lane is taken before it.
-constexpr float kRainPassedScore=2000.0f;
-inline bool RainAhead(const Line& l,const float* pos,float speed,const float* aim) noexcept {
-    return RainTrigger(pos,l.dir,speed,aim);
-}
 // The gap between bombs that spreads `bombs` over a gun run's line `half` m either side of its centre at `speed` m/s (ms).
 inline unsigned long long LineBombGapMs(int bombs,float speed,float half) noexcept {
     if(bombs<2 || !(speed>1.0f))return 250;

@@ -185,8 +185,6 @@ int main() {
     preload::Set set=preloadOf(JetRole::arsenalCarrier);
     Check(set.Has(item(jet::Body::arsenalCarrier)) && set.Has(item(jet::Body::m101Drone)) && !set.Has(item(jet::Body::drone)) &&
           set.Count()==2,"the Arsenal Bird's drone mode preloads its body and its M101 alone");
-    set=preloadOf(JetRole::salvo);
-    Check(set.Has(item(jet::Body::salvoInterceptor)) && set.Count()==1,"its missile mode preloads its body alone");
     set=preloadOf(JetRole::carrier);
     Check(set.Has(item(jet::Body::supCarrier)) && set.Has(item(jet::Body::drone)) && set.Count()==2,"a carrier: its gun drone");
     set=preloadOf(JetRole::blastCarrier);

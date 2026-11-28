@@ -788,7 +788,7 @@ void JetFrame(unsigned char* v) noexcept {
     if(!moving && j->phase==jetphase::Phase::fly && j->mode!=Mode::takeoff)
         PickTarget(*j,v,pos,targetAnchor,targetRange,dt,ms);
     else j->t.target=nullptr;
-    if(j->t.target){const float to[3]={j->t.aim[0]-pos[0],j->t.aim[1]-pos[1],j->t.aim[2]-pos[2]};PickStore(arms,SortieStoreFlyer(*j,j->t.flyer),Len(to));}
+    if(j->t.target){const float to[3]={j->t.aim[0]-pos[0],j->t.aim[1]-pos[1],j->t.aim[2]-pos[2]};PickStore(arms,j->t.flyer,Len(to));}
     if(kind.weapon==Weapon::charge && j->t.target && !jetphase::Leaving(j->phase)) {
         // Its run at the target (airchase::Step): within its trigger it goes off; held off it (by its body, from any side)
         // within its charge's blast, as well; farther out it keeps after it.

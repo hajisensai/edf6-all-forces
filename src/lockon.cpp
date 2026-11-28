@@ -317,19 +317,6 @@ bool HookVolleys() noexcept {
 }
 }  // namespace
 
-void LogSalvoLocks(const unsigned char* weapon) noexcept {
-    const auto locks=AllocatedLocks(weapon);
-    if(!locks.count)return;
-    unsigned total=0,fewest=kSalvoLockLimit,most=0;
-    for(int i=0;i<locks.count;++i) {
-        const unsigned rounds=locks.enemies[i].rounds;
-        total+=rounds;
-        if(rounds<fewest)fewest=rounds;
-        if(rounds>most)most=rounds;
-    }
-    Log("JET salvo allocation: %u missiles across %d enemies, %u-%u per enemy",total,locks.count,fewest,most);
-}
-
 bool PlayerHolds(const unsigned char* w) noexcept {
     if(!w || !Readable(w+kWeaponOwner,8))return false;
     const auto owner=At<unsigned char*>(w,kWeaponOwner);
