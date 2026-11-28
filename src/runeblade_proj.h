@@ -1,9 +1,10 @@
 // The RuneBlade's projectiles at run time (the pure part runeblade_proj_logic.h; who calls: runeblade_melee.cpp):
 //  - R3's bolts, flown here each game frame: turned toward their enemy (its lock point this frame; one gone: the nearest
 //    enemy to the bolt), moved, tested against every enemy's lock point along the frame's path and against the map
-//    (heli.h MapFixedRay); a hit is a burst there (edf41c::Blast). The thrower's machine deals its damage; every peer flies
-//    the same bolt from the ZWRM `seek` message (the launch's numbers, its own copy of the target) and shows its hit with
-//    damage 0 owned by that player's copy (runeblade_melee_net.h).
+//    (heli.h MapFixedRay); the map: a burst there; an enemy: a mark following it, its burst kBoltMarkDelay frames later
+//    where the enemy is then (gone: none). A burst is edf41c::QuietBlast (no stock explosion) + the hit's rune. The
+//    thrower's machine deals its damage; every peer flies the same bolt from the ZWRM `seek` message (the launch's
+//    numbers, its own copy of the target) and draws its mark and rune only (damage 0: no bullet; runeblade_melee_net.h).
 //  - The looks of R3's arrays (following their soldier, each in its place of the Dipper), of M3's ring in flight (a
 //    turning disc, its glow, its circular trail), the ring's marks (following their enemy), M3's twin cuts and the ring
 //    forming: for the local RuneBlade and for every peer's (the cues), the same on each machine.

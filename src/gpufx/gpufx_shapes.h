@@ -452,6 +452,14 @@ public:
         std::memcpy(b->from,from,sizeof(b->from));std::memcpy(b->to,to,sizeof(b->to));
         return true;
     }
+    // A rune disc's facing (its unit normal; a zero one: unchanged). False: no such disc.
+    bool SetNormal(Handle h,const float n[3]) noexcept {
+        Shape* s=Find(h);
+        RuneDisc* d=s ? std::get_if<RuneDisc>(&s->desc) : nullptr;
+        if(!d)return false;
+        Normalize(n,d->normal,d->normal);
+        return true;
+    }
     // Fade out now over its fadeOut (a shorter remaining life is kept).
     bool Release(Handle h) noexcept {
         Shape* s=Find(h);
@@ -579,6 +587,7 @@ Handle Spawn(const Ribbon& d) noexcept;
 Handle Spawn(const GroundCrack& d) noexcept;
 bool Move(Handle h,const float pos[3]) noexcept;   // a ribbon: its next point (the thing it follows, each frame)
 bool SetBeam(Handle h,const float from[3],const float to[3]) noexcept;
+bool SetNormal(Handle h,const float normal[3]) noexcept;   // a rune disc's facing (turned with its owner)
 bool Release(Handle h) noexcept;
 bool Kill(Handle h) noexcept;
 // A fixed gallery of every kind (GpuFxTest's anchor, a debug caller): at `at`, laid out along `right` (horizontal).

@@ -55,6 +55,10 @@ bool SetBeam(Handle h,const float from[3],const float to[3]) noexcept {
     Exclusive g(&setLock);
     return set && set->SetBeam(h,from,to);
 }
+bool SetNormal(Handle h,const float normal[3]) noexcept {
+    Exclusive g(&setLock);
+    return set && set->SetNormal(h,normal);
+}
 bool Release(Handle h) noexcept {
     Exclusive g(&setLock);
     return set && set->Release(h);

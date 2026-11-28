@@ -162,6 +162,49 @@ inline V3 RingAt(V3 origin,V3 home,float yaw,int frame) noexcept {
     return Add(Mul(far,1.0f-k),Mul(Add(home,up),k));
 }
 
+// ---- the ring's flight (M3): RingAt's path until it meets the fixed map, then straight back to the hand ----
+// The runtime casts each frame's path (prev -> at) against the map (heli.h MapFixedRay) and tells a hit (RingStopped):
+// out (or circling) the ring stops there and flies back in kRingReturn frames; met again on its way back, it ends there
+// (the marks burst). Its cuts and marks are worth the arm's damage at the throw (`base`), whatever is in hand later.
+// The same flight on a peer's machine (shown only) with its own ray: the map is the same there.
+constexpr int kRingReturn=20;
+struct RingFlight {
+    int frame=-1;                 // frames flown (-1: in the hand)
+    V3 from{}; float yaw=0.0f;    // where and which way it was thrown
+    int stopped=-1; V3 stop{};    // the frame it met the map and where (-1: it has not)
+    bool end=false;               // met the map again on its way back: back at the next step
+    float base=0.0f;              // the arm's AmmoDamage at the throw
+    bool Flying() const noexcept { return frame>=0; }
+};
+inline void Throw(RingFlight& r,V3 from,float yaw,float base) noexcept {
+    r=RingFlight{};r.frame=0;r.from=from;r.yaw=yaw;r.base=base;
+}
+inline V3 FlightAt(const RingFlight& r,V3 home,int frame) noexcept {
+    if(r.stopped<0 || frame<r.stopped)return RingAt(r.from,home,r.yaw,frame);
+    const float k=std::fmin(1.0f,static_cast<float>(frame-r.stopped)/static_cast<float>(kRingReturn));
+    return Add(Mul(r.stop,1.0f-k),Mul(Add(home,{0.0f,1.2f,0.0f}),k));
+}
+// The frame it is back in the hand (from the throw).
+inline int FlightEnd(const RingFlight& r) noexcept { return r.stopped<0 ? kRingFrames : r.stopped+kRingReturn; }
+// Frames until it is back (0: in the hand).
+inline int FlightLeft(const RingFlight& r) noexcept { return r.frame<0 ? 0 : r.end ? 1 : FlightEnd(r)-r.frame; }
+struct RingStep { bool out=false; V3 at{},prev{}; bool back=false; };
+// One frame of the flight: where it is now and was (its path to cut along); `back` once it is in the hand again.
+inline RingStep Advance(RingFlight& r,V3 home) noexcept {
+    RingStep s;
+    if(r.frame<0)return s;
+    ++r.frame;
+    s.out=true;s.prev=FlightAt(r,home,r.frame-1);s.at=FlightAt(r,home,r.frame);
+    if(r.end || r.frame>=FlightEnd(r)){s.back=true;r.frame=-1;}
+    return s;
+}
+// The map met at `at` this frame, along the path Advance gave (the cuts only up to there).
+inline void RingStopped(RingFlight& r,V3 at) noexcept {
+    if(r.frame<0)return;
+    if(r.stopped<0){r.stopped=r.frame;r.stop=at;}
+    else r.end=true;
+}
+
 // ---- the arrays (R3): the Big Dipper behind the shoulders, turned with the yaw ----
 inline V3 ArrayOffset(int i,float yaw) noexcept {
     constexpr float kDipper[kArraysMost][2]={{-2.4f,0.6f},{-1.6f,0.9f},{-0.8f,0.8f},{0.0f,0.6f},{0.6f,0.2f},{1.6f,0.4f},{1.8f,1.4f}};
@@ -213,6 +256,7 @@ struct Out {
     bool ringThrown=false;   // the ring left this frame (from `ringFrom`, `ringYaw`)
     V3 ringFrom{}; float ringYaw=0.0f;
     bool ringOut=false; V3 ringAt{},ringPrev{};   // the ring's place this frame and the last (cut who it passes)
+    float ringBase=0.0f;     // while out and when back: the arm's damage at the throw (its cuts' and marks')
     bool ringReady=false;    // M3: the hold reached kRingHold (the ring formed in the hands)
     int twin=0;              // M3: a twin cut this frame (1, 2 in turn; 0 none)
     bool ringBack=false;     // the ring is back: burst the marks
@@ -236,7 +280,7 @@ struct Machine {
     bool held=false,second=false;   // last frame's
     V3 dashDir{}; float dashSpeed=0.0f;
     float startY=0.0f,drained=0.0f;
-    int ringFrame=-1; V3 ringFrom{}; float ringYaw=0.0f;
+    RingFlight ring;                // M3's ring (runtime: RingStopped when it meets the map)
     int rounds=kFireflyRounds,cool=0,reload=0;
     int arrays=0;
     int twin=0;                     // M3's last twin cut
@@ -265,11 +309,10 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
     const V3 look=LookDir(f.pitch,f.yaw);
 
     // The ring flies on whatever is in hand now.
-    if(m.ringFrame>=0) {
-        ++m.ringFrame;
-        o.ringOut=true;o.ringAt=RingAt(m.ringFrom,f.pos,m.ringYaw,m.ringFrame);
-        o.ringPrev=RingAt(m.ringFrom,f.pos,m.ringYaw,m.ringFrame-1);
-        if(m.ringFrame>=kRingFrames){o.ringBack=true;m.ringFrame=-1;}
+    if(m.ring.Flying()) {
+        o.ringBase=m.ring.base;
+        const RingStep r=Advance(m.ring,f.pos);
+        o.ringOut=r.out;o.ringAt=r.at;o.ringPrev=r.prev;o.ringBack=r.back;
     }
     // A switch of arm ends what the last one was doing (a dash, a fall keep their velocity: the game's own from here).
     if(f.inHand!=m.arm) {
@@ -342,9 +385,9 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
     case Arm::stars:
         if(m.phase==Phase::idle && pressed){m.phase=Phase::ringHold;m.frames=0;m.twin=m.twin%2+1;o.twin=m.twin;}
         if(m.phase!=Phase::ringHold)break;
-        if(f.held){if(++m.frames==kRingHold && m.ringFrame<0)o.ringReady=true;break;}
-        if(m.frames>=kRingHold && m.ringFrame<0) {
-            m.ringFrame=0;m.ringFrom=f.pos;m.ringYaw=f.yaw;
+        if(f.held){if(++m.frames==kRingHold && !m.ring.Flying())o.ringReady=true;break;}
+        if(m.frames>=kRingHold && !m.ring.Flying()) {
+            Throw(m.ring,f.pos,f.yaw,f.base);
             o.ringThrown=true;o.ringFrom=f.pos;o.ringYaw=f.yaw;
         }
         detail::Idle(m);

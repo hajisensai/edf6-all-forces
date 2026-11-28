@@ -112,7 +112,7 @@ void Stars() {
     rb::Out o=HoldRelease(m,f,rb::kRingHold-1);
     Check(!o.ringThrown,"short hold: the stock dance only");
     o=HoldRelease(m,f,rb::kRingHold);
-    Check(o.ringThrown && m.ringFrame==0,"thrown");
+    Check(o.ringThrown && m.ring.frame==0 && m.ring.base==f.base,"thrown, worth the arm in hand then");
     int out=0,hits=0;bool back=false;
     for(int i=0;i<rb::kRingFrames+5 && !back;++i){o=rb::Step(m,f);out+=o.ringOut;hits+=o.strikes;back=o.ringBack;}
     Check(back && out==rb::kRingFrames,"back after its flight");
@@ -123,6 +123,30 @@ void Stars() {
     Check(Near(start.x,0.0f) && Near(start.z,0.0f),"leaves from the thrower");
     Check(Near(rb::Len({mid.x,0.0f,mid.z}),rb::kRingReach),"circles at its reach");
     Check(Near(end.x,5.0f) && Near(end.z,0.0f),"comes back to where the thrower is now");
+    // Its cuts keep the throw's damage whatever is in hand later.
+    rb::Machine w;rb::Frame g=Base(rb::Arm::stars);g.base=100.0f;
+    HoldRelease(w,g,rb::kRingHold);
+    g.inHand=rb::Arm::daybreak;g.base=10.0f;
+    o=rb::Step(w,g);
+    Check(o.ringOut && o.ringBase==100.0f,"the cuts' damage is the throw's");
+    // The map stops it: back from there in kRingReturn frames, ended if met again on the way back.
+    rb::RingFlight r;rb::Throw(r,{0,0,0},0.0f,50.0f);
+    rb::RingStep st{};
+    for(int i=0;i<5;++i)st=rb::Advance(r,{0,0,0});
+    const rb::V3 wall=st.at;
+    rb::RingStopped(r,wall);
+    Check(r.stopped==5 && rb::FlightLeft(r)==rb::kRingReturn,"stopped: back in kRingReturn frames");
+    st=rb::Advance(r,{0,0,0});
+    Check(Near(st.prev.z,wall.z) && st.at.z<wall.z,"flies back from the wall");
+    int frames=1;
+    while(!st.back && frames<200){st=rb::Advance(r,{0,0,0});++frames;}
+    Check(st.back && frames==rb::kRingReturn && Near(st.at.z,0.0f),"back in the hand");
+    rb::RingFlight e;rb::Throw(e,{0,0,0},0.0f,50.0f);
+    for(int i=0;i<3;++i)rb::Advance(e,{0,0,0});
+    rb::RingStopped(e,{0,1.2f,2.0f});
+    rb::Advance(e,{0,0,0});
+    rb::RingStopped(e,{0,1.2f,1.5f});
+    Check(rb::Advance(e,{0,0,0}).back && !e.Flying(),"met again on its way back: ends");
     rb::Marks k;
     Check(k.Add(3) && k.Add(4) && !k.Add(3) && !k.Add(0) && k.count==2,"marks: each once");
     const rb::Strike b0=rb::MarkBurst(rb::Arm::stars,0,{0,0,0},100.0f),b2=rb::MarkBurst(rb::Arm::stars,2,{0,0,0},100.0f);

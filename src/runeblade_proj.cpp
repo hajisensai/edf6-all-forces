@@ -30,11 +30,14 @@ struct Flying {
 struct ArraySet { WeakRef owner{}; sh::Handle rune[kArraysMost]{},star[kArraysMost]{}; int count=0; };
 struct Ring { WeakRef owner{}; sh::Handle disc=0,glow=0,trail=0; int left=0; };
 struct MarkOn { WeakRef enemy{}; V3 offset{}; sh::Handle h=0; int left=0; };
+// An R3 bolt's mark: its burst kBoltMarkDelay frames on, where its enemy is then (the thrower's damage; 0: a peer's look).
+struct BoltMarkOn { WeakRef owner{},enemy{}; V3 offset{}; sh::Handle h=0; int left=0; float damage=0.0f; };
 
 std::vector<Flying> bolts;
 std::vector<ArraySet> arrays;
 std::vector<Ring> rings;
 std::vector<MarkOn> marks;
+std::vector<BoltMarkOn> boltMarks;
 ULONGLONG lastFrame=0;
 bool spawnFailedLogged=false,blastFailedLogged=false;
 
@@ -60,6 +63,7 @@ template<class D> sh::Handle Spawn(const D& d) noexcept {
 }
 void Move(sh::Handle h,V3 p) noexcept { if(h){const float a[3]={p.x,p.y,p.z};sh::Move(h,a);} }
 void Drop(sh::Handle& h) noexcept { if(h){sh::Release(h);h=0;} }
+void Face(sh::Handle h,V3 n) noexcept { if(h){const float a[3]={n.x,n.y,n.z};sh::SetNormal(h,a);} }
 V3 PosOf(const void* o) noexcept {
     const float* p=reinterpret_cast<const float*>(static_cast<const unsigned char*>(o)+kPosition);
     return {p[0],p[1],p[2]};
@@ -70,18 +74,35 @@ float YawOf(const void* o) noexcept {
 }
 bool Present(const WeakRef& r) noexcept { return r && objref::Exists(r); }
 
-// A bolt's burst at `at`: the thrower's damage (0 on a peer's machine: the explosion's look only), the hit's rune.
-void Burst(Flying& f,V3 at) noexcept {
-    const Hit h{at,kBoltBurst,f.damage,Arm::septenary,Effect::bolt,0};
-    if(Present(f.owner)) {
+// A bolt's burst at `at`: the thrower's area hit (a quiet blast: no stock explosion; none on a peer's machine, its damage 0),
+// the hit's rune on every machine.
+void Burst(const WeakRef& owner,float damage,V3 at) noexcept {
+    const Hit h{at,kBoltBurst,damage,Arm::septenary,Effect::bolt,0};
+    if(damage>0.0f && Present(owner)) {
         const float p[3]={at.x,at.y,at.z};
-        if(!edf41c::Blast(f.owner.Obj(),p,kBoltBurst,f.damage) && !blastFailedLogged) {
+        if(!edf41c::QuietBlast(owner.Obj(),p,kBoltBurst,damage) && !blastFailedLogged) {
             blastFailedLogged=true;
             Log("RUNEBLADE R3's burst (GrenadeBullet01) was not made: the bolts do nothing");
         }
     }
     fx::OnHit(h);
+}
+// The bolt ends on `enemy` (marked: its burst later, where it is then) or on the map (null: its burst now).
+void EndBolt(Flying& f,V3 at,const void* enemy) noexcept {
     f.b.live=false;
+    if(!enemy){Burst(f.owner,f.damage,at);return;}
+    BoltMarkOn m;m.owner=f.owner;m.enemy=ObjRef::Of(enemy);m.offset=Add(at,Mul(PosOf(enemy),-1.0f));
+    m.left=kBoltMarkDelay;m.damage=f.damage;
+    m.h=Spawn(BoltMark(at,static_cast<int>(boltMarks.size())));
+    boltMarks.push_back(std::move(m));
+}
+void StepBoltMark(BoltMarkOn& m) noexcept {
+    if(!Present(m.enemy)){Drop(m.h);m.left=0;return;}   // gone (dead, deleted) before its burst: none, as M5's marks
+    const V3 at=Add(PosOf(m.enemy.ObjPtr()),m.offset);
+    Move(m.h,at);
+    if(--m.left>0)return;
+    Drop(m.h);
+    Burst(m.owner,m.damage,at);
 }
 
 void FlyBolt(Flying& f) noexcept {
@@ -97,21 +118,21 @@ void FlyBolt(Flying& f) noexcept {
     }
     const V3 prev=proj::StepBolt(f.b,aim);
     // The first enemy along the frame's path, else the map.
-    float first=-1.0f;V3 at{};
+    float first=-1.0f;V3 at{};const void* struck=nullptr;
     const V3 d=Add(f.b.pos,Mul(prev,-1.0f));
     const float len=Len(d);
     for(const Point& p:enemies) {
         if(!Touches(prev,f.b.pos,p.at,kBoltReach))continue;
         const float t=Dot(Add(p.at,Mul(prev,-1.0f)),Unit(d));
-        if(first<0.0f || t<first){first=t<0.0f ? 0.0f : t;at=p.at;}
+        if(first<0.0f || t<first){first=t<0.0f ? 0.0f : t;at=p.at;struck=p.obj;}
     }
     if(len>1e-4f && MapRayReady()) {
         const float a[3]={prev.x,prev.y,prev.z},b[3]={f.b.pos.x,f.b.pos.y,f.b.pos.z};
         float hit[3];
         const float m=MapFixedRay(a,b,hit);
-        if(m>=0.0f && (first<0.0f || m<first)){first=m;at={hit[0],hit[1],hit[2]};}
+        if(m>=0.0f && (first<0.0f || m<first)){first=m;at={hit[0],hit[1],hit[2]};struck=nullptr;}
     }
-    if(first>=0.0f){Move(f.head,at);Move(f.trail,at);Burst(f,at);}
+    if(first>=0.0f){Move(f.head,at);Move(f.trail,at);EndBolt(f,at,struck);}
     else {Move(f.head,f.b.pos);Move(f.trail,f.b.pos);}
     if(!f.b.live){Drop(f.head);Drop(f.trail);}
 }
@@ -120,7 +141,9 @@ void StepArrays(ArraySet& a) noexcept {
     if(!Present(a.owner)){for(int i=0;i<kArraysMost;++i){Drop(a.rune[i]);Drop(a.star[i]);}a.count=0;return;}
     const void* o=a.owner.ObjPtr();
     const V3 pos=PosOf(o);const float yaw=YawOf(o);
-    for(int i=0;i<a.count;++i){const V3 at=Add(pos,ArrayOffset(i,yaw));Move(a.rune[i],at);Move(a.star[i],at);}
+    // The circles stand round the owner and face where it looks: each disc's normal turned with its yaw (ArrayRune's).
+    const V3 facing=Flat(yaw);
+    for(int i=0;i<a.count;++i){const V3 at=Add(pos,ArrayOffset(i,yaw));Move(a.rune[i],at);Face(a.rune[i],facing);Move(a.star[i],at);}
 }
 ArraySet* FindArrays(const void* o) noexcept { for(ArraySet& a:arrays)if(a.owner.Is(o))return &a; return nullptr; }
 Ring* FindRing(const void* o) noexcept { for(Ring& r:rings)if(r.owner.Is(o) && r.left>0)return &r; return nullptr; }
@@ -154,11 +177,13 @@ void Step() noexcept {
             if(!Present(m.enemy) || --m.left<=0){Drop(m.h);m.left=0;continue;}
             Move(m.h,Add(PosOf(m.enemy.ObjPtr()),m.offset));
         }
+        for(BoltMarkOn& m:boltMarks)if(m.left>0)StepBoltMark(m);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
     Prune(bolts,[](const Flying& f){return !f.b.live;});
     Prune(arrays,[](const ArraySet& a){return a.count<=0;});
     Prune(rings,[](const Ring& r){return r.left<=0;});
     Prune(marks,[](const MarkOn& m){return m.left<=0;});
+    Prune(boltMarks,[](const BoltMarkOn& m){return m.left<=0;});
 }
 
 void Reset() noexcept {
@@ -166,7 +191,8 @@ void Reset() noexcept {
     for(ArraySet& a:arrays)for(int i=0;i<kArraysMost;++i){Drop(a.rune[i]);Drop(a.star[i]);}
     for(Ring& r:rings)EndRing(r);
     for(MarkOn& m:marks)Drop(m.h);
-    bolts.clear();arrays.clear();rings.clear();marks.clear();sides.clear();
+    for(BoltMarkOn& m:boltMarks)Drop(m.h);
+    bolts.clear();arrays.clear();rings.clear();marks.clear();boltMarks.clear();sides.clear();
 }
 
 void Arrays(const void* owner,int count) noexcept {

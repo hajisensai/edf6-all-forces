@@ -8,11 +8,11 @@
 //    the smoothed look +0x1240 (pitch) / +0x1244 (yaw), the trigger +0xD70, frames off the ground +0x1264 (> 0: in the
 //    air), the weapons +0x1950 (count +0x1960; the one in hand has +0x13E set), a weapon's held secondary trigger +0x13C and
 //    its AmmoDamage +0x89C; the arms of the slots from the game status (wequip::ReadEquipped, player 0, class 5).
-//  - What it does: the strikes become area hits (edf41c::Blast: a still GrenadeBullet01 of the strike's radius, owned by the
-//    player, so the kill and its credit are theirs), the velocity is written to +0x6B0, the ether paid (runeblade_ether.h),
+//  - What it does: the strikes become area hits (edf41c::QuietBlast: a still GrenadeBullet01 of the strike's radius, owned
+//    by the player, so the kill and its credit are theirs; its stock explosion not drawn, only our rune: runeblade_fx.h), the velocity is written to +0x6B0, the ether paid (runeblade_ether.h),
 //    the bolts and Firefly's rounds fired as LaserBullet02 (edf41c::Fire).
 //  - Online: the player's machine deals the damage (online_authority.h ShotCounts: a round of a player of this machine counts
-//    here); every strike, ring and bolt goes to every peer (ZWRM), who shows it with damage 0 owned by that player's copy.
+//    here); every strike, ring and bolt goes to every peer (ZWRM), who draws its rune (no bullet there: no damage).
 //  - The effects (runeblade_fx.h): each strike, hit and bolt drawn where it is made or shown, the moments no strike carries
 //    (M2's charge, M4's fall, M5's stance and marks, M1's cuts, R1's rounds) told to the peers as ZWRM cues.
 //  - M3's ring and R3's bolts (runeblade_proj.h): the ring's path is the logic's, its cuts here (each enemy its path passes,
@@ -111,7 +111,7 @@ struct Local {
 Local me;
 
 // ---- the peers' (shown) ----
-struct RemoteRing { bool used=false; int slot=-1,frame=0; rb::V3 from{}; float yaw=0.0f; };
+struct RemoteRing { bool used=false; int slot=-1; rb::RingFlight flight; };
 rb::Queue<64> remoteQ;
 RemoteRing rings[kRemoteRings];
 
@@ -123,7 +123,7 @@ void* PlayerOfSlot(int slot) noexcept {
 }
 void BlastAt(void* owner,const rb::Hit& h,float damage) noexcept {
     const float at[3]={h.at.x,h.at.y,h.at.z};
-    if(!edf41c::Blast(owner,at,h.radius,damage) && !me.blastFailed) {
+    if(!edf41c::QuietBlast(owner,at,h.radius,damage) && !me.blastFailed) {
         me.blastFailed=true;
         Log("RUNEBLADE the area hit (GrenadeBullet01) was not made: the arms' hits do nothing");
     }
@@ -141,6 +141,16 @@ void FireBolt(void* owner,rb::V3 from,rb::V3 dir,float speed,float size,int life
     edf41c::Fire(owner,m,b);
 }
 
+// Whether M3's ring meets the fixed map (terrain, buildings: heli.h MapFixedRay) along its frame's path a -> b; `hit`: where.
+bool RingWall(rb::V3 a,rb::V3 b,rb::V3* hit) noexcept {
+    const rb::V3 d{b.x-a.x,b.y-a.y,b.z-a.z};
+    if(rb::Len(d)<1e-4f || !MapRayReady())return false;
+    const float pa[3]={a.x,a.y,a.z},pb[3]={b.x,b.y,b.z};
+    float h[3];
+    if(MapFixedRay(pa,pb,h)<0.0f)return false;
+    *hit={h[0],h[1],h[2]};
+    return true;
+}
 // One cut of M3's ring at the enemy's lock point.
 rb::Strike RingCutStrike(rb::V3 at,float base) noexcept {
     rb::Strike c;c.arm=rb::Arm::stars;c.effect=rb::Effect::ring;c.from=at;c.radius=1.5f;c.damage=base*rb::proj::kRingCut;
@@ -332,15 +342,18 @@ void Drive(unsigned char* s) noexcept {
         if(InSession()){zwrb::Msg m;m.kind=zwrb::Kind::ring;m.s.arm=rb::Arm::stars;m.s.from=o.ringFrom;m.yaw=o.ringYaw;if(MyRef(s,m.player))Send(m);}
     }
     if(o.ringOut) {
-        rb::proj::RingMove(s,o.ringAt);
-        RingScan k;k.prev=o.ringPrev;k.at=o.ringAt;
+        // The fixed map stops it (it comes back from there, or ends there on its way back): cut only up to the wall.
+        rb::V3 at=o.ringAt;
+        if(RingWall(o.ringPrev,o.ringAt,&at))rb::RingStopped(me.m.ring,at);
+        rb::proj::RingMove(s,at);
+        RingScan k;k.prev=o.ringPrev;k.at=at;
         const int start=me.ringMarks.count;
         VisitEnemiesOf(team,&RingCut,&k);
-        const int left=me.m.ringFrame>=0 ? rb::kRingFrames-me.m.ringFrame : 0;
+        const int left=rb::FlightLeft(me.m.ring);
         for(int j=0;j<k.n;++j) {
             const int i=start+j;
             if(i>=rb::kMarksMost)break;
-            Strike(s,RingCutStrike(k.where[j],f.base),f.yaw);
+            Strike(s,RingCutStrike(k.where[j],o.ringBase),f.yaw);
             const void* enemy=k.cut[j];
             const float* ep=reinterpret_cast<const float*>(static_cast<const unsigned char*>(enemy)+kPosition);
             me.ringFollow[i].obj=ObjRef::Of(enemy);
@@ -362,7 +375,7 @@ void Drive(unsigned char* s) noexcept {
                 const float* ep=reinterpret_cast<const float*>(m.obj.Obj()+kPosition);
                 at={ep[0]+m.offset.x,ep[1]+m.offset.y,ep[2]+m.offset.z};
             }
-            Strike(s,rb::MarkBurst(rb::Arm::stars,i,at,f.base),f.yaw);
+            Strike(s,rb::MarkBurst(rb::Arm::stars,i,at,o.ringBase),f.yaw);
             m.obj=WeakRef{};
         }
         me.ringMarks.Clear();
@@ -451,8 +464,30 @@ bool DriveGuarded(unsigned char* s) noexcept {
     __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
+// R3's own weapon (a HomingShoot row) must not fire: its bolts are the plugin's. The stock frame 0x550C30 runs the weapon
+// sets' loop 0x59ABB0 (call at 0x550C3C), which pulls a set's trigger (weapon +0x139 = 1, 0x59ADFB) only while the
+// soldier's fire key +0xD70+set is down (0x59ADE9); the player's input map 0x570757 (Think, before this slot) writes the
+// key afresh each frame (docs/npc-mobility-re.md §1). So for the local RuneBlade with R3 in hand the key is hidden from
+// the stock frame and put back after it: the weapon never fires (nothing to replay on a peer either), Drive still reads it.
+unsigned char* HideR3Trigger(void* self,unsigned char& was) noexcept {
+    const void* vt=soldier::zwVtables[1];
+    if(!vt || !self || *static_cast<const void* const*>(self)!=vt)return nullptr;
+    auto* s=static_cast<unsigned char*>(self);
+    if(s!=me.soldier || s!=PlayerHuman() || !Cfg().enabled)return nullptr;
+    __try {
+        const int hand=SlotInHand(s);
+        if(hand<0 || hand>=3 || me.slot[hand]!=rb::Arm::septenary)return nullptr;
+        was=s[kTrigger];
+        s[kTrigger]=0;
+        return s+kTrigger;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+
 void __fastcall FrameHook(void* self,void* a,void* b,void* c) noexcept {
+    unsigned char held=0;
+    unsigned char* const hidden=HideR3Trigger(self,held);
     reinterpret_cast<FrameFn>(nextFrame)(self,a,b,c);
+    if(hidden)*hidden=held;
     const void* vt=soldier::zwVtables[1];
     if(!vt || !self || *static_cast<const void* const*>(self)!=vt)return;
     auto* s=static_cast<unsigned char*>(self);
@@ -462,11 +497,7 @@ void __fastcall FrameHook(void* self,void* a,void* b,void* c) noexcept {
 }
 
 // ---- the channel ----
-void ShowGuarded(const rb::Hit& h) noexcept {
-    __try { if(void* owner=PlayerOfSlot(static_cast<int>(h.owner)))BlastAt(owner,h,0.0f); }
-    __except(EXCEPTION_EXECUTE_HANDLER) {}
-    rb::fx::OnHit(h);
-}
+void ShowGuarded(const rb::Hit& h) noexcept { rb::fx::OnHit(h); }
 // A peer's cue (runeblade_melee_net.h Cue): drawn round its player's copy.
 void ShowCue(const zwrb::Msg& m,const void* soldier) noexcept {
     switch(m.cue) {
@@ -500,9 +531,12 @@ void FlyRemoteRings() noexcept {
         if(!r.used)continue;
         void* owner=PlayerOfSlot(r.slot);
         if(!owner){r.used=false;continue;}
-        if(++r.frame>rb::kRingFrames){rb::proj::RingEnd(owner);r.used=false;continue;}
         const float* p=reinterpret_cast<const float*>(static_cast<unsigned char*>(owner)+kPosition);
-        rb::proj::RingMove(owner,rb::RingAt(r.from,{p[0],p[1],p[2]},r.yaw,r.frame));
+        const rb::RingStep k=rb::Advance(r.flight,{p[0],p[1],p[2]});
+        if(k.back){rb::proj::RingEnd(owner);r.used=false;continue;}
+        rb::V3 at=k.at;
+        if(RingWall(k.prev,k.at,&at))rb::RingStopped(r.flight,at);
+        rb::proj::RingMove(owner,at);
     }
 }
 void FlyRemoteRingsGuarded() noexcept {
@@ -526,7 +560,7 @@ bool Receive(std::uint32_t,const char* puid,const void* bytes,std::size_t size,s
         if(remoteQ.Push(m.s,static_cast<std::uint32_t>(who.slot)))rb::fx::OnStrike(m.s,who.player.obj,std::atan2(-m.s.dir.z,m.s.dir.x));
         break;
     case zwrb::Kind::ring: {
-        for(RemoteRing& r:rings)if(!r.used){r.used=true;r.slot=who.slot;r.frame=0;r.from=m.s.from;r.yaw=m.yaw;break;}
+        for(RemoteRing& r:rings)if(!r.used){r.used=true;r.slot=who.slot;rb::Throw(r.flight,m.s.from,m.yaw,0.0f);break;}
         const float* p=reinterpret_cast<const float*>(static_cast<const unsigned char*>(who.player.obj)+kPosition);
         rb::proj::RingStart(who.player.obj,rb::RingAt(m.s.from,{p[0],p[1],p[2]},m.yaw,0));
         break;
@@ -576,6 +610,7 @@ bool InstallRuneBladeMelee() noexcept {
     if(!edf::ChainVtableSlot(slot,reinterpret_cast<void*>(&FrameHook),&nextFrame))return false;
     installed=true;
     rb::fx::Install();
+    if(!edf41c::InstallQuietBlasts())Log("RUNEBLADE the quiet area hit is not in: the arms' hits do nothing");
     Log("RUNEBLADE arms in: AssultSoldier frame chained (M1-M5, R2, R3)");
     return true;
 }
