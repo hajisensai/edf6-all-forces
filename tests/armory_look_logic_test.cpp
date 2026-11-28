@@ -1,12 +1,14 @@
-// 整备「外观」页（src/armory_look_logic.h）离线测试：在框架（armory_logic.h）里用键盘 / 鼠标驱动，假的游戏侧。
+// 整备「外观」（src/armory_look_logic.h 的 LookEdit、src/look_view_logic.h 的 LookView / LookCards）离线测试：假的游戏侧。
 // 覆盖：GameStatus 偏移（与原版 0x882790 / 0x8817A3 / 0x8AD5DC 同一套）、色块 ARGB 换算、选项表（解锁 / 未解锁 /
-// EDF4.1）、行值与 ◆、换行时光标落到现在的选择、确认键立即写外观 / 配色（写的是本兵种现在穿的外观那一块）、
-// 没写成时提示、新兵种 4 / 5 的页、3D 预览只在当前兵种留洞、未就绪、以及随机操作下的不变式。
-#include "../src/armory_look_logic.h"
+// EDF4.1）、行值与 ◆、写外观 / 配色（写的是本兵种现在穿的外观那一块）、没写成时提示、新兵种 4 / 5、未就绪；
+// 抽屉 LookView：按键移动 / 选择 / 换上、LT RT 换兵种、底栏键、3D 预览的洞、Build；卡片 LookCards：Count / CardLine / Swatches；
+// 以及随机操作下的不变式。
+#include "../src/look_view_logic.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
+#include <iterator>
 #include <random>
 #include <string>
 #include <vector>
@@ -20,6 +22,7 @@ void Check(bool ok,const char* why) {
 using namespace crew;
 using namespace crew::armory;
 using namespace crew::armory::look;
+namespace lv=crew::armory::lookview;
 
 struct Pick { int cls,outfit,ch,idx; };
 
@@ -77,47 +80,42 @@ Texts MakeTexts() {
     t.name=L"外观";
     t.outfit=L"外观";t.primary=L"主色";t.secondary=L"副色";
     t.mission=L"随任务";t.numbered=L"外观 %d";t.colour=L"颜色 %d";t.edf41=L"EDF4.1 外观";
-    t.locked=L"未解锁";t.failed=L"没写成";t.notReady=L"未载入";t.previewOther=L"只显示当前兵种";
+    t.locked=L"未解锁";t.failed=L"没写成";t.notReady=L"未载入";t.previewOther=L"只显示当前兵种";t.previewOff=L"预览关";
+    t.hub=L"出击准备";t.hintRow=L"行";t.hintPick=L"选项";t.hintUse=L"换上";t.hintClass=L"兵种";t.hintBack=L"关闭";
     return t;
 }
 
 struct Rig {
     FakeGame game;
     Texts texts=MakeTexts();
-    LookPage page;
-    Page* pages[1]{&page};
-    State s;
-    Presets ps;
-    Words w;
+    LookEdit edit;
+    lv::LookView view;
+    lv::LookCards cards;
     Input in;
-    Rig() {
-        page.Attach(&game,&texts);
-        Open(s,in);
-        Frame();
+    int cls=0;
+    explicit Rig(bool previewOn=true) {
+        edit.Attach(&game,&texts);
+        view.Attach(&edit,previewOn);
+        cards.Attach(&edit);
+        view.Open(0,cls);
     }
-    Effects Frame() { return Step(s,pages,1,ps,w,in); }
-    Effects Tap(int k) {
-        in.held[k]=true;
-        const Effects fx=Frame();
-        in.held[k]=false;
-        Frame();
-        return fx;
+    bool Frame(int key=-1) {
+        nav::DrawerKeys k;
+        k.in=&in;k.cls=cls;
+        if(key>=0)k.press[key]=true;
+        return view.Frame(k);
     }
-    Line RowL(int row) { Line l; page.RowLine(s.pos.sub,row,&l); return l; }
-    Line ItemL(int i) { Pos p=s.pos;p.item=i; Line l; page.ItemLine(p,&l); return l; }
-    std::wstring Item(int i) { return ItemL(i).label; }
-    // 列表列选第 row 行，进中间列。
-    void Enter(int row) {
-        while(s.column>0)Tap(kCancel);
-        while(s.pos.row<row)Tap(kDown);
-        while(s.pos.row>row)Tap(kUp);
-        Tap(kRight);
-    }
-    void MoveTo(int item) {
-        while(s.pos.item<item)Tap(kDown);
-        while(s.pos.item>item)Tap(kUp);
-    }
+    bool Tap(int key) { return Frame(key); }
+    Line RowL(int c,int row) { Line l; edit.RowLine(c,row,&l); return l; }
+    Line ItemL(int c,int row,int i) { Line l; edit.ItemLine(c,row,i,&l); return l; }
+    std::wstring Item(int c,int row,int i) { return ItemL(c,row,i).label; }
+    std::wstring Value(int c,int row) { return RowL(c,row).value; }
 };
+
+bool Said(const Layer& l,const wchar_t* s) {
+    for(int i=0;i<l.nt;++i)if(std::wcscmp(l.texts[i].s,s)==0)return true;
+    return false;
+}
 
 void Offsets() {
     // 0x882790：选中号在 +0x7070 + ((cls*4+outfit)*2+ch)*0xC4；0x8817A3：色块 idx*0x10；玩家 stride 0x3E60
@@ -161,135 +159,222 @@ void OptionTables() {
 
 void RowsAndValues() {
     Rig r;
-    Check(r.page.Subs()==6,"6 class pages");
-    Check(r.page.Rows(0)==3,"three rows");
-    Line l=r.RowL(0);
+    Check(r.edit.Classes()==6 && r.edit.Rows(0)==3 && r.edit.Rows(5)==3 && r.edit.Rows(6)==0 && r.edit.Rows(-1)==0,
+          "six classes, three rows each");
+    Line l=r.RowL(0,0);
     Check(std::wstring(l.value)==L"随任务","outfit value: mission");
-    l=r.RowL(1);
+    l=r.RowL(0,1);
     Check(std::wstring(l.value)==L"颜色 2" && l.chip==Argb(r.game.pal[0][1].rgba[0][1]),
           "primary of the worn (mission -> 1) outfit");
     r.game.classes=4;
-    r.page.Refresh();
-    Check(r.page.Subs()==4,"4 stock classes when the game has 4");
+    r.edit.Refresh();
+    Check(r.edit.Classes()==4 && r.edit.Rows(4)==0,"4 stock classes when the game has 4");
     r.game.classes=-1;
-    r.page.Refresh();
-    Check(r.page.Subs()==4,"unknown: 4");
+    r.edit.Refresh();
+    Check(r.edit.Classes()==4,"unknown: 4");
 }
 
 void PickOutfit() {
     Rig r;
-    r.Enter(0);
-    Check(r.s.column==1 && r.s.pos.item==0,"cursor on the mission option");
-    Check(r.Item(0)==L"\x25C6随任务" && r.Item(3)==L"外观 3" && r.Item(5)==L"EDF4.1 外观","outfit items");
-    r.MoveTo(3);
-    r.Tap(kConfirm);
+    Check(r.edit.Items(0,0)==6 && r.edit.Current(0,0)==0,"outfit row: 6 options, mission current");
+    Check(r.Item(0,0,0)==L"\x25C6随任务" && r.Item(0,0,3)==L"外观 3" && r.Item(0,0,5)==L"EDF4.1 外观","outfit items");
+    Check(r.ItemL(0,0,3).acts,"item acts");
+    Check(r.edit.Activate(0,0,3),"activate outfit 3");
     Check(r.game.outfits.size()==1 && r.game.outfits[0].outfit==2 && !r.game.outfits[0].edf41,"wrote outfit 2");
-    Check(r.game.outfit==2 && r.Item(3)==L"\x25C6外观 3" && r.s.pos.item==3,"marked, cursor kept");
-    r.Tap(kConfirm);
-    Check(r.game.outfits.size()==1,"the same outfit again: nothing written");
-    r.MoveTo(5);
-    r.Tap(kConfirm);
+    Check(r.game.outfit==2 && r.Item(0,0,3)==L"\x25C6外观 3" && r.edit.Current(0,0)==3,"marked");
+    Check(!r.edit.Activate(0,0,3) && r.game.outfits.size()==1,"the same outfit again: nothing written");
+    Check(!r.edit.Activate(0,0,6) && !r.edit.Activate(0,0,-1),"out of range");
+    Check(r.edit.Activate(0,0,5),"4.1");
     Check(r.game.chosen41 && r.game.outfits.back().edf41,"4.1 chosen");
-    Check(std::wstring(r.RowL(0).value)==L"EDF4.1 外观","row value 4.1");
+    Check(r.Value(0,0)==L"EDF4.1 外观","row value 4.1");
     // 4.1 不在这个兵种（4 载具手）：显示原版外观格
-    r.Tap(kCancel);
-    r.s.pos.sub=4;r.Frame();
-    Check(std::wstring(r.RowL(0).value)==L"外观 3" && r.page.Items(Pos{4,0,0,0})==5,"class 4: no 4.1 option");
+    Check(r.Value(4,0)==L"外观 3" && r.edit.Items(4,0)==5,"class 4: no 4.1 option");
 }
 
 void PickColourWorn() {
     Rig r;
     r.game.outfit=kMission;r.game.mission=2;
-    r.page.Refresh();
-    r.Enter(2);   // 副色
-    Check(r.s.pos.item==2,"cursor on the selected swatch (outfit 2's default)");
-    Check(r.ItemL(2).label==std::wstring(L"\x25C6颜色 3") && r.ItemL(7).chip==Argb(r.game.pal[0][2].rgba[1][7]),
-          "swatch items");
-    r.MoveTo(7);
-    r.Tap(kConfirm);
+    r.edit.Refresh();
+    Check(r.edit.Current(0,2)==2,"current swatch is outfit 2's default");
+    Check(r.Item(0,2,2)==L"\x25C6颜色 3" && r.ItemL(0,2,7).chip==Argb(r.game.pal[0][2].rgba[1][7]),"swatch items");
+    Check(r.edit.Items(0,2)==kSwatches,"12 swatches");
+    Check(r.edit.Activate(0,2,7),"activate swatch");
     Check(r.game.colours.size()==1 && r.game.colours[0].cls==0 && r.game.colours[0].outfit==2 &&
           r.game.colours[0].ch==1 && r.game.colours[0].idx==7,"wrote the worn outfit's secondary");
-    Check(r.game.pal[0][2].selected[1]==7 && std::wstring(r.RowL(2).value)==L"颜色 8","row value follows");
-    r.Tap(kConfirm);
-    Check(r.game.colours.size()==1,"same swatch: nothing written");
-    // 新兵种 5 的配色块
-    r.Tap(kCancel);
-    r.Tap(kSubNext);r.Tap(kSubNext);r.Tap(kSubNext);r.Tap(kSubNext);r.Tap(kSubNext);
-    Check(r.s.pos.sub==5,"class 5 page");
-    r.Enter(1);
-    r.MoveTo(4);
-    r.Tap(kConfirm);
-    Check(r.game.colours.back().cls==5 && r.game.colours.back().outfit==2 && r.game.colours.back().ch==0,
-          "class 5 primary");
+    Check(r.game.pal[0][2].selected[1]==7 && r.Value(0,2)==L"颜色 8","row value follows");
+    Check(!r.edit.Activate(0,2,7) && r.game.colours.size()==1,"same swatch: nothing written");
+    Check(r.edit.Activate(5,1,4),"class 5 primary");
+    Check(r.game.colours.back().cls==5 && r.game.colours.back().outfit==2 && r.game.colours.back().ch==0 &&
+          r.game.colours.back().idx==4,"class 5 primary written");
 }
 
 void Locked() {
     Rig r;
     r.game.unlocked=false;
     r.game.offered41[0]=false;
-    r.page.Refresh();
-    r.Enter(0);
-    Check(r.page.Items(r.s.pos)==2 && r.ItemL(1).dim && !r.ItemL(1).acts && r.Item(1)==L"未解锁","locked line");
-    r.MoveTo(1);
-    r.Tap(kConfirm);
-    Check(r.game.outfits.empty(),"locked line does nothing");
+    r.edit.Refresh();
+    Check(r.edit.Locked() && r.edit.Items(0,0)==1,"locked: mission only");
+    Check(!r.edit.Activate(0,0,1) && r.game.outfits.empty(),"locked: outfit 2 does nothing");
+    r.game.offered41[0]=true;
+    r.edit.Refresh();
+    Check(r.edit.Items(0,0)==2 && r.Item(0,0,1)==L"EDF4.1 外观","locked, 4.1 offered");
+    r.game.unlocked=true;
+    r.edit.Refresh();
+    Check(!r.edit.Locked(),"unlocked");
 }
 
 void Failure() {
     Rig r;
     r.game.fail=true;
-    r.Enter(1);
-    r.MoveTo(5);
-    r.Tap(kConfirm);
+    Check(!r.edit.Activate(0,1,5),"failed write");
     Check(r.game.colours.size()==1 && r.game.pal[0][1].selected[0]==1,"failed: unchanged");
-    Check(std::wcscmp(r.s.note,L"没写成")==0,"failed note shown");
-}
-
-void Preview() {
-    Rig r;
-    skin::Rect hole{};
-    Check(r.page.Hole(r.s.pos,&hole) && hole.y0==skin::layout::Row(2,0).y0,"hole on the current class");
-    Check(r.page.Header(2)==kHeaderDetails,"details header");
-    r.s.pos.sub=1;
-    Check(!r.page.Hole(r.s.pos,&hole),"no hole on another class");
-    static View v;
-    r.Frame();
-    Build(r.s,r.pages,1,r.ps,r.w,&v);
-    bool said=false;
-    for(int i=0;i<v.layer[0].nt;++i)said=said || std::wcscmp(v.layer[0].texts[i].s,L"只显示当前兵种")==0;
-    Check(said,"preview-other said");
+    wchar_t note[kTextMost]{};
+    Check(r.edit.TakeNote(note,kTextMost) && std::wcscmp(note,L"没写成")==0,"failed note");
+    Check(!r.edit.TakeNote(note,kTextMost),"note taken once");
 }
 
 void NotReady() {
     Rig r;
     r.game.ready=false;
-    r.page.Refresh();
-    r.Frame();
-    Check(r.page.Rows(0)==0 && r.s.column==0,"not ready: no rows");
-    skin::Rect hole{};
-    Check(!r.page.Hole(r.s.pos,&hole),"not ready: no hole");
+    r.edit.Refresh();
+    Check(!r.edit.Ready() && r.edit.Rows(0)==0 && !r.edit.CanPreview(0),"not ready: no rows");
     r.game.ready=true;
     r.game.outfit=kMission;r.game.mission=-1;   // 现在穿的读不到：只有外观行
-    r.page.Refresh();
-    Check(r.page.Rows(0)==1,"worn unknown: outfit row only");
+    r.edit.Refresh();
+    Check(r.edit.Rows(0)==1,"worn unknown: outfit row only");
+    std::uint32_t sw[4];
+    Check(r.edit.Swatches(0,sw,4)==0,"no swatches without a palette");
+}
+
+void Preview() {
+    Rig r;
+    Check(r.edit.CanPreview(0) && !r.edit.CanPreview(1),"preview only the current class");
+    skin::Rect hole{};
+    Check(r.view.Hole(&hole) && hole.x0==lv::geo::kHole.x0 && hole.y1==lv::geo::kHole.y1,"hole on the current class");
+    r.cls=1;r.Frame();
+    Check(r.view.Class()==1 && !r.view.Hole(&hole),"no hole on another class");
+    static Layer b;
+    b=Layer{};
+    r.view.Build(&b);
+    Check(Said(b,L"只显示当前兵种") && b.hole.W()==0,"preview-other said, no hole");
+    Rig off(false);
+    Check(!off.view.Hole(&hole),"preview off: no hole");
+    b=Layer{};
+    off.view.Build(&b);
+    Check(Said(b,L"预览关"),"preview-off said");
+    Rig lk;
+    lk.game.unlocked=false;
+    lk.edit.Refresh();
+    b=Layer{};
+    lk.view.Build(&b);
+    Check(Said(b,L"未解锁"),"locked line said");
+}
+
+void ViewKeys() {
+    Rig r;
+    Check(r.view.StepsClass(),"LT / RT step the class");
+    Check(r.view.Row()==0 && r.view.Item()==0 && r.view.Class()==0,"opened on the outfit row, current option");
+    r.Tap(kRight);
+    Check(r.view.Item()==1,"right: next option");
+    r.Tap(kLeft);r.Tap(kLeft);
+    Check(r.view.Item()==5,"left wraps");
+    r.Tap(kDown);
+    Check(r.view.Row()==1 && r.view.Item()==1,"down: next row, cursor on its current swatch");
+    r.Tap(kDown);r.Tap(kDown);
+    Check(r.view.Row()==2,"rows clamp");
+    r.Tap(kUp);
+    Check(r.view.Row()==1,"up");
+    r.Tap(kKeyS);
+    Check(r.view.Row()==2,"S = down");
+    r.Tap(kKeyW);
+    Check(r.view.Row()==1,"W = up");
+    r.Tap(kRight);r.Tap(kRight);
+    Check(r.view.Item()==3,"swatch cursor");
+    r.Tap(kConfirm);
+    Check(r.game.colours.size()==1 && r.game.colours[0].cls==0 && r.game.colours[0].outfit==1 &&
+          r.game.colours[0].ch==0 && r.game.colours[0].idx==3,"confirm writes the primary swatch");
+    Check(r.edit.Current(0,1)==3,"edit follows");
+    r.Tap(kUp);
+    Check(r.view.Row()==0 && r.view.Item()==0,"back to the outfit row");
+    r.Tap(kRight);r.Tap(kRight);r.Tap(kRight);
+    r.Tap(kConfirm);
+    Check(r.game.outfits.size()==1 && r.game.outfits[0].outfit==2,"confirm writes the outfit (item 3 = outfit 2)");
+    // LT / RT：外壳写兵种，抽屉跟着 DrawerKeys::cls
+    r.cls=2;r.Tap(kDown);
+    Check(r.view.Class()==2,"follows the class");
+    Check(!r.Tap(kCancel),"Cancel is the shell's: the view doesn't take it");
+    // 点击一个色块：选中并换上
+    r.in.pointer=true;
+    const skin::Rect t=lv::geo::Tile(1,9);
+    r.in.x=(t.x0+t.x1)/2;r.in.y=(t.y0+t.y1)/2;
+    r.Frame();
+    Check(r.view.Row()==1 && r.view.Item()==9,"hover moves the cursor");
+    Check(r.Tap(kMouseLeft) && r.game.colours.back().cls==2 && r.game.colours.back().ch==0 && r.game.colours.back().idx==9,
+          "click uses the tile");
+    r.in.pointer=false;
+}
+
+void ViewHints() {
+    Rig r;
+    uichrome::Key k[8];
+    int n=r.view.Hints(k,8);
+    Check(n==5 && k[n-1].right && std::wcscmp(k[n-1].label,L"关闭")==0,"five hints, back at the right end");
+    Check(r.view.Hints(k,2)==2,"at most `most`");
+    r.game.ready=false;
+    r.Frame();
+    n=r.view.Hints(k,8);
+    Check(n>=1 && n<5 && k[n-1].right,"not ready: only the keys that still work");
+}
+
+void ViewBuild() {
+    Rig r;
+    static Layer b;
+    b=Layer{};
+    r.view.Build(&b);
+    Check(b.nt>0 && Said(b,L"外观") && Said(b,L"主色") && Said(b,L"副色"),"title and the three sections");
+    Check(Said(b,L"出击准备 \x203A 外观"),"path");
+    Check(b.hole.W()>0 && b.holeQuads>0,"3D hole");
+    r.game.ready=false;
+    r.Frame();
+    b=Layer{};
+    r.view.Build(&b);
+    Check(Said(b,L"未载入"),"not ready said");
+}
+
+void Cards() {
+    Rig r;
+    Check(r.cards.Count(0)==3 && r.cards.Count(7)==0,"card count follows the rows");
+    Line l;
+    r.cards.CardLine(0,0,&l);
+    Check(std::wstring(l.label)==L"外观" && std::wstring(l.value)==L"随任务","card line: the outfit row");
+    std::uint32_t sw[4]{};
+    Check(r.cards.Swatches(0,sw,4)==2,"two swatches: primary, secondary");
+    Check(sw[0]==Argb(r.game.pal[0][1].rgba[0][1]) && sw[1]==Argb(r.game.pal[0][1].rgba[1][1]),"worn colours");
+    Check(r.cards.Swatches(0,sw,1)==1,"at most `most`");
+    Check(r.cards.Swatches(9,sw,4)==0,"no class: none");
+    lv::LookCards none;
+    Check(none.Count(0)==0 && none.Swatches(0,sw,4)==0,"detached cards are empty");
 }
 
 void RandomWalk() {
     std::mt19937 rng(20261128u);
     Rig r;
-    const int keys[]={kUp,kDown,kLeft,kRight,kConfirm,kCancel,kSubPrev,kSubNext};
+    const int keys[]={kUp,kDown,kLeft,kRight,kConfirm,kCancel,kKeyW,kKeyS};
+    static Layer b;
     for(int i=0;i<3000;++i){
         r.Tap(keys[rng()%std::size(keys)]);
-        if(!r.s.open){Open(r.s,r.in);r.Frame();}
-        if(rng()%97==0){r.game.unlocked=!r.game.unlocked;}
-        if(rng()%89==0){r.game.current=static_cast<int>(rng()%6);}
-        const int rows=r.page.Rows(r.s.pos.sub);
-        Check(r.s.pos.sub>=0 && r.s.pos.sub<r.page.Subs(),"sub in range");
-        Check(rows==0 || (r.s.pos.row>=0 && r.s.pos.row<rows),"row in range");
+        if(rng()%97==0)r.game.unlocked=!r.game.unlocked;
+        if(rng()%89==0)r.game.current=static_cast<int>(rng()%6);
+        if(rng()%53==0)r.cls=static_cast<int>(rng()%6);
+        if(rng()%211==0)r.game.ready=!r.game.ready;
+        const int rows=r.edit.Rows(r.view.Class());
+        Check(r.view.Class()>=-1 && r.view.Class()<kClasses,"class in range");
+        Check(rows==0 || (r.view.Row()>=0 && r.view.Row()<rows),"row in range");
         Check(r.game.outfit>=kMission && r.game.outfit<kOutfits,"outfit in range");
         for(const Pick& p:r.game.colours)Check(ValidColour(p.cls,p.outfit,p.ch,p.idx),"colour pick valid");
-        static View v;
-        Build(r.s,r.pages,1,r.ps,r.w,&v);
+        b=Layer{};
+        r.view.Build(&b);
+        Check(b.droppedTexts==0,"the layer holds it");
     }
 }
 }  // namespace
@@ -303,8 +388,12 @@ int main() {
     PickColourWorn();
     Locked();
     Failure();
-    Preview();
     NotReady();
+    Preview();
+    ViewKeys();
+    ViewHints();
+    ViewBuild();
+    Cards();
     RandomWalk();
     std::printf("armory_look_logic: %d checks ok\n",checks);
     return 0;
