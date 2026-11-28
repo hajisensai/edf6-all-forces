@@ -4,7 +4,9 @@
 //    message (the stock heli replays its driver's stick on every machine, so every copy flies by the same fields);
 //  - V5 Object 760 (ZwBehavior::skim, a 505 hull): the hovercraft's slide in turns (zwhover::SkimStep) on the one machine
 //    that runs the hull (OnlineRunsHere) while a player of this machine drives it: its pose reaches the rest as the
-//    vehicle's own sync does.
+//    vehicle's own sync does; over water (SeaAt) on the same machine its chassis held at a ride height over the surface
+//    and driven / turned by the driver's stick (zwhover::WaterStep). Its higher, longer-travel springs are its SGO's
+//    (pylib/zw_vehicles.py V5_RIDE), the same on every machine.
 // Called from zw_vehicle_gear.cpp's tick (every frame, the game thread) and reset with it.
 #pragma once
 

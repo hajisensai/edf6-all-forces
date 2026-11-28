@@ -64,6 +64,7 @@
 #include "memory.h"
 #include "vecmath.h"
 #include "edf/weapon.h"
+#include "zw_ringgun.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -289,6 +290,7 @@ vmix::Round RoundOf(const RoundModel& m) noexcept {
 }
 vmix::Bore BoreOfWeapon(const unsigned char* v,const unsigned char* w) noexcept {
     RoundModel m{};
+    if(ZwRingGunWeapon(v,w))return vmix::Bore::stock;   // the V9's ring plays its gatlings' fire cue itself (zw_ringgun.h)
     if(!ReadRound(w,&m))return vmix::Bore::stock;
     const vmix::GunFacts f{RoundOf(m),m.kind==RoundKind::homing,At<unsigned char>(w,kFirePreset+kPresetLoops)!=0,
                            At<std::int32_t>(w,kFireInterval),At<std::int32_t>(w,kFireBurst),At<float>(w,kFirePreset+kPresetVolume),

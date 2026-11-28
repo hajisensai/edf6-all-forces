@@ -67,6 +67,7 @@ bool ListenerState(float* l,float* v) noexcept{std::memcpy(l,fixture::listener,s
 bool SoundAt(const float* pos,const float* vel,SoundPlace* out) noexcept{*out=soundplace::Place(fixture::listener,fixture::listenerVel,pos,vel);return true;}
 const char* VehicleClassName(const void*) noexcept{return "403_Tank";}
 PluginBody BodyOf(const void*) noexcept{return PluginBody::none;}
+bool ZwRingGunWeapon(const unsigned char*,const unsigned char*) noexcept{return false;}   // no V9 here
 bool IsHelicopter(const void*) noexcept{return false;}
 bool IsPlayerJet(const void*) noexcept{return false;}
 bool IsSub(const void*) noexcept{return false;}

@@ -169,6 +169,45 @@ int main() {
         Skim slow{};SkimStep(slow,5.0f,10.0f);
         Check(SkimStep(slow,0.5f,1.0f)==0.5f && slow.slide==0.5f,"slow: the chassis'");
     }
+    // V5 over water: held at its ride height, driven by the stick, turned by the learnt sign
+    {
+        using namespace zwhover;
+        Check(Afloat(10.0f,10.0f) && Afloat(-1.0f,10.0f) && !Afloat(10.0f+kWaterRide+kWaterCatch+0.1f,10.0f),"afloat near the surface, not in a jump");
+        // a hull dropped in at speed, the stick held forward: it settles at the ride height and crosses at speed
+        WaterIn in;
+        in.y=10.0f;in.surface=10.0f;in.vel[0]=0.0f;in.vel[1]=-4.0f;in.vel[2]=20.0f;in.throttle=1.0f;
+        float lowest=in.y;
+        for(int n=0;n<600;++n) {
+            const WaterOut o=WaterStep(in);
+            for(int i=0;i<3;++i){in.vel[i]=o.vel[i];in.spin[i]=o.spin[i];}
+            in.vel[1]-=9.8f/60.0f;   // the frame's gravity, as the solver adds it
+            in.y+=in.vel[1]/60.0f;
+            if(in.y<lowest)lowest=in.y;
+        }
+        Check(std::fabs(in.y-(in.surface+kWaterRide))<0.6f,"held near its ride height against gravity");
+        Check(lowest>in.surface-1.4f,"never down to the 505's drowning depth (car_base_submerge_height 1.4)");
+        Check(std::fabs(in.vel[2]-kWaterTop)<1e-3f,"full stick: its top speed over water");
+        in.throttle=0.0f;
+        for(int n=0;n<60;++n){const WaterOut o=WaterStep(in);in.vel[2]=o.vel[2];}
+        Check(in.vel[2]>0.7f*kWaterTop && in.vel[2]<kWaterTop,"off the stick it glides on, slowing");
+        // sideways settles, the heading's frame kept
+        WaterIn side;side.fwd[0]=1.0f;side.fwd[1]=0.0f;side.vel[2]=-10.0f;   // heading +x: -z is its right side
+        WaterOut so=WaterStep(side);
+        Check(std::fabs(so.vel[2]+10.0f*kWaterGrip)<1e-4f && std::fabs(so.vel[0])<1e-4f,"a slide kept kWaterGrip a frame");
+        // the turn: toward the stick x the sign, roll / pitch damped
+        WaterIn t;t.steer=1.0f;t.turnSign=-1.0f;t.spin[0]=1.0f;
+        float spin=0.0f;
+        for(int n=0;n<120;++n){const WaterOut o=WaterStep(t);for(int i=0;i<3;++i)t.spin[i]=o.spin[i];spin=o.spin[1];}
+        Check(std::fabs(spin+kWaterTurn)<1e-3f && std::fabs(t.spin[0])<1e-3f,"turns at kWaterTurn the learnt way, level");
+        TurnSign ts{};
+        Check(SignOf(ts)==1.0f,"unknown: +1");
+        LearnTurn(ts,0.2f,1.0f);LearnTurn(ts,1.0f,0.01f);
+        Check(ts.sum==0.0f,"a small stick or no spin teaches nothing");
+        for(int n=0;n<1000;++n)LearnTurn(ts,1.0f,-0.8f);
+        Check(SignOf(ts)==-1.0f && ts.sum>=-kTurnLearnMost,"right stick, negative spin: -1, bounded");
+        for(int n=0;n<10;++n)LearnTurn(ts,-1.0f,-0.8f);
+        Check(SignOf(ts)==-1.0f,"a few odd frames do not flip it");
+    }
 
     // V9's gun ring: the muzzles on the rim, either side of the aim, any azimuth
     {
@@ -208,6 +247,27 @@ int main() {
         Clock idle{};idle.wait=0;
         for(int i=0;i<5;++i)Fire(idle,false);
         Check(Fire(idle,true),"pressed again: at once");
+
+        // the fire sound: started on the first shot, kept while it fires, faded out kVoiceKeep frames after the last
+        {
+            Voice vo{};
+            Check(VoiceShot(vo,kVoiceKeep),"the first shot starts the cue");
+            Clock fc{};Fire(fc,true);
+            int stops=0,restarts=0,frame=0;
+            for(;frame<30;++frame) {
+                stops+=VoiceTick(vo) ? 1 : 0;
+                if(Fire(fc,true))restarts+=VoiceShot(vo,kVoiceKeep) ? 1 : 0;
+            }
+            Check(stops==0 && restarts==0,"held: one cue, never cut between shots");
+            int after=0;
+            while(!VoiceTick(vo) && after<100)++after;
+            Check(after==kVoiceKeep-1,"released: faded out kVoiceKeep frames after the last shot");
+            Check(!VoiceTick(vo) && vo.left==0,"and only once");
+            Check(VoiceShot(vo,kVoiceKeepRemote) && vo.left==kVoiceKeepRemote,"a received shot starts it again, held longer");
+            Check(!VoiceShot(vo,kVoiceKeep) && vo.left==kVoiceKeepRemote,"a shorter hold never cuts a longer one");
+            Check(kVoiceKeepRemote>kVoiceKeep && kVoiceKeep>kInterval,"held over the interval, longer over the wire");
+            Check(kFirePitch[0]==1.0f && kFirePitch[1]==0.8f && kFireReference==40.0f,"the gatlings' FireSe numbers");
+        }
 
         // the wire
         Shot s{};

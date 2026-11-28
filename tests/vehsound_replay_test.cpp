@@ -112,6 +112,7 @@ bool SoundAt(const float* pos,const float* vel,SoundPlace* out) noexcept{
 const char* VehicleClassName(const void* v) noexcept{const char* s=replay::StringOf(v,"class");return s ? s : "vehicle";}
 namespace { std::int32_t Kind(const void* v,int i) noexcept{std::int32_t k[4]{};replay::ValueOf(v,"kind",&k);return k[i];} }
 PluginBody BodyOf(const void* v) noexcept{return static_cast<PluginBody>(Kind(v,0));}
+bool ZwRingGunWeapon(const unsigned char*,const unsigned char*) noexcept{return false;}   // no V9 here
 bool IsHelicopter(const void* v) noexcept{return Kind(v,1)!=0;}
 bool IsPlayerJet(const void* v) noexcept{return Kind(v,2)!=0;}
 bool IsSub(const void* v) noexcept{return Kind(v,3)!=0;}

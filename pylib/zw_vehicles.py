@@ -58,6 +58,9 @@ UNLOCKS = ('start', 'mid', 'late', 'final')
 # 'skim' the hovercraft's slide in turns (V5, src/zw_hover.cpp), 'saucer' the level hover flight and the 360-degree gun
 # ring (V9, src/zw_hover.cpp / src/zw_ringgun.cpp).
 BEHAVIORS = ('', 'heat', 'fallout', 'skim', 'saucer')
+# V5's cushion (docs/newclass-re/vehicler-v4v9-plan.md): the 505's springs given 0.8 m more rest length (the hull rides that
+# much higher over the same stiffness) and 0.9 m of travel down (the stock 0: a wheel reaches into a crater, not off it).
+V5_RIDE = (1.4, 0.9)
 
 # LockonTargetType of a gun that aims at air targets by itself: the auto-turret's air mark (common/edf/weapon.h kMarkAir;
 # EDF6AutoTurret aims a Vehicle603_Flak's guns marked with it at fliers).
@@ -105,6 +108,9 @@ class ZwVehicle:
     behavior: str = ''           # BEHAVIORS
     model: str = ''              # its pylib/wt_tracked.py kind (MODEL_KINDS): its own model on the stock V603, '' the hull's
     alternate: bool = False      # its two guns (left, right) fire in turn (twin_barrels)
+    ride: tuple[float, float] = ()  # an old-SGO CarBase hull's suspension, every car_base_wheel row's [3] rest length
+                                    # and [4] extra travel (m; the reader 0x6795xx: rest -> wheel +0x44, rest + travel ->
+                                    # +0x40 its most), () the stock hull's (V505: 0.6 / 0)
 
     @property
     def rel(self) -> str:
@@ -245,8 +251,8 @@ VEHICLES: tuple[ZwVehicle, ...] = (
     # V5 Object 760: the hovercraft, the fastest, a light 73 mm gun
     ZwVehicle('ZW_V5_OBJ760', 'EDF6VC_ZW_OBJ760', 'V505_TANK', 'Vehicle505_Tank', 1, durability=650.0, speed=26.0,
               force=0.025, guns=(OBJ760_GUN,), envelope=(1.61, 5.60, 2.63), logistics_cost=25, unlock='mid',
-              behavior='skim',
-              todo=('气垫离地与掠水尚未做（转弯漂移已接：src/zw_hover.cpp；离地高度与水面仍是坦克底盘的）', '炮射反坦克导弹尚未做')),
+              behavior='skim', ride=V5_RIDE,
+              todo=('气垫真模型（现为坦克底盘抬高悬挂，履带外形仍在）', '炮射反坦克导弹尚未做')),
     # V6 AH-56 Cheyenne: the first aircraft (the stock helicopter's flight model), 30 mm gun pair and TOW missiles
     ZwVehicle('ZW_V6_AH56', 'EDF6VC_ZW_AH56', 'V506_HELI', 'Vehicle506_Helicopter', 1, durability=900.0, speed=0.0,
               force=0.0, guns=(AH56_GUN_L, AH56_GUN_R, AH56_TOW), envelope=(5.28, 8.32, 4.45), logistics_cost=35,

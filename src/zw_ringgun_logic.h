@@ -63,6 +63,29 @@ constexpr bool Fire(Clock& c,bool held) noexcept {
     return true;
 }
 
+// The fire sound: the gatlings' own FireSe (V_506HELI_GATLING01_L / _R: weapon_VHC_heli302_gatling of TIKYUUX_SE.ACB,
+// volume 0.6, pitch 1.0 / 0.8, distances 1 / 40), an endless cue: the stock weapon starts it once and keeps it while it
+// fires (FireInterval + 4 frames after each shot), then fades it out (docs/sound-re.md). The ring's held stock pair never
+// fires, so each machine plays it itself a gun at its hull: on the driver's machine on each of its shots, on a peer on each
+// ZWRG shot received (a longer hold over the wire's jitter).
+inline constexpr const wchar_t* kFireCue=L"weapon_VHC_heli302_gatling";
+inline constexpr float kFireVolume=0.6f,kFirePitch[2]={1.0f,0.8f},kFireInner=1.0f,kFireReference=40.0f;
+inline constexpr int kVoiceKeep=kInterval+4;   // frames after a shot here
+inline constexpr int kVoiceKeepRemote=12;      // frames after a shot received
+inline constexpr int kVoiceFade=8;             // frames of the fade out
+struct Voice { int left=0; };
+// A shot: keep it `keep` frames on; true when it was off (its cue to start).
+constexpr bool VoiceShot(Voice& v,int keep) noexcept {
+    const bool start=v.left<=0;
+    if(v.left<keep)v.left=keep;
+    return start;
+}
+// A frame: true on the frame it runs out (its cue to fade out).
+constexpr bool VoiceTick(Voice& v) noexcept {
+    if(v.left<=0)return false;
+    return --v.left==0;
+}
+
 // ---- the wire ----
 constexpr std::uint32_t kMagic=0x4752575Au;   // "ZWRG"
 constexpr std::uint32_t kVersion=1;

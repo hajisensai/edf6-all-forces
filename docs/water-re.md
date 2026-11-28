@@ -29,3 +29,25 @@ Layer 25 collides with {1,2,3,6,7} only; layer 22 (map ray) does not -> explains
   SoundPreset 0x7B3840 maps surface sound names soil/grass/metal/water to slots +0x30..+0x60 (water = 4th, M).
   Whether the seabed shape carries a "water" userData is unknown (L).
 - No water plane / WaterHeight / sea string in EDF.dll (ASCII + UTF-16 searched).
+
+## Cars in water, CarBase suspension (2026-11-29, V5 Object 760; asm-checked)
+- Car OnMessage slot 9 0x673850 takes 0x10000025 into 0x5CBC80 (struct at veh+0x1BF0, its first float the SGO's
+  `car_base_submerge_height`, V505 1.4): when submerge + body y <= surface it sends the car damage 0x10000000 of
+  2 x veh+0x2F4, i.e. the hull dies (H). The water body is a layer-25 trigger, so nothing holds a car up: it sinks to
+  the seabed and dies there (H, with the layer table above).
+- CarBase pre-update 0x673A40 (the step at 0x6746B5) drives the chassis body veh+0x1698 by Havok
+  SetLinearVelocity 0x11B18F0 / GetLinearVelocity 0x11B1300 (H). The suspension is 0x67B560: per wheel a shape cast
+  0x11A8750 (cast mode 1, `car_base_cast_mode`) or ray cast 0x11A7480 against the map, so water is never met (H).
+- Wheel records: veh+0x1720 array, +0x1730 count, 0xE0 each (H): +0x00 type (1 shape cast), +0x08 shape, +0x10 enabled,
+  +0x14 bone (-1: the chassis matrix veh+0x16B0), +0x20 local hardpoint, +0x30 local direction (down), +0x40 most length,
+  +0x44 rest length, +0x48 stiffness, +0x4C / +0x50 damping (picked by the sign of the relative velocity), +0x54 length now
+  (clamped to [0, +0x40]), +0x58 last frame's, +0x5C radius, +0x60, +0x64 drive, +0x65 steer, +0x80 contact, +0x90 its
+  normal, +0xB0 its point, +0xC0 impulse, +0xD0 applied. Spring = ((+0x44 - len) x +0x48 - damp x relVel) / 60, clamped
+  by veh+0x1740 when veh+0x1738 is set (H). 0x663840 zeroes the impulses in some states (veh+0x19C0) (M).
+- `car_base_wheel` reader 0x679500..0x679E85: [1] direction -> +0x30 (normalised); [2] scales it into the hardpoint
+  +0x20; [3] -> +0x44 rest (and +0x54 / +0x58 start there); [4] + rest -> +0x40 most; [5] -> +0x48; [6] / [7] -> +0x4C /
+  +0x50 (each 2 x value x a stiffness term, so damping ratios: M); [8] -> +0x5C; [9] -> +0x60; [10] -> +0x64; [11] -> +0x65
+  (H for the stores; the meaning of [5..9] M). V505's rows: [-0.3, 0.6, 0.0, 5.8, 0.2, 0.2, 0.4, 0.2]: travel 0, a wheel
+  can only compress from its rest.
+- No stock amphibious player class (DropBoat512 is an enemy's). The plugin's V5: a longer rest / travel in its SGO
+  (pylib/zw_vehicles.py V5_RIDE) and, over water (SeaAt above), its chassis velocity / spin written by src/zw_hover.cpp.
