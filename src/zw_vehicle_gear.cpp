@@ -53,24 +53,27 @@ unsigned char* LiveStatus() noexcept {
 
 // ---- the mission's end (docs/mission-cycle-re.md §2) ----
 // MissionMgr *(EDF+0x20B28A8): IsRunning 0x1F68B0 (impl +0x40 set and not ended); End 0x1F67F0 writes the result to +0x54
-// as it ends the impl (Update 0x1F6F40 writes it again from the impl once it stopped: 0x1F6FF0), so the frame IsRunning
-// goes false +0x54 is this mission's MissionResult (CLEAR 1). +0x54 keeps the last mission's until then: only the edge
-// counts.
-constexpr unsigned kMissionMgr=0x20B28A8,kIsRunning=0x1F68B0;
-constexpr std::size_t kMgrResult=0x54;
+// and the impl's +0x12C as it ends it; Update 0x1F6F40, the impl stopped, copies the impl's result to +0x50 / +0x54
+// (0x1F6FED) and releases it in the same call. Result 0x1F6820 (the script's Mission() return) reads the impl's (vt[0x38])
+// while it is there, else +0x50: the frame IsRunning goes false it is this mission's MissionResult (CLEAR 1). +0x50 keeps
+// the last mission's until then: only the edge counts.
+constexpr unsigned kMissionMgr=0x20B28A8,kIsRunning=0x1F68B0,kResult=0x1F6820;
+constexpr std::size_t kMgrImpl=0x40,kMgrResult=0x54;
 constexpr int kResultClear=1;
 const unsigned char kIsRunningSig[]={0x48,0x8B,0x49,0x40,0x48,0x85,0xC9,0x75,0x03,0x32,0xC0,0xC3,0xE9};
+const unsigned char kResultSig[]={0x48,0x8B,0x51,0x40,0x48,0x85,0xD2,0x74,0x0A,0x48,0x8B,0x02,0x48,0x8B,0xCA,0x48,0xFF,0x60,0x38,
+                                  0x8B,0x41,0x50,0xC3};
 bool endOk=false,wasRunning=false;
 // -1 still running / not read, else the result of the mission that ended this frame (0 none ended).
 int MissionEnded() noexcept {
     if(!endOk)return -1;
     __try {
         void* const mgr=Readable(image+kMissionMgr,8) ? At<void*>(image,kMissionMgr) : nullptr;
-        if(!mgr || !Readable(mgr,kMgrResult+4))return -1;
+        if(!mgr || !Readable(mgr,kMgrResult+4) || !Readable(mgr,kMgrImpl+8))return -1;
         const bool running=reinterpret_cast<bool(__fastcall*)(void*)>(image+kIsRunning)(mgr);
         const bool ended=wasRunning && !running;
         wasRunning=running;
-        return ended ? At<int>(mgr,kMgrResult) : 0;
+        return ended ? reinterpret_cast<int(__fastcall*)(void*)>(image+kResult)(mgr) : 0;
     } __except(EXCEPTION_EXECUTE_HANDLER){endOk=false;Log("ZW gear: the mission's end read faulted: off");return -1;}
 }
 
@@ -192,8 +195,8 @@ void Fallout() noexcept {
 
 bool InstallZwVehicleGear() noexcept {
     ok=true;
-    endOk=image && Matches(kIsRunning,kIsRunningSig,sizeof(kIsRunningSig));
-    if(!endOk)Log("ZW gear: MissionMgr::IsRunning 0x%X does not match: no grant / capture at the mission's clear",kIsRunning);
+    endOk=image && Matches(kIsRunning,kIsRunningSig,sizeof(kIsRunningSig)) && Matches(kResult,kResultSig,sizeof(kResultSig));
+    if(!endOk)Log("ZW gear: MissionMgr::IsRunning 0x%X / Result 0x%X do not match: no grant / capture at the mission's clear",kIsRunning,kResult);
     Log("ZW gear on: %d vehicles (V4..V9 unlocks, 1K17 heat, TV-8 fallout)",kZwVehicleCount);
     return true;
 }

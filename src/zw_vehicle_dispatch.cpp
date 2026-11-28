@@ -84,9 +84,14 @@ constexpr int kPlanCallsPerFrame=3;
 constexpr float kCourierSide=1.5f;       // m: the courier beside the hull, past its half width
 constexpr float kCourierReach=15.0f;     // Validate: the courier no farther than this from its hull
 constexpr unsigned kMostHeld=8;
+// A helicopter's resupply (heli.cpp flies it: the stock Vehicle506_Helicopter's vtable, V6 / V9's).
+constexpr unsigned kHeliVtable=0x17DB238u;
+constexpr float kHeliLanded=15.0f;       // m: set down this near the parking spot, it has arrived
+constexpr float kHeliOutThere=30.0f;     // m: an old helicopter this near its exit is out
 
 using objref::Alive;
 using zwplace::Footprint;
+bool HeliKind(int kind) noexcept { return kind>=0 && kind<kZwVehicleCount && kZwVehicles[kind].vtable==kHeliVtable; }
 
 // The courier's way (the host's, offline this machine's; a guest's records stay `follow`).
 enum class Leg : std::uint8_t {
@@ -588,14 +593,16 @@ support_net::PlanResult PlanDeliver(const unsigned char* soldier,const unsigned 
             ++p.edge;Renew(p.navigation);
         };
         if(!Foot(entry[0],entry[2],target[1],v->height,entry[1])){next("no dry standable ground");continue;}
-        auto profile=RouteProfile(p.kind);
-        profile.horizon=2.0f*profile.cell;   // a safe first corridor, as support_dispatch.cpp admits a ground call
-        float waypoint[3];
-        auto path=npc::navigation::Result::pending;
-        for(int call=0;call<kPlanCallsPerFrame && path==npc::navigation::Result::pending;++call)
-            path=GroundNavigate(p.navigation,entry,target,2.0f,GameMs(),waypoint,profile);
-        if(path==npc::navigation::Result::pending)return PlanResult::pending;
-        if(path==npc::navigation::Result::blocked){next("no route to the parking spot");continue;}
+        if(!HeliKind(p.kind)) {   // a helicopter is flown in: no ground route asked
+            auto profile=RouteProfile(p.kind);
+            profile.horizon=2.0f*profile.cell;   // a safe first corridor, as support_dispatch.cpp admits a ground call
+            float waypoint[3];
+            auto path=npc::navigation::Result::pending;
+            for(int call=0;call<kPlanCallsPerFrame && path==npc::navigation::Result::pending;++call)
+                path=GroundNavigate(p.navigation,entry,target,2.0f,GameMs(),waypoint,profile);
+            if(path==npc::navigation::Result::pending)return PlanResult::pending;
+            if(path==npc::navigation::Result::blocked){next("no route to the parking spot");continue;}
+        }
         const float distance=Flat(entry,target);
         if(!(distance>1.0f)){next("on the parking spot");continue;}
         const float hx=(target[0]-entry[0])/distance,hz=(target[2]-entry[2])/distance;
@@ -623,7 +630,8 @@ support_net::PlanResult PlanDeliver(const unsigned char* soldier,const unsigned 
         SetMatrix(out->units[1].matrix,side,hx,hz);
         // The price stays held for the transaction the session makes of this plan (the host's Apply takes it).
         *h=Held{};h->used=true;std::memcpy(h->requester,id,32);h->ticket=p.ticket;h->since=now;
-        Log("ZW DELIVER plan (%s) ready: entry (%.0f,%.0f,%.0f), %.0f m to the parking spot",who,entry[0],entry[1],entry[2],distance);
+        Log("ZW DELIVER plan (%s) ready: entry (%.0f,%.0f,%.0f), %.0f m to the parking spot%s",who,entry[0],entry[1],entry[2],distance,
+            HeliKind(p.kind) ? " (flown in)" : "");
         p.active=false;p.ticket=0;
         return PlanResult::ready;
     }
@@ -791,6 +799,24 @@ void RetireStep(Made& m) noexcept {
         done ? "deleted at the field's edge" : "still has riders: left where it is");
     m.old=WeakRef{};m.leg=Leg::follow;
 }
+// A helicopter's delivery, one frame of its drive leg (the courier at its controls): heli.cpp flies an NPC-crewed heli
+// (HeliFrame crews it), the ferry lands it on the parking spot (HeliFerry, HeliKeep: no leaving for fuel or ammo); set
+// down there the courier gets off and the ferry ends. Not flown within kBoardMs (HeliPilot off, its table full) or not
+// down within kOutMs: delivered where it stands, once it stands on the ground (never a courier put off in the air).
+void FlyIn(Made& m,unsigned char* hull,ULONGLONG now) noexcept {
+    const bool flying=HeliFerry(hull,m.parkAt,true);
+    if(flying)HeliKeep(hull);
+    const bool grounded=HeliGrounded(hull);
+    const float off=Flat(reinterpret_cast<const float*>(hull+kPosition),m.parkAt);
+    const bool landed=flying && grounded && off<=kHeliLanded;
+    const bool late=(!flying && now-m.since>kBoardMs) || now-m.since>kOutMs;
+    if(!landed && !(late && (grounded || !flying)))return;
+    if(!NpcReleaseVehicleCrew(hull))return;
+    HeliFerry(hull,nullptr,false);
+    Log("ZW DELIVER %llu: %s, %.0f m from the parking spot",static_cast<unsigned long long>(m.transaction),
+        landed ? "flown in and set down" : flying ? "not down in time: delivered where it stands" : "not flown by heli.cpp: delivered where it stands",off);
+    Handover(m);
+}
 // The host's (offline this machine's) couriers, one frame; every machine's retirements.
 void Couriers() noexcept {
     for(auto& m:made) {
@@ -805,7 +831,7 @@ void Couriers() noexcept {
                 Handover(m);continue;
             }
             if(m.leg==Leg::board) {
-                if(Seated(hull,m.courier)){m.leg=Leg::drive;m.stuckSince=0;m.sampleAt=0;Renew(routes[IndexOf(m)]);continue;}
+                if(Seated(hull,m.courier)){m.leg=Leg::drive;m.since=now;m.stuckSince=0;m.sampleAt=0;Renew(routes[IndexOf(m)]);continue;}
                 if(now-m.since>kBoardMs) {
                     Log("ZW DELIVER %llu: the courier not aboard in %llu s: handed over at the entry",
                         static_cast<unsigned long long>(m.transaction),static_cast<unsigned long long>(kBoardMs/1000));
@@ -814,6 +840,7 @@ void Couriers() noexcept {
                 continue;
             }
             if(PlayerAboard(hull)){Log("ZW DELIVER %llu: a player boarded it on the way",static_cast<unsigned long long>(m.transaction));Handover(m);continue;}
+            if(HeliKind(m.kind)){FlyIn(m,hull,now);continue;}
             bool stuck=false,stopped=false;
             if(!DriveStep(m,hull,m.kind,m.parkAt,&stuck,&stopped))continue;
             if(!(stopped || stuck) || !NpcReleaseVehicleCrew(hull))continue;
@@ -841,9 +868,16 @@ void Couriers() noexcept {
             if(now-m.since>kBoardMs)LeaveOld(m,"the courier not aboard in time");
             continue;
         }
-        // driveOut
+        // driveOut (a helicopter flown out: HeliFerry to the exit, not landing)
         bool stuck=false,stopped=false;
-        const bool there=DriveStep(m,old,m.oldKind,m.exit,&stuck,&stopped);
+        bool there=false;
+        if(HeliKind(m.oldKind)) {
+            const bool flying=HeliFerry(old,m.exit,false);
+            if(flying)HeliKeep(old);
+            there=Flat(reinterpret_cast<const float*>(old+kPosition),m.exit)<=kHeliOutThere;
+            stuck=!flying && now-m.since>kBoardMs;   // heli.cpp does not fly it (HeliPilot off, its table full)
+            there=there || stuck;
+        } else there=DriveStep(m,old,m.oldKind,m.exit,&stuck,&stopped);
         const unsigned char* me=PlayerHuman();
         const bool unseen=!me || Flat(reinterpret_cast<const float*>(old+kPosition),reinterpret_cast<const float*>(me+kPosition))>kOutOfSight;
         if((there && (!stuck || unseen)) || now-m.since>kOutMs) {

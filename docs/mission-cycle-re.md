@@ -60,6 +60,11 @@ worker 在第一次物理步进时接上，所以带着 worker 走到复位的�
   - `End` `0x1F67F0`：`mgr+0x54 = r`，然后调 `impl->vt[3](r)`，最后调 `0x7E3590(2)`。impl 是 `mgr+0x40`；BVM 实现
     `0x220B40` 写 `+0x12C = r`、`+0x128 = 3`，并停掉声音等。
   - `IsRunning` `0x1F68B0`：impl 非空且 `vt[6]()`（BVM 读 `+0x128`）不等于 3。
+  - 构造 `0x1F65C0` 把 `+0x54` 清零。`Update` 在 impl 停下后（`vt[6]()==3`），**同一次调用里**把 impl 的结果
+    （`vt[0x38]`，BVM 读 `+0x12C`）写进 `+0x50` / `+0x54`（`0x1F6FED` / `0x1F6FF0`），再 `0x1F7040` 释放 impl。
+  - `Result` `0x1F6820`：impl 还在就返回 `vt[0x38]()`，否则返回 `+0x50`。所以 `IsRunning` 由真变假的那一帧读
+    `Result` 就是本关的 MissionResult；在这之前 `+0x50` / `+0x54` 还是上一关的，只能看下降沿
+    （`zw_vehicle_gear.cpp` 用它在 CLEAR 时发放载具手的进度 / 缴获）（H）。
   - `Update` `0x1F6F40`：impl 未结束时调 `vt[4](dt)`，即任务脚本每步的更新。调试标志下它自己就会 `End(1)`，所以
     在这里结束任务有原版先例。它由 `Application::OnWorldStepBegin`（`0x705A60`，`Application` vtable 槽
     `EDF+0x17E91E0`，只经 vtable 调用）每个世界步调用一次；同一函数里还驱动主脚本（`0x718CA0(*(0x20B29A0))`）。
