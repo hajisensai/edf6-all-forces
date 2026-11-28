@@ -24,7 +24,9 @@ bool Load(wchar_t* why,std::size_t cap) noexcept;
 // The book's chips for armory_logic.h (names UTF-16, the current one).
 void Fill(armory::Presets* out) noexcept;
 // One preset operation the screen asked for (armory::Effects op / index / name). False, *why set, when refused or when
-// it failed; what was not done is left as it was (a failed switch writes neither the ini nor the book).
+// it failed; what was not done is left as it was (a failed switch writes neither the ini nor the book). True with *why
+// set: a line for the screen (share: the code copied / sent to the room; import / takeRoom: the new preset, what this
+// machine lacked left empty; preset_share.h, preset_share_room.h).
 bool Apply(const armory::Effects& fx,wchar_t* why,std::size_t cap) noexcept;
 // Stage 6, the world map's 本关出动 (worldmap.cpp, the UI thread): the preset mission `key` (the list's field 2, e.g.
 // L"EDF6/M000B") is remembered to start with, -1 none (or the book unread).

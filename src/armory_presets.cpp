@@ -1,7 +1,10 @@
 // 整备方案 at run time: armory_presets.h. EDF.dll 0x678CCB46 RVAs (docs/loadout-re.md §1, §8; docs/armory-re.md §4).
 #include "armory_presets.h"
 #include "config.h"
+#include "hudtext.h"
 #include "plugin_log.h"
+#include "preset_share.h"
+#include "preset_share_room.h"
 #include "scene.h"
 #include "loadout_store.h"
 #include "player_slots.h"
@@ -214,6 +217,59 @@ preset::Player Applicable(const preset::Player& p) {
     return out;
 }
 
+// A share code (or text holding one) added as a new preset, the current one left as it is: what this machine's weapon
+// table lacks left empty, a support entry its parsers refuse left out (the stock load), one line in *why either way.
+bool Import(const std::string& text,wchar_t* why,std::size_t cap) {
+    preset::Preset p;
+    std::string err;
+    if(preset::share::Decode(text,&p,&err)!=preset::share::Error::none) {
+        Say(why,cap,(L"导入失败："+Wide(err)).c_str());
+        return false;
+    }
+    if(static_cast<int>(book.presets.size())>=preset::kPresetMost){Say(why,cap,L"方案已满，先删掉一个再导入");return false;}
+    if(p.player.cls>=0 && wequip::RowCount()<0){Say(why,cap,L"武器表还没载入，稍后再导入");return false;}
+    const preset::share::Fit fit=preset::share::FitHere(p,
+        [](const std::string& n){ const std::wstring w=Wide(n); return !w.empty() && wequip::FindRow(w.c_str())>=0; },
+        [](const std::string& k,const std::string& v) {
+            preset::SupportKey key;
+            if(!preset::ParseSupportKey(k,&key))return false;
+            const LoadoutField field=key.family==preset::Family::preset ? LoadoutField::preset :
+                                     key.family==preset::Family::vehicle ? LoadoutField::vehicle : LoadoutField::crew;
+            const std::wstring unit=Wide(key.unit),value=Wide(v);
+            wchar_t no[160]{};
+            if(CheckSupportLoadout(field,unit.c_str(),value.c_str(),no,std::size(no)))return true;
+            Log("ARMORY import: %s=%s left out (%ls)",k.c_str(),v.c_str(),no);
+            return false;
+        });
+    const preset::Book before=book;
+    const int at=preset::AddPreset(book,p.name,std::move(p.support),p.player);
+    if(at<0){Say(why,cap,L"方案已满，先删掉一个再导入");return false;}
+    if(!Save(why,cap)){book=before;return false;}
+    const std::wstring name=Wide(p.name);
+    if(fit.weapons || fit.support)_snwprintf_s(why,cap,_TRUNCATE,hudtext::Tr(hudtext::Tx::armoryImportedLeft),name.c_str(),fit.weapons,fit.support);
+    else _snwprintf_s(why,cap,_TRUNCATE,hudtext::Tr(hudtext::Tx::armoryImported),name.c_str());
+    Log("ARMORY imported the preset \"%s\" as %d (%d weapon slots, %d support entries not here)",p.name.c_str(),at+1,fit.weapons,fit.support);
+    return true;
+}
+
+// The preset `index`'s code on the clipboard, and in the room as this machine's share when online.
+bool Share(int index,wchar_t* why,std::size_t cap) {
+    if(index<0 || index>=static_cast<int>(book.presets.size())){Say(why,cap,L"no such preset");return false;}
+    const std::string code=preset::share::Encode(book.presets[static_cast<std::size_t>(index)]);
+    if(code.empty()){Say(why,cap,L"这个方案编不成分享码");return false;}
+    const bool copied=presetshare::CopyText(code);
+    bool sent=false;
+    wchar_t roomWhy[160]{};
+    if(presetshare::InRoom())sent=presetshare::PublishToRoom(code,roomWhy,std::size(roomWhy));
+    Log("ARMORY preset %d shared (%zu chars): clipboard %d, room %d",index+1,code.size(),copied ? 1 : 0,sent ? 1 : 0);
+    if(!copied && !sent){Say(why,cap,roomWhy[0] ? roomWhy : L"剪贴板被占用，没复制成");return false;}
+    if(!copied){Say(why,cap,L"已发给房间里的队友（剪贴板被占用，没复制成）");return true;}
+    if(roomWhy[0]){Say(why,cap,roomWhy);return true;}
+    if(sent)Say(why,cap,hudtext::Tr(hudtext::Tx::armoryShareRoom));
+    else _snwprintf_s(why,cap,_TRUNCATE,hudtext::Tr(hudtext::Tx::armoryShareCopied),static_cast<int>(code.size()));
+    return true;
+}
+
 }  // namespace
 
 bool ReadPlayer(preset::Player* out) noexcept {
@@ -329,6 +385,17 @@ bool Apply(const armory::Effects& fx,wchar_t* why,std::size_t cap) noexcept {
         const std::string name=Utf8(fx.name);
         switch(fx.op) {
         case armory::Op::switchTo: return SwitchTo(fx.index,why,cap);
+        case armory::Op::share: return Share(fx.index,why,cap);
+        case armory::Op::import: {
+            std::string text;
+            if(!presetshare::PasteText(&text) || text.empty()){Say(why,cap,L"剪贴板里没有文字：先复制好友发来的方案码");return false;}
+            return Import(text,why,cap);
+        }
+        case armory::Op::takeRoom: {
+            std::string code;
+            if(!presetshare::TakeOffer(&code)){Say(why,cap,L"房间里没有新的分享");return false;}
+            return Import(code,why,cap);
+        }
         case armory::Op::store:
         case armory::Op::add: {
             std::vector<preset::Entry> support;

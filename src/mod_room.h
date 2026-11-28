@@ -119,8 +119,11 @@ namespace crew {
 //      key, the old follow rows and SORTIE_DIVE / MISSILE_PASS / WOLFPACK retired): the catalog lost 7 entries before the
 //      carrier, so every flown call after them has another index, and a gun run is always flown on its line (Plan: an
 //      unmarked one gets the line its route comes in on). An older build would read every catalog id wrong.
+//  34 (2026-11-29): the preset share (preset_share_room.h): a member's 分享方案码 is its member attribute EDF6X_VCSHARE
+//      (preset_share.h RoomValue, the code EDF6P1-), read by every other member's 整备 for 收下房间分享的方案. An older
+//      build reads no such key: its player would never see a teammate's share.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=33;  // the DN jets' sortie-only catalog
+constexpr std::int64_t kAllForcesRoomProtocol=34;  // the preset share (EDF6X_VCSHARE)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

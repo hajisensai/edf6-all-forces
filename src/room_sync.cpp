@@ -10,6 +10,7 @@
 #include "plugin_log.h"
 #include "loadout_store.h"
 #include "member_config.h"
+#include "preset_share_room.h"
 #include "support_config.h"
 #include "support_variants.h"
 #include <Windows.h>
@@ -135,7 +136,10 @@ Env TheEnv() noexcept {
 }  // namespace
 
 void TickRoomSync() noexcept { engine.Tick(Api(),GetTickCount64(),TheEnv());PublishRoomList();PublishPlayers();PublishMembers(); }
-void LeaveRoomSync() noexcept { engine.Leave(Api()); }
+void LeaveRoomSync() noexcept {
+    engine.Leave(Api());
+    presetshare::LeaveRoom();   // this machine's preset share withdrawn with the room's other keys
+}
 void ForgetRoomList() noexcept { engine.ForgetRoomList();PublishRoomList();PublishMembers(); }
 int ForEachRoomVariant(void (*each)(void* context,const wchar_t* file),void* context) noexcept {
     if(!each)return 0;

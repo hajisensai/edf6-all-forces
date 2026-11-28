@@ -202,15 +202,18 @@ struct Presets {
     wchar_t names[kPresetMost][kTextMost]{};
     bool modified=false;                      // what is in force is not the current preset (src/armory_edit.h Holds)
     bool canUndo=false;                       // a change to undo (src/armory_edit.h Session)
+    bool roomOffer=false;                     // a room member's shared preset to take (src/preset_share_room.h)
 };
 
 // What the runtime does after Step (at most one preset operation per frame).
-enum class Op : std::uint8_t { none,switchTo,store,add,copy,rename,remove,undo };
+// share: the preset's code (src/preset_share.h) to the clipboard (and the room); import / takeRoom: a new preset of the
+// clipboard's code / the room's latest share.
+enum class Op : std::uint8_t { none,switchTo,store,add,copy,rename,remove,undo,share,import,takeRoom };
 struct Effects {
     bool close=false;
     bool backToTasks=false;
     Op op=Op::none;
-    int index=-1;                  // the preset (switchTo, store, copy, rename, remove)
+    int index=-1;                  // the preset (switchTo, store, copy, rename, remove, share)
     wchar_t name[kTextMost]{};     // add / copy / rename
 };
 
@@ -218,7 +221,7 @@ struct Effects {
 struct Words {
     const wchar_t* title=L"";
     const wchar_t* add=L"+";
-    const wchar_t* actions[6]{};      // PopupAction order: 更新方案, 另存为新方案, 撤销, 复制, 改名, 删除
+    const wchar_t* actions[9]{};      // PopupAction order: 更新方案, 另存为新方案, 撤销, 复制, 改名, 分享, 导入, 收下, 删除
     const wchar_t* confirmDelete=L"";
     const wchar_t* renameTitle=L"";
     const wchar_t* popupHint=L"";     // the preset popup's keys
@@ -245,8 +248,10 @@ struct StatusLines {
 inline constexpr std::uint32_t kStatusWarn=0xFFE05A3Cu;
 
 enum class Popup : std::uint8_t { none,actions,confirmDelete,rename };
-// 更新方案 (store into the preset), 另存为新方案 (a new preset of what is in force), 撤销, then the book's own.
-enum PopupAction : int { kActStore,kActNew,kActUndo,kActCopy,kActRename,kActDelete,kActCount };
+// 更新方案 (store into the preset), 另存为新方案 (a new preset of what is in force), 撤销, then the book's own; 分享方案码,
+// 导入方案码, 收下房间分享的方案 (src/preset_share.h; 2026-11-29 "方案支持一键分享"); 删除 last.
+enum PopupAction : int { kActStore,kActNew,kActUndo,kActCopy,kActRename,kActShare,kActImport,kActTakeRoom,kActDelete,kActCount };
+static_assert(kActCount==static_cast<int>(sizeof(Words::actions)/sizeof(Words::actions[0])),"a word for every action");
 
 struct State {
     bool open=false;
@@ -382,6 +387,15 @@ inline void PopupStep(State& s,const Input& in,const Presets& ps,const Words& w,
     case kActUndo:
         if(ps.canUndo){fx->op=Op::undo;s.popup=Popup::none;}
         break;
+    case kActShare:
+        if(have){fx->op=Op::share;fx->index=s.popupTarget;s.popup=Popup::none;}
+        break;
+    case kActImport:   // the book full: the runtime says so
+        fx->op=Op::import;s.popup=Popup::none;
+        break;
+    case kActTakeRoom:
+        if(ps.roomOffer){fx->op=Op::takeRoom;s.popup=Popup::none;}
+        break;
     default:
         break;
     }
@@ -407,7 +421,7 @@ inline void BuildPopup(const State& s,const Presets& ps,const Words& w,Layer* la
             const skin::Rect r=PopupLine(i);
             const bool at=i==s.popupCursor;
             skin::Button(&top.quads,r,at);
-            const bool dim=i==kActUndo && !ps.canUndo;
+            const bool dim=(i==kActUndo && !ps.canUndo) || (i==kActTakeRoom && !ps.roomOffer);
             top.Say(w.actions[i],(r.x0+r.x1)/2,r.y0+12,26,dim ? skin::kTextDim : skin::TextOn(at),Align::centre,at);
             if(at)skin::Cursor(&top.quads,r);
         }

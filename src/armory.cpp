@@ -24,6 +24,7 @@
 #include "online_authority.h"
 #include "outfit41.h"
 #include "player_slots.h"
+#include "preset_share_room.h"
 #include "room_dialog_logic.h"
 #include "room_preview.h"
 #include "room_pvp.h"
@@ -632,6 +633,9 @@ void FillWords() noexcept {
     words.actions[ar::kActDelete]=hudtext::Tr(Tx::armoryActDelete);
     words.actions[ar::kActStore]=hudtext::Tr(Tx::armoryActStore);
     words.actions[ar::kActUndo]=hudtext::Tr(Tx::armoryActUndo);
+    words.actions[ar::kActShare]=hudtext::Tr(Tx::armoryActShare);
+    words.actions[ar::kActImport]=hudtext::Tr(Tx::armoryActImport);
+    words.actions[ar::kActTakeRoom]=hudtext::Tr(Tx::armoryActTakeRoom);
     words.confirmDelete=hudtext::Tr(Tx::armoryConfirmDelete);
     words.renameTitle=hudtext::Tr(Tx::armoryRenameTitle);
     words.popupHint=hudtext::Tr(Tx::armoryHintPopup);
@@ -1066,6 +1070,11 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     FillWords();
     FillRules();
     FillRoom();
+    {   // the room's preset shares (preset_share_room.h): 收下 lit while one waits, a new one's line on the screen
+        wchar_t news[160]{};
+        presets.roomOffer=presetshare::RoomTick(openRoomNow,news,std::size(news));
+        if(news[0])ar::Note(state,news);
+    }
     ar::Input in=ReadInput(toggleDown);
     in.dt=FrameSeconds();
     if(arrived)ar::Latch(state,in);   // the keys held as the select went (the tab's click, Q / E) do nothing here
@@ -1104,6 +1113,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
             Log("ARMORY preset op %d refused: %ls",static_cast<int>(fx.op),why);
             ar::Note(state,why);
         } else {
+            if(why[0])ar::Note(state,why);   // a share's / an import's line
             if(fx.op==ar::Op::remove)session.Removed(fx.index);
             rewrote=fx.op==ar::Op::switchTo;
             Observe();   // a switch is a change (undoable); the book's own edits are not

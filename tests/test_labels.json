@@ -6321,6 +6321,13 @@
    ],
    "scripts": []
   },
+  "preset_share": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "preview_camera": {
    "labels": [
     "plugin-hud",

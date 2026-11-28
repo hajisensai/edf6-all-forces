@@ -24,6 +24,7 @@ Words MakeWords() {
     w.title=L"整备";
     w.actions[kActStore]=L"更新";w.actions[kActNew]=L"新建";w.actions[kActUndo]=L"撤销";
     w.actions[kActCopy]=L"复制";w.actions[kActRename]=L"改名";w.actions[kActDelete]=L"删除";
+    w.actions[kActShare]=L"分享";w.actions[kActImport]=L"导入";w.actions[kActTakeRoom]=L"收下";
     w.confirmDelete=L"再按确认删除";
     w.renameTitle=L"名称";
     w.popupHint=L"popup keys";w.renameHint=L"rename keys";w.deleteHint=L"delete keys";
@@ -167,6 +168,30 @@ void Popups() {
         fx=r.Tap(kConfirm);
         Check(fx.op==Op::undo && r.s.popup==Popup::none,"the popup's 撤销");
     }
+    // 分享 / 导入 / 收下 (src/preset_share.h): share acts on the target, import always asks the runtime (a full book is its
+    // note), 收下 dim and inert without a room offer
+    {
+        Rig r;
+        r.Ask(2,kActShare);
+        Effects fx=r.Tap(kConfirm);
+        Check(fx.op==Op::share && fx.index==2 && r.s.popup==Popup::none,"the popup's 分享 on its preset");
+        r.Ask(-1,kActShare);
+        fx=r.Tap(kConfirm);
+        Check(fx.op==Op::none && r.s.popup==Popup::actions,"no target: nothing to share");
+        r.s.popupCursor=kActImport;
+        fx=r.Tap(kConfirm);
+        Check(fx.op==Op::import && r.s.popup==Popup::none,"导入 with no target");
+        r.ps=MakePresets(kPresetMost,0);
+        r.Ask(0,kActImport);
+        fx=r.Tap(kConfirm);
+        Check(fx.op==Op::import,"导入 into a full book: the runtime refuses it with a note");
+        r.Ask(0,kActTakeRoom);
+        fx=r.Tap(kConfirm);
+        Check(fx.op==Op::none && r.s.popup==Popup::actions,"收下 with no offer: inert");
+        r.ps.roomOffer=true;
+        fx=r.Tap(kConfirm);
+        Check(fx.op==Op::takeRoom && r.s.popup==Popup::none,"the popup's 收下");
+    }
     // no target (the hub's ＋ chip): only new and undo do something
     {
         Rig r;
@@ -284,6 +309,7 @@ void RandomWalk() {
         Rig r;
         r.ps=MakePresets(1+static_cast<int>(rng()%kPresetMost),0);
         r.ps.canUndo=rng()%2!=0;
+        r.ps.roomOffer=rng()%2!=0;
         for(int step=0;step<3000;++step){
             if(r.s.popup==Popup::none)r.Ask(static_cast<int>(rng()%(r.ps.count+1))-1,static_cast<int>(rng()%kActCount));
             const int k=keys[rng()%std::size(keys)];
@@ -302,6 +328,8 @@ void RandomWalk() {
             if(fx.op==Op::add || fx.op==Op::copy || fx.op==Op::rename)Check(fx.name[0]!=0,"a named operation has a name");
             if(fx.op==Op::add || fx.op==Op::copy)Check(r.ps.count<kPresetMost,"adds only with room");
             if(fx.op==Op::undo)Check(r.ps.canUndo,"undo only with something to undo");
+            if(fx.op==Op::share)Check(fx.index>=0 && fx.index<r.ps.count,"a share of a preset there");
+            if(fx.op==Op::takeRoom)Check(r.ps.roomOffer,"收下 only with an offer");
             static Layer layer;
             Reset(layer);
             BuildPopup(r.s,r.ps,r.w,&layer);

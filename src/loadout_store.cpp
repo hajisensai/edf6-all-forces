@@ -73,6 +73,13 @@ bool SaveSupportLoadouts(const LoadoutSave* items,int count,int* failed,wchar_t*
     ReloadConfigNow();
     return true;
 }
+bool CheckSupportLoadout(LoadoutField field,const wchar_t* unit,const wchar_t* value,wchar_t* why,std::size_t capacity) noexcept {
+    if(!unit || LoadoutKey(field,unit).empty()){Say(why,capacity,L"单位名无效");return false;}
+    const bool crewOnly=field==LoadoutField::crew && (!*unit || !_wcsicmp(unit,kCrewMissionKey));
+    const int seats=crewOnly ? 0 : SeatsOf(unit);
+    if(seats<0){Say(why,capacity,L"没有这个支援单位");return false;}
+    return ValidLoadoutValue(field,unit,seats,value,why,capacity);
+}
 bool SaveSupportLoadout(LoadoutField field,const wchar_t* unit,const wchar_t* value,wchar_t* why,std::size_t capacity) noexcept {
     const LoadoutSave one{field,unit,value};
     return SaveSupportLoadouts(&one,1,nullptr,why,capacity);
