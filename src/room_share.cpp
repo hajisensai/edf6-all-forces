@@ -50,11 +50,17 @@ constexpr Sig kSigs[]={
 struct JoinRequest { std::uint64_t lobby; std::uint64_t friendId; };
 using JoinHandlerFn=void(__fastcall*)(void* callback,JoinRequest* request);
 
+// EDF6Coop's direct-link invite exports (its eos_hooks.cpp): the addresses an invite to the current room names,
+// and the invite's addresses handed to its AutoJoin, dialled first in the room the game enters next.
+using ShareAddressesFn=std::uint32_t(__cdecl*)(char* out,std::uint32_t size);
+using JoinAddressesFn=std::uint32_t(__cdecl*)(const char* addresses);
+
 bool ready=false;
 bool held=false;            // Ctrl+Shift+C / V down last frame (one action per press)
 bool commandLineDone=false; // +connect_lobby looked at (once a run)
 nativedialog::Handle dialog{};
 std::uint64_t pendingLobby=0;   // the lobby the open 加入 dialog asks about
+char pendingDirect[kDirectSize]{};   // and the host addresses its invite named ("" none)
 wchar_t dialogTitle[320]{};
 
 struct Text { const wchar_t* t[4]; };
@@ -71,7 +77,17 @@ constexpr Text kNoRoom{{L"Not in an online room: no invite to copy.",L"不在联
 constexpr Text kNoSteamId{{L"Your Steam ID could not be read: the invite was not copied.",L"读不到本机的 Steam ID，邀请未复制。",
     L"讀不到本機的 Steam ID，邀請未複製。",L"Steam ID を読めないため、招待をコピーできませんでした。"}};
 constexpr Text kNoClipboard{{L"The clipboard could not be used.",L"无法使用剪贴板。",L"無法使用剪貼簿。",L"クリップボードを使えません。"}};
+constexpr Text kCopiedDirect{{L"Room invite copied (%ls, direct link %hs). Send it; they press Ctrl+Shift+V to join.",
+    L"房间邀请已复制（%ls，直连 %hs）。发给朋友，对方按 Ctrl+Shift+V 加入。",
+    L"房間邀請已複製（%ls，直連 %hs）。發給朋友，對方按 Ctrl+Shift+V 加入。",
+    L"ルーム招待をコピーしました（%ls、直結 %hs）。相手は Ctrl+Shift+V で参加。"}};
 constexpr Text kAskJoin{{L"Join room %ls?",L"加入房间 %ls？",L"加入房間 %ls？",L"ルーム %ls に参加しますか？"}};
+constexpr Text kAskJoinDirect{{L"Join room %ls (direct link to %hs first)?",L"加入房间 %ls（先直连 %hs）？",
+    L"加入房間 %ls（先直連 %hs）？",L"ルーム %ls に参加しますか（まず %hs に直結）？"}};
+constexpr Text kAddressOnly{{L"Host addresses but no room code: a direct link joins through the room. Paste the whole invite (Ctrl+Shift+C in the host's room).",
+    L"只有房主地址、没有房间码：直连也要先进房间。请粘贴完整的邀请（在房主的房间里按 Ctrl+Shift+C）。",
+    L"只有房主位址、沒有房間碼：直連也要先進房間。請貼上完整的邀請（在房主的房間裡按 Ctrl+Shift+C）。",
+    L"ホストのアドレスだけでルームコードがありません。直結も入室が先です。招待全体を貼り付けてください（ホストの部屋で Ctrl+Shift+C）。"}};
 constexpr Text kNothing{{L"No room code or Steam room link on the clipboard.",L"剪贴板里没有房间码或 Steam 房间链接。",
     L"剪貼簿裡沒有房間碼或 Steam 房間連結。",L"クリップボードにルームコードも Steam ルームリンクもありません。"}};
 constexpr Text kOtherProtocol{{L"This room needs All Forces room protocol %d; this game has %d. Install the host's version.",
@@ -120,6 +136,24 @@ std::uint64_t MySteamId() noexcept {
         if(iface)me=id(iface);
     } __except(EXCEPTION_EXECUTE_HANDLER){me=0;}
     return IsPlayer(me) ? me : 0;
+}
+
+FARPROC CoopExport(const char* name) noexcept {
+    const HMODULE coop=GetModuleHandleW(L"EDF6Coop.dll");
+    return coop ? GetProcAddress(coop,name) : nullptr;
+}
+
+// The direct-link addresses an invite to the room we are in names (EDF6Coop_DirectShareAddresses) into `out`
+// (kDirectSize); false when there are none (no direct link in this room) or EDF6Coop has no such export.
+bool ShareAddresses(char* out) noexcept {
+    out[0]=0;
+    const auto share=reinterpret_cast<ShareAddressesFn>(CoopExport("EDF6Coop_DirectShareAddresses"));
+    if(!share) {
+        static bool told=false;
+        if(!told){told=true;Log("ROOMSHARE EDF6Coop has no EDF6Coop_DirectShareAddresses (not loaded or older than the direct-link invite): invites carry no direct addresses");}
+        return false;
+    }
+    return share(out,static_cast<std::uint32_t>(kDirectSize))>0;
 }
 
 bool PutClipboard(const wchar_t* text) noexcept {
@@ -173,8 +207,10 @@ void Show(const wchar_t* title,bool ask) noexcept {
     }
 }
 
-// The game's own GameLobbyJoinRequested_t handler, as Steam calls it for an invite accepted in its overlay / friends list.
-bool Join(std::uint64_t lobby,const char* from) noexcept {
+// The game's own GameLobbyJoinRequested_t handler, as Steam calls it for an invite accepted in its overlay / friends
+// list; once it took the lobby, the invite's host addresses `direct` ("" none) go to EDF6Coop's AutoJoin, dialled
+// first in the room the game enters next (EDF6Coop_DirectJoinAddresses; it checks who answers as for any address).
+bool Join(std::uint64_t lobby,const char* from,const char* direct="") noexcept {
     const std::uint64_t me=MySteamId();
     bool done=false;
     int pending=-1;
@@ -189,6 +225,13 @@ bool Join(std::uint64_t lobby,const char* from) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){done=false;}
     Log("ROOMSHARE join lobby %llu (%s): handed to the game's invitation=%d (steam id %s, an invitation already pending=%d)",
         static_cast<unsigned long long>(lobby),from,done,me ? "read" : "unreadable",pending);
+    if(done && direct && *direct) {
+        const auto join=reinterpret_cast<JoinAddressesFn>(CoopExport("EDF6Coop_DirectJoinAddresses"));
+        const std::uint32_t kept=join ? join(direct) : 0;
+        Log("ROOMSHARE the invite's direct addresses %s: %s",direct,
+            !join ? "EDF6Coop has no EDF6Coop_DirectJoinAddresses (not loaded or older): joining over Epic only"
+            : kept ? "handed to EDF6Coop, dialled first in the room" : "EDF6Coop did not keep them (its log says why)");
+    }
     return done;
 }
 
@@ -197,15 +240,22 @@ void Copy(bool room) noexcept {
     if(!lobby){Log("ROOMSHARE copy: no Steam lobby (room screen=%d)",room);Show(Say(kNoRoom),false);return;}
     const std::uint64_t me=MySteamId();
     if(!me){Log("ROOMSHARE copy: this player's SteamID unreadable");Show(Say(kNoSteamId),false);return;}
-    wchar_t text[1024],code[32];
+    wchar_t text[2048],code[32];
+    char direct[kDirectSize];
+    ShareAddresses(direct);
     const int protocol=static_cast<int>(kAllForcesRoomProtocol);
-    if(!FormatInvite(static_cast<int>(hudtext::InUse()),protocol,lobby,me,text,std::size(text)) ||
+    if(!FormatInvite(static_cast<int>(hudtext::InUse()),protocol,lobby,me,direct,text,std::size(text)) ||
        !FormatCode(protocol,lobby,code,std::size(code)))
         return;
     if(!PutClipboard(text)){Log("ROOMSHARE copy: the clipboard refused (%lu)",GetLastError());Show(Say(kNoClipboard),false);return;}
-    Log("ROOMSHARE copied the invitation of lobby %llu as %ls",static_cast<unsigned long long>(lobby),code);
+    Log("ROOMSHARE copied the invitation of lobby %llu as %ls (direct addresses: %s)",static_cast<unsigned long long>(lobby),
+        code,direct[0] ? direct : "none");
     wchar_t title[320];
-    std::swprintf(title,std::size(title),Say(kCopied),code);
+    if(direct[0]) {
+        char first[80]{};
+        for(std::size_t i=0;i+1<sizeof(first) && direct[i] && direct[i]!=' ';++i)first[i]=direct[i];
+        std::swprintf(title,std::size(title),Say(kCopiedDirect),code,first);
+    } else std::swprintf(title,std::size(title),Say(kCopied),code);
     Show(title,false);
 }
 
@@ -214,20 +264,27 @@ void Paste() noexcept {
     ReadClipboard(text,std::size(text));
     const int ours=static_cast<int>(kAllForcesRoomProtocol);
     const Parsed p=ParseInvite(text,ours);
-    Log("ROOMSHARE paste: found %d (lobby %llu, protocol %d)",static_cast<int>(p.found),static_cast<unsigned long long>(p.lobby),p.protocol);
+    Log("ROOMSHARE paste: found %d (lobby %llu, protocol %d, direct addresses: %s)",static_cast<int>(p.found),
+        static_cast<unsigned long long>(p.lobby),p.protocol,p.direct[0] ? p.direct : "none");
     wchar_t title[320];
     switch(p.found) {
     case Found::otherProtocol: std::swprintf(title,std::size(title),Say(kOtherProtocol),p.protocol,ours);Show(title,false);return;
     case Found::otherApp: Show(Say(kOtherApp),false);return;
     case Found::badCheck: Show(Say(kBadCheck),false);return;
+    case Found::addressOnly: Show(Say(kAddressOnly),false);return;
     case Found::none: Show(Say(kNothing),false);return;
     default: break;
     }
     if(p.lobby==CurrentLobby()){Show(Say(kSameRoom),false);return;}
     wchar_t name[32];
     if(!FormatCode(ours,p.lobby,name,std::size(name)))return;
-    std::swprintf(title,std::size(title),Say(kAskJoin),name);
+    if(p.direct[0]) {
+        char first[80]{};
+        for(std::size_t i=0;i+1<sizeof(first) && p.direct[i] && p.direct[i]!=' ';++i)first[i]=p.direct[i];
+        std::swprintf(title,std::size(title),Say(kAskJoinDirect),name,first);
+    } else std::swprintf(title,std::size(title),Say(kAskJoin),name);
     pendingLobby=p.lobby;
+    std::memcpy(pendingDirect,p.direct,sizeof(pendingDirect));
     Show(title,true);
 }
 
@@ -236,9 +293,12 @@ void DriveDialog() noexcept {
     std::uint64_t id=0;
     if(nativedialog::TakePicked(dialog,&id) && id==kIdJoin && pendingLobby) {
         const std::uint64_t lobby=pendingLobby;
+        char direct[kDirectSize];
+        std::memcpy(direct,pendingDirect,sizeof(direct));
         pendingLobby=0;
+        pendingDirect[0]=0;
         nativedialog::CloseDialog(dialog);
-        if(!Join(lobby,"pasted"))Show(Say(kNotReady),false);
+        if(!Join(lobby,"pasted",direct))Show(Say(kNotReady),false);
         return;
     }
     if(nativedialog::DialogAlive(dialog))return;

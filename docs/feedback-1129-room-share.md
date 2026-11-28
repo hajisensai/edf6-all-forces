@@ -16,3 +16,18 @@
 - 所有入口都交给原版的邀请处理（0x7C5DD0），和在 Steam 里接受邀请走同一条路。所以 `mod_room.cpp` JoinRoom 对协议、任务包和 EDF6Coop 的拒绝照常生效。房间码里带房间协议，协议不同时在本机就拒绝，并提示房主的版本。
 - EDF6Coop 不需要改：它没有处理 Steam 邀请、`+connect_lobby` 或剪贴板。
 - 细节见 `docs/room-share.md`。
+
+## 2026-11-29 追加：要支持直连
+
+### 维护者原话
+
+> 房间一键分享加入 要支持直连啊
+
+### 设计决定
+
+- EDF6Coop 的直连（DirectNet）挂在 Epic 大厅下面：房主只放行签名与大厅里公布的身份承诺相符的成员，加入者也只认房间所有者公布的身份。所以单凭 IP 进不了房，邀请仍以房间（Steam lobby → 原版邀请 → EOS 房间）为入口，直连地址是进房后 AutoJoin **先拨**的地址。
+- 地址取 Coop 已知的：大厅公布的直连地址（`PublicAddress` 或公网 IPv6 + UPnP WAN IPv4）；房主本人复制时再加局域网 IPv4 和监听端口（大厅里从不写）。不查外部服务。新导出 `EDF6Coop_DirectShareAddresses`。
+- 邀请多两行：直连码 `AFD<房间协议>-...`（lobby + 至多 4 个地址 + 10 位校验，抄错 99% 以上能发现）和明文地址。
+- 粘贴时依次识别：直连码 → 房间码 → Steam 链接 → lobby 号；后三者同时收集文本里的裸 `IPv4:端口` / `[IPv6]:端口`。只有地址没有房间时提示「直连也要先进房间」，不加入。协议不同的直连码同样在本机拒绝；进房仍走 JoinRoom 的检查。
+- 确认加入、原版邀请处理接手后，把地址交给 `EDF6Coop_DirectJoinAddresses`：只绑定之后进入的第一个房间，离开即忘，3 分钟没进房作废；`AutoJoin=0` / `Mode=join` 时 Coop 不收。
+- Coop 改动在 `hajisensai/edf-coop-stable` 分支 `claude/fb1129-direct-share`。

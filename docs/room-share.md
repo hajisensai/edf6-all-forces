@@ -15,6 +15,26 @@
   - 确认后交给游戏。
 - 生效条件：画面可输入、整备 / 对战菜单都没开、游戏在前台。按住不放只算一次。
 
+## 直连（EDF6Coop DirectNet）
+
+- 直连挂在 Epic 大厅下面，单凭地址进不了房：房主只放行签名与大厅里公布的身份承诺相符的成员，加入者也只认房间所有者公布的身份（Coop `direct_net.cpp` / `eos_hooks.cpp`）。所以邀请仍以房间为入口，地址是进房后 Coop 的 AutoJoin **先拨**的地址。
+- 复制：`EDF6Coop_DirectShareAddresses(char* out, uint32_t size)` 给出当前房间该分享的地址（空格分隔）。
+  - 房主：大厅公布的地址（`PublicAddress`，或公网 IPv6 + UPnP WAN IPv4），加上局域网 IPv4 和监听端口（大厅里从不写局域网地址）。
+  - 成员：房主在大厅公布的地址。
+  - 房间没开直连、或 Coop 没有这个导出（旧版）时，邀请里就没有直连部分（日志一行）。
+- 邀请多两行：直连码和明文地址。
+  - 直连码 `AFD<房间协议>-XXXX-...`：Crockford base32。载荷是 lobby 账号（4 字节）加至多 4 个地址；每个地址是类型（1 IPv4 / 2 IPv6 / 3 主机名）、4 / 16 字节或长度加名字、2 字节端口。末尾 2 位是 10 bit 校验（协议 + 载荷）。
+  - 单字符抄错能查出 99% 以上（测试逐位逐值验证）。
+- 粘贴：`ParseInvite` 依次认直连码 → 房间码 → Steam 链接 → lobby 号。
+  - 后三者同时收集文本里的裸 `IPv4:端口` / `[IPv6]:端口`（主机名只从直连码里取，不从自由文本猜）。
+  - 只有地址、没有房间：`addressOnly`，提示粘贴完整邀请，不加入。
+  - 其他协议的直连码：`otherProtocol`，本机拒绝。
+- 加入：原版邀请处理（0x7C5DD0）接手后，把地址交给 `EDF6Coop_DirectJoinAddresses(const char*)`。
+  - Coop 把它绑定到之后进入的第一个房间：先拨邀请的地址，再拨大厅公布的（合计最多 4 个），离开房间即忘，3 分钟没进房作废。
+  - 接电话的是谁照样按房间所有者公布的身份验证；地址错了只是连不上，回落 EOS。
+  - `AutoJoin=0` / `Mode=join` / 没开直连时 Coop 不收（日志写明）。Coop 没有这个导出时只记日志，照常经 Epic 加入。
+- Coop 改动：`hajisensai/edf-coop-stable` 分支 `claude/fb1129-direct-share`。
+
 ## 原版结构（EDF.dll 0x678CCB46）
 
 - Steam 会话 `*(EDF+0x20B2AC8)`：
@@ -42,3 +62,4 @@
 - 0x7C5DD0 从 UI 线程调用（Steam 平时在 RunCallbacks 里调它）以及在总部 / 离线 / 已在房间时的效果。
 - Private / FriendsOnly 的 Steam lobby 能否凭 ID 加入。
 - Steam「加入游戏」启动游戏时，`+connect_lobby` 是否出现在 EDF6.exe 的命令行里。
+- 直连：房主复制的邀请里有局域网地址；成员粘贴后 Coop 日志出现「the invite's host addresses ... are dialled first」，并先连上邀请里的地址（同一局域网、房主没公布地址两种情况）。
