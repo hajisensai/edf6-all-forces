@@ -168,4 +168,12 @@ else:
     g = dsgo.parse(sgos[zw.sgo_file(zw.BY_ID['ZW_Gyrojet01'])]).root
     check(dsgo.to_py(g.get('Ammo_CustomParameter')) == zw.GYROJET_CUSTOM and g.get('AmmoSpeed') == zw.GYROJET['AmmoSpeed'],
           'gyrojet SGO: accelerating rocket read back')
+    # zw_unlock_logic.h: the EDF6 story's rows (kStoryMissions, the last the final mission) and the ruin mission (kRuinRow)
+    unlock = (ROOT / 'src' / 'zw_unlock_logic.h').read_text(encoding='utf-8')
+    story_rows = int(re.search(r'kStoryMissions=(\d+);', unlock).group(1))
+    ruin_row = int(re.search(r'kRuinRow=(\d+);', unlock).group(1))
+    for listed in ('MISSIONLIST.OFFLINE.LIST.SGO', 'MISSIONLIST.ONLINE.LIST.SGO'):
+        table = dsgo.parse(game.read('MISSION', listed)).root.get('table').items
+        check(len(table) == story_rows and dsgo.to_py(table[-1])[2] == 'EDF6/M152', f'{listed}: {story_rows} story rows')
+        check(dsgo.to_py(table[ruin_row])[2] == 'EDF6/M008', f'{listed}: row {ruin_row} the ruin mission M008')
 print(f'zw_vehicles: {checks} checks passed')
