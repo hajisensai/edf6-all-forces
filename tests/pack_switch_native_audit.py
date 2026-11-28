@@ -109,6 +109,11 @@ check(img[0x70EA90:0x70EA92] == bytes.fromhex('8b05') and rip(0x70EA90, 6) == 0x
 check(img[0x84FA62] == 0xE8, 'ResultCallback (0x84F780) set_close_exit: a call at 0x84FA62')
 check(rip(0x84FA62, 5) == k['kCloseExit'], 'the call at 0x84FA62')
 
+# The packs' names (the world map's menu): 0x957EC0 looks a key up as rcx = [kTextTable], jmp kTextLookup.
+check(img[0x957EC0:0x957EC6] == bytes.fromhex('488bd1488b0d') and rip(0x957EC3, 7) == k['kTextTable'],
+      '0x957EC0 loads the text table from kTextTable')
+check(img[0x957ECA] == 0xE9 and rip(0x957ECA, 5) == k['kTextLookup'], '0x957EC0 tail-calls kTextLookup')
+
 # The script and the layout (Root.cpk): skipped without the archive.
 try:
     import rootcpk

@@ -47,3 +47,20 @@
 - 按键 E×4、ESC×3（总部根菜单）、Q、ESC、E、Q，七次都切了：日志 `PACKSWITCH E: mode 0 -> 2`、`2 -> 4`、`4 -> 6`、`6 -> 8`、`Q: 8 -> 6`、`E: 6 -> 8`、`Q: 8 -> 6`，每次后面都有 `StartToTitle -> string AF_PackSwitchN()` 和 `WEAPONREC save ...MAIN.GST`（照原版「回到标题」存档）。ESC 在根菜单不打开任何东西，不影响下一次切换；待切换模式在脚本下一个例程开始时取走（`Take`），不会残留。
 - **新旧两个 HQ 同时更新**：关掉的旧 `HUiHQMain` 在新 HQ 出现后还会再跑约 0.27 s 的 OnUpdate（日志里两个指针每帧交替 `ROOMUI screen A (HQ) replaced by B (HQ)`，每次切换 37 行）。`room_ui.cpp` 原来每次「换屏」都 Forget 并在该屏重新建原生「整备」按钮，交替的结果是新 HQ 的按钮列表里留下十几个孤儿「整备」按钮（截图：切换后「整备」压在「出击」上、列表出现滚动箭头）。修法：`room_ui_logic.h` `ScreenTrack`，被新对象替换的旧对象记为 retired，它的帧直接走原版更新，直到它的析构（`Unretire`）；正在跟随的对象先析构时清空 retired（还活着的旧对象可以重新跟随）。日志改为每次切换一行 `replaced by ...: the old one's frames pass through until it ends`，旧对象析构时一行 `ended after it was replaced (N of its frames passed through)`。
 - 原版 HQ 主菜单没有 Q / E（LB / RB）用途：`LYT_HUIHQMAIN.SGO` 只有按钮的 `CallWindow` / `set_close_exit` 等动作，没有翻页 / 肩键动作，底部按键提示只有「决定」；`HUiHQMain::OnUpdate`（`0x89F740`）只调基类更新和描述文本，不读按键。插件自己的世界地图与整备占用 Q / E 时（`MapHoldsKeys` / `armoryui::IsOpen`）不响应。
+
+## 6. 世界地图里切任务包（2026-11-29，`docs/feedback-1129-worldmap-packs.md`）
+
+§4 原来写「只有回到 HQ 主菜单时才能切」，现在选关地图顶栏加了「任务包：<当前> ▾」菜单。它和 Q / E 走同一条路，不另写切换：
+
+1. `MissionPacks`：列出模式表里当前可选的模式和当前模式。判定与 Q / E 相同：当前模式必须是离线战役（`offlineStory`），候选必须 `selectable`，未拥有的 DLC 不列出。当前不是离线战役时返回 0，地图上不显示芯片，联机房间因此也不显示。
+2. 地图选中一个包：`AskMissionPack(mode)` 先按现在的表再核一次，然后对 `mapAsk` 做 CAS（-1 → mode）。如果已经有 Q / E 待切（`pending`）或已有地图请求，就不登记。
+3. `worldmap.cpp` 置 `ui.leave=1`。到选关下一个拥有输入的帧，它把输入副本清空（`CopyStripped(..., 0xFFFFFFFF)`），只按下原版「返回」位 `0x80`（`PressBack`：合并 pressed 掩码和各手柄记录），交给原版 OnUpdate。原版返回关掉选关，回到裸 HQ。这一下不调 `armoryui::AskOpen`，不进出击准备。之后 `leave=2`，选关拿到空输入，直到它析构。
+4. `HqUpdate`：HQ 在更新前后都拥有输入、`mapAsk>=0`、并且没有 Q / E 待切时，调 `SwitchForMap`。它取走请求，按当时的模式表再核一次，再照 Q / E 的做法 `Ask(pending,to)` 并调 `0x7E3180(10)`（回到标题）。脚本下一个例程 `StartToTitle` 被替换成 `AF_PackSwitchN()`，和 §3 / §5 相同。
+5. `CoRoutineHook`：HQ 在执行 `SwitchForMap` 之前就开始了别的例程时，丢弃 `mapAsk`，并记一行日志 `the world map's pack N dropped`，避免请求留到以后误切。
+
+### 6.1 需实机确认
+
+- 合成的返回确实关掉选关、落在 HQ 主菜单（而不是出击准备），HQ 下一帧拥有输入并切换。
+- 原版选关是否也用手柄 BACK（View）做别的事。地图把 BACK 的上升沿当作打开菜单，并且吃掉了这一帧。
+- `leave==2` 之后如果选关没有关（比如原版忽略了这次返回），地图会一直拿到空输入、无法操作。目前没有观察到这种情况，代码也没有为它写退路。
+- `CopyStripped` 失败时 `leave` 回到 0，但 `mapAsk` 还挂着：之后回到 HQ 主菜单时会切过去，或在下一个例程开始时被丢弃。

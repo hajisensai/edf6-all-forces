@@ -15,6 +15,9 @@
 //     switch of mode inside a session (SetMode, the mode's save loaded, UnlockDownloadContents: the packs' save
 //     migration runs as from the mode select, airstrike.cpp), then "HQMain": a new HQ of the new pack (its mission
 //     select opened by room_ui.cpp as at every HQ).
+//  3. The world map's pack menu (worldmap.cpp: MissionPacks lists the packs Q / E step through, named by their ModeList
+//     item 0 key through the text table 0x7A3500 as the mission-pack dialog names them). AskMissionPack holds the
+//     pick; the map closes its select with the stock 返回, and the HQ's next frame that owns the input switches as 1.
 // Online the pack is the room's (the room is made with it): this is the offline HQ only. Nothing is patched unless
 // every address checks out (REFUSED in the log: the HQ as it is).
 #include "edf_layout.h"
@@ -32,6 +35,8 @@
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
+#include <iterator>
 #include <string>
 
 namespace crew {
@@ -42,6 +47,8 @@ using namespace packswitch;
 constexpr unsigned kGameStatus=0x20B2890;   // GameDataMgr*: modes at +0x20 (count u32 +0x30), the current index +0x38
 constexpr std::size_t kModes=0x20,kModeCount=0x30,kModeNow=0x38,kModeNode=0x10;
 constexpr std::size_t kItemOnline=0x68,kItemContent=0x74,kItemType=0x80;   // a mode's ModeList items 8, 9, 10
+constexpr std::size_t kItemName=0x0;        // item 0: the name's text key (a string node: a characters at node + b)
+constexpr unsigned kTextTable=0x20B29A8,kTextLookup=0x7A3500;   // [EDF+..] the text table; const wchar_t* (table, key)
 constexpr unsigned kHqSlot=0x1804DE0,kHqUpdate=0x89F740;   // HUiHQMain vtable 0x1804DD8 slot 1 (OnUpdate)
 constexpr unsigned kGetInput=0x8DAD00;      // HUiBase::GetInput(this, ctx): ctx+8, nullptr while covered / in a transition
 constexpr unsigned kCloseExit=0x7E3180;     // (int code): the UI exit code GetUiExitCode reads (0x20B39D8), the close request
@@ -74,13 +81,16 @@ const unsigned char kActiveContextSig[]={0x48,0x83,0xEC,0x28,0xE8,0xE7,0x4A,0x01
 const unsigned char kCompileSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57,0x41,
     0x56,0x41,0x57,0x48,0x81,0xEC,0x80,0x02,0x00,0x00,0x45,0x8B,0xF1};
 const unsigned char kCompileFlagsSig[]={0x83,0xFE,0x01,0x0F,0x87};   // 0x123369B: cmp esi,1; ja (asINVALID_ARG)
+// 0x7A3500 (the text table's lookup by key): its saves; sub rsp,20h; mov rax,[rcx+130h] (the table's list); mov rsi,rdx.
+const unsigned char kTextLookupSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,
+    0x81,0x30,0x01,0x00,0x00,0x48,0x8B,0xF2};
 
 struct Sig { unsigned rva; const unsigned char* bytes; std::size_t size; };
 const Sig kSigs[]={{kGetInput,kGetInputSig,sizeof(kGetInputSig)},{kHqUpdate,kHqUpdateSig,sizeof(kHqUpdateSig)},
     {kCloseExit,kCloseExitSig,sizeof(kCloseExitSig)},{0x1294743,kCoRoutineLookupSig,sizeof(kCoRoutineLookupSig)},
     {0x1294724,kCoRoutineActiveSig,sizeof(kCoRoutineActiveSig)},{0x129477C,kCoRoutineByDeclSig,sizeof(kCoRoutineByDeclSig)},
     {kActiveContext,kActiveContextSig,sizeof(kActiveContextSig)},{kCompileFunction,kCompileSig,sizeof(kCompileSig)},
-    {0x123369B,kCompileFlagsSig,sizeof(kCompileFlagsSig)}};
+    {0x123369B,kCompileFlagsSig,sizeof(kCompileFlagsSig)},{kTextLookup,kTextLookupSig,sizeof(kTextLookupSig)}};
 
 using UpdateFn=std::uint64_t(__fastcall*)(unsigned char*,void*);
 using GetInputFn=void*(__fastcall*)(unsigned char*,void*);
@@ -97,6 +107,7 @@ CoRoutineFn nextCoRoutine=nullptr;
 // The mode the HQ was closed for (UI thread asks, the script's thread takes it at the next routine start).
 Pending pending;
 Keys was{};   // UI thread only
+bool installed=false;   // InstallPackSwitch went through (the world map's menu offers nothing otherwise)
 
 template<class T> T Read(const unsigned char* p,std::size_t off) noexcept { T v; std::memcpy(&v,p+off,sizeof(T)); return v; }
 
@@ -136,6 +147,34 @@ std::int32_t ContentOfMode(unsigned char* gs,int i) noexcept {
     return content;
 }
 
+// A mode's name as the mission-pack dialog shows it: ModeList item 0's key through the text table (the key itself
+// when the table has no text for it); false when the item is not a string.
+using TextLookupFn=const wchar_t*(__fastcall*)(void*,const wchar_t*);
+const wchar_t* LookUp(const wchar_t* key) noexcept {
+    __try {
+        void* const table=*reinterpret_cast<void* const*>(image+kTextTable);
+        return table ? reinterpret_cast<TextLookupFn>(image+kTextLookup)(table,key) : nullptr;
+    } __except(EXCEPTION_EXECUTE_HANDLER){ return nullptr; }
+}
+bool ModeName(const unsigned char* mode,wchar_t* out,std::size_t size) noexcept {
+    out[0]=0;
+    if(!mode || !Readable(mode+kModeNode,8))return false;
+    const unsigned char* const node=Read<const unsigned char*>(mode,kModeNode);
+    if(!node || !Readable(node+8,4))return false;
+    const unsigned char* const item=node+Read<std::int32_t>(node,8)+kItemName;
+    if(!Readable(item,12) || Read<std::int32_t>(item,0)!=3)return false;
+    const auto length=Read<std::int32_t>(item,4);
+    const wchar_t* const key=reinterpret_cast<const wchar_t*>(item+Read<std::uint32_t>(item,8));
+    if(length<=0 || length>=128 || !Readable(key,(static_cast<std::size_t>(length)+1)*sizeof(wchar_t)) || key[length]!=0)return false;
+    const wchar_t* const text=LookUp(key);
+    wcsncpy_s(out,size,text && text[0] ? text : key,_TRUNCATE);
+    return true;
+}
+
+// The world map's ask (AskMissionPack): the mode, taken by the HQ's next frame that owns its input (HqUpdate) or
+// dropped at the next routine start (CoRoutineHook: that HQ is gone). -1 none.
+std::atomic<int> mapAsk{-1};
+
 bool InFront() noexcept {
     DWORD pid=0;
     GetWindowThreadProcessId(edf::ForegroundWindow(),&pid);
@@ -155,6 +194,24 @@ Keys ReadKeys() noexcept {
     return k;
 }
 
+// The world map's ask taken at the HQ's frame that owns the input (its select closed by then): checked again against
+// the mode table as it is now, then the HQ closed as Q / E close it.
+void SwitchForMap() noexcept {
+    const int to=mapAsk.exchange(-1);
+    unsigned char* const gs=GameStatus();
+    ModeView views[kMaxModes]{};
+    int count=0,current=-1;
+    if(!ReadModes(gs,views,count,current)){Log("PACKSWITCH the world map's pack %d: the mode table cannot be read: not switched",to);return;}
+    if(to<0 || to>=count || current<0 || current>=count || to==current || !views[current].offlineStory || !views[to].selectable) {
+        Log("PACKSWITCH the world map's pack %d: not a pack to go to from mode %d now: not switched",to,current);
+        return;
+    }
+    if(!Ask(pending,to))return;
+    Log("PACKSWITCH the world map's pack menu: mode %d (content %d) -> %d (content %d): the HQ closed as 回到标题 (exit %d, "
+        "saved by the script)",current,ContentOfMode(gs,current),to,ContentOfMode(gs,to),kGotoTitle);
+    reinterpret_cast<CloseExitFn>(image+kCloseExit)(kGotoTitle);
+}
+
 // The HQ's frame: the stock update first (whatever it does with this frame's input), then the switch when a key went
 // down and the HQ owned the input before and after it (a sub-screen it opened this frame: nothing).
 std::uint64_t __fastcall HqUpdate(unsigned char* self,void* ctx) {
@@ -165,6 +222,7 @@ std::uint64_t __fastcall HqUpdate(unsigned char* self,void* ctx) {
     const int edge=Pressed(was,now);
     const bool ownedAfter=owned && getInput(self,ctx) && !armoryui::IsOpen();
     const int dir=HqFrame(was,now,ownedAfter,pending);
+    if(ownedAfter && mapAsk.load()>=0 && pending.mode.load()<0){SwitchForMap();return result;}
     if(edge && !dir && Cfg().debug)   // a press, not taken: which gate (a key press at a time: no flood)
         Log("PACKSWITCH %s on the HQ %p not taken: %s",edge<0 ? "Q" : "E",static_cast<void*>(self),
             pending.mode.load()>=0 ? "a switch is pending (the script has not started its next routine yet)" :
@@ -211,6 +269,9 @@ bool EnsureRoutine(int mode,const char* decl) noexcept {
 }
 
 void* __fastcall CoRoutineHook(void* out,const std::wstring* decl) {
+    const int dropped=mapAsk.exchange(-1);
+    if(dropped>=0)Log("PACKSWITCH the world map's pack %d dropped: the HQ went on to a routine (%ls) first",dropped,
+                      decl ? decl->c_str() : L"-");
     const int mode=Take(pending);
     if(mode<0 || !decl)return nextCoRoutine(out,decl);
     if(*decl!=L"string StartToTitle()") {
@@ -281,7 +342,41 @@ bool InstallPackSwitch() noexcept {
         Log("HOOK pack switch REFUSED: the HQ's OnUpdate slot could not be chained (createCoRoutine passes straight through)");
         return false;
     }
-    Log("HOOK pack switch=1 (the HQ's Q / E, LB / RB: the previous / next mission pack)");
+    installed=true;
+    Log("HOOK pack switch=1 (the HQ's Q / E, LB / RB: the previous / next mission pack; the world map's pack menu)");
+    return true;
+}
+
+int MissionPacks(MissionPack* out,int capacity) noexcept {
+    if(!installed || !out || capacity<=0)return 0;
+    unsigned char* const gs=GameStatus();
+    ModeView views[kMaxModes]{};
+    int count=0,current=-1;
+    if(!ReadModes(gs,views,count,current) || current<0 || current>=count || !views[current].offlineStory)return 0;
+    unsigned char* const* const modes=Read<unsigned char* const*>(gs,kModes);
+    int n=0;
+    for(int i=0;i<count && n<capacity;++i) {
+        if(!views[i].selectable && i!=current)continue;
+        MissionPack& p=out[n];
+        p.mode=i;
+        p.current=i==current;
+        if(!ModeName(modes[i],p.name,std::size(p.name)))_snwprintf_s(p.name,_TRUNCATE,L"#%d",i);
+        ++n;
+    }
+    return n;
+}
+bool AskMissionPack(int mode) noexcept {
+    MissionPack packs[kMaxModes];
+    const int n=MissionPacks(packs,kMaxModes);
+    bool offered=false;
+    for(int i=0;i<n;++i)offered=offered || (packs[i].mode==mode && !packs[i].current);
+    if(!offered){Log("PACKSWITCH the world map asked mode %d: not a pack to go to: not asked",mode);return false;}
+    int none=-1;
+    if(pending.mode.load()>=0 || !mapAsk.compare_exchange_strong(none,mode)) {
+        Log("PACKSWITCH the world map asked mode %d: a switch is already asked: not asked",mode);
+        return false;
+    }
+    Log("PACKSWITCH the world map asked mode %d: switched at the HQ's next frame that owns its input",mode);
     return true;
 }
 }  // namespace crew

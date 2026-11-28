@@ -7,8 +7,9 @@
 //    the map always covers the screen vertically and wraps east-west.
 //  - The route to the next mission: the shorter great circle between the two places, as a polyline split where it
 //    crosses the antimeridian.
-//  - Markers on one place (several missions on one map) fan out on a golden-angle spiral in screen pixels, so they
-//    stay apart at every zoom.
+//  - Markers: one a mission. Zoomed out, the ones near each other on screen are one marker with their count (Gather);
+//    from ExpandZoom on each is its own, a place's several (and places too near to tell apart) fanned out on a
+//    golden-angle spiral in screen pixels.
 //  - The base map is a JPEG tile pyramid of the whole Earth (pylib/worldmap.py TILE*, kTile / kTileLevels): the view
 //    draws the coarsest level that is at least as sharp as the screen, never zooming past the deepest level's pixels.
 #pragma once
@@ -429,25 +430,6 @@ inline int StateRank(int state) noexcept {
 // May be chosen (the stock confirm takes it; a cleared one is played again); a locked one only says it is not open.
 inline bool Enterable(int state) noexcept { return state>=0 && state<=2; }
 
-// One pin a place: its missions on the display list counted, the best state, its first entry.
-struct Pin { int place; int count; int state; int first; };
-// The pins of a display list (entry i: place[i], -1 none; state[i]) in the order their places first appear; at most
-// `capacity`.
-inline int GroupPins(const int* place,const int* state,int n,Pin* out,int capacity) noexcept {
-    int pins=0;
-    for(int i=0;i<n;++i) {
-        if(place[i]<0 || !Shown(state[i]))continue;
-        int k=0;
-        while(k<pins && out[k].place!=place[i])++k;
-        if(k==pins) {
-            if(pins>=capacity)continue;
-            out[pins++]=Pin{place[i],0,state[i],i};
-        }
-        ++out[k].count;
-        if(StateRank(state[i])<StateRank(out[k].state))out[k].state=state[i];
-    }
-    return pins;
-}
 // A view framing the points `p` (n >= 1) inside `area` (design units) `margin` px in from its edges, no nearer than
 // `spanDeg` degrees of longitude across the screen (one place alone shows its region), not past MostZoom.
 inline View FrameIn(const MapPoint* p,int n,const Screen& s,Area area=kOpenArea,float margin=60.f,float spanDeg=24.f) noexcept {
@@ -510,6 +492,136 @@ inline float Pulse(float seconds,float period=1.6f) noexcept {
 
 // A pin's radius on screen (design px; the chosen one drawn larger).
 inline constexpr float kPinRadius=13.f;
+
+// --- The markers: one a mission, gathered by zoom (src/worldmap.cpp Layout) ---
+// Zoomed out, missions whose places are nearer on screen than kGatherGap are one marker showing their count (a place's
+// several always are); clicking it zooms in until it splits (SplitZoom). From ExpandZoom on every mission is its own
+// marker: a group (a place's missions, and places too near to tell apart: Tokyo's are a few px apart even at the deepest
+// zoom) laid out on a golden-angle spiral round its centre in screen pixels, each mission on the free slot nearest its
+// own place, groups whose spirals would touch laid out as one. No list pops up over a marker.
+inline constexpr float kGatherGap=44.f;    // gathered markers' centres nearer than this: one marker
+inline constexpr float kSpreadStep=16.f;   // spiral slot k at kSpreadStep * sqrt(k + 0.5) px from the centre
+inline constexpr float kSpreadPin=11.f;    // a spread marker's radius with its border
+inline constexpr float kGoldenAngle=2.39996323f;
+inline constexpr float kGroupRadius=19.f;  // a gathered marker's disc (its count inside)
+// The zoom from which every mission is its own marker: short of the deepest (a level that still shows the place's
+// surroundings), at least the least zoom.
+inline float ExpandZoom(const Screen& s) noexcept {
+    float z=MostZoom(s)*0.9f;
+    if(z>20.f)z=20.f;
+    return z>LeastZoom(s) ? z : LeastZoom(s);
+}
+inline Pixel SpreadSlot(int k) noexcept {
+    const float r=kSpreadStep*std::sqrt(static_cast<float>(k)+0.5f),a=static_cast<float>(k)*kGoldenAngle;
+    return Pixel{r*std::cos(a),r*std::sin(a)};
+}
+// How far a group's markers reach from its centre (spread: its spiral's outer slot and a marker).
+inline float SpreadReach(int count) noexcept {
+    return count>1 ? kSpreadStep*std::sqrt(static_cast<float>(count)-0.5f)+kSpreadPin : kSpreadPin;
+}
+// A group of missions on screen: its centre, how many, the mission it is named after (the best state: open, branch,
+// cleared (the latest), locked), that one's state, whether its missions are drawn each on its own.
+struct Group { Pixel at; int count; int lead; int state; bool spread; };
+// Each mission's marker: where it is drawn (spread: its own slot; gathered: its group's centre), its group (-1: not
+// on the map: no place, or a hidden row).
+struct Marker { Pixel at; int group; };
+inline bool BetterLead(int a,int b,const int* state) noexcept {   // a before b as a group's name
+    const int ra=StateRank(state[a]),rb=StateRank(state[b]);
+    if(ra!=rb)return ra<rb;
+    return state[a]==0 ? a>b : a<b;
+}
+// The groups of a display list's `n` entries (entry i: place[i], -1 none; state[i]; at[i]: its place on screen) at
+// a zoom spread (>= ExpandZoom) or not; `used` n ints of scratch. Returns the group count (at most `capacity`: entries
+// past it are left off the map).
+inline int Gather(const int* place,const int* state,const Pixel* at,int n,bool spread,Marker* marks,Group* groups,
+                  int capacity,int* used) noexcept {
+    int count=0;
+    for(int i=0;i<n;++i) {
+        marks[i]=Marker{at[i],-1};
+        if(place[i]<0 || !Shown(state[i]))continue;
+        int g=0;
+        while(g<count && place[groups[g].lead]!=place[i])++g;   // (before merging every group is one place)
+        if(g==count) {
+            if(count>=capacity)continue;
+            groups[count++]=Group{at[i],0,i,state[i],false};
+        }
+        ++groups[g].count;
+        marks[i].group=g;
+        if(BetterLead(i,groups[g].lead,state)){groups[g].lead=i;groups[g].state=state[i];}
+    }
+    // Near groups made one (their centre weighted by their missions) until none are left that near.
+    for(bool merged=true;merged;) {
+        merged=false;
+        for(int a=0;a<count && !merged;++a)
+            for(int b=a+1;b<count && !merged;++b) {
+                const float dx=groups[b].at.x-groups[a].at.x,dy=groups[b].at.y-groups[a].at.y;
+                const float reach=spread ? SpreadReach(groups[a].count)+SpreadReach(groups[b].count) : kGatherGap;
+                if(dx*dx+dy*dy>=reach*reach)continue;
+                Group& ga=groups[a];
+                const Group& gb=groups[b];
+                const float w=static_cast<float>(gb.count)/static_cast<float>(ga.count+gb.count);
+                ga.at=Pixel{ga.at.x+dx*w,ga.at.y+dy*w};
+                ga.count+=gb.count;
+                if(BetterLead(gb.lead,ga.lead,state)){ga.lead=gb.lead;ga.state=gb.state;}
+                for(int i=0;i<n;++i)if(marks[i].group==b)marks[i].group=a;
+                --count;
+                if(b!=count) {
+                    groups[b]=groups[count];
+                    for(int i=0;i<n;++i)if(marks[i].group==count)marks[i].group=b;
+                }
+                merged=true;
+            }
+    }
+    // Where each mission is drawn: gathered at its group's centre; spread on the free slot nearest its place.
+    for(int g=0;g<count;++g) {
+        Group& gr=groups[g];
+        gr.spread=spread && gr.count>1;
+        for(int k=0;k<gr.count && k<n;++k)used[k]=0;
+        for(int i=0;i<n;++i) {
+            if(marks[i].group!=g)continue;
+            if(!gr.spread){marks[i].at=gr.at;continue;}
+            int best=-1;
+            float bestD=0.f;
+            for(int k=0;k<gr.count && k<n;++k) {
+                if(used[k])continue;
+                const Pixel o=SpreadSlot(k);
+                const float dx=gr.at.x+o.x-at[i].x,dy=gr.at.y+o.y-at[i].y,d=dx*dx+dy*dy;
+                if(best<0 || d<bestD){best=k;bestD=d;}
+            }
+            if(best<0){marks[i].at=gr.at;continue;}
+            used[best]=1;
+            const Pixel o=SpreadSlot(best);
+            marks[i].at=Pixel{gr.at.x+o.x,gr.at.y+o.y};
+        }
+    }
+    return count;
+}
+// The zoom a gathered group's click goes to: where it splits (the widest gap in the shortest tree joining its places
+// reaches kGatherGap, with room to spare), at least a step in, at most `expand` (ExpandZoom: a place's own missions,
+// and places that stay closer than that, spread there). `p`: the group's distinct places on screen at `zoom`.
+inline float SplitZoom(const Pixel* p,int n,float zoom,float expand) noexcept {
+    float widest=0.f;
+    if(n>1 && n<=64) {
+        float best[64]{};
+        bool in[64]{};
+        in[0]=true;
+        for(int i=1;i<n;++i){const float dx=p[i].x-p[0].x,dy=p[i].y-p[0].y;best[i]=std::sqrt(dx*dx+dy*dy);}
+        for(int added=1;added<n;++added) {
+            int next=-1;
+            for(int i=1;i<n;++i)if(!in[i] && (next<0 || best[i]<best[next]))next=i;
+            in[next]=true;
+            if(best[next]>widest)widest=best[next];
+            for(int i=1;i<n;++i) {
+                if(in[i])continue;
+                const float dx=p[i].x-p[next].x,dy=p[i].y-p[next].y,d=std::sqrt(dx*dx+dy*dy);
+                if(d<best[i])best[i]=d;
+            }
+        }
+    }
+    float z=widest>0.f ? zoom*kGatherGap*1.2f/widest : expand;
+    if(z<zoom*1.25f)z=zoom*1.25f;
+    return z>expand ? expand : z;
+}
 // A route on screen from a to b, its ends kept clear of the pins (`radius`): the share of the line to leave out at
 // each end; false when the line is shorter than two pin diameters (no line: its end pin is marked instead).
 inline bool RouteClear(Pixel a,Pixel b,float radius,float* cut) noexcept {

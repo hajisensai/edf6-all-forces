@@ -9,6 +9,15 @@ namespace crew {
 bool InstallEdf5Campaign() noexcept;
 // The offline HQ's Q / E (LB / RB): the previous / next mission pack without the title on the way (pack_switch.cpp).
 bool InstallPackSwitch() noexcept;
+// The world map's 任务包 menu (worldmap.cpp; pack_switch.cpp): the packs Q / E step through (the offline story modes the
+// mission-pack dialog would let the player pick, in ModeList order) named as that dialog names them, the current one
+// marked; none when the current mode is not one of them (online, a room) or the switch is not installed. UI thread.
+struct MissionPack { int mode; bool current; wchar_t name[64]; };
+int MissionPacks(MissionPack* out,int capacity) noexcept;
+// Switch to pack `mode` (one MissionPacks offered, not the current one) at the HQ's next frame that owns its input: the
+// world map's select closes over the HQ with its stock 返回 first. False (nothing asked) when it is not such a pack or a
+// switch is already asked. The ask lives until that HQ frame or the HQ's next routine start, whichever comes first.
+bool AskMissionPack(int mode) noexcept;
 // Whether the mission-pack dialog would let the player pick content `id` (mgr: the GameDataMgr; edf5campaign.cpp).
 bool MissionPackSelectable(std::uintptr_t mgr,int id) noexcept;
 bool InstallPortedMissions() noexcept;   // PortedMissionsUnlocked: the packs' mission select (edf5campaign.cpp)
