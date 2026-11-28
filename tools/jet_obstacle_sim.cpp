@@ -378,7 +378,7 @@ struct StrafeResult {
     float fireFrom=-1.0f,fireTo=-1.0f;   // s: its first and last shot
     float turned=0.0f;                   // rad its heading swung through, all told
     float lowest=1e9f;                   // m over the line, firing
-    bool cameRound=false,done=false;
+    bool done=false;
 };
 StrafeResult StrafeCase(Role role,float half,float cross,float angleDeg) {
     boxes.clear();
@@ -416,8 +416,7 @@ StrafeResult StrafeCase(Role role,float half,float cross,float angleDeg) {
         const float clear=GroundClearance(pos);
         float want[3]={nose[0],0.0f,nose[2]},speed=k.cruise;
         bool gunsOk=false,missileOk=false;
-        SortieGuide(j,k,arms,pos,nose,mark,mark[1]+k.alt,nowMs,want,&speed,&gunsOk,&missileOk);
-        if(j.sortie.phase>=2)r.cameRound=true;
+        SortieGuide(j,k,arms,pos,nose,mark[1]+k.alt,nowMs,want,&speed,&gunsOk,&missileOk);
         Wing(j,k,v,pos,clear,nose,want,speed,kDt,nowMs);
         HoldOffGround(j,pos,clear,kDt,nowMs);
         j.m.ready=true;
@@ -739,29 +738,33 @@ int SelfTest(const char* outDir) {
                         static_cast<double>(a.gunAt),a.gunFrames,static_cast<double>(a.missileAt),!r.held ? "info" : ok ? "ok" : "FAIL");
         }
     }
-    // The marked strafe: in straight on its line (no lap: its heading never swings through more than a half turn), its
-    // guns, rockets and missiles on the line from near its start to near its end for about the 2 half / speed it takes.
-    // Off the line where it can turn onto it, it does; heading away from it, it comes round once, never more.
+    // The marked strafe (src/strike_path.h): in straight on its line (no lap: its heading never swings through more than a
+    // half turn, from any entry; 2026-11-29: 「那个入场轰炸又绕圈去了」), its guns, rockets and missiles on the line from
+    // near its start to near its end for about the 2 half / speed it takes. Off the line it turns onto it on the way in
+    // (its lane through the mark itself, flight_spread.h LaneLine onMark: 170 m off is 170 m, the old LineThrough's own
+    // clamp made a "250 m" case 170 m); a four-jet flight's outer slot (65 m off its lane) the same, never "missed". Made heading away from
+    // it (no call's entry: support_entry.h AirRoute puts every one on its line produced, heading along it) it turns onto
+    // it as far as it can and strafes what is left, still no lap (`whole` false: the line's coverage not asked).
     {
-        const struct { Role role; float half,cross,angle; bool round; } runs[]={
-            {Role::strike,250.0f,0.0f,0.0f,false},{Role::strike,600.0f,0.0f,0.0f,false},
-            {Role::multirole,400.0f,0.0f,0.0f,false},{Role::multirole,150.0f,0.0f,0.0f,false},
-            {Role::strike,400.0f,250.0f,0.0f,false},{Role::strike,300.0f,-150.0f,10.0f,false},
-            {Role::strike,300.0f,600.0f,100.0f,true}};
+        const struct { Role role; float half,cross,angle; bool whole=true; } runs[]={
+            {Role::strike,250.0f,0.0f,0.0f},{Role::strike,600.0f,0.0f,0.0f},
+            {Role::multirole,400.0f,0.0f,0.0f},{Role::multirole,150.0f,0.0f,0.0f},
+            {Role::strike,400.0f,170.0f,0.0f},{Role::strike,300.0f,-150.0f,10.0f},
+            {Role::strike,300.0f,65.0f,0.0f},{Role::fighter,300.0f,-65.0f,0.0f},{Role::interceptor,200.0f,65.0f,-5.0f},
+            {Role::strike,300.0f,600.0f,100.0f,false}};
         for(const auto& c:runs) {
             const StrafeResult s=StrafeCase(c.role,c.half,c.cross,c.angle);
             const float window=sortie::StrafeSeconds(c.half,KindOf(c.role).attack),span=s.fireTo-s.fireFrom;
             const bool covered=s.firstAim<=-c.half+0.25f*c.half && s.lastAim>=c.half-0.25f*c.half && span>=0.7f*window;
-            const bool ok=s.done && covered && s.gunFrames>=30 && s.rockets>=2 && s.missiles>=1 && s.cameRound==c.round &&
-                          s.turned<(c.round ? 2.0f*kPi+1.0f : kPi);
+            const bool ok=s.done && s.turned<kPi && (!c.whole || (covered && s.gunFrames>=30 && s.rockets>=2 && s.missiles>=1));
             if(!ok)++bad;
             std::printf("strafe %-9s line %4.0f m, %4.0f m off at %3.0f deg: fired %.1f-%.1f s (%.1f of %.1f), aim %5.0f..%5.0f m, "
-                        "guns %d frames, %d ripples, %d missiles, lowest %.0f m, turned %.0f deg%s %s\n",KindOf(c.role).name,
+                        "guns %d frames, %d ripples, %d missiles, lowest %.0f m, turned %.0f deg %s\n",KindOf(c.role).name,
                         static_cast<double>(2.0f*c.half),static_cast<double>(c.cross),static_cast<double>(c.angle),
                         static_cast<double>(s.fireFrom),static_cast<double>(s.fireTo),static_cast<double>(span),
                         static_cast<double>(window),static_cast<double>(s.firstAim),static_cast<double>(s.lastAim),s.gunFrames,
                         s.rockets,s.missiles,static_cast<double>(s.lowest),static_cast<double>(s.turned*180.0f/kPi),
-                        s.cameRound ? ", came round once" : "",ok ? "ok" : "FAIL");
+                        ok ? "ok" : "FAIL");
         }
     }
     if(logFile)std::fclose(logFile);
@@ -987,7 +990,7 @@ WobbleResult WobbleCase(Role role,float stepDeg,float cross,SortiePass pass,bool
             BombLine(pos,mark,heading,BombLead(speed),alt,want);
         } else if(sortie) {
             bool gunsOk=false,missileOk=false;
-            SortieGuide(j,k,arms,pos,nose,mark,mark[1]+k.alt,nowMs,want,&go,&gunsOk,&missileOk);
+            SortieGuide(j,k,arms,pos,nose,mark[1]+k.alt,nowMs,want,&go,&gunsOk,&missileOk);
         } else {
             const float level[3]={0.0f,0.0f,1.0f};Level(pos,level,alt,want);
         }

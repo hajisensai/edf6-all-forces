@@ -170,7 +170,8 @@ std::uint64_t SubmitPreparedSupportPlan(const SupportPlan& plan) noexcept {prepa
 unsigned char* PlayerHuman() noexcept {return objects[31];}
 int SupportAirCallCount() noexcept {return 21;}
 const wchar_t* SupportAirCallName(int) noexcept {return L"Heli";}
-const wchar_t* airKeys[21]={L"INTERCEPTOR",L"INTERCEPTOR_F",L"STRIKE",L"STRIKE_F",L"MULTIROLE",L"MULTIROLE_F",L"FIGHTER",L"FIGHTER_F",
+// A stub table of real flown keys (the DN jets at 0, 2, 4, 6; since 2026-11-29 each jet has one call, its sortie).
+const wchar_t* airKeys[21]={L"INTERCEPTOR",L"SORTIE_HELI_CIRCLE",L"STRIKE",L"SORTIE_HELI_STRAFE",L"MULTIROLE",L"SORTIE_GUIDED",L"FIGHTER",L"ARSENAL_BIRD",
     L"CARRIER",L"CARRIER_F",L"HELI",L"HELI_F",L"BLAST_CARRIER",L"BLAST_CARRIER_F",L"DOLL_CARRIER",L"DOLL_CARRIER_F",L"SUB",
     L"GUNSHIP",L"GUNSHIP_F",L"MEDIC_HELI",L"MEDIC_HELI_F"};
 const wchar_t* SupportAirCallKey(int index) noexcept {return index>=0 && index<21 ? airKeys[index] : nullptr;}
@@ -1405,28 +1406,25 @@ int main() {
         check(made>0 && lastAircraftVariant==L"app:/object/edf6vc_lo_strike_4000000000056562.sgo" &&
               (deployments[0].plan.units[0].variant&kVariantApplied),"the strike jets are made from their all-bombs file");
         ResetSupportDispatch();
-        // A jet sortie flies its airframe's configured pylons (2026-11-27: no sortie with a loadout of its own): entry 8's
-        // key (CARRIER here) names no body, so its hull is the guarding strike call's (2, STRIKE=MK82:6,MK82:6).
+        // A jet sortie flies its airframe's configured pylons (2026-11-27: no sortie with a loadout of its own): since
+        // 2026-11-29 the strike jet's one call is its sortie, entry 2 (STRIKE=MK82:6,MK82:6), its own hull; an entry whose
+        // key names no body (8, CARRIER here) takes none, sortie or not.
         const int savedJet=airJet,savedHeli=airHeli,savedCount=airCount,savedSortie=airSortie;const bool savedFollow=airFollow;
         airJet=static_cast<int>(JetRole::strike);airHeli=-1;airCount=1;airFollow=false;airSortie=static_cast<int>(SortiePass::gunRun);
-        unsortied=2;
-        check(SupportHullCatalog(8)==2 && SupportHullCatalog(2)==2 && SupportHullCatalog(tankEntry)==tankEntry,
-              "a jet sortie's hull is the guarding call of its jet role; a keyed entry is its own");
-        unsortied=-1;check(SupportHullCatalog(8)==-1,"no guarding call of that role: none (stock)");
-        unsortied=2;airHeli=static_cast<int>(HeliBody::eros506);
-        check(SupportHullCatalog(8)==-1,"a helicopter sortie takes no pylons");
-        airHeli=-1;
+        unsortied=-1;
+        check(SupportHullCatalog(2)==2 && SupportHullCatalog(tankEntry)==tankEntry && SupportHullCatalog(8)==-1,
+              "a keyed entry (the strike jet's sortie, a tank) is its own hull; an unkeyed jet sortie takes none (stock)");
         // Its least line: 12 bombs a 150 ms apart at 200 m/s, 330 m; stock (6 bombs) 150 m; no ground run none.
-        check(SupportRunLeast(8)==0.0f,"no ground run, no least line");
+        check(SupportRunLeast(2)==0.0f,"no ground run, no least line");
         groundRun=true;
-        check(std::fabs(SupportRunLeast(8)-330.0f)<0.5f,"the configured pylons' 12 bombs need 330 m");
+        check(std::fabs(SupportRunLeast(2)-330.0f)<0.5f,"the configured pylons' 12 bombs need 330 m");
         variantFiles.erase(strikeFile);
-        check(std::fabs(SupportRunLeast(8)-150.0f)<0.5f,"without the pylons' file it flies stock: 6 bombs, 150 m");
+        check(std::fabs(SupportRunLeast(2)-150.0f)<0.5f,"without the pylons' file it flies stock: 6 bombs, 150 m");
         variantFiles.insert(strikeFile);
         // A line drawn shorter is lengthened by the plan from the same start on the same way: 120 m along +x to 330 m.
         made=0;fixtureMs+=40000;
         const float start[3]={target[0]-60.0f,target[1],target[2]};
-        check(SupportCallComposedAt(8,target,nullptr,note,128,nullptr,sortie::RunSpec{1.0f,0.0f,60.0f}),"a ground run queued");
+        check(SupportCallComposedAt(2,target,nullptr,note,128,nullptr,sortie::RunSpec{1.0f,0.0f,60.0f}),"a ground run queued");
         SupportDispatchTick();
         const auto& sortiePlan=deployments[0].plan;
         check(made>0 && (sortiePlan.units[0].variant&kVariantApplied) &&

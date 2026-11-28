@@ -2167,7 +2167,7 @@ def sortie_copies_agree() -> None:
         assert row in inc, (c.id, row)
     spawn, jet, combat, air = src('src/jet_spawn.cpp'), src('src/jet.cpp'), src('src/jet_combat.cpp'), src('src/airstrike.cpp')
     assert srcscan.has(spawn, 'SortieBegin(*entry,static_cast<SortiePass>(spec.sortie),') and srcscan.has(spawn, 'HeliSortie(vehicle,static_cast<SortiePass>(spec.sortie),')
-    assert srcscan.has(jet, 'SortieGuide(j,kind,arms,pos,nose,lead,height,ms,want,speed,gunsOk,missileOk)') and srcscan.has(jet, 'SortieFire(*j,v,pos,arms,ms);')
+    assert srcscan.has(jet, 'SortieGuide(j,kind,arms,pos,nose,height,ms,want,speed,gunsOk,missileOk)') and srcscan.has(jet, 'SortieFire(*j,v,pos,arms,ms);')
     assert srcscan.has(combat, 'SortieStruck(*k.j,object)') and srcscan.has(combat, 'SortieLockMs(j,kLockMs)')
     assert srcscan.has(air, 'out->sortie=c.sortie;')
     # No second waves (2026-11-27: a sortie is its airframe's one pass): nothing queues, ticks or resets one.

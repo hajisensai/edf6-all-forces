@@ -149,14 +149,24 @@ BARRAGE_WEAPON_KINDS = ('ether',)
 
 
 CALLS: tuple[Call, ...] = (
-    Call('EDF6VC_CALL_INTERCEPTOR', 7101, 'interceptor', False, 2, 900, 0.3, 'jets', 'interceptors (guard)', 240, 'interceptor'),
-    Call('EDF6VC_CALL_INTERCEPTOR_F', 7102, 'interceptor', True, 2, 1035, 0.5, 'jets', 'interceptors (follow)', 240, 'interceptor'),
-    Call('EDF6VC_CALL_STRIKE', 7103, 'strike', False, 3, 1500, 0.5, 'jets', 'strike jets (guard)', 240, 'strike'),
-    Call('EDF6VC_CALL_STRIKE_F', 7104, 'strike', True, 3, 1725, 0.7, 'jets', 'strike jets (follow)', 240, 'strike'),
-    Call('EDF6VC_CALL_MULTIROLE', 7105, 'multirole', False, 3, 1800, 0.8, 'jets', 'multirole jets (guard)', 300, 'multirole'),
-    Call('EDF6VC_CALL_MULTIROLE_F', 7106, 'multirole', True, 3, 2070, 1.0, 'jets', 'multirole jets (follow)', 300, 'multirole'),
-    Call('EDF6VC_CALL_FIGHTER', 7107, 'fighter', False, 4, 2000, 1.0, 'jets', 'fighters (guard)', 300, 'fighter'),
-    Call('EDF6VC_CALL_FIGHTER_F', 7108, 'fighter', True, 4, 2300, 1.2, 'jets', 'fighters (follow)', 300, 'fighter'),
+    # 2026-11-29 (the user: 「固定翼的守点和跟随功能删掉」): the four DN jets lost their guard and follow; each airframe is
+    # one call, its sortie (one pass at the mark, then away: jet_sortie.cpp), under its own key (its SupportVehicle_ pylons,
+    # SupportAircraftCount_ etc. as before). Their follow rows and the sortie rows that flew them (SORTIE_DIVE /
+    # MISSILE_PASS / WOLFPACK) are retired placeholders.
+    Call('EDF6VC_CALL_INTERCEPTOR', 7101, 'interceptor', False, 2, 1200, 0.3, 'jets', 'interceptor sortie', 150, 'interceptor',
+         sortie='missilePass'),
+    Call('EDF6VC_CALL_INTERCEPTOR_F', 7102, 'interceptor', True, 2, 1035, 0.5, 'jets', 'interceptors (follow)', 240, 'interceptor',
+         retired='2026-11-29'),
+    Call('EDF6VC_CALL_STRIKE', 7103, 'strike', False, 2, 1800, 0.5, 'jets', 'strike sortie', 150, 'strike', sortie='gunRun'),
+    Call('EDF6VC_CALL_STRIKE_F', 7104, 'strike', True, 3, 1725, 0.7, 'jets', 'strike jets (follow)', 240, 'strike',
+         retired='2026-11-29'),
+    Call('EDF6VC_CALL_MULTIROLE', 7105, 'multirole', False, 2, 2200, 0.8, 'jets', 'multirole sortie', 150, 'multirole',
+         sortie='missilePass'),
+    Call('EDF6VC_CALL_MULTIROLE_F', 7106, 'multirole', True, 3, 2070, 1.0, 'jets', 'multirole jets (follow)', 300, 'multirole',
+         retired='2026-11-29'),
+    Call('EDF6VC_CALL_FIGHTER', 7107, 'fighter', False, 4, 2400, 1.0, 'jets', 'fighter sortie', 150, 'fighter', sortie='gunRun'),
+    Call('EDF6VC_CALL_FIGHTER_F', 7108, 'fighter', True, 4, 2300, 1.2, 'jets', 'fighters (follow)', 300, 'fighter',
+         retired='2026-11-29'),
     Call('EDF6VC_CALL_CARRIER', 7109, 'carrier', False, 1, 3000, 1.8, 'jets', 'carrier (guard)', 600, 'carrier'),
     Call('EDF6VC_CALL_CARRIER_F', 7110, 'carrier', True, 1, 3450, 2.0, 'jets', 'carrier (follow)', 600, 'carrier'),
     Call('EDF6VC_CALL_HELI', 7111, 'heli', False, 2, 1600, 0.4, 'helis', 'Brute helis (guard)', 360, body='brute410'),
@@ -324,9 +334,9 @@ CALLS: tuple[Call, ...] = (
     Call('EDF6VC_CALL_SORTIE_HELI_CIRCLE', 7803, 'sortie_heli_circle', False, 1, 1400, 0.7, 'helis', 'heli death circle', 150,
          body='brute410', sortie='heliCircle'),
     Call('EDF6VC_CALL_SORTIE_DIVE', 7804, 'sortie_dive', False, 2, 1800, 0.9, 'jets', 'diving strafing run', 150, 'strike',
-         sortie='gunRun'),
+         retired='2026-11-29'),
     Call('EDF6VC_CALL_SORTIE_MISSILE_PASS', 7805, 'sortie_missile_pass', False, 2, 2200, 1.1, 'jets', 'missile pass', 150,
-         'multirole', sortie='missilePass'),
+         'multirole', retired='2026-11-29'),
     Call('EDF6VC_CALL_SORTIE_CARPET', 7806, 'sortie_carpet', False, 3, 2600, 1.3, 'jets', 'carpet bombing', 150, 'strike',
          retired='2026-11-27'),
     Call('EDF6VC_CALL_SORTIE_POPUP', 7807, 'sortie_popup', False, 1, 1500, 0.8, 'jets', 'hit and run', 150, 'strike',
@@ -336,7 +346,7 @@ CALLS: tuple[Call, ...] = (
     Call('EDF6VC_CALL_SORTIE_HAMMER', 7809, 'sortie_hammer', False, 2, 3200, 1.5, 'helis', 'hammer and anvil', 150,
          body='eros506', retired='2026-11-27'),
     Call('EDF6VC_CALL_SORTIE_WOLFPACK', 7810, 'sortie_wolfpack', False, 4, 2400, 1.2, 'jets', 'wolf pack', 150, 'fighter',
-         sortie='gunRun'),
+         retired='2026-11-29'),
     # The gunship's sortie: one lap of its circle round the mark, firing, then away (2026-11-27: no second wave of DN
     # Bombers after it any more, so it costs what one lap is worth).
     Call('EDF6VC_CALL_SORTIE_GUIDED', 7811, 'sortie_guided', False, 1, 2400, 1.7, 'jets', 'gunship sortie', 180, 'gunship',
@@ -411,8 +421,11 @@ def _base(c: Call) -> str:
 def _catalog(flown: list[Call]) -> tuple[Call, ...]:
     """The flown calls in catalog order: CALLS order, but a sortie right after the last call flying the same airframe (its
     「·出击」 chip on that airframe's row of the map's bar, src/map_buttons.h GroupSupport: consecutive entries, one name)."""
-    out = [c for c in flown if not c.sortie]
-    for c in (c for c in flown if c.sortie):
+    def twinned(c: Call) -> bool:   # a sortie of an airframe some guard / follow call flies too
+        return bool(c.sortie) and any(not o.sortie and _base(o) == _base(c) for o in flown)
+    # A sortie that is its airframe's only call (the DN jets since 2026-11-29) keeps its CALLS place.
+    out = [c for c in flown if not twinned(c)]
+    for c in (c for c in flown if twinned(c)):
         twins = [i for i, o in enumerate(out) if _base(o) == _base(c)]
         out.insert(twins[-1] + 1 if twins else len(out), c)
     return tuple(out)
@@ -941,28 +954,28 @@ KINDS: dict[str, dict[str, tuple[str, str]]] = {
                                       'the fighter.'),
     },
     'interceptor': {
-        'SC': ('DN 截击机', '呼叫截击机，优先攻击空中目标；比制空战斗机飞得更快更高，并从更远处发射导弹。'),
-        'CN': ('DN 截擊機', '呼叫截擊機，優先攻擊空中目標；比制空戰鬥機飛得更快更高，並從更遠處發射飛彈。'),
-        'JA': ('DN 迎撃機', '迎撃機を要請する。空中の敵を優先して攻撃する。制空戦闘機より速く高く飛び、遠くからミサイルを撃つ。'),
-        'EN': ('DN Interceptor', 'Calls interceptors that attack flying targets first, faster and higher than fighters, firing their missiles from farther out.'),
+        'SC': ('DN 截击机', '出击：两架 DN 截击机高速掠过标记点，用导弹和机炮攻击标记点附近的空中目标，随后离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('DN 截擊機', '出擊：兩架 DN 截擊機高速掠過標記點，用飛彈和機砲攻擊標記點附近的空中目標，隨後離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('DN 迎撃機', '出撃。DN 迎撃機 2 機が高速で指示地点を航過し、付近の空中の敵をミサイルと機関砲で攻撃して離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('DN Interceptor', 'Sortie: two DN Interceptors sweep fast over the mark, engaging flying targets near it with missiles and cannon, then leave. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'strike': {
-        'SC': ('DN 轰炸机', '呼叫对地攻击机，优先攻击地面目标，俯冲投弹。'),
-        'CN': ('DN 轟炸機', '呼叫對地攻擊機，優先攻擊地面目標，俯衝投彈。'),
-        'JA': ('DN 爆撃機', '対地攻撃機を要請する。地上の敵を優先し、急降下して爆撃する。'),
-        'EN': ('DN Bomber', 'Calls strike fighters that attack ground targets first, diving onto them with bombs.'),
+        'SC': ('DN 轰炸机', '出击：两架 DN 轰炸机笔直切入地图上拉出的攻击带（地图上按实际覆盖宽度显示），火箭、对地导弹、炸弹和机炮沿带打完后爬升离场，不绕圈。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('DN 轟炸機', '出擊：兩架 DN 轟炸機筆直切入地圖上拉出的攻擊帶（地圖上按實際覆蓋寬度顯示），火箭、對地飛彈、炸彈和機砲沿帶打完後爬升離場，不繞圈。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('DN 爆撃機', '出撃。DN 爆撃機 2 機がマップで引いた攻撃帯（実際の幅で表示）にまっすぐ進入し、ロケット・対地ミサイル・爆弾・機関砲を帯に撃ち込んで上昇離脱する。旋回し直さない。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('DN Bomber', 'Sortie: two DN Bombers fly straight into the attack band drawn on the map (shown as wide as it really covers), emptying rockets, air-to-ground missiles, bombs and cannon along it, and climb away without circling. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'multirole': {
-        'SC': ('DN 防御者战斗机', '呼叫多用途战斗机，攻击最近的目标，空中地面皆可。'),
-        'CN': ('DN 防禦者戰鬥機', '呼叫多用途戰鬥機，攻擊最近的目標，空中地面皆可。'),
-        'JA': ('DN ディフェンダー', 'マルチロール機を要請する。空中・地上を問わず最も近い敵を攻撃する。'),
-        'EN': ('DN Defender', 'Calls multirole fighters that attack the nearest target, in the air or on the ground.'),
+        'SC': ('DN 防御者战斗机', '出击：两架 DN 防御者战斗机高速掠过标记点，各自把空对地导弹分别打向不同的目标，也会攻击附近的空中目标，不减速飞走。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('DN 防禦者戰鬥機', '出擊：兩架 DN 防禦者戰鬥機高速掠過標記點，各自把空對地飛彈分別打向不同的目標，也會攻擊附近的空中目標，不減速飛走。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('DN ディフェンダー', '出撃。DN ディフェンダー 2 機が高速で指示地点の上を航過し、空対地ミサイルを別々の目標へ撃ち分け、付近の空中の敵も攻撃し、減速せずに飛び去る。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('DN Defender', 'Sortie: two DN Defenders sweep fast over the mark, each putting its air-to-ground missiles on different targets and engaging flying ones nearby, and fly on without slowing. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'fighter': {
-        'SC': ('DN 战斗机', '呼叫制空战斗机，优先攻击空中目标。'),
-        'CN': ('DN 戰鬥機', '呼叫制空戰鬥機，優先攻擊空中目標。'),
-        'JA': ('DN 戦闘機', '制空戦闘機を要請する。空中の敵を優先して攻撃する。'),
-        'EN': ('DN Fighter', 'Calls air superiority fighters that attack flying targets first.'),
+        'SC': ('DN 战斗机', '出击：四架 DN 战斗机并排笔直切入地图上拉出的攻击带（地图上按四条航线的实际覆盖宽度显示），各自扫射一轮后散开离场，不绕圈。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('DN 戰鬥機', '出擊：四架 DN 戰鬥機並排筆直切入地圖上拉出的攻擊帶（地圖上按四條航線的實際覆蓋寬度顯示），各自掃射一輪後散開離場，不繞圈。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('DN 戦闘機', '出撃。DN 戦闘機 4 機が横並びでマップに引いた攻撃帯（4 本の航路が実際に覆う幅で表示）にまっすぐ進入し、それぞれ掃射を 1 回行ってから散開して離脱する。旋回し直さない。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('DN Fighter', 'Sortie: four DN Fighters fly abreast straight into the attack band drawn on the map (shown as wide as their four lanes really cover), each makes one strafing run, and they scatter away without circling. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'carrier': {
         'SC': ('Helicarrier 空中航母', '呼叫无人机母舰：在空中盘旋，派出无人机攻击范围内的敌人。'),

@@ -7859,6 +7859,13 @@
    ],
    "scripts": []
   },
+  "strike_path": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "sub_support_dispatch": {
    "labels": [
     "plugin-air",

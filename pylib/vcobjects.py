@@ -1007,7 +1007,7 @@ JET_BLAST_FILES: dict[str, tuple[float, float]] = {
 }
 JET_BLAST_ALIVE = 2.0
 _BLAST = tuple('app:/weapon/' + f.lower() for f in JET_BLAST_FILES)
-# The support calls' aircraft (the support deployment's: tools/calls.py EDF6VC_CALL_STRIKE .. MULTIROLE_F and their sorties;
+# The support calls' aircraft (the support deployment's: tools/calls.py the DN jets EDF6VC_CALL_INTERCEPTOR .. FIGHTER, each one sortie since 2026-11-29;
 # src/jet_internal.h kLaunchRows, Body::supStrike .. supMultirole): each its kind's durability and arms (JETS
 # 'edf6tr_jet_<role>_mission') in the airframe of that kind the model pack has, a Dreadnought fighter's model
 # (pylib/dreadnought_model.py; the player 及开, 2026-11-07: 「飞机的模型换成对应的模型」, docs/feature-support-jet-models.md):

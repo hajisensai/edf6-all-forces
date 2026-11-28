@@ -196,7 +196,7 @@ void Guide(Jet& j,const Kind& kind,const Arms& arms,Jet* mother,const float* pos
     default:
         break;
     }
-    if(j.sortie.pass!=SortiePass::none && SortieGuide(j,kind,arms,pos,nose,lead,height,ms,want,speed,gunsOk,missileOk))return;
+    if(j.sortie.pass!=SortiePass::none && SortieGuide(j,kind,arms,pos,nose,height,ms,want,speed,gunsOk,missileOk))return;
     if(j.phase==jetphase::Phase::ferry) {   // the paratroop plane: passes along its line over its point (Ferry), never Patrol's ring round it
         if(j.mode!=Mode::patrol)SetMode(j,Mode::patrol,ms);
         *speed=Ferry(j,pos,height,want);

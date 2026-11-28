@@ -871,6 +871,10 @@ add_test(NAME airstrike COMMAND airstrike_test)
 add_executable(support_entry_test tests/support_entry_test.cpp)
 target_compile_options(support_entry_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME support_entry COMMAND support_entry_test)
+# A jet's marked gun run flown offline (src/strike_path.h; 2026-11-29: no lap, onto its lane by the window).
+add_executable(strike_path_test tests/strike_path_test.cpp)
+target_compile_options(strike_path_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME strike_path COMMAND strike_path_test)
 # The paratroop plane's passes along one straight line through its drop point (src/ferry_line.h; 2026-10-10).
 add_executable(ferry_line_test tests/ferry_line_test.cpp)
 target_compile_options(ferry_line_test PRIVATE /W4 /WX /utf-8 /permissive-)

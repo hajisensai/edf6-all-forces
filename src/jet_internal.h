@@ -23,6 +23,7 @@
 #include "ferry_line.h"
 #include "air_chase.h"
 #include "sortie_plan.h"
+#include "strike_path.h"
 #include "support_aircraft.h"
 #include "jet_escort.h"
 #include "jet_logic.h"
@@ -586,11 +587,10 @@ struct Sortie {
     const void* struck[8]{};
     int struckCount=0;
     sortie::Lap lap{};
-    // A marked strafe's (gunRun with runHalf): the lead its nose keeps on the line ahead (sortie_plan.h StrafeLead, set as
-    // its window opens), whether it came round once already after a miss (only once), and the side it came round on.
+    // A marked strafe's (gunRun with runHalf): the lead its nose keeps on the line ahead (sortie_plan.h StrafeLead, from
+    // its height until its strafe begins, then held) and its leg (src/strike_path.h: in, strafe, over; never back).
     float strafeLead=0.0f;
-    bool reentered=false;
-    float reenterSide=1.0f;
+    strike::Leg leg=strike::Leg::in;
     spread::Place place{};   // its slot in its call's formation (flight_spread.h: its lane, its break)
 };
 struct Jet {
@@ -911,7 +911,7 @@ void SortieBegin(Jet& j,SortiePass pass,const float* mark,const float* pos,const
 inline void SortieAway(const Jet& j,float* away) noexcept { spread::BreakAway(j.sortie.line,j.sortie.place,away); }
 // Its guidance this frame (Guide, before its kind's): true when it set `want` / `speed` (and the fire gates); false: its
 // kind's own (the gunship's circle) or done.
-bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const float* nose,const float* lead,float height,
+bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const float* nose,float height,
                  ULONGLONG ms,float* want,float* speed,bool* gunsOk,bool* missileOk) noexcept;
 // Its bombs (the carpet's, the hit and run's), after the fire step.
 void SortieFire(Jet& j,const unsigned char* v,const float* pos,const Arms& arms,ULONGLONG ms) noexcept;

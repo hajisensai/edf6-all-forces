@@ -57,12 +57,21 @@ constexpr int kPassGunRun=1,kPassMissilePass=2,kPassGunshipLap=3;   // jet.h Sor
 inline float LaneGap(int pass) noexcept {
     return pass==kPassGunRun ? kLaneGun : pass==kPassMissilePass ? kLaneMissile : kLaneOther;
 }
+// A gun run's band (the user, 2026-11-29: 「那个扫射好垃圾，换成能显示宽度的」): `count` lanes kLaneGun apart, each
+// strafing and bombing kLaneGun / 2 either side of its own line (jet_sortie.cpp SortieFire), so the lanes tile a band
+// count x kLaneGun wide centred on the line drawn; the map shows that band (support_warning.cpp), m half its width.
+constexpr float kLaneHalfGun=kLaneGun*0.5f;
+inline float RunHalfWidth(int count) noexcept { return kLaneHalfGun*static_cast<float>(count<1 ? 1 : count); }
 // Its lane's line: the flight's line (LineThrough from the flight's centre: along `heading`, none from there toward the
 // mark, across as far as the centre comes in, kMaxOffset at most) moved across by its lane. One aircraft's is its own
-// LineThrough. The gunship's lap is round the mark itself, never a lane.
-inline sortie::Line LaneLine(const float* point,const float* from,const float* heading,int pass,const Place& p) noexcept {
+// LineThrough. `onMark`: a line drawn (a gun run's RunSpec), the flight's line through the mark itself, so the band its
+// lanes strafe is the one the map showed, wherever the flight came in beside it. The gunship's lap is round the mark
+// itself, never a lane.
+inline sortie::Line LaneLine(const float* point,const float* from,const float* heading,int pass,const Place& p,
+                             bool onMark=false) noexcept {
     const float centre[3]={from[0]-p.offset[0],from[1],from[2]-p.offset[2]};
     sortie::Line l=sortie::LineThrough(point,centre,heading);
+    if(onMark)for(int i=0;i<3;++i)l.at[i]=point[i];
     const float across=pass==kPassGunshipLap ? 0.0f : LaneUnits(p)*LaneGap(pass);
     for(int i=0;i<3;++i)l.at[i]+=l.side[i]*across;
     return l;

@@ -4,8 +4,9 @@
 // (Away follows the sortie heading to the mission boundary, where the dispatcher deletes it with its crew). Their
 // weapons are their own stores (the native rounds every machine sees), fired through jet_combat.cpp Fire as ever; what a
 // sortie changes is the way in, what is struck and when it is over. Geometry: src/sortie_plan.h.
-//   gunRun       the strike run (Strike: a shallow dive, rockets then guns) once: pulled out of its dive, it withdraws;
-//                on a line drawn on the map (runHalf) it lays its bombs along that line, a gap apart (SortieFire)
+//   gunRun       the strafe down its line (runHalf; drawn on the map, or a click's least line along the way in:
+//                support_dispatch.cpp Plan) once, its guns, rockets and missiles on it and its bombs along it a gap
+//                apart (SortieFire), then away (MarkedRun, src/strike_path.h: never a lap)
 //   missilePass  level kMissilePassAlt over the mark along its line at its attack speed, the nose put on each target
 //                ahead in turn for its air-to-ground missiles (each at another target: SortieStruck), on past the mark
 //   gunshipLap   the gunship's own circle round the mark and its shells, one lap counted (sortie::Lap), then away
@@ -63,16 +64,15 @@ void StrafeNose(const Jet& j,const float* pos,const float* nose,const float* aim
     if(pos[1]<floorY && want[1]<0.15f)want[1]=0.15f;
     Normalize(want);
 }
-// The marked strafe (a gun run along its line, sortie_plan.h; the user, 2026-11-26: 「需要绕一或n圈才能进入航线，应该直接
-// 进入航线才对」「只有机枪」「扫射时间是不是不对」). In along the line from its entry (support_entry.h AirRoute: on the line
-// produced beyond its start, heading along it) at the height (StrafeHeight) its guns' lead lasts the line from. Its nose
-// goes onto the point its lead on kStrafeSettleS before that point reaches the line's start (the jet on the line by then:
-// kStrafeCross, kStrafeAngle), so it is pitched down and steady as the window opens; from there the point walks down the
-// line at its own speed (2 half / speed s: StrafeSeconds), guns, rockets and missiles (Fire: by its stores) on it, to the
-// line's end. Off the line it turns onto it while it can (CaptureDistance at its hardest turn); a real miss (it cannot be
-// on it in time, or heads away) comes round once on a teardrop to the line produced, never a lap; a second miss, or too
-// long, ends the pass.
-//   phase 0  in toward the window     1  the strafe     2  the teardrop out     3  turning in onto the line
+// The marked strafe (a gun run along its lane, src/strike_path.h; the user, 2026-11-26: 「需要绕一或n圈才能进入航线，应该
+// 直接进入航线才对」, 2026-11-29: 「那个入场轰炸又绕圈去了」). In from its entry (support_entry.h AirRoute: on the line
+// produced, heading along it) at the height (StrafeHeight) its guns' lead lasts the line from, onto its lane by the
+// capture field (strike::CaptureCourse at its hardest turn) from wherever it is beside it; its nose down onto the point
+// its lead on a settle before that point reaches the line's start (strike::NextLeg), the point then walking down the
+// line at its own speed (2 half / speed s: StrafeSeconds), guns, rockets and missiles (Fire: by its stores) on it while
+// it is on the band (strike::OnBand), to the line's end; then away on its lane's break (SortieAway). No leg leads back:
+// made short of its window it strafes what of the line is left ahead of it, past the line's end it is done; it never
+// comes round for the line (the old run's "missed" teardrop: a lap, the outer slots of a four-jet flight every time).
 void MarkedRun(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const float* nose,float along,ULONGLONG ms,
                float* want,float* speed,bool* gunsOk,bool* missileOk) noexcept {
     Sortie& s=j.sortie;
@@ -82,83 +82,45 @@ void MarkedRun(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const f
     const float least=kind.gunClose*2.6f,reach=GunReach(kind,arms);
     const float preferred=std::fmax(least,reach*0.9f);
     const float inHeight=mark+mapcmd::JetOver(sortie::StrafeHeight(run,preferred),j.high);   // its lead from the height it is at
-    // Its turns: onto the line at its hardest (maxG, a short S), round the teardrop at the g it holds (TurnRadiusOf).
+    // The field's turn: its hardest (maxG over its stores' mass), the S onto the lane it can fly.
     const float mass=j.burden.mass>1.0f ? j.burden.mass : 1.0f,hard=kind.maxG/mass;
     const float sharp=airbound::TurnRadius(kind.attack,std::sqrt(hard*hard>1.0f ? hard*hard-1.0f : 0.25f));
-    const float wide=TurnRadiusOf(kind,j.burden.mass,kind.attack);
-    const float capture=std::fmax(sharp,900.0f);   // m ahead on the line it steers for, off it
     const float relative[3]={pos[0]-l.at[0],0.0f,pos[2]-l.at[2]};
     const float cross=sortie::Dot2(relative,l.side);
     const float angle=std::atan2(sortie::Dot2(nose,l.side),sortie::Dot2(nose,l.dir));
     *speed=kind.attack;
-    if(s.phase!=1 && ms-s.phaseAt>2*sortie::kSearchMs) {
-        Done(j,"sortie: its strafe's line never reached",ms);
-        Level(pos,nose,inHeight,want);
-        return;
-    }
-    const auto missed=[&](const char* why,float need,float room) noexcept {
-        if(s.reentered) {
-            Log("JET v=%p sortie: strafe line missed again (%s: %.0f m off, %.0f deg, %.0f m to turn in, %.0f m left)",j.Vehicle(),
-                why,cross,angle*180.0f/kPi,need,room);
-            Done(j,"sortie: its strafe's line missed twice",ms);
+    if(s.leg==strike::Leg::in) {
+        if(ms-s.begun>2*sortie::kSearchMs) {   // held off its lane (its walls, its mates) this long: away all the same
+            Done(j,"sortie: its strafe's line never reached",ms);
             Level(pos,nose,inHeight,want);
-            return true;
+            return;
         }
-        s.phase=2;s.phaseAt=ms;s.reenterSide=cross<0.0f ? -1.0f : 1.0f;
-        Log("JET v=%p sortie: strafe line missed (%s: %.0f m off, %.0f deg, %.0f m to turn in, %.0f m left): coming round once",
-            j.Vehicle(),why,cross,angle*180.0f/kPi,need,room);
-        return false;
-    };
-    if(s.phase==0) {
         const float over=std::fmax(pos[1]-mark,sortie::kStrafeFloor*1.1f);
-        const float lead=sortie::StrafeLead(run,over,least,sortie::kStrafeLeadMost);
-        const float room=-half-settle-lead-along;   // m on before its nose goes down onto the point
-        // What it needs to be on it (within kStrafeCross of it, along it): nothing once there.
-        const bool onLine=std::fabs(cross)<=sortie::kStrafeCross && std::fabs(angle)<=sortie::kStrafeAngle;
-        const float beside=std::fabs(cross)>sortie::kStrafeCross ? cross-(cross>0.0f ? sortie::kStrafeCross : -sortie::kStrafeCross) : 0.0f;
-        const float need=onLine ? 0.0f : sortie::CaptureDistance(beside,angle,sharp);
-        if(room<=0.0f && onLine) {
-            s.phase=1;s.phaseAt=ms;s.strafeLead=lead;
-            Log("JET v=%p sortie: strafe settling, lead %.0f m from %.0f m up, %.0f m off at %.0f deg, %.1f s down a %.0f m line",
-                j.Vehicle(),lead,pos[1]-mark,cross,angle*180.0f/kPi,sortie::StrafeSeconds(half,kind.attack),2.0f*half);
-        } else if(room<= -settle) {
-            if(missed("off the line at its start",need,room))return;
-        } else if(need>room+settle || Dot(nose,l.dir)<=0.0f) {
-            if(missed(need>=1e8f ? "heading away" : "no room to turn onto it",need,room))return;
-        } else {
-            Run(j,pos,inHeight,capture,want);
-            return;
-        }
+        s.strafeLead=sortie::StrafeLead(run,over,least,sortie::kStrafeLeadMost);   // the lead from the height it is at
     }
-    if(s.phase==1) {
-        if(along>half || (sortie::StrafeOver(along,s.strafeLead,half) && along>half-kind.gunClose*1.5f)) {
-            Done(j,"sortie: marked strafe completed",ms);
-            Run(j,pos,pos[1],600.0f,want);
-            return;
-        }
-        // The point its lead on, held at the line's end once there (a long line's last guns closing on it); short of the
-        // line's start (settling) the nose on it, no fire.
-        const float point=std::fmin(along+s.strafeLead,half);
-        for(int i=0;i<3;++i)s.shotPoint[i]=l.at[i]+l.dir[i]*point;
-        StrafeNose(j,pos,nose,s.shotPoint,mark+sortie::kStrafeFloor*0.6f,want);
-        s.strafing=true;*gunsOk=sortie::StrafeOpen(along,s.strafeLead,half);
-        *missileOk=j.t.target && !j.t.flyer && arms.missiles>0 && MissileReach(kind,arms)>0.0f;
+    const strike::Leg was=s.leg;
+    s.leg=strike::NextLeg(s.leg,along,half,settle,s.strafeLead,kind.gunClose*1.5f);
+    if(s.leg==strike::Leg::strafe && was==strike::Leg::in)
+        Log("JET v=%p sortie: strafe settling, lead %.0f m from %.0f m up, %.0f m off at %.0f deg, %.0f m short of the line, "
+            "%.1f s down a %.0f m line",j.Vehicle(),s.strafeLead,pos[1]-mark,cross,angle*180.0f/kPi,-half-along,
+            sortie::StrafeSeconds(half,kind.attack),2.0f*half);
+    if(s.leg==strike::Leg::over) {
+        Done(j,was==strike::Leg::in ? "sortie: made past its line's end, none of it left to strafe" : "sortie: marked strafe completed",ms);
+        Run(j,pos,pos[1],600.0f,want);
         return;
     }
-    if(s.phase==2) {
-        // Out beside the line, back past its start, far enough out to turn in and settle onto it (a teardrop).
-        const float back=settle+preferred+2.5f*wide,aside=2.0f*wide*s.reenterSide;
-        const float out[3]={l.at[0]-l.dir[0]*(half+back)+l.side[0]*aside,inHeight,l.at[2]-l.dir[2]*(half+back)+l.side[2]*aside};
-        const float onto[3]={out[0]-pos[0],0.0f,out[2]-pos[2]};
-        if(sortie::Dot2(onto,onto)<wide*wide || along<-half-back){s.phase=3;s.phaseAt=ms;}
-        else {
-            Level(pos,onto,inHeight,want);
-            return;
-        }
+    if(s.leg==strike::Leg::in) {
+        float to[3];strike::CourseVector(l.dir,l.side,strike::CaptureCourse(cross,sharp),to);
+        Level(pos,to,inHeight,want);
+        return;
     }
-    // Phase 3: round onto the line; along it again, in as at first (one more miss ends the pass).
-    if(Dot(nose,l.dir)>0.7f){s.phase=0;s.reentered=true;}
-    Run(j,pos,inHeight,capture,want);
+    // The point its lead on, held at the line's end once there (a long line's last guns closing on it); short of the
+    // line's start (settling) the nose on it, no fire.
+    const float point=std::fmin(along+s.strafeLead,half);
+    for(int i=0;i<3;++i)s.shotPoint[i]=l.at[i]+l.dir[i]*point;
+    StrafeNose(j,pos,nose,s.shotPoint,mark+sortie::kStrafeFloor*0.6f,want);
+    s.strafing=true;*gunsOk=strike::OnBand(along,s.strafeLead,half,cross,angle);
+    *missileOk=j.t.target && !j.t.flyer && arms.missiles>0 && MissileReach(kind,arms)>0.0f;
 }
 }  // namespace
 
@@ -173,7 +135,9 @@ void SortieBegin(Jet& j,SortiePass pass,const float* mark,const float* pos,const
     const float explicitHeading[3]={run.x,0.0f,run.z};
     // Its own lane beside its flight's (flight_spread.h): where it came in abreast only orders them, never decides how
     // far apart (LineThrough's kMaxOffset clamp put the 70 m formation's outer two 10 m apart).
-    s.line=spread::LaneLine(mark,pos,sortie::HasHeading(run) ? explicitHeading : heading,static_cast<int>(pass),place);
+    // A line drawn: its lanes about the line itself (the band the map showed: spread::RunHalfWidth).
+    s.line=spread::LaneLine(mark,pos,sortie::HasHeading(run) ? explicitHeading : heading,static_cast<int>(pass),place,
+                            run.half>0.0f);
     s.runHalf=run.half;
     s.missileSeen=j.t.missileAt;
     Log("JET v=%p sortie: %s at (%.0f,%.0f,%.0f), slot %d of %d: its lane through (%.0f,%.0f)",j.Vehicle(),
@@ -200,7 +164,7 @@ ULONGLONG SortieMissileGapMs(const Jet& j,ULONGLONG stock) noexcept {
     return p==SortiePass::missilePass || MarkedStrafe(j.sortie) ? sortie::kMissileGapMs : stock;
 }
 
-bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const float* nose,const float* lead,float height,
+bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const float* nose,float height,
                  ULONGLONG ms,float* want,float* speed,bool* gunsOk,bool* missileOk) noexcept {
     Sortie& s=j.sortie;
     if(s.pass==SortiePass::none || s.done)return false;
@@ -210,18 +174,15 @@ bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const
     s.strafing=false;
     switch(s.pass) {
     case SortiePass::gunRun:
-        if(s.runHalf>0.0f) {
-            MarkedRun(j,kind,arms,pos,nose,along,ms,want,speed,gunsOk,missileOk);
-            return true;
-        }
-        if(!ground) {
-            if(along>sortie::kPassBeyond || ms-s.begun>sortie::kSearchMs)Done(j,"sortie: nothing to strike",ms);
+        // Every gun run is planned on a line (support_dispatch.cpp Plan: a click its least line along the way in), so its
+        // jets fly it in straight; without one (a broken plan) it is not flown at all, never a dogfight's dive and lap.
+        if(!(s.runHalf>0.0f)) {
+            Log("JET v=%p sortie: a gun run without its line (half %.0f): not flown",j.Vehicle(),s.runHalf);
+            Done(j,"sortie: no line to strafe",ms);
             Run(j,pos,height,600.0f,want);*speed=kind.attack;
             return true;
         }
-        Attack(j,arms,pos,nose,lead,height,ms,want,speed,gunsOk,missileOk);
-        if(j.mode==Mode::dive)s.phase=1;
-        else if(s.phase==1)Done(j,"sortie: its pass made",ms);   // pulled out of its one dive
+        MarkedRun(j,kind,arms,pos,nose,along,ms,want,speed,gunsOk,missileOk);
         return true;
     case SortiePass::missilePass: {
         CountMissile(j);
@@ -292,7 +253,7 @@ void SortieFire(Jet& j,const unsigned char* v,const float* pos,const Arms& arms,
     const float half=s.runHalf;
     if(std::fabs(sortie::Along(s.line,at))>half)return;
     const float offset[3]={at[0]-s.line.at[0],0.0f,at[2]-s.line.at[2]};
-    if(std::fabs(sortie::Dot2(offset,s.line.side))>65.0f)return;
+    if(std::fabs(sortie::Dot2(offset,s.line.side))>spread::kLaneHalfGun)return;   // on its lane's share of the band shown
     const ULONGLONG gap=sortie::LineBombGapMs(bombs+s.fired,Len(j.m.vel),half);
     if(s.fired && ms-s.bombAt<gap)return;
     TriggerStore(*bomb);

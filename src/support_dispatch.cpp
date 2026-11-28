@@ -450,21 +450,12 @@ void PresetHands(std::uint32_t catalog,const SupportLoadout& load,int i,support_
 }
 // The catalog entry whose SupportVehicle_<key> pylons entry `catalog`'s hull flies (the user, 2026-11-27: every air
 // support flies the plane as configured outside the battle, no sortie with a loadout of its own): its own where its key
-// names a body (support_loadout.h kVehicleKeys: the tank's, the strike jet's, ...); a jet sortie's (SORTIE_*, no key of
-// its own) the first guarding call of the same jet role that has one (the bomber's sortie the strike jet's
-// STRIKE, the defender's MULTIROLE, the fighter's FIGHTER); -1 none (the helicopters take no pylons, the
-// gunship and the Arsenal Bird's sortie none either). Derived from the call table alone, so the same on every machine of the room.
+// names a body (support_loadout.h kVehicleKeys: the tank's, the DN jets' STRIKE / FIGHTER / INTERCEPTOR / MULTIROLE --
+// since 2026-11-29 each jet's one call, its sortie); -1 none (the helicopters take no pylons, the gunship and the
+// Arsenal Bird none either). Derived from the call table alone, so the same on every machine of the room.
 int HullOf(int catalog) noexcept {
     if(catalog<0 || catalog>=kSupportConfigUnits)return -1;
-    if(VehicleBodyOfKey(SupportCallKey(catalog))!=VehicleBody::none)return catalog;
-    SupportAircraft spec;
-    if(catalog>=AirCount() || !SupportAircraftSpec(catalog,&spec) || !spec.sortie || spec.heli>=0 || spec.jet<0)return -1;
-    for(int i=0;i<AirCount() && i<kSupportConfigUnits;++i) {
-        SupportAircraft guard;
-        if(SupportAircraftSpec(i,&guard) && !guard.sortie && !guard.follow && guard.heli<0 && guard.jet==spec.jet &&
-           VehicleBodyOfKey(SupportCallKey(i))!=VehicleBody::none)return i;
-    }
-    return -1;
+    return VehicleBodyOfKey(SupportCallKey(catalog))!=VehicleBody::none ? catalog : -1;
 }
 // Its hull catalog's configured pylons (PlanCfg: the requester's), or false: none configured for it.
 bool HullLoadout(std::uint32_t catalog,VehicleLoadout* out,wchar_t* file,std::size_t capacity) noexcept {
@@ -650,6 +641,13 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         // lacks the pylons' file, so stock: DecideVariant).
         const std::uint64_t hullVariant=HullVariant(catalog);
         float aim[3]={target[0],target[1],target[2]};
+        // Every ground run flies a line (2026-11-29, the user: 「那个入场轰炸又绕圈去了」): a request with none (no map: a
+        // radio call, the debug spawn) gets its least one centred on the target, along the way in the route takes below;
+        // never a dogfight's dive at a point with its lap round it (jet_sortie.cpp gunRun).
+        if(SupportGroundRun(static_cast<int>(catalog)) && !(plan.run.half>0.0f)) {
+            plan.run.half=std::fmax(RunLeastOf(catalog,hullVariant),sortie::kRunMin)*0.5f;
+            Log("SUPPORT plan catalog=%u: no line asked for, its least %.0f m one on the target",catalog,2.0f*plan.run.half);
+        }
         if(plan.run.half>0.0f) {
             const float least=RunLeastOf(catalog,hullVariant);
             if(2.0f*plan.run.half+0.5f<least) {
@@ -676,6 +674,17 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
             else if(refusal==support::Refusal::noArea)Refuse(catalog,"the measured play area is too small for an entry",L"本图场地过小，无法安排空中入场");
             else Refuse(catalog,"no clear air corridor from any map edge",L"从地图边缘到目标没有净空的空中航线");
             return PlanResult::refused;
+        }
+        // A line's way is the route's (support::AirRoute: the way asked for, else its reverse, else the clear bearing
+        // nearest it), its centre and length kept: its jets made on it produced, heading down it, never beside it.
+        if(plan.run.half>0.0f) {
+            const float x=route.heading[0],z=route.heading[2],length=std::hypot(x,z);
+            if(length>1e-4f) {
+                if(sortie::HasHeading(plan.run) && plan.run.x*x/length+plan.run.z*z/length<0.999f)
+                    Log("SUPPORT plan catalog=%u: its line turned from (%.2f,%.2f) to the route's (%.2f,%.2f)",catalog,plan.run.x,
+                        plan.run.z,x/length,z/length);
+                plan.run.x=x/length;plan.run.z=z/length;
+            }
         }
         // Created in the air at the edge, in formation, flying in (support_entry.h AirFormationSlot); the real crew are
         // made inside their aircraft (the same matrix) and seated at once at spawn.
@@ -1983,6 +1992,12 @@ float SupportRunLeast(int index) noexcept {
     const std::uint64_t variant=SupportPeersAcceptVariants() && HullLoadout(catalog,&l,file,_countof(file)) && VariantApplies(file) ?
                                 LoadoutVariant(l)|kVariantApplied : 0;
     return RunLeastOf(catalog,variant);
+}
+float SupportRunHalfWidth(int index) noexcept {
+    SupportAircraft spec;
+    const auto catalog=static_cast<std::uint32_t>(index);
+    if(index<0 || index>=AirCount() || !SupportGroundRun(index) || !AircraftSpecOf(catalog,&spec))return 0.0f;
+    return spread::RunHalfWidth(AircraftCount(catalog,spec,1+AirCrew(catalog,spec)));
 }
 SupportIcon SupportCallIcon(int index) noexcept {
     SupportAircraft spec;

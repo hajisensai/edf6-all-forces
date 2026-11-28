@@ -233,9 +233,7 @@ inline constexpr UnitText kUnitTexts[]={
     {L"TRUCK_CREWED",Tx::roomUnitTruckCrewed},{L"SQUAD_HELI",Tx::roomUnitSquadHeli},{L"PLATOON_HELI",Tx::roomUnitPlatoonHeli},
     {L"SQUAD_AIRDROP",Tx::roomUnitSquadAirdrop},{L"PLATOON_AIRDROP",Tx::roomUnitPlatoonAirdrop},
     {L"TANK_CREWED",Tx::roomUnitTankCrewed},{L"TANK_DELIVERY",Tx::roomUnitTankDelivery},{L"STRIKE",Tx::roomUnitStrike},
-    {L"STRIKE_F",Tx::roomUnitStrikeFollow},{L"FIGHTER",Tx::roomUnitFighter},{L"FIGHTER_F",Tx::roomUnitFighterFollow},
-    {L"INTERCEPTOR",Tx::roomUnitInterceptor},{L"INTERCEPTOR_F",Tx::roomUnitInterceptorFollow},
-    {L"MULTIROLE",Tx::roomUnitMultirole},{L"MULTIROLE_F",Tx::roomUnitMultiroleFollow},
+    {L"FIGHTER",Tx::roomUnitFighter},{L"INTERCEPTOR",Tx::roomUnitInterceptor},{L"MULTIROLE",Tx::roomUnitMultirole},
     {L"OWN_PFIGHTER",Tx::roomUnitOwnPFighter},{L"OWN_PSTRIKE",Tx::roomUnitOwnPStrike},{L"OWN_FIGHTER",Tx::roomUnitOwnFighter},
     {L"OWN_INTERCEPTOR",Tx::roomUnitOwnInterceptor},{L"OWN_MULTIROLE",Tx::roomUnitOwnMultirole},{L"OWN_MECH",Tx::roomUnitOwnMech}};
 // The unit's label: the table's in the HUD's language, else `fallback` (the catalog's own name).

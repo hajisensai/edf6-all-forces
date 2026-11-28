@@ -218,7 +218,7 @@ void Texts() {
 }
 
 // The catalog as support_dispatch.cpp lists it (keys, seats).
-const wchar_t* kKeys[]={L"STRIKE",L"STRIKE_F",L"GUNSHIP",L"SQUAD",L"PLATOON",L"TANK_CREWED",L"TANK_DELIVERY",L"TRANSPORT_CREWED",
+const wchar_t* kKeys[]={L"STRIKE",L"FIGHTER",L"GUNSHIP",L"SQUAD",L"PLATOON",L"TANK_CREWED",L"TANK_DELIVERY",L"TRANSPORT_CREWED",
                         L"TRANSPORT_DELIVERY",L"RESCUE"};
 const int kSeats[]={0,0,0,12,12,0,0,4,0,0};
 const wchar_t* KeyAt(int i) noexcept { return i>=0 && i<10 ? kKeys[i] : nullptr; }
@@ -235,7 +235,7 @@ void Catalog() {
         Expect(n==12+own && Same(specs[10+i].key,kPlayerVehicles[i].key) && !specs[10+i].crew && specs[10+i].seats==0 &&
                VehicleBodyOfKey(specs[10+i].key)==kPlayerVehicles[i].body,"a player's own summon: a vehicle unit, no crew");
     Expect(Same(specs[10].label,L"我召唤的·玩家战斗机"),"labelled as the player's own");
-    Expect(n==12+own && Same(specs[0].key,L"STRIKE") && specs[0].seats==0 && specs[0].crew && Same(specs[0].label,L"对地攻击机·守点"),"jet entry: a crew");
+    Expect(n==12+own && Same(specs[0].key,L"STRIKE") && specs[0].seats==0 && specs[0].crew && Same(specs[0].label,L"对地攻击机"),"jet entry: a crew");
     Expect(n==12+own && Same(specs[2].key,L"GUNSHIP") && specs[2].crew && Same(specs[2].label,L"名字"),"gunship: a crew, the catalog's name");
     Expect(n==12+own && Same(specs[3].key,L"SQUAD") && specs[3].seats==12 && !specs[3].crew,"squad entry: no crew (HasCrew)");
     Expect(n==12+own && !specs[4].crew,"platoon: no crew");

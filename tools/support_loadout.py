@@ -240,8 +240,8 @@ MISSION = 'MISSION'                                         # kCrewMissionKey
 VEHICLE_CREW_KEYS = ('TANK_CREWED', 'TANK_DELIVERY', 'TRANSPORT_CREWED', 'TRANSPORT_DELIVERY', 'TRUCK_CREWED', 'TRUCK_DELIVERY')
 # The crews the editors list (src/room_menu.h kDefaultUnits' crew entries, in its order; '' the default).
 CREW_KEYS: tuple[str, ...] = ('TRANSPORT_CREWED', 'TRUCK_CREWED', 'SQUAD_HELI', 'PLATOON_HELI', 'SQUAD_AIRDROP',
-                              'PLATOON_AIRDROP', 'TANK_CREWED', 'TANK_DELIVERY', 'STRIKE', 'STRIKE_F', 'FIGHTER', 'FIGHTER_F',
-                              'INTERCEPTOR', 'INTERCEPTOR_F', 'MULTIROLE', 'MULTIROLE_F', '', MISSION)
+                              'PLATOON_AIRDROP', 'TANK_CREWED', 'TANK_DELIVERY', 'STRIKE', 'FIGHTER',
+                              'INTERCEPTOR', 'MULTIROLE', '', MISSION)
 CREW_LABELS = {'': '所有支援乘员（默认）', MISSION: '任务载具的支援乘员'}
 LABELS_EN = {'SQUAD': 'Infantry squad', 'PLATOON': 'Infantry platoon', 'TRANSPORT_CREWED': 'APC, crewed (passengers)',
              'TRUCK_CREWED': 'Light truck, crewed (passengers)', 'SQUAD_HELI': 'Helicopter insertion: squad',
@@ -304,24 +304,19 @@ BODIES: dict[str, tuple[str, int, bool]] = {
 }
 # kVehicleKeys: catalog key -> body.
 VEHICLE_KEYS: dict[str, str] = {
-    'TANK_CREWED': 'TANK', 'TANK_DELIVERY': 'TANK', 'STRIKE': 'STRIKE', 'STRIKE_F': 'STRIKE', 'FIGHTER': 'FIGHTER',
-    'FIGHTER_F': 'FIGHTER', 'INTERCEPTOR': 'INTERCEPTOR', 'INTERCEPTOR_F': 'INTERCEPTOR', 'MULTIROLE': 'MULTIROLE',
-    'MULTIROLE_F': 'MULTIROLE',
+    'TANK_CREWED': 'TANK', 'TANK_DELIVERY': 'TANK', 'STRIKE': 'STRIKE', 'FIGHTER': 'FIGHTER',
+    'INTERCEPTOR': 'INTERCEPTOR', 'MULTIROLE': 'MULTIROLE',
     'OWN_PFIGHTER': 'PFIGHTER', 'OWN_PSTRIKE': 'PSTRIKE', 'OWN_FIGHTER': 'RFIGHTER', 'OWN_INTERCEPTOR': 'RINTERCEPTOR',
     'OWN_MULTIROLE': 'RMULTIROLE', 'OWN_MECH': 'MECH',
 }
 PLAYER_VEHICLE_KEYS = ('OWN_PFIGHTER', 'OWN_PSTRIKE', 'OWN_FIGHTER', 'OWN_INTERCEPTOR', 'OWN_MULTIROLE', 'OWN_MECH')   # kPlayerVehicles
-VEHICLE_LABELS = {'TANK_CREWED': '坦克·有人', 'TANK_DELIVERY': '坦克·空车交付', 'STRIKE': '对地攻击机·守点',
-                  'STRIKE_F': '对地攻击机·跟随', 'FIGHTER': '制空战斗机·守点', 'FIGHTER_F': '制空战斗机·跟随',
-                  'INTERCEPTOR': '截击机·守点', 'INTERCEPTOR_F': '截击机·跟随', 'MULTIROLE': '多用途机·守点',
-                  'MULTIROLE_F': '多用途机·跟随', 'OWN_PFIGHTER': '我召唤的·玩家战斗机', 'OWN_PSTRIKE': '我召唤的·玩家攻击机',
+VEHICLE_LABELS = {'TANK_CREWED': '坦克·有人', 'TANK_DELIVERY': '坦克·空车交付', 'STRIKE': '对地攻击机',
+                  'FIGHTER': '制空战斗机', 'INTERCEPTOR': '截击机', 'MULTIROLE': '多用途机', 'OWN_PFIGHTER': '我召唤的·玩家战斗机', 'OWN_PSTRIKE': '我召唤的·玩家攻击机',
                   'OWN_FIGHTER': '我召唤的·制空战斗机', 'OWN_INTERCEPTOR': '我召唤的·截击机', 'OWN_MULTIROLE': '我召唤的·多用途机',
                   'OWN_MECH': '我召唤的·机甲'}
-VEHICLE_LABELS_EN = {'TANK_CREWED': 'Tank, crewed', 'TANK_DELIVERY': 'Tank, delivered empty', 'STRIKE': 'Ground attack jet (hold)',
-                     'STRIKE_F': 'Ground attack jet (follow)', 'FIGHTER': 'Air superiority fighter (hold)',
-                     'FIGHTER_F': 'Air superiority fighter (follow)', 'INTERCEPTOR': 'Interceptor (hold)',
-                     'INTERCEPTOR_F': 'Interceptor (follow)', 'MULTIROLE': 'Multirole jet (hold)',
-                     'MULTIROLE_F': 'Multirole jet (follow)', 'OWN_PFIGHTER': 'My summons: player fighter',
+VEHICLE_LABELS_EN = {'TANK_CREWED': 'Tank, crewed', 'TANK_DELIVERY': 'Tank, delivered empty', 'STRIKE': 'Ground attack jet',
+                     'FIGHTER': 'Air superiority fighter', 'INTERCEPTOR': 'Interceptor',
+                     'MULTIROLE': 'Multirole jet', 'OWN_PFIGHTER': 'My summons: player fighter',
                      'OWN_PSTRIKE': 'My summons: player attack jet', 'OWN_FIGHTER': 'My summons: air superiority fighter',
                      'OWN_INTERCEPTOR': 'My summons: interceptor', 'OWN_MULTIROLE': 'My summons: multirole jet',
                      'OWN_MECH': 'My summons: mech'}

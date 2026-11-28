@@ -163,7 +163,7 @@ void Strafe() {
 }
 
 // The straight run in (StraightRunIn; the user, 2026-11-27: 「还是会进场先转圈」): from an entry that far out on its line a
-// marked strafe (jet_sortie.cpp MarkedRun phase 0) never calls its line missed for want of room, whatever height it
+// marked strafe (jet_sortie.cpp MarkedRun, src/strike_path.h) comes onto its lane with room, whatever height it
 // comes down from and whatever its lead; it still has a settle on the line before its nose goes down. The jets' kinds'
 // attack speeds (jet_internal.h kKinds: 215-245 m/s) and their guns' close (120-150 m).
 void StraightIn() {
@@ -173,14 +173,13 @@ void StraightIn() {
     for(float attack:attacks)for(float half:halves)for(float over:overs) {
             const float settle=attack*kStrafeSettleS,run=half+settle*0.5f;
             const float lead=StrafeLead(run,over,120.0f*2.6f,kStrafeLeadMost);
-            const float t=StraightRunIn(true,half,attack,1500.0f);
+            const float t=StraightRunIn(true,half,attack);
             const float room=-half-settle-lead+t;   // MarkedRun: along = -t at the entry
             ok=ok && room>=settle;
         }
     Check(ok,"a marked strafe's entry leaves a settle of room on its line before its nose goes down: no miss, no lap");
-    Check(StraightRunIn(true,0.0f,215.0f,1500.0f)>=1500.0f,"an unmarked gun run comes in from past its dive start");
-    Check(StraightRunIn(false,300.0f,215.0f,1500.0f)==0.0f && StraightRunIn(true,300.0f,0.0f,1500.0f)==0.0f,
-          "no run in asked for a pass that is not a jet's gun run");
+    Check(StraightRunIn(false,300.0f,215.0f)==0.0f && StraightRunIn(true,300.0f,0.0f)==0.0f && StraightRunIn(true,0.0f,215.0f)==0.0f,
+          "no run in asked for a pass that is not a jet's gun run down a line (every gun run has one: support_dispatch.cpp Plan)");
 }
 
 // A ground run's least line (the user, 2026-11-27: as long as it takes to let every ground store go) and the map's drag.
