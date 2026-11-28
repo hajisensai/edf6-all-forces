@@ -165,15 +165,11 @@ enum Hint : int { kHintChange,kHintUseClass,kHintPreset,kHintStore,kHintSortie,k
                   kHintCount };
 struct HubWords {
     const wchar_t* title=L"";
-    const wchar_t* subtitle=L"";
     const wchar_t* presets=L"";
     const wchar_t* modified=L"";     // after the current preset's name: what is in force is not it
     const wchar_t* sortie=L"";
     const wchar_t* classes=L"";
-    const wchar_t* preview=L"";
-    const wchar_t* turn=L"";
     const wchar_t* weapons=L"";
-    const wchar_t* weaponsNote=L"";
     const wchar_t* squads=L"";
     const wchar_t* vehicles=L"";
     const wchar_t* look=L"";
@@ -724,7 +720,7 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
     }
     // top bar (src/ui_chrome.h: over the background, under the chips and the button): title, presets, the mission, the
     // sortie button
-    out->chrome.Top(hw.title,hw.subtitle,nullptr,uichrome::TopKind::hub);
+    out->chrome.Top(hw.title,nullptr,nullptr,uichrome::TopKind::hub);
     out->chrome.at=b.quads.n;
     const int chips=ps.count+(ps.count<kPresetMost ? 1 : 0);
     for(int i=0;i<chips;++i){
@@ -765,9 +761,6 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
         b.Say(hub.classes->Name(i),(r.x0+r.x1)/2,r.y0+22,24,skin::TextOn(now),Align::centre,now,r.W()-16);
         if(h.section==kClassRow && h.index[kClassRow]==i && s.popup==Popup::none)skin::Cursor(&b.quads,r);
     }
-    // the preview's captions
-    b.Say(hw.preview,geo::kPreview.x0+16,geo::kPreview.y0+10,20,skin::kTextDim,Align::left,false,geo::kPreview.W()-32);
-    b.Say(hw.turn,geo::kPreview.x0+16,geo::kPreviewHole.y1+10,20,skin::kTextDim,Align::left,false,geo::kPreview.W()-32);
     // card rows
     const wchar_t* heads[kSections]={L"",hw.weapons,hw.squads,hw.vehicles};
     for(int sec=kWeaponCards;sec<kSections;++sec){
@@ -775,9 +768,6 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
         if(sec==kWeaponCards)Join(head,hw.weapons,cur>=0 && cur<classes ? hub.classes->Name(cur) : L"");
         else CopyText(head,kTextMost,heads[sec]);
         b.Say(head,geo::kCardsX0,geo::kHeadY[sec],26,skin::kText,Align::left,true,600);
-        if(sec==kWeaponCards)
-            b.Say(hw.weaponsNote,geo::CardsX1(hub.pvp)-100,geo::kHeadY[sec]+4,20,skin::kTextDim,Align::right,false,
-                  hub.pvp ? 240.f : 420.f);
         const int n=CardCount(hub,sec), vis=VisibleOf(hub,sec);
         if(n>vis){
             const bool canPrev=h.first[sec]>0, canNext=h.first[sec]+vis<n;

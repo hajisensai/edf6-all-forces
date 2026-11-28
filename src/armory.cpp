@@ -637,15 +637,11 @@ void FillWords() noexcept {
     words.popupHint=hudtext::Tr(Tx::armoryHintPopup);
     words.renameHint=hudtext::Tr(Tx::armoryHintRename);
     hubWords.title=hudtext::Tr(Tx::armoryHubTitle);
-    hubWords.subtitle=hudtext::Tr(openRoomNow ? Tx::armoryRoomSubtitle : Tx::armoryHubSubtitle);
     hubWords.presets=hudtext::Tr(Tx::armoryHubPresets);
     hubWords.modified=hudtext::Tr(Tx::armoryHubModified);
     hubWords.sortie=hudtext::Tr(Tx::armoryHubSortie);
     hubWords.classes=hudtext::Tr(Tx::armoryHubClasses);
-    hubWords.preview=hudtext::Tr(Tx::armoryHubPreview);
-    hubWords.turn=hudtext::Tr(Tx::armoryHubTurn);
     hubWords.weapons=hudtext::Tr(Tx::armoryHubWeapons);
-    hubWords.weaponsNote=hudtext::Tr(Tx::armoryHubWeaponsNote);
     hubWords.squads=hudtext::Tr(Tx::armoryHubSquads);
     hubWords.vehicles=hudtext::Tr(Tx::armoryHubVehicles);
     hubWords.look=hudtext::Tr(Tx::armoryHubLook);
@@ -694,7 +690,6 @@ void FillWords() noexcept {
     FillLookTexts();
     ar::wview::Words& v=weaponViewWords;
     v.title=hudtext::Tr(Tx::armoryWvTitle);
-    v.preview=hudtext::Tr(Tx::armoryWvPreview);
     v.source=hudtext::Tr(Tx::armoryWvSource);
     v.ownedOnly=hudtext::Tr(Tx::armoryWvOwnedOnly);
     v.favourites=hudtext::Tr(Tx::armoryWvFavourites);

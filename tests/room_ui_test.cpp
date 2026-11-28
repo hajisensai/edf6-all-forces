@@ -205,6 +205,8 @@ void Texts() {
         GenerateStatus s;s.state=GenerateState::failed;wcscpy_s(s.message,L"boom");
         Expect(GenerateLine(s,out,kLineMost) && Has(out,L"boom"),"generator failure with its message");
         s.state=GenerateState::idle;Expect(!GenerateLine(s,out,kLineMost) && !out[0],"idle: no line");
+        s.state=GenerateState::ok;wcscpy_s(s.message,L"none needed");
+        Expect(!GenerateLine(s,out,kLineMost) && !out[0],"done: no 「文件就绪」 line (2026-11-29)");
         Expect(Same(Title(true),hudtext::Tr(Tx::roomTitleUnsaved)) && Same(Title(false),hudtext::Tr(Tx::roomTitle)),"title");
     }
     hudtext::Use(hudtext::Lang::zhCN);
