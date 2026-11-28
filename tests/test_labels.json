@@ -6995,7 +6995,8 @@
   "room_share": {
    "labels": [
     "plugin-native",
-    "plugin-net"
+    "plugin-net",
+    "test-data"
    ],
    "scripts": []
   },
