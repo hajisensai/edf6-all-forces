@@ -97,6 +97,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/support_config.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/emc.cpp)
 # The ultimate strike (src/ultimate.cpp, src/ultimate_plan.h).
 target_sources(EDF6VehicleCrew PRIVATE src/ultimate.cpp)
+# The black hole call (src/blackhole.cpp, src/blackhole_plan.h, src/blackhole_net_protocol.h).
+target_sources(EDF6VehicleCrew PRIVATE src/blackhole.cpp)
 # The long-range barrages (src/barrage.cpp, src/barrage_plan.h; docs/plan-2026-10-25-strikes.md).
 target_sources(EDF6VehicleCrew PRIVATE src/barrage.cpp)
 # The Andryusha's incendiary cluster rockets (src/andryusha.cpp, src/andryusha.h; docs/andryusha-re.md).
@@ -2414,6 +2416,11 @@ add_executable(ultimate_net_test EXCLUDE_FROM_ALL tests/ultimate_net_test.cpp)
 target_compile_options(ultimate_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks ultimate_net_test)
 add_test(NAME ultimate_net COMMAND ultimate_net_test)
+# The black hole call's timeline, seeded parts, wire and show slots (src/blackhole_plan.h, src/blackhole_net_protocol.h).
+add_executable(blackhole_plan_test EXCLUDE_FROM_ALL tests/blackhole_plan_test.cpp)
+target_compile_options(blackhole_plan_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks blackhole_plan_test)
+add_test(NAME blackhole_plan COMMAND blackhole_plan_test)
 # The map's support pt (src/support_points_logic.h), the supports' warnings (src/support_warning_logic.h) and the
 # barrages' online message (src/barrage_net_protocol.h), offline.
 add_executable(support_points_test EXCLUDE_FROM_ALL tests/support_points_test.cpp)

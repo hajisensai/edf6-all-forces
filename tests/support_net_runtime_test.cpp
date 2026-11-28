@@ -133,6 +133,12 @@ plugin_net::Channel UltimateNetChannel() noexcept {
     plugin_net::Channel c;c.name="ultimate";c.magic=0x53544C55u;c.version=1;
     c.minSize=c.maxSize=96;c.receive=&ReceiveUltimate;return c;
 }
+// The black hole call's (blackhole.cpp): BHOL, not under test here.
+bool ReceiveBlackhole(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel BlackholeNetChannel() noexcept {
+    plugin_net::Channel c;c.name="black hole";c.magic=0x4C4F4842u;c.version=1;
+    c.minSize=c.maxSize=96;c.receive=&ReceiveBlackhole;return c;
+}
 // The barrages' (barrage.cpp): BRGS, not under test here.
 bool ReceiveBarrage(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
 plugin_net::Channel BarrageNetChannel() noexcept {

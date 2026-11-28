@@ -38,6 +38,8 @@ const wchar_t* SupportStrikeName(int) noexcept{return L"strike";}
 std::uint32_t SupportStrikePt(int) noexcept{return 0;}
 bool SupportGroundRun(int) noexcept {return false;}
 int SupportStrikeBarrage(int) noexcept{return -1;}
+bool SupportStrikeUltimate(int) noexcept{return false;}
+bool SupportStrikeBlackhole(int) noexcept{return false;}
 bool SupportStrikeAt(int,const float*,wchar_t*,std::size_t,const float*) noexcept{return false;}
 support::Refusal PreviewAirRoute(const SupportAircraft&,const float*,const float*,support::Route*,const float*,float) noexcept{return support::Refusal::unsupported;}
 void WarnDeployment(const support_net::Plan&,const ObjRef&) noexcept{}

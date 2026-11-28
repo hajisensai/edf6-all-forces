@@ -184,6 +184,8 @@ std::uint32_t SupportStrikePt(int k) noexcept {return k==0 ? 2000u : k==1 ? 1500
 bool groundRun=false;   // whether the air calls fly a ground run (airstrike.cpp SupportGroundRun)
 bool SupportGroundRun(int) noexcept {return groundRun;}
 int SupportStrikeBarrage(int k) noexcept {return k==0 ? 0 : -1;}
+bool SupportStrikeUltimate(int k) noexcept {return k==1;}
+bool SupportStrikeBlackhole(int) noexcept {return false;}
 int strikesStarted=0;bool strikeStarts=true;
 bool SupportStrikeAt(int,const float*,wchar_t* note,std::size_t capacity,const float*) noexcept {
     ++strikesStarted;if(note && capacity)note[0]=0;return strikeStarts;

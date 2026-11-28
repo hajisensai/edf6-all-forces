@@ -17,7 +17,7 @@ WEAPONS = (('rifle', '步枪'), ('flame', '火焰'), ('rocket', '火箭'), ('sho
 WEAPONS_EN = {'rifle': 'rifle', 'flame': 'flamethrower', 'rocket': 'rocket', 'shotgun': 'shotgun', 'sniper': 'sniper'}
 # The catalog keys in catalog order: tools/calls.py's flown calls in calls.FLOWN order (EDF6VC_CALL_* without the prefix,
 # each vehicle's sortie right after its guard and follow entries; src/airstrike.cpp SupportAirCallKey), then src/support_dispatch.cpp SupportCallKey's own (the infantry, the ground pairs, the transports, the
-# airdrops: its keys[]), then the strikes (calls.STRIKES: the barrages and the ultimate, src/calls.inc kStrikes), and last
+# airdrops: its keys[]), then the strikes (calls.STRIKES: the barrages, the ultimate and the black hole, src/calls.inc kStrikes), and last
 # the sea rescue (never on the map's bar, a player in the sea asks for it; disabling it here stops the rescue).
 AIR_KEYS = ('INTERCEPTOR', 'INTERCEPTOR_F', 'STRIKE', 'STRIKE_F', 'SORTIE_DIVE', 'MULTIROLE', 'MULTIROLE_F',
             'SORTIE_MISSILE_PASS', 'FIGHTER', 'FIGHTER_F', 'SORTIE_WOLFPACK', 'CARRIER', 'CARRIER_F', 'HELI',

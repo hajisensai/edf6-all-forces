@@ -1472,7 +1472,7 @@ ULONGLONG stressAt=0;
 void StressStrike(ULONGLONG now) noexcept {
     stressAt=now+6000;++stressFired;
     int strike=-1;
-    for(int i=0;i<SupportStrikeCount();++i)if(SupportStrikeBarrage(i)<0)strike=i;
+    for(int i=0;i<SupportStrikeCount();++i)if(SupportStrikeUltimate(i))strike=i;
     const float at[3]{anchor[0]+(anchor[0]-anchorFrom[0])*1.4f,ground,anchor[2]+(anchor[2]-anchorFrom[2])*1.4f};
     wchar_t note[128];
     const bool ok=strike>=0 && SupportStrikeAt(strike,at,note,_countof(note));

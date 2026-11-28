@@ -441,6 +441,14 @@
     "tests/begaruta_family_native_profile_test.py"
    ]
   },
+  "blackhole_plan": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
   "boarding_hit": {
    "labels": [
     "plugin-air",

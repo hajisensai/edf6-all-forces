@@ -101,8 +101,11 @@ namespace crew {
 //  29 (2026-11-28): the new classes as support soldiers (support_call.h SupportWeapon::zwVehicler / zwRuneBlade, 17
 //      kinds): the room loadout packs 5 bits a soldier (it was 4) and the preload set's words moved (preload_set_logic.h
 //      soldier0+16, zwVehicle0=96). An older build would read every packed loadout and preload word wrong.
+//  30 (2026-11-28): the black hole call (src/blackhole.cpp): the map's strikes gained it after the ultimate (calls.STRIKES,
+//      catalog id after the airdrops), its show travels on the channel BHOL (blackhole_net_protocol.h) and its keeps as
+//      StateStream::blackholeKeep. An older build would read the black hole's catalog id as nothing and play no show.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=29;  // 17 support soldier kinds, 5-bit loadout packing
+constexpr std::int64_t kAllForcesRoomProtocol=30;  // the black hole call (channel BHOL)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {
