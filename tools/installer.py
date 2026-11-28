@@ -957,7 +957,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     for why in skipped_bg:
         print(tr('  跳过 4.1 本部背景', '  Skipped the 4.1 HQ background'), why)
     print(tr('原版界面贴图（插件的整备 / 选关界面用原版窗口、按钮、光标）……',
-             'The stock UI textures (the plugin's armory / mission select screens use the stock windows, buttons, cursor)...'))
+             'The stock UI textures (the plugin\'s armory / mission select screens use the stock windows, buttons, cursor)...'))
     written_skin, skipped_skin = ui_skin.install(game)
     for path in written_skin:
         print(tr('写入', 'Writing'), path)
