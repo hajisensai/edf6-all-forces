@@ -152,12 +152,6 @@ void Routes() {
 }
 
 void Markers() {
-    Expect(Near(Fan(0,10.f).x,0.f) && Near(Fan(0,10.f).y,0.f),"the first centred");
-    float least=1e9f;
-    Pixel f[30];
-    for(int i=0;i<30;++i)f[i]=Fan(i,12.f);
-    for(int i=0;i<30;++i)for(int j=i+1;j<30;++j){const float dx=f[i].x-f[j].x,dy=f[i].y-f[j].y;const float d=std::sqrt(dx*dx+dy*dy);if(d<least)least=d;}
-    Expect(least>=6.f,"30 markers on one place stay apart");
     const Pixel p[3]={{0,0},{10,0},{100,100}};
     Expect(Pick(p,3,Pixel{8,1},20.f)==1,"the nearest");
     Expect(Pick(p,3,Pixel{50,50},20.f)==-1,"none within the radius");
@@ -250,7 +244,7 @@ void Opening() {
     const Pixel at=ToScreen(to,s,tokyo);
     Expect(Near(at.x,kMapFocus.x,0.05f) && Near(at.y,kMapFocus.y,0.05f) && Near(to.zoom,15.f),
            "a place's region: 24 degrees across, the place at the open area's middle");
-    Expect(!OverPanels(kMapFocus),"the focus is not under the kept windows");
+    Expect(In(kOpenArea,kMapFocus),"the focus is inside the open area");
     const View pole=FramePlace(Project(89.f,0.f),s);
     Expect(Near(pole.cv,s.h/(s.w*pole.zoom)),"near a pole: clamped, no sky");
     const View from=Whole(tokyo.u,s);
@@ -283,8 +277,6 @@ void Input() {
     Expect(HoldZoom(true,true,1.f)==1.f && HoldZoom(false,false,1.f)==1.f,"both or neither: no zoom");
     Expect(Near(WheelZoom(120),std::exp2(kWheelNotchZoom)) && Near(WheelZoom(-240),std::exp2(-2.f*kWheelNotchZoom)) &&
            WheelZoom(0)==1.f,"the wheel's notches");
-    Expect(OverPanels(Pixel{1000.f,300.f}) && OverPanels(Pixel{1000.f,800.f}) && !OverPanels(Pixel{500.f,500.f}) &&
-           !OverPanels(Pixel{1000.f,900.f}),"the kept windows' area");
     const float vp[4]={0.f,0.f,2560.f,1440.f};
     const Pixel c=ClientToDesign(1280.f,720.f,2560.f,1440.f,2560.f,1440.f,vp,s);
     Expect(Near(c.x,960.f) && Near(c.y,540.f),"client centre: design centre");
@@ -297,7 +289,7 @@ void Input() {
 }
 }  // namespace
 
-// Stage 2: pins by place, left / right, the panel, the opening frame, the route over the seam.
+// Stage 2: pins by place, the opening frame, the route over the seam.
 void Stage2() {
     // Entries: place / state. Place 7: cleared, open; place 3: locked only; place 9: branch, cleared; -1: unknown.
     const int place[]={7,3,9,7,-1,9,3};
@@ -310,41 +302,6 @@ void Stage2() {
     Expect(pins[2].state==2,"branch beats cleared");
     Expect(GroupPins(place,state,7,pins,2)==2 && pins[0].count==2,"capacity: later places dropped, counts kept");
     Expect(StateRank(1)<StateRank(2) && StateRank(2)<StateRank(0) && StateRank(0)<StateRank(3),"open > branch > cleared > locked");
-    Expect(StateColour(1)!=StateColour(2) && StateColour(0)!=StateColour(3),"each state its colour");
-    Expect(FirstEnterable(place,state,7,7)==3 && FirstEnterable(place,state,7,9)==2 && FirstEnterable(place,state,7,3)==-1,
-           "the first open row, else cleared; none when all locked");
-    const int cleared[]={5,5};
-    const int cs[]={0,0};
-    Expect(FirstEnterable(cleared,cs,2,5)==0,"all cleared: the first");
-    int at[4];
-    Expect(EntriesAt(place,7,7,at,4)==2 && at[0]==0 && at[1]==3,"a place's entries in list order");
-
-    // Left / right.
-    const Pixel p[]={{500.f,500.f},{600.f,505.f},{560.f,300.f},{300.f,500.f},{700.f,500.f}};
-    bool ok[]={true,true,true,true,false};
-    Expect(Neighbour(p,ok,5,0,1)==1,"right: the near one across beats the one up");
-    Expect(Neighbour(p,ok,5,0,-1)==3,"left");
-    Expect(Neighbour(p,ok,5,1,1)==-1,"nothing enterable further right");
-    Expect(Neighbour(p,ok,5,9,1)==-1,"no pin chosen");
-
-    // The panel.
-    Expect(ScrollFirst(5,4,18)==0 && ScrollFirst(40,0,18)==0 && ScrollFirst(40,20,18)==11 && ScrollFirst(40,39,18)==22,
-           "the window follows the cursor, clamped at both ends");
-    Expect(ScrollFirst(40,-1,18)==0,"no cursor: the top");
-    Expect(kPanelRows>=15 && kPanelLines==kPanelRows-3,"the panel shows 本关出动, at least 12 missions and the keys");
-    Expect(PanelLineAt(Pixel{kPanel.x0+10.f,kPanelFirstLine+kPanelRow*2.5f},5)==2 &&
-           PanelLineAt(Pixel{kPanel.x0+10.f,kPanelFirstLine+kPanelRow*6.5f},5)==-1 &&
-           PanelLineAt(Pixel{kPanel.x0+10.f,kPanel.y0+5.f},5)==-1 && PanelLineAt(Pixel{100.f,500.f},5)==-1 &&
-           PanelLineAt(Pixel{kPanel.x0+10.f,kLaunchRow.y0+5.f},5)==-1,"the line under the pointer (本关出动 is no line)");
-    Expect(PanelLineTop(0)==kLaunchRow.y1 && PanelLineTop(kPanelLines)+2.f*kPanelRow<=kPanel.y1,
-           "the lines under 本关出动, the two key rows under the last line");
-    Expect(!OverPanels(Pixel{kPanel.x0+1.f,500.f}) && OverPanel(Pixel{kPanel.x0+1.f,500.f}) && !In(kPanel,kMapFocus),
-           "the panel right of the kept windows");
-    wchar_t num[8];
-    Expect(MissionNumber(0,0,num,8)==1 && std::wcscmp(num,L"1")==0 && MissionNumber(146,0,num,8)==3 && std::wcscmp(num,L"147")==0,
-           "the number is row + 1");
-    Expect(MissionNumber(12,1,num,8)==3 && std::wcscmp(num,L"???")==0,"a branch row's number is ???");
-    Expect(MissionNumber(5,0,num,2)==0,"too small: nothing");
 
     // The opening frame: the points inside the open area.
     const Screen s{1920.f,1080.f};
@@ -377,110 +334,14 @@ void Stage2() {
     Expect(Near(Pulse(0.8f),0.5f) && Near(Pulse(1.6f),0.f) && Near(Pulse(2.4f),0.5f),"the ring's pulse");
 }
 
-// Pins near each other: grouped in the all-Japan view (the real places), apart once a group is chosen.
-void Groups() {
-    const Screen s{1920.f,1080.f};
-    // Every Japanese place, one mission each, open.
-    Pin pins[64];
-    MapPoint m[64];
-    int n=0;
-    for(int i=0;i<kPlaceCount && n<64;++i) {
-        if(kPlaces[i].region==Region::europe || kPlaces[i].region==Region::africa)continue;
-        pins[n]=Pin{i,1,1,n};
-        m[n]=Project(kPlaces[i].lat,kPlaces[i].lon);
-        ++n;
-    }
-    Expect(n>=30,"the Japanese places");
-    const View japan=FrameIn(m,n,s);
-    Pixel at[64];
-    for(int i=0;i<n;++i)at[i]=ToScreen(japan,s,m[i]);
-    int groupOf[64];
-    Group g[64];
-    const int groups=GroupNear(at,pins,n,kGroupDistance,false,groupOf,g);
-    int chiyoda=-1;
-    for(int i=0;i<n;++i)if(std::wcscmp(kPlaces[pins[i].place].id,L"chiyoda")==0)chiyoda=i;
-    Expect(chiyoda>=0 && groups<n && g[groupOf[chiyoda]].members>=3,"all Japan: Kanto's places one group of 3 or more");
-    int missions=0;
-    for(int k=0;k<groups;++k)missions+=g[k].missions;
-    Expect(missions==n,"every mission counted once");
-    bool apart=true;
-    // Kanto chosen, then the group chiyoda is in, again, until it stands alone: a few steps, every pin apart then.
-    const int kantoSize=g[groupOf[chiyoda]].members;
-    View v=japan;
-    int steps=0;
-    while(g[groupOf[chiyoda]].members>1 && steps<8) {
-        MapPoint members[64];
-        int k=0;
-        const int mine=groupOf[chiyoda];
-        for(int i=0;i<n;++i)if(groupOf[i]==mine)members[k++]=m[i];
-        const View next=SplitView(v,members,k,s);
-        Expect(next.zoom>v.zoom || Nearest(v,s),"a group chosen: nearer");
-        v=next;
-        ++steps;
-        for(int i=0;i<n;++i)at[i]=ToScreen(v,s,m[i]);
-        GroupNear(at,pins,n,kGroupDistance,Nearest(v,s),groupOf,g);
-    }
-    Expect(g[groupOf[chiyoda]].members==1,"chiyoda stands alone after choosing its groups");
-    Expect(In(Area{0.f,0.f,s.w,s.h},g[groupOf[chiyoda]].at),"and on screen");
-    for(int i=0;i<n;++i)at[i]=ToScreen(v,s,m[i]);
-    const int after=GroupNear(at,pins,n,kGroupDistance,Nearest(v,s),groupOf,g);
-    for(int a=0;a<after;++a)
-        for(int b=a+1;b<after;++b) {
-            const float dx=g[a].at.x-g[b].at.x,dy=g[a].at.y-g[b].at.y;
-            if(dx*dx+dy*dy<0.7f*kGroupDistance*0.7f*kGroupDistance)apart=false;
-        }
-    Expect(apart,"then no two pins nearer than 0.7 of the group distance");
-    std::printf("groups: all Japan %d of %d places, Kanto %d; chiyoda alone after %d choices at zoom %.1f (most %.1f)\n",groups,n,
-                kantoSize,steps,static_cast<double>(v.zoom),static_cast<double>(MostZoom(s)));
-    // Two pins on one spot at MostZoom: fanned apart.
-    const Pixel same[2]={{500.f,500.f},{500.f,500.f}};
-    const Pin two[2]={{1,2,0,0},{2,3,1,1}};
-    Expect(GroupNear(same,two,2,kGroupDistance,false,groupOf,g)==1 && g[0].missions==5 && g[0].state==1 && g[0].members==2,
-           "one spot: one group, missions summed, the best state");
-    Expect(GroupNear(same,two,2,kGroupDistance,true,groupOf,g)==2 && std::fabs(g[0].at.x-g[1].at.x)+std::fabs(g[0].at.y-g[1].at.y)>20.f,
-           "at the nearest view: fanned apart");
+// A route's ends kept clear of its pins; 出击's preset.
+void Routes2() {
     float cut=0.f;
     Expect(!RouteClear(Pixel{0.f,0.f},Pixel{40.f,0.f},kPinRadius,&cut) && RouteClear(Pixel{0.f,0.f},Pixel{130.f,0.f},kPinRadius,&cut) &&
            Near(cut,0.1f),"a route shorter than two pin diameters: no line; else its ends cleared");
-}
-
-// Stage 6 (docs/plan-2026-11-24-ui-rewrite.md): the 整备 tab bar and chips, 本关出动, the campaign's progress.
-void Stage6() {
-    // The map version of the armory tabs fits between the game's title and the mission lists.
-    bool tabs=true;
-    for(int i=0;i<kTabCount;++i){
-        const auto r=MapTab(i);
-        tabs=tabs && TitleTabAt(Pixel{(r.x0+r.x1)/2,(r.y0+r.y1)/2})==i;
-    }
-    Expect(tabs && TitleTabAt(Pixel{100.f,50.f})==-1 && TitleTabAt(Pixel{500.f,500.f})==-1,"a tab under the pointer");
-    const auto c2=MapChip(2,3);
-    Expect(TitleChipAt(3,Pixel{(c2.x0+c2.x1)/2,(c2.y0+c2.y1)/2})==2 && TitleChipAt(0,Pixel{(c2.x0+c2.x1)/2,(c2.y0+c2.y1)/2})==-1,
-           "a chip under the pointer (none without presets)");
-    const auto last=MapChip(7,8),lastTab=MapTab(kMapTab);
-    Expect(last.x1<=kMapTitle.x1 && MapChip(0,8).x0>lastTab.x1,"eight chips clear of the tabs");
-    // The strip is 整备's own tab table (armory_tabs.h): 外观 shown, the map on 任务, the last.
-    namespace at=crew::armory::tabs;
-    Expect(kTabCount==at::kCount && kTabCount==5 && kMapTab==at::kMission && kMapTab==kTabCount-1 &&
-           at::kName[at::kLook]==hudtext::Tx::armoryTabLook && at::kName[kMapTab]==hudtext::Tx::armoryTabMission,
-           "the map's tab strip is 整备's, 外观 included, the map on 任务");
-    Expect(OverTitle(Pixel{1000.f,150.f}) && !OverTitle(Pixel{1000.f,50.f}) && !OverTitle(Pixel{1000.f,200.f}),
-           "the native title and mission region do not receive the armory tab hits");
-    Expect(kProgressBar.y0>=kMapTitle.y1 && kProgressBar.y1<=kOpenArea.y0 && kProgressBar.x1<=kOpenArea.x1,
-           "the progress bar between the title bar and the open area");
-    // Q / E on the map step the 整备 tabs as in 整备: Q from the map (the last) to 外观, E stays; no wrap at either end.
-    Expect(StepMapTab(kMapTab,-1)==at::kLook && StepMapTab(kMapTab,1)==kMapTab && StepMapTab(0,-1)==0 &&
-           StepMapTab(1,1)==2 && StepMapTab(2,0)==2,"the map's tab keys stop at both ends");
-    // The panel's three key lines: under the last mission line (and its more-below arrow), inside the panel.
-    Expect(kPanelKeysTop>=PanelLineTop(kPanelLines) && PanelKeyTop(kPanelKeyLines)<=kPanel.y1 &&
-           PanelKeyTop(1)-PanelKeyTop(0)>=24.f,"the key lines under the missions, apart, inside the panel");
-    // 本关出动: the remembered preset while the book has it, else the one in force.
+    // 出击: the remembered preset while the book has it, else the one in force.
     Expect(LaunchPreset(2,0,3)==2 && LaunchPreset(5,1,3)==1 && LaunchPreset(-1,1,3)==1 && LaunchPreset(-1,-1,3)==-1 &&
            LaunchPreset(0,0,0)==-1,"the launch preset");
-    Expect(StepPreset(0,1,3)==1 && StepPreset(2,1,3)==0 && StepPreset(0,-1,3)==2 && StepPreset(-1,1,3)==0 &&
-           StepPreset(-1,-1,3)==2 && StepPreset(0,1,0)==-1,"本关出动 stepped, wrapping");
-    const int states[]={0,0,1,2,3,4,0};
-    const Progress p=CountProgress(states,7);
-    Expect(p.cleared==3 && p.shown==6 && Near(ProgressShare(p),0.5f) && ProgressShare(Progress{})==0.f,"the campaign's progress");
 }
 
 // Who is on screen while the select slides (worldmap_logic.h Motion / SelectCover): the stock windows moving are never
@@ -502,17 +363,17 @@ void Sliding() {
     // what covers the stock draw
     Expect(CoverFor(true,Motion::entering,false)==SelectCover::whole && CoverFor(true,Motion::leaving,false)==SelectCover::whole,
            "moving: the whole new screen over the stock draw");
-    Expect(CoverFor(true,Motion::rest,false)==SelectCover::frames,"at rest: the map over the empty frame, the kept windows shown");
+    Expect(CoverFor(true,Motion::rest,false)==SelectCover::whole,"at rest: still the whole new screen (no stock window kept)");
     Expect(CoverFor(false,Motion::entering,false)==SelectCover::none && CoverFor(false,Motion::rest,false)==SelectCover::none,
            "the map not drawn: the stock list as it is");
     Expect(CoverFor(true,Motion::leaving,true)==SelectCover::armory && CoverFor(false,Motion::leaving,true)==SelectCover::armory &&
            CoverFor(true,Motion::entering,true)==SelectCover::armory,"整备 waiting under a moving select: 整备 over it");
-    Expect(CoverFor(true,Motion::rest,true)==SelectCover::frames,"整备 waiting, the select not moving (the 返回 not taken): the map");
+    Expect(CoverFor(true,Motion::rest,true)==SelectCover::whole,"整备 waiting, the select not moving (the 返回 not taken): the map");
     // the new screen on
-    Expect(MapInPlace(SelectCover::whole,true,Motion::entering) && MapInPlace(SelectCover::frames,true,Motion::rest),
+    Expect(MapInPlace(SelectCover::whole,true,Motion::entering) && MapInPlace(SelectCover::whole,true,Motion::rest),
            "the map drew over the stock draw: on");
     Expect(!MapInPlace(SelectCover::whole,false,Motion::entering),"the map not drawn while moving: not on");
-    Expect(MapInPlace(SelectCover::frames,false,Motion::rest),"at rest whatever drew: on (as before)");
+    Expect(MapInPlace(SelectCover::whole,false,Motion::rest),"at rest whatever drew: on (as before)");
     Expect(!MapInPlace(SelectCover::none,false,Motion::entering) && MapInPlace(SelectCover::none,false,Motion::rest),
            "the stock list: on once at rest");
     Expect(!MapInPlace(SelectCover::armory,true,Motion::leaving),"整备 over a leaving select: the map is not on");
@@ -675,8 +536,7 @@ int main() {
     Opening();
     Input();
     Stage2();
-    Groups();
-    Stage6();
+    Routes2();
     Sliding();
     MissionList();
     std::printf("%d checks, %d failed\n",checks,failures);

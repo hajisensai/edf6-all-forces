@@ -134,4 +134,19 @@ check(back[11:15] == struct.pack('<I', consts['kInputPressed']) and back[21:25] 
       back[28:32] == struct.pack('<I', consts['kPadRecord']) and back[34:38] == struct.pack('<I', consts['kPadPressed']) and
       back[43] == consts['kBackBit'], 'the 返回 bit 0x80 of +0x4524 / pad*0xDD0+0xDBC, pads at +0x4518')
 check(consts['kPadRecord'] * 2 + consts['kPadPressed'] < consts['kInputPads'] < consts['kInputCopy'], 'the input copy covers both pads')
+# The masks the stripped copy clears sit beside the pressed one: held, pressed, repeat (merged and a pad's).
+check(consts['kInputHeld'] + 4 == consts['kInputPressed'] and consts['kRepeat'] == consts['kInputHeld'] + 8 and
+      consts['kPadHeld'] + 4 == consts['kPadPressed'] and consts['kPadRepeat'] == consts['kPadPressed'] + 4,
+      'held / pressed / repeat at +0x4520 / 4 / 8 and a pad\'s +0xDB8 / C / C0')
+# The difficulty: GS+0x4C written by 0xDC0A0, read with GS+0x300 (all five) by the dialog's constructor at 0x88623E.
+check(arrays['kDifficultySetSig'][2] == consts['kDifficulty'] and rel(0x88623E, 7, 3) == consts['kGameStatus'] and
+      arrays['kDifficultyReadSig'][9] == consts['kDifficulty'] and
+      arrays['kDifficultyReadSig'][12:16] == struct.pack('<I', consts['kAllDifficulties']),
+      'mov [rcx+4Ch],edx; mov rax,[GS]; mov ecx,[rax+4Ch]; cmp byte [rax+300h],0')
+text = next(s for s in pe.sections if s.Name.rstrip(b'\0') == b'.text')
+lo, hi = text.VirtualAddress, text.VirtualAddress + text.Misc_VirtualSize
+want = consts['kSetDifficulty']
+callers = [m.start() for m in re.finditer(rb'\xE8', img[lo:hi]) if lo + m.start() + 5 <= hi and
+           rel(lo + m.start(), 5, 1) == want]
+check(len(callers) >= 1, f'0xDC0A0 is called ({len(callers)} call sites)')
 print(f'worldmap_sig_audit: {checks} checks passed')

@@ -17,8 +17,6 @@
 #include <cstdint>
 #include <cwchar>
 #include <utility>
-#include "armory_skin.h"
-#include "armory_tabs.h"
 
 namespace worldmap {
 
@@ -238,14 +236,7 @@ inline int SeamBreaks(const MapPoint* p,int n,bool* breakBefore) noexcept {
     return k;
 }
 
-// --- Markers sharing a place ---
-// The k-th marker (k >= 0) of a place: offset in pixels on a golden-angle spiral, `step` pixels apart (k = 0 centred).
-inline Pixel Fan(int k,float step) noexcept {
-    if(k<=0)return Pixel{0.f,0.f};
-    const float golden=2.39996323f;   // pi * (3 - sqrt 5)
-    const float r=step*std::sqrt(static_cast<float>(k));
-    return Pixel{r*std::cos(golden*static_cast<float>(k)),r*std::sin(golden*static_cast<float>(k))};
-}
+// --- Choosing a pin ---
 // The nearest of `n` screen points to `at` within `radius` pixels, else -1 (ties: the lower index).
 inline int Pick(const Pixel* p,int n,Pixel at,float radius) noexcept {
     int best=-1;
@@ -387,9 +378,8 @@ inline View Blend(const View& a,const View& b,float t,const Screen& s) noexcept 
 }
 
 // --- Input ---
-// What the map takes (src/worldmap.cpp reads the devices): a mouse drag pans, the wheel zooms about the pointer, the
-// right stick pans, LB / LT (keyboard Z / C) zoom out / in about the focus (RB / RT are the briefing's scroll); keyboard
-// Q / E step the 整备 tabs (StepMapTab).
+// What the map takes (src/worldmap.cpp reads the devices): a mouse drag pans, the wheel over the map zooms about the
+// pointer, the right stick pans, LT / RT zoom out / in about the focus (LB / RB and Q / E are the list's chapters).
 inline constexpr float kStickDead=0.24f;
 inline constexpr float kStickPanPerSec=900.f;    // design pixels a second at full deflection
 inline constexpr float kHoldZoomPerSec=1.5f;     // octaves (x2) a second with LB / LT held
@@ -416,10 +406,6 @@ inline float HoldZoom(bool out,bool in,float dt) noexcept {
 inline float WheelZoom(int delta) noexcept {
     return std::exp2(static_cast<float>(delta)/120.f*kWheelNotchZoom);
 }
-// The select's windows the stock draw keeps over the map (lyt_HUiHQMissionSelect.sgo: Window02_SoldierSel1 at
-// (842, 223) 540 x 274, Window02_SoldierSel2 at (842, 497) 540 x 354; docs/worldmap-select-re.md §2): the mouse
-// there is theirs (the briefing's wheel / drag scroll), not the map's.
-inline bool OverPanels(Pixel p) noexcept { return p.x>=842.f && p.x<842.f+540.f && p.y>=223.f && p.y<497.f+354.f; }
 inline bool OnScreen(Pixel p,const Screen& s) noexcept { return p.x>=0.f && p.y>=0.f && p.x<s.w && p.y<s.h; }
 // A client pixel (cx, cy) of a cw x ch client area to design units, through the render target (rw x rh: the client
 // scaled to it) and the viewport the select is drawn in (vp: x, y, w, h in target pixels). Off screen when unknown.
@@ -430,33 +416,15 @@ inline Pixel ClientToDesign(float cx,float cy,float cw,float ch,float rw,float r
 }
 
 
-// --- Stage 2: the pins, the panel, the routes, choosing (src/worldmap.cpp) ---
-// The panel of the chosen place: right of the kept windows, where their window skins draw a large empty frame (the
-// .B / .c meshes of Window02_SoldierSel1 / 2 reach x 1920; docs/worldmap-select-re.md §8.1): the map is drawn again
-// there over the stock draw and the panel on it. A heading (the place), then a line a mission.
+// --- The pins, the routes, choosing (src/worldmap.cpp) ---
 struct Area { float x0,y0,x1,y1; };
-inline constexpr Area kPanel{1396.f,196.f,1860.f,884.f};   // clear of the main frame's corner pieces
-inline constexpr float kPanelHeading=60.f;   // the place's name
-inline constexpr float kPanelRow=40.f;       // a mission's line
-inline constexpr int kPanelRows=static_cast<int>((kPanel.y1-kPanel.y0-kPanelHeading)/kPanelRow);
 // Where the map is seen whole: between the left list and the right column, under the top bar, over the key bar
 // (mission_list_logic.h kMapArea, kept clear of the pins' labels).
 inline constexpr Area kOpenArea{600.f,140.f,1520.f,930.f};
 inline bool In(Area a,Pixel p) noexcept { return p.x>=a.x0 && p.x<a.x1 && p.y>=a.y0 && p.y<a.y1; }
-// The mouse over the panel is the panel's (a line clicked), not the map's.
-inline bool OverPanel(Pixel p) noexcept { return In(kPanel,p); }
-
 // A state's worth for a place's pin (the one it shows): open 1 > branch 2 > cleared 0 > locked 3 (lower is better).
 inline int StateRank(int state) noexcept {
     switch(state) { case 1: return 0; case 2: return 1; case 0: return 2; case 3: return 3; default: return 4; }
-}
-inline std::uint32_t StateColour(int state) noexcept {
-    switch(state) {
-    case 1: return 0xFFFFD23Cu;    // open: yellow
-    case 2: return 0xFFFF8C1Eu;    // open branch: orange
-    case 0: return 0xFFA8A8A8u;    // cleared: grey
-    default: return 0xFF9A2020u;   // locked: dark red
-    }
 }
 // May be chosen (the stock confirm takes it; a cleared one is played again); a locked one only says it is not open.
 inline bool Enterable(int state) noexcept { return state>=0 && state<=2; }
@@ -480,84 +448,6 @@ inline int GroupPins(const int* place,const int* state,int n,Pin* out,int capaci
     }
     return pins;
 }
-// The entry to put the cursor on at place `p`: its first open one (1 / 2), else its first cleared one; -1 when it has
-// only locked ones.
-inline int FirstEnterable(const int* place,const int* state,int n,int p) noexcept {
-    int cleared=-1;
-    for(int i=0;i<n;++i) {
-        if(place[i]!=p)continue;
-        if(Open(state[i]))return i;
-        if(state[i]==0 && cleared<0)cleared=i;
-    }
-    return cleared;
-}
-// The entries at place `p`, in list order, into out (at most capacity); how many.
-inline int EntriesAt(const int* place,int n,int p,int* out,int capacity) noexcept {
-    int k=0;
-    for(int i=0;i<n && k<capacity;++i)if(place[i]==p)out[k++]=i;
-    return k;
-}
-
-// Left / right: of the pins marked `ok`, the nearest to pin `from` on screen in direction `dir` (-1 left, +1 right):
-// ahead by more than 2 px, a vertical offset counting 2.5 times a horizontal one (a neighbour across wins over one far
-// up or down). -1: none that way.
-inline int Neighbour(const Pixel* at,const bool* ok,int n,int from,int dir) noexcept {
-    if(from<0 || from>=n)return -1;
-    int best=-1;
-    float bestScore=0.f;
-    for(int i=0;i<n;++i) {
-        if(i==from || !ok[i])continue;
-        const float dx=(at[i].x-at[from].x)*static_cast<float>(dir),dy=at[i].y-at[from].y;
-        if(dx<=2.f)continue;
-        const float score=dx+2.5f*(dy<0.f ? -dy : dy);
-        if(best<0 || score<bestScore){best=i;bestScore=score;}
-    }
-    return best;
-}
-
-// The panel's list: the first line shown so line `cursor` (of `count`; -1 none) is among `visible`, kept near the
-// middle while the list scrolls.
-inline int ScrollFirst(int count,int cursor,int visible) noexcept {
-    if(count<=visible || visible<=0 || cursor<0)return 0;
-    int first=cursor-visible/2;
-    if(first<0)first=0;
-    if(first>count-visible)first=count-visible;
-    return first;
-}
-// Stage 6 (docs/plan-2026-11-24-ui-rewrite.md): the panel's first row under the heading is 本关出动 (the preset the
-// chosen mission starts with); the mission lines follow it; the last two rows are the keys.
-inline constexpr float kPanelFirstLine=kPanel.y0+kPanelHeading+kPanelRow;
-inline constexpr int kPanelLines=kPanelRows-3;
-inline constexpr Area kLaunchRow{kPanel.x0,kPanel.y0+kPanelHeading,kPanel.x1,kPanel.y0+kPanelHeading+kPanelRow};
-inline float PanelLineTop(int line) noexcept { return kPanelFirstLine+kPanelRow*static_cast<float>(line); }
-// The panel's three key lines (the 整备 tabs, places, zoom and 本关出动) under its mission lines, inside its bottom edge.
-inline constexpr float kPanelKeyRow=28.f;
-inline constexpr int kPanelKeyLines=3;
-inline constexpr float kPanelKeysTop=kPanel.y1-6.f-kPanelKeyRow*static_cast<float>(kPanelKeyLines);
-inline constexpr float PanelKeyTop(int line) noexcept { return kPanelKeysTop+kPanelKeyRow*static_cast<float>(line); }
-// The panel line under `p` (0 = the first shown), -1 none.
-inline int PanelLineAt(Pixel p,int shown) noexcept {
-    if(!OverPanel(p))return -1;
-    const float y=p.y-kPanelFirstLine;
-    if(y<0.f)return -1;
-    const int line=static_cast<int>(y/kPanelRow);
-    return line<shown ? line : -1;
-}
-// A row's stock number (MissionSelect_Format's %NUM%, docs/worldmap-select-re.md §4): row + 1, "???" for a branch
-// row (field 5 = 1). Written to out; its length (0: out too small).
-inline int MissionNumber(int row,int field5,wchar_t* out,std::size_t capacity) noexcept {
-    if(capacity<4)return 0;
-    if(field5==1){out[0]=out[1]=out[2]=L'?';out[3]=0;return 3;}
-    wchar_t tmp[12];
-    int k=0;
-    unsigned v=static_cast<unsigned>(row<0 ? 0 : row)+1u;
-    do{tmp[k++]=static_cast<wchar_t>(L'0'+v%10u);v/=10u;}while(v && k<12);
-    if(static_cast<std::size_t>(k)>=capacity)return 0;
-    for(int i=0;i<k;++i)out[i]=tmp[k-1-i];
-    out[k]=0;
-    return k;
-}
-
 // A view framing the points `p` (n >= 1) inside `area` (design units) `margin` px in from its edges, no nearer than
 // `spanDeg` degrees of longitude across the screen (one place alone shows its region), not past MostZoom.
 inline View FrameIn(const MapPoint* p,int n,const Screen& s,Area area=kOpenArea,float margin=60.f,float spanDeg=24.f) noexcept {
@@ -618,93 +508,8 @@ inline float Pulse(float seconds,float period=1.6f) noexcept {
 }
 
 
-// --- Pins near each other on screen: groups ---
-// A pin's radius on screen (design px; the chosen one drawn larger), and how near two pins may come before they are
-// one group: 1.6 pin diameters (nearer, the numbers overlap and a click cannot tell them apart).
+// A pin's radius on screen (design px; the chosen one drawn larger).
 inline constexpr float kPinRadius=13.f;
-inline constexpr float kGroupDistance=1.6f*2.f*kPinRadius;
-// Pins drawn as one: where (the members' mean), how many places, their missions summed, the best state (StateRank).
-struct Group { Pixel at; int members; int missions; int state; };
-// The pins at screen points `at` (pins[i] their places) grouped by single linkage under `distance` px (a chain of
-// near pins is one group). groupOf[i]: pin i's group; groups in order of their first pin; how many (at most n, n <= 64).
-// `fan`: the view can come no nearer (MostZoom), so no group: every pin its own, set apart (below).
-inline int GroupNear(const Pixel* at,const Pin* pins,int n,float distance,bool fan,int* groupOf,Group* out) noexcept {
-    if(n>64)n=64;
-    int parent[64];
-    for(int i=0;i<n;++i)parent[i]=i;
-    auto root=[&](int i) { while(parent[i]!=i)i=parent[i]=parent[parent[i]];return i; };
-    for(int i=0;i<n;++i)
-        for(int j=i+1;j<n;++j) {
-            const float dx=at[i].x-at[j].x,dy=at[i].y-at[j].y;
-            if(dx*dx+dy*dy<distance*distance) {
-                const int a=root(i),b=root(j);
-                if(a!=b)parent[a<b ? b : a]=a<b ? a : b;
-            }
-        }
-    int groups=0;
-    int index[64];
-    for(int i=0;i<n;++i) {
-        const int r=root(i);
-        if(r==i) {
-            index[i]=groups;
-            out[groups++]=Group{Pixel{0.f,0.f},0,0,pins[i].state};
-        }
-        Group& g=out[index[r]];
-        groupOf[i]=index[r];
-        g.at.x+=at[i].x;g.at.y+=at[i].y;
-        ++g.members;
-        g.missions+=pins[i].count;
-        if(StateRank(pins[i].state)<StateRank(g.state))g.state=pins[i].state;
-    }
-    for(int k=0;k<groups;++k){out[k].at.x/=static_cast<float>(out[k].members);out[k].at.y/=static_cast<float>(out[k].members);}
-    if(!fan)return groups;
-    // Each pin apart: from where it is (pins on one spot first set round it on the Fan spiral), every pair nearer than
-    // `distance` pushed apart along their line, a half each, until none is (or 80 rounds): the least move from the
-    // true places that keeps them apart, a fanned pin never landing on a neighbour.
-    Pixel q[64];
-    for(int i=0;i<n;++i) {
-        q[i]=at[i];
-        for(int j=0;j<i;++j)
-            if(std::fabs(at[i].x-at[j].x)+std::fabs(at[i].y-at[j].y)<0.01f){const Pixel f=Fan(i,1.f);q[i].x+=f.x;q[i].y+=f.y;break;}
-    }
-    for(int round=0;round<80;++round) {
-        bool moved=false;
-        for(int i=0;i<n;++i)
-            for(int j=i+1;j<n;++j) {
-                const float dx=q[j].x-q[i].x,dy=q[j].y-q[i].y,d=std::sqrt(dx*dx+dy*dy);
-                if(d>=distance || !(d>0.f))continue;
-                const float push=(distance-d)*0.51f/d;
-                q[i].x-=dx*push;q[i].y-=dy*push;q[j].x+=dx*push;q[j].y+=dy*push;
-                moved=true;
-            }
-        if(!moved)break;
-    }
-    for(int i=0;i<n;++i){out[i]=Group{q[i],1,pins[i].count,pins[i].state};groupOf[i]=i;}
-    return n;
-}
-// A group chosen: its places `p` (n >= 1) framed in `area` (as near as they fit, at most MostZoom), at least twice
-// as near as `now` (a group wider than the area still opens up). What still overlaps there is a smaller group, chosen
-// the same way again; at MostZoom the rest is fanned (GroupNear).
-inline View SplitView(const View& now,const MapPoint* p,int n,const Screen& s,Area area=kOpenArea) noexcept {
-    View v=FrameIn(p,n,s,area,40.f,0.01f);
-    if(v.zoom<now.zoom*2.f) {
-        v.zoom=now.zoom*2.f;
-        Clamp(v,s);
-        float lo=0.f,hi=0.f,top=p[0].v,bottom=p[0].v;
-        for(int i=1;i<n;++i) {
-            float du=p[i].u-p[0].u;
-            du-=std::floor(du+0.5f);
-            if(du<lo)lo=du;
-            if(du>hi)hi=du;
-            if(p[i].v<top)top=p[i].v;
-            if(p[i].v>bottom)bottom=p[i].v;
-        }
-        v=CentreOn(v,MapPoint{p[0].u+(lo+hi)*0.5f,(top+bottom)*0.5f},s,Pixel{(area.x0+area.x1)*0.5f,(area.y0+area.y1)*0.5f});
-    }
-    return v;
-}
-// The view can come no nearer (the groups are fanned out instead).
-inline bool Nearest(const View& v,const Screen& s) noexcept { return v.zoom>=MostZoom(s)*0.999f; }
 // A route on screen from a to b, its ends kept clear of the pins (`radius`): the share of the line to leave out at
 // each end; false when the line is shorter than two pin diameters (no line: its end pin is marked instead).
 inline bool RouteClear(Pixel a,Pixel b,float radius,float* cut) noexcept {
@@ -714,39 +519,7 @@ inline bool RouteClear(Pixel a,Pixel b,float radius,float* cut) noexcept {
     return true;
 }
 
-// --- Stage 6: the 整备 tab bar, the preset chips, 本关出动, the campaign's progress (src/worldmap.cpp) ---
-// The title bar is the 整备 screen's (armory_skin.h layout: kTitle, Tab(i), Chip(i, count)), the map being its last
-// tab: armory_tabs.h, the one table 整备 (armory.cpp kPages) draws too (武器, 小队, 载具, 外观, 任务). The chips are
-// the presets only (no ＋: presets are made in 整备).
-inline constexpr int kTabCount=crew::armory::tabs::kCount,kMapTab=crew::armory::tabs::kMission;
-static_assert(kTabCount<=crew::armory::skin::layout::kTabMost,"every 整备 tab has room in the map's title bar");
-// Mission select draws its own frame above the map. Fit the shared armory tabs and their hit regions below
-// its native title and between the side decorations.
-inline constexpr crew::armory::skin::Rect kMapTitle{170.f,120.f,1750.f,178.f};
-inline constexpr crew::armory::skin::Rect MapTitleRect(crew::armory::skin::Rect r) noexcept {
-    constexpr auto base=crew::armory::skin::layout::kTitle;
-    const float sx=kMapTitle.W()/base.W(),sy=kMapTitle.H()/base.H();
-    return {kMapTitle.x0+(r.x0-base.x0)*sx,kMapTitle.y0+(r.y0-base.y0)*sy,
-            kMapTitle.x0+(r.x1-base.x0)*sx,kMapTitle.y0+(r.y1-base.y0)*sy};
-}
-inline constexpr auto MapTab(int tab) noexcept { return MapTitleRect(crew::armory::skin::layout::Tab(tab)); }
-inline constexpr auto MapChip(int chip,int count) noexcept { return MapTitleRect(crew::armory::skin::layout::Chip(chip,count)); }
-inline int TitleTabAt(Pixel p) noexcept {
-    for(int i=0;i<kTabCount;++i)if(MapTab(i).Contains(p.x,p.y))return i;
-    return -1;
-}
-inline int TitleChipAt(int presets,Pixel p) noexcept {
-    for(int i=0;i<presets;++i)if(MapChip(i,presets).Contains(p.x,p.y))return i;
-    return -1;
-}
-// The 整备 tab Q (dir -1) / E (+1) steps to from `cur`: stopping at both ends as in 整备 (armory_logic.h), no wrap.
-inline constexpr int StepMapTab(int cur,int dir) noexcept {
-    const int to=cur+(dir<0 ? -1 : dir>0 ? 1 : 0);
-    return to<0 ? 0 : to>=kTabCount ? kTabCount-1 : to;
-}
-inline bool OverTitle(Pixel p) noexcept {
-    return kMapTitle.Contains(p.x,p.y);
-}
+// --- 出击 with a preset (src/worldmap.cpp) ---
 // The preset mission `remembered` (loadout_preset.h MissionPreset, -1 none) starts with, of `count`: the remembered
 // one while the book has it, else the one in force (`current`, -1 none): what 本关出动 shows and what starting it
 // switches to.
@@ -754,34 +527,10 @@ inline int LaunchPreset(int remembered,int current,int count) noexcept {
     if(remembered>=0 && remembered<count)return remembered;
     return current>=0 && current<count ? current : -1;
 }
-// 本关出动 stepped by `dir` (+1 next, -1 previous) over `count` presets, wrapping; -1 when there is none.
-inline int StepPreset(int at,int dir,int count) noexcept {
-    if(count<=0)return -1;
-    if(at<0 || at>=count)return dir<0 ? count-1 : 0;
-    return ((at+dir)%count+count)%count;
-}
-// The campaign's progress over the select's display list: missions shown (open, branch, cleared, locked) and cleared.
-struct Progress { int cleared=0,shown=0; };
-inline Progress CountProgress(const int* state,int n) noexcept {
-    Progress p;
-    for(int i=0;i<n;++i) {
-        if(state[i]<0 || state[i]>3)continue;
-        ++p.shown;
-        if(state[i]==0)++p.cleared;
-    }
-    return p;
-}
-// The progress bar under the title bar, left of the kept windows; the share of it filled.
-inline constexpr Area kProgressBar{170.f,183.f,440.f,193.f};
-inline float ProgressShare(const Progress& p) noexcept {
-    return p.shown>0 ? static_cast<float>(p.cleared)/static_cast<float>(p.shown) : 0.f;
-}
-
 // --- Who is on screen while the select's windows slide (worldmap.cpp DrawHook; docs/worldmap-select-re.md §11) ---
 // The stock select opens and closes by sliding its layout 0.3 s (transition_slide, read through its transform 0x7F9E90
-// at each draw). Its kept windows (the thumbnail, the medals, the briefing) and its window skins' empty frame move with
-// it; the map, the panel and the title bar do not. So while it moves, what the stock draw put on screen is covered by
-// the whole new screen; at rest only the empty frame is (kCovers) and the kept windows show. One translation per draw:
+// at each draw). Its windows move with it; the new screen does not, and covers all of what the stock draw put on screen
+// (moving or at rest); the motion only tells when 整备 waiting under a closing select is drawn. One translation per draw:
 // entering until it has stayed put two draws in a row (at rest), leaving once it moves after that. An unreadable
 // transform counts as at rest (nothing known to move).
 enum class Motion : std::uint8_t { entering, rest, leaving };
