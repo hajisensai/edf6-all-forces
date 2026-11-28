@@ -30,6 +30,7 @@
 #include "lazy_rows.h"
 #include "stores.h"
 #include "vehicler_logistics.h"
+#include "tactical.h"
 #include <cwchar>
 
 namespace crew {
@@ -356,6 +357,20 @@ void NoteWasted(const unsigned char* obj,const unsigned char* gdi,const Before& 
         WastedFireHit(At<const void*>(gdi,kGdiAttacker),obj,hp<b.hp);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
+// A hit an enemy landed on this side (the attacker alive, of a team hostile to the player's, the target not; HP taken),
+// for the vehicles' tactical target (tactical.h NoteHit): the attacker's kind is its resource key (+0x08, KindName's).
+void NoteTactical(const unsigned char* obj,const unsigned char* gdi,const Before& b) noexcept {
+    __try {
+        if(!b.ok || b.dead || !Readable(gdi,kGdiTeam+4) || !Readable(obj,kTeam+4))return;
+        const auto ctrl=At<const unsigned char*>(gdi,kGdiAttackerCtrl);
+        if(!ctrl || !Readable(ctrl,0x10) || At<std::int32_t>(ctrl,0x8)<=0)return;
+        const auto attacker=At<const unsigned char*>(gdi,kGdiAttacker);
+        if(!attacker || !Readable(attacker,0x10) || !EnemyTeam(At<std::int32_t>(gdi,kGdiTeam)) || EnemyTeam(At<std::int32_t>(obj,kTeam)))return;
+        const float hp=At<float>(obj,kHp);
+        if(!std::isfinite(hp) || !(hp<b.hp))return;
+        tactical::NoteHit(attacker,At<const void*>(attacker,0x08),b.hp-hp,GameMs());
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
 std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::uintptr_t r8,std::uintptr_t r9) noexcept {
     const bool on=On();
     const Before b=Read(obj);
@@ -363,6 +378,7 @@ std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::
     if(on && b.ok)Record(obj,gdi,b.hp,b.dead);
     if(b.ok && !b.dead && VehiclerLogisticsWanted())NoteKill(obj,gdi);
     NoteWasted(obj,gdi,b);
+    if(Cfg().enabled)NoteTactical(obj,gdi,b);
     return r;
 }
 unsigned char* __fastcall SpawnHook(void* mgr,void* matrix,void* factory,unsigned char* param) noexcept {
