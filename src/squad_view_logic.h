@@ -141,15 +141,20 @@ public:
         if(out)*out=geo::kHole;
         return true;
     }
-    int Hints(const wchar_t** out,int most) const noexcept override {
-        const Tx cards[]={Tx::armorySqHintPick,Tx::armorySqHintEdit,Tx::armorySqHintUnit,Tx::armorySqHintSquad,
-                          Tx::armoryUnitHintCam,Tx::armoryUnitHintBack};
-        const Tx fields[]={Tx::armoryUnitHintStep,Tx::armorySqHintEdit,Tx::armorySqHintUnit,Tx::armorySqHintSquad,
-                           Tx::armoryUnitHintCam,Tx::armoryUnitHintBack};
+    int Hints(uichrome::Key* out,int most) const noexcept override {
+        using uichrome::Caps;
+        const uichrome::Key keys[6]={
+            Caps(hudtext::Tr(region_==1 ? Tx::armoryUnitHintStep : Tx::armorySqHintPick),L"\x271A",nullptr,L"\x2190\x2192",
+                 nullptr),
+            Caps(hudtext::Tr(Tx::armorySqHintEdit),L"A",nullptr,L"Enter",nullptr),
+            Caps(hudtext::Tr(Tx::armorySqHintUnit),L"LB",L"RB",L"Q",L"E"),
+            Caps(hudtext::Tr(Tx::armorySqHintSquad),nullptr,nullptr,L"A",L"D"),
+            Caps(hudtext::Tr(Tx::armoryUnitHintCam),L"LT",L"RT",L"Z",L"C"),
+            Caps(hudtext::Tr(Tx::armoryUnitHintBack),L"B",nullptr,L"Esc",nullptr,true)};
         int n=0;
         for(int i=0;i<6 && n<most;++i){
             if(i==3 && Panels()<2)continue;
-            out[n++]=hudtext::Tr(region_==1 ? fields[i] : cards[i]);
+            out[n++]=keys[i];
         }
         return n;
     }

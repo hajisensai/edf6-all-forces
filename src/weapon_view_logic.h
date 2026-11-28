@@ -162,17 +162,20 @@ public:
         *out=geo::kPreviewHole;
         return true;
     }
-    int Hints(const wchar_t** out,int most) const noexcept override {
+    int Hints(uichrome::Key* out,int most) const noexcept override {
+        using uichrome::Caps;
         int n=0;
         if(!page_ || !words_)return 0;
         if(page_->Typing()){
-            if(most>0)out[n++]=page_->Words()->typingHint;
+            if(most>0)out[n++]=Caps(page_->Words()->typingHint,nullptr,nullptr,nullptr,nullptr);
             return n;
         }
-        for(int i=0;i<6 && n<most;++i){
-            const wchar_t* h=i==0 && filter_>=0 ? words_->filterHint : words_->hints[i];
-            if(h && h[0])out[n++]=h;
-        }
+        const wchar_t* const* h=words_->hints;
+        const uichrome::Key keys[6]={Caps(filter_>=0 ? words_->filterHint : h[0],L"A",nullptr,L"Enter",nullptr),
+                                     Caps(h[1],L"X",nullptr,L"R",nullptr),Caps(h[2],L"LB",L"RB",L"Q",L"E"),
+                                     Caps(h[3],L"LT",L"RT",L"Z",L"C"),Caps(h[4],nullptr,nullptr,L"Tab",nullptr),
+                                     Caps(h[5],L"B",nullptr,L"Esc",nullptr,true)};
+        for(const uichrome::Key& k:keys)if(n<most && k.label && k.label[0])out[n++]=k;
         return n;
     }
     void Build(Layer* base) const noexcept override {

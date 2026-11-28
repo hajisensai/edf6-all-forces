@@ -36,7 +36,9 @@
 #include "squad_view_logic.h"
 #include "hardpoint_view_logic.h"
 #include "weapon_view_logic.h"
+#include "worldmap.h"
 #include "worldmap_logic.h"
+#include "mission_list_logic.h"
 #include "edf/input_source.h"
 #include "edf_layout.h"
 #include "config.h"
@@ -653,6 +655,8 @@ void FillWords() noexcept {
     hubWords.unready=hudtext::Tr(Tx::armoryRoomUnready);
     hubWords.hintArm=hudtext::Tr(Tx::armoryRoomHintArm);
     hubWords.select=hudtext::Tr(Tx::armoryRoomSelect);
+    hubWords.next=hudtext::Tr(Tx::armoryHubNext);
+    hubWords.hostPick=hudtext::Tr(Tx::armoryHubHostPick);
     roomWords.membersHead=hudtext::Tr(Tx::armoryRoomMembers);
     roomWords.member=hudtext::Tr(Tx::armoryRoomMember);
     roomWords.you=hudtext::Tr(Tx::armoryRoomYou);
@@ -775,8 +779,27 @@ void FillRoom() noexcept {
     hubDef.armed=roomsync::RoomArmed();
 }
 
+// The top bar's mission block (armory_nav.h Hub::mission): what 出击 / the room starts, as the mission select opens on
+// it (worldmapui::NextMission). In the room that is the host's pick as this machine's GameStatus has it.
+wchar_t hubMission[ar::kTextMost]{};
+wchar_t hubMissionDifficulty[ar::kTextMost]{};
+void FillMission() noexcept {
+    wchar_t title[ar::kTextMost]{}, place[ar::kTextMost]{};
+    int difficulty=-1;
+    hubMission[0]=0;hubMissionDifficulty[0]=0;
+    if(worldmapui::NextMission(title,std::size(title),place,std::size(place),&difficulty)){
+        if(place[0])_snwprintf_s(hubMission,_TRUNCATE,L"%ls \x00B7 %ls",title,place);
+        else wcsncpy_s(hubMission,title,_TRUNCATE);
+        if(difficulty>=0 && difficulty<::worldmap::list::kDifficulties)
+            _snwprintf_s(hubMissionDifficulty,_TRUNCATE,hudtext::Tr(Tx::armoryHubDifficulty),
+                         ::worldmap::list::DifficultyName(difficulty));
+    }
+    hubDef.mission=hubMission;
+    hubDef.missionDifficulty=hubMissionDifficulty;
+}
+
 void Publish(bool open) noexcept {
-    if(open){FillRoom();FillStatus(&statusLines);ar::nav::Build(hub,hubDef,presets,words,hubWords,&statusLines,&building);}
+    if(open){FillRoom();FillMission();FillStatus(&statusLines);ar::nav::Build(hub,hubDef,presets,words,hubWords,&statusLines,&building);}
     else building.Clear();
     building.open=open;
     {

@@ -127,7 +127,7 @@ void DrawBottomBar(const Canvas& c,const Key* keys,int count) noexcept {
             if(Present(k.pad[j]))measured[i].pad[j]=c.labels.Get(c.paint,k.pad[j],kPadTextSize,true,c.lang,c.frame).w;
             if(Present(k.kbd[j]))measured[i].kbd[j]=c.labels.Get(c.paint,k.kbd[j],kKbdTextSize,false,c.lang,c.frame).w;
         }
-        if(Present(k.label))measured[i].label=c.labels.Get(c.paint,k.label,kLabelSize,false,c.lang,c.frame).w;
+        if(Present(k.label))measured[i].label=c.labels.Get(c.paint,k.label,kLabelSize,k.bold,c.lang,c.frame).w;
     }
     Placed placed[kMostKeys]{};
     LayOutBottom(keys,measured,count,placed);
@@ -147,8 +147,9 @@ void DrawBottomBar(const Canvas& c,const Key* keys,int count) noexcept {
             }
         }
         if(Present(k.label)) {
-            const uitext::Label l=c.labels.Get(c.paint,k.label,kLabelSize,false,c.lang,c.frame);
-            c.labels.Draw(c.paint,k.label,p.labelX,cy-l.h/2,kLabelSize,kLabelInk,uitext::Align::left,false,c.lang,c.frame);
+            const uitext::Label l=c.labels.Get(c.paint,k.label,kLabelSize,k.bold,c.lang,c.frame);
+            c.labels.Draw(c.paint,k.label,p.labelX,cy-l.h/2,kLabelSize,k.ink ? k.ink : kLabelInk,uitext::Align::left,k.bold,
+                          c.lang,c.frame);
         }
     }
 }

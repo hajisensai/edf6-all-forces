@@ -1721,13 +1721,14 @@ void DrawPopup(const View& v,const Screen& s) noexcept {
     }
 }
 
+// The bars (src/ui_chrome.h: the same on every plugin page) drawn with this screen's labels.
+uichrome::Canvas ChromeCanvas() noexcept { return uichrome::Canvas{*renderer,*labels,drawn.lang,frame}; }
+
 // The top bar: the title, where it is (出击准备 › 选关), the filters, the search box.
 void DrawTopBar() noexcept {
     const Shot& d=drawn;
-    const ml::Box& t=ml::kTopBar;
-    renderer->Gradient(t.x0,t.y0,t.x1,t.y1,0xFFD8C69Cu,0xFF9C8658u,true);
-    const float w=Flat(hudtext::Tr(hudtext::Tx::mapSelTitle),48.f,16.f,34.f,true,kDark);
-    Flat(hudtext::Tr(hudtext::Tx::mapCrumb),48.f+w+28.f,30.f,18.f,false,kDark,uitext::Align::left,480.f);
+    uichrome::DrawTopBar(ChromeCanvas(),hudtext::Tr(hudtext::Tx::mapSelTitle),hudtext::Tr(hudtext::Tx::mapCrumb),nullptr,
+                         uichrome::TopKind::map);
     static const hudtext::Tx kChip[ml::kFilterCount]={hudtext::Tx::mapFilterAll,hudtext::Tx::mapFilterOpen,
         hudtext::Tx::mapFilterMain,hudtext::Tx::mapFilterEdf5,hudtext::Tx::mapFilterEdf41};
     for(int i=0;i<ml::kFilterCount;++i) {
@@ -1785,7 +1786,6 @@ void DrawList() noexcept {
 }
 
 // The right column: the place, the mission, its briefing; the difficulty; the presets; 出击.
-const wchar_t* const kDifficultyName[ml::kDifficulties]={L"EASY",L"NORMAL",L"HARD",L"HARDEST",L"INFERNO"};
 void DrawSide() noexcept {
     const Shot& d=drawn;
     const ml::Box& p=ml::kSidePanel;
@@ -1824,7 +1824,7 @@ void DrawSide() noexcept {
         if(on){fill=kOrange;ink=0xFF1A1408u;}
         if(!d.difficultyFree){fill=Dim(fill);ink=Dim(ink);}
         Frame(b,fill,on ? 0xFFFFFFFFu : kPanelLine,on ? 2.f : 1.f);
-        Flat(kDifficultyName[k],(b.x0+b.x1)*0.5f,b.y0+14.f,17.f,on,ink,uitext::Align::centre,b.x1-b.x0-8.f);
+        Flat(ml::DifficultyName(k),(b.x0+b.x1)*0.5f,b.y0+14.f,17.f,on,ink,uitext::Align::centre,b.x1-b.x0-8.f);
     }
     if(d.online)Flat(hudtext::Tr(hudtext::Tx::mapDiffRoom),x,ml::DifficultyBox(4).y1+6.f,14.f,false,kInkSoft,uitext::Align::left,w);
     // The presets (出动方案: the one 出击 starts with lit).
@@ -1860,25 +1860,24 @@ void DrawSide() noexcept {
          uitext::Align::centre,go.x1-go.x0-16.f);
 }
 
-// The key bar: each key as a cap, then what it does.
+// The key bar: the keys usable now. The room guest (not confirmable: the host's pick, read only) only looks: no
+// pick, 出击, difficulty or chapter. Y (the medal, the stock select's own key: passed through) on both.
 void DrawKeyBar() noexcept {
-    const ml::Box& k=ml::kKeyBar;
-    renderer->Rect(k.x0,k.y0,k.x1,k.y1,0xF5141310u);
-    renderer->Rect(k.x0,k.y0,k.x1,k.y0+2.f,kPanelLine);
-    struct Key { const wchar_t* cap; hudtext::Tx what; };
-    static const Key kKeys[]={{L"\x271A/\x2191\x2193",hudtext::Tx::mapKeyPick},{L"A/Enter",hudtext::Tx::mapKeyGo},
-        {L"X/\x2190\x2192",hudtext::Tx::mapKeyDiff},{L"LB RB/Q E",hudtext::Tx::mapKeyChapter},{L"R",hudtext::Tx::mapKeyView},
-        {L"B/Esc",hudtext::Tx::mapKeyBack}};
-    float x=48.f;
-    const float y=k.y0+18.f;
-    for(const Key& key:kKeys) {
-        const uitext::Label cap=labels->Get(*renderer,key.cap,17.f,true,drawn.lang,frame);
-        const float cw=(cap.view ? cap.w : 40.f)+20.f;
-        renderer->Rect(x,y-4.f,x+cw,y+24.f,kInk);
-        Flat(key.cap,x+10.f,y,17.f,true,kDark);
-        x+=cw+10.f;
-        x+=Flat(hudtext::Tr(key.what),x,y+1.f,18.f,false,kInk,uitext::Align::left,260.f)+36.f;
+    using hudtext::Tr;
+    using hudtext::Tx;
+    using uichrome::Caps;
+    uichrome::Key keys[uichrome::kMostKeys];
+    int n=0;
+    if(drawn.confirmable) {
+        keys[n++]=Caps(Tr(Tx::mapKeyPick),L"\x271A",nullptr,L"\x2191\x2193",nullptr);
+        keys[n++]=Caps(Tr(Tx::mapKeyGo),L"A",nullptr,L"Enter",nullptr);
+        keys[n++]=Caps(Tr(Tx::mapKeyDiff),L"X",nullptr,L"\x2190\x2192",nullptr);
+        keys[n++]=Caps(Tr(Tx::mapKeyChapter),L"LB",L"RB",L"Q",L"E");
     }
+    keys[n++]=Caps(Tr(Tx::mapKeyView),L"R",nullptr,nullptr,nullptr);
+    keys[n++]=Caps(Tr(Tx::mapKeyMedal),L"Y",nullptr,nullptr,nullptr);
+    keys[n++]=Caps(Tr(Tx::mapKeyBack),L"B",nullptr,L"Esc",nullptr,true);
+    uichrome::DrawBottomBar(ChromeCanvas(),keys,n);
 }
 
 // Pass 1 (before the stock draw): the map, the routes, the pins, a stage-2 hook; the tiles fetched.
@@ -2096,6 +2095,18 @@ template<class Fn> bool Chain(unsigned slotRva,unsigned stock,void* hook,Fn& nex
 namespace worldmapui {
 void SetDrawHook(DrawHook hook,void* user) noexcept { drawUser=user;drawHook=hook; }
 void SetUpdateHook(UpdateHook hook,void* user) noexcept { updateUser=user;updateHook=hook; }
+bool NextMission(wchar_t* title,std::size_t titleCap,wchar_t* place,std::size_t placeCap,int* difficulty) noexcept {
+    title[0]=0;place[0]=0;*difficulty=-1;
+    const int row=CurrentRow();
+    if(row<0 || row>=RowCount())return false;
+    Title(row,title,titleCap);
+    if(!title[0])return false;
+    const wchar_t* const key=RowKey(row);
+    wcsncpy_s(place,placeCap,PlaceName(key ? PlaceOfKey(key) : -1),_TRUNCATE);
+    bool all=false;
+    *difficulty=ReadDifficulty(&all);
+    return true;
+}
 }  // namespace worldmapui
 
 bool InstallWorldMap() noexcept {

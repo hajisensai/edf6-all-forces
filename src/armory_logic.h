@@ -32,9 +32,11 @@
 // lines (Page::Header), move the cursor after its lines change (Page::Relocate), post a note (Page::TakeNote) and
 // replace the hint bar's text (Page::Hint).
 #include "armory_skin.h"
+#include "ui_chrome_logic.h"
 #include <cstddef>
 #include <cstdint>
 #include <cwchar>
+#include <iterator>
 
 namespace crew::armory {
 
@@ -125,12 +127,55 @@ inline float RoomBeside(const Text& t,const Edge& other) noexcept {
     }
     return room;
 }
-// Two layers: the screen, then the popup over it (quads of a layer under its texts).
+// The shared top / bottom bars of the plugin screens (src/ui_chrome.h: the same on every page), held by value (the View
+// is copied to the render thread): painted over layer 0's quads [0, at) (the background), under the rest of layer 0
+// (what sits on the bars: the chips, the sortie button) and every text of it.
+struct ChromeKey {
+    wchar_t pad[2][8]{};
+    wchar_t kbd[2][12]{};
+    wchar_t label[kTextMost]{};
+    bool right=false, bold=false;
+    std::uint32_t ink=0;
+};
+struct Chrome {
+    bool top=false, bottom=false;
+    uichrome::TopKind kind=uichrome::TopKind::hub;
+    wchar_t title[kTextMost]{}, subtitle[kTextMost]{}, right[kTextMost]{};
+    int keys=0;
+    ChromeKey key[uichrome::kMostKeys]{};
+    int at=0;
+    void Top(const wchar_t* t,const wchar_t* sub,const wchar_t* r,uichrome::TopKind k) noexcept {
+        top=true;kind=k;
+        CopyText(title,kTextMost,t);CopyText(subtitle,kTextMost,sub);CopyText(right,kTextMost,r);
+    }
+    // One key of the bottom bar (bottom set); false: the bar is full.
+    bool Add(const uichrome::Key& k) noexcept {
+        bottom=true;
+        if(keys>=uichrome::kMostKeys)return false;
+        ChromeKey& c=key[keys++];
+        for(int i=0;i<2;++i){CopyText(c.pad[i],std::size(c.pad[i]),k.pad[i]);CopyText(c.kbd[i],std::size(c.kbd[i]),k.kbd[i]);}
+        CopyText(c.label,kTextMost,k.label);
+        c.right=k.right;c.bold=k.bold;c.ink=k.ink;
+        return true;
+    }
+    // Key `i` as the bar takes it (its strings this Chrome's).
+    uichrome::Key KeyOf(int i) const noexcept {
+        uichrome::Key k;
+        if(i<0 || i>=keys)return k;
+        const ChromeKey& c=key[i];
+        for(int j=0;j<2;++j){k.pad[j]=c.pad[j];k.kbd[j]=c.kbd[j];}
+        k.label=c.label;k.right=c.right;k.bold=c.bold;k.ink=c.ink;
+        return k;
+    }
+};
+// Two layers: the screen, then the popup over it (quads of a layer under its texts); the bars in the first.
 struct View {
     Layer layer[2];
+    Chrome chrome;
     bool open=false;
     void Clear() noexcept {
         for(Layer& l:layer){l.quads.n=0;l.quads.dropped=0;l.nt=0;l.droppedTexts=0;l.hole=skin::Rect{};l.holeQuads=0;}
+        chrome=Chrome{};
         open=false;
     }
 };

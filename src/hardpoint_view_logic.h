@@ -146,16 +146,18 @@ public:
         if(out)*out=geo::kHole;
         return true;
     }
-    int Hints(const wchar_t** out,int most) const noexcept override {
-        const Tx list[]={Tx::armoryHpHintUnit,Tx::armoryHpHintEnter,Tx::armoryHpHintGroup,Tx::armoryUnitHintCam,
-                         Tx::armoryUnitHintBack};
-        const Tx items[]={Tx::armoryHpHintPoint,Tx::armoryHpHintEnter,Tx::armoryHpHintGroup,Tx::armoryUnitHintCam,
-                          Tx::armoryUnitHintBack};
-        const Tx fields[]={Tx::armoryUnitHintStep,Tx::armoryHpHintEnter,Tx::armoryHpHintGroup,Tx::armoryUnitHintCam,
-                           Tx::armoryUnitHintBack};
-        const Tx* t=region_==0 ? list : region_==1 ? items : fields;
+    int Hints(uichrome::Key* out,int most) const noexcept override {
+        using uichrome::Caps;
+        const Tx first=region_==0 ? Tx::armoryHpHintUnit : region_==1 ? Tx::armoryHpHintPoint : Tx::armoryUnitHintStep;
+        const uichrome::Key keys[5]={
+            region_==2 ? Caps(hudtext::Tr(first),L"\x271A",nullptr,L"\x2190\x2192",nullptr)
+                       : Caps(hudtext::Tr(first),L"\x271A",nullptr,L"\x2191\x2193",nullptr),
+            Caps(hudtext::Tr(Tx::armoryHpHintEnter),L"A",nullptr,L"Enter",nullptr),
+            Caps(hudtext::Tr(Tx::armoryHpHintGroup),L"LB",L"RB",L"Q",L"E"),
+            Caps(hudtext::Tr(Tx::armoryUnitHintCam),L"LT",L"RT",L"Z",L"C"),
+            Caps(hudtext::Tr(Tx::armoryUnitHintBack),L"B",nullptr,L"Esc",nullptr,true)};
         int n=0;
-        for(int i=0;i<5 && n<most;++i)out[n++]=hudtext::Tr(t[i]);
+        for(int i=0;i<5 && n<most;++i)out[n++]=keys[i];
         return n;
     }
     void Build(ar::Layer* base) const noexcept override {

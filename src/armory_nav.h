@@ -4,6 +4,8 @@
 // button), the class buttons (one click changes the player's class: there is no "browse another class" any more), the
 // player's own 3D preview, and card rows for the weapons of the current class, the support squads, the vehicles (with
 // the look card, and in the room the 对战 card); a one-line notice and a bottom bar listing only the keys usable now.
+// The top / bottom bars are the shared ones (src/ui_chrome.h, View::chrome): the top bar also says the mission 出击
+// starts (Hub::mission; the room: the host's pick).
 // A card opens its page (the old three-column page, armory_logic.h, unchanged) as a drawer over the hub; B closes the
 // drawer (its edits committed, no save prompt) back to the card it came from.
 //
@@ -50,8 +52,8 @@ public:
     // One frame. True: it took the frame's Cancel (its search cleared, a level inside it left).
     virtual bool Frame(const DrawerKeys& k) noexcept=0;
     virtual void Build(Layer* base) const noexcept=0;               // everything but the bottom bar and the popup
-    // The bottom bar: the keys usable now (at most kHintsShown texts).
-    virtual int Hints(const wchar_t** out,int most) const noexcept=0;
+    // The bottom bar (src/ui_chrome.h): the keys usable now, at most `most`.
+    virtual int Hints(uichrome::Key* out,int most) const noexcept=0;
     virtual bool Commit(wchar_t* /*why*/,std::size_t /*cap*/) noexcept { return true; }
     virtual bool Typing() const noexcept { return false; }          // its search box: the shell's keys are off
     virtual bool Takes(int /*key*/) const noexcept { return false; }// a shell key it uses itself (X: favourite / add)
@@ -85,6 +87,10 @@ struct Hub {
     bool guest=false;
     bool armed=false;                           // this guest's 准备 now (the button says 取消准备)
     const roomview::Panel* room=nullptr;        // the member column, the start conditions, the host's rules (room only)
+    // The top bar's mission block: what 出击 / the room starts (worldmapui::NextMission: 「任务名 · 地名」, 「难度 X」;
+    // the room: the host's pick). Empty: the block is left out.
+    const wchar_t* mission=L"";
+    const wchar_t* missionDifficulty=L"";
 };
 
 enum Section : int { kClassRow, kWeaponCards, kSquadCards, kVehicleCards, kSections };
@@ -138,6 +144,8 @@ struct HubWords {
     const wchar_t* unready=L"";
     const wchar_t* hintArm=L"";      // the guest's kHintSortie
     const wchar_t* select=L"";       // the guest's 「房主选的关」 card
+    const wchar_t* next=L"";         // the top bar's mission block heading: 下一关 / (the room) 房主选的关
+    const wchar_t* hostPick=L"";
     const wchar_t* empty=L"";
     const wchar_t* classFailed=L"!";
     const wchar_t* hint[kHintCount]{};
@@ -154,10 +162,13 @@ struct HubEffects {
 
 // ---- layout (design units, 1920 x 1080: Main.dc.html) ------------------------------------------------------------------
 namespace geo {
-inline constexpr skin::Rect kTop{0,0,1920,96};
-inline constexpr skin::Rect kBottom{0,1016,1920,1080};
+// the bars: src/ui_chrome_logic.h (the same on every plugin page)
+inline constexpr skin::Rect kTop{0,0,uichrome::kWidth,uichrome::Top(uichrome::TopKind::hub).height};
+inline constexpr skin::Rect kBottom{0,uichrome::kFootTop,uichrome::kWidth,uichrome::kHeight};
 inline constexpr skin::Rect kSortie{1560,20,1872,76};
-inline constexpr float kChipsX=1060,kChipW=48,kChipPitch=52;
+inline constexpr float kChipsX=880,kChipW=48,kChipPitch=52;
+inline constexpr float kPresetNameMaxW=kChipsX-14-440;   // right of the title / subtitle
+inline constexpr float kMissionX=kSortie.x0-20;           // the mission block, right-aligned before the sortie button
 inline constexpr skin::Rect kClassArea{48,160,748,232};
 inline constexpr skin::Rect kPreview{48,250,748,948};
 inline constexpr skin::Rect kPreviewHole{56,292,740,906};
@@ -168,7 +179,6 @@ inline constexpr float kCardsX1Room=1420;   // roomview::geo::kMembers on the ri
 inline constexpr float kHeadY[kSections]={128,128,352,576};
 inline constexpr float kCardY0[kSections]={160,166,390,614};
 inline constexpr float kCardY1[kSections]={232,316,520,744};
-inline constexpr float kHintX=48,kHintPitch=304;
 
 constexpr skin::Rect Chip(int i) noexcept {
     return skin::Rect{kChipsX+kChipPitch*static_cast<float>(i),26,kChipsX+kChipPitch*static_cast<float>(i)+kChipW,70};
@@ -665,6 +675,22 @@ inline int HintsOf(const HubState& h,const Hub& hub,const Presets& ps,int* out) 
     return n;
 }
 
+// Hint `k` as the bottom bar's key (its label hw.hint[k]; the guest's sortie: 准备).
+inline uichrome::Key HintKey(int k,const Hub& hub,const HubWords& hw) noexcept {
+    using uichrome::Caps;
+    const wchar_t* label=k>=0 && k<kHintCount ? hw.hint[k] : L"";
+    switch(k){
+    case kHintChange: case kHintUseClass: return Caps(label,L"A",nullptr,L"Enter",nullptr);
+    case kHintPreset: return Caps(label,L"Y",nullptr,L"F",nullptr);
+    case kHintStore: return Caps(label,L"X",nullptr,L"R",nullptr);
+    case kHintSortie: return Caps(hub.guest ? hw.hintArm : label,L"\x2261",nullptr,L"Space",nullptr);
+    case kHintSection: return Caps(label,L"LB",L"RB",L"Q",L"E");
+    case kHintClass: return Caps(label,L"LT",L"RT",L"Z",L"C");
+    case kHintBack: return Caps(label,L"B",nullptr,L"Esc",nullptr,true);
+    default: return uichrome::Key{};
+    }
+}
+
 // The line on the notice panel: the screen's note, else the first warning of the status strip, else its first line.
 inline int NoticeOf(const HubState& h,const StatusLines* st,const wchar_t** text,bool* warn) noexcept {
     if(h.screen.note[0]){*text=h.screen.note;*warn=true;return -1;}
@@ -714,16 +740,18 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
         Layer& b=out->layer[0];
         hub.views[h.drawer]->Build(&b);
         if(s.popup==Popup::none){
-            b.quads.Box(geo::kBottom,0xF2141310u);
-            b.quads.Box(skin::Rect{geo::kBottom.x0,geo::kBottom.y0,geo::kBottom.x1,geo::kBottom.y0+2},skin::kCellEdge);
-            const wchar_t* hints[kHintsShown]{};
-            const int nh=hub.views[h.drawer]->Hints(hints,kHintsShown);
-            const float pitch=s.note[0] ? geo::kHintPitch*0.75f : geo::kHintPitch;
-            for(int i=0;i<nh;++i)
-                b.Say(hints[i],geo::kHintX+pitch*static_cast<float>(i),geo::kBottom.y0+18,22,skin::kText,Align::left,false,
-                      pitch-20);
-            if(s.note[0])
-                b.Say(s.note,geo::kBottom.x1-48,geo::kBottom.y0+18,22,kStatusWarn,Align::right,true,440);
+            // the bottom bar over all the drawer drew; a note at its right end (before the view's own right keys)
+            Chrome& c=out->chrome;
+            c.bottom=true;
+            c.at=b.quads.n;
+            if(s.note[0]){
+                uichrome::Key note;
+                note.label=s.note;note.right=true;note.ink=kStatusWarn;note.bold=true;
+                c.Add(note);
+            }
+            uichrome::Key keys[uichrome::kMostKeys];
+            const int nh=hub.views[h.drawer]->Hints(keys,uichrome::kMostKeys-c.keys);
+            for(int i=0;i<nh;++i)c.Add(keys[i]);
         }
         BuildPopup(s,ps,w,&out->layer[1]);
         return;
@@ -746,10 +774,10 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
         skin::Diamonds(&b.quads,screen);
         skin::Panel(&b.quads,geo::kPreview);
     }
-    // top bar: title, presets, the sortie button
-    b.quads.Vertical(geo::kTop,skin::kBarTop,skin::kBarBottom);
-    b.Say(hw.title,48,10,36,skin::kTextDark,Align::left,true,560);
-    b.Say(hw.subtitle,48,58,18,skin::kTextDark,Align::left,false,560);
+    // top bar (src/ui_chrome.h: over the background, under the chips and the button): title, presets, the mission, the
+    // sortie button
+    out->chrome.Top(hw.title,hw.subtitle,nullptr,uichrome::TopKind::hub);
+    out->chrome.at=b.quads.n;
     const int chips=ps.count+(ps.count<kPresetMost ? 1 : 0);
     for(int i=0;i<chips;++i){
         const skin::Rect r=geo::Chip(i);
@@ -768,7 +796,13 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
             Join(marked,named,hw.modified);
             CopyText(named,kTextMost,marked);
         }
-        b.Say(named,geo::kChipsX-14,34,24,skin::kTextDark,Align::right,true,geo::kChipsX-14-640);
+        b.Say(named,geo::kChipsX-14,34,24,skin::kTextDark,Align::right,true,geo::kPresetNameMaxW);
+    }
+    if(hub.mission && hub.mission[0]){
+        const float x=geo::kMissionX, room=x-(geo::Chip(chips>0 ? chips-1 : 0).x1+24);
+        b.Say(hub.pvp ? hw.hostPick : hw.next,x,10,16,skin::kTextDark,Align::right,false,room);
+        b.Say(hub.mission,x,30,24,skin::kTextDark,Align::right,true,room);
+        b.Say(hub.missionDifficulty,x,62,15,skin::kTextDark,Align::right,false,room);
     }
     b.quads.Box(geo::kSortie,hub.guest && hub.armed ? roomview::kDotReady : skin::kCursor);
     b.Say(hub.guest ? (hub.armed ? hw.unready : hw.ready) : hw.sortie,(geo::kSortie.x0+geo::kSortie.x1)/2,geo::kSortie.y0+12,28,skin::kTextDark,Align::centre,true,
@@ -850,14 +884,11 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
             }
         }
     }
-    // bottom bar: the keys usable now
-    b.quads.Box(geo::kBottom,0xF2141310u);
-    b.quads.Box(skin::Rect{geo::kBottom.x0,geo::kBottom.y0,geo::kBottom.x1,geo::kBottom.y0+2},skin::kCellEdge);
+    // bottom bar: the keys usable now (none under a popup: it says its own)
+    out->chrome.bottom=true;
     int hints[kHintsShown];
     const int nh=HintsOf(h,hub,ps,hints);
-    for(int i=0;i<nh;++i)
-        b.Say(hints[i]==kHintSortie && hub.guest ? hw.hintArm : hw.hint[hints[i]],geo::kHintX+geo::kHintPitch*static_cast<float>(i),geo::kBottom.y0+18,22,skin::kText,
-              Align::left,false,geo::kHintPitch-20);
+    for(int i=0;i<nh;++i)out->chrome.Add(HintKey(hints[i],hub,hw));
     BuildPopup(s,ps,w,&out->layer[1]);
 }
 

@@ -6,6 +6,7 @@
 // (on past a chapter's end into the next one), LB / RB step the chapters; the map pans to the row's place.
 // Pure logic: no game memory, no drawing (worldmap.cpp draws and feeds it); tests/worldmap_test.cpp checks it offline.
 
+#include "ui_chrome_logic.h"
 #include <cstdint>
 #include <cwchar>
 
@@ -244,10 +245,11 @@ inline bool Apply(wchar_t* search,int capacity,wchar_t c,Typed t) noexcept {
 // key bar at the bottom; the map shows between the columns.
 struct Box { float x0,y0,x1,y1; };
 inline bool InBox(Box b,float x,float y) noexcept { return x>=b.x0 && x<b.x1 && y>=b.y0 && y<b.y1; }
-inline constexpr Box kTopBar{0.f,0.f,1920.f,80.f};
+// the bars: src/ui_chrome_logic.h (the same on every plugin page)
+inline constexpr Box kTopBar{0.f,0.f,crew::uichrome::kWidth,crew::uichrome::Top(crew::uichrome::TopKind::map).height};
 inline constexpr Box kListPanel{48.f,112.f,568.f,944.f};
 inline constexpr Box kSidePanel{1552.f,112.f,1872.f,944.f};
-inline constexpr Box kKeyBar{0.f,1016.f,1920.f,1080.f};
+inline constexpr Box kKeyBar{0.f,crew::uichrome::kFootTop,crew::uichrome::kWidth,crew::uichrome::kHeight};
 inline constexpr Box kSearchBox{1592.f,19.f,1872.f,61.f};
 inline constexpr float kChipW=112.f,kChipGap=10.f;
 inline constexpr Box FilterChip(int i) noexcept {
@@ -308,6 +310,11 @@ inline int RowAt(const Line* lines,int count,int first,float x,float y) noexcept
 inline constexpr float kSideX0=kSidePanel.x0+18.f,kSideX1=kSidePanel.x1-18.f;
 inline constexpr float kDiffTop=420.f,kDiffH=48.f,kDiffGap=6.f;
 inline constexpr int kDifficulties=5;
+// The difficulties' names as the game shows them (the same in every language); out of range: empty.
+inline const wchar_t* DifficultyName(int d) noexcept {
+    static const wchar_t* const kName[kDifficulties]={L"EASY",L"NORMAL",L"HARD",L"HARDEST",L"INFERNO"};
+    return d>=0 && d<kDifficulties ? kName[d] : L"";
+}
 inline constexpr Box DifficultyBox(int d) noexcept {
     const float w=(kSideX1-kSideX0-2.f*kDiffGap)/3.f;
     const float x=kSideX0+static_cast<float>(d%3)*(w+kDiffGap),y=kDiffTop+static_cast<float>(d/3)*(kDiffH+kDiffGap);

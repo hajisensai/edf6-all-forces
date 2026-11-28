@@ -105,6 +105,7 @@ bool Said(const ar::View& v,const wchar_t* part) {
     for(int l=0;l<2;++l)
         for(int i=0;i<v.layer[l].nt;++i)
             if(std::wcsstr(v.layer[l].texts[i].s,part))return true;
+    for(int i=0;i<v.chrome.keys;++i)if(std::wcsstr(v.chrome.key[i].label,part))return true;   // the bottom bar
     return false;
 }
 bool Jet(const rm::Unit& u) { return !rm::IsCrewUnit(u) && !rm::IsMech(u) && !rm::IsTank(u); }

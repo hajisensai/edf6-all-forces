@@ -61,13 +61,21 @@ constexpr float kPadTextSize=18.0f, kKbdTextSize=16.0f, kLabelSize=20.0f;
 constexpr int kMostKeys=8;
 
 // One hint: up to two pad buttons (round), up to two keyboard keys (framed), what they do. `right`: in the group at the
-// bar's right end (the design's 返回 after the spacer). Null / empty strings are absent.
+// bar's right end (the design's 返回 after the spacer). Null / empty strings are absent. `ink`: the label's colour
+// (0: kLabelInk; a warning's own), `bold` its weight.
 struct Key {
     const wchar_t* pad[2]{};
     const wchar_t* kbd[2]{};
     const wchar_t* label=nullptr;
     bool right=false;
+    std::uint32_t ink=0;
+    bool bold=false;
 };
+// A key from its pieces (the pages' own lists: pad buttons, keyboard keys, what they do).
+constexpr Key Caps(const wchar_t* label,const wchar_t* pad0,const wchar_t* pad1,const wchar_t* kbd0,const wchar_t* kbd1,
+                   bool right=false) noexcept {
+    return Key{{pad0,pad1},{kbd0,kbd1},label,right};
+}
 // The measured widths of a key's texts (design units; ignored where the Key's string is null).
 struct Measured { float pad[2]{}, kbd[2]{}, label=0.0f; };
 struct Span { float x0=0.0f,x1=0.0f; };

@@ -313,8 +313,12 @@ void Room() {
 
 // The room's guest (阶段 5): ≡ / Space / the button toggle 准备 and the screen stays; a 「房主选的关」 card opens the
 // mission select; the room's layout narrows the cards for the member column, which Build draws.
+// A text of the screen's layer, or of its bars (View::chrome).
 bool Said(const View& v,const wchar_t* s) {
     for(int i=0;i<v.layer[0].nt;++i)if(!std::wcscmp(v.layer[0].texts[i].s,s))return true;
+    const Chrome& c=v.chrome;
+    if(c.top && (!std::wcscmp(c.title,s) || !std::wcscmp(c.subtitle,s) || !std::wcscmp(c.right,s)))return true;
+    for(int i=0;i<c.keys;++i)if(!std::wcscmp(c.key[i].label,s))return true;
     return false;
 }
 void RoomGuest() {
@@ -331,6 +335,14 @@ void RoomGuest() {
     nv::Build(r.h,r.hub,r.ps,r.w,r.hw,nullptr,&v);
     Check(Said(v,L"READY") && !Said(v,L"SORTIE") && Said(v,L"HINTARM") && !Said(v,L"HINTSORTIE"),
           "the button and the hint say 准备");
+    Check(v.chrome.top && v.chrome.bottom && v.chrome.at>0 && v.chrome.at<=v.layer[0].quads.n,
+          "the shared bars: over the background, under the chips");
+    Check(!Said(v,L"PICKHEAD"),"no mission known: no mission block");
+    r.hw.hostPick=L"PICKHEAD";r.hw.next=L"NEXTHEAD";r.hub.mission=L"M1 · PLACE";r.hub.missionDifficulty=L"DIFF HARD";
+    nv::Build(r.h,r.hub,r.ps,r.w,r.hw,nullptr,&v);
+    Check(Said(v,L"PICKHEAD") && !Said(v,L"NEXTHEAD") && Said(v,L"M1 · PLACE") && Said(v,L"DIFF HARD"),
+          "the room's top bar: the host's mission and difficulty");
+    r.hub.mission=L"";
     r.hub.armed=true;
     nv::Build(r.h,r.hub,r.ps,r.w,r.hw,nullptr,&v);
     Check(Said(v,L"UNREADY"),"armed: the button says 取消准备");
