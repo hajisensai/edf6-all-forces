@@ -8218,6 +8218,13 @@
     "tests/sync_load_probe_native_audit.py"
    ]
   },
+  "tactical_target": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "target_grid": {
    "labels": [
     "plugin-core",
