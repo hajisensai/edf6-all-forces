@@ -7087,6 +7087,14 @@
    ],
    "scripts": []
   },
+  "runeblade_beacon": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "runeblade_fx": {
    "labels": [
     "plugin-core",
@@ -8889,6 +8897,7 @@
     "plugin-core",
     "plugin-hud",
     "plugin-native",
+    "plugin-net",
     "plugin-sound",
     "plugin-support"
    ],
@@ -8900,6 +8909,7 @@
     "plugin-core",
     "plugin-hud",
     "plugin-native",
+    "plugin-net",
     "plugin-sound",
     "plugin-support"
    ],
@@ -8911,6 +8921,7 @@
     "plugin-core",
     "plugin-hud",
     "plugin-native",
+    "plugin-net",
     "plugin-sound",
     "plugin-support"
    ],
