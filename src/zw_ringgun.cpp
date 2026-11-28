@@ -60,6 +60,49 @@ void FireRound(void* owner,const float* from,const float* to,float damage,float 
     edf41c::Fire(owner,m,b);
 }
 
+// ---- the fire sound (every machine; zw_ringgun_logic.h kFireCue) ----
+struct Voices { WeakRef hull{}; edf41c::SoundHandle h[kRingGuns]{}; zwring::Voice v[kRingGuns]{}; };
+Voices voices[kHullsMost]{};
+bool shutdownSet=false,soundLogged=false;
+
+void Silence(Voices& r,int fade) noexcept {
+    for(int k=0;k<kRingGuns;++k){if(r.h[k].instance)edf41c::StopSound(r.h[k],fade);r.h[k]={};r.v[k]=zwring::Voice{};}
+    r.hull=WeakRef{};
+}
+void ShutdownVoices() noexcept { for(auto& r:voices)Silence(r,0); }   // while the sound system still exists
+
+// Gun `k` of `hull` (the V9 here, or a peer's player when its V9 is not found) fired: its cue started / kept.
+void Sound(unsigned char* hull,int k,int keep) noexcept {
+    if(edf41c::ShuttingDown())return;
+    Voices* r=nullptr;
+    for(auto& x:voices)if(x.hull && x.hull.Is(hull)){r=&x;break;}
+    if(!r)for(auto& x:voices)if(!x.hull || !objref::Exists(x.hull)){Silence(x,zwring::kVoiceFade);x.hull=ObjRef::Of(hull);r=&x;break;}
+    if(!r)return;
+    if(!shutdownSet){shutdownSet=true;edf41c::AtGameShutdown(&ShutdownVoices);}
+    const bool start=zwring::VoiceShot(r->v[k],keep);
+    if(!start && r->h[k].instance)return;
+    edf41c::SeParams p;
+    p.volume=zwring::kFireVolume;p.pitch=zwring::kFirePitch[k];p.inner=zwring::kFireInner;p.reference=zwring::kFireReference;
+    r->h[k]={};
+    const bool played=edf41c::PlayCue(zwring::kFireCue,reinterpret_cast<const float*>(hull+kPosition),&r->h[k],p);
+    if(!soundLogged){soundLogged=true;Log("ZW ring gun: fire sound %ls %s",zwring::kFireCue,played ? "playing" : "not played (no such cue loaded)");}
+}
+// Every frame: each voice follows its hull, faded out when it runs out or its hull is gone.
+void VoicesStep() noexcept {
+    for(auto& r:voices) {
+        if(!r.hull)continue;
+        if(!objref::Exists(r.hull)){Silence(r,zwring::kVoiceFade);continue;}
+        const auto* const at=reinterpret_cast<const float*>(r.hull.Obj()+kPosition);
+        bool any=false;
+        for(int k=0;k<kRingGuns;++k) {
+            if(zwring::VoiceTick(r.v[k])){if(r.h[k].instance)edf41c::StopSound(r.h[k],zwring::kVoiceFade);r.h[k]={};}
+            else if(r.h[k].instance)edf41c::MoveSound(r.h[k],at);
+            any=any || r.v[k].left>0;
+        }
+        if(!any)r.hull=WeakRef{};
+    }
+}
+
 // ---- the driver's machine ----
 struct Gunner { WeakRef hull{}; zwring::Clock clock{}; };
 Gunner gunners[2]{};
@@ -116,6 +159,7 @@ void Drive(unsigned char* v,unsigned char* seat) noexcept {
         burst=std::isfinite(b) && b>0.0f && b<=zwring::kMostBurst ? b : 0.0f;
         FireRound(const_cast<unsigned char*>(owner),muzzle[k],target,std::isfinite(damage) && damage>0.0f ? damage : 0.0f,burst);
         Put<std::int32_t>(weapons[k],kWeaponRounds,At<std::int32_t>(weapons[k],kWeaponRounds)-1);
+        Sound(v,k,zwring::kVoiceKeep);
     }
     if(!firstLogged) {
         firstLogged=true;
@@ -153,6 +197,7 @@ bool Receive(std::uint32_t,const char* puid,const void* bytes,std::size_t size,s
         void* const owner=ride && IsSaucer(ride) ? static_cast<void*>(ride) : static_cast<void*>(human);
         FireRound(owner,s.a,s.to,0.0f,s.burst);
         FireRound(owner,s.b,s.to,0.0f,s.burst);
+        for(int k=0;k<kRingGuns;++k)Sound(static_cast<unsigned char*>(owner),k,zwring::kVoiceKeepRemote);
     } __except(EXCEPTION_EXECUTE_HANDLER){}
     return true;
 }
@@ -173,9 +218,21 @@ void ZwRingGunTick() noexcept {
             if(edf::SeatRider(image,seat)==edf::Rider::player)Drive(v,seat);
         } __except(EXCEPTION_EXECUTE_HANDLER){}
     }
+    __try { VoicesStep(); } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
+
+bool ZwRingGunWeapon(const unsigned char* v,const unsigned char* w) noexcept {
+    if(!v || !w)return false;
+    __try {
+        auto* const hull=const_cast<unsigned char*>(v);
+        if(!IsSaucer(hull))return false;
+        for(int k=0;k<kRingGuns;++k)if(GunWeapon(hull,k)==w)return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){}
+    return false;
 }
 
 void ResetZwRingGun() noexcept {
+    if(!edf41c::ShuttingDown())for(auto& r:voices)Silence(r,zwring::kVoiceFade);
     for(auto& g:gunners)g=Gunner{};
     emptyLogged=firstLogged=false;
 }

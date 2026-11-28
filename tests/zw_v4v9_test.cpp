@@ -209,6 +209,27 @@ int main() {
         for(int i=0;i<5;++i)Fire(idle,false);
         Check(Fire(idle,true),"pressed again: at once");
 
+        // the fire sound: started on the first shot, kept while it fires, faded out kVoiceKeep frames after the last
+        {
+            Voice vo{};
+            Check(VoiceShot(vo,kVoiceKeep),"the first shot starts the cue");
+            Clock fc{};Fire(fc,true);
+            int stops=0,restarts=0,frame=0;
+            for(;frame<30;++frame) {
+                stops+=VoiceTick(vo) ? 1 : 0;
+                if(Fire(fc,true))restarts+=VoiceShot(vo,kVoiceKeep) ? 1 : 0;
+            }
+            Check(stops==0 && restarts==0,"held: one cue, never cut between shots");
+            int after=0;
+            while(!VoiceTick(vo) && after<100)++after;
+            Check(after==kVoiceKeep-1,"released: faded out kVoiceKeep frames after the last shot");
+            Check(!VoiceTick(vo) && vo.left==0,"and only once");
+            Check(VoiceShot(vo,kVoiceKeepRemote) && vo.left==kVoiceKeepRemote,"a received shot starts it again, held longer");
+            Check(!VoiceShot(vo,kVoiceKeep) && vo.left==kVoiceKeepRemote,"a shorter hold never cuts a longer one");
+            Check(kVoiceKeepRemote>kVoiceKeep && kVoiceKeep>kInterval,"held over the interval, longer over the wire");
+            Check(kFirePitch[0]==1.0f && kFirePitch[1]==0.8f && kFireReference==40.0f,"the gatlings' FireSe numbers");
+        }
+
         // the wire
         Shot s{};
         Check(netref::MakePlayer(1,s.player),"a player reference");
