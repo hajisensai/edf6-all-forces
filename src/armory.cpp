@@ -7,6 +7,7 @@
 //    paints the published copy after the screen's own draw, when the screen object drawing is the one it was opened on.
 #include "armory.h"
 #include "armory_draw.h"
+#include "armory_edit.h"
 #include "armory_look.h"
 #include "armory_logic.h"
 #include "armory_nav.h"
@@ -218,6 +219,7 @@ ar::Input ReadInput(bool toggleDown) noexcept {
     h[ar::kAltPrev]=Down('A');h[ar::kAltNext]=Down('D');h[ar::kJumpPrev]=Down(VK_PRIOR);h[ar::kJumpNext]=Down(VK_NEXT);
     h[ar::kSearch]=Down(VK_TAB);
     h[ar::kSortie]=Down(VK_SPACE);h[ar::kKeyW]=Down('W');h[ar::kKeyS]=Down('S');
+    if(Down(VK_CONTROL) && h[ar::kSubPrev]){h[ar::kUndo]=true;h[ar::kSubPrev]=false;}   // Ctrl+Z: undo, not the class
     for(int d=0;d<8;++d)h[ar::kDigit1+d]=Down('1'+d);
     h[ar::kMouseLeft]=Down(VK_LBUTTON);h[ar::kMouseRight]=Down(VK_RBUTTON);
     XINPUT_STATE pad{};
@@ -242,7 +244,7 @@ ar::Input ReadInput(bool toggleDown) noexcept {
                              pad.Gamepad.sThumbRY<-kStick};
         const int keys[4]={ar::kAltPrev,ar::kAltNext,ar::kJumpPrev,ar::kJumpNext};
         for(int i=0;i<4;++i)
-            if(stick[i] && !h[keys[i]]){h[keys[i]]=true;in.stickKeys|=1u<<keys[i];}
+            if(stick[i] && !h[keys[i]]){h[keys[i]]=true;in.stickKeys|=ar::KeyBit(keys[i]);}
         in.lookX=StickAxis(pad.Gamepad.sThumbRX);in.lookY=StickAxis(pad.Gamepad.sThumbRY);
     }
     ReadPointer(in);
@@ -265,6 +267,10 @@ void ReadOnly(ar::Line* out) noexcept {
     out->dim=true;
 }
 
+// Something was written this frame (a weapon equipped, the class, a support batch): the frame's end captures what is in
+// force for the undo stack (src/armory_edit.h; Frame's Observe).
+bool written=false;
+
 // The weapons page (weapon_page_logic.h) on the game: weapon_equip writes, room_preview shows (player 1).
 class WeaponsGame final : public ar::wpage::Game {
 public:
@@ -277,6 +283,7 @@ public:
     }
     wlist::Verdict Equip(int cls,int slot,int row) noexcept override {
         const wequip::EquipResult r=wequip::Equip(0,cls,slot,row);
+        if(r.written)written=true;
         if(r.written && wequip::CurrentClass(0)==cls)roompreview::ShowPlayerWeapon(cls,slot,row);
         return r.verdict;
     }
@@ -287,6 +294,7 @@ public:
         const bool ok=wequip::SetClass(0,cls);
         Log("ARMORY the player's class %d -> %d from the weapons page: %s",was,cls,ok ? "written" : "not written");
         if(ok) {   // the 4.1 outfit follows the class (outfit41 recolours / publishes); the HQ model is rebuilt
+            written=true;
             Outfit41Changed(0);
             roompreview::RefreshPlayer();
         }
@@ -393,9 +401,11 @@ bool saveWarn=false;
 constexpr ULONGLONG kGenPollMs=500;
 ULONGLONG genPolled=0;
 GenerateStatus genNow{};
-// Edits dropped because the game took the screen away (a dialog, a transition, the screen ending): said at the next
-// open (docs/armory-re.md).
-int editsDropped=0;
+// A drawer's kept edits the game took the screen away from (a dialog, a transition, the screen ending) and that could
+// not be written then (CommitEdits): why, said at the next open. The edits stay on the page (never thrown away).
+wchar_t editsUnwritten[ar::kTextMost]{};
+// src/armory_edit.h: what is in force as last seen and the undo stack, across opens.
+ar::edit::Session session;
 
 // The pages' saver: the lines written as one batch through the loadout store (all or none), the variants then generated
 // (the same path as a preset switch, armory_presets.cpp Switch).
@@ -422,6 +432,7 @@ bool SaveSupport(void*,const crew::roomui::SaveItem* items,int n,wchar_t* why,st
         saveWarn=false;
     }
     genPolled=0;   // the generator just started: its line now, not half a second late
+    written=true;
     Log("ARMORY support saved: %d lines",n);
     return true;
 }
@@ -603,6 +614,7 @@ void FillWords() noexcept {
     words.actions[ar::kActRename]=hudtext::Tr(Tx::armoryActRename);
     words.actions[ar::kActDelete]=hudtext::Tr(Tx::armoryActDelete);
     words.actions[ar::kActStore]=hudtext::Tr(Tx::armoryActStore);
+    words.actions[ar::kActUndo]=hudtext::Tr(Tx::armoryActUndo);
     words.confirmDelete=hudtext::Tr(Tx::armoryConfirmDelete);
     words.renameTitle=hudtext::Tr(Tx::armoryRenameTitle);
     words.hints[0]=hudtext::Tr(Tx::armoryHintList);
@@ -615,6 +627,7 @@ void FillWords() noexcept {
     hubWords.title=hudtext::Tr(Tx::armoryHubTitle);
     hubWords.subtitle=hudtext::Tr(Tx::armoryHubSubtitle);
     hubWords.presets=hudtext::Tr(Tx::armoryHubPresets);
+    hubWords.modified=hudtext::Tr(Tx::armoryHubModified);
     hubWords.sortie=hudtext::Tr(Tx::armoryHubSortie);
     hubWords.classes=hudtext::Tr(Tx::armoryHubClasses);
     hubWords.preview=hudtext::Tr(Tx::armoryHubPreview);
@@ -641,24 +654,23 @@ void FillWords() noexcept {
     for(int i=0;i<words.nsuggest;++i)words.suggest[i]=hudtext::Tr(kSuggest[i]);
     FillWeaponTexts();
     FillLookTexts();
-    words.unsaved=hudtext::Tr(Tx::spUnsaved);
-    words.unsavedTitle=hudtext::Tr(Tx::spUnsavedTitle);
-    words.unsavedActions[ar::kUnsavedSave]=hudtext::Tr(Tx::spUnsavedSave);
-    words.unsavedActions[ar::kUnsavedDiscard]=hudtext::Tr(Tx::spUnsavedDiscard);
-    words.unsavedActions[ar::kUnsavedBack]=hudtext::Tr(Tx::spUnsavedBack);
 }
 
-// The status strip, in order: the start held (the room's PvP lock), the last save, the generator, the room's sync, the
-// host's settings (as many as ar::kStatusMost).
+// The status strip, in order: the start held (the room's PvP lock), the generator while it runs (first of the plain
+// lines: the hub's notice line shows it), the last save, the generator's result, the room's sync, the host's settings
+// (as many as ar::kStatusMost). Running, it says the sortie waits for it: the world map's launch (worldmap.cpp Launch)
+// and the room's start gate (room_sync_logic.h Ready::generating) hold the start until it is done.
 void FillStatus(ar::StatusLines* out) noexcept {
     *out=ar::StatusLines{};
     wchar_t line[ar::kTextMost];
     if(openRoomNow && roomsync::RoomSyncStartHeldLine(line,std::size(line)))out->Add(line,true);
     if(openRoomNow && RoomPvpWaitingLine(line,std::size(line)))out->Add(line,true);
-    out->Add(saveNote,saveWarn);
     const ULONGLONG now=GetTickCount64();
     if(!genPolled || now-genPolled>=kGenPollMs){genNow=VariantGenerationStatus();genPolled=now;}
-    if(crew::roomui::GenerateLine(genNow,line,std::size(line)))
+    const bool running=genNow.state==GenerateState::running;
+    if(running)out->Add(hudtext::Tr(Tx::armoryGenWaiting),false);
+    out->Add(saveNote,saveWarn);
+    if(!running && crew::roomui::GenerateLine(genNow,line,std::size(line)))
         out->Add(line,genNow.state==GenerateState::failed || genNow.state==GenerateState::missing);
     if(!openRoomNow)return;
     roomsync::SyncLine sync[ar::kStatusMost]{};
@@ -680,15 +692,37 @@ void Publish(bool open) noexcept {
     drawOn.store(open ? openOn : nullptr);
 }
 
+// What is in force now, seen by the undo stack (src/armory_edit.h Session::Observe: a change puts the state before it
+// on the stack).
+void Observe() noexcept {
+    try {
+        ar::edit::Snapshot now;
+        wchar_t why[160]{};
+        if(armorypresets::Capture(&now,why,std::size(why)))session.Observe(std::move(now));
+        else Log("ARMORY what is in force could not be read for the undo: %ls",why);
+    } catch(...) {}
+}
+// The chips, the current preset's 已修改 and whether there is something to undo.
+void FillPresets() noexcept {
+    armorypresets::Fill(&presets);
+    presets.canUndo=session.CanUndo();
+    const ar::edit::Snapshot* last=session.Last();
+    presets.modified=last && armorypresets::Modified(*last);
+}
+
 // The game took the screen away under an open 整备 (no input: a dialog / transition over it; the screen changed or
-// ended; Forget): there is nobody to ask "save or discard" (Popup::unsaved), and saving silently is not what the
-// player chose. The pages' unsaved edits are discarded, logged, and said at the next open.
-void DropEdits(const char* why) noexcept {
+// ended; Forget). Every change takes effect at once (src/armory_edit.h), so a drawer's kept edits (the support pages
+// write as the drawer closes) are written now, as if it had closed. A write refused (a value the plugin's parsers
+// refuse, the ini locked) keeps them on the page: logged, said at the next open, written when the drawer next closes.
+void CommitEdits(const char* why) noexcept {
     if(!state.open)return;
-    int dropped=0;
-    for(ar::Page* p:kPages)
-        if(p->Dirty()){p->Discard();++dropped;Log("ARMORY unsaved edits on the %ls page discarded (%s)",p->Name(),why);}
-    editsDropped+=dropped;
+    for(ar::Page* p:kPages) {
+        wchar_t said[ar::kTextMost]{};
+        if(p->Commit(said,std::size(said)))continue;
+        Log("ARMORY the %ls page's edits not written as %s: %ls (kept on the page)",p->Name(),why,said);
+        ar::CopyText(editsUnwritten,ar::kTextMost,said[0] ? said : L"-");
+    }
+    if(written){written=false;Observe();}
 }
 
 ar::HandoffState handoff;
@@ -834,7 +868,9 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     saveNote[0]=0;saveWarn=false;genPolled=0;
     wchar_t why[160]{};
     const bool presetsOn=armorypresets::Load(why,std::size(why));
-    armorypresets::Fill(&presets);
+    written=false;
+    Observe();   // what is in force as the screen opens (a change made elsewhere since: a step of its own)
+    FillPresets();
     openOn=self;
     gone.store(nullptr);
     latched=true;
@@ -845,11 +881,11 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
         _snwprintf_s(note,_TRUNCATE,hudtext::Tr(Tx::armoryPresetsOff),why);
         ar::Note(state,note);
     }
-    if(editsDropped) {
+    if(editsUnwritten[0]) {
         wchar_t note[ar::kTextMost];
-        _snwprintf_s(note,_TRUNCATE,hudtext::Tr(Tx::armoryEditsDropped),editsDropped);
+        _snwprintf_s(note,_TRUNCATE,hudtext::Tr(Tx::armoryEditsUnwritten),editsUnwritten);
         ar::Note(state,note);
-        editsDropped=0;
+        editsUnwritten[0]=0;
     }
     // Waiting (the select still closing over the screen): the wheel and typed characters stay the game's until it arrives.
     arrival=waitInput ? ar::Arrival::waiting : ar::Arrival::none;
@@ -869,7 +905,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
             EndHandoff(hasInput ? "the screen has its input again without the select" : "the screen lost its input before the press");
     }
     if(state.open && (self!=openOn || gone.load()==openOn)) {
-        DropEdits("its screen changed or ended");
+        CommitEdits("its screen changed or ended");
         CloseNow("its screen changed or ended");
         latched=false;
     }
@@ -890,7 +926,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         case ar::ArrivalStep::open: break;
     }
     if(!hasInput) {   // something of the game's opened over the screen (a dialog, a sub-screen, a transition)
-        DropEdits("the screen lost its input");
+        CommitEdits("the screen lost its input");
         CloseNow("the screen lost its input");
         latched=false;
         return false;
@@ -908,19 +944,46 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     if(he.sortie)mapAsked=true;
     if(he.pvp)pvpAsked=true;
     if(he.classChanged)Log("ARMORY the player's class -> %d from the hub",wequip::CurrentClass(0));
-    if(fx.op!=ar::Op::none) {
+    // what this frame wrote (an equip, the class, a drawer's batch committed before the operation below): one step
+    if(written){written=false;Observe();FillPresets();}
+    bool rewrote=false;   // a switch / an undo wrote the support keys and the player: the pages read them again
+    if(fx.op==ar::Op::undo) {
+        wchar_t why[160]{};
+        const ar::edit::Snapshot* to=session.UndoTarget();
+        if(!to) {
+            // nothing to undo (canUndo was stale for a frame): nothing to do
+        } else if(!armorypresets::Restore(*to,why,std::size(why))) {
+            Log("ARMORY undo refused: %ls (nothing written)",why);
+            ar::Note(state,why);
+        } else {
+            ar::edit::Snapshot now;
+            wchar_t read[160]{};
+            if(armorypresets::Capture(&now,read,std::size(read)))session.Undone(std::move(now));
+            else {Log("ARMORY after the undo what is in force could not be read: %ls",read);session.Undone(*to);}
+            written=false;
+            rewrote=true;
+            ar::Note(state,hudtext::Tr(Tx::armoryUndone));
+        }
+    } else if(fx.op!=ar::Op::none) {
         wchar_t why[160]{};
         if(!armorypresets::Apply(fx,why,std::size(why))) {
             Log("ARMORY preset op %d refused: %ls",static_cast<int>(fx.op),why);
             ar::Note(state,why);
-        } else if(fx.op==ar::Op::switchTo) {
+        } else {
+            if(fx.op==ar::Op::remove)session.Removed(fx.index);
+            rewrote=fx.op==ar::Op::switchTo;
+            Observe();   // a switch is a change (undoable); the book's own edits are not
+        }
+    }
+    if(fx.op!=ar::Op::none) {
+        if(rewrote) {
             roomsync::RoomSyncNudge();   // the room's start gate reads the switched-in set's files at once
             weaponsPage.Refresh();
             lookPage.Refresh();
-            if(iniRead)sp::Reload(support,iniRead,iniContext);   // the preset rewrote the support keys: shown as written
+            if(iniRead)sp::Reload(support,iniRead,iniContext);   // the support keys rewritten: shown as written
             BindSupport();
         }
-        armorypresets::Fill(&presets);
+        FillPresets();
     }
     WeaponsView(state.open);
     if(!state.open) {
@@ -1009,7 +1072,7 @@ int TakeOpenAsk() noexcept {
 }
 
 void Forget() noexcept {
-    DropEdits("forgotten");
+    CommitEdits("forgotten");
     CloseNow("forgotten: a mission starting, the screen left or the plugin off");
     latched=false;
     pvpAsked=false;

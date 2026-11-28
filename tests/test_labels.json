@@ -243,6 +243,14 @@
    ],
    "scripts": []
   },
+  "armory_edit": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "armory_logic": {
    "labels": [
     "plugin-hud",

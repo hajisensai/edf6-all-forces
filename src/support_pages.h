@@ -211,19 +211,17 @@ public:
         const HostRule& r=Rule(row);
         if(model->env.online && model->env.rulesKnown && r.listed && !r.enabled)out->dim=true;   // the host refuses this call
     }
-    bool Dirty() const noexcept override {
+    // This page's units changed and not yet written (the drawer's edits: Commit writes them as one batch).
+    bool Pending() const noexcept {
+        if(!model)return false;
         for(int i=0;i<n;++i)if(rm::UnitChanged(model->menu.unit[index[i]]))return true;
         return false;
     }
-    void Discard() noexcept override {
-        for(int i=0;i<n;++i){
-            rm::Unit& u=model->menu.unit[index[i]];
-            u.squad=u.squadLoaded;u.vehicle=u.vehicleLoaded;u.crew=u.crewLoaded;
-        }
-    }
-    // This page's changed units written (the other page's edits stay as they are).
+    // This page's changed units written as one atomic batch (the drawer closing, a preset operation, the screen taken
+    // away: src/armory_edit.h's one save rule); the other page's edits stay as they are. Refused, the edits stay kept
+    // (never thrown away) and the drawer says why.
     bool Commit(wchar_t* why,std::size_t cap) noexcept override {
-        if(!model || !Dirty())return true;
+        if(!Pending())return true;
         wchar_t own[160]{};
         if(!why || !cap){why=own;cap=sizeof(own)/sizeof(own[0]);}
         why[0]=0;

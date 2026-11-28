@@ -54,7 +54,6 @@ public:
         if(failCommit){CopyText(why,cap,L"bad");return false;}
         ++commits; dirty=false; return true;
     }
-    bool Dirty() const noexcept override { return dirty; }
     // the page hooks (off unless a test turns them on)
     int header[3]{};
     bool holed=false, typing=false;
@@ -88,7 +87,6 @@ public:
         note=nullptr;
         return true;
     }
-    void Discard() noexcept override { ++discards; dirty=false; }
     float ColumnTop(int column) const noexcept override { return column==1 ? top1 : 0; }
     bool Click(Pos&,float x,float y) noexcept override {
         if(!owned.Contains(x,y))return false;
@@ -207,38 +205,50 @@ void Scripted() {
         r.Tap(kConfirm);
         Check(r.s.column==0,"no items: stays in the list");
         Effects fx=r.Tap(kCancel);
-        Check(!fx.close && r.s.open && r.s.popup==Popup::unsaved && r.s.popupCursor==kUnsavedSave,
-              "cancel in the list with edits asks first");
-        fx=r.Tap(kConfirm);
         Check(fx.close && fx.backToTasks && !r.s.open && r.a.commits==1 && !r.a.dirty,
-              "save completes the pending return to the task map");
+              "cancel in the list with edits: written and closed back to the task map (no prompt)");
     }
-    // the close prompt: discard, back, toggle; a clean page closes at once
+    // one save rule (src/armory_edit.h): closing writes the page's kept edits, never asks, never discards
     {
         Rig r;
         r.a.dirty=true;
-        r.Tap(kToggle);
-        Check(r.s.open && r.s.popup==Popup::unsaved,"toggle with edits asks first");
-        r.Tap(kCancel);
-        Check(r.s.open && r.s.popup==Popup::none && r.a.dirty,"cancel the prompt: back, edits kept");
-        r.Tap(kToggle);
-        r.Tap(kToggle);
-        Check(r.s.open && r.s.popup==Popup::none,"toggle on the prompt: back");
-        r.Tap(kCancel);
-        r.Tap(kDown);
-        Check(r.s.popupCursor==kUnsavedDiscard,"prompt cursor");
-        Effects fx=r.Tap(kConfirm);
-        Check(fx.close && !r.s.open && r.a.discards==1 && r.a.commits==0,"discard and close");
+        Effects fx=r.Tap(kToggle);
+        Check(fx.close && !r.s.open && r.s.popup==Popup::none && r.a.commits==1 && !r.a.dirty,
+              "toggle with edits: written and closed");
         Rig q;
         q.a.dirty=true;
-        q.Tap(kCancel);
-        const skin::Rect line=detail::UnsavedLine(kUnsavedBack);
-        q.Click((line.x0+line.x1)/2,(line.y0+line.y1)/2);
-        Check(q.s.open && q.s.popup==Popup::none,"click back");
         q.a.failCommit=true;
-        q.Tap(kCancel);
-        fx=q.Tap(kConfirm);
-        Check(!fx.close && q.s.open && q.s.note[0]==L'b',"a failed save keeps the screen, says why");
+        fx=q.Tap(kCancel);
+        Check(!fx.close && q.s.open && q.s.popup==Popup::none && q.s.note[0]==L'b' && q.a.dirty,
+              "a refused write keeps the screen and the edits, says why");
+        q.a.failCommit=false;
+        fx=q.Tap(kToggle);
+        Check(fx.close && !q.a.dirty,"written once it is accepted");
+    }
+    // undo: Ctrl+Z and the popup's 撤销 (dim and inert with nothing to undo); the page's edits written first
+    {
+        Rig r;
+        Effects fx=r.Tap(kUndo);
+        Check(fx.op==Op::none,"nothing to undo: Ctrl+Z does nothing");
+        r.ps.canUndo=true;
+        r.a.dirty=true;
+        fx=r.Tap(kUndo);
+        Check(fx.op==Op::undo && r.a.commits==1 && !r.a.dirty,"Ctrl+Z: the page's edits written, then undone");
+        r.a.dirty=true;
+        r.a.failCommit=true;
+        fx=r.Tap(kUndo);
+        Check(fx.op==Op::none && r.a.dirty,"a refused write: no undo");
+        r.a.failCommit=false;r.a.dirty=false;
+        r.Tap(kPresetMenu);
+        r.s.popupCursor=kActUndo;
+        fx=r.Tap(kConfirm);
+        Check(fx.op==Op::undo && r.s.popup==Popup::none,"the popup's 撤销");
+        r.ps.canUndo=false;
+        r.Tap(kPresetMenu);
+        r.s.popupCursor=kActUndo;
+        fx=r.Tap(kConfirm);
+        Check(fx.op==Op::none && r.s.popup==Popup::actions,"撤销 with nothing to undo: inert");
+        r.s.popup=Popup::none;
     }
     // page extras: an action item, a reserved column top, an owned click, Z / C without sub tabs, the hole
     {
@@ -390,10 +400,6 @@ void Scripted() {
         Check(v.layer[1].quads.n>0 && v.layer[1].nt==2+kActCount &&
               !std::wcscmp(v.layer[1].texts[0].s,r.w.hints[3]),"popup controls appear on the popup layer");
         r.s.popup=Popup::none;
-        r.a.dirty=true;
-        r.Tap(kToggle);
-        Build(r.s,r.pages,3,r.ps,r.w,&v);
-        Check(r.s.popup==Popup::unsaved && v.layer[1].nt==2+kUnsavedCount,"close prompt layer");
         Close(r.s);
         Build(r.s,r.pages,3,r.ps,r.w,&v);
         Check(!v.open && v.layer[0].quads.n==0,"closed: nothing");

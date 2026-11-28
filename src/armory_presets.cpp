@@ -143,45 +143,47 @@ bool WriteSupport(const std::vector<preset::Entry>& edits,int index,wchar_t* why
     return false;
 }
 
-// A switch is all or nothing across its three stores: the book (Current=), EDF6VehicleCrew.ini's support keys and the
-// player's weapons in GameStatus. Everything that can refuse is checked first (the ini readable, the edits well formed,
-// the weapon table there when the preset holds the player); then the book is written first (the one write most likely
-// to fail: a locked file), then the ini (all or none), then the player. A later step failing undoes the earlier ones:
-// the ini written back to what it was, the book back to its old Current=. The variant generator starts only once all
-// three hold the new preset.
-bool SwitchTo(int index,wchar_t* why,std::size_t cap) {
-    if(index<0 || index>=static_cast<int>(book.presets.size())){Say(why,cap,L"no such preset");return false;}
-    const preset::Preset& to=book.presets[static_cast<std::size_t>(index)];
+// Writing a state in is all or nothing across its three stores: the book (Current=), EDF6VehicleCrew.ini's support keys
+// and the player's weapons in GameStatus. Everything that can refuse is checked first (the ini readable, the edits well
+// formed, the weapon table there when the state holds the player); then the book is written first (the one write most
+// likely to fail: a locked file), then the ini (all or none), then the player. A later step failing undoes the earlier
+// ones: the ini written back to what it was, the book back to its old Current=. The variant generator starts only once
+// all three hold the new state. A preset switch (`current` the preset) and an undo (armory_edit.h) both come here.
+bool WriteState(const std::vector<preset::Entry>& support,const preset::Player& to,int current,const char* what,
+                wchar_t* why,std::size_t cap) {
     std::vector<preset::Entry> now;
     if(!ReadSupport(&now,why,cap))return false;
-    const std::vector<preset::Entry> edits=preset::SwitchEdits(now,to.support);
+    const std::vector<preset::Entry> edits=preset::SwitchEdits(now,support);
     for(const preset::Entry& e:edits) {
         preset::SupportKey key;
         if(!preset::ParseSupportKey(e.key,&key)){Say(why,cap,L"a support key the preset holds is malformed");return false;}
     }
     if(static_cast<int>(edits.size())>kLoadoutSaveMost){Say(why,cap,L"too many support keys in one switch");return false;}
     preset::Player was;
-    if(to.player.cls>=0 && !ReadPlayer(&was)) {
+    if(to.cls>=0 && !ReadPlayer(&was)) {
         Say(why,cap,L"the player's loadout cannot be read or written yet (no weapon table): nothing switched");
         return false;
     }
     const int wasCurrent=book.current;
-    book.current=index;
-    if(!Save(why,cap)){book.current=wasCurrent;return false;}
+    if(current!=wasCurrent) {
+        book.current=current;
+        if(!Save(why,cap)){book.current=wasCurrent;return false;}
+    }
     const auto undoBook=[&]() {
+        if(book.current==wasCurrent)return;
         book.current=wasCurrent;
         wchar_t again[160]{};
         if(!Save(again,std::size(again)))
-            Log("ARMORY the book could not be put back to preset %d either: %ls (it names preset %d)",wasCurrent+1,again,index+1);
+            Log("ARMORY the book could not be put back to preset %d either: %ls (it names preset %d)",wasCurrent+1,again,current+1);
     };
-    if(!WriteSupport(edits,index,why,cap)){undoBook();return false;}
-    if(!WritePlayer(to.player)) {
+    if(!WriteSupport(edits,current,why,cap)){undoBook();return false;}
+    if(!WritePlayer(to)) {
         Say(why,cap,L"the player's loadout could not be written: the switch was undone");
         std::vector<preset::Entry> after;
         wchar_t back[160]{};
-        if(!ReadSupport(&after,back,std::size(back)) || !WriteSupport(preset::SwitchEdits(after,now),index,back,std::size(back)))
-            Log("ARMORY preset %d: the support keys could not be put back: %ls",index+1,back);
-        if(to.player.cls>=0 && !WritePlayer(was))Log("ARMORY preset %d: the player's old loadout could not be put back",index+1);
+        if(!ReadSupport(&after,back,std::size(back)) || !WriteSupport(preset::SwitchEdits(after,now),current,back,std::size(back)))
+            Log("ARMORY %s: the support keys could not be put back: %ls",what,back);
+        if(to.cls>=0 && !WritePlayer(was))Log("ARMORY %s: the player's old loadout could not be put back",what);
         undoBook();
         return false;
     }
@@ -189,8 +191,27 @@ bool SwitchTo(int index,wchar_t* why,std::size_t cap) {
         wchar_t gen[160]{};
         if(!StartVariantGeneration(gen,std::size(gen)))Log("ARMORY the variant generator not started: %ls",gen);
     }
-    Log("ARMORY switched to preset %d (%zu support keys changed)",index+1,edits.size());
+    Log("ARMORY %s written (%zu support keys changed, preset %d current)",what,edits.size(),current+1);
     return true;
+}
+
+bool SwitchTo(int index,wchar_t* why,std::size_t cap) {
+    if(index<0 || index>=static_cast<int>(book.presets.size())){Say(why,cap,L"no such preset");return false;}
+    const preset::Preset& to=book.presets[static_cast<std::size_t>(index)];
+    return WriteState(to.support,to.player,index,"the preset switch",why,cap);
+}
+
+// The preset's player as the game can apply it (the names WritePlayer would skip left out): what Holds compares.
+preset::Player Applicable(const preset::Player& p) {
+    preset::Player out;
+    if(p.cls<0 || wequip::RowCount()<0)return p;
+    out.cls=p.cls;
+    const playerslots::Plan plan=playerslots::PlanWrites(p,[](const std::string& n){ return Lookup(n); });
+    for(int i=0;i<plan.n;++i) {
+        const playerslots::Write& w=plan.write[i];
+        out.weapon[w.cls][w.slot]=p.weapon[w.cls][w.slot];
+    }
+    return out;
 }
 
 }  // namespace
@@ -217,6 +238,34 @@ bool ReadPlayer(preset::Player* out) noexcept {
             }
         }
         return true;
+    } catch(...) { return false; }
+}
+
+bool Capture(armory::edit::Snapshot* out,wchar_t* why,std::size_t cap) noexcept {
+    try {
+        armory::edit::Snapshot s;
+        if(!ReadSupport(&s.support,why,cap))return false;
+        if(!ReadPlayer(&s.player))s.player=preset::Player{};
+        s.current=book.current;
+        *out=std::move(s);
+        return true;
+    } catch(...) { Say(why,cap,L"out of memory");return false; }
+}
+
+bool Restore(const armory::edit::Snapshot& to,wchar_t* why,std::size_t cap) noexcept {
+    if(!readable){Say(why,cap,L"EDF6VehicleCrew.presets.ini did not read: presets off");return false;}
+    try {
+        const int current=to.current<static_cast<int>(book.presets.size()) ? to.current : -1;
+        return WriteState(to.support,to.player,current,"the undo",why,cap);
+    } catch(...) { Say(why,cap,L"out of memory");return false; }
+}
+
+bool Modified(const armory::edit::Snapshot& now) noexcept {
+    if(book.current<0 || book.current>=static_cast<int>(book.presets.size()))return false;
+    try {
+        preset::Preset p=book.presets[static_cast<std::size_t>(book.current)];
+        p.player=Applicable(p.player);
+        return !armory::edit::Holds(p,now);
     } catch(...) { return false; }
 }
 

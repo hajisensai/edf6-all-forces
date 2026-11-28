@@ -9,9 +9,10 @@
 // the screen (still held) does nothing until released and pressed again.
 //   page tabs        Q / E, pad LB / RB, a click on a tab
 //   sub tabs         Z / C, pad LT / RT (a page with Subs() > 0; drawn on top of the list)
-//   presets          1..8 switch, R / pad X store the screen's state into the current preset, F / pad Y the preset
-//                    popup (新建 / 复制 / 改名 / 删除, delete asks again), a click on a chip switches (on ＋ adds), a
-//                    right click on a chip opens the popup for that preset
+//   presets          1..8 switch, R / pad X store what is in force into the current preset (更新方案), F / pad Y the
+//                    preset popup (更新方案 / 另存为新方案 / 撤销 / 复制 / 改名 / 删除, delete asks again), a click on a
+//                    chip switches (on ＋ adds), a right click on a chip opens the popup for that preset
+//   undo             Ctrl+Z (kUndo), the popup's 撤销: the last change written back (src/armory_edit.h)
 //   columns          right / confirm moves list -> centre -> details, left / cancel back; in details left / right
 //                    step the field, confirm activates it; cancel in the list closes the screen; the toggle key closes
 //   mouse            click a row / item / field focuses it (a second click on the focused field activates it, as
@@ -19,9 +20,10 @@
 //   page extras      Z / C on a page without sub tabs: Page::Cycle (the 3D view's camera); a click the page owns
 //                    (Page::Click: its tabs / buttons drawn over its columns) before the columns see it; confirm on a
 //                    centre item without fields: Page::Activate (an action item)
-// A page's edits are committed (Page::Commit) before the tab changes and before any preset operation; a failed commit
-// keeps the screen where it is and shows why. Closing with edits (Page::Dirty) asks first: save and close / discard
-// and close / back (Popup::unsaved); the tab of a page with edits carries the unsaved mark.
+// One save rule (src/armory_edit.h): every change takes effect at once. A page that keeps edits before writing them
+// (the support pages: one atomic write) writes them (Page::Commit) before the tab changes, before any preset operation
+// or undo and as the screen closes; a failed commit keeps the screen where it is and shows why. Nothing asks "save or
+// discard" and nothing is discarded.
 // A page may reserve the top of a column (Page::ColumnTop: the 3D view over the centre rows, a panel over the details)
 // and name a rect of the screen left uncovered (Page::Hole): the game draws the 3D preview before any UI layer, so
 // the background and the panels are cut round it here (skin::DiamondsAround / PanelAround) and every quad before the
@@ -140,19 +142,22 @@ enum Key : int {
     kUp,kDown,kLeft,kRight,kConfirm,kCancel,kTabPrev,kTabNext,kSubPrev,kSubNext,kStore,kPresetMenu,kBackspace,
     kToggle,kAltPrev,kAltNext,kJumpPrev,kJumpNext,kSearch,kMouseLeft,kMouseRight,kDigit1,kDigit8=kDigit1+7,
     // the hub's (armory_nav.h): Space / pad START the sortie (the mission select), W / S the cursor up / down
-    kSortie,kKeyW,kKeyS,kKeyCount
+    kSortie,kKeyW,kKeyS,
+    // Ctrl+Z: undo the last change (src/armory_edit.h); while Ctrl is down Z is not kSubPrev
+    kUndo,kKeyCount
 };
-static_assert(kKeyCount<=32,"Input::stickKeys holds a bit per key");
+static_assert(kKeyCount<=64,"Input::stickKeys holds a bit per key");
+constexpr std::uint64_t KeyBit(int k) noexcept { return std::uint64_t{1}<<k; }
 struct Input {
     bool held[kKeyCount]{};
     bool pointer=false;   // x / y valid (the cursor over the window, design units)
     float x=0,y=0;
     int wheel=0;          // notches since the last frame, + away from the user (up)
     // The right stick past its dead zone, -1..1 (+ right / up), and the seconds since the last frame (0: not known):
-    // a page that looks round with it (Page::Look). stickKeys: the bits (1 << key) of kAltPrev / kAltNext / kJumpPrev /
+    // a page that looks round with it (Page::Look). stickKeys: the bits (KeyBit) of kAltPrev / kAltNext / kJumpPrev /
     // kJumpNext that only the stick holds (a page that takes the stick takes those, not the keyboard's A / D).
     float lookX=0,lookY=0,dt=0;
-    unsigned stickKeys=0;
+    std::uint64_t stickKeys=0;
     wchar_t typed[8]{};   // characters typed since the last frame (WM_CHAR), for a rename / a page's search
     int ntyped=0;
 };
@@ -174,13 +179,12 @@ public:
     // Right column: the fields of the item at p.sub / p.row / p.item.
     virtual int Fields(const Pos& p) const noexcept=0;
     virtual void FieldLine(const Pos& p,Line* out) const noexcept=0;  // p.field
-    // Edits (the page keeps them until Commit / Discard). True when something changed.
+    // Edits. True when something changed. A page either writes each edit at once (the weapons page) or keeps them
+    // until Commit (the support pages: the drawer's edits as one atomic write).
     virtual bool Step(const Pos&,int /*delta*/) noexcept { return false; }
     virtual bool Activate(const Pos&) noexcept { return false; }
-    // Write the page's edits; false keeps them and says why.
+    // Write the edits the page keeps (none: true); false keeps them and says why. They are never thrown away.
     virtual bool Commit(wchar_t* /*why*/,std::size_t /*cap*/) noexcept { return true; }
-    virtual void Discard() noexcept {}
-    virtual bool Dirty() const noexcept { return false; }
     // Extra marks over the columns (a picture, a summary), after the state's own: column 0..2.
     virtual void Draw(const Pos&,int /*column*/,Layer*) const noexcept {}
     // Lines at the top of a column the page draws itself (Draw; layout::Row(column, first..) below the sub tabs of the
@@ -223,10 +227,12 @@ struct Presets {
     int count=0;                              // 0..kPresetMost
     int current=-1;                           // 0-based, -1 none
     wchar_t names[kPresetMost][kTextMost]{};
+    bool modified=false;                      // what is in force is not the current preset (src/armory_edit.h Holds)
+    bool canUndo=false;                       // a change to undo (src/armory_edit.h Session)
 };
 
 // What the runtime does after Step (at most one preset operation per frame).
-enum class Op : std::uint8_t { none,switchTo,store,add,copy,rename,remove };
+enum class Op : std::uint8_t { none,switchTo,store,add,copy,rename,remove,undo };
 struct Effects {
     bool close=false;
     bool backToTasks=false;
@@ -239,7 +245,7 @@ struct Effects {
 struct Words {
     const wchar_t* title=L"";
     const wchar_t* add=L"+";
-    const wchar_t* actions[5]{};      // 新建, 复制, 改名, 删除, 存入
+    const wchar_t* actions[6]{};      // PopupAction order: 更新方案, 另存为新方案, 撤销, 复制, 改名, 删除
     const wchar_t* confirmDelete=L"";
     const wchar_t* renameTitle=L"";
     const wchar_t* hints[5]{};        // list, centre, details, popup, rename
@@ -247,9 +253,6 @@ struct Words {
     const wchar_t* deleteHint=L"";
     const wchar_t* suggest[kSuggestMost]{};   // names a pad cycles for a rename / new preset
     int nsuggest=0;
-    const wchar_t* unsaved=L"*";              // the hint bar's mark of a page with edits not yet written
-    const wchar_t* unsavedTitle=L"";          // the close prompt's question
-    const wchar_t* unsavedActions[3]{};       // save and close, discard and close, back
 };
 
 // The status strip under the hint bar (the old room menu's status lines): the start held back and why, the last
@@ -268,9 +271,9 @@ struct StatusLines {
 };
 inline constexpr std::uint32_t kStatusWarn=0xFFE05A3Cu;
 
-enum class Popup : std::uint8_t { none,actions,confirmDelete,rename,unsaved };
-enum PopupAction : int { kActNew,kActCopy,kActRename,kActDelete,kActStore,kActCount };
-enum UnsavedAction : int { kUnsavedSave,kUnsavedDiscard,kUnsavedBack,kUnsavedCount };
+enum class Popup : std::uint8_t { none,actions,confirmDelete,rename };
+// 更新方案 (store into the preset), 另存为新方案 (a new preset of what is in force), 撤销, then the book's own.
+enum PopupAction : int { kActStore,kActNew,kActUndo,kActCopy,kActRename,kActDelete,kActCount };
 
 struct State {
     bool open=false;
@@ -426,43 +429,9 @@ inline void StartRename(State& s,const Presets& ps,int action,int target) noexce
     else CopyText(s.renameText,kTextMost,target>=0 && target<ps.count ? ps.names[target] : L"");
 }
 
-inline skin::Rect UnsavedLine(int i) noexcept { return PopupLine(i+1); }
-// The close prompt (Popup::unsaved): save and close, discard and close, back.
-inline void UnsavedStep(State& s,Page& p,const Input& in,Effects* fx) noexcept {
-    int pick=-1;
-    if(Pressed(s,in,kUp))s.popupCursor=Wrap(s.popupCursor-1,kUnsavedCount);
-    if(Pressed(s,in,kDown))s.popupCursor=Wrap(s.popupCursor+1,kUnsavedCount);
-    if(in.wheel)s.popupCursor=Wrap(s.popupCursor-in.wheel,kUnsavedCount);
-    if(Pressed(s,in,kConfirm))pick=s.popupCursor;
-    if(Pressed(s,in,kMouseLeft) && in.pointer){
-        for(int i=0;i<kUnsavedCount;++i)
-            if(UnsavedLine(i).Contains(in.x,in.y)){pick=i;s.popupCursor=i;}
-        if(pick<0 && !PopupBox().Contains(in.x,in.y))pick=kUnsavedBack;
-    }
-    if(Pressed(s,in,kCancel))pick=kUnsavedBack;
-    switch(pick){
-    case kUnsavedSave:
-        s.popup=Popup::none;
-        if(CommitPage(s,p)){fx->close=true;fx->backToTasks=s.backToTasks;Close(s);}
-        break;
-    case kUnsavedDiscard:
-        p.Discard();
-        fx->close=true;
-        fx->backToTasks=s.backToTasks;
-        Close(s);
-        break;
-    case kUnsavedBack:
-        s.popup=Popup::none;
-        s.backToTasks=false;
-        break;
-    default:
-        break;
-    }
-}
-// Close asked: a page with edits asks first; otherwise commit (a page may write what is not an edit) and close.
+// Close asked: the page's kept edits written (a failed write keeps the screen open and says why), then closed.
 inline void AskClose(State& s,Page& p,Effects* fx,bool backToTasks=false) noexcept {
     s.backToTasks=backToTasks;
-    if(p.Dirty()){s.popup=Popup::unsaved;s.popupCursor=kUnsavedSave;return;}
     if(CommitPage(s,p)){fx->close=true;fx->backToTasks=backToTasks;Close(s);}
 }
 
@@ -531,6 +500,9 @@ inline void PopupStep(State& s,const Input& in,const Presets& ps,const Words& w,
     case kActStore:
         if(have){fx->op=Op::store;fx->index=s.popupTarget;s.popup=Popup::none;}
         break;
+    case kActUndo:
+        if(ps.canUndo){fx->op=Op::undo;s.popup=Popup::none;}
+        break;
     default:
         break;
     }
@@ -575,14 +547,9 @@ inline Effects Step(State& s,Page* const* pages,int npages,const Presets& ps,con
     Clamp(s,page);
     if(s.noteFrames>0 && --s.noteFrames==0)s.note[0]=0;
 
-    if(Pressed(s,in,kToggle) && s.popup==Popup::unsaved){
-        s.popup=Popup::none;
-        s.backToTasks=false;
-    }else if(Pressed(s,in,kToggle) && s.popup!=Popup::rename){
+    if(Pressed(s,in,kToggle) && s.popup!=Popup::rename){
         s.popup=Popup::none;
         AskClose(s,page,&fx);
-    }else if(s.popup==Popup::unsaved){
-        UnsavedStep(s,page,in,&fx);
     }else if(s.popup!=Popup::none){
         PopupStep(s,in,ps,w,&fx);
     }else if(page.Typing()){
@@ -597,7 +564,7 @@ inline Effects Step(State& s,Page* const* pages,int npages,const Presets& ps,con
         const int looked=page.Look(s.pos,s.column,in);
         if(looked&kLookWheel)use.wheel=0;
         if(looked&kLookStick)
-            for(int k=0;k<kKeyCount;++k)if(use.stickKeys&(1u<<k))use.held[k]=false;
+            for(int k=0;k<kKeyCount;++k)if(use.stickKeys&KeyBit(k))use.held[k]=false;
         for(int k=0;k<kKeyCount;++k)
             if(k!=kToggle && Pressed(s,use,k) && page.Key(s.pos,s.column,k,use))use.held[k]=false;
         Clamp(s,page);
@@ -605,6 +572,7 @@ inline Effects Step(State& s,Page* const* pages,int npages,const Presets& ps,con
         for(int d=0;d<kPresetMost;++d)
             if(Pressed(s,use,kDigit1+d) && d<ps.count && CommitPage(s,page)){fx.op=Op::switchTo;fx.index=d;}
         if(Pressed(s,use,kStore) && ps.current>=0 && CommitPage(s,page)){fx.op=Op::store;fx.index=ps.current;}
+        if(Pressed(s,use,kUndo) && ps.canUndo && CommitPage(s,page))fx.op=Op::undo;
         if(Pressed(s,use,kPresetMenu) && CommitPage(s,page)){
             s.popup=Popup::actions;
             s.popupCursor=ps.count>0 ? kActStore : kActNew;
@@ -717,9 +685,6 @@ inline void Build(const State& s,Page* const* pages,int npages,const Presets& ps
         const skin::Rect r=L::Tab(i);
         skin::Tab(&base.quads,r,i==s.tab);
         base.Say(pages[i]->Name(),(r.x0+r.x1)/2,r.y0+12,26,skin::TextOn(i==s.tab),Align::centre,i==s.tab,r.W()-24);
-        if(pages[i]->Dirty())   // the unsaved mark: an orange corner on the tab
-            base.quads.Add(r.x1-24,r.y0,r.x1,r.y0,r.x1,r.y0+24,r.x1,r.y0+24,skin::kCursor,skin::kCursor,skin::kCursor,
-                           skin::kCursor);
     }
     const int chips=ps.count+(ps.count<kPresetMost ? 1 : 0);
     for(int i=0;i<chips;++i){
@@ -799,7 +764,6 @@ inline void Build(const State& s,Page* const* pages,int npages,const Presets& ps
         int noteAt=-1;
         if(s.note[0])noteAt=base.Say(s.note,L::kHint.x1-kHintInset,ty,24,0xFF8A1E0Au,Align::right,true,span*kHintNoteShare);
         else if(s.column==0)noteAt=base.Say(w.rootExit,L::kHint.x1-kHintInset,ty,24,skin::kTextDark,Align::right,true,span*kHintNoteShare);
-        else if(page.Dirty())noteAt=base.Say(w.unsaved,L::kHint.x1-kHintInset,ty,24,0xFF8A1E0Au,Align::right,true,span*kHintNoteShare);
         const int keysAt=base.Say(own ? own : w.hints[s.column],L::kHint.x0+kHintInset,ty,24,skin::kTextDark,Align::left,false,span);
         base.TwoRows(keysAt,kHintRowSize,L::kHint.y0+kHintRowTop[0],L::kHint.y0+kHintRowTop[1]);
         base.Yield(keysAt,noteAt,kHintGap);
@@ -814,8 +778,8 @@ inline void Build(const State& s,Page* const* pages,int npages,const Presets& ps
     BuildPopup(s,ps,w,&out->layer[1]);
 }
 
-// The popup (none: nothing) over the screen, on its own layer: the preset actions, the delete question, the name box,
-// the close prompt. The hub (armory_nav.h) draws the same one over its cards.
+// The popup (none: nothing) over the screen, on its own layer: the preset actions (撤销 dim with nothing to undo), the
+// delete question, the name box. The hub (armory_nav.h) draws the same one over its cards.
 inline void BuildPopup(const State& s,const Presets& ps,const Words& w,Layer* layer) noexcept {
     using namespace detail;
     if(s.popup==Popup::none)return;
@@ -832,16 +796,8 @@ inline void BuildPopup(const State& s,const Presets& ps,const Words& w,Layer* la
             const skin::Rect r=PopupLine(i);
             const bool at=i==s.popupCursor;
             skin::Button(&top.quads,r,at);
-            top.Say(w.actions[i],(r.x0+r.x1)/2,r.y0+12,26,skin::TextOn(at),Align::centre,at);
-            if(at)skin::Cursor(&top.quads,r);
-        }
-    }else if(s.popup==Popup::unsaved){
-        top.Say(w.unsavedTitle,(box.x0+box.x1)/2,box.y0+16,28,skin::kText,Align::centre,true,box.W()-40);
-        for(int i=0;i<kUnsavedCount;++i){
-            const skin::Rect r=UnsavedLine(i);
-            const bool at=i==s.popupCursor;
-            skin::Button(&top.quads,r,at);
-            top.Say(w.unsavedActions[i],(r.x0+r.x1)/2,r.y0+12,26,skin::TextOn(at),Align::centre,at);
+            const bool dim=i==kActUndo && !ps.canUndo;
+            top.Say(w.actions[i],(r.x0+r.x1)/2,r.y0+12,26,dim ? skin::kTextDim : skin::TextOn(at),Align::centre,at);
             if(at)skin::Cursor(&top.quads,r);
         }
     }else if(s.popup==Popup::confirmDelete){
@@ -890,8 +846,10 @@ inline bool HandoffFrame(HandoffState& h,bool hasInput,bool selectDrawn) noexcep
 // 整备 asked by the world map's title bar (armory.h AskOpen) opens on the screen under the select at once, while the
 // select is still closing the stock way over it: it waits. Waiting it is drawn (over the select by the select's own draw,
 // worldmap.cpp; on its screen once the select is gone) but reads nothing and takes nothing, and the screen having no
-// input is not "something came over 整备" (the DropEdits / close contract: nothing has been edited yet). The first
-// frame the screen has its input it arrives: the keys held then count as already down (Latch), as at Open.
+// input is not "something came over 整备": the screen is not closed for it, and there is nothing to write (the screen
+// losing its input once open writes a drawer's kept edits, armory.cpp CommitEdits; a waiting screen has taken no key,
+// so no page holds an edit yet). The first frame the screen has its input it arrives: the keys held then count as
+// already down (Latch), as at Open.
 enum class Arrival : std::uint8_t { none, waiting };
 enum class ArrivalStep : std::uint8_t { open, waiting, arrived };
 inline ArrivalStep ArrivalFrame(Arrival& a,bool hasInput) noexcept {

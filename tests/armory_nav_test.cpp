@@ -44,8 +44,6 @@ public:
         dirty=false;
         return true;
     }
-    void Discard() noexcept override { dirty=false; }
-    bool Dirty() const noexcept override { return dirty; }
     bool Key(Pos&,int,int key,const Input&) noexcept override {
         if(typing){
             if(key==kCancel || key==kConfirm){typing=false;return true;}

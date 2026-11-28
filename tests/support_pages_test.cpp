@@ -73,7 +73,7 @@ void Rows() {
     Expect(squads.Rows(0)==nSquad && nSquad>0,"the squad page lists every squad");
     Expect(vehicles.Rows(0)==nOther && nOther>0,"the vehicle page lists every vehicle, the mech and the crews");
     Expect(RowOf(vehicles,L"OWN_MECH")>=0,"the mech is in the vehicle list");
-    Expect(!squads.Dirty() && !vehicles.Dirty(),"nothing edited yet");
+    Expect(!squads.Pending() && !vehicles.Pending(),"nothing edited yet");
     for(int r=0;r<squads.Rows(0);++r){
         ar::Line l;squads.RowLine(0,r,&l);
         Expect(l.label[0]!=0,"a squad row is named");
@@ -89,7 +89,7 @@ void SquadEdits() {
     Expect(page.Fields(p)==0,"the own-load line has no fields (confirm adds)");
     Expect(LineOf(page,ar::Pos{0,row,2,0},1).dim,"reset is grey on a stock squad");
     Expect(page.Activate(p),"confirm on the own load adds a soldier");
-    Expect(UnitOf(page,row).squad.count==1 && page.Dirty(),"one soldier, the page dirty");
+    Expect(UnitOf(page,row).squad.count==1 && page.Pending(),"one soldier, the page dirty");
     p.item=0;
     const int values=rm::FieldCount(UnitOf(page,row),0);
     Expect(page.Fields(p)==values+2,"a soldier: its values, copy, remove");
@@ -110,7 +110,7 @@ void SquadEdits() {
     Expect(page.Activate(add) && UnitOf(page,row).squad.count==2,"add soldier");
     ar::Pos reset{0,row,page.Items(p)-1,0};
     Expect(page.Activate(reset) && UnitOf(page,row).squad.count==0,"reset: back to the own load");
-    Expect(!page.Dirty(),"reset to what the ini held: nothing to save");
+    Expect(!page.Pending(),"reset to what the ini held: nothing to save");
     // fill it: the add line greys at the seats
     for(int i=0;i<20;++i)page.Activate(ar::Pos{0,row,page.Items(ar::Pos{0,row,0,0})-2,0});
     Expect(UnitOf(page,row).squad.count==UnitOf(page,row).seats,"adds stop at the seats");
@@ -138,27 +138,27 @@ void Saving() {
     const int s=RowOf(squads,L"SQUAD"),v=RowOf(vehicles,L"FIGHTER");
     squads.Activate(ar::Pos{0,s,0,0});
     vehicles.Activate(ar::Pos{0,v,0,0});   // stock -> customised
-    Expect(squads.Dirty() && vehicles.Dirty(),"both pages edited");
+    Expect(squads.Pending() && vehicles.Pending(),"both pages edited");
     wchar_t why[ar::kTextMost]{};
     Expect(squads.Commit(why,ar::kTextMost),"the squad page saves");
     Expect(saved.calls==1 && saved.items==1 && saved.squadOnly,"only the squad page's unit was written");
-    Expect(!squads.Dirty() && vehicles.Dirty(),"the vehicle page's edit stays");
+    Expect(!squads.Pending() && vehicles.Pending(),"the vehicle page's edit stays");
     Expect(squads.Commit(why,ar::kTextMost) && saved.calls==1,"nothing to save: the saver not called");
     saved.fail=true;
     Expect(!vehicles.Commit(why,ar::kTextMost),"a failing saver: not committed");
     Expect(std::wcsstr(why,L"disk full")!=nullptr,"the saver's reason is shown");
-    Expect(vehicles.Dirty(),"still dirty after a failed save");
+    Expect(vehicles.Pending(),"still dirty after a failed save");
     saved.fail=false;saved.squadOnly=saved.vehicleOnly=true;
     Expect(vehicles.Commit(nullptr,0),"a commit without a reason buffer (the screen lost its input)");
-    Expect(saved.vehicleOnly && !vehicles.Dirty(),"the vehicle page wrote its own unit");
-    // discard
+    Expect(saved.vehicleOnly && !vehicles.Pending(),"the vehicle page wrote its own unit");
+    // one save rule: edits are never thrown away, the next commit writes them
     squads.Activate(ar::Pos{0,s,1,0});
-    Expect(squads.Dirty(),"edited again");
-    squads.Discard();
-    Expect(!squads.Dirty() && UnitOf(squads,s).squad.count==1,"discard: back to what was saved");
+    Expect(squads.Pending(),"edited again");
+    Expect(squads.Commit(nullptr,0) && !squads.Pending() && UnitOf(squads,s).squad.count==2,"written as edited");
     // no saver: refused with a reason
     model.saver=nullptr;
-    squads.Activate(ar::Pos{0,s,1,0});
+    squads.Activate(ar::Pos{0,s,squads.Items(ar::Pos{0,s,0,0})-2,0});   // ＋添加士兵
+    Expect(squads.Pending(),"edited for the refused write");
     why[0]=0;
     Expect(!squads.Commit(why,ar::kTextMost) && why[0],"no saver: refused, said why");
 }
@@ -290,7 +290,7 @@ void Viewport() {
     }
 }
 
-// The pages inside the framework: the hole, the ring, the panel, the unsaved mark.
+// The pages inside the framework: the hole, the ring, the panel.
 bool HasText(const ar::Layer& l,const wchar_t* s) {
     for(int i=0;i<l.nt;++i)if(std::wcscmp(l.texts[i].s,s)==0)return true;
     return false;
@@ -339,7 +339,6 @@ void InBuild() {
     st.column=1;
     ar::Build(st,pages,2,ps,w,&built);
     Expect(base.holeQuads>0 && base.hole.x0==sp::kView.x0,"a soldier: the hole");
-    Expect(HasText(base,w.unsaved),"the unsaved mark");
     Expect(HasText(base,hudtext::Tr(Tx::spMineEdited)),"my call: edited");
     int orange=0;
     for(int i=base.holeQuads;i<base.quads.n;++i)if(base.quads.q[i].argb[0]==sp::kRing)++orange;
@@ -533,7 +532,7 @@ void RandomWalk() {
         if(step%500==0)Expect(rm::CollectSave(model.menu,&model.set),"random edits read back");
     }
     Expect(rm::CollectSave(model.menu,&model.set),"random edits read back at the end");
-    Expect(squads.Commit(nullptr,0) && vehicles.Commit(nullptr,0) && !squads.Dirty() && !vehicles.Dirty(),"and save");
+    Expect(squads.Commit(nullptr,0) && vehicles.Commit(nullptr,0) && !squads.Pending() && !vehicles.Pending(),"and save");
 }
 
 // The squad side by side (room_preview.h ShowSquad): the cursor's squad tab, a ring under each, a click picks one.

@@ -13,7 +13,10 @@
 //   confirm        Enter / A: a class button changes the class, a card opens its drawer
 //   back           Esc / B, a right click on nothing: the drawer closes; on the hub the screen closes (the runtime
 //                  decides where to: the HQ's mission map, the room's lobby)
-//   presets        Y / F the preset popup, X / R store, 1..8 switch, a click on a chip (right click: its popup)
+//   presets        Y / F the preset popup (更新方案 / 另存为新方案 / 撤销 / ...), X / R 更新方案, 1..8 switch, a click on
+//                  a chip (right click: its popup); the current preset's name says 已修改 when what is in force is not
+//                  it (src/armory_edit.h: every change takes effect at once, a preset is a snapshot)
+//   undo           Ctrl+Z (hub and drawers; a drawer's kept edits are written first, then undone with the rest)
 //   sections       LB / RB: the hub's card rows; in a drawer the page's category (kAltPrev / kAltNext)
 //   class          LT / RT: the previous / next class, written at once (hub, weapons and look drawers); the squad /
 //                  vehicle drawers keep Z / C as their 3D view's camera (Page::Cycle)
@@ -82,6 +85,7 @@ struct HubWords {
     const wchar_t* title=L"";
     const wchar_t* subtitle=L"";
     const wchar_t* presets=L"";
+    const wchar_t* modified=L"";     // after the current preset's name: what is in force is not it
     const wchar_t* sortie=L"";
     const wchar_t* classes=L"";
     const wchar_t* preview=L"";
@@ -310,8 +314,7 @@ inline void HubFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w
     State& s=h.screen;
     if(Pressed(s,in,kToggle) && s.popup!=Popup::rename){s.popup=Popup::none;e->fx.close=true;Close(s);return;}
     if(s.popup!=Popup::none){
-        if(s.popup==Popup::unsaved)s.popup=Popup::none;   // nothing on the hub has edits (a drawer commits as it closes)
-        else armory::detail::PopupStep(s,in,ps,w,&e->fx);
+        armory::detail::PopupStep(s,in,ps,w,&e->fx);
         return;
     }
     // the preview: the right stick, a drag from inside it
@@ -345,6 +348,7 @@ inline void HubFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w
     for(int d=0;d<kPresetMost;++d)
         if(Pressed(s,in,kDigit1+d) && d<ps.count){e->fx.op=Op::switchTo;e->fx.index=d;}
     if(Pressed(s,in,kStore) && ps.current>=0){e->fx.op=Op::store;e->fx.index=ps.current;}
+    if(Pressed(s,in,kUndo) && ps.canUndo){e->fx.op=Op::undo;e->fx.index=-1;}
     if(Pressed(s,in,kPresetMenu)){
         s.popup=Popup::actions;
         s.popupCursor=ps.count>0 ? kActStore : kActNew;
@@ -397,8 +401,8 @@ inline void HubFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w
     const int dcls=(Pressed(s,in,kSubNext) ? 1 : 0)-(Pressed(s,in,kSubPrev) ? 1 : 0);
     if(dcls)StepClass(h,hub,hw,dcls,e);
     // the cursor
-    const bool keyA=Pressed(s,in,kAltPrev) && !(in.stickKeys&(1u<<kAltPrev));
-    const bool keyD=Pressed(s,in,kAltNext) && !(in.stickKeys&(1u<<kAltNext));
+    const bool keyA=Pressed(s,in,kAltPrev) && !(in.stickKeys&KeyBit(kAltPrev));
+    const bool keyD=Pressed(s,in,kAltNext) && !(in.stickKeys&KeyBit(kAltNext));
     const int dy=(Pressed(s,in,kDown) || Pressed(s,in,kKeyS) ? 1 : 0)-(Pressed(s,in,kUp) || Pressed(s,in,kKeyW) ? 1 : 0);
     const int dx=(Pressed(s,in,kRight) || keyD ? 1 : 0)-(Pressed(s,in,kLeft) || keyA ? 1 : 0);
     if(dy)h.section=NextSection(hub,h.section,dy);
@@ -611,7 +615,13 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
     }
     {
         wchar_t named[kTextMost]{};
-        Join(named,hw.presets,ps.current>=0 && ps.current<ps.count ? ps.names[ps.current] : L"");
+        const bool have=ps.current>=0 && ps.current<ps.count;
+        Join(named,hw.presets,have ? ps.names[ps.current] : L"");
+        if(have && ps.modified){
+            wchar_t marked[kTextMost]{};
+            Join(marked,named,hw.modified);
+            CopyText(named,kTextMost,marked);
+        }
         b.Say(named,geo::kChipsX-14,34,24,skin::kTextDark,Align::right,true,geo::kChipsX-14-640);
     }
     b.quads.Box(geo::kSortie,skin::kCursor);
