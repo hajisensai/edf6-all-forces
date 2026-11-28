@@ -114,6 +114,8 @@ struct Bullet {
 // One bullet along the matrix's +Z from its position, owned by `owner` (its team and weak pointer); false when the
 // factory is unknown.
 bool Fire(void* owner,const float* matrix,const Bullet& b) noexcept;
+// The same, the spawned bullet written to `made` (null: none, or deleted at once).
+bool FireMade(void* owner,const float* matrix,const Bullet& b,void** made) noexcept;
 
 // ---- the player -------------------------------------------------------------------------------------------------
 // The position of the nearest live player human to `from` (offline: the local one); false when none is seen.
@@ -235,6 +237,11 @@ void Quake(const float* pos,float strength,float radius) noexcept;
 // its life ends, docs/decoy-blast-re.md 1.4), still, 1 frame of life, blast radius `radius` (InitParam +0xB0), `damage`. Its
 // explosion is drawn too.
 bool Blast(void* owner,const float* pos,float radius,float damage) noexcept;
+// Blast without the stock explosion drawn (no fireball, shake, scorch or light; the damage is the same): GrenadeBullet01's
+// explosion call 0x264BD9 redirected (InstallQuietBlasts, once at plugin setup) skips the draw for these bullets only.
+// False when the redirect is not in (the code differs: logged once) or the bullet could not be made.
+bool InstallQuietBlasts() noexcept;
+bool QuietBlast(void* owner,const float* pos,float radius,float damage) noexcept;
 // The skeleton rebuilt from `matrix` (0x1100B90 on EventAnimationObject's +0x660): called after the stock Update it draws the
 // model there instead of at +0x60 (scaled, or hidden at a tiny scale); the ragdoll stays where the stock Update put it.
 bool ModelMatrix(void* object,const float* matrix) noexcept;

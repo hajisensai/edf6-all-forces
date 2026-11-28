@@ -70,12 +70,13 @@ float YawOf(const void* o) noexcept {
 }
 bool Present(const WeakRef& r) noexcept { return r && objref::Exists(r); }
 
-// A bolt's burst at `at`: the thrower's damage (0 on a peer's machine: the explosion's look only), the hit's rune.
+// A bolt's burst at `at`: the thrower's area hit (a quiet blast: no stock explosion; none on a peer's machine, its damage 0),
+// the hit's rune on every machine.
 void Burst(Flying& f,V3 at) noexcept {
     const Hit h{at,kBoltBurst,f.damage,Arm::septenary,Effect::bolt,0};
-    if(Present(f.owner)) {
+    if(f.damage>0.0f && Present(f.owner)) {
         const float p[3]={at.x,at.y,at.z};
-        if(!edf41c::Blast(f.owner.Obj(),p,kBoltBurst,f.damage) && !blastFailedLogged) {
+        if(!edf41c::QuietBlast(f.owner.Obj(),p,kBoltBurst,f.damage) && !blastFailedLogged) {
             blastFailedLogged=true;
             Log("RUNEBLADE R3's burst (GrenadeBullet01) was not made: the bolts do nothing");
         }

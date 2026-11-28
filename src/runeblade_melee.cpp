@@ -8,11 +8,11 @@
 //    the smoothed look +0x1240 (pitch) / +0x1244 (yaw), the trigger +0xD70, frames off the ground +0x1264 (> 0: in the
 //    air), the weapons +0x1950 (count +0x1960; the one in hand has +0x13E set), a weapon's held secondary trigger +0x13C and
 //    its AmmoDamage +0x89C; the arms of the slots from the game status (wequip::ReadEquipped, player 0, class 5).
-//  - What it does: the strikes become area hits (edf41c::Blast: a still GrenadeBullet01 of the strike's radius, owned by the
-//    player, so the kill and its credit are theirs), the velocity is written to +0x6B0, the ether paid (runeblade_ether.h),
+//  - What it does: the strikes become area hits (edf41c::QuietBlast: a still GrenadeBullet01 of the strike's radius, owned
+//    by the player, so the kill and its credit are theirs; its stock explosion not drawn, only our rune: runeblade_fx.h), the velocity is written to +0x6B0, the ether paid (runeblade_ether.h),
 //    the bolts and Firefly's rounds fired as LaserBullet02 (edf41c::Fire).
 //  - Online: the player's machine deals the damage (online_authority.h ShotCounts: a round of a player of this machine counts
-//    here); every strike, ring and bolt goes to every peer (ZWRM), who shows it with damage 0 owned by that player's copy.
+//    here); every strike, ring and bolt goes to every peer (ZWRM), who draws its rune (no bullet there: no damage).
 //  - The effects (runeblade_fx.h): each strike, hit and bolt drawn where it is made or shown, the moments no strike carries
 //    (M2's charge, M4's fall, M5's stance and marks, M1's cuts, R1's rounds) told to the peers as ZWRM cues.
 //  - M3's ring and R3's bolts (runeblade_proj.h): the ring's path is the logic's, its cuts here (each enemy its path passes,
@@ -123,7 +123,7 @@ void* PlayerOfSlot(int slot) noexcept {
 }
 void BlastAt(void* owner,const rb::Hit& h,float damage) noexcept {
     const float at[3]={h.at.x,h.at.y,h.at.z};
-    if(!edf41c::Blast(owner,at,h.radius,damage) && !me.blastFailed) {
+    if(!edf41c::QuietBlast(owner,at,h.radius,damage) && !me.blastFailed) {
         me.blastFailed=true;
         Log("RUNEBLADE the area hit (GrenadeBullet01) was not made: the arms' hits do nothing");
     }
@@ -462,11 +462,7 @@ void __fastcall FrameHook(void* self,void* a,void* b,void* c) noexcept {
 }
 
 // ---- the channel ----
-void ShowGuarded(const rb::Hit& h) noexcept {
-    __try { if(void* owner=PlayerOfSlot(static_cast<int>(h.owner)))BlastAt(owner,h,0.0f); }
-    __except(EXCEPTION_EXECUTE_HANDLER) {}
-    rb::fx::OnHit(h);
-}
+void ShowGuarded(const rb::Hit& h) noexcept { rb::fx::OnHit(h); }
 // A peer's cue (runeblade_melee_net.h Cue): drawn round its player's copy.
 void ShowCue(const zwrb::Msg& m,const void* soldier) noexcept {
     switch(m.cue) {
@@ -576,6 +572,7 @@ bool InstallRuneBladeMelee() noexcept {
     if(!edf::ChainVtableSlot(slot,reinterpret_cast<void*>(&FrameHook),&nextFrame))return false;
     installed=true;
     rb::fx::Install();
+    if(!edf41c::InstallQuietBlasts())Log("RUNEBLADE the quiet area hit is not in: the arms' hits do nothing");
     Log("RUNEBLADE arms in: AssultSoldier frame chained (M1-M5, R2, R3)");
     return true;
 }

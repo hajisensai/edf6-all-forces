@@ -24,7 +24,7 @@
 - 读：位置 +0x90、视角 +0x1240/+0x1244、扳机 +0xD70、离地帧 +0x1264、手中武器（+0x1950 列表中 +0x13E 置位者）、
   副扳机 +0x13C、AmmoDamage +0x89C；槽位武装每 30 帧从游戏状态读（`wequip::ReadEquipped(0,5)` + `ReadRow`）。
 - 写：速度 +0x6B0（冲刺 / 下劈 / 竖劈），以太 +0x308（扣量 / 清空）。
-- 命中：每个 Strike 按点 / 波 / 延迟展开（`Queue`），每点一个 `edf41c::Blast`（静止 GrenadeBullet01，玩家所有，击杀归玩家）；
+- 命中：每个 Strike 按点 / 波 / 延迟展开（`Queue`），每点一个 `edf41c::QuietBlast`（静止 GrenadeBullet01，玩家所有，击杀归玩家，不画原版爆炸）；
   R2 弹与 R3 弹为 LaserBullet02（`edf41c::Fire`，带 custom 节点）。
 
 ## 3. 原版近战的关系
@@ -35,7 +35,7 @@
 ## 4. 联机（plugin_net 通道 "runeblade melee"，magic `ZWRM`，版本 3，定长 96 字节）
 
 - 规则同 online_authority ShotCounts：玩家自己的弹只在本机算伤害。本机出伤害，并广播 strike / ring / bolt 三种消息。
-- 对端：`SenderIsPlayer` 核发送者与玩家引用一致，strike 以伤害 0、属主为该玩家副本重放；ring 在对端按 `RingAt` 绕该玩家副本飞一遍
+- 对端：`SenderIsPlayer` 核发送者与玩家引用一致，strike 只画符文（不生成子弹）；ring 在对端按 `RingAt` 绕该玩家副本飞一遍
   （只显示）；bolt 以伤害 0 开一发。玩家位移由 EDF6Coop 的玩家同步带过去。
 - 版本 2 加 `cue`（只显示：M2 蓄力、M4 下落、M5 架势 / 刻印（带敌人 net 引用）、M1 每刀、R1 射击），见 `runeblade-fx-re.md` §1。
 - 版本 3 加 `seek`（R3 一发光矢：阵位下标、发射点、yaw / pitch、目标敌人 net 引用，可空）与 cue `arrays` / `twin` / `ringReady` / `ringMark`（带敌人引用与到爆裂的帧数）。版本 2 的对端整条拒收（全员同版本）。
@@ -43,7 +43,7 @@
 
 ## 5. 缺口（未做 / 未核实）
 
-1. ~~没有新特效~~：已用 gpufx 形状做了全部 Effect 的特效（`runeblade-fx-re.md` §1）。剩下的问题是 GrenadeBullet01 的原版爆炸外观还在，符文圈叠画在它上面（同文 §4）。
+1. ~~没有新特效~~：已用 gpufx 形状做了全部 Effect 的特效（`runeblade-fx-re.md` §1）。GrenadeBullet01 的原版爆炸外观已由 `edf41c::QuietBlast` 压掉（同文 §4 第 2 条），命中只剩符文圈。
 2. ~~R3 弹不追踪~~：已改为插件驱动的追踪光矢（§6）。
 3. **未实机核实**：+0x6B0 速度单位（按 m/s 推断）、+0x1264 「>0 即在空中」（npc-mobility-re 与 firstperson 笔记说法冲突）、
    +0x13C 为副扳机按住、武器列表下标 = 槽位、`wequip` 只保证 UI 线程（这里在游戏帧线程读）。
