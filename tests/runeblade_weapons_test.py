@@ -36,9 +36,11 @@ for rid, cat in RUNE.items():
 # them, an older one is given them by src/runeblade_melee.cpp GrantRuneBladeArms); M5 is the story's last mission's
 # (acquire 0, GrantRuneBladeArms); the rows whose run time is not in yet: unowned
 check(zw.BY_ID['ZW_RuneCarbine01'].acquire == 1.0 and zw.BY_ID['ZW_RuneRevolver01'].acquire == 1.0, 'R1 / R2 owned')
+# R4's run time is in (src/runeblade_beacon.cpp: the barrage kind ether)
+check(zw.BY_ID['ZW_EtherBeacon01'].acquire == 1.0, 'R4 Ether Barrage Beacon owned')
 for rid in ('ZW_RuneSaber01', 'ZW_RuneLance01', 'ZW_RuneRing01', 'ZW_RuneHammer01', 'ZW_RuneStars01'):
     check(zw.BY_ID[rid].acquire == 1.0, f'{rid}: owned with R1')
-for rid in ('ZW_RuneIai01', 'ZW_EtherBeacon01'):
+for rid in ('ZW_RuneIai01',):
     check(zw.BY_ID[rid].acquire == zw.LOCKED == 0.0, f'{rid}: not owned by a new save')
 melee = (ROOT / 'src' / 'runeblade_melee.cpp').read_text(encoding='utf-8')
 grant = melee[melee.index('const wchar_t* const kFollowCarbine[]'):melee.index('namespace {', melee.index('int GrantRuneBladeArms('))]

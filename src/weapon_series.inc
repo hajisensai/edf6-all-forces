@@ -1707,7 +1707,7 @@ inline constexpr WeaponRowInfo kWeaponRows[]={
     {L"ZW_RuneRevolver01",2125,0,5,501,0,688,2,2,{L"Rune Revolver \"Firefly\"",L"刻印左轮「萤火」",L"刻印左輪「螢火」",L"ルーンリボルバー「蛍火」"}},
     {L"ZW_RuneStars01",2126,0,5,501,0,689,2,2,{L"Rune Array \"Seven Stars\"",L"光阵浮游炮「七星」",L"光陣浮游砲「七星」",L"光陣浮遊砲「七星」"}},
     {L"ZW_SupportNone",2116,0,5,502,0,690,4,2,{L"No Equipment",L"无装备",L"無裝備",L"装備しない"}},
-    {L"ZW_EtherBeacon01",2127,0,5,502,0,691,4,0,{L"Ether Barrage Beacon",L"以太炮击信标",L"以太砲擊信標",L"エーテル砲撃ビーコン"}},
+    {L"ZW_EtherBeacon01",2127,0,5,502,0,691,4,2,{L"Ether Barrage Beacon",L"以太炮击信标",L"以太砲擊信標",L"エーテル砲撃ビーコン"}},
     {L"EDF6VC_E5_ASSULTRIFLE01",1680,1,0,0,0,692,3,0,{L"PA-11",L"ＰＡ－１１",L"ＰＡ－１１",L"ＰＡ－１１"}},
     {L"EDF6VC_E5_EX_A_WEAPON001",1731,1,0,0,100,693,3,0,{L"MA 9 Slade",L"ＭＡ９史莱德",L"ＭＡ９史萊德",L"ＭＡ９スレイド"}},
     {L"EDF6VC_E5_EX_B_WEAPON002",1736,1,0,0,111,693,3,0,{L"MA10 Slade",L"ＭＡ１０史莱德",L"ＭＡ１０史萊德",L"ＭＡ１０スレイド"}},

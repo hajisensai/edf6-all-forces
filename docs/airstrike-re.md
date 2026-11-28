@@ -123,3 +123,15 @@ ShotSpec 格式：`[[..],[..], 发数, 间隔, AmmoClass, 弹速, …, alive, �
 - 抑制 IFC 后，SmokeCandle 弹体 / RadioContact 状态机能否正常结束（列表空 + `+0x16E4 == 0` 才回 idle）。
 - LaserMarkerCallFire（导弹 / 卫星）不走 IFC_Start；它的起点是 0x6A1090 / 0x6A407C，需要单独 hook。
 - 网络联机：RadioContact slot30 0x6A8610 负责网络接收，生成的对象需要同步，否则只有主机可见（L）。
+
+## 10. 以太炮击信标：SmokeCandle 落地点（2026-11-28，`src/runeblade_beacon.cpp`）
+
+- `SmokeCandleBullet01` vtable 0x17A5830，ctor 0x2A5D30，走子弹基类 ctor 0x22E9C0。core 在 `+0x140`，基类初始化 0x231CC0 在 0x231EEF 读 `core+0xA34`（AmmoHitSizeAdjust），所以武器标记在 `bullet+0x140+0xA34`。(H)
+- 状态函数 0x2A9900(bullet, phase)，phase 0 在栈上 `rbp+0x50` 建参数块 P，再调 IFC_Start：(H)
+  - `P+0` / `+8`：owner 的 weak（从 `bullet+0xAE8` / `+0xAF0` 取，经 `__RTDynamicCast` 0x12DA7AA 转成 GameObjectBase）。插件直接读 `bullet+0xAE8` 当 owner（`damagestats.cpp` 也这么读）。
+  - `P+0x10` = `bullet+0xB60`（core+0xA20，AmmoExplosion）；`P+0x14` = `bullet+0xB4C`（core+0xA0C，伤害）。
+  - `P+0x20..0x5F` = 子弹矩阵（`bullet+0x60..0x9F`），所以落点在 `P+0x50`。
+  - 调用点 **0x2A9B62**：前面是 `48 8D 8E D0 18 00 00`（lea rcx,[rsi+0x18D0]，IFC 在 `bullet+0x18D0`）和 `48 8D 55 50`（lea rdx,[rbp+0x50]），本身是 `E8 39 C2 00 00`（call 0x2B5DA0）。
+  - 调用后 `byte [rsi+0x195C] = 1`（IFC+0x8C 激活），`[rsi+0x1954] = [rsi+0x1950]`（IFC+0x84 = IFC+0x80），`[rsi+0x1958] = 0`。phase 1 在 0x2A9BE8 调 IFC_Update 0x2B87A0。
+- 插件做法：用 RedirectCall 把 0x2A9B62 指到 wrapper。wrapper 先调原 IFC_Start，再按标记 7 认出信标，写 `IFC+0x80 = +0x84 = 0`（§7 与 `mission-airstrike-re.md` 的抑制配方，只动这一个调用点）。每台机器都关原版炮击，不改 SGO。只有 owner 是本机玩家的那份才调 `BarrageStart(Kind::ether)`，联机由 BRGS 转给其他机器。（H 静态；实机待验）
+- 待实机：抑制后信标弹和 Weapon_Throw 能否正常回到可再投状态（与 §9 第 3 条是同一个问题）；非 Engineer 身体的 `ReloadType 2` 能否积点。

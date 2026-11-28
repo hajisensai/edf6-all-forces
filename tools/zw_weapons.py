@@ -344,27 +344,27 @@ WEAPONS: tuple[Weapon, ...] = (
     }, {0: ('80', '7'), 5: ('----',), 6: ('1.5',)}, RUNE_COLOR)),
     Weapon('ZW_EtherBeacon01', 502, 'eWeapon006', 'tuned', {
         'SC': ('以太炮击信标', '打出一发信标，后方的大口径以太炮照着信标做一轮大范围炮击。要靠造成伤害积攒点数，次数有限。\n'
-                           '信标落地展开巨大光阵，几秒后天上落下一排光柱。\n\n光柱特效尚未实装，暂为原版炮击；'
+                           '信标落地展开巨大光阵，几秒后天上沿信标飞来的方向落下一排光柱。\n\n'
                            '模型暂用原版信号弹代替。'),
         'CN': ('以太砲擊信標', '打出一發信標，後方的大口徑以太砲照著信標做一輪大範圍砲擊。要靠造成傷害積攢點數，次數有限。\n'
-                           '信標落地展開巨大光陣，幾秒後天上落下一排光柱。\n\n光柱特效尚未實裝，暫為原版砲擊；'
+                           '信標落地展開巨大光陣，幾秒後天上沿信標飛來的方向落下一排光柱。\n\n'
                            '模型暫用原版信號彈代替。'),
         'JA': ('エーテル砲撃ビーコン', 'ビーコンを撃ち込むと、後方の大口径エーテル砲がそこへ広範囲の砲撃を一巡行う。'
                                'ダメージを与えてポイントを貯める必要があり、回数は限られる。\nビーコンが着地すると巨大な光陣が'
-                               '広がり、数秒後に空から光の柱が並んで降る。\n\n光の柱の演出は未実装で、今は原作の砲撃。'
+                               '広がり、数秒後に空からビーコンの飛んだ向きに光の柱が並んで降る。\n\n'
                                'モデルは仮に原作の信号弾を使用。'),
         'EN': ('Ether Barrage Beacon', 'Fire a beacon and the big ether guns behind the lines lay a wide barrage on it. '
                                        'It is paid for with points earned by dealing damage, so it can be used only so '
                                        'often.\nThe beacon spreads a huge rune circle where it lands; seconds later a row '
-                                       'of light pillars falls from the sky.\n\nThe light pillars are not in yet: the '
-                                       "game's own barrage stands in; so does its marker's model."),
+                                       'of light pillars falls from the sky along the way it flew.\n\nThe marker\'s '
+                                       "model is the game's own for now."),
         'KR': ('에테르 포격 비컨', '비컨을 쏘면 후방의 대구경 에테르포가 그곳에 넓은 범위의 포격을 한 차례 가한다. 피해를 주어 '
                                '포인트를 모아야 하며 횟수가 한정된다.\n비컨이 착지하면 거대한 광진이 펼쳐지고, 몇 초 뒤 하늘에서 '
-                               '빛의 기둥이 줄지어 떨어진다.\n\n빛의 기둥 연출은 아직 구현되지 않아 지금은 원작의 포격이다. '
+                               '비컨이 날아온 방향으로 빛의 기둥이 줄지어 떨어진다.\n\n'
                                '모델은 임시로 원작의 신호탄을 사용한다.'),
     }, tune=Tune('SmokeCandleBullet01', {
         'AmmoCount': 1.0, 'ReloadTime': 4000.0, 'AmmoDamage': 1000.0,
-    }, {0: ('1000',), 2: ('4000',)}, (0.6, 0.4, 1.0, 0.5), RUNE_MARKS['beacon']), acquire=LOCKED),
+    }, {0: ('1000',), 2: ('4000',)}, (0.6, 0.4, 1.0, 0.5), RUNE_MARKS['beacon'])),
     Weapon('ZW_V4_OBJ279', 400, NONE_TEMPLATE, 'vehicle', {
         'SC': ('279 工程重型坦克',
                '最重的坦克，开局坐在车里入场。\n130 mm 主炮威力极大、装填很慢；装甲极厚，速度很慢。在废墟里找到完好的 279 并登上它也能解锁。战役推进到中期（通关三分之一）解锁。\n\n模型暂用原版布莱克战车代替。'),

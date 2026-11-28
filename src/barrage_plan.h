@@ -21,10 +21,12 @@ namespace barrage {
 constexpr float kPi=3.14159265358979f;
 constexpr int kFps=60;
 
-// The calls (tools/calls.py brings 'barrage', `barrage` its kind's name: BARRAGE_KINDS, in this order).
-#include "barrage_kind.inc"   // enum class Kind, kKinds, kKindNames (tools/gen_calls.py)
+// The calls (tools/calls.py brings 'barrage', `barrage` its kind's name: BARRAGE_KINDS, in this order), then the kinds a
+// weapon starts (BARRAGE_WEAPON_KINDS: the Rune Blade's Ether Barrage Beacon, src/runeblade_beacon.cpp).
+#include "barrage_kind.inc"   // enum class Kind, kKinds, kBarKinds, kKindNames (tools/gen_calls.py)
 constexpr bool HasOrientedFootprint(int kind) noexcept {
-    return kind==static_cast<int>(Kind::creeping) || kind==static_cast<int>(Kind::mrsi);
+    return kind==static_cast<int>(Kind::creeping) || kind==static_cast<int>(Kind::mrsi) ||
+           kind==static_cast<int>(Kind::ether);
 }
 enum class Path : std::uint8_t { arc, lobDive, cruise };
 
@@ -195,6 +197,7 @@ constexpr KindSpec kSpecs[kKinds]={
     {1600.0f,200.0f,14.0f,45.0f},   // heavy: one 380 mm round
     {4500.0f,560.0f,10.0f,40.0f},   // cruise: one missile low over the ground
     {5000.0f,0.0f,16.0f,70.0f},     // ballistic: one warhead nearly straight down (its time below)
+    {0.0f,900.0f,8.0f,18.0f},       // ether: a row of 8 light pillars straight down from the sky (no launcher site)
 };
 constexpr int kKatyushaRounds=40,kKatyushaGap=4,kGuidedRounds=6,kGuidedGap=20,kThermoRounds=16,kThermoGap=12;
 constexpr int kClusterCarriers=12,kClusterGap=30,kBomblets=12,kCreepLines=8,kCreepPer=8,kCreepGap=90,kMrsiRounds=6;
@@ -205,6 +208,11 @@ constexpr float kMrsiRowSpacing=36.0f,kMrsiColumnSpacing=26.0f;
 constexpr float kGuidedRise=1200.0f,kGuidedReach=200.0f,kCruiseOver=60.0f,kCruisePop=180.0f,kBallisticRise=4500.0f;
 constexpr float kBallisticWarp=1.7f;
 constexpr int kBallisticFlight=16*kFps;
+// The Ether Barrage Beacon (docs/plan-2026-11-28-zero-worldline-gear.md §2.3 R4): the beacon's rune circle opens at the
+// call; kEtherDelay later the first pillar strikes the beacon's point, then one every kEtherGap frames, each kEtherStep
+// further along the heading (from the caller toward the beacon), each falling kEtherDrop straight down.
+constexpr int kEtherPillars=8,kEtherDelay=4*kFps,kEtherGap=9;
+constexpr float kEtherStep=16.0f,kEtherDrop=600.0f;
 static_assert(kClusterCarriers*(1+kBomblets)<=kMaxRounds && kCreepLines*kCreepPer<=kMaxRounds,"rounds fit");
 
 namespace detail {
@@ -391,6 +399,22 @@ int Plan(Kind kind,const Setup& s,Ground ground,Round* out,int cap) noexcept {
             Round* r=add(0,p,0.0f,0.0f,Path::lobDive);
             if(!r)break;
             r->rise=kBallisticRise;r->warp=kBallisticWarp;r->flight=kBallisticFlight;
+            break;
+        }
+        case Kind::ether: {
+            // Each pillar straight down onto its point (no launcher: it leaves kEtherDrop over it), the row walking away
+            // from the caller from the beacon on.
+            const int flight=detail::Frames(kEtherDrop,spec.speed);
+            for(int i=0;i<kEtherPillars && n<cap;++i) {
+                const float along=static_cast<float>(i)*kEtherStep;
+                Round& r=out[n++];
+                r=Round{};
+                onGround(s.target[0]+fwd[0]*along,s.target[2]+fwd[2]*along,r.to);
+                r.from[0]=r.to[0];r.from[1]=r.to[1]+kEtherDrop;r.from[2]=r.to[2];
+                r.path=Path::arc;r.rise=0.0f;r.flight=flight;
+                r.launch=kEtherDelay+i*kEtherGap-flight;
+                r.size=spec.size;r.blast=spec.blast;
+            }
             break;
         }
         case Kind::count: break;

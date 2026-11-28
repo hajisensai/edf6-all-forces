@@ -176,13 +176,13 @@ int main() {
     Check(SupportAirCallPt(kCallCount)==0 && SupportAirCallPt(-1)==0,"no pt past the flown supports");
 
     // ---- The strikes (kStrikes): the barrages in barrage_plan.h's order, then the ultimate, then the black hole ----
-    Check(SupportStrikeCount()==barrage::kKinds+2,"the barrages, the ultimate and the black hole");
-    for(int k=0;k<barrage::kKinds;++k)Check(SupportStrikeBarrage(k)==k && kStrikes[k].kind==StrikeKind::barrage,"barrage k is kind k");
-    Check(SupportStrikeBarrage(barrage::kKinds)==-1 && !std::wcscmp(SupportStrikeKey(barrage::kKinds),L"ULTIMATE"),"the ultimate after them");
-    Check(SupportStrikeUltimate(barrage::kKinds) && !SupportStrikeBlackhole(barrage::kKinds),"the ultimate is the ultimate");
-    Check(SupportStrikeBarrage(barrage::kKinds+1)==-1 && SupportStrikeBlackhole(barrage::kKinds+1) && !SupportStrikeUltimate(barrage::kKinds+1) &&
-          !std::wcscmp(SupportStrikeKey(barrage::kKinds+1),L"BLACKHOLE"),"the black hole last");
-    for(int k=0;k<barrage::kKinds;++k)Check(!SupportStrikeUltimate(k) && !SupportStrikeBlackhole(k),"a barrage is neither");
+    Check(SupportStrikeCount()==barrage::kBarKinds+2,"the barrages, the ultimate and the black hole");
+    for(int k=0;k<barrage::kBarKinds;++k)Check(SupportStrikeBarrage(k)==k && kStrikes[k].kind==StrikeKind::barrage,"barrage k is kind k");
+    Check(SupportStrikeBarrage(barrage::kBarKinds)==-1 && !std::wcscmp(SupportStrikeKey(barrage::kBarKinds),L"ULTIMATE"),"the ultimate after them");
+    Check(SupportStrikeUltimate(barrage::kBarKinds) && !SupportStrikeBlackhole(barrage::kBarKinds),"the ultimate is the ultimate");
+    Check(SupportStrikeBarrage(barrage::kBarKinds+1)==-1 && SupportStrikeBlackhole(barrage::kBarKinds+1) && !SupportStrikeUltimate(barrage::kBarKinds+1) &&
+          !std::wcscmp(SupportStrikeKey(barrage::kBarKinds+1),L"BLACKHOLE"),"the black hole last");
+    for(int k=0;k<barrage::kBarKinds;++k)Check(!SupportStrikeUltimate(k) && !SupportStrikeBlackhole(k),"a barrage is neither");
     Check(!SupportStrikeUltimate(-1) && !SupportStrikeBlackhole(SupportStrikeCount()),"neither out of the strikes");
     for(int k=0;k<SupportStrikeCount();++k)
         Check(SupportStrikePt(k)>0 && SupportStrikeKey(k) && SupportStrikeName(k)[0] && kStrikes[k].damage>0,"a strike's key, name, pt, damage");

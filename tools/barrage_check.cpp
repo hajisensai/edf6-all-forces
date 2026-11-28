@@ -5,7 +5,7 @@
 //  - the curves: each round leaves its launcher and reaches its point, no jump between frames, shells over their chord;
 //  - each kind's shape: the MRSI's shells land in one frame, the creeping barrage's lines a gap apart walking along the
 //    heading, the cluster's bomblets leave their carrier where and when it splits 260 m up, the guided rockets and the
-//    ballistic warhead come straight down, the cruise missile clears a hill on its way;
+//    ballistic warhead come straight down, the cruise missile clears a hill on its way, the ether pillars fall in a row;
 //  - the launchers stay inside the physics world near its edge.
 //
 //   cmake --build build --target barrage_check && build\barrage_check.exe        exit code 0: every check passed
@@ -42,7 +42,7 @@ int PlanOf(Kind k,const Setup& s,Round* out) { return Plan(k,s,Ground,out,kMaxRo
 void Counts() {
     Round r[kMaxRounds];
     const int want[kKinds]={kKatyushaRounds,kGuidedRounds,kThermoRounds,kClusterCarriers*(1+kBomblets),kCreepLines*kCreepPer,
-                            kMrsiRounds,1,1,1};
+                            kMrsiRounds,1,1,1,kEtherPillars};
     bool ok=true,early=false;
     for(int k=0;k<kKinds;++k) {
         const int n=PlanOf(static_cast<Kind>(k),At(0,0,7),r);
@@ -178,6 +178,16 @@ void Shapes() {
     }
     Check(clears,"cruise: low over the ground, over the hill on its way");
     Check(n==1 && steep(r[0],0.6f),"cruise: it dives onto its point");
+
+    n=PlanOf(Kind::ether,At(0,0,3),r);
+    bool row=n==kEtherPillars;
+    for(int i=0;i<n && row;++i) {
+        if(!steep(r[i],50.0f) || std::fabs(r[i].from[0]-r[i].to[0])>0.01f || std::fabs(r[i].from[2]-r[i].to[2])>0.01f)row=false;
+        if(std::fabs(r[i].to[2]-static_cast<float>(i)*kEtherStep)>0.01f || std::fabs(r[i].to[0])>0.01f)row=false;
+        if(r[i].launch+r[i].flight!=kEtherDelay+i*kEtherGap)row=false;
+        if(std::fabs(r[i].to[1]-Ground(r[i].to[0],r[i].to[2],0.0f))>0.01f)row=false;
+    }
+    Check(row,"ether: a row of pillars straight down, a step apart along the heading, a gap apart after the delay");
 }
 
 void Edge() {
