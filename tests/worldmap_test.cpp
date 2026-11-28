@@ -544,6 +544,69 @@ void MissionList() {
     Expect(ml::Wrap(nullptr,100.f,20.f,ws,wl,8,&more)==0 && ml::Wrap(L"",100.f,20.f,ws,wl,8,&more)==0,"no text: no lines");
 }
 
+// The stacked list (worldmap_logic.h §12.4): a gathered marker's missions in order, beside it inside the map area, never
+// over it nor the chosen marker, its rows hit and stepped, following its group and going when the group splits.
+void Stacked() {
+    const int place[]={7,3,9,7,-1,9,3};
+    const int state[]={0,3,2,1,1,0,3};
+    const Pixel at[]={{300.f,300.f},{900.f,300.f},{320.f,310.f},{300.f,300.f},{0.f,0.f},{320.f,310.f},{900.f,300.f}};
+    Marker marks[7];
+    Group groups[7];
+    int used[7];
+    const int n=Gather(place,state,at,7,false,marks,groups,7,used);
+    int rows[7];
+    const int g=marks[0].group;
+    const int count=StackEntries(marks,state,7,g,rows,7);
+    Expect(count==4 && rows[0]==3 && rows[1]==2 && rows[2]==5 && rows[3]==0,
+           "a stack's rows: open, branch, then cleared (the latest first)");
+    Expect(StackEntries(marks,state,7,-1,rows,7)==0 && StackEntries(marks,state,7,g,rows,2)==2,"no group: none; capacity kept");
+    const StackBox area{0.f,0.f,1200.f,800.f};
+    const Pixel none{-1.f,-1.f};
+    // Beside the marker (right first), inside the area, not over it.
+    StackBox b=StackPlace(Pixel{300.f,300.f},kGroupRadius,4,area,none,0.f);
+    Expect(b.x0>=300.f+kGroupRadius && Near(b.x1-b.x0,kStackW) && Near(b.y1-b.y0,StackHeight(4)) &&
+           Near((b.y0+b.y1)*0.5f,300.f),"right of the marker, centred on it");
+    b=StackPlace(Pixel{1180.f,300.f},kGroupRadius,4,area,none,0.f);
+    Expect(b.x1<=1180.f-kGroupRadius && b.x0>=area.x0,"at the right edge: on the left");
+    b=StackPlace(Pixel{600.f,10.f},kGroupRadius,4,area,none,0.f);
+    Expect(b.y0>=area.y0 && b.y1<=area.y1 && !DiscMeets(b,Pixel{600.f,10.f},kGroupRadius),"at the top edge: moved inside, clear of it");
+    // The chosen marker to its right: the list goes elsewhere.
+    b=StackPlace(Pixel{300.f,300.f},kGroupRadius,4,area,Pixel{500.f,300.f},kPinRadius);
+    Expect(!DiscMeets(b,Pixel{300.f,300.f},kGroupRadius) && !DiscMeets(b,Pixel{500.f,300.f},kPinRadius),
+           "neither its marker nor the chosen one covered");
+    bool inside=true,clear=true;
+    for(float y=20.f;y<800.f;y+=37.f)
+        for(float x=20.f;x<1200.f;x+=41.f) {
+            const StackBox s=StackPlace(Pixel{x,y},kGroupRadius,9,area,none,0.f);
+            inside=inside && s.x0>=area.x0 && s.x1<=area.x1 && s.y0>=area.y0 && s.y1<=area.y1;
+            clear=clear && !DiscMeets(s,Pixel{x,y},kGroupRadius);
+        }
+    Expect(inside && clear,"anywhere on the map: inside the area, never over its marker");
+    // Rows: shown at most kStackRows, scrolled to the cursor; hit; stepped.
+    Expect(StackShown(3)==3 && StackShown(20)==kStackRows && StackShown(0)==0,"rows shown");
+    Expect(StackFirst(0,20,5)==0 && StackFirst(12,20,0)==12-kStackRows+1 && StackFirst(-1,20,30)==20-kStackRows &&
+           StackFirst(2,3,1)==0,"scrolled to keep the cursor's row in view");
+    b=StackBox{100.f,100.f,100.f+kStackW,100.f+StackHeight(4)};
+    Expect(StackRowAt(b,4,0,150.f,100.f+kStackHead+kStackRowH*1.5f)==1 && StackRowAt(b,4,0,150.f,110.f)==-1 &&
+           StackRowAt(b,4,0,50.f,200.f)==-1 && StackRowAt(b,4,0,150.f,b.y1-2.f)==-1,"a row hit; the head, outside, the foot: none");
+    Expect(StackRowAt(b,20,5,150.f,100.f+kStackHead+2.f)==5,"a scrolled list's first row");
+    Expect(StackStep(-1,1,4)==0 && StackStep(-1,-1,4)==3 && StackStep(3,1,4)==3 && StackStep(0,-1,4)==0 &&
+           StackStep(1,1,4)==2 && StackStep(0,1,0)==-1,"stepped without wrapping");
+    // Following its group: kept while gathered and on the map; gone split, spread, off the map.
+    Expect(StackGroup(marks,groups,n,7,3,area)==g,"its anchor's gathered group");
+    Expect(StackGroup(marks,groups,n,7,4,area)<0 && StackGroup(marks,groups,n,7,-1,area)<0,"an anchor off the map: none");
+    Expect(StackGroup(marks,groups,n,7,3,StackBox{500.f,0.f,1200.f,800.f})<0,"its group off the map area: gone");
+    Group other[7];
+    Marker otherMarks[7];
+    const int m=Gather(place,state,at,7,true,otherMarks,other,7,used);
+    Expect(StackGroup(otherMarks,other,m,7,3,area)<0,"spread (zoomed in at ExpandZoom): gone");
+    const Pixel apart[]={{300.f,300.f},{900.f,300.f},{600.f,310.f},{300.f,300.f},{0.f,0.f},{600.f,310.f},{900.f,300.f}};
+    const int k=Gather(place,state,apart,7,false,otherMarks,other,7,used);
+    const int gk=StackGroup(otherMarks,other,k,7,3,area);
+    Expect(gk>=0 && other[gk].count==2 && StackEntries(otherMarks,state,7,gk,rows,7)==2,
+           "split in two: it follows its anchor's half, its rows re-read");
+}
+
 int main() {
     Table();
     Projection();
@@ -559,6 +622,7 @@ int main() {
     Routes2();
     Sliding();
     MissionList();
+    Stacked();
     std::printf("%d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }

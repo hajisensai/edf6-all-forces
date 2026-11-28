@@ -498,7 +498,8 @@ inline constexpr float kPinRadius=13.f;
 // several always are); clicking it zooms in until it splits (SplitZoom). From ExpandZoom on every mission is its own
 // marker: a group (a place's missions, and places too near to tell apart: Tokyo's are a few px apart even at the deepest
 // zoom) laid out on a golden-angle spiral round its centre in screen pixels, each mission on the free slot nearest its
-// own place, groups whose spirals would touch laid out as one. No list pops up over a marker.
+// own place, groups whose spirals would touch laid out as one. A gathered marker also opens its list (the stacked list
+// below: its missions as rows beside it, docs/worldmap-select-re.md §12.4); zooming in still splits it.
 inline constexpr float kGatherGap=44.f;    // gathered markers' centres nearer than this: one marker
 inline constexpr float kSpreadStep=16.f;   // spiral slot k at kSpreadStep * sqrt(k + 0.5) px from the centre
 inline constexpr float kSpreadPin=11.f;    // a spread marker's radius with its border
@@ -629,6 +630,91 @@ inline bool RouteClear(Pixel a,Pixel b,float radius,float* cut) noexcept {
     if(!(len>=4.f*radius)){*cut=0.f;return false;}
     *cut=radius/len;
     return true;
+}
+
+// --- The stacked list: a gathered marker's missions as rows beside it (src/worldmap.cpp Stack; docs/worldmap-select-re.md §12.4) ---
+// Opened on a gathered marker (a click, Space / L3 on the cursor's), it lists the group's missions in StackEntries'
+// order in the stock window skin, beside the marker: to its right, else left, below, above, kept inside the map area
+// and never over the marker it belongs to nor the chosen one (StackPlace). Its rows are the cursor's own: a row picked
+// moves the left list and the right column; the left list's cursor moved off its missions closes it. It follows its
+// group as the view moves and zooms (StackGroup: the group holding its anchor mission), and goes when that group is
+// no longer a gathered one (split to one, spread at ExpandZoom) or is off the map area.
+inline constexpr int kStackRows=7;   // rows shown at once (more: scrolled to keep the cursor's in view)
+inline constexpr float kStackW=360.f,kStackHead=44.f,kStackRowH=40.f,kStackPad=12.f,kStackGap=10.f;
+struct StackBox { float x0,y0,x1,y1; };
+inline bool InStack(const StackBox& b,float x,float y) noexcept { return x>=b.x0 && x<b.x1 && y>=b.y0 && y<b.y1; }
+// Whether a disc (centre c, radius r) and the box share any point.
+inline bool DiscMeets(const StackBox& b,Pixel c,float r) noexcept {
+    const float x=c.x<b.x0 ? b.x0 : c.x>b.x1 ? b.x1 : c.x,y=c.y<b.y0 ? b.y0 : c.y>b.y1 ? b.y1 : c.y;
+    const float dx=c.x-x,dy=c.y-y;
+    return dx*dx+dy*dy<r*r;
+}
+// Group `group`'s missions (of the `n` entries' markers) in list order: by StateRank (open / branch, cleared, locked),
+// the latest cleared first, else the list's order (BetterLead); how many (at most `capacity`).
+inline int StackEntries(const Marker* marks,const int* state,int n,int group,int* out,int capacity) noexcept {
+    int count=0;
+    for(int i=0;i<n && count<capacity;++i) {
+        if(group<0 || marks[i].group!=group)continue;
+        int k=count++;
+        while(k>0 && BetterLead(i,out[k-1],state)){out[k]=out[k-1];--k;}
+        out[k]=i;
+    }
+    return count;
+}
+inline int StackShown(int count) noexcept { return count<kStackRows ? (count>0 ? count : 0) : kStackRows; }
+inline float StackHeight(int count) noexcept { return kStackHead+kStackRowH*static_cast<float>(StackShown(count))+kStackPad; }
+// Where the list of `count` rows goes for the marker at `at` (radius `radius`) inside `area`: the first of right, left,
+// below, above (each kStackGap off the marker, then moved inside the area) that leaves the marker and the chosen one
+// (`avoid`, radius `avoidR`; avoidR <= 0: none) uncovered; none does: the one covering the least of them (right first).
+inline StackBox StackPlace(Pixel at,float radius,int count,const StackBox& area,Pixel avoid,float avoidR) noexcept {
+    const float w=kStackW,h=StackHeight(count),off=radius+kStackGap;
+    const StackBox tries[4]={{at.x+off,at.y-h*0.5f,at.x+off+w,at.y+h*0.5f},
+                             {at.x-off-w,at.y-h*0.5f,at.x-off,at.y+h*0.5f},
+                             {at.x-w*0.5f,at.y+off,at.x+w*0.5f,at.y+off+h},
+                             {at.x-w*0.5f,at.y-off-h,at.x+w*0.5f,at.y-off}};
+    StackBox best{};
+    int bestHits=4;
+    for(StackBox b:tries) {
+        auto shift=[](float& lo,float& hi,float min,float max) {
+            if(hi>max){lo-=hi-max;hi=max;}
+            if(lo<min){hi+=min-lo;lo=min;}
+        };
+        shift(b.x0,b.x1,area.x0,area.x1);
+        shift(b.y0,b.y1,area.y0,area.y1);
+        const int hits=(DiscMeets(b,at,radius) ? 2 : 0)+(avoidR>0.f && DiscMeets(b,avoid,avoidR) ? 1 : 0);
+        if(hits==0)return b;
+        if(hits<bestHits){bestHits=hits;best=b;}
+    }
+    return best;
+}
+// The first row shown so that row `cursor` (-1: none) is (from `first`, kept inside 0..count - shown).
+inline int StackFirst(int cursor,int count,int first) noexcept {
+    const int shown=StackShown(count);
+    if(cursor>=0 && cursor<first)first=cursor;
+    if(cursor>=0 && cursor>=first+shown)first=cursor-shown+1;
+    if(first>count-shown)first=count-shown;
+    return first>0 ? first : 0;
+}
+// The row (0..count - 1) at (x, y) of the list at `b` scrolled to `first`; -1 none (its head, its foot, outside).
+inline int StackRowAt(const StackBox& b,int count,int first,float x,float y) noexcept {
+    if(!InStack(b,x,y) || y<b.y0+kStackHead)return -1;
+    const int r=static_cast<int>((y-b.y0-kStackHead)/kStackRowH);
+    return r<StackShown(count) && first+r<count ? first+r : -1;
+}
+// Row `cursor` stepped by `step` (no wrap); from none (-1): down to the first, up to the last.
+inline int StackStep(int cursor,int step,int count) noexcept {
+    if(count<=0)return -1;
+    if(cursor<0)return step<0 ? count-1 : 0;
+    const int c=cursor+step;
+    return c<0 ? 0 : c>=count ? count-1 : c;
+}
+// The list's group after a layout: the gathered group (more than one, not spread) holding its anchor mission, its
+// centre inside `area`; -1: the list goes.
+inline int StackGroup(const Marker* marks,const Group* groups,int groupCount,int n,int anchor,const StackBox& area) noexcept {
+    if(anchor<0 || anchor>=n)return -1;
+    const int g=marks[anchor].group;
+    if(g<0 || g>=groupCount || groups[g].spread || groups[g].count<2)return -1;
+    return InStack(area,groups[g].at.x,groups[g].at.y) ? g : -1;
 }
 
 // --- 出击 with a preset (src/worldmap.cpp) ---

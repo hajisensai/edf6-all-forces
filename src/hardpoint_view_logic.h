@@ -164,16 +164,13 @@ public:
     }
     void Build(ar::Layer* base) const noexcept override {
         ar::Layer& b=*base;
-        const skin::Rect screen{0,0,skin::kWidth,skin::kHeight};
         skin::Rect hole{};
         const bool shown=Hole(&hole);
         if(shown){
-            skin::DiamondsAround(&b.quads,screen,hole);
             skin::PanelAround(&b.quads,geo::kView3D,hole);
             b.hole=hole;
             b.holeQuads=b.quads.n;
         }else{
-            skin::Diamonds(&b.quads,screen);
             skin::Panel(&b.quads,geo::kView3D);
         }
         wchar_t path[ar::kTextMost]{};
@@ -372,7 +369,7 @@ private:
             b.Say(hudtext::Tr(caption),x,v.y0+10,22,caption==Tx::armoryHpOnModel ? skin::kText : skin::kTextDim,
                   ar::Align::left,false,w);
         if(shown){
-            detail::Frame(&b.quads,geo::kHole,skin::kCellEdge);
+            detail::Frame(&b.quads,geo::kHole,skin::CellEdge());
             static constexpr Tx kCams[rp::kCameraPresetCount]={Tx::spCamFree,Tx::spCamFront,Tx::spCamSide,Tx::spCamTop,
                                                                Tx::spCamClose};
             for(int c=0;c<rp::kCameraPresetCount;++c){
@@ -388,7 +385,7 @@ private:
         const bool mech=rm::IsMech(u);
         for(int k=0;k<spots;++k){
             const bool sel=region_>=1 && at.kind==(mech ? It::mech : It::pylon) && at.row==s[k].row;
-            const std::uint32_t c=sel ? skin::kCursor : skin::kCellEdge;
+            const std::uint32_t c=sel ? skin::kCursor : skin::CellEdge();
             const skin::Rect& r=s[k].box;
             if(s[k].anchored){
                 const float ex=r.x0<(geo::kHole.x0+geo::kHole.x1)*0.5f ? r.x1 : r.x0;
@@ -421,10 +418,10 @@ private:
         const bool over=mass>budget;
         b.Say(t,p.x0+20,p.y0+16,22,over ? ar::kStatusWarn : skin::kText,ar::Align::left,true,p.W()-40);
         const skin::Rect bar{p.x0+20,p.y0+62,p.x1-20,p.y0+90};
-        b.quads.Box(bar,skin::kCell);
+        b.quads.Box(bar,skin::CellFill());
         const float f=mass<=0 ? 0.f : mass>=budget ? 1.f : static_cast<float>(mass)/static_cast<float>(budget);
         if(f>0)b.quads.Box(skin::Rect{bar.x0,bar.y0,bar.x0+bar.W()*f,bar.y1},over ? ar::kStatusWarn : skin::kCursor);
-        detail::Frame(&b.quads,bar,skin::kCellEdge);
+        detail::Frame(&b.quads,bar,skin::CellEdge());
     }
     ItemRef ItemAt(const rm::Unit& u) const noexcept { return VehicleEdit::ItemOf(u,pos_.item); }
     void DrawDetails(ar::Layer& b,const rm::Unit& u) const noexcept {

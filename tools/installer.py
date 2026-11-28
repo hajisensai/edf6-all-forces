@@ -702,6 +702,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     import make_xm_maps
     import worldmap_pack
     import edf41_menu_bg
+    import ui_skin
     import edf41_sounds
     import edf5_dlc
     import make_katyusha
@@ -955,6 +956,13 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for why in skipped_bg:
         print(tr('  跳过 4.1 本部背景', '  Skipped the 4.1 HQ background'), why)
+    print(tr('原版界面贴图（插件的整备 / 选关界面用原版窗口、按钮、光标）……',
+             'The stock UI textures (the plugin\'s armory / mission select screens use the stock windows, buttons, cursor)...'))
+    written_skin, skipped_skin = ui_skin.install(game)
+    for path in written_skin:
+        print(tr('写入', 'Writing'), path)
+    for why in skipped_skin:
+        print(tr('  跳过原版界面贴图', '  Skipped the stock UI textures'), why)
     install_autoturret(game, *turret)
     # Mutable stock SGOs are read after every primary writer, outside the expensive model cache.
     # AutoTurret's SGOs were redirected before its own manifest write; never layer another hash over them.
@@ -1097,6 +1105,7 @@ def uninstall(game: str) -> None:
     import make_xm_maps
     import worldmap_pack
     import edf41_menu_bg
+    import ui_skin
     import edf41_sounds
     import edf5_dlc
     import make_katyusha
@@ -1156,7 +1165,7 @@ def uninstall(game: str) -> None:
         remove_autoturret(game)
         import menu_preview
         import support_loadout
-        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, edf41_maps.remove, make_xm_maps.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, edf5_dlc.remove,
+        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, edf41_maps.remove, make_xm_maps.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
                        make_sub.remove, make_jets.remove):
             deleted, kept = remove(game)
             for path in deleted:

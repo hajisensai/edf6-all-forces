@@ -117,16 +117,13 @@ public:
     void Build(Layer* base) const noexcept override {
         Layer& b=*base;
         const look::Texts* t=Texts();
-        const skin::Rect screen{0,0,skin::kWidth,skin::kHeight};
         skin::Rect hole{};
         const bool shown=Hole(&hole);
         if(shown){
-            skin::DiamondsAround(&b.quads,screen,hole);
             skin::PanelAround(&b.quads,geo::kView3D,hole);
             b.hole=hole;
             b.holeQuads=b.quads.n;
         }else{
-            skin::Diamonds(&b.quads,screen);
             skin::Panel(&b.quads,geo::kView3D);
         }
         skin::Panel(&b.quads,geo::kList);

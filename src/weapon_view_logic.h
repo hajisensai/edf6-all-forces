@@ -181,15 +181,12 @@ public:
     void Build(Layer* base) const noexcept override {
         Layer& b=*base;
         const wpage::Texts& t=*page_->Words();
-        const skin::Rect screen{0,0,skin::kWidth,skin::kHeight};
         skin::Rect hole{};
         if(Hole(&hole)){
-            skin::DiamondsAround(&b.quads,screen,hole);
             skin::PanelAround(&b.quads,geo::kPreviewPanel,hole);
             b.hole=hole;
             b.holeQuads=b.quads.n;
         }else{
-            skin::Diamonds(&b.quads,screen);
             skin::Panel(&b.quads,geo::kPreviewPanel);
             if(preview_)b.Say(t.previewOther,(geo::kPreviewPanel.x0+geo::kPreviewPanel.x1)/2,
                   (geo::kPreviewPanel.y0+geo::kPreviewPanel.y1)/2-14,24,skin::kTextDim,Align::centre,false,
@@ -414,12 +411,11 @@ private:
         const bool series=ln->kind==wlist::LineKind::series;
         const bool same=!series && ln->verdict==wlist::Verdict::same;
         const bool can=series || ln->verdict==wlist::Verdict::ok;
-        if(can)b.quads.Box(geo::kEquip,skin::kCursor);
-        else skin::Cell(&b.quads,geo::kEquip);
+        skin::Button(&b.quads,geo::kEquip,can ? uiskin::State::focus : uiskin::State::disable);
         if(series)CopyText(text,kTextMost,ln->expanded ? t.collapse : t.expand);
         else if(same)CopyText(text,kTextMost,words_->equipped);
         else std::swprintf(text,kTextMost,words_->equipTo,slotName);
-        b.Say(text,(geo::kEquip.x0+geo::kEquip.x1)/2,geo::kEquip.y0+14,24,can ? skin::kTextDark : skin::kTextDim,
+        b.Say(text,(geo::kEquip.x0+geo::kEquip.x1)/2,geo::kEquip.y0+14,24,can ? skin::kText : skin::kTextDim,
               Align::centre,true,geo::kEquip.W()-24);
     }
 };

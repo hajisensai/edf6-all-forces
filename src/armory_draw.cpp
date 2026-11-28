@@ -7,14 +7,19 @@ namespace {
 uitext::Align ToText(Align a) noexcept {
     return a==Align::centre ? uitext::Align::centre : a==Align::right ? uitext::Align::right : uitext::Align::left;
 }
-void PaintQuads(uigpu::Painter& paint,const Layer& layer,int from,int to) noexcept {
+// A flat quad as its colours; a stock piece as its texture's part (nothing when the skin file is missing: ui_skin.h).
+void PaintQuads(uigpu::Painter& paint,uitext::Labels& labels,const Layer& layer,int from,int to) noexcept {
     for(int i=from;i<to && i<layer.quads.n;++i) {
         const skin::Quad& q=layer.quads.q[i];
-        paint.QuadColours(q.xy,q.argb);
+        if(q.piece==uiskin::Piece::none){paint.QuadColours(q.xy,q.argb);continue;}
+        ID3D11ShaderResourceView* const t=labels.Skin(paint,uiskin::TextureIndex(q.piece,q.set));
+        if(t)paint.Image(t,q.xy[0][0],q.xy[0][1],q.xy[3][0],q.xy[3][1],q.uv[0],q.uv[1],q.uv[2],q.uv[3],q.argb[0]);
     }
 }
-void PaintChrome(uigpu::Painter& paint,uitext::Labels& labels,const Chrome& c,hudtext::Lang lang,unsigned frame) noexcept {
-    const uichrome::Canvas canvas{paint,labels,lang,frame};
+void PaintChrome(uigpu::Painter& paint,uitext::Labels& labels,const Chrome& c,int set,hudtext::Lang lang,
+                 unsigned frame) noexcept {
+    uichrome::Canvas canvas{paint,labels,lang,frame};
+    canvas.set=set;
     if(c.top)uichrome::DrawTopBar(canvas,c.title,c.subtitle,c.right,c.kind);
     if(c.bottom) {
         uichrome::Key keys[uichrome::kMostKeys];
@@ -37,7 +42,7 @@ void Paint(uigpu::Painter& paint,uitext::Labels& labels,const View& view,hudtext
             for(const skin::Rect& b:bands) {
                 if(b.W()<=0 || b.H()<=0)continue;
                 paint.Clip(b.x0,b.y0,b.x1,b.y1);
-                PaintQuads(paint,layer,0,layer.holeQuads);
+                PaintQuads(paint,labels,layer,0,layer.holeQuads);
             }
             paint.Unclip();
             from=layer.holeQuads;
@@ -45,11 +50,11 @@ void Paint(uigpu::Painter& paint,uitext::Labels& labels,const View& view,hudtext
         if(&layer==&view.layer[0] && (view.chrome.top || view.chrome.bottom)) {
             // the bars over the background (quads [0, at)), under what sits on them
             const int at=view.chrome.at>from ? view.chrome.at : from;
-            PaintQuads(paint,layer,from,at);
-            PaintChrome(paint,labels,view.chrome,lang,frame);
+            PaintQuads(paint,labels,layer,from,at);
+            PaintChrome(paint,labels,view.chrome,view.theme.set,lang,frame);
             from=at;
         }
-        PaintQuads(paint,layer,from,layer.quads.n);
+        PaintQuads(paint,labels,layer,from,layer.quads.n);
         // the texts that yield last: what the others drew first (their drawn edges, Text::yieldTo)
         static Edge drawn[Layer::kTextMost];   // render thread only
         for(int pass=0;pass<2;++pass)

@@ -1,6 +1,7 @@
-// 整备 screen skin (src/armory_skin.h), offline: the design's colours, every element's quads well formed (a strip's two
-// triangles on opposite sides of their shared edge, so no bow-tie), inside the screen, the diamond background tiling a
-// 45-degree checker of the two browns at 84 units.
+// 整备 screen skin (src/armory_skin.h), offline: the stock pieces as textured slices of the current colour set (a window,
+// a button per state, the cursor, a cell), inside their rectangles; a window round the 3D view's hole never over it;
+// the polygon clip the hole uses; flat quads well formed (a strip's two triangles on opposite sides of their shared
+// edge, so no bow-tie).
 #include "../src/armory_skin.h"
 #include <cmath>
 #include <cstdio>
@@ -13,171 +14,126 @@ void Check(bool ok,const char* why) {
     if(!ok){std::fprintf(stderr,"FAIL %s\n",why);std::exit(1);}
 }
 using namespace crew::armory::skin;
+namespace us=crew::uiskin;
 
 double Side(const float* a,const float* b,const float* p) {
     return (static_cast<double>(b[0])-a[0])*(static_cast<double>(p[1])-a[1])-
            (static_cast<double>(b[1])-a[1])*(static_cast<double>(p[0])-a[0]);
 }
-// Corners 0 and 3 on opposite sides of the diagonal 1-2 (or on it: a triangle), so the strip covers one shape.
 bool WellFormed(const Quad& q) {
     const double s0=Side(q.xy[1],q.xy[2],q.xy[0]), s3=Side(q.xy[1],q.xy[2],q.xy[3]);
     return s0*s3<=0.0;
 }
-bool Inside(const Quad& q,float x0,float y0,float x1,float y1) {
+bool Inside(const Quad& q,const Rect& r) {
     for(const auto& p:q.xy)
-        if(p[0]<x0-0.01f || p[0]>x1+0.01f || p[1]<y0-0.01f || p[1]>y1+0.01f) return false;
+        if(p[0]<r.x0-0.01f || p[0]>r.x1+0.01f || p[1]<r.y0-0.01f || p[1]>r.y1+0.01f)return false;
     return true;
 }
-bool Uses(const Quads& qs,std::uint32_t c) {
-    for(int i=0;i<qs.n;++i)
-        for(std::uint32_t a:qs.q[i].argb)
-            if(a==c) return true;
-    return false;
-}
-void AllWellFormed(const Quads& qs,const char* what) {
-    Check(qs.dropped==0,what);
-    for(int i=0;i<qs.n;++i) Check(WellFormed(qs.q[i]),what);
-}
-// Point in a quad drawn as a strip (either triangle).
-bool InTriangle(const float* a,const float* b,const float* c,float x,float y) {
-    const float p[2]{x,y};
-    const double d1=Side(a,b,p), d2=Side(b,c,p), d3=Side(c,a,p);
-    const bool neg=d1<0 || d2<0 || d3<0, pos=d1>0 || d2>0 || d3>0;
-    return !(neg && pos);
-}
+float Area(const Quad& q) { return (q.xy[3][0]-q.xy[0][0])*(q.xy[3][1]-q.xy[0][1]); }
 bool Covers(const Quad& q,float x,float y) {
-    return InTriangle(q.xy[0],q.xy[1],q.xy[2],x,y) || InTriangle(q.xy[1],q.xy[2],q.xy[3],x,y);
+    return x>q.xy[0][0] && x<q.xy[3][0] && y>q.xy[0][1] && y<q.xy[3][1];
 }
 }  // namespace
 
 int main() {
-    // design colours
-    Check(kCursor==0xFFF07A10u,"cursor orange #F07A10");
-    Check(kDiamondLight==0xFF423C29u && kDiamondDark==0xFF332E1Eu,"diamond browns #423C29 / #332E1E");
-    Check(kDiamondPeriod==84.0f,"diamonds every 84 units");
+    Check(kCursor==us::kCursorBar,"the cursor's orange is the stock bar's");
+    Check(TextOn(true)==kText && TextOn(false)==kText,"the stock buttons take light text in every state");
 
-    // bars
-    {
-        Quads q;
-        Bar(&q,Rect{60,24,1860,92});
-        Bar(&q,Rect{60,992,1860,1044});
-        AllWellFormed(q,"bar quads well formed");
-        Check(Uses(q,kBarTop) && Uses(q,kBarBottom) && Uses(q,kBarCap),"bar: tan gradient and dark caps");
-        for(int i=0;i<q.n;++i) Check(Inside(q.q[i],0,0,kWidth,kHeight),"bar inside the screen");
-    }
-    // diamond background: the quads draw exactly DiamondAt's checker
-    {
-        Quads q;
-        const Rect all{0,0,kWidth,kHeight};
-        Diamonds(&q,all);
-        AllWellFormed(q,"diamond quads well formed");
-        Check(q.n>1+23*13,"a diamond per 84-unit cell over the screen");
-        int light=0,dark=0;
-        for(float y=3.71f;y<kHeight;y+=17.29f)
-            for(float x=2.37f;x<kWidth;x+=13.13f){
-                bool lit=false;
-                for(int i=1;i<q.n && !lit;++i) lit=Covers(q.q[i],x,y);
-                const std::uint32_t want=DiamondAt(x,y);
-                Check((lit ? kDiamondLight : kDiamondDark)==want,"diamond quads match the checker model");
-                (lit ? light : dark)++;
+    for(int set=0;set<us::kSets;++set) {
+        us::Current()=us::Theme{set,set};
+        Check(CellFill()==us::PaletteOf(set).row && CellEdge()==us::PaletteOf(set).rowEdge,"cells in the set's colours");
+        // a window: its nine slices, of the set's window texture, tiling it
+        {
+            static Quads q;
+            q.n=0;q.dropped=0;
+            const Rect r{100,100,700,600};
+            Panel(&q,r);
+            Check(q.n==9 && q.dropped==0,"a window: nine slices");
+            float a=0;
+            for(int i=0;i<q.n;++i) {
+                Check(q.q[i].piece==us::Piece::window && q.q[i].set==set,"window: its set's texture");
+                Check(Inside(q.q[i],r) && WellFormed(q.q[i]),"window slices inside, well formed");
+                Check(q.q[i].argb[0]==0xFFFFFFFFu,"stock pieces drawn as they are");
+                a+=Area(q.q[i]);
             }
-        Check(std::abs(light-dark)<(light+dark)/10,"the two browns cover about half each");
-        // the 45-degree checker: light diamonds on (84 i, 84 j), dark ones on (84 i + 42, 84 j + 42)
-        Check(DiamondAt(84,84)==kDiamondLight && DiamondAt(168,84)==kDiamondLight && DiamondAt(100,84)==kDiamondLight,
-              "light diamonds a period apart");
-        Check(DiamondAt(126,126)==kDiamondDark && DiamondAt(114,114)==kDiamondDark && DiamondAt(42,42)==kDiamondDark,
-              "dark diamonds half a period off diagonally");
+            Check(std::fabs(a-600.f*500.f)<1.f,"window tiled");
+        }
+        // a button in each state: three slices of the state's row
+        {
+            const Rect r{200,200,600,254};
+            const us::State states[]={us::State::normal,us::State::focus,us::State::press,us::State::disable};
+            float v[4]{};
+            for(int s=0;s<4;++s) {
+                static Quads q;
+                q.n=0;
+                Button(&q,r,states[s]);
+                Check(q.n==3,"a button: three slices");
+                for(int i=0;i<q.n;++i)Check(q.q[i].piece==us::Piece::button && Inside(q.q[i],r),"button slices inside");
+                v[s]=q.q[0].uv[1];
+            }
+            Check(v[0]<v[1] && v[1]<v[2] && v[2]<v[3],"each state its own row, down the texture");
+            static Quads sel, plain;
+            sel.n=plain.n=0;
+            Button(&sel,r,true);Button(&plain,r,false);
+            Check(sel.q[0].uv[1]==v[1] && plain.q[0].uv[1]==v[0],"selected: the focus row");
+        }
+        // the cursor, a cell, a chip
+        {
+            static Quads q;
+            q.n=0;
+            const Rect r{48,300,568,352};
+            Cursor(&q,r);
+            Check(q.n==3 && q.q[0].piece==us::Piece::cursor,"cursor: three slices of Cursor01");
+            q.n=0;
+            Cell(&q,r);
+            Check(q.n==9 && q.q[0].piece==us::Piece::cell,"cell: nine slices of the cell base");
+            q.n=0;
+            Chip(&q,Rect{0,0,200,40},true,true);
+            bool line=false;
+            for(int i=0;i<q.n;++i)line|=q.q[i].piece==us::Piece::none && q.q[i].argb[0]==kCursor;
+            Check(line,"a focused chip underlined orange");
+            q.n=0;
+            Chip(&q,Rect{0,0,200,40},false,false);
+            for(int i=0;i<q.n;++i)Check(q.q[i].piece==us::Piece::button,"an unfocused chip: the button alone");
+        }
     }
-    // a hole for the 3D view: the diamonds round it still the checker, nothing over it; a panel round it the same
+    us::Current()=us::Theme{};
+
+    // the hole for the 3D view: the clip, and a window round it never over it
     {
-        const Rect all{0,0,kWidth,kHeight}, hole{1328,130,1792,530};
-        float poly[4][2]={{100,0},{200,100},{100,200},{0,100}}, cut[12][2];
+        const float poly[4][2]={{100,0},{200,100},{100,200},{0,100}};
+        float cut[12][2];
         Check(ClipToRect(poly,4,Rect{100,0,300,300},cut)==3,"clip: a diamond halved is a triangle");
         Check(ClipToRect(poly,4,Rect{300,300,400,400},cut)==0,"clip: outside is nothing");
         Check(ClipToRect(poly,4,Rect{50,50,150,150},cut)==4,"clip: inside a diamond is the rect");
-        Check(ClipToRect(poly,4,Rect{0,0,200,200},cut)==4,"clip: round the diamond is the diamond");
         Check(ClipToRect(poly,4,Rect{0,0,150,200},cut)==5,"clip: a corner cut off is a pentagon");
-        Quads q;
-        DiamondsAround(&q,all,hole);
-        AllWellFormed(q,"holed diamond quads well formed");
-        for(int i=0;i<q.n;++i)
-            for(const auto& c:q.q[i].xy)
-                Check(!(c[0]>hole.x0+0.01f && c[0]<hole.x1-0.01f && c[1]>hole.y0+0.01f && c[1]<hole.y1-0.01f),
-                      "no diamond corner inside the hole");
-        for(float y=3.71f;y<kHeight;y+=17.29f)
-            for(float x=2.37f;x<kWidth;x+=13.13f){
-                bool any=false, lit=false;
-                for(int i=0;i<q.n;++i)
-                    if(Covers(q.q[i],x,y)){any=true;lit=lit || q.q[i].argb[0]==kDiamondLight;}
-                if(hole.Contains(x,y)){Check(!any,"the hole left clear");continue;}
-                Check(any,"round the hole covered");
-                Check((lit ? kDiamondLight : kDiamondDark)==DiamondAt(x,y),"round the hole: the same checker");
-            }
-        Quads pa;
-        const Rect col{1310,112,1810,972};
-        PanelAround(&pa,col,hole);
-        AllWellFormed(pa,"holed panel well formed");
-        for(float y=col.y0+1;y<col.y1;y+=7.3f)
-            for(float x=col.x0+1;x<col.x1;x+=7.1f){
+
+        const Rect panel{0,0,800,600}, hole{200,150,600,450};
+        static Quads q;
+        q.n=0;
+        PanelAround(&q,panel,hole);
+        Check(q.n>4 && q.dropped==0,"a window round the hole");
+        for(int i=0;i<q.n;++i) {
+            Check(Inside(q.q[i],Rect{panel.x0-2,panel.y0-2,panel.x1+2,panel.y1+2}),"inside the window");
+            Check(!Overlap(Rect{q.q[i].xy[0][0],q.q[i].xy[0][1],q.q[i].xy[3][0],q.q[i].xy[3][1]},hole),
+                  "nothing over the hole");
+            const Quad& s=q.q[i];
+            if(s.piece!=us::Piece::none)
+                Check(s.uv[0]>=-0.001f && s.uv[2]<=1.001f && s.uv[1]>=-0.001f && s.uv[3]<=1.001f && s.uv[0]<s.uv[2],
+                      "a cut slice keeps its texture coordinates inside the texture");
+        }
+        for(float y=13;y<600;y+=40)
+            for(float x=13;x<800;x+=40) {
                 bool any=false;
-                for(int i=0;i<pa.n;++i)any=any || Covers(pa.q[i],x,y);
-                Check(any!=hole.Contains(x,y),"panel round the hole, not over it");
+                for(int i=0;i<q.n;++i)any|=q.q[i].piece!=us::Piece::none && Covers(q.q[i],x,y);
+                const bool in=x>hole.x0-2 && x<hole.x1+2 && y>hole.y0-2 && y<hole.y1+2;
+                if(!in)Check(any,"round the hole covered by the window");
             }
-        Quads plain;
-        PanelAround(&plain,Rect{110,112,600,972},hole);
-        Check(plain.n==9,"a column clear of the hole: the plain panel");
+        q.n=0;
+        PanelAround(&q,Rect{0,0,100,100},hole);
+        Check(q.n==9,"a window clear of the hole: the plain window");
     }
-    // panel brackets
-    {
-        Quads q;
-        const Rect r{100,100,500,400};
-        Panel(&q,r);
-        AllWellFormed(q,"panel quads well formed");
-        Check(q.n==9 && q.q[0].argb[0]==kPanel,"panel: fill and eight bracket arms");
-        for(int i=0;i<q.n;++i) Check(Inside(q.q[i],r.x0,r.y0,r.x1,r.y1),"brackets inside the panel");
-        for(int i=1;i<q.n;++i) Check(q.q[i].argb[0]==kBracket,"brackets silver");
-    }
-    // buttons, tabs, chips: selected beige, otherwise metal; slanted inside their rectangle
-    {
-        const Rect r{200,200,400,252};
-        for(int sel=0;sel<2;++sel){
-            Quads q;
-            Button(&q,r,sel!=0);
-            AllWellFormed(q,"button quads well formed");
-            Check(q.q[0].argb[0]==(sel ? kBeigeTop : kMetalTop),"button selected beige");
-            Check(q.q[0].xy[0][0]==r.x0+kButtonSlant && q.q[0].xy[2][0]==r.x0,"button slanted");
-            for(int i=0;i<q.n;++i) Check(Inside(q.q[i],r.x0-1,r.y0,r.x1,r.y1),"button inside");
-            Quads t;
-            Tab(&t,r,sel!=0);
-            AllWellFormed(t,"tab well formed");
-            Check(t.q[0].argb[3]==(sel ? kBeigeBottom : kMetalBottom),"tab selected beige");
-            Quads c;
-            Chip(&c,r,sel!=0,sel!=0);
-            AllWellFormed(c,"chip well formed");
-            Check(Uses(c,kCursor)==(sel!=0),"chip focus outline orange");
-        }
-        Check(TextOn(true)!=TextOn(false),"text readable on beige and metal");
-    }
-    // cursor round a row, cell with a cut corner
-    {
-        const Rect r{300,300,600,352};
-        Quads q;
-        Cursor(&q,r);
-        AllWellFormed(q,"cursor well formed");
-        for(int i=0;i<q.n;++i){
-            Check(q.q[i].argb[0]==kCursor,"cursor orange");
-            Check(!Covers(q.q[i],450,326),"cursor leaves the row's inside clear");
-        }
-        Quads c;
-        Cell(&c,r);
-        AllWellFormed(c,"cell well formed");
-        bool cut=false,body=false;
-        for(int i=0;i<c.n;++i){
-            cut=cut || Covers(c.q[i],r.x1-1,r.y0+1);
-            body=body || Covers(c.q[i],r.x1-1,r.y1-6);
-        }
-        Check(!cut && body,"cell's top-right corner cut");
-    }
+
     std::printf("armory_skin: %d checks passed\n",checks);
     return 0;
 }

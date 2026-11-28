@@ -8694,6 +8694,32 @@
    ],
    "scripts": []
   },
+  "ui_skin_guard": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "native-codec",
+    "plugin-hud",
+    "plugin-native",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/ui_skin_guard.py"
+   ]
+  },
+  "ui_skin_logic": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "ultimate_check": {
    "labels": [
     "plugin-air",

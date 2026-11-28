@@ -796,8 +796,22 @@ void FillMission() noexcept {
     hubDef.missionDifficulty=hubMissionDifficulty;
 }
 
+// The mission's look (docs/armory-re.md §7): the colours / pieces of its column 7 for this screen, and the stock
+// HUiBG layer and BGM switched to it once per row (the HQ menu switches them as it opens; a room's pick moves it).
+int lookRow=-2;
+void FillLook() noexcept {
+    const int row=worldmapui::CurrentMission();
+    building.theme=worldmapui::MissionTheme(row);
+    uiskin::Current()=building.theme;
+    if(row!=lookRow){lookRow=row;worldmapui::ShowMissionLook(row);}
+}
+
 void Publish(bool open) noexcept {
-    if(open){FillRoom();FillMission();FillStatus(&statusLines);ar::nav::Build(hub,hubDef,presets,words,hubWords,&statusLines,&building);}
+    if(open) {
+        FillLook();
+        FillRoom();FillMission();FillStatus(&statusLines);
+        ar::nav::Build(hub,hubDef,presets,words,hubWords,&statusLines,&building);
+    }
     else building.Clear();
     building.open=open;
     {
@@ -908,7 +922,7 @@ bool Paint(unsigned char* ctx,bool opaque=false) noexcept {
     }
     if(begun!=uigpu::Renderer::Begun::ok)return false;
     struct Ender { uigpu::Renderer* r; ~Ender() { r->End(); } } ender{renderer};
-    if(opaque)renderer->Rect(0.f,0.f,ar::skin::kWidth,ar::skin::kHeight,ar::skin::kDiamondDark);
+    if(opaque)renderer->Rect(0.f,0.f,ar::skin::kWidth,ar::skin::kHeight,uiskin::ScreenBase(painting.theme.bg));
     {
         AcquireSRWLockExclusive(&geometryLock);
         for(int i=0;i<4;++i)geometry.vp[i]=static_cast<float>(vp[i]);
@@ -1077,7 +1091,15 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     }
     ar::Input in=ReadInput(toggleDown);
     in.dt=FrameSeconds();
-    if(arrived)ar::Latch(state,in);   // the keys held as the select went (the tab's click, Q / E) do nothing here
+    if(arrived)ar::Latch(state,in);
+    {   // the stock UI sounds (a key held as the screen arrived is not new)
+        static bool soundPrev[ar::kKeyCount]{};
+        const ar::Cue cue=arrived ? ar::Cue::none : ar::CueOf(soundPrev,in);
+        for(int k=0;k<ar::kKeyCount;++k)soundPrev[k]=in.held[k];
+        if(cue==ar::Cue::move)worldmapui::Sound(worldmapui::Se::move);
+        else if(cue==ar::Cue::confirm)worldmapui::Sound(worldmapui::Se::confirm);
+        else if(cue==ar::Cue::cancel)worldmapui::Sound(worldmapui::Se::cancel);
+    }   // the keys held as the select went (the tab's click, Q / E) do nothing here
     const ar::nav::HubEffects he=ar::nav::Step(hub,hubDef,presets,words,hubWords,in);
     const ar::Effects& fx=he.fx;
     // Esc at the hub of HQ's armory returns to the replacement mission map. The room's own lobby remains its parent.

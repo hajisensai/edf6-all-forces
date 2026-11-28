@@ -80,3 +80,22 @@ EDF.dll TimeDateStamp `0x678CCB46`，地址均为 RVA。证据等级：**H** = �
 - 游戏强制收走整备画面（失去输入 / 换画面 / 选关对象析构）时**写入**抽屉里的修改（`CommitEdits`，与关闭抽屉同一条提交路径，记日志）；写不进时修改留在页上不丢，下次打开在提示栏说明原因（`armoryEditsUnwritten`）。H（代码）
 - 状态条（`ar::StatusLines`，提示栏下最多 4 行，警告为红）：房间开始被挂起（`RoomSyncStartHeldLine`）、PvP 等待、上次保存结果、生成器状态（500 ms 读一次状态文件）、房间同步行、房主设置行。H（代码）
 - 房间里开始任务的闸门（`room_pvp.cpp StartGate`）：先 `RoomSyncAllowsStart`（`room_sync_logic.h HoldOf`：成员配置在路上 / 本机或成员生成中 / 成员核对清单 → 等待；本机或成员生成失败 / 无生成器 / 成员无预同步 / 房间清单读不出 → 失败，同样挂起，由同步行说明原因；仅超出房间上限的文件「按原版出动」与成员配置读不出「按默认」不挂起），再 PvP 锁。整备或地图切方案后 `RoomSyncNudge` 让下一次 Tick 立即重算。M（未实机：StartGate 与 room_ui 的 TickRoomSync 被假定在同一线程）
+
+## 7. 皮肤（UI look，2026-11-29，「ui风格换成原版风格吧。并且支持根据任务调整颜色，bgm之类的」）
+
+- **一张皮肤表**：整备、共用的顶栏 / 底栏（`ui_chrome_logic.h`）和选关（`worldmap.cpp`）共用 `src/ui_skin_logic.h`，纯逻辑，离线测试 `ui_skin_logic_test`。
+  - 表的下标是配色 0 / 1 / 2 和背景层 0..3，都来自任务行的第 7 列（`ThemeOf`，映射见 `docs/worldmap-select-re.md` §12.2）。
+  - `PaletteOf(set)` 给出面板、行、强调色、按钮、顶栏 / 底栏的颜色。
+  - `kTextures` 是原版贴图表：窗口 `WINDOW09_COMMON`、按钮 `BUTTON02_MAIN`、光标 `CURSOR01`、格子 `WEAPONSEL_CELLBASE`，各有基础 / .B / .C 三套。
+  - `Slices` 负责切片：窗口和格子用 9 宫格，按钮和光标用 3 段。
+  - 整备按这张表映射成 `armory_skin.h`，离线测试 `armory_skin_test`。
+- **贴图来源**：安装器 `tools/ui_skin.py` 从 Root.cpk 取出原版贴图，写成 `Mods/Plugins/EDF6VehicleCrew.uiskin.bin`，归属登记 owner `ui_skin`；卸载时删除，发布包里带着这个工具。两边一致由 `tests/ui_skin_guard.py` 守卫。文件缺失时记一行日志，部件不画，不做替代。
+- **跟哪一行**：
+  - 整备跟当前任务行（`worldmapui::CurrentMission`，即 GS+0x48）。`FillLook` 每次发布时把这一行的配色写进 `uiskin::Current()`；整屏底色是 `ScreenBase(bg)`，窗口半透明，能透出 HUiBG 那一层。
+  - 行变了（进整备时，或房间里房主换了关），插件调一次原版 `worldmapui::ShowMissionLook(row)`：先 `0x840A30(row)`（HUiBG 层 + UI 消息 0x14），再 `0x8406E0(row, 1)`（BGM 淡入）。这和 HQ 主菜单打开时在 `0x89F2DF` / `0x89F2E8` 的调用一样（H 静态，审计核对调用点和参数）。
+- **音效**：`armory_logic.h` 把每帧输入归成 `Cue`：取消、确认（含鼠标左键、出击键）、移动（方向键、滚轮），再由 `worldmapui::Sound` 播放原版 `カーソル移動` / `決定` / `キャンセル`（`0x7B2860`，见 `docs/worldmap-select-re.md` §12.3）。整备完全接管输入，原版不会再放一次。
+- **字体**：原版菜单字体（`src/ui_text.cpp FaceFor`，同 `docs/worldmap-select-re.md` §12.2）。
+- **推断 / 未实机**：
+  - 按钮和光标的 3 段切法、各部件边距（按贴图 alpha 外接框量的）是近似，没和原版逐像素比对。
+  - 进整备时 BGM 是否重新起头：原版 HQ 打开时已切过同一行，`0x8406E0` 对同一首是否是空操作，未知（M）。
+  - 房间客人这边，房主换关后是否也切了 HUiBG / BGM，未知（M）。

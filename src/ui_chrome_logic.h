@@ -3,16 +3,16 @@
 // armory-redesign.md §2 「外框重做」, docs/worldmap-select-re.md §11.3). Pure: no D3D, no game memory, so the offline test
 // (tests/ui_chrome_logic_test.cpp) checks the geometry and the hiding rule. Design space 1920 x 1080 (the stock UI's).
 #include <cstdint>
+#include "ui_skin_logic.h"
 
 namespace crew::uichrome {
 
 constexpr float kWidth=1920.0f, kHeight=1080.0f;
 constexpr float kSide=48.0f;   // the bars' left / right padding (design: padding 0 48px)
 
-// ---- palette (0xAARRGGBB, the design's Main / Map boards) -----------------------------------------------------------
-constexpr std::uint32_t kBarTop=0xFFD8C69Cu, kBarBottom=0xFF9C8658u, kBarInk=0xFF26221Au;
-constexpr std::uint32_t kFootBase=0xF2141310u;   // rgba(20,19,16,0.95)
-constexpr std::uint32_t kFootEdge=0xFF5A5440u;   // its 2px top border
+// ---- palette (0xAARRGGBB) --------------------------------------------------------------------------------------------
+// The bars' colours follow the mission's colour set: uiskin::PaletteOf(set) barTop / barBottom / barInk, footBase /
+// footEdge (src/ui_skin_logic.h, the one skin table). The key caps' inks are the same on every set.
 constexpr std::uint32_t kPadFill=0xFFEDE6D2u, kPadInk=0xFF26221Au;   // .key: a round pad button
 constexpr std::uint32_t kKbdEdge=0xFFB5AC93u, kKbdInk=0xFFEDE6D2u;   // .kbd: a keyboard key's frame
 constexpr std::uint32_t kLabelInk=0xFFEDE6D2u;
