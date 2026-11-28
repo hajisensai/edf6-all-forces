@@ -309,7 +309,7 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
     switch(f.inHand) {
     case Arm::daybreak:
         if(!pressed)break;
-        if(f.air){m.phase=Phase::dive;m.frames=0;o.velocity=true;o.vel={0.0f,-kDiveSpeed,0.0f};m.comboStep=0;m.comboLeft=0;break;}
+        if(f.air){m.phase=Phase::dive;m.frames=0;o.velocity=true;o.vel={0.0f,-kDiveSpeed,0.0f};o.fall=true;m.comboStep=0;m.comboLeft=0;break;}
         m.comboStep=m.comboStep%kComboStages+1;m.comboLeft=kComboWindow;o.slash=m.comboStep;
         if(m.comboStep==kComboStages) {   // stage 3: its trail stays 0.5 s across the front
             const V3 right=Right(f.yaw),centre=Add(Add(f.pos,V3{0.0f,1.0f,0.0f}),Mul(Flat(f.yaw),kTrailReach));
@@ -329,7 +329,7 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
             s.dir=look;s.length=m.dashSpeed*static_cast<float>(kLanceFrames)/60.0f;
             s.points=kLancePoints;s.stagger=kLanceStagger;
             o.Push(s);
-            o.velocity=true;o.vel=Mul(look,m.dashSpeed);
+            o.velocity=true;o.vel=Mul(look,m.dashSpeed);o.dash=true;
             m.phase=Phase::lanceDash;m.frames=0;
         } else detail::Idle(m);
         break;
@@ -353,7 +353,7 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
             if(took<=0.0f){o.refused=true;detail::Idle(m);break;}
             o.drain=true;m.drained=took;m.startY=f.pos.y;
             m.phase=Phase::smashFall;m.frames=0;
-            o.velocity=true;o.vel={0.0f,-kSmashSpeed,0.0f};
+            o.velocity=true;o.vel={0.0f,-kSmashSpeed,0.0f};o.fall=true;
         } else detail::Idle(m);
         break;
     case Arm::afterglow:
