@@ -58,6 +58,7 @@
 #include "weapon_records.h"
 #include "soldier_classes.h"
 #include "zw_vehicle_gear.h"
+#include "runeblade_melee.h"
 #include <cmath>
 #include <cstdarg>
 #include <cwchar>
@@ -443,6 +444,7 @@ void Grant(unsigned char* gs) noexcept {
         const int classWeapons=GrantSoldierClassWeapons(gs);   // classes 4 / 5's defaults (soldier_classes.h)
         if(classWeapons>0)Log("CALLS %d weapons of classes 4 / 5 owned now",classWeapons);
         GrantZwProgress(gs);   // the Vehicler's later vehicles by the story's progress (zw_vehicle_gear.h)
+        GrantRuneBladeArms(gs);   // the RuneBlade's arms for a save older than them, M5 by the story (runeblade_melee.h)
         if(granted.calls>0)Log("CALLS %d call weapons owned now",granted.calls);
         if(granted.moved>0)Log("CALLS %d support call weapons are on the map's bar now: no longer owned (one equipped goes back "
                                "to the default weapon)",granted.moved);

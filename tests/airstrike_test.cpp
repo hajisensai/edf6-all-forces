@@ -54,6 +54,7 @@ unsigned char* playerHuman=nullptr;
 unsigned char* PlayerHuman() noexcept { return playerHuman; }
 // zw_vehicle_gear.h: the Vehicler's progress unlocks (none in these tests).
 int GrantZwProgress(unsigned char*,int) noexcept { return 0; }
+int GrantRuneBladeArms(unsigned char*) noexcept { return 0; }
 bool testOnline=true;
 const Config& Cfg() noexcept { return config; }
 bool InSession() noexcept { return testOnline; }
