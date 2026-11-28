@@ -24,7 +24,10 @@ templates below, edited), so no game file is in this repository:
   tuned rows the Rune Blade's other weapons (plan §2.2, §2.3): each its Tune, the stock template's SGO with those keys set
              (scalars), its stat lines fixed strings, its rounds marked where the plugin has to find them (RUNE_MARKS).
              Their run-time behaviour (combos, the ring, the seven circles, the light pillars) is not here:
-             docs/newclass-re/runeblade-weapons-plan.md says what each needs; until it is in, the row is acquire 0 (LOCKED)
+             docs/newclass-re/runeblade-weapons-plan.md says what each needs; until it is in, the row is acquire 0 (LOCKED).
+             M1-M4 and R3 are in (src/runeblade_melee.cpp): acquire 1, so a new save owns them (an older save is given
+             them at its RuneBlade's first frame: GrantRuneBladeArms); M5 (ZW_RuneIai01) stays acquire 0 and is
+             unlocked by the EDF6 story's last mission cleared (GrantRuneBladeArms, docs/newclass-re/runeblade-fx-re.md §3)
 Their models are the templates' (placeholders: tools/make_zw_classes.py ASSETS).
 
 RELEASED freezes the order: rows never move, so IDS only ever grows at its end.
@@ -215,8 +218,7 @@ WEAPONS: tuple[Weapon, ...] = (
                                 '블레이드를 사용한다.'),
     }, tune=Tune('ShockWaveBullet01', {
         'AmmoCount': 30.0, 'ReloadTime': 90.0, 'AmmoDamage': 90.0, 'AmmoSpeed': 6.0, 'AmmoAlive': 8.0, 'AmmoSize': 2.0,
-    }, {0: ('90', '48'), 1: ('180', '48'), 4: ('30',), 5: ('1.5',)}, RUNE_COLOR, RUNE_MARKS['saber']),
-        acquire=LOCKED),
+    }, {0: ('90', '48'), 1: ('180', '48'), 4: ('30',), 5: ('1.5',)}, RUNE_COLOR, RUNE_MARKS['saber'])),
     Weapon('ZW_RuneLance01', 500, 'hPileBanker01', 'tuned', {
         'SC': ('以太骑枪「天穹」', '蓄力后沿视线方向冲刺突刺，地面和空中都能使用；空中刺完可以接踏阵追击。\n'
                              '刺中时刻印光阵炸开，直线贯穿多个敌人。适合远距离突进。\n\n模型暂用爆破长枪代替。'),
@@ -235,7 +237,7 @@ WEAPONS: tuple[Weapon, ...] = (
     }, tune=Tune('PileBunkerBullet01', {
         'AmmoCount': 12.0, 'ReloadTime': 120.0, 'AmmoDamage': 700.0, 'AmmoSpeed': 10.0, 'AmmoAlive': 6.0,
         'AmmoIsPenetration': 1.0,
-    }, {0: ('700',), 1: ('875',), 3: ('12',), 4: ('2.0',)}, RUNE_COLOR, RUNE_MARKS['lance']), acquire=LOCKED),
+    }, {0: ('700',), 1: ('875',), 3: ('12',), 4: ('2.0',)}, RUNE_COLOR, RUNE_MARKS['lance'])),
     Weapon('ZW_RuneRing01', 500, 'hWeapon002', 'tuned', {
         'SC': ('刻印回旋刃「群星」', '近身时双刃乱舞；按键把双刃合成光环掷出，绕一圈后飞回。\n'
                               '被切过的敌人身上留下小刻印，光环飞回时依次引爆。适合中距离群伤和对空。\n\n'
@@ -257,8 +259,7 @@ WEAPONS: tuple[Weapon, ...] = (
                              '임시로 포스 블레이드를 사용한다.'),
     }, tune=Tune('ShockWaveBullet01', {
         'AmmoCount': 20.0, 'ReloadTime': 120.0, 'AmmoDamage': 60.0, 'AmmoSpeed': 3.0, 'AmmoAlive': 40.0, 'AmmoSize': 3.0,
-    }, {0: ('60', '120'), 1: ('120', '120'), 4: ('20',), 5: ('2.0',)}, RUNE_COLOR, RUNE_MARKS['ring']),
-        acquire=LOCKED),
+    }, {0: ('60', '120'), 1: ('120', '120'), 4: ('20',), 5: ('2.0',)}, RUNE_COLOR, RUNE_MARKS['ring'])),
     Weapon('ZW_RuneHammer01', 500, 'hWeapon007', 'tuned', {
         'SC': ('以太战锤「坠星」', '地面横扫可击退敌人；空中蓄力后垂直下砸，落点越高伤害越大，但会耗尽以太槽。\n'
                              '落地时巨大光阵向外扩散成冲击波。高风险的范围大招。\n\n模型暂用火山之锤代替。'),
@@ -276,8 +277,7 @@ WEAPONS: tuple[Weapon, ...] = (
                                  '퍼진다. 고위험 범위 공격.\n\n모델은 임시로 볼케인 해머를 사용한다.'),
     }, tune=Tune('ShockWaveBullet01', {
         'AmmoCount': 3.0, 'ReloadTime': 480.0, 'AmmoDamage': 250.0,
-    }, {0: ('250', '40'), 1: ('1250',), 2: ('3000',), 5: ('3',), 6: ('8.0',)}, RUNE_COLOR, RUNE_MARKS['hammer']),
-        acquire=LOCKED),
+    }, {0: ('250', '40'), 1: ('1250',), 2: ('3000',), 5: ('3',), 6: ('8.0',)}, RUNE_COLOR, RUNE_MARKS['hammer'])),
     Weapon('ZW_RuneIai01', 500, 'hWeapon008', 'tuned', {
         'SC': ('刻时居合「残光」', '按住进入架势，鞘口的表盘刻印一格格亮起；满蓄后拔刀，斩出一道横贯前方的光线。\n'
                              '被切到的敌人身上浮出表盘刻印，约 1 秒后同时爆开。单发威力最高，用来对付巨型敌人。\n\n'
@@ -341,7 +341,7 @@ WEAPONS: tuple[Weapon, ...] = (
                                  '사용한다.'),
     }, tune=Tune('HomingLaserBullet01', {
         'AmmoCount': 1.0, 'ReloadTime': 90.0, 'FireCount': 7.0, 'EnergyChargeRequire': [-1.0, -1.0], 'AmmoDamage': 80.0,
-    }, {0: ('80', '7'), 5: ('----',), 6: ('1.5',)}, RUNE_COLOR), acquire=LOCKED),
+    }, {0: ('80', '7'), 5: ('----',), 6: ('1.5',)}, RUNE_COLOR)),
     Weapon('ZW_EtherBeacon01', 502, 'eWeapon006', 'tuned', {
         'SC': ('以太炮击信标', '打出一发信标，后方的大口径以太炮照着信标做一轮大范围炮击。要靠造成伤害积攒点数，次数有限。\n'
                            '信标落地展开巨大光阵，几秒后天上落下一排光柱。\n\n光柱特效尚未实装，暂为原版炮击；'

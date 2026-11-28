@@ -32,11 +32,19 @@ for rid, cat in RUNE.items():
     check(set(w.text) == set(zw.LANGS) and all(n.strip() and d.strip() for n, d in w.text.values()), f'{rid}: 5 languages')
     check(not any('试作' in n or '試作' in n or 'Prototype' in n or '시제' in n for n, _ in w.text.values()),
           f'{rid}: no prototype name')
-# R1 is the class default (src/soldier_classes*): owned; the rows whose run time is not in yet: unowned
+# R1 is the class default (src/soldier_classes*): owned; M1-M4 and R3 follow it (their run time is in: a new save owns
+# them, an older one is given them by src/runeblade_melee.cpp GrantRuneBladeArms); M5 is the story's last mission's
+# (acquire 0, GrantRuneBladeArms); the rows whose run time is not in yet: unowned
 check(zw.BY_ID['ZW_RuneCarbine01'].acquire == 1.0 and zw.BY_ID['ZW_RuneRevolver01'].acquire == 1.0, 'R1 / R2 owned')
-for rid in ('ZW_RuneSaber01', 'ZW_RuneLance01', 'ZW_RuneRing01', 'ZW_RuneHammer01', 'ZW_RuneIai01', 'ZW_RuneStars01',
-            'ZW_EtherBeacon01'):
-    check(zw.BY_ID[rid].acquire == zw.LOCKED == 0.0, f'{rid}: locked until its run time is in')
+for rid in ('ZW_RuneSaber01', 'ZW_RuneLance01', 'ZW_RuneRing01', 'ZW_RuneHammer01', 'ZW_RuneStars01'):
+    check(zw.BY_ID[rid].acquire == 1.0, f'{rid}: owned with R1')
+for rid in ('ZW_RuneIai01', 'ZW_EtherBeacon01'):
+    check(zw.BY_ID[rid].acquire == zw.LOCKED == 0.0, f'{rid}: not owned by a new save')
+melee = (ROOT / 'src' / 'runeblade_melee.cpp').read_text(encoding='utf-8')
+grant = melee[melee.index('const wchar_t* const kFollowCarbine[]'):melee.index('namespace {', melee.index('int GrantRuneBladeArms('))]
+for rid in ('ZW_RuneSaber01', 'ZW_RuneLance01', 'ZW_RuneRing01', 'ZW_RuneHammer01', 'ZW_RuneStars01', 'ZW_RuneIai01'):
+    check(f'L"{rid}"' in grant, f'{rid}: granted to an older save / by progress')
+check('kStoryMissions-1' in grant and 'ZW_RuneIai01' in grant, "M5: the story's last mission")
 inc = (ROOT / 'src' / 'weapon_series.inc').read_text(encoding='utf-8')
 for rid, w in ((r, zw.BY_ID[r]) for r in RUNE):
     m = re.search(r'\{L"%s",\d+,\d+,5,%d,\d+,\d+,\d+,(\d+),' % (rid, w.category), inc)
