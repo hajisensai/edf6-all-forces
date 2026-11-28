@@ -14,6 +14,7 @@
    - 近战模板是剑兵的 `Weapon_ImpactHammer` / `Weapon_Swing`，靠士兵 CAS 里的「武器 / 発射」事件出刀（`motion.md` §2.2）。刻印剑士的身体底层是 AssultSoldier 的构造函数加 ArmySoldier CAS（`plan-…-new-classes-impl.md` §0），CAS 里没有 `hammer_*` / `pile_*` 动画。CAS 缺名字没有任何校验（`motion.md` §5 第 2 条），装上后会拿到 -1 甚至崩。
    - R3 的模板是飞翼的 `Weapon_HomingShoot`，原版靠能量槽充能。`EnergyChargeRequire` 已改成 `[-1, -1]`（不充能），但非 PaleWing 士兵走 slot 31 时会不会出问题没有核过（`gauge.md` §2 [推断]）。
    - R4 的模板是空袭兵的 `Weapon_Throw` 炮击（`ReloadType 2`，按造成的伤害积点装填）。非 Engineer 的士兵能不能正常积点、能不能叫来炮兵，没有核过 [推断]。
+   - R4 的运行时已做（2026-11-28，§2 R4），acquire 已改回 1；积点与投掷身体仍待实机核。
    - 运行时做好、实机验过的那件武器，把它的 `acquire` 改回 1 即可；不需要改行序。
 3. **R1 晨钟定稿**：去掉「试作型」，说明改成「最多贯穿 2 个敌人；飞行中可射，不耗以太槽」。SGO 仍是 `AmmoIsPenetration 1`，另加穿透标记（`AmmoHitSizeAdjust` = 标记 1）。「2 敌」的计数在 `runeblade_weapons_logic.h` `PierceTable`，**钩子还没接**（见 §2 R1）。在接上之前，晨钟实际会贯穿全部敌人。
 4. **R2 萤火可以直接用**（acquire 1）：模板与 R1 同为 Blazer（`LaserBullet02`，Ranger 的 `Weapon_BasicShoot`），AssultSoldier 身体原生就能拿。插射不打断连段要等近战连段做出来。
@@ -107,6 +108,7 @@
   4. 新特效：信标落地展开的巨大光阵，以及光柱。
   5. 信号枪外观：模板是投掷，要换成手枪式发射的话需要换模板，或者另做 `Weapon_BasicShoot` 发一枚 `SmokeCandleBullet01`。这一项没核。
   - 另外要核：非 Engineer 的士兵能否给 `ReloadType 2` 积点（找 ReloadType 2 的积点写入点）。
+- **已做（2026-11-28，`src/runeblade_beacon.cpp`，acquire 改为 1）**：hook 信标弹 `SmokeCandleBullet01` 的 IFC_Start 调用点 `0x2A9B62`（`docs/airstrike-re.md` §10）。带标记 7 的信标在每台机器上都关掉原版炮击（IFC `+0x80 = +0x84 = 0`，不改 SGO）；呼叫方机器读落点和伤害，交给 `BarrageStart` 的新种类 `Kind::ether`：沿信标飞来的方向排 8 根光柱，间隔 16 m，4 秒后第一根落下，之后每 9 帧一根；每根是一发从 600 m 高处垂直落下的 barrage 弹，伤害取信标的 1000。联机走 BRGS。光阵、瞄准细光、光柱、落地闪光由各机器自己用 gpufx 形状画（`runeblade_beacon_logic.h`）。第 3 步说的「改 `Ammo_CustomParameter` 炮击段为 0 发」没有采用，改成在运行时把 IFC 清零。第 5 步（换成信号枪外观）和积点核查仍待实机。
 
 ## 3. 文本行
 
@@ -120,6 +122,6 @@
 | 回旋弹（插件驱动弹道） | M3 | 新做 |
 | 子弹命中回调的钩子（穿透计数、记录命中对象） | R1 M3 M5 | 找 LaserBullet02 / ShockWave 的命中分发 |
 | 以太槽扣费 | R3 M4 | 以太槽模块 |
-| 信标落点 → BarrageStart，加新 Kind | R4 | barrage.cpp |
+| ~~信标落点 → BarrageStart，加新 Kind~~ 已做（`runeblade_beacon.cpp`，`Kind::ether`） | R4 | — |
 | 统一刻印光阵贴图和光痕材质 | 全部 | 新特效 |
 | 实机验证：AssultSoldier 身体能拿 HomingShoot / Throw | R3 R4 | 实机 |

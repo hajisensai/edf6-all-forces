@@ -3789,7 +3789,8 @@
   "gpufx_shapes": {
    "labels": [
     "plugin-hud",
-    "plugin-native"
+    "plugin-native",
+    "test-data"
    ],
    "scripts": []
   },
@@ -7075,6 +7076,14 @@
     "plugin-core",
     "plugin-native",
     "plugin-net"
+   ],
+   "scripts": []
+  },
+  "runeblade_beacon": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native"
    ],
    "scripts": []
   },
