@@ -5,25 +5,19 @@
 // Corner order is the Painter's: top-left, top-right, bottom-left, bottom-right (a triangle strip: TL TR BL / TR BL BR).
 #include <cmath>
 #include <cstdint>
+#include "ui_skin_logic.h"
 
 namespace crew::armory::skin {
 
 constexpr float kWidth=1920.0f, kHeight=1080.0f;
 
-// Palette (0xAARRGGBB). The diamond pair and the cursor orange are the design's (plan §2).
-constexpr std::uint32_t kDiamondLight=0xFF423C29u, kDiamondDark=0xFF332E1Eu;
-constexpr std::uint32_t kCursor=0xFFF07A10u;
-constexpr std::uint32_t kBarTop=0xFFD8C69Cu, kBarBottom=0xFF9C8658u, kBarCap=0xFF4A4232u;
-constexpr std::uint32_t kPanel=0xE0141310u, kBracket=0xFFC4C8CCu;
-constexpr std::uint32_t kMetalTop=0xFF6E7378u, kMetalBottom=0xFF34383Cu, kMetalEdge=0xFF9AA0A6u;
-constexpr std::uint32_t kBeigeTop=0xFFEEE0B8u, kBeigeBottom=0xFFC8B68Au;
-constexpr std::uint32_t kCell=0xF0222019u, kCellEdge=0xFF5A5440u;
-constexpr std::uint32_t kText=0xFFEDE6D2u, kTextDark=0xFF26221Au, kTextDim=0xFF9A927Cu;
-constexpr float kDiamondPeriod=84.0f;      // one light diamond every 84 units each way, centred on (84 i, 84 j)
-constexpr float kBracketLength=18.0f, kBracketWidth=3.0f;
-constexpr float kButtonSlant=12.0f;        // a button's top edge shifted right of its bottom edge
-constexpr float kCellCut=14.0f;            // the label cell's cut top-right corner
-constexpr float kCursorWidth=3.0f;
+// Palette (0xAARRGGBB): the shared skin table's (src/ui_skin_logic.h). The text inks and the cursor orange are the same
+// on every colour set; what changes with the mission's set is drawn from the stock textures (Piece) or read from the
+// current palette (CellFill / CellEdge).
+constexpr std::uint32_t kCursor=uiskin::kCursorBar;
+constexpr std::uint32_t kText=uiskin::kInk, kTextDark=uiskin::kInkDark, kTextDim=uiskin::kInkDim;
+inline std::uint32_t CellFill() noexcept { return uiskin::PaletteOf(uiskin::Current().set).row; }
+inline std::uint32_t CellEdge() noexcept { return uiskin::PaletteOf(uiskin::Current().set).rowEdge; }
 
 struct Rect {
     float x0=0,y0=0,x1=0,y1=0;
@@ -32,9 +26,15 @@ struct Rect {
     constexpr float H() const noexcept { return y1-y0; }
 };
 
+// A flat quad (piece none: its four corner colours) or a part of a stock texture (piece: the texture of `set`, uv its
+// u0 v0 u1 v1 over the axis-aligned xy, argb[0] the tint). Fields set by Quads::Add / Image (no initialisers: the
+// fixed list stays trivially constructed).
 struct Quad {
     float xy[4][2];
     std::uint32_t argb[4];
+    uiskin::Piece piece;
+    std::uint8_t set;
+    float uv[4];
 };
 
 // A fixed list of quads (no allocation: built on the UI thread or the render thread alike). Add past kMost is dropped
@@ -50,6 +50,14 @@ struct Quads {
         Quad& o=q[n++];
         o.xy[0][0]=x0;o.xy[0][1]=y0;o.xy[1][0]=x1;o.xy[1][1]=y1;o.xy[2][0]=x2;o.xy[2][1]=y2;o.xy[3][0]=x3;o.xy[3][1]=y3;
         o.argb[0]=c0;o.argb[1]=c1;o.argb[2]=c2;o.argb[3]=c3;
+        o.piece=uiskin::Piece::none;o.set=0;o.uv[0]=o.uv[1]=o.uv[2]=o.uv[3]=0;
+    }
+    void Image(const uiskin::Slice& sl,uiskin::Piece p,int set,std::uint32_t tint=0xFFFFFFFFu) noexcept {
+        if(n>=kMost){++dropped;return;}
+        Add(sl.x0,sl.y0,sl.x1,sl.y0,sl.x0,sl.y1,sl.x1,sl.y1,tint,tint,tint,tint);
+        Quad& o=q[n-1];
+        o.piece=p;o.set=static_cast<std::uint8_t>(uiskin::SetOf(set));
+        o.uv[0]=sl.u0;o.uv[1]=sl.v0;o.uv[2]=sl.u1;o.uv[3]=sl.v1;
     }
     void Box(const Rect& r,std::uint32_t c) noexcept { Add(r.x0,r.y0,r.x1,r.y0,r.x0,r.y1,r.x1,r.y1,c,c,c,c); }
     void Vertical(const Rect& r,std::uint32_t top,std::uint32_t bottom) noexcept {
@@ -58,36 +66,6 @@ struct Quads {
 };
 
 // ---- elements --------------------------------------------------------------------------------------------------------
-
-// Title / hint bar: tan, lighter at the top, with a dark wedge cap at each end (the cap's slanted inner edge).
-inline void Bar(Quads* out,const Rect& r) {
-    const float cap=r.H()*0.6f;
-    out->Vertical(Rect{r.x0+cap,r.y0,r.x1-cap,r.y1},kBarTop,kBarBottom);
-    // left cap: a wedge from the bar's corner in to `cap` at the top, filled tan, edged dark
-    out->Add(r.x0+cap,r.y0,r.x0+cap,r.y0,r.x0,r.y1,r.x0+cap,r.y1,kBarTop,kBarTop,kBarBottom,kBarBottom);
-    out->Add(r.x1-cap,r.y0,r.x1-cap,r.y0,r.x1-cap,r.y1,r.x1,r.y1,kBarTop,kBarTop,kBarBottom,kBarBottom);
-    // dark end marks
-    out->Add(r.x0-8,r.y1,r.x0-8+6,r.y1,r.x0-8+cap,r.y0,r.x0-8+cap+6,r.y0,kBarCap,kBarCap,kBarCap,kBarCap);
-    out->Add(r.x1+8-cap-6,r.y0,r.x1+8-cap,r.y0,r.x1+8-6,r.y1,r.x1+8,r.y1,kBarCap,kBarCap,kBarCap,kBarCap);
-    // a thin dark line under the bar
-    out->Box(Rect{r.x0+cap,r.y1-2,r.x1-cap,r.y1},kBarCap);
-}
-
-// The brown diamond background over `r`: dark base, a light diamond (half-diagonal 42) centred on every (84 i, 84 j),
-// so the two tile a checker rotated 45 degrees, 84 units a period. Diamonds reaching past `r` are listed whole (the
-// painter clips to `r`).
-inline void Diamonds(Quads* out,const Rect& r) {
-    out->Box(r,kDiamondDark);
-    const float h=kDiamondPeriod/2;
-    const int i0=static_cast<int>(r.x0/kDiamondPeriod), i1=static_cast<int>(r.x1/kDiamondPeriod)+1;
-    const int j0=static_cast<int>(r.y0/kDiamondPeriod), j1=static_cast<int>(r.y1/kDiamondPeriod)+1;
-    for(int j=j0;j<=j1;++j)
-        for(int i=i0;i<=i1;++i){
-            const float cx=static_cast<float>(i)*kDiamondPeriod, cy=static_cast<float>(j)*kDiamondPeriod;
-            // top, right, left, bottom: TL TR BL BR order of a diamond
-            out->Add(cx,cy-h,cx+h,cy,cx-h,cy,cx,cy+h,kDiamondLight,kDiamondLight,kDiamondLight,kDiamondLight);
-        }
-}
 
 // ---- a hole for the 3D view (room_preview.h SetViewPlacement): the model is drawn before every UI layer, so nothing of
 // the screen may cover its rect. Shapes are cut to the area round the hole, not drawn over it.
@@ -145,22 +123,6 @@ inline void Polygon(Quads* out,const float (*p)[2],int n,std::uint32_t c) {
         out->Add(p[0][0],p[0][1],p[i][0],p[i][1],p[i+1][0],p[i+1][1],p[i+1][0],p[i+1][1],c,c,c,c);
 }
 
-// The diamond background inside `r` only (each diamond cut to it).
-inline void DiamondsIn(Quads* out,const Rect& r) {
-    if(r.x1<=r.x0 || r.y1<=r.y0)return;
-    out->Box(r,kDiamondDark);
-    const float h=kDiamondPeriod/2;
-    const int i0=static_cast<int>(r.x0/kDiamondPeriod), i1=static_cast<int>(r.x1/kDiamondPeriod)+1;
-    const int j0=static_cast<int>(r.y0/kDiamondPeriod), j1=static_cast<int>(r.y1/kDiamondPeriod)+1;
-    for(int j=j0;j<=j1;++j)
-        for(int i=i0;i<=i1;++i){
-            const float cx=static_cast<float>(i)*kDiamondPeriod, cy=static_cast<float>(j)*kDiamondPeriod;
-            const float d[4][2]={{cx,cy-h},{cx+h,cy},{cx,cy+h},{cx-h,cy}};   // round it: top, right, bottom, left
-            float cut[12][2];
-            const int n=ClipToRect(d,4,r,cut);
-            if(n)Polygon(out,cut,n,kDiamondLight);
-        }
-}
 // The four bands of `outer` round `hole` (top, bottom, left, right; empty ones are empty rects).
 inline void Around(const Rect& outer,const Rect& hole,Rect band[4]) noexcept {
     const float hx0=hole.x0>outer.x0 ? hole.x0 : outer.x0, hx1=hole.x1<outer.x1 ? hole.x1 : outer.x1;
@@ -170,106 +132,73 @@ inline void Around(const Rect& outer,const Rect& hole,Rect band[4]) noexcept {
     band[2]=Rect{outer.x0,hy0,hx0,hy1};
     band[3]=Rect{hx1,hy0,outer.x1,hy1};
 }
-// The diamond background over `screen` but `hole`.
-inline void DiamondsAround(Quads* out,const Rect& screen,const Rect& hole) {
-    if(!Overlap(screen,hole)){DiamondsIn(out,screen);return;}
-    Rect band[4];
-    Around(screen,hole,band);
-    for(const Rect& b:band)DiamondsIn(out,b);
+// A stock piece over `r` in state `st`, the current colour set (uiskin::Current), as its slices.
+inline void StockPiece(Quads* out,uiskin::Piece p,uiskin::State st,const Rect& r) {
+    uiskin::Slice sl[9];
+    const int set=uiskin::Current().set;
+    const int n=uiskin::Slices(p,set,st,uiskin::Rect{r.x0,r.y0,r.x1,r.y1},sl);
+    for(int i=0;i<n;++i)out->Image(sl[i],p,set);
 }
-inline std::uint32_t DiamondAt(float x,float y) noexcept {
-    const float h=kDiamondPeriod/2;
-    float fx=x-static_cast<float>(static_cast<int>(x/kDiamondPeriod+0.5f))*kDiamondPeriod;
-    float fy=y-static_cast<float>(static_cast<int>(y/kDiamondPeriod+0.5f))*kDiamondPeriod;
-    if(fx<0) fx=-fx;
-    if(fy<0) fy=-fy;
-    return fx+fy<h ? kDiamondLight : kDiamondDark;
-}
-
-// Dark panel with a silver L bracket at each corner.
-inline void Panel(Quads* out,const Rect& r) {
-    out->Box(r,kPanel);
-    const float l=kBracketLength, w=kBracketWidth;
-    out->Box(Rect{r.x0,r.y0,r.x0+l,r.y0+w},kBracket);
-    out->Box(Rect{r.x0,r.y0,r.x0+w,r.y0+l},kBracket);
-    out->Box(Rect{r.x1-l,r.y0,r.x1,r.y0+w},kBracket);
-    out->Box(Rect{r.x1-w,r.y0,r.x1,r.y0+l},kBracket);
-    out->Box(Rect{r.x0,r.y1-w,r.x0+l,r.y1},kBracket);
-    out->Box(Rect{r.x0,r.y1-l,r.x0+w,r.y1},kBracket);
-    out->Box(Rect{r.x1-l,r.y1-w,r.x1,r.y1},kBracket);
-    out->Box(Rect{r.x1-w,r.y1-l,r.x1,r.y1},kBracket);
+// The same cut to `clip` (texture coordinates cut with it).
+inline void PieceIn(Quads* out,uiskin::Piece p,uiskin::State st,const Rect& r,const Rect& clip) {
+    if(clip.x1<=clip.x0 || clip.y1<=clip.y0)return;
+    uiskin::Slice sl[9];
+    const int set=uiskin::Current().set;
+    const int n=uiskin::Slices(p,set,st,uiskin::Rect{r.x0,r.y0,r.x1,r.y1},sl);
+    for(int i=0;i<n;++i){
+        uiskin::Slice c=sl[i];
+        const float x0=c.x0>clip.x0 ? c.x0 : clip.x0, x1=c.x1<clip.x1 ? c.x1 : clip.x1;
+        const float y0=c.y0>clip.y0 ? c.y0 : clip.y0, y1=c.y1<clip.y1 ? c.y1 : clip.y1;
+        if(!(x1>x0) || !(y1>y0))continue;
+        const float du=(c.u1-c.u0)/(c.x1-c.x0), dv=(c.v1-c.v0)/(c.y1-c.y0);
+        c.u0=sl[i].u0+(x0-sl[i].x0)*du;c.u1=sl[i].u0+(x1-sl[i].x0)*du;
+        c.v0=sl[i].v0+(y0-sl[i].y0)*dv;c.v1=sl[i].v0+(y1-sl[i].y0)*dv;
+        c.x0=x0;c.x1=x1;c.y0=y0;c.y1=y1;
+        out->Image(c,p,set);
+    }
 }
 
-// A panel with the 3D view's hole in it: the panel round the hole, its corner brackets, and silver brackets at the
-// hole's corners (the view framed like a panel of its own).
+// A window (the stock Window9_Common, 9-slice): its translucent body lets HUiBG's layer through.
+inline void Panel(Quads* out,const Rect& r) { StockPiece(out,uiskin::Piece::window,uiskin::State::normal,r); }
+
+// A window with the 3D view's hole in it: the window cut to the four bands round the hole (never over the view), the
+// hole framed by the window's edge line.
 inline void PanelAround(Quads* out,const Rect& r,const Rect& hole) {
     if(!Overlap(r,hole)){Panel(out,r);return;}
     Rect band[4];
     Around(r,hole,band);
-    for(const Rect& b:band)
-        if(b.x1>b.x0 && b.y1>b.y0)out->Box(b,kPanel);
-    const float l=kBracketLength, w=kBracketWidth;
-    // the hole's brackets sit just outside it (grown by the bracket width), never on the view
-    const Rect corners[2]={r,Rect{hole.x0-w,hole.y0-w,hole.x1+w,hole.y1+w}};
-    for(const Rect& c:corners){
-        out->Box(Rect{c.x0,c.y0,c.x0+l,c.y0+w},kBracket);
-        out->Box(Rect{c.x0,c.y0,c.x0+w,c.y0+l},kBracket);
-        out->Box(Rect{c.x1-l,c.y0,c.x1,c.y0+w},kBracket);
-        out->Box(Rect{c.x1-w,c.y0,c.x1,c.y0+l},kBracket);
-        out->Box(Rect{c.x0,c.y1-w,c.x0+l,c.y1},kBracket);
-        out->Box(Rect{c.x0,c.y1-l,c.x0+w,c.y1},kBracket);
-        out->Box(Rect{c.x1-l,c.y1-w,c.x1,c.y1},kBracket);
-        out->Box(Rect{c.x1-w,c.y1-l,c.x1,c.y1},kBracket);
-    }
+    for(const Rect& b:band)PieceIn(out,uiskin::Piece::window,uiskin::State::normal,r,b);
+    const std::uint32_t e=uiskin::PaletteOf(uiskin::Current().set).panelEdge;
+    const Rect f{hole.x0-2,hole.y0-2,hole.x1+2,hole.y1+2};
+    out->Box(Rect{f.x0,f.y0,f.x1,hole.y0},e);
+    out->Box(Rect{f.x0,hole.y1,f.x1,f.y1},e);
+    out->Box(Rect{f.x0,hole.y0,hole.x0,hole.y1},e);
+    out->Box(Rect{hole.x1,hole.y0,f.x1,hole.y1},e);
 }
 
-// Slanted metal button: a parallelogram, top edge kButtonSlant right of the bottom, within `r`. Selected: beige.
+// A stock button (button02_main of the set, 3-slice) in a state; selected: the focus row.
+inline void Button(Quads* out,const Rect& r,uiskin::State st) { StockPiece(out,uiskin::Piece::button,st,r); }
 inline void Button(Quads* out,const Rect& r,bool selected) {
-    const std::uint32_t top=selected ? kBeigeTop : kMetalTop, bottom=selected ? kBeigeBottom : kMetalBottom;
-    const float s=kButtonSlant;
-    out->Add(r.x0+s,r.y0,r.x1,r.y0,r.x0,r.y1,r.x1-s,r.y1,top,top,bottom,bottom);
-    // the light top edge
-    out->Add(r.x0+s,r.y0,r.x1,r.y0,r.x0+s-0.5f,r.y0+2,r.x1-0.5f,r.y0+2,kMetalEdge,kMetalEdge,kMetalEdge,kMetalEdge);
+    Button(out,r,selected ? uiskin::State::focus : uiskin::State::normal);
 }
 
-// The orange cursor round `r`: an outline kCursorWidth thick just outside it and a pointer wedge at its left.
-inline void Cursor(Quads* out,const Rect& r) {
-    const float w=kCursorWidth;
-    out->Box(Rect{r.x0-w,r.y0-w,r.x1+w,r.y0},kCursor);
-    out->Box(Rect{r.x0-w,r.y1,r.x1+w,r.y1+w},kCursor);
-    out->Box(Rect{r.x0-w,r.y0,r.x0,r.y1},kCursor);
-    out->Box(Rect{r.x1,r.y0,r.x1+w,r.y1},kCursor);
-    const float my=(r.y0+r.y1)/2, a=r.H()*0.25f;
-    out->Add(r.x0-w-a,my-a,r.x0-w,my,r.x0-w-a,my+a,r.x0-w,my,kCursor,kCursor,kCursor,kCursor);
-}
+// The stock cursor over `r` (Cursor01: the orange bar at its left, a translucent band over the row; the row's text is
+// drawn after the quads, over it).
+inline void Cursor(Quads* out,const Rect& r) { StockPiece(out,uiskin::Piece::cursor,uiskin::State::normal,r); }
 
-// Dark label cell with its top-right corner cut diagonally (kCellCut), a lighter edge along the bottom.
-inline void Cell(Quads* out,const Rect& r) {
-    const float c=kCellCut;
-    out->Box(Rect{r.x0,r.y0,r.x1-c,r.y1},kCell);
-    out->Add(r.x1-c,r.y0,r.x1-c,r.y0,r.x1-c,r.y1,r.x1,r.y0+c,kCell,kCell,kCell,kCell);
-    out->Add(r.x1-c,r.y0+c,r.x1,r.y0+c,r.x1-c,r.y1,r.x1,r.y1,kCell,kCell,kCell,kCell);
-    out->Box(Rect{r.x0,r.y1-2,r.x1,r.y1},kCellEdge);
-}
+// A label cell (the stock WeaponSel_CellBase01, 9-slice).
+inline void Cell(Quads* out,const Rect& r) { StockPiece(out,uiskin::Piece::cell,uiskin::State::normal,r); }
 
-// Tab: a trapezoid narrowing upward; selected beige, otherwise dark metal.
-inline void Tab(Quads* out,const Rect& r,bool selected) {
-    const std::uint32_t top=selected ? kBeigeTop : kMetalTop, bottom=selected ? kBeigeBottom : kMetalBottom;
-    const float s=r.H()*0.25f;
-    out->Add(r.x0+s,r.y0,r.x1-s,r.y0,r.x0,r.y1,r.x1,r.y1,top,top,bottom,bottom);
-}
+// Tab: a button; selected the focus row.
+inline void Tab(Quads* out,const Rect& r,bool selected) { Button(out,r,selected); }
 
-// Preset chip: a small slanted plate; the current preset beige, the chip under the pointer / cursor outlined orange.
+// Preset chip: a button, the current preset the focus row; the chip under the pointer / cursor underlined orange.
 inline void Chip(Quads* out,const Rect& r,bool current,bool focused) {
-    const std::uint32_t top=current ? kBeigeTop : kMetalTop, bottom=current ? kBeigeBottom : kMetalBottom;
-    const float s=6.0f;
-    out->Add(r.x0+s,r.y0,r.x1,r.y0,r.x0,r.y1,r.x1-s,r.y1,top,top,bottom,bottom);
-    if(focused){
-        out->Box(Rect{r.x0,r.y1,r.x1,r.y1+kCursorWidth},kCursor);
-    }
+    Button(out,r,current);
+    if(focused)out->Box(Rect{r.x0,r.y1,r.x1,r.y1+3.0f},kCursor);
 }
 
-// The text colour on an element: dark on beige (selected / current), light otherwise.
-constexpr std::uint32_t TextOn(bool beige) noexcept { return beige ? kTextDark : kText; }
+// The text colour on an element: light on every stock piece (their bodies are dark or saturated).
+constexpr std::uint32_t TextOn(bool) noexcept { return kText; }
 
 }  // namespace crew::armory::skin

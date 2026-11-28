@@ -26,9 +26,10 @@ struct Canvas {
     uitext::Labels& labels;
     hudtext::Lang lang;
     unsigned frame;
+    int set=0;   // the colour set the bars are drawn in (uiskin::PaletteOf; the mission's, ui_skin_logic.h ThemeOf)
 };
 
-// The beige top bar across the screen (y 0 .. Top(kind).height): `title` bold at the left, `subtitle` under it (hub) or
+// The top bar (the set's gradient) across the screen (y 0 .. Top(kind).height): `title` bold at the left, `subtitle` under it (hub) or
 // after it (map), `rightText` bold at the right end. Null / empty strings are left out.
 void DrawTopBar(const Canvas& c,const wchar_t* title,const wchar_t* subtitle,const wchar_t* rightText,
                 TopKind kind=TopKind::hub) noexcept;

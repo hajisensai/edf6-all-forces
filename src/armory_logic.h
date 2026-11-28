@@ -157,6 +157,7 @@ struct View {
     Layer layer[2];
     Chrome chrome;
     bool open=false;
+    uiskin::Theme theme{};   // the mission's look (src/ui_skin_logic.h): its colour set and background layer; kept by Clear
     void Clear() noexcept {
         for(Layer& l:layer){l.quads.n=0;l.quads.dropped=0;l.nt=0;l.droppedTexts=0;l.hole=skin::Rect{};l.holeQuads=0;}
         chrome=Chrome{};
@@ -190,6 +191,19 @@ struct Input {
     wchar_t typed[8]{};   // characters typed since the last frame (WM_CHAR), for a rename / a page's search
     int ntyped=0;
 };
+
+// The stock UI sound a frame's keys ask for (a key newly down; src/worldmap.h worldmapui::Sound): cancel before confirm
+// before a cursor move, none when nothing new is down.
+enum class Cue : int { none, move, confirm, cancel };
+inline Cue CueOf(const bool (&prev)[kKeyCount],const Input& in) noexcept {
+    auto down=[&](int k) { return in.held[k] && !prev[k]; };
+    if(down(kCancel) || down(kMouseRight))return Cue::cancel;
+    if(down(kConfirm) || down(kMouseLeft) || down(kSortie))return Cue::confirm;
+    static constexpr int kMoves[]={kUp,kDown,kLeft,kRight,kTabPrev,kTabNext,kSubPrev,kSubNext,kAltPrev,kAltNext,kJumpPrev,
+                                   kJumpNext,kKeyW,kKeyS};
+    for(int k:kMoves)if(down(k))return Cue::move;
+    return in.wheel!=0 ? Cue::move : Cue::none;
+}
 
 // What a drawer's 3D look took this frame (support_edit_logic.h Viewport::Look): the wheel, the right stick.
 inline constexpr int kLookWheel=1,kLookStick=2;

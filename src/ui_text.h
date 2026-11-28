@@ -46,6 +46,9 @@ public:
     // White, alpha the shape, 64 x 64: a disc filling it, a ring 6 / 64 thick at its edge.
     ID3D11ShaderResourceView* Disc(uigpu::Painter& paint) noexcept;
     ID3D11ShaderResourceView* Ring(uigpu::Painter& paint) noexcept;
+    // The installed stock UI texture `index` (uiskin::TextureIndex) for `paint`'s device; null when the skin file is
+    // missing (src/ui_skin.h logs it once) or the device refused it.
+    ID3D11ShaderResourceView* Skin(uigpu::Painter& paint,int index) noexcept;
     // `text` drawn with its anchor at (x, y): the top of the line, its left / centre / right by `align`; at most `maxW`
     // design units wide (0: any width) from the anchor's side, fitted as text_fit.h says (smaller, then cut with an
     // ellipsis); a dark copy 1.5 units down-right first when `shadow`. What was drawn: its width, its height (both rows),

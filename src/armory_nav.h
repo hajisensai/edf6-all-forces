@@ -93,8 +93,9 @@ inline void HeadingPath(const wchar_t* hub,const wchar_t* title,wchar_t* out,std
 inline constexpr skin::Rect kHeadingBar{0,0,skin::kWidth,80};
 inline void DrawHeading(Layer& b,const skin::Rect& area,const Heading& h,bool bar) noexcept {
     const float x=area.x0+(bar ? 48.f : 40.f),x1=area.x1-(bar ? 48.f : 40.f),w=x1-x;
-    const std::uint32_t ink=bar ? uichrome::kBarInk : skin::kText,dim=bar ? uichrome::kBarInk : skin::kTextDim;
-    if(bar)b.quads.Vertical(area,uichrome::kBarTop,uichrome::kBarBottom);
+    const uiskin::Palette pal=uiskin::PaletteOf(uiskin::Current().set);
+    const std::uint32_t ink=bar ? pal.barInk : skin::kText,dim=skin::kTextDim;
+    if(bar)b.quads.Vertical(area,pal.barTop,pal.barBottom);
     const float titleSize=bar ? 30.f : 32.f,pathSize=bar ? 17.f : 20.f;
     const float titleY=area.y0+(bar ? 10.f : 22.f),pathY=area.y0+(bar ? 48.f : 70.f);
     const float room=h.width<w ? h.width : w;
@@ -707,15 +708,12 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
     }
     out->open=true;
     Layer& b=out->layer[0];
-    const skin::Rect screen{0,0,skin::kWidth,skin::kHeight};
     const skin::Rect hole=geo::kPreviewHole;
     if(hub.preview){
-        skin::DiamondsAround(&b.quads,screen,hole);
         skin::PanelAround(&b.quads,geo::kPreview,hole);
         b.hole=hole;
         b.holeQuads=b.quads.n;
     }else{
-        skin::Diamonds(&b.quads,screen);
         skin::Panel(&b.quads,geo::kPreview);
     }
     // top bar (src/ui_chrome.h: over the background, under the chips and the button): title, presets, the mission, the
@@ -740,16 +738,16 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
             Join(marked,named,hw.modified);
             CopyText(named,kTextMost,marked);
         }
-        b.Say(named,geo::kChipsX-14,34,24,skin::kTextDark,Align::right,true,geo::kPresetNameMaxW);
+        b.Say(named,geo::kChipsX-14,34,24,skin::kText,Align::right,true,geo::kPresetNameMaxW);
     }
     if(hub.mission && hub.mission[0]){
         const float x=geo::kMissionX, room=x-(geo::Chip(chips>0 ? chips-1 : 0).x1+24);
-        b.Say(hub.pvp ? hw.hostPick : hw.next,x,10,16,skin::kTextDark,Align::right,false,room);
-        b.Say(hub.mission,x,30,24,skin::kTextDark,Align::right,true,room);
-        b.Say(hub.missionDifficulty,x,62,15,skin::kTextDark,Align::right,false,room);
+        b.Say(hub.pvp ? hw.hostPick : hw.next,x,10,16,skin::kTextDim,Align::right,false,room);
+        b.Say(hub.mission,x,30,24,skin::kText,Align::right,true,room);
+        b.Say(hub.missionDifficulty,x,62,15,skin::kTextDim,Align::right,false,room);
     }
-    b.quads.Box(geo::kSortie,hub.guest && hub.armed ? roomview::kDotReady : skin::kCursor);
-    b.Say(hub.guest ? (hub.armed ? hw.unready : hw.ready) : hw.sortie,(geo::kSortie.x0+geo::kSortie.x1)/2,geo::kSortie.y0+12,28,skin::kTextDark,Align::centre,true,
+    skin::Button(&b.quads,geo::kSortie,hub.guest && hub.armed ? uiskin::State::press : uiskin::State::focus);
+    b.Say(hub.guest ? (hub.armed ? hw.unready : hw.ready) : hw.sortie,(geo::kSortie.x0+geo::kSortie.x1)/2,geo::kSortie.y0+12,28,skin::kText,Align::centre,true,
           geo::kSortie.W()-24);
     // classes
     b.Say(hw.classes,48,geo::kHeadY[kClassRow],22,skin::kTextDim,Align::left,false,700);
@@ -814,7 +812,7 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
         const int used=NoticeOf(h,status,&text,&warn);
         skin::Panel(&b.quads,geo::kNote);
         b.quads.Box(skin::Rect{geo::kNote.x0+14,geo::kNote.y0+18,geo::kNote.x0+24,geo::kNote.y0+28},
-                    warn ? kStatusWarn : skin::kCellEdge);
+                    warn ? kStatusWarn : skin::CellEdge());
         b.Say(text,geo::kNote.x0+36,geo::kNote.y0+10,22,warn ? kStatusWarn : skin::kText,Align::left,warn,
               geo::kNote.W()-50);
         if(status){

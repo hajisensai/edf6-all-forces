@@ -160,6 +160,18 @@ const unsigned char kInvokeCallSig[]={0x48,0x63,0x4D,0x20,0x49,0x8B,0xD6,0x48,0x
 // 0xDC0A0: mov [rcx+4Ch],edx; test r8b,r8b; je; mov [rcx+57A8h],edx; ret (the difficulty's setter)
 const unsigned char kDifficultySetSig[]={0x89,0x51,0x4C,0x45,0x84,0xC0,0x74,0x06,0x89,0x91,0xA8,0x57,0x00,0x00,0xC3};
 // 0x88623E (the difficulty dialog's constructor): mov rax,[GS]; mov ecx,[rax+4Ch]; cmp byte [rax+300h],0
+// The mission's look (docs/worldmap-select-re.md §12): 0xE0950 (GS+0x130, row) the row's column 7 (child 7, a number,
+// rounded; 0 for a row out of range); 0x840A30 (row) reads it and posts it to HUiBG as UI message 0x14 (the background
+// layer); 0x8406E0 (row, fade) the row's BGM (the same track again: nothing). 0x7B2860 (SeManager [EDF+0x20B2950], name,
+// null) one stock UI sound by its name, as the vertical list's cursor move 0x83FA09 plays カーソル移動.
+const unsigned char kThemeSig[]={0x40,0x53,0x48,0x83,0xEC,0x40,0x4C,0x8D,0x91,0xF0,0x00,0x00,0x00,0x44,0x8B,0xCA,0x49,0x8B,
+                                 0x1A};
+const unsigned char kLookSig[]={0x48,0x83,0xEC,0x28,0x8B,0xD1,0x48,0x8B,0x0D,0x53,0x1E,0x87,0x01,0x48,0x81,0xC1,0x30,0x01,
+                                0x00,0x00,0xE8,0x07,0xFF,0x89,0xFF};
+const unsigned char kBgmSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x10,0x48,0x89,0x70,0x18,0x55,0x57,0x41,0x56,0x48,0x8D,0x68,
+                               0xA1,0x48,0x81,0xEC,0x90,0x00,0x00,0x00};
+const unsigned char kSoundSig[]={0x40,0x53,0x56,0x57,0x48,0x81,0xEC,0xB0,0x00,0x00,0x00,0x48,0x8B,0x05};
+const unsigned char kSoundCallSig[]={0x48,0x8B,0x0D,0x40,0x2F,0x87,0x01,0xE8,0x4B,0x2E,0xF7,0xFF};   // 0x83FA09: [SeManager], call
 const unsigned char kDifficultyReadSig[]={0x48,0x8B,0x05,0x4B,0xC6,0x82,0x01,0x8B,0x48,0x4C,0x80,0xB8,0x00,0x03,0x00,0x00,0x00};
 const Sig kSigs[]={{kUpdate,kUpdateSig,sizeof(kUpdateSig)},{kDraw,kDrawSig,sizeof(kDrawSig)},{kGone,kGoneSig,sizeof(kGoneSig)},
     {kFind,kFindSig,sizeof(kFindSig)},{0x7E999C,kShowSig,sizeof(kShowSig)},{kRowCount,kRowCountSig,sizeof(kRowCountSig)},
@@ -175,6 +187,11 @@ const Sig kSigs[]={{kUpdate,kUpdateSig,sizeof(kUpdateSig)},{kDraw,kDrawSig,sizeo
 // Stage 6's, each part checked on its own (a mismatch leaves that part out, not the map).
 const Sig kDifficultySigs[]={{kSetDifficulty,kDifficultySetSig,sizeof(kDifficultySetSig)},
     {0x88623E,kDifficultyReadSig,sizeof(kDifficultyReadSig)}};
+constexpr unsigned kTheme=0xE0950,kMissionLook=0x840A30,kMissionBgm=0x8406E0,kSound=0x7B2860;
+constexpr std::size_t kSeManager=0x20B2950;
+const Sig kThemeSigs[]={{kTheme,kThemeSig,sizeof(kThemeSig)}};
+const Sig kLookSigs[]={{kMissionLook,kLookSig,sizeof(kLookSig)},{kMissionBgm,kBgmSig,sizeof(kBgmSig)}};
+const Sig kSoundSigs[]={{kSound,kSoundSig,sizeof(kSoundSig)},{0x83FA09,kSoundCallSig,sizeof(kSoundCallSig)}};
 const Sig kLaunchSigs[]={{kInvoke,kInvokeSig,sizeof(kInvokeSig)},{0x8A40E9,kInvokeCallSig,sizeof(kInvokeCallSig)}};
 template<std::size_t N> bool AllMatch(const Sig (&sigs)[N]) noexcept {
     for(const Sig& s:sigs)if(!Matches(s.rva,s.bytes,s.size))return false;
@@ -812,6 +829,7 @@ bool BackPressed(const unsigned char* ctx) noexcept { return InputPressed(ctx,kB
 ml::Line lines[kLineMost];   // UI thread only: the list's lines (ml::Build) as last built
 int lineCount=0;
 bool launchOk=false,difficultyOk=false;   // the confirm callback's slot / the difficulty's code checked at load
+bool themeOk=false,lookOk=false,soundOk=false;   // InstallWorldMap's checks of kThemeSigs / kLookSigs / kSoundSigs
 thread_local bool mapUpdatingStock=false;
 using ListMouseFn=bool(__fastcall*)(void*);
 
@@ -2277,9 +2295,38 @@ template<class Fn> bool Chain(unsigned slotRva,unsigned stock,void* hook,Fn& nex
     Log("HOOK worldmap REFUSED: the select's %s slot could not be patched",what);
     return false;
 }
+// Row's column 7 (0xE0950; 0 when the row is out of range or the code is not as read).
+int Column7(int row) noexcept {
+    if(!themeOk || row<0)return 0;
+    __try {
+        unsigned char* const gs=*reinterpret_cast<unsigned char**>(image+kGameStatus);
+        return gs ? reinterpret_cast<int(__fastcall*)(unsigned char*,int)>(image+kTheme)(gs+kModeCfg,row) : 0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){ return 0; }
+}
 }  // namespace
 
 namespace worldmapui {
+uiskin::Theme MissionTheme(int row) noexcept { return uiskin::ThemeOf(Column7(row)); }
+int CurrentMission() noexcept { return CurrentRow(); }
+void ShowMissionLook(int row) noexcept {
+    if(!lookOk || row<0 || row>=RowCount())return;
+    __try {
+        reinterpret_cast<void(__fastcall*)(int)>(image+kMissionLook)(row);
+        reinterpret_cast<void(__fastcall*)(int,bool)>(image+kMissionBgm)(row,true);
+    } __except(EXCEPTION_EXECUTE_HANDLER){ Log("WORLDMAP the mission's background / BGM request faulted"); }
+}
+void Sound(Se se) noexcept {
+    if(!soundOk)return;
+    // カーソル移動 / 決定 / キャンセル: the stock UI sounds' names (the SE table's keys)
+    static const wchar_t* const kNames[]={L"\u30ab\u30fc\u30bd\u30eb\u79fb\u52d5",L"\u6c7a\u5b9a",
+                                          L"\u30ad\u30e3\u30f3\u30bb\u30eb"};
+    const int i=static_cast<int>(se);
+    if(i<0 || i>=static_cast<int>(std::size(kNames)))return;
+    __try {
+        void* const se_manager=*reinterpret_cast<void**>(image+kSeManager);
+        if(se_manager)reinterpret_cast<void(__fastcall*)(void*,const wchar_t*,void*)>(image+kSound)(se_manager,kNames[i],nullptr);
+    } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
 void SetDrawHook(DrawHook hook,void* user) noexcept { drawUser=user;drawHook=hook; }
 void SetUpdateHook(UpdateHook hook,void* user) noexcept { updateUser=user;updateHook=hook; }
 bool NextMission(wchar_t* title,std::size_t titleCap,wchar_t* place,std::size_t placeCap,int* difficulty) noexcept {
@@ -2314,6 +2361,12 @@ bool InstallWorldMap() noexcept {
     // Each on its own (a mismatch leaves that part out, not the map): the difficulty in place, 本关出动.
     difficultyOk=AllMatch(kDifficultySigs);
     if(!difficultyOk)Log("HOOK worldmap: the difficulty's code is not as expected: shown on the map, not changed there");
+    themeOk=AllMatch(kThemeSigs);
+    lookOk=themeOk && AllMatch(kLookSigs);
+    soundOk=AllMatch(kSoundSigs);
+    if(!themeOk)Log("HOOK worldmap: the mission column reader is not as expected: every screen keeps the base look");
+    if(!lookOk)Log("HOOK worldmap: the mission background / BGM code is not as expected: 整备 does not switch them");
+    if(!soundOk)Log("HOOK worldmap: the UI sound code is not as expected: the plugin screens are silent");
     launchOk=AllMatch(kLaunchSigs) && Chain(kInvokeSlot,kInvoke,reinterpret_cast<void*>(&InvokeHook),nextInvoke,"confirm callback");
     if(!launchOk)Log("HOOK worldmap: the select's confirm callback is not as expected: 本关出动 is shown, not switched in");
     return true;

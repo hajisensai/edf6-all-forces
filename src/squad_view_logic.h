@@ -163,16 +163,13 @@ public:
     }
     void Build(ar::Layer* base) const noexcept override {
         ar::Layer& b=*base;
-        const skin::Rect screen{0,0,skin::kWidth,skin::kHeight};
         skin::Rect hole{};
         const bool shown=Hole(&hole);
         if(shown){
-            skin::DiamondsAround(&b.quads,screen,hole);
             skin::PanelAround(&b.quads,geo::kView3D,hole);
             b.hole=hole;
             b.holeQuads=b.quads.n;
         }else{
-            skin::Diamonds(&b.quads,screen);
             skin::Panel(&b.quads,geo::kView3D);
         }
         wchar_t path[ar::kTextMost]{};
@@ -323,7 +320,7 @@ private:
             b.Say(L"\x25C0",(geo::kUnitPrev.x0+geo::kUnitPrev.x1)/2,geo::kUnitPrev.y0+8,24,skin::kText,ar::Align::centre);
             b.Say(L"\x25B6",(geo::kUnitNext.x0+geo::kUnitNext.x1)/2,geo::kUnitNext.y0+8,24,skin::kText,ar::Align::centre);
         }
-        b.Say(name,(geo::kUnitPrev.x1+geo::kUnitNext.x0)/2,24,28,uichrome::kBarInk,ar::Align::centre,true,
+        b.Say(name,(geo::kUnitPrev.x1+geo::kUnitNext.x0)/2,24,28,skin::kText,ar::Align::centre,true,
               geo::kUnitNext.x0-geo::kUnitPrev.x1-16);
         float x=geo::kUnitNext.x1+20;
         if(rm::UnitChanged(u)){
@@ -396,7 +393,7 @@ private:
         else ar::CopyText(caption,ar::kTextMost,hudtext::Tr(Tx::spOnlySelected));
         b.Say(caption,x,v.y0+12,22,together>=2 || !shown ? skin::kTextDim : skin::kText,ar::Align::left,false,w);
         if(!shown)return;
-        detail::Frame(&b.quads,geo::kHole,skin::kCellEdge);
+        detail::Frame(&b.quads,geo::kHole,skin::CellEdge());
         static constexpr Tx kCams[rp::kCameraPresetCount]={Tx::spCamFree,Tx::spCamFront,Tx::spCamSide,Tx::spCamTop,Tx::spCamClose};
         for(int c=0;c<rp::kCameraPresetCount;++c){
             const skin::Rect r=CamButton(c,geo::kHole);

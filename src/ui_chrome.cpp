@@ -102,22 +102,25 @@ void Centred(const Canvas& c,const wchar_t* text,float x0,float x1,float cy,floa
 
 void DrawTopBar(const Canvas& c,const wchar_t* title,const wchar_t* subtitle,const wchar_t* rightText,TopKind kind) noexcept {
     const TopMetrics m=Top(kind);
-    c.paint.Gradient(0.f,0.f,kWidth,m.height,kBarTop,kBarBottom,true);
+    const uiskin::Palette pal=uiskin::PaletteOf(c.set);
+    const std::uint32_t ink=pal.barInk;
+    c.paint.Gradient(0.f,0.f,kWidth,m.height,pal.barTop,pal.barBottom,true);
     uitext::Label t{},s{},r{};
     if(Present(title))t=c.labels.Get(c.paint,title,m.titleSize,true,c.lang,c.frame);
     if(Present(subtitle))s=c.labels.Get(c.paint,subtitle,m.subSize,false,c.lang,c.frame);
     if(Present(rightText))r=c.labels.Get(c.paint,rightText,m.rightSize,true,c.lang,c.frame);
     const TopPlaced p=LayOutTop(kind,t.w,t.h,s.w,s.h,r.h);
-    if(Present(title))c.labels.Draw(c.paint,title,p.titleX,p.titleY,m.titleSize,kBarInk,uitext::Align::left,true,c.lang,c.frame);
-    if(Present(subtitle))c.labels.Draw(c.paint,subtitle,p.subX,p.subY,m.subSize,kBarInk,uitext::Align::left,false,c.lang,c.frame);
+    if(Present(title))c.labels.Draw(c.paint,title,p.titleX,p.titleY,m.titleSize,ink,uitext::Align::left,true,c.lang,c.frame);
+    if(Present(subtitle))c.labels.Draw(c.paint,subtitle,p.subX,p.subY,m.subSize,ink,uitext::Align::left,false,c.lang,c.frame);
     if(Present(rightText) && p.rightMaxW>0.f)
-        c.labels.Draw(c.paint,rightText,p.rightX,p.rightY,m.rightSize,kBarInk,uitext::Align::right,true,c.lang,c.frame,
+        c.labels.Draw(c.paint,rightText,p.rightX,p.rightY,m.rightSize,ink,uitext::Align::right,true,c.lang,c.frame,
                       p.rightMaxW);
 }
 
 void DrawBottomBar(const Canvas& c,const Key* keys,int count) noexcept {
-    c.paint.Rect(0.f,kFootTop,kWidth,kHeight,kFootBase);
-    c.paint.Rect(0.f,kFootTop,kWidth,kFootTop+kFootEdgeWidth,kFootEdge);
+    const uiskin::Palette pal=uiskin::PaletteOf(c.set);
+    c.paint.Rect(0.f,kFootTop,kWidth,kHeight,pal.footBase);
+    c.paint.Rect(0.f,kFootTop,kWidth,kFootTop+kFootEdgeWidth,pal.footEdge);
     if(!keys || count<=0)return;
     if(count>kMostKeys)count=kMostKeys;
     Measured measured[kMostKeys]{};

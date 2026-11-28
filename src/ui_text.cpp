@@ -2,6 +2,8 @@
 #include "ui_text.h"
 
 #include "text_fit.h"
+#include "ui_skin.h"
+#include "ui_skin_logic.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -20,12 +22,14 @@ namespace crew::uitext {
 namespace {
 using Microsoft::WRL::ComPtr;
 
+// The stock menus' faces (the game adds them from its own font files with AddFontMemResourceEx before any menu): the
+// Latin / kana face for ja and en, the Arphic heavy gothic for the Chinese languages. They are bold by design, so a
+// "bold" label is FW_NORMAL too (GDI would embolden them once more).
 const wchar_t* FaceFor(hudtext::Lang lang) noexcept {
     switch(lang) {
-    case hudtext::Lang::zhCN: return L"Microsoft YaHei UI";
-    case hudtext::Lang::zhTW: return L"Microsoft JhengHei UI";
-    case hudtext::Lang::ja: return L"Yu Gothic UI";
-    default: return L"Segoe UI";
+    case hudtext::Lang::zhCN: return L"AR UDJingXiHeiG30 BD";
+    case hudtext::Lang::zhTW: return L"AR UDJingXiHeiB5 BD";
+    default: return L"FTT-NewCezanne DB";
     }
 }
 
@@ -95,6 +99,8 @@ struct Labels::Impl {
     std::vector<Entry> entries;
     std::vector<Laying> layings;
     ComPtr<ID3D11ShaderResourceView> disc,ring;
+    ComPtr<ID3D11ShaderResourceView> skin[uiskin::kPieces*uiskin::kSets];
+    bool skinTried[uiskin::kPieces*uiskin::kSets]{};
 
     void Bind(ID3D11Device* d) noexcept {
         if(d==device)return;
@@ -102,6 +108,7 @@ struct Labels::Impl {
         layings.clear();
         disc.Reset();
         ring.Reset();
+        for(int i=0;i<uiskin::kPieces*uiskin::kSets;++i){skin[i].Reset();skinTried[i]=false;}
         device=d;
     }
 
@@ -109,7 +116,7 @@ struct Labels::Impl {
     static bool Extents(const wchar_t* text,int n,int px,bool bold,hudtext::Lang lang,int* ends) noexcept {
         HDC dc=CreateCompatibleDC(nullptr);
         if(!dc)return false;
-        HFONT font=CreateFontW(-px,0,0,0,bold ? FW_BOLD : FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_TT_PRECIS,
+        HFONT font=CreateFontW(-px,0,0,0,(static_cast<void>(bold),FW_NORMAL),FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_TT_PRECIS,
                                CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH|FF_DONTCARE,FaceFor(lang));
         bool ok=false;
         if(font) {
@@ -166,7 +173,7 @@ struct Labels::Impl {
         if(len<=0)return false;
         HDC dc=CreateCompatibleDC(nullptr);
         if(!dc)return false;
-        HFONT font=CreateFontW(-px,0,0,0,bold ? FW_BOLD : FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_TT_PRECIS,
+        HFONT font=CreateFontW(-px,0,0,0,(static_cast<void>(bold),FW_NORMAL),FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_TT_PRECIS,
                                CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH|FF_DONTCARE,FaceFor(lang));
         bool ok=false;
         if(font) {
@@ -262,6 +269,18 @@ ID3D11ShaderResourceView* Labels::Ring(uigpu::Painter& paint) noexcept {
     impl_->Bind(device);
     if(!impl_->ring)impl_->ring=Sprite(device,[](float d) { return d<=31.f && d>=25.f; });
     return impl_->ring.Get();
+}
+
+ID3D11ShaderResourceView* Labels::Skin(uigpu::Painter& paint,int index) noexcept {
+    ID3D11Device* const device=paint.Device();
+    if(!impl_ || !device || index<0 || index>=uiskin::kPieces*uiskin::kSets)return nullptr;
+    impl_->Bind(device);
+    if(!impl_->skinTried[index]) {
+        impl_->skinTried[index]=true;
+        uiskin::Image im;
+        if(uiskin::ImageOf(index,&im))impl_->skin[index].Attach(uigpu::MakeImage(device,im.bgra,im.w,im.h,paint.Srgb()));
+    }
+    return impl_->skin[index].Get();
 }
 
 Label Labels::Draw(uigpu::Painter& paint,const wchar_t* text,float x,float y,float size,std::uint32_t argb,Align align,
