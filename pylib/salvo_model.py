@@ -19,6 +19,7 @@ The skeleton (preorder; the frame the C-130's: c130_model.py), for each:
   vcobjects.HARDPOINT_FILES names).
 Sizes: the folder's at Spec.scale (the Arsenal Bird 200 m across, the maintainer 2026-11-28: 「缩小点吧，200m或者一百米」;
 the folder's 106.56 m is the mod mesh's own scale, AC7's is 1100 m).
+The M101's wings: stowed in the folder's model (AC7's weapon mesh, folded under its body); unfold_m101 opens them.
 No nozzle bones: the Arsenal Bird flies on propellers and the M101's exhaust is not modelled, and the plugin draws no
 flame for a model without them (src/booster.cpp ExhaustOf).
 The salvo's missiles leave from VLS_BONE at the stock missile pod's four muzzle offsets (vcobjects.STORES['SALVO']):
@@ -53,13 +54,14 @@ class Spec:
     min_triangles: int          # fewer: the folder is not tools/prep_arsenal_bird.py's
     size: tuple[float, float, float]   # m: span, height, length as built (the folder's x scale, within SIZE_SLACK)
     scale: float = 1.0          # what the folder's model (tools/prep_arsenal_bird.py's) is scaled by
+    folded: bool = False        # its wings stowed in the folder's model: unfold_m101 opens them
 
 
 # The archives' names are the jets' (vcobjects.SALVO_MODEL, M101_MODEL; jet_models.SALVO_FILE, M101_FILE).
 MODELS = {
     'arsenal_bird': Spec('EDF6VC_SALVO_INTERCEPTOR.MRAB', 'edf6vc_salvo_interceptor.mdb', 'ab_hull', 110000,
                          (200.0, 27.93, 42.85), 200.0 / 106.56),
-    'm101': Spec('EDF6VC_M101.MRAB', 'edf6vc_m101.mdb', 'm101_hull', 4300, (3.24, 1.53, 5.70)),
+    'm101': Spec('EDF6VC_M101.MRAB', 'edf6vc_m101.mdb', 'm101_hull', 4300, (6.37, 1.01, 5.70), folded=True),
 }
 ARCHIVE = MODELS['arsenal_bird'].archive
 # The Arsenal Bird's VLS (vcobjects.ARSENAL_VLS_BONE): a transform-only bone on its hull, its salvos' holder.
@@ -79,6 +81,20 @@ PROP_BONES = tuple(f'ab_prop{k:02d}' for k in range(PROP_ENGINES * PROP_SETS))
 PROP_THIN = 1.7
 PROP_REACH = (2.5, 9.5)
 PROP_LINK = 7.5
+# The M101's wings (the user, 2026-11-29: 「无人机甚至没展开」): the mod's mesh is AC7's stowed one, its outer wing panels
+# folded down and in under the body about hinges along z at its sides, the whole of it rolled a few degrees about z.
+# unfold_m101 rolls it back (its two hinges level) and swings each panel, with the pieces lying on it, about its hinge
+# out level. A panel: a connected flat piece (its least spread under M101_FLAT of its most) at least M101_PANEL long
+# along z, tilted more than M101_FOLD degrees from level; its hinge the line along z through its outermost vertices
+# (within M101_EDGE of its reach across). On it: a piece every vertex of which lies within M101_ON of its plane and
+# whose centre is more than M101_ROOT from the hinge (the body's hinge fittings right at it stay).
+M101_FLAT = 0.06
+M101_PANEL = 2.0
+M101_FOLD = 30.0
+M101_EDGE = 0.02
+M101_ON = 0.1
+M101_ROOT = 0.25
+M101_ROLL = 10.0              # degrees: the most the hinges may be off level (more: not the mod's M101)
 SIZE_SLACK = 0.05
 
 
@@ -176,6 +192,67 @@ def split_props(parts: list[om.Part]) -> tuple[list[om.Part], list[tuple[om.Part
     return rest, out
 
 
+def _turned(part: om.Part, about: tuple[float, float], angle: float) -> om.Part:
+    """`part` turned `angle` radians about the z axis through (x, y) `about`, positions and normals."""
+    import math
+    c, s = math.cos(angle), math.sin(angle)
+
+    def pos(p):  # noqa: ANN001, ANN202
+        x, y = p[0] - about[0], p[1] - about[1]
+        return (about[0] + c * x - s * y, about[1] + s * x + c * y, p[2])
+
+    def nrm(n):  # noqa: ANN001, ANN202
+        return (c * n[0] - s * n[1], s * n[0] + c * n[1], n[2])
+    return replace(part, verts=[replace(v, pos=pos(v.pos), normal=nrm(v.normal)) for v in part.verts])
+
+
+def unfold_m101(parts: list[om.Part]) -> list[om.Part]:
+    """The M101's `parts` (the model folder's, in its space) with its wings out (M101_*): rolled level by its two
+    hinges, each folded panel and the pieces on it turned about its hinge until it reaches straight out to its side.
+    A model without exactly two folded panels, one each side, is not tools/prep_arsenal_bird.py's."""
+    import math
+    import numpy as np
+    pieces = [(c, k) for k, part in enumerate(parts) for c in om.components(part)]
+
+    def plane(c: om.Part):  # noqa: ANN202 - (centre, normal, least / most spread)
+        P = np.array(c.positions())
+        ctr = P.mean(0)
+        _u, s, vt = np.linalg.svd(P - ctr, full_matrices=False)
+        return ctr, vt[2], (float(s[2] / s[0]) if s[0] > 0 else 1.0)
+    panels = []
+    for k, (c, _n) in enumerate(pieces):
+        lo, hi = c.box()
+        ctr, n, flat = plane(c)
+        if flat < M101_FLAT and hi[2] - lo[2] >= M101_PANEL and abs(n[1]) < math.cos(math.radians(M101_FOLD)):
+            P = np.array(c.positions())
+            edge = P[np.abs(P[:, 0]) > np.abs(P[:, 0]).max() - M101_EDGE]
+            panels.append((k, ctr, n, (float(edge[:, 0].mean()), float(edge[:, 1].mean()))))
+    _req(len(panels) == 2 and panels[0][3][0] * panels[1][3][0] < 0,
+         f'm101: {len(panels)} folded wing panels {[tuple(round(x, 2) for x in p[3]) for p in panels]}, not one each side')
+    panels.sort(key=lambda p: p[3][0])
+    (lx, ly), (rx, ry) = panels[0][3], panels[1][3]
+    roll = -math.atan2(ry - ly, rx - lx)
+    _req(abs(math.degrees(roll)) < M101_ROLL, f'm101: its hinges {math.degrees(roll):.1f} degrees off level')
+    owner: dict[int, int] = {}
+    for j, (k, ctr, n, hinge) in enumerate(panels):
+        owner[k] = j
+        for i, (c, _n) in enumerate(pieces):
+            if i in owner:
+                continue
+            P = np.array(c.positions())
+            mid = P.mean(0)
+            if np.abs((P - ctr) @ n).max() < M101_ON and math.hypot(mid[0] - hinge[0], mid[1] - hinge[1]) > M101_ROOT:
+                owner[i] = j
+    out: dict[int, list[om.Part]] = {}
+    for i, (c, at) in enumerate(pieces):
+        if i in owner:     # out to its side (+x or -x as it is once rolled level): the hinge -> panel's centre direction
+            _k, ctr, _nn, hinge = panels[owner[i]]
+            out_angle = (0.0 if hinge[0] > 0.0 else math.pi) - roll
+            c = _turned(c, hinge, out_angle - math.atan2(ctr[1] - hinge[1], ctr[0] - hinge[0]))
+        out.setdefault(at, []).append(_turned(c, (0.0, 0.0), roll))
+    return [om.merge(v, parts[k].name) for k, v in sorted(out.items())]
+
+
 def skeleton_bones(name: str) -> int:
     """The built model's bones: its skeleton and the two hardpoints (check_archive holds it)."""
     return len(skeleton(name)) + 2
@@ -212,6 +289,8 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
     names = [n for n, _ in bones]
     obj = om.read_obj(os.path.join(folder, f'{name}.obj'))
     parts = om.obj_parts(obj, om.Conversion(flip_v=True))
+    if spec.folded:
+        parts = unfold_m101(parts)
     lo = min(v.pos[1] for p in parts for v in p.verts)
     xs = [v.pos[0] for p in parts for v in p.verts]
     zs = [v.pos[2] for p in parts for v in p.verts]

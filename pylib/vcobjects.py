@@ -1066,7 +1066,8 @@ JET_MASSES.update({mark: JET_MASSES[kind_mark] for _n, mark, _m, _k, kind_mark i
 # Stratolaunch the size it was (117 m across, 73 m long, 15 m high). Wikipedia gives no fuel figure: its 589,670 kg maximum takeoff weight less its 250,000 kg external
 # payload, 339,670 kg, is the empty aircraft (226,796 kg) with the fuel it takes off with
 JET_MASSES[ARSENAL_CARRIER_MARK] = 339700.0
-# ...and its M101 drone (3.2 x 1.5 x 5.7 m, scaled to the gun drone's length: tools/prep_arsenal_bird.py): the drones'
+# ...and its M101 drone (6.4 x 1.0 x 5.7 m, its wings out since 2026-11-29: salvo_model.unfold_m101; scaled to the gun
+# drone's length: tools/prep_arsenal_bird.py): the drones'
 JET_MASSES[M101_MARK] = JET_MASSES[7006.0]
 # ...and the support's C-130s (C130_JETS): the AC-130 the gunship's (C130_GUNSHIP_MARK), the paratroop plane the same
 # airframe's (C130_TRANSPORT_MARK): the C-130J's
