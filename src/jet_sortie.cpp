@@ -135,7 +135,9 @@ void SortieBegin(Jet& j,SortiePass pass,const float* mark,const float* pos,const
     const float explicitHeading[3]={run.x,0.0f,run.z};
     // Its own lane beside its flight's (flight_spread.h): where it came in abreast only orders them, never decides how
     // far apart (LineThrough's kMaxOffset clamp put the 70 m formation's outer two 10 m apart).
-    s.line=spread::LaneLine(mark,pos,sortie::HasHeading(run) ? explicitHeading : heading,static_cast<int>(pass),place);
+    // A line drawn: its lanes about the line itself (the band the map showed: spread::RunHalfWidth).
+    s.line=spread::LaneLine(mark,pos,sortie::HasHeading(run) ? explicitHeading : heading,static_cast<int>(pass),place,
+                            run.half>0.0f);
     s.runHalf=run.half;
     s.missileSeen=j.t.missileAt;
     Log("JET v=%p sortie: %s at (%.0f,%.0f,%.0f), slot %d of %d: its lane through (%.0f,%.0f)",j.Vehicle(),
@@ -251,7 +253,7 @@ void SortieFire(Jet& j,const unsigned char* v,const float* pos,const Arms& arms,
     const float half=s.runHalf;
     if(std::fabs(sortie::Along(s.line,at))>half)return;
     const float offset[3]={at[0]-s.line.at[0],0.0f,at[2]-s.line.at[2]};
-    if(std::fabs(sortie::Dot2(offset,s.line.side))>65.0f)return;
+    if(std::fabs(sortie::Dot2(offset,s.line.side))>spread::kLaneHalfGun)return;   // on its lane's share of the band shown
     const ULONGLONG gap=sortie::LineBombGapMs(bombs+s.fired,Len(j.m.vel),half);
     if(s.fired && ms-s.bombAt<gap)return;
     TriggerStore(*bomb);

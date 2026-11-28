@@ -740,15 +740,16 @@ int SelfTest(const char* outDir) {
     }
     // The marked strafe (src/strike_path.h): in straight on its line (no lap: its heading never swings through more than a
     // half turn, from any entry; 2026-11-29: 「那个入场轰炸又绕圈去了」), its guns, rockets and missiles on the line from
-    // near its start to near its end for about the 2 half / speed it takes. Off the line it turns onto it on the way in;
-    // a four-jet flight's outer slot (65 m off its lane, flight_spread.h) the same, never "missed". Made heading away from
+    // near its start to near its end for about the 2 half / speed it takes. Off the line it turns onto it on the way in
+    // (its lane through the mark itself, flight_spread.h LaneLine onMark: 170 m off is 170 m, the old LineThrough's own
+    // clamp made a "250 m" case 170 m); a four-jet flight's outer slot (65 m off its lane) the same, never "missed". Made heading away from
     // it (no call's entry: support_entry.h AirRoute puts every one on its line produced, heading along it) it turns onto
     // it as far as it can and strafes what is left, still no lap (`whole` false: the line's coverage not asked).
     {
         const struct { Role role; float half,cross,angle; bool whole=true; } runs[]={
             {Role::strike,250.0f,0.0f,0.0f},{Role::strike,600.0f,0.0f,0.0f},
             {Role::multirole,400.0f,0.0f,0.0f},{Role::multirole,150.0f,0.0f,0.0f},
-            {Role::strike,400.0f,250.0f,0.0f},{Role::strike,300.0f,-150.0f,10.0f},
+            {Role::strike,400.0f,170.0f,0.0f},{Role::strike,300.0f,-150.0f,10.0f},
             {Role::strike,300.0f,65.0f,0.0f},{Role::fighter,300.0f,-65.0f,0.0f},{Role::interceptor,200.0f,65.0f,-5.0f},
             {Role::strike,300.0f,600.0f,100.0f,false}};
         for(const auto& c:runs) {

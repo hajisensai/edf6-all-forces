@@ -90,6 +90,18 @@ void SetRoute(WarningView& v,const float (*pts)[3],int n) noexcept {
     std::memcpy(v.label,pts[0],12);
 }
 
+// A ground run's band (the user, 2026-11-29: 「那个扫射好垃圾，换成能显示宽度的」): the rectangle `halfWidth` either
+// side of its line from `a` to `b` (flight_spread.h RunHalfWidth: its jets' lanes, where their guns and bombs land), laid
+// on the ground. False for no line or no width.
+bool SetBand(WarningView& v,const float* a,const float* b,float halfWidth) noexcept {
+    const float x=b[0]-a[0],z=b[2]-a[2],n=std::hypot(x,z);
+    if(!(n>1.0f) || !(halfWidth>0.0f) || !std::isfinite(n+halfWidth))return false;
+    const float sx=z/n*halfWidth,sz=-x/n*halfWidth;   // across the line
+    const float corners[4][3]={{a[0]+sx,a[1],a[2]+sz},{b[0]+sx,b[1],b[2]+sz},{b[0]-sx,b[1],b[2]-sz},{a[0]-sx,a[1],a[2]-sz}};
+    SetPolygon(v,corners,4,Look::strike);
+    return true;
+}
+
 bool SetBarrage(WarningView& v,int kind,const float* target,const float* heading) noexcept {
     warning::BarrageFootprint footprint;
     if(!warning::BarrageArea(kind,target,heading,&footprint))return false;
@@ -191,6 +203,10 @@ void WarnDeployment(const support_net::Plan& plan,const ObjRef& lead) noexcept {
         const float pts[3][3]={{from[0],from[1],from[2]},{mark[0]-dx,mark[1],mark[2]-dz},
                               {mark[0]+dx,mark[1],mark[2]+dz}};
         SetRoute(route.view,pts,3);
+        // Its band, as wide as the plan's own aircraft's lanes (the host's plan: every machine draws the same).
+        int aircraft=0;
+        for(unsigned i=0;i<plan.count;++i)if(!plan.units[i].role && IsSupportAircraft(plan.units[i].resourceId))++aircraft;
+        ring.on=SetBand(ring.view,pts[1],pts[2],spread::RunHalfWidth(aircraft));
     } else if(flown)ring.on=FlownOutline(spec,from,mark,route,ring);
     else {
         // A ground support, a transport, an airdrop: where it comes from and where it goes.
@@ -205,6 +221,9 @@ void WarnDeployment(const support_net::Plan& plan,const ObjRef& lead) noexcept {
     // fixed 30 s, the route stood at the entry, its words there, while the aircraft flew on. Now its route runs from the
     // lead on (SupportWarningTick) and goes once the lead has flown it or is gone; its ring goes with the lead too.
     route.lead=ring.lead=lead;
+    // A ground run's band stays while its lead lives (its flight in from the edge can take longer than kRouteMs), no
+    // countdown on it.
+    if(lead && flown && plan.run.half>0.0f){ring.until=~0ull;ring.timed=false;}
     if(lead) {
         route.until=~0ull;
         route.ways=route.view.points<kWayPoints ? route.view.points : kWayPoints;
@@ -254,8 +273,8 @@ void WarnPreview(int catalog,const float* target,const float* strikeHeading,cons
             SetRing(made.view,c,Look::strike,true);
         }
     } else if(runStart) {
-        const float pts[2][3]={{runStart[0],runStart[1]+0.5f,runStart[2]},{target[0],target[1]+0.5f,target[2]}};
-        SetRoute(made.view,pts,2);
+        // The band its jets will strafe down the line (SupportRunHalfWidth), not a bare line.
+        if(!SetBand(made.view,runStart,target,SupportRunHalfWidth(catalog)))return;
     } else {
         SupportAircraft spec;
         float from[3];

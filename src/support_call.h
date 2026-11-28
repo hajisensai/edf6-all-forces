@@ -235,6 +235,10 @@ int SupportHullCatalog(int index) noexcept;
 // store its jets fly let go down it, this machine's configured pylons where the room would fly them, else stock); 0 for
 // an entry that flies none. The host plans the line that long at least (support_dispatch.cpp Plan).
 float SupportRunLeast(int index) noexcept;
+// m: half the band entry `index`'s ground run strafes across its line (flight_spread.h RunHalfWidth of the aircraft it
+// brings as this machine plans it, SupportAircraftCount_<key>); 0 for an entry that flies none. The map's preview draws
+// it (support_warning.cpp); the deployment's band is the plan's own aircraft's.
+float SupportRunHalfWidth(int index) noexcept;
 enum class SupportReady : std::uint8_t { ready, planning, cooldown, off };
 struct SupportReadiness { SupportReady state; int seconds; };   // seconds: the cooldown left
 SupportReadiness SupportCallReadiness() noexcept;

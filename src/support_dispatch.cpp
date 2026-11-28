@@ -1993,6 +1993,12 @@ float SupportRunLeast(int index) noexcept {
                                 LoadoutVariant(l)|kVariantApplied : 0;
     return RunLeastOf(catalog,variant);
 }
+float SupportRunHalfWidth(int index) noexcept {
+    SupportAircraft spec;
+    const auto catalog=static_cast<std::uint32_t>(index);
+    if(index<0 || index>=AirCount() || !SupportGroundRun(index) || !AircraftSpecOf(catalog,&spec))return 0.0f;
+    return spread::RunHalfWidth(AircraftCount(catalog,spec,1+AirCrew(catalog,spec)));
+}
 SupportIcon SupportCallIcon(int index) noexcept {
     SupportAircraft spec;
     if(index==SupportRescueCatalog())return SupportIcon::heli;

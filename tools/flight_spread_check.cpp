@@ -120,6 +120,19 @@ void Lanes() {
         if(std::fabs(LaneLine(mark,own,heading,kPassGunRun,p).at[0]-want)>0.01f)centred=false;
     }
     Check(centred,"a flight's lanes about its centre's line, wherever each of them is in its formation");
+    // A line drawn (onMark; 2026-11-29: 「换成能显示宽度的」): the lanes about the line itself wherever the flight came in,
+    // each kLaneHalfGun either side of its own tiling the band the map shows (RunHalfWidth) edge to edge.
+    for(int n=1;n<=4;++n) {
+        float left=1e9f,right=-1e9f;
+        for(int k=0;k<n;++k) {
+            Place p{k,n};p.offset[0]=SlotSide(k)*70.0f;
+            const float own[3]={40.0f+p.offset[0],300,-3000};
+            const float x=LaneLine(mark,own,heading,kPassGunRun,p,true).at[0];
+            left=std::fmin(left,x-kLaneHalfGun);right=std::fmax(right,x+kLaneHalfGun);
+        }
+        Check(std::fabs(left+RunHalfWidth(n))<0.01f && std::fabs(right-RunHalfWidth(n))<0.01f,
+              "a drawn line's lanes tile the band shown, centred on the line, whatever the flight's offset");
+    }
 }
 
 // The marked strafe: 2.0 s settling onto the lane's line from the formation 3 km out, down a 600 m line (the lead point
