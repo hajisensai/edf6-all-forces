@@ -133,4 +133,34 @@ inline float FamilyKg(Family f,float clingRadius) noexcept {
     }
     return 1000.0f;
 }
+// What a radial (gravity.h Radial) moves round its point: a mask of these (the wire carries it: gravity_net_protocol.h).
+//  - enemies: the live enemies of the caller's side, by their lock points (heli.h VisitEnemiesOf), as every radial did
+//    before the mask (the default);
+//  - corpses: any side's dead character still in the scene (+0x2E8 set, its ragdoll on), but never a player's;
+//  - vehicles: any side's vehicle (a wreck too) with no live rider who is not the caller's enemy (a friend inside, the
+//    caller's own vehicle, a player's: left alone).
+// A live friend on foot is never in a radial; neither is anything past kMostLiftKg (gravity.cpp: HoldCap 0, never moved).
+// The black hole call (blackhole.cpp) pulls all three, the Small Magic singularity's 「everything in range」.
+constexpr unsigned char kRadialEnemies=1,kRadialCorpses=2,kRadialVehicles=4;
+constexpr unsigned char kRadialAll=kRadialEnemies|kRadialCorpses|kRadialVehicles;
+constexpr bool RadialMaskOk(unsigned char mask) noexcept { return mask!=0 && (mask&~kRadialAll)==0; }
+// The team walk is needed (corpses or vehicles asked for); the enemies come from the lock points alone.
+constexpr bool RadialWalksTeams(unsigned char mask) noexcept { return (mask&(kRadialCorpses|kRadialVehicles))!=0; }
+// An object of the team walk (gravity.cpp RadialWalk), as read: a vehicle (VehicleBase), dead (+0x2E8), a player's
+// character (any machine's), a live rider aboard who is not an enemy of the caller (vehicles only).
+struct RadialSeen { bool vehicle=false,dead=false,player=false,friendAboard=false; };
+// Whether the team walk takes it into a radial of `mask` (its live enemies are the lock points', never the walk's).
+constexpr bool RadialWalkTakes(unsigned char mask,const RadialSeen& s) noexcept {
+    if(!RadialMaskOk(mask) || s.player)return false;
+    if(s.vehicle)return (mask&kRadialVehicles)!=0 && !s.friendAboard;
+    return s.dead && (mask&kRadialCorpses)!=0;
+}
+// Where a candidate `d` metres off the centre goes in a radial's list of `n` of at most `most` (`dist` their distances):
+// n while there is room, else the farthest's slot when it is nearer than that one, else -1 (the nearest `most` kept).
+inline int RadialSlot(const float* dist,int n,int most,float d) noexcept {
+    if(n<most)return n;
+    int worst=-1;
+    for(int i=0;i<n;++i)if(worst<0 || dist[i]>dist[worst])worst=i;
+    return worst>=0 && d<dist[worst] ? worst : -1;
+}
 }  // namespace gravmath

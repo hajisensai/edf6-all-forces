@@ -56,28 +56,37 @@
 - 原版斩击弹（SlashWave / EfsBullet）自带的特效没换掉。换成光痕材质需要逆向它们的特效引用（efarc），这一步留给 M1 / M2 模块。
 - 表盘刻印（M5 敌人身上那种）、北斗七星排布（R3）复用同一张光阵贴图，由插件排布多个 HIT。
 
-## 3. 动作选择（已做：数据表 + 离线核对）
+## 3. 动作（已做：自有 CAS + MAB 事件，离线核对）
 
-全部是原版 CAS 状态。2026-11-28 用本机 Root.cpk 核对过，全部存在（`python tools/make_runeblade_look.py` 返回 0）。
+剑士工厂保持 AssultSoldier（`src/soldier_factory.h`）。它的身体改播自己的 CAS `OBJECT/ZW_RUNEBLADE.CAS`（`app:/Object/ZW_RuneBlade.cas`），由 `tools/make_runeblade_look.py` 从 Root.cpk 现场生成：游骑兵 `EDF6ArmySoldier.cas` 原样保留，再嫁接剑兵 `EDF6HeavyArmor.cas` 的近战姿态和右手近战状态，片段带真实骨骼轨道。战斗 SGO 4 个、支援兵 SGO 2 个的 `animation_model` [1] 指向这份 CAS，[2] 的 MAB 补上嫁接片段的事件轨道。由 `make_zw_classes.build` 接入，ASSETS 记为 'generated'。为什么这样做、依据哪些逆向结论，见 motion.md §6。
 
-| 动作 | CAS / player | 状态 |
+嫁接内容（2026-11-28 用本机 Root.cpk 生成并核对）：
+
+- main：剑兵 `base_*`（所有剑兵武器的 BaseAnimation 姿态：站、走、跑、跳、推进跳、落地、受击等）和右手近战状态 `hammer_* / pile_* / sword_*_r`。去掉 `_r` 后缀是因为游骑兵单槽没有后缀（motion.md §6.1）。它们转移到的状态一起带上，共 78 个。另把 `base_dash` / `base_dash_end` 别名到游骑兵的 `assault_dash(_end)`：剑兵没有冲刺状态，而 AssultSoldier 的冲刺会按 `<BaseAnimation>_dash` 去取。
+- weapon：剑兵 `weapon_r` 里锤 / 枪的 aim / change / reload / charge 共 12 个状态。
+- CANM：新增 109 个片段，带全部轨道和关键帧。剑兵专有骨骼（armsFlip、chain*、backWeapon*、arm_ik_*、aux_leg_* 等 22 根）的轨道丢掉。原有 638 个片段的数据逐字节不变。
+- MAB：每个片段对应一条事件轨道，顺序与片段一致（638 → 747）。新轨道照搬剑兵 MAB 的「武器 発射 / キャンセル（weapon_set 0）」以及 se / voice 事件。剑兵专有的「ブースター」丢掉，因为 SoldierBase 没有这个事件的处理。
+
+| 动作 | player | 状态 |
 |---|---|---|
-| M1 三段连斩 | HeavyArmor / main | sword_thrush_r → sword_thrush2_r → sword_thrush3_r |
-| M1 空中急坠下劈、M4 空中下砸 | HeavyArmor / main | hammer_jumpKnock_r |
-| M2 蓄力突刺 | HeavyArmor / main | pile_setS1_r → pile_dashH1_r → pile_dashH2_r |
-| M3 双刃乱舞 | HeavyArmor / main | hammer_turnSwing_r, hammer_turnImpact_r |
-| M4 地面横扫 | HeavyArmor / main | hammer_swing_r, hammer_KnockRoller_r |
-| M5 居合架势 / 拔刀 | HeavyArmor / weapon_r，main | hammer_charge / hammer_swingK_r |
-| 踏阵 起跳 / 连踏 | HeavyArmor / main | base_high_jump_start, base_high_jump_up(_f) |
-| 踏阵 下落 / 落地 | HeavyArmor / main | base_jump_fall, base_jump_land |
-| R1 / R2 持枪 | ArmySoldier / weapon | aim, assault_recoil1, assault_reload1 |
+| M1 三段连斩 | main | hammer_swing → hammer_swingUp → hammer_turnSwing |
+| M1 空中急坠下劈 | main | hammer_jumpKnock |
+| M2 蓄力突刺 | main | pile_swing1、pile_swingH1（ZW_RuneLance01 的 Weapon_Swing 条目）、pile_dashH1 / H2 |
+| M3 双刃乱舞（近身部分） | main | hammer_turnSwing、hammer_turnImpact |
+| M4 地面横扫 / 空中下砸 | main | hammer_swing、hammer_KnockRoller / hammer_jumpKnock、hammer_knockH |
+| M5 架势 / 拔刀 | weapon / main | hammer_charge、aim_hammer / hammer_swingK、hammer_turnImpact |
+| 踏阵 起跳 | main | base_jump_start、base_jump_up(_f)；推进跳 base_high_jump_* |
+| 踏阵 下落 / 落地 | main | base_jump_fall、base_jump_land |
+| 近战持武器移动 | main | base_stand、base_walk_f、base_run_f、base_dash |
+| R1 / R2 持枪 | weapon | aim、assault_recoil1、assault_reload1（原状态） |
 
-**阻碍（需要父会话定）：** 近战和踏阵的状态都在剑兵的 `EDF6HeavyArmor.cas` 里，远程持枪在游骑兵的 `EDF6ArmySoldier.cas` 里。现在剑士的工厂用 AssultSoldier ctor（`src/soldier_factory.h`），战斗 SGO 用游骑兵模板（单槽 `weapon`，CAS 是 ArmySoldier）。剑兵的近战状态不在这份 CAS 里，Weapon_Swing / ImpactHammer 构造时按名字解析不到，会拿 -1（motion.md §1.5）。可选做法：
+现有 zw 近战行（ZW_RuneSaber / Hammer / Iai / Ring / Lance）引用的动画名，在这份 CAS 里全部有。`hammer_change1` / `pile_change1` 由代码补 `_up` / `_down` 后缀，与游骑兵 `assault_change1` 的约定相同。`tests/zw_classes_test.py` 有游戏时检查三件事：`missing_motions` 为空；6 个身体 SGO 都播这份 CAS；它们的 MAB 轨道与 CAS 片段一一对应、顺序相同。
 
-1. 剑士改用 HeavyArmor 为底（motion.md §0 的建议）：工厂改调 HeavyArmor ctor，战斗 SGO 换剑兵模板（`weapon_r` / `weapon_l`、`heavy_booster_setting`、`EDF6HeavyArmor.cas`），远程持枪从剑兵 CAS 的 attach 系列里挑。这要动 `soldier_factory`（B 模块）和本工具的 `TEMPLATE_CLASS`。
-2. 保留 AssultSoldier，新做一份合并 CAS：游骑兵 CAS 加上剑兵这些状态，连同骨骼轨道。`pylib/cas_graft.graft` 搬过来的片段**不带轨道**（「clips that move nothing」），所以必须新写一个带轨道的搬运工具，并核对两套骨架的骨名是否一致。
+**还没做 / 未验证：**
 
-两条路都不在本模块范围，`MOTIONS` 先按状态名定下来，换底以后照样能用。
+- 全部没有实机测试。剑兵片段套在游骑兵骨架上的观感、无后缀假设、去掉 ブースター 之后 pile_dash 有没有位移、手臂 IK 被丢后握持是否正常，都要实机看（motion.md §6.4）。
+- 踏阵本身由插件发起。插件若要在空中踏阵时按名播放 `base_high_jump_start`，需要一个状态播放挂钩，本模块没做。
+- 菜单预览 SGO 仍是游骑兵原样，播原 CAS。
 
 ## 4. 联机
 

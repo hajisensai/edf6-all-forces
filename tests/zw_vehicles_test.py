@@ -49,7 +49,11 @@ check(zw.IDS[16:22] == tuple(w.id for w in rows[3:]), 'V4..V9 appended after the
 check(mzv.OWNER in ledger.OWNERS, 'zwvehicle is a ledger owner')
 for v in zv.VEHICLES:
     check(v.cls in zv.CLASS_VTABLES and v.seats >= 1 and all(x > 0 for x in v.envelope), f'{v.row}: spec')
-    check(v.state == 'placeholder', f'{v.row}: stage 2 model is a placeholder')
+    check(v.state == ('model' if v.model else 'placeholder') and (not v.model or v.model in zv.MODEL_KINDS),
+          f'{v.row}: its own model (V1..V3) or its stock hull, marked')
+    check(not v.model or (v.stock == 'V603_FLAK' and v.cls == 'Vehicle603_Flak' and len(v.guns) == 2),
+          f'{v.row}: a model vehicle is the stock V603 with its two holders')
+    check(not v.alternate or len(v.guns) == 2, f'{v.row}: an alternating pair')
     check(v.logistics_cost > 0 and v.durability > 0 and (v.speed == v.force == 0 if v.flying else v.speed > 0),
           f'{v.row}: numbers (a flying hull keeps its stock flight)')
     check(v.unlock in zv.UNLOCKS and v.behavior in zv.BEHAVIORS and all(g.cls in zv.GUN_CLASSES for g in v.guns),
@@ -67,6 +71,9 @@ check(zv.BY_ROW['ZW_V5_OBJ760'].speed == max(v.speed for v in zv.VEHICLES), 'V5 
 check([v.unlock for v in zv.VEHICLES[3:]] == ['mid', 'mid', 'mid', 'late', 'late', 'final'], 'V4..V9 unlock stages')
 check([v.row for v in zv.VEHICLES if v.capture] == ['ZW_V4_OBJ279'], 'V4 alone can be captured')
 check(zv.BY_ROW['ZW_V7_1K17'].behavior == 'heat' and zv.BY_ROW['ZW_V8_TV8'].behavior == 'fallout', 'V7 heat, V8 fallout')
+check(zv.BY_ROW['ZW_V5_OBJ760'].behavior == 'skim' and zv.BY_ROW['ZW_V9_VZ9'].behavior == 'saucer', 'V5 skim, V9 saucer')
+check([v.row for v in zv.VEHICLES if v.ride] == ['ZW_V5_OBJ760'] and zv.BY_ROW['ZW_V5_OBJ760'].ride == zv.V5_RIDE and
+      zv.V5_RIDE[0] > 0.6 and zv.V5_RIDE[1] > 0.0, 'only V5 rides on its cushion: higher, with travel')
 check(zv.BY_ROW['ZW_V6_AH56'].flying and zv.BY_ROW['ZW_V9_VZ9'].flying, 'V6 / V9 fly')
 check(zv.BY_ROW['ZW_V4_OBJ279'].durability > zv.BY_ROW['ZW_V3_MBT70'].durability
       and zv.BY_ROW['ZW_V4_OBJ279'].logistics_cost == zv.LOGISTICS_GAUGE == zv.BY_ROW['ZW_V8_TV8'].logistics_cost,
@@ -74,6 +81,12 @@ check(zv.BY_ROW['ZW_V4_OBJ279'].durability > zv.BY_ROW['ZW_V3_MBT70'].durability
 for v in zv.VEHICLES[3:]:
     check(any(('尚未' in t or '要' in t or '真模型' in t or '代替' in t) for t in v.todo), f'{v.row}: its gaps listed')
 check(len(zv.files()) == len(set(zv.files())), 'files once each')
+check([v.model for v in zv.VEHICLES[:3]] == list(zv.MODEL_KINDS), 'V1..V3 are the model vehicles')
+twins = zv.twin_barrels(10)
+check(twins == [(g.file.upper() + '.SGO', 10 + i // 2) for i, g in
+                enumerate(g for v in zv.VEHICLES if v.alternate for g in v.guns)], 'twin barrels: a pair each')
+stores = (ROOT / 'src' / 'stores.inc').read_text(encoding='utf-8')
+check(all(f'L"{f}",' in stores for f, _ in twins), 'the alternate guns are in kTwinBarrels (tools/gen_stores.py)')
 
 # the generated table is current and says the registry
 check(gen_zw_vehicles.render() == (ROOT / 'src' / 'zw_vehicles.inc').read_text(encoding='utf-8').replace('\r\n', '\n'),
@@ -123,6 +136,12 @@ else:
         else:
             check(abs(setup[1][1] - v.speed) < 1e-4 and abs(setup[1][2] - v.force) < 1e-6, f'{v.row}: speed / force')
         check(m['game_object_durability'] == v.durability, f'{v.row}: durability')
+        if 'car_base_wheel' in m and not v.model:   # a model vehicle's wheels are its model's
+            stock_wheels = sgo.load(data=game.read('OBJECT', f'{v.stock.upper()}.SGO'))['car_base_wheel']
+            want = [[*w[:3], *(v.ride or w[3:5]), *w[5:]] for w in stock_wheels]
+            check(len(m['car_base_wheel']) == len(stock_wheels) and all(
+                a[0] == b[0] and all(abs(x - y) < 1e-5 for x, y in zip(a[2:10], b[2:10])) and a[10:] == b[10:]
+                for a, b in zip(m['car_base_wheel'], want)), f'{v.row}: wheels (ride {v.ride or "stock"})')
         kept = [w[0] for w in setup[-1] if any(w[0] == f'app:/weapon/{k}.sgo' for k in zv.KEPT_WEAPONS)]
         scanned = [p for p in gen_vehicle_weapons.weapons_of(built[v.rel]) if p not in kept]
         check(scanned == [g.path for g in v.guns], f'{v.row}: weapon scan')
@@ -131,9 +150,17 @@ else:
             check(gm['xgs_scene_object_class'] == g.cls, f'{g.file}: a vehicle gun')
             check(all(abs(gm[k] - x) < 1e-4 for k, x in g.values.items()), f'{g.file}: values')
             check(all(gm[zv.NAME_KEYS[lang]] == g.names[lang] for lang in zv.LANGS), f'{g.file}: names')
-        # the envelope covers the stock model's bind-pose bounds (rounded out)
+        # the envelope covers the model's bind-pose bounds (rounded out): its own built archive, else the stock one
         ref = m['animation_model'][0]
-        rab = rab_read(game.read('OBJECT', ref[0].split('/')[-1]))
+        arc_name = ref[0].split('/')[-1]
+        if v.model:
+            check(ref[0] == 'app:/Object/' + zv.model_files(v)[0].split('/')[-1].lower(), f'{v.row}: draws its own model')
+            check(all(built[rel] for rel in zv.model_files(v)), f'{v.row}: model files built')
+            for g in v.guns:
+                gm = sgo.load(data=built[g.rel])
+                shell = sgo.load(data=game.read('WEAPON', f'{g.shell.upper()}.SGO')) if g.shell else None
+                check(not shell or gm['AmmoClass'] == shell['AmmoClass'], f'{g.file}: the tank round')
+        rab = rab_read(built[zv.model_files(v)[0]] if v.model else game.read('OBJECT', arc_name))
         model = mdb_read(next(f.data for f in rab.files if f.name.lower() == ref[1].lower()))
         lo, hi = jet_models.bbox(jet_models.bind_positions(model))
         half_w, half_l, height = v.envelope
@@ -150,4 +177,12 @@ else:
     g = dsgo.parse(sgos[zw.sgo_file(zw.BY_ID['ZW_Gyrojet01'])]).root
     check(dsgo.to_py(g.get('Ammo_CustomParameter')) == zw.GYROJET_CUSTOM and g.get('AmmoSpeed') == zw.GYROJET['AmmoSpeed'],
           'gyrojet SGO: accelerating rocket read back')
+    # zw_unlock_logic.h: the EDF6 story's rows (kStoryMissions, the last the final mission) and the ruin mission (kRuinRow)
+    unlock = (ROOT / 'src' / 'zw_unlock_logic.h').read_text(encoding='utf-8')
+    story_rows = int(re.search(r'kStoryMissions=(\d+);', unlock).group(1))
+    ruin_row = int(re.search(r'kRuinRow=(\d+);', unlock).group(1))
+    for listed in ('MISSIONLIST.OFFLINE.LIST.SGO', 'MISSIONLIST.ONLINE.LIST.SGO'):
+        table = dsgo.parse(game.read('MISSION', listed)).root.get('table').items
+        check(len(table) == story_rows and dsgo.to_py(table[-1])[2] == 'EDF6/M152', f'{listed}: {story_rows} story rows')
+        check(dsgo.to_py(table[ruin_row])[2] == 'EDF6/M008', f'{listed}: row {ruin_row} the ruin mission M008')
 print(f'zw_vehicles: {checks} checks passed')

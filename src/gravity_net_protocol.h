@@ -18,6 +18,8 @@
 // Version 4 (2026-10-31): every object is its reference (net_object_ref.h): a player by its slot with the tag at bytes
 // 20..23 (a grab's target too: a teammate grabbed is found on every machine, which its NetId was not), anything else by
 // its NetId; a grabber that fell mid-grab lets go (its letGo, throw, flight and radial found with it dead).
+// Version 5 (2026-11-28): a radial carries what it moves (`mask`, gravity_logic.h kRadial*: enemies, corpses, vehicles;
+// the black hole call's all three), every machine's copy of it moving the same kinds; any other kind sends it zero.
 // Other objects go by their native network ID
 // (support_soldier.h ReadNativeObjectId), all zero for one without it (a debris piece, a body of an unregistered object):
 // found by the grab's ray and position instead, and, thrown, steered on every copy by its grabber's flight states (the
@@ -29,7 +31,7 @@
 namespace crew::gravity_net {
 constexpr std::uint32_t kGrabMagic=0x54565247u;   // "GRVT"
 constexpr std::uint32_t kGunMagic=0x4E554746u;    // "FGUN"
-constexpr std::uint32_t kVersion=4;
+constexpr std::uint32_t kVersion=5;
 constexpr std::size_t kGrabWire=160,kGunWire=96;
 constexpr std::uint32_t kMaxPeers=1024;
 // Senders' pacing in logic frames (GameFrame, 60 Hz), not ms of a clock with 15.6 ms steps (which stretched 50 ms to ~63),
@@ -52,7 +54,7 @@ constexpr float kMostRadialSpeed=200.0f;     // m/s
 
 // hold / thrown / letGo: a grab's life. flight: a thrown grab's state after its throw (`at` where it is, `vel` how fast it
 // goes), for a thing found by the ray (no ID) whose copies would drift apart. radial: gravity::Radial at `at`, goal[0] its
-// radius, goal[1] its speed (a one-off: the grabber's hold, if any, goes on).
+// radius, goal[1] its speed, `mask` what it moves (gravmath::RadialMaskOk; a one-off: the grabber's hold, if any, goes on).
 enum class GrabKind : std::uint8_t { hold=1, thrown=2, letGo=3, flight=4, radial=5 };
 struct Grab {
     GrabKind kind=GrabKind::hold;
@@ -64,6 +66,7 @@ struct Grab {
     float rayA[3]{},rayB[3]{};       // the grab's ray
     float goal[3]{};                 // hold: the point it is drawn to
     float vel[3]{};                  // hold: how fast that point moves; thrown: the velocity it is thrown at
+    std::uint8_t mask=0;             // radial: what it moves (gravity_logic.h kRadial*); every other kind: 0
 };
 bool OwnedGrab(const void* bytes,std::size_t size) noexcept;   // the GRVT magic (any version)
 // The kinds that go as EDF6Coop state messages (plugin_net.h SendState: unreliable, only the newest kept): a hold and a
@@ -71,7 +74,8 @@ bool OwnedGrab(const void* bytes,std::size_t size) noexcept;   // the GRVT magic
 // So a state may overtake the reliable end of the grab before it (GrabInbox: thrownBehind).
 bool GrabState(const void* bytes,std::size_t size) noexcept;
 bool Encode(const Grab&,void* bytes,std::size_t size) noexcept;
-// False: not GRVT, the wrong size, a newer version, an unknown kind, an ID not canonical, a number not finite.
+// False: not GRVT, the wrong size, a newer version, an unknown kind, an ID not canonical, a number not finite, a radial's
+// mask not one (gravmath::RadialMaskOk) or another kind's not zero.
 bool Decode(const void* bytes,std::size_t size,Grab& out) noexcept;
 
 enum class GunKind : std::uint8_t { drop=1, pick=2, owner=3, gone=4 };

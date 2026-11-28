@@ -40,15 +40,16 @@ check('RESCUE' not in sc.GROUND_KEYS and 'L"RESCUE"' not in ground and 'L"RESCUE
 flown = tuple(c.id[len(calls.ID_PREFIX):] for c in calls.FLOWN)
 check(flown == sc.AIR_KEYS, 'air keys: the flown calls in calls.FLOWN order (airstrike.cpp SupportAirCallKey)')
 strikes = tuple(c.id[len(calls.ID_PREFIX):] for c in calls.CALLS if c.brings == 'barrage') + \
-    tuple(c.id[len(calls.ID_PREFIX):] for c in calls.CALLS if c.brings == 'ultimate')
-check(sc.STRIKE_KEYS == strikes and strikes[0] == 'BARRAGE_ROCKETS' and strikes[-1] == 'ULTIMATE',
-      'strike keys: the barrages in calls.py order, then the ultimate (calls.STRIKES, src/calls.inc kStrikes)')
+    tuple(c.id[len(calls.ID_PREFIX):] for c in calls.CALLS if c.brings == 'ultimate') + \
+    tuple(c.id[len(calls.ID_PREFIX):] for c in calls.CALLS if c.brings == 'blackhole')
+check(sc.STRIKE_KEYS == strikes and strikes[0] == 'BARRAGE_ROCKETS' and strikes[-2:] == ('ULTIMATE', 'BLACKHOLE'),
+      'strike keys: the barrages in calls.py order, then the ultimate, then the black hole (calls.STRIKES, src/calls.inc kStrikes)')
 inc = read('src/calls.inc')
 check(tuple(re.findall(r'\{StrikeKind::\w+,-?\d+,[\d.]+f,\d+u,"[^"]*",L"(\w+)",', inc)) == sc.STRIKE_KEYS,
       "src/calls.inc kStrikes' keys are the strike keys, in order")
 check(sc.UNIT_KEYS == sc.AIR_KEYS + sc.GROUND_KEYS + sc.STRIKE_KEYS + ('RESCUE',),
       'the catalog: flown calls, ground / infantry / airdrops, strikes, the sea rescue')
-check(len(sc.LABELS) == len(sc.UNIT_KEYS) == 55 and set(sc.LABELS) == set(sc.UNIT_KEYS),
+check(len(sc.LABELS) == len(sc.UNIT_KEYS) == 56 and set(sc.LABELS) == set(sc.UNIT_KEYS),
       'one label per catalog entry (the sea rescue last)')
 check(all(sc.LABELS[c.id[len(calls.ID_PREFIX):]] == calls.call_name(c, 'SC') for c in calls.STRIKES),
       "the strikes' labels are their SC names (kStrikes')")

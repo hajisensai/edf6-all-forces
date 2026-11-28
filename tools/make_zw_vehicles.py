@@ -3,7 +3,14 @@
                                     and mission_setup the same as vehicle_setup (the plugin spawns it by
                                     ApplyMissionSetup, which reads mission_setup: a vehicle_setup-only hull comes unarmed)
   Mods/WEAPON/EDF6VC_ZW_<V>_GUN*.SGO  its guns: the stock hull's own weapons with the vehicle's numbers and names
-Models are the stock hulls' (zw_vehicles state 'placeholder'). Built from the player's own Root.cpk (only read), written
+A model vehicle (ZwVehicle.model: V1..V3, their War Thunder models, docs/zw-vehicler-models.md) also has
+  Mods/OBJECT/EDF6VC_ZW_<V>.MRAB    its model on the native V603 skeleton (pylib/wt_tracked.py build_with_info), merged and
+                                    given its LODs (pylib/model_lod.py finish), as make_tracked_combat builds the PzH 2000
+  Mods/OBJECT/EDF6VC_ZW_<V>.CAS     the V603's CAS retargeted to the moved bones (wt_tracked.animation)
+  Mods/OBJECT/EDF6VC_ZW_<V>_COLLISION.SHKT  the V603's ragdoll refitted to the model (pylib/tracked_collision.py)
+and its SGO selects them; its guns fire from the model's barrels (muzzle and case-port locators, wt_tracked
+muzzle_local / ejection_local), a tank gun's with the E551's round, sound and flash (Gun.shell). The later vehicles are
+still their stock hull's model (zw_vehicles state 'placeholder'). Built from the player's own Root.cpk (only read), written
 atomically and recorded in the ledger as this tool's (pylib/ledger.py 'zwvehicle'); --remove releases them.
   python tools/make_zw_vehicles.py [game dir]            write / refresh
   python tools/make_zw_vehicles.py [game dir] --remove   release them
@@ -31,8 +38,16 @@ def _need(ok: bool, what: str) -> None:
         raise ValueError(what)
 
 
-def gun_sgo(g: zv.Gun, stock: bytes) -> bytes:
-    """A gun from its stock vehicle weapon (a DSGO): its values and names over the stock's."""
+# A model gun's casing scale (make_tracked_combat.gun_sgo's: a cannon's big case, an autocannon's)
+CANNON_CASE, AUTOCANNON_CASE = 1.6, 0.64
+
+
+def gun_sgo(g: zv.Gun, stock: bytes, shell: bytes | None = None,
+            muzzle: tuple[str, tuple[float, float, float]] | None = None,
+            ejection: tuple[float, float, float] | None = None) -> bytes:
+    """A gun from its stock vehicle weapon (a DSGO): its values and names over the stock's; with `shell` (Gun.shell's
+    SGO) that weapon's round, sound and flash (zv.SHELL_KEYS); with `muzzle` / `ejection` (a model vehicle's: the
+    holder bone and the point in its frame) its muzzle and case-port locators moved onto the model's barrel."""
     _need(stock[:4] == b'DSGO', f'{g.stock}: not a DSGO')
     doc = dsgo.parse(stock)
     _need(g.cls in zv.GUN_CLASSES and doc.root.get('xgs_scene_object_class') == g.cls,
@@ -43,6 +58,28 @@ def gun_sgo(g: zv.Gun, stock: bytes) -> bytes:
     for lang, key in zv.NAME_KEYS.items():
         doc.root.get(key)
         doc.root.set(key, g.names[lang])
+    if shell is not None:
+        _need(shell[:4] == b'DSGO', f'{g.shell}: not a DSGO')
+        source = dsgo.parse(shell).root
+        for key in zv.SHELL_KEYS:
+            source.get(key)
+            doc.root.get(key)
+            doc.root.set(key, copy.deepcopy(source.get(key)))
+        vc.wt_tracer(doc.root, f'{g.shell} / {g.stock}')   # the bursting shell's white smoke made a tracer
+    elif muzzle is not None:
+        import make_tracked_combat as mtc
+        fire = doc.root.get('FireSe')
+        if isinstance(fire, dsgo.Node) and len(fire.items) == 6:   # the M163's gatling loop: an autocannon's report
+            fire.items[:] = mtc.fire_se(float(doc.root.get('FireInterval')), 0.85)
+    if muzzle is not None:
+        import make_tracked_combat as mtc
+        _need(ejection is not None, f'{g.file}: a muzzle without its case port')
+        animation = doc.root.get('animation_model')
+        block = animation.items[2]
+        data = mtc.set_ejection(mtc.set_muzzles(block.data, [muzzle]), ejection)
+        animation.items[2] = dsgo.Blob(data, block.kind)
+        doc.root.set('ShellCase_CustomParameter',
+                     dsgo.Node([CANNON_CASE if shell is not None else AUTOCANNON_CASE], {0: 'scale'}))
     return dsgo.compact(doc)
 
 
@@ -84,9 +121,85 @@ def _node(value):  # noqa: ANN001, ANN202 - a plain value as a DSGO node
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else value
 
 
-def vehicle_sgo(v: zv.ZwVehicle, stock: bytes) -> bytes:
-    """A vehicle from its stock hull's SGO (the old SGO or a DSGO)."""
+class Model:
+    """A model vehicle's built files (_model): the archive, its model, the CAS, the collision, the SGO's ragdoll binding
+    and fitted overrides, and its guns' locators by side (bone, point in its frame)."""
+
+    def __init__(self, arc: bytes, md, cas: bytes, shkt: bytes, binding: bytes, overrides: dict,  # noqa: ANN001
+                 muzzles: dict, ejections: dict) -> None:
+        self.arc, self.md, self.cas, self.shkt, self.binding, self.overrides = arc, md, cas, shkt, binding, overrides
+        self.muzzles, self.ejections = muzzles, ejections
+
+
+def _model(game, v: zv.ZwVehicle) -> Model:  # noqa: ANN001 - rootcpk.Game
+    """`v`'s model files, as make_tracked_combat._build_assets builds a War Thunder kind's: the model on the V603
+    skeleton, the V603 ragdoll refitted to it (its collision groups, model.json), the CAS retargeted."""
+    import tracked_collision
+    import tracked_combat_model as tracked
+    import wt_tracked
+    _need(v.model in zv.MODEL_KINDS, f'{v.row}: model kind {v.model!r}')
+    _need(wt_tracked.available(v.model), f'{v.row}: model folder {wt_tracked.FOLDERS[v.model]} not found')
+    arc, md, _info = wt_tracked.build_with_info(game, v.model)
+    a = tracked.Assembly(md)
+    wt_tracked.parts(a, v.model)
+    shkt, binding, overrides, _report = tracked_collision.build(game, v.model, md, a.parts,
+                                                                layout=wt_tracked.collision_layout(v.model))
+    muzzles = wt_tracked.muzzle_local(game, v.model)
+    for side in ('left', 'right'):
+        _need(len(muzzles.get(side) or ()) == 1, f'{v.row}: the {side} barrel has {len(muzzles.get(side) or ())} muzzles')
+    return Model(arc, md, wt_tracked.animation(game, v.model), shkt, binding, overrides,
+                 {side: muzzles[side][0] for side in ('left', 'right')}, wt_tracked.ejection_local(game, v.model))
+
+
+def model_paths(v: zv.ZwVehicle) -> tuple[str, str, str]:
+    """(archive, CAS, collision) Mods paths of a model vehicle (zw_vehicles.model_files' order)."""
+    arc, cas, shkt = zv.model_files(v)
+    return arc, cas, shkt
+
+
+def _app(rel: str) -> str:
+    """A Mods path as an SGO names it (make_tracked_combat's spelling: app:/Object/<file in lower case>)."""
+    folder, name = rel.split('/', 1)
+    return f'app:/{folder.capitalize()}/{name.lower()}'
+
+
+def _with_model(root: dsgo.Node, v: zv.ZwVehicle, m: Model) -> None:
+    """The stock V603's SGO `root` made to draw, animate and collide as `v`'s model (make_tracked_combat.vehicle_sgo's
+    steps for a War Thunder kind): animation_model's archive and CAS, the ragdoll's SHKT and binding, the fitted wheel
+    overrides, the cameras, the resource list."""
+    import tracked_combat_model as tracked
+    arc, cas, shkt = model_paths(v)
+    _need(root.get('xgs_scene_object_class') == 'Vehicle603_Flak', f'{v.row}: a model vehicle is the stock V603')
+    animation = root.get('animation_model')
+    animation.items[0].items[0] = _app(arc)
+    animation.items[0].items[1] = tracked.HOST_MDB
+    animation.items[1] = _app(cas)
+    ragdoll = root.get('ragdoll')
+    ragdoll.items[0] = _app(shkt)
+    ragdoll.items[1] = dsgo.Blob(m.binding, ragdoll.items[1].kind)
+    for key, value in m.overrides.items():
+        root.set(key, _node(value))
+    settings = dsgo.to_py(root.get('vehicle_weapon_setting'))
+    _need([s[0] for s in settings] == ['cannon_slide_l', 'cannon_slide_r'], f'{v.row}: V603 gun mounts {settings}')
+    _need([m.muzzles[side][0] for side in ('left', 'right')] == ['cannon_slide_l', 'cannon_slide_r'],
+          f'{v.row}: the barrels are not on the V603 mounts')
+    camera = root.get('game_object_camera_setting')
+    view = zv.CAMERAS[v.model]
+    camera.items[0] = _node([0.0, view['model_eye'][1], 2.0])
+    camera.items[1] = _node([0.0, view['third_person_height'], -view['third_person_distance']])
+    resource = root.get('resource') if 'resource' in root.names.values() else None
+    if resource is not None:
+        for path in (_app(arc), _app(cas), _app(shkt), *(g.path for g in v.guns)):
+            if path.lower() not in {str(item).lower() for item in resource.items}:
+                resource.items.append(path)
+
+
+def vehicle_sgo(v: zv.ZwVehicle, stock: bytes, model: Model | None = None) -> bytes:
+    """A vehicle from its stock hull's SGO (the old SGO or a DSGO); a model vehicle's (`model`) from the stock V603's
+    DSGO with its model selected (_with_model)."""
+    _need((model is not None) == bool(v.model), f'{v.row}: model {v.model!r} and its built files')
     if stock[:4] == b'DSGO':
+        _need(not v.ride, f'{v.row}: a ride height on a DSGO hull')
         doc = dsgo.parse(stock)
         root = doc.root
         _need(root.get('xgs_scene_object_class') == v.cls, f'{v.stock}: class {root.get("xgs_scene_object_class")}')
@@ -96,7 +209,10 @@ def vehicle_sgo(v: zv.ZwVehicle, stock: bytes) -> bytes:
         setup = _node(_setup_plain(dsgo.to_py(root.get('vehicle_setup')), v))
         root.set('vehicle_setup', setup)
         root.set('mission_setup', copy.deepcopy(setup))
+        if model is not None:
+            _with_model(root, v, model)
         return dsgo.compact(doc)
+    _need(model is None, f'{v.stock}: a model vehicle needs the DSGO V603')
     version, members = sgo.read(stock)
     _need(members.get('xgs_scene_object_class') == v.cls, f'{v.stock}: class {members.get("xgs_scene_object_class")}')
     _need(len(members.get('vehicle_riding_position') or []) == v.seats, f'{v.stock}: seats')
@@ -105,7 +221,22 @@ def vehicle_sgo(v: zv.ZwVehicle, stock: bytes) -> bytes:
     setup = _setup_plain(_as_sgo(members['vehicle_setup']), v)
     members['vehicle_setup'] = setup
     members['mission_setup'] = copy.deepcopy(setup)
+    if v.ride:
+        _ride(members, v)
     return sgo.write_depth_first(version, members)
+
+
+def _ride(members: dict, v: zv.ZwVehicle) -> None:
+    """Every car_base_wheel row's rest length [3] and travel [4] set to v.ride (a CarBase hull's wheels:
+    [bone, dir, offset, rest, travel, ...])."""
+    wheels = members.get('car_base_wheel')
+    _need(isinstance(wheels, list) and wheels, f'{v.stock}: no car_base_wheel')
+    rest, travel = v.ride
+    _need(0.0 < rest <= 3.0 and 0.0 <= travel <= 2.0, f'{v.row}: ride {v.ride}')
+    for w in wheels:
+        _need(isinstance(w, list) and len(w) >= 5 and isinstance(w[0], str), f'{v.stock}: a car_base_wheel row {w!r}')
+        w[3] = float(rest)
+        w[4] = float(travel)
 
 
 def build(root: str) -> dict[str, bytes]:
@@ -113,13 +244,25 @@ def build(root: str) -> dict[str, bytes]:
     game = vc.Game(root)
     out: dict[str, bytes] = {}
     for v in zv.VEHICLES:
-        out[v.rel] = vehicle_sgo(v, game.read('OBJECT', f'{v.stock.upper()}.SGO'))
+        m = _model(game, v) if v.model else None
+        out[v.rel] = vehicle_sgo(v, game.read('OBJECT', f'{v.stock.upper()}.SGO'), m)
+        if m is not None:
+            arc, cas, shkt = model_paths(v)
+            out[arc], out[cas], out[shkt] = m.arc, m.cas, m.shkt
+        for side, g in zip(('left', 'right') if m is not None else (), v.guns):
+            out[g.rel] = gun_sgo(g, game.read('WEAPON', f'{g.stock.upper()}.SGO'),
+                                 game.read('WEAPON', f'{g.shell.upper()}.SGO') if g.shell else None,
+                                 m.muzzles[side], m.ejections[side])
         for g in v.guns:
             if g.rel not in out:
-                out[g.rel] = gun_sgo(g, game.read('WEAPON', f'{g.stock.upper()}.SGO'))
-    if list(out) != zv.files():
+                out[g.rel] = gun_sgo(g, game.read('WEAPON', f'{g.stock.upper()}.SGO'),
+                                     game.read('WEAPON', f'{g.shell.upper()}.SGO') if g.shell else None)
+    if sorted(out) != sorted(zv.files()):
         raise AssertionError('build and zw_vehicles.files disagree')
-    return out
+    # every model merged by material and given its LODs (pylib/model_lod.py), as every generated vehicle's
+    import model_lod
+    out = model_lod.finish(out)
+    return {rel: out[rel] for rel in zv.files()}
 
 
 def install(root: str, files: dict[str, bytes]) -> list[str]:

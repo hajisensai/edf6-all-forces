@@ -13,6 +13,7 @@
 #include "support_aircraft.h"
 #include "support_call.h"
 #include "support_net.h"
+#include "blackhole_plan.h"
 #include <cmath>
 #include <cstring>
 #include <cwchar>
@@ -156,7 +157,19 @@ void WarnUltimate(const float* at,unsigned long long ms) noexcept {
     Kept made;
     made.on=true;
     SetRing(made.view,c,Look::strike,true);
-    for(int i=0;i<SupportStrikeCount();++i)if(SupportStrikeBarrage(i)<0){Name(made,SupportStrikeName(i));break;}
+    for(int i=0;i<SupportStrikeCount();++i)if(SupportStrikeUltimate(i)){Name(made,SupportStrikeName(i));break;}
+    made.until=GameMs()+ms;
+    Put(Claim(),made);
+}
+
+// The black hole's pull: its reach round the core, on the ground under it, to the burst.
+void WarnBlackhole(const float* at,unsigned long long ms) noexcept {
+    if(!at)return;
+    warning::Circle c;std::memcpy(c.centre,at,12);c.radius=blackhole::kReach;
+    Kept made;
+    made.on=true;
+    SetRing(made.view,c,Look::strike,true);
+    for(int i=0;i<SupportStrikeCount();++i)if(SupportStrikeBlackhole(i)){Name(made,SupportStrikeName(i));break;}
     made.until=GameMs()+ms;
     Put(Claim(),made);
 }
@@ -236,7 +249,8 @@ void WarnPreview(int catalog,const float* target,const float* strikeHeading,cons
         if(kind>=0) {
             if(!SetBarrage(made.view,kind,target,strikeHeading))return;
         } else {
-            warning::Circle c;std::memcpy(c.centre,target,12);c.radius=warning::UltimateRadius();
+            warning::Circle c;std::memcpy(c.centre,target,12);
+            c.radius=SupportStrikeBlackhole(strike) ? blackhole::kReach : warning::UltimateRadius();
             SetRing(made.view,c,Look::strike,true);
         }
     } else if(runStart) {

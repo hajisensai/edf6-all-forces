@@ -112,17 +112,41 @@ void Stars() {
     rb::Out o=HoldRelease(m,f,rb::kRingHold-1);
     Check(!o.ringThrown,"short hold: the stock dance only");
     o=HoldRelease(m,f,rb::kRingHold);
-    Check(o.ringThrown && m.ringFrame==0,"thrown");
+    Check(o.ringThrown && m.ring.frame==0 && m.ring.base==f.base,"thrown, worth the arm in hand then");
     int out=0,hits=0;bool back=false;
     for(int i=0;i<rb::kRingFrames+5 && !back;++i){o=rb::Step(m,f);out+=o.ringOut;hits+=o.strikes;back=o.ringBack;}
     Check(back && out==rb::kRingFrames,"back after its flight");
-    Check(hits==rb::kRingFrames/rb::kRingEvery,"hits each kRingEvery");
+    Check(hits==0,"its cuts are the runtime's (each enemy once, runeblade_proj_logic.h)");
     const rb::V3 home{5.0f,0.0f,0.0f};
     const rb::V3 start=rb::RingAt({0,0,0},home,0.0f,0),mid=rb::RingAt({0,0,0},home,0.0f,rb::kRingFrames/2),
                  end=rb::RingAt({0,0,0},home,0.0f,rb::kRingFrames);
     Check(Near(start.x,0.0f) && Near(start.z,0.0f),"leaves from the thrower");
     Check(Near(rb::Len({mid.x,0.0f,mid.z}),rb::kRingReach),"circles at its reach");
     Check(Near(end.x,5.0f) && Near(end.z,0.0f),"comes back to where the thrower is now");
+    // Its cuts keep the throw's damage whatever is in hand later.
+    rb::Machine w;rb::Frame g=Base(rb::Arm::stars);g.base=100.0f;
+    HoldRelease(w,g,rb::kRingHold);
+    g.inHand=rb::Arm::daybreak;g.base=10.0f;
+    o=rb::Step(w,g);
+    Check(o.ringOut && o.ringBase==100.0f,"the cuts' damage is the throw's");
+    // The map stops it: back from there in kRingReturn frames, ended if met again on the way back.
+    rb::RingFlight r;rb::Throw(r,{0,0,0},0.0f,50.0f);
+    rb::RingStep st{};
+    for(int i=0;i<5;++i)st=rb::Advance(r,{0,0,0});
+    const rb::V3 wall=st.at;
+    rb::RingStopped(r,wall);
+    Check(r.stopped==5 && rb::FlightLeft(r)==rb::kRingReturn,"stopped: back in kRingReturn frames");
+    st=rb::Advance(r,{0,0,0});
+    Check(Near(st.prev.z,wall.z) && st.at.z<wall.z,"flies back from the wall");
+    int frames=1;
+    while(!st.back && frames<200){st=rb::Advance(r,{0,0,0});++frames;}
+    Check(st.back && frames==rb::kRingReturn && Near(st.at.z,0.0f),"back in the hand");
+    rb::RingFlight e;rb::Throw(e,{0,0,0},0.0f,50.0f);
+    for(int i=0;i<3;++i)rb::Advance(e,{0,0,0});
+    rb::RingStopped(e,{0,1.2f,2.0f});
+    rb::Advance(e,{0,0,0});
+    rb::RingStopped(e,{0,1.2f,1.5f});
+    Check(rb::Advance(e,{0,0,0}).back && !e.Flying(),"met again on its way back: ends");
     rb::Marks k;
     Check(k.Add(3) && k.Add(4) && !k.Add(3) && !k.Add(0) && k.count==2,"marks: each once");
     const rb::Strike b0=rb::MarkBurst(rb::Arm::stars,0,{0,0,0},100.0f),b2=rb::MarkBurst(rb::Arm::stars,2,{0,0,0},100.0f);
@@ -216,11 +240,68 @@ void Codec() {
     Check(z::Encode(t,b,sizeof(b)) && z::Decode(b,sizeof(b),d) && d.kind==z::Kind::bolt && Near(d.s.length,4.0f),"round trip bolt");
     z::Msg n=m;std::memset(n.player,0,32);
     Check(!z::Encode(n,b,sizeof(b)),"a player's only");
+    // The cues (v2): a mark names its enemy by its net reference; the rest carry a line.
+    z::Msg c;c.kind=z::Kind::cue;crew::netref::MakePlayer(3,c.player);c.cue=z::Cue::mark;c.value=4;c.s.arm=rb::Arm::daybreak;
+    unsigned char id[32]{};id[0]=0x11;id[8]=0x22;
+    Check(crew::netref::MakeNative(id,c.target),"a native NetId's reference");
+    Check(z::Encode(c,b,sizeof(b)) && z::Decode(b,sizeof(b),d) && d.kind==z::Kind::cue && d.cue==z::Cue::mark && d.value==4 &&
+          !std::memcmp(d.target,c.target,32),"round trip mark cue");
+    z::Msg pm=c;crew::netref::MakePlayer(1,pm.target);
+    Check(!z::Encode(pm,b,sizeof(b)),"a mark is on an enemy, not a player");
+    z::Msg sc;sc.kind=z::Kind::cue;crew::netref::MakePlayer(0,sc.player);sc.cue=z::Cue::shot;sc.s.arm=rb::Arm::daybreak;
+    sc.s.from={1,2,3};sc.s.dir={0,0,1};sc.s.length=40.0f;
+    Check(z::Encode(sc,b,sizeof(b)) && z::Decode(b,sizeof(b),d) && d.cue==z::Cue::shot && Near(d.s.length,40.0f) && Near(d.s.from.y,2.0f),
+          "round trip shot cue");
+    sc.s.length=rb::kMostLength*2.0f;
+    Check(!z::Encode(sc,b,sizeof(b)),"a cue's line has the strikes' bound");
+    sc.s.length=40.0f;sc.value=5000;
+    Check(!z::Encode(sc,b,sizeof(b)),"a cue's value bounded");
+    sc.value=0;sc.cue=static_cast<z::Cue>(0);
+    Check(!z::Encode(sc,b,sizeof(b)),"no cue: refused");
+}
+
+// The moments the effects show (Out.slash / lance / fall / dash / stance).
+void Cues() {
+    rb::Machine m;rb::Frame f=Base(rb::Arm::daybreak);
+    int stages[3]{};
+    for(int i=0;i<3;++i){f.held=true;stages[i]=rb::Step(m,f).slash;f.held=false;rb::Step(m,f);}
+    Check(stages[0]==1 && stages[1]==2 && stages[2]==3,"M1: each press tells its stage");
+    rb::Machine l;f=Base(rb::Arm::firmament);f.held=true;
+    rb::Out o=rb::Step(l,f);
+    Check(o.lance==1,"M2: charging from the first frame");
+    for(int i=0;i<rb::kLanceFull+5;++i)o=rb::Step(l,f);
+    Check(o.lance==3,"M2: full");
+    f.held=false;o=rb::Step(l,f);
+    Check(o.lance==0 && o.dash,"M2: released: the dash, no charge");
+    rb::Machine s;f=Base(rb::Arm::fallstar);f.air=true;f.pos.y=30.0f;
+    o=HoldRelease(s,f,rb::kSmashMin);
+    Check(o.fall,"M4: falling");
+    f.pos.y=0.0f;f.air=false;o=rb::Step(s,f);
+    Check(!o.fall && o.strikes==1,"M4: landed");
+    rb::Machine a;f=Base(rb::Arm::afterglow);f.held=true;
+    Check(rb::Step(a,f).stance,"M5: the stance held");
+    f.held=false;
+    Check(!rb::Step(a,f).stance,"M5: let go");
+}
+
+// R2 fired between M1's presses: the next presses still go on to stage 2 and stage 3's trail.
+void FireflyCombo() {
+    rb::Machine m;rb::Frame f=Base(rb::Arm::daybreak);f.ranged=rb::Arm::firefly;
+    f.held=true;rb::Step(m,f);f.held=false;rb::Step(m,f);
+    int shots=0;
+    for(int i=0;i<6;++i){f.second=(i%2)==0;shots+=rb::Step(m,f).firefly;}
+    f.second=false;
+    f.held=true;const rb::Out two=rb::Step(m,f);f.held=false;rb::Step(m,f);
+    for(int i=0;i<4;++i){f.second=(i%2)==0;shots+=rb::Step(m,f).firefly;}
+    f.second=false;
+    f.held=true;const rb::Out three=rb::Step(m,f);
+    Check(shots>=2 && two.slash==2 && three.slash==3 && three.strikes==1 && three.strike[0].effect==rb::Effect::trail,
+          "R2 mid-combo: stage 2, then stage 3's trail");
 }
 }  // namespace
 
 int main() {
-    Names();Gauge();QueueRuns();Daybreak();Firmament();Stars();Fallstar();Afterglow();Firefly();Septenary();Codec();
+    Names();Gauge();QueueRuns();Daybreak();Firmament();Stars();Fallstar();Afterglow();Firefly();Septenary();Codec();Cues();FireflyCombo();
     std::printf("runeblade_melee: %d checks, %d failed\n",checks,failed);
     return failed ? 1 : 0;
 }

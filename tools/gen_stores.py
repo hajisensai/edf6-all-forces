@@ -4,7 +4,8 @@
               pylon_drag, per_pylon: what stays when the rounds are gone), its barrel group, its round's name on the sight (SHELLS), its own fire key and whether it is an auto turret
               (Store.key / auto: src/payload.cpp ControlOf), its gunner seat and its own turret (Store.seat / turret:
               src/seat_turret.cpp; the turret's angles in rad, its rates in rad/s)
-  kTwinBarrels the barrels that fire in turn (GroundVehicle.alternate: vcobjects.twin_barrels): weapon file, pair
+  kTwinBarrels the barrels that fire in turn (GroundVehicle.alternate: vcobjects.twin_barrels; then ZwVehicle.alternate:
+               zw_vehicles.twin_barrels): weapon file, pair
   kJetMasses  a jet's mass without stores by its mark (JET_MASSES) and the durability its SGO gives it (JETS; the gunship
               tools/make_jets.py builds from the strike jet's): the ram's damage scales by its HP over that (src/playerjet.cpp)
   kJetWeapons each NPC jet mark's weapon SGOs (JETS, marks 7001-7099: its guns and stores, app:/weapon/...):
@@ -66,7 +67,9 @@ def render() -> str:
                      f'{s.pylon_mass:.1f}f,{s.pylon_drag:.4f}f,{s.per_pylon}u}},')
     lines.append('};')
     lines.append('inline constexpr TwinBarrel kTwinBarrels[]={')
-    for name, pair in vc.twin_barrels():
+    import zw_vehicles   # the Vehicler's vehicles' pairs after the requested ones' (zw_vehicles.twin_barrels)
+    twins = vc.twin_barrels()
+    for name, pair in twins + zw_vehicles.twin_barrels(max((p for _n, p in twins), default=0) + 1):
         lines.append(f'    {{L"{name}",{pair}}},')
     lines.append('};')
     lines.append('inline constexpr JetMass kJetMasses[]={')

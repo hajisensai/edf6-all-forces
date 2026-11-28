@@ -386,6 +386,353 @@ float4 PsStock(V i) : SV_Target0 { return PsGroup(i, 1u); }
 float4 PsStockLit(V i) : SV_Target0 { return PsGroup(i, 2u); }
 float4 PsEfs(V i) : SV_Target0 { return PsGroup(i, 3u); }
 float4 PsStockLitA(V i) : SV_Target0 { return PsGroup(i, 4u); }
+)hlsl"
+R"hlsl(
+// ---- Kind::shape (gpufx_shapes.h): procedural shapes, no texture, one instance a primitive. Drawn with `blend` (ONE,
+// INV_SRC_ALPHA, colour only): rgb adds light, a covers what is behind (the dark core, the lens, the scorch). No hardware
+// depth test: each PS tests its own surface (a sphere's front, a card's plane) against the depth copy.
+cbuffer ShapeFrame : register(b4) {
+    row_major float4x4 InvView;   // view -> world
+    float4 ViewRect;              // the viewport: x, y, width, height (target pixels)
+    float4 ShapeFlags;            // x: SceneColor holds the scene as it was before the batch (1) or nothing (0)
+    uint ShapeBase;               // the batch's first primitive in Shapes
+    uint3 ShapePad;
+};
+struct Shape { float3 pos; uint type; float3 u; float soft; float3 v; float fade; float4 color; float4 core; float4 p; };
+StructuredBuffer<Shape> Shapes : register(t15);
+Texture2D<float4> SceneColor : register(t16);
+static const float kShapePi = 3.14159265;
+
+struct SV {
+    float4 pos : SV_Position;
+    float4 local : TEXCOORD0;   // the planar kinds: plane coordinates (radii); the beam: along, across, length, radius (m);
+                                // the camera-facing kinds: the card's offset from the centre (m), the card's radius
+    float3 vpos : TEXCOORD1;    // the view-space point on the card
+    nointerpolation float4 centre : TEXCOORD2;   // the centre in view space; w: its distance from the camera
+    nointerpolation float4 extra : TEXCOORD3;    // xy: the centre's target pixel
+    nointerpolation uint id : TEXCOORD4;
+};
+
+float3 ShapeView(float3 w) { return mul(float4(w, 1.0), View).xyz; }
+
+SV ShapeVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
+    Shape s = Shapes[ShapeBase + iid];
+    float2 c = float2((vid & 1) ? 1.0 : -1.0, (vid & 2) ? -1.0 : 1.0);
+    float3 cv = ShapeView(s.pos);
+    float dist = length(cv);
+    SV o;
+    o.id = ShapeBase + iid;
+    o.centre = float4(cv, dist);
+    o.local = 0.0;
+    o.extra = 0.0;
+    float4 cc = mul(float4(cv, 1.0), Proj);
+    if (cc.w > 1e-4) o.extra.xy = ViewRect.xy + (cc.xy / cc.w * float2(0.5, -0.5) + 0.5) * ViewRect.zw;
+    float3 vp = cv;
+    if (s.type == 1u || s.type == 5u || s.type == 6u) {
+        // In the shape's own plane; the rune's and the arc's glow reach a little past their radius.
+        float g = s.type == 5u ? 1.0 : 1.12;
+        vp = ShapeView(s.pos + (c.x * s.u + c.y * s.v) * g);
+        o.local = float4(c * g, 0.0, 0.0);
+    } else if (s.type == 2u) {
+        // A capsule: the card spans the axis and turns round it to face the camera, its ends pushed out by the radius.
+        float3 b = ShapeView(s.pos + s.u);
+        float3 ax = b - cv;
+        float len = length(ax);
+        float3 dir = len > 1e-4 ? ax / len : float3(0.0, 1.0, 0.0);
+        float r = s.p.x;
+        float3 e = c.x > 0.0 ? b : cv;
+        float3 side = cross(dir, e);   // the camera is the origin: e is also the direction it sees this end along
+        float sl = length(side);
+        float3 other = abs(dir.x) < 0.9 ? float3(1.0, 0.0, 0.0) : float3(0.0, 1.0, 0.0);
+        side = sl > 1e-4 * max(length(e), 1.0) ? side / sl : normalize(cross(dir, other));
+        vp = e + dir * (c.x * r) + side * (c.y * r);
+        o.local = float4(c.x > 0.0 ? len + r : -r, c.y * r, len, r);
+    } else {
+        float R = s.type == 0u ? s.p.x : s.type == 3u ? s.p.x * 1.2 : s.type == 4u ? s.p.x * s.p.z :
+                  1.25 * sqrt(dot(s.u, s.u) + s.p.w * s.p.w);
+        o.local = float4(c * R, R, 0.0);
+        if (s.type == 7u && dist < R * 1.6) {
+            // The camera at or inside the crack's reach: the whole screen (the PS finds the ground in the depth).
+            o.vpos = cv;
+            o.pos = float4(c, 0.5, 1.0);
+            return o;
+        }
+        // Pulled towards the camera (at most half way) so no scene surface cuts the card; scaled to keep its size.
+        float pull = dist > 1e-3 ? (dist - min(R, 0.5 * dist)) / dist : 1.0;
+        vp = cv * pull;
+        vp.xy += c * R * pull;
+    }
+    o.vpos = vp;
+    o.pos = mul(float4(vp, 1.0), Proj);
+    return o;
+}
+
+uint ShapeHash(uint seed, uint n) {
+    uint id = (seed * 0x9E3779B1u) ^ (n * 0x85EBCA77u);
+    id ^= id >> 16; id *= 0x7FEB352Du; id ^= id >> 15; id *= 0x846CA68Bu; id ^= id >> 16;
+    return id;
+}
+float ShapeUnit(uint seed, uint n) { return (float)(ShapeHash(seed, n) >> 8) * (1.0 / 16777216.0); }
+// A surface `front` m from the camera plane, hidden by the scene in front of it (softly over `soft` m); nothing cuts
+// the near plane hard.
+float ShapeVisible(float2 px, float front, float soft) {
+    float scene = SceneDistance(px);
+    float a = soft > 0.0 ? saturate((scene - front) / soft) : (scene >= front ? 1.0 : 0.0);
+    return a * saturate((front - 0.3) / 1.5);
+}
+float ShapeStroke(float d, float w, float aa) { return 1.0 - smoothstep(w, w + aa, abs(d)); }
+// The signed distance to a regular n-gon's outline (inradius ri, an edge's normal at angle 0) at polar (rho, a).
+float ShapePolygon(float rho, float a, float n, float ri) {
+    float sector = 2.0 * kShapePi / n;
+    float f = a - sector * floor(a / sector + 0.5);
+    return rho * cos(f) - ri;
+}
+float ShapeSegment(float2 q, float2 a, float2 b) {
+    float2 ab = b - a, aq = q - a;
+    float t = saturate(dot(aq, ab) / max(dot(ab, ab), 1e-8));
+    return length(aq - ab * t);
+}
+static const uint2 kGlyphStrokes[16] = {
+    uint2(0u, 1u), uint2(1u, 2u), uint2(3u, 4u), uint2(4u, 5u), uint2(6u, 7u), uint2(7u, 8u),
+    uint2(0u, 3u), uint2(3u, 6u), uint2(1u, 4u), uint2(4u, 7u), uint2(2u, 5u), uint2(5u, 8u),
+    uint2(0u, 4u), uint2(4u, 8u), uint2(2u, 4u), uint2(4u, 6u)};
+
+// The rune disc: rings, ticks, a ring of seeded glyphs, a hexagram and a hexagon, the layers turning apart.
+float4 ShapeRune(Shape s, SV i, float aa) {
+    float2 c = i.local.xy;
+    float rho = length(c);
+    if (rho > 1.12) return 0.0;
+    float phi = atan2(c.y, c.x);
+    float w = max(s.p.x, 0.5 * aa);   // never thinner than half a pixel
+    float strokes = 0.0, glow = 0.0, d = 0.0;
+    d = rho - 0.97; strokes += ShapeStroke(d, w * 1.6, aa); glow += exp(-abs(d) / (w * 8.0));
+    d = rho - 0.905; strokes += ShapeStroke(d, w, aa); glow += 0.5 * exp(-abs(d) / (w * 6.0));
+    // 72 ticks between the outer rings, every sixth long, turning with the outer ring.
+    float a1 = phi - s.p.y;
+    float k = a1 * (72.0 / (2.0 * kShapePi));
+    float kf = floor(k);
+    float tick = (k - kf - 0.5) * (2.0 * kShapePi / 72.0) * rho;
+    bool major = fmod(kf + 720.0, 6.0) < 0.5;
+    if (rho > (major ? 0.86 : 0.925) && rho < 0.965) strokes += ShapeStroke(tick, w * (major ? 1.2 : 0.8), aa);
+    // The glyph ring: 20 cells, each a seeded pick of 16 strokes on a 3 x 3 grid, turning the other way.
+    d = rho - 0.86; strokes += ShapeStroke(d, w, aa);
+    d = rho - 0.62; strokes += ShapeStroke(d, w, aa); glow += 0.4 * exp(-abs(d) / (w * 6.0));
+    if (rho > 0.63 && rho < 0.85) {
+        float a2 = phi - s.p.z;
+        float g = a2 * (20.0 / (2.0 * kShapePi));
+        float gi = floor(g);
+        uint cell = (uint)fmod(gi + 200.0, 20.0);
+        float arc = 2.0 * kShapePi / 20.0 * rho;
+        float2 q = float2((g - gi) * arc, rho - 0.64);
+        uint seed = (uint)s.p.w + cell * 977u;
+        float best = 1e9;
+        [unroll] for (uint e = 0u; e < 16u; ++e) {
+            if (ShapeUnit(seed, e) < 0.6) continue;
+            uint2 st = kGlyphStrokes[e];
+            float2 pa = float2(arc * (0.25 + 0.25 * (float)(st.x % 3u)), 0.2 * (0.15 + 0.35 * (float)(st.x / 3u)));
+            float2 pb = float2(arc * (0.25 + 0.25 * (float)(st.y % 3u)), 0.2 * (0.15 + 0.35 * (float)(st.y / 3u)));
+            best = min(best, ShapeSegment(q, pa, pb));
+        }
+        strokes += ShapeStroke(best, w * 0.9, aa);
+    }
+    d = rho - 0.58; strokes += ShapeStroke(d, w, aa);
+    // The hexagram (two triangles, circumradius 0.56) and the inner hexagon, turning against the outer ring.
+    float a3 = phi + 1.6 * s.p.y;
+    strokes += ShapeStroke(ShapePolygon(rho, a3, 3.0, 0.28), w, aa);
+    strokes += ShapeStroke(ShapePolygon(rho, a3 + kShapePi / 3.0, 3.0, 0.28), w, aa);
+    strokes += ShapeStroke(ShapePolygon(rho, a1, 6.0, 0.26), w, aa);
+    d = rho - 0.2; strokes += ShapeStroke(d, w, aa); glow += 0.6 * exp(-abs(d) / (w * 6.0));
+    // The lines sweep in round the disc (core.w: how far).
+    float rev = (phi + kShapePi) / (2.0 * kShapePi);
+    float shown = s.core.w >= 1.0 ? 1.0 : saturate((s.core.w - rev) * 40.0);
+    float fill = 0.04 * (1.0 - smoothstep(0.97, 0.97 + aa, rho));
+    float edge = saturate((1.12 - rho) / 0.1);
+    float vis = ShapeVisible(i.pos.xy, abs(i.vpos.z), s.soft) * edge * shown;
+    strokes = saturate(strokes);
+    float3 rgb = s.core.rgb * strokes + s.color.rgb * (strokes * 0.6 + glow * 0.35 + fill + 0.3 * exp(-rho / 0.08));
+    return float4(rgb * vis, 0.0);
+}
+
+// The beam / capsule: a white core round the axis in a coloured halo; the far end fades.
+float4 ShapeBeam(Shape s, SV i) {
+    float len = i.local.z, r = max(i.local.w, 1e-4);
+    float along = clamp(i.local.x, 0.0, len);
+    float2 dq = float2(i.local.x - along, i.local.y) / r;
+    float q2 = dot(dq, dq);
+    if (q2 >= 1.0) return 0.0;
+    float cw = max(s.p.y, 0.02);
+    float halo = (1.0 - q2) * (1.0 - q2);
+    float core = exp(-q2 / (cw * cw));
+    float t = len > 1e-4 ? along / len : 0.0;
+    float farEnd = s.p.z > 0.0 ? saturate((1.0 - t) / s.p.z) : 1.0;
+    float vis = ShapeVisible(i.pos.xy, abs(i.vpos.z), s.soft);
+    return float4((s.color.rgb * halo * 0.8 + s.core.rgb * core) * (farEnd * vis), 0.0);
+}
+
+// The glow sphere: the halo's (1 - r^2)^2 (as Kind::glow) and a hot core by hardness; soft at the sphere's front.
+float4 ShapeGlow(Shape s, SV i) {
+    float R = max(i.local.z, 1e-4);
+    float r2 = dot(i.local.xy, i.local.xy) / (R * R);
+    if (r2 >= 1.0) return 0.0;
+    float g = (1.0 - r2) * (1.0 - r2);
+    float h = saturate(s.p.y);
+    float hot = h > 0.0 ? exp(-r2 / max(h * h * 0.25, 1e-3)) * h : 0.0;
+    float front = abs(i.centre.z) - R * sqrt(1.0 - r2);
+    float vis = ShapeVisible(i.pos.xy, front, s.soft);
+    return float4((s.color.rgb * g + s.core.rgb * hot) * vis, 0.0);
+}
+)hlsl"
+R"hlsl(
+// The dark core: an opaque black sphere (covering, a = fade) and its thin photon rim (added).
+float4 ShapeDark(Shape s, SV i, float aa) {
+    float rs = max(s.p.x, 1e-4);
+    float r = length(i.local.xy) / rs;
+    float e = max(aa / rs, 1e-3);
+    float inside = 1.0 - smoothstep(1.0 - e, 1.0, r);
+    float front = abs(i.centre.z) - rs * sqrt(saturate(1.0 - r * r));
+    float a = inside * s.fade * ShapeVisible(i.pos.xy, front, s.soft);
+    float x = (r - 1.03) / 0.05;
+    float rim = exp(-x * x);
+    return float4(s.color.rgb * (rim * ShapeVisible(i.pos.xy, abs(i.centre.z), s.soft)), a);
+}
+
+// The lens round a dark core. With the scene's colour (ShapeFlags.x): each pixel shows the scene from where a light
+// ray passing the hole at this distance came (beta = theta - thetaE^2 / theta: bent inwards, mirrored inside the
+// Einstein ring), faded out to the lens's edge. Without it: the approximation, a darker annulus and a bright ring.
+float4 ShapeLens(Shape s, SV i) {
+    float rs = max(s.p.x, 1e-4);
+    float R = max(i.local.z, rs * 1.01);
+    float rm = length(i.local.xy);
+    if (rm >= R) return 0.0;
+    float te = rs * 1.6 * max(s.p.y, 0.0);
+    float x = (rm - te) / (0.12 * rs);
+    float ring = exp(-x * x);
+    float wgt = (1.0 - smoothstep(lerp(rs, R, 0.45), R, rm)) * s.fade * ShapeVisible(i.pos.xy, abs(i.centre.z), s.soft);
+    if (ShapeFlags.x > 0.5) {
+        float k = 1.0 - te * te / max(rm * rm, 1e-6);
+        float2 at = i.extra.xy + (i.pos.xy - i.extra.xy) * max(k, -4.0);
+        at = clamp(at, ViewRect.xy, ViewRect.xy + ViewRect.zw - 1.0);
+        float3 col = SceneColor.Load(int3(int2(at), 0)).rgb;
+        return float4((col + s.color.rgb * ring) * wgt, wgt);
+    }
+    float dark = 0.6 * (1.0 - smoothstep(rs, R, rm));
+    return float4(s.color.rgb * (ring * 2.0 * wgt), dark * wgt);
+}
+
+// The accretion disc: an annulus of spiral streaks curling inwards (each band turning at a whole multiple of the
+// inner turn: seamless when the turn wraps, faster inside), a hot inner edge, the near side brighter where the disc
+// comes towards the camera. p.z picks the half farther (0) or nearer (1) than the centre.
+float4 ShapeDisk(Shape s, SV i) {
+    float2 c = i.local.xy;
+    float rho = length(c);
+    float inner = saturate(s.p.x);
+    if (rho >= 1.0 || rho <= inner * 0.98) return 0.0;
+    bool closer = length(i.vpos) < i.centre.w;
+    if (closer != (s.p.z > 0.5)) return 0.0;
+    float phi = atan2(c.y, c.x);
+    float t = (rho - inner) / max(1.0 - inner, 1e-3);
+    float lr = log(max(rho, 1e-3));
+    float n1 = sin(5.0 * (phi - s.p.y) + 9.0 * lr);
+    float n2 = sin(11.0 * (phi - 2.0 * s.p.y) + 17.0 * lr + 1.7);
+    float n3 = sin(23.0 * (phi - 3.0 * s.p.y) + 31.0 * lr + 4.1);
+    float wi = 1.0 - t;
+    float streak = 0.55 + 0.2 * n1 + 0.15 * n2 * (0.5 + 0.5 * wi) + 0.1 * n3 * wi;
+    float prof = smoothstep(0.0, 0.06, t) * pow(saturate(1.0 - t), 1.8);
+    float hot = exp(-t * 10.0) * smoothstep(0.0, 0.03, t);
+    float sp, cp;
+    sincos(phi, sp, cp);
+    float3 tw = -sp * s.u + cp * s.v;
+    float3 tv = mul(float4(tw, 0.0), View).xyz;
+    float tl = length(tv);
+    float dop = tl > 1e-6 ? dot(tv / tl, -normalize(i.vpos)) : 0.0;
+    float boost = max(1.0 + 0.7 * dop, 0.3);
+    float vis = ShapeVisible(i.pos.xy, abs(i.vpos.z), s.soft);
+    float3 rgb = lerp(s.color.rgb, s.core.rgb, saturate(hot)) * (prof * streak * 1.5 + hot) * (boost * boost * vis);
+    return float4(rgb, 0.0);
+}
+
+// The blade arc: a crescent (widest mid-sweep) with a white outer edge and a coloured halo; only the part the edge
+// has travelled (core.w) is drawn, brighter towards the head.
+float4 ShapeArc(Shape s, SV i, float aa) {
+    float2 c = i.local.xy;
+    float rho = length(c);
+    float sweep = abs(s.p.y);
+    if (sweep < 1e-4 || rho > 1.12) return 0.0;
+    float rel = (atan2(c.y, c.x) - s.p.x) * (s.p.y < 0.0 ? -1.0 : 1.0);
+    rel -= 2.0 * kShapePi * floor(rel / (2.0 * kShapePi));
+    float t = rel / sweep;
+    float head = s.core.w;
+    if (t > head || t > 1.0) return 0.0;
+    float bow = pow(max(sin(kShapePi * saturate(t)), 0.0), 0.7);
+    float th = max(s.p.z * bow, 1e-3);
+    float e = 1.0 - rho;   // in from the outer edge, radii
+    float outside = e < 0.0 ? -e : max(e - th, 0.0);
+    float body = e >= 0.0 && e <= th ? pow(saturate(1.0 - e / th), 1.5) : 0.0;
+    float ew = max(0.012, aa);
+    float edge = exp(-(e * e) / (ew * ew)) * bow;
+    float halo = exp(-outside / 0.05) * sqrt(bow);
+    float lead = 0.6 + 0.4 * saturate(t / max(head, 1e-3));
+    float vis = ShapeVisible(i.pos.xy, abs(i.vpos.z), s.soft) * lead;
+    return float4((s.core.rgb * edge + s.color.rgb * (body * 0.9 + halo * 0.4)) * vis, 0.0);
+}
+
+// Ground cracks and scorch: the scene's own surface at this pixel (from the depth) inside the slab round the shape's
+// plane gets glowing Voronoi cell edges (F2 - F1) and a darkening; nothing else is drawn (a projected decal).
+float4 ShapeCrack(Shape s, SV i) {
+    float scene = SceneDistance(i.pos.xy);
+    float zv = Proj._34 < 0.0 ? -scene : scene;   // the camera looks along -z when P34 < 0
+    float2 ndc = (i.pos.xy - ViewRect.xy) / ViewRect.zw * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    float cw = zv * Proj._34 + Proj._44;
+    float x = (ndc.x * cw - zv * Proj._31 - Proj._41) / Proj._11;
+    float y = (ndc.y * cw - zv * Proj._32 - Proj._42) / Proj._22;
+    float3 d = mul(float4(x, y, zv, 1.0), InvView).xyz - s.pos;
+    float uu = max(dot(s.u, s.u), 1e-6);
+    float3 n = normalize(cross(s.u, s.v));
+    float h = dot(d, n);
+    if (abs(h) > s.p.w) return 0.0;
+    float2 pc = float2(dot(d, s.u), dot(d, s.v)) / uu;
+    float rho = length(pc);
+    if (rho >= 1.0) return 0.0;
+    float2 g = pc * max(s.p.y, 1.0);
+    float2 gi = floor(g);
+    uint seed = (uint)s.p.x;
+    float f1 = 1e9, f2 = 1e9;
+    [unroll] for (int yy = -1; yy <= 1; ++yy) {
+        [unroll] for (int xx = -1; xx <= 1; ++xx) {
+            float2 cell = gi + float2((float)xx, (float)yy);
+            uint id = ((uint)(int)(cell.x + 4096.0) * 73856093u) ^ ((uint)(int)(cell.y + 4096.0) * 19349663u);
+            float2 fp = cell + float2(ShapeUnit(seed, id), ShapeUnit(seed, id ^ 0x5BD1E995u));
+            float dd = length(g - fp);
+            if (dd < f1) { f2 = f1; f1 = dd; } else if (dd < f2) { f2 = dd; }
+        }
+    }
+    float edge = 0.5 * (f2 - f1);
+    float wd = s.core.w * (1.2 - rho);   // thinner towards the rim
+    float fall = 1.0 - smoothstep(0.5, 1.0, rho);
+    float slab = 1.0 - smoothstep(s.p.w * 0.6, s.p.w, abs(h));
+    float crack = 1.0 - smoothstep(wd, wd * 2.5 + 0.01, edge);
+    float glow = exp(-edge / max(wd * 5.0, 1e-3));
+    float3 emit = (s.core.rgb * crack + s.color.rgb * glow * 0.6) * (fall * slab);
+    float burn = s.p.z * s.fade * (1.0 - smoothstep(0.2, 1.0, rho)) * (0.75 + 0.25 * saturate(f1)) * slab;
+    return float4(emit, saturate(burn));
+}
+
+float4 ShapePs(SV i) : SV_Target0 {
+    Shape s = Shapes[i.id];
+    float aa = length(fwidth(i.local.xy));   // outside the branches (one gradient for all kinds)
+    float4 o = 0.0;
+    [branch] if (s.type == 0u) o = ShapeGlow(s, i);
+    else if (s.type == 1u) o = ShapeRune(s, i, aa);
+    else if (s.type == 2u) o = ShapeBeam(s, i);
+    else if (s.type == 3u) o = ShapeDark(s, i, aa);
+    else if (s.type == 4u) o = ShapeLens(s, i);
+    else if (s.type == 5u) o = ShapeDisk(s, i);
+    else if (s.type == 6u) o = ShapeArc(s, i, aa);
+    else if (s.type == 7u) o = ShapeCrack(s, i);
+    // Nothing to add or cover: skip the blend.
+    if (!(o.a > 0.0) && !(max(o.r, max(o.g, o.b)) > 0.0)) discard;
+    return o;
+}
 )hlsl";
 
 using CompileFunction=HRESULT(WINAPI*)(LPCVOID,SIZE_T,LPCSTR,const D3D_SHADER_MACRO*,ID3DInclude*,LPCSTR,LPCSTR,UINT,UINT,
@@ -413,7 +760,14 @@ struct BatchConstants {
     float litWeights[4];
     float efsFetch[16];
 };
-static_assert(sizeof(FrameConstants)%16==0 && sizeof(BatchConstants)%16==0,"constant buffer sizes");
+struct ShapeConstants {
+    float invView[16];
+    float viewRect[4];
+    float flags[4];
+    std::uint32_t base,pad[3];
+};
+static_assert(sizeof(FrameConstants)%16==0 && sizeof(BatchConstants)%16==0 && sizeof(ShapeConstants)%16==0,
+              "constant buffer sizes");
 
 struct ScopedContextState final {
     ID3D11DeviceContext1* context;
@@ -492,6 +846,20 @@ struct Renderer::Impl final {
     float sceneLuma=-1.0f,sceneLumaMax=-1.0f;
     std::vector<std::uint32_t> order;
     std::vector<float> keys;
+    // Kind::shape: its shaders and constants, the primitives' buffer (grown to fit, never capped), and the copy of
+    // the colour target a dark lens bends (made at the first lens of a Draw).
+    ComPtr<ID3D11VertexShader> shapeVs;
+    ComPtr<ID3D11PixelShader> shapePs;
+    ComPtr<ID3D11Buffer> shapeBuffer,shapeCb;
+    ComPtr<ID3D11ShaderResourceView> shapeView;
+    int shapeCapacity=0;
+    std::vector<ShapePrim> shapeStage;
+    std::vector<std::uint32_t> shapeOrder;
+    std::vector<float> shapeKeys;
+    ComPtr<ID3D11Texture2D> sceneCopy;
+    ComPtr<ID3D11ShaderResourceView> sceneView;
+    D3D11_TEXTURE2D_DESC sceneDesc{};
+    DXGI_FORMAT sceneFormat=DXGI_FORMAT_UNKNOWN;
     bool failed=false;
 
     ~Impl() noexcept { if(compilerModule)FreeLibrary(compilerModule); }
@@ -529,6 +897,12 @@ struct Renderer::Impl final {
                FAILED(device->CreatePixelShader(psCode->GetBufferPointer(),psCode->GetBufferSize(),nullptr,&ps[k])))return false;
         }
         if(FAILED(device->CreateVertexShader(vsCode->GetBufferPointer(),vsCode->GetBufferSize(),nullptr,&vs)))return false;
+        {
+            ComPtr<ID3DBlob> shapeVsCode,shapePsCode;
+            if(!Compile("ShapeVs","vs_5_0",shapeVsCode) || !Compile("ShapePs","ps_5_0",shapePsCode) ||
+               FAILED(device->CreateVertexShader(shapeVsCode->GetBufferPointer(),shapeVsCode->GetBufferSize(),nullptr,&shapeVs)) ||
+               FAILED(device->CreatePixelShader(shapePsCode->GetBufferPointer(),shapePsCode->GetBufferSize(),nullptr,&shapePs)))return false;
+        }
         D3D11_BLEND_DESC b{};
         auto& rt=b.RenderTarget[0];
         rt.BlendEnable=TRUE;rt.SrcBlend=D3D11_BLEND_ONE;rt.DestBlend=D3D11_BLEND_INV_SRC_ALPHA;rt.BlendOp=D3D11_BLEND_OP_ADD;
@@ -570,6 +944,8 @@ struct Renderer::Impl final {
            FAILED(device->CreateSamplerState(&s,&sampler)) || FAILED(device->CreateSamplerState(&sw,&samplerWrap)) ||
            FAILED(device->CreateBuffer(&pb,nullptr,&particles)) || FAILED(device->CreateBuffer(&fb,nullptr,&frameCb)) ||
            FAILED(device->CreateBuffer(&bb,nullptr,&batchCb)))return false;
+        D3D11_BUFFER_DESC sb=fb;sb.ByteWidth=sizeof(ShapeConstants);
+        if(FAILED(device->CreateBuffer(&sb,nullptr,&shapeCb)))return false;
         D3D11_SHADER_RESOURCE_VIEW_DESC pv{};pv.Format=DXGI_FORMAT_UNKNOWN;pv.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
         pv.Buffer.FirstElement=0;pv.Buffer.NumElements=kMaxInstances;
         if(FAILED(device->CreateShaderResourceView(particles.Get(),&pv,&particleView)))return false;
@@ -642,6 +1018,37 @@ struct Renderer::Impl final {
         if(viewFormat==DXGI_FORMAT_D24_UNORM_S8_UINT || viewFormat==DXGI_FORMAT_D32_FLOAT_S8X24_UINT)v.Flags|=D3D11_DSV_READ_ONLY_STENCIL;
         if(FAILED(device->CreateDepthStencilView(target,&v,&testView))){testView.Reset();return false;}
         testTarget=target;testFormat=viewFormat;
+        return true;
+    }
+
+    // The shape buffer holding at least n primitives (doubling from kFirstShapes).
+    bool PrepareShapes(int n) noexcept {
+        if(shapeView && n<=shapeCapacity)return true;
+        int cap=shapeCapacity>0 ? shapeCapacity : kFirstShapes;
+        while(cap<n && cap<(1<<26))cap*=2;
+        if(cap<n)return false;
+        shapeBuffer.Reset();shapeView.Reset();shapeCapacity=0;
+        D3D11_BUFFER_DESC d{};d.ByteWidth=static_cast<UINT>(sizeof(ShapePrim))*static_cast<UINT>(cap);d.Usage=D3D11_USAGE_DYNAMIC;
+        d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        d.MiscFlags=D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;d.StructureByteStride=sizeof(ShapePrim);
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};v.Format=DXGI_FORMAT_UNKNOWN;v.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
+        v.Buffer.FirstElement=0;v.Buffer.NumElements=static_cast<UINT>(cap);
+        if(FAILED(device->CreateBuffer(&d,nullptr,&shapeBuffer)) ||
+           FAILED(device->CreateShaderResourceView(shapeBuffer.Get(),&v,&shapeView))){shapeBuffer.Reset();shapeView.Reset();return false;}
+        shapeCapacity=cap;
+        return true;
+    }
+    // A texture the colour target copies into (same size, format and mips), read through a view in the RTV's format.
+    bool PrepareScene(const D3D11_TEXTURE2D_DESC& desc,const D3D11_RENDER_TARGET_VIEW_DESC& rtv) noexcept {
+        if(sceneView && sceneDesc.Width==desc.Width && sceneDesc.Height==desc.Height && sceneDesc.Format==desc.Format &&
+           sceneDesc.MipLevels==desc.MipLevels && sceneFormat==rtv.Format)return true;
+        sceneCopy.Reset();sceneView.Reset();
+        D3D11_TEXTURE2D_DESC d=desc;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.CPUAccessFlags=0;d.MiscFlags=0;
+        D3D11_SHADER_RESOURCE_VIEW_DESC v{};v.Format=rtv.Format;v.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
+        v.Texture2D.MostDetailedMip=rtv.Texture2D.MipSlice;v.Texture2D.MipLevels=1;
+        if(FAILED(device->CreateTexture2D(&d,nullptr,&sceneCopy)) ||
+           FAILED(device->CreateShaderResourceView(sceneCopy.Get(),&v,&sceneView))){sceneCopy.Reset();sceneView.Reset();return false;}
+        sceneDesc=desc;sceneFormat=rtv.Format;
         return true;
     }
 
@@ -866,10 +1273,11 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
     if(FAILED(context->Map(s.particles.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))return refuse("particle buffer map failed");
     auto* out=static_cast<Instance*>(map.pData);
     int total=0;
-    bool anyTrail=false;
+    bool anyTrail=false,anyShape=false;
     for(int b=0;b<count;++b) {
         const Batch& batch=batches[b];
         if(IsTrail(batch.kind)){ranges[b]={0,0};anyTrail=anyTrail || (batch.trail && batch.count>0);continue;}
+        if(batch.kind==Kind::shape){ranges[b]={0,0};anyShape=anyShape || (batch.shapes && batch.count>0);continue;}
         int n=batch.instances ? batch.count : 0;
         if(n>kMaxInstances-total)n=kMaxInstances-total;
         if(n<0)n=0;
@@ -902,6 +1310,51 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
             used+=n;
         }
         context->Unmap(s.trailVertices.Get(),0);
+    }
+    // The shapes, every one (no cap): each batch's range in primitives, sorted back to front (stable) when asked.
+    bool shapesReady=false,lensWanted=false;
+    if(anyShape && s.shapeVs) {
+        int want=0;
+        for(int b=0;b<count;++b)if(batches[b].kind==Kind::shape && batches[b].shapes && batches[b].count>0)want+=batches[b].count;
+        if(want>0 && s.PrepareShapes(want) && SUCCEEDED(context->Map(s.shapeBuffer.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map))) {
+            auto* prims=static_cast<ShapePrim*>(map.pData);
+            int used=0;
+            bool ok=true;
+            for(int b=0;b<count && ok;++b) {
+                const Batch& batch=batches[b];
+                if(batch.kind!=Kind::shape || !batch.shapes || batch.count<=0)continue;
+                const int n=batch.count;
+                ranges[b]={used,n};
+                if(batch.sorted) {
+                    try { s.shapeOrder.resize(static_cast<std::size_t>(n));s.shapeKeys.resize(static_cast<std::size_t>(n)); }
+                    catch(...) { ok=false;break; }
+                    for(int i=0;i<n;++i) {
+                        const float* q=batch.shapes[i].pos;
+                        const float z=q[0]*view.view[2]+q[1]*view.view[6]+q[2]*view.view[10]+view.view[14];
+                        s.shapeKeys[static_cast<std::size_t>(i)]=st.lookNegZ ? -z : z;   // the distance ahead
+                        s.shapeOrder[static_cast<std::size_t>(i)]=static_cast<std::uint32_t>(i);
+                    }
+                    const float* keys=s.shapeKeys.data();
+                    std::stable_sort(s.shapeOrder.begin(),s.shapeOrder.end(),
+                                     [keys](std::uint32_t a,std::uint32_t c) noexcept { return keys[a]>keys[c]; });
+                    for(int i=0;i<n;++i)prims[used+i]=batch.shapes[s.shapeOrder[static_cast<std::size_t>(i)]];
+                } else {
+                    std::memcpy(prims+used,batch.shapes,sizeof(ShapePrim)*static_cast<std::size_t>(n));
+                }
+                for(int i=0;i<n && !lensWanted;++i)lensWanted=batch.shapes[i].type==static_cast<std::uint32_t>(ShapeType::darkLens);
+                used+=n;
+            }
+            context->Unmap(s.shapeBuffer.Get(),0);
+            shapesReady=ok;
+        }
+        if(!shapesReady)for(int b=0;b<count;++b)if(batches[b].kind==Kind::shape)ranges[b]={0,0};
+    }
+    // The lens bends the scene's own colour when the colour target can be copied and read (else its approximation).
+    const bool sceneReadable=shapesReady && lensWanted && s.PrepareScene(cd,rtvDesc);
+    ShapeConstants sc{};
+    if(shapesReady) {
+        if(!shapes::Invert4(view.view,sc.invView))for(int k=0;k<16;++k)sc.invView[k]=k%5==0 ? 1.0f : 0.0f;
+        sc.viewRect[0]=vp.TopLeftX;sc.viewRect[1]=vp.TopLeftY;sc.viewRect[2]=vp.Width;sc.viewRect[3]=vp.Height;
     }
 
     FrameConstants f{};
@@ -982,7 +1435,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         // b2: the lit batches' system constants, or the efs batches' (the same xgl_system, taken from an efs draw).
         ID3D11Buffer* systemBound=litBound ? L.system : nullptr;
         // A trail batch swaps in the stock trail pipeline; the next particle batch swaps the particles' back.
-        bool trailBound=false;
+        bool trailBound=false,sceneCopied=false;
         auto timedDraw=[&](int bucket,auto draw) noexcept {
             ID3D11Query* const pipe=profiled ? timing.pipes[static_cast<std::size_t>(timing.used)].Get() : nullptr;
             if(profiled) {
@@ -1036,6 +1489,34 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
                 context->PSSetSamplers(0,2,sm);
                 context->RSSetState(s.raster.Get());
                 trailBound=false;psBound=nullptr;depthBound=nullptr;
+            }
+            if(batch.kind==Kind::shape) {
+                if(!shapesReady)continue;
+                // The first lens of this Draw: the scene as drawn so far (the stock frame and our batches before it).
+                if(sceneReadable && !sceneCopied){context->CopyResource(s.sceneCopy.Get(),color.Get());sceneCopied=true;}
+                sc.flags[0]=sceneCopied ? 1.0f : 0.0f;
+                sc.base=static_cast<std::uint32_t>(ranges[b].base);
+                if(FAILED(context->Map(s.shapeCb.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&map)))continue;
+                std::memcpy(map.pData,&sc,sizeof(sc));
+                context->Unmap(s.shapeCb.Get(),0);
+                ID3D11Buffer* scb=s.shapeCb.Get();
+                context->VSSetConstantBuffers(4,1,&scb);
+                context->PSSetConstantBuffers(4,1,&scb);
+                ID3D11ShaderResourceView* sv[]={s.shapeView.Get(),sceneCopied ? s.sceneView.Get() : nullptr};
+                context->VSSetShaderResources(15,1,sv);
+                context->PSSetShaderResources(15,2,sv);
+                context->VSSetShader(s.shapeVs.Get(),nullptr,0);
+                context->PSSetShader(s.shapePs.Get(),nullptr,0);
+                context->OMSetBlendState(s.blend.Get(),nullptr,0xFFFFFFFFu);
+                if(depthBound!=s.noDepth.Get()){context->OMSetDepthStencilState(s.noDepth.Get(),0);depthBound=s.noDepth.Get();}
+                const int drawn=ranges[b].count;
+                st.bucketDrawn[0]+=drawn;
+                timedDraw(0,[&]() noexcept { context->DrawInstanced(4,static_cast<UINT>(drawn),0,0); });
+                st.drawn+=drawn;st.shapesDrawn+=drawn;++st.batches;
+                st.sceneColor=st.sceneColor || sceneCopied;
+                context->VSSetShader(s.vs.Get(),nullptr,0);
+                psBound=nullptr;
+                continue;
             }
             const bool efs=IsEfs(batch.kind);
             if(efs && (!view.efsSystem || !batch.texture))continue;

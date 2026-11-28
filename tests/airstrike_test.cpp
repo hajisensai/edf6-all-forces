@@ -35,7 +35,7 @@ float MapRay(const float* from,const float* to,float* hit) noexcept {
     return -1;
 }
 bool MapGroundNear(float x,float z,float,float* out,bool) noexcept {*out=SupportGround(x,z);return supportGround;}
-// The strikes' two ends (barrage.cpp, ultimate.cpp: not linked here): what they were asked.
+// The strikes' ends (barrage.cpp, ultimate.cpp, blackhole.cpp: not linked here): what they were asked.
 int barrageAsked=-1,ultimateAsked=0;float barrageHeading[3]{},barrageDamage=0,ultimateDamage=0;
 const unsigned char* strikeCaller=nullptr;
 BarrageResult barrageResult=BarrageResult::started;
@@ -46,10 +46,15 @@ BarrageResult BarrageStart(int kind,const unsigned char* caller,const float*,con
 bool UltimateStart(const unsigned char* caller,const float*,float damage,std::uint64_t) noexcept {
     ++ultimateAsked;strikeCaller=caller;ultimateDamage=damage;return ultimateResult;
 }
+int blackholeAsked=0;float blackholeDamage=0;bool blackholeResult=true;
+bool BlackholeStart(const unsigned char* caller,const float*,float damage,std::uint64_t) noexcept {
+    ++blackholeAsked;strikeCaller=caller;blackholeDamage=damage;return blackholeResult;
+}
 unsigned char* playerHuman=nullptr;
 unsigned char* PlayerHuman() noexcept { return playerHuman; }
 // zw_vehicle_gear.h: the Vehicler's progress unlocks (none in these tests).
-int GrantZwProgress(unsigned char*) noexcept { return 0; }
+int GrantZwProgress(unsigned char*,int) noexcept { return 0; }
+int GrantRuneBladeArms(unsigned char*) noexcept { return 0; }
 bool testOnline=true;
 const Config& Cfg() noexcept { return config; }
 bool InSession() noexcept { return testOnline; }
@@ -171,10 +176,15 @@ int main() {
     for(int i=0;i<kCallCount;++i)Check(SupportAirCallPt(i)==kCalls[i].pt && kCalls[i].pt>=1000,"every flown support has its pt");
     Check(SupportAirCallPt(kCallCount)==0 && SupportAirCallPt(-1)==0,"no pt past the flown supports");
 
-    // ---- The strikes (kStrikes): the barrages in barrage_plan.h's order, then the ultimate ----
-    Check(SupportStrikeCount()==barrage::kKinds+1,"nine barrages and the ultimate");
-    for(int k=0;k<barrage::kKinds;++k)Check(SupportStrikeBarrage(k)==k && kStrikes[k].kind==StrikeKind::barrage,"barrage k is kind k");
-    Check(SupportStrikeBarrage(barrage::kKinds)==-1 && !std::wcscmp(SupportStrikeKey(barrage::kKinds),L"ULTIMATE"),"the ultimate last");
+    // ---- The strikes (kStrikes): the barrages in barrage_plan.h's order, then the ultimate, then the black hole ----
+    Check(SupportStrikeCount()==barrage::kBarKinds+2,"the barrages, the ultimate and the black hole");
+    for(int k=0;k<barrage::kBarKinds;++k)Check(SupportStrikeBarrage(k)==k && kStrikes[k].kind==StrikeKind::barrage,"barrage k is kind k");
+    Check(SupportStrikeBarrage(barrage::kBarKinds)==-1 && !std::wcscmp(SupportStrikeKey(barrage::kBarKinds),L"ULTIMATE"),"the ultimate after them");
+    Check(SupportStrikeUltimate(barrage::kBarKinds) && !SupportStrikeBlackhole(barrage::kBarKinds),"the ultimate is the ultimate");
+    Check(SupportStrikeBarrage(barrage::kBarKinds+1)==-1 && SupportStrikeBlackhole(barrage::kBarKinds+1) && !SupportStrikeUltimate(barrage::kBarKinds+1) &&
+          !std::wcscmp(SupportStrikeKey(barrage::kBarKinds+1),L"BLACKHOLE"),"the black hole last");
+    for(int k=0;k<barrage::kBarKinds;++k)Check(!SupportStrikeUltimate(k) && !SupportStrikeBlackhole(k),"a barrage is neither");
+    Check(!SupportStrikeUltimate(-1) && !SupportStrikeBlackhole(SupportStrikeCount()),"neither out of the strikes");
     for(int k=0;k<SupportStrikeCount();++k)
         Check(SupportStrikePt(k)>0 && SupportStrikeKey(k) && SupportStrikeName(k)[0] && kStrikes[k].damage>0,"a strike's key, name, pt, damage");
     // Its heading: from the player toward the point, +z with no player.
@@ -191,10 +201,14 @@ int main() {
            barrageDamage==kStrikes[2].damage && std::fabs(barrageHeading[2]-0.8f)<1e-5f,"a barrage starts by this machine's player with its round's damage");
      barrageResult=BarrageResult::full;
      Check(!SupportStrikeAt(1,at,note,_countof(note)) && note[0],"a barrage that cannot start says why");
-     const int ult=SupportStrikeCount()-1;
+     const int ult=SupportStrikeCount()-2,hole=SupportStrikeCount()-1;
      Check(SupportStrikeAt(ult,at,note,_countof(note)) && ultimateAsked==1 && ultimateDamage==kStrikes[ult].damage,"the ultimate starts");
      ultimateResult=false;
      Check(!SupportStrikeAt(ult,at,note,_countof(note)) && note[0],"an ultimate that cannot start says why");
+     Check(SupportStrikeAt(hole,at,note,_countof(note)) && blackholeAsked==1 && ultimateAsked==2 && strikeCaller==caller &&
+           blackholeDamage==kStrikes[hole].damage,"the black hole starts by this machine's player with its show's damage");
+     blackholeResult=false;
+     Check(!SupportStrikeAt(hole,at,note,_countof(note)) && note[0] && blackholeAsked==2 && ultimateAsked==2,"a black hole that cannot start says why");
      Check(!SupportStrikeAt(SupportStrikeCount(),at,note,_countof(note)) && !SupportStrikeAt(-1,at,note,_countof(note)),
            "no strike past the table");}
 

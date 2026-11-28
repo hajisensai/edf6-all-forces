@@ -289,6 +289,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kAutoTurret,"auto turret",nullptr) \
     M(kNpcPost,"npc post",nullptr) \
     M(kUltimate,"ultimate",nullptr) \
+    M(kBlackhole,"black hole",nullptr) \
     M(kSupportWarnings,"support warnings",nullptr) \
     M(kSupportPoints,"support points",nullptr) \
     M(kSupportDispatch,"support dispatch",nullptr) \
@@ -538,6 +539,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kNpcPost,&Call<&ResetNpcPosts>},
     {RP::kMissionState,Id::kAirstrikes,&Call<&ResetAirstrikes>},
     {RP::kMissionState,Id::kUltimate,&Call<&ResetUltimate>},
+    {RP::kMissionState,Id::kBlackhole,&Call<&ResetBlackhole>},   // the black hole call's shows (blackhole.cpp)
     {RP::kMissionState,Id::kBarrage,&Call<&ResetBarrages>},
     {RP::kMissionState,Id::kSupportFirepower,&Call<&ResetSupportFirepower>},
     {RP::kMissionState,Id::kSupportWarnings,&Call<&ResetSupportWarnings>},
@@ -633,6 +635,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kBoarding,&Call<&BoardingTick>},
     {TP::kAfterHudPublish,Id::kDebugSpawn,&Call<&DebugSpawnTick>},   // riding: the player's own frame may not come (off by default)
     {TP::kAfterHudPublish,Id::kUltimate,&Call<&UltimateTick>},       // the ultimate strike's show (ultimate.cpp), on with the plugin off too
+    {TP::kAfterHudPublish,Id::kBlackhole,&Call<&BlackholeTick>},     // the black hole call's show (blackhole.cpp)
     {TP::kAfterHudPublish,Id::kBarrage,&Call<&BarrageTick>},         // the long-range barrages' rounds (barrage.cpp)
     {TP::kAfterHudPublish,Id::kAndryusha,&Call<&AndryushaTick>},     // the Andryusha's airburst fuses and bomblets (andryusha.cpp)
     {TP::kAfterHudPublish,Id::kSupportPoints,&Call<&SupportPointsTick>},   // the map's support pt from the team score (support_points.cpp)

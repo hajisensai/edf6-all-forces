@@ -3,6 +3,8 @@
 // weapon) starts one at the point clicked (airstrike.cpp SupportStrikeAt); BarrageTick fires its rounds as
 // src/barrage_plan.h planned them, and every round is flown along its curve by the plugin. Its area is warned of on the
 // ground while it lasts (support_warning.h).
+// The kind ether is no call's: the Rune Blade's Ether Barrage Beacon starts it where it lands (runeblade_beacon.cpp),
+// its pillars' light drawn there on every machine that plays it.
 //  - a round: its own DemoIndirectFire (jet_bay.cpp BarrageFire: EDF6VC_BARRAGE_ROUND.SGO, one RocketBullet01 with its
 //    smoke trail, no gravity, no damage of its own), owned by the caller (its kills, its side's friends spared), fired from
 //    its launcher toward its curve's first stretch; its size, blast and mark written into the IFC before it fires (the
@@ -38,6 +40,7 @@
 #include "plugin_net.h"
 #include "support_soldier.h"    // ReadNativeObjectId
 #include "support_warning.h"    // WarnBarrage
+#include "runeblade_beacon.h"    // the ether barrage's light
 #include <cmath>
 #include <cstring>
 
@@ -328,6 +331,7 @@ BarrageResult Start(int kind,const unsigned char* caller,std::int32_t team,const
         s.kind==Kind::guided ? (aims.n ? ", aimed at enemies" : ", no enemy near: round the mark") : "");
     if(!s.n)return BarrageResult::noRounds;
     WarnBarrage(kind,setup.target,heading,s.end);
+    if(s.kind==Kind::ether)RuneBeaconShow(setup.target,s.rounds,s.n);   // its pillars' light, every machine
     if(!caller)return BarrageResult::noCaller;   // the warning alone (a peer's barrage with nothing here to fire it)
     if(tell)Tell(kind,caller,at,heading,s.damage);   // this machine's player's: every peer plays it too
     return BarrageResult::started;
@@ -353,6 +357,7 @@ void BarrageTick() noexcept {
         while(s.next<s.n && s.rounds[s.next].launch<=frame)Fire(i,s.next++);   // in launch order (BarrageStart)
         if(frame>=s.end)Finish(i,"its time");
     }
+    RuneBeaconTick();
 }
 
 void ResetBarrages() noexcept {
@@ -360,6 +365,7 @@ void ResetBarrages() noexcept {
     for(auto& sl:slots)sl=Slot{};
     nextSlot=0;
     origin=plugin_net::NewOrigin();serial=0;heard.Clear();
+    ResetRuneBeacon();
 }
 
 // ---- the channel (plugin_net.h: BRGS) ----
@@ -432,6 +438,7 @@ bool InstallBarrages() noexcept {
             (RedirectCall(image+kMissileMotionCall,image+kMissileMotion,reinterpret_cast<void*>(&SetMissileMotion),changed) || changed);
         Log("HOOK barrages=%d (the long-range barrages' rounds flown by the plugin)",hooked);
         Log("HOOK barrage missile curves=%d",missileHooked);
+        if(hooked)InstallRuneBeacon();   // the Rune Blade's beacon starts the kind ether (runeblade_beacon.h)
         return hooked;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }

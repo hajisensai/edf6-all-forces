@@ -3,6 +3,7 @@
 // stage), soft against a private copy of the scene depth. The whole native pipeline is swapped out and back with a
 // D3D11.1 context state (SwapDeviceContextState), so no native binding, shader constant or state object changes.
 #pragma once
+#include "gpufx_shapes.h"
 #include "gpufx_sim.h"
 #include "gpufx_trail.h"
 #include <cstdint>
@@ -43,7 +44,12 @@ enum class Kind : std::uint32_t {
     // A round's halo (gpufx_glow.h): no texel, a smooth radial falloff (1 - r^2)^2 times colour x alpha, added
     // (ONE/ONE, the target's alpha untouched), softened against the scene depth over `soft`; the card is pulled half
     // its size towards the camera so the round's own model does not cut it.
-    glow=11
+    glow=11,
+    // The procedural shapes (gpufx_shapes.h): `count` ShapePrims from `shapes` (no instances, no texture), their own
+    // VS / PS (ShapeVs / ShapePs), premultiplied (ONE, INV_SRC_ALPHA, the target's alpha untouched: the glowing
+    // kinds add, the dark ones cover), soft against the scene in their PS (no hardware depth test). `sorted`: back to
+    // front by each primitive's position, stable (a dark core's parts share one and keep their order).
+    shape=12
 };
 constexpr bool IsEfs(Kind k) noexcept { return k==Kind::efsAlpha || k==Kind::efsAdditive || k==Kind::efsSubtract; }
 constexpr bool IsTrail(Kind k) noexcept { return k==Kind::trailAlpha || k==Kind::trailAdditive || k==Kind::trailSubtract; }
@@ -84,6 +90,7 @@ struct Batch {
     // compare (0 none, 1 LESS, 2 LESS_EQUAL; no depth write).
     const TrailQuad* trail=nullptr;
     int depthFunc=0;
+    const ShapePrim* shapes=nullptr;   // Kind::shape
     int count=0;
 };
 
@@ -135,6 +142,8 @@ struct Stats {
     // The scene's luminance before our draw (the median of five 16x16 blocks of the colour target, read back a few
     // frames late without a stall; -1: none yet) and the brightest block's.
     float sceneLuma=-1.0f,sceneLumaMax=-1.0f;
+    int shapesDrawn=0;      // Kind::shape primitives this Draw (timed in bucket 0, ours)
+    bool sceneColor=false;  // a dark lens bent the scene's own colour (false: drawn with the approximation)
     bool reversed=false,lookNegZ=true;
     const char* refused=nullptr;   // why nothing was drawn (null when drawn)
 };
@@ -170,6 +179,8 @@ public:
     static constexpr int kMaxInstances=65536;   // ours (kBudget) and the taken-over stock cards of one view
     static constexpr int kMaxBatches=1024;
     static constexpr int kMaxTrailQuads=16384;  // the taken-over trail quads of one view (16-bit indices: 4 vertices each)
+    // The shapes have no cap: their buffer grows (doubling from this) to fit every primitive of a view.
+    static constexpr int kFirstShapes=1024;
 
 private:
     struct Impl;

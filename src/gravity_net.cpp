@@ -239,15 +239,15 @@ void LetGo(const Target& t,const unsigned char*) noexcept {
     if(out.holding && Same(out.t,t))End(gravity_net::GrabKind::letGo,nullptr);
 }
 
-int Radial(const float* centre,float radius,float speed,const unsigned char* by,float scale) noexcept {
-    const int moved=gravity::Radial(centre,radius,speed,by,scale,true);
+int Radial(const float* centre,float radius,float speed,const unsigned char* by,float scale,unsigned char mask) noexcept {
+    const int moved=gravity::Radial(centre,radius,speed,by,scale,true,mask);
     if(!InSession() || !netReady || !centre || !by || !(radius>0.0f) || radius>gravity_net::kMostRadial ||
        std::fabs(speed)>gravity_net::kMostRadialSpeed)return moved;
     gravity_net::Grab g{};
     g.kind=gravity_net::GrabKind::radial;
     if(!PlayerRequesterOf(by,g.grabber))return moved;
     std::memcpy(g.at,centre,12);
-    g.goal[0]=radius;g.goal[1]=speed;
+    g.goal[0]=radius;g.goal[1]=speed;g.mask=mask;
     g.origin=out.origin;g.grab=out.serial;
     Queue(g);
     return moved;
@@ -355,7 +355,7 @@ bool ReceiveGravityNetwork(std::uint32_t peer,const char* puid,const void* bytes
             // Every copy moved the same way, followed by nobody here: the damage is the grabber's machine's.
             MarkIdentities ids{};
             if(!SenderIsPlayer(g.grabber,puid,&ids,true))break;
-            gravity::Radial(g.at,g.goal[0],g.goal[1],static_cast<const unsigned char*>(ids.player.obj),1.0f,false);
+            gravity::Radial(g.at,g.goal[0],g.goal[1],static_cast<const unsigned char*>(ids.player.obj),1.0f,false,g.mask);
             break;
         }
         case gravity_net::GrabEvent::letGo:r.t=gravity::Target{};r.found=false;break;

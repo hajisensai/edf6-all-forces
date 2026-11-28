@@ -16,6 +16,7 @@ namespace warning { enum class Look : unsigned char { strike, route, orbit }; }
 // Game thread.
 void WarnBarrage(int kind,const float* target,const float* heading,int endFrame) noexcept;   // barrage.cpp, at its start
 void WarnUltimate(const float* at,unsigned long long ms) noexcept;                           // ultimate.cpp, at its start
+void WarnBlackhole(const float* at,unsigned long long ms) noexcept;                          // blackhole.cpp, at its start
 // support_dispatch.cpp, applied: `lead` its first unit made (its route drawn on from it, the warning gone with it).
 void WarnDeployment(const support_net::Plan& plan,const ObjRef& lead) noexcept;
 // The map's preview (mapcmd.cpp, each frame a support is armed and the pointer is on the ground): catalog entry `catalog`

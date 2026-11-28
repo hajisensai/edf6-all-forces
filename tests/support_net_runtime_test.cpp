@@ -133,6 +133,12 @@ plugin_net::Channel UltimateNetChannel() noexcept {
     plugin_net::Channel c;c.name="ultimate";c.magic=0x53544C55u;c.version=1;
     c.minSize=c.maxSize=96;c.receive=&ReceiveUltimate;return c;
 }
+// The black hole call's (blackhole.cpp): BHOL, not under test here.
+bool ReceiveBlackhole(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel BlackholeNetChannel() noexcept {
+    plugin_net::Channel c;c.name="black hole";c.magic=0x4C4F4842u;c.version=1;
+    c.minSize=c.maxSize=96;c.receive=&ReceiveBlackhole;return c;
+}
 // The barrages' (barrage.cpp): BRGS, not under test here.
 bool ReceiveBarrage(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
 plugin_net::Channel BarrageNetChannel() noexcept {
@@ -176,6 +182,12 @@ bool ReceiveRuneBlade(std::uint32_t,const char*,const void*,std::size_t,std::uin
 plugin_net::Channel RuneBladeNetChannel() noexcept {
     plugin_net::Channel c;c.name="runeblade";c.magic=0x4252575Au;c.version=1;
     c.minSize=c.maxSize=48;c.receive=&ReceiveRuneBlade;return c;
+}
+// The VZ-9's gun ring (zw_ringgun.cpp): ZWRG messages, not under test here.
+bool ReceiveZwRingGun(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel ZwRingGunNetChannel() noexcept {
+    plugin_net::Channel c;c.name="zw ring gun";c.magic=0x4752575Au;c.version=1;
+    c.minSize=c.maxSize=80;c.receive=&ReceiveZwRingGun;return c;
 }
 void ResetPvpNetwork() noexcept { ++fixture::pvpResets; }
 void ResetPvp() noexcept { ResetPvpNetwork(); }

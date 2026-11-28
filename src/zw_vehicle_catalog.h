@@ -18,7 +18,7 @@ namespace crew {
 // plugin as the EDF6 story goes (a third / two thirds cleared, its last mission cleared).
 enum class ZwUnlock : std::uint8_t { start, mid, late, final };
 // What the plugin runs for a vehicle beside its native hull (pylib/zw_vehicles.py BEHAVIORS; zw_vehicle_behavior.cpp).
-enum class ZwBehavior : std::uint8_t { none, heat, fallout };
+enum class ZwBehavior : std::uint8_t { none, heat, fallout, skim, saucer };
 struct ZwVehicleSpec {
     const wchar_t* row;        // its weapon row (tools/zw_weapons.py, category 400: the Vehicler's slot 0)
     const wchar_t* sgo;        // the vehicle SGO the plugin creates (app:/Object/..., the installer's Mods/OBJECT file)
@@ -30,7 +30,7 @@ struct ZwVehicleSpec {
     supportlevel::Curve curve; // the stock request curve its guns' damage goes by with the support level (support_firepower.h)
     ZwUnlock unlock;           // when it is unlocked (zw_unlock.cpp grants the later ones)
     bool capture;              // boarding an intact one left in a mission unlocks it too (zw_unlock.cpp, catalog 1017)
-    ZwBehavior behavior;       // heat: V7's beam; fallout: V8's radiation zone
+    ZwBehavior behavior;       // heat: V7's beam; fallout: V8's radiation zone; skim: V5's slide; saucer: V9's hover and ring
 };
 inline constexpr ZwVehicleSpec kZwVehicles[]={
 #include "zw_vehicles.inc"

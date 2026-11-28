@@ -58,6 +58,7 @@
 #include "weapon_records.h"
 #include "soldier_classes.h"
 #include "zw_vehicle_gear.h"
+#include "runeblade_melee.h"
 #include <cmath>
 #include <cstdarg>
 #include <cwchar>
@@ -102,7 +103,7 @@ struct CallRow { const wchar_t* id; const wchar_t* weaponFile; const wchar_t* ob
 struct Throw { std::uint32_t markBits; ThrownDrone drone; DWORD fuelSec; const char* name; const wchar_t* id; };
 // A strike of the map's bar (tools/calls.py STRIKES): a barrage (`barrage` its barrage_plan.h Kind, `damage` each round's)
 // or the ultimate (`damage` the show's, barrage -1); its pt; its key (SupportDisabled) and its name on the bar.
-enum class StrikeKind { barrage, ultimate };
+enum class StrikeKind { barrage, ultimate, blackhole };
 struct Strike { StrikeKind kind; int barrage; float damage; std::uint32_t pt; const char* name; const wchar_t* key;
                 const wchar_t* label; };
 #include "calls.inc"
@@ -443,6 +444,7 @@ void Grant(unsigned char* gs) noexcept {
         const int classWeapons=GrantSoldierClassWeapons(gs);   // classes 4 / 5's defaults (soldier_classes.h)
         if(classWeapons>0)Log("CALLS %d weapons of classes 4 / 5 owned now",classWeapons);
         GrantZwProgress(gs);   // the Vehicler's later vehicles by the story's progress (zw_vehicle_gear.h)
+        GrantRuneBladeArms(gs);   // the RuneBlade's arms for a save older than them, M5 by the story (runeblade_melee.h)
         if(granted.calls>0)Log("CALLS %d call weapons owned now",granted.calls);
         if(granted.moved>0)Log("CALLS %d support call weapons are on the map's bar now: no longer owned (one equipped goes back "
                                "to the default weapon)",granted.moved);
@@ -547,6 +549,8 @@ int SupportStrikeCount() noexcept { return kStrikeCount; }
 const wchar_t* SupportStrikeKey(int strike) noexcept { return strike>=0 && strike<kStrikeCount ? kStrikes[strike].key : nullptr; }
 const wchar_t* SupportStrikeName(int strike) noexcept { return strike>=0 && strike<kStrikeCount ? kStrikes[strike].label : L"支援"; }
 std::uint32_t SupportStrikePt(int strike) noexcept { return strike>=0 && strike<kStrikeCount ? kStrikes[strike].pt : 0u; }
+bool SupportStrikeUltimate(int strike) noexcept { return strike>=0 && strike<kStrikeCount && kStrikes[strike].kind==StrikeKind::ultimate; }
+bool SupportStrikeBlackhole(int strike) noexcept { return strike>=0 && strike<kStrikeCount && kStrikes[strike].kind==StrikeKind::blackhole; }
 int SupportStrikeBarrage(int strike) noexcept {
     return strike>=0 && strike<kStrikeCount && kStrikes[strike].kind==StrikeKind::barrage ? kStrikes[strike].barrage : -1;
 }
@@ -578,6 +582,10 @@ bool SupportStrikeAt(int strike,const float* target,wchar_t* note,std::size_t ca
             const BarrageResult got=BarrageStart(k.barrage,caller,target,heading,k.damage);
             started=got==BarrageResult::started;
             if(!started)_snwprintf_s(note,capacity,_TRUNCATE,hudtext::Tr(hudtext::Tx::barrageRefused),BarrageWhy(got));
+        } else if(k.kind==StrikeKind::blackhole) {
+            const std::uint64_t seed=GetTickCount64()*0xD1B54A32D192ED03ull^reinterpret_cast<std::uintptr_t>(caller);
+            started=BlackholeStart(caller,target,k.damage,seed);
+            if(!started)_snwprintf_s(note,capacity,_TRUNCATE,L"%ls",hudtext::Tr(hudtext::Tx::blackholeRefused));
         } else {
             const std::uint64_t seed=GetTickCount64()*0x9E3779B97F4A7C15ull^reinterpret_cast<std::uintptr_t>(caller);
             started=UltimateStart(caller,target,k.damage,seed);

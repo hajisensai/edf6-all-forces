@@ -110,8 +110,13 @@ namespace crew {
 //  31 (2026-11-28): 准备 in the room (docs/plan-2026-11-28-armory-redesign.md 阶段 5): every member publishes EDF6X_VCRDY
 //      (room_sync_logic.h kKeyArmed) and the host's start waits for every guest's. An older build publishes none: its
 //      guest would hold every start of the room for good.
+//  32 (2026-11-28): the black hole call (src/blackhole.cpp): the map's strikes gained it after the ultimate (calls.STRIKES,
+//      catalog id after the airdrops), its show travels on the channel BHOL (blackhole_net_protocol.h) and its keeps as
+//      StateStream::blackholeKeep. An older build would read the black hole's catalog id as nothing and play no show.
+//      Its pulls move corpses and vehicles too: GRVT / FGUN version 5 (gravity_net_protocol.h), a radial's mask byte;
+//      an older build would pull the enemies alone.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=31;  // 准备 (EDF6X_VCRDY) gates the host's start
+constexpr std::int64_t kAllForcesRoomProtocol=32;  // the black hole call (channel BHOL)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

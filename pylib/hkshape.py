@@ -289,12 +289,19 @@ def quickhull(pts: list[Vec3], eps: float) -> list[tuple[int, int, int]]:
                     else:
                         nxt[a] = (b, h)
             grow = -1
+            wraps: dict[int, int] = {}
+            for _b, h in nxt.values():
+                wraps[h] = wraps.get(h, 0) + 1
             for a, (b, h) in nxt.items():
                 cr = _cross(_sub(pts[b], pts[a]), _sub(E, pts[a]))
                 ln = _len(cr)
                 hv = faces[h].v
                 opp = hv[0] if hv[0] not in (a, b) else hv[1] if hv[1] not in (a, b) else hv[2]
-                if ln <= eps * _len(_sub(pts[b], pts[a])) or _dot(_mul(cr, 1.0 / ln), _sub(pts[opp], pts[a])) > eps:
+                # the hidden face joins the visible region when the new face (a, b, eye) would be degenerate, or not
+                # convex with it, or coplanar with it while it also borders another horizon edge: an eye in the plane
+                # of a face the horizon wraps would fan over that face from the wrong side
+                if ln <= eps * _len(_sub(pts[b], pts[a])) or _dot(_mul(cr, 1.0 / ln), _sub(pts[opp], pts[a])) > (
+                        -eps if wraps[h] > 1 else eps):
                     grow = h
                     break
             if grow < 0:

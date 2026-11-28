@@ -900,10 +900,10 @@ def calls_table_consistent() -> None:
     drones = set(re.search(r'enum class ThrownDrone \{([^}]*)\}', crew_h).group(1).replace(' ', '').split(','))
     for c in calls.CALLS:
         assert c.kind in calls.KINDS, c.id
-        assert c.brings in ('jets', 'helis', 'sub', 'vehicle', 'throw', 'gun', 'ultimate', 'gravity', 'barrage'), c.id
+        assert c.brings in ('jets', 'helis', 'sub', 'vehicle', 'throw', 'gun', 'ultimate', 'gravity', 'barrage', 'blackhole'), c.id
         # A barrage: its kind one of barrage_plan.h's, its damage a round, an integer mark as kCalls'; the ultimate its show's.
         assert bool(c.barrage) == (c.brings == 'barrage') and (not c.barrage or c.barrage in calls.BARRAGE_KINDS), c.id
-        assert (c.damage > 0) == (c.brings in ('barrage', 'ultimate')) and \
+        assert (c.damage > 0) == (c.brings in ('barrage', 'ultimate', 'blackhole')) and \
             (c.brings != 'barrage' or float(c.mark).is_integer()), c.id
         # A sortie: a pass of SORTIE_PASSES on a jets / helis call, no follow version (2026-11-27: no second waves). A
         # retired one: a sortie whose pass went (its row a placeholder, kMovedRows), nothing flown.
@@ -925,7 +925,7 @@ def calls_table_consistent() -> None:
         assert sum(map(bool, (c.jet, c.ground, c.heli))) <= 1 and (not c.ground or c.ground in vc.GROUND_VEHICLES), c.id
         assert not c.heli or (c.heli in xm_units.UNITS and xm_units.UNITS[c.heli].family == 'heli'), c.id
         assert not c.ground or vc.GROUND_VEHICLES[c.ground].sgo == c.vehicle, c.id
-        assert (c.count > 0) == (c.flown or thrown or bool(c.retired)) and bool(c.log) == (c.flown or thrown or bool(c.retired) or c.brings in ('ultimate', 'barrage')), c.id
+        assert (c.count > 0) == (c.flown or thrown or bool(c.retired)) and bool(c.log) == (c.flown or thrown or bool(c.retired) or c.brings in ('ultimate', 'barrage', 'blackhole')), c.id
         assert not thrown or not c.flown, c.id   # not in the in-mission pick (kCalls)
         for lang in cw.LANGS:
             assert calls.call_name(c, lang) and calls.call_description(c, lang)
@@ -1330,12 +1330,13 @@ def supports_on_map_pt() -> None:
     The supports are exactly the flown calls, the barrages and the ultimate; every other call has no pt."""
     assert round(cw.star_value(_STOCK_PT, 0)) == 2040, cw.star_value(_STOCK_PT, 0)
     on_map = [c for c in calls.CALLS if c.on_map]
-    assert {c.brings for c in on_map} == {'jets', 'helis', 'sub', 'barrage', 'ultimate'}
+    assert {c.brings for c in on_map} == {'jets', 'helis', 'sub', 'barrage', 'ultimate', 'blackhole'}
     # FLOWN: the flown calls, each sortie beside its airframe (calls._catalog); the retired sorties' rows kept, not flown.
-    # 44: the Arsenal Bird's drone mode (guard / follow) appended 2026-11-28.
-    assert len(on_map) == 44 and sorted(c.id for c in on_map if c.flown) == sorted(c.id for c in calls.FLOWN), len(on_map)
+    # 44: the Arsenal Bird's drone mode (guard / follow) appended 2026-11-28; 45: the black hole (2026-11-28).
+    assert len(on_map) == 45 and sorted(c.id for c in on_map if c.flown) == sorted(c.id for c in calls.FLOWN), len(on_map)
     on_map = [c for c in on_map if not c.retired]
-    assert list(calls.STRIKES) == [c for c in on_map if c.brings == 'barrage'] + [c for c in on_map if c.brings == 'ultimate']
+    assert list(calls.STRIKES) == [c for c in on_map if c.brings == 'barrage'] + [c for c in on_map if c.brings == 'ultimate'] + \
+        [c for c in on_map if c.brings == 'blackhole']
     inc = src('src/calls.inc')
     for c in on_map:
         if c.flown:
@@ -1347,6 +1348,8 @@ def supports_on_map_pt() -> None:
             assert f'{c.pt}u,"{c.log}",L"{key}",' in inc, (c.id, 'kStrikes row without its pt')
     ultimate = next(c for c in on_map if c.brings == 'ultimate')
     assert ultimate.pt == 15000 and ultimate.damage == 12000.0, (ultimate.pt, ultimate.damage)
+    blackhole = next(c for c in on_map if c.brings == 'blackhole')
+    assert blackhole.pt == 9000 and blackhole.damage > 0, (blackhole.pt, blackhole.damage)
     for c in calls.CALLS:
         if not c.on_map:
             assert _refuses(lambda: c.pt), f'{c.id}: a weapon with a pt'

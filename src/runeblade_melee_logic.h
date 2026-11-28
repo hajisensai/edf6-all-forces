@@ -9,9 +9,11 @@
 //                 each kTrailEvery; pressed in the air: a dive straight down, a slash where it lands
 //   M2 Firmament  held: a charge (kLanceMin..kLanceFull); released: a dash along the view (ground or air), its path one
 //                 strike of points hit in turn (a straight pierce through everything on it), a burst at its end
-//   M3 Stars      held kRingHold and released: the twin blades thrown as a ring that goes out, circles once round the thrower
-//                 and comes back (RingAt), hitting where it is each kRingEvery; who it cuts is marked (the runtime's), and
-//                 once it is back the marks burst one after another (kMarkStagger)
+//   M3 Stars      each press: a twin cut (the stock swing's dance; Out.twin, its look); held kRingHold (Out.ringReady: the
+//                 ring formed) and released: the twin blades thrown as a ring that goes out, circles once round the thrower
+//                 and comes back to the hand (RingAt); the runtime cuts each enemy its path passes once (runeblade_proj_logic.h
+//                 RingCut: through any number of them) and marks it; once it is back the marks burst one after another
+//                 (kMarkStagger) where their enemies are then
 //   M4 Fallstar   in the air, held then released: the ether drained (none: refused), a fall straight down; on the ground the
 //                 smash: its damage and radius grow with the height fallen, its shock wave spreading in waves
 //   M5 Afterglow  held: the stance, its dial lighting kDialTicks ticks; released full: one line across the front (cut), every
@@ -19,7 +21,8 @@
 //   R2 Firefly    with a melee arm in hand and Firefly in the ranged slot: the secondary trigger fires one of its 6 rounds
 //                 from the hip; the combo's count and window are left as they are (the swing goes on)
 //   R3 Septenary  held: an array raised each kArrayEvery while the ether pays kArrayCost (at most 7, the Big Dipper's
-//                 shape, ArrayOffset); released: one homing bolt from each at the enemies (the runtime's aim)
+//                 shape, ArrayOffset); released: one bolt from each (runeblade_proj_logic.h: it arcs out and homes on its
+//                 enemy in flight, flown by the plugin)
 // Frames are the game's (60 a second). Velocities are metres a second, places metres (the soldier's +0x6B0 / +0x90).
 #pragma once
 #include "runeblade_ether.h"
@@ -55,8 +58,8 @@ constexpr float kDiveSpeed=45.0f,kDiveRadius=5.0f,kDiveDamage=1.5f;
 constexpr int kDiveMost=150;
 constexpr int kLanceMin=20,kLanceFull=60,kLanceFrames=16,kLancePoints=8,kLanceStagger=2;
 constexpr float kLanceSlow=40.0f,kLanceFast=75.0f,kLanceRadius=2.5f,kLanceDamage=0.6f,kLanceBurst=4.0f,kLanceBurstDamage=1.0f;
-constexpr int kRingHold=20,kRingFrames=90,kRingEvery=3,kMarkStagger=4,kMarksMost=32;
-constexpr float kRingReach=12.0f,kRingRadius=2.5f,kRingDamage=0.3f,kMarkRadius=3.0f,kMarkDamage=0.8f;
+constexpr int kRingHold=20,kRingFrames=90,kMarkStagger=4,kMarksMost=32;
+constexpr float kRingReach=12.0f,kRingRadius=2.5f,kMarkRadius=3.0f,kMarkDamage=0.8f;
 constexpr int kSmashMin=15,kSmashMost=240,kSmashWaves=3,kSmashEvery=6;
 constexpr float kSmashSpeed=80.0f,kSmashPerMetre=0.1f,kSmashMostScale=5.0f,kSmashRadius=6.0f,kSmashRadiusPerMetre=0.2f,
                 kSmashMostRadius=14.0f,kSmashGrow=4.0f;
@@ -159,6 +162,49 @@ inline V3 RingAt(V3 origin,V3 home,float yaw,int frame) noexcept {
     return Add(Mul(far,1.0f-k),Mul(Add(home,up),k));
 }
 
+// ---- the ring's flight (M3): RingAt's path until it meets the fixed map, then straight back to the hand ----
+// The runtime casts each frame's path (prev -> at) against the map (heli.h MapFixedRay) and tells a hit (RingStopped):
+// out (or circling) the ring stops there and flies back in kRingReturn frames; met again on its way back, it ends there
+// (the marks burst). Its cuts and marks are worth the arm's damage at the throw (`base`), whatever is in hand later.
+// The same flight on a peer's machine (shown only) with its own ray: the map is the same there.
+constexpr int kRingReturn=20;
+struct RingFlight {
+    int frame=-1;                 // frames flown (-1: in the hand)
+    V3 from{}; float yaw=0.0f;    // where and which way it was thrown
+    int stopped=-1; V3 stop{};    // the frame it met the map and where (-1: it has not)
+    bool end=false;               // met the map again on its way back: back at the next step
+    float base=0.0f;              // the arm's AmmoDamage at the throw
+    bool Flying() const noexcept { return frame>=0; }
+};
+inline void Throw(RingFlight& r,V3 from,float yaw,float base) noexcept {
+    r=RingFlight{};r.frame=0;r.from=from;r.yaw=yaw;r.base=base;
+}
+inline V3 FlightAt(const RingFlight& r,V3 home,int frame) noexcept {
+    if(r.stopped<0 || frame<r.stopped)return RingAt(r.from,home,r.yaw,frame);
+    const float k=std::fmin(1.0f,static_cast<float>(frame-r.stopped)/static_cast<float>(kRingReturn));
+    return Add(Mul(r.stop,1.0f-k),Mul(Add(home,{0.0f,1.2f,0.0f}),k));
+}
+// The frame it is back in the hand (from the throw).
+inline int FlightEnd(const RingFlight& r) noexcept { return r.stopped<0 ? kRingFrames : r.stopped+kRingReturn; }
+// Frames until it is back (0: in the hand).
+inline int FlightLeft(const RingFlight& r) noexcept { return r.frame<0 ? 0 : r.end ? 1 : FlightEnd(r)-r.frame; }
+struct RingStep { bool out=false; V3 at{},prev{}; bool back=false; };
+// One frame of the flight: where it is now and was (its path to cut along); `back` once it is in the hand again.
+inline RingStep Advance(RingFlight& r,V3 home) noexcept {
+    RingStep s;
+    if(r.frame<0)return s;
+    ++r.frame;
+    s.out=true;s.prev=FlightAt(r,home,r.frame-1);s.at=FlightAt(r,home,r.frame);
+    if(r.end || r.frame>=FlightEnd(r)){s.back=true;r.frame=-1;}
+    return s;
+}
+// The map met at `at` this frame, along the path Advance gave (the cuts only up to there).
+inline void RingStopped(RingFlight& r,V3 at) noexcept {
+    if(r.frame<0)return;
+    if(r.stopped<0){r.stopped=r.frame;r.stop=at;}
+    else r.end=true;
+}
+
 // ---- the arrays (R3): the Big Dipper behind the shoulders, turned with the yaw ----
 inline V3 ArrayOffset(int i,float yaw) noexcept {
     constexpr float kDipper[kArraysMost][2]={{-2.4f,0.6f},{-1.6f,0.9f},{-0.8f,0.8f},{0.0f,0.6f},{0.6f,0.2f},{1.6f,0.4f},{1.8f,1.4f}};
@@ -209,13 +255,21 @@ struct Out {
     bool refused=false;      // M4 released with no ether
     bool ringThrown=false;   // the ring left this frame (from `ringFrom`, `ringYaw`)
     V3 ringFrom{}; float ringYaw=0.0f;
-    bool ringOut=false; V3 ringAt{};   // the ring's place this frame (mark who it cuts)
+    bool ringOut=false; V3 ringAt{},ringPrev{};   // the ring's place this frame and the last (cut who it passes)
+    float ringBase=0.0f;     // while out and when back: the arm's damage at the throw (its cuts' and marks')
+    bool ringReady=false;    // M3: the hold reached kRingHold (the ring formed in the hands)
+    int twin=0;              // M3: a twin cut this frame (1, 2 in turn; 0 none)
     bool ringBack=false;     // the ring is back: burst the marks
     bool markLine=false;     // M5's cut: mark every one within strike[0]'s line
     int dial=0;              // M5's lit ticks
     int arrays=0;            // R3's raised arrays
     int salvo=0;             // R3: fire this many bolts (arrays 0..salvo-1)
     bool firefly=false;      // R2: one round
+    // What the effects show (runeblade_fx.h; nothing of the hits): M1's cut this frame (its stage, 0 none), M2's charge
+    // (0 none, 1..3 its level), the dash / the fall moving this frame, M5's stance held.
+    int slash=0;
+    int lance=0;
+    bool dash=false,fall=false,stance=false;
     bool Push(const Strike& s) noexcept { if(strikes>=kOutStrikes || !Valid(s))return false; strike[strikes++]=s; return true; }
 };
 enum class Phase : std::uint8_t { idle,dive,lanceCharge,lanceDash,ringHold,smashCharge,smashFall,stance,arrays };
@@ -226,13 +280,16 @@ struct Machine {
     bool held=false,second=false;   // last frame's
     V3 dashDir{}; float dashSpeed=0.0f;
     float startY=0.0f,drained=0.0f;
-    int ringFrame=-1; V3 ringFrom{}; float ringYaw=0.0f;
+    RingFlight ring;                // M3's ring (runtime: RingStopped when it meets the map)
     int rounds=kFireflyRounds,cool=0,reload=0;
     int arrays=0;
+    int twin=0;                     // M3's last twin cut
     Arm arm=Arm::none;
 };
 
 inline void Reset(Machine& m) noexcept { m=Machine{}; }
+// M2's charge level for the effects: 1 below kLanceMin (no dash yet), 2 from it, 3 full.
+constexpr int LanceLevel(int frames) noexcept { return frames>=kLanceFull ? 3 : frames>=kLanceMin ? 2 : 1; }
 
 namespace detail {
 inline void Idle(Machine& m) noexcept { m.phase=Phase::idle; m.frames=0; }
@@ -252,11 +309,10 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
     const V3 look=LookDir(f.pitch,f.yaw);
 
     // The ring flies on whatever is in hand now.
-    if(m.ringFrame>=0) {
-        ++m.ringFrame;
-        o.ringOut=true;o.ringAt=RingAt(m.ringFrom,f.pos,m.ringYaw,m.ringFrame);
-        if(m.ringFrame%kRingEvery==0)o.Push(detail::At(Arm::stars,Effect::ring,o.ringAt,kRingRadius,f.base*kRingDamage));
-        if(m.ringFrame>=kRingFrames){o.ringBack=true;m.ringFrame=-1;}
+    if(m.ring.Flying()) {
+        o.ringBase=m.ring.base;
+        const RingStep r=Advance(m.ring,f.pos);
+        o.ringOut=r.out;o.ringAt=r.at;o.ringPrev=r.prev;o.ringBack=r.back;
     }
     // A switch of arm ends what the last one was doing (a dash, a fall keep their velocity: the game's own from here).
     if(f.inHand!=m.arm) {
@@ -276,13 +332,13 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
             o.Push(detail::At(Arm::daybreak,Effect::dive,f.pos,kDiveRadius,f.base*kDiveDamage));
             detail::Idle(m);
         } else if(++m.frames>kDiveMost)detail::Idle(m);
-        else {o.velocity=true;o.vel={0.0f,-kDiveSpeed,0.0f};}
+        else {o.velocity=true;o.vel={0.0f,-kDiveSpeed,0.0f};o.fall=true;}
         return o;
     case Phase::lanceDash:
         if(++m.frames>kLanceFrames) {
             o.Push(detail::At(Arm::firmament,Effect::burst,Add(f.pos,Mul(m.dashDir,1.5f)),kLanceBurst,f.base*kLanceBurstDamage));
             detail::Idle(m);
-        } else {o.velocity=true;o.vel=Mul(m.dashDir,m.dashSpeed);}
+        } else {o.velocity=true;o.vel=Mul(m.dashDir,m.dashSpeed);o.dash=true;}
         return o;
     case Phase::smashFall:
         if(!f.air) {
@@ -294,7 +350,7 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
             o.Push(s);
             detail::Idle(m);
         } else if(++m.frames>kSmashMost)detail::Idle(m);
-        else {o.velocity=true;o.vel={0.0f,-kSmashSpeed,0.0f};}
+        else {o.velocity=true;o.vel={0.0f,-kSmashSpeed,0.0f};o.fall=true;}
         return o;
     default: break;
     }
@@ -302,8 +358,8 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
     switch(f.inHand) {
     case Arm::daybreak:
         if(!pressed)break;
-        if(f.air){m.phase=Phase::dive;m.frames=0;o.velocity=true;o.vel={0.0f,-kDiveSpeed,0.0f};m.comboStep=0;m.comboLeft=0;break;}
-        m.comboStep=m.comboStep%kComboStages+1;m.comboLeft=kComboWindow;
+        if(f.air){m.phase=Phase::dive;m.frames=0;o.velocity=true;o.vel={0.0f,-kDiveSpeed,0.0f};o.fall=true;m.comboStep=0;m.comboLeft=0;break;}
+        m.comboStep=m.comboStep%kComboStages+1;m.comboLeft=kComboWindow;o.slash=m.comboStep;
         if(m.comboStep==kComboStages) {   // stage 3: its trail stays 0.5 s across the front
             const V3 right=Right(f.yaw),centre=Add(Add(f.pos,V3{0.0f,1.0f,0.0f}),Mul(Flat(f.yaw),kTrailReach));
             Strike s=detail::At(Arm::daybreak,Effect::trail,Add(centre,Mul(right,-kTrailWidth*0.5f)),kTrailRadius,f.base*kTrailDamage);
@@ -314,7 +370,7 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
     case Arm::firmament:
         if(m.phase==Phase::idle && pressed){m.phase=Phase::lanceCharge;m.frames=0;}
         if(m.phase!=Phase::lanceCharge)break;
-        if(f.held){if(m.frames<kLanceFull)++m.frames;break;}
+        if(f.held){if(m.frames<kLanceFull)++m.frames;o.lance=LanceLevel(m.frames);break;}
         if(released && m.frames>=kLanceMin) {
             const float k=static_cast<float>(m.frames-kLanceMin)/static_cast<float>(kLanceFull-kLanceMin);
             m.dashDir=look;m.dashSpeed=kLanceSlow+(kLanceFast-kLanceSlow)*k;
@@ -322,16 +378,16 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
             s.dir=look;s.length=m.dashSpeed*static_cast<float>(kLanceFrames)/60.0f;
             s.points=kLancePoints;s.stagger=kLanceStagger;
             o.Push(s);
-            o.velocity=true;o.vel=Mul(look,m.dashSpeed);
+            o.velocity=true;o.vel=Mul(look,m.dashSpeed);o.dash=true;
             m.phase=Phase::lanceDash;m.frames=0;
         } else detail::Idle(m);
         break;
     case Arm::stars:
-        if(m.phase==Phase::idle && pressed){m.phase=Phase::ringHold;m.frames=0;}
+        if(m.phase==Phase::idle && pressed){m.phase=Phase::ringHold;m.frames=0;m.twin=m.twin%2+1;o.twin=m.twin;}
         if(m.phase!=Phase::ringHold)break;
-        if(f.held){++m.frames;break;}
-        if(m.frames>=kRingHold && m.ringFrame<0) {
-            m.ringFrame=0;m.ringFrom=f.pos;m.ringYaw=f.yaw;
+        if(f.held){if(++m.frames==kRingHold && !m.ring.Flying())o.ringReady=true;break;}
+        if(m.frames>=kRingHold && !m.ring.Flying()) {
+            Throw(m.ring,f.pos,f.yaw,f.base);
             o.ringThrown=true;o.ringFrom=f.pos;o.ringYaw=f.yaw;
         }
         detail::Idle(m);
@@ -346,13 +402,13 @@ inline Out Step(Machine& m,const Frame& f) noexcept {
             if(took<=0.0f){o.refused=true;detail::Idle(m);break;}
             o.drain=true;m.drained=took;m.startY=f.pos.y;
             m.phase=Phase::smashFall;m.frames=0;
-            o.velocity=true;o.vel={0.0f,-kSmashSpeed,0.0f};
+            o.velocity=true;o.vel={0.0f,-kSmashSpeed,0.0f};o.fall=true;
         } else detail::Idle(m);
         break;
     case Arm::afterglow:
         if(m.phase==Phase::idle && pressed){m.phase=Phase::stance;m.frames=0;}
         if(m.phase!=Phase::stance)break;
-        if(f.held){if(m.frames<kDialTicks*kStanceTick)++m.frames;o.dial=m.frames/kStanceTick;break;}
+        if(f.held){if(m.frames<kDialTicks*kStanceTick)++m.frames;o.dial=m.frames/kStanceTick;o.stance=true;break;}
         if(m.frames/kStanceTick>=kDialTicks) {
             const V3 dir=Flat(f.yaw);
             Strike s=detail::At(Arm::afterglow,Effect::iaido,Add(f.pos,V3{0.0f,1.0f,0.0f}),kIaidoRadius,f.base*kIaidoDamage);

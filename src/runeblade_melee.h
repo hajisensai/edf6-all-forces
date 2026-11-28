@@ -8,4 +8,7 @@
 namespace crew {
 bool InstallRuneBladeMelee() noexcept;   // module "runeblade melee" (src/module_table.h), kBeforeGameStatus after "vehicler foot"
 plugin_net::Channel RuneBladeMeleeNetChannel() noexcept;   // support_net.cpp RegisterPluginChannels
+// The arms' unlocks for the save `gs` (null: the game status's): the acquire-1 rows owned, M5's once the EDF6 story's last
+// mission is cleared. The rows newly owned; -1 not readable. Idempotent (an owned row stays owned).
+int GrantRuneBladeArms(unsigned char* gs) noexcept;
 }  // namespace crew

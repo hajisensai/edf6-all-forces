@@ -571,6 +571,86 @@ float4 ps(VO i):SV_Target{float4 c=tex.Sample(smp,i.uv.xy)*g_color*i.color;retur
         CHECK(centre(px)[0]==0.0f && st.drawn==0);
         if(compiler)FreeLibrary(compiler);
     }
+    // 4c. The shapes (Kind::shape, gpufx_shapes.h): drawn from their StructuredBuffer by the shape VS / PS, additive
+    // with an alpha darkening term (premultiplied), RGB only; the frame's alpha stays.
+    {
+        using namespace shapes;
+        const Envelope still{kForever,0.0f,0.0f};
+        auto drawShapes=[&](ShapeSet& set,const float bg[4],float sceneZ){
+            std::vector<ShapePrim> prims;set.Build(prims);
+            Batch b{};b.kind=Kind::shape;b.shapes=prims.data();b.count=static_cast<int>(prims.size());
+            rig.context->ClearRenderTargetView(rig.rtv.Get(),bg);
+            rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,sceneZ,0);
+            bindNative();
+            st=Stats{};
+            CHECK(r.Draw(rig.context.Get(),rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,vp,&b,1,&st));
+            if(st.refused)std::printf("shapes refused: %s\n",st.refused);
+            CHECK(st.shapesDrawn==b.count && st.batches==1);
+            return rig.Read();
+        };
+        // A glow 10 m ahead, radius 2 (0.2 of the half screen): lit in the centre, nothing in the corner, alpha kept.
+        {
+            ShapeSet set;GlowSphere g{};g.center[2]=-10.0f;g.env=still;set.Add(g);
+            px=drawShapes(set,clear,1.0f);
+            std::printf("shape glow %.3f %.3f %.3f a=%.3f edge %.3f\n",centre(px)[0],centre(px)[1],centre(px)[2],
+                centre(px)[3],centre(px,20)[0]);
+            CHECK(centre(px)[0]>1.0f && centre(px)[1]>0.5f && std::fabs(centre(px)[3]-0.25f)<1e-3f);
+            CHECK(centre(px,40)[0]<centre(px)[0]*0.05f && px[0]==0.0f);
+            // Behind the scene (a wall 5 m ahead): hidden by the soft depth fade.
+            px=drawShapes(set,clear,DepthFromViewZ(vp.proj,-5.0f));
+            CHECK(centre(px)[0]<0.01f);
+        }
+        // A beam across the view 10 m ahead: lit on its line, its core whiter than its edge.
+        {
+            ShapeSet set;Beam be{};be.from[0]=-20.0f;be.from[2]=be.to[2]=-10.0f;be.to[0]=20.0f;be.to[1]=0.0f;
+            be.flicker=0.0f;be.farFade=0.0f;be.env=still;set.Add(be);
+            px=drawShapes(set,clear,1.0f);
+            const float* off=&px[((kSize/2+30)*kSize+kSize/2)*4];
+            std::printf("shape beam %.3f %.3f %.3f off %.3f\n",centre(px)[0],centre(px)[1],centre(px)[2],off[0]);
+            CHECK(centre(px)[0]>1.0f && centre(px)[2]>1.0f && off[0]<0.01f);
+        }
+        // A dark core 20 m ahead before a grey scene: its centre goes black (the sphere covers the scene and the halo
+        // behind it), the lens
+        // reads the scene copy (the rig's target is a shader resource), the corner keeps the scene.
+        {
+            ShapeSet set;DarkCore c{};c.center[2]=-20.0f;c.radius=2.0f;c.env=still;
+            c.diskNormal[0]=0.0f;c.diskNormal[1]=0.0f;c.diskNormal[2]=1.0f;   // face on: the hole in the disc over the sphere
+            set.Add(c);
+            const float grey[4]{0.5f,0.5f,0.5f,0.25f};
+            px=drawShapes(set,grey,1.0f);
+            std::printf("shape dark core %.3f %.3f %.3f lens %d corner %.3f\n",centre(px)[0],centre(px)[1],
+                centre(px)[2],st.sceneColor ? 1 : 0,px[0]);
+            CHECK(centre(px)[0]<0.05f && centre(px)[1]<0.05f && centre(px)[2]<0.05f);
+            CHECK(st.sceneColor);
+            CHECK(std::fabs(px[0]-0.5f)<0.01f && std::fabs(px[3]-0.25f)<1e-3f);
+        }
+        // A rune disc facing the camera 10 m ahead: some lines lit inside its radius, none outside.
+        {
+            ShapeSet set;RuneDisc d{};d.center[2]=-10.0f;d.normal[1]=0.0f;d.normal[2]=1.0f;d.radius=4.0f;
+            d.revealTime=0.0f;d.env=still;set.Add(d);
+            px=drawShapes(set,clear,1.0f);
+            int litPx=0;
+            for(std::size_t i=0;i<px.size();i+=4)if(px[i]>0.05f)++litPx;
+            std::printf("shape rune lit %d px corner %.3f\n",litPx,px[0]);
+            CHECK(litPx>50 && litPx<static_cast<int>(kSize*kSize/2) && px[0]==0.0f);
+        }
+        // A ground crack on a wall 10 m ahead (its plane the scene's depth): cracks glow inside the radius, the scene
+        // past it untouched; with the scene far behind the slab nothing lands.
+        {
+            ShapeSet set;GroundCrack k{};k.center[2]=-10.0f;k.normal[1]=0.0f;k.normal[2]=1.0f;k.radius=4.0f;
+            k.scorch=0.0f;k.env=still;set.Add(k);
+            const float zWall=DepthFromViewZ(vp.proj,-10.0f);
+            px=drawShapes(set,clear,zWall);
+            int litPx=0;
+            for(std::size_t i=0;i<px.size();i+=4)if(px[i]>0.05f)++litPx;
+            std::printf("shape crack lit %d px corner %.3f\n",litPx,px[0]);
+            CHECK(litPx>20 && px[0]==0.0f);
+            px=drawShapes(set,clear,1.0f);
+            litPx=0;
+            for(std::size_t i=0;i<px.size();i+=4)if(px[i]>0.05f)++litPx;
+            CHECK(litPx==0);
+        }
+    }
     // 5. A refusal changes nothing: depth of another size.
     {
         D3D11_TEXTURE2D_DESC z{};rig.depth->GetDesc(&z);z.Width=z.Height=32;

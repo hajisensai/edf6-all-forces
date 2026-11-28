@@ -97,8 +97,12 @@ target_sources(EDF6VehicleCrew PRIVATE src/support_config.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/emc.cpp)
 # The ultimate strike (src/ultimate.cpp, src/ultimate_plan.h).
 target_sources(EDF6VehicleCrew PRIVATE src/ultimate.cpp)
+# The black hole call (src/blackhole.cpp, src/blackhole_plan.h, src/blackhole_net_protocol.h).
+target_sources(EDF6VehicleCrew PRIVATE src/blackhole.cpp)
 # The long-range barrages (src/barrage.cpp, src/barrage_plan.h; docs/plan-2026-10-25-strikes.md).
 target_sources(EDF6VehicleCrew PRIVATE src/barrage.cpp)
+# The Rune Blade's Ether Barrage Beacon: the kind ether where it lands, its pillars' light (src/runeblade_beacon.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/runeblade_beacon.cpp)
 # The Andryusha's incendiary cluster rockets (src/andryusha.cpp, src/andryusha.h; docs/andryusha-re.md).
 target_sources(EDF6VehicleCrew PRIVATE src/andryusha.cpp)
 # The sorties: one pass at the mark, then away (src/jet_sortie.cpp, src/heli.cpp HeliSortie, src/sortie_plan.h).
@@ -158,6 +162,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/support_spawn.cpp src/support_firepow
 target_sources(EDF6VehicleCrew PRIVATE src/zw_vehicle_catalog.cpp src/zw_vehicle_dispatch.cpp)
 # The Vehicler's V4..V9: unlocks by progress and capture, 1K17's heat, TV-8's fallout (src/zw_vehicle_gear.h).
 target_sources(EDF6VehicleCrew PRIVATE src/zw_vehicle_gear.cpp)
+# V9's saucer flight and V5's slide (src/zw_hover.h); V9's 360-degree gun ring, plugin_net "zw ring gun" (src/zw_ringgun.h).
+target_sources(EDF6VehicleCrew PRIVATE src/zw_hover.cpp src/zw_ringgun.cpp)
 # The generated variant files (coloured soldiers, loaded vehicles) a mission preloads (src/support_variants.h).
 target_sources(EDF6VehicleCrew PRIVATE src/support_variants.cpp)
 # The debug spawn tool (ini DebugSpawn, off by default; src/debug_spawn.h, docs/debug-spawn.md).
@@ -938,6 +944,11 @@ add_executable(runeblade_weapons_test tests/runeblade_weapons_test.cpp)
 target_include_directories(runeblade_weapons_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_options(runeblade_weapons_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME runeblade_weapons COMMAND runeblade_weapons_test)
+# The Ether Barrage Beacon's pillars (src/runeblade_beacon_logic.h over barrage_plan.h's kind ether): their phases, heads, ends.
+add_executable(runeblade_beacon_test tests/runeblade_beacon_test.cpp)
+target_include_directories(runeblade_beacon_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(runeblade_beacon_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME runeblade_beacon COMMAND runeblade_beacon_test)
 # The Vehicler's start seat (src/vehicler_start_logic.h): the request's gate, what follows it, the NPCs' driver-seat bar.
 add_executable(vehicler_start_test tests/vehicler_start_test.cpp)
 target_include_directories(vehicler_start_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -2435,6 +2446,11 @@ add_executable(ultimate_net_test EXCLUDE_FROM_ALL tests/ultimate_net_test.cpp)
 target_compile_options(ultimate_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks ultimate_net_test)
 add_test(NAME ultimate_net COMMAND ultimate_net_test)
+# The black hole call's timeline, seeded parts, wire and show slots (src/blackhole_plan.h, src/blackhole_net_protocol.h).
+add_executable(blackhole_plan_test EXCLUDE_FROM_ALL tests/blackhole_plan_test.cpp)
+target_compile_options(blackhole_plan_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks blackhole_plan_test)
+add_test(NAME blackhole_plan COMMAND blackhole_plan_test)
 # The map's support pt (src/support_points_logic.h), the supports' warnings (src/support_warning_logic.h) and the
 # barrages' online message (src/barrage_net_protocol.h), offline.
 add_executable(support_points_test EXCLUDE_FROM_ALL tests/support_points_test.cpp)
@@ -2748,6 +2764,14 @@ target_compile_options(gpufx_gpu_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gpufx_gpu_test)
 add_test(NAME gpufx_gpu COMMAND gpufx_gpu_test)
 set_tests_properties(gpufx_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+# The GPU shapes (gpufx_shapes.h): the plugin's game glue, and the pure half's offline test.
+target_sources(EDF6VehicleCrew PRIVATE src/gpufx/gpufx_shapes.cpp)
+add_executable(gpufx_shapes_test EXCLUDE_FROM_ALL tests/gpufx_shapes_test.cpp)
+target_include_directories(gpufx_shapes_test PRIVATE src)
+target_compile_options(gpufx_shapes_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks gpufx_shapes_test)
+add_test(NAME gpufx_shapes COMMAND gpufx_shapes_test)
+set_tests_properties(gpufx_shapes PROPERTIES TIMEOUT 60)
 add_executable(thermal_gpu_test EXCLUDE_FROM_ALL tests/thermal_gpu_test.cpp src/thermal_gpu.cpp)
 target_include_directories(thermal_gpu_test PRIVATE src)
 target_link_libraries(thermal_gpu_test PRIVATE d3d11 d3dcompiler)
@@ -3411,6 +3435,19 @@ foreach(check IN ITEMS map_command_runtime_check map_command_identity_test heli_
         npc_action_look_test command_native_dispatch_test)
     target_sources(${check} PRIVATE src/unit_hold_fire.cpp)
 endforeach()
+
+# The Rune Blade's effects (src/runeblade_fx*.h): the run-time glue, and the looks' offline test.
+target_sources(EDF6VehicleCrew PRIVATE src/runeblade_fx.cpp)
+add_executable(runeblade_fx_test tests/runeblade_fx_test.cpp)
+target_include_directories(runeblade_fx_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(runeblade_fx_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME runeblade_fx COMMAND runeblade_fx_test)
+# The RuneBlade's plugin-flown projectiles (src/runeblade_proj*.h): R3's homing bolts, M3's ring's looks and cuts, ZWRM v3 seek.
+target_sources(EDF6VehicleCrew PRIVATE src/runeblade_proj.cpp)
+add_executable(runeblade_proj_test tests/runeblade_proj_test.cpp)
+target_include_directories(runeblade_proj_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(runeblade_proj_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME runeblade_proj COMMAND runeblade_proj_test)
 
 # Every test's domains as its LABELS (ctest -L <domain>; tools/check.py runs only the ones a change selects):
 # generated by tools/test_domains.py --write, checked by its --check in CI and in check.py.

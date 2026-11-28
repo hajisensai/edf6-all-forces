@@ -1441,3 +1441,5 @@ HUDTEXT(perfHudFrame,L"%.0f fps  frame %.1f ms (worst %.1f)  %.2f steps a frame"
 HUDTEXT(perfHudStep,L"step %.1f ms: AI %.1f  pre %.1f  Havok %.1f  objects %.1f  camera %.1f",L"每步 %.1f ms：AI %.1f  前置 %.1f  Havok %.1f  对象 %.1f  镜头 %.1f",L"每步 %.1f ms：AI %.1f  前置 %.1f  Havok %.1f  物件 %.1f  鏡頭 %.1f",L"ステップ %.1f ms：AI %.1f  前処理 %.1f  Havok %.1f  オブジェクト %.1f  カメラ %.1f")
 HUDTEXT(perfHudDraw,L"a frame: safe update %.1f  render commands %.1f  rest %.1f ms",L"每帧：安全更新 %.1f  渲染命令 %.1f  其余 %.1f ms",L"每幀：安全更新 %.1f  渲染命令 %.1f  其餘 %.1f ms",L"1 フレーム：セーフ更新 %.1f  描画コマンド %.1f  その他 %.1f ms")
 HUDTEXT(perfHudPopulation,L"enemies %d  friends %d  CPU %.1f cores  memory %.1f GB",L"敌人 %d  友军 %d  CPU %.1f 核  内存 %.1f GB",L"敵人 %d  友軍 %d  CPU %.1f 核  記憶體 %.1f GB",L"敵 %d  味方 %d  CPU %.1f コア  メモリ %.1f GB")
+// The black hole call that could not start (airstrike.cpp SupportStrikeAt, blackhole.cpp BlackholeStart).
+HUDTEXT(blackholeRefused,L"The black hole did not open: too many play at once",L"黑洞未能开启：同时进行的已满",L"黑洞未能開啟：同時進行的已滿",L"ブラックホールを開けません：同時実行数が上限です")

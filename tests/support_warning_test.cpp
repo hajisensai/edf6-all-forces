@@ -23,8 +23,9 @@ int main() {
     for(const auto& heading:headings)for(int k=0;k<barrage::kKinds;++k) {
         warning::BarrageFootprint area;
         Check(warning::BarrageArea(k,target,heading,&area),"every kind has an area");
-        const bool rectangular=k==static_cast<int>(barrage::Kind::creeping) || k==static_cast<int>(barrage::Kind::mrsi);
-        Check(area.rectangular==rectangular,"only the two aimed barrages have an oriented rectangle");
+        const bool rectangular=k==static_cast<int>(barrage::Kind::creeping) || k==static_cast<int>(barrage::Kind::mrsi) ||
+                               k==static_cast<int>(barrage::Kind::ether);
+        Check(area.rectangular==rectangular,"only the aimed barrages (and the ether row) have an oriented rectangle");
         barrage::Setup s;
         for(int i=0;i<3;++i){s.target[i]=target[i];s.heading[i]=heading[i];}
         s.seed=barrage::Seed(target,heading,k);s.worldHalf=1.0e6f;
