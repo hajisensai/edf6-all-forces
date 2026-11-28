@@ -289,18 +289,44 @@ void Input() {
 }
 }  // namespace
 
-// Stage 2: pins by place, the opening frame, the route over the seam.
+// Stage 2: the markers gathered by zoom, the opening frame, the route over the seam.
 void Stage2() {
-    // Entries: place / state. Place 7: cleared, open; place 3: locked only; place 9: branch, cleared; -1: unknown.
+    // Entries: place / state, on screen. Place 7: cleared, open; place 3: locked only; place 9 (22 px from 7): branch,
+    // cleared; -1: unknown.
     const int place[]={7,3,9,7,-1,9,3};
     const int state[]={0,3,2,1,1,0,3};
-    Pin pins[8];
-    const int n=GroupPins(place,state,7,pins,8);
-    Expect(n==3 && pins[0].place==7 && pins[1].place==3 && pins[2].place==9,"a pin a place, in first-seen order, unknown left out");
-    Expect(pins[0].count==2 && pins[0].state==1 && pins[0].first==0,"open beats cleared; the count; the first entry");
-    Expect(pins[1].count==2 && pins[1].state==3,"a place with only locked rows still has its pin");
-    Expect(pins[2].state==2,"branch beats cleared");
-    Expect(GroupPins(place,state,7,pins,2)==2 && pins[0].count==2,"capacity: later places dropped, counts kept");
+    const Pixel at[]={{100.f,100.f},{400.f,100.f},{120.f,110.f},{100.f,100.f},{0.f,0.f},{120.f,110.f},{400.f,100.f}};
+    Marker marks[7];
+    Group groups[7];
+    int used[7];
+    int n=Gather(place,state,at,7,false,marks,groups,7,used);
+    Expect(n==2 && marks[4].group<0,"zoomed out: places 7 and 9 one marker, 3 another; no place: off the map");
+    const Group& near7=groups[marks[0].group];
+    Expect(marks[2].group==marks[0].group && marks[3].group==marks[0].group && marks[5].group==marks[0].group &&
+           near7.count==4 && near7.lead==3 && near7.state==1 && !near7.spread,"gathered: the count; named after the open one");
+    Expect(std::fabs(near7.at.x-110.f)<0.01f && std::fabs(near7.at.y-105.f)<0.01f && marks[2].at.x==near7.at.x,
+           "its centre weighted by its missions; each drawn there");
+    const Group& only3=groups[marks[1].group];
+    Expect(marks[6].group==marks[1].group && only3.count==2 && only3.lead==1 && only3.state==3,
+           "a place with only locked rows still has its marker");
+    n=Gather(place,state,at,7,true,marks,groups,7,used);
+    const Group& spread7=groups[marks[0].group];
+    bool apart=true;
+    const int four[]={0,2,3,5};
+    for(int a=0;a<4;++a)
+        for(int b=a+1;b<4;++b)
+            apart=apart && std::hypot(marks[four[a]].at.x-marks[four[b]].at.x,marks[four[a]].at.y-marks[four[b]].at.y)>=kSpreadStep;
+    Expect(n==2 && spread7.spread && spread7.count==4 && apart,"spread: each mission its own slot, apart");
+    for(int i:four)apart=apart && std::hypot(marks[i].at.x-spread7.at.x,marks[i].at.y-spread7.at.y)<=SpreadReach(4);
+    Expect(apart,"within the spiral's reach of the group's centre");
+    n=Gather(place,state,at,7,false,marks,groups,1,used);
+    Expect(n==1 && marks[1].group<0 && groups[0].count==2,"capacity: later places left off the map, their merge too");
+    const Screen fullHd{1920.f,1080.f};
+    Expect(ExpandZoom(fullHd)>=LeastZoom(fullHd) && ExpandZoom(fullHd)<=MostZoom(fullHd),"the spread zoom inside the zoom range");
+    const Pixel pair[]={{0.f,0.f},{22.f,0.f}},apartPair[]={{0.f,0.f},{100.f,0.f}},touching[]={{0.f,0.f},{0.5f,0.f}};
+    Expect(std::fabs(SplitZoom(pair,2,2.f,18.f)-4.8f)<0.01f && std::fabs(SplitZoom(apartPair,2,2.f,18.f)-2.5f)<0.01f &&
+           SplitZoom(touching,2,2.f,18.f)==18.f && SplitZoom(pair,1,2.f,18.f)==18.f,
+           "a gathered marker's click: in until it splits, at least a step, at most the spread zoom");
     Expect(StateRank(1)<StateRank(2) && StateRank(2)<StateRank(0) && StateRank(0)<StateRank(3),"open > branch > cleared > locked");
 
     // The opening frame: the points inside the open area.
@@ -383,12 +409,7 @@ void Sliding() {
 // typing, the layout.
 void MissionList() {
     namespace ml=worldmap::list;
-    using ml::Pack;
     using ml::Filter;
-    Expect(ml::PackOf(L"EDF6/M001")==Pack::main && ml::PackOf(L"edf6_dlc/M203")==Pack::main &&
-           ml::PackOf(L"EDF6/EDF6TR_RANGE")==Pack::main && ml::PackOf(L"EDF5_OLD_SCRIPT/M001")==Pack::edf5 &&
-           ml::PackOf(L"EDF41/M190")==Pack::edf41 && ml::PackOf(L"EDF41MP02/M1")==Pack::edf41 &&
-           ml::PackOf(L"X/M1")==Pack::other && ml::PackOf(nullptr)==Pack::other,"the pack from the key");
     Expect(ml::SectionOf(0)==ml::Section::cleared && ml::SectionOf(1)==ml::Section::next && ml::SectionOf(2)==ml::Section::next &&
            ml::SectionOf(3)==ml::Section::locked,"the sections from the stock state");
     Expect(ml::Contains(L"Operation ALPHA",L"alpha") && ml::Contains(L"大宫攻防",L"大宫") && ml::Contains(L"ＡＢＣ",L"abc") &&
@@ -400,7 +421,7 @@ void MissionList() {
     for(int i=0;i<25;++i) {
         std::swprintf(names[i],16,L"Mission %d",i);
         const int state=i<12 ? 0 : i==12 ? 1 : i==13 ? 2 : 3;
-        items[i]=ml::Item{state,Pack::main,names[i],i>=20 ? L"大宫" : L"港区"};
+        items[i]=ml::Item{state,names[i],i>=20 ? L"大宫" : L"港区"};
     }
     Expect(ml::ChapterCount(25)==3 && ml::ChapterCount(0)==0 && ml::ChapterOf(19)==1 && ml::ChapterOf(-1)==-1,"chapters of ten");
     ml::Line lines[64];
@@ -420,7 +441,8 @@ void MissionList() {
     count=ml::Build(items,25,ml::Query{Filter::open,nullptr,0},lines,64);
     Expect(count==0 && !ml::ChapterHasRows(items,25,Filter::open,0) && ml::ChapterHasRows(items,25,Filter::open,1),
            "未通关: chapter 0 (all cleared) empty");
-    Expect(ml::FilterHasAny(items,25,Filter::main) && !ml::FilterHasAny(items,25,Filter::edf5),"a pack not in the list: nothing");
+    Expect(ml::FilterHasAny(items,25,Filter::all) && ml::FilterHasAny(items,25,Filter::open) &&
+           !ml::FilterHasAny(items,12,Filter::open),"未通关 with every mission cleared: nothing");
 
     // The cursor.
     ml::Cursor c{0,9};
@@ -444,21 +466,13 @@ void MissionList() {
     Expect(c.chapter==1 && c.entry==12,"a filter hiding the cursor: the nearest chapter with rows");
     c=ml::Settle(items,25,Filter::all,L"大宫",ml::Cursor{0,3},lines,64);
     Expect(c.entry==20 && c.chapter==2,"a search hiding the cursor: the first match");
-    c=ml::Settle(items,25,Filter::edf5,nullptr,ml::Cursor{0,3},lines,64);
+    c=ml::Settle(items,12,Filter::open,nullptr,ml::Cursor{0,3},lines,64);
     Expect(c.entry==-1,"nothing anywhere: no entry");
     c=ml::Move(items,25,Filter::all,L"大宫",ml::Cursor{2,24},1,lines,64);
     Expect(c.entry==24,"searching: stops at the end");
     ml::Cursor shown{};
     Expect(ml::Show(items,25,Filter::all,nullptr,17,shown) && shown.chapter==1 && shown.entry==17 &&
            !ml::Show(items,25,Filter::open,nullptr,3,shown),"an entry chosen elsewhere: its chapter shown, unless hidden");
-
-    // Pins: named after the place's next mission, else the last cleared, else the first locked.
-    const int place[6]={0,0,1,1,2,2},state[6]={0,0,0,1,3,3};
-    int at[6];
-    Expect(ml::PinEntry(place,state,6,0)==1 && ml::PinEntry(place,state,6,1)==3 && ml::PinEntry(place,state,6,2)==4 &&
-           ml::PinEntry(place,state,6,3)==-1,"the pin's mission");
-    Expect(ml::EntriesAtPlace(place,6,1,at,6)==2 && at[0]==2 && at[1]==3 && ml::EntriesAtPlace(place,6,-1,at,6)==0,
-           "a place's missions in list order");
 
     // Typing.
     using ml::Typed;
@@ -502,13 +516,19 @@ void MissionList() {
            ml::StepDifficulty(0,-1,5)==0 && ml::StepDifficulty(1,1,5)==2 && ml::StepDifficulty(4,1,3)==0,"the difficulty steps");
     Expect(ml::kFocusX>ml::kListPanel.x1 && ml::kFocusX<ml::kSidePanel.x0,"the camera's target between the columns");
 
-    // The expanded list beside a pin: right of it, flipped left near the side column, inside the map area.
-    const ml::Box pr=ml::PopupBox(800.f,500.f,3),pl=ml::PopupBox(1500.f,500.f,3),pb=ml::PopupBox(800.f,1000.f,20);
-    Expect(pr.x0>800.f && pl.x1<1500.f && pl.x0>=ml::kMapArea.x0 && pb.y1<=ml::kMapArea.y1 &&
-           pb.y1-pb.y0==ml::kPopupHead+ml::kPopupRow*ml::kPopupRows+ml::kPopupPad,"the place's list beside its pin");
-    Expect(ml::PopupRowAt(pr,3,pr.x0+10.f,ml::PopupRowTop(pr,1)+5.f)==1 && ml::PopupRowAt(pr,3,pr.x0+10.f,pr.y0+5.f)==-1 &&
-           ml::PopupRowAt(pr,3,pr.x0+10.f,ml::PopupRowTop(pr,3)+5.f)==-1 && ml::PopupRowAt(pr,3,pr.x0-5.f,ml::PopupRowTop(pr,0)+5.f)==-1,
-           "the name under the pointer");
+    // The 任务包 chip left of the filters, its menu under it (right edges lined up), at most kPackRows rows.
+    const ml::Box pm=ml::PackMenuBox(3),pmax=ml::PackMenuBox(40);
+    Expect(ml::kPackChip.x1<ml::FilterChip(0).x0 && ml::kPackChip.x0>0.f && pm.y0>ml::kPackChip.y1 && pm.x1==ml::kPackChip.x1 &&
+           pmax.y1-pmax.y0==2.f*ml::kPackMenuPad+ml::kPackRowH*static_cast<float>(ml::kPackRows) && pmax.y1<=ml::kMapArea.y1,
+           "the pack chip and its menu");
+    Expect(ml::PackRowAt(pm,3,pm.x0+10.f,ml::PackRowTop(pm,1)+5.f)==1 && ml::PackRowAt(pm,3,pm.x0+10.f,pm.y0+2.f)==-1 &&
+           ml::PackRowAt(pm,3,pm.x0+10.f,ml::PackRowTop(pm,3)+5.f)==-1 && ml::PackRowAt(pm,3,pm.x0-5.f,ml::PackRowTop(pm,0)+5.f)==-1,
+           "the pack under the pointer");
+    Expect(ml::PackFirst(3,5)==0 && ml::PackFirst(11,20)==0 && ml::PackFirst(12,20)==1 && ml::PackFirst(19,20)==8,
+           "the cursor's pack in view");
+    Expect(ml::StepPack(0,-1,4)==0 && ml::StepPack(3,1,4)==3 && ml::StepPack(1,1,4)==2 && ml::StepPack(0,1,0)==-1,
+           "up / down stop at the ends");
+    Expect(ml::Classify(0x09,false)==Typed::ignore && ml::Classify(0x09,true)==Typed::ignore,"Tab (the pack menu) is no character");
 
     // The briefing wrapped: at its own breaks, before the character past the width, Latin at a space.
     int ws[8],wl[8];
