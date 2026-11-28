@@ -9132,6 +9132,7 @@
   },
   "worldmap": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "test-data"
