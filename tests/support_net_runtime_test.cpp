@@ -133,6 +133,12 @@ plugin_net::Channel UltimateNetChannel() noexcept {
     plugin_net::Channel c;c.name="ultimate";c.magic=0x53544C55u;c.version=1;
     c.minSize=c.maxSize=96;c.receive=&ReceiveUltimate;return c;
 }
+// The black hole call's (blackhole.cpp): BHOL, not under test here.
+bool ReceiveBlackhole(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel BlackholeNetChannel() noexcept {
+    plugin_net::Channel c;c.name="black hole";c.magic=0x4C4F4842u;c.version=1;
+    c.minSize=c.maxSize=96;c.receive=&ReceiveBlackhole;return c;
+}
 // The barrages' (barrage.cpp): BRGS, not under test here.
 bool ReceiveBarrage(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
 plugin_net::Channel BarrageNetChannel() noexcept {
@@ -158,6 +164,30 @@ bool AuraState(const void*,std::size_t) noexcept {return true;}
 plugin_net::Channel AuraNetChannel() noexcept {
     plugin_net::Channel c;c.name="aura vehicles";c.magic=0x55414641u;c.version=1;
     c.minSize=c.maxSize=409;c.receive=&ReceiveAura;c.takesState=&AuraState;return c;
+}
+// The Vehicler's logistics (vehicler_logistics.cpp): ZWLG messages, not under test here.
+bool ReceiveVehiclerLogistics(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel VehiclerLogisticsNetChannel() noexcept {
+    plugin_net::Channel c;c.name="vehicler logistics";c.magic=0x474C575Au;c.version=1;
+    c.minSize=80;c.maxSize=152;c.receive=&ReceiveVehiclerLogistics;return c;
+}
+// The RuneBlade's arms (runeblade_melee.cpp): ZWRM messages, not under test here.
+bool ReceiveRuneBladeMelee(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel RuneBladeMeleeNetChannel() noexcept {
+    plugin_net::Channel c;c.name="runeblade melee";c.magic=0x4D52575Au;c.version=1;
+    c.minSize=c.maxSize=96;c.receive=&ReceiveRuneBladeMelee;return c;
+}
+// The Rune Blade's ether and step state (runeblade.cpp): ZWRB messages, not under test here.
+bool ReceiveRuneBlade(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel RuneBladeNetChannel() noexcept {
+    plugin_net::Channel c;c.name="runeblade";c.magic=0x4252575Au;c.version=1;
+    c.minSize=c.maxSize=48;c.receive=&ReceiveRuneBlade;return c;
+}
+// The VZ-9's gun ring (zw_ringgun.cpp): ZWRG messages, not under test here.
+bool ReceiveZwRingGun(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel ZwRingGunNetChannel() noexcept {
+    plugin_net::Channel c;c.name="zw ring gun";c.magic=0x4752575Au;c.version=1;
+    c.minSize=c.maxSize=80;c.receive=&ReceiveZwRingGun;return c;
 }
 void ResetPvpNetwork() noexcept { ++fixture::pvpResets; }
 void ResetPvp() noexcept { ResetPvpNetwork(); }

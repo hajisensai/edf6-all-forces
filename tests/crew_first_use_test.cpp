@@ -16,6 +16,8 @@ bool BoardingUnderway() noexcept { return false; }
 bool BoardButtonBlocked(const unsigned char*) noexcept { return false; }
 bool HumanOnFoot(const unsigned char*) noexcept { return true; }
 void SupportDispatchTick() noexcept {}
+void VehiclerStartTick() noexcept {}   // the Vehicler's start seat (vehicler_start.cpp, not linked here)
+void ZwVehicleGearTick() noexcept {}   // the Vehicler's V4..V9 gear (zw_vehicle_gear.cpp, not linked here)
 void FlushLog() noexcept {}
 namespace modules {   // the reset pass is modules_load.cpp's (not linked here): a module taken off has nothing to reset
 ResetRun ResetModule(Id) noexcept { return {}; }
@@ -168,6 +170,7 @@ void BoardingTick(void) noexcept{unexpectedHook();return;}
 void DebugSpawnFrame(unsigned char *) noexcept{}
 void Edf41Mother401DevTick() noexcept{}   // crew.cpp's DebugSpawnTick calls it (edf41mother401.cpp, not linked here)
 void UltimateTick() noexcept{}   // crew.cpp's SharedFrameTick plays the ultimate's show (ultimate.cpp, not linked here)
+void BlackholeTick() noexcept{}   // ...and the black hole's (blackhole.cpp, not linked here)
 void BarrageTick() noexcept{}   // ...and the barrages' rounds (barrage.cpp, not linked here)
 void AndryushaTick() noexcept{}   // ...and the Andryusha's carriers (andryusha.cpp, not linked here)
 void SupportPointsTick() noexcept{}    // ...the map's support pt (support_points.cpp, not linked here)

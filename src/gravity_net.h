@@ -24,8 +24,10 @@ bool Hold(const Target& t,const unsigned char* by,const float* hit,const float* 
           const float* goalVel) noexcept;
 void Thrown(const Target& t,const unsigned char* by,const float* vel) noexcept;
 void LetGo(const Target& t,const unsigned char* by) noexcept;
-// gravity::Radial here (tracked for `by`: its damage dealt here) and on every peer's copies (moved, followed by nobody).
-int Radial(const float* centre,float radius,float speed,const unsigned char* by,float scale=1.0f) noexcept;
+// gravity::Radial here (tracked for `by`: its damage dealt here) and on every peer's copies (moved, followed by nobody),
+// `mask` (gravity_logic.h kRadial*) what it moves on every machine alike.
+int Radial(const float* centre,float radius,float speed,const unsigned char* by,float scale=1.0f,
+           unsigned char mask=::gravmath::kRadialEnemies) noexcept;
 void Frame() noexcept;   // the shared tick, after gravity::Frame: the peers' grabs carried here
 void Reset() noexcept;   // a new mission
 }  // namespace crew::gravity::net

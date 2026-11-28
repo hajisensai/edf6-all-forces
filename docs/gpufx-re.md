@@ -270,7 +270,36 @@
 
 观感台（bench3）的截图里，原版、接管、接管加分层三个阶段的爆炸、efs 闪光和拖尾都在，没有黑块、错位或缺失。
 
+## 形状（shapes，`gpufx_shapes.h` / `gpufx_shapes.cpp`）
+
+天罚、黑洞、刻印剑士、信标、载具特效共用的程序化 GPU 形状。它们是纯视觉效果，只在本机画：不走联机，画面只由参数和年龄决定（各机自己生成、各自画）。没有数量或填充预算上限，交给调用方自己控制。
+
+**接口（游戏线程，任意线程可调，内部加锁）**：`shapes::Spawn(desc)` 返回 `Handle`（0 = 没生成：gpufx 未开或分配失败）；`Move(h,pos)` 移动中心 / 给拖尾推一个点；`SetBeam(h,from,to)`；`Release(h)` 进入淡出（`kForever` 的形状只能这样结束）；`Kill(h)` 立即消失。`Envelope{life,fadeIn,fadeOut}`：`life=0` 只活生成那一帧，`kForever` 一直到 `Release`。`gpufx.cpp` 每帧在 TickNative 里 `shapes::Step(dt)`（暂停帧不步进，形状和游戏一起冻住），在每个世界视图结束（WorldEnd，原生批之后）`Take` 出来，作为一个 `Kind::shape` 批画出。`Reset` 时 `Clear`，`GpuFx` / `GpuFxEnabled` 关掉时 `Spawn` 返回 0。
+
+**渲染**：每个图元 96 字节（`ShapePrim`），放进 StructuredBuffer `t15`，每个画一个面向相机的四边形（`DrawInstanced(4,n)`；`SV_InstanceID` 不含起始实例，所以 cb `b4 ShapeFrame` 带 `ShapeBase`）。b4 里还有 `InvView`、`ViewRect` 和 `ShapeFlags.x`（这一帧能不能读场景颜色）。混合沿用本渲染器的预乘 `ONE / INV_SRC_ALPHA`，只写 RGB（帧的 alpha 不动）。不做深度测试：由 `ShapeVisible` 按深度副本（`t2`）软遮挡，离相机 0.3 到 1.8 m 渐隐。按视图深度从远到近稳定排序，同一中心的图元保持发射顺序。HLSL 和其他着色器在同一份 `kShaders` 里，同样经 D3DCompile 编译，开 `STRICTNESS | WARNINGS_ARE_ERRORS`。亮度是目标 HDR 的绝对值，不乘 `exposure`。
+
+| 描述 | 图元 | 要点 |
+|---|---|---|
+| `RuneDisc` | rune | 外环、刻度、16 种笔画字形（按 `seed` 选）、内星；分层转动：外环 `spin`，字形环 -0.6×，内星 1.6× 反向；`revealTime` 内线条绕盘扫出；白核 + 彩色辉光，叠加 |
+| `Beam` | 胶囊 | 白核（`coreWidth`）+ 彩色边；`flicker` / `flickerHz` 亮度闪烁（按 seed 和年龄确定）；末端 `farFade` 渐隐 |
+| `GlowSphere` | glow | `(1-r²)²` 柔光，`hardness` 控制热核 |
+| `DarkCore` | lens、glow、disc（远半）、core、disc（近半） | 黑球（覆盖，a = fade）+ 光子环；可倾斜吸积盘：螺旋条纹向内卷，每一圈的转角是内圈转角的整数倍，转角回绕时无缝；内圈更热，迎向相机的一侧更亮；外晕在黑球**后面**，洞保持全黑 |
+| `Arc` | arc | 月牙形刀光（扫到中段最宽）：白外缘 + 彩色晕；`sweepTime` 内刀锋扫过，只画扫过的部分 |
+| `Polyline` / `Ribbon` | 胶囊段 | 固定折线（斩痕、闪电），两端变细；`Ribbon` 跟随物体：`Move` 推点，每个点在 `persist` 秒内淡出，离上一点不到 `minStep` 时只挪动最后一点 |
+| `GroundCrack` | crack | 深度重建贴花：用深度、NDC 和 Proj 还原视图坐标，经 `InvView` 变到世界，落在平面 ±`thickness` 的板内、`radius` 内的场景上画 Voronoi（F2−F1）裂纹发光 + 焦痕变暗；`glowLife` 秒后余热冷却，焦痕留到结束 |
+
+**引力透镜**：这一帧有透镜时，在第一个形状批画之前把颜色目标 `CopyResource` 到场景副本（`t16`，按目标的描述建一张只作 SRV 的纹理，SRV 用 RTV 的格式；建不出来时这一帧走近似）。透镜像素采样中心 + (px − 中心)·(1 − θE²/θ²)（θE = 1.6·rs·`lensStrength`，按屏幕像素算）：环外的光向内弯，爱因斯坦环内成镜像，向透镜外缘逐渐淡出。读不到场景颜色时用**近似**：一圈变暗的环带加一道亮环，不弯曲背景（`Stats::sceneColor` 记这一帧用了哪种）。每帧只复制一次，所以副本里只有形状批之前已经画上的内容（原版粒子、我方其他批），不含其他形状。
+
+**地裂的限制**：贴花打在板内的一切场景深度上，也会打到站在裂缝上的单位脚下部分。离相机不到 1.6 R 时改画全屏四边形，避免相机进入盒内时被裁掉。`src/decal_depth.h` 只是原版贴花着色器的修补，不能复用。
+
+**拖尾不复用 `gpufx_trail`**：那边是原版 efs 拖尾四边形和原版着色器。这里的 `Ribbon` 是自己的胶囊段，和别的形状同批画。
+
+**展示组**：`GpuFxTest=1 / 2` 放锚点时，在锚点前方（锚点 +（锚点 − 来向）×0.8），沿来向的右侧从 -24 m 到 36 m 排开每一种形状（地面 / 竖立符文盘、竖直光束、光球、暗核、弧光、折线、地裂），全部 `kForever`；探针日志写 `GPUFX   shapes: ...`。
+
+**测试**：`gpufx_shapes`（纯逻辑：包络、生命周期、平面基、各类发射、暗核绘制顺序、拖尾修剪、逆矩阵、确定性）；`gpufx_gpu` 的 4c 段在 WARP 上实画光球（含软遮挡）、光束、暗核（中心全黑，透镜读场景副本）、符文盘、地裂（板内有裂纹、板外为空）。
+
 ## 未验证 / 未做
 
 - efs RenderInfo 里 Distortion、Model、Line / LocusLine 未接（ExtLine / LocusExtendLine / EmittingExtendLine 已接，见「efs 拖尾」；Line 系的理由同节）。
 - 集 A 的两条根因修正（去 discard、点光按原版顺序读）后，天罚下我方集 A 约为原版 GPU 时间的一半（见「天罚压测」）；整体帧率在 `GpuFxLitA=1` 默认下的天罚压测（`GpuFxTest=2`）还没重跑。
+- 形状（shapes）全部只在 WARP 离线画过：实机观感（展示组 `GpuFxTest=1`）、HDR 目标上的透镜、地形上的地裂、近相机情形、开销都还没测。

@@ -29,14 +29,17 @@ bool Ready() noexcept;     // the fingerprints matched and the registration hook
 
 // ---- cloned vtables ---------------------------------------------------------------------------------------------
 constexpr int kSlotDtor=1,kSlotUpdate=5,kSlotMessage=9;
+// The most slots a clone holds: 96 since AssultSoldier (94 slots, src/soldier_factory.cpp) is cloned too; the ports' classes
+// have 45 / 59.
+constexpr int kMostSlots=96;
 struct Clone {
     const char* tag;
     std::size_t vtable;            // the stock class's primary vtable (EDF.dll RVA)
     int slots;
     const std::uint32_t* rvas;     // its slots as the file has them
-    void* orig[64];
-    void* block[65];               // [0] RTTI, then the slots: the objects' vptr is &block[1]
-    std::atomic<std::uint32_t> calls[64];
+    void* orig[kMostSlots];
+    void* block[kMostSlots+1];               // [0] RTTI, then the slots: the objects' vptr is &block[1]
+    std::atomic<std::uint32_t> calls[kMostSlots];
 };
 using DtorFn=std::uint64_t(__fastcall*)(void*,unsigned);   // the deleting destructor (this, flags: bit 0 = operator delete); returns this
 using UpdateFn=std::uint64_t(__fastcall*)(void*,void*);
@@ -111,6 +114,8 @@ struct Bullet {
 // One bullet along the matrix's +Z from its position, owned by `owner` (its team and weak pointer); false when the
 // factory is unknown.
 bool Fire(void* owner,const float* matrix,const Bullet& b) noexcept;
+// The same, the spawned bullet written to `made` (null: none, or deleted at once).
+bool FireMade(void* owner,const float* matrix,const Bullet& b,void** made) noexcept;
 
 // ---- the player -------------------------------------------------------------------------------------------------
 // The position of the nearest live player human to `from` (offline: the local one); false when none is seen.
@@ -232,6 +237,11 @@ void Quake(const float* pos,float strength,float radius) noexcept;
 // its life ends, docs/decoy-blast-re.md 1.4), still, 1 frame of life, blast radius `radius` (InitParam +0xB0), `damage`. Its
 // explosion is drawn too.
 bool Blast(void* owner,const float* pos,float radius,float damage) noexcept;
+// Blast without the stock explosion drawn (no fireball, shake, scorch or light; the damage is the same): GrenadeBullet01's
+// explosion call 0x264BD9 redirected (InstallQuietBlasts, once at plugin setup) skips the draw for these bullets only.
+// False when the redirect is not in (the code differs: logged once) or the bullet could not be made.
+bool InstallQuietBlasts() noexcept;
+bool QuietBlast(void* owner,const float* pos,float radius,float damage) noexcept;
 // The skeleton rebuilt from `matrix` (0x1100B90 on EventAnimationObject's +0x660): called after the stock Update it draws the
 // model there instead of at +0x60 (scaled, or hidden at a tiny scale); the ragdoll stays where the stock Update put it.
 bool ModelMatrix(void* object,const float* matrix) noexcept;

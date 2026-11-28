@@ -2,18 +2,22 @@
 // docs/worldmap-select-re.md (draw slot, layout, cursor, input, viewport) and docs/plan-2026-11-10-worldmap.md §2.
 //
 // ui::HUiHQMissionSelect's vtable 0x18052E8, three slots chained (read and chained, never assumed stock):
-//  - slot 1, OnUpdate 0x8A4F60 (UI thread): the list's elements hidden (shown flag +0x1F8), the map's input read
-//    (a left drag pans, the wheel zooms about the pointer, the right stick pans, LB / LT and Z / C zoom, Q / E step the
-//    整备 tabs as in 整备; only while the select
-//    owns the input: ctx+8, its ui::Input*, not null), the opening move (the whole Earth, then in about a second to
-//    the current mission and its routes' ends), choosing (left / right, R3, a pin or panel line clicked: the native
-//    focus 0x953350; a second click: the stock confirm 0x8A85C0), the rows, pins and panel published for the draw. On a frame the map used input
-//    the stock OnUpdate gets a copy of its ctx with +8 null (§5.2: it then neither scrolls the hidden list nor
-//    presses its buttons; its cursor refresh still runs).
+//  - slot 1, OnUpdate 0x8A4F60 (UI thread): the list's elements hidden (shown flag +0x1F8), the new screen's input
+//    read (Map.dc.html; docs/plan-2026-11-28-armory-redesign.md §2): the left list by chapter (mission_list_logic.h;
+//    up / down walk it, LB / RB and Q / E change chapter, the filter chips, typing searches), the difficulty in place
+//    (left / right, X, a click: 0xDC0A0 as the stock dialog's result sets it; the dialog still opens at 出击, on it),
+//    the presets, 出击, the map (a left drag pans, the wheel zooms, the right stick pans, LT / RT zoom, R3 / R go to
+//    the current mission, a pin clicked chooses its mission), B / Esc back to 出击准备 (armory.h AskOpen with the
+//    stock 返回); only while the select owns the input: ctx+8, its ui::Input*, not null. Choosing goes through the
+//    native focus 0x953350, confirming through the stock (A / Enter) or 0x8A85C0 (a click). The stock OnUpdate gets
+//    a copy of the input without up / down / left / right (and without its confirm on a frame that chose); on a
+//    frame the mouse or the pad's map keys used, a ctx with +8 null (§5.2: no scroll, no button; its cursor refresh
+//    still runs). A room guest (+0x7B4 bit 0 clear) sees the host's choice: the list follows the stock cursor.
 //  - slot 2, Draw 0x7FA970 (the render command queue's thread): the map drawn into the select's viewport (ctx+0x398)
-//    on its D3D11 context (ctx+8) through ui_gpu.h (the shared private pipeline; the tiles' cache is this file's TileCache) with the routes and pins, then the stock draw (the kept
-//    windows: thumbnail, medals, briefing), then the map again over their skins' empty frame on the right and the
-//    place's panel on it (docs/worldmap-select-re.md §8.1); every later screen (a dialog, the main frame) over all.
+//    on its D3D11 context (ctx+8) through ui_gpu.h (the shared private pipeline; the tiles' cache is this file's
+//    TileCache), then the stock draw, then the whole new screen over all of it: the map with its routes and named
+//    pins, the top bar, the list, the right column, the key bar (none of the stock windows kept); every later screen
+//    (a dialog, the main frame) over all.
 //  - slot 5, the scalar deleting destructor 0x8A3650: the object's end. Every texture and the device state go with it
 //    (the next select makes them again); the tiles file stays open (worldmap_tiles.h: its table read once).
 // The tiles file (Mods/Plugins/EDF6VehicleCrew.worldmap.bin) is opened at the first select; when it cannot be (not
@@ -21,8 +25,12 @@
 // on this device (the list is hidden only once the map has been drawn).
 #include "worldmap.h"
 #include "ui_text.h"
+#include "ui_chrome.h"
 #include "armory.h"
 #include "armory_presets.h"
+#include "armory_tabs.h"
+#include "mission_list_logic.h"
+#include "edf41net.h"
 #include "worldmap_tiles.h"
 #include "edf/input_source.h"
 #include "edf_layout.h"
@@ -51,6 +59,7 @@ namespace crew {
 namespace {
 using namespace worldmap;
 namespace gpu=uigpu;
+namespace ml=worldmap::list;
 
 // --- The game's side (EDF.dll 0x678CCB46) ---
 constexpr unsigned kUpdateSlot=0x18052F0,kUpdate=0x8A4F60;   // vtable 0x18052E8 slot 1: OnUpdate(this, UpdateContext*)
@@ -82,6 +91,12 @@ constexpr unsigned kLeftBit=4,kRightBit=8;
 // its pressed mask at +0xDBC, the merged masks +0x4520..+0x452C (held, pressed, repeat, released); 0x80 = 返回.
 constexpr std::size_t kInputPads=0x4518,kPadRecord=0xDD0,kPadPressed=0xDBC,kInputPressed=0x4524,kInputCopy=0x4530;
 constexpr unsigned char kBackBit=0x80;
+constexpr std::size_t kInputHeld=0x4520,kPadHeld=0xDB8,kPadRepeat=0xDC0;   // the merged held mask; a pad's held / repeat
+constexpr unsigned kNavBits=0x0F,kConfirmBit=0x40;   // up, down, left, right; 決定
+// GameStatus: the difficulty +0x4C, +0x300 set: all five offered (the dialog's constructor 0x88623E); its setter
+// 0xDC0A0 (GS, d, true: the save's copy +0x57A8 too), as the dialog's result handler calls it.
+constexpr std::size_t kDifficulty=0x4C,kAllDifficulties=0x300;
+constexpr unsigned kSetDifficulty=0xDC0A0;
 constexpr unsigned kInvokeSlot=0x18053A0,kInvoke=0x8A4060;   // Agent_Object<HUiHQMissionSelect> vtable 0x1805398 slot 1
 constexpr std::size_t kFunctorScreen=0x8,kFunctorPmf=0x18;
 
@@ -138,6 +153,10 @@ const unsigned char kBackSig[]={0x8B,0x43,0x34,0x83,0xF8,0xFF,0x75,0x09,0x48,0x8
 // movsxd rcx,[rbp+20h]; mov rdx,r14; add rcx,rsi; call [rbp+18h] (the screen locked from the weak_ptr at +8, pmf +0x18)
 const unsigned char kInvokeSig[]={0x48,0x89,0x6C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x41,0x56,0x48,0x83,0xEC,0x30};
 const unsigned char kInvokeCallSig[]={0x48,0x63,0x4D,0x20,0x49,0x8B,0xD6,0x48,0x03,0xCE,0xFF,0x55,0x18};
+// 0xDC0A0: mov [rcx+4Ch],edx; test r8b,r8b; je; mov [rcx+57A8h],edx; ret (the difficulty's setter)
+const unsigned char kDifficultySetSig[]={0x89,0x51,0x4C,0x45,0x84,0xC0,0x74,0x06,0x89,0x91,0xA8,0x57,0x00,0x00,0xC3};
+// 0x88623E (the difficulty dialog's constructor): mov rax,[GS]; mov ecx,[rax+4Ch]; cmp byte [rax+300h],0
+const unsigned char kDifficultyReadSig[]={0x48,0x8B,0x05,0x4B,0xC6,0x82,0x01,0x8B,0x48,0x4C,0x80,0xB8,0x00,0x03,0x00,0x00,0x00};
 const Sig kSigs[]={{kUpdate,kUpdateSig,sizeof(kUpdateSig)},{kDraw,kDrawSig,sizeof(kDrawSig)},{kGone,kGoneSig,sizeof(kGoneSig)},
     {kFind,kFindSig,sizeof(kFindSig)},{0x7E999C,kShowSig,sizeof(kShowSig)},{kRowCount,kRowCountSig,sizeof(kRowCountSig)},
     {kChildIndex,kChildIndexSig,sizeof(kChildIndexSig)},{kNodeType,kNodeTypeSig,sizeof(kNodeTypeSig)},
@@ -148,9 +167,10 @@ const Sig kSigs[]={{kUpdate,kUpdateSig,sizeof(kUpdateSig)},{kDraw,kDrawSig,sizeo
     {kFocus,kFocusSig,sizeof(kFocusSig)},{kConfirm,kConfirmSig,sizeof(kConfirmSig)},{kTextOf,kTextOfSig,sizeof(kTextOfSig)},
     {kNumber,kNumberSig,sizeof(kNumberSig)},{0x9591AF,kNotOpenSig,sizeof(kNotOpenSig)},{0x958A66,kTitleSig,sizeof(kTitleSig)},
     {0x8A26AA,kModeSig,sizeof(kModeSig)},{0x8A5371,kRepeatSig,sizeof(kRepeatSig)},{0xDC0B0,kCurrentSig,sizeof(kCurrentSig)},
-    {kTransform,kTransformSig,sizeof(kTransformSig)}};
+    {kTransform,kTransformSig,sizeof(kTransformSig)},{0x84B544,kBackSig,sizeof(kBackSig)}};
 // Stage 6's, each part checked on its own (a mismatch leaves that part out, not the map).
-const Sig kBackSigs[]={{0x84B544,kBackSig,sizeof(kBackSig)}};
+const Sig kDifficultySigs[]={{kSetDifficulty,kDifficultySetSig,sizeof(kDifficultySetSig)},
+    {0x88623E,kDifficultyReadSig,sizeof(kDifficultyReadSig)}};
 const Sig kLaunchSigs[]={{kInvoke,kInvokeSig,sizeof(kInvokeSig)},{0x8A40E9,kInvokeCallSig,sizeof(kInvokeCallSig)}};
 template<std::size_t N> bool AllMatch(const Sig (&sigs)[N]) noexcept {
     for(const Sig& s:sigs)if(!Matches(s.rva,s.bytes,s.size))return false;
@@ -356,6 +376,26 @@ std::atomic<int> wheel{0};            // WM_MOUSEWHEEL's delta since the UI thre
 std::atomic<unsigned long long> wheelToMapUntil{0};
 constexpr unsigned long long kWheelHoldMs=250;
 bool WheelToMap() noexcept { return GetTickCount64()<wheelToMapUntil.load(std::memory_order_relaxed); }
+// The same for the typed characters (WM_CHAR: the list's search) while the select owns the input in front; they go
+// on to the game as well.
+std::atomic<unsigned long long> keysToMapUntil{0};
+constexpr int kTypedMost=32;
+SRWLOCK typedLock=SRWLOCK_INIT;
+wchar_t typed[kTypedMost];
+int typedCount=0;
+void PutTyped(wchar_t c) noexcept {
+    AcquireSRWLockExclusive(&typedLock);
+    if(typedCount<kTypedMost)typed[typedCount++]=c;
+    ReleaseSRWLockExclusive(&typedLock);
+}
+int TakeTyped(wchar_t* out) noexcept {
+    AcquireSRWLockExclusive(&typedLock);
+    const int n=typedCount;
+    for(int i=0;i<n;++i)out[i]=typed[i];
+    typedCount=0;
+    ReleaseSRWLockExclusive(&typedLock);
+    return n;
+}
 HWND subclassed=nullptr;
 WNDPROC prevProc=nullptr;
 bool unicodeProc=true;
@@ -364,6 +404,8 @@ LRESULT CALLBACK WheelProc(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
         wheel.fetch_add(GET_WHEEL_DELTA_WPARAM(wp),std::memory_order_relaxed);
         return 0;   // the map's zoom, not the hidden list's scroll
     }
+    if(msg==WM_CHAR && wp<0x10000 && GetTickCount64()<keysToMapUntil.load(std::memory_order_relaxed))
+        PutTyped(static_cast<wchar_t>(wp));
     return unicodeProc ? CallWindowProcW(prevProc,w,msg,wp,lp) : CallWindowProcA(prevProc,w,msg,wp,lp);
 }
 // The game's window (in front) subclassed for the wheel, once (map.cpp does the same for its own; the two chain).
@@ -437,10 +479,15 @@ bool OpenTiles() noexcept {
 // --- The select's rows as the map shows them (UI thread; read once a select, its list does not change while open) ---
 constexpr int kMaxEntries=512;   // the display list (ModeSave's 512 rows at most; docs/mission-list-re.md)
 constexpr int kMaxTargets=16;
+constexpr std::size_t kTitleMost=64;
 struct Rows {
     int n=0;
     int row[kMaxEntries]{},state[kMaxEntries]{},field5[kMaxEntries]{},place[kMaxEntries]{};
+    // The left list's view of each entry (mission_list_logic.h Item: its state, pack, title, place name).
+    ml::Item items[kMaxEntries]{};
+    wchar_t title[kMaxEntries][kTitleMost]{};   // a locked row's is the stock's MissionSelect_NotOpenMissionTitle
     Pin pins[kPlaceCount]{};
+    int pinEntry[kPlaceCount]{};   // the mission each pin is named after (mission_list_logic.h PinEntry)
     int pinCount=0;
     int current=-1;          // the current mission's row (GS+0x48 before the select's first refresh), -1 none
     int currentEntry=-1;     // its display entry
@@ -462,6 +509,11 @@ void LogUnknownKey(int row,const wchar_t* key) noexcept {
     if(loggedKeyCount<static_cast<int>(std::size(loggedKeys)))loggedKeys[loggedKeyCount++]=h;
     Log("WORLDMAP row %d (key %ls) has no place: no pin",row,key);
 }
+int LangIndex() noexcept {
+    const int lang=static_cast<int>(hudtext::InUse());
+    return lang>=0 && lang<hudtext::kLangs ? lang : 0;
+}
+const wchar_t* PlaceName(int place) noexcept { return place>=0 && place<kPlaceCount ? kPlaces[place].name[LangIndex()] : L""; }
 
 void LoadRows(unsigned char* self) noexcept {
     Rows& r=rows;
@@ -483,18 +535,28 @@ void LoadRows(unsigned char* self) noexcept {
             r.n=static_cast<int>(count);
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){ r.n=0; }
+    NotOpenTitle(r.notOpen,std::size(r.notOpen));
+    const int total=RowCount();
     int unknown=0;
     for(int i=0;i<r.n;++i) {
         const wchar_t* key=RowKey(r.row[i]);
         r.place[i]=key ? PlaceOfKey(key) : -1;
         if(r.place[i]<0){++unknown;if(key)LogUnknownKey(r.row[i],key);}
         if(r.row[i]==r.current && r.currentEntry<0)r.currentEntry=i;
+        // The title as the stock list shows it (a locked row's is MissionSelect_NotOpenMissionTitle), its † marks out.
+        wchar_t* const t=r.title[i];
+        if(r.state[i]==3)wcsncpy_s(t,kTitleMost,r.notOpen,_TRUNCATE);
+        else if(r.row[i]<total)Title(r.row[i],t,kTitleMost);
+        wchar_t* w=t;
+        for(const wchar_t* c=t;*c;++c)if(*c!=static_cast<wchar_t>(0x2020))*w++=*c;
+        *w=0;
+        r.items[i]=ml::Item{r.state[i],ml::PackOf(key),t,PlaceName(r.place[i])};
     }
     r.pinCount=GroupPins(r.place,r.state,r.n,r.pins,kPlaceCount);
+    for(int i=0;i<r.pinCount;++i)r.pinEntry[i]=ml::PinEntry(r.place,r.state,r.n,r.pins[i].place);
     if(r.currentEntry>=0)r.currentPlace=r.place[r.currentEntry];
     // The routes: the current mission's successors on the list (worldmap_logic.h RouteTargets, any shown state: see
     // there), by their places.
-    const int total=RowCount();
     static int stateOfRow[kMaxEntries];
     for(int i=0;i<kMaxEntries;++i)stateOfRow[i]=4;
     for(int i=0;i<r.n;++i)if(r.row[i]>=0 && r.row[i]<kMaxEntries)stateOfRow[r.row[i]]=r.state[i];
@@ -512,52 +574,100 @@ void LoadRows(unsigned char* self) noexcept {
         if(k==r.targetCount){r.targets[r.targetCount]=place;r.targetState[r.targetCount++]=state;}
         else if(StateRank(state)<StateRank(r.targetState[k]))r.targetState[k]=state;
     }
-    NotOpenTitle(r.notOpen,std::size(r.notOpen));
     Log("WORLDMAP select %p: %d entries, %d pins (%d entries without a place), current row %d (entry %d, place %ls), "
         "%d successors, %d shown, %d route places",static_cast<void*>(self),r.n,r.pinCount,unknown,r.current,r.currentEntry,
         r.currentPlace>=0 ? kPlaces[r.currentPlace].id : L"-",nextCount,openCount,r.targetCount);
 }
-int PinOfPlace(int place) noexcept {
-    for(int i=0;i<rows.pinCount;++i)if(rows.pins[i].place==place)return i;
-    return -1;
-}
 int EntryPlace(int entry) noexcept { return entry>=0 && entry<rows.n ? rows.place[entry] : -1; }
 
+// A row's briefing (the TXT list's row, child 1: the start of the stock description; docs/worldmap-select-re.md §12),
+// at most capacity - 1 characters, copied into out (empty: none / not readable). The raw SGO nodes (pylib/sgo.py: 12
+// bytes {type, a, b}; 0 an array of a children at node + b, 3 a string of a characters at node + b), as Title reads them.
+void Briefing(int row,wchar_t* out,std::size_t capacity) noexcept {
+    out[0]=0;
+    __try {
+        const unsigned char* const gs=*reinterpret_cast<const unsigned char* const*>(image+kGameStatus);
+        const unsigned char* const n=gs ? *reinterpret_cast<const unsigned char* const*>(gs+kTitles) : nullptr;
+        if(!n || row<0)return;
+        const unsigned char* const c=n+*reinterpret_cast<const std::int32_t*>(n+8);
+        const unsigned char* const r=c+12*static_cast<std::size_t>(row);
+        if(*reinterpret_cast<const std::int32_t*>(r)!=0 || *reinterpret_cast<const std::int32_t*>(r+4)<2)return;
+        const unsigned char* const a=r+*reinterpret_cast<const std::int32_t*>(r+8);
+        const unsigned char* const b=a+12;
+        if(*reinterpret_cast<const std::int32_t*>(b)!=3)return;
+        const std::int32_t length=*reinterpret_cast<const std::int32_t*>(b+4);
+        if(length<=0)return;
+        const wchar_t* const text=reinterpret_cast<const wchar_t*>(b+*reinterpret_cast<const std::uint32_t*>(b+8));
+        std::size_t k=0;
+        for(;k+1<capacity && k<static_cast<std::size_t>(length) && text[k];++k)out[k]=text[k];
+        out[k]=0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){ out[0]=0; }
+}
+
+// The difficulty (GameStatus +0x4C, what the stock dialog focuses: 0x885DE0) and whether all five are open (+0x300:
+// else EASY..HARD, the dialog hides ButtonHardest); -1 when not readable.
+int ReadDifficulty(bool* all) noexcept {
+    *all=false;
+    __try {
+        const unsigned char* const gs=*reinterpret_cast<const unsigned char* const*>(image+kGameStatus);
+        if(!gs)return -1;
+        *all=gs[kAllDifficulties]!=0;
+        return *reinterpret_cast<const int*>(gs+kDifficulty);
+    } __except(EXCEPTION_EXECUTE_HANDLER){ return -1; }
+}
+// The difficulty set as the dialog's result handler 0x8A76C0 sets it (0xDC0A0(GS, d, true): +0x4C and the save's copy).
+void SetDifficulty(int d) noexcept {
+    __try {
+        unsigned char* const gs=*reinterpret_cast<unsigned char* const*>(image+kGameStatus);
+        if(gs)reinterpret_cast<void(__fastcall*)(unsigned char*,int,bool)>(image+kSetDifficulty)(gs,d,true);
+    } __except(EXCEPTION_EXECUTE_HANDLER){ Log("WORLDMAP the difficulty setter faulted"); }
+}
+
 // --- What the UI thread hands the draw (under shotLock) ---
-constexpr int kShownLines=kPanelLines;   // under 本关出动, over the two key lines
-struct PanelLine { wchar_t num[8]; wchar_t title[64]; int state; bool cursor; };
+constexpr int kShownLines=24;        // the list's lines on screen (kListTop..kListBottom of 34 / 62 px: about 20)
+constexpr int kBriefingMost=400;
+constexpr std::size_t kPlaceMost=32;
+struct ShotLine { bool heading; ml::Section section; int state; bool cursor; wchar_t title[kTitleMost]; wchar_t place[kPlaceMost]; };
+struct ShotPin { int place; int state; bool many; wchar_t label[kTitleMost]; };
+struct ShotPopup { int state; bool cursor; wchar_t title[kTitleMost]; };
 struct Shot {
     bool on=false;
     unsigned char* select=nullptr;
     View view;
     Pixel pointer{-1.f,-1.f};
     bool pointerShown=false;
-    // The pins, the chosen place (the cursor's), the current mission's place and its routes' places.
+    hudtext::Lang lang=hudtext::Lang::en;
+    // The pins (one a place, named after its PinEntry), the chosen place (the cursor's), the current mission's place
+    // and its routes' places.
     int pinCount=0;
-    Pin pins[kPlaceCount]{};
-    // The pins as drawn: near ones one group (worldmap_logic.h GroupNear, at this view); pin i in group groupOf[i].
-    int groupCount=0;
-    Group groups[kPlaceCount]{};
-    int groupOf[kPlaceCount]{};
+    ShotPin pins[kPlaceCount]{};
     int chosen=-1,current=-1;
     int targetCount=0;
     int targets[kMaxTargets]{},targetState[kMaxTargets]{};
-    // The panel: the chosen place's missions from `first` (of `total`).
-    int lines=0,first=0,total=0;
-    PanelLine line[kShownLines]{};
-    hudtext::Lang lang=hudtext::Lang::en;
-    // Stage 6: the title bar (the 整备 tabs, this the last; the preset chips), 本关出动, the campaign's progress.
-    wchar_t tab[kTabCount][24]{};
-    int presetCount=0,presetCurrent=-1;
-    int launch=-1;            // the preset the chosen mission starts with (-1: as equipped, no presets)
-    bool remembered=false;    // ...remembered for it (else the one in force)
-    wchar_t launchLabel[24]{},launchName[64]{},launchKeys[48]{};
-    wchar_t placeKeys[64]{},zoomKeys[48]{},tabKeys[80]{};   // the panel's key lines (hudtext mapPlaceKeys / ...)
-    // A start held for the generator (Launch): what 本关出动's row says instead of the preset; failed: an error.
-    wchar_t launchNote[160]{};
-    bool launchFailed=false;
-    Progress progress;
-    wchar_t progressText[64]{};
+    // The chosen place's missions beside its pin when it has several: from popupFirst, of popupTotal.
+    int popupCount=0,popupFirst=0,popupTotal=0;
+    ShotPopup popup[ml::kPopupRows]{};
+    // The top bar's filter and search; the list: its heading, its lines, more above / below.
+    ml::Filter filter=ml::Filter::all;
+    wchar_t search[ml::kSearchMost+1]{};
+    wchar_t listHead[96]{};
+    int lineCount=0;
+    ShotLine line[kShownLines]{};
+    bool moreAbove=false,moreBelow=false,listEmpty=false;
+    // The right column: the cursor's mission.
+    bool any=false;
+    int state=0;
+    wchar_t sideLabel[96]{},sideTitle[kTitleMost]{},briefing[kBriefingMost]{};
+    int difficulty=-1,difficulties=3;
+    bool difficultyFree=false;   // changed here (else shown only: in a room, the room's settings; the code not as expected)
+    bool online=false;
+    int presetCount=0,launch=-1;
+    bool remembered=false;       // the preset 出击 uses is the one remembered for this mission (else the one in force)
+    wchar_t presetName[crew::armory::kPresetMost][24]{};
+    // A start held for the generator (Launch): its line over 出击; failed: an error.
+    wchar_t note[160]{};
+    bool noteFailed=false;
+    bool confirmable=false;      // 0: the room guest's view of the host's choice
 };
 SRWLOCK shotLock=SRWLOCK_INIT;
 Shot shot;
@@ -642,6 +752,7 @@ worldmapui::UpdateHook updateHook=nullptr;
 void* updateUser=nullptr;
 
 // --- The UI thread's state ---
+constexpr int kLineMost=kMaxEntries+ml::kSectionCount;   // a search shows the whole list in its three sections
 struct Ui {
     unsigned char* self=nullptr;   // the select followed (its destructor not run)
     bool hidden=false;             // the list's elements hidden by us
@@ -650,28 +761,37 @@ struct Ui {
     bool moving=false;
     float moveT=0.f,moveSeconds=1.f;
     bool dragging=false,lbWas=false,r3Was=false,rKeyWas=false;
+    bool padLbWas=false,padRbWas=false,padXWas=false,qWas=false,eWas=false;
     Pixel dragAt{};
     Pixel pointer{-1.f,-1.f};
     bool pointerShown=false;
-    int lastCursor=-1,lastPlace=-1;   // the cursor's entry and place the map last followed
+    // The left list (mission_list_logic.h): the filter, the search typed, the cursor (its chapter and entry), the
+    // list's first line on screen; the lines as last built (the mouse's hit test).
+    ml::Filter filter=ml::Filter::all;
+    wchar_t search[ml::kSearchMost+1]{};
+    ml::Cursor cur{};
+    int listFirst=0;
+    int lastStock=-1;                 // the stock cursor (+0x778) as last seen
+    int lastPlace=-1;                 // the place the map last went to
     int focusing=-1,focusFrames=0;    // an entry asked of the native focus, frames waited for +0x778 to follow
     bool focusLogged=false;
-    int confirm=-1;                   // the entry a second click on its line confirms after the stock OnUpdate (-1: none)
-    int panelFirst=0,panelLines=0;    // the panel's lines as last published (the mouse's hit test)
-    int panelEntry[kShownLines]{};
-    // Stage 6
-    bool rbWas=false,digitWas[8]{},qWas=false,eWas=false;
-    int backTab=-1;           // a 整备 tab clicked: the stock 返回 given to this frame's stock OnUpdate, 整备 opened there
+    int confirm=-1;                   // the entry confirmed after the stock OnUpdate (a second click, 出击 clicked)
+    // The chosen place's missions beside its pin (a place with several): as last published (the hit test).
+    ml::Box popupBox{};
+    int popupRows=0,popupEntry[ml::kPopupRows]{};
     crew::armory::Presets ps; // the preset book's chips (armory_presets.h), read when the select opened
     // A start held for the generator (Launch): the entry confirmed, the last poll; the entry whose start was refused
-    // for a failed generation (confirmed again: started with the files as they are); the line 本关出动 shows.
+    // for a failed generation (confirmed again: started with the files as they are); the line over 出击.
     int pending=-1,failedEntry=-1;
     ULONGLONG polled=0;
     wchar_t note[160]{};
     bool noteFailed=false;
 };
 Ui ui;
-bool backOk=false,launchOk=false;   // kBackSig / the confirm callback's slot checked at load
+bool BackPressed(const unsigned char* ctx) noexcept;
+ml::Line lines[kLineMost];   // UI thread only: the list's lines (ml::Build) as last built
+int lineCount=0;
+bool launchOk=false,difficultyOk=false;   // the confirm callback's slot / the difficulty's code checked at load
 thread_local bool mapUpdatingStock=false;
 using ListMouseFn=bool(__fastcall*)(void*);
 
@@ -699,9 +819,18 @@ MapPoint PlacePoint(int place) noexcept { return Project(kPlaces[place].lat,kPla
 void MoveTo(const View& to,float seconds) noexcept {
     ui.from=ui.view;ui.to=to;ui.moving=true;ui.moveT=0.f;ui.moveSeconds=seconds;
 }
+// The view the map is going to (the end of a move) or at.
+const View& Destination() noexcept { return ui.moving ? ui.to : ui.view; }
+
+// The list rebuilt from the filter, the search and the cursor's chapter; its scroll kept to the cursor's line.
+void Rebuild() noexcept {
+    lineCount=ml::Build(rows.items,rows.n,ml::Query{ui.filter,ui.search,ui.cur.chapter},lines,kLineMost);
+    const int at=ml::LineOf(lines,lineCount,ui.cur.entry);
+    ui.listFirst=ml::Scroll(lines,lineCount,at>=0 ? at : 0,ui.listFirst);
+}
 
 // The rows read; the opening move: the whole Earth, then the current mission and where its open successors are (or
-// every pin when there is no current mission on the list).
+// every pin when there is no current mission on the list). The list opens on the stock cursor's mission.
 void Start(unsigned char* self,const Screen& s) noexcept {
     LoadRows(self);
     MapPoint p[kPlaceCount];
@@ -713,8 +842,12 @@ void Start(unsigned char* self,const Screen& s) noexcept {
         for(int i=0;i<rows.pinCount && n<kPlaceCount;++i)p[n++]=PlacePoint(rows.pins[i].place);
     }
     const int cursor=CursorIndex(self);
-    ui.lastCursor=cursor;
-    ui.lastPlace=EntryPlace(cursor);
+    ui.lastStock=cursor;
+    ui.cur=ml::Cursor{ml::ChapterOf(cursor>=0 ? cursor : 0),cursor};
+    if(!ml::Show(rows.items,rows.n,ui.filter,ui.search,cursor,ui.cur))
+        ui.cur=ml::Settle(rows.items,rows.n,ui.filter,ui.search,ui.cur,lines,kLineMost);
+    Rebuild();
+    ui.lastPlace=EntryPlace(ui.cur.entry);
     if(n==0) {
         ui.view=Whole(0.5f,s);
         ui.moving=false;
@@ -749,15 +882,8 @@ void ReadPointer(const Screen& s) noexcept {
 void PinPixels(const View& v,const Screen& s,Pixel* at) noexcept {
     for(int i=0;i<rows.pinCount;++i)at[i]=ToScreen(v,s,PlacePoint(rows.pins[i].place));
 }
-// The pins as drawn at view v: near ones grouped (at the nearest view: set apart instead).
-struct Layout { int count=0; Group groups[kPlaceCount]; int groupOf[kPlaceCount]; };
-void LayOut(const View& v,const Screen& s,Layout& l) noexcept {
-    Pixel at[kPlaceCount];
-    PinPixels(v,s,at);
-    l.count=GroupNear(at,rows.pins,rows.pinCount,kGroupDistance,Nearest(v,s),l.groupOf,l.groups);
-}
-int GroupOfPlace(const Layout& l,int place) noexcept {
-    for(int i=0;i<rows.pinCount;++i)if(rows.pins[i].place==place)return l.groupOf[i];
+int PinOfPlace(int place) noexcept {
+    for(int i=0;i<rows.pinCount;++i)if(rows.pins[i].place==place)return i;
     return -1;
 }
 // The cursor to entry i: the native focus asked (it moves in the stock OnUpdate after this hook).
@@ -770,32 +896,32 @@ void Choose(unsigned char* self,int entry,const char* why) noexcept {
     Log("WORLDMAP select %p: %s: entry %d (row %d, key %ls, %ls)",static_cast<void*>(self),why,entry,rows.row[entry],
         key ? key : L"-",rows.place[entry]>=0 ? kPlaces[rows.place[entry]].id : L"-");
 }
-// The entry to choose at pin k: its first enterable, else its first (a locked place's panel shown).
-int EntryOfPin(int k) noexcept {
-    const int e=FirstEnterable(rows.place,rows.state,rows.n,rows.pins[k].place);
-    return e>=0 ? e : rows.pins[k].first;
+// Our cursor set (the list shows its chapter; the stock focus asked when it is not there already).
+void SetCursor(unsigned char* self,ml::Cursor c,const char* why) noexcept {
+    ui.cur=c;
+    Rebuild();
+    if(c.entry>=0 && c.entry!=CursorIndex(self))Choose(self,c.entry,why);
 }
-// Group k of layout l chosen: one place, its entry; several, the map opens it up (SplitView) and the cursor goes to
-// the first of its places in list order that has a mission to enter (else its first place's first entry).
-void ChooseGroup(unsigned char* self,const Layout& l,int k,const Screen& s,const char* why,bool expand=true) noexcept {
-    MapPoint members[kPlaceCount];
-    int n=0,best=-1,bestEntry=-1;
-    for(int i=0;i<rows.pinCount;++i) {
-        if(l.groupOf[i]!=k)continue;
-        members[n++]=PlacePoint(rows.pins[i].place);
-        const int e=FirstEnterable(rows.place,rows.state,rows.n,rows.pins[i].place);
-        if(e>=0 && (bestEntry<0 || e<bestEntry)){bestEntry=e;best=i;}
-        if(best<0 && bestEntry<0)best=i;
+// An entry chosen elsewhere (a pin, the popup, R3): the list shows it; one the filter or the search hides clears them.
+void ChooseEntry(unsigned char* self,int entry,const char* why) noexcept {
+    if(entry<0 || entry>=rows.n)return;
+    ml::Cursor c{};
+    if(!ml::Show(rows.items,rows.n,ui.filter,ui.search,entry,c)) {
+        ui.filter=ml::Filter::all;ui.search[0]=0;
+        ml::Show(rows.items,rows.n,ui.filter,ui.search,entry,c);
     }
-    if(n==0)return;
-    if(n>1 && expand) {
-        MoveTo(SplitView(ui.moving ? ui.to : ui.view,members,n,s),kFollowSeconds);
-        Log("WORLDMAP select %p: %s: a group of %d places opened",static_cast<void*>(self),why,n);
-    }
-    Choose(self,bestEntry>=0 ? bestEntry : EntryOfPin(best),why);
+    SetCursor(self,c,why);
+}
+// The filter or the search changed: the cursor kept when it still shows, else the nearest that does.
+void Refilter(unsigned char* self,const char* why) noexcept {
+    ml::Cursor c=ui.cur;
+    if(ui.search[0]==0 && c.entry>=0)c.chapter=ml::ChapterOf(c.entry);
+    c=ml::Settle(rows.items,rows.n,ui.filter,ui.search,c,lines,kLineMost);
+    ui.listFirst=0;
+    SetCursor(self,c,why);
 }
 
-// --- Stage 6: 本关出动 (the preset a mission starts with, loadout_preset.h [Missions]) ---
+// --- 本关出动 (the preset a mission starts with, loadout_preset.h [Missions]) ---
 // The preset remembered for display entry `entry`, -1 none.
 int RememberedOf(int entry) noexcept {
     if(entry<0 || entry>=rows.n)return -1;
@@ -831,8 +957,8 @@ void StartWithPreset(unsigned char* self,const char* how) noexcept {
 }
 // The cursor's mission confirmed (the stock confirm callback, our click's confirm): its preset switched in, then the
 // generator asked: true when the start goes on now. While it runs the start is held (ui.pending: AfterStock starts it
-// when the generator is done; the cursor moved, it is dropped); failed / no generator: not started, the error on
-// 本关出动's row, and the same mission confirmed again starts with the files as they are (the player's choice, logged).
+// when the generator is done; the cursor moved, it is dropped); failed / no generator: not started, the error over
+// 出击, and the same mission confirmed again starts with the files as they are (the player's choice, logged).
 constexpr ULONGLONG kGenPollMs=500;
 bool Launch(unsigned char* self,const char* how) noexcept {
     StartWithPreset(self,how);
@@ -896,234 +1022,299 @@ void FollowPending(unsigned char* self) noexcept {
     if(launchOk)roomsync::RoomSyncNudge();
     Confirm(self);
 }
-// A 整备 tab asked for (`why`: clicked, a key): the select closed the stock way, 整备 opened at it.
-void GoTab(unsigned char* self,int tab,const char* why) noexcept {
-    if(!backOk){Log("WORLDMAP tab %d (%s): the 返回 key's code did not check out at load: not left",tab,why);return;}
-    if(!crew::armoryui::Installed()){Log("WORLDMAP tab %d (%s): 整备 is not installed: not left",tab,why);return;}
-    ui.backTab=tab;
-    Log("WORLDMAP select %p: tab %d (%s): back to the screen under it, 整备 there",static_cast<void*>(self),tab,why);
+
+// --- The difficulty, chosen in place (the stock dialog still opens at 出击, on it) ---
+// Changed here only by the one who starts the mission, out of a room (in one the room's settings decide: shown only).
+bool DifficultyFree(const unsigned char* self) noexcept {
+    return difficultyOk && Confirmable(self) && !crew::edf41net::Online();
 }
-// The title bar clicked: a 整备 tab (GoTab), a chip (that preset in force).
-void TitleClick(unsigned char* self) noexcept {
-    const int tab=TitleTabAt(ui.pointer);
-    if(tab>=0 && tab!=kMapTab){GoTab(self,tab,"clicked");return;}
-    const int chip=TitleChipAt(ui.ps.count,ui.pointer);
-    if(chip<0 || chip==ui.ps.current)return;
-    crew::armory::Effects fx;
-    fx.op=crew::armory::Op::switchTo;
-    fx.index=chip;
-    wchar_t why[160]{};
-    if(!armorypresets::Apply(fx,why,std::size(why)))Log("WORLDMAP preset %d not switched in: %ls",chip+1,why);
-    armorypresets::Fill(&ui.ps);
+void StepDifficultyBy(const unsigned char* self,int dir,bool wrap,const char* how) noexcept {
+    if(!DifficultyFree(self))return;
+    bool all=false;
+    const int d=ReadDifficulty(&all);
+    const int count=ml::DifficultyCount(all);
+    int next=ml::StepDifficulty(d,dir,count);
+    if(wrap && next==d)next=dir>0 ? 0 : count-1;
+    if(next<0 || next==d)return;
+    SetDifficulty(next);
+    Log("WORLDMAP difficulty %d -> %d (%s)",d,next,how);
+}
+void PickDifficulty(const unsigned char* self,int d) noexcept {
+    if(!DifficultyFree(self))return;
+    bool all=false;
+    const int was=ReadDifficulty(&all);
+    if(d<0 || d>=ml::DifficultyCount(all) || d==was)return;
+    SetDifficulty(d);
+    Log("WORLDMAP difficulty %d -> %d (clicked)",was,d);
 }
 
-// This frame's map input; true when the stock OnUpdate must not get it (a click, a drag, the wheel, a stick, a zoom).
-bool TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,float dt,bool input) noexcept {
+// The mouse over the screen's parts (design units; mission_list_logic.h's layout).
+bool OverMap(Pixel p) noexcept {
+    return ml::InBox(ml::kMapArea,p.x,p.y) && !(ui.popupRows>0 && ml::InBox(ui.popupBox,p.x,p.y));
+}
+bool OverList(Pixel p) noexcept { return ml::InBox(ml::kListPanel,p.x,p.y); }
+
+// A click on the right column: a difficulty, a preset, 出击.
+bool SideClick(unsigned char* self) noexcept {
+    const Pixel p=ui.pointer;
+    if(!ml::InBox(ml::kSidePanel,p.x,p.y))return false;
+    for(int d=0;d<ml::kDifficulties;++d)
+        if(ml::InBox(ml::DifficultyBox(d),p.x,p.y)){PickDifficulty(self,d);return true;}
+    for(int i=0;i<ui.ps.count && i<crew::armory::kPresetMost;++i)
+        if(ml::InBox(ml::PresetBox(i),p.x,p.y)){Remember(ui.cur.entry,i,"clicked");return true;}
+    if(ml::InBox(ml::kLaunchButton,p.x,p.y) && ui.cur.entry>=0 && Confirmable(self))ui.confirm=ui.cur.entry;
+    return true;
+}
+// A click on the list: a row (the cursor's again: confirmed).
+void ListClick(unsigned char* self) noexcept {
+    const int line=ml::RowAt(lines,lineCount,ui.listFirst,ui.pointer.x,ui.pointer.y);
+    if(line<0)return;
+    const int entry=lines[line].entry;
+    if(entry==ui.cur.entry){if(Confirmable(self) && entry==CursorIndex(self))ui.confirm=entry;return;}
+    SetCursor(self,ml::Cursor{ui.cur.chapter,entry},"a list row clicked");
+}
+
+// This frame's input. The stock OnUpdate gets a copy whose up / down / left / right are taken out every frame (the list
+// is ours: its cursor moves through Choose), its confirm too on a frame that chose (the focus lands in that OnUpdate);
+// *used: none of it at all this frame (a click, a drag, the wheel, a stick, a zoom: the ctx's input null). *back: the
+// stock's 返回 goes through (B / Esc: 出击准备 opened over the select as it closes, armory.h AskOpen).
+struct Taken { bool used=false; bool chose=false; bool eatBack=false; };
+Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,float dt,bool input) noexcept {
+    Taken t;
     const bool front=InFront() && !MapHoldsKeys();   // (the mission's map view is never open over the select; the census)
-    const Pixel previous=ui.pointer;
     ReadPointer(s);
-    const bool overTitle=ui.pointerShown && OverTitle(ui.pointer);
-    const bool overMap=ui.pointerShown && !overTitle && !OverPanels(ui.pointer) && !OverPanel(ui.pointer);
-    const bool overPanel=ui.pointerShown && OverPanel(ui.pointer);
-    const bool overLaunch=ui.pointerShown && In(kLaunchRow,ui.pointer);
-    const bool rb=front && Down(VK_RBUTTON);
-    wheelToMapUntil.store(input && front && overMap ? GetTickCount64()+kWheelHoldMs : 0,std::memory_order_relaxed);
+    const bool overMap=ui.pointerShown && OverMap(ui.pointer);
+    const bool overList=ui.pointerShown && OverList(ui.pointer);
+    const unsigned long long hold=input && front ? GetTickCount64()+kWheelHoldMs : 0;
+    wheelToMapUntil.store(input && front && (overMap || overList) ? hold : 0,std::memory_order_relaxed);
+    keysToMapUntil.store(hold,std::memory_order_relaxed);
     const int notches=wheel.exchange(0);
+    wchar_t chars[kTypedMost];
+    const int charCount=TakeTyped(chars);
     XINPUT_STATE pad{};
     const bool havePad=(front || edf::PadSource()) && PadState(&pad);
-    const bool r3=havePad && (pad.Gamepad.wButtons&XINPUT_GAMEPAD_RIGHT_THUMB)!=0;
-    const bool rKey=front && Down('R');
-    const bool lb=front && Down(VK_LBUTTON);
-    bool digit[8];
-    for(int i=0;i<8;++i)digit[i]=front && Down('1'+i);
-    const bool qKey=front && Down('Q'),eKey=front && Down('E');
-    if(!input) {
-        ui.dragging=false;
-        ui.lbWas=lb;ui.r3Was=r3;ui.rKeyWas=rKey;ui.rbWas=rb;ui.qWas=qKey;ui.eWas=eKey;
-        for(int i=0;i<8;++i)ui.digitWas[i]=digit[i];
-        return false;
+    const WORD buttons=havePad ? pad.Gamepad.wButtons : 0;
+    const bool r3=(buttons&XINPUT_GAMEPAD_RIGHT_THUMB)!=0,padLb=(buttons&XINPUT_GAMEPAD_LEFT_SHOULDER)!=0,
+               padRb=(buttons&XINPUT_GAMEPAD_RIGHT_SHOULDER)!=0,padX=(buttons&XINPUT_GAMEPAD_X)!=0;
+    const bool rKey=front && Down('R'),qKey=front && Down('Q'),eKey=front && Down('E');
+    const bool lb=front && Down(VK_LBUTTON),rb=front && Down(VK_RBUTTON);
+    struct Edges { bool lb,r3,rKey,padLb,padRb,padX,qKey,eKey; };
+    const Edges was{ui.lbWas,ui.r3Was,ui.rKeyWas,ui.padLbWas,ui.padRbWas,ui.padXWas,ui.qWas,ui.eWas};
+    ui.lbWas=lb;ui.r3Was=r3;ui.rKeyWas=rKey;ui.padLbWas=padLb;ui.padRbWas=padRb;ui.padXWas=padX;ui.qWas=qKey;ui.eWas=eKey;
+    if(!input){ui.dragging=false;return t;}
+    const bool host=Confirmable(self);   // 0: a room guest, shown the host's choice (nothing chosen here)
+    const int stockBefore=CursorIndex(self);
+    const int chosenBefore=ui.cur.entry;
+    // Typing: the search (the command letters stay keys while nothing is typed: ml::Classify).
+    bool searchChanged=false;
+    for(int i=0;i<charCount && host;++i) {
+        const ml::Typed k=ml::Classify(chars[i],ui.search[0]!=0);
+        if(k==ml::Typed::append || k==ml::Typed::erase)
+            searchChanged=ml::Apply(ui.search,static_cast<int>(std::size(ui.search)),chars[i],k) || searchChanged;
     }
-    bool used=false;
-    const int cursor=CursorIndex(self);
-    // 本关出动: 1..8 pick the cursor mission's preset; a click on its row steps it (left next, right previous).
-    for(int i=0;i<8;++i) {
-        if(digit[i] && !ui.digitWas[i] && i<ui.ps.count)Remember(cursor,i,"a number key");
-        ui.digitWas[i]=digit[i];
+    const bool searching=ui.search[0]!=0;
+    // Up / down (the stock's repeat mask: the d-pad, the stick, the arrows, W / S): the cursor through the list; left /
+    // right and X: the difficulty. While typing, W / S / A / D are letters, not steps.
+    const unsigned repeat=RepeatMask(ctx);
+    const bool lettersHeld=searching && front && (Down('W') || Down('S') || Down('A') || Down('D'));
+    int step=(repeat&1u) ? -1 : (repeat&2u) ? 1 : 0;
+    int side=(repeat&kLeftBit) ? -1 : (repeat&kRightBit) ? 1 : 0;
+    if(lettersHeld){step=0;side=0;}
+    if(host) {
+        if(searchChanged)Refilter(self,"the search typed");
+        if(step!=0)SetCursor(self,ml::Move(rows.items,rows.n,ui.filter,ui.search,ui.cur,step,lines,kLineMost),
+                             step<0 ? "up" : "down");
+        if(side!=0)StepDifficultyBy(self,side,false,side<0 ? "left" : "right");
+        if(padX && !was.padX)StepDifficultyBy(self,1,true,"X");
+        // LB / RB, Q / E (Q / E only while nothing is typed): the chapter.
+        const int chapter=(padLb && !was.padLb ? -1 : 0)+(padRb && !was.padRb ? 1 : 0)+
+                          (!searching ? (qKey && !was.qKey ? -1 : 0)+(eKey && !was.eKey ? 1 : 0) : 0);
+        if(chapter!=0 && !searching)
+            SetCursor(self,ml::Chapter(rows.items,rows.n,ui.filter,ui.cur,chapter<0 ? -1 : 1,lines,kLineMost),"a chapter step");
     }
-    if(overLaunch && ((lb && !ui.lbWas) || (rb && !ui.rbWas))) {
-        const int launchNow=LaunchPreset(RememberedOf(cursor),ui.ps.current,ui.ps.count);
-        Remember(cursor,StepPreset(launchNow,lb && !ui.lbWas ? 1 : -1,ui.ps.count),"its row clicked");
-        ui.lbWas=lb;
-        used=true;
-    }
-    // (the stock screen's right click is its 返回: not over our rows)
-    if((overTitle || overLaunch) && rb)used=true;
-    ui.rbWas=rb;
-    const bool mapClick=lb && !ui.lbWas && overMap;
-    const bool moved=ui.pointer.x!=previous.x || ui.pointer.y!=previous.y;
-    bool overPin=false;
-    if(overMap && (mapClick || (!lb && moved))) {
-        Layout l;
-        LayOut(ui.view,s,l);
-        Pixel at[kPlaceCount];
-        for(int k=0;k<l.count;++k)at[k]=l.groups[k].at;
-        const int pin=Pick(at,l.count,ui.pointer,kPinRadius);
-        overPin=pin>=0;
-        if(overPin && (mapClick || GroupOfPlace(l,EntryPlace(cursor))!=pin)) {
-            ChooseGroup(self,l,pin,s,mapClick ? "a pin clicked" : "the pointer entered a pin",mapClick);
-            used=true;
-        }
-    }
-    // A click: a panel line (the cursor's line again: confirm), a pin (its place chosen), else the map dragged.
-    if(lb && !ui.lbWas) {
-        if(overTitle) {
-            TitleClick(self);
-            used=true;
-        } else if(overPanel) {
-            const int line=PanelLineAt(ui.pointer,ui.panelLines);
-            if(line>=0) {
-                const int entry=ui.panelEntry[line];
-                if(entry==cursor)ui.confirm=Confirmable(self) ? entry : -1;
-                else Choose(self,entry,"a panel line clicked");
-            }
-            used=true;
+    // The mouse.
+    const Pixel p=ui.pointer;
+    if(lb && !was.lb && ui.pointerShown) {
+        t.used=true;
+        const int chip=ml::FilterAt(p.x,p.y);
+        const int popupRow=ui.popupRows>0 ? ml::PopupRowAt(ui.popupBox,ui.popupRows,p.x,p.y) : -1;
+        if(chip>=0) {
+            if(host && static_cast<ml::Filter>(chip)!=ui.filter){ui.filter=static_cast<ml::Filter>(chip);Refilter(self,"a filter chip");}
+        } else if(popupRow>=0) {
+            if(host)ChooseEntry(self,ui.popupEntry[popupRow],"a popup line clicked");
+        } else if(overList) {
+            if(host)ListClick(self);
+        } else if(SideClick(self)) {
         } else if(overMap) {
-            if(!overPin){ui.dragging=true;ui.dragAt=ui.pointer;}
-            used=true;
+            Pixel at[kPlaceCount];
+            PinPixels(ui.view,s,at);
+            const int pin=Pick(at,rows.pinCount,p,kPinRadius);
+            if(pin>=0 && host) {
+                const int entry=rows.pinEntry[pin];
+                if(entry==ui.cur.entry && rows.pins[pin].count==1 && Confirmable(self))ui.confirm=entry;
+                else ChooseEntry(self,entry,"a pin clicked");
+            } else if(pin<0) {
+                ui.dragging=true;ui.dragAt=p;
+            }
         }
     } else if(lb && ui.dragging) {
-        if(ui.pointerShown){Pan(ui.view,s,ui.pointer.x-ui.dragAt.x,ui.pointer.y-ui.dragAt.y);ui.dragAt=ui.pointer;}
-        used=true;
+        if(ui.pointerShown){Pan(ui.view,s,p.x-ui.dragAt.x,p.y-ui.dragAt.y);ui.dragAt=p;ui.moving=false;}
+        t.used=true;
+    } else if(lb) {
+        t.used=true;   // a button held from a click (the stock list's buttons are hidden: none of their presses)
     }
     if(!lb)ui.dragging=false;
-    ui.lbWas=lb;
-    if(notches && overMap){ZoomAt(ui.view,s,ui.pointer,WheelZoom(notches));used=true;}
-    // Left / right (the stock select reads neither: its list is vertical): the nearest place that way with a mission
-    // that may be chosen. The stock OnUpdate still gets the input (up / down / confirm in the same frame are its).
-    const unsigned repeat=RepeatMask(ctx);
-    const int dir=(repeat&kLeftBit) ? -1 : (repeat&kRightBit) ? 1 : 0;
-    if(dir!=0 && rows.pinCount>0 && ui.confirm<0) {   // (a confirm this frame: no other choice)
-        // Over the pins as drawn: a group is one stop (chosen, it opens up).
-        Layout l;
-        LayOut(ui.moving ? ui.to : ui.view,s,l);
-        Pixel at[kPlaceCount+1];
-        bool ok[kPlaceCount+1];
-        for(int k=0;k<l.count;++k){at[k]=l.groups[k].at;ok[k]=Enterable(l.groups[k].state);}
-        int from=GroupOfPlace(l,EntryPlace(cursor));
-        if(from<0){at[l.count]=kMapFocus;ok[l.count]=false;from=l.count;}   // none chosen: from the map's focus
-        const int k=Neighbour(at,ok,from==l.count ? l.count+1 : l.count,from,dir);
-        if(k>=0)ChooseGroup(self,l,k,s,dir<0 ? "left" : "right");
+    if(rb)t.used=true;   // (the stock's right click is its 返回 without 出击准备: B / Esc are)
+    if(notches) {
+        if(overMap){ZoomAt(ui.view,s,p,WheelZoom(notches));ui.moving=false;t.used=true;}
+        else if(overList) {
+            if(host)SetCursor(self,ml::Move(rows.items,rows.n,ui.filter,ui.search,ui.cur,notches>0 ? -1 : 1,lines,kLineMost),
+                              "the wheel");
+            t.used=true;
+        }
     }
-    // R3 / R: back to the current mission.
-    if(((r3 && !ui.r3Was) || (rKey && !ui.rKeyWas)) && rows.currentEntry>=0) {
-        Choose(self,rows.currentEntry,"back to the current mission");
-        if(rows.currentPlace>=0)MoveTo(CentreOn(ui.view,PlacePoint(rows.currentPlace),s),kFollowSeconds);
+    // R3 / R (R only while nothing is typed): back to the current mission.
+    if(((r3 && !was.r3) || (!searching && rKey && !was.rKey)) && rows.currentEntry>=0) {
+        if(host)ChooseEntry(self,rows.currentEntry,"back to the current mission");
+        if(rows.currentPlace>=0)MoveTo(CentreOn(Destination(),PlacePoint(rows.currentPlace),s),kFollowSeconds);
     }
-    ui.r3Was=r3;ui.rKeyWas=rKey;
     if(havePad) {
         const float rx=Stick(pad.Gamepad.sThumbRX),ry=Stick(pad.Gamepad.sThumbRY);
-        if(rx!=0.f || ry!=0.f){const Pixel d=StickPan(rx,ry,dt);Pan(ui.view,s,d.x,d.y);used=true;ui.moving=false;}
-        // LB out, LT in (RB / RT scroll the briefing: the stock's).
-        const bool out=(pad.Gamepad.wButtons&XINPUT_GAMEPAD_LEFT_SHOULDER)!=0;
-        const bool in=pad.Gamepad.bLeftTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
+        if(rx!=0.f || ry!=0.f){const Pixel d=StickPan(rx,ry,dt);Pan(ui.view,s,d.x,d.y);t.used=true;ui.moving=false;}
+        // LT out, RT in.
+        const bool out=pad.Gamepad.bLeftTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
+        const bool in=pad.Gamepad.bRightTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
         if(out || in) {
             const float f=HoldZoom(out,in,dt);
             if(f!=1.f)ZoomAt(ui.view,s,kMapFocus,f);
-            used=true;ui.moving=false;
+            t.used=true;ui.moving=false;
         }
     }
-    if(front) {
-        const bool out=Down('Z'),in=Down('C');
-        if(out || in){const float f=HoldZoom(out,in,dt);if(f!=1.f)ZoomAt(ui.view,s,kMapFocus,f);ui.moving=false;}
-    }
-    // Q / E: the 整备 tabs, as in 整备 (Q the previous, E the next; the map is the last: E stays). The pad has none here
-    // (LB / LT zoom, RB / RT scroll the briefing: the stock's).
-    const int tabDir=(qKey && !ui.qWas ? -1 : 0)+(eKey && !ui.eWas ? 1 : 0);
-    ui.qWas=qKey;ui.eWas=eKey;
-    if(tabDir!=0) {
-        const int tab=StepMapTab(kMapTab,tabDir);
-        if(tab!=kMapTab){GoTab(self,tab,tabDir<0 ? "the Q key" : "the E key");used=true;}
-    }
-    if(used && (ui.dragging || notches))ui.moving=false;
-    return used;
+    // B / Esc while typing: the search cleared (the 返回 kept from the stock); else 出击准备.
+    t.eatBack=searching;
+    if(searching && BackPressed(ctx)){ui.search[0]=0;Refilter(self,"the search cleared");}
+    t.chose=ui.cur.entry!=chosenBefore || CursorIndex(self)!=stockBefore || ui.focusing>=0;
+    return t;
 }
 
-// The cursor moved to another place (up / down, our choice): the map follows when that place is not in its open area.
-void FollowCursor(unsigned char* self,const Screen& s) noexcept {
+// The stock cursor moved on its own (the host's choice in a room, a focus the stock refused): the list follows it.
+void FollowStock(unsigned char* self) noexcept {
     const int cursor=CursorIndex(self);
-    if(cursor==ui.lastCursor)return;
-    ui.lastCursor=cursor;
-    const int place=EntryPlace(cursor);
+    if(cursor==ui.lastStock)return;
+    ui.lastStock=cursor;
+    if(ui.focusing>=0 || cursor==ui.cur.entry || cursor<0)return;
+    ml::Cursor c{};
+    if(!ml::Show(rows.items,rows.n,ui.filter,ui.search,cursor,c)) {
+        ui.filter=ml::Filter::all;ui.search[0]=0;
+        ml::Show(rows.items,rows.n,ui.filter,ui.search,cursor,c);
+    }
+    ui.cur=c;
+    Rebuild();
+}
+// The cursor's mission at another place: the map goes there (centred between the columns).
+void FollowPlace(const Screen& s) noexcept {
+    const int place=EntryPlace(ui.cur.entry);
     if(place<0 || place==ui.lastPlace)return;
     ui.lastPlace=place;
-    const MapPoint p=PlacePoint(place);
-    const View end=ui.moving ? ui.to : ui.view;
-    if(!In(kOpenArea,ToScreen(end,s,p)))MoveTo(CentreOn(end,p,s),kFollowSeconds);
+    MoveTo(CentreOn(Destination(),PlacePoint(place),s),kFollowSeconds);
 }
 
-void DescribeLine(PanelLine& l,int entry,int cursor,int titleCount) noexcept {
-    MissionNumber(rows.row[entry],rows.field5[entry],l.num,std::size(l.num));
-    if(rows.state[entry]==3)wcsncpy_s(l.title,rows.notOpen,_TRUNCATE);
-    else if(rows.row[entry]<titleCount)Title(rows.row[entry],l.title,std::size(l.title));
-    else l.title[0]=0;
-    wchar_t* w=l.title;
-    for(const wchar_t* c=l.title;*c;++c)if(*c!=static_cast<wchar_t>(0x2020))*w++=*c;
-    *w=0;
-    l.state=rows.state[entry];
-    l.cursor=entry==cursor;
-}
-
-// The shot's pins and both lists from the rows and the cursor.
+// The shot's pins, list and right column from the rows and the cursor.
 void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
-    out.pinCount=rows.pinCount;
-    for(int i=0;i<rows.pinCount;++i)out.pins[i]=rows.pins[i];
-    static Layout lay;   // UI thread only
-    LayOut(out.view,s,lay);
-    out.groupCount=lay.count;
-    for(int k=0;k<lay.count;++k)out.groups[k]=lay.groups[k];
-    for(int i=0;i<rows.pinCount;++i)out.groupOf[i]=lay.groupOf[i];
-    const int cursor=CursorIndex(self);
+    out.lang=hudtext::InUse();
+    out.confirmable=Confirmable(self);
+    out.online=crew::edf41net::Online();
+    const int cursor=ui.cur.entry;
     out.chosen=EntryPlace(cursor);
     out.current=rows.currentPlace;
     out.targetCount=rows.targetCount;
     for(int i=0;i<rows.targetCount;++i){out.targets[i]=rows.targets[i];out.targetState[i]=rows.targetState[i];}
-    out.lang=hudtext::InUse();
-    static constexpr hudtext::Tx kTabs[kTabCount]={hudtext::Tx::armoryTabPlayer,hudtext::Tx::armoryTabSquad,
-                                                   hudtext::Tx::armoryTabVehicle,hudtext::Tx::armoryTabMission};
-    for(int i=0;i<kTabCount;++i)wcsncpy_s(out.tab[i],hudtext::Tr(kTabs[i]),_TRUNCATE);
-    out.presetCount=ui.ps.count;out.presetCurrent=ui.ps.current;
+    out.pinCount=rows.pinCount;
+    for(int i=0;i<rows.pinCount;++i) {
+        ShotPin& pin=out.pins[i];
+        pin.place=rows.pins[i].place;
+        pin.state=rows.pins[i].state;
+        pin.many=rows.pins[i].count>1;
+        const int e=rows.pinEntry[i];
+        wcsncpy_s(pin.label,e>=0 ? rows.title[e] : L"",_TRUNCATE);
+    }
+    // The chosen place's missions beside its pin (several: all of them, the cursor's in view).
+    ui.popupRows=0;
+    const int pin=PinOfPlace(out.chosen);
+    if(pin>=0 && rows.pins[pin].count>1) {
+        int at[kMaxEntries];
+        const int count=ml::EntriesAtPlace(rows.place,rows.n,out.chosen,at,kMaxEntries);
+        int line=0;
+        for(int i=0;i<count;++i)if(at[i]==cursor)line=i;
+        int first=line-(ml::kPopupRows-1);
+        if(first<0)first=0;
+        const int shown=count-first<ml::kPopupRows ? count-first : ml::kPopupRows;
+        const Pixel pp=ToScreen(out.view,s,PlacePoint(out.chosen));
+        ui.popupBox=ml::PopupBox(pp.x,pp.y,shown);
+        ui.popupRows=shown;
+        out.popupFirst=first;out.popupTotal=count;out.popupCount=shown;
+        for(int i=0;i<shown;++i) {
+            const int e=at[first+i];
+            ui.popupEntry[i]=e;
+            out.popup[i].state=rows.state[e];
+            out.popup[i].cursor=e==cursor;
+            wcsncpy_s(out.popup[i].title,rows.title[e],_TRUNCATE);
+        }
+    }
+    // The top bar and the list.
+    out.filter=ui.filter;
+    wcsncpy_s(out.search,ui.search,_TRUNCATE);
+    if(ui.search[0]) {
+        int matches=0;
+        for(int i=0;i<lineCount;++i)if(!lines[i].heading)++matches;
+        _snwprintf_s(out.listHead,_TRUNCATE,hudtext::Tr(hudtext::Tx::mapSearchHead),ui.search,matches);
+    } else {
+        const int first=ui.cur.chapter*ml::kChapterSize;
+        const ml::Pack pack=first<rows.n ? rows.items[first].pack : ml::Pack::main;
+        const hudtext::Tx name=pack==ml::Pack::edf5 ? hudtext::Tx::mapFilterEdf5 :
+                               pack==ml::Pack::edf41 ? hudtext::Tx::mapFilterEdf41 : hudtext::Tx::mapFilterMain;
+        _snwprintf_s(out.listHead,_TRUNCATE,hudtext::Tr(hudtext::Tx::mapChapterHead),hudtext::Tr(name),ui.cur.chapter+1,
+                     ml::ChapterCount(rows.n));
+    }
+    out.listEmpty=lineCount==0;
+    out.moreAbove=ui.listFirst>0;
+    float y=ml::kListTop;
+    for(int i=ui.listFirst;i<lineCount && out.lineCount<kShownLines;++i) {
+        const float h=ml::LineHeight(lines[i]);
+        if(y+h>ml::kListBottom+0.5f){out.moreBelow=true;break;}
+        ShotLine& l=out.line[out.lineCount++];
+        l.heading=lines[i].heading;
+        l.section=lines[i].section;
+        if(!l.heading) {
+            const int e=lines[i].entry;
+            l.state=rows.state[e];
+            l.cursor=e==cursor;
+            wcsncpy_s(l.title,rows.title[e],_TRUNCATE);
+            wcsncpy_s(l.place,PlaceName(rows.place[e]),_TRUNCATE);
+        }
+        y+=h;
+    }
+    if(out.lineCount<lineCount-ui.listFirst)out.moreBelow=true;
+    // The right column.
+    out.any=cursor>=0 && cursor<rows.n;
+    if(out.any) {
+        out.state=rows.state[cursor];
+        wcsncpy_s(out.sideLabel,PlaceName(rows.place[cursor]),_TRUNCATE);
+        wcsncpy_s(out.sideTitle,rows.title[cursor],_TRUNCATE);
+        if(rows.state[cursor]==3)wcsncpy_s(out.briefing,hudtext::Tr(hudtext::Tx::mapLockedHint),_TRUNCATE);
+        else Briefing(rows.row[cursor],out.briefing,std::size(out.briefing));
+    }
+    bool all=false;
+    out.difficulty=ReadDifficulty(&all);
+    out.difficulties=ml::DifficultyCount(all);
+    out.difficultyFree=DifficultyFree(self);
+    out.presetCount=ui.ps.count;
     const int remembered=RememberedOf(cursor);
     out.launch=LaunchPreset(remembered,ui.ps.current,ui.ps.count);
     out.remembered=out.launch>=0 && out.launch==remembered;
-    wcsncpy_s(out.launchLabel,hudtext::Tr(hudtext::Tx::mapLaunch),_TRUNCATE);
-    if(out.launch>=0)_snwprintf_s(out.launchName,_TRUNCATE,L"%d  %ls",out.launch+1,ui.ps.names[out.launch]);
-    else wcsncpy_s(out.launchName,hudtext::Tr(hudtext::Tx::mapLaunchNone),_TRUNCATE);
-    wcsncpy_s(out.launchKeys,hudtext::Tr(hudtext::Tx::mapLaunchKeys),_TRUNCATE);
-    wcsncpy_s(out.placeKeys,hudtext::Tr(hudtext::Tx::mapPlaceKeys),_TRUNCATE);
-    wcsncpy_s(out.zoomKeys,hudtext::Tr(hudtext::Tx::mapZoomKeys),_TRUNCATE);
-    wcsncpy_s(out.tabKeys,hudtext::Tr(hudtext::Tx::mapTabKeys),_TRUNCATE);
-    wcsncpy_s(out.launchNote,ui.note,_TRUNCATE);
-    out.launchFailed=ui.noteFailed;
-    out.progress=CountProgress(rows.state,rows.n);
-    _snwprintf_s(out.progressText,_TRUNCATE,hudtext::Tr(hudtext::Tx::mapProgress),out.progress.cleared,out.progress.shown);
-    const int total=RowCount();
-    ui.panelLines=0;
-    if(out.chosen<0)return;
-    int at[kMaxEntries];
-    const int count=EntriesAt(rows.place,rows.n,out.chosen,at,kMaxEntries);
-    int line=-1;
-    for(int i=0;i<count;++i)if(at[i]==cursor)line=i;
-    const int first=ScrollFirst(count,line,kShownLines);
-    out.first=first;out.total=count;
-    for(int i=first;i<count && out.lines<kShownLines;++i) {
-        const int e=at[i];
-        PanelLine& l=out.line[out.lines];
-        DescribeLine(l,e,cursor,total);
-        ui.panelEntry[out.lines]=e;
-        ++out.lines;
-    }
-    ui.panelFirst=first;
-    ui.panelLines=out.lines;
+    for(int i=0;i<ui.ps.count && i<crew::armory::kPresetMost;++i)wcsncpy_s(out.presetName[i],ui.ps.names[i],_TRUNCATE);
+    wcsncpy_s(out.note,ui.note,_TRUNCATE);
+    out.noteFailed=ui.noteFailed;
 }
 
 // A new select object (or the same address after its destructor ran): everything of the last one dropped; the current
@@ -1133,28 +1324,47 @@ void Follow(unsigned char* self) noexcept {
     if(self==ui.self && was!=self)return;
     ui=Ui{};
     ui.self=self;
+    lineCount=0;
     rows.n=0;
     rows.pinCount=0;
     rows.current=CurrentRow();
     wchar_t why[160]{};
     if(!armorypresets::Load(why,std::size(why)))
-        Log("WORLDMAP select %p: the preset book did not read (%ls): 本关出动 shows the loadout in force",static_cast<void*>(self),why);
+        Log("WORLDMAP select %p: the preset book did not read (%ls): 出动方案 shows the loadout in force",static_cast<void*>(self),why);
     armorypresets::Fill(&ui.ps);
 }
 
-// The ctx's ui::Input copied into `out` with 返回 pressed (the merged mask and both pads' records): false when it is not
-// readable (the click then does nothing).
-bool CopyWithBack(const unsigned char* ctx,unsigned char* out) noexcept {
+// The ctx's ui::Input copied into `out` (the merged masks and both pads' records), the bits in `strip` taken out of
+// their held / pressed / repeat masks: false when it is not readable.
+bool CopyStripped(const unsigned char* ctx,unsigned char* out,unsigned strip) noexcept {
     __try {
         const unsigned char* const in=*reinterpret_cast<unsigned char* const*>(ctx+kCtxInput);
         if(!in)return false;
         std::memcpy(out,in,kInputCopy);
-        out[kInputPressed]|=kBackBit;
+        auto clear=[&](std::size_t at) { *reinterpret_cast<unsigned*>(out+at)&=~strip; };
+        clear(kInputHeld);clear(kInputPressed);clear(kRepeat);
         for(int slot=0;slot<2;++slot) {
             const int pad=*reinterpret_cast<const int*>(out+kInputPads+4*slot);
-            if(pad>=0 && static_cast<std::size_t>(pad)*kPadRecord+kPadPressed<kInputPads)out[pad*kPadRecord+kPadPressed]|=kBackBit;
+            if(pad<0)continue;
+            const std::size_t base=static_cast<std::size_t>(pad)*kPadRecord;
+            if(base+kPadRepeat+4>kInputPads)continue;
+            clear(base+kPadHeld);clear(base+kPadPressed);clear(base+kPadRepeat);
         }
         return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
+}
+// 返回 pressed this frame (the merged mask or a pad's: what the layout's update 0x84B544 tests).
+bool BackPressed(const unsigned char* ctx) noexcept {
+    __try {
+        const unsigned char* const in=*reinterpret_cast<unsigned char* const*>(ctx+kCtxInput);
+        if(!in)return false;
+        if(in[kInputPressed]&kBackBit)return true;
+        for(int slot=0;slot<2;++slot) {
+            const int pad=*reinterpret_cast<const int*>(in+kInputPads+4*slot);
+            if(pad>=0 && static_cast<std::size_t>(pad)*kPadRecord+kPadPressed<kInputPads && (in[pad*kPadRecord+kPadPressed]&kBackBit))
+                return true;
+        }
+        return false;
     } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
 }
 
@@ -1167,15 +1377,17 @@ bool OwnsInput(const unsigned char* ctx) noexcept {
     __try { return *reinterpret_cast<void* const*>(ctx+kCtxInput)!=nullptr; } __except(EXCEPTION_EXECUTE_HANDLER){ return false; }
 }
 
-// After the stock OnUpdate: the asked focus checked (+0x778 follows it there), a confirm made.
+// After the stock OnUpdate: the asked focus checked (+0x778 follows it there; refused: the list back on the stock's),
+// a confirm made.
 void AfterStock(unsigned char* self) noexcept {
     if(ui.focusing>=0) {
-        if(CursorIndex(self)==ui.focusing)ui.focusing=-1;
+        if(CursorIndex(self)==ui.focusing){ui.focusing=-1;ui.lastStock=CursorIndex(self);}
         else if(++ui.focusFrames>=3) {
             if(!ui.focusLogged)Log("WORLDMAP select %p: the native focus did not reach entry %d (cursor %d)",
                                    static_cast<void*>(self),ui.focusing,CursorIndex(self));
             ui.focusLogged=true;
             ui.focusing=-1;
+            ui.lastStock=-2;   // FollowStock puts the list back on the stock cursor
         }
     }
     if(ui.confirm>=0) {
@@ -1183,12 +1395,11 @@ void AfterStock(unsigned char* self) noexcept {
         ui.confirm=-1;
         const int cursor=CursorIndex(self);
         if(cursor!=want) {
-            // The stock OnUpdate moved the cursor off the clicked line: the line clicked is not what would start.
-            Log("WORLDMAP select %p: a click confirmed entry %d but the cursor is on %d: not confirmed",
-                static_cast<void*>(self),want,cursor);
+            Log("WORLDMAP select %p: entry %d confirmed but the cursor is on %d: not confirmed",static_cast<void*>(self),want,cursor);
+        } else if(!Enterable(rows.state[cursor])) {
+            Log("WORLDMAP select %p: entry %d confirmed but it is not open",static_cast<void*>(self),cursor);
         } else {
-            Log("WORLDMAP select %p: confirm entry %d (row %d) by a click",static_cast<void*>(self),cursor,
-                cursor>=0 && cursor<rows.n ? rows.row[cursor] : -1);
+            Log("WORLDMAP select %p: confirm entry %d (row %d) by a click",static_cast<void*>(self),cursor,rows.row[cursor]);
             // (the direct call skips the callback's hook)
             if(!launchOk || Launch(self,"a click's confirm"))Confirm(self);
         }
@@ -1209,14 +1420,15 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
     const Screen s{1920.f,1080.f,g.vp[2]};
     const float dt=ReadDt(ctx);
     const bool input=OwnsInput(ctx);
-    bool used=false;
+    Taken t;
     if(gs==kGpuReady) {
         // The list goes only once the map has been drawn (a device the draw cannot use keeps the stock list).
         ShowList(self,false,!ui.hidden);
         ui.hidden=true;
         if(!ui.started){Start(self,s);Subclass();}
-        FollowCursor(self,s);
-        used=TakeInput(self,ctx,s,dt,input);
+        FollowStock(self);
+        t=TakeInput(self,ctx,s,dt,input);
+        FollowPlace(s);
         if(ui.moving) {
             ui.moveT+=dt/ui.moveSeconds;
             ui.view=Blend(ui.from,ui.to,ui.moveT,s);
@@ -1231,9 +1443,9 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
         f.view=ui.view;f.screen=s;
         f.viewport=gpu::Viewport{g.vp[0],g.vp[1],g.vp[2],g.vp[3]};
         f.pointer=ui.pointer;f.pointerShown=ui.pointerShown;f.select=self;
-        if(updateHook(f,input && !used,dt,updateUser))used=true;
+        if(updateHook(f,input && !t.used,dt,updateUser))t.used=true;
     }
-    static Shot on;   // UI thread only (4 KB: not on the game's stack)
+    static Shot on;   // UI thread only (large: not on the game's stack)
     on=Shot{};
     on.on=true;on.select=self;on.view=ui.view;on.pointer=ui.pointer;on.pointerShown=ui.pointerShown;
     if(ui.started)Describe(on,self,s);
@@ -1241,24 +1453,36 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
     std::uint64_t result;
     const bool wasUpdatingStock=mapUpdatingStock;
     mapUpdatingStock=true;
-    const int backTab=ui.backTab;
-    ui.backTab=-1;
-    alignas(16) static unsigned char backInput[kInputCopy];   // UI thread only
-    if(backTab>=0 && input && CopyWithBack(ctx,backInput)) {
-        // A 整备 tab clicked: this frame's stock OnUpdate reads 返回 pressed (its layout's cancel_action: set_exit_code
-        // 255, the select closed, the HQ / room shown again), and that screen opens 整备 at the tab (room_ui.cpp).
-        alignas(8) unsigned char copy[kCtxSize];
-        std::memcpy(copy,ctx,kCtxSize);
-        unsigned char* const in=backInput;
-        std::memcpy(copy+kCtxInput,&in,sizeof(in));
-        crew::armoryui::AskOpen(backTab);
-        result=nextUpdate(self,copy);
-    } else if(used) {
+    alignas(16) static unsigned char stripped[kInputCopy];   // UI thread only
+    if(!ui.started) {
+        result=nextUpdate(self,ctx);   // the stock list still shown (the map not drawn yet): its own input
+    } else if(t.used) {
         // The stock OnUpdate as when it does not own the input (§5.2): no scroll, no button; its cursor refresh runs.
         alignas(8) unsigned char copy[kCtxSize];
         std::memcpy(copy,ctx,kCtxSize);
         std::memset(copy+kCtxInput,0,sizeof(void*));
         result=nextUpdate(self,copy);
+    } else if(input) {
+        // B / Esc (not clearing a search): 出击准备 opens over the select as the stock 返回 closes it (set_exit_code 255:
+        // the HQ / room screen under it opens 出击准备 there, room_ui.cpp; docs/worldmap-select-re.md §11).
+        const bool back=BackPressed(ctx);
+        if(back && !t.eatBack) {
+            Log("WORLDMAP select %p: B / Esc: back to 出击准备",static_cast<void*>(self));
+            crew::armoryui::AskOpen(crew::armory::tabs::kMission);   // the hub bare, not a drawer
+        }
+        const unsigned strip=kNavBits|(t.chose ? kConfirmBit : 0u)|(t.eatBack ? kBackBit : 0u);
+        if(CopyStripped(ctx,stripped,strip)) {
+            alignas(8) unsigned char copy[kCtxSize];
+            std::memcpy(copy,ctx,kCtxSize);
+            unsigned char* const in=stripped;
+            std::memcpy(copy+kCtxInput,&in,sizeof(in));
+            result=nextUpdate(self,copy);
+        } else {
+            alignas(8) unsigned char copy[kCtxSize];
+            std::memcpy(copy,ctx,kCtxSize);
+            std::memset(copy+kCtxInput,0,sizeof(void*));
+            result=nextUpdate(self,copy);
+        }
     } else {
         result=nextUpdate(self,ctx);
     }
@@ -1310,212 +1534,351 @@ bool Near(Pixel p,const Screen& s,float margin) noexcept {
     return p.x>-margin && p.y>-margin && p.x<s.w+margin && p.y<s.h+margin;
 }
 
-// A route's colour by its end's state: open bright, cleared pale, locked dim.
-std::uint32_t RouteColour(int state) noexcept {
-    switch(state) { case 1: return 0xFFFFE680u; case 2: return 0xFFFFA040u; case 0: return 0xE0D8DCE0u; default: return 0xC0C04848u; }
+// A label at (x, y) aligned as asked, no shadow (the panels' text).
+float Flat(const wchar_t* text,float x,float y,float size,bool bold,std::uint32_t argb,uitext::Align align=uitext::Align::left,
+           float maxW=0.f) noexcept {
+    return labels->Draw(*renderer,text,x,y,size,argb,align,bold,drawn.lang,frame,maxW,false).w;
+}
+// A box filled, its border `width` thick inside it (0: none).
+void Frame(ml::Box b,std::uint32_t fill,std::uint32_t border,float width) noexcept {
+    if(width>0.f) {
+        renderer->Rect(b.x0,b.y0,b.x1,b.y1,border);
+        renderer->Rect(b.x0+width,b.y0+width,b.x1-width,b.y1-width,fill);
+    } else {
+        renderer->Rect(b.x0,b.y0,b.x1,b.y1,fill);
+    }
+}
+std::uint32_t Dim(std::uint32_t argb) noexcept { return ((argb>>25)<<24)|(argb&0x00FFFFFFu); }   // half its alpha
+const wchar_t* DrawnPlaceName(int place) noexcept {
+    const int lang=static_cast<int>(drawn.lang);
+    return place>=0 && place<kPlaceCount ? kPlaces[place].name[lang>=0 && lang<hudtext::kLangs ? lang : 0] : L"";
 }
 
-// The group drawing place p (-1: none).
-int DrawnGroup(int place) noexcept {
-    for(int i=0;i<drawn.pinCount;++i)if(drawn.pins[i].place==place)return drawn.groupOf[i];
-    return -1;
+// The design's colours (Map.dc.html).
+constexpr std::uint32_t kInk=0xFFEDE6D2u,kInkSoft=0xFFB5AC93u,kInkBrief=0xFFD8D0B8u,kInkLocked=0xFF7A735Fu,
+    kOrange=0xFFF07A10u,kGreen=0xFF6CC070u,kPanelFill=0xEB141310u,kPanelLine=0xFF5A5440u,kRowFill=0xFF222019u,
+    kRowLine=0xFF3E3A2Cu,kDark=0xFF26221Au;
+std::uint32_t PinFill(int state) noexcept {
+    switch(state) { case 0: return kGreen; case 1: case 2: return kOrange; default: return kPanelLine; }
 }
 
-// The routes (dashed great circles from the current mission's place, under the pins and clear of them; one shorter
-// than two pin diameters not drawn, its end's pin ringed instead), the current mission's ring, the pins.
-void DrawMarks(const View& v,const Screen& s) noexcept {
+// The routes: dashed great circles from the current mission's place to its successors' (under the pins, clear of
+// them; one shorter than two pin diameters not drawn).
+void DrawRoutes(const View& v,const Screen& s) noexcept {
     const Shot& d=drawn;
+    if(d.current<0)return;
     const float now=Seconds();
     const float clear=kPinRadius+6.f;
-    int marked[kMaxTargets];
-    int markedCount=0;
-    const int fromGroup=d.current>=0 ? DrawnGroup(d.current) : -1;
-    if(d.current>=0 && fromGroup>=0) {
-        const Place& from=kPlaces[d.current];
-        const Pixel a0=d.groups[fromGroup].at;
-        for(int t=0;t<d.targetCount;++t) {
-            const int toGroup=DrawnGroup(d.targets[t]);
-            if(toGroup<0)continue;
-            const Pixel b0=d.groups[toGroup].at;
-            float cut=0.f;
-            if(toGroup==fromGroup || !RouteClear(a0,b0,clear,&cut)) {
-                if(markedCount<kMaxTargets)marked[markedCount++]=t;
-                continue;
-            }
-            const Place& to=kPlaces[d.targets[t]];
-            LatLon line[48];
-            const int n=GreatCircle(LatLon{from.lat,from.lon},LatLon{to.lat,to.lon},line,48);
-            MapPoint m[48];
-            for(int i=0;i<n;++i)m[i]=Project(line[i].lat,line[i].lon);
-            Unwrap(m,n);
-            for(int copy=-1;copy<=1;++copy) {
-                Pixel p[48];
-                bool any=false;
-                for(int i=0;i<n;++i){p[i]=ToScreenUnwrapped(v,s,m[i].u+static_cast<float>(copy),m[i].v);any=any || Near(p[i],s,0.f);}
-                if(!any)continue;
-                // Dashes 16 on, 10 off, marching away from the current mission.
-                for(int pass=0;pass<2;++pass) {
-                    float along=-std::fmod(now*40.f,26.f);
-                    for(int i=1;i<n;++i) {
-                        const float dx=p[i].x-p[i-1].x,dy=p[i].y-p[i-1].y,len=std::sqrt(dx*dx+dy*dy);
-                        if(!(len>0.f))continue;
-                        float a=0.f;
-                        while(a<len) {
-                            const float phase=std::fmod(along+a+2600.f,26.f);
-                            const float step=phase<16.f ? 16.f-phase : 26.f-phase;
-                            const float b=a+step<len ? a+step : len;
-                            const float mx=p[i-1].x+dx*(a+b)*0.5f/len,my=p[i-1].y+dy*(a+b)*0.5f/len;
-                            const bool nearEnd=copy==0 && ((mx-a0.x)*(mx-a0.x)+(my-a0.y)*(my-a0.y)<clear*clear ||
-                                                           (mx-b0.x)*(mx-b0.x)+(my-b0.y)*(my-b0.y)<clear*clear);
-                            if(phase<16.f && !nearEnd)
-                                renderer->Line(p[i-1].x+dx*a/len,p[i-1].y+dy*a/len,p[i-1].x+dx*b/len,p[i-1].y+dy*b/len,
-                                               pass==0 ? 7.f : 3.5f,pass==0 ? 0x90000000u : RouteColour(d.targetState[t]));
-                            a=b;
-                        }
-                        along+=len;
+    const Place& from=kPlaces[d.current];
+    const Pixel a0=ToScreen(v,s,PlacePoint(d.current));
+    for(int t=0;t<d.targetCount;++t) {
+        const Pixel b0=ToScreen(v,s,PlacePoint(d.targets[t]));
+        float cut=0.f;
+        if(!RouteClear(a0,b0,clear,&cut))continue;
+        const Place& to=kPlaces[d.targets[t]];
+        LatLon line[48];
+        const int n=GreatCircle(LatLon{from.lat,from.lon},LatLon{to.lat,to.lon},line,48);
+        MapPoint m[48];
+        for(int i=0;i<n;++i)m[i]=Project(line[i].lat,line[i].lon);
+        Unwrap(m,n);
+        for(int copy=-1;copy<=1;++copy) {
+            Pixel p[48];
+            bool any=false;
+            for(int i=0;i<n;++i){p[i]=ToScreenUnwrapped(v,s,m[i].u+static_cast<float>(copy),m[i].v);any=any || Near(p[i],s,0.f);}
+            if(!any)continue;
+            // Dashes 16 on, 10 off, marching away from the current mission.
+            for(int pass=0;pass<2;++pass) {
+                float along=-std::fmod(now*40.f,26.f);
+                for(int i=1;i<n;++i) {
+                    const float dx=p[i].x-p[i-1].x,dy=p[i].y-p[i-1].y,len=std::sqrt(dx*dx+dy*dy);
+                    if(!(len>0.f))continue;
+                    float a=0.f;
+                    while(a<len) {
+                        const float phase=std::fmod(along+a+2600.f,26.f);
+                        const float step=phase<16.f ? 16.f-phase : 26.f-phase;
+                        const float b=a+step<len ? a+step : len;
+                        const float mx=p[i-1].x+dx*(a+b)*0.5f/len,my=p[i-1].y+dy*(a+b)*0.5f/len;
+                        const bool nearEnd=copy==0 && ((mx-a0.x)*(mx-a0.x)+(my-a0.y)*(my-a0.y)<clear*clear ||
+                                                       (mx-b0.x)*(mx-b0.x)+(my-b0.y)*(my-b0.y)<clear*clear);
+                        if(phase<16.f && !nearEnd)
+                            renderer->Line(p[i-1].x+dx*a/len,p[i-1].y+dy*a/len,p[i-1].x+dx*b/len,p[i-1].y+dy*b/len,
+                                           pass==0 ? 7.f : 3.5f,pass==0 ? 0x90000000u : (d.targetState[t]==3 ? kInkLocked : kOrange));
+                        a=b;
                     }
+                    along+=len;
                 }
             }
         }
-        // The current mission's place: a steady ring and one pulsing out from it.
-        const Pixel c=d.groups[fromGroup].at;
-        if(Near(c,s,80.f)) {
-            const float t=Pulse(now);
-            const std::uint32_t a=static_cast<std::uint32_t>((1.f-t)*230.f);
-            Sprite(labels->Ring(*renderer),c,20.f+30.f*t,(a<<24)|0x00FFE680u);
-            Sprite(labels->Ring(*renderer),c,21.f,0xF0FFE680u);
-        }
     }
+}
+
+// The pins, each named after its mission (mission_list_logic.h PinEntry; no numbers): the chosen one, the current
+// mission's, the next ones' names placed first, the rest where they do not run into one already placed (beside, above
+// or below the pin; none left: no name).
+constexpr int kNamedPins=48;
+void DrawPins(const View& v,const Screen& s) noexcept {
+    const Shot& d=drawn;
     ID3D11ShaderResourceView* const disc=labels->Disc(*renderer);
     ID3D11ShaderResourceView* const ring=labels->Ring(*renderer);
-    const int chosenGroup=d.chosen>=0 ? DrawnGroup(d.chosen) : -1;
-    // A short route's end: its pin ringed in the route's colour.
-    for(int m=0;m<markedCount;++m) {
-        const int g=DrawnGroup(d.targets[marked[m]]);
-        if(g>=0 && g!=fromGroup)Sprite(ring,d.groups[g].at,kPinRadius+14.f,RouteColour(d.targetState[marked[m]]));
+    const float now=Seconds();
+    Pixel at[kPlaceCount];
+    bool shown[kPlaceCount];
+    for(int i=0;i<d.pinCount;++i) {
+        at[i]=ToScreen(v,s,PlacePoint(d.pins[i].place));
+        shown[i]=ml::InBox(ml::kMapArea,at[i].x,at[i].y);
     }
-    // The chosen group last (on top). A group of several places: a second ring round it in its colour.
-    for(int pass=0;pass<2;++pass)
-        for(int k=0;k<d.groupCount;++k) {
-            const Group& g=d.groups[k];
-            const bool chosen=k==chosenGroup;
-            if(chosen!=(pass==1))continue;
-            const Pixel c=g.at;
-            if(!Near(c,s,40.f))continue;
-            const bool many=g.members>1;
-            const float r=kPinRadius+(chosen ? 4.f : 0.f)+(many ? 2.f : 0.f);
-            Sprite(disc,c,r+3.f,0xB0000000u);
-            if(many) {
-                Sprite(disc,c,r+9.f,0x90000000u);
-                Sprite(ring,c,r+8.f,StateColour(g.state));
-            }
-            Sprite(disc,c,r,StateColour(g.state));
-            if(chosen)Sprite(ring,c,r+(many ? 14.f : 9.f),0xFFFFFFFFu);
-            wchar_t count[8];
-            MissionNumber(g.missions-1,0,count,std::size(count));
-            const uitext::Label l=labels->Get(*renderer,count,chosen ? 22.f : 18.f,true,drawn.lang,frame);
-            if(l.view)renderer->Image(l.view,c.x-l.w*0.5f,c.y-l.h*0.5f,c.x+l.w*0.5f,c.y+l.h*0.5f,0.f,0.f,1.f,1.f,
-                                      g.state==3 ? 0xFFFFFFFFu : 0xFF101010u);
+    auto rank=[&](int i) {
+        const ShotPin& p=d.pins[i];
+        return p.place==d.chosen ? 0 : p.place==d.current ? 1 : (p.state==1 || p.state==2) ? 2 : p.state==0 ? 3 : 4;
+    };
+    int order[kPlaceCount];
+    int n=0;
+    for(int r=0;r<5;++r)for(int i=0;i<d.pinCount;++i)if(shown[i] && rank(i)==r)order[n++]=i;
+    // The pins themselves (the chosen one last, on top).
+    for(int k=n-1;k>=0;--k) {
+        const int i=order[k];
+        const ShotPin& p=d.pins[i];
+        const bool next=p.state==1 || p.state==2;
+        const float r=next ? 13.f : 9.f;
+        if(p.place==d.current) {
+            const float t=Pulse(now);
+            const std::uint32_t a=static_cast<std::uint32_t>((1.f-t)*230.f);
+            Sprite(ring,at[i],r+12.f+24.f*t,(a<<24)|0x00F07A10u);
         }
+        if(p.place==d.chosen)Sprite(ring,at[i],r+10.f,0xFFFFFFFFu);
+        if(p.many)Sprite(ring,at[i],r+6.f,p.state==3 ? 0xFF9A927Cu : kInk);
+        Sprite(disc,at[i],r+3.f,p.state==3 ? 0xFF9A927Cu : next ? 0xFFFFFFFFu : kInk);
+        Sprite(disc,at[i],r,PinFill(p.state));
+    }
+    // The names.
+    struct Rect4 { float x0,y0,x1,y1; };
+    Rect4 placed[kNamedPins];
+    int placedCount=0;
+    for(int k=0;k<n && placedCount<kNamedPins;++k) {
+        const int i=order[k];
+        const ShotPin& p=d.pins[i];
+        if(!p.label[0])continue;
+        const bool next=p.state==1 || p.state==2;
+        const float size=next || p.place==d.chosen ? 22.f : 18.f;
+        const float r=next ? 13.f : 9.f;
+        const uitext::Label l=labels->Get(*renderer,p.label,size,true,d.lang,frame);
+        if(!l.view)continue;
+        const float w=l.w>300.f ? 300.f : l.w,h=l.h;
+        const Rect4 tries[4]={{at[i].x+r+8.f,at[i].y-h*0.5f,at[i].x+r+8.f+w,at[i].y+h*0.5f},
+                              {at[i].x-r-8.f-w,at[i].y-h*0.5f,at[i].x-r-8.f,at[i].y+h*0.5f},
+                              {at[i].x-w*0.5f,at[i].y-r-8.f-h,at[i].x+w*0.5f,at[i].y-r-8.f},
+                              {at[i].x-w*0.5f,at[i].y+r+8.f,at[i].x+w*0.5f,at[i].y+r+8.f+h}};
+        for(const Rect4& t:tries) {
+            if(t.x0<ml::kMapArea.x0 || t.x1>ml::kMapArea.x1 || t.y0<ml::kMapArea.y0 || t.y1>ml::kMapArea.y1)continue;
+            bool clash=false;
+            for(int q=0;q<placedCount && !clash;++q)
+                clash=t.x0<placed[q].x1 && placed[q].x0<t.x1 && t.y0<placed[q].y1 && placed[q].y0<t.y1;
+            if(clash)continue;
+            placed[placedCount++]=t;
+            labels->Draw(*renderer,p.label,t.x0,t.y0,size,p.state==3 ? 0xFFB0A890u : kInk,uitext::Align::left,true,d.lang,frame,
+                         300.f,true);
+            break;
+        }
+    }
 }
 
-// The chosen place's panel: its name, its missions (number, title, state), the cursor's line lit, the keys.
-void DrawPanel() noexcept {
+// The routes and the pins (the map's own layer).
+void DrawMarks(const View& v,const Screen& s) noexcept {
+    DrawRoutes(v,s);
+    DrawPins(v,s);
+}
+
+// A mission's state mark at (x, y) (its centre): cleared a tick, open / branch a dot, locked a padlock.
+void StateMark(int state,float x,float y,float size) noexcept {
+    if(state==0) {
+        renderer->Line(x-size*0.45f,y,x-size*0.1f,y+size*0.35f,3.f,kGreen);
+        renderer->Line(x-size*0.1f,y+size*0.35f,x+size*0.5f,y-size*0.4f,3.f,kGreen);
+    } else if(state==1 || state==2) {
+        Sprite(labels->Disc(*renderer),Pixel{x,y},size*0.38f,kOrange);
+    } else {
+        renderer->Rect(x-size*0.4f,y-size*0.05f,x+size*0.4f,y+size*0.45f,kInkLocked);
+        Sprite(labels->Ring(*renderer),Pixel{x,y-size*0.12f},size*0.3f,kInkLocked);
+    }
+}
+
+// The chosen place's missions beside its pin (a place with several).
+void DrawPopup(const View& v,const Screen& s) noexcept {
     const Shot& d=drawn;
-    renderer->Rect(kPanel.x0,kPanel.y0,kPanel.x1,kPanel.y1,0xC80A1420u);
-    renderer->Rect(kPanel.x0,kPanel.y0,kPanel.x1,kPanel.y0+2.f,0xFFB8C4D0u);
-    renderer->Rect(kPanel.x0,kPanel.y1-2.f,kPanel.x1,kPanel.y1,0xFFB8C4D0u);
-    const float x=kPanel.x0+16.f,w=kPanel.x1-kPanel.x0-32.f;
-    if(d.chosen>=0) {
-        const int lang=static_cast<int>(d.lang);
-        const float named=Text(kPlaces[d.chosen].name[lang>=0 && lang<4 ? lang : 0],x,kPanel.y0+12.f,30.f,true,0xFFFFFFFFu,
-                               w-60.f);
-        wchar_t count[8];
-        MissionNumber(d.total-1,0,count,std::size(count));
-        Text(count,x+named+12.f,kPanel.y0+17.f,24.f,false,0xFFB8C4D0u);
+    if(d.popupCount<=0 || d.chosen<0)return;
+    const Pixel pin=ToScreen(v,s,PlacePoint(d.chosen));
+    const ml::Box b=ml::PopupBox(pin.x,pin.y,d.popupCount);
+    Frame(b,0xF0141310u,0xFFC4C8CCu,2.f);
+    wchar_t head[96];
+    _snwprintf_s(head,_TRUNCATE,L"%ls \x00B7 %d",DrawnPlaceName(d.chosen),d.popupTotal);
+    Flat(head,b.x0+ml::kPopupPad,b.y0+10.f,18.f,true,kInkSoft,uitext::Align::left,ml::kPopupW-2.f*ml::kPopupPad);
+    for(int i=0;i<d.popupCount;++i) {
+        const ShotPopup& r=d.popup[i];
+        const float y=ml::PopupRowTop(b,i);
+        if(r.cursor)Frame(ml::Box{b.x0+4.f,y,b.x1-4.f,y+ml::kPopupRow-2.f},0x40F07A10u,kOrange,2.f);
+        StateMark(r.state,b.x0+ml::kPopupPad+10.f,y+ml::kPopupRow*0.5f-1.f,16.f);
+        Flat(r.title,b.x0+ml::kPopupPad+28.f,y+4.f,18.f,r.cursor,r.state==3 ? kInkLocked : kInk,uitext::Align::left,
+             ml::kPopupW-2.f*ml::kPopupPad-32.f);
     }
-    renderer->Rect(x,kPanel.y0+kPanelHeading-6.f,x+w,kPanel.y0+kPanelHeading-4.f,0x80B8C4D0u);
-    // 本关出动: the preset the chosen mission starts with (lit when remembered for it), its keys at the right.
-    {
-        const float y=kLaunchRow.y0;
-        // A held start (Launch): its line instead of the preset, amber while the generator runs, red when it failed.
-        const bool noted=d.launchNote[0]!=0;
-        const std::uint32_t back=noted ? (d.launchFailed ? 0xC0A02020u : 0xA0806010u) : d.remembered ? 0x90F07A10u : 0x60302A1Eu;
-        renderer->Rect(kLaunchRow.x0+4.f,y,kLaunchRow.x1-4.f,y+kPanelRow-4.f,back);
-        const float label=noted ? 0.f : Text(d.launchLabel,x,y+7.f,22.f,true,0xFFEDE6D2u,140.f);
-        Text(noted ? d.launchNote : d.launchName,x+(noted ? 0.f : label+14.f),y+(noted ? 9.f : 7.f),noted ? 18.f : 22.f,false,
-             0xFFFFFFFFu,noted ? w : w-label-14.f);
-    }
-    ID3D11ShaderResourceView* const disc=labels->Disc(*renderer);
-    for(int i=0;i<d.lines;++i) {
-        const PanelLine& l=d.line[i];
-        const float y=PanelLineTop(i);
-        if(l.cursor)renderer->Rect(kPanel.x0+4.f,y,kPanel.x1-4.f,y+kPanelRow-2.f,0x70FFD23Cu);
-        Sprite(disc,Pixel{x+8.f,y+kPanelRow*0.5f},7.f,StateColour(l.state));
-        const std::uint32_t colour=l.state==3 ? 0xFFA0A0A0u : 0xFFFFFFFFu;
-        Text(l.num,x+24.f,y+5.f,24.f,false,colour,64.f);
-        Text(l.title,x+92.f,y+5.f,24.f,false,colour,w-92.f);
-    }
-    // More above / below: small arrows at the list's right edge.
-    const float ax=kPanel.x1-22.f;
-    if(d.first>0) {
-        const float y=PanelLineTop(0)+2.f;
-        const float tri[4][2]={{ax,y},{ax,y},{ax-8.f,y+10.f},{ax+8.f,y+10.f}};
-        renderer->Quad(tri,0xFFFFFFFFu);
-    }
-    if(d.first+d.lines<d.total) {
-        const float y=PanelLineTop(kShownLines)-4.f;
-        const float tri[4][2]={{ax-8.f,y-10.f},{ax+8.f,y-10.f},{ax,y},{ax,y}};
-        renderer->Quad(tri,0xFFFFFFFFu);
-    }
-    // The keys the map adds (the stock key guide is the main frame's text, not changed), three lines under the missions
-    // (worldmap_logic.h kPanelKeysTop), left of the corner piece some HQ themes draw at the bottom right: the 整备 tabs,
-    // places, then zoom and 本关出动.
-    Text(d.tabKeys,x,PanelKeyTop(0),20.f,false,0xFFD0D8E0u,w);
-    Text(d.placeKeys,x,PanelKeyTop(1),20.f,false,0xFFD0D8E0u,300.f);
-    wchar_t third[112];
-    _snwprintf_s(third,_TRUNCATE,L"%ls   %ls",d.zoomKeys,d.launchKeys);   // 本关出动's keys after the zoom's
-    Text(third,x,PanelKeyTop(2),20.f,false,0xFFD0D8E0u,w);
 }
 
-// The 整备 title bar (armory_skin.h: the same bar, tabs, chips as the armory's; the map's tab lit) and the campaign's
-// progress under it.
-void DrawTitle() noexcept {
-    namespace skin=crew::armory::skin;
+// The bars (src/ui_chrome.h: the same on every plugin page) drawn with this screen's labels.
+uichrome::Canvas ChromeCanvas() noexcept { return uichrome::Canvas{*renderer,*labels,drawn.lang,frame}; }
+
+// The top bar: the title, where it is (出击准备 › 选关), the filters, the search box.
+void DrawTopBar() noexcept {
     const Shot& d=drawn;
-    static skin::Quads quads;   // render thread, under gpuLock
-    quads.n=0;quads.dropped=0;
-    skin::Bar(&quads,kMapTitle);
-    for(int i=0;i<kTabCount;++i)skin::Tab(&quads,MapTab(i),i==kMapTab);
-    const int chips=d.presetCount<skin::layout::kChipMost ? d.presetCount : skin::layout::kChipMost-1;
-    for(int i=0;i<chips;++i) {
-        const skin::Rect r=MapChip(i,chips);
-        skin::Chip(&quads,r,i==d.presetCurrent,
-                   (d.pointerShown && r.Contains(d.pointer.x,d.pointer.y)) || i==d.launch);
+    uichrome::DrawTopBar(ChromeCanvas(),hudtext::Tr(hudtext::Tx::mapSelTitle),hudtext::Tr(hudtext::Tx::mapCrumb),nullptr,
+                         uichrome::TopKind::map);
+    static const hudtext::Tx kChip[ml::kFilterCount]={hudtext::Tx::mapFilterAll,hudtext::Tx::mapFilterOpen,
+        hudtext::Tx::mapFilterMain,hudtext::Tx::mapFilterEdf5,hudtext::Tx::mapFilterEdf41};
+    for(int i=0;i<ml::kFilterCount;++i) {
+        const ml::Box b=ml::FilterChip(i);
+        const bool on=static_cast<int>(d.filter)==i;
+        if(on)renderer->Gradient(b.x0,b.y0,b.x1,b.y1,0xFFEEE0B8u,0xFFC8B68Au,true);
+        else Frame(b,kRowFill,kPanelLine,2.f);
+        Flat(hudtext::Tr(kChip[i]),(b.x0+b.x1)*0.5f,b.y0+(b.y1-b.y0-18.f)*0.5f-1.f,18.f,on,on ? kDark : kInk,
+             uitext::Align::centre,b.x1-b.x0-12.f);
     }
-    for(int i=0;i<quads.n;++i)renderer->QuadColours(quads.q[i].xy,quads.q[i].argb);
-    for(int i=0;i<kTabCount;++i) {
-        const skin::Rect r=MapTab(i);
-        Text(d.tab[i],r.x0+25.f,r.y0+9.f,24.f,true,skin::TextOn(i==kMapTab),r.W()-35.f);
-    }
-    for(int i=0;i<chips;++i) {
-        const skin::Rect r=MapChip(i,chips);
-        wchar_t n[4];
-        _snwprintf_s(n,_TRUNCATE,L"%d",i+1);
-        Text(n,r.x0+13.f,r.y0+6.f,22.f,true,skin::TextOn(i==d.presetCurrent),r.W()-10.f);
-    }
-    if(d.progress.shown>0) {
-        const Area& b=kProgressBar;
-        renderer->Rect(b.x0,b.y0,b.x1,b.y1,0xC0141310u);
-        renderer->Rect(b.x0+2.f,b.y0+2.f,b.x0+2.f+(b.x1-b.x0-4.f)*ProgressShare(d.progress),b.y1-2.f,0xFFD8C69Cu);
-        Text(d.progressText,b.x1+12.f,b.y0-4.f,16.f,false,0xFFEDE6D2u,500.f);
+    const ml::Box& sb=ml::kSearchBox;
+    Frame(sb,0xFF0E0D0Bu,kPanelLine,2.f);
+    if(d.search[0]) {
+        wchar_t text[ml::kSearchMost+4];
+        _snwprintf_s(text,_TRUNCATE,L"%ls|",d.search);
+        Flat(text,sb.x0+12.f,sb.y0+10.f,19.f,false,kInk,uitext::Align::left,sb.x1-sb.x0-24.f);
+    } else {
+        Flat(hudtext::Tr(hudtext::Tx::mapSearchHint),sb.x0+12.f,sb.y0+11.f,16.f,false,0xFF9A927Cu,uitext::Align::left,
+             sb.x1-sb.x0-24.f);
     }
 }
 
-// Where the select's window skins draw their large empty frame (Window02_SoldierSel1 / 2's .B / .c meshes reach x
-// 1920, y 113..956; docs/worldmap-select-re.md §8.1): the map drawn again over it after the stock draw. The kept windows
-// (x 842..1382, y 223..851 with their borders) are left alone; the frame's left bar shows above and below them.
-constexpr Area kCovers[]={{1384.f,96.f,1920.f,984.f},{1336.f,96.f,1384.f,212.f},{1336.f,856.f,1384.f,984.f}};
+// The left list: its heading (the chapter, or the search), its sections and rows, the hint under it.
+void DrawList() noexcept {
+    const Shot& d=drawn;
+    const ml::Box& p=ml::kListPanel;
+    Frame(p,kPanelFill,kPanelLine,2.f);
+    const float inner=p.x1-p.x0-40.f;
+    Flat(d.listHead,p.x0+20.f,p.y0+20.f,20.f,true,kInk,uitext::Align::left,d.search[0] ? inner : inner-150.f);
+    if(!d.search[0])Flat(hudtext::Tr(hudtext::Tx::mapChapterKeys),p.x1-20.f,p.y0+23.f,16.f,false,kInkSoft,uitext::Align::right,150.f);
+    renderer->Rect(p.x0+12.f,ml::kListTop-8.f,p.x1-12.f,ml::kListTop-7.f,kRowLine);
+    static const hudtext::Tx kSection[ml::kSectionCount]={hudtext::Tx::mapSecCleared,hudtext::Tx::mapSecNext,hudtext::Tx::mapSecLocked};
+    float y=ml::kListTop;
+    for(int i=0;i<d.lineCount;++i) {
+        const ShotLine& l=d.line[i];
+        if(l.heading) {
+            Flat(hudtext::Tr(kSection[static_cast<int>(l.section)]),p.x0+22.f,y+10.f,16.f,true,kInkSoft);
+            y+=ml::kHeadingH;
+            continue;
+        }
+        const ml::Box r{p.x0+12.f,y,p.x1-12.f,y+ml::kRowH-ml::kRowGap};
+        if(l.cursor)Frame(r,kRowFill,kOrange,3.f);
+        else Frame(r,kRowFill,kRowLine,1.f);
+        StateMark(l.state,r.x0+26.f,(r.y0+r.y1)*0.5f,20.f);
+        const bool locked=l.state==3;
+        Flat(l.title,r.x0+52.f,r.y0+7.f,20.f,l.cursor,locked ? kInkLocked : kInk,uitext::Align::left,r.x1-r.x0-64.f);
+        Flat(l.place,r.x0+52.f,r.y0+32.f,15.f,false,locked ? kInkLocked : kInkSoft,uitext::Align::left,r.x1-r.x0-64.f);
+        y+=ml::kRowH;
+    }
+    if(d.listEmpty)Flat(hudtext::Tr(hudtext::Tx::mapNoMatch),(p.x0+p.x1)*0.5f,ml::kListTop+40.f,18.f,false,kInkSoft,
+                        uitext::Align::centre,inner);
+    if(d.moreAbove)Flat(L"\x25B2",p.x1-28.f,ml::kListTop-30.f,14.f,false,kInkSoft);
+    if(d.moreBelow)Flat(L"\x25BC",p.x1-28.f,ml::kListBottom+2.f,14.f,false,kInkSoft);
+    Flat(hudtext::Tr(hudtext::Tx::mapListHint),p.x0+20.f,p.y1-40.f,15.f,false,kInkSoft,uitext::Align::left,inner);
+}
+
+// The right column: the place, the mission, its briefing; the difficulty; the presets; 出击.
+void DrawSide() noexcept {
+    const Shot& d=drawn;
+    const ml::Box& p=ml::kSidePanel;
+    Frame(p,kPanelFill,kPanelLine,2.f);
+    const float x=ml::kSideX0,w=ml::kSideX1-ml::kSideX0;
+    float y=p.y0+20.f;
+    if(!d.confirmable) {
+        Flat(hudtext::Tr(hudtext::Tx::mapGuest),x,y,17.f,true,kOrange,uitext::Align::left,w);
+        y+=30.f;
+    }
+    if(d.any) {
+        Flat(d.sideLabel,x,y,18.f,false,kInkSoft,uitext::Align::left,w);
+        Flat(d.sideTitle,x,y+28.f,26.f,true,d.state==3 ? kInkLocked : kInk,uitext::Align::left,w);
+        // The briefing, broken into lines (mission_list_logic.h Wrap), down to the difficulty's heading.
+        const float size=17.f,lineH=24.f;
+        const float top=y+72.f,bottom=ml::kDiffTop-44.f;
+        const int most=static_cast<int>((bottom-top)/lineH);
+        int start[16],length[16];
+        bool more=false;
+        const int n=ml::Wrap(d.briefing,w,size,start,length,most<16 ? (most>0 ? most : 0) : 16,&more);
+        for(int i=0;i<n;++i) {
+            wchar_t line[kBriefingMost];
+            const int len=length[i]<kBriefingMost-2 ? length[i] : kBriefingMost-2;
+            std::wmemcpy(line,d.briefing+start[i],static_cast<std::size_t>(len));
+            line[len]=0;
+            if(more && i==n-1 && len+1<kBriefingMost-1){line[len]=0x2026;line[len+1]=0;}
+            Flat(line,x,top+lineH*static_cast<float>(i),size,false,kInkBrief,uitext::Align::left,w);
+        }
+    }
+    // The difficulty (the stock dialog at 出击 opens on it).
+    Flat(hudtext::Tr(hudtext::Tx::mapDifficulty),x,ml::kDiffTop-32.f,18.f,false,kInkSoft);
+    for(int k=0;k<ml::kDifficulties;++k) {
+        const ml::Box b=ml::DifficultyBox(k);
+        const bool open=k<d.difficulties,on=k==d.difficulty;
+        std::uint32_t fill=kRowFill,ink=open ? kInk : kInkLocked;
+        if(on){fill=kOrange;ink=0xFF1A1408u;}
+        if(!d.difficultyFree){fill=Dim(fill);ink=Dim(ink);}
+        Frame(b,fill,on ? 0xFFFFFFFFu : kPanelLine,on ? 2.f : 1.f);
+        Flat(ml::DifficultyName(k),(b.x0+b.x1)*0.5f,b.y0+14.f,17.f,on,ink,uitext::Align::centre,b.x1-b.x0-8.f);
+    }
+    if(d.online)Flat(hudtext::Tr(hudtext::Tx::mapDiffRoom),x,ml::DifficultyBox(4).y1+6.f,14.f,false,kInkSoft,uitext::Align::left,w);
+    // The presets (出动方案: the one 出击 starts with lit).
+    Flat(hudtext::Tr(hudtext::Tx::mapPresets),x,ml::kPresetTop-30.f,18.f,false,kInkSoft);
+    if(d.presetCount<=0)Flat(hudtext::Tr(hudtext::Tx::mapLaunchNone),x,ml::kPresetTop+4.f,15.f,false,kInkBrief,uitext::Align::left,w);
+    for(int i=0;i<d.presetCount && i<crew::armory::kPresetMost;++i) {
+        const ml::Box b=ml::PresetBox(i);
+        const bool on=i==d.launch;
+        if(on)renderer->Gradient(b.x0,b.y0,b.x1,b.y1,0xFFEEE0B8u,0xFFC8B68Au,true);
+        else Frame(b,kRowFill,kPanelLine,1.f);
+        wchar_t name[32];
+        _snwprintf_s(name,_TRUNCATE,L"%d %ls",i+1,d.presetName[i]);
+        Flat(name,(b.x0+b.x1)*0.5f,b.y0+10.f,16.f,on,on ? kDark : kInk,uitext::Align::centre,b.x1-b.x0-8.f);
+    }
+    // A start held for the generator / refused: its line over 出击.
+    if(d.note[0]) {
+        int start[3],length[3];
+        bool more=false;
+        const int n=ml::Wrap(d.note,w,14.f,start,length,3,&more);
+        for(int i=0;i<n;++i) {
+            wchar_t line[160];
+            const int len=length[i]<158 ? length[i] : 158;
+            std::wmemcpy(line,d.note+start[i],static_cast<std::size_t>(len));
+            line[len]=0;
+            Flat(line,x,ml::kLaunchButton.y0-66.f+20.f*static_cast<float>(i),14.f,false,d.noteFailed ? 0xFFE86060u : kInkBrief,
+                 uitext::Align::left,w);
+        }
+    }
+    const ml::Box& go=ml::kLaunchButton;
+    const bool can=d.confirmable && d.any && Enterable(d.state);
+    Frame(go,can ? kOrange : Dim(kOrange),0,0.f);
+    Flat(hudtext::Tr(hudtext::Tx::mapGo),(go.x0+go.x1)*0.5f,go.y0+17.f,26.f,true,can ? 0xFF1A1408u : Dim(0xFF1A1408u),
+         uitext::Align::centre,go.x1-go.x0-16.f);
+}
+
+// The key bar: the keys usable now. The room guest (not confirmable: the host's pick, read only) only looks: no
+// pick, 出击, difficulty or chapter. Y (the medal, the stock select's own key: passed through) on both.
+void DrawKeyBar() noexcept {
+    using hudtext::Tr;
+    using hudtext::Tx;
+    using uichrome::Caps;
+    uichrome::Key keys[uichrome::kMostKeys];
+    int n=0;
+    if(drawn.confirmable) {
+        keys[n++]=Caps(Tr(Tx::mapKeyPick),L"\x271A",nullptr,L"\x2191\x2193",nullptr);
+        keys[n++]=Caps(Tr(Tx::mapKeyGo),L"A",nullptr,L"Enter",nullptr);
+        keys[n++]=Caps(Tr(Tx::mapKeyDiff),L"X",nullptr,L"\x2190\x2192",nullptr);
+        keys[n++]=Caps(Tr(Tx::mapKeyChapter),L"LB",L"RB",L"Q",L"E");
+    }
+    keys[n++]=Caps(Tr(Tx::mapKeyView),nullptr,nullptr,nullptr,nullptr);   // the mouse: no key cap
+    keys[n++]=Caps(Tr(Tx::mapKeyMedal),L"Y",nullptr,nullptr,nullptr);
+    keys[n++]=Caps(Tr(Tx::mapKeyBack),L"B",nullptr,L"Esc",nullptr,true);
+    uichrome::DrawBottomBar(ChromeCanvas(),keys,n);
+}
 
 // Pass 1 (before the stock draw): the map, the routes, the pins, a stage-2 hook; the tiles fetched.
 void DrawMap(unsigned char* self,unsigned char* ctx) noexcept {
@@ -1549,7 +1912,6 @@ void DrawMap(unsigned char* self,unsigned char* ctx) noexcept {
     renderer->Rect(0.f,0.f,screen.w,screen.h,0xFF0B1B30u);
     int xy[2*kMostVisible];
     const int n=DrawTiles(v,screen,xy);
-    DrawMarks(v,screen);
     if(drawHook) {
         worldmapui::Frame f;
         f.view=v;f.screen=screen;f.viewport=viewport;f.pointer=drawn.pointer;f.pointerShown=drawn.pointerShown;f.select=self;
@@ -1592,32 +1954,32 @@ void DrawMap(unsigned char* self,unsigned char* ctx) noexcept {
     gpuState.store(kGpuReady);
 }
 
-// Pass 2 (after the stock draw, under every later screen: a dialog, the main frame's title and key guide): the map
-// again over the window skins' empty frame, the panel on it, the pointer over everything of the select.
-void DrawOver(unsigned char* ctx) noexcept {
+// Pass 2 (after the stock draw, under every later screen: a dialog, the main frame): the whole new screen over all the
+// select drew (none of its windows kept: worldmap_logic.h SelectCover), the map, the pins' popup, the top bar, the
+// list, the right column, the key bar, the pointer over everything of the select. True when drawn.
+bool DrawOver(unsigned char* ctx) noexcept {
     ID3D11DeviceContext* device=nullptr;
     int vp[4]{};
-    if(!ReadDrawCtx(ctx,&device,vp))return;
+    if(!ReadDrawCtx(ctx,&device,vp))return false;
     std::lock_guard<std::mutex> hold(gpuLock);
-    if(!renderer || !labels || !cache || gpuState.load()!=kGpuReady)return;
+    if(!renderer || !labels || !cache || gpuState.load()!=kGpuReady)return false;
     const gpu::Viewport viewport{static_cast<float>(vp[0]),static_cast<float>(vp[1]),static_cast<float>(vp[2]),
                                  static_cast<float>(vp[3])};
-    if(renderer->Begin(device,viewport)!=gpu::Renderer::Begun::ok)return;
+    if(renderer->Begin(device,viewport)!=gpu::Renderer::Begun::ok)return false;
     struct Ender { gpu::Renderer* r; ~Ender() { r->End(); } } ender{renderer};
     cache->Bind(*renderer);
     const Screen screen{1920.f,1080.f,viewport.w};
     View v=drawn.view;
     Clamp(v,screen);
     int xy[2*kMostVisible];
-    for(const Area& a:kCovers) {
-        renderer->Clip(a.x0,a.y0,a.x1,a.y1);
-        renderer->Rect(a.x0,a.y0,a.x1,a.y1,0xFF0B1B30u);
-        DrawTiles(v,screen,xy);
-        DrawMarks(v,screen);
-    }
-    renderer->Unclip();
-    DrawPanel();
-    DrawTitle();
+    renderer->Rect(0.f,0.f,screen.w,screen.h,0xFF0B1B30u);
+    DrawTiles(v,screen,xy);
+    DrawMarks(v,screen);
+    DrawPopup(v,screen);
+    DrawTopBar();
+    DrawList();
+    DrawSide();
+    DrawKeyBar();
     // The pointer: a small cross (the select draws no cursor of its own over the map).
     if(drawn.pointerShown) {
         const float x=drawn.pointer.x,y=drawn.pointer.y;
@@ -1626,6 +1988,7 @@ void DrawOver(unsigned char* ctx) noexcept {
         renderer->Line(x-10.f,y,x+10.f,y,2.f,0xFFFFFFFFu);
         renderer->Line(x,y-10.f,x,y+10.f,2.f,0xFFFFFFFFu);
     }
+    return true;
 }
 
 // The select's own transform (0x7F9E90, what the stock draw places its layout by; the 0.3 s slide in and out,
@@ -1638,43 +2001,42 @@ bool Translation(unsigned char* self,float* x,float* y) noexcept {
     *x=m[12];*y=m[13];
     return true;
 }
-// Render thread: the translation last seen, frames it has stayed, the select it is of.
+// Render thread: the select's motion (worldmap_logic.h MotionStep), the select it is of.
 // (A select is told apart by its generation too: the next one may be allocated where the last was.)
-struct Slide { unsigned char* self=nullptr; unsigned generation=0; float x=0.f,y=0.f; int still=0; bool logged=false; };
+struct Slide { unsigned char* self=nullptr; unsigned generation=0; MotionTrack track; Motion logged=Motion::rest; bool any=false; };
 Slide slide;
-// The select's windows are still (no slide): only then the empty frame is covered and the panel drawn (they would
-// not move with the windows; while the windows slide in or out, 0.3 s, the stock frame shows as it is).
-bool Still(unsigned char* self) noexcept {
+Motion MotionOf(unsigned char* self) noexcept {
     float x=0.f,y=0.f;
-    if(!Translation(self,&x,&y))return true;
+    const bool readable=Translation(self,&x,&y);
     const unsigned generation=selectGeneration.load();
-    if(slide.self!=self || slide.generation!=generation){slide=Slide{};slide.self=self;slide.generation=generation;slide.x=x;slide.y=y;Log("WORLDMAP select %p: transform translation (%.1f, %.1f) at its first draw",static_cast<void*>(self),static_cast<double>(x),static_cast<double>(y));return false;}
-    const bool same=std::fabs(x-slide.x)<0.01f && std::fabs(y-slide.y)<0.01f;
-    slide.x=x;slide.y=y;
-    slide.still=same ? slide.still+1 : 0;
-    if(slide.still==2 && !slide.logged) {
-        slide.logged=true;
-        Log("WORLDMAP select %p: transform still at (%.1f, %.1f): the panel shown",static_cast<void*>(self),static_cast<double>(x),
-            static_cast<double>(y));
+    if(slide.self!=self || slide.generation!=generation){slide=Slide{};slide.self=self;slide.generation=generation;}
+    const Motion m=MotionStep(slide.track,readable,x,y);
+    if(!slide.any || m!=slide.logged) {
+        static const char* const kName[]={"entering","at rest","leaving"};
+        Log("WORLDMAP select %p: transform translation (%.1f, %.1f)%s: %s",static_cast<void*>(self),static_cast<double>(x),
+            static_cast<double>(y),readable ? "" : " (not readable)",kName[static_cast<int>(m)]);
+        slide.any=true;slide.logged=m;
     }
-    return slide.still>=2;
+    return m;
 }
 
+// Who is on screen over the select (worldmap_logic.h SelectCover; docs/worldmap-select-re.md §11): the map under the
+// stock draw and the whole new screen over all of it, entering, at rest and leaving; 整备 over it while it closes for
+// 整备 (armory.h PaintOverSelect).
 std::uint64_t __fastcall DrawHook(unsigned char* self,unsigned char* ctx) {
-    bool mapped=false;
-    if(ctx) {
-        Read(drawn);
-        mapped=drawn.on && drawn.select==self && gpuState.load()!=kGpuBroken && store;
-        if(mapped)DrawMap(self,ctx);
-    }
+    if(!ctx)return nextDraw(self,ctx);
+    Read(drawn);
+    const bool mapped=drawn.on && drawn.select==self && gpuState.load()!=kGpuBroken && store;
+    const Motion motion=MotionOf(self);   // the transform the stock draw places its layout by (0x7F9E90): a getter
+    const SelectCover cover=CoverFor(mapped,motion,armoryui::WaitingOverSelect());
+    if(cover==SelectCover::whole)DrawMap(self,ctx);
     const std::uint64_t result=nextDraw(self,ctx);
-    if(ctx) {   // 整备 held drawn on its screen since it asked for the map: given up once the select is in place
-        armoryui::MapDrawn();
-        if(Still(self)) {
-            armoryui::MapShown();
-            if(mapped)DrawOver(ctx);
-        }
-    }
+    armoryui::MapDrawn();   // 整备 held drawn on its screen since it asked for the map: given up once the map is on
+    bool drew=false;
+    if(cover==SelectCover::whole)drew=DrawOver(ctx);
+    else if(cover==SelectCover::armory)drew=armoryui::PaintOverSelect(ctx);
+    if(MapInPlace(cover,drew,motion))armoryui::MapShown();
+    if(drew)uichrome::CoverStockFrame();   // the map / 整备 painted: the stock frame not over it (ui_chrome.h)
     return result;
 }
 
@@ -1733,6 +2095,18 @@ template<class Fn> bool Chain(unsigned slotRva,unsigned stock,void* hook,Fn& nex
 namespace worldmapui {
 void SetDrawHook(DrawHook hook,void* user) noexcept { drawUser=user;drawHook=hook; }
 void SetUpdateHook(UpdateHook hook,void* user) noexcept { updateUser=user;updateHook=hook; }
+bool NextMission(wchar_t* title,std::size_t titleCap,wchar_t* place,std::size_t placeCap,int* difficulty) noexcept {
+    title[0]=0;place[0]=0;*difficulty=-1;
+    const int row=CurrentRow();
+    if(row<0 || row>=RowCount())return false;
+    Title(row,title,titleCap);
+    if(!title[0])return false;
+    const wchar_t* const key=RowKey(row);
+    wcsncpy_s(place,placeCap,PlaceName(key ? PlaceOfKey(key) : -1),_TRUNCATE);
+    bool all=false;
+    *difficulty=ReadDifficulty(&all);
+    return true;
+}
 }  // namespace worldmapui
 
 bool InstallWorldMap() noexcept {
@@ -1750,9 +2124,9 @@ bool InstallWorldMap() noexcept {
        !Chain(kDrawSlot,kDraw,reinterpret_cast<void*>(&DrawHook),nextDraw,"Draw") ||
        !Chain(kUpdateSlot,kUpdate,reinterpret_cast<void*>(&UpdateHook),nextUpdate,"OnUpdate"))return false;
     Log("HOOK worldmap select chained (vtable 0x18052E8 slots 1, 2, 5): the list becomes the world map once a select opens");
-    // Stage 6, each on its own (a mismatch leaves that part out, not the map): the 返回 a 整备 tab gives, 本关出动.
-    backOk=AllMatch(kBackSigs);
-    if(!backOk)Log("HOOK worldmap: the 返回 key's code at EDF+0x84B544 is not as expected: the map's 整备 tabs do nothing");
+    // Each on its own (a mismatch leaves that part out, not the map): the difficulty in place, 本关出动.
+    difficultyOk=AllMatch(kDifficultySigs);
+    if(!difficultyOk)Log("HOOK worldmap: the difficulty's code is not as expected: shown on the map, not changed there");
     launchOk=AllMatch(kLaunchSigs) && Chain(kInvokeSlot,kInvoke,reinterpret_cast<void*>(&InvokeHook),nextInvoke,"confirm callback");
     if(!launchOk)Log("HOOK worldmap: the select's confirm callback is not as expected: 本关出动 is shown, not switched in");
     return true;

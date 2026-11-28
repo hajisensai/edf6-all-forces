@@ -1074,3 +1074,21 @@ const wchar_t* dir = get(gs + 0x130, row);   // 先拷进插件自己的 std::ws
 - 悬浮炮：对端新加入 / 重新握手（plugin_net 的 `joined`）时房主补发每门炮的 `drop` 与 `owner`（含剩余时间）。
 - `gravity::net::Radial`：本机 `gravity::Radial`（跟踪伤害），同时发 `radial`（中心、半径、速度），各对端对自己的副本做同样的推 / 吸但不跟踪（伤害只在发起者机器结算）。
 - 协议升到 v2（GRVT、FGUN 都是），走 `plugin_net` 通道，只发给声明了 `kExtGravity` / `kExtFloatGun` 的对端。
+
+## 13. 范围吸引的目标掩码（2026-11-28，黑洞呼叫；静态逆向，只读 Steam `EDF.dll`，未实机）
+
+需求：黑洞像 Small Magic 的奇点一样吸范围内的一切（敌人、尸体、载具），活着的友军不吸。`gravity::Radial` 原来只走 `VisitEnemiesOf`（敌方队伍的锁定点），尸体（锁定点随死亡注销）和载具（中立队伍 5）都找不到。
+
+队伍管理器 `*(EDF+0x20B2978)`（汇编为准）：
+
+- `0x5E13E0`（数某队活着的对象）：`call 0x50BC0` 以 `manager+8` 加锁（`0x5E1410..0x5E141E`；`0x50BC0` 内是 `EnterCriticalSection`），行表 `[manager+0x38]`，每队 0x38 字节（`imul rdx,rbx,0x38`），行首是 MSVC `std::set` 的头节点指针；`mov rax,[rcx]` 取头节点 `_Left` 即最左节点开始中序遍历。节点：`_Left +0`、`_Parent +8`、`_Right +0x10`、`_Isnil +0x19`、元素（对象指针）`+0x20`；后继算法见 `0x5E1464..0x5E14AD`。
+- 同一函数在 `0x5E1455` 用 `cmp byte [obj+0x2E8],0` 跳过死者计数：**死了的对象仍留在本队集合里**，直到对象被删除。所以遍历所有队伍的集合能拿到尸体和载具。
+- `0x5E11D0` 同样在这把锁下遍历关系为 1（友方）的队伍对象，不过滤死亡。
+
+插件做法（`src/gravity.cpp` `RadialWalk`）：
+
+- 掩码 `gravity_logic.h kRadialEnemies=1 / kRadialCorpses=2 / kRadialVehicles=4`；默认只有 enemies，其它调用者行为不变。enemies 位仍走锁定点；有 corpses / vehicles 位时，在 `manager+8` 的 CRITICAL_SECTION 下按上面的布局中序遍历每队集合（每集合最多 65536 节点，整体 `__try`），锁内只读内存，`TargetOf` / 读刚体在锁外做。
+- 取舍（纯函数 `RadialWalkTakes`，`tools/gravity_check.cpp` 覆盖）：载具（`IsA VehicleBase 0x2006480`）在有 vehicles 位且没有非敌对的活乘员时取；非载具只在已死（`+0x2E8`）且有 corpses 位时取；玩家（`HumanBase` 且 `edf::IsAnyPlayer`）无论死活都不取；活的非载具（友军）从不取。
+- 候选最多 `kMostRadial`=64，满了替换最远的（`RadialSlot`）；之后 `HoldCap(kg)` 为 0（超过 `kMostLiftKg`）的不动。
+- **推测，未验证**：尸体 / 载具的 `obj+0x90` 是否跟着布娃娃 / 车体实时移动没核实，所以预筛用「原点距离 ≤ 半径 + 30 m」，真正的距离和衰减按 `Position(target)`（布娃娃 / 刚体）算。
+- 联机：GRVT / FGUN v5，`radial` 第 144 字节是掩码（radial 必须是合法掩码，其它种类必须为 0），接收方用发送方的掩码对本机副本做同样的吸引；伤害仍只在发起者机器结算。房间协议 30 的说明已注明。

@@ -250,8 +250,15 @@ def _fitted_shape(edit, shape, names, parts, body, target, mass):
     return out,np.asarray((np.min([b[0] for b in boxes],0),np.max([b[1] for b in boxes],0))),len(children)
 
 
+def _split_idler(kind,parts):
+    """True when the rear idler is one wheel on two bones (tire_moveG / H: the M163's chassis, and a model whose parts
+    name the idler's outer half, wheel_G_outer_l: the HSTV-L's), five road wheels a side; else six and the H idler."""
+    return kind in M113 or 'wheel_G_outer_l' in parts
+
+
 def _wheel_overrides(stock,parts,kind):
-    roads='BCDEF' if kind in M113 else 'BCDEFG'
+    split=_split_idler(kind,parts)
+    roads='BCDEF' if split else 'BCDEFG'
     active=[f'tire_move{letter}_{side}' for letter in roads for side in 'lr']
     source={row[0]:row for row in stock['car_base_wheel']}
     wheels=[]
@@ -271,7 +278,7 @@ def _wheel_overrides(stock,parts,kind):
         row=copy.deepcopy(next(row for row in stock['car_base_draw_wheel_info'] if row[0][1]==name))
         row[0][0]=i
         draw.append(row)
-    idlers='AG' if kind in M113 else 'AH'
+    idlers='AG' if split else 'AH'
     for letter in idlers:
         for side in 'lr':
             b=_named_box(parts,[f'wheel_{letter}_{side}'])
@@ -299,14 +306,14 @@ def _wheel_overrides(stock,parts,kind):
     return overrides,radii
 
 
-def _reframe(md,raw,blob,targets,kind):
+def _reframe(md,raw,blob,targets,split):
     """Move real accessory proxies to their assemblies, retaining a unique AFR owner."""
     rs=rf.Shkt(raw)
     version,inner=sgo.read(blob)
     world=bind_world(md)
     moved={}
     replacements={n:n for n in ('doppler_radar','tracking_radar')}
-    if kind in M113:replacements.update({f'tire_moveH_{s}':f'tire_moveG_{s}' for s in 'lr'})
+    if split:replacements.update({f'tire_moveH_{s}':f'tire_moveG_{s}' for s in 'lr'})
     for proxy,bone in replacements.items():
         name='ragdoll_'+proxy
         b=rs.bodies[rs.index[name]]
@@ -360,7 +367,8 @@ def build(game,kind,md,parts,fitted=None,layout=None):
     `layout` (a model folder's: pylib/wt_tracked.py collision_layout): proxy -> {'parts', 'target'} for every proxy,
     in place of the procedural models' named-part rules; its model's bones moved, so the stock ragdoll is first
     refitted to them (ragdoll_fit.fit: every proxy with its bone, the joints with their child)."""
-    _req(kind in KINDS,f'unsupported tracked vehicle {kind}')
+    import zw_vehicles   # the Vehicler's model vehicles (tools/make_zw_vehicles.py): on the same V603, no request
+    _req(kind in KINDS or kind in zw_vehicles.MODEL_KINDS,f'unsupported tracked vehicle {kind}')
     raw=game.read('OBJECT',HOST)
     root=dsgo.parse(game.read('OBJECT','V603_FLAK.SGO')).root
     blob=root.get('ragdoll').items[1].data
@@ -373,7 +381,7 @@ def build(game,kind,md,parts,fitted=None,layout=None):
         raw,blob=rf.fit(md,raw,blob,stock_model)
         targets={proxy:np.asarray(row['target'],dtype=float) for proxy,row in layout.items()}
         owners={proxy:list(row['parts']) for proxy,row in layout.items()}
-    framed,binding,moved=_reframe(md,raw,blob,targets,kind)
+    framed,binding,moved=_reframe(md,raw,blob,targets,_split_idler(kind,parts))
     reader=sc.Shkt(framed)
     edit=_Editor(reader.tf)
     record=[]

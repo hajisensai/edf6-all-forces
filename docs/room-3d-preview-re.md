@@ -147,16 +147,16 @@ Fencer 挂点 `[[1,3]→weapon_r]`、`[[0,2]→weapon_l]`，推测 weapons[0] �
 - **override 按视图**：`shared.slot[0..3]` 各存一个异步对象 `+0xD0` 与各自的 Desc override；工作线程按异步对象找槽。游戏广播给所有视图的 msg 3 / 6 在我们的视图上也会按各自 override 重建成该士兵。
 - **与构造末尾 msg 3 的竞争**：`SquadStep`（纯逻辑，`tests/room_preview_test.cpp`）——要显示的士兵变了就发 msg 3 `{0, 兵种, 0}` 并计数；只有「没有未完成的构建、显示兵种 = 该士兵菜单兵种、外观 = 哨兵外观」时才把 `+0x3EC` 改 0 显示，并只对不一致的颜色通道发 msg 5；若 30 帧内既没有未完成构建、显示的又不是我们的（作业队列先后顺序未定，旧构建后完成），就重发一次。所以无论作业队列是不是 FIFO，画面上不会出现玩家自己的模型。玩家的 msg 5 广播只在兵种 / 外观匹配时生效，我们的视图带哨兵外观，不会被改色。
 - **摆放**：更新钩子在调用原更新前后设置 `ui.updating`，`WorldMatrix` 按它判断是哪个视图：小队时第 k 个视图用 `SquadRectOf(矩形, 人数, k)`（等宽分列），相机同一预设。我们的视图每帧把 yaw / 缩放还原成建视图时的值（它们也会读同一套转台输入）；`+0x304 == 2`（msg 7 的「别人被选中」）改回 0。
-- **地面光圈**：`FeetOf(SquadRectOf(...), 相机, 宽高比)` 与摆放用同一套 `Place / ScreenOf`，与 yaw 无关；支援编成页（`SquadPage::DrawInView`）在每名士兵脚下画一圈，光标所在的橙色（`kRing`），其余暗色（`kRingOther`），脚落在视口外（特写）不画。点击视口内某一列（`SquadSlotAt`）选中那名士兵；小队页签与视角按钮优先。
-- **数据流**：`SquadPage::SquadOf` 给出光标所在页签（每 4 人一签）的士兵，不足 4 人按实际人数，第一名是队长；`armory PreviewWanted` 带出 `SquadSpec`（≥ 2 人时主视图 spec = 第一名）；`room_ui DrivePreview` 在 `ShowPreview` 之后、内容变化时 `ShowSquad` / `HideSquad`。
+- **地面光圈**：`FeetOf(SquadRectOf(...), 相机, 宽高比)` 与摆放用同一套 `Place / ScreenOf`，与 yaw 无关；小队抽屉（`squad_view_logic.h SquadView::Build`）在每名士兵脚下画一圈，光标所在的橙色（`kRing`），其余暗色（`kRingOther`），脚落在视口外（特写）不画。点击视口内某一列（`SquadSlotAt`）选中那名士兵；小队页签与视角按钮优先。
+- **数据流**：`SquadEdit::SquadOf`（`support_edit_logic.h`）给出光标所在页签（每 4 人一签）的士兵，不足 4 人按实际人数，第一名是队长；`armory PreviewWanted` 带出 `SquadSpec`（≥ 2 人时主视图 spec = 第一名）；`room_ui DrivePreview` 在 `ShowPreview` 之后、内容变化时 `ShowSquad` / `HideSquad`。
 
 ## 6.4 标注框贴着模型（2026-11-24，离线实现，待实机）
 
-- 机甲的 6 个槽位标注（4 个武器槽、机体、核心）和喷气机每个挂架的标注，原来是 `support_pages.h` 里写死的矩形；现在按模型的真实骨骼位置排布：
+- 机甲的 6 个槽位标注（4 个武器槽、机体、核心）和喷气机每个挂架的标注，原来是旧三列页里写死的矩形；现在按模型的真实骨骼位置排布：
   - 生成器写 `OBJECT/<变体>_CALLOUTS.TXT`（`docs/unified-model-re.md` §3.1）。
   - 插件 `src/menu_callouts.h` 严格解析（首行、CRLF、标签不重复、三个有限数，任何不符整份拒绝）。
   - 插件用本帧画模型的那个矩阵（`PreviewPlacement`：`WorldMatrix` 钩子画本视图模型时记下的 `Place()` 矩阵，含转台 yaw，最多晚一帧）和同一宽高比，经 `preview_camera.h ScreenOf` 投影到屏幕。
-- 排布（`support_pages.h CalloutSpots`）：点在视口左半的框放左列，右半的放右列。每列按点的高度用 `menucallouts::Stack` 排开：保持顺序、间隔 6、不出视口；右列止于视图按钮上方。从框的内侧边画引线到点，点上画一个小方块。点在相机背后时不投影，点不在视口内时不画引线。
+- 排布（`support_edit_logic.h CalloutSpots`）：点在视口左半的框放左列，右半的放右列。每列按点的高度用 `menucallouts::Stack` 排开：保持顺序、间隔 6、不出视口；右列止于视图按钮上方。从框的内侧边画引线到点，点上画一个小方块。点在相机背后时不投影，点不在视口内时不画引线。
 - 拿不到矩阵（模型本帧没画、不在显示）或标注文件缺失 / 解析失败（安装坏了，`PreviewCallouts` 每个文件只记一行日志）时：机甲退回原来的示意位置（`SchematicCallout`）；喷气机不画标注，挂架改为列表显示。坦克没有标注：弹药从主炮发射，模型上没有挂载物。点击标注选中对应行：机甲是该槽的行，喷气机是挂架 `1+i`。
 - **需实机核对（L）**：
   - 标注点是绑定姿势。菜单播放 CAS（`main`）时手臂 / 机身若明显偏离绑定姿势，引线会指偏；偏差大的话，要改成读运行时骨骼矩阵。

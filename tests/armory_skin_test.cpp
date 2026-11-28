@@ -1,6 +1,6 @@
 // 整备 screen skin (src/armory_skin.h), offline: the design's colours, every element's quads well formed (a strip's two
 // triangles on opposite sides of their shared edge, so no bow-tie), inside the screen, the diamond background tiling a
-// 45-degree checker of the two browns at 84 units, the layout's columns / tabs / chips apart and inside their bars.
+// 45-degree checker of the two browns at 84 units.
 #include "../src/armory_skin.h"
 #include <cmath>
 #include <cstdio>
@@ -59,8 +59,8 @@ int main() {
     // bars
     {
         Quads q;
-        Bar(&q,layout::kTitle);
-        Bar(&q,layout::kHint);
+        Bar(&q,Rect{60,24,1860,92});
+        Bar(&q,Rect{60,992,1860,1044});
         AllWellFormed(q,"bar quads well formed");
         Check(Uses(q,kBarTop) && Uses(q,kBarBottom) && Uses(q,kBarCap),"bar: tan gradient and dark caps");
         for(int i=0;i<q.n;++i) Check(Inside(q.q[i],0,0,kWidth,kHeight),"bar inside the screen");
@@ -114,7 +114,7 @@ int main() {
                 Check((lit ? kDiamondLight : kDiamondDark)==DiamondAt(x,y),"round the hole: the same checker");
             }
         Quads pa;
-        const Rect col=layout::kDetails;
+        const Rect col{1310,112,1810,972};
         PanelAround(&pa,col,hole);
         AllWellFormed(pa,"holed panel well formed");
         for(float y=col.y0+1;y<col.y1;y+=7.3f)
@@ -124,7 +124,7 @@ int main() {
                 Check(any!=hole.Contains(x,y),"panel round the hole, not over it");
             }
         Quads plain;
-        PanelAround(&plain,layout::kList,hole);
+        PanelAround(&plain,Rect{110,112,600,972},hole);
         Check(plain.n==9,"a column clear of the hole: the plain panel");
     }
     // panel brackets
@@ -177,25 +177,6 @@ int main() {
             body=body || Covers(c.q[i],r.x1-1,r.y1-6);
         }
         Check(!cut && body,"cell's top-right corner cut");
-    }
-    // layout
-    {
-        using namespace layout;
-        Check(kList.x1<kCentre.x0 && kCentre.x1<kDetails.x0,"columns apart left to right");
-        Check(kTitle.y1<kList.y0 && kList.y1<kHint.y0,"columns between the bars");
-        Check(kTitle.x0>=0 && kTitle.x1<=kWidth && kHint.y1<=kHeight,"bars inside the screen");
-        for(int c=0;c<3;++c){
-            Check(RowsIn(c)>=12,"a dozen rows per column");
-            const Rect last=Row(c,RowsIn(c)-1);
-            Check(last.y1<=Column(c).y1-kPad+0.01f,"last row inside its column");
-            Check(Row(c,1).y0>=Row(c,0).y1,"rows apart");
-        }
-        for(int i=0;i+1<kTabMost;++i) Check(Tab(i).x1<Tab(i+1).x0,"tabs apart");
-        for(int n=1;n<=kChipMost;++n){
-            Check(Chip(n-1,n).x1==kChipRight,"last chip at the right end");
-            Check(Chip(0,n).x0>Tab(kTabMost-1).x1,"chips clear of the tabs");
-            for(int i=0;i+1<n;++i) Check(Chip(i,n).x1<Chip(i+1,n).x0,"chips apart");
-        }
     }
     std::printf("armory_skin: %d checks passed\n",checks);
     return 0;

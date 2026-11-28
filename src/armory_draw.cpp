@@ -1,5 +1,6 @@
 // The 整备 screen painted: armory_draw.h.
 #include "armory_draw.h"
+#include "ui_chrome.h"
 
 namespace crew::armory {
 namespace {
@@ -10,6 +11,15 @@ void PaintQuads(uigpu::Painter& paint,const Layer& layer,int from,int to) noexce
     for(int i=from;i<to && i<layer.quads.n;++i) {
         const skin::Quad& q=layer.quads.q[i];
         paint.QuadColours(q.xy,q.argb);
+    }
+}
+void PaintChrome(uigpu::Painter& paint,uitext::Labels& labels,const Chrome& c,hudtext::Lang lang,unsigned frame) noexcept {
+    const uichrome::Canvas canvas{paint,labels,lang,frame};
+    if(c.top)uichrome::DrawTopBar(canvas,c.title,c.subtitle,c.right,c.kind);
+    if(c.bottom) {
+        uichrome::Key keys[uichrome::kMostKeys];
+        for(int i=0;i<c.keys;++i)keys[i]=c.KeyOf(i);
+        uichrome::DrawBottomBar(canvas,keys,c.keys);
     }
 }
 }  // namespace
@@ -31,6 +41,13 @@ void Paint(uigpu::Painter& paint,uitext::Labels& labels,const View& view,hudtext
             }
             paint.Unclip();
             from=layer.holeQuads;
+        }
+        if(&layer==&view.layer[0] && (view.chrome.top || view.chrome.bottom)) {
+            // the bars over the background (quads [0, at)), under what sits on them
+            const int at=view.chrome.at>from ? view.chrome.at : from;
+            PaintQuads(paint,layer,from,at);
+            PaintChrome(paint,labels,view.chrome,lang,frame);
+            from=at;
         }
         PaintQuads(paint,layer,from,layer.quads.n);
         // the texts that yield last: what the others drew first (their drawn edges, Text::yieldTo)

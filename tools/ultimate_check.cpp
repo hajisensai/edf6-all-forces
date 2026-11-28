@@ -7,12 +7,17 @@
 //    centre, growing; the bolts leave the lowest sky circle's disc; the gather's rays are only in the gather, the bolts stop;
 //  - the shock waves: each runs out before the show ends, the great one past the area's edge with the last ring;
 //  - the load: bolts a frame and objects alive at once (a bolt's rounds live kBoltFrames) printed, under a ceiling;
-//  - the looks' budget (LooksAt; a player, 2026-10-31: 「低配置玩家使用后会很卡」): a whole show's smoke and fires and their
-//    sizes (no larger than the stock code's), the lights alive at once, the looks a frame, all within the show; and the
-//    damage dealt (the rounds and their shares) the same as before the budget.
+//  - the looks (LooksAt): each on its burst, the frame's list room enough, all within the show (no count, size or light
+//    cap: the maintainer, 2026-11-28, 「加的特效预算上限（烟火 ≤12、光 ≤5）删掉」); and the damage dealt (the rounds and
+//    their shares) the same as before the looks were reworked (2026-10-31);
+//  - the rune column (src/ultimate_runes.h, Small Magic's "Explosion" look): the layers stack up from the ground in order
+//    (each higher one larger and brighter, its own colour, turn and glyphs), whole before the gather, drawn together by it,
+//    crashing down in the slam onto the impact with the sky circles; the pillar is the main beam's; the impact's flash, the
+//    waves' rune rings, the seal and the crater in their time.
 //
 //   cmake --build build --target ultimate_check && build\ultimate_check.exe        exit code 0: every check passed
 #include "../src/ultimate_plan.h"
+#include "../src/ultimate_runes.h"
 #include <cmath>
 #include <cstdio>
 
@@ -145,11 +150,12 @@ void GatherChecks() {
     bool only=true,sized=true;
     for(int k=0;k<kGatherRays;++k) {
         only=only && !GatherAt(k,kGatherAt-1).shown && GatherAt(k,kGatherAt).shown && !GatherAt(k,kStormEnd).shown;
-        sized=sized && GatherAt(k,kStormEnd-1).size>GatherAt(k,kGatherAt).size && CircleAt(GatherAt(k,kGatherAt).circle,kGatherAt).shown;
+        only=only && GatherAt(k,kSlamAt-1).shown && !GatherAt(k,kSlamAt).shown;
+        sized=sized && GatherAt(k,kSlamAt-1).size>GatherAt(k,kGatherAt).size && CircleAt(GatherAt(k,kGatherAt).circle,kGatherAt).shown;
     }
-    Check(only && sized,"the gather's rays: only in the gather, from circles that are there, growing");
+    Check(only && sized,"the gather's rays: only in the gather before the slam, from circles that are there, growing");
     bool room=true;   // every ray longer than a pulse (the ground's plane up to kPlaneMost over the centre), its pulses ending on the centre
-    for(int f=kGatherAt;f<kStormEnd;++f)
+    for(int f=kGatherAt;f<kSlamAt;++f)
         for(int k=0;k<kGatherRays;++k) {
             const GatherRay g=GatherAt(k,f);
             float p[3];
@@ -243,24 +249,19 @@ void BurstChecks() {
     Check(waves && fronts,"the ground shock waves burst along their fronts out to kWaveBurstReach, and only there");
     Check(replay,"one seed, the same bursts on every machine");
 }
-// The looks (LooksAt) of whole shows, as src/ultimate.cpp draws them on top of the bursts' rounds.
+// The looks (LooksAt) of whole shows, as src/ultimate.cpp draws them on top of the bursts' rounds: no caps on them (the
+// maintainer, 2026-11-28: 「加的特效预算上限（烟火 ≤12、光 ≤5）删掉」), only that each is a real one in its time.
 void LookChecks() {
-    bool fits=true,linked=true,sized=true,lights=true,inShow=true;
-    int most=0,explosions=0,smokes=0,fires=0,peakLights=0,peakBig=0,peakBolt=0,lastFire=-1,lastLightEnd=-1;
-    float biggestSmoke=0.0f,biggestFire=0.0f,biggestExplosion=0.0f;
-    constexpr int kSeeds=8;
-    for(std::uint64_t seed=1;seed<=kSeeds;++seed) {
-        int ends[kAfterEnd+64]{},bigEnds[kAfterEnd+64]{},boltEnds[kAfterEnd+64]{};   // lights going out on each frame
-        int alive=0,big=0,bolt=0,showSmokes=0,showFires=0;
+    bool fits=true,linked=true,real=true;
+    int most=0,lastFire=-1,lastLightEnd=-1;
+    for(std::uint64_t seed=1;seed<=8;++seed)
         for(int f=0;f<kAfterEnd;++f) {
-            alive-=ends[f];big-=bigEnds[f];bolt-=boltEnds[f];
             Burst b[kMaxBurstsAFrame];
             const int nb=BurstsAt(seed,f,b,kMaxBurstsAFrame);
             Look l[kMaxLooksAFrame+16];
             const int n=LooksAt(seed,f,b,nb,l,kMaxLooksAFrame+16);
             fits=fits && n<=kMaxLooksAFrame;
             if(n>most)most=n;
-            int newBolts=0;
             for(int k=0;k<n;++k) {
                 const Look& x=l[k];
                 // a burst's look is on its burst: a ring blast's explosion, the great wave's dust
@@ -268,49 +269,26 @@ void LookChecks() {
                                      (x.kind==LookKind::explosion ? b[x.burst].kind==BurstKind::blast :
                                       x.kind==LookKind::smoke && b[x.burst].kind==BurstKind::wave && b[x.burst].great);
                 else linked=linked && x.kind!=LookKind::explosion;   // every explosion is a blast's
-                switch(x.kind) {
-                case LookKind::explosion: ++explosions; if(x.size>biggestExplosion)biggestExplosion=x.size; break;
-                case LookKind::smoke: ++showSmokes; if(x.size>biggestSmoke)biggestSmoke=x.size; break;
-                case LookKind::blaze: ++showFires; lastFire=f>lastFire ? f : lastFire; if(x.size>biggestFire)biggestFire=x.size; break;
-                case LookKind::light: {
-                    const int end=f+x.frames;
-                    if(x.frames<1 || end>kAfterEnd+63){lights=false;break;}
-                    ++alive;++ends[end];
-                    if(x.size>=kBigLight){++big;++bigEnds[end];}
-                    if(x.tint==LightTint::bolt){++bolt;++boltEnds[end];++newBolts;}
-                    lastLightEnd=end>lastLightEnd ? end : lastLightEnd;
-                    break;
-                }
+                real=real && x.size>0.0f;
+                if(x.kind==LookKind::blaze)lastFire=f>lastFire ? f : lastFire;
+                if(x.kind==LookKind::light) {
+                    real=real && x.frames>=1;
+                    lastLightEnd=f+x.frames>lastLightEnd ? f+x.frames : lastLightEnd;
                 }
             }
-            lights=lights && newBolts<=1;
-            if(alive>peakLights)peakLights=alive;
-            if(big>peakBig)peakBig=big;
-            if(bolt>peakBolt)peakBolt=bolt;
         }
-        smokes+=showSmokes;fires+=showFires;
-        sized=sized && showSmokes<=kMostSmokes && showFires<=kMostFires;
-    }
-    inShow=lastFire>=0 && lastFire<kCannonEnd+kFireFor && lastLightEnd<=kAfterEnd;
-    sized=sized && biggestExplosion<=kStockExplosionMost && biggestSmoke<=kStockSmokeMost && biggestFire<=kStockBlazeMost;
-    lights=lights && peakLights<=kMostLights && peakBig<=kMostBigLights && peakBolt<=kMostBoltLights;
-    char line[260];
+    char line[200];
     std::snprintf(line,sizeof(line),"a show's looks fit the frame's list (at most %d a frame, of %d)",most,kMaxLooksAFrame);
     Check(fits,line);
     Check(linked,"every burst's look is on its burst (a ring blast's explosion, the great wave's dust); no explosion of its own");
-    std::snprintf(line,sizeof(line),"a show's smoke and fires within the budget: %d explosions (size %.1f), %d smoke (size %.1f, "
-                  "at most %d), %d fires (size %.1f, at most %d), none larger than the stock code's",explosions/kSeeds,
-                  biggestExplosion,smokes/kSeeds,biggestSmoke,kMostSmokes,fires/kSeeds,biggestFire,kMostFires);
-    Check(sized,line);
-    std::snprintf(line,sizeof(line),"the lights at once: at most %d (of %d), %d big (of %d), %d bolts' (of %d, one new a frame)",
-                  peakLights,kMostLights,peakBig,kMostBigLights,peakBolt,kMostBoltLights);
-    Check(lights,line);
-    Check(inShow,"the after's fires start in its first seconds, every light is out by the show's end");
+    Check(real,"every look has a size, every light a life");
+    Check(lastFire>=0 && lastFire<kCannonEnd+kFireFor && lastLightEnd<=kAfterEnd,
+          "the after's fires start in its first seconds, every light is out by the show's end");
     Check(kSkyBackAt+static_cast<int>(kSkyBackSec*kFps)<=kCannonEnd+5*kFps,"the sky is back within 5 s of the cannon's end");
 }
-// The damage dealt (the user's 「伤害」 unchanged by the looks' budget): every bolt's share, every burst's, the main beam's and
-// its core's, a show's whole as a share of the weapon's damage, and the bursts by kind: as they were before the budget
-// (2026-10-31, the plan before LooksAt: seeds 1 .. 8).
+// The damage dealt (the user's 「伤害」 unchanged by the looks, the rune column's 2026-11-28 rework too): every bolt's
+// share, every burst's, the main beam's and its core's, a show's whole as a share of the weapon's damage, and the bursts by
+// kind: as they were before the looks were reworked (2026-10-31, the plan before LooksAt: seeds 1 .. 8).
 void DamageChecks() {
     constexpr int kBefore[8]={994,1006,994,1024,1007,1002,1013,1019};   // bolts (and as many spark bursts)
     constexpr double kShareBefore[8]={676.26,682.26,676.26,691.26,682.76,680.26,685.76,688.76};
@@ -331,7 +309,7 @@ void DamageChecks() {
         same=same && bolts==kBefore[seed-1] && sparks==bolts && blasts==148 && waves==624 &&
              std::fabs(share-kShareBefore[seed-1])<1e-3;
     }
-    Check(same,"the damage as before the looks' budget: every bolt, spark, ring blast and wave burst, their shares' sum");
+    Check(same,"the damage as before the looks' rework: every bolt, spark, ring blast and wave burst, their shares' sum");
 }
 void CircleChecks() {
     bool inCharge=true,gone=true,bounded=true,smooth=true,shownWhole=true;
@@ -343,7 +321,7 @@ void CircleChecks() {
         for(int f=c.appear;f<kAfterEnd;++f) {
             const CirclePose p=CircleAt(i,f);
             if(!p.shown) {
-                shownWhole=shownWhole && f>=kCircleCloseAt+i*kCircleStagger+kCircleClose;
+                shownWhole=shownWhole && f>=CircleGoneAt(i);
                 continue;
             }
             bounded=bounded && p.scale>0.0f && p.scale<=c.size*kPlaneReach && p.lift>=0.0f && p.lift<=c.lift+1e-3f;
@@ -353,12 +331,84 @@ void CircleChecks() {
     }
     Check(inCharge,"every circle opens out within the charge");
     Check(gone && shownWhole,"every circle is there from its frame until it has closed, and gone before the show ends");
+    bool slam=true;   // the sky circles come down with the column: whole until the slam, landing on the impact, gone then
+    for(int i=kSkyLow;i<=kSkyTop;++i) {
+        slam=slam && CircleAt(i,kSlamAt-1).lift>=kCircles[i].lift-1e-3f && CircleAt(i,kStormEnd-1).lift<kCircles[i].lift*0.1f &&
+             !CircleAt(i,kStormEnd).shown && CircleGoneAt(i)==kStormEnd;
+        for(int f=kSlamAt+1;f<kStormEnd;++f)slam=slam && CircleAt(i,f).lift<CircleAt(i,f-1).lift;
+    }
+    for(int i=0;i<kGroundCircles;++i)slam=slam && CircleAt(i,kStormEnd).shown && CircleGoneAt(i)<=kAfterEnd;
+    Check(slam,"the sky circles crash down in the slam and are gone on the impact; the ground's stay until they close");
     Check(bounded,"no circle grows past kPlaneReach of its size (the open's overshoot: its plane is clear of the ground that far) or rises past its height");
     Check(smooth,"the circles turn without jumps, the phases' paces joined");
     Check(std::fabs(SpinTime(kChargeEnd)-kChargeEnd/static_cast<float>(kFps))<1e-3f &&
           SpinTime(kStormEnd)>SpinTime(kChargeEnd),"the turn's time adds up phase by phase");
 }
 }  // namespace
+
+// The rune column (ultimate_runes.h).
+void RuneChecks() {
+    bool order=true,grows=true,apart=true;
+    for(int i=0;i<kLayers;++i) {
+        order=order && !LayerAt(i,LayerAppear(i)-1).shown && LayerAt(i,LayerAppear(i)).shown && !LayerAt(i,kStormEnd).shown;
+        if(i>0) {
+            order=order && LayerAppear(i)>LayerAppear(i-1);
+            grows=grows && LayerLift(i)>LayerLift(i-1) && LayerRadius(i)>LayerRadius(i-1) && LayerIntensity(i)>LayerIntensity(i-1);
+        }
+        for(int j=0;j<i;++j) {
+            const float* a=kLayerColor[i];const float* b=kLayerColor[j];
+            apart=apart && (a[0]!=b[0] || a[1]!=b[1] || a[2]!=b[2]) && std::fabs(kLayerSpin[i])!=std::fabs(kLayerSpin[j]) &&
+                  LayerSeed(1,i)!=LayerSeed(1,j);
+        }
+        if(i>0)apart=apart && (kLayerSpin[i]>0.0f)!=(kLayerSpin[i-1]>0.0f);
+    }
+    Check(order,"the layers stack up one after another from the ground, each there until the impact");
+    Check(grows,"each layer higher than the one below, larger and brighter");
+    Check(apart,"every layer its own colour, turn (the next the other way round) and glyphs");
+    // a new layer rises from the stack's top to its place, never below the one under it
+    bool stacks=true;
+    for(int i=1;i<kLayers;++i) {
+        const int a=LayerAppear(i);
+        stacks=stacks && std::fabs(LayerAt(i,a).lift-LayerAt(i-1,a).lift)<1e-2f;
+        for(int f=a;f<kSlamAt;++f)stacks=stacks && LayerAt(i,f).lift>=LayerAt(i-1,f).lift-1e-3f;
+    }
+    Check(stacks,"each new layer rises from the stack's top, none ever under the one below");
+    bool whole=true;
+    for(int i=0;i<kLayers;++i) {
+        const LayerPose p=LayerAt(i,kGatherAt-1);
+        whole=whole && p.shown && std::fabs(p.lift-LayerLift(i))<1e-2f && std::fabs(p.radius-LayerRadius(i))<1e-2f && p.glow>0.8f;
+    }
+    Check(whole,"the column is whole and lit before the gather");
+    bool drawn=true;
+    const float spanBefore=LayerAt(kLayers-1,kGatherAt).lift-LayerAt(0,kGatherAt).lift;
+    const float spanAfter=LayerAt(kLayers-1,kSlamAt).lift-LayerAt(0,kSlamAt).lift;
+    for(int i=0;i<kLayers;++i)
+        drawn=drawn && LayerAt(i,kSlamAt).radius<LayerAt(i,kGatherAt).radius && LayerAt(i,kSlamAt).glow>LayerAt(i,kGatherAt).glow;
+    Check(drawn && spanAfter<spanBefore*(1.0f-kGatherDraw*0.9f),"the gather draws the column together: closer, smaller, brighter");
+    bool falls=true;
+    for(int i=0;i<kLayers;++i) {
+        for(int f=kSlamAt+1;f<kStormEnd;++f)falls=falls && LayerAt(i,f).lift<LayerAt(i,f-1).lift;
+        falls=falls && LayerAt(i,kStormEnd-1).lift<LayerHeightAt(i,kSlamAt)*0.1f;
+    }
+    // accelerating: the last frame's drop larger than the first's
+    const float first=LayerAt(kLayers-1,kSlamAt).lift-LayerAt(kLayers-1,kSlamAt+1).lift;
+    const float last=LayerAt(kLayers-1,kStormEnd-2).lift-LayerAt(kLayers-1,kStormEnd-1).lift;
+    Check(falls && last>4.0f*first,"the slam takes the whole column down, accelerating, every layer landing on the impact");
+    bool axis=AxisAt(kGatherAt).shown && !AxisAt(kGatherAt-1).shown && !AxisAt(kStormEnd).shown && AxisAt(kSlamAt).from>kColumnTop;
+    Check(axis,"the axis beam through the gathering column, the slam's from the sky");
+    Check(PillarAt(kStormEnd)>0.0f && PillarAt(kStormEnd+kBeamGrow)==kPillarRadius && PillarAt(kStormEnd-1)==0.0f &&
+          PillarAt(kCannonEnd)==0.0f,"the pillar is the main beam's: from the impact, its size, gone with it");
+    Check(!ImpactAt(kStormEnd-1).shown && ImpactAt(kStormEnd).shown && ImpactAt(kStormEnd+kImpactFrames/2).radius>ImpactAt(kStormEnd+1).radius &&
+          !ImpactAt(kStormEnd+kImpactFrames).shown,"the impact's flash on the cannon's first frame, swelling and gone");
+    bool rings=true;
+    for(int w=0;w<kWaveCount;++w)
+        rings=rings && WaveRuneGlow(w,kWaves[w].at)>WaveRuneGlow(w,kWaves[w].at+WaveFrames(w)/2) &&
+              WaveRuneGlow(w,kWaves[w].at-1)==0.0f && WaveRuneGlow(w,kWaves[w].at+WaveFrames(w))==0.0f;
+    Check(rings,"a rune ring on every shock wave's front, fading as it runs out");
+    Check(SealGlow(kStormEnd-1)==0.0f && SealGlow(kStormEnd)>SealGlow(kCannonEnd) && SealGlow(kAfterEnd)==0.0f &&
+          CraterLifeAt(kStormEnd-1)==0.0f && CraterLifeAt(kStormEnd)==kCraterLife && CraterLifeAt(kAfterEnd)>kCraterHeat,
+          "the seal burnt in from the impact to the show's end; the crater made on it, outliving the show");
+}
 
 int main() {
     TimelineChecks();
@@ -371,6 +421,7 @@ int main() {
     LookChecks();
     DamageChecks();
     CircleChecks();
+    RuneChecks();
     std::printf(failures ? "\n%d FAILED\n" : "\nall passed\n",failures);
     return failures ? 1 : 0;
 }

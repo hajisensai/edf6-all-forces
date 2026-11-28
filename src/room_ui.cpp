@@ -272,6 +272,7 @@ struct State {
     Shared nativeButton{};
     const wchar_t* nativeLabel=nullptr;
     bool nativeFocused=false;
+    bool stockHidden=false;        // the stock class / weapon select entries hidden on this screen (logged once)
     Gate gate{};
     bool previewShown=false;
     roompreview::PreviewSpec previewSpec{};   // what was asked of the preview last (asked again only on a change)
@@ -443,7 +444,7 @@ void ForgetMenu() noexcept {
 void Forget() noexcept {
     ForgetMenu();
     Release(st.nativeButton);
-    st.self=nullptr;st.nativeEntry=NativeEntry{};st.nativeLabel=nullptr;st.nativeFocused=false;
+    st.self=nullptr;st.nativeEntry=NativeEntry{};st.nativeLabel=nullptr;st.nativeFocused=false;st.stockHidden=false;
     followed.store(nullptr);
     followedGone.store(false);
 }
@@ -612,6 +613,28 @@ void NativeEntryDisplay(unsigned char* self,bool shown) noexcept {
         NativeEntryVisible(self,button.object,shown && st.nativeLabel!=nullptr);
     }
 }
+// The stock class / weapon select entries (HQ ButtonGotoSelectArmy -> lyt_HUiHQSoldierSelect, the room's Button_Weapon
+// -> Request_Equipment) go once 整备's own entry is on this screen: 整备 is the one place weapons and the class are
+// picked (6 classes; the stock screens know 4). Every frame, as the native entry: the screen's own update may enable
+// them again. Split-screen 2P's ButtonGotoSelectArmy2P_1 / _2 stay: 整备 equips player 1 only. RoomLoadout turned off
+// mid-screen does not bring them back (the stock state they had is not known): the next time the screen is built it has
+// them.
+void HideStockEntries(unsigned char* self) noexcept {
+    if(!st.nativeEntry.ready)return;   // no 整备 entry here (old layouts / contracts): the stock entries are the way in
+    const wchar_t* const name=st.room ? L"Button_Weapon" : L"ButtonGotoSelectArmy";
+    Shared button=Find(self,name);
+    bool there=false;
+    __try {
+        there=button.object && button.control;
+        if(there)NativeEntryVisible(self,button.object,false);
+    } __except(EXCEPTION_EXECUTE_HANDLER){ there=false; }
+    Release(button);
+    if(!st.stockHidden) {
+        st.stockHidden=true;
+        if(there)Log("ROOMUI the stock %ls hidden: 整备 picks the weapons and the class",name);
+        else Log("ROOMUI the stock %ls not in this %s layout: nothing hidden",name,st.room ? "room" : "HQ");
+    }
+}
 // A TextField's text, font colour and shown flag (the canonical call: index by name, then the TextField at it, 0x886800).
 // No text: the empty text (what SetText gives a null one: 0x86369F), as the layout file has it.
 void SetText(unsigned char* self,int slot,const wchar_t* name,const wchar_t* text,std::uint32_t rgba=kWhite) noexcept {
@@ -641,9 +664,9 @@ void SetText(unsigned char* self,int slot,const wchar_t* name,const wchar_t* tex
     if(!done)st.written.key[slot]=~0ull;   // tried again next frame
 }
 // --- 整备 opened (armory.h) over st.menu loaded from the ini now (Opened) ---
-void OpenArmory(unsigned char* self,int tab=-1) noexcept {
+void OpenArmory(unsigned char* self,int tab=-1,bool waitInput=false) noexcept {
     Opened();
-    armoryui::Open(self,st.room,&st.menu,&IniRead,nullptr,previewOk,tab);
+    armoryui::Open(self,st.room,&st.menu,&IniRead,nullptr,previewOk,tab,waitInput);
 }
 // --- The 对战 pages as the game's dialogs (room_pvp_dialog.h pages, room_dialog.h windows) ---
 // Each frame while the 对战 pages are up: the dialog's pick taken; once the game has closed it (picked, or its own
@@ -775,11 +798,15 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
     const Plan plan=PlanFrame(hasInput,st.menu.open);
     // The toggle only opens 整备 (its own keys close it, armory_logic.h); the 对战 dialogs own every key while up.
     if(plan.step && press.toggle && !st.menu.open && !armoryui::IsOpen() && !st.armoryTake)OpenArmory(self);
-    // The world map's title bar asked 整备 at a tab (its select closed the stock way): the first frame this screen has its
-    // input again.
-    if(hasInput && !st.menu.open && !armoryui::IsOpen() && !st.armoryTake) {
+    // The world map asked 出击准备 back (its select closing the stock way over this screen): opened at once,
+    // drawn over the select while it slides away and waiting for this screen's input (armory_logic.h Arrival), so no
+    // frame of the select's windows moving or of this screen's own menu shows between the map and 整备.
+    if(!st.menu.open && !armoryui::IsOpen() && !st.armoryTake) {
         const int tab=armoryui::TakeOpenAsk();
-        if(tab>=0){OpenArmory(self,tab);Log("ROOMUI 整备 opened at tab %d from the world map",tab);}
+        if(tab>=0) {
+            OpenArmory(self,tab,!hasInput);
+            Log("ROOMUI 整备 opened at tab %d from the world map%s",tab,hasInput ? "" : " (waiting for the screen's input)");
+        }
     }
     st.armoryTake=armoryui::Frame(self,hasInput,down.toggle);
     // Open the next screen only after the closing input is released; otherwise the same Esc also closes the map.
@@ -794,6 +821,7 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
     const bool entryShown=!st.menu.open && !armoryui::IsOpen() && !st.armoryTake;
     NativeEntryInput(st.nativeEntry,entryShown && hasInput && !st.gate.latched && Foreground());
     NativeEntryDisplay(self,entryShown);
+    HideStockEntries(self);
     std::uint64_t result;
     if(take && ctx) {
         alignas(16) unsigned char copy[kCtxSize];

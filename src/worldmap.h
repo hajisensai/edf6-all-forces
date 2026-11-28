@@ -8,6 +8,7 @@
 // place's panel (right, over the window skins' empty frame), choosing by left / right, pins and panel lines
 // (docs/plan-2026-11-10-worldmap.md §5). Further overlays can draw and read input through the two hooks below.
 #include "ui_gpu.h"
+#include <cstddef>
 #include "worldmap_logic.h"
 
 namespace crew {
@@ -41,6 +42,11 @@ using UpdateHook=bool(*)(const Frame& frame,bool input,float dt,void* user);
 // Set once (at load, before any select opens); null: none.
 void SetDrawHook(DrawHook hook,void* user) noexcept;
 void SetUpdateHook(UpdateHook hook,void* user) noexcept;
+
+// UI thread, read only: the mission 出击 starts now, as the select opens on it (GameStatus +0x48, the last picked;
+// docs/worldmap-select-re.md §4): its title, its place's name (empty: no place known) and the difficulty (+0x4C,
+// mission_list_logic.h DifficultyName; -1 not readable). False (all empty): no mission row readable now.
+bool NextMission(wchar_t* title,std::size_t titleCap,wchar_t* place,std::size_t placeCap,int* difficulty) noexcept;
 
 }  // namespace worldmapui
 }  // namespace crew

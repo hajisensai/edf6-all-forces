@@ -10,6 +10,7 @@
 //     (player_slots.h). The UI thread only, where the stock weapon select writes them (docs/armory-re.md §4).
 // Every call: the UI thread (room_ui.cpp's screen frames, through armory.cpp).
 #pragma once
+#include "armory_edit.h"
 #include "armory_logic.h"
 #include "loadout_preset.h"
 #include <cstddef>
@@ -33,5 +34,17 @@ int MissionPreset(const wchar_t* key) noexcept;
 bool RememberMission(const wchar_t* key,int index,wchar_t* why,std::size_t cap) noexcept;
 // The player's class and every slot's weapon now, by row name. False: no game status or weapon table yet.
 bool ReadPlayer(preset::Player* out) noexcept;
+
+// src/armory_edit.h's one save rule at run time.
+// What is in force now: the ini's support keys, the player (cls -1 when it cannot be read yet) and the current preset.
+// False (*why set): the ini could not be read.
+bool Capture(armory::edit::Snapshot* out,wchar_t* why,std::size_t cap) noexcept;
+// `to` written back (an undo): its support keys, its player and its current preset, all or nothing exactly as a preset
+// switch (the same writer: one SaveSupportLoadouts, the book, GameStatus; a later step failing undoes the earlier ones).
+bool Restore(const armory::edit::Snapshot& to,wchar_t* why,std::size_t cap) noexcept;
+// The current preset does not hold `now` (armory_edit.h Holds, the preset's weapons as the game can apply them: names
+// not in the weapon table, not owned or of a category their slot does not take are left out). False with no current
+// preset.
+bool Modified(const armory::edit::Snapshot& now) noexcept;
 
 }  // namespace crew::armorypresets

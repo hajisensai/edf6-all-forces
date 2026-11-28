@@ -98,8 +98,25 @@ namespace crew {
 //      Role::arsenal: its CarrierSpec's twelve drone places in pairs, eighty launches) and every carrier's drone table
 //      has twelve places (kCarrierDrones; the support drone transaction's slot). An older build would read another
 //      catalog id and another body index, and refuse the Arsenal Bird's places past six.
+//  29 (2026-11-28): the two new soldier classes (docs/plan-2026-11-28-new-classes-impl.md: 4 Vehicler, 5 Rune Blade)
+//      travel as themselves in every member's MissionSync record (0x78E9A0 packs GameStatus+0x6E90 as an int, 0x78D0E0
+//      forwards and 0x790600 unpacks it unchecked; docs/newclass-re/online.md). Every machine builds them from its own
+//      SoldierInit 4 / 5, its factories and its name-tag table: an older build has none of them and would read the
+//      record's class past the game's four. And every member needs EDF6Coop 2.10.0 (coop_attr.h kRoomCoop*), whose
+//      loadout guard and armor copy know six classes.
+//  30 (2026-11-28): the new classes as support soldiers (support_call.h SupportWeapon::zwVehicler / zwRuneBlade, 17
+//      kinds): the room loadout packs 5 bits a soldier (it was 4) and the preload set's words moved (preload_set_logic.h
+//      soldier0+16, zwVehicle0=96). An older build would read every packed loadout and preload word wrong.
+//  31 (2026-11-28): 准备 in the room (docs/plan-2026-11-28-armory-redesign.md 阶段 5): every member publishes EDF6X_VCRDY
+//      (room_sync_logic.h kKeyArmed) and the host's start waits for every guest's. An older build publishes none: its
+//      guest would hold every start of the room for good.
+//  32 (2026-11-28): the black hole call (src/blackhole.cpp): the map's strikes gained it after the ultimate (calls.STRIKES,
+//      catalog id after the airdrops), its show travels on the channel BHOL (blackhole_net_protocol.h) and its keeps as
+//      StateStream::blackholeKeep. An older build would read the black hole's catalog id as nothing and play no show.
+//      Its pulls move corpses and vehicles too: GRVT / FGUN version 5 (gravity_net_protocol.h), a radial's mask byte;
+//      an older build would pull the enemies alone.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=28;  // the Arsenal Bird in one airframe: no missile sortie, bodies moved up
+constexpr std::int64_t kAllForcesRoomProtocol=32;  // the black hole call (channel BHOL)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

@@ -194,5 +194,17 @@ bool RoomSyncStartHeldLine(wchar_t* out,std::size_t n) noexcept {
     return true;
 }
 void RoomSyncNudge() noexcept { engine.Nudge(); }
+void SetRoomArmed(bool armed) noexcept {
+    if(armed==engine.Armed())return;
+    engine.SetArmed(armed);
+    engine.Nudge();   // published on the next frame's tick, not up to a second later
+    Log("ROOMSYNC 准备 %s",armed ? "on" : "off");
+}
+bool RoomArmed() noexcept { return engine.Armed(); }
+void SetRoomClass(int cls) noexcept { engine.SetClass(cls); }
+int RoomMembers(RoomMember* out,int capacity,bool* go) noexcept {
+    if(go)*go=engine.Hold()==StartHold::go;
+    return engine.Members(out,capacity);
+}
 int RoomSyncLines(SyncLine* out,int capacity) noexcept { return engine.Lines(out,capacity,hudtext::InUse()); }
 }  // namespace crew::roomsync

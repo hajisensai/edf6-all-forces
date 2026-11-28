@@ -233,7 +233,7 @@ bool BuildClone(Clone& c,DtorFn dtor,UpdateFn update,MessageFn message) noexcept
         return false;
     }
     const void* const* vt=reinterpret_cast<const void* const*>(image+c.vtable);
-    if(c.slots>64 || !Readable(vt-1,sizeof(void*)*static_cast<std::size_t>(c.slots+1))) { Log("EDF41CLASS the %s vtable is not readable",c.tag); return false; }
+    if(c.slots>kMostSlots || !Readable(vt-1,sizeof(void*)*static_cast<std::size_t>(c.slots+1))) { Log("EDF41CLASS the %s vtable is not readable",c.tag); return false; }
     c.block[0]=const_cast<void*>(vt[-1]);
     for(int i=0;i<c.slots;++i) {
         void* const stock=image+c.rvas[i];
@@ -242,7 +242,7 @@ bool BuildClone(Clone& c,DtorFn dtor,UpdateFn update,MessageFn message) noexcept
         c.orig[i]=stock;
     }
     constexpr std::size_t kStub=32;
-    unsigned char code[64*kStub];
+    unsigned char code[kMostSlots*kStub];
     std::memset(code,0xCC,sizeof(code));
     for(int i=0;i<c.slots;++i) {
         unsigned char* s=code+static_cast<std::size_t>(i)*kStub;
@@ -381,7 +381,9 @@ float Random01(std::uint64_t& state) noexcept {
 
 // ---- bullets ----------------------------------------------------------------------------------------------------
 namespace { void FillRawCue(unsigned char* preset,const wchar_t* cue,const SeParams& p) noexcept; }
-bool Fire(void* owner,const float* matrix,const Bullet& b) noexcept {
+bool Fire(void* owner,const float* matrix,const Bullet& b) noexcept { return FireMade(owner,matrix,b,nullptr); }
+bool FireMade(void* owner,const float* matrix,const Bullet& b,void** made) noexcept {
+    if(made)*made=nullptr;
     void* mgr=Manager();
     void* factory=mgr ? reinterpret_cast<GetFactoryFn>(image+kFactoryByName)(mgr,b.factory) : nullptr;
     if(!factory) { Fail("a bullet class EDF6 does not register"); return false; }
@@ -419,7 +421,8 @@ bool Fire(void* owner,const float* matrix,const Bullet& b) noexcept {
     std::memcpy(param+0x1A0,&s,4);
     alignas(16) float m[16];
     std::memcpy(m,matrix,sizeof(m));
-    reinterpret_cast<SpawnFn>(image+kSpawn)(mgr,m,factory,param);
+    void* object=reinterpret_cast<SpawnFn>(image+kSpawn)(mgr,m,factory,param);   // the bullet (null: deleted at once)
+    if(made)*made=object;
     reinterpret_cast<ParamDtorFn>(image+kParamDtor)(param);
     return true;
 }
@@ -934,19 +937,83 @@ void Quake(const float* pos,float strength,float radius) noexcept {
     reinterpret_cast<void(__fastcall*)(void*,const float*,float,float,int)>(image+kQuake)(egu,p,strength,radius,1);
 }
 
-bool Blast(void* owner,const float* pos,float radius,float damage) noexcept {
-    Bullet b;
+namespace {
+// Blast's bullet: GrenadeBullet01, still (speed not 0, so its heading stays a direction), 1 frame of life, custom #0 = 1.
+void BlastBullet(const float* pos,float radius,float damage,Bullet& b,float* m) noexcept {
     b.factory=L"GrenadeBullet01";
-    b.speed=0.001f;   // still; not 0, so its heading stays a direction
+    b.speed=0.001f;
     b.life=1;
     b.damage=damage>0.0f ? damage : 0.0f;
     b.explosion=radius;
     b.size=1.0f;
     b.custom=kGrenadeCustom;
     const float dir[3]={0.0f,-1.0f,0.0f};
-    float m[16];
     AimMatrix(pos,dir,m);
+}
+}  // namespace
+bool Blast(void* owner,const float* pos,float radius,float damage) noexcept {
+    Bullet b;
+    float m[16];
+    BlastBullet(pos,radius,damage,b,m);
     return Fire(owner,m,b);
+}
+
+// ---- the quiet blast (docs/newclass-re/runeblade-fx-re.md 4): Blast without its stock explosion --------------------------
+// GrenadeBullet01's update (vtable 0x17A17E0 slot 5, 0x264AB0), once its core is dead (+0x140+0xAF4 bit 0x1) and it was to
+// explode when its life ends (bits 0x22), draws EffectGenUtil::Explosion 0x2E5ED0 at 0x264BD9 (rcx: the EffectGenUtil,
+// rdx: the bullet +0xCC0, its position; r8: +0xCD0; xmm3: +0xB60 / 5) and plays its sound at 0x264BEF (blastsound.cpp:
+// silent for Blast's default preset). The area damage is the core's own (0x236427, its radius +0x788), before and apart
+// from this: redirecting the call drops the fireball, its shake, scorch mark and light only. A quiet blast's bullet (the
+// object 0x1194280 returned) is kept here a while; the redirect skips the draw for it and calls the stock one for any other.
+namespace {
+constexpr std::size_t kGrenadeExplodeCall=0x264BD9,kGrenadeBulletPos=0xCC0;
+constexpr int kQuietSlots=64;
+constexpr std::uint64_t kQuietMs=1000;   // a 1-frame bullet dies in a frame or two; an entry older than this is stale
+std::atomic<std::uintptr_t> quietBullet[kQuietSlots];
+std::atomic<std::uint64_t> quietSince[kQuietSlots];
+std::atomic<unsigned> quietNext{0};
+std::atomic<bool> quietIn{false};
+using ExplosionFn=void(__fastcall*)(void*,const float*,const float*,float,float,const float*,float);
+// Bullets may update off the game thread: the slots are atomics, an entry taken once (compare-exchange).
+void __fastcall GrenadeExplosion(void* egu,const float* pos,const float* dir,float size,float shake,const float* color,
+                                 float light) noexcept {
+    std::uintptr_t bullet=reinterpret_cast<std::uintptr_t>(pos)-kGrenadeBulletPos;
+    const std::uint64_t now=GetTickCount64();
+    for(int i=0;i<kQuietSlots;++i) {
+        if(quietBullet[i].load(std::memory_order_acquire)!=bullet)continue;
+        const bool fresh=now-quietSince[i].load(std::memory_order_relaxed)<kQuietMs;
+        std::uintptr_t expected=bullet;
+        if(quietBullet[i].compare_exchange_strong(expected,0) && fresh)return;
+    }
+    reinterpret_cast<ExplosionFn>(image+kExplosion)(egu,pos,dir,size,shake,color,light);
+}
+}  // namespace
+
+bool InstallQuietBlasts() noexcept {
+    if(quietIn.load())return true;
+    bool changed=false;
+    if(!RedirectCall(image+kGrenadeExplodeCall,image+kExplosion,reinterpret_cast<void*>(&GrenadeExplosion),changed)) {
+        Log("EDF41CLASS GrenadeBullet01's explosion call (EDF.dll+0x%zX) is not what this was written for: no quiet blasts",
+            kGrenadeExplodeCall);
+        return false;
+    }
+    quietIn=true;
+    return true;
+}
+
+bool QuietBlast(void* owner,const float* pos,float radius,float damage) noexcept {
+    if(!quietIn.load())return false;
+    Bullet b;
+    float m[16];
+    BlastBullet(pos,radius,damage,b,m);
+    void* made=nullptr;
+    if(!FireMade(owner,m,b,&made))return false;
+    if(made) {
+        const int i=static_cast<int>(quietNext.fetch_add(1)%kQuietSlots);
+        quietSince[i].store(GetTickCount64(),std::memory_order_relaxed);
+        quietBullet[i].store(reinterpret_cast<std::uintptr_t>(made),std::memory_order_release);
+    }
+    return true;
 }
 // ---- more EDF6 primitives (the 401 mothership; PRIMITIVES.md 1c, 7 and docs/view-distance-re.md) --------------------------
 namespace {

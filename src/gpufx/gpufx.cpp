@@ -4,6 +4,7 @@
 #include "gpufx_glow.h"
 #include "gpufx_gpu.h"
 #include "gpufx_layers.h"
+#include "gpufx_shapes.h"
 #include "gpufx_sim.h"
 #include "../edf_layout.h"
 #include "../config.h"
@@ -121,6 +122,7 @@ unsigned observedFormat=0;
 std::vector<Instance> renderOwn;
 std::vector<std::uint32_t> renderOwnIds;
 std::vector<Instance> renderGlow;
+std::vector<ShapePrim> renderShapes;   // the shapes (gpufx_shapes.h) published for this frame
 std::vector<std::uint32_t> renderGlowIds;
 std::vector<float> glowScratch;
 unsigned lastTargetPixels=0;   // the last drawn view's viewport (the fill budget in screens)
@@ -1249,6 +1251,7 @@ void PublishOptions() noexcept {
     optTrails.store(c.enabled && c.gpuFx && c.gpuFxTrails && trailsInstalled,std::memory_order_relaxed);
     optProbe.store(c.gpuFxProbe,std::memory_order_relaxed);
     optTest.store(c.gpuFxTest,std::memory_order_relaxed);
+    shapes::SetEnabled(c.enabled && c.gpuFx);
 }
 
 // ---- the layered emitters (gpufx_layers.h) ----
@@ -1469,7 +1472,7 @@ ULONGLONG stressAt=0;
 void StressStrike(ULONGLONG now) noexcept {
     stressAt=now+6000;++stressFired;
     int strike=-1;
-    for(int i=0;i<SupportStrikeCount();++i)if(SupportStrikeBarrage(i)<0)strike=i;
+    for(int i=0;i<SupportStrikeCount();++i)if(SupportStrikeUltimate(i))strike=i;
     const float at[3]{anchor[0]+(anchor[0]-anchorFrom[0])*1.4f,ground,anchor[2]+(anchor[2]-anchorFrom[2])*1.4f};
     wchar_t note[128];
     const bool ok=strike>=0 && SupportStrikeAt(strike,at,note,_countof(note));
@@ -1764,6 +1767,12 @@ void TickNative() noexcept {
             std::memcpy(anchorShared,anchor,sizeof(anchor));
             ReleaseSRWLockExclusive(&publishLock);
             anchorReady.store(true,std::memory_order_release);
+            // GpuFxTest 1 / 2: the shapes' gallery (gpufx_shapes.cpp SpawnGallery), 20 m past the anchor, on the ground.
+            if(optTest.load(std::memory_order_relaxed)<=2) {
+                const float at[3]{anchor[0]+(anchor[0]-anchorFrom[0])*0.8f,ground,anchor[2]+(anchor[2]-anchorFrom[2])*0.8f};
+                shapes::SpawnGallery(at,right);
+                Log("GPUFX test shapes gallery at %.1f %.1f %.1f: %d shapes",at[0],at[1],at[2],shapes::LiveCount());
+            }
         }
         if(anchored && dt>0.0f) {
             // The puff column (8 m to the right of the air card): 12 puffs a second rising and widening.
@@ -1780,6 +1789,7 @@ void TickNative() noexcept {
     pool->SetWind(1.5f,0.0f,0.5f);
     if(optLayers.load(std::memory_order_relaxed))SpawnLayers();
     if(dt>0.0f)pool->Step(dt);
+    shapes::Step(dt);   // also at dt 0: a shape spawned this frame is published (drawn) at its age 0
     if(staging.size()!=static_cast<std::size_t>(kBudget)){staging.resize(kBudget);stagingIds.resize(kBudget);}
     const int n=pool->Build(staging.data(),kBudget,kFlipFrames,stagingIds.data());
     poolDropped.store(pool->Dropped(),std::memory_order_relaxed);
@@ -1942,6 +1952,7 @@ void Reset() noexcept {
     publishedGlow.clear();publishedGlowIds.clear();
     ReleaseSRWLockExclusive(&publishLock);
     glowCache.Clear();
+    shapes::Clear();
     probeReset.store(true,std::memory_order_release);
 }
 
@@ -2069,6 +2080,12 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             if(nb.geom>=0 && static_cast<std::size_t>(nb.geom)<efsGeoms.size())std::memcpy(b.efsFetch,efsGeoms[nb.geom].strip,sizeof(b.efsFetch));
             batches.push_back(b);
         }
+        // The shapes last: over the stock and our cards (a dark core covers them, its lens bends them).
+        shapes::Take(renderShapes);
+        if(!renderShapes.empty()) {
+            Batch b{};b.kind=Kind::shape;b.shapes=renderShapes.data();b.count=static_cast<int>(renderShapes.size());b.sorted=true;
+            batches.push_back(b);
+        }
         Stats st{};
         bool drew=false;
         vp.profile=optProbe.load(std::memory_order_relaxed);
@@ -2095,6 +2112,8 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             "not drawn: %u dead (trail fading), %u unlit (coasting)",
             glowSeen.load(std::memory_order_relaxed),glowKept.load(std::memory_order_relaxed),static_cast<int>(renderGlow.size()),
             glowDead.load(std::memory_order_relaxed),glowUnlit.load(std::memory_order_relaxed));
+        Log("GPUFX   shapes: %d live, %d primitives published, %d drawn this view (ours bucket), lens %s",shapes::LiveCount(),
+            static_cast<int>(renderShapes.size()),st.shapesDrawn,st.sceneColor ? "bends the scene colour" : "approximated or none");
         {
             const double screen=st.viewport[2]>0.0f ? static_cast<double>(st.viewport[2])*st.viewport[3] : 3840.0*2160.0;
             Log("GPUFX   ours px by bucket (screens): ours %.2f, stock %.2f, lit 0xC08 %.2f, lit 0xA40 %.2f, efs %.2f, trails %.2f",
