@@ -98,10 +98,14 @@ bool Throw(const Target& t,const float* dir,float baseSpeed,const float* carry,c
 // (gravity_logic.h kMostLiftKg) is followed: it was never moved, so it hits nothing.
 void Track(const Target& t,const unsigned char* by,bool held,float scale=1.0f) noexcept;
 void Untrack(const Target& t) noexcept;
-// Every enemy of `by`'s side within `radius` of `centre` given `speed` m/s along the line from the centre (negative: toward
-// it, a pull), less with the distance (none at the edge), and (`track`) followed for `by`. How many were moved. This
-// machine's copies alone: online use gravity::net::Radial (every machine moves its copies, the damage dealt here only).
-int Radial(const float* centre,float radius,float speed,const unsigned char* by,float scale=1.0f,bool track=true) noexcept;
+// What `mask` names (gravity_logic.h kRadial*: by default the enemies of `by`'s side alone) within `radius` of `centre` given
+// `speed` m/s along the line from the centre (negative: toward it, a pull), less with the distance (none at the edge), and
+// (`track`) followed for `by`. The nearest kMostRadial at most; nothing past kMostLiftKg. How many were moved. The corpses
+// and vehicles come from the team manager's sets (docs/gravity-re.md §13). This machine's copies alone: online use
+// gravity::net::Radial (every machine moves its copies with the same mask, the damage dealt here only).
+constexpr int kMostRadial=64;
+int Radial(const float* centre,float radius,float speed,const unsigned char* by,float scale=1.0f,bool track=true,
+           unsigned char mask=::gravmath::kRadialEnemies) noexcept;
 }  // namespace crew::gravity
 
 namespace crew {

@@ -25,6 +25,7 @@
 #include "bay_rounds.h"
 #include "plugin_body.h"
 #include "heli.h"
+#include "edf/world_tables.h"
 
 namespace crew::gravity {
 namespace {
@@ -598,14 +599,119 @@ void Untrack(const Target& t) noexcept {
     if(Followed* f=Find(t))*f=Followed{};
 }
 
-int Radial(const float* centre,float radius,float speed,const unsigned char* by,float scale,bool track) noexcept {
-    if(!centre || !by || !(radius>0.0f) || !Ready())return 0;
-    NearScan s{centre,radius,{},0};
-    __try { VisitEnemiesOf(At<std::int32_t>(by,kTeam),&SeeNear,&s); } __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+namespace {
+// ---- what a radial moves (Radial; gravity_logic.h kRadial*) ----
+// The candidates, the nearest kMostRadial (gravity_logic.h RadialSlot), one entry an object (an enemy's nearest lock point).
+struct RadialScan { const float* centre; float reach; const void* found[kMostRadial]; float dist[kMostRadial]; int count; };
+float RadialDist(const RadialScan& s,const float* at) noexcept {
+    const float d[3]={at[0]-s.centre[0],at[1]-s.centre[1],at[2]-s.centre[2]};
+    return ::gravmath::Len(d);
+}
+void RadialAdd(RadialScan& s,const void* object,float len) noexcept {
+    for(int i=0;i<s.count;++i)if(s.found[i]==object){if(len<s.dist[i])s.dist[i]=len;return;}
+    const int slot=::gravmath::RadialSlot(s.dist,s.count,kMostRadial,len);
+    if(slot<0)return;
+    s.found[slot]=object;s.dist[slot]=len;
+    if(slot==s.count)++s.count;
+}
+void SeeRadial(void* ctx,const void* object,const float* lock) noexcept {
+    auto& s=*static_cast<RadialScan*>(ctx);
+    if(!lock)return;
+    const float len=RadialDist(s,lock);
+    if(len<=s.reach)RadialAdd(s,object,len);
+}
+
+// The team manager (*(EDF+0x20B2978), docs/gravity-re.md §13): its rows (+0x38, 0x38 a team), each an MSVC std::set of the
+// team's objects (head at +0, node: left +0, parent +8, right +0x10, isnil +0x19, the object +0x20), the team count at
+// row+0x28, under the CRITICAL_SECTION at manager+8 (EnterCriticalSection, as the game's own walks 0x5E11D0 / 0x5E13E0
+// take it). A dead object stays in its set until it is deleted (0x5E13E0 skips +0x2E8 to count the living).
+constexpr std::size_t kTeamLock=0x8,kTeamCount=0x28,kSetLeft=0x0,kSetParent=0x8,kSetRight=0x10,kSetIsNil=0x19,kSetObject=0x20;
+constexpr unsigned kMostSetNodes=1u<<16;   // nodes a set's walk follows at most (a set changed under it would not end)
+constexpr float kWalkPad=30.0f;  // m past the reach an object's origin (+0x90) may be and still be a candidate (its bodies decide)
+
+// A live rider aboard vehicle `v` who is not an enemy of the side whose row `relation` is (a friend, the caller himself).
+bool FriendAboard(const unsigned char* v,const std::int32_t* relation) noexcept {
+    const unsigned n=SeatCount(v);
+    for(unsigned i=0;i<n && i<16;++i) {
+        const auto r=At<const unsigned char*>(SeatAt(const_cast<unsigned char*>(v),i),edf::kSeatRider);
+        if(!r || !Readable(r,kTeam+4) || r[kDead])continue;
+        const std::int32_t t=At<std::int32_t>(r,kTeam);
+        if(t<0 || t>=::enemypoints::kMaxTeam || relation[t]!=::enemypoints::kEnemyRelation)return true;
+    }
+    return false;
+}
+void RadialWalkObject(RadialScan& s,const unsigned char* o,unsigned char mask,const std::int32_t* relation) noexcept {
+    if(!o || !Readable(o,0x320))return;
+    const float len=RadialDist(s,reinterpret_cast<const float*>(o+kPosition));
+    if(!(len<=s.reach+kWalkPad))return;
+    for(int i=0;i<s.count;++i)if(s.found[i]==o)return;   // an enemy already, by its lock point
+    ::gravmath::RadialSeen seen;
+    seen.vehicle=IsA(o,kTdVehicle);
+    seen.dead=o[kDead]!=0;
+    seen.player=!seen.vehicle && IsA(o,kTdHuman) && edf::IsAnyPlayer(o);
+    seen.friendAboard=seen.vehicle && FriendAboard(o,relation);
+    if(!::gravmath::RadialWalkTakes(mask,seen))return;
+    RadialAdd(s,o,len<s.reach ? len : s.reach);   // ranked by its origin (one past the reach within the pad: at the edge)
+}
+bool RadialWalkSets(RadialScan& s,const unsigned char* manager,std::int32_t team,unsigned char mask,
+                    const std::int32_t* relation) noexcept {
+    __try {
+        const auto rows=At<const unsigned char*>(manager,edf::kTeamRows);
+        if(!rows)return false;
+        const std::uint64_t teams=At<std::uint64_t>(rows+static_cast<std::size_t>(team)*edf::kTeamStride,kTeamCount);
+        for(std::uint64_t t=0;t<teams && t<static_cast<std::uint64_t>(::enemypoints::kMaxTeam);++t) {
+            const auto head=At<const unsigned char*>(rows+static_cast<std::size_t>(t)*edf::kTeamStride,0);
+            if(!head)continue;
+            const unsigned char* n=At<const unsigned char*>(head,kSetLeft);
+            for(unsigned k=0;n && n!=head && k<kMostSetNodes;++k) {
+                RadialWalkObject(s,At<const unsigned char*>(n,kSetObject),mask,relation);
+                // the in-order successor (0x5E1464..0x5E14AD)
+                const auto right=At<const unsigned char*>(n,kSetRight);
+                if(!At<std::uint8_t>(right,kSetIsNil)) {
+                    n=right;
+                    for(auto l=At<const unsigned char*>(n,kSetLeft);!At<std::uint8_t>(l,kSetIsNil);l=At<const unsigned char*>(n,kSetLeft))n=l;
+                } else {
+                    auto p=At<const unsigned char*>(n,kSetParent);
+                    while(!At<std::uint8_t>(p,kSetIsNil) && n==At<const unsigned char*>(p,kSetRight)){n=p;p=At<const unsigned char*>(p,kSetParent);}
+                    n=p;
+                }
+            }
+        }
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+// The corpses and vehicles `mask` asks for, every team's, into `s`: the team manager's lock held for the walk alone (the
+// targets are made after it, their bodies read outside it).
+bool RadialWalk(RadialScan& s,std::int32_t team,unsigned char mask) noexcept {
+    const std::int32_t* relation=nullptr;
+    unsigned char* manager=nullptr;
+    __try {
+        relation=edf::Relations(image,team);
+        manager=At<unsigned char*>(image,edf::kTeamManager);
+        if(!relation || !manager || !Readable(manager,edf::kTeamRows+8))return false;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    auto* const lock=reinterpret_cast<CRITICAL_SECTION*>(manager+kTeamLock);
+    EnterCriticalSection(lock);
+    const bool walked=RadialWalkSets(s,manager,team,mask,relation);
+    LeaveCriticalSection(lock);
+    return walked;
+}
+}  // namespace
+
+int Radial(const float* centre,float radius,float speed,const unsigned char* by,float scale,bool track,unsigned char mask) noexcept {
+    if(!centre || !by || !(radius>0.0f) || !::gravmath::RadialMaskOk(mask) || !Ready())return 0;
+    RadialScan s{centre,radius,{},{},0};
+    std::int32_t team=0;
+    __try { team=At<std::int32_t>(by,kTeam); } __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+    if((mask&::gravmath::kRadialEnemies)!=0) {
+        __try { VisitEnemiesOf(team,&SeeRadial,&s); } __except(EXCEPTION_EXECUTE_HANDLER){return 0;}
+    }
+    if(::gravmath::RadialWalksTeams(mask) && !RadialWalk(s,team,mask) && Cfg().debug)
+        Log("GRAVITY radial: the team sets not readable (its corpses and vehicles not moved)");
     int moved=0;
     for(int i=0;i<s.count;++i) {
         Target t;
-        if(!TargetOf(s.found[i].object,kNoBody,&t) || !(::gravmath::HoldCap(t.kg)>0.0f))continue;
+        if(!TargetOf(s.found[i],kNoBody,&t) || !(::gravmath::HoldCap(t.kg)>0.0f))continue;
         float at[3];
         if(!Position(t,at))continue;
         float d[3]={at[0]-centre[0],at[1]-centre[1],at[2]-centre[2]};

@@ -7087,6 +7087,14 @@
    ],
    "scripts": []
   },
+  "runeblade_beacon": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "runeblade_fx": {
    "labels": [
     "plugin-core",

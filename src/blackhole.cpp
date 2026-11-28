@@ -193,7 +193,7 @@ void StreaksFrame(Show& s,int f) noexcept {
 bool Acts(const Show& s) noexcept { return !s.remote && s.live && s.by; }
 void Pull(Show& s,int f) noexcept {
     if(!Acts(s))return;
-    s.moved+=gravity::net::Radial(s.core,kReach,PullSpeed(f),s.by,1.0f);   // its caller live (CheckCaller, this frame)
+    s.moved+=gravity::net::Radial(s.core,kReach,PullSpeed(f),s.by,1.0f,kPulls);   // its caller live (CheckCaller, this frame)
     ++s.pulses;
 }
 // Crush `f`'s blast points: kCrushBlasts in the core's lower part (the frame's own seeded stream), the same on every machine.
@@ -226,7 +226,7 @@ void BurstDamage(Show& s) noexcept {
         edf41c::Explosion(s.core,kUp,kBurstRadius*0.5f);
         return;
     }
-    s.moved+=gravity::net::Radial(s.core,kFlingReach,kFlingSpeed,s.by,1.0f);
+    s.moved+=gravity::net::Radial(s.core,kFlingReach,kFlingSpeed,s.by,1.0f,kPulls);
     const bool fired=edf41c::Blast(const_cast<unsigned char*>(s.by),s.core,kBurstRadius,blackhole::BurstDamage(s.damage));
     if(!fired){++s.blastsLost;edf41c::Explosion(s.core,kUp,kBurstRadius*0.5f);}
 }

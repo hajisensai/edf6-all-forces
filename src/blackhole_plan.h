@@ -4,7 +4,8 @@
 // the end); none of that mod's code or files is used.
 // Timeline, in logic frames (60 a second):
 //   open     0 .. kOpenEnd       the circle draws itself, the core grows over the point (kHover m over the ground)
-//   pull     kOpenEnd .. kPullEnd every kPullGap frames everything of the caller's enemies within kReach is pulled toward
+//   pull     kOpenEnd .. kPullEnd every kPullGap frames everything within kReach (kPulls: the caller's enemies, any
+//                                corpse, any vehicle no friend rides; nothing past gravity_logic.h kMostLiftKg) is pulled toward
 //                                the core (gravity::net::Radial, speed PullSpeed: negative); every kCrushGap frames what is
 //                                in the core (kCore) is crushed (a blast, its share of the damage: CrushDamage)
 //   collapse kPullEnd .. kBurstAt the core shrinks to a point, the pull at its strongest
@@ -15,6 +16,7 @@
 // Several shows at once: Table (each its key {origin, serial}), and PlanTick / StartFrame / Behind / EndSeek for the frames
 // a tick plays (a hitch played out, a late join sought to: the one-off events of the frames between dropped).
 #pragma once
+#include "gravity_logic.h"
 #include <cmath>
 #include <cstdint>
 
@@ -26,6 +28,9 @@ constexpr int kBurstAt=kPullEnd+36;    // 0.6 s of collapse
 constexpr int kAfterEnd=kBurstAt+120;  // 2 s of after
 constexpr float kHover=16.0f;       // m: the core over the ground under the target
 constexpr float kReach=70.0f;       // m: the pull's reach round the core (gravity_net_protocol.h kMostRadial 200)
+// What the pulls and the fling move (gravity_logic.h kRadial*): everything in range as Small Magic's singularity does, the
+// caller's enemies, the corpses and the vehicles no friend rides (the maintainer, 2026-11-28); never a live friend on foot.
+constexpr unsigned char kPulls=::gravmath::kRadialEnemies|::gravmath::kRadialCorpses|::gravmath::kRadialVehicles;
 constexpr float kCore=18.0f;        // m: what is crushed round the core (its sphere reaches the ground under it: buildings there too)
 constexpr float kCoreLook=7.0f;     // m: the black core's drawn radius at its full
 constexpr float kDiskOuter=26.0f;   // m: the accretion disc's outer edge at its full

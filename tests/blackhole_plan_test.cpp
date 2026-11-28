@@ -52,6 +52,7 @@ void TimelineChecks() {
     Check(kReach<=gravity_net::kMostRadial && kFlingReach<=gravity_net::kMostRadial,"the reaches within GRVT's radial");
     Check(-kPullMost*1.5f<=gravity_net::kMostRadialSpeed && kFlingSpeed<=gravity_net::kMostRadialSpeed,"the speeds within GRVT's radial");
     Check(kCore>kHover,"the crush round the core reaches the ground under it (buildings there)");
+    Check(kPulls==gravmath::kRadialAll && gravmath::RadialMaskOk(kPulls),"it pulls the enemies, the corpses and the vehicles");
 }
 
 void SeedChecks() {

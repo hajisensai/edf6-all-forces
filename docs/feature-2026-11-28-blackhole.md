@@ -24,6 +24,6 @@
 
 ## 已知限制
 
-- `gravity::net::Radial` 只遍历呼叫者的敌对队伍（`VisitEnemiesOf`），所以尸体、车辆、友军都不会被吸。
+- 吸引和爆发用 `kPulls`（`gravity_logic.h` 的 `kRadialEnemies|kRadialCorpses|kRadialVehicles`）：呼叫者的敌人、所有尸体、没有友方乘员的载具都会被吸；活着的友军、玩家（活的或尸体）、友方坐着的载具不吸；超过 `kMostLiftKg` 的不动。尸体和载具来自队伍管理器的集合（`docs/gravity-re.md` §13），一次最多 `kMostRadial`=64 个、取最近的。GRVT 升到 v5，`radial` 带掩码，各机器吸同样的种类。
 - 支援栏里黑洞用的是卫星图标。
 - 没有在实机上测过：吸引手感、挤压伤害、建筑倒塌（包括别的机器上是否同步倒塌）、gpufx 外观、联机回放和晚进房。
