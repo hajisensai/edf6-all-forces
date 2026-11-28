@@ -1,5 +1,6 @@
 // src/worldmap_logic.h: the world map's table, projection, view, routes, marker fan and picking (offline).
 #include "../src/worldmap_logic.h"
+#include "../src/mission_list_logic.h"
 
 #include <cmath>
 #include <cstdio>
@@ -517,6 +518,130 @@ void Sliding() {
     Expect(!MapInPlace(SelectCover::armory,true,Motion::leaving),"整备 over a leaving select: the map is not on");
 }
 
+// The left mission list (src/mission_list_logic.h): packs, filters, search, chapters, sections, the cursor, scrolling,
+// typing, the layout.
+void MissionList() {
+    namespace ml=worldmap::list;
+    using ml::Pack;
+    using ml::Filter;
+    Expect(ml::PackOf(L"EDF6/M001")==Pack::main && ml::PackOf(L"edf6_dlc/M203")==Pack::main &&
+           ml::PackOf(L"EDF6/EDF6TR_RANGE")==Pack::main && ml::PackOf(L"EDF5_OLD_SCRIPT/M001")==Pack::edf5 &&
+           ml::PackOf(L"EDF41/M190")==Pack::edf41 && ml::PackOf(L"EDF41MP02/M1")==Pack::edf41 &&
+           ml::PackOf(L"X/M1")==Pack::other && ml::PackOf(nullptr)==Pack::other,"the pack from the key");
+    Expect(ml::SectionOf(0)==ml::Section::cleared && ml::SectionOf(1)==ml::Section::next && ml::SectionOf(2)==ml::Section::next &&
+           ml::SectionOf(3)==ml::Section::locked,"the sections from the stock state");
+    Expect(ml::Contains(L"Operation ALPHA",L"alpha") && ml::Contains(L"大宫攻防",L"大宫") && ml::Contains(L"ＡＢＣ",L"abc") &&
+           !ml::Contains(L"abc",L"abd") && ml::Contains(nullptr,L"") && !ml::Contains(nullptr,L"a"),"search: Latin case blind");
+
+    // 25 missions: 0-11 cleared, 12 open, 13 branch, 14-24 locked; 20-24 at 大宫, the rest at 港区.
+    ml::Item items[25];
+    static wchar_t names[25][16];
+    for(int i=0;i<25;++i) {
+        std::swprintf(names[i],16,L"Mission %d",i);
+        const int state=i<12 ? 0 : i==12 ? 1 : i==13 ? 2 : 3;
+        items[i]=ml::Item{state,Pack::main,names[i],i>=20 ? L"大宫" : L"港区"};
+    }
+    Expect(ml::ChapterCount(25)==3 && ml::ChapterCount(0)==0 && ml::ChapterOf(19)==1 && ml::ChapterOf(-1)==-1,"chapters of ten");
+    ml::Line lines[64];
+    int count=ml::Build(items,25,ml::Query{Filter::all,nullptr,1},lines,64);
+    // chapter 1: 10-11 cleared, 12-13 next, 14-19 locked: 3 headings + 10 rows
+    Expect(count==13 && lines[0].heading && lines[0].section==ml::Section::cleared && lines[1].entry==10 &&
+           lines[3].heading && lines[3].section==ml::Section::next && lines[4].entry==12 && lines[6].heading &&
+           lines[12].entry==19,"a chapter: its sections in order, each under its heading");
+    Expect(ml::Landing(lines,count)==12 && ml::LineOf(lines,count,13)==5 && ml::LineOf(lines,count,3)==-1,
+           "a chapter entered at its first 接下来");
+    count=ml::Build(items,25,ml::Query{Filter::all,nullptr,0},lines,64);
+    Expect(count==11 && ml::Landing(lines,count)==0,"no 接下来 in the chapter: its first row");
+    count=ml::Build(items,25,ml::Query{Filter::all,L"大宫",0},lines,64);
+    Expect(count==6 && lines[1].entry==20 && lines[5].entry==24,"searching: every chapter's matches, the place name too");
+    count=ml::Build(items,25,ml::Query{Filter::all,L"mission 1",0},lines,64);
+    Expect(count==14,"searching titles (1, 10-19) in their sections");
+    count=ml::Build(items,25,ml::Query{Filter::open,nullptr,0},lines,64);
+    Expect(count==0 && !ml::ChapterHasRows(items,25,Filter::open,0) && ml::ChapterHasRows(items,25,Filter::open,1),
+           "未通关: chapter 0 (all cleared) empty");
+    Expect(ml::FilterHasAny(items,25,Filter::main) && !ml::FilterHasAny(items,25,Filter::edf5),"a pack not in the list: nothing");
+
+    // The cursor.
+    ml::Cursor c{0,9};
+    c=ml::Move(items,25,Filter::all,nullptr,c,1,lines,64);
+    Expect(c.chapter==1 && c.entry==10,"down past the chapter's last row: the next chapter's first");
+    c=ml::Move(items,25,Filter::all,nullptr,c,-1,lines,64);
+    Expect(c.chapter==0 && c.entry==9,"up past the first: the previous chapter's last");
+    c=ml::Move(items,25,Filter::all,nullptr,ml::Cursor{0,0},-1,lines,64);
+    Expect(c.chapter==0 && c.entry==0,"up at the very first: stays");
+    c=ml::Move(items,25,Filter::all,nullptr,ml::Cursor{2,24},1,lines,64);
+    Expect(c.chapter==2 && c.entry==24,"down at the very last: stays");
+    c=ml::Move(items,25,Filter::all,nullptr,ml::Cursor{1,11},1,lines,64);
+    Expect(c.entry==12,"down across a heading: the next row");
+    c=ml::Chapter(items,25,Filter::all,ml::Cursor{0,3},1,lines,64);
+    Expect(c.chapter==1 && c.entry==12,"RB: the next chapter, on its 接下来");
+    c=ml::Chapter(items,25,Filter::all,ml::Cursor{2,22},1,lines,64);
+    Expect(c.chapter==2 && c.entry==22,"RB at the last chapter: stays");
+    c=ml::Chapter(items,25,Filter::open,ml::Cursor{1,12},-1,lines,64);
+    Expect(c.chapter==1 && c.entry==12,"LB with the filter: an empty chapter skipped (none before)");
+    c=ml::Settle(items,25,Filter::open,nullptr,ml::Cursor{0,3},lines,64);
+    Expect(c.chapter==1 && c.entry==12,"a filter hiding the cursor: the nearest chapter with rows");
+    c=ml::Settle(items,25,Filter::all,L"大宫",ml::Cursor{0,3},lines,64);
+    Expect(c.entry==20 && c.chapter==2,"a search hiding the cursor: the first match");
+    c=ml::Settle(items,25,Filter::edf5,nullptr,ml::Cursor{0,3},lines,64);
+    Expect(c.entry==-1,"nothing anywhere: no entry");
+    c=ml::Move(items,25,Filter::all,L"大宫",ml::Cursor{2,24},1,lines,64);
+    Expect(c.entry==24,"searching: stops at the end");
+    ml::Cursor shown{};
+    Expect(ml::Show(items,25,Filter::all,nullptr,17,shown) && shown.chapter==1 && shown.entry==17 &&
+           !ml::Show(items,25,Filter::open,nullptr,3,shown),"an entry chosen elsewhere: its chapter shown, unless hidden");
+
+    // Pins: named after the place's next mission, else the last cleared, else the first locked.
+    const int place[6]={0,0,1,1,2,2},state[6]={0,0,0,1,3,3};
+    int at[6];
+    Expect(ml::PinEntry(place,state,6,0)==1 && ml::PinEntry(place,state,6,1)==3 && ml::PinEntry(place,state,6,2)==4 &&
+           ml::PinEntry(place,state,6,3)==-1,"the pin's mission");
+    Expect(ml::EntriesAtPlace(place,6,1,at,6)==2 && at[0]==2 && at[1]==3 && ml::EntriesAtPlace(place,6,-1,at,6)==0,
+           "a place's missions in list order");
+
+    // Typing.
+    using ml::Typed;
+    Expect(ml::Classify(L'w',false)==Typed::command && ml::Classify(L'Q',false)==Typed::command &&
+           ml::Classify(L'r',false)==Typed::command && ml::Classify(L'm',false)==Typed::append &&
+           ml::Classify(L'大',false)==Typed::append && ml::Classify(L'w',true)==Typed::append &&
+           ml::Classify(L' ',false)==Typed::command && ml::Classify(L' ',true)==Typed::append,
+           "nothing typed: the command letters stay; else typed");
+    Expect(ml::Classify(0x08,true)==Typed::erase && ml::Classify(0x08,false)==Typed::ignore && ml::Classify(0x0D,true)==Typed::ignore &&
+           ml::Classify(0x1B,true)==Typed::ignore,"Backspace erases; Enter / Esc are no characters");
+    wchar_t s[32]{};
+    Expect(ml::Apply(s,32,L'大',Typed::append) && ml::Apply(s,32,L'宫',Typed::append) && std::wcscmp(s,L"大宫")==0 &&
+           ml::Apply(s,32,0,Typed::erase) && std::wcscmp(s,L"大")==0 && ml::Apply(s,32,0,Typed::erase) &&
+           !ml::Apply(s,32,0,Typed::erase) && !ml::Apply(s,32,L'a',Typed::command),"typing and erasing");
+    for(int i=0;i<40;++i)ml::Apply(s,32,L'a',Typed::append);
+    Expect(static_cast<int>(std::wcslen(s))==ml::kSearchMost,"the search kept to the box");
+
+    // Scrolling: a window of 300 px over 13 lines (34 / 62 px).
+    count=ml::Build(items,25,ml::Query{Filter::all,nullptr,1},lines,64);
+    Expect(ml::Scroll(lines,count,1,0,300.f)==0,"the cursor in the window: kept");
+    const int first=ml::Scroll(lines,count,12,0,300.f);
+    float y=0.f;
+    for(int i=first;i<=12;++i)y+=ml::LineHeight(lines[i]);
+    Expect(first>0 && y<=300.f,"the cursor below: scrolled just enough");
+    Expect(ml::Scroll(lines,count,4,first,300.f)==3,"a section's first row brings its heading");
+    Expect(ml::Scroll(lines,count,1,10,2000.f)==0,"everything fits: from the top");
+    const float rowY=ml::LineTop(lines,0,1)+10.f;
+    Expect(ml::RowAt(lines,count,0,100.f,rowY)==1 && ml::RowAt(lines,count,0,100.f,ml::kListTop+5.f)==-1 &&
+           ml::RowAt(lines,count,0,700.f,rowY)==-1,"the row under the pointer (a heading is none)");
+
+    // The layout: the chips left of the search box, apart; the side column's pieces inside it, in order.
+    bool chips=true;
+    for(int i=0;i<ml::kFilterCount;++i) {
+        const ml::Box b=ml::FilterChip(i);
+        chips=chips && ml::FilterAt((b.x0+b.x1)/2,(b.y0+b.y1)/2)==i && b.x1<=ml::kSearchBox.x0 && (i==0 || ml::FilterChip(i-1).x1<b.x0);
+    }
+    Expect(chips && ml::FilterAt(10.f,40.f)==-1,"the filter chips");
+    Expect(ml::DifficultyBox(4).y1<ml::kPresetTop && ml::PresetBox(5).y1<ml::kLaunchButton.y0 &&
+           ml::DifficultyBox(2).x1<=ml::kSideX1+0.01f && ml::kLaunchButton.y1<=ml::kSidePanel.y1,"the side column in order");
+    Expect(ml::DifficultyCount(false)==3 && ml::DifficultyCount(true)==5 && ml::StepDifficulty(2,1,3)==2 &&
+           ml::StepDifficulty(0,-1,5)==0 && ml::StepDifficulty(1,1,5)==2 && ml::StepDifficulty(4,1,3)==0,"the difficulty steps");
+    Expect(ml::kFocusX>ml::kListPanel.x1 && ml::kFocusX<ml::kSidePanel.x0,"the camera's target between the columns");
+}
+
 int main() {
     Table();
     Projection();
@@ -532,6 +657,7 @@ int main() {
     Groups();
     Stage6();
     Sliding();
+    MissionList();
     std::printf("%d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }
