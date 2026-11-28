@@ -260,6 +260,8 @@ const wchar_t* title = (const wchar_t*)(a + *(const i32*)(a + 8));   // 第 0 �
 
 ## 10. 阶段 6 补充（2026-11-24：整备页签、本关出动、战役进度；仅静态逆向）
 
+> 2026-11-28 重做后地图上没有页签条了（[plan-2026-11-28-armory-redesign.md](plan-2026-11-28-armory-redesign.md)）：下面 10.2「点页签合成返回」与 10.3「任务页签请求地图」是历史记录。现状：地图 B / Esc 走原版返回并 `armoryui::AskOpen(tabs::kMission)`（回到裸枢纽）；`TakeMapRequest` 仍在，由枢纽的「出击」触发。
+
 ### 10.1 确认回调仿函数 `Agent_Object<HUiHQMissionSelect>::Invoke 0x8A4060`（H）
 
 - vtable `0x1805398`，槽 1（槽地址 `0x18053A0`）= `0x8A4060`，签名 `48 89 6C 24 18 48 89 74 24 20 41 56 48 83 EC 30`。
@@ -307,7 +309,7 @@ const wchar_t* title = (const wchar_t*)(a + *(const i32*)(a + 8));   // 第 0 �
   - 地图开着、静止：`frames`。保持 §8.1 的做法，只盖空框，留下原版的缩略图和简介窗口。
   - 其他情况：`none`。
 - 整备的保留什么时候结束（`MapShown`）：本帧地图确实盖住了原版绘制（`DrawOver` 画成功），或选关已静止。
-- 地图 → 整备：`room_ui` 拿到地图的页签请求（`TakeOpenAsk`）时立刻 `Open(..., waitInput = !hasInput)`。等待期间整备照常画，不读输入、不吃滚轮 / 文字、不走「没有输入就 DropEdits / 关闭」。画面拿回输入的第一帧变为可操作，并 `Latch` 当前按住的键，回到本部那一下的 B / A 不会被当成新按下。
+- 地图 → 整备：`room_ui` 拿到地图 B / Esc 的打开请求（`AskOpen(tabs::kMission)` → `TakeOpenAsk`）时立刻 `Open(..., waitInput = !hasInput)`。等待期间整备照常画，不读输入、不吃滚轮 / 文字、不走「没有输入就 CommitEdits / 关闭」。画面拿回输入的第一帧变为可操作，并 `Latch` 当前按住的键，回到本部那一下的 B / A 不会被当成新按下。
 - 这是「插件画面拥有屏幕」的一般规则：插件画面开着时整屏归插件。原版画面只在静止时、并且是当前地图设计有意保留的窗口才露出（`frames`）。地图重写后不再保留原版窗口，`CoverFor` 对地图恒为 `whole`，运动状态只剩「整备还等不等」这一个用处。
 
 ### 11.3 原版外框 `HUiMainFrame`（2026-11-28 阶段 1：插件画面占屏时不画）
@@ -334,10 +336,10 @@ const wchar_t* title = (const wchar_t*)(a + *(const i32*)(a + 8));   // 第 0 �
   - 选关（布局 `main_frame_setting` 的 `guide_keys`，构造时按 `+0x7B4 & 1` 选一次，H）：`Sys_Control_Description_Mission` = `<A>决定 <B>返回 <Y>变换勋章`；房间客人只看模式 `Sys_Control_Description_MissionView` = `<B>返回 <Y>变换勋章`；键盘版 `Sys_Control_Keyboard_Description_Mission(View)` = `Enter:决定 Esc:返回 Y:变换勋章`（方案 §2 引用的用户 11-28 原文；键盘版文本表本身没核）。
   - 对应的读取者（H，§8.2）：A / Enter = 合并掩码 `0x40` 确定；B / Esc = `0x80` 返回；Y / 键盘 Y = 变换勋章 `0x84ABF0`（切 `+0x854`）；提示条上没写但选关读的：RB / RT / PageUp / PageDown / 滚轮 = 简介滚动。
   - 本部主菜单、房间、士兵 / 武器选择等其它界面的提示条文字没逐个列（各布局自己的 `guide_keys`，**L**）：插件整备 / 地图占屏时这些界面不接输入（整备拿走输入，§11.2），不需要对应项。
-  - 插件底栏要补的：地图页 `变换勋章`（Y）、`简介滚动`（RB / RT）、客人只看模式时不显示「决定」；其余由插件页自己的键位表给出（设计稿 06）。
+  - 插件底栏补的（已做，`worldmap.cpp DrawKeyBar`）：地图页 `变换勋章`（Y）；客人只看模式（不可确定）只显示查看 / 勋章 / 返回，不显示选择 / 决定 / 难度 / 章节。`简介滚动`（RB / RT）没加：插件地图 RB 是章节、RT 是缩放，插件简介不滚动，原版能滚的简介窗口已被盖住。其余由插件页自己的键位表给出（设计稿 06）。
 - 风险（M，实机必看）：
   - 外框布局若有可点的按钮（例如鼠标点提示条），隐藏后它的更新仍在跑，点到原来的位置可能仍触发。没逆向 `lyt_MainFrame.sgo` 里有无按钮。
-  - 本阶段只把外框关掉、提供 `uichrome::DrawTopBar / DrawBottomBar`，还没有页面调用它们（阶段 2 / 6 由整备、地图接上）。在那之前，整备 / 地图占屏时屏幕上**没有**原版提示条，也没有插件底栏；地图的「Y 变换勋章」只是没有提示，键仍可用。
+  - 出击准备（枢纽与抽屉底栏）和地图的顶栏 / 底栏都已改用 `uichrome::DrawTopBar / DrawBottomBar`（2026-11-28 收尾），原版提示条的功能键在插件底栏里有对应项（上一条）。外观抽屉仍是旧页面，自带提示行。
 
 ### 11.4 需实机确认
 
