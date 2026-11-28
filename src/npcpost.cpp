@@ -41,6 +41,7 @@
 #include "ground_navigation.h"
 #include "npc_mark.h"
 #include "ifc_model.h"
+#include "tactical.h"
 #include <cmath>
 #include <cstring>
 #include <cwchar>
@@ -67,6 +68,7 @@ constexpr std::size_t kSeatSteer=0x2C0,kSeatThrottle=0x2C4;
 constexpr float kBackAngle=2.199f;                  // 0x17DEBAC: the stock reverses past this off the nose
 constexpr float kReverseMoveMax=1.0e9f;             // m: a REVERSE MOVE backs onto its point however far it is
 constexpr float kTurnOnSpot=0.314159f;              // 0x17A3E04: the stock turns on the spot past this
+constexpr float kBackHold=1.5f;                     // m: a back-off is there this near its point (tactical.h BackOffGoal)
 constexpr float kMechTurnOnSpot=0.9424778f;         // 0x17A3C00: the Begaruta family's (0x63BDA0)
 constexpr float kGoalNear=30.0f;                    // m: +0x25E0 this near when first seen is its spawn point
 constexpr ULONGLONG kStaleMs=2000,kLogMs=2000;
@@ -454,6 +456,27 @@ void NpcPostInput(unsigned char* v) noexcept {
         npcmark::Assign(p->escort,{});paths[p-posts].reset();
         p->cmd=Command{Order::guard,{request.at[0],request.at[1],request.at[2]}};
         request=PendingPost{};break;
+    }
+    // BACKING OFF (tactical.h BackOffGoal): an enemy so close none of its guns lays on it (vehicle_target.cpp TacticalPick,
+    // under the lowest stop or inside the barrel) has it reverse straight away to the stand-off its guns need, its front
+    // kept to the enemy (backAngle 0: tail onto the point). Before the post and the stock-driving checks: it holds with
+    // or without a post, for at most kBackMs, and gives up stuck (tactical_team.h StepBackOff).
+    if(f==Family::carBase && (At<std::uint32_t>(v,kDriveMode)&1)) {
+        const float* pos=reinterpret_cast<const float*>(v+kPosition);
+        float back[3];
+        if(tactical::BackOffGoal(v,pos,ms,back)) {
+            const float* m=reinterpret_cast<const float*>(v+kMatrix);
+            const npc::Steer s=npc::ReturnToPost(pos,m,m+8,back,kBackHold,kReverseMoveMax,0.0f,kTurnOnSpot);
+            if(s.active) {
+                p->active=false;   // the post drive resumes from where the back-off leaves it
+                Write(v,f,*p,npc::SteerStick(s),npc::ThrottleStick(s));
+                if(Cfg().debug && ms-p->loggedAt>kLogMs) {
+                    p->loggedAt=ms;
+                    Log("NPCPOST v=%p backing off a close enemy (%.1f m to go, reverse=%d)",v,s.dist,s.reverse);
+                }
+                return;
+            }
+        }
     }
     // A mission's own AI Barga (RideAi by its script or its transporter formation: mission_crew.h MissionAiVehicle) walks
     // after its targets as the script means it to (EDF4.1 MP004 drops a dozen Balams to fight the Erginus herd). The
