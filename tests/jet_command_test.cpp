@@ -22,6 +22,7 @@ float GroundClearance(const float*) noexcept { MissingDependency();return 0; }
 float CeilingY() noexcept { MissingDependency();return 0; }
 void BodyAttitude(const unsigned char*,const float*,const float*,float,float,float*) noexcept { MissingDependency(); }
 unsigned char* BoneRecord506(const unsigned char*,const wchar_t*) noexcept { MissingDependency();return nullptr; }
+bool BoneBind506(const unsigned char*,const unsigned char*,float*) noexcept { MissingDependency();return false; }
 void NpcGear(unsigned char*,float,float) noexcept { MissingDependency(); }
 PlayerFix player{{-5000.0f,0.0f,-5000.0f},1,1};
 namespace jet {
