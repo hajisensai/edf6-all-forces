@@ -38,6 +38,7 @@
 #include "memory.h"
 #include "online_authority.h"
 #include "room_preview.h"
+#include "room_share.h"
 #include "room_coop_capability.h"
 #include "room_sync.h"
 #include "room_ui_logic.h"
@@ -843,6 +844,7 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
         else wcscpy_s(line,Title(false)); // the native menu remains available when both shortcut bindings are disabled
         SetText(self,kSlotNativeDesc,L"MenuDescText",line);
     }
+    roomshare::RoomShareTick(entryShown && hasInput && !st.gate.latched && Foreground(),screen.room);   // Ctrl+Shift+C / V (room_share.h)
     if(sw.tick)roomsync::TickRoomSync();
     if(st.menu.open && st.pvpPages)DriveDialog(hasInput);
     // The 3D preview shows only in 整备's viewport (the 支援编成 / 载具 pages). Closed, nothing of ours is drawn on the
@@ -947,6 +949,7 @@ bool InstallRoomUi() noexcept {
     previewOk=roompreview::InstallPreviewHooks();
     Log("HOOK roomui preview=%d (0: 整备's viewport stays an opaque box)",previewOk);
     Log("HOOK roomui native dialogs=%d (0: the room's 对战 pages are not opened)",nativedialog::InstallNativeDialog());
+    roomshare::InstallRoomShare();
     if(!armoryui::Install())Log("HOOK roomui 整备 not installed (its draw contract did not check out): the loadout screen is not opened");
     const bool room=Chain(screens[0],reinterpret_cast<void*>(&RoomHook),reinterpret_cast<void*>(&RoomGoneHook));
     const bool hq=Chain(screens[1],reinterpret_cast<void*>(&HqHook),reinterpret_cast<void*>(&HqGoneHook));

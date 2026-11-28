@@ -212,6 +212,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/coop_attr.cpp src/host_settings.cpp s
 # More than four players in an EDF5 / EDF4.1 script mission online: EDF6Coop's BvmPlayerTableHooks and every member's
 # word (src/edf5online_room.h; the creation and the table: src/edf5online.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/edf5online_room.cpp)
+# One-key room sharing: Ctrl+Shift+C / V in the room / HQ, +connect_lobby (src/room_share.h; the pure parts room_share_logic.h).
+target_sources(EDF6VehicleCrew PRIVATE src/room_share.cpp)
 # edf6common: the memory / patch / image / seat code both plugins link (common/)
 add_subdirectory(common)
 target_link_libraries(EDF6VehicleCrew PRIVATE edf6common)
@@ -2516,6 +2518,11 @@ add_executable(edf5_online_room_test EXCLUDE_FROM_ALL tests/edf5_online_room_tes
 target_compile_options(edf5_online_room_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks edf5_online_room_test)
 add_test(NAME edf5_online_room COMMAND edf5_online_room_test)
+# The room code / steam://joinlobby link / +connect_lobby reading of one-key room sharing (src/room_share_logic.h). No game.
+add_executable(room_share_test EXCLUDE_FROM_ALL tests/room_share_test.cpp)
+target_compile_options(room_share_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks room_share_test)
+add_test(NAME room_share COMMAND room_share_test)
 # The EDF5 scripts' player natives online (src/edf5online.cpp) on a private EDF.dll mapping.
 add_executable(edf5_online_native_test EXCLUDE_FROM_ALL tests/edf5_online_native_test.cpp)
 target_include_directories(edf5_online_native_test PRIVATE src common)

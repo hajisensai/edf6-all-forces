@@ -6992,6 +6992,13 @@
    ],
    "scripts": []
   },
+  "room_share": {
+   "labels": [
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
   "room_sync": {
    "labels": [
     "plugin-air",
