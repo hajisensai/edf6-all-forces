@@ -58,24 +58,28 @@ inline bool AxisControls(const unsigned char* axis,const int* chain,int length) 
     return AxisBone(axis,chain,length)>=0;
 }
 
-// Where the seat's yaw axis turns the weapon in `holder` about: the world origin (bone world rows +0xB0, translation
-// +0xE0, as turretcam.cpp TurretPivot reads the turret's camera bone) of the root-most bone of the holder's mount bone
-// ancestry the yaw axis turns. 1 with `pivot` set; 0 for a mount the yaw axis does not turn (fixed to the hull, or a
-// pitch-only mount); -1 when the mount's ancestry or the pivot cannot be read.
+// Where the seat's aim axis `axis` (0 yaw, 1 pitch) turns the weapon in `holder` about: the world origin (bone world rows
+// +0xB0, translation +0xE0, as turretcam.cpp TurretPivot reads the turret's camera bone) of the root-most bone of the
+// holder's mount bone ancestry that axis turns. 1 with `pivot` set; 0 for a mount the axis does not turn (fixed to the
+// hull, or a mount without that axis); -1 when the mount's ancestry or the pivot cannot be read. (The weapon's own
+// matrix, weapon+0x150, is not it: 0x633DD0 copies the holder's attach bone there, the muzzle's offset is from that.)
 constexpr std::size_t kBoneOrigin=0xE0;
-inline int YawPivot(const unsigned char* vehicle,const unsigned char* seat,const unsigned char* holder,float* pivot) noexcept {
+inline int AxisPivot(const unsigned char* vehicle,const unsigned char* seat,const unsigned char* holder,int axis,float* pivot) noexcept {
     __try {
-        if(!vehicle || !seat || !Readable(holder,kHolderBone+8) || !Readable(vehicle+kVehicleModel,kCount+4))return -1;
+        if(!vehicle || !seat || axis<0 || axis>1 || !Readable(holder,kHolderBone+8) || !Readable(vehicle+kVehicleModel,kCount+4))return -1;
         const auto model=vehicle+kVehicleModel;
         const int bone=BoneIndex(model,At<const void*>(holder,kHolderBone));int ancestors[256];
         if(bone<0)return -1;
         const int depth=Chain(model,bone,ancestors);if(!depth)return -1;
-        const int k=AxisBone(seat+kSeatAim+kAimAxes,ancestors,depth);
+        const int k=AxisBone(seat+kSeatAim+kAimAxes+static_cast<std::size_t>(axis)*kAxisStride,ancestors,depth);
         if(k<0)return 0;
         const auto record=At<const unsigned char*>(model,kRecords)+ancestors[k]*kStride;
         std::memcpy(pivot,record+kBoneOrigin,12);
         return std::isfinite(pivot[0]+pivot[1]+pivot[2]) ? 1 : -1;
     } __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
+}
+inline int YawPivot(const unsigned char* vehicle,const unsigned char* seat,const unsigned char* holder,float* pivot) noexcept {
+    return AxisPivot(vehicle,seat,holder,0,pivot);
 }
 
 inline Freedom Of(const unsigned char* vehicle,const unsigned char* seat,const unsigned char* holder) noexcept {
