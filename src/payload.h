@@ -95,7 +95,10 @@ bool NativePayloadControl(const void* vehicle,unsigned seat) noexcept;
 // Call before native seat aiming/firing; writes no trigger. nullptr means none is usable.
 // `fire` reports the native trigger control to use (primary or secondary).
 // Repeat each frame; redirects expire and check AiGunner again at the native trigger pull.
-unsigned char* NpcPayloadSelect(unsigned char* vehicle,unsigned seat,float distance,bool airborne,PayloadFire* fire=nullptr) noexcept;
+// `targetAt`: where the round would land (null: not judged): a weapon whose blast hurts friends is passed over while a
+// friend stands near it (tactical.h BlastAmongFriendsAt: another weapon fires instead; the user, 2026-11-29).
+unsigned char* NpcPayloadSelect(unsigned char* vehicle,unsigned seat,float distance,bool airborne,PayloadFire* fire=nullptr,
+                                const float* targetAt=nullptr) noexcept;
 // locked: whether a burst from -> to would pass a friend (heli.h FriendInLine); nullptr none checked.
 using LineBlocked=bool(*)(const float* from,const float* to,const void* self) noexcept;
 // An NPC crew's own weapons, fired alongside the main gun / store NpcPayloadSelect chose (payload.cpp FireSeat, the same

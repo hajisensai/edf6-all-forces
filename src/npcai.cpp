@@ -61,6 +61,7 @@
 #include "turretaim.h"
 #include "online_authority.h"
 #include "real_driver_native.h"
+#include "tactical.h"
 #include "ride_native.h"
 #include "zw_vehicle_dispatch.h"
 #include "vehicler_start_logic.h"
@@ -90,6 +91,7 @@
 
 namespace crew {
 bool InstallVehicleTargetSearch() noexcept;   // vehicle_target.cpp
+tactical::GunLay SeatLays(const unsigned char* v,unsigned seat,const float* p) noexcept;   // vehicle_target.cpp
 bool IsJet(const void* vehicle) noexcept;      // jet.cpp: a fighter (BOARD never seats a squad in one: Boardable)
 namespace {
 void ResetGunnerInputs() noexcept;
@@ -415,6 +417,23 @@ const Enemy* NearestMark(const float* from) noexcept {
     float bestD=0.0f;
     for(int k=0;k<n;++k) {
         const int i=marks[k] ? world.enemyIndex.Find(marks[k]) : -1;   // its row (one an object)
+        if(i<0)continue;
+        const float d=npc::Dist(from,world.enemy[static_cast<std::size_t>(i)].aim);
+        if(!best || d<bestD){best=&world.enemy[static_cast<std::size_t>(i)];bestD=d;}
+    }
+    return best;
+}
+
+// The nearest live help call in this frame's enemy list (tactical.h: a vehicle whose guns cannot be laid on a close
+// enemy, under the pitch stops or inside the barrel; the user, 2026-11-29: 「特别靠近的时候应该是别的npc去帮忙」).
+// `self`: calls it raised left out (null: none). Null: no call, or its enemy not in the list.
+const Enemy* NearestHelp(const void* self,const float* from) noexcept {
+    const void* enemy[tactic::kHelps];float at[tactic::kHelps][3];
+    const int n=tactical::Helps(self,GameMs(),enemy,at,tactic::kHelps);
+    const Enemy* best=nullptr;
+    float bestD=0.0f;
+    for(int k=0;k<n;++k) {
+        const int i=enemy[k] ? world.enemyIndex.Find(enemy[k]) : -1;
         if(i<0)continue;
         const float d=npc::Dist(from,world.enemy[static_cast<std::size_t>(i)].aim);
         if(!best || d<bestD){best=&world.enemy[static_cast<std::size_t>(i)];bestD=d;}
@@ -1039,6 +1058,15 @@ bool FriendNearNow(const void* self,const float* at,float r) noexcept {
         const auto k=static_cast<std::size_t>(i);
         return world.frObject[k]!=self && npc::Dist(world.fr[k].pos,at)<r;
     });
+}
+// tactical.h friendNear (the vehicles' blast rule, vehicle_target.cpp and payload.cpp): this frame's friends of `team`
+// (a vehicle's 5 read as the player's side, as NpcRequestCrew does), the lists made now when this frame has none yet.
+// Lists of another side this frame: it cannot tell, and says yes (the round that hurts friends is held).
+bool NpcFriendNear(const void* self,std::int32_t team,const float* at,float r) noexcept {
+    const std::int32_t side=team==kTeamVehicle ? player.team : team;
+    if(world.frame!=GameFrame())Gather(side);
+    if(world.team!=side)return true;
+    return FriendNearNow(self,at,r);
 }
 
 // The asks as Drive makes them: the soldier's kept answer (its intent: the same object and weapon, from about the same
@@ -2558,11 +2586,19 @@ Plan Drive(Soldier& s,unsigned char* h,const SoldierClass& c,const Arms& a,const
     }
     // A mark its fire is wasted on waits (the shut ship's hatch opens, it moves under it): the others fought meanwhile.
     const Enemy* const marked=commandTarget ? commandTarget : NearestMark(eye);
+    bool markTaken=false;
     if(const Enemy* m=marked && !WastedFireQ(h,marked->object) ? marked : nullptr) {
         float reach=0.0f;
         for(int i=0;i<a.n;++i)if(a.arm[i].reach>reach)reach=a.arm[i].reach;
         const bool focus=commandTarget!=nullptr;
-        if(focus || npc::MarkInReach(eye,m->aim,reach,o.leash))t=Pick{m,npc::Dist(eye,m->aim)};
+        if(focus || npc::MarkInReach(eye,m->aim,reach,o.leash)){t=Pick{m,npc::Dist(eye,m->aim)};markTaken=true;}
+    }
+    // No mark taken: a vehicle's call for help next (tactical.h: a close enemy its guns cannot be laid on), in the same
+    // reach plus leash a mark has; its weapon then chosen against friends as any target's (ChooseArm: the vehicle is one).
+    if(!markTaken && engage>0.0f)if(const Enemy* hp=NearestHelp(nullptr,eye); hp && !WastedFireQ(h,hp->object)) {
+        float reach=0.0f;
+        for(int i=0;i<a.n;++i)if(a.arm[i].reach>reach)reach=a.arm[i].reach;
+        if(npc::MarkInReach(eye,hp->aim,reach,o.leash))t=Pick{hp,npc::Dist(eye,hp->aim)};
     }
     s.target=t.e ? ObjRef::Of(t.e->object) : ObjRef{};
     const unsigned mask=At<std::uint32_t>(h,kControlMask);
@@ -3557,6 +3593,7 @@ bool InstallNpcAi() noexcept {
     ok=hooked==kClasses;
     Log("NPCAI soldiers' Think hooked %d/%d%s",hooked,kClasses,ok ? "" : ": the custom AI stays off");
     if(ok){InstallDriverPayload();InstallFreeSquadCover();}
+    tactical::friendNear=&NpcFriendNear;   // the vehicles' blast rule (tactical.h)
     InstallVehicleTargetSearch();   // every CarBase AI driver, the stock's dummies too: not tied to the soldiers' Think
     ConfigureNpcCommandNetwork(ok ? &NpcMapCommandForRequester : nullptr);
     return ok;
@@ -5069,9 +5106,25 @@ constexpr unsigned kSeatFire=0x65F6F0;
 const unsigned char kSeatFireSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x20,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56};
 using SeatFireFn=void(__fastcall*)(void*,int,const void*);
 struct GunnerPick { const void* self; const float* from; float reach; const void* best; float bestD; };
-// WastedFire is asked only of one that would be the best (NearestEnemyThisStep): it is the costly test, and one passed
-// over is passed over either way.
-bool GunnerUsable(void* self,const void* object) { return !WastedFire(self,object); }
+// Where a gunner lays on `object`: its row's aim point this frame, else its position.
+const float* AimOf(const void* object) noexcept {
+    const int i=world.frame==GameFrame() ? world.enemyIndex.Find(object) : -1;
+    return i>=0 ? world.enemy[static_cast<std::size_t>(i)].aim : Pos(static_cast<const unsigned char*>(object));
+}
+// One the seat's guns can take (tactical.h SeatLays: the pitch stops, the barrel, a blast among friends) and whose fire
+// is not wasted. A close one the mounts keep off is called for help (the others take it: NearestHelp, the vehicles'
+// tactical pick). WastedFire and the guns are asked only of one that would be the best (NearestEnemyThisStep): the
+// costly tests, and one passed over is passed over either way.
+struct GunnerSeat { unsigned char* v; unsigned seat; };
+bool GunnerUsable(void* ctx,const void* object) {
+    const auto& g=*static_cast<const GunnerSeat*>(ctx);
+    if(WastedFire(g.v,object))return false;
+    const float* const at=AimOf(object);
+    const tactical::GunLay lay=SeatLays(g.v,g.seat,at);
+    if(lay==tactical::GunLay::mounts && npc::Dist(Pos(g.v),Pos(static_cast<const unsigned char*>(object)))<=tactic::kHelpNear)
+        tactical::RaiseHelp(object,g.v,at,GameMs());
+    return lay==tactical::GunLay::ok;
+}
 }  // namespace
 
 namespace {
@@ -5184,7 +5237,7 @@ void AimIndependentSecondary(unsigned char* v,unsigned index,const void* target,
 unsigned char* CrewMainGun(unsigned char* v,unsigned index,const void* target,float distance,bool airborne) {
     PayloadFire fire=PayloadFire::other;
     if(!target){NpcPayloadSelect(v,index,0.0f,false,&fire);return nullptr;}   // the old pick's redirect cleared
-    unsigned char* w=NpcPayloadSelect(v,index,distance,airborne,&fire);
+    unsigned char* w=NpcPayloadSelect(v,index,distance,airborne,&fire,AimOf(target));
     if(w && WeaponHoldsFire(v,target,w))w=nullptr;
     if(w)AimSelectedGunner(v,index,target,w,fire);
     return w;
@@ -5336,9 +5389,14 @@ void NpcGunnersInput(unsigned char* v) noexcept {
         if(!(reach>0.0f))continue;
         step=GunnerStep::noTarget;
         GunnerPick p{v,Pos(v),reach,nullptr,1e30f};
-        const Enemy* const m=world.frame==GameFrame() ? NearestMark(Pos(v)) : nullptr;   // the soldiers' list of this frame only
+        const bool listed=world.frame==GameFrame();   // the soldiers' list of this frame only
+        const Enemy* const m=listed ? NearestMark(Pos(v)) : nullptr;
+        // Then a call for help (any vehicle's, this one's driver too: a gunner's guns may lay where the main gun cannot).
+        const Enemy* const hp=listed && !m ? NearestHelp(nullptr,Pos(v)) : nullptr;
+        GunnerSeat gs{v,i};
         if(m && npc::Dist(Pos(v),m->aim)<=reach && !WastedFire(v,m->object)){p.best=m->object;p.bestD=npc::Dist(Pos(v),m->aim);}
-        else NearestEnemyThisStep(v,p.from,reach,&GunnerUsable,v,p.best,p.bestD);   // the side's points of this frame (enemy_points.h)
+        else if(hp && npc::Dist(Pos(v),hp->aim)<=reach && GunnerUsable(&gs,hp->object)){p.best=hp->object;p.bestD=npc::Dist(Pos(v),hp->aim);}
+        else NearestEnemyThisStep(v,p.from,reach,&GunnerUsable,&gs,p.best,p.bestD);   // the side's points of this frame (enemy_points.h)
         if(p.best && HoldFire(v,p.best)){p.best=nullptr;step=GunnerStep::holdFire;}   // no round would hurt it now (HoldFire): the seat idles
         if(p.best && UnitHoldsFire(v)){p.best=nullptr;step=GunnerStep::holdFire;}     // the map's HOLD FIRE on its vehicle
         if(p.best) {

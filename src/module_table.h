@@ -130,6 +130,7 @@
 #include "jet_lever_net.h"
 #include "heli.h"
 #include "warn.h"
+#include "tactical.h"
 
 namespace crew::modules {
 namespace {
@@ -300,6 +301,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kLauncher,"launcher",nullptr) \
     M(kHighCam,"high cam",nullptr) \
     M(kWastedFire,"wasted fire",nullptr) \
+    M(kTactical,"tactical target",nullptr) \
     M(kHeliSight,"heli sight",nullptr) \
     M(kStockHud,"stock hud",nullptr) \
     M(kBargaAim,"barga aim",nullptr) \
@@ -572,6 +574,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kMap,&Call<&ResetMap>},
     {RP::kMissionState,Id::kDamageStats,&Call<&ResetDamageStats>},
     {RP::kMissionState,Id::kWastedFire,&Call<&ResetWastedFire>},
+    {RP::kMissionState,Id::kTactical,&Call<&tactical::ResetTactical>},
     {RP::kMissionState,Id::kHeliSight,&Call<&ResetHeliSight>},
     {RP::kMissionState,Id::kStockHud,&Call<&ResetStockHud>},
     {RP::kMissionState,Id::kBargaAim,&Call<&ResetBargaAim>},

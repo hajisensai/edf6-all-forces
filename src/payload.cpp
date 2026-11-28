@@ -63,6 +63,7 @@
 #include "object_net_transport.h"
 #include "seat_net.h"
 #include "plugin_net.h"
+#include "tactical.h"
 #include <cmath>
 #include <cstring>
 #include <cwchar>
@@ -1068,7 +1069,7 @@ bool NpcWeaponCandidate(const unsigned char* w,float distance,bool airborne,floa
 // Select only loaded weapons already attached to this seat. The native caller owns
 // aiming/firing; no shot or weapon object is fabricated here.
 namespace {
-unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool airborne,PayloadFire* fire) noexcept {
+unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool airborne,PayloadFire* fire,const float* targetAt) noexcept {
     if(fire)*fire=PayloadFire::other;
     if(!pullOk || !Cfg().enabled || !Cfg().npcGunners || !v || v[kDead] ||
        BodyOf(v)!=PluginBody::none || seat>=SeatCount(v))return nullptr;
@@ -1095,6 +1096,7 @@ unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool
         if(r.entry[i].fire==PayloadFire::other || r.entry[i].rounds<=0 || (!Cfg().stockStores && r.entry[i].fire==PayloadFire::store))continue;
         float rank=0.0f;
         if(!NpcWeaponCandidate(ws[i],distance,airborne,&rank))continue;
+        if(targetAt && tactical::BlastAmongFriendsAt(v,At<std::int32_t>(v,kTeam),ws[i],targetAt))continue;
         if(ws[i]==previous)rank+=0.1f;
         if(rank>score){score=rank;best=i;}
     }
@@ -1114,8 +1116,9 @@ unsigned char* NpcPayloadPick(unsigned char* v,unsigned seat,float distance,bool
 
 // The NPC gunner's pick runs on the machine that runs the gunner (AiGunner: the host's NPC, IsOnlineAuthority); that
 // machine sends it to the vehicle's copies (SendPick), so their pulls land on the same weapon.
-unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float distance,bool airborne,PayloadFire* fire) noexcept {
-    unsigned char* const picked=NpcPayloadPick(v,seat,distance,airborne,fire);
+unsigned char* NpcPayloadSelect(unsigned char* v,unsigned seat,float distance,bool airborne,PayloadFire* fire,
+                                const float* targetAt) noexcept {
+    unsigned char* const picked=NpcPayloadPick(v,seat,distance,airborne,fire,targetAt);
     __try {
         if(pickNetOk && v && !v[kDead] && seat<SeatCount(v) && AiGunner(v,SeatAt(v,seat)))SendPick(v,seat,picked,true);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
