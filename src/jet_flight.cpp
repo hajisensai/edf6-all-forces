@@ -891,6 +891,78 @@ void Hover(Jet& j,const Kind& k,const unsigned char* v,const float* pos,const fl
     Attitude(j,k,v,nose,up);
 }
 
+// A carrier that never hovers (the Arsenal Bird: 200 m across, AC7's flies its beat slow and nose first) flies as the
+// aircraft it looks like, not as Hover's rotor craft (which slid its velocity onto the goal whatever its nose did, and
+// swung the nose onto it at its roll rate: the user, 2026-11-29: 「武库鸟的移动是什么垃圾东西」):
+//  - along its track: its velocity is its heading times its speed, never sideways;
+//  - it turns by banking, coordinated (yaw rate g tan(bank) / speed): the bank it wants turns its heading onto the goal in
+//    kCruiseTurnTau, at most kCruiseBank, and the bank closes on that in kCruiseBankTau at most its kind's roll rate, so a
+//    turn rolls in, holds and rolls out instead of snapping;
+//  - its speed closes on the one asked for (at least its kind's minSpeed: it never stops) in its Lean's respond, at its
+//    thrust / brake, the acceleration eased at its Lean's jerk;
+//  - its climb: kCruiseClimbGain of the height to go a second, at most kCruiseClimbShare of its speed (a shallow path),
+//    the vertical speed changed at most kCruiseVyAcc;
+//  - its nose along its path (climbing, up), its wings banked.
+// j.m.thrust and j.m.power as Hover's (its sound and flames read them).
+constexpr float kCruiseBank=0.35f,kCruiseTurnTau=6.0f,kCruiseBankTau=1.5f;
+constexpr float kCruiseClimbGain=0.1f,kCruiseClimbShare=0.2f,kCruiseVyAcc=0.6f;
+void Cruise(Jet& j,const Kind& k,const unsigned char* v,const float* pos,const float* goal,float speed,float climb,float dt) noexcept {
+    const Lean& how=*k.lean;
+    Motion& mo=j.m;
+    float inside[3];
+    std::memcpy(inside,goal,12);
+    if(SoftEdgeHolds(j))airbound::ClampIn(JetSoftBox(j),inside,0.0f);
+    // Its heading: its track (the velocity set last frame), else its nose.
+    float head[3]={mo.vel[0],0.0f,mo.vel[2]};
+    float s=Len(head);
+    if(!Normalize(head)) {
+        const float* m=reinterpret_cast<const float*>(v+kMatrix);
+        head[0]=m[8];head[1]=0.0f;head[2]=m[10];
+        if(!Normalize(head)){head[0]=0.0f;head[2]=1.0f;}
+        s=0.0f;
+    }
+    // Its speed.
+    const float sw=Clamp(speed,k.minSpeed,k.cruise);
+    const float respond=how.respond>dt ? how.respond : dt;
+    const float aw=Clamp((sw-s)/respond,-k.brake,k.thrust);
+    const float jerk=how.jerk>0.0f ? how.jerk*dt : 1e9f;
+    mo.along+=Clamp(aw-mo.along,-jerk,jerk);
+    s=std::fmax(s+mo.along*dt,0.0f);
+    // Its turn: the heading error the x->z way round (+: the goal that way), the bank that turns it, the turn that bank makes.
+    float to[3]={inside[0]-pos[0],0.0f,inside[2]-pos[2]};
+    float err=0.0f;
+    if(Normalize(to))err=std::atan2(head[0]*to[2]-head[2]*to[0],head[0]*to[0]+head[2]*to[2]);
+    const float sv=std::fmax(s,1.0f);
+    const float yawMost=kG*std::tan(kCruiseBank)/sv;
+    const float bankWant=std::atan(Clamp(err/kCruiseTurnTau,-yawMost,yawMost)*sv/kG);
+    mo.bank+=Clamp((bankWant-mo.bank)/kCruiseBankTau,-k.roll,k.roll)*dt;
+    const float yaw=kG*std::tan(mo.bank)/sv*dt;
+    const float c=std::cos(yaw),sn=std::sin(yaw);
+    const float hx=head[0]*c-head[2]*sn,hz=head[0]*sn+head[2]*c;
+    head[0]=hx;head[2]=hz;
+    Normalize(head);
+    // Its climb.
+    const float climbMost=std::fmin(climb,kCruiseClimbShare*sv);
+    const float vyWant=Clamp((inside[1]-pos[1])*kCruiseClimbGain,-climbMost,climbMost);
+    const float vyStep=Clamp(vyWant-mo.vel[1],-kCruiseVyAcc*dt,kCruiseVyAcc*dt);
+    mo.acc[0]=head[0]*mo.along;mo.acc[1]=vyStep/(dt>0.0f ? dt : 1.0f);mo.acc[2]=head[2]*mo.along;
+    mo.vel[0]=head[0]*s;mo.vel[1]+=vyStep;mo.vel[2]=head[2]*s;
+    // The thrust it takes (along its track: the acceleration and the drag shown; up: gravity), its engine's share.
+    for(int i=0;i<3;++i)mo.thrust[i]=head[i]*(mo.along+how.drag*s);
+    mo.thrust[1]=kG+mo.acc[1];
+    mo.power=hover::Power(mo.thrust,hover::Budget{k.thrust,0.0f,how.jerk},kG);
+    // Its body: the nose along its path, the wings banked into the turn (lift toward the turn's centre, `side`).
+    float nose[3]={head[0]*sv,mo.vel[1],head[2]*sv};
+    Normalize(nose);
+    const float side[3]={-head[2],0.0f,head[0]};
+    const float cb=std::cos(mo.bank),sb=std::sin(mo.bank);
+    float up[3]={side[0]*sb,cb,side[2]*sb};
+    const float along=Dot(nose,up);
+    for(int i=0;i<3;++i)up[i]-=nose[i]*along;
+    Normalize(up);
+    Attitude(j,k,v,nose,up);
+}
+
 // The circle round the anchor, patrol out (plus patrolStep per jet ahead of it in its flight, so they do not
 // share one circle), counterclockwise. Returns the speed to fly it at (see kLoiterTan).
 float Patrol(const Jet& j,const float* pos,const float* anchor,float height,float* want) noexcept {
