@@ -149,4 +149,25 @@ want = consts['kSetDifficulty']
 callers = [m.start() for m in re.finditer(rb'\xE8', img[lo:hi]) if lo + m.start() + 5 <= hi and
            rel(lo + m.start(), 5, 1) == want]
 check(len(callers) >= 1, f'0xDC0A0 is called ({len(callers)} call sites)')
+# The mission's look (docs/worldmap-select-re.md §12): 0x840A30(row) reads column 7 (0xE0950 on [GS]+0x130) and posts it
+# to HUiBG as UI message 0x14; 0x8406E0(row,1) fades its BGM in. The HQ menu and the select's refresh call both so.
+look = consts['kMissionLook']
+check(rel(look + 6, 7, 3) == consts['kGameStatus'] and struct.unpack_from('<I', img, look + 16)[0] == consts['kModeCfg'] and
+      rel(look + 20, 5, 1) == consts['kTheme'], '0x840A30: mov rcx,[GS]; add rcx,130h; call 0xE0950 (column 7)')
+check(img[look + 0x35:look + 0x3A] == bytes.fromhex('ba14000000') and rel(look + 0x3A, 5, 1) == 0x119D1B0,
+      'then mov edx,14h; call 0x119D1B0 (the UI message to HUiBG)')
+for site, target, before in ((0x89F2DF, 'kMissionLook', '8bcb'), (0x89F2E8, 'kMissionBgm', 'b2018bcb'),
+                             (0x8A5A79, 'kMissionLook', '8b0c88'), (0x8A5AA7, 'kMissionBgm', 'b2018b0c88')):
+    pre = bytes.fromhex(before)
+    check(img[site] == 0xE8 and rel(site, 5, 1) == consts[target] and img[site - len(pre):site] == pre,
+          f'{site:#x}: the stock calls {target} with ecx=row' + (', dl=1' if pre[0] == 0xB2 else ''))
+# The stock UI sound: 0x83FA09 mov rcx,[SeManager]; call 0x7B2860, its name in rdx, r8 null.
+check(rel(0x83FA09, 7, 3) == consts['kSeManager'] and rel(0x83FA10, 5, 1) == consts['kSound'] and
+      img[0x83F9FF:0x83FA02] == bytes.fromhex('4533c0'), '0x83FA09: xor r8d,r8d; ...; mov rcx,[0x20B2950]; call 0x7B2860')
+names = ['カーソル移動', '決定', 'キャンセル']
+check(img[rel(0x83FA02, 7, 3):][:len(names[0]) * 2 + 2] == names[0].encode('utf-16-le') + b'\0\0',
+      'the stock passes L"カーソル移動" there')
+for n in names:
+    check(n.encode('utf-16-le') + b'\0\0' in img, f'the SE name {n!r} is in EDF.dll')
+    check(''.join(f'\\u{ord(c):04x}' for c in n) in src, f'the plugin plays {n!r} by that name')
 print(f'worldmap_sig_audit: {checks} checks passed')
