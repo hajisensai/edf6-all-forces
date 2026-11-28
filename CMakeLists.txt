@@ -1098,10 +1098,10 @@ add_test(NAME armory_edit COMMAND armory_edit_test)
 add_executable(text_fit_test tests/text_fit_test.cpp)
 target_compile_options(text_fit_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME text_fit COMMAND text_fit_test)
-# 整备's 支援编成 / 载具 pages (src/support_pages.h): edits through room_menu.h, per-page saves, the 3D viewport's hole.
-add_executable(support_pages_test tests/support_pages_test.cpp)
-target_compile_options(support_pages_test PRIVATE /W4 /WX /utf-8 /permissive-)
-add_test(NAME support_pages COMMAND support_pages_test)
+# 整备's 支援编成 / 载具 edit interfaces (src/support_edit_logic.h): edits through room_menu.h, the one atomic save, the 3D viewport.
+add_executable(support_edit_logic_test tests/support_edit_logic_test.cpp)
+target_compile_options(support_edit_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME support_edit_logic COMMAND support_edit_logic_test)
 # 整备界面武器页的纯逻辑（src/weapon_list_logic.h）与生成的系列数据（src/weapon_series.inc，tools/gen_weapon_series.py）。
 add_executable(weapon_list_logic_test tests/weapon_list_logic_test.cpp)
 target_compile_options(weapon_list_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -1671,7 +1671,7 @@ target_compile_options(map_command_runtime_check PRIVATE /W4 /WX /utf-8 /permiss
 add_dependencies(offline_checks map_command_runtime_check)
 add_dependencies(offline_checks support_dispatch_test)
 add_dependencies(offline_checks lazy_rows_test preload_set_test zw_dispatch_test zw_v4v9_test)
-add_dependencies(offline_checks soldier_type_test soldier_classes_test soldier_save_test worldmap_tiles_test support_loadout_test support_config_test support_spawn_test room_menu_test room_preview_test preview_camera_test worldmap_test outfit41_test weapon_records_test room_ui_test room_dialog_test pvp_units_test team_native_test aiworld_capacity_test havok_mt_test havok_props_test pvp_match_test room_pvp_test player_vehicle_test game_dialog_test ini_text_test coop_attr_test loadout_writer_test loadout_preset_test armory_skin_test player_slots_test armory_logic_test armory_nav_test armory_edit_test support_pages_test weapon_list_logic_test weapon_page_logic_test weapon_view_logic_test squad_view_logic_test hardpoint_view_logic_test room_view_logic_test armory_look_logic_test room_coop_capability_test room_sync_test member_config_test ui_chrome_logic_test)
+add_dependencies(offline_checks soldier_type_test soldier_classes_test soldier_save_test worldmap_tiles_test support_loadout_test support_config_test support_spawn_test room_menu_test room_preview_test preview_camera_test worldmap_test outfit41_test weapon_records_test room_ui_test room_dialog_test pvp_units_test team_native_test aiworld_capacity_test havok_mt_test havok_props_test pvp_match_test room_pvp_test player_vehicle_test game_dialog_test ini_text_test coop_attr_test loadout_writer_test loadout_preset_test armory_skin_test player_slots_test armory_logic_test armory_nav_test armory_edit_test support_edit_logic_test weapon_list_logic_test weapon_page_logic_test weapon_view_logic_test squad_view_logic_test hardpoint_view_logic_test room_view_logic_test armory_look_logic_test room_coop_capability_test room_sync_test member_config_test ui_chrome_logic_test)
 add_dependencies(offline_checks support_infantry_route_test)
 add_dependencies(offline_checks support_vehicle_route_test)
 add_dependencies(offline_checks support_policy_test)

@@ -466,4 +466,15 @@ private:
     }
 };
 
+// The hub's squad cards: SquadEdit's units.
+class SquadCards final : public nav::Cards {
+public:
+    explicit SquadCards(const SquadEdit* edit=nullptr) noexcept : edit_(edit) {}
+    void Attach(const SquadEdit* edit) noexcept { edit_=edit; }
+    int Count(int) const noexcept override { return edit_ ? edit_->Rows() : 0; }
+    void CardLine(int,int row,ar::Line* out) const noexcept override { if(edit_)edit_->RowLine(row,out); }
+private:
+    const SquadEdit* edit_=nullptr;
+};
+
 }  // namespace crew::supportpages::squadview

@@ -491,4 +491,15 @@ private:
     }
 };
 
+// The hub's vehicle cards: VehicleEdit's units.
+class VehicleCards final : public nav::Cards {
+public:
+    explicit VehicleCards(const VehicleEdit* edit=nullptr) noexcept : edit_(edit) {}
+    void Attach(const VehicleEdit* edit) noexcept { edit_=edit; }
+    int Count(int) const noexcept override { return edit_ ? edit_->Rows() : 0; }
+    void CardLine(int,int row,ar::Line* out) const noexcept override { if(edit_)edit_->RowLine(row,out); }
+private:
+    const VehicleEdit* edit_=nullptr;
+};
+
 }  // namespace crew::supportpages::hardpointview

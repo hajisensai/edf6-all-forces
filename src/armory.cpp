@@ -377,25 +377,10 @@ ar::look::Texts lookTexts;
 ar::look::LookEdit lookEdit;
 ar::lookview::LookView lookView;     // the look drawer over lookEdit
 ar::lookview::LookCards lookCards;   // the hub's look card
-// The hub's cards (armory_nav.h Cards) read the edit interfaces: the weapons card the player's class's slots, the
-// squad / vehicle cards the units.
-class WeaponCards final : public ar::nav::Cards {
-public:
-    int Count(int cls) const noexcept override { return cls>=0 ? weaponsPage.Rows(cls) : 0; }
-    void CardLine(int cls,int row,ar::Line* out) const noexcept override { weaponsPage.RowLine(cls,row,out); }
-};
-template<class Edit>
-class UnitCards final : public ar::nav::Cards {
-public:
-    explicit UnitCards(const Edit* edit) noexcept : edit_(edit) {}
-    int Count(int) const noexcept override { return edit_->Rows(); }
-    void CardLine(int,int row,ar::Line* out) const noexcept override { edit_->RowLine(row,out); }
-private:
-    const Edit* edit_;
-};
-WeaponCards weaponCards;
-UnitCards<sp::SquadEdit> squadCards{&squadEdit};
-UnitCards<sp::VehicleEdit> vehicleCards{&vehicleEdit};
+// The hub's cards (armory_nav.h Cards) over the edit interfaces.
+ar::wview::WeaponCards weaponCards{&weaponsPage};
+sp::squadview::SquadCards squadCards{&squadEdit};
+sp::hardpointview::VehicleCards vehicleCards{&vehicleEdit};
 // The hub's drawers (armory_nav.h Kind) in the order of armory_tabs.h's pages (AskOpen opens one by its index;
 // tabs::kMission, the mission select, opens the hub bare).
 static_assert(ar::nav::kKinds==4 && ar::nav::kWeapons==ar::tabs::kPlayer && ar::nav::kSquads==ar::tabs::kSquad &&

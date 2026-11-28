@@ -45,7 +45,8 @@ sp::Model model;   // big: static
 rm::Menu loaded;
 
 struct Rig {
-    sp::VehiclePage page;
+    sp::VehicleEdit page;
+    hv::VehicleCards cards;
     hv::HardpointView view;
     FakeClasses classes;
     nav::Hub hub;
@@ -64,7 +65,7 @@ struct Rig {
         saves=savedItems=0;refuse=false;
         page.Bind(&model);
         view.Attach(&page,true);
-        hub.pages.page[nav::kVehicles]=&page;
+        cards.Attach(&page);hub.cards[nav::kVehicles]=&cards;
         hub.views[nav::kVehicles]=&view;
         hub.classes=&classes;hub.preview=true;
         ps.count=1;ps.current=0;
@@ -96,7 +97,7 @@ struct Rig {
         return v;
     }
     int RowWhere(bool (*want)(const rm::Unit&)) const {
-        for(int r=0;r<page.Rows(0);++r)if(want(*page.UnitOfRow(r)))return r;
+        for(int r=0;r<page.Rows();++r)if(want(*page.UnitOfRow(r)))return r;
         return -1;
     }
 };
@@ -114,7 +115,7 @@ bool Tank(const rm::Unit& u) { return !rm::IsCrewUnit(u) && rm::IsTank(u); }
 
 void Opening() {
     Rig r;
-    Check(r.page.Rows(0)>0,"the default units have vehicles");
+    Check(r.page.Rows()>0,"the default units have vehicles");
     r.OpenDrawer();
     Check(r.h.drawer==nav::kVehicles,"a vehicle card opens the vehicle drawer");
     Check(r.view.At().row==0 && r.view.Region()==0,"on the card's vehicle, in the list");
@@ -139,7 +140,7 @@ void Groups() {
         Check(hv::GroupOf(*r.page.UnitOfRow(l[i].row))==last,"each unit under its group");
         if(last==hv::kGroupOwn)Check(!rm::IsMech(*r.page.UnitOfRow(l[i].row)),"no mech under 我召唤的");
     }
-    Check(rows==r.page.Rows(0),"every vehicle listed once");
+    Check(rows==r.page.Rows(),"every vehicle listed once");
     Check(headers>=3,"mech, own, jets and more");
     // LB RB jump between groups
     r.OpenDrawer(l[1].row);
@@ -165,7 +166,7 @@ void EditPylons() {
     Check(r.view.Region()==1,"right: its hardpoints");
     const int items=r.page.Items(r.view.At());
     int add=-1;
-    for(int i=0;i<items;++i)if(sp::VehiclePage::ItemOf(r.Unit(),i).kind==sp::It::addPylon)add=i;
+    for(int i=0;i<items;++i)if(sp::VehicleEdit::ItemOf(r.Unit(),i).kind==sp::It::addPylon)add=i;
     Check(add>=0,"＋添加挂架 listed");
     for(int i=0;i<add;++i)r.Tap(ar::kDown);
     Check(r.view.At().item==add,"on ＋添加挂架");
@@ -181,7 +182,7 @@ void EditPylons() {
     // the new pylon: its fields, change the store, 移除
     int pylon=-1;
     for(int i=0;i<r.page.Items(r.view.At());++i){
-        const sp::ItemRef it=sp::VehiclePage::ItemOf(r.Unit(),i);
+        const sp::ItemRef it=sp::VehicleEdit::ItemOf(r.Unit(),i);
         if(it.kind==sp::It::pylon && it.row==r.Unit().vehicle.count)pylon=i;
     }
     Check(pylon>=0,"the new pylon listed");
@@ -212,7 +213,7 @@ void RefusedSave() {
     r.view.Open(jet,0);
     r.Tap(ar::kRight);
     for(int i=0;i<r.page.Items(r.view.At());++i)
-        if(sp::VehiclePage::ItemOf(r.Unit(),i).kind==sp::It::addPylon){
+        if(sp::VehicleEdit::ItemOf(r.Unit(),i).kind==sp::It::addPylon){
             while(r.view.At().item<i)r.Tap(ar::kDown);
             break;
         }
@@ -241,9 +242,9 @@ void Captions() {
     Check(rm::IsMech(r.Unit()),"on the mech");
     if(!r.Unit().vehicle.On()){
         r.Tap(ar::kRight);
-        Check(sp::VehiclePage::ItemOf(r.Unit(),0).kind==sp::It::stock,"a stock mech: its stock line first");
+        Check(sp::VehicleEdit::ItemOf(r.Unit(),0).kind==sp::It::stock,"a stock mech: its stock line first");
         r.Tap(ar::kConfirm);
-        Check(r.Unit().vehicle.On() && sp::VehiclePage::ItemOf(r.Unit(),0).kind==sp::It::mech,"A: its slots made explicit");
+        Check(r.Unit().vehicle.On() && sp::VehicleEdit::ItemOf(r.Unit(),0).kind==sp::It::mech,"A: its slots made explicit");
     }
     const bool shown=r.view.Hole(nullptr);
     sp::CalloutSpot s[sp::kCalloutSpotsMost];
@@ -287,7 +288,7 @@ void Fuzz() {
     const int keys[]={ar::kUp,ar::kDown,ar::kLeft,ar::kRight,ar::kConfirm,ar::kCancel,ar::kTabNext,ar::kTabPrev,
                       ar::kSubNext,ar::kSubPrev,ar::kMouseLeft,ar::kKeyW,ar::kKeyS};
     for(int i=0;i<3000;++i){
-        if(r.h.drawer<0){r.OpenDrawer(static_cast<int>(rng()%static_cast<unsigned>(r.page.Rows(0))));continue;}
+        if(r.h.drawer<0){r.OpenDrawer(static_cast<int>(rng()%static_cast<unsigned>(r.page.Rows())));continue;}
         const int k=keys[rng()%std::size(keys)];
         r.in.pointer=(rng()%3)==0;
         r.in.x=static_cast<float>(rng()%1920);r.in.y=static_cast<float>(rng()%1080);
@@ -296,7 +297,7 @@ void Fuzz() {
         r.in.wheel=0;
         if(r.h.drawer!=nav::kVehicles)continue;
         const ar::Pos p=r.view.At();
-        Check(p.row>=0 && p.row<r.page.Rows(0),"the cursor on a vehicle");
+        Check(p.row>=0 && p.row<r.page.Rows(),"the cursor on a vehicle");
         Check(p.item>=0 && p.item<r.page.Items(p),"the cursor on an item");
         Check(r.view.Region()<2 || (p.field>=0 && p.field<r.page.Fields(p)),"in the fields only on a field");
         const rm::Unit& u=r.Unit();

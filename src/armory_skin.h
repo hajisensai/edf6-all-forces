@@ -57,41 +57,6 @@ struct Quads {
     }
 };
 
-// ---- layout (design units) -------------------------------------------------------------------------------------------
-namespace layout {
-constexpr Rect kTitle{60,24,1860,92};          // title bar: screen name, tabs, preset chips
-constexpr Rect kHint{60,992,1860,1044};        // hint bar: the keys of the current focus
-constexpr Rect kList{110,112,600,972};         // left column: the page's list
-constexpr Rect kCentre{620,112,1290,972};      // centre column: the selected item
-constexpr Rect kDetails{1310,112,1810,972};    // right column: its fields
-constexpr float kRowHeight=52.0f, kRowGap=6.0f, kPad=18.0f;
-constexpr float kTabX=330.0f, kTabWidth=168.0f, kTabGap=8.0f;
-constexpr float kChipWidth=44.0f, kChipGap=4.0f, kChipRight=1840.0f;
-constexpr int kTabMost=6, kChipMost=9;        // chips: at most 8 presets and the ＋
-
-constexpr Rect Column(int c) noexcept { return c<=0 ? kList : c==1 ? kCentre : kDetails; }
-// Row `i` of column `c` (0 at the top under the panel's padding).
-constexpr Rect Row(int c,int i) noexcept {
-    const Rect p=Column(c);
-    const float y=p.y0+kPad+static_cast<float>(i)*(kRowHeight+kRowGap);
-    return Rect{p.x0+kPad,y,p.x1-kPad,y+kRowHeight};
-}
-// Rows that fit in a column.
-constexpr int RowsIn(int c) noexcept {
-    const Rect p=Column(c);
-    return static_cast<int>((p.H()-2*kPad+kRowGap)/(kRowHeight+kRowGap));
-}
-constexpr Rect Tab(int i) noexcept {
-    const float x=kTabX+static_cast<float>(i)*(kTabWidth+kTabGap);
-    return Rect{x,kTitle.y0+10,x+kTabWidth,kTitle.y1-8};
-}
-// Chip `i` of `count`, right-aligned in the title bar (the last one nearest the right end).
-constexpr Rect Chip(int i,int count) noexcept {
-    const float x1=kChipRight-static_cast<float>(count-1-i)*(kChipWidth+kChipGap);
-    return Rect{x1-kChipWidth,kTitle.y0+14,x1,kTitle.y1-12};
-}
-}  // namespace layout
-
 // ---- elements --------------------------------------------------------------------------------------------------------
 
 // Title / hint bar: tan, lighter at the top, with a dark wedge cap at each end (the cap's slanted inner edge).

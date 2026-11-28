@@ -427,4 +427,15 @@ private:
     }
 };
 
+// The hub's weapon cards: the class's slots.
+class WeaponCards final : public nav::Cards {
+public:
+    explicit WeaponCards(const wpage::WeaponsPage* page=nullptr) noexcept : page_(page) {}
+    void Attach(const wpage::WeaponsPage* page) noexcept { page_=page; }
+    int Count(int cls) const noexcept override { return page_ && cls>=0 ? page_->Rows(cls) : 0; }
+    void CardLine(int cls,int row,Line* out) const noexcept override { if(page_)page_->RowLine(cls,row,out); }
+private:
+    const wpage::WeaponsPage* page_=nullptr;
+};
+
 }  // namespace crew::armory::wview

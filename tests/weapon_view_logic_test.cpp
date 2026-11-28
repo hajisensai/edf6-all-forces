@@ -139,6 +139,7 @@ struct Rig {
     wpage::WeaponsPage page;
     wview::Words words;
     wview::WeaponView view;
+    wview::WeaponCards cards;
     FakeClasses classes;
     nav::Hub hub;
     nav::HubState h;
@@ -166,7 +167,7 @@ struct Rig {
         page.Attach(&game,&catalog,&texts);
         view.Attach(&page,&words);
         classes.game=&game;
-        hub.pages.page[nav::kWeapons]=&page;
+        cards.Attach(&page);hub.cards[nav::kWeapons]=&cards;
         hub.views[nav::kWeapons]=&view;
         hub.classes=&classes;hub.preview=true;
         ps.count=2;ps.current=0;ps.canUndo=true;

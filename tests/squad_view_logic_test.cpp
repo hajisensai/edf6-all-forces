@@ -44,7 +44,8 @@ sp::Model model;   // big: static
 rm::Menu loaded;
 
 struct Rig {
-    sp::SquadPage page;
+    sp::SquadEdit page;
+    sv::SquadCards cards;
     sv::SquadView view;
     FakeClasses classes;
     nav::Hub hub;
@@ -63,7 +64,7 @@ struct Rig {
         saves=savedItems=0;refuse=false;
         page.Bind(&model);
         view.Attach(&page,true);
-        hub.pages.page[nav::kSquads]=&page;
+        cards.Attach(&page);hub.cards[nav::kSquads]=&cards;
         hub.views[nav::kSquads]=&view;
         hub.classes=&classes;hub.preview=true;
         ps.count=1;ps.current=0;
@@ -104,14 +105,14 @@ bool Said(const ar::View& v,const wchar_t* part) {
     return false;
 }
 // A unit row whose squad has soldiers set (count > 0), else -1.
-int RowWithSoldiers(const sp::SquadPage& page) {
-    for(int r=0;r<page.Rows(0);++r)if(model.menu.unit[page.UnitIndex(r)].squad.count>0)return r;
+int RowWithSoldiers(const sp::SquadEdit& page) {
+    for(int r=0;r<page.Rows();++r)if(model.menu.unit[page.UnitIndex(r)].squad.count>0)return r;
     return -1;
 }
 
 void Opening() {
     Rig r;
-    Check(r.page.Rows(0)>0,"the default units have squads");
+    Check(r.page.Rows()>0,"the default units have squads");
     r.OpenDrawer();
     Check(r.h.drawer==nav::kSquads,"a squad card opens the squad drawer");
     Check(r.view.At().row==0 && r.view.At().item==0 && r.view.Region()==0,"on the card's unit, its first card");
@@ -122,8 +123,8 @@ void Opening() {
     sp::detail::Put(tab,hudtext::Tr(Tx::spSquadTab),1);
     Check(Said(v,tab),"the first squad panel");
     r.h.drawer=-1;
-    r.OpenDrawer(r.page.Rows(0)>1 ? 1 : 0);
-    Check(r.view.At().row==(r.page.Rows(0)>1 ? 1 : 0),"another card: its unit");
+    r.OpenDrawer(r.page.Rows()>1 ? 1 : 0);
+    Check(r.view.At().row==(r.page.Rows()>1 ? 1 : 0),"another card: its unit");
 }
 
 void AddEditRemove() {
@@ -146,7 +147,7 @@ void AddEditRemove() {
     r.view.Open(0,0);
     skin::Rect hole{};
     Check(r.view.Hole(&hole) && hole.x0==sv::geo::kHole.x0,"a soldier: the 3D shows through the panel");
-    Check(r.page.area.x0==sv::geo::kHole.x0 && r.page.AreaRect().w==sv::geo::kHole.W(),"the page's viewport is the drawer's");
+    Check(r.view.View().area.x0==sv::geo::kHole.x0 && r.view.View().AreaRect().w==sv::geo::kHole.W(),"the drawer's viewport is its hole");
     // into his fields, change his kind
     r.Tap(ar::kConfirm);
     Check(r.view.Region()==1 && r.view.At().field==0,"A on a soldier: his fields");
@@ -200,7 +201,7 @@ void RefusedSave() {
 void SquadsAndUnits() {
     Rig r;
     int most=0;
-    for(int row=1;row<r.page.Rows(0);++row)
+    for(int row=1;row<r.page.Rows();++row)
         if(model.menu.unit[r.page.UnitIndex(row)].seats>model.menu.unit[r.page.UnitIndex(most)].seats)most=row;
     r.OpenDrawer(most);
     Check(r.Unit().seats>4,"a default squad has more than four seats");
@@ -239,9 +240,9 @@ void SquadsAndUnits() {
     r.Tap(ar::kConfirm);
     Check(!rm::UnitChanged(r.Unit()),"恢复默认 resets the unit");
     // another squad call
-    Check(r.page.Rows(0)>1,"more than one squad call");
+    Check(r.page.Rows()>1,"more than one squad call");
     r.Tap(ar::kTabNext);
-    Check(r.view.At().row==(most+1)%r.page.Rows(0) && r.view.At().item==0 && r.view.Region()==0,"RB: the next squad call");
+    Check(r.view.At().row==(most+1)%r.page.Rows() && r.view.At().item==0 && r.view.Region()==0,"RB: the next squad call");
     r.Tap(ar::kTabPrev);
     Check(r.view.At().row==most,"LB: back");
 }
@@ -298,7 +299,7 @@ void Fuzz() {
     const int keys[]={ar::kUp,ar::kDown,ar::kLeft,ar::kRight,ar::kConfirm,ar::kCancel,ar::kTabNext,ar::kTabPrev,
                       ar::kSubNext,ar::kSubPrev,ar::kAltPrev,ar::kAltNext,ar::kMouseLeft};
     for(int i=0;i<3000;++i){
-        if(r.h.drawer<0){r.OpenDrawer(static_cast<int>(rng()%static_cast<unsigned>(r.page.Rows(0))));continue;}
+        if(r.h.drawer<0){r.OpenDrawer(static_cast<int>(rng()%static_cast<unsigned>(r.page.Rows())));continue;}
         const int k=keys[rng()%std::size(keys)];
         r.in.pointer=(rng()%3)==0;
         r.in.x=static_cast<float>(rng()%1920);r.in.y=static_cast<float>(rng()%1080);
@@ -308,7 +309,7 @@ void Fuzz() {
         if(r.h.drawer!=nav::kSquads)continue;
         const rm::Unit& u=r.Unit();
         const ar::Pos p=r.view.At();
-        Check(p.row>=0 && p.row<r.page.Rows(0),"the cursor on a unit");
+        Check(p.row>=0 && p.row<r.page.Rows(),"the cursor on a unit");
         Check(p.item>=0 && p.item<=(u.squad.count>0 ? u.squad.count : 1)+1,"the cursor on a card");
         Check(u.squad.count<=u.seats,"never past the seats");
         Check(r.view.Region()==0 || (p.item<u.squad.count && p.field>=0 && p.field<r.page.Fields(p)),
