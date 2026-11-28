@@ -1,0 +1,29 @@
+# 支援「黑洞」（2026-11-28）
+
+参照 Small Magic 的「Singularity」效果做的新支援呼叫；只参照效果，代码和资源都不用它的。
+
+## 流程（`src/blackhole_plan.h`，60 帧/秒）
+
+| 帧 | 阶段 |
+| --- | --- |
+| 0–90 | 开启：gpufx 暗核（DarkCore，引力透镜）在标记点上空 `kHover`=16 米长出来，外圈符文盘、地上警告圈 |
+| 90–630 | 吸引：每 `kPullGap` 帧做一次 `gravity::net::Radial(核心, kReach=70, PullSpeed<0)`，吸力从第 60 帧起约 2.5 秒内逐渐加到 `kPullMost`；每 `kCrushGap`=30 帧在核心球（半径 `kCore`=18，碰到地面）内的两个种子点各炸一发 `edf41c::Blast`（半径 10） |
+| 630–666 | 坍缩：吸力 ×1.5，核心收缩 |
+| 666 | 爆发：向外 `Radial(+kFlingSpeed, kFlingReach)`，再炸一发 `kBurstRadius`=40 的 Blast，加上闪光、地裂焦痕、震屏和音效 |
+| 666–786 | 余波，结束 |
+
+- 伤害：`calls.py` 的 `damage=8000`，60% 平分给各次挤压，40% 给爆发（`CrushDamage` / `BurstDamage`）；子弹是呼叫者的，击杀也算呼叫者的，会破坏建筑。
+- 价格：flat 9000 pt（`Call.pt`，和其它炮击一样是平的）。
+- 特效没有预算上限；资源缺失时只记一行日志。
+
+## 联机（`src/blackhole_net_protocol.h`，通道 `BHOL`）
+
+- 和天罚一样：呼叫者那台机器发 `start`，演出期间每 `kKeepMs`=1 秒发一次 `keep`（`StateStream::blackholeKeep`，状态消息），结束时发 `end`。新进房的成员会马上收到一条 keep。
+- 每台机器按「帧 + 中心 + 种子」自己播完整演出。吸引和伤害只在呼叫者那台机器上算：吸引经 `GRVT` 同步给别人，别的机器只画爆炸外观。
+- 房间协议升到 30，旧版进不了新房间。
+
+## 已知限制
+
+- `gravity::net::Radial` 只遍历呼叫者的敌对队伍（`VisitEnemiesOf`），所以尸体、车辆、友军都不会被吸。
+- 支援栏里黑洞用的是卫星图标。
+- 没有在实机上测过：吸引手感、挤压伤害、建筑倒塌（包括别的机器上是否同步倒塌）、gpufx 外观、联机回放和晚进房。

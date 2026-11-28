@@ -193,7 +193,7 @@ void StreaksFrame(Show& s,int f) noexcept {
 bool Acts(const Show& s) noexcept { return !s.remote && s.live && s.by; }
 void Pull(Show& s,int f) noexcept {
     if(!Acts(s))return;
-    __try { s.moved+=gravity::net::Radial(s.core,kReach,PullSpeed(f),s.by,1.0f); } __except(EXCEPTION_EXECUTE_HANDLER){}
+    s.moved+=gravity::net::Radial(s.core,kReach,PullSpeed(f),s.by,1.0f);   // its caller live (CheckCaller, this frame)
     ++s.pulses;
 }
 // Crush `f`'s blast points: kCrushBlasts in the core's lower part (the frame's own seeded stream), the same on every machine.
@@ -209,7 +209,7 @@ void Crush(Show& s,int f) noexcept {
         float p[3];CrushPoint(s,f,b,p);
         bool fired=false;
         if(Acts(s)) {
-            __try { fired=edf41c::Blast(const_cast<unsigned char*>(s.by),p,kCrushBlast,each); } __except(EXCEPTION_EXECUTE_HANDLER){fired=false;}
+            fired=edf41c::Blast(const_cast<unsigned char*>(s.by),p,kCrushBlast,each);
             if(!fired)++s.blastsLost;
         }
         if(!fired)edf41c::Explosion(p,kUp,kCrushBlast*0.5f);   // a peer's (or a caller gone): the looks alone
@@ -226,11 +226,8 @@ void BurstDamage(Show& s) noexcept {
         edf41c::Explosion(s.core,kUp,kBurstRadius*0.5f);
         return;
     }
-    bool fired=false;
-    __try {
-        s.moved+=gravity::net::Radial(s.core,kFlingReach,kFlingSpeed,s.by,1.0f);
-        fired=edf41c::Blast(const_cast<unsigned char*>(s.by),s.core,kBurstRadius,blackhole::BurstDamage(s.damage));
-    } __except(EXCEPTION_EXECUTE_HANDLER){fired=false;}
+    s.moved+=gravity::net::Radial(s.core,kFlingReach,kFlingSpeed,s.by,1.0f);
+    const bool fired=edf41c::Blast(const_cast<unsigned char*>(s.by),s.core,kBurstRadius,blackhole::BurstDamage(s.damage));
     if(!fired){++s.blastsLost;edf41c::Explosion(s.core,kUp,kBurstRadius*0.5f);}
 }
 // The burst's looks, every machine: the flash, the scorch under it, the light, the sounds, the shake.
