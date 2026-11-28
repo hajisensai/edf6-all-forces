@@ -183,7 +183,8 @@ def check() -> None:
     targets = {'doppler_radar': np.asarray(((1., 2., 3.), (3., 4., 5.))),
                'tracking_radar': np.asarray(((-4., -3., -2.), (-2., -1., 0.)))}
     # This is the installation consumer that accesses sc.B, not a mirrored API check.
-    framed, new_binding, moved = tc._reframe(model, raw, binding, targets, 'bmpt')
+    # The BMPT has its six road wheels and one H idler (tc._split_idler: no split), so no tire_moveH proxy moves.
+    framed, new_binding, moved = tc._reframe(model, raw, binding, targets, tc._split_idler('bmpt', {}))
     assert set(moved) == {'ragdoll_doppler_radar', 'ragdoll_tracking_radar'}
     assert rf.problems(model, framed, new_binding) == []
     reader = sc.Shkt(framed)
