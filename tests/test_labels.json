@@ -3786,6 +3786,13 @@
    ],
    "scripts": []
   },
+  "gpufx_shapes": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "gpufx_sim": {
    "labels": [
     "plugin-hud",
@@ -5913,6 +5920,13 @@
     "plugin-net",
     "plugin-support",
     "test-data"
+   ],
+   "scripts": []
+  },
+  "perf_hud": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
    ],
    "scripts": []
   },
