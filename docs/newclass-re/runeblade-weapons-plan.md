@@ -10,7 +10,8 @@
 ## 0. 结论
 
 1. **9 件武器都有了行和 SGO**，全部按原版模板改参数（标量，第 4 阶段之前不随星级成长），光痕统一用蓝紫 `RUNE_COLOR (0.9, 0.6, 2.8, 1)`。名字和说明有 5 种语言；模型都是模板的占位，说明里写了「模型暂用 X 代替」。
-2. **运行时没做的行设为 acquire 0（`LOCKED`）**，即任何存档都不拥有、装备不上。涉及 M1–M5、R3、R4。原因：
+2. **更新（运行时已接入，`runeblade_melee.cpp`）**：M1–M4 和 R3 已改为 acquire 1，跟随卡宾。M5 保持 0，由 EDF6 主线最终关通关后解锁。旧存档由 `GrantRuneBladeArms` 补发。交付路径见 `runeblade-fx-re.md` §3。下面是当初设为 LOCKED 的原因，现在只剩 R4 仍然适用。
+   **运行时没做的行设为 acquire 0（`LOCKED`）**，即任何存档都不拥有、装备不上。当时涉及 M1–M5、R3、R4。原因：
    - 近战模板是剑兵的 `Weapon_ImpactHammer` / `Weapon_Swing`，靠士兵 CAS 里的「武器 / 発射」事件出刀（`motion.md` §2.2）。刻印剑士的身体底层是 AssultSoldier 的构造函数加 ArmySoldier CAS（`plan-…-new-classes-impl.md` §0），CAS 里没有 `hammer_*` / `pile_*` 动画。CAS 缺名字没有任何校验（`motion.md` §5 第 2 条），装上后会拿到 -1 甚至崩。
    - R3 的模板是飞翼的 `Weapon_HomingShoot`，原版靠能量槽充能。`EnergyChargeRequire` 已改成 `[-1, -1]`（不充能），但非 PaleWing 士兵走 slot 31 时会不会出问题没有核过（`gauge.md` §2 [推断]）。
    - R4 的模板是空袭兵的 `Weapon_Throw` 炮击（`ReloadType 2`，按造成的伤害积点装填）。非 Engineer 的士兵能不能正常积点、能不能叫来炮兵，没有核过 [推断]。
