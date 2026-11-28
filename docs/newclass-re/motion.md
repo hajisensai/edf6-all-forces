@@ -282,3 +282,53 @@
 3. **新动作需要编辑 CAS 数据事件**：近战连段的出刀帧、取消帧全在 CAS 数据事件里，做新动作必须能编辑 CANM 0x300 的数据命令。仓库目前只有 graft / legacy 转换工具，没有新建事件的工具 [推断]。
 4. **联机**：建人走 CreateOnlinePlayerObject@SoldierBase（lambda vtable 0x17D3020）和联机预载 0x59DC90，这两处也要同样换路径。兵种号和外观经成员属性同步，要求全员同版本 [推断，联机建人未逐行读]。
 5. **剑兵状态语义未定**：Fencer 4 个状态函数的语义只有 L 级置信，需要实机记录一次 [确认待定]。
+
+## 6. 刻印剑士保持 AssultSoldier 底、自带合并 CAS（2026-11-28 定案，已实现）
+
+§0 第 4 条建议过以 HeavyArmor 为底。实际工厂选了 AssultSoldier（`src/soldier_factory.h`），远程槽要用游骑兵持枪。阻碍是剑兵近战状态只在 `EDF6HeavyArmor.cas` 里：武器构造时按名字解析（0x11664F0）拿到 -1，什么都不播，也就没有「発射」事件。下面几条证明不用换底，只要让身体播一份带这些状态的 CAS、MAB 带上对应事件即可。实现在 `tools/make_runeblade_look.py`，结果见 runeblade-look-plan.md §3。
+
+### 6.1 武器状态机和事件处理都是 SoldierBase 通用的 [确认]
+
+- 0x5A2310 是 SoldierBase 层的武器组状态机，不是 HeavyArmor 专有。它播武器 +0xED4 的动画：+0xEC8 == 0 时在身体主播放器上播，否则在武器组播放器上播。
+- 事件处理 0x590880 也在 SoldierBase：「武器」事件转给武器第 23 槽，按 `name` 分发。
+- Weapon_Swing 构造函数 0x6AEFF0 解析动画名时用「名字 + 后缀」。后缀的来源链：`soldier_weapon_slot` 条目 [3]（解析在 0x592FA0）→ 武器组 +0x30 → 0x58F360 → 武器 +0x1420。
+  - 剑兵的右手组后缀是 `_r`。
+  - 游骑兵单槽 `[[[0,1],'weapon',0.0,0.0]]` 的 [3] 是 0.0，即无后缀。[推断：按空串处理，待实机确认]
+  - 所以合并 CAS 里的近战状态去掉 `_r` 后缀。
+- 移动、跳跃状态名是 `<BaseAnimation>_*`。剑兵武器的 BaseAnimation 都是 `base`，AimAnimation 是 aim_hammer / aim_pile，Change / Reload 是 hammer_change1 / hammer_reload1、pile_*。所以 `base_*` 整套姿态都要带过来。
+
+### 6.2 CAS 数据命令的参数语义（嫁接时要重编号的部分）[确认，按两份 CAS 的名字对照]
+
+data 结构 0x34 字节，+0 是 op。
+
+- op 0 / 4，+0x14 type == 2：+0x10 是 tcontrol 索引（播放）。
+- op 1：+0x10 是 tcontrol 索引（混合），+0x14 是 type（1 或 2），+0x18 是 vcontrol。名字对照：aim_hammer → t_hammer_aim_l；base_jump_fall → t_base_jump_turn。
+- op 30：3 组 (type, value)，从 +4 开始。op 31：4 组。type 1 的 value 是 CAS 骨骼表索引。
+  - op 30 是注视：(light, light, light_target) 或 (te_r, arms_r, aim_target)。
+  - op 31 是双骨 IK：(jowan0, kawan0, te, 目标)。目标可以是骨骼（type 1），也可以是 vcontrol（type 0；游骑兵用的是 v_weapon_grip_ik_target 等）。
+- 其余 op（8 / 11..16 / 18 / 24 / 32 / 33）的参数是 vcontrol 索引或常数。剑兵 22 个 vcontrol 正好是游骑兵 28 个的前缀，所以不用重编号。
+- anmdata（0x20 字节）+0 是同一播放器内转移目标状态的索引（-1 表示无），需要重编号。mcanm +0x20 是 tcontrol 索引，或 0xBF800000 表示无。
+- 状态查找 0x11664F0 是对 mcanm 的线性搜索，往播放器末尾追加状态是安全的。
+
+骨骼映射：
+- 剑兵的 light_l / light_r 映射到游骑兵的 light，light_target_l / _r 映射到 light_target。映射后重复的注视命令只留一条。
+- 引用 arm_ik_* / backWeaponJoint_* 的 op 30 / 31 直接丢掉，手臂改按片段自身的 FK 轨道动。涉及 hammer_KnockRoller*、backKnock、jumpKnock、knockH 和 aim_hammer / aim_pile 的右臂 IK。[推断：观感待实机]
+
+### 6.3 CANM 与 MAB 的布局约束 [确认，两份文件实测]
+
+- CANM 0x300 的顺序：头 0x20、通道（每个 0x30）、关键帧块、片段（每个 28）、轨道（每个 8：u16 骨骼，i16 t / r / s）、骨名表、字符串。
+  - 每个片段的轨道按骨骼索引排序。
+  - 通道可被多个片段共用。
+  - kind 3 的关键帧要 16 字节对齐。
+- 剑兵和游骑兵有 34 个片段名、61 个 tcontrol 名重复（stand_noWeapon、common_*、t_noWeapon_* 等）。名字和片段列表都相同时复用游骑兵自己的那份，不重复追加。
+- MAB（SGO `animation_model` [2]）的事件轨道与 CANM 片段一一对应、顺序相同（游骑兵 638 = 638）。所以新事件轨道必须按新片段的顺序追加。
+- 0x83 格式里每个偏移都相对它所在的结构。例如轨道 +8 的名字相对轨道起点，不是相对字段本身。
+
+### 6.4 待实机确认
+
+1. 剑兵片段套在游骑兵骨架上的观感：两者骨名相同的 85 根骨按名对上，剑兵专有骨骼的轨道已丢掉。
+2. 单槽无后缀时，Weapon_Swing / ImpactHammer 能按 `hammer_swing` 这类不带后缀的名字找到状态，不打印 "charge animation not found"。
+3. AssultSoldier 持近战武器时，移动、跳跃确实取 `base_*`，冲刺取 `base_dash`（别名到 `assault_dash`）。
+4. 去掉「ブースター」后，pile_dashH1 / H2 是否还有位移。剑兵冲刺靠的是 HeavyArmor 的推进器代码，AssultSoldier 没有。
+5. 右臂 IK 被丢后的握持，以及武器挂点（游骑兵单槽 `weapon`）。
+6. 联机：所有成员装同一安装包，这份 CAS / MAB 一致；伤害仍由原版子弹在开火的那台机器上结算。
