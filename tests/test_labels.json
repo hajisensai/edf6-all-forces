@@ -459,14 +459,6 @@
     "tests/begaruta_family_native_profile_test.py"
    ]
   },
-  "blackhole_plan": {
-   "labels": [
-    "plugin-core",
-    "plugin-native",
-    "plugin-net"
-   ],
-   "scripts": []
-  },
   "boarding_hit": {
    "labels": [
     "plugin-air",
@@ -3811,14 +3803,6 @@
    ],
    "scripts": []
   },
-  "gpufx_shapes": {
-   "labels": [
-    "plugin-hud",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
   "gpufx_sim": {
    "labels": [
     "plugin-hud",
@@ -4535,18 +4519,6 @@
    "scripts": []
   },
   "jet_player_rotor_suite": {
-   "labels": [
-    "plugin-air",
-    "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-support"
-   ],
-   "scripts": []
-  },
-  "jet_rain_pass": {
    "labels": [
     "plugin-air",
     "plugin-core",
@@ -7122,22 +7094,6 @@
    ],
    "scripts": []
   },
-  "runeblade_beacon": {
-   "labels": [
-    "plugin-air",
-    "plugin-core",
-    "plugin-native"
-   ],
-   "scripts": []
-  },
-  "runeblade_fx": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native"
-   ],
-   "scripts": []
-  },
   "runeblade_melee": {
    "labels": [
     "plugin-core",
@@ -7150,15 +7106,6 @@
    "labels": [
     "plugin-core",
     "plugin-native"
-   ],
-   "scripts": []
-  },
-  "runeblade_proj": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net"
    ],
    "scripts": []
   },
