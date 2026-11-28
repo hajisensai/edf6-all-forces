@@ -1325,7 +1325,7 @@ HUDTEXT(armoryHubHintStore,L"Update preset",L"更新方案",L"更新方案",L"�
 HUDTEXT(armoryHubHintSortie,L"Missions",L"选关出击",L"選關出擊",L"任務選択")
 // 整备的房间版（Room.dc.html，room_view_logic.h）
 HUDTEXT(armoryRoomSubtitle,L"Online room - the host picks the mission",L"联机房间 · 房主选关",L"連線房間 · 房主選關",L"オンラインルーム · ホストが任務を選ぶ")
-HUDTEXT(armoryRoomReady,L"Ready",L"准备 ✓",L"準備 ✓",L"準備 ✓")
+HUDTEXT(armoryRoomReady,L"Ready",L"准备 √",L"準備 √",L"準備 √")
 HUDTEXT(armoryRoomUnready,L"Not ready",L"取消准备",L"取消準備",L"準備を取消")
 HUDTEXT(armoryRoomHintArm,L"Ready / not ready",L"准备 / 取消准备",L"準備 / 取消準備",L"準備 / 取消")
 HUDTEXT(armoryRoomSelect,L"The host's mission",L"房主选的关",L"房主選的關",L"ホストの任務")

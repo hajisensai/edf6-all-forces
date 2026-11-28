@@ -178,7 +178,7 @@ struct HubWords {
     const wchar_t* vehicles=L"";
     const wchar_t* look=L"";
     const wchar_t* pvp=L"";
-    const wchar_t* ready=L"";        // the room guest's button: 准备 ✓ / 取消准备
+    const wchar_t* ready=L"";        // the room guest's button: 准备 √（✓ 不在游戏字体里） / 取消准备
     const wchar_t* unready=L"";
     const wchar_t* hintArm=L"";      // the guest's kHintSortie
     const wchar_t* select=L"";       // the guest's 「房主选的关」 card
