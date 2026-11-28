@@ -287,6 +287,13 @@
     "tests/armory_native_audit.py"
    ]
   },
+  "armory_nav": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "armory_skin": {
    "labels": [
     "plugin-hud",

@@ -9,6 +9,7 @@
 #include "armory_draw.h"
 #include "armory_look.h"
 #include "armory_logic.h"
+#include "armory_nav.h"
 #include "armory_presets.h"
 #include "armory_tabs.h"
 #include "host_settings.h"
@@ -216,6 +217,7 @@ ar::Input ReadInput(bool toggleDown) noexcept {
     h[ar::kStore]=Down('R');h[ar::kPresetMenu]=Down('F');
     h[ar::kAltPrev]=Down('A');h[ar::kAltNext]=Down('D');h[ar::kJumpPrev]=Down(VK_PRIOR);h[ar::kJumpNext]=Down(VK_NEXT);
     h[ar::kSearch]=Down(VK_TAB);
+    h[ar::kSortie]=Down(VK_SPACE);h[ar::kKeyW]=Down('W');h[ar::kKeyS]=Down('S');
     for(int d=0;d<8;++d)h[ar::kDigit1+d]=Down('1'+d);
     h[ar::kMouseLeft]=Down(VK_LBUTTON);h[ar::kMouseRight]=Down(VK_RBUTTON);
     XINPUT_STATE pad{};
@@ -228,6 +230,11 @@ ar::Input ReadInput(bool toggleDown) noexcept {
         h[ar::kTabPrev]|=(b&XINPUT_GAMEPAD_LEFT_SHOULDER)!=0;h[ar::kTabNext]|=(b&XINPUT_GAMEPAD_RIGHT_SHOULDER)!=0;
         h[ar::kSubPrev]|=pad.Gamepad.bLeftTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
         h[ar::kSubNext]|=pad.Gamepad.bRightTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
+        h[ar::kSortie]|=(b&XINPUT_GAMEPAD_START)!=0;
+        // the left stick: the cursor, as the d-pad
+        constexpr int kMove=16000;
+        h[ar::kLeft]|=pad.Gamepad.sThumbLX<-kMove;h[ar::kRight]|=pad.Gamepad.sThumbLX>kMove;
+        h[ar::kUp]|=pad.Gamepad.sThumbLY>kMove;h[ar::kDown]|=pad.Gamepad.sThumbLY<-kMove;
         // the right stick: left / right a page's alternate (the weapons page's category), up / down its jump; a page
         // looking round its 3D view takes it whole instead (Page::Look: lookX / lookY, the keys only it holds)
         constexpr int kStick=16000;
@@ -337,37 +344,6 @@ public:
     }
 };
 
-// The mission: where missions are picked, and in the room the 对战 pages.
-class MissionPage final : public ar::Page {
-public:
-    void Bind(bool inRoom) noexcept { room=inRoom; }
-    const wchar_t* Name() const noexcept override { return ar::tabs::Name(ar::tabs::kMission); }
-    int Rows(int) const noexcept override { return room ? 2 : 1; }
-    void RowLine(int,int row,ar::Line* out) const noexcept override {
-        if(row==0){ar::CopyText(out->label,ar::kTextMost,hudtext::Tr(Tx::armoryWorldMap));return;}
-        ar::CopyText(out->label,ar::kTextMost,hudtext::Tr(Tx::armoryPvp));
-    }
-    int Items(const ar::Pos& p) const noexcept override { return p.row==0 || p.row==1 ? 1 : 0; }
-    void ItemLine(const ar::Pos& p,ar::Line* out) const noexcept override {
-        ar::CopyText(out->label,ar::kTextMost,hudtext::Tr(p.row==0 ? Tx::armoryWorldMap : Tx::armoryPvp));
-    }
-    int Fields(const ar::Pos& p) const noexcept override { return p.row==0 || p.row==1 ? 1 : 0; }
-    void FieldLine(const ar::Pos&,ar::Line* out) const noexcept override {
-        ar::CopyText(out->label,ar::kTextMost,hudtext::Tr(Tx::armoryPvpOpen));
-        out->acts=true;
-    }
-    // Row 0: the world map (the screen's own mission select: room_ui.cpp presses its button); row 1: the 对战 pages.
-    bool Activate(const ar::Pos& p) noexcept override {
-        if(p.row==0){mapAsked=true;return true;}
-        if(p.row!=1)return false;
-        asked=true;
-        return true;
-    }
-    bool asked=false,mapAsked=false;
-private:
-    bool room=false;
-};
-
 // --- The UI thread's state ---
 sp::Model support;            // the 支援编成 / 载具 pages' working copy (big: static)
 sp::SquadPage squadPage;
@@ -376,17 +352,30 @@ WeaponsGame weaponsGame;
 wlist::Catalog weaponCatalog;
 ar::wpage::Texts weaponTexts;
 ar::wpage::WeaponsPage weaponsPage;
-MissionPage missionPage;
 LookGame lookGame;
 ar::look::Texts lookTexts;
 ar::look::LookPage lookPage;
-// In the order of armory_tabs.h, the one tab table the world map's strip shows too (its kMapTab is tabs::kMission).
-ar::Page* const kPages[ar::tabs::kCount]={&weaponsPage,&squadPage,&vehiclePage,&lookPage,&missionPage};
-constexpr int kWeaponsTab=ar::tabs::kPlayer,kSquadTab=ar::tabs::kSquad,kVehicleTab=ar::tabs::kVehicle,kLookTab=ar::tabs::kLook;
+// The hub's drawers (armory_nav.h Kind), in the order of armory_tabs.h's pages (the world map's strip opens them by
+// tab; its 任务 tab, tabs::kMission, is the map itself: the hub opens bare).
+ar::Page* const kPages[]={&weaponsPage,&squadPage,&vehiclePage,&lookPage};
 constexpr int kPageCount=static_cast<int>(std::size(kPages));
-static_assert(kPageCount<=ar::kPageMost && kPageCount<=ar::skin::layout::kTabMost,"every tab has room in the title bar");
+static_assert(kPageCount==ar::nav::kKinds && ar::nav::kWeapons==ar::tabs::kPlayer && ar::nav::kSquads==ar::tabs::kSquad &&
+              ar::nav::kVehicles==ar::tabs::kVehicle && ar::nav::kLook==ar::tabs::kLook,"a tab of the map's strip is its drawer");
 
-ar::State state;
+// The hub's class buttons: the weapons page's classes, written through weapon_equip at once (WeaponsGame::UseClass).
+class HubClasses final : public ar::nav::Classes {
+public:
+    int Count() const noexcept override { return weaponsPage.Subs(); }
+    int Current() const noexcept override { return wequip::CurrentClass(0); }
+    const wchar_t* Name(int cls) const noexcept override { return weaponsPage.SubName(cls); }
+    bool Use(int cls) noexcept override { return weaponsGame.UseClass(cls); }
+};
+HubClasses hubClasses;
+
+ar::nav::HubState hub;
+ar::State& state=hub.screen;
+ar::nav::Hub hubDef;
+ar::nav::HubWords hubWords;
 ar::Presets presets;
 ar::Words words;
 ar::View building;            // big: not on the stack
@@ -590,11 +579,20 @@ std::set<std::wstring> ReadWeaponFavourites() noexcept {
 // The weapons page's 3D view each frame: the weapon under the cursor in the player's hands (Tick). Where the view goes
 // (the page's hole) is PreviewWanted's: room_ui.cpp DrivePreview is the one caller of SetViewPlacement /
 // ClearViewPlacement, so the pages never undo each other's placement.
+// On the hub: the weapon card under the cursor (the class's slot), else the slot 0 weapon; in the weapons drawer its
+// cursor.
 void WeaponsView(bool active) noexcept {
-    weaponsPage.Tick(state.pos,state.column,active);
+    if(active && hub.drawer<0 && state.popup==ar::Popup::none) {
+        ar::Pos at{};
+        at.sub=wequip::CurrentClass(0);
+        at.row=hub.section==ar::nav::kWeaponCards ? hub.index[ar::nav::kWeaponCards] : 0;
+        weaponsPage.Tick(at,0,true);
+        return;
+    }
+    weaponsPage.Tick(state.pos,state.column,active && hub.drawer==ar::nav::kWeapons && state.popup==ar::Popup::none);
 }
 bool openRoom=false;   // opened over the room (else the HQ)
-bool mapAsked=false;   // the world map asked (the 任务 tab chosen on the HQ, or its row activated): room_ui opens it
+bool mapAsked=false;   // the mission select asked (the hub's sortie, Esc / B on the HQ's hub): room_ui opens it
 int openTab=-1;        // the world map's title bar asked 整备 open at this tab (the next frame the screen has its input)
 
 void FillWords() noexcept {
@@ -612,7 +610,31 @@ void FillWords() noexcept {
     words.hints[2]=hudtext::Tr(Tx::armoryHintDetails);
     words.hints[3]=hudtext::Tr(Tx::armoryHintPopup);
     words.hints[4]=hudtext::Tr(Tx::armoryHintRename);
-    words.rootExit=hudtext::Tr(openRoomNow ? Tx::armoryHintLobbyBack : Tx::armoryHintMapBack);
+    // a drawer's root: back to the hub (armory_nav.h DrawerFrame)
+    words.rootExit=hudtext::Tr(Tx::armoryHubBack);
+    hubWords.title=hudtext::Tr(Tx::armoryHubTitle);
+    hubWords.subtitle=hudtext::Tr(Tx::armoryHubSubtitle);
+    hubWords.presets=hudtext::Tr(Tx::armoryHubPresets);
+    hubWords.sortie=hudtext::Tr(Tx::armoryHubSortie);
+    hubWords.classes=hudtext::Tr(Tx::armoryHubClasses);
+    hubWords.preview=hudtext::Tr(Tx::armoryHubPreview);
+    hubWords.turn=hudtext::Tr(Tx::armoryHubTurn);
+    hubWords.weapons=hudtext::Tr(Tx::armoryHubWeapons);
+    hubWords.weaponsNote=hudtext::Tr(Tx::armoryHubWeaponsNote);
+    hubWords.squads=hudtext::Tr(Tx::armoryHubSquads);
+    hubWords.vehicles=hudtext::Tr(Tx::armoryHubVehicles);
+    hubWords.look=hudtext::Tr(Tx::armoryHubLook);
+    hubWords.pvp=hudtext::Tr(Tx::armoryPvp);
+    hubWords.empty=hudtext::Tr(Tx::armoryHubEmpty);
+    hubWords.classFailed=hudtext::Tr(Tx::armoryWpUseClassFailed);
+    hubWords.hint[ar::nav::kHintChange]=hudtext::Tr(Tx::armoryHubHintChange);
+    hubWords.hint[ar::nav::kHintUseClass]=hudtext::Tr(Tx::armoryHubHintUseClass);
+    hubWords.hint[ar::nav::kHintPreset]=hudtext::Tr(Tx::armoryHubHintPreset);
+    hubWords.hint[ar::nav::kHintStore]=hudtext::Tr(Tx::armoryHubHintStore);
+    hubWords.hint[ar::nav::kHintSortie]=hudtext::Tr(Tx::armoryHubHintSortie);
+    hubWords.hint[ar::nav::kHintSection]=hudtext::Tr(Tx::armoryHubHintSection);
+    hubWords.hint[ar::nav::kHintClass]=hudtext::Tr(Tx::armoryHubHintClass);
+    hubWords.hint[ar::nav::kHintBack]=hudtext::Tr(openRoomNow ? Tx::armoryHintLobbyBack : Tx::armoryHintMapBack);
     words.deleteHint=hudtext::Tr(Tx::armoryHintDelete);
     static constexpr Tx kSuggest[]={Tx::armorySuggest1,Tx::armorySuggest2,Tx::armorySuggest3,Tx::armorySuggest4};
     words.nsuggest=static_cast<int>(std::size(kSuggest));
@@ -648,7 +670,7 @@ void FillStatus(ar::StatusLines* out) noexcept {
 ar::StatusLines statusLines;
 
 void Publish(bool open) noexcept {
-    if(open){FillStatus(&statusLines);ar::Build(state,kPages,kPageCount,presets,words,&building,&statusLines);}
+    if(open){FillStatus(&statusLines);ar::nav::Build(hub,hubDef,presets,words,hubWords,&statusLines,&building);}
     else building.Clear();
     building.open=open;
     {
@@ -800,23 +822,24 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     weaponsPage.Attach(&weaponsGame,&weaponCatalog,&weaponTexts);
     weaponsPage.SetFavourites(ReadWeaponFavourites());
     lookPage.Attach(&lookGame,&lookTexts);
-    missionPage.Bind(room);
-    missionPage.asked=false;
-    missionPage.mapAsked=false;
+    for(int k=0;k<ar::nav::kKinds;++k)hubDef.pages.page[k]=kPages[k];
+    hubDef.classes=&hubClasses;
+    hubDef.pvp=room;
+    hubDef.preview=previewOn;
     pvpAsked=false;
     mapAsked=false;
     openRoom=room;
     handoff=ar::HandoffState{};
     holding.store(false);
     saveNote[0]=0;saveWarn=false;genPolled=0;
-    if(tab>=0 && tab<kPageCount)state.tab=tab;
     wchar_t why[160]{};
     const bool presetsOn=armorypresets::Load(why,std::size(why));
     armorypresets::Fill(&presets);
     openOn=self;
     gone.store(nullptr);
     latched=true;
-    ar::Open(state,ReadInput(true),state.tab);   // resets the state, its note too: the notes below come after
+    // resets the state, its note too: the notes below come after. A page's tab (the map's strip): that drawer.
+    ar::nav::Open(hub,ReadInput(true),hubDef,tab>=0 && tab<kPageCount ? tab : -1);
     if(!presetsOn) {
         wchar_t note[ar::kTextMost];
         _snwprintf_s(note,_TRUNCATE,hudtext::Tr(Tx::armoryPresetsOff),why);
@@ -877,13 +900,14 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     ar::Input in=ReadInput(toggleDown);
     in.dt=FrameSeconds();
     if(arrived)ar::Latch(state,in);   // the keys held as the select went (the tab's click, Q / E) do nothing here
-    const int tabWas=state.tab;
-    const ar::Effects fx=ar::Step(state,kPages,kPageCount,presets,words,in);
-    // Esc at the root of HQ's armory returns to the replacement mission map. The room's own lobby remains its parent.
+    const ar::nav::HubEffects he=ar::nav::Step(hub,hubDef,presets,words,hubWords,in);
+    const ar::Effects& fx=he.fx;
+    // Esc at the hub of HQ's armory returns to the replacement mission map. The room's own lobby remains its parent.
     if(fx.backToTasks && !openRoom)mapAsked=true;
-    // The HQ's 任务 tab is the world map itself (its page has nothing else there): chosen, the map opens. In the room the
-    // page keeps its 对战 row; its world map row opens the map.
-    if(state.open && !openRoom && tabWas!=state.tab && kPages[state.tab]==&missionPage)missionPage.mapAsked=true;
+    // the sortie (Space / START / its button): the mission select, on the HQ and in the room alike
+    if(he.sortie)mapAsked=true;
+    if(he.pvp)pvpAsked=true;
+    if(he.classChanged)Log("ARMORY the player's class -> %d from the hub",wequip::CurrentClass(0));
     if(fx.op!=ar::Op::none) {
         wchar_t why[160]{};
         if(!armorypresets::Apply(fx,why,std::size(why))) {
@@ -898,9 +922,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         }
         armorypresets::Fill(&presets);
     }
-    if(missionPage.asked){missionPage.asked=false;pvpAsked=true;ar::Close(state);}
-    if(missionPage.mapAsked){missionPage.mapAsked=false;mapAsked=true;ar::Close(state);}
-    WeaponsView(state.open && state.tab==kWeaponsTab && state.popup==ar::Popup::none);
+    WeaponsView(state.open);
     if(!state.open) {
         CloseNow(pvpAsked ? "the 对战 pages asked" : mapAsked ? "the world map asked" : "its own keys",mapAsked);
         latched=AnyHeld(in);
@@ -916,19 +938,33 @@ bool PreviewWanted(roompreview::PreviewSpec* spec,roompreview::ViewRect* rect,ro
     if(squad)squad->count=0;
     // held for the world map: the model stays in the drawn view's hole too
     if((!state.open && handoff.phase==ar::Handoff::none) || !support.env.previewOn)return false;   // as the page's Hole: the popups are drawn over the model
-    if(state.tab==kWeaponsTab || state.tab==kLookTab) {
+    if(hub.drawer<0) {
+        // the hub: the player's own model (holding the focused weapon card's / slot 0's weapon) in the preview panel,
+        // the front camera turned by the right stick / a drag
+        if(state.popup!=ar::Popup::none || !hubDef.preview)return false;
+        const ar::skin::Rect& hole=ar::nav::geo::kPreviewHole;
+        if(rect)*rect=roompreview::ViewRect{hole.x0,hole.y0,hole.x1-hole.x0,hole.y1-hole.y0};
+        if(camera) {
+            *camera=roompreview::PresetOf(roompreview::CameraPreset::front);
+            camera->yaw+=hub.spin.yaw;
+            camera->pitch+=hub.spin.pitch;
+        }
+        if(own)*own=true;
+        return true;
+    }
+    if(hub.drawer==ar::nav::kWeapons || hub.drawer==ar::nav::kLook) {
         // the player's own model (holding the weapon under the cursor / in the outfit and colours written), in the
         // details column's hole (front camera)
         ar::skin::Rect hole{};
-        const ar::Page& page=state.tab==kWeaponsTab ? static_cast<const ar::Page&>(weaponsPage) : lookPage;
+        const ar::Page& page=hub.drawer==ar::nav::kWeapons ? static_cast<const ar::Page&>(weaponsPage) : lookPage;
         if(state.popup!=ar::Popup::none || !page.Hole(state.pos,&hole))return false;
         if(rect)*rect=roompreview::ViewRect{hole.x0,hole.y0,hole.x1-hole.x0,hole.y1-hole.y0};
         if(camera)*camera=roompreview::PresetOf(roompreview::CameraPreset::front);
         if(own)*own=true;
         return true;
     }
-    const sp::UnitsPage* page=state.tab==kSquadTab ? static_cast<const sp::UnitsPage*>(&squadPage) :
-                              state.tab==kVehicleTab ? static_cast<const sp::UnitsPage*>(&vehiclePage) : nullptr;
+    const sp::UnitsPage* page=hub.drawer==ar::nav::kSquads ? static_cast<const sp::UnitsPage*>(&squadPage) :
+                              hub.drawer==ar::nav::kVehicles ? static_cast<const sp::UnitsPage*>(&vehiclePage) : nullptr;
     if(!page || !page->PreviewOf(state.pos,spec))return false;
     if(squad) {
         squad->count=page->SquadOf(state.pos,squad->soldier);
@@ -965,7 +1001,7 @@ bool PaintOverSelect(unsigned char* ctx) noexcept {
     Paint(ctx,true);
     return true;
 }
-void AskOpen(int tab) noexcept { openTab=tab>=0 && tab<kPageCount ? tab : -1; }
+void AskOpen(int tab) noexcept { openTab=tab>=0 && tab<ar::tabs::kCount ? tab : -1; }
 int TakeOpenAsk() noexcept {
     const int tab=openTab;
     openTab=-1;
