@@ -18,7 +18,11 @@
 - 记在武器行的 owned 位（GS+0xEB50 + row*12 的 bit0，`ported::Own`），和玩家其他武器一样跟存档走。V4–V9 的行 `acquire=False`，新存档不带；V1–V3 开局就有。
 - 进度：`GrantZwProgress` 在 0xDC550 两个入口（`airstrike.cpp` Grant：读档、新游戏）和每关快照（`SnapshotZwVehicles`）各跑一次。只认 EDF6 战役（`GameContentId()==0`），读 ModeSave 通关表 clear[10 职业][512 行] 的前 147 行，任一职业 / 任一难度算通关：
   - 通关数 ×3 ≥ 147 → V4/V5/V6；×3 ≥ 2×147 → V7/V8；最后一行（146）通关 → V9。
-- 缴获：本机 Vehicler 登上或站在 6 m 内的一辆**完好**的、自己还没有的 capture 类车体（目前只有 V4）→ 拥有该行并 `NoteZwUnlocked`（本关集合立即生效）。车体来自 `ZwMadeHulls`（各机都登记全部 Vehicler 车体），联机里就是别的玩家叫来的 279。
+- 通关当关：`zw_vehicle_gear.cpp` 每帧看 MissionMgr（`*(EDF+0x20B28A8)`）的 `IsRunning` `0x1F68B0` 下降沿，那一帧用 `0x1F6820`（脚本 `Mission()` 的返回值来源）读结果，CLEAR（1）就 `GrantZwProgress(gs, 本关行)`：本关那一行算作已通关（`ProgressOf` 的 `also`），新解锁的行立即 `NoteZwUnlocked`。之后 `Result_Common` 的 `ApplyResult` → `Save` 把 owned 位一起存下。
+- 缴获（`zw_unlock_logic.h` `Captures` → `CaptureWay`）：废墟关 M008（EDF6 战役第 9 行，地图 `nw_Haikyo601`）开场几秒后，房主（离线本机，且本机载具手还没有 279）在出生点前方 120 / 90 / 60 m、8 个方向里找一块平整空地，放一辆**无主**的 279（目录 1017，`kZwCaptureCatalog`，各机按同一计划建，车头朝回出生点；出生点就是撤离点 = 计划的 target）。本机载具手登上过它，然后：
+  - 开回撤离点 20 m 内（`kExtractRadius`）→ 立即缴获；
+  - 或者它完好地撑到本关 CLEAR → 缴获。
+  缴获 = 拥有该行 + `NoteZwUnlocked`。每台机器只算自己的载具手、写自己的存档。279 进本关预载集（`preload_set.cpp` `LocalNeeds` → `ZwRuinKindNow`；联机用房主的集合）。
 - 联机：每人用自己的存档，叫车请求已带 `ZwUnlockedKinds`，不加新消息、不加 Receive* 链。
 
 ## V7 激光热量（驾驶员机器）
@@ -39,10 +43,9 @@
 - **真模型**：六辆全是原版车体占位（为提速跳过了 Sketchfab），说明文字已标「占位模型」。之后按 `sketchfab-models.md` 找模型走统一管线换上。
 - **V9 环形炮的声音**：插件发的子弹没有开火音（原版两挺机枪被压住冷却，不再开火），只剩命中音效。要补就得播原版机枪的 SE。
 - **V5 离地与掠水**：只做了转弯漂移（见下节）；车体仍是坦克底盘，离地高度、过水面 / 碎石的「浮」都没做。要么换车体类，要么逆向 CarBase 的悬挂 / 水面判定再改。
-- **V6 直升机交车**：1019 交车（送车兵开车到位）按地面载具写，直升机的空投 / 飞抵路径未验证（不在本模块改动范围，见 `zw_vehicle_dispatch.cpp` 的 1019 部分）。
-- **279 遗骸**：「关卡里的完好 279 可缴获」目前只能靠别人叫来的 279；在某些关卡废墟里摆放一辆 279 遗骸需要改任务脚本或在插件里按任务生成，尚未做。
-- **147 行假设**：EDF6 战役按通关表前 147 行、最后一行即终章计算；DLC / 任务包的行序未核对。
-- **授予时机**：进度授予在读档和每关开始时跑，关内刚通关不会立刻出现，下一关才有。
+- **V6 / V9 直升机交车**：已写（`zw_vehicle_dispatch.cpp` `FlyIn`）：计划不要地面路线，只要入口能落脚；送车兵坐上后 heli.cpp 自动接管飞行（HeliFrame 给 NPC 驾驶的直升机上机），`HeliFerry(hull, 停车点, land)` + `HeliKeep` 飞过来降落，落地且离停车点 15 m 内就下人、结束 ferry、交车。kBoardMs 内没飞起来（HeliPilot 关 / 直升机表满）或 kOutMs 内没落地，就等它落在地上再原地交车，不会在空中放人。旧直升机由送车兵 `HeliFerry` 飞回入口（30 m 内或玩家看不见后删除）。尚未实机验证。
+- **147 行**：已核对（`tests/zw_vehicles_test.py`，有游戏时检查 Root.cpk 的离线 / 联机任务表）：两张表都是 147 行，第 146 行是 M152（终章），第 9 行是 M008（废墟关）。
+- **279 缴获与当关授予**：已做（M008 废墟摆放完好 279、开回出生点或保完好到 CLEAR 即解锁；通关当帧授予进度），见 `zw_vehicle_gear.cpp`。尚未实机验证。
 - **房间协议**：协议号没有加；V4–V9 的行和联机请求格式沿用现有字段，但全员必须同版本（同一张武器表），发版前要确认是否需要升协议号让旧版本拒进。
 - **预载**：Vehicler 车体预载项从 58 挪到 80（原位置只留 6 格，放不下 10 格预留，挪到士兵段之后），九辆占 80–88，实机要确认 preload 集合没有越界、各车 SGO 都能 load。
 

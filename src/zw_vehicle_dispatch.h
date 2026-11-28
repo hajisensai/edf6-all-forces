@@ -37,8 +37,11 @@ namespace zwdispatch {
 // Support transaction catalogs (support_net.h: below kMissionCrewCatalog 1023; 1020 the commander, 1021 / 1022 the debug
 // spawn's, 16 the prepared drone).
 inline constexpr std::uint32_t kZwStartCatalog=1018,kZwDeliverCatalog=1019;
-// ZwCrew: a support Vehicler soldier's own vehicle (zw_crew_vehicle_logic.h; 1017 is zw_vehicle_catalog.h's capture's).
+// ZwCrew: a support Vehicler soldier's own vehicle (zw_crew_vehicle_logic.h).
 inline constexpr std::uint32_t kZwCrewCatalog=1016;
+// ZwCapture: the ruin mission's ownerless 279 (zw_unlock_logic.h kRuinRow): the host (offline this machine) asks once a
+// mission, the plan's target the players' start (its extraction point), the hull kRuinAhead out from it.
+inline constexpr std::uint32_t kZwCaptureCatalog=1017;
 }  // namespace zwdispatch
 
 // ---- a support Vehicler's own vehicle (NPC, catalog kZwCrewCatalog) ----
@@ -81,6 +84,12 @@ unsigned char* ZwOwnedVehicle(const unsigned char* human) noexcept;
 // Every Vehicler hull made and active on this machine that is still in the scene, alive or a wreck (zw_vehicle_gear.cpp:
 // capture, V8's zone): out[i] the hull, kinds[i] its kind. Returns how many (at most `most`).
 int ZwMadeHulls(unsigned char** out,int* kinds,int most) noexcept;
+// This mission's ruin hull (kZwCaptureCatalog), active and still in the scene (alive or a wreck): its kind and its
+// extraction point (the plan's target, the same on every machine). nullptr when none.
+unsigned char* ZwCaptureHull(int* kind,float* extract) noexcept;
+// The current mission (the game status's row, content GameContentId) is the ruin mission (zw_unlock_logic.h RuinMission):
+// its 279 preloaded (preload_set.cpp LocalNeeds, the host's set the room's). The capture kind, -1 not the ruin mission.
+int ZwRuinKindNow() noexcept;
 
 // ---- M4: the resupply ----
 // What may be called: zw_vehicle_catalog.h ZwUnlockedKinds (the request carries it), at ZwVehiclePrice each.
@@ -120,7 +129,8 @@ constexpr std::uint64_t ZwDeliverLoadout(int kind,std::uint32_t unlocked) noexce
 }
 // True for a catalog of this module's.
 constexpr bool IsZwCatalog(std::uint32_t catalog) noexcept {
-    return catalog==zwdispatch::kZwStartCatalog || catalog==zwdispatch::kZwDeliverCatalog || catalog==zwdispatch::kZwCrewCatalog;
+    return catalog==zwdispatch::kZwStartCatalog || catalog==zwdispatch::kZwDeliverCatalog || catalog==zwdispatch::kZwCrewCatalog ||
+           catalog==zwdispatch::kZwCaptureCatalog;
 }
 // Host (or offline): the plan of `peer`'s request (its authenticated player; `loadout` the kind it asked for, a resupply's
 // with the requester's unlocked kinds above it: ZwDeliverLoadout).

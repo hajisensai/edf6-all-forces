@@ -187,8 +187,8 @@ class WtRigTests(unittest.TestCase):
         self.assertEqual([f[0] for f in found], ['body.lamp'])
 
     def test_the_vehicler_folders_keep_their_fittings_on_the_turret(self) -> None:
-        # docs/newclass-re/vehicler-plan.md §1.2: shipped (RELEASE_MODELS) before make_tracked_combat builds them (their kinds
-        # not in FOLDERS yet): read straight from the repository's models/
+        # docs/newclass-re/vehicler-plan.md §1.2: shipped (RELEASE_MODELS), built by tools/make_zw_vehicles.py (not
+        # make_tracked_combat): read straight from the repository's models/
         for kind, name in (('hstvl', 'wt_hstvl'), ('m247', 'wt_m247'), ('mbt70', 'wt_mbt70')):
             with self.subTest(kind=kind):
                 self.assertEqual(prep.VEHICLES[kind].folder, name)

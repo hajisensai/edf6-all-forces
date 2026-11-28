@@ -7,8 +7,12 @@ Not vcobjects.GroundVehicle / GROUND_VEHICLES: those are the requested vehicles 
 levels and store kinds call_weapons and gen_stores build from; these are no request, have no family and carry their own
 guns. Their own registry keeps them out of every request path.
 
-Stage 2 models: every vehicle is its stock hull's model (`state` 'placeholder', vehicler-plan.md: the real ones are being
-found); `todo` lists what the vehicle is meant to have and this stage does not build.
+Models: V1..V3 are their War Thunder models (`model`: a pylib/wt_tracked.py kind, models/wt_hstvl / wt_m247 / wt_mbt70,
+docs/zw-vehicler-models.md) on the native V603 skeleton, as make_tracked_combat builds the M163 / PzH 2000: the hull is the
+stock Vehicle603_Flak (V603_FLAK.SGO) for all three (the V505 tank has no external-model pipeline: zw-vehicler-models.md
+"V1 / V3 的底盘"), its two native gun holders on the model's barrels; a one-barrel gun's pair fires in turn on it
+(`alternate`: src/twin_cadence.h, twin_barrels). The later ones are still their stock hull's (`state` 'placeholder');
+`todo` lists what the vehicle is meant to have and this stage does not build.
 
   setup        the vehicle_setup = mission_setup the plugin applies (support_spawn ApplyMissionSetup: 0x62D6E0 reads
                mission_setup): [0] [durability, damage] multipliers, [1][1] the top speed in m/s and [1][2] the drive
@@ -67,6 +71,7 @@ class Gun:
     values: dict[str, float]     # members set over the stock's (each one must be there)
     names: dict[str, str]        # lang -> its name (the vehicle HUD's weapon name)
     cls: str = 'Weapon_VehicleShoot'   # the stock weapon's xgs_scene_object_class (GUN_CLASSES)
+    shell: str = ''              # a stock WEAPON SGO whose round, sound and flash it fires (SHELL_KEYS), '' its own
 
     @property
     def path(self) -> str:
@@ -98,6 +103,8 @@ class ZwVehicle:
     unlock: str = 'start'        # UNLOCKS
     capture: bool = False        # also unlocked by boarding an intact one left in a mission (src/zw_unlock.cpp)
     behavior: str = ''           # BEHAVIORS
+    model: str = ''              # its pylib/wt_tracked.py kind (MODEL_KINDS): its own model on the stock V603, '' the hull's
+    alternate: bool = False      # its two guns (left, right) fire in turn (twin_barrels)
 
     @property
     def rel(self) -> str:
@@ -116,16 +123,38 @@ class ZwVehicle:
         return self.cls in FLYING
 
 
+# The V603's two holders' stock guns (left, right), what a model vehicle's two guns are made from.
+V603_GUNS = ('V603_FLAK_GUN01_L', 'V603_FLAK_GUN01_R')
+# A tank gun's round, sound and flash (make_tracked_combat.SHELL_KEYS): the E551's cannon's.
+TANK_SHELL = 'V_505TANK_CANNON01'
+SHELL_KEYS = ('AmmoClass', 'Ammo_CustomParameter', 'AmmoColor', 'AmmoHitSe', 'AmmoHitImpulseAdjust', 'FireSe',
+              'MuzzleFlash', 'MuzzleFlash_CustomParameter')
+MARK_GROUND = 7302.0   # common/edf/weapon.h kMarkGround: a ground-attack gun
+# The model vehicles' kinds (pylib/wt_tracked.py FOLDERS) and their cameras (game_object_camera_setting, as
+# make_tracked_combat.WT_ONLY's): the eye's height and the third person's distance / height.
+MODEL_KINDS = ('hstvl', 'm247', 'mbt70')
+CAMERAS = {'hstvl': {'model_eye': (0., 2.6, 1.), 'third_person_distance': 9., 'third_person_height': 3.6},
+           'm247': {'model_eye': (0., 3.4, 0.), 'third_person_distance': 9., 'third_person_height': 4.4},
+           'mbt70': {'model_eye': (0., 3.0, 1.), 'third_person_distance': 10., 'third_person_height': 4.0}}
+
+
+def _pair(file: str, stock: str, values: dict[str, float], names: dict[str, str], side: str) -> Gun:
+    """One barrel holder of a one-barrel tank gun on the V603 (`side` 'L' / 'R': its stock holder): the tank's round."""
+    return Gun(f'{file}_{side}', stock, {**values, 'LockonTargetType': MARK_GROUND}, names, shell=TANK_SHELL)
+
+
 # setup[0], the [durability, damage] multipliers: 1 / 1, every number below the vehicle's own (no growth yet: plan §3
 # stage 4 is the unlock and growth).
 MULTIPLIERS = (1.0, 1.0)
 
-HSTVL_GUN = Gun('EDF6VC_ZW_HSTVL_GUN', 'V_505TANK_CANNON01', {
-    # 75 mm ARES hypervelocity gun: a fast, flat shot, a quick reload, a small burst
-    'AmmoCount': 40.0, 'FireInterval': 45.0, 'AmmoSpeed': 9.0, 'AmmoGravityFactor': 0.3, 'AmmoAlive': 200.0,
-    'AmmoDamage': 220.0, 'AmmoExplosion': 4.0, 'AmmoSize': 1.0,
-}, {'JA': '75mm ARES 超高速砲', 'EN': '75 mm ARES Hypervelocity Gun', 'CN': '75mm ARES 超高速砲',
-    'KR': '75mm ARES 초고속포', 'SC': '75mm ARES 超高速炮'})
+# 75 mm ARES hypervelocity gun: a fast, flat shot, a quick reload, a small burst. Its two holders on the one barrel fire
+# in turn (alternate): a round every 45 frames from the pair, 40 rounds in all.
+HSTVL_VALUES = {'AmmoCount': 20.0, 'FireInterval': 90.0, 'AmmoSpeed': 9.0, 'AmmoGravityFactor': 0.3, 'AmmoAlive': 200.0,
+                'AmmoDamage': 220.0, 'AmmoExplosion': 4.0, 'AmmoSize': 1.0}
+HSTVL_NAMES = {'JA': '75mm ARES 超高速砲', 'EN': '75 mm ARES Hypervelocity Gun', 'CN': '75mm ARES 超高速砲',
+               'KR': '75mm ARES 초고속포', 'SC': '75mm ARES 超高速炮'}
+HSTVL_GUNS = tuple(_pair('EDF6VC_ZW_HSTVL_GUN', stock, HSTVL_VALUES, HSTVL_NAMES, side)
+                   for stock, side in zip(V603_GUNS, 'LR'))
 
 # M247's twin 40 mm L/70: the stock flak pair's barrels (one weapon each side), aimed at fliers by the radar (MARK_AIR)
 M247_GUN = {'AmmoCount': 580.0, 'FireInterval': 10.0, 'AmmoSpeed': 15.0, 'AmmoGravityFactor': 0.2, 'AmmoAlive': 100.0,
@@ -137,12 +166,13 @@ M247_GUN_R = Gun('EDF6VC_ZW_M247_GUN_R', 'V603_FLAK_GUN01_R', M247_GUN, {
     'JA': '40mm L/70 連装機関砲（右）', 'EN': '40 mm L/70 Twin Autocannon (Right)', 'CN': '40mm L/70 雙聯機砲（右）',
     'KR': '40mm L/70 연장 기관포(우)', 'SC': '40mm L/70 双联机炮（右）'})
 
-MBT70_GUN = Gun('EDF6VC_ZW_MBT70_GUN', 'V_505TANK_CANNON01', {
-    # 152 mm XM150: a heavy shell, a wide burst, a slow reload
-    'AmmoCount': 30.0, 'FireInterval': 150.0, 'AmmoSpeed': 4.0, 'AmmoGravityFactor': 0.8, 'AmmoAlive': 400.0,
-    'AmmoDamage': 600.0, 'AmmoExplosion': 12.0, 'AmmoSize': 2.0,
-}, {'JA': '152mm XM150 主砲', 'EN': '152 mm XM150 Main Gun', 'CN': '152mm XM150 主砲', 'KR': '152mm XM150 주포',
-    'SC': '152mm XM150 主炮'})
+# 152 mm XM150: a heavy shell, a wide burst, a slow reload (the pair in turn: a round every 150 frames, 30 in all)
+MBT70_VALUES = {'AmmoCount': 15.0, 'FireInterval': 300.0, 'AmmoSpeed': 4.0, 'AmmoGravityFactor': 0.8, 'AmmoAlive': 400.0,
+                'AmmoDamage': 600.0, 'AmmoExplosion': 12.0, 'AmmoSize': 2.0}
+MBT70_NAMES = {'JA': '152mm XM150 主砲', 'EN': '152 mm XM150 Main Gun', 'CN': '152mm XM150 主砲', 'KR': '152mm XM150 주포',
+               'SC': '152mm XM150 主炮'}
+MBT70_GUNS = tuple(_pair('EDF6VC_ZW_MBT70_GUN', stock, MBT70_VALUES, MBT70_NAMES, side)
+                   for stock, side in zip(V603_GUNS, 'LR'))
 
 OBJ279_GUN = Gun('EDF6VC_ZW_OBJ279_GUN', 'V_505TANK_CANNON01', {
     # 130 mm M-65: the heaviest shell, the slowest reload
@@ -192,15 +222,18 @@ VZ9_PULSE = Gun('EDF6VC_ZW_VZ9_PULSE', 'V_506HELI_MISSILE01', {
 }, {'JA': '誘導弾', 'EN': 'Guided Rounds', 'CN': '誘導彈', 'KR': '유도탄', 'SC': '诱导弹'})
 
 VEHICLES: tuple[ZwVehicle, ...] = (
-    # V1 HSTV-L: the fast one (V505's 10 m/s -> 22; the stock 18 m/s requests' force)
-    ZwVehicle('ZW_V1_HSTVL', 'EDF6VC_ZW_HSTVL', 'V505_TANK', 'Vehicle505_Tank', 1, durability=700.0, speed=22.0,
-              force=0.025, guns=(HSTVL_GUN,), envelope=(1.61, 5.60, 2.63), logistics_cost=20),
-    # V2 M247: early anti-air (the stock flak hull; its stock requests run 10..30 m/s)
+    # V1 HSTV-L: the fast one (the stock 18 m/s requests' force); envelopes: the model's bounds (models/) rounded out
+    ZwVehicle('ZW_V1_HSTVL', 'EDF6VC_ZW_HSTVL', 'V603_FLAK', 'Vehicle603_Flak', 1, durability=700.0, speed=22.0,
+              force=0.025, guns=HSTVL_GUNS, envelope=(1.50, 5.50, 2.40), logistics_cost=20, state='model',
+              model='hstvl', alternate=True),
+    # V2 M247: early anti-air (the stock flak hull; its stock requests run 10..30 m/s), its twin 40 mm in turn
     ZwVehicle('ZW_V2_M247', 'EDF6VC_ZW_M247', 'V603_FLAK', 'Vehicle603_Flak', 1, durability=550.0, speed=12.0,
-              force=0.025, guns=(M247_GUN_L, M247_GUN_R), envelope=(1.56, 4.11, 3.76), logistics_cost=20),
+              force=0.025, guns=(M247_GUN_L, M247_GUN_R), envelope=(1.90, 3.90, 5.70), logistics_cost=20,
+              state='model', model='m247', alternate=True),
     # V3 MBT-70: the balanced main tank, heavier and slower than V1 (the stock 14 m/s requests' force)
-    ZwVehicle('ZW_V3_MBT70', 'EDF6VC_ZW_MBT70', 'V505_TANK', 'Vehicle505_Tank', 1, durability=1400.0, speed=14.0,
-              force=0.0125, guns=(MBT70_GUN,), envelope=(1.61, 5.60, 2.63), logistics_cost=40,
+    ZwVehicle('ZW_V3_MBT70', 'EDF6VC_ZW_MBT70', 'V603_FLAK', 'Vehicle603_Flak', 1, durability=1400.0, speed=14.0,
+              force=0.0125, guns=MBT70_GUNS, envelope=(1.80, 5.70, 4.80), logistics_cost=40, state='model',
+              model='mbt70', alternate=True,
               todo=('液压悬挂升降（需求原文 V3；原版无对应机制，要单独逆向立项，本阶段不带）',
                     '橡树棍（Shillelagh）炮射导弹')),
     # V4 Object 279: the heaviest tank, slow, a 130 mm gun; captured too (an intact one in the ruins)
@@ -239,11 +272,32 @@ def of_row(row_id: str) -> ZwVehicle | None:
     return BY_ROW.get(row_id)
 
 
+def model_files(v: ZwVehicle) -> list[str]:
+    """A model vehicle's own model files beside its SGO (none for a placeholder): the archive, the CAS, the collision."""
+    if not v.model:
+        return []
+    stem = v.sgo.upper()
+    return [f'OBJECT/{stem}.MRAB', f'OBJECT/{stem}.CAS', f'OBJECT/{stem}_COLLISION.SHKT']
+
+
+def twin_barrels(first: int) -> list[tuple[str, int]]:
+    """The alternate vehicles' guns (weapon file, pair from `first` up), as vcobjects.twin_barrels gives the requested
+    vehicles' (tools/gen_stores.py: kTwinBarrels after those)."""
+    out: list[tuple[str, int]] = []
+    pair = first
+    for v in VEHICLES:
+        if v.alternate:
+            assert len(v.guns) == 2, v.row
+            out += [(v.guns[0].file.upper() + '.SGO', pair), (v.guns[1].file.upper() + '.SGO', pair)]
+            pair += 1
+    return out
+
+
 def files() -> list[str]:
     """Every Mods file the vehicles are: their OBJECT SGOs and their guns' WEAPON SGOs (each once)."""
     out: list[str] = []
     for v in VEHICLES:
-        for rel in (v.rel, *(g.rel for g in v.guns)):
+        for rel in (v.rel, *model_files(v), *(g.rel for g in v.guns)):
             if rel not in out:
                 out.append(rel)
     return out

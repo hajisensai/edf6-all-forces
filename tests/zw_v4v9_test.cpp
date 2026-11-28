@@ -61,16 +61,42 @@ int main() {
     Check(Cleared(&clear[0][0],3,16,4)==2,"only the first rows");
     Check(Cleared(nullptr,3,16,16)==0,"no save");
 
-    // capture
-    CaptureFacts f;f.kind=v4;f.vehicler=true;f.alive=true;f.aboard=true;
-    Check(Captures(f),"a Vehicler boarding an intact 279 it does not own");
-    f.aboard=false;f.distance=kCaptureReach;Check(Captures(f),"or standing beside it");
-    f.distance=kCaptureReach+0.5f;Check(!Captures(f),"not from afar");
-    f.aboard=true;f.owned=1u<<v4;Check(!Captures(f),"owned already");
-    f.owned=0;f.alive=false;Check(!Captures(f),"a wreck is no capture");
-    f.alive=true;f.vehicler=false;Check(!Captures(f),"only the Vehicler");
-    f.vehicler=true;f.kind=v5;Check(!Captures(f),"V5 is not a capture kind");
-    f.kind=-1;Check(!Captures(f),"not a Vehicler's vehicle");
+    // the progress with this mission's row counted (the grant at its CLEAR)
+    static std::uint8_t story[2][kStoryMissions]{};
+    for(int r=0;r<48;++r)story[r&1][r]=1;
+    Check(ProgressOf(&story[0][0],2,kStoryMissions,rows).cleared==48,"48 rows cleared");
+    Check(ProgressOf(&story[0][0],2,kStoryMissions,rows,48).cleared==49 &&
+          ProgressKinds(ProgressOf(&story[0][0],2,kStoryMissions,rows,48).cleared,rows,false)==mid,"clearing the 49th: mid at once");
+    Check(ProgressOf(&story[0][0],2,kStoryMissions,rows,3).cleared==48,"a row cleared before is not counted twice");
+    Check(ProgressOf(&story[0][0],2,kStoryMissions,rows,-1).cleared==48 && ProgressOf(&story[0][0],2,kStoryMissions,rows,rows).cleared==48,
+          "no row / a row past the story: nothing added");
+    Check(ProgressOf(&story[0][0],2,kStoryMissions,rows,rows-1).last && !ProgressOf(&story[0][0],2,kStoryMissions,rows,rows-2).last,
+          "clearing the last row: last");
+    story[1][rows-1]=4;
+    Check(ProgressOf(&story[0][0],2,kStoryMissions,rows).last,"the last row cleared by any class on any difficulty");
+    Check(RowCleared(&story[0][0],2,kStoryMissions,0) && !RowCleared(&story[0][0],2,kStoryMissions,60) && !RowCleared(nullptr,2,1,0),
+          "a row cleared");
+
+    // the ruin mission: the story's, its row
+    Check(RuinMission(kStoryContent,kRuinRow) && !RuinMission(1,kRuinRow) && !RuinMission(kStoryContent,kRuinRow+1),"the ruin mission");
+    Check(kRuinRow>0 && kRuinRow*3<rows,"the ruin mission comes before the 279's stage");
+    Check(CaptureKind()==v4,"the 279 is the capture kind");
+    Check(kExtractRadius<kRuinAhead[2] && kRuinReach>kRuinAhead[0],"placed out of the extraction point's reach, within Validate's");
+
+    // capture: boarded, then back at the extraction point aboard, or the mission cleared with the hull intact
+    CaptureFacts f;f.kind=v4;f.vehicler=true;f.alive=true;f.boarded=true;f.aboard=true;f.extract=kExtractRadius;
+    Check(Captures(f)==CaptureWay::extracted,"driven back to the extraction point");
+    f.extract=kExtractRadius+1.0f;Check(Captures(f)==CaptureWay::none,"aboard short of the extraction point: not yet");
+    f.cleared=true;Check(Captures(f)==CaptureWay::cleared,"the mission cleared with it intact");
+    f.aboard=false;Check(Captures(f)==CaptureWay::cleared,"cleared: the Vehicler need not be aboard at the end");
+    f.extract=0.0f;Check(Captures(f)==CaptureWay::cleared,"at the extraction point on foot: only the clear counts");
+    f.cleared=false;Check(Captures(f)==CaptureWay::none,"on foot beside it at the extraction point: no capture");
+    f.cleared=true;f.boarded=false;Check(Captures(f)==CaptureWay::none,"never boarded: no capture, even cleared");
+    f.boarded=true;f.alive=false;Check(Captures(f)==CaptureWay::none,"a wreck is no capture");
+    f.alive=true;f.owned=1u<<v4;Check(Captures(f)==CaptureWay::none,"owned already");
+    f.owned=0;f.vehicler=false;Check(Captures(f)==CaptureWay::none,"only the Vehicler");
+    f.vehicler=true;f.kind=v5;Check(Captures(f)==CaptureWay::none,"V5 is not a capture kind");
+    f.kind=-1;Check(Captures(f)==CaptureWay::none,"not a Vehicler's vehicle");
 
     // heat: firing from cold overheats in kFireFrames, then the forced cool-down, then it fires again
     using namespace zwheat;

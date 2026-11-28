@@ -12,11 +12,19 @@
 //    activation, refunded on a refusal, a rollback or a transaction that never came (kHoldMs). The courier's drive is the
 //    host's (offline this machine's), as support_dispatch.cpp drives a ground call: NpcBoardCrew, GroundNavigate's
 //    waypoints through NpcPrepareVehicleRoutePost, the stop and NpcReleaseVehicleCrew; the old vehicle the same way out.
+//    A helicopter (V6 / V9: the stock heli vtable) is flown in instead: made on the ground at the entry (no route
+//    asked), its courier aboard, heli.cpp flies it (HeliCalled, HeliKeep, HeliFerry landing on the parking spot), it
+//    sets down there and the courier gets off; an old helicopter is flown out the same way (HeliFerry to the entry).
+//  - The ruin 279 (kZwCaptureCatalog, zw_unlock_logic.h kRuinRow): the host (offline this machine) asks once a mission,
+//    a few seconds in; the hull is ownerless (OwnerOf none: anyone may drive it), its extraction point the plan's target.
 #include "zw_vehicle_dispatch.h"
 #include "zw_vehicle_dispatch_logic.h"
 #include "zw_crew_vehicle_logic.h"
+#include "zw_unlock_logic.h"
+#include "campaign.h"
 #include "ride_native.h"
 #include "command_identity.h"
+#include "firstperson.h"
 #include "edf_layout.h"
 #include "ground_navigation.h"
 #include "heli.h"
@@ -76,9 +84,14 @@ constexpr int kPlanCallsPerFrame=3;
 constexpr float kCourierSide=1.5f;       // m: the courier beside the hull, past its half width
 constexpr float kCourierReach=15.0f;     // Validate: the courier no farther than this from its hull
 constexpr unsigned kMostHeld=8;
+// A helicopter's resupply (heli.cpp flies it: the stock Vehicle506_Helicopter's vtable, V6 / V9's).
+constexpr unsigned kHeliVtable=0x17DB238u;
+constexpr float kHeliLanded=15.0f;       // m: set down this near the parking spot, it has arrived
+constexpr float kHeliOutThere=30.0f;     // m: an old helicopter this near its exit is out
 
 using objref::Alive;
 using zwplace::Footprint;
+bool HeliKind(int kind) noexcept { return kind>=0 && kind<kZwVehicleCount && kZwVehicles[kind].vtable==kHeliVtable; }
 
 // The courier's way (the host's, offline this machine's; a guest's records stay `follow`).
 enum class Leg : std::uint8_t {
@@ -100,6 +113,8 @@ struct Made {
     bool own=false,active=false,remote=false;
     // A support Vehicler's (kZwCrewCatalog): `owner` the soldier, on the host / offline only (the guests: none).
     bool crew=false;
+    // The ruin mission's (kZwCaptureCatalog): nobody's; `parkAt` its extraction point.
+    bool capture=false;
     // Its owner's from the courier's hand-over on (a start vehicle at once); no longer once a resupply replaced it.
     bool handed=true,replaced=false;
     // A resupply's: its courier, the NetIds every machine knows them by, the vehicle it replaces, the held price.
@@ -214,6 +229,7 @@ Crew* CrewOf(std::uint64_t ticket) noexcept {
 }
 // The owner a made record's vehicle answers to now, live; nullptr when not (or no longer) found.
 const unsigned char* OwnerOf(const Made& m) noexcept {
+    if(m.capture)return nullptr;
     if(m.crew)return Alive(m.owner) ? m.owner.Obj() : nullptr;
     if(!InSession())return Alive(m.owner) ? m.owner.Obj() : nullptr;
     if(NoRequester(m.requester))return nullptr;
@@ -337,11 +353,13 @@ bool Apply(std::uint64_t tx,const SupportPlan& plan,bool remote) noexcept {
     if(!networked && offlineOwner)m->owner=ObjRef::Of(offlineOwner);
     m->own=!networked || SupportPlanRequesterIsLocal(plan);
     m->crew=plan.catalogId==zwdispatch::kZwCrewCatalog;
+    m->capture=plan.catalogId==zwdispatch::kZwCaptureCatalog;
+    if(m->capture){m->own=false;std::memcpy(m->parkAt,plan.target,sizeof(m->parkAt));}
     // A crew vehicle's owner is the soldier its ticket names: the host's (offline this machine's) own table; a guest has none.
     if(m->crew && (!networked || OnlineHostOnly()))
         if(Crew* c=CrewOf(u.variant))m->owner=c->soldier;
     std::memcpy(m->hullNet,u.netId,sizeof(m->hullNet));
-    if(m->own && networked && !m->crew)
+    if(m->own && networked && !m->crew && !m->capture)
         if(Local* l=FindLocal(PlayerHuman()))if(l->state==ZwStartState::pending)l->transaction=tx;
     Log("ZW VEHICLE spawn %llu: %ls at (%.1f,%.1f,%.1f), %s%s",static_cast<unsigned long long>(tx),kZwVehicles[kind].row,
         u.matrix[12],u.matrix[13],u.matrix[14],networked ? "networked" : "offline",m->own ? " (this machine's player's)" : "");
@@ -372,6 +390,11 @@ void Activate() noexcept {
         m.active=true;
         if(m.deliver){ActivateDelivery(m);continue;}
         if(m.crew){ActivateCrew(m);continue;}
+        if(m.capture) {
+            Log("ZW CAPTURE %llu active: %ls in the ruins, its extraction point (%.0f,%.0f,%.0f)",static_cast<unsigned long long>(m.transaction),
+                kZwVehicles[m.kind].row,m.parkAt[0],m.parkAt[1],m.parkAt[2]);
+            continue;
+        }
         Local* l=nullptr;
         if(!InSession())l=m.owner ? FindLocal(m.owner.Obj()) : nullptr;
         else if(m.own)l=FindLocal(PlayerHuman());
@@ -381,6 +404,7 @@ void Activate() noexcept {
     }
 }
 void Forget(const Made& m) noexcept {
+    if(m.capture)return;   // never noted in `planned`
     for(auto& p:planned) {
         if(!p.used)continue;
         // A crew vehicle's spot is its soldier's (its requester is the host's, whose own start is another record).
@@ -569,14 +593,16 @@ support_net::PlanResult PlanDeliver(const unsigned char* soldier,const unsigned 
             ++p.edge;Renew(p.navigation);
         };
         if(!Foot(entry[0],entry[2],target[1],v->height,entry[1])){next("no dry standable ground");continue;}
-        auto profile=RouteProfile(p.kind);
-        profile.horizon=2.0f*profile.cell;   // a safe first corridor, as support_dispatch.cpp admits a ground call
-        float waypoint[3];
-        auto path=npc::navigation::Result::pending;
-        for(int call=0;call<kPlanCallsPerFrame && path==npc::navigation::Result::pending;++call)
-            path=GroundNavigate(p.navigation,entry,target,2.0f,GameMs(),waypoint,profile);
-        if(path==npc::navigation::Result::pending)return PlanResult::pending;
-        if(path==npc::navigation::Result::blocked){next("no route to the parking spot");continue;}
+        if(!HeliKind(p.kind)) {   // a helicopter is flown in: no ground route asked
+            auto profile=RouteProfile(p.kind);
+            profile.horizon=2.0f*profile.cell;   // a safe first corridor, as support_dispatch.cpp admits a ground call
+            float waypoint[3];
+            auto path=npc::navigation::Result::pending;
+            for(int call=0;call<kPlanCallsPerFrame && path==npc::navigation::Result::pending;++call)
+                path=GroundNavigate(p.navigation,entry,target,2.0f,GameMs(),waypoint,profile);
+            if(path==npc::navigation::Result::pending)return PlanResult::pending;
+            if(path==npc::navigation::Result::blocked){next("no route to the parking spot");continue;}
+        }
         const float distance=Flat(entry,target);
         if(!(distance>1.0f)){next("on the parking spot");continue;}
         const float hx=(target[0]-entry[0])/distance,hz=(target[2]-entry[2])/distance;
@@ -604,7 +630,8 @@ support_net::PlanResult PlanDeliver(const unsigned char* soldier,const unsigned 
         SetMatrix(out->units[1].matrix,side,hx,hz);
         // The price stays held for the transaction the session makes of this plan (the host's Apply takes it).
         *h=Held{};h->used=true;std::memcpy(h->requester,id,32);h->ticket=p.ticket;h->since=now;
-        Log("ZW DELIVER plan (%s) ready: entry (%.0f,%.0f,%.0f), %.0f m to the parking spot",who,entry[0],entry[1],entry[2],distance);
+        Log("ZW DELIVER plan (%s) ready: entry (%.0f,%.0f,%.0f), %.0f m to the parking spot%s",who,entry[0],entry[1],entry[2],distance,
+            HeliKind(p.kind) ? " (flown in)" : "");
         p.active=false;p.ticket=0;
         return PlanResult::ready;
     }
@@ -772,6 +799,24 @@ void RetireStep(Made& m) noexcept {
         done ? "deleted at the field's edge" : "still has riders: left where it is");
     m.old=WeakRef{};m.leg=Leg::follow;
 }
+// A helicopter's delivery, one frame of its drive leg (the courier at its controls): heli.cpp flies an NPC-crewed heli
+// (HeliFrame crews it), the ferry lands it on the parking spot (HeliFerry, HeliKeep: no leaving for fuel or ammo); set
+// down there the courier gets off and the ferry ends. Not flown within kBoardMs (HeliPilot off, its table full) or not
+// down within kOutMs: delivered where it stands, once it stands on the ground (never a courier put off in the air).
+void FlyIn(Made& m,unsigned char* hull,ULONGLONG now) noexcept {
+    const bool flying=HeliFerry(hull,m.parkAt,true);
+    if(flying)HeliKeep(hull);
+    const bool grounded=HeliGrounded(hull);
+    const float off=Flat(reinterpret_cast<const float*>(hull+kPosition),m.parkAt);
+    const bool landed=flying && grounded && off<=kHeliLanded;
+    const bool late=(!flying && now-m.since>kBoardMs) || now-m.since>kOutMs;
+    if(!landed && !(late && (grounded || !flying)))return;
+    if(!NpcReleaseVehicleCrew(hull))return;
+    HeliFerry(hull,nullptr,false);
+    Log("ZW DELIVER %llu: %s, %.0f m from the parking spot",static_cast<unsigned long long>(m.transaction),
+        landed ? "flown in and set down" : flying ? "not down in time: delivered where it stands" : "not flown by heli.cpp: delivered where it stands",off);
+    Handover(m);
+}
 // The host's (offline this machine's) couriers, one frame; every machine's retirements.
 void Couriers() noexcept {
     for(auto& m:made) {
@@ -786,7 +831,7 @@ void Couriers() noexcept {
                 Handover(m);continue;
             }
             if(m.leg==Leg::board) {
-                if(Seated(hull,m.courier)){m.leg=Leg::drive;m.stuckSince=0;m.sampleAt=0;Renew(routes[IndexOf(m)]);continue;}
+                if(Seated(hull,m.courier)){m.leg=Leg::drive;m.since=now;m.stuckSince=0;m.sampleAt=0;Renew(routes[IndexOf(m)]);continue;}
                 if(now-m.since>kBoardMs) {
                     Log("ZW DELIVER %llu: the courier not aboard in %llu s: handed over at the entry",
                         static_cast<unsigned long long>(m.transaction),static_cast<unsigned long long>(kBoardMs/1000));
@@ -795,6 +840,7 @@ void Couriers() noexcept {
                 continue;
             }
             if(PlayerAboard(hull)){Log("ZW DELIVER %llu: a player boarded it on the way",static_cast<unsigned long long>(m.transaction));Handover(m);continue;}
+            if(HeliKind(m.kind)){FlyIn(m,hull,now);continue;}
             bool stuck=false,stopped=false;
             if(!DriveStep(m,hull,m.kind,m.parkAt,&stuck,&stopped))continue;
             if(!(stopped || stuck) || !NpcReleaseVehicleCrew(hull))continue;
@@ -822,9 +868,16 @@ void Couriers() noexcept {
             if(now-m.since>kBoardMs)LeaveOld(m,"the courier not aboard in time");
             continue;
         }
-        // driveOut
+        // driveOut (a helicopter flown out: HeliFerry to the exit, not landing)
         bool stuck=false,stopped=false;
-        const bool there=DriveStep(m,old,m.oldKind,m.exit,&stuck,&stopped);
+        bool there=false;
+        if(HeliKind(m.oldKind)) {
+            const bool flying=HeliFerry(old,m.exit,false);
+            if(flying)HeliKeep(old);
+            there=Flat(reinterpret_cast<const float*>(old+kPosition),m.exit)<=kHeliOutThere;
+            stuck=!flying && now-m.since>kBoardMs;   // heli.cpp does not fly it (HeliPilot off, its table full)
+            there=there || stuck;
+        } else there=DriveStep(m,old,m.oldKind,m.exit,&stuck,&stopped);
         const unsigned char* me=PlayerHuman();
         const bool unseen=!me || Flat(reinterpret_cast<const float*>(old+kPosition),reinterpret_cast<const float*>(me+kPosition))>kOutOfSight;
         if((there && (!stuck || unseen)) || now-m.since>kOutMs) {
@@ -936,6 +989,124 @@ void CrewVehicles() noexcept {
         Log("ZW CREW slot %d: request %s (request %u, try %d)",SlotOf(c),sent ? "submitted" : "not taken now",c.request,c.entry.tries);
     }
 }
+
+// --- the ruin mission's 279 (kZwCaptureCatalog) ---
+constexpr ULONGLONG kRuinAfterMs=4000,kRuinRetryMs=10000;
+constexpr int kRuinTries=3;
+constexpr unsigned kGameStatus=0x20B2890;
+constexpr std::size_t kGameStatusRow=0x48;   // GS+0x48: the current mission's row (worldmap.cpp kCurrent)
+struct Ruin {
+    bool done=false;             // made, or given up on, this mission
+    bool asked=false;            // online: a request out, its word not come
+    int tries=0;
+    ULONGLONG seen=0,next=0;     // the player first seen standing; the next try
+    std::uint32_t request=0;
+};
+Ruin ruin{};
+bool submittingRuin=false;
+int CurrentRow() noexcept {
+    __try {
+        const unsigned char* gs=image && Readable(image+kGameStatus,8) ? At<const unsigned char*>(image,kGameStatus) : nullptr;
+        return gs && Readable(gs+kGameStatusRow,4) ? At<int>(gs,kGameStatusRow) : -1;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
+}
+// The hull kRuinAhead out from `soldier` (the host's player as the mission starts), facing back to it, on clear, level
+// ground, away from every player; the plan's target is the soldier's spot (the extraction point).
+bool BuildRuin(const unsigned char* soldier,SupportPlan* out,const char** why) noexcept {
+    const int kind=zwunlock::CaptureKind();
+    const ZwVehicleSpec* v=ZwVehicleInfo(kind);
+    if(!v || !ZwVehicleReady(kind)){*why="its kind is not installed / preloaded here";return false;}
+    if(UnderGround()){*why="underground";return false;}
+    float at[3]{},fx=0,fz=1;
+    __try {
+        if(!soldier || !Readable(soldier,kMatrix+64)){*why="no player";return false;}
+        const float* m=reinterpret_cast<const float*>(soldier+kMatrix);
+        fx=m[8];fz=m[10];
+        std::memcpy(at,soldier+kPosition,sizeof(at));
+    } __except(EXCEPTION_EXECUTE_HANDLER){*why="the player is not readable";return false;}
+    if(!std::isfinite(at[0]+at[1]+at[2]) || !zwplace::Unit(fx,fz)){*why="the player's position / heading is not readable";return false;}
+    People people{};
+    if(!WalkPeople(&people)){*why="the players around could not be read (the team walk)";return false;}
+    const float base=std::atan2(fx,fz);
+    for(const float ahead:zwunlock::kRuinAhead)
+        for(int h=0;h<zwunlock::kRuinHeadings;++h) {
+            const float a=base+static_cast<float>(h)*6.2831853f/static_cast<float>(zwunlock::kRuinHeadings);
+            const float dx=std::sin(a),dz=std::cos(a);
+            const float x=at[0]+dx*ahead,z=at[2]+dz*ahead;
+            float floor=0.0f,centre=0.0f;
+            if(!Foot(x,z,at[1],v->height,floor))continue;
+            const Footprint f{x,z,-dx,-dz,v->halfWidth,v->halfLength};
+            if(!Clear(f,floor,v->height,&centre))continue;
+            bool crowded=false;
+            for(int i=0;i<people.count && !crowded;++i) {
+                const float px=people.at[i][0]-x,pz=people.at[i][1]-z;
+                crowded=px*px+pz*pz<(v->halfLength+3.0f)*(v->halfLength+3.0f);
+            }
+            if(crowded)continue;
+            *out=SupportPlan{};
+            out->catalogId=zwdispatch::kZwCaptureCatalog;out->count=1;
+            std::memcpy(out->target,at,sizeof(at));
+            auto& u=out->units[0];
+            u.resourceId=ZwVehicleResource(kind);
+            u.matrix[0]=f.fz;u.matrix[2]=-f.fx;u.matrix[5]=1;u.matrix[8]=f.fx;u.matrix[10]=f.fz;u.matrix[15]=1;
+            u.matrix[12]=x;u.matrix[13]=centre;u.matrix[14]=z;
+            return true;
+        }
+    *why="no clear, level spot out there (every heading at each distance tried)";
+    return false;
+}
+// Host (offline this machine), every frame of the ruin mission: the 279 asked for once, the player a few seconds in.
+void RuinVehicle() noexcept {
+    if(ruin.done || ruin.asked || (InSession() && !OnlineHostOnly()))return;
+    if(!zwunlock::RuinMission(GameContentId(),CurrentRow()))return;
+    unsigned char* me=PlayerHuman();
+    if(!me || !Alive(ObjRef::Of(me)) || !OnFoot(me)){ruin.seen=0;return;}
+    const ULONGLONG now=GameMs();
+    if(!ruin.seen){ruin.seen=now;return;}
+    if(now-ruin.seen<kRuinAfterMs || now<ruin.next)return;
+    const int kind=zwunlock::CaptureKind();
+    if(!ZwVehicleReady(kind)) {
+        ruin.done=true;
+        Log("ZW CAPTURE: the ruin mission, but %ls not installed / preloaded here (reinstall): no 279 this mission",
+            ZwVehicleInfo(kind) ? kZwVehicles[kind].row : L"?");
+        return;
+    }
+    // Offline only for a local Vehicler who does not own it yet; online always (the host cannot read a guest's save).
+    if(!InSession()) {
+        unsigned char* humans[kLocals]{};
+        const int n=LocalPlayers(humans,static_cast<int>(kLocals));
+        bool wanted=false;
+        for(int i=0;i<n;++i)wanted=wanted || (humans[i] && soldier::ZwType(humans[i])==zwclass::kVehicler);
+        if(!wanted || (ZwUnlockedKinds(0)>>kind&1u)) {
+            ruin.done=true;
+            Log("ZW CAPTURE: the ruin mission: %s: no 279 this mission",wanted ? "the 279 owned already" : "no local Vehicler");
+            return;
+        }
+    }
+    ++ruin.tries;
+    if(!InSession()) {
+        SupportPlan plan{};const char* why="the plan not valid";
+        if(BuildRuin(me,&plan,&why) && ValidateZwVehiclePlan(plan)) {
+            const std::uint64_t tx=nextOffline++;
+            if(Apply(tx,plan,false)){ruin.done=true;Activate();return;}
+        }
+        Log("ZW CAPTURE (offline) try %d: not made (%s)",ruin.tries,why);
+    } else {
+        float at[3]{};
+        if(PositionOf(me,at)) {
+            wchar_t note[128]{};
+            ruin.request=0;ruin.asked=true;
+            submittingRuin=true;
+            const bool sent=SubmitSupportRequest(static_cast<int>(zwdispatch::kZwCaptureCatalog),at,note,_countof(note),0);
+            submittingRuin=false;
+            if(!sent)ruin.asked=false;
+            Log("ZW CAPTURE try %d: request %s (request %u)",ruin.tries,sent ? "submitted" : "not taken now",ruin.request);
+            if(sent)return;
+        }
+    }
+    if(ruin.tries>=kRuinTries){ruin.done=true;Log("ZW CAPTURE: no 279 after %d tries: none this mission",ruin.tries);return;}
+    ruin.next=now+kRuinRetryMs;
+}
 }  // namespace
 
 void NoteZwCrewVehicler(const ObjRef& soldier) noexcept {
@@ -1028,6 +1199,20 @@ int ZwMadeHulls(unsigned char** out,int* kinds,int most) noexcept {
     return n;
 }
 
+unsigned char* ZwCaptureHull(int* kind,float* extract) noexcept {
+    for(const auto& m:made)
+        if(m.transaction && m.active && m.capture && objref::Exists(m.vehicle)) {
+            if(kind)*kind=m.kind;
+            if(extract)std::memcpy(extract,m.parkAt,sizeof(m.parkAt));
+            return m.vehicle.Obj();
+        }
+    return nullptr;
+}
+
+int ZwRuinKindNow() noexcept {
+    return zwunlock::RuinMission(GameContentId(),CurrentRow()) ? zwunlock::CaptureKind() : -1;
+}
+
 void SetZwDeliverLedger(const ZwDeliverLedger& l) noexcept { ledger=l; }
 
 bool ZwRequesterRef(const unsigned char* human,unsigned char out[32]) noexcept {
@@ -1110,6 +1295,17 @@ support_net::PlanResult PlanZwVehicle(std::uint32_t peer,std::uint32_t catalog,c
     using support_net::PlanResult;
     (void)target;
     if(!out)return PlanResult::refused;
+    if(catalog==zwdispatch::kZwCaptureCatalog) {
+        // The host's own (peer 0), its player where the mission starts.
+        const char* why="only the host asks for the ruin's 279";
+        if(peer==0 && BuildRuin(PlayerHuman(),out,&why)) {
+            Log("ZW CAPTURE plan: %ls at (%.1f,%.1f,%.1f), %.0f m from the extraction point",kZwVehicles[zwunlock::CaptureKind()].row,
+                out->units[0].matrix[12],out->units[0].matrix[13],out->units[0].matrix[14],Flat(out->units[0].matrix+12,out->target));
+            return PlanResult::ready;
+        }
+        Log("ZW CAPTURE plan for peer %u refused: %s",peer,why);
+        return PlanResult::refused;
+    }
     if(catalog==zwdispatch::kZwCrewCatalog) {
         // The host's own request only (peer 0, support_protocol.cpp Session::Submit): its ticket names its own table's soldier.
         Crew* c=peer==0 ? CrewOf(loadout) : nullptr;
@@ -1161,6 +1357,15 @@ support_net::PlanResult PlanZwVehicle(std::uint32_t peer,std::uint32_t catalog,c
 
 bool ValidateZwVehiclePlan(const SupportPlan& plan) noexcept {
     if(plan.catalogId==zwdispatch::kZwDeliverCatalog)return ValidDeliver(plan);
+    if(plan.catalogId==zwdispatch::kZwCaptureCatalog) {
+        if(plan.count!=1 || UnderGround())return false;
+        const auto& u=plan.units[0];
+        const int kind=ZwVehicleKindOfResource(u.resourceId);
+        if(kind<0 || kind!=zwunlock::CaptureKind() || !ZwVehicleReady(kind) || u.role || u.variant || u.arms || u.offhand || !MatrixOk(u.matrix))
+            return false;
+        const float out=Flat(u.matrix+12,plan.target);
+        return std::isfinite(out) && out<=zwunlock::kRuinReach && out>zwunlock::kExtractRadius;
+    }
     const bool crew=plan.catalogId==zwdispatch::kZwCrewCatalog;
     if((plan.catalogId!=zwdispatch::kZwStartCatalog && !crew) || plan.count!=1 || UnderGround())return false;
     const auto& u=plan.units[0];
@@ -1193,6 +1398,7 @@ void DestroyZwVehiclePlan(std::uint64_t tx) noexcept {
             for(auto& l:locals)
                 if(l.delivering && (InSession() ? l.human.Is(PlayerHuman()) : m->owner && l.human.Is(m->owner.Obj())))l.delivering=false;
     }
+    if(m->capture && !m->active && ruin.tries<kRuinTries){ruin.done=false;ruin.asked=false;ruin.next=GameMs()+kRuinRetryMs;}
     if(m->crew && !m->active)
         if(Crew* c=CrewOwning(*m))zwcrew::Refused(c->entry,GameMs());   // the host's: its soldier asks again
     for(auto& l:locals)if(l.transaction==tx && l.state!=ZwStartState::none)l.state=ZwStartState::refused;
@@ -1206,7 +1412,16 @@ bool ZwVehicleRequestNotice(std::uint32_t req,support_net::RequestStatus status)
     if(submitting && submittingFor && status==RequestStatus::accepted && req){submittingFor->request=req;return true;}
     if(submittingDeliver && submittingFor && status==RequestStatus::accepted && req){submittingFor->deliverRequest=req;return true;}
     if(submittingCrew && status==RequestStatus::accepted && req){submittingCrew->request=req;return true;}
+    if(submittingRuin && status==RequestStatus::accepted && req){ruin.request=req;return true;}
     if(!req)return false;
+    if(ruin.request==req) {
+        if(status>=RequestStatus::refused && ruin.asked) {
+            ruin.asked=false;
+            if(ruin.tries>=kRuinTries){ruin.done=true;Log("ZW CAPTURE request %u refused (status %u): no 279 this mission",req,static_cast<unsigned>(status));}
+            else{ruin.next=GameMs()+kRuinRetryMs;Log("ZW CAPTURE request %u refused (status %u): asks again",req,static_cast<unsigned>(status));}
+        }
+        return true;
+    }
     for(auto& c:crews) {
         if(!c.soldier || c.request!=req)continue;
         if(status>=RequestStatus::refused && c.entry.phase==zwcrew::Phase::asked) {
@@ -1240,6 +1455,7 @@ void ZwVehicleTick() noexcept {
     if(!InSession() || OnlineHostOnly())ExpireHolds();
     Couriers();
     CrewVehicles();
+    RuinVehicle();
     VehiclerLogisticsTick();
 }
 
@@ -1251,6 +1467,7 @@ void ResetZwVehicles() noexcept {
     for(auto& h:held)h=Held{};
     for(auto& c:crews){const auto g=c.generation;c=Crew{};c.generation=g;}
     submittingCrew=nullptr;
+    ruin=Ruin{};submittingRuin=false;
     if(planningRow.Allocated())Renew(planningRow[0]);
     submitting=submittingDeliver=false;submittingFor=nullptr;offlineOwner=nullptr;serial=0;
     ResetVehiclerLogistics();

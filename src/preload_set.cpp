@@ -8,6 +8,7 @@
 #include "room_pvp.h"
 #include "support_call.h"
 #include "support_config.h"
+#include "zw_vehicle_dispatch.h"
 #include <Windows.h>
 
 namespace crew::preload {
@@ -55,6 +56,7 @@ Set LocalNeeds() noexcept {
     Set s=Always();
     SupportPreloadCatalog(SupportCfg(),s);
     AddEquippedCallItems(s);
+    if(const int ruin=ZwRuinKindNow();ruin>=0)s.Add(ZwVehicle(ruin));   // the ruin mission's 279 (zw_vehicle_dispatch.h)
     return s;
 }
 void DecideOffline() noexcept { Take(LocalNeeds(),"offline: this machine's"); }

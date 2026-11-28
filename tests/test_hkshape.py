@@ -128,6 +128,27 @@ class Portable(unittest.TestCase):
         out = tf.write()
         self.assertEqual([p for p in sc.problems(out) if p.severity == 'error'], [])
 
+    def test_an_eye_in_the_plane_of_a_face_the_horizon_wraps(self) -> None:
+        """The M247's rear idler (a wheel cut to its box, shrunk): an eye coplanar with a hidden face the horizon
+        crosses on two edges once fanned over it from the wrong side (an inverted face, a vertex 0.68 m outside)."""
+        raw = bytes.fromhex(
+        'd9720bbe3cbe9f3e69b5a03e2a976e3e8b2cb83e7267853e3b5f663d39be9f3e73d6ae3ed44e6e3e8b2cb83e5d9385be'
+        '8e1791be932cb83e3fdd3ebe1dc80bbe912cb83e81a8a0bece00ad3e8a2cb83e7476c7bd22fb90be932cb83e0a163f3e'
+        'd8720bbe912cb83e69b5a03e030fadbe972cb83e09b0de38030fadbe972cb83ee17ae738060fad3e972cb83e561fc33d'
+        '060fad3e972cb83ef193c63dba57663d972cb83e7ad6aebed261663d972cb83e7ad6aebe6861663d972cb83e78d6ae3e'
+        '0ea4cb3d902cb8be23a03abe04f81e3d8f2cb8be1dd74ebed7d7ccbc8e2cb8be1dd74ebecda71a3e912cb8bebd5014be'
+        'cc58afbd8d2cb8bee164393ebf840cbe8d2cb8be16f9123e641847be8c2cb8be2936003dcc58afbd8d2cb8be23a03abe'
+        '641847be8c2cb8bef32205bd1def32be8c2cb8bedf47bc3d2312413e912cb8bedf47bc3d6e3b553e922cb8be2936003d'
+        '6e3b553e922cb8bef32205bd2312413e912cb8be3bfcbebd1def32be8c2cb8be70c3bebdcda71a3e912cb8be16f9123e'
+        'd7d7ccbc8e2cb8bede7c4d3ebf840cbe8d2cb8bebd5014be0ea4cb3d902cb8bee164393e04f81e3d8f2cb8beda9b4d3e'
+        'ec720bbe8d0cafbe69b5a03ec04e6e3e920cafbe5d9385bec400ad3e930cafbe7476c7bdc24e6e3ef5d196be5d9385be'
+        'f25e663d8f0cafbe73d6ae3e981791be8b0cafbe3fdd3ebefa0ead3e930cafbe0893c63d16976e3e920cafbe7267853e'
+        '2cfb90be8b0cafbe0a163f3e000fadbe8a0cafbe3a2ce33831c80bbe8d0cafbe81a8a0be18976e3ef5d196be7267853e'
+        '005f663d8f0cafbe7ad6aebe')
+        v = struct.unpack(f'<{len(raw) // 4}f', raw)
+        h = hs.build_hull([v[k:k + 3] for k in range(0, len(v), 3)])
+        self.assertEqual(hs.hull_problems(h), [])
+
 
 GAME = gamedir.find()
 
