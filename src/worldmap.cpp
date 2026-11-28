@@ -701,7 +701,7 @@ struct Shot {
     // The look of the cursor's mission (its column 7, ui_skin_logic.h ThemeOf): the colour set the pieces and the bars
     // are drawn in, the background layer the ocean's tone is taken from.
     uiskin::Theme theme{};
-    // The stacked list (LayStack, worldmap_logic.h §12.4): where, its marker, its head, its rows shown (from stackFirst
+    // The stacked list (LayStack, docs/worldmap-select-re.md §12.4): where, its marker, its head, its rows shown (from stackFirst
     // of stackTotal), the cursor's / the pointer's row (-1 none); stackKey: Space / L3 does something (the cursor's
     // marker a gathered one, or the list open).
     bool stackOn=false,stackKey=false;
@@ -835,7 +835,7 @@ struct Ui {
     ULONGLONG polled=0;
     wchar_t note[160]{};
     bool noteFailed=false;
-    // The stacked list (worldmap_logic.h §12.4): open, the mission it follows (its group: StackGroup), its first row
+    // The stacked list (docs/worldmap-select-re.md §12.4): open, the mission it follows (its group: StackGroup), its first row
     // shown, the cursor as it last saw it (moved off its missions: it closes); Space / L3 as last seen.
     bool stackOpen=false;
     int stackAnchor=-1,stackFirst=0,stackSeen=-1;
@@ -2074,7 +2074,7 @@ void DrawPackMenu() noexcept {
     if(d.menuFirst+d.menuCount<d.menuTotal)Flat(L"\x25BC",b.x1-24.f,b.y1-16.f,12.f,false,kInkSoft);
 }
 
-// The stacked list (worldmap_logic.h §12.4): a stock window beside its marker joined to it by a line, its head (the
+// The stacked list (docs/worldmap-select-re.md §12.4): a stock window beside its marker joined to it by a line, its head (the
 // place, how many), its rows (the cursor's bar, the pointer's lit, the current mission ringed), more above / below.
 void DrawStack() noexcept {
     const Shot& d=drawn;

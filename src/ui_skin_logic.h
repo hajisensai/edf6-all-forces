@@ -1,6 +1,6 @@
 #pragma once
 // The plugin screens' stock-style skin (2026-11-29 「ui风格换成原版风格吧。并且支持根据任务调整颜色，bgm之类的」;
-// docs/armory-re.md §皮肤, docs/worldmap-select-re.md §皮肤): one table for the 整备 screen (armory_skin.h), the
+// docs/armory-re.md §7, docs/worldmap-select-re.md §12.2): one table for the 整备 screen (armory_skin.h), the
 // shared bars (ui_chrome_logic.h) and the world map select (worldmap.cpp), indexed by the stock's colour set 0 / 1 / 2
 // and its background layer 0..3, both from the mission's MissionList column 7 (ThemeOf). Pure (no D3D, no game memory):
 // tests/ui_skin_logic_test.cpp checks the mapping, the palette, the texture table and the slicing.
@@ -8,7 +8,7 @@
 //    (tools/ui_skin.py: kTextures, the same list) into Mods/Plugins/EDF6VehicleCrew.uiskin.bin and drawn by src/ui_skin.cpp
 //    as 9-slice (window, cell) or 3-slice (button, cursor) quads (Slice). No hand-drawn stand-in: a missing file is logged
 //    once and the pieces are not drawn (an installation without it is broken, CLAUDE.md 「不做兼容层」).
-//  - Geometry (Geometry) is measured from the textures' alpha (docs/armory-re.md §皮肤: the bounding boxes); the stock
+//  - Geometry (Geometry) is measured from the textures' alpha (docs/armory-re.md §7: the bounding boxes); the stock
 //    builds its buttons from a mesh over these textures, so the 3-slice of a whole row is this plugin's approximation.
 #include <cstdint>
 

@@ -796,7 +796,7 @@ void FillMission() noexcept {
     hubDef.missionDifficulty=hubMissionDifficulty;
 }
 
-// The mission's look (docs/armory-re.md §UI look): the colours / pieces of its column 7 for this screen, and the stock
+// The mission's look (docs/armory-re.md §7): the colours / pieces of its column 7 for this screen, and the stock
 // HUiBG layer and BGM switched to it once per row (the HQ menu switches them as it opens; a room's pick moves it).
 int lookRow=-2;
 void FillLook() noexcept {

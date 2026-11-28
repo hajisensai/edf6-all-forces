@@ -632,7 +632,7 @@ inline bool RouteClear(Pixel a,Pixel b,float radius,float* cut) noexcept {
     return true;
 }
 
-// --- The stacked list: a gathered marker's missions as rows beside it (src/worldmap.cpp Stack; §12.4) ---
+// --- The stacked list: a gathered marker's missions as rows beside it (src/worldmap.cpp Stack; docs/worldmap-select-re.md §12.4) ---
 // Opened on a gathered marker (a click, Space / L3 on the cursor's), it lists the group's missions in StackEntries'
 // order in the stock window skin, beside the marker: to its right, else left, below, above, kept inside the map area
 // and never over the marker it belongs to nor the chosen one (StackPlace). Its rows are the cursor's own: a row picked
