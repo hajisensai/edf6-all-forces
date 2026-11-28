@@ -335,8 +335,6 @@ inline int SearchChars(const Input& in,wchar_t* out) noexcept {
 inline void OpenDrawer(HubState& h,const Hub& hub,int kind,int row) noexcept {
     DrawerView* v=kind>=0 && kind<kKinds ? hub.views[kind] : nullptr;
     if(!v)return;
-    State& s=h.screen;
-    s.tab=0;s.column=0;s.pos=Pos{};
     v->Open(row,CurrentClass(hub));
     h.drawer=kind;
 }
@@ -351,7 +349,6 @@ inline bool CloseDrawer(HubState& h,const Hub& hub) noexcept {
     DrawerView* v=h.drawer>=0 ? hub.views[h.drawer] : nullptr;
     if(v && !CommitView(h.screen,*v))return false;   // closed when its edits are written (refused: it stays, says why)
     h.drawer=-1;
-    h.screen.column=0;
     return true;
 }
 // The class `d` steps from the player's (wrapping), written.
@@ -578,7 +575,7 @@ inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& 
 // now count as already down.
 inline void Open(HubState& h,const Input& in,const Hub& hub,int drawer=-1) noexcept {
     h=HubState{};
-    armory::Open(h.screen,in,0);
+    armory::Open(h.screen,in);
     const int cur=CurrentClass(hub);
     h.index[kClassRow]=cur>0 ? cur : 0;
     detail::ClampHub(h,hub);

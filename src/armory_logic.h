@@ -251,10 +251,6 @@ enum PopupAction : int { kActStore,kActNew,kActUndo,kActCopy,kActRename,kActDele
 struct State {
     bool open=false;
     bool backToTasks=false;
-    int tab=0;
-    int column=0;
-    Pos pos;
-    int top[3]{};                 // first visible line of each column
     Popup popup=Popup::none;
     int popupCursor=0;
     int popupTarget=-1;           // the preset the popup acts on
@@ -274,11 +270,9 @@ inline void Note(State& s,const wchar_t* text) noexcept {
 }
 
 // Open: the keys held now count as already down (the opening key does not fire again).
-inline void Open(State& s,const Input& in,int tab=0) noexcept {
-    const int keepTab=tab;
+inline void Open(State& s,const Input& in) noexcept {
     s=State{};
     s.open=true;
-    s.tab=keepTab;
     for(int k=0;k<kKeyCount;++k)s.prev[k]=in.held[k];
 }
 inline void Close(State& s) noexcept {
