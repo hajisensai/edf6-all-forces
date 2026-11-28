@@ -2896,7 +2896,12 @@ def turret_aim_wired() -> None:
     link = src('common/edf/aimlink.h')
     names = dict(re.findall(r'constexpr char (k\w+)\[\]="(\w+)";', link))
     assert set(names) == {'kViewRay', 'kMapRay', 'kTurretReadout', 'kCameraTurret', 'kSteers', 'kStabilizer', 'kStabilizerAware', 'kPriorityZone',
-                          'kInputHeld', 'kTurretObserver', 'kPlayerAim', 'kAimsTurret', 'kPayloadAim', 'kTurretLock', 'kMissionReset'}, names   # kPriorityZone: proteus_wired; kInputHeld: map_wired
+                          'kInputHeld', 'kTurretObserver', 'kPlayerAim', 'kAimsTurret', 'kPayloadAim', 'kTurretLock', 'kMissionReset',
+                          'kTeamPull', 'kTeamStake'}, names   # kPriorityZone: proteus_wired; kInputHeld: map_wired
+    # The side's tactical layer (src/tactical.h): EDF6VehicleCrew exports it, EDF6AutoTurret's AI guns pick in it.
+    assert f'extern "C" __declspec(dllexport) float __cdecl {names["kTeamPull"]}(' in src('src/vehicle_target.cpp')
+    assert f'extern "C" __declspec(dllexport) void __cdecl {names["kTeamStake"]}(' in src('src/vehicle_target.cpp')
+    assert 'link::kTeamPull' in src('autoturret/src/designate.cpp') and 'link::kTeamStake' in src('autoturret/src/designate.cpp')
     # One key, one pick (2026-10-25, "载具上按q……提示对准敌人才能。但是我明明对准了"): EDF6AutoTurret exports its lock, and
     # EDF6VehicleCrew's Q mark asks it before making a pick of its own.
     assert names['kTurretLock'].endswith('V1') and f'bool __cdecl {names["kTurretLock"]}(' in src('autoturret/src/designate.cpp')

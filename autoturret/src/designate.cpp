@@ -351,6 +351,20 @@ float PriorityWeight(const Enemy& e) noexcept {
     return link::PriorityWeight(zoneCache.z,e.pos,target);
 }
 
+namespace {
+link::TeamPullFn teamPull=nullptr;
+link::TeamStakeFn teamStake=nullptr;
+ULONGLONG pullTried=0,stakeTried=0;
+}  // namespace
+float TeamPull(const void* shooter,const void* target) noexcept {
+    if(!link::Resolve(link::kCrewDll,link::kTeamPull,teamPull,pullTried))return 0.0f;
+    const float pull=teamPull(shooter,target);
+    return std::isfinite(pull) ? pull : 0.0f;
+}
+void TeamStake(const void* shooter,const void* target) noexcept {
+    if(link::Resolve(link::kCrewDll,link::kTeamStake,teamStake,stakeTried))teamStake(shooter,target);
+}
+
 void PublishAim(const unsigned char* vehicle,bool ownGun,const void* target,const float* world,const void* gun) noexcept {
     link::TurretReadoutV1 r{};
     const bool on=AutoAimOn();

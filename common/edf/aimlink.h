@@ -132,6 +132,19 @@ inline float PriorityWeight(const PriorityZoneV1& z,const float* pos,const void*
     return in && z.weight>0.0f && z.weight<1.0f ? z.weight : 1.0f;
 }
 
+// V1, the side's tactical layer (EDF6VehicleCrew src/tactical.h: the fire board, the help calls, the guard / key
+// weights; 2026-11-29, the user: "NPC 索敌和战术目标"): EDF6AutoTurret's guns pick in it as the NPCs' guns do.
+//  - TeamPull (EDF6VehicleCrew): the metres to take off a gun `shooter`'s (its seat) score for `target` (the enemy's
+//    object, compared and its HP read): + for a target the side wants (a help call the others' fire does not cover, an
+//    enemy biting a player, a spawner's share), - for one the others' fire already covers. 0: no layer, or no
+//    EDF6VehicleCrew. At most tactical_team.h kPullMax (60 m) either way.
+//  - TeamStake (EDF6VehicleCrew): `shooter` fires on `target` now (null: on nothing), a claim the others' picks see.
+// Either export missing (an older peer): the gun picks alone, as before. Game thread (the object updates).
+using TeamPullFn=float(__cdecl*)(const void* shooter,const void* target);
+using TeamStakeFn=void(__cdecl*)(const void* shooter,const void* target);
+constexpr char kTeamPull[]="EDF6VehicleCrew_TeamPullV1";
+constexpr char kTeamStake[]="EDF6VehicleCrew_TeamStakeV1";
+
 // V1, the map view holds the player's keys (EDF6VehicleCrew src/map.cpp MapHoldsKeys): while it is open, and until the key
 // that closed it is let go, the keyboard is the map's (Q / E turn it, R / F tilt it, W A S D pan it): EDF6AutoTurret
 // reads no key of its own then (its LockKey Q). The pad needs no asking: the hold clears the seat's

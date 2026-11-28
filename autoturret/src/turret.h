@@ -271,6 +271,11 @@ bool Stabilized(const unsigned char* vehicle,unsigned seat,const float* axes,flo
 // frame: the weight of an enemy (`e`: its first lock point and its object, whose own target +0x518 is compared, never read
 // through) in a turret's choice of a new target: its distance times this. 1: no zone (or no EDF6VehicleCrew, or an older one).
 float PriorityWeight(const Enemy& e) noexcept;
+// EDF6VehicleCrew's side layer (common/edf/aimlink.h TeamPullV1 / TeamStakeV1): the metres an AI gun `shooter` (its
+// seat) takes off its score for `target` (help calls, guard and key weights, the others' cover), 0 without it; and the
+// claim it stakes on what it turns onto (null: nothing).
+float TeamPull(const void* shooter,const void* target) noexcept;
+void TeamStake(const void* shooter,const void* target) noexcept;
 // The readout for EDF6VehicleCrew's HUD (common/edf/aimlink.h), from the player's seat this frame: `ownGun` the seat's
 // gun is the plugin's; `target` what the gun is turned onto (null: nothing; a target only tracked for the fuse is no
 // target here) at `world`; `gun` the weapon it is for. With neither a lock nor a target the HUD's ring is on the enemy a

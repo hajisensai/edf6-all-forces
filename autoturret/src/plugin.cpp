@@ -578,7 +578,7 @@ bool ReadShot(const unsigned char* vehicle,const unsigned char* seat,Shot& shot,
 // sees a steady track. `only` (the player's lock, designate.cpp): that one alone, kept while the gun can reach it,
 // and nothing else while it cannot.
 const void* PickTarget(const unsigned char* vehicle,const unsigned char* seat,const void* keep,const void* dropped,const void* only,
-                       Shot& shot,float range,float* world) noexcept {
+                       bool team,Shot& shot,float range,float* world) noexcept {
     static Nearby nearby;   // kept: its room grows to the battle once
     ScanEnemies(vehicle,range,nearby);
     const float track=cfg.trackRange*range;
@@ -590,9 +590,14 @@ const void* PickTarget(const unsigned char* vehicle,const unsigned char* seat,co
     const float pitchMin=At<float>(axes+kAxisStride,kAxisMin)-kPitchMargin,pitchMax=At<float>(axes+kAxisStride,kAxisMax)+kPitchMargin;
     // A lofted gun takes the high arc only where its pitch can get to it (Ballistic): the stops themselves.
     shot.pitchMin=At<float>(axes+kAxisStride,kAxisMin);shot.pitchMax=At<float>(axes+kAxisStride,kAxisMax);
+    // A yaw short of the full circle has its stops too (Steer turns it without wrapping then): a target past them is
+    // out, as one past the pitch's; the full circle any bearing.
+    const float yawMin=At<float>(axes,kAxisMin),yawMax=At<float>(axes,kAxisMax);
+    const bool fullCircle=!(yawMax-yawMin<2*kPi-0.01f);
     const auto reachable=[&](const float* l,float& wantYaw,float& wantPitch) noexcept {
         float time;
-        return AimAngles(l,shot,wantYaw,wantPitch,time) && wantPitch>=pitchMin && wantPitch<=pitchMax;
+        return AimAngles(l,shot,wantYaw,wantPitch,time) && wantPitch>=pitchMin && wantPitch<=pitchMax &&
+               (fullCircle || (wantYaw>=yawMin-kPitchMargin && wantYaw<=yawMax+kPitchMargin));
     };
     const Enemy* best=nullptr;float bestScore=0.0f;
     bool kept=false;
@@ -612,7 +617,9 @@ const void* PickTarget(const unsigned char* vehicle,const unsigned char* seat,co
         const float turn=aimed ? std::fabs(Wrap(wantYaw-yaw))+std::fabs(wantPitch-pitch) : 0.0f;
         const bool preferred=(l[1]>cfg.airHeight)!=shot.ground;
         // EDF6VehicleCrew's Proteus behind its front shield: enemies near it, or after it, first (PriorityWeight).
-        const float score=distance*PriorityWeight(*e)+turn*cfg.slewWeight+(preferred ? 0.0f : 1.0e6f);
+        // An AI gun (`team`) in EDF6VehicleCrew's side layer: the help calls, the guard and key weights, the others' cover.
+        const float score=distance*PriorityWeight(*e)+turn*cfg.slewWeight+(preferred ? 0.0f : 1.0e6f)-
+                          (team ? TeamPull(seat,e->object) : 0.0f);
         if(!best || score<bestScore){best=e;bestScore=score;}
     }
     if(!best)return nullptr;
@@ -726,7 +733,8 @@ float Steer(unsigned char* vehicle,const unsigned char* seat) noexcept {
     track->dragging=drag;
     if(drag)track->target=nullptr;
     const void* dropped=now<track->droppedUntil ? track->dropped : nullptr;
-    const auto target=drag ? nullptr : PickTarget(vehicle,seat,track->target,dropped,only,shot,range,world);
+    const auto target=drag ? nullptr : PickTarget(vehicle,seat,track->target,dropped,only,!pilot,shot,range,world);
+    TeamStake(seat,rule.steer ? target : nullptr);   // what it turns onto is on the side's board
     if(!target) {
         diag.stop=drag ? "manual" : "no-target";track->at=now;track->target=nullptr;
         if(pilot)PublishAim(vehicle,true,nullptr,nullptr,barrel.weapon);
