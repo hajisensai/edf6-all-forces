@@ -450,21 +450,12 @@ void PresetHands(std::uint32_t catalog,const SupportLoadout& load,int i,support_
 }
 // The catalog entry whose SupportVehicle_<key> pylons entry `catalog`'s hull flies (the user, 2026-11-27: every air
 // support flies the plane as configured outside the battle, no sortie with a loadout of its own): its own where its key
-// names a body (support_loadout.h kVehicleKeys: the tank's, the strike jet's, ...); a jet sortie's (SORTIE_*, no key of
-// its own) the first guarding call of the same jet role that has one (the bomber's sortie the strike jet's
-// STRIKE, the defender's MULTIROLE, the fighter's FIGHTER); -1 none (the helicopters take no pylons, the
-// gunship and the Arsenal Bird's sortie none either). Derived from the call table alone, so the same on every machine of the room.
+// names a body (support_loadout.h kVehicleKeys: the tank's, the DN jets' STRIKE / FIGHTER / INTERCEPTOR / MULTIROLE --
+// since 2026-11-29 each jet's one call, its sortie); -1 none (the helicopters take no pylons, the gunship and the
+// Arsenal Bird none either). Derived from the call table alone, so the same on every machine of the room.
 int HullOf(int catalog) noexcept {
     if(catalog<0 || catalog>=kSupportConfigUnits)return -1;
-    if(VehicleBodyOfKey(SupportCallKey(catalog))!=VehicleBody::none)return catalog;
-    SupportAircraft spec;
-    if(catalog>=AirCount() || !SupportAircraftSpec(catalog,&spec) || !spec.sortie || spec.heli>=0 || spec.jet<0)return -1;
-    for(int i=0;i<AirCount() && i<kSupportConfigUnits;++i) {
-        SupportAircraft guard;
-        if(SupportAircraftSpec(i,&guard) && !guard.sortie && !guard.follow && guard.heli<0 && guard.jet==spec.jet &&
-           VehicleBodyOfKey(SupportCallKey(i))!=VehicleBody::none)return i;
-    }
-    return -1;
+    return VehicleBodyOfKey(SupportCallKey(catalog))!=VehicleBody::none ? catalog : -1;
 }
 // Its hull catalog's configured pylons (PlanCfg: the requester's), or false: none configured for it.
 bool HullLoadout(std::uint32_t catalog,VehicleLoadout* out,wchar_t* file,std::size_t capacity) noexcept {

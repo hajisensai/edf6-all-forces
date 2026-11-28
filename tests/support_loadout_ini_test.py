@@ -235,7 +235,7 @@ check('NpcBackpack=1' in read('EDF6VehicleCrew.ini') and '+背包武器' in read
 # The editor: menu 7 -> l. Soldiers, then a vehicle's pylons (载具 → 挂点 → 武器); only values the plugin accepts.
 ini = '[VehicleCrew]\r\nEnabled=1\r\n'
 answers = iter(['l', '6', 'lance@1E3A8A*4,cannon*4', '1', 'rifle*13',
-                'v1', 'a', '1', '25', '', 'v5', 'a', '6', '6', 'a', '6', '6', '2', '4', '2', '', '', ''])
+                'v1', 'a', '1', '25', '', 'v4', 'a', '6', '6', 'a', '6', '6', '2', '4', '2', '', '', ''])
 out = sc.edit(ini, lambda _prompt: next(answers))
 check(sl.get(out, 'SupportPreset_PLATOON_HELI') == 'lance@1E3A8A*4,cannon*4' and sl.get(out, 'SupportPreset_SQUAD') == '',
       'a preset written, a refused one not')
@@ -310,11 +310,11 @@ with tempfile.TemporaryDirectory(prefix='edf6vc-crew-') as root:
     check('EDF6VC_NPC_SNIPER_1E3A8A_X.SGO' in missing and 'EDF6VC_NPC_RIFLE_X_FFFFFF.SGO' not in missing,
           'loadout-generate makes the crew files not there yet, never the ones already made')
 # The editor: menu 8 c<n> (the same crews as the in-game menu).
-answers = iter(['l', 'c7', '1e3a8a:ffffff', 'c17', 'X', 'c18', 'zz', 'c3', '-', ''])
+answers = iter(['l', 'c7', '1e3a8a:ffffff', 'c13', 'X', 'c14', 'zz', 'c3', '-', ''])
 crew_out = sc.edit('[VehicleCrew]\r\nSupportCrewColour_SQUAD_HELI=101010\r\n', lambda _prompt: next(answers, ''))
 check(sl.get(crew_out, 'SupportCrewColour_TANK_CREWED') == '1E3A8A:FFFFFF' and sl.get(crew_out, 'SupportCrewColour') == 'X' and
       sl.get(crew_out, 'SupportCrewColour_MISSION') == '' and sl.get(crew_out, 'SupportCrewColour_SQUAD_HELI') == '',
-      'c7 the tank crew, c17 the default (X), a bad value not written, - clears the helicopter assault\'s crew')
+      'c7 the tank crew, c13 the default (X), a bad value not written, - clears the helicopter assault\'s crew')
 check('SupportCrewColour' in read('EDF6VehicleCrew.ini'), 'the shipped ini documents the crew colours')
 
 # The pending list (src/support_variants.cpp writes it, this tool clears what it made).

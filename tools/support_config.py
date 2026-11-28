@@ -16,11 +16,11 @@ SECTION = 'VehicleCrew'
 WEAPONS = (('rifle', '步枪'), ('flame', '火焰'), ('rocket', '火箭'), ('shotgun', '霰弹'), ('sniper', '狙击'))
 WEAPONS_EN = {'rifle': 'rifle', 'flame': 'flamethrower', 'rocket': 'rocket', 'shotgun': 'shotgun', 'sniper': 'sniper'}
 # The catalog keys in catalog order: tools/calls.py's flown calls in calls.FLOWN order (EDF6VC_CALL_* without the prefix,
-# each vehicle's sortie right after its guard and follow entries; src/airstrike.cpp SupportAirCallKey), then src/support_dispatch.cpp SupportCallKey's own (the infantry, the ground pairs, the transports, the
+# each vehicle's sortie right after its guard and follow entries, a sortie that is its airframe's only call -- the DN
+# jets since 2026-11-29 -- in its own place; src/airstrike.cpp SupportAirCallKey), then src/support_dispatch.cpp SupportCallKey's own (the infantry, the ground pairs, the transports, the
 # airdrops: its keys[]), then the strikes (calls.STRIKES: the barrages, the ultimate and the black hole, src/calls.inc kStrikes), and last
 # the sea rescue (never on the map's bar, a player in the sea asks for it; disabling it here stops the rescue).
-AIR_KEYS = ('INTERCEPTOR', 'INTERCEPTOR_F', 'STRIKE', 'STRIKE_F', 'SORTIE_DIVE', 'MULTIROLE', 'MULTIROLE_F',
-            'SORTIE_MISSILE_PASS', 'FIGHTER', 'FIGHTER_F', 'SORTIE_WOLFPACK', 'CARRIER', 'CARRIER_F', 'HELI',
+AIR_KEYS = ('INTERCEPTOR', 'STRIKE', 'MULTIROLE', 'FIGHTER', 'CARRIER', 'CARRIER_F', 'HELI',
             'SORTIE_HELI_CIRCLE', 'HELI_F', 'SORTIE_HELI_STRAFE', 'BLAST_CARRIER', 'BLAST_CARRIER_F', 'DOLL_CARRIER',
             'DOLL_CARRIER_F', 'SUB', 'GUNSHIP', 'GUNSHIP_F', 'SORTIE_GUIDED', 'MEDIC_HELI', 'MEDIC_HELI_F', 'ARSENAL_BIRD',
             'ARSENAL_BIRD_F')
@@ -30,8 +30,7 @@ GROUND_KEYS = ('SQUAD', 'PLATOON', 'TANK_CREWED', 'TANK_DELIVERY', 'TRANSPORT_CR
 STRIKE_KEYS = tuple(c.id[len(calls.ID_PREFIX):] for c in calls.STRIKES)
 UNIT_KEYS = AIR_KEYS + GROUND_KEYS + STRIKE_KEYS + ('RESCUE',)
 LABELS = dict(zip(AIR_KEYS + GROUND_KEYS, (
-    '截击机·守点', '截击机·跟随', '对地攻击机·守点', '对地攻击机·跟随', '对地攻击机·出击', '多用途机·守点', '多用途机·跟随',
-    '多用途机·出击', '制空战斗机·守点', '制空战斗机·跟随', '制空战斗机·出击', '无人机母舰·守点', '无人机母舰·跟随',
+    '截击机', '对地攻击机', '多用途机', '制空战斗机', '无人机母舰·守点', '无人机母舰·跟随',
     '直升机·守点', '直升机·出击（Brute 410）', '直升机·跟随', '直升机·出击（Eros 506）', '自爆无人机母舰·守点',
     '自爆无人机母舰·跟随', '人偶无人机母舰·守点', '人偶无人机母舰·跟随', '潜水母舰', '炮艇机·守点', '炮艇机·跟随',
     '炮艇机·出击', '医疗直升机·守点', '医疗直升机·跟随', '武库鸟·守点', '武库鸟·跟随',
@@ -43,10 +42,7 @@ LABELS.update({k: calls.call_name(c, 'SC') for k, c in zip(STRIKE_KEYS, calls.ST
 LABELS['RESCUE'] = 'Brute 410 海上救援型'
 # The same in English, for an English installer (pylib/i18n.py): shown only, LABELS stays the C++ tables' copy.
 LABELS_EN = dict(zip(AIR_KEYS + GROUND_KEYS, (
-    'Interceptor (hold)', 'Interceptor (follow)', 'Ground attack jet (hold)', 'Ground attack jet (follow)',
-    'Ground attack jet (sortie)', 'Multirole jet (hold)', 'Multirole jet (follow)', 'Multirole jet (sortie)',
-    'Air superiority fighter (hold)', 'Air superiority fighter (follow)', 'Air superiority fighter (sortie)',
-    'Drone carrier (hold)', 'Drone carrier (follow)', 'Helicopter (hold)', 'Helicopter, Brute 410 (sortie)',
+    'Interceptor', 'Ground attack jet', 'Multirole jet', 'Air superiority fighter', 'Drone carrier (hold)', 'Drone carrier (follow)', 'Helicopter (hold)', 'Helicopter, Brute 410 (sortie)',
     'Helicopter (follow)', 'Helicopter, Eros 506 (sortie)', 'Suicide drone carrier (hold)', 'Suicide drone carrier (follow)',
     'Doll drone carrier (hold)', 'Doll drone carrier (follow)', 'Submarine carrier', 'Gunship (hold)', 'Gunship (follow)',
     'Gunship (sortie)', 'Medical helicopter (hold)', 'Medical helicopter (follow)', 'Arsenal Bird (hold)',

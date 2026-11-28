@@ -35,8 +35,9 @@ constexpr int kCategoryCount=static_cast<int>(Category::count);
 // SGO or one in Mods); enemy: the script's CreateEnemy steps.
 enum class How : std::uint8_t { vehicle, supportCall, drone, enemy, soldier };
 // The support calls (support_dispatch.cpp SupportCallKey: the map's air support catalog) the crewed aircraft rows ask for.
-// The follow variants (they escort the player) where there is one; the Brute is the guard call (it guards the point).
-inline constexpr const wchar_t* kSupportCalls[]={L"STRIKE_F",L"FIGHTER_F",L"INTERCEPTOR_F",L"MULTIROLE_F",L"CARRIER_F",
+// The follow variants (they escort the player) where there is one; the Brute is the guard call (it guards the point);
+// the DN jets have only their sortie since 2026-11-29 (one pass at the point, then away).
+inline constexpr const wchar_t* kSupportCalls[]={L"STRIKE",L"FIGHTER",L"INTERCEPTOR",L"MULTIROLE",L"CARRIER_F",
     L"BLAST_CARRIER_F",L"DOLL_CARRIER_F",L"GUNSHIP_F",L"HELI_F",L"HELI",L"MEDIC_HELI_F",L"ARSENAL_BIRD_F"};
 constexpr int kSupportCallCount=static_cast<int>(sizeof(kSupportCalls)/sizeof(kSupportCalls[0]));
 struct Entry {

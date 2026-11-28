@@ -155,7 +155,7 @@ int main() {
         Check(WithinPayload(over) && LoadoutOfVariant(LoadoutVariant(over),VehicleBody::interceptor,&got) && got.count==1,
               "within the weight it decodes");
     }
-    Check(VehicleBodyOfKey(L"TANK_CREWED")==VehicleBody::tank && VehicleBodyOfKey(L"strike_f")==VehicleBody::strike &&
+    Check(VehicleBodyOfKey(L"TANK_CREWED")==VehicleBody::tank && VehicleBodyOfKey(L"strike")==VehicleBody::strike &&
           VehicleBodyOfKey(L"HELI")==VehicleBody::none && VehicleBodyOfKey(L"SQUAD")==VehicleBody::none,"which entries take pylons");
 
     // Unit variants: what a host sends, and what a peer accepts back.
@@ -234,7 +234,7 @@ int main() {
         Check(!HasCrew(L"SQUAD") && !HasCrew(L"platoon") && HasCrew(L"TANK_CREWED") && HasCrew(L"SQUAD_HELI") && HasCrew(kCrewMissionKey) &&
               !HasCrew(nullptr),"every entry but the infantry squad and platoon brings a crew");
         Check(IsGroundCrewKey(L"TANK_CREWED") && IsGroundCrewKey(L"transport_delivery") && IsGroundCrewKey(L"TRUCK_CREWED") &&
-              !IsGroundCrewKey(L"SQUAD_HELI") && !IsGroundCrewKey(L"STRIKE_F") && !IsGroundCrewKey(L"TANK") &&
+              !IsGroundCrewKey(L"SQUAD_HELI") && !IsGroundCrewKey(L"FIGHTER") && !IsGroundCrewKey(L"TANK") &&
               !IsGroundCrewKey(nullptr),"ground crews are the tank / transport / truck entries (VEHICLE_CREW_KEYS)");
         Check(!IsGroundCrewKey(L"TANK_AIRDROP") && !IsGroundCrewKey(L"TRANSPORT_AIRDROP") && !IsGroundCrewKey(L"truck_airdrop") &&
               !IsGroundCrewKey(L"TANK_CREWED_X") && !IsGroundCrewKey(L"TANK_") && !IsGroundCrewKey(L""),

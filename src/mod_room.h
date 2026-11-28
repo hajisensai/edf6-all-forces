@@ -115,8 +115,12 @@ namespace crew {
 //      StateStream::blackholeKeep. An older build would read the black hole's catalog id as nothing and play no show.
 //      Its pulls move corpses and vehicles too: GRVT / FGUN version 5 (gravity_net_protocol.h), a radial's mask byte;
 //      an older build would pull the enemies alone.
+//  33 (2026-11-29): the DN jets' guard and follow calls gone (tools/calls.py: each of the four is one sortie under its own
+//      key, the old follow rows and SORTIE_DIVE / MISSILE_PASS / WOLFPACK retired): the catalog lost 7 entries before the
+//      carrier, so every flown call after them has another index, and a gun run is always flown on its line (Plan: an
+//      unmarked one gets the line its route comes in on). An older build would read every catalog id wrong.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=32;  // the black hole call (channel BHOL)
+constexpr std::int64_t kAllForcesRoomProtocol=33;  // the DN jets' sortie-only catalog
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

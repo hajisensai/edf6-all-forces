@@ -3,17 +3,10 @@
 
 // The supports the plugin flies from the map's support bar (src/support_dispatch.cpp catalog 0..kCallCount-1), in tools/calls.py FLOWN order.
 const Call kCalls[]={
-    {7101.0f,Brings::jets,JetRole::interceptor,std::nullopt,2,240,false,"interceptors (guard)",L"EDF6VC_CALL_INTERCEPTOR",0,1800u},
-    {7102.0f,Brings::jets,JetRole::interceptor,std::nullopt,2,240,true,"interceptors (follow)",L"EDF6VC_CALL_INTERCEPTOR_F",0,2070u},
-    {7103.0f,Brings::jets,JetRole::strike,std::nullopt,3,240,false,"strike jets (guard)",L"EDF6VC_CALL_STRIKE",0,3000u},
-    {7104.0f,Brings::jets,JetRole::strike,std::nullopt,3,240,true,"strike jets (follow)",L"EDF6VC_CALL_STRIKE_F",0,3450u},
-    {7804.0f,Brings::jets,JetRole::strike,std::nullopt,2,150,false,"diving strafing run",L"EDF6VC_CALL_SORTIE_DIVE",1,3600u},
-    {7105.0f,Brings::jets,JetRole::multirole,std::nullopt,3,300,false,"multirole jets (guard)",L"EDF6VC_CALL_MULTIROLE",0,3600u},
-    {7106.0f,Brings::jets,JetRole::multirole,std::nullopt,3,300,true,"multirole jets (follow)",L"EDF6VC_CALL_MULTIROLE_F",0,4140u},
-    {7805.0f,Brings::jets,JetRole::multirole,std::nullopt,2,150,false,"missile pass",L"EDF6VC_CALL_SORTIE_MISSILE_PASS",2,4400u},
-    {7107.0f,Brings::jets,JetRole::fighter,std::nullopt,4,300,false,"fighters (guard)",L"EDF6VC_CALL_FIGHTER",0,4000u},
-    {7108.0f,Brings::jets,JetRole::fighter,std::nullopt,4,300,true,"fighters (follow)",L"EDF6VC_CALL_FIGHTER_F",0,4600u},
-    {7810.0f,Brings::jets,JetRole::fighter,std::nullopt,4,150,false,"wolf pack",L"EDF6VC_CALL_SORTIE_WOLFPACK",1,4800u},
+    {7101.0f,Brings::jets,JetRole::interceptor,std::nullopt,2,150,false,"interceptor sortie",L"EDF6VC_CALL_INTERCEPTOR",2,2400u},
+    {7103.0f,Brings::jets,JetRole::strike,std::nullopt,2,150,false,"strike sortie",L"EDF6VC_CALL_STRIKE",1,3600u},
+    {7105.0f,Brings::jets,JetRole::multirole,std::nullopt,2,150,false,"multirole sortie",L"EDF6VC_CALL_MULTIROLE",2,4400u},
+    {7107.0f,Brings::jets,JetRole::fighter,std::nullopt,4,150,false,"fighter sortie",L"EDF6VC_CALL_FIGHTER",1,4800u},
     {7109.0f,Brings::jets,JetRole::carrier,std::nullopt,1,600,false,"carrier (guard)",L"EDF6VC_CALL_CARRIER",0,6000u},
     {7110.0f,Brings::jets,JetRole::carrier,std::nullopt,1,600,true,"carrier (follow)",L"EDF6VC_CALL_CARRIER_F",0,6900u},
     {7111.0f,Brings::helis,std::nullopt,HeliBody::brute410,2,360,false,"Brute helis (guard)",L"EDF6VC_CALL_HELI",0,3200u},
@@ -36,17 +29,10 @@ const Call kCalls[]={
 constexpr int kCallCount=static_cast<int>(sizeof(kCalls)/sizeof(kCalls[0]));
 // kCalls' names on the in-mission pick's banner (the SC names the weapons carry).
 const wchar_t* const kCallLabels[]={
-    L"DN 截击机·守点",
-    L"DN 截击机·跟随",
-    L"DN 轰炸机·守点",
-    L"DN 轰炸机·跟随",
-    L"DN 轰炸机·出击",
-    L"DN 防御者战斗机·守点",
-    L"DN 防御者战斗机·跟随",
-    L"DN 防御者战斗机·出击",
-    L"DN 战斗机·守点",
-    L"DN 战斗机·跟随",
-    L"DN 战斗机·出击",
+    L"DN 截击机",
+    L"DN 轰炸机",
+    L"DN 防御者战斗机",
+    L"DN 战斗机",
     L"Helicarrier 空中航母·守点",
     L"Helicarrier 空中航母·跟随",
     L"Brute 410·守点",
@@ -147,7 +133,7 @@ constexpr int kCallRowCount=static_cast<int>(sizeof(kCallRows)/sizeof(kCallRows[
 // their placeholders' ids, un-owned at every save load.
 const wchar_t* const kMovedRows[]={L"EDF6VC_RETIRED_INTERCEPTOR",L"EDF6VC_RETIRED_INTERCEPTOR_F",L"EDF6VC_RETIRED_STRIKE",L"EDF6VC_RETIRED_STRIKE_F",L"EDF6VC_RETIRED_MULTIROLE",L"EDF6VC_RETIRED_MULTIROLE_F",L"EDF6VC_RETIRED_FIGHTER",L"EDF6VC_RETIRED_FIGHTER_F",L"EDF6VC_RETIRED_CARRIER",L"EDF6VC_RETIRED_CARRIER_F",L"EDF6VC_RETIRED_HELI",L"EDF6VC_RETIRED_HELI_F",L"EDF6VC_RETIRED_BLAST_CARRIER",L"EDF6VC_RETIRED_BLAST_CARRIER_F",L"EDF6VC_RETIRED_DOLL_CARRIER",L"EDF6VC_RETIRED_DOLL_CARRIER_F",L"EDF6VC_RETIRED_SUB",L"EDF6VC_RETIRED_GUNSHIP",L"EDF6VC_RETIRED_GUNSHIP_F",L"EDF6VC_RETIRED_MEDIC_HELI",L"EDF6VC_RETIRED_MEDIC_HELI_F",L"EDF6VC_RETIRED_ULTIMATE",L"EDF6VC_RETIRED_BARRAGE_ROCKETS",L"EDF6VC_RETIRED_BARRAGE_GUIDED",L"EDF6VC_RETIRED_BARRAGE_THERMO",L"EDF6VC_RETIRED_BARRAGE_CLUSTER",L"EDF6VC_RETIRED_BARRAGE_CREEPING",L"EDF6VC_RETIRED_BARRAGE_MRSI",L"EDF6VC_RETIRED_BARRAGE_HEAVY",L"EDF6VC_RETIRED_BARRAGE_CRUISE",L"EDF6VC_RETIRED_BARRAGE_BALLISTIC",L"EDF6VC_RETIRED_SORTIE_HELI_STRAFE",L"EDF6VC_RETIRED_SORTIE_HELI_HUNTER",L"EDF6VC_RETIRED_SORTIE_HELI_CIRCLE",L"EDF6VC_RETIRED_SORTIE_DIVE",L"EDF6VC_RETIRED_SORTIE_MISSILE_PASS",L"EDF6VC_RETIRED_SORTIE_CARPET",L"EDF6VC_RETIRED_SORTIE_POPUP",L"EDF6VC_RETIRED_SORTIE_MISSILE_RAIN",L"EDF6VC_RETIRED_SORTIE_HAMMER",L"EDF6VC_RETIRED_SORTIE_WOLFPACK",L"EDF6VC_RETIRED_SORTIE_GUIDED",L"EDF6VC_RETIRED_ARSENAL_BIRD",L"EDF6VC_RETIRED_ARSENAL_BIRD_F",L"EDF6VC_RETIRED_BLACKHOLE"};
 constexpr int kMovedRowCount=static_cast<int>(sizeof(kMovedRows)/sizeof(kMovedRows[0]));
-constexpr int kRetiredCallCount=5;   // the sorties retired (no kCalls entry)
+constexpr int kRetiredCallCount=12;   // the sorties retired (no kCalls entry)
 // The thrown drones: their weapons' AmmoHitSizeAdjust bits (weapon +0x8C4), in tools/calls.py CALLS order.
 const Throw kThrows[]={
     {0x3F800D61u,ThrownDrone::blast,90,"thrown blast drone",L"EDF6VC_CALL_THROW_BLAST"},

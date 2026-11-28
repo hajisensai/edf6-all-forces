@@ -373,10 +373,8 @@ constexpr const VehicleBodyRow* VehicleBodyOf(VehicleBody b) noexcept {
 struct VehicleKey { const wchar_t* key; VehicleBody body; };
 inline constexpr VehicleKey kVehicleKeys[]={
     {L"TANK_CREWED",VehicleBody::tank},{L"TANK_DELIVERY",VehicleBody::tank},
-    {L"STRIKE",VehicleBody::strike},{L"STRIKE_F",VehicleBody::strike},
-    {L"FIGHTER",VehicleBody::fighter},{L"FIGHTER_F",VehicleBody::fighter},
-    {L"INTERCEPTOR",VehicleBody::interceptor},{L"INTERCEPTOR_F",VehicleBody::interceptor},
-    {L"MULTIROLE",VehicleBody::multirole},{L"MULTIROLE_F",VehicleBody::multirole},
+    {L"STRIKE",VehicleBody::strike},{L"FIGHTER",VehicleBody::fighter},
+    {L"INTERCEPTOR",VehicleBody::interceptor},{L"MULTIROLE",VehicleBody::multirole},
     // A player's own summons (kPlayerVehicles): SupportVehicle_OWN_<...>, the same grammar and weight.
     {L"OWN_PFIGHTER",VehicleBody::pfighter},{L"OWN_PSTRIKE",VehicleBody::pstrike},{L"OWN_FIGHTER",VehicleBody::rfighter},
     {L"OWN_INTERCEPTOR",VehicleBody::rinterceptor},{L"OWN_MULTIROLE",VehicleBody::rmultirole},
