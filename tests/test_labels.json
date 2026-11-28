@@ -4455,6 +4455,18 @@
    ],
    "scripts": []
   },
+  "jet_cruise_suite": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "jet_edge_suite": {
    "labels": [
     "plugin-air",

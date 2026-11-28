@@ -12,6 +12,7 @@
 //   jet_obstacle_sim --edge-suite   (the soft edge's cases, EdgeSuite: exit 1 when one fails; edge_suite.log here)
 //   jet_obstacle_sim --withdraw-suite (withdrawing jets leave the map and are reaped: WithdrawSuite; withdraw_suite.log here)
 //   jet_obstacle_sim --player-rotor-suite (real Hover: player/hail goals in the NPC band remain reachable)
+//   jet_obstacle_sim --cruise-suite (real Cruise, the Arsenal Bird: banked turns, eased speed and climb, a held orbit)
 //   jet_obstacle_sim --ground-settle-suite (real HoldOffGround: a craft standing on the ground is not thrown up)
 //   jet_obstacle_sim --wobble-suite [--out DIR] (real Wing / SortieGuide flown level: no bank left swinging; DIR: CSVs)
 //
@@ -907,6 +908,99 @@ EdgeOut EdgeRun(const EdgeCase& c) {
     return o;
 }
 
+// --cruise-suite (the user, 2026-11-29: 「武库鸟的移动是什么垃圾东西」): the production Cruise (the Arsenal Bird's flight)
+// flown at a goal off to one side, round a 600 m orbit (a goal leading it round, as CarrierGoal's), up a climb and
+// down from cruise to its orbit's speed. Every frame: its bank within kCruiseBank and changed at most its kind's roll
+// rate, its turn no faster than that bank makes, its speed changed at most its thrust / brake, its climb within
+// kCruiseClimbShare of its speed and its vertical speed changed at most kCruiseVyAcc. And where it ends: facing
+// the side goal, on the orbit with its bank held (no rocking once settled), at the climb's height, at the asked speed.
+struct CruiseLog { float bankMost=0.0f,bankStep=0.0f,turnOver=0.0f,speedStep=0.0f,climbOver=0.0f,vyStep=0.0f; };
+void CruiseFrame(Jet& j,const Kind& k,unsigned char* v,const float* goal,float speed,CruiseLog& g) {
+    float* pos=reinterpret_cast<float*>(v+kPosition);
+    const float bank0=j.m.bank,vy0=j.m.vel[1];
+    const float h0[2]={j.m.vel[0],j.m.vel[2]};
+    const float s0=std::hypot(h0[0],h0[1]);
+    Cruise(j,k,v,pos,goal,speed,kHoverClimb,kDt);
+    const float s1=std::hypot(j.m.vel[0],j.m.vel[2]);
+    g.bankMost=std::fmax(g.bankMost,std::fabs(j.m.bank));
+    g.bankStep=std::fmax(g.bankStep,std::fabs(j.m.bank-bank0)-k.roll*kDt);
+    g.speedStep=std::fmax(g.speedStep,std::fabs(s1-s0)-std::fmax(k.thrust,k.brake)*kDt);
+    g.climbOver=std::fmax(g.climbOver,std::fabs(j.m.vel[1])-kCruiseClimbShare*std::fmax(s1,1.0f));
+    g.vyStep=std::fmax(g.vyStep,std::fabs(j.m.vel[1]-vy0)-kCruiseVyAcc*kDt);
+    if(s0>1.0f && s1>1.0f) {
+        const float turn=std::fabs(std::atan2(h0[0]*j.m.vel[2]-h0[1]*j.m.vel[0],h0[0]*j.m.vel[0]+h0[1]*j.m.vel[2]));
+        g.turnOver=std::fmax(g.turnOver,turn-kG*std::tan(kCruiseBank)/std::fmax(s1,1.0f)*kDt);
+    }
+    for(int i=0;i<3;++i)pos[i]+=j.m.vel[i]*kDt;
+}
+bool CruiseHeld(const char* name,const CruiseLog& g,bool end,const char* endText) {
+    constexpr float kEps=1e-4f;
+    const bool ok=end && g.bankMost<=kCruiseBank+kEps && g.bankStep<=kEps && g.turnOver<=kEps && g.speedStep<=1e-3f
+                  && g.climbOver<=1e-3f && g.vyStep<=kEps;
+    std::printf("cruise %-9s bank %.3f (most %.2f) over roll %.5f, turn over %.5f, speed step over %.4f, climb over %.4f,"
+                " vy step over %.5f | %s | %s\n",name,g.bankMost,kCruiseBank,g.bankStep,g.turnOver,g.speedStep,
+                g.climbOver,g.vyStep,endText,ok ? "ok" : "FAIL");
+    return ok;
+}
+int CruiseSuite() {
+    config=Config{};groundHalf=20000.0f;boxes.clear();
+    const Kind& k=KindOf(Role::arsenal);
+    std::vector<unsigned char> mem(kBodySize,0),ctrl(kCtrlSize,0);
+    unsigned char* v=mem.data();
+    float* pos=reinterpret_cast<float*>(v+kPosition);
+    const float north[3]={0.0f,0.0f,1.0f};
+    int failures=0;
+    char text[160];
+    Jet j{};
+    {   // A goal square off to its side: it rolls in, turns, rolls out facing it.
+        const float at[3]={0.0f,300.0f,0.0f},goal[3]={4000.0f,300.0f,0.0f};
+        Place(j,v,ctrl.data(),Role::arsenal,at,north,k.cruise,0.0f);
+        CruiseLog g;
+        for(int f=0;f<60*90;++f)CruiseFrame(j,k,v,goal,k.cruise,g);
+        const float err=std::fabs(std::atan2(j.m.vel[0]*(goal[2]-pos[2])-j.m.vel[2]*(goal[0]-pos[0]),
+                                             j.m.vel[0]*(goal[0]-pos[0])+j.m.vel[2]*(goal[2]-pos[2])));
+        std::snprintf(text,sizeof text,"end heading off the goal %.1f deg, bank %.3f",err*180.0f/kPi,j.m.bank);
+        failures+=!CruiseHeld("turn",g,err<0.05f && std::fabs(j.m.bank)<0.02f,text);
+    }
+    {   // Round a 600 m orbit at 25 m/s, its goal 0.4 rad ahead on the circle: settled, its radius and its bank held.
+        constexpr float kR=600.0f,kLead=0.4f;
+        const float at[3]={kR,300.0f,0.0f};
+        Place(j,v,ctrl.data(),Role::arsenal,at,north,25.0f,0.0f);
+        CruiseLog g;
+        float rLo=1e9f,rHi=0.0f,bLo=1e9f,bHi=-1e9f;
+        for(int f=0;f<60*600;++f) {
+            const float a=std::atan2(pos[2],pos[0])+kLead;
+            const float goal[3]={std::cos(a)*kR,300.0f,std::sin(a)*kR};
+            CruiseFrame(j,k,v,goal,25.0f,g);
+            if(f>=60*240) {
+                const float r=std::hypot(pos[0],pos[2]);
+                rLo=std::fmin(rLo,r);rHi=std::fmax(rHi,r);bLo=std::fmin(bLo,j.m.bank);bHi=std::fmax(bHi,j.m.bank);
+            }
+        }
+        std::snprintf(text,sizeof text,"settled radius %.0f..%.0f m, bank %.3f..%.3f",rLo,rHi,bLo,bHi);
+        failures+=!CruiseHeld("orbit",g,rLo>kR*0.8f && rHi<kR*1.1f && bHi-bLo<0.01f && bLo*bHi>0.0f,text);
+    }
+    {   // A goal 300 m up, 6 km on: a shallow climb, onto its height.
+        const float at[3]={0.0f,300.0f,0.0f},goal[3]={0.0f,600.0f,6000.0f};
+        Place(j,v,ctrl.data(),Role::arsenal,at,north,k.cruise,0.0f);
+        CruiseLog g;
+        for(int f=0;f<60*120;++f)CruiseFrame(j,k,v,goal,k.cruise,g);
+        std::snprintf(text,sizeof text,"end height %.1f m (goal 600), vertical %.2f m/s",pos[1],j.m.vel[1]);
+        failures+=!CruiseHeld("climb",g,std::fabs(pos[1]-600.0f)<5.0f && std::fabs(j.m.vel[1])<0.5f,text);
+    }
+    {   // Cruise down to its orbit's speed, straight on: eased, no step.
+        const float at[3]={0.0f,300.0f,0.0f},goal[3]={0.0f,300.0f,1e5f};
+        Place(j,v,ctrl.data(),Role::arsenal,at,north,k.cruise,0.0f);
+        CruiseLog g;
+        for(int f=0;f<60*30;++f)CruiseFrame(j,k,v,goal,25.0f,g);
+        const float s=std::hypot(j.m.vel[0],j.m.vel[2]);
+        std::snprintf(text,sizeof text,"end speed %.2f m/s (asked 25)",s);
+        failures+=!CruiseHeld("slow",g,std::fabs(s-25.0f)<0.5f,text);
+    }
+    std::printf("cruise suite: 4 production Cruise cases, %d failed\n",failures);
+    return failures ? 1 : 0;
+}
+
 // The player and a hail use Hover too. At a legal position outside the NPC soft box, a player's outward input must
 // remain outward, and a requested landing point must stay reachable. NPCs must still return to their inner box.
 int PlayerRotorSuite() {
@@ -1628,6 +1722,7 @@ int main(int argc,char** argv) {
         else if(!std::strcmp(argv[a],"--ground-settle-suite"))return GroundSettleSuite();
         else if(!std::strcmp(argv[a],"--wobble-suite"))wobble=true;
         else if(!std::strcmp(argv[a],"--player-rotor-suite"))playerRotors=true;
+        else if(!std::strcmp(argv[a],"--cruise-suite"))return CruiseSuite();
         else if(!std::strcmp(argv[a],"--strike-room-suite"))strikeRoom=true;
         else if(!std::strcmp(argv[a],"--extend-flip-suite"))extendFlip=true;
         else {std::fprintf(stderr,"unknown argument %s\n",argv[a]);return 1;}

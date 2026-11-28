@@ -971,8 +971,6 @@ void Hover(Jet& j,const Kind& k,const unsigned char* v,const float* pos,const fl
 //    the vertical speed changed at most kCruiseVyAcc;
 //  - its nose along its path (climbing, up), its wings banked.
 // j.m.thrust and j.m.power as Hover's (its sound and flames read them).
-constexpr float kCruiseBank=0.35f,kCruiseTurnTau=6.0f,kCruiseBankTau=1.5f;
-constexpr float kCruiseClimbGain=0.1f,kCruiseClimbShare=0.2f,kCruiseVyAcc=0.6f;
 void Cruise(Jet& j,const Kind& k,const unsigned char* v,const float* pos,const float* goal,float speed,float climb,float dt) noexcept {
     const Lean& how=*k.lean;
     Motion& mo=j.m;

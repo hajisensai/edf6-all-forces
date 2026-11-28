@@ -862,7 +862,12 @@ float BombLead(float speed) noexcept;
 void Hover(Jet& j,const Kind& k,const unsigned char* v,const float* pos,const float* goal,const float* face,float speed,float climb,
            float dt,float lift=0.0f,bool npcGoal=true) noexcept;
 // A carrier that never hovers (CarrierSpec::hovers false: the Arsenal Bird) along its track toward `goal` at `speed`:
-// banked turns, eased speed and climb (jet_flight.cpp kCruiseBank).
+// banked turns, eased speed and climb (jet_flight.cpp; its numbers here: tools/jet_obstacle_sim.cpp --cruise-suite holds
+// a flight to them): the bank at most kCruiseBank (rad), its turn onto the goal in kCruiseTurnTau s, its bank onto that in
+// kCruiseBankTau s; its climb kCruiseClimbGain of the height to go a second, at most kCruiseClimbShare of its speed, the
+// vertical speed changed at most kCruiseVyAcc m/s^2.
+inline constexpr float kCruiseBank=0.35f,kCruiseTurnTau=6.0f,kCruiseBankTau=1.5f;
+inline constexpr float kCruiseClimbGain=0.1f,kCruiseClimbShare=0.2f,kCruiseVyAcc=0.6f;
 void Cruise(Jet& j,const Kind& k,const unsigned char* v,const float* pos,const float* goal,float speed,float climb,float dt) noexcept;
 // A wing's step toward `want` at `speed`: the path, the body's attitude onto it, its pose (elevons).
 void Wing(Jet& j,const Kind& k,unsigned char* v,const float* pos,float clear,const float* nose,float* want,float speed,float dt,

@@ -1687,6 +1687,8 @@ add_dependencies(offline_checks support_vehicle_route_test)
 add_dependencies(offline_checks support_policy_test)
 add_test(NAME map_command_runtime COMMAND map_command_runtime_check)
 add_test(NAME jet_player_rotor_suite COMMAND jet_obstacle_sim --player-rotor-suite)
+# The Arsenal Bird's flight (src/jet_flight.cpp Cruise): banked turns, eased speed and climb, a held orbit.
+add_test(NAME jet_cruise_suite COMMAND jet_obstacle_sim --cruise-suite)
 add_test(NAME jet_ground_settle COMMAND jet_obstacle_sim --ground-settle-suite)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME playerjet_catch COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/playerjet_catch_check.py"
