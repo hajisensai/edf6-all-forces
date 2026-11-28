@@ -298,7 +298,7 @@ bool AxisTargets(const Aim& aim,const float* want,float* error,float* axis) noex
 // distance plus the turn it costs, weighted as the flak weighs it. `only` (the player's lock in their own seat,
 // designate.cpp): that one alone, nothing while the gun cannot reach it.
 const void* PickGunTarget(const unsigned char* vehicle,const Gun& gun,const Aim& aim,const Nearby& nearby,const void* keep,const void* dropped,
-                          const void* only,float* world) noexcept {
+                          const void* only,const void* team,float* world) noexcept {
     const void* best=nullptr;float bestScore=0.0f;int bestAt=-1;
     if(only)keep=only;
     for(int i=0;i<nearby.count;++i) {
@@ -307,7 +307,9 @@ const void* PickGunTarget(const unsigned char* vehicle,const Gun& gun,const Aim&
         float want[2],error[2],axis[2],time,distance;
         if(!Solve(vehicle,gun,e.pos,want,time,distance) || !AxisTargets(aim,want,error,axis))continue;
         if(e.object==keep){best=keep;bestAt=i;break;}
-        const float score=distance*PriorityWeight(e)+(std::fabs(error[0])+std::fabs(error[1]))*cfg.slewWeight;
+        // An AI seat (`team`, its seat) in the side's layer: the help calls, the guard and key weights, the others' cover.
+        const float score=distance*PriorityWeight(e)+(std::fabs(error[0])+std::fabs(error[1]))*cfg.slewWeight-
+                          (team ? TeamPull(team,e.object) : 0.0f);
         if(!best || score<bestScore){best=e.object;bestScore=score;bestAt=i;}
     }
     if(!best)return nullptr;
@@ -375,7 +377,9 @@ void SteerSeat(unsigned char* vehicle,unsigned s,Crew crew,float down,const Near
     if(drag){track.target=nullptr;track.at=now;PublishAim(vehicle,true,nullptr,nullptr,gun.weapon);return;}
     const void* dropped=now<track.droppedUntil ? track.dropped : nullptr;
     float world[3],aimAt[3];
-    const auto target=PickGunTarget(vehicle,gun,aim,nearby,designated ? designated : track.target,dropped,only,world);
+    const auto target=PickGunTarget(vehicle,gun,aim,nearby,designated ? designated : track.target,dropped,only,
+                                    pilot ? nullptr : seat,world);
+    TeamStake(seat,rule.steer ? target : nullptr);   // what it turns onto is on the side's board
     if(!target) {
         track.target=nullptr;track.firing=false;track.at=now;
         if(pilot)PublishAim(vehicle,true,nullptr,nullptr,gun.weapon);

@@ -27,6 +27,15 @@ int main() {
     const Mount noPitch{0.0f,0.0f,false,0.0f};
     Check(GunReach(noPitch,-80.0f*kDeg,0.5f)==Reach::ok,"stops and barrel unknown: not judged");
     Check(std::fabs(LineElevation(1.0f,1.0f)-45.0f*kDeg)<1e-4f,"line elevation");
+    // A side gun swung -60..+60 degrees about its yaw axis: a point behind is past its side stop; a full turn has none.
+    Mount side{-10.0f*kDeg,20.0f*kDeg,true,0.0f,-60.0f*kDeg,60.0f*kDeg,true};
+    Check(GunReach(side,0.0f,30.0f,AxisFor(0.0f,0.0f,40.0f*kDeg))==Reach::ok,"within the side stops");
+    Check(GunReach(side,0.0f,30.0f,AxisFor(0.0f,0.0f,170.0f*kDeg))==Reach::sideStop,"behind: past the side stop");
+    Check(GunReach(side,0.0f,30.0f,AxisFor(50.0f*kDeg,10.0f*kDeg,-150.0f*kDeg))==Reach::sideStop,"wrapped the short way");
+    side.yawLo=-kPi;side.yawHi=kPi;
+    Check(GunReach(side,0.0f,30.0f,4.0f)==Reach::ok,"a full turn: no side stop");
+    Check(std::fabs(WrapPi(3.0f*kPi/2.0f)+kPi/2.0f)<1e-4f,"wrapped into -pi..pi");
+    Check(GunLoaded(3) && !GunLoaded(0),"rounds left");
 
     // The ledger: a kind with heavy bites over one with light ones; a biting attacker over a quiet one.
     static Ledger l;Clear(l);
@@ -57,6 +66,7 @@ int main() {
     Check(Score(50.0f,Threat{1,1,true},0.0f)<Score(50.0f,Threat{1,1,false},0.0f),"a help call ranks up");
     Check(Score(50.0f,Threat{1,1,false},3.0f)>Score(50.0f,Threat{1,1,false},0.0f),"a turn costs");
     Check(Score(50.0f,Threat{0.0f,1,false},0.0f)==50.0f,"a bad factor falls back to the distance");
+    Check(Score(50.0f,Threat{1,1,false,2.0f},0.0f)==25.0f,"the side's weight (tactical_team.h) divides the distance");
 
     // Holding: kept for kHoldMs whatever, then until another is clearly better; dropped when no longer a target.
     const Held h{&gold,10000};

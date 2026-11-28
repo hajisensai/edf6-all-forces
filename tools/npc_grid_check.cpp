@@ -68,6 +68,13 @@ void Compare(const std::vector<P>& pts,const npc::grid::Grid& g,int queries,cons
         const int want=npc::PickTarget(n,aim,isCurrent,usable,eye,anchor,scope,reach);
         const int pick=npc::grid::PickTarget(g,n,aim,isCurrent,usable,eye,anchor,scope,reach);
         if(want!=pick){++mismatches[0];if(mismatches[0]<4)std::printf("  %s pick %d want %d (scope %g reach %g)\n",label,pick,want,static_cast<double>(scope),static_cast<double>(reach));}
+        // With the side's pull (tactical_team.h PullMetres: metres off each score, within +-60): the same pick.
+        {
+            const auto pull=[salt](int k){ return static_cast<float>(static_cast<int>((static_cast<unsigned>(k)*2654435761u^salt)%121u)-60); };
+            const int pw=npc::PickTarget(n,aim,isCurrent,usable,eye,anchor,scope,reach,pull);
+            const int pp=npc::grid::PickTarget(g,n,aim,isCurrent,usable,eye,anchor,scope,reach,npc::grid::kAnyRejects,pull,60.0f);
+            if(pw!=pp){++mismatches[0];if(mismatches[0]<4)std::printf("  %s pulled pick %d want %d\n",label,pp,pw);}
+        }
         // The nearest over the ground.
         {
             int best=-1;float nd=1e30f;

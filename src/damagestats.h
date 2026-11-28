@@ -11,6 +11,13 @@ bool InstallDamageStats() noexcept;   // at load, after InstallSub (it checks th
 void ResetDamageStats() noexcept;     // mission.cpp MissionStart: a new book
 // The side an attacker stands for, as the book sorts it (an enemy by its team; world for none). Game thread.
 dmgstat::Side AttackerSide(unsigned char* attacker) noexcept;
+// Whether `o` is one of the mission's key targets: a spawner (the stock's 0x5E1960 classes; tactical_team.h KeyFactor
+// keeps a share of the side's fire on them). Game thread.
+bool KeyTarget(const void* o) noexcept;
+// The HP live enemy `o` (an object the game's own team walk just handed over) has left, its +0x2F8; 0 for none or not a
+// number. Unguarded: a fault is the caller's (npcai.cpp Gather's caller's handler), and never under the tactical lock
+// (tactical.h: a fault there would leave the lock held). Game thread.
+float TargetHp(const void* o) noexcept;
 // Whether `victim` is a weak spot as a whole (its class is one of dmgnum::kWeakPartClasses). Game thread.
 bool WeakPartObject(const unsigned char* victim) noexcept;
 // dmgnum.cpp (README 伤害数字, docs/damage-numbers-re.md): the damage notice's colours (a weak spot, friendly fire) and the

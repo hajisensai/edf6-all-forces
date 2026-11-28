@@ -19,8 +19,14 @@
 //    stops, the barrel) and, for a gun whose rounds hurt friends, to the friends near where it lands (BlastAmongFriends);
 //    one no gun can take is out, and a close one (tactic::kHelpNear) out by the mounts is called for help
 //    (tactical.h RaiseHelp: the soldiers, the gunner seats and the other vehicles take it first);
-//  - the rest are ranked by tactic::Score (distance over its kind's threat, its bites, a help call; plus the turn) and
-//    put to 0x62DE60 best first, kTries of them; the held one is kept a while (tactic::KeepHeld).
+//  - the rest are ranked by tactic::Score (distance over its kind's threat, its bites, a help call, the side's weight:
+//    guarding the player, a key target, the others' fire already on it, tactical_team.h; plus the turn) and put to
+//    0x62DE60 best first, kTries of them, a straight shot's line through a friend passed over (tactical.h friendLine);
+//    the held one is kept a while (tactic::KeepHeld). The pick is staked on the side's fire board (StakeFire).
+//  - a close enemy every gun is kept off by its mount: the vehicle backs off to where they lay on it (WantBackOff,
+//    npcpost.cpp drives it), while the others take it (the help call).
+// The yaw stops are judged as the pitch ones (a mount whose yaw axis does not leave it a full turn), and a gun out of
+// rounds is passed over while another of the seat has some (it reloads; the others fire).
 // The reach, the arc and the ray stay the stock's; nothing here decides a range of its own.
 #include "edf_layout.h"
 #include "config.h"
@@ -29,6 +35,7 @@
 #include "memory.h"
 #include "scene.h"
 #include "tactical.h"
+#include "weapon_mount.h"
 #include "edf/weapon.h"
 #include <algorithm>
 #include <array>
@@ -55,6 +62,9 @@ constexpr int kMaxEnemies=128;   // enemies a walk keeps (the nearest by score; 
 constexpr int kTries=8;          // the best ranked put to the stock check (each casts its rays)
 constexpr int kMostGuns=8;       // seat 0's weapons judged (a seat holds at most 16; the stock lays its first)
 constexpr std::uint64_t kMostMuzzles=16;
+constexpr float kStraight=0.05f;   // rad: an elevation within it of the line's is a straight shot (its line judged)
+constexpr float kLineStart=6.0f;   // m: the friend line judged from this far toward the target (past the vehicle's own
+                                   // crew and hull, which the friend lists hold too)
 
 using SearchFn=void*(__fastcall*)(void*);
 using InReachFn=bool(__fastcall*)(void*,const float*);
@@ -95,10 +105,14 @@ const float* LockPoint(const unsigned char* o) noexcept {
 
 // --- A seat's guns, as the seat aim lays them ---
 // Each weapon of the seat (seat 0 the one the stock AI aims, 0x661440 -> 0x65F6F0 with 0; a gunner's its own index): its muzzles' mean and direction
-// (edf::MeanMuzzle, as the shot leaves), its pivot (the weapon's own matrix, weapon+0x150: row 3 its origin), its round
-// (speed m/frame +0x894, drop from AmmoGravityFactor +0x8E0 and the world's gravity along the vehicle's down). The mount:
-// the seat's pitch axis' stops (negative up) and the barrel, the pivot to the muzzle across the vehicle's ground.
-struct Gun { const unsigned char* w;float muzzle[3],dir[3],pivot[3];double speed,drop;tactic::Mount mount; };
+// (edf::MeanMuzzle, as the shot leaves), its pitch pivot (weapon_mount.h AxisPivot: the root-most bone of its mount the
+// seat's pitch axis turns; the weapon's own matrix, weapon+0x150, is the attach bone the muzzle hangs off, not it), its
+// round (speed m/frame +0x894, drop from AmmoGravityFactor +0x8E0 and the world's gravity along the vehicle's down), its
+// rounds left (+0xBE8). The mount: the seat's pitch axis' stops (negative up) and the barrel, the pivot to the muzzle
+// across the vehicle's ground (not judged without a pivot: a gun the pitch axis does not turn, or one not read); the yaw
+// axis' stops and angle when that axis turns it (azimuth: the axis' angle toward the vehicle's +x, row 0, as launcher.cpp
+// AxisLoftWant heads it; the gun's own heading `heading` the same way).
+struct Gun { const unsigned char* w;float muzzle[3],dir[3],pivot[3];double speed,drop;tactic::Mount mount;int rounds;float yawAngle,heading; };
 struct Guns { int n;Gun g[kMostGuns];float right[3],up[3],ahead[3]; };
 inline float Dot(const float* a,const float* b) noexcept { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
 
@@ -111,9 +125,12 @@ void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
     const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
     const auto count=At<std::uint64_t>(seat,kSeatWeaponCount);
     if(!count || count>16 || !Readable(holders,count*8))return;
-    const unsigned char* const pitch=seat+kSeatAim+kAimAxes+kAxisStride;
+    const unsigned char* const yaw=seat+kSeatAim+kAimAxes;
+    const unsigned char* const pitch=yaw+kAxisStride;
     const float lo=At<float>(pitch,kAxisMin),hi=At<float>(pitch,kAxisMax);
     const bool known=std::isfinite(lo) && std::isfinite(hi) && hi>lo;
+    const float ylo=At<float>(yaw,kAxisMin),yhi=At<float>(yaw,kAxisMax),yangle=At<float>(yaw,kAxisAngle);
+    const bool yawRead=std::isfinite(ylo) && std::isfinite(yhi) && std::isfinite(yangle) && yhi>ylo;
     float g[3]={0.0f,-9.8f,0.0f};
     const bool gravity=edf::WorldGravity(image,g);
     for(std::uint64_t k=0;k<count && out.n<kMostGuns;++k) {
@@ -127,25 +144,41 @@ void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
         const float factor=At<float>(w,edf::kWeaponAmmoGravity);
         gun.drop=gravity && std::isfinite(factor) ? factor*-Dot(g,out.up)/3600.0 : 0.0;
         if(!std::isfinite(gun.speed) || !std::isfinite(gun.drop))continue;
-        std::memcpy(gun.pivot,w+edf::kWeaponMatrix+0x30,12);
-        const float d[3]={gun.muzzle[0]-gun.pivot[0],gun.muzzle[1]-gun.pivot[1],gun.muzzle[2]-gun.pivot[2]};
-        const float across=Dot(d,out.right),ahead=Dot(d,out.ahead);
-        float barrel=std::sqrt(across*across+ahead*ahead);
-        if(!std::isfinite(barrel) || barrel>20.0f)barrel=0.0f;   // an unreadable / wrong pivot: the barrel not judged
+        float barrel=0.0f;
+        if(weaponmount::AxisPivot(v,seat,holders[k],1,gun.pivot)==1) {
+            const float d[3]={gun.muzzle[0]-gun.pivot[0],gun.muzzle[1]-gun.pivot[1],gun.muzzle[2]-gun.pivot[2]};
+            const float across=Dot(d,out.right),ahead=Dot(d,out.ahead);
+            barrel=std::sqrt(across*across+ahead*ahead);
+            if(!std::isfinite(barrel) || barrel>20.0f)barrel=0.0f;   // a pivot off the gun (a misread bone): not judged
+        } else {
+            std::memcpy(gun.pivot,gun.muzzle,12);
+        }
         gun.mount=tactic::Mount{-hi,-lo,known,barrel};
+        float yawPivot[3];
+        if(yawRead && weaponmount::AxisPivot(v,seat,holders[k],0,yawPivot)==1) {
+            gun.mount.yawLo=ylo;gun.mount.yawHi=yhi;gun.mount.yawKnown=true;
+        }
+        gun.yawAngle=yangle;
+        gun.heading=std::atan2(Dot(gun.dir,out.right),Dot(gun.dir,out.ahead));
+        gun.rounds=At<std::int32_t>(w,kWeaponAmmo);
         ++out.n;
     }
 }
 
 // What seat 0's guns make of a point `p` of `enemy`: the turn (rad) of the gun nearest to laid among those that can take
-// it (none: false), and whether every gun was kept off it by its mount (not by friends): a help call's case.
-struct Verdict { bool ok;bool mountBlocked;float turn; };
+// it (none: false), and whether every gun was kept off it by its mount (not by friends): a help call's case. A gun out
+// of rounds is not asked while another has some. `gun`: the one taken (its index), `straight`: its round flies the line
+// (the friend line is judged for it), `drop`: how far the point is under its muzzle.
+struct Verdict { bool ok;bool mountBlocked;float turn;int gun;bool straight;float drop; };
 Verdict Judge(const unsigned char* v,const Guns& guns,const float* p) noexcept {
-    if(guns.n==0)return Verdict{true,false,0.0f};   // no gun read: the stock check alone, as before
-    Verdict out{false,true,1e30f};
+    if(guns.n==0)return Verdict{true,false,0.0f,-1,false,0.0f};   // no gun read: the stock check alone, as before
+    Verdict out{false,true,1e30f,-1,false,0.0f};
     const std::int32_t team=At<std::int32_t>(v,kTeam);
+    bool loaded=false;
+    for(int i=0;i<guns.n && !loaded;++i)loaded=tactic::GunLoaded(guns.g[i].rounds);
     for(int i=0;i<guns.n;++i) {
         const Gun& g=guns.g[i];
+        if(loaded && !tactic::GunLoaded(g.rounds))continue;
         const float d[3]={p[0]-g.muzzle[0],p[1]-g.muzzle[1],p[2]-g.muzzle[2]};
         const float across=Dot(d,guns.right),up=Dot(d,guns.up),ahead=Dot(d,guns.ahead);
         const float flat=std::sqrt(across*across+ahead*ahead);
@@ -156,14 +189,19 @@ Verdict Judge(const unsigned char* v,const Guns& guns,const float* p) noexcept {
         float elevation=tactic::LineElevation(up,flat),frames=0.0f;
         if(g.speed>0.0 && !edf::BallisticArc(flat,up,g.speed,g.drop,false,elevation,frames))
             elevation=tactic::LineElevation(up,flat);   // out of the low arc's reach: the stock check says so
-        if(tactic::GunReach(g.mount,elevation,fromPivot)!=tactic::Reach::ok)continue;
+        const float azimuth=g.mount.yawKnown ? tactic::AxisFor(g.yawAngle,g.heading,std::atan2(across,ahead)) : 0.0f;
+        if(i==0 || -up>out.drop)out.drop=-up;
+        if(tactic::GunReach(g.mount,elevation,fromPivot,azimuth)!=tactic::Reach::ok)continue;
         out.mountBlocked=false;
         if(tactical::BlastAmongFriendsAt(v,team,g.w,p))continue;
         const float len=std::sqrt(Dot(d,d));
         const float c=len>0.01f ? Dot(d,g.dir)/len : 1.0f;
         const float turn=std::acos(c<-1.0f ? -1.0f : c>1.0f ? 1.0f : c);
         out.ok=true;
-        if(turn<out.turn)out.turn=turn;
+        if(turn<out.turn) {
+            out.turn=turn;out.gun=i;
+            out.straight=std::fabs(elevation-tactic::LineElevation(up,flat))<kStraight;
+        }
     }
     return out;
 }
@@ -185,7 +223,23 @@ HoldSlot& HoldOf(const void* v,std::uint64_t now) noexcept {
     return *spare;
 }
 
-struct Ranked { const unsigned char* obj;float score;float at[4]; };
+struct Ranked { const unsigned char* obj;float score;float at[4];int gun;bool straight; };
+// Whether a friend stands on the straight line from gun `gun` to `p` (tactical.h friendLine, from kLineStart out).
+bool LineBlocked(const unsigned char* v,const Guns& guns,int gun,bool straight,const float* p) noexcept {
+    if(!straight || gun<0 || gun>=guns.n || !tactical::friendLine)return false;
+    const float* m=guns.g[gun].muzzle;
+    const float d[3]={p[0]-m[0],p[1]-m[1],p[2]-m[2]};
+    const float len=std::sqrt(Dot(d,d));
+    if(!(len>kLineStart))return false;
+    const float k=kLineStart/len;
+    const float from[3]={m[0]+d[0]*k,m[1]+d[1]*k,m[2]+d[2]*k};
+    return tactical::friendLine(v,from,p);
+}
+// The HP an object has left (the fire board's cover), unread: none.
+float HpOf(const unsigned char* o) noexcept {
+    const float hp=Readable(o,kHp+4) ? At<float>(o,kHp) : 0.0f;
+    return std::isfinite(hp) && hp>0.0f ? hp : 0.0f;
+}
 
 void* TacticalPick(unsigned char* v) noexcept {
     const auto teams=At<void*>(image,kTeams);
@@ -198,6 +252,8 @@ void* TacticalPick(unsigned char* v) noexcept {
     HoldSlot& hold=HoldOf(v,now);hold.seen=now;
     Ranked r[kMaxEnemies];int n=0;
     int heldAt=-1;
+    // The nearest close enemy every gun's mount keeps off (the back-off's): its point, its distance, the drop to it.
+    float backAt[3]{},backD=1e30f,backDrop=0.0f;
     for(int i=0;i<w.n;++i) {
         const unsigned char* const o=w.c[i].obj;
         const float* p=LockPoint(o);
@@ -206,31 +262,51 @@ void* TacticalPick(unsigned char* v) noexcept {
         if(!verdict.ok) {
             const float* q=reinterpret_cast<const float*>(o+kObjPos);
             const float d[3]={q[0]-w.from[0],q[1]-w.from[1],q[2]-w.from[2]};
-            if(verdict.mountBlocked && std::sqrt(Dot(d,d))<=tactic::kHelpNear)tactical::RaiseHelp(o,v,p,now);
+            const float dist=std::sqrt(Dot(d,d));
+            if(verdict.mountBlocked && dist<=tactic::kHelpNear) {
+                tactical::RaiseHelp(o,v,p,now);
+                if(dist<backD){backD=dist;std::memcpy(backAt,q,12);backDrop=verdict.drop;}
+            }
             continue;
         }
-        const tactic::Threat t=tactical::ThreatOf(o,At<const void*>(o,kObjKind),v,now);
+        tactic::Threat t=tactical::ThreatOf(o,At<const void*>(o,kObjKind),v,now);
+        const tactical::Weigh side=tactical::WeighFor(v,o,HpOf(o),now);
+        t.team=tactic::TeamWeight(side.weight,1.0f,tactic::CrowdFactor(side.covered,side.help));
         Ranked& e=r[n];
         e.obj=o;e.score=tactic::Score(w.c[i].score,t,verdict.turn);std::memcpy(e.at,p,12);e.at[3]=0.0f;
+        e.gun=verdict.gun;e.straight=verdict.straight;
         if(o==hold.held.object)heldAt=n;
         ++n;
     }
+    if(backD<1e29f && guns.n>0) {
+        float lowest=0.0f,barrel=0.0f;
+        for(int i=0;i<guns.n;++i) {
+            const tactic::Mount& m=guns.g[i].mount;
+            if(m.pitchKnown && (i==0 || m.lowest<lowest))lowest=m.lowest;
+            if(m.barrel>barrel)barrel=m.barrel;
+        }
+        tactical::WantBackOff(v,backAt,tactic::StandOff(backDrop,lowest,barrel),now);
+    }
     const auto inReach=reinterpret_cast<InReachFn>(image+kInReach);
-    const bool heldValid=heldAt>=0 && inReach(v,r[heldAt].at);
+    const bool heldValid=heldAt>=0 && inReach(v,r[heldAt].at) &&
+                         !LineBlocked(v,guns,r[heldAt].gun,r[heldAt].straight,r[heldAt].at);
     const float heldScore=heldValid ? r[heldAt].score : 1e30f;
     const int tries=n<kTries ? n : kTries;
     std::partial_sort(r,r+tries,r+n,[](const Ranked& a,const Ranked& b){return a.score<b.score;});
-    // The best the stock check passes, among those ranked over the held one (the rest cannot take it from it).
+    // The best the stock check passes and no friend stands in the line of, among those ranked over the held one (the
+    // rest cannot take it from it).
     const unsigned char* best=nullptr;float bestScore=1e30f;
     for(int i=0;i<tries;++i) {
         if(r[i].obj==hold.held.object)continue;   // judged above
         if(heldValid && r[i].score>=heldScore)break;
-        if(inReach(v,r[i].at)){best=r[i].obj;bestScore=r[i].score;break;}
+        if(inReach(v,r[i].at) && !LineBlocked(v,guns,r[i].gun,r[i].straight,r[i].at)){best=r[i].obj;bestScore=r[i].score;break;}
     }
-    if(tactic::KeepHeld(hold.held,heldValid,heldScore,bestScore,now))return const_cast<void*>(hold.held.object);
-    if(!best && heldValid)return const_cast<void*>(hold.held.object);
-    hold.held=tactic::Held{best,now};
-    return const_cast<unsigned char*>(best);
+    const unsigned char* pick=best;
+    if(tactic::KeepHeld(hold.held,heldValid,heldScore,bestScore,now) || (!best && heldValid))
+        pick=static_cast<const unsigned char*>(hold.held.object);
+    else hold.held=tactic::Held{best,now};
+    tactical::StakeFire(v,v,pick,now);
+    return const_cast<unsigned char*>(pick);
 }
 
 }  // namespace
@@ -277,4 +353,23 @@ bool InstallVehicleTargetSearch() noexcept {
     Log("VEHTARGET CarBase target search hooked %d/%d: the tactical pick (gun stops and barrel, threat, hold, help)",hooked,kVt);
     return ready;
 }
+
+// EDF6AutoTurret's guns in the side's layer (common/edf/aimlink.h TeamPullV1 / TeamStakeV1): the pull the soldiers' pick
+// takes (npcai.cpp RowPull), from the cover the others' claims give (its own taken off) and the weights Gather put.
+float TeamPullFor(const void* shooter,const void* target) noexcept {
+    if(!Cfg().enabled || !shooter || !target)return 0.0f;
+    const tactical::Weigh side=tactical::WeighFor(shooter,target,HpOf(static_cast<const unsigned char*>(target)),GameMs());
+    return tactic::PullMetres(tactic::TeamWeight(side.weight,1.0f,tactic::CrowdFactor(side.covered,side.help)),
+                              side.help && side.covered<tactic::kHelpCover);
+}
+void TeamStakeFor(const void* shooter,const void* target) noexcept {
+    if(Cfg().enabled && shooter)tactical::StakeFire(shooter,nullptr,target,GameMs());   // its hits book under the vehicle
+}
 }  // namespace crew
+
+extern "C" __declspec(dllexport) float __cdecl EDF6VehicleCrew_TeamPullV1(const void* shooter,const void* target) {
+    return crew::TeamPullFor(shooter,target);
+}
+extern "C" __declspec(dllexport) void __cdecl EDF6VehicleCrew_TeamStakeV1(const void* shooter,const void* target) {
+    crew::TeamStakeFor(shooter,target);
+}

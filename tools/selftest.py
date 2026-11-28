@@ -2915,7 +2915,12 @@ def turret_aim_wired() -> None:
     link = src('common/edf/aimlink.h')
     names = dict(re.findall(r'constexpr char (k\w+)\[\]="(\w+)";', link))
     assert set(names) == {'kViewRay', 'kMapRay', 'kTurretReadout', 'kCameraTurret', 'kSteers', 'kStabilizer', 'kStabilizerAware', 'kPriorityZone',
-                          'kInputHeld', 'kTurretObserver', 'kPlayerAim', 'kAimsTurret', 'kPayloadAim', 'kTurretLock', 'kMissionReset'}, names   # kPriorityZone: proteus_wired; kInputHeld: map_wired
+                          'kInputHeld', 'kTurretObserver', 'kPlayerAim', 'kAimsTurret', 'kPayloadAim', 'kTurretLock', 'kMissionReset',
+                          'kTeamPull', 'kTeamStake'}, names   # kPriorityZone: proteus_wired; kInputHeld: map_wired
+    # The side's tactical layer (src/tactical.h): EDF6VehicleCrew exports it, EDF6AutoTurret's AI guns pick in it.
+    assert f'extern "C" __declspec(dllexport) float __cdecl {names["kTeamPull"]}(' in src('src/vehicle_target.cpp')
+    assert f'extern "C" __declspec(dllexport) void __cdecl {names["kTeamStake"]}(' in src('src/vehicle_target.cpp')
+    assert 'link::kTeamPull' in src('autoturret/src/designate.cpp') and 'link::kTeamStake' in src('autoturret/src/designate.cpp')
     # One key, one pick (2026-10-25, "载具上按q……提示对准敌人才能。但是我明明对准了"): EDF6AutoTurret exports its lock, and
     # EDF6VehicleCrew's Q mark asks it before making a pick of its own.
     assert names['kTurretLock'].endswith('V1') and f'bool __cdecl {names["kTurretLock"]}(' in src('autoturret/src/designate.cpp')
@@ -7897,15 +7902,17 @@ def air_chase_wired() -> None:
     # itself whenever a point or the query is not regular, and npc_grid_check (the random comparison with the scan) in CTest.
     grid = src('src/npc_grid.h')
     pick = grid.split('int PickTarget(const Grid& g,', 1)[1].split('\n}\n', 1)[0]
-    assert 'return npc::PickTarget(n,aimOf,isCurrent,usable,eye,anchor,scope,reach);' in pick and 'g.Odd()' in pick
+    assert 'return npc::PickTarget(n,aimOf,isCurrent,usable,eye,anchor,scope,reach,pull);' in pick and 'g.Odd()' in pick
+    # The squad's pull (tactical.h, metres off the score) bounded by maxPull, so the early end stays exact.
+    assert 'const float score=TargetScore(std::sqrt(squared),reach,current)-p;' in pick and 'd-kKeepTarget-maxPull+' in pick
     assert 'TargetScore(std::sqrt(squared),reach,current)' in pick and 'if(Horiz(anchor,aim)>scope)return false;' in pick
     # A pick's noes are bounded (mostRejects, kPickRejects from npcai.cpp), and the targets wasted on every shooter (the
     # invincible flag) are left out of the picks' grid once a frame in Gather (bench:4000, 2026-11-28).
     assert 'if(!usable(i))return ++rejects>=mostRejects;' in pick
-    assert srcscan.has(npcai, 'constexpr int kPickRejects=') and srcscan.has(npcai, 'eye,anchor,scope,reach,kPickRejects);')
+    assert srcscan.has(npcai, 'constexpr int kPickRejects=') and srcscan.has(npcai, 'eye,anchor,scope,reach,kPickRejects, pull,tactic::kPullMax);')
     assert srcscan.has(npcai, 'IndexPicks(w,[&w](int k) noexcept { return WastedOnEveryShooter(')
     assert srcscan.has(npcai, 'npc::grid::PickTarget(world.pickGrid,world.picks,')
-    assert 'squared>distanceLimit[current]' in pick and 'TargetDistanceLimitSquared(bestScore,reach,kKeepTarget)' in pick
+    assert 'squared>distanceLimit[current]' in pick and 'TargetDistanceLimitSquared(bestScore,reach,kKeepTarget+maxPull)' in pick
     assert '(score==bestScore && i<best)' in pick, 'a tie: the lower index, as the scan'
     assert srcscan.has(npcai, 'w.enemyGrid.Build(w.enemies,') and srcscan.has(npcai, 'w.friendGrid.Build(w.friends,'), 'the grids built with the lists in Gather'
     assert 'EXCLUDE_FROM_ALL tools/npc_grid_check.cpp' in src('CMakeLists.txt') and \
@@ -7913,7 +7920,7 @@ def air_chase_wired() -> None:
     # Fire the game will not let hurt its target (docs/feedback-2026-10-12-ai-targeting.md): every AI asks WastedFire, the
     # damage hook feeds it whatever the statistics' switch, and the offline check runs in CTest.
     assert srcscan.has(npcai, '[self](int k) noexcept { return !WastedFire(self,world.enemy[k].object); }')
-    assert srcscan.has(npcai, 'HoldFireQ(h,t->object,eye,known ? a.speed[w]') and srcscan.has(npcai, 'bool GunnerUsable(void* self,const void* object) { return !WastedFire(self,object); }')
+    assert srcscan.has(npcai, 'HoldFireQ(h,t->object,eye,known ? a.speed[w]') and srcscan.has(npcai, 'bool GunnerUsable(void* ctx,const void* object) { const auto& g=*static_cast<const GunnerSeat*>(ctx); if(WastedFire(g.v,object))return false;')
     assert srcscan.has(npcai, 'if(target && HoldFire(v,target))target=nullptr;') and srcscan.has(npcai, 'if(p.best && HoldFire(v,p.best))')
     assert srcscan.has(npcai, 'HoldFireQ(h,t.e->object,eye,armed ? a.speed[p.arm]') and srcscan.has(npcai, 'p.fire=!hold && ShotOk(')
     # A cached plan is the same weapon's (its round's speed and gravity are in the plans' key) and the same muzzle's.

@@ -1810,6 +1810,12 @@ target_include_directories(tactical_target_test PRIVATE src common third_party/E
 target_compile_options(tactical_target_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks tactical_target_test)
 add_test(NAME tactical_target COMMAND tactical_target_test)
+# The side's tactical layer (src/tactical_team.h: fire board, guarding the player, key targets, back-off, huddle).
+add_executable(tactical_team_test EXCLUDE_FROM_ALL tests/tactical_team_test.cpp)
+target_include_directories(tactical_team_test PRIVATE src common third_party/EDFModLoader)
+target_compile_options(tactical_team_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks tactical_team_test)
+add_test(NAME tactical_team COMMAND tactical_team_test)
 add_test(NAME net_session_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/net_session_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(net_session_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "PYTHONIOENCODING=utf-8;PYTHONUTF8=1")
 add_test(NAME net_ground_probe_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/net_ground_probe_audit.py" "${EDF6_NATIVE_DLL}")

@@ -294,6 +294,12 @@ struct World {
     bool player=false,lane=false,lookOk=false;
     float playerAt[3]{},look[3]{},eye[3]{};   // eye: the camera's (lookOk), where the player's view is from
     npc::Lane laneOf{};
+    // What the side's tactical layer makes of each row this frame (tactical.h WeighRows: its weight, a help call, the
+    // fire board's cover), read once in Gather: every soldier's pick (Decide off the game thread, PickTarget on it) sees
+    // the same rows, so a kept pick is the pick made now (RowPull).
+    std::vector<tactical::RowWeigh> weigh=std::vector<tactical::RowWeigh>(kFirstEnemies);
+    std::vector<float> hp=std::vector<float>(kFirstEnemies);   // each row's HP (TargetHp), read before the lock
+    std::vector<unsigned char> key=std::vector<unsigned char>(kFirstEnemies);   // a spawner (KeyTarget), the same
 };
 World world{};
 // Room for row `n` of `v` (doubling: a battle's growth costs a few copies in a mission, not one a frame).
@@ -612,6 +618,10 @@ void IndexWorld(World& w) noexcept {
     w.frRadius=0.0f;
     for(int i=0;i<w.friends;++i)if(w.fr[static_cast<std::size_t>(i)].radius>w.frRadius)w.frRadius=w.fr[static_cast<std::size_t>(i)].radius;
     w.pickAll=true;w.picks=w.enemies;
+    // Every row weighed as the layer's "nothing known" (weight 1, uncovered, no call) until WeighWorld reads the layer
+    // (Gather, after the player's look): a row is never read past what this frame wrote.
+    Room(w.weigh,w.enemies);Room(w.hp,w.enemies);Room(w.key,w.enemies);
+    for(int i=0;i<w.enemies;++i)w.weigh[static_cast<std::size_t>(i)]=tactical::RowWeigh{1.0f,0.0f,0.0f,false};
 }
 // The rows the picks may take (World::pickRow): every row but those `out(k)` leaves out, and their grid (none left out:
 // pickAll, no grid made). After IndexWorld.
@@ -621,6 +631,33 @@ template<class Out> void IndexPicks(World& w,Out out) {
     for(int k=0;k<w.enemies;++k)if(!out(k))w.pickRow[static_cast<std::size_t>(n++)]=k;
     w.picks=n;w.pickAll=n==w.enemies;
     if(!w.pickAll)w.pickGrid.Build(n,[&w](int j) noexcept { return w.enemy[static_cast<std::size_t>(w.pickRow[static_cast<std::size_t>(j)])].aim; },kEnemyCell);
+}
+// The side's layer for the frame's rows (tactical_team.h), after the player's look is read (PlayerLane):
+//  - every tactic::kRebuildMs the weights: guarding the player (the enemy's bites on a player of any machine, behind
+//    the local one), the key targets (a spawner while fewer than KeyQuota of the side fire on it), a help call on it;
+//  - every frame each row's weight and cover (WeighRows), the snapshot the picks pull by (RowPull).
+// No game object is read under the tactical lock (a fault there would leave it held): the HP and the key classes first.
+void WeighWorld(World& w) noexcept {
+    const std::uint64_t now=GameMs();
+    for(int k=0;k<w.enemies;++k)w.hp[static_cast<std::size_t>(k)]=TargetHp(w.enemy[static_cast<std::size_t>(k)].object);
+    if(tactical::WeightsDue(now)) {
+        for(int k=0;k<w.enemies;++k)w.key[static_cast<std::size_t>(k)]=KeyTarget(w.enemy[static_cast<std::size_t>(k)].object) ? 1 : 0;
+        tactical::BuildWeights(now,[&w,now](tactic::WeightMap& m,const tactic::FireBoard& b,const tactic::Ledger& bites,
+                                            const tactic::HelpBoard& helps) noexcept {
+            const int quota=tactic::KeyQuota(b.shooters);
+            const float* const look=w.lookOk ? w.look : nullptr;
+            for(int k=0;k<w.enemies;++k) {
+                const Enemy& e=w.enemy[static_cast<std::size_t>(k)];
+                const float guard=tactic::GuardFactor(tactic::Hurting(bites,e.object,now),
+                                                      w.player && tactic::Behind(w.playerAt,look,e.aim));
+                const tactic::Sum* u=tactic::SumOf(b,e.object);
+                const float key=tactic::KeyFactor(w.key[static_cast<std::size_t>(k)]!=0,u ? u->count : 0,quota);
+                tactic::Put(m,e.object,guard*key,tactic::Wanted(helps,e.object,nullptr,now));
+            }
+        });
+    }
+    tactical::WeighRows(w.enemies,[&w](int k) noexcept { return w.enemy[static_cast<std::size_t>(k)].object; },
+        [&w](int k) noexcept { return w.hp[static_cast<std::size_t>(k)]; },w.weigh.data());
 }
 // The frame's lists. A fault in the walks (the game's tables, its objects) is the caller's handler's (ThinkHook's Fault),
 // as before; the lists then hold what was walked until it, and __finally makes the grids from them on the way out (a
@@ -655,6 +692,7 @@ void Gather(std::int32_t team) noexcept {
     // The targets no soldier's fire would hurt this frame (WastedFire's verdict for every shooter): out of the picks.
     IndexPicks(w,[&w](int k) noexcept { return WastedOnEveryShooter(w.enemy[static_cast<std::size_t>(k)].object); });
     PlayerLane(w);
+    WeighWorld(w);
     FormationTick();
     SweepFrame();
 }
@@ -979,19 +1017,32 @@ struct Pick { const Enemy* e; float dist; };
 // The pick's row (-1 none) over the frame's enemies, `usable(k)` the fire-is-not-wasted ask of row k. The rows every
 // shooter's fire is wasted on are not asked of (World::pickRow: their answer is no for every soldier, so the pick is
 // the same); at most kPickRejects noes.
+// The side's pull on row `k` for soldier `self` holding row `held` (metres off its score, tactical_team.h PullMetres):
+// the row's weight times the crowding its cover makes (the others' fire on it, a help call's at half), off the frame's
+// snapshot (World::weigh) alone, so Decide's pick and the game thread's are one. The holder of an overcovered row stays
+// on it by its lot (HolderCovered: about as many as kill it in the horizon stay, the same ones every frame).
+float RowPull(const void* self,int held,int k) noexcept {
+    const tactical::RowWeigh& r=world.weigh[static_cast<std::size_t>(k)];
+    const float covered=k==held ? tactic::HolderCovered(r.with,r.others,tactic::Lot(self,world.enemy[static_cast<std::size_t>(k)].object)) : r.with;
+    return tactic::PullMetres(tactic::TeamWeight(r.weight,1.0f,tactic::CrowdFactor(covered,r.help)),
+                              r.help && covered<tactic::kHelpCover);
+}
 template<class Usable>
-int PickRow(int held,const float* eye,const float* anchor,float scope,float reach,Usable usable) noexcept {
+int PickRow(const void* self,int held,const float* eye,const float* anchor,float scope,float reach,Usable usable) noexcept {
+    const auto pull=[self,held](int k) noexcept { return RowPull(self,held,k); };
     if(world.pickAll)
         return npc::grid::PickTarget(world.enemyGrid,world.enemies,[](int k) noexcept { return world.enemy[k].aim; },
-                                     [held](int k) noexcept { return k==held; },usable,eye,anchor,scope,reach,kPickRejects);
+                                     [held](int k) noexcept { return k==held; },usable,eye,anchor,scope,reach,kPickRejects,
+                                     pull,tactic::kPullMax);
     const int* const rows=&world.pickRow[0];   // (never empty: kFirstEnemies rows at least)
     const int j=npc::grid::PickTarget(world.pickGrid,world.picks,[rows](int i) noexcept { return world.enemy[rows[i]].aim; },
                                       [rows,held](int i) noexcept { return rows[i]==held; },
-                                      [rows,&usable](int i) noexcept { return usable(rows[i]); },eye,anchor,scope,reach,kPickRejects);
+                                      [rows,&usable](int i) noexcept { return usable(rows[i]); },eye,anchor,scope,reach,kPickRejects,
+                                      [rows,&pull](int i) noexcept { return pull(rows[i]); },tactic::kPullMax);
     return j<0 ? -1 : rows[j];
 }
 int PickRowNow(const void* self,int held,const float* eye,const float* anchor,float scope,float reach) noexcept {
-    return PickRow(held,eye,anchor,scope,reach,[self](int k) noexcept { return !WastedFire(self,world.enemy[k].object); });
+    return PickRow(self,held,eye,anchor,scope,reach,[self](int k) noexcept { return !WastedFire(self,world.enemy[k].object); });
 }
 Pick PickTarget(const Soldier& s,const void* self,const float* eye,const float* anchor,float scope,float reach) noexcept {
     const int held=EnemyRow(s.target);
@@ -1067,6 +1118,14 @@ bool NpcFriendNear(const void* self,std::int32_t team,const float* at,float r) n
     if(world.frame!=GameFrame())Gather(side);
     if(world.team!=side)return true;
     return FriendNearNow(self,at,r);
+}
+
+// tactical.h friendLine (the vehicles' straight shots, vehicle_target.cpp): a friend on the line, this frame's friends of
+// the player's side (the lists made now when this frame has none; another side's this frame: not judged).
+bool NpcFriendLine(const void* self,const float* from,const float* to) noexcept {
+    if(world.frame!=GameFrame())Gather(player.team);
+    if(world.team!=player.team)return false;
+    return !ShotClearNow(self,from,to,0.0f);
 }
 
 // The asks as Drive makes them: the soldier's kept answer (its intent: the same object and weapon, from about the same
@@ -1419,6 +1478,29 @@ bool Evade(Soldier& s,unsigned char* h,const SoldierClass& c,const float* pos,UL
     }
     Move(h,e.dir,1.0f);
     *what=e.move==npc::Move::back ? "back off" : "side-step";
+    return true;
+}
+
+// Surrounded (tactical_team.h Surrounded: the swarm close round it on three quarters): to its friends (HuddlePoint: the
+// centre of the nearest few), not backing off into the ring. Through the grids (the threats round it, the friends round
+// it): no scan over the side.
+constexpr int kHuddleRows=32;
+bool Huddle(unsigned char* h,const float* pos,ULONGLONG ms,const char** what) noexcept {
+    if(!Cfg().npcEvade)return false;
+    npc::Threat threats[kMaxThreats];
+    const int n=ThreatsNear(pos,tactic::kSurroundR,threats);
+    if(!tactic::Surrounded(pos,n,[&threats](int i) noexcept { return threats[i].pos; }))return false;
+    static std::vector<int> rows;
+    world.friendGrid.FirstAround(pos,tactic::kHuddleRange,kHuddleRows,[h,pos](int i) noexcept {
+        const auto k=static_cast<std::size_t>(i);
+        return world.frObject[k]!=h && npc::Horiz(pos,world.fr[k].pos)<=tactic::kHuddleRange;
+    },rows);
+    float to[3];
+    if(!tactic::HuddlePoint(pos,static_cast<int>(rows.size()),[](int i) noexcept {
+        return static_cast<const float*>(world.fr[static_cast<std::size_t>(rows[static_cast<std::size_t>(i)])].pos);
+    },to))return false;
+    MoveTo(h,pos,to,tactic::kHuddleNear,ms);
+    *what="to its friends (surrounded)";
     return true;
 }
 
@@ -2440,7 +2522,7 @@ void Decide(void* ctx,int index) noexcept {
         const void* const self=in.h;
         PickQ& q=in.pick;
         q.unknowns=0;
-        q.row=PickRow(held,eye,q.anchor,g.scope,g.reach,[self,&known,&q](int k) noexcept {
+        q.row=PickRow(self,held,eye,q.anchor,g.scope,g.reach,[self,&known,&q](int k) noexcept {
             const int w=WastedFirePeek(self,world.enemy[static_cast<std::size_t>(k)].object);
             // A plan's verdict with none made yet (the game thread's): taken as wasted here, asked at Apply.
             if(w<0){if(q.unknowns<kUnknowns)q.unknown[q.unknowns++]=k;else known=false;}
@@ -2593,14 +2675,11 @@ Plan Drive(Soldier& s,unsigned char* h,const SoldierClass& c,const Arms& a,const
         const bool focus=commandTarget!=nullptr;
         if(focus || npc::MarkInReach(eye,m->aim,reach,o.leash)){t=Pick{m,npc::Dist(eye,m->aim)};markTaken=true;}
     }
-    // No mark taken: a vehicle's call for help next (tactical.h: a close enemy its guns cannot be laid on), in the same
-    // reach plus leash a mark has; its weapon then chosen against friends as any target's (ChooseArm: the vehicle is one).
-    if(!markTaken && engage>0.0f)if(const Enemy* hp=NearestHelp(nullptr,eye); hp && !WastedFireQ(h,hp->object)) {
-        float reach=0.0f;
-        for(int i=0;i<a.n;++i)if(a.arm[i].reach>reach)reach=a.arm[i].reach;
-        if(npc::MarkInReach(eye,hp->aim,reach,o.leash))t=Pick{hp,npc::Dist(eye,hp->aim)};
-    }
+    // A vehicle's call for help (tactical.h: a close enemy its guns cannot be laid on) is the pick's own (RowPull: a
+    // help call pulls kHelpPull m while the side's fire does not cover it twice over), not every soldier's in reach: the
+    // calls' share goes first and the rest fight on (the side's fire board, tactical_team.h).
     s.target=t.e ? ObjRef::Of(t.e->object) : ObjRef{};
+    tactical::StakeFire(h,h,t.e ? t.e->object : nullptr,ms);
     const unsigned mask=At<std::uint32_t>(h,kControlMask);
     if(a.held[0]<0) {
         // The held weapon not known (§3.5's M claim does not hold for this soldier): its look and trigger stay the stock
@@ -2635,6 +2714,7 @@ Plan Drive(Soldier& s,unsigned char* h,const SoldierClass& c,const Arms& a,const
     // stands with it (it would walk on alone to the point under the formation's move).
     if(mapcmd::Pursues(pursuit,holds) && Pursue(s,h,pos,q,root,ms,&p.move))return p;
     if(holds && !t.e){MoveTo(h,pos,pos,1e9f,ms);p.move="attack-move stand";return p;}
+    if(Huddle(h,pos,ms,&p.move))return p;
     if(Evade(s,h,c,pos,ms,&p.move))return p;
     if(s.boardV && Board(s,h,pos,ms)){p.move="to its seat";return p;}
     if(FallBack(s,h,pos,served,ms)){p.move="fall back";return p;}
@@ -3594,6 +3674,7 @@ bool InstallNpcAi() noexcept {
     Log("NPCAI soldiers' Think hooked %d/%d%s",hooked,kClasses,ok ? "" : ": the custom AI stays off");
     if(ok){InstallDriverPayload();InstallFreeSquadCover();}
     tactical::friendNear=&NpcFriendNear;   // the vehicles' blast rule (tactical.h)
+    tactical::friendLine=&NpcFriendLine;   // the vehicles' straight shots (tactical.h)
     InstallVehicleTargetSearch();   // every CarBase AI driver, the stock's dummies too: not tied to the soldiers' Think
     ConfigureNpcCommandNetwork(ok ? &NpcMapCommandForRequester : nullptr);
     return ok;
@@ -5394,11 +5475,16 @@ void NpcGunnersInput(unsigned char* v) noexcept {
         // Then a call for help (any vehicle's, this one's driver too: a gunner's guns may lay where the main gun cannot).
         const Enemy* const hp=listed && !m ? NearestHelp(nullptr,Pos(v)) : nullptr;
         GunnerSeat gs{v,i};
+        // The call taken while the side's fire does not cover it twice over (tactical_team.h kHelpCover; this seat's
+        // own claim on it not counted): the others on it already, the seat fights its own nearest.
+        const bool helpOpen=hp && tactical::WeighFor(seat,hp->object,At<float>(static_cast<const unsigned char*>(hp->object),kHp),
+                                                     GameMs()).covered<tactic::kHelpCover;
         if(m && npc::Dist(Pos(v),m->aim)<=reach && !WastedFire(v,m->object)){p.best=m->object;p.bestD=npc::Dist(Pos(v),m->aim);}
-        else if(hp && npc::Dist(Pos(v),hp->aim)<=reach && GunnerUsable(&gs,hp->object)){p.best=hp->object;p.bestD=npc::Dist(Pos(v),hp->aim);}
+        else if(helpOpen && npc::Dist(Pos(v),hp->aim)<=reach && GunnerUsable(&gs,hp->object)){p.best=hp->object;p.bestD=npc::Dist(Pos(v),hp->aim);}
         else NearestEnemyThisStep(v,p.from,reach,&GunnerUsable,&gs,p.best,p.bestD);   // the side's points of this frame (enemy_points.h)
         if(p.best && HoldFire(v,p.best)){p.best=nullptr;step=GunnerStep::holdFire;}   // no round would hurt it now (HoldFire): the seat idles
         if(p.best && UnitHoldsFire(v)){p.best=nullptr;step=GunnerStep::holdFire;}     // the map's HOLD FIRE on its vehicle
+        tactical::StakeFire(seat,nullptr,p.best,GameMs());   // the seat's claim (its hits are booked under the vehicle)
         if(p.best) {
             if(Cfg().stockStores || NativePayloadControl(v,i)) {
                 const bool airborne=GunnerAirTarget(p.best);

@@ -22,6 +22,8 @@ bool CrewAims(const unsigned char*,unsigned) noexcept{return false;}
 edf::aimlink::PlayerGun PlayerControlRule(const unsigned char*,unsigned,bool locked) noexcept{return edf::aimlink::PlayerGunRule(false,locked);}
 bool Stabilized(const unsigned char*,unsigned,const float*,float*,float*) noexcept{return false;}
 float PriorityWeight(const Enemy&) noexcept{return 1;}
+float TeamPull(const void*,const void*) noexcept{return 0;}
+void TeamStake(const void*,const void*) noexcept{}
 bool ActualWeapon(const unsigned char*,unsigned,const unsigned char*,const unsigned char** out) noexcept{if(out)*out=nullptr;return false;}
 void PublishAim(const unsigned char*,bool,const void*,const float*,const void*) noexcept{}
 bool Same(const void* obj,const void* ctrl) noexcept {   // plugin.cpp's

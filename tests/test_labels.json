@@ -8259,6 +8259,13 @@
    ],
    "scripts": []
   },
+  "tactical_team": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "target_grid": {
    "labels": [
     "plugin-core",

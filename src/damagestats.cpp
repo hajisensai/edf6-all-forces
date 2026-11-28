@@ -357,20 +357,58 @@ void NoteWasted(const unsigned char* obj,const unsigned char* gdi,const Before& 
         WastedFireHit(At<const void*>(gdi,kGdiAttacker),obj,hp<b.hp);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
-// A hit an enemy landed on this side (the attacker alive, of a team hostile to the player's, the target not; HP taken),
-// for the vehicles' tactical target (tactical.h NoteHit): the attacker's kind is its resource key (+0x08, KindName's).
+// A hit with HP taken, for the tactical layer (the attacker alive):
+//  - an enemy's on this side (the attacker of a team hostile to the player's, the target not): the attacker ledger
+//    (tactical.h NoteHit; its kind its resource key, +0x08, KindName's), and on a player of any machine the guard's
+//    ledger too (NotePlayerHit);
+//  - this side's on an enemy: the shooter's output (NoteDealt; the attacker is the soldier for its own weapons, the
+//    vehicle for a vehicle's, whichever seat fired: the fire board's rate, tactical_team.h OutputRate).
 void NoteTactical(const unsigned char* obj,const unsigned char* gdi,const Before& b) noexcept {
     __try {
         if(!b.ok || b.dead || !Readable(gdi,kGdiTeam+4) || !Readable(obj,kTeam+4))return;
         const auto ctrl=At<const unsigned char*>(gdi,kGdiAttackerCtrl);
         if(!ctrl || !Readable(ctrl,0x10) || At<std::int32_t>(ctrl,0x8)<=0)return;
         const auto attacker=At<const unsigned char*>(gdi,kGdiAttacker);
-        if(!attacker || !Readable(attacker,0x10) || !EnemyTeam(At<std::int32_t>(gdi,kGdiTeam)) || EnemyTeam(At<std::int32_t>(obj,kTeam)))return;
+        if(!attacker || !Readable(attacker,0x10))return;
+        const bool byEnemy=EnemyTeam(At<std::int32_t>(gdi,kGdiTeam)),onEnemy=EnemyTeam(At<std::int32_t>(obj,kTeam));
+        if(byEnemy==onEnemy)return;
         const float hp=At<float>(obj,kHp);
         if(!std::isfinite(hp) || !(hp<b.hp))return;
-        tactical::NoteHit(attacker,At<const void*>(attacker,0x08),b.hp-hp,GameMs());
+        const std::uint64_t now=GameMs();
+        if(byEnemy) {
+            tactical::NoteHit(attacker,At<const void*>(attacker,0x08),b.hp-hp,now);
+            if(edf::IsAnyPlayer(obj))tactical::NotePlayerHit(attacker,b.hp-hp,now);
+        } else {
+            tactical::NoteDealt(attacker,b.hp-hp,now);
+        }
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
+}  // namespace
+float TargetHp(const void* o) noexcept {
+    const float hp=o ? At<float>(o,kHp) : 0.0f;
+    return std::isfinite(hp) && hp>0.0f ? hp : 0.0f;
+}
+// The stock's spawner classes (0x5E1960's dynamic casts, docs/ground-ai-re.md): the motherships that drop the swarm,
+// the nests and hills, the generators, the teleportation ships' anchors, the egg sacs. A cache by vtable (game thread:
+// npcai.cpp Gather is its only asker), the class's hierarchy walked once.
+bool KeyTarget(const void* o) noexcept {
+    static constexpr const char* kKeyClasses[]={".?AVUfoCarrier@@",".?AVAntHill@@",".?AVBigNest@@",".?AVGeneratorPoll@@",
+                                                ".?AVEDF6_TimeShip_Anchor@@",".?AVEDF6_SpiderEggSac@@"};
+    struct Known { const void* vtable;bool key; };
+    static Known known[128];
+    static int knowns=0;
+    __try {
+        if(!o || !Readable(o,8))return false;
+        const void* vt=At<const void*>(o,0);
+        for(int i=0;i<knowns;++i)if(known[i].vtable==vt)return known[i].key;
+        bool key=false;
+        for(const char* c:kKeyClasses)if(DerivesFrom(o,c)){key=true;break;}
+        if(knowns<static_cast<int>(sizeof(known)/sizeof(known[0])))known[knowns++]=Known{vt,key};
+        return key;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    return false;
+}
+namespace {
 std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::uintptr_t r8,std::uintptr_t r9) noexcept {
     const bool on=On();
     const Before b=Read(obj);

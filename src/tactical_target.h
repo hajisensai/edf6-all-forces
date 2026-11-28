@@ -19,24 +19,45 @@
 namespace tactic {
 
 // --- Whether a gun can be laid on a point ---
-// A gun's mount: its pitch stops as elevations (rad, up; the axis is negative up, common/edf/layout.h: lowest = -max,
-// highest = -min), whether they are known (both finite, highest > lowest: a gun without a pitch axis is not judged on
-// it), and how far its muzzle stands out from its pivot across the ground (the barrel; 0 not known).
-struct Mount { float lowest,highest;bool pitchKnown;float barrel; };
-enum class Reach : std::uint8_t { ok,belowStop,aboveStop,insideBarrel };
+// A gun's mount, in its seat aim's own terms (0x65FF90 lays the axes in the vehicle's frame and clamps them to their
+// stops, 0x65F6F0 then holds the trigger): its pitch stops as elevations (rad, up; the axis is negative up,
+// common/edf/layout.h: lowest = -max, highest = -min), its yaw stops (rad, the axis' own sign), whether each is known
+// (both finite, highest > lowest; a yaw axis of a full turn, max - min >= 2 pi as 0x5FC6E0 judges it, has none), and
+// how far its muzzle stands out from the pitch axis' pivot across the ground (the barrel; 0 not known). The pivot is
+// the root-most bone the pitch axis turns (weapon_mount.h AxisPivot): weapon+0x150 is the bone the weapon is attached
+// to, whose origin the muzzle offset is measured from, not the trunnion (docs/ground-ai-re.md).
+struct Mount { float lowest,highest;bool pitchKnown;float barrel;float yawLo=0.0f,yawHi=0.0f;bool yawKnown=false; };
+enum class Reach : std::uint8_t { ok,belowStop,aboveStop,insideBarrel,sideStop };
 // Slack past a stop (rad, about 2 degrees: the aim's own tolerance, EDF6AutoTurret's kPitchMargin) and inside the
 // barrel's length (m: a point just past the muzzle still has the muzzle on its far side).
 constexpr float kStopSlack=0.035f,kBarrelSlack=0.5f;
-// `elevation`: the elevation the round needs from the muzzle (rad, up, in the vehicle's frame); `across`: how far the
-// point is from the pivot across the vehicle's ground plane. Inside the barrel first: there the elevation from the
-// muzzle means nothing (the point is behind it).
-inline Reach GunReach(const Mount& m,float elevation,float across) noexcept {
+constexpr float kPi=3.14159265f,kTwoPi=6.2831853f,kFullTurnEps=0.01f;
+// Whether an axis' stops [lo, hi] leave it a full turn (0x5FC6E0: the clamp skipped).
+inline bool FullTurn(float lo,float hi) noexcept { return !(hi-lo<kTwoPi-kFullTurnEps); }
+inline float WrapPi(float a) noexcept {
+    if(!std::isfinite(a))return a;
+    while(a>kPi)a-=kTwoPi;
+    while(a<-kPi)a+=kTwoPi;
+    return a;
+}
+// The angle an axis would have to take for its gun to point at `want` (rad, in the vehicle's frame), the gun pointing
+// at `now` with the axis at `axis`: read off the gun as it stands, so the axis' zero (the muzzle's own frame on its
+// bone) needs no knowing.
+inline float AxisFor(float axis,float now,float want) noexcept { return axis+WrapPi(want-now); }
+// `elevation`: the elevation the round needs, in the pitch stops' terms; `across`: how far the point is from the pitch
+// pivot across the vehicle's ground plane; `azimuth`: the yaw axis' angle for it (AxisFor). Inside the barrel first:
+// there the elevation from the muzzle means nothing (the point is behind it).
+inline Reach GunReach(const Mount& m,float elevation,float across,float azimuth=0.0f) noexcept {
     if(m.barrel>0.0f && std::isfinite(across) && across<m.barrel+kBarrelSlack)return Reach::insideBarrel;
+    if(m.yawKnown && !FullTurn(m.yawLo,m.yawHi) && std::isfinite(azimuth) && (azimuth<m.yawLo-kStopSlack || azimuth>m.yawHi+kStopSlack))return Reach::sideStop;
     if(!m.pitchKnown || !std::isfinite(elevation))return Reach::ok;
     if(elevation<m.lowest-kStopSlack)return Reach::belowStop;
     if(elevation>m.highest+kStopSlack)return Reach::aboveStop;
     return Reach::ok;
 }
+// A gun whose magazine is empty and reloading (weapon+0xBE8 rounds <= 0) is passed over while another gun of the seat
+// has rounds; all of them empty: judged as ever (the rounds come back where they stand).
+inline bool GunLoaded(int rounds) noexcept { return rounds>0; }
 // The straight line's elevation to a point `up` m over the muzzle and `flat` m away from it across the ground.
 inline float LineElevation(float up,float flat) noexcept { return std::atan2(up,flat); }
 
@@ -120,12 +141,12 @@ inline float Hurting(const Ledger& l,const void* attacker,std::uint64_t now) noe
 
 // --- The score: lower is the better target ---
 // Its distance (the stock's own score: metres, times the enemy's +0x47C weight when the vehicle weighs them) over what
-// it threatens (kind x bites x a help asked for it), plus the turn the guns need to it. An enemy no gun can hit is not
+// it threatens (kind x bites x a help asked for it x the side's weight: tactical_team.h TeamWeight), plus the turn the guns need to it. An enemy no gun can hit is not
 // scored (the caller leaves it out). A help target is worth kHelp times its distance: another vehicle's call.
 constexpr float kHelp=2.5f,kTurnPerRad=10.0f;
-struct Threat { float kind,hurting;bool help; };
+struct Threat { float kind,hurting;bool help;float team=1.0f; };
 inline float Score(float dist,const Threat& t,float turn) noexcept {
-    float f=t.kind*t.hurting*(t.help ? kHelp : 1.0f);
+    float f=t.kind*t.hurting*(t.help ? kHelp : 1.0f)*t.team;
     if(!(f>0.0f) || !std::isfinite(f))f=1.0f;
     const float s=dist/f+(std::isfinite(turn) && turn>0.0f ? turn*kTurnPerRad : 0.0f);
     return std::isfinite(s) ? s : 1e30f;

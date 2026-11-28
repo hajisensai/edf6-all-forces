@@ -344,6 +344,10 @@ bool WastedOnEveryShooter(const void* target) noexcept {
     const int k=CrowdIndex(target);
     return k>=0 && shunned[static_cast<std::size_t>(k)];
 }
+// damagestats.cpp KeyTarget: no spawners among the stand-ins.
+bool KeyTarget(const void*) noexcept { return false; }
+// damagestats.cpp TargetHp: the stand-ins are not objects; each the same HP.
+float TargetHp(const void*) noexcept { return 100.0f; }
 // HoldFire: the same target held, and one due to open (heldTarget) aimed at and held; `aim` the weak spot when set.
 const void* heldTarget=nullptr;float weakAim[3]{};bool weakAimSet=false;
 float predictedSpeed=0.0f,predictedGravity=0.0f;

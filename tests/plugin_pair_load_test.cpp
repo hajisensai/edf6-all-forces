@@ -42,6 +42,7 @@ const char* const kCrewExports[]={
     "EDF6VehicleCrew_ViewRayV1","EDF6VehicleCrew_CameraTurretV2","EDF6VehicleCrew_AimsTurretV4",
     "EDF6VehicleCrew_MapRayV1","EDF6VehicleCrew_TurretObserverV1",
     "EDF6VehicleCrew_PayloadAimV1",                                             // src/turretaim.cpp
+    "EDF6VehicleCrew_TeamPullV1","EDF6VehicleCrew_TeamStakeV1",                // src/vehicle_target.cpp
 };
 const char* const kTurretExports[]={
     "EML6_Load","EDF6AutoTurret_SetInputSourceV1","EDF6AutoTurret_SteersV2","EDF6AutoTurret_StabilizerAwareV3",   // plugin.cpp
@@ -54,7 +55,7 @@ struct Link { const char* name; bool crew; };
 const Link kLinks[]={
     {aimlink::kViewRay,true},{aimlink::kMapRay,true},{aimlink::kCameraTurret,true},
     {aimlink::kTurretObserver,true},{aimlink::kStabilizer,true},{aimlink::kPriorityZone,true},{aimlink::kInputHeld,true},
-    {aimlink::kAimsTurret,true},{aimlink::kPayloadAim,true},
+    {aimlink::kAimsTurret,true},{aimlink::kPayloadAim,true},{aimlink::kTeamPull,true},{aimlink::kTeamStake,true},
     {aimlink::kTurretReadout,false},{aimlink::kSteers,false},{aimlink::kStabilizerAware,false},
     {aimlink::kPlayerAim,false},
     {edf::logfile::kCrashFlush,false},   // EDF6VehicleCrew's crash dump flushes EDF6AutoTurret's log through it (crash_dump.cpp)
