@@ -432,6 +432,73 @@ void Thrusters(Jet& j,const Kind& k,unsigned char* v,float dt,ULONGLONG ms,float
     }
 }
 
+// The Arsenal Bird's propellers (pylib/salvo_model.py PROP_BONES; the user, 2026-11-29: 「螺旋桨不动」): the blade sets of
+// its eight pushers, each rigid on a bone at its hub, in order of the engines' x, each engine's forward set first, turning
+// about the bone's local z (the nose's axis): local = Rz(theta) x bind (row vectors), the bind its skeleton's (BoneBind506).
+// Each engine's two sets turn opposite ways (contra-rotating), the left wing's the right's mirror, a turn every
+// kPropTurnMs of game time: the angle is the time's, so every machine shows its copy the same with nothing sent, and no
+// state is kept but the bones' places (PropBones, looked up again when the instance's bone array is another).
+namespace {
+constexpr int kPropBones=16;
+const wchar_t* const kPropNames[kPropBones]={L"ab_prop00",L"ab_prop01",L"ab_prop02",L"ab_prop03",L"ab_prop04",L"ab_prop05",
+                                           L"ab_prop06",L"ab_prop07",L"ab_prop08",L"ab_prop09",L"ab_prop10",L"ab_prop11",
+                                           L"ab_prop12",L"ab_prop13",L"ab_prop14",L"ab_prop15"};
+constexpr ULONGLONG kPropTurnMs=400;   // 2.5 turns a second: 15 degrees a frame at 60 Hz, a quarter of the 4 blades' 90
+// Model instances whose propellers are looked up (more Arsenal Birds at once than this: looked up again as they come).
+constexpr int kPropModels=4;
+struct PropBones {
+    const unsigned char* bones;   // the instance's bone array they are in (null: free)
+    std::int32_t count;           // ...its bone count
+    const void* name0;            // the first one's name pointer (its skeleton's): another model in a reused array differs
+    int at[kPropBones];           // each one's index in it
+    float bind[kPropBones][16];
+    bool ok;                      // all there (else: an install without them, said once)
+};
+PropBones propBones[kPropModels];
+int propNext;
+
+PropBones* PropsOf(unsigned char* v) noexcept {
+    const unsigned char* inst=v+kModelInst506;
+    const auto bones=At<const unsigned char*>(inst,kInstBones506);
+    const auto count=At<std::int32_t>(inst,kInstBoneCount);
+    if(!bones || count<=0 || count>256)return nullptr;
+    for(auto& p:propBones) {
+        if(p.bones!=bones || p.count!=count)continue;
+        if(!p.ok || At<const void*>(bones+static_cast<std::size_t>(p.at[0])*kBoneStride,0)==p.name0)return &p;
+        p.bones=nullptr;   // a reused array: another model's bones now
+    }
+    PropBones& p=propBones[propNext];
+    propNext=(propNext+1)%kPropModels;
+    p=PropBones{};p.bones=bones;p.count=count;
+    int found=0;
+    for(int i=0;i<kPropBones;++i) {
+        const unsigned char* rec=BoneRecord506(inst,kPropNames[i]);
+        if(!rec || !BoneBind506(inst,rec,p.bind[i]))continue;
+        p.at[i]=static_cast<int>((rec-bones)/static_cast<std::ptrdiff_t>(kBoneStride));
+        ++found;
+    }
+    p.ok=found==kPropBones;
+    if(p.ok)p.name0=At<const void*>(bones+static_cast<std::size_t>(p.at[0])*kBoneStride,0);
+    Log("JET v=%p propellers: %d of %d found among %d bones",v,found,kPropBones,count);
+    return &p;
+}
+}  // namespace
+
+void SpinProps(unsigned char* v,ULONGLONG ms) noexcept {
+    const PropBones* p=PropsOf(v);
+    if(!p || !p->ok)return;
+    auto* const bones=At<unsigned char*>(v+kModelInst506,kInstBones506);
+    const float turn=2.0f*kPi*static_cast<float>(ms%kPropTurnMs)/static_cast<float>(kPropTurnMs);
+    for(int i=0;i<kPropBones;++i) {
+        const float* b=p->bind[i];
+        const float way=(i%2 ? -1.0f : 1.0f)*(b[12]>=0.0f ? 1.0f : -1.0f);
+        const float c=std::cos(turn*way),s=std::sin(turn*way);
+        float o[16];
+        for(int x=0;x<4;++x){o[x]=c*b[x]+s*b[4+x];o[4+x]=-s*b[x]+c*b[4+x];o[8+x]=b[8+x];o[12+x]=b[12+x];}
+        std::memcpy(bones+static_cast<std::size_t>(p->at[i])*kBoneStride+kBoneLocal506,o,64);
+    }
+}
+
 // A unit direction to `goal`.
 void Toward(const float* pos,const float* goal,float* out) noexcept {
     out[0]=goal[0]-pos[0];out[1]=goal[1]-pos[1];out[2]=goal[2]-pos[2];

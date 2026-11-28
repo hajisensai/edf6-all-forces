@@ -9766,6 +9766,34 @@
     "src"
    ]
   },
+  "arsenal_props_as_the_model_splits_them": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "native-codec",
+    "plugin-air",
+    "plugin-native",
+    "plugin-support",
+    "pylib-model",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tools/selftest.py"
+   ],
+   "uses": [
+    "ROOT",
+    "arsenal_props_as_the_model_splits_them",
+    "os",
+    "re",
+    "src"
+   ]
+  },
   "artillery_chassis_is_stock": {
    "labels": [
     "autoturret-tools",

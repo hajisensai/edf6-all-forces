@@ -985,6 +985,11 @@ bool IsJet(const void* vehicle) noexcept {
     return IsJetVehicle(static_cast<const unsigned char*>(vehicle),nullptr,nullptr);
 }
 
+void JetPropellers(unsigned char* vehicle) noexcept {
+    Role role{};
+    if(IsJetVehicle(vehicle,&role,nullptr) && KindOf(role).pose==Pose::props)SpinProps(vehicle,GameMs());
+}
+
 bool IsPrimerVehicle(const void* vehicle) noexcept {
     Role role=Role::fighter;
     return IsJetVehicle(static_cast<const unsigned char*>(vehicle),&role,nullptr) && (role==Role::centipede || role==Role::dragonfly);

@@ -81,8 +81,9 @@ enum class FlightModel { wing, rotor };
 // it flies (the gunship: GunshipFire), drones it launches (the carrier: LaunchDrones), or a charge it carries
 // into the enemy (the blast and doll drones: Detonate), or the Primer creatures' own (primer.cpp: enemies).
 enum class Weapon { guns, shells, drones, charge, primer };
-// The bones it moves: elevons (Elevons), the carrier's nacelles (Thrusters), the Primer fighter's wings (Flap), or none.
-enum class Pose { none, elevons, thrusters, flap };
+// The bones it moves: elevons (Elevons), the carrier's nacelles (Thrusters), the Primer fighter's wings (Flap), the
+// Arsenal Bird's propellers (SpinProps: on every machine, whoever flies it), or none.
+enum class Pose { none, elevons, thrusters, flap, props };
 // How a rotor craft shows its thrust: `pitchShare` of the fore-and-aft part leans its body (1: all, as a
 // drone's rotors; the carrier's nacelles take the rest, kCarrierPitchShare), and `drag` m/s^2 per m/s of its
 // speed is the thrust that would hold that speed (kThrustDrag; 0: none shown). `respond`: s its velocity takes
@@ -322,7 +323,7 @@ inline constexpr Kind kKinds[kRoleCount]={
     // CarrierSpec flies it on round its circle, nose first), powered from the ground (microwaves): 15 times the fuel, the
     // mission long. Its own missiles (its VLS: pylib/vcobjects.py STORES['VLS']) from missileRange in; its drones reach
     // the rest (range).
-    {Role::arsenal,"arsenal",Prefer::any,FlightModel::rotor,Weapon::drones,Pose::thrusters,&kCarrierLean, 45.0f,45.0f,25.0f, 4.0f,4.0f,
+    {Role::arsenal,"arsenal",Prefer::any,FlightModel::rotor,Weapon::drones,Pose::props,&kCarrierLean, 45.0f,45.0f,25.0f, 4.0f,4.0f,
      1.0f,0.25f, 300.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 450.0f,80.0f, 0.0f,0.0f, 2200.0f, 3000.0f,15.0f, 0.0f,false,Body::arsenalCarrier},
 };
 constexpr bool KindsInOrder() noexcept {
@@ -869,6 +870,9 @@ void Wing(Jet& j,const Kind& k,unsigned char* v,const float* pos,float clear,con
 // `clear`: the bottom's clearance over the ground (playerjet FloorClear); near it the nacelles keep over it
 // (nacelle_reach.h). The NPCs' carriers keep kMinAlt * 2 over the ground: none.
 void Thrusters(Jet& j,const Kind& k,unsigned char* v,float dt,ULONGLONG ms,float clear=1e9f) noexcept;
+// The Arsenal Bird's propellers turned to where game time `ms` has them (jet_flight.cpp kPropNames): v any copy of it, run
+// here or on another machine, an NPC's or a player's (crew::JetPropellers, from HeliFrame).
+void SpinProps(unsigned char* v,ULONGLONG ms) noexcept;
 void ResetWalls() noexcept;
 constexpr float kHoverClimb=12.0f;     // m/s up or down at the most
 constexpr float kHoverLeave=500.0f;    // m: leaving, it heads this far along its way out
