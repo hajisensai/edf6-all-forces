@@ -108,6 +108,17 @@ static void Runes() {
     // The turns stay wrapped (no precision loss over a long life).
     v.clear();EmitRune(d,10000.0f,1.0f,v);
     CHECK(v[0].p[1]>=-kPi-1e-3f && v[0].p[1]<=kPi+1e-3f && Near(v[0].core[3],1.0f));
+    // A live disc turned (SetNormal: unit, its plane follows); a zero normal keeps it; not a disc: false.
+    ShapeSet set;
+    RuneDisc r{};r.env=Envelope{kForever,0.0f,0.0f};
+    const Handle h=set.Add(r);
+    const float side[3]={2.0f,0.0f,0.0f},zero[3]={0.0f,0.0f,0.0f};
+    CHECK(set.SetNormal(h,side) && set.SetNormal(h,zero));
+    set.Step(0.0f);
+    v.clear();set.Build(v);
+    CHECK(v.size()==1 && Near(v[0].u[0],0.0f) && Near(v[0].v[0],0.0f));   // in the plane x = const
+    const Handle g=set.Add(GlowSphere{});
+    CHECK(!set.SetNormal(g,side) && !set.SetNormal(0,side));
 }
 
 static void Beams() {

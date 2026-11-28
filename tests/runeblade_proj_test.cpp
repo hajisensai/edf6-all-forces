@@ -102,6 +102,9 @@ void Looks() {
     const auto a=pj::ArrayRune(at,0.0f,0),b=pj::ArrayRune(at,0.0f,1);
     Check(a.spin*b.spin<0.0f,"arrays turn in turn the other way");
     Check(Near(a.normal[2],1.0f),"an array faces the view");
+    const auto turned=pj::ArrayRune(at,1.5707963f,0);
+    Check(Near(turned.normal[0],rb::Flat(1.5707963f).x) && Near(turned.normal[2],rb::Flat(1.5707963f).z),"an array faces its yaw");
+    Check(pj::BoltMark(at,0).env.life>=static_cast<float>(pj::kBoltMarkDelay)/60.0f,"a bolt's mark lasts to its burst");
     Check(pj::BoltHead(at).env.life>=static_cast<float>(pj::kBoltLife)/60.0f,"a bolt's head lives its flight");
     Check(pj::BoltTrail().persist>0.0f,"a bolt's trail");
     Check(pj::RingDisc(at).spin>10.0f && Near(pj::RingDisc(at).normal[1],1.0f),"the ring lies flat and turns fast");

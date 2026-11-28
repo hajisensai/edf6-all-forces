@@ -4,7 +4,8 @@
 //                 shoulders, a seeded spread), then turns toward its enemy at a rate that grows with its age (TurnRate),
 //                 so it bends in an arc and keeps homing on a target that moves; it speeds up to kBoltTop. It hits the
 //                 first enemy its frame's segment passes within kBoltReach of (Touches), or the map; kBoltLife frames
-//                 at most. Every machine flies the same bolt from the same numbers (the launch: index, place, yaw,
+//                 at most. An enemy struck is marked (a dial following it, as M5's marks) and the burst comes
+//                 kBoltMarkDelay frames later where that enemy is then (one gone by then: none); the map bursts it there. Every machine flies the same bolt from the same numbers (the launch: index, place, yaw,
 //                 pitch; the target: its own copy of that enemy), only the thrower's deals the damage.
 //   M3 Stars      the ring's path is runeblade_melee_logic.h RingAt; here only what it cuts: an enemy its frame's
 //                 segment passes within kRingRadius of, each once a throw (the runtime keeps who), cut for kRingCut.
@@ -28,6 +29,7 @@ constexpr float kBoltLaunch=0.7f,kBoltTop=3.2f,kBoltAccel=0.09f;   // m a frame 
 constexpr float kTurnMin=0.015f,kTurnMax=0.2f;                       // rad a frame
 constexpr float kBoltReach=1.6f,kBoltBurst=2.5f,kBoltDamage=1.0f;   // the hit: m off its path, the burst's radius, x base
 constexpr float kSeekReach=150.0f;                                   // enemies this near the thrower are aimed at
+constexpr int kBoltMarkDelay=20;   // frames from a bolt's mark on its enemy to the burst there (where the enemy is then)
 // ---- M3's ring ----
 constexpr float kRingCut=1.0f;                                       // x base, each enemy once a throw
 
@@ -141,6 +143,15 @@ inline sh::RuneDisc RingMark(V3 at,int order) noexcept {
     d.revealTime=0.12f;d.spin=-3.0f;d.lineWidth=0.03f;d.intensity=5.0f;
     d.seed=0x53544152u+static_cast<std::uint32_t>(order);
     d.env={kRingMarkLife,0.03f,0.2f};
+    return d;
+}
+// An R3 bolt's mark on the enemy it struck: a small dial that follows it kBoltMarkDelay frames, to the burst.
+inline constexpr float kBoltMarkLife=static_cast<float>(kBoltMarkDelay)/60.0f+0.3f;
+inline sh::RuneDisc BoltMark(V3 at,int index) noexcept {
+    sh::RuneDisc d=fx::Rune(at,{0.0f,1.0f,0.0f},0.7f,kBoltMarkLife);
+    d.revealTime=0.08f;d.spin=4.0f;d.lineWidth=0.035f;d.intensity=5.5f;
+    d.seed=0x53455054u+static_cast<std::uint32_t>(index);
+    d.env={kBoltMarkLife,0.02f,0.15f};
     return d;
 }
 // M3's twin cut `k` (1 or 2): two arcs crossing in front of the chest, the pair mirrored on the next cut.
