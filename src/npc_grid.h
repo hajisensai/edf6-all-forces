@@ -33,34 +33,44 @@ inline float TargetDistanceLimitSquared(float bestScore,float reach,float bonus)
 // asks are bounded whatever the crowd its fire is wasted on (the noes come nearest cells first). Fewer noes:
 // the scan's pick. The scan's own fallback (an odd point, a bound not regular) is not bounded.
 constexpr int kAnyRejects=0x7FFFFFFF;
-template<class AimOf,class IsCurrent,class Usable>
+// pull(i) (npc_logic.h PickTarget's): metres off its score, never past +-maxPull (the bound counts every point maxPull
+// nearer). A point's pull is asked only once its distance could rank it.
+template<class AimOf,class IsCurrent,class Usable,class Pull>
 int PickTarget(const Grid& g,int n,AimOf aimOf,IsCurrent isCurrent,Usable usable,const float* eye,const float* anchor,
-               float scope,float reach,int mostRejects=kAnyRejects) noexcept {
+               float scope,float reach,int mostRejects,Pull pull,float maxPull) noexcept {
+    if(!(maxPull>=0.0f) || !std::isfinite(maxPull))maxPull=0.0f;
     if(g.Points()!=n || g.Odd() || !std::isfinite(eye[0]+eye[1]+eye[2]+anchor[0]+anchor[2]+scope+reach) || !(scope>=0.0f) ||
        !Grid::Regular(eye[0],eye[2]) || !Grid::Regular(anchor[0],anchor[2]))
-        return npc::PickTarget(n,aimOf,isCurrent,usable,eye,anchor,scope,reach);
+        return npc::PickTarget(n,aimOf,isCurrent,usable,eye,anchor,scope,reach,pull);
     int best=-1;float bestScore=0.0f;
     float distanceLimit[]{std::numeric_limits<float>::infinity(),std::numeric_limits<float>::infinity()};
     int rejects=0;
     g.NearFirstUntil(eye[0],eye[2],g.Within(anchor[0],anchor[2],scope),[&](float lb) noexcept {
         if(best<0)return false;
         const float d=lb*(1.0f-1e-5f);   // Dist's own rounding
-        return d-kKeepTarget+(reach>0.0f && d>reach ? kOutOfReach : 0.0f)>bestScore;
+        return d-kKeepTarget-maxPull+(reach>0.0f && d>reach ? kOutOfReach : 0.0f)>bestScore;
     },[&](int i) {
         const float* aim=aimOf(i);
         const bool current=isCurrent(i);
         const float squared=DistSquared(eye,aim);
         if(squared>distanceLimit[current])return false;
         if(Horiz(anchor,aim)>scope)return false;
-        const float score=TargetScore(std::sqrt(squared),reach,current);
+        float p=pull(i);
+        p=p>maxPull ? maxPull : p<-maxPull ? -maxPull : p;
+        const float score=TargetScore(std::sqrt(squared),reach,current)-p;
         if(best>=0 && !(score<bestScore || (score==bestScore && i<best)))return false;
         if(!usable(i))return ++rejects>=mostRejects;
         best=i;bestScore=score;
-        distanceLimit[0]=TargetDistanceLimitSquared(bestScore,reach,0.0f);
-        distanceLimit[1]=TargetDistanceLimitSquared(bestScore,reach,kKeepTarget);
+        distanceLimit[0]=TargetDistanceLimitSquared(bestScore,reach,maxPull);
+        distanceLimit[1]=TargetDistanceLimitSquared(bestScore,reach,kKeepTarget+maxPull);
         return false;
     });
     return best;
+}
+template<class AimOf,class IsCurrent,class Usable>
+int PickTarget(const Grid& g,int n,AimOf aimOf,IsCurrent isCurrent,Usable usable,const float* eye,const float* anchor,
+               float scope,float reach,int mostRejects=kAnyRejects) noexcept {
+    return PickTarget(g,n,aimOf,isCurrent,usable,eye,anchor,scope,reach,mostRejects,[](int) noexcept { return 0.0f; },0.0f);
 }
 
 template<class FriendAt,class IsSelf>

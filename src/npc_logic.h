@@ -247,18 +247,25 @@ inline float TargetScore(float dist,float reach,bool current) noexcept {
 // TargetScore from `eye`. usable is asked last, only of one that would become the best: it is the costly test (a
 // stress mission's 600 soldiers over 1000 enemies spent half the game thread in it), and an unusable one is skipped
 // either way, so the pick is the same.
-template<class AimOf,class IsCurrent,class Usable>
+// pull(i): metres off its score (the side's weight for it: tactical_team.h PullMetres; within +-maxPull, the grid's
+// bound takes it so).
+template<class AimOf,class IsCurrent,class Usable,class Pull>
 int PickTarget(int n,AimOf aimOf,IsCurrent isCurrent,Usable usable,const float* eye,const float* anchor,float scope,
-               float reach) noexcept {
+               float reach,Pull pull) noexcept {
     int best=-1;float bestScore=0.0f;
     for(int i=0;i<n;++i) {
         const float* aim=aimOf(i);
         if(Horiz(anchor,aim)>scope)continue;
-        const float score=TargetScore(Dist(eye,aim),reach,isCurrent(i));
+        const float score=TargetScore(Dist(eye,aim),reach,isCurrent(i))-pull(i);
         if(!(best<0 || score<bestScore) || !usable(i))continue;
         best=i;bestScore=score;
     }
     return best;
+}
+template<class AimOf,class IsCurrent,class Usable>
+int PickTarget(int n,AimOf aimOf,IsCurrent isCurrent,Usable usable,const float* eye,const float* anchor,float scope,
+               float reach) noexcept {
+    return PickTarget(n,aimOf,isCurrent,usable,eye,anchor,scope,reach,[](int) noexcept { return 0.0f; });
 }
 
 // --- Crowding (B4, B5) ---
