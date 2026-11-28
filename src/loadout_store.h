@@ -20,6 +20,9 @@
 
 namespace crew {
 bool SaveSupportLoadout(LoadoutField field,const wchar_t* unit,const wchar_t* value,wchar_t* why,std::size_t capacity) noexcept;
+// `value` for `unit`'s field checked as SaveSupportLoadout would (this machine's catalog, the plugin's parsers), nothing
+// written: an imported preset's support entry (armory_presets.cpp, preset_share.h FitHere). False, *why set: refused.
+bool CheckSupportLoadout(LoadoutField field,const wchar_t* unit,const wchar_t* value,wchar_t* why,std::size_t capacity) noexcept;
 // A whole menu save: every item checked first (all or none written: loadout_ini.h EditLoadoutIniAll), then the ini read
 // once, written once (atomic) and the config reloaded once. False: nothing written; `*failed` the item refused (-1: none
 // in particular, e.g. the file unreadable).
