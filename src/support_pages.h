@@ -57,9 +57,10 @@ inline skin::Rect SquadTab(int k) noexcept {
     const float x=kView.x0+static_cast<float>(k)*(kTabW+kTabGap);
     return skin::Rect{x,kTabsY0,x+kTabW,kTabsY1};
 }
-inline skin::Rect CamButton(int k) noexcept {
-    const float x1=kView.x1-8-static_cast<float>(rp::kCameraPresetCount-1-k)*(kCamW+6);
-    return skin::Rect{x1-kCamW,kView.y1-8-kCamH,x1,kView.y1-8};
+// The view buttons inside viewport `v` (the three-column page's kView, a drawn drawer's own 3D panel).
+inline skin::Rect CamButton(int k,const skin::Rect& v=kView) noexcept {
+    const float x1=v.x1-8-static_cast<float>(rp::kCameraPresetCount-1-k)*(kCamW+6);
+    return skin::Rect{x1-kCamW,v.y1-8-kCamH,x1,v.y1-8};
 }
 // The callouts in the viewport (docs/room-3d-preview-re.md section 6.3): a mech's six (its four slots, frame, core), a
 // jet's pylons. On the model (the preview drawn and its callouts file read: CalloutSpots) each box sits in the column on
@@ -265,9 +266,9 @@ public:
         const bool wasDown=lookDown;
         lookDown=down;
         if(!on){dragging=false;return 0;}
-        const bool over=in.pointer && kView.Contains(in.x,in.y);
+        const bool over=in.pointer && area.Contains(in.x,in.y);
         bool onButton=false;
-        for(int k=0;k<rp::kCameraPresetCount;++k)onButton=onButton || (in.pointer && CamButton(k).Contains(in.x,in.y));
+        for(int k=0;k<rp::kCameraPresetCount;++k)onButton=onButton || (in.pointer && CamButton(k,area).Contains(in.x,in.y));
         if(down && !wasDown && over && !onButton){dragging=true;dragX=in.x;dragY=in.y;}
         if(!down || !in.pointer)dragging=false;
         int took=0;
@@ -293,6 +294,17 @@ public:
     int CameraIndex() const noexcept { return camera; }
     // The menu unit index of row `row` (-1 none).
     int UnitIndex(int row) const noexcept { return model && row>=0 && row<n ? index[row] : -1; }
+    // For the drawn drawers (squad_view_logic.h, hardpoint_view_logic.h): the unit at a row, its host rule, the page's
+    // environment and menu, the camera picked by its button.
+    const rm::Unit* UnitOfRow(int row) const noexcept { return UnitAt(row); }
+    const HostRule& RuleOfRow(int row) const noexcept { return Rule(row); }
+    const Env* EnvOf() const noexcept { return model ? &model->env : nullptr; }
+    const rm::Menu* MenuOf() const noexcept { return model ? &model->menu : nullptr; }
+    void SetCamera(int k) noexcept { camera=ar::detail::Wrap(k,rp::kCameraPresetCount); }
+    // The viewport the 3D shows in (kView: the three-column page's; a drawn drawer sets its own panel's hole): Look turns
+    // the model from inside it, the runtime places the model in it (AreaRect).
+    skin::Rect area=kView;
+    rp::ViewRect AreaRect() const noexcept { return rp::ViewRect{area.x0,area.y0,area.W(),area.H()}; }
     void Draw(const ar::Pos& p,int column,ar::Layer* out) const noexcept override {
         if(column!=0 || !model)return;   // once, whatever column has the focus
         DrawView(p,out);

@@ -7675,6 +7675,17 @@
     "tests/spot_ray_native_audit.py"
    ]
   },
+  "squad_view_logic": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "srcscan": {
    "labels": [
     "plugin-native",

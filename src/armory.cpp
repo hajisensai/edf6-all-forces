@@ -32,6 +32,7 @@
 #include "support_points_logic.h"
 #include "weapon_equip.h"
 #include "weapon_page_logic.h"
+#include "squad_view_logic.h"
 #include "weapon_view_logic.h"
 #include "worldmap_logic.h"
 #include "edf/input_source.h"
@@ -363,6 +364,7 @@ ar::wpage::Texts weaponTexts;
 ar::wpage::WeaponsPage weaponsPage;
 ar::wview::Words weaponViewWords;
 ar::wview::WeaponView weaponView;   // the weapons drawer (Weapons.dc.html) over weaponsPage
+sp::squadview::SquadView squadView;   // the squad drawer (Squad.dc.html) over squadPage
 LookGame lookGame;
 ar::look::Texts lookTexts;
 ar::look::LookPage lookPage;
@@ -873,9 +875,11 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     weaponsPage.Attach(&weaponsGame,&weaponCatalog,&weaponTexts);
     weaponsPage.SetFavourites(ReadWeaponFavourites());
     weaponView.Attach(&weaponsPage,&weaponViewWords,previewOn);
+    squadView.Attach(&squadPage,previewOn);
     lookPage.Attach(&lookGame,&lookTexts);
     for(int k=0;k<ar::nav::kKinds;++k)hubDef.pages.page[k]=kPages[k];
     hubDef.views[ar::nav::kWeapons]=&weaponView;
+    hubDef.views[ar::nav::kSquads]=&squadView;
     hubDef.classes=&hubClasses;
     hubDef.pvp=room;
     hubDef.preview=previewOn;
@@ -1054,15 +1058,28 @@ bool PreviewWanted(roompreview::PreviewSpec* spec,roompreview::ViewRect* rect,ro
         if(own)*own=true;
         return true;
     }
-    const sp::UnitsPage* page=hub.drawer==ar::nav::kSquads ? static_cast<const sp::UnitsPage*>(&squadPage) :
-                              hub.drawer==ar::nav::kVehicles ? static_cast<const sp::UnitsPage*>(&vehiclePage) : nullptr;
+    if(hub.drawer==ar::nav::kSquads) {
+        // the selected soldier's squad side by side (or he alone) in the drawer's 3D panel, the page's camera
+        if(state.popup!=ar::Popup::none || !squadView.Hole(nullptr))return false;
+        const ar::Pos at=squadView.PreviewAt();
+        if(!squadPage.PreviewOf(at,spec))return false;
+        if(squad) {
+            squad->count=squadPage.SquadOf(at,squad->soldier);
+            if(squad->count<2)squad->count=0;
+            else if(spec)*spec=squad->soldier[0];
+        }
+        if(rect)*rect=squadPage.AreaRect();
+        if(camera)*camera=squadPage.Camera();
+        return true;
+    }
+    const sp::UnitsPage* page=hub.drawer==ar::nav::kVehicles ? static_cast<const sp::UnitsPage*>(&vehiclePage) : nullptr;
     if(!page || !page->PreviewOf(state.pos,spec))return false;
     if(squad) {
         squad->count=page->SquadOf(state.pos,squad->soldier);
         if(squad->count<2)squad->count=0;
         else if(spec)*spec=squad->soldier[0];
     }
-    if(rect)*rect=sp::ViewRectOf();
+    if(rect)*rect=page->AreaRect();
     if(camera)*camera=page->Camera();
     return true;
 }
