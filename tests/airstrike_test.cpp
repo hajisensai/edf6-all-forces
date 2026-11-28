@@ -172,9 +172,9 @@ int main() {
     Check(SupportAirCallPt(kCallCount)==0 && SupportAirCallPt(-1)==0,"no pt past the flown supports");
 
     // ---- The strikes (kStrikes): the barrages in barrage_plan.h's order, then the ultimate ----
-    Check(SupportStrikeCount()==barrage::kKinds+1,"nine barrages and the ultimate");
-    for(int k=0;k<barrage::kKinds;++k)Check(SupportStrikeBarrage(k)==k && kStrikes[k].kind==StrikeKind::barrage,"barrage k is kind k");
-    Check(SupportStrikeBarrage(barrage::kKinds)==-1 && !std::wcscmp(SupportStrikeKey(barrage::kKinds),L"ULTIMATE"),"the ultimate last");
+    Check(SupportStrikeCount()==barrage::kBarKinds+1,"nine barrages and the ultimate");
+    for(int k=0;k<barrage::kBarKinds;++k)Check(SupportStrikeBarrage(k)==k && kStrikes[k].kind==StrikeKind::barrage,"barrage k is kind k");
+    Check(SupportStrikeBarrage(barrage::kBarKinds)==-1 && !std::wcscmp(SupportStrikeKey(barrage::kBarKinds),L"ULTIMATE"),"the ultimate last");
     for(int k=0;k<SupportStrikeCount();++k)
         Check(SupportStrikePt(k)>0 && SupportStrikeKey(k) && SupportStrikeName(k)[0] && kStrikes[k].damage>0,"a strike's key, name, pt, damage");
     // Its heading: from the player toward the point, +z with no player.

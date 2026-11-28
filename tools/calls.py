@@ -142,6 +142,9 @@ SORTIE_PASSES = ('gunRun', 'missilePass', 'missileRain', 'gunshipLap', 'heliStra
 # The barrage kinds: src/barrage_plan.h Kind and kKindNames in this order (tools/gen_calls.py writes them,
 # src/barrage_kind.inc).
 BARRAGE_KINDS = ('katyusha', 'guided', 'thermobaric', 'cluster', 'creeping', 'mrsi', 'heavy', 'cruise', 'ballistic')
+# The barrage kinds no call of the map's bar brings: a weapon starts them (src/barrage_plan.h Kind after BARRAGE_KINDS;
+# kBarKinds counts the bar's). 'ether': the Rune Blade's R4 Ether Barrage Beacon (src/runeblade_beacon.cpp).
+BARRAGE_WEAPON_KINDS = ('ether',)
 
 
 CALLS: tuple[Call, ...] = (
