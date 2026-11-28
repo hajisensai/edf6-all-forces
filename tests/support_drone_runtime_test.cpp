@@ -177,25 +177,25 @@ int main() {
     }
     // A carrier preloads and launches the one drone body its mark names (jet_internal.h CarrierDrone): the Arsenal Bird
     // its M101 and not the plain drone, a blast Helicarrier its blast drones and not the gun drone.
-    const auto preloadOf=[](jet::JetRole as){
+    const auto preloadOf=[](JetRole as){
         SupportAircraft spec{};spec.jet=static_cast<int>(as);
-        preload::Set set;jet::AddSupportAircraftItems(spec,set);return set;
+        preload::Set set;AddSupportAircraftItems(spec,set);return set;
     };
     const auto item=[](jet::Body b){return preload::Body(static_cast<int>(b));};
-    preload::Set set=preloadOf(jet::JetRole::arsenalCarrier);
+    preload::Set set=preloadOf(JetRole::arsenalCarrier);
     Check(set.Has(item(jet::Body::arsenalCarrier)) && set.Has(item(jet::Body::m101Drone)) && !set.Has(item(jet::Body::drone)) &&
           set.Count()==2,"the Arsenal Bird's drone mode preloads its body and its M101 alone");
-    set=preloadOf(jet::JetRole::salvo);
+    set=preloadOf(JetRole::salvo);
     Check(set.Has(item(jet::Body::salvoInterceptor)) && set.Count()==1,"its missile mode preloads its body alone");
-    set=preloadOf(jet::JetRole::carrier);
+    set=preloadOf(JetRole::carrier);
     Check(set.Has(item(jet::Body::supCarrier)) && set.Has(item(jet::Body::drone)) && set.Count()==2,"a carrier: its gun drone");
-    set=preloadOf(jet::JetRole::blastCarrier);
+    set=preloadOf(JetRole::blastCarrier);
     Check(set.Has(item(jet::Body::supBlastCarrier)) && set.Has(item(jet::Body::blast)) && set.Count()==2,
           "a blast carrier: its blast drones, not the gun drone");
     Reset();
     jet::preloaded[static_cast<int>(jet::Body::drone)]=false;
     jet::preloaded[static_cast<int>(jet::Body::arsenalCarrier)]=true;
-    SupportAircraft arsenal{};arsenal.jet=static_cast<int>(jet::JetRole::arsenalCarrier);
+    SupportAircraft arsenal{};arsenal.jet=static_cast<int>(JetRole::arsenalCarrier);
     Check(!SupportAircraftReady(arsenal),"the Arsenal Bird without its M101 is not deployed");
     jet::preloaded[static_cast<int>(jet::Body::m101Drone)]=true;
     Check(SupportAircraftReady(arsenal),"the Arsenal Bird with its M101 and without the plain drone is deployed");

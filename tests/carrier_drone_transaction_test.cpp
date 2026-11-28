@@ -61,7 +61,7 @@ void Reset() {
     inheritOk=entryOk=createOk=slotOk=hookOk=carrierClass=dollCreateOk=dollInheritOk=true;
     creates=deletes=attaches=forgets=publishes=releases=terrain=serial=lastForget=firstForget=lastDelete=lastAttach=lastPublish=0;
     seenParent=nullptr;seenChild={};dollCreates=submits=0;nextControl=0;
-    nativeAuthority=npcDriver=playerHeld=false;
+    nativeAuthority=npcDriver=playerHeld=false;parentDrones=jet::Role::drone;   // a gun-drone carrier unless a case says
     config.enabled=true;config.jetPilot=true;config.jetFuelSec=90;
     jet::spawnOk=true;jet::levelOk=jet::bodyPartOk=false;jet::preloaded[static_cast<int>(jet::Body::drone)]=true;
     std::memset(parent,0,sizeof(parent));std::memset(parentCtrl,0,sizeof(parentCtrl));
@@ -256,6 +256,10 @@ int main() {
     carrierClass=true;Put<LONG>(parentCtrl,8,0);
     Check(!CarrierSupportDroneReady(invalidParent,SupportDroneKind::gun,0),"dead parent weak identity is rejected");
     Put<LONG>(parentCtrl,8,1);Check(!CarrierSupportDroneReady(invalidParent,static_cast<SupportDroneKind>(3),0),"unknown kind is rejected");
+    parentDrones=jet::Role::doll;jet::preloaded[static_cast<int>(jet::Body::doll)]=true;
+    Check(!CarrierSupportDroneReady(invalidParent,SupportDroneKind::gun,0) && CarrierSupportDroneReady(invalidParent,SupportDroneKind::doll,0),
+          "a doll carrier launches its dolls alone, never a gun drone (jet_internal.h CarrierDrone)");
+    parentDrones=jet::Role::drone;
     // A doll resource or ownership failure aborts activation while all combat/publication remains pending.
     for(unsigned failure=0;failure<2;++failure) {
         Reset();endpoint=0;parentDrones=jet::Role::doll;jet::preloaded[static_cast<int>(jet::Body::doll)]=true;
