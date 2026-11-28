@@ -26,6 +26,7 @@
 // The weapons / look pages show one class (their sub = the player's class, pinned every frame): a sub tab clicked, or
 // LT / RT, writes the class (Classes::Use) and the page follows; refused, the page stays and says why.
 #include "armory_logic.h"
+#include "room_view_logic.h"
 #include <cwchar>
 
 namespace crew::armory::nav {
@@ -77,15 +78,24 @@ struct Hub {
     Pages pages;
     DrawerView* views[kKinds]{};   // a drawer drawn its own way (null: the page's three columns)
     Classes* classes=nullptr;
-    bool pvp=false;       // the room: a 对战 card
+    bool pvp=false;       // the room: a 对战 card, the room's layout (Room.dc.html: the member column on the right)
     bool preview=false;   // the 3D preview is on (the hub leaves its hole)
+    // The room's guest (阶段 5): ≡ / Space / the top bar's button say 准备 (HubEffects::arm) instead of the sortie, a
+    // 「房主选的关」 card opens the mission select (the host's pick, read-only there).
+    bool guest=false;
+    bool armed=false;                           // this guest's 准备 now (the button says 取消准备)
+    const roomview::Panel* room=nullptr;        // the member column, the start conditions, the host's rules (room only)
 };
 
 enum Section : int { kClassRow, kWeaponCards, kSquadCards, kVehicleCards, kSections };
 inline constexpr int kClassMost=6;
 inline constexpr int kVisible[kSections]={kClassMost,3,3,4};
+inline constexpr int kVisibleRoom[kSections]={kClassMost,3,3,3};   // the cards narrower: the member column beside them
+inline int VisibleOf(const Hub& h,int section) noexcept {
+    return section<0 || section>=kSections ? 0 : h.pvp ? kVisibleRoom[section] : kVisible[section];
+}
 
-enum class Special : std::uint8_t { none,look,pvp };
+enum class Special : std::uint8_t { none,look,pvp,select };
 struct Card { int kind=-1; int row=0; Special special=Special::none; };
 
 // The hub preview's turn from the front camera, radians (pitch > 0: more from above).
@@ -124,6 +134,10 @@ struct HubWords {
     const wchar_t* vehicles=L"";
     const wchar_t* look=L"";
     const wchar_t* pvp=L"";
+    const wchar_t* ready=L"";        // the room guest's button: 准备 ✓ / 取消准备
+    const wchar_t* unready=L"";
+    const wchar_t* hintArm=L"";      // the guest's kHintSortie
+    const wchar_t* select=L"";       // the guest's 「房主选的关」 card
     const wchar_t* empty=L"";
     const wchar_t* classFailed=L"!";
     const wchar_t* hint[kHintCount]{};
@@ -134,6 +148,7 @@ struct HubEffects {
     Effects fx;
     bool sortie=false;          // the mission select asked (the screen closed)
     bool pvp=false;             // the 对战 pages asked (the screen closed)
+    bool arm=false;             // the room guest toggled its 准备 (the screen stays)
     bool classChanged=false;    // Classes::Use wrote a class this frame
 };
 
@@ -149,6 +164,7 @@ inline constexpr skin::Rect kPreviewHole{56,292,740,906};
 inline constexpr skin::Rect kNote{48,960,748,1006};
 inline constexpr skin::Rect kStatus{792,960,1872,1006};
 inline constexpr float kCardsX0=792,kCardsX1=1872,kCardGap=16;
+inline constexpr float kCardsX1Room=1420;   // roomview::geo::kMembers on the right
 inline constexpr float kHeadY[kSections]={128,128,352,576};
 inline constexpr float kCardY0[kSections]={160,166,390,614};
 inline constexpr float kCardY1[kSections]={232,316,520,744};
@@ -163,16 +179,17 @@ constexpr skin::Rect ClassButton(int i,int n) noexcept {
     const float x=kClassArea.x0+(w+gap)*static_cast<float>(i);
     return skin::Rect{x,kClassArea.y0,x+w,kClassArea.y1};
 }
-// Visible card `v` of a card section.
-constexpr skin::Rect Card(int section,int v) noexcept {
-    const int k=kVisible[section];
-    const float w=(kCardsX1-kCardsX0-kCardGap*static_cast<float>(k-1))/static_cast<float>(k);
+constexpr float CardsX1(bool room) noexcept { return room ? kCardsX1Room : kCardsX1; }
+// Visible card `v` of a card section (room: the room's layout).
+constexpr skin::Rect Card(int section,int v,bool room=false) noexcept {
+    const int k=room ? kVisibleRoom[section] : kVisible[section];
+    const float w=(CardsX1(room)-kCardsX0-kCardGap*static_cast<float>(k-1))/static_cast<float>(k);
     const float x=kCardsX0+(w+kCardGap)*static_cast<float>(v);
     return skin::Rect{x,kCardY0[section],x+w,kCardY1[section]};
 }
 // The ‹ / › of a card section (more cards than shown): at the right end of its header line.
-constexpr skin::Rect Arrow(int section,bool next) noexcept {
-    const float x=next ? kCardsX1-40 : kCardsX1-84;
+constexpr skin::Rect Arrow(int section,bool next,bool room=false) noexcept {
+    const float x=next ? CardsX1(room)-40 : CardsX1(room)-84;
     return skin::Rect{x,kHeadY[section]-2,x+40,kHeadY[section]+32};
 }
 }  // namespace geo
@@ -193,7 +210,8 @@ inline int CardCount(const Hub& h,int section) noexcept {
     }
     case kSquadCards: return p.page[kSquads] ? p.page[kSquads]->Rows(0) : 0;
     case kVehicleCards:
-        return (p.page[kVehicles] ? p.page[kVehicles]->Rows(0) : 0)+(p.page[kLook] ? 1 : 0)+(h.pvp ? 1 : 0);
+        return (p.page[kVehicles] ? p.page[kVehicles]->Rows(0) : 0)+(p.page[kLook] ? 1 : 0)+(h.pvp ? 1 : 0)
+               +(h.pvp && h.guest ? 1 : 0);
     default: return 0;
     }
 }
@@ -205,7 +223,9 @@ inline Card CardAt(const Hub& h,int section,int i) noexcept {
     case kVehicleCards: {
         const int vehicles=h.pages.page[kVehicles] ? h.pages.page[kVehicles]->Rows(0) : 0;
         if(i<vehicles)return Card{kVehicles,i,Special::none};
-        if(i==vehicles && h.pages.page[kLook])return Card{kLook,0,Special::look};
+        const int look=h.pages.page[kLook] ? 1 : 0;
+        if(i==vehicles && look)return Card{kLook,0,Special::look};
+        if(i==vehicles+look+1 && h.guest)return Card{-1,0,Special::select};
         return Card{-1,0,Special::pvp};
     }
     default: return Card{};
@@ -220,7 +240,7 @@ using armory::detail::Wrap;
 // Every section's cursor inside its cards, the window showing it; the focused section one that has cards.
 inline void ClampHub(HubState& h,const Hub& hub) noexcept {
     for(int sec=0;sec<kSections;++sec){
-        const int n=CardCount(hub,sec), vis=kVisible[sec];
+        const int n=CardCount(hub,sec), vis=VisibleOf(hub,sec);
         h.index[sec]=n>0 ? Clamp(h.index[sec],0,n-1) : 0;
         if(h.index[sec]<h.first[sec])h.first[sec]=h.index[sec];
         if(h.index[sec]>=h.first[sec]+vis)h.first[sec]=h.index[sec]-vis+1;
@@ -321,8 +341,8 @@ inline bool HitCard(const HubState& h,const Hub& hub,float x,float y,int* sectio
         if(geo::ClassButton(i,classes).Contains(x,y)){*section=kClassRow;*index=i;return true;}
     for(int sec=kWeaponCards;sec<kSections;++sec){
         const int n=CardCount(hub,sec);
-        for(int v=0;v<kVisible[sec] && h.first[sec]+v<n;++v)
-            if(geo::Card(sec,v).Contains(x,y)){*section=sec;*index=h.first[sec]+v;return true;}
+        for(int v=0;v<VisibleOf(hub,sec) && h.first[sec]+v<n;++v)
+            if(geo::Card(sec,v,hub.pvp).Contains(x,y)){*section=sec;*index=h.first[sec]+v;return true;}
     }
     return false;
 }
@@ -340,6 +360,7 @@ inline void Activate(HubState& h,const Hub& hub,const HubWords& w,HubEffects* e)
     if(sec==kClassRow){UseClass(h,hub,w,i,e);return;}
     const Card c=CardAt(hub,sec,i);
     if(c.special==Special::pvp){e->pvp=true;Close(h.screen);return;}
+    if(c.special==Special::select){e->sortie=true;Close(h.screen);return;}
     OpenDrawer(h,hub,c.kind,c.row,true);
 }
 
@@ -415,15 +436,20 @@ inline void HubFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w
                 else{s.popup=Popup::actions;s.popupCursor=kActStore;s.popupTarget=chip;}
                 return;
             }
-            if(left && geo::kSortie.Contains(in.x,in.y)){e->sortie=true;Close(s);return;}
+            if(left && geo::kSortie.Contains(in.x,in.y)){
+                if(hub.guest)e->arm=true;
+                else{e->sortie=true;Close(s);}
+                return;
+            }
             if(left)
                 for(int a=kWeaponCards;a<kSections;++a)
                     for(int next=0;next<2;++next){
                         const int n=CardCount(hub,a);
-                        if(n<=kVisible[a] || !geo::Arrow(a,next!=0).Contains(in.x,in.y))continue;
+                        const int vis=VisibleOf(hub,a);
+                        if(n<=vis || !geo::Arrow(a,next!=0,hub.pvp).Contains(in.x,in.y))continue;
                         h.section=a;
-                        h.first[a]=Clamp(h.first[a]+(next ? kVisible[a] : -kVisible[a]),0,n-kVisible[a]);
-                        h.index[a]=Clamp(h.index[a],h.first[a],h.first[a]+kVisible[a]-1);
+                        h.first[a]=Clamp(h.first[a]+(next ? vis : -vis),0,n-vis);
+                        h.index[a]=Clamp(h.index[a],h.first[a],h.first[a]+vis-1);
                         return;
                     }
             if(on){
@@ -438,7 +464,11 @@ inline void HubFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w
         }
     }
     if(e->fx.op!=Op::none)return;
-    if(Pressed(s,in,kSortie)){e->sortie=true;Close(s);return;}
+    if(Pressed(s,in,kSortie)){
+        if(hub.guest)e->arm=true;
+        else{e->sortie=true;Close(s);}
+        return;
+    }
     // sections, classes
     const int dsec=(Pressed(s,in,kTabNext) ? 1 : 0)-(Pressed(s,in,kTabPrev) ? 1 : 0);
     if(dsec)h.section=NextSection(hub,h.section,dsec);
@@ -488,8 +518,9 @@ inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& 
             s.popupCursor=ps.count>0 ? kActStore : kActNew;
             s.popupTarget=ps.current;
         }
-        if(k.press[kSortie] && e->fx.op==Op::none && s.popup==Popup::none && CommitView(s,v)){
-            h.drawer=-1;e->sortie=true;Close(s);
+        if(k.press[kSortie] && e->fx.op==Op::none && s.popup==Popup::none){
+            if(hub.guest)e->arm=true;   // 准备 from the drawer: it stays open, its edits still its own
+            else if(CommitView(s,v)){h.drawer=-1;e->sortie=true;Close(s);}
         }
         if(e->fx.op!=Op::none || s.popup!=Popup::none || !s.open){done();return;}
         wchar_t chars[8]{};
@@ -531,7 +562,8 @@ inline void DrawerFrame(HubState& h,const Hub& hub,const Presets& ps,const Words
             return;
         }
         if(Pressed(s,use,kSortie)){
-            if(armory::detail::CommitPage(s,p)){h.drawer=-1;e->sortie=true;Close(s);}
+            if(hub.guest)e->arm=true;
+            else if(armory::detail::CommitPage(s,p)){h.drawer=-1;e->sortie=true;Close(s);}
             armory::Latch(s,use);
             return;
         }
@@ -738,8 +770,8 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
         }
         b.Say(named,geo::kChipsX-14,34,24,skin::kTextDark,Align::right,true,geo::kChipsX-14-640);
     }
-    b.quads.Box(geo::kSortie,skin::kCursor);
-    b.Say(hw.sortie,(geo::kSortie.x0+geo::kSortie.x1)/2,geo::kSortie.y0+12,28,skin::kTextDark,Align::centre,true,
+    b.quads.Box(geo::kSortie,hub.guest && hub.armed ? roomview::kDotReady : skin::kCursor);
+    b.Say(hub.guest ? (hub.armed ? hw.unready : hw.ready) : hw.sortie,(geo::kSortie.x0+geo::kSortie.x1)/2,geo::kSortie.y0+12,28,skin::kTextDark,Align::centre,true,
           geo::kSortie.W()-24);
     // classes
     b.Say(hw.classes,48,geo::kHeadY[kClassRow],22,skin::kTextDim,Align::left,false,700);
@@ -762,24 +794,26 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
         else CopyText(head,kTextMost,heads[sec]);
         b.Say(head,geo::kCardsX0,geo::kHeadY[sec],26,skin::kText,Align::left,true,600);
         if(sec==kWeaponCards)
-            b.Say(hw.weaponsNote,geo::kCardsX1-100,geo::kHeadY[sec]+4,20,skin::kTextDim,Align::right,false,420);
-        const int n=CardCount(hub,sec);
-        if(n>kVisible[sec]){
-            const bool canPrev=h.first[sec]>0, canNext=h.first[sec]+kVisible[sec]<n;
-            const skin::Rect l=geo::Arrow(sec,false), r=geo::Arrow(sec,true);
+            b.Say(hw.weaponsNote,geo::CardsX1(hub.pvp)-100,geo::kHeadY[sec]+4,20,skin::kTextDim,Align::right,false,
+                  hub.pvp ? 240.f : 420.f);
+        const int n=CardCount(hub,sec), vis=VisibleOf(hub,sec);
+        if(n>vis){
+            const bool canPrev=h.first[sec]>0, canNext=h.first[sec]+vis<n;
+            const skin::Rect l=geo::Arrow(sec,false,hub.pvp), r=geo::Arrow(sec,true,hub.pvp);
             b.Say(L"‹",(l.x0+l.x1)/2,l.y0+2,28,canPrev ? skin::kText : skin::kTextDim,Align::centre,true);
             b.Say(L"›",(r.x0+r.x1)/2,r.y0+2,28,canNext ? skin::kText : skin::kTextDim,Align::centre,true);
         }
         if(n<=0){
-            const skin::Rect r=geo::Card(sec,0);
-            b.Say(hw.empty,r.x0+18,r.y0+44,24,skin::kTextDim,Align::left,false,geo::kCardsX1-geo::kCardsX0-36);
+            const skin::Rect r=geo::Card(sec,0,hub.pvp);
+            b.Say(hw.empty,r.x0+18,r.y0+44,24,skin::kTextDim,Align::left,false,geo::CardsX1(hub.pvp)-geo::kCardsX0-36);
             continue;
         }
-        for(int v=0;v<kVisible[sec] && h.first[sec]+v<n;++v){
+        for(int v=0;v<vis && h.first[sec]+v<n;++v){
             const int i=h.first[sec]+v;
             const Card c=CardAt(hub,sec,i);
             Line line;
             if(c.special==Special::pvp)CopyText(line.label,kTextMost,hw.pvp);
+            else if(c.special==Special::select)CopyText(line.label,kTextMost,hw.select);
             else if(c.special==Special::look){
                 Line l;
                 hub.pages.page[kLook]->RowLine(cur>=0 ? cur : 0,0,&l);
@@ -789,10 +823,11 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
                 Page* p=hub.pages.page[c.kind];
                 p->RowLine(c.kind==kWeapons ? cur : 0,c.row,&line);
             }
-            detail::DrawCard(b,geo::Card(sec,v),line,h.section==sec && h.index[sec]==i && s.popup==Popup::none,
+            detail::DrawCard(b,geo::Card(sec,v,hub.pvp),line,h.section==sec && h.index[sec]==i && s.popup==Popup::none,
                              sec==kWeaponCards);
         }
     }
+    if(hub.pvp && hub.room)roomview::Draw(b,*hub.room);
     // the notice, the rest of the status strip
     {
         const wchar_t* text=L"";
@@ -821,7 +856,7 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
     int hints[kHintsShown];
     const int nh=HintsOf(h,hub,ps,hints);
     for(int i=0;i<nh;++i)
-        b.Say(hw.hint[hints[i]],geo::kHintX+geo::kHintPitch*static_cast<float>(i),geo::kBottom.y0+18,22,skin::kText,
+        b.Say(hints[i]==kHintSortie && hub.guest ? hw.hintArm : hw.hint[hints[i]],geo::kHintX+geo::kHintPitch*static_cast<float>(i),geo::kBottom.y0+18,22,skin::kText,
               Align::left,false,geo::kHintPitch-20);
     BuildPopup(s,ps,w,&out->layer[1]);
 }

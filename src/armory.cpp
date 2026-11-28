@@ -26,6 +26,7 @@
 #include "room_pvp.h"
 #include "room_sync.h"
 #include "room_ui_logic.h"
+#include "room_view_logic.h"
 #include "support_call.h"
 #include "support_config.h"
 #include "support_pages.h"
@@ -391,6 +392,8 @@ ar::nav::HubState hub;
 ar::State& state=hub.screen;
 ar::nav::Hub hubDef;
 ar::nav::HubWords hubWords;
+ar::roomview::Words roomWords;
+ar::roomview::Panel roomPanel;   // the room's member column, start conditions and host's rules (FillRoom)
 ar::Presets presets;
 ar::Words words;
 ar::View building;            // big: not on the stack
@@ -632,7 +635,7 @@ void FillWords() noexcept {
     // a drawer's root: back to the hub (armory_nav.h DrawerFrame)
     words.rootExit=hudtext::Tr(Tx::armoryHubBack);
     hubWords.title=hudtext::Tr(Tx::armoryHubTitle);
-    hubWords.subtitle=hudtext::Tr(Tx::armoryHubSubtitle);
+    hubWords.subtitle=hudtext::Tr(openRoomNow ? Tx::armoryRoomSubtitle : Tx::armoryHubSubtitle);
     hubWords.presets=hudtext::Tr(Tx::armoryHubPresets);
     hubWords.modified=hudtext::Tr(Tx::armoryHubModified);
     hubWords.sortie=hudtext::Tr(Tx::armoryHubSortie);
@@ -645,6 +648,30 @@ void FillWords() noexcept {
     hubWords.vehicles=hudtext::Tr(Tx::armoryHubVehicles);
     hubWords.look=hudtext::Tr(Tx::armoryHubLook);
     hubWords.pvp=hudtext::Tr(Tx::armoryPvp);
+    hubWords.ready=hudtext::Tr(Tx::armoryRoomReady);
+    hubWords.unready=hudtext::Tr(Tx::armoryRoomUnready);
+    hubWords.hintArm=hudtext::Tr(Tx::armoryRoomHintArm);
+    hubWords.select=hudtext::Tr(Tx::armoryRoomSelect);
+    roomWords.membersHead=hudtext::Tr(Tx::armoryRoomMembers);
+    roomWords.member=hudtext::Tr(Tx::armoryRoomMember);
+    roomWords.you=hudtext::Tr(Tx::armoryRoomYou);
+    roomWords.hostMark=hudtext::Tr(Tx::armoryRoomHostMark);
+    roomWords.armed=hudtext::Tr(Tx::armoryRoomArmed);
+    roomWords.notArmed=hudtext::Tr(Tx::armoryRoomNotArmed);
+    roomWords.hostPicks=hudtext::Tr(Tx::armoryRoomHostPicks);
+    roomWords.checking=hudtext::Tr(Tx::armoryRoomChecking);
+    roomWords.generating=hudtext::Tr(Tx::armoryRoomGenerating);
+    roomWords.failed=hudtext::Tr(Tx::armoryRoomFailed);
+    roomWords.old=hudtext::Tr(Tx::armoryRoomOld);
+    roomWords.startHead=hudtext::Tr(Tx::armoryRoomStart);
+    roomWords.startRule=hudtext::Tr(Tx::armoryRoomStartRule);
+    roomWords.startGo=hudtext::Tr(Tx::armoryRoomStartGo);
+    roomWords.rulesHead=hudtext::Tr(Tx::armoryRoomRules);
+    roomWords.rulesLine=hudtext::Tr(Tx::armoryRoomRulesLine);
+    roomWords.rulesNone=hudtext::Tr(Tx::armoryRoomRulesNone);
+    roomWords.rulesWaiting=hudtext::Tr(Tx::armoryRoomRulesWaiting);
+    roomWords.rulesNote=hudtext::Tr(Tx::armoryRoomRulesNote);
+    roomWords.rulesHost=hudtext::Tr(Tx::armoryRoomRulesHost);
     hubWords.empty=hudtext::Tr(Tx::armoryHubEmpty);
     hubWords.classFailed=hudtext::Tr(Tx::armoryWpUseClassFailed);
     hubWords.hint[ar::nav::kHintChange]=hudtext::Tr(Tx::armoryHubHintChange);
@@ -694,16 +721,61 @@ void FillStatus(ar::StatusLines* out) noexcept {
     if(!running && crew::roomui::GenerateLine(genNow,line,std::size(line)))
         out->Add(line,genNow.state==GenerateState::failed || genNow.state==GenerateState::missing);
     if(!openRoomNow)return;
+    // the room's sync lines are the start panel's (FillRoom), not the strip's
     roomsync::SyncLine sync[ar::kStatusMost]{};
-    const int nsync=roomsync::RoomSyncLines(sync,ar::kStatusMost);
-    for(int i=0;i<nsync;++i)out->Add(sync[i].text,sync[i].warn);
     const int nhost=HostSettingsLines(sync,ar::kStatusMost);
     for(int i=0;i<nhost;++i)out->Add(sync[i].text,sync[i].warn);
 }
 ar::StatusLines statusLines;
 
+// The room's panel (room_view_logic.h) and the hub's room flags, every frame in the room: the members as the start gate
+// reads them (room_sync.h RoomMembers: this machine included, by ordinal), the gate's own lines (who is not ready, whose
+// files are on their way), the host's rules in force (SupportRulesInEffect). This machine's class goes out with its 准备.
+// The host is whoever the members say; without Coop's members (none listed) this machine starts as the host would.
+void FillRoom() noexcept {
+    namespace rv=ar::roomview;
+    if(!openRoomNow){hubDef.room=nullptr;hubDef.guest=false;hubDef.armed=false;return;}
+    roomsync::SetRoomClass(wequip::CurrentClass(0));
+    static_assert(static_cast<int>(rv::Files::old)==static_cast<int>(roomsync::MemberFiles::old)
+                  && static_cast<int>(rv::Files::generating)==static_cast<int>(roomsync::MemberFiles::generating),
+                  "roomview::Files mirrors roomsync::MemberFiles");
+    roomsync::RoomMember got[rv::kRowsMost]{};
+    bool go=false;
+    const int n=roomsync::RoomMembers(got,rv::kRowsMost,&go);
+    rv::Member m[rv::kRowsMost]{};
+    bool host=true;
+    for(int i=0;i<n;++i){
+        m[i].ordinal=got[i].ordinal;m[i].host=got[i].host;m[i].self=got[i].self;m[i].armed=got[i].armed;
+        m[i].cls=got[i].cls;m[i].files=static_cast<rv::Files>(got[i].files);m[i].missing=got[i].missing;
+        if(got[i].self)host=got[i].host;
+    }
+    const wchar_t* names[ar::nav::kClassMost]{};
+    int classes=hubClasses.Count();
+    if(classes>ar::nav::kClassMost)classes=ar::nav::kClassMost;
+    for(int i=0;i<classes;++i)names[i]=hubClasses.Name(i);
+    roomsync::SyncLine sync[rv::kNeedsMost]{};
+    const int nl=roomsync::RoomSyncLines(sync,rv::kNeedsMost);
+    const wchar_t* lines[rv::kNeedsMost]{};
+    bool warn[rv::kNeedsMost]{};
+    for(int i=0;i<nl;++i){lines[i]=sync[i].text;warn[i]=sync[i].warn;}
+    rv::Compose(m,n,names,classes,lines,warn,nl,go,roomWords,&roomPanel);
+    const hostcfg::SupportRules r=SupportRulesInEffect();
+    wchar_t disabled[ar::kTextMost]{};
+    for(int i=0;i<support.menu.unitCount && i<rm::kMostUnits;++i){
+        const int c=unitCatalog[i];
+        const wchar_t* label=support.menu.unit[i].label;
+        if(c<0 || hostcfg::SupportCallable(r,c) || !label || !*label)continue;
+        if(disabled[0])wcsncat_s(disabled,L"、",_TRUNCATE);
+        wcsncat_s(disabled,label,_TRUNCATE);
+    }
+    rv::ComposeRules(r.known,host,r.ptScale,disabled,roomWords,&roomPanel);
+    hubDef.room=&roomPanel;
+    hubDef.guest=!host;
+    hubDef.armed=roomsync::RoomArmed();
+}
+
 void Publish(bool open) noexcept {
-    if(open){FillStatus(&statusLines);ar::nav::Build(hub,hubDef,presets,words,hubWords,&statusLines,&building);}
+    if(open){FillRoom();FillStatus(&statusLines);ar::nav::Build(hub,hubDef,presets,words,hubWords,&statusLines,&building);}
     else building.Clear();
     building.open=open;
     {
@@ -960,6 +1032,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     }
     FillWords();
     FillRules();
+    FillRoom();
     ar::Input in=ReadInput(toggleDown);
     in.dt=FrameSeconds();
     if(arrived)ar::Latch(state,in);   // the keys held as the select went (the tab's click, Q / E) do nothing here
@@ -970,6 +1043,7 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     // the sortie (Space / START / its button): the mission select, on the HQ and in the room alike
     if(he.sortie)mapAsked=true;
     if(he.pvp)pvpAsked=true;
+    if(he.arm)roomsync::SetRoomArmed(!roomsync::RoomArmed());   // the guest's 准备 (≡ / Space / the button)
     if(he.classChanged)Log("ARMORY the player's class -> %d from the hub",wequip::CurrentClass(0));
     // what this frame wrote (an equip, the class, a drawer's batch committed before the operation below): one step
     if(written){written=false;Observe();FillPresets();}
