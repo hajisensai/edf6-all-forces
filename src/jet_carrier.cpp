@@ -15,30 +15,31 @@
 namespace crew {
 namespace jet {
 namespace {
-// The carrier and its drones (LaunchDrones, Recover): one drone every kLaunchGapMs while the carrier has a
-// target, from kLaunchBelow under it; back after kDroneSortieMs out (or damaged, out of ammo or fuel, no
-// target for kIdleMs, the carrier leaving), docked within kDockDist of the point kDockBelow under it,
-// ready again kRearmMs later. A drone shot down is lost: the carrier has a new one kReplaceMs later.
+// The carrier and its drones (LaunchDrones, Recover): CarrierOf(its role).perLaunch drones every kLaunchGapMs while
+// the carrier has a target, from its bays (BayAt: CarrierSpec::below under it, spread across its span); back after
+// kDroneSortieMs out (or damaged, out of ammo or fuel, no target for kIdleMs, the carrier leaving), docked within
+// CarrierSpec::dock of the point kDockBelow under it, ready again kRearmMs later. A drone shot down is lost: the carrier
+// has a new one kReplaceMs later.
 constexpr ULONGLONG kLaunchGapMs=1500,kRearmMs=10000,kReplaceMs=30000;
-constexpr float kLaunchBelow=25.0f,kDockDist=25.0f;
 // The way back: a drone far off heads for a point kDockBehind behind and kDockUnder under the dock (along
 // the carrier's track), drawn in to the dock itself as it nears (kDockLine metres out), so it comes in
 // from behind and below instead of through the carrier's body.
 constexpr float kDockBehind=80.0f,kDockUnder=25.0f,kDockLine=200.0f;
 // A blast or doll drone's charge (see kBlastTrigger): fired kBlastFireMs, the drone deleted kBlastMs on.
 constexpr ULONGLONG kBlastMs=300,kBlastFireMs=100;
-// The carrier's work (CarrierGoal), instead of hovering still over its anchor:
-//  - its station: over its anchor, moved up to kStationShift toward its target, but kept kStandoff from it
-//    (out of the fight its drones are sent into);
-//  - it circles the station slowly (kCarrierOrbit, kOrbitSpeed, carrots kOrbitLead ahead on the circle; every
-//    other carrier of a flight the other way round), facing its target, or along its way with none;
-//    for kLaunchHoldMs after a launch it slows to kLaunchSpeed (the drone leaves along its track);
-//  - while a drone of its own comes back within kDockHold, it holds still (stops over where it is);
-//  - hit (its HP fallen kEvadeHit of its most since the last sidestep), it sidesteps kEvadeShift across the line
-//    from its target (or its track), the way it was drifting, for kEvadeMs, then not again for kEvadeGapMs.
+// The carrier's work (CarrierGoal), instead of hovering still over its anchor (its numbers its CarrierSpec's):
+//  - its station: over its anchor, moved up to CarrierSpec::shift toward its target, but kept CarrierSpec::standoff
+//    from it (out of the fight its drones are sent into); with no shift, its anchor (the Arsenal Bird keeps its beat);
+//  - it circles the station slowly (CarrierSpec::orbit, orbitSpeed, carrots kOrbitLead ahead on the circle; every
+//    other carrier of a flight the other way round), facing its target, or along its way with none (a carrier that
+//    does not hover always along its way: it flies its circle nose first);
+//  - a hovering one (CarrierSpec::hovers): for kLaunchHoldMs after a launch it slows to kLaunchSpeed (the drone
+//    leaves along its track); while a drone of its own comes back within kDockHold, it holds still (stops over where
+//    it is); hit (its HP fallen kEvadeHit of its most since the last sidestep), it sidesteps kEvadeShift across the
+//    line from its target (or its track), the way it was drifting, for kEvadeMs, then not again for kEvadeGapMs.
 // Withdrawing (damaged, fuel, out of drones) stays the withdrawal's.
-constexpr float kCarrierOrbit=260.0f,kOrbitLead=0.5f,kOrbitSpeed=15.0f,kLaunchSpeed=6.0f;
-constexpr float kStationShift=500.0f,kStandoff=700.0f,kDockHold=300.0f,kEvadeShift=180.0f,kEvadeHit=0.01f;
+constexpr float kOrbitLead=0.5f,kLaunchSpeed=6.0f;
+constexpr float kDockHold=300.0f,kEvadeShift=180.0f,kEvadeHit=0.01f;
 constexpr ULONGLONG kLaunchHoldMs=1200,kEvadeMs=5000,kEvadeGapMs=6000;
 
 // A doll drone carries a hololive Recruiter's doll (docs/decoy-blast-re.md 2): a Decoy object made with
@@ -89,18 +90,19 @@ unsigned char* DollCreate(const wchar_t* sgo,const float* m) noexcept {
     __except(FaultLog("JET doll create",GetExceptionInformation())) { return nullptr; }
 }
 
-// Its station (see kStationShift) at `height`, logged when its target changes.
+// Its station (see CarrierSpec::shift) at `height`, logged when its target changes.
 void CarrierStation(Jet& c,const float* pos,const float* anchor,float height,float* st) noexcept {
     st[0]=anchor[0];st[1]=height;st[2]=anchor[2];
     const float* aim=c.t.aim;
-    if(c.t.target) {
+    const CarrierSpec& spec=CarrierOf(c.role);
+    if(c.t.target && spec.shift>0.0f) {
         float away[3]={anchor[0]-aim[0],0.0f,anchor[2]-aim[2]};
         const float apart=Len(away);
         if(!Normalize(away)) {
             away[0]=pos[0]-aim[0];away[1]=0.0f;away[2]=pos[2]-aim[2];
             if(!Normalize(away)){away[0]=1;away[1]=0;away[2]=0;}
         }
-        const float keep=apart-kStationShift>kStandoff ? apart-kStationShift : kStandoff;   // from the target
+        const float keep=apart-spec.shift>spec.standoff ? apart-spec.shift : spec.standoff;   // from the target
         st[0]=aim[0]+away[0]*keep;st[2]=aim[2]+away[2]*keep;
     }
     if(c.t.target==c.carrier.stationFor)return;
@@ -150,51 +152,65 @@ bool DroneOut(const Jet& c,int i) noexcept {
 // A drone place whose drone is gone (shot down) gets a new one kReplaceMs on.
 void ReplaceLost(Jet& c,ULONGLONG ms) noexcept {
     CarrierState& cs=c.carrier;
-    for(int i=0;i<kCarrierDrones;++i) {
+    for(int i=0;i<CarrierOf(c.role).places;++i) {
         if(cs.transaction[i].pending || cs.dock[i]!=kDroneOut || DroneOut(c,i))continue;
         cs.dock[i]=ms+kReplaceMs;
         Log("JET v=%p carrier: drone %d lost, a new one in %.0f s",c.Vehicle(),i,static_cast<float>(kReplaceMs)*0.001f);
     }
 }
 
-// One drone launched from a ready place (see kCarrierDrones) at `aim` (`target`: what it is sent at, for the log):
-// from kLaunchBelow under the carrier along its heading, faster than it, in its flight. False: no place ready, the
-// table full (FreeSlot says so in the log, at most every few seconds), the game could not make it.
-bool LaunchOne(Jet& c,const float* pos,const float* nose,const float* aim,const void* target,ULONGLONG ms) noexcept {
+// Where drone place `i` of a carrier at `pos` with its nose along `nose` launches from: CarrierSpec::below under it,
+// a hovering carrier's under its middle, the Arsenal Bird's from its bays under its wing (AC7's: the places in pairs,
+// one each side, pair n bayIn + n bayStep out along the span).
+void BayAt(const CarrierSpec& spec,int i,const float* pos,const float* nose,float* from) noexcept {
+    float side[3]={nose[2],0.0f,-nose[0]};
+    if(!Normalize(side)){side[0]=1.0f;side[2]=0.0f;}
+    const float out=spec.bayStep>0.0f ? (i%2 ? 1.0f : -1.0f)*(spec.bayIn+static_cast<float>(i/2)*spec.bayStep) : 0.0f;
+    from[0]=pos[0]+side[0]*out;from[1]=pos[1]-spec.below;from[2]=pos[2]+side[2]*out;
+}
+
+// One drone launched from a ready place (the first from `first` on, of the CarrierSpec::places its kind uses) at
+// `aim` (`target`: what it is sent at, for the log): from its bay (BayAt) along its heading, faster than it, in its
+// flight. The place, or -1: no place ready, the table full (FreeSlot says so in the log, at most every few seconds),
+// the game could not make it.
+int LaunchOne(Jet& c,const float* pos,const float* nose,const float* aim,const void* target,ULONGLONG ms,int first=0) noexcept {
     CarrierState& cs=c.carrier;
-    int i=0;
+    const CarrierSpec& spec=CarrierOf(c.role);
+    int i=first;
     const bool guest=InSession() && !OnlineHostOnly();
-    while(i<kCarrierDrones && (cs.transaction[i].token || DroneOut(c,i) || (!guest && cs.dock[i]>ms)))++i;
+    while(i<spec.places && (cs.transaction[i].token || DroneOut(c,i) || (!guest && cs.dock[i]>ms)))++i;
     int reserved=0;for(const auto& slot:cs.transaction)reserved+=slot.pending ? 1 : 0;
-    if(i==kCarrierDrones || (!guest && (cs.sorties<=reserved || !SlotFree())))return false;
+    if(i>=spec.places || (!guest && (cs.sorties<=reserved || !SlotFree())))return -1;
     cs.launchAt=ms;
-    const float from[3]={pos[0],pos[1]-kLaunchBelow,pos[2]};
+    float from[3];
+    BayAt(spec,i,pos,nose,from);
     float heading[3]={aim[0]-from[0],0.0f,aim[2]-from[2]};
     if(!Normalize(heading)){heading[0]=nose[0];heading[2]=nose[2];}
-    // Its own drones (blast, doll: its body's mark says which) when their body is there this mission, else its gun drone
-    // (its body's mark's: the Arsenal Bird's M101, every other carrier's the drone; online SupportDroneKind::gun, which
-    // every peer makes of the carrier's mark: jet_spawn.cpp GunDroneOf).
-    const Kind& own=KindOf(cs.drones);
-    const Body b=own.weapon==Weapon::charge && Preloaded(own.body) ? own.body : cs.gunDrone;
+    // The one drone its body's mark launches (jet_internal.h CarrierDrone: its blast / doll drones, else its gun drone,
+    // online SupportDroneKind::gun, which every peer makes of the carrier's mark: jet_spawn.cpp GunDroneOf). Not there
+    // this mission (an install without its file): it launches none.
+    const Body b=CarrierDrone(cs.drones,cs.gunDrone);
+    if(!Preloaded(b))return -1;
     if(InSession()) {
         const SupportDroneKind kind=b==Body::blast ? SupportDroneKind::blast : b==Body::doll ? SupportDroneKind::doll : SupportDroneKind::gun;
         const auto token=SubmitCarrierSupportDrone(c.ref,from,heading,aim,kind,static_cast<unsigned>(i));
-        if(!token)return false;
-        if(token==kCarrierDroneRequestQueued)return true; // guest request only: native Session prepare will reserve later
-        if(!ReserveCarrierSupportDrone(c.ref,static_cast<unsigned>(i),token)){ReportSupportFailure(token);return false;}
-        return true; // a slot remains reserved until every peer has prepared and activated the exact body
+        if(!token)return -1;
+        if(token==kCarrierDroneRequestQueued)return i; // guest request only: native Session prepare will reserve later
+        if(!ReserveCarrierSupportDrone(c.ref,static_cast<unsigned>(i),token)){ReportSupportFailure(token);return -1;}
+        return i; // a slot remains reserved until every peer has prepared and activated the exact body
     }
     const Kind& child=KindOf(Row(b).role);
     const float speed=child.flight==FlightModel::rotor ? child.cruise : std::fmax(child.minSpeed,Len(c.m.vel)+20.0f);
     Jet* d=Launch(b,from,heading,aim,Cfg().jetFuelSec,speed,c.Vehicle());
-    if(!d)return false;
+    if(!d)return -1;
     d->drone.mother=c.ref.ctrl;d->drone.carried=true;d->drone.slot=i;
     JoinFlight(*d,c.flight);
     cs.dock[i]=kDroneOut;--cs.sorties;
     if(KindOf(*d).doll)DollMake(IndexOf(*d),d->Vehicle(),Cfg().jetFuelSec);
-    Log("JET v=%p carrier %p launched %s %d at %p",d->Vehicle(),c.Vehicle(),KindOf(*d).name,i,target);
+    Log("JET v=%p carrier %p launched %s %d%s at %p",d->Vehicle(),c.Vehicle(),KindOf(*d).name,i,
+        EscortsMother(*d,c) ? " (its escort)" : "",target);
     Publish(true);
-    return true;
+    return i;
 }
 }  // namespace
 
@@ -241,7 +257,7 @@ Jet* CarrierEntry(const ObjRef& parent,bool create) noexcept {
 }
 bool ReserveCarrierSupportDroneImpl(const ObjRef& parent,unsigned slot,std::uint64_t token) noexcept {
     if(slot>=kCarrierDrones || !token || token==kCarrierDroneRequestQueued)return false;
-    Jet* c=CarrierEntry(parent,true);if(!c)return false;
+    Jet* c=CarrierEntry(parent,true);if(!c || slot>=static_cast<unsigned>(CarrierOf(c->role).places))return false;
     auto& held=c->carrier.transaction[slot];
     if(held.token==token)return true;
     const bool guest=InSession() && !OnlineHostOnly();
@@ -287,14 +303,15 @@ Jet* MotherOf(const Jet& d) noexcept {
 }
 
 // A drone's way back (jetphase::Phase::recover): at the point kDockBelow under its carrier where the carrier will be
-// half a second on, at the carrier's speed plus what the distance adds; true once within kDockDist.
+// half a second on, at the carrier's speed plus what the distance adds; true once within CarrierSpec::dock.
 bool Recover(const Jet& d,const Jet& mother,const float* pos,float* want,float* speed) noexcept {
+    const float dockDist=CarrierOf(mother.role).dock;
     const float* mp=reinterpret_cast<const float*>(mother.Vehicle()+kPosition);
     const float* mv=mother.m.vel;
     const float dock[3]={mp[0]+mv[0]*0.5f,mp[1]-kDockBelow+mv[1]*0.5f,mp[2]+mv[2]*0.5f};
     const float to[3]={dock[0]-pos[0],dock[1]-pos[1],dock[2]-pos[2]};
     const float dist=Len(to),own=Len(mv);
-    if(dist<kDockDist)return true;
+    if(dist<dockDist)return true;
     float track[3]={mv[0],0.0f,mv[2]};
     if(!Normalize(track)){track[0]=0;track[2]=0;}
     const float out=Clamp(dist/kDockLine,0.0f,1.0f);
@@ -314,13 +331,14 @@ void Dock(Jet& d,Jet& mother,ULONGLONG ms) noexcept {
     d.reap=true;d.drone.mother=nullptr;d.drone.carried=false;d.why="docked";
 }
 
-// Where the carrier flies this frame (`goal`, at `height`), what it faces and how fast (see kCarrierOrbit).
+// Where the carrier flies this frame (`goal`, at `height`), what it faces and how fast (see kOrbitLead).
 void CarrierGoal(Jet& c,const Kind& k,const float* pos,const float* anchor,float height,float hp,float hpMax,ULONGLONG ms,
                  float* goal,float* face,float* speed) noexcept {
     float st[3];
     CarrierStation(c,pos,anchor,height,st);
-    const bool coming=DroneDocking(c,pos,ms);
-    const bool evading=CarrierEvade(c,pos,height,hp,hpMax,coming,ms);
+    const CarrierSpec& spec=CarrierOf(c.role);
+    const bool coming=spec.hovers && DroneDocking(c,pos,ms);
+    const bool evading=spec.hovers && CarrierEvade(c,pos,height,hp,hpMax,coming,ms);
     const bool docking=!evading && coming;
     if(docking!=c.carrier.docking) {
         c.carrier.docking=docking;
@@ -334,19 +352,30 @@ void CarrierGoal(Jet& c,const Kind& k,const float* pos,const float* anchor,float
         const float rel[3]={pos[0]-st[0],0.0f,pos[2]-st[2]};
         const float dist=Len(rel),way=c.wing%2 ? 1.0f : -1.0f;
         const float a=(dist>1.0f ? std::atan2(rel[2],rel[0]) : 0.0f)+kOrbitLead*way;
-        goal[0]=st[0]+std::cos(a)*kCarrierOrbit;goal[1]=height;goal[2]=st[2]+std::sin(a)*kCarrierOrbit;
-        *speed=dist>kCarrierOrbit*1.5f ? k.cruise : ms-c.carrier.launchAt<kLaunchHoldMs ? kLaunchSpeed : kOrbitSpeed;
+        goal[0]=st[0]+std::cos(a)*spec.orbit;goal[1]=height;goal[2]=st[2]+std::sin(a)*spec.orbit;
+        *speed=dist>spec.orbit*1.5f ? k.cruise : spec.hovers && ms-c.carrier.launchAt<kLaunchHoldMs ? kLaunchSpeed : spec.orbitSpeed;
     }
-    std::memcpy(face,c.t.target ? c.t.aim : goal,12);
+    std::memcpy(face,c.t.target && spec.hovers ? c.t.aim : goal,12);
 }
 
-// A carrier's launch (see kCarrierDrones): a ready drone every kLaunchGapMs while it has a target, from
-// kLaunchBelow under it along its heading, faster than it, in its flight. With the table full it waits for an
-// entry (FreeSlot says so in the log, at most every few seconds), trying nothing meanwhile.
+// A carrier's launch (see CarrierSpec): CarrierSpec::perLaunch ready drones every kLaunchGapMs while it has a target
+// (the Arsenal Bird's in pairs, AC7's), from its bays along its heading, faster than it, in its flight. With the
+// table full it waits for an entry (FreeSlot says so in the log, at most every few seconds), trying nothing meanwhile.
 void LaunchDrones(Jet& c,const float* pos,const float* nose,ULONGLONG ms) noexcept {
     ReplaceLost(c,ms);
     if(!c.t.target || c.phase==jetphase::Phase::withdraw || c.carrier.sorties<=0 || ms-c.carrier.launchAt<kLaunchGapMs)return;
-    LaunchOne(c,pos,nose,c.t.aim,c.t.target,ms);
+    int next=0;
+    for(int n=0;n<CarrierOf(c.role).perLaunch && c.carrier.sorties>0;++n) {
+        const int at=LaunchOne(c,pos,nose,c.t.aim,c.t.target,ms,next);
+        if(at<0)break;
+        next=at+1;
+    }
+}
+
+// Whether drone `d` is its carrier `mother`'s escort: the Arsenal Bird's odd places (AC7's MQ-101s, half sent at the
+// enemy, half kept round their carrier) work round the carrier instead of where they were sent (jet.cpp JetFrame).
+bool EscortsMother(const Jet& d,const Jet& mother) noexcept {
+    return CarrierOf(mother.role).escorts && d.drone.slot>=0 && d.drone.slot%2==1;
 }
 
 // The player flying carrier `v` sends a drone at `at` (playerjet_board.inc), at most one every kLaunchGapMs: its drones
@@ -362,7 +391,7 @@ bool PlayerLaunchDrone(unsigned char* v,const float* at,ULONGLONG ms) noexcept {
         std::memcpy(c->carrier.order,at,12);c->carrier.ordered=true;
         for(auto& d:jets)if(d.ref && d.drone.mother==c->ref.ctrl)d.t.target=nullptr;
     } // online order changes commit with the authenticated child transaction, not a local key press
-    return LaunchOne(*c,pos,m+8,at,nullptr,ms);
+    return LaunchOne(*c,pos,m+8,at,nullptr,ms)>=0;
 }
 
 // Its drones out called back to it (jetphase::Phase::recover: Recover, Dock); how many.
@@ -389,7 +418,7 @@ bool CarrierSupportSlotAvailableImpl(const ObjRef& parent,unsigned slot) noexcep
     if(!Alive(parent) || !ReadNativeObjectId(static_cast<const unsigned char*>(parent.obj),id))return false;
     Jet* c=CarrierEntry(parent,true);if(!c)return false;
     int reserved=0;for(const auto& item:c->carrier.transaction)reserved+=item.pending ? 1 : 0;
-    return !c->carrier.transaction[slot].token && c->carrier.dock[slot]<=GameMs() &&
+    return slot<static_cast<unsigned>(CarrierOf(c->role).places) && !c->carrier.transaction[slot].token && c->carrier.dock[slot]<=GameMs() &&
         c->carrier.sorties>reserved && !DroneOut(*c,static_cast<int>(slot));
 }
 

@@ -517,10 +517,10 @@ int main() {
     airSortie=static_cast<int>(SortiePass::gunRun);
     airJet=static_cast<int>(JetRole::strike);airHeli=-1;
     check(SupportCallTab(0)==SupportTab::sortie,"ordinary fixed-wing sorties are in the sortie tab");
-    airSortie=static_cast<int>(SortiePass::missileRain);
-    airJet=static_cast<int>(JetRole::salvo);
+    airSortie=static_cast<int>(SortiePass::missilePass);
+    airJet=static_cast<int>(JetRole::multirole);
     check(SupportCallTab(0)==SupportTab::sortie && SupportCallIcon(0)==SupportIcon::jet,
-          "the Arsenal Bird's sortie is an aircraft in the one sortie tab (no separate air tab)");
+          "a missile pass is an aircraft in the one sortie tab (no separate air tab)");
     airSortie=0;airJet=static_cast<int>(JetRole::arsenalCarrier);
     check(SupportCallTab(0)==SupportTab::sortie && SupportCallIcon(0)==SupportIcon::carrier,
           "the Arsenal Bird's drone mode is a carrier (its M101s off its belly)");

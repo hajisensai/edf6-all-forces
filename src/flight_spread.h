@@ -53,7 +53,7 @@ inline float LaneUnits(const Place& p) noexcept {
 // m between neighbouring lanes, by the pass (its stores' swath: a gun run strafes, a missile pass picks its own targets).
 constexpr float kLaneGun=90.0f,kLaneMissile=120.0f,kLaneOther=100.0f;
 constexpr float kBreakStep=0.26f;   // rad a lane its way out turns from the line (15 deg)
-constexpr int kPassGunRun=1,kPassMissilePass=2,kPassGunshipLap=4;   // jet.h SortiePass's values
+constexpr int kPassGunRun=1,kPassMissilePass=2,kPassGunshipLap=3;   // jet.h SortiePass's values
 inline float LaneGap(int pass) noexcept {
     return pass==kPassGunRun ? kLaneGun : pass==kPassMissilePass ? kLaneMissile : kLaneOther;
 }

@@ -212,8 +212,8 @@ def write(root: str, folder: str, name: str) -> dict:
 
 def source_text(entries: dict) -> str:
     a, m = entries['arsenal_bird'], entries['m101']
-    return f"""Arsenal Bird and M101 models used by EDF6VehicleCrew (free mod): the 武库鸟 support calls (missile mode: the
-salvo sortie; drone mode: the carrier launching M101 drones).
+    return f"""Arsenal Bird and M101 models used by EDF6VehicleCrew (free mod): the 武库鸟 support call (the carrier
+launching M101 drones).
 
 Source: "{TITLE}", the community mod archive {ARCHIVE_NAME} (its ~AIAS_Base_P.pak: Unreal 4.18 meshes and textures,
   the Arsenal Bird airframe and the M101 drone w_wuav_m101_arsb), unpacked to OBJ + PNG; the design is Bandai Namco's

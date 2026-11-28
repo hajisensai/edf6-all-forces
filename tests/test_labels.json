@@ -1141,7 +1141,6 @@
   "commander_logic": {
    "labels": [
     "plugin-air",
-    "plugin-core",
     "plugin-native",
     "plugin-support"
    ],
@@ -4482,18 +4481,6 @@
    ],
    "scripts": []
   },
-  "jet_rain_pass": {
-   "labels": [
-    "plugin-air",
-    "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-support"
-   ],
-   "scripts": []
-  },
   "jet_strike_room": {
    "labels": [
     "plugin-air",
@@ -5564,7 +5551,6 @@
   "npc_tier": {
    "labels": [
     "plugin-air",
-    "plugin-core",
     "plugin-native",
     "plugin-support",
     "test-data"

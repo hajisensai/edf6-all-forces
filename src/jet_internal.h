@@ -70,8 +70,8 @@ constexpr unsigned kPlacedFlight=1;    // the jets a mission places (see jet_hoo
 // it first flew). The stock bombers fly 3 m a frame (180 m/s): the strike jet attacks at that, the fighter
 // is faster and pulls harder. Every distance of an attack scales with the turn radius v^2/(n g).
 enum class Role { strike, fighter, interceptor, multirole, carrier, drone, blast, doll, gunship, primer, centipede,
-                  dragonfly };
-constexpr int kRoleCount=12;
+                  dragonfly, arsenal };
+constexpr int kRoleCount=13;
 // What a role goes for first: ground or flying targets (the other only with none of its own), or either.
 enum class Prefer { ground, air, any };
 // How it flies: a wing (JetSteer: lift along its up, it banks to turn) or a rotor craft (Hover: it goes
@@ -109,8 +109,8 @@ enum class Body { strike, fighter, bomber401, bomber501_2, interceptor, multirol
                   gunship, blastCarrier, dollCarrier, enemyFighter, primerFighter, centipede, dragonfly, heliMedic,
                   heliTransport, transportPlane, dnFighter, dnDefender, dnBomber, dnInterceptor, xmFighter, xmAttack,
                   xmHeavyAttack, xmBomber, supStrike, supFighter, supInterceptor, supMultirole, c130Gunship, supCarrier,
-                  supBlastCarrier, supDollCarrier, salvoInterceptor, arsenalCarrier, m101Drone };
-constexpr int kBodyCount=41;
+                  supBlastCarrier, supDollCarrier, arsenalCarrier, m101Drone };
+constexpr int kBodyCount=40;
 struct BodyRow {
     Body body;
     const wchar_t* sgo;
@@ -210,15 +210,14 @@ inline constexpr BodyRow kBodies[kBodyCount]={
      Role::blast,"supBlastCarrier"},
     {Body::supDollCarrier,L"app:/object/edf6vc_helicarrier_doll.sgo",L"EDF6VC_HELICARRIER_DOLL.SGO",7069.0f,Role::carrier,
      Role::doll,"supDollCarrier"},
-    {Body::salvoInterceptor,L"app:/object/edf6vc_jet_salvo_interceptor.sgo",L"EDF6VC_JET_SALVO_INTERCEPTOR.SGO",
-     7070.0f,Role::interceptor,Role::drone,"salvoInterceptor"},
-    // The Arsenal Bird's drone mode (the maintainer, 2026-11-28: 「一个是无人机模式，一个是全是导弹的模式」; its missile mode is
-    // Body::salvoInterceptor in the same model): the support carrier's arms, durability and AI under a mark of its own,
-    // launching the M101s under its wing instead of the gun drone (pylib/vcobjects.py ARSENAL_CARRIER_JET, M101_JET;
+    // The Arsenal Bird (the maintainer, 2026-11-28: 「合并，删出击…照原版实现」, docs/feedback-2026-11-28-arsenal-bird.md):
+    // a carrier of its own kind (Role::arsenal: AC7's, slow and high, never hovering, its drones in pairs from the bays under
+    // its wing, half of them its escort: kArsenalCarrier) firing its own vertical-launch missiles from over its wing as it
+    // goes (pylib/vcobjects.py ARSENAL_CARRIER_JET: jet.cpp Arm), launching the M101s instead of the gun drone (M101_JET;
     // tools/make_jets.py salvo_files). It has no lift fans: Thrusters finds none and leaves it be. Only with the model pack
     // installed (pylib/salvo_model.py): without, neither is there.
     {Body::arsenalCarrier,L"app:/object/edf6vc_jet_arsenal_carrier.sgo",L"EDF6VC_JET_ARSENAL_CARRIER.SGO",7071.0f,
-     Role::carrier,Role::drone,"arsenalCarrier",false,false,Body::m101Drone},
+     Role::arsenal,Role::drone,"arsenalCarrier",false,false,Body::m101Drone},
     {Body::m101Drone,L"app:/object/edf6vc_jet_m101.sgo",L"EDF6VC_JET_M101.SGO",7072.0f,Role::drone,Role::drone,"m101Drone"},
 };
 constexpr bool BodiesInOrder() noexcept {
@@ -319,6 +318,12 @@ inline constexpr Kind kKinds[kRoleCount]={
      2.0f,1.6f, 45.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 1500.0f, 0.0f,1.0f, 0.0f,false,Body::centipede},
     {Role::dragonfly,"dragonfly",Prefer::air,FlightModel::rotor,Weapon::primer,Pose::none,&kRotorLean, 85.0f,95.0f,0.0f, 45.0f,45.0f,
      6.0f,4.0f, 60.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 0.0f,0.0f, 1500.0f, 0.0f,1.0f, 0.0f,false,Body::dragonfly},
+    // The Arsenal Bird (Body::arsenalCarrier, 200 m across): AC7's flies slow and high on its beat and never hovers (its
+    // CarrierSpec flies it on round its circle, nose first), powered from the ground (microwaves): 15 times the fuel, the
+    // mission long. Its own missiles (its VLS: pylib/vcobjects.py STORES['VLS']) from missileRange in; its drones reach
+    // the rest (range).
+    {Role::arsenal,"arsenal",Prefer::any,FlightModel::rotor,Weapon::drones,Pose::thrusters,&kCarrierLean, 45.0f,45.0f,25.0f, 4.0f,4.0f,
+     1.0f,0.25f, 300.0f, 0.0f,0.0f,0.0f, 0.0f,0.0f, 450.0f,80.0f, 0.0f,0.0f, 2200.0f, 3000.0f,15.0f, 0.0f,false,Body::arsenalCarrier},
 };
 constexpr bool KindsInOrder() noexcept {
     for(int i=0;i<kRoleCount;++i) {
@@ -331,17 +336,30 @@ constexpr bool KindsInOrder() noexcept {
 }
 static_assert(KindsInOrder(),"kKinds is indexed by Role, each row's body is of its role, rotor craft lean, charges trigger and blast");
 constexpr const Kind& KindOf(Role r) noexcept { return kKinds[static_cast<int>(r)]; }
+// The one drone body a carrier launches: its own charge drones (blast, doll) when its mark names them, else its gun
+// drone (BodyRow::gunDrone: the Arsenal Bird's M101, every other carrier's the drone). Launch (jet_carrier.cpp
+// LaunchOne), the mission's preload (jet_spawn.cpp AddSupportAircraftItems) and the readiness checks all take this
+// one body: a carrier whose drone is not there this mission launches none, it does not swap in another.
+constexpr Body CarrierDrone(Role drones,Body gunDrone) noexcept {
+    return KindOf(drones).weapon==Weapon::charge ? KindOf(drones).body : gunDrone;
+}
+constexpr Body CarrierDrone(const BodyRow& r) noexcept { return CarrierDrone(r.drones,r.gunDrone); }
+static_assert(CarrierDrone(Row(Body::carrier))==Body::drone && CarrierDrone(Row(Body::supCarrier))==Body::drone &&
+              CarrierDrone(Row(Body::blastCarrier))==Body::blast && CarrierDrone(Row(Body::supBlastCarrier))==Body::blast &&
+              CarrierDrone(Row(Body::dollCarrier))==Body::doll && CarrierDrone(Row(Body::supDollCarrier))==Body::doll &&
+              CarrierDrone(Row(Body::arsenalCarrier))==Body::m101Drone,
+              "each carrier launches one drone body (preload_set_logic.h kReach's carrier rows say the same)");
 
 // The roles a launch asks for (jet.h JetRole) and the body each flies in. The blast and doll carriers are
 // carriers whose own bodies' marks name their drones. The support deployment's strike jet, fighter, interceptor and
 // multirole fly their kinds' Dreadnought-model bodies, its carriers the Helicarrier ones and its gunship the AC-130; the
-// Arsenal Bird's two modes its salvo and its M101 carrier, one model
+// Arsenal Bird's M101 carrier, in a model of its own
 // (Body::sup*, Body::c130Gunship; the plain bodies stay the player's parked / requested twins' and the test range's).
 struct LaunchRow { JetRole as; Body body; };
 inline constexpr LaunchRow kLaunchRows[]={
     {JetRole::strike,Body::supStrike},{JetRole::fighter,Body::supFighter},{JetRole::interceptor,Body::supInterceptor},
     {JetRole::multirole,Body::supMultirole},{JetRole::carrier,Body::supCarrier},{JetRole::blastCarrier,Body::supBlastCarrier},
-    {JetRole::dollCarrier,Body::supDollCarrier},{JetRole::gunship,Body::c130Gunship},{JetRole::salvo,Body::salvoInterceptor},
+    {JetRole::dollCarrier,Body::supDollCarrier},{JetRole::gunship,Body::c130Gunship},
     {JetRole::arsenalCarrier,Body::arsenalCarrier},
 };
 constexpr int kLaunchCount=static_cast<int>(sizeof(kLaunchRows)/sizeof(kLaunchRows[0]));
@@ -369,12 +387,32 @@ struct Surfaces {
     bool fresh,written,logged;    // fresh: the first pose snaps to the angle wanted
 };
 
-// The carrier and its drones (LaunchDrones, Recover): see jet_carrier.cpp.
-constexpr int kCarrierDrones=6;
+// The carrier and its drones (LaunchDrones, Recover): see jet_carrier.cpp. Every carrier has kCarrierDrones places;
+// its kind's CarrierSpec says how many it uses.
+constexpr int kCarrierDrones=12;
 constexpr ULONGLONG kDroneOut=~0ull;
-// A carrier's ammo: this many drone launches. With none left and every drone back (docked or lost) it
-// withdraws "out of drones", as a jet out of ammo does.
+// A carrier's ammo: this many drone launches (a hovering carrier's; CarrierSpec::sorties). With none left and every
+// drone back (docked or lost) it withdraws "out of drones", as a jet out of ammo does.
 constexpr int kCarrierSorties=18;
+// A carrier's drones and flight, by its kind (CarrierOf): `places` drones out at once (places 0..places-1), `sorties`
+// launches, `perLaunch` leaving together; its bays `below` m under it, a pair each side of it from `bayIn` m out along
+// its span, each pair `bayStep` further (0: all under its middle); its drones docked within `dock` m; its orbit (radius,
+// m/s) round its station, which `shift` m toward its target but `standoff` m off it (0: its anchor); whether it hovers
+// (holds still for a drone docking, sidesteps hits, slows to launch, faces its target) and whether its odd places
+// escort it (jet_carrier.cpp EscortsMother).
+struct CarrierSpec {
+    int places,sorties,perLaunch;
+    float below,bayIn,bayStep,dock,orbit,orbitSpeed,shift,standoff;
+    bool hovers,escorts;
+};
+inline constexpr CarrierSpec kHoverCarrier{6,kCarrierSorties,1, 25.0f,0.0f,0.0f,25.0f, 260.0f,15.0f, 500.0f,700.0f, true,false};
+// The Arsenal Bird (Role::arsenal, 200 m across): AC7's MQ-101s in their dozens from bays all along under its wing,
+// launched in pairs, half kept round it; it flies its beat (no shift) wide and slow, never stopping.
+inline constexpr CarrierSpec kArsenalCarrier{12,80,2, 8.0f,15.0f,15.0f,30.0f, 600.0f,25.0f, 0.0f,0.0f, false,true};
+constexpr const CarrierSpec& CarrierOf(Role r) noexcept { return r==Role::arsenal ? kArsenalCarrier : kHoverCarrier; }
+static_assert(kHoverCarrier.places<=kCarrierDrones && kArsenalCarrier.places<=kCarrierDrones && kArsenalCarrier.places%2==0 &&
+              kArsenalCarrier.bayIn+static_cast<float>(kArsenalCarrier.places/2-1)*kArsenalCarrier.bayStep<100.0f,
+              "a carrier's places fit its table; the Arsenal Bird's bays in pairs, under its 200 m wing");
 
 // The flight a wing flies (JetSteer, Guard, Sense): what the physics stage writes, and what it learned.
 struct Motion {
@@ -569,7 +607,7 @@ struct Jet {
     Prefer loadPrefer;       // LoadoutPrefer of its stores
     const char* why;         // why it withdrew
     ULONGLONG emptyFrame;    // the game frame its rider was put off for the reap (JetReap: the delete waits for it), 0 none
-    bool launched;           // made by JetLaunch: anchor is its strike point
+    bool launched;           // made at run time (jet_spawn.cpp: a call's, a drone): anchor is its strike point
     bool crewless=false;     // its body's BodyRow::crewless (NewEntry)
     bool liftFans=false;     // its body is the support's Helicarrier (LiftFanJet, NewEntry): its thrusters reach as
                              // nacelle_reach.h kHelicarrier, not the V508's pods (jet_flight.cpp Thrusters)
@@ -860,6 +898,8 @@ void Attack(Jet& j,const Arms& arms,const float* pos,const float* nose,const flo
 bool WeaponsFree(const Jet& j) noexcept;
 void Fire(Jet& j,unsigned char* v,const float* pos,const float* nose,const float* lead,bool gunsOk,bool missileOk,const Arms& a,
           ULONGLONG ms) noexcept;
+// A carrier's own missiles (the Arsenal Bird's VLS, Kind::missileRange > 0): see jet_combat.cpp.
+void VlsFire(Jet& j,const Kind& k,const float* pos,const Arms& a,ULONGLONG ms) noexcept;
 
 // --- jet_sortie.cpp ---
 // A sortie's start (ActivateSupportAircraft): its pass at `mark`, its line the lane of its `place` in its flight
@@ -876,7 +916,6 @@ bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const
 // Its bombs (the carpet's, the hit and run's), after the fire step.
 void SortieFire(Jet& j,const unsigned char* v,const float* pos,const Arms& arms,ULONGLONG ms) noexcept;
 bool SortieStruck(const Jet& j,const void* object) noexcept;      // a target one of its missiles went at already
-bool SortieStoreFlyer(const Jet& j,bool flyer) noexcept;          // PickStore's: the missile rain's air-to-air stores
 ULONGLONG SortieLockMs(const Jet& j,ULONGLONG stock) noexcept;    // Fire's lock hold and missile gap for a sortie's pass
 ULONGLONG SortieMissileGapMs(const Jet& j,ULONGLONG stock) noexcept;
 void JetLog(const Jet& j,const unsigned char* v,const float* pos,const Arms& a,float speed,float clear,ULONGLONG ms) noexcept;
@@ -891,6 +930,8 @@ constexpr float kDockBelow=15.0f;
 constexpr float kTriggerHeld=4.0f;
 constexpr ULONGLONG kDroneSortieMs=30000,kIdleMs=4000,kKamikazeSortieMs=90000;
 Jet* MotherOf(const Jet& d) noexcept;
+// Whether drone `d` keeps round its carrier `mother` instead of where it was sent (CarrierSpec::escorts: its odd places).
+bool EscortsMother(const Jet& d,const Jet& mother) noexcept;
 bool Recover(const Jet& d,const Jet& mother,const float* pos,float* want,float* speed) noexcept;
 void Dock(Jet& d,Jet& mother,ULONGLONG ms) noexcept;
 void CarrierGoal(Jet& c,const Kind& k,const float* pos,const float* anchor,float height,float hp,float hpMax,ULONGLONG ms,

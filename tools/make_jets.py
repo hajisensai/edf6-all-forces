@@ -80,7 +80,6 @@ FILES: dict[str, str] = {
     # kBodies), so a carrier is what its mark says however its entry was made.
     'EDF6VC_JET_BLAST_CARRIER.SGO': 'edf6tr_jet_blast_carrier_mission',
     'EDF6VC_JET_DOLL_CARRIER.SGO': 'edf6tr_jet_doll_carrier_mission',
-    vc.SALVO_OBJECT: vc.SALVO_JET,
     # The Arsenal Bird's drone mode and the M101 it launches (src/jet_internal.h Body::arsenalCarrier, Body::m101Drone).
     vc.ARSENAL_CARRIER_OBJECT: vc.ARSENAL_CARRIER_JET,
     vc.M101_OBJECT: vc.M101_JET,
@@ -412,8 +411,8 @@ def bomber_sgo(game: vc.Game, name: str) -> bytes:
 def salvo_files(game, out: dict[str, bytes]) -> set[str]:  # noqa: ANN001 - rootcpk.Game
     """The Arsenal Bird and its M101 (pylib/salvo_model.py, made from the model pack's folder) and their collision,
     measured off them as built (pylib/aircraft_collision.py SALVO_FILES), into `out`; the files of FILES not to write:
-    without the model folder their SGOs (those calls then do not deploy: src/jet_internal.h Body::salvoInterceptor's,
-    Body::arsenalCarrier's and Body::m101Drone's SGOs are not there)."""
+    without the model folder their SGOs (those calls then do not deploy: src/jet_internal.h Body::arsenalCarrier's
+    and Body::m101Drone's SGOs are not there)."""
     import aircraft_collision
     import salvo_model
     if salvo_model.model_dir() is None:
@@ -422,7 +421,7 @@ def salvo_files(game, out: dict[str, bytes]) -> set[str]:  # noqa: ANN001 - root
                  f'The Arsenal Bird model was not found ({salvo_model.MODEL_SUBDIR}/{salvo_model.MANIFEST}; the '
                  'environment variable EDF6VC_MODELS can name the model folder): the Arsenal Bird calls will not '
                  'deploy. Put the model pack in place and install again.'))
-        return {vc.SALVO_OBJECT, vc.ARSENAL_CARRIER_OBJECT, vc.M101_OBJECT}
+        return {vc.ARSENAL_CARRIER_OBJECT, vc.M101_OBJECT}
     for file, name in jet_models.SALVO_MODEL_NAMES.items():
         arc, _info, md = salvo_model.build_archive(game, name)
         out[f'OBJECT/{file}'] = arc

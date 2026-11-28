@@ -138,7 +138,7 @@ def mark_bits(call: 'Call') -> int:
 # The sorties' passes: src/jet.h SortiePass after its `none` (1 + the index here; tools/gen_calls.py writes the enum,
 # src/sortie_pass.inc).
 # 2026-11-27: the carpet, the hit and run and the missile hunter went with their calls (Call.retired).
-SORTIE_PASSES = ('gunRun', 'missilePass', 'missileRain', 'gunshipLap', 'heliStrafe', 'heliCircle')
+SORTIE_PASSES = ('gunRun', 'missilePass', 'gunshipLap', 'heliStrafe', 'heliCircle')
 # The barrage kinds: src/barrage_plan.h Kind and kKindNames in this order (tools/gen_calls.py writes them,
 # src/barrage_kind.inc).
 BARRAGE_KINDS = ('katyusha', 'guided', 'thermobaric', 'cluster', 'creeping', 'mrsi', 'heavy', 'cruise', 'ballistic')
@@ -328,7 +328,7 @@ CALLS: tuple[Call, ...] = (
     Call('EDF6VC_CALL_SORTIE_POPUP', 7807, 'sortie_popup', False, 1, 1500, 0.8, 'jets', 'hit and run', 150, 'strike',
          retired='2026-11-27'),
     Call('EDF6VC_CALL_SORTIE_MISSILE_RAIN', 7808, 'sortie_missile_rain', False, 1, 2400, 1.3, 'jets', 'missile rain', 150,
-         'salvo', sortie='missileRain'),
+         'strike', retired='2026-11-28'),
     Call('EDF6VC_CALL_SORTIE_HAMMER', 7809, 'sortie_hammer', False, 2, 3200, 1.5, 'helis', 'hammer and anvil', 150,
          body='eros506', retired='2026-11-27'),
     Call('EDF6VC_CALL_SORTIE_WOLFPACK', 7810, 'sortie_wolfpack', False, 4, 2400, 1.2, 'jets', 'wolf pack', 150, 'fighter',
@@ -352,8 +352,8 @@ CALLS: tuple[Call, ...] = (
     # Appended 2026-11-28 (the user: 「天顶飞机换成这个。名字可以改一下，这个底下是无人机。一个是无人机模式，一个是全是导弹
     # 的模式。」, docs/feedback-2026-11-28-arsenal-bird.md): the Arsenal Bird's drone mode, its carrier (src/jet_internal.h
     # Body::arsenalCarrier, mark 7071) hovering over the point / with the caller and launching M101s (Body::m101Drone) from
-    # under its belly as the Helicarrier launches its gun drones; its missile mode is EDF6VC_CALL_SORTIE_MISSILE_RAIN's
-    # sortie, the same airframe's 「·出击」 (_catalog: one row, 守点 / 跟随 / 出击).
+    # under its belly as the Helicarrier launches its gun drones (one row, 守点 / 跟随; 2026-11-28: its missile sortie
+    # EDF6VC_CALL_SORTIE_MISSILE_RAIN was cut, the carrier fires its own missiles).
     Call('EDF6VC_CALL_ARSENAL_BIRD', 7122, 'arsenal_bird', False, 1, 3400, 2.0, 'jets', 'Arsenal Bird drones (guard)', 600,
          'arsenalCarrier'),
     Call('EDF6VC_CALL_ARSENAL_BIRD_F', 7123, 'arsenal_bird', True, 1, 3900, 2.2, 'jets', 'Arsenal Bird drones (follow)', 600,

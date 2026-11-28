@@ -858,7 +858,7 @@ void MapScene(const std::wstring& dir,const wchar_t* name,float height,float pit
         {L"民用轻卡·有人",SupportIcon::truck},{L"民用轻卡·空车交付",SupportIcon::truck},
         // The Arsenal Bird (2026-11-28: its drone mode's 守点 / 跟随 and its missile sortie on one row) and the strikes
         // (2026-10-26: every support on the bar).
-        {L"武库鸟·守点",SupportIcon::carrier},{L"武库鸟·跟随",SupportIcon::carrier},{L"武库鸟·出击",SupportIcon::jet},
+        {L"武库鸟·守点",SupportIcon::carrier},{L"武库鸟·跟随",SupportIcon::carrier},
         {L"火箭齐射",SupportIcon::barrage},{L"精确制导火箭",SupportIcon::barrage},{L"温压齐射",SupportIcon::barrage},
         {L"子母火箭",SupportIcon::barrage},{L"徐进弹幕",SupportIcon::barrage},{L"同时弹着射击",SupportIcon::barrage},
         {L"重型臼炮",SupportIcon::barrage},{L"巡航导弹",SupportIcon::barrage},{L"弹道导弹",SupportIcon::barrage},

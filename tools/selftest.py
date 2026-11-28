@@ -1599,7 +1599,7 @@ def store_looks() -> None:
         if kind(name) == 'SALVO':
             cp = got['Ammo_CustomParameter']
             assert got['AmmoClass'] == 'MissileBullet02' and len(cp) == 17 and cp[12][0] == 1
-            assert got['AmmoCount'] == got['FireBurstCount'] == vc.SALVO_ROUNDS and got['FireCount'] == 1
+            assert got['FireBurstCount'] == vc.SALVO_ROUNDS and got['AmmoCount'] == vc.ARSENAL_VLS_ROUNDS and got['FireCount'] == 1
             assert got['FireBurstInterval'] == vc.SALVO_VOLLEY_GAP
             assert cp[15][2] == vc.SALVO_CHILDREN and cp[15][4] == 'MissileBullet01'
             near = lambda a, b: all(abs(x - y) < 1e-5 for x, y in zip(a, b, strict=True))  # noqa: E731
@@ -2171,25 +2171,14 @@ def sortie_copies_agree() -> None:
     # The salvo (pylib/vcobjects.py SALVO_*, docs/missile-re.md §MissileBullet02): locks about 80 deg off the nose and the
     # AI fires inside it; a carrier never falls behind its launcher (own speed against the inherited velocity's x0.9 a
     # frame once lit) and hands its own speed at the split to its children; the C++ copies agree.
-    import math
     salvo = vc.STORES['SALVO'].weapon
     assert salvo.lock_cone == vc.SALVO_LOCK_CONE >= 1.2, salvo.lock_cone
-    # Its fire cone the lock's own (the player, 2026-11-27: 「这个天顶根本没开火」; flown level its target sits atan(h / d)
-    # off the nose, past the old 0.8 rad all its hold; tools/sortie_check.cpp RainTriggerCheck / RainLog).
-    assert srcscan.takes(plan, 'kRainFireCone', 'pyconst::kSalvoLockCone')   # the value: src/py_consts.inc (tools/gen_py_consts.py --check)
-    rain = float(re.search(r'kRainSpeed=([0-9.]+)f;', plan).group(1)) / 60.0
-    lit = vc.SALVO_DROP[1] ** vc.SALVO_DROP[0]   # what is left of the launcher's speed when it lights
-    for n in range(1, int(vc.SALVO_SPLIT_AFTER) + 1):
-        own = min(vc.SALVO_EJECT + vc.SALVO_ACCEL * n, vc.SALVO_TOP)
-        assert own * math.cos(vc.SALVO_FAN) >= rain * (1.0 - lit * 0.9 ** n), (n, own)   # along the nose at the fan's edge
     at_split = vc.SALVO_EJECT + vc.SALVO_ACCEL * vc.SALVO_SPLIT_AFTER
     assert abs(at_split * 60.0 - vc.SALVO_CHILD_SPEED * 60.0) < 30.0 and at_split <= vc.SALVO_TOP, at_split
     assert vc.SALVO_CHILD_SPEED < vc.SALVO_CHILD_TOP, 'the children still accelerate'
-    assert srcscan.takes(plan, 'kRainRoundSpeed', 'pyconst::kSalvoChildSpeed'), 'HoldFire flies the children'   # the value: src/py_consts.inc (tools/gen_py_consts.py --check)
-    assert srcscan.has(combat, '!(salvo ? sortie::RainTrigger(pos,nose,level,t.aim) : off<=kMissileCone))t.lockAt=0;')
     # The glow declaration's mark and the classes' first free indices agree with the plugin's reader (gpufx_glow.h).
     glow = src('src/gpufx/gpufx_glow.h')
-    assert srcscan.takes(glow, 'kMark', 'pyconst::kGlowMark') and vc.GLOW_MARK not in (vc.MISSILE_MARK, vc.SALVO_MARK)
+    assert srcscan.takes(glow, 'kMark', 'pyconst::kGlowMark') and vc.GLOW_MARK != vc.MISSILE_MARK
     kinds = {'MissileBullet01': '0x17A1C10u', 'MissileBullet02': '0x17A1E28u'}
     assert set(kinds) == set(vc.GLOW_FIRST_FREE)
     assert 'constexpr Kind kKinds[]={' + ','.join(f'{{{kinds[k]},{vc.GLOW_FIRST_FREE[k]}}}' for k in kinds) + '};' in glow
@@ -2213,19 +2202,6 @@ def sortie_copies_agree() -> None:
         except ValueError:
             continue
         raise AssertionError(f'declare_glow took {bad}')
-    assert srcscan.has(combat, 'salvo ? sortie::kRainRoundSpeed : ') and 'salvo ? 0.0f : ' in combat
-    # The rain's hold (the user, 2026-11-26: 「不需要一进场就发射其实，可以稍微等一会」; tools/sortie_check.cpp RainHold):
-    # over the target area with the nose settled for 2-3 s before it opens fire, the trigger gated on it.
-    hold = int(re.search(r'constexpr unsigned long long kRainHoldMs=(\d+);', plan).group(1))
-    assert 2000 <= hold <= 3000, hold
-    assert 'constexpr float kRainOpen=' in plan and srcscan.has(plan, 'inline bool RainHoldStep(')
-    sortie_cpp = src('src/jet_sortie.cpp')
-    assert srcscan.has(sortie_cpp, 'sortie::RainHoldStep(s.phase,s.phaseAt,dist,noseOff,sortie::RainSteep(pos,j.t.aim,mark),ms)')
-    assert srcscan.has(sortie_cpp, '*missileOk=open && arms.missileRange>0.0f;') and 'missile rain: open fire' in sortie_cpp
-    # Level, not diving at a ground target (the player, 2026-11-27: 「一堆导弹全炸地上了」; tools/sortie_check.cpp
-    # RainClearance): the nose from sortie::RainWant, no NoseOn in the rain.
-    rain = sortie_cpp[sortie_cpp.index('case SortiePass::missileRain:'):sortie_cpp.index('case SortiePass::gunshipLap:')]
-    assert srcscan.has(rain, 'sortie::RainWant(level,pos,j.t.aim,want);') and 'NoseOn(' not in srcscan.masked(rain)
     # The salvo's volleys (src/salvo_volley.h, src/lockon.cpp ShotHook; the user, 2026-11-26: 「每帧只能出一发 什么垃圾设定，
     # 改」): its constants the store's, both shot calls patched, one lock enough, the old repeat-lock queue gone.
     volley = src('src/salvo_volley.h')
@@ -2237,7 +2213,7 @@ def sortie_copies_agree() -> None:
     assert vc.STORES['SALVO'].weapon.burst_gap == vc.SALVO_VOLLEY_GAP
     lockon = src('src/lockon.cpp')
     assert srcscan.has(lockon, 'const bool volleyOk=HookVolleys();') and 'kStartShot=0x690C7B' in lockon and 'kBurstShot=0x6940DF' in lockon
-    assert 'kRepeatLock' not in lockon and srcscan.has(plan, 'locked>0; }') and srcscan.has(plan, 'kRainBurstMs=2000;')
+    assert 'kRepeatLock' not in lockon
     cmake = src('CMakeLists.txt')
     assert 'src/jet_sortie.cpp' in cmake and 'add_executable(sortie_check EXCLUDE_FROM_ALL tools/sortie_check.cpp)' in cmake
     assert ' sortie_check ' in cmake
@@ -2975,10 +2951,9 @@ def every_npc_aircraft_boardable() -> None:
         r'\{Body::(\w+), ?L"[^"]*", ?L"[^"]*", ?(\d+)\.0f,[^}]*?"(\w+)"((?:, ?(?:true|false))*)(?:, ?Body::\w+)?\}', flat)]
     # Every row read (a row wrapped before its mark, or with its gun drone, had been skipped unseen: the salvo's).
     assert len(rows) == flat.count('{Body::') >= 15, f'src/jet_internal.h kBodies: read {len(rows)} rows'
-    # Left out on purpose: the Arsenal Bird's missile mode (the salvo interceptor) makes one pass and leaves the map: it
-    # never stays for the player to board. Its drone mode (arsenalCarrier) and its M101s are boarded as the Helicarriers
-    # and the gun drone are (2026-11-28).
-    unboarded = {'salvoInterceptor'}
+    # Left out on purpose: none now (the Arsenal Bird's carrier and its M101s are boarded as the Helicarriers and the gun
+    # drone are, 2026-11-28).
+    unboarded: set[str] = set()
     boardable = set(re.findall(r'\{Body::(\w+),Airframe::', src('src/playerjet_kinds.h')))
     # A body that is another row's airframe under the same mark is boarded as that row: playerjet_kinds.inc BoardRowOf
     # finds the row by the mark, a strike-mark jet then by its model's bones, so a row of its own could never be found.
@@ -7782,7 +7757,7 @@ def soft_edge_wired() -> None:
     assert 'j.m.arriving=!airbound::Inside(own,pos);' in soft_edge and 'airbound::Arrive(own,j.m.arrive,pos)' in soft_edge
     assert 'add_test(NAME jet_entry_suite COMMAND jet_obstacle_sim --entry-suite' in cm
     # ALTITUDE reaches a jet on its way in (the user, 2026-11-27: 「入场的时候高度和速度应该都可以随意调整」): an arriving
-    # strike flies the ordered height, a sortie's run in takes mapcmd::JetOver (the missile rain's kRainAlt not yet).
+    # strike flies the ordered height, a sortie's run in takes mapcmd::JetOver.
     assert 'Level(pos,to,entering && !j.heightOrdered ? pos[1] : height,want);' in combat and 'j->heightOrdered=true;' in jet
     sortie = src('src/jet_sortie.cpp')
     for alt in ('kMissilePassAlt',):
@@ -7863,7 +7838,9 @@ def air_chase_wired() -> None:
     for gone in ('Shunned', 'Allowed', 'kChargeCeiling', 'groundOnly', 'UnderCeiling', 'giveUp', 'ShunList'):
         assert gone not in combat + jet + src('src/air_chase.h') + src('src/jet_internal.h'), f'{gone}: a flyer left out again'
     charges = combat.split('bool Charges(const Jet& j) noexcept {', 1)[1].split('\n}\n', 1)[0]
-    assert 'k.weapon==Weapon::charge' in charges and 'Preloaded(own.body)' in charges
+    # a carrier charges when the one drone its mark launches is a charge (jet_internal.h CarrierDrone), never by what is preloaded
+    assert 'k.weapon==Weapon::charge' in charges and 'CarrierDrone(j.carrier.drones,j.carrier.gunDrone)' in charges
+    assert 'Preloaded' not in charges, 'Charges: no fallback on what this mission preloaded'
     assert srcscan.has(combat, 'Pick pick{&j,pos,anchor,range,ms,Charges(j),')
     assert srcscan.has(combat, 'bottom[3]={root[0],root[1]-kFlyerDepth,root[2]}'), 'the ground under a high flyer is found'
     assert 'ty=%.0f' in combat, 'the target height in the jet log'

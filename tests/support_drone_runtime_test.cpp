@@ -21,6 +21,8 @@ unsigned creates=0,deletes=0,attaches=0,forgets=0,publishes=0,releases=0,terrain
 const void* seenParent=nullptr;
 ObjRef seenChild{};
 jet::Role role=jet::Role::drone;
+jet::Role parentDrones=jet::Role::drone;      // the carrier parent's mark: what it launches (IsJetVehicle's drones)
+jet::Body parentGunDrone=jet::Body::drone;    // ...and its gun drone (GunDroneOf)
 unsigned serial=0,lastForget=0,firstForget=0,lastDelete=0,lastAttach=0,lastPublish=0;
 void Check(bool pass,const char* label) {++checks;if(!pass){++failures;std::fprintf(stderr,"FAIL %s\n",label);}}
 void __fastcall NativeTeam(void* object,int team,bool) {Put<int>(object,kTeam,team);}
@@ -42,7 +44,10 @@ void Reset() {
     creates=deletes=attaches=forgets=publishes=releases=terrain=serial=lastForget=firstForget=lastDelete=lastAttach=lastPublish=0;
     seenParent=nullptr;seenChild={};
     config.enabled=true;config.jetPilot=true;config.jetFuelSec=90;
-    jet::spawnOk=true;jet::levelOk=jet::bodyPartOk=false;jet::preloaded[static_cast<int>(jet::Body::drone)]=true;
+    jet::spawnOk=true;jet::levelOk=jet::bodyPartOk=false;
+    for(bool& p:jet::preloaded)p=false;
+    jet::preloaded[static_cast<int>(jet::Body::drone)]=true;
+    role=jet::Role::drone;parentDrones=jet::Role::drone;parentGunDrone=jet::Body::drone;
     std::memset(parent,0,sizeof(parent));std::memset(parentCtrl,0,sizeof(parentCtrl));
     Put<void*>(parent,kSelfCtrl,parentCtrl);Put<LONG>(parentCtrl,8,1);
 }
@@ -112,8 +117,12 @@ bool HooksOk() noexcept {return fixture::hookOk;}
 void JoinFlight(Jet& j,unsigned flight) noexcept {j.flight=flight;}
 Arms ReadArms(unsigned char*) noexcept {Arms a{};a.pick=-1;a.rocket=-1;return a;}   // jet_combat.cpp (not linked here)
 void AirborneStart(Jet& j,const Kind& k,const float* nose) noexcept {for(int i=0;i<3;++i)j.m.vel[i]=nose[i]*k.cruise;}   // jet_flight.cpp (not linked here)
-Body GunDroneOf(const void*) noexcept {return Body::drone;}
-bool IsJetVehicle(const unsigned char*,Role* role,Role*) noexcept {if(role)*role=fixture::role;return true;}
+Body GunDroneOf(const void*) noexcept {return fixture::parentGunDrone;}
+bool IsJetVehicle(const unsigned char*,Role* role,Role* drones) noexcept {
+    if(role)*role=fixture::role;
+    if(drones)*drones=fixture::parentDrones;
+    return true;
+}
 bool DollMake(int,const unsigned char*,DWORD) noexcept {return true;}
 bool DollReady() noexcept {return true;}
 bool PreloadDolls(void*,bool) noexcept {return true;}
@@ -166,6 +175,39 @@ int main() {
         Check(launched && attaches>0 && lastPublish>lastAttach && seenParent==parent,"all carrier drone kinds inherit before common Launch publication");
         if(launched)jet::ReleaseEntry(*launched);
     }
+    // A carrier preloads and launches the one drone body its mark names (jet_internal.h CarrierDrone): the Arsenal Bird
+    // its M101 and not the plain drone, a blast Helicarrier its blast drones and not the gun drone.
+    const auto preloadOf=[](JetRole as){
+        SupportAircraft spec{};spec.jet=static_cast<int>(as);
+        preload::Set set;AddSupportAircraftItems(spec,set);return set;
+    };
+    const auto item=[](jet::Body b){return preload::Body(static_cast<int>(b));};
+    preload::Set set=preloadOf(JetRole::arsenalCarrier);
+    Check(set.Has(item(jet::Body::arsenalCarrier)) && set.Has(item(jet::Body::m101Drone)) && !set.Has(item(jet::Body::drone)) &&
+          set.Count()==2,"the Arsenal Bird's drone mode preloads its body and its M101 alone");
+    set=preloadOf(JetRole::carrier);
+    Check(set.Has(item(jet::Body::supCarrier)) && set.Has(item(jet::Body::drone)) && set.Count()==2,"a carrier: its gun drone");
+    set=preloadOf(JetRole::blastCarrier);
+    Check(set.Has(item(jet::Body::supBlastCarrier)) && set.Has(item(jet::Body::blast)) && set.Count()==2,
+          "a blast carrier: its blast drones, not the gun drone");
+    Reset();
+    jet::preloaded[static_cast<int>(jet::Body::drone)]=false;
+    jet::preloaded[static_cast<int>(jet::Body::arsenalCarrier)]=true;
+    SupportAircraft arsenal{};arsenal.jet=static_cast<int>(JetRole::arsenalCarrier);
+    Check(!SupportAircraftReady(arsenal),"the Arsenal Bird without its M101 is not deployed");
+    jet::preloaded[static_cast<int>(jet::Body::m101Drone)]=true;
+    Check(SupportAircraftReady(arsenal),"the Arsenal Bird with its M101 and without the plain drone is deployed");
+    // Online (the host's and every guest's check of a carrier's drone): the M101, without the plain drone preloaded.
+    role=jet::Role::carrier;parentDrones=jet::Role::drone;parentGunDrone=jet::Body::m101Drone;
+    const ObjRef carrier=ObjRef::Of(parent);
+    Check(CarrierSupportDroneReady(carrier,SupportDroneKind::gun,0),"an Arsenal Bird's gun drone needs the M101 alone");
+    jet::preloaded[static_cast<int>(jet::Body::blast)]=true;
+    Check(!CarrierSupportDroneReady(carrier,SupportDroneKind::blast,0),"an Arsenal Bird launches no blast drone");
+    jet::preloaded[static_cast<int>(jet::Body::m101Drone)]=false;
+    Check(!CarrierSupportDroneReady(carrier,SupportDroneKind::gun,0),"no M101 this mission: no drone (no other body instead)");
+    parentDrones=jet::Role::blast;parentGunDrone=jet::Body::drone;jet::preloaded[static_cast<int>(jet::Body::drone)]=true;
+    Check(CarrierSupportDroneReady(carrier,SupportDroneKind::blast,0) && !CarrierSupportDroneReady(carrier,SupportDroneKind::gun,0),
+          "a blast carrier launches its blast drones, never the gun drone");
     jet::ResetSupportDrones();
     VirtualFree(image,0,MEM_RELEASE);image=nullptr;
     if(failures)return 1;

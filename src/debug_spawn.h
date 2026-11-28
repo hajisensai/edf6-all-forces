@@ -10,7 +10,7 @@
 //  - a stock ground vehicle: CreateObject + its mission_setup (support_spawn.cpp ApplyMissionSetup), empty, friend team;
 //  - the plugin's crewed aircraft (jets, helis): a support call (support_dispatch.cpp SupportCallAt, the map's air support):
 //    planned from the map's edge to the crosshair's point, made in the air with its real crew seated aboard. Never
-//    JetLaunch / HeliLaunch: since the real crews (#88) an aircraft made there has no pilot and falls (2026-10-09 log);
+//    made directly in the air: since the real crews (#88) an aircraft made there has no pilot and falls (2026-10-09 log);
 //  - the gun drone: JetLaunchDrone (jet_spawn.cpp; a drone flies with no one aboard, #103);
 //  - a stock enemy: the steps the script's CreateEnemy (0x1AD220 -> 0x1D8900) takes: CreateObject, SetTeam(enemy),
 //    SetLevel, the active flag's 0x548D50;
@@ -37,8 +37,7 @@ enum class How : std::uint8_t { vehicle, supportCall, drone, enemy, soldier };
 // The support calls (support_dispatch.cpp SupportCallKey: the map's air support catalog) the crewed aircraft rows ask for.
 // The follow variants (they escort the player) where there is one; the Brute is the guard call (it guards the point).
 inline constexpr const wchar_t* kSupportCalls[]={L"STRIKE_F",L"FIGHTER_F",L"INTERCEPTOR_F",L"MULTIROLE_F",L"CARRIER_F",
-    L"BLAST_CARRIER_F",L"DOLL_CARRIER_F",L"GUNSHIP_F",L"HELI_F",L"HELI",L"MEDIC_HELI_F",L"SORTIE_MISSILE_RAIN",
-    L"ARSENAL_BIRD_F"};
+    L"BLAST_CARRIER_F",L"DOLL_CARRIER_F",L"GUNSHIP_F",L"HELI_F",L"HELI",L"MEDIC_HELI_F",L"ARSENAL_BIRD_F"};
 constexpr int kSupportCallCount=static_cast<int>(sizeof(kSupportCalls)/sizeof(kSupportCalls[0]));
 struct Entry {
     Category category;
@@ -75,8 +74,7 @@ inline constexpr Entry kEntries[]={
     {Category::aircraft,How::supportCall,"call_heli_f",L"直升机 Eros 506（支援呼叫·跟随）",nullptr,8,0.0f},
     {Category::aircraft,How::supportCall,"call_heli",L"直升机 Brute 410（支援呼叫·守点）",nullptr,9,0.0f},
     {Category::aircraft,How::supportCall,"call_medic_heli_f",L"医疗直升机（支援呼叫）",nullptr,10,0.0f},
-    {Category::aircraft,How::supportCall,"call_salvo_interceptor",L"武库鸟·导弹齐射（支援呼叫·出击）",nullptr,11,0.0f},
-    {Category::aircraft,How::supportCall,"call_arsenal_bird_f",L"武库鸟·M101 无人机（支援呼叫·跟随）",nullptr,12,0.0f},
+    {Category::aircraft,How::supportCall,"call_arsenal_bird_f",L"武库鸟·M101 无人机（支援呼叫·跟随）",nullptr,11,0.0f},
     {Category::aircraft,How::drone,"jet_drone",L"机炮无人机（无人驾驶）",nullptr,0,60.0f},
     // soldier: SupportWeapon's order (support_call.h): every kind the support soldiers make (support_soldier.cpp: each
     // class's body is preloaded every mission), the Wing Divers and Fencers too (the user, 2026-10-19: 「载具与npc少了」).

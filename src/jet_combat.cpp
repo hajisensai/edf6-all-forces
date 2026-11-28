@@ -115,12 +115,12 @@ const FlyerMemo& Probe(const void* object,const float* p,ULONGLONG ms) noexcept 
 }
 bool Flies(const void* object,const float* p,ULONGLONG ms) noexcept { return Probe(object,p,ms).flyer; }
 
-// Whether jet `j` sends charge drones at its targets: a charge drone itself, or a carrier launching them (LaunchOne: its
-// own drones when their body is there). They fly at the target and have to touch it: one out of their range is let go.
+// Whether jet `j` sends charge drones at its targets: a charge drone itself, or a carrier launching them (LaunchOne:
+// jet_internal.h CarrierDrone). They fly at the target and have to touch it: one out of their range is let go.
 bool Charges(const Jet& j) noexcept {
     const Kind& k=KindOf(j);
-    const Kind& own=KindOf(j.carrier.drones);
-    return k.weapon==Weapon::charge || (k.weapon==Weapon::drones && own.weapon==Weapon::charge && Preloaded(own.body));
+    return k.weapon==Weapon::charge ||
+        (k.weapon==Weapon::drones && KindOf(Row(CarrierDrone(j.carrier.drones,j.carrier.gunDrone)).role).weapon==Weapon::charge);
 }
 
 // A target it lets be for its edge (airbound.h, jet_flight.cpp SoftEdge): flying back in from past its soft edge,
@@ -152,11 +152,6 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     // A sortie strikes the ground (jet_sortie.cpp), each missile at another target (SortieStruck).
     const Prefer prefer=k.j->sortie.pass!=SortiePass::none ? Prefer::ground : k.j->loadSet ? k.j->loadPrefer : KindOf(*k.j).prefer;
     if(SortieStruck(*k.j,object))score+=4000.0f;
-    // The rain flies its lane and does not turn after a target (jet_sortie.cpp): one passed or too near counts farther.
-    const Sortie& s=k.j->sortie;
-    if(s.pass==SortiePass::missileRain && !s.done &&
-       !sortie::RainAhead(s.line,k.pos,std::sqrt(k.j->m.vel[0]*k.j->m.vel[0]+k.j->m.vel[2]*k.j->m.vel[2]),p))
-        score+=sortie::kRainPassedScore;
     // One a flight-mate is on counts farther (flight_spread.h): each its own while there are others to go round.
     int mates=0;
     for(int i=0;i<k.claims;++i)if(k.claimed[i]==object)++mates;
@@ -539,6 +534,28 @@ bool WeaponsFree(const Jet& j) noexcept {
            j.mode!=Mode::takeoff;
 }
 
+// The Arsenal Bird's VLS (AC7's launchers over its wing, firing on as it launches its drones: Kind::missileRange of a
+// carrier): its salvo store (stores.h IsSalvoStore, pylib/vcobjects.py _ARSENAL; at flyers and the ground alike, so
+// not PickStore's) triggered once the game has a lock with it, from kMissileMin to its reach, every kVlsGapMs; each
+// trigger is a whole salvo (its burst: lockon.cpp SalvoVolley spreads it over every enemy locked). Its nose need not
+// be on the target: the rounds pop up out of the wing and turn (the store's wide lock cone).
+constexpr ULONGLONG kVlsGapMs=12000;
+void VlsFire(Jet& j,const Kind& k,const float* pos,const Arms& a,ULONGLONG ms) noexcept {
+    Aim& t=j.t;
+    if(k.missileRange<=0.0f || !WeaponsFree(j) || !t.target || ms-t.missileAt<kVlsGapMs)return;
+    const float to[3]={t.aim[0]-pos[0],t.aim[1]-pos[1],t.aim[2]-pos[2]};
+    const float dist=Len(to);
+    if(dist<kMissileMin || dist>k.missileRange)return;
+    for(int i=0;i<a.storeCount;++i) {
+        const Store& s=a.stores[i];
+        if(!IsSalvoStore(s.spec) || s.ammo<=0 || s.locked<=0 || dist>s.lockRange)continue;
+        t.missileAt=ms;
+        TriggerStore(s);
+        if(Cfg().debug)Log("JET v=%p VLS: %s, %.0f m, %d locked, %d left",j.Vehicle(),s.spec->name,dist,s.locked,s.ammo);
+        return;
+    }
+}
+
 // Bombs (stores.h StoreRole::bomb) at a target on the ground: let go once where one would hit (StoreLands: as the game
 // flies the round, the world's 14.7 m/s^2 x its factor onto the ground under it; it reckoned 9.8 onto the target's
 // height before and fell short, the user, 2026-11-27: 「炸弹也很难投中」), the target moved on over its fall, is within
@@ -609,21 +626,16 @@ void Fire(Jet& j,unsigned char* v,const float* pos,const float* nose,const float
         }
         const float to[3]={t.aim[0]-pos[0],t.aim[1]-pos[1],t.aim[2]-pos[2]};
         const float tdist=Len(to),off=tdist>1.0f ? std::acos(Clamp(Dot(to,nose)/tdist,-1.0f,1.0f)) : 0.0f;
-        const bool salvo=j.sortie.pass==SortiePass::missileRain;
-        const float missileReach=salvo ? a.missileRange : MissileReach(k,a);
-        const float level=std::sqrt(j.m.vel[0]*j.m.vel[0]+j.m.vel[2]*j.m.vel[2]);
-        if(!missileOk || !(salvo ? sortie::RainTrigger(pos,nose,level,t.aim) : off<=kMissileCone))t.lockAt=0;
+        const float missileReach=MissileReach(k,a);
+        if(!missileOk || off>kMissileCone)t.lockAt=0;
         else if(!t.lockAt)t.lockAt=ms;
         missile=missileOk && a.missiles>0 && a.locked>0 && t.lockAt && ms-t.lockAt>=SortieLockMs(j,kLockMs) && tdist>kMissileMin &&
                 tdist<missileReach && ms-t.missileAt>SortieMissileGapMs(j,kMissileMs) && !FriendInLine(pos,t.aim,v);
-        if(salvo)
-            missile=missile && sortie::SalvoLocked(a.missiles,a.locked);
         if(missile && a.pick>=0)
-            missile=!HoldFire(v,t.target,pos,salvo ? sortie::kRainRoundSpeed : At<float>(a.stores[a.pick].weapon,kWeaponSpeed)*60.0f,
-                              salvo ? 0.0f : At<float>(a.stores[a.pick].weapon,kWeaponGravity)*kGravity);
+            missile=!HoldFire(v,t.target,pos,At<float>(a.stores[a.pick].weapon,kWeaponSpeed)*60.0f,
+                              At<float>(a.stores[a.pick].weapon,kWeaponGravity)*kGravity);
         if(missile) {
             t.missileAt=ms;
-            if(Cfg().debug && j.sortie.pass==SortiePass::missileRain && a.pick>=0)LogSalvoLocks(a.stores[a.pick].weapon);
             if(Cfg().debug)Log("JET v=%p missiles: %s, %.0f m, %.1f deg off the nose, held %.1f s, %d locked",v,
                              a.pick>=0 ? a.stores[a.pick].spec->name : "stock",tdist,off*180.0f/kPi,
                              static_cast<float>(ms-t.lockAt)*0.001f,a.locked);

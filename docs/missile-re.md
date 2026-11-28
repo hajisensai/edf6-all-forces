@@ -153,7 +153,7 @@ AI（`src/jet_combat.cpp`）：武库鸟（原天顶）导弹雨的开火门用 
 
 开火时机（`src/sortie_plan.h` `RainHoldStep`，离线检查 `tools/sortie_check.cpp` RainHold；玩家：「不需要一进场就发射其实，可以稍微等一会」）：导弹雨从 4000 m 起盯住目标，但要进到目标区上空 `kRainOpen` = 2400 m 内、且机头偏离瞄准方向 ≤ `kRainSteadyCone` = 0.25 rad 连续 `kRainHoldMs` = 2.5 s 才开火；中途转弯或拉起就重新计时，一旦开火保持到本次通过结束。开火时 debug 日志一行 `JET ... missile rain: open fire N m from the mark ...`。只在房主 AI 里判断，联机无新协议。
 
-导弹砸地（2026-11-27，玩家：「天顶截击机是飞的太低了还是什么，一堆导弹全炸地上了」；`src/salvo_flight.h` 离线模型，`tools/sortie_check.cpp` RainClearance）：
+导弹砸地（2026-11-27，玩家：「天顶截击机是飞的太低了还是什么，一堆导弹全炸地上了」；原 salvo_flight 离线模型，已随 7808 删除，`tools/sortie_check.cpp` RainClearance）：
 - 根因不是巡航高度常量（`kFerryAlt`、`mapcmd::kJetHighShare` 都不管导弹雨，它按 mark+`kRainAlt` 飞），而是进 4000 m 后 `NoseOn` 让飞机俯冲对准地面目标（地板 mark+110）：开火时约 2000 m 外、离地 150-190 m。母弹 FireAccuracy 0.3 rad 扇形出膛、子弹在母弹机头（CP[13] 模式 0）±0.45 rad 内分裂，插件 PN（N = 3，横向上限 |own| × turn）把偏出视线的弹拉回来时会向视线下方弯出约 0.19 × 射程 × 偏角，射程长、视线坡度小时低处的弹弯进目标前几百米的地面。离线模型：旧俯冲 1024 发子弹约一半落在离目标 20 m 外的地面。
 - 决定是否砸地的是视线坡度（离地高 / 水平距离），不是高度本身：平飞 400 m 从 1900 m 外开火仍浪费约 7%，坡度 ≥ 1/3 时 < 1%（320 m、400 m、500 m 都一样）。
 - 改法：导弹雨全程平飞（`sortie::RainWant`：在自己上方的空中目标仍抬头对准），`kRainAlt` 320 → 400 m；`RainHoldStep` 多一个条件 `RainSteep`：目标处离地高 ≥ 水平距离 × `kRainSlope`（1/3），目标在自己上方时直接满足。400 m 平飞即约 1200 m 内开火，齐射 1.55 s 打完仍在 `kRainTo` 之前（static_assert）。
