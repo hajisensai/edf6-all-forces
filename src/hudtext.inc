@@ -1384,7 +1384,7 @@ HUDTEXT(mapSelTitle,L"Mission select",L"选择任务",L"選擇任務",L"ミッ�
 HUDTEXT(mapCrumb,L"Sortie prep > Mission select",L"出击准备 \x203A 选择任务",L"出擊準備 \x203A 選擇任務",L"出撃準備 \x203A ミッション選択")
 HUDTEXT(mapFilterAll,L"All",L"全部",L"全部",L"すべて")
 HUDTEXT(mapFilterOpen,L"Not cleared",L"未通关",L"未通關",L"未クリア")
-HUDTEXT(mapPackChip,L"Pack: %ls \x25BE",L"任务包：%ls \x25BE",L"任務包：%ls \x25BE",L"パック：%ls \x25BE")
+HUDTEXT(mapPackChip,L"Pack: %ls",L"任务包：%ls \x25BE",L"任務包：%ls \x25BE",L"パック：%ls \x25BE")
 HUDTEXT(mapSearchHint,L"Type to search missions / places",L"直接打字搜任务名 / 地名",L"直接打字搜任務名 / 地名",L"入力で任務名 / 地名を検索")
 HUDTEXT(mapSearchHead,L"Search \"%ls\": %d",L"搜索「%ls」：%d 个",L"搜尋「%ls」：%d 個",L"検索「%ls」：%d 件")
 HUDTEXT(mapChapterHead,L"%ls - Chapter %d of %d",L"%ls · 第 %d 章 / 共 %d 章",L"%ls · 第 %d 章 / 共 %d 章",L"%ls · 第 %d 章 / 全 %d 章")

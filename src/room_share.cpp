@@ -9,6 +9,7 @@
 #include "room_share_logic.h"
 #include "mod_room.h"
 #include "room_dialog.h"
+#include "map.h"
 #include "hudtext.h"
 #include "edf/input_source.h"
 #include "edf_layout.h"
@@ -107,7 +108,7 @@ constexpr Text kOk{{L"OK",L"确定",L"確定",L"OK"}};
 
 constexpr std::uint64_t kIdJoin=1,kIdClose=2;
 
-bool KeyDown(int vk) noexcept { return (edf::AsyncKey(vk)&0x8000)!=0; }
+bool KeyDown(int vk) noexcept { return !MapHoldsKeys() && (edf::AsyncKey(vk)&0x8000)!=0; }  // gives way to the map
 
 std::uint64_t CurrentLobby() noexcept {
     std::uint64_t lobby=0;

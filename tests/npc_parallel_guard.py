@@ -37,7 +37,7 @@ def check(ok: bool, what: str) -> None:
 
 
 # The files whose functions the Decide can reach (npcai.cpp's own, the grid, the logic, the references, the index).
-FILES = ('src/npcai.cpp', 'src/npc_grid.h', 'src/npc_logic.h', 'src/objref.h', 'common/edf/hash_index.h')
+FILES = ('src/npcai.cpp', 'src/npc_grid.h', 'src/npc_logic.h', 'src/objref.h', 'common/edf/hash_index.h', 'src/tactical_team.h')
 # Names called that are not functions of FILES: the language's, the library's, and the reads they are.
 KNOWN = {
     'static_cast', 'reinterpret_cast', 'const_cast', 'sizeof', 'alignof', 'decltype', 'noexcept', 'return',
@@ -81,7 +81,7 @@ while todo:
         name, q = m.group('name'), m.group('q')
         if name in KNOWN or q.startswith('std::'):
             continue
-        if m.group('member') or q.startswith(('npc::', 'edf::')):
+        if m.group('member') or q.startswith(('npc::', 'edf::', 'tactic::')):
             if not in_headers(name):
                 unknown.add(q + name)
             continue
