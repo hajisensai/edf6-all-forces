@@ -21,6 +21,7 @@
 // on this device (the list is hidden only once the map has been drawn).
 #include "worldmap.h"
 #include "ui_text.h"
+#include "ui_chrome.h"
 #include "armory.h"
 #include "armory_presets.h"
 #include "worldmap_tiles.h"
@@ -1678,6 +1679,7 @@ std::uint64_t __fastcall DrawHook(unsigned char* self,unsigned char* ctx) {
     if(cover==SelectCover::frames || cover==SelectCover::whole)drew=DrawOver(ctx,cover==SelectCover::whole);
     else if(cover==SelectCover::armory)drew=armoryui::PaintOverSelect(ctx);
     if(MapInPlace(cover,drew,motion))armoryui::MapShown();
+    if(drew)uichrome::CoverStockFrame();   // the map / 整备 painted: the stock frame not over it (ui_chrome.h)
     return result;
 }
 

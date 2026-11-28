@@ -8578,6 +8578,13 @@
     "tests/twin_cadence_native.py"
    ]
   },
+  "ui_chrome_logic": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "ultimate_check": {
    "labels": [
     "plugin-air",

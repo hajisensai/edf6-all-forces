@@ -42,6 +42,7 @@
 #include "ui_gpu.h"
 #include "stores.h"
 #include "ui_text.h"
+#include "ui_chrome.h"
 #include <Windows.h>
 #include <Xinput.h>
 #include <atomic>
@@ -744,6 +745,7 @@ void Paint(unsigned char* ctx,bool opaque=false) noexcept {
         ReleaseSRWLockExclusive(&geometryLock);
     }
     ar::Paint(*renderer,*labels,painting,hudtext::InUse(),++drawFrame);
+    uichrome::CoverStockFrame();   // the whole screen is ours: the stock frame not over it (ui_chrome.h)
 }
 std::uint64_t DrawOver(DrawFn next,unsigned char* self,unsigned char* ctx) noexcept {
     const std::uint64_t result=next(self,ctx);
