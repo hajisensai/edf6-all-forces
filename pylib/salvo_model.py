@@ -13,13 +13,15 @@ and R roughness / G metal / B 0 map (_rml), and arsenal_bird.json (each model's 
 The skeleton (preorder; the frame the C-130's: c130_model.py), for each:
   mdl (root: the V506 MAB's locators hang on it, vcobjects.JET_MAB_ROOT) -> <model> (the skinned object's bone),
   globalSRT -> body (the V506's anchor, at c130_model.BODY_AT; no geometry) -> <hull> (the airframe, at the origin) ->
+  [the Arsenal Bird's VLS_BONE: on the top of its hull, its centre, where its salvos leave from (vcobjects._ARSENAL)] ->
   hp_gun, hp_store (jet_hardpoints.with_hardpoints: placed on its belly for the stock muzzles, as on every jet model
   vcobjects.HARDPOINT_FILES names).
+Sizes: the folder's at Spec.scale (the Arsenal Bird 200 m across, the maintainer 2026-11-28: 「缩小点吧，200m或者一百米」;
+the folder's 106.56 m is the mod mesh's own scale, AC7's is 1100 m).
 No nozzle bones: the Arsenal Bird flies on propellers and the M101's exhaust is not modelled, and the plugin draws no
 flame for a model without them (src/booster.cpp ExhaustOf).
-The salvo's 256 missiles leave from the airframe's hp_store at the stock missile pod's four muzzle offsets
-(vcobjects.hardpoint_muzzles: the same for every jet, so not this model's to change): the bone's place on the belly
-decides where they appear. There is no launcher mesh: the missiles' own glow is the effect.
+The salvo's missiles leave from VLS_BONE at the stock missile pod's four muzzle offsets (vcobjects.STORES['SALVO']):
+the bone's place on the top decides where they appear. There is no launcher mesh: the missiles' own glow is the effect.
 Materials: the V505's hull material with the folder's maps, as the C-130's.
 
     python pylib/salvo_model.py [OUT_DIR]     build both archives from the model folder and the game, check, write
@@ -48,17 +50,21 @@ class Spec:
     mdb: str                    # its model member
     hull: str                   # its one rigid bone
     min_triangles: int          # fewer: the folder is not tools/prep_arsenal_bird.py's
-    size: tuple[float, float, float]   # m: span, height, length as tools/prep_arsenal_bird.py makes it (within SIZE_SLACK)
+    size: tuple[float, float, float]   # m: span, height, length as built (the folder's x scale, within SIZE_SLACK)
+    scale: float = 1.0          # what the folder's model (tools/prep_arsenal_bird.py's) is scaled by
 
 
 # The archives' names are the jets' (vcobjects.SALVO_MODEL, M101_MODEL; jet_models.SALVO_FILE, M101_FILE).
 MODELS = {
     'arsenal_bird': Spec('EDF6VC_SALVO_INTERCEPTOR.MRAB', 'edf6vc_salvo_interceptor.mdb', 'ab_hull', 110000,
-                         (106.56, 14.88, 22.83)),
+                         (200.0, 27.93, 42.85), 200.0 / 106.56),
     'm101': Spec('EDF6VC_M101.MRAB', 'edf6vc_m101.mdb', 'm101_hull', 4300, (3.24, 1.53, 5.70)),
 }
 ARCHIVE = MODELS['arsenal_bird'].archive
-SKELETON_BONES = 5 + 2           # mdl, the model's, globalSRT, body, the hull, hp_gun / hp_store
+# The Arsenal Bird's VLS (vcobjects.ARSENAL_VLS_BONE): a transform-only bone on its hull, its salvos' holder.
+VLS_BONE = 'ab_vls'
+# Over the top of the hull within VLS_REACH of its centre (x, z: shares of its span, length) the VLS stands highest.
+VLS_REACH = (0.05, 0.2)
 SIZE_SLACK = 0.05
 
 
@@ -98,7 +104,14 @@ def model_files(folder: str) -> list[str]:
 
 def skeleton(name: str) -> list[tuple[str, str | None]]:
     """(bone, parent) in preorder: the V506's frame, then the hull (hardpoints: added after)."""
-    return [('mdl', None), (name, 'mdl'), ('globalSRT', 'mdl'), ('body', 'globalSRT'), (MODELS[name].hull, 'body')]
+    hull = MODELS[name].hull
+    out = [('mdl', None), (name, 'mdl'), ('globalSRT', 'mdl'), ('body', 'globalSRT'), (hull, 'body')]
+    return out + [(VLS_BONE, hull)] if name == 'arsenal_bird' else out
+
+
+def skeleton_bones(name: str) -> int:
+    """The built model's bones: its skeleton and the two hardpoints (check_archive holds it)."""
+    return len(skeleton(name)) + 2
 
 
 def _textures(folder: str, name: str, material: str, made: bool = True) -> tuple[dict[str, bytes], dict[str, str]]:
@@ -136,14 +149,21 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
     xs = [v.pos[0] for p in parts for v in p.verts]
     zs = [v.pos[2] for p in parts for v in p.verts]
     shift = (-(min(xs) + max(xs)) / 2.0, -lo, -(min(zs) + max(zs)) / 2.0)   # stand it on its lowest point, centred
+    k_ = spec.scale
 
     def moved(p):  # noqa: ANN001, ANN202 - om.Part
-        return replace(p, verts=[replace(v, pos=tuple(v.pos[k] + shift[k] for k in range(3))) for v in p.verts])
+        return replace(p, verts=[replace(v, pos=tuple((v.pos[k] + shift[k]) * k_ for k in range(3))) for v in p.verts])
     _req(all(p.name == name for p in parts), f'{name}.obj: objects {sorted({p.name for p in parts})}, not one {name}')
     hull = names.index(spec.hull)
     pieces = [(moved(p), hull) for p in parts]
     pivots = {'mdl': (0.0, 0.0, 0.0), name: (0.0, 0.0, 0.0), 'globalSRT': (0.0, 0.0, 0.0), 'body': c130_model.BODY_AT,
               spec.hull: (0.0, 0.0, 0.0)}
+    if VLS_BONE in names:
+        span, _h, length = spec.size
+        top = [v.pos[1] for p, _b in pieces for v in p.verts
+               if abs(v.pos[0]) < span * VLS_REACH[0] and abs(v.pos[2]) < length * VLS_REACH[1]]
+        _req(bool(top), f'{name}: no hull over its centre for the VLS')
+        pivots[VLS_BONE] = (0.0, max(top), 0.0)
     joints = [(n, names.index(p) if p else -1, pivots[n]) for n, p in bones]
     host_md, host_mesh = c130_model._host(game)
     md = Mdb(host_md.version, names, [], [], [], [])
@@ -210,10 +230,11 @@ def check_archive(arc: bytes, name: str = 'arsenal_bird') -> None:
     _req(mdb_write(md) == data, 'model does not round-trip')
     names = [md.name_of(b.name) for b in md.bones]
     _req(names[:5] == ['mdl', name, 'globalSRT', 'body', spec.hull], f'bones {names[:6]}')
-    _req(len([n for n in names if not cockpits.grafted_bone(n)]) == SKELETON_BONES, f'{len(names)} bones {names}')
+    _req(len([n for n in names if not cockpits.grafted_bone(n)]) == skeleton_bones(name), f'{len(names)} bones {names}')
     _req(not any(n.startswith(jet_models.NOZZLE_BONE) for n in names), f'{name}: nozzle bones {names}')
     hull = names.index(spec.hull)
-    for b in jet_hardpoints.HARDPOINT_BONES:
+    extra = [n for n, _p in skeleton(name)[5:]]
+    for b in (*jet_hardpoints.HARDPOINT_BONES, *extra):
         _req(b in names and md.bones[names.index(b)].parent == hull and md.bones[names.index(b)].kind == 0,
              f'{b}: not a transform-only bone on {spec.hull}')
     bad = om.texture_problems(rab, md, spec.mdb)

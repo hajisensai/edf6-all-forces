@@ -534,6 +534,28 @@ bool WeaponsFree(const Jet& j) noexcept {
            j.mode!=Mode::takeoff;
 }
 
+// The Arsenal Bird's VLS (AC7's launchers over its wing, firing on as it launches its drones: Kind::missileRange of a
+// carrier): its salvo store (stores.h IsSalvoStore, pylib/vcobjects.py _ARSENAL; at flyers and the ground alike, so
+// not PickStore's) triggered once the game has a lock with it, from kMissileMin to its reach, every kVlsGapMs; each
+// trigger is a whole salvo (its burst: lockon.cpp SalvoVolley spreads it over every enemy locked). Its nose need not
+// be on the target: the rounds pop up out of the wing and turn (the store's wide lock cone).
+constexpr ULONGLONG kVlsGapMs=12000;
+void VlsFire(Jet& j,const Kind& k,const float* pos,const Arms& a,ULONGLONG ms) noexcept {
+    Aim& t=j.t;
+    if(k.missileRange<=0.0f || !WeaponsFree(j) || !t.target || ms-t.missileAt<kVlsGapMs)return;
+    const float to[3]={t.aim[0]-pos[0],t.aim[1]-pos[1],t.aim[2]-pos[2]};
+    const float dist=Len(to);
+    if(dist<kMissileMin || dist>k.missileRange)return;
+    for(int i=0;i<a.storeCount;++i) {
+        const Store& s=a.stores[i];
+        if(!IsSalvoStore(s.spec) || s.ammo<=0 || s.locked<=0 || dist>s.lockRange)continue;
+        t.missileAt=ms;
+        TriggerStore(s);
+        if(Cfg().debug)Log("JET v=%p VLS: %s, %.0f m, %d locked, %d left",j.Vehicle(),s.spec->name,dist,s.locked,s.ammo);
+        return;
+    }
+}
+
 // Bombs (stores.h StoreRole::bomb) at a target on the ground: let go once where one would hit (StoreLands: as the game
 // flies the round, the world's 14.7 m/s^2 x its factor onto the ground under it; it reckoned 9.8 onto the target's
 // height before and fell short, the user, 2026-11-27: 「炸弹也很难投中」), the target moved on over its fall, is within

@@ -94,8 +94,10 @@ namespace crew {
 //      carrier launches in the stock drone body.
 //  28 (2026-11-28): the Arsenal Bird in one airframe: the sortie call 7808 is gone (the catalog lost one entry, every entry
 //      after it moved up by one), JetRole::salvo / Body::salvoInterceptor are deleted (the later body indexes and preload
-//      bits moved up); the carrier carries its own vertical-launch missiles. An older build would read another catalog id
-//      and another body index.
+//      bits moved up); the carrier carries its own vertical-launch missiles, is a kind of its own (jet_internal.h
+//      Role::arsenal: its CarrierSpec's twelve drone places in pairs, eighty launches) and every carrier's drone table
+//      has twelve places (kCarrierDrones; the support drone transaction's slot). An older build would read another
+//      catalog id and another body index, and refuse the Arsenal Bird's places past six.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
 constexpr std::int64_t kAllForcesRoomProtocol=28;  // the Arsenal Bird in one airframe: no missile sortie, bodies moved up
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
