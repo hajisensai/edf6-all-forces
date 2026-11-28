@@ -93,8 +93,8 @@ const float* LockPoint(const unsigned char* o) noexcept {
     return reinterpret_cast<const float*>(bones[0]+0x10);
 }
 
-// --- Seat 0's guns, as the seat aim lays them ---
-// Each weapon of seat 0 (the seat the stock AI aims, 0x661440 -> 0x65F6F0 with 0): its muzzles' mean and direction
+// --- A seat's guns, as the seat aim lays them ---
+// Each weapon of the seat (seat 0 the one the stock AI aims, 0x661440 -> 0x65F6F0 with 0; a gunner's its own index): its muzzles' mean and direction
 // (edf::MeanMuzzle, as the shot leaves), its pivot (the weapon's own matrix, weapon+0x150: row 3 its origin), its round
 // (speed m/frame +0x894, drop from AmmoGravityFactor +0x8E0 and the world's gravity along the vehicle's down). The mount:
 // the seat's pitch axis' stops (negative up) and the barrel, the pivot to the muzzle across the vehicle's ground.
@@ -102,12 +102,12 @@ struct Gun { const unsigned char* w;float muzzle[3],dir[3],pivot[3];double speed
 struct Guns { int n;Gun g[kMostGuns];float right[3],up[3],ahead[3]; };
 inline float Dot(const float* a,const float* b) noexcept { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
 
-void ReadGuns(const unsigned char* v,Guns& out) noexcept {
+void ReadGuns(const unsigned char* v,unsigned index,Guns& out) noexcept {
     out.n=0;
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
     std::memcpy(out.right,m,12);std::memcpy(out.up,m+4,12);std::memcpy(out.ahead,m+8,12);
-    if(SeatCount(v)==0)return;
-    const unsigned char* const seat=SeatAt(const_cast<unsigned char*>(v),0);
+    if(index>=SeatCount(v))return;
+    const unsigned char* const seat=SeatAt(const_cast<unsigned char*>(v),index);
     const auto holders=At<unsigned char* const*>(seat,kSeatWeapons);
     const auto count=At<std::uint64_t>(seat,kSeatWeaponCount);
     if(!count || count>16 || !Readable(holders,count*8))return;
@@ -194,7 +194,7 @@ void* TacticalPick(unsigned char* v) noexcept {
     w.vtable=kWalkVtable;w.self=v;std::memcpy(w.from,v+kObjPos,12);w.weighted=v[kWeighted]!=0;w.n=0;
     reinterpret_cast<VisitFn>(image+kVisitEnemies)(teams,At<std::int32_t>(v,kTeam),&w);
     const std::uint64_t now=GameMs();
-    Guns guns;ReadGuns(v,guns);
+    Guns guns;ReadGuns(v,0,guns);
     HoldSlot& hold=HoldOf(v,now);hold.seen=now;
     Ranked r[kMaxEnemies];int n=0;
     int heldAt=-1;
@@ -233,6 +233,18 @@ void* TacticalPick(unsigned char* v) noexcept {
     return const_cast<unsigned char*>(best);
 }
 
+}  // namespace
+
+// A gunner seat's say on a point (npcai.cpp NpcGunnersInput, the same rule as seat 0's here).
+tactical::GunLay SeatLays(const unsigned char* v,unsigned seat,const float* p) noexcept {
+    __try {
+        Guns guns;ReadGuns(v,seat,guns);
+        const Verdict verdict=Judge(v,guns,p);
+        return verdict.ok ? tactical::GunLay::ok : verdict.mountBlocked ? tactical::GunLay::mounts : tactical::GunLay::friends;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return tactical::GunLay::ok;}
+}
+
+namespace {
 template<int I> void* __fastcall SearchHook(void* vehicle) {
     auto* const v=static_cast<unsigned char*>(vehicle);
     // Without +0xE04 the stock checks nothing (every CarBase has it: 0x6295E7); the switch off: the stock's own.

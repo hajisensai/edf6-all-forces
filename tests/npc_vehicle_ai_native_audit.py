@@ -176,6 +176,9 @@ CAR_AI = (0x17D8B50, 0x17D8FA0, 0x17D9458, 0x17DA508, 0x17DADB0, 0x17DB590, 0x17
           0x17DC620, 0x17DCAB0, 0x17DCFB8, 0x17DFDC8, 0x17E01B0, 0x17E0A80, 0x17E1828)
 for vt in CAR_AI:
     assert slot(vt, 14) == 0x630890 and slot(vt, 72) == 0x661440, hex(vt)
+# The tactical pick takes over only with +0xE04 set; CarBase's constructor 0x629450 sets it for every CarBase.
+ctor = code(0x6295E7, 0x8)
+assert ctor[0x6295E7] == 'mov byte ptr [r14 + 0xe04], 1'
 # The object activation the plugin runs before an NPC driver's first pass (npcai.cpp ActivateDrivenVehicle): it tests
 # +0x4A0, sets it to 1 and calls slot 26; CreateEnemy / CreateFriend's `active` calls it (0x1D8AAB). Every vehicle AI
 # action reads the vehicle's +0x4A0 before it turns to, aims at or fires on its target.

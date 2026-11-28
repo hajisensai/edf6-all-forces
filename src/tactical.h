@@ -67,6 +67,10 @@ inline bool Wanted(const void* enemy,const void* self,std::uint64_t now) noexcep
     return tactic::Wanted(state.help,enemy,self,now);
 }
 
+// What a seat's guns make of a point (vehicle_target.cpp SeatLays): one can take it; all kept off by friends near where it
+// lands (a blast that hurts them); all kept off by their mounts (the pitch stops, the barrel): a help call's case.
+enum class GunLay { ok,friends,mounts };
+
 // Whether a friend of `self` (team `team`) stands within `r` m of `at` (npcai.cpp NpcFriendNear: its frame lists of
 // friends; unset before InstallNpcAi). The answer when it cannot tell is "yes": a round that hurts friends is held.
 using FriendNearFn=bool(*)(const void* self,std::int32_t team,const float* at,float r) noexcept;
