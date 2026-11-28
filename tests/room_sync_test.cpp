@@ -507,7 +507,9 @@ void Rooms() {
     Expect(HasLine(host,L"メンバー 2：2 個のファイルが不足、生成中",hudtext::Lang::ja),"in Japanese too");
     Expect(KeptLine(host,"PUID1").empty() && KeptLine(client,"PUID0")==LineOf(host),"each keeps the other's line for the plans");
     client.Finish();
+    client.engine.SetArmed(true);   // the guest says 准备 (the host's start waits for it)
     Tick(client,1,now+2000);
+    Expect(ValueOf(1,kKeyArmed) && !std::strcmp(ValueOf(1,kKeyArmed),"1;r;x"),"its 准备 published");
     Expect(client.engine.Now().own==Ready::ready && client.starts==1 && std::strstr(ValueOf(1,kKeyHave),";0;r"),"made: ready");
     lobby.member[2].present=false;   // the old member leaves
     Tick(host,0,now+2000);
@@ -557,7 +559,7 @@ void Rooms() {
     lobby.current=0;host.engine.Leave(&kFakeApi);
     Expect(lobby.member[0].values.empty(),"the host's keys withdrawn");
     Expect(KeptLine(host,"PUID1")==LineOf(client),"the client's line kept for the mission's plans");
-    Expect(keysSeen.size()<=kConfigParts+2,"the configuration, readiness and player loadouts fit Coop's 16-key limit");
+    Expect(keysSeen.size()<=kConfigParts+3,"the configuration, readiness, 准备 and player loadouts fit Coop's 16-key limit");
     Expect(lobby.refused==0,"Coop never refused a key or value");
 }
 
@@ -846,14 +848,19 @@ void StartHolds() {
     s.list=ListState::bad;
     Expect(HoldOf(s)==StartHold::failed,"the room's set does not read: failed");
     s.list=ListState::ok;s.own=Ready::generating;s.ownMissing=3;
-    s.other[0].status=MemberStatus::ready;s.other[0].state=Ready::ready;
+    s.other[0].status=MemberStatus::ready;s.other[0].state=Ready::ready;s.other[0].armed=true;
     Expect(HoldOf(s)==StartHold::waiting,"this PC generating: held");
     s.own=Ready::failed;
     Expect(HoldOf(s)==StartHold::failed,"this PC's generation failed: failed");
     s.ownCapped=3;
     Expect(HoldOf(s)==StartHold::go,"only files over the cap missing (they come stock): goes");
-    s.own=Ready::ready;s.ownMissing=0;s.ownCapped=0;
-    Expect(HoldOf(s)==StartHold::go,"every member ready: goes");
+    s.own=Ready::ready;s.ownMissing=0;s.ownCapped=0;s.other[0].armed=false;
+    Expect(HoldOf(s)==StartHold::waiting,"every file in, a guest not 准备 yet: held");
+    s.other[0].armed=true;
+    Expect(HoldOf(s)==StartHold::go,"every member ready and armed: goes");
+    s.other[0].isHost=true;s.other[0].armed=false;
+    Expect(HoldOf(s)==StartHold::go,"a guest's start: the host needs no 准备");
+    s.other[0].isHost=false;s.other[0].armed=true;
     s.other[0].status=MemberStatus::stale;
     Expect(HoldOf(s)==StartHold::waiting,"a member re-checking the list: held");
     s.other[0].status=MemberStatus::missing;s.other[0].state=Ready::generating;
@@ -862,10 +869,54 @@ void StartHolds() {
     Expect(HoldOf(s)==StartHold::failed,"a member without a generator: failed");
     s.other[0].status=MemberStatus::none;
     Expect(HoldOf(s)==StartHold::failed,"a member without pre-sync: failed");
+    s.other[0].armed=false;
+    Expect(HoldOf(s)==StartHold::failed,"failed wins over not armed");
+}
+
+// 准备: the value's coding, the gate's lines and the member column (MembersOf: this machine and the others by ordinal).
+void Arming() {
+    char v[kArmedMost];bool armed=false;int cls=-1;
+    EncodeArmed(true,3,v,sizeof(v));
+    Expect(!std::strcmp(v,"1;r;3") && ParseArmed(v,&armed,&cls) && armed && cls==3,"armed, class 3: round trip");
+    EncodeArmed(false,-1,v,sizeof(v));
+    Expect(!std::strcmp(v,"1;n;x") && ParseArmed(v,&armed,&cls) && !armed && cls==-1,"not armed, no class: round trip");
+    EncodeArmed(true,12,v,sizeof(v));
+    Expect(ParseArmed(v,&armed,&cls) && cls==-1,"a class out of range: published as none");
+    Expect(!ParseArmed("2;r;3",&armed,&cls) && !ParseArmed("1;y;3",&armed,&cls) && !ParseArmed("1;r;3x",&armed,&cls)
+               && !ParseArmed("1;r;",&armed,&cls) && !ParseArmed(nullptr,&armed,&cls),"bad values: rejected");
+
+    Situation s;
+    s.api=true;s.inRoom=true;s.isHost=true;s.members=3;s.others=2;s.list=ListState::ok;s.own=Ready::ready;
+    s.selfOrdinal=1;s.selfArmed=false;s.selfCls=0;
+    s.other[0].ordinal=4;s.other[0].status=MemberStatus::ready;s.other[0].state=Ready::ready;s.other[0].armed=true;
+    s.other[0].cls=2;
+    s.other[1].ordinal=0;s.other[1].status=MemberStatus::missing;s.other[1].state=Ready::generating;
+    s.other[1].missing=5;
+    RoomMember m[kMembersMost];
+    const int n=MembersOf(s,m,kMembersMost);
+    Expect(n==3 && m[0].ordinal==0 && m[1].ordinal==1 && m[2].ordinal==4,"by ordinal, this machine among them");
+    Expect(m[1].self && m[1].host && m[1].cls==0 && m[1].files==MemberFiles::ready,"this machine: host, its class, ready");
+    Expect(!m[0].self && !m[0].armed && m[0].files==MemberFiles::generating && m[0].missing==5,"a guest generating");
+    Expect(m[2].armed && m[2].cls==2 && m[2].files==MemberFiles::ready,"a guest armed");
+    Expect(MembersOf(s,m,1)==1,"capacity kept");
+    s.inRoom=false;
+    Expect(MembersOf(s,m,kMembersMost)==0,"out of the room: none");
+    s.inRoom=true;
+    s.other[1].status=MemberStatus::ready;s.other[1].state=Ready::ready;
+    Expect(HoldOf(s)==StartHold::waiting,"member 1 not armed: held");
+    LineSpec lines[kLinesMost];
+    const int nl=SelectLines(s,lines,kLinesMost);
+    bool named=false,allReady=false;
+    for(int i=0;i<nl;++i){
+        if(lines[i].tx==hudtext::Tx::roomSyncMemberNotArmed && lines[i].a==1)named=true;
+        if(lines[i].tx==hudtext::Tx::roomSyncAllReady)allReady=true;
+    }
+    Expect(named && !allReady,"the lines name who is not armed, and do not say all ready");
 }
 
 int main() {
     StartHolds();
+    Arming();
     NamesAndTokens();
     ConfigCoding();
     HaveAndPlan();

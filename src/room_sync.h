@@ -31,6 +31,25 @@ bool RoomSyncStartHeldLine(wchar_t* out,std::size_t n) noexcept;
 void RoomSyncNudge() noexcept;
 // Up to `capacity` lines for the menu's status area; returns how many.
 int RoomSyncLines(SyncLine* out,int capacity) noexcept;
+// 准备 (docs/plan-2026-11-28-armory-redesign.md 阶段 5, the room board Room.dc.html): every guest says it is done
+// configuring; the host's start (RoomSyncAllowsStart) is held until every guest has (the host's own start is its
+// readiness). Published as EDF6X_VCRDY with the player's class on the next tick (room_sync_logic.h kKeyArmed); cleared
+// when the room is left (a mission starting too: the next room frame asks again).
+void SetRoomArmed(bool armed) noexcept;
+bool RoomArmed() noexcept;
+void SetRoomClass(int cls) noexcept;   // the player's class as the members' list shows it (-1: not known)
+// A member as 整备's room panel shows it (room_view_logic.h): its files as the start gate reads them.
+enum class MemberFiles : std::uint8_t { checking, ready, generating, failed, old };
+struct RoomMember {
+    std::uint32_t ordinal=0;        // the order of joining (0 the earliest): the lines' "member N" is ordinal + 1
+    bool host=false,self=false,armed=false;
+    int cls=-1;                     // its class (-1: not said yet)
+    MemberFiles files=MemberFiles::checking;
+    int missing=0;                  // generating: the files it still lacks
+};
+// The room's members by ordinal, this machine included (none outside a room / without EDF6Coop); *go: the host's start
+// would go now (room_sync_logic.h HoldOf).
+int RoomMembers(RoomMember* out,int capacity,bool* go) noexcept;
 // The pre-sync turned off (RoomPreSync / RoomLoadout / Enabled): the room's set and the members' loadouts kept for the
 // next mission dropped too.
 void ForgetRoomList() noexcept;

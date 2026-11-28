@@ -101,8 +101,11 @@ namespace crew {
 //  29 (2026-11-28): the new classes as support soldiers (support_call.h SupportWeapon::zwVehicler / zwRuneBlade, 17
 //      kinds): the room loadout packs 5 bits a soldier (it was 4) and the preload set's words moved (preload_set_logic.h
 //      soldier0+16, zwVehicle0=96). An older build would read every packed loadout and preload word wrong.
+//  30 (2026-11-28): 准备 in the room (docs/plan-2026-11-28-armory-redesign.md 阶段 5): every member publishes EDF6X_VCRDY
+//      (room_sync_logic.h kKeyArmed) and the host's start waits for every guest's. An older build publishes none: its
+//      guest would hold every start of the room for good.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=29;  // 17 support soldier kinds, 5-bit loadout packing
+constexpr std::int64_t kAllForcesRoomProtocol=30;  // 准备 (EDF6X_VCRDY) gates the host's start
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

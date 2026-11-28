@@ -37,6 +37,10 @@
 // reads as waiting; its last complete line stands meanwhile. A member's readiness of another set, or none yet, reads as
 // "checking" until the current one arrives.
 // <state>: r ready, g generating (or about to), f the generator failed, n no generator installed, w no set to check yet.
+//   EDF6X_VCRDY       every member's 准备 (room_sync.h SetRoomArmed, 2026-11-28): "1;<r|n>;<class>", r ready, n not yet;
+//                     <class> one digit (the player's class, the build's order) or x (not known). The host's start waits
+//                     for every guest's r (HoldOf); a member without the key reads as not ready (every build of this
+//                     room protocol publishes it: mod_room.h 30).
 #pragma once
 #include "coop_member_attribute_api.h"
 #include "host_settings_logic.h"
@@ -57,6 +61,7 @@ namespace crew::roomsync {
 
 inline constexpr char kKeyConfig[]="EDF6X_VCCFG";
 inline constexpr char kKeyHave[]="EDF6X_VCHAVE";
+inline constexpr char kKeyArmed[]="EDF6X_VCRDY";
 inline constexpr int kConfigParts=4;                  // EDF6X_VCCFG + EDF6X_VCCFG1..3
 inline constexpr std::size_t kValueMost=EDF6COOP_MEMBER_ATTRIBUTE_MAX_VALUE;
 inline constexpr int kSetMost=512;                    // the room's set; excess is said
@@ -71,11 +76,13 @@ inline constexpr std::uint64_t kStartGapMs=5000;      // between two generator s
 inline constexpr int kAttemptsMost=2;                 // per missing set
 inline constexpr int kLinesMost=8;
 inline constexpr std::size_t kHaveMost=40;            // "1;<16 hex>;<up to 4 digits>;<c>": 24 bytes, with room
-// Configuration parts share Coop's budget with readiness, the player's stores, and the room word.
-inline constexpr std::size_t kConfigBudget=EDF6COOP_MEMBER_ATTRIBUTE_MAX_TOTAL_VALUE-kHaveMost-
+inline constexpr std::size_t kArmedMost=8;            // "1;r;3": 5 bytes, with room
+// Configuration parts share Coop's budget with readiness, 准备, the player's stores, and the room word.
+inline constexpr std::size_t kConfigBudget=EDF6COOP_MEMBER_ATTRIBUTE_MAX_TOTAL_VALUE-kHaveMost-kArmedMost-
                                            playerveh::kValueMost-hostcfg::kWordMost;
-static_assert(kConfigBudget+kHaveMost+playerveh::kValueMost+hostcfg::kWordMost<=EDF6COOP_MEMBER_ATTRIBUTE_MAX_TOTAL_VALUE,
-              "the configuration, readiness, own player loadouts and the room word fit Coop's budget");
+static_assert(kConfigBudget+kHaveMost+kArmedMost+playerveh::kValueMost+hostcfg::kWordMost<=
+              EDF6COOP_MEMBER_ATTRIBUTE_MAX_TOTAL_VALUE,
+              "the configuration, readiness, 准备, own player loadouts and the room word fit Coop's budget");
 // "1;" + 16 + ";" + 1 digit + ";": 21 bytes; a further part's "<16 hex>;": 17.
 inline constexpr std::size_t kConfigHeader=21,kPartHeader=17;
 // The longest line: the budget less every header.
@@ -406,6 +413,20 @@ inline bool ParseHave(const char* value,Have* out) noexcept {
     *out=h;return true;
 }
 
+// --- 准备: "1;<r|n>;<class>" ---
+inline void EncodeArmed(bool armed,int cls,char* out,std::size_t capacity) noexcept {
+    std::snprintf(out,capacity,"1;%c;%c",armed ? 'r' : 'n',cls>=0 && cls<=9 ? static_cast<char>('0'+cls) : 'x');
+}
+inline bool ParseArmed(const char* value,bool* armed,int* cls) noexcept {
+    if(!value || std::strncmp(value,"1;",2) || (value[2]!='r' && value[2]!='n') || value[3]!=';' || !value[4] || value[5])
+        return false;
+    const char c=value[4];
+    if(c!='x' && (c<'0' || c>'9'))return false;
+    *armed=value[2]=='r';
+    *cls=c=='x' ? -1 : c-'0';
+    return true;
+}
+
 // --- The generator, as the sync sees it (loadout_file.h GenerateState) ---
 enum class Gen : std::uint8_t { idle, running, ok, failed, missing };
 struct GenStatus { Gen state=Gen::idle; wchar_t message[200]{}; };
@@ -441,6 +462,8 @@ struct MemberReady {
     MemberStatus status=MemberStatus::none;
     int missing=0;
     Ready state=Ready::noList;
+    bool armed=false;               // its EDF6X_VCRDY says r
+    int cls=-1;
 };
 inline MemberReady ReadyOf(const EDF6CoopMemberValue& m,std::uint64_t listHash) noexcept {
     MemberReady r;
@@ -466,6 +489,9 @@ struct Situation {
     int ownCapped=0;                // of those, over kNotesPerRoom: never generated in this room
     Ready own=Ready::noList;
     const wchar_t* genMessage=L"";  // the generator's last message
+    std::uint32_t selfOrdinal=0;
+    bool selfArmed=false;           // this machine's 准备 (Engine::SetArmed)
+    int selfCls=-1;
     int others=0;
     MemberReady other[kMembersMost];
 };
@@ -483,10 +509,17 @@ inline SyncState StateOf(const Situation& s) noexcept {
 // why) while this PC's or a member's generation failed / has no generator, a member has no pre-sync or the room's set
 // does not read. Not held for what the lines already say comes stock / with the defaults: this PC's files over the
 // room's cap (roomSyncSelfCapped), a member's loadout that does not read (roomSyncMemberConfigBad).
+// And held (waiting) while a guest has not said 准备 (EDF6X_VCRDY): the host's own start is its readiness.
 enum class StartHold : std::uint8_t { go, waiting, failed };
+inline bool GuestsArmed(const Situation& s) noexcept {
+    for(int i=0;i<s.others;++i)if(!s.other[i].isHost && !s.other[i].armed)return false;
+    return true;
+}
 inline StartHold HoldOf(const Situation& s) noexcept {
-    if(StateOf(s)!=SyncState::waiting)return StartHold::go;   // no Coop, alone, every member ready
-    bool waiting=false,failed=false;
+    const SyncState state=StateOf(s);
+    if(state==SyncState::unavailable || state==SyncState::alone)return StartHold::go;   // no Coop, alone
+    if(state==SyncState::ready)return GuestsArmed(s) ? StartHold::go : StartHold::waiting;
+    bool waiting=!GuestsArmed(s),failed=false;
     if(s.list==ListState::bad)failed=true;
     else if(s.list!=ListState::ok)waiting=true;
     else switch(s.own) {
@@ -543,8 +576,9 @@ inline int SelectLines(const Situation& s,LineSpec* out,int capacity) noexcept {
                 break;
             case MemberStatus::ready:break;
         }
+        if(!m.isHost && !m.armed)put(Tx::roomSyncMemberNotArmed,false,who);
     }
-    if(StateOf(s)==SyncState::ready)put(Tx::roomSyncAllReady,false,s.listed);
+    if(StateOf(s)==SyncState::ready && GuestsArmed(s))put(Tx::roomSyncAllReady,false,s.listed);
     else if(StateOf(s)==SyncState::alone && s.list==ListState::ok && s.own==Ready::ready)put(Tx::roomSyncSelfReady,false,s.listed);
     return n;
 }
@@ -558,6 +592,50 @@ inline void FormatLine(const LineSpec& l,hudtext::Lang lang,SyncLine* out) noexc
         default:_snwprintf_s(out->text,_TRUNCATE,format,l.a);break;
     }
     out->warn=l.warn;
+}
+
+// The room's members as 整备's room panel lists them (room_sync.h RoomMembers), by ordinal, this machine included: each
+// one's files read as HoldOf reads them (a member's "none" is old once the room's set is complete, checking before;
+// this machine's files only over the cap missing come stock: ready).
+inline MemberFiles FilesOf(const MemberReady& m,ListState list) noexcept {
+    switch(m.status) {
+        case MemberStatus::ready:return MemberFiles::ready;
+        case MemberStatus::none:return list==ListState::ok ? MemberFiles::old : MemberFiles::checking;
+        case MemberStatus::stale:return MemberFiles::checking;
+        case MemberStatus::missing:
+            return m.state==Ready::failed || m.state==Ready::noGenerator ? MemberFiles::failed : MemberFiles::generating;
+    }
+    return MemberFiles::checking;
+}
+inline MemberFiles OwnFilesOf(const Situation& s) noexcept {
+    if(s.list==ListState::bad)return MemberFiles::failed;
+    if(s.list!=ListState::ok)return MemberFiles::checking;
+    switch(s.own) {
+        case Ready::ready:return MemberFiles::ready;
+        case Ready::failed:return s.ownMissing>s.ownCapped ? MemberFiles::failed : MemberFiles::ready;
+        case Ready::noGenerator:return MemberFiles::failed;
+        case Ready::generating:case Ready::noList:return MemberFiles::generating;
+    }
+    return MemberFiles::checking;
+}
+inline int MembersOf(const Situation& s,RoomMember* out,int capacity) noexcept {
+    if(!out || capacity<=0 || !s.api || !s.inRoom)return 0;
+    int n=0;
+    RoomMember self;
+    self.ordinal=s.selfOrdinal;self.host=s.isHost;self.self=true;self.armed=s.selfArmed;self.cls=s.selfCls;
+    self.files=OwnFilesOf(s);self.missing=self.files==MemberFiles::generating ? s.ownMissing-s.ownCapped : 0;
+    out[n++]=self;
+    for(int i=0;i<s.others && n<capacity;++i) {
+        const MemberReady& m=s.other[i];
+        RoomMember r;
+        r.ordinal=m.ordinal;r.host=m.isHost;r.armed=m.armed;r.cls=m.cls;
+        r.files=FilesOf(m,s.list);r.missing=r.files==MemberFiles::generating ? m.missing : 0;
+        out[n++]=r;
+    }
+    // by ordinal (insertion: at most a room's members)
+    for(int i=1;i<n;++i)
+        for(int j=i;j>0 && out[j].ordinal<out[j-1].ordinal;--j){const RoomMember t=out[j];out[j]=out[j-1];out[j-1]=t;}
+    return n;
 }
 
 // --- The sync itself, one per process (src/room_sync.cpp) or per fake member (the test) ---
@@ -618,6 +696,7 @@ public:
         // The set the next mission preloads: the room's, once it is complete.
         if(list_==ListState::ok){roomList_=target_;roomListHash_=listHash_;roomListOk_=true;}
         Readiness(api,now,env);
+        Armed(api,env);
         ReadMembers(api);
         lines_=SelectLines(s,line_,kLinesMost);
     }
@@ -627,6 +706,7 @@ public:
         if(api) {
             for(int p=0;p<kConfigParts;++p)if(configPublished_[p][0]){char key[33];PartKey(p,key,sizeof(key));api->clear(key);}
             if(havePublished_[0])api->clear(kKeyHave);
+            if(armedPublished_[0])api->clear(kKeyArmed);
             if(playerPublished_[0])api->clear(playerveh::kKey);
         }
         Reset();
@@ -654,6 +734,11 @@ public:
     StartHold Hold() const noexcept { return HoldOf(situation_); }
     // The next Tick runs whatever the time (a preset switched in: the start gate reads the new set's state at once).
     void Nudge() noexcept { ticked_=false; }
+    // This machine's 准备 and class (EDF6X_VCRDY), published on the next tick; 准备 dropped when the room is left.
+    void SetArmed(bool armed) noexcept { armed_=armed;situation_.selfArmed=armed; }
+    bool Armed() const noexcept { return armed_; }
+    void SetClass(int cls) noexcept { cls_=cls;situation_.selfCls=cls; }
+    int Members(RoomMember* out,int capacity) const noexcept { return MembersOf(situation_,out,capacity); }
     int Lines(SyncLine* out,int capacity,hudtext::Lang lang) const noexcept {
         int n=0;
         for(;out && n<capacity && n<lines_;++n)FormatLine(line_[n],lang,&out[n]);
@@ -676,6 +761,7 @@ private:
         plan_=GenPlan{};
         for(auto& v:configPublished_)v[0]=0;
         havePublished_[0]=0;genMessage_[0]=0;playerPublished_[0]=0;players_.count=0;
+        armed_=false;armedPublished_[0]=0;
     }
     void Log(const Env& env,const char* text) noexcept { if(env.log)env.log(env.context,text); }
     // The members' lines, on the heap the first time (64 of them, ~240 KB: not on a test's stack).
@@ -917,14 +1003,34 @@ private:
         char value[kHaveMost+8];EncodeHave(have,value,sizeof(value));
         Publish(api,kKeyHave,value,havePublished_,env);
     }
+    void Armed(const EDF6CoopMemberAttributeApi* api,const Env& env) noexcept {
+        situation_.selfArmed=armed_;situation_.selfCls=cls_;
+        char value[kArmedMost];EncodeArmed(armed_,cls_,value,sizeof(value));
+        Publish(api,kKeyArmed,value,armedPublished_,env);
+    }
     static void TakeMember(void* context,const EDF6CoopMemberValue* m) noexcept {
         auto* self=static_cast<Engine*>(context);
         Situation& s=self->situation_;
-        if(!m || m->isSelf || s.others>=kMembersMost)return;
+        if(!m)return;
+        if(m->isSelf){s.selfOrdinal=m->ordinal;return;}
+        if(s.others>=kMembersMost)return;
         s.other[s.others++]=ReadyOf(*m,self->listHash_);
+    }
+    // A member's 准备 onto its entry (the members as kKeyHave listed them, by ordinal).
+    static void TakeArmed(void* context,const EDF6CoopMemberValue* m) noexcept {
+        Situation& s=static_cast<Engine*>(context)->situation_;
+        if(!m || m->isSelf)return;
+        for(int i=0;i<s.others;++i) {
+            MemberReady& r=s.other[i];
+            if(r.ordinal!=m->ordinal)continue;
+            bool armed=false;int cls=-1;
+            if(m->hasValue && ParseArmed(m->value,&armed,&cls)){r.armed=armed;r.cls=cls;}
+            return;
+        }
     }
     void ReadMembers(const EDF6CoopMemberAttributeApi* api) noexcept {
         api->snapshot(kKeyHave,&Engine::TakeMember,this,nullptr);
+        api->snapshot(kKeyArmed,&Engine::TakeArmed,this,nullptr);
     }
 
     bool ticked_=false,anyPublished_=false;
@@ -947,6 +1053,9 @@ private:
     GenPlan plan_;
     char configPublished_[kConfigParts][kValueMost+1]{};
     char havePublished_[kValueMost+1]{};
+    char armedPublished_[kValueMost+1]{};
+    bool armed_=false;
+    int cls_=-1;
     wchar_t genMessage_[200]{};
     Situation situation_;
     LineSpec line_[kLinesMost];
