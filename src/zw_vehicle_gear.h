@@ -13,7 +13,9 @@
 // going down is firing; the heat scales the holder's damage multiplier (support_firepower.h: +0x40 of each holder) and,
 // overheated, the weapon's cooldown (+0xE0C) is held so the stock update does not let it fire.
 // V8 fallout (the host, offline this machine: the zone's blasts are the room's damage): a heat-less hull of the fallout kind
-// that dies leaves a zone (zw_heat_logic.h Zone) pulsing edf41c::Blast while its wreck is in the scene.
+// that dies leaves a zone (zw_heat_logic.h Zone) pulsing edf41c::Blast while its wreck is in the scene; its picture (green
+// haze of gpufx GlowSpheres over a GroundCrack, a flash each pulse) is spawned on every machine.
+// The tick also runs the hover hulls (zw_hover.h: V9's saucer flight, V5's slide) and V9's gun ring (zw_ringgun.h).
 #pragma once
 
 namespace crew {

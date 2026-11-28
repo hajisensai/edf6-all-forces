@@ -60,4 +60,30 @@ constexpr bool Tick(Zone& z) noexcept {
     z.next=kZonePeriod-1;
     return true;
 }
+
+// The zone's picture (zw_vehicle_gear.cpp FalloutVisual; gpufx_shapes.h): every machine draws it from its own sight of the
+// wreck dying, nothing on the wire. A green haze of kHazeSpheres soft glow spheres (one at the middle, a ring round it, a
+// higher one over the wreck), a glowing crack pattern on the ground under it, and at each pulse a brief flash.
+inline constexpr int kHazeSpheres=8;
+struct HazeBall { float dx,dy,dz,radius; };
+// Sphere `i` (0 .. kHazeSpheres-1): its offset from the zone's centre and its radius, m. Inside kZoneRadius as a whole.
+constexpr HazeBall HazeAt(int i) noexcept {
+    // the ring: six at 60 degrees, 0.55 of the radius out, low (cos / sin of k x 60 degrees)
+    constexpr float c[6]{1.0f,0.5f,-0.5f,-1.0f,-0.5f,0.5f};
+    constexpr float s[6]{0.0f,0.8660254f,0.8660254f,0.0f,-0.8660254f,-0.8660254f};
+    if(i<=0)return HazeBall{0.0f,2.0f,0.0f,kZoneRadius*0.75f};
+    if(i>=kHazeSpheres-1)return HazeBall{0.0f,kZoneRadius*0.55f,0.0f,kZoneRadius*0.5f};
+    const int k=(i-1)%6;
+    return HazeBall{c[k]*kZoneRadius*0.55f,1.0f,s[k]*kZoneRadius*0.55f,kZoneRadius*0.45f};
+}
+// Colours: the haze's outer and core, the crack's glow (linear rgb, the shapes' intensity scales them).
+inline constexpr float kHazeColor[3]{0.25f,1.0f,0.2f};
+inline constexpr float kHazeCore[3]{0.7f,1.0f,0.45f};
+inline constexpr float kHazeIntensity=0.35f;
+inline constexpr float kHazeHardness=0.05f;
+inline constexpr float kCrackIntensity=3.0f;
+inline constexpr float kPulseLife=0.6f;     // s, the flash at each pulse
+inline constexpr float kPulseIntensity=1.5f;
+// The zone's life in seconds (its shapes live this long; Release when it ends sooner).
+constexpr float ZoneSeconds() noexcept { return static_cast<float>(kZoneFrames)/60.0f; }
 }  // namespace crew::zwheat

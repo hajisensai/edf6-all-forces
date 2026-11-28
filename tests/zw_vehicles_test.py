@@ -67,6 +67,7 @@ check(zv.BY_ROW['ZW_V5_OBJ760'].speed == max(v.speed for v in zv.VEHICLES), 'V5 
 check([v.unlock for v in zv.VEHICLES[3:]] == ['mid', 'mid', 'mid', 'late', 'late', 'final'], 'V4..V9 unlock stages')
 check([v.row for v in zv.VEHICLES if v.capture] == ['ZW_V4_OBJ279'], 'V4 alone can be captured')
 check(zv.BY_ROW['ZW_V7_1K17'].behavior == 'heat' and zv.BY_ROW['ZW_V8_TV8'].behavior == 'fallout', 'V7 heat, V8 fallout')
+check(zv.BY_ROW['ZW_V5_OBJ760'].behavior == 'skim' and zv.BY_ROW['ZW_V9_VZ9'].behavior == 'saucer', 'V5 skim, V9 saucer')
 check(zv.BY_ROW['ZW_V6_AH56'].flying and zv.BY_ROW['ZW_V9_VZ9'].flying, 'V6 / V9 fly')
 check(zv.BY_ROW['ZW_V4_OBJ279'].durability > zv.BY_ROW['ZW_V3_MBT70'].durability
       and zv.BY_ROW['ZW_V4_OBJ279'].logistics_cost == zv.LOGISTICS_GAUGE == zv.BY_ROW['ZW_V8_TV8'].logistics_cost,

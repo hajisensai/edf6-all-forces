@@ -1,6 +1,8 @@
 // The Vehicler's V4..V9 at run time (zw_vehicle_gear.h; docs/newclass-re/vehicler-v4v9-plan.md).
 #include "zw_vehicle_gear.h"
 #include "zw_heat_logic.h"
+#include "zw_hover.h"
+#include "zw_ringgun.h"
 #include "zw_unlock_logic.h"
 #include "zw_vehicle_catalog.h"
 #include "zw_vehicle_dispatch.h"
@@ -8,6 +10,7 @@
 #include "edf41classes.h"
 #include "edf_layout.h"
 #include "firstperson.h"
+#include "gpufx/gpufx_shapes.h"
 #include "memory.h"
 #include "mission_packs.h"
 #include "netprobe.h"
@@ -127,10 +130,65 @@ void HeatBy(unsigned char* human) noexcept {
 // ---- V8 fallout ----
 struct Watch { WeakRef hull{}; bool zoned=false; };
 Watch watches[kHullsMost]{};
-struct ZoneRec { WeakRef wreck{}; zwheat::Zone zone{}; };
+// A zone: its pulses (the damage on the host / offline, the flash everywhere) and its picture (gpufx shapes, every machine).
+struct ZoneRec { WeakRef wreck{}; zwheat::Zone zone{}; gpufx::shapes::Handle haze[zwheat::kHazeSpheres]{}; gpufx::shapes::Handle crack=0; };
 ZoneRec zones[kZonesMost]{};
 
-void Fallout() noexcept {
+void ZonePicture(ZoneRec& z) noexcept {
+    namespace sh=gpufx::shapes;
+    const float life=zwheat::ZoneSeconds();
+    int made=0;
+    for(int i=0;i<zwheat::kHazeSpheres;++i) {
+        const zwheat::HazeBall b=zwheat::HazeAt(i);
+        sh::GlowSphere g;
+        g.center[0]=z.zone.pos[0]+b.dx;g.center[1]=z.zone.pos[1]+b.dy;g.center[2]=z.zone.pos[2]+b.dz;
+        g.radius=b.radius;
+        for(int c=0;c<3;++c){g.color[c]=zwheat::kHazeColor[c];g.core[c]=zwheat::kHazeCore[c];}
+        g.intensity=zwheat::kHazeIntensity;
+        g.hardness=zwheat::kHazeHardness;
+        g.soft=2.0f;
+        g.env=sh::Envelope{life,1.5f,3.0f};
+        z.haze[i]=sh::Spawn(g);
+        made+=z.haze[i]!=0;
+    }
+    sh::GroundCrack k;
+    for(int c=0;c<3;++c)k.center[c]=z.zone.pos[c];
+    k.radius=zwheat::kZoneRadius;
+    k.thickness=2.5f;
+    k.cells=7.0f;
+    k.crackWidth=0.05f;
+    for(int c=0;c<3;++c){k.color[c]=zwheat::kHazeColor[c];k.core[c]=zwheat::kHazeCore[c];}
+    k.intensity=zwheat::kCrackIntensity;
+    k.scorch=0.5f;
+    k.seed=static_cast<std::uint32_t>(std::fabs(z.zone.pos[0])*7.0f+std::fabs(z.zone.pos[2])*13.0f)|1u;
+    k.env=sh::Envelope{life,0.5f,3.0f};
+    z.crack=sh::Spawn(k);
+    made+=z.crack!=0;
+    if(!made)Log("ZW gear: the radiation zone's picture was not made (GpuFx off)");
+}
+void ZoneFlash(const ZoneRec& z) noexcept {
+    gpufx::shapes::GlowSphere g;
+    for(int c=0;c<3;++c)g.center[c]=z.zone.pos[c];
+    g.center[1]+=1.5f;
+    g.radius=zwheat::kZoneRadius;
+    for(int c=0;c<3;++c){g.color[c]=zwheat::kHazeColor[c];g.core[c]=zwheat::kHazeCore[c];}
+    g.intensity=zwheat::kPulseIntensity;
+    g.hardness=0.2f;
+    g.soft=2.0f;
+    g.env=gpufx::shapes::Envelope{zwheat::kPulseLife,0.08f,0.45f};
+    gpufx::shapes::Spawn(g);
+}
+void ZoneEnd(ZoneRec& z) noexcept {
+    z.zone.left=0;
+    for(auto& h:z.haze)if(h){gpufx::shapes::Release(h);h=0;}
+    if(z.crack){gpufx::shapes::Release(z.crack);z.crack=0;}
+}
+
+// Every machine: each sees its fallout hulls die (ZwMadeHulls records every machine's copies) and keeps the zone's clock and
+// picture itself. The damage (`deal`: offline, or the host) stays one machine's: the host's blast is owned by the wreck, a
+// registered vehicle whose seat 0 is empty, so the room's hit rule judges it on the host and sends each guest player's hit
+// to that guest's machine (edf-coop-stable docs/net-re/damage.md 9.2 #7): the guests are hurt by it, not by a copy of it.
+void Fallout(bool deal) noexcept {
     unsigned char* hulls[kHullsMost]{};int kinds[kHullsMost]{};
     const int n=ZwMadeHulls(hulls,kinds,kHullsMost);
     for(int i=0;i<n;++i) {
@@ -144,17 +202,20 @@ void Fallout() noexcept {
         ZoneRec* z=nullptr;
         for(auto& x:zones)if(x.zone.left<=0){z=&x;break;}
         if(!z){Log("ZW gear: TV-8 %p destroyed: %d zones already, none here",static_cast<void*>(hulls[i]),kZonesMost);continue;}
+        *z=ZoneRec{};
         z->wreck=ObjRef::Of(hulls[i]);
         z->zone=zwheat::StartZone(reinterpret_cast<const float*>(hulls[i]+kPosition));
+        ZonePicture(*z);
         Log("ZW gear: TV-8 %p destroyed: radiation zone at (%.1f, %.1f, %.1f), %.0f m, %d s",static_cast<void*>(hulls[i]),
             z->zone.pos[0],z->zone.pos[1],z->zone.pos[2],zwheat::kZoneRadius,zwheat::kZoneFrames/60);
     }
     for(auto& z:zones) {
         if(z.zone.left<=0)continue;
-        if(!objref::Exists(z.wreck)){z.zone.left=0;Log("ZW gear: radiation zone over (its wreck left the scene)");continue;}
+        if(!objref::Exists(z.wreck)){ZoneEnd(z);Log("ZW gear: radiation zone over (its wreck left the scene)");continue;}
         if(!zwheat::Tick(z.zone))continue;
-        if(!edf41c::Blast(z.wreck.Obj(),z.zone.pos,zwheat::kZoneRadius,zwheat::kZoneDamage)){z.zone.left=0;Log("ZW gear: radiation zone over (its blast was refused)");}
-        else if(z.zone.left<=0)Log("ZW gear: radiation zone over");
+        ZoneFlash(z);
+        if(deal && !edf41c::Blast(z.wreck.Obj(),z.zone.pos,zwheat::kZoneRadius,zwheat::kZoneDamage)){ZoneEnd(z);Log("ZW gear: radiation zone over (its blast was refused)");}
+        else if(z.zone.left<=0){ZoneEnd(z);Log("ZW gear: radiation zone over");}
     }
 }
 }  // namespace
@@ -197,14 +258,18 @@ void ZwVehicleGearTick() noexcept {
     if(!n && PlayerHuman()){humans[0]=PlayerHuman();n=1;}
     __try {
         for(int i=0;i<n;++i){CaptureBy(humans[i]);HeatBy(humans[i]);}
-        if(OnlineHostOnly())Fallout();
+        Fallout(OnlineHostOnly());
     } __except(EXCEPTION_EXECUTE_HANDLER){}
+    ZwHoverTick();
+    ZwRingGunTick();
 }
 
 void ResetZwVehicleGear() noexcept {
     for(auto& h:heats)h=HeatRec{};
     for(auto& w:watches)w=Watch{};
-    for(auto& z:zones)z=ZoneRec{};
+    for(auto& z:zones){ZoneEnd(z);z=ZoneRec{};}
     for(auto& c:captureLogged)c=false;
+    ResetZwHover();
+    ResetZwRingGun();
 }
 }  // namespace crew

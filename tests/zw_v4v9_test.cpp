@@ -1,7 +1,11 @@
 // The Vehicler's V4..V9 (docs/newclass-re/vehicler-v4v9-plan.md): the unlock stages and capture (src/zw_unlock_logic.h),
-// V7's heat and V8's zone (src/zw_heat_logic.h), the table's new columns (src/zw_vehicles.inc).
+// V7's heat and V8's zone (src/zw_heat_logic.h), the table's new columns (src/zw_vehicles.inc), V9's saucer flight and V5's
+// skim (src/zw_hover_logic.h), V9's gun ring and its ZWRG wire (src/zw_ringgun_logic.h).
 #include "zw_heat_logic.h"
+#include "zw_hover_logic.h"
+#include "zw_ringgun_logic.h"
 #include "zw_unlock_logic.h"
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string_view>
@@ -30,6 +34,9 @@ int main() {
     Check(kZwVehicles[v4].capture,"V4 can be captured");
     Check(kZwVehicles[v7].behavior==ZwBehavior::heat && kZwVehicles[v8].behavior==ZwBehavior::fallout &&
           ZwVehicleKindOfBehavior(ZwBehavior::heat)==v7 && ZwVehicleKindOfBehavior(ZwBehavior::fallout)==v8,"behaviours");
+    Check(kZwVehicles[v5].behavior==ZwBehavior::skim && kZwVehicles[v9].behavior==ZwBehavior::saucer &&
+          ZwVehicleKindOfBehavior(ZwBehavior::skim)==v5 && ZwVehicleKindOfBehavior(ZwBehavior::saucer)==v9,"V5 skims, V9 a saucer");
+    Check(kZwVehicles[v5].vtable==0x17DADB0u && kZwVehicles[v8].vtable==0x17DADB0u,"V5 / V8 tank hulls");
     Check(kZwVehicles[v6].vtable==0x17DB238u && kZwVehicles[v9].vtable==0x17DB238u && kZwVehicles[v7].vtable==0x17DB9D8u,
           "V6 / V9 helicopters, V7 the Maser hull");
 
@@ -92,6 +99,114 @@ int main() {
     Check(ticks==kZoneFrames && pulses==kZoneFrames/kZonePeriod,"a pulse a period over the zone's life");
     Check(!Tick(z),"over: no more pulses");
     Check(z.pos[0]==1.0f && z.pos[2]==3.0f,"the zone stays where the tank died");
+    // its haze: every ball inside the zone's radius, the centre one the biggest
+    {
+        bool inside=true;
+        for(int i=0;i<kHazeSpheres;++i) {
+            const HazeBall b=HazeAt(i);
+            const float off=std::sqrt(b.dx*b.dx+b.dz*b.dz);
+            inside=inside && b.radius>0.0f && off+b.radius<=kZoneRadius*1.01f;
+        }
+        Check(inside,"the haze inside the zone");
+        Check(HazeAt(0).radius>HazeAt(1).radius && HazeAt(0).radius>HazeAt(kHazeSpheres-1).radius,"the centre ball the biggest");
+        Check(ZoneSeconds()==kZoneFrames/60.0f,"the picture lasts the zone");
+    }
+
+    // V9's saucer flight: from a stock heli's block (lift 0.3, mass 1.5, damping 0.95, ground 1, rotor 0.001 / 0.0007)
+    {
+        using namespace zwhover;
+        Flight own{0.35f,0.95f,0.3f,1.5f,1.0f,0.001f,0.0007f};
+        Check(Sane(own),"a heli's block is sane");
+        Check(!Sane(Flight{}),"an unset block is not");
+        const Flight sky=Saucer(own);
+        Check(Sane(sky),"the saucer's block sane");
+        Check(std::fabs(sky.tilt-0.0523599f)<1e-6f,"tilt 3 degrees");
+        Check(std::fabs(HoverRotor(sky)-HoverRotor(own))<1e-6f,"the hover rotor speed kept");
+        Check(TopClimb(sky)>1.2f*TopClimb(own),"climbs quicker");
+        Check(sky.vertDamp<=own.vertDamp && sky.ground>=3.0f && sky.rotorUp>=0.004f && sky.rotorDown>=0.004f,"settles, rises, spins up");
+        Flight quick=own;quick.vertDamp=0.5f;quick.rotorUp=0.01f;
+        const Flight q=Saucer(quick);
+        Check(q.vertDamp==0.5f && q.rotorUp==0.01f,"never slower than its own");
+    }
+    // V5's skim
+    {
+        using namespace zwhover;
+        Skim s{};
+        Check(SkimStep(s,3.0f,10.0f)==3.0f && s.primed,"the first frame takes the chassis'");
+        const float next=SkimStep(s,0.0f,10.0f);
+        Check(std::fabs(next-3.0f*kSlideKeep)<1e-5f,"the slide decays, not cut");
+        float v=0.0f;
+        for(int i=0;i<200;++i)v=SkimStep(s,0.0f,10.0f);
+        Check(std::fabs(v)<0.01f,"and settles");
+        Skim big{};SkimStep(big,1000.0f,10.0f);
+        Check(SkimStep(big,1000.0f,10.0f)==kMostSlide,"a slide clamped");
+        Skim slow{};SkimStep(slow,5.0f,10.0f);
+        Check(SkimStep(slow,0.5f,1.0f)==0.5f && slow.slide==0.5f,"slow: the chassis'");
+    }
+
+    // V9's gun ring: the muzzles on the rim, either side of the aim, any azimuth
+    {
+        using namespace zwring;
+        const float pos[3]{100.0f,50.0f,-20.0f},right[3]{1,0,0},up[3]{0,1,0},fwd[3]{0,0,1};
+        const float aims[4][3]{{100,40,500},{100,40,-500},{-400,60,-20},{600,0,-20}};
+        bool rim=true,sides=true,toward=true;
+        for(const auto& t:aims) {
+            float m[2][3];
+            Muzzles(pos,right,up,fwd,t,m);
+            float half[3],dir[3],to[3];
+            for(int k=0;k<2;++k) {
+                const float dx=m[k][0]-pos[0],dz=m[k][2]-pos[2];
+                rim=rim && std::fabs(std::sqrt(dx*dx+dz*dz)-kRimRadius)<1e-3f && std::fabs(m[k][1]-pos[1]-kRimHeight)<1e-4f;
+            }
+            for(int i=0;i<3;++i){half[i]=(m[0][i]+m[1][i])*0.5f-pos[i];to[i]=t[i]-pos[i];}
+            half[1]=0.0f;to[1]=0.0f;
+            Unit(half,dir);Unit(to,to);
+            toward=toward && Dot(dir,to)>0.999f;
+            const float dx=m[0][0]-m[1][0],dz=m[0][2]-m[1][2];
+            sides=sides && std::fabs(std::sqrt(dx*dx+dz*dz)-2.0f*kRimRadius*std::sin(kSpread))<1e-3f;
+        }
+        Check(rim,"the muzzles on the rim");
+        Check(toward,"the pair faces the aim, all round");
+        Check(sides,"either side of it");
+        float m[2][3];
+        const float over[3]{100.0f,300.0f,-20.0f};
+        Muzzles(pos,right,up,fwd,over,m);
+        Check(m[0][2]>pos[2] && m[1][2]>pos[2],"straight over: ahead");
+
+        Clock c{};
+        int shots=0;
+        Check(Fire(c,true),"the first held frame fires");
+        for(int i=0;i<30;++i)shots+=Fire(c,true) ? 1 : 0;
+        Check(shots==10,"then every 3 frames");
+        Check(!Fire(c,false),"released: none");
+        Clock idle{};idle.wait=0;
+        for(int i=0;i<5;++i)Fire(idle,false);
+        Check(Fire(idle,true),"pressed again: at once");
+
+        // the wire
+        Shot s{};
+        Check(netref::MakePlayer(1,s.player),"a player reference");
+        Muzzles(pos,right,up,fwd,aims[0],m);
+        for(int i=0;i<3;++i){s.a[i]=m[0][i];s.b[i]=m[1][i];s.to[i]=aims[0][i];}
+        s.burst=2.5f;
+        unsigned char bytes[kWire];
+        Check(Encode(s,bytes,sizeof(bytes)) && Owned(bytes,sizeof(bytes)),"a shot encodes");
+        Shot back{};
+        Check(Decode(bytes,sizeof(bytes),back) && std::memcmp(back.player,s.player,32)==0 && back.a[0]==s.a[0] &&
+              back.b[2]==s.b[2] && back.to[1]==s.to[1] && back.burst==2.5f,"and decodes the same");
+        Check(!Decode(bytes,sizeof(bytes)-1,back),"the wrong size refused");
+        unsigned char bad[kWire];
+        std::memcpy(bad,bytes,kWire);bad[4]=9;
+        Check(!Decode(bad,kWire,back),"another version refused");
+        Shot offRim=s;offRim.b[0]+=20.0f;
+        Check(!Encode(offRim,bytes,sizeof(bytes)),"muzzles off one rim refused");
+        Shot wild=s;wild.to[2]=5000.0f;
+        Check(!Encode(wild,bytes,sizeof(bytes)),"a target out of range refused");
+        Shot boom=s;boom.burst=100.0f;
+        Check(!Encode(boom,bytes,sizeof(bytes)),"a burst too big refused");
+        Shot nobody=s;std::memset(nobody.player,0,32);
+        Check(!Encode(nobody,bytes,sizeof(bytes)),"no player refused");
+    }
 
     std::printf("zw_v4v9: %d checks, %d failures\n",checks,failures);
     return failures ? 1 : 0;

@@ -50,8 +50,10 @@ GUN_CLASSES = ('Weapon_VehicleShoot', 'Weapon_VehicleMaser')
 #   final  its last mission cleared
 UNLOCKS = ('start', 'mid', 'late', 'final')
 # What the plugin runs for a vehicle beside the native hull (src/zw_vehicle_behavior.*): '' nothing,
-# 'heat' the beam heats with firing and overheats (V7), 'fallout' a radiation zone where it is destroyed (V8).
-BEHAVIORS = ('', 'heat', 'fallout')
+# 'heat' the beam heats with firing and overheats (V7), 'fallout' a radiation zone where it is destroyed (V8),
+# 'skim' the hovercraft's slide in turns (V5, src/zw_hover.cpp), 'saucer' the level hover flight and the 360-degree gun
+# ring (V9, src/zw_hover.cpp / src/zw_ringgun.cpp).
+BEHAVIORS = ('', 'heat', 'fallout', 'skim', 'saucer')
 
 # LockonTargetType of a gun that aims at air targets by itself: the auto-turret's air mark (common/edf/weapon.h kMarkAir;
 # EDF6AutoTurret aims a Vehicle603_Flak's guns marked with it at fliers).
@@ -210,7 +212,8 @@ VEHICLES: tuple[ZwVehicle, ...] = (
     # V5 Object 760: the hovercraft, the fastest, a light 73 mm gun
     ZwVehicle('ZW_V5_OBJ760', 'EDF6VC_ZW_OBJ760', 'V505_TANK', 'Vehicle505_Tank', 1, durability=650.0, speed=26.0,
               force=0.025, guns=(OBJ760_GUN,), envelope=(1.61, 5.60, 2.63), logistics_cost=25, unlock='mid',
-              todo=('气垫漂移手感（原版无气垫底盘，用坦克底盘代替）', '炮射反坦克导弹')),
+              behavior='skim',
+              todo=('气垫离地与掠水尚未做（转弯漂移已接：src/zw_hover.cpp；离地高度与水面仍是坦克底盘的）', '炮射反坦克导弹尚未做')),
     # V6 AH-56 Cheyenne: the first aircraft (the stock helicopter's flight model), 30 mm gun pair and TOW missiles
     ZwVehicle('ZW_V6_AH56', 'EDF6VC_ZW_AH56', 'V506_HELI', 'Vehicle506_Helicopter', 1, durability=900.0, speed=0.0,
               force=0.0, guns=(AH56_GUN_L, AH56_GUN_R, AH56_TOW), envelope=(5.28, 8.32, 4.45), logistics_cost=35,
@@ -223,11 +226,11 @@ VEHICLES: tuple[ZwVehicle, ...] = (
     # V8 TV-8: the nuclear tank, very tough; destroyed it leaves a small radiation zone (src/zw_vehicle_behavior.cpp)
     ZwVehicle('ZW_V8_TV8', 'EDF6VC_ZW_TV8', 'V505_TANK', 'Vehicle505_Tank', 1, durability=3200.0, speed=11.0,
               force=0.0125, guns=(TV8_GUN,), envelope=(1.61, 5.60, 2.63), logistics_cost=40, unlock='late',
-              behavior='fallout', todo=('单体舱炮塔外形（真模型）', '辐射区的地面特效（现为周期爆炸伤害）')),
+              behavior='fallout', todo=('单体舱炮塔外形（真模型）',)),
     # V9 VZ-9 Avrocar: the saucer, climbs and hovers (the helicopter's flight model)
     ZwVehicle('ZW_V9_VZ9', 'EDF6VC_ZW_VZ9', 'V506_HELI', 'Vehicle506_Helicopter', 1, durability=1500.0, speed=0.0,
               force=0.0, guns=(VZ9_RING_L, VZ9_RING_R, VZ9_PULSE), envelope=(5.28, 8.32, 4.45), logistics_cost=40,
-              unlock='final', todo=('360° 环形炮：原版直升机炮只朝机头，环形射界要逆向立项', '飞碟真模型')),
+              unlock='final', behavior='saucer', todo=('飞碟真模型（环形炮口现按 3.5 m 半径的机身边缘）',)),
 )
 BY_ROW = {v.row: v for v in VEHICLES}
 
