@@ -640,6 +640,27 @@ void MissionList() {
     Expect(ml::DifficultyCount(false)==3 && ml::DifficultyCount(true)==5 && ml::StepDifficulty(2,1,3)==2 &&
            ml::StepDifficulty(0,-1,5)==0 && ml::StepDifficulty(1,1,5)==2 && ml::StepDifficulty(4,1,3)==0,"the difficulty steps");
     Expect(ml::kFocusX>ml::kListPanel.x1 && ml::kFocusX<ml::kSidePanel.x0,"the camera's target between the columns");
+
+    // The expanded list beside a pin: right of it, flipped left near the side column, inside the map area.
+    const ml::Box pr=ml::PopupBox(800.f,500.f,3),pl=ml::PopupBox(1500.f,500.f,3),pb=ml::PopupBox(800.f,1000.f,20);
+    Expect(pr.x0>800.f && pl.x1<1500.f && pl.x0>=ml::kMapArea.x0 && pb.y1<=ml::kMapArea.y1 &&
+           pb.y1-pb.y0==ml::kPopupHead+ml::kPopupRow*ml::kPopupRows+ml::kPopupPad,"the place's list beside its pin");
+    Expect(ml::PopupRowAt(pr,3,pr.x0+10.f,ml::PopupRowTop(pr,1)+5.f)==1 && ml::PopupRowAt(pr,3,pr.x0+10.f,pr.y0+5.f)==-1 &&
+           ml::PopupRowAt(pr,3,pr.x0+10.f,ml::PopupRowTop(pr,3)+5.f)==-1 && ml::PopupRowAt(pr,3,pr.x0-5.f,ml::PopupRowTop(pr,0)+5.f)==-1,
+           "the name under the pointer");
+
+    // The briefing wrapped: at its own breaks, before the character past the width, Latin at a space.
+    int ws[8],wl[8];
+    bool more=false;
+    int wn=ml::Wrap(L"一二三四五六七",3*20.f,20.f,ws,wl,8,&more);
+    Expect(wn==3 && wl[0]==3 && ws[1]==3 && wl[2]==1 && !more,"CJK broken by width");
+    wn=ml::Wrap(L"甲\n乙丙",200.f,20.f,ws,wl,8,&more);
+    Expect(wn==2 && wl[0]==1 && ws[1]==2 && wl[1]==2,"its own line break");
+    wn=ml::Wrap(L"alpha beta gamma",8*20.f*ml::kLatinEm+1.f,20.f,ws,wl,8,&more);
+    Expect(wn==3 && wl[0]==5 && ws[1]==6 && wl[1]==4 && ws[2]==11,"Latin at its spaces");
+    wn=ml::Wrap(L"一二三四五六七",20.f,20.f,ws,wl,2,&more);
+    Expect(wn==2 && more,"cut at the most lines, the rest flagged");
+    Expect(ml::Wrap(nullptr,100.f,20.f,ws,wl,8,&more)==0 && ml::Wrap(L"",100.f,20.f,ws,wl,8,&more)==0,"no text: no lines");
 }
 
 int main() {

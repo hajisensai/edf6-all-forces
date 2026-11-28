@@ -333,5 +333,68 @@ inline int StepDifficulty(int d,int dir,int count) noexcept {
 
 // The camera's target: the row's place centred between the columns.
 inline constexpr float kFocusX=(kListPanel.x1+kSidePanel.x0)/2.f,kFocusY=(kListPanel.y0+kListPanel.y1)/2.f;
+// Where the map is seen and taken (drag, wheel, pins): between the columns, under the top bar, over the key bar.
+inline constexpr Box kMapArea{kListPanel.x1,kTopBar.y1,kSidePanel.x0,kKeyBar.y0};
+
+// A place with several missions: their names in a box beside its pin (Map.dc.html 「地名 · 这里打过的仗」), right of the pin
+// (left of it when that runs past the map area), kept inside the map area; at most kPopupRows names (scrolled to the
+// cursor's).
+inline constexpr float kPopupW=360.f,kPopupHead=40.f,kPopupRow=30.f,kPopupPad=12.f;
+inline constexpr int kPopupRows=8;
+inline Box PopupBox(float pinX,float pinY,int rows) noexcept {
+    if(rows>kPopupRows)rows=kPopupRows;
+    const float h=kPopupHead+kPopupRow*static_cast<float>(rows>0 ? rows : 0)+kPopupPad;
+    float x=pinX+28.f;
+    if(x+kPopupW>kMapArea.x1-8.f)x=pinX-28.f-kPopupW;
+    if(x<kMapArea.x0+8.f)x=kMapArea.x0+8.f;
+    float y=pinY-kPopupHead*0.5f-kPopupPad;
+    if(y+h>kMapArea.y1-8.f)y=kMapArea.y1-8.f-h;
+    if(y<kMapArea.y0+8.f)y=kMapArea.y0+8.f;
+    return Box{x,y,x+kPopupW,y+h};
+}
+inline float PopupRowTop(Box b,int row) noexcept { return b.y0+kPopupHead+kPopupRow*static_cast<float>(row); }
+inline int PopupRowAt(Box b,int rows,float x,float y) noexcept {
+    if(rows>kPopupRows)rows=kPopupRows;
+    if(x<b.x0 || x>=b.x1 || y<PopupRowTop(b,0))return -1;
+    const int r=static_cast<int>((y-PopupRowTop(b,0))/kPopupRow);
+    return r<rows ? r : -1;
+}
+
+// The briefing's lines, broken by an estimate of the drawn width (a CJK / kana character a full em, anything else
+// kLatinEm of one; the label shrinks what still runs over): at its own line breaks, else before the character that
+// would pass maxW (a Latin line at its last space). Up to `most` lines (start, length); *more: text left over.
+inline constexpr float kLatinEm=0.56f;
+inline float CharWidth(wchar_t c,float size) noexcept {
+    const bool wide=(c>=0x2E80 && c<=0xA4CF) || (c>=0xAC00 && c<=0xD7A3) || (c>=0xF900 && c<=0xFAFF) || (c>=0xFE30 && c<=0xFE4F) ||
+                    (c>=0xFF00 && c<=0xFF60) || (c>=0xFFE0 && c<=0xFFE6);
+    return wide ? size : size*kLatinEm;
+}
+inline int Wrap(const wchar_t* text,float maxW,float size,int* start,int* length,int most,bool* more) noexcept {
+    *more=false;
+    if(!text || most<=0)return 0;
+    int k=0,i=0;
+    while(text[i]) {
+        while(text[i]==L'\r' || text[i]==L'\n' || (k>0 && text[i]==L' '))++i;   // (a new line starts on a character)
+        if(!text[i])break;
+        if(k==most){*more=true;break;}
+        const int a=i;
+        int space=-1;
+        float w=0.f;
+        while(text[i] && text[i]!=L'\n' && text[i]!=L'\r') {
+            const float cw=CharWidth(text[i],size);
+            if(w+cw>maxW && i>a) {
+                if(space>a && CharWidth(text[i],size)<size)i=space;   // a Latin word: broken at its space
+                break;
+            }
+            if(text[i]==L' ')space=i;
+            w+=cw;
+            ++i;
+        }
+        start[k]=a;
+        length[k]=i-a;
+        ++k;
+    }
+    return k;
+}
 
 }  // namespace worldmap::list
