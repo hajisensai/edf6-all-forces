@@ -81,6 +81,7 @@ bool IsJet(const void*) noexcept { if(!testJets)MissingDependency();return testJ
 bool JetFliesItself(const void*) noexcept { if(!testJets)MissingDependency();return testFliesItself; }
 bool JetInLine(const float*,const float*,const void*) noexcept { MissingDependency();return false; }
 void JetFrame(unsigned char*) noexcept { if(!testJets)MissingDependency();++jetFrames; }
+void JetPropellers(unsigned char*) noexcept { if(!testJets)MissingDependency(); }
 bool SupportRescueAt(const float*,wchar_t*,std::size_t) noexcept { MissingDependency();return false; }
 PluginBody BodyOf(const void*) noexcept { MissingDependency();return PluginBody{}; }
 bool IsSub(const void*) noexcept { MissingDependency();return false; }
