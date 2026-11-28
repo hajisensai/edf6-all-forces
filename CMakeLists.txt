@@ -99,6 +99,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/emc.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/ultimate.cpp)
 # The long-range barrages (src/barrage.cpp, src/barrage_plan.h; docs/plan-2026-10-25-strikes.md).
 target_sources(EDF6VehicleCrew PRIVATE src/barrage.cpp)
+# The Rune Blade's Ether Barrage Beacon: the kind ether where it lands, its pillars' light (src/runeblade_beacon.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/runeblade_beacon.cpp)
 # The Andryusha's incendiary cluster rockets (src/andryusha.cpp, src/andryusha.h; docs/andryusha-re.md).
 target_sources(EDF6VehicleCrew PRIVATE src/andryusha.cpp)
 # The sorties: one pass at the mark, then away (src/jet_sortie.cpp, src/heli.cpp HeliSortie, src/sortie_plan.h).
@@ -938,6 +940,11 @@ add_executable(runeblade_weapons_test tests/runeblade_weapons_test.cpp)
 target_include_directories(runeblade_weapons_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_options(runeblade_weapons_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME runeblade_weapons COMMAND runeblade_weapons_test)
+# The Ether Barrage Beacon's pillars (src/runeblade_beacon_logic.h over barrage_plan.h's kind ether): their phases, heads, ends.
+add_executable(runeblade_beacon_test tests/runeblade_beacon_test.cpp)
+target_include_directories(runeblade_beacon_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(runeblade_beacon_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME runeblade_beacon COMMAND runeblade_beacon_test)
 # The Vehicler's start seat (src/vehicler_start_logic.h): the request's gate, what follows it, the NPCs' driver-seat bar.
 add_executable(vehicler_start_test tests/vehicler_start_test.cpp)
 target_include_directories(vehicler_start_test PRIVATE ${CMAKE_SOURCE_DIR}/src)

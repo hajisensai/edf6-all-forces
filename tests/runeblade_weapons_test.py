@@ -34,8 +34,9 @@ for rid, cat in RUNE.items():
           f'{rid}: no prototype name')
 # R1 is the class default (src/soldier_classes*): owned; the rows whose run time is not in yet: unowned
 check(zw.BY_ID['ZW_RuneCarbine01'].acquire == 1.0 and zw.BY_ID['ZW_RuneRevolver01'].acquire == 1.0, 'R1 / R2 owned')
-for rid in ('ZW_RuneSaber01', 'ZW_RuneLance01', 'ZW_RuneRing01', 'ZW_RuneHammer01', 'ZW_RuneIai01', 'ZW_RuneStars01',
-            'ZW_EtherBeacon01'):
+# R4's run time is in (src/runeblade_beacon.cpp: the barrage kind ether)
+check(zw.BY_ID['ZW_EtherBeacon01'].acquire == 1.0, 'R4 Ether Barrage Beacon owned')
+for rid in ('ZW_RuneSaber01', 'ZW_RuneLance01', 'ZW_RuneRing01', 'ZW_RuneHammer01', 'ZW_RuneIai01', 'ZW_RuneStars01'):
     check(zw.BY_ID[rid].acquire == zw.LOCKED == 0.0, f'{rid}: locked until its run time is in')
 inc = (ROOT / 'src' / 'weapon_series.inc').read_text(encoding='utf-8')
 for rid, w in ((r, zw.BY_ID[r]) for r in RUNE):
