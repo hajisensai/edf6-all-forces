@@ -2,7 +2,7 @@
 // The world map's mission list (docs/plan-2026-11-28-armory-redesign.md §2 选关, the design board Map.dc.html): the left
 // column is the select's main control. The stock display list (HUiHQMissionSelect +0x798, one entry a mission in list
 // order) cut into chapters of kChapterSize, a chapter's missions shown in three sections (已通关 / 接下来 / 未开放),
-// filtered by pack or by not cleared, and searched by mission and place name as the player types. ↑↓ walk the rows
+// filtered by not cleared, and searched by mission and place name as the player types. ↑↓ walk the rows
 // (on past a chapter's end into the next one), LB / RB step the chapters; the map pans to the row's place.
 // Pure logic: no game memory, no drawing (worldmap.cpp draws and feeds it); tests/worldmap_test.cpp checks it offline.
 
@@ -12,28 +12,10 @@
 
 namespace worldmap::list {
 
-// The pack a mission's key is in: EDF6/ (and its DLC and test range rows) the main game, EDF5_OLD_SCRIPT/ EDF5,
-// EDF41/ and EDF41MP01/02 EDF4.1 (the content packs' MISSIONLIST keys; docs/mission-list-re.md).
-enum class Pack : std::uint8_t { main, edf5, edf41, other };
-inline bool PrefixFold(const wchar_t* s,const wchar_t* prefix) noexcept {
-    if(!s)return false;
-    for(;*prefix;++s,++prefix) {
-        wchar_t a=*s,b=*prefix;
-        if(a>=L'a' && a<=L'z')a=static_cast<wchar_t>(a-L'a'+L'A');
-        if(a!=b)return false;
-    }
-    return true;
-}
-inline Pack PackOf(const wchar_t* key) noexcept {
-    if(PrefixFold(key,L"EDF5"))return Pack::edf5;
-    if(PrefixFold(key,L"EDF41"))return Pack::edf41;
-    if(PrefixFold(key,L"EDF6"))return Pack::main;
-    return Pack::other;
-}
-
-// The top bar's filters (全部 / 未通关 / 本篇 / EDF5 / EDF4.1).
-enum class Filter : std::uint8_t { all, open, main, edf5, edf41 };
-inline constexpr int kFilterCount=5;
+// The top bar's filters (全部 / 未通关). A display list is one mission pack's (the current mode's: docs/mission-list-re.md),
+// so the packs are not filters: the 任务包 menu beside them switches the mode (pack_switch.cpp AskMissionPack).
+enum class Filter : std::uint8_t { all, open };
+inline constexpr int kFilterCount=2;
 
 // The list's three sections from the stock state (+0x798 entry +8: 0 cleared, 1 open, 2 open branch, 3 shown locked).
 enum class Section : std::uint8_t { cleared, next, locked };
@@ -42,17 +24,14 @@ inline Section SectionOf(int state) noexcept {
     return state==0 ? Section::cleared : state==1 || state==2 ? Section::next : Section::locked;
 }
 
-// One display list entry as the list sees it: its state, pack, title (the stock title; the not-open text for a locked
-// row, no spoiler) and place name (null: not on the map).
-struct Item { int state; Pack pack; const wchar_t* title; const wchar_t* place; };
+// One display list entry as the list sees it: its state, title (the stock title; the not-open text for a locked row, no
+// spoiler) and place name (null: not on the map).
+struct Item { int state; const wchar_t* title; const wchar_t* place; };
 
 inline bool PassesFilter(const Item& it,Filter f) noexcept {
     switch(f) {
     case Filter::all: return true;
     case Filter::open: return it.state!=0;
-    case Filter::main: return it.pack==Pack::main;
-    case Filter::edf5: return it.pack==Pack::edf5;
-    case Filter::edf41: return it.pack==Pack::edf41;
     }
     return false;
 }
@@ -77,7 +56,7 @@ inline bool Contains(const wchar_t* hay,const wchar_t* needle) noexcept {
 inline bool Matches(const Item& it,Filter f,const wchar_t* search) noexcept {
     return PassesFilter(it,f) && (!search || !*search || Contains(it.title,search) || Contains(it.place,search));
 }
-// A filter with nothing in this list (one pack a list: EDF5 in the main game's list) is drawn dim and not chosen.
+// A filter with nothing in this list (未通关 with every mission cleared) is drawn dim and not chosen.
 inline bool FilterHasAny(const Item* items,int n,Filter f) noexcept {
     for(int i=0;i<n;++i)if(PassesFilter(items[i],f))return true;
     return false;
@@ -195,25 +174,6 @@ inline Cursor Chapter(const Item* items,int n,Filter f,Cursor c,int dir,Line* sc
     const int count=Build(items,n,Query{f,nullptr,next},scratch,capacity);
     c.entry=Landing(scratch,count);
     return c;
-}
-
-// The places with missions and the missions at one place (the pin's expanded name list), in list order.
-inline int EntriesAtPlace(const int* place,int n,int p,int* out,int capacity) noexcept {
-    int k=0;
-    for(int i=0;i<n && k<capacity;++i)if(place[i]==p && p>=0)out[k++]=i;
-    return k;
-}
-// The mission a place's pin is named after: its first 接下来, else its last cleared, else its first locked.
-inline int PinEntry(const int* place,const int* state,int n,int p) noexcept {
-    int cleared=-1,locked=-1;
-    for(int i=0;i<n;++i) {
-        if(place[i]!=p || p<0)continue;
-        const Section s=SectionOf(state[i]);
-        if(s==Section::next)return i;
-        if(s==Section::cleared)cleared=i;
-        else if(locked<0)locked=i;
-    }
-    return cleared>=0 ? cleared : locked;
 }
 
 // Typing (WM_CHAR while the map has the input). With nothing typed the map's command letters stay commands (W A S D
@@ -343,28 +303,36 @@ inline constexpr float kFocusX=(kListPanel.x1+kSidePanel.x0)/2.f,kFocusY=(kListP
 // Where the map is seen and taken (drag, wheel, pins): between the columns, under the top bar, over the key bar.
 inline constexpr Box kMapArea{kListPanel.x1,kTopBar.y1,kSidePanel.x0,kKeyBar.y0};
 
-// A place with several missions: their names in a box beside its pin (Map.dc.html 「地名 · 这里打过的仗」), right of the pin
-// (left of it when that runs past the map area), kept inside the map area; at most kPopupRows names (scrolled to the
-// cursor's).
-inline constexpr float kPopupW=360.f,kPopupHead=40.f,kPopupRow=30.f,kPopupPad=12.f;
-inline constexpr int kPopupRows=8;
-inline Box PopupBox(float pinX,float pinY,int rows) noexcept {
-    if(rows>kPopupRows)rows=kPopupRows;
-    const float h=kPopupHead+kPopupRow*static_cast<float>(rows>0 ? rows : 0)+kPopupPad;
-    float x=pinX+28.f;
-    if(x+kPopupW>kMapArea.x1-8.f)x=pinX-28.f-kPopupW;
-    if(x<kMapArea.x0+8.f)x=kMapArea.x0+8.f;
-    float y=pinY-kPopupHead*0.5f-kPopupPad;
-    if(y+h>kMapArea.y1-8.f)y=kMapArea.y1-8.f-h;
-    if(y<kMapArea.y0+8.f)y=kMapArea.y0+8.f;
-    return Box{x,y,x+kPopupW,y+h};
+// The 任务包 chip left of the filters (the current pack's name) and its menu under it: the offline story packs the
+// player has (pack_switch.cpp MissionPacks), one a row; at most kPackRows (more scroll to the cursor's).
+inline constexpr float kPackChipW=300.f;
+inline constexpr Box kPackChip{FilterChip(0).x0-18.f-kPackChipW,19.f,FilterChip(0).x0-18.f,61.f};
+inline constexpr float kPackMenuW=440.f,kPackRowH=44.f,kPackMenuPad=8.f;
+inline constexpr int kPackRows=12;
+inline constexpr Box PackMenuBox(int rows) noexcept {
+    const int shown=rows<0 ? 0 : rows>kPackRows ? kPackRows : rows;
+    return Box{kPackChip.x1-kPackMenuW,kPackChip.y1+8.f,kPackChip.x1,
+               kPackChip.y1+8.f+2.f*kPackMenuPad+kPackRowH*static_cast<float>(shown)};
 }
-inline float PopupRowTop(Box b,int row) noexcept { return b.y0+kPopupHead+kPopupRow*static_cast<float>(row); }
-inline int PopupRowAt(Box b,int rows,float x,float y) noexcept {
-    if(rows>kPopupRows)rows=kPopupRows;
-    if(x<b.x0 || x>=b.x1 || y<PopupRowTop(b,0))return -1;
-    const int r=static_cast<int>((y-PopupRowTop(b,0))/kPopupRow);
+inline constexpr float PackRowTop(Box b,int row) noexcept { return b.y0+kPackMenuPad+kPackRowH*static_cast<float>(row); }
+// The menu's row under the pointer (of `rows` shown), -1 none.
+inline int PackRowAt(Box b,int rows,float x,float y) noexcept {
+    if(rows>kPackRows)rows=kPackRows;
+    if(x<b.x0 || x>=b.x1 || y<PackRowTop(b,0))return -1;
+    const int r=static_cast<int>((y-PackRowTop(b,0))/kPackRowH);
     return r<rows ? r : -1;
+}
+// The first row shown so the cursor's is in view.
+inline int PackFirst(int cursor,int count) noexcept {
+    if(count<=kPackRows || cursor<kPackRows)return 0;
+    const int first=cursor-(kPackRows-1);
+    return first>count-kPackRows ? count-kPackRows : first;
+}
+// ↑↓ in the menu: stops at both ends.
+inline int StepPack(int cursor,int dir,int count) noexcept {
+    if(count<=0)return -1;
+    const int next=cursor+dir;
+    return next<0 ? 0 : next>=count ? count-1 : next;
 }
 
 // The briefing's lines, broken by an estimate of the drawn width (a CJK / kana character a full em, anything else
