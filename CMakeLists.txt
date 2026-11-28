@@ -158,6 +158,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/support_spawn.cpp src/support_firepow
 target_sources(EDF6VehicleCrew PRIVATE src/zw_vehicle_catalog.cpp src/zw_vehicle_dispatch.cpp)
 # The Vehicler's V4..V9: unlocks by progress and capture, 1K17's heat, TV-8's fallout (src/zw_vehicle_gear.h).
 target_sources(EDF6VehicleCrew PRIVATE src/zw_vehicle_gear.cpp)
+# V9's saucer flight and V5's slide (src/zw_hover.h); V9's 360-degree gun ring, plugin_net "zw ring gun" (src/zw_ringgun.h).
+target_sources(EDF6VehicleCrew PRIVATE src/zw_hover.cpp src/zw_ringgun.cpp)
 # The generated variant files (coloured soldiers, loaded vehicles) a mission preloads (src/support_variants.h).
 target_sources(EDF6VehicleCrew PRIVATE src/support_variants.cpp)
 # The debug spawn tool (ini DebugSpawn, off by default; src/debug_spawn.h, docs/debug-spawn.md).

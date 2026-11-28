@@ -27,6 +27,7 @@
 #include "aura.h"
 #include "vehicler_logistics.h"
 #include "runeblade_melee.h"
+#include "zw_ringgun.h"
 #include "support_submarine.h"
 #include "support_soldier.h"
 #include "npc_arms.h"
@@ -222,6 +223,7 @@ void RegisterPluginChannels() noexcept {
     plugin_net::RegisterChannel(VehiclerLogisticsNetChannel());
     plugin_net::RegisterChannel(RuneBladeNetChannel());
     plugin_net::RegisterChannel(RuneBladeMeleeNetChannel());
+    plugin_net::RegisterChannel(ZwRingGunNetChannel());
 }
 // A message no channel and not the support protocol owns (a newer build's channel this one does not have): dropped,
 // said once a magic (a few magics), never once a message.

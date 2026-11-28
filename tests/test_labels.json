@@ -3789,7 +3789,8 @@
   "gpufx_shapes": {
    "labels": [
     "plugin-hud",
-    "plugin-native"
+    "plugin-native",
+    "test-data"
    ],
    "scripts": []
   },
@@ -9479,6 +9480,7 @@
    "labels": [
     "plugin-core",
     "plugin-native",
+    "plugin-net",
     "plugin-support"
    ],
    "scripts": []
