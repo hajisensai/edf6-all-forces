@@ -70,9 +70,9 @@ inline constexpr int kMechCallouts=6;
 inline constexpr int kCalloutRow[kMechCallouts]={rm::kMechRowWeapon+3,rm::kMechRowWeapon+2,rm::kMechRowWeapon+1,
                                                  rm::kMechRowWeapon,rm::kMechRowFrame,rm::kMechRowCore};
 inline constexpr float kCalloutW=220,kCalloutH=36,kPylonCalloutW=200,kPylonCalloutH=30,kCalloutGap=6,kCalloutInset=10;
-inline skin::Rect SchematicCallout(int k) noexcept {   // 左肩 右肩 / 左臂 右臂 / 机体 核心
-    const float x=k%2==0 ? kView.x0+kCalloutInset : kView.x1-kCalloutInset-kCalloutW;
-    const float y=kView.y0+14+static_cast<float>(k/2)*(kCalloutH+60);
+inline skin::Rect SchematicCallout(int k,const skin::Rect& v=kView) noexcept {   // 左肩 右肩 / 左臂 右臂 / 机体 核心
+    const float x=k%2==0 ? v.x0+kCalloutInset : v.x1-kCalloutInset-kCalloutW;
+    const float y=v.y0+14+static_cast<float>(k/2)*(kCalloutH+60);
     return skin::Rect{x,y,x+kCalloutW,y+kCalloutH};
 }
 // The callout tag (menu_callouts.h) of mech row `row`.
@@ -594,8 +594,9 @@ inline constexpr int kCalloutSpotsMost=kMechCallouts>crew::menucallouts::kPylonC
 // Env::callouts): each box in the column on its point's side, stacked near the point's height (menu_callouts.h Stack;
 // the right column above the view buttons). Else a mech's in their schematic places, none for a jet (its pylons
 // listed). None for a tank (its rounds leave from the main gun: nothing hangs on it) or a stock vehicle. Returns the
-// count written to `out` (kCalloutSpotsMost).
-inline int CalloutSpots(const Env& e,const rm::Unit& u,bool shown,CalloutSpot* out) noexcept {
+// count written to `out` (kCalloutSpotsMost). `view`: the viewport the model is drawn in (the three-column page's kView,
+// the hardpoint drawer's own panel).
+inline int CalloutSpots(const Env& e,const rm::Unit& u,bool shown,CalloutSpot* out,const skin::Rect& view=kView) noexcept {
     namespace mc=crew::menucallouts;
     if(rm::IsCrewUnit(u) || !u.vehicle.On() || rm::IsTank(u))return 0;
     const bool mech=rm::IsMech(u);
@@ -621,21 +622,21 @@ inline int CalloutSpots(const Env& e,const rm::Unit& u,bool shown,CalloutSpot* o
     }
     if(!on) {
         if(!mech)return 0;
-        for(int k=0;k<n;++k){out[k].box=SchematicCallout(k);out[k].ax=out[k].ay=0;}
+        for(int k=0;k<n;++k){out[k].box=SchematicCallout(k,view);out[k].ax=out[k].ay=0;}
         return n;
     }
-    const float mid=(kView.x0+kView.x1)*0.5f,w=mech ? kCalloutW : kPylonCalloutW,h=mech ? kCalloutH : kPylonCalloutH;
+    const float mid=(view.x0+view.x1)*0.5f,w=mech ? kCalloutW : kPylonCalloutW,h=mech ? kCalloutH : kPylonCalloutH;
     for(int side=0;side<2;++side) {
         int idx[kCalloutSpotsMost]{},k2=0;
         float want[kCalloutSpotsMost]{},y0[kCalloutSpotsMost]{};
         for(int k=0;k<n;++k)if((out[k].ax<mid)==(side==0)){idx[k2]=k;want[k2]=out[k].ay;++k2;}
-        const float bottom=side==0 ? kView.y1-kCalloutInset : CamButton(0).y0-kCalloutGap;
-        mc::Stack(want,k2,h,kCalloutGap,kView.y0+kCalloutInset,bottom,y0);
-        const float x0=side==0 ? kView.x0+kCalloutInset : kView.x1-kCalloutInset-w;
+        const float bottom=side==0 ? view.y1-kCalloutInset : CamButton(0,view).y0-kCalloutGap;
+        mc::Stack(want,k2,h,kCalloutGap,view.y0+kCalloutInset,bottom,y0);
+        const float x0=side==0 ? view.x0+kCalloutInset : view.x1-kCalloutInset-w;
         for(int j=0;j<k2;++j) {
             CalloutSpot& s=out[idx[j]];
             s.box=skin::Rect{x0,y0[j],x0+w,y0[j]+h};
-            s.anchored=kView.Contains(s.ax,s.ay);
+            s.anchored=view.Contains(s.ax,s.ay);
         }
     }
     return n;

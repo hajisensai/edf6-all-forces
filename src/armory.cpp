@@ -33,6 +33,7 @@
 #include "weapon_equip.h"
 #include "weapon_page_logic.h"
 #include "squad_view_logic.h"
+#include "hardpoint_view_logic.h"
 #include "weapon_view_logic.h"
 #include "worldmap_logic.h"
 #include "edf/input_source.h"
@@ -365,6 +366,7 @@ ar::wpage::WeaponsPage weaponsPage;
 ar::wview::Words weaponViewWords;
 ar::wview::WeaponView weaponView;   // the weapons drawer (Weapons.dc.html) over weaponsPage
 sp::squadview::SquadView squadView;   // the squad drawer (Squad.dc.html) over squadPage
+sp::hardpointview::HardpointView hardpointView;   // the vehicle / mech drawer (Vehicle.dc.html) over vehiclePage
 LookGame lookGame;
 ar::look::Texts lookTexts;
 ar::look::LookPage lookPage;
@@ -876,10 +878,12 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     weaponsPage.SetFavourites(ReadWeaponFavourites());
     weaponView.Attach(&weaponsPage,&weaponViewWords,previewOn);
     squadView.Attach(&squadPage,previewOn);
+    hardpointView.Attach(&vehiclePage,previewOn);
     lookPage.Attach(&lookGame,&lookTexts);
     for(int k=0;k<ar::nav::kKinds;++k)hubDef.pages.page[k]=kPages[k];
     hubDef.views[ar::nav::kWeapons]=&weaponView;
     hubDef.views[ar::nav::kSquads]=&squadView;
+    hubDef.views[ar::nav::kVehicles]=&hardpointView;
     hubDef.classes=&hubClasses;
     hubDef.pvp=room;
     hubDef.preview=previewOn;
@@ -1072,15 +1076,14 @@ bool PreviewWanted(roompreview::PreviewSpec* spec,roompreview::ViewRect* rect,ro
         if(camera)*camera=squadPage.Camera();
         return true;
     }
-    const sp::UnitsPage* page=hub.drawer==ar::nav::kVehicles ? static_cast<const sp::UnitsPage*>(&vehiclePage) : nullptr;
-    if(!page || !page->PreviewOf(state.pos,spec))return false;
-    if(squad) {
-        squad->count=page->SquadOf(state.pos,squad->soldier);
-        if(squad->count<2)squad->count=0;
-        else if(spec)*spec=squad->soldier[0];
-    }
-    if(rect)*rect=page->AreaRect();
-    if(camera)*camera=page->Camera();
+    if(hub.drawer!=ar::nav::kVehicles)return false;
+    // the vehicle (or the crew item's soldier) in the drawer's 3D panel, the page's camera
+    if(state.popup!=ar::Popup::none || !hardpointView.Hole(nullptr))return false;
+    const ar::Pos at=hardpointView.PreviewAt();
+    if(!vehiclePage.PreviewOf(at,spec))return false;
+    if(squad)squad->count=0;
+    if(rect)*rect=vehiclePage.AreaRect();
+    if(camera)*camera=vehiclePage.Camera();
     return true;
 }
 

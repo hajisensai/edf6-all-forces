@@ -154,7 +154,7 @@ void AddEditRemove() {
     Check(r.Unit().squad.kind[0]!=kind,"right changes his kind");
     Check(rm::UnitChanged(r.Unit()),"the unit changed");
     ar::View& v=r.Built();
-    Check(Said(v,hudtext::Tr(Tx::armorySqChanged)),"已改 in the top bar");
+    Check(Said(v,hudtext::Tr(Tx::armoryUnitChanged)),"已改 in the top bar");
     // B: back to the cards, the drawer stays
     r.Tap(ar::kCancel);
     Check(r.h.drawer==nav::kSquads && r.view.Region()==0,"B in the fields: back to the cards");
@@ -287,7 +287,7 @@ void OnlineRule() {
     model.env.rule[r.page.UnitIndex(0)]=sp::HostRule{true,false,120,3000};
     r.OpenDrawer();
     ar::View& v=r.Built();
-    Check(Said(v,hudtext::Tr(Tx::armorySqDisabled)),"online: the host's refusal shown in the top bar");
+    Check(Said(v,hudtext::Tr(Tx::armoryUnitDisabled)),"online: the host's refusal shown in the top bar");
 }
 
 void Fuzz() {

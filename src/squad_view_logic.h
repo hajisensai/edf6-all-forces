@@ -143,9 +143,9 @@ public:
     }
     int Hints(const wchar_t** out,int most) const noexcept override {
         const Tx cards[]={Tx::armorySqHintPick,Tx::armorySqHintEdit,Tx::armorySqHintUnit,Tx::armorySqHintSquad,
-                          Tx::armorySqHintCam,Tx::armorySqHintBack};
-        const Tx fields[]={Tx::armorySqHintStep,Tx::armorySqHintEdit,Tx::armorySqHintUnit,Tx::armorySqHintSquad,
-                           Tx::armorySqHintCam,Tx::armorySqHintBack};
+                          Tx::armoryUnitHintCam,Tx::armoryUnitHintBack};
+        const Tx fields[]={Tx::armoryUnitHintStep,Tx::armorySqHintEdit,Tx::armorySqHintUnit,Tx::armorySqHintSquad,
+                           Tx::armoryUnitHintCam,Tx::armoryUnitHintBack};
         int n=0;
         for(int i=0;i<6 && n<most;++i){
             if(i==3 && Panels()<2)continue;
@@ -266,7 +266,7 @@ private:
         if(geo::kUnitPrev.Contains(x,y)){SetUnit(ar::detail::Wrap(pos_.row-1,page_->Rows(0)));return true;}
         if(geo::kUnitNext.Contains(x,y)){SetUnit(ar::detail::Wrap(pos_.row+1,page_->Rows(0)));return true;}
         for(int c=0;c<rp::kCameraPresetCount;++c)
-            if(CamButton(c,geo::kView3D).Contains(x,y)){page_->SetCamera(c);return true;}
+            if(CamButton(c,geo::kHole).Contains(x,y)){page_->SetCamera(c);return true;}
         const int last=Soldiers()+1;
         for(int i=0;i<=last;++i){
             skin::Rect r;
@@ -318,12 +318,12 @@ private:
         float x=geo::kUnitNext.x1+20;
         if(rm::UnitChanged(u)){
             b.quads.Box(skin::Rect{x,26,x+110,56},0xFFF0C010u);
-            b.Say(hudtext::Tr(Tx::armorySqChanged),x+55,29,20,skin::kTextDark,ar::Align::centre,true,104);
+            b.Say(hudtext::Tr(Tx::armoryUnitChanged),x+55,29,20,skin::kTextDark,ar::Align::centre,true,104);
             x+=124;
         }
         const HostRule& r=page_->RuleOfRow(pos_.row);
         if(e.online && e.rulesKnown && r.listed && !r.enabled)
-            b.Say(hudtext::Tr(Tx::armorySqDisabled),x,29,22,ar::kStatusWarn,ar::Align::left,true,geo::kReset.x0-x-16);
+            b.Say(hudtext::Tr(Tx::armoryUnitDisabled),x,29,22,ar::kStatusWarn,ar::Align::left,true,geo::kReset.x0-x-16);
         if(CanReset()){
             const bool at=pos_.item==Soldiers()+1;
             skin::Button(&b.quads,geo::kReset,at);
@@ -389,7 +389,7 @@ private:
         detail::Frame(&b.quads,geo::kHole,skin::kCellEdge);
         static constexpr Tx kCams[rp::kCameraPresetCount]={Tx::spCamFree,Tx::spCamFront,Tx::spCamSide,Tx::spCamTop,Tx::spCamClose};
         for(int c=0;c<rp::kCameraPresetCount;++c){
-            const skin::Rect r=CamButton(c,v);
+            const skin::Rect r=CamButton(c,geo::kHole);
             const bool at=c==page_->CameraIndex();
             skin::Tab(&b.quads,r,at);
             b.Say(hudtext::Tr(kCams[c]),(r.x0+r.x1)/2,r.y0+6,20,skin::TextOn(at),ar::Align::centre,false,r.W()-8);

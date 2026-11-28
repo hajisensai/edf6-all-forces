@@ -4002,6 +4002,17 @@
    ],
    "scripts": []
   },
+  "hardpoint_view_logic": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "hash_index_check": {
    "labels": [
     "plugin-native"
