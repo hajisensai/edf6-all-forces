@@ -2774,16 +2774,16 @@ K('RoomLoadoutButton', 'roomLoadoutButton', INT, '192',
   ini=(
       '; 手柄打开 / 关闭菜单的组合键（XInput 按键位，加在一起 = 同时按下；按位含义同上面的 MapButton）：默认 192 = L3 + R3；0 = 不用手柄。',
       '; 菜单里：十字键 选择 / 修改，A 确认，B 返回，X 添加，Y 删除，Back 恢复原版；键盘：方向键、Enter、Esc、Insert、Delete、Home')),
-K('HqAutoMissionSelect', 'hqAutoMissionSelect', BOOL, True,
+K('AutoSortiePrep', 'autoSortiePrep', BOOL, True,
   note=(
-      'the offline HQ opens its own mission select once per HQ screen (room_ui.cpp AutoOpenMission,',
-      'docs/worldmap-hq-open-re.md; also with RoomLoadout=0; 0: the HQ as stock)'),
+      'the offline HQ and the online room open 出击准备 (整备) once per screen object (room_ui.cpp AutoOpenArmory;',
+      'needs RoomLoadout; 0: the stock menu, 出击准备 from its button / the toggle)'),
   ini=(
-      '; ---- 单机本部：进本部直接打开任务选择 ----',
-      '; 1 = 单机每次进本部（开始游戏、任务结束回来）自动打开一次「任务选择」，和玩家在本部菜单上点它完全一样（之后返回仍回本部菜单，',
-      ';     兵种 / 装备 / 设置照常在那里，再点「任务选择」即可回来）；只在本部可操作时打开（等开场 / 提示框关掉），F2 战前配置菜单开着时不打开。',
-      ';     与 RoomLoadout 无关（RoomLoadout=0 时也生效）。联机房间不受影响。',
-      '; 0 = 关闭：本部原样，停在本部菜单。游戏中可改，下一次进本部生效（启动时它和 RoomLoadout 都为 0 则本部什么都不安装，改回 1 要重启游戏）。')),
+      '; ---- 进本部 / 房间直接打开「出击准备」 ----',
+      '; 1 = 单机每次进本部（开始游戏、任务结束回来）、联机建房 / 进房时自动打开一次「出击准备」（兵种、武器、支援、载具都在这一个画面），',
+      ';     出击时再打开任务地图；在「出击准备」里返回则停在原版菜单，不再自动打开（下一次进本部 / 房间再开）。只在画面可操作时打开（等开场 / 提示框关掉）。',
+      ';     要 RoomLoadout=1。',
+      '; 0 = 关闭：停在原版本部 / 房间菜单，「出击准备」从菜单按钮或上面的键打开。游戏中可改，下一次进本部 / 房间生效。')),
 K('SupportDisabled', None, TEXT, '',
   read='src/support_config.cpp',
   ini=(
@@ -2924,6 +2924,7 @@ RETIRED = (
     ('NpcFormationKey', 'superseded by NpcFormationCycleKey (U by default since 2026-10-26: T is the stock Shotcut)'),
     ('SazabiCannonKey', 'superseded by SazabiMegaCannonKey (X by default since 2026-10-26: E is the stock get-off)'),
     ('PlayerJetGearButton', 'superseded by PlayerJetGearPadButton (the d-pad down held, since 2026-10-26: L3 is the free look)'),
+    ('HqAutoMissionSelect', 'superseded by AutoSortiePrep (2026-11-29: the HQ and the room open 出击准备, not the mission map)'),
 )
 
 BY_NAME = {k.name: k for k in KEYS}

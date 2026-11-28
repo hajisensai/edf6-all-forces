@@ -41,33 +41,29 @@ def body(text: str, head: str) -> str:
 
 
 install = body(src, 'bool InstallRoomUi() noexcept')
-off_at = install.find('if(!Cfg().roomLoadout && !Cfg().hqAutoMissionSelect)')
+off_at = install.find('if(!Cfg().roomLoadout) {')
 check(off_at >= 0 and off_at < install.find('AllMatch(') and off_at < install.find('InstallPreviewHooks') and
       off_at < install.find('Chain('),
-      'RoomLoadout=0 and HqAutoMissionSelect=0 at load: InstallRoomUi returns before checking or patching anything')
+      'RoomLoadout=0 at load: InstallRoomUi returns before checking or patching anything')
 check('return false;' in install[off_at:install.find('}', off_at) + 1], '...returning false')
-# RoomLoadout=0 with HqAutoMissionSelect=1: only the HQ chained, by the hook that runs nothing of the menu.
-alone_at = install.find('if(!Cfg().roomLoadout) {')
-alone = install[alone_at:install.find('}', alone_at) + 1]
-check(alone_at > 0 and alone_at < install.find('InstallPreviewHooks') and alone_at < install.find('InstallNativeDialog') and
-      alone_at < install.find('nativeEntryOk=') and alone_at < install.find('padOk=') and
-      'Chain(screens[1],reinterpret_cast<void*>(&HqAutoHook),reinterpret_cast<void*>(&HqGoneHook))' in alone and
-      'screens[0]' not in alone and 'return hq;' in alone, 'RoomLoadout=0: the HQ alone, before any of the menu is installed')
-auto_hook = body(src, 'std::uint64_t __fastcall HqAutoHook(unsigned char* self,void* ctx)')
-check('screens[1].next(self,ctx)' in auto_hook and 'Frame(' not in auto_hook and 'AutoOpenMission(self,ctx,false)' in auto_hook,
-      'the HQ-alone hook chains with the real ctx and only opens the mission select')
+# 2026-11-29 「默认打开房间应该是在出击准备这里，而不是地图」: the HQ and the room open 出击准备 by themselves (AutoSortiePrep),
+# nothing presses the mission select by itself any more (HqAutoMissionSelect retired).
+check('HqAutoHook' not in src and 'AutoOpenMission' not in src and 'hqAutoMissionSelect' not in src,
+      "the HQ's own mission select is never opened by itself")
 hq_hook = body(src, 'std::uint64_t __fastcall HqHook(unsigned char* self,void* ctx)')
-check(hq_hook.find('Frame(screens[1],self,ctx)') < hq_hook.find('AutoOpenMission(self,ctx,st.menu.open || st.dialog.control || st.gate.latched || st.armoryTake || armoryui::IsOpen())'),
-      'the HQ opens its mission select after its frame, never with 整备 / the 对战 pages (or a closing key) up')
-check('AutoGone(self)' in body(src, 'void* __fastcall HqGoneHook(unsigned char* self,unsigned flags)') and
-      'AutoGone' not in body(src, 'void* __fastcall RoomGoneHook(unsigned char* self,unsigned flags)'),
-      "the HQ's destructor ends its 'tried' mark (a new HQ at its address opens again)")
-auto = body(src, 'void AutoOpenMission(unsigned char* self,void* ctx,bool menuBusy) noexcept')
-check(auto.find('AutoOpenDue(') < auto.find('autoTried.store(self)') < auto.find('Press(self,button)') and
-      'Cfg().enabled && Cfg().hqAutoMissionSelect' in auto, 'tried once per HQ object, before the press, with both switches')
-check('bool hqAutoMissionSelect=true;' in crew and 'n.hqAutoMissionSelect=ReadBool(L"HqAutoMissionSelect",n.hqAutoMissionSelect);' in plugin,
-      'HqAutoMissionSelect read, default 1')
-check(re.search(r'^HqAutoMissionSelect=1\r?$', ini, re.M) is not None, 'the shipped ini has HqAutoMissionSelect=1')
+check('return Frame(screens[1],self,ctx);' in hq_hook and 'Auto' not in hq_hook,
+      'the HQ hook is the frame alone')
+for hook in ('void* __fastcall RoomGoneHook(unsigned char* self,unsigned flags)', 'void* __fastcall HqGoneHook(unsigned char* self,unsigned flags)'):
+    check('AutoGone(self)' in body(src, hook), f"{hook}: the destructor ends its 'tried' mark (a new screen at its address opens again)")
+auto = body(src, 'void AutoOpenArmory(unsigned char* self,bool hasInput,bool menuBusy) noexcept')
+check(0 <= auto.find('autoTried.load()==self') < auto.find('armoryui::IsOpen()') < auto.find('AutoOpenDue(') <
+      auto.rfind('autoTried.store(self);') < auto.find('OpenArmory(self)') and
+      'Cfg().enabled && Cfg().autoSortiePrep' in auto,
+      'tried once per screen object (opened another way counts), before opening, with both switches')
+check('bool autoSortiePrep=true;' in crew and 'n.autoSortiePrep=ReadBool(L"AutoSortiePrep",n.autoSortiePrep);' in plugin,
+      'AutoSortiePrep read, default 1')
+check(re.search(r'^AutoSortiePrep=1\r?$', ini, re.M) is not None and re.search(r'^HqAutoMissionSelect=', ini, re.M) is None,
+      'the shipped ini has AutoSortiePrep=1, not the retired key')
 
 frame = body(src, 'std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept')
 pass_at = frame.find('if(sw.pass)return Off(screen,self,ctx);')
@@ -108,7 +104,9 @@ check(re.search(r'case Track::Stale:[^}]*?return false;', follow) is not None an
 follow_at = frame.find('if(!Follow(self,screen.room))return screen.next(self,ctx);')
 check(follow_at >= 0 and all(follow_at < frame.find(c) for c in ('PvpRoomTick();', 'PlanSwitches(', 'EnsureNativeEntry(self);')),
       "a retired screen's frame chains straight to its own update before anything of the menu")
-check('if(self==st.self)AutoOpenMission(self,ctx,' in hq_hook, 'a retired HQ never opens its mission select')
+auto_at = frame.find('AutoOpenArmory(self,hasInput,st.menu.open || st.dialog.control || st.gate.latched || st.armoryTake || AnyDown(down));')
+check(0 <= follow_at < frame.find('armoryui::TakeOpenAsk()') < auto_at < frame.find('st.armoryTake=armoryui::Frame('),
+      "a retired screen never opens 出击准备 by itself; it opens after the toggle / the map's ask, before 整备's frame")
 gone = body(src, 'void NoteGone(unsigned char* self) noexcept')
 check(gone.find('Unretire(track,self)') < gone.find('followed.load()!=self)return;'),
       'the destructor forgets a retired screen (a new object at its address is a new screen)')

@@ -1,5 +1,7 @@
 # 单机进本部直接打开选关（世界地图）静态逆向（2026-11-11）
 
+> 2026-11-29：自动打开选关已撤掉（`HqAutoMissionSelect` 退役）。用户：「默认打开房间应该是在出击准备这里，而不是地图」。现在本部和联机房间进来时自动打开出击准备（`AutoSortiePrep`，`room_ui.cpp AutoOpenArmory`），选关地图只从出击准备的「出击」打开，仍走本文 §5.1 的原版 `ButtonApply` 按法（`OpenMissionSelect`）。下文是当时的逆向与实现记录。
+
 维护者：「开始游戏就是打开地图开始」。目标：单机进本部（HQ）后直接打开选关界面 `HUiHQMissionSelect`（之后会换成世界地图，
 见 [plan-2026-11-10-worldmap.md](plan-2026-11-10-worldmap.md) §4 / §5），不再先停在本部菜单让玩家点「任务选择」。
 
@@ -176,7 +178,7 @@ string HQMain()
   `[button+0x2B0]`（`0x84EC32`）。（2026-11-12 实现时反汇编核实，H：`0x83A0C0` **不是设焦点**，而是在 `window+0x470` 的
   id → 名字表里按按钮 id 查出按钮名（`std::wstring*`，查不到返回 0）；`[button+0x2B0] = [button+0x110]` 是把 id 写进按钮的
   `HuiCallbackInfo`；随后把 `"/" + 名字` 接到窗口的动作路径 `window+0x6B0` 上，`FireAction` 之后再恢复原值。）
-  实现（`src/room_ui.cpp` `AutoOpenMission`）因此不逐条照抄，而是**直接调原版 `ButtonApply`**，传一个槽 0 返回
+  实现（`src/room_ui.cpp` 当时的 `AutoOpenMission`，现在的 `OpenMissionSelect`）因此不逐条照抄，而是**直接调原版 `ButtonApply`**，传一个槽 0 返回
   `{按钮, 控制块}` 的 Callback；`ButtonApply` 在 cast 失败时会对空指针调 `HasAction`，所以插件先自己 cast + `HasAction` 再调。
   实机（2026-11-12）：单机进本部自动开选关、返回落回本部、再点「出击」正常打开、选任务 → 难度 → 出击、撤退回本部再自动开一次，均正常。
 
