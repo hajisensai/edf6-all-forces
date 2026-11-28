@@ -93,6 +93,7 @@
 #include "loadout_store.h"
 #include "room_ui.h"
 #include "worldmap.h"
+#include "ui_chrome.h"
 #include "support_soldier.h"
 #include "support_firepower.h"
 #include "airdrop.h"
@@ -213,6 +214,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kPackSwitch,"pack switch",kLoadOnly) \
     M(kRoomUi,"room ui",nullptr) \
     M(kWorldMap,"world map",kLoadOnly) \
+    M(kUiChrome,"ui chrome",kLoadOnly) \
     M(kKeyConfig,"key config",kLoadOnly) \
     M(kOutfit41,"outfit41",kLoadOnly) \
     M(kGlyphLock,"glyph lock",kLoadOnly) \
@@ -449,6 +451,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kPackSwitch,&Install<&InstallPackSwitch>},  // the HQ's Q / E mission pack switch (pack_switch.cpp): before InstallRoomUi, which wraps its HQ hook
     {IP::kFeatures,Id::kRoomUi,&Install<&InstallRoomUi>},          // the support loadout menu in the online room and the offline HQ (chains both OnUpdates)
     {IP::kFeatures,Id::kWorldMap,&Install<&InstallWorldMap>},      // the mission select's list as the world map (worldmap.cpp: the select's update, draw, destructor)
+    {IP::kFeatures,Id::kUiChrome,&Install<&uichrome::InstallUiChrome>},   // the stock frame (HUiMainFrame) not drawn under 整备 / the map (ui_chrome.cpp: its Draw slot)
     {IP::kFeatures,Id::kKeyConfig,&Install<&InstallKeyConfig>},    // the plugins' keys as pages of the game's own key config (keyconfig.cpp)
     {IP::kFeatures,Id::kOutfit41,[](const LoadContext&) noexcept {Log("OUTFIT41 installed=%d",InstallOutfit41());}},   // the EDF4.1 outfit: the HQ popup's sixth item, the model paths
     {IP::kFeatures,Id::kGlyphLock,&Install<&InstallGlyphLock>},    // the game's own text, wrong or missing characters (glyphs.cpp)
