@@ -423,6 +423,38 @@ public:
         return out;
     }
 
+    // 抽屉（weapon_view_logic.h）用：不经三列页的字段直接做。
+    bool ActAt(const Pos& p) noexcept { return Act(p); }
+    bool FavouriteAt(const Pos& p) { return ToggleFavourite(p); }
+    void SetCategory(int c) noexcept { category_=c;++gen_; }
+    void FlipSource(int i) noexcept {
+        if(i<0 || i>=3)return;
+        const unsigned next=sources_^kSourceBits[i];
+        if(next&0x7u){sources_=next;++gen_;}   // 不许全关
+    }
+    bool ShowUnowned() const noexcept { return showUnowned_; }
+    void SetShowUnowned(bool on) noexcept { showUnowned_=on;++gen_; }
+    bool FavouritesOnly() const noexcept { return favouritesOnly_; }
+    void SetFavouritesOnly(bool on) noexcept { favouritesOnly_=on;++gen_; }
+    void StartTyping() noexcept { typing_=true; }
+    std::vector<wlist::SpecDiff> Compare(const Pos& p) const { return Diffs(p); }
+    // 行的名字（系列行是系列名），不带列表的标记。
+    std::wstring NameOf(const wlist::Line& ln) const {
+        if(!Ready())return {};
+        return std::wstring(ln.kind==wlist::LineKind::series
+            ? catalog_->series[ln.series].Label(texts_->lang,catalog_->entries)
+            : catalog_->entries[ln.entry].Name(texts_->lang));
+    }
+    int LevelOf(const wlist::Line& ln) const noexcept { return Ready() ? catalog_->entries[ln.entry].level : 0; }
+    int LevelCap(int cls) const noexcept { return cls>=0 && cls<kClasses && have_[cls] ? loadout_[cls].levelCap : -1; }
+    std::wstring EquippedName(int cls,int slot) const {
+        const int r=Equipped(cls,slot);
+        const wlist::Entry* e=r>=0 && Ready() ? catalog_->ByRow(r) : nullptr;
+        return e ? std::wstring(e->Name(texts_->lang)) : std::wstring();
+    }
+    const Texts* Words() const noexcept { return texts_; }
+    bool Loaded() const noexcept { return Ready(); }
+
 private:
     using WeaponSlotRuleRef=const wlist::WeaponSlotRule*;
     Game* game_=nullptr;

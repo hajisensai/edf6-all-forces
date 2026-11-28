@@ -9062,6 +9062,14 @@
     "tests/weapon_style_data_check.py"
    ]
   },
+  "weapon_view_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "wing_engine_check": {
    "labels": [
     "plugin-air",

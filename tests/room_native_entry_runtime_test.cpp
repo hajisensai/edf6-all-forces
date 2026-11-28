@@ -53,7 +53,7 @@ void ClearViewPlacement() noexcept {}
 // The 整备 menu (armory.cpp): never opened by this fixture, so dropping / forgetting it is a no-op.
 namespace armoryui {
 bool Install() noexcept {UnexpectedRoomDependency();return false;}
-void Open(unsigned char*,bool,const roommenu::Menu*,roommenu::IniRead,void*,bool,int) noexcept {UnexpectedRoomDependency();}
+void Open(unsigned char*,bool,const roommenu::Menu*,roommenu::IniRead,void*,bool,int,bool) noexcept {UnexpectedRoomDependency();}
 bool IsOpen() noexcept {return false;}
 bool Frame(unsigned char*,bool,bool) noexcept {UnexpectedRoomDependency();return false;}
 bool PreviewWanted(roompreview::PreviewSpec*,roompreview::ViewRect*,roompreview::ViewCamera*,bool*,roompreview::SquadSpec*) noexcept {UnexpectedRoomDependency();return false;}

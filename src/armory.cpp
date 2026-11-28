@@ -32,6 +32,7 @@
 #include "support_points_logic.h"
 #include "weapon_equip.h"
 #include "weapon_page_logic.h"
+#include "weapon_view_logic.h"
 #include "worldmap_logic.h"
 #include "edf/input_source.h"
 #include "edf_layout.h"
@@ -360,6 +361,8 @@ WeaponsGame weaponsGame;
 wlist::Catalog weaponCatalog;
 ar::wpage::Texts weaponTexts;
 ar::wpage::WeaponsPage weaponsPage;
+ar::wview::Words weaponViewWords;
+ar::wview::WeaponView weaponView;   // the weapons drawer (Weapons.dc.html) over weaponsPage
 LookGame lookGame;
 ar::look::Texts lookTexts;
 ar::look::LookPage lookPage;
@@ -600,7 +603,7 @@ void WeaponsView(bool active) noexcept {
         weaponsPage.Tick(at,0,true);
         return;
     }
-    weaponsPage.Tick(state.pos,state.column,active && hub.drawer==ar::nav::kWeapons && state.popup==ar::Popup::none);
+    weaponsPage.Tick(weaponView.At(),1,active && hub.drawer==ar::nav::kWeapons && state.popup==ar::Popup::none);
 }
 bool openRoom=false;   // opened over the room (else the HQ)
 bool mapAsked=false;   // the mission select asked (the hub's sortie, Esc / B on the HQ's hub): room_ui opens it
@@ -654,6 +657,20 @@ void FillWords() noexcept {
     for(int i=0;i<words.nsuggest;++i)words.suggest[i]=hudtext::Tr(kSuggest[i]);
     FillWeaponTexts();
     FillLookTexts();
+    ar::wview::Words& v=weaponViewWords;
+    v.title=hudtext::Tr(Tx::armoryWvTitle);
+    v.preview=hudtext::Tr(Tx::armoryWvPreview);
+    v.source=hudtext::Tr(Tx::armoryWvSource);
+    v.ownedOnly=hudtext::Tr(Tx::armoryWvOwnedOnly);
+    v.favourites=hudtext::Tr(Tx::armoryWvFavourites);
+    v.versus=hudtext::Tr(Tx::armoryWvVersus);
+    v.equipTo=hudtext::Tr(Tx::armoryWvEquipTo);
+    v.equipped=hudtext::Tr(Tx::armoryWvEquipped);
+    v.noSpec=hudtext::Tr(Tx::armoryWvNoSpec);
+    static constexpr Tx kWvHints[]={Tx::armoryWvHintAct,Tx::armoryWvHintFav,Tx::armoryWvHintCat,Tx::armoryWvHintSlot,
+                                    Tx::armoryWvHintSearch,Tx::armoryWvHintClose};
+    for(std::size_t i=0;i<std::size(kWvHints);++i)v.hints[i]=hudtext::Tr(kWvHints[i]);
+    v.filterHint=hudtext::Tr(Tx::armoryWvHintFilter);
 }
 
 // The status strip, in order: the start held (the room's PvP lock), the generator while it runs (first of the plain
@@ -855,8 +872,10 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     if(!weaponsGame.built)Log("ARMORY the weapons page: the weapon table is not loaded (or weapon_equip is off)");
     weaponsPage.Attach(&weaponsGame,&weaponCatalog,&weaponTexts);
     weaponsPage.SetFavourites(ReadWeaponFavourites());
+    weaponView.Attach(&weaponsPage,&weaponViewWords,previewOn);
     lookPage.Attach(&lookGame,&lookTexts);
     for(int k=0;k<ar::nav::kKinds;++k)hubDef.pages.page[k]=kPages[k];
+    hubDef.views[ar::nav::kWeapons]=&weaponView;
     hubDef.classes=&hubClasses;
     hubDef.pvp=room;
     hubDef.preview=previewOn;
@@ -1015,11 +1034,20 @@ bool PreviewWanted(roompreview::PreviewSpec* spec,roompreview::ViewRect* rect,ro
         if(own)*own=true;
         return true;
     }
-    if(hub.drawer==ar::nav::kWeapons || hub.drawer==ar::nav::kLook) {
+    if(hub.drawer==ar::nav::kWeapons) {
+        // the player's own model holding the weapon under the cursor, in the drawer's left panel (front camera)
+        ar::skin::Rect hole{};
+        if(state.popup!=ar::Popup::none || !weaponView.Hole(&hole))return false;
+        if(rect)*rect=roompreview::ViewRect{hole.x0,hole.y0,hole.x1-hole.x0,hole.y1-hole.y0};
+        if(camera)*camera=roompreview::PresetOf(roompreview::CameraPreset::front);
+        if(own)*own=true;
+        return true;
+    }
+    if(hub.drawer==ar::nav::kLook) {
         // the player's own model (holding the weapon under the cursor / in the outfit and colours written), in the
         // details column's hole (front camera)
         ar::skin::Rect hole{};
-        const ar::Page& page=hub.drawer==ar::nav::kWeapons ? static_cast<const ar::Page&>(weaponsPage) : lookPage;
+        const ar::Page& page=lookPage;
         if(state.popup!=ar::Popup::none || !page.Hole(state.pos,&hole))return false;
         if(rect)*rect=roompreview::ViewRect{hole.x0,hole.y0,hole.x1-hole.x0,hole.y1-hole.y0};
         if(camera)*camera=roompreview::PresetOf(roompreview::CameraPreset::front);

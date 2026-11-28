@@ -33,6 +33,34 @@ namespace crew::armory::nav {
 // The pages the hub's cards open (the order of armory_tabs.h's first four tabs).
 enum Kind : int { kWeapons, kSquads, kVehicles, kLook, kKinds };
 struct Pages { Page* page[kKinds]{}; };
+inline constexpr int kHintsShown=6;
+
+// A drawer drawn its own way (the design boards Weapons / Squad / Vehicle.dc.html) instead of the three-column page:
+// it keeps its own cursor and picture over the page it edits (the page stays the hub's card source). The hub runs the
+// shell round it (the popup, Ctrl+Z, 1..8, Y / F, the sortie, closing), the view the rest.
+struct DrawerKeys {
+    const Input* in=nullptr;
+    bool press[kKeyCount]{};    // went down this frame
+    int cls=-1;                 // the player's class now (-1 not known)
+};
+class DrawerView {
+public:
+    virtual void Open(int row,int cls) noexcept=0;                  // opened from card `row`, the player`s class `cls`
+    // One frame. True: it took the frame's Cancel (its search cleared, a level inside it left).
+    virtual bool Frame(const DrawerKeys& k) noexcept=0;
+    virtual void Build(Layer* base) const noexcept=0;               // everything but the bottom bar and the popup
+    // The bottom bar: the keys usable now (at most kHintsShown texts).
+    virtual int Hints(const wchar_t** out,int most) const noexcept=0;
+    virtual bool Commit(wchar_t* /*why*/,std::size_t /*cap*/) noexcept { return true; }
+    virtual bool Typing() const noexcept { return false; }          // its search box: the shell's keys are off
+    virtual bool Takes(int /*key*/) const noexcept { return false; }// a shell key it uses itself (X: favourite / add)
+    virtual void Search(const wchar_t* /*chars*/,int /*n*/) noexcept {}   // typed on the hub: its search with these
+    virtual bool TakeNote(wchar_t* /*out*/,std::size_t /*cap*/) noexcept { return false; }
+    // The rect of the screen the 3D preview shows through (false: none now).
+    virtual bool Hole(skin::Rect* /*out*/) const noexcept { return false; }
+protected:
+    ~DrawerView()=default;
+};
 
 // The player's class, as the game has it.
 class Classes {
@@ -47,6 +75,7 @@ protected:
 
 struct Hub {
     Pages pages;
+    DrawerView* views[kKinds]{};   // a drawer drawn its own way (null: the page's three columns)
     Classes* classes=nullptr;
     bool pvp=false;       // the room: a 对战 card
     bool preview=false;   // the 3D preview is on (the hub leaves its hole)
@@ -80,7 +109,6 @@ struct HubState {
 // Localized words (hudtext), given by the runtime.
 enum Hint : int { kHintChange,kHintUseClass,kHintPreset,kHintStore,kHintSortie,kHintSection,kHintClass,kHintBack,
                   kHintCount };
-inline constexpr int kHintsShown=6;
 struct HubWords {
     const wchar_t* title=L"";
     const wchar_t* subtitle=L"";
@@ -238,6 +266,12 @@ inline void OpenDrawer(HubState& h,const Hub& hub,int kind,int row,bool toItems)
     Page* p=kind>=0 && kind<kKinds ? hub.pages.page[kind] : nullptr;
     if(!p)return;
     State& s=h.screen;
+    if(DrawerView* v=hub.views[kind]){
+        s.tab=0;s.column=0;s.pos=Pos{};
+        v->Open(row,CurrentClass(hub));
+        h.drawer=kind;
+        return;
+    }
     s.tab=0;s.column=0;
     s.pos=Pos{};
     s.top[0]=s.top[1]=s.top[2]=0;
@@ -250,9 +284,18 @@ inline void OpenDrawer(HubState& h,const Hub& hub,int kind,int row,bool toItems)
     h.drawer=kind;
 }
 // Closed when its edits are written (a failed commit keeps it open and says why).
+// The view drawer's edits written (false: refused, the reason on the note).
+inline bool CommitView(State& s,DrawerView& v) noexcept {
+    wchar_t why[kTextMost]{};
+    if(v.Commit(why,kTextMost))return true;
+    Note(s,why[0] ? why : L"!");
+    return false;
+}
 inline bool CloseDrawer(HubState& h,const Hub& hub) noexcept {
+    DrawerView* v=h.drawer>=0 ? hub.views[h.drawer] : nullptr;
     Page* p=h.drawer>=0 ? hub.pages.page[h.drawer] : nullptr;
-    if(p && !armory::detail::CommitPage(h.screen,*p))return false;
+    if(v){if(!CommitView(h.screen,*v))return false;}
+    else if(p && !armory::detail::CommitPage(h.screen,*p))return false;
     h.drawer=-1;
     h.screen.column=0;
     return true;
@@ -339,6 +382,7 @@ inline void HubFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w
     Page* weapons=hub.pages.page[kWeapons];
     if((nchars>0 || Pressed(s,in,kSearch)) && weapons && CardCount(hub,kWeaponCards)>0){
         OpenDrawer(h,hub,kWeapons,h.section==kWeaponCards ? h.index[kWeaponCards] : 0,true);
+        if(DrawerView* v=hub.views[kWeapons]){v->Search(chars,nchars);return;}
         weapons->Key(s.pos,s.column,kSearch,in);
         if(weapons->Typing() && nchars>0)weapons->Type(chars,nchars);
         if(s.column==0 && armory::detail::Count(*weapons,s.pos,1)>0)s.column=1;
@@ -410,6 +454,52 @@ inline void HubFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w
     if(in.wheel && !(hub.preview && in.pointer && geo::kPreviewHole.Contains(in.x,in.y)))MoveIndex(h,hub,-in.wheel);
     if(Pressed(s,in,kConfirm)){Activate(h,hub,hw,e);return;}
     if(Pressed(s,in,kCancel)){e->fx.close=true;e->fx.backToTasks=true;Close(s);}
+}
+
+// A drawer drawn its own way: the shell round the view (the popup, the presets, Ctrl+Z, the sortie, closing).
+inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w,const Input& in,HubEffects* e) noexcept {
+    State& s=h.screen;
+    DrawerView& v=*hub.views[h.drawer];
+    if(s.noteFrames>0 && --s.noteFrames==0)s.note[0]=0;
+    auto done=[&]{
+        armory::Latch(s,in);
+        wchar_t note[kTextMost]{};
+        if(v.TakeNote(note,kTextMost) && note[0])Note(s,note);
+    };
+    if(Pressed(s,in,kToggle) && s.popup!=Popup::rename){
+        s.popup=Popup::none;
+        if(CommitView(s,v)){h.drawer=-1;e->fx.close=true;Close(s);}
+        done();
+        return;
+    }
+    if(s.popup!=Popup::none){armory::detail::PopupStep(s,in,ps,w,&e->fx);done();return;}
+    Input use=in;   // what the view sees: the characters that started its search not typed twice
+    DrawerKeys k;
+    k.in=&use;
+    for(int i=0;i<kKeyCount;++i)k.press[i]=Pressed(s,in,i);
+    k.cls=CurrentClass(hub);
+    if(!v.Typing()){
+        for(int d=0;d<kPresetMost;++d)
+            if(k.press[kDigit1+d] && d<ps.count && CommitView(s,v)){e->fx.op=Op::switchTo;e->fx.index=d;}
+        if(k.press[kStore] && !v.Takes(kStore) && ps.current>=0 && CommitView(s,v)){e->fx.op=Op::store;e->fx.index=ps.current;}
+        if(k.press[kUndo] && ps.canUndo && CommitView(s,v))e->fx.op=Op::undo;
+        if(k.press[kPresetMenu] && !v.Takes(kPresetMenu) && CommitView(s,v)){
+            s.popup=Popup::actions;
+            s.popupCursor=ps.count>0 ? kActStore : kActNew;
+            s.popupTarget=ps.current;
+        }
+        if(k.press[kSortie] && e->fx.op==Op::none && s.popup==Popup::none && CommitView(s,v)){
+            h.drawer=-1;e->sortie=true;Close(s);
+        }
+        if(e->fx.op!=Op::none || s.popup!=Popup::none || !s.open){done();return;}
+        wchar_t chars[8]{};
+        const int nchars=SearchChars(in,chars);
+        if(nchars>0){v.Search(chars,nchars);use.ntyped=0;}
+    }
+    const bool took=v.Frame(k);
+    const bool back=k.press[kCancel] || (k.press[kMouseRight] && in.pointer);
+    if(!took && back && !v.Typing())CloseDrawer(h,hub);
+    done();
 }
 
 inline void DrawerFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w,const HubWords& hw,
@@ -499,6 +589,11 @@ inline HubEffects Step(HubState& h,const Hub& hub,const Presets& ps,const Words&
     State& s=h.screen;
     if(!s.open)return e;
     if(h.drawer>=0 && (h.drawer>=kKinds || !hub.pages.page[h.drawer]))h.drawer=-1;
+    if(h.drawer>=0 && hub.views[h.drawer]){
+        detail::ViewFrame(h,hub,ps,w,in,&e);
+        detail::ClampHub(h,hub);
+        return e;
+    }
     if(h.drawer>=0){
         detail::DrawerFrame(h,hub,ps,w,hw,in,&e);
         detail::ClampHub(h,hub);
@@ -582,6 +677,25 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
     out->Clear();
     const State& s=h.screen;
     if(!s.open)return;
+    if(h.drawer>=0 && h.drawer<kKinds && hub.views[h.drawer]){
+        out->open=true;
+        Layer& b=out->layer[0];
+        hub.views[h.drawer]->Build(&b);
+        if(s.popup==Popup::none){
+            b.quads.Box(geo::kBottom,0xF2141310u);
+            b.quads.Box(skin::Rect{geo::kBottom.x0,geo::kBottom.y0,geo::kBottom.x1,geo::kBottom.y0+2},skin::kCellEdge);
+            const wchar_t* hints[kHintsShown]{};
+            const int nh=hub.views[h.drawer]->Hints(hints,kHintsShown);
+            const float pitch=s.note[0] ? geo::kHintPitch*0.75f : geo::kHintPitch;
+            for(int i=0;i<nh;++i)
+                b.Say(hints[i],geo::kHintX+pitch*static_cast<float>(i),geo::kBottom.y0+18,22,skin::kText,Align::left,false,
+                      pitch-20);
+            if(s.note[0])
+                b.Say(s.note,geo::kBottom.x1-48,geo::kBottom.y0+18,22,kStatusWarn,Align::right,true,440);
+        }
+        BuildPopup(s,ps,w,&out->layer[1]);
+        return;
+    }
     if(h.drawer>=0 && h.drawer<kKinds && hub.pages.page[h.drawer]){
         Page* one[1]={hub.pages.page[h.drawer]};
         armory::Build(s,one,1,ps,w,out,status);
