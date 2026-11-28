@@ -111,6 +111,12 @@ inline constexpr TwinBarrel kTwinBarrels[]={
     {L"EDF6VC_XM_AA_CANNON_R.SGO",23},
     {L"EDF6VC_XM_HIGHWAY_TANK_L.SGO",24},
     {L"EDF6VC_XM_HIGHWAY_TANK_R.SGO",24},
+    {L"EDF6VC_ZW_HSTVL_GUN_L.SGO",25},
+    {L"EDF6VC_ZW_HSTVL_GUN_R.SGO",25},
+    {L"EDF6VC_ZW_M247_GUN_L.SGO",26},
+    {L"EDF6VC_ZW_M247_GUN_R.SGO",26},
+    {L"EDF6VC_ZW_MBT70_GUN_L.SGO",27},
+    {L"EDF6VC_ZW_MBT70_GUN_R.SGO",27},
 };
 inline constexpr JetMass kJetMasses[]={
     {7001.0f,21600.0f,1500.0f},

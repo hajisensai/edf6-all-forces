@@ -31,19 +31,28 @@ python tools/prep_wt_tracked.py mbt70 D:/APP/edf6-models/downloads/zw_mbt70/obj/
 OBJ 是从下载包里的 `source.zip` 解出来的，`license.txt` 是从 `gltf.zip` 解出来的。
 
 - 输出是 V603 骨骼格式（`body`、`cannon_main`、`cannon_l/r`、`cannon_slide_l/r`、两根雷达骨、`tire_moveA..H_l/r`、`catapi_body`），和 M163 / BMPT 一样，由 `make_tracked_combat` 读。
-- 三个 kind（`hstvl` / `m247` / `mbt70`）还没加进 `pylib/wt_tracked.py` 的 `FOLDERS`：`make_tracked_combat` 还不认识它们，加进去会让 `tests/test_wt_tracked.py` 红。等车辆生成器（M1 的 `tools/make_zw_vehicles.py`）接上时再加，`pylib/buildcache.py` 的 kind → 目录映射也要同时补。
+- 三个 kind（`hstvl` / `m247` / `mbt70`）已加进 `pylib/wt_tracked.py` 的 `FOLDERS`，由 `tools/make_zw_vehicles.py` 构建（不是 `make_tracked_combat`：它们不是呼叫载具，不进 `vcobjects.TRACKED`）。`pylib/buildcache.py` 没有 zw 组，安装器每次直接调 `make_zw_vehicles`，三辆车的模型每次重建（约 45 秒）。
 - HSTV-L 的导出里，瞄具玻璃材质 `dd9583da-…` 没有贴图（黑色，`d 0.17`）。新加的 `Vehicle.drop_materials` 把它去掉了。
 - 主炮配置：HSTV-L 和 MBT-70 都是单管，左右两侧都用同一根炮管（和 PzH 2000 一样）。M247 是双管，`gun_barrel_02` 是左管，`gun_barrel_01` 是右管。M247 的炮管节点包括炮塔里的炮尾，所以炮口位置用 `mouths` 写死在炮管前端截面的中心。MBT-70 炮塔右侧的 20 mm 炮做成了 store 槽 `mg`，挂在 `cannon_main` 上。
 - 炮塔座圈的位置是对炮塔篮做圆拟合得出的；炮耳位置是看节点包围盒和截面估的，没有像 M163 / BMPT 那样对着侧视图核对。进游戏要看一眼。
 
-### 缺口：V1 / V3 的底盘
+### V1 / V3 的底盘：选 V603（结论，2026-11-28）
 
-[vehicler.md](newclass-re/vehicler.md) §1.2 定的是 V1 HSTV-L、V3 MBT-70 用 `V505_TANK` 底盘。但现有的外部模型管线（`prep_wt_tracked` → `wt_tracked` → `make_tracked_combat`）只能产出 V603 骨骼，仓库里还没有给 V505 用的外部模型管线。有两条路：
+[vehicler.md](newclass-re/vehicler.md) §1.2 原定 V1 HSTV-L、V3 MBT-70 用 `V505_TANK` 底盘。现有的外部模型管线（`prep_wt_tracked` → `wt_tracked`）只产出 V603 骨骼，仓库里没有 V505 的外部模型管线。两条路：
 
-1. 两辆车也走 V603（`make_tracked_combat`）；
+1. 两辆车也走 V603；
 2. 新写一条 V505 管线，把 model.npz 的骨骼映射到 V505 的炮塔 / 炮身 / 履带骨骼上。
 
-由维护者选。这些模型目录两条路都能用：骨骼映射只是一张名字表。V3 的液压悬挂照 vehicler.md §6 第 4 条推迟。
+**选 1：三辆车都是原版 `Vehicle603_Flak`（`V603_FLAK.SGO`，vtable `0x17DC620`）。** 理由：
+
+- V603 这条路已经被 PzH 2000、突击虎、天启、TOS-1 验证过：骨骼、CAS 重定向、按部件拟合的碰撞（`tracked_collision.build(layout=...)`）、炮口 / 抛壳定位点全是现成的；model.json 里本来就是 V603 骨骼和碰撞分组。
+- V505 要从头做骨骼映射、CAS、碰撞和定位点，而且没有任何已上线的车验证过，等于为两辆车重写一遍管线。
+- 单管炮的问题用交替开火解决：V603 一个扳机同时打两个炮位，HSTV-L / MBT-70 把主炮拆成左右两把（`_L` / `_R`，各占一个炮位，都在同一根炮管上），登记进 `src/stores.inc` 的 `kTwinBarrels`（`tools/gen_stores.py` 追加 `zw_vehicles.twin_barrels`），由 `twin_cadence` 轮流开火。每把的弹数减半、射速间隔加倍，总弹量和实际射速不变（HSTV-L 每 45 帧 1 发共 40 发，MBT-70 每 150 帧 1 发共 30 发）。M247 本来就是双管，同样交替。
+- 主炮弹种、音效、炮口焰取原版 E551 坦克炮（`V_505TANK_CANNON01` 的 `SHELL_KEYS`），锁定标记改成对地（7302）；M247 保留 V603 机炮弹。
+
+代价：V603 的行驶手感是防空车的，不是 V505 坦克的；V3 的液压悬挂照 vehicler.md §6 第 4 条推迟。HSTV-L 的后诱导轮和 M163 一样拆成 G / H 两个骨骼（`tracked_collision._split_idler`：部件里有 `wheel_G_outer_l` 就按 5 个负重轮处理）。
+
+构建时发现 `pylib/hkshape.py` 的 quickhull 有一个退化情况：新点和一个被地平线两条边包住的隐藏面共面时，会从反面铺出一个翻转的三角面（M247 的 H 诱导轮，一个顶点在面外 0.68 m）。已修：这种隐藏面共面时并入可见区域；回归用例 `tests/test_hkshape.py::test_an_eye_in_the_plane_of_a_face_the_horizon_wraps`。
 
 ## 手枪和装甲兵：只有原件，缺管线
 
@@ -68,4 +77,6 @@ OBJ 是从下载包里的 `source.zip` 解出来的，`license.txt` 是从 `gltf
   - 履带贴图滚动，负重轮转动；HSTV-L 的主动轮拆成了 G / H 两个站位，要看转得对不对；
   - 贴图、法线、玻璃有没有问题。
 - M247 两根炮管交替开火时，左右是否对应 `cannon_slide_l` / `cannon_slide_r`。
-- MBT-70 的 20 mm store 槽的枪口点（1.10, 2.56, 2.18）是否在炮管前端。
+- MBT-70 的 20 mm store 槽的枪口点（1.10, 2.56, 2.18）是否在炮管前端。（这个 store 槽还没挂武器：`make_zw_vehicles` 只接了两个炮位。）
+- HSTV-L / MBT-70 的左右两把主炮交替开火时，两发是否都从同一个炮口出去，射速是否是 45 / 150 帧一发。
+- 三辆车都没有第一人称座舱（`cockpit_fits.FITS` 里没有它们），第一人称视角是 V603 的默认眼点（`zw_vehicles.CAMERAS`），要看位置是否合适。
