@@ -117,7 +117,7 @@ MOTIONS: tuple[Motion, ...] = (
     Motion('近战 换武器 / 装填', 'weapon', ('hammer_change1_up', 'hammer_change1_down', 'hammer_reload1',
                                       'pile_change1_up', 'pile_reload1'), (), '武器的 ChangeAnimation / ReloadAnimation'),
     Motion('R1/R2 持枪射击', 'weapon', ('aim', 'assault_recoil1', 'assault_reload1'), ('HIT',),
-           '远程槽沿用游骑兵持枪（原 CAS 的状态原样保留）'),
+           '远程槽沿用突击兵持枪（原 CAS 的状态原样保留）'),
 )
 
 

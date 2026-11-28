@@ -45,14 +45,14 @@ struct SupportKindName { SupportWeapon kind; const wchar_t* name; const wchar_t*
 // The ini spelling and the editor's label of every kind, SupportWeapon order. The Rangers' names are the ini weapons'
 // (support_config.cpp kWeaponNames) so a preset reads like the older weapon keys.
 inline constexpr SupportKindName kSupportKindNames[]={
-    {SupportWeapon::rifle,L"rifle",L"游骑兵·步枪"},{SupportWeapon::flame,L"flame",L"游骑兵·火焰"},
-    {SupportWeapon::rocket,L"rocket",L"游骑兵·火箭"},{SupportWeapon::shotgun,L"shotgun",L"游骑兵·霰弹"},
-    {SupportWeapon::sniper,L"sniper",L"游骑兵·狙击"},
-    {SupportWeapon::wingLance,L"lance",L"翼人·长矛"},{SupportWeapon::wingLaser,L"laser",L"翼人·激光"},
-    {SupportWeapon::wingMonster,L"monster",L"翼人·狙击"},{SupportWeapon::wingIzuna,L"izuna",L"翼人·雷链"},
-    {SupportWeapon::wingThunderBow,L"thunderbow",L"翼人·雷弓"},
-    {SupportWeapon::fencerCannon,L"cannon",L"重装·重炮"},{SupportWeapon::fencerMiddleCannon,L"midcannon",L"重装·中炮"},
-    {SupportWeapon::fencerPileBanker,L"pilebanker",L"重装·打桩"},{SupportWeapon::fencerShotgun,L"fshotgun",L"重装·霰弹"},
+    {SupportWeapon::rifle,L"rifle",L"突击兵·步枪"},{SupportWeapon::flame,L"flame",L"突击兵·火焰"},
+    {SupportWeapon::rocket,L"rocket",L"突击兵·火箭"},{SupportWeapon::shotgun,L"shotgun",L"突击兵·霰弹"},
+    {SupportWeapon::sniper,L"sniper",L"突击兵·狙击"},
+    {SupportWeapon::wingLance,L"lance",L"飞翼潜行兵·长矛"},{SupportWeapon::wingLaser,L"laser",L"飞翼潜行兵·激光"},
+    {SupportWeapon::wingMonster,L"monster",L"飞翼潜行兵·狙击"},{SupportWeapon::wingIzuna,L"izuna",L"飞翼潜行兵·雷链"},
+    {SupportWeapon::wingThunderBow,L"thunderbow",L"飞翼潜行兵·雷弓"},
+    {SupportWeapon::fencerCannon,L"cannon",L"剑兵·重炮"},{SupportWeapon::fencerMiddleCannon,L"midcannon",L"剑兵·中炮"},
+    {SupportWeapon::fencerPileBanker,L"pilebanker",L"剑兵·打桩"},{SupportWeapon::fencerShotgun,L"fshotgun",L"剑兵·霰弹"},
     {SupportWeapon::xmInfantry,L"xminfantry",L"X-Morph 步兵"},
     {SupportWeapon::zwVehicler,L"zwvehicler",L"载具手"},{SupportWeapon::zwRuneBlade,L"zwruneblade",L"刻印剑士"},
 };
@@ -190,19 +190,19 @@ inline bool ParseSupportPreset(const wchar_t* text,int seatCount,SupportPreset* 
         }
         FencerHands hands;
         if(hash<plus) {
-            if(!npctier::FencerKind(kind)){Say(why,whyCapacity,L"只有重装兵能指定左右手武器：",hash,plus);return false;}
+            if(!npctier::FencerKind(kind)){Say(why,whyCapacity,L"只有剑兵能指定左右手武器：",hash,plus);return false;}
             const wchar_t* colon=Find(hash+1,plus,L':');
             if(colon==plus || !RowId(hash+1,colon,&hands.right) || !RowId(colon+1,plus,&hands.left)) {
                 Say(why,whyCapacity,L"左右手应为 #右手行号:左手行号（武器表行号）：",hash,plus);return false;
             }
-            if(!HandsFit(hands,kind)){Say(why,whyCapacity,L"不是重装兵的手持武器（武器表 200-205 类）：",hash,plus);return false;}
+            if(!HandsFit(hands,kind)){Say(why,whyCapacity,L"不是剑兵的手持武器（武器表 200-205 类）：",hash,plus);return false;}
         }
         if(plus<star) {
             const wchar_t *pa=plus+1,*pb=star;Trim(pa,pb);
             const PackWeapon* pack=PackNamed(pa,pb);
             if(!pack){Say(why,whyCapacity,L"未知或不支持的背包武器：",pa,pb);return false;}
             if(!PackFits(pack->code,SupportSoldierClass(kind))) {
-                Say(why,whyCapacity,SupportSoldierClass(kind)==2 ? L"重装兵没有背包武器：" : L"背包武器与兵种不符：",pa,pb);
+                Say(why,whyCapacity,SupportSoldierClass(kind)==2 ? L"剑兵没有背包武器：" : L"背包武器与兵种不符：",pa,pb);
                 return false;
             }
             look.pack=pack->code;

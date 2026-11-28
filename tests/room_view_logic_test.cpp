@@ -1,4 +1,4 @@
-// 整备房间版的成员列 / 开始条件 / 房主规则（src/room_view_logic.h）：每行的名字、兵种、状态与点色，闸门原话进开始条件，
+// 整备房间版的成员列 / 开始条件 / 开房者规则（src/room_view_logic.h）：每行的名字、兵种、状态与点色，闸门原话进开始条件，
 // 规则行的倍率格式与禁用列表，画出来的文字都在。
 #include "../src/room_view_logic.h"
 #include <cstdio>

@@ -148,7 +148,7 @@ struct Rig {
     nav::HubWords hw;
     Input in;
     Rig() {
-        texts.cls[0]=L"游骑兵";texts.slotFormat=L"武器 %d";texts.all=L"全部";texts.search=L"直接打字就搜索";
+        texts.cls[0]=L"突击兵";texts.slotFormat=L"武器 %d";texts.all=L"全部";texts.search=L"直接打字就搜索";
         texts.noWeapons=L"没有武器";texts.owned=L"持有";texts.typingHint=L"typing";
         for(int i=0;i<8;++i)texts.verdict[i]=L"?";
         texts.verdict[static_cast<int>(wlist::Verdict::capped)]=L"超过等级上限";
@@ -234,7 +234,7 @@ void Opening() {
     Check(r.view.At().sub==0 && r.view.At().row==0,"on the player's class, slot 1");
     Check(r.CurName()==L"鹳鸟１" && r.Cur()->equippedHere,"the cursor on the slot's weapon (its series opened)");
     View& v=r.Built();
-    Check(v.open && Said(v,L"换武器") && Said(v,L"游骑兵 · 武器 1"),"title and class · slot");
+    Check(v.open && Said(v,L"换武器") && Said(v,L"突击兵 · 武器 1"),"title and class · slot");
     Check(Said(v,L"直接打字就搜索"),"the search box's placeholder");
     Check(Said(v,L"对比当前：鹳鸟１"),"the compare panel names the weapon equipped");
     skin::Rect hole{};

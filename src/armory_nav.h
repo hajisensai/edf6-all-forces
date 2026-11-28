@@ -121,7 +121,7 @@ struct Hub {
     bool pvp=false;       // the room: a 对战 card, the room's layout (Room.dc.html: the member column on the right)
     bool preview=false;   // the 3D preview is on (the hub leaves its hole)
     // The room's guest (阶段 5): ≡ / Space / the top bar's button say 准备 (HubEffects::arm) instead of the sortie, a
-    // 「房主选的关」 card opens the mission select (the host's pick, read-only there).
+    // 「开房者选的关」 card opens the mission select (the host's pick, read-only there).
     bool guest=false;
     bool armed=false;                           // this guest's 准备 now (the button says 取消准备)
     const roomview::Panel* room=nullptr;        // the member column, the start conditions, the host's rules (room only)
@@ -174,11 +174,11 @@ struct HubWords {
     const wchar_t* vehicles=L"";
     const wchar_t* look=L"";
     const wchar_t* pvp=L"";
-    const wchar_t* ready=L"";        // the room guest's button: 准备 √（✓ 不在游戏字体里） / 取消准备
+    const wchar_t* ready=L"";        // the room guest's button: 完成出击准备 / 取消准备（EDF6 原版 Room_ReadyWaiting / _Cancel）
     const wchar_t* unready=L"";
     const wchar_t* hintArm=L"";      // the guest's kHintSortie
-    const wchar_t* select=L"";       // the guest's 「房主选的关」 card
-    const wchar_t* next=L"";         // the top bar's mission block heading: 下一关 / (the room) 房主选的关
+    const wchar_t* select=L"";       // the guest's 「开房者选的关」 card
+    const wchar_t* next=L"";         // the top bar's mission block heading: 下一个任务 / (the room) 开房者选择的任务
     const wchar_t* hostPick=L"";
     const wchar_t* empty=L"";
     const wchar_t* classFailed=L"!";

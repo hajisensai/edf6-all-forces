@@ -167,7 +167,7 @@ void RequestNotice(std::uint32_t request,support_net::RequestStatus state) noexc
     if(rescueSubmitting && state==RequestStatus::accepted && request){rescueRequest=request;rescueEnded=false;return;}
     if(request && request==rescueRequest) {
         if(state<RequestStatus::refused || rescueEnded)return;   // told once; its id is kept so it never reaches the map's line
-        static const wchar_t* const kWhy[]={L"",L"",L"房主拒绝了救援请求：环境、资源或当前部署条件不满足",L"救援请求超时：部署规划或对象同步超时",
+        static const wchar_t* const kWhy[]={L"",L"",L"开房者拒绝了救援请求：环境、资源或当前部署条件不满足",L"救援请求超时：部署规划或对象同步超时",
                                             L"这次救援部署已取消",L"联机会话中断，救援请求未完成"};
         Log("SUPPORT rescue request %u ended without a heli (status %u)",request,static_cast<unsigned>(state));
         rescueEnded=true;RescueRequestFailed(kWhy[static_cast<unsigned>(state)]);
@@ -186,7 +186,7 @@ void RequestNotice(std::uint32_t request,support_net::RequestStatus state) noexc
     switch(state) {
     case RequestStatus::accepted:text=L"支援调度中：规划入场路线并同步部署";break;
     case RequestStatus::active:text=L"支援已出动";break;
-    case RequestStatus::refused:text=L"房主拒绝了本机支援请求：环境、资源或当前部署条件不满足";break;
+    case RequestStatus::refused:text=L"开房者拒绝了本机支援请求：环境、资源或当前部署条件不满足";break;
     case RequestStatus::timeout:text=L"本机支援请求超时：部署规划或对象同步超时";break;
     case RequestStatus::cancelled:text=L"本机这次支援部署已取消";break;
     case RequestStatus::interrupted:text=L"联机会话中断，本机支援请求未完成";break;
@@ -993,7 +993,7 @@ bool Validate(const SupportPlan& plan) noexcept {
         const bool weaponVariant=!IsSupportSoldierResource(unit.resourceId) || (LookOfVariant(unit.variant,&look) && look.pack);
         if((unit.variant&kVariantApplied) && weaponVariant && !SupportVariantReady(file)) {
             NoteMissingVariant(file,"the host's plan");
-            NoteVariant(L"房主的武器预设需要 %ls，本机没有：本次支援未出动；退出游戏后运行安装器菜单 7 即可生成",file);
+            NoteVariant(L"开房者的武器预设需要 %ls，本机没有：本次支援未出动；退出游戏后运行安装器菜单 7 即可生成",file);
             return false;
         }
     }
@@ -1747,7 +1747,7 @@ bool Request(int index,const float* target,const SupportLoadout* load,std::int32
     }
     else if(!held.Take(price)) {
         // A guest whose earlier pt changes the host has not confirmed yet (support_points_net.h kChangesMost): not asked.
-        Status(L"本机之前的支援 pt 变动尚未得到房主确认，本次呼叫未发出");
+        Status(L"本机之前的支援 pt 变动尚未得到开房者确认，本次呼叫未发出");
         Log("SUPPORT request catalog=%d: its %d pt not held (earlier changes unconfirmed by the host): not asked",index,price);
     }
     else if(int strike=0;StrikeCatalog(static_cast<std::uint32_t>(index),strike)) {
@@ -1771,7 +1771,7 @@ bool Request(int index,const float* target,const SupportLoadout* load,std::int32
         if(!accepted || !localRequest.hasNotice) {
             localRequest.shown=true;localRequest.acceptNotices=accepted;localRequest.hasNotice=false;
             _snwprintf_s(localRequest.text,_countof(localRequest.text),_TRUNCATE,L"%ls",
-                note[0] ? note : accepted ? L"本机支援请求已排队，等待房主确认" : L"本机支援请求未受理");
+                note[0] ? note : accepted ? L"本机支援请求已排队，等待开房者确认" : L"本机支援请求未受理");
         }
         _snwprintf_s(note,capacity,_TRUNCATE,L"%ls",localRequest.text);
         return accepted;
@@ -2082,7 +2082,7 @@ void SupportDispatchTick() noexcept {
     MissionCrewQuietTick();   // the mission AI vehicles' crews: quiet while aboard (every machine, its own copies)
     AirdropTestCall();
     if(offlinePending && !LocalAuthority()) {
-        offlinePending=false;offlinePlanned=false;planning.active=false;Status(L"已取消离线请求，请通过房主重新调度");
+        offlinePending=false;offlinePlanned=false;planning.active=false;Status(L"已取消离线请求，请通过开房者重新调度");
         SupportPointsRefund(offlineCharge);offlineCharge=0;
     }
     if(offlinePending) {

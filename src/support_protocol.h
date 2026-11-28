@@ -140,7 +140,7 @@ public:
     // Host: how long one requester's rescues stand apart (from its last rescue made); the host's setting decides.
     void SetRescueCooldown(std::uint64_t ms) noexcept { rescueCooldown_=ms; }
 private:
-    // queued (host): a map request waiting for the one map plan in flight to end (2026-10-30: it was refused, "房主拒绝了
+    // queued (host): a map request waiting for the one map plan in flight to end (2026-10-30: it was refused, "开房者拒绝了
     // 本机支援请求" whenever another player's call was being routed); not in flight, nothing sent for it yet.
     enum class Phase { empty,planning,assembling,prepared,spawning,active,cancelled,queued };
     struct Transaction {

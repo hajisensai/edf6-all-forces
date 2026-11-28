@@ -553,7 +553,7 @@ void Room() {
     Check(he.sortie && !he.arm && !host.h.screen.open,"the room's host: Space is still the mission select");
 }
 
-// The room's guest (阶段 5): ≡ / Space / the button toggle 准备 and the screen stays; a 「房主选的关」 card opens the
+// The room's guest (阶段 5): ≡ / Space / the button toggle 准备 and the screen stays; a 「开房者选的关」 card opens the
 // mission select; the room's layout narrows the cards for the member column, which Build draws.
 void RoomGuest() {
     Rig r;

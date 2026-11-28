@@ -609,8 +609,8 @@ UNITS: dict[str, Unit] = {u.key: u for u in (
     # pylib/xm_infantry.py) on the Ranger's body: it carries the kind's EDF weapon (its own gun is left out), a
     # Ranger's durability and a half (a suit, not a man; the game's weakest unit, an eighth of the light mech).
     _u('ground/small_infantry', 'infantry', '', 'ported', 'Infantry',
-       texts={'SC': ('X-Morph 步兵', '人类军队的动力装甲步兵：外观取自原作，使用所选的 EDF 武器；耐久为游骑兵的 1.5 倍。'),
-              'CN': ('X-Morph 步兵', '人類軍隊的動力裝甲步兵：外觀取自原作，使用所選的 EDF 武器；耐久為遊騎兵的 1.5 倍。'),
+       texts={'SC': ('X-Morph 步兵', '人类军队的动力装甲步兵：外观取自原作，使用所选的 EDF 武器；耐久为突击兵的 1.5 倍。'),
+              'CN': ('X-Morph 步兵', '人類軍隊的動力裝甲步兵：外觀取自原作，使用所選的 EDF 武器；耐久為突擊兵的 1.5 倍。'),
               'JA': ('X-Morph 歩兵', '人類軍のパワードスーツ歩兵。外観は原作のもので、選んだ EDF の武器を使う。耐久はレンジャーの 1.5 倍。'),
               'EN': ('X-Morph Infantry', "The human army's powered-suit infantry: the game's look, the EDF weapon "
                                          "chosen for them; one and a half times a Ranger's durability.")},
