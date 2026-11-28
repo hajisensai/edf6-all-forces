@@ -7863,7 +7863,9 @@ def air_chase_wired() -> None:
     for gone in ('Shunned', 'Allowed', 'kChargeCeiling', 'groundOnly', 'UnderCeiling', 'giveUp', 'ShunList'):
         assert gone not in combat + jet + src('src/air_chase.h') + src('src/jet_internal.h'), f'{gone}: a flyer left out again'
     charges = combat.split('bool Charges(const Jet& j) noexcept {', 1)[1].split('\n}\n', 1)[0]
-    assert 'k.weapon==Weapon::charge' in charges and 'Preloaded(own.body)' in charges
+    # a carrier charges when the one drone its mark launches is a charge (jet_internal.h CarrierDrone), never by what is preloaded
+    assert 'k.weapon==Weapon::charge' in charges and 'CarrierDrone(j.carrier.drones,j.carrier.gunDrone)' in charges
+    assert 'Preloaded' not in charges, 'Charges: no fallback on what this mission preloaded'
     assert srcscan.has(combat, 'Pick pick{&j,pos,anchor,range,ms,Charges(j),')
     assert srcscan.has(combat, 'bottom[3]={root[0],root[1]-kFlyerDepth,root[2]}'), 'the ground under a high flyer is found'
     assert 'ty=%.0f' in combat, 'the target height in the jet log'
