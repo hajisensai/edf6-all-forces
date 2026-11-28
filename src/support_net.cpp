@@ -21,6 +21,7 @@
 #include "gravity_net.h"
 #include "support_points.h"
 #include "ultimate_net.h"
+#include "blackhole_net.h"
 #include "barrage_net.h"
 #include "player_vehicle.h"
 #include "jet_lever_net.h"
@@ -214,6 +215,7 @@ void RegisterPluginChannels() noexcept {
     plugin_net::RegisterChannel(GravityNetChannel());
     plugin_net::RegisterChannel(FloatGunNetChannel());
     plugin_net::RegisterChannel(UltimateNetChannel());
+    plugin_net::RegisterChannel(BlackholeNetChannel());
     plugin_net::RegisterChannel(BarrageNetChannel());
     plugin_net::RegisterChannel(PlayerVehicleNetChannel());
     plugin_net::RegisterChannel(SupportPointsNetChannel());

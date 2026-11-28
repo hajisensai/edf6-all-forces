@@ -1611,7 +1611,7 @@ bool SupportCatalogReachOf(int index,SupportCatalogReach& out) noexcept {
     if(AirdropCatalog(id,kind))out.airdrop=out.hulls=true;
     if(GroundCatalog(id,kind,mode))out.hulls=true;
     out.drill=InfantryCatalog(id);
-    out.ultimate=StrikeCatalog(id,strike) && SupportStrikeBarrage(strike)<0;
+    out.ultimate=StrikeCatalog(id,strike) && SupportStrikeUltimate(strike);   // the ultimate's rounds and circles (not the black hole's: stock rounds)
     return true;
 }
 int SupportCallCount() noexcept {

@@ -44,7 +44,8 @@ class Call:
     level: float         # WEAPONTABLE column 4, same units as docs/weapons.csv level_raw
     brings: str          # 'jets' / 'helis' (the support deployment), 'sub' (SubLaunch), 'vehicle' (a vehicle request),
                          # 'throw' (a Robot Bomb whose bomb releases a drone where it lands: JetLaunchThrown),
-                         # 'ultimate' (a satellite call whose fire becomes the plugin's show: src/ultimate.cpp)
+                         # 'ultimate' (a satellite call whose fire becomes the plugin's show: src/ultimate.cpp),
+                         # 'blackhole' (the black hole call on the map's bar, the plugin's show: src/blackhole.cpp)
     log: str = ''        # its name in the plugin's log
     fuel_sec: int = 0    # the plugin's fuel limit for what it brings (0: none)
     role: str = ''       # brings 'jets': the JetRole (src/jet.h)
@@ -104,7 +105,7 @@ class Call:
     def on_map(self) -> bool:
         """A support called from the M map's support bar for pt since 2026-10-26 (src/support_dispatch.cpp's catalog: the
         flown calls, then the strikes, STRIKES), no weapon: its weapon table row is a placeholder (RETIRED_PREFIX)."""
-        return self.brings in ('jets', 'helis', 'sub', 'barrage', 'ultimate')
+        return self.brings in ('jets', 'helis', 'sub', 'barrage', 'ultimate', 'blackhole')
 
     @property
     def pt(self) -> int:
@@ -358,6 +359,11 @@ CALLS: tuple[Call, ...] = (
          'arsenalCarrier'),
     Call('EDF6VC_CALL_ARSENAL_BIRD_F', 7123, 'arsenal_bird', True, 1, 3900, 2.2, 'jets', 'Arsenal Bird drones (follow)', 600,
          'arsenalCarrier'),
+    # Appended 2026-11-28: the black hole (src/blackhole.cpp, src/blackhole_plan.h): a strike on the map's bar (its row the
+    # bomber call TEMPLATE's placeholder) whose show is the plugin's alone: a black hole opens over the mark, pulls the
+    # enemies within blackhole::kReach in for some 9 s, crushes what is in its core and bursts. A flat 9000 pt; `damage`
+    # the show's (the crushes' and the burst's together, the caller's).
+    Call('EDF6VC_CALL_BLACKHOLE', 7502, 'blackhole', False, 0, 9000, 2.2, 'blackhole', 'black hole', damage=8000.0),
 )
 
 
@@ -410,9 +416,11 @@ def _catalog(flown: list[Call]) -> tuple[Call, ...]:
 
 
 FLOWN: tuple[Call, ...] = ()   # the plugin's kCalls (the map's catalog 0..), in this order; set after KINDS below
-# The strikes on the map's support bar (the plugin's kStrikes): the barrages in CALLS order, then the ultimate.
+# The strikes on the map's support bar (the plugin's kStrikes): the barrages in CALLS order, then the ultimate, then the
+# black hole.
 STRIKES: tuple[Call, ...] = (tuple(c for c in CALLS if c.brings == 'barrage')
-                             + tuple(c for c in CALLS if c.brings == 'ultimate'))
+                             + tuple(c for c in CALLS if c.brings == 'ultimate')
+                             + tuple(c for c in CALLS if c.brings == 'blackhole'))
 
 # Every order of CALLS a commit on main installed (git log -p tools/call_weapons.py), frozen: each must stay a
 # prefix of CALLS (tools/selftest.py). A release that adds calls adds its own order here.
@@ -452,6 +460,7 @@ RELEASED: dict[str, tuple[str, ...]] = {
     'Andryusha (2026-11-10)': IDS[:111],
     'aura trucks (2026-11-27)': IDS[:114],
     'Arsenal Bird drone mode (2026-11-28)': IDS[:116],
+    'black hole (2026-11-28)': IDS[:117],
 }
 # Orders that broke the rule and shipped: 063bf99 (0.7.0) inserted the gunship's rows before the player jets'.
 # An install of it holds all of its ids, only in another order: tools/call_weapons.py keeps every installed row
@@ -1154,6 +1163,17 @@ KINDS: dict[str, dict[str, tuple[str, str]]] = {
                               'comes down and rings of blasts roll out from the centre to the edge, leaving fires. About '
                               '25 seconds in all; it hits friend and foe alike inside the area.'),
     },
+    'blackhole': {
+        'SC': ('黑洞', '在标记点上空开启一个黑洞：约 9 秒内把半径 70 米内的敌人吸向核心，卷进核心的被挤压破坏，'
+                  '建筑随之崩塌；最后黑洞坍缩，把剩下的一切甩出去并引发大爆炸。'),
+        'CN': ('黑洞', '在標記點上空開啟一個黑洞：約 9 秒內把半徑 70 公尺內的敵人吸向核心，捲進核心的被擠壓破壞，'
+                  '建築隨之崩塌；最後黑洞坍縮，把剩下的一切甩出去並引發大爆炸。'),
+        'JA': ('ブラックホール', '指示地点の上空にブラックホールを開く。約 9 秒間、半径 70m の敵を中心へ引き寄せ、'
+                  '核に呑まれたものは押し潰され、建物も崩れる。最後に崩壊して残ったものを吹き飛ばし、大爆発を起こす。'),
+        'EN': ('Black Hole', 'Opens a black hole over the mark: for some 9 s it pulls the enemies within 70 m into its '
+                         'core, crushing what it swallows and bringing buildings down; then it collapses, flinging '
+                         'out what is left in a great blast.'),
+    },
     'heli': {
         'SC': ('武装直升机', '呼叫武装直升机，攻击附近的敌人。'),
         'CN': ('武裝直升機', '呼叫武裝直升機，攻擊附近的敵人。'),
@@ -1234,6 +1254,12 @@ ULTIMATE_NOTES: dict[str, str] = {
     'EN': 'Needs the EDF6VehicleCrew plugin and the effect files the installer writes; without the plugin this is a plain '
           'satellite laser call.',
 }
+BLACKHOLE_NOTES: dict[str, str] = {
+    'SC': '需要 EDF6VehicleCrew 插件。联机时房间里每台机器都要装同一版本插件。',
+    'CN': '需要 EDF6VehicleCrew 插件。連線時房間裡每台機器都要裝同一版本插件。',
+    'JA': 'EDF6VehicleCrew プラグインが必要。オンラインでは部屋の全員が同じ版のプラグインを入れる必要がある。',
+    'EN': 'Needs the EDF6VehicleCrew plugin. Online every player in the room needs the same plugin version.',
+}
 BARRAGE_NOTES: dict[str, str] = {
     'SC': '需要 EDF6VehicleCrew 插件和安装器生成的弹药文件；未安装插件时为普通 KM6 轰炸。联机时房间里每台机器都要装同一版本插件。',
     'CN': '需要 EDF6VehicleCrew 插件和安裝器產生的彈藥檔案；未安裝插件時為普通 KM6 轟炸。連線時房間裡每台機器都要裝同一版本插件。',
@@ -1298,6 +1324,8 @@ def call_description(call: Call, lang: str) -> str:
         return KINDS[call.kind][lang][1] + '\n\n' + GRAVITY_NOTES[lang]
     if call.brings == 'barrage':
         return KINDS[call.kind][lang][1] + '\n\n' + BARRAGE_NOTES[lang]
+    if call.brings == 'blackhole':
+        return KINDS[call.kind][lang][1] + '\n\n' + BLACKHOLE_NOTES[lang]
     if not call.modal:
         return KINDS[call.kind][lang][1] + '\n\n' + NOTES[lang]
     sep = ' ' if lang == 'EN' else ''

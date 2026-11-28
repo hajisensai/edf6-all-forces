@@ -177,6 +177,9 @@ const wchar_t* SupportStrikeKey(int strike) noexcept;
 const wchar_t* SupportStrikeName(int strike) noexcept;
 std::uint32_t SupportStrikePt(int strike) noexcept;
 int SupportStrikeBarrage(int strike) noexcept;
+// The strikes that are no barrage (SupportStrikeBarrage -1): the ultimate (ultimate.cpp), the black hole (blackhole.cpp).
+bool SupportStrikeUltimate(int strike) noexcept;
+bool SupportStrikeBlackhole(int strike) noexcept;
 void SupportStrikeHeading(const float* target,float* out) noexcept;
 bool SupportStrikeAt(int strike,const float* target,wchar_t* note,std::size_t capacity,const float* strikeHeading=nullptr) noexcept;
 // The entries the map's support bar offers and cycles (mapcmd.cpp): every one but the sea rescue, the catalog's last.

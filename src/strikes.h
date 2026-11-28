@@ -28,6 +28,14 @@ void UltimateTick() noexcept;
 void ResetUltimate() noexcept;
 void PreloadUltimate(void* mgr) noexcept;   // the magic circles, with the shells (jet_spawn.cpp)
 
+// blackhole.cpp: the black hole call (src/blackhole_plan.h): the map's bar (airstrike.cpp SupportStrikeAt) opens it over
+// `at` by `caller` with `damage` (the crushes' and the burst's together); BlackholeTick plays it a frame at a time
+// (SharedFrameTick); ResetBlackhole at a new mission forgets it. False: no show (every show slot taken: its pt not taken).
+// Online every machine plays each machine's player's shows (blackhole_net_protocol.h); the pulls and damage are the caller's.
+bool BlackholeStart(const unsigned char* caller,const float* at,float damage,std::uint64_t seed) noexcept;
+void BlackholeTick() noexcept;
+void ResetBlackhole() noexcept;
+
 // airstrike.cpp
 bool InstallAirstrikes() noexcept;
 void SupportDispatchTick() noexcept;
