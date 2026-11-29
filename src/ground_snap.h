@@ -12,8 +12,10 @@
 //    through. First a ray from the feet down: any floor below keeps them where they are (a nearer floor over them may be
 //    a bridge or a ceiling; a ray from under the ground sees nothing below, body506.cpp GroundClearance). Only with none,
 //    the floor nearest their own height, lifted onto when more than kSunk and no more than kMostLift under it. Deeper is
-//    under the terrain's support bodies (plan A3: a convex volume kUnderBody under the surface): reported (Fix::deep),
-//    never moved.
+//    reported (Fix::deep), never moved: the terrain's underlay (plan A3, pylib/map_underlay.py: a height field just
+//    under the lowest collision of every spot, solid all the way down) pushes whatever gets under the ground back up to
+//    its surface, so a soldier that deep is not under the ground but somewhere the underlay leaves open (a tunnel, a
+//    basement, a hole), or the floor found is another one over them (a deck, a roof).
 //  - Over: a point put / raised `clear` over the first fixed surface down from over it (roofs too): a jet's or a drone's
 //    start (jet_spawn.cpp), the Primer creatures' goals (primer.cpp), the debug spawn (debug_spawn.cpp); Height the same
 //    for an effect's or a round's ground point (barrage, ultimate, black hole, Andryusha, the supports' warnings).
@@ -29,7 +31,6 @@
 
 namespace groundsnap {
 constexpr float kNoFloor=-1e9f;
-constexpr float kUnderBody=3.0f;   // m: the support bodies under the terrain reach this far under its surface (plan A3)
 
 // ---- Find ----
 constexpr float kOpenFrom=0.08f;   // m over the floor the open-air ray starts (the floor itself is no obstacle)
@@ -57,9 +58,12 @@ bool Find(float x,float z,float level,float height,float maxWater,Near nearest,S
 // ---- Correct ----
 constexpr float kSunk=0.15f;           // m under the floor that is in it (feet a few cm into a slope stand on it)
 constexpr float kLift=0.05f;           // m over the floor they are put
-constexpr float kMostLift=kUnderBody;  // m: deeper is under the support bodies (or another floor: a deck, a roof)
+// m: the most a soldier is lifted. Under the terrain the underlay holds them at its surface, a few cm under the ground
+// (more where the ground's relief is finer than the field's samples: tools/make_map_underlay.py --check prints the gaps,
+// p95 well under a metre); deeper is not "in the ground" (a tunnel, a lower floor, another floor over them).
+constexpr float kMostLift=3.0f;
 constexpr float kProbeDown=4000.0f;    // m the ray from the feet looks down
-static_assert(kMostLift<=kUnderBody,"no lift from under the support bodies: what is there fell through, it is reported");
+static_assert(kMostLift>kSunk,"a soldier sunk past kSunk can be lifted");
 
 enum class Fix : unsigned char {
     keep,   // standing (a floor below the feet, at most kSunk in one, no floor at all): left where they are

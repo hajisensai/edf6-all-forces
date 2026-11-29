@@ -384,6 +384,19 @@ def solve(tri: np.ndarray, g: Grid) -> tuple[np.ndarray, np.ndarray, np.ndarray]
     return h - drop, touched, surf
 
 
+def settle(h: np.ndarray, touched: np.ndarray, d: float) -> hkheightfield.Field:
+    """The field of `solve`'s samples: those of no quad with collision at the floor (DIG under the lowest other one:
+    nothing over open air), the ceiling RAISE over the highest."""
+    keep = np.zeros(h.shape, dtype=bool)
+    nx, nz = touched.shape
+    for di in (0, 1):
+        for dj in (0, 1):
+            keep[di:di + nx, dj:dj + nz] |= touched
+    floor = float(h[keep].min()) - DIG
+    h = np.where(keep, h, floor)
+    return hkheightfield.Field(h, d, d, floor, float(h.max()) + RAISE)
+
+
 def above(tri: np.ndarray, g: Grid, h: np.ndarray) -> int:
     """Points of `_points` (in quads with collision) where the field `h` (either fold) is over a triangle: the check
     of `solve`, independent of how it got there (must be 0)."""
@@ -553,16 +566,8 @@ def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Re
         if not touched.any():
             pr.note = 'no collision over its grid'
             continue
-        # samples of no quad with collision at the floor: nothing over open air
-        keep = np.zeros(h.shape, dtype=bool)
-        for di in (0, 1):
-            for dj in (0, 1):
-                keep[di:di + g.nx, dj:dj + g.nz] |= touched
         pr.open_quads = int((~touched).sum())
-        floor = float(h[keep].min()) - DIG
-        h = np.where(keep, h, floor)
-        ceiling = float(h.max()) + RAISE
-        shape = hkheightfield.write(tf, hkheightfield.Field(h, d, d, floor, ceiling))
+        shape = hkheightfield.write(tf, settle(h, touched, d))
         pr.samples = g.samples
         pr.memory = hkheightfield.memory(shape)
         if stats:
@@ -617,6 +622,7 @@ def strip(mad: bytes) -> bytes:
     for k, j in enumerate(keep):
         cinfos.copy_element(j, new, k)
     system.value['bodyCinfos'].set_target(new)
+    hkheightfield.remove_types(tf)          # the underlay bodies held the file's only height fields
     marc.put('collision.hkt', tf.write())
     return marc.build()
 

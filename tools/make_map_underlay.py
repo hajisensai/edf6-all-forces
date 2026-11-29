@@ -1,11 +1,12 @@
-"""Underlay convex bodies under every map's FMB ground (map redesign task A3, pylib/map_underlay.py): what gets pushed
-through the ground's one-sided, thickness-less triangles lands on a solid DEPTH metres deep instead of falling out of
-the world.
+"""A height field under every map's FMB ground (map redesign task A3, pylib/map_underlay.py): what gets pushed through
+the ground's thickness-less triangles is pushed back up by a solid that reaches all the way down, instead of falling out
+of the world.
 
 Every map the game loads with Havok 2020 collision (TAG0 collision.hkt): the stock maps of Chunk02.cpk and the maps the
 other installer steps put into Mods/MAP (the big map, X-Morph's, EDF4.1's SK maps rebuilt in EDF6's format). Each
 map's MAD is read where the game reads it (Mods/MAP first, else Chunk02.cpk), and so are its MAC (the placements) and
-its terrain pieces' FMBs. The step runs after every other writer of Mods/MAP, so it sees their files as installed.
+The step runs after every other writer of Mods/MAP, so it sees their files as installed. The maps are built side by
+side in WORKERS processes at most (each holds one map: MAP_MEMORY), the files written here as they come.
 
   * A stock MAD (nobody's in Mods): the underlaid copy is written as OWNER's, only where bodies were added.
   * A MAD another step of ours wrote (exactly one owner in the ledger, unchanged since): written back under that
@@ -19,15 +20,19 @@ The switch is MapUnderlay in the plugin's ini (tools/config_keys.py; 0 = off): o
 
   python tools/make_map_underlay.py [game dir]            write / refresh
   python tools/make_map_underlay.py [game dir] --remove   take the bodies away again
-  python tools/make_map_underlay.py [game dir] --check    build every map in memory, verify and report (writes nothing)
+  python tools/make_map_underlay.py [game dir] --check    build every map in memory, verify and report (writes nothing;
+                                                          a table: time, samples, memory, gap to the ground)
+  --maps A,B   only these maps (with --check)
 """
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor, as_completed
+import multiprocessing
 import os
 import re
 import sys
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
@@ -38,10 +43,13 @@ import gamedir  # noqa: E402
 from i18n import tr  # noqa: E402
 import ledger  # noqa: E402
 import map_underlay  # noqa: E402
+import model_workers  # noqa: E402
 
 OWNER = 'mapunderlay'   # pylib/ledger.py OWNERS
 ARCHIVE = 'Chunk02.cpk'
 INI_KEY = 'MapUnderlay'
+WORKERS = 8                  # processes at most
+MAP_MEMORY = 1536 * 1024**2  # bytes one map's build takes at the peak (IG_BASE502, 79 MB of collision: 1.3 GB)
 
 
 class Maps:
@@ -70,6 +78,14 @@ class Maps:
                 return f.read()
         return self.read_stock(name)
 
+    def size(self, name: str) -> int:
+        """The MAD's size (bytes; the biggest maps take longest, so they go first)."""
+        path = os.path.join(self.mods, f'{name}.MAD')
+        if os.path.isfile(path):
+            return os.path.getsize(path)
+        real = self.stock.get(f'{name}.MAD'.upper())
+        return int(self.cpk.index[('MAP', real)]['ExtractSize']) if real else 0
+
     def names(self) -> list[str]:
         """Every map with a MAD (upper-case stems), stock and Mods."""
         out = {n[:-4] for n in self.stock if n.endswith('.MAD')}
@@ -79,9 +95,11 @@ class Maps:
 
 
 def havok2020(mad: bytes) -> bool:
-    """The MAD's collision.hkt is a Havok 2020 tagfile (TAG0), the format map_underlay reads and writes."""
+    """The MAD's collision.hkt is a Havok 2020 tagfile (TAG0 whose first section is SDKV 20200100), the format
+    map_underlay reads and writes. EDF5's maps are TAG0 too, of SDK 2015 (SDKV 20150100: other type sections, TSTR /
+    TNAM / FSTR / TBOD); EDF4.1's are 2014 packfiles."""
     hkt = bigmap.Marc.parse(mad).get('collision.hkt')
-    return hkt[4:8] == b'TAG0'
+    return hkt[4:8] == b'TAG0' and hkt[12:16] == b'SDKV' and hkt[16:24] == b'20200100'
 
 
 def _basis(led: ledger.Ledger, rel: str) -> tuple[str | None, str]:
@@ -102,7 +120,7 @@ def _basis(led: ledger.Ledger, rel: str) -> tuple[str | None, str]:
     return others[0], ''
 
 
-def build_map(maps: Maps, name: str) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
+def build_map(maps: Maps, name: str, stats: bool = False) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
     """(MAD as read, underlaid MAD, report), or (None, why not, None)."""
     mad = maps.read(f'{name}.MAD')
     mac = maps.read(f'{name}.MAC')
@@ -110,9 +128,52 @@ def build_map(maps: Maps, name: str) -> tuple[bytes, bytes, map_underlay.Report]
         return None, tr('没有 MAC / MAD', 'no MAC / MAD'), None
     if not havok2020(mad):
         return None, tr('碰撞是旧版 Havok 格式（插件载入时转换）', 'its collision is an older Havok format (the plugin migrates it at load)'), None
-    lookup = map_underlay.MapLookup.from_mac(mac, maps.read)
-    out, rep = map_underlay.build(mad, lookup)
+    out, rep = map_underlay.build(mad, map_underlay.MapLookup.from_mac(mac), stats)
     return mad, out, rep
+
+
+_MAPS: dict[str, Maps] = {}
+
+
+def _job(root: str, name: str, check: bool) -> tuple[str, float, Any, Any, Any]:
+    """One map in a worker: (name, seconds, why not | None, the report, the new MAD (install: only when it changed) or
+    (problems, stats) (check))."""
+    started = time.perf_counter()
+    maps = _MAPS.get(root) or _MAPS.setdefault(root, Maps(root))
+    mad, out, rep = build_map(maps, name, stats=check)
+    if mad is None:
+        return name, time.perf_counter() - started, out, None, None
+    if check:
+        return name, time.perf_counter() - started, None, rep, map_underlay.verify(out)
+    return name, time.perf_counter() - started, None, rep, (out if out != mad else None)
+
+
+def workers(jobs: int) -> int:
+    """Processes for `jobs` maps: one a core, MAP_MEMORY each of the memory free now (2 GiB kept), at most WORKERS."""
+    return model_workers.workers_for((os.cpu_count() or 1) * 2, model_workers.available_memory(), min(WORKERS, jobs),
+                                     MAP_MEMORY)
+
+
+def _each(root: str, names: list[str], check: bool) -> Iterator[tuple[str, float, Any, Any, Any]]:
+    """`_job` of every map, the biggest first, as they finish (one process: here, one by one)."""
+    maps = _MAPS.get(root) or _MAPS.setdefault(root, Maps(root))
+    names = sorted(names, key=lambda n: -maps.size(n))
+    count = workers(len(names))
+    if count <= 1:
+        for name in names:
+            yield _job(root, name, check)
+        return
+    print(tr(f'  使用 {count} 个进程（共 {len(names)} 张地图）', f'  {count} processes ({len(names)} maps)'), flush=True)
+    with model_workers._one_blas_thread(), ProcessPoolExecutor(
+            max_workers=count, mp_context=multiprocessing.get_context('spawn')) as pool:
+        pending = [pool.submit(_job, root, name, check) for name in names]
+        try:
+            for future in as_completed(pending):
+                yield future.result()
+        except BaseException:
+            for future in pending:
+                future.cancel()
+            raise
 
 
 def _put(led: ledger.Ledger, cache: Any, owner: str, rel: str, data: bytes) -> str:
@@ -132,16 +193,17 @@ def install(root: str, say: Callable[[str], None] = print, cache: Any = None) ->
     written: list[str] = []
     skipped: list[tuple[str, str]] = []
     wanted: set[str] = set()
+    owner_of: dict[str, str] = {}
     for name in maps.names():
-        rel = f'MAP/{name}.MAD'
-        owner, why = _basis(led, rel)
+        owner, why = _basis(led, f'MAP/{name}.MAD')
         if owner is None:
             skipped.append((name, why))
-            continue
-        started = time.perf_counter()
-        mad, out, rep = build_map(maps, name)
-        if mad is None:
-            skipped.append((name, out))
+        else:
+            owner_of[name] = owner
+    for name, seconds, why, rep, out in _each(root, list(owner_of), False):
+        rel, owner = f'MAP/{name}.MAD', owner_of[name]
+        if why is not None:
+            skipped.append((name, why))
             continue
         for line in [p for p in rep.pieces if p.note]:
             say(f'  {name} {line.model}: {line.note}')
@@ -149,12 +211,12 @@ def install(root: str, say: Callable[[str], None] = print, cache: Any = None) ->
             if owner == OWNER:
                 wanted.add(ledger.key(rel))
             continue
-        if out == mad:                      # no FMB ground
+        if out is None:                     # no FMB ground
             continue
-        say(tr(f'  {name}：碰撞体 {rep.bodies_before} → {rep.bodies_after}，托底凸体 {rep.hulls} 个'
-               f'（约 {rep.memory // 1024} KiB，{time.perf_counter() - started:.1f} 秒）',
-               f'  {name}: bodies {rep.bodies_before} -> {rep.bodies_after}, {rep.hulls} underlay hulls '
-               f'(about {rep.memory // 1024} KiB, {time.perf_counter() - started:.1f} s)'))
+        say(tr(f'  {name}：碰撞体 {rep.bodies_before} → {rep.bodies_after}，托底高度场 {rep.samples} 个采样点'
+               f'（约 {rep.memory // 1024} KiB，{seconds:.1f} 秒）',
+               f'  {name}: bodies {rep.bodies_before} -> {rep.bodies_after}, underlay height fields of {rep.samples} '
+               f'samples (about {rep.memory // 1024} KiB, {seconds:.1f} s)'))
         written.append(_put(led, cache, owner, rel, out))
         if owner == OWNER:
             wanted.add(ledger.key(rel))
@@ -208,10 +270,11 @@ def run(root: str, on: bool, cache: Any = None) -> None:
         for path in kept:
             print(tr('保留（之后被别的工具改过）', 'Kept (changed by another tool since)'), path)
         return
-    print(tr('给各地图的地面加托底凸体（地面下 3 米厚的实心碰撞，防止物体穿过地面掉出地图；只读 Chunk02.cpk 与 Mods/MAP，'
-             '已加过的跳过）……',
-             'Adding underlay hulls under every map\'s ground (solid collision 3 m deep, so that nothing pushed through the '
-             'ground falls out of the map; reading Chunk02.cpk and Mods/MAP only, maps already done skipped)...'), flush=True)
+    print(tr('给各地图的地面加托底高度场（紧贴地面之下、往下实心到底的碰撞，防止物体穿过地面掉出地图；'
+             '只读 Chunk02.cpk 与 Mods/MAP，已加过的跳过）……',
+             'Adding an underlay height field under every map\'s ground (collision just under the ground, solid all the way '
+             'down, so that nothing pushed through the ground falls out of the map; reading Chunk02.cpk and Mods/MAP only, '
+             'maps already done skipped)...'), flush=True)
     written, skipped = install(root, cache=cache)
     for path in written:
         print(tr('写入', 'Writing'), path)
@@ -219,23 +282,37 @@ def run(root: str, on: bool, cache: Any = None) -> None:
         print(tr('  跳过', '  Skipped'), name, why)
 
 
-def check(root: str) -> int:
-    """Builds every map in memory, verifies the result, prints the report; writes nothing. 1 on a problem."""
-    maps = Maps(root)
-    bad = 0
-    for name in maps.names():
-        started = time.perf_counter()
-        mad, out, rep = build_map(maps, name)
-        if mad is None:
-            print(f'{name}: {out}')
+def check(root: str, only: list[str] | None = None, verbose: bool = False) -> int:
+    """Builds every map in memory (`only`: those), verifies the result, prints a table (and with `verbose` each map's
+    report); writes nothing. 1 on a problem."""
+    started = time.perf_counter()
+    names = only or Maps(root).names()
+    rows, bad, skipped = [], 0, []
+    for name, seconds, why, rep, got in _each(root, names, True):
+        if why is not None:
+            skipped.append(f'{name}: {why}')
             continue
-        problems, stats = map_underlay.verify(out)
-        print(f'{name}: {time.perf_counter() - started:.1f} s, {stats}')
-        for line in rep.lines():
-            print('  ' + line)
+        problems, stats = got
+        g = rep.gap_stats()
+        above = sum(p.above for p in rep.pieces)
+        rows.append((name, seconds, rep.samples, rep.spacing, stats['memory'], g, above, problems, rep))
+        bad += bool(problems) or above > 0
+        print(f'  {name} {seconds:.1f} s', flush=True)
+    print(f'{"map":<24}{"s":>7}{"pieces":>7}{"samples":>10}{"from m":>8}{"KiB":>7}{"p50 m":>8}{"p95 m":>8}'
+          f'{"max m":>8}{"<=10cm":>8}{"above":>6}')
+    for name, seconds, samples, spacing, memory, g, above, problems, rep in sorted(rows):
+        gs = (f'{g["p50"]:>8.3f}{g["p95"]:>8.3f}{g["max"]:>8.1f}{g["within10cm"]:>8.0%}' if g else f'{"-":>32}')
+        print(f'{name:<24}{seconds:>7.1f}{len([p for p in rep.pieces if p.samples]):>7}{samples:>10}{spacing:>8.3g}'
+              f'{memory // 1024:>7}{gs}{above:>6}')
         for p in problems[:20]:
             print('  PROBLEM', p)
-        bad += bool(problems)
+        if verbose:
+            for line in rep.lines():
+                print('    ' + line)
+    for line in skipped:
+        print('skipped', line)
+    total = sum(r[1] for r in rows)
+    print(f'{len(rows)} maps, {total:.0f} s of work, {time.perf_counter() - started:.0f} s wall')
     return 1 if bad else 0
 
 
@@ -243,7 +320,8 @@ def main(argv: list[str]) -> int:
     args = [a for a in argv if not a.startswith('--')]
     root = args[0] if args else gamedir.find_or_dev()
     if '--check' in argv:
-        return check(root)
+        only = next((a.split('=', 1)[1].split(',') for a in argv if a.startswith('--maps=')), None)
+        return check(root, only, '--verbose' in argv)
     run(root, '--remove' not in argv)
     return 0
 

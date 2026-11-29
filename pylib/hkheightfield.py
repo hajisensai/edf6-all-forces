@@ -136,6 +136,29 @@ def add_types(tf: hkfile.Tagfile) -> None:
         ('aabb', 96, aabb))))
 
 
+def remove_types(tf: hkfile.Tagfile) -> None:
+    """`add_types` undone (strip: no height field left in the file): the types from its first one on (it appends them
+    in one go, the first one 'hknpHeightFieldGeometry'), and the names only they used (appended after the file's own
+    when it was written)."""
+    T = tf.types
+    first = T.find('hknpHeightFieldGeometry')
+    if first is None:
+        return
+    gone = T.types[T.types.index(first):]
+    ids = {id(t) for t in gone}
+    del T.types[T.types.index(first):]
+    T.body_order = [t for t in T.body_order if id(t) not in ids]
+    for t in gone:
+        if T.by_name.get(t.full_name) is t:
+            del T.by_name[t.full_name]
+    names = {t.name for t in T.types} | {p.name for t in T.types for p in t.template}
+    fields = {m.name for t in T.types for m in t.members}
+    while T.type_strings and T.type_strings[-1] not in names:
+        T.type_strings.pop()
+    while T.field_strings and T.field_strings[-1] not in fields:
+        T.field_strings.pop()
+
+
 # ------------------------------------------------------------------------------------------------ the tree
 
 

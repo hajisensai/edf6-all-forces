@@ -1,9 +1,10 @@
-"""pylib/map_underlay.py and tools/make_map_underlay.py (map redesign task A3). The first class needs no game files:
-the quadtree cut on synthetic ground (every hull's top within TOLERANCE of the ground, the ground covered, other
-collision under it kept out of the hulls), the analytic prism against QuickHull's, the merge of kept quarters, the
-MAD-level contract on a synthetic collision file without ground (unchanged bytes), the ini switch and the ownership
-rules. The second builds a stock map of the player's game (skipped without it): bodies read back, filter info,
-idempotence, strip as the inverse."""
+"""pylib/map_underlay.py, pylib/hkheightfield.py and tools/make_map_underlay.py (map redesign task A3). The first class
+needs no game files: the field solved under synthetic collision (never over a triangle, checked by dense random points
+and by `above`; CLEAR under flat ground; under a tunnel roof, not into it; open quads at the floor), the spacing budget, the MAD-level
+contract on a synthetic collision file without ground (unchanged bytes), the ini switch and the ownership rules. The
+second needs the player's game (skipped without it): a stock map built and read back, nothing over its collision,
+idempotence, strip as the inverse; a height field written into its tagfile (the hknp types are the stock file's) and
+read back (fields, tree, never over what was asked)."""
 from __future__ import annotations
 
 import os
@@ -16,16 +17,18 @@ import numpy as np
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 sys.path[:0] = [os.path.join(ROOT, 'pylib'), os.path.join(ROOT, 'tools')]
 import gamedir  # noqa: E402
+import hkfile  # noqa: E402
+import hkheightfield as hf  # noqa: E402
 import ledger  # noqa: E402
 import make_map_underlay as mmu  # noqa: E402
 import map_underlay as mu  # noqa: E402
 
 
-def grid(n: int, step: float, h=lambda x, z: 0.0) -> np.ndarray:  # noqa: ANN001
+def grid(n: int, step: float, h=lambda x, z: 0.0, x0: float = 0.0, z0: float = 0.0) -> np.ndarray:  # noqa: ANN001
     """n x n cells of `step` metres, two triangles each, heights h(x, z): (2 n^2, 3, 3)."""
     def p(i: int, j: int) -> tuple[float, float, float]:
-        x, z = i * step, j * step
-        return (x, h(x, z), z)
+        x, z = x0 + i * step, z0 + j * step
+        return (x, float(h(x, z)), z)
     out = []
     for i in range(n):
         for j in range(n):
@@ -38,159 +41,130 @@ def quad(x0: float, x1: float, z0: float, z1: float, y: float) -> np.ndarray:
     return np.array([((x0, y, z0), (x0, y, z1), (x1, y, z0)), ((x1, y, z0), (x0, y, z1), (x1, y, z1))])
 
 
-def run_cut(gtri: np.ndarray, other: np.ndarray | None = None) -> tuple[list[mu.Hull], mu.PieceReport]:
-    rep = mu.PieceReport('fixture')
-    hulls = mu.cut(gtri, mu._Index(gtri), mu._Index(other if other is not None else np.zeros((0, 3, 3))), rep)
-    return hulls, rep
+def field_at(h: np.ndarray, g: mu.Grid, x: np.ndarray, z: np.ndarray) -> np.ndarray:
+    """The field (the higher fold) at points inside the grid."""
+    fx, fz = (x - g.x0) / g.d, (z - g.z0) / g.d
+    qi = np.clip(np.floor(fx).astype(np.int64), 0, g.nx - 1)
+    qj = np.clip(np.floor(fz).astype(np.int64), 0, g.nz - 1)
+    return mu._field_max(h, qi, qj, np.clip(fx - qi, 0, 1), np.clip(fz - qj, 0, 1))
 
 
-def model_planes(h: mu.Hull) -> np.ndarray:
-    p = np.array(h.data.hull.planes, dtype=np.float64)
-    p[:, 3] -= p[:, :3] @ np.array(h.centre)
-    return p
-
-
-def inside(planes: list[np.ndarray], pts: np.ndarray, eps: float = 1e-4) -> np.ndarray:
-    """Per point: inside any of the hulls."""
-    hit = np.zeros(len(pts), dtype=bool)
-    for p in planes:
-        hit |= ((pts @ p[:, :3].T + p[:, 3]) <= eps).all(1)
-    return hit
-
-
-def samples(gtri: np.ndarray, per: int = 6, seed: int = 1) -> np.ndarray:
-    """Random points on the ground triangles (well inside them)."""
-    rng = np.random.default_rng(seed)
-    w = rng.dirichlet((2.0, 2.0, 2.0), size=(len(gtri), per))
-    return np.einsum('nsk,nkd->nsd', w, gtri).reshape(-1, 3)
+def solve(tri: np.ndarray, d: float) -> tuple[mu.Grid, np.ndarray, np.ndarray, np.ndarray]:
+    pts = tri.reshape(-1, 3)
+    g = mu.Grid.over(pts.min(0), pts.max(0), d)
+    h, touched, surf = mu.solve(tri, g)
+    return g, h, touched, surf
 
 
 class Portable(unittest.TestCase):
-    def check_against_ground(self, gtri: np.ndarray, hulls: list[mu.Hull], covered: np.ndarray | None = None) -> None:
-        """Just under the ground: inside a hull (where `covered`); TOLERANCE above it: in none (the top never stands
-        further above the ground than that); DEPTH under it: still inside (the hull of the points and them DEPTH lower
-        reaches deeper where the ground bulges)."""
-        planes = [model_planes(h) for h in hulls]
-        pts = samples(gtri)
-        want = np.ones(len(pts), dtype=bool) if covered is None else covered(pts)
-        down = np.array((0.0, 1.0, 0.0))
-        self.assertTrue(inside(planes, pts - 0.02 * down)[want].all(), 'ground not covered')
-        self.assertFalse(inside(planes, pts + (mu.TOLERANCE + 0.02) * down).any(), 'a top more than TOLERANCE up')
-        self.assertTrue(inside(planes, pts - (mu.DEPTH - 0.02) * down)[want].all(), 'not DEPTH deep')
-        for h in hulls:
-            self.assertLessEqual(h.deviation, mu.TOLERANCE + 1e-9)
+    def assert_under(self, tri: np.ndarray, g: mu.Grid, h: np.ndarray, touched: np.ndarray, per: int = 40) -> None:
+        """At random points of every triangle over a quad with collision: the field CLEAR under it at least."""
+        self.assertEqual(mu.above(tri, g, h + mu.CLEAR - 1e-4), 0, 'over a triangle at a vertex or crossing')
+        rng = np.random.default_rng(3)
+        w = rng.dirichlet((1.0, 1.0, 1.0), size=(len(tri), per))
+        p = np.einsum('nsk,nkd->nsd', w, tri).reshape(-1, 3)
+        fx = np.clip(np.floor((p[:, 0] - g.x0) / g.d).astype(np.int64), 0, g.nx - 1)
+        fz = np.clip(np.floor((p[:, 2] - g.z0) / g.d).astype(np.int64), 0, g.nz - 1)
+        on = touched[fx, fz]
+        f = field_at(h, g, p[on, 0], p[on, 2])
+        self.assertLessEqual(float((f - (p[on, 1] - mu.CLEAR)).max()), 1e-6, 'over a triangle inside it')
 
-    def test_flat_ground_one_hull(self) -> None:
-        g = grid(8, 10.0)
-        hulls, rep = run_cut(g)
-        self.assertEqual(len(hulls), 1)
-        self.assertEqual(rep.skipped, 0)
-        self.check_against_ground(g, hulls)
+    def test_flat_ground_at_clear(self) -> None:
+        tri = grid(10, 3.0)
+        g, h, touched, _ = solve(tri, 2.0)
+        self.assertTrue(touched.all())
+        np.testing.assert_allclose(h, -mu.CLEAR, atol=1e-9)
+        self.assert_under(tri, g, h, touched)
 
-    def test_rolling_ground_within_tolerance(self) -> None:
-        g = grid(16, 5.0, lambda x, z: 3.0 * np.sin(x / 9.0) + 2.0 * np.cos(z / 7.0))
-        hulls, rep = run_cut(g)
-        self.assertGreater(len(hulls), 1)
-        self.assertLess(len(hulls), len(g), 'blocks of several triangles where the ground allows')
-        self.assertEqual(rep.skipped, 0)
-        self.assertLessEqual(max(rep.deviations), mu.TOLERANCE + 1e-9)
-        self.check_against_ground(g, hulls)
+    def test_rolling_ground(self) -> None:
+        tri = grid(30, 2.5, lambda x, z: 3.0 * np.sin(x / 9.0) + 2.0 * np.cos(z / 7.0))
+        g, h, touched, surf = solve(tri, 1.5)
+        self.assert_under(tri, g, h, touched)
+        gap = (surf - h)[np.isfinite(surf)]
+        self.assertLess(float(np.percentile(gap, 95)), mu.CLEAR + 0.1, 'smooth ground: the field close under it')
 
-    def test_rough_ground_needs_single_prisms(self) -> None:
-        """Bumps of a metre from vertex to vertex: no hull of two triangles keeps its top within TOLERANCE, the cut
-        goes down to single prisms."""
-        g = grid(6, 10.0, lambda x, z: float(np.sin(x * 12.9898 + z * 78.233) * 43758.5453 % 1.0))
-        hulls, rep = run_cut(g)
-        self.assertGreater(rep.prisms, 0)
-        self.check_against_ground(g, hulls)
+    def test_rough_ground_and_soup(self) -> None:
+        """Random bumps of a metre at every vertex, and a soup of random steep triangles over them."""
+        rng = np.random.default_rng(5)
+        tri = grid(12, 2.0, lambda x, z: float(np.sin(x * 12.9898 + z * 78.233) * 43758.5453 % 1.0))
+        soup = rng.uniform((0, -3, 0), (24, 6, 24), (60, 3, 3))
+        tri = np.concatenate([tri, soup])
+        for d in (1.0, 2.5, 4.0):
+            g, h, touched, _ = solve(tri, d)
+            self.assert_under(tri, g, h, touched)
 
-    def test_other_collision_below_is_left_out(self) -> None:
-        """A tunnel roof 1.5 m under the ground's middle: no hull reaches into it, the ground elsewhere is covered
-        (within MIN_EDGE-sized parts of the roof's edge); one deeper than DEPTH changes nothing."""
-        g = grid(4, 20.0)
-        roof = quad(30.0, 50.0, 30.0, 50.0, -1.5)
-        hulls, rep = run_cut(g, roof)
-        self.assertGreater(rep.skipped, 0)
-        for h in hulls:
-            self.assertFalse(mu._clip_hits(mu._region(model_planes(h), mu.CLEAR), roof), 'a hull reaches the roof')
-        margin = 2 * mu.MIN_EDGE
+    def test_walls_and_pit(self) -> None:
+        """A pit 5 m deep with vertical walls: the field in it under its floor; a vertical wall on flat ground does not
+        lower the field off its foot by more than a quad."""
+        ground = np.concatenate([quad(0, 40, 0, 15, 0.0), quad(0, 40, 25, 40, 0.0), quad(0, 15, 15, 25, 0.0),
+                                 quad(25, 40, 15, 25, 0.0), quad(15, 25, 15, 25, -5.0)])
+        walls = []
+        for (ax, az), (bx, bz) in (((15, 15), (25, 15)), ((25, 15), (25, 25)), ((25, 25), (15, 25)), ((15, 25), (15, 15))):
+            walls += [((ax, 0, az), (bx, 0, bz), (ax, -5, az)), ((bx, 0, bz), (bx, -5, bz), (ax, -5, az))]
+        tri = np.concatenate([ground, np.array(walls, dtype=np.float64)])
+        g, h, touched, _ = solve(tri, 2.0)
+        self.assert_under(tri, g, h, touched)
+        x = g.x0 + np.arange(g.nx + 1) * g.d
+        z = g.z0 + np.arange(g.nz + 1) * g.d
+        xx, zz = np.meshgrid(x, z, indexing='ij')
+        pit = (xx > 15) & (xx < 25) & (zz > 15) & (zz < 25)
+        self.assertLessEqual(float(h[pit].max()), -5.0 - mu.CLEAR + 1e-9)
+        far = (np.abs(xx - 20) > 5 + 2 * g.d) | (np.abs(zz - 20) > 5 + 2 * g.d)
+        np.testing.assert_allclose(h[far], -mu.CLEAR, atol=1e-9)
 
-        def away(pts: np.ndarray) -> np.ndarray:
-            return ~((pts[:, 0] > 30 - margin) & (pts[:, 0] < 50 + margin) & (pts[:, 2] > 30 - margin)
-                     & (pts[:, 2] < 50 + margin))
-        self.check_against_ground(g, hulls, away)
-        self.assertLess(rep.skipped_area, (20 + 2 * margin) ** 2)
+    def test_tunnel_roof_below_is_not_filled(self) -> None:
+        """A tunnel roof 1.5 m under the ground's middle: the field under the roof there (nothing fills the tunnel);
+        the ground elsewhere CLEAR over the field."""
+        tri = np.concatenate([grid(4, 20.0), quad(30.0, 50.0, 30.0, 50.0, -1.5)])
+        g, h, touched, _ = solve(tri, 2.0)
+        self.assert_under(tri, g, h, touched)
+        x = g.x0 + np.arange(g.nx + 1) * g.d
+        xx, zz = np.meshgrid(x, g.z0 + np.arange(g.nz + 1) * g.d, indexing='ij')
+        under = (xx >= 30) & (xx <= 50) & (zz >= 30) & (zz <= 50)
+        self.assertLessEqual(float(h[under].max()), -1.5 - mu.CLEAR + 1e-9)
+        away = (np.abs(xx - 40) > 10 + g.d) | (np.abs(zz - 40) > 10 + g.d)
+        np.testing.assert_allclose(h[away], -mu.CLEAR, atol=1e-9)
 
-        deep, rep2 = run_cut(g, quad(30.0, 50.0, 30.0, 50.0, -mu.DEPTH - 0.5))
-        self.assertEqual((len(deep), rep2.skipped), (1, 0))
+    def test_open_quads_at_the_floor(self) -> None:
+        """A hole without collision in the ground (a shaft down to nothing): its quads are open, their samples at the
+        floor, the field around it still CLEAR under the ground."""
+        tri = np.concatenate([quad(0, 40, 0, 10, 0.0), quad(0, 40, 30, 40, 0.0), quad(0, 10, 10, 30, 0.0),
+                              quad(30, 40, 10, 30, 0.0)])
+        g, h, touched, _ = solve(tri, 2.0)
+        self.assertFalse(touched[6:14, 6:14].any())
+        self.assertTrue(touched[:5].all())
+        f = mu.settle(h, touched, g.d)
+        self.assertEqual(f.floor, -mu.CLEAR - mu.DIG)
+        self.assertTrue((f.h[7:14, 7:14] == f.floor).all(), 'nothing over the hole')
+        np.testing.assert_allclose(f.h[:5], -mu.CLEAR, atol=1e-9)
+        self.assertAlmostEqual(f.ceiling, -mu.CLEAR + mu.RAISE)
 
-    def test_another_ground_layer_below_is_left_out(self) -> None:
-        """A second ground sheet 2 m under part of the first (a cave floor in the FMB): neither hull holds the other."""
-        top = grid(4, 20.0)
-        low = quad(20.0, 60.0, 20.0, 60.0, -2.0)
-        g = np.concatenate([top, low])
-        hulls, rep = run_cut(g)
-        for h in hulls:
-            planes = mu._region(model_planes(h), mu.TOLERANCE)
-            self.assertFalse(mu._clip_hits(planes, top) and mu._clip_hits(planes, low))
-        self.assertGreater(rep.skipped, 0)
+    def test_spacing_budget(self) -> None:
+        pieces = [(3000.0, 3000.0, 2_000_000), (4000.0, 500.0, 3000), (200.0, 200.0, 50_000)]
+        ds = mu._spacing(pieces)
+        n = sum((np.ceil(sx / d) + 1) * (np.ceil(sz / d) + 1) for (sx, sz, _), d in zip(pieces, ds))
+        self.assertLessEqual(n, mu.SAMPLE_BUDGET)
+        self.assertEqual(ds[0], ds[2], 'one map-wide step')
+        self.assertGreater(ds[1], 10 * ds[0], 'a few big triangles: as coarse as they are')
+        self.assertEqual(mu._spacing([(100.0, 100.0, 100_000)]), [mu.SPACING_MIN])
+        for d in ds:
+            self.assertEqual(d * 8, int(d * 8))
 
-    def test_prism_planes_are_quickhulls(self) -> None:
-        rng = np.random.default_rng(7)
-        for _ in range(20):
-            t = rng.uniform(-30, 30, (3, 3))
-            t[:, 1] *= 0.2
-            mine = mu._prism_planes(t)
-            data = mu._try_hull(t[None])
-            self.assertIsNotNone(mine)
-            self.assertIsNotNone(data)
-            theirs = model_planes(mu.Hull(data, tuple(mu._centre(t)), 0.0))
-            pts = rng.uniform(t.min(0) - (2, 4, 2), t.max(0) + (2, 1, 2), (400, 3))
-            a = pts @ mine[:, :3].T + mine[:, 3]
-            b = pts @ theirs[:, :3].T + theirs[:, 3]
-            clear = (np.abs(a).min(1) > 1e-3) & (np.abs(b).min(1) > 1e-3)
-            np.testing.assert_array_equal((a <= 0).all(1)[clear], (b <= 0).all(1)[clear])
-        self.assertIsNone(mu._prism_planes(np.array([(0, 0, 0), (0, 1, 0), (0, 0, 1)], dtype=np.float64)))
-
-    def test_clip_many_is_clip(self) -> None:
-        """The batched clip keeps the same parts, corner for corner, as the one-polygon clip."""
-        rng = np.random.default_rng(7)
-        planes = np.array(mu._prism_planes(np.array([(0, 0, 0), (10, 1, 0), (0, -1, 10)], dtype=np.float64)))
-        tri = rng.uniform(-5, 15, (400, 3, 3))
-        want = [p for p in (mu._clip([tuple(v) for v in t], planes) for t in tri) if p]
-        got = mu._clip_many(tri, planes)
-        self.assertEqual(len(got), len(want))
-        self.assertGreater(len(want), 50)
-        for g, w in zip(got, want):
-            np.testing.assert_allclose(g[:len(w)], np.array(w), atol=1e-9)
-            np.testing.assert_allclose(g[len(w):], np.repeat(np.array(w)[-1:], len(g) - len(w), 0), atol=1e-9)
-
-    def test_merge(self) -> None:
-        a, b = quad(0, 4, 0, 4, 1.0)
-        merged = mu._merge([a, b])
-        self.assertEqual(len(merged), 1)
-        self.assertEqual(len(merged[0]), 4)
-        self.assertAlmostEqual(mu._area_xz(merged[0]), 16.0)
-        far = quad(10, 12, 0, 2, 1.0)[0]
-        self.assertEqual(len(mu._merge([a, far])), 2, 'apart: not merged')
-        ell = np.array([(4, 1, 0), (8, 1, 0), (4, 1, 1)], dtype=np.float64)     # beside a, union not convex
-        self.assertEqual(len(mu._merge([a, ell])), 2)
-        quarters = mu._quarters(np.array([(0, 0, 0), (0, 0, 8), (8, 0, 0)], dtype=np.float64))
-        self.assertEqual(len(mu._merge(quarters)), 1, 'the four quarters of a triangle are the triangle')
-
-    # ---------------------------------------------------------------------------------------- the MAD contract
+    # ---------------------------------------------------------------------------------------- the height field
 
     def sample_mad(self) -> bytes:
         import frozen_collision_probe
         import hkcms_build
         return hkcms_build.write_mad(frozen_collision_probe._sample()[0])
 
+    # ---------------------------------------------------------------------------------------- the MAD contract
+
     def test_no_ground_no_change(self) -> None:
         mad = self.sample_mad()
-        self.assertEqual(mu.underlay(mad, mu.MapLookup({}, {})), mad)
-        out, rep = mu.build(mad, mu.MapLookup({'ragdoll_doppler_radar': None}, {}))
+        self.assertEqual(mu.underlay(mad, mu.MapLookup([], {})), mad)
+        out, rep = mu.build(mad, mu.MapLookup(['ragdoll_doppler_radar'], {}))
         self.assertEqual(out, mad)
-        self.assertIn('FMB missing', rep.pieces[0].note)
+        self.assertIn('no ground mesh', rep.pieces[0].note)
         self.assertFalse(mu.underlaid(mad))
         self.assertEqual(mu.strip(mad), mad)
         self.assertEqual(mu.verify(mad)[0], [])
@@ -203,6 +177,11 @@ class Portable(unittest.TestCase):
         self.assertTrue(mmu.wanted('[VehicleCrew]\nMapUnderlay=1\n'))
         self.assertTrue(mmu.wanted('[Other]\nMapUnderlay=0\n'), 'another section')
         self.assertFalse(mmu.wanted('[VehicleCrew]\nMapUnderlay=0\nMapUnderlay=1\n'), 'the first one')
+
+    def test_workers(self) -> None:
+        self.assertGreaterEqual(mmu.workers(1), 1)
+        self.assertLessEqual(mmu.workers(100), mmu.WORKERS)
+        self.assertEqual(mmu.workers(1), 1)
 
     def test_ownership(self) -> None:
         with tempfile.TemporaryDirectory() as root:
@@ -235,15 +214,16 @@ class Stock(unittest.TestCase):
     def test_stock_map(self) -> None:
         maps = mmu.Maps(GAME)
         mad = maps.read_stock(f'{STOCK_MAP}.MAD')
-        mac = maps.read_stock(f'{STOCK_MAP}.MAC')
-        lookup = mu.MapLookup.from_mac(mac, maps.read_stock)
+        lookup = mu.MapLookup.from_mac(maps.read_stock(f'{STOCK_MAP}.MAC'))
         self.assertTrue(lookup.terrain)
-        out, rep = mu.build(mad, lookup)
-        self.assertGreater(rep.hulls, 0)
-        self.assertLessEqual(max(d for p in rep.pieces for d in p.deviations), mu.TOLERANCE + 1e-9)
+        out, rep = mu.build(mad, lookup, stats=True)
+        self.assertGreater(rep.samples, 0)
+        self.assertLessEqual(rep.samples, mu.SAMPLE_BUDGET)
+        self.assertEqual(sum(p.above for p in rep.pieces), 0, 'the field over a collision triangle')
         problems, stats = mu.verify(out)
         self.assertEqual(problems, [])
-        self.assertEqual(stats['hulls'], rep.hulls)
+        self.assertEqual(stats['samples'], rep.samples)
+        self.assertLessEqual(stats['memory'], mu.MEMORY_LIMIT)
         self.assertEqual(stats['bodies'], rep.bodies_after)
         self.assertEqual(stats['bodies'] - stats['underlay_bodies'], rep.bodies_before)
         self.assertTrue(mu.underlaid(out))
@@ -251,6 +231,24 @@ class Stock(unittest.TestCase):
         self.assertTrue(rep2.already)
         self.assertEqual(again, out, 'idempotent')
         self.assertEqual(mu.strip(out), mad, 'strip is the inverse')
+
+    def test_height_field_round_trip(self) -> None:
+        import bigmap
+        tf = hkfile.read(bigmap.Marc.parse(mmu.Maps(GAME).read_stock(f'{STOCK_MAP}.MAD')).get('collision.hkt'))
+        x = np.linspace(0, 20, 37)[:, None]
+        z = np.linspace(0, 30, 53)[None, :]
+        h = 5 * np.sin(x / 3) + 2 * np.cos(z / 4)
+        f = hf.Field(h, 1.5, 2.0, float(h.min()) - mu.DIG, float(h.max()) + mu.RAISE)
+        body = hkfile.Physics(tf).bodies()[0]
+        body.set_shape(hf.write(tf, f))
+        back = hkfile.Physics(hkfile.read(tf.write())).bodies()[0].shape
+        self.assertEqual(back.type.full_name, hf.SHAPE)
+        self.assertEqual(hf.problems(back), [])
+        r = hf.read(back)
+        self.assertEqual((r.res_x, r.res_z, r.sx, r.sz), (37, 53, 1.5, 2.0))
+        self.assertLessEqual(float((r.h - h).max()), 0.0, 'never over what was asked')
+        self.assertLess(float((h - r.h).max()), (f.ceiling - f.floor) / 65535 * 2 + 1e-5)
+        self.assertLess(hf.memory(back), 37 * 53 * 2 + 4096)
 
 
 if __name__ == '__main__':
