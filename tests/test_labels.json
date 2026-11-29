@@ -8670,6 +8670,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "terrain_destruct": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "terrain_shader_native": {
    "labels": [
     "cockpit",
