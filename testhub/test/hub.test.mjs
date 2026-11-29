@@ -75,6 +75,59 @@ const addReport = async (e, note = '炸了') => {
 };
 const sha256 = async (bytes) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
+test('download feedback accepts a guest attachment and only developers can read it', async () => {
+  const e = env();
+  const submit = (origin, fields = {}) => {
+    const form = new FormData();
+    form.set('note', '复现步骤\u202e');
+    form.set('version', '9ae9ff0');
+    form.set('case_id', '1');
+    form.append('file', new File(['sample log'], 'game.log'));
+    return worker.fetch(new Request('https://edf6.test/api/download-feedback', {
+      method: 'POST', body: form, headers: { 'cf-connecting-ip': '192.0.2.10', ...(origin ? { origin } : {}), ...fields },
+    }), e);
+  };
+  assert.equal((await submit()).status, 403);
+  assert.equal((await submit('https://offsite.test')).status, 403);
+  assert.equal((await submit('https://edf6.test', { 'content-length': String(26 * 1024 * 1024) })).status, 413);
+  const response = await submit('https://edf6.test');
+  assert.equal(response.status, 201);
+  const { id, files } = await response.json();
+  assert.equal(files, 1);
+  const state = await (await call(e, '/api/state')).json();
+  const record = state.reports.find((row) => row.id === id);
+  assert.equal(record.note, '复现步骤');
+  assert.equal(record.case_id, null);
+  assert.equal(record.version, '9ae9ff0');
+  assert.deepEqual((await (await call(e, '/api/state', { user: 'alice' })).json()).reports, []);
+  const filePath = `/file/${record.files[0].id}`;
+  assert.equal((await call(e, filePath, { user: 'alice' })).status, 404);
+  assert.equal((await worker.fetch(new Request('https://edf6.test' + filePath), e)).status, 401);
+  assert.equal(await (await call(e, filePath)).text(), 'sample log');
+  for (let i = 0; i < 4; i++) assert.equal((await submit('https://edf6.test')).status, 201);
+  assert.equal((await submit('https://edf6.test')).status, 429);
+  assert.equal((await submit('https://edf6.test', { 'cf-connecting-ip': '192.0.2.11' })).status, 201);
+});
+
+test('a failed feedback upload removes the report and any files already saved', async (t) => {
+  const e = env();
+  const put = e.FILES.put.bind(e.FILES);
+  e.FILES.put = (key, ...args) => {
+    if (key.endsWith('-failed.log')) throw new Error('simulated R2 failure');
+    return put(key, ...args);
+  };
+  t.mock.method(console, 'error', () => {});
+  const form = new FormData();
+  form.append('file', new File(['saved first'], 'first.log'));
+  form.append('file', new File(['write fails'], 'failed.log'));
+  const result = await worker.fetch(new Request('https://edf6.test/api/download-feedback', {
+    method: 'POST', body: form, headers: { origin: 'https://edf6.test' },
+  }), e);
+  assert.equal(result.status, 500);
+  assert.equal(e.FILES.objects.size, 0);
+  assert.deepEqual((await (await call(e, '/api/state')).json()).reports, []);
+});
+
 test('reports: a new one is 待处理; developers set the handling status, testers cannot', async () => {
   const e = env();
   const id = await addReport(e);
