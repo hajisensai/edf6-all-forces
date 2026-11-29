@@ -63,6 +63,7 @@ def files_of(name: str, entry: dict) -> list[str]:
 def build(out: str, names: list[str], say: Callable[[str], None] = print) -> dict:
     import map_build
     import rootcpk
+    import terrain_check
     import xm_map
     import xm_pack
     folder = os.path.join(out, MODEL_DIR)
@@ -84,6 +85,9 @@ def build(out: str, names: list[str], say: Callable[[str], None] = print) -> dic
             f'skipped {dict(scene.skipped.most_common(8))}')
         files = {f'{name}.MAC': map_build.mac(scene, template), f'{name}.MAD': map_build.mad(scene, donor_mad),
                  f'{name}.RAB': map_build.rab(scene, say)}
+        rep = terrain_check.check_map(name, terrain_check.dict_reader(files), decor=xm_map.is_overlay)
+        if not rep.ok:   # not shipped: holes, step seams or ground without collision
+            raise ValueError(f'{name}: terrain check failed: ' + '; '.join(rep.problems()))
         for fn, data in files.items():
             with open(os.path.join(folder, fn), 'wb') as f:
                 f.write(data)
