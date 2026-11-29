@@ -134,7 +134,7 @@ constexpr std::size_t kAim=0x60,kBodyFrame=0x5E0,kBodyModel=0x860,kBodyInst=0x90
 constexpr unsigned kSoldierVts[]={0x17CDF28,0x17D0FF8,0x17CF5B8,0x17CF100};   // Ranger, Wing Diver, Fencer, Air Raider
 constexpr int kMostWeapons=16;
 // The motion's cues (fp-soldier-re.md §3-4): the smoothed look (pitch, negative up; yaw) +0x1240/+0x1244, the position
-// +0x90, the character proxy's support +0x711 (2 = in the air), frames on the ground +0x1264 (0 -> 1 = a landing), the
+// +0x90, the character proxy's support +0x711 (2 = on the ground), frames on the ground +0x1264 (0 -> 1 = a landing), the
 // action limits +0x5D0 (each stock move writes its own value on entry); the hands' weapon sets [+0x1970] (count +0x1980,
 // 0x150 each, the weapon in hand **(set+0x40)). A weapon: shots fired +0xBD0, its fire state +0xBD4 (3 = a reload's
 // animation runs, 4 = its _finish: 0x693DB5 / 0x693D0E), the reload's frames left +0xE68 (both states run while it is
@@ -830,7 +830,7 @@ fpmotion::Cue Cues(const unsigned char* h) noexcept {
     std::memcpy(pos,h+kPos,12);
     const std::int32_t ground=At<std::int32_t>(h,kGroundFrames);
     const std::uint32_t act=At<std::uint32_t>(h,kActLimit);
-    c.grounded=h[kSupport]!=2;
+    c.grounded=h[kSupport]==2;   // CharacterControl_Walk support: 2 on the ground, 1 sliding, 0 in the air (0x573F7C)
     if(Current().have) {
         c.lookYaw=Wrap(yaw-Current().yaw);
         c.lookPitch=-(pitch-Current().pitch);
