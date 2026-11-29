@@ -151,16 +151,16 @@ int main() {
     Check(ok && LoadoutMassKg(l)==7720,"exactly the budget is within it (25 x 280 + 6 x 120)");
     // Each pylon is what the vehicle weighs for its holder: its rounds and ceil(rounds / perPylon) pylons.
     {
-        int bad=0;
+        int wrong=0;
         for(const auto& s:kLoadStores)for(int r=0;r<16;++r) {
             VehicleLoadout one{};one.body=VehicleBody::fighter;one.count=1;one.store[0]=s.code;one.rounds[0]=static_cast<std::uint8_t>(r);
             const StoreSpec* spec=StoreSpecOfKind(s.name);
             const std::int32_t n=kRoundCounts[r];
             const float want=spec->mass*static_cast<float>(n)+spec->pylonMass*static_cast<float>(burden::Pylons(n,spec->perPylon));
-            bad+=!(spec==LoadSpecOf(s.code) && LoadoutMassKg(one)==static_cast<int>(want+0.5f) &&
+            wrong+=!(spec==LoadSpecOf(s.code) && LoadoutMassKg(one)==static_cast<int>(want+0.5f) &&
                    LoadoutMassKg(one)==static_cast<int>(burden::HolderLoad(*spec,n,n).kg+0.5f));
         }
-        Check(bad==0,"every pylon store and round count weighs what its holder weighs the vehicle at take-off");
+        Check(wrong==0,"every pylon store and round count weighs what its holder weighs the vehicle at take-off");
         VehicleLoadout pods{};pods.body=VehicleBody::fighter;pods.count=1;pods.store[0]=7;pods.rounds[0]=static_cast<std::uint8_t>(RoundCode(20));
         Check(LoadoutMassKg(pods)==20*32+2*40,"20 Hydra 70 hang on two pods of 19");
     }
