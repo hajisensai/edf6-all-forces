@@ -8946,6 +8946,24 @@
     "tests/vehicle_weapons_native_audit.py"
    ]
   },
+  "vehicle_weapons_scene": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "vehicle_weapons_scene_guard": {
+   "labels": [
+    "plugin-core",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/vehicle_weapons_scene_guard.py"
+   ]
+  },
   "vehicle_weapons_stock": {
    "labels": [
     "cockpit",

@@ -36,16 +36,29 @@ inline bool QueueOne(void* mgr,void(*preload)(void*,const wchar_t*,std::int32_t,
 
 using VehicleWeaponPreloadFn=void(*)(void*,const wchar_t*,std::int32_t,std::int32_t);
 
-// A new mission: nothing queued yet (mission.cpp, before the mission's preloads).
+// The queued list lives as long as the scene's resource group 2 the weapons were queued in: the group's release
+// (mission.cpp ReleaseGroupHook: clear, withdraw, failure, back to the title) frees them, so nothing is queued after
+// it. A RETRY keeps the group, and the list with it: the weapons are still there and are not queued again. Not
+// MissionStart (kMissionState): it runs from the player preload, after the mission script's own preloads
+// (script_preload.cpp), so a reset there would forget what the script just queued, and a list kept until then would
+// skip a weapon the last mission queued and the group's release already freed.
+inline void VehicleWeaponsSceneOver() noexcept {
+    using namespace vehicle_weapons::detail;
+    AcquireSRWLockExclusive(&lock);
+    queued.count=0;
+    ReleaseSRWLockExclusive(&lock);
+}
+// A new mission's log count (MissionStart, kMissionState): the vehicles and weapon files LogVehicleWeapons reports
+// from here on. The queued list is the scene group's (VehicleWeaponsSceneOver), not touched.
 inline void ResetVehicleWeapons() noexcept {
     using namespace vehicle_weapons::detail;
     AcquireSRWLockExclusive(&lock);
-    queued.count=0;vehicles=0;weapons=0;
+    vehicles=0;weapons=0;
     ReleaseSRWLockExclusive(&lock);
 }
 // The weapons of the vehicle at `objectPath` (app:/object/NAME.sgo), each queued with the game's preload `preload` on
 // `mgr` as the vehicle was (the game's WaitPreload, or the caller's load completion, waits for them too) unless queued
-// already this mission. NAME's SGO in Mods/OBJECT is read; no such file: a stock vehicle, src/vehicle_weapons.inc's.
+// already in the scene's group (VehicleWeaponsSceneOver). NAME's SGO in Mods/OBJECT is read; no such file: a stock vehicle, src/vehicle_weapons.inc's.
 // A Mods file there but not read whole (too big, short, not openable): logged with its path and why, no stock row.
 // No Mods file and no stock row: logged (its weapons are then read when it is made), unless `anyObject`: the caller
 // (script_preload.cpp, the mission scripts' own preloads) passes every object a script preloads, enemies and soldiers

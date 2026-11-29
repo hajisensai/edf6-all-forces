@@ -13,9 +13,11 @@
 // src/vehicle_weapons.inc is no vehicle of the table, and is skipped silently). PreloadMap and the player resources
 // (0x1B8800 / 0x225930, 0x1B8CC0) preload no placed vehicle and are not chained.
 //
-// A script's preloads come before its PreloadPlayerResource, so before MissionStart's reset of the mission's queued
-// list (module_table.h kMissionState): a plugin vehicle's weapon a script vehicle shares may be queued a second time
-// there, as every preload of a RETRY is (the scene's group is kept and the script preloads it all again).
+// A script's preloads come before its PreloadPlayerResource, so before MissionStart (module_table.h kMissionState):
+// the queued list is therefore not reset there but at the scene group's release (vehicle_weapons.h
+// VehicleWeaponsSceneOver), so what the script queues stays queued for the plugin's own vehicles after it, and a
+// weapon the last mission queued (freed with its group) is queued again. A RETRY keeps the group and the list: the
+// script's preloads there queue no weapon again.
 #include "edf_layout.h"
 #include "memory.h"
 #include "plugin_log.h"

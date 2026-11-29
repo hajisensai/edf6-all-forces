@@ -606,7 +606,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kTerrainShare,&Call<&ResetTerrainShare>},
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
     {RP::kMissionState,Id::kEdf5Online,&Call<&ResetEdf5Online>},   // the EDF5 creation loop's online arguments (edf5online.cpp)
-    {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // nothing of this mission's vehicle weapons queued yet (vehicle_weapons.h)
+    {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // the mission's log count only: the queued list is the scene group's (vehicle_weapons.h)
     {RP::kMissionState,Id::kUnderground,&Call<&frame::UnderReset>},   // the last mission's objects not watched (their addresses may be the new ones)
     {RP::kMissionState,Id::kWarn,&Call<&ResetWarn>},   // nothing lit, no missile counted from the last mission (warn.cpp)
 };

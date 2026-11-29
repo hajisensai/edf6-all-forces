@@ -122,6 +122,7 @@ std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t
         SceneOver();
         frameobjects::SceneOver();   // the unlimited frame rate's weak counts on the scene's objects (frame_rate_objects.h)
         stepobj::Close();            // nothing of the scene's object lists trusted until the next frame's release
+        VehicleWeaponsSceneOver();   // the vehicle weapons queued in the group freed with it: queued again next scene (vehicle_weapons.h)
     }
     return reinterpret_cast<ReleaseGroupFn>(image+kReleaseGroup)(manager,group);
 }
