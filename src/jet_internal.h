@@ -24,6 +24,7 @@
 #include "air_chase.h"
 #include "sortie_plan.h"
 #include "strike_path.h"
+#include "drone_strafe_logic.h"
 #include "support_aircraft.h"
 #include "jet_escort.h"
 #include "jet_logic.h"
@@ -504,6 +505,12 @@ struct DroneState {
     int slot;
     ULONGLONG blastAt;       // a charge: game ms it went (0: not yet)
     std::uint64_t token=0; // carrier slot's exact all-peer child transaction
+    // An Arsenal Bird's M101 strafing its mother's line while she circles (jet_sortie.cpp DroneStrafe,
+    // src/drone_strafe_logic.h): on it (set), its leg, its lead (held once its strafe begins), the runs it made.
+    bool runSet=false;
+    dronestrafe::Leg runLeg=dronestrafe::Leg::open;
+    float runLead=0.0f;
+    int runs=0;
 };
 // The Primer creatures' (primer.cpp). A centipede: the ones ahead of it and behind it in a long one (their
 // entries' control blocks, nullptr: none), the tail it makes for to join, the trail it leaves (kPrimerTrail samples
@@ -947,6 +954,10 @@ void SortieBegin(Jet& j,SortiePass pass,const float* mark,const float* pos,const
 inline void SortieAway(const Jet& j,float* away) noexcept { spread::BreakAway(j.sortie.line,j.sortie.place,away); }
 // Its guidance this frame (Guide, before its kind's): true when it set `want` / `speed` (and the fire gates); false: its
 // kind's own (the gunship's circle) or done.
+// An Arsenal Bird's M101 (not one of her escorts) on its straight strafe down her line while her lap goes on: false
+// when it is not one, or she is not circling (its usual guidance then).
+bool DroneStrafe(Jet& j,const Kind& kind,const Arms& arms,const Jet& mother,const float* pos,const float* nose,
+                 float* want,float* speed,bool* gunsOk,bool* missileOk) noexcept;
 bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const float* nose,float height,
                  ULONGLONG ms,float* want,float* speed,bool* gunsOk,bool* missileOk) noexcept;
 // Its bombs (the carpet's, the hit and run's), after the fire step.

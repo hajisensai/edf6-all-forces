@@ -899,6 +899,10 @@ add_test(NAME support_entry COMMAND support_entry_test)
 add_executable(strike_path_test tests/strike_path_test.cpp)
 target_compile_options(strike_path_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME strike_path COMMAND strike_path_test)
+# An Arsenal Bird's M101 strafing its mother's line flown offline (src/drone_strafe_logic.h; 2026-11-30).
+add_executable(drone_strafe_test tests/drone_strafe_test.cpp)
+target_compile_options(drone_strafe_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME drone_strafe COMMAND drone_strafe_test)
 # A flight's plan before it comes in: lanes, layers, the dive's floor, level bombing, traffic (src/flight_plan.h).
 add_executable(flight_plan_test tests/flight_plan_test.cpp)
 target_compile_options(flight_plan_test PRIVATE /W4 /WX /utf-8 /permissive-)
