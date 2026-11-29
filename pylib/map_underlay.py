@@ -327,38 +327,61 @@ def _stack(polys: list[list[tuple[float, float]]]) -> np.ndarray:
 
 
 def _edges2(t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """(outward unit normals (3, 2), offsets (3,)) of an XZ triangle's edges: inside = n . x <= c."""
-    e = np.roll(t, -1, 0) - t
-    n = np.stack([e[:, 1], -e[:, 0]], 1)
-    n /= np.linalg.norm(n, axis=1)[:, None]
-    c = (n * t).sum(1)
-    if (n @ t.mean(0) > c).any():
-        n, c = -n, -c
+    """(outward unit normals (m, 3, 2), offsets (m, 3)) of XZ triangles' (m, 3, 2) edges: inside = n . x <= c."""
+    e = np.roll(t, -1, 1) - t
+    n = np.stack([e[..., 1], -e[..., 0]], 2)
+    n /= np.linalg.norm(n, axis=2)[..., None]
+    c = (n * t).sum(2)
+    flip = (np.einsum('med,md->me', n, t.mean(1)) > c).any(1)      # clockwise: every normal points in
+    n[flip] *= -1
+    c[flip] *= -1
     return n, c
 
 
-def _meets2(t: np.ndarray, polys: np.ndarray) -> np.ndarray:
-    """Per footprint (_footprints' padded polygons): whether it meets the XZ triangle `t` shrunk by SIDE (separating
-    axes: the triangle's edges with the shrink, the polygon's without it, a hair on the safe side)."""
-    n, c = _edges2(t)
-    sep = (np.einsum('nkd,ed->nke', polys, n).min(1) >= c - SIDE).any(1)
-    e = np.roll(polys, -1, 1) - polys
-    m = np.stack([e[..., 1], -e[..., 0]], 2)                       # (n, k, 2), zero where a corner repeats
-    a = np.einsum('nkd,njd->nkj', polys, m)                         # polygon corners on its own axes
-    b = np.einsum('vd,njd->nvj', t, m)                              # triangle corners on them
-    sep |= ((b.max(1) < a.min(1) - 1e-9) | (b.min(1) > a.max(1) + 1e-9)).any(1)
-    return ~sep
+class _Footprints:
+    """_footprints' polygons, padded (_stack), with what the separating-axis tests need of them."""
 
+    def __init__(self, polys: list[list[tuple[float, float]]]) -> None:
+        self.p = p = _stack(polys)                                   # (n, k, 2)
+        self.lo, self.hi = p.min(1), p.max(1)
+        e = np.roll(p, -1, 1) - p
+        self.e = e
+        self.axes = np.stack([e[..., 1], -e[..., 0]], 2)              # zero where a corner repeats
+        a = np.einsum('nkd,njd->nkj', p, self.axes)
+        self.amin, self.amax = a.min(1), a.max(1)
+        x, z = p[..., 0], p[..., 1]
+        self.solid = np.abs((x * np.roll(z, -1, 1) - z * np.roll(x, -1, 1)).sum(1)) > 1e-9
 
-def _within2(t: np.ndarray, polys: np.ndarray) -> bool:
-    """Whether the XZ triangle lies inside one of the footprints (a polygon with area)."""
-    e = np.roll(polys, -1, 1) - polys                               # (n, k, 2)
-    cr = e[:, None, :, 0] * (t[None, :, None, 1] - polys[:, None, :, 1]) \
-        - e[:, None, :, 1] * (t[None, :, None, 0] - polys[:, None, :, 0])        # (n, 3 corners, k edges)
-    x, z = polys[..., 0], polys[..., 1]
-    area = np.abs((x * np.roll(z, -1, 1) - z * np.roll(x, -1, 1)).sum(1))
-    inside = (cr >= -1e-9).all((1, 2)) | (cr <= 1e-9).all((1, 2))
-    return bool((inside & (area > 1e-9)).any())
+    def test(self, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Per XZ triangle of t (m, 3, 2): (meets a footprint: one meets the triangle shrunk by SIDE, separating axes
+        with the triangle's edges shrunk, the polygon's not, a hair on the safe side; lies inside one footprint with
+        area)."""
+        m = len(t)
+        meets = np.zeros(m, dtype=bool)
+        inside = np.zeros(m, dtype=bool)
+        if not len(self.p):
+            return meets, inside
+        tlo, thi = t.min(1), t.max(1)
+        i, j = np.nonzero(((tlo[:, None] <= self.hi[None] + SIDE) & (thi[:, None] >= self.lo[None] - SIDE)).all(2))
+        if not len(i):
+            return meets, inside
+        n, c = _edges2(t)
+        p = self.p[j]
+        sep = (np.einsum('pkd,ped->pke', p, n[i]).min(1) >= c[i] - SIDE).any(1)
+        b = np.einsum('pvd,pjd->pvj', t[i], self.axes[j])
+        sep |= ((b.max(1) < self.amin[j] - 1e-9) | (b.min(1) > self.amax[j] + 1e-9)).any(1)
+        hit = ~sep
+        np.logical_or.at(meets, i[hit], True)
+        i, j = i[hit], j[hit]
+        k = self.solid[j]
+        i, j = i[k], j[k]
+        if len(i):
+            e, p, q = self.e[j], self.p[j], t[i]
+            cr = e[:, None, :, 0] * (q[:, :, None, 1] - p[:, None, :, 1]) \
+                - e[:, None, :, 1] * (q[:, :, None, 0] - p[:, None, :, 0])      # (pairs, 3 corners, k edges)
+            within = (cr >= -1e-9).all((1, 2)) | (cr <= 1e-9).all((1, 2))
+            np.logical_or.at(inside, i[within], True)
+        return meets, inside
 
 
 class _Index:
@@ -621,22 +644,24 @@ def cut(gtri: np.ndarray, gindex: _Index, oindex: _Index, rep: PieceReport) -> l
             hi = t.max(0)
             hits = (_footprints(_region(planes, TOLERANCE, 0.0), gindex.query(lo, hi))
                     + _footprints(_region(planes, CLEAR, 0.0), oindex.query(lo, hi)))
+            feet = _Footprints(hits)
             parts = []
-            todo: list[tuple[np.ndarray, np.ndarray]] = [(t, _stack(hits))]
-            while todo:
-                q, near = todo.pop()
-                rep.tested += 1
-                q2 = q[:, [0, 2]]
-                near = near[_meets2(q2, near)]
-                if not len(near):
-                    parts.append(q)
-                    continue
-                if max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[1]),
-                       np.linalg.norm(q[0] - q[2])) <= MIN_EDGE or _within2(q2, near):
-                    rep.skipped += 1
-                    rep.skipped_area += float(np.linalg.norm(np.cross(q[1] - q[0], q[2] - q[0]))) / 2
-                    continue
-                todo.extend((h, near) for h in _quarters(q))
+            level = t[None]                                     # the quarters of one depth, all tested at once
+            while len(level):
+                rep.tested += len(level)
+                meets, inside = feet.test(level[:, :, [0, 2]])
+                parts += list(level[~meets])
+                edge = np.linalg.norm(np.roll(level, -1, 1) - level, axis=2).max(1)
+                drop = meets & (inside | (edge <= MIN_EDGE))
+                if drop.any():
+                    d = level[drop]
+                    rep.skipped += int(drop.sum())
+                    rep.skipped_area += float(np.linalg.norm(np.cross(d[:, 1] - d[:, 0], d[:, 2] - d[:, 0]),
+                                                             axis=1).sum()) / 2
+                split = level[meets & ~drop]
+                a, b, c = split[:, 0], split[:, 1], split[:, 2]
+                ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
+                level = np.concatenate([np.stack(q, 1) for q in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))])
         for poly in _merge(parts) if len(parts) > 1 else parts:
             data = _try_hull(poly[None])
             if data is None:
