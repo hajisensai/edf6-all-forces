@@ -328,6 +328,7 @@ void NoteRubble(const void* wrapper,const ChassisWorld& w) noexcept {
 bool heavyChassis;
 bool probeChassisVelocity;
 bool probeChassisSpin;
+bool qualityChassis;   // body_quality.cpp: the chassis' body quality (ini BodyQualityUpgrade)
 bool sidecarLevel;
 
 void HeavyChassis(void* wrapper) noexcept {
@@ -371,6 +372,7 @@ void DumpNeighbors(void* wrapper,const float* at) noexcept {
 
 std::uintptr_t ChassisSetLinVel(void* body,const float* v) noexcept {
     if(heavyChassis)HeavyChassis(body);
+    if(qualityChassis)BodyQualityChassis(body);
     if(probeChassisVelocity)RecordLin(body,v);
     return reinterpret_cast<SetVecFn>(image+kSetLinVel)(body,v);
 }
@@ -430,9 +432,10 @@ bool InstallPhysics() noexcept {
     const bool capped=Cfg().giantContactCap && CapGiantContact();
     if(Cfg().debug)Log("PHYSICS velocity probes=%d",ProbeVehicleVelocity());
     sidecarLevel=Cfg().sidecar && RedirectChassisAngVel();
+    qualityChassis=InstallBodyQuality() && RedirectChassisLinVel();   // installed always: the ini switch is live
     Log("PHYSICS vehicleWelding heli=%d chassis=%d giantContactCap=%d (config %d/%d)",welded,chassis,capped,
         Cfg().vehicleWelding,Cfg().giantContactCap);
-    return welded || chassis || capped || sidecarLevel;
+    return welded || chassis || capped || sidecarLevel || qualityChassis;
 }
 
 bool SidecarLevelHooked() noexcept { return sidecarLevel; }

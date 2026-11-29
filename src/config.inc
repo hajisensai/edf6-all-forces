@@ -80,6 +80,10 @@
     float carrierLaserBreak=0.15f;  // the share of the ship's max HP that, taken during the charge, breaks it off
     bool vehicleWelding=true;       // wheeled chassis get the VEHICLE body quality (motion welding) instead of CHARACTER (physics.cpp)
     bool giantContactCap=true;      // vertical contacts with dynamic bodies limited to maxForce*dt like EDF5's hkp (physics.cpp)
+    bool bodyQualityUpgrade=false;  // ragdolls (corpses, the EDF4.1 UFO robot) and the car chassis moved to hknp body qualities that cast; live (body_quality.cpp)
+    int ragdollQuality=13;          // the hknp quality preset ragdolls are moved to while BodyQualityUpgrade is on (13 FULL_CAST)
+    int chassisQuality=9;           // the hknp quality preset the car chassis is moved to while BodyQualityUpgrade is on (9 VEHICLE)
+    bool bodyFlipBackface=false;    // experimental: body flag 0x2000 on the chassis while BodyQualityUpgrade is on; where the engine reads it is not known
     bool havokMultithread=true;     // the game's Havok worker pool processes the physics task queue (havok_mt.cpp); read at start only; on since the game tests (docs/havok-mt-re.md §13)
     int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); read at start only (docs/object-update-mt-re.md)
     bool expandCull=true;           // the bullets' broadphase group expansion (addBody 0x109DA0's walk) appends only the parts whose world box the sweep touches (bullet_expand_cull.cpp); read every cast (docs/bullet-expand-cull-re.md)
@@ -671,6 +675,10 @@
     n.carrierLaserBreak=ReadFloat(L"CarrierLaserBreak",n.carrierLaserBreak);
     n.vehicleWelding=ReadBool(L"VehicleWelding",n.vehicleWelding);
     n.giantContactCap=ReadBool(L"GiantContactCap",n.giantContactCap);
+    n.bodyQualityUpgrade=ReadBool(L"BodyQualityUpgrade",n.bodyQualityUpgrade);
+    n.ragdollQuality=ReadInt(L"RagdollQuality",static_cast<DWORD>(n.ragdollQuality));
+    n.chassisQuality=ReadInt(L"ChassisQuality",static_cast<DWORD>(n.chassisQuality));
+    n.bodyFlipBackface=ReadBool(L"BodyFlipBackface",n.bodyFlipBackface);
     n.havokMultithread=ReadBool(L"HavokMultithread",n.havokMultithread);
     n.objectUpdateMT=ReadInt(L"ObjectUpdateMT",static_cast<DWORD>(n.objectUpdateMT));
     n.expandCull=ReadBool(L"ExpandCull",n.expandCull);
@@ -1150,6 +1158,8 @@
     Fix("HudScale",n.hudScale,hudscale::kUserMin,hudscale::kUserMax);
     Fix("CarrierLaserDamage",n.carrierLaserDamage,0.0f,1.0e6f);
     Fix("CarrierLaserBreak",n.carrierLaserBreak,0.0f,1.0f);
+    n.ragdollQuality=static_cast<int>(FixInt("RagdollQuality",n.ragdollQuality,1,13));
+    n.chassisQuality=static_cast<int>(FixInt("ChassisQuality",n.chassisQuality,1,13));
     n.objectUpdateMT=static_cast<int>(FixInt("ObjectUpdateMT",n.objectUpdateMT,0,1));
     n.maxFrameLatency=static_cast<int>(FixInt("MaxFrameLatency",n.maxFrameLatency,0,3));
     Reset("StockMissileNav",n.stockMissileNav,2.0f,6.0f,3.0f);

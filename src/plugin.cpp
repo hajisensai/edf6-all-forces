@@ -442,6 +442,9 @@ void LoadConfig() noexcept {
     Config* const fresh=new(std::nothrow) Config(n);
     if(fresh)published.store(fresh,std::memory_order_release);
     SetSupportUnitOnAllies(n.supportUnitOnAllies);   // the code cave's byte (supportunit.cpp): live
+    Log("CONFIG bodyQualityUpgrade=%d ragdoll=%d chassis=%d flipBackface=%d",n.bodyQualityUpgrade,n.ragdollQuality,
+        n.chassisQuality,n.bodyFlipBackface);
+    SetBodyQuality(n.bodyQualityUpgrade,n.ragdollQuality,n.chassisQuality,n.bodyFlipBackface);   // body_quality.cpp: live
     LoadSupportConfig(iniPath);   // support_config.h: callable units and their crews' weapons, validated
 }
 
