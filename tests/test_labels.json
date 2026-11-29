@@ -246,6 +246,13 @@
    ],
    "scripts": []
   },
+  "apc_troops_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "armor_hud_check": {
    "labels": [
     "plugin-core",

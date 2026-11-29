@@ -682,7 +682,7 @@ std::uint64_t SubmitPreparedSupportPlan(const SupportPlan& plan) noexcept {
     const bool dynamicDrone=plan.catalogId==support_net::kPreparedDroneCatalog && plan.count==1 &&
         (plan.units[0].resourceId==kSupportSubDroneResource || IsCarrierDroneResource(plan.units[0].resourceId));
     return session.SubmitPrepared(plan,GetTickCount64(),dynamicDrone ? support_net::PreparedKind::dynamicDrone :
-        support_net::PreparedKind::missionCrew);
+        support_net::ValidPreparedTroopPlan(plan) ? support_net::PreparedKind::troops : support_net::PreparedKind::missionCrew);
 }
 } // namespace crew
 

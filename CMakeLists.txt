@@ -89,6 +89,12 @@ target_sources(EDF6VehicleCrew PRIVATE src/transport.cpp)
 # The container airdrops (src/airdrop.cpp, the stock container's data and the carrier's decisions in src/airdrop_logic.h;
 # tools/airdrop_check.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/airdrop.cpp)
+# The X-Morph APC's troops let off at its rear door (src/apc_troops.cpp; where they stand in src/apc_troops_logic.h,
+# tests/apc_troops_logic_test.cpp; docs/feature-apc-troops.md).
+target_sources(EDF6VehicleCrew PRIVATE src/apc_troops.cpp)
+add_executable(apc_troops_logic_test tests/apc_troops_logic_test.cpp)
+target_compile_options(apc_troops_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME apc_troops_logic COMMAND apc_troops_logic_test)
 # The jets a player summons with a vehicle request, loaded before the battle (src/player_vehicle.cpp; the decision and the
 # wire in src/player_vehicle_logic.h; tests/player_vehicle_test.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/player_vehicle.cpp)

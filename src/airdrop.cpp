@@ -14,6 +14,7 @@
 //    is the ground support's own step), before the container sets its team (5) and deletes itself.
 // Game thread only: AirdropTick from map.cpp's frame, the watched call from the container's own update.
 #include "airdrop.h"
+#include "apc_troops.h"
 #include "preload_set.h"
 #include "airdrop_logic.h"
 #include "objref.h"
@@ -130,6 +131,7 @@ unsigned char* VehicleStep(void* mgr,const float* m,const wchar_t* sgo,void* par
     // (player_vehicle.cpp); any other container's path as it is.
     unsigned char* const v=reinterpret_cast<CreateFn>(image+kCreateObject)(mgr,m,PlayerVehicleStepPath(sgo),param);
     PlayerVehicleMade(v);   // a custom mech's own setup (before the stock step that would apply the request's)
+    ApcTroopsVehicleMade(v,sgo);   // an X-Morph APC's squad, let off at its next frame (apc_troops.cpp)
     __try {
         for(auto& d:drops) {
             if(d.phase!=Phase::falling || sgo!=d.vehicleSgo || !objref::Exists(d.box))continue;
@@ -209,6 +211,7 @@ void AirdropTick() noexcept {
     __try {
         const ULONGLONG ms=GameMs();
         for(auto& d:drops)if(d.phase!=Phase::free)Frame(d,ms);
+        ApcTroopsTick();
         if(testVehicle && ms-testVehicleAt>=kTestBoardMs) {
             if(objref::Alive(testVehicle)) {
                 Log("AIRDROP AirdropTest: the player put into vehicle %p (team %d)",testVehicle.obj,At<std::int32_t>(testVehicle.obj,kTeam));
@@ -222,6 +225,7 @@ void AirdropTick() noexcept {
 void ResetAirdrops() noexcept {
     for(auto& d:drops)Clear(d);
     testVehicle.Reset();testVehicleAt=0;
+    ResetApcTroops();
 }
 
 bool AirdropWatching() noexcept { return watching; }
