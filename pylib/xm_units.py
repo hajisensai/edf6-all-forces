@@ -233,13 +233,13 @@ UNITS: dict[str, Unit] = {u.key: u for u in (
     # tank's armour (350 against 170) and a shield (not ported). The Brute's laser cannon's beam as its round
     # (make_tracked_combat SHELL_OF, as the laser turret's): straight, fast, through what it hits.
     _u('ground/medium_tank_advanced', 'tracked', 'apocalypse', 'ported', 'Advanced Shielded Tank',
-       texts={'SC': ('X-Morph 高级铠甲坦克', '请求一辆人类军队的高级铠甲坦克：原作带护盾的新型坦克（护盾未移植），炮塔上一门激光炮为主攻击，与原作一样有目标就持续照射，光束穿透目标；'
+       texts={'SC': ('X-Morph 高级铠甲坦克', '请求一辆人类军队的高级铠甲坦克：带护盾的新型坦克，受击先扣护盾（2500，脱战 5 秒后回复），炮塔上一门激光炮为主攻击，与原作一样有目标就持续照射，光束穿透目标；'
                                      '装甲约为坦克的两倍。'),
-              'CN': ('X-Morph 先進裝甲戰車', '請求一輛人類軍隊的先進裝甲戰車：原作帶護盾的新型戰車（護盾未移植），砲塔上一門雷射砲為主攻擊，與原作一樣有目標就持續照射，光束穿透目標；'
+              'CN': ('X-Morph 先進裝甲戰車', '請求一輛人類軍隊的先進裝甲戰車：帶護盾的新型戰車，受擊先扣護盾（2500，脫戰 5 秒後回復），砲塔上一門雷射砲為主攻擊，與原作一樣有目標就持續照射，光束穿透目標；'
                                      '裝甲約為戰車的兩倍。'),
-              'JA': ('X-Morph 新型シールド戦車', '人類軍の新型シールド戦車を要請する。原作ではシールドを張る新型戦車（シールドは未移植）。砲塔のレーザー砲（原作どおり目標がいる間照射し続ける、貫通）を'
+              'JA': ('X-Morph 新型シールド戦車', '人類軍の新型シールド戦車を要請する。シールドを張る新型戦車で、被弾はまずシールド（2500、戦闘を離れて 5 秒後に回復）が受ける。砲塔のレーザー砲（原作どおり目標がいる間照射し続ける、貫通）を'
                                           '主攻撃とする。装甲は戦車の約 2 倍。'),
-              'EN': ('X-Morph Advanced Shielded Tank', "Requests the human army's advanced shielded tank (its shield is not ported): its turret's laser cannon on the "
+              'EN': ('X-Morph Advanced Shielded Tank', "Requests the human army's advanced shielded tank, its shield (2500, recharging 5 s out of combat) taking hits first: its turret's laser cannon on the "
                                               'primary attack, a beam held on its target as in the game, through what it hits; about '
                                               "twice the tank's armour.")},
        gun=('Laser Cannon', '激光炮', 'レーザー砲', '雷射砲'), shell='V_506HELI_LASERCANNON01_L.SGO',
