@@ -8,6 +8,7 @@
 #include "pack_notice.h"
 #include "plugin_log.h"
 #include "room_ui.h"
+#include "terrain_destruct.h"
 #include <Windows.h>
 #include <cstdint>
 #include <cstring>
@@ -161,8 +162,54 @@ struct GuestState {
     bool left=false;              // the stock exit run for this room
     packs::Admission admission{};
     coopattr::Beat beat;
+    // The terrain dig data (host_settings_logic.h g=): checked once per room against the host's word.
+    bool terrainChecked=false,terrainRefused=false;
+    std::uint64_t terrainHost=0;
+    coopattr::Beat terrainBeat;
 };
 GuestState guest;
+
+// A guest digs by its host's dig events on its own copy of the map's data (terrain_destruct_net.h): other data here
+// would dig other craters, so the room is left with the reason said.
+void ExplainTerrain(std::uint64_t host,std::uint64_t mine) noexcept {
+    wchar_t text[512]{};
+    swprintf_s(text,L"本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者的不一致"
+                    L"（开房者 %016llX，本机 %016llX%ls），联机时双方炸出的弹坑会不同，已退出房间。\n\n"
+                    L"请双方安装同一版本的全军出击安装包后再联机。",
+               static_cast<unsigned long long>(host),static_cast<unsigned long long>(mine),mine==0 ? L"：本机没有装" : L"");
+    char key[96]{};
+    std::snprintf(key,sizeof(key),"room-terrain-data;%016llX;%016llX",static_cast<unsigned long long>(host),
+                  static_cast<unsigned long long>(mine));
+    if(!notice::Post(key,L"全军出击：已退出联机房间",text,0))Log("ROOMPACK the dialog for %s is already shown (not again)",key);
+}
+// A guest, each room frame until decided: the host's word's g= against this machine's dig data. Nothing decided while
+// the host's word is not read yet (the room stays as it is; the next frames read again).
+void GuestTerrain(unsigned char* room) noexcept {
+    if(!installed || !room)return;
+    if(guest.room!=room)guest=GuestState{room};
+    if(guest.left || guest.terrainChecked || guest.terrainRefused)return;
+    const EDF6CoopRoomState state=coopattr::Room();
+    if(!state.inRoom || state.isHost)return;
+    if(!guest.terrainBeat.Due(GetTickCount64(),250))return;
+    const coopattr::Table* const t=coopattr::Usable(coopattr::Api());
+    coopattr::Value v;
+    bool got=false;
+    if(t) {
+        __try { got=coopattr::HostValue(t,hostcfg::kKey,v); } __except(EXCEPTION_EXECUTE_HANDLER){ got=false; }
+    }
+    hostcfg::Word host;
+    if(!got || !v.found || !v.has || !hostcfg::ParseWord(v.text,host))return;
+    const std::uint64_t mine=TerrainDestructFingerprint();
+    if(host.terrain==mine) {
+        guest.terrainChecked=true;
+        Log("ROOMPACK the host's terrain dig data is this machine's (%016llX)",static_cast<unsigned long long>(mine));
+        return;
+    }
+    guest.terrainRefused=true;
+    guest.terrainHost=host.terrain;
+    Log("ROOMPACK the host's terrain dig data %016llX is not this machine's %016llX: leaving the room",
+        static_cast<unsigned long long>(host.terrain),static_cast<unsigned long long>(mine));
+}
 
 void Explain(std::int32_t id,const packs::Admission& a,const packs::Pack* local) noexcept {
     wchar_t why[512]{},text[768]{};
@@ -221,9 +268,10 @@ bool GuestHold(unsigned char* room) noexcept {
     return true;
 }
 
-// After the room's frame: the room left once for a refused pack (the stock exit and the dialog).
+// After the room's frame: the room left once for a refused pack or other terrain dig data (the stock exit and the
+// dialog).
 void GuestAfter(unsigned char* room) noexcept {
-    if(!installed || guest.room!=room || guest.follow!=Follow::refused || guest.left)return;
+    if(!installed || guest.room!=room || (guest.follow!=Follow::refused && !guest.terrainRefused) || guest.left)return;
     guest.left=true;
     bool done=true;
     __try {
@@ -233,7 +281,8 @@ void GuestAfter(unsigned char* room) noexcept {
         reinterpret_cast<TransitionFn>(image+kTransition)(room,reinterpret_cast<const wchar_t*>(image+kCloseTransition));
     } __except(EXCEPTION_EXECUTE_HANDLER){ done=false; }
     Log("ROOMPACK the room left the stock way (OnRequest_Exit's Yes)%s",done ? "" : ": FAULTED");
-    Explain(guest.target,guest.admission,InstalledMissionPack(guest.target));
+    if(guest.follow==Follow::refused)Explain(guest.target,guest.admission,InstalledMissionPack(guest.target));
+    else ExplainTerrain(guest.terrainHost,TerrainDestructFingerprint());
 }
 
 // The room screen destroyed: nothing of it kept (a new screen at its address starts afresh).
@@ -253,6 +302,7 @@ std::uint64_t __fastcall RoomUpdate(unsigned char* self,void* ctx) {
     const auto next=reinterpret_cast<UpdateFn>(nextUpdate);
     if(!installed || !ctx || guest.room!=self || !guest.left) {
         const std::uint64_t result=next(self,ctx);
+        GuestTerrain(self);
         GuestAfter(self);
         return result;
     }

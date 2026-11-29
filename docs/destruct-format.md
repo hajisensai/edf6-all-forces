@@ -17,7 +17,7 @@
 | 偏移 | 类型 | 含义 |
 |---|---|---|
 | 0x00 | char[4] | `DSTR` |
-| 0x04 | u32 | 版本 1 |
+| 0x04 | u32 | 版本 2（2026-11-30：楼底座改硬度 3、只边界环禁挖、加 gaps 段；v1 文件运行时拒读） |
 | 0x08 | u32 | 来源：0 原版，1 MOD 地图（Mods/MAP 的 MAC），2 导入地图（有 MAPINFO.JSON） |
 | 0x0C | u32 | flags，0 |
 | 0x10 | u64 | FNV-1a 64，算 [0x60, 文件尾)；联机时成员间比对用 |
@@ -28,9 +28,10 @@
 | 0x40 | u32×2 | boxes：个数, 偏移 |
 | 0x48 | u32×2 | hardness：个数, 偏移 |
 | 0x50 | u32×2 | strings：字节数, 偏移 |
+| 0x58 | u32×2 | gaps：u32 个数, 偏移 |
 
 piece（0x30，每个不同的 FMB 一条，按名字排序）：`u32 name_off`（strings 内，NUL 结尾 ASCII，小写，不带扩展名；文件名为 `NAME.upper() + ".FMB"`），
-`u32 first_leaf, leaf_count, hard_first, hard_count, 0`，`f32 min[3], max[3]`（模型空间 AABB，由全部顶点算出）。
+`u32 first_leaf, leaf_count, hard_first, hard_count, first_gap`（gaps 段内的 u32 下标；`0xFFFFFFFF` = 无离地距离表），`f32 min[3], max[3]`（模型空间 AABB，由全部顶点算出）。
 
 instance（0x40，每条放置地形块的 mapb 记录一条）：`u32 piece, record`（mapb 记录序号），`f32 pos[3], rot_deg[3]`（mapb +0x04 / +0x10），
 `f32 world_min[3], world_max[3]`，`u32 flags`（bit0 = 有 x/z 倾斜，此时 world AABB 是包围球），`u32 0`。
@@ -42,7 +43,13 @@ hardness（4 字节，每个地形块的每条 FMB 层记录一条，顺序同 F
 `u8 hardness`（0..3，3 = 岩石 / 混凝土最硬），`u8 source`（0 颜色自动分类，1 `data/terrain_hardness.json` 覆盖，2 MAPINFO）。
 运行时取某点的硬度：FMB 叶子网格的 layer map 把槽位映射到全局层号 = 本段下标（相对 `hard_first`），再按 splat 权重取最大或加权。
 
-box（0x20，禁挖矩形）：`f32 cx, cz, hx, hz, cos, sin`，`u32 record`（mapb 记录序号），`u16 category`（def 类型），`u16 kind`（0 绕 y 旋转，1 倾斜记录的保守正方形）。
+gaps（u32 数组）：每个地形块在 `first_gap` 处一组：`u32 lists`，再 `lists` 条表，每条 `u32 n` + `n` 个 f32（按位存）。
+一条表对应该块 collision 里实例数为 `n` 的地面复合形状（按 n 升序；同 n 的多个复合体按下标取最差值合并，运行时只按实例数认复合体），
+第 i 个 f32 = 第 i 个实例的离地距离（m）：实例任一顶点或三角形中心高出其下 underlay 高度场（四边形两种对角切法取低者）的最大值；
+部分在高度场外为 +inf。只有安装时做过 underlay 的 MAD 才有高度场，否则全图没有 gaps（运行时也就不挖）。
+运行时关掉一个实例等于把它整个区域交给高度场，所以只关离地距离 ≤ 0.15 m（`kGapMost` / `GAP_MOST`）的实例，其余不挖并记一行日志。
+
+box（0x20，楼底座硬矩形）：`f32 cx, cz, hx, hz, cos, sin`，`u32 record`（mapb 记录序号），`u16 category`（def 类型），`u16 kind`（0 绕 y 旋转，1 倾斜记录的保守正方形）。
 点 (x, z) 在内：`dx = x − cx; dz = z − cz; u = dx·cos − dz·sin; v = dx·sin + dz·cos; |u| ≤ hx && |v| ≤ hz`。
 
 ## 规则
@@ -51,18 +58,22 @@ box（0x20，禁挖矩形）：`f32 cx, cz, hx, hz, cos, sin`，`u32 record`（m
 - 硬度：地图 RAB 里 `<map>_color.dds`（DX10 BC1 数组；没有同名时取唯一一个 `_color.dds`，否则该地图跳过）对应 slice 取不大于 64 像素边长的 mip 求平均色，
   HSV：S < 0.15 且 V > 0.55 → 3；S < 0.15 其余 → 2；色相 20–60°（棕 / 黄）→ 1；色相 60–170° 且 S ≥ 0.12（绿）→ 1；其余 2。
   `data/terrain_hardness.json` 的 `"MAPNAME.slice": 0..3` 覆盖。导入地图直接用 MAPINFO 的 `layers[].hardness`（没列的 slice 用 `default_hardness`）。
-- 禁挖：非地形块、非 `.efs`、非 far-only，def 类型不在可破坏道具集 {2 树, 4 电线杆, 5 护栏, 6 小物件, 8 大屏}；模型（mapo 每记录 0x3C 部件结构的 +0x20 主 mdb，否则 +0x14；
+- 禁挖：只有边界环（挖掘矩形外）。
+- 楼底座（box 段）：落在其中的点按硬度 3 挖（最硬，能炸开但慢）。取自非地形块、非 `.efs`、非 far-only，def 类型不在可破坏道具集 {2 树, 4 电线杆, 5 护栏, 6 小物件, 8 大屏}；模型（mapo 每记录 0x3C 部件结构的 +0x20 主 mdb，否则 +0x14；
   加 mapo +0x10 mdb；都没有则 def 同名 `.mdb`）在地图 RAB 里，合并 AABB；高 ≥ 1 m，且不是「占地 < 25 m² 且高 < 3 m」的小物件（车、箱子）；
   占地 > 1e6 m² 的丢弃（计数）；xz 投影外扩 1 m；只保留与挖掘矩形相交的。模型解析不到的记录计数为 unresolved（试算输出里列出）。
-- 联机：数据只由安装后的地图文件决定，同版本安装的成员字节相同；运行时可把头部哈希放进进房校验。
+- 联机：数据只由安装后的地图文件决定，同版本安装的成员字节相同。运行时把全部 `Mods\MAP\*.DESTRUCT` 的（大写文件名, 头部哈希）
+  排序后算 FNV-1a 64 作为指纹（`TerrainDestructFingerprint`），写进房间设置字 v7 的 `g=`；客人的指纹与房主不同就退出房间并弹窗说明（`src/room_pack.cpp`）。
 
 ## 建议的 C++ 读取接口
 
 ```cpp
 struct DestructHeader { char magic[4]; uint32_t version, kind, flags; uint64_t hash; float dig[4];
-                        struct { uint32_t count, offset; } piece, inst, leaf, box, hard, str; uint8_t pad[0x60 - 0x58]; };
+                        struct { uint32_t count, offset; } piece, inst, leaf, box, hard, str, gap; };
 // 整个文件读进 std::vector<uint8_t>；校验 magic / version / 各段 offset + count*size <= size / FNV-1a；失败记一行日志，本图不开挖。
 bool  DestructLoad(const char* mapName, DestructMap& out);         // Mods/MAP/<mapName>.DESTRUCT
-bool  DestructNoDig(const DestructMap&, float x, float z);         // 挖掘矩形外或任一 box 内
+bool  DestructNoDig(const DestructMap&, float x, float z);         // 挖掘矩形外（边界环）
+bool  DestructHardFootprint(const DestructMap&, float x, float z); // 任一 box 内：按硬度 3 挖
+float DestructGroundGap(const DestructMap&, uint32_t piece, uint32_t count, uint32_t index);   // 无表 / 越界 +inf
 int   DestructHardness(const DestructMap&, uint32_t piece, uint32_t layer);   // 0..3，越界返回 3
 ```
