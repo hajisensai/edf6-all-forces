@@ -214,7 +214,7 @@ class Portable(unittest.TestCase):
 
 
 GAME = gamedir.find()
-STOCK_MAP = 'NW_HAIKYO602'          # a stock map with a small FMB ground (ig_haikyoplane01)
+STOCK_MAP = 'IG_2000MCITY'          # a stock map with a small FMB ground (a few seconds)
 
 
 @unittest.skipUnless(GAME, 'needs the game (Chunk02.cpk)')
