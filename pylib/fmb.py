@@ -29,7 +29,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
-from mdb import cmpl_compress, cmpl_decompress  # noqa: E402  (pylib)
+from mdb import cmpl_compress, cmpl_decompress, native_cmpl  # noqa: E402  (pylib)
 
 MAGIC = b'FMB\0'
 VERSION = 0x110
@@ -94,6 +94,12 @@ def cmpl_decode(data: bytes) -> bytes:
     if len(out) != size:
         raise ValueError(f'CMPL decoded {len(out)} bytes, header says {size}')
     return bytes(out)
+
+
+def leaf_decode(data: bytes) -> bytes:
+    """A leaf's CMPL stream decoded: natively when native/cmpl.cpp's DLL is there (pylib/edf6native.py; the pure Python
+    decode took a minute of a map's 468 leaves, map_underlay reads every map's), else cmpl_decode."""
+    return cmpl_decompress(data) if native_cmpl() and data[:4] == b'CMPL' else cmpl_decode(data)
 
 
 # --------------------------------------------------------------------------------------------- model
@@ -197,7 +203,7 @@ def parse(fmb: bytes) -> Fmb:
     f = Fmb(fmb, count, table_off, chunks, order, pos)
     for c in chunks:
         if c.kind == KIND_LEAF_CMPL:
-            f.leaves[c.index] = _parse_leaf_blob(c.index, cmpl_decode(c.stored))
+            f.leaves[c.index] = _parse_leaf_blob(c.index, leaf_decode(c.stored))
         elif c.kind == KIND_LEAF_RAW:
             f.leaves[c.index] = _parse_leaf_blob(c.index, fmb[c.offset:c.end])
     return f
