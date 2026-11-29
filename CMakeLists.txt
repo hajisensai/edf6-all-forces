@@ -908,6 +908,10 @@ add_test(NAME flight_plan COMMAND flight_plan_test)
 add_executable(collision_group_test tests/collision_group_test.cpp)
 target_compile_options(collision_group_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME collision_group COMMAND collision_group_test)
+# A giant among what an aircraft's obstacle ray meets: the met body's own world box (src/aircraft_obstacle_logic.h).
+add_executable(aircraft_obstacle_test tests/aircraft_obstacle_test.cpp)
+target_compile_options(aircraft_obstacle_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME aircraft_obstacle COMMAND aircraft_obstacle_test)
 # The paratroop plane's passes along one straight line through its drop point (src/ferry_line.h; 2026-10-10).
 add_executable(ferry_line_test tests/ferry_line_test.cpp)
 target_compile_options(ferry_line_test PRIVATE /W4 /WX /utf-8 /permissive-)
