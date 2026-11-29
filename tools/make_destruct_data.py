@@ -148,27 +148,44 @@ class Piece:
 
 
 def fmb_piece(name: str, data: bytes) -> Piece:
+    """The piece's leaves (chunk index, vertex count, vertex AABB) and its layers' colour slices. Reads only the chunk
+    table and the leaves' vertex arrays (pylib/fmb.py's layout; CMPL through mdb.cmpl_decompress, native when built)."""
+    import numpy as np
     import fmb
-    f = fmb.parse(data)
+    import mdb
+    if data[:4] != fmb.MAGIC or struct.unpack_from('<I', data, 4)[0] != fmb.VERSION:
+        raise ValueError(f'{name}: not an FMB v0x110')
+    count, table_off = struct.unpack_from('<Ii', data, 8)
+    offs = struct.unpack_from('<%dI' % count, data, table_off)
     leaves = []
-    lo, hi = [math.inf] * 3, [-math.inf] * 3
-    for i in sorted(f.leaves):
-        vs = f.leaves[i].verts
-        if not vs:
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    for i, o in enumerate(offs):
+        kind = struct.unpack_from('<i', data, o)[0]
+        if kind == fmb.KIND_NODE:
             continue
-        mn = tuple(min(v[a] for v in vs) for a in range(3))
-        mx = tuple(max(v[a] for v in vs) for a in range(3))
-        leaves.append((i, len(vs), mn, mx))
-        lo = [min(lo[a], mn[a]) for a in range(3)]
-        hi = [max(hi[a], mx[a]) for a in range(3)]
-    t = f.chunks_end
+        if kind == fmb.KIND_LEAF_CMPL:
+            rel, size = struct.unpack_from('<iI', data, o + 0x1C)
+            blob = mdb.cmpl_decompress(data[o + rel:o + rel + size])
+            base = 0
+        elif kind == fmb.KIND_LEAF_RAW:
+            blob, base = data, o
+        else:
+            raise ValueError(f'{name}: chunk {i}: unknown kind {kind:#x}')
+        nv, voff = struct.unpack_from('<Ii', blob, base + 0x20)
+        if not nv:
+            continue
+        v = np.frombuffer(blob, '<f4', count=6 * nv, offset=base + voff).reshape(nv, 6)[:, :3].astype(np.float64)
+        mn, mx = v.min(axis=0), v.max(axis=0)
+        leaves.append((i, nv, tuple(float(x) for x in mn), tuple(float(x) for x in mx)))
+        lo, hi = np.minimum(lo, mn), np.maximum(hi, mx)
+    t = struct.unpack_from('<I', data, 0x10)[0]
     n, rec, _m, _off = struct.unpack_from('<4I', data, t)
     if rec != 16 or t + 16 + n * LAYER_REC > len(data):
         raise ValueError(f'{name}: unexpected FMB layer table head')
     slices = [struct.unpack_from('<20i', data, t + 16 + j * LAYER_REC)[COLOR_INT] for j in range(n)]
     if not leaves:
-        lo, hi = [0.0] * 3, [0.0] * 3
-    return Piece(name, leaves, slices, tuple(lo), tuple(hi))
+        return Piece(name, leaves, slices, (0.0,) * 3, (0.0,) * 3)
+    return Piece(name, leaves, slices, tuple(float(x) for x in lo), tuple(float(x) for x in hi))
 
 
 # ------------------------------------------------------------------------------------------------ geometry
@@ -229,7 +246,7 @@ def mdb_aabb(data: bytes) -> tuple[tuple, tuple] | None:
     fmts = {1: ('<f4', 4), 4: ('<f4', 3), 7: ('<f2', 4)}
     for ob in md.objects:
         for me in ob.meshes:
-            e = next((x for x in me.elems if x.name == 'position' and x.channel == 0), None)
+            e = next((x for x in me.elems if x.name.lower() == 'position' and x.channel == 0), None)
             if e is None or e.fmt not in fmts or not me.nverts:
                 continue
             dt, n = fmts[e.fmt]
@@ -252,15 +269,19 @@ def mapo_models(mo, i: int) -> list[str]:  # noqa: ANN001
     raw = mo.raw
     out = []
     e = mo.ent_off + i * bigmap.ENT
-    rel, cnt = struct.unpack_from('<ii', raw, e + 4)
-    if rel and 0 < cnt < 4096:
-        a = e + 4 + rel
+    rel, cnt = struct.unpack_from('<ii', raw, e + 4)   # +0x04: entry-base relative (bigmap.ENT_OFFSET_FIELDS)
+    if rel and cnt > 0:
+        a = e + rel
+        if not 0 <= a <= len(raw) - 4 * cnt:
+            raise ValueError(f'mapo entry {i}: part list outside the file')
         for j in range(cnt):
             p = a + 4 * j
-            so = p + struct.unpack_from('<i', raw, p)[0]
-            for fo in (0x20, 0x14):
+            so = p + struct.unpack_from('<i', raw, p)[0]   # self-relative pointer to a 0x3C part struct
+            if not 0 <= so <= len(raw) - 0x3C:
+                raise ValueError(f'mapo entry {i}: part {j} outside the file')
+            for fo in (0x20, 0x14):                         # struct-base relative strings in the string pool
                 v = struct.unpack_from('<i', raw, so + fo)[0]
-                if v:
+                if v and so + v >= mo.pool_off:
                     name = bigmap._wstr(raw, so + v)
                     if name.lower().endswith('.mdb'):
                         out.append(name.lower())
