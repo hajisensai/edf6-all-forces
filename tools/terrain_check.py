@@ -43,11 +43,10 @@ sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 
 import bigmap  # noqa: E402
 import fmb  # noqa: E402
+import gamedir  # noqa: E402
 import hkcms  # noqa: E402
 import hktag  # noqa: E402
 import mdb  # noqa: E402
-
-GAME = r'D:\Steam\steamapps\common\EARTH DEFENSE FORCE 6'
 
 STOCK = ['IG_HEIGEN601', 'IG_HEIGEN507', 'IG_SANGAKU506', 'IG_TERRACEMOUNTAIN', 'IG_MOUNTAINVILLAGE',
          'NW_DANTI01', 'NW_KOUSOUBLD601']
@@ -177,11 +176,11 @@ def _xyz(pts: list) -> str:
 # ------------------------------------------------------------------------------------------------ readers
 
 
-def stock_reader(game: str = GAME) -> Reader:
-    """MAP/ files of the game's Chunk02.cpk (stock, never Mods/)."""
+def stock_reader(game: str | None = None) -> Reader:
+    """MAP/ files of the game's Chunk02.cpk (stock, never Mods/; `game`: pylib/gamedir's when not given)."""
     import cpk
     import crilayla
-    pk = cpk.Cpk(os.path.join(game, 'Chunk02.cpk'))
+    pk = cpk.Cpk(os.path.join(game or gamedir.find_or_dev(), 'Chunk02.cpk'))
 
     def read(name: str) -> bytes | None:
         e = pk.index.get(('MAP', name))
@@ -693,8 +692,9 @@ def main(argv: list[str]) -> int:
                                   'from the game\'s Mods/MAP)')
     a = ap.parse_args(argv)
     import xm_map  # the overlay naming; only the CLI needs it (converters pass their own predicate)
-    st = stock_reader()
-    mods = dir_reader(a.dir or os.path.join(GAME, 'Mods', 'MAP'))
+    game = gamedir.find_or_dev()
+    st = stock_reader(game)
+    mods = dir_reader(a.dir or os.path.join(game, 'Mods', 'MAP'))
     failed = 0
     for n in a.maps or STOCK + MOD41 + MODXM:
         t0 = time.time()

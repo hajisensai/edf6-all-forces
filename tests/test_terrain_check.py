@@ -4,7 +4,6 @@ city map's ground against its collision, and with the model pack an X-Morph map 
 """
 from __future__ import annotations
 
-import os
 from pathlib import Path
 import sys
 import unittest
@@ -14,6 +13,7 @@ sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'pylib')]
 
 import numpy as np
 
+import gamedir
 import terrain_check as tc
 import xm_map
 
@@ -170,16 +170,16 @@ class Overlay(unittest.TestCase):
             self.assertFalse(xm_map.is_overlay(s), s)
 
 
-GAME = tc.GAME
+GAME = gamedir.find()
 XM_DIR = Path(r'D:\APP\edf6-models\xm_maps')
 
 
-@unittest.skipUnless(os.path.isfile(os.path.join(GAME, 'EDF.dll')), 'EDF6 needed (the developer machine)')
+@unittest.skipUnless(GAME is not None, 'EDF6 needed (the developer machine)')
 class StockCity(unittest.TestCase):
     def test_city_ground_sits_on_its_collision(self) -> None:
         """docs/map-redesign-re-colerr.md: the city ground blocks' render is not 0.3 m over their collision (the 6 to
         12 % of vertices that looked so are convex-edge vertices; by area, at triangle centroids, it is 0.01 % at most)."""
-        rep = tc.check_map('NW_KOUSOUBLD601', tc.stock_reader())
+        rep = tc.check_map('NW_KOUSOUBLD601', tc.stock_reader(GAME))
         by = {p.stem: p for p in rep.pieces}
         for stem in ('ksm_sk_cntpark01', 'ksm_nw_enkeiike01', 'ksm_sk_dmentslope_p'):
             self.assertLess(by[stem].above_frac, 0.001, stem)
