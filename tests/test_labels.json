@@ -1882,21 +1882,11 @@
    "labels": [
     "autoturret-tools",
     "cockpit",
-    "docs-guard",
     "edf41",
     "edf5",
     "installer",
     "misc",
     "native-codec",
-    "plugin-air",
-    "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-sound",
-    "plugin-support",
     "pylib-model",
     "test-data",
     "testhub",
@@ -1906,37 +1896,18 @@
    ],
    "scripts": [
     "tests/edf41_npc_climb_test.py",
-    "tests/killcount_native_audit.py",
-    "tests/npc_mobility_native_audit.py",
-    "tests/test_buildcache_module_identity.py",
-    "tests/test_npc_vehicle_ai_sgo.py",
-    "tests/test_shkt_check.py",
-    "tests/testhub_dump_source_test.py",
-    "tools/selftest.py",
-    "tools/terrain_check.py",
-    "tools/test_installer_incremental.py",
-    "tools/test_installer_recovery.py"
+    "tools/terrain_check.py"
    ]
   },
   "edf41_npc_visual_contract": {
    "labels": [
     "autoturret-tools",
     "cockpit",
-    "docs-guard",
     "edf41",
     "edf5",
     "installer",
     "misc",
     "native-codec",
-    "plugin-air",
-    "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-sound",
-    "plugin-support",
     "pylib-model",
     "test-data",
     "testhub",
@@ -1946,16 +1917,7 @@
    ],
    "scripts": [
     "tests/edf41_npc_visual_contract_test.py",
-    "tests/killcount_native_audit.py",
-    "tests/npc_mobility_native_audit.py",
-    "tests/test_buildcache_module_identity.py",
-    "tests/test_npc_vehicle_ai_sgo.py",
-    "tests/test_shkt_check.py",
-    "tests/testhub_dump_source_test.py",
-    "tools/selftest.py",
-    "tools/terrain_check.py",
-    "tools/test_installer_incremental.py",
-    "tools/test_installer_recovery.py"
+    "tools/terrain_check.py"
    ]
   },
   "edf41_sound_bank": {
@@ -11562,7 +11524,6 @@
     "E41_DEVELOPER_COPIES",
     "E5W_REBALANCED",
     "EDF41_MISSION_MAPS",
-    "EDF41_SOLDIERS",
     "EDF6_SLOT_CATEGORIES",
     "HERE",
     "HUD_LITERAL_WORDS",
@@ -12106,9 +12067,6 @@
     "installer",
     "misc",
     "native-codec",
-    "plugin-core",
-    "plugin-native",
-    "plugin-support",
     "pylib-model",
     "testhub",
     "testrange",
@@ -12120,13 +12078,7 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "EDF41_SOLDIERS",
-    "ROOT",
-    "edf41_friend_climb_shipped",
-    "os",
-    "re",
-    "src",
-    "srcscan"
+    "edf41_friend_climb_shipped"
    ]
   },
   "edf41_friend_grip_matches_weapons": {
@@ -12149,7 +12101,6 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "EDF41_SOLDIERS",
     "edf41_friend_grip_matches_weapons"
    ]
   },
@@ -12162,9 +12113,6 @@
     "installer",
     "misc",
     "native-codec",
-    "plugin-core",
-    "plugin-native",
-    "plugin-support",
     "pylib-model",
     "testhub",
     "testrange",
@@ -12176,13 +12124,7 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "EDF41_SOLDIERS",
-    "ROOT",
-    "edf41_friend_grip_shipped",
-    "os",
-    "re",
-    "src",
-    "srcscan"
+    "edf41_friend_grip_shipped"
    ]
   },
   "edf41_friend_looks_shipped": {
@@ -16184,7 +16126,6 @@
     "E41_DEVELOPER_COPIES",
     "E5W_REBALANCED",
     "EDF41_MISSION_MAPS",
-    "EDF41_SOLDIERS",
     "EDF6_SLOT_CATEGORIES",
     "HERE",
     "HUD_LITERAL_WORDS",
@@ -18747,7 +18688,6 @@
     "E41_DEVELOPER_COPIES",
     "E5W_REBALANCED",
     "EDF41_MISSION_MAPS",
-    "EDF41_SOLDIERS",
     "EDF6_SLOT_CATEGORIES",
     "HERE",
     "HUD_LITERAL_WORDS",
