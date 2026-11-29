@@ -148,7 +148,8 @@ X-Morph 的高光图是「高光强度」，不是粗糙度 / 金属度；`SPECU
 - 旋翼盘透明：已做，见第 7 节。
 - `SPECULAR_RM` 本身仍是观感估计（X-Morph 的高光图是强度、光泽度是每材质常数 60）。
 - light 材质没有遮蔽（NoOcc）：发光单位的材质失去 B 通道遮蔽，这与 10-30 履带一致（X-Morph 单位本来就没有 AO 图）。
-- [xmorph-names.md](xmorph-names.md)「4. 待办」1、2 没做，证据缺口：
+- [xmorph-names.md](xmorph-names.md)「4. 待办」1、2：2026-11-29 已做（武器位留空：裸 `0.0` 条目，同原版苍鹭请求的空导弹位，见
+  xmorph-names.md 第 2 节末）。下面是当时没做的原因，留作记录：
   - **无机炮喷气机**：`vcobjects.XM_LOADS` 要求机炮对，`src/jet_combat.cpp` / `src/stores.cpp` 把前两个挂载位当机炮、HUD 显示机炮键、
     NPC 飞行员走机炮攻击分支；改成可空要动 native 挂载布局与 HUD，离线只能编译，飞行员行为与 HUD 必须实机验证。
   - **无武器运输直升机**：扫描 Root.cpk 全部 `Vehicle506_Helicopter` SGO（`V506_HELI`、`V506_HELI_EDF6BENEFITS`）都是 3 把武器 + 油箱，
