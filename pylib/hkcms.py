@@ -155,20 +155,36 @@ class Cms:
         return sorted(set(out))
 
     def triangles(self) -> np.ndarray:
+        """Every triangle (n, 3, 3), section by section, primitive by primitive (a quad's second triangle a, c, d
+        after its first a, b, c), empty primitives (DEAD_PRIM) skipped. Vectorised: a big map's ground has a million
+        primitives."""
+        if not self.sections:
+            return np.zeros((0, 3, 3))
+        S = self.sections
+        npk = np.array([s.num_packed for s in S], dtype=np.int64)
+        npr = np.array([s.num_prims for s in S], dtype=np.int64)
+        fp = np.array([s.first_packed for s in S], dtype=np.int64)
+        fs = np.array([s.first_shared for s in S], dtype=np.int64)
+        fpr = np.array([s.first_prim for s in S], dtype=np.int64)
+        parms = np.array([s.parms for s in S], dtype=np.float64)
+        sec = np.repeat(np.arange(len(S)), npr)                            # each primitive's section
+        start = np.repeat(np.cumsum(npr) - npr, npr)
+        prim = self.prims[fpr[sec] + np.arange(len(sec)) - start].astype(np.int64)
+        live = ~np.all(prim == np.array(DEAD_PRIM), axis=1)
+        prim, sec = prim[live], sec[live]
+        packed = prim < npk[sec, None]
+        pidx = np.where(packed, fp[sec, None] + prim, 0)
+        v = self.pv[pidx].astype(np.int64) if len(self.pv) else np.zeros(prim.shape, np.int64)
+        q = np.stack([v & 0x7FF, (v >> 11) & 0x7FF, v >> 22], -1).astype(np.float64)
+        with np.errstate(invalid='ignore', over='ignore'):     # the parms of a section without packed vertices
+            pos_p = parms[sec, None, :3] + q * parms[sec, None, 3:]
+        sidx = np.where(packed, 0, fs[sec, None] + prim - npk[sec, None])
         sp = self.shared_positions()
-        tris = []
-        for s in self.sections:
-            pp = self.packed_positions(s)
-
-            def vtx(i: int) -> np.ndarray:
-                return pp[i] if i < s.num_packed else sp[self.svi[s.first_shared + i - s.num_packed]]
-            for a, b, c, d in self.prims[s.first_prim:s.first_prim + s.num_prims].astype(int):
-                if (a, b, c, d) == DEAD_PRIM:
-                    continue
-                tris.append((vtx(a), vtx(b), vtx(c)))
-                if c != d:
-                    tris.append((vtx(a), vtx(c), vtx(d)))
-        return np.array(tris).reshape(-1, 3, 3)
+        pos_s = sp[self.svi[sidx].astype(np.int64)] if len(sp) else np.zeros_like(pos_p)
+        pos = np.where(packed[..., None], pos_p, pos_s)                    # (n, 4, 3): a, b, c, d
+        two = np.stack([pos[:, [0, 1, 2]], pos[:, [0, 2, 3]]], 1)          # (n, 2, 3, 3)
+        keep = np.stack([np.ones(len(prim), bool), prim[:, 2] != prim[:, 3]], 1)
+        return two[keep].reshape(-1, 3, 3)
 
     # -------------------------------------------------------------------- edit
 
