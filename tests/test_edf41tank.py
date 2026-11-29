@@ -10,7 +10,6 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools')]
 import cas_pose
 import edf41calls
 import edf41_objects

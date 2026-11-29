@@ -21,7 +21,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import gamelaunch  # noqa: E402
 
 GAME = r'X:\game'

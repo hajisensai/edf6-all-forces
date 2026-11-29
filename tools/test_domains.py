@@ -41,6 +41,7 @@ import re
 import subprocess
 import sys
 import types
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LABELS_JSON = 'tests/test_labels.json'
@@ -611,7 +612,10 @@ def ctest_deps(repo: Repo, test: dict, build: str) -> set[str]:
     cmd = test.get('command') or []
     if not cmd:
         return set()
-    props = [x for k, v in test.get('properties', {}).items() if k != 'LABELS' for x in v.split(';')]
+    # PYTHONPATH (CMakeLists.txt edf6_test_pythonpath gives every Python test the module folders) names no file the test
+    # reads: left in, every test would depend on pylib/ tools/ testrange/ tests/ and any change would select them all.
+    props = [x for k, v in test.get('properties', {}).items() if k != 'LABELS'
+             for x in re.sub(r'PYTHONPATH=(?:\\;|[^;])*', '', v).split(';')]
     deps: set[str] = set()
     exe = os.path.basename(cmd[0]).lower()
     args = cmd[1:]
@@ -651,7 +655,6 @@ def selftest_deps(repo: Repo) -> dict[str, tuple[set[str], set[str]]]:
     """Each selftest test's dependencies (tools/selftest.py, and what is reachable from its function) and the names of
     selftest.py's own globals it reaches (its function, the helpers and tables it uses): a change to tools/selftest.py
     inside one of them selects the tests that reach it, not every selftest test."""
-    sys.path.insert(0, os.path.join(ROOT, 'tools'))
     import selftest   # noqa: E402  (sets its own sys.path)
     tools_dir = 'tools'
     mod_files = {}

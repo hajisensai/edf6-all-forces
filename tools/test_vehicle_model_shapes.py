@@ -12,7 +12,7 @@ from unittest.mock import patch
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools')]
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import graft_pure as g
 import katyusha_model as km
 import make_katyusha

@@ -8,7 +8,6 @@ import sys
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT/'pylib'), str(ROOT/'tools')]
 import cabin_view as cv
 import cockpit_kits
 import cockpit_shell as shell

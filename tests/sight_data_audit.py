@@ -8,7 +8,6 @@ import argparse
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools')]
 import rootcpk
 import sgo
 import make_katyusha

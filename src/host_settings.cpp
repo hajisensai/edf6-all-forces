@@ -49,7 +49,7 @@ preload::Set othersNeeds{};
 Word Mine() noexcept {
     Word w;
     strncpy_s(w.version,EDF6VC_VERSION,_TRUNCATE);
-    w.features=kFeatures;
+    w.features=kFeatures|(roompack::ChecksRoomTerrain() ? kStateRoomDig : 0u);   // the dig state: room_pack.h
     w.vanillaRecruit=Cfg().vanillaRecruit;
     w.npcFreeSquadCover=Cfg().npcFreeSquadCover;
     w.commander=Cfg().commanderMode;

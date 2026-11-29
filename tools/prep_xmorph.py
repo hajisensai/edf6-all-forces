@@ -60,8 +60,8 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..'))
-sys.path[:0] = [HERE, os.path.join(ROOT, 'pylib')]
 
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import obj_model as om          # noqa: E402
 import prep_wt_tracked as prep  # noqa: E402
 import xm_model as xm           # noqa: E402

@@ -1,6 +1,7 @@
 """Sturmtiger (War Thunder model) generator; --check is read-only, --out exports without installing."""
 from __future__ import annotations
 import sys
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import make_tracked_combat as tracked
 
 OWNER = 'sturmtiger'

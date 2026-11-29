@@ -47,7 +47,11 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, 'build')
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+# The children (selftest, the generators, ctest's tests) get the module folders from PYTHONPATH; same list as tools/_paths.py
+# and CMakeLists.txt (edf6_test_pythonpath).
+os.environ['PYTHONPATH'] = os.pathsep.join([os.path.join(ROOT, d) for d in _paths.MODULE_DIRS]
+                                           + ([os.environ['PYTHONPATH']] if os.environ.get('PYTHONPATH') else []))
 import checklock  # noqa: E402
 import gamedir  # noqa: E402
 import heartbeat  # noqa: E402

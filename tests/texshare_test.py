@@ -8,7 +8,6 @@ import os
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'pylib'))
 import ledger  # noqa: E402
 import sgo  # noqa: E402
 import texshare  # noqa: E402
@@ -242,7 +241,6 @@ def own_named() -> None:
 def emp_registry() -> None:
     """tools/make_emp.py: the three kinds one generator, one ledger owner, one build-cache group; the old per-kind
     tools gone from every registry."""
-    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
     import buildcache
     import make_emp
     import vcobjects

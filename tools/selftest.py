@@ -45,12 +45,11 @@ ROOT = os.path.normpath(os.path.join(HERE, '..'))
 # The installer's messages in Chinese whatever this machine's display language (pylib/i18n.py; CI's windows-latest is
 # English): the tests below compare its Chinese words. installer_speaks_english checks the English side.
 os.environ['EDF6_LANG'] = 'zh'
-# The tests' one store of the game-derived builds (pylib/derivedcache.py), the folder ctest gives its tests: the workers
+# The tests' one store of the game-derived builds (pylib/derivedcache.py), the machine-wide folder ctest gives its tests: the workers
 # (fresh interpreters) built the same tracked vehicles from Root.cpk again, test after test. The installer never sets it.
-os.environ.setdefault('EDF6_DERIVED_CACHE', os.path.join(ROOT, 'build', 'derived-cache'))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
-sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(ROOT, 'autoturret', 'tools'))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import derivedcache  # noqa: E402
+os.environ.setdefault(derivedcache.ENV, str(derivedcache.shared_folder()))
 import ballistics  # noqa: E402
 import build as at_build  # noqa: E402
 import call_weapons as cw  # noqa: E402
@@ -216,7 +215,6 @@ def team_changes_go_through_set_team() -> None:
 def range_writes_every_generated_sgo_its_script_creates() -> None:
     """Each generated object (edf6tr_*) the range's script names is one install writes (testrange/gen.py spawned):
     the grand battle's script created the enemy fighter, never written, and the game stopped (dump EDF6.exe.79680)."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     import rmpa
     # A map of its own (the selftest runs without the game, on CI too): the player start and a point every 25 m out
@@ -822,7 +820,6 @@ def release_imports() -> None:
 @test
 def npc_vehicle_ai_declarations() -> None:
     """Player vehicles retain canonical AI metadata without requiring cockpit models."""
-    sys.path.insert(0, os.path.join(ROOT, 'tests'))
     import test_npc_vehicle_ai_sgo
     test_npc_vehicle_ai_sgo.run_checks()
 
@@ -850,7 +847,6 @@ def frozen_collision_consumer() -> None:
 @test
 def release_module_identity() -> None:
     """Recipes and frozen imports must use the same unambiguous runtime modules."""
-    sys.path.insert(0, os.path.join(ROOT, 'tests'))
     import test_buildcache_module_identity
     test_buildcache_module_identity.run_checks()
 
@@ -1965,7 +1961,6 @@ def ground_mission_builders_take_the_game_alone() -> None:
     howitzer's grew a required own_model, and every range placing it would have failed at install)."""
     import importlib
     import inspect
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     for name, tool in gen.GROUND_MISSION.items():
         builder = gen.ground_tool(name)   # its module, an X-Morph unit's builder (a bound vehicle_sgo: game first too)
@@ -2332,7 +2327,6 @@ def shkt_check_on_synthetic_data() -> None:
     tagfile, pylib/hk2014.py) included; the module's massDistribution note matches pylib/aircraft_collision.py. The
     stock-file mutations of the same test file need the game; tools/check_shkt.py checks an installed Mods folder."""
     import unittest
-    sys.path.insert(0, os.path.join(ROOT, 'tests'))
     import test_shkt_check
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(test_shkt_check.Portable)
     result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
@@ -3336,7 +3330,6 @@ def range_parks_every_boardable_aircraft_apart() -> None:
     NPC-flown (the air carrier, an NPC friend there, "flew straight off", 2026-10-05); and on a map of its own every
     placement's footprint is clear of the others' and the player start's (the carrier is 59 x 77 m: 33 m from a jet it
     began 11 m over its spot)."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     import rmpa
     from vcobjects import JETS
@@ -3388,7 +3381,6 @@ def grand_battle_fits_the_real_plain() -> None:
     import rootcpk
     if not os.path.exists(os.path.join(rootcpk.DEFAULT_GAME, 'Root.cpk')):
         return
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     import rmpa
     plan = gen.grand_battle(gen.Plan())
@@ -3432,7 +3424,6 @@ def installer_range_has_targets_and_no_enemy() -> None:
     然后载具再补充一下我们新加的」): the installer writes it (not the grand battle); its script makes targets and nothing
     hostile (no ship, no thread, no other enemy, no Primer, no enemy jet); every vehicle we added or rework that the player
     drives is placed empty; and on a map of its own every vehicle has room and no target group comes out on one."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     assert re.search(r'gen\.install\(game, gen\.target_range\(gen\.Plan\(\)\)\)', src('tools/installer.py')), \
         'the installer writes another range'
@@ -3475,7 +3466,6 @@ def target_range_fits_the_real_plain() -> None:
     import rootcpk
     if not os.path.exists(os.path.join(rootcpk.DEFAULT_GAME, 'Root.cpk')):
         return
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     import rmpa
     plan = gen.target_range(gen.Plan())
@@ -3503,7 +3493,6 @@ def spawn_catalog_rows_check_their_files() -> None:
     """The plugin makes a Mods row of the catalog only when every file the range's own tools need for it is there: one
     list for both sides (the review of #191: the plugin checked the SGO alone, catalog.available every file). Each row of
     src/spawn_catalog.inc carries catalog.files_of (its SGO among them), and debug_spawn.cpp checks each of them."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import catalog
     import gen_spawn_catalog
     inc = src('src/spawn_catalog.inc')
@@ -3546,7 +3535,6 @@ def spawn_catalog_archives(shard: int) -> None:
     one test building every generated vehicle took ~490 s, the selftest's whole wall time, its other workers idle):
     packed by their measured seconds (testrange/catalog_row_seconds.json, pylib/testshard.py: dealt round they
     took 357/348/175/119 s, 2026-11-24), each row in one shard, so no kind is built in two."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import catalog
     import gen_spawn_catalog as g
     rec = g.recorded()
@@ -3570,7 +3558,6 @@ def spawn_catalog_archives(shard: int) -> None:
 def spawn_catalog_archives_counted() -> None:
     """The plugin's side of spawn_catalog_archives: the header is the record's count and fsbudget.cpp adds that many
     loaders (a test of its own, so a change to the plugin's C++ does not select the shards' model builds)."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen_spawn_catalog as g
     union = g.archive_union(g.recorded())
     assert f'inline constexpr int kCatalogModelArchives={len(union)};' in src('src/spawn_catalog_archives.h')
@@ -3594,7 +3581,6 @@ def spawn_catalog_covers_every_registry() -> None:
     make) and the installer's are rows; every vcobjects GROUND_VEHICLES kind is placeable (the range makes it or the
     installer's SGO is a row); every stock row the range's waves and the debug spawn tool name is one; the waves leave
     no ship on the ground; the log ids are unique."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import catalog
     import gen
     import vcobjects as vc
@@ -3640,7 +3626,6 @@ def range_leaves_out_what_is_not_installed() -> None:
     game's Mods does not have them (an EDF4.1 install that never ran, a sedan build that failed); the rest of the plan is
     as it was. A waves' 4.1 enemy that is not there is refused with its file named."""
     import tempfile
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     plan = gen.target_range(gen.Plan())
     assert set(gen.RANGE_NEW) <= set(plan.vehicles), 'the installer\'s range lacks the new vehicles'
@@ -3756,7 +3741,6 @@ def footprint_covers_the_stock_models() -> None:
     import rootcpk
     if not os.path.exists(os.path.join(rootcpk.DEFAULT_GAME, 'Root.cpk')):
         return
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     import jet_models
     import mdb
@@ -4009,7 +3993,6 @@ def heli_sight_after_aim_lines() -> None:
     modules = {path: src(path) for path, call in INI_MODULES.items()}
     for path, call in INI_MODULES.items():
         assert call in plugin.split('void LoadConfig() noexcept {', 1)[1].split('\n}\n', 1)[0], f'LoadConfig does not hand the ini to {path}'
-    sys.path.insert(0, os.path.join(ROOT, 'tools'))
     import support_config
     import support_loadout
     suffixes = {'SupportAircraftCount_': support_config.UNIT_KEYS, 'SupportPreset_': tuple(support_loadout.SEATS),
@@ -4683,7 +4666,6 @@ def npc_recoil_takes_the_player_call() -> None:
             else:
                 raise AssertionError('a mount of another gun took the call recoil')
     # The range's own placeable vehicles follow the same rule (testrange/gen.py vehicle_sgo).
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     assert set(gen.PLAYER_CALLS) <= set(gen.DERIVED) - set(gen.JETS), 'gen.PLAYER_CALLS names a vehicle the range does not derive'
     body = src('testrange/gen.py').split('def vehicle_sgo(', 1)[1].split('\ndef ', 1)[0]
@@ -5372,7 +5354,6 @@ def xmorph_undeployed_without_its_folder() -> None:
     import make_xmorph
     import obj_model
     import xm_units
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     assert make_xmorph.KINDS, 'no ported X-Morph unit'
     with tempfile.TemporaryDirectory() as root, patch.object(obj_model, 'model_roots', lambda: [root]):
@@ -5471,7 +5452,6 @@ def sazabi_fallback_install_upgrade() -> None:
 @test
 def sazabi_range_shared_assets() -> None:
     """Standalone Sazabi ranges own every dependency; either writer can go while the other still uses it."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     import make_sazabi
     import sazabi_model
@@ -7771,7 +7751,6 @@ def hud_text_localized() -> None:
     assert 'EXCLUDE_FROM_ALL tools/hudtext_check.cpp' in cmake and 'hudtext_check' in cmake.split('set(EDF6_OFFLINE_CHECKS', 1)[1]
     assert 'failed+=Scenes(at);' in src('tools/hud_view.cpp')
     try:
-        sys.path.insert(0, os.path.join(ROOT, 'tools'))
         import hud_view
         fonts = hud_view.game_fonts()
     except Exception:  # noqa: BLE001 - no game here (CI): the fonts are not checked
@@ -8005,7 +7984,6 @@ def installer_menu_8_opens_the_loadouts() -> None:
     main-menu entry (the user, 2026-10-10: “战斗外配置npc和挂载好像没做入口”: it was only menu 7's `l`, and
     menu 7's line named neither): 8 goes straight to support_loadout.edit and saves the ini the way menu 7 does."""
     import tempfile
-    sys.path.insert(0, os.path.join(ROOT, 'tools'))
     import installer
     import modfiles
     import support_config
@@ -8387,7 +8365,6 @@ def pvp_presets_agree() -> None:
     testrange/gen.py writes (PVP_PLANS), in the order of the last released layout (pack_layouts.json); each row's
     thumbnail is its plan's site, each plan only parks empty vehicles (no target, no NPC; enemies only placed once, known ones); uninstall and the
     installer's check know every folder; the plugin opens every row of the range's pack."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     assert list(gen.PVP_PLANS) == list(e5c.PVP_MISSIONS) == list(gen.PVP_MISSIONS)
     assert e5c.definition_keys(e5c.RANGE) == [f'EDF6/{m}' for m in (e5c.RANGE_MISSION, *e5c.PVP_MISSIONS)]
@@ -8413,7 +8390,6 @@ def pvp_presets_fit_their_sites() -> None:
     import rmpa
     if not os.path.exists(os.path.join(rootcpk.DEFAULT_GAME, 'Root.cpk')):
         return
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     game = gen.Game(rootcpk.DEFAULT_GAME)
     for mission, plan in gen.PVP_PLANS.items():
@@ -12478,7 +12454,6 @@ def edf41_story_small_dragons_upgrade() -> None:
 def edf41_dragon_catalog_names() -> None:
     """The object list and range distinguish EDF5/6's stock frog dragon, 4.1's three prefixed small dragons, DLC
     dragons and the big dragon, while every row's file path still resolves to its own registry object."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import catalog
     rows = {r.sgo: r for r in catalog.rows()}
     frog = rows['dragonsmall401']
@@ -12945,146 +12920,14 @@ def _rotation_degrees(rot: list) -> float:
     return math.degrees(math.acos(max(-1.0, min(1.0, (rot[0] + rot[5] + rot[10] - 1) / 2))))
 
 
-EDF41_SOLDIERS = ('OBJECT/AIARMYSOLDIER_OMG.SGO', 'OBJECT/AIARMYSOLDIER_OMG_LEADER.SGO')   # + LOOKS' (look_rel)
+# The EDF4.1 friends' shipped-file contracts live in tools/edf41_friend_checks.py: the edf41 ctest tests call them
+# without importing this whole suite (pr438-e14ec079).
+from edf41_friend_checks import (edf41_friend_climb_shipped, edf41_friend_grip_matches_weapons,  # noqa: E402
+                                 edf41_friend_grip_shipped)
 
-
-@test
-def edf41_friend_grip_shipped() -> None:
-    """All 28 source soldiers carry private source-model weapons, without a bind-pose IK approximation."""
-    import dsgo
-    import edf41_objects as eo
-    import edf41friends as ef
-    import mab_legacy
-    import make_edf41_objects as m
-    import sgo
-    reg = eo.registry()
-    units = [ef.look_rel(r) for r in ef.LOOKS] + list(EDF41_SOLDIERS)
-    weapon_paths = set()
-    for rel in units:
-        d = sgo.load(data=eo.read(rel))
-        md = m.model_mdb(lambda r: eo.read(m.rel_of(r)), d['animation_model'])
-        hda = d['human_direction_adjust']
-        assert hda[0] == m.spine_mode(md, hda[1]) == 1, (rel, hda)
-        assert d['soldier_weapon_grab_adjust'] == [[0.0] * 3, [0.0] * 3], rel
-        for path in d['soldier_load_weapon']:
-            private = m.rel_of(path)
-            assert private.startswith('WEAPON/EDF41_NPC/'), (rel, private)
-            assert private in reg['files'], private
-            weapon_paths.add(private)
-    assert len(units) == 28 and len(weapon_paths) == 19, (len(units), len(weapon_paths))
-    for rel in weapon_paths:
-        doc = dsgo.parse(eo.read(rel))
-        assert all('name.' + lang in doc.root.names.values() for lang in ('ja', 'en', 'cn', 'sc', 'kr')), rel
-        am = doc.root.get('animation_model')
-        ref = dsgo.to_py(am.items[0])
-        assert m.rel_of(ref[0]).startswith('WEAPON/EDF41_NPC/'), (rel, ref)
-        md = m.model_mdb(lambda r: eo.read(m.rel_of(r)), dsgo.to_py(am))
-        assert md is not None, rel
-        bones = {md.name_of(b.name) for b in md.bones}
-        assert all(loc.node in bones for _kind, loc in mab_legacy.mab_locators(am.items[2].data)), rel
-        own_cas = am.items[1]
-        if isinstance(own_cas, str) and own_cas.lower().startswith('app:/'):
-            assert m.rel_of(own_cas).startswith('WEAPON/EDF41_NPC/'), (rel, own_cas)
-
-
-@test
-def edf41_friend_climb_shipped() -> None:
-    """No shipped soldier carries human_climb_settings (EDF6's climb over a ledge) unless its CAS's main player has every
-    climb state the climb plays (make_edf41_objects SOLDIER_CLIMB_STATES): the climb state leaves only when that state is done,
-    so a CAS without them froze the soldier in place for good (2026-10-19: 「NPC有的会立正」). 4.1's three soldier CAS
-    have none, so none of the 28 4.1 soldiers climbs; every other shipped soldier keeps its climb only with the states."""
-    import cas_graft
-    import edf41_objects as eo
-    import edf41friends as ef
-    import make_edf41_objects as m
-    import sgo
-    reg = eo.registry()
-    soldiers = 0
-    for rel in sorted(r for r in reg['files'] if r.endswith('.SGO')):
-        d = sgo.load(data=eo.read(rel))
-        if str(d.get('xgs_scene_object_class')) not in m.NULL_CHECKED_KEYS:
-            continue
-        soldiers += 1
-        cas_rel = m.rel_of(d['animation_model'][1])
-        assert cas_rel in reg['files'], (rel, cas_rel)
-        missing = m.climb_states_missing(eo.read(cas_rel))
-        assert m.SOLDIER_CLIMB_KEY not in d or not missing, (rel, cas_rel, missing)
-    for cas_rel in m.FRIEND_CAS:
-        assert m.climb_states_missing(eo.read(cas_rel)) == list(m.SOLDIER_CLIMB_STATES), cas_rel
-    units = [ef.look_rel(r) for r in ef.LOOKS] + list(EDF41_SOLDIERS)
-    assert all(m.SOLDIER_CLIMB_KEY not in sgo.load(data=eo.read(r)) for r in units)
-    assert soldiers >= len(units) == 28, (soldiers, len(units))
-
-
-@test
-def edf41_friend_grip_matches_weapons() -> None:
-    """Actual 4.1 source MAB/IK/model/CAS and HOLD fields are preserved exactly, not only close in bind pose."""
-    import dsgo
-    import edf5port
-    import edf41_objects as eo
-    import edf41friends as ef
-    import legacy_assets
-    import mab_legacy
-    import make_edf41_objects as m
-    import sgo
-    import gamedir
-    edf6 = gamedir.find()
-    edf41 = gamedir.find_other(gamedir.EDF41, near=edf6)
-    if not (edf41 and edf6):
-        print('skip  edf41_friend_grip_matches_weapons: needs EDF4.1 and EDF6 installed')
-        return
-    games = m.Games(edf41, edf6)
-    _presets, banks = m.sound_cues(games)
-    resident = set().union(*(banks[name] for name in m.RESIDENT_BANKS))
-    seen = set()
-    for rel in [ef.look_rel(r) for r in ef.LOOKS] + list(EDF41_SOLDIERS):
-        original = sgo.load(data=games.read4(rel))
-        current = sgo.load(data=eo.read(rel))
-        assert [m.friend_weapon_rel(w) for w in original['soldier_load_weapon']] == [
-            m.rel_of(w) for w in current['soldier_load_weapon']], rel
-        old_missing = m.friend_hold_missing(original, games.read4(m.rel_of(original['animation_model'][1])),
-                                             lambda p: games.read4(m.rel_of(p)))
-        new_missing = m.friend_hold_missing(current, eo.read(m.rel_of(current['animation_model'][1])),
-                                             lambda p: eo.read(m.rel_of(p)))
-        assert not new_missing - old_missing, (rel, sorted(new_missing - old_missing))
-        for path in original['soldier_load_weapon']:
-            source = m.rel_of(path)
-            if source in seen:
-                continue
-            seen.add(source)
-            _version, own = sgo.read(games.read4(source))
-            doc = dsgo.parse(eo.read(m.friend_weapon_rel(source)))
-            native = dsgo.parse(games.read6(source)).root
-            assert set(native.names.values()) <= set(doc.root.names.values()), source
-            assert doc.root.get('xgs_scene_object_class') == native.get('xgs_scene_object_class'), source
-            # All holding keys including class-specific nested attacks, not a
-            # whitelist borrowed from other soldier classes or weapon models.
-            for key in ('ModelConstraint', 'BaseAnimation', 'AimAnimation', 'ChangeAnimation',
-                        'ReloadAnimation', 'custom_parameter'):
-                assert dsgo.to_py(doc.root.get(key)) == dsgo.to_py(edf5port.to_value(own[key])), (source, key)
-            for key in m.FRIEND_WEAPON_SE_FIELDS:
-                if key not in own:
-                    continue
-                expected = edf5port.to_value(own[key])
-                actual = doc.root.get(key)
-                if isinstance(expected, dsgo.Node) and len(expected.items) > 1 and expected.items[1]:
-                    if expected.items[1] not in resident:
-                        expected.items[1] = native.get(key).items[1]
-                    assert actual.items[1] in resident, (source, key, actual.items[1])
-                assert dsgo.to_py(actual) == dsgo.to_py(expected), (source, key)
-            original_am = own['animation_model']
-            assert doc.root.get('animation_model').items[2].data == mab_legacy.mab_from_edf5(original_am[2]), source
-            for path in m.strings(sgo.load(data=games.read4(source))):
-                if not path.lower().startswith('app:/weapon/'):
-                    continue
-                asset = m.rel_of(path)
-                if not asset.endswith(('.RAB', '.MRAB', '.CAS', '.SHKT')):
-                    continue
-                expected = games.read4(asset)
-                if not asset.endswith('.SHKT'):
-                    expected = legacy_assets.convert(asset, expected)
-                assert eo.read(m.friend_weapon_rel(asset)) == expected, (source, asset)
-    assert len(seen) == 19, len(seen)
+test(edf41_friend_grip_shipped)
+test(edf41_friend_climb_shipped)
+test(edf41_friend_grip_matches_weapons)
 
 
 @test

@@ -11,7 +11,7 @@ import struct
 import sys
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'pylib'))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import aircraft_collision as ac
 import jet_models
 from hktag import Tag
@@ -185,7 +185,6 @@ class GameAssets(unittest.TestCase):
     def test_standalone_range_keeps_retargeted_animation(self):
         import tempfile
         from pathlib import Path
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'testrange'))
         import gen
         import sgo
         with tempfile.TemporaryDirectory(prefix='edf-carrier-cas-') as tmp:

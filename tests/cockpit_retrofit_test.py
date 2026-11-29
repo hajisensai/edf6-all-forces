@@ -1,7 +1,6 @@
 """Real cut-outs preserve neighbouring geometry and texture interpolation; refits contain live pivots."""
 from pathlib import Path
 import sys
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'pylib'))
 import numpy as np
 import cockpit_retrofit as rt
 from cockpit_shapes import panel,basis

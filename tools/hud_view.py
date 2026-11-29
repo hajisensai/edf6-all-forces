@@ -12,9 +12,9 @@ import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
 
 # The game's fonts (UI/*.TTF in Root.cpk) and the order its font loader (EDF.dll 0x963830) tries them per language.
 GAME_FONTS = {'jp': 'TT_NEWCEZANNE-DB.TTF', 'kr': 'ARUDJINGXIHEIKR_BD.TTF', 'tc': 'ARUDJINGXIHEIB5_BD.TTF',

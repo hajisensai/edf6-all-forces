@@ -28,7 +28,6 @@ import os
 import sys
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-sys.path[:0] = [os.path.join(ROOT, 'pylib'), os.path.join(ROOT, 'tools'), os.path.join(ROOT, 'testrange')]
 import buildcache  # noqa: E402
 import build_release  # noqa: E402
 import calls  # noqa: E402

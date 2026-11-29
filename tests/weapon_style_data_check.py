@@ -1,7 +1,6 @@
 """Check the real stock energy-weapon contracts behind HUD classification (read-only Root.cpk)."""
 from pathlib import Path
 import sys
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'pylib'))
 import rootcpk,dsgo
 if not __debug__: raise RuntimeError('Run without -O: contract checks must execute')
 game=Path(sys.argv[1]) if len(sys.argv)>1 else Path(rootcpk.DEFAULT_GAME)

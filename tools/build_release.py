@@ -33,10 +33,9 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 PLUGINS = os.path.join(ROOT, 'build', 'Mods', 'Plugins')
 EXE_NAME = 'EDF6VehicleCrew安装器'
 OUT = os.path.join(ROOT, 'release')
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import installer  # noqa: E402
 import wt_sound  # noqa: E402  (PLUGINS: what the exe ships and installs)
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import xm_units  # noqa: E402
 WORK = os.path.join(ROOT, 'build', 'pyinstaller')
 GENERATOR_NAME = os.path.splitext(installer.GENERATOR)[0]   # EDF6VehicleCrew.generator(.exe)
@@ -315,7 +314,6 @@ def build_exe(name: str, generator: str | None = None) -> str:
     info = os.path.join(WORK, 'build_info.json')
     with open(info, 'w', encoding='utf-8') as f:
         json.dump({'name': name}, f)
-    sys.path.insert(0, os.path.join(ROOT, 'pylib'))
     import buildcache
     recipes = os.path.join(WORK, buildcache.RECIPES)
     with open(recipes, 'w', encoding='utf-8') as f:
@@ -391,7 +389,6 @@ def build_exe(name: str, generator: str | None = None) -> str:
 
 def release_models() -> list[tuple[str, str]]:
     """(file on disk, path in the zip) of every RELEASE_MODELS folder found (each one missing is reported)."""
-    sys.path.insert(0, os.path.join(ROOT, 'pylib'))
     import obj_model
     out = []
     for name in RELEASE_MODELS:

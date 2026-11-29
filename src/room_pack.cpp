@@ -154,6 +154,75 @@ bool __fastcall SettingFilter(void* self,unsigned char* const* mode,bool* curren
     return Filter(nextSettingFilter,self,mode,current,b,"the room settings' pack list");
 }
 
+// --- The host: does every guest dig by this host's events ---
+// A guest without its room pack hooks digs nothing with its room, one with other dig data would dig other craters, and
+// one whose word is not read yet is neither known: the host digging then leaves some member's ground unlike its own. So
+// the host digs only while every other member's word says it follows (host_settings_logic.h TerrainMemberRefusal).
+struct TerrainSurvey {
+    std::uint64_t mine=0;
+    std::uint32_t members=0,failing=0;
+    char first[EDF6COOP_MEMBER_ID_SIZE]{};
+    const char* why=nullptr;
+    std::uint64_t firstTerrain=0;
+    std::uint32_t firstFeatures=0;
+};
+void EDF6COOP_MA_CALL CheckTerrainMember(void* context,const EDF6CoopMemberValue* m) {
+    auto* s=static_cast<TerrainSurvey*>(context);
+    if(!m || !m->memberId || m->isSelf)return;   // the host's own state is its own (TerrainDestructRefusal's first test)
+    ++s->members;
+    hostcfg::Word w;
+    const bool has=m->hasValue && m->value;
+    const bool parsed=has && hostcfg::ParseWord(m->value,w);
+    const char* const why=hostcfg::TerrainMemberRefusal(has,parsed ? &w : nullptr,s->mine);
+    if(!why || s->failing++)return;
+    strncpy_s(s->first,m->memberId,_TRUNCATE);
+    s->why=why;
+    s->firstTerrain=parsed ? w.terrain : 0;
+    s->firstFeatures=parsed ? w.features : 0;
+}
+constexpr char kTerrainUnread[]="the room's members could not be read (their terrain dig data unchecked)";
+constexpr char kTerrainUnsurveyed[]="the room's members not surveyed yet (their terrain dig data unchecked)";
+SRWLOCK hostTerrainLock=SRWLOCK_INIT;
+std::atomic<const char*> hostTerrainWhy{kTerrainUnsurveyed};
+std::uint64_t hostTerrainAt=0;   // hostTerrainLock: the last survey's tick (0 none)
+char hostTerrainLogged[EDF6COOP_MEMBER_ID_SIZE+160]{};   // hostTerrainLock: the verdict last logged
+// The host's verdict: surveyed at most every 250 ms by whichever thread asks first (the others read the last one).
+const char* HostTerrainRefusal() noexcept {
+    if(!TryAcquireSRWLockExclusive(&hostTerrainLock))return hostTerrainWhy.load();
+    const std::uint64_t now=GetTickCount64();
+    if(hostTerrainAt && now-hostTerrainAt<250) {
+        ReleaseSRWLockExclusive(&hostTerrainLock);
+        return hostTerrainWhy.load();
+    }
+    hostTerrainAt=now;
+    TerrainSurvey s;
+    s.mine=TerrainDestructFingerprint();
+    const coopattr::Table* const t=coopattr::Usable(coopattr::Api());
+    bool read=false;
+    if(t) {
+        __try { read=t->snapshot(hostcfg::kKey,&CheckTerrainMember,&s,nullptr)!=0; } __except(EXCEPTION_EXECUTE_HANDLER){ read=false; }
+    }
+    const char* const why=!read ? kTerrainUnread : s.why;
+    hostTerrainWhy=why;
+    char line[sizeof(hostTerrainLogged)]{};
+    if(!read)std::snprintf(line,sizeof(line),"unread");
+    else if(why)std::snprintf(line,sizeof(line),"%s|%s",s.first,why);
+    else std::snprintf(line,sizeof(line),"ok|%u",s.members);
+    if(std::strcmp(line,hostTerrainLogged)!=0) {
+        strcpy_s(hostTerrainLogged,line);
+        if(!read)Log("ROOMPACK host: terrain destruction off for the whole room: %s",kTerrainUnread);
+        else if(why)
+            Log("ROOMPACK host: terrain destruction off for the whole room: %u of %u other members do not dig by this host's events "
+                "(first %s: %s; its g=%016llX state bit %d, the host's g=%016llX)",s.failing,s.members,s.first,why,
+                static_cast<unsigned long long>(s.firstTerrain),(s.firstFeatures&hostcfg::kStateRoomDig) ? 1 : 0,
+                static_cast<unsigned long long>(s.mine));
+        else Log("ROOMPACK host: every other member (%u) digs by this host's events (g=%016llX): terrain destruction on for the room",
+                 s.members,static_cast<unsigned long long>(s.mine));
+    }
+    ReleaseSRWLockExclusive(&hostTerrainLock);
+    return why;
+}
+
 // --- A guest: the follow ---
 enum class Follow : std::uint8_t { none, waiting, admitted, refused };
 struct GuestState {
@@ -396,9 +465,11 @@ bool GuestTerrainArmable() noexcept {
     }
 }
 
+bool ChecksRoomTerrain() noexcept { return installed; }
+
 const char* TerrainDestructRefusal(bool host) noexcept {
     if(!installed)return "the room pack hooks are not installed (the room's terrain dig data is never checked)";
-    if(host)return nullptr;
+    if(host)return HostTerrainRefusal();
     switch(terrainVerdict.load()) {
     case kTerrainOk: return nullptr;
     case kTerrainRefused: return "the host's terrain dig data is not this machine's";

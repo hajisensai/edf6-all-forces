@@ -20,6 +20,7 @@ import importlib.util
 import math
 import os
 import sys
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -190,7 +191,6 @@ def main() -> int:
     ap.add_argument('--scale', type=float, default=6000.0, help='pixels a metre of screen')
     ap.add_argument('--scene', action='append')
     args = ap.parse_args()
-    sys.path.insert(0, os.path.abspath(args.pylib))
     ci = importlib.import_module('cockpit_instruments')
     cockpits = importlib.import_module('cockpits')
     from cockpit_shapes import basis

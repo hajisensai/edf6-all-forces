@@ -17,7 +17,6 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
 import rootcpk  # noqa: E402
 
 # The hitch2 SYNC LOAD list (weapon file names, lower case, no extension).
@@ -47,8 +46,6 @@ def main() -> int:
         print('SKIP: the game\'s Root.cpk is not here')
         return 77
     assert len(HITCH2) == 39, len(HITCH2)   # the 39 SGO files hitch2-handover.md names for the 41 reads
-    sys.path.insert(0, str(ROOT / 'tools'))
-    sys.path.insert(0, str(ROOT / 'testrange'))
     import edf41_objects  # noqa: E402
     import gen  # noqa: E402
     game = rootcpk.Game(str(args.game))

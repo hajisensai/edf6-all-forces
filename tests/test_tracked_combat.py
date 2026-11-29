@@ -14,7 +14,6 @@ import unittest
 import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'pylib')]
 import call_weapons
 import cockpit_fits
 import cockpits

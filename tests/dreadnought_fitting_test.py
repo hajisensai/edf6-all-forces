@@ -14,7 +14,6 @@ import sys
 from dataclasses import dataclass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import aircraft_collision  # noqa: E402
 import dreadnought_model as dm  # noqa: E402
 

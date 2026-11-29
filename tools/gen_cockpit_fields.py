@@ -10,7 +10,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import cockpit_fields as cf  # noqa: E402
 
 OUT = os.path.normpath(os.path.join(HERE, '..', 'src', 'cockpit_fields.inc'))

@@ -83,7 +83,6 @@ for phase in range(6):
 print('PASS native Network_SetLocation: all six states stored exactly and lock released')
 root=a.edf_dll.parent/'Root.cpk'
 if root.is_file():
-    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'pylib'))
     from rootcpk import Game
     game=Game(str(root.parent))
     script=game.read('MAINSCRIPT','MAINSCRIPT.AS').decode('utf-8',errors='replace')

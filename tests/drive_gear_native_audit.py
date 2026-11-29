@@ -18,7 +18,6 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib')]
 if not __debug__:
     raise RuntimeError('Run without -O: contract assertions must execute')
 

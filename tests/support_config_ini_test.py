@@ -9,7 +9,6 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import calls  # noqa: E402
 import support_config as sc  # noqa: E402
 

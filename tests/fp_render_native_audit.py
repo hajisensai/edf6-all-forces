@@ -196,7 +196,6 @@ print('flash factories, their constructors, the parameter handle, the element in
 
 game=Path(args.dll).resolve().parent
 if (game/'Root.cpk').is_file():
-    sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'pylib'))
     import rootcpk
     from mdb import rab_read,mdb_read
     stock=rootcpk.Game(str(game))

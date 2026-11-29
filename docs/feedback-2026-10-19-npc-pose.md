@@ -70,7 +70,7 @@ left_hand_target = soldier_weapon_grab_adjust * weapon_MAB_IK * weapon_node_worl
 ### 验证
 
 - `tests/npc_climb_native_audit.py`（有 EDF.dll 时）：44 项字节核对，覆盖上面每个地址、四个类的 slot 72 / 49、`0x62D` 的唯一写入点和插件常量。
-- `tests/edf41_npc_climb_test.py` + `tools/selftest.py edf41_friend_climb_shipped`：已提交的每个士兵 SGO，CAS 缺翻越状态就不能带这个键；28 名 4.1 士兵都不带；把键加回去的变异被拒绝；`without_key` 只去掉这一项。
+- `tests/edf41_npc_climb_test.py` + `tools/edf41_friend_checks.py edf41_friend_climb_shipped`（selftest 也注册运行）：已提交的每个士兵 SGO，CAS 缺翻越状态就不能带这个键；28 名 4.1 士兵都不带；把键加回去的变异被拒绝；`without_key` 只去掉这一项。
 - 重新生成的 `edf41port/` 与生成前的差异只在 28 个士兵 SGO 及 `objects.json` 的对应哈希（生成前先用未改的工具重跑一遍，与已提交文件逐字节相同）；`src/enemy_control_ported_spawn_profiles.inc` 随之由 `tools/gen_enemy_control_ported_spawn_profiles.py` 重新生成（只有哈希行变化）。
 
 ### 同根：4.1 战役第 27 关「急袭」剧情不推进

@@ -5,7 +5,6 @@
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'pylib'))
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
 

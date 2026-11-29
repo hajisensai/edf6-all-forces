@@ -6,7 +6,6 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'pylib')]
 import dsgo
 import ledger
 import make_stock_stores as stores

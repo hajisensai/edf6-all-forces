@@ -19,8 +19,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
-sys.path.insert(0, HERE)
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import model_view as mv  # noqa: E402
 import sidecar_model as sm  # noqa: E402
 from mdb import mdb_read, rab_read  # noqa: E402

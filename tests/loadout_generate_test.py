@@ -15,8 +15,6 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import installer  # noqa: E402
 import ledger  # noqa: E402
 import menu_preview  # noqa: E402

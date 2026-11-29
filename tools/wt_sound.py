@@ -29,6 +29,7 @@ import os
 import re
 import sys
 import wave
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -272,7 +273,6 @@ def process(path: str, mono: bool, max_seconds: float, loop: bool = False):
     """Float samples (frames, channels) at 48 kHz, 20 Hz high-passed, cut to max_seconds with a fade; no gain yet. An
     engine loop is made seamless first (loop_seam: the FFT resampling and high-pass treat a file as one period)."""
     import numpy as np
-    sys.path.insert(0, HERE)
     import sound_pack
     x, rate = read_wav(path)
     if mono and x.shape[1] > 1:

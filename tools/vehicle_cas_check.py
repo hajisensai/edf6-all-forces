@@ -13,7 +13,7 @@ from pathlib import Path
 import struct
 import sys
 
-sys.path[:0] = [str(Path(__file__).resolve().parent.parent / 'pylib')]
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import artillery_model
 from cas_pose import CasPose
 import drill_model

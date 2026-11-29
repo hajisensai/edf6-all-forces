@@ -13,7 +13,6 @@ import struct
 import sys
 import unittest
 
-sys.path[:0]=[str(Path(__file__).resolve().parents[1]/'pylib')]
 
 import numpy as np
 

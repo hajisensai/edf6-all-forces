@@ -16,7 +16,6 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib')]
 import cas_graft
 import edf41bike
 import rootcpk

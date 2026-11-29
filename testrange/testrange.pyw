@@ -8,6 +8,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _paths_testrange  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gen  # noqa: E402
 import weapons  # noqa: E402
 

@@ -31,7 +31,7 @@ import struct
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import artillery_model  # noqa: E402
 import cockpit_shell  # noqa: E402
 import cockpits  # noqa: E402

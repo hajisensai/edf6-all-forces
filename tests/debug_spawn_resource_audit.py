@@ -15,7 +15,6 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
 
@@ -105,8 +104,6 @@ def main() -> int:
     rows = re.findall(r'\{Category::(\w+),How::(\w+),"([^"]+)",L"[^"]*",L"app:/object/([^"]+)",\d+,[0-9.]+f,(true|false),(true|false),(?:nullptr|L"[^}]*")\}',
                       catalog)
     assert rows and not re.findall(r'L"app:/object/', header), 'object rows outside the generated file'
-    sys.path.insert(0, str(ROOT / 'tools'))
-    sys.path.insert(0, str(ROOT / 'testrange'))
     import edf41_objects  # noqa: E402  (the bundled, pre-converted 4.1 objects: no EDF4.1 needed)
     import gen  # noqa: E402
     import catalog as spawn_catalog  # noqa: E402

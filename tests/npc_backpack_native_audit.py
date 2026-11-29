@@ -27,7 +27,6 @@ if sys.platform != 'win32' or len(sys.argv) != 2 or not Path(sys.argv[1]).is_fil
     print('SKIP: pass a supported EDF.dll path')
     raise SystemExit(77)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import npc_backpack_sigs as sigs  # noqa: E402
 
 checks = 0

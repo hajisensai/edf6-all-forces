@@ -13,19 +13,18 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools')]
 import dsgo
 import edf41_objects as eo
 import make_edf41_objects as convert
 import sgo
-import selftest
+import edf41_friend_checks as checks
 
 TARGET = 'OBJECT/EDF41/AIARMYSOLDIER_SN.SGO'   # the sniper of the report's screenshot
 
 
 class NpcClimbContract(unittest.TestCase):
     def test_shipped_soldiers_never_climb_without_the_states(self):
-        selftest.edf41_friend_climb_shipped()
+        checks.edf41_friend_climb_shipped()
 
     def test_climb_key_back_on_a_4_1_soldier_is_rejected(self):
         original_read = eo.read
@@ -34,7 +33,7 @@ class NpcClimbContract(unittest.TestCase):
         changed = dsgo.write(doc)
         with mock.patch.object(eo, 'read', side_effect=lambda rel, *a: changed if rel == TARGET else original_read(rel, *a)):
             with self.assertRaises(AssertionError):
-                selftest.edf41_friend_climb_shipped()
+                checks.edf41_friend_climb_shipped()
 
     def test_without_key_keeps_every_other_member(self):
         data = eo.read(TARGET)

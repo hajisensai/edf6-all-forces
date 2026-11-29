@@ -14,7 +14,7 @@ from pathlib import Path
 import sys
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / 'pylib'))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import mission_script as script
 import rootcpk
 

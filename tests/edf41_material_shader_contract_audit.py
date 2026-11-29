@@ -16,7 +16,6 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
 import gamedir  # noqa: E402
 import legacy_assets  # noqa: E402
 import mdb  # noqa: E402

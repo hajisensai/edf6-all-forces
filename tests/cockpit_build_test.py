@@ -24,8 +24,6 @@ import time
 from dataclasses import replace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
-sys.path.insert(0, os.path.join(HERE, '..', 'tools'))
 import cockpit_fits  # noqa: E402
 import cockpit_instruments  # noqa: E402
 import cockpit_kits  # noqa: E402

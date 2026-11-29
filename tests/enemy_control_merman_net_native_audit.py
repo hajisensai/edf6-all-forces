@@ -281,7 +281,6 @@ game_dir = args.game_dir or args.dll.parent
 if not (game_dir / "Root.cpk").is_file():
     print("SKIP resources: Root.cpk unavailable")
 else:
-    sys.path.insert(0, str(root / "pylib"))
     import dsgo
     import rootcpk
     from mab_legacy import mab_layout

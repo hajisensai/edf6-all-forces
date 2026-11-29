@@ -12,7 +12,6 @@ import unittest
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(__file__))
-sys.path[:0] = [os.path.join(ROOT, 'pylib'), os.path.join(ROOT, 'tools')]
 import cas_graft  # noqa: E402
 import gamedir  # noqa: E402
 import cas_pose  # noqa: E402

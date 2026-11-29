@@ -11,7 +11,6 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
 import drill_model as drill
 import obj_model as obj
 import graft_pure as graft

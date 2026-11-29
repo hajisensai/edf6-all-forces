@@ -80,6 +80,13 @@ inline constexpr std::uint32_t kFeatures=kFeatHostSettings|kFeatCreditReload41|k
                                          kFeatOutfit41Colours|kFeatNoClimb41|kFeatBikeGrounded|kFeatBikeGunMount|
                                          kFeatBikeRide|kFeatCommander|kFeatScopeSpread|kFeatHostRules|
                                          kFeatRoomPacks|kFeatTerrainData;
+// Not a build feature: this machine's state, in its word's f= beside its build's features (outside kFeatures, so Count
+// never names it as a missing feature). Set while its room pack hooks are in place (room_pack.h ChecksRoomTerrain): it
+// checks its host's terrain dig data and digs by the host's events. Without it a guest digs nothing with its room
+// (room_pack.h TerrainDestructRefusal), so a host digging then would leave that guest's ground whole where the host's is
+// dug: the host's gate (TerrainMemberRefusal) closes terrain destruction for the whole room instead (room protocol 38).
+inline constexpr std::uint32_t kStateRoomDig=0x80000000u;
+static_assert((kFeatures&kStateRoomDig)==0,"the dig state is no build feature");
 inline constexpr std::size_t kVersionMost=24;
 
 struct Word {
@@ -207,6 +214,17 @@ inline bool ParseWord(std::string_view text,Word& out) noexcept {
     if(!detail::Field(rest,"g=",v) || v.size()!=16 || !detail::Hex(v,16,w.terrain) || !rest.empty())return false;
     out=w;
     return true;
+}
+
+// The host's terrain destruction gate, one guest's say (room_pack.cpp): null when that guest digs by this host's events
+// on the host's own dig data, else why not (the host then digs nothing for the whole room). `has`: the guest has a
+// value of kKey; `w`: it parsed (null: another build's word, or none).
+inline const char* TerrainMemberRefusal(bool has,const Word* w,std::uint64_t hostTerrain) noexcept {
+    if(!has)return "a member's word (its terrain dig data and room pack hook state) is not read yet";
+    if(!w)return "a member's word does not read (another build)";
+    if(!(w->features&kStateRoomDig))return "a member's room pack hooks are not installed (it never digs with a room)";
+    if(w->terrain!=hostTerrain)return "a member's terrain dig data (g=) is not the host's";
+    return nullptr;
 }
 
 // What a machine plays by: the host's value as a guest in a room whose host published a word, else its own ini.

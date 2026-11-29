@@ -1,0 +1,21 @@
+# The Python tests import pylib / tools / testrange / ... modules by name: no file edits sys.path, every test gets the
+# same PYTHONPATH here (tools/check.py exports the same list for what it starts itself; CI sets it in the workflow).
+# Deferred: it covers every add_test of this directory, however late a section adds one.
+function(edf6_test_pythonpath)
+  set(_dirs)
+  foreach(_d pylib tools testrange tests tests/autopilot autoturret/tools)
+    list(APPEND _dirs "${CMAKE_SOURCE_DIR}/${_d}")
+  endforeach()
+  if(WIN32)
+    set(_sep ";")
+  else()
+    set(_sep ":")
+  endif()
+  list(JOIN _dirs "${_sep}" _pp)
+  string(REPLACE ";" "\\;" _pp "${_pp}")
+  get_directory_property(_tests TESTS)
+  foreach(_t IN LISTS _tests)
+    set_property(TEST ${_t} APPEND PROPERTY ENVIRONMENT "PYTHONPATH=${_pp}")
+  endforeach()
+endfunction()
+cmake_language(DEFER CALL edf6_test_pythonpath)

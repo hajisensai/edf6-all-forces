@@ -22,8 +22,6 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, '..')
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
 
 import gamedir  # noqa: E402
 import sgo  # noqa: E402

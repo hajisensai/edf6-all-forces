@@ -15,7 +15,6 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools'), str(ROOT / 'tests')]
 import edf41_maps  # noqa: E402
 import fmb_build  # noqa: E402
 import gamedir  # noqa: E402

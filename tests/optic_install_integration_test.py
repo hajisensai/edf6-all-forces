@@ -8,7 +8,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT/x) for x in ('pylib','tools','testrange','autoturret/tools')]
 import buildcache, ledger, modfiles, rootcpk, sgo, vehicle_optics, make_optics, make_stock_stores, gen, installer
 import build as at_build
 

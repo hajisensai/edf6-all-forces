@@ -17,7 +17,7 @@ import struct
 import sys
 from dataclasses import replace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pylib'))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import cockpits
 import cockpit_kits
 import graft_pure as graft

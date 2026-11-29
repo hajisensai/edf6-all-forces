@@ -13,8 +13,6 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import ledger  # noqa: E402
 import room_layout as rl  # noqa: E402
 import sgo  # noqa: E402

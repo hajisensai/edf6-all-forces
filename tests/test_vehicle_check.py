@@ -8,7 +8,6 @@ import sys
 import unittest
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-sys.path[:0] = [os.path.join(ROOT, 'pylib'), os.path.join(ROOT, 'tools')]
 import gamedir  # noqa: E402
 import vehicle_check as vc  # noqa: E402
 

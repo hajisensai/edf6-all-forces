@@ -27,9 +27,9 @@ import json
 import math
 import os
 import sys
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 
 OUT = os.path.normpath(os.path.join(HERE, '..', 'src', 'barga_reach.inc'))
 VERSION = 1   # this generator's: bump when what it measures or how it writes changes
