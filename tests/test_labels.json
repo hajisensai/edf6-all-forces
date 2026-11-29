@@ -1484,6 +1484,12 @@
    ],
    "scripts": []
   },
+  "delete_entry_guard": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "derived_cache": {
    "labels": [
     "autoturret-tools",

@@ -53,6 +53,7 @@
 #include "edf41classes.h"
 #include "gravity_net_protocol.h"
 #include "memory.h"
+#include "scene_object.h"
 #include "npc_mark.h"
 #include "online_authority.h"
 #include "plugin_net.h"
@@ -90,7 +91,6 @@ const unsigned char kParamCtorSig[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x74,0x2
 const unsigned char kParamDtorSig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48};
 const unsigned char kWeakAssignSig[]={0x48,0x89,0x74,0x24,0x20,0x57,0x48,0x83,0xEC,0x20,0x4C,0x8B,0x42,0x08,0x48,0x8B};
 const unsigned char kSpawnSig[]={0x40,0x53,0x55,0x56,0x57,0x41,0x56,0x48,0x83,0xEC,0x40,0x49,0x8B,0xF1,0x48,0x8B};
-const unsigned char kDeleteSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x60,0x48};
 
 // A colonist and its guns.
 constexpr std::size_t kGunRows=0x1120,kGunCount=0x1130,kGunOwner=0x5B0,kGunSgo=0x100,kGunFactory=0x170,kGunParam=0x180,
@@ -671,7 +671,7 @@ bool InstallFloatGuns() noexcept {
        Matches(kDropMake,kDropMakeSig,sizeof(kDropMakeSig)) && Matches(kDropUpdate,kDropUpdateSig,sizeof(kDropUpdateSig)) &&
        Matches(kModelMatrix,kModelMatrixSig,sizeof(kModelMatrixSig)) && Matches(kParamCtor,kParamCtorSig,sizeof(kParamCtorSig)) &&
        Matches(kParamDtor,kParamDtorSig,sizeof(kParamDtorSig)) && Matches(kWeakAssign,kWeakAssignSig,sizeof(kWeakAssignSig)) &&
-       Matches(kSpawn,kSpawnSig,sizeof(kSpawnSig)) && Matches(kDelete,kDeleteSig,sizeof(kDeleteSig)) &&
+       Matches(kSpawn,kSpawnSig,sizeof(kSpawnSig)) && Matches(kDelete,scene::kDeleteObjectEntry,sizeof(scene::kDeleteObjectEntry)) &&
        Matches(kSetEnabled,kSetEnabledSig,sizeof(kSetEnabledSig)) && Matches(kDropSpawn,kDropSpawnSig,sizeof(kDropSpawnSig));
     if(ok) {
         void** slot=reinterpret_cast<void**>(image+kDropVtable)+5;

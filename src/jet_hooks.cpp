@@ -34,7 +34,6 @@ const unsigned char kAddBodySig[]={0x48,0x89,0x4C,0x24,0x08,0x53,0x55,0x56,0x57,
                                    0x83,0xEC,0x30,0x4C,0x8B,0xF1,0x45,0x33,0xE4,0x44,0x89,0xA4,0x24,0x80,0x00,0x00};
 const unsigned char kBodyObjectSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05};
 const unsigned char kBodyObjectSig2[]={0x8B,0xD1,0x48,0x8D,0x48,0x10,0xE8};   // at +11
-const unsigned char kDeleteSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x60,0x48};
 using AddBodyFn=void(__fastcall*)(void*,std::uint32_t);
 using BodyObjectFn=const void*(__fastcall*)(std::uint32_t);
 AddBodyFn nextAddBody=nullptr;
@@ -294,7 +293,7 @@ bool InstallBulletPass() noexcept {
 bool InstallJets() noexcept {
     __try {
         if(!Body506Ok()){Log("JET: no 506 physics hook (body506): jets off");return false;}
-        if(!Matches(kDelete,kDeleteSig,sizeof(kDeleteSig))){Log("JET profile mismatch: jets off");return false;}
+        if(!Matches(kDelete,scene::kDeleteObjectEntry,sizeof(scene::kDeleteObjectEntry))){Log("JET profile mismatch: jets off");return false;}
         hooksOk=true;
         InstallJetProps();
         InstallBoosters();

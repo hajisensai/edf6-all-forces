@@ -34,6 +34,7 @@
 #include "preload_set.h"
 #include "body506.h"
 #include "memory.h"
+#include "scene_object.h"
 #include "online_authority.h"
 #include "pvp.h"
 #include "real_driver_native.h"
@@ -912,7 +913,6 @@ void __fastcall GaugeHook(void* hud,void* viewProj,void* owner,void* r9,void* fi
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 
-const unsigned char kDeleteSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x60,0x48};
 const unsigned char kPreloadSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
 const unsigned char kCreateObjectSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C,0x24,0xD9};
 const unsigned char kSetTeamSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x41};
@@ -1541,7 +1541,7 @@ bool InstallGauge() noexcept {
 bool InstallSub() noexcept {
     __try {
         if(!Body506Ok()){Log("SUB: no 506 physics hook (body506): carriers off");return false;}
-        spawnOk=Matches(kDelete,kDeleteSig,sizeof(kDeleteSig)) && Matches(kPreload,kPreloadSig,sizeof(kPreloadSig)) &&
+        spawnOk=Matches(kDelete,scene::kDeleteObjectEntry,sizeof(scene::kDeleteObjectEntry)) && Matches(kPreload,kPreloadSig,sizeof(kPreloadSig)) &&
                 Matches(kCreateObject,kCreateObjectSig,sizeof(kCreateObjectSig)) && Matches(kSetTeam,kSetTeamSig,sizeof(kSetTeamSig)) &&
                 Readable(image+kInitParamVtable,8) && BodyPartOk();   // going down without its body part crashes (jet.cpp)
         damageOk=Body506MessageOk() && DamageCallReaches();

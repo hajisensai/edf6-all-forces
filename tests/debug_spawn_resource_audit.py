@@ -49,7 +49,12 @@ def main() -> int:
     sigs = dict(re.findall(r'const unsigned char (k\w+)Sig\[\]=\{([^}]+)\}', source))
     addresses = dict((k, int(v, 16)) for k, v in re.findall(r'\b(k\w+)=(0x[0-9A-Fa-f]+)', source))
     addresses['kSetTeam'] = 0x54EE70   # seats.h SetObjectTeam
-    assert len(sigs) == 19, sorted(sigs)
+    assert len(sigs) == 18, sorted(sigs)
+    # Delete's entry is scene_object.h's shared kDeleteObjectEntry (the 15 bytes before ObjectUpdateMT's gate at 0x118A1BF).
+    scene = (ROOT / 'src/scene_object.h').read_text(encoding='utf-8')
+    entry = re.search(r'kDeleteObjectEntry\[\]=\{([^}]+)\}', scene)
+    assert entry and re.search(r'\{kDelete,scene::kDeleteObjectEntry,', source), 'debug_spawn.cpp no longer checks Delete by scene_object.h'
+    sigs['kDelete'] = entry.group(1)
     for name, text in sigs.items():
         data = bytes(int(x.strip(), 16) for x in text.split(','))
         assert pe.get_data(addresses[name], len(data)) == data, name

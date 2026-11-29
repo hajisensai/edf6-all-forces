@@ -200,7 +200,7 @@ void QueueAndBinaryAdmission(){
     char tiny[4]{};std::size_t used=77;CHECK(!extension.Capture(f.lease,tiny,sizeof(tiny),&used));CHECK(!used && Find(f.lease)->count==kQueued);
     CHECK(!RestoreTimeShipPodsNetwork(f.lease));CHECK(extension.Quiesce(f.lease));CHECK(!extension.Empty(f.lease));
     while(Find(f.lease)->count){auto packet=Take(f);CHECK(!packet.empty());}CHECK(extension.Empty(f.lease));CHECK(RestoreTimeShipPodsNetwork(f.lease));
-    admittedImage=nullptr;image[kSigs[0].rva]^=1;CHECK(!RegisterTimeShipPodsNetwork());image[kSigs[0].rva]^=1;CHECK(RegisterTimeShipPodsNetwork());
+    admittedImage=nullptr;image[kSigs[0].rva]^=1;CHECK(!RegisterTimeShipPodsNetwork());image[kSigs[0].rva]^=1;CHECK(RegisterTimeShipPodsNetwork());admittedImage=nullptr;image[scene::kDeleteObject+14]^=1;CHECK(!RegisterTimeShipPodsNetwork());image[scene::kDeleteObject+14]^=1;image[scene::kDeleteObject+15]=0xE9;CHECK(RegisterTimeShipPodsNetwork());
     hasRole=false;online=false;CHECK(!ExecuteTimeShipPodsNetworkCreate(f.lease,1,200));online=true;hasRole=true;
     Put<void*>(image,0x20B2AC8,nullptr);CHECK(!ExecuteTimeShipPodsNetworkCreate(f.lease,1,201));CHECK(creates==initial);Put<void*>(image,0x20B2AC8,image+0x2100000);
 }
@@ -316,7 +316,7 @@ void* TimeShipPodsNetTestFunction(unsigned rva) noexcept{
 }
 int main(){
     crew::image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x2200000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));if(!crew::image)return 2;
-    for(const auto& s:kSigs)std::memcpy(crew::image+s.rva,s.bytes,sizeof(s.bytes));Put<void*>(crew::image,0x20B2AC8,crew::image+0x2100000);
+    for(const auto& s:kSigs)std::memcpy(crew::image+s.rva,s.bytes,sizeof(s.bytes));std::memcpy(crew::image+crew::scene::kDeleteObject,crew::scene::kDeleteObjectEntry,sizeof(crew::scene::kDeleteObjectEntry));Put<void*>(crew::image,0x20B2AC8,crew::image+0x2100000);
     Admission();NativeIdsAndActualThrows();ExactScriptParametersAndRepeatedBirths();MutationFreeRejection();NativeFailureRollbackAndNoRetry();FullBirthPreflightAndRetainedRollback();CorruptTailDoesNotLeakProvenPrefix();NativeCallbackCannotDestroyPinnedRootEarly();NativeSingleDrop();AcceptedExitAndBackpressure();DropAllAfterSingleReleasedFirst();BoundAuthoritySurvivesStatusProbe();QueueAndBinaryAdmission();GuestIdentityAndAimGates();LateAcceptedBirthAndDropUseBoundRetainedRoot();LateAcceptedDropSurvivesRootDeath();AlreadyReleasedDelayedCapsuleIsReconciledBeforeDeath();PinnedCleanupRetainsReadonlyCounters();PvpPreflightAndBirthTransaction();
     hookPatch.site=image+0x1000;const unsigned char original[5]{0xE8,1,2,3,4},ours[5]{0xE8,5,6,7,8};
     std::memcpy(hookPatch.original,original,5);std::memcpy(hookPatch.patched,ours,5);std::memcpy(hookPatch.site,ours,5);hookPatch.owned=true;

@@ -62,6 +62,7 @@
 #include "rotor_clear.h"
 #include "layout.h"
 #include "memory.h"
+#include "scene_object.h"
 #include "online_authority.h"
 #include "support_aircraft.h"
 #include "npcai.h"
@@ -4272,7 +4273,7 @@ bool CheckHeliProfile() noexcept {
         Log("HELI stores weigh=%d (a stock helicopter's stores and pylons scale its lift and blend in its physics step)",
             InstallHeliWeight());
         // Called helis that left are deleted (HeliReap) with the game's Delete, as jet.cpp deletes its jets.
-        deleteOk=Matches(kDelete,kDeleteSig,sizeof(kDeleteSig));
+        deleteOk=Matches(kDelete,scene::kDeleteObjectEntry,sizeof(scene::kDeleteObjectEntry));
         if(!deleteOk)Log("HELI delete: profile mismatch (called helis that leave fly on away instead of being deleted)");
         // Avoidance has its own check: without it the helis still fly, just blind.
         rayOk=Readable(image+kHitVtbl,0x28) && At<const unsigned char*>(image,kHitVtbl)==image+kHitSlot0 &&
