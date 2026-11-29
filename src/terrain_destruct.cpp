@@ -42,6 +42,7 @@
 #include "hud.h"
 #include "heli.h"
 #include "online_authority.h"
+#include "room_pack.h"
 #include <Windows.h>
 #include <malloc.h>
 #include <algorithm>
@@ -863,7 +864,20 @@ GameEnv env;
 terraindig::net::Node node(env);
 ULONGLONG lastHashRound=0;
 
+// Online, this machine digs with its room only once the room's dig data check holds (room_pack.h
+// TerrainDestructRefusal: a guest whose host's dig data was not read or differs, or the room pack hooks not installed,
+// would dig other craters or ones nobody checked). Refused, nothing of the room's channel is taken, no join or round is
+// sent and the host digs nothing: this machine's pieces stay whole. The reason logged once per mission (and on change).
+const char* loggedRefusal=nullptr;
+bool RoomRefuses() noexcept {
+    const char* const why=plugin_net::Ready() ? roompack::TerrainDestructRefusal(OnlineHostOnly()) : nullptr;
+    if(why && why!=loggedRefusal)Log("TERRAINDIG off in this room: %s",why);
+    loggedRefusal=why;
+    return why!=nullptr;
+}
+
 bool Receive(std::uint32_t peer,const char*,const void* bytes,std::size_t size,std::uint64_t) noexcept {
+    if(RoomRefuses())return true;
     const terraindig::net::Stats before=node.Counts();
     node.Receive(peer,bytes,size);
     const terraindig::net::Stats& after=node.Counts();
@@ -871,10 +885,15 @@ bool Receive(std::uint32_t peer,const char*,const void* bytes,std::size_t size,s
         Log("TERRAINDIG hash round: %u placed pieces differ from the host's: their grids asked for",after.mismatches-before.mismatches);
     if(after.snapshots!=before.snapshots)Log("TERRAINDIG snapshot from the host taken (%u so far)",after.snapshots);
     if(after.requests!=before.requests)Log("TERRAINDIG peer %u asked for a piece's grid: sent (%u so far)",peer,after.requests);
+    if(after.early!=before.early)
+        Log("TERRAINDIG peer %u started its mission before this machine: its hello waits for this machine's next run",peer);
+    if(after.stale!=before.stale && logs++<kMostLogs)
+        Log("TERRAINDIG a message of the host's run this machine's last mission left: refused (%u so far)",after.stale);
     if(after.dropped!=before.dropped && logs++<kMostLogs)Log("TERRAINDIG peer %u: a message dropped (not its role's, or unreadable)",peer);
     return true;
 }
 void Joined(std::uint32_t peer) noexcept {
+    if(RoomRefuses())return;
     const terraindig::net::Stats before=node.Counts();
     node.Joined(peer);
     const terraindig::net::Stats& after=node.Counts();
@@ -989,7 +1008,8 @@ bool InstallArea() noexcept {
 }
 
 // The installed maps' dig data, one number: FNV-1a over every Mods\MAP\*.DESTRUCT's (upper-case name, header hash) in
-// name order (the hash covers the pieces, footprints, hardness and ground gaps: the underlay's too). 0: none installed.
+// name order (the hash covers the whole file but itself: the version, kind, flags, dig rectangle, pieces, footprints,
+// hardness and ground gaps, the underlay's too). 0: none installed.
 std::uint64_t ComputeFingerprint() noexcept {
     const std::wstring dir=GameDir()+L"\\Mods\\MAP\\";
     std::map<std::wstring,std::uint64_t> files;
@@ -1093,6 +1113,7 @@ void ResetTerrainDestruct() noexcept {
     node.Mission(plugin_net::NewOrigin());
     lastHashRound=GetTickCount64();
     logs=0;
+    loggedRefusal=nullptr;
 }
 
 void TerrainDestructTick() noexcept {
@@ -1110,7 +1131,9 @@ void TerrainDestructTick() noexcept {
     seen.erase(std::remove_if(seen.begin(),seen.end(),[now](const terraindig::Seen& s){ return s.frame+1<now; }),seen.end());
     ReleaseSRWLockExclusive(&heardLock);
     // The host digs what it heard (its ini on); a guest drops its own blasts (the host's events dig them everywhere).
-    if(OnlineHostOnly() && Cfg().terrainDestruction)HostBlasts(blasts);
+    // Online with the room's dig data check not holding, nothing digs and no round goes out (RoomRefuses).
+    const bool refused=RoomRefuses();
+    if(OnlineHostOnly() && Cfg().terrainDestruction && !refused)HostBlasts(blasts);
     AcquireSRWLockExclusive(&placeLock);
     BringAll();
     ReleaseSRWLockExclusive(&placeLock);
@@ -1119,7 +1142,7 @@ void TerrainDestructTick() noexcept {
     // first right after the mission's start, then every ini TerrainDestructHashSeconds (0: that first alone).
     const int period=Cfg().terrainDestructHashSeconds;
     const ULONGLONG ms=GetTickCount64();
-    if(node.RoundDue() || (period>0 && ms-lastHashRound>=static_cast<ULONGLONG>(period)*1000u)) {
+    if(!refused && (node.RoundDue() || (period>0 && ms-lastHashRound>=static_cast<ULONGLONG>(period)*1000u))) {
         lastHashRound=ms;
         const std::size_t rows=node.HashRound();
         if(rows && Cfg().debug)Log("TERRAINDIG hash round: %zu dug pieces sent",rows);

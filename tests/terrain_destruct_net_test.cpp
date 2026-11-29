@@ -4,7 +4,8 @@
 // host's grid bit for bit. Covered: the host's broadcast (and a guest's own order out of any arrival order), a joining
 // guest's catch-up (events or grid, whichever is fewer bytes; before its map loads or its piece is placed), the hash
 // round's repair of a guest that differs, a new mission's run, a restart of the same map (a guest whole again with
-// nothing dug in the new run, a guest that loads slower than the host, a guest that lost events), the roles (a guest
+// nothing dug in the new run, a guest that loads slower than the host, a guest that lost events, a guest that starts
+// before the host: the run it left refused, not dug back), the roles (a guest
 // never takes a guest's message, the host answers a piece's request once a round) and the wire's refusals.
 #include "terrain_destruct_net.h"
 
@@ -118,6 +119,7 @@ static void TestWire() {
           m.event.instance==2 && m.event.depth==0.25f);
     CHECK(!Decode(b.data(),b.size()-1,m));
     {Bytes c=b;c[4]=2;CHECK(!Decode(c.data(),c.size(),m));}            // TDIG v2
+    {Bytes c=b;c[4]=3;CHECK(!Decode(c.data(),c.size(),m));}            // TDIG v3 (its hello had no run left)
     {Bytes c=b;std::memset(c.data()+16,0,4);CHECK(!Decode(c.data(),c.size(),m));}   // no run
     {Bytes c=b;c[20]=9;CHECK(!Decode(c.data(),c.size(),m));}           // no such kind
     // hashes: split at kHashRows
@@ -131,9 +133,10 @@ static void TestWire() {
     const std::vector<Bytes> empty=EncodeHashes(k,{});
     CHECK(empty.size()==1 && Decode(empty[0].data(),empty[0].size(),m) && m.kind==Kind::hashes && m.hashes.empty() && m.key==k);
     {Bytes c=empty[0];c.resize(c.size()+kHashRow);CHECK(!Decode(c.data(),c.size(),m));}   // a row the count does not hold
-    const Bytes hello=EncodeHello(k);
-    CHECK(hello.size()==kHead && Decode(hello.data(),hello.size(),m) && m.kind==Kind::hello);
+    const Bytes hello=EncodeHello(k,0x4545u);
+    CHECK(hello.size()==kHelloMessage && Decode(hello.data(),hello.size(),m) && m.kind==Kind::hello && m.left==0x4545u);
     {Bytes c=hello;c.push_back(0);CHECK(!Decode(c.data(),c.size(),m));}
+    {Bytes c=hello;c.resize(kHead);CHECK(!Decode(c.data(),c.size(),m));}   // a v3 hello's size
     // a snapshot: parts, a bad depth refused, an empty grid one part
     Depths d;
     for(std::uint32_t i=0;i<300;++i)d[Key(static_cast<std::int32_t>(i%50),static_cast<std::int32_t>(i/50))]=0.01f*static_cast<float>(i%90+1);
@@ -341,6 +344,50 @@ static void TestRestartSameMap() {
     CHECK(a.node_.Counts().behind==2);
     Pump();
     CHECK(a.Hash(1)==host.Hash(1) && a.Hash(2)==host.Hash(2) && a.pieces[1].applied.seq==3 && a.pieces[2].applied.seq==1);
+
+    // 4. the guest starts before the host: the host is still in the last run (its pieces dug, still digging) when the
+    // guest's mission starts and says hello. Nothing of that run may reach the guest again: not the hello's answer,
+    // not the host's events in flight, not a join; the host's own mission start then brings the guest the new run.
+    const RunKey last=host.node_.Book().Of();
+    CHECK(!host.pieces[1].depths.empty() && !host.pieces[2].depths.empty());
+    a.node_.Mission(0x3333u);   // its ledger dropped, every piece whole, hello naming the run it left
+    CHECK(a.node_.Left()==last);
+    a.Tick();
+    CHECK(a.pieces[1].depths.empty() && a.pieces[2].depths.empty());
+    const std::uint32_t hellos=host.node_.Counts().hellos,joins=host.node_.Counts().joinEvents+host.node_.Counts().joinSnapshots;
+    Pump();                     // the hello: the guest left the host's run, so nothing is sent
+    CHECK(host.node_.Counts().hellos==hellos+1 && host.node_.Counts().early==1 && wires.empty());
+    CHECK(host.node_.Counts().joinEvents+host.node_.Counts().joinSnapshots==joins);
+    CHECK(a.pieces[1].depths.empty() && a.pieces[2].depths.empty());
+    CHECK(host.Boom(1,36,36,6,0.5f));   // the host still plays the last run: its event reaches the guest, refused
+    host.node_.HashRound();             // and so is its round
+    host.node_.Joined(a.id_);           // and a join (a guest's events of that run sent again whatever the reason)
+    CHECK(!wires.empty());
+    Pump();
+    CHECK(a.node_.Counts().stale>=3 && a.node_.Counts().behind==2);
+    CHECK(a.pieces[0].depths.empty() && a.pieces[1].depths.empty() && a.pieces[2].depths.empty());
+    CHECK(a.node_.Book().Of()!=last);
+    // the host's mission starts: its next run reaches the guest (the round first, then what it digs)
+    host.pieces[0]=Spot{};host.pieces[1]=Spot{};host.pieces[2]=Spot{};
+    host.node_.Mission(last.run);   // even a run number the same as its last: never the same run again
+    CHECK(host.node_.Book().Of()!=last && host.node_.Book().Of().run);
+    host.node_.HashRound();
+    Pump();
+    CHECK(a.node_.Book().Of()==host.node_.Book().Of());
+    CHECK(a.pieces[1].depths.empty() && a.pieces[2].depths.empty());
+    CHECK(host.Boom(2,50,50,6,0.4f));
+    Pump();
+    CHECK(a.Hash(2)==host.Hash(2) && a.pieces[2].applied.seq==1 && a.pieces[1].depths.empty());
+    // and the next retry with the guest slower again still takes the run it heard while loading (it is not the one left)
+    host.pieces[0]=Spot{};host.pieces[1]=Spot{};host.pieces[2]=Spot{};
+    host.node_.Mission(0x6666u);
+    host.node_.HashRound();
+    CHECK(host.Boom(0,30,30,6,0.4f));
+    Pump();
+    a.node_.Mission(0x4444u);
+    CHECK(a.node_.Left()!=host.node_.Book().Of());
+    Pump();
+    CHECK(a.Hash(0)==host.Hash(0) && a.pieces[0].applied.seq==1 && a.pieces[2].depths.empty());
 }
 
 int main() {

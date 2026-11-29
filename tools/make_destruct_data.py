@@ -26,7 +26,8 @@ archives; imported maps: Mods/MAP/<NAME>.MAPINFO.JSON beside them):
     dug at run time: the runtime needs the field).
 
 The data is a pure function of the installed map files, so every member of an online room with the same install holds
-the same bytes; the header's FNV-1a 64 of the payload lets the runtime compare it across members.
+the same bytes; the header's FNV-1a 64 of the whole file (every byte but the hash's own 8) lets the runtime compare it
+across members.
 
     python tools/make_destruct_data.py trial GAME OUTDIR [MAP ...]   read-only: build into OUTDIR, print time and size
     python tools/make_destruct_data.py install GAME | remove GAME
@@ -54,9 +55,10 @@ DATA = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.join(HERE, '..
 OVERRIDES = os.path.join(DATA, 'data', 'terrain_hardness.json')
 
 MAGIC = b'DSTR'
-VERSION = 2
+VERSION = 3                 # 3: the hash covers the whole file but itself (2: the payload alone)
 KIND_STOCK, KIND_MOD, KIND_IMPORTED = 0, 1, 2
 HEADER = 0x60
+HASH_AT = 0x10              # u64: FNV-1a 64 of [0, 0x10) + [0x18, end)
 PIECE = struct.Struct('<6I6f')                   # 0x30
 INST = struct.Struct('<2I12f2I')                 # 0x40
 LEAF = struct.Struct('<2I6f')                    # 0x20
@@ -450,11 +452,15 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
 
 # ------------------------------------------------------------------------------------------------ format
 
-def fnv1a64(b: bytes) -> int:
-    h = 0xCBF29CE484222325
+def fnv1a64(b: bytes, h: int = 0xCBF29CE484222325) -> int:
     for x in b:
         h = ((h ^ x) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
     return h
+
+
+def file_hash(data: bytes) -> int:
+    """The header's hash: every byte of the file but the hash's own (src/terrain_destruct_logic.h FileHash)."""
+    return fnv1a64(data[HASH_AT + 8:], fnv1a64(data[:HASH_AT]))
 
 
 def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, boxes: list) -> bytes:
@@ -493,11 +499,13 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
         body += blob
         body += b'\0' * (-len(body) % 4)
     counts = (len(order), len(winst), nleaf, len(boxes), nhard, len(strings), len(gaps) // 4)
-    head = struct.pack('<4sIIIQ4f', MAGIC, VERSION, kind, 0, fnv1a64(bytes(body)), *rect)
+    head = struct.pack('<4sIIIQ4f', MAGIC, VERSION, kind, 0, 0, *rect)
     for n, o in zip(counts, offs):
         head += struct.pack('<2I', n, o)
     head += b'\0' * (HEADER - len(head))
-    return head + bytes(body)
+    out = bytearray(head + bytes(body))
+    struct.pack_into('<Q', out, HASH_AT, file_hash(bytes(out)))
+    return bytes(out)
 
 
 def unpack(data: bytes) -> dict:
@@ -506,8 +514,8 @@ def unpack(data: bytes) -> dict:
     if magic != MAGIC or ver != VERSION:
         raise ValueError(f'not a DESTRUCT v{VERSION}')
     secs = [struct.unpack_from('<2I', data, 0x28 + 8 * j) for j in range(7)]
-    if fnv1a64(data[HEADER:]) != h:
-        raise ValueError('DESTRUCT payload hash mismatch')
+    if file_hash(data) != h:
+        raise ValueError('DESTRUCT hash mismatch')
 
     def rows(j: int, st: struct.Struct) -> list[tuple]:
         n, o = secs[j]

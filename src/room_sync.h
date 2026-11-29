@@ -34,7 +34,8 @@ int RoomSyncLines(SyncLine* out,int capacity) noexcept;
 // 准备 (docs/plan-2026-11-28-armory-redesign.md 阶段 5, the room board Room.dc.html): every guest says it is done
 // configuring; the host's start (RoomSyncAllowsStart) is held until every guest has (the host's own start is its
 // readiness). Published as EDF6X_VCRDY with the player's class on the next tick (room_sync_logic.h kKeyArmed); cleared
-// when the room is left (a mission starting too: the next room frame asks again).
+// when the room is left (a mission starting too: the next room frame asks again). A guest's 准备 is refused while the
+// host's terrain dig data is not read or is not this machine's (room_pack.h GuestTerrainArmable).
 void SetRoomArmed(bool armed) noexcept;
 bool RoomArmed() noexcept;
 void SetRoomClass(int cls) noexcept;   // the player's class as the members' list shows it (-1: not known)
