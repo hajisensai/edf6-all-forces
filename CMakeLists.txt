@@ -111,6 +111,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/jet_sortie.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/jet_lever_net.cpp)
 # The aura trucks (src/aura.cpp; the rules src/aura_logic.h, tests/aura_logic_test.cpp; docs/feature-aura-vehicles.md).
 target_sources(EDF6VehicleCrew PRIVATE src/aura.cpp)
+# Terrain destruction (src/terrain_destruct.cpp; the pure part src/terrain_destruct_logic.h, tests/terrain_destruct_test.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp)
 # The Proteus rework (its own line too).
 target_sources(EDF6VehicleCrew PRIVATE src/proteus.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/proteus_net.cpp)

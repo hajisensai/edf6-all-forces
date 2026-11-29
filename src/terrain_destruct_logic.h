@@ -378,23 +378,27 @@ inline bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vect
 }
 
 // ---------------------------------------------------------------------------------------------------- the events
-// A dig as the room shares it: which placed piece (its DESTRUCT instance), where (world), how big, in the host's order.
+// A dig as the room shares it: which placed piece (its DESTRUCT instance), where (world), how big, how deep at its
+// centre, in the host's order. The depth is the host's (CentreDepth with its ini and the ground's hardness there), so a
+// guest never computes it from ini values of its own: every machine digs the same.
 struct Event {
     std::uint32_t seq=0;         // the host's running number in this mission (applied in this order)
     std::uint32_t instance=0;    // DESTRUCT instance index
     float centre[3]={};          // world
     float radius=0.0f,damage=0.0f;
+    float depth=0.0f;            // m at the centre (CentreDepth), <= kMaxDepth
 };
-constexpr std::size_t kEventBytes=4+4+12+4+4;
+constexpr std::size_t kEventBytes=4+4+12+4+4+4;
 inline void PutEvent(const Event& e,unsigned char* out) noexcept {
     std::memcpy(out,&e.seq,4);std::memcpy(out+4,&e.instance,4);std::memcpy(out+8,e.centre,12);
-    std::memcpy(out+20,&e.radius,4);std::memcpy(out+24,&e.damage,4);
+    std::memcpy(out+20,&e.radius,4);std::memcpy(out+24,&e.damage,4);std::memcpy(out+28,&e.depth,4);
 }
 inline bool GetEvent(const unsigned char* in,std::size_t n,Event& e) noexcept {
     if(n<kEventBytes)return false;
     std::memcpy(&e.seq,in,4);std::memcpy(&e.instance,in+4,4);std::memcpy(e.centre,in+8,12);
-    std::memcpy(&e.radius,in+20,4);std::memcpy(&e.damage,in+24,4);
-    return std::isfinite(e.centre[0]+e.centre[1]+e.centre[2]+e.radius+e.damage) && e.radius>0.0f && e.radius<1000.0f;
+    std::memcpy(&e.radius,in+20,4);std::memcpy(&e.damage,in+24,4);std::memcpy(&e.depth,in+28,4);
+    return std::isfinite(e.centre[0]+e.centre[1]+e.centre[2]+e.radius+e.damage+e.depth) && e.radius>0.0f &&
+           e.radius<1000.0f && e.depth>0.0f && e.depth<=kMaxDepth && e.seq>0;
 }
 
 // Events in by any order, out in seq order with none twice and none skipped: the guest's side of the host's order.
