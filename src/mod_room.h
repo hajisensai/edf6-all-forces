@@ -145,8 +145,11 @@ namespace crew {
 //      EDF6VC_CALL_ARSENAL_BIRD: one lap round the mark, then away; its follow call retired), so every flown call after
 //      it has another catalog index, as in 33. A build of 37 replays the old ultimate timeline from the same ULTS message,
 //      flings the pulled out past the core on its own machine, and reads the catalog ids after the Arsenal Bird wrong.
+// 39 (2026-11-30): the walking mechs' jump (mech_jump.cpp): the stock A|B|L3 press patched out and the press sent as
+//      object kind 'MCJP' (tag 15) from the machine that presses to every copy. A build of 38 still jumps on B / L3 and
+//      never replays its copies' jumps, so a host's NPC walker jumps on the host alone.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=38;  // + ultimate without lasers, black hole pull, Arsenal Bird sortie
+constexpr std::int64_t kAllForcesRoomProtocol=39;  // + the walking mechs' jump (MCJP)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

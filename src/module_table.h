@@ -54,6 +54,7 @@
 #include "damagestats.h"
 #include "mapcmd.h"
 #include "proteus.h"
+#include "mech_jump.h"
 #include "npcai.h"
 #include "qmark.h"
 #include "infantryscope.h"
@@ -186,6 +187,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kSpotRay,"spot ray",kLoadOnly) \
     M(kStabilizer,"stabilizer",nullptr) \
     M(kProteus,"proteus",nullptr) \
+    M(kMechJump,"mech jump",nullptr) \
     M(kThermal,"thermal",nullptr) \
     M(kNativePad,"native pad",kLoadOnly) \
     M(kGpuFx,"gpufx",nullptr) \
@@ -427,6 +429,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kTurretCam,&Install<&InstallTurretCam>},    // the riding camera of a turret (decoupled from it, free look, the high view's placement)
     {IP::kFeatures,Id::kSpotRay,&Install<&InstallSpotRay>},        // the stock spot (Q): off for this machine's players (VanillaSpot=0), else along the drawn camera
     {IP::kFeatures,Id::kStabilizer,&Install<&InstallStabilizer>},  // the gun stabilizer, after the aim steps the turret camera chains (it runs from its hook)
+    {IP::kFeatures,Id::kMechJump,&Install<&InstallMechJump>},      // the walking mechs' jump: the plugin's press, NPC drivers, online (mech_jump.cpp)
     {IP::kFeatures,Id::kProteus,&Install<&InstallProteus>},        // the Proteus rework: its weapon mounts, shield barrier, piles and field
     {IP::kFeatures,Id::kThermal,&Install<&thermal::Install>},      // mesh heat/depth passes, inert in optical mode
     {IP::kFeatures,Id::kNativePad,&Install<&nativepad::Install>},  // the game's pad read: a plugin chord (on foot: the night vision's L3 + R3) kept from the game
@@ -615,6 +618,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kEmc,&Call<&ResetEmc>},
     {RP::kMissionState,Id::kSidecar,&Call<&ResetSidecars>},
     {RP::kMissionState,Id::kProteus,&Call<&ResetProteus>},
+    {RP::kMissionState,Id::kMechJump,&Call<&ResetMechJump>},
     {RP::kMissionState,Id::kAura,&Call<&ResetAura>},
     {RP::kMissionState,Id::kBigWorld,&Call<&ResetBigWorld>},
     {RP::kMissionState,Id::kTerrainShare,&Call<&ResetTerrainShare>},
@@ -692,6 +696,7 @@ constexpr VehicleEntry kVehicleSteps[]={
     {VP::kBeforeStockInput,Id::kEmplacement,&Vehicle<&EmplacementInput>,kNone},
     {VP::kAfterStockInput,Id::kJetSound,&TickInVehicle<&JetSoundTick>,kOff},   // once a frame, the plugin off too: it stops the sounds then
     {VP::kAfterStockInput,Id::kTurretCam,&Vehicle<&TurretCamFrame>,kOff},   // the plugin off too: it lets the camera go then
+    {VP::kAfterStockInput,Id::kMechJump,&Vehicle<&MechJumpFrame>,kNone},    // the walking mechs' presses to their copies (mech_jump.cpp)
     {VP::kAfterStockInput,Id::kProteus,&Vehicle<&ProteusFrame>,kOff},       // the plugin off too: a reworked Proteus gets its stock numbers back
     {VP::kAfterStockInput,Id::kHighCam,&Vehicle<&HighCamFrame>,kOff},       // the plugin off too: the high view goes then
     {VP::kSound,Id::kVehicleSound,&TraceSoundStep,kOff},

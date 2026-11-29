@@ -375,6 +375,9 @@
     float proteusFieldPower=25.0f;  // ...an Air Raider's calls charge this many points a second more
     float proteusPriority=0.3f;     // ...walking with the shield up: the allies weigh enemies near it or after it this share of their distance (1: off)
     float proteusPriorityRadius=100.0f; // ...within this of it (m)
+    int mechJumpKey=0x20;           // the walking mechs' jump (mech_jump.cpp, docs/mech-jump-re.md): its key (Space; a Windows virtual-key code, 0: none)
+    int mechJumpButton=0x01;        // ...and pad button (the seat's button bits: 0x01 A; 0 none)
+    bool npcMechJump=true;          // ...NPC drivers jump a ledge, a drop or an obstacle they are held up by (mech_jump_logic.h NpcStep)
     float viewDistance=-1.0f;       // the near camera's far clip, m (view.cpp; stock 1000; 0: as the mission has it; -1: unlimited)
     float bigWorld=0.0f;            // the physics world +-this many m instead of +-3000 (bigworld.cpp), from the game's start;
                                     // 0: stock. At 10000 parked vehicles fell through the ground (2026-10-04): an experiment
@@ -953,6 +956,9 @@
     n.proteusFieldPower=ReadFloat(L"ProteusFieldPower",n.proteusFieldPower);
     n.proteusPriority=ReadFloat(L"ProteusPriority",n.proteusPriority);
     n.proteusPriorityRadius=ReadFloat(L"ProteusPriorityRadius",n.proteusPriorityRadius);
+    n.mechJumpKey=ReadInt(L"MechJumpKey",static_cast<DWORD>(n.mechJumpKey));
+    n.mechJumpButton=ReadInt(L"MechJumpButton",static_cast<DWORD>(n.mechJumpButton));
+    n.npcMechJump=ReadBool(L"NpcMechJump",n.npcMechJump);
     n.viewDistance=ReadFloat(L"ViewDistance",n.viewDistance);
     n.bigWorld=ReadFloat(L"BigWorld",n.bigWorld);
     n.portedMissionsUnlocked=ReadBool(L"PortedMissionsUnlocked",n.portedMissionsUnlocked);
@@ -1381,6 +1387,8 @@
     Fix("ProteusFieldPower",n.proteusFieldPower,0.0f,10000.0f);
     Fix("ProteusPriority",n.proteusPriority,0.05f,1.0f);
     Fix("ProteusPriorityRadius",n.proteusPriorityRadius,0.0f,1000.0f);
+    n.mechJumpKey=static_cast<int>(FixInt("MechJumpKey",n.mechJumpKey,0,254));
+    n.mechJumpButton=static_cast<int>(FixInt("MechJumpButton",n.mechJumpButton,0,255));
     if(n.bigWorld!=0.0f)Fix("BigWorld",n.bigWorld,3000.0f,20000.0f);
     Fix("TerrainDestructScale",n.terrainDestructScale,0.0f,1.0f);
     Fix("TerrainDestructDamageRef",n.terrainDestructDamageRef,1.0f,1000000.0f);

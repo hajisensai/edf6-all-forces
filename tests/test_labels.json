@@ -5218,6 +5218,13 @@
    ],
    "scripts": []
   },
+  "mech_jump": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "mech_parts": {
    "labels": [
     "misc",
