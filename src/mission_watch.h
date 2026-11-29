@@ -9,6 +9,12 @@ namespace crew {
 // first such phase of the process only. The dump is written from inside the game and suspends its other threads while
 // it is taken, so it waits for a phase long past any slow machine's (a joiner's was killed after 80 s).
 void WatchMissionPhase(const char* phase) noexcept;
+// A phase running kMissionPhaseStackMs logs the game thread's stack (EDF+0x... return addresses), and again every
+// kMissionPhaseStackMs, kMissionStackSamples times at most: #385 saw a phase of tens of seconds on some re-entries of
+// one mission, with nothing in the log saying where the game thread was; the samples are that record.
+constexpr unsigned long long kMissionPhaseStackMs=5000;
+constexpr unsigned long long kMissionStackSamples=8;
+constexpr int kMissionStackFrames=24;
 constexpr unsigned long long kMissionPhaseStuckMs=15000;
 constexpr unsigned long long kMissionPhaseDumpMs=60000;
 }
