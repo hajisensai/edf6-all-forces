@@ -14,12 +14,12 @@ static int g_fail=0;
 static bool Near(float a,float b,float e=1e-4f){ return std::fabs(a-b)<=e; }
 
 // A DESTRUCT file as tools/make_destruct_data.py writes it: one piece "p" with two hardness rows, one instance,
-// one leaf, one footprint box, dig rectangle [-100, 100]^2.
+// one leaf, one footprint box, dig rectangle [-100, 100]^2, ground gap lists for compounds of 2 and 3 instances.
 static std::vector<unsigned char> MakeFile() {
     std::vector<unsigned char> f(kHeader,0);
     auto put=[&](const void* p,std::size_t n){ const auto* b=static_cast<const unsigned char*>(p); f.insert(f.end(),b,b+n); };
     auto pair=[&](std::size_t at,std::uint32_t count,std::uint32_t off){ std::memcpy(&f[at],&count,4); std::memcpy(&f[at+4],&off,4); };
-    Piece c{};c.nameOff=0;c.firstLeaf=0;c.leafCount=1;c.hardFirst=0;c.hardCount=2;
+    Piece c{};c.nameOff=0;c.firstLeaf=0;c.leafCount=1;c.hardFirst=0;c.hardCount=2;c.firstGap=0;
     Instance in{};in.piece=0;in.record=7;in.pos[0]=10.0f;
     Leaf l{};l.chunk=0;l.verts=3;
     Box b{};b.cx=50;b.cz=50;b.hx=5;b.hz=5;b.c=1;b.s=0;b.record=7;
@@ -31,11 +31,18 @@ static std::vector<unsigned char> MakeFile() {
     const std::uint32_t oBox=static_cast<std::uint32_t>(f.size());put(&b,sizeof b);
     const std::uint32_t oHard=static_cast<std::uint32_t>(f.size());put(&h0,sizeof h0);put(&h1,sizeof h1);
     const std::uint32_t oStr=static_cast<std::uint32_t>(f.size());put(names,sizeof names);
+    while(f.size()%4)f.push_back(0);
+    const float g2[2]={0.05f,0.4f},g3[3]={0.0f,0.1f,INFINITY};
+    std::vector<std::uint32_t> gw{2u,2u};
+    for(float g:g2){std::uint32_t w;std::memcpy(&w,&g,4);gw.push_back(w);}
+    gw.push_back(3u);
+    for(float g:g3){std::uint32_t w;std::memcpy(&w,&g,4);gw.push_back(w);}
+    const std::uint32_t oGap=static_cast<std::uint32_t>(f.size());put(gw.data(),gw.size()*4);
     std::memcpy(&f[0],kMagic,4);
     std::uint32_t v=kVersion;std::memcpy(&f[4],&v,4);
     const float dig[4]={-100,-100,100,100};std::memcpy(&f[0x18],dig,16);
     pair(0x28,1,oPiece);pair(0x30,1,oInst);pair(0x38,1,oLeaf);pair(0x40,1,oBox);pair(0x48,2,oHard);
-    pair(0x50,static_cast<std::uint32_t>(sizeof names),oStr);
+    pair(0x50,static_cast<std::uint32_t>(sizeof names),oStr);pair(0x58,static_cast<std::uint32_t>(gw.size()),oGap);
     const std::uint64_t hsh=Fnv1a64(f.data()+kHeader,f.size()-kHeader);std::memcpy(&f[0x10],&hsh,8);
     return f;
 }
@@ -47,18 +54,26 @@ static void TestParse() {
     CHECK(d.pieces.size()==1 && d.instances.size()==1 && d.leaves.size()==1 && d.boxes.size()==1 && d.hard.size()==2);
     CHECK(std::strcmp(PieceName(d,d.pieces[0]),"p")==0);
     CHECK(d.instances[0].record==7 && d.instances[0].pos[0]==10.0f);
-    // no-dig: outside the rectangle, inside the box
+    // no-dig: only outside the rectangle (the boundary ring); a footprint digs, as hardness 3
     CHECK(!NoDig(d,0,0));
     CHECK(NoDig(d,150,0));
-    CHECK(NoDig(d,52,48));
+    CHECK(!NoDig(d,52,48));
+    CHECK(HardFootprint(d,52,48));
+    CHECK(!HardFootprint(d,56,50));
     CHECK(!NoDig(d,56,50));
+    // ground gaps: by the compound's instance count; no list of that count / no such index / no such piece: +inf
+    CHECK(Near(GroundGap(d,0,2,0),0.05f));CHECK(Near(GroundGap(d,0,2,1),0.4f));
+    CHECK(Near(GroundGap(d,0,3,1),0.1f));CHECK(std::isinf(GroundGap(d,0,3,2)));
+    CHECK(std::isinf(GroundGap(d,0,4,0)));CHECK(std::isinf(GroundGap(d,0,2,2)));CHECK(std::isinf(GroundGap(d,1,2,0)));
+    CHECK(GroundGap(d,0,2,0)<=kGapMost && !(GroundGap(d,0,2,1)<=kGapMost));
     // hardness: rows, out of range = 3
     CHECK(Hardness(d,0,0)==0);CHECK(Hardness(d,0,1)==2);CHECK(Hardness(d,0,2)==3);CHECK(Hardness(d,5,0)==3);
     // damaged files
     {std::vector<unsigned char> g=f;g[kHeader+0x18]^=1;   /* a float of the piece box: only the hash sees it */CHECK(Parse(g.data(),g.size(),d)==Load::hash);}
     {std::vector<unsigned char> g=f;g[0]='X';CHECK(Parse(g.data(),g.size(),d)==Load::magic);}
-    {std::vector<unsigned char> g=f;g[4]=2;CHECK(Parse(g.data(),g.size(),d)==Load::version);}
+    {std::vector<unsigned char> g=f;g[4]=1;CHECK(Parse(g.data(),g.size(),d)==Load::version);}
     {std::vector<unsigned char> g=f;std::uint32_t big=1000;std::memcpy(&g[0x48],&big,4);CHECK(Parse(g.data(),g.size(),d)==Load::range);}
+    {std::vector<unsigned char> g=f;std::uint32_t one=1;std::memcpy(&g[0x58],&one,4);CHECK(Parse(g.data(),g.size(),d)==Load::range);}   // a gap list cut short
     CHECK(Parse(f.data(),0x20,d)==Load::size);
     // an all-zero dig rectangle keeps everything
     {std::vector<unsigned char> g=f;std::memset(&g[0x18],0,16);Destruct e;CHECK(Parse(g.data(),g.size(),e)==Load::ok);CHECK(NoDig(e,0,0));}

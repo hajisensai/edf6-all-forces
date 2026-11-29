@@ -9,13 +9,21 @@ archives; imported maps: Mods/MAP/<NAME>.MAPINFO.JSON beside them):
     colour of that slice of the map's colour array (<map>_color.dds in <MAP>.RAB): grey/white and bright = rock /
     concrete 3, brown/yellow = soil / sand 1, green = grass 1, else 2; data/terrain_hardness.json "MAPNAME.slice"
     overrides it. Imported maps: the MAPINFO layer's hardness for that slice;
-  - the no-dig mask as oriented rectangles in xz (a polygon list: always far smaller than a 0.5 m grid over a map):
-    every placed object whose category is not a destructible prop (types 2 trees, 4 poles, 5 guardrails, 6 small
+  - the hard footprints as oriented rectangles in xz (a polygon list: always far smaller than a 0.5 m grid over a map):
+    the ground under them digs as hardness 3 (the hardest: a building's base can be blown open, slowly). Every placed
+    object whose category is not a destructible prop (types 2 trees, 4 poles, 5 guardrails, 6 small
     objects, 8 screens), at least MIN_HEIGHT tall and not a small object (footprint < SMALL_AREA and lower than
     SMALL_HEIGHT: cars, crates), its model's AABB (mapo part models, else the def's own mdb in the map RAB) projected
     to xz and grown by GROW metres; tilted records get a conservative square of the AABB's radius; only rectangles that
-    touch the dig area are kept. The map boundary ring is the dig rectangle: the union of the pieces' world xz AABBs
-    shrunk by RING metres.
+    touch the dig area are kept. The only no-dig area is the map boundary ring: outside the dig rectangle, the union of
+    the pieces' world xz AABBs shrunk by RING metres;
+  - per terrain piece, the ground gap of every instance of its ground compound shapes (the collision mesh parts a
+    crater hands over to the underlay height field, src/terrain_destruct.cpp DisableGroundOver): the most any vertex
+    or triangle centre of the instance lies above the underlay field under it (the lower of the field's two folds of
+    the quad there), in metres; +inf when part of it is off the field. Turning an instance off hands its whole area to the field,
+    so the runtime only does that for instances that lie on the field (gap <= GAP_MOST). Only an underlaid MAD
+    (pylib/map_underlay.py, ini MapUnderlay at install time) has a field: without one there are no gaps (and nothing is
+    dug at run time: the runtime needs the field).
 
 The data is a pure function of the installed map files, so every member of an online room with the same install holds
 the same bytes; the header's FNV-1a 64 of the payload lets the runtime compare it across members.
@@ -46,7 +54,7 @@ DATA = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.join(HERE, '..
 OVERRIDES = os.path.join(DATA, 'data', 'terrain_hardness.json')
 
 MAGIC = b'DSTR'
-VERSION = 1
+VERSION = 2
 KIND_STOCK, KIND_MOD, KIND_IMPORTED = 0, 1, 2
 HEADER = 0x60
 PIECE = struct.Struct('<6I6f')                   # 0x30
@@ -54,11 +62,13 @@ INST = struct.Struct('<2I12f2I')                 # 0x40
 LEAF = struct.Struct('<2I6f')                    # 0x20
 BOX = struct.Struct('<6fIHH')                    # 0x20
 HARD = struct.Struct('<HBB')                     # 4
+NO_GAPS = 0xFFFFFFFF                             # Piece +0x14: no ground gap list
+GAP_MOST = 0.15                                  # m: the runtime's limit (src/terrain_destruct.cpp kGapMost)
 SRC_AUTO, SRC_OVERRIDE, SRC_MAPINFO = 0, 1, 2
 BOX_YAW, BOX_TILTED = 0, 1
 PIECE_FLAG_TILTED = 1
 
-PROPS = frozenset({2, 4, 5, 6, 8})   # mapb def categories that are destructible props: never a no-dig footprint
+PROPS = frozenset({2, 4, 5, 6, 8})   # mapb def categories that are destructible props: never a hard footprint
 RING = 10.0
 GROW = 1.0
 MIN_HEIGHT = 1.0
@@ -145,6 +155,7 @@ class Piece:
     lo: tuple
     hi: tuple
     hard: list[tuple[int, int, int]] = field(default_factory=list)   # (slice, hardness, source)
+    gaps: list[list[float]] = field(default_factory=list)            # per ground compound instance count: gaps
 
 
 def fmb_piece(name: str, data: bytes) -> Piece:
@@ -302,6 +313,7 @@ class Report:
     instances: int = 0
     leaves: int = 0
     boxes: int = 0
+    gap_lists: int = 0
     unresolved: int = 0
     too_big: int = 0
     size: int = 0
@@ -384,7 +396,15 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
             rect = [0.0, 0.0, 0.0, 0.0]
     else:
         rect = [0.0, 0.0, 0.0, 0.0]
-    # no-dig footprints
+    # ground gaps (the installed MAD: Mods/MAP's, underlaid at install time, wins over the archive's)
+    mad = read(f'{name}.MAD') if pieces else None
+    if mad is not None:
+        for stem, lists in ground_gaps(mad, set(pieces)).items():
+            pieces[stem].gaps = lists
+            rep.gap_lists += len(lists)
+    elif pieces:
+        rep.notes.append(f'{name}.MAD is missing: no ground gaps (nothing is dug on this map at run time)')
+    # hard footprints
     boxes = []
     if winst and rect[2] > rect[0]:
         rab_by = {f.name.lower(): f for f in rab.files}
@@ -441,13 +461,19 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
     order = sorted(pieces)
     index = {s: n for n, s in enumerate(order)}
     strings = bytearray()
-    prec, leaves, hard = bytearray(), bytearray(), bytearray()
+    prec, leaves, hard, gaps = bytearray(), bytearray(), bytearray(), bytearray()
     nleaf = nhard = 0
     for s in order:
         p = pieces[s]
         name_off = len(strings)
         strings += s.encode('ascii') + b'\0'
-        prec += PIECE.pack(name_off, nleaf, len(p.leaves), nhard, len(p.hard), 0, *p.lo, *p.hi)
+        first_gap = NO_GAPS
+        if p.gaps:
+            first_gap = len(gaps) // 4
+            gaps += struct.pack('<I', len(p.gaps))
+            for g in p.gaps:
+                gaps += struct.pack('<I%df' % len(g), len(g), *g)
+        prec += PIECE.pack(name_off, nleaf, len(p.leaves), nhard, len(p.hard), first_gap, *p.lo, *p.hi)
         for ci, nv, mn, mx in p.leaves:
             leaves += LEAF.pack(ci, nv, *mn, *mx)
         for sl, h, src in p.hard:
@@ -462,11 +488,11 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
         box += BOX.pack(cx, cz, hx, hz, c, s, rec, cat, bk)
     body = bytearray()
     offs = []
-    for blob in (prec, inst, leaves, box, hard, strings):
+    for blob in (prec, inst, leaves, box, hard, strings, gaps):
         offs.append(HEADER + len(body))
         body += blob
         body += b'\0' * (-len(body) % 4)
-    counts = (len(order), len(winst), nleaf, len(boxes), nhard, len(strings))
+    counts = (len(order), len(winst), nleaf, len(boxes), nhard, len(strings), len(gaps) // 4)
     head = struct.pack('<4sIIIQ4f', MAGIC, VERSION, kind, 0, fnv1a64(bytes(body)), *rect)
     for n, o in zip(counts, offs):
         head += struct.pack('<2I', n, o)
@@ -478,8 +504,8 @@ def unpack(data: bytes) -> dict:
     """The DESTRUCT bytes read back (for tests and the C++ reader's reference)."""
     magic, ver, kind, flags, h, *rect = struct.unpack_from('<4sIIIQ4f', data, 0)
     if magic != MAGIC or ver != VERSION:
-        raise ValueError('not a DESTRUCT v1')
-    secs = [struct.unpack_from('<2I', data, 0x28 + 8 * j) for j in range(6)]
+        raise ValueError(f'not a DESTRUCT v{VERSION}')
+    secs = [struct.unpack_from('<2I', data, 0x28 + 8 * j) for j in range(7)]
     if fnv1a64(data[HEADER:]) != h:
         raise ValueError('DESTRUCT payload hash mismatch')
 
@@ -488,11 +514,20 @@ def unpack(data: bytes) -> dict:
         return [st.unpack_from(data, o + st.size * k) for k in range(n)]
     sn, so = secs[5]
     strings = data[so:so + sn]
+    gn, go = secs[6]
+    words = data[go:go + 4 * gn]
     pieces = []
     for r in rows(0, PIECE):
         end = strings.index(b'\0', r[0])
+        lists: list[list[float]] = []
+        if r[5] != NO_GAPS:
+            at = 4 * r[5]
+            for _ in range(struct.unpack_from('<I', words, at)[0]):
+                n = struct.unpack_from('<I', words, at + 4)[0]
+                lists.append(list(struct.unpack_from('<%df' % n, words, at + 8)))
+                at += 4 + 4 * n
         pieces.append({'name': strings[r[0]:end].decode('ascii'), 'first_leaf': r[1], 'leaf_count': r[2],
-                       'hard_first': r[3], 'hard_count': r[4], 'min': r[6:9], 'max': r[9:12]})
+                       'hard_first': r[3], 'hard_count': r[4], 'min': r[6:9], 'max': r[9:12], 'gaps': lists})
     return {'kind': kind, 'flags': flags, 'hash': h, 'rect': tuple(rect), 'pieces': pieces,
             'instances': [{'piece': r[0], 'record': r[1], 'pos': r[2:5], 'rot': r[5:8], 'min': r[8:11],
                            'max': r[11:14], 'flags': r[14]} for r in rows(1, INST)],
@@ -503,16 +538,102 @@ def unpack(data: bytes) -> dict:
 
 
 def no_dig(d: dict, x: float, z: float) -> bool:
-    """The runtime's test: outside the dig rectangle (the boundary ring) or inside a footprint."""
+    """The runtime's test: outside the dig rectangle (the boundary ring). Footprints dig (hard_footprint)."""
     r = d['rect']
-    if not (r[0] <= x <= r[2] and r[1] <= z <= r[3]):
-        return True
+    return not (r[0] <= x <= r[2] and r[1] <= z <= r[3])
+
+
+def hard_footprint(d: dict, x: float, z: float) -> bool:
+    """The runtime's test: world (x, z) in a footprint: the ground there digs as hardness 3."""
     for b in d['boxes']:
         dx, dz = x - b['c'][0], z - b['c'][1]
         c, s = b['cs']
         if abs(dx * c - dz * s) <= b['h'][0] and abs(dx * s + dz * c) <= b['h'][1]:
             return True
     return False
+
+
+# ------------------------------------------------------------------------------------------------ ground gaps
+
+def field_under(xz, x0: float, z0: float, sx: float, sz: float, h):  # noqa: ANN001, ANN201
+    """The underlay field under model-space points (n, 2): the lower of the quad's two folds (the run time cuts a quad
+    along either diagonal: the field there is no lower than this); -inf off the field."""
+    import numpy as np
+    rx, rz = h.shape
+    u = (xz[:, 0] - x0) / sx
+    v = (xz[:, 1] - z0) / sz
+    off = ~np.isfinite(u + v) | (u < -1e-6) | (v < -1e-6) | (u > rx - 1 + 1e-6) | (v > rz - 1 + 1e-6)
+    i = np.clip(np.floor(np.nan_to_num(u)), 0, max(rx - 2, 0)).astype(np.int64)
+    j = np.clip(np.floor(np.nan_to_num(v)), 0, max(rz - 2, 0)).astype(np.int64)
+    i1, j1 = np.minimum(i + 1, rx - 1), np.minimum(j + 1, rz - 1)
+    a = np.clip(np.nan_to_num(u) - i, 0.0, 1.0)
+    b = np.clip(np.nan_to_num(v) - j, 0.0, 1.0)
+    h00, h10, h01, h11 = h[i, j], h[i1, j], h[i, j1], h[i1, j1]
+    # fold along (0,0)-(1,1)
+    f1 = np.where(a >= b, h00 + a * (h10 - h00) + b * (h11 - h10), h00 + b * (h01 - h00) + a * (h11 - h01))
+    # fold along (1,0)-(0,1)
+    f2 = np.where(a + b <= 1.0, h00 + a * (h10 - h00) + b * (h01 - h00),
+                  h11 + (1.0 - a) * (h01 - h11) + (1.0 - b) * (h10 - h11))
+    return np.where(off, -np.inf, np.minimum(f1, f2))
+
+
+def instance_gap(tri, x0: float, z0: float, sx: float, sz: float, h) -> float:  # noqa: ANN001
+    """The most a mesh instance's triangles (n, 3, 3, model space) lie over the field: their vertices and centres
+    against field_under; 0 for an empty instance, +inf when part of it is off the field."""
+    import numpy as np
+    if not len(tri):
+        return 0.0
+    pts = np.concatenate([tri.reshape(-1, 3), tri.mean(1)])
+    return float(np.max(pts[:, 1] - field_under(pts[:, [0, 2]], x0, z0, sx, sz, h)))
+
+
+def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
+    """Per terrain piece (model) of an underlaid MAD: per instance count of its ground compound shapes (ascending), the
+    gap of every instance (instance_gap); compounds of one count merged by their worst gap per index (the runtime
+    tells a compound by its instance count). A MAD without underlay: {}."""
+    import numpy as np
+    import bigmap
+    import hkfile
+    import hkheightfield
+    import map_underlay
+    hkt = bigmap.Marc.parse(mad).get('collision.hkt')
+    fields: dict[str, tuple] = {}
+    for b in hkfile.Physics(hkfile.read(hkt)).bodies():
+        if map_underlay.TAG not in b.name or b.shape is None:
+            continue
+        r = hkheightfield.read(b.shape)
+        fields[b.name.split('.', 1)[0].lower()] = (b.position[0], b.position[2], r.sx, r.sz, r.h)
+    if not fields:
+        return {}
+    shapes = map_underlay.Shapes(hkt)
+    t = shapes.tag
+    out: dict[str, dict[int, list[float]]] = {}
+    for name, item, pos, rot in shapes.bodies:
+        model = name.split('.', 1)[0].lower()
+        if model not in terrain or model not in fields or map_underlay.TAG in name or not item:
+            continue
+        ty, at, _ = t.item(item)
+        if ty != 'hknpCompoundShape':
+            continue
+        _, iat, n = t.item(t.u32(at + t.offset('hknpCompoundShape', 'instances')))
+        moved = any(abs(v) > 1e-6 for v in pos) or abs(abs(rot[3]) - 1) > 1e-6
+        gaps = []
+        for k in range(n):
+            ia = iat + k * shapes.inst
+            sh = t.u32(ia + shapes.io['shape'])
+            tri = shapes.shape(sh)[0] if sh else np.zeros((0, 3, 3))
+            if len(tri):
+                q = struct.unpack_from('<4f', shapes.buf, ia + shapes.io['rotation'])
+                tr = np.array(struct.unpack_from('<3f', shapes.buf, ia + shapes.io['translation']))
+                sc = np.array(struct.unpack_from('<3f', shapes.buf, ia + shapes.io['scale']))
+                tri = (tri * sc) @ map_underlay._quat_mat(q).T + tr
+                if moved:
+                    tri = tri @ map_underlay._quat_mat(rot).T + np.array(pos)
+            gaps.append(instance_gap(tri, *fields[model]))
+        lists = out.setdefault(model, {})
+        old = lists.get(n)
+        lists[n] = gaps if old is None else [max(a, b) for a, b in zip(old, gaps)]
+    return {m: [lists[c] for c in sorted(lists)] for m, lists in out.items()}
 
 
 # ------------------------------------------------------------------------------------------------ every map

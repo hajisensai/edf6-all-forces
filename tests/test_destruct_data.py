@@ -157,24 +157,57 @@ class DestructData(unittest.TestCase):
         self.assertEqual([(h['hardness'], h['source']) for h in ov['hardness']], [(3, dd.SRC_AUTO), (3, dd.SRC_OVERRIDE)])
         self.assertEqual([(h['hardness'], h['source']) for h in mi['hardness']], [(0, dd.SRC_MAPINFO), (2, dd.SRC_MAPINFO)])
 
-    def test_no_dig(self) -> None:
+    def test_no_dig_and_hard_footprints(self) -> None:
         d = self.d
         self.assertEqual(d['rect'], (10.0, 10.0, 190.0, 190.0))
         self.assertEqual(sorted(b['record'] for b in d['boxes']), [1, 7])
         house = next(b for b in d['boxes'] if b['record'] == 1)
         self.assertEqual((house['h'], house['category'], house['kind']), ((11.0, 6.0), 1, dd.BOX_YAW))
         self.assertAlmostEqual(house['cs'][0], math.cos(math.radians(30)), places=6)
-        self.assertTrue(dd.no_dig(d, 50, 50))
+        # a building's base digs (as hardness 3): only the boundary ring is no-dig
+        self.assertFalse(dd.no_dig(d, 50, 50))
+        self.assertTrue(dd.hard_footprint(d, 50, 50))
         # 10.5 m along the house's local +x: world (c*u, -s*u)
         c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
-        self.assertTrue(dd.no_dig(d, 50 + c * 10.5, 50 - s * 10.5))
-        self.assertFalse(dd.no_dig(d, 50 + c * 11.5, 50 - s * 11.5))
-        self.assertFalse(dd.no_dig(d, 60, 60 + 8))     # the tree is no footprint
-        self.assertFalse(dd.no_dig(d, 100, 100))       # flat tile
-        self.assertTrue(dd.no_dig(d, 5, 100))          # boundary ring
+        self.assertTrue(dd.hard_footprint(d, 50 + c * 10.5, 50 - s * 10.5))
+        self.assertFalse(dd.hard_footprint(d, 50 + c * 11.5, 50 - s * 11.5))
+        self.assertFalse(dd.hard_footprint(d, 60, 60 + 8))     # the tree is no footprint
+        self.assertFalse(dd.hard_footprint(d, 100, 100))       # flat tile
+        self.assertFalse(dd.no_dig(d, 100, 100))
+        self.assertTrue(dd.no_dig(d, 5, 100))                  # boundary ring
         tilted = next(b for b in d['boxes'] if b['record'] == 7)
         self.assertEqual(tilted['kind'], dd.BOX_TILTED)
         self.assertGreaterEqual(tilted['h'][0], math.dist(*MODELS[b'HOUSE']) / 2 + 1.0 - 1e-4)
+
+    def test_ground_gaps_written(self) -> None:
+        # no MAD in the fixture: no gap lists, said in the notes
+        self.assertEqual(self.d['pieces'][0]['gaps'], [])
+        self.assertTrue(any('MAD is missing' in n for n in self.rep.notes))
+        files = dict(self.files, **{f'{NAME}.MAD': b'mad'})
+        lists = [[0.05, 0.5], [0.0, 0.1, math.inf]]
+        with mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
+                mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'tp_ground': lists}):
+            data, rep = dd.build(NAME, lambda n: files.get(n.upper()), dd.KIND_MOD, {})
+        got = dd.unpack(data)['pieces'][0]['gaps']
+        self.assertEqual(rep.gap_lists, 2)
+        self.assertEqual([len(g) for g in got], [2, 3])
+        self.assertAlmostEqual(got[0][0], 0.05, places=6)
+        self.assertTrue(math.isinf(got[1][2]))
+        self.assertNotEqual(data[0x10:0x18], self.data[0x10:0x18])   # the hash covers them
+
+    def test_instance_gap(self) -> None:
+        import numpy as np
+        h = np.zeros((5, 5))          # field at 0 over x, z in [0, 4] (spacing 1, origin 0)
+        h[2, 2] = -0.5                # one low sample: the quads around it dip to it (the lower fold)
+        on = np.array([[[0.5, 0.05, 0.5], [1.5, 0.05, 0.5], [0.5, 0.05, 1.5]]])
+        self.assertAlmostEqual(dd.instance_gap(on, 0.0, 0.0, 1.0, 1.0, h), 0.05)
+        near_low = np.array([[[1.5, 0.05, 1.5], [1.8, 0.05, 1.5], [1.5, 0.05, 1.8]]])
+        self.assertAlmostEqual(dd.instance_gap(near_low, 0.0, 0.0, 1.0, 1.0, h), 0.35)   # the centre (1.6, 1.6), lower fold
+        bridge = on + np.array([0.0, 6.0, 0.0])
+        self.assertGreater(dd.instance_gap(bridge, 0.0, 0.0, 1.0, 1.0, h), dd.GAP_MOST)
+        off = on + np.array([10.0, 0.0, 0.0])
+        self.assertTrue(math.isinf(dd.instance_gap(off, 0.0, 0.0, 1.0, 1.0, h)))
+        self.assertEqual(dd.instance_gap(np.zeros((0, 3, 3)), 0.0, 0.0, 1.0, 1.0, h), 0.0)
 
     def test_hash_and_determinism(self) -> None:
         with mock.patch.object(dd, 'mdb_aabb', fake_aabb):

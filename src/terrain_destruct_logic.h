@@ -3,8 +3,10 @@
 // installed FMB / DESTRUCT / collision, the same bytes on every member of a room) and of the dig events in their order,
 // so a room that applies the same events in the same order gets the same ground on every machine.
 //  - DESTRUCT (docs/destruct-format.md, tools/make_destruct_data.py): Parse checks magic / version / every section's
-//    bounds / the FNV-1a 64 of [0x60, end); NoDig: outside the dig rectangle or inside any footprint box; Hardness:
-//    0..3 of a piece's layer (out of range: 3, the hardest).
+//    bounds / the FNV-1a 64 of [0x60, end); NoDig: outside the dig rectangle (the boundary ring, nothing else);
+//    HardFootprint: inside a building's footprint box (it digs as hardness 3); Hardness: 0..3 of a piece's layer (out
+//    of range: 3, the hardest); GroundGap: how far one instance of a piece's ground compound lies over the underlay
+//    field (+inf: unknown), the runtime hands an instance to the field only when it lies on it (kGapMost).
 //  - A blast (Blast, in the piece's model space) digs CentreDepth = scale x radius x min(1, damage / damageRef) /
 //    (1 + hardness) at its centre, Falloff((distance from the centre to the ground point) / radius) around it; each
 //    grid point's total is capped at kMaxDepth (1 m) and a no-dig point never moves (Dig).
@@ -29,9 +31,9 @@ constexpr std::uint32_t kMaxVertices=65535;   // u16 indices: a leaf's vertex bu
 
 // ---------------------------------------------------------------------------------------------------- DESTRUCT
 constexpr char kMagic[4]={'D','S','T','R'};
-constexpr std::uint32_t kVersion=1;
+constexpr std::uint32_t kVersion=2;
 constexpr std::size_t kHeader=0x60;
-struct Piece { std::uint32_t nameOff,firstLeaf,leafCount,hardFirst,hardCount,zero; float lo[3],hi[3]; };
+struct Piece { std::uint32_t nameOff,firstLeaf,leafCount,hardFirst,hardCount,firstGap; float lo[3],hi[3]; };
 struct Instance { std::uint32_t piece,record; float pos[3],rot[3],wlo[3],whi[3]; std::uint32_t flags,zero; };
 struct Leaf { std::uint32_t chunk,verts; float lo[3],hi[3]; };
 struct Box { float cx,cz,hx,hz,c,s; std::uint32_t record; std::uint16_t category,kind; };
@@ -39,6 +41,8 @@ struct Hard { std::uint16_t slice; std::uint8_t hardness,source; };
 static_assert(sizeof(Piece)==0x30 && sizeof(Instance)==0x40 && sizeof(Leaf)==0x20 && sizeof(Box)==0x20 && sizeof(Hard)==4,
               "DESTRUCT records");
 constexpr std::uint32_t kInstanceTilted=1;   // Instance::flags bit 0: x / z tilt (its world box is a bounding sphere's)
+constexpr std::uint32_t kNoGaps=0xFFFFFFFFu;  // Piece::firstGap: the piece has no ground gap list
+constexpr float kGapMost=0.15f;   // m an instance of the ground compound may lie over the field and still be turned off
 
 struct Destruct {
     std::uint64_t hash=0;
@@ -50,6 +54,7 @@ struct Destruct {
     std::vector<Box> boxes;
     std::vector<Hard> hard;
     std::vector<char> strings;
+    std::vector<std::uint32_t> gaps;   // per piece at firstGap: lists; list: count, then count f32 bit patterns
 };
 enum class Load : std::uint8_t { ok, size, magic, version, range, hash };
 inline const char* LoadName(Load l) noexcept {
@@ -86,11 +91,21 @@ inline Load Parse(const unsigned char* p,std::size_t n,Destruct& out) {
     std::memcpy(&out.hash,p+0x10,8);
     std::memcpy(out.dig,p+0x18,16);
     if(!Section(p,n,0x28,out.pieces) || !Section(p,n,0x30,out.instances) || !Section(p,n,0x38,out.leaves) ||
-       !Section(p,n,0x40,out.boxes) || !Section(p,n,0x48,out.hard) || !Section(p,n,0x50,out.strings))
+       !Section(p,n,0x40,out.boxes) || !Section(p,n,0x48,out.hard) || !Section(p,n,0x50,out.strings) ||
+       !Section(p,n,0x58,out.gaps))
         return Load::range;
-    for(const Piece& c:out.pieces)
+    for(const Piece& c:out.pieces) {
         if(c.nameOff>=out.strings.size() || static_cast<std::uint64_t>(c.firstLeaf)+c.leafCount>out.leaves.size() ||
            static_cast<std::uint64_t>(c.hardFirst)+c.hardCount>out.hard.size())return Load::range;
+        if(c.firstGap==kNoGaps)continue;
+        if(c.firstGap>=out.gaps.size())return Load::range;
+        std::uint64_t at=static_cast<std::uint64_t>(c.firstGap)+1;
+        for(std::uint32_t k=0;k<out.gaps[c.firstGap];++k) {
+            if(at>=out.gaps.size())return Load::range;
+            at+=1+static_cast<std::uint64_t>(out.gaps[at]);
+            if(at>out.gaps.size())return Load::range;
+        }
+    }
     for(const Instance& i:out.instances)if(i.piece>=out.pieces.size())return Load::range;
     if(Fnv1a64(p+kHeader,n-kHeader)!=out.hash)return Load::hash;
     return Load::ok;
@@ -108,12 +123,33 @@ inline bool InBox(const Box& b,float x,float z) noexcept {
     const float u=dx*b.c-dz*b.s,v=dx*b.s+dz*b.c;
     return std::fabs(u)<=b.hx && std::fabs(v)<=b.hz;
 }
-// World (x, z) that must not be dug: outside the dig rectangle (an all-zero one keeps the whole map) or in a footprint.
+// World (x, z) that must not be dug: outside the dig rectangle, the map's boundary ring (an all-zero one keeps the
+// whole map). A building's footprint digs (HardFootprint).
 inline bool NoDig(const Destruct& d,float x,float z) noexcept {
     if(!(d.dig[2]>d.dig[0]) || !(d.dig[3]>d.dig[1]))return true;
-    if(!(x>=d.dig[0] && x<=d.dig[2] && z>=d.dig[1] && z<=d.dig[3]))return true;
+    return !(x>=d.dig[0] && x<=d.dig[2] && z>=d.dig[1] && z<=d.dig[3]);
+}
+// World (x, z) under a building's footprint: the ground there digs as hardness 3 whatever its layer.
+inline bool HardFootprint(const Destruct& d,float x,float z) noexcept {
     for(const Box& b:d.boxes)if(InBox(b,x,z))return true;
     return false;
+}
+// The gap (m) instance `index` of the piece's ground compound of `count` instances lies over the underlay field;
+// +inf when the data has no such compound (no list of that count) or no such index.
+inline float GroundGap(const Destruct& d,std::uint32_t piece,std::uint32_t count,std::uint32_t index) noexcept {
+    if(piece>=d.pieces.size() || d.pieces[piece].firstGap==kNoGaps)return INFINITY;
+    std::size_t at=d.pieces[piece].firstGap;
+    const std::uint32_t lists=d.gaps[at++];
+    for(std::uint32_t k=0;k<lists;++k) {
+        const std::uint32_t n=d.gaps[at];
+        if(n==count) {
+            if(index>=n)return INFINITY;
+            float g;std::memcpy(&g,&d.gaps[at+1+index],4);
+            return g;
+        }
+        at+=1+static_cast<std::size_t>(n);
+    }
+    return INFINITY;
 }
 // 0..3 of the piece's FMB layer `layer` (its index in the FMB's layer table); 3 for anything out of range.
 inline int Hardness(const Destruct& d,std::uint32_t piece,std::uint32_t layer) noexcept {
