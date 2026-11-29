@@ -3528,6 +3528,11 @@ add_executable(aura_logic_test EXCLUDE_FROM_ALL tests/aura_logic_test.cpp)
 target_compile_options(aura_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks aura_logic_test)
 add_test(NAME aura_logic COMMAND aura_logic_test)
+# The vehicle shields (src/vehicle_shield.cpp; the rules src/vehicle_shield_logic.h; docs/feature-vehicle-shield.md).
+add_executable(vehicle_shield_logic_test EXCLUDE_FROM_ALL tests/vehicle_shield_logic_test.cpp)
+target_compile_options(vehicle_shield_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks vehicle_shield_logic_test)
+add_test(NAME vehicle_shield_logic COMMAND vehicle_shield_logic_test)
 # The heli / jet mission phases (src/heli_logic.h, src/jet_logic.h; design-review-1126 step 8): transition tables, illegal
 # transitions rejected, Derive() over every bool combination the old code made, old-vs-new random sequences.
 foreach(t heli_phase_test jet_phase_test)
