@@ -470,7 +470,7 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
     for state in states.values():
         for row in state['recipe']['removed'] if state else ():
             superset.setdefault(row[6], old[row[6]])
-    if write and set(superset) != set(old):
+    if write and superset and set(superset) != set(old):
         led.put(OWNER, POOL_REL, pool_bytes(superset, version))
     lookup = _Stored(superset)
     for fn in names:
@@ -509,15 +509,19 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
     for name in [n for n in man['archives'] if n not in present]:
         del man['archives'][name]                   # its writer removed it since
     if write:
-        modfiles.save_json(man_path, man)
-        if set(new) != set(superset):
-            if new:
-                led.put(OWNER, POOL_REL, pool_bytes(new, version))
-            else:
-                led.release(OWNER, [POOL_REL])
-        man['seen'] = seen(mapdir)
-        modfiles.save_json(man_path, man)
-        after = sum(s[0] for s in man['seen'].values() if s)
+        # The manifest (every archive in its final state) before the pool loses what only the old states needed.
+        if man['archives']:
+            modfiles.save_json(man_path, man)
+        elif os.path.isfile(man_path):
+            os.remove(man_path)                     # nothing pooled: no manifest (nor a pool) left behind
+        if new and set(new) != set(superset):
+            led.put(OWNER, POOL_REL, pool_bytes(new, version))
+        elif not new and os.path.isfile(pool_path):
+            led.release(OWNER, [POOL_REL])
+        if man['archives']:
+            man['seen'] = seen(mapdir)
+            modfiles.save_json(man_path, man)
+        after = sum(s[0] for s in seen(mapdir).values() if s)
     else:
         untouched = sum(os.path.getsize(os.path.join(mapdir, fn)) for fn in names if fn.upper() not in report_archives)
         others = sum(s[0] for k, s in seen(mapdir).items() if s and not k.endswith('.RAB'))
@@ -556,14 +560,17 @@ def remove(root: str) -> list[str]:
 
 def install(root: str, enabled: bool) -> list[str]:
     """The installer's step: the lines to print."""
+    from i18n import tr
     if not enabled:
-        return [f'恢复 / Restoring {p}' for p in remove(root)]
-    r = run(root)
+        return [tr('还原/删除（MapTexturePool=0）', 'Restoring / deleting (MapTexturePool=0)') + f' {p}' for p in remove(root)]
+    r = run(root, log=print)
     if r['skipped']:
         return []
     mb = 1 << 20
-    return [f'地图贴图共享池 / Map texture pool: {r["archives"]} archives, {r["pool"]} pool members '
-            f'({r["pool_size"] / mb:.0f} MB); Mods/MAP {r["before"] / mb:.0f} MB -> {r["after"] / mb:.0f} MB']
+    return [tr(f'地图贴图共享池：{r["archives"]} 个地图包共用 {r["pool"]} 个贴图（{POOL_REL} {r["pool_size"] / mb:.0f} MB），'
+               f'Mods/MAP {r["before"] / mb:.0f} MB → {r["after"] / mb:.0f} MB',
+               f'Map texture pool: {r["archives"]} map archives share {r["pool"]} textures ({POOL_REL} '
+               f'{r["pool_size"] / mb:.0f} MB), Mods/MAP {r["before"] / mb:.0f} MB -> {r["after"] / mb:.0f} MB')]
 
 
 def problems(root: str) -> list[str]:

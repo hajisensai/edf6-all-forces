@@ -221,6 +221,15 @@ def main() -> int:
         expect(not os.path.exists(mapfile(root, mp.POOL_FILE)) and read(mapfile(root, 'B.RAB')) == orig['B.RAB'],
                'then remove: the pool gone, the other writer\'s archive back')
 
+    with tempfile.TemporaryDirectory() as root:   # nothing shared (or no maps at all): nothing written
+        r = mp.run(root, log=lambda s: None)
+        expect(r['archives'] == 0 and not os.path.exists(os.path.join(root, 'Mods')), 'no Mods/MAP: nothing written')
+        ledger.Ledger(root).put('edf41maps', 'MAP/A.RAB', originals()['A.RAB'])
+        ledger.Ledger(root).put('edf41maps', 'MAP/A.MAC', CONTAINERS['A.MAC'])
+        mp.run(root, log=lambda s: None)
+        expect(not os.path.exists(mapfile(root, mp.POOL_FILE)) and not os.path.exists(os.path.join(root, 'Mods', mp.MANIFEST)),
+               'one archive: no pool, no manifest')
+
     print(f'{failures} failures')
     return 1 if failures else 0
 
