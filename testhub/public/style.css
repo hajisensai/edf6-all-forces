@@ -353,7 +353,7 @@ body.dragActive .olSteps { min-height: 40px; }
 .vrow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .vsp { flex: 1; }
 .vb { border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 7px; padding: 4px 10px; font: inherit; font-size: 14px; cursor: pointer; }
-.vb kbd { margin-left: 6px; font-size: 11px; opacity: .7; }
+.vb kbd { margin-left: 6px; font-size: 11px; opacity: .7; background: transparent; color: inherit; border-color: currentColor; }
 .vb:hover { border-color: var(--accent); }
 .vb.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 .vb.v-do.on { background: var(--ok); border-color: var(--ok); }
@@ -379,4 +379,5 @@ body.dragActive .olSteps { min-height: 40px; }
 .tlHead { font-size: 13px; }
 .fbForm { display: grid; gap: 6px; margin: 12px 0; }
 .fbForm textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.fbForm select { width: auto; }
 @media (max-width: 640px) { .fbRow a { flex-wrap: wrap; } .fbSnip { flex-basis: 100%; white-space: normal; } }

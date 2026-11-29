@@ -67,7 +67,7 @@ function row(r) {
     h('span', { class: 'fbCase' }, r.case_title || `测试项 ${r.case_id}`),
     h('span', { class: 'fbSnip' }, (r.snippet || '').replace(/\s+/g, ' ')),
     h('span', { class: 'fbMeta muted' }, r.author,
-      r.files ? ` · 附件 ${r.files}` : '', r.messages ? ` · 回复 ${r.messages}` : '',
+      r.files ? ` · 附件 ${r.files}` : '', r.messages ? ` · 消息 ${r.messages}` : '',
       ' · ', h('time', { title: fmtTime(r.at) }, ago(r.last_at || r.at)))));
 }
 
