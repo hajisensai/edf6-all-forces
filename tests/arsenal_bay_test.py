@@ -16,7 +16,6 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, '..')
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import gamedir  # noqa: E402
 
 MARGIN = 3.0   # m between an M101's top and the carrier's lowest cell over it: the carrier banks / pitches a little
