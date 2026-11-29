@@ -318,6 +318,12 @@
    ],
    "scripts": []
   },
+  "arsenal_bay": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "as_registration": {
    "labels": [
     "pylib-model",
