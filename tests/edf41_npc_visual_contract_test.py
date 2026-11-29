@@ -13,18 +13,18 @@ import dsgo
 import gamedir
 import edf41_objects as eo
 import make_edf41_objects as convert
-import selftest
+import edf41_friend_checks as checks
 
 
 class NpcVisualContract(unittest.TestCase):
     def test_shipped_visual_closure(self):
-        selftest.edf41_friend_grip_shipped()
+        checks.edf41_friend_grip_shipped()
 
     def test_actual_source_frames(self):
         edf6 = gamedir.find()
         if not (edf6 and gamedir.find_other(gamedir.EDF41, near=edf6)):
             self.skipTest('actual EDF4.1 source game is unavailable')
-        selftest.edf41_friend_grip_matches_weapons()
+        checks.edf41_friend_grip_matches_weapons()
 
     def test_manifest_hashes_and_private_identity(self):
         reg = eo.registry()
@@ -49,7 +49,7 @@ class NpcVisualContract(unittest.TestCase):
         changed = dsgo.write(doc)
         with mock.patch.object(eo, 'read', side_effect=lambda rel, *a: changed if rel == target else original_read(rel, *a)):
             with self.assertRaises(AssertionError):
-                selftest.edf41_friend_grip_shipped()
+                checks.edf41_friend_grip_shipped()
 
     def test_approximate_bind_rotation_regression_is_rejected(self):
         target = 'OBJECT/EDF41/AIARMYSOLDIER_RL.SGO'
@@ -59,7 +59,7 @@ class NpcVisualContract(unittest.TestCase):
         changed = dsgo.write(doc)
         with mock.patch.object(eo, 'read', side_effect=lambda rel, *a: changed if rel == target else original_read(rel, *a)):
             with self.assertRaises(AssertionError):
-                selftest.edf41_friend_grip_shipped()
+                checks.edf41_friend_grip_shipped()
 
     def test_invalid_source_names_and_audio_modes_are_refused(self):
         for path in ('OBJECT/P505_RANGER.SGO', 'WEAPON/ICON/AF14.DDS'):
