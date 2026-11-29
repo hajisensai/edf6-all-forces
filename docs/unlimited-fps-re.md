@@ -317,7 +317,9 @@ HUiRoomFixedPhrase+0x8F4、HUiRoomSetting+0x7EC、HUiOpening+0x10、UiNotice+0x2
       `PatchVtableSlot` 在读写字节之前，把这几个字节登记给调用它的源文件（默认参数 `__builtin_FILE()`，在调用处展开）；
       插件自己 `VirtualProtect` 写代码的地方先调 `edf::ClaimCode`。两个文件登记到同一字节就在日志写
       `PATCH conflict: A and B both patch EDF.dll+0x…`，不管第二个改写成功还是被拒；装载完写 `PATCH owners: N claims, M conflicts`。
-      `perf_probe.cpp` 的 `Chain` 按设计叠在别人的 thunk 上，登记为 `Claim::kLayered`，不和任何人冲突。离线
+      `perf_probe.cpp` 的 `Chain` 按设计叠在别人的 thunk 上，登记为 `Claim::kLayered`，不和任何人冲突。登记时同时存下这几个
+      字节当时的值；`PatchCode` / `PatchVtableSlot` 每次写成功后调 `ReleaseRestored`，字节回到登记时原样的登记就撤销（回滚、
+      任务结束卸补丁的模块不再让后来改同一处的模块误报冲突），同一文件重登不再重复报冲突；装载汇总多一项 `let go (put back)`。离线
       `code_owner_test` 覆盖冲突、链式、同文件重登、部分重叠、默认所有者；`redirect_owner_guard.py` 只守「所有写入都经过登记」。
       #395 时的静态扫描只认首参里的 `k*` 常量，漏了字面地址、循环变量、`PatchCode` 写 E8 和手写 `VirtualProtect`。
   `D = cur⁻¹ · InterpolateRigid(prev, cur, alpha)`，
