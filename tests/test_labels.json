@@ -1515,9 +1515,25 @@
   },
   "delete_entry_guard": {
    "labels": [
-    "test-data"
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "test-data",
+    "worldmap"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/delete_entry_guard.py"
+   ]
   },
   "derived_cache": {
    "labels": [
@@ -7501,9 +7517,19 @@
   },
   "rune_line_guard": {
    "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
     "test-data"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/rune_line_guard.py"
+   ]
   },
   "runeblade": {
    "labels": [
