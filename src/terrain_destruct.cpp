@@ -1,8 +1,10 @@
 // Terrain destruction (ini TerrainDestruction; the pure part is terrain_destruct_logic.h, the data Mods\MAP\<NAME>.DESTRUCT
 // written by the installer, docs/destruct-format.md). A blast (the area damage 0x542860, its GDI in rcx: +0x30 centre,
 // +0x50 damage, +0x58 radius) digs the FMB terrain piece it lands on: the depth at its centre is the host's
-// CentreDepth (power x ini scale / hardness of the ground there), spread by Falloff, at most 1 m a point all blasts
-// summed, never in a no-dig rectangle or a building's footprint. A crater is f(map, event): the host numbers each piece's
+// CentreDepth (power x ini scale / hardness of the ground there; a building's footprint is hardness 3), spread by
+// Falloff, at most 1 m a point all blasts summed, never outside the map's dig rectangle (its boundary ring). Only a real
+// explosion digs: damage > 0 (a healing / buffing area has none or less) and radius > 0 (GDI +0x60 bit 0x02 is set by
+// the bullet's 0x2320F8 when its AmmoExplosion > 0, the same as +0x58 > 0). A crater is f(map, event): the host numbers each piece's
 // events, every machine (the host itself included) applies them in that order through one Apply; a guest never digs
 // from a blast of its own, it takes the host's events, a joining guest each dug piece's events or grid, and the host's
 // periodic hash round repairs a guest's piece that differs with the host's grid (terrain_destruct_net.h, channel TDIG).
@@ -16,9 +18,14 @@
 //  - collision: the piece's height field underlay (map_underlay.py, hknpDefaultHeightFieldGeometry vtable 0x18BBB00)
 //    is lowered by the same depths on the same grid (the dig grid IS the field's sample grid), updateRegion 0xE3C530;
 //    the ground mesh instance over a dug point (the stock collision: render = collision) is disabled
-//    (hknpShapeInstance flags bit 0x40 at +0x1E), so the field carries what stands there.
-// Everything is put back before the piece's destructor (Preload_Fmex vtable 0x176BF88 slot 2) and the map's next
-// preload reads the next DESTRUCT. Logs: TERRAINDIG. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+//    (hknpShapeInstance, stride 0x40, flags u16 at +0x1E bit 0x40), so the field carries what stands there: only an
+//    instance the installer measured lying on the field (DESTRUCT ground gaps, at most kGapMost above it), never a
+//    bridge or a raised slab whose whole instance would go with one crater.
+// Havok is written on the game thread alone, outside the physics step: the tick (digs, and what a destroyed piece left
+// to put back), the mission's start (every piece whole: a retry keeps the map's shapes) and the scene's end
+// (TerrainDestructSceneOver, mission.cpp, before group 2's shapes are freed). The piece's destructor (Preload_Fmex
+// vtable 0x176BF88 slot 2) only points its chunks back at themselves and hands its Havok undo to the tick. Logs:
+// TERRAINDIG. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -38,6 +45,7 @@
 #include <Windows.h>
 #include <malloc.h>
 #include <algorithm>
+#include <atomic>
 #include <climits>
 #include <cwctype>
 #include <cmath>
@@ -46,6 +54,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -80,10 +89,15 @@ constexpr std::size_t kWorldVtbl=0x18BC9C0,kWorldBodies=0x18,kWorldBodyCount=0x2
                       kBodyId=0x50,kBodyShape=0x78;
 constexpr std::size_t kFieldGeomVtbl=0x18BBB00,kShapeGeom=0x48,kShapeIntSizeX=0x58,kShapeIntToFloat=0x80,
                       kGeomStorage=0x18,kGeomStorageSize=0x20,kGeomResX=0x3C,kGeomResZ=0x40,kGeomScale=0x44,kGeomOffset=0x48;
-constexpr std::size_t kCompoundRelSize=0x48,kCompoundRelOff=0x4A,kCompoundCount=0x54,kInstanceSize=0x80,kInstanceFlags=0x1E;
-constexpr std::uint16_t kInstanceEnabled=0x40;
+// hknpCompoundShape: its instances an hkRelArray at +0x48 (i64 offset from +0x48), their count i32 at +0x50; the shape
+// key's top numShapeKeyBits (u8 at shape +0x14, = count's bit length) the instance. hknpShapeInstance: 0x40 bytes,
+// flags u16 at +0x1E (0x40 enabled, 0x01 a free slot).
+constexpr std::size_t kShapeKeyBits=0x14,kCompoundRel=0x48,kCompoundCount=0x50,kInstanceSize=0x40,kInstanceFlags=0x1E;
+constexpr std::uint16_t kInstanceEnabled=0x40,kInstanceFree=0x01;
 constexpr float kFieldMismatch=0.5f;   // m a field sample may sit under its render surface and still be dug with it
 constexpr int kMostLogs=64;
+constexpr std::size_t kMostHeard=256;   // blasts waiting for the tick (a frame of more is cut)
+constexpr ULONGLONG kRetireFrames=3;     // frames a retired chunk image lives on (the render thread may still draw it)
 
 using PreloadFn=void(__fastcall*)(void*,const wchar_t*,std::int32_t,std::int32_t);
 using BuildFn=void*(__fastcall*)(void*,void*,const unsigned char*,void**);
@@ -100,7 +114,7 @@ struct alignas(16) RayHits { unsigned char raw[0xA0]; };
 bool installed=false;
 void* nextAttach=nullptr;
 void* nextDtor=nullptr;
-int logs=0;
+std::atomic<int> logs{0};   // the attach hook (loader threads) and the game thread count it
 
 // ------------------------------------------------------------------------------------------- the map's data and copies
 struct MeshGrid { float cx=1,cz=1,ox=0,oz=0; std::uint32_t cols=0,rows=0; std::vector<std::uint8_t> layer; };
@@ -139,6 +153,14 @@ struct Published {
     std::vector<std::vector<std::uint16_t>> idx;
     ULONGLONG retiredAt=0;
 };
+// What a placement wrote into Havok, to put back: its field's samples and its ground mesh instances' flags.
+struct Undo {
+    Field field;
+    std::unordered_map<std::uint32_t,std::uint16_t> samples;   // field sample index -> its original
+    std::int32_t si0=INT_MAX,sj0=INT_MAX,si1=-1,sj1=-1;         // the samples written
+    std::map<unsigned char*,std::uint16_t> instances;          // ground mesh instance -> its original flags
+    bool Empty() const noexcept { return samples.empty() && instances.empty(); }
+};
 struct Placed {
     unsigned char* fmex=nullptr;
     std::uint32_t instance=0,piece=0;
@@ -147,19 +169,18 @@ struct Placed {
     bool resolved=false,usable=false;
     std::vector<unsigned char*> chunks;
     std::vector<std::shared_ptr<const LeafCopy>> leaves;
-    Field field;
+    Undo undo;   // undo.field: the piece's height field underlay
     terraindig::Grid grid;
     terraindig::Depths depths;
-    std::unordered_map<std::uint32_t,std::uint16_t> samples;   // field sample index -> its original
-    std::int32_t si0=INT_MAX,sj0=INT_MAX,si1=-1,sj1=-1;         // the samples written
-    std::map<unsigned char*,std::uint16_t> instances;          // ground mesh instance -> its original flags
     std::unordered_map<unsigned char*,std::unique_ptr<Published>> published;   // by L
     terraindig::net::Applied applied;   // what of the room's ledger this placement has (terrain_destruct_net.h)
+    std::set<std::uint32_t> offGround;   // ground mesh instances left on (logged once)
 };
 SRWLOCK placeLock=SRWLOCK_INIT;   // everything below: attach / destructor (any thread) against the tick's digs
 std::map<std::uint32_t,Placed> placed;          // by DESTRUCT instance
 std::unordered_map<unsigned char*,std::uint32_t> byFmex;
 std::vector<std::unique_ptr<Published>> retired;
+std::vector<Undo> pending;   // a destroyed / replaced placement's Havok undo, put back by the game thread
 
 // ------------------------------------------------------------------------------------------- the blasts and the room
 struct Heard { float centre[3]; float radius,damage; const void* gdi; ULONGLONG frame; };
@@ -253,6 +274,10 @@ void __fastcall PreloadHook(void* mgr,const wchar_t* path,std::int32_t group,std
     reinterpret_cast<PreloadFn>(image+kPreload)(mgr,path,group,arg);
 }
 
+// Whether this machine's ground is dug: offline / hosting, its own ini; a guest, the host's (the room's member check
+// keeps out a guest whose map data differs, room_pack.cpp; a host that does not dig sends no event, so nothing digs).
+bool Digging() noexcept { return Cfg().terrainDestruction || (plugin_net::Ready() && !OnlineHostOnly()); }
+
 // ------------------------------------------------------------------------------------- the chunk build: a CPU copy
 template<class T> T Rd(const unsigned char* p,std::size_t off) noexcept { T v;std::memcpy(&v,p+off,sizeof v);return v; }
 
@@ -311,7 +336,7 @@ void* __fastcall BuildHook(void* task,void* device,const unsigned char* payload,
     void* const r=reinterpret_cast<BuildFn>(image+kBuild)(task,device,payload,out);
     unsigned char* chunk=Readable(out,8) ? static_cast<unsigned char*>(out[0]) : nullptr;
     if(!chunk)return r;
-    std::shared_ptr<LeafCopy> c=Cfg().terrainDestruction ? CopyLeaf(device,payload) : nullptr;
+    std::shared_ptr<LeafCopy> c=Digging() ? CopyLeaf(device,payload) : nullptr;
     AcquireSRWLockExclusive(&dataLock);
     if(c)copies[chunk]=std::move(c);
     else copies.erase(chunk);   // a chunk at an address a dead one had
@@ -320,9 +345,11 @@ void* __fastcall BuildHook(void* task,void* device,const unsigned char* payload,
 }
 
 // ------------------------------------------------------------------------------ placement: attach / the destructor
+void ReleaseChunks(Placed& p) noexcept;
+void HandOn(Placed& p) noexcept;
+
 void __fastcall AttachHook(void* self) {
     reinterpret_cast<AttachFn>(nextAttach)(self);
-    if(!Cfg().terrainDestruction)return;
     auto* fmex=static_cast<unsigned char*>(self);
     const auto d=CurrentDestruct();
     if(!d || !Readable(fmex+kFmexMatrix,64))return;
@@ -337,6 +364,11 @@ void __fastcall AttachHook(void* self) {
         if(std::fabs(in.pos[0]-m[12])>0.05f || std::fabs(in.pos[1]-m[13])>0.05f || std::fabs(in.pos[2]-m[14])>0.05f)continue;
         AcquireSRWLockExclusive(&placeLock);
         Placed& p=placed[i];
+        if(p.fmex) {   // the instance placed again (another Fmex, or this one attached twice): the old one's state handed on
+            HandOn(p);
+            const auto old=byFmex.find(p.fmex);
+            if(old!=byFmex.end() && old->second==i)byFmex.erase(old);
+        }
         p=Placed{};
         p.fmex=fmex;p.instance=i;p.piece=in.piece;p.d=d;
         std::memcpy(p.m,m,sizeof m);
@@ -368,21 +400,48 @@ void FreePublished(Published& p) noexcept {
     p.meshes=p.image=nullptr;
 }
 
-// The piece put back as it was (placeLock held): the chunks drawn from themselves, the field's samples and the ground
-// mesh instances as they were. What was published retires (freed a few frames on: the render thread may hold it).
-void Restore(Placed& p) noexcept {
+// The piece's chunks drawn from themselves again (placeLock held; any thread: only the plugin's own pointer at L+0xF8).
+// What was published retires (freed kRetireFrames on: the render thread may hold it).
+void ReleaseChunks(Placed& p) noexcept {
     for(auto& e:p.published) {
         InterlockedExchangePointer(reinterpret_cast<void* volatile*>(e.first+kChunkSelf),e.first);
         e.second->retiredAt=GameFrame();
         retired.push_back(std::move(e.second));
     }
     p.published.clear();
-    if(p.field.storage && p.si1>=0) {
-        for(const auto& s:p.samples)p.field.storage[s.first]=s.second;
-        reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(p.field.shape,p.si0,p.sj0,p.si1,p.sj1);
+}
+// Havok as it was (placeLock held; the game thread, outside the physics step): the field's samples and the ground mesh
+// instances' flags.
+void PutBack(Undo& u) noexcept {
+    if(u.field.storage && u.si1>=0) {
+        for(const auto& s:u.samples)u.field.storage[s.first]=s.second;
+        reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(u.field.shape,u.si0,u.sj0,u.si1,u.sj1);
     }
-    for(const auto& s:p.instances)*reinterpret_cast<std::uint16_t*>(s.first+kInstanceFlags)=s.second;
-    p.samples.clear();p.instances.clear();p.depths.clear();
+    for(const auto& s:u.instances)*reinterpret_cast<std::uint16_t*>(s.first+kInstanceFlags)=s.second;
+    u.samples.clear();u.instances.clear();u.si0=u.sj0=INT_MAX;u.si1=u.sj1=-1;
+}
+// The piece whole again here (placeLock held; the game thread): chunks, field, instances, its grid and what it applied.
+void Restore(Placed& p) noexcept {
+    ReleaseChunks(p);
+    PutBack(p.undo);
+    p.depths.clear();
+    p.applied=terraindig::net::Applied{};
+}
+// A placement leaving (its destructor, or placed again; placeLock held, any thread): its chunks drawn from themselves,
+// its Havok undo handed to the game thread (pending), which puts it back before anything else digs there.
+void HandOn(Placed& p) noexcept {
+    ReleaseChunks(p);
+    if(!p.undo.Empty()) {
+        Log("TERRAINDIG instance %u: %zu dug points left to put back (the piece leaves)",p.instance,p.depths.size());
+        pending.push_back(std::move(p.undo));
+        p.undo=Undo{};
+    }
+    p.depths.clear();
+}
+// The game thread: what leaving placements left, put back.
+void PutBackPending() noexcept {
+    for(Undo& u:pending)PutBack(u);
+    pending.clear();
 }
 
 void* __fastcall DtorHook(unsigned char* self,unsigned flags) {
@@ -391,9 +450,7 @@ void* __fastcall DtorHook(unsigned char* self,unsigned flags) {
     if(it!=byFmex.end()) {
         const auto pt=placed.find(it->second);
         if(pt!=placed.end() && pt->second.fmex==self) {
-            if(pt->second.depths.size())Log("TERRAINDIG instance %u: %zu dug points put back (piece destroyed)",
-                                             pt->second.instance,pt->second.depths.size());
-            Restore(pt->second);
+            HandOn(pt->second);
             placed.erase(pt);
         }
         byFmex.erase(it);
@@ -462,10 +519,10 @@ bool FindField(Placed& p) noexcept {
         const float off=std::fabs(local[0]-c.lo[0])+std::fabs(local[2]-c.lo[2]);
         if(off>=best)continue;
         best=off;
-        p.field={shape,storage,resX,resZ,At<float>(geom,kGeomScale),At<float>(geom,kGeomOffset),local[1]};
+        p.undo.field={shape,storage,resX,resZ,At<float>(geom,kGeomScale),At<float>(geom,kGeomOffset),local[1]};
         p.grid={local[0],local[2],s[0],s[2],resX,resZ};
     }
-    return p.field.storage!=nullptr;
+    return p.undo.field.storage!=nullptr;
 }
 bool Resolve(Placed& p) noexcept {
     if(p.resolved)return p.usable;
@@ -492,8 +549,8 @@ bool Resolve(Placed& p) noexcept {
     }
     if(!FindField(p)){Log("TERRAINDIG instance %u: no height field underlay found: not dug",p.instance);return false;}
     Log("TERRAINDIG instance %u: %zu leaves, field %dx%d step %.3f x %.3f at %.2f %.2f %.2f (model)",p.instance,
-        p.chunks.size(),p.field.resX,p.field.resZ,static_cast<double>(p.grid.sx),static_cast<double>(p.grid.sz),
-        static_cast<double>(p.grid.x0),static_cast<double>(p.field.yBase),static_cast<double>(p.grid.z0));
+        p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,static_cast<double>(p.grid.sx),static_cast<double>(p.grid.sz),
+        static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),static_cast<double>(p.grid.z0));
     p.usable=true;
     return true;
 }
@@ -513,12 +570,18 @@ bool Surface(const Placed& p,float x,float z,float* y) noexcept {
     return any;
 }
 float SampleHeight(const Placed& p,std::int32_t i,std::int32_t j) noexcept {
-    const std::uint32_t at=static_cast<std::uint32_t>(j)*static_cast<std::uint32_t>(p.field.resX)+static_cast<std::uint32_t>(i);
-    const auto it=p.samples.find(at);
-    const std::uint16_t s=it!=p.samples.end() ? it->second : p.field.storage[at];
-    return static_cast<float>(s)*p.field.hScale+p.field.hOff+p.field.yBase;
+    const std::uint32_t at=static_cast<std::uint32_t>(j)*static_cast<std::uint32_t>(p.undo.field.resX)+static_cast<std::uint32_t>(i);
+    const auto it=p.undo.samples.find(at);
+    const std::uint16_t s=it!=p.undo.samples.end() ? it->second : p.undo.field.storage[at];
+    return static_cast<float>(s)*p.undo.field.hScale+p.undo.field.hOff+p.undo.field.yBase;
 }
 int HardnessAt(const Placed& p,float x,float z) noexcept {
+    {
+        const float m[3]={x,0.0f,z};
+        float w[3];
+        ToWorld(p.m,m,w);
+        if(terraindig::HardFootprint(*p.d,w[0],w[2]))return 3;   // a building's base: the hardest ground, still dug
+    }
     for(const auto& l:p.leaves) {
         if(x<l->lo[0] || x>l->hi[0] || z<l->lo[2] || z>l->hi[2])continue;
         for(const MeshGrid& g:l->grids) {
@@ -547,6 +610,7 @@ bool Publish(Placed& p,std::size_t leaf,std::vector<Vertex>&& verts,std::vector<
     pub->meshes=static_cast<unsigned char*>(_aligned_malloc(nmesh*kMeshSize,16));
     if(!pub->image || !pub->meshes){_aligned_free(pub->image);_aligned_free(pub->meshes);return false;}
     std::memcpy(pub->image,chunk,kChunkSize);
+    *reinterpret_cast<unsigned char**>(pub->image+kChunkSelf)=pub->image;   // G's own +0xF8 at G (L's copied points at L)
     std::memcpy(pub->meshes,oldMeshes,nmesh*kMeshSize);
     // The wrappers of our own (their vtables kept, the rest empty as 0x115F850 leaves them), then built.
     std::memset(pub->image+kChunkVb+8,0,0x20);
@@ -569,7 +633,11 @@ bool Publish(Placed& p,std::size_t leaf,std::vector<Vertex>&& verts,std::vector<
     return true;
 }
 
-// The ground mesh instance over (x, z) disabled when the map ray still meets it above the dug surface.
+// The ground mesh instance over (x, z) disabled when the map ray still meets it above the dug surface, and the
+// installer measured it lying on the field (its ground gap at most kGapMost): a bridge, a slab or a ramp standing off
+// the field is left (one crater would take it whole).
+// The flag is read by the queries' and the narrow phase's walk of the compound each time; no cache of the instance is
+// rebuilt (the write interface's body rebuild, vtable 0x18BC740 slot 47, is not called: its arguments are unverified).
 void DisableGroundOver(Placed& p,const unsigned char* world,float x,float surface,float z,float dug) noexcept {
     float from[3]={x,surface+2.0f,z},to[3]={x,dug-1.0f,z},a[3],b[3];
     ToWorld(p.m,from,a);ToWorld(p.m,to,b);
@@ -590,21 +658,28 @@ void DisableGroundOver(Placed& p,const unsigned char* world,float x,float surfac
     const float* t=reinterpret_cast<const float*>(body+kBodyPos);
     if(std::fabs(t[0]-p.m[12])>0.05f || std::fabs(t[1]-p.m[13])>0.05f || std::fabs(t[2]-p.m[14])>0.05f)return;   // not this piece's
     auto* compound=At<unsigned char*>(body,kBodyShape);
-    if(!compound || compound==p.field.shape || !Readable(compound,0x58))return;
-    const std::uint32_t count=At<std::uint32_t>(compound,kCompoundCount);
-    const std::uint16_t relSize=At<std::uint16_t>(compound,kCompoundRelSize),relOff=At<std::uint16_t>(compound,kCompoundRelOff);
-    if(!count || count!=relSize || count>0x10000)return;
-    int bits=0;
-    while((count>>bits)!=0)++bits;
+    if(!compound || compound==p.undo.field.shape || !Readable(compound,0x58))return;
+    const std::int32_t count=At<std::int32_t>(compound,kCompoundCount);
+    const std::int64_t rel=At<std::int64_t>(compound,kCompoundRel);
+    const unsigned bits=At<std::uint8_t>(compound,kShapeKeyBits);
+    if(count<=0 || count>0x10000 || !rel || bits==0 || bits>16 || (static_cast<std::uint32_t>(count)>>bits)!=0)return;
     const std::uint32_t index=key>>(32-bits);
-    unsigned char* inst=compound+kCompoundRelSize+relOff+static_cast<std::size_t>(index)*kInstanceSize;
-    if(index>=count || !Readable(inst,kInstanceSize,true))return;
+    if(index>=static_cast<std::uint32_t>(count))return;
+    unsigned char* inst=compound+kCompoundRel+rel+static_cast<std::ptrdiff_t>(index)*static_cast<std::ptrdiff_t>(kInstanceSize);
+    if(!Readable(inst,kInstanceSize,true))return;
     auto& flags=*reinterpret_cast<std::uint16_t*>(inst+kInstanceFlags);
-    if(!(flags&kInstanceEnabled) || p.instances.count(inst))return;
-    p.instances.emplace(inst,flags);
+    if(!(flags&kInstanceEnabled) || (flags&kInstanceFree) || p.undo.instances.count(inst))return;
+    const float gap=terraindig::GroundGap(*p.d,p.piece,static_cast<std::uint32_t>(count),index);
+    if(!(gap<=terraindig::kGapMost)) {
+        if(p.offGround.insert(index).second && logs++<kMostLogs)
+            Log("TERRAINDIG instance %u: ground mesh instance %u of %u stands %.2f m off the field: left on (not dug through)",
+                p.instance,index,count,static_cast<double>(gap));
+        return;
+    }
+    p.undo.instances.emplace(inst,flags);
     flags=static_cast<std::uint16_t>(flags&~kInstanceEnabled);
-    if(logs++<kMostLogs)Log("TERRAINDIG instance %u: ground mesh instance %u of %u (key %08x) off over the crater (it stood %.2f m above)",
-                            p.instance,index,count,key,static_cast<double>(local[1]-dug));
+    if(logs++<kMostLogs)Log("TERRAINDIG instance %u: ground mesh instance %u of %u (key %08x, gap %.2f m) off over the crater (it stood %.2f m above)",
+                            p.instance,index,count,key,static_cast<double>(gap),static_cast<double>(local[1]-dug));
 }
 
 /// The piece's grid set to `target` (placeLock held, the piece resolved and usable), every point that differs from its
@@ -644,33 +719,33 @@ bool Commit(Placed& p,terraindig::Depths& target,std::int32_t i0,std::int32_t j0
         *drawn+=Publish(p,r.leaf,std::move(r.v),std::move(r.m)) ? 1 : 0;
     }
     // The field: each point of the box at its original minus its depth.
-    const std::int32_t resX=p.field.resX;
+    const std::int32_t resX=p.undo.field.resX;
     bool wrote=false;
     for(std::int32_t j=j0;j<=j1;++j)
         for(std::int32_t i=i0;i<=i1;++i) {
-            if(!terraindig::InGrid(p.grid,i,j) || i>=p.field.resX || j>=p.field.resZ)continue;
+            if(!terraindig::InGrid(p.grid,i,j) || i>=p.undo.field.resX || j>=p.undo.field.resZ)continue;
             const float d=terraindig::DepthOf(p.depths,i,j);
             const std::uint32_t at=static_cast<std::uint32_t>(j)*static_cast<std::uint32_t>(resX)+static_cast<std::uint32_t>(i);
-            const auto was=p.samples.find(at);
+            const auto was=p.undo.samples.find(at);
             if(!(d>0.0f)) {
-                if(was!=p.samples.end() && p.field.storage[at]!=was->second){p.field.storage[at]=was->second;wrote=true;}
+                if(was!=p.undo.samples.end() && p.undo.field.storage[at]!=was->second){p.undo.field.storage[at]=was->second;wrote=true;}
                 continue;
             }
-            const std::uint16_t orig=was!=p.samples.end() ? was->second : p.samples.emplace(at,p.field.storage[at]).first->second;
-            const float h=static_cast<float>(orig)*p.field.hScale+p.field.hOff-d;
-            p.field.storage[at]=std::min(orig,terraindig::Quantize(h,p.field.hScale,p.field.hOff));
+            const std::uint16_t orig=was!=p.undo.samples.end() ? was->second : p.undo.samples.emplace(at,p.undo.field.storage[at]).first->second;
+            const float h=static_cast<float>(orig)*p.undo.field.hScale+p.undo.field.hOff-d;
+            p.undo.field.storage[at]=std::min(orig,terraindig::Quantize(h,p.undo.field.hScale,p.undo.field.hOff));
             wrote=true;
         }
     if(wrote) {
         const std::int32_t ri0=std::max(0,i0-1),rj0=std::max(0,j0-1);
-        const std::int32_t ri1=std::min(p.field.resX-1,i1+1),rj1=std::min(p.field.resZ-1,j1+1);
-        reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(p.field.shape,ri0,rj0,ri1,rj1);
-        p.si0=std::min(p.si0,ri0);p.sj0=std::min(p.sj0,rj0);p.si1=std::max(p.si1,ri1);p.sj1=std::max(p.sj1,rj1);
+        const std::int32_t ri1=std::min(p.undo.field.resX-1,i1+1),rj1=std::min(p.undo.field.resZ-1,j1+1);
+        reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(p.undo.field.shape,ri0,rj0,ri1,rj1);
+        p.undo.si0=std::min(p.undo.si0,ri0);p.undo.sj0=std::min(p.undo.sj0,rj0);p.undo.si1=std::max(p.undo.si1,ri1);p.undo.sj1=std::max(p.undo.sj1,rj1);
     }
     // The ground mesh: over every dug point of the box (in (j, i) order) handed to the field; all of it back once whole.
     if(p.depths.empty()) {
-        for(const auto& s:p.instances)*reinterpret_cast<std::uint16_t*>(s.first+kInstanceFlags)=s.second;
-        p.instances.clear();
+        for(const auto& s:p.undo.instances)*reinterpret_cast<std::uint16_t*>(s.first+kInstanceFlags)=s.second;
+        p.undo.instances.clear();
     } else if(const unsigned char* world=HavokWorld()) {
         for(std::int32_t j=j0;j<=j1;++j)
             for(std::int32_t i=i0;i<=i1;++i) {
@@ -738,18 +813,21 @@ void SetDepths(Placed& p,const terraindig::Depths& target,const char* why) noexc
 }
 
 // ------------------------------------------------------------------------------------------------- the blast hook
+// The area damage's GDI (the bullet's at core+0x730, filled by 0x231FA6..0x232117): +0x50 damage (AmmoDamage x the
+// star scale), +0x58 radius (AmmoExplosion), +0x60 flags (0x02: AmmoExplosion > 0, else 0x01; 0x20: no team filter).
+// Only a blast digs: damage > 0 (a healing / buffing area is <= 0) and a radius (a direct hit with a hit size has none).
 extern "C" void OnArea(const unsigned char* gdi) noexcept {
-    if(!Cfg().terrainDestruction || !Readable(gdi,0x60))return;
+    if(!Cfg().terrainDestruction || !Readable(gdi,0x64))return;
     Heard h{};
     std::memcpy(h.centre,gdi+0x30,12);
     h.damage=Rd<float>(gdi,0x50);h.radius=Rd<float>(gdi,0x58);
-    if(!(h.radius>1e-6f) || !std::isfinite(h.centre[0]+h.centre[1]+h.centre[2]+h.radius+h.damage))return;
+    if(!(h.radius>1e-6f) || !(h.damage>0.0f) || !std::isfinite(h.centre[0]+h.centre[1]+h.centre[2]+h.radius+h.damage))return;
     h.gdi=gdi;h.frame=GameFrame();
     terraindig::Seen s{gdi,{h.centre[0],h.centre[1],h.centre[2]},h.frame};
     AcquireSRWLockExclusive(&heardLock);
     bool twice=false;
     for(const auto& o:seen)twice=twice || terraindig::Same(o,s);
-    if(!twice && heard.size()<256){heard.push_back(h);seen.push_back(s);}
+    if(!twice && heard.size()<kMostHeard){heard.push_back(h);seen.push_back(s);}
     ReleaseSRWLockExclusive(&heardLock);
 }
 
@@ -830,15 +908,17 @@ bool Pressed(int vk,bool& wasDown) noexcept {
 }
 bool digKeyDown=false,desyncKeyDown=false;
 void DebugKey() noexcept {
-    if(!Pressed(Cfg().terrainDestructDebugKey,digKeyDown) || !OnlineHostOnly())return;
+    if(!Pressed(Cfg().terrainDestructDebugKey,digKeyDown) || !OnlineHostOnly() || !Cfg().terrainDestruction)return;
     float eye[3],dir[3],hit[3];
     if(!CameraRay(eye,dir))return;
     const float reach[3]={eye[0]+dir[0]*500.0f,eye[1]+dir[1]*500.0f,eye[2]+dir[2]*500.0f};
     if(MapRay(eye,reach,hit)<0.0f){Log("TERRAINDIG debug key: no ground under the crosshair within 500 m");return;}
     Heard h{{hit[0],hit[1],hit[2]},8.0f,Cfg().terrainDestructDamageRef,nullptr,GameFrame()};
     AcquireSRWLockExclusive(&heardLock);
-    heard.push_back(h);
+    const bool room=heard.size()<kMostHeard;
+    if(room)heard.push_back(h);
     ReleaseSRWLockExclusive(&heardLock);
+    if(!room)return;
     Log("TERRAINDIG debug key: an 8 m blast at %.1f %.1f %.1f",static_cast<double>(hit[0]),static_cast<double>(hit[1]),
         static_cast<double>(hit[2]));
 }
@@ -907,10 +987,49 @@ bool InstallArea() noexcept {
     std::memcpy(patch+6,&to,8);patch[14]=0x90;
     return edf::PatchCode(image+kArea,kAreaSigBytes,patch,kAreaHead);
 }
+
+// The installed maps' dig data, one number: FNV-1a over every Mods\MAP\*.DESTRUCT's (upper-case name, header hash) in
+// name order (the hash covers the pieces, footprints, hardness and ground gaps: the underlay's too). 0: none installed.
+std::uint64_t ComputeFingerprint() noexcept {
+    const std::wstring dir=GameDir()+L"\\Mods\\MAP\\";
+    std::map<std::wstring,std::uint64_t> files;
+    WIN32_FIND_DATAW fd{};
+    const HANDLE h=FindFirstFileW((dir+L"*.DESTRUCT").c_str(),&fd);
+    if(h==INVALID_HANDLE_VALUE)return 0;
+    do {
+        if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)continue;
+        std::wstring name=fd.cFileName;
+        for(wchar_t& c:name)c=static_cast<wchar_t>(towupper(c));
+        std::uint64_t hash=0;
+        unsigned char head[0x18]={};
+        if(FILE* f=nullptr;!_wfopen_s(&f,(dir+fd.cFileName).c_str(),L"rb") && f) {
+            if(fread(head,1,sizeof head,f)==sizeof head)std::memcpy(&hash,head+0x10,8);
+            fclose(f);
+        }
+        files[name]=hash;
+    } while(FindNextFileW(h,&fd));
+    FindClose(h);
+    std::uint64_t v=1469598103934665603ull;
+    const auto mix=[&v](const void* p,std::size_t n) {
+        for(std::size_t i=0;i<n;++i){v^=static_cast<const unsigned char*>(p)[i];v*=1099511628211ull;}
+    };
+    for(const auto& e:files) {
+        mix(e.first.data(),e.first.size()*sizeof(wchar_t));
+        mix(&e.second,8);
+    }
+    return files.empty() ? 0 : (v ? v : 1);
+}
+std::atomic<std::uint64_t> fingerprint{0};
 }  // namespace
 
+std::uint64_t TerrainDestructFingerprint() noexcept { return fingerprint.load(); }
+
 bool InstallTerrainDestruct() noexcept {
-    if(!Cfg().terrainDestruction){Log("HOOK terrain destruct off (ini TerrainDestruction=0)");return false;}
+    // Installed whatever the ini says: a guest digs as its host does (Digging), offline the ini decides.
+    fingerprint=ComputeFingerprint();
+    Log("TERRAINDIG installed map data fingerprint %016llx (ini TerrainDestruction=%d: offline / hosting %s)",
+        static_cast<unsigned long long>(fingerprint.load()),Cfg().terrainDestruction ? 1 : 0,
+        Cfg().terrainDestruction ? "digs" : "does not dig");
     const bool sigs=Matches(kScriptSigAt,kScriptSig,sizeof kScriptSig) && Matches(kBvmSigAt,kBvmSig,sizeof kBvmSig) &&
                     Matches(kBuild2SigAt,kBuild2Sig,sizeof kBuild2Sig) && Matches(kBuild1SigAt,kBuild1Sig,sizeof kBuild1Sig) &&
                     Matches(kVbBuild,kVbBuildSig,sizeof kVbBuildSig) && Matches(kIbBuild,kIbBuildSig,sizeof kIbBuildSig) &&
@@ -934,24 +1053,54 @@ bool InstallTerrainDestruct() noexcept {
     return installed;
 }
 
+namespace {
+// Every placed piece whole again and what leaving ones left put back (the game thread, outside the physics step).
+// The retired chunk images wait their frames in the tick (the render thread may still draw one).
+std::size_t RestoreAll(const char* why) noexcept {
+    AcquireSRWLockExclusive(&placeLock);
+    std::size_t dug=0;
+    for(auto& e:placed) {
+        if(!e.second.depths.empty() || !e.second.undo.Empty())++dug;
+        Restore(e.second);
+    }
+    const std::size_t left=pending.size();
+    PutBackPending();
+    const std::size_t live=placed.size();
+    ReleaseSRWLockExclusive(&placeLock);
+    if(installed && (dug || left || Cfg().debug))
+        Log("TERRAINDIG %s: %zu of %zu placed pieces put back whole, %zu leaving pieces' ground put back",why,dug,live,left);
+    return live;
+}
+}  // namespace
+
+void TerrainDestructSceneOver() noexcept {
+    if(!installed)return;
+    RestoreAll("scene over");
+    // The scene's pieces leave with group 2's shapes: nothing of theirs is touched again.
+    AcquireSRWLockExclusive(&placeLock);
+    placed.clear();byFmex.clear();
+    ReleaseSRWLockExclusive(&placeLock);
+}
+
 void ResetTerrainDestruct() noexcept {
     AcquireSRWLockExclusive(&heardLock);
     heard.clear();seen.clear();
     ReleaseSRWLockExclusive(&heardLock);
-    // The host's next run: its events numbered from 1 again under it; a guest follows the host's run when it hears it.
+    // A retry keeps the map's shapes and pieces: every crater of the last run put back here, host and guest alike.
+    if(installed)RestoreAll("mission start");
+    // The host's next run: its events numbered from 1 again under it, announced at once (TerrainDestructTick); a guest
+    // drops the last run's ledger and asks its host for the run.
     node.Mission(plugin_net::NewOrigin());
     lastHashRound=GetTickCount64();
-    AcquireSRWLockExclusive(&placeLock);
-    for(auto& p:retired)FreePublished(*p);
-    retired.clear();
-    const std::size_t live=placed.size();
-    ReleaseSRWLockExclusive(&placeLock);
     logs=0;
-    if(installed && Cfg().debug)Log("TERRAINDIG mission start: %zu placed pieces known",live);
 }
 
 void TerrainDestructTick() noexcept {
-    if(!installed || !Cfg().terrainDestruction)return;
+    if(!installed)return;
+    // What leaving pieces left in Havok, put back before anything digs again.
+    AcquireSRWLockExclusive(&placeLock);
+    PutBackPending();
+    ReleaseSRWLockExclusive(&placeLock);
     DebugKey();
     DesyncKey();
     std::vector<Heard> blasts;
@@ -960,15 +1109,17 @@ void TerrainDestructTick() noexcept {
     const ULONGLONG now=GameFrame();
     seen.erase(std::remove_if(seen.begin(),seen.end(),[now](const terraindig::Seen& s){ return s.frame+1<now; }),seen.end());
     ReleaseSRWLockExclusive(&heardLock);
-    // The host digs what it heard; a guest drops its own blasts (the host's events dig them on every machine).
-    if(OnlineHostOnly())HostBlasts(blasts);
+    // The host digs what it heard (its ini on); a guest drops its own blasts (the host's events dig them everywhere).
+    if(OnlineHostOnly() && Cfg().terrainDestruction)HostBlasts(blasts);
     AcquireSRWLockExclusive(&placeLock);
     BringAll();
     ReleaseSRWLockExclusive(&placeLock);
-    // The host's hash round: each dug piece's (seq, hash) to every guest, which asks for the grid of one that differs.
+    // The host's hash round: its run (even with nothing dug) and each dug piece's (seq, hash) to every guest, which
+    // takes the run (a new one: its pieces whole) and asks for the grid of a piece that differs or that it lacks. The
+    // first right after the mission's start, then every ini TerrainDestructHashSeconds (0: that first alone).
     const int period=Cfg().terrainDestructHashSeconds;
     const ULONGLONG ms=GetTickCount64();
-    if(period>0 && ms-lastHashRound>=static_cast<ULONGLONG>(period)*1000u) {
+    if(node.RoundDue() || (period>0 && ms-lastHashRound>=static_cast<ULONGLONG>(period)*1000u)) {
         lastHashRound=ms;
         const std::size_t rows=node.HashRound();
         if(rows && Cfg().debug)Log("TERRAINDIG hash round: %zu dug pieces sent",rows);
@@ -976,7 +1127,7 @@ void TerrainDestructTick() noexcept {
     // What the render thread may still have drawn a few frames ago, freed.
     AcquireSRWLockExclusive(&placeLock);
     retired.erase(std::remove_if(retired.begin(),retired.end(),[now](std::unique_ptr<Published>& p) {
-        if(p->retiredAt+3>now)return false;
+        if(p->retiredAt+kRetireFrames>now)return false;
         FreePublished(*p);
         return true;
     }),retired.end());

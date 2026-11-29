@@ -4,16 +4,21 @@
 // The host alone turns blasts into dig events; a guest never digs from a blast of its own (each machine would dig its own
 // craters, twice where both heard one), it applies the host's. An event is numbered per placed piece (its DESTRUCT
 // instance): a piece's ground is f(the map's data, its events in their order), and the pieces do not touch each other.
-// Everything rides one channel, magic TDIG version 2 (every message the 24-byte Head first):
+// Everything rides one channel, magic TDIG version 3 (every message the 24-byte Head first):
 //  - event (host -> all): one dig, as terraindig::Event (seq: the piece's running number);
-//  - hashes (host -> all, every ini TerrainDestructHashSeconds): each dug piece's (instance, seq, DepthsHash);
+//  - hashes (host -> all, right after its mission's start and then every ini TerrainDestructHashSeconds; to one guest
+//    that says hello): the run (a round of no row when nothing is dug: a guest still learns the run is new) and each
+//    dug piece's (instance, seq, DepthsHash);
 //  - snapshot (host -> one): a piece's whole depth grid at a seq, in parts of at most kSnapshotRows points;
-//  - request (guest -> host): "my piece `instance` at seq hashes other than yours": the host answers with a snapshot.
+//  - request (guest -> host): "my piece `instance` at seq hashes other than yours / lacks events up to yours": the host
+//    answers with a snapshot;
+//  - hello (guest -> host, the guest's mission start): the host sends it what a joining peer gets and a hash round.
 // A peer that joins is sent, per dug piece, its events or its snapshot, whichever is fewer bytes (Joined).
 // Head.data is the map's DESTRUCT hash and Head.run the host's mission (a new random one each mission start): a guest
-// keeps what it is sent under (data, run) even before its own map is loaded, and starts over when either moves, so a
-// guest that joins in the lobby, or loads slower than the host, still gets every crater once its piece is placed.
-// The room protocol (mod_room.h kAllForcesRoomProtocol 36) keeps every other build out of the room: no feature bits.
+// keeps what it is sent under (data, run) even before its own map is loaded, and starts over when either moves. At its
+// own mission start a guest drops its ledger (every piece whole: a retry of the same map must not keep the last run's
+// craters) and says hello, so whatever of the new run it heard while loading slower than the host is sent again.
+// The room protocol (mod_room.h kAllForcesRoomProtocol 37) keeps every other build out of the room: no feature bits.
 #pragma once
 #include "terrain_destruct_logic.h"
 #include <cstddef>
@@ -26,9 +31,9 @@
 
 namespace terraindig::net {
 constexpr std::uint32_t kMagic=0x47494454;   // 'TDIG'
-constexpr std::uint32_t kVersion=2;
+constexpr std::uint32_t kVersion=3;
 constexpr std::size_t kMaxPayload=1024;      // plugin_net::kMaxPayload (EDF6COOP_EXTENSION_MAX_PAYLOAD)
-enum class Kind : std::uint32_t { event=1, hashes=2, snapshot=3, request=4 };
+enum class Kind : std::uint32_t { event=1, hashes=2, snapshot=3, request=4, hello=5 };
 constexpr std::size_t kHead=24;              // magic, version, u64 data, u32 run, u32 kind
 constexpr std::size_t kEventMessage=kHead+kEventBytes;
 constexpr std::size_t kHashRow=16;           // u32 instance, u32 seq, u64 hash
@@ -76,8 +81,15 @@ inline Bytes EncodeEvent(const RunKey& k,const Event& e) {
     PutEvent(e,b.data()+kHead);
     return b;
 }
+// At least one message: a round of no row still carries the run.
 inline std::vector<Bytes> EncodeHashes(const RunKey& k,const std::vector<HashRow>& rows) {
     std::vector<Bytes> out;
+    if(rows.empty()) {
+        Bytes b=detail::Head(k,Kind::hashes,kHead+4);
+        detail::Put32(b,kHead,0);
+        out.push_back(std::move(b));
+        return out;
+    }
     for(std::size_t at=0;at<rows.size();at+=kHashRows) {
         const std::size_t n=std::min(kHashRows,rows.size()-at);
         Bytes b=detail::Head(k,Kind::hashes,kHead+4+n*kHashRow);
@@ -115,6 +127,7 @@ inline Bytes EncodeRequest(const RunKey& k,std::uint32_t instance,std::uint32_t 
     detail::Put32(b,kHead,instance);detail::Put32(b,kHead+4,seq);
     return b;
 }
+inline Bytes EncodeHello(const RunKey& k) { return detail::Head(k,Kind::hello,kHead); }
 // Bytes a piece costs to send a joining peer each way (the payloads; one message an event, a part a snapshot's rows).
 inline std::size_t EventsBytes(std::size_t events) noexcept { return events*kEventMessage; }
 inline std::size_t SnapshotBytes(std::size_t points) noexcept {
@@ -122,7 +135,7 @@ inline std::size_t SnapshotBytes(std::size_t points) noexcept {
     return parts*kSnapshotHead+points*kSnapshotRow;
 }
 
-// False: not a TDIG v2 message, or one whose sizes / values do not hold (dropped whole).
+// False: not a TDIG v3 message, or one whose sizes / values do not hold (dropped whole).
 inline bool Decode(const void* bytes,std::size_t size,Message& m) {
     const auto* p=static_cast<const unsigned char*>(bytes);
     if(!p || size<kHead || size>kMaxPayload || detail::Get32(p,0)!=kMagic || detail::Get32(p,4)!=kVersion)return false;
@@ -138,7 +151,7 @@ inline bool Decode(const void* bytes,std::size_t size,Message& m) {
         m.kind=Kind::hashes;
         if(size<kHead+4)return false;
         const std::uint32_t n=detail::Get32(p,kHead);
-        if(n==0 || n>kHashRows || size!=kHead+4+static_cast<std::size_t>(n)*kHashRow)return false;
+        if(n>kHashRows || size!=kHead+4+static_cast<std::size_t>(n)*kHashRow)return false;
         m.hashes.resize(n);
         for(std::uint32_t i=0;i<n;++i) {
             const unsigned char* r=p+kHead+4+static_cast<std::size_t>(i)*kHashRow;
@@ -169,6 +182,9 @@ inline bool Decode(const void* bytes,std::size_t size,Message& m) {
         if(size!=kRequestMessage)return false;
         m.instance=detail::Get32(p,kHead);m.seq=detail::Get32(p,kHead+4);
         return true;
+    case static_cast<std::uint32_t>(Kind::hello):
+        m.kind=Kind::hello;
+        return size==kHead;
     default:
         return false;
     }
@@ -297,7 +313,8 @@ public:
     virtual bool Snapshot(std::uint32_t instance,Applied& a,Depths& out)=0;
 };
 
-struct Stats { std::uint32_t events=0,snapshots=0,requests=0,mismatches=0,dropped=0,joinEvents=0,joinSnapshots=0; };
+struct Stats { std::uint32_t events=0,snapshots=0,requests=0,mismatches=0,dropped=0,joinEvents=0,joinSnapshots=0,hellos=0,
+                       behind=0; };
 
 class Node {
 public:
@@ -305,12 +322,21 @@ public:
     Ledger& Book() noexcept { return ledger_; }
     const Ledger& Book() const noexcept { return ledger_; }
     Stats& Counts() noexcept { return stats_; }
-    // The mission's start: the host's next run (never 0). A guest's ledger follows the host's messages instead.
+    // The mission's start: the host's next run (never 0), announced by the next HashRound (RoundDue). A guest drops its
+    // ledger (its pieces whole: the next run starts from the map) and asks its host for the run (hello).
     void Mission(std::uint32_t run) {
         run_=run ? run : 1;
-        if(env_.Host())ledger_.Start(RunKey{env_.Data(),run_});
         assembler_.Clear();answered_.clear();
+        if(env_.Host()) {
+            ledger_.Start(RunKey{env_.Data(),run_});
+            roundDue_=true;
+            return;
+        }
+        ledger_.Start(RunKey{});
+        if(env_.Online())env_.SendHost(EncodeHello(RunKey{env_.Data(),1}));
     }
+    // The host: a hash round is owed now (the mission just started: the guests learn the run).
+    bool RoundDue() const noexcept { return roundDue_ && env_.Host(); }
     void RoomReset() { ledger_.ForgetWaiting();assembler_.Clear();answered_.clear(); }
 
     // The host: the seq the piece's next event takes.
@@ -326,16 +352,13 @@ public:
         if(env_.Online())env_.Broadcast(EncodeEvent(ledger_.Of(),e));
     }
     // The host, every hash period: each dug piece's (seq, hash) to every peer; the answered requests forgotten.
+    // The round goes out with no row too: it carries the run.
     std::size_t HashRound() {
         answered_.clear();
         if(!env_.Host() || !env_.Online())return 0;
+        roundDue_=false;
         HostKey();
-        std::vector<HashRow> rows;
-        for(const auto& e:ledger_.Logs()) {
-            Applied a;std::uint64_t h=0;
-            if(e.second.Head() && env_.Digest(e.first,a,h) && a.epoch==ledger_.Epoch() && a.seq==e.second.Head())
-                rows.push_back({e.first,a.seq,h});
-        }
+        const std::vector<HashRow> rows=Rows();
         for(const Bytes& b:EncodeHashes(ledger_.Of(),rows))env_.Broadcast(b);
         return rows.size();
     }
@@ -362,6 +385,12 @@ public:
         Message m;
         if(!peer || !Decode(bytes,size,m)){++stats_.dropped;return;}
         if(env_.Host()) {
+            if(m.kind==Kind::hello) {   // a guest's mission started: what a joining peer gets, then the run's round
+                ++stats_.hellos;
+                Joined(peer);
+                for(const Bytes& b:EncodeHashes(ledger_.Of(),Rows()))env_.Send(peer,b);
+                return;
+            }
             if(m.kind!=Kind::request || m.key!=ledger_.Of()){++stats_.dropped;return;}
             if(!answered_.insert({peer,m.instance}).second)return;   // once a hash round a piece a peer
             Applied a;Depths d;
@@ -370,7 +399,7 @@ public:
             ++stats_.requests;
             return;
         }
-        if(peer!=env_.HostPeer() || m.kind==Kind::request){++stats_.dropped;return;}
+        if(peer!=env_.HostPeer() || m.kind==Kind::request || m.kind==Kind::hello){++stats_.dropped;return;}
         if(m.key!=ledger_.Of()){ledger_.Start(m.key);assembler_.Clear();}
         switch(m.kind) {
         case Kind::event:
@@ -382,6 +411,13 @@ public:
             break;
         }
         case Kind::hashes:
+            // A piece whose events up to the host's seq are not all here (dropped with the last run while this machine
+            // loaded slower, or lost): its grid asked for.
+            for(const HashRow& r:m.hashes) {
+                if(ledger_.Head(r.instance)>=r.seq)continue;
+                ++stats_.behind;
+                env_.SendHost(EncodeRequest(ledger_.Of(),r.instance,ledger_.Head(r.instance)));
+            }
             if(m.key.data!=env_.Data())break;   // another map loaded here yet: nothing to compare
             for(const HashRow& r:m.hashes) {
                 Applied a;std::uint64_t h=0;
@@ -391,6 +427,7 @@ public:
             }
             break;
         case Kind::request:
+        case Kind::hello:
             break;
         }
     }
@@ -409,6 +446,17 @@ public:
     }
 private:
     void HostKey() { if(env_.Host())ledger_.Start(RunKey{env_.Data(),run_}); }
+    // The host's dug pieces at their head here: (instance, seq, hash).
+    std::vector<HashRow> Rows() {
+        std::vector<HashRow> rows;
+        for(const auto& e:ledger_.Logs()) {
+            Applied a;std::uint64_t h=0;
+            if(e.second.Head() && env_.Digest(e.first,a,h) && a.epoch==ledger_.Epoch() && a.seq==e.second.Head())
+                rows.push_back({e.first,a.seq,h});
+        }
+        return rows;
+    }
+    bool roundDue_=false;
     Env& env_;
     Ledger ledger_;
     Assembler assembler_;

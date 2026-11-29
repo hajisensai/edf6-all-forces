@@ -3,8 +3,9 @@
 // real terraindig::Dig on a flat ground, so a guest that applies the host's events in the host's order ends with the
 // host's grid bit for bit. Covered: the host's broadcast (and a guest's own order out of any arrival order), a joining
 // guest's catch-up (events or grid, whichever is fewer bytes; before its map loads or its piece is placed), the hash
-// round's repair of a guest that differs, a new mission's run, the roles (a guest never takes a guest's message, the
-// host answers a piece's request once a round) and the wire's refusals.
+// round's repair of a guest that differs, a new mission's run, a restart of the same map (a guest whole again with
+// nothing dug in the new run, a guest that loads slower than the host, a guest that lost events), the roles (a guest
+// never takes a guest's message, the host answers a piece's request once a round) and the wire's refusals.
 #include "terrain_destruct_net.h"
 
 #include <cstdio>
@@ -116,7 +117,7 @@ static void TestWire() {
     CHECK(b.size()==kEventMessage && Decode(b.data(),b.size(),m) && m.kind==Kind::event && m.key==k && m.event.seq==3 &&
           m.event.instance==2 && m.event.depth==0.25f);
     CHECK(!Decode(b.data(),b.size()-1,m));
-    {Bytes c=b;c[4]=1;CHECK(!Decode(c.data(),c.size(),m));}            // TDIG v1
+    {Bytes c=b;c[4]=2;CHECK(!Decode(c.data(),c.size(),m));}            // TDIG v2
     {Bytes c=b;std::memset(c.data()+16,0,4);CHECK(!Decode(c.data(),c.size(),m));}   // no run
     {Bytes c=b;c[20]=9;CHECK(!Decode(c.data(),c.size(),m));}           // no such kind
     // hashes: split at kHashRows
@@ -126,6 +127,13 @@ static void TestWire() {
     CHECK(hs.size()==2);
     CHECK(Decode(hs[1].data(),hs[1].size(),m) && m.kind==Kind::hashes && m.hashes.size()==5 && m.hashes[4].instance==kHashRows+4);
     for(const Bytes& x:hs)CHECK(x.size()<=kMaxPayload);
+    // a round of no row: one message, the run alone
+    const std::vector<Bytes> empty=EncodeHashes(k,{});
+    CHECK(empty.size()==1 && Decode(empty[0].data(),empty[0].size(),m) && m.kind==Kind::hashes && m.hashes.empty() && m.key==k);
+    {Bytes c=empty[0];c.resize(c.size()+kHashRow);CHECK(!Decode(c.data(),c.size(),m));}   // a row the count does not hold
+    const Bytes hello=EncodeHello(k);
+    CHECK(hello.size()==kHead && Decode(hello.data(),hello.size(),m) && m.kind==Kind::hello);
+    {Bytes c=hello;c.push_back(0);CHECK(!Decode(c.data(),c.size(),m));}
     // a snapshot: parts, a bad depth refused, an empty grid one part
     Depths d;
     for(std::uint32_t i=0;i<300;++i)d[Key(static_cast<std::int32_t>(i%50),static_cast<std::int32_t>(i/50))]=0.01f*static_cast<float>(i%90+1);
@@ -199,6 +207,8 @@ static void TestBroadcast() {
 static void TestJoin() {
     Machine host(1,true),a(2,false);
     Setup({&host,&a});
+    Pump();   // a's hello answered while nothing is dug: no join sent
+    CHECK(host.node_.Counts().hellos==1 && host.node_.Counts().joinEvents==0 && host.node_.Counts().joinSnapshots==0);
     // piece 0: many small blasts on the same spot (its grid is cheaper); piece 1: one wide blast (its event is)
     for(int k=0;k<40;++k)CHECK(host.Boom(0,40.0f+0.05f*static_cast<float>(k),40,3,0.02f));
     CHECK(host.Boom(1,48,48,30,0.9f));
@@ -280,6 +290,59 @@ static void TestNewRun() {
     CHECK(a.pieces[0].depths.count(Key(20,20))==0);
 }
 
+// The same map again (a retry): the pieces stay placed, every machine's mission starts over.
+static void TestRestartSameMap() {
+    Machine host(1,true),a(2,false);
+    Setup({&host,&a});
+    Pump();   // a's hello
+    CHECK(host.node_.Counts().hellos==1);
+    CHECK(host.Boom(0,20,20,8,0.6f));
+    CHECK(host.Boom(1,50,50,6,0.5f));
+    Pump();
+    CHECK(!a.pieces[0].depths.empty() && a.Hash(1)==host.Hash(1));
+    // 1. nothing dug in the new run: the guest's pieces whole at its own mission start, no host event needed
+    host.pieces[0]=Spot{};host.pieces[1]=Spot{};   // the game's RestoreAll on the host
+    host.node_.Mission(0x6363u);
+    CHECK(host.node_.RoundDue());
+    a.node_.Mission(0x1111u);
+    a.Tick();
+    CHECK(a.pieces[0].depths.empty() && a.pieces[1].depths.empty() && a.pieces[0].applied.seq==0);
+    CHECK(host.node_.HashRound()==0 && !host.node_.RoundDue());   // a round of no row: it carries the run
+    Pump();
+    CHECK(a.node_.Book().Of()==host.node_.Book().Of());
+    CHECK(a.pieces[0].depths.empty() && a.pieces[1].depths.empty());
+    // and the new run digs from the map on both
+    CHECK(host.Boom(0,70,70,5,0.3f));
+    Pump();
+    CHECK(a.Hash(0)==host.Hash(0) && a.pieces[0].applied.seq==1 && a.pieces[0].depths.count(Key(20,20))==0);
+
+    // 2. the guest loads slower: the host's new run digs (and the guest hears it) before the guest's mission starts
+    host.pieces[0]=Spot{};host.pieces[1]=Spot{};
+    host.node_.Mission(0x6464u);
+    host.node_.HashRound();
+    CHECK(host.Boom(1,40,40,7,0.4f));
+    CHECK(host.Boom(1,42,40,7,0.4f));
+    Pump();
+    CHECK(a.Hash(1)==host.Hash(1) && a.pieces[0].depths.empty());   // the old run's crater on piece 0 gone with the run
+    a.node_.Mission(0x2222u);   // its ledger dropped, every piece whole, hello sent
+    a.Tick();
+    CHECK(a.pieces[1].depths.empty());
+    Pump();                     // the host answers the hello with the run's craters
+    CHECK(a.Hash(1)==host.Hash(1) && a.pieces[1].applied.seq==2 && a.Hash(0)==host.Hash(0));
+
+    // 3. events lost on the way: the next round finds the guest behind and its grid is sent
+    CHECK(host.Boom(1,30,30,6,0.5f));
+    CHECK(host.Boom(2,60,20,6,0.5f));
+    wires.clear();
+    a.Tick();
+    CHECK(a.Hash(1)!=host.Hash(1) && a.pieces[2].depths.empty());
+    host.node_.HashRound();
+    Pump();
+    CHECK(a.node_.Counts().behind==2);
+    Pump();
+    CHECK(a.Hash(1)==host.Hash(1) && a.Hash(2)==host.Hash(2) && a.pieces[1].applied.seq==3 && a.pieces[2].applied.seq==1);
+}
+
 int main() {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     std::puts("wire");TestWire();
@@ -288,6 +351,7 @@ int main() {
     std::puts("join");TestJoin();
     std::puts("repair");TestRepair();
     std::puts("new run");TestNewRun();
+    std::puts("restart same map");TestRestartSameMap();
     if(g_fail){std::printf("%d failed\n",g_fail);return 1;}
     std::printf("terrain_destruct_net: all passed\n");
     return 0;
