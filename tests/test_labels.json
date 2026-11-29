@@ -91,6 +91,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "aircraft_obstacle": {
+   "labels": [
+    "plugin-air",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "aircraft_payload_click": {
    "labels": [
     "plugin-air",
@@ -1256,6 +1263,13 @@
    ],
    "scripts": []
   },
+  "collision_group": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "command_identity": {
    "labels": [
     "plugin-air",
@@ -1733,6 +1747,13 @@
    "scripts": [
     "tests/drive_gear_native_audit.py"
    ]
+  },
+  "drone_strafe": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
   },
   "edf41_before_native": {
    "labels": [

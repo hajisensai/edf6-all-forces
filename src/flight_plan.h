@@ -95,15 +95,22 @@ inline float LevelThrow(float over,float speed,float most) noexcept {
     return d<most ? d : most;
 }
 
-// An aircraft's room (m, its half span with a margin) by its size (jet_internal.h's bodies: the Arsenal Bird 200 m across,
-// the gunship 52 m, a carrier ~70 m (estimated), a fighter or a bomber under 25 m).
-enum class Size { light, gunship, carrier, arsenal };   // (not `small`: a Windows header macro)
+// An aircraft's room (m): its airframe's widest reach off its centre over the ground, measured off its collision mesh
+// (pylib/aircraft_collision.py read_shape on the installed SHKTs, max hypot(x, z) over the boxes' corners), and kRoomMargin.
+// Measured (m): the Arsenal Bird (SALVO_INTERCEPTOR) 101.5; the Helicarrier 40.5, the V508 carrier 38.7; the C-130
+// (transport, gunship) 20.3; the bombers 19.0 (BOMBER, BOMBER501_2), 25.9 (BOMBER401: the gunship's twin), the Dreadnought
+// bomber 15.2; the fighters 12.4-17.0 (INTERCEPTOR 12.4, MULTIROLE 13.0, DN_FIGHTER 14.5, DN_INTERCEPTOR 16.4, DN_DEFENDER
+// 17.0); the M101 3.8, the drone 3.1. A light aircraft's room stays 15 m (most fighters under it; see kLightReach).
+enum class Size { light, transport, gunship, carrier, arsenal };   // (not `small`: a Windows header macro)
+constexpr float kRoomMargin=8.5f;
+constexpr float kArsenalReach=101.5f,kCarrierReach=40.5f,kTransportReach=20.3f,kGunshipReach=25.9f,kLightReach=15.0f;
 inline float Radius(Size s) noexcept {
     switch(s) {
-    case Size::arsenal: return 110.0f;
-    case Size::carrier: return 40.0f;
-    case Size::gunship: return 30.0f;
-    default: return 15.0f;
+    case Size::arsenal: return kArsenalReach+kRoomMargin;
+    case Size::carrier: return kCarrierReach+kRoomMargin;
+    case Size::gunship: return kGunshipReach+kRoomMargin;
+    case Size::transport: return kTransportReach+kRoomMargin;
+    default: return kLightReach;
     }
 }
 // m two aircraft of other flights keep at their closest approach: both rooms and a margin.
