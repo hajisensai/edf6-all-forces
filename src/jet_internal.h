@@ -891,6 +891,9 @@ void Thrusters(Jet& j,const Kind& k,unsigned char* v,float dt,ULONGLONG ms,float
 // The Arsenal Bird's propellers turned to where game time `ms` has them (jet_flight.cpp kPropNames): v any copy of it, run
 // here or on another machine, an NPC's or a player's (crew::JetPropellers, from HeliFrame).
 void SpinProps(unsigned char* v,ULONGLONG ms) noexcept;
+// --- jet_hooks.cpp ---
+// The Arsenal Bird or an M101 (any copy, any machine: crew::JetPropellers): its flight body into the family's collision group.
+void ArsenalFamily(unsigned char* v) noexcept;
 void ResetWalls() noexcept;
 constexpr float kHoverClimb=12.0f;     // m/s up or down at the most
 constexpr float kHoverLeave=500.0f;    // m: leaving, it heads this far along its way out

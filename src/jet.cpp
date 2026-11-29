@@ -237,24 +237,42 @@ namespace {
 bool PlannedRun(const Jet& j) noexcept {
     return !j.sortie.done && (j.sortie.pass==SortiePass::gunRun || j.sortie.pass==SortiePass::missilePass);
 }
-flightplan::Size SizeOf(const Kind& k) noexcept {
-    switch(k.role) {
-    case Role::arsenal: return flightplan::Size::arsenal;
-    case Role::carrier: return flightplan::Size::carrier;
-    case Role::gunship: return flightplan::Size::gunship;
-    default: return flightplan::Size::light;
+// By its body (its mark: jet_internal.h kBodies), so the C-130 transport (a strike role) has its own; anything not a
+// plugin jet body (a player's stock helicopter, a plugin helicopter) is light.
+flightplan::Size SizeOf(const unsigned char* v) noexcept {
+    const PluginBody body=v ? crew::BodyOf(v) : PluginBody::none;
+    if(body!=PluginBody::jet && body!=PluginBody::playerJet)return flightplan::Size::light;
+    const float k=BodyMark(v);
+    if(k>0.0f && k==Row(Body::transportPlane).mark)return flightplan::Size::transport;
+    for(const auto& b:kBodies) {
+        if(b.mark<=0.0f || k!=b.mark)continue;
+        switch(b.role) {
+        case Role::arsenal: return flightplan::Size::arsenal;
+        case Role::carrier: return flightplan::Size::carrier;
+        case Role::gunship: return flightplan::Size::gunship;
+        default: return flightplan::Size::light;
+        }
     }
+    return flightplan::Size::light;
 }
 bool Traffic(const Kind& k) noexcept {
     if(k.role==Role::drone || k.role==Role::blast || k.role==Role::doll)return false;   // a carrier's swarm: its own
     return k.flight==FlightModel::wing || k.role==Role::arsenal;
 }
+// The other aircraft in the air not in the jets' table (NoteAirTraffic, from HeliFrame on every machine for every copy):
+// the plugin's NPC helicopters and every aircraft a player flies, this machine's or another's (the decision board,
+// 2026-11-30). Only kept off: a player's controls are never touched. Each noted this game frame: its position, and its
+// velocity measured between two notes; one not noted this frame or the last is gone.
+struct AirCraft { const void* v; float pos[3],vel[3]; ULONGLONG at,frame; flightplan::Size size; };
+constexpr int kMaxAirTraffic=24;
+AirCraft airTraffic[kMaxAirTraffic]{};
+bool AirTrafficLive(const AirCraft& a,ULONGLONG frame) noexcept { return a.v && a.frame+1>=frame; }
 }  // namespace
 void FlightSeparation(const Jet& j,const float* pos,float* want,float* speed,ULONGLONG ms) noexcept {
-    spread::Mate mates[kMaxJets];int count=0;
+    spread::Mate mates[kMaxJets+kMaxAirTraffic];int count=0;
     const bool hostile=HostileJet(j.Vehicle());
     const bool planned=PlannedRun(j),locked=j.sortie.locked && !j.sortie.done;
-    const flightplan::Size mine=SizeOf(KindOf(j));
+    const flightplan::Size mine=SizeOf(j.Vehicle());
     for(int i=0;i<kMaxJets;++i) {
         const Jet& o=jets[i];
         if(&o==&j || !Flown(o,ms))continue;
@@ -265,11 +283,19 @@ void FlightSeparation(const Jet& j,const float* pos,float* want,float* speed,ULO
             if(ok.flight!=FlightModel::wing || locked || (planned && PlannedRun(o)))continue;
         } else {
             if(!Traffic(ok))continue;
-            room=flightplan::TrafficWant(mine,SizeOf(ok));
+            room=flightplan::TrafficWant(mine,SizeOf(o.Vehicle()));
         }
         const float* p=reinterpret_cast<const float*>(o.Vehicle()+kPosition);
         spread::Mate& m=mates[count++];
         std::memcpy(m.pos,p,12);std::memcpy(m.vel,o.m.vel,12);m.wing=i;m.want=room;
+    }
+    // The helicopters and the players' aircraft: traffic, kept off by both sizes; below every jet's wing, so it gives way
+    // in full (Separate's share).
+    const ULONGLONG frame=GameFrame();
+    for(const auto& a:airTraffic) {
+        if(!AirTrafficLive(a,frame) || a.v==j.ref.obj)continue;
+        spread::Mate& m=mates[count++];
+        std::memcpy(m.pos,a.pos,12);std::memcpy(m.vel,a.vel,12);m.wing=-1;m.want=flightplan::TrafficWant(mine,a.size);
     }
     if(!count)return;
     float share=1.0f;
@@ -453,6 +479,26 @@ bool HostileJet(const unsigned char* v) noexcept {
 }  // namespace jet
 
 using namespace jet;
+
+void NoteAirTraffic(const unsigned char* v,bool npcHeli) noexcept {
+    if(!v || v[kDead])return;
+    if(!npcHeli && !(SeatCount(v)>0 && AnyPlayerIn(SeatAt(const_cast<unsigned char*>(v),0))))return;
+    const ULONGLONG ms=GameMs(),frame=GameFrame();
+    for(const auto& j:jets)if(j.ref.obj==v && Flown(j,ms))return;   // an NPC jet's: the table's own
+    AirCraft* slot=nullptr;
+    for(auto& a:airTraffic)if(a.v==v){slot=&a;break;}
+    const float* const pos=reinterpret_cast<const float*>(v+kPosition);
+    if(slot && AirTrafficLive(*slot,frame)) {
+        const float dt=static_cast<float>(ms-slot->at)*0.001f;
+        if(dt>0.0f)for(int i=0;i<3;++i)slot->vel[i]=(pos[i]-slot->pos[i])/dt;
+    } else {
+        if(!slot)for(auto& a:airTraffic)if(!AirTrafficLive(a,frame)){slot=&a;break;}
+        if(!slot)return;
+        *slot=AirCraft{};slot->v=v;
+    }
+    if(slot->frame==frame && slot->at==ms)return;   // noted already this frame
+    std::memcpy(slot->pos,pos,12);slot->at=ms;slot->frame=frame;slot->size=SizeOf(v);
+}
 
 int FaultLog(const char* where,const EXCEPTION_POINTERS* e) noexcept {
     // Any thread (the bullets' pass-through may not be the game thread's): the throttle table under a lock.
@@ -1023,7 +1069,9 @@ bool IsJet(const void* vehicle) noexcept {
 
 void JetPropellers(unsigned char* vehicle) noexcept {
     Role role{};
-    if(IsJetVehicle(vehicle,&role,nullptr) && KindOf(role).pose==Pose::props)SpinProps(vehicle,GameMs());
+    if(!IsJetVehicle(vehicle,&role,nullptr))return;
+    if(KindOf(role).pose==Pose::props)SpinProps(vehicle,GameMs());
+    if(role==Role::arsenal || BodyMark(vehicle)==Row(Body::m101Drone).mark)ArsenalFamily(vehicle);   // jet_hooks.cpp
 }
 
 bool IsPrimerVehicle(const void* vehicle) noexcept {

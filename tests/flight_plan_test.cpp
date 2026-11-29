@@ -110,6 +110,27 @@ int main() {
         Check(spread::Separate(pos,vel,0,&m,1,want,&share),"the Arsenal Bird passing 140 m off is turned from");
         Check(want[0]<0.0f,"turned away from it");
     }
+    // Rooms off the measured collision meshes (flight_plan.h): each size's room covers its widest airframe with the margin.
+    {
+        using flightplan::Size;
+        Check(flightplan::Radius(Size::arsenal)>=101.5f+flightplan::kRoomMargin,"the Arsenal Bird's room covers its 101.5 m");
+        Check(flightplan::Radius(Size::carrier)>=40.5f+flightplan::kRoomMargin,"a carrier's covers the Helicarrier's 40.5 m");
+        Check(flightplan::Radius(Size::carrier)>=38.7f+flightplan::kRoomMargin,"and the V508's 38.7 m");
+        Check(flightplan::Radius(Size::transport)>=20.3f+flightplan::kRoomMargin,"the C-130 transport's covers its 20.3 m");
+        Check(flightplan::Radius(Size::gunship)>=25.9f+flightplan::kRoomMargin,"the gunship's covers the BOMBER401 twin's 25.9 m");
+        Check(flightplan::Radius(Size::light)<flightplan::Radius(Size::transport) &&
+              flightplan::Radius(Size::transport)<flightplan::Radius(Size::gunship) &&
+              flightplan::Radius(Size::gunship)<flightplan::Radius(Size::carrier) &&
+              flightplan::Radius(Size::carrier)<flightplan::Radius(Size::arsenal),"rooms ordered by size");
+        // A hovering helicopter (light, traffic: below every jet's wing) kept off a passing C-130 by both rooms.
+        const float pos[3]={0,300,0},vel[3]={0,0,80};
+        spread::Mate m{};
+        m.pos[0]=40.0f;m.pos[1]=300.0f;m.pos[2]=300.0f;m.wing=-1;
+        m.want=flightplan::TrafficWant(Size::transport,Size::light);
+        float want[3]={0,0,1},share=1.0f;
+        Check(spread::Separate(pos,vel,0,&m,1,want,&share),"a hovering helicopter 40 m off the C-130's line is turned from");
+        Check(want[0]<0.0f,"turned away from the helicopter");
+    }
     if(failures){std::printf("%d failures\n",failures);return EXIT_FAILURE;}
     std::printf("flight_plan: ok\n");
     return EXIT_SUCCESS;

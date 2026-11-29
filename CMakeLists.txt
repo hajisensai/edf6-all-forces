@@ -903,6 +903,11 @@ add_test(NAME strike_path COMMAND strike_path_test)
 add_executable(flight_plan_test tests/flight_plan_test.cpp)
 target_compile_options(flight_plan_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME flight_plan COMMAND flight_plan_test)
+# The Havok group filter's info as EDF.dll packs and tests it, and the Arsenal Bird's family kept in one group
+# (src/collision_group_logic.h, docs/havok-group-filter-re.md).
+add_executable(collision_group_test tests/collision_group_test.cpp)
+target_compile_options(collision_group_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME collision_group COMMAND collision_group_test)
 # The paratroop plane's passes along one straight line through its drop point (src/ferry_line.h; 2026-10-10).
 add_executable(ferry_line_test tests/ferry_line_test.cpp)
 target_compile_options(ferry_line_test PRIVATE /W4 /WX /utf-8 /permissive-)
