@@ -1493,6 +1493,7 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-native",
     "pylib-model",
     "test-data",
     "testhub",
