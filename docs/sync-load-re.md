@@ -36,6 +36,8 @@
 ## 探测（`src/sync_load_probe.cpp`）
 
 - Debug=1 且 `SyncLoadProbe=1`（默认 1，改后要重启游戏）时，在 perf_probe 之后安装。
+  - 随包 ini 保持 `SyncLoadProbe=1`（2026-11-29 定，#376 遗留）：它只在 Debug=1 下装，每次读文件约 0.22–0.25 µs、一次进关
+    约 0.15 ms，玩家回传的日志正是查进关卡顿（含 #385 的偶发长阶段）的证据；测量性能时 perfrun 自己不依赖它。
   - 帧锚点没装上（`HOOK perf frame=0`）就没有游戏线程可认，直接写一行
     `HOOK sync load probe NOT installed: no frame anchor` 并不装。
   - 先逐字节核对 14 段签名（序言、缓存锁、key 来源、命中判断、两条 jmp、工厂 / Open / Wait、读失败、出口），任何一段不符就写
