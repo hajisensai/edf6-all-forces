@@ -258,14 +258,35 @@ def ground(fmb: bytes) -> tuple[np.ndarray, np.ndarray]:
 # ------------------------------------------------------------------------------------------------ hull tests
 
 
-def _region(planes: np.ndarray, lower: float) -> np.ndarray:
-    """The hull's planes (n, d; n . p + d <= 0 inside) with the top lowered by `lower` and the sides shrunk by SIDE."""
+def _region(planes: np.ndarray, lower: float, shrink: float = SIDE) -> np.ndarray:
+    """The hull's planes (n, d; n . p + d <= 0 inside) with the top lowered by `lower` and the sides shrunk by
+    `shrink`."""
     p = planes.copy()
     top = p[:, 1] > SIDE_NY
     side = np.abs(p[:, 1]) <= SIDE_NY
     p[top, 3] += lower * p[top, 1]
-    p[side, 3] += SIDE
+    p[side, 3] += shrink
     return p
+
+
+def _clip(poly: list[tuple[float, float, float]], planes: np.ndarray) -> list[tuple[float, float, float]]:
+    """The part of a convex polygon inside the convex region (Sutherland-Hodgman; boundary points inside)."""
+    for n0, n1, n2, w in planes:
+        if not poly:
+            break
+        res = []
+        m = len(poly)
+        for i in range(m):
+            a, b = poly[i], poly[(i + 1) % m]
+            da = n0 * a[0] + n1 * a[1] + n2 * a[2] + w
+            db = n0 * b[0] + n1 * b[1] + n2 * b[2] + w
+            if da <= 0:
+                res.append(a)
+            if (da <= 0) != (db <= 0):
+                t = da / (da - db)
+                res.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])))
+        poly = res
+    return poly
 
 
 def _clip_hits(planes: np.ndarray, tri: np.ndarray) -> bool:
@@ -280,26 +301,64 @@ def _clip_hits(planes: np.ndarray, tri: np.ndarray) -> bool:
     inside = (d[cand] <= 0).all((1, 2))
     if inside.any():
         return True
-    for k in cand:
-        poly = [tuple(p) for p in tri[k]]
-        for n0, n1, n2, w in planes:
-            if not poly:
-                break
-            res = []
-            m = len(poly)
-            for i in range(m):
-                a, b = poly[i], poly[(i + 1) % m]
-                da = n0 * a[0] + n1 * a[1] + n2 * a[2] + w
-                db = n0 * b[0] + n1 * b[1] + n2 * b[2] + w
-                if da <= 0:
-                    res.append(a)
-                if (da <= 0) != (db <= 0):
-                    s = da / (da - db)
-                    res.append((a[0] + s * (b[0] - a[0]), a[1] + s * (b[1] - a[1]), a[2] + s * (b[2] - a[2])))
-            poly = res
-        if poly:
-            return True
-    return False
+    return any(_clip([tuple(p) for p in tri[k]], planes) for k in cand)
+
+
+def _footprints(planes: np.ndarray, tri: np.ndarray) -> list[list[tuple[float, float]]]:
+    """The parts of the triangles inside the convex region, seen from above: convex XZ polygons (a wall's part is a
+    segment, a vertex's a point)."""
+    polys = []
+    if len(tri):
+        d = tri @ planes[:, :3].T + planes[:, 3]
+        for k in np.nonzero(~(d > 0).all(1).any(1))[0]:
+            poly = _clip([tuple(p) for p in tri[k]], planes)
+            if poly:
+                polys.append([(p[0], p[2]) for p in poly])
+    return polys
+
+
+def _stack(polys: list[list[tuple[float, float]]]) -> np.ndarray:
+    """Polygons as one array (n, k, 2), each padded to k corners by repeating its last (that edge has no length and
+    separates nothing)."""
+    if not polys:
+        return np.zeros((0, 1, 2))
+    k = max(len(p) for p in polys)
+    return np.array([p + [p[-1]] * (k - len(p)) for p in polys], dtype=np.float64)
+
+
+def _edges2(t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(outward unit normals (3, 2), offsets (3,)) of an XZ triangle's edges: inside = n . x <= c."""
+    e = np.roll(t, -1, 0) - t
+    n = np.stack([e[:, 1], -e[:, 0]], 1)
+    n /= np.linalg.norm(n, axis=1)[:, None]
+    c = (n * t).sum(1)
+    if (n @ t.mean(0) > c).any():
+        n, c = -n, -c
+    return n, c
+
+
+def _meets2(t: np.ndarray, polys: np.ndarray) -> np.ndarray:
+    """Per footprint (_footprints' padded polygons): whether it meets the XZ triangle `t` shrunk by SIDE (separating
+    axes: the triangle's edges with the shrink, the polygon's without it, a hair on the safe side)."""
+    n, c = _edges2(t)
+    sep = (np.einsum('nkd,ed->nke', polys, n).min(1) >= c - SIDE).any(1)
+    e = np.roll(polys, -1, 1) - polys
+    m = np.stack([e[..., 1], -e[..., 0]], 2)                       # (n, k, 2), zero where a corner repeats
+    a = np.einsum('nkd,njd->nkj', polys, m)                         # polygon corners on its own axes
+    b = np.einsum('vd,njd->nvj', t, m)                              # triangle corners on them
+    sep |= ((b.max(1) < a.min(1) - 1e-9) | (b.min(1) > a.max(1) + 1e-9)).any(1)
+    return ~sep
+
+
+def _within2(t: np.ndarray, polys: np.ndarray) -> bool:
+    """Whether the XZ triangle lies inside one of the footprints (a polygon with area)."""
+    e = np.roll(polys, -1, 1) - polys                               # (n, k, 2)
+    cr = e[:, None, :, 0] * (t[None, :, None, 1] - polys[:, None, :, 1]) \
+        - e[:, None, :, 1] * (t[None, :, None, 0] - polys[:, None, :, 0])        # (n, 3 corners, k edges)
+    x, z = polys[..., 0], polys[..., 1]
+    area = np.abs((x * np.roll(z, -1, 1) - z * np.roll(x, -1, 1)).sum(1))
+    inside = (cr >= -1e-9).all((1, 2)) | (cr <= 1e-9).all((1, 2))
+    return bool((inside & (area > 1e-9)).any())
 
 
 class _Index:
@@ -543,24 +602,41 @@ def cut(gtri: np.ndarray, gindex: _Index, oindex: _Index, rep: PieceReport) -> l
         return True
 
     def single(t: np.ndarray) -> None:
-        """One ground triangle: its prism, or the prisms of its quarters that pass, merged."""
-        parts: list[np.ndarray] = []
-        todo = [t]
-        while todo:
-            q = todo.pop()
-            rep.tested += 1
-            planes = _prism_planes(q)
-            if planes is None:
-                rep.degenerate += 1
-                continue
-            if not fails(planes, q):
-                parts.append(q)
-                continue
-            if max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[1]), np.linalg.norm(q[0] - q[2])) <= MIN_EDGE:
-                rep.skipped += 1
-                rep.skipped_area += float(np.linalg.norm(np.cross(q[1] - q[0], q[2] - q[0]))) / 2
-                continue
-            todo.extend(_quarters(q))
+        """One ground triangle: its prism, or the prisms of its quarters that pass, merged.
+
+        A quarter's test region is the triangle's (the same top plane, the same slab under it) cut down to the
+        quarter's footprint, so what meets it is what meets the triangle's region, seen from above, over that
+        footprint: the hits are clipped to the triangle's region (sides not shrunk) once, the quarters are tested
+        against their XZ footprints (each quarter shrunk by SIDE), the same answer as the 3D test at a fraction of
+        its cost. A quarter inside one footprint is left out at once (all of its own quarters would fail too)."""
+        rep.tested += 1
+        planes = _prism_planes(t)
+        if planes is None:
+            rep.degenerate += 1
+            return
+        if not fails(planes, t):
+            parts = [t]
+        else:
+            lo = t.min(0) - (0.0, DEPTH, 0.0)
+            hi = t.max(0)
+            hits = (_footprints(_region(planes, TOLERANCE, 0.0), gindex.query(lo, hi))
+                    + _footprints(_region(planes, CLEAR, 0.0), oindex.query(lo, hi)))
+            parts = []
+            todo: list[tuple[np.ndarray, np.ndarray]] = [(t, _stack(hits))]
+            while todo:
+                q, near = todo.pop()
+                rep.tested += 1
+                q2 = q[:, [0, 2]]
+                near = near[_meets2(q2, near)]
+                if not len(near):
+                    parts.append(q)
+                    continue
+                if max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[1]),
+                       np.linalg.norm(q[0] - q[2])) <= MIN_EDGE or _within2(q2, near):
+                    rep.skipped += 1
+                    rep.skipped_area += float(np.linalg.norm(np.cross(q[1] - q[0], q[2] - q[0]))) / 2
+                    continue
+                todo.extend((h, near) for h in _quarters(q))
         for poly in _merge(parts) if len(parts) > 1 else parts:
             data = _try_hull(poly[None])
             if data is None:
