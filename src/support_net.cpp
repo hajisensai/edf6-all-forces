@@ -42,6 +42,7 @@
 #include "enemy_control_protocol.h"
 #include "runeblade.h"
 #include "terrain_destruct.h"
+#include "airdrop.h"
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
@@ -228,6 +229,7 @@ void RegisterPluginChannels() noexcept {
     plugin_net::RegisterChannel(RuneBladeMeleeNetChannel());
     plugin_net::RegisterChannel(ZwRingGunNetChannel());
     plugin_net::RegisterChannel(TerrainDestructNetChannel());
+    plugin_net::RegisterChannel(AirdropNetChannel());
 }
 // A message no channel and not the support protocol owns (a newer build's channel this one does not have): dropped,
 // said once a magic (a few magics), never once a message.

@@ -2574,6 +2574,12 @@ add_executable(jet_lever_net_test EXCLUDE_FROM_ALL tests/jet_lever_net_test.cpp)
 target_compile_options(jet_lever_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks jet_lever_net_test)
 add_test(NAME jet_lever_net COMMAND jet_lever_net_test)
+# The container airdrop online (src/airdrop_protocol.h: the host's release, AFAD) and an offline request's deadline
+# (src/support_offline_logic.h), offline.
+add_executable(airdrop_net_test EXCLUDE_FROM_ALL tests/airdrop_net_test.cpp)
+target_compile_options(airdrop_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks airdrop_net_test)
+add_test(NAME airdrop_net COMMAND airdrop_net_test)
 # The marker's name from the game's own name tag source (src/player_name.cpp), read from EDF.dll without running it.
 add_test(NAME player_name_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/player_name_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(player_name_native PROPERTIES SKIP_RETURN_CODE 77)

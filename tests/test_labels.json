@@ -109,6 +109,15 @@
    ],
    "scripts": []
   },
+  "airdrop_net": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "airframe_constructor": {
    "labels": [
     "plugin-air",

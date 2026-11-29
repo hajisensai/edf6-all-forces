@@ -1,17 +1,21 @@
 // A support vehicle delivered by the plugin's transport helicopter in the game's own container (airdrop.h; the stock chain
 // and its parameters: airdrop_logic.h, docs/airdrop-vehicle-re.md). The helicopter is the carrier the stock
 // Transporter508 is:
-//  - made under it at once: CreateObject of the container's SGO with ContainerInitParam (the helicopter has no network
-//    identity: the derived id is the empty one, the counter unset), then the container's configure (0x5E8B40): no
-//    requester (its delivery event is skipped, 0x5E911C), the vehicle's SGO, an empty VehicleSetup, level 1;
+//  - made under it at once: CreateObject of the container's SGO with ContainerInitParam (offline the derived id is the
+//    empty one, the counter unset; in a session the identity derived from the registered helicopter's, kBoxOrdinal, and
+//    the counter kVehicleCounter, the container registered by that identity at once as Transporter508 registers its own,
+//    0x5E5406: airdrop_protocol.h), then the container's configure (0x5E8B40): no requester (its delivery event is
+//    skipped, 0x5E911C), the vehicle's SGO, an empty VehicleSetup, level 1;
 //  - held: its world matrix written under the helicopter each frame (airdrop::CarryMatrix), as the transporter's update
 //    writes it from its locator (0x5E592F); the helicopter flies to the point and hovers over it (heli.cpp HeliFerry);
 //  - let go over the point (airdrop::ReleaseNow): 0x5E84D0, the stock release; the helicopter leaves (HeliStartLeaving:
-//    support_dispatch.cpp Retire deletes it out of sight with its pilot);
+//    support_dispatch.cpp Retire deletes it out of sight with its pilot). Where it is flown (offline, the host) only; the
+//    host tells its guests where (AFAD), and a guest lets its own container go there;
 //  - the container falls by its own physics and makes the vehicle (0x5E8FDC): that call is watched here (a rel32
 //    redirect), so a vehicle made for one of these containers gets its own mission setup at once (the stock request's
 //    setup is its weapon's SGO value, which the plugin's call does not have; support_spawn.cpp ApplySupportVehicleSetup
-//    is the ground support's own step), before the container sets its team (5) and deletes itself.
+//    is the ground support's own step), before the container sets its team (5) and deletes itself. In a session the
+//    container registers its vehicle by the identity derived from its own (0x5E92B8), the same on every machine.
 // Game thread only: AirdropTick from map.cpp's frame, the watched call from the container's own update.
 #include "airdrop.h"
 #include "preload_set.h"
@@ -30,6 +34,10 @@
 #include "player_vehicle.h"
 #include "memory.h"
 #include "scene_object.h"
+#include "support_soldier.h"
+#include "net_object_resolve.h"
+#include "plugin_net.h"
+#include "airdrop_protocol.h"
 #include <cstring>
 #include <cwchar>
 
@@ -41,6 +49,11 @@ constexpr unsigned kContainerParamVtable=0x17D7818,kContainerVtable=0x17D7CB8;
 constexpr std::size_t kObjectMgr=0x20B2958,kPreloadMgr=0x20B29A8;
 constexpr std::size_t kContainerVehicleSgo=0xB80;   // the configured SGO path (a std::wstring; 0x5E8BC7)
 const wchar_t kContainerSgo[]=L"app:/object/v509_transportbox.sgo";   // the stock request's (probe: init arg 5)
+// In a session: the container's identity derived from its helicopter's with this ordinal (the helicopter has no other
+// child), and the counter its vehicle's identity is derived with (container +0xC30, 0x5E926E). Constants: the same on
+// every machine.
+constexpr unsigned kBoxOrdinal=1;
+constexpr std::uint32_t kVehicleCounter=1;
 const unsigned char kCreateSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C,0x24,0xD9};
 // mov [rsp+8],rbx; mov [rsp+10h],rbp; mov [rsp+18h],rsi; push rdi; sub rsp,20h; mov rax,[rdx+8]; mov rsi,rcx
 const unsigned char kConfigureSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57,0x48,
@@ -63,9 +76,14 @@ struct Drop {
     float closest=1e30f;
     ULONGLONG since=0,closerAt=0;   // closerAt: when the carrier last came airdrop::kCloser nearer the point
     const wchar_t* vehicleSgo=nullptr;   // the container's configured path, as its vehicle step hands it to CreateObject
+    bool flown=false;                    // this machine flies the carrier and decides the release (offline, the host)
+    unsigned char carrierRef[32]{};      // in a session: the carrier's reference (net_object_ref.h), the release's key
 };
 constexpr int kDrops=8;
+static_assert(kDrops==airdrop_net::kPending,"a kept release a drop");
 Drop drops[kDrops]{};
+airdrop_net::Pending pending[airdrop_net::kPending]{};   // a guest's releases heard before their drop was made
+unsigned netLogs=0;
 // AirdropTest (tests only): the vehicle delivered last, the player put into it kTestBoardMs after (BoardingRequest, the
 // boarding gun's path: the stock board button), once.
 constexpr ULONGLONG kTestBoardMs=4000;
@@ -94,6 +112,21 @@ void Hold(Drop& d) noexcept {
     std::memcpy(Raw(d.box)+kMatrix,m,sizeof(m));
 }
 
+// The host's release told to its guests: where the container is let go (its matrix just held under the helicopter).
+void TellRelease(const Drop& d) noexcept {
+    if(!netref::IsNative(d.carrierRef) || !plugin_net::Host())return;
+    airdrop_net::Msg m{};
+    std::memcpy(m.carrier,d.carrierRef,32);
+    const float* box=reinterpret_cast<const float*>(Raw(d.box)+kMatrix);
+    std::memcpy(m.pos,box+12,12);
+    unsigned char bytes[airdrop_net::kWire];
+    if(!airdrop_net::HeadingOf(box,m.heading) || !airdrop_net::Encode(m,bytes,sizeof(bytes))) {
+        Log("AIRDROP container %p: its release not told (no message)",d.box.obj);return;
+    }
+    const std::uint32_t sent=plugin_net::Broadcast(bytes,sizeof(bytes));
+    Log("AIRDROP container %p: its release told to %u peer(s)",d.box.obj,sent);
+}
+
 void LetGo(Drop& d,const char* why) noexcept {
     __try {
         reinterpret_cast<ReleaseFn>(image+kRelease)(Raw(d.box));
@@ -101,14 +134,25 @@ void LetGo(Drop& d,const char* why) noexcept {
         const float* at=reinterpret_cast<const float*>(Raw(d.box)+kPosition);
         Log("AIRDROP container %p let go %s at (%.0f,%.0f,%.0f), %.0f m from its point",d.box.obj,why,at[0],at[1],at[2],
             Level(at,d.target));
+        if(d.flown)TellRelease(d);
     } __except(EXCEPTION_EXECUTE_HANDLER){Log("AIRDROP container %p: release fault",d.box.obj);Clear(d);return;}
-    if(objref::Alive(d.carrier))HeliStartLeaving(d.carrier.obj);
+    if(d.flown && objref::Alive(d.carrier))HeliStartLeaving(d.carrier.obj);
+}
+
+// A guest's container let go where its host's was (airdrop_protocol.h).
+void LetGoAt(Drop& d,const airdrop_net::Msg& m) noexcept {
+    __try {
+        alignas(16) float matrix[16];
+        airdrop_net::ReleaseMatrix(m.pos,m.heading,matrix);
+        std::memcpy(Raw(d.box)+kMatrix,matrix,sizeof(matrix));
+    } __except(EXCEPTION_EXECUTE_HANDLER){Log("AIRDROP container %p: release place fault",d.box.obj);Clear(d);return;}
+    LetGo(d,"where the host let it go");
 }
 
 void Frame(Drop& d,ULONGLONG ms) noexcept {
     if(!objref::Exists(d.box)) {
         Log("AIRDROP container %p gone %s",d.box.obj,d.phase==Phase::carried ? "while carried" : "before its vehicle was made");
-        if(d.phase==Phase::carried && objref::Alive(d.carrier))HeliStartLeaving(d.carrier.obj);
+        if(d.phase==Phase::carried && d.flown && objref::Alive(d.carrier))HeliStartLeaving(d.carrier.obj);
         Clear(d);return;
     }
     if(d.phase==Phase::falling) {
@@ -117,6 +161,10 @@ void Frame(Drop& d,ULONGLONG ms) noexcept {
     }
     if(!objref::Alive(d.carrier)){LetGo(d,"(its helicopter lost)");return;}
     Hold(d);
+    if(!d.flown) {   // a guest: where the host says (ReceiveRelease); this machine's own place only if that never comes
+        if(ms-d.since>airdrop::kCarryMs)LetGo(d,"(no release from the host)");
+        return;
+    }
     const float dist=Level(reinterpret_cast<const float*>(Raw(d.carrier)+kPosition),d.target);
     if(dist<d.closest-airdrop::kCloser || !d.closerAt){d.closest=dist;d.closerAt=ms;}
     if(airdrop::ReleaseNow(dist,d.closest,ms-d.closerAt))LetGo(d,dist<=airdrop::kOverPoint ? "over its point" : "where it hovers");
@@ -165,41 +213,79 @@ bool AirdropReady(SupportVehicleKind kind) noexcept {
     return profile && watching && boxPreloaded && SupportVehicleReady(kind,SupportCrewMode::unmanned);
 }
 
-bool AirdropBegin(const void* carrier,SupportVehicleKind kind,const float* target) noexcept {
+bool AirdropBegin(const void* carrier,SupportVehicleKind kind,const float* target,bool flown) noexcept {
     const auto spec=SupportVehicleInfo(kind);
-    if(!carrier || !target || !spec || !AirdropReady(kind) || InSession())return false;
+    if(!carrier || !target || !spec || !AirdropReady(kind))return false;
     Drop* d=nullptr;
     for(auto& row:drops)if(row.phase==Phase::free){d=&row;break;}
     if(!d){Log("AIRDROP no free drop slot");return false;}   // before the ferry: a false return leaves the helicopter's call alone
+    // In a session: the helicopter registered on every machine (its transaction), the container's identity derived from it.
+    const bool online=InSession();
+    unsigned char ref[32]{};
+    airdrop::NetId derived{};
+    if(online) {
+        if(!EncodeNetRef(carrier,ref) || !netref::IsNative(ref)) {
+            Log("AIRDROP helicopter %p: not registered on the room's network: no container",carrier);return false;
+        }
+        if(!DeriveChildNetId(carrier,kBoxOrdinal,reinterpret_cast<unsigned char*>(&derived))) {
+            Log("AIRDROP helicopter %p: no identity derived for its container",carrier);return false;
+        }
+    }
     // The helicopter on its way to hover over the point first: no container is made for one that cannot go there.
-    if(!HeliFerry(carrier,target,false)){Log("AIRDROP helicopter %p: no ferry",carrier);return false;}
+    if(flown && !HeliFerry(carrier,target,false)){Log("AIRDROP helicopter %p: no ferry",carrier);return false;}
     unsigned char* box=nullptr;
+    bool made=false;
     __try {
         alignas(16) float m[16];
         airdrop::CarryMatrix(reinterpret_cast<const float*>(static_cast<const unsigned char*>(carrier)+kMatrix),m);
         airdrop::ContainerInitParam param{};
         param.vtable=image+kContainerParamVtable;
-        param.counter=airdrop::kNoCounter;   // the helicopter has no derived-id counter: unset, as an offline stock carrier
-        if(!scene::ObjectManager()){HeliFerry(carrier,nullptr,false);return false;}
-        box=scene::CreateWith(m,kContainerSgo,&param);
+        param.derived=derived;   // offline the empty one, as an offline stock carrier's
+        param.counter=online ? kVehicleCounter : airdrop::kNoCounter;
+        if(scene::ObjectManager())box=scene::CreateWith(m,kContainerSgo,&param);
         if(!box || At<const void*>(box,0)!=image+kContainerVtable) {
             Log("AIRDROP container not made (%p)",box);
-            HeliFerry(carrier,nullptr,false);
-            return false;
+            box=nullptr;
+        } else if(online && !RegisterSupportObject(box,reinterpret_cast<const unsigned char*>(&derived))) {
+            Log("AIRDROP container %p: not registered by its derived identity: deleted",box);
+            scene::DeleteSceneObject(box);box=nullptr;
+        } else {
+            const airdrop::SharedRef none{};   // no requester: the container's delivery event goes to nobody (0x5E911C)
+            const auto setup=airdrop::EmptySetup();
+            reinterpret_cast<ConfigureFn>(image+kConfigure)(box,&none,spec->sgo,&setup,1.0f);
+            Clear(*d);
+            d->phase=Phase::carried;d->carrier=ObjRef::Of(carrier);d->box=ObjRef::Of(box);d->kind=kind;
+            std::memcpy(d->target,target,12);d->since=GameMs();d->vehicleSgo=ConfiguredPath(box);
+            d->flown=flown;std::memcpy(d->carrierRef,ref,32);
+            made=true;
         }
-        const airdrop::SharedRef none{};   // no requester: the container's delivery event goes to nobody (0x5E911C)
-        const auto setup=airdrop::EmptySetup();
-        reinterpret_cast<ConfigureFn>(image+kConfigure)(box,&none,spec->sgo,&setup,1.0f);
-        Clear(*d);
-        d->phase=Phase::carried;d->carrier=ObjRef::Of(carrier);d->box=ObjRef::Of(box);d->kind=kind;
-        std::memcpy(d->target,target,12);d->since=GameMs();d->vehicleSgo=ConfiguredPath(box);
     } __except(EXCEPTION_EXECUTE_HANDLER) {
         Log("AIRDROP container making fault (%p)",box);
-        Clear(*d);HeliFerry(carrier,nullptr,false);return false;
+        Clear(*d);made=false;
     }
-    Log("AIRDROP helicopter %p carries container %p for %ls to (%.0f,%.0f,%.0f)",carrier,box,spec->sgo,target[0],target[1],
-        target[2]);
+    if(!made) {
+        if(flown)HeliFerry(carrier,nullptr,false);
+        return false;
+    }
+    Log("AIRDROP helicopter %p carries container %p for %ls to (%.0f,%.0f,%.0f)%s",carrier,box,spec->sgo,target[0],target[1],
+        target[2],!online ? "" : flown ? " (registered; its release told to the guests)" : " (registered; let go where the host says)");
+    // A guest that heard the host's release before its drop was made: let go there now.
+    if(airdrop_net::Msg heard{};!flown && online && airdrop_net::Take(pending,ref,GameMs(),&heard))LetGoAt(*d,heard);
     return true;
+}
+
+void AirdropAbandon(const void* carrier) noexcept {
+    if(!carrier)return;
+    for(auto& d:drops) {
+        if(d.phase!=Phase::carried || d.carrier.obj!=carrier)continue;
+        __try {
+            if(objref::Exists(d.box)) {
+                Log("AIRDROP container %p deleted with its helicopter %p (rolled back)",d.box.obj,carrier);
+                scene::DeleteSceneObject(Raw(d.box));
+            }
+        } __except(EXCEPTION_EXECUTE_HANDLER){Log("AIRDROP container %p: delete fault",d.box.obj);}
+        Clear(d);
+    }
 }
 
 void AirdropTick() noexcept {
@@ -221,10 +307,44 @@ void AirdropTick() noexcept {
 
 void ResetAirdrops() noexcept {
     for(auto& d:drops)Clear(d);
+    for(auto& p:pending)p=airdrop_net::Pending{};
     testVehicle.Reset();testVehicleAt=0;
 }
 
 bool AirdropWatching() noexcept { return watching; }
+
+namespace {
+// AFAD (airdrop_protocol.h): the host's release of a container, on a guest. From the host alone; this machine's drop of
+// that helicopter let go there, or the release kept for the drop to come.
+bool ReceiveRelease(std::uint32_t peer,const char*,const void* bytes,std::size_t size,std::uint64_t) noexcept {
+    airdrop_net::Msg m{};
+    if(!airdrop_net::Decode(bytes,size,m)) {
+        if(netLogs++<16)Log("AIRDROP NET peer %u: a message that does not read (%zu bytes): dropped",peer,size);
+        return true;
+    }
+    if(plugin_net::Host() || peer==0 || peer!=plugin_net::HostPeer()) {
+        if(netLogs++<16)Log("AIRDROP NET peer %u: a release not from this machine's host: dropped",peer);
+        return true;
+    }
+    for(auto& d:drops)
+        if(d.phase==Phase::carried && !d.flown && std::memcmp(d.carrierRef,m.carrier,32)==0){LetGoAt(d,m);return true;}
+    airdrop_net::Keep(pending,m,GameMs());
+    Log("AIRDROP NET a release for a helicopter whose container is not made here yet: kept");
+    return true;
+}
+void ResetAirdropNet() noexcept {
+    for(auto& p:pending)p=airdrop_net::Pending{};
+    netLogs=0;
+}
+}  // namespace
+
+plugin_net::Channel AirdropNetChannel() noexcept {
+    plugin_net::Channel c{};
+    c.name="airdrop";c.magic=airdrop_net::kMagic;c.version=airdrop_net::kVersion;
+    c.minSize=c.maxSize=airdrop_net::kWire;
+    c.receive=&ReceiveRelease;c.reset=&ResetAirdropNet;
+    return c;
+}
 
 bool InstallAirdrop() noexcept {
     profile=Matches(kCreateObject,kCreateSig,sizeof(kCreateSig)) && Matches(kConfigure,kConfigureSig,sizeof(kConfigureSig)) &&

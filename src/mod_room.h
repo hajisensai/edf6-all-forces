@@ -145,8 +145,13 @@ namespace crew {
 //      EDF6VC_CALL_ARSENAL_BIRD: one lap round the mark, then away; its follow call retired), so every flown call after
 //      it has another catalog index, as in 33. A build of 37 replays the old ultimate timeline from the same ULTS message,
 //      flings the pulled out past the core on its own machine, and reads the catalog ids after the Arsenal Bird wrong.
+// 39 (2026-11-30): the container airdrop online (airdrop_protocol.h): every machine makes the container under its copy of
+//      the registered transport helicopter and registers it by the identity derived from the helicopter's (the vehicle
+//      it makes then registered alike on every machine), and the host tells its guests where it lets go (channel AFAD).
+//      A build of 38 refuses the airdrop entry in a session and has no AFAD: a guest of it would answer the host's
+//      transaction with no container, and never let one go.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=38;  // + ultimate without lasers, black hole pull, Arsenal Bird sortie
+constexpr std::int64_t kAllForcesRoomProtocol=39;  // + container airdrop online
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {
