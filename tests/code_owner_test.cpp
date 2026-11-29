@@ -3,7 +3,7 @@
 // sink comes later), whatever the second redirect did (refused here: the site no longer calls what it expected, as the
 // first person's culling was when the frame rate redirected 0x1198FA4 first, #395); a chain (kLayered) and the same file
 // again are not; PatchCode over a part of a claimed site is; bytes next to it are not; the owner is the calling file
-// (__builtin_FILE() filled at the call), compared by name.
+// (__builtin_FILE() filled at the call), compared by name; a patch put back lets its claim go (ReleaseRestored).
 #include "edf/code_owner.h"
 #include "edf/memory.h"
 #include "edf/patch.h"
@@ -106,6 +106,44 @@ void Vtables() {
     edf::ResetClaims();
 }
 
+// A patch undone lets its claim go: a later file patching the bytes is not told of a conflict with it. A refused write
+// keeps its claim; a second file's patch over the first undone leaves the first's claim; a vtable slot put back too.
+void PutBack() {
+    edf::ResetClaims();seen.clear();
+    edf::SetClaimConflictSink(&Sink);
+    unsigned char* const page=CodePage();
+    unsigned char* const at=page+0x300;
+    const unsigned char stock[3]={0xCC,0xCC,0xCC};
+    const unsigned char one[3]={0x90,0x90,0x90};
+    const unsigned char two[3]={0xEB,0x01,0x90};
+    Check(edf::PatchCode(at,stock,one,3,edf::Claim::kSole,"src/install.cpp") && edf::GetClaimStats().claims==1,
+          "a patch written and claimed");
+    Check(edf::PatchCode(at,one,stock,3,edf::Claim::kSole,"src/install.cpp") && edf::GetClaimStats().claims==0 &&
+          edf::GetClaimStats().released==1 && !edf::CodeOwner(at),"the same file putting the bytes back: the claim let go");
+    Check(edf::PatchCode(at,stock,two,3,edf::Claim::kSole,"src/later.cpp") && seen.empty() &&
+          std::strcmp(edf::CodeOwner(at),"later.cpp")==0,"another file patching them after: no conflict, its own claim");
+    // Over the later file's patch, a third: a conflict; the third putting back what it found lets only its claim go.
+    Check(edf::PatchCode(at,two,one,3,edf::Claim::kSole,"src/over.cpp") && seen.size()==1,"a patch over it: a conflict");
+    Check(edf::PatchCode(at,one,two,3,edf::Claim::kSole,"src/over.cpp") && edf::GetClaimStats().claims==1 &&
+          std::strcmp(edf::CodeOwner(at),"later.cpp")==0,"the one over it undone: only its claim let go, the first's kept");
+    Check(seen.size()==1,"its undo (the same claim again) not told as a second conflict");
+    // A refused write (the bytes are not what it expected) keeps its claim even though they equal its snapshot.
+    Check(!edf::PatchCode(at,stock,one,3,edf::Claim::kSole,"src/refused.cpp") && seen.size()==2 &&
+          edf::GetClaimStats().claims==2,"a refused patch: told, its claim kept");
+    // A part put back is not the claim put back.
+    const unsigned char back1[1]={0xCC};
+    const unsigned char now1[1]={at[0]};
+    Check(edf::PatchCode(at,now1,back1,1,edf::Claim::kLayered,"src/perf_probe.cpp") && edf::GetClaimStats().claims>=2 &&
+          std::strcmp(edf::CodeOwner(at),"later.cpp")==0,"one byte of a 3-byte claim back: the claim kept");
+    void* table[1]={reinterpret_cast<void*>(&HookA)};
+    Check(edf::PatchVtableSlot(&table[0],reinterpret_cast<void*>(&HookA),reinterpret_cast<void*>(&HookB),edf::Claim::kSole,
+                               "src/slot.cpp") && std::strcmp(edf::CodeOwner(&table[0]),"slot.cpp")==0,"a vtable slot patched");
+    Check(edf::PatchVtableSlot(&table[0],reinterpret_cast<void*>(&HookB),reinterpret_cast<void*>(&HookA),edf::Claim::kSole,
+                               "src/slot.cpp") && !edf::CodeOwner(&table[0]),"the slot put back: its claim let go");
+    edf::ResetClaims();
+    VirtualFree(page,0,MEM_RELEASE);
+}
+
 void Room() {
     edf::ResetClaims();seen.clear();
     static unsigned char bytes[edf::kKeptConflicts*2+8];
@@ -124,6 +162,7 @@ void Room() {
 int main() {
     Redirects();
     Vtables();
+    PutBack();
     Room();
     std::printf("code_owner: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;

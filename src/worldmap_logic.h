@@ -728,18 +728,26 @@ inline int LaunchPreset(int remembered,int current,int count) noexcept {
 // --- Who is on screen while the select's windows slide (worldmap.cpp DrawHook; docs/worldmap-select-re.md §11) ---
 // The stock select opens and closes by sliding its layout 0.3 s (transition_slide, read through its transform 0x7F9E90
 // at each draw). Its windows move with it; the new screen does not, and covers all of what the stock draw put on screen
-// (moving or at rest); the motion only tells when 整备 waiting under a closing select is drawn. One translation per draw:
-// entering until it has stayed put two draws in a row (at rest), leaving once it moves after that. An unreadable
-// transform counts as at rest (nothing known to move).
+// (moving or at rest); the motion only tells when 整备 waiting under a closing select is drawn. One translation per draw
+// and the seconds since the last draw: entering until it has stayed put kRestFor seconds (two draws at 60 Hz: the rule
+// the stock frame rate had; by time, not by draws, so frames above 60 Hz, docs/unlimited-fps-re.md, neither call a
+// slide's slow end at rest early nor a slide updated per tick at rest between its ticks), leaving once it moves after
+// that. Put means moving under kRestSpeed (0.01 a draw at 60 Hz). An unreadable transform counts as at rest (nothing
+// known to move).
 enum class Motion : std::uint8_t { entering, rest, leaving };
-struct MotionTrack { bool seen=false; bool rested=false; int still=0; float x=0.f,y=0.f; };
-inline Motion MotionStep(MotionTrack& t,bool readable,float x,float y) noexcept {
+struct MotionTrack { bool seen=false; bool rested=false; float stillFor=0.f; float x=0.f,y=0.f; };
+constexpr float kRestSpeed=0.01f*60.f;     // layout units a second
+constexpr float kRestFor=1.5f/60.f;        // seconds: two 60 Hz draws reach it, one does not
+constexpr float kMostDrawGap=0.1f;         // seconds one draw counts for at most (a hitch is not time spent still)
+inline Motion MotionStep(MotionTrack& t,bool readable,float x,float y,float seconds) noexcept {
     if(!readable)return Motion::rest;
     if(!t.seen){t=MotionTrack{};t.seen=true;t.x=x;t.y=y;return Motion::entering;}
-    const bool same=std::fabs(x-t.x)<0.01f && std::fabs(y-t.y)<0.01f;
+    const float dt=seconds>0.f ? std::fmin(seconds,kMostDrawGap) : 0.f;
+    const float most=kRestSpeed*dt;
+    const bool same=std::fabs(x-t.x)<=most && std::fabs(y-t.y)<=most;
     t.x=x;t.y=y;
-    t.still=same ? t.still+1 : 0;
-    if(t.still>=2){t.rested=true;return Motion::rest;}
+    t.stillFor=same ? t.stillFor+dt : 0.f;
+    if(t.stillFor>=kRestFor){t.rested=true;return Motion::rest;}
     return t.rested ? Motion::leaving : Motion::entering;
 }
 // What the select's draw puts over the stock draw: nothing (the map is not drawn: the stock list as it is), the whole
