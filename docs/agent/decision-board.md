@@ -26,7 +26,7 @@
 python tools/testhub.py decisions add --json items.json       # {"items": [...]} 或数组；- 读标准输入
 python tools/testhub.py decisions add --id design-hud-a --kind design --rec weigh \
     --title "一句话标题" --ask "要拍的问题 + 建议" --choice a=卡片式 --choice b=列表式
-python tools/testhub.py leftover "<逐条写要做什么、怎么验收>" --pr 412   # PR 遗留：kind=leftover，rec=do
+python tools/testhub.py leftover "<逐条写要做什么、怎么验收>" --pr 412   # PR 遗留：kind=leftover，登记即定为「做」，直接进待执行
 ```
 
 每条：
@@ -91,3 +91,7 @@ python tools/testhub.py decisions show <id>            # 全文：问题、方�
 
 - `/dev` 是开发者处理测试站反馈的地方：按处理状态分栏、搜索、详情页的时间线（开发者回复、状态变化、私注、提交者撤回）。回复和改状态（网页或 `testhub.py reply / status`）都会记进时间线。
 - 一条反馈需要开发者拍板时，登一条 `kind=feedback`、`id=r<反馈号>` 的事项；拍完照做，最后仍要 `testhub.py reply` 回复提交者并改处理状态。
+
+## 什么能进「待拍」
+
+只有用户才能定的：产品取向、玩法手感、要不要这个功能、多个方案各有用户可感知的代价。下面这些不进待拍，Claude 自己定并在 PR / 留言里写明：已经确定要做的遗留和实机验收（用 `leftover`，直接进待执行）；工程上有明确更优解的（先实测再决定、选更安全或更简单的实现）。用户点「你定」的，按建议做并 `close` 写明定了什么。

@@ -1345,7 +1345,10 @@ def main(argv: list[str]) -> int:
     elif a.cmd == 'leftover':
         item = leftover_item(a.text, a.pr)
         out = add_decisions(hub, [item])
-        print(('已登记 ' if out['added'] else '已存在，跳过 ') + item['id'] + f'  {hub.site}/decisions#d-{item["id"]}')
+        if out['added']:
+            # A leftover is work already decided on: it goes straight to 待执行, never to 待拍.
+            hub.post_json(f'/api/decisions/{item["id"]}/verdict', {'v': 'do'})
+        print(('已登记（待执行） ' if out['added'] else '已存在，跳过 ') + item['id'] + f'  {hub.site}/decisions#d-{item["id"]}')
     elif a.cmd == 'decisions':
         _decisions(hub, a)
     elif a.cmd == 'plan':
