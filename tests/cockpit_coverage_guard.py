@@ -44,7 +44,8 @@ def tree(tool: str) -> ast.Module:
 
 def build_grafts(tool: str, seen: tuple[str, ...] = ()) -> bool:
     """`tool` grafts its model's cockpits (a call of cockpits.graft_files, or of cockpits.graft on its model as
-    make_sedan does), or its build() returns the build() of a tools/ module it delegates to that does."""
+    make_sedan does), or its build() calls the build() of a tools/ module it delegates to that does (make_emp: each
+    of its emplacements make_tracked_combat's)."""
     module = tree(tool)
     for node in ast.walk(module):
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
@@ -53,9 +54,9 @@ def build_grafts(tool: str, seen: tuple[str, ...] = ()) -> bool:
     build = next((n for n in module.body if isinstance(n, ast.FunctionDef) and n.name == 'build'), None)
     imports = {a.asname or a.name: a.name for n in module.body if isinstance(n, ast.Import) for a in n.names}
     for node in ast.walk(build) if build else ():
-        if not isinstance(node, ast.Return) or not isinstance(node.value, ast.Call):
+        if not isinstance(node, ast.Call):
             continue
-        f = node.value.func
+        f = node.func
         if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) and f.attr == 'build':
             target = imports.get(f.value.id)
             if target and target.startswith('make_') and target not in seen:
@@ -79,7 +80,7 @@ for kind, vehicle in vc.GROUND_VEHICLES.items():
     check(0 in {f.seat for f in fits}, f'{kind}: the driver\'s seat 0 has no eye')
     check(build_grafts(vehicle.tool), f'{kind}: tools/{vehicle.tool}.py grafts no cockpit (cockpits.graft_files)')
     # a V603 kind and an X-Morph unit are their own groups
-    group = kind if kind in vc.TRACKED or kind in buildcache.XMORPH else vehicle.tool.removeprefix('make_')
+    group = kind if kind in buildcache.XMORPH else vehicle.tool.removeprefix('make_')
     check(group in buildcache.GROUPS and group in buildcache.COCKPIT_GROUPS,
           f'{kind}: buildcache COCKPIT_GROUPS lacks {group!r} (a fit change would not rebuild its installed model)')
 

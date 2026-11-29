@@ -15,6 +15,7 @@ namespace { ULONGLONG FixtureTickCount64() noexcept; }
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>
 #include <vector>
 
 namespace ep=enemy_control_protocol;
@@ -818,8 +819,8 @@ void EpochPendingSampleDoesNotCrossWorld() {
     // sample identity, rather than relying on a different actor to reject it.
     for(unsigned i=0;i<3;++i)if(i!=current.bridge) {
         auto& node=current.nodes[i];node.protocol.Reset(now);
-        auto fresh=std::make_unique<ep::Protocol>(PureHooks(&node));
-        node.protocol=std::move(*fresh);
+        // A fresh protocol in place (its action pool, crew::LazyRows, is not assignable: rows never move).
+        node.protocol.~Protocol();new(&node.protocol) ep::Protocol(PureHooks(&node));
         node.baselines.clear();node.inputs.clear();node.context.epoch=current.epoch+1;
     }
     current.queue.clear();++current.epoch;++now;current.TickAll();current.Pump();
@@ -1248,8 +1249,8 @@ void EpochRejectsOldPoseEnvelope() {
     RejectNonCanonicalSizes(current,old[0]);current.Pump();CHECK(native.poseApplyCalls==0);
     for(unsigned i=0;i<3;++i)if(i!=current.bridge) {
         auto& node=current.nodes[i];node.protocol.Reset(now);
-        auto fresh=std::make_unique<ep::Protocol>(PureHooks(&node));
-        node.protocol=std::move(*fresh);
+        // A fresh protocol in place (its action pool, crew::LazyRows, is not assignable: rows never move).
+        node.protocol.~Protocol();new(&node.protocol) ep::Protocol(PureHooks(&node));
         node.baselines.clear();node.inputs.clear();node.poses.clear();node.poseSequences.clear();node.context.epoch=current.epoch+1;
     }
     current.queue.clear();++current.epoch;++now;current.TickAll();current.Pump();now+=1001;current.TickAll();current.Pump();

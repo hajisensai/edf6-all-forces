@@ -1,4 +1,4 @@
-"""The fixed emplacements (pylib/emplacement_model.py, tools/make_emp_*.py; src/emplacement.cpp).
+"""The fixed emplacements (pylib/emplacement_model.py, tools/make_<kind>.py, the Dreadnought's three tools/make_emp.py; src/emplacement.cpp).
 
 The registry cases run anywhere; the asset cases need the installed EDF6 Root.cpk (read only) and the Dreadnought model
 folder (pylib/dreadnought_model.py MODEL_SUBDIR).

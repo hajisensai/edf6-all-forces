@@ -5,7 +5,9 @@ plugin ever touches it. In 2026-11 the .data section had grown to 120 MB (RawSiz
 25 MB) because the enemy-control and support streams were static arrays; they now live in
 src/lazy_rows.h tables made on first use. On 2026-11-27 it was back at the 28 MB limit (per-vehicle /
 per-heli / per-jet slot tables, the kill-count and damage-stats rows, ...); those moved to LazyRows
-too. This guard reads the PE header of the DLL that was just built and fails when .data's
+too. On 2026-11-29 (#379 follow-up) the native-object resolve slots, the command-net peer rows, the
+support-variant preload sets and the enemy-control action pool moved as well (21.2 -> 15.6 MB) and the
+limit came down to 16 MB. This guard reads the PE header of the DLL that was just built and fails when .data's
 VirtualSize passes the limit, so a new multi-megabyte static table is caught before it ships. It also
 prints .data's RawSize and the file size.
 
@@ -29,9 +31,9 @@ import re
 import struct
 import sys
 
-LIMIT_DATA_VIRTUAL = 28 * 1024 * 1024
+LIMIT_DATA_VIRTUAL = 16 * 1024 * 1024
 MB = 1024 * 1024
-WARN_MARGIN = 2 * MB
+WARN_MARGIN = 1 * MB
 TOP = 10
 
 # ' 0003:00b47030       ?rows@...@3PAU...@A    0000000180b4f030 f i  crew.cpp.obj'

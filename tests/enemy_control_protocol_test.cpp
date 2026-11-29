@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+namespace crew { void Log(const char*,...) noexcept {} }   // lazy_rows.h (the action pool): its MEMORY line
 using namespace enemy_control_protocol;
 namespace {
 int checks=0;

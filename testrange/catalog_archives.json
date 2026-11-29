@@ -565,17 +565,17 @@
    "WEAPON/V_NULL.RAB"
   ],
   "edf6tr_emp_long_mission": [
-   "OBJECT/EDF6VC_EMP_LONG.MRAB",
+   "OBJECT/EDF6VC_EMP.MRAB",
    "WEAPON/SHELLCASE401L.RAB",
    "WEAPON/V_NULL.RAB"
   ],
   "edf6tr_emp_mid_mission": [
-   "OBJECT/EDF6VC_EMP_MID.MRAB",
+   "OBJECT/EDF6VC_EMP.MRAB",
    "WEAPON/SHELLCASE401L.RAB",
    "WEAPON/V_NULL.RAB"
   ],
   "edf6tr_emp_short_mission": [
-   "OBJECT/EDF6VC_EMP_SHORT.MRAB",
+   "OBJECT/EDF6VC_EMP.MRAB",
    "WEAPON/SHELLCASE401L.RAB",
    "WEAPON/V_NULL.RAB"
   ],
