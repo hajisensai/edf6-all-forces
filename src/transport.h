@@ -29,7 +29,9 @@ bool TransportOrder(const void* top,const mapcmd::Command& c) noexcept;
 // the squad took on foot (npcai.cpp NpcSquadCommandForRequester, after it walks off). At the next TransportTick every
 // squad so ordered this frame is weighed together (transport_logic.h RideEta / Allocate): one that rides clearly faster
 // is given a vehicle (its own transport, or an empty one nobody owns that a member drives), each vehicle to one squad,
-// and walks on to its order while the vehicle comes for it (it is never held waiting); the rest walk. On the squad's
+// and walks on to its order while the vehicle comes for it (it is never held waiting; near them it is weighed again from
+// where they got to, and dropped if riding no longer pays); the rest walk. A vehicle so given is the squad's for that trip
+// only (the pair goes with the trip; a TransportPair pairing stays). On the squad's
 // authority only (the host runs a client player's squads): nothing goes over the network.
 void TransportAutoRide(const void* top,const mapcmd::Command& c) noexcept;
 // Any other order for the squad: its place in a trip is let go (it stays where it is, aboard or not).

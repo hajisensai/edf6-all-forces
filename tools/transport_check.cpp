@@ -282,10 +282,34 @@ void AutoRide() {
     Allocate(walk,ride,2,2,out);
     Check(out[0]==-1 && out[1]==-1,"nothing clearly faster: they all walk");
 }
+
+// The auto ride's pickup limit (PickupBudget): as long as riding still beats walking, from the estimates, not a fixed
+// time; weighed again from where the squad walked to, it is nothing once they are near their point.
+void AutoPickup() {
+    const Option truck{Carrier::ground,60.0f,1150.0f,22.0f,true};
+    const float budget=PickupBudget(truck,1200.0f,4.0f,40.0f);
+    const float ride=RideEta(truck,1200.0f,4.0f,40.0f),walk=WalkEta(1200.0f,4.0f),meet=MeetEta(truck,4.0f);
+    Check(budget>meet,"the pickup may run past its estimate by the margin riding has",budget,meet);
+    Check(std::fabs(ride-meet+budget-walk*kRideGain)<0.01f,"a pickup of the whole budget: riding just stops beating walking",
+          ride-meet+budget,walk*kRideGain);
+    Option far2=truck;far2.toSquad=600.0f;
+    Check(PickupBudget(far2,1200.0f,4.0f,40.0f)!=budget,"the limit follows the estimate (not one fixed time)");
+    Check(PickupBudget(truck,100.0f,4.0f,40.0f)==0.0f,"the squad 100 m from its point: riding no longer pays");
+    Check(PickupBudget(Option{Carrier::ground,60.0f,1150.0f,0.0f,true},1200.0f,4.0f,40.0f)==0.0f,"no top speed: no ride");
+    // The trip's own limit replaces the Tuning's.
+    const Tuning t{};
+    World w;
+    Trip trip{Phase::pickup,Carrier::ground,{0,0,0},0};
+    trip.pickupMs=20000;
+    Check(Advance(trip,ViewOf(w,19000),t).act==Act::comeTo,"within the trip's own pickup limit: it keeps coming");
+    Check(Advance(trip,ViewOf(w,20001),t).act==Act::abort,"past the trip's own pickup limit: abort",double(trip.pickupMs));
+    trip.pickupMs=t.pickupMs*2;
+    Check(Advance(trip,ViewOf(w,t.pickupMs+1),t).act==Act::comeTo,"a longer limit of its own: past the Tuning's it keeps coming");
+}
 }  // namespace
 
 int main() {
-    Decisions();GroundTrip();HeliTrip();Aborts();Paradrop();Descents();HoverTrip();AutoRide();
+    Decisions();GroundTrip();HeliTrip();Aborts();Paradrop();Descents();HoverTrip();AutoRide();AutoPickup();
     std::printf("transport_check: %d cases, %d failures\n",cases,failures);
     return failures ? 1 : 0;
 }
