@@ -6,18 +6,13 @@
 //    (docs/aircraft-re.md §2) a loaded one needs more rotor to hover, climbs and accelerates slower, tops out lower, and a
 //    spent load (only its pylons left) lies between it and the clean craft.
 #include "../src/store_burden.h"
+#include "../src/store_table.h"
 #include "../src/heliaim.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
-
-namespace crew {
-namespace {
-#include "../src/stores.inc"
-}
-}  // namespace crew
 
 namespace {
 using namespace crew;

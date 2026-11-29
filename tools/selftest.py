@@ -1531,7 +1531,7 @@ def cockpit_fields_current() -> None:
 def stores_inc_current() -> None:
     with open(gen_stores.OUT, encoding='utf-8', newline='') as f:
         assert f.read().replace('\r\n', '\n') == gen_stores.render(), 'src/stores.inc is stale: python tools/gen_stores.py'
-    assert '#include "stores.inc"' in src('src/stores.cpp')
+    assert '#include "stores.inc"' in src('src/store_table.h') and '#include "store_table.h"' in src('src/stores.cpp')
     # Every jet: as many weapons as holders, four at least (src/stores.cpp: without the plugin the 506 builds four),
     # and every store it names is made.
     for name, jet in vc.JETS.items():

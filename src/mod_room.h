@@ -122,8 +122,12 @@ namespace crew {
 //  34 (2026-11-29): the preset share (preset_share_room.h): a member's 分享方案码 is its member attribute EDF6X_VCSHARE
 //      (preset_share.h RoomValue, the code EDF6P1-), read by every other member's 整备 for 收下房间分享的方案. An older
 //      build reads no such key: its player would never see a teammate's share.
+//  35 (2026-11-29): a pylon weighs its rounds and the rails / racks / pods they hang on (support_loadout.h LoadoutMassKg =
+//      store_burden.h HolderLoad, the jet's own weight in flight; the user: 「算挂架，和载具统一」), against the same 40 %
+//      budget: LoadoutOfVariant refuses a peer's / the host list's variant over it. An older build would accept a
+//      loadout this one refuses (and fly it loaded where every other machine flies it stock).
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=34;  // the preset share (EDF6X_VCSHARE)
+constexpr std::int64_t kAllForcesRoomProtocol=35;  // a pylon's weight counts its rack (LoadoutMassKg)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

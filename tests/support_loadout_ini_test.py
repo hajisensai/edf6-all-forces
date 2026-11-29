@@ -74,20 +74,37 @@ check(refused(sl.parse_preset, 'xminfantry@1E3A8A', 12) and refused(sl.parse_pre
 check(sl.decode_name('EDF6VC_NPC_XMINFANTRY_1E3A8A_X.SGO') is None, 'no variant file is decoded for xminfantry')
 check(refused(sl.soldier_file, None, 'xminfantry', False, (0x1E3A8A, -1)), 'no variant SGO is generated for xminfantry (no template is read)')
 check(sl.wanted_files('[VehicleCrew]\r\nSupportPreset_SQUAD=xminfantry*4\r\n') == [], 'a preset of xminfantry wants no generated file')
-stores = re.findall(r'\{(\d+),L"(\w+)",L"([^"]+)",LoadRole::(\w+),(true|false),(true|false),(\d+)\}', header)
-check([(int(c), n, label, role, j == 'true', t == 'true') for c, n, label, role, j, t, _ in stores] == list(sl.LOAD_STORES),
+stores = re.findall(r'\{(\d+),L"(\w+)",L"([^"]+)",LoadRole::(\w+),(true|false),(true|false)\}', header)
+check([(int(c), n, label, role, j == 'true', t == 'true') for c, n, label, role, j, t in stores] == list(sl.LOAD_STORES),
       'pylon stores equal the plugin\'s')
 check(re.search(r'kRoundCounts\[16\]=\{([^}]*)\}', header).group(1).split(',') == [str(n) for n in sl.ROUND_COUNTS],
       'round counts equal')
 rows = re.findall(r'\{VehicleBody::\w+,L"(\w+)",L"([\w.]+)",(\d+),(true|false),([^}]*)\}', header)
 check({n: (b, int(m), t == 'true') for n, b, m, t, _ in rows} == sl.BODIES, 'vehicle bodies equal')
 # The weight a jet may carry (2026-10-25, "合理的改，不是完全随心所欲"): the plugin's, the editor's and the flight model's
-# numbers are the same ones. A round's mass: kLoadStores massKg == STORE_MASS_KG == vcobjects STORES (what the flight model
-# weighs, src/stores.inc). A body's budget: kPayloadSharePercent of its NPC jet's clean mass (vcobjects JET_MASSES).
+# numbers are the same ones. A pylon weighs what its holder weighs the vehicle at take-off, its rounds and the pylons they
+# hang on (2026-11-29, the user: 「算挂架，和载具统一」): the plugin's LoadoutMassKg is store_burden.h HolderLoad over its
+# src/stores.inc StoreSpec (no mass column of its own any more), the editor's mass_kg vcobjects Store.load_kg over the
+# same STORES. A body's budget: kPayloadSharePercent of its NPC jet's clean mass (vcobjects JET_MASSES).
 import vcobjects as vc  # noqa: E402
-check({n: int(kg) for _, n, _, _, _, _, kg in stores} == sl.STORE_MASS_KG, 'round masses: the plugin\'s == the editor\'s')
-check(all(sl.STORE_MASS_KG[n] == (vc.STORES[n].mass if n not in ('AP', 'HE', 'GLM') else 0) for n in sl.STORE_MASS_KG) and
-      all(vc.STORES[n].mass == 0 for n in ('AP', 'HE', 'GLM')), 'round masses are the flight model\'s (the tank\'s weigh nothing)')
+check('kg+=burden::HolderLoad(*s,rounds,rounds).kg;' in header and 'massKg' not in header,
+      'the plugin weighs a pylon with the flight model\'s HolderLoad, no table of its own')
+stores_inc = read('src/stores.inc')
+burden_h = read('src/store_burden.h')
+check('return Load{spec.mass*n+spec.pylonMass*p,spec.drag*n+spec.pylonDrag*p};' in burden_h and
+      'const int pylons=Pylons(rounds>left ? rounds : left,spec.perPylon);' in burden_h and
+      'return (rounds+per-1)/per;' in burden_h, 'store_burden.h HolderLoad: rounds x mass + ceil(rounds / perPylon) x pylonMass')
+for _, n, _, _, _, _ in stores:
+    row = re.search(r'\{L"EDF6VC_' + n + r'_","[^"]*",StoreRole::\w+,([\d.]+)f,[\d.]+f,.*,([\d.]+)f,[\d.]+f,(\d+)u\},\n', stores_inc)
+    check(row is not None, f'{n}: its StoreSpec in src/stores.inc')
+    mass, pylon_mass, per = float(row.group(1)), float(row.group(2)), int(row.group(3))
+    s = vc.STORES[n]
+    check((s.mass, s.pylon_mass, s.per_pylon) == (mass, pylon_mass, per), f'{n}: stores.inc is vcobjects STORES')
+    for r in sl.ROUND_COUNTS:
+        plugin = int(mass * r + pylon_mass * (-(-r // per) if per else 0) + 0.5)
+        check(sl.mass_kg(sl.Loadout('FIGHTER', False, [(n, r)])) == plugin, f'{n} x{r}: the editor weighs it as the plugin ({plugin} kg)')
+check(all(vc.STORES[n].load_kg(40) == 0 for n in ('AP', 'HE', 'GLM')), 'the tank\'s rounds weigh nothing (nor any rack)')
+check(sl.mass_kg(sl.Loadout('FIGHTER', False, [('RKT', 20)])) == 20 * 32 + 2 * 40, '20 Hydra 70: two pods of 19')
 share = int(re.search(r'kPayloadSharePercent=(\d+);', header).group(1))
 check(share == sl.PAYLOAD_SHARE_PERCENT, 'payload share equal')
 budget = {}
@@ -112,7 +129,8 @@ for body, jet_name in (('PFIGHTER', 'edf6tr_pjet_fighter_mission'), ('PSTRIKE', 
     check(sl.PAYLOAD_KG[body] == int(vc.JET_MASSES[jet.mark]) * share // 100, f"{body}: a player's own jet weighed as its kind")
 check(sl.PAYLOAD_KG['TANK'] == 0, 'the tank is not weighed')
 check(refused(sl.parse_vehicle, 'AAM_L:40,AAM_L:40,AAM_L:40,AAM_L:40,AAM_L:40', 'INTERCEPTOR') and
-      refused(sl.parse_vehicle, 'MK82:40', 'STRIKE') and sl.parse_vehicle('MK82:25,MK82:12', 'STRIKE') is not None and
+      refused(sl.parse_vehicle, 'MK82:40', 'STRIKE') and refused(sl.parse_vehicle, 'MK82:25,MK82:12', 'STRIKE') and
+      sl.parse_vehicle('MK82:25,MK82:5', 'STRIKE') is not None and
       sl.parse_vehicle('MK82:6,MK82:6,MK82:4', 'FIGHTER') is not None,
       'over the weight refused, all bombs within it kept (the user\'s own examples)')
 over = sl.Loadout('INTERCEPTOR', False, [('AAM_L', 40)])
