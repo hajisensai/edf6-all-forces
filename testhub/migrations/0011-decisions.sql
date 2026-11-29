@@ -10,7 +10,7 @@ CREATE TABLE IF NOT EXISTS decisions (
   source TEXT NOT NULL DEFAULT '',    -- where it came from (PR #N, report #N, a doc)
   original TEXT NOT NULL DEFAULT '',  -- the user's own words it rests on
   rec TEXT NOT NULL DEFAULT '',       -- the writer's recommendation: do / skip / never / later / weigh
-  state TEXT NOT NULL DEFAULT 'open', -- open / closed
+  state TEXT NOT NULL DEFAULT 'open', -- open / done / dropped (withdrawn)
   resolution TEXT NOT NULL DEFAULT '',-- closing note (what was done, which PR); dropped ones say so
   verdict TEXT NOT NULL DEFAULT '',   -- do / choice / skip / later / never / explain / mockup / delegate
   choice TEXT NOT NULL DEFAULT '',    -- verdict choice: the picked key

@@ -13,6 +13,8 @@ import { outlineRoute } from './outline.js';
 import { designRoute } from './design.js';
 import { reviewRoute } from './review.js';
 import { shareRoute, putSharePart, headSharePart, publishShare } from './share.js';
+import { decisionsRoute } from './decisions.js';
+import { listReports, reportDetail, reportNote, logMessage } from './devreports.js';
 import MISSIONS from './missions.json' with { type: 'json' };
 
 const MAX_UPLOAD = 95 * 1024 * 1024;        // the Workers request limit is 100 MB
@@ -28,6 +30,9 @@ const PUBLIC_ASSETS = new Set(['/login.html', '/login.js', '/style.css', '/downl
   '/plan.html', '/plan.js', '/story.html', '/story.js', '/outline.html', '/outline.js', '/groups.js',
   '/rate.html', '/rate.js', '/ui.js', '/design.html', '/design.js']);
 const SESSION_DAYS = 60;
+// Developers only (src/decisions.js, src/devreports.js): anyone else asking for them goes back to the test page.
+const DEV_PAGES = new Map([['/decisions', '/decisions.html'], ['/decisions.html', '/decisions.html'], ['/decisions.js', '/decisions.js'],
+  ['/dev', '/dev.html'], ['/dev.html', '/dev.html'], ['/dev.js', '/dev.js']]);
 
 export default {
   async fetch(request, env) {
@@ -45,7 +50,8 @@ export default {
 // inline script at all, so text a player wrote can never run even if some page forgot to treat it as text).
 const SECURITY = {
   'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
-    + "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    // frame-src: the decision board previews html attachments in an iframe (served sandboxed, decisions.js).
+    + "frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff',
   // same-origin, not no-referrer: under no-referrer the browser sends `Origin: null` with its own form posts (the
   // login), which the cross-site check below would refuse.
@@ -53,9 +59,15 @@ const SECURITY = {
   'x-frame-options': 'DENY',
 };
 
+// A response that sets its own policy keeps it: the decision board's attachments (src/decisions.js) are served under
+// `sandbox` (an opaque origin, no cookies, no API) and may be framed by this site's own pages only.
 function secured(response) {
   const out = new Response(response.body, response);
-  for (const [k, v] of Object.entries(SECURITY)) out.headers.set(k, v);
+  const own = response.headers.has('content-security-policy');
+  for (const [k, v] of Object.entries(SECURITY)) {
+    if (own && (k === 'content-security-policy' || k === 'referrer-policy')) continue;
+    out.headers.set(k, own && k === 'x-frame-options' ? 'SAMEORIGIN' : v);
+  }
   return out;
 }
 
@@ -108,6 +120,19 @@ async function route(request, env) {
   const dev = me.role === 'dev';
   const need = (ok) => { if (!ok) throw new HttpError(403, 'developer only'); };
 
+  if (DEV_PAGES.has(path) && method === 'GET') {
+    if (!dev) return redirect('/');
+    return env.ASSETS.fetch(new Request(new URL(DEV_PAGES.get(path), url), request));
+  }
+  if (path === '/api/decisions' || path.startsWith('/api/decisions/')) {
+    need(dev);
+    const out = await decisionsRoute(request, env, me, path, url);
+    if (out) return out;
+    throw new HttpError(404, 'not found');
+  }
+  if (path === '/api/dev/reports' && method === 'GET') { need(dev); return json(await listReports(env, url, REPORT_STATUSES)); }
+  if (path.startsWith('/api/dev/reports/') && method === 'GET') { need(dev); return json(await reportDetail(env, Number(path.slice(17)))); }
+  if (path === '/api/report_note' && method === 'POST') { need(dev); return json(await reportNote(request, env, me)); }
   if (path === '/api/missions' && method === 'GET') return json({ me, missions: MISSIONS });
   if (path === '/api/story' || path.startsWith('/api/story/')) {
     const out = await storyRoute(request, env, me, MISSIONS, groupsOf(accounts), path, url);
@@ -130,8 +155,8 @@ async function route(request, env) {
   if (path === '/api/report/append' && method === 'POST') return json(await appendReport(request, env, me));
   if (path === '/api/report/withdraw' && method === 'POST') return json(await withdrawReport(request, env, me));
   if (path === '/api/report/retract' && method === 'POST') return json(await retractReport(request, env, me));
-  if (path === '/api/reply' && method === 'POST') { need(dev); return json(await reply(request, env)); }
-  if (path === '/api/report_status' && method === 'POST') { need(dev); return json(await reportStatus(request, env)); }
+  if (path === '/api/reply' && method === 'POST') { need(dev); return json(await reply(request, env, me)); }
+  if (path === '/api/report_status' && method === 'POST') { need(dev); return json(await reportStatus(request, env, me)); }
   if (path === '/api/case' && method === 'POST') { need(dev); return json(await saveCase(request, env)); }
   if (path === '/api/build' && method === 'PUT') { need(dev); return json(await putBuild(request, env, url)); }
   if (path === '/api/build/start' && method === 'POST') { need(dev); return json(await startBuild(env, url)); }
@@ -304,6 +329,7 @@ async function withdrawReport(request, env, me) {
   const done = await env.DB.prepare("UPDATE reports SET status = 'closed', status_at = ?2 WHERE id = ?1 AND status IN ('open', 'doing')")
     .bind(r.id, Date.now()).run();
   if (!done.meta.changes) throw new HttpError(409, '开发者已经处理过这条反馈，撤不回了');
+  await logMessage(env, r.id, 'withdraw', me.user, '', 'closed');
   return { ok: true };
 }
 
@@ -327,7 +353,9 @@ async function retractReport(request, env, me) {
 }
 
 // A reply, and with it (optional) the report's handling status: answering "fixed in …" and marking it done is one step.
-async function reply(request, env) {
+// reports.reply keeps the latest reply (the reporter's view, the bot, the installer); every reply and status change also
+// goes on the report's timeline (report_messages, the developer console /dev).
+async function reply(request, env, me) {
   const { report_id: id, text, status } = await body(request);
   if (status !== undefined) checkReportStatus(status);
   const now = Date.now();
@@ -336,6 +364,7 @@ async function reply(request, env) {
     : await env.DB.prepare('UPDATE reports SET reply = ?2, reply_at = ?3, status = ?4, status_at = ?3 WHERE id = ?1')
       .bind(Number(id), String(text || ''), now, status).run();
   if (!r.meta.changes) throw new HttpError(404, 'no such report');
+  await logMessage(env, Number(id), 'reply', me.user, String(text || ''), status === undefined ? '' : status);
   return { ok: true };
 }
 
@@ -343,11 +372,14 @@ function checkReportStatus(status) {
   if (!REPORT_STATUSES.includes(status)) throw new HttpError(400, 'status must be one of ' + REPORT_STATUSES.join('/'));
 }
 
-async function reportStatus(request, env) {
+async function reportStatus(request, env, me) {
   const { report_id: id, status } = await body(request);
   checkReportStatus(status);
+  const old = await env.DB.prepare('SELECT status FROM reports WHERE id = ?1').bind(Number(id)).first();
+  if (!old) throw new HttpError(404, 'no such report');
   const r = await env.DB.prepare('UPDATE reports SET status = ?2, status_at = ?3 WHERE id = ?1').bind(Number(id), status, Date.now()).run();
   if (!r.meta.changes) throw new HttpError(404, 'no such report');
+  if (old.status !== status) await logMessage(env, Number(id), 'status', me.user, '', status);
   return { ok: true };
 }
 
