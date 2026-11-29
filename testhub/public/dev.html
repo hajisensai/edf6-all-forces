@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>反馈处理台 · EDF 全军出击</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <header class="top">
+    <h1>EDF 全军出击 · 反馈处理台</h1>
+    <nav aria-label="页面"><a href="/">测试</a> · <b aria-current="page">反馈</b> · <a href="/decisions">拍板</a></nav>
+    <span class="me"><span id="me"></span> · <a href="/logout">退出</a></span>
+  </header>
+  <p id="error" class="err hide" role="alert"></p>
+  <div id="listView">
+    <nav class="dtabs" id="tabs" aria-label="处理状态"></nav>
+    <form id="search" class="row tools" role="search">
+      <input type="text" id="q" placeholder="搜索：#编号、正文、提交人、测试项" aria-label="搜索">
+      <button class="btn small" type="submit">搜索</button>
+      <button class="btn small ghost hide" id="clearQ" type="button">清除</button>
+    </form>
+    <ul id="rows" class="fbList"></ul>
+    <p id="more" class="hide"><button class="btn ghost small" type="button" id="moreBtn">更早的</button></p>
+    <p id="empty" class="muted hide">这一栏是空的。</p>
+  </div>
+  <div id="detailView" class="hide"></div>
+</main>
+<script src="/ui.js"></script>
+<script src="/dev.js"></script>
+</body>
+</html>

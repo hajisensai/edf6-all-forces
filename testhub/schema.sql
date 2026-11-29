@@ -202,3 +202,52 @@ CREATE TABLE IF NOT EXISTS story_designs (
   version INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS story_designs_grp ON story_designs (grp, id);
+
+-- Decision board (src/decisions.js, /decisions): the questions an agent cannot settle alone (trade-offs, PR leftovers,
+-- feedback to triage) and the developer's verdict on each. Agents write them with tools/testhub.py decisions; the
+-- developer rules on the web page. A verdict carries an optimistic lock (the value it replaces). Attachments sit in
+-- R2 under decisions/<id>/ and are listed in files as JSON [{name,type,key,bytes,by?}].
+CREATE TABLE IF NOT EXISTS decisions (
+  id TEXT PRIMARY KEY,                -- [A-Za-z0-9_-]{1,40}, chosen by the writer (pr437-ab12cd, r123, ...)
+  kind TEXT NOT NULL,                 -- pr / leftover / feedback / issue / review / design / other
+  title TEXT NOT NULL,
+  ask TEXT NOT NULL DEFAULT '',       -- what is being asked, in plain words
+  pros TEXT NOT NULL DEFAULT '',
+  cons TEXT NOT NULL DEFAULT '',
+  choices TEXT NOT NULL DEFAULT '[]', -- JSON [{key,label}] when the answer is one of several options
+  source TEXT NOT NULL DEFAULT '',    -- where it came from (PR #N, report #N, a doc)
+  original TEXT NOT NULL DEFAULT '',  -- the user's own words it rests on
+  rec TEXT NOT NULL DEFAULT '',       -- the writer's recommendation: do / skip / never / later / weigh
+  state TEXT NOT NULL DEFAULT 'open', -- open / done / dropped (withdrawn)
+  resolution TEXT NOT NULL DEFAULT '',-- closing note (what was done, which PR); dropped ones say so
+  verdict TEXT NOT NULL DEFAULT '',   -- do / choice / skip / later / never / explain / mockup / delegate
+  choice TEXT NOT NULL DEFAULT '',    -- verdict choice: the picked key
+  verdict_by TEXT NOT NULL DEFAULT '',
+  verdict_at INTEGER,
+  files TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS decisions_created ON decisions(created_at);
+CREATE TABLE IF NOT EXISTS decision_notes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  decision_id TEXT NOT NULL,
+  author TEXT NOT NULL,               -- dev / claude
+  account TEXT NOT NULL DEFAULT '',   -- the signed-in account that wrote it
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS decision_notes_d ON decision_notes(decision_id, created_at);
+
+-- A report's timeline on the developer console (/dev): replies, status changes, private developer notes and the
+-- reporter withdrawing it. reports.reply still holds the latest reply for the reporter's own view and the bot.
+CREATE TABLE IF NOT EXISTS report_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  report_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,                 -- reply / status / note (developers only) / withdraw
+  author TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '',    -- status: the new status
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS report_messages_r ON report_messages(report_id, id);

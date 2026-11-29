@@ -19,8 +19,9 @@ export function d1() {
     prepare: (sql) => stmt(sql),
     batch: async (list) => {
       db.exec('BEGIN');
-      try { for (const s of list) s.exec(); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
-      return [];
+      let out;
+      try { out = list.map((s) => ({ meta: { changes: Number(s.exec().changes) } })); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; }
+      return out;
     },
   };
 }

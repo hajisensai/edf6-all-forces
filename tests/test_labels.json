@@ -19271,6 +19271,35 @@
     "team_changes_go_through_set_team"
    ]
   },
+  "testhub_decisions_cli_files_leftovers_on_the_board": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tools/selftest.py"
+   ],
+   "uses": [
+    "__name__",
+    "contextlib",
+    "io",
+    "testhub_decisions_cli_files_leftovers_on_the_board"
+   ]
+  },
   "texture_files_decode_and_slice": {
    "labels": [
     "native-codec",
