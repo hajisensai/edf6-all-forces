@@ -43,6 +43,7 @@
 #include "support_variants.h"
 #include "room_sync.h"
 #include "airdrop.h"
+#include "support_offline_logic.h"
 #include "helipad.h"
 #include "support_points.h"
 #include "support_warning.h"
@@ -135,6 +136,7 @@ IncrementalRows<Deployment,kDeployments> deployments;
 bool offlinePending=false;std::uint64_t nextOffline=1;
 // An offline request planned, its soldiers' player weapons loading (npc_arms.h NpcArmsLoaded) before it is made.
 bool offlinePlanned=false;SupportPlan offlinePlan{};
+ULONGLONG offlineSince=0;   // GameMs the offline request was accepted (support_offline_logic.h: its deadline)
 wchar_t status[160]{};
 struct LocalRequest {
     bool shown=false,acceptNotices=false,hasNotice=false;
@@ -757,11 +759,8 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
            !support::Allowed(SupportMissionPolicy(),spec->wasteland ? support::Capability::civilianGround : support::Capability::militaryGround)) {
             Refuse(catalog,"mission forbids external air support or this vehicle",L"本关限制外部航空支援或该车辆");return PlanResult::refused;
         }
-        // The stock container registers its vehicle on the room's network when in a session (0x5E91D7), from an
-        // identity derived from its carrier's: the plugin's plane has none (docs/airdrop-vehicle-re.md section 4).
-        if(InSession()) {
-            Refuse(catalog,"container airdrops are offline only",L"运输机投送载具目前只能在单人（离线）任务中使用");return PlanResult::refused;
-        }
+        // Online as the stock chain is (airdrop_protocol.h): the helicopter registered on every machine by this
+        // transaction, each machine makes the container under its copy by the identity derived from it (Assign).
         SupportAircraft air;AirdropSpec(catalog,&air);support::Route route;
         if(!Cfg().npcBoarding || !Cfg().heliPilot) {
             Refuse(catalog,"NpcBoarding/HeliPilot off",L"真实机组驾驶或登乘功能未启用，无法空运");return PlanResult::refused;
@@ -1035,8 +1034,14 @@ bool Validate(const SupportPlan& plan) noexcept {
         return true;
     }
     if(SupportVehicleKind dropped{};AirdropCatalog(plan.catalogId,dropped)) {
-        // Its helicopter and its pilot (made inside it, role 1): the container is made by its owner when it flies in.
+        // Its helicopter and its pilot (made inside it, role 1): the container is made on every machine when it flies in
+        // (Assign), so the helicopter, the container and the vehicle must be installed and preloaded here too (a peer
+        // without them answers READY !ok at PREPARE, before anything is made).
         if(!support::Allowed(SupportMissionPolicy(),support::Capability::air))return false;
+        if(SupportAircraft heli{};!AirdropSpec(plan.catalogId,&heli) || !SupportAircraftReady(heli) || !AirdropReady(dropped)) {
+            Log("SUPPORT validate catalog=%u: the transport helicopter, the container or the vehicle not preloaded here",plan.catalogId);
+            return false;
+        }
         return plan.count==2 && !plan.units[0].role && plan.units[0].resourceId==kAircraft+kSupportAirborneOffset+plan.catalogId &&
                member(plan.units[1].resourceId) && plan.units[1].role==1;
     }
@@ -1322,7 +1327,10 @@ void Destroy(std::uint64_t id) noexcept {
             if(deployed.plan.units[i].resourceId==kSupportSubmarineResource)DeleteSupportSubmarine(deployed.objects[i]);
             else if(deployed.plan.units[i].resourceId==kSupportSubDroneResource || IsCarrierDroneResource(deployed.plan.units[i].resourceId))DeleteSupportDrone(deployed.objects[i]);
             else if(deployed.plan.units[i].resourceId>=kVehicle && Alive(deployed.objects[i]))DeleteSupportVehicle(static_cast<unsigned char*>(const_cast<void*>(deployed.objects[i].obj)));
-            else if(deployed.plan.units[i].resourceId>=kAircraft)DeleteSupportAircraft(deployed.objects[i]);
+            else if(deployed.plan.units[i].resourceId>=kAircraft) {
+                if(SupportVehicleKind dropped{};AirdropCatalog(deployed.plan.catalogId,dropped))AirdropAbandon(deployed.objects[i].obj);
+                DeleteSupportAircraft(deployed.objects[i]);
+            }
         }
         const bool rescue=IsRescue(deployed.plan.catalogId);
         Renew(deployed);
@@ -1546,16 +1554,17 @@ bool Assign(Deployment& deployed) noexcept {
         return true;
     }
     if(SupportVehicleKind kind{};AirdropCatalog(plan.catalogId,kind)) {
-        // The helicopter flies to the point carrying the container (airdrop.cpp), hovers, lets it go there and leaves.
-        if(!deployed.remote) {
-            auto* hull=static_cast<unsigned char*>(const_cast<void*>(deployed.objects[0].obj));
-            if(!AirdropBegin(hull,kind,plan.target)) {
-                Log("SUPPORT deployment %llu: no container to carry: the helicopter leaves",static_cast<unsigned long long>(deployed.id));
-                HeliStartLeaving(hull);
-                Status(L"运输直升机未能挂载集装箱，已返航");
-            } else Status(L"运输直升机已入场，将在目标上空投下载具");
-            deployed.delivered=true;
+        // The helicopter flies to the point carrying the container (airdrop.cpp), hovers, lets it go there and leaves. Every
+        // machine makes the container under its copy (online bound by the identity derived from the helicopter's); the
+        // host (offline this machine) flies it and lets go. No container made on any machine: the whole transaction is
+        // rolled back by the caller (Destroy / ReportSupportFailure: the helicopter and its pilot deleted, nothing left holding the support bar), never a helicopter
+        // sent off empty (it was reaped at once at the map's edge: heli.cpp kGoneFar, 1 km from the player).
+        auto* hull=static_cast<unsigned char*>(const_cast<void*>(deployed.objects[0].obj));
+        if(!AirdropBegin(hull,kind,plan.target,!deployed.remote)) {
+            Log("SUPPORT deployment %llu: no container made under its helicopter: rolled back",static_cast<unsigned long long>(deployed.id));
+            return false;
         }
+        if(!deployed.remote){Status(L"运输直升机已入场，将在目标上空投下载具");deployed.delivered=true;}
         deployed.assigned=true;
         return true;
     }
@@ -1792,7 +1801,7 @@ bool Request(int index,const float* target,const SupportLoadout* load,std::int32
     else {
         Renew(planning);planning.active=true;planning.catalog=static_cast<unsigned>(index);std::memcpy(planning.target,target,12);
         planning.loadout=loadout;planning.run=run;
-        offlinePending=true;offlinePlanned=false;accepted=true;Status(L"正在安排支援入口及路线");
+        offlinePending=true;offlinePlanned=false;offlineSince=GameMs() ? GameMs() : 1;accepted=true;Status(L"正在安排支援入口及路线");
         offlineCharge=held.on ? price : 0;held.Keep();
         Log("SUPPORT request catalog=%d accepted offline, load %llX, %d pt",index,static_cast<unsigned long long>(loadout),price);
     }
@@ -2111,6 +2120,16 @@ void SupportDispatchTick() noexcept {
         offlinePending=false;offlinePlanned=false;planning.active=false;Status(L"已取消离线请求，请通过开房者重新调度");
         SupportPointsRefund(offlineCharge);offlineCharge=0;
     }
+    if(offlinePending && support_offline::Expired(offlineSince,GameMs())) {
+        // Never planned / its soldiers' weapons never loaded in the time an online planning gets (support_offline_logic.h):
+        // called off and its pt back, so the bar is free again (before: pending for the rest of the mission, every later
+        // call answered 「上一项支援仍在核实入场路线」).
+        Log("SUPPORT offline request catalog=%u: %s after %llu s: called off, %d pt back",planning.catalog,
+            offlinePlanned ? "its soldiers' weapons not loaded" : "not planned",static_cast<unsigned long long>(support_offline::kPlanLimitMs/1000),offlineCharge);
+        offlinePending=false;offlinePlanned=false;planning.active=false;
+        SupportPointsRefund(offlineCharge);offlineCharge=0;
+        Status(L"支援安排超时，已取消并退还支援点数");
+    }
     if(offlinePending) {
         SupportPlan& plan=offlinePlan;
         auto result=support_net::PlanResult::ready;
@@ -2357,7 +2376,7 @@ void SupportDispatchTick() noexcept {
 void ResetSupportDispatch() noexcept {
     airdropTestSince=0;airdropTestAsked=false;
     // Mission reset invalidates the old objects; do not delete through last mission's borrowed pointers.
-    Renew(planning);for(auto& row:deployments)Renew(row);offlinePending=false;offlinePlanned=false;offlineCharge=0;nextOffline=1;status[0]=0;configNoticeShown=false;
+    Renew(planning);for(auto& row:deployments)Renew(row);offlinePending=false;offlinePlanned=false;offlineCharge=0;offlineSince=0;nextOffline=1;status[0]=0;configNoticeShown=false;
     rescueNote[0]=0;rescueSubmitting=false;rescueEnded=false;rescueRequest=0;
     legacyNoticed=false;loadoutNoticed=false;variantNote[0]=0;
     localRequest={};

@@ -153,8 +153,13 @@ namespace crew {
 //      the Tortuga's hits spend a shield before the hull, counted on the vehicle's damage owner and sent to the other
 //      copies (object_net kind VSHD). A build of 39 lets every hit through to the hull on its own machine and shows no
 //      shield for the owner it hears nothing from.
+// 40 (2026-11-30): the container airdrop online (airdrop_protocol.h): every machine makes the container under its copy of
+//      the registered transport helicopter and registers it by the identity derived from the helicopter's (the vehicle
+//      it makes then registered alike on every machine), and the host tells its guests where it lets go (channel AFAD).
+//      A build of 39 refuses the airdrop entry in a session and has no AFAD: a guest of it would answer the host's
+//      transaction with no container, and never let one go.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=40;  // + vehicle shields
+constexpr std::int64_t kAllForcesRoomProtocol=40;  // + vehicle shields; container airdrop online
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {
