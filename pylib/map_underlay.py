@@ -12,17 +12,18 @@ the shape-function table's +0xC8 slot), so everything under its surface is insid
   verify(mad) -> (problems, stats)  the read-back check
 
 The field of a terrain piece (mapb def type 3, .fmep, record +0x44 far-only flag 0), in the piece's model space:
-  * A grid of samples `spacing` apart over the XZ bounds of the piece's own mesh bodies (its ground), the same spacing
-    for every piece of the map: the samples of all pieces fit SAMPLE_BUDGET (run-time bytes under MEMORY_LIMIT), no
-    closer than SPACING_MIN.
+  * A grid of samples over the XZ bounds of the piece's own mesh bodies (its ground). One spacing for the whole map
+    (the smallest on a 1/8 m step whose samples fit SAMPLE_BUDGET, run-time bytes under MEMORY_LIMIT, no closer than
+    SPACING_MIN, no wider than SPACING_MAX); a piece with few ground triangles for its area (far scenery) is sampled
+    at its own triangle size instead.
   * Every collision triangle there limits the samples: the piece's own bodies, and every other placed body of the map
-    (each placement of its model) brought into the piece's model space for each placement of the piece. The field over
-    a quad is linear between the quad's corners (either fold), so a corner no higher than a triangle's plane at the
-    corner keeps the field under that triangle over the whole quad; for a steep triangle the corners are kept under
-    its lowest point over the quad instead (the larger of its lowest vertex and its plane's lowest corner). Each
-    triangle limits the four corners of every quad its XZ box touches, whichever of the two is less strict. A sample
-    is the least of its limits, CLEAR lower: the field lies under the lowest collision of every quad (the ground, and
-    under it a tunnel's floor, a basement, a lower level: nothing gets filled in).
+    (each placement of its model) brought into the piece's model space for each placement of the piece. A sample
+    starts CLEAR under the lowest surface over it (the ground, and under it a tunnel's floor, a basement, a lower
+    level: nothing gets filled in). The field over a quad is linear on either of its two triangles (either fold), and
+    the collision is linear on each triangle, so their difference peaks at the triangles' vertices and at the
+    crossings of their edges with the grid's lines and both diagonal families: at each such point, for each quad
+    holding it, the four corners of the quad are lowered by the worst excess of either fold. The field ends at least
+    CLEAR under every triangle whichever way the run time folds the quad.
   * A quad without any collision (beyond the edge of an irregular piece, a hole down to nothing) has its corners at
     the field's floor (DIG under its lowest sample): nothing is put over open air.
   * The floor and the ceiling (RAISE over the highest sample) bound the samples at run time too (the u16 storage and
@@ -474,9 +475,11 @@ def _cinfos(tf: hkfile.Tagfile) -> tuple[hkfile.Block, hkfile.Block]:
 def _spacing(pieces: list[tuple[float, float, int]]) -> list[float]:
     """Each piece's sample spacing (pieces: XZ size, triangles of its ground): one map-wide step D, the least on a 1/8 m
     step at which all the samples fit SAMPLE_BUDGET, at least SPACING_MIN; a piece whose ground has fewer triangles than
-    samples at D (far scenery: a few big triangles) as coarse as its triangles (area / triangles per sample)."""
+    samples at D (far scenery: a few big triangles) as coarse as its triangles (area / triangles per sample), but never
+    coarser than SPACING_MAX for that (only the budget makes D itself coarser): a grid much coarser than the relief
+    cannot follow it, however few triangles describe it."""
     def each(base: float) -> list[float]:
-        return [max(base, math.ceil(math.sqrt(sx * sz / max(n, 1)) * 8) / 8) for sx, sz, n in pieces]
+        return [max(base, min(SPACING_MAX, math.ceil(math.sqrt(sx * sz / max(n, 1)) * 8) / 8)) for sx, sz, n in pieces]
 
     def samples(ds: list[float]) -> int:
         return sum((math.ceil(sx / dd - 1e-9) + 1) * (math.ceil(sz / dd - 1e-9) + 1)

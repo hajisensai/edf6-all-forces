@@ -140,12 +140,15 @@ class Portable(unittest.TestCase):
         self.assertAlmostEqual(f.ceiling, -mu.CLEAR + mu.RAISE)
 
     def test_spacing_budget(self) -> None:
-        pieces = [(3000.0, 3000.0, 2_000_000), (4000.0, 500.0, 3000), (200.0, 200.0, 50_000)]
+        pieces = [(4000.0, 3000.0, 2_000_000), (4000.0, 500.0, 3000), (200.0, 200.0, 50_000)]
         ds = mu._spacing(pieces)
         n = sum((np.ceil(sx / d) + 1) * (np.ceil(sz / d) + 1) for (sx, sz, _), d in zip(pieces, ds))
         self.assertLessEqual(n, mu.SAMPLE_BUDGET)
         self.assertEqual(ds[0], ds[2], 'one map-wide step')
-        self.assertGreater(ds[1], 10 * ds[0], 'a few big triangles: as coarse as they are')
+        self.assertGreater(ds[0], mu.SPACING_MAX, 'the budget alone makes the step coarser than SPACING_MAX')
+        roomy = mu._spacing([(1000.0, 1000.0, 2_000_000), (4000.0, 500.0, 3000), (200.0, 200.0, 50_000)])
+        self.assertEqual(roomy, [mu.SPACING_MIN, mu.SPACING_MAX, mu.SPACING_MIN],
+                         'a few big triangles: coarser, but no coarser than SPACING_MAX')
         self.assertEqual(mu._spacing([(100.0, 100.0, 100_000)]), [mu.SPACING_MIN])
         for d in ds:
             self.assertEqual(d * 8, int(d * 8))
