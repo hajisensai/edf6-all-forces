@@ -1779,6 +1779,25 @@
     "tests/test_edf41bike.py"
    ]
   },
+  "edf41_bullet_model": {
+   "labels": [
+    "plugin-native",
+    "plugin-ports"
+   ],
+   "scripts": []
+  },
+  "edf41_bullet_model_guard": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "edf41_bullet_model_native": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "edf41_caption_contract": {
    "labels": [
     "cockpit",
@@ -9246,6 +9265,7 @@
    "labels": [
     "plugin-air",
     "plugin-core",
+    "plugin-hud",
     "plugin-native"
    ],
    "scripts": []

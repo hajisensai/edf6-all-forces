@@ -3,6 +3,8 @@
 // runs 2026-10-13 .. 10-15); the bullet from the dragon (edf41dragon.cpp, real runs 2026-10-14).
 // EDF.dll TimeDateStamp 0x678CCB46.
 #include "edf41classes.h"
+#include "edf41_bullet_model_logic.h"
+#include "edf/host.h"
 #include "gpufx/gpufx.h"
 
 #include "objref.h"
@@ -384,7 +386,29 @@ float Random01(std::uint64_t& state) noexcept {
 }
 
 // ---- bullets ----------------------------------------------------------------------------------------------------
-namespace { void FillRawCue(unsigned char* preset,const wchar_t* cue,const SeParams& p) noexcept; }
+namespace {
+void FillRawCue(unsigned char* preset,const wchar_t* cue,const SeParams& p) noexcept;
+// A plugin bullet has no model (FireMade's InitParam leaves +0x190 empty); a class whose slot 3 poses its model with no
+// null check (src/edf41_bullet_model_logic.h, docs/plugin-bullet-model-re.md) would write through null the frame the
+// manager's list pass (0x11978D0, list +0x420 = +0x1A bit 0) first calls it, so such a bullet leaves that list here,
+// before the pass can see it. Its damage, motion and explosion are its update (slot 5) and its core, not slot 3.
+bool LeaveModelList(void* bullet) noexcept {
+    if(!bullet)return true;   // spawned and deleted at once
+    char* o=static_cast<char*>(bullet);
+    if(!Rd(o,8,"bullet vtable"))return false;
+    const auto vt=*reinterpret_cast<const unsigned char* const*>(o);
+    if(!edf::InImage(image,vt+0x18,8)) { Fail("bullet vtable outside EDF.dll"); return false; }
+    const auto slot3=*reinterpret_cast<const unsigned char* const*>(vt+0x18);
+    if(!edf::InImage(image,slot3,1))return true;
+    const auto* poser=edf41bullet::PoserOf(static_cast<std::uint32_t>(slot3-image));
+    if(!poser)return true;
+    if(!Rd(o+poser->modelAt,8,"bullet model") || !Rd(o+0x1A,1,"bullet list flags"))return false;
+    if(!edf41bullet::MustLeaveModelList(poser->slot3,*reinterpret_cast<const std::uintptr_t*>(o+poser->modelAt)))return true;
+    const std::uint8_t modelList=1;
+    reinterpret_cast<void(__fastcall*)(void*,const std::uint8_t*)>(image+kClearListFlags)(bullet,&modelList);
+    return true;
+}
+}  // namespace
 bool Fire(void* owner,const float* matrix,const Bullet& b) noexcept { return FireMade(owner,matrix,b,nullptr); }
 bool FireMade(void* owner,const float* matrix,const Bullet& b,void** made) noexcept {
     if(made)*made=nullptr;
@@ -428,7 +452,7 @@ bool FireMade(void* owner,const float* matrix,const Bullet& b,void** made) noexc
     void* object=reinterpret_cast<SpawnFn>(image+kSpawn)(mgr,m,factory,param);   // the bullet (null: deleted at once)
     if(made)*made=object;
     reinterpret_cast<ParamDtorFn>(image+kParamDtor)(param);
-    return true;
+    return LeaveModelList(object);
 }
 
 // ---- the player -------------------------------------------------------------------------------------------------
@@ -955,19 +979,8 @@ void BlastBullet(const float* pos,float radius,float damage,Bullet& b,float* m) 
     const float dir[3]={0.0f,-1.0f,0.0f};
     AimMatrix(pos,dir,m);
 }
-// A blast's bullet has no model, and GrenadeBullet01 assumes one: its ctor (0x264F7E) asks for the per-frame model list
-// (+0x1A bits 5, bit 0 = list +0x420), and its slot 3 (0x2648F0) poses the model there with no null check (0x2649A9 ->
-// 0x1100B90 writes [+0x1170 +0xB0]); the model comes from InitParam +0x190 (0x2658D6), which a plugin bullet has none of.
-// A 1-frame bullet usually dies before the manager's list pass, but not always (crash dumps 2026-11-29: C0000005 at
-// 0x1100B90, writing 0xB0, the object a GrenadeBullet01 with +0x1168 / +0x1170 = 0). Its damage and explosion are its
-// slot 5 (0x264AB0) and the bullet core, not slot 3: the bullet leaves the model list before the pass sees it.
-bool LeaveModelList(void* bullet) noexcept {
-    if(!bullet)return true;   // spawned and deleted at once
-    if(!Rd(static_cast<char*>(bullet)+0x1A,1,"blast bullet list flags"))return false;
-    const std::uint8_t modelList=1;
-    reinterpret_cast<void(__fastcall*)(void*,const std::uint8_t*)>(image+kClearListFlags)(bullet,&modelList);
-    return true;
-}
+// GrenadeBullet01 poses a model in slot 3 (0x2648F0) with no null check: FireMade takes this model-less bullet off the
+// per-frame model list (LeaveModelList above; crash dumps 2026-11-29, C0000005 at 0x1100B90 writing 0xB0).
 }  // namespace
 bool Blast(void* owner,const float* pos,float radius,float damage) noexcept {
     if(!Prims())return false;
@@ -975,7 +988,7 @@ bool Blast(void* owner,const float* pos,float radius,float damage) noexcept {
     float m[16];
     BlastBullet(pos,radius,damage,b,m);
     void* made=nullptr;
-    return FireMade(owner,m,b,&made) && LeaveModelList(made);
+    return FireMade(owner,m,b,&made);
 }
 
 // ---- the quiet blast (docs/newclass-re/runeblade-fx-re.md 4): Blast without its stock explosion --------------------------
@@ -1027,7 +1040,7 @@ bool QuietBlast(void* owner,const float* pos,float radius,float damage) noexcept
     float m[16];
     BlastBullet(pos,radius,damage,b,m);
     void* made=nullptr;
-    if(!FireMade(owner,m,b,&made) || !LeaveModelList(made))return false;
+    if(!FireMade(owner,m,b,&made))return false;
     if(made) {
         const int i=static_cast<int>(quietNext.fetch_add(1)%kQuietSlots);
         quietSince[i].store(GetTickCount64(),std::memory_order_relaxed);
