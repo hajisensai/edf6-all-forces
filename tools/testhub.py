@@ -24,6 +24,9 @@ Developer side:
                                                          already there are asked about first, not resent)
   python tools/testhub.py plan [--group G]                a group's level outline and proposals (players' text fenced)
   python tools/testhub.py digests [DIR]                   upload tools/make_mission_digest.py's output (default tmp/digests)
+  python tools/testhub.py leftover TEXT --pr N [--pr M]  file what a merged PR left undone (not done, not tested in
+                                                         the game, follow-ups) as an open report titled
+                                                         【遗留】PR #N, so the next session finds it with `state`
   case status: todo / verify (fixed, to be checked) / pass / fail / done / closed.
   report status: open (待处理) / doing (处理中) / verify (已修待确认) / done (已完成) / closed (不处理).
 The developer's account comes from $EDF6_TESTHUB_AUTH (user:password) or the same json file.
@@ -1062,6 +1065,9 @@ def main(argv: list[str]) -> int:
     for k in ('title', 'steps', 'status', 'note'):
         p.add_argument('--' + k)
     p.add_argument('--sort', type=int)
+    p = sub.add_parser('leftover', help='an open report for what merged PRs left undone')
+    p.add_argument('text')
+    p.add_argument('--pr', type=int, action='append', required=True)
     p = sub.add_parser('plan')
     p.add_argument('--group', help='which group (developers; default: the ungrouped one)')
     p = sub.add_parser('digests')
@@ -1106,6 +1112,9 @@ def main(argv: list[str]) -> int:
         else:
             body['id'] = int(a.target)
         print(hub.post_json('/api/case', body))
+    elif a.cmd == 'leftover':
+        head = '【遗留】' + ' '.join(f'PR #{n}' for n in a.pr)
+        print(post_report(hub, None, 'info', head + '\n\n' + a.text, '', [], source='web'))
     elif a.cmd == 'plan':
         q = '' if a.group is None else '?group=' + urllib.parse.quote(a.group)
         _print_plan(hub.get_json('/api/plan' + q))

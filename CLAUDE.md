@@ -59,8 +59,10 @@
 
 ## 测试站、反馈与合并
 
-- `tools/testhub.py`：`pull` 拉反馈、`reply` / `status` 回复与改状态、`case` 管测试用例、`publish ZIP --channel` 发包；认证用环境变量 `EDF6_TESTHUB_AUTH=user:password`。它只用标准库，会被打进安装器。
+- `tools/testhub.py`：`pull` 拉反馈、`reply` / `status` 回复与改状态、`case` 管测试用例、`leftover` 登记 PR 遗留项、`publish ZIP --channel` 发包；认证用环境变量 `EDF6_TESTHUB_AUTH=user:password`。它只用标准库，会被打进安装器。
 - 合 PR、写更新说明前，对照 `docs/feedback-*` 里的用户原话核对意图，不要照抄 PR 标题。
+- **PR 不留尾巴**：合并前，PR 描述里每一条「没做 / 未实测 / 后续 / 另开 PR / `- [ ]`」都要有去处——能在本 PR 做的就做完；做不了的（含只差实机或双机联机验收的）用 `python tools/testhub.py leftover "<逐条写要做什么、怎么验收>" --pr N` 登到测试站，把返回的反馈号写回 PR 描述；用户明确否掉的注明原话出处。只写在 PR 描述里等于丢掉，审查时把没去处的条目当阻断项。
+- **开工先看遗留**：动手或写计划前跑 `python tools/testhub.py state`，看 open 的【遗留】反馈；和本次改动相关的顺手做掉，做完 `status ID done` 并 `reply` 写明哪个 PR。实机验收类攒进下一次开游戏的同一批里跑。
 
 ## 版本与相关仓库
 
