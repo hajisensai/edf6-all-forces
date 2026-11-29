@@ -87,6 +87,28 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), first)
         self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])   # no temporary file left
 
+    def test_the_store_is_one_folder_for_the_machine_not_a_build_dir(self) -> None:
+        with mock.patch.dict(os.environ, {'LOCALAPPDATA': 'X:/local'}):
+            self.assertEqual(derivedcache.shared_folder(), Path('X:/local/edf6-all-forces/derived-cache'))
+        cmake = (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8')
+        self.assertIn('$ENV{LOCALAPPDATA}/edf6-all-forces/derived-cache', cmake)
+        self.assertIn('EDF6_DERIVED_CACHE=${EDF6_DERIVED_CACHE_DIR}', cmake)
+        self.assertNotIn('CMAKE_BINARY_DIR}/derived-cache', cmake)
+
+    def test_a_hit_marks_the_entry_used_and_the_trim_drops_the_least_recently_used(self) -> None:
+        root = Path(self.tmp.name)
+        for i, name in enumerate(('old', 'mid', 'new')):
+            derivedcache.fetch('ns', lambda i=i: {'k': i}, lambda i=i: b'x' * 1000)
+        entries = {i: derivedcache.entry_path('ns', {'k': i})[0] for i in range(3)}
+        for age, i in enumerate((0, 1, 2)):
+            os.utime(entries[i], (1000 + age, 1000 + age))
+        derivedcache.fetch('ns', lambda: {'k': 0}, self.build())   # a hit: entry 0 is now the most recent
+        size = entries[0].stat().st_size
+        derivedcache.trim(root, size * 2)
+        self.assertEqual([i for i in range(3) if entries[i].exists()], [0, 2])
+        derivedcache.trim(root, 0)
+        self.assertEqual(list(root.glob('*/*.pickle')), [])
+
 
 class TrackedAssetsTests(unittest.TestCase):
     """make_tracked_combat._assets through the store: the stored build is the fresh one, and a model folder's change

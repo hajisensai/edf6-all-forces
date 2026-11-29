@@ -3548,6 +3548,15 @@ add_test(NAME aura_vehicles_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURC
 # windows-latest is English, and the tests compare the Chinese words (tools/selftest.py installer_speaks_english: English).
 # And one store of the game-derived builds for every test process (pylib/derivedcache.py EDF6_DERIVED_CACHE): each test
 # built the same tracked vehicles from Root.cpk again (tools/selftest.py gives its workers the same folder).
+# One folder for the whole machine, not one a build dir: every worktree's tests read the others' entries (the key holds
+# the generator's sources and the inputs, so a hit is always this tree's own value; pylib/derivedcache.py shared_folder
+# is the same path). -DEDF6_DERIVED_CACHE_DIR=... overrides.
+if(DEFINED ENV{LOCALAPPDATA})
+  set(_derived_default "$ENV{LOCALAPPDATA}/edf6-all-forces/derived-cache")
+else()
+  set(_derived_default "$ENV{HOME}/edf6-all-forces/derived-cache")
+endif()
+set(EDF6_DERIVED_CACHE_DIR "${_derived_default}" CACHE PATH "The tests' shared store of game-derived builds")
 get_property(_all_tests DIRECTORY PROPERTY TESTS)
 foreach(_test IN LISTS _all_tests)
   get_test_property(${_test} ENVIRONMENT _env)
@@ -3555,7 +3564,7 @@ foreach(_test IN LISTS _all_tests)
     set(_env)
   endif()
   list(APPEND _env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 EDF6_LANG=zh
-       "EDF6_DERIVED_CACHE=${CMAKE_BINARY_DIR}/derived-cache")
+       "EDF6_DERIVED_CACHE=${EDF6_DERIVED_CACHE_DIR}")
   set_tests_properties(${_test} PROPERTIES ENVIRONMENT "${_env}")
 endforeach()
 
