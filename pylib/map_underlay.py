@@ -523,11 +523,14 @@ def _try_hull(tri: np.ndarray) -> hkshape.ConvexData | None:
     both = np.concatenate([pts, pts - (0.0, DEPTH, 0.0)])
     c = both.mean(0)
     try:
-        return hkshape.convex_data([tuple(p) for p in both - c])
+        data = hkshape.convex_data([tuple(p) for p in both - c])
     except hkshape.HullError:
         return None
     except (ValueError, ZeroDivisionError, IndexError):     # QuickHull on a flat set: no hull
         return None
+    # QuickHull's answer on hundreds of nearly coplanar points is not always convex (an NW_HAIKYO602 block of 512
+    # triangles: a face turned inside out, its plane 187 m off): such a hull is never written, its block is split
+    return None if hkshape.hull_problems(data.hull) else data
 
 
 def _prism_planes(t: np.ndarray) -> np.ndarray | None:
@@ -688,15 +691,20 @@ def cut(gtri: np.ndarray, gindex: _Index, oindex: _Index, rep: PieceReport) -> l
                 a, b, c = split[:, 0], split[:, 1], split[:, 2]
                 ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
                 level = np.concatenate([np.stack(q, 1) for q in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))])
-        for poly in _merge(parts) if len(parts) > 1 else parts:
+        todo = _merge(parts) if len(parts) > 1 else parts
+        while todo:
+            poly = todo.pop()
+            fan = np.array([(poly[0], poly[k], poly[k + 1]) for k in range(1, len(poly) - 1)])
             data = _try_hull(poly[None])
             if data is None:
-                rep.degenerate += 1
+                if len(poly) > 3:                       # a merged polygon without a valid hull: its triangles
+                    todo.extend(fan)
+                else:
+                    rep.degenerate += 1
                 continue
             c = _centre(poly)
             planes = np.array(data.hull.planes, dtype=np.float64)
             planes[:, 3] -= planes[:, :3] @ c
-            fan = np.array([(poly[0], poly[k], poly[k + 1]) for k in range(1, len(poly) - 1)])
             keep(data, planes, c, fan, True)
 
     stack: list[np.ndarray] = [np.arange(len(gtri))]
