@@ -12,6 +12,7 @@
 #include "camcorder_capture.h"
 #include "plugin_log.h"
 #include "swap_flip.h"
+#include "edf41classes.h"
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -61,6 +62,10 @@ int queueHead=0,queueCount=0;
 SRWLOCK queueLock=SRWLOCK_INIT;
 CONDITION_VARIABLE queueReady=CONDITION_VARIABLE_INIT;
 std::atomic<bool> workerStarted{false};
+// The game is shutting down (Shutdown below): the render thread captures no more; the worker sets `closed` when it has
+// written what was queued and finalised the recording.
+std::atomic<bool> closing{false};
+HANDLE closed=nullptr;
 
 // Hands `item` to the worker (its pixels with it); false: the queue is full (the caller still owns the pixels).
 bool Push(Item& item) noexcept {
@@ -251,7 +256,10 @@ DWORD WINAPI Worker(void*) noexcept {
             else Begin(it);
             break;
         case Kind::frame: Frame(it); break;
-        case Kind::finish: Close(writer,true); break;
+        case Kind::finish:
+            Close(writer,true);
+            if(closing.load(std::memory_order_acquire) && closed)SetEvent(closed);
+            break;
         }
         delete[] it.pixels;
     }
@@ -260,6 +268,7 @@ DWORD WINAPI Worker(void*) noexcept {
 void StartWorker() noexcept {
     if(workerStarted.exchange(true,std::memory_order_acq_rel))return;
     LARGE_INTEGER f;QueryPerformanceFrequency(&f);qpcFreq=f.QuadPart;
+    closed=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     const HANDLE t=CreateThread(nullptr,0,&Worker,nullptr,0,nullptr);
     if(!t){Log("CAMERA the writer thread could not start (%lu): no photo / recording",GetLastError());return;}
     CloseHandle(t);
@@ -357,15 +366,41 @@ bool VideoPending() noexcept {
     return false;
 }
 
-// The region `share` of the back buffer `desc` in pixels; false (logged once): a buffer not read.
+// The region `share` of the back buffer `desc` (resolved: one sample) in pixels; false (logged once): a buffer not read.
 bool Region(const D3D11_TEXTURE2D_DESC& desc,const camcorder::Share& share,int* rect) noexcept {
-    if(desc.SampleDesc.Count>1 || LayoutOf(desc.Format)==Layout::none) {
-        if(!refusedLogged)Log("CAMERA the back buffer (format %u, %u samples) is not read: no photo / recording",
-                              static_cast<unsigned>(desc.Format),desc.SampleDesc.Count);
+    if(LayoutOf(desc.Format)==Layout::none) {
+        if(!refusedLogged)Log("CAMERA the back buffer (format %u) is not read: no photo / recording",
+                              static_cast<unsigned>(desc.Format));
         refusedLogged=true;
         return false;
     }
     return camcorder::PixelRect(share,static_cast<int>(desc.Width),static_cast<int>(desc.Height),rect);
+}
+
+// A multisampled back buffer is resolved into a one-sample texture of its size and format (render thread) before it is
+// copied: CopySubresourceRegion cannot read a multisampled source into a staging texture. The texture is kept for the next
+// Present while the buffer's size and format stay. nullptr: it could not be made.
+ID3D11Texture2D* resolved=nullptr;
+D3D11_TEXTURE2D_DESC resolvedDesc{};
+ID3D11Texture2D* Resolve(ID3D11Device* device,ID3D11DeviceContext* ctx,ID3D11Texture2D* back,const D3D11_TEXTURE2D_DESC& desc) noexcept {
+    if(!resolved || resolvedDesc.Width!=desc.Width || resolvedDesc.Height!=desc.Height || resolvedDesc.Format!=desc.Format) {
+        if(resolved){resolved->Release();resolved=nullptr;}
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=desc.Width;d.Height=desc.Height;d.MipLevels=1;d.ArraySize=1;d.Format=desc.Format;
+        d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;
+        if(FAILED(device->CreateTexture2D(&d,nullptr,&resolved)) || !resolved){resolved=nullptr;return nullptr;}
+        resolvedDesc=d;
+    }
+    DXGI_FORMAT typed=desc.Format;   // ResolveSubresource wants a format that is not typeless
+    switch(desc.Format) {
+    case DXGI_FORMAT_B8G8R8A8_TYPELESS: typed=DXGI_FORMAT_B8G8R8A8_UNORM; break;
+    case DXGI_FORMAT_B8G8R8X8_TYPELESS: typed=DXGI_FORMAT_B8G8R8X8_UNORM; break;
+    case DXGI_FORMAT_R8G8B8A8_TYPELESS: typed=DXGI_FORMAT_R8G8B8A8_UNORM; break;
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS: typed=DXGI_FORMAT_R10G10B10A2_UNORM; break;
+    default: break;
+    }
+    ctx->ResolveSubresource(resolved,0,back,0,typed);
+    return resolved;
 }
 
 void Copy(ID3D11DeviceContext* ctx,ID3D11Texture2D* back,Slot& s,const int* rect,Kind kind,LONGLONG qpc) noexcept {
@@ -383,6 +418,7 @@ void EndRecording(const char* why) noexcept {
 
 void OnPresent(void* chainPtr) noexcept {
     ++presents;
+    if(closing.load(std::memory_order_acquire))return;   // the game is shutting down: the worker is finishing the file
     Request r;
     AcquireSRWLockExclusive(&reqLock);
     r=request;request=Request{};
@@ -404,6 +440,20 @@ void OnPresent(void* chainPtr) noexcept {
     device->GetImmediateContext(&ctx);
     D3D11_TEXTURE2D_DESC desc{};
     back->GetDesc(&desc);
+    ID3D11Texture2D* source=back;   // what is read: the back buffer, or its resolve when it is multisampled
+    if(desc.SampleDesc.Count>1) {
+        source=Resolve(device,ctx,back,desc);
+        if(!source) {
+            if(!refusedLogged)Log("CAMERA the multisampled back buffer (format %u, %u samples) cannot be resolved: no photo / recording",
+                                  static_cast<unsigned>(desc.Format),desc.SampleDesc.Count);
+            refusedLogged=true;
+            if(r.photo)Saved(-1);
+            if(r.start || rec.active){rec=Rec{};recOn.store(false,std::memory_order_release);}
+            ctx->Release();device->Release();back->Release();
+            return;
+        }
+        desc.SampleDesc.Count=1;
+    }
     LARGE_INTEGER now;QueryPerformanceCounter(&now);
 
     Drain(ctx,false);
@@ -430,7 +480,7 @@ void OnPresent(void* chainPtr) noexcept {
            desc.Format!=rec.format)
             EndRecording("the screen's size or format changed");
         else if(camcorder::FrameDue(now.QuadPart,&rec.next,rec.period)) {
-            if(Slot* s=FreeSlot(device,rec.rect[2],rec.rect[3],desc.Format))Copy(ctx,back,*s,rec.rect,Kind::frame,now.QuadPart);
+            if(Slot* s=FreeSlot(device,rec.rect[2],rec.rect[3],desc.Format))Copy(ctx,source,*s,rec.rect,Kind::frame,now.QuadPart);
             else ++rec.dropped;
         }
     }
@@ -438,7 +488,7 @@ void OnPresent(void* chainPtr) noexcept {
         int rect[4];
         Slot* s=nullptr;
         if(Region(desc,r.photoShare,rect) && (s=FreeSlot(device,rect[2],rect[3],desc.Format))!=nullptr && CapturePath(s->path,L"png"))
-            Copy(ctx,back,*s,rect,Kind::photo,now.QuadPart);
+            Copy(ctx,source,*s,rect,Kind::photo,now.QuadPart);
         else Saved(-1);
     }
     if(rec.active && rec.stopping && !VideoPending()) {
@@ -452,10 +502,24 @@ void OnPresent(void* chainPtr) noexcept {
 }
 }  // namespace
 
+// The game's shutdown (edf41c::AtGameShutdown: the game thread, right before the application destructor, well before
+// ExitProcess; not under the loader lock, where a thread could not be waited for): a recording going on is finished
+// here. The render thread stops capturing; a finish goes after what the worker has queued, and the worker finalises
+// the MP4 (and writes any photo queued first). Waited for a bounded time; the frames still in the staging ring are lost.
+void Shutdown() noexcept {
+    if(!workerStarted.load(std::memory_order_acquire) || !closed)return;
+    closing.store(true,std::memory_order_release);
+    Item finish;finish.kind=Kind::finish;
+    for(int i=0;i<300 && !Push(finish);++i)Sleep(10);   // the worker drains its queue on its own thread
+    const DWORD r=WaitForSingleObject(closed,10000);
+    Log("CAMERA the game's shutdown: %s",r==WAIT_OBJECT_0 ? "the recording is finished" : "the writer did not finish in time");
+}
+
 bool Install() noexcept {
     if(installed.load(std::memory_order_acquire))return true;
     if(!SwapFlipBeforePresent(&OnPresent)){Log("CAMERA the Present cannot be hooked: no photo / recording");return false;}
     installed.store(true,std::memory_order_release);
+    edf41c::AtGameShutdown(&Shutdown);
     return true;
 }
 
