@@ -11,7 +11,7 @@
 //  - SkyStillOurs: whether a light value is still the one the shows last faded it to (a mission's own fade since then:
 //    not, and it is left alone when the sky comes back).
 //  - PlanTick and Seek: which frames a tick plays. A few frames behind (a hitch) are all played, so every ring of blasts
-//    goes off; further behind (a show joined late, a long stall) the show seeks: its lasting state (the circles, the beams,
+//    goes off; further behind (a show joined late, a long stall) the show seeks: its lasting state (the circles, the waves,
 //    the sky) is set for the frame it seeks to (ultimate_plan.h's functions of the frame) and the one-off events of the
 //    frames between (bolts, blasts, flashes, sounds, fires) are dropped.
 #pragma once
@@ -132,14 +132,13 @@ inline TickPlan PlanTick(int done,int frame) noexcept {
     return TickPlan{false,done+1,frame};
 }
 
-// What lasts at show frame `frame` (Seek sets it; the frame's own events are the frame's): the dark sky, the main beam.
-// The circles, the shock waves, the aim and gather beams are the frame's functions already (CircleAt, WaveAt, AimAt,
-// GatherAt: made when missing).
-struct Lasting { bool skyDark; bool beam; };
+// What lasts at show frame `frame` (Seek sets it; the frame's own events are the frame's): the dark sky. The circles and
+// the shock waves are the frame's functions already (CircleAt, WaveAt: made when missing); no round of the show lasts
+// (the lasers that did, the aim beams, the gather's pulses and the main beam, are gone).
+struct Lasting { bool skyDark; };
 inline Lasting LastingAt(int frame) noexcept {
     Lasting l{};
     l.skyDark=frame>=0 && frame<kSkyBackAt;
-    l.beam=frame>=kStormEnd && frame<kCannonEnd && BeamScale(frame-kStormEnd)>0.0f;
     return l;
 }
 // The seconds the darkening takes from frame `frame` on: what is left of the charge's kSkyDarkSec, at least a moment.

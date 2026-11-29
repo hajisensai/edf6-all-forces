@@ -11,7 +11,7 @@
 //    fires and smoke, StencilLight flashes; and camera quakes;
 //  - the rune column (ultimate_runes.h; the maintainer, 2026-11-28, of Small Magic's "Explosion": 「咱们的天罚换成这个特效，
 //    这个帅多了」): gpufx shapes (gpufx/gpufx_shapes.h) drawn from the show frame (RunesFrame): the rune layers stacking up,
-//    drawing together and crashing down, the beams, the impact's flash, the shock waves' rune rings, the seal and the
+//    drawing together and crashing down, the axis beam, the impact's flash, the shock waves' rune rings, the seal and the
 //    crater; only this machine's picture (every machine draws its own from the same frame), no damage;
 //  - the sky: the game's own light fade manager, what the missions' EventLightTool_EnvFadeAnimation calls (EnvFade below),
 //    faded into the dark at the start and back to what it was (a snapshot of the renderer's values) at the end;
@@ -178,7 +178,7 @@ void SkyBack(float sec) noexcept {
     }
     Log("ULTIMATE the sky comes back over %.0f s: %d values back to the snapshot, %d left as the mission faded them",sec,back,kept);
 }
-// The main beam's flash: the light and ambient white-violet at once, back to the dark over `sec`.
+// The impact's flash: the light and ambient white-violet at once, back to the dark over `sec`.
 // (The way back: FlashBack, a few frames later; a new fade of a type replaces the one running.)
 void Flash(float strength) noexcept {
     Tint(kLight0,1.6f*strength,1.2f*strength,2.0f*strength,0.08f);
@@ -211,7 +211,6 @@ struct Show {
     int done=-1;             // the last frame played
     int seekTo=-1;           // a seek asked for by a message (applied at the next tick), -1 none
     int sought=-1;           // the frame the last seek landed on (its lasting state made there, its one-offs dropped)
-    RoundObj aims[kAims]{},gather[kGatherRays]{},beam{},core{};
     float plane[kGroundCircles]{};   // each ground circle's height: over the highest ground under it (CirclePlane)
     ObjRef circles[kCircleCount]{},waves[kWaveCount]{};
     bool circleTried[kCircleCount]{},waveTried[kWaveCount]{};
@@ -280,16 +279,9 @@ void DiscsDrop(Show& s) noexcept {
 }
 // The base height of circle `i`'s lift: the ground plane for a ground circle, the centre for a sky one.
 float CircleBase(const Show& s,int i) noexcept { return kCircles[i].sky ? s.at[1] : s.plane[i]; }
-// Circle `i`'s point at `rim` of its radius and `angle` on its turn on frame `frame`, in the world.
-void CircleWorld(const Show& s,int i,int frame,float rim,float angle,float* out) noexcept {
-    float p[3];
-    CirclePoint(i,frame,rim,angle,p);
-    out[0]=s.at[0]+p[0];out[1]=CircleBase(s,i)+p[1];out[2]=s.at[2]+p[2];
-}
-// Where the main beam starts on frame `frame`: the top sky circle's centre (coming down in the slam); from the impact on,
-// the top of the column that fell (kColumnTop over the centre: the pillar's top).
-void BeamTop(const Show& s,int frame,float* out) noexcept {
-    out[0]=s.at[0];out[1]=s.at[1]+(frame>=kStormEnd ? kColumnTop : CircleAt(kSkyTop,frame).lift);out[2]=s.at[2];
+// The top sky circle's centre on frame `frame` (coming down in the slam): where the gather's light grows.
+void SkyTop(const Show& s,int frame,float* out) noexcept {
+    out[0]=s.at[0];out[1]=s.at[1]+CircleAt(kSkyTop,frame).lift;out[2]=s.at[2];
 }
 
 // ---- the sounds: the player's recordings (jetaudio.h UltClip: tools/sound_pack.py) or the game's own cues ----
@@ -301,7 +293,7 @@ const Sfx kSfx[audio::kUltClipCount]={   // UltClip's order
     {L"weapon_fencer_HM_gimmick_genocideExtend",0.9f,0.8f},        // a circle opens
     {L"common_damages_impactWD_ThunderCluster",1.0f,0.8f},         // thunder
     {L"weapon_Fencer_HM_chargeLv3",1.0f,0.6f},                     // the gather
-    {L"common_damages_kuubakuGenocideBlaster",1.0f,1.0f},          // the main beam
+    {L"common_damages_kuubakuGenocideBlaster",1.0f,1.0f},          // the impact (kUltBeam: the main beam's, before the lasers went)
     {L"vhc_common_explode2_XL",1.0f,1.0f},                         // a ring's blasts
     {L"common_damages_explode_LL",1.0f,0.7f},                      // a shock wave
 };
@@ -360,27 +352,16 @@ float CirclePlane(const float* at,int i) noexcept {
     return top<at[1]+kPlaneMost ? top : at[1]+kPlaneMost;
 }
 
-void Drop(RoundObj& r) noexcept { if(r.obj)RoundDrop(r); }
-void DropRounds(Show& s) noexcept {
-    for(auto& a:s.aims)Drop(a);
-    for(auto& g:s.gather)Drop(g);
-    Drop(s.beam);Drop(s.core);
-}
-// A round of the show's, by its caller: none once the caller is gone.
+// A round of the show's, by its caller: none once the caller is gone. Every round of the show is a one-off (a bolt, a
+// burst's charge): none is kept, steered or dropped (the lasers that were, a player 2026-11-30: 「天罚的激光取消吧」).
 RoundObj Fire(const Show& s,EmcRound kind,const float* from,const float* to,float damage) noexcept {
     return s.live ? EmcFire(kind,s.by,from,to,damage) : RoundObj{};
-}
-// Round `r` of `kind` from `from` at `to` this frame at `size`: fired when there is none yet, else steered.
-void Steer(const Show& s,RoundObj& r,EmcRound kind,const float* from,const float* to,float size) noexcept {
-    if(!r.obj)r=Fire(s,kind,from,to,0.0f);
-    else if(!RoundSteer(r,from,to)){r=RoundObj{};return;}
-    RoundSize(r,size);
 }
 
 const float kUp[3]={0.0f,1.0f,0.0f};
 // The flashes' lights (StencilLight's raw colour: a stock explosion's helper scales its colour by 2.5): low, so the dark sky
 // stays dark (2026-10-19 first run: 6.0 over 300 m turned the whole field pink, the beam's 5-6 washed the picture white).
-const float kCrimson[4]={0.9f,0.08f,0.2f,1.0f},kBoltLight[4]={0.8f,1.0f,1.4f,1.0f},kViolet[4]={1.0f,0.3f,1.3f,1.0f};
+const float kCrimson[4]={0.9f,0.08f,0.2f,1.0f},kBoltLight[4]={0.8f,1.0f,1.4f,1.0f};
 const float kGold[4]={1.2f,0.9f,0.5f,1.0f};
 
 // The dark sky as frame `frame` has it (ultimate_show.h LastingAt): taken (the snapshot by the first show to take it,
@@ -402,41 +383,20 @@ void ChargeFrame(Show& s,int f) noexcept {
         edf41c::Quake(s.at,0.6f,kRadius*4.0f);
         Sound(s,audio::kUltCharge,s.at);
     }
-    for(int i=0;i<kAims;++i) {
-        const Aim a=AimAt(i,f);
-        if(!a.shown){Drop(s.aims[i]);continue;}
-        const float from[3]={s.at[0]+a.from[0],s.at[1]+a.from[1],s.at[2]+a.from[2]};   // a sky circle's rim
-        const float x=s.at[0]+a.at[0],z=s.at[2]+a.at[1];
-        const float to[3]={x,GroundAt(s,x,z),z};
-        Steer(s,s.aims[i],EmcRound::ultSight,from,to,a.size);
-    }
     if(f%45==0)edf41c::Quake(s.at,0.25f+0.5f*f/kChargeEnd,kRadius*3.0f);
 }
 
-// The gather (show frame `frame`, kGatherAt..kStormEnd): each ray's pulse from its circle's rim to the beam's start.
+// The gather (show frame `frame`, kGatherAt..kStormEnd): its sound at the top circle, the world shaking harder (its light:
+// LooksAt; the circles drawing in: CircleAt; the column: ultimate_runes.h).
 void GatherFrame(Show& s,int frame) noexcept {
-    float top[3];
-    BeamTop(s,frame,top);
     const int g=frame-kGatherAt;
-    if(g==0)Sound(s,audio::kUltGather,top);
-    for(int k=0;k<kGatherRays;++k) {
-        const GatherRay r=GatherAt(k,frame);
-        float rim[3];
-        CircleWorld(s,r.circle,frame,kGatherRim,r.angle,rim);
-        const float d[3]={top[0]-rim[0],top[1]-rim[1],top[2]-rim[2]};
-        const float len=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
-        if(!(len>kGatherReach)){Drop(s.gather[k]);continue;}
-        const float t=r.slide*(len-kGatherReach)/len;   // the pulse ends on the beam's start at the latest
-        const float from[3]={rim[0]+d[0]*t,rim[1]+d[1]*t,rim[2]+d[2]*t};
-        Steer(s,s.gather[k],EmcRound::ultGather,from,top,r.size);
-    }
+    if(g==0){float top[3];SkyTop(s,frame,top);Sound(s,audio::kUltGather,top);}
     const float t=static_cast<float>(g)/kGather;
     if(g%20==0)edf41c::Quake(s.at,0.3f+0.9f*t,kRadius*4.0f);
 }
 
 void StormFrame(Show& s,int f) noexcept {
     const int frame=f+kChargeEnd;
-    if(f==0)for(auto& a:s.aims)Drop(a);
     Bolt bolts[kMaxBoltsAFrame];
     const int n=BoltsAt(s.seed,f,bolts);
     const float lift=s.at[1]+CircleAt(kSkyLow,frame).lift;   // the lowest sky circle
@@ -461,28 +421,15 @@ void StormFrame(Show& s,int f) noexcept {
     } else if(f%50==31) FlashBack(0.4f);
 }
 
+// The cannon (cannon frame `f`, 0 = the impact): the impact's flash, quake and sound; each ring's sound, quake and flash as
+// it goes off (its blasts: BurstsFrame).
 void CannonFrame(Show& s,int f) noexcept {
-    float top[3];
-    const int frame=f+kStormEnd;
-    BeamTop(s,frame,top);
-    const float scale=BeamScale(f);
     if(f==0) {
-        for(auto& g:s.gather)Drop(g);
         Flash(1.0f);
         edf41c::Quake(s.at,1.5f,kRadius*5.0f);
         Sound(s,audio::kUltBeam,s.at);
     }
-    // The main beam lasts the cannon: fired on its first frame, or on the frame a seek lands on inside it.
-    if((f==0 || frame==s.sought) && LastingAt(frame).beam && !s.beam.obj) {
-        s.beam=Fire(s,EmcRound::ultBeam,top,s.at,s.damage*kBeamShare);
-        s.core=Fire(s,EmcRound::ultCore,top,s.at,s.damage*kCoreShare);
-    }
     if(f==6)FlashBack(1.2f);
-    if(scale>0.0f) {
-        RoundSteer(s.beam,top,s.at);RoundSteer(s.core,top,s.at);
-        RoundSize(s.beam,kBeamSize*scale);
-        RoundSize(s.core,kCoreSize*scale);
-    }
     const int k=RingAt(f);
     if(k>=0) {   // its blasts: BurstsFrame
         Sound(s,audio::kUltBlast,s.at,1.0f-0.02f*static_cast<float>(k));
@@ -516,7 +463,6 @@ void WavesFrame(Show& s,int frame) noexcept {
 const float* LightColour(LightTint t) noexcept {
     switch(t) {
     case LightTint::crimson: return kCrimson;
-    case LightTint::violet: return kViolet;
     case LightTint::gold: return kGold;
     case LightTint::bolt: case LightTint::none: break;
     }
@@ -534,7 +480,7 @@ void LooksFrame(const Show& s,int frame,const Burst* bursts,int count,const bool
         if(l.place==LookPlace::ground) {
             p[0]=s.at[0]+l.at[0];p[2]=s.at[2]+l.at[1];
             p[1]=l.burst>=0 ? ground[l.burst] : GroundAt(s,p[0],p[2]);
-        } else if(l.place==LookPlace::beamTop) BeamTop(s,frame,p);
+        } else if(l.place==LookPlace::skyTop) SkyTop(s,frame,p);
         switch(l.kind) {
         case LookKind::explosion: edf41c::Explosion(p,kUp,l.size); break;
         case LookKind::smoke: edf41c::Smoke(p,l.size); break;
@@ -570,9 +516,6 @@ void BurstsFrame(Show& s,int frame) noexcept {
     LooksFrame(s,frame,bursts,n,shown,ground);
 }
 
-void AfterFrame(Show& s,int f) noexcept {
-    if(f==0)DropRounds(s);   // its fires and smoke: BurstsFrame's looks
-}
 
 // ---- the rune column (ultimate_runes.h), gpufx shapes ----
 // Drawn once a tick for the frame the show is on (a catch-up's frames between not drawn: the picture is the frame's), each
@@ -604,8 +547,8 @@ bool BeamShape(const float* from,const float* to,float radius,float coreWidth,co
     b.intensity=intensity;b.flicker=flicker;b.flickerHz=18.0f;b.farFade=farFade;b.seed=seed;b.soft=2.0f;b.env=kOneFrame;
     return sh::Spawn(b)!=0;
 }
-const float kAxisColor[3]={1.0f,0.62f,0.22f},kSlamColor[3]={1.0f,0.45f,0.15f},kPillarColor[3]={1.0f,0.5f,0.2f};
-const float kHazeColor[3]={0.9f,0.2f,0.3f},kFlashColor[3]={1.0f,0.55f,0.25f},kWaveColor[3]={1.0f,0.35f,0.1f};
+const float kAxisColor[3]={1.0f,0.62f,0.22f},kSlamColor[3]={1.0f,0.45f,0.15f};
+const float kFlashColor[3]={1.0f,0.55f,0.25f},kWaveColor[3]={1.0f,0.35f,0.1f};
 const float kSealColor[3]={1.0f,0.3f,0.06f},kCrackColor[3]={1.0f,0.35f,0.08f},kCrackCore[3]={1.0f,0.85f,0.5f};
 // The crater (once a show, on the impact or a seek past it): the wide scorched crack field and its hot core.
 void Crater(Show& s,int frame) noexcept {
@@ -651,13 +594,6 @@ void RunesFrame(Show& s,int frame) noexcept {
         made=BeamShape(from,to,a.radius,slam ? 0.4f : 0.3f,slam ? kSlamColor : kAxisColor,6.0f*a.glow,0.12f,slam ? 0.0f : 0.15f,
                        static_cast<std::uint32_t>(s.seed)|1u) && made;
     }
-    // the pillar for the cannon (the main beam's size) and its haze
-    const float pillar=PillarAt(frame);
-    if(pillar>0.0f) {
-        float top[3];BeamTop(s,frame,top);
-        made=BeamShape(top,s.at,pillar,0.35f,kPillarColor,7.0f,0.1f,0.0f,static_cast<std::uint32_t>(s.seed>>16)|1u) && made;
-        made=BeamShape(top,s.at,pillar*kPillarHaze,0.0f,kHazeColor,1.5f,0.05f,0.0f,static_cast<std::uint32_t>(s.seed>>24)|1u) && made;
-    }
     // the impact's flash
     const ImpactPose im=ImpactAt(frame);
     if(im.shown && im.radius>0.0f) {
@@ -688,10 +624,9 @@ void RunesFrame(Show& s,int frame) noexcept {
     }
 }
 
-// Every round the show fires preloaded this mission: a show is the bursts' rounds as much as its beams (a show begun
-// with the beam's alone drew its storm and its rings with no damage under them).
-constexpr EmcRound kShowRounds[]={EmcRound::ultSight,EmcRound::ultBolt,EmcRound::ultSpark,EmcRound::ultBeam,EmcRound::ultCore,
-                                  EmcRound::ultBlast,EmcRound::ultGather};
+// Every round the show fires preloaded this mission: the bolts' and the bursts' (a show begun with some of them alone drew
+// its storm or its rings with no damage under them).
+constexpr EmcRound kShowRounds[]={EmcRound::ultBolt,EmcRound::ultSpark,EmcRound::ultBlast};
 bool ShowRoundsReady() noexcept {
     for(const EmcRound r:kShowRounds)if(!EmcRoundReady(r))return false;
     return true;
@@ -737,7 +672,6 @@ void Finish(int i,const char* why) noexcept {
     Show& s=shows[i];
     if(!s.on)return;
     if(!s.remote)Send(s,ultimate_net::Kind::end);
-    DropRounds(s);
     DiscsDrop(s);
     if(s.skyHeld) {
         s.skyHeld=false;
@@ -756,7 +690,6 @@ void CheckCaller(Show& s) noexcept {
     __try { live=objref::Exists(s.caller); } __except(EXCEPTION_EXECUTE_HANDLER){live=false;}
     if(live || !s.live)return;
     s.live=false;s.by=nullptr;
-    DropRounds(s);
     Log("ULTIMATE show %08X:%u: its caller is gone (left, or deleted): no more rounds, its effects play out",s.key.origin,s.key.serial);
 }
 
@@ -773,18 +706,14 @@ void Play(Show& s,int f) noexcept {
         case Phase::charge: ChargeFrame(s,f); break;
         case Phase::storm: StormFrame(s,f-kChargeEnd); break;
         case Phase::cannon: CannonFrame(s,f-kStormEnd); break;
-        case Phase::after: AfterFrame(s,f-kCannonEnd); break;
+        case Phase::after: break;   // its fires and smoke: BurstsFrame's looks
         case Phase::over: break;
     }
 }
-// Seek to `frame` (E): the rounds that do not last there dropped, the frames before it never played (their bolts, blasts,
-// flashes and sounds dropped); its lasting state (the circles, the waves, the aim and gather beams, the main beam, the
-// sky) is made by playing the frame itself (Play: SkyFrame, the discs made when missing, CannonFrame's beam on the sought
-// frame).
+// Seek to `frame` (E): the frames before it never played (their bolts, blasts, flashes and sounds dropped); its lasting
+// state (the circles, the waves, the sky) is made by playing the frame itself (Play: SkyFrame, the discs made when
+// missing).
 void Seek(Show& s,int frame) noexcept {
-    if(PhaseAt(frame)!=Phase::charge)for(auto& a:s.aims)Drop(a);
-    if(frame<kGatherAt || frame>=kStormEnd)for(auto& g:s.gather)Drop(g);
-    if(!LastingAt(frame).beam){Drop(s.beam);Drop(s.core);}
     s.sought=frame;
     s.start=GameFrame()-static_cast<ULONGLONG>(frame);
     Play(s,frame);
@@ -825,7 +754,7 @@ Show& Begin(int i,bool remote,const Key& k,const unsigned char* caller,const flo
     s.damage=std::isfinite(damage) && damage>0.0f ? damage : 0.0f;
     s.seed=seed;
     s.start=GameFrame()-static_cast<ULONGLONG>(frame);
-    // Its warning on the ground (support_warning.h), on every machine: the cleared area until the main beam's last ring.
+    // Its warning on the ground (support_warning.h), on every machine: the cleared area until the cannon is over (its rings gone off).
     if(frame<kCannonEnd)WarnUltimate(s.at,static_cast<ULONGLONG>(kCannonEnd-frame)*1000/kFps);
     (void)audio::ClipsReady();   // the recordings read on their thread from the first call: ready by the first sound
     return s;

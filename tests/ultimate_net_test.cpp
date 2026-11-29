@@ -7,9 +7,12 @@
 //  - the dark sky's holders: the first takes the snapshot, the last brings it back, one starting while the sky comes back
 //    keeps the snapshot, one after that takes a new one; a value the mission faded since is not the shows';
 //  - the ticks: a hitch is played out frame by frame, a late start or a long stall seeks (the frames between never played:
-//    their one-off events, the bolts and blasts, dropped), the lasting state of the sought frame (the sky, the beam).
+//    their one-off events, the bolts and blasts, dropped), the lasting state of the sought frame (the sky);
+//  - the burst's run out (a player, 2026-11-30: 「爆炸第一阶段往外扩散的太慢了，感觉不够劲」): the rings from the impact on, fast
+//    first and slowing, every one inside the cannon; the shock waves the same; BurstOutTime BurstOut's inverse.
 #include "../src/ultimate_net_protocol.h"
 #include "../src/ultimate_show.h"
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -173,12 +176,8 @@ void TickChecks() {
     for(int f=q.from;f<=q.to;++f){++played;Bolt b[kMaxBoltsAFrame];bolts+=BoltsAt(seed,f-kChargeEnd,b);}
     for(int f=kChargeEnd;f<joined;++f){Bolt b[kMaxBoltsAFrame];missed+=BoltsAt(seed,f-kChargeEnd,b);}
     Check(played==1 && missed>100 && bolts<=kMaxBoltsAFrame,"a late joiner plays the sought frame alone: the bolts of the frames before it are never fired");
-    Lasting l=LastingAt(joined);
-    Check(l.skyDark && !l.beam,"mid-storm the sky is dark, no main beam yet");
-    l=LastingAt(kStormEnd+200);
-    Check(l.skyDark && l.beam,"in the cannon the main beam lasts (made on the sought frame)");
-    l=LastingAt(kSkyBackAt);
-    Check(!l.skyDark && !l.beam,"from the sky's way back on: neither");
+    Check(LastingAt(joined).skyDark && LastingAt(kStormEnd+60).skyDark,"mid-storm and in the cannon the sky is dark");
+    Check(!LastingAt(kSkyBackAt).skyDark,"from the sky's way back on: not");
     Check(DarkSecFrom(0)==kSkyDarkSec && DarkSecFrom(kChargeEnd)==0.5f,"the darkening takes what is left of the charge's fade, at least a moment");
     // The rings all go off when every frame is played; a seek past one drops it.
     int rings=0;
@@ -192,11 +191,51 @@ void TickChecks() {
 }
 }  // namespace
 
+void BurstChecks() {
+    using namespace ultimate;
+    bool curve=BurstOut(0.0f)==0.0f && std::fabs(BurstOut(1.0f)-1.0f)<1e-6f,slows=true,inverse=true;
+    float lastStep=1e9f;
+    for(int i=1;i<=100;++i) {
+        const float u=i/100.0f,step=BurstOut(u)-BurstOut(u-0.01f);
+        curve=curve && step>0.0f;
+        slows=slows && step<lastStep;
+        lastStep=step;
+        inverse=inverse && std::fabs(BurstOutTime(BurstOut(u))-u)<1e-4f;
+    }
+    Check(curve && slows && inverse,"the burst's run out: from the centre to the reach, every step shorter than the last, BurstOutTime its inverse");
+    Check(BurstOut(0.01f)>=kOutStart*0.01f*0.99f && kOutStart>=3.0f*kOutEnd,"the run out starts at kOutStart times its mean speed, ends at kOutEnd");
+    bool rings=RingFrame(0)==0 && RingFrame(kRings-1)==kRingSpread && kLastRing<kCannonEnd,fast=true,back=true;
+    int lastGap=0;
+    for(int k=1;k<kRings;++k) {
+        const int gap=RingFrame(k)-RingFrame(k-1);
+        rings=rings && gap>0;
+        fast=fast && gap>=lastGap-1;   // a frame's rounding (RingFrame: the nearest frame)
+        lastGap=gap;
+    }
+    fast=fast && RingFrame(kRings-1)-RingFrame(kRings-2)>=3*RingFrame(1);   // the last gap three times the first at least
+    for(int k=0;k<kRings;++k)back=back && RingAt(RingFrame(k))==k;
+    Check(rings && fast && back,"the rings from the impact on, every one in the cannon, the gaps growing (fast first), RingAt finds each");
+    Check(RingFrame(1)<=kRingSpread/12,"the first ring after the impact's comes in the first tenth of the run out");
+    bool waves=true;
+    for(int w=0;w<kWaveCount;++w) {
+        const int at=kWaves[w].at,n=WaveFrames(w);
+        float last=WaveAt(w,at).radius,lastGrow=1e9f;
+        for(int f=at+1;f<at+n;++f) {
+            const float r=WaveAt(w,f).radius,grow=r-last;
+            waves=waves && grow>0.0f && grow<=lastGrow+1e-3f;
+            last=r;lastGrow=grow;
+        }
+        waves=waves && at+n<=kAfterEnd;
+    }
+    Check(waves,"every shock wave runs out fast first and slowing, done before the show ends");
+}
+
 int main() {
     WireChecks();
     TableChecks();
     SkyChecks();
     TickChecks();
+    BurstChecks();
     std::printf("%s (%d failed)\n",failures ? "FAILED" : "all passed",failures);
     return failures ? 1 : 0;
 }

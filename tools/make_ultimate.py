@@ -1,11 +1,8 @@
 """Writes the ultimate strike's effect files (src/ultimate.cpp, docs/plan-2026-10-19-ultimate.md, pylib/vcobjects.py ULT_*)
 into <game>/Mods/OBJECT:
 
-  EDF6VC_ULT_SIGHT.SGO   the charge's aim beams: thin crimson, silent, no damage (the plugin grows them)
   EDF6VC_ULT_BOLT.SGO    a lightning bolt: a short blue-white flash with a crack
   EDF6VC_ULT_SPARK.SGO   the burst where a bolt lands
-  EDF6VC_ULT_BEAM.SGO    the main beam: the satellite laser at its thickest, violet
-  EDF6VC_ULT_CORE.SGO    its white-hot core
   EDF6VC_ULT_BLAST.SGO   a ring's blast
   EDF6VC_ULT_CIRCLE_<LAYER>.MRAB / .SGO   the magic circles (pylib/magic_circle.py): the ground's OUTER, STAR and CORE,
                          the sky's SKY, the shock waves' SHOCK; their patterns drawn here with Pillow, the stock mothership

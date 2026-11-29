@@ -47,7 +47,6 @@ def constants() -> list[tuple[str, object, str]]:
         ('kUltBoltRounds', int(vc.ULT_BOLT_ROUNDS), 'pylib/vcobjects.py ULT_BOLT_ROUNDS: a bolt\'s rounds'),
         ('kUltBlastRadius', float(vc.ULT_BLAST_RADIUS), 'pylib/vcobjects.py ULT_BLAST_RADIUS: a ring\'s blast'),
         ('kUltSparkRadius', float(vc.ULT_SPARK_RADIUS), 'pylib/vcobjects.py ULT_SPARK_RADIUS'),
-        ('kUltGatherReach', float(vc.ULT_GATHER_REACH), 'pylib/vcobjects.py ULT_GATHER_REACH'),
         # the salvo (src/salvo_volley.h) and the glow declaration (src/gpufx/gpufx_glow.h)
         ('kSalvoRounds', int(vc.SALVO_ROUNDS), 'pylib/vcobjects.py SALVO_ROUNDS'),
         ('kSalvoVolley', int(vc.SALVO_VOLLEY), 'pylib/vcobjects.py SALVO_VOLLEY: rounds a volley'),

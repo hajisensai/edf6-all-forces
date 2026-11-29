@@ -7,8 +7,8 @@
 //   gather   the whole column draws together (its heights closing on kGatherTo, its circles shrinking, brightening);
 //   slam     kSlam frames before the cannon the column comes crashing down onto the centre, accelerating, a beam of light
 //            behind it from the sky;
-//   impact   on the cannon's first frame (the main beam's rounds, the first ring's blast): a white flash, a pillar of light
-//            for the cannon (the main beam's size), rune rings running out with the shock waves, a crater left glowing
+//   impact   on the cannon's first frame (the first ring's blast): a white flash (no pillar of light since the lasers went:
+//            a player, 2026-11-30, 「天罚的激光取消吧」), rune rings running out with the shock waves, a crater left glowing
 //            (its cracks cooling, its scorch staying past the show) and a seal burnt into the ground fading over the after.
 // Every value here is a function of the show frame (and a layer's glyphs of the seed): every machine draws the same
 // column at the same frame, a late joiner's seek lands on it whole. Nothing in it deals damage (the rounds: ultimate_plan.h
@@ -129,10 +129,6 @@ inline AxisBeam AxisAt(int frame) noexcept {
     }
     return b;
 }
-// The pillar the slam leaves for the cannon: from kColumnTop down to the centre, the main beam's size (BeamScale of the
-// cannon frame), its haze kPillarHaze times as wide.
-constexpr float kPillarRadius=0.5f*kBeamSize,kPillarHaze=2.2f;
-inline float PillarAt(int frame) noexcept { return kPillarRadius*BeamScale(frame-kStormEnd); }
 
 // ---- the impact ----
 // The flash: a glowing sphere on the centre, swelling to kImpactRadius over kImpactFrames and dying away.
