@@ -11,7 +11,6 @@ from pathlib import Path
 import sys
 import tempfile
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[1] / p) for p in ('tools', 'pylib')]
 import numpy as np  # noqa: E402
 
 import car_model  # noqa: E402

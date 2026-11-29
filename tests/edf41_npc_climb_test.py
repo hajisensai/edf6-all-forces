@@ -13,7 +13,6 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools')]
 import dsgo
 import edf41_objects as eo
 import make_edf41_objects as convert

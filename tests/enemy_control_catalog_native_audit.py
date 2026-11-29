@@ -10,7 +10,6 @@ import struct
 import sys
 
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'pylib'))
 import bvm41
 import dsgo
 import rootcpk
@@ -295,7 +294,6 @@ fire=list(md.disasm(img[0x539C20:0x539D20],0x539C20))
 assert any(x.mnemonic=='call' and x.operands[0].type==capstone.x86.X86_OP_IMM and x.operands[0].imm==0x5351C0 for x in fire)
 assert any(x.mnemonic=='call' and x.operands[0].type==capstone.x86.X86_OP_IMM and x.operands[0].imm==0x6CFC00 for x in fire)
 checks+=4
-sys.path.insert(0,str(ROOT/'tools'))
 import edf41_objects
 for path,factory in [('OBJECT/UFO301.SGO','BeamBullet01'),('OBJECT/UFO301ACE.SGO','LaserBullet02')]:
     values=sgo.load(data=edf41_objects.read(path))

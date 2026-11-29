@@ -26,8 +26,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(ROOT / 'tools'))
-sys.path.insert(0, str(ROOT / 'pylib'))
 import gen_enemy_control_pvp_spawn_profiles as native  # noqa: E402  (reuse: object_name, profile_vtables' pattern)
 import sgo  # noqa: E402
 

@@ -32,7 +32,6 @@ from functools import lru_cache
 from typing import Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import calls  # noqa: E402
 import dsgo  # noqa: E402
 import edf5port  # noqa: E402

@@ -42,8 +42,6 @@ import numpy as np
 from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
-sys.path.insert(0, HERE)
 import cabin_view as cv  # noqa: E402
 import gltf  # noqa: E402
 import obj_model as om  # noqa: E402

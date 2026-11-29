@@ -79,7 +79,6 @@ def v601_cas() -> None:
     if not (game / 'Root.cpk').is_file():
         print('no Root.cpk next to EDF.dll: V601_TANK.CAS not checked')
         return
-    sys.path.insert(0, str(ROOT / 'pylib'))
     import cas_pose
     import rootcpk
     data = None

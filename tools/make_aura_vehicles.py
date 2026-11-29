@@ -14,7 +14,6 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pylib'))
 import cockpits
 import ledger
 import model_lod

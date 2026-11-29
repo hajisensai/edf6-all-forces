@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(EDF6VehicleCrew VERSION 0.8.0 LANGUAGES CXX)
+
+include("${CMAKE_SOURCE_DIR}/cmake/test_pythonpath.cmake")
 # Every exe / DLL this file builds carries a version resource (cmake/versioninfo.cmake: antivirus false positives).
 include("${CMAKE_SOURCE_DIR}/cmake/versioninfo.cmake")
 edf6_version_info_at_end()

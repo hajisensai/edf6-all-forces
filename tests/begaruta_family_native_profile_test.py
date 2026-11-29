@@ -9,7 +9,6 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "pylib"))
 import gamedir
 
 FAMILY = {0x17DA960: "504_begaruta", 0x17DD440: "612_nix", 0x17DE0A8: "Begaruta", 0x17DEC40: "BigBegaruta"}

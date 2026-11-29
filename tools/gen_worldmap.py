@@ -16,7 +16,6 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(ROOT / 'pylib'))
 import worldmap  # noqa: E402
 
 OUT = ROOT / 'src' / 'worldmap.inc'

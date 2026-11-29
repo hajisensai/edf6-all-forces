@@ -15,6 +15,7 @@ import sys
 import traceback
 from typing import Iterator
 
+# Kept on purpose: the slim generator is frozen on its own and also runs from a plain checkout without PYTHONPATH.
 HERE = os.path.dirname(os.path.abspath(__file__))
 for _p in (HERE, os.path.join(HERE, '..', 'pylib')):
     if os.path.normpath(_p) not in sys.path:

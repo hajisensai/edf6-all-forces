@@ -36,6 +36,7 @@
 ## 构建
 
 - `build.cmd`；C++17、`/W4 /WX /utf-8 /permissive-`，**警告即错误**。
+- Python 文件不改 `sys.path`：模块目录（`pylib` `tools` `testrange` `tests` `tests/autopilot` `autoturret/tools`）由 `tools/check.py`、ctest（`CMakeLists.txt` 的 `edf6_test_pythonpath`）、CI（workflow 的 `PYTHONPATH`）设置。手动 `python tools/x.py` 前自己设 `PYTHONPATH`（bash：`export PYTHONPATH=$PWD/pylib:$PWD/tools:$PWD/testrange:$PWD/tests:$PWD/tests/autopilot:$PWD/autoturret/tools`）。只有冻结 EXE 的入口（`tools/installer.py`、`tools/loadout_generator.py`）自带路径。
 - Windows 头里 `far` / `near` 是空宏，变量和参数别用这两个名字。
 - 改了 `tools/calls.py` 必须跑 `python tools/gen_calls.py`，并把 `src/calls.inc` 一起提交；`gen_stores.py` / `gen_nozzles.py` 同理。CI 会用 `--check` 校验生成文件是否最新。
 

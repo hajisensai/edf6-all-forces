@@ -10,7 +10,6 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
 import room_preview_sigs  # noqa: E402  (image(): the TimeDateStamp check)
 
 INC = os.path.join(HERE, '..', 'src', 'room_dialog_signatures.inc')

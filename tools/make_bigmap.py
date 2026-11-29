@@ -32,7 +32,6 @@ import sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import bigmap  # noqa: E402
 import cpk  # noqa: E402
 import crilayla  # noqa: E402

@@ -17,8 +17,6 @@ import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
-sys.path.insert(0, HERE)
 import gamedir  # noqa: E402
 import outfit41  # noqa: E402
 import rabpool  # noqa: E402

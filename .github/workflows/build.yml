@@ -29,6 +29,10 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # No Python file edits sys.path: the module folders come from here (CMakeLists.txt gives ctest's tests the same list,
+      # tools/check.py exports it for a local run).
+      PYTHONPATH: ${{ github.workspace }}/pylib;${{ github.workspace }}/tools;${{ github.workspace }}/testrange;${{ github.workspace }}/tests;${{ github.workspace }}/tests/autopilot;${{ github.workspace }}/autoturret/tools
     steps:
       - uses: actions/checkout@v4
 

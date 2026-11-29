@@ -31,7 +31,6 @@ import sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import gltf  # noqa: E402
 import obj_model  # noqa: E402
 import sazabi_model as sz  # noqa: E402

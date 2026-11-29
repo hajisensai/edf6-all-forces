@@ -27,9 +27,6 @@ import sys
 from typing import Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for _p in (os.path.join(HERE, '..', 'pylib'), HERE):
-    if _p not in sys.path:
-        sys.path.insert(0, _p)
 import bvm41  # noqa: E402
 import cpk  # noqa: E402
 import crilayla  # noqa: E402

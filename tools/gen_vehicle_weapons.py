@@ -54,7 +54,6 @@ def stock_vehicles() -> list[str]:
 
 def weapons_of(data: bytes) -> list[str]:
     """Every app:/weapon/*.sgo string of an SGO, in its order, each once (by its lower-case spelling)."""
-    sys.path.insert(0, os.path.join(ROOT, 'pylib'))
     import sgo  # noqa: E402
     found: list[str] = []
     seen: set[str] = set()
@@ -89,7 +88,6 @@ def render(rows: list[tuple[str, list[str]]]) -> str:
 
 
 def rows_from_game() -> list[tuple[str, list[str]]] | None:
-    sys.path.insert(0, os.path.join(ROOT, 'pylib'))
     import rootcpk  # noqa: E402
     if not os.path.isfile(os.path.join(rootcpk.DEFAULT_GAME, 'Root.cpk')):
         return None

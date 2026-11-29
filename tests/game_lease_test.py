@@ -11,14 +11,12 @@ import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import gamelease  # noqa: E402
 
 QUEUE = os.path.join(ROOT, 'tools', 'gamequeue.py')
 # A holder: takes the lease on argv[1] with label argv[2], appends the label to argv[3], keeps it until argv[4] exists.
 HOLDER = r'''
 import os, sys, time
-sys.path.insert(0, {pylib!r})
 import gamelease
 game, label, order, until = sys.argv[1:5]
 with gamelease.lease(game, label, say=lambda s: None):
@@ -26,7 +24,7 @@ with gamelease.lease(game, label, say=lambda s: None):
         f.write(label + '\n')
     while not os.path.exists(until):
         time.sleep(0.05)
-'''.format(pylib=os.path.join(ROOT, 'pylib'))
+'''
 
 
 def wait_until(check, seconds: float = 15) -> bool:  # noqa: ANN001 - a no-argument predicate

@@ -22,7 +22,6 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path[:0] = [HERE, os.path.join(HERE, '..', 'pylib')]
 import dsgo  # noqa: E402
 import make_stock_stores as stores  # noqa: E402
 import mdb  # noqa: E402

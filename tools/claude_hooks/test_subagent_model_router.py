@@ -6,7 +6,6 @@ import os
 import sys
 from typing import Any
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import subagent_model_router as router  # noqa: E402
 
 

@@ -305,7 +305,6 @@ exact(0x4B286F, 'mov', 'qword ptr [r15 + 0x3e8], rcx')
 # source MABs without extracting or modifying any archive member.
 game = Path(args.game) if args.game else dll.parent
 if (game / 'Root.cpk').is_file():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pylib'))
     import rootcpk
     import sgo
     archive = rootcpk.Game(str(game))

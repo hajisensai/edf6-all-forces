@@ -15,7 +15,6 @@ import unittest
 import numpy as np
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-sys.path[:0] = [os.path.join(ROOT, 'pylib'), os.path.join(ROOT, 'tools')]
 import gamedir  # noqa: E402
 import hkfile  # noqa: E402
 import hkheightfield as hf  # noqa: E402

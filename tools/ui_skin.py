@@ -16,7 +16,6 @@ import struct
 import sys
 from typing import Callable
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'pylib'))
 from i18n import tr  # noqa: E402
 import ledger  # noqa: E402
 import mdb  # noqa: E402

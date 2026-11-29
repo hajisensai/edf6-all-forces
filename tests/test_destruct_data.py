@@ -14,7 +14,6 @@ import unittest
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'pylib')]
 
 import numpy as np  # noqa: E402
 

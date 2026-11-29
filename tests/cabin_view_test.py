@@ -6,7 +6,6 @@ import sys
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
 import cabin_view as cv  # noqa: E402
 
 NEAR = 0.02

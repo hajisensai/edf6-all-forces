@@ -15,7 +15,6 @@ from dataclasses import replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parent / 'pylib'), str(HERE)]
 
 import cockpits
 import dsgo

@@ -30,14 +30,12 @@ import sys
 from dataclasses import dataclass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import dsgo  # noqa: E402
 import ledger  # noqa: E402
 import modfiles  # noqa: E402
 from modfiles import sha256, sha256_file  # noqa: E402
 import sgo  # noqa: E402
 import vcobjects as vc  # noqa: E402
-sys.path.insert(0, HERE)
 import make_runeblade_fx as rune_fx  # noqa: E402
 import make_runeblade_look as rune_look  # noqa: E402
 

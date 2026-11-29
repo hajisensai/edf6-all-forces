@@ -1,7 +1,6 @@
 """Keep Sazabi's replay isolated from the local pilot, physics and damage decisions."""
 from pathlib import Path
 import sys
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pylib"))
 from srcscan import body, code as code_only  # noqa: E402  (the one C++ reader)
 
 root = Path(__file__).resolve().parents[1]

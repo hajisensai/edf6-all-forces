@@ -27,7 +27,6 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 
 # EDF.dll functions that name a thread (docs/frame-pacing-re.md): its frame loop, the window thread's loop.
 SYSTEM_UPDATE = 0x1198DA0

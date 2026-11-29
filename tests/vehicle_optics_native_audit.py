@@ -27,7 +27,6 @@ set_world = bytes.fromhex(
     'c681b0000000010f2802488b41100f2980b00000000f284a100f2988c0000000'
     '0f2842200f2980d00000000f284a3033d20f2988e0000000e943f4ffff')
 assert pe.get_data(0x1100B90, len(set_world)) == set_world
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'pylib'))
 import rootcpk
 import vehicle_optics as optics
 from mdb import bind_world, ident, mdb_read, mdb_write, mmul, rab_read

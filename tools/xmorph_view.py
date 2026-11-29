@@ -24,7 +24,6 @@ from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..'))
-sys.path[:0] = [HERE, os.path.join(ROOT, 'pylib')]
 
 import obj_model  # noqa: E402
 import xm_model as xm  # noqa: E402

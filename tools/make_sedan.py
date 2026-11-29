@@ -17,7 +17,6 @@ import struct
 import sys
 from dataclasses import replace
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pylib'))
 import cockpits
 import cockpit_kits
 import graft_pure as graft

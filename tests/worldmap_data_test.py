@@ -9,8 +9,6 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.dont_write_bytecode = True
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import gamedir  # noqa: E402
 import gen_worldmap  # noqa: E402
 import make_worldmap  # noqa: E402

@@ -18,7 +18,6 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
 import config_keys as ck  # noqa: E402
 
 ROOT = os.path.normpath(os.path.join(HERE, '..'))

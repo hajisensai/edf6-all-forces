@@ -44,7 +44,6 @@ from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..'))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import model_view as mv  # noqa: E402
 from mdb import Mdb, bind_world, mdb_read, rab_read, read_elem  # noqa: E402
 

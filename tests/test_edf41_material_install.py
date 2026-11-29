@@ -10,7 +10,6 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'pylib'), str(ROOT / 'testrange')]
 import edf41_maps as maps
 import edf41_objects as objects
 import edf41_outfits as outfits

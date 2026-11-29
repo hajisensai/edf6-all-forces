@@ -7,7 +7,6 @@ import sys
 import pefile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "pylib"))
 import gamedir
 
 

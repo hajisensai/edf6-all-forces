@@ -12,8 +12,6 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-for p in ('tools', 'pylib'):
-    sys.path.insert(0, os.path.join(ROOT, p))
 
 
 def excludes() -> tuple[str, ...]:

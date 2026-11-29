@@ -27,8 +27,6 @@ from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
-sys.path.insert(0, HERE)
 import model_view  # noqa: E402
 import primer_pose_view  # noqa: E402
 

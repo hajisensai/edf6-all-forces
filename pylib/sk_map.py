@@ -18,7 +18,6 @@ from typing import Protocol
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
 import bigmap  # noqa: E402
 import fmb_build  # noqa: E402
 import fmex  # noqa: E402

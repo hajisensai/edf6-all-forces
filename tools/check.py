@@ -47,7 +47,12 @@ import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUILD = os.path.join(ROOT, 'build')
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
+# The one place besides CMakeLists.txt (edf6_test_pythonpath) and the CI workflow that names the module folders: nothing else
+# edits sys.path, so this script (which imports pylib itself, before it can start anything) and everything it starts
+# (selftest, the generators, ctest's tests) get them from PYTHONPATH. Same list as CMakeLists.txt.
+_MODULE_DIRS = [os.path.join(ROOT, d) for d in ('pylib', 'tools', 'testrange', 'tests', 'tests/autopilot', 'autoturret/tools')]
+os.environ['PYTHONPATH'] = os.pathsep.join(_MODULE_DIRS + ([os.environ['PYTHONPATH']] if os.environ.get('PYTHONPATH') else []))
+sys.path[:0] = _MODULE_DIRS  # reason: PYTHONPATH was read at interpreter start; this process needs it now too
 import checklock  # noqa: E402
 import gamedir  # noqa: E402
 import heartbeat  # noqa: E402

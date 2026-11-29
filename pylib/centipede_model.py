@@ -19,7 +19,6 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
 from procmesh import Part, build_archive, ellipsoid, tube  # noqa: E402
 
 TEMPLATE = ('E514_DANGO.MRAB', 'e514_dango.mdb')

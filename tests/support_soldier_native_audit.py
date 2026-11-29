@@ -33,7 +33,6 @@ if not (a.edf_dll.parent/'Root.cpk').is_file():
     print('SKIP: sibling Root.cpk required for real soldier resource checks');raise SystemExit(77)
 if not __debug__:raise RuntimeError('Do not disable native preconditions with -O')
 import pefile
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'pylib'))
 import dsgo
 from rootcpk import Game
 pe=pefile.PE(str(a.edf_dll),fast_load=True)

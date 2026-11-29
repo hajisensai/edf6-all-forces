@@ -62,7 +62,6 @@ from dataclasses import dataclass, replace
 from typing import Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import acb  # noqa: E402
 import edf41_sound  # noqa: E402
 import edf41_sounds  # noqa: E402  (tools/: the 4.1 banks the installer ships, OBJECT_BANKS)

@@ -6,7 +6,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tools'))
 import make_level_list as levels
 import make_mission_digest as digests
 

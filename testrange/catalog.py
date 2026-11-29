@@ -33,7 +33,6 @@ import sys
 from dataclasses import dataclass
 from functools import lru_cache
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'pylib'))
 import xm_units  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))

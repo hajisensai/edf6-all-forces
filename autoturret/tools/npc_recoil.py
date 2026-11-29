@@ -28,7 +28,6 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, '..', '..')
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import recoil  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
@@ -140,8 +139,6 @@ def _stock_audit(game: rootcpk.Game, recoils: dict[str, dict[str, list[str]]]) -
 def _range_audit(game: rootcpk.Game, recoils: dict[str, dict[str, list[str]]]) -> list[str]:
     """The test range's ground vehicles (testrange/gen.py DERIVED, GROUND_MISSION; the jets are the plugin's, with
     no player call), as gen.vehicle_sgo writes them: every gun mount the player call's."""
-    sys.path.insert(0, os.path.join(ROOT, 'tools'))
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     problems: list[str] = []
     for name in sorted((set(gen.DERIVED) | set(gen.GROUND_MISSION)) - set(gen.JETS)):

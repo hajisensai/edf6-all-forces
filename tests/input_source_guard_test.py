@@ -9,7 +9,6 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import srcscan  # noqa: E402  (the one C++ reader)
 DIRS = ('src', 'autoturret/src', 'common')
 ALLOWED = {os.path.normpath('common/edf/input_source.h')}

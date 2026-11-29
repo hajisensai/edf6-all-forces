@@ -22,7 +22,6 @@ from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(ROOT / 'pylib'))
 import sgo  # noqa: E402
 
 REGISTRY = ROOT / 'edf41port/objects.json'

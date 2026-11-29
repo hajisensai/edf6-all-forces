@@ -12,7 +12,6 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools')]
 import make_proteus as mp
 import rootcpk
 import sgo

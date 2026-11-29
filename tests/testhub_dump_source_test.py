@@ -27,7 +27,6 @@ import time
 import zipfile
 from unittest.mock import patch
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'tools'))
 import testhub  # noqa: E402
 
 failures = 0

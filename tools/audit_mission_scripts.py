@@ -14,7 +14,6 @@ from pathlib import Path
 import sys
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / 'pylib'))
 import mission_script as script
 import rootcpk
 

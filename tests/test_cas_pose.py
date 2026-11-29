@@ -5,7 +5,6 @@ import sys
 import unittest
 from types import SimpleNamespace
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'pylib'))
 from cas_pose import CasPose, retarget
 
 

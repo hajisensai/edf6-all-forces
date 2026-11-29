@@ -21,7 +21,6 @@ import sys
 from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import gltf  # noqa: E402
 import obj_model as om  # noqa: E402
 

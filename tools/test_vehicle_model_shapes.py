@@ -12,7 +12,6 @@ from unittest.mock import patch
 import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools')]
 import graft_pure as g
 import katyusha_model as km
 import make_katyusha

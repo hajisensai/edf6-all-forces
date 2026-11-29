@@ -25,7 +25,6 @@ import sys
 from dataclasses import dataclass, replace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import magic_circle as mc  # noqa: E402
 from mdb import (Mdb, Mesh, Object, Rab, RabFile, Texture, MatParam, cmpl_compress, mdb_read, mdb_write,  # noqa: E402
                  rab_read, rab_write)

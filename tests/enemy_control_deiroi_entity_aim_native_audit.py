@@ -1,7 +1,6 @@
 """Read-only instruction audit; no DLL execution or game-directory write."""
 from pathlib import Path
 import argparse,struct,re,sys
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'pylib'))
 import gamedir
 p=argparse.ArgumentParser()
 p.add_argument('--dll',default='')

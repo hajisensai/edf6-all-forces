@@ -39,7 +39,6 @@ import sys
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import ac3d  # noqa: E402
 
 Vec3 = tuple[float, float, float]

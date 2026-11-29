@@ -7,7 +7,6 @@ import struct
 import sys
 import tempfile
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[1]/p) for p in ('tools','pylib')]
 import calls
 import call_weapons
 import graft_pure as graft

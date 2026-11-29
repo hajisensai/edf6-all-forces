@@ -8,7 +8,6 @@ import sys
 import wave
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import wt_sound  # noqa: E402
 
 OUT = os.path.join(ROOT, 'assets', 'sound', 'wt')

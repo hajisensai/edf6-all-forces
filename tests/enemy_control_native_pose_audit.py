@@ -21,7 +21,6 @@ from capstone.x86 import X86_OP_IMM
 import pefile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
 import srcscan  # noqa: E402  (the one C++ reader)
 source = (ROOT / 'src/enemy_control_native_pose.cpp').read_text(encoding='utf-8-sig')
 pe = pefile.PE(sys.argv[1], fast_load=True)

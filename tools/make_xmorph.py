@@ -23,7 +23,6 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parent / 'pylib'), str(HERE)]
 
 import ledger  # noqa: E402
 import make_tracked_combat as tracked  # noqa: E402

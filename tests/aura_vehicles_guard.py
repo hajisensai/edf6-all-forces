@@ -13,7 +13,6 @@ import re
 import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-sys.path[:0] = [os.path.join(ROOT, p) for p in ('pylib', 'tools', 'testrange')]
 import buildcache  # noqa: E402
 import calls  # noqa: E402
 import catalog  # noqa: E402

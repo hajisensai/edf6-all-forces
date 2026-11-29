@@ -20,7 +20,6 @@ import os
 import sys
 from typing import Iterator
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'pylib'))
 import gamedir  # noqa: E402
 import rootcpk  # noqa: E402
 import shkt_check as sc  # noqa: E402

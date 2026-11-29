@@ -19,7 +19,6 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
-sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'pylib')]
 
 import build_release  # noqa: E402
 import ledger  # noqa: E402

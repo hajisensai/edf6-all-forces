@@ -24,7 +24,6 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gen  # noqa: E402
 import gamelaunch  # noqa: E402  (pylib, on the path through gen)
 import gamelease  # noqa: E402

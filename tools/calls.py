@@ -21,7 +21,6 @@ import struct
 import sys
 from dataclasses import dataclass
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'pylib'))
 import xm_units  # noqa: E402
 
 ID_PREFIX = 'EDF6VC_CALL_'

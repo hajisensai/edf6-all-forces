@@ -8,7 +8,6 @@ import capstone
 import numpy as np
 import pefile
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'pylib'))
 import gamedir  # noqa: E402
 
 P = os.path.join(gamedir.find_or_dev(), 'EDF.dll')
@@ -166,7 +165,6 @@ def script_impl(decl: str) -> list[int]:
     the declaration's data address or an unrelated function. See pylib/as_registration.py.
     """
     from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pylib'))
     from as_registration import registration_impl
 
     res = set()

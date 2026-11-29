@@ -48,9 +48,6 @@ os.environ['EDF6_LANG'] = 'zh'
 # The tests' one store of the game-derived builds (pylib/derivedcache.py), the folder ctest gives its tests: the workers
 # (fresh interpreters) built the same tracked vehicles from Root.cpk again, test after test. The installer never sets it.
 os.environ.setdefault('EDF6_DERIVED_CACHE', os.path.join(ROOT, 'build', 'derived-cache'))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
-sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(ROOT, 'autoturret', 'tools'))
 import ballistics  # noqa: E402
 import build as at_build  # noqa: E402
 import call_weapons as cw  # noqa: E402
@@ -216,7 +213,6 @@ def team_changes_go_through_set_team() -> None:
 def range_writes_every_generated_sgo_its_script_creates() -> None:
     """Each generated object (edf6tr_*) the range's script names is one install writes (testrange/gen.py spawned):
     the grand battle's script created the enemy fighter, never written, and the game stopped (dump EDF6.exe.79680)."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     import rmpa
     # A map of its own (the selftest runs without the game, on CI too): the player start and a point every 25 m out
@@ -822,7 +818,6 @@ def release_imports() -> None:
 @test
 def npc_vehicle_ai_declarations() -> None:
     """Player vehicles retain canonical AI metadata without requiring cockpit models."""
-    sys.path.insert(0, os.path.join(ROOT, 'tests'))
     import test_npc_vehicle_ai_sgo
     test_npc_vehicle_ai_sgo.run_checks()
 
@@ -850,7 +845,6 @@ def frozen_collision_consumer() -> None:
 @test
 def release_module_identity() -> None:
     """Recipes and frozen imports must use the same unambiguous runtime modules."""
-    sys.path.insert(0, os.path.join(ROOT, 'tests'))
     import test_buildcache_module_identity
     test_buildcache_module_identity.run_checks()
 
@@ -1965,7 +1959,6 @@ def ground_mission_builders_take_the_game_alone() -> None:
     howitzer's grew a required own_model, and every range placing it would have failed at install)."""
     import importlib
     import inspect
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     for name, tool in gen.GROUND_MISSION.items():
         builder = gen.ground_tool(name)   # its module, an X-Morph unit's builder (a bound vehicle_sgo: game first too)
@@ -2332,7 +2325,6 @@ def shkt_check_on_synthetic_data() -> None:
     tagfile, pylib/hk2014.py) included; the module's massDistribution note matches pylib/aircraft_collision.py. The
     stock-file mutations of the same test file need the game; tools/check_shkt.py checks an installed Mods folder."""
     import unittest
-    sys.path.insert(0, os.path.join(ROOT, 'tests'))
     import test_shkt_check
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(test_shkt_check.Portable)
     result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
@@ -3336,7 +3328,6 @@ def range_parks_every_boardable_aircraft_apart() -> None:
     NPC-flown (the air carrier, an NPC friend there, "flew straight off", 2026-10-05); and on a map of its own every
     placement's footprint is clear of the others' and the player start's (the carrier is 59 x 77 m: 33 m from a jet it
     began 11 m over its spot)."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     import rmpa
     from vcobjects import JETS
@@ -3388,7 +3379,6 @@ def grand_battle_fits_the_real_plain() -> None:
     import rootcpk
     if not os.path.exists(os.path.join(rootcpk.DEFAULT_GAME, 'Root.cpk')):
         return
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     import rmpa
     plan = gen.grand_battle(gen.Plan())
@@ -3432,7 +3422,6 @@ def installer_range_has_targets_and_no_enemy() -> None:
     然后载具再补充一下我们新加的」): the installer writes it (not the grand battle); its script makes targets and nothing
     hostile (no ship, no thread, no other enemy, no Primer, no enemy jet); every vehicle we added or rework that the player
     drives is placed empty; and on a map of its own every vehicle has room and no target group comes out on one."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     assert re.search(r'gen\.install\(game, gen\.target_range\(gen\.Plan\(\)\)\)', src('tools/installer.py')), \
         'the installer writes another range'
@@ -3475,7 +3464,6 @@ def target_range_fits_the_real_plain() -> None:
     import rootcpk
     if not os.path.exists(os.path.join(rootcpk.DEFAULT_GAME, 'Root.cpk')):
         return
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     import rmpa
     plan = gen.target_range(gen.Plan())
@@ -3503,7 +3491,6 @@ def spawn_catalog_rows_check_their_files() -> None:
     """The plugin makes a Mods row of the catalog only when every file the range's own tools need for it is there: one
     list for both sides (the review of #191: the plugin checked the SGO alone, catalog.available every file). Each row of
     src/spawn_catalog.inc carries catalog.files_of (its SGO among them), and debug_spawn.cpp checks each of them."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import catalog
     import gen_spawn_catalog
     inc = src('src/spawn_catalog.inc')
@@ -3546,7 +3533,6 @@ def spawn_catalog_archives(shard: int) -> None:
     one test building every generated vehicle took ~490 s, the selftest's whole wall time, its other workers idle):
     packed by their measured seconds (testrange/catalog_row_seconds.json, pylib/testshard.py: dealt round they
     took 357/348/175/119 s, 2026-11-24), each row in one shard, so no kind is built in two."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import catalog
     import gen_spawn_catalog as g
     rec = g.recorded()
@@ -3570,7 +3556,6 @@ def spawn_catalog_archives(shard: int) -> None:
 def spawn_catalog_archives_counted() -> None:
     """The plugin's side of spawn_catalog_archives: the header is the record's count and fsbudget.cpp adds that many
     loaders (a test of its own, so a change to the plugin's C++ does not select the shards' model builds)."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen_spawn_catalog as g
     union = g.archive_union(g.recorded())
     assert f'inline constexpr int kCatalogModelArchives={len(union)};' in src('src/spawn_catalog_archives.h')
@@ -3594,7 +3579,6 @@ def spawn_catalog_covers_every_registry() -> None:
     make) and the installer's are rows; every vcobjects GROUND_VEHICLES kind is placeable (the range makes it or the
     installer's SGO is a row); every stock row the range's waves and the debug spawn tool name is one; the waves leave
     no ship on the ground; the log ids are unique."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import catalog
     import gen
     import vcobjects as vc
@@ -3640,7 +3624,6 @@ def range_leaves_out_what_is_not_installed() -> None:
     game's Mods does not have them (an EDF4.1 install that never ran, a sedan build that failed); the rest of the plan is
     as it was. A waves' 4.1 enemy that is not there is refused with its file named."""
     import tempfile
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     plan = gen.target_range(gen.Plan())
     assert set(gen.RANGE_NEW) <= set(plan.vehicles), 'the installer\'s range lacks the new vehicles'
@@ -3756,7 +3739,6 @@ def footprint_covers_the_stock_models() -> None:
     import rootcpk
     if not os.path.exists(os.path.join(rootcpk.DEFAULT_GAME, 'Root.cpk')):
         return
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     import jet_models
     import mdb
@@ -4009,7 +3991,6 @@ def heli_sight_after_aim_lines() -> None:
     modules = {path: src(path) for path, call in INI_MODULES.items()}
     for path, call in INI_MODULES.items():
         assert call in plugin.split('void LoadConfig() noexcept {', 1)[1].split('\n}\n', 1)[0], f'LoadConfig does not hand the ini to {path}'
-    sys.path.insert(0, os.path.join(ROOT, 'tools'))
     import support_config
     import support_loadout
     suffixes = {'SupportAircraftCount_': support_config.UNIT_KEYS, 'SupportPreset_': tuple(support_loadout.SEATS),
@@ -4683,7 +4664,6 @@ def npc_recoil_takes_the_player_call() -> None:
             else:
                 raise AssertionError('a mount of another gun took the call recoil')
     # The range's own placeable vehicles follow the same rule (testrange/gen.py vehicle_sgo).
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     assert set(gen.PLAYER_CALLS) <= set(gen.DERIVED) - set(gen.JETS), 'gen.PLAYER_CALLS names a vehicle the range does not derive'
     body = src('testrange/gen.py').split('def vehicle_sgo(', 1)[1].split('\ndef ', 1)[0]
@@ -5372,7 +5352,6 @@ def xmorph_undeployed_without_its_folder() -> None:
     import make_xmorph
     import obj_model
     import xm_units
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     assert make_xmorph.KINDS, 'no ported X-Morph unit'
     with tempfile.TemporaryDirectory() as root, patch.object(obj_model, 'model_roots', lambda: [root]):
@@ -5471,7 +5450,6 @@ def sazabi_fallback_install_upgrade() -> None:
 @test
 def sazabi_range_shared_assets() -> None:
     """Standalone Sazabi ranges own every dependency; either writer can go while the other still uses it."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     import make_sazabi
     import sazabi_model
@@ -7770,7 +7748,6 @@ def hud_text_localized() -> None:
     assert 'EXCLUDE_FROM_ALL tools/hudtext_check.cpp' in cmake and 'hudtext_check' in cmake.split('set(EDF6_OFFLINE_CHECKS', 1)[1]
     assert 'failed+=Scenes(at);' in src('tools/hud_view.cpp')
     try:
-        sys.path.insert(0, os.path.join(ROOT, 'tools'))
         import hud_view
         fonts = hud_view.game_fonts()
     except Exception:  # noqa: BLE001 - no game here (CI): the fonts are not checked
@@ -8004,7 +7981,6 @@ def installer_menu_8_opens_the_loadouts() -> None:
     main-menu entry (the user, 2026-10-10: “战斗外配置npc和挂载好像没做入口”: it was only menu 7's `l`, and
     menu 7's line named neither): 8 goes straight to support_loadout.edit and saves the ini the way menu 7 does."""
     import tempfile
-    sys.path.insert(0, os.path.join(ROOT, 'tools'))
     import installer
     import modfiles
     import support_config
@@ -8386,7 +8362,6 @@ def pvp_presets_agree() -> None:
     testrange/gen.py writes (PVP_PLANS), in the order of the last released layout (pack_layouts.json); each row's
     thumbnail is its plan's site, each plan only parks empty vehicles (no target, no NPC; enemies only placed once, known ones); uninstall and the
     installer's check know every folder; the plugin opens every row of the range's pack."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     assert list(gen.PVP_PLANS) == list(e5c.PVP_MISSIONS) == list(gen.PVP_MISSIONS)
     assert e5c.definition_keys(e5c.RANGE) == [f'EDF6/{m}' for m in (e5c.RANGE_MISSION, *e5c.PVP_MISSIONS)]
@@ -8412,7 +8387,6 @@ def pvp_presets_fit_their_sites() -> None:
     import rmpa
     if not os.path.exists(os.path.join(rootcpk.DEFAULT_GAME, 'Root.cpk')):
         return
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import gen
     game = gen.Game(rootcpk.DEFAULT_GAME)
     for mission, plan in gen.PVP_PLANS.items():
@@ -12477,7 +12451,6 @@ def edf41_story_small_dragons_upgrade() -> None:
 def edf41_dragon_catalog_names() -> None:
     """The object list and range distinguish EDF5/6's stock frog dragon, 4.1's three prefixed small dragons, DLC
     dragons and the big dragon, while every row's file path still resolves to its own registry object."""
-    sys.path.insert(0, os.path.join(ROOT, 'testrange'))
     import catalog
     rows = {r.sgo: r for r in catalog.rows()}
     frog = rows['dragonsmall401']

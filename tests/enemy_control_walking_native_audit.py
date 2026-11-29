@@ -9,11 +9,9 @@ import re
 import struct
 import sys
 ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'pylib'))
 import rootcpk
 import sgo
 import cas_legacy
-sys.path.insert(0,str(ROOT/'tools'))
 import edf41_objects
 parser=argparse.ArgumentParser()
 parser.add_argument('--dll',default='')

@@ -22,7 +22,6 @@ from __future__ import annotations
 import os
 import re
 import sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'pylib'))
 import srcscan  # noqa: E402  (the one C++ reader: comments, literals, bodies, calls)
 
 checks = failed = 0

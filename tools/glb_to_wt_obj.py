@@ -22,8 +22,6 @@ from dataclasses import dataclass
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
-sys.path.insert(0, HERE)
 
 import alpha_maps  # noqa: E402
 import gltf  # noqa: E402

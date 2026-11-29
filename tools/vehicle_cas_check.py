@@ -13,7 +13,6 @@ from pathlib import Path
 import struct
 import sys
 
-sys.path[:0] = [str(Path(__file__).resolve().parent.parent / 'pylib')]
 import artillery_model
 from cas_pose import CasPose
 import drill_model

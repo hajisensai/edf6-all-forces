@@ -48,7 +48,6 @@ ordered_blocks = (
 )
 for at, length, expected in ordered_blocks:
     assert hashlib.sha256(pe.get_data(at, length)).hexdigest() == expected, hex(at)
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pylib'))
 import sgo
 import vcobjects as vc
 game = vc.Game(str(path.parent))

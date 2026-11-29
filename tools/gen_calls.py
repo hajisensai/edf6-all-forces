@@ -25,7 +25,6 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
 import calls  # noqa: E402
 
 OUT = os.path.normpath(os.path.join(HERE, '..', 'src', 'calls.inc'))

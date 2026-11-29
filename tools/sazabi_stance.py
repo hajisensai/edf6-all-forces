@@ -21,8 +21,6 @@ import sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
-sys.path.insert(0, HERE)
 import sazabi_pose_view as view  # noqa: E402
 
 STANCE_OUT = 1.6     # m: each ankle this far out from its hip

@@ -8,8 +8,6 @@ import struct
 import sys
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'pylib'))
-sys.path.insert(1, os.path.join(os.path.dirname(__file__), '..', 'tools'))
 import gamedir  # noqa: E402
 import hkfile  # noqa: E402
 import hkshape  # noqa: E402

@@ -13,7 +13,6 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
-sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'pylib'), str(ROOT / 'tests')]
 
 import test_worldmap_pack as twp  # noqa: E402
 import worldmap  # noqa: E402

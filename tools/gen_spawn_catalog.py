@@ -25,8 +25,6 @@ import sys
 from typing import Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
-sys.path.insert(0, os.path.join(HERE, '..', 'testrange'))
 import catalog  # noqa: E402
 
 OUT = os.path.normpath(os.path.join(HERE, '..', 'src', 'spawn_catalog.inc'))
@@ -171,7 +169,6 @@ def row_archives(row: catalog.Row, read: Callable[[str], bytes | None]) -> list[
 def game_reader(root: str) -> Callable[[str], bytes | None]:
     """A Mods path's bytes as the game loads them: EDF4.1's ported files as the installer ships them, the range's own
     SGOs as its install writes them, the installer's other Mods files from Mods, else Root.cpk / Chunk0x.cpk."""
-    sys.path.insert(0, HERE)
     import edf41_objects
     import gen
     import rootcpk

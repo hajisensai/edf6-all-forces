@@ -25,7 +25,6 @@ import sys
 from dataclasses import replace
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-sys.path[:0] = [os.path.join(ROOT, 'pylib'), os.path.join(ROOT, 'tools')]
 import cockpit_fits  # noqa: E402
 import cockpit_kits  # noqa: E402
 import cockpit_sweep  # noqa: E402

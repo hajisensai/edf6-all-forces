@@ -25,8 +25,6 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
-sys.path.insert(0, HERE)
 import dsgo  # noqa: E402
 import gamedir  # noqa: E402
 import rootcpk  # noqa: E402

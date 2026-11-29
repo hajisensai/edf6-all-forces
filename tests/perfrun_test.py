@@ -33,8 +33,6 @@ import tempfile
 import time
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-sys.path[:0] = [os.path.join(ROOT, 'tools'), os.path.join(ROOT, 'pylib'), os.path.join(ROOT, 'testrange'),
-                os.path.join(ROOT, 'tests', 'autopilot')]
 import gen  # noqa: E402
 import perf_report  # noqa: E402
 import perfrun  # noqa: E402

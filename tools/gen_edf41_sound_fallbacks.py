@@ -11,7 +11,6 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
 import edf41_sound_fallbacks  # noqa: E402
 
 REGISTRY = ROOT / 'edf41port' / 'weapons.json'

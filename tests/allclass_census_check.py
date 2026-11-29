@@ -22,7 +22,6 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib')]
 import cas_graft
 import dsgo
 import rootcpk

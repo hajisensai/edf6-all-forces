@@ -12,8 +12,6 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import support_config as sc  # noqa: E402
 import support_loadout as sl  # noqa: E402
 

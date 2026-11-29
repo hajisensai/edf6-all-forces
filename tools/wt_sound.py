@@ -272,7 +272,6 @@ def process(path: str, mono: bool, max_seconds: float, loop: bool = False):
     """Float samples (frames, channels) at 48 kHz, 20 Hz high-passed, cut to max_seconds with a fade; no gain yet. An
     engine loop is made seamless first (loop_seam: the FFT resampling and high-pass treat a file as one period)."""
     import numpy as np
-    sys.path.insert(0, HERE)
     import sound_pack
     x, rate = read_wav(path)
     if mono and x.shape[1] > 1:

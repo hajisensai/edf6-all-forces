@@ -32,8 +32,6 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
-sys.path.insert(0, HERE)
 import aircraft_collision  # noqa: E402
 import helicarrier_model as hm  # noqa: E402
 from i18n import tr  # noqa: E402

@@ -16,7 +16,6 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import gamedir  # noqa: E402
 import goldcoat  # noqa: E402
 import mdb  # noqa: E402

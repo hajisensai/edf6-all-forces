@@ -24,8 +24,6 @@ import sys
 from dataclasses import dataclass, field
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
-sys.path.insert(0, HERE)
 import dsgo  # noqa: E402
 import make_edf5_campaign as edf5  # noqa: E402
 import rootcpk  # noqa: E402

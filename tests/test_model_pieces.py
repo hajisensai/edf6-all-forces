@@ -6,7 +6,6 @@ import os
 import sys
 import unittest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'pylib'))
 import hkshape as hs  # noqa: E402
 import model_pieces as mp  # noqa: E402
 

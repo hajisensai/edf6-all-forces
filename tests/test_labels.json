@@ -200,10 +200,7 @@
   "allclass_guard": {
    "labels": [
     "autoturret-tools",
-    "cockpit",
     "docs-guard",
-    "edf41",
-    "edf5",
     "installer",
     "plugin-air",
     "plugin-core",
@@ -217,8 +214,7 @@
     "pylib-model",
     "test-data",
     "testhub",
-    "tools-misc",
-    "worldmap"
+    "tools-misc"
    ],
    "scripts": [
     "tests/allclass_guard.py"
@@ -1308,10 +1304,6 @@
   },
   "coop_attr_guard": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -1321,8 +1313,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
-    "test-data",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
     "tests/coop_attr_guard.py"
@@ -1534,10 +1525,6 @@
   },
   "doll_follow_guard": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -1547,8 +1534,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
-    "test-data",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
     "tests/doll_follow_guard.py"
@@ -1810,7 +1796,6 @@
     "pylib-model",
     "test-data",
     "testrange",
-    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -3518,16 +3503,11 @@
   },
   "enemy_control_weapon_aim_native_audit": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
     "misc",
     "native-codec",
     "plugin-enemy",
     "pylib-model",
-    "test-data",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
     "tests/enemy_control_weapon_aim_native_audit.py"
@@ -3713,10 +3693,6 @@
   },
   "frame_rate_net_guard": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -3727,8 +3703,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
-    "test-data",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
     "tests/frame_rate_net_guard.py"
@@ -4276,14 +4251,9 @@
   },
   "havok_props_sim": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
     "plugin-core",
     "pylib-model",
-    "test-data",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
     "tests/havok_props_sim.py"
@@ -4574,10 +4544,6 @@
   },
   "input_source_guard": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -4588,8 +4554,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
-    "test-data",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
     "tests/input_source_guard_test.py"
@@ -5958,10 +5923,6 @@
   },
   "online_gate_bridge_guard": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -5972,8 +5933,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
-    "test-data",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
     "tests/online_gate_bridge_guard_test.py",
@@ -5982,10 +5942,6 @@
   },
   "online_gate_guard": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -5996,8 +5952,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
-    "test-data",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
     "tests/online_gate_guard.py"
@@ -6322,10 +6277,6 @@
   "player_identity_guard": {
    "labels": [
     "autoturret-tools",
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -6336,8 +6287,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
-    "test-data",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
     "tests/player_identity_guard.py"
@@ -7054,10 +7004,6 @@
   "redirect_owner_guard": {
    "labels": [
     "autoturret-tools",
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -7068,8 +7014,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
-    "test-data",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
     "tests/redirect_owner_guard.py"
@@ -7109,10 +7054,6 @@
   },
   "rescue_support_guard": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -7122,8 +7063,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
-    "test-data",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
     "tests/rescue_support_guard.py"
@@ -12064,10 +12004,7 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
-    "edf41_dragon_catalog_names",
-    "os",
-    "sys"
+    "edf41_dragon_catalog_names"
    ]
   },
   "edf41_fortress_object_actions": {
@@ -15136,11 +15073,9 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "contextlib",
     "footprint_covers_the_stock_models",
-    "os",
-    "sys"
+    "os"
    ]
   },
   "frame_rate_cap_default_170": {
@@ -15332,10 +15267,8 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "grand_battle_fits_the_real_plain",
-    "os",
-    "sys"
+    "os"
    ]
   },
   "gravity_gun_mark_in_plugin": {
@@ -15395,10 +15328,7 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
-    "ground_mission_builders_take_the_game_alone",
-    "os",
-    "sys"
+    "ground_mission_builders_take_the_game_alone"
    ]
   },
   "gun_stabilizer_wired": {
@@ -15674,8 +15604,7 @@
     "registry",
     "registry_index",
     "src",
-    "srcscan",
-    "sys"
+    "srcscan"
    ]
   },
   "heli_store_flies_its_own_arc": {
@@ -15896,8 +15825,7 @@
     "os",
     "re",
     "src",
-    "srcscan",
-    "sys"
+    "srcscan"
    ]
   },
   "impact_charges_agree": {
@@ -16363,8 +16291,7 @@
     "installer_range_has_targets_and_no_enemy",
     "os",
     "re",
-    "src",
-    "sys"
+    "src"
    ]
   },
   "installer_recovery_regressions": {
@@ -17446,8 +17373,7 @@
     "npc_recoil_takes_the_player_call",
     "os",
     "patched",
-    "src",
-    "sys"
+    "src"
    ]
   },
   "npc_vehicle_ai_declarations": {
@@ -17473,10 +17399,7 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
-    "npc_vehicle_ai_declarations",
-    "os",
-    "sys"
+    "npc_vehicle_ai_declarations"
    ]
   },
   "obj_holes_found_and_closed": {
@@ -18067,8 +17990,7 @@
     "os",
     "pvp_presets_agree",
     "src",
-    "srcscan",
-    "sys"
+    "srcscan"
    ]
   },
   "pvp_presets_fit_their_sites": {
@@ -18091,10 +18013,8 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "os",
-    "pvp_presets_fit_their_sites",
-    "sys"
+    "pvp_presets_fit_their_sites"
    ]
   },
   "rabpool_round_trip": {
@@ -18131,10 +18051,8 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "os",
-    "range_leaves_out_what_is_not_installed",
-    "sys"
+    "range_leaves_out_what_is_not_installed"
    ]
   },
   "range_online_mode_has_no_weapon_level_cap": {
@@ -18189,7 +18107,6 @@
     "range_parks_every_boardable_aircraft_apart",
     "re",
     "src",
-    "sys",
     "vc"
    ]
   },
@@ -18244,11 +18161,8 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
-    "os",
     "range_writes_every_generated_sgo_its_script_creates",
-    "re",
-    "sys"
+    "re"
    ]
   },
   "ranger_hold_rifle_like": {
@@ -18398,10 +18312,7 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
-    "os",
-    "release_module_identity",
-    "sys"
+    "release_module_identity"
    ]
   },
   "release_reads_no_sources": {
@@ -18624,14 +18535,12 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "_mods",
     "_read",
     "ledger",
     "os",
     "patched",
     "sazabi_range_shared_assets",
-    "sys",
     "tempfile",
     "vc"
    ]
@@ -18946,11 +18855,8 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "io",
-    "os",
-    "shkt_check_on_synthetic_data",
-    "sys"
+    "shkt_check_on_synthetic_data"
    ]
   },
   "sidecar_copies_agree": {
@@ -19224,8 +19130,7 @@
     "os",
     "spawn_catalog_archives_counted",
     "src",
-    "srcscan",
-    "sys"
+    "srcscan"
    ]
   },
   "spawn_catalog_archives_recorded_0": {
@@ -19248,12 +19153,10 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "SPAWN_CATALOG_SHARDS",
     "_spawn_catalog_shard",
     "os",
-    "spawn_catalog_archives",
-    "sys"
+    "spawn_catalog_archives"
    ]
   },
   "spawn_catalog_archives_recorded_1": {
@@ -19276,12 +19179,10 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "SPAWN_CATALOG_SHARDS",
     "_spawn_catalog_shard",
     "os",
-    "spawn_catalog_archives",
-    "sys"
+    "spawn_catalog_archives"
    ]
   },
   "spawn_catalog_archives_recorded_2": {
@@ -19304,12 +19205,10 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "SPAWN_CATALOG_SHARDS",
     "_spawn_catalog_shard",
     "os",
-    "spawn_catalog_archives",
-    "sys"
+    "spawn_catalog_archives"
    ]
   },
   "spawn_catalog_archives_recorded_3": {
@@ -19332,12 +19231,10 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "SPAWN_CATALOG_SHARDS",
     "_spawn_catalog_shard",
     "os",
-    "spawn_catalog_archives",
-    "sys"
+    "spawn_catalog_archives"
    ]
   },
   "spawn_catalog_archives_recorded_4": {
@@ -19360,12 +19257,10 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "SPAWN_CATALOG_SHARDS",
     "_spawn_catalog_shard",
     "os",
-    "spawn_catalog_archives",
-    "sys"
+    "spawn_catalog_archives"
    ]
   },
   "spawn_catalog_archives_recorded_5": {
@@ -19388,12 +19283,10 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "SPAWN_CATALOG_SHARDS",
     "_spawn_catalog_shard",
     "os",
-    "spawn_catalog_archives",
-    "sys"
+    "spawn_catalog_archives"
    ]
   },
   "spawn_catalog_archives_recorded_6": {
@@ -19416,12 +19309,10 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "SPAWN_CATALOG_SHARDS",
     "_spawn_catalog_shard",
     "os",
-    "spawn_catalog_archives",
-    "sys"
+    "spawn_catalog_archives"
    ]
   },
   "spawn_catalog_archives_recorded_7": {
@@ -19444,12 +19335,10 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "SPAWN_CATALOG_SHARDS",
     "_spawn_catalog_shard",
     "os",
-    "spawn_catalog_archives",
-    "sys"
+    "spawn_catalog_archives"
    ]
   },
   "spawn_catalog_covers_every_registry": {
@@ -19479,8 +19368,7 @@
     "os",
     "re",
     "spawn_catalog_covers_every_registry",
-    "src",
-    "sys"
+    "src"
    ]
   },
   "spawn_catalog_generated_is_current": {
@@ -19534,8 +19422,7 @@
     "re",
     "spawn_catalog_rows_check_their_files",
     "src",
-    "srcscan",
-    "sys"
+    "srcscan"
    ]
   },
   "split_missile_wired": {
@@ -20140,10 +20027,8 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "_range_checked",
     "os",
-    "sys",
     "target_range_fits_the_real_plain"
    ]
   },
@@ -20715,12 +20600,10 @@
     "tools/terrain_check.py"
    ],
    "uses": [
-    "ROOT",
     "calls",
     "contextlib",
     "cw",
     "os",
-    "sys",
     "tempfile",
     "xmorph_undeployed_without_its_folder"
    ]

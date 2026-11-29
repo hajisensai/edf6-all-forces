@@ -9,7 +9,6 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('dll', type=Path)
 args = parser.parse_args()

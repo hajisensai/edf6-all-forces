@@ -9,7 +9,6 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path[:0] = [os.path.join(ROOT, p) for p in ('tools', 'pylib', 'testrange')]
 import gen_config  # noqa: E402
 import installer  # noqa: E402
 

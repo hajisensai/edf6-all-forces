@@ -9,7 +9,6 @@ import unittest
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'pylib'))
 import mesh_simplify as ms  # noqa: E402
 import model_lod  # noqa: E402
 from mdb import Material, Mdb, Mesh, Object, VElem  # noqa: E402
