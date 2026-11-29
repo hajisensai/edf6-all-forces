@@ -44,6 +44,12 @@ namespace roomshare {
 bool InstallRoomShare() noexcept {return true;}
 void RoomShareTick(bool,bool) noexcept {}
 }
+// The room pack switch (room_pack.cpp): no pack pending in this fixture, the frame passes as is.
+namespace roompack {
+bool GuestHold(unsigned char*) noexcept {return false;}
+void GuestAfter(unsigned char*) noexcept {UnexpectedRoomDependency();}
+void RoomGone(const unsigned char*) noexcept {}
+}
 namespace roompreview {
 bool InstallPreviewHooks() noexcept {UnexpectedRoomDependency();return false;}
 void ShowPreview(const PreviewSpec&) noexcept {UnexpectedRoomDependency();}
