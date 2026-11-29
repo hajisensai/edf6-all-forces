@@ -1624,6 +1624,8 @@ std::uint64_t __fastcall HullMessage(void* self,std::uint32_t msg,void* data) {
                 } else Log("EDF41M401 hull %p generator %d: the layout has %zu generators, ignored",self,index,h->hosts.size());
                 return 1;
             }
+            // The damage message (0x10000000) never reaches ApplyDamage: the hull has no body in 4.1 and its HP / dead byte are
+            // the Core's mirror (HullUpdate), so not even forced damage (GDI flag 0x40, past HullAccept) may move them.
             if(msg==kMsgDamage)return 0;
         }
     }

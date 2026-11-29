@@ -1193,6 +1193,7 @@
   },
   "commander_native": {
    "labels": [
+    "plugin-core",
     "plugin-support",
     "test-data"
    ],
