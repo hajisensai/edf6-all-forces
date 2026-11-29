@@ -10,6 +10,7 @@ DWORD Process(HWND,LPDWORD pid) noexcept { *pid=GetCurrentProcessId();return 1; 
 #include "../src/npcai.cpp"
 #undef GetWindowThreadProcessId
 #include "../src/worker_pool.cpp"   // the parallel Decide's pool (the fixtures that include this file link it too)
+#include "../src/npc_navmesh.cpp"  // MoveTo's walk on the stock navmesh (its signatures do not match the stand-in: the grid route)
 #include <cmath>
 #include <cstdio>
 #include <initializer_list>

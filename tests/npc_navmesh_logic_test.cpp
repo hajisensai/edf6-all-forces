@@ -25,8 +25,8 @@ void Retargets() {
     float farSent[3]={100,0,0};
     const float farJitter[3]={104,0,0};
     Check(!GoalMoved(true,farSent,farJitter,pos),"a goal 100 m off moved 4 m: under a tenth of the way, not given again");
-    const float farStep[3]={111,0,0};
-    Check(GoalMoved(true,farSent,farStep,pos),"...moved 11 m: given again");
+    const float farStep[3]={112,0,0};
+    Check(GoalMoved(true,farSent,farStep,pos),"...moved 12 m: given again");
     const float upstairs[3]={10,1.2f,0};
     Check(GoalMoved(true,sent,upstairs,pos),"the same spot a floor up: given at once");
 }

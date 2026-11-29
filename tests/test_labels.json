@@ -5917,6 +5917,13 @@
     "tests/npc_mobility_native_audit.py"
    ]
   },
+  "npc_navmesh_logic": {
+   "labels": [
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "npc_parallel_guard": {
    "labels": [
     "plugin-core",
