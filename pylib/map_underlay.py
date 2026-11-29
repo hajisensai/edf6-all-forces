@@ -289,6 +289,38 @@ def _clip(poly: list[tuple[float, float, float]], planes: np.ndarray) -> list[tu
     return poly
 
 
+def _clip_many(poly: np.ndarray, planes: np.ndarray) -> np.ndarray:
+    """_clip of many convex polygons (n, k, 3) at once: the non-empty parts, (m, k', 3), each padded to k' corners by
+    repeating its last (that edge has no length and separates nothing)."""
+    poly = np.asarray(poly, dtype=np.float64)
+    count = np.full(len(poly), poly.shape[1])
+    for plane in planes:
+        if not len(poly):
+            break
+        n, k = poly.shape[:2]
+        rows = np.arange(n)[:, None]
+        idx = np.arange(k)[None]
+        valid = idx < count[:, None]
+        d = poly @ plane[:3] + plane[3]
+        nx = np.where(idx + 1 < count[:, None], idx + 1, 0)
+        db = d[rows, nx]
+        ina = d <= 0
+        cross = (ina != (db <= 0)) & valid
+        t = np.where(cross, d / np.where(cross, d - db, 1.0), 0.0)
+        cand = np.stack([poly, poly + t[..., None] * (poly[rows, nx] - poly)], 2).reshape(n, 2 * k, 3)
+        keep = np.stack([ina & valid, cross], 2).reshape(n, 2 * k)
+        count = keep.sum(1)
+        alive = count > 0
+        cand, keep, count = cand[alive], keep[alive], count[alive]
+        if not len(count):
+            return cand[:, :1]
+        order = np.argsort(~keep, axis=1, kind='stable')[:, :count.max()]
+        poly = np.take_along_axis(cand, order[..., None], 1)
+        n, k = poly.shape[:2]
+        poly = poly[np.arange(n)[:, None], np.minimum(np.arange(k)[None], count[:, None] - 1)]
+    return poly
+
+
 def _clip_hits(planes: np.ndarray, tri: np.ndarray) -> bool:
     """Whether any triangle meets the convex region (exact half-space clipping)."""
     if not len(tri):
@@ -298,32 +330,26 @@ def _clip_hits(planes: np.ndarray, tri: np.ndarray) -> bool:
     cand = np.nonzero(~out)[0]
     if not len(cand):
         return False
-    inside = (d[cand] <= 0).all((1, 2))
-    if inside.any():
+    if (d[cand] <= 0).all((1, 2)).any():
         return True
-    return any(_clip([tuple(p) for p in tri[k]], planes) for k in cand)
+    return len(_clip_many(tri[cand], planes)) > 0
 
 
-def _footprints(planes: np.ndarray, tri: np.ndarray) -> list[list[tuple[float, float]]]:
-    """The parts of the triangles inside the convex region, seen from above: convex XZ polygons (a wall's part is a
-    segment, a vertex's a point)."""
-    polys = []
+def _footprints(planes: np.ndarray, tri: np.ndarray) -> np.ndarray:
+    """The parts of the triangles inside the convex region, seen from above: convex XZ polygons (n, k, 2), padded
+    (a wall's part is a segment, a vertex's a point)."""
     if len(tri):
         d = tri @ planes[:, :3].T + planes[:, 3]
-        for k in np.nonzero(~(d > 0).all(1).any(1))[0]:
-            poly = _clip([tuple(p) for p in tri[k]], planes)
-            if poly:
-                polys.append([(p[0], p[2]) for p in poly])
-    return polys
-
-
-def _stack(polys: list[list[tuple[float, float]]]) -> np.ndarray:
-    """Polygons as one array (n, k, 2), each padded to k corners by repeating its last (that edge has no length and
-    separates nothing)."""
-    if not polys:
+        tri = tri[~(d > 0).all(1).any(1)]
+    if not len(tri):
         return np.zeros((0, 1, 2))
-    k = max(len(p) for p in polys)
-    return np.array([p + [p[-1]] * (k - len(p)) for p in polys], dtype=np.float64)
+    return _clip_many(tri, planes)[..., [0, 2]]
+
+
+def _join(*polys: np.ndarray) -> np.ndarray:
+    """Padded polygon arrays (n, k, d) as one, padded to the largest k."""
+    k = max(p.shape[1] for p in polys)
+    return np.concatenate([np.concatenate([p, np.repeat(p[:, -1:], k - p.shape[1], 1)], 1) for p in polys])
 
 
 def _edges2(t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -339,10 +365,10 @@ def _edges2(t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 
 class _Footprints:
-    """_footprints' polygons, padded (_stack), with what the separating-axis tests need of them."""
+    """_footprints' polygons (n, k, 2), padded, with what the separating-axis tests need of them."""
 
-    def __init__(self, polys: list[list[tuple[float, float]]]) -> None:
-        self.p = p = _stack(polys)                                   # (n, k, 2)
+    def __init__(self, p: np.ndarray) -> None:
+        self.p = p                                                   # (n, k, 2)
         self.lo, self.hi = p.min(1), p.max(1)
         e = np.roll(p, -1, 1) - p
         self.e = e
@@ -392,25 +418,26 @@ class _Index:
         self.cell = cell
         self.lo = tri.min(1) if len(tri) else np.zeros((0, 3))
         self.hi = tri.max(1) if len(tri) else np.zeros((0, 3))
-        self.grid: dict[tuple[int, int], list[int]] = {}
+        grid: dict[tuple[int, int], list[int]] = {}
         if len(tri):
             i0 = np.floor(self.lo[:, [0, 2]] / cell).astype(np.int64)
             i1 = np.floor(self.hi[:, [0, 2]] / cell).astype(np.int64)
             for k in range(len(tri)):
                 for gx in range(i0[k, 0], i1[k, 0] + 1):
                     for gz in range(i0[k, 1], i1[k, 1] + 1):
-                        self.grid.setdefault((gx, gz), []).append(k)
+                        grid.setdefault((gx, gz), []).append(k)
+        self.grid = {g: np.array(ks, dtype=np.int64) for g, ks in grid.items()}
 
     def query(self, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
         if not len(self.tri):
             return self.tri
-        ks: set[int] = set()
-        for gx in range(int(math.floor(lo[0] / self.cell)), int(math.floor(hi[0] / self.cell)) + 1):
-            for gz in range(int(math.floor(lo[2] / self.cell)), int(math.floor(hi[2] / self.cell)) + 1):
-                ks.update(self.grid.get((gx, gz), ()))
-        if not ks:
+        cells = [self.grid[g] for g in ((gx, gz)
+                 for gx in range(int(math.floor(lo[0] / self.cell)), int(math.floor(hi[0] / self.cell)) + 1)
+                 for gz in range(int(math.floor(lo[2] / self.cell)), int(math.floor(hi[2] / self.cell)) + 1))
+                 if g in self.grid]
+        if not cells:
             return self.tri[:0]
-        k = np.fromiter(ks, dtype=np.int64)
+        k = np.unique(np.concatenate(cells)) if len(cells) > 1 else cells[0]
         keep = ((self.lo[k] <= hi) & (self.hi[k] >= lo)).all(1)
         return self.tri[k[keep]]
 
@@ -642,9 +669,8 @@ def cut(gtri: np.ndarray, gindex: _Index, oindex: _Index, rep: PieceReport) -> l
         else:
             lo = t.min(0) - (0.0, DEPTH, 0.0)
             hi = t.max(0)
-            hits = (_footprints(_region(planes, TOLERANCE, 0.0), gindex.query(lo, hi))
-                    + _footprints(_region(planes, CLEAR, 0.0), oindex.query(lo, hi)))
-            feet = _Footprints(hits)
+            feet = _Footprints(_join(_footprints(_region(planes, TOLERANCE, 0.0), gindex.query(lo, hi)),
+                                     _footprints(_region(planes, CLEAR, 0.0), oindex.query(lo, hi))))
             parts = []
             level = t[None]                                     # the quarters of one depth, all tested at once
             while len(level):

@@ -152,6 +152,19 @@ class Portable(unittest.TestCase):
             np.testing.assert_array_equal((a <= 0).all(1)[clear], (b <= 0).all(1)[clear])
         self.assertIsNone(mu._prism_planes(np.array([(0, 0, 0), (0, 1, 0), (0, 0, 1)], dtype=np.float64)))
 
+    def test_clip_many_is_clip(self) -> None:
+        """The batched clip keeps the same parts, corner for corner, as the one-polygon clip."""
+        rng = np.random.default_rng(7)
+        planes = np.array(mu._prism_planes(np.array([(0, 0, 0), (10, 1, 0), (0, -1, 10)], dtype=np.float64)))
+        tri = rng.uniform(-5, 15, (400, 3, 3))
+        want = [p for p in (mu._clip([tuple(v) for v in t], planes) for t in tri) if p]
+        got = mu._clip_many(tri, planes)
+        self.assertEqual(len(got), len(want))
+        self.assertGreater(len(want), 50)
+        for g, w in zip(got, want):
+            np.testing.assert_allclose(g[:len(w)], np.array(w), atol=1e-9)
+            np.testing.assert_allclose(g[len(w):], np.repeat(np.array(w)[-1:], len(g) - len(w), 0), atol=1e-9)
+
     def test_merge(self) -> None:
         a, b = quad(0, 4, 0, 4, 1.0)
         merged = mu._merge([a, b])
