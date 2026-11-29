@@ -31,6 +31,7 @@ constexpr int kLayerRise=70;            // frames a new layer takes to rise from
 constexpr int kLayerOpen=50;            // and to open out (EaseOutBack) and light up
 constexpr float kLayerGlowFrom=2.2f,kLayerGlowTo=8.0f;   // the lowest's intensity .. the top's
 constexpr float kInnerSize=0.58f,kInnerSpin=-1.8f;       // each layer's inner disc: of its radius, of its turn (the other way)
+constexpr float kInnerLine=1.3f;                         // and of its line width: the smaller disc's lines a little bolder
 constexpr float kGatherTo=0.62f*kColumnTop;              // m: where the gather draws the column's heights together
 constexpr float kGatherDraw=0.55f;                       // of each layer's way there
 constexpr float kGatherShrink=0.3f,kGatherBright=1.6f;   // the gather's shrink of the radii, its extra brightness
@@ -54,7 +55,10 @@ inline float LayerT(int i) noexcept { return static_cast<float>(i)/static_cast<f
 inline float LayerLift(int i) noexcept { return kLayerBase+(kColumnTop-kLayerBase)*std::pow(LayerT(i),kLayerSpread); }
 inline float LayerRadius(int i) noexcept { return kLayerRadiusFrom+(kLayerRadiusTo-kLayerRadiusFrom)*LayerT(i); }
 inline float LayerIntensity(int i) noexcept { return kLayerGlowFrom+(kLayerGlowTo-kLayerGlowFrom)*LayerT(i); }
-inline float LayerLine(int i) noexcept { return 0.006f+0.004f*(1.0f-LayerT(i)); }
+// Every layer's lines, the inner disc's too, within gpufx_shapes.h kRuneLineMost (0.012): the lowest layer's inner disc
+// is the widest, 0.009 x kInnerLine = 0.0117 (tools/ultimate_check.cpp holds every layer to it).
+inline float LayerLine(int i) noexcept { return 0.005f+0.004f*(1.0f-LayerT(i)); }
+inline float InnerLayerLine(int i) noexcept { return LayerLine(i)*kInnerLine; }
 inline int LayerAppear(int i) noexcept { return kLayerFirst+i*kLayerGap; }
 inline std::uint32_t LayerSeed(std::uint64_t seed,int i) noexcept {
     const std::uint64_t z=(seed^0x52554E45ull)*0x9E3779B97F4A7C15ull+static_cast<std::uint64_t>(i+1)*0xBF58476D1CE4E5B9ull;
