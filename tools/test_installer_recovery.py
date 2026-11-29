@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / p) for p in ('tools', 'pylib', 'testrange', 'autoturret/tools')]
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import build as at_build
 import call_weapons
 import gen

@@ -12,9 +12,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 src = open(os.path.join(ROOT, 'src', 'room_ui.cpp'), encoding='utf-8').read()
 logic = open(os.path.join(ROOT, 'src', 'room_ui_logic.h'), encoding='utf-8').read()
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
 import gen_config  # noqa: E402
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'pylib'))
 import srcscan  # noqa: E402  (the one C++ reader: comments, literals, bodies, calls)
 
 # with the config.inc sections they include (tools/gen_config.py expand: the ini's keys)

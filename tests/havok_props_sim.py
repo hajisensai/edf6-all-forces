@@ -17,7 +17,6 @@ import struct
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 
 path = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else None
 if not path:

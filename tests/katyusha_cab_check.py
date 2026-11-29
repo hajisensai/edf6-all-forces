@@ -20,7 +20,6 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools')]
 import gen_katyusha_cab  # noqa: E402
 import katyusha_model as km  # noqa: E402
 from mdb import mdb_write  # noqa: E402

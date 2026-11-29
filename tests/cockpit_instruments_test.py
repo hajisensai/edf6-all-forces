@@ -3,7 +3,6 @@ from pathlib import Path
 import sys
 import math
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'pylib'))
 import cockpit_instruments as ci
 from cockpits import Screen
 from cockpit_shapes import basis

@@ -18,7 +18,7 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import config_keys as ck  # noqa: E402
 
 ROOT = os.path.normpath(os.path.join(HERE, '..'))

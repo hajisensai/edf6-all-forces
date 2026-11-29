@@ -106,9 +106,7 @@ ok(b[0x8969FB] == ('mov', 'dword ptr [rsi + 0x7b0], r15d') and b[0x896AD2] == ('
 # ---- Stage 3 (docs/keyconfig-re.md §5..§7): the codes, the defaults, COMMON.CFG, and every site src/keyconfig.cpp patches.
 import re  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
 import srcscan  # noqa: E402  (the one C++ reader)
-sys.path.insert(0, str(ROOT / 'tools'))
 img = p.get_memory_mapped_image()
 base = p.OPTIONAL_HEADER.ImageBase
 import keyconfig_sigs as sigs  # noqa: E402

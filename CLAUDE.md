@@ -36,6 +36,7 @@
 ## 构建
 
 - `build.cmd`；C++17、`/W4 /WX /utf-8 /permissive-`，**警告即错误**。
+- 入口脚本（`python tools/x.py`、`testrange/`、`tests/autopilot/`、`autoturret/tools/` 下带 `__main__` 的）开头 `import _paths`（后三个目录是 `_paths_testrange` / `_paths_autopilot` / `_paths_autoturret`，转调同一份）（`tools/_paths.py` 是模块目录 `pylib` `tools` `testrange` `tests` `tests/autopilot` `autoturret/tools` 的唯一清单），可直接运行；库模块与 ctest 用例不改 `sys.path`，由 `tools/check.py`、ctest（`CMakeLists.txt` 的 `edf6_test_pythonpath`）、CI（workflow 的 `PYTHONPATH`）设置。冻结 EXE 入口（`tools/installer.py`、`tools/loadout_generator.py`）自带路径。
 - Windows 头里 `far` / `near` 是空宏，变量和参数别用这两个名字。
 - 改了 `tools/calls.py` 必须跑 `python tools/gen_calls.py`，并把 `src/calls.inc` 一起提交；`gen_stores.py` / `gen_nozzles.py` 同理。CI 会用 `--check` 校验生成文件是否最新。
 

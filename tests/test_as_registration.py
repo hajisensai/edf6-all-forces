@@ -4,7 +4,6 @@ from types import SimpleNamespace
 import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pylib'))
 from as_registration import registration_impl
 
 

@@ -8,8 +8,6 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import ledger  # noqa: E402
 import ui_skin  # noqa: E402
 

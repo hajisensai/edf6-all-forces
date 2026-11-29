@@ -13,7 +13,6 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'tools'), str(ROOT / 'pylib')]
 import dsgo  # noqa: E402
 import make_stock_stores as stores  # noqa: E402
 import vcobjects as vc  # noqa: E402

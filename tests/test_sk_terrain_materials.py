@@ -13,7 +13,6 @@ import unittest
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools')]
 import bigmap
 import edf41_maps
 import fmb

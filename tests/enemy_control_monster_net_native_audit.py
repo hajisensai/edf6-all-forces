@@ -15,7 +15,6 @@ import sys
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
 import srcscan  # noqa: E402  (the one C++ reader)
 parser = argparse.ArgumentParser()
 parser.add_argument('--dll', default='')
@@ -738,7 +737,6 @@ game = Path(args.game) if args.game else dll.parent
 cadence = {'clock': 'native update invocations; not physics/render Hz', 'nativeTickHz': None,
            'animationTimeUnit': 'native CAS/MAB timeline units, separate from the update counter', 'assets': []}
 if (game / 'Root.cpk').is_file():
-    sys.path.insert(0, str(ROOT / 'pylib'))
     import rootcpk
     import sgo
     import mab_legacy

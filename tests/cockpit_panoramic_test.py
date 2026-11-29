@@ -13,7 +13,6 @@ import sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import cockpit_fits  # noqa: E402
 import cockpit_kits_mech as mech  # noqa: E402
 import cockpit_shell  # noqa: E402

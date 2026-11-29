@@ -36,7 +36,6 @@ import sys
 from collections.abc import Callable, Iterator, Mapping
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import ledger  # noqa: E402
 from i18n import tr  # noqa: E402
 import mdb  # noqa: E402

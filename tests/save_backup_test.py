@@ -16,7 +16,6 @@ import sys
 import tempfile
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
-sys.path[:0] = [os.path.join(ROOT, 'tools'), os.path.join(ROOT, 'pylib')]
 import save_backup as sb  # noqa: E402
 import loadout_generator as lg  # noqa: E402
 

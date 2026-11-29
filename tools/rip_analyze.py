@@ -5,7 +5,6 @@
 import bisect, collections, os, sys
 import pefile
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'pylib'))
 prof = sys.argv[1]
 top = int(sys.argv[2]) if len(sys.argv) > 2 else 40
 if len(sys.argv) > 3:

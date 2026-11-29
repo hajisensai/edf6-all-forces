@@ -89,7 +89,7 @@ import time
 from collections.abc import Callable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
+import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gamedir  # noqa: E402
 import gamelaunch  # noqa: E402
 import gamelease  # noqa: E402
@@ -516,8 +516,6 @@ def ini_with(game: str, settings: tuple[str, ...]) -> bytes:
 
 def ini_text_with(raw: bytes, settings: tuple[str, ...]) -> bytes:
     """ini_with on an ini's bytes `raw`."""
-    if TOOLS not in sys.path:
-        sys.path.insert(0, TOOLS)
     import support_config
     bom = raw.startswith(b'\xef\xbb\xbf')
     text = raw[3 if bom else 0:].decode('utf-8')

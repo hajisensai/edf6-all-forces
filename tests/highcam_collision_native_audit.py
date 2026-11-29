@@ -16,7 +16,6 @@ from pathlib import Path
 import struct
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pylib'))
 import gamedir  # noqa: E402
 
 COLLISION = 0xF6760

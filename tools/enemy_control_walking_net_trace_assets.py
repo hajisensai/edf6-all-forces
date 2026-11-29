@@ -4,7 +4,6 @@ No game code runs; expression cadences remain unresolved raw bytecode metadata.
 from pathlib import Path
 import argparse,hashlib,json,math,sys
 ROOT=Path(__file__).resolve().parents[1]
-sys.path[:0]=[str(ROOT/'pylib'),str(ROOT/'tools')]
 import dsgo,edf41_objects,rootcpk
 parser=argparse.ArgumentParser()
 parser.add_argument('--game',default=str(rootcpk.DEFAULT_GAME))

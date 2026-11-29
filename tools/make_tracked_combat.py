@@ -15,8 +15,8 @@ from dataclasses import replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE.parent / 'pylib'), str(HERE)]
 
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import cockpits
 import dsgo
 import ledger

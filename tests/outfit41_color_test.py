@@ -12,7 +12,6 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools')]
 
 import dsgo  # noqa: E402
 import edf41_outfits as shipped  # noqa: E402

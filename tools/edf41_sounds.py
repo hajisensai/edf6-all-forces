@@ -51,7 +51,6 @@ import sys
 from typing import Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import awe  # noqa: E402
 import cpk  # noqa: E402
 import dsgo  # noqa: E402

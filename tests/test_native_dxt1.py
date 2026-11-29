@@ -5,7 +5,6 @@ import random
 import sys
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'pylib'))
 import edf6native  # noqa: E402
 import texfile  # noqa: E402
 import texfile_accel  # noqa: E402

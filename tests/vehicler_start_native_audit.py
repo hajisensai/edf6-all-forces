@@ -16,7 +16,6 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, '..')
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import gamedir  # noqa: E402
 
 checks = 0

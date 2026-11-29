@@ -8,8 +8,6 @@ import struct
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
-sys.path.insert(0, str(ROOT / 'tools'))
 import call_weapons as cw  # noqa: E402
 import gamedir  # noqa: E402
 import zw_weapons as zw  # noqa: E402

@@ -21,7 +21,6 @@ game = Path(args.game) if args.game else Path(shared['dll']).parent
 if not (game / 'Root.cpk').is_file():
     print('SKIP: local Root.cpk absent')
     raise SystemExit(77)
-sys.path[:0] = [str(ROOT / 'pylib'),str(ROOT / 'tools')]
 import rootcpk
 import sgo
 import edf41_objects

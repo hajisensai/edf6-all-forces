@@ -15,7 +15,6 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'autoturret/tools')]
 import build
 import describe
 import dsgo

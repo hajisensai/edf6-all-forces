@@ -11,8 +11,6 @@ import struct
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'tools'))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 import hq_palette as hp  # noqa: E402
 
 checks = 0

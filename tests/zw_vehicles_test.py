@@ -10,8 +10,6 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
-sys.path.insert(0, str(ROOT / 'tools'))
 import gamedir  # noqa: E402
 import gen_vehicle_weapons  # noqa: E402
 import gen_zw_vehicles  # noqa: E402

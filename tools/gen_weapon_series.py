@@ -50,8 +50,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..'))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
-sys.path.insert(0, HERE)
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import call_weapons as cw  # noqa: E402
 import calls  # noqa: E402
 import ported_weapons as pw  # noqa: E402

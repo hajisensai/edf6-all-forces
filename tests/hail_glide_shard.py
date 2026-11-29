@@ -16,7 +16,6 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(os.path.dirname(HERE), 'pylib'))
 import testshard  # noqa: E402
 
 SECONDS = os.path.join(HERE, 'hail_glide_seconds.json')

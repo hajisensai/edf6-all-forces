@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / p) for p in ('tools', 'pylib', 'testrange')]
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import buildcache
 import crilayla
 import installer

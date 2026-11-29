@@ -19,7 +19,6 @@ import sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
 from procmesh import Part, build_archive, ellipsoid, grid, tube  # noqa: E402
 
 TEMPLATE = ('E507_GOLDUFO.MRAB', 'e507_goldufo.mdb')

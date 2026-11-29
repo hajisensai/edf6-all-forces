@@ -111,7 +111,6 @@ check(img[0x44E36F:0x44E380]==bytes.fromhex('4983be780300000075094d8d8690000000'
 archive=Path(sys.argv[1]).parent/'Root.cpk'
 resource_count=0
 if archive.is_file():
-    sys.path.insert(0,str(ROOT/'pylib'))
     import rootcpk,sgo
     game=rootcpk.Game(str(archive.parent))
     def walk(value,path=''):

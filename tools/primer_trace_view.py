@@ -15,10 +15,10 @@ import csv
 import os
 import sys
 from collections import Counter, defaultdict
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 
 
 def runs(rows: list[dict]) -> list[list[dict]]:

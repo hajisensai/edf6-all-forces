@@ -18,7 +18,6 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools'), str(ROOT / 'tests')]
 
 import edf41_outfits as shipped  # noqa: E402
 import edf41materials  # noqa: E402

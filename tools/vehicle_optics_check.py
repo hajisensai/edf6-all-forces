@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT/'pylib')]
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import ledger
 import dsgo
 import make_optics

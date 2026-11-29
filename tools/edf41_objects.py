@@ -26,7 +26,6 @@ from collections.abc import Callable
 from functools import partial
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
 import ledger  # noqa: E402
 import mdb  # noqa: E402
 import rabpool  # noqa: E402

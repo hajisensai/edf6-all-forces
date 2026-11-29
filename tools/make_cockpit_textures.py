@@ -22,7 +22,7 @@ import sys
 
 from PIL import Image, ImageDraw, ImageFilter
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'pylib'))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import obj_model as om  # noqa: E402
 
 SIZE = 512

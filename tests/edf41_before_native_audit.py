@@ -80,7 +80,6 @@ assert ins(0x70DB21).mnemonic == 'je' and ins(0x70DB21).op_str == '0x70dc53'
 assert rip_target(0x71D3CA) == delete_all and ascii_at(rip_target(0x71D433)) == 'void _DeleteAllMenuUi()'
 
 # the 4.1 fade screen's name: EDF6 has none of it; the one UI_NAMES gives is registered (its class name getter)
-sys.path.insert(0, str(ROOT / 'pylib'))
 import bvm41  # noqa: E402
 raw = Path(sys.argv[1]).read_bytes()
 for old, new in bvm41.UI_NAMES.items():

@@ -15,7 +15,6 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path[:0] = [str(ROOT / 'pylib'), str(ROOT / 'tools')]
 
 import derivedcache  # noqa: E402
 

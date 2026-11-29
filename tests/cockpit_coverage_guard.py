@@ -20,7 +20,6 @@ import os
 import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-sys.path[:0] = [os.path.join(ROOT, 'pylib'), os.path.join(ROOT, 'tools')]
 import buildcache  # noqa: E402
 import cockpit_fits  # noqa: E402
 import vcobjects as vc  # noqa: E402

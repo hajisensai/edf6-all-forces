@@ -51,9 +51,12 @@ import time
 from typing import Any, Iterator, Mapping
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-for _p in (HERE, os.path.join(HERE, '..', 'pylib'), os.path.join(HERE, '..', 'testrange'),
-           os.path.join(HERE, '..', 'autoturret', 'tools')):
-    sys.path.insert(0, os.path.normpath(_p))
+# Kept on purpose: this file is the frozen installer's entry and also runs from a plain checkout / the tools zip without
+# PYTHONPATH (tests/test_model_workers.py runs it that way), so it names its own module folders; SOURCE_PATH is what a
+# Python child of it (build_release.py below) gets as PYTHONPATH.
+SOURCE_PATH = [os.path.normpath(os.path.join(HERE, p)) for p in ('.', '../pylib', '../testrange', '../autoturret/tools')]
+for _p in reversed(SOURCE_PATH):
+    sys.path.insert(0, _p)
 
 import edf41src  # noqa: E402
 import gamedir  # noqa: E402
@@ -1633,7 +1636,8 @@ def fresh_source_generator() -> str | None:
     print(tr('正在打包战前配置生成器（源码比它新）…', 'Freezing the loadout generator (the sources are newer)...'))
     try:   # its own process: build_release is a developer tool, not in the frozen installer (selftest release_imports)
         os.makedirs(bundle_dir(), exist_ok=True)
-        subprocess.run([sys.executable, os.path.join(HERE, 'build_release.py'), '--generator-to', slim], check=True)
+        subprocess.run([sys.executable, os.path.join(HERE, 'build_release.py'), '--generator-to', slim], check=True,
+                       env={**os.environ, 'PYTHONPATH': os.pathsep.join(SOURCE_PATH)})
     except (OSError, subprocess.CalledProcessError) as e:
         print(tr(f'！ 生成器打包失败（{e}）', f'! Could not freeze the generator ({e})'))
         return None

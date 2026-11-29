@@ -25,9 +25,9 @@ import statistics
 import struct
 import sys
 import time
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(ROOT, 'pylib'))
 
 # EDF.dll functions that name a thread (docs/frame-pacing-re.md): its frame loop, the window thread's loop.
 SYSTEM_UPDATE = 0x1198DA0

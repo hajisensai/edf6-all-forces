@@ -28,7 +28,6 @@ def main(argv: list[str]) -> int:
         return 77
 
     repo = Path(__file__).resolve().parents[1]
-    sys.path[:0] = [str(repo / "pylib"), str(repo / "tools")]
     import dsgo
     import mdb
     import rootcpk

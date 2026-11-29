@@ -23,7 +23,6 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
 from mdb import Mdb, bind_world, mdb_read, mmul, rab_read, read_elem  # noqa: E402
 
 PALETTE = [(230, 90, 60), (70, 160, 230), (90, 200, 110), (230, 190, 60), (190, 100, 220), (60, 210, 210)]

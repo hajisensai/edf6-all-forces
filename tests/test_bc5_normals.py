@@ -10,7 +10,6 @@ import unittest
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'pylib'))
 import texfile  # noqa: E402
 import texfile_accel as fa  # noqa: E402
 
