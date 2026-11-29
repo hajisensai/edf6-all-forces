@@ -4991,7 +4991,8 @@
     "worldmap"
    ],
    "scripts": [
-    "tests/test_map_import.py"
+    "tests/test_map_import.py",
+    "tools/terrain_check.py"
    ]
   },
   "map_marks_check": {
