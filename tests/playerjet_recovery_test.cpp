@@ -66,6 +66,7 @@ float GroundClearance(const float* p) noexcept { return testGround>-1.0e8f ? p[1
 Sea SeaAt(float,float,float*) noexcept { return Sea::land; }
 PlayArea MapPlayArea() noexcept { return PlayArea{{-2000,-2000},{2000,2000},false,0.0f,false}; }
 float MapRay(const float*,const float*,float*) noexcept { return -1.0f; }
+float MapFixedRay(const float*,const float*,float*) noexcept { return -1.0f; }   // playerjet_board.inc GroundAt (ground_snap.h Over)
 unsigned char* BoneRecord506(const unsigned char*,const wchar_t*) noexcept { return recoveryBone; }
 bool SeatPoint(const unsigned char* v,unsigned,float* at,float* reach) noexcept {
     if(!testDoor)return false;

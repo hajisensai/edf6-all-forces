@@ -23,6 +23,8 @@
 // (support_dispatch.cpp SpawnDeployment, jet_spawn.cpp PrepareDrone); a second ground query there would put each
 // machine's copy at its own height.
 #pragma once
+// No parameter is called `near` (or `far`): <Windows.h> defines both as nothing, so `near(...)` would compile to a comma
+// expression in every plugin file and the call would never be made.
 #include <cmath>
 
 namespace groundsnap {
@@ -33,14 +35,14 @@ constexpr float kUnderBody=3.0f;   // m: the support bodies under the terrain re
 constexpr float kOpenFrom=0.08f;   // m over the floor the open-air ray starts (the floor itself is no obstacle)
 constexpr float kStandHeight=2.0f; // m of open air a soldier needs over a floor
 
-// A floor at (x, z) near `level` a unit `height` tall can stand on: `near(x, z, y, &h, standable)` the floor nearest y
+// A floor at (x, z) near `level` a unit `height` tall can stand on: `nearest(x, z, y, &h, standable)` the floor nearest y
 // (MapGroundNear), `sea(x, z, &surface)` whether there is water (SeaAt: an enum with unknown / land / water; unknown is
 // no answer and refused), no more than `maxWater` of it over the floor, and `ray(from, to, hit)` (MapRay: < 0 with no
 // hit) open from kOpenFrom to `height` over it. True with `*floor`; `*floor` untouched otherwise.
 template<class Near,class Sea,class Ray>
-bool Find(float x,float z,float level,float height,float maxWater,Near near,Sea sea,Ray ray,float* floor) noexcept {
+bool Find(float x,float z,float level,float height,float maxWater,Near nearest,Sea sea,Ray ray,float* floor) noexcept {
     float h=kNoFloor;
-    if(!near(x,z,level,&h,true) || !std::isfinite(h))return false;
+    if(!nearest(x,z,level,&h,true) || !std::isfinite(h))return false;
     float surface=0.0f;
     auto wet=sea(x,z,&surface);
     using Wet=decltype(wet);
@@ -74,16 +76,16 @@ constexpr Fix LiftOnto(float y,float floor,float* to) noexcept {
 }
 
 // A soldier at `at` (their feet): `ray(from, to, hit)` the floor along a segment (MapGroundRay: < 0 with none) and
-// `near(x, z, y, &h, standable)` the floor nearest y (MapGroundNear). A nearer surface overhead is no evidence of being
+// `nearest(x, z, y, &h, standable)` the floor nearest y (MapGroundNear). A nearer surface overhead is no evidence of being
 // in the floor: only with no floor below is the one nearest them looked for. Ambiguous multi-level cases are left to the
 // game's own movement rather than putting a legal exit through a ceiling.
 template<class Ray,class Near>
-Fix Correct(const float* at,Ray ray,Near near,float* to) noexcept {
+Fix Correct(const float* at,Ray ray,Near nearest,float* to) noexcept {
     const float below[3]={at[0],at[1]-kProbeDown,at[2]};
     float hit[3];
     if(ray(at,below,hit)>=0.0f)return Fix::keep;
     float floor=kNoFloor;
-    if(!near(at[0],at[2],at[1],&floor,false) || !std::isfinite(floor))return Fix::keep;
+    if(!nearest(at[0],at[2],at[1],&floor,false) || !std::isfinite(floor))return Fix::keep;
     return LiftOnto(at[1],floor,to);
 }
 static_assert([] { float t=0.0f; return LiftOnto(10.0f,10.1f,&t)==Fix::keep && LiftOnto(10.0f,kNoFloor,&t)==Fix::keep; }(),

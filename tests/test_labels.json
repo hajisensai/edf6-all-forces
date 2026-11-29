@@ -3899,6 +3899,14 @@
    ],
    "scripts": []
   },
+  "ground_snap_check": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "gun_camera_sweep_guard": {
    "labels": [
     "autoturret-tools",
