@@ -19,8 +19,8 @@ const void* boardingOnly=nullptr;
 bool doorReadable=true,driverAuthority=true,driverLook=false;
 float doorReach=2.3f;
 int warps=0,failures=0;
-float floorAt=exitground::kNoFloor;   // MapGroundNear's floor (kNoFloor: none)
-float lowerFloor=exitground::kNoFloor;
+float floorAt=groundsnap::kNoFloor;   // MapGroundNear's floor (kNoFloor: none)
+float lowerFloor=groundsnap::kNoFloor;
 void __fastcall WarpRec(void* ctrl,const float* matrix) {
     auto h=static_cast<unsigned char*>(ctrl)-kHumanCtrl;
     std::memcpy(h+kPosition,matrix+12,12);
@@ -120,13 +120,13 @@ bool NpcDriver(const unsigned char* v) noexcept {
 }
 bool CameraRay(float* eye,float* look) noexcept {eye[0]=eye[1]=eye[2]=0;look[0]=look[1]=0;look[2]=1;return driverLook;}
 bool MapGroundNear(float,float,float,float* h,bool) noexcept {
-    if(floorAt==exitground::kNoFloor)return false;
+    if(floorAt==groundsnap::kNoFloor)return false;
     *h=floorAt;return true;
 }
-float MapFloorRay(const float* a,const float* b,float* hit) noexcept {
-    float y=exitground::kNoFloor;
+float MapGroundRay(const float* a,const float* b,float* hit) noexcept {
+    float y=groundsnap::kNoFloor;
     for(float h:{floorAt,lowerFloor})if(h<=a[1] && h>=b[1] && h>y)y=h;
-    if(y==exitground::kNoFloor)return -1.0f;
+    if(y==groundsnap::kNoFloor)return -1.0f;
     hit[0]=a[0];hit[1]=y;hit[2]=a[2];return a[1]-y;
 }
 bool SidecarLevelHooked() noexcept { return false; }
@@ -179,20 +179,20 @@ int main() {
     Expect(!sidecars[0].gunner && BoardHeld(human) && SidecarBoard(second,human),"the step-off press cannot board another vehicle");
     human[kHumanBoard]=0;MoveIntent(human);
     Expect(!SidecarBoard(ordinary,human),"release after step-off restores ordinary boarding");
-    // The step-off point in the floor (the bike leaning, a side slope; exit_ground.h): put on it; over it: left there.
+    // The step-off point in the floor (the bike leaning, a side slope; ground_snap.h Correct): put on it; over it: left there.
     for(const float floor:{1.0f,-0.5f}) {
         Reset();HumanAt(kGunnerX,0.0f,kGunnerZ);SidecarBoard(bike,human);MoveIntent(human);
         floorAt=floor;human[kHumanBoard]=1;MoveIntent(human);
         const float y=At<float>(human,kPosition+4);
-        Expect(!sidecars[0].gunner && (floor>0.0f ? std::fabs(y-(floor+exitground::kLift))<1e-4f : y<0.5f),
+        Expect(!sidecars[0].gunner && (floor>0.0f ? std::fabs(y-(floor+groundsnap::kLift))<1e-4f : y<0.5f),
                floor>0.0f ? "a step-off point 0.8 m in the floor puts them on it" : "a step-off point over the floor is kept");
-        floorAt=exitground::kNoFloor;human[kHumanBoard]=0;MoveIntent(human);
+        floorAt=groundsnap::kNoFloor;human[kHumanBoard]=0;MoveIntent(human);
     }
     // A low overhead bridge must not pull a legal step-off through its deck.
     Reset();HumanAt(kGunnerX,0.0f,kGunnerZ);SidecarBoard(bike,human);MoveIntent(human);
     floorAt=2.0f;lowerFloor=0.0f;human[kHumanBoard]=1;MoveIntent(human);
     Expect(!sidecars[0].gunner && At<float>(human,kPosition+4)<0.5f,"a sidecar exit below a bridge is not raised onto its deck");
-    floorAt=lowerFloor=exitground::kNoFloor;human[kHumanBoard]=0;MoveIntent(human);
+    floorAt=lowerFloor=groundsnap::kNoFloor;human[kHumanBoard]=0;MoveIntent(human);
     // Both split-screen players can press at once; one releasing must not clear the other's guard.
     Reset();Take(sidecars[0],bike,human,true);Take(sidecars[1],second,otherHuman,true);
     human[kHumanBoard]=1;otherHuman[kHumanBoard]=1;

@@ -7,6 +7,7 @@
 // parameters; it then flies at its strike point from the first frame.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "ground_snap.h"
 #include "mod_file.h"
 #include "preload_set.h"
 #include "online_authority.h"
@@ -106,14 +107,6 @@ unsigned FlightFor(const void* source,ULONGLONG ms) noexcept {
     return l.flight;
 }
 
-// Raises `p` to at least `clear` over the ground (terrain or buildings) under it: the jet has a rigid
-// body, unlike the rail planes whose start points it takes.
-void ClearGround(float* p,float clear) noexcept {
-    const float top[3]={p[0],p[1]+600.0f,p[2]},bottom[3]={p[0],p[1]-1500.0f,p[2]};
-    float hit[3];
-    if(MapRay(top,bottom,hit)>=0.0f && p[1]<hit[1]+clear)p[1]=hit[1]+clear;
-}
-
 // A jet SGO the game cannot build (its model lacks a bone the V506 parts hang on: the drone's root until
 // 2026-10-03, testrange/gen.py JET_MAB_ROOT) faults inside CreateObject's init and leaves a half-made vehicle
 // in the world, which crashes the game a moment later. Unseen, the input hook's handler swallowed the
@@ -195,7 +188,9 @@ Jet* Launch(Body b,const float* from,const float* heading,const float* target,DW
     if(!Unmanned(Row(b))){Log("JET launch: %ls is crewed: not launched without its crew (support calls bring it)",Row(b).file);return nullptr;}
     const ULONGLONG ms=GameMs();
     float start[3]={from[0],from[1],from[2]};
-    ClearGround(start,clear);
+    // At least `clear` over the ground (terrain or buildings) under it: the jet has a rigid body, unlike the rail
+    // planes whose start points it takes.
+    groundsnap::Over(start,clear,groundsnap::Lay::raise,groundsnap::kReachUp,groundsnap::kReachDown,&MapFixedRay);
     alignas(16) float m[16];
     Facing(heading,start,m);
     unsigned char* const v=SpawnJet(b,m);

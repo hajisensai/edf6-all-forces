@@ -13,5 +13,5 @@ void GroundVehicle(unsigned char* v) noexcept;         // a ground robo's NPC dr
 void UnderPlayerTick() noexcept;                       // the underground watch: the player
 void UnderVehicleStep(unsigned char* v) noexcept;      // ...and each vehicle
 void UnderReset() noexcept;                            // ...its watched objects dropped (the mission's start)
-void ExitGroundWatchTick() noexcept;                   // the player off a vehicle put on the floor (exit_ground.h)
+void ExitGroundWatchTick() noexcept;                   // the player off a vehicle put on the floor (ground_snap.h Correct)
 }  // namespace crew::frame

@@ -27,6 +27,7 @@
 #include "firstperson.h"
 #include "edf_layout.h"
 #include "ground_navigation.h"
+#include "ground_snap.h"
 #include "heli.h"
 #include "lazy_rows.h"
 #include "memory.h"
@@ -270,13 +271,9 @@ bool WalkPeople(People* out) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
-// --- the ground ---
+// --- the ground (ground_snap.h Find: standable, dry, open for `height`) ---
 bool Foot(float x,float z,float level,float height,float& floor) noexcept {
-    if(!MapGroundNear(x,z,level,&floor,true) || !std::isfinite(floor))return false;
-    float surface=0.0f;const Sea sea=SeaAt(x,z,&surface);
-    if(sea==Sea::unknown || (sea==Sea::water && (!std::isfinite(surface) || surface-floor>npc::navigation::Profile{}.maxWaterDepth)))return false;
-    const float from[3]={x,floor+0.08f,z},to[3]={x,floor+height,z};float hit[3];
-    return MapRay(from,to,hit)<0;
+    return groundsnap::Find(x,z,level,height,npc::navigation::Profile{}.maxWaterDepth,&MapGroundNear,&SeaAt,&MapRay,&floor);
 }
 // Whether the ground under `f` takes a vehicle of `height`: standable, dry, level and open at its centre and corners, the
 // centre within kRise of `level` (the player's feet). `centre` gets its centre's ground.

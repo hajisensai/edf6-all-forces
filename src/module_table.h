@@ -623,7 +623,7 @@ inline void GravityTick() noexcept { gravity::Frame(); GravityGunTick(); gravity
 // (the sea rescue, which needs no heli to exist yet; the HUD's publish of what it gathered last frame).
 constexpr TickEntry kTicks[]={
     {TP::kWorld,Id::kUnderground,&Call<&frame::UnderPlayerTick>},
-    {TP::kWorld,Id::kExitGround,&Call<&frame::ExitGroundWatchTick>},   // off a vehicle: on the floor, not in it (exit_ground.h)
+    {TP::kWorld,Id::kExitGround,&Call<&frame::ExitGroundWatchTick>},   // off a vehicle: on the floor, not in it (ground_snap.h Correct)
     {TP::kWorld,Id::kRescue,&Call<&RescueTick>},
     {TP::kBeforeHudPublish,Id::kWarn,&Call<&WarnTick>},   // the HUD's publish carries what this decides
     {TP::kBeforeHudPublish,Id::kThermal,&Call<&ThermalTick>},

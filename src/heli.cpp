@@ -4115,6 +4115,14 @@ constexpr float kStandClear=2.5f;   // m of open air over a floor a unit can sta
 float FloorHit(const float* from,const float* to,float* hit,float* normal) noexcept {
     return CastRay(from,to,hit,false,nullptr,kMapLayer,normal);
 }
+// The same past the hits on moving bodies (map_floor.h FixedHit): the map ray (layer 22) also meets layer 17, where the
+// scene objects' ragdolls, an Earth Eater's parts, a UfoRobo's corpse lie (map_floor.h Body); none of them is ground to
+// stand a unit on or to lift a soldier onto (docs/map-redesign-re-spawns.md G2).
+float GroundHit(const float* from,const float* to,float* hit,float* normal) noexcept {
+    return mapfloor::FixedHit(from,to,
+        [](const float* a,const float* b,float* p,float* n,std::uint32_t* body){ return CastRay(a,b,p,false,nullptr,kMapLayer,n,body); },
+        &BodyKind,hit,normal);
+}
 }  // namespace
 void LearnMapNormals(const float* standing) noexcept {
     if(mapNormals==mapfloor::Normals::own || !rayOk || !std::isfinite(standing[0]+standing[1]+standing[2]))return;
@@ -4140,6 +4148,9 @@ void LearnMapNormals(const float* standing) noexcept {
 float MapFloorRay(const float* a,const float* b,float* hit) noexcept {
     return mapfloor::Floor(a,b,mapNormals,&FloorHit,hit);
 }
+float MapGroundRay(const float* a,const float* b,float* hit) noexcept {
+    return mapfloor::Floor(a,b,mapNormals,&GroundHit,hit);
+}
 bool MapGroundNear(float x,float z,float y,float* h,bool standable) noexcept {
     const float top[3]={x,y+4000.0f,z},bottom[3]={x,y-4000.0f,z};
     // Standable: open air over it (not the ground inside a building's or a rock's collision under its roof).
@@ -4148,7 +4159,7 @@ bool MapGroundNear(float x,float z,float y,float* h,bool standable) noexcept {
         const float a[3]={p[0],p[1]+0.3f,p[2]},b[3]={p[0],p[1]+kStandClear,p[2]};
         return CastRay(a,b)<0.0f;
     };
-    return mapfloor::Near(top,bottom,y,mapNormals,&FloorHit,room,h) && std::isfinite(*h);
+    return mapfloor::Near(top,bottom,y,mapNormals,&GroundHit,room,h) && std::isfinite(*h);
 }
 // Layer 27 (filter 0x1B) collides with layers 15, 16, 17, 18 and 20 alone (the CollisionFilter ctor 0x105510's pair
 // table, docs/emc-re.md §3): the layers the map objects' creation code puts buildings on (docs/raycast-re.md §3), not

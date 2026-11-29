@@ -1767,6 +1767,13 @@ target_link_options(crew_first_use_test PRIVATE /OPT:REF)
 add_dependencies(offline_checks crew_first_use_test)
 add_test(NAME crew_first_use COMMAND crew_first_use_test)
 
+# The ground finders (src/ground_snap.h) and the ground ray past moving bodies (src/map_floor.h FixedHit) offline.
+add_executable(ground_snap_check EXCLUDE_FROM_ALL tools/ground_snap_check.cpp)
+target_compile_options(ground_snap_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(ground_snap_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks ground_snap_check)
+add_test(NAME ground_snap_check COMMAND ground_snap_check)
+
 foreach(check IN ITEMS proteus_frame_test gunner_aim_object_test stab_interpolation_test heli_player_input_test)
     add_executable(${check} EXCLUDE_FROM_ALL tests/${check}.cpp)
     target_include_directories(${check} PRIVATE src common)
