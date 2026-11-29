@@ -46,6 +46,7 @@
 #include "host_settings_logic.h"
 #include "hudtext.h"
 #include "player_vehicle_logic.h"
+#include "room_attr_budget.h"
 #include "room_sync.h"
 #include "support_loadout.h"
 #include "support_variants.h"
@@ -77,12 +78,15 @@ inline constexpr int kAttemptsMost=2;                 // per missing set
 inline constexpr int kLinesMost=8;
 inline constexpr std::size_t kHaveMost=40;            // "1;<16 hex>;<up to 4 digits>;<c>": 24 bytes, with room
 inline constexpr std::size_t kArmedMost=8;            // "1;r;3": 5 bytes, with room
-// Configuration parts share Coop's budget with readiness, 准备, the player's stores, and the room word.
+// Configuration parts share Coop's budget with readiness, 准备, the player's stores, the room word and every other key
+// this process publishes (room_attr_budget.h: the room's preset share, the 对战 keys, the EDF4.1 outfit, the EDF5
+// players' contract), each at its longest: whatever the others hold, none is refused for the budget.
 inline constexpr std::size_t kConfigBudget=EDF6COOP_MEMBER_ATTRIBUTE_MAX_TOTAL_VALUE-kHaveMost-kArmedMost-
-                                           playerveh::kValueMost-hostcfg::kWordMost;
-static_assert(kConfigBudget+kHaveMost+kArmedMost+playerveh::kValueMost+hostcfg::kWordMost<=
+                                           playerveh::kValueMost-hostcfg::kWordMost-roomattr::kOthersMost;
+static_assert(kConfigBudget+kHaveMost+kArmedMost+playerveh::kValueMost+hostcfg::kWordMost+roomattr::kOthersMost<=
               EDF6COOP_MEMBER_ATTRIBUTE_MAX_TOTAL_VALUE,
-              "the configuration, readiness, 准备, own player loadouts and the room word fit Coop's budget");
+              "the configuration, readiness, 准备, own player loadouts, the room word and the other keys fit Coop's budget");
+static_assert(roomattr::kRoomKeys==kConfigParts+3+1,"the room pre-sync's keys (EDF6X_VCCFG..3, VCHAVE, VCRDY, VCPVEH) and the room word");
 // "1;" + 16 + ";" + 1 digit + ";": 21 bytes; a further part's "<16 hex>;": 17.
 inline constexpr std::size_t kConfigHeader=21,kPartHeader=17;
 // The longest line: the budget less every header.

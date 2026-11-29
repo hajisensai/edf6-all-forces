@@ -40,6 +40,7 @@
 #include "hudtext.h"
 #include "loadout_file.h"
 #include "memory.h"
+#include "room_attr_budget.h"
 #include <atomic>
 #include <cstring>
 #include <cwchar>
@@ -195,6 +196,7 @@ void Recolour(int p) noexcept {
 void RecolourAll() noexcept { for(int p=0;p<kLocalPlayers;++p)Recolour(p); }
 
 // --- The room (EDF6Coop, coop_attr.h): this machine's value, the others'
+static_assert(kWireSize-1<=roomattr::kOutfit41Most,"the outfit value fits its allotment of EDF6Coop's budget (room_attr_budget.h)");
 coopattr::Publisher publisher{kAttrKey};
 void PublishOwn() noexcept {
     const coopattr::Table* t=coopattr::Api();

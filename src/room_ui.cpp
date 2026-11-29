@@ -38,7 +38,6 @@
 #include "memory.h"
 #include "online_authority.h"
 #include "room_preview.h"
-#include "room_pack.h"
 #include "room_share.h"
 #include "room_coop_capability.h"
 #include "room_sync.h"
@@ -854,20 +853,9 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
     DrivePreview();
     return result;
 }
-// The room's follow of the host's mission pack (room_pack.h): while a pack this machine does not take, or not decided
-// yet, is pending, the room's whole frame (ours included) sees no input, so the stock follow (it needs input) is not
-// done; refused, the room is left after that frame. Before everything else: RoomLoadout / Enabled off pass it too.
-std::uint64_t __fastcall RoomHook(unsigned char* self,void* ctx) {
-    if(!ctx || !roompack::GuestHold(self))return Frame(screens[0],self,ctx);
-    alignas(16) unsigned char copy[kCtxSize];
-    std::memcpy(copy,ctx,kCtxSize);
-    std::memset(copy+kCtxInput,0,sizeof(void*));
-    const std::uint64_t result=Frame(screens[0],self,copy);
-    roompack::GuestAfter(self);
-    return result;
-}
+std::uint64_t __fastcall RoomHook(unsigned char* self,void* ctx) { return Frame(screens[0],self,ctx); }
 std::uint64_t __fastcall HqHook(unsigned char* self,void* ctx) { return Frame(screens[1],self,ctx); }
-void* __fastcall RoomGoneHook(unsigned char* self,unsigned flags) { roompack::RoomGone(self); armoryui::ScreenGone(self); NoteGone(self); AutoGone(self); return screens[0].gone(self,flags); }
+void* __fastcall RoomGoneHook(unsigned char* self,unsigned flags) { armoryui::ScreenGone(self); NoteGone(self); AutoGone(self); return screens[0].gone(self,flags); }
 void* __fastcall HqGoneHook(unsigned char* self,unsigned flags) { armoryui::ScreenGone(self); NoteGone(self); AutoGone(self); return screens[1].gone(self,flags); }
 
 bool AllMatch(const Sig* sigs,std::size_t n,const char* what,const char* then) noexcept {
@@ -919,6 +907,8 @@ bool Chain(Screen& s,void* hook,void* goneHook) noexcept {
     return s.ok;
 }
 }  // namespace
+
+bool RoomSlotCoopStillToLoad() noexcept { return CoopStillToLoad(); }
 
 bool InstallRoomUi() noexcept {
     constexpr const char* kUntouched="both screens stay as they are";

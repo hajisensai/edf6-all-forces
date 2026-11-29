@@ -1,11 +1,15 @@
-"""The online room's mission pack switch (src/room_pack.cpp, docs/pack-switch-re.md §4) against the real game, read as a
+"""The online room's mission pack switch (src/room_pack.cpp, docs/pack-switch-re.md §7) against the real game, read as a
 file (EDF.dll never loaded, the game never touched):
 
   - every signature array InstallRoomPack compares is the bytes at its address(es), each array in a Sig table;
   - kRoomFilterSlot / kSettingFilterSlot are slot 2 of the std::function vtables of HUiRoom::OnRequest_DLCSelect's and
     HUiRoomSetting::OnRequest_DLC's mode filters (RTTI) and hold kRoomFilter / kSettingFilter;
   - the follow (HUiRoom::OnUpdate): +0x948 / +0x94C, GameStatus kGameStatus +kCurrentMode, and the call at kFollowCall
-    is 0x9542B0 (the mode switch);
+    is 0x9542B0 (the mode switch); the follow's own input check (kFollowInputCall) is a call to GetInput kGetInput
+    inside the block before it, and OnUpdate reads +0x948 only there (0x901100, called before it, rewrites +0x948 every
+    frame: why room_pack.cpp redirects that call rather than clearing the flag);
+  - HUiRoom's OnUpdate / deleting destructor slots (kRoomUpdateSlot / kRoomGoneSlot) are slots 1 and 5 of HUiRoom's
+    vtable (RTTI) and hold kRoomUpdate / the stock destructor;
   - the stock exit (OnRequest_Exit's Yes): kSetExitCode, kCloseScreen, L"CLOSE_TRANSITION" (kCloseTransition) and a
     tail jump to kTransition, in that order.
 
@@ -103,6 +107,20 @@ check(img[follow + 34] == k['kModeContent'], 'the mode\'s content id at its virt
 check(struct.unpack_from('<I', img, k['kFollowCall'] + 3)[0] == k['kLobbyContent'], 'r8d = [rdi+kLobbyContent]')
 check(rip(k['kFollowCall'] + 12, 5) == 0x9542B0, 'the follow calls 0x9542B0 (the mode switch)')
 check(follow < k['kFollowCall'] < follow + 0x122, 'the call is inside the guarded block')
+fic = k['kFollowInputCall']
+check(img[fic] == 0xE8 and rip(fic, 5) == k['kGetInput'], f'the follow input check {fic:#x} calls GetInput {k["kGetInput"]:#x}')
+check(k['kFollowInput'] < fic < k['kFollowCall'] and follow < fic, 'the input check sits in the block, before the mode switch')
+check(img[fic + 5:fic + 10] == bytes.fromhex('4885c07430'), 'a null input skips the switch (test rax,rax; je)')
+# OnUpdate's uses of +0x948 (any disp32 0x948 in its .pdata range 0x8FDFE0..0x8FFC33): only the follow's own cmp.
+update = k['kRoomUpdate']
+reads = [at - 2 for at in range(update, 0x8FFC33) if struct.unpack_from('<I', img, at)[0] == k['kLobbyRead']]
+check(reads == [follow], f'OnUpdate reads +0x948 only at the follow: {[hex(r) for r in reads]}')
+check(img[0x8FE240] == 0xE8 and rip(0x8FE240, 5) == 0x901100, 'OnUpdate calls 0x901100 (the lobby read) before the follow')
+# HUiRoom's vtable: OnUpdate slot 1, deleting destructor slot 5.
+room_vtable = 0x180AC40
+check(rtti_name(room_vtable) == '.?AVHUiRoom@ui@@', f'{room_vtable:#x} is the HUiRoom vtable ({rtti_name(room_vtable)})')
+check(k['kRoomUpdateSlot'] == room_vtable + 1 * 8 and qword(k['kRoomUpdateSlot']) - base == update, 'kRoomUpdateSlot: OnUpdate 0x8FDFE0')
+check(k['kRoomGoneSlot'] == room_vtable + 5 * 8 and qword(k['kRoomGoneSlot']) - base == 0x8F7510, 'kRoomGoneSlot: the deleting destructor 0x8F7510')
 
 # The stock exit.
 yes = k['kExitYes']
