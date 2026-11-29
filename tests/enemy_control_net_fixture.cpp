@@ -167,11 +167,16 @@ struct Room {
     static unsigned Peer(unsigned receiver,unsigned sender) noexcept {return sender<receiver ? sender+1 : sender;}
     static unsigned Global(unsigned sender,unsigned peer) noexcept {return peer<=sender ? peer-1 : peer;}
     ep::Protocol& Protocol(unsigned node) noexcept {return node==bridge ? crew::protocol : nodes[node].protocol;}
+    crew::CommandNetworkContext BridgeContext() const noexcept {
+        return {true,bridge==0,epoch,bridge ? Peer(bridge,0) : 0,2,kPuid[bridge],&BridgeSend,&BridgeTrySend,false,&BridgeSendState};
+    }
     void TickAll() {
-        for(unsigned i=0;i<3;++i)if(i==bridge)
-            crew::UpdateEnemyControlNetwork({true,bridge==0,epoch,bridge ? Peer(bridge,0) : 0,2,kPuid[bridge],&BridgeSend,&BridgeTrySend,false,&BridgeSendState},now);
+        for(unsigned i=0;i<3;++i)if(i==bridge)crew::UpdateEnemyControlNetwork(BridgeContext(),now);
         else nodes[i].protocol.Tick(nodes[i].context,now);
     }
+    // The end of production's extension poll (support_net.cpp RunSupportNetTick): the channels' update after the poll's
+    // last message. The status the received messages changed is published there, once a poll (net-8), not per message.
+    void PollEnd() {crew::UpdateEnemyControlNetwork(BridgeContext(),now);}
     bool Queue(unsigned from,std::uint32_t peer,const void* bytes,std::size_t size,std::uint32_t key=0) {
         if(!peer || peer>2 || !bytes || size<ep::kWirePrefixBytes || size>ep::kWireBytes)return false;
         Packet packet;packet.from=from;packet.to=Global(from,peer);packet.sentAt=now;packet.bytes.resize(size);std::memcpy(packet.bytes.data(),bytes,size);
@@ -789,6 +794,10 @@ void PendingCancellationUsesCurrentUiBinding() {
     CHECK(!callbacks.stop(first));first.request=0;CHECK(!callbacks.stop(first)); // revision remains stale even without a nonce hint
     current.Until(2,ep::Phase::preparing);
     CHECK(native.beginCalls==0);
+    // A received message changes no published status by itself: the poll's end publishes it, once (net-8).
+    CHECK(crew::ReadEnemyControlNetworkStatus(actors[2].id.data(),&pending));
+    CHECK(pending.request==retry.request && !pending.lease);
+    current.PollEnd();
     CHECK(crew::ReadEnemyControlNetworkStatus(actors[2].id.data(),&pending));
     CHECK(pending.request==retry.request && pending.lease && pending.result==ep::Result::Pending);
     retry.lease=pending.lease;
