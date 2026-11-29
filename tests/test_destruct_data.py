@@ -1,7 +1,7 @@
 """tools/make_destruct_data.py: a synthetic map made here (an FMB ground piece from pylib/fmb_build.py with two layers,
 a two-slice BC1 colour array, a MAPB / MAPO with a building, a tree, a car, a flat ground tile, a far-only and an
 out-of-area building) built into a DESTRUCT and read back: pieces / leaves / instances, colour hardness, overrides,
-MAPINFO hardness, the no-dig rectangles and boundary ring, the payload hash, and install / remove through the ledger."""
+MAPINFO hardness, the no-dig rectangles and boundary ring, the file hash (every byte but its own), and install / remove through the ledger."""
 from __future__ import annotations
 
 import math
@@ -217,6 +217,17 @@ class DestructData(unittest.TestCase):
         bad[-1] ^= 1
         with self.assertRaises(ValueError):
             dd.unpack(bytes(bad))
+        # the header is covered too: kind, flags, the dig rectangle, the section table (all but the hash)
+        self.assertEqual(dd.file_hash(self.data), struct.unpack_from('<Q', self.data, dd.HASH_AT)[0])
+        for at in (0x08, 0x0C, 0x18, 0x24, 0x28, 0x5C, 0x5F):
+            bad = bytearray(self.data)
+            bad[at] ^= 1
+            with self.assertRaises(ValueError, msg=hex(at)):
+                dd.unpack(bytes(bad))
+        old = bytearray(self.data)   # a v2 file is refused whole (no reading it the old way)
+        struct.pack_into('<I', old, 4, 2)
+        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v3'):
+            dd.unpack(bytes(old))
 
     def test_classify(self) -> None:
         self.assertEqual(dd.classify((220, 220, 220)), 3)

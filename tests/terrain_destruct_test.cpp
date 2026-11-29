@@ -15,6 +15,8 @@ static bool Near(float a,float b,float e=1e-4f){ return std::fabs(a-b)<=e; }
 
 // A DESTRUCT file as tools/make_destruct_data.py writes it: one piece "p" with two hardness rows, one instance,
 // one leaf, one footprint box, dig rectangle [-100, 100]^2, ground gap lists for compounds of 2 and 3 instances.
+// The header's hash written over the rest (every byte but its own: FileHash).
+static void Rehash(std::vector<unsigned char>& f) { const std::uint64_t h=FileHash(f.data(),f.size());std::memcpy(&f[kHashAt],&h,8); }
 static std::vector<unsigned char> MakeFile() {
     std::vector<unsigned char> f(kHeader,0);
     auto put=[&](const void* p,std::size_t n){ const auto* b=static_cast<const unsigned char*>(p); f.insert(f.end(),b,b+n); };
@@ -43,7 +45,7 @@ static std::vector<unsigned char> MakeFile() {
     const float dig[4]={-100,-100,100,100};std::memcpy(&f[0x18],dig,16);
     pair(0x28,1,oPiece);pair(0x30,1,oInst);pair(0x38,1,oLeaf);pair(0x40,1,oBox);pair(0x48,2,oHard);
     pair(0x50,static_cast<std::uint32_t>(sizeof names),oStr);pair(0x58,static_cast<std::uint32_t>(gw.size()),oGap);
-    const std::uint64_t hsh=Fnv1a64(f.data()+kHeader,f.size()-kHeader);std::memcpy(&f[0x10],&hsh,8);
+    Rehash(f);
     return f;
 }
 
@@ -72,11 +74,18 @@ static void TestParse() {
     {std::vector<unsigned char> g=f;g[kHeader+0x18]^=1;   /* a float of the piece box: only the hash sees it */CHECK(Parse(g.data(),g.size(),d)==Load::hash);}
     {std::vector<unsigned char> g=f;g[0]='X';CHECK(Parse(g.data(),g.size(),d)==Load::magic);}
     {std::vector<unsigned char> g=f;g[4]=1;CHECK(Parse(g.data(),g.size(),d)==Load::version);}
+    // the header is covered too (v3): kind, flags, the dig rectangle, the strings' size (still in the file)
+    for(const std::size_t at:{std::size_t{0x08},std::size_t{0x0C},std::size_t{0x18},std::size_t{0x24},std::size_t{0x50}})
+        {std::vector<unsigned char> g=f;g[at]^=1;CHECK(Parse(g.data(),g.size(),d)==Load::hash);}
+    CHECK(FileHash(f.data(),f.size())==d.hash);
+    // a v2 file (the hash over [0x60, end) alone) is refused, not read the old way
+    {std::vector<unsigned char> g=f;const std::uint32_t two=2;std::memcpy(&g[4],&two,4);
+     const std::uint64_t old=Fnv1a64(g.data()+kHeader,g.size()-kHeader);std::memcpy(&g[kHashAt],&old,8);CHECK(Parse(g.data(),g.size(),d)==Load::version);}
     {std::vector<unsigned char> g=f;std::uint32_t big=1000;std::memcpy(&g[0x48],&big,4);CHECK(Parse(g.data(),g.size(),d)==Load::range);}
     {std::vector<unsigned char> g=f;std::uint32_t one=1;std::memcpy(&g[0x58],&one,4);CHECK(Parse(g.data(),g.size(),d)==Load::range);}   // a gap list cut short
     CHECK(Parse(f.data(),0x20,d)==Load::size);
     // an all-zero dig rectangle keeps everything
-    {std::vector<unsigned char> g=f;std::memset(&g[0x18],0,16);Destruct e;CHECK(Parse(g.data(),g.size(),e)==Load::ok);CHECK(NoDig(e,0,0));}
+    {std::vector<unsigned char> g=f;std::memset(&g[0x18],0,16);Rehash(g);Destruct e;CHECK(Parse(g.data(),g.size(),e)==Load::ok);CHECK(NoDig(e,0,0));}
     // a rotated box: 90 degrees swaps the half extents
     Box r{0,0,10,1,0,1,0,0,0};
     CHECK(InBox(r,0.5f,9.0f));CHECK(!InBox(r,9.0f,0.5f));

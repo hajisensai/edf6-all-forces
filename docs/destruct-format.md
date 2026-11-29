@@ -17,10 +17,10 @@
 | 偏移 | 类型 | 含义 |
 |---|---|---|
 | 0x00 | char[4] | `DSTR` |
-| 0x04 | u32 | 版本 2（2026-11-30：楼底座改硬度 3、只边界环禁挖、加 gaps 段；v1 文件运行时拒读） |
+| 0x04 | u32 | 版本 3（2026-11-30：哈希改为覆盖整个文件除哈希字段本身；v2 = 楼底座改硬度 3、只边界环禁挖、加 gaps 段。旧版本文件运行时一律拒读，不兼容） |
 | 0x08 | u32 | 来源：0 原版，1 MOD 地图（Mods/MAP 的 MAC），2 导入地图（有 MAPINFO.JSON） |
 | 0x0C | u32 | flags，0 |
-| 0x10 | u64 | FNV-1a 64，算 [0x60, 文件尾)；联机时成员间比对用 |
+| 0x10 | u64 | FNV-1a 64，算 [0x00, 0x10) 接 [0x18, 文件尾)：除本字段 8 字节外的全部字节（magic、版本、来源、flags、挖掘矩形、段表、正文）；联机时成员间比对用 |
 | 0x18 | f32×4 | 挖掘矩形 min_x, min_z, max_x, max_z（所有地形块世界 xz AABB 的并集向内缩 10 m = 边界环） |
 | 0x28 | u32×2 | pieces：个数, 偏移 |
 | 0x30 | u32×2 | instances：个数, 偏移 |
@@ -70,7 +70,7 @@ box（0x20，楼底座硬矩形）：`f32 cx, cz, hx, hz, cos, sin`，`u32 recor
 ```cpp
 struct DestructHeader { char magic[4]; uint32_t version, kind, flags; uint64_t hash; float dig[4];
                         struct { uint32_t count, offset; } piece, inst, leaf, box, hard, str, gap; };
-// 整个文件读进 std::vector<uint8_t>；校验 magic / version / 各段 offset + count*size <= size / FNV-1a；失败记一行日志，本图不开挖。
+// 整个文件读进 std::vector<uint8_t>；校验 magic / version / 各段 offset + count*size <= size / FNV-1a（FileHash：除 0x10..0x18 外全部字节）；失败记一行日志，本图不开挖。
 bool  DestructLoad(const char* mapName, DestructMap& out);         // Mods/MAP/<mapName>.DESTRUCT
 bool  DestructNoDig(const DestructMap&, float x, float z);         // 挖掘矩形外（边界环）
 bool  DestructHardFootprint(const DestructMap&, float x, float z); // 任一 box 内：按硬度 3 挖

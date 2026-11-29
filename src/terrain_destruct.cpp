@@ -989,7 +989,8 @@ bool InstallArea() noexcept {
 }
 
 // The installed maps' dig data, one number: FNV-1a over every Mods\MAP\*.DESTRUCT's (upper-case name, header hash) in
-// name order (the hash covers the pieces, footprints, hardness and ground gaps: the underlay's too). 0: none installed.
+// name order (the hash covers the whole file but itself: the version, kind, flags, dig rectangle, pieces, footprints,
+// hardness and ground gaps, the underlay's too). 0: none installed.
 std::uint64_t ComputeFingerprint() noexcept {
     const std::wstring dir=GameDir()+L"\\Mods\\MAP\\";
     std::map<std::wstring,std::uint64_t> files;

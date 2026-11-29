@@ -3,7 +3,7 @@
 // installed FMB / DESTRUCT / collision, the same bytes on every member of a room) and of the dig events in their order,
 // so a room that applies the same events in the same order gets the same ground on every machine.
 //  - DESTRUCT (docs/destruct-format.md, tools/make_destruct_data.py): Parse checks magic / version / every section's
-//    bounds / the FNV-1a 64 of [0x60, end); NoDig: outside the dig rectangle (the boundary ring, nothing else);
+//    bounds / the FNV-1a 64 of every byte but the hash's own (FileHash); NoDig: outside the dig rectangle (the boundary ring, nothing else);
 //    HardFootprint: inside a building's footprint box (it digs as hardness 3); Hardness: 0..3 of a piece's layer (out
 //    of range: 3, the hardest); GroundGap: how far one instance of a piece's ground compound lies over the underlay
 //    field (+inf: unknown), the runtime hands an instance to the field only when it lies on it (kGapMost).
@@ -31,8 +31,9 @@ constexpr std::uint32_t kMaxVertices=65535;   // u16 indices: a leaf's vertex bu
 
 // ---------------------------------------------------------------------------------------------------- DESTRUCT
 constexpr char kMagic[4]={'D','S','T','R'};
-constexpr std::uint32_t kVersion=2;
+constexpr std::uint32_t kVersion=3;   // 3: the hash covers the whole file but itself (2: [0x60, end) alone)
 constexpr std::size_t kHeader=0x60;
+constexpr std::size_t kHashAt=0x10;   // u64, the FNV-1a 64 of [0, 0x10) then [0x18, end)
 struct Piece { std::uint32_t nameOff,firstLeaf,leafCount,hardFirst,hardCount,firstGap; float lo[3],hi[3]; };
 struct Instance { std::uint32_t piece,record; float pos[3],rot[3],wlo[3],whi[3]; std::uint32_t flags,zero; };
 struct Leaf { std::uint32_t chunk,verts; float lo[3],hi[3]; };
@@ -64,10 +65,14 @@ inline const char* LoadName(Load l) noexcept {
     return "?";
 }
 
-inline std::uint64_t Fnv1a64(const unsigned char* p,std::size_t n) noexcept {
-    std::uint64_t h=0xCBF29CE484222325ull;
+inline std::uint64_t Fnv1a64(const unsigned char* p,std::size_t n,std::uint64_t h=0xCBF29CE484222325ull) noexcept {
     for(std::size_t i=0;i<n;++i)h=(h^p[i])*0x100000001B3ull;
     return h;
+}
+// A DESTRUCT's hash: every byte of the file (header, dig rectangle, kind, flags, section table, payload) but the hash's
+// own 8 (n >= kHeader).
+inline std::uint64_t FileHash(const unsigned char* p,std::size_t n) noexcept {
+    return Fnv1a64(p+kHashAt+8,n-kHashAt-8,Fnv1a64(p,kHashAt));
 }
 
 template<class T>
@@ -88,7 +93,7 @@ inline Load Parse(const unsigned char* p,std::size_t n,Destruct& out) {
     std::uint32_t version=0;std::memcpy(&version,p+4,4);
     if(version!=kVersion)return Load::version;
     std::memcpy(&out.kind,p+8,4);
-    std::memcpy(&out.hash,p+0x10,8);
+    std::memcpy(&out.hash,p+kHashAt,8);
     std::memcpy(out.dig,p+0x18,16);
     if(!Section(p,n,0x28,out.pieces) || !Section(p,n,0x30,out.instances) || !Section(p,n,0x38,out.leaves) ||
        !Section(p,n,0x40,out.boxes) || !Section(p,n,0x48,out.hard) || !Section(p,n,0x50,out.strings) ||
@@ -107,7 +112,7 @@ inline Load Parse(const unsigned char* p,std::size_t n,Destruct& out) {
         }
     }
     for(const Instance& i:out.instances)if(i.piece>=out.pieces.size())return Load::range;
-    if(Fnv1a64(p+kHeader,n-kHeader)!=out.hash)return Load::hash;
+    if(FileHash(p,n)!=out.hash)return Load::hash;
     return Load::ok;
 }
 
