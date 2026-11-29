@@ -226,6 +226,14 @@ tag 布局里各成员的偏移：
 
 注意：quality 库在 world+0x930，条目可写。插件可以在世界创建后改某个预设的 requested / supported flags，也可以注册 FIRST_USER_ID（16）以上的自定义 quality，不必套现成预设。**[推断]**：入口偏移已经证实，修改后的效果没有实测。
 
+### 2.5 A4 补充（[证实]，src/body_quality_logic.h，tests/body_quality_test.cpp 对 EDF.dll 校验）
+- 条目 +0x24 是 contactCachingRelativeMovementThreshold，+0x28 / +0x2C 是 motionRangeBreachPolicy / motionWeldBreachPolicy（hknpMotionRangeBreachPolicy 反射 0x18A17E0：NONE 0、CLIP_SPHERE 1、CLIP_AABB 2、LINEAR_CAST 3、DEFLECTED_LINEAR_CAST 4、FULL_CAST 5），不是「迭代数 / 子步」。上文 2.1 的「ints」按此读。
+- 按 0xE13BA0 解出的 requested：DEBRIS 0x25C08、DEBRIS_TRIANGLE_WELDED 0x25E08、DYNAMIC 0x20C08、NEIGHBOR_WELDED 0x20C80、MOTION_WELDED 0x20902、TRIANGLE_WELDED 0x20E08、WELDED 0x20982 都带 0x20000（USE_DISCRETE_AABB_EXPANSION）且策略是 CLIP_SPHERE：这就是快速体穿地的原因。CRITICAL / GRENADE / PROJECTILE 是线性投射（3），VEHICLE / CHARACTER 偏转线性投射（4），FULL_CAST 全投射（5）。
+- 布娃娃部件质量字节 [part+0x40]+0xCC 的读点只有四处：0x6ED44A、0x6EDFC3、0x6EE9D7（`movzx r8d, byte`，紧接 call [vtbl+0x128]）和 0x6ED57E（`movzx edx, word`，紧接 call 0x6ED2D0，后者只用 dl）。插件把这四处换成查表（BodyQualityUpgrade）。
+- 0x2C5560（0x2C58C7 设 DEBRIS）建的是 ShellCase_RB（vtable 0x17A6B28，0x2C559D 的 lea），即抛壳的弹壳，不是子弹，不升级。
+- 写接口 slot 43 0xE4ED90 = 给 body+0x54 加 flags（`or`），slot 44 0xE4EC90 = 清 flags（`not`+`and`），参数同 slot 37（iface, id, flags, mode, 0），低 4 位被掩掉。
+- 0xE5CC20 是按 feature mask（0x101、0x201、0x2100、0x4200 …）注册碰撞分派函数，`bt ebx,0xd` 判的是这个 mask，不是 body flag 0x2000 的读点；0x2000 的读点仍未找到（BodyFlipBackface 只作实验开关，默认关）。
+
 ---
 
 ## 3. MAD 地图体怎么建、怎么拿 hknpWorld、插件能否加静态体
