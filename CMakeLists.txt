@@ -162,6 +162,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/tvguide.cpp)
 # The friendly NPC soldiers' own AI (src/npcai.cpp, decisions in src/npc_logic.h; docs/npc-ai-design.md).
 target_sources(EDF6VehicleCrew PRIVATE src/npcai.cpp src/npcpost.cpp src/npc_backpack.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/ground_navigation.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/npc_navmesh.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/mission_crew_support.cpp src/mission_crew_team.cpp src/mission_crew_radar.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/commander.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/support_soldier.cpp)
@@ -2190,6 +2191,10 @@ add_test(NAME game_launch COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/t
 add_executable(ground_navigation_test tests/ground_navigation_test.cpp)
 target_compile_options(ground_navigation_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME ground_navigation COMMAND ground_navigation_test)
+# The soldiers' walk along the stock navmesh: the router, the corners, the stall (src/npc_navmesh_logic.h).
+add_executable(npc_navmesh_logic_test tests/npc_navmesh_logic_test.cpp)
+target_compile_options(npc_navmesh_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME npc_navmesh_logic COMMAND npc_navmesh_logic_test)
 add_executable(payload_runtime_test EXCLUDE_FROM_ALL tests/payload_runtime_test.cpp)
 target_include_directories(payload_runtime_test PRIVATE src common)
 target_link_libraries(payload_runtime_test PRIVATE edf6common user32)
