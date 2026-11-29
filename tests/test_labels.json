@@ -4975,6 +4975,25 @@
    ],
    "scripts": []
   },
+  "map_import": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_map_import.py"
+   ]
+  },
   "map_marks_check": {
    "labels": [
     "plugin-native",
