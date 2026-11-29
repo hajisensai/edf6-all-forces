@@ -168,8 +168,10 @@ stress:100 插件栈里排前面的还有 ShotOk / ShotClearOf / Grid::Capsule�
       改后，新可选导出 `EDF6CoopPollExtensionBatch`（能力位 bit 3）：一次加锁取 64 条，发送者直接给 `api.peer` 下标；
       AF 一帧通常一次加锁（满 64 条才再取）。
     - net-8：改前，收包前、收包后各跑一遍全部通道 update。改后，收包前那遍只在房间（就绪 / epoch / 名册 / 本机身份）变了时跑，
-      平常每帧一遍。未做：怪物操控每条消息仍 Publish 一次、`EnemyControlNetworkFrame` 与 update 的 Tick 仍各一次（要把夹具里
-      「收包即可读状态」的断言改成按帧读，单独做）。
+      平常每帧一遍。怪物操控的两处（2026-11-29 补完，分支 `claude/1129-net-perf`）：收包不再每条 Publish，只记脏，
+      由这次收包循环末尾的通道 update 发布一次；协议的 Tick 每帧只由 `EnemyControlNetworkFrame` 跑一次，update 只在房间
+      （就绪 / epoch / 房主 / 名册 / 本机身份）变了时跑，Request / Input / Stop 不再各自 Tick（消息在 `Protocol::Receive`
+      里自己推进租约，不等 Tick）。夹具 `PollEnd()` 模拟收包循环末尾的 update，并断言收包后、PollEnd 前状态不变。
     - net-3：改前，每次 NetId 引用解析都完整遍历世界（0x5E0C80）。改后，同一逻辑帧内第一次遍历顺手建 NetId 索引表（开放寻址，
       带帧戳），之后命中直接用，并按 StillNetRef 同样的条件复核（仍在场、同一对象、NetId 未变、存活条件）；未命中仍遍历，
       所以本帧新建的对象照样找得到。

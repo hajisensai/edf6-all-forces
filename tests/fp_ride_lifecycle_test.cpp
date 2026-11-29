@@ -73,6 +73,7 @@ bool EnemyControlCamera(const unsigned char* human,const float*,const float*,flo
 }
 bool SazabiFirstPersonFrame(const void*,unsigned,float*) noexcept { return false; }
 bool InstallShotEntry() noexcept { return false; }   // heli.cpp: no shot entry hooked here
+bool InstallShotSend() noexcept { return false; }    // heli.cpp: no shot send redirected here
 float mapRayHit=-1.0f;int mapRays=0;   // heli.cpp MapRay: the aim's map hit along the view (metres, < 0 none)
 float MapRay(const float*,const float*,float*) noexcept { ++mapRays;return mapRayHit; }
 // heli.cpp's mouse-flown helicopter view (tested itself in heli_player_input_test): when it owns the seat it turns the
@@ -1055,6 +1056,11 @@ int main() {
         Current().aimOk=true;Current().aimCamDir[0]=0;Current().aimCamDir[1]=0;Current().aimCamDir[2]=1;Current().aimHitHave=false;
         camOk=true;mapRayHit=6.0f;mapRays=0;
         float before[12];std::memcpy(before,entry+edf::kMuzzleStride+kShotRows,sizeof(before));
+        FpShotAim unsent{};
+        check(!FirstPersonAimShot(weapon,3,false,&unsent) && !unsent.rows && mapRays==0 &&
+              std::memcmp(entry+edf::kMuzzleStride+kShotRows,before,sizeof(before))==0,
+              "without the send redirected (InstallShotSend) no round is turned: the remote machines would draw it native");
+        shotSendOk=true;
         FpShotAim aim{};
         const bool turned=FirstPersonAimShot(weapon,3,false,&aim);   // 3 % 2: the second entry, as 0x696FD0 picks it
         const float* f=reinterpret_cast<const float*>(entry+edf::kMuzzleStride+kShotRows+32);
@@ -1083,7 +1089,7 @@ int main() {
         check(!FirstPersonAimShot(weapon,1,false,&riding) && !riding.rows,"riding: the on-foot aim is not used");
         Put<unsigned char*>(human,kSets,nullptr);Put<std::uint64_t>(human,kSetCount,0);
         Put<unsigned char*>(weapon,edf::kMuzzles,nullptr);Put<std::uint64_t>(weapon,edf::kMuzzleCount,0);
-        camOk=false;mapRayHit=-1.0f;
+        camOk=false;shotSendOk=false;mapRayHit=-1.0f;
         for(auto& state:states)state=State{};
         selected=&states[0];
     }
