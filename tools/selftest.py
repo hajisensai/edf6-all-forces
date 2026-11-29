@@ -3995,7 +3995,9 @@ def heli_sight_after_aim_lines() -> None:
     "Read" means: by src/plugin.cpp (L"Key"), or by a configuration module plugin.cpp's LoadConfig hands the same ini
     to (INI_MODULES: src/support_config.cpp, LoadSupportConfig(iniPath)). A module's suffixed keys (Prefix_<suffix>, read
     as L"Prefix_%ls") count when the module reads that prefix and the suffix is one of its keys (tools/support_config.py
-    UNIT_KEYS for SupportAircraftCount_); every key a module reads is shipped in the ini, the suffixed ones as an example."""
+    UNIT_KEYS for SupportAircraftCount_); every key a module reads is shipped in the ini, the suffixed ones as an example.
+    Install-time keys count when tools/config_keys.py names the Python module that reads them (read='<path>.py') and
+    that module declares it (INI_KEY = '<Key>'): MapUnderlay (tools/make_map_underlay.py), MapTexturePool (pylib/maptexpool.py)."""
     crew = src('src/crew.cpp')
     hook = crew.split('void __fastcall InputHook(', 1)[1].split('\n}\n', 1)[0]
     lines, sight = registry_index('kVehicleSteps', 'AimLines'), registry_index('kVehicleSteps', 'HeliSightFrame')
@@ -4016,11 +4018,16 @@ def heli_sight_after_aim_lines() -> None:
     example = {'SupportAircraftCount_': r'\d', 'SupportPreset_': r'[a-z]', 'SupportVehicle_': r'[A-Z]',
                'SupportCrewColour_': r'[0-9A-FX]'}   # a count; a kind; a gun; a colour
 
+    import config_keys
+    install_time = {k.name: k.read for k in config_keys.KEYS if k.read.endswith('.py') and k.name != 'Edf41MaterialCompatibility'}
+
     def read(key: str) -> bool:
         if f'L"{key}"' in plugin or any(f'L"{key}"' in m for m in modules.values()):
             return True
         if key == 'Edf41MaterialCompatibility':
             return key.lower() in src('tools/installer.py').lower() and 'material_compat=' in src('tools/installer.py')
+        if key in install_time:   # read at install time by the Python module tools/config_keys.py names (read=...)
+            return bool(re.search(rf"^INI_KEY = '{key}'$", src(install_time[key]), re.M))
         for prefix, known in suffixes.items():
             if key.startswith(prefix) and key[len(prefix):] in known:
                 return any(f'L"{prefix}%ls"' in m for m in modules.values())

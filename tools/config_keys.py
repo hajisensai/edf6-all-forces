@@ -1737,7 +1737,7 @@ K('BigWorld', 'bigWorld', FLOAT, '0',
       '; 实验中：±10000 时停着的载具会穿过地面往下掉（2026-10-04 实测），怀疑是 Havok 的碰撞精度随边界变粗；',
       '; 试不同的值看停着的飞机还会不会掉，找能用的最大值。日志 BIGWORLD 行记下地图碰撞件和它们建出的碰撞体数。')),
 K('MapUnderlay', None, TEXT, '1',
-  read='tools/installer.py',
+  read='tools/make_map_underlay.py',
   ini=(
       '',
       '; ---- 地面托底（安装生成期） ----',
