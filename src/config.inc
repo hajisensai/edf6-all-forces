@@ -472,6 +472,7 @@
     float npcGrabRange=4.0f;        // ...m: one this near makes them roll (or back off)
     float npcCrowd=1.5f;            // ...the pressure (enemies near, nearer weigh more) they back off from
     float npcRollSec=2.5f;          // ...s between two rolls
+    bool npcNavmesh=true;           // the soldiers walk the stock navmesh through their own navigation agent; the grid router where it has no path (npc_navmesh.cpp)
     // Their own dashes (npcai.cpp Mobility, docs/npc-mobility-re.md):
     bool npcWingDash=true;          // ...a Wing Diver dashes (the stock dash): out of a crowd, to a far goal, to keep up
     float npcWingDashFar=25.0f;     // ...m: a fight's / order's walk with more than this left is dashed (keeping up: twice)
@@ -1036,6 +1037,7 @@
     n.npcGrabRange=ReadFloat(L"NpcGrabRange",n.npcGrabRange);
     n.npcCrowd=ReadFloat(L"NpcCrowd",n.npcCrowd);
     n.npcRollSec=ReadFloat(L"NpcRollSec",n.npcRollSec);
+    n.npcNavmesh=ReadBool(L"NpcNavmesh",n.npcNavmesh);
     n.npcWingDash=ReadBool(L"NpcWingDash",n.npcWingDash);
     n.npcWingDashFar=ReadFloat(L"NpcWingDashFar",n.npcWingDashFar);
     n.npcWingDashSec=ReadFloat(L"NpcWingDashSec",n.npcWingDashSec);

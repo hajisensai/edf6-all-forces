@@ -51,6 +51,7 @@
 #include "edf/host.h"
 #include "formation.h"
 #include "ground_navigation.h"
+#include "npc_navmesh.h"
 #include "pickup.h"
 #include "npc_logic.h"
 #include "npc_grid.h"
@@ -219,6 +220,7 @@ struct Soldier {
     float fallTo[3];         // the fall-back's point (re-picked every kFallMs)
     ULONGLONG fallAt;
     npc::navigation::State navigation;   // connected ground route, tied to this ObjRef lifetime
+    npc::navmesh::Track navmeshWalk;     // its walk on the stock navmesh (npc_navmesh.h), the grid route where that has none
     void* pickUnit;          // the box it goes for (the sweep: DropItemManager::Unit*), this frame's (pickFrame)
     float pickPos[3];
     int pickKind;
@@ -1270,6 +1272,36 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
     if(!soldier){Stand(h);return;}
     hull=RouteHull(hull);
     float waypoint[3],dir[3],from[3],goal[3];
+    const float floorEase=least>kEaseLeast ? (least<1.0f ? least : 1.0f) : kEaseLeast;
+    // The stock navmesh first (npc_navmesh.h, docs/npc-navmesh-re.md; testhub #61): the soldier's own navigation agent
+    // finds the way up the stairs, through the narrow doors, under the bridges and floor by floor, where the 2 m grid and
+    // its floor rays went wrong. The grid route below walks where the navmesh has no path (a roof, a vehicle's deck, no
+    // navmesh), a leg a vehicle's body blocks, a stalled walk, and every boarding.
+    if(pace>0.0f) {
+        navmesh::Step step{};
+        npc::navmesh::Track& walk=soldier->navmeshWalk;
+        const navmesh::Outcome walked=navmesh::Walk(h,walk,pos,to,stop,ms,hull,&RouteStart,step);
+        if(walked==navmesh::Outcome::stand){walk.usedLast=true;Stand(h);return;}
+        if(walked==navmesh::Outcome::walk) {
+            walk.usedLast=true;
+            std::memcpy(dir,step.dir,12);
+            bool jump=false;
+            navmesh::Slide(h,dir,&jump);   // the stock's wall slide / step jump, once a frame on this heading
+            const float ease=(std::min)(1.0f,(std::max)(floorEase,(step.left-stop)/kEaseMetres+kEaseLeast));
+            Move(h,dir,ease*(pace<1.0f ? pace : 1.0f));
+            if(jump)h[kJumpPress]=1;
+            soldier->moveFrame=GameFrame();
+            std::memcpy(soldier->moveGoal,to,12);std::memcpy(soldier->moveWay,step.way,12);std::memcpy(soldier->moveDir,dir,12);
+            soldier->moveStop=std::isfinite(stop) ? stop : 0.0f;
+            soldier->movePace=pace;
+            soldier->moveRun=npc::mobility::StraightRun(pos,step.corners,step.count,npc::mobility::kRunLook,
+                                                        npc::mobility::kRunSlack,soldier->moveRunDir);
+            if(!(soldier->moveRun>0.0f))std::memcpy(soldier->moveRunDir,dir,12);
+            return;
+        }
+        // Back to the grid route from a navmesh walk: searched afresh from here (its last path is from where it left it).
+        if(walk.usedLast){walk.usedLast=false;soldier->navigation.initialized=false;}
+    }
     npc::navigation::Result route;
     // Its turn first: one waiting behind the caller the route budget denied last frame walks on along the path it has,
     // checked a moment ago, without a query (ground_navigation.h Coast), else stands; without the two floor rays of its
@@ -1285,9 +1317,11 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
     if(route!=npc::navigation::Result::moving || !npc::HorizDir(pos,waypoint,dir)){Stand(h);return;}
     if(!(pace>0.0f)){Stand(h);return;}
     const float left=npc::navigation::FinalLeft(soldier->navigation,{pos[0],pos[1],pos[2]});
-    const float floorEase=least>kEaseLeast ? (least<1.0f ? least : 1.0f) : kEaseLeast;
     const float ease=left<0.0f ? 1.0f : (std::min)(1.0f,(std::max)(floorEase,(left-stop)/kEaseMetres+kEaseLeast));
+    bool jump=false;
+    navmesh::Slide(h,dir,&jump);   // the grid route on the stock's wall slide / step jump too, while the agent is the plugin's
     Move(h,dir,ease*(pace<1.0f ? pace : 1.0f));
+    if(jump)h[kJumpPress]=1;
     // The walk this frame, for its own dashes (Mobility): along the route, never straight at the goal. The route's next
     // waypoint is the next 2 m cell; the run (the path from it on, as far as it goes straight) is what a dash may follow.
     soldier->moveFrame=GameFrame();
@@ -3660,6 +3694,7 @@ bool InstallNpcAi() noexcept {
     InstallBargaControlKind();
     InstallBoxes();
     InstallMobility();
+    navmesh::Install();   // the soldiers' walk on the stock navmesh (npc_navmesh.cpp)
     workers::SetDumpWriter(MiniDumpWriter(),kDumpType);   // a Decide's fault: its minidump (worker_pool.h)
     int hooked=0;
     for(int i=0;i<kClasses;++i) {

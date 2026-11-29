@@ -1,0 +1,191 @@
+// The soldiers' walk along the stock navmesh (docs/npc-navmesh-re.md §5): the decisions the native glue
+// (src/npc_navmesh.cpp) takes each frame, pure so they are tested offline (tests/npc_navmesh_logic_test.cpp).
+// The corners are the agent's own (ai::Character +0x290 / +0x2A0, 16 bytes each: world x y z w); corner[0] is where the
+// path starts, the last where it ends (at the goal, or at the navmesh's edge when the goal is off it).
+#pragma once
+#include <cmath>
+#include <cstdint>
+
+namespace npc::navmesh {
+struct Corner { float x,y,z,w; };
+static_assert(sizeof(Corner)==16,"the agent's corner layout");
+
+constexpr int kMaxCorners=64;                 // corners read a frame (a longer path is followed as far as these go)
+constexpr float kRetargetLeast=0.5f;          // m the goal moves (horizontally) before the agent is given it again...
+constexpr float kRetargetShare=0.1f;          // ...or this share of the way to it, whichever is more (a far goal jitters)
+constexpr float kRetargetRise=1.0f;           // m up or down: another floor's goal is given at once
+constexpr float kReachFlat=1.5f;              // the path ends at the goal: within this horizontally...
+constexpr float kReachRise=2.0f;              // ...and this vertically (a storey is ~3 m: the path's end on another floor is not the goal)
+constexpr std::uint64_t kPendingMs=500;       // ms a new goal's path may take before no path is taken as none
+constexpr float kCornerPass=0.45f;            // m short of a corner the walk heads for the next one
+constexpr float kRiseWeight=2.0f;             // vertical distance's weight picking the path's segment (floors stay apart)
+constexpr float kSteerLeast=0.05f;            // m/s of the agent's steering (+0x150) taken as a heading
+constexpr float kSteerAgree=0.0f;             // the steering against the next corner (cosine under this): the corner's way
+constexpr std::uint64_t kClaimFrames=2;       // frames an agent stays the plugin's after the last walk on it
+constexpr float kHandoff=1.5f;                // m short of a partial path's end the grid router walks the rest
+constexpr float kStallGain=1.0f;              // m the walker must get from where it was...
+constexpr std::uint64_t kStallMs=6000;        // ...within this, or the navmesh route is taken as not walkable...
+constexpr std::uint64_t kGridMs=10000;        // ...and the grid router walks this goal this long
+constexpr std::uint64_t kVehicleGridMs=3000;  // ms the grid router walks a leg a vehicle's body blocks
+constexpr std::uint64_t kHullEveryMs=100;     // the next leg checked against the vehicles' bodies this often
+
+inline bool Finite3(const float* p) noexcept { return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]); }
+inline bool Finite(const Corner& c) noexcept { return std::isfinite(c.x) && std::isfinite(c.y) && std::isfinite(c.z); }
+inline float Flat(float ax,float az,float bx,float bz) noexcept { return std::sqrt((ax-bx)*(ax-bx)+(az-bz)*(az-bz)); }
+inline float Flat(const float* a,const Corner& b) noexcept { return Flat(a[0],a[2],b.x,b.z); }
+inline float Span(const Corner& a,const Corner& b) noexcept {
+    return std::sqrt((a.x-b.x)*(a.x-b.x)+(a.y-b.y)*(a.y-b.y)+(a.z-b.z)*(a.z-b.z));
+}
+
+// The corners as read: up to the first unusable one (not finite), at most kMaxCorners. A count the vector cannot have
+// (negative, over its capacity) is none.
+inline int Usable(const Corner* c,std::int64_t count,std::int64_t capacity) noexcept {
+    if(!c || count<=0 || capacity<count)return 0;
+    const int n=count<kMaxCorners ? static_cast<int>(count) : kMaxCorners;
+    for(int i=0;i<n;++i)if(!Finite(c[i]))return i;
+    return n;
+}
+
+// Whether `goal` is far enough from the one the agent has (`sent`) to be given again: a goal that moves a little every
+// frame (a player followed) would make the agent search again every frame (E65A0 sets the repath flag on any change).
+// `sent` is the goal as the caller asked for it (Track::asked), not as given (on its floor): a goal in the air (a flying
+// Wing Diver followed) is as far above its floor every frame, and would be given again every frame.
+inline bool GoalMoved(bool hasSent,const float* sent,const float* goal,const float* pos) noexcept {
+    if(!hasSent)return true;
+    const float moved=Flat(sent[0],sent[2],goal[0],goal[2]);
+    const float away=Flat(pos[0],pos[2],goal[0],goal[2]);
+    const float least=away*kRetargetShare>kRetargetLeast ? away*kRetargetShare : kRetargetLeast;
+    return moved>least || std::fabs(sent[1]-goal[1])>kRetargetRise;
+}
+
+inline bool Near(const Corner& c,const float* goal) noexcept {
+    return Flat(goal,c)<=kReachFlat && std::fabs(c.y-goal[1])<=kReachRise;
+}
+
+// What the agent's path is for the goal it was last given (`sent`, `since` ms ago):
+//  - reach: it ends at the goal;
+//  - pending: a new goal's path not found yet (the corners, if any, are the last goal's: still the way, it was near);
+//  - partial: it ends short of the goal, at the navmesh's edge (the goal is off the navmesh: a roof, a vehicle's deck);
+//  - none: no path at all, past kPendingMs (no navmesh there, the agent not stepped).
+enum class Path : std::uint8_t { pending, reach, partial, none };
+inline Path Classify(const Corner* c,int n,const float* sent,std::uint64_t since) noexcept {
+    if(n<2)return since<kPendingMs ? Path::pending : Path::none;
+    if(Near(c[n-1],sent))return Path::reach;
+    return since<kPendingMs ? Path::pending : Path::partial;
+}
+
+// The distance from `p` to the segment a-b, its vertical part weighted (kRiseWeight), squared.
+inline float SegmentDistance2(const float* p,const Corner& a,const Corner& b) noexcept {
+    const float dx=b.x-a.x,dy=(b.y-a.y)*kRiseWeight,dz=b.z-a.z;
+    const float px=p[0]-a.x,py=(p[1]-a.y)*kRiseWeight,pz=p[2]-a.z;
+    const float len2=dx*dx+dy*dy+dz*dz;
+    float t=len2>1e-6f ? (px*dx+py*dy+pz*dz)/len2 : 0.0f;
+    t=t<0.0f ? 0.0f : (t>1.0f ? 1.0f : t);
+    const float ex=px-dx*t,ey=py-dy*t,ez=pz-dz*t;
+    return ex*ex+ey*ey+ez*ez;
+}
+
+// The corner to head for: the far end of the segment nearest the walker (in 3D, so the stair's upper flight is not
+// taken for the lower one it stands over), on past any it is within kCornerPass of. n>=2; returns 1..n-1.
+inline int NextCorner(const Corner* c,int n,const float* pos) noexcept {
+    int best=0;
+    float bestD=SegmentDistance2(pos,c[0],c[1]);
+    for(int i=1;i+1<n;++i) {
+        const float d=SegmentDistance2(pos,c[i],c[i+1]);
+        if(d<bestD){bestD=d;best=i;}
+    }
+    int k=best+1;
+    while(k<n-1 && Flat(pos,c[k])<kCornerPass && std::fabs(pos[1]-c[k].y)<kReachRise)++k;
+    return k;
+}
+
+// m along the path from the walker to its end: to corner k, then the corners on.
+inline float PathLeft(const Corner* c,int n,const float* pos,int k) noexcept {
+    if(k<0 || k>=n)return 0.0f;
+    const Corner here{pos[0],pos[1],pos[2],0.0f};
+    float left=Span(here,c[k]);
+    for(int i=k;i+1<n;++i)left+=Span(c[i],c[i+1]);
+    return left;
+}
+
+// The heading (horizontal unit vector) the walker takes: the agent's steering (`steer`, +0x150, the navigator's way with
+// its local avoidance) unless it is still or against the way to the next corner, then that corner's way. False: none
+// (the walker is on its corner, no steering).
+inline bool Heading(const float* steer,const Corner* c,int n,int k,const float* pos,float* dir) noexcept {
+    float cx=0.0f,cz=0.0f;
+    bool corner=false;
+    if(c && k>0 && k<n) {
+        cx=c[k].x-pos[0];cz=c[k].z-pos[2];
+        const float len=std::sqrt(cx*cx+cz*cz);
+        if(len>1e-3f && std::isfinite(len)){cx/=len;cz/=len;corner=true;}
+    }
+    if(steer && std::isfinite(steer[0]) && std::isfinite(steer[2])) {
+        const float len=std::sqrt(steer[0]*steer[0]+steer[2]*steer[2]);
+        if(len>=kSteerLeast) {
+            const float sx=steer[0]/len,sz=steer[2]/len;
+            if(!corner || sx*cx+sz*cz>=kSteerAgree){dir[0]=sx;dir[1]=0.0f;dir[2]=sz;return true;}
+        }
+    }
+    if(!corner)return false;
+    dir[0]=cx;dir[1]=0.0f;dir[2]=cz;
+    return true;
+}
+
+// Whether the agent is the plugin's this frame: walked on within kClaimFrames (`claimed` the frame + 1; 0 never).
+inline bool ClaimFresh(std::uint64_t claimed,std::uint64_t now) noexcept {
+    if(!claimed)return false;
+    const std::uint64_t at=claimed-1;
+    return now>=at && now-at<=kClaimFrames;
+}
+
+// The walk's progress: where the walker was when this stretch began, and since when. By its own movement, not by the
+// path left: a player followed walks away as fast as the follower, the path left stays the same and the walk is fine.
+struct Progress { float at[3]; std::uint64_t since; };
+inline void Restart(Progress& p) noexcept { p.at[0]=p.at[1]=p.at[2]=0.0f;p.since=0; }
+// True once the walker has not got kStallGain away from where it was for kStallMs while walking the navmesh: something
+// the navmesh does not know of (a crowd, a wreck) holds it, and the wall slide (0x58F7E0) has not got it past.
+inline bool Stalled(Progress& p,const float* pos,std::uint64_t ms) noexcept {
+    const float moved=Flat(p.at[0],p.at[2],pos[0],pos[2]);
+    if(!p.since || ms<p.since || moved>=kStallGain || std::fabs(pos[1]-p.at[1])>=kStallGain) {
+        p.at[0]=pos[0];p.at[1]=pos[1];p.at[2]=pos[2];p.since=ms ? ms : 1;
+        return false;
+    }
+    return ms-p.since>=kStallMs;
+}
+
+// Which router walks this frame.
+enum class Router : std::uint8_t { navmesh, grid };
+// `path`: Classify's; `left`: m of the path left (PathLeft); `gridUntil` the ms the grid router has this goal until
+// (a stall, a vehicle); `ms` now.
+inline Router Choose(Path path,float left,std::uint64_t gridUntil,std::uint64_t ms) noexcept {
+    if(ms<gridUntil)return Router::grid;
+    switch(path) {
+    case Path::reach: case Path::pending: return Router::navmesh;
+    case Path::partial: return left>kHandoff ? Router::navmesh : Router::grid;
+    case Path::none: break;
+    }
+    return Router::grid;
+}
+
+// One soldier's navmesh walk (kept in its entry, value-initialised).
+struct Track {
+    float asked[3];           // the goal the caller asked for when the agent was last given one (GoalMoved)
+    float sent[3];            // ...as given to the agent: on its floor
+    bool hasSent;
+    std::uint64_t sentMs;     // when
+    const void* agent;        // the agent `sent` went to (another agent: given again)
+    Progress progress;
+    std::uint64_t gridUntil;  // ms: the grid router walks until then (Choose)
+    std::uint64_t hullAt;     // ms of the last vehicle check of the next leg
+    std::uint64_t logAt;      // ms of its last debug line
+    bool usedLast;            // the navmesh walked it last time: a switch to the grid starts its route afresh
+    Path path;
+};
+// A goal given to the agent. A stall's or a vehicle's grid spell runs out by its own time: a goal that moves (a player
+// followed) is given again every few metres, and would end it at once.
+inline void Retarget(Track& t,const void* agent,const float* asked,const float* goal,std::uint64_t ms) noexcept {
+    t.asked[0]=asked[0];t.asked[1]=asked[1];t.asked[2]=asked[2];
+    t.sent[0]=goal[0];t.sent[1]=goal[1];t.sent[2]=goal[2];
+    t.hasSent=true;t.sentMs=ms;t.agent=agent;
+}
+}  // namespace npc::navmesh
