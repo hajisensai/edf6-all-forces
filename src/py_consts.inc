@@ -21,7 +21,6 @@ inline constexpr float kEmcBlastRadius=300.0f;   // pylib/vcobjects.py EMC_BLAST
 inline constexpr int kUltBoltRounds=8;   // pylib/vcobjects.py ULT_BOLT_ROUNDS: a bolt's rounds
 inline constexpr float kUltBlastRadius=55.0f;   // pylib/vcobjects.py ULT_BLAST_RADIUS: a ring's blast
 inline constexpr float kUltSparkRadius=40.0f;   // pylib/vcobjects.py ULT_SPARK_RADIUS
-inline constexpr float kUltGatherReach=120.0f;   // pylib/vcobjects.py ULT_GATHER_REACH
 inline constexpr int kSalvoRounds=256;   // pylib/vcobjects.py SALVO_ROUNDS
 inline constexpr int kSalvoVolley=8;   // pylib/vcobjects.py SALVO_VOLLEY: rounds a volley
 inline constexpr int kSalvoVolleyGap=3;   // pylib/vcobjects.py SALVO_VOLLEY_GAP: frames between volleys

@@ -91,7 +91,9 @@ void Catalog(const char* crewIni,const char* turretIni) {
         // the map's command keys (src/map_keys.h): read only while the map is open, the ini's alone
         "MapAttackMoveKey","MapStopKey","MapReverseMoveKey","MapFireMissionKey","MapUnloadKey",
         "MapHoldFireKey","MapSprintKey","MapDecoyKey","MapAltitudeKey","MapBackKey","MapSubgroupKey",
-        "MapPing1Key","MapPing2Key","MapPing3Key","MapPing4Key"};
+        "MapPing1Key","MapPing2Key","MapPing3Key","MapPing4Key",
+        // the camcorder's keys (src/camcorder.cpp): the key config's pages are full, the ini's alone
+        "CameraKey","CameraFollowKey","CameraOffKey","CameraPipKey","CameraPhotoKey","CameraRecordKey"};
     for(const auto* ini:{&crew,&turret})
         for(const auto& [key,value]:*ini) {
             const auto ends=[&](const char* t){ const std::size_t n=std::strlen(t);return key.size()>=n && !key.compare(key.size()-n,n,t); };

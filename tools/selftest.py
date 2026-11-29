@@ -1421,7 +1421,7 @@ def supports_on_map_rows_are_placeholders() -> None:
                     vehicle_durability=lambda game_root, c: 1000.0, model_missing=lambda c: False,
                     record_room=lambda game_root: (cw.SAVE_WEAPONS, None)), \
             patched(pw, build=lambda game_root, stock: ({}, {p.id: 'Unavailable: test' for p in pw.PORTS})), \
-            patched(zw, build_sgo=lambda w, template: f'sgo {w.id}'.encode(),
+            patched(zw, build_sgo=lambda w, template, sub=None: f'sgo {w.id}'.encode(),
                     text_row=lambda template, w, lang: dsgo.Node([w.id, 'zw', dsgo.Node([])])):
         def check_rows(ids: list[str], at: dict[str, int]) -> None:
             for c in calls.CALLS:
@@ -2030,7 +2030,7 @@ def emc_copies_agree() -> None:
     bay, plan, emc = src('src/jet_bay.cpp'), src('src/emc_plan.h'), src('src/emc.cpp')
     files = re.findall(r'\{L"app:/object/(edf6vc_emc_[a-z_]+\.sgo)",L"(EDF6VC_EMC_[A-Z_]+\.SGO)"', bay)
     assert [f for _, f in files] == list(vc.EMC_FILES) and all(s == f.lower() for s, f in files), files
-    assert re.search(r'enum class EmcRound \{ beam, sight, breakCharge, blast, szMega, szCharge, szFunnel, proteusShield,\s+ultSight, ultBolt, ultSpark, ultBeam, ultCore, ultBlast,\s+ultGather, barrage, barrageBurst, barrageMissile,\s+andryushaBlast, andryushaFire \};',
+    assert re.search(r'enum class EmcRound \{ beam, sight, breakCharge, blast, szMega, szCharge, szFunnel, proteusShield,\s+ultBolt, ultSpark, ultBlast, barrage, barrageBurst, barrageMissile,\s+andryushaBlast, andryushaFire \};',
                      src('src/bay_rounds.h')), 'src/bay_rounds.h EmcRound'
     # after the EMC's, the Sazabi's beams (src/sazabi_arms.inc), in EmcRound's order: the files tools/make_sazabi.py writes
     sz_files = re.findall(r'\{L"app:/object/(edf6vc_sz_[a-z_]+\.sgo)",L"(EDF6VC_SZ_[A-Z_]+\.SGO)"', bay)
@@ -2101,9 +2101,9 @@ def ultimate_copies_agree() -> None:
     radii = re.search(r'kModelRadius\[kModelCount\]=\{([^}]*)\}', plan)
     assert radii and [float(x.strip().rstrip('f')) for x in radii.group(1).split(',')] ==         [magic_circle.LAYERS[k].radius for k in magic_circle.LAYERS], radii
     assert srcscan.has(src('src/jet_spawn.cpp'), 'PreloadUltimate(mgr);')
-    # a ring's blast, a spark's, the gather's reach, a bolt's rounds: vcobjects' through src/py_consts.inc
+    # a ring's blast, a spark's, a bolt's rounds: vcobjects' through src/py_consts.inc
     for name, const in (('kRingBlast', 'kUltBlastRadius'), ('kSparkRadius', 'kUltSparkRadius'),
-                        ('kGatherReach', 'kUltGatherReach'), ('kBoltFrames', 'kUltBoltRounds')):
+                        ('kBoltFrames', 'kUltBoltRounds')):
         assert srcscan.takes(plan, name, f'pyconst::{const}'), name
     ults = [c for c in calls.CALLS if c.brings == 'ultimate']
     assert ults and all(cw.template_of(c) == cw.ULTIMATE_TEMPLATE and c.mark >= 1 and float(c.mark).is_integer()
@@ -2113,7 +2113,7 @@ def ultimate_copies_agree() -> None:
     assert srcscan.has(airstrike, 'UltimateStart(caller,target,k.damage,seed)') and 'SatFireHook' not in airstrike
     assert srcscan.has(strike, 'WarnUltimate(s.at,')
     assert ticks('UltimateTick') and resets('ResetUltimate')
-    assert srcscan.has(strike, 'EmcRound::ultBeam') and 'kSkyBackSec' in strike
+    assert srcscan.has(strike, 'EmcRound::ultBlast') and 'kSkyBackSec' in strike
     inst = src('tools/installer.py')
     assert "('ultimate', tr(" in inst and 'make_ultimate.install(game, ult)' in inst and 'make_ultimate.remove' in inst
     assert "'ultimate'" in src('pylib/buildcache.py')
@@ -7107,7 +7107,7 @@ def map_wired() -> None:
     assert sorted(readers) == sorted(['heli.cpp', 'highcam.cpp', 'payload.cpp', 'playerjet.cpp', 'seatswitch.cpp', 'turretcam.cpp',
                                       'map.cpp', 'mapcmd.cpp', 'proteus.cpp', 'npcai.cpp', 'drill.cpp', 'sazabi.cpp', 'dreadnought.cpp', 'sightzoom.cpp',
                                       'debug_spawn.cpp', 'firstperson.cpp', 'room_ui.cpp', 'vehicle_look.cpp', 'thermal.cpp', 'enemy_control.cpp',
-                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp']), f'a new key reader: make it give way to the map ({readers})'
+                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp']), f'a new key reader: make it give way to the map ({readers})'
     assert 'InFront() && !MapHoldsKeys()' in src('src/worldmap.cpp'), "the world map select's keys give way to the map"
     assert 'if(!InFront() || MapHoldsKeys()){in.ntyped=0;return in;}' in src('src/armory.cpp'), "整备's keys give way to the map"
     assert 'InFront() && !MapHoldsKeys()' in src('src/debug_spawn.cpp'), 'the debug spawn keys give way to the map'
@@ -7336,10 +7336,11 @@ def stock_guidance_wired() -> None:
     human_frame = m.split('bool __fastcall MapHumanFrame(', 1)[1].split('// --- The camera ---', 1)[0]
     tv_hold = 'const bool tv=TvFrame(human,open && game.open,TvRead(human));'
     enemy_hold = 'const bool enemy=EnemyControlSuppressHuman(human);'
-    merged_hold = 'return tv || open || enemy;'
-    assert tv_hold in human_frame and enemy_hold in human_frame and merged_hold in human_frame, 'one hold shim runs TV and possession each frame'
-    assert human_frame.index(tv_hold) < human_frame.index(enemy_hold) < human_frame.index(merged_hold), 'hold queries must execute before OR, without short-circuiting either lifecycle'
-    assert human_frame.count('TvFrame(') == 1 and human_frame.count('EnemyControlSuppressHuman(') == 1
+    cam_hold = 'const bool camcorder=CamcorderFrame(human,open && game.open,CamRead(human));'
+    merged_hold = 'return tv || open || enemy || camcorder;'
+    assert tv_hold in human_frame and cam_hold in human_frame and enemy_hold in human_frame and merged_hold in human_frame, 'one hold shim runs TV, the camcorder and possession each frame'
+    assert human_frame.index(tv_hold) < human_frame.index(cam_hold) < human_frame.index(enemy_hold) < human_frame.index(merged_hold), 'hold queries must execute before OR, without short-circuiting any lifecycle'
+    assert human_frame.count('TvFrame(') == 1 and human_frame.count('CamcorderFrame(') == 1 and human_frame.count('EnemyControlSuppressHuman(') == 1
     assert srcscan.has(m, 'TvView(&tvHuman,tvEye,tvLook)'), 'the TV through the map camera hook'
     assert 'kCamStep' not in src('src/tvguide.cpp'), 'one camera hook: the map\'s'
     assert srcscan.has(m, 'holds.load(std::memory_order_relaxed) || TvHoldsKeys()')
@@ -7829,7 +7830,7 @@ def soft_edge_wired() -> None:
     sortie = src('src/jet_sortie.cpp')
     for alt in ('kMissilePassAlt',):
         assert f'mark+sortie::{alt}' not in sortie and f'mark+mapcmd::JetOver(sortie::{alt},j.high)' in sortie, alt
-    assert 'mark+mapcmd::JetOver(sortie::StrafeHeight(run,preferred),j.high)' in sortie
+    assert 'mark+mapcmd::JetOver(sortie::StrafeHeight(run,preferred,floorOver),j.high)' in sortie
     assert '#include "../src/airbound.h"' in src('tools/airbound_check.cpp')
     plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
     for key, default in (('AirSoftEdge', '600'), ('AirSoftTurns', '1'), ('AirSoftCeil', '150'), ('HeliSoftEdge', '150')):

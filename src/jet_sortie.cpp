@@ -13,6 +13,7 @@
 // Every pass that finds nothing to strike gives up after kSearchMs, or once past the mark on its line.
 #include "jet_internal.h"
 #include "sortie_plan.h"
+#include "flight_plan.h"
 #include "plugin_log.h"
 
 namespace crew {
@@ -51,7 +52,7 @@ void CountMissile(Jet& j) noexcept {
 const char* const kPassNames[]={"none","gun run","missile pass","gunship lap","heli strafe","heli circle"};
 // The strafe's nose on `aim`: the guns and rockets fire along the nose, which rides the angle of attack above the path,
 // so the path is aimed under the line to it by the nose's offset (as jet_combat.cpp GunToward); no steeper than
-// kNoseDown, and up off it below `floorY`.
+// kNoseDown, and up off it below `floorY` (its planned floor less flight_plan.h kFloorDip).
 void StrafeNose(const Jet& j,const float* pos,const float* nose,const float* aim,float floorY,float* want) noexcept {
     Toward(pos,aim,want);
     float path[3]={j.m.vel[0],j.m.vel[1],j.m.vel[2]};
@@ -63,6 +64,49 @@ void StrafeNose(const Jet& j,const float* pos,const float* nose,const float* aim
     if(want[1]<kNoseDown)want[1]=kNoseDown;
     if(pos[1]<floorY && want[1]<0.15f)want[1]=0.15f;
     Normalize(want);
+}
+// m over the mark of the highest ground or building on its lane (the band it strafes and bombs, kLaneHalfGun either side
+// of its line, from its line's start to a pull-out's run past its end): rays straight down every kProfileStep m, once.
+constexpr float kProfileStep=40.0f,kProfilePast=250.0f,kProfileFrom=900.0f,kProfileTo=400.0f;
+constexpr int kProfileMost=96;
+float LaneTop(const sortie::Line& l,float half) noexcept {
+    const float mark=l.at[1],length=2.0f*half+kProfilePast;
+    int steps=static_cast<int>(length/kProfileStep)+1;
+    if(steps>kProfileMost)steps=kProfileMost;
+    const float step=length/static_cast<float>(steps>1 ? steps-1 : 1);
+    float top=-1e9f;
+    for(int i=0;i<steps;++i) {
+        const float along=-half+step*static_cast<float>(i);
+        for(int k=-1;k<=1;++k) {
+            const float across=spread::kLaneHalfGun*static_cast<float>(k);
+            const float x=l.at[0]+l.dir[0]*along+l.side[0]*across,z=l.at[2]+l.dir[2]*along+l.side[2]*across;
+            const float from[3]={x,mark+kProfileFrom,z},to[3]={x,mark-kProfileTo,z};
+            float hit[3];
+            if(MapRay(from,to,hit)>=0.0f && hit[1]-mark>top)top=hit[1]-mark;
+        }
+    }
+    return top>-1e8f ? top : 0.0f;
+}
+// Its run planned once, on its first frame on it (flight_plan.h; the user, 2026-11-30: 「没机炮的轰炸其实可以不用俯冲投弹」,
+// 「俯冲投弹的距离不够啊…投弹没完成就往天上避让了」): level over the lane with bombs only, else a dive whose floor keeps
+// it over its lane's ground and buildings, its bombs' blast and its pull-out's drop, the whole line down; every other
+// lane a layer up (its formation never level with its neighbours). The aircraft are the owner's and flown only there
+// (jet_spawn.cpp ActivateSupportAircraft): every other machine sees the game's replication of them, no message.
+void PlanRun(Jet& j,const Kind& kind,const Arms& arms,float run,float preferred,float least) noexcept {
+    Sortie& s=j.sortie;
+    s.planned=true;
+    const float top=LaneTop(s.line,s.runHalf);
+    const float mass=j.burden.mass>1.0f ? j.burden.mass : 1.0f;
+    s.level=flightplan::LevelRun(arms.hasGun,arms.hasRocket);
+    s.layer=flightplan::Layer(s.place);
+    s.levelOver=flightplan::LevelOver(top);
+    const bool bombs=arms.bombs>0;
+    const float base=flightplan::DiveBase(top,bombs);
+    const float lead=flightplan::DiveLead(base,mapcmd::JetOver(sortie::StrafeHeight(run,preferred,base),j.high),run,least);
+    s.floorOver=flightplan::DiveFloor(top,bombs,kind.attack,kind.maxG/mass,lead);
+    Log("JET v=%p sortie: run planned %s, its lane's top %.0f m over the mark, %s %.0f m, layer +%.0f m",j.Vehicle(),
+        s.level ? "level (bombs only)" : "a dive",top,s.level ? "flown at" : "its floor",s.level ? s.levelOver : s.floorOver,
+        s.layer);
 }
 // The marked strafe (a gun run along its lane, src/strike_path.h; the user, 2026-11-26: 「需要绕一或n圈才能进入航线，应该
 // 直接进入航线才对」, 2026-11-29: 「那个入场轰炸又绕圈去了」). In from its entry (support_entry.h AirRoute: on the line
@@ -81,7 +125,10 @@ void MarkedRun(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const f
     const float settle=kind.attack*sortie::kStrafeSettleS,run=half+settle*0.5f;   // the line and its settling, halved
     const float least=kind.gunClose*2.6f,reach=GunReach(kind,arms);
     const float preferred=std::fmax(least,reach*0.9f);
-    const float inHeight=mark+mapcmd::JetOver(sortie::StrafeHeight(run,preferred),j.high);   // its lead from the height it is at
+    if(!s.planned)PlanRun(j,kind,arms,run,preferred,least);
+    const float floorOver=s.floorOver+s.layer,levelY=mark+s.levelOver+s.layer;
+    const float inHeight=s.level ? levelY :
+                         mark+mapcmd::JetOver(sortie::StrafeHeight(run,preferred,floorOver),j.high)+s.layer;
     // The field's turn: its hardest (maxG over its stores' mass), the S onto the lane it can fly.
     const float mass=j.burden.mass>1.0f ? j.burden.mass : 1.0f,hard=kind.maxG/mass;
     const float sharp=airbound::TurnRadius(kind.attack,std::sqrt(hard*hard>1.0f ? hard*hard-1.0f : 0.25f));
@@ -95,8 +142,11 @@ void MarkedRun(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const f
             Level(pos,nose,inHeight,want);
             return;
         }
-        const float over=std::fmax(pos[1]-mark,sortie::kStrafeFloor*1.1f);
-        s.strafeLead=sortie::StrafeLead(run,over,least,sortie::kStrafeLeadMost);   // the lead from the height it is at
+        if(s.level)s.strafeLead=flightplan::LevelThrow(s.levelOver+s.layer,kind.attack,sortie::kStrafeLeadMost);
+        else {
+            const float over=std::fmax(pos[1]-mark,floorOver*1.1f);
+            s.strafeLead=sortie::StrafeLead(run,over,least,sortie::kStrafeLeadMost,floorOver);   // the lead from its height
+        }
     }
     const strike::Leg was=s.leg;
     s.leg=strike::NextLeg(s.leg,along,half,settle,s.strafeLead,kind.gunClose*1.5f);
@@ -118,8 +168,15 @@ void MarkedRun(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const f
     // line's start (settling) the nose on it, no fire.
     const float point=std::fmin(along+s.strafeLead,half);
     for(int i=0;i<3;++i)s.shotPoint[i]=l.at[i]+l.dir[i]*point;
-    StrafeNose(j,pos,nose,s.shotPoint,mark+sortie::kStrafeFloor*0.6f,want);
-    s.strafing=true;*gunsOk=strike::OnBand(along,s.strafeLead,half,cross,angle);
+    s.locked=true;
+    if(s.level) {   // level over its lane, its bombs let go along it (SortieFire), nothing aimed along the nose
+        Run(j,pos,levelY,600.0f,want);
+        *missileOk=j.t.target && !j.t.flyer && arms.missiles>0 && MissileReach(kind,arms)>0.0f;
+        return;
+    }
+    s.strafing=true;
+    StrafeNose(j,pos,nose,s.shotPoint,mark+floorOver-flightplan::kFloorDip,want);
+    *gunsOk=strike::OnBand(along,s.strafeLead,half,cross,angle);
     *missileOk=j.t.target && !j.t.flyer && arms.missiles>0 && MissileReach(kind,arms)>0.0f;
 }
 }  // namespace
@@ -171,7 +228,7 @@ bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const
     const float along=sortie::Along(s.line,pos);
     const float mark=s.line.at[1];
     const bool ground=j.t.target && !j.t.flyer;
-    s.strafing=false;
+    s.strafing=false;s.locked=false;
     switch(s.pass) {
     case SortiePass::gunRun:
         // Every gun run is planned on a line (support_dispatch.cpp Plan: a click its least line along the way in), so its
@@ -204,12 +261,16 @@ bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const
     }
     case SortiePass::gunshipLap: {
         // Its own circle and shells (Circle, GunshipFire); counted only once on its circle round the mark.
+        // Its deadline is its progress, not the lap's length (the Arsenal Bird's 600 m orbit at 25 m/s is some 150 s
+        // round, the gunship's far less): kSearchMs*3 from the call to come onto its circle, then kSearchMs to sweep
+        // each kLapProgress more of it (sortie_plan.h LapStalled).
         const float off[3]={pos[0]-s.line.at[0],0.0f,pos[2]-s.line.at[2]};
-        if(Len(off)<1500.0f)sortie::LapStep(s.lap,s.line.at,pos);
+        if(Len(off)<1500.0f)sortie::LapStep(s.lap,s.line.at,pos,ms);
         const bool flown=sortie::LapDone(s.lap);
-        if(!flown && ms-s.begun<=3*sortie::kSearchMs)return false;
+        const bool stalled=sortie::LapStalled(s.lap,s.begun,ms);
+        if(!flown && !stalled)return false;
         // Away from this frame: the kind's own circle (Circle) would set its mode back to patrol (jet.cpp Guide).
-        Done(j,flown ? "sortie: its lap flown" : "sortie: its lap took too long",ms);
+        Done(j,flown ? "sortie: its lap flown" : s.lap.set ? "sortie: its lap stalled" : "sortie: never came onto its lap",ms);
         std::memcpy(want,nose,12);*speed=kind.attack;
         return true;
     }

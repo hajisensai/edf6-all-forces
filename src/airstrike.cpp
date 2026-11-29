@@ -33,6 +33,7 @@
 //    it is. Only the thrower's game: in an online game the others see the stock patroller (their copy's owner is no
 //    local player). Kills are the drone's (an NPC friend's), as a flown support's jets' are.
 // Without the plugin the thrown drones are plain Patrollers, the vehicle requests the stock requests of their vehicles.
+#include "flight_plan.h"
 #include "objref.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
@@ -629,7 +630,9 @@ support::Refusal AirRouteFor(const SupportAircraft& spec,const float* target,con
         if(d<1)return false;
         support::Route lead{{from[0],from[1],from[2]},{dx/d,0.0f,dz/d}};
         for(int i=0;i<spec.count;++i) {
-            float at[3];support::AirFormationSlot(lead,i,spacing,at);
+            float at[3];   // as support_dispatch.cpp Plan makes them
+            if(spec.heli<0 && runHalf>0.0f)flightplan::EntrySlot(lead,i,spec.count,spread::kLaneGun,at);
+            else support::AirFormationSlot(lead,i,spacing,at);
             if(std::fabs(at[0])>reach.half || std::fabs(at[2])>reach.half)return false;
             float ground;
             if(EntryHeight(at[0],at[2],target[1],ground) && ground+altitude*0.5f>at[1])return false;   // over its own ground too

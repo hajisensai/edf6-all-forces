@@ -16,7 +16,8 @@ is the generator's last step, so what is written has the target only:
     other sources' carry too, OWN_MODELS, has its models renamed to its own stem first, and every SGO that draws from
     it names them so);
   * members in folder-table order, TEXTURE -> MODEL -> HD-TEXTURE (mdb.insert_member: the load-order contract);
-  * every SGO in the output that drew from a source draws from the target (its model and LOD table as they were).
+  * every SGO in the output that drew from a source draws from the target (its model and LOD table as they were),
+    the battle's model and a unified file's menu model alike (menu_animation_model: the room / HQ preview's).
 
 Only sources one generator builds together are merged (one ledger owner, pylib/ledger.py, one build cache group): the
 jets' four (tools/make_jets.py), the C-130's two (tools/make_c130.py) and the Dreadnought's three secondary-turret
@@ -190,24 +191,38 @@ def _object_path(file: str) -> str:
     return f'app:/object/{file.lower()}'
 
 
+def _file(path: str) -> str:
+    """An archive path (app:/object/x.mrab) as a file name under OBJECT (X.MRAB)."""
+    return path.split('/')[-1].upper()
+
+
+def _refs(doc) -> list[tuple[str, str, list[str]]]:  # noqa: ANN001 - model_lod._Sgo
+    """Every model reference an SGO makes: (key, archive path, [model, its LOD table's models]): the battle's
+    animation_model[0] and a unified file's menu_animation_model[0] (pylib/menu_model.py; the room / HQ preview's)."""
+    out = []
+    ref = doc.model()
+    if ref is not None:
+        out.append(('animation_model', ref[0], [ref[1], *(n for n, _d in doc.table() or [])]))
+    menu = doc.menu_model()
+    if menu is not None:
+        out.append(('menu_animation_model', menu[0], [menu[1]]))
+    return out
+
+
 def redirect(data: bytes, moved: dict[str, str]) -> bytes:
-    """An SGO's bytes with its animation_model archive (one of `moved`'s keys: file names under OBJECT) its target's,
-    its model and LOD table rows as that target names them (model_name); anything else as it was. Unchanged bytes when
-    it draws from none of them."""
+    """An SGO's bytes with each model reference (animation_model[0], menu_animation_model[0]) whose archive is one of
+    `moved`'s keys (file names under OBJECT) drawn from its target, its model and LOD table rows as that target names
+    them (model_name); anything else as it was. Unchanged bytes when it draws from none of them. The menu's reference is
+    a copy of the battle's (pylib/menu_model.py vehicle_menu_keys) made before the merge: left on the source, the
+    preview loads an archive that is not installed, gets no model and crashes (EDF.dll 0x1100303, 整备 -> 载具)."""
     import model_lod
     if data[:4] not in (b'DSGO', b'SGO\0'):
         return data
     doc = model_lod._Sgo(data)
-    ref = doc.model()
-    if ref is None:
+    if not any(_file(path) in moved for _k, path, _m in _refs(doc)):
         return data
-    file = ref[0].split('/')[-1].upper()
-    if file not in moved:
-        return data
-    out = doc.with_archive(_object_path(moved[file]))
-    if file not in OWN_MODELS:
-        return out
-    return doc.with_models(lambda name: model_name(file, name))
+    return doc.with_moved(lambda path: _object_path(moved[_file(path)]) if _file(path) in moved else None,
+                          lambda path, name: model_name(_file(path), name))
 
 
 def apply(files: dict[str, bytes], target: str) -> dict[str, bytes]:
@@ -281,18 +296,15 @@ def problems(files: dict[str, bytes]) -> list[str]:
         data = files[rel]
         if not rel.upper().endswith('.SGO') or data[:4] not in (b'DSGO', b'SGO\0'):
             continue
-        ref = model_lod._Sgo(data).model()
-        if ref is None:
-            continue
-        file = ref[0].split('/')[-1].upper()
-        if file in SHARED_IN and f'OBJECT/{SHARED_IN[file]}' in up:
-            bad.append(f'{rel}: draws from {file}, merged into {SHARED_IN[file]}')
-        if file in SHARED and f'OBJECT/{file}' in up:
-            members = {f.name.lower() for f in rab_read(files[up[f'OBJECT/{file}']]).files if f.folder == MODEL}
-            table = model_lod._Sgo(data).table() or []
-            lost = [n for n in [ref[1], *(n for n, _d in table)] if n.lower() not in members]
-            if lost:
-                bad.append(f'{rel}: {file} has no {lost}')
+        for key, path, models in _refs(model_lod._Sgo(data)):
+            file = _file(path)
+            if file in SHARED_IN and f'OBJECT/{SHARED_IN[file]}' in up:
+                bad.append(f'{rel}: {key} draws from {file}, merged into {SHARED_IN[file]}')
+            if file in SHARED and f'OBJECT/{file}' in up:
+                members = {f.name.lower() for f in rab_read(files[up[f'OBJECT/{file}']]).files if f.folder == MODEL}
+                lost = [n for n in models if n.lower() not in members]
+                if lost:
+                    bad.append(f'{rel}: {key}: {file} has no {lost}')
     return bad
 
 

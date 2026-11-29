@@ -2,14 +2,15 @@
 // here): its timeline in frames, the seeded random stream every machine replays it from, and what each frame of it fires
 // (docs/plan-2026-10-19-ultimate.md; the user, 2026-10-19: 「特效拉满 昏天暗地」「不怕性能问题，误伤也没关系」).
 //   charge  the sky darkens; the magic circles open one by one and the rune column (ultimate_runes.h: Small Magic's
-//           "Explosion" look, the maintainer 2026-11-28) stacks up from the ground a layer at a time; aim beams from the sky
-//           circles fall onto the edge of the area and close in on its centre
+//           "Explosion" look, the maintainer 2026-11-28) stacks up from the ground a layer at a time
 //   storm   lightning bolts from the lowest sky circle all over the area, a burst where each lands, the column still
-//           stacking; at its end the gather: the bolts stop, every circle draws in and sends its light to the top circle's
+//           stacking; at its end the gather: the bolts stop, every circle draws in, a gold light grows at the top circle's
 //           centre, the column draws together; its last kSlam frames the slam: the column and the sky circles come
 //           crashing down onto the centre
-//   cannon  the impact: the main beam (a pillar of light where the column fell) on the centre, a flash, a shock wave; rings
-//           of blasts run out from it to the edge, the last with the great shock wave; a crater left glowing
+//   cannon  the impact: a flash, a shock wave; rings of blasts burst out from the centre to the edge, fast at first and
+//           slowing (BurstOut), the last with the great shock wave; a crater left glowing
+// No lasers (a player, 2026-11-30: 「天罚的激光取消吧」): the charge's aim beams, the gather's pulses, the main beam and its
+// pillar are gone, their rounds and their damage with them.
 //   after   fires and smoke over the area, the crater cooling; the sky comes back
 // Every ray starts on a circle (the user, 2026-10-20: 「射线出发点应该在法阵上吧」); the gather is their 「最后一发时法阵增加
 // 一个向中间蓄力的细节」, the shock waves 「最后的爆炸加个冲击波」.
@@ -23,13 +24,14 @@ namespace ultimate {
 constexpr float kPi=3.14159265358979f;
 constexpr int kFps=60;
 // Frames from the call (the stock countdown already over: the hook is the satellite's fire state).
-// Slow on purpose (the user, 2026-10-20, after a 25 s first cut: 「来的太快了，应该慢一点，不然没那种宏状感」): 36 s in all.
+// Slow on purpose (the user, 2026-10-20, after a 25 s first cut: 「来的太快了，应该慢一点，不然没那种宏状感」): 32 s in all
+// (36 s while the main beam held the cannon 8 s; the burst now runs out in 1.5 s, its waves after it).
 // The after is short (a player, 2026-10-31: 「爆炸光效持续过久 使用后几乎需要一段时间……才会恢复」; before, 10 s with the
 // sky coming back over the last 8 of them): the circles close, the sky is back 4 s after the cannon, and it is over.
 constexpr int kChargeEnd=12*kFps;            // 0 .. 720: charge
 constexpr int kStormEnd=kChargeEnd+10*kFps;  // .. 1320: storm (its last kGather frames the gather)
-constexpr int kCannonEnd=kStormEnd+8*kFps;   // .. 1800: cannon
-constexpr int kAfterEnd=kCannonEnd+6*kFps;   // .. 2160: after; the show is over (was 10 s)
+constexpr int kCannonEnd=kStormEnd+4*kFps;   // .. 1560: cannon
+constexpr int kAfterEnd=kCannonEnd+6*kFps;   // .. 1920: after; the show is over (was 10 s)
 constexpr int kSkyBackAt=kCannonEnd+1*kFps;  // the sky starts coming back a second into the after (was 2 s)
 constexpr float kSkyBackSec=3.0f;            // and is back 4 s into it, ~5 s after the last ring (was 8 s: 10 s into it)
 constexpr float kSkyDarkSec=8.0f;            // the charge's fade into the dark sky
@@ -37,15 +39,11 @@ constexpr int kGather=150;                   // the storm's last 2.5 s: the circ
 constexpr int kGatherAt=kStormEnd-kGather;
 constexpr int kBoltCalm=40;                  // frames the bolts take to die out once the gather begins
 constexpr int kSlam=24;                      // the gather's last 0.4 s: the column and the sky circles come crashing down
-constexpr int kSlamAt=kStormEnd-kSlam;       // (it lands on the cannon's first frame, the main beam's and the first ring's)
+constexpr int kSlamAt=kStormEnd-kSlam;       // (it lands on the cannon's first frame, the first ring's)
 
 constexpr float kRadius=220.0f;           // m: the area the strike clears
-constexpr int kAims=9;                    // the aim beams: three from each sky circle
-constexpr float kAimSizeFrom=0.8f,kAimSizeTo=7.0f;
-constexpr float kAimRim=0.83f;            // of a sky circle's radius: its rune band, where an aim beam leaves it
-constexpr int kAimStagger=25;             // frames between a circle's three aim beams
 // The bolts: from the lowest sky circle (their landing scaled in by kBoltFrom, a little off plumb), kBoltsPerSec on average,
-// more as the storm goes on. They break out from the centre the aim beams closed in on: the disc they land in grows from
+// more as the storm goes on. They break out from the centre: the disc they land in grows from
 // kBoltCore of the area to all of it over the storm's first kBoltSpread frames (the user, 2026-10-20, of bolts all over the
 // area the moment the aims had met on the centre: 「射线会往中间蓄力，但是又突然开始散射，感觉稍微有点怪」).
 constexpr float kBoltFrom=0.5f,kBoltLean=15.0f;
@@ -54,18 +52,30 @@ static_assert(kChargeEnd+kBoltSpread<kGatherAt,"the bolts cover the area before 
 constexpr float kBoltCore=0.08f;
 constexpr float kBoltsPerSec=150.0f;
 constexpr int kBoltFrames=pyconst::kUltBoltRounds;   // a bolt's rounds (the SGO's: pylib/vcobjects.py ULT_BOLT_ROUNDS)
-// The main beam: from the top sky circle's centre straight down, growing to full size in kBeamGrow frames (and thinning
-// away as long).
-constexpr int kBeamGrow=120;
-constexpr float kBeamSize=48.0f,kCoreSize=18.0f;
-// The rings: kRings, one every kRingGap frames once the beam is full (kBeamGrow into the cannon), the first on the centre;
-// each blast kRingBlast m. A slow wave out to the edge.
+// The burst's run out (the rings, the shock waves): the share of its reach on `u` of its time, an ease out at kOutStart
+// times its mean speed at first and kOutEnd at the end (a player, 2026-11-30: 「爆炸第一阶段往外扩散的太慢了，感觉不够劲」;
+// before, the rings went at one steady ~46 m/s from 2 s after the impact). BurstOutTime its inverse.
+constexpr float kOutStart=1.6f,kOutEnd=0.4f;
+static_assert(kOutStart+kOutEnd==2.0f && kOutStart>kOutEnd && kOutEnd>0.0f,"an ease out over the whole reach");
+inline float BurstOut(float u) noexcept {
+    u=u<0.0f ? 0.0f : u>1.0f ? 1.0f : u;
+    return u*(kOutStart-0.5f*(kOutStart-kOutEnd)*u);
+}
+inline float BurstOutTime(float r) noexcept {
+    r=r<0.0f ? 0.0f : r>1.0f ? 1.0f : r;
+    constexpr float b=0.5f*(kOutStart-kOutEnd);
+    const float d=kOutStart*kOutStart-4.0f*b*r;
+    const float u=(kOutStart-std::sqrt(d>0.0f ? d : 0.0f))/(2.0f*b);
+    return u<1.0f ? u : 1.0f;
+}
+// The rings: kRings evenly out to the edge, each going off as the burst's front (BurstOut over kRingSpread frames from the
+// impact) reaches it: the first, the one blast on the centre, on the impact; each blast kRingBlast m.
 constexpr int kRings=12;
-constexpr int kRingGap=26;
+constexpr int kRingSpread=90;            // frames from the impact to the last ring (~235 m/s at first, ~60 at the edge)
 constexpr float kRingBlast=pyconst::kUltBlastRadius;
-constexpr int kLastRing=kStormEnd+kBeamGrow+(kRings-1)*kRingGap;   // the show frame the last ring goes off
+constexpr int kLastRing=kStormEnd+kRingSpread;   // the show frame the last ring goes off
 static_assert(kChargeEnd<kGatherAt && kGatherAt<kStormEnd && kStormEnd<kCannonEnd && kCannonEnd<kAfterEnd,"phases in order");
-static_assert(kStormEnd+kBeamGrow+kRings*kRingGap<=kCannonEnd,"every ring goes off in the cannon phase");
+static_assert(kLastRing<kCannonEnd,"every ring goes off in the cannon phase");
 
 enum class Phase : unsigned char { charge, storm, cannon, after, over };
 inline Phase PhaseAt(int frame) noexcept {
@@ -121,14 +131,14 @@ constexpr int kCircleCount=static_cast<int>(sizeof(kCircles)/sizeof(kCircles[0])
 constexpr int kGroundCircles=3;                   // the first three
 constexpr float kPlaneOver=1.5f,kPlaneMost=60.0f;
 constexpr float kPlaneReach=1.12f;                // of a circle's size: the most it opens out to (EaseOutBack, the release)
-constexpr int kSkyLow=3,kSkyTop=5;                // the bolts' circle, the main beam's
+constexpr int kSkyLow=3,kSkyTop=5;                // the bolts' circle, the top one (the gather's light)
 constexpr int kCircleOpen=100;                    // frames to open out
 constexpr int kCircleRise=180;                    // frames a sky circle takes to rise
 constexpr int kCircleCloseAt=kCannonEnd+2*kFps;   // the first starts closing; each next kCircleStagger later
 constexpr int kCircleStagger=15;
 constexpr int kCircleClose=120;                   // frames to close away
 constexpr float kSqueeze=0.18f;                   // the gather draws every circle in by this much of its size
-constexpr int kRelease=36;                        // frames the circles take to spring back out when the beam fires
+constexpr int kRelease=36;                        // frames the circles take to spring back out on the impact
 static_assert(kCircleCloseAt+(kCircleCount-1)*kCircleStagger+kCircleClose<=kAfterEnd,"every circle is gone before the end");
 static_assert(kCircles[kSkyLow].appear+kCircleRise<kChargeEnd,"the bolts' circle is up before the storm");
 static_assert(!kCircles[kGroundCircles-1].sky && kCircles[kGroundCircles].sky && kSkyLow==kGroundCircles,"the ground's circles first");
@@ -154,7 +164,7 @@ inline float EaseOutBack(float t) noexcept {
     return 1.0f+(c+1.0f)*u*u*u+c*u*u;
 }
 // The gather's squeeze of every circle on show frame `frame`: drawn in through the gather, sprung back out (a little past
-// its size) as the beam fires, 1 otherwise.
+// its size) on the impact, 1 otherwise.
 inline float Squeeze(int frame) noexcept {
     if(frame>=kGatherAt && frame<kStormEnd)return 1.0f-kSqueeze*Smooth(static_cast<float>(frame-kGatherAt)/kGather);
     if(frame>=kStormEnd && frame<kStormEnd+kRelease) {
@@ -193,35 +203,6 @@ inline CirclePose CircleAt(int i,int frame) noexcept {
     }
     return p;
 }
-// The point at `rim` of circle `i`'s radius and `angle` on its own turn, on frame `frame`: x, z offsets from the centre and
-// its lift (over the ground plane for a ground circle, over the centre for a sky one): out = {x, lift, z}.
-inline void CirclePoint(int i,int frame,float rim,float angle,float* out) noexcept {
-    const CirclePose p=CircleAt(i,frame);
-    const float r=kModelRadius[static_cast<int>(kCircles[i].model)]*p.scale*rim,a=angle+p.angle;
-    out[0]=r*std::cos(a);out[1]=p.lift;out[2]=r*std::sin(a);
-}
-
-// Aim beam `i` on charge frame `frame`: whether it is out yet, where it leaves its sky circle (CirclePoint's {x, lift, z})
-// and where it aims (x, z offset), and its size. Each leaves its circle once that has opened; the aims go in from the edge to
-// the centre on an ease-out curve, turning as they go.
-struct Aim { bool shown; float from[3],at[2],size; };
-inline int AimStart(int i) noexcept { return kCircles[kSkyLow+i%3].appear+kCircleOpen+(i/3)*kAimStagger; }
-inline Aim AimAt(int i,int frame) noexcept {
-    Aim a{};
-    const int start=AimStart(i);
-    if(frame<start || frame>=kChargeEnd)return a;
-    a.shown=true;
-    const float t=static_cast<float>(frame-start)/(kChargeEnd-start);
-    const float base=2.0f*kPi*static_cast<float>(i)/kAims;
-    CirclePoint(kSkyLow+i%3,frame,kAimRim,base,a.from);
-    const float in=1.0f-(1.0f-t)*(1.0f-t);             // ease out: quick at first, settling on the centre
-    const float turn=base+1.2f*t;
-    const float r=kRadius*(1.0f-in);
-    a.at[0]=r*std::cos(turn);a.at[1]=r*std::sin(turn);
-    a.size=kAimSizeFrom+(kAimSizeTo-kAimSizeFrom)*t*t;
-    return a;
-}
-static_assert(kCircles[kSkyTop].appear+kCircleOpen+2*kAimStagger<kChargeEnd,"every aim beam is out in the charge");
 
 // Bolts landing on storm frame `frame` (0 = the storm's first): how many (at most kMaxBoltsAFrame), each one's landing
 // offset and where it leaves the lowest sky circle (x, z offset: its landing scaled in by kBoltFrom, off by its lean).
@@ -251,29 +232,6 @@ inline int BoltsAt(std::uint64_t seed,int frame,Bolt* out) noexcept {
     return n;
 }
 
-// The gather's rays (show frames kGatherAt..kSlamAt: the slam takes the circles down): kGatherEach from the rim of each circle but the top one, pulses of
-// light running from the rim to the top circle's centre (where the main beam starts). A pulse is a short laser (kGatherReach
-// m: pylib/vcobjects.py ULT_GATHER's speed x life) fired each frame from a point sliding along the ray, from the rim to
-// kGatherReach short of the centre (it ends on the centre, never past it), over kGatherPulse frames, again and again.
-constexpr int kGatherEach=4;
-constexpr int kGatherRays=(kCircleCount-1)*kGatherEach;   // kSkyTop is the last circle: none from it
-constexpr float kGatherRim=0.95f,kGatherReach=pyconst::kUltGatherReach;
-constexpr int kGatherPulse=40;
-static_assert(kSkyTop==kCircleCount-1,"the gather's rays come from every circle before the top one");
-struct GatherRay { bool shown; int circle; float angle,slide,size; };   // slide: 0 at the rim .. 1 at the farthest start
-inline GatherRay GatherAt(int k,int frame) noexcept {
-    GatherRay g{};
-    if(k<0 || k>=kGatherRays || frame<kGatherAt || frame>=kSlamAt)return g;
-    g.shown=true;
-    g.circle=k/kGatherEach;
-    g.angle=2.0f*kPi*static_cast<float>(k%kGatherEach)/kGatherEach+0.6f*static_cast<float>(g.circle);
-    const float t=static_cast<float>(frame-kGatherAt)/kGather;
-    const float u=static_cast<float>(frame-kGatherAt)/kGatherPulse+0.37f*static_cast<float>(k);
-    g.slide=u-std::floor(u);
-    g.size=0.6f+3.4f*t*t;
-    return g;
-}
-
 // Ring `k` (0 .. kRings-1): its radius, how many blasts round it and the angle of the first. The blasts spaced about a
 // blast's size apart, so each ring is a closed wall of fire; the first ring is the one blast on the centre.
 struct Ring { float radius; int count; float phase; };
@@ -286,49 +244,41 @@ inline Ring RingOf(int k,std::uint64_t seed) noexcept {
     r.phase=2.0f*kPi*g.Unit();
     return r;
 }
+// The cannon frame (0 = the impact) ring `k` goes off on: when the burst's front reaches its radius.
+inline int RingFrame(int k) noexcept {
+    const float t=static_cast<float>(kRingSpread)*BurstOutTime(static_cast<float>(k)/(kRings-1));
+    return static_cast<int>(std::lround(t));
+}
 // The ring that goes off on cannon frame `frame` (0 = the cannon's first), or -1.
 inline int RingAt(int frame) noexcept {
-    frame-=kBeamGrow;
-    if(frame<0 || frame%kRingGap)return -1;
-    const int k=frame/kRingGap;
-    return k<kRings ? k : -1;
-}
-
-// The main beam's size on cannon frame `frame`: grows over kBeamGrow frames, thins away over the last kBeamGrow.
-inline float BeamScale(int frame) noexcept {
-    const int len=kCannonEnd-kStormEnd;
-    if(frame<0 || frame>=len)return 0.0f;
-    const float up=frame<kBeamGrow ? static_cast<float>(frame+1)/kBeamGrow : 1.0f;
-    const int left=len-frame;
-    const float down=left<kBeamGrow ? static_cast<float>(left)/kBeamGrow : 1.0f;
-    return up<down ? up : down;
+    if(frame<0 || frame>kRingSpread)return -1;
+    for(int k=0;k<kRings;++k)if(RingFrame(k)==frame)return k;
+    return -1;
 }
 
 // The shock waves (the user, 2026-10-20: 「最后的爆炸加个冲击波之类的感觉」): flat rings of light (the SHOCK model) running out
-// from the centre at `speed` m/s from show frame `at` until `reach` m, on the ground or at a sky circle's height (`lift` over
-// the plane / the centre; a `sky` one bursts nothing). The great one goes with the last ring of blasts, the others with the
-// impact.
-struct WaveSpec { int at; float speed,reach,lift; bool sky; float spin; };
+// from the centre from show frame `at` out to `reach` m over `frames` frames as the burst runs out (BurstOut: fast, then
+// slowing), on the ground or at a sky circle's height (`lift` over the plane / the centre; a `sky` one bursts nothing). The
+// great one goes with the last ring of blasts, the others with the impact.
+struct WaveSpec { int at,frames; float reach,lift; bool sky; float spin; };
 constexpr WaveSpec kWaves[]={
-    {kStormEnd+6,300.0f,1.6f*kRadius,3.0f,false,0.5f},         // the column lands
-    {kStormEnd,420.0f,2.2f*kRadius,40.0f,true,-0.8f},          // the air blast over the impact (was the top circle's)
-    {kLastRing,380.0f,3.0f*kRadius,3.0f,false,0.35f},          // the last ring: the final blast's
-    {kLastRing+18,300.0f,2.2f*kRadius,3.0f,false,-0.5f},       // and its echo
+    {kStormEnd+6,60,1.6f*kRadius,3.0f,false,0.5f},          // the column lands
+    {kStormEnd,60,2.2f*kRadius,40.0f,true,-0.8f},           // the air blast over the impact (was the top circle's)
+    {kLastRing,100,3.0f*kRadius,3.0f,false,0.35f},          // the last ring: the final blast's
+    {kLastRing+18,90,2.2f*kRadius,3.0f,false,-0.5f},        // and its echo
 };
 constexpr int kWaveCount=static_cast<int>(sizeof(kWaves)/sizeof(kWaves[0]));
 constexpr int kGreatWave=2;
 constexpr float kWaveFrom=12.0f;   // m: a wave's radius on its first frame
 struct WavePose { bool shown; float radius,scale,angle; };
-inline int WaveFrames(int w) noexcept {
-    return static_cast<int>(std::ceil((kWaves[w].reach-kWaveFrom)/kWaves[w].speed*static_cast<float>(kFps)));
-}
+inline int WaveFrames(int w) noexcept { return kWaves[w].frames; }
 inline WavePose WaveAt(int w,int frame) noexcept {
     WavePose p{};
     const WaveSpec& s=kWaves[w];
     if(frame<s.at || frame>=s.at+WaveFrames(w))return p;
     p.shown=true;
     const float t=static_cast<float>(frame-s.at)/kFps;
-    p.radius=kWaveFrom+s.speed*t;
+    p.radius=kWaveFrom+(s.reach-kWaveFrom)*BurstOut(static_cast<float>(frame-s.at)/static_cast<float>(s.frames));
     p.scale=p.radius/kModelRadius[static_cast<int>(CircleModel::shock)];
     p.angle=s.spin*t;
     return p;
@@ -346,7 +296,7 @@ inline WavePose WaveAt(int w,int frame) noexcept {
 enum class BurstKind : unsigned char { spark, blast, wave };   // a bolt's landing, a ring's blast, a shock wave's front
 struct Burst { float at[2]; BurstKind kind; float radius,share; bool great; };   // great: the great shock wave's
 constexpr float kSparkRadius=pyconst::kUltSparkRadius;   // m: the spark SGO's blast (ULT_SPARK_RADIUS); a wave's bursts are sparks too
-constexpr float kBoltShare=0.25f,kSparkShare=0.25f,kBlastShare=1.0f,kBeamShare=0.03f,kCoreShare=0.03f;
+constexpr float kBoltShare=0.25f,kSparkShare=0.25f,kBlastShare=1.0f;
 constexpr float kWaveShare=0.05f;              // a wave front's burst (未调: a front crosses a point in a few of them)
 constexpr int kWaveEvery=5,kWaveBursts=16;
 constexpr float kWaveBurstReach=1.6f*kRadius;  // m: how far out a ground wave's front bursts (its disc runs on, light only)
@@ -411,21 +361,19 @@ constexpr float kFireSize=1.5f;
 constexpr int kFireSmokeEvery=3;            // of those fires, every third smokes
 constexpr float kFireSmoke=2.0f;
 // The lights (StencilLight, alive `frames` frames from the frame it is made): the bolts' one every kBoltLightEvery frames
-// (on the frame's first bolt), the charge's, the gather's and the main beam's flashes.
+// (on the frame's first bolt), the charge's and the gather's flashes.
 constexpr int kBoltLightEvery=2,kBoltLightFrames=8;
 constexpr float kBoltLightRadius=80.0f;     // was 110 m, one for every bolt
 constexpr int kChargeLightEvery=30,kChargeLightFrames=30;   // the charge's crimson (was 40 frames: two at once)
 constexpr float kChargeLightRadius=0.8f*kRadius;
 constexpr int kGatherLightEvery=10,kGatherLightFrames=10;   // the gather's gold, growing (was one every 8 frames, 10 long)
 constexpr float kGatherLightFrom=40.0f,kGatherLightGrow=160.0f;
-constexpr int kBeamLightEvery=12,kBeamLightFrames=12;       // the main beam's violet (was one every 10 frames, 14 long)
-constexpr float kBeamLightRadius=kRadius;
 constexpr int kMaxLooksAFrame=40;           // the list's room: a ring's blasts (at most 23), the great wave's dust (8), a light
 
 enum class LookKind : unsigned char { explosion, smoke, blaze, light };
-// Where: the ground under the offset (`at`), the centre (on the ground), the top sky circle's centre (the main beam's start).
-enum class LookPlace : unsigned char { ground, centre, beamTop };
-enum class LightTint : unsigned char { none, crimson, bolt, violet, gold };   // a light's colour (src/ultimate.cpp)
+// Where: the ground under the offset (`at`), the centre (on the ground), the top sky circle's centre (the gather's light).
+enum class LookPlace : unsigned char { ground, centre, skyTop };
+enum class LightTint : unsigned char { none, crimson, bolt, gold };   // a light's colour (src/ultimate.cpp)
 // `size`: an effect's size or a light's radius (m); `frames`: a light's life; `burst`: the index in BurstsAt's list of the
 // same frame whose look it is (drawn only where that burst's round is: nothing seen without its damage), -1 none.
 struct Look { LookKind kind; LookPlace place; float at[2]; float size; int frames; LightTint tint; int burst; };
@@ -477,12 +425,10 @@ inline int LooksAt(std::uint64_t seed,int frame,const Burst* bursts,int count,Lo
             light(LookPlace::ground,bolt[0].at[0],bolt[0].at[1],kBoltLightRadius,kBoltLightFrames,LightTint::bolt);
         const int g=frame-kGatherAt;
         if(g>=0 && g%kGatherLightEvery==0)
-            light(LookPlace::beamTop,0,0,kGatherLightFrom+kGatherLightGrow*static_cast<float>(g)/kGather,kGatherLightFrames,LightTint::gold);
+            light(LookPlace::skyTop,0,0,kGatherLightFrom+kGatherLightGrow*static_cast<float>(g)/kGather,kGatherLightFrames,LightTint::gold);
         break;
     }
-    case Phase::cannon:
-        if((frame-kStormEnd)%kBeamLightEvery==0)light(LookPlace::centre,0,0,kBeamLightRadius,kBeamLightFrames,LightTint::violet);
-        break;
+    case Phase::cannon: break;
     case Phase::after: {
         const int f=frame-kCannonEnd;
         float at[2];

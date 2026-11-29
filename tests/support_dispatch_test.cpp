@@ -534,9 +534,10 @@ int main() {
     airJet=static_cast<int>(JetRole::multirole);
     check(SupportCallTab(0)==SupportTab::sortie && SupportCallIcon(0)==SupportIcon::jet,
           "a missile pass is an aircraft in the one sortie tab (no separate air tab)");
-    airSortie=0;airJet=static_cast<int>(JetRole::arsenalCarrier);
-    check(SupportCallTab(0)==SupportTab::sortie && SupportCallIcon(0)==SupportIcon::carrier,
-          "the Arsenal Bird's drone mode is a carrier (its M101s off its belly)");
+    airSortie=static_cast<int>(SortiePass::gunshipLap);airJet=static_cast<int>(JetRole::arsenalCarrier);
+    check(SupportCallTab(0)==SupportTab::sortie && SupportCallIcon(0)==SupportIcon::carrier &&
+          SupportCallVariant(0)==SupportVariant::sortie,
+          "the Arsenal Bird's sortie is a carrier (its M101s off its belly), one lap and away (2026-11-30)");
     airSortie=0;airJet=static_cast<int>(JetRole::interceptor);
     check(SupportCallTab(0)==SupportTab::sortie,"an aircraft that stays (guard / follow) is in the sortie tab too");
     airSortie=0;airJet=-1;airHeli=static_cast<int>(HeliBody::eros506);

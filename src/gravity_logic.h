@@ -163,4 +163,43 @@ inline int RadialSlot(const float* dist,int n,int most,float d) noexcept {
     for(int i=0;i<n;++i)if(worst<0 || dist[i]>dist[worst])worst=i;
     return worst>=0 && d<dist[worst] ? worst : -1;
 }
+
+// One radial's velocity for a thing `rel` off its centre moving at `vel` (gravity.h Radial: `speed` m/s along the line from
+// the centre at the centre, `radius` its reach), into `out`; false (and `out` zero) when nothing that heavy is moved.
+//  - A push (speed > 0) adds speed*(1 - d/radius) outward to what it has (a fling: it flies on, its own motion kept).
+//  - A pull (speed < 0) sets the velocity: inward at |speed| times kPullEdgeShare at the edge rising to all of it at the
+//    centre, capped by HoldCap(kg) and by what closes the distance in kPullSettleS (it slows into the centre and stays
+//    there, never overshooting between pulses), plus what it had across the line, at most kPullSwirl of the inflow (a
+//    swirl). Its old speed along the line is dropped: an additive pull fed every pulse, never taken away, built up past
+//    the centre and flung things out of the reach before the burst (the feedback 2026-11-30 「黑洞吸人的时候好像会把怪
+//    丢出去，没爆炸的时候」); a blast's knock in the core is taken back by the next pulse the same way.
+constexpr float kPullEdgeShare=0.3f;   // of a pull's speed at its edge (a thing caught there is drawn in, not stopped)
+constexpr float kPullSettleS=0.25f;    // s: a pull never asks more than the distance over this (> a pulse's gap: no overshoot)
+constexpr float kPullSwirl=0.4f;       // a pulled thing's sideways motion kept, at most this share of its inflow
+inline bool RadialVelocity(const float* rel,const float* vel,float radius,float speed,float kg,float* out) noexcept {
+    out[0]=out[1]=out[2]=0.0f;
+    const float cap=HoldCap(kg);
+    if(!(cap>0.0f) || !(radius>0.0f) || !std::isfinite(speed))return false;
+    const float len=Len(rel);
+    const float u=Clamp(len/radius,0.0f,1.0f);
+    if(speed>=0.0f) {
+        float d[3]={0.0f,1.0f,0.0f};
+        if(len>=1e-3f)for(int k=0;k<3;++k)d[k]=rel[k]/len;
+        for(int k=0;k<3;++k)out[k]=vel[k]+d[k]*speed*(1.0f-u);
+        return std::isfinite(out[0]+out[1]+out[2]);
+    }
+    if(len<1e-3f)return true;   // at the centre: held there
+    float n[3];
+    for(int k=0;k<3;++k)n[k]=-rel[k]/len;
+    float in=-speed*(kPullEdgeShare+(1.0f-kPullEdgeShare)*(1.0f-u));
+    in=in<cap ? in : cap;
+    in=in<len/kPullSettleS ? in : len/kPullSettleS;
+    const float along=vel[0]*n[0]+vel[1]*n[1]+vel[2]*n[2];
+    float side[3];
+    for(int k=0;k<3;++k)side[k]=vel[k]-along*n[k];
+    const float s=Len(side),most=kPullSwirl*in;
+    const float f=s>most ? most/s : 1.0f;
+    for(int k=0;k<3;++k)out[k]=n[k]*in+side[k]*f;
+    return std::isfinite(out[0]+out[1]+out[2]);
+}
 }  // namespace gravmath

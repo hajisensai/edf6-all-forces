@@ -58,6 +58,15 @@ def vehicle(arc: str, mdb: str, lods: list[str]) -> bytes:
                                              'app:/object/v506_heli.cas']})
 
 
+
+def unified(arc: str, mdb: str, lods: list[str], menu_arc: str | None = None) -> bytes:
+    """vehicle() as a unified model file (pylib/menu_model.py vehicle_menu_keys): the menu's model reference a copy of
+    the battle's [archive, model] (`menu_arc` another archive), as pylib/vcobjects.py jet_sgo writes it before the merge."""
+    _, m = sgo.read(vehicle(arc, mdb, lods))
+    m['menu_animation_model'] = [[f'app:/object/{(menu_arc or arc).lower()}', mdb],
+                                 'app:/menuobject/edf6vc_menu_v506_heli.cas', 'app:/object/v506_heli.mab']
+    return sgo.write(2, m)
+
 A = archive({'body.dds': b'BODY', 'a_paint.dds': b'PAINT-A', 'glass.dds': b'GLASS'},
             {'a.mdb': model('body.dds', 'a_paint.dds', 'glass.dds'), 'a_lod1.mdb': model('body.dds', 'a_paint.dds')})
 # body under another name, its own paint, glass of other content under the same name
@@ -96,14 +105,26 @@ def applying() -> dict[str, bytes]:
     files = {'OBJECT/EDF6VC_A.MRAB': A, 'OBJECT/EDF6VC_B.MRAB': B,
              'OBJECT/EDF6VC_A.SGO': vehicle('EDF6VC_A.MRAB', 'a.mdb', ['a_lod1.mdb']),
              'OBJECT/EDF6VC_B.SGO': vehicle('EDF6VC_B.MRAB', 'b.mdb', ['b_lod1.mdb']),
-             'OBJECT/OTHER.SGO': vehicle('V506_HELI.MRAB', 'v506_heli.mdb', [])}
+             'OBJECT/OTHER.SGO': vehicle('V506_HELI.MRAB', 'v506_heli.mdb', []),
+             'OBJECT/EDF6VC_A_MENU.SGO': unified('EDF6VC_A.MRAB', 'a.mdb', ['a_lod1.mdb'])}
     out = texshare.apply(files, 'EDF6VC_AB.MRAB')
-    expect(sorted(out) == ['OBJECT/EDF6VC_A.SGO', 'OBJECT/EDF6VC_AB.MRAB', 'OBJECT/EDF6VC_B.SGO', 'OBJECT/OTHER.SGO'],
+    expect(sorted(out) == ['OBJECT/EDF6VC_A.SGO', 'OBJECT/EDF6VC_AB.MRAB', 'OBJECT/EDF6VC_A_MENU.SGO', 'OBJECT/EDF6VC_B.SGO',
+                           'OBJECT/OTHER.SGO'],
            f'the sources replaced by the target: {sorted(out)}')
     b = sgo.read(out['OBJECT/EDF6VC_B.SGO'])[1]['animation_model'][0]
     expect(b[0] == 'app:/object/edf6vc_ab.mrab' and b[1] == 'b.mdb' and b[2][0][0] == 'b_lod1.mdb',
            f'an SGO redirected, its model and LOD table kept: {b}')
     expect(out['OBJECT/OTHER.SGO'] == files['OBJECT/OTHER.SGO'], 'an SGO on another archive untouched')
+    # the 整备 -> 载具 crash: the jets' unified files kept menu_animation_model on the merged-away archive
+    # (EDF6VC_JET / EDF6VC_INTERCEPTOR.MRAB), the preview loaded no model and EDF.dll faulted at 0x1100303
+    u = sgo.read(out['OBJECT/EDF6VC_A_MENU.SGO'])[1]
+    expect(u['animation_model'][0][0] == 'app:/object/edf6vc_ab.mrab' and u['menu_animation_model'][0] == ['app:/object/edf6vc_ab.mrab', 'a.mdb']
+           and u['menu_animation_model'][1:] == ['app:/menuobject/edf6vc_menu_v506_heli.cas', 'app:/object/v506_heli.mab'],
+           f"a unified SGO's menu model redirected with its battle model, the menu CAS / MAB kept: {u['menu_animation_model']}")
+    menu_only = texshare.redirect(unified('V506_HELI.MRAB', 'a.mdb', [], menu_arc='EDF6VC_A.MRAB'), {'EDF6VC_A.MRAB': 'EDF6VC_AB.MRAB'})
+    m = sgo.read(menu_only)[1]
+    expect(m['animation_model'][0][0] == 'app:/object/v506_heli.mrab' and m['menu_animation_model'][0][0] == 'app:/object/edf6vc_ab.mrab',
+           'a menu model on a source redirected though the battle model is on another archive')
     expect(texshare.names(['OBJECT/EDF6VC_A.MRAB', 'OBJECT/X.SGO', 'OBJECT/EDF6VC_B.MRAB']) == ['OBJECT/EDF6VC_AB.MRAB', 'OBJECT/X.SGO'],
            'names: the sources one target')
     bad = dict(out)
@@ -111,6 +132,13 @@ def applying() -> dict[str, bytes]:
     bad['OBJECT/WRONG.SGO'] = vehicle('EDF6VC_AB.MRAB', 'zz.mdb', [])
     got = texshare.problems(bad)
     expect(len(got) == 2 and 'STALE' in got[0] and 'WRONG' in got[1], f'problems: a stale and a wrong SGO: {got}')
+    menu_bad = dict(out)
+    menu_bad['OBJECT/MENU_STALE.SGO'] = unified('EDF6VC_AB.MRAB', 'a.mdb', [], menu_arc='EDF6VC_A.MRAB')
+    menu_bad['OBJECT/MENU_WRONG.SGO'] = unified('V506_HELI.MRAB', 'zz.mdb', [], menu_arc='EDF6VC_AB.MRAB')
+    got = texshare.problems(menu_bad)
+    expect(len(got) == 2 and 'MENU_STALE' in got[0] and 'menu_animation_model' in got[0]
+           and 'MENU_WRONG' in got[1] and 'menu_animation_model' in got[1],
+           f'problems: a menu model left on a source, a menu model the target lacks: {got}')
     expect(texshare.installed('EDF6VC_A.MRAB', lambda f: f == 'EDF6VC_AB.MRAB') == 'EDF6VC_AB.MRAB'
            and texshare.installed('EDF6VC_A.MRAB', lambda f: False) == 'EDF6VC_A.MRAB', 'installed: the target when there')
     return files

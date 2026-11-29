@@ -42,6 +42,7 @@
 #include "memory.h"
 #include "player_view.h"
 #include "scope_hold.h"
+#include "camcorder.h"
 #include "sight.h"
 #include "turretaim.h"
 #include "vecmath.h"
@@ -122,6 +123,7 @@ struct Snapshot { stepfresh::Step step; float me[3]; int count; Data d[kEntries]
                   bool warned; Warnings warn;
                   bool seats; SeatPrompt seatPrompt;
                     bool lookHint,lookKeys;
+                  bool camcorder; CamcorderReadout cam;
                   bool entrance; BoardingEntrance boardingEntrance;
                   bool cmdHint; CommandHint commandHint;   // the first-time "press M to command" (npcai.cpp, ride_along.h)
                   bool turretCamOk; TurretCamReadout turretCam;
@@ -239,6 +241,8 @@ void ImpactMark(void* drawer,void* ctx,const float* vp,float width,float height,
 void LauncherMarks(void* drawer,void* ctx,Text* text,const float* vp,float width,float height,float s,const LauncherReadout& l,
                    Line* lines,int* at) noexcept;
 void HighCamHint(Text* text,float width,float height,float s,bool on,bool keys,Line* lines,int* at) noexcept;
+// The camcorder's line (camcorder.cpp PlayerCamcorder): its mode, the recording's time, a capture's result; top centre.
+void CamcorderLine(Text* text,float width,float height,float s,const CamcorderReadout& c,Line* lines,int* at) noexcept;
 void SeatLine(Text* text,float width,float height,const SeatPrompt& p,Line* lines,int* at) noexcept;
 void TurretMark(void* drawer,void* ctx,const float* vp,float width,float height,float s,const TurretCamReadout& r,bool square) noexcept;
 void GunnerMarks(void* drawer,void* ctx,Text* text,const float* vp,float width,float height,float s,const GunnerReadout& g,

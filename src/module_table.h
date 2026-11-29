@@ -84,6 +84,7 @@
 #include "mod_room.h"
 #include "outfit41.h"
 #include "weapon_records.h"
+#include "camcorder.h"
 #include "soldier_save.h"
 #include "soldier_classes.h"
 #include "vehicler_foot.h"
@@ -328,7 +329,8 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kNetProbe,"net probe","its debug log's pacing only (per object, per session edge): a stale slot holds back one line at most (netprobe.cpp)") \
     M(kAimLines,"aim lines","its hidden lines are in the crews' vehicle states: the crews' reset (ResetCrew) drops them") \
     M(kLockSound,"lock sound","jetsound.cpp's: the jet sound's reset (ResetJetSound) drops it") \
-    M(kTwinBarrel,"twin barrel","payload.cpp's: the payload's reset (ResetPayload) drops it")
+    M(kTwinBarrel,"twin barrel","payload.cpp's: the payload's reset (ResetPayload) drops it") \
+    M(kCamcorder,"camcorder",nullptr)
 
 }  // namespace
 
@@ -442,6 +444,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kMap,&Install<&InstallMap>},                // the map view (the player's camera overhead, their input held while it is open)
     {IP::kFeatures,Id::kSightZoom,&Install<&InstallSightZoom>},    // a vehicle gun's sight magnified (the same camera step, chained after the map's)
     {IP::kFeatures,Id::kInfantryScope,&Install<&InstallInfantryScope>},   // a soldier's zoomed scope drawn as a real optic (the stock crosshair's draw chained)
+    {IP::kFeatures,Id::kCamcorder,&Install<&InstallCamcorder>},   // the camcorder: viewport 3's picture-in-picture, the Present's capture (after the scope's lens)
     {IP::kFeatures,Id::kPhysics,&Install<&InstallPhysics>},        // vehicle chassis welding and the giants' contact cap (physics.cpp), the sidecar's level hook
     {IP::kFeatures,Id::kHavokMultithread,&Install<&InstallHavokMultithread>},   // the physics step on the game's Havok worker threads (ini HavokMultithread; havok_mt.cpp)
     {IP::kFeatures,Id::kObjectUpdateMultithread,&Install<&InstallObjectUpdateMultithread>},   // slot5 bones -> collision proxies on worker threads (ini ObjectUpdateMT; object_update_mt.cpp)
@@ -583,6 +586,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kTurretCam,&Call<&ResetTurretCam>},
     {RP::kMissionState,Id::kStabilizer,&Call<&ResetStabilizer>},
     {RP::kMissionState,Id::kMap,&Call<&ResetMap>},
+    {RP::kMissionState,Id::kCamcorder,&Call<&ResetCamcorder>},
     {RP::kMissionState,Id::kDamageStats,&Call<&ResetDamageStats>},
     {RP::kMissionState,Id::kWastedFire,&Call<&ResetWastedFire>},
     {RP::kMissionState,Id::kTactical,&Call<&tactical::ResetTactical>},

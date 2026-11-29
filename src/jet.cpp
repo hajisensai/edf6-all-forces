@@ -33,6 +33,7 @@
 // all of them at the mission's start (ResetJets), with nothing of the last mission's touched.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "flight_plan.h"
 #include "online_authority.h"
 #include "support_aircraft.h"
 #include "pvp.h"
@@ -227,15 +228,48 @@ void Guide(Jet& j,const Kind& kind,const Arms& arms,Jet* mother,const float* pos
 // turned off where it would pass one nearer than kSepWant and its speed eased behind one it closes on. Before the ground
 // guard (Wing: Guard), which has the last word. A mate's table index orders who gives way (its wing may repeat after a
 // loss).
+// Two of a formation both on their planned run (PlannedRun: their lanes kLaneGun apart, every other a layer up, made
+// where their lanes start: flight_plan.h) are kept apart by the plan and never dodge each other (the user, 2026-11-30:
+// 「一批次的飞机同时投弹竟然会互相躲避」); on its locked leg (Sortie::locked) none of its formation moves it. Every
+// other aircraft (another flight, the other side; the Arsenal Bird) is traffic: kept off by both their sizes
+// (flight_plan.h TrafficWant; the user, 2026-11-30: 「飞机不会自动避让实体，他会直接撞上去」), locked or not.
+namespace {
+bool PlannedRun(const Jet& j) noexcept {
+    return !j.sortie.done && (j.sortie.pass==SortiePass::gunRun || j.sortie.pass==SortiePass::missilePass);
+}
+flightplan::Size SizeOf(const Kind& k) noexcept {
+    switch(k.role) {
+    case Role::arsenal: return flightplan::Size::arsenal;
+    case Role::carrier: return flightplan::Size::carrier;
+    case Role::gunship: return flightplan::Size::gunship;
+    default: return flightplan::Size::light;
+    }
+}
+bool Traffic(const Kind& k) noexcept {
+    if(k.role==Role::drone || k.role==Role::blast || k.role==Role::doll)return false;   // a carrier's swarm: its own
+    return k.flight==FlightModel::wing || k.role==Role::arsenal;
+}
+}  // namespace
 void FlightSeparation(const Jet& j,const float* pos,float* want,float* speed,ULONGLONG ms) noexcept {
     spread::Mate mates[kMaxJets];int count=0;
     const bool hostile=HostileJet(j.Vehicle());
+    const bool planned=PlannedRun(j),locked=j.sortie.locked && !j.sortie.done;
+    const flightplan::Size mine=SizeOf(KindOf(j));
     for(int i=0;i<kMaxJets;++i) {
         const Jet& o=jets[i];
-        if(&o==&j || o.flight!=j.flight || !Flown(o,ms) || KindOf(o).flight!=FlightModel::wing || HostileJet(o.Vehicle())!=hostile)continue;
+        if(&o==&j || !Flown(o,ms))continue;
+        const Kind& ok=KindOf(o);
+        const bool mate=o.flight==j.flight && HostileJet(o.Vehicle())==hostile;
+        float room=spread::kSepWant;
+        if(mate) {
+            if(ok.flight!=FlightModel::wing || locked || (planned && PlannedRun(o)))continue;
+        } else {
+            if(!Traffic(ok))continue;
+            room=flightplan::TrafficWant(mine,SizeOf(ok));
+        }
         const float* p=reinterpret_cast<const float*>(o.Vehicle()+kPosition);
         spread::Mate& m=mates[count++];
-        std::memcpy(m.pos,p,12);std::memcpy(m.vel,o.m.vel,12);m.wing=i;
+        std::memcpy(m.pos,p,12);std::memcpy(m.vel,o.m.vel,12);m.wing=i;m.want=room;
     }
     if(!count)return;
     float share=1.0f;

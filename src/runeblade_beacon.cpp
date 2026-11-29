@@ -161,7 +161,7 @@ void Strike(Light& l,int i) noexcept {
     shapes::Spawn(flash);
     shapes::RuneDisc ring;
     std::memcpy(ring.center,r.to,12);ring.center[1]+=0.3f;
-    ring.radius=r.blast*1.1f;ring.lineWidth=0.02f;
+    ring.radius=r.blast*1.1f;ring.lineWidth=0.01f;
     std::memcpy(ring.color,kViolet,12);std::memcpy(ring.core,kWhite,12);
     ring.intensity=7.0f;ring.spin=2.5f;ring.revealTime=0.0f;ring.seed=0x5000u+static_cast<std::uint32_t>(i);
     ring.env={1.2f,0.0f,0.9f};

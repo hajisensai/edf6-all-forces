@@ -278,6 +278,7 @@ void HudPublish() noexcept {
     s.warned=WarnLatest(&s.warn);   // the aircraft's warnings (warn.cpp WarnTick, this frame's: it runs first)
     s.seats=PlayerSeatPrompt(&s.seatPrompt);
     s.lookHint=VehicleLookHint(&s.lookKeys);
+    s.camcorder=PlayerCamcorder(&s.cam);
     s.entrance=PlayerBoardingEntrance(&s.boardingEntrance);
     s.cmdHint=NpcCommandHint(&s.commandHint);
     s.turretCamOk=PlayerTurretCam(&s.turretCam);   // the turret camera (turretcam.cpp): the gun's mark, free look
@@ -780,6 +781,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         if(fresh && snap.launcher && launcherSight)LauncherMarks(drawer,ctx,t,viewProj,width,height,s,snap.launch,lines,&at);
         if(fresh && snap.barga)BargaAimMarks(drawer,ctx,viewProj,width,height,s,snap.bargaAim);
         if(fresh && snap.highCam && !snap.cockpit)HighCamHint(t,width,height,s,snap.highCamOn,snap.highCamKeys,lines,&at);
+        if(fresh && snap.camcorder)CamcorderLine(t,width,height,s,snap.cam,lines,&at);
         if(fresh && snap.lookHint) {
             wchar_t key[32];
             if(snap.lookKeys)KeyName(Cfg().freeLookKey,key,32);else SeatButtonName(Cfg().freeLookButton,key,32);

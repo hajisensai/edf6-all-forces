@@ -5,5 +5,5 @@
 #pragma once
 
 namespace crew::debugspawn {
-inline constexpr int kCatalogModelArchives=248;
+inline constexpr int kCatalogModelArchives=246;
 }  // namespace crew::debugspawn

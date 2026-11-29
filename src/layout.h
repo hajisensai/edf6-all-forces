@@ -17,9 +17,9 @@ constexpr std::size_t kHolders=0x638,kHolderCount=0x648,kHolderStride=0x48,kHold
 constexpr std::size_t kWeaponLockon=0x6B0,kWeaponSpeed=0x894,kWeaponAlive=0x898,kWeaponGravity=0x8E0,kWeaponAmmo=0xBE8;
 constexpr std::int32_t kHoming=1;     // LockonType 1: a homing missile
 constexpr std::int32_t kTeamFriend=2;
-// Deleting a game object (the manager's Delete, as jet.cpp / subcarrier.cpp call it) and its entry bytes.
+// Deleting a game object (the manager's Delete, as jet.cpp / subcarrier.cpp call it); its entry bytes are
+// scene_object.h kDeleteObjectEntry.
 constexpr unsigned kDelete=0x118A1B0;
-constexpr unsigned char kDeleteSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x60,0x48};
 // The vehicle classes whose vtables two modules test (crew.cpp kClasses, heli.cpp kHeliTypes, ground.cpp).
 constexpr unsigned kVt506=0x17DB238,kVt409=0x17DEF98,kVt410=0x17DF338,kVtHeliBase=0x17DF790,kVt502=0x17DA028;
 }  // namespace crew

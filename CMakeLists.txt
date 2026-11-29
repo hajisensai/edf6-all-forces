@@ -222,6 +222,10 @@ target_sources(EDF6VehicleCrew PRIVATE src/room_share.cpp)
 # The room's mission pack switch: the host's list offers only packs every member takes, a guest never follows one it does
 # not (src/room_pack.h; the pure parts room_pack_logic.h).
 target_sources(EDF6VehicleCrew PRIVATE src/room_pack.cpp)
+# The camcorder: a free / fixed / follow camera, its picture-in-picture (viewport 3), photos (WIC PNG) and recordings
+# (Media Foundation H.264 MP4) taken at the Present (src/camcorder.h, src/camcorder_capture.h).
+target_sources(EDF6VehicleCrew PRIVATE src/camcorder.cpp src/camcorder_capture.cpp)
+target_link_libraries(EDF6VehicleCrew PRIVATE mfplat mfreadwrite mfuuid)
 # edf6common: the memory / patch / image / seat code both plugins link (common/)
 add_subdirectory(common)
 target_link_libraries(EDF6VehicleCrew PRIVATE edf6common)
@@ -857,6 +861,11 @@ add_executable(scope_lens_test tests/scope_lens_test.cpp)
 target_link_libraries(scope_lens_test PRIVATE edf6common)
 target_compile_options(scope_lens_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME scope_lens COMMAND scope_lens_test)
+# The camcorder's pure part (src/camcorder_logic.h): modes, flight, follow, the picture-in-picture's rectangle, pacing.
+add_executable(camcorder_logic_test tests/camcorder_logic_test.cpp)
+target_include_directories(camcorder_logic_test PRIVATE src)
+target_compile_options(camcorder_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME camcorder_logic COMMAND camcorder_logic_test)
 add_executable(screen_view_test tests/screen_view_test.cpp)
 target_compile_options(screen_view_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME screen_view COMMAND screen_view_test)
@@ -890,6 +899,10 @@ add_test(NAME support_entry COMMAND support_entry_test)
 add_executable(strike_path_test tests/strike_path_test.cpp)
 target_compile_options(strike_path_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME strike_path COMMAND strike_path_test)
+# A flight's plan before it comes in: lanes, layers, the dive's floor, level bombing, traffic (src/flight_plan.h).
+add_executable(flight_plan_test tests/flight_plan_test.cpp)
+target_compile_options(flight_plan_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME flight_plan COMMAND flight_plan_test)
 # The paratroop plane's passes along one straight line through its drop point (src/ferry_line.h; 2026-10-10).
 add_executable(ferry_line_test tests/ferry_line_test.cpp)
 target_compile_options(ferry_line_test PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -1608,6 +1621,8 @@ set_tests_properties(dreadnought_slot_guard PROPERTIES ENVIRONMENT PYTHONIOENCOD
 # ...its hangar modules fitted per socket: one not fitted in neither its model nor its collision (pylib/dreadnought_model.py).
 add_test(NAME dreadnought_fitting COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/dreadnought_fitting_test.py")
 set_tests_properties(dreadnought_fitting PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
+add_test(NAME arsenal_bay COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/arsenal_bay_test.py")
+set_tests_properties(arsenal_bay PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8 SKIP_RETURN_CODE 77)
 add_test(NAME npc_car_aim_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/npc_car_aim_guard.py")
 set_tests_properties(npc_car_aim_guard PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # Proportional navigation (src/pn.h) against the stock pure pursuit at the same turn limit.
@@ -1694,6 +1709,9 @@ add_test(NAME jet_withdraw_suite COMMAND jet_obstacle_sim --withdraw-suite WORKI
 # soft edge (tests/support_exit_guard.py).
 add_test(NAME support_exit_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/support_exit_guard.py")
 set_tests_properties(support_exit_guard PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
+# Delete's entry check stays clear of ObjectUpdateMT's gate (tests/delete_entry_guard.py).
+add_test(NAME delete_entry_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/delete_entry_guard.py")
+set_tests_properties(delete_entry_guard PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # Ground attack runs on a stock-size map, whose soft box is narrower than the strike's own run (jet_obstacle_sim
 # --strike-room-suite; the 2026-10-09 log's multirole jets that never fired).
 add_test(NAME jet_strike_room COMMAND jet_obstacle_sim --strike-room-suite --out "${CMAKE_BINARY_DIR}")
@@ -3553,6 +3571,8 @@ add_executable(runeblade_fx_test tests/runeblade_fx_test.cpp)
 target_include_directories(runeblade_fx_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_options(runeblade_fx_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME runeblade_fx COMMAND runeblade_fx_test)
+# Every rune disc's line in src/ within gpufx_shapes.h kRuneLineMost (the pattern still reads on a small circle).
+add_test(NAME rune_line_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/rune_line_guard.py")
 # The RuneBlade's plugin-flown projectiles (src/runeblade_proj*.h): R3's homing bolts, M3's ring's looks and cuts, ZWRM v3 seek.
 target_sources(EDF6VehicleCrew PRIVATE src/runeblade_proj.cpp)
 add_executable(runeblade_proj_test tests/runeblade_proj_test.cpp)

@@ -102,16 +102,19 @@ constexpr float kStrafeLeadMost=1100.0f;                  // m: the rockets' rea
 constexpr float kStrafeCross=65.0f;                       // m beside its line a jet strafes it from
 constexpr float kStrafeAngle=0.35f;                       // rad off its line a jet strafes it at (20 deg)
 constexpr float kStrafeSettleS=2.0f;                      // s its nose is on the point before the window opens
-inline float StrafeLead(float half,float over,float least,float most) noexcept {
-    const float ratio=over/kStrafeFloor;
+// `floorOver`: the lowest the run comes to over the mark (kStrafeFloor; a planned run's own: flight_plan.h DiveFloor).
+inline float StrafeLead(float half,float over,float least,float most,float floorOver=kStrafeFloor) noexcept {
+    const float ratio=over/(floorOver>1.0f ? floorOver : kStrafeFloor);
     float lead=ratio>1.05f ? 2.0f*half/std::log(ratio) : most;
     if(lead>most)lead=most;
     if(lead<least)lead=least;
     return lead;
 }
-inline float StrafeHeight(float half,float lead) noexcept {
-    const float h=kStrafeFloor*std::exp(2.0f*half/(lead>1.0f ? lead : 1.0f));
-    return h<kStrafeLow ? kStrafeLow : h>kStrafeTop ? kStrafeTop : h;
+inline float StrafeHeight(float half,float lead,float floorOver=kStrafeFloor) noexcept {
+    const float f=floorOver>1.0f ? floorOver : kStrafeFloor;
+    const float h=f*std::exp(2.0f*half/(lead>1.0f ? lead : 1.0f));
+    const float low=kStrafeLow>f*1.25f ? kStrafeLow : f*1.25f,top=kStrafeTop>low ? kStrafeTop : low;
+    return h<low ? low : h>top ? top : h;
 }
 // m short of the mark (a marked run's centre) a jet must stand, straight on its line, to fly its gun run in without a
 // turn (the user, 2026-11-27: 「还是会进场先转圈」; support_entry.h AirRoute `runIn`). A marked strafe (jet_sortie.cpp
@@ -201,16 +204,24 @@ inline unsigned long long LineBombGapMs(int bombs,float speed,float half) noexce
 }
 
 // A circle round `centre` counted as it is flown: the angle swept since the first point (either way round).
-struct Lap { bool set=false; float last=0.0f,swept=0.0f; };
-inline void LapStep(Lap& l,const float* centre,const float* pos) noexcept {
+// `ms` (LapStep's, 0: none) when it first came onto it, or last swept another kLapProgress of it (`mark`: the sweep then).
+struct Lap { bool set=false; float last=0.0f,swept=0.0f,mark=0.0f; unsigned long long progressAt=0; };
+constexpr float kLapProgress=kPi/8.0f;   // rad: a lap's sixteenth
+inline void LapStep(Lap& l,const float* centre,const float* pos,unsigned long long ms=0) noexcept {
     const float a=std::atan2(pos[2]-centre[2],pos[0]-centre[0]);
-    if(!l.set){l.set=true;l.last=a;return;}
+    if(!l.set){l.set=true;l.last=a;l.progressAt=ms;return;}
     float d=a-l.last;
     while(d>kPi)d-=2.0f*kPi;
     while(d<-kPi)d+=2.0f*kPi;
     l.swept+=d;l.last=a;
+    if(std::fabs(l.swept-l.mark)>=kLapProgress){l.mark=l.swept;l.progressAt=ms;}
 }
 inline bool LapDone(const Lap& l) noexcept { return std::fabs(l.swept)>=2.0f*kPi; }
+// A lap given up (a pass begun at `begun`): not on it kSearchMs*3 after, or on it but no kLapProgress more of it swept in
+// kSearchMs (held off it, or circling something else): whatever its circle's size and speed.
+inline bool LapStalled(const Lap& l,unsigned long long begun,unsigned long long ms) noexcept {
+    return l.set ? ms-l.progressAt>kSearchMs : ms-begun>3*kSearchMs;
+}
 
 // The circle's velocity at `pos` (level, m/s): `speed` round `centre` (anticlockwise seen from above with `turn` 1,
 // clockwise -1) and back onto `radius` at kCircleGain per metre off it.

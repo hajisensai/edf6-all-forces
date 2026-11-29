@@ -2990,46 +2990,31 @@ def check_emc(files: dict[str, bytes], game: Game | None = None) -> None:
 
 # ------------------------------------------------------------------------------------------ the ultimate strike
 # The ultimate strike's rounds (src/ultimate.cpp, src/ultimate_plan.h, docs/plan-2026-10-19-ultimate.md; the user,
-# 2026-10-19: 「特效拉满 昏天暗地」): DemoIndirectFire SGOs the plugin owns, aims and grows as the EMC's (jet_bay.cpp kEmcFiles,
-# after the Sazabi's and the Proteus's), the satellite laser (PORTAL_LASER_STOCK) remade for each part of the show, and the
-# EMC's impact charge for the blasts. Every damage 0 in the SGO: the plugin writes it (IFC +0xDC) from the weapon's.
-#   ULT_SIGHT_FILE  the charge's aim beams: thin crimson, a round a frame for the whole charge, silent (the plugin grows them)
+# 2026-10-19: 「特效拉满 昏天暗地」): DemoIndirectFire SGOs the plugin owns as the EMC's (jet_bay.cpp kEmcFiles, after the
+# Sazabi's and the Proteus's): the satellite laser (PORTAL_LASER_STOCK) remade into a lightning bolt, and the EMC's impact
+# charge for the bursts. Every damage 0 in the SGO: the plugin writes it (IFC +0xDC) from the weapon's. No lasers (a
+# player, 2026-11-30: 「天罚的激光取消吧」): the aim beams, the gather's pulses, the main beam and its core are gone.
 #   ULT_BOLT_FILE   a lightning bolt: a blue-white flash ULT_BOLT_ROUNDS frames long, its crack once
 #   ULT_SPARK_FILE  the burst where a bolt lands and along a shock wave's front (ULT_SPARK_RADIUS m: src/ultimate_plan.h kSparkRadius)
-#   ULT_BEAM_FILE   the main beam: the satellite's thickest, violet, a round a frame for the whole cannon phase, a deep shot
-#   ULT_CORE_FILE   its white-hot core, silent
 #   ULT_BLAST_FILE  a ring's blast (ULT_BLAST_RADIUS m: src/ultimate_plan.h kRingBlast)
-#   ULT_GATHER_FILE the gather's pulse: a short gold-white laser, exactly ULT_GATHER_REACH m (src/ultimate_plan.h
-#                   kGatherReach: fired from a point that far short of the beam's start, it ends on it), silent
-ULT_SIGHT_FILE = 'EDF6VC_ULT_SIGHT.SGO'
 ULT_BOLT_FILE = 'EDF6VC_ULT_BOLT.SGO'
 ULT_SPARK_FILE = 'EDF6VC_ULT_SPARK.SGO'
-ULT_BEAM_FILE = 'EDF6VC_ULT_BEAM.SGO'
-ULT_CORE_FILE = 'EDF6VC_ULT_CORE.SGO'
 ULT_BLAST_FILE = 'EDF6VC_ULT_BLAST.SGO'
-ULT_GATHER_FILE = 'EDF6VC_ULT_GATHER.SGO'
-ULT_FILES = (ULT_SIGHT_FILE, ULT_BOLT_FILE, ULT_SPARK_FILE, ULT_BEAM_FILE, ULT_CORE_FILE, ULT_BLAST_FILE,
-             ULT_GATHER_FILE)   # EmcRound's order
+ULT_FILES = (ULT_BOLT_FILE, ULT_SPARK_FILE, ULT_BLAST_FILE)   # EmcRound's order
 ULT_BOLT_ROUNDS = 8                     # src/ultimate_plan.h kBoltFrames
 ULT_SPARK_RADIUS, ULT_BLAST_RADIUS = 40.0, 55.0
 # (rounds, size, colour, speed m a frame, life frames, shot volume, shot pitch): reach = speed x life, past the farthest
-# start: the aims' ring (900 m up, 520 m out) to the area's far edge, a bolt's 700 m (plus its lean), the beam's 1300 m.
+# start: a bolt's 700 m (plus its lean).
 ULT_BEAMS: dict[str, tuple[int, float, tuple[float, ...], float, int, float, float]] = {
-    ULT_SIGHT_FILE: (760, 0.8, (3.0, 0.2, 0.45, 1.0), 140.0, 10, 0.0, 1.0),
     ULT_BOLT_FILE: (ULT_BOLT_ROUNDS, 2.5, (1.8, 2.4, 3.0, 1.0), 160.0, 6, 0.7, 1.7),
-    ULT_BEAM_FILE: (500, 48.0, (2.8, 0.45, 3.0, 1.0), 150.0, 10, 1.0, 0.6),
-    ULT_CORE_FILE: (500, 18.0, (3.0, 2.6, 3.0, 1.0), 150.0, 10, 0.0, 1.0),
-    ULT_GATHER_FILE: (200, 0.6, (3.0, 2.4, 1.4, 1.0), 12.0, 10, 0.0, 1.0),
 }
-ULT_GATHER_REACH = 120.0
-ULT_REACH = {ULT_SIGHT_FILE: 1300.0, ULT_BOLT_FILE: 760.0, ULT_BEAM_FILE: 1300.0, ULT_CORE_FILE: 1300.0,
-             ULT_GATHER_FILE: ULT_GATHER_REACH}
+ULT_REACH = {ULT_BOLT_FILE: 760.0}
 ULT_CHARGE_COLOUR = (2.2, 0.6, 3.0, 1.0)
 
 
 def _ult_beam(game: Game, rounds: int, size: float, colour: tuple[float, ...], speed: float, life: int, volume: float,
               pitch: float) -> bytes:
-    """The satellite laser (PORTAL_LASER_STOCK) made one of the ultimate's beams (see ULT_BEAMS)."""
+    """The satellite laser (PORTAL_LASER_STOCK) made the ultimate's bolt (see ULT_BEAMS)."""
     version, m = sgo.read(game.read('OBJECT', PORTAL_LASER_STOCK))
     p = m['indirect_fire_param']
     if (m.get('xgs_scene_object_class') != 'DemoIndirectFire' or not isinstance(p, list) or len(p) != 19
@@ -3059,9 +3044,9 @@ def ult_rounds(game: Game) -> dict[str, bytes]:
 
 
 def check_ult(files: dict[str, bytes]) -> None:
-    """The ultimate's SGOs as src/ultimate.cpp fires them: the beams LaserBullet02, penetrating, no blast, a round a frame,
-    reaching past their farthest start, enough rounds for their phase; the charges SolidBullet01, one round, their blast
-    radius ULT_*_RADIUS; every damage 0 (the plugin's)."""
+    """The ultimate's SGOs as src/ultimate.cpp fires them: the bolt LaserBullet02, penetrating, no blast, a round a frame,
+    reaching past its farthest start; the charges SolidBullet01, one round, their blast radius ULT_*_RADIUS; every damage
+    0 (the plugin's)."""
     assert list(files) == list(ULT_FILES), list(files)
     for name, (rounds, size, _, speed, life, volume, _) in ULT_BEAMS.items():
         m = sgo.load(data=files[name])
@@ -3069,9 +3054,7 @@ def check_ult(files: dict[str, bytes]) -> None:
         assert m['xgs_scene_object_class'] == 'DemoIndirectFire' and p[4] == 'LaserBullet02' and p[11] == 1, name
         assert p[2] == rounds and p[3] == 0 and p[9] == 0.0 and p[15] == 0 and m['indirect_fire_damage'] == 0.0, (name, p)
         assert p[5] * p[10] >= ULT_REACH[name], (name, p[5], p[10])
-        assert name != ULT_GATHER_FILE or p[5] * p[10] == ULT_GATHER_REACH, (name, p[5], p[10])   # never past the beam's start
         assert p[17][0] == 1.0 and p[18][2] == 0.0 and p[17][2] == volume, name
-    assert ULT_BEAMS[ULT_SIGHT_FILE][0] >= 12 * 60 and ULT_BEAMS[ULT_BEAM_FILE][0] >= 8 * 60, 'rounds for the whole phase'
     for name, radius in ((ULT_SPARK_FILE, ULT_SPARK_RADIUS), (ULT_BLAST_FILE, ULT_BLAST_RADIUS)):
         m = sgo.load(data=files[name])
         p = m['indirect_fire_param']

@@ -6,6 +6,7 @@
 #include "infantryscope.h"
 #include "scope_lens.h"
 #include "scope_pip.h"
+#include "camcorder_logic.h"
 #include "memory.h"
 #include <atomic>
 #include <cmath>
@@ -141,6 +142,11 @@ std::atomic<float> wantFov{0.0f};
 std::atomic<stepfresh::Step> wantAt{0};
 std::atomic<bool> refused{false};
 std::atomic<int> side{0};
+// The camcorder's picture-in-picture (camcorder.cpp, WantPip): under pipLock.
+struct PipWant { float world[16]; float fov; float share[4]; stepfresh::Step at; bool on; };
+PipWant pipWant{};
+SRWLOCK pipLock=SRWLOCK_INIT;
+std::atomic<bool> pipShown{false};
 
 // Game thread only (the camera step, the recording, the mission's reset).
 struct Weak { void* object; void* control; };
@@ -151,6 +157,9 @@ bool readyLogged=false;
 // field, whether viewport 3 records the lens camera, whether the lens command went in.
 int slotNow=-1;
 bool armed=false,lensSlot=false,commandIn=false;
+// This recording renders the camcorder's picture-in-picture through viewport 3 instead (the lens not wanted): its view.
+bool pipArmed=false;
+PipWant pipNow{};
 unsigned char* mainCamera=nullptr;
 float lensFov=0.0f;
 // Whether the last recording rendered the lens view (armed, viewport 3 recorded the lens camera) at side lensLastSide:
@@ -188,7 +197,8 @@ void SetCurrent(unsigned char* slot,const Weak& w) noexcept {
 }
 void Refuse(const char* why) noexcept {
     if(!refused.exchange(true,std::memory_order_acq_rel))
-        Log("INFANTRYSCOPE the lens view cannot be used (%s): the whole screen zooms (InfantryScope=1's picture) this mission",why);
+        Log("INFANTRYSCOPE viewport 3 cannot be used (%s): no lens view (the whole screen zooms, InfantryScope=1's picture) and "
+            "no camera picture-in-picture this mission",why);
 }
 bool LensCurrent(unsigned char* system) noexcept {
     return lens.object && CurrentOf(Slot(system,kLensViewport))==lens.object;
@@ -200,12 +210,12 @@ bool RectIs(const unsigned char* slot,const int* rect) noexcept {
     return std::memcmp(slot+kSlotRect,rect,4*sizeof(int))==0;
 }
 
-// Viewport 3's lens camera there and its targets built for S x S: true. Creates it (once a mission, while viewport 3 is
-// free and the screen is not split) or resizes the viewport; false until the engine's next update took it in.
-bool Ensure(unsigned char* system,int s,const Weak& follow) noexcept {
+// Viewport 3's camera there and its targets built for `rect` (the lens: S x S off the main view's bottom right; the
+// camcorder's picture-in-picture: its place on the screen): true. Creates it (once a mission, while viewport 3 is free
+// and the screen is not split) or resizes the viewport; false until the engine's next update took it in.
+bool Ensure(unsigned char* system,const int* rect,const Weak& follow) noexcept {
     if(lens.control && Uses(lens.control)==0)Drop(lens);   // the mission's cameras went (0x11956C0)
     unsigned char* const v=Slot(system,kLensViewport);
-    const int rect[4]={At<int>(Slot(system,0),kSlotWidth),At<int>(Slot(system,0),kSlotHeight),s,s};
     const ULONGLONG now=GetTickCount64();
     if(!lens.object) {
         for(unsigned i=1;i<kLensViewport;++i)if(CurrentOf(Slot(system,i))){Refuse("a split screen");return false;}
@@ -220,7 +230,7 @@ bool Ensure(unsigned char* system,int s,const Weak& follow) noexcept {
         factory(system,&out,kLensViewport,world,desc);
         if(!out.object){Drop(out);Refuse("the camera factory made none");return false;}
         lens=out;createdAt=now;readyLogged=false;
-        Log("INFANTRYSCOPE lens view created: viewport %u, %dx%d",kLensViewport,s,s);
+        Log("INFANTRYSCOPE viewport 3 camera created: viewport %u, %dx%d",kLensViewport,rect[2],rect[3]);
         return false;
     }
     const auto count=At<std::uint64_t>(v,kSlotCount);
@@ -236,13 +246,32 @@ bool Ensure(unsigned char* system,int s,const Weak& follow) noexcept {
     if(!At<void*>(v,kSlotBuilt))return false;
     if(!readyLogged) {
         readyLogged=true;
-        Log("INFANTRYSCOPE lens view ready: viewport %u %dx%d, main %dx%d, taa=%d",kLensViewport,s,s,
+        Log("INFANTRYSCOPE viewport 3 ready: viewport %u %dx%d at %d,%d, main %dx%d, taa=%d",kLensViewport,rect[2],rect[3],rect[0],rect[1],
             At<int>(Slot(system,0),kSlotWidth),At<int>(Slot(system,0),kSlotHeight),Slot(system,0)[kSlotHistory]);
     }
     return true;
 }
 
-// Viewport 0's projection: whether this recording renders the lens.
+// The camcorder's picture-in-picture, when the lens is not wanted: armed (viewport 3 renders the camcorder's view at its
+// place on the screen, its tail recorded as a split screen's second viewport's) or not.
+bool ArmPip(unsigned char* system,const Weak& follow) noexcept {
+    AcquireSRWLockShared(&pipLock);
+    pipNow=pipWant;
+    ReleaseSRWLockShared(&pipLock);
+    if(!pipNow.on || !stepfresh::Fresh(pipNow.at) || GamePaused() || !(pipNow.fov>0.0f))return false;
+    unsigned char* const main=Slot(system,0);
+    const int w=At<int>(main,kSlotWidth),h=At<int>(main,kSlotHeight);
+    const int* const mainRect=reinterpret_cast<const int*>(main+kSlotRect);
+    int rect[4];
+    if(!camcorder::PixelRect(camcorder::Share{pipNow.share[0],pipNow.share[1],pipNow.share[2],pipNow.share[3]},w,h,rect))return false;
+    rect[0]+=mainRect[0];rect[1]+=mainRect[1];
+    if(!Ensure(system,rect,follow))return false;
+    if(!LensCurrent(system))SetCurrent(Slot(system,kLensViewport),lens);
+    pipArmed=true;
+    return true;
+}
+
+// Viewport 0's projection: whether this recording renders the lens (or else the camcorder's picture-in-picture).
 void ArmFor(unsigned char* system,unsigned char* camera) noexcept {
     mainCamera=camera;
     const float scopeFov=wantFov.load(std::memory_order_acquire);
@@ -256,7 +285,13 @@ void ArmFor(unsigned char* system,unsigned char* camera) noexcept {
     const Weak follow{At<void*>(main,kSlotCurrent),At<void*>(main,kSlotCurrent+8)};
     // The frame wider than the scope (the camera step left it unmagnified): a lens to draw. The stock zoom's frame: none.
     const bool wide=scopepip::Magnification(scopepip::YScale(At<float>(camera,kCamFov)),scopeFov)>=scopepip::kLeast;
-    if(!want || !(w>0.0f) || !(h>0.0f) || s<=0 || !wide || !Ensure(system,s,follow)){TakeOff(system);return;}
+    const bool lensWanted=want && w>0.0f && h>0.0f && s>0 && wide;
+    if(!lensWanted) {
+        if(installed.load(std::memory_order_acquire) && !refused.load(std::memory_order_acquire) && ArmPip(system,follow))return;
+        TakeOff(system);return;
+    }
+    const int rect[4]={At<int>(main,kSlotWidth),At<int>(main,kSlotHeight),s,s};
+    if(!Ensure(system,rect,follow)){TakeOff(system);return;}
     lensFov=scopepip::LensViewFov(h,r,scopeFov);
     if(!(lensFov>0.0f)){TakeOff(system);return;}
     if(!LensCurrent(system))SetCurrent(Slot(system,kLensViewport),lens);
@@ -272,8 +307,17 @@ void Aim(unsigned char* camera) noexcept {
     Put<float>(camera,kCamFov,lensFov);
 }
 
+// Viewport 3's projection, the camcorder's picture-in-picture: its own view and field, viewport 0's near / far.
+void AimPip(unsigned char* camera) noexcept {
+    std::memcpy(camera+kCamWorld,pipNow.world,16*sizeof(float));
+    Put<float>(camera,kCamFovBase,At<float>(mainCamera,kCamFovBase));
+    Put<float>(camera,kCamNear,At<float>(mainCamera,kCamNear));
+    Put<float>(camera,kCamFar,At<float>(mainCamera,kCamFar));
+    Put<float>(camera,kCamFov,pipNow.fov);
+}
+
 void Forget() noexcept {
-    slotNow=-1;armed=false;lensSlot=false;commandIn=false;mainCamera=nullptr;
+    slotNow=-1;armed=false;lensSlot=false;commandIn=false;mainCamera=nullptr;pipArmed=false;
 }
 
 void __fastcall LensCommand(void* native,void*) {
@@ -301,18 +345,23 @@ void __fastcall ProjectHook(void* camera,const int* rect) {
         if(i==0){Forget();slotNow=0;ArmFor(system,static_cast<unsigned char*>(camera));}
         else if(i==static_cast<int>(kLensViewport) && lens.object && camera==lens.object) {
             lensSlot=true;
-            if(armed && mainCamera)Aim(static_cast<unsigned char*>(camera));
-            // The square render texture uses local coordinates. The slot's screen rectangle sits outside the main
-            // viewport, so native screen-space resolves cannot paint over the main view.
-            localRect[2]=rect[2];localRect[3]=rect[3];rect=localRect;
+            if(pipArmed && mainCamera)AimPip(static_cast<unsigned char*>(camera));   // its own place on the screen
+            else {
+                if(armed && mainCamera)Aim(static_cast<unsigned char*>(camera));
+                // The square render texture uses local coordinates. The slot's screen rectangle sits outside the main
+                // viewport, so native screen-space resolves cannot paint over the main view.
+                localRect[2]=rect[2];localRect[3]=rect[3];rect=localRect;
+            }
         }
-    } __except(EXCEPTION_EXECUTE_HANDLER) { armed=false; }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { armed=false;pipArmed=false; }
     project(camera,rect);
 }
 
 void OnTail(Tail t,void* a,void* b,void* c,void* d) noexcept {
-    // The lens view never reaches the screen: none of its tail is recorded.
-    if(slotNow==static_cast<int>(kLensViewport) && lensSlot)return;
+    // The lens view never reaches the screen: none of its tail is recorded. The camcorder's picture-in-picture does: its
+    // tail is recorded where the engine records it, right after its own world, as a split screen's second viewport's
+    // (post stage and composite into its rectangle on the screen).
+    if(slotNow==static_cast<int>(kLensViewport) && lensSlot && !pipArmed)return;
     // Viewport 0's tail stays where the engine records it, right after its own world (every renderer state it reads is
     // viewport 0's, as in a split screen). Armed, and the last recording rendered the lens at this side: the lens command
     // goes in first, drawing that lens view's world colour into viewport 0's before its post stage.
@@ -326,6 +375,7 @@ template<Tail T> void __fastcall TailHook(void* a,void* b,void* c,void* d) {
 void __fastcall SubmitHook(void* commandContext) {
     __try {
         lensLast=armed && lensSlot;lensLastSide=lensLast ? Side() : 0;
+        pipShown.store(pipArmed && lensSlot,std::memory_order_release);
         if(unsigned char* const system=System())TakeOff(system);
         Forget();
     } __except(EXCEPTION_EXECUTE_HANDLER) { lensLast=false;Forget(); }
@@ -403,6 +453,17 @@ void Want(const void* camera,float scopeFov) noexcept {
     wantCamera.store(camera,std::memory_order_release);
 }
 bool Refused() noexcept { return refused.load(std::memory_order_acquire); }
+
+void WantPip(const float* world,float fov,const float* share) noexcept {
+    AcquireSRWLockExclusive(&pipLock);
+    if(world && share) {
+        std::memcpy(pipWant.world,world,sizeof(pipWant.world));
+        pipWant.fov=fov;std::memcpy(pipWant.share,share,sizeof(pipWant.share));
+        pipWant.at=stepfresh::Now();pipWant.on=true;
+    } else pipWant.on=false;
+    ReleaseSRWLockExclusive(&pipLock);
+}
+bool PipShown() noexcept { return pipShown.load(std::memory_order_acquire); }
 int Side() noexcept { return side.load(std::memory_order_acquire); }
 
 void Reset() noexcept {
@@ -411,6 +472,8 @@ void Reset() noexcept {
     wantCamera.store(nullptr,std::memory_order_release);
     refused.store(false,std::memory_order_release);
     side.store(0,std::memory_order_release);
+    WantPip(nullptr,0.0f,nullptr);
+    pipShown.store(false,std::memory_order_release);
 }
 }  // namespace scopelens
 }  // namespace crew

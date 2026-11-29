@@ -97,7 +97,6 @@ const wchar_t kSightSgo[]=L"app:/object/edf6vc_portal_sight.sgo";
 const wchar_t kLaserSgo[]=L"app:/object/edf6vc_portal_laser.sgo";
 const wchar_t* const kFiles[]={L"\\Mods\\OBJECT\\EDF6VC_PORTAL_SIGHT.SGO",L"\\Mods\\OBJECT\\EDF6VC_PORTAL_LASER.SGO"};
 
-const unsigned char kDeleteSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x60,0x48};
 const unsigned char kPreloadSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
 const unsigned char kCreateObjectSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C,0x24,0xD9};
 const unsigned char kIfcOwnerSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48};
@@ -569,7 +568,7 @@ bool InstallFlight() noexcept {
 bool InstallLaser() noexcept {
     __try {
         sigOk=Matches(kPreload,kPreloadSig,sizeof(kPreloadSig)) && Matches(kCreateObject,kCreateObjectSig,sizeof(kCreateObjectSig)) &&
-              Matches(kDelete,kDeleteSig,sizeof(kDeleteSig)) && Matches(kIfcOwner,kIfcOwnerSig,sizeof(kIfcOwnerSig)) &&
+              Matches(kDelete,scene::kDeleteObjectEntry,sizeof(scene::kDeleteObjectEntry)) && Matches(kIfcOwner,kIfcOwnerSig,sizeof(kIfcOwnerSig)) &&
               Matches(kIfcDamage,kIfcDamageSig,sizeof(kIfcDamageSig)) &&
               Matches(kIfcStepFromPoint,kStepFromPointSig,sizeof(kStepFromPointSig)) &&
               Matches(kIfcStepStart,kStepStartSig,sizeof(kStepStartSig)) &&

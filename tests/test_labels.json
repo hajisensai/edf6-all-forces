@@ -318,6 +318,28 @@
    ],
    "scripts": []
   },
+  "arsenal_bay": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/arsenal_bay_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "as_registration": {
    "labels": [
     "pylib-model",
@@ -553,6 +575,13 @@
     "tests/cabin_view_test.py",
     "tools/terrain_check.py"
    ]
+  },
+  "camcorder_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
   },
   "camera_frame_native": {
    "labels": [
@@ -1483,6 +1512,28 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "delete_entry_guard": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "test-data",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/delete_entry_guard.py"
+   ]
   },
   "derived_cache": {
    "labels": [
@@ -3601,6 +3652,15 @@
     "plugin-air",
     "plugin-core",
     "plugin-hud",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "flight_plan": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-support"
    ],
@@ -7454,6 +7514,22 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "rune_line_guard": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/rune_line_guard.py"
+   ]
   },
   "runeblade": {
    "labels": [
