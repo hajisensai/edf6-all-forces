@@ -7009,8 +7009,10 @@ def map_wired() -> None:
     assert 'if(pauseClose.CloseNow(game.open))Close("the game was paused");' in code, 'Frame must close the map after a pause'
     assert 'pauseClose.Reset();' in code, 'ResetMap must drop a pause seen in the last mission'
     # The scene's end (mission.cpp ReleaseGroupHook, FreeResourceGroup(2)): every step stamp stale, the scope wheel let go.
-    assert re.search(r'if\(static_cast<std::uint32_t>\(group\)==kSceneGroup\)\s*\{?\s*SceneOver\(\);', mission), \
-        'the scene end must reach SceneOver'
+    # (the group's test inline, or named `scene` once: the texture pool's step runs after the original release)
+    assert re.search(r'if\(static_cast<std::uint32_t>\(group\)==kSceneGroup\)\s*\{?\s*SceneOver\(\);', mission) or \
+        re.search(r'const bool scene=static_cast<std::uint32_t>\(group\)==kSceneGroup;\s*if\(scene\)\s*\{?\s*SceneOver\(\);',
+                  mission), 'the scene end must reach SceneOver'
     for key in ('Map', 'MapKey', 'MapButton', 'MapViewDistance'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
     for key in ('MapKey', 'MapButton', 'MapViewDistance'):
@@ -7098,13 +7100,14 @@ def map_wired() -> None:
     assert sorted(readers) == sorted(['heli.cpp', 'highcam.cpp', 'payload.cpp', 'playerjet.cpp', 'seatswitch.cpp', 'turretcam.cpp',
                                       'map.cpp', 'mapcmd.cpp', 'proteus.cpp', 'npcai.cpp', 'drill.cpp', 'sazabi.cpp', 'dreadnought.cpp', 'sightzoom.cpp',
                                       'debug_spawn.cpp', 'firstperson.cpp', 'room_ui.cpp', 'vehicle_look.cpp', 'thermal.cpp', 'enemy_control.cpp',
-                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp']), f'a new key reader: make it give way to the map ({readers})'
+                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp']), f'a new key reader: make it give way to the map ({readers})'
     assert 'InFront() && !MapHoldsKeys()' in src('src/worldmap.cpp'), "the world map select's keys give way to the map"
     assert 'if(!InFront() || MapHoldsKeys()){in.ntyped=0;return in;}' in src('src/armory.cpp'), "整备's keys give way to the map"
     assert 'InFront() && !MapHoldsKeys()' in src('src/debug_spawn.cpp'), 'the debug spawn keys give way to the map'
     assert 'Keys k;\n    if(MapHoldsKeys())return k;' in src('src/pack_switch.cpp'), "the HQ's pack switch keys give way to the map"
     assert 'if(MapHoldsKeys())return false;' in src('src/vehicler_logistics.cpp'), "the Vehicler's resupply key gives way to the map"
     assert 'return !MapHoldsKeys() && (edf::AsyncKey(vk)&0x8000)!=0;' in src('src/room_share.cpp'), "the room share's copy / paste keys give way to the map"
+    assert 'InFront() && !MapHoldsKeys() && (edf::AsyncKey(vk)&0x8000)!=0' in src('src/terrain_destruct.cpp'), "the terrain destruction's dev keys give way to the map"
     fp = src('src/firstperson.cpp')
     key_input = fp.split('bool KeyInputAllowed(const unsigned char* human) noexcept {', 1)[1].split('\n}', 1)[0]
     assert 'if(MapHoldsHumanKeys(human))return false;' in key_input

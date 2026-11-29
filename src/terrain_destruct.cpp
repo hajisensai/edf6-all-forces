@@ -43,6 +43,7 @@
 #include "heli.h"
 #include "online_authority.h"
 #include "room_pack.h"
+#include "map.h"
 #include <Windows.h>
 #include <malloc.h>
 #include <algorithm>
@@ -920,7 +921,8 @@ bool InFront() noexcept {
     return pid==GetCurrentProcessId();
 }
 bool Pressed(int vk,bool& wasDown) noexcept {
-    const bool down=vk>0 && vk<255 && InFront() && (edf::AsyncKey(vk)&0x8000)!=0;
+    // keys typed into another window, or while the map holds the input (map.h), are not ours
+    const bool down=vk>0 && vk<255 && InFront() && !MapHoldsKeys() && (edf::AsyncKey(vk)&0x8000)!=0;
     const bool pressed=down && !wasDown;
     wasDown=down;
     return pressed;
