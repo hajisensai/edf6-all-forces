@@ -162,7 +162,7 @@ void Frame(Drop& d,ULONGLONG ms) noexcept {
     if(!objref::Alive(d.carrier)){LetGo(d,"(its helicopter lost)");return;}
     Hold(d);
     if(!d.flown) {   // a guest: where the host says (ReceiveRelease); this machine's own place only if that never comes
-        if(ms-d.since>airdrop::kCarryMs)LetGo(d,"(no release from the host)");
+        if(ms-d.since>airdrop_net::kGuestWaitMs)LetGo(d,"(no release from the host)");
         return;
     }
     const float dist=Level(reinterpret_cast<const float*>(Raw(d.carrier)+kPosition),d.target);

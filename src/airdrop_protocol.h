@@ -29,6 +29,9 @@ constexpr std::size_t kWire=64;
 constexpr std::uint8_t kRelease=1;
 // A release heard before its drop is made here is kept this long (the host carries the container at most kCarryMs).
 constexpr std::uint64_t kPendingMs=airdrop::kCarryMs;
+// A guest lets go on its own only after the host's longest carry and a margin for the host's own clock to get there and its
+// message to arrive (the guest's drop made at its Assign, not at the host's): the host's release is the one that counts.
+constexpr std::uint64_t kGuestWaitMs=airdrop::kCarryMs+30000;
 constexpr int kPending=8;   // airdrop.cpp kDrops: one a drop
 
 struct Msg {

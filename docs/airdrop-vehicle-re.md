@@ -85,7 +85,7 @@ python tests/autopilot/drive.py run RM015 1 160 <log> --loadout tests/autopilot/
   任何一台机器失败，`Assign` 返回假，事务失败并整单回滚。
 - 只有房主（`flown`）调 `HeliFerry`、判断放手；放手时广播 `AFAD`（直升机 NetId、集装箱位置、水平朝向，64 字节）。
   客人每帧把集装箱挂在本地直升机副本下方，收到 `AFAD` 后用房主给的矩阵放手；消息比集装箱先到时先存着
-  （`kPending` 条，保留 `kCarryMs`）。直升机丢失或超过 `kCarryMs` 都没收到消息时，客人在原地放手。
+  （`kPending` 条，保留 `kCarryMs`）。直升机丢失，或超过 `kGuestWaitMs`（房主最长挂运时间 + 30 s）仍没收到消息时，客人在原地放手。
 - 只接受来自房主的 `AFAD`。
 
 ## 3. 插件实现

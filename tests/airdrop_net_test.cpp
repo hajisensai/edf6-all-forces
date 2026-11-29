@@ -48,6 +48,7 @@ int main() {
      x=m;x.heading[0]=1.0f;x.heading[1]=1.0f;Check(!Encode(x,b,sizeof(b)),"a heading not unit: not sent");
      x=m;x.pos[1]=std::numeric_limits<float>::quiet_NaN();Check(!Encode(x,b,sizeof(b)),"a position not finite: not sent");}
     Check(kWire<1024,"one payload");
+    Check(kGuestWaitMs>airdrop::kCarryMs,"a guest waits past the host's longest carry before letting go on its own");
 
     // The matrix: what the host holds (CarryMatrix) is what the guest rebuilds from the message.
     const float heli[16]={0,0,-1,0, 0.1f,0.99f,0,0, 0.8f,-0.1f,0.6f,0, 120,160,-40,1};
