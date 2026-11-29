@@ -1421,7 +1421,7 @@ def supports_on_map_rows_are_placeholders() -> None:
                     vehicle_durability=lambda game_root, c: 1000.0, model_missing=lambda c: False,
                     record_room=lambda game_root: (cw.SAVE_WEAPONS, None)), \
             patched(pw, build=lambda game_root, stock: ({}, {p.id: 'Unavailable: test' for p in pw.PORTS})), \
-            patched(zw, build_sgo=lambda w, template: f'sgo {w.id}'.encode(),
+            patched(zw, build_sgo=lambda w, template, sub=None: f'sgo {w.id}'.encode(),
                     text_row=lambda template, w, lang: dsgo.Node([w.id, 'zw', dsgo.Node([])])):
         def check_rows(ids: list[str], at: dict[str, int]) -> None:
             for c in calls.CALLS:

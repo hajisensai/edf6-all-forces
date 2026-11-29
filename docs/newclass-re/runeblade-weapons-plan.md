@@ -101,6 +101,7 @@
 ### R4 以太炮击信标 `ZW_EtherBeacon01`（502，模板 `eWeapon006` Large Howitzer）
 - 数据：`Weapon_Throw` 加 `SmokeCandleBullet01` 信标 / 每次 1 发 / 装填 4000 pt（`ReloadType 2`，按造成的伤害积点，所以次数有限）/ 每发伤害 1000 / 原版炮击 10 发 / 信标烟蓝紫 / 标记 7。
 - 第一版能跑通的做法：不接插件，就用原版空袭兵的炮击呼叫。原版呼叫联机本来就同步 [推断]。
+- **类改成 `Weapon_Sub`（2026-11-30，玩家反馈「f 放不出来辅助装备」）**：slot2 是 support 槽（`soldier_classes_logic.h` kClasses 末位 1），这一槽只由背包输入 0x5A1D70（联机副本 0x59E6FD）发射，它把武器转成 `Weapon_Sub`（TD 0x20476E8），转不成就什么都不做；`Weapon_Throw` 的 RTTI 链是 Weapon_Throw → WeaponBase → SceneObject，不是 Weapon_Sub，所以 F 永远放不出来。现在 `xgs_scene_object_class` / `custom_parameter` / `AmmoSpeed` / `FireVector` 取自游骑兵自己的 `aWeapon338`（Weapon_Sub + SmokeCandleBullet01，`vehicle_call` 动作，剑士 CAS 就是游骑兵的）：`Tune.sub_from`，`tools/zw_weapons.py` `SUB_KEYS`。炮击 / 运输由子弹自己的 `Ammo_CustomParameter` 决定（0x2A9B03），标记 7 的落点钩 0x2A9B62 不看武器类，照常接上。离线检查 `tests/runeblade_weapons_test.py`。
 - 运行时：走仓库现有的支援呼叫管线。
   1. 插件按标记 7 认出信标弹落地，读出落点。
   2. 把这一轮交给 `barrage.cpp` 的 `BarrageStart`（`strikes.h`），和地图支援栏 `airstrike.cpp SupportStrikeAt` 用的是同一个入口。新增一个 `barrage::Kind`：光柱一排落下；也可以先借 `heavy` 的弹道参数。
