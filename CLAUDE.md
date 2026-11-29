@@ -59,10 +59,11 @@
 
 ## 测试站、反馈与合并
 
-- `tools/testhub.py`：`pull` 拉反馈、`reply` / `status` 回复与改状态、`case` 管测试用例、`leftover` 登记 PR 遗留项、`publish ZIP --channel` 发包；认证用环境变量 `EDF6_TESTHUB_AUTH=user:password`。它只用标准库，会被打进安装器。
+- `tools/testhub.py`：`pull` 拉反馈、`reply` / `status` 回复与改状态、`case` 管测试用例、`decisions` 读写拍板台、`leftover` 登记 PR 遗留项、`publish ZIP --channel` 发包；认证用环境变量 `EDF6_TESTHUB_AUTH=user:password`。它只用标准库，会被打进安装器。
 - 合 PR、写更新说明前，对照 `docs/feedback-*` 里的用户原话核对意图，不要照抄 PR 标题。
-- **PR 不留尾巴**：合并前，PR 描述里每一条「没做 / 未实测 / 后续 / 另开 PR / `- [ ]`」都要有去处——能在本 PR 做的就做完；做不了的（含只差实机或双机联机验收的）用 `python tools/testhub.py leftover "<逐条写要做什么、怎么验收>" --pr N` 登到测试站，把返回的反馈号写回 PR 描述；用户明确否掉的注明原话出处。只写在 PR 描述里等于丢掉，审查时把没去处的条目当阻断项。
-- **开工先看遗留**：动手或写计划前跑 `python tools/testhub.py state`，看 open 的【遗留】反馈；和本次改动相关的顺手做掉，做完 `status ID done` 并 `reply` 写明哪个 PR。实机验收类攒进下一次开游戏的同一批里跑。
+- **要用户拍板的进拍板台**（[docs/agent/decision-board.md](docs/agent/decision-board.md)，网页 `/decisions`）：需要用户定的取舍、方案二选一，用 `python tools/testhub.py decisions add` 写成一条（ask 自洽、带建议），不在对话里长篇列清单；按用户的决定做完 `decisions close`。
+- **PR 不留尾巴**：合并前，PR 描述里每一条「没做 / 未实测 / 后续 / 另开 PR / `- [ ]`」都要有去处——能在本 PR 做的就做完；做不了的（含只差实机或双机联机验收的）用 `python tools/testhub.py leftover "<逐条写要做什么、怎么验收>" --pr N` 登到拍板台（kind=leftover），把返回的事项 id 写回 PR 描述；用户明确否掉的注明原话出处。只写在 PR 描述里等于丢掉，审查时把没去处的条目当阻断项。
+- **开工先看拍板台**：动手或写计划前跑 `python tools/testhub.py decisions list`（默认列出等解释 + 待执行），按用户的决定做；和本次改动相关的遗留顺手做掉，做完 `decisions close ID "<哪个 PR>"`。玩家反馈仍用 `state` / `pull` 看，处理完 `reply` + `status`。实机验收类攒进下一次开游戏的同一批里跑。
 
 ## 版本与相关仓库
 
