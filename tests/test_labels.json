@@ -8517,6 +8517,23 @@
     "tests/test_texture_acceleration.py"
    ]
   },
+  "texture_pool": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
+  "texture_pool_native": {
+   "labels": [
+    "plugin-hud",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/texture_pool_audit.py"
+   ]
+  },
   "thermal_gpu": {
    "labels": [
     "plugin-hud",
