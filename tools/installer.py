@@ -1012,6 +1012,8 @@ def install(game: str, campaign_requested: bool = False) -> None:
         cache.record('bigmap', {f'MAP/{make_bigmap.MAP_FILE}': mac,
                                 **{f'MAP/{name}': data for name, data in pieces.items()}})
     cache.save()  # assets succeeded: a later mission failure must not force expensive regeneration
+    import make_map_underlay   # after every writer of Mods/MAP (EDF5 / 4.1 / X-Morph maps, the big map) and its cache record
+    make_map_underlay.run(game, make_map_underlay.wanted(planned), cache)
     print(tr('写入测试场关卡（「EDF6VehicleCrew 测试场」任务包：测试场一关只有靶子、没有敌人，之后是几关对战预制关；联机时大家要有同样的关卡和物体）……',
              'Writing the test range missions (the "EDF6VehicleCrew test range" pack: the range itself with targets and no '
              'enemies, then a few preset versus missions; everyone in an online room needs the same missions and objects)...'))
@@ -1199,6 +1201,9 @@ def uninstall(game: str) -> None:
             print(tr('还原', 'Restoring'), path)
         for path in kept:
             print(tr('保留（之后被别的工具改过）', 'Kept (changed by another tool since)'), path)
+    import make_map_underlay   # its stock map copies (the other maps' bodies go with their writers' files)
+    for path in make_map_underlay.remove(game)[0]:
+        print(tr('删除', 'Deleting'), path)
     for path in make_bigmap.remove(game)[0]:
         print(tr('删除', 'Deleting'), path)
     if choice == '1':

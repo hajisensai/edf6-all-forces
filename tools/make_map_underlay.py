@@ -27,7 +27,7 @@ import os
 import re
 import sys
 import time
-from typing import Callable
+from typing import Any, Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
@@ -115,9 +115,18 @@ def build_map(maps: Maps, name: str) -> tuple[bytes, bytes, map_underlay.Report]
     return mad, out, rep
 
 
-def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], list[tuple[str, str]]]:
+def _put(led: ledger.Ledger, cache: Any, owner: str, rel: str, data: bytes) -> str:
+    """led.put, and a build-cache group's recorded output (the big map's MAD) amended to the bytes left: its next
+    install sees its outputs current instead of generating them all again."""
+    path = led.put(owner, rel, data)
+    if cache is not None and cache.amend(owner, rel, data):
+        cache.save()
+    return path
+
+
+def install(root: str, say: Callable[[str], None] = print, cache: Any = None) -> tuple[list[str], list[tuple[str, str]]]:
     """Every map underlaid (see the module doc); (paths written, [(map, why not)]). OWNER's files no map needs any more
-    are released."""
+    are released. `cache`: the installer's pylib/buildcache.Cache."""
     led = ledger.Ledger(root)
     maps = Maps(root)
     written: list[str] = []
@@ -146,14 +155,14 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
                f'（约 {rep.memory // 1024} KiB，{time.perf_counter() - started:.1f} 秒）',
                f'  {name}: bodies {rep.bodies_before} -> {rep.bodies_after}, {rep.hulls} underlay hulls '
                f'(about {rep.memory // 1024} KiB, {time.perf_counter() - started:.1f} s)'))
-        written.append(led.put(owner, rel, out))
+        written.append(_put(led, cache, owner, rel, out))
         if owner == OWNER:
             wanted.add(ledger.key(rel))
     led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
     return written, skipped
 
 
-def remove(root: str) -> tuple[list[str], list[str]]:
+def remove(root: str, cache: Any = None) -> tuple[list[str], list[str]]:
     """OWNER's stock copies deleted; the MADs of our other steps written back without the bodies (still theirs).
     (deleted, kept): kept = OWNER's files someone changed since."""
     led = ledger.Ledger(root)
@@ -168,7 +177,7 @@ def remove(root: str) -> tuple[list[str], list[str]]:
         with open(led.disk(rel), 'rb') as f:
             mad = f.read()
         if havok2020(mad) and map_underlay.underlaid(mad):
-            led.put(owners[0], rel, map_underlay.strip(mad))
+            _put(led, cache, owners[0], rel, map_underlay.strip(mad))
     return led.release(OWNER, sorted(set(led.owned_by(OWNER))), writer=True)
 
 
@@ -190,10 +199,10 @@ def wanted(ini_text: str) -> bool:
     return True
 
 
-def run(root: str, on: bool) -> None:
-    """The installer's step (after every other writer of Mods/MAP)."""
+def run(root: str, on: bool, cache: Any = None) -> None:
+    """The installer's step (after every other writer of Mods/MAP, after the build cache has recorded their outputs)."""
     if not on:
-        deleted, kept = remove(root)
+        deleted, kept = remove(root, cache)
         for path in deleted:
             print(tr('删除', 'Deleting'), path)
         for path in kept:
@@ -203,7 +212,7 @@ def run(root: str, on: bool) -> None:
              '已加过的跳过）……',
              'Adding underlay hulls under every map\'s ground (solid collision 3 m deep, so that nothing pushed through the '
              'ground falls out of the map; reading Chunk02.cpk and Mods/MAP only, maps already done skipped)...'), flush=True)
-    written, skipped = install(root)
+    written, skipped = install(root, cache=cache)
     for path in written:
         print(tr('写入', 'Writing'), path)
     for name, why in skipped:
