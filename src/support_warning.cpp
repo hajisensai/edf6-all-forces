@@ -8,6 +8,7 @@
 #include "scene.h"
 #include "jet.h"
 #include "heli.h"            // MapRay
+#include "ground_snap.h"
 #include "memory.h"
 #include "objref.h"
 #include "support_aircraft.h"
@@ -53,11 +54,7 @@ bool previewRun=false;
 ULONGLONG previewPlannedAt=0;
 
 // What stands at (x, z) near height `y`: the first surface down from kGroundReach over it; `y` when there is none.
-float GroundAt(float x,float y,float z) noexcept {
-    const float from[3]={x,y+kGroundReach,z},to[3]={x,y-kGroundReach,z};
-    float hit[3];
-    return MapRay(from,to,hit)>=0.0f ? hit[1] : y;
-}
+float GroundAt(float x,float y,float z) noexcept { return groundsnap::Height(x,y,z,kGroundReach,kGroundReach,&MapFixedRay); }
 void OnGround(float* p) noexcept { p[1]=GroundAt(p[0],p[1],p[2])+0.5f; }
 
 void SetRing(WarningView& v,const warning::Circle& c,Look look,bool ground) noexcept {

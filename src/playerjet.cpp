@@ -36,6 +36,7 @@
 #include "pad_hold.h"
 #include "preload_set.h"
 #include "body506.h"
+#include "ground_snap.h"
 #include "lockon.h"
 #include "edf/weapon.h"
 #include "gear.h"

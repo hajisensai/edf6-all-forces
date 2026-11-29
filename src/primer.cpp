@@ -23,6 +23,7 @@
 // Both die as any 506 (the stock crash). Only the local player is aimed at. Game thread, under the input hook's
 // guard. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "ground_snap.h"
 #include "primer_pose.h"
 #include <cstdio>
 #include <cwchar>
@@ -114,18 +115,10 @@ void PlayerVelocity(float* vel) noexcept {
     std::memcpy(vel,v,12);
 }
 
-// `p` raised to `clear` over the ground under it.
-void OverGround(float* p,float clear) noexcept {
-    const float top[3]={p[0],p[1]+600.0f,p[2]},bottom[3]={p[0],p[1]-1500.0f,p[2]};
-    float hit[3];
-    if(MapRay(top,bottom,hit)>=0.0f && p[1]<hit[1]+clear)p[1]=hit[1]+clear;
-}
-// `p` put `clear` over the ground under it (up or down).
-void OnGround(float* p,float clear) noexcept {
-    const float top[3]={p[0],p[1]+600.0f,p[2]},bottom[3]={p[0],p[1]-1500.0f,p[2]};
-    float hit[3];
-    if(MapRay(top,bottom,hit)>=0.0f)p[1]=hit[1]+clear;
-}
+// `p` raised to `clear` over the ground under it (OverGround), or put `clear` over it, up or down (OnGround):
+// ground_snap.h Over.
+void OverGround(float* p,float clear) noexcept { groundsnap::Over(p,clear,groundsnap::Lay::raise,groundsnap::kReachUp,groundsnap::kReachDown,&MapFixedRay); }
+void OnGround(float* p,float clear) noexcept { groundsnap::Over(p,clear,groundsnap::Lay::put,groundsnap::kReachUp,groundsnap::kReachDown,&MapFixedRay); }
 
 // The nose along `dir` (pitch at most kMaxPitch), up as level as that allows.
 void Face(Jet& j,const unsigned char* v,const float* dir) noexcept {

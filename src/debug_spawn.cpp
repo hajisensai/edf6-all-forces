@@ -13,6 +13,7 @@
 #include "scene.h"
 #include "debug_spawn_api.h"
 #include "heli.h"
+#include "ground_snap.h"
 #include "hud.h"
 #include "jet.h"
 #include "map.h"
@@ -376,14 +377,9 @@ unsigned char* SpawnEnemy(int row,const float* matrix,const char** why) noexcept
     } __except(SpawnFault(row,GetExceptionInformation())) { *why="the game faulted setting it up";return nullptr; }
 }
 
-// The ground under (x, z) near `p`: the first hit of a ray from well over it to well under it; false with none.
-bool GroundUnder(float* p) noexcept {
-    const float top[3]={p[0],p[1]+600.0f,p[2]},bottom[3]={p[0],p[1]-1500.0f,p[2]};
-    float hit[3];
-    if(MapRay(top,bottom,hit)<0.0f)return false;
-    p[1]=hit[1];
-    return true;
-}
+// The ground under (x, z) near `p`: the first fixed surface down from well over it to well under it (ground_snap.h
+// Over); false with none.
+bool GroundUnder(float* p) noexcept { return groundsnap::Over(p,0.0f,groundsnap::Lay::put,groundsnap::kReachUp,groundsnap::kReachDown,&MapFixedRay); }
 
 // The way a row made at `at` faces: a vehicle away from the player (`me`: its door side to them), an enemy or a soldier
 // at them; `look` when they are on one spot.

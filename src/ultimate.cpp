@@ -33,6 +33,7 @@
 #include "edf41classes.h"
 #include "far_object.h"
 #include "heli.h"          // MapRay
+#include "ground_snap.h"
 #include "hudtext.h"
 #include "jetaudio.h"      // the recordings (UltClip)
 #include "surround.h"
@@ -338,11 +339,7 @@ void CirclesFrame(Show& s,int frame) noexcept {
 }
 
 // The ground under (x, z) near the centre's height (the show's rounds land on it), else the centre's height.
-float GroundAt(float x,float y,float z) noexcept {
-    const float from[3]={x,y+400.0f,z},to[3]={x,y-400.0f,z};
-    float hit[3];
-    return MapRay(from,to,hit)>=0.0f ? hit[1] : y;
-}
+float GroundAt(float x,float y,float z) noexcept { return groundsnap::Height(x,y,z,400.0f,400.0f,&MapFixedRay); }
 float GroundAt(const Show& s,float x,float z) noexcept { return GroundAt(x,s.at[1],z); }
 
 // Ground circle `i`'s height over the centre `at` (on the ground): kPlaneOver over the highest ground under its disc as

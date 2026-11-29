@@ -102,26 +102,39 @@ inline Body BodyOf(std::uint32_t flags) noexcept {
     if((flags&3u)==0u)return Body::unknown;   // not a live body
     return (flags&1u)!=0u ? Body::fixed : Body::moving;
 }
-// The first hit along a->b that is not on a moving body (`ray(from, to, hit, body)`: metres to the nearest hit or < 0,
-// `body` its id; `kind(body)`: what that body is, unknown taken as fixed, the ray's old answer): metres from a (`hit`
-// the point), or -1. Each moving body is passed kStep beyond its hit, at most `most` hits looked at.
+// The first hit along a->b that is not on a moving body (`ray(from, to, hit, normal, body)`: metres to the nearest hit
+// or < 0, `normal` the hit's normal, `body` its id; `kind(body)`: what that body is, unknown taken as fixed, the ray's
+// old answer): metres from a (`hit` the point, `normal` its normal), or -1. Each moving body is passed kStep beyond its
+// hit, at most `most` hits looked at. With a normal it is the ground ray of MapGroundNear / ground_snap.h (a ragdoll on
+// layer 17 lying on the ground or fallen through it is no floor).
 template<class Ray,class Kind>
-float Fixed(const float* a,const float* b,Ray ray,Kind kind,float* hit,int most=kMaxHitsDown) noexcept {
+float FixedHit(const float* a,const float* b,Ray ray,Kind kind,float* hit,float* normal,int most=kMaxHitsDown) noexcept {
     const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
     const float len=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
     if(!(len>1e-3f) || !std::isfinite(len))return -1.0f;
     const float dir[3]={d[0]/len,d[1]/len,d[2]/len};
     float from[3]={a[0],a[1],a[2]},gone=0.0f;
     for(int i=0;i<most;++i) {
-        float p[3];std::uint32_t body=0;
-        const float m=ray(from,b,p,&body);
+        float p[3],n[3]={0.0f,0.0f,0.0f};std::uint32_t body=0;
+        const float m=ray(from,b,p,n,&body);
         if(!(m>=0.0f) || !std::isfinite(m))return -1.0f;
         gone+=m;
-        if(kind(body)!=Body::moving){hit[0]=p[0];hit[1]=p[1];hit[2]=p[2];return gone;}
+        if(kind(body)!=Body::moving) {
+            hit[0]=p[0];hit[1]=p[1];hit[2]=p[2];
+            normal[0]=n[0];normal[1]=n[1];normal[2]=n[2];
+            return gone;
+        }
         gone+=kStep;
         if(gone>=len)return -1.0f;
         for(int j=0;j<3;++j)from[j]=p[j]+dir[j]*kStep;
     }
     return -1.0f;
+}
+// The same without the normal (`ray(from, to, hit, body)`): map.cpp's eye, MapFixedRay.
+template<class Ray,class Kind>
+float Fixed(const float* a,const float* b,Ray ray,Kind kind,float* hit,int most=kMaxHitsDown) noexcept {
+    float n[3];
+    return FixedHit(a,b,[&](const float* from,const float* to,float* p,float*,std::uint32_t* body){ return ray(from,to,p,body); },
+                    kind,hit,n,most);
 }
 }  // namespace mapfloor

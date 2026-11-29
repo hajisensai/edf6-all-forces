@@ -17,6 +17,7 @@
 #include "gpufx/gpufx_shapes.h"
 #include "gravity_net.h"
 #include "heli.h"          // MapRay
+#include "ground_snap.h"
 #include "memory.h"
 #include "objref.h"
 #include "plugin_log.h"
@@ -79,11 +80,7 @@ void Cue(const wchar_t* cue,const float* pos,float volume,float pitch) noexcept 
     edf41c::PlayCue(cue,pos,nullptr,sp);
 }
 
-float GroundAt(float x,float y,float z) noexcept {
-    const float from[3]={x,y+400.0f,z},to[3]={x,y-400.0f,z};
-    float hit[3];
-    return MapRay(from,to,hit)>=0.0f ? hit[1] : y;
-}
+float GroundAt(float x,float y,float z) noexcept { return groundsnap::Height(x,y,z,400.0f,400.0f,&MapFixedRay); }
 
 // ---- the drawing (gpufx shapes) ----
 void Drop(sh::Handle& h,bool now=false) noexcept {
