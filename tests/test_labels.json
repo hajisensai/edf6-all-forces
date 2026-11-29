@@ -59,6 +59,7 @@
     "native-codec",
     "plugin-air",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -214,6 +215,7 @@
     "pylib-model",
     "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -275,6 +277,7 @@
     "plugin-net",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -293,6 +296,7 @@
     "plugin-support",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -402,12 +406,14 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
     "worldmap"
    ],
    "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/drive.py",
     "tests/autopilot/test_drive.py",
     "tools/terrain_check.py"
@@ -1313,6 +1319,7 @@
     "plugin-support",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -1506,10 +1513,6 @@
   },
   "delete_entry_guard": {
    "labels": [
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -1519,8 +1522,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
-    "test-data",
-    "worldmap"
+    "test-data"
    ],
    "scripts": [
     "tests/delete_entry_guard.py"
@@ -1848,6 +1850,7 @@
     "pylib-model",
     "test-data",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -3007,7 +3010,9 @@
    "labels": [
     "edf41",
     "pylib-model",
-    "test-data"
+    "test-data",
+    "testrange",
+    "tools-misc"
    ],
    "scripts": [
     "tests/test_enemy_control_ported_spawn_profiles.py"
@@ -3871,6 +3876,7 @@
     "installer",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -4473,6 +4479,7 @@
     "plugin-support",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -4800,7 +4807,9 @@
     "misc",
     "native-codec",
     "pylib-model",
-    "test-data"
+    "test-data",
+    "testrange",
+    "tools-misc"
    ],
    "scripts": [
     "tests/katyusha_cab_check.py"
@@ -4864,6 +4873,7 @@
     "plugin-net",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -5152,7 +5162,9 @@
     "native-codec",
     "plugin-core",
     "pylib-model",
-    "test-data"
+    "test-data",
+    "testrange",
+    "tools-misc"
    ],
    "scripts": [
     "tests/mech_parts_test.py"
@@ -5689,6 +5701,7 @@
     "pylib-model",
     "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -5700,6 +5713,7 @@
     "plugin-support",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -6250,6 +6264,7 @@
     "worldmap"
    ],
    "scripts": [
+    "tests/autopilot/_paths_autopilot.py",
     "tests/autopilot/drive.py",
     "tests/perfrun_test.py",
     "tools/terrain_check.py"
@@ -6349,6 +6364,7 @@
     "plugin-support",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -6633,6 +6649,7 @@
     "plugin-air",
     "plugin-core",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -7155,6 +7172,7 @@
     "plugin-net",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -7362,6 +7380,7 @@
     "plugin-support",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -7702,6 +7721,7 @@
     "plugin-support",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -7885,6 +7905,7 @@
     "pylib-model",
     "test-data",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -7946,6 +7967,7 @@
     "plugin-net",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -7982,6 +8004,7 @@
     "plugin-net",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -8000,6 +8023,7 @@
     "plugin-net",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -8653,6 +8677,8 @@
     "native-codec",
     "pylib-model",
     "test-data",
+    "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -8686,6 +8712,7 @@
     "pylib-model",
     "test-data",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -9243,6 +9270,7 @@
     "native-codec",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -9315,6 +9343,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -9342,6 +9371,8 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -9397,6 +9428,8 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -9651,6 +9684,7 @@
     "plugin-net",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -9824,6 +9858,7 @@
     "plugin-support",
     "pylib-model",
     "test-data",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -10193,6 +10228,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -10214,6 +10251,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -10239,6 +10278,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -10269,6 +10310,8 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -10300,6 +10343,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10327,6 +10371,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -10353,6 +10399,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10380,6 +10427,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10413,6 +10461,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10444,6 +10493,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10474,6 +10524,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10507,6 +10558,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10538,6 +10590,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10568,6 +10621,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10631,6 +10685,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10671,6 +10726,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10700,6 +10756,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10724,6 +10781,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -10746,6 +10805,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10776,6 +10836,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10803,6 +10864,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -10829,6 +10892,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10897,6 +10961,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10940,6 +11005,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -10967,6 +11034,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -10998,6 +11066,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -11041,6 +11110,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -11065,6 +11135,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -11121,6 +11192,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -11147,6 +11219,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -11175,7 +11249,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -11223,6 +11299,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -11283,7 +11360,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -11314,7 +11393,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -11348,6 +11429,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -11381,6 +11463,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -11411,7 +11494,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -11437,6 +11522,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -11463,6 +11549,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -11488,6 +11575,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -11708,6 +11796,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -11747,6 +11836,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -11820,6 +11910,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -11845,6 +11936,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -11878,6 +11970,7 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -11911,6 +12004,8 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -11944,6 +12039,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -11979,6 +12075,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12014,6 +12111,7 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12043,6 +12141,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12068,6 +12167,8 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -12093,6 +12194,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12116,6 +12218,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12139,6 +12242,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12165,6 +12269,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12193,6 +12298,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12238,6 +12344,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12265,6 +12372,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -12293,6 +12401,7 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -12320,6 +12429,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12347,6 +12457,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -12374,6 +12485,7 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12400,6 +12512,8 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -12429,6 +12543,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12459,6 +12574,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12488,6 +12604,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -12513,6 +12630,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12536,6 +12654,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -12561,6 +12680,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -12585,6 +12705,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -12618,6 +12739,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12645,7 +12767,9 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -12667,6 +12791,7 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -12698,6 +12823,7 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12729,6 +12855,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12762,6 +12889,7 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12793,6 +12921,7 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12825,6 +12954,7 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12867,6 +12997,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12904,6 +13035,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12939,6 +13071,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -12970,6 +13103,8 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -12990,6 +13125,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -13015,6 +13152,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13049,6 +13187,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13081,6 +13220,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -13115,6 +13255,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13167,6 +13308,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -13195,6 +13337,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -13240,6 +13383,7 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13272,6 +13416,7 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -13305,6 +13450,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13333,6 +13479,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13374,6 +13521,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13415,6 +13563,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13456,6 +13605,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13486,6 +13636,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -13510,6 +13661,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -13581,6 +13733,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13610,6 +13763,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -13631,6 +13785,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13660,6 +13815,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13693,6 +13849,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13725,6 +13882,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -13764,6 +13922,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13789,6 +13948,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -13890,6 +14050,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -13949,6 +14110,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14012,6 +14174,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14039,6 +14202,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14070,6 +14234,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14102,6 +14267,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14132,6 +14298,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14156,6 +14323,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14186,6 +14354,8 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -14212,6 +14382,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14246,6 +14417,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14274,6 +14446,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14302,6 +14475,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14354,6 +14528,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14444,6 +14619,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -14479,6 +14655,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -14565,6 +14742,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14595,6 +14773,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14632,6 +14811,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14659,6 +14839,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14709,6 +14890,8 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -14741,6 +14924,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14781,6 +14965,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14813,6 +14998,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14846,6 +15032,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14878,6 +15065,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14907,6 +15095,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -14942,7 +15131,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -14969,6 +15160,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15005,6 +15197,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15033,6 +15226,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -15057,6 +15251,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -15093,6 +15288,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15127,6 +15323,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15164,6 +15361,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15192,6 +15390,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15219,6 +15418,8 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -15247,6 +15448,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15287,6 +15489,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15314,6 +15517,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15348,6 +15552,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15376,7 +15581,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -15413,6 +15620,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15447,6 +15655,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15481,6 +15690,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15519,6 +15729,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15550,6 +15761,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -15579,7 +15792,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -15615,6 +15830,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15644,6 +15860,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -15677,6 +15895,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15709,6 +15928,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15742,6 +15962,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -15771,7 +15992,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -15800,6 +16023,8 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -15835,7 +16060,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -15872,6 +16099,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15909,6 +16137,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15942,6 +16171,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -15979,6 +16209,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16015,6 +16246,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16051,6 +16283,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16078,6 +16311,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16304,6 +16538,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16342,6 +16577,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16363,6 +16599,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -16396,6 +16634,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16428,6 +16667,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16468,6 +16708,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16494,6 +16735,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16521,6 +16763,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16550,6 +16793,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16575,6 +16819,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -16601,6 +16847,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16762,6 +17009,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16790,6 +17038,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16815,6 +17064,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -16864,6 +17114,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -16912,7 +17163,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -16949,6 +17202,8 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -16974,6 +17229,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -17009,7 +17265,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -17051,6 +17309,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -17119,6 +17378,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -17148,6 +17408,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -17185,6 +17446,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -17215,7 +17477,9 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -17239,6 +17503,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -17264,6 +17529,8 @@
     "plugin-net",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -17292,7 +17559,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -17327,7 +17596,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -17357,7 +17628,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -17385,6 +17658,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -17547,6 +17821,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -17602,6 +17877,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -17631,6 +17907,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -17661,6 +17938,8 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -17694,6 +17973,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -17770,6 +18050,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -17816,6 +18097,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -17851,6 +18133,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -17909,6 +18192,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -17951,7 +18235,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -18004,6 +18290,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18032,6 +18319,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18070,6 +18358,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18094,6 +18383,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18121,6 +18411,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18152,6 +18443,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18180,6 +18472,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18219,7 +18512,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -18268,6 +18563,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18304,6 +18600,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18350,6 +18647,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc"
    ],
@@ -18383,6 +18681,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18409,6 +18708,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -18450,6 +18750,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18485,6 +18786,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18514,6 +18816,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18554,6 +18857,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18606,7 +18910,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -18907,6 +19213,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18945,6 +19252,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -18973,7 +19281,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -19006,6 +19316,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testrange",
     "tools-misc",
     "worldmap"
@@ -19030,6 +19341,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19053,7 +19365,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -19083,6 +19397,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19117,6 +19432,8 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -19144,6 +19461,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19171,6 +19489,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19197,6 +19516,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19223,6 +19543,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19249,6 +19570,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19275,6 +19597,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19301,6 +19624,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19327,6 +19651,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19353,6 +19678,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19382,6 +19708,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19409,6 +19736,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19435,6 +19763,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19462,6 +19791,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -19495,7 +19826,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -19527,7 +19860,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -19561,6 +19896,8 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -19587,6 +19924,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19615,6 +19953,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19652,6 +19991,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19689,6 +20029,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19721,7 +20062,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -19752,6 +20095,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19784,6 +20128,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19810,6 +20155,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -19844,6 +20191,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19878,6 +20226,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19911,6 +20260,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19947,6 +20297,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -19979,6 +20330,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -20009,6 +20361,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -20045,6 +20398,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -20077,6 +20431,8 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -20166,6 +20522,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -20196,7 +20553,9 @@
     "plugin-ports",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -20224,7 +20583,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -20264,6 +20625,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -20310,6 +20672,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -20369,6 +20732,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -20399,7 +20763,9 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -20433,7 +20799,9 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -20462,6 +20830,8 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
+    "testrange",
     "tools-misc"
    ],
    "scripts": [
@@ -20488,6 +20858,7 @@
     "plugin-native",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -20518,6 +20889,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -20553,6 +20925,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -20590,6 +20963,7 @@
     "plugin-sound",
     "plugin-support",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -20618,6 +20992,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
@@ -20646,6 +21021,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "test-data",
     "testhub",
     "testrange",
     "tools-misc",
