@@ -8859,7 +8859,8 @@
   "texture_pool": {
    "labels": [
     "plugin-hud",
-    "plugin-native"
+    "plugin-native",
+    "test-data"
    ],
    "scripts": []
   },

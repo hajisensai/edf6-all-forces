@@ -1,16 +1,25 @@
 """The map texture pool (docs/plan-2026-11-29-map-redesign.md B1): the installer's last step over Mods/MAP.
 
-A texture two or more of the installed map archives carry byte for byte the same is kept once, in MAP/_SHARED.RAB (the
-pool); each archive loses its copy and its models name the pool's instead. The plugin's texture lookup
-(EDF.dll 0x110F640 / 0x110F70F, docs/map-redesign-re-rabtex.md) looks a key the archive does not have up in the pool's
-TEXTURE map when the key starts with PREFIX.
+A texture two or more of the installed map archives carry byte for byte the same is kept once, in one of the pool's
+group archives MAP/_SHARED_<KK>.RAB; each archive loses its copy and its models name the pool's instead. The plugin's
+texture lookup (EDF.dll 0x110F640 / 0x110F70F, docs/map-redesign-re-rabtex.md) looks a key the archive does not have up
+in its group's TEXTURE map when the key starts with PREFIX.
+
+Groups: opening a pool archive creates every member's texture and queues every HD read (the engine's own streaming,
+unconditional), so one big pool held open keeps every pooled texture's HD in VRAM on every map. Units are grouped by
+the set of archives (maps) that use them; while there are more than MAX_GROUPS sets, the group with the fewest bytes
+joins the one it costs the fewest needless bytes to open alongside (group_units). The plugin opens, right before a map
+archive (EDF.dll 0x1907AC), only the groups the index names for it, and lets go of the others.
 
 The contract with the plugin:
-  - the pool is Mods/MAP/_SHARED.RAB, folders TEXTURE and HD-TEXTURE;
-  - a pool member is PREFIX + the first 16 hex digits (upper case) of the unit's digest + the original extension;
-    a `.lod.` texture and its HD stay a pair: `_POOL_<H>.lod.dds` in TEXTURE, `_POOL_<H>.dds` in HD-TEXTURE (the
-    engine's own HD streaming finds the HD in the same archive by that name);
-  - the engine's key is the name without `lod.`, upper case (`_POOL_<H>.DDS`): what the models' filenames become.
+  - group KK (two upper-case hex digits, 00..MAX_GROUPS-1) is Mods/MAP/_SHARED_<KK>.RAB, folders TEXTURE and
+    HD-TEXTURE;
+  - a pool member is PREFIX + KK + '_' + the first 16 hex digits (upper case) of the unit's digest + the original
+    extension; a `.lod.` texture and its HD stay a pair in one group: `_POOL_<KK>_<H>.lod.dds` in TEXTURE,
+    `_POOL_<KK>_<H>.dds` in HD-TEXTURE (the engine's own HD streaming finds the HD in the same archive by that name);
+  - the engine's key is the name without `lod.`, upper case (`_POOL_<KK>_<H>.DDS`): what the models' filenames become;
+  - the index Mods/MAP/_SHARED.IDX (ASCII, LF): the line INDEX_MAGIC, then one line per pooled archive:
+    `<ARCHIVE FILE NAME, upper case> <KK> <KK> ...` (the groups its models name, ascending).
 
 Which textures (eligible): a TEXTURE member (with its HD when it is a lod) of an archive with models, that a model of
 that archive names, whose key is the archive's only one of its name, not named by the maps' containers (MAC / MAE /
@@ -44,9 +53,13 @@ import ledger
 import modfiles
 from mdb import Rab, RabFile, cmpl_compress, folder_order_ok, mdb_read, mdb_write, rab_read, rab_write
 
-POOL_FILE = '_SHARED.RAB'
-POOL_REL = f'MAP/{POOL_FILE}'
 PREFIX = '_POOL_'
+MAX_GROUPS = 64                     # the plugin's texpool::kMaxGroups
+POOL_FILE_RE = re.compile(r'^_SHARED_([0-9A-F]{2})\.RAB$')
+GROUP_RE = re.compile(r'^_POOL_([0-9A-F]{2})_')
+INDEX_FILE = '_SHARED.IDX'
+INDEX_REL = f'MAP/{INDEX_FILE}'
+INDEX_MAGIC = 'EDF6 MAP TEXTURE POOL 1'
 OWNER = 'mappool'
 MANIFEST = modfiles.MAP_POOL_MANIFEST
 INI_KEY = 'MapTexturePool'
@@ -109,15 +122,39 @@ def _ambiguous(name: str) -> bool:
     return dot >= 0 and name[dot:dot + 5].lower() == '.lod.' and name[dot:dot + 5] != '.lod.'
 
 
-def pool_names(digest: str, kind: str, ext: str) -> list[str]:
-    """The pool members of a unit: [lod, HD] for a pair, [lod] for a lod without an HD, [name] for the rest."""
-    stem = PREFIX + digest[:16].upper()
+def pool_file(group: int) -> str:
+    return f'_SHARED_{group:02X}.RAB'
+
+
+def pool_rel(group: int) -> str:
+    return f'MAP/{pool_file(group)}'
+
+
+def _stem(digest: str, group: int | None) -> str:
+    return PREFIX + ('' if group is None else f'{group:02X}_') + digest[:16].upper()
+
+
+def group_of(name: str) -> int:
+    """The group a pool member's (or key's) name says, -1 for a name without one."""
+    m = GROUP_RE.match(name.upper())
+    return int(m.group(1), 16) if m else -1
+
+
+def bare(name: str) -> str:
+    """A pool member's name without its group: the same texture's name whatever group it is in."""
+    return PREFIX + name[len(PREFIX) + 3:] if group_of(name) >= 0 else name
+
+
+def pool_names(digest: str, kind: str, ext: str, group: int | None = None) -> list[str]:
+    """The pool members of a unit: [lod, HD] for a pair, [lod] for a lod without an HD, [name] for the rest
+    (group None: the bare names, before the unit has a group)."""
+    stem = _stem(digest, group)
     return {'pair': [f'{stem}.lod{ext}', f'{stem}{ext}'], 'lod': [f'{stem}.lod{ext}'], 'one': [f'{stem}{ext}']}[kind]
 
 
-def pool_filename(digest: str, ext: str) -> str:
+def pool_filename(digest: str, ext: str, group: int | None = None) -> str:
     """What a model's filename becomes: the unit's key name in the pool."""
-    return f'{PREFIX}{digest[:16].upper()}{ext}'
+    return f'{_stem(digest, group)}{ext}'
 
 
 def unit_digest(kind: str, ext: str, members: list[tuple[str, int, tuple[int, int], bytes]]) -> str:
@@ -149,10 +186,16 @@ class Unit:
     size: int
     entries: list[Entry] = field(default_factory=list)   # usually one; two keys of identical content share the unit
     files: list[RabFile] | None = None                    # the members (dropped once their bytes are kept, if needed)
+    group: int | None = None                              # set once the unit is pooled (set_group)
 
     @property
     def filename(self) -> str:
-        return pool_filename(self.digest, self.ext)
+        return pool_filename(self.digest, self.ext, self.group)
+
+    def set_group(self, group: int) -> None:
+        self.group = group
+        for e in self.entries:
+            e.names = pool_names(self.digest, self.kind, self.ext, group)
 
 
 @dataclass
@@ -329,13 +372,20 @@ def seen(mapdir: str) -> dict[str, list[int]]:
 def archives_in(mapdir: str) -> list[str]:
     if not os.path.isdir(mapdir):
         return []
-    return sorted(fn for fn in os.listdir(mapdir) if fn.upper().endswith('.RAB') and fn.upper() != POOL_FILE)
+    return sorted(fn for fn in os.listdir(mapdir) if fn.upper().endswith('.RAB') and not POOL_FILE_RE.match(fn.upper()))
+
+
+def groups_in(mapdir: str) -> list[int]:
+    """The pool group archives on disk."""
+    if not os.path.isdir(mapdir):
+        return []
+    return sorted(int(m.group(1), 16) for m in (POOL_FILE_RE.match(fn) for fn in os.listdir(mapdir)) if m)
 
 
 def _paths(root: str) -> tuple[str, str, str, str]:
     mods = os.path.join(root, 'Mods')
     mapdir = os.path.join(mods, 'MAP')
-    return mods, mapdir, os.path.join(mapdir, POOL_FILE), os.path.join(mods, MANIFEST)
+    return mods, mapdir, os.path.join(mapdir, INDEX_FILE), os.path.join(mods, MANIFEST)
 
 
 def load_manifest(path: str) -> dict:
@@ -345,17 +395,29 @@ def load_manifest(path: str) -> dict:
     return man
 
 
-def read_pool(path: str) -> dict[str, RabFile]:
-    if not os.path.isfile(path):
-        return {}
-    with open(path, 'rb') as f:
-        rab = rab_read(f.read())
-    _req(rab.folders == POOL_FOLDERS, f'{POOL_REL}: folders {rab.folders}, not {POOL_FOLDERS}')
-    return {f.name: f for f in rab.files}
+def read_pool(mapdir: str) -> dict[str, RabFile]:
+    """Every group archive's members, by name (each in the group its name says)."""
+    out: dict[str, RabFile] = {}
+    for k in groups_in(mapdir):
+        with open(os.path.join(mapdir, pool_file(k)), 'rb') as f:
+            rab = rab_read(f.read())
+        _req(rab.folders == POOL_FOLDERS, f'{pool_rel(k)}: folders {rab.folders}, not {POOL_FOLDERS}')
+        for f in rab.files:
+            _req(group_of(f.name) == k, f'{pool_rel(k)}: {f.name} is not a member of group {k:02X}')
+            out[f.name] = f
+    return out
+
+
+def split(members: Mapping[str, RabFile]) -> dict[int, dict[str, RabFile]]:
+    """Pool members by group."""
+    out: dict[int, dict[str, RabFile]] = collections.defaultdict(dict)
+    for n, f in members.items():
+        out[group_of(n)][n] = f
+    return dict(out)
 
 
 def pool_bytes(members: Mapping[str, RabFile], version: int) -> bytes:
-    """The pool archive: TEXTURE members, then HD-TEXTURE, each by name (insert_member's folder order)."""
+    """A group archive: TEXTURE members, then HD-TEXTURE, each by name (insert_member's folder order)."""
     files = sorted(members.values(), key=lambda f: (f.folder, f.name))
     rab = Rab(version, list(POOL_FOLDERS), files)
     _req(folder_order_ok(rab), 'pool out of folder order')
@@ -364,6 +426,51 @@ def pool_bytes(members: Mapping[str, RabFile], version: int) -> bytes:
 
 def pool_keys(members: Mapping[str, RabFile]) -> set[str]:
     return {key_of(f.name) for f in members.values() if f.folder == 0}
+
+
+def index_bytes(groups: Mapping[str, set[int]]) -> bytes:
+    """The plugin's index: archive -> the groups it opens (module docstring)."""
+    lines = [INDEX_MAGIC]
+    for name in sorted(groups):
+        _req(re.fullmatch(r'[\x21-\x7e]+', name) is not None, f'{name}: not a plain ASCII file name for the index')
+        lines.append(' '.join([name] + [f'{k:02X}' for k in sorted(groups[name])]))
+    return ('\n'.join(lines) + '\n').encode('ascii')
+
+
+def read_index(path: str) -> dict[str, list[int]] | None:
+    """The index on disk (None: none, or not one)."""
+    if not os.path.isfile(path):
+        return None
+    with open(path, 'rb') as f:
+        lines = f.read().decode('ascii', 'replace').split('\n')
+    if not lines or lines[0] != INDEX_MAGIC:
+        return None
+    out: dict[str, list[int]] = {}
+    for line in lines[1:]:
+        if line:
+            name, *groups = line.split(' ')
+            out[name] = [int(g, 16) for g in groups]
+    return out
+
+
+def group_units(usage: Mapping[str, frozenset[str]], sizes: Mapping[str, int], limit: int = MAX_GROUPS) -> dict[str, int]:
+    """digest -> group. The units the same archives use go together (a map opens exactly what it uses); while there
+    are more than `limit` groups, the one with the fewest bytes joins the group that costs the fewest needless bytes
+    opened, summed over the maps (its bytes on the other's maps that do not use it, and the other's on its own).
+    Numbered by their archives, so the same Mods/MAP gives the same groups."""
+    by_maps: dict[frozenset[str], list[str]] = {}
+    for d in sorted(usage):
+        by_maps.setdefault(usage[d], []).append(d)
+    groups = [(maps, sum(sizes[d] for d in ds), ds) for maps, ds in by_maps.items()]
+    while len(groups) > limit:
+        groups.sort(key=lambda g: (g[1], sorted(g[0]), g[2][0]))
+        maps, size, ds = groups.pop(0)
+        best = min(range(len(groups)),
+                   key=lambda i: (size * len(groups[i][0] - maps) + groups[i][1] * len(maps - groups[i][0]), i))
+        other = groups[best]
+        groups[best] = (other[0] | maps, other[1] + size, sorted(other[2] + ds))
+    groups.sort(key=lambda g: (sorted(g[0]), g[2][0]))
+    return {d: k for k, g in enumerate(groups) for d in g[2]}
 
 
 def _state(entry: dict | None, sha: str) -> dict | None:
@@ -383,6 +490,10 @@ def _original(path: str, entry: dict | None, pool: Mapping[str, bytes]) -> tuple
     return orig, real, state
 
 
+def _state_groups(state: dict | None) -> set[int]:
+    return {group_of(row[6]) for row in state['recipe']['removed']} if state else set()
+
+
 class _Stored(Mapping[str, bytes]):
     """Pool member name -> stored bytes, over RabFiles."""
 
@@ -399,24 +510,41 @@ class _Stored(Mapping[str, bytes]):
         return len(self.members)
 
 
+def _put_groups(led: ledger.Ledger, members: Mapping[str, RabFile], before: Mapping[str, RabFile], version: int) -> None:
+    """Writes each group archive whose members differ from `before`'s."""
+    now, was = split(members), split(before)
+    for k in sorted(now):
+        if set(now[k]) != set(was.get(k, {})):
+            led.put(OWNER, pool_rel(k), pool_bytes(now[k], version))
+
+
+def _put_index(led: ledger.Ledger, path: str, groups: Mapping[str, set[int]]) -> None:
+    data = index_bytes(groups)
+    if not os.path.isfile(path) or modfiles.sha256_file(path) != modfiles.sha256(data):
+        led.put(OWNER, INDEX_REL, data)
+
+
 # ------------------------------------------------------------------------------------------------ run / remove
 
 
 def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> dict:
     """Pools the shared textures of game `root`'s Mods/MAP (write=False: everything in memory, nothing written; the
     estimate). Returns {'before', 'after': Mods/MAP's bytes, 'archives': pooled archives, 'pool': pool members,
-    'pool_size', 'skipped': nothing to do}."""
-    mods, mapdir, pool_path, man_path = _paths(root)
+    'pool_size', 'groups', 'per_archive', 'open': pool bytes each map opens, 'skipped': nothing to do}."""
+    mods, mapdir, index_path, man_path = _paths(root)
     led = ledger.Ledger(root)
     man = load_manifest(man_path)
     before = sum(s[0] for s in seen(mapdir).values() if s)
     if write and os.path.isfile(man_path) and man.get('seen') == seen(mapdir):
         return {'before': before, 'after': before, 'archives': len(man['archives']), 'skipped': True}
-    old = read_pool(pool_path)
-    if os.path.isfile(pool_path) and (OWNER not in led.owners(POOL_REL) or led.changed(POOL_REL)):
-        _req(not man['archives'], f'{POOL_REL}: another tool wrote it, and archives name its textures')
-        log(f'{POOL_REL}: another tool\'s file; the map texture pool is not built')
+    ours_rels = [pool_rel(k) for k in groups_in(mapdir)] + ([INDEX_REL] if os.path.isfile(index_path) else [])
+    foreign = [r for r in ours_rels if OWNER not in led.owners(r) or led.changed(r)]
+    if foreign:
+        _req(not man['archives'], f'{foreign[0]}: another tool wrote it, and archives name the pool\'s textures')
+        log(f'{foreign[0]}: another tool\'s file; the map texture pool is not built')
         return {'before': before, 'after': before, 'archives': 0, 'skipped': True}
+    old = read_pool(mapdir)
+    old_bare = {bare(n): n for n in old}
     old_stored = _Stored(old)
     tokens = container_tokens(mapdir) if os.path.isdir(mapdir) else set()
     names = archives_in(mapdir)
@@ -442,17 +570,23 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
         for d, u in arch.units.items():
             if d not in first:
                 first[d] = name
-            elif d not in kept and not all(n in old for n in u.entries[0].names):
+            elif d not in kept and not all(n in old_bare for n in u.entries[0].names):
                 kept[d] = u.files
             u.files = None
         archives[name] = arch
     count = collections.Counter(d for a in archives.values() for d in a.units)
     chosen = {d for d, c in count.items() if c >= 2}
+    usage = {d: frozenset(n for n, a in archives.items() if d in a.units) for d in chosen}
+    groups = group_units(usage, {d: archives[first[d]].units[d].size for d in chosen}, MAX_GROUPS)
+    for a in archives.values():
+        for d, u in a.units.items():
+            if d in chosen:
+                u.set_group(groups[d])
     short: dict[str, str] = {}
     new: dict[str, RabFile] = {}
     version = next((archives[first[d]].version for d in sorted(chosen)), 0x200)
     for d in sorted(chosen):
-        _req(short.setdefault(d[:16], d) == d, f'two textures share the pool name {PREFIX}{d[:16].upper()}')
+        _req(short.setdefault(d[:16], d) == d, f'two textures share the pool name {PREFIX}..{d[:16].upper()}')
         unit = archives[first[d]].units[d]
         names_d = unit.entries[0].names
         if d in kept:
@@ -460,19 +594,25 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
                 new[n] = RabFile(n, 1 if k == 1 else 0, f.flag, f.stored, f.unk)
         else:
             for n in names_d:
-                new[n] = old[n]
-    new_keys = pool_keys(new)
+                f = old[old_bare[bare(n)]]
+                new[n] = RabFile(n, f.folder, f.flag, f.stored, f.unk)
+    keys_of_group = {k: pool_keys(m) for k, m in split(new).items()}
+    size_of_group = {k: sum(len(f.stored) for f in m.values()) for k, m in split(new).items()}
+    uses = {n: {groups[d] for d in a.units if d in chosen} for n, a in archives.items()}
+    uses = {n: g for n, g in uses.items() if g}
     pooled_size = 0
     pooled_count = 0
     report_archives: dict[str, list[int]] = {}
-    # The pool first, with everything an archive on disk still needs (its pooled state's members): a crash anywhere
-    # below leaves every archive restorable.
+    # The pool first, with everything an archive on disk still needs (its pooled state's members), and an index that
+    # opens both states' groups: a crash anywhere below leaves every archive restorable and its textures found.
     superset = dict(new)
     for state in states.values():
         for row in state['recipe']['removed'] if state else ():
             superset.setdefault(row[6], old[row[6]])
-    if write and superset and set(superset) != set(old):
-        led.put(OWNER, POOL_REL, pool_bytes(superset, version))
+    if write and superset:
+        _put_groups(led, superset, old, version)
+        both = {n: uses.get(n, set()) | _state_groups(s) for n, s in states.items()}
+        _put_index(led, index_path, {n: g for n, g in both.items() if g})
     lookup = _Stored(superset)
     for fn in names:
         name = fn.upper()
@@ -492,7 +632,7 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
         pooled, recipe = transform(data, units)
         _req(modfiles.sha256(restore(pooled, recipe, lookup)) == modfiles.sha256(data),
              f'{name}: the pooled archive would not restore to its original')
-        problems = slot_problems(name, pooled, new_keys)
+        problems = slot_problems(name, pooled, set().union(*(keys_of_group[k] for k in uses[name])))
         _req(not problems, '; '.join(problems[:5]))
         psha = modfiles.sha256(pooled)
         pooled_size += len(pooled)
@@ -515,32 +655,44 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
             modfiles.save_json(man_path, man)
         elif os.path.isfile(man_path):
             os.remove(man_path)                     # nothing pooled: no manifest (nor a pool) left behind
-        if new and set(new) != set(superset):
-            led.put(OWNER, POOL_REL, pool_bytes(new, version))
-        elif not new and os.path.isfile(pool_path):
-            led.release(OWNER, [POOL_REL])
+        if new:
+            _put_index(led, index_path, uses)
+            _put_groups(led, new, superset, version)
+        gone = [pool_rel(k) for k in groups_in(mapdir) if k not in size_of_group] + \
+            ([INDEX_REL] if not new and os.path.isfile(index_path) else [])
+        if gone:
+            led.release(OWNER, gone)
         if man['archives']:
             man['seen'] = seen(mapdir)
             modfiles.save_json(man_path, man)
         after = sum(s[0] for s in seen(mapdir).values() if s)
+        pool_size = sum(os.path.getsize(os.path.join(mapdir, pool_file(k))) for k in groups_in(mapdir))
     else:
         untouched = sum(os.path.getsize(os.path.join(mapdir, fn)) for fn in names if fn.upper() not in report_archives)
         others = sum(s[0] for k, s in seen(mapdir).items() if s and not k.endswith('.RAB'))
-        after = untouched + others + pooled_size + (len(pool_bytes(new, version)) if new else 0)
-    pool_size = os.path.getsize(pool_path) if write and os.path.isfile(pool_path) else \
-        (len(pool_bytes(new, version)) if new else 0)
+        pool_size = sum(len(pool_bytes(m, version)) for m in split(new).values())
+        after = untouched + others + pooled_size + pool_size
+    # What each map opens of the pool: one pool held open (the design before groups) opens all of it on every map;
+    # its groups; the textures its models name alone (the least any pool could).
+    total = sum(size_of_group.values())
+    unit_size = {d: archives[first[d]].units[d].size for d in chosen}
+    opened = {n: [sum(size_of_group[k] for k in g), sum(unit_size[d] for d in archives[n].units if d in chosen)]
+              for n, g in uses.items()}
+    each = [o[0] for o in opened.values()] or [0]
     return {'before': before, 'after': after, 'archives': pooled_count, 'pool': len(new), 'pool_size': pool_size,
-            'units': len(chosen), 'per_archive': report_archives, 'skipped': False}
+            'units': len(chosen), 'groups': len(size_of_group), 'per_archive': report_archives,
+            'open': {'single_pool': total, 'max': max(each), 'mean': sum(each) // len(each), 'per_archive': opened},
+            'skipped': False}
 
 
 def remove(root: str) -> list[str]:
-    """Every pooled archive back to its original, the pool and the manifest deleted. Returns the paths written or
-    deleted."""
-    mods, mapdir, pool_path, man_path = _paths(root)
-    if not os.path.isfile(man_path) and not os.path.isfile(pool_path):
+    """Every pooled archive back to its original, the pool and the index deleted, the manifest too. Returns the
+    paths written or deleted."""
+    mods, mapdir, index_path, man_path = _paths(root)
+    if not os.path.isfile(man_path) and not groups_in(mapdir) and not os.path.isfile(index_path):
         return []
     man = load_manifest(man_path)
-    pool = _Stored(read_pool(pool_path)) if man['archives'] else {}
+    pool = _Stored(read_pool(mapdir)) if man['archives'] else {}
     out = []
     for name in sorted(man['archives']):
         path = os.path.join(mapdir, name)
@@ -551,7 +703,7 @@ def remove(root: str) -> list[str]:
                 out.append(path)
         del man['archives'][name]
         modfiles.save_json(man_path, man)
-    deleted, _kept = ledger.Ledger(root).release(OWNER, [POOL_REL])
+    deleted, _kept = ledger.Ledger(root).release(OWNER, [pool_rel(k) for k in groups_in(mapdir)] + [INDEX_REL])
     out += deleted
     if os.path.isfile(man_path):
         os.remove(man_path)
@@ -568,25 +720,34 @@ def install(root: str, enabled: bool) -> list[str]:
     if r['skipped']:
         return []
     mb = 1 << 20
-    return [tr(f'地图贴图共享池：{r["archives"]} 个地图包共用 {r["pool"]} 个贴图（{POOL_REL} {r["pool_size"] / mb:.0f} MB），'
+    o = r['open']
+    return [tr(f'地图贴图共享池：{r["archives"]} 个地图包共用 {r["pool"]} 个贴图（{r["groups"]} 组 MAP/_SHARED_*.RAB，'
+               f'共 {r["pool_size"] / mb:.0f} MB，每张地图只开用到的组：最多 {o["max"] / mb:.0f} MB），'
                f'Mods/MAP {r["before"] / mb:.0f} MB → {r["after"] / mb:.0f} MB',
-               f'Map texture pool: {r["archives"]} map archives share {r["pool"]} textures ({POOL_REL} '
-               f'{r["pool_size"] / mb:.0f} MB), Mods/MAP {r["before"] / mb:.0f} MB -> {r["after"] / mb:.0f} MB')]
+               f'Map texture pool: {r["archives"]} map archives share {r["pool"]} textures ({r["groups"]} groups '
+               f'MAP/_SHARED_*.RAB, {r["pool_size"] / mb:.0f} MB; a map opens only its groups, at most '
+               f'{o["max"] / mb:.0f} MB), Mods/MAP {r["before"] / mb:.0f} MB -> {r["after"] / mb:.0f} MB')]
 
 
 def problems(root: str) -> list[str]:
-    """The offline check: every model of every Mods/MAP archive binds every material slot (its archive or the pool),
-    every pooled archive restores to its original."""
-    mods, mapdir, pool_path, man_path = _paths(root)
-    members = read_pool(pool_path)
-    keys = pool_keys(members)
-    man = load_manifest(man_path)
+    """The offline check: every model of every Mods/MAP archive binds every material slot (its archive or a pool group
+    the index opens for it), every pooled archive restores to its original, every indexed group exists."""
+    mods, mapdir, index_path, man_path = _paths(root)
+    members = read_pool(mapdir)
+    by_group = {k: pool_keys(m) for k, m in split(members).items()}
+    index = read_index(index_path)
     out = []
+    if index is None and (members or os.path.isfile(index_path)):
+        out.append(f'{INDEX_REL}: missing or not an index')
+    index = index or {}
+    for name, gs in sorted(index.items()):
+        out += [f'{INDEX_REL}: {name} opens group {k:02X}, which is not there' for k in gs if k not in by_group]
+    man = load_manifest(man_path)
     for fn in archives_in(mapdir):
         path = os.path.join(mapdir, fn)
         with open(path, 'rb') as f:
             data = f.read()
-        out += slot_problems(fn.upper(), data, keys)
+        out += slot_problems(fn.upper(), data, set().union(*(by_group.get(k, set()) for k in index.get(fn.upper(), []))))
         entry = man['archives'].get(fn.upper())
         state = _state(entry, modfiles.sha256(data))
         if state is not None:
@@ -610,9 +771,12 @@ def main(argv: list[str]) -> int:
     if len(argv) >= 2 and argv[0] == 'estimate':
         r = run(argv[1], write=False)
         mb = 1 << 20
+        o = r['open']
         print(f'Mods/MAP {r["before"] / mb:.0f} MB -> {r["after"] / mb:.0f} MB '
               f'({(r["before"] - r["after"]) / mb:.0f} MB saved); {r["archives"]} archives, {r["units"]} units, '
-              f'{r["pool"]} pool members, pool {r["pool_size"] / mb:.0f} MB')
+              f'{r["pool"]} pool members in {r["groups"]} groups, pool {r["pool_size"] / mb:.0f} MB')
+        print(f'pool bytes a map opens: one pool {o["single_pool"] / mb:.0f} MB on every map; groups: '
+              f'at most {o["max"] / mb:.0f} MB, mean {o["mean"] / mb:.0f} MB')
         if '--out' in argv:
             with open(argv[argv.index('--out') + 1], 'w', encoding='utf-8') as f:
                 json.dump(r, f, indent=1)

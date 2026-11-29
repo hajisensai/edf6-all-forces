@@ -1,7 +1,11 @@
 """pylib/maptexpool.py without the game: a fake Mods/MAP of ledger-owned map archives.
-  - a texture two archives' models name, byte for byte the same (entry words aside), goes into MAP/_SHARED.RAB once: a `.lod.` + HD pair
-    stays a pair (`_POOL_<H>.lod.dds` in TEXTURE, `_POOL_<H>.dds` in HD-TEXTURE), the archives lose their copies, their
-    models name `_POOL_<H>.dds`, the members keep folder order (both folder orders the maps use);
+  - a texture two archives' models name, byte for byte the same (entry words aside), goes into a pool group
+    MAP/_SHARED_<KK>.RAB once: a `.lod.` + HD pair stays a pair (`_POOL_<KK>_<H>.lod.dds` in TEXTURE,
+    `_POOL_<KK>_<H>.dds` in HD-TEXTURE), the archives lose their copies, their models name `_POOL_<KK>_<H>.dds`, the
+    members keep folder order (both folder orders the maps use);
+  - groups follow the set of archives that use a texture, MAX_GROUPS caps them (merging the cheapest), the index
+    MAP/_SHARED.IDX names each archive's groups; regrouping renames the members, the archives follow, the groups left
+    empty go;
   - not pooled: a texture only one archive has, one a container (MAC) names, one no model names, an archive without
     models, the smallest key of an archive with an empty filename, an archive no tool of ours owns;
   - every slot resolves (problems), a slot naming a pool texture the pool lacks is reported;
@@ -109,6 +113,63 @@ def mapfile(root: str, name: str) -> str:
     return os.path.join(root, 'Mods', 'MAP', name)
 
 
+X, Y, Z = b'x-texture' * 70, b'y-texture' * 60, b'z-texture' * 500
+
+
+def groups_case() -> None:
+    """Three maps: X in P and Q, Y in Q and R, Z in all three: three groups, each map opens its own; capped at one
+    group, everything renamed into it; removed, everything back."""
+    g = mp.group_units({'x': frozenset('PQ'), 'y': frozenset('QR'), 'z': frozenset('PQR'), 'w': frozenset('PQ')},
+                       {'x': 10, 'y': 1000, 'z': 50, 'w': 5}, 2)
+    expect(g['x'] == g['w'] and len(set(g.values())) == 2 and g['x'] in (g['y'], g['z']),
+           f'capped: one set per group, the smallest group joins the cheapest ({g})')
+    expect(mp.group_units({'x': frozenset('PQ'), 'y': frozenset('QR')}, {'x': 1, 'y': 1}, 8) == {'x': 0, 'y': 1},
+           'numbered by their archives')
+    with tempfile.TemporaryDirectory() as root:
+        led = ledger.Ledger(root)
+        orig = {'P.RAB': archive(STOCK, {'x.dds': X, 'z.dds': Z}, {}, {'p.mdb': model('x.dds', 'z.dds')}),
+                'Q.RAB': archive(STOCK, {'x.dds': X, 'y.dds': Y, 'z.dds': Z}, {}, {'q.mdb': model('x.dds', 'y.dds', 'z.dds')}),
+                'R.RAB': archive(STOCK, {'y.dds': Y, 'z.dds': Z}, {}, {'r.mdb': model('y.dds', 'z.dds')})}
+        for name, data in orig.items():
+            led.put('edf41maps', f'MAP/{name}', data)
+            led.put('edf41maps', f'MAP/{name[0]}.MAC', b'MAC\0')
+        r = mp.run(root, log=lambda s: None)
+        mapdir = mapfile(root, '')
+        index = mp.read_index(mapfile(root, mp.INDEX_FILE))
+        expect(r['groups'] == 3 and mp.groups_in(mapdir) == [0, 1, 2], f'three groups ({r["groups"]})')
+        expect(index is not None and len(index['Q.RAB']) == 3 and len(index['P.RAB']) == 2 and len(index['R.RAB']) == 2
+               and set(index['P.RAB']) & set(index['R.RAB']) == {next(k for k in index['P.RAB'] if k in index['R.RAB'])},
+               f'each map opens its own groups, Z\'s group by all ({index})')
+        o = r['open']
+        expect(o['max'] == o['single_pool'] == o['per_archive']['Q.RAB'][0] and o['per_archive']['P.RAB'][0] < o['single_pool']
+               and all(v[0] == v[1] for v in o['per_archive'].values()), f'a map opens no byte it does not use ({o})')
+        expect(mp.problems(root) == [], 'every slot resolves through its groups')
+        idx = mapfile(root, mp.INDEX_FILE)
+        good = read(idx)
+        modfiles.atomic_write(idx, good.replace(b'\nP.RAB ' + f'{index["P.RAB"][0]:02X} '.encode(), b'\nP.RAB '))
+        found = mp.problems(root)
+        expect(any(p.startswith('P.RAB:') and 'is not in the pool' in p for p in found),
+               f'a map whose index lacks a group it names: reported ({found[:1]})')
+        modfiles.atomic_write(idx, good)
+        os.utime(mapfile(root, 'P.MAC'))
+        saved = mp.MAX_GROUPS
+        mp.MAX_GROUPS = 1
+        try:
+            r = mp.run(root, log=lambda s: None)
+        finally:
+            mp.MAX_GROUPS = saved
+        members = sorted(f.name for f in rab_read(read(mapfile(root, mp.pool_file(0)))).files)
+        expect(mp.groups_in(mapdir) == [0] and r['groups'] == 1 and all(n.startswith('_POOL_00_') for n in members)
+               and len(members) == 6, f'regrouped into one: renamed, the empty groups gone ({members})')
+        expect(mp.read_index(idx) == {'P.RAB': [0], 'Q.RAB': [0], 'R.RAB': [0]}
+               and all(n.startswith('_POOL_00_') for n in filenames(read(mapfile(root, 'R.RAB')))),
+               'the index and the models follow')
+        expect(mp.problems(root) == [], 'still every slot resolves')
+        mp.remove(root)
+        expect(all(read(mapfile(root, n)) == d for n, d in orig.items()) and not mp.groups_in(mapdir)
+               and not os.path.exists(idx), 'removed: every archive back byte for byte, no group, no index')
+
+
 def main() -> int:
     expect(mp.wanted('') and mp.wanted('[VehicleCrew]\nMapTexturePool=1\n'), 'MapTexturePool missing or 1: on')
     expect(not mp.wanted('[VehicleCrew]\nmaptexturepool = 0 ; off\nMapTexturePool=1\n'), 'the first key, any case: 0 is off')
@@ -120,9 +181,11 @@ def main() -> int:
         orig = setup(root)
         led = ledger.Ledger(root)
         r = mp.run(root, log=lambda s: None)
-        pool_path = mapfile(root, mp.POOL_FILE)
-        expect(os.path.isfile(pool_path) and led.owners(mp.POOL_REL) == [] and
-               ledger.Ledger(root).owners(mp.POOL_REL) == [mp.OWNER], 'the pool is written, owned by mappool')
+        pool_path = mapfile(root, mp.pool_file(0))
+        expect(os.path.isfile(pool_path) and led.owners(mp.pool_rel(0)) == [] and mp.groups_in(mapfile(root, '')) == [0]
+               and ledger.Ledger(root).owners(mp.pool_rel(0)) == [mp.OWNER], 'one group (A and B share both), owned by mappool')
+        expect(mp.read_index(mapfile(root, mp.INDEX_FILE)) == {'A.RAB': [0], 'B.RAB': [0]}
+               and ledger.Ledger(root).owners(mp.INDEX_REL) == [mp.OWNER], 'the index: A and B open group 00')
         pool = rab_read(read(pool_path))
         expect(pool.folders == ['TEXTURE', 'HD-TEXTURE'] and folder_order_ok(pool), 'pool: TEXTURE then HD-TEXTURE')
         by = {f.name: f for f in pool.files}
@@ -130,9 +193,9 @@ def main() -> int:
         expect(len(pool.files) == 3 and len(lods) == 1, f'pool: the shared pair and the flat texture ({sorted(by)})')
         lod = lods[0]
         hd = by.get(lod.name.replace('.lod.', '.'))
-        expect(lod.folder == 0 and lod.stored == SHARED + b'-lod' and lod.name.startswith('_POOL_')
-               and len(lod.name) == len('_POOL_') + 16 + len('.lod.dds') and lod.name[6:22] == lod.name[6:22].upper(),
-               f'the lod is _POOL_<16 HEX>.lod.dds in TEXTURE ({lod.name})')
+        expect(lod.folder == 0 and lod.stored == SHARED + b'-lod' and lod.name.startswith('_POOL_00_')
+               and len(lod.name) == len('_POOL_00_') + 16 + len('.lod.dds') and lod.name[9:25] == lod.name[9:25].upper(),
+               f'the lod is _POOL_00_<16 HEX>.lod.dds in TEXTURE ({lod.name})')
         expect(hd is not None and hd.folder == 1 and hd.flag == 1 and hd.stored == SHARED + b'-hd',
                'its HD is _POOL_<same>.dds in HD-TEXTURE, flag 1 (the engine pairs them in the pool)')
         flat = next(f for f in pool.files if f is not lod and f is not hd)
@@ -210,7 +273,8 @@ def main() -> int:
         for n, data in want.items():
             expect(read(mapfile(root, n)) == data, f'{n}: back byte for byte')
         expect(not os.path.exists(pool_path) and not os.path.exists(os.path.join(root, 'Mods', mp.MANIFEST))
-               and mp.POOL_REL not in ledger.Ledger(root).files and out, 'pool, manifest and its ledger entry gone')
+               and not os.path.exists(mapfile(root, mp.INDEX_FILE)) and mp.pool_rel(0) not in ledger.Ledger(root).files
+               and out, 'pool, index, manifest and their ledger entries gone')
         expect(mp.remove(root) == [], 'remove twice: nothing to do')
         expect(not any(ledger.Ledger(root).changed(f'MAP/{n}') for n in want if n != 'F.RAB'), 'the ledger agrees')
 
@@ -220,7 +284,7 @@ def main() -> int:
         deleted, kept = ledger.Ledger(root).release('edf41maps')
         expect(mapfile(root, 'A.RAB') in deleted and not kept, 'release sees the pooled archive as its writer\'s')
         mp.remove(root)
-        expect(not os.path.exists(mapfile(root, mp.POOL_FILE)) and read(mapfile(root, 'B.RAB')) == orig['B.RAB'],
+        expect(not mp.groups_in(mapfile(root, '')) and read(mapfile(root, 'B.RAB')) == orig['B.RAB'],
                'then remove: the pool gone, the other writer\'s archive back')
 
     with tempfile.TemporaryDirectory() as root:   # nothing shared (or no maps at all): nothing written
@@ -229,8 +293,9 @@ def main() -> int:
         ledger.Ledger(root).put('edf41maps', 'MAP/A.RAB', originals()['A.RAB'])
         ledger.Ledger(root).put('edf41maps', 'MAP/A.MAC', CONTAINERS['A.MAC'])
         mp.run(root, log=lambda s: None)
-        expect(not os.path.exists(mapfile(root, mp.POOL_FILE)) and not os.path.exists(os.path.join(root, 'Mods', mp.MANIFEST)),
-               'one archive: no pool, no manifest')
+        expect(not mp.groups_in(mapfile(root, '')) and not os.path.exists(os.path.join(root, 'Mods', mp.MANIFEST))
+               and not os.path.exists(mapfile(root, mp.INDEX_FILE)), 'one archive: no pool, no index, no manifest')
+    groups_case()
 
     print(f'{failures} failures')
     return 1 if failures else 0

@@ -2,7 +2,8 @@
 // 两个 find 调用点的 rel32 都解到 0x195D30、参数一样（r8 = lea [rbp-0x78] 同一个 key，rcx = mov rcx,r14 同一张表），
 // 第一处之前加的锁是 0x21358F8，第一处之后是「与本表 head 比较 → jne」，第二处之后是 mov rbx,[node+0x48]；
 // 打开点解到 0x192870，0x192870 里调 0x110B460 并写 holder+0x10；指纹里的 +0x48 / +0x40 / handle 布局与常量一致；
-// IsPoolKey 与 PoolFindWith 的每个分支（用假的 map 模拟 0x195D30）。
+// 放组：0x192D50 按 mgr 判空、减缓存节点引用、结尾把 mgr 清零；0x50BC0 是 EnterCriticalSection 的 guard；
+// IsPoolKey / PoolGroup 与 PoolFindWith 的每个分支（用假的 map 模拟 0x195D30）；索引解析与按地图路径查组。
 // cmake --build build --target texture_pool_test && build\texture_pool_test.exe
 #include "../src/texture_pool_logic.h"
 #include <cstdio>
@@ -91,6 +92,19 @@ void Fingerprints() {
     f=Find(kDirTable);
     Expect(f && f->bytes[46]==0x48 && f->bytes[47]==0x8B && f->bytes[48]==0xFA && f->bytes[49]==0x4C && f->bytes[50]==0x8B &&
            f->bytes[51]==0xF9,"0x110A940(rcx = directory table, rdx = name)",kDirTable);
+    f=Find(kReleaseRab);
+    Expect(f && f->bytes[6]==0x48 && f->bytes[7]==0x8B && f->bytes[8]==0x51 && f->bytes[9]==0x08 && f->bytes[16]==0x0F &&
+           f->bytes[17]==0x84,"0x192D50: mgr = handle[1], nothing to do when it is null",kReleaseRab);
+    Expect(f && f->bytes[31]==0xE8 && kReleaseRab+31+5+Rd32(f->bytes+32)==kLockGuard,"0x192D50 locks mgr+0x28 with 0x50BC0",kReleaseRab);
+    Expect(f && f->bytes[39]==0xFF && f->bytes[40]==0x88 && Rd32(f->bytes+41)==0x80,"0x192D50: dec [node+0x80] (the cache ref)",kReleaseRab);
+    Expect(0x192D60+6+Rd32(Find(kReleaseRab)->bytes+18)==0x192E4E,"mgr null: straight to the epilogue",0x192D60);
+    f=Find(0x192E3C);
+    Expect(f && f->bytes[5]==0x49 && f->bytes[6]==0xC7 && f->bytes[7]==0x46 && f->bytes[8]==0x08 && Rd32(f->bytes+9)==0,
+           "0x192D50 ends with handle[1] = 0 (a released holder can be opened again)",0x192E3C);
+    f=Find(kLockGuard);
+    Expect(f && f->bytes[15]==0xFF && f->bytes[16]==0x15 && kLockGuard+15+6+Rd32(f->bytes+17)==0x1755870,
+           "0x50BC0 calls [0x1755870] (EnterCriticalSection) on rdx",kLockGuard);
+    Expect(kHolderOk<kHolderSize,"holder+0x10 inside the holder");
 }
 
 crew::texpool::GameWStr Str(const wchar_t* text) {
@@ -114,6 +128,10 @@ void Keys() {
     GameWStr bad=Str(L"_POOL_AB");   // heap form but size says 5: not a pool key
     bad.size=5;
     Expect(!IsPoolKey(bad),"size governs, not the terminator");
+    Expect(PoolGroup(Str(L"_POOL_00_0123456789ABCDEF.DDS"))==0 && PoolGroup(Str(L"_POOL_3F_X.DDS"))==63,"group from the name");
+    Expect(PoolGroup(Str(L"_POOL_40_X.DDS"))==-1,"group past kMaxGroups: none");
+    Expect(PoolGroup(Str(L"_POOL_0123456789ABCDEF.DDS"))==-1,"no '_' after two digits: none (the ungrouped names)");
+    Expect(PoolGroup(Str(L"_POOL_0a_X.DDS"))==-1 && PoolGroup(Str(L"_POOL_0"))==-1,"lower-case digit / too short: none");
 }
 
 // 0x195D30 的模拟：表 = {head*, size}，节点 = 假节点地址；找到写节点，否则写 head。
@@ -131,34 +149,72 @@ void** FakeFind(void* table,void** out,const GameWStr* key) {
     return out;
 }
 
+FakeTable* fakeGroups[kMaxGroups]{};
+int groupAsks=0;
+void* FakeGroup(int k) { ++groupAsks; return fakeGroups[k]; }
+
 void Decisions() {
     static_assert(offsetof(FakeTable,head)==0,"head first, as in the game's map");
-    int headA=0,headP=0,nodeA=0,nodeP=0,nodeShadow=0;
-    FakeTable a{&headA,2,{{L"ROCK.DDS",&nodeA},{L"_POOL_SHADOWED",&nodeShadow}}};
-    FakeTable p{&headP,2,{{L"_POOL_GRASS.DDS",&nodeP},{L"_POOL_SHADOWED",&nodeP}}};
+    int headA=0,headP=0,headQ=0,nodeA=0,nodeP=0,nodeQ=0,nodeShadow=0;
+    FakeTable a{&headA,2,{{L"ROCK.DDS",&nodeA},{L"_POOL_02_SHADOWED",&nodeShadow}}};
+    FakeTable p{&headP,2,{{L"_POOL_02_GRASS.DDS",&nodeP},{L"_POOL_02_SHADOWED",&nodeP}}};
+    FakeTable q{&headQ,1,{{L"_POOL_05_TREE.DDS",&nodeQ},{L"_POOL_02_GRASS.DDS",&nodeQ}}};
+    fakeGroups[2]=&p;
+    fakeGroups[5]=&q;
     void* out=nullptr;
-    const GameWStr rock=Str(L"ROCK.DDS"),grass=Str(L"_POOL_GRASS.DDS"),missing=Str(L"_POOL_NONE.DDS"),plain=Str(L"DIRT.DDS"),
-                   shadow=Str(L"_POOL_SHADOWED");
+    const GameWStr rock=Str(L"ROCK.DDS"),grass=Str(L"_POOL_02_GRASS.DDS"),missing=Str(L"_POOL_02_NONE.DDS"),
+                   plain=Str(L"DIRT.DDS"),shadow=Str(L"_POOL_02_SHADOWED"),tree=Str(L"_POOL_05_TREE.DDS"),
+                   closed=Str(L"_POOL_07_GRASS.DDS"),ungrouped=Str(L"_POOL_GRASS.DDS");
 
+    finds=0;groupAsks=0;
+    Expect(PoolFindWith(&FakeFind,&a,&out,&rock,&FakeGroup,true)==&out && out==&nodeA && finds==1 && !groupAsks,
+           "own hit: no pool lookup");
     finds=0;
-    Expect(PoolFindWith(&FakeFind,&a,&out,&rock,&p,true)==&out && out==&nodeA && finds==1,"own hit: no pool lookup");
+    Expect(PoolFindWith(&FakeFind,&a,&out,&shadow,&FakeGroup,true)==&out && out==&nodeShadow && finds==1,"own entry wins over the pool");
     finds=0;
-    Expect(PoolFindWith(&FakeFind,&a,&out,&shadow,&p,true)==&out && out==&nodeShadow && finds==1,"own entry wins over the pool");
+    Expect(PoolFindWith(&FakeFind,&a,&out,&grass,&FakeGroup,true)==&out && out==&nodeP && finds==2,"pool name missing here: its group's node");
     finds=0;
-    Expect(PoolFindWith(&FakeFind,&a,&out,&grass,&p,true)==&out && out==&nodeP && finds==2,"pool name missing here: pool node");
+    Expect(PoolFindWith(&FakeFind,&a,&out,&tree,&FakeGroup,true)==&out && out==&nodeQ && finds==2,"another group by its own number");
     finds=0;
-    Expect(PoolFindWith(&FakeFind,&a,&out,&missing,&p,true)==&out && out==&headA && finds==2,"pool miss: own end (empty)");
+    Expect(PoolFindWith(&FakeFind,&a,&out,&missing,&FakeGroup,true)==&out && out==&headA && finds==2,"group miss: own end (empty)");
+    finds=0;groupAsks=0;
+    Expect(PoolFindWith(&FakeFind,&a,&out,&plain,&FakeGroup,true)==&out && out==&headA && finds==1 && !groupAsks,
+           "plain name: never the pool");
     finds=0;
-    Expect(PoolFindWith(&FakeFind,&a,&out,&plain,&p,true)==&out && out==&headA && finds==1,"plain name: never the pool");
-    finds=0;
-    Expect(PoolFindWith(&FakeFind,&a,&out,&grass,nullptr,true)==&out && out==&headA && finds==1,"pool not open: own end");
-    finds=0;
-    Expect(PoolFindWith(&FakeFind,&a,&out,&grass,&p,false)==&out && out==&headA && finds==1,"switched off: own end");
+    Expect(PoolFindWith(&FakeFind,&a,&out,&closed,&FakeGroup,true)==&out && out==&headA && finds==1,
+           "its group not open (another group has the name): own end");
+    finds=0;groupAsks=0;
+    Expect(PoolFindWith(&FakeFind,&a,&out,&ungrouped,&FakeGroup,true)==&out && out==&headA && finds==1 && !groupAsks,
+           "a name without a group: never the pool");
+    finds=0;groupAsks=0;
+    Expect(PoolFindWith(&FakeFind,&a,&out,&grass,&FakeGroup,false)==&out && out==&headA && finds==1 && !groupAsks,
+           "switched off: own end");
     // 两处连着调（0x110F640 判断、0x110F70F 取节点）得到同一个池节点：第一处的结果 != 本表 head → 第二处 → [node+0x48]
     void* first=nullptr;void* second=nullptr;
-    PoolFindWith(&FakeFind,&a,&first,&grass,&p,true);
-    PoolFindWith(&FakeFind,&a,&second,&grass,&p,true);
+    PoolFindWith(&FakeFind,&a,&first,&grass,&FakeGroup,true);
+    PoolFindWith(&FakeFind,&a,&second,&grass,&FakeGroup,true);
     Expect(first!=a.head && first==second,"both sites see the same pool node");
+}
+
+void Indexes() {
+    Index idx;
+    Expect(ParseIndex("EDF6 MAP TEXTURE POOL 1\nNW_A.RAB 00 03\nNW_B.RAB 3F\n\n",idx) && idx.size()==2 &&
+           idx[0].name=="NW_A.RAB" && idx[0].groups==0x9 && idx[1].groups==(std::uint64_t{1}<<63),"an index parses");
+    Expect(ParseIndex("EDF6 MAP TEXTURE POOL 1\n",idx) && idx.empty(),"magic alone: empty index");
+    Expect(!ParseIndex("",idx) && !ParseIndex("EDF6 MAP TEXTURE POOL 2\nA.RAB 00\n",idx),"no magic / another version: refused");
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB 40\n",idx),"group past kMaxGroups: refused");
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB 0a\n",idx) && !ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB 001\n",idx),
+           "not two upper-case hex digits: refused");
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB  00\n",idx) && !ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB 00 \n",idx),
+           "an empty field: refused");
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB 00\nA.RAB 01\n",idx),"an archive twice: refused");
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 1\r\nA.RAB 00\r\n",idx),"CRLF: refused (the installer writes LF)");
+    ParseIndex("EDF6 MAP TEXTURE POOL 1\nNW_A.RAB 00 03\nNW_B.RAB 01\n",idx);
+    Expect(GroupsFor(idx,L"app:/Map/nw_a.rab")==0x9 && GroupsFor(idx,L"app:/Map/NW_B.RAB")==0x2,"by file name, any case");
+    Expect(GroupsFor(idx,L"C:\\x\\NW_A.RAB")==0x9 && GroupsFor(idx,L"NW_A.RAB")==0x9,"backslash / no folder");
+    Expect(GroupsFor(idx,L"app:/Map/NW_A.RAB2")==0 && GroupsFor(idx,L"app:/Map/NW_.RAB")==0 && GroupsFor(idx,L"app:/Map/")==0 &&
+           GroupsFor(idx,nullptr)==0,"no prefix / suffix matches: no groups");
+    Expect(GroupsFor(idx,L"app:/NW_A.RAB/X.RAB")==0,"the last path part only");
 }
 }  // namespace
 
@@ -167,6 +223,7 @@ int main() {
     Fingerprints();
     Keys();
     Decisions();
+    Indexes();
     std::printf("texture_pool_test: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }
