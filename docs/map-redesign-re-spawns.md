@@ -118,7 +118,7 @@
 
 | 反馈 | 出处 | 状态 |
 |---|---|---|
-| 「下车后甚至可以掉到地底，可能是车停在不平的地面上斜着」（2026-10-07） | src/exit_ground.h:1-2 引用，根因 :4-12；docs/boarding-re.md | 已修（反应式）。docs/reviews/2026-10-07-pr74-pr75.md:62-70 曾指出「最近表面 ≠ 穿地」P2（桥下合法下车被抬到桥面）；现 Correct() 先向下射线（exit_ground.h:38-45）回避 |
+| 「下车后甚至可以掉到地底，可能是车停在不平的地面上斜着」（2026-10-07） | 调研时 exit_ground.h:1-2 引用、根因 :4-12（该头现已并入 src/ground_snap.h 的 Correct，注释随迁）；docs/boarding-re.md | 已修（反应式）。docs/reviews/2026-10-07-pr74-pr75.md:62-70 曾指出「最近表面 ≠ 穿地」P2（桥下合法下车被抬到桥面）；现 Correct() 先向下射线（exit_ground.h:38-45）回避 |
 | 「在地面停着的飞机射导弹，会在地底生成」 | docs/feedback-2026-10-19.md:10 | 已修，commit 7bb148d5（数据层 hardpoint），docs/stores-re.md |
 | 「地底也能召唤飞机支援……应该只能召唤地底的钻地战车」，拍板「只留步兵+钻地车」 | docs/feedback-2026-10-14-air.md:7,15 | 已修（support_policy.h Allowed；tools/calls.py underground）。策略层，非落点；:22 写明飞机在地下能否叫出来要实机核对 |
 | 「4.1 地图 …有的山侧面不是实体可以直接进到地底，有的地方有黑块，有的地图缺少边界」 | docs/feedback-2026-10-17-edf41-maps.md:5,46,59、feedback-2026-10-17-edf41-map-hector.md:15 | 未复现，需玩家补地图 / 坐标（:59）。碰撞网格问题，非落点 |
@@ -133,7 +133,7 @@ docs/feedback-* 里没有更多「掉出地图」原话；以上是 grep「地�
 
 ## 4. exit_ground.h 的 LiftOnto 能否当统一 GroundSnap 的基础
 
-### 4.1 它是什么【已证实，src/exit_ground.h】
+### 4.1 它是什么【已证实，调研时的 exit_ground.h；现已并入 src/ground_snap.h，下列行号指旧文件】
 
 - LiftOnto(y,floor,&to)（:29-33）：constexpr 纯算术，条件 floor!=kNoFloor && y<floor-kSunk(0.15) && floor-y<=kMostLift(4.0)；成立则 to=floor+kLift(0.05)。无状态、无游戏依赖，三条 static_assert。
 - Correct(at,ray,findNear,&to)（:38-45）：先 ray(at, at−4000 m)，命中就返回 false（脚下仍有地板 = 没沉入）；没命中才 findNear(x,z,y,&floor,standable=false) 取最近地面，再 LiftOnto。调用方传 MapFloorRay / MapGroundNear（crew.cpp:840、sidecar.cpp:278）。

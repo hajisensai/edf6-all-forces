@@ -179,7 +179,7 @@ setter：
 - `src/bigworld.cpp`：Preload_Fmex slot 0 attach（kFmexAttach 0x153EB0，签名 `48 81 C1 40 12 00 00 E9 84 9E 02 00`）；havok_Body ctor 0x17C9F0，body 列表 +0xB8（个数 +0xC0）。
 - `src/fieldshare.cpp`：Preload_Fmex slot 2 dtor 0x153E50。
 - `src/havok_props*.{cpp,h}`：hknpEventDispatcher 索引补丁，kPhysicsSystem 全局 0x20B30A0。
-- `src/exit_ground.h`：MapFloorRay / MapGroundNear 地面射线，可用来量衬底体该放的深度。
+- `src/heli.h`：MapFloorRay / MapGroundNear 地面射线（调研时经 exit_ground.h 使用，该头现已并入 `src/ground_snap.h` 的 Correct），可用来量衬底体该放的深度。
 - `src/edf41_hitlayer.h`：层对表。
 
 ## 7. 未决 / 下一步
