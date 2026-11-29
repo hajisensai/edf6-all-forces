@@ -408,7 +408,7 @@ def vehicle_needs(call: Call, request: bytes | None = None) -> list[str]:
         # Follow the prepared/installed request, not today's model directory: the model may have been
         # added or removed since these bytes were built. The stock fallback has only stock weapons.
         setup = dsgo.parse(request).root.get('Ammo_CustomParameter').items[4].items[3]
-        weapons = tuple(w.items[0] for w in setup.items[_weapons_at(call, setup)].items)
+        weapons = tuple(w.items[0] if isinstance(w, Node) and w.items else '' for w in setup.items[_weapons_at(call, setup)].items)
     ours = [w for w in weapons if isinstance(w, str) and w.split('/')[-1].upper().startswith('EDF6VC_')]
     return [vehicle_file(call)] + [f'WEAPON/{w.split("/")[-1].upper()}' for w in ours]
 
@@ -563,10 +563,12 @@ def vehicle_sgo(template: bytes, call: Call, tier: tuple[float, float], *, fallb
         fuel = weapons[-1]
         if 'fuel' not in str(fuel.items[0]).lower():
             raise ValueError(f'{VEHICLE_TEMPLATE}: its weapon list does not end in the fuel tank')
-        setup.items[at].items = vc.with_fuel([_with_path(entry, w) for w in jet_weapons], fuel)
+        # An empty holder ('': the gunless X-Morph jets' guns, the transport helicopter's arms) a bare 0.0, as the stock
+        # Heron request's missile slot (docs/stock-payload-re.md): the 506 builds no weapon on it.
+        setup.items[at].items = vc.with_fuel([_with_path(entry, w) if w else 0.0 for w in jet_weapons], fuel)
     res = r.get('resource')
     items = [swap.get(x.lower(), x) for x in res.items]
-    res.items = items + [w for w in jet_weapons if w not in {x.lower() for x in items}]
+    res.items = items + [w for w in jet_weapons if w and w not in {x.lower() for x in items}]
     for lang in LANGS:
         key = f'name.{lang.lower()}'
         if key in r.names.values():

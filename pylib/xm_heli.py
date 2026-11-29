@@ -25,8 +25,6 @@ import xm_units
 
 HOLDERS = ('xm_gun_l', 'xm_gun_r', 'xm_missile')
 STOCK_SGO = 'V506_HELI.SGO'
-STOCK_GUNS = ('V_506HELI_GATLING01_L.SGO', 'V_506HELI_GATLING01_R.SGO')
-STOCK_MISSILE = 'V_506HELI_MISSILE01.SGO'
 STOCK_LENGTH = 12.0          # m: the V506's airframe, whose third-person camera (game_object_camera_setting) is scaled
 LANGS = ('en', 'ja', 'cn', 'sc', 'kr')   # HeliArm.names' order (vcobjects._local)
 
@@ -41,9 +39,11 @@ def weapon_name(key: str, slot: str) -> str:
 
 
 def weapon_paths(unit: xm_units.Unit) -> tuple[str, str, str]:
-    """The SGO paths of its three weapons, holder order (the transport keeps the stock 506's: Unit.air without arms)."""
+    """The SGO paths of its three weapons, holder order; an unarmed unit's (the transport: Unit.air without arms, unarmed
+    in the original game) '' each: a bare 0.0 entry in its weapon list, which the 506's SetWeaponObject 0x633330 leaves
+    without a weapon (the stock Heron request's missile slot, docs/stock-payload-re.md)."""
     if 'guns' not in unit.air:
-        return tuple('app:/weapon/' + f.lower() for f in (*STOCK_GUNS, STOCK_MISSILE))   # type: ignore[return-value]
+        return ('', '', '')
     return tuple(f'app:/weapon/{weapon_name(unit.key, s).lower()}.sgo' for s in ('gun_l', 'gun_r', 'missile'))  # type: ignore
 
 
@@ -109,7 +109,7 @@ def vehicle_sgo(game, unit: xm_units.Unit, info: dict) -> bytes:  # noqa: ANN001
     guns = [w for w in setup[3] if w is not fuel]
     if len(guns) != 3:
         raise ValueError(f'{STOCK_SGO}: {len(guns)} weapons besides its fuel tank, not 3')
-    setup[3] = vc.with_fuel([[path, copy.deepcopy(w[1])] for path, w in zip(weapon_paths(unit), guns)], fuel)
+    setup[3] = vc.with_fuel([[path, copy.deepcopy(w[1])] if path else 0.0 for path, w in zip(weapon_paths(unit), guns)], fuel)
     m['vehicle_weapon_setting'] = vc.with_fuel([[h, 0] for h in HOLDERS], ['body', -1])
     if len(m['vehicle_weapon_setting']) != len(setup[3]):
         raise ValueError(f'{key}: {len(setup[3])} weapons for {len(m["vehicle_weapon_setting"])} holders')
@@ -143,7 +143,7 @@ def check(data: bytes, unit: xm_units.Unit, info: dict) -> None:
         raise ValueError(f'{key}: not a 506')
     if m['animation_model'][0] != [f'app:/object/{xa.archive_name(key).lower()}', xa.mdb_name(key)]:
         raise ValueError(f'{key}: model {m["animation_model"][0]}')
-    weapons = [w[0] for w in m['vehicle_setup'][3]]
+    weapons = [w[0] if isinstance(w, list) else '' for w in m['vehicle_setup'][3]]   # an empty holder: a bare 0.0
     if [w for w in weapons if 'fuel' not in w] != list(weapon_paths(unit)):
         raise ValueError(f'{key}: weapons {weapons}')
     if [h[0] for h in m['vehicle_weapon_setting'] if h[1] != -1] != list(HOLDERS):
