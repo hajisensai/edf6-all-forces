@@ -66,7 +66,10 @@ struct View {
 enum class Act : std::uint8_t { none, comeTo, board, goTo, land, unload, release, abort, hover, rope, settle };
 const char* const kActNames[]={"none","come to","board","go to","land","unload","release","abort","hover","rope","settle"};
 
-struct Trip { Phase phase=Phase::none; Carrier carrier=Carrier::ground; float drop[3]{}; std::uint64_t since=0; bool hover=false; };
+// `pickupMs`: this trip's own limit on the pickup (the auto ride's, PickupBudget: as long as riding still pays); 0: the
+// Tuning's.
+struct Trip { Phase phase=Phase::none; Carrier carrier=Carrier::ground; float drop[3]{}; std::uint64_t since=0; bool hover=false;
+              std::uint64_t pickupMs=0; };
 struct Step { Phase next; Act act; };
 
 inline float Level(const float* a,const float* b) noexcept { return std::hypot(a[0]-b[0],a[2]-b[2]); }
@@ -108,7 +111,7 @@ inline Step Advance(const Trip& trip,const View& v,const Tuning& t) noexcept {
     switch(trip.phase) {
     case Phase::pickup:
         if(Ready(trip.carrier,v,t))return {Phase::boarding,Act::board};
-        if(age>t.pickupMs)return {Phase::none,Act::abort};
+        if(age>(trip.pickupMs ? trip.pickupMs : t.pickupMs))return {Phase::none,Act::abort};
         return {Phase::pickup,Act::comeTo};
     case Phase::boarding:
         if(v.aboardAll)return {Phase::moving,Act::goTo};
@@ -167,17 +170,33 @@ inline float WalkEta(float toTarget,float walk) noexcept {
 // (it comes for them: the squad walks on meanwhile and boards where they meet, so it rides from about where it stands),
 // else the squad walks to it and a member drives it from there; `top` its top speed (m/s, 0 not known: no ride).
 struct Option { Carrier carrier=Carrier::ground; float toSquad=0.0f,toTarget=0.0f,top=0.0f; bool driven=false; };
+// The meet (s), RideEta's first leg: a driven vehicle's drive to the squad, or the squad's walk to one it drives itself.
+inline float MeetEta(const Option& o,float walk) noexcept {
+    const bool heli=o.carrier==Carrier::heli;
+    const float cruise=o.top*(heli ? kHeliShare : kGroundShare),route=heli ? 1.0f : kDetour;
+    if(!(cruise>0.5f) || !(walk>0.1f))return kNoRide;
+    return o.driven ? o.toSquad*route/cruise : o.toSquad*kDetour/walk;
+}
 inline float RideEta(const Option& o,float squadToTarget,float walk,float standoff) noexcept {
     const bool heli=o.carrier==Carrier::heli;
     const float cruise=o.top*(heli ? kHeliShare : kGroundShare),route=heli ? 1.0f : kDetour;
     if(!(cruise>0.5f) || !(walk>0.1f))return kNoRide;
-    const float meet=o.driven ? o.toSquad*route/cruise : o.toSquad*kDetour/walk;
+    const float meet=MeetEta(o,walk);
     const float from=o.driven ? squadToTarget : o.toTarget;
     const float ride=from>standoff ? (from-standoff)*route/cruise : 0.0f;
     const float rest=(from>standoff ? standoff : from)*kDetour/walk;   // the walk from the drop point
     return meet+kBoardS+ride+(heli ? kHeliOffS : kGroundOffS)+rest;
 }
 inline bool RideBeats(float ride,float walk) noexcept { return ride<walk*kRideGain; }
+// How long (s) the pickup may take with the ride still beating the walk (RideBeats): the estimated meet plus the margin
+// riding has over walking (walk x kRideGain - ride). 0: riding does not pay (from where the squad is now). The auto ride
+// limits its pickup by it (Trip::pickupMs) when it begins, and again once the vehicle is near the squad, which walked on
+// meanwhile (transport.cpp Act1): a squad that got near its point by then walks the rest.
+inline float PickupBudget(const Option& o,float squadToTarget,float walk,float standoff) noexcept {
+    const float ride=RideEta(o,squadToTarget,walk,standoff),onFoot=WalkEta(squadToTarget,walk);
+    if(ride>=kNoRide || onFoot>=kNoRide || !RideBeats(ride,onFoot))return 0.0f;
+    return onFoot*kRideGain-ride+MeetEta(o,walk);
+}
 
 // The squads ordered in one frame and the vehicles they could take: `walk[s]` squad s's walk (s), `ride[s][c]` its ride
 // in vehicle c (kNoRide: it has no room for all of them, or not this one's to take). Each vehicle to one squad (a trip

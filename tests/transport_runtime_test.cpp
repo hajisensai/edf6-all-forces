@@ -610,12 +610,19 @@ void AutoRide() {
     const float* tp=PosOf(truck);
     Check(std::fabs(tp[2]-1460.0f)<15.0f,"the truck stopped 40 m short of the point",tp[0],tp[2]);
     Check(squads[0].order.order==mapcmd::Order::move && squads[0].order.at[2]==1500.0f,"off, the squad carries out its move");
+    Check(TransportOf(soldier[0].m)==nullptr,"the borrowed truck let go with its trip");
     // Another order cancels a pending ask (it never got its vehicle).
     Place(truck,100,0,0);Place(soldier[0],0,0,0);
     TransportAutoRide(soldier[1].m,mapcmd::Command{mapcmd::Order::move,{0,0,1500}});
     TransportCancel(soldier[1].m);
     Step();
     Check(Done(soldier[1].m) && TransportOf(soldier[1].m)==nullptr,"an order after it: the ask is dropped");
+    // The truck let go is free for another squad (no stale pair holding it); another order mid-pickup lets it go again.
+    TransportAutoRide(soldier[1].m,mapcmd::Command{mapcmd::Order::move,{0,0,1500}});
+    Step();
+    Check(!Done(soldier[1].m) && TransportOf(soldier[1].m)==truck.m,"the truck the first squad rode: the next squad gets it");
+    TransportCancel(soldier[1].m);
+    Check(Done(soldier[1].m) && TransportOf(soldier[1].m)==nullptr,"another order mid-pickup: the borrowed truck let go");
     // Far off, a crewed helicopter: it comes for them.
     Reset();
     MakeVehicle(heli,heliSeats,13);Place(heli,100,0,0);MakeObj(soldier[0]);Place(soldier[0],0,0,0);
@@ -625,12 +632,63 @@ void AutoRide() {
     Step();
     Check(TransportOf(soldier[0].m)==heli.m && !Done(soldier[0].m),"3 km: a crewed helicopter comes for them");
 }
+// The player's own pairing is not the auto ride's: a trip in it leaves it paired, and no other vehicle is borrowed over it.
+void AutoRideOwnTransport() {
+    Reset();
+    MakeVehicle(truck,truckSeats,5);Place(truck,100,0,0);MakeVehicle(heli,heliSeats,13);Place(heli,50,0,0);
+    MakeObj(soldier[0]);Place(soldier[0],0,0,0);
+    squads[0]={&soldier[0],4,0,nullptr,{},0,0,0};
+    Check(TransportPair(soldier[0].m,truck.m),"paired by the player");
+    offered[0]=heli.m;offered[1]=truck.m;offeredCount=2;
+    TransportAutoRide(soldier[0].m,mapcmd::Command{mapcmd::Order::move,{0,0,3000}});
+    Step();
+    Check(!Done(soldier[0].m) && TripOf(truck.m)!=nullptr && TripOf(heli.m)==nullptr,"its own truck, not the helicopter over it");
+    for(int i=0;i<30000 && !Done(soldier[0].m);++i)Step();
+    Check(Done(soldier[0].m) && squads[0].dismounts>0,"the trip in its own truck ends",squads[0].dismounts);
+    Check(TransportOf(soldier[0].m)==truck.m,"the player's pairing stays after the trip");
+}
+// The vehicle comes while the squad walks on: near them it is weighed again from where they are. Still worth it: the drop
+// point from there (not from where the truck set out, which lies past the point: it would drive back); the pickup limited
+// by the estimate. Near their point by then: the trip is dropped and they walk on.
+void AutoRideChase() {
+    Reset();
+    MakeVehicle(truck,truckSeats,5);Place(truck,0,0,2700);MakeObj(soldier[0]);Place(soldier[0],0,0,0);
+    squads[0]={&soldier[0],4,0,nullptr,{},0,0,0};
+    offered[0]=truck.m;offeredCount=1;
+    TransportAutoRide(soldier[0].m,mapcmd::Command{mapcmd::Order::move,{0,0,2500}});
+    Step();
+    const Trip* t=TripOf(truck.m);
+    Check(t && t->t.drop[2]>2500.0f,"set out from beyond the point: its first drop lies past it",t ? t->t.drop[2] : 0.0f);
+    const transport::Option o{Carrier::ground,2700.0f,200.0f,22.0f,true};
+    const float budget=transport::PickupBudget(o,2500.0f,4.0f,tuning.groundStandoff);
+    Check(t && t->t.pickupMs!=tuning.pickupMs && std::fabs(double(t->t.pickupMs)-budget*1000.0)<1500.0,
+          "the pickup limit from the estimate, not the fixed one",t ? double(t->t.pickupMs) : 0.0,budget*1000.0);
+    Place(soldier[0],0,0,1200);   // they walked on meanwhile
+    for(int i=0;i<30000 && !Done(soldier[0].m);++i)Step();
+    Check(Done(soldier[0].m) && squads[0].dismounts>0,"picked up where they got to and taken on",squads[0].dismounts);
+    const float* tp=PosOf(truck);
+    Check(std::fabs(tp[2]-2460.0f)<15.0f,"dropped 40 m short of the point from their side (no driving back)",tp[2]);
+    Check(TransportOf(soldier[0].m)==nullptr,"the borrowed truck let go at the end");
+    // Near the point by the time the truck is near them: riding no longer pays; they walk on with their move.
+    Reset();
+    MakeVehicle(truck,truckSeats,5);Place(truck,0,0,2700);MakeObj(soldier[0]);Place(soldier[0],0,0,0);
+    squads[0]={&soldier[0],4,0,nullptr,{},0,0,0};
+    offered[0]=truck.m;offeredCount=1;
+    TransportAutoRide(soldier[0].m,mapcmd::Command{mapcmd::Order::move,{0,0,2500}});
+    Step();
+    Check(!Done(soldier[0].m) && TransportOf(soldier[0].m)==truck.m,"a far move: the truck comes for them");
+    Place(soldier[0],0,0,2400);
+    for(int i=0;i<30000 && !Done(soldier[0].m);++i)Step();
+    Check(Done(soldier[0].m) && squads[0].boards==0,"100 m from the point when it came: no boarding");
+    Check(squads[0].order.order==mapcmd::Order::move && squads[0].order.at[2]==2500.0f,"they walk on with their move (not held)");
+    Check(TransportOf(soldier[0].m)==nullptr,"the dropped ride's truck let go");
+}
 }  // namespace
 
 int main() {
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1800000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
     CombatCrewStaysAboard();
-    GroundTrip();EmptyTruck();DeliverHere();HeliAssault();HeliHoverNeverHeld();Withdraw();Succession();Paradrop();ReOrder();SuccessionMidTrip();ParadropReusedTop();LeaveMidUnload();AutoRide();
+    GroundTrip();EmptyTruck();DeliverHere();HeliAssault();HeliHoverNeverHeld();Withdraw();Succession();Paradrop();ReOrder();SuccessionMidTrip();ParadropReusedTop();LeaveMidUnload();AutoRide();AutoRideOwnTransport();AutoRideChase();
     std::printf("transport_runtime: %d checks, %d failed\n",checks,failed);
     return failed ? 1 : 0;
 }
