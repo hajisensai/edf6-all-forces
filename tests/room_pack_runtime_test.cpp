@@ -3,6 +3,9 @@
 //   (default)  a refused signature leaves everything stock; installed, a guest waiting for the host's word keeps the
 //              room's frame input (OnUpdate sees ctx+8) while the follow's own GetInput answers null; not waiting, the
 //              follow's GetInput is the stock answer.
+//              The terrain dig data gate: not installed, 准备 not held but the room's dig channel refused (logged); installed,
+//              a guest's 准备 and dig channel refused until the host's word reads with this machine's g=, the host's not;
+//              the verdict kept past the room screen (its missions read it), a new screen deciding again.
 //   partial    a later step failing after the room's slots and the follow's call were already hooked: the whole feature
 //              refused (k= empty, every hook passing straight on), no half state.
 // Link with /Gy and /OPT:REF.
@@ -25,8 +28,25 @@ void Log(const char* format,...) noexcept {
 }
 const packs::Pack* InstalledMissionPack(std::int64_t) noexcept { return nullptr; }
 bool RoomSlotCoopStillToLoad() noexcept { return false; }
+constexpr std::uint64_t kMyTerrain=0x1234ABCD5678EF00ull;
+std::uint64_t TerrainDestructFingerprint() noexcept { return kMyTerrain; }
 namespace coopattr {
-const Table* Api() noexcept { return nullptr; }   // the host's word never read: a guest keeps waiting
+// The host's word: null, not out (a guest keeps waiting); otherwise the host member publishes it.
+const char* hostWord=nullptr;
+std::uint32_t EDF6COOP_MA_CALL FakeSnapshot(const char*,EDF6CoopMemberValueFn each,void* context,std::uint64_t*) {
+    EDF6CoopMemberValue m{};
+    m.memberId="HOST";m.isHost=1;m.hasValue=hostWord ? 1 : 0;m.value=hostWord ? hostWord : "";
+    m.valueBytes=static_cast<std::uint32_t>(std::strlen(m.value));
+    each(context,&m);
+    return 1;
+}
+Table MakeTable() {
+    Table t{};
+    t.size=sizeof(t);t.version=EDF6COOP_MEMBER_ATTRIBUTE_VERSION;t.snapshot=&FakeSnapshot;
+    return t;
+}
+const Table fakeTable=MakeTable();
+const Table* Api() noexcept { return &fakeTable; }
 EDF6CoopRoomState Room() noexcept {
     EDF6CoopRoomState s{};
     s.size=sizeof(s);s.inRoom=1;s.memberCount=2;s.isHost=0;s.generation=1;
@@ -126,6 +146,10 @@ void Normal() {
     Expect(SlotValue(kRoomUpdateSlot)==reinterpret_cast<void*>(&FakeUpdate) && SlotValue(kRoomGoneSlot)==reinterpret_cast<void*>(&FakeGone) &&
            SlotValue(kRoomFilterSlot)==image+kRoomFilter && SlotValue(kSettingFilterSlot)==image+kSettingFilter,"and no slot touched");
     Expect(Mine(""),"and this machine's k= is empty");
+    Expect(GuestTerrainArmable() && std::strstr(lastLog,"not installed"),
+           "not installed: 准备 not held for the terrain check (logged: terrain destruction off online here)");
+    Expect(TerrainDestructRefusal(false)!=nullptr && TerrainDestructRefusal(true)!=nullptr,
+           "not installed: the room's dig channel refused, guest and host alike (never a silent pass)");
     image[kFollowInput+1]^=0xFF;
     const unsigned char* const site=image+kFollowInputCall;
     std::int32_t rel=0;std::memcpy(&rel,site+1,4);
@@ -153,10 +177,41 @@ void Normal() {
     // The host's word never arriving holds nothing but the follow: back to the room's own content, the follow is stock.
     LobbySays(true,0);
     Expect(Frame(input)==7 && seenInput==input && followAnswer==input,"the host switched back: the stock follow again");
-    // The screen destroyed: its destructor still reaches the stock one.
+    // The terrain dig data: the host's word not out yet, a guest's 准备 and its dig channel refused, the host's channel not.
+    Expect(!GuestTerrainArmable() && std::strstr(lastLog,"not read yet"),"the host's word not read: the guest's 准备 refused (logged)");
+    Expect(TerrainDestructRefusal(false)!=nullptr && TerrainDestructRefusal(true)==nullptr,
+           "the host's word not read: a guest's dig channel refused, a host's not");
+    // Another machine's dig data in the word: refused (the room's exit after the frame is the game's own code, not run
+    // here: the screen is destroyed before another frame).
+    char text[hostcfg::kWordMost]{},other[hostcfg::kWordMost]{};
+    hostcfg::Word w;
+    strcpy_s(w.version,"0.8.0");
+    w.terrain=kMyTerrain^1;
+    Expect(hostcfg::FormatWord(w,other,sizeof(other)),"the host's word with another machine's g=");
+    w.terrain=kMyTerrain;
+    Expect(hostcfg::FormatWord(w,text,sizeof(text)),"the host's word with this machine's g=");
+    coopattr::hostWord=other;
+    Expect(!GuestTerrainArmable() && std::strstr(lastLog,"not this machine's"),"the host's g= another machine's: 准备 refused (logged)");
+    Expect(TerrainDestructRefusal(false)!=nullptr,"the host's g= another machine's: the dig channel refused");
+    coopattr::hostWord=text;
+    Expect(!GuestTerrainArmable() && TerrainDestructRefusal(false)!=nullptr,"refused stays refused for this room screen");
+    reinterpret_cast<GoneFn>(SlotValue(kRoomGoneSlot))(room,1);
+    Frame(input);   // a new room screen (at the same address): decided again, the host's word read
+    Expect(GuestTerrainArmable() && TerrainDestructRefusal(false)==nullptr,"the host's g= this machine's: 准备 and the dig channel allowed");
+    // The screen destroyed: its destructor still reaches the stock one; the verdict stays for the room's missions.
     const int before=gones;
     reinterpret_cast<GoneFn>(SlotValue(kRoomGoneSlot))(room,1);
     Expect(gones==before+1,"the room's destructor chained on to the stock one");
+    Expect(TerrainDestructRefusal(false)==nullptr,"the room screen gone (a mission): the verdict kept");
+    // The next room screen decides again: pending (the word gone) until read.
+    coopattr::hostWord=nullptr;
+    LobbySays(true,0);
+    Frame(input);
+    Expect(TerrainDestructRefusal(false)!=nullptr && !GuestTerrainArmable(),"a new room screen: pending again until the host's word reads");
+    coopattr::hostWord=text;
+    reinterpret_cast<GoneFn>(SlotValue(kRoomGoneSlot))(room,1);   // and another screen, the word out by its first frame
+    Frame(input);
+    Expect(TerrainDestructRefusal(false)==nullptr && GuestTerrainArmable(),"read from the room's frame: ok");
     Expect(Mine(""),"installed, no pack installed here: k= is empty (FormatInstalled over none)");
 }
 

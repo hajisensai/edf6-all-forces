@@ -10,6 +10,7 @@
 #include "room_ui.h"
 #include "terrain_destruct.h"
 #include <Windows.h>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
@@ -162,12 +163,19 @@ struct GuestState {
     bool left=false;              // the stock exit run for this room
     packs::Admission admission{};
     coopattr::Beat beat;
-    // The terrain dig data (host_settings_logic.h g=): checked once per room against the host's word.
-    bool terrainChecked=false,terrainRefused=false;
+    // The terrain dig data (host_settings_logic.h g=) found not this machine's: the room left after the frame.
+    bool terrainRefused=false;
     std::uint64_t terrainHost=0;
     coopattr::Beat terrainBeat;
 };
 GuestState guest;
+
+// The room's terrain dig data verdict (a guest's: the host's word's g= against this machine's): pending from each room
+// screen's first frame until the host's word reads, then ok or refused. Kept past the screen into the room's missions:
+// TerrainDestructRefusal reads it from the game thread, SetRoomArmed (GuestTerrainArmable) from the UI thread.
+enum TerrainVerdict : int { kTerrainPending, kTerrainOk, kTerrainRefused };
+std::atomic<int> terrainVerdict{kTerrainPending};
+const unsigned char* terrainRoom=nullptr;   // the room screen the verdict is for (UI thread)
 
 // A guest digs by its host's dig events on its own copy of the map's data (terrain_destruct_net.h): other data here
 // would dig other craters, so the room is left with the reason said.
@@ -182,15 +190,9 @@ void ExplainTerrain(std::uint64_t host,std::uint64_t mine) noexcept {
                   static_cast<unsigned long long>(mine));
     if(!notice::Post(key,L"全军出击：已退出联机房间",text,0))Log("ROOMPACK the dialog for %s is already shown (not again)",key);
 }
-// A guest, each room frame until decided: the host's word's g= against this machine's dig data. Nothing decided while
-// the host's word is not read yet (the room stays as it is; the next frames read again).
-void GuestTerrain(unsigned char* room) noexcept {
-    if(!installed || !room)return;
-    if(guest.room!=room)guest=GuestState{room};
-    if(guest.left || guest.terrainChecked || guest.terrainRefused)return;
-    const EDF6CoopRoomState state=coopattr::Room();
-    if(!state.inRoom || state.isHost)return;
-    if(!guest.terrainBeat.Due(GetTickCount64(),250))return;
+// The verdict decided once the host's word reads (a guest in a room, UI thread): its g= this machine's, or not (the room
+// left after its frame, GuestAfter). Nothing while the word is not read yet (still pending).
+void DecideTerrain() noexcept {
     const coopattr::Table* const t=coopattr::Usable(coopattr::Api());
     coopattr::Value v;
     bool got=false;
@@ -201,14 +203,27 @@ void GuestTerrain(unsigned char* room) noexcept {
     if(!got || !v.found || !v.has || !hostcfg::ParseWord(v.text,host))return;
     const std::uint64_t mine=TerrainDestructFingerprint();
     if(host.terrain==mine) {
-        guest.terrainChecked=true;
+        terrainVerdict=kTerrainOk;
         Log("ROOMPACK the host's terrain dig data is this machine's (%016llX)",static_cast<unsigned long long>(mine));
         return;
     }
     guest.terrainRefused=true;
     guest.terrainHost=host.terrain;
+    terrainVerdict=kTerrainRefused;
     Log("ROOMPACK the host's terrain dig data %016llX is not this machine's %016llX: leaving the room",
         static_cast<unsigned long long>(host.terrain),static_cast<unsigned long long>(mine));
+}
+// A guest, each room frame until decided (a new room screen starts pending again). Nothing decided while the host's
+// word is not read yet: the room stays as it is, its 准备 refused meanwhile (GuestTerrainArmable).
+void GuestTerrain(unsigned char* room) noexcept {
+    if(!installed || !room)return;
+    if(guest.room!=room)guest=GuestState{room};
+    if(terrainRoom!=room){terrainRoom=room;terrainVerdict=kTerrainPending;}
+    if(guest.left || terrainVerdict!=kTerrainPending)return;
+    const EDF6CoopRoomState state=coopattr::Room();
+    if(!state.inRoom || state.isHost)return;
+    if(!guest.terrainBeat.Due(GetTickCount64(),250))return;
+    DecideTerrain();
 }
 
 void Explain(std::int32_t id,const packs::Admission& a,const packs::Pack* local) noexcept {
@@ -285,9 +300,11 @@ void GuestAfter(unsigned char* room) noexcept {
     else ExplainTerrain(guest.terrainHost,TerrainDestructFingerprint());
 }
 
-// The room screen destroyed: nothing of it kept (a new screen at its address starts afresh).
+// The room screen destroyed: nothing of it kept (a new screen at its address starts afresh) but the terrain verdict,
+// which its missions still read (TerrainDestructRefusal); the next room screen decides it again.
 void RoomGone(const unsigned char* room) noexcept {
     if(guest.room==room)guest=GuestState{};
+    if(terrainRoom==room)terrainRoom=nullptr;
 }
 
 // --- The hooks ---
@@ -357,6 +374,36 @@ bool InstallRoomPack() noexcept {
     installed=true;
     Log("HOOK room pack=1 (the room's pack list: only packs every member takes; a guest leaves rather than follow one it does not)");
     return true;
+}
+
+bool GuestTerrainArmable() noexcept {
+    if(!installed) {
+        static bool logged=false;
+        if(!logged) {
+            logged=true;
+            Log("ROOMPACK the room pack hooks are not installed: the host's terrain dig data is never checked here, so terrain "
+                "destruction stays off online on this machine (TerrainDestructRefusal); 准备 is not held for it");
+        }
+        return true;
+    }
+    const EDF6CoopRoomState state=coopattr::Room();
+    if(!state.inRoom || state.isHost)return true;
+    if(terrainVerdict==kTerrainPending)DecideTerrain();
+    switch(terrainVerdict.load()) {
+    case kTerrainOk: return true;
+    case kTerrainRefused: Log("ROOMPACK 准备 refused: the host's terrain dig data is not this machine's (the room is being left)");return false;
+    default: Log("ROOMPACK 准备 refused: the host's word (its terrain dig data) is not read yet");return false;
+    }
+}
+
+const char* TerrainDestructRefusal(bool host) noexcept {
+    if(!installed)return "the room pack hooks are not installed (the room's terrain dig data is never checked)";
+    if(host)return nullptr;
+    switch(terrainVerdict.load()) {
+    case kTerrainOk: return nullptr;
+    case kTerrainRefused: return "the host's terrain dig data is not this machine's";
+    default: return "the host's terrain dig data was not checked against this machine's (its word not read in the room)";
+    }
 }
 
 void FormatMine(char* out,std::size_t size) noexcept {
