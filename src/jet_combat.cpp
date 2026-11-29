@@ -33,6 +33,13 @@ constexpr std::uint64_t kGunWeapons=2;
 // arriving together rolled in from 350-550 m with the nose 15-30 deg off and pulled out before it came on: only the
 // one lined up from 700 m fired. Not lined up, it turns on toward the target, or flies out and comes round.
 constexpr float kDiveCone=0.19f;
+// kDiveSlope: the steepest it rolls in at straight from its arrival (Entering), height over its target per metre of its
+// window out (22 deg; the kinds' alt over diveStart is 13-18 deg). Steeper it cannot bring its nose down onto the point before it is past it: the Arsenal Bird's M101s, let go
+// at its 300 m and coming straight on at that height (Entering), dived from some 280 m over at 300-500 m out, 35-45 deg,
+// and in 2390 gun gates their noses were 36-120 deg off (the game log read 2026-11-30): 13 bursts, no missile. Too high for its window it
+// comes down to its kind's height first (Approach). Only the arrival: a dive after a pass rolls in as ever (a slope on
+// every dive left jet_strike_room's runs one pass each, never coming round again).
+constexpr float kDiveSlope=0.4f;
 constexpr float kGunCone=0.035f,kHitRadius=4.0f;   // rad (2 deg), or what puts kHitRadius on the target
 // The guns fire only flying where the nose points (cos 10 deg off): never flank first. And never with the
 // player along the rounds' path, or a wingman when its rounds cannot pass through (FriendInLine); other
@@ -149,6 +156,11 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     const float f[3]={p[0]-k.pos[0],p[1]-k.pos[1],p[2]-k.pos[2]};
     float score=Len(f);
     if(object==k.j->t.target)score=score*kKeepScale-kKeepTarget;
+    // An attack run at a ground target (Strike: its dive, pull and extend round to come at it again) is that target's to the
+    // end: another nearer once it pulled out and flew out (the extend's 700 m) began the M101s' approach over and over, a
+    // new one every few seconds, never a dive (the game log read 2026-11-30).
+    if(object==k.j->t.target && !k.j->t.flyer && (k.j->mode==Mode::dive || k.j->mode==Mode::pull || k.j->mode==Mode::extend))
+        score=-1e29f;
     // A sortie strikes the ground (jet_sortie.cpp), each missile at another target (SortieStruck).
     const Prefer prefer=k.j->sortie.pass!=SortiePass::none ? Prefer::ground : k.j->loadSet ? k.j->loadPrefer : KindOf(*k.j).prefer;
     if(SortieStruck(*k.j,object))score+=4000.0f;
@@ -327,7 +339,10 @@ bool Strike(Jet& j,const float* pos,const float* nose,const float* lead,float he
     // Its arrival ends where it cannot come straight on: the target inside its turn (it would circle it), or too low to
     // dive (the height it came at kept, it never would): the approach's climb and fly-out as ever.
     bool entering=Entering(j,ms);
-    if(entering && ((off>kDiveCone && InsideTurn(j,pos,lead)) || over<=k.pullAlt+30.0f)){j.entered=true;entering=false;}
+    // Too high to dive anywhere in its window (kDiveSlope) ends it too: it comes down to its kind's height.
+    if(entering && ((off>kDiveCone && InsideTurn(j,pos,lead)) || over<=k.pullAlt+30.0f || over>k.diveStart*kDiveSlope)) {
+        j.entered=true;entering=false;
+    }
     if(dh<=k.diveStart && dh>k.gunClose*2.0f && off<kDiveCone && over>k.pullAlt+30.0f && InSight(pos,lead)) {
         j.entered=true;SetMode(j,Mode::dive,ms);GunToward(j,pos,nose,lead,want);return true;
     }

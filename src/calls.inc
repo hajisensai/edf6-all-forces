@@ -23,8 +23,7 @@ const Call kCalls[]={
     {7811.0f,Brings::jets,JetRole::gunship,std::nullopt,1,180,false,"gunship sortie",L"EDF6VC_CALL_SORTIE_GUIDED",3,4800u},
     {7120.0f,Brings::helis,std::nullopt,HeliBody::medic410,2,360,false,"medic helis (guard)",L"EDF6VC_CALL_MEDIC_HELI",0,3600u},
     {7121.0f,Brings::helis,std::nullopt,HeliBody::medic410,2,360,true,"medic helis (follow)",L"EDF6VC_CALL_MEDIC_HELI_F",0,4000u},
-    {7122.0f,Brings::jets,JetRole::arsenalCarrier,std::nullopt,1,600,false,"Arsenal Bird drones (guard)",L"EDF6VC_CALL_ARSENAL_BIRD",0,6800u},
-    {7123.0f,Brings::jets,JetRole::arsenalCarrier,std::nullopt,1,600,true,"Arsenal Bird drones (follow)",L"EDF6VC_CALL_ARSENAL_BIRD_F",0,7800u},
+    {7122.0f,Brings::jets,JetRole::arsenalCarrier,std::nullopt,1,600,false,"Arsenal Bird sortie",L"EDF6VC_CALL_ARSENAL_BIRD",3,6800u},
 };
 constexpr int kCallCount=static_cast<int>(sizeof(kCalls)/sizeof(kCalls[0]));
 // kCalls' names on the in-mission pick's banner (the SC names the weapons carry).
@@ -49,8 +48,7 @@ const wchar_t* const kCallLabels[]={
     L"C-130 炮艇机·出击",
     L"Brute 410 救护型·守点",
     L"Brute 410 救护型·跟随",
-    L"武库鸟·守点",
-    L"武库鸟·跟随",
+    L"武库鸟",
 };
 static_assert(sizeof(kCallLabels)/sizeof(kCallLabels[0])==kCallCount,"a label per call");
 // Every live weapon row tools/call_weapons.py installs (vehicle requests, thrown drones, guns): its id, weapon SGO, object SGO.
@@ -133,7 +131,7 @@ constexpr int kCallRowCount=static_cast<int>(sizeof(kCallRows)/sizeof(kCallRows[
 // their placeholders' ids, un-owned at every save load.
 const wchar_t* const kMovedRows[]={L"EDF6VC_RETIRED_INTERCEPTOR",L"EDF6VC_RETIRED_INTERCEPTOR_F",L"EDF6VC_RETIRED_STRIKE",L"EDF6VC_RETIRED_STRIKE_F",L"EDF6VC_RETIRED_MULTIROLE",L"EDF6VC_RETIRED_MULTIROLE_F",L"EDF6VC_RETIRED_FIGHTER",L"EDF6VC_RETIRED_FIGHTER_F",L"EDF6VC_RETIRED_CARRIER",L"EDF6VC_RETIRED_CARRIER_F",L"EDF6VC_RETIRED_HELI",L"EDF6VC_RETIRED_HELI_F",L"EDF6VC_RETIRED_BLAST_CARRIER",L"EDF6VC_RETIRED_BLAST_CARRIER_F",L"EDF6VC_RETIRED_DOLL_CARRIER",L"EDF6VC_RETIRED_DOLL_CARRIER_F",L"EDF6VC_RETIRED_SUB",L"EDF6VC_RETIRED_GUNSHIP",L"EDF6VC_RETIRED_GUNSHIP_F",L"EDF6VC_RETIRED_MEDIC_HELI",L"EDF6VC_RETIRED_MEDIC_HELI_F",L"EDF6VC_RETIRED_ULTIMATE",L"EDF6VC_RETIRED_BARRAGE_ROCKETS",L"EDF6VC_RETIRED_BARRAGE_GUIDED",L"EDF6VC_RETIRED_BARRAGE_THERMO",L"EDF6VC_RETIRED_BARRAGE_CLUSTER",L"EDF6VC_RETIRED_BARRAGE_CREEPING",L"EDF6VC_RETIRED_BARRAGE_MRSI",L"EDF6VC_RETIRED_BARRAGE_HEAVY",L"EDF6VC_RETIRED_BARRAGE_CRUISE",L"EDF6VC_RETIRED_BARRAGE_BALLISTIC",L"EDF6VC_RETIRED_SORTIE_HELI_STRAFE",L"EDF6VC_RETIRED_SORTIE_HELI_HUNTER",L"EDF6VC_RETIRED_SORTIE_HELI_CIRCLE",L"EDF6VC_RETIRED_SORTIE_DIVE",L"EDF6VC_RETIRED_SORTIE_MISSILE_PASS",L"EDF6VC_RETIRED_SORTIE_CARPET",L"EDF6VC_RETIRED_SORTIE_POPUP",L"EDF6VC_RETIRED_SORTIE_MISSILE_RAIN",L"EDF6VC_RETIRED_SORTIE_HAMMER",L"EDF6VC_RETIRED_SORTIE_WOLFPACK",L"EDF6VC_RETIRED_SORTIE_GUIDED",L"EDF6VC_RETIRED_ARSENAL_BIRD",L"EDF6VC_RETIRED_ARSENAL_BIRD_F",L"EDF6VC_RETIRED_BLACKHOLE"};
 constexpr int kMovedRowCount=static_cast<int>(sizeof(kMovedRows)/sizeof(kMovedRows[0]));
-constexpr int kRetiredCallCount=12;   // the sorties retired (no kCalls entry)
+constexpr int kRetiredCallCount=13;   // the sorties retired (no kCalls entry)
 // The thrown drones: their weapons' AmmoHitSizeAdjust bits (weapon +0x8C4), in tools/calls.py CALLS order.
 const Throw kThrows[]={
     {0x3F800D61u,ThrownDrone::blast,90,"thrown blast drone",L"EDF6VC_CALL_THROW_BLAST"},

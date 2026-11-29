@@ -261,12 +261,16 @@ bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const
     }
     case SortiePass::gunshipLap: {
         // Its own circle and shells (Circle, GunshipFire); counted only once on its circle round the mark.
+        // Its deadline is its progress, not the lap's length (the Arsenal Bird's 600 m orbit at 25 m/s is some 150 s
+        // round, the gunship's far less): kSearchMs*3 from the call to come onto its circle, then kSearchMs to sweep
+        // each kLapProgress more of it (sortie_plan.h LapStalled).
         const float off[3]={pos[0]-s.line.at[0],0.0f,pos[2]-s.line.at[2]};
-        if(Len(off)<1500.0f)sortie::LapStep(s.lap,s.line.at,pos);
+        if(Len(off)<1500.0f)sortie::LapStep(s.lap,s.line.at,pos,ms);
         const bool flown=sortie::LapDone(s.lap);
-        if(!flown && ms-s.begun<=3*sortie::kSearchMs)return false;
+        const bool stalled=sortie::LapStalled(s.lap,s.begun,ms);
+        if(!flown && !stalled)return false;
         // Away from this frame: the kind's own circle (Circle) would set its mode back to patrol (jet.cpp Guide).
-        Done(j,flown ? "sortie: its lap flown" : "sortie: its lap took too long",ms);
+        Done(j,flown ? "sortie: its lap flown" : s.lap.set ? "sortie: its lap stalled" : "sortie: never came onto its lap",ms);
         std::memcpy(want,nose,12);*speed=kind.attack;
         return true;
     }

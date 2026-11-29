@@ -402,8 +402,9 @@ constexpr int kCarrierSorties=18;
 // `dockBelow` m under it; its orbit (radius, m/s) round its station, which `shift` m toward its target but `standoff` m off
 // it (0: its anchor); whether it hovers (holds still for a drone docking, sidesteps hits, slows to launch, faces its
 // target, its drones leave toward their target; one that never hovers flies Cruise and its drones leave along its
-// nose) and whether its odd places escort it (jet_carrier.cpp EscortsMother). Its position is its model's lowest point
-// (the V506's origin: its collision box stands on it), so `below` and `dockBelow` are under its airframe's bottom.
+// nose) and whether its odd places escort it (jet_carrier.cpp EscortsMother). `below` and `dockBelow` are from its
+// position, which is its model's box centre: its airframe compound's points are about that centre (pylib/
+// aircraft_collision.py airframe), so its airframe reaches half its model's height under it.
 struct CarrierSpec {
     int places,sorties,perLaunch;
     float below,bayIn,bayStep,dock,dockBelow,orbit,orbitSpeed,shift,standoff;
@@ -412,11 +413,14 @@ struct CarrierSpec {
 inline constexpr CarrierSpec kHoverCarrier{6,kCarrierSorties,1, 25.0f,0.0f,0.0f,25.0f,15.0f, 260.0f,15.0f, 500.0f,700.0f, true,false};
 // The Arsenal Bird (Role::arsenal, 200 m across): AC7's MQ-101s in their dozens from bays all along under its wing,
 // launched in pairs, half kept round it; it flies its beat (no shift) wide and slow, never stopping. Its collision is its
-// airframe all along its 200 m span (pylib/aircraft_collision.py cells; its wing 7-16 m over its bottom): its drones are let
-// go 10 m under it along its nose (out from under its 43 m chord in a fraction of a second, not across its span under it:
-// 2026-11-29 log, M101s sent sideways under the wing climbed into it, the carrier knocked to 173 deg of bank), and come back
-// to a point 40 m under it, docking within 25 m of it, under its airframe (the Helicarrier's 15 m and 30 m reach into it).
-inline constexpr CarrierSpec kArsenalCarrier{12,80,2, 10.0f,15.0f,15.0f,25.0f,40.0f, 600.0f,25.0f, 0.0f,0.0f, false,true};
+// airframe all along its 200 m span (pylib/aircraft_collision.py cells): its fuselage 14 m under its position (its box
+// centre; its model 27.9 m high), its wing 7-16 m over its bottom. Its drones are let go 20 m under it along its nose,
+// under every cell over their bays (the game log read 2026-11-30: let go 10 m under it they were born inside its fuselage's cells,
+// the pair at 15 m out along its span, and Havok drove the two apart: the carrier shoved to 76 m/s against its 25 and down
+// 200 m, "stopping" in its orbit, its drones knocked off their way; 2026-11-29: sent sideways under the wing they climbed
+// into it), and come back to a point 45 m under it, docking within 25 m of it, all under its airframe (the Helicarrier's
+// 15 m and 30 m reach into it). tests/arsenal_bay_test.py measures both against its model's cells.
+inline constexpr CarrierSpec kArsenalCarrier{12,80,2, 20.0f,15.0f,15.0f,25.0f,45.0f, 600.0f,25.0f, 0.0f,0.0f, false,true};
 constexpr const CarrierSpec& CarrierOf(Role r) noexcept { return r==Role::arsenal ? kArsenalCarrier : kHoverCarrier; }
 static_assert(kHoverCarrier.places<=kCarrierDrones && kArsenalCarrier.places<=kCarrierDrones && kArsenalCarrier.places%2==0 &&
               kArsenalCarrier.bayIn+static_cast<float>(kArsenalCarrier.places/2-1)*kArsenalCarrier.bayStep<100.0f,

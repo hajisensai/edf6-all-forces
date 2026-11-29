@@ -204,16 +204,24 @@ inline unsigned long long LineBombGapMs(int bombs,float speed,float half) noexce
 }
 
 // A circle round `centre` counted as it is flown: the angle swept since the first point (either way round).
-struct Lap { bool set=false; float last=0.0f,swept=0.0f; };
-inline void LapStep(Lap& l,const float* centre,const float* pos) noexcept {
+// `ms` (LapStep's, 0: none) when it first came onto it, or last swept another kLapProgress of it (`mark`: the sweep then).
+struct Lap { bool set=false; float last=0.0f,swept=0.0f,mark=0.0f; unsigned long long progressAt=0; };
+constexpr float kLapProgress=kPi/8.0f;   // rad: a lap's sixteenth
+inline void LapStep(Lap& l,const float* centre,const float* pos,unsigned long long ms=0) noexcept {
     const float a=std::atan2(pos[2]-centre[2],pos[0]-centre[0]);
-    if(!l.set){l.set=true;l.last=a;return;}
+    if(!l.set){l.set=true;l.last=a;l.progressAt=ms;return;}
     float d=a-l.last;
     while(d>kPi)d-=2.0f*kPi;
     while(d<-kPi)d+=2.0f*kPi;
     l.swept+=d;l.last=a;
+    if(std::fabs(l.swept-l.mark)>=kLapProgress){l.mark=l.swept;l.progressAt=ms;}
 }
 inline bool LapDone(const Lap& l) noexcept { return std::fabs(l.swept)>=2.0f*kPi; }
+// A lap given up (a pass begun at `begun`): not on it kSearchMs*3 after, or on it but no kLapProgress more of it swept in
+// kSearchMs (held off it, or circling something else): whatever its circle's size and speed.
+inline bool LapStalled(const Lap& l,unsigned long long begun,unsigned long long ms) noexcept {
+    return l.set ? ms-l.progressAt>kSearchMs : ms-begun>3*kSearchMs;
+}
 
 // The circle's velocity at `pos` (level, m/s): `speed` round `centre` (anticlockwise seen from above with `turn` 1,
 // clockwise -1) and back onto `radius` at kCircleGain per metre off it.

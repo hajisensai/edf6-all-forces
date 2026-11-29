@@ -367,11 +367,14 @@ CALLS: tuple[Call, ...] = (
     # 的模式。」, docs/feedback-2026-11-28-arsenal-bird.md): the Arsenal Bird's drone mode, its carrier (src/jet_internal.h
     # Body::arsenalCarrier, mark 7071) hovering over the point / with the caller and launching M101s (Body::m101Drone) from
     # under its belly as the Helicarrier launches its gun drones (one row, 守点 / 跟随; 2026-11-28: its missile sortie
-    # EDF6VC_CALL_SORTIE_MISSILE_RAIN was cut, the carrier fires its own missiles).
-    Call('EDF6VC_CALL_ARSENAL_BIRD', 7122, 'arsenal_bird', False, 1, 3400, 2.0, 'jets', 'Arsenal Bird drones (guard)', 600,
-         'arsenalCarrier'),
+    # EDF6VC_CALL_SORTIE_MISSILE_RAIN was cut, the carrier fires its own missiles). 2026-11-30 (docs/feedback-2026-11-28-
+    # arsenal-bird.md: 「武库鸟也改成攻击类固定翼那种支援吧」): one call, a sortie as the attack jets' are: it comes in, flies
+    # one lap of its orbit round the mark launching its M101s (jet_sortie.cpp gunshipLap), its drones come back to it and
+    # it flies away. Its follow row is a retired placeholder.
+    Call('EDF6VC_CALL_ARSENAL_BIRD', 7122, 'arsenal_bird', False, 1, 3400, 2.0, 'jets', 'Arsenal Bird sortie', 600,
+         'arsenalCarrier', sortie='gunshipLap'),
     Call('EDF6VC_CALL_ARSENAL_BIRD_F', 7123, 'arsenal_bird', True, 1, 3900, 2.2, 'jets', 'Arsenal Bird drones (follow)', 600,
-         'arsenalCarrier'),
+         'arsenalCarrier', retired='2026-11-30'),
     # Appended 2026-11-28: the black hole (src/blackhole.cpp, src/blackhole_plan.h): a strike on the map's bar (its row the
     # bomber call TEMPLATE's placeholder) whose show is the plugin's alone: a black hole opens over the mark, pulls the
     # enemies within blackhole::kReach in for some 9 s, crushes what is in its core and bursts. A flat 9000 pt; `damage`
@@ -1064,10 +1067,10 @@ KINDS: dict[str, dict[str, tuple[str, str]]] = {
         'EN': ('Arsenal Bird', 'Full missile bay salvo: the Arsenal Bird comes in from afar and fires up to 256 glowing cluster missiles at once from its belly. Each launches four guided submunitions. Enemies in the lock box receive one lock each before repeats. It then flies out of the mission area.'),
     },
     'arsenal_bird': {
-        'SC': ('武库鸟', '无人机模式：呼叫武库鸟在空中盘旋，从机腹逐架放出 M101 无人机攻击范围内的敌人；无人机弹药或燃料耗尽、受损时飞回机腹回收，装弹后再次出动。'),
-        'CN': ('武庫鳥', '無人機模式：呼叫武庫鳥在空中盤旋，從機腹逐架放出 M101 無人機攻擊範圍內的敵人；無人機彈藥或燃料耗盡、受損時飛回機腹回收，裝彈後再次出動。'),
-        'JA': ('アーセナルバード', 'ドローンモード。アーセナルバードを要請する。上空を旋回し、機腹から M101 ドローンを1機ずつ放って範囲内の敵を攻撃させる。弾薬や燃料が尽きるか損傷したドローンは機腹に戻って回収され、再装填ののち再出撃する。'),
-        'EN': ('Arsenal Bird', 'Drone mode: calls the Arsenal Bird, which circles overhead and releases M101 drones one by one from its belly to attack enemies in range. A drone out of ammo or fuel, or damaged, flies back to its belly to be recovered and rearmed, then goes out again.'),
+        'SC': ('武库鸟', '无人机出击：武库鸟进场，绕标记点盘旋一圈，途中从机腹成对放出 M101 无人机扫射目标；无人机打完一轮飞回机腹回收，盘旋一圈后武库鸟收回无人机飞离战场。'),
+        'CN': ('武庫鳥', '無人機出擊：武庫鳥進場，繞標記點盤旋一圈，途中從機腹成對放出 M101 無人機掃射目標；無人機打完一輪飛回機腹回收，盤旋一圈後武庫鳥收回無人機飛離戰場。'),
+        'JA': ('アーセナルバード', 'ドローン出撃。アーセナルバードが進入し、マーカーの周りを一周旋回しながら機腹から M101 ドローンを2機ずつ放って目標を掃射させる。ドローンは一航過ごとに機腹へ戻って回収され、一周を終えたアーセナルバードはドローンを収容して離脱する。'),
+        'EN': ('Arsenal Bird', 'Drone sortie: the Arsenal Bird comes in and flies one lap round the marked point, releasing M101 drones in pairs from its belly to strafe the targets. Each drone flies back to its belly after its run; after its lap the Arsenal Bird takes its drones back in and flies away.'),
     },
     'sortie_hammer': {
         'SC': ('锤与砧（Eros 506／DN 轰炸机）', '出击组合：两架 Eros 直升机先低空扫射压制，25 秒后再呼叫一架 DN 轰炸机低空投弹收尾（相当于「直升机扫射」接「打了就跑」）。'),

@@ -1621,6 +1621,8 @@ set_tests_properties(dreadnought_slot_guard PROPERTIES ENVIRONMENT PYTHONIOENCOD
 # ...its hangar modules fitted per socket: one not fitted in neither its model nor its collision (pylib/dreadnought_model.py).
 add_test(NAME dreadnought_fitting COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/dreadnought_fitting_test.py")
 set_tests_properties(dreadnought_fitting PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
+add_test(NAME arsenal_bay COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/arsenal_bay_test.py")
+set_tests_properties(arsenal_bay PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8 SKIP_RETURN_CODE 77)
 add_test(NAME npc_car_aim_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/npc_car_aim_guard.py")
 set_tests_properties(npc_car_aim_guard PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # Proportional navigation (src/pn.h) against the stock pure pursuit at the same turn limit.

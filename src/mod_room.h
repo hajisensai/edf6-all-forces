@@ -140,11 +140,13 @@ namespace crew {
 //      own ini says, and the host-settings word v7 (g=, the member's terrain dig data: a guest whose data is not its
 //      host's: no 准备 and the room left, room_pack.cpp). A build of 36 sends TDIG v2 (refused here) and writes a v6 word.
 // 38 (2026-11-30): the ultimate's show without lasers and its burst running out fast first (ultimate_plan.h: the cannon
-//      4 s, the rings from the impact on, BurstOut), and the black hole's pull setting a velocity in to its core instead of
-//      adding one (gravity_logic.h RadialVelocity). A build of 37 replays the old timeline from the same ULTS message (its
-//      rings, waves and damage on other frames) and still flings the pulled out past the core on its own machine.
+//      4 s, the rings from the impact on, BurstOut), the black hole's pull setting a velocity in to its core instead of
+//      adding one (gravity_logic.h RadialVelocity), and the Arsenal Bird as a sortie (tools/calls.py
+//      EDF6VC_CALL_ARSENAL_BIRD: one lap round the mark, then away; its follow call retired), so every flown call after
+//      it has another catalog index, as in 33. A build of 37 replays the old ultimate timeline from the same ULTS message,
+//      flings the pulled out past the core on its own machine, and reads the catalog ids after the Arsenal Bird wrong.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=38;  // + ultimate without lasers, black hole pull to the core
+constexpr std::int64_t kAllForcesRoomProtocol=38;  // + ultimate without lasers, black hole pull, Arsenal Bird sortie
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

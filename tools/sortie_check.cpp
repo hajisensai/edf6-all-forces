@@ -75,6 +75,20 @@ void Laps() {
     Lap r;
     for(int i=0;i<=360;++i){const float a=-static_cast<float>(i)*kPi/180.0f;const float p[3]={std::cos(a)*100.0f,0,std::sin(a)*100.0f};LapStep(r,c,p);}
     Check(LapDone(r) && r.swept<0.0f,"the other way round as well");
+    // The Arsenal Bird's lap (600 m round at 25 m/s, some 150 s) is not given up while flown, only once it stops sweeping.
+    Lap slow;bool stalled=false;
+    const unsigned long long lapMs=150000;
+    for(unsigned long long ms=0;ms<=lapMs;ms+=16) {
+        const float a=static_cast<float>(ms)/static_cast<float>(lapMs)*2.0f*kPi;
+        const float p[3]={std::cos(a)*600.0f,0,std::sin(a)*600.0f};
+        LapStep(slow,c,p,1000+ms);
+        if(LapStalled(slow,1000,1000+ms))stalled=true;
+    }
+    Check(!stalled && LapDone(slow),"a slow wide lap flown is not stalled, however long it takes");
+    const unsigned long long end=slow.progressAt;
+    Check(!LapStalled(slow,1000,end+kSearchMs) && LapStalled(slow,1000,end+kSearchMs+1),"held in one place it stalls kSearchMs on");
+    Lap never;
+    Check(!LapStalled(never,1000,1000+3*kSearchMs) && LapStalled(never,1000,1001+3*kSearchMs),"never come onto it, 3 kSearchMs");
 }
 
 void Circle() {
