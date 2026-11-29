@@ -1,0 +1,183 @@
+"""贴图共享池（src/texture_pool_logic.h、docs/map-redesign-re-rabtex.md §3.1）对真 EDF.dll 的静态审计（按文件读，不加载）：
+1. 头文件里三个调用点（0x110F640 / 0x110F70F / 0x1907AC）的原字节、全部指纹在 DLL 里逐字节一致；
+2. 材质绑定 0x110F110（按 .pdata 的函数范围）里 call 0x195D30 恰好两处，就是头文件的两个调用点（只换其中一处会让
+   另一处把本表 head 当节点读，审计保证没有第三处漏换）；两处都在同一对加锁 0x50BC0(&0x21358F8) / 解锁 0x50BE0
+   之间（PoolFind 在全局锁里跑，自己不取锁）；
+3. 0x195D30 的调用者很多（不钩入口的理由）；
+4. 0x192870 的 rel32 调用只有 0x1907AC（地图 RAB 打开 0x190770）与 0x191EA1 两处，0x192870 里调 0x110B460 一次；
+反向：把一个调用点的期望字节改掉，检查必须失败。
+EDF.dll 路径作参数，否则用 gamedir 找；没有 EDF.dll、capstone 或 pefile 时退出码 77（跳过）。"""
+from __future__ import annotations
+
+import os
+import re
+import struct
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'pylib'))
+
+path = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else None
+if not path:
+    try:
+        import gamedir
+        path = os.path.join(gamedir.find_or_dev(), 'EDF.dll')
+    except Exception:
+        path = None
+if not path or not os.path.isfile(path):
+    print('SKIP: no EDF.dll')
+    raise SystemExit(77)
+try:
+    import capstone
+    import pefile
+except ImportError as e:
+    print(f'SKIP: {e.name} not installed')
+    raise SystemExit(77)
+
+pe = pefile.PE(path, fast_load=True)
+if pe.FILE_HEADER.TimeDateStamp != 0x678CCB46:
+    print(f'SKIP: EDF.dll {pe.FILE_HEADER.TimeDateStamp:#x} is not the one the sites are for')
+    raise SystemExit(77)
+pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXCEPTION']])
+IMG = bytes(pe.get_memory_mapped_image())
+TEXT = next((s.VirtualAddress, s.VirtualAddress + s.Misc_VirtualSize) for s in pe.sections if s.Name.startswith(b'.text'))
+md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+md.skipdata = True
+
+failures = 0
+
+
+def check(ok, what):
+    global failures
+    print(('ok   ' if ok else 'FAIL ') + what)
+    if not ok:
+        failures += 1
+
+
+def hexes(text):
+    return [int(v, 16) for v in re.findall(r'0x[0-9A-Fa-f]+', text)]
+
+
+with open(os.path.join(ROOT, 'src', 'texture_pool_logic.h'), encoding='utf-8') as f:
+    HEADER = f.read()
+CONST = {n: int(v, 16) for n, v in re.findall(r'\b(k\w+)=(0x[0-9A-Fa-f]+)\b', HEADER)}
+
+
+def site(name):
+    m = re.search(r'constexpr CallSite ' + name + r'=\{(0x\w+),(0x\w+),(\d+),\s*\{([^}]*)\}\};', HEADER)
+    assert m, name
+    return int(m.group(1), 16), int(m.group(2), 16), int(m.group(3)), bytes(hexes(m.group(4)))
+
+
+SITES = {n: site(n) for n in ('kFoundSite', 'kTakeSite', 'kOpenSite')}
+fp_block = HEADER[HEADER.index('constexpr Fingerprint kFingerprints[]={'):]
+fp_block = fp_block[:fp_block.index('};')]
+FINGERPRINTS = []
+for m in re.finditer(r'\{(k\w+|0x[0-9A-Fa-f]+),(\d+),\{([^}]*)\}\}', fp_block):
+    rva = CONST[m.group(1)] if m.group(1).startswith('k') else int(m.group(1), 16)
+    FINGERPRINTS.append((rva, int(m.group(2)), bytes(hexes(m.group(3)))))
+check(len(FINGERPRINTS) == 6, f'the header lists 6 fingerprints ({len(FINGERPRINTS)})')
+
+
+def matches(rva, data):
+    return IMG[rva:rva + len(data)] == data
+
+
+def bytes_ok(sites, fps):
+    ok = True
+    for name, (ctx, call, size, stock) in sites.items():
+        ok &= len(stock) == size and matches(ctx, stock)
+    for rva, size, data in fps:
+        ok &= len(data) == size and matches(rva, data)
+    return ok
+
+
+# 1. 逐字节
+for name, (ctx, call, size, stock) in SITES.items():
+    check(len(stock) == size and matches(ctx, stock), f'{name} {ctx:#x}..{ctx + size:#x} matches EDF.dll')
+for rva, size, data in FINGERPRINTS:
+    check(len(data) == size and matches(rva, data), f'fingerprint {rva:#x} ({size} bytes) matches EDF.dll')
+
+# 反向：改掉一个字节必须失败
+ctx, call, size, stock = SITES['kTakeSite']
+mutated = dict(SITES)
+mutated['kTakeSite'] = (ctx, call, size, stock[:-1] + bytes([stock[-1] ^ 0xFF]))
+check(not bytes_ok(mutated, FINGERPRINTS), 'reverse: a changed expected byte is caught')
+
+
+def function_range(rva):
+    for e in pe.DIRECTORY_ENTRY_EXCEPTION:
+        if e.struct.BeginAddress == rva:
+            return e.struct.BeginAddress, e.struct.EndAddress
+    return None
+
+
+def calls_in(begin, end):
+    """(地址, 目标) of every E8 call decoded linearly in [begin, end)."""
+    out = []
+    for insn in md.disasm(IMG[begin:end], begin):
+        if insn.mnemonic == 'call' and insn.bytes[0] == 0xE8:
+            out.append((insn.address, insn.address + 5 + struct.unpack_from('<i', insn.bytes, 1)[0]))
+    return out
+
+
+def rel32_callers(target):
+    """every E8 rel32 in .text whose target is `target` (raw byte scan, then checked as an instruction start by pdata)."""
+    found = []
+    t0, t1 = TEXT
+    i = IMG.find(b'\xE8', t0, t1)
+    while i != -1:
+        if i + 5 <= t1 and i + 5 + struct.unpack_from('<i', IMG, i + 1)[0] == target:
+            found.append(i)
+        i = IMG.find(b'\xE8', i + 1, t1)
+    return found
+
+
+# 2. 0x110F110 里恰好两处 call 0x195D30，都在同一对锁之间
+FIND, BIND, LOCK = CONST['kMapFind'], CONST['kBindMaterial'], CONST['kGlobalLock']
+rng = function_range(BIND)
+check(rng is not None, f'{BIND:#x} has a .pdata entry')
+if rng:
+    calls = calls_in(*rng)
+    finds = [a for a, t in calls if t == FIND]
+    sites = sorted((SITES['kFoundSite'][1], SITES['kTakeSite'][1]))
+    check(finds == sites, f'{BIND:#x} calls {FIND:#x} exactly at {[hex(s) for s in sites]} ({[hex(a) for a in finds]})')
+    locks = [a for a, t in calls if t == 0x50BC0]
+    unlocks = [a for a, t in calls if t == 0x50BE0]
+    insns = list(md.disasm(IMG[rng[0]:rng[1]], rng[0]))
+    jumps = {}   # 目标 → 来源（所有 j* 的直接目标）
+    for insn in insns:
+        if insn.mnemonic.startswith('j') and insn.op_str.startswith('0x'):
+            jumps.setdefault(int(insn.op_str, 16), []).append(insn.address)
+    before = [a for a in locks if a < sites[0]]
+    ok = bool(before)
+    if ok:
+        lock_at = before[-1]
+        lea = IMG[lock_at - 12:lock_at - 5]   # lea rdx,[rip+x] 在 lea rcx,[rsp+0x38] 之前
+        ok = lea[:3] == bytes([0x48, 0x8D, 0x15]) and lock_at - 5 + struct.unpack_from('<i', lea, 3)[0] == LOCK
+        ok &= not any(lock_at < a < sites[0] for a in unlocks)              # 第一处在锁里
+        # 第二处的块 0x110F704..：只有第一处后的 jne 跳进来，前一条是 jmp（不落空进入），块内到调用之前没有解锁
+        take_block = SITES['kTakeSite'][0] + 5
+        prev = [i for i in insns if i.address < take_block][-1]
+        ok &= prev.mnemonic == 'jmp'
+        ok &= jumps.get(take_block) == [0x110F650]
+        ok &= not any(take_block < t <= sites[1] for t in jumps)
+        ok &= not any(take_block <= a < sites[1] for a in unlocks)
+        ok &= 0x110F650 > sites[0] and not any(sites[0] < a < 0x110F650 for a in unlocks)
+        print(f'     lock {lock_at:#x}; unlocks {[hex(a) for a in unlocks]}; into {take_block:#x} from {[hex(a) for a in jumps.get(take_block, [])]}')
+    check(ok, f'both sites run inside the lock of {LOCK:#x} taken at 0x50BC0 (no 0x50BE0 on the way, the second only via the first)')
+
+# 3. 0x195D30 是通用 find
+callers = rel32_callers(FIND)
+check(len(callers) >= 30, f'{FIND:#x} has {len(callers)} rel32 callers (generic; the entry is not hooked)')
+
+# 4. 0x192870 的调用者与它对 0x110B460 的调用
+OPEN = CONST['kOpenRab']
+openers = rel32_callers(OPEN)
+check(sorted(openers) == [SITES['kOpenSite'][1], 0x191EA1], f'{OPEN:#x} is called at {[hex(a) for a in openers]}')
+rng = function_range(OPEN)
+check(rng is not None and [a for a, t in calls_in(*rng) if t == CONST['kOpenArchive']] == [0x192955],
+      f'{OPEN:#x} opens through {CONST["kOpenArchive"]:#x} once, at 0x192955')
+
+print(f'texture_pool_audit: {failures} failed')
+sys.exit(1 if failures else 0)
