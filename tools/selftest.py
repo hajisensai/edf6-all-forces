@@ -48,6 +48,7 @@ os.environ['EDF6_LANG'] = 'zh'
 # The tests' one store of the game-derived builds (pylib/derivedcache.py), the folder ctest gives its tests: the workers
 # (fresh interpreters) built the same tracked vehicles from Root.cpk again, test after test. The installer never sets it.
 os.environ.setdefault('EDF6_DERIVED_CACHE', os.path.join(ROOT, 'build', 'derived-cache'))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import ballistics  # noqa: E402
 import build as at_build  # noqa: E402
 import call_weapons as cw  # noqa: E402

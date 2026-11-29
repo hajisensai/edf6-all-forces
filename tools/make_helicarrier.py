@@ -32,6 +32,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import aircraft_collision  # noqa: E402
 import helicarrier_model as hm  # noqa: E402
 from i18n import tr  # noqa: E402

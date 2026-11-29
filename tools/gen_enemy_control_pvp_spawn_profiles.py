@@ -33,6 +33,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
 

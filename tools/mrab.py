@@ -28,6 +28,7 @@ import struct
 import sys
 from dataclasses import dataclass
 
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gamedir  # noqa: E402
 GAME = gamedir.find_or_dev()
 

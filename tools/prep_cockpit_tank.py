@@ -27,6 +27,7 @@ import numpy as np
 from PIL import Image
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gltf  # noqa: E402
 import obj_model as om  # noqa: E402
 

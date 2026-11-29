@@ -28,6 +28,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, '..', '..')
+import _paths_autoturret  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import recoil  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402

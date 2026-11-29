@@ -21,6 +21,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import katyusha_model as km  # noqa: E402
 
 OUT = os.path.normpath(os.path.join(HERE, '..', 'common', 'edf', 'katyusha_cab_gen.h'))

@@ -19,6 +19,7 @@ import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import cockpits  # noqa: E402
 import rootcpk  # noqa: E402
 from mdb import bind_world, mdb_read, rab_read  # noqa: E402

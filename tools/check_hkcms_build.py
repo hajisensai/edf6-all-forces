@@ -13,6 +13,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import bigmap  # noqa: E402
 import edf41_maps  # noqa: E402
 import gamedir  # noqa: E402

@@ -24,6 +24,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import ledger  # noqa: E402
 import make_tracked_combat as tracked  # noqa: E402
 import vcobjects as vc  # noqa: E402

@@ -33,6 +33,7 @@ ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 PLUGINS = os.path.join(ROOT, 'build', 'Mods', 'Plugins')
 EXE_NAME = 'EDF6VehicleCrew安装器'
 OUT = os.path.join(ROOT, 'release')
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import installer  # noqa: E402
 import wt_sound  # noqa: E402  (PLUGINS: what the exe ships and installs)
 import xm_units  # noqa: E402

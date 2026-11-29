@@ -30,6 +30,7 @@ import sys
 from typing import Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import ledger  # noqa: E402
 import obj_model  # noqa: E402
 from modfiles import sha256, sha256_file  # noqa: E402

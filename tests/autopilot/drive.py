@@ -89,6 +89,7 @@ import time
 from collections.abc import Callable
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gamedir  # noqa: E402
 import gamelaunch  # noqa: E402
 import gamelease  # noqa: E402

@@ -16,6 +16,7 @@ import struct
 import sys
 from typing import Callable
 
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 from i18n import tr  # noqa: E402
 import ledger  # noqa: E402
 import mdb  # noqa: E402

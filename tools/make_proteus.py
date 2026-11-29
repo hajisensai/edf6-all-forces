@@ -26,6 +26,7 @@ import os
 import sys
 from pathlib import Path
 
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import ledger
 import modfiles
 import dsgo

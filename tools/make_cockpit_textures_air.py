@@ -16,6 +16,7 @@ import sys
 from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import make_cockpit_textures as base  # noqa: E402
 import obj_model as om  # noqa: E402
 

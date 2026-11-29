@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gamedir  # noqa: E402
 import gamelease  # noqa: E402
 

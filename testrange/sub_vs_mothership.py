@@ -40,6 +40,7 @@ import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths_testrange  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gen  # noqa: E402
 import ledger  # noqa: E402
 import rmpa  # noqa: E402

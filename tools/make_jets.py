@@ -45,6 +45,7 @@ import sys
 from dataclasses import dataclass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import cockpits  # noqa: E402
 from i18n import tr  # noqa: E402
 import jet_models  # noqa: E402

@@ -27,6 +27,7 @@ import sys
 from typing import Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import bvm41  # noqa: E402
 import cpk  # noqa: E402
 import crilayla  # noqa: E402

@@ -13,6 +13,7 @@ import sys
 import pefile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gamedir  # noqa: E402
 
 INC = os.path.join(HERE, '..', 'src', 'npc_backpack_signatures.inc')

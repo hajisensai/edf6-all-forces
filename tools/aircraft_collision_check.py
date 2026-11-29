@@ -11,6 +11,7 @@ import struct
 import sys
 import unittest
 
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import aircraft_collision as ac
 import jet_models
 from hktag import Tag

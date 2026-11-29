@@ -65,6 +65,7 @@ import sys
 from typing import Callable, Collection, Mapping, NamedTuple, TypeVar, Union
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import cpk  # noqa: E402
 import dsgo  # noqa: E402
 from i18n import is_zh, tr  # noqa: E402

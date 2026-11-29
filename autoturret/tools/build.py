@@ -46,6 +46,7 @@ import shutil
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths_autoturret  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import dsgo  # noqa: E402
 import describe  # noqa: E402
 import modfiles  # noqa: E402

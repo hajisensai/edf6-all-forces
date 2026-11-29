@@ -8,6 +8,7 @@ import capstone
 import numpy as np
 import pefile
 
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gamedir  # noqa: E402
 
 P = os.path.join(gamedir.find_or_dev(), 'EDF.dll')

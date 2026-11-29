@@ -41,6 +41,7 @@ import re
 import subprocess
 import sys
 import types
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LABELS_JSON = 'tests/test_labels.json'

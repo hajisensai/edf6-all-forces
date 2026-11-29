@@ -25,6 +25,7 @@ import statistics
 import struct
 import sys
 import time
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

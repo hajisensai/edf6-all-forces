@@ -25,6 +25,7 @@ import sys
 from dataclasses import dataclass, replace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import magic_circle as mc  # noqa: E402
 from mdb import (Mdb, Mesh, Object, Rab, RabFile, Texture, MatParam, cmpl_compress, mdb_read, mdb_write,  # noqa: E402
                  rab_read, rab_write)

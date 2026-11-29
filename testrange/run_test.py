@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 
+import _paths_testrange  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gen  # noqa: E402
 import gamelaunch  # noqa: E402  (pylib, on the path through gen)
 import gamelease  # noqa: E402

@@ -11,6 +11,7 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import edf41_sound_fallbacks  # noqa: E402
 
 REGISTRY = ROOT / 'edf41port' / 'weapons.json'

@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pefile
 
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gamedir  # noqa: E402
 
 SRC = Path(gamedir.find_or_dev()) / 'EDF.dll'

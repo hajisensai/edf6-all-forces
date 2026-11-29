@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 ROOT = Path(__file__).resolve().parents[1]
 

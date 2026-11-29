@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..'))

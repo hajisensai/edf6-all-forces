@@ -14,6 +14,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, '..'))
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import drill_model  # noqa: E402
 import srcscan  # noqa: E402
 import vcobjects as vc  # noqa: E402
