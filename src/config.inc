@@ -142,6 +142,21 @@
     bool tempestTv=true;            // the player's Tempest cruise missile flown from its nose once it is out (tvguide.cpp)
     float tempestTvMouseSpeed=1.0f; // ...how fast the mouse steers it
     float tempestTvBoost=3.0f;      // ...fire boosts it to this many times its top speed (once, for good)// a stock lock-on weapon the player holds locks the target nearest the screen's centre first (lockon.cpp)
+    bool camera=true;               // the camcorder (camcorder.cpp): a free / fixed / follow camera, its picture-in-picture, photos and recordings
+    int cameraKey=0x2D;             // ...on / free / fixed (Insert; a Windows virtual-key code, 0: none)
+    int cameraFollowKey=0x23;       // ...follow mode (End; again: fixed where it is)
+    int cameraOffKey=0x2E;          // ...off (Delete)
+    int cameraPipKey=0x24;          // ...the picture-in-picture shown / hidden (Home)
+    int cameraPhotoKey=0x7A;        // ...a photo (F11)
+    int cameraRecordKey=0x13;       // ...a recording started / stopped (Pause)
+    bool cameraPip=true;            // ...the picture-in-picture shown at first (fixed / follow mode; CameraPipKey toggles it)
+    float cameraPipSize=0.28f;      // ...its width as a share of the screen's (its height keeps the screen's aspect)
+    float cameraPipX=1.0f;          // ...its place across the room left: 0 the left edge, 1 the right
+    float cameraPipY=0.35f;         // ...0 the top, 1 the bottom (0.35: under the radar)
+    float cameraSpeed=15.0f;        // ...the camera's speed, m/s (Shift / A / numpad 0: 4 times)
+    float cameraMouseSpeed=1.0f;    // ...the free camera's mouse sensitivity
+    int cameraPadIndex=1;           // ...the XInput pad (0..3) that moves the camera (-1: none)
+    int cameraRecordFps=30;         // ...the recording's frames a second at most
     bool turretAimHud=true;         // EDF6AutoTurret's turrets the player is at: its lock box and lead circle (hud.cpp TurretAimMarks)
     int playerJetGearKey=0x47;      // the key that raises / lowers the landing gear ('G'; gear.cpp PlayerGear)
     int playerJetGearPad=0x0002;    // ...and on a pad: these XInput buttons held kGearPadHoldSec (0x0002 the d-pad down; L3 is
@@ -733,6 +748,21 @@
     n.tempestTv=ReadBool(L"TempestTv",n.tempestTv);
     n.tempestTvMouseSpeed=ReadFloat(L"TempestTvMouseSpeed",n.tempestTvMouseSpeed);
     n.tempestTvBoost=ReadFloat(L"TempestTvBoost",n.tempestTvBoost);
+    n.camera=ReadBool(L"Camera",n.camera);
+    n.cameraKey=ReadInt(L"CameraKey",static_cast<DWORD>(n.cameraKey));
+    n.cameraFollowKey=ReadInt(L"CameraFollowKey",static_cast<DWORD>(n.cameraFollowKey));
+    n.cameraOffKey=ReadInt(L"CameraOffKey",static_cast<DWORD>(n.cameraOffKey));
+    n.cameraPipKey=ReadInt(L"CameraPipKey",static_cast<DWORD>(n.cameraPipKey));
+    n.cameraPhotoKey=ReadInt(L"CameraPhotoKey",static_cast<DWORD>(n.cameraPhotoKey));
+    n.cameraRecordKey=ReadInt(L"CameraRecordKey",static_cast<DWORD>(n.cameraRecordKey));
+    n.cameraPip=ReadBool(L"CameraPip",n.cameraPip);
+    n.cameraPipSize=ReadFloat(L"CameraPipSize",n.cameraPipSize);
+    n.cameraPipX=ReadFloat(L"CameraPipX",n.cameraPipX);
+    n.cameraPipY=ReadFloat(L"CameraPipY",n.cameraPipY);
+    n.cameraSpeed=ReadFloat(L"CameraSpeed",n.cameraSpeed);
+    n.cameraMouseSpeed=ReadFloat(L"CameraMouseSpeed",n.cameraMouseSpeed);
+    n.cameraPadIndex=ReadInt(L"CameraPadIndex",static_cast<DWORD>(n.cameraPadIndex));
+    n.cameraRecordFps=ReadInt(L"CameraRecordFps",static_cast<DWORD>(n.cameraRecordFps));
     n.turretAimHud=ReadBool(L"TurretAimHud",n.turretAimHud);
     n.playerJetGearKey=ReadInt(L"PlayerJetGearKey",static_cast<DWORD>(n.playerJetGearKey));
     n.playerJetGearPad=ReadInt(L"PlayerJetGearPadButton",static_cast<DWORD>(n.playerJetGearPad));
@@ -1201,6 +1231,19 @@
     n.playerJetFlares=static_cast<int>(FixInt("PlayerJetFlares",n.playerJetFlares,0,99));
     Reset("TempestTvMouseSpeed",n.tempestTvMouseSpeed,0.1f,5.0f,1.0f);
     Reset("TempestTvBoost",n.tempestTvBoost,1.0f,10.0f,3.0f);
+    n.cameraKey=static_cast<int>(FixInt("CameraKey",n.cameraKey,0,254));
+    n.cameraFollowKey=static_cast<int>(FixInt("CameraFollowKey",n.cameraFollowKey,0,254));
+    n.cameraOffKey=static_cast<int>(FixInt("CameraOffKey",n.cameraOffKey,0,254));
+    n.cameraPipKey=static_cast<int>(FixInt("CameraPipKey",n.cameraPipKey,0,254));
+    n.cameraPhotoKey=static_cast<int>(FixInt("CameraPhotoKey",n.cameraPhotoKey,0,254));
+    n.cameraRecordKey=static_cast<int>(FixInt("CameraRecordKey",n.cameraRecordKey,0,254));
+    Reset("CameraPipSize",n.cameraPipSize,0.1f,0.5f,0.28f);
+    Reset("CameraPipX",n.cameraPipX,0.0f,1.0f,1.0f);
+    Reset("CameraPipY",n.cameraPipY,0.0f,1.0f,0.35f);
+    Reset("CameraSpeed",n.cameraSpeed,1.0f,200.0f,15.0f);
+    Reset("CameraMouseSpeed",n.cameraMouseSpeed,0.1f,5.0f,1.0f);
+    n.cameraPadIndex=static_cast<int>(FixInt("CameraPadIndex",n.cameraPadIndex,-1,3));
+    n.cameraRecordFps=static_cast<int>(FixInt("CameraRecordFps",n.cameraRecordFps,10,60));
     n.playerJetGearKey=static_cast<int>(FixInt("PlayerJetGearKey",n.playerJetGearKey,0,254));
     n.playerJetGearPad=static_cast<int>(FixInt("PlayerJetGearPadButton",n.playerJetGearPad,0,0xFFFF));
     n.playerJetHailKey=static_cast<int>(FixInt("PlayerJetHailKey",n.playerJetHailKey,0,254));

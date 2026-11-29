@@ -53,6 +53,12 @@ bool MapHoldsKeys() noexcept;
 bool MapHoldsHumanKeys(const unsigned char* human) noexcept;
 // The camera is the map's this frame (open, or easing back): the HUD keeps its last game view for the aim (CameraRay).
 bool MapOwnsView() noexcept;
+// The camera world matrix (16 floats, as a camera's +0x220 holds it) the game's look-to makes at `eye` looking at `look`
+// (game thread; camcorder.cpp's picture-in-picture). False: no direction.
+bool MapLookMatrix(const float* eye,const float* look,float* m) noexcept;
+// The stock view of the camera following `human` as the last camera step had it (its eye and forward row; game thread,
+// the camcorder's free camera starts there). False: no fresh step of that camera.
+bool MapStockView(const void* human,float* eye,float* forward) noexcept;
 // The map holds this camera's stock HUD off in the current mission: only its follower gauge bars give way too.
 bool MapHidesStockHud(const void* camera) noexcept;
 }  // namespace crew

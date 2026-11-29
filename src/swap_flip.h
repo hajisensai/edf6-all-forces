@@ -23,4 +23,9 @@ struct PresentStats {
     bool valid=false;                     // shown / refreshes measured over the window
 };
 PresentStats SwapFlipPresentStats() noexcept;
+// At load (the camcorder, camcorder_capture.cpp): `fn` called on the render thread before each Present with the swap
+// chain (an IDXGISwapChain*), the frame as the display gets it. Installs the Present's leaf when InstallSwapFlip did not
+// (FrameRateCap=0; the Present's flags stay the game's). False (logged): the Present is not where it should be.
+using SwapFlipPresentFn=void(*)(void* chain) noexcept;
+bool SwapFlipBeforePresent(SwapFlipPresentFn fn) noexcept;
 }  // namespace crew
