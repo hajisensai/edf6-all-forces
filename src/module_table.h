@@ -442,7 +442,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kInfantryScope,&Install<&InstallInfantryScope>},   // a soldier's zoomed scope drawn as a real optic (the stock crosshair's draw chained)
     {IP::kFeatures,Id::kPhysics,&Install<&InstallPhysics>},        // vehicle chassis welding and the giants' contact cap (physics.cpp), the sidecar's level hook
     {IP::kFeatures,Id::kHavokMultithread,&Install<&InstallHavokMultithread>},   // the physics step on the game's Havok worker threads (ini HavokMultithread; havok_mt.cpp)
-    {IP::kFeatures,Id::kTexturePool,&Install<&InstallTexturePool>},   // _POOL_ textures from the resident Mods/MAP/_SHARED.RAB (ini TexturePool; texture_pool.cpp)
+    {IP::kFeatures,Id::kTexturePool,&Install<&InstallTexturePool>},   // _POOL_<KK>_ textures from the per-map pool groups Mods/MAP/_SHARED_<KK>.RAB (ini TexturePool; texture_pool.cpp)
     {IP::kFeatures,Id::kObjectUpdateMultithread,&Install<&InstallObjectUpdateMultithread>},   // slot5 bones -> collision proxies on worker threads (ini ObjectUpdateMT; object_update_mt.cpp)
     {IP::kFeatures,Id::kGunnerRecoil,&Install<&InstallGunnerRecoil>},   // a remote gunner's recoil on the vehicle's authority (gunnerrecoil.cpp)
     {IP::kFeatures,Id::kStoreRecoil,&Install<&InstallStoreRecoil>},     // the 403's store holders past its seats: the hull push, not a seat's jitter (storerecoil.cpp)

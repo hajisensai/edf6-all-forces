@@ -5,6 +5,9 @@
    之间（PoolFind 在全局锁里跑，自己不取锁）；
 3. 0x195D30 的调用者很多（不钩入口的理由）；
 4. 0x192870 的 rel32 调用只有 0x1907AC（地图 RAB 打开 0x190770）与 0x191EA1 两处，0x192870 里调 0x110B460 一次；
+   0x190770 只有 0x1184A7 一个调用者（每张地图的 RAB 都经 0x1907AC，组按地图换不会漏）；
+5. 放组：0x192D50 是一个 .pdata 函数，结尾清 handle[1]；guard 0x50BC0 调的 IAT 0x1755870 是 EnterCriticalSection
+   （插件直接对 0x21358F8 调 EnterCriticalSection 与 PoolFind 互斥）；
 反向：把一个调用点的期望字节改掉，检查必须失败。
 EDF.dll 路径作参数，否则用 gamedir 找；没有 EDF.dll、capstone 或 pefile 时退出码 77（跳过）。"""
 from __future__ import annotations
@@ -76,7 +79,7 @@ FINGERPRINTS = []
 for m in re.finditer(r'\{(k\w+|0x[0-9A-Fa-f]+),(\d+),\{([^}]*)\}\}', fp_block):
     rva = CONST[m.group(1)] if m.group(1).startswith('k') else int(m.group(1), 16)
     FINGERPRINTS.append((rva, int(m.group(2)), bytes(hexes(m.group(3)))))
-check(len(FINGERPRINTS) == 6, f'the header lists 6 fingerprints ({len(FINGERPRINTS)})')
+check(len(FINGERPRINTS) == 9, f'the header lists 9 fingerprints ({len(FINGERPRINTS)})')
 
 
 def matches(rva, data):
@@ -178,6 +181,18 @@ check(sorted(openers) == [SITES['kOpenSite'][1], 0x191EA1], f'{OPEN:#x} is calle
 rng = function_range(OPEN)
 check(rng is not None and [a for a, t in calls_in(*rng) if t == CONST['kOpenArchive']] == [0x192955],
       f'{OPEN:#x} opens through {CONST["kOpenArchive"]:#x} once, at 0x192955')
+
+check(rel32_callers(0x190770) == [0x1184A7], f'0x190770 (the map RAB open) has one caller ({[hex(a) for a in rel32_callers(0x190770)]})')
+
+# 5. 放组
+REL = CONST['kReleaseRab']
+rng = function_range(REL)
+check(rng is not None and IMG[0x192E3C:0x192E54].find(bytes([0x49, 0xC7, 0x46, 0x08, 0, 0, 0, 0])) == 5
+      and IMG[0x192E52:0x192E55] == bytes([0x41, 0x5E, 0xC3]),
+      f'{REL:#x} is a .pdata function whose tail (chained unwind 0x192E3C) clears handle[1] and returns')
+pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_IMPORT']])
+iat = {imp.address - pe.OPTIONAL_HEADER.ImageBase: imp.name for d in getattr(pe, 'DIRECTORY_ENTRY_IMPORT', []) for imp in d.imports}
+check(iat.get(0x1755870) == b'EnterCriticalSection', f'IAT 0x1755870 is EnterCriticalSection ({iat.get(0x1755870)})')
 
 print(f'texture_pool_audit: {failures} failed')
 sys.exit(1 if failures else 0)
