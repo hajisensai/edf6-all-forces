@@ -14,19 +14,19 @@ void Check(bool ok,const char* what) {
     if(!ok){std::fprintf(stderr,"FAIL: %s\n",what);std::exit(1);}
 }
 bool Near(float a,float b) { return std::fabs(a-b)<1e-3f; }
-int Spec(const wchar_t* s) { return crew::vshield::SpecOf(s,std::wcslen(s)); }
+int RowOf(const wchar_t* s) { return crew::vshield::SpecOf(s,std::wcslen(s)); }
 }  // namespace
 
 int main() {
     using namespace crew::vshield;
     // The table: the called and the test range's bodies, any case; anything else none.
     Check(kSpecCount>=2,"rows generated");
-    const int tank=Spec(L"EDF6VC_XM_MEDIUM_TANK_ADVANCED.SGO");
-    Check(tank>=0 && Spec(L"edf6vc_xm_medium_tank_advanced.sgo")==tank,"the advanced tank, any case");
-    Check(Spec(L"EDF6TR_XM_MEDIUM_TANK_ADVANCED_MISSION.SGO")>=0,"its test range body");
-    Check(Spec(L"EDF6VC_XM_MEDIUM_SHIELD_GENERATOR.SGO")>=0,"the Tortuga");
-    Check(Spec(L"EDF6VC_XM_MEDIUM_TANK_ADVANCED.SG")<0 && Spec(L"EDF6VC_XM_MEDIUM_TANK_ADVANCED.SGOX")<0,"a prefix or a longer name is not it");
-    Check(Spec(L"EDF6VC_XM_MEDIUM_TANK_REGULAR.SGO")<0 && Spec(L"V_501BLACKER.SGO")<0,"an unshielded vehicle");
+    const int tank=RowOf(L"EDF6VC_XM_MEDIUM_TANK_ADVANCED.SGO");
+    Check(tank>=0 && RowOf(L"edf6vc_xm_medium_tank_advanced.sgo")==tank,"the advanced tank, any case");
+    Check(RowOf(L"EDF6TR_XM_MEDIUM_TANK_ADVANCED_MISSION.SGO")>=0,"its test range body");
+    Check(RowOf(L"EDF6VC_XM_MEDIUM_SHIELD_GENERATOR.SGO")>=0,"the Tortuga");
+    Check(RowOf(L"EDF6VC_XM_MEDIUM_TANK_ADVANCED.SG")<0 && RowOf(L"EDF6VC_XM_MEDIUM_TANK_ADVANCED.SGOX")<0,"a prefix or a longer name is not it");
+    Check(RowOf(L"EDF6VC_XM_MEDIUM_TANK_REGULAR.SGO")<0 && RowOf(L"V_501BLACKER.SGO")<0,"an unshielded vehicle");
     Check(SpecOf(nullptr,3)<0 && SpecOf(L"X",0)<0,"nothing");
     for(int i=0;i<kSpecCount;++i)Check(kSpecs[i].shield>0.0f && kSpecs[i].regen>=0.0f,"a row's numbers");
 

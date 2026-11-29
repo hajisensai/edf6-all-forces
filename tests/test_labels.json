@@ -9411,6 +9411,13 @@
     "tools/test_vehicle_model_shapes.py"
    ]
   },
+  "vehicle_shield_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "vehicle_weapons": {
    "labels": [
     "plugin-core",

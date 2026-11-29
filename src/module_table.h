@@ -121,6 +121,7 @@
 #include "barrel_recoil.h"
 #include "keyconfig.h"
 #include "aura.h"
+#include "vehicle_shield.h"
 #include "transport.h"
 #include "gear.h"
 #include "playarea.h"
@@ -208,6 +209,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kStoreRecoil,"store recoil",kLoadOnly) \
     M(kSidecar,"sidecar",nullptr) \
     M(kAura,"aura",nullptr) \
+    M(kVehicleShield,"vehicle shield",nullptr) \
     M(kLaser,"laser",nullptr) \
     M(kGauge,"gauge",kLoadOnly) \
     M(kHud,"hud",nullptr) \
@@ -452,6 +454,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kStoreRecoil,&Install<&InstallStoreRecoil>},     // the 403's store holders past its seats: the hull push, not a seat's jitter (storerecoil.cpp)
     {IP::kFeatures,Id::kSidecar,&Install<&InstallSidecar>},        // the sidecar motorcycle's gunner (sidecar.cpp)
     {IP::kFeatures,Id::kAura,&Install<&InstallAura>},              // the aura trucks (aura.cpp)
+    {IP::kFeatures,Id::kVehicleShield,&Install<&InstallVehicleShield>},   // the shielded vehicles: hits spend the shield first (vehicle_shield.cpp)
     {IP::kFeatures,Id::kLaser,&Install<&InstallLaser>},
     {IP::kFeatures,Id::kGauge,&Install<&InstallGauge>},            // the follower gauge's draw (subcarrier.cpp): the carriers' gauges and the vehicle HUD
     {IP::kFeatures,Id::kHud,&Install<&InstallHud>},
@@ -616,6 +619,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kSidecar,&Call<&ResetSidecars>},
     {RP::kMissionState,Id::kProteus,&Call<&ResetProteus>},
     {RP::kMissionState,Id::kAura,&Call<&ResetAura>},
+    {RP::kMissionState,Id::kVehicleShield,&Call<&ResetVehicleShield>},
     {RP::kMissionState,Id::kBigWorld,&Call<&ResetBigWorld>},
     {RP::kMissionState,Id::kTerrainShare,&Call<&ResetTerrainShare>},
     {RP::kMissionState,Id::kTerrainDestruct,&Call<&ResetTerrainDestruct>},
@@ -718,6 +722,7 @@ constexpr VehicleEntry kVehicleSteps[]={
     {VP::kFrame,Id::kDrill,&Vehicle<&DrillFrame>,kNone},
     {VP::kFrame,Id::kSidecar,&Vehicle<&SidecarFrame>,kNone},
     {VP::kFrame,Id::kAura,&Vehicle<&AuraVehicleFrame>,kNone},   // an aura truck seen: where, how fast, driven (aura.cpp)
+    {VP::kFrame,Id::kVehicleShield,&Vehicle<&VehicleShieldFrame>,kNone},   // before the HUD reads it: the shield regenerated, the owner's count sent
     {VP::kFrame,Id::kRam,&Vehicle<&VehicleRamFrame>,kNone},     // after the drill and the sidecar: what the parts drove into this frame
     {VP::kFrame,Id::kHud,&Vehicle<&HudSee>,kNone},
     {VP::kFrame,Id::kLauncher,&Vehicle<&LauncherFrame>,kNone},
