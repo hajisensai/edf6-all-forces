@@ -47,8 +47,11 @@ inline void ResetVehicleWeapons() noexcept {
 // `mgr` as the vehicle was (the game's WaitPreload, or the caller's load completion, waits for them too) unless queued
 // already this mission. NAME's SGO in Mods/OBJECT is read; no such file: a stock vehicle, src/vehicle_weapons.inc's.
 // A Mods file there but not read whole (too big, short, not openable): logged with its path and why, no stock row.
-// No Mods file and no stock row: logged (its weapons are then read when it is made). The number newly queued.
-inline int QueueVehicleWeapons(void* mgr,VehicleWeaponPreloadFn preload,const wchar_t* objectPath) noexcept {
+// No Mods file and no stock row: logged (its weapons are then read when it is made), unless `anyObject`: the caller
+// (script_preload.cpp, the mission scripts' own preloads) passes every object a script preloads, enemies and soldiers
+// too, so one that is neither in Mods/OBJECT nor a stock vehicle of the table is simply not a vehicle it knows.
+// The number newly queued.
+inline int QueueVehicleWeapons(void* mgr,VehicleWeaponPreloadFn preload,const wchar_t* objectPath,bool anyObject=false) noexcept {
     using namespace vehicle_weapons;
     using namespace vehicle_weapons::detail;
     if(!mgr || !preload || !objectPath)return 0;
@@ -78,11 +81,14 @@ inline int QueueVehicleWeapons(void* mgr,VehicleWeaponPreloadFn preload,const wc
     ReleaseSRWLockExclusive(&lock);
     if(listed==-2)Log("PRELOAD vehicle weapons: %ls %s: its weapons not queued (a broken install; the stock table not taken)",
                       file,ModsReadText(read));
-    if(listed==-1)Log("PRELOAD vehicle weapons: %.*ls is neither in Mods/OBJECT nor a stock vehicle of src/vehicle_weapons.inc "
+    if(listed==-1 && !anyObject)Log("PRELOAD vehicle weapons: %.*ls is neither in Mods/OBJECT nor a stock vehicle of src/vehicle_weapons.inc "
                     "(tools/gen_vehicle_weapons.py): its weapons are read when it is made",static_cast<int>(name.size()),name.data());
     if(faults)Log("PRELOAD vehicle weapons: %d of %.*ls's faulted when queued",faults,static_cast<int>(name.size()),name.data());
     return added;
 }
+// The mission scripts' own preloads (AngelScript Preload, BVM LoadResource) chained: each app:/object/ SGO a script
+// preloads has its weapons queued as the plugin's own vehicles have (script_preload.cpp). At load (module_table.h).
+bool InstallScriptPreload() noexcept;
 // The mission's count so far, for the log (mission.cpp after the preloads).
 inline void LogVehicleWeapons() noexcept {
     using namespace vehicle_weapons::detail;

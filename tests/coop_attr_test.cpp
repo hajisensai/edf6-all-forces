@@ -143,7 +143,7 @@ void WordAndRoom() {
     hostcfg::Word w;
     strcpy_s(w.version,"0.8.0");w.features=kFeatures;w.vanillaRecruit=true;w.npcFreeSquadCover=false;
     char text[kWordMost];
-    Expect(FormatWord(w,text,sizeof(text)) && !std::strcmp(text,"5;v=0.8.0;f=1FFF;r=1;c=0;m=0;s=1,40000,150,12500,8000;d=0;t=3F800000;n=00000000000000000000000000000000;p=00000000000000000000000000000000"),"the word");
+    Expect(FormatWord(w,text,sizeof(text)) && !std::strcmp(text,"5;v=0.8.0;f=17FF;r=1;c=0;m=0;s=1,40000,150,12500,8000;d=0;t=3F800000;n=00000000000000000000000000000000;p=00000000000000000000000000000000"),"the word");
     hostcfg::Word back;
     Expect(ParseWord(text,back) && !std::strcmp(back.version,"0.8.0") && back.features==kFeatures && back.vanillaRecruit &&
            !back.npcFreeSquadCover && !back.commander,"parsed back");

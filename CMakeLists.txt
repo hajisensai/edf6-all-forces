@@ -208,6 +208,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/bullet_expand_cull.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/object_update_mt.cpp)
 # The game thread's synchronous file reads in the resource cache 0x84E80 (src/sync_load_probe.h, docs/sync-load-re.md).
 target_sources(EDF6VehicleCrew PRIVATE src/sync_load_probe.cpp)
+# The mission scripts' own preloads chained: a script-placed vehicle's weapon SGOs queued with it (src/script_preload.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/script_preload.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/coop_attr.cpp src/host_settings.cpp src/preload_set.cpp)
 # More than four players in an EDF5 / EDF4.1 script mission online: EDF6Coop's BvmPlayerTableHooks and every member's
 # word (src/edf5online_room.h; the creation and the table: src/edf5online.cpp).
@@ -2901,6 +2903,9 @@ set_tests_properties(perf_probe_native PROPERTIES SKIP_RETURN_CODE 77)
 # The sync load probe's call sites and the bytes around them in 0x84E80 (src/sync_load_probe.cpp, docs/sync-load-re.md).
 add_test(NAME sync_load_probe_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/sync_load_probe_native_audit.py" --dll "${EDF6_NATIVE_DLL}")
 set_tests_properties(sync_load_probe_native PROPERTIES SKIP_RETURN_CODE 77)
+# The mission scripts' preload sites the plugin chains for the placed vehicles' weapons (src/script_preload.cpp).
+add_test(NAME script_preload_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/script_preload_native_audit.py" --dll "${EDF6_NATIVE_DLL}")
+set_tests_properties(script_preload_native PROPERTIES SKIP_RETURN_CODE 77)
 # The performance panel's means (src/perf_hud.h, docs/perf-hud.md).
 add_executable(perf_hud_test EXCLUDE_FROM_ALL tests/perf_hud_test.cpp)
 target_include_directories(perf_hud_test PRIVATE src)

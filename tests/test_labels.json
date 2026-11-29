@@ -7414,6 +7414,15 @@
    ],
    "scripts": []
   },
+  "script_preload_native": {
+   "labels": [
+    "plugin-core",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/script_preload_native_audit.py"
+   ]
+  },
   "seat_aim_check": {
    "labels": [
     "plugin-core",

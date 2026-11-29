@@ -405,6 +405,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kBoarding,&Install<&InstallBoarding>},      // after the heli profile's board button check
     {IP::kFeatures,Id::kAirdrop,[](const LoadContext&) noexcept {Log("AIRDROP container step watched=%d",InstallAirdrop());}},   // the transport planes' container airdrops
     {IP::kFeatures,Id::kPlayerVehicles,[](const LoadContext&) noexcept {Log("PLAYERVEH loaded requested jets=%d",InstallPlayerVehicles());}},   // after the airdrop: its vehicle step swaps the path
+    {IP::kFeatures,Id::kVehicleWeapons,&Install<&InstallScriptPreload>},   // the scripts' Preload / LoadResource: a placed vehicle's weapons queued with it (script_preload.cpp)
     {IP::kFeatures,Id::kPlayerJet,&Install<&InstallPlayerJets>},   // its frame is the vehicles' own input; it needs only the 506 physics hook
     {IP::kFeatures,Id::kSazabi,&Install<&InstallSazabi>},          // the same: the 506 physics hook and the vehicles' own input
     {IP::kFeatures,Id::kDreadnought,&Install<&InstallDreadnought>},   // the same
