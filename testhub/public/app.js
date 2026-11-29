@@ -111,6 +111,7 @@ async function load() {
   if (res.status === 401) { location.href = '/login.html'; return; }
   state = await res.json();
   $('me').textContent = state.me.user + (state.me.role === 'dev' ? '（开发者）' : '');
+  $('devNav').classList.toggle('hide', state.me.role !== 'dev');
   renderBuilds(state.builds);
   renderCases(state.cases, state.reports);
   $('reportTable').innerHTML = reportTable(state.reports, state.me.role === 'dev');

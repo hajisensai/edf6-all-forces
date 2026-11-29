@@ -306,3 +306,77 @@ body.dragActive .olSteps { min-height: 40px; }
 .dsLinks { margin: 0; padding-left: 18px; }
 .olDesigns { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: baseline; margin: 6px 0 0; }
 .olDesigns a.tag { text-decoration: none; }
+
+/* 拍板台（/decisions）与反馈处理台（/dev），照 fushi 搬来 */
+.dtop { margin: 4px 0 8px; }
+.legend { margin: 0 0 10px; font-size: 14px; }
+.legend summary { cursor: pointer; color: var(--muted); }
+.legend ul { margin: 6px 0; padding-left: 20px; }
+.dtabs { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 12px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); z-index: 5; padding-top: 4px; }
+.dtabs a { padding: 6px 12px; border-radius: 7px 7px 0 0; color: var(--muted); text-decoration: none; border: 1px solid transparent; border-bottom: 0; margin-bottom: -1px; }
+.dtabs a.on { color: var(--ink); background: var(--panel); border-color: var(--line); font-weight: 600; }
+.dtabs .n { font-size: 12px; color: var(--muted); }
+#dlist { display: grid; gap: 12px; }
+.dcard { background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 9px; padding: 12px 14px; outline: none; transition: opacity .18s, transform .18s; }
+.dcard.cur { box-shadow: 0 0 0 2px var(--accent); }
+.dcard.leaving { opacity: 0; transform: translateX(24px); }
+.dcard.fresh { animation: dfresh 1.6s ease-out; }
+@keyframes dfresh { from { background: color-mix(in srgb, var(--accent) 18%, var(--panel)); } }
+.dcard.busy { opacity: .6; pointer-events: none; }
+.dcard.dragover { box-shadow: 0 0 0 3px var(--info); }
+.dcard.closed { opacity: .8; }
+.dcard.st-do, .dcard.st-choice { border-left-color: var(--ok); }
+.dcard.st-skip, .dcard.st-never { border-left-color: var(--bad); }
+.dcard.st-later { border-left-color: var(--muted); }
+.dcard.st-explain, .dcard.st-mockup { border-left-color: var(--warn); }
+.dcard.st-delegate { border-left-color: var(--info); }
+.dcard h3 { margin: 6px 0; font-size: 17px; }
+.dcard .body, .fbNote, .timeline .body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dhead { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
+.badge.rec-do { color: var(--ok); } .badge.rec-skip, .badge.rec-never { color: var(--bad); } .badge.rec-later { color: var(--muted); } .badge.rec-weigh { color: var(--info); }
+.badge.stage-todo { color: var(--accent); } .badge.stage-explain { color: var(--warn); } .badge.stage-exec { color: var(--ok); } .badge.stage-later, .badge.stage-closed { color: var(--muted); }
+.badge.re { background: var(--warn); color: #111; border-color: var(--warn); }
+.dorig { margin: 8px 0; border: 1px dashed var(--line); border-radius: 7px; padding: 6px 10px; font-size: 14px; }
+.dorig summary { cursor: pointer; color: var(--muted); }
+.dorig-links { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+.dfiles { margin: 8px 0; display: grid; gap: 6px; font-size: 14px; }
+.dfile img { display: block; max-width: 100%; max-height: 360px; margin-top: 4px; border: 1px solid var(--line); border-radius: 6px; }
+.dfile iframe { width: 100%; height: 420px; border: 1px solid var(--line); border-radius: 6px; margin-top: 4px; background: #fff; }
+.dfdel { margin-left: 8px; font-size: 12px; color: var(--bad); }
+.pc { display: grid; gap: 4px; margin: 8px 0; font-size: 14px; }
+.pc .up { color: var(--ok); }
+.dres { margin: 8px 0; padding: 6px 10px; border-radius: 7px; background: color-mix(in srgb, var(--ok) 10%, var(--panel)); }
+.dverdict { margin: 6px 0; font-size: 13px; }
+.msg { margin: 6px 0; padding: 6px 10px; border-radius: 7px; border: 1px solid var(--line); font-size: 14px; }
+.msg.claude { background: color-mix(in srgb, var(--info) 10%, var(--panel)); }
+.dform textarea { width: 100%; box-sizing: border-box; margin: 8px 0 6px; font: inherit; }
+.vrow { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.vsp { flex: 1; }
+.vb { border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 7px; padding: 4px 10px; font: inherit; font-size: 14px; cursor: pointer; }
+.vb kbd { margin-left: 6px; font-size: 11px; opacity: .7; }
+.vb:hover { border-color: var(--accent); }
+.vb.on { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.vb.v-do.on { background: var(--ok); border-color: var(--ok); }
+.vb.v-skip.on, .vb.v-never.on { background: var(--bad); border-color: var(--bad); }
+.vb.v-explain.on, .vb.v-mockup.on { background: var(--warn); border-color: var(--warn); color: #111; }
+.vb.v-note, .vb.v-clear { background: transparent; color: var(--muted); }
+.dupload { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+.dpick { cursor: pointer; color: var(--accent); text-decoration: underline; }
+.dpick input { display: none; }
+.fbList { list-style: none; padding: 0; margin: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.fbRow + .fbRow { border-top: 1px solid var(--line); }
+.fbRow a { display: flex; gap: 8px; align-items: baseline; padding: 7px 10px; color: var(--ink); text-decoration: none; min-width: 0; }
+.fbRow a:hover { background: var(--bg); }
+.fbId { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 3.5em; }
+.fbCase { font-weight: 600; white-space: nowrap; }
+.fbSnip { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.fbMeta { white-space: nowrap; font-size: 13px; }
+.fbNote { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+.timeline { list-style: none; padding: 0 0 0 14px; margin: 0 0 12px; border-left: 2px solid var(--line); display: grid; gap: 8px; }
+.tl { padding: 6px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 7px; }
+.tl-note { background: color-mix(in srgb, var(--warn) 10%, var(--panel)); }
+.tl-status { background: transparent; border-style: dashed; }
+.tlHead { font-size: 13px; }
+.fbForm { display: grid; gap: 6px; margin: 12px 0; }
+.fbForm textarea { width: 100%; box-sizing: border-box; font: inherit; }
+@media (max-width: 640px) { .fbRow a { flex-wrap: wrap; } .fbSnip { flex-basis: 100%; white-space: normal; } }

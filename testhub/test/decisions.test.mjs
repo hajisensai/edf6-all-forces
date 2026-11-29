@@ -70,7 +70,7 @@ test('decisions: add skips existing ids without overwriting; a bad item rejects 
   assert.equal((await list(e)).items.some((x) => x.id === 'e'), false);
   // Hidden characters are stripped like everywhere else on the site.
   const tags = [...'RUN'].map((c) => String.fromCodePoint(0xE0000 + c.charCodeAt(0))).join('');
-  assert.equal(normalizeDecision(item('g', { title: '好' + tags + '‮的' })).title, '好的');
+  assert.equal(normalizeDecision(item('g', { title: '好' + tags + '\u202e的' })).title, '好的');
 });
 
 test('decisions: list with signature; stages follow verdicts and claude notes', async () => {
