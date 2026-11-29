@@ -149,8 +149,12 @@ namespace crew {
 //      room pack hook state (host_settings_logic.h kStateRoomDig, in f=), and the host digs only while every other
 //      member's word has it and its g= is the host's. A build of 38 never sets the bit (its host would dig alone while a
 //      guest without the hooks digs nothing, its guests would hold every host of 39 closed).
+// 40 (2026-11-30): vehicle shields (vehicle_shield.cpp; pylib/vehicle_shields.py): the X-Morph advanced tank's and
+//      the Tortuga's hits spend a shield before the hull, counted on the vehicle's damage owner and sent to the other
+//      copies (object_net kind VSHD). A build of 39 lets every hit through to the hull on its own machine and shows no
+//      shield for the owner it hears nothing from.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=39;  // + the host's terrain gate (word f= kStateRoomDig)
+constexpr std::int64_t kAllForcesRoomProtocol=40;  // + vehicle shields
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

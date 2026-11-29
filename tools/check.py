@@ -66,6 +66,7 @@ GENERATED = [
     (['tools/gen_config.py', '--check'], None),
     (['tools/gen_stores.py'], ['src/stores.inc']),
     (['tools/gen_cockpit_fields.py', '--check'], None),
+    (['tools/gen_vehicle_shields.py', '--check'], None),
     (['tools/gen_spawn_catalog.py', '--check'], None),
     (['tools/gen_npc_tiers.py', '--check'], None),
     (['tools/gen_pvp_units.py', '--check'], None),

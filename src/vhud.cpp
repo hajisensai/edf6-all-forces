@@ -51,6 +51,7 @@
 #include "weapon_mount.h"
 #include "hud_cue.h"
 #include "drivegear.h"
+#include "vehicle_shield.h"
 #include <cmath>
 #include <cstring>
 
@@ -390,6 +391,7 @@ void StockHudFrame(unsigned char* v) noexcept {
     float eye[3];
     r.lookOk=CameraRay(eye,r.look);
     r.hp=At<float>(v,kHp);r.hpMax=At<float>(v,kHpMax);
+    if(!VehicleShieldOf(v,&r.shield,&r.shieldMax))r.shield=r.shieldMax=0.0f;
     Speed(v,r,ms);
     r.gear=r.seat==0 ? DriveGearOf(v) : kNoDriveGear;
     r.stab=StabState(v,r.seat);

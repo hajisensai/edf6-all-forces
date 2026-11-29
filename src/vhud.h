@@ -107,6 +107,7 @@ struct StockHudReadout {
     float speed;                 // m/s, level (its own position's change)
     int gear;                    // the driver's cruise gear (drivegear.h DriveGearOf: -1 R, 0 N, 1..4; kNoDriveGear none)
     float hp,hpMax;
+    float shield,shieldMax;      // a shielded vehicle's shield (vehicle_shield.cpp VehicleShieldOf), 0, 0 none
     float zoom;                  // the sight's magnification (sightzoom.cpp SightZoomNow: 1 none)
     int zero;                    // its range setting, m (sightzoom.cpp SightZoomRange: 0 the bore line)
     int stab;                    // the seat's gun stabilizer (stab.cpp StabState): 1 holding, 2 outrun by the hull, 0 none
