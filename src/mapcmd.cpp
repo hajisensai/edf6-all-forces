@@ -2032,8 +2032,10 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
     for(int i=0;i<4;++i)pingKey[i]=edge(static_cast<mapkeys::Key>(mapkeys::ping1+i));
     // Shift with any point order: after the points before it (mapcmd_logic.h Waypoints).
     const bool queue=k.shift;
-    // G turns the armed flown call's way in by 45 deg (Shift+G back), kept for its click (which disarms it).
-    if(k.entryTurn && !g.was.entryTurn && g.armedSupport>=0 && SupportCatalogFlown(g.armedSupport)) {
+    // G turns the armed flown call's way in by 45 deg (Shift+G back), kept for its click (which disarms it); a ground-fired
+    // barrage's the same (the user, 2026-11-30: 「地面轰炸也应该支持调整来袭方向」: its launchers and its rounds' way in).
+    if(k.entryTurn && !g.was.entryTurn && g.armedSupport>=0 &&
+       (SupportCatalogFlown(g.armedSupport) || SupportStrikeBarrage(SupportCatalogStrike(g.armedSupport))>=0)) {
         g.entryTurn=(g.entryTurn+(k.shift ? 7 : 1))%8;
         Note(g,hudtext::Tr(hudtext::Tx::cmdEntryTurn),g.entryTurn*45);
         Log("MAPCMD the armed call's way in turned %d deg from the player's toward its point",g.entryTurn*45);
@@ -2162,9 +2164,24 @@ bool MapCommandFrame(MapCmdInput& in,float* centre) noexcept {
     float heading[3]={in.look[0]-in.eye[0],0.0f,in.look[2]-in.eye[2]};
     const float headingLength=std::hypot(heading[0],heading[2]);
     if(headingLength>1e-4f){heading[0]/=headingLength;heading[2]/=headingLength;}
+    // G turns it (the armed one's) from there: the oriented ones' from the view, every other barrage's from the player
+    // toward the point (airstrike.cpp SupportStrikeHeading). The heading goes with the call and each peer plays the
+    // barrage along it (barrage.cpp Tell, BRGS).
+    float turnedHeading[3]{};
     const auto aimedHeading=[&](int catalog)->const float* {
         const int kind=SupportStrikeBarrage(SupportCatalogStrike(catalog));
-        return headingLength>1e-4f && barrage::HasOrientedFootprint(kind) ? heading : nullptr;
+        if(kind<0)return nullptr;
+        const bool oriented=headingLength>1e-4f && barrage::HasOrientedFootprint(kind);
+        const int turn=catalog==turnedEntry ? entryTurn : 0;
+        if(!turn)return oriented ? heading : nullptr;
+        float base[3]={heading[0],0.0f,heading[2]};
+        if(!oriented) {
+            if(!pointOk)return nullptr;
+            SupportStrikeHeading(point,base);
+        }
+        const float a=static_cast<float>(turn)*0.785398163f,c=std::cos(a),s=std::sin(a);
+        turnedHeading[0]=base[0]*c-base[2]*s;turnedHeading[1]=0.0f;turnedHeading[2]=base[0]*s+base[2]*c;
+        return turnedHeading;
     };
     // A flown call's way in (not a line's): from this player toward the point, turned by G (the armed one's); sent with
     // the request (sortie_plan.h RunSpec), so the host plans it the requester's way, not from its own player.

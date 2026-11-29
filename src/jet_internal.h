@@ -446,6 +446,7 @@ struct Motion {
     float obstTop,obstAt[3]; // the highest thing Ahead found on its track: its top, where its face was hit
     ULONGLONG obstUntil;     // ...kept till then (0: none), or till the jet is past it or off its track
     std::int8_t obstSide;    // ...too steep to climb: the side it turns off to (+1 / -1, picked once; 0 none)
+    bool obstHull;           // ...it is a body (an aircraft, a giant), not the map: never on a run's planned profile
     bool edgeBack;           // past its soft edge (its arrival box, arriving): flying back in first (airbound.h KeepIn),
                              // its targets out there let be
     signed char edgeTurn;    // ...turning back from it: the side it turns on (KeepIn: +1 left, -1 right, 0 none)
@@ -601,6 +602,12 @@ struct Sortie {
     float strafeLead=0.0f;
     strike::Leg leg=strike::Leg::in;
     spread::Place place{};   // its slot in its call's formation (flight_spread.h: its lane, its break)
+    // Its run planned once before it starts (flight_plan.h; jet_sortie.cpp PlanRun): level (bombs only) or a dive, the
+    // lowest it comes to over the mark (floorOver: its lane's ground and buildings, its bombs' blast, its pull-out), the
+    // level run's height (levelOver), its layer over its formation; locked: on its strafe / bomb leg, where neither its
+    // formation nor a building's aside turn moves it (planned clear) -- the ground's hard floor still holds.
+    bool planned=false,level=false,locked=false;
+    float floorOver=sortie::kStrafeFloor,levelOver=0.0f,layer=0.0f;
 };
 struct Jet {
     ObjRef ref;              // the vehicle: address and weak-this control block, on which a weak reference is

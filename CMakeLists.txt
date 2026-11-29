@@ -890,6 +890,10 @@ add_test(NAME support_entry COMMAND support_entry_test)
 add_executable(strike_path_test tests/strike_path_test.cpp)
 target_compile_options(strike_path_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME strike_path COMMAND strike_path_test)
+# A flight's plan before it comes in: lanes, layers, the dive's floor, level bombing, traffic (src/flight_plan.h).
+add_executable(flight_plan_test tests/flight_plan_test.cpp)
+target_compile_options(flight_plan_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME flight_plan COMMAND flight_plan_test)
 # The paratroop plane's passes along one straight line through its drop point (src/ferry_line.h; 2026-10-10).
 add_executable(ferry_line_test tests/ferry_line_test.cpp)
 target_compile_options(ferry_line_test PRIVATE /W4 /WX /utf-8 /permissive-)

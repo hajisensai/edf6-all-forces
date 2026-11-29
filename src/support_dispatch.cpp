@@ -1,5 +1,6 @@
 // Support requests select and verify an entry before any object exists. The host sends the resulting
 // matrices to peers. Real soldiers board stationary hulls, then the existing vehicle controllers enter.
+#include "flight_plan.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -685,7 +686,12 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         const auto crew=UseConfiguredLoadout() ? SupportSoldierResource(PlanCfg().aircraftCrew,false) : kSupportRangerResource;
         const float spacing=spec.heli>=0 ? 0.6f : 1.0f;
         for(int i=0;i<spec.count;++i) {
-            float at[3];support::AirFormationSlot(route,i,spacing,at);
+            // A run on a line (a jet's gun run): each made where its own lane starts, every other a layer up (flight_plan.h
+            // EntrySlot; the user, 2026-11-30: 「应该在入场前就决定怎么入场，并且分配高度速度」), so the formation flies
+            // its planned lanes straight in and none crosses or dodges another.
+            float at[3];
+            if(spec.heli<0 && plan.run.half>0.0f)flightplan::EntrySlot(route,i,spec.count,spread::kLaneGun,at);
+            else support::AirFormationSlot(route,i,spacing,at);
             const unsigned parent=plan.count+1;
             if(!AddUnit(plan,kAircraft+kSupportAirborneOffset+catalog,0,at,route.heading)){Refuse(catalog,"plan full",L"支援单位过多");return PlanResult::refused;}
             plan.units[plan.count-1].variant=hullVariant;   // its pylons (SupportVehicle_<key> of HullOf)

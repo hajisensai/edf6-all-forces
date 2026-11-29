@@ -96,7 +96,9 @@ constexpr float kSepHorizon=4.0f;     // s ahead the closest approach is looked 
 constexpr float kSepGain=2.5f;        // its push against the unit `want` at full urgency
 constexpr float kSepSlow=0.85f;       // the share of its speed it holds behind a mate it closes on at full urgency
 constexpr float kSepVertical=0.5f;    // the push's up / down share (a turn apart first: the ground is below)
-struct Mate { float pos[3],vel[3]; int wing; };
+// want: m its closest approach to this one is kept to (kSepWant within a flight; by the two's sizes for other traffic:
+// flight_plan.h TrafficWant); its floor kSepMin's share of it.
+struct Mate { float pos[3],vel[3]; int wing; float want=kSepWant; };
 
 // `want` (unit) turned off every mate's closest approach, `speedShare` (1: as it was) its speed's share. True when any
 // mate pushed it.
@@ -109,7 +111,7 @@ inline bool Separate(const float* pos,const float* vel,int wing,const Mate* mate
         const Mate& o=mates[m];
         const float r[3]={o.pos[0]-pos[0],o.pos[1]-pos[1],o.pos[2]-pos[2]};
         const float d=std::sqrt(r[0]*r[0]+r[1]*r[1]+r[2]*r[2]);
-        if(!(d<kSepLook))continue;
+        if(!(d<kSepLook+(o.want>kSepWant ? o.want-kSepWant : 0.0f)))continue;
         const float rv[3]={o.vel[0]-vel[0],o.vel[1]-vel[1],o.vel[2]-vel[2]};
         const float vv=rv[0]*rv[0]+rv[1]*rv[1]+rv[2]*rv[2];
         float t=vv>1e-3f ? -(r[0]*rv[0]+r[1]*rv[1]+r[2]*rv[2])/vv : 0.0f;
@@ -118,7 +120,8 @@ inline bool Separate(const float* pos,const float* vel,int wing,const Mate* mate
         float c[3]={r[0]+rv[0]*t,r[1]+rv[1]*t,r[2]+rv[2]*t};   // the mate from it at the closest approach
         float dc=std::sqrt(c[0]*c[0]+c[1]*c[1]+c[2]*c[2]);
         if(d<dc){c[0]=r[0];c[1]=r[1];c[2]=r[2];dc=d;}           // nearer now than then (opening): now's
-        if(!(dc<kSepWant))continue;
+        const float wantM=o.want>1.0f ? o.want : kSepWant,minM=wantM*(kSepMin/kSepWant);
+        if(!(dc<wantM))continue;
         // Away from it there; met dead on (no side to it), off to the side its wing takes (the lower wing left).
         float away[3]={-c[0],-c[1]*kSepVertical,-c[2]};
         float n=std::sqrt(away[0]*away[0]+away[1]*away[1]+away[2]*away[2]);
@@ -128,7 +131,7 @@ inline bool Separate(const float* pos,const float* vel,int wing,const Mate* mate
             away[0]=vz*side;away[1]=0.0f;away[2]=-vx*side;n=1.0f;
         }
         for(int i=0;i<3;++i)away[i]/=n;
-        const float closeness=(kSepWant-dc)/(kSepWant-kSepMin*0.5f);
+        const float closeness=(wantM-dc)/(wantM-minM*0.5f);
         const float soon=1.0f-0.5f*t/kSepHorizon;
         float urgency=(closeness>1.0f ? 1.0f+(closeness-1.0f)*2.0f : closeness)*soon;
         const float share=wing>o.wing ? 1.0f : 0.5f;   // the higher wing gives way most
