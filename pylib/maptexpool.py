@@ -122,10 +122,11 @@ def pool_filename(digest: str, ext: str) -> str:
 
 def unit_digest(kind: str, ext: str, members: list[tuple[str, int, tuple[int, int], bytes]]) -> str:
     """SHA-256 of a unit: its shape and extension (so no two units' pool names share an engine key), then each member's
-    folder, flag, entry words and stored bytes, the lod first."""
+    folder, flag and stored bytes, the lod first. Not the entry words (+0x10/+0x14): repacked archives carry a write
+    time there, so one texture's copies differ in them alone; each archive's own words are kept in its recipe."""
     h = hashlib.sha256(f'{kind}|{ext}'.encode())
-    for folder, flag, unk, stored in members:
-        h.update(f'|{folder}|{flag}|{unk[0]}|{unk[1]}|{len(stored)}|'.encode())
+    for folder, flag, _unk, stored in members:
+        h.update(f'|{folder}|{flag}|{len(stored)}|'.encode())
         h.update(stored)
     return h.hexdigest()
 

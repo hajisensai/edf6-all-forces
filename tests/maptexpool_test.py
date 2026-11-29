@@ -1,5 +1,5 @@
 """pylib/maptexpool.py without the game: a fake Mods/MAP of ledger-owned map archives.
-  - a texture two archives' models name, byte for byte the same, goes into MAP/_SHARED.RAB once: a `.lod.` + HD pair
+  - a texture two archives' models name, byte for byte the same (entry words aside), goes into MAP/_SHARED.RAB once: a `.lod.` + HD pair
     stays a pair (`_POOL_<H>.lod.dds` in TEXTURE, `_POOL_<H>.dds` in HD-TEXTURE), the archives lose their copies, their
     models name `_POOL_<H>.dds`, the members keep folder order (both folder orders the maps use);
   - not pooled: a texture only one archive has, one a container (MAC) names, one no model names, an archive without
@@ -39,16 +39,17 @@ STOCK = ['TEXTURE', 'HD-TEXTURE', 'MODEL']
 XM = ['TEXTURE', 'MODEL', 'HD-TEXTURE']
 
 
-def archive(folders: list[str], pairs: dict[str, bytes], singles: dict[str, bytes], models: dict[str, bytes]) -> bytes:
+def archive(folders: list[str], pairs: dict[str, bytes], singles: dict[str, bytes], models: dict[str, bytes],
+            unk: tuple[int, int] = (0, 0)) -> bytes:
     rab = Rab(0x200, list(folders), [])
     for name, data in models.items():
-        insert_member(rab, RabFile(name, folders.index('MODEL'), 0, data))
+        insert_member(rab, RabFile(name, folders.index('MODEL'), 0, data, unk))
     for name, data in pairs.items():
         if 'HD-TEXTURE' in folders:
-            insert_member(rab, RabFile(name, folders.index('HD-TEXTURE'), 1, data + b'-hd'))
-        insert_member(rab, RabFile(name.replace('.dds', '.lod.dds'), folders.index('TEXTURE'), 0, data + b'-lod'))
+            insert_member(rab, RabFile(name, folders.index('HD-TEXTURE'), 1, data + b'-hd', unk))
+        insert_member(rab, RabFile(name.replace('.dds', '.lod.dds'), folders.index('TEXTURE'), 0, data + b'-lod', unk))
     for name, data in singles.items():
-        insert_member(rab, RabFile(name, folders.index('TEXTURE'), 0, data))
+        insert_member(rab, RabFile(name, folders.index('TEXTURE'), 0, data, unk))
     assert folder_order_ok(rab)
     return rab_write(rab)
 
@@ -77,7 +78,8 @@ def originals() -> dict[str, bytes]:
         'A.RAB': archive(STOCK, {'shared.dds': SHARED, 'only_a.dds': b'a' * 300, 'tree.dds': TREE},
                          {'flat.dds': FLAT}, {'a.mdb': model('shared.dds', 'ONLY_A.DDS', 'flat.dds', 'tree.dds')}),
         'B.RAB': archive(XM, {'Shared.dds': SHARED, 'tree.dds': TREE}, {'flat.dds': FLAT},
-                         {'b.mdb': model('SHARED.DDS', 'flat.dds', 'tree.dds', cmpl=False), 'b2.mdb': model('shared.dds')}),
+                         {'b.mdb': model('SHARED.DDS', 'flat.dds', 'tree.dds', cmpl=False), 'b2.mdb': model('shared.dds')},
+                         unk=(877936289, 30419775)),   # a repacker's write time in the entry words: still the same
         'C_FINE.RAB': archive(['TEXTURE', 'HD-TEXTURE'], {'shared.dds': SHARED}, {}, {}),       # weather: no models
         'D.RAB': archive(STOCK, {'shared.dds': SHARED, 'd.dds': b'd' * 100}, {}, {'d.mdb': model('d.dds')}),
         # an empty filename binds the smallest key ('AAA.DDS' here): that one stays even though B and A share it
