@@ -102,16 +102,19 @@ constexpr float kStrafeLeadMost=1100.0f;                  // m: the rockets' rea
 constexpr float kStrafeCross=65.0f;                       // m beside its line a jet strafes it from
 constexpr float kStrafeAngle=0.35f;                       // rad off its line a jet strafes it at (20 deg)
 constexpr float kStrafeSettleS=2.0f;                      // s its nose is on the point before the window opens
-inline float StrafeLead(float half,float over,float least,float most) noexcept {
-    const float ratio=over/kStrafeFloor;
+// `floorOver`: the lowest the run comes to over the mark (kStrafeFloor; a planned run's own: flight_plan.h DiveFloor).
+inline float StrafeLead(float half,float over,float least,float most,float floorOver=kStrafeFloor) noexcept {
+    const float ratio=over/(floorOver>1.0f ? floorOver : kStrafeFloor);
     float lead=ratio>1.05f ? 2.0f*half/std::log(ratio) : most;
     if(lead>most)lead=most;
     if(lead<least)lead=least;
     return lead;
 }
-inline float StrafeHeight(float half,float lead) noexcept {
-    const float h=kStrafeFloor*std::exp(2.0f*half/(lead>1.0f ? lead : 1.0f));
-    return h<kStrafeLow ? kStrafeLow : h>kStrafeTop ? kStrafeTop : h;
+inline float StrafeHeight(float half,float lead,float floorOver=kStrafeFloor) noexcept {
+    const float f=floorOver>1.0f ? floorOver : kStrafeFloor;
+    const float h=f*std::exp(2.0f*half/(lead>1.0f ? lead : 1.0f));
+    const float low=kStrafeLow>f*1.25f ? kStrafeLow : f*1.25f,top=kStrafeTop>low ? kStrafeTop : low;
+    return h<low ? low : h>top ? top : h;
 }
 // m short of the mark (a marked run's centre) a jet must stand, straight on its line, to fly its gun run in without a
 // turn (the user, 2026-11-27: 「还是会进场先转圈」; support_entry.h AirRoute `runIn`). A marked strafe (jet_sortie.cpp

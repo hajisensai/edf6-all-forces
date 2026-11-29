@@ -4076,8 +4076,18 @@ float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,con
         const void* owner=nullptr;
         __try { owner=reinterpret_cast<BodyOwner>(image+kBodyObject)(body); }
         __except(EXCEPTION_EXECUTE_HANDLER) {}
+        // A vehicle, a teleport ship, or any other object whose body reaches kBigBody from its root where the ray met it (a
+        // giant: an Erginus, a frog, a mothership's hull; the user, 2026-11-30: 「飞机不会自动避让实体，他会直接撞上去」).
+        // The jet's ray runs at its own height, so a small enemy under it is never met; only what it would fly into is.
+        constexpr float kBigBody=12.0f;
+        const auto big=[&](const void* o) noexcept {
+            if(!Readable(o,kPosition+12))return false;
+            const float* root=reinterpret_cast<const float*>(static_cast<const unsigned char*>(o)+kPosition);
+            const float r[3]={at[0]-root[0],at[1]-root[1],at[2]-root[2]};
+            return std::isfinite(r[0]+r[1]+r[2]) && vec::Len(r)>=kBigBody;
+        };
         if(owner && owner!=aircraft && owner!=intentionalTarget && Readable(owner,8) &&
-           (At<const void*>(owner,0)==image+kTeleportShip || KnownVehicle(owner))) {
+           (At<const void*>(owner,0)==image+kTeleportShip || KnownVehicle(owner) || big(owner))) {
             std::memcpy(hit,at,12);
             return along;
         }

@@ -642,7 +642,7 @@ void Ahead(Jet& j,const float* pos,ULONGLONG ms) noexcept {
         if(mo.obstUntil && top<=mo.obstTop)continue;
         if(Cfg().debug && (!mo.obstUntil || top>mo.obstTop+10.0f))
             Log("JET v=%p obstacle ahead: top y=%.0f (%.0f over it), %.0f m out",j.Vehicle(),top,top-pos[1],HorizDist(pos,hit));
-        mo.obstTop=top;std::memcpy(mo.obstAt,hit,12);
+        mo.obstTop=top;std::memcpy(mo.obstAt,hit,12);mo.obstHull=movingHull;
         mo.obstUntil=ms+(movingHull ? 750u : static_cast<ULONGLONG>(span*1000.0f)+kObstKeepMs);
     }
     // Too steep to climb from here (now, or once it has come closer): its side picked, once.
@@ -791,13 +791,18 @@ void Guard(Jet& j,const float* pos,float clear,float* want,ULONGLONG ms) noexcep
     // A building (or a ridge) Ahead found on its track: a floor too (below), climbed from where it is now (`rise` over
     // `toObst`); too steep for that, it turns off kAsideAngle from the line to it on its picked side, before the walls
     // (they still turn it back in).
+    // On its planned strafe / bomb leg (Sortie::locked, jet_sortie.cpp PlanRun) the map's buildings and ridges on its lane
+    // are under its planned floor already: they neither turn it aside nor lift it off the line before its end (the user,
+    // 2026-11-30: 「投弹没完成就往天上避让了」). A body in the way (an aircraft, a giant: obstHull) still lifts it.
+    const bool locked=j.sortie.locked && !j.sortie.done;
+    const bool obstacle=j.m.obstUntil && (!locked || j.m.obstHull);
     float rise=0.0f,toObst=0.0f;
-    if(j.m.obstUntil) {
+    if(obstacle) {
         toObst=HorizDist(pos,j.m.obstAt);
         rise=j.m.obstTop+kMinAlt-pos[1];
         float to[3]={j.m.obstAt[0]-pos[0],0.0f,j.m.obstAt[2]-pos[2]};
         const float h=std::sqrt(want[0]*want[0]+want[2]*want[2]);
-        if(j.m.obstSide && Unclimbable(j,rise,toObst) && Normalize(to)) {
+        if(!locked && j.m.obstSide && Unclimbable(j,rise,toObst) && Normalize(to)) {
             float way[3];Turned(to,static_cast<float>(j.m.obstSide),way);
             const float flat=h>1e-4f ? h : 1.0f;
             want[0]=way[0]*flat;want[2]=way[2]*flat;
@@ -816,7 +821,7 @@ void Guard(Jet& j,const float* pos,float clear,float* want,ULONGLONG ms) noexcep
     const float seen=j.m.groundSeen ? j.m.groundY : -1e9f;
     const float lowest=there!=kNoGround ? probe[1]-there : seen;
     float floorY=here!=kNoGround && pos[1]-here>lowest ? pos[1]-here : lowest;
-    if(j.m.obstUntil && j.m.obstTop>floorY)floorY=j.m.obstTop;
+    if(obstacle && j.m.obstTop>floorY)floorY=j.m.obstTop;
     // Sinking: the lowest it gets is the bottom of a pull-out begun kPullReact from now (PredictPullOut: at the g its stores
     // leave it, against gravity, gaining speed), over the ground where that bottom is as well (rising terrain past the
     // look-ahead's point).
