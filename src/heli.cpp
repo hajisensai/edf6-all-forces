@@ -816,6 +816,25 @@ void RestoreMedicPermission(unsigned char* weapon) noexcept {
 
 bool medicOn=false;   // CheckHeliProfile: the hook's medic and retired-loadout work (the first person needs only the entry)
 
+// The local fire 0x690CC0: 0x698500 builds the muzzle entry's shot rows, the call at 0x690D3B to 0x694910 sends them
+// (full mode only, a test it makes itself: rockets, grenades, shotguns; the remote machine spawns from the received
+// rows, 0x692540), then 0x696FD0 spawns this machine's round from the same rows (fp-soldier-re.md §2.3). The first
+// person turns the rows before the send (ShotSendHook), so the remote round leaves as this one does, and the shot
+// entry right after takes that turn, not a second one (sentAim, one per thread: the send and the spawn are straight
+// code on the firing thread). The rows are put back after the stock shot as before.
+constexpr unsigned kShotSendCall=0x690D3B;
+constexpr unsigned kShotSend=0x694910;
+using ShotSendFn=void(__fastcall*)(unsigned char*,unsigned,unsigned,unsigned);
+ShotSendFn shotSendNext=nullptr;   // the stock send, set before the call is redirected
+struct SentAim { const unsigned char* weapon; unsigned muzzle; FpShotAim aim; };
+thread_local SentAim sentAim{};
+
+void __fastcall ShotSendHook(unsigned char* weapon,unsigned muzzle,unsigned shots,unsigned seed) {
+    sentAim=SentAim{weapon,muzzle,{}};
+    FirstPersonAimShot(weapon,muzzle,false,&sentAim.aim);
+    shotSendNext(weapon,muzzle,shots,seed);
+}
+
 void __fastcall MedicShotHook(unsigned char* weapon,unsigned muzzle,void* overrideParam,int* counter,bool replay) {
     // RideAi 0x6330C9 and later script setup 0x632DA0 clear +8B6 even on healing guns. Both the blast filter
     // and HP handler need its GDI bit 0x20. The common local/replay shot entry repairs it before parameter copying.
@@ -829,8 +848,11 @@ void __fastcall MedicShotHook(unsigned char* weapon,unsigned muzzle,void* overri
     __except(EXCEPTION_EXECUTE_HANDLER) {}
     // The first person's round leaves the real muzzle toward the crosshair's point (a local round of the weapon in hand
     // only; its shot rows put back after the stock shot read them).
+    // 0x690CC0's round was turned (or left native) by ShotSendHook before its send: that decision, taken once.
     FpShotAim aim{};
-    FirstPersonAimShot(weapon,muzzle,replay,&aim);
+    if(!replay && sentAim.weapon==weapon && sentAim.muzzle==muzzle)aim=sentAim.aim;
+    else FirstPersonAimShot(weapon,muzzle,replay,&aim);
+    sentAim=SentAim{};
     // A local player's round of a scoped weapon: its cone by the scope (scope_spread.h; +0xE14 / +0x378 for this round
     // only, put back after the stock shot read them).
     ScopeShot scope{};
@@ -4208,6 +4230,15 @@ bool FriendInLine(const float* from,const float* to,const void* self) noexcept {
 }
 
 bool InstallShotEntry() noexcept { return InstallMedicPermission(); }
+
+bool InstallShotSend() noexcept {
+    bool changed=false;
+    if(!InstallMedicPermission())return false;   // the shot entry takes the turn ShotSendHook made
+    shotSendNext=reinterpret_cast<ShotSendFn>(image+kShotSend);
+    const bool ok=RedirectCall(image+kShotSendCall,image+kShotSend,reinterpret_cast<void*>(&ShotSendHook),changed);
+    if(!ok && changed)Log("FP shot send call half patched");
+    return ok;
+}
 
 bool CheckHeliProfile() noexcept {
     __try {

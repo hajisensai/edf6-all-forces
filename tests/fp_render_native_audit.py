@@ -129,6 +129,16 @@ for cls,vt,slot,fn,at,target in (
     assert struct.unpack_from('<Q',binary,vt+8*slot)[0]-imagebase==fn,(cls,'fire slot')
     reaches(fn,at,target)
 reaches(0x690CC0,0x690D54,0x696FD0)
+# The local fire's send (heli.cpp ShotSendHook, docs/fp-soldier-re.md §2.5): 0x698500 builds the shot rows (0x690D1C),
+# 0x694910 sends them (0x690D3B, its only caller; the full-mode test is its own), then the shot entry spawns the round
+# (0x690D54) with nothing between but its argument setup, so the turn made at the send is the one the entry takes.
+reaches(0x690CC0,0x690D1C,0x698500)
+reaches(0x690CC0,0x690D3B,0x694910)
+sends=sorted(tva+m.start() for m in re.finditer(rb'[\xe8\xe9]',code)
+             if m.start()+5<=len(code) and tva+m.start()+5+struct.unpack_from('<i',code,m.start()+1)[0]==0x694910)
+assert sends==[0x690D3B],[hex(x) for x in sends]
+assert binary[0x690D40:0x690D54]==bytes.fromhex('4c8d8fd00b0000c6442420004d8bc68bd5488bcf'),"0x690D40..0x690D54: the entry's arguments only"
+assert re.search(r'\bkShotSendCall=0x690D3B\b',heli) and re.search(r'\bkShotSend=0x694910\b',heli)
 print('the shot entry: five callers, the fire classes reach it, the flash parameter block and its two +0x4C0 writers passed')
 # The flash factories (kFlashFactories): a class object's vtable is Factory@<class>, its slot 2 makes one with that
 # class's constructor; the constructors read MuzzleFlash_CustomParameter at the parameter block's +0x40 (= weapon+0x4C8,

@@ -38,6 +38,10 @@ bool CheckHeliProfile() noexcept;
 // The shot entry 0x696FD0's hook (every round of every weapon class tells FirstPersonShot after it), by its own prologue
 // check, not the heli profile: the first person installs it. The medic work in it waits for CheckHeliProfile.
 bool InstallShotEntry() noexcept;
+// The local fire's send of its shot rows (the call 0x690D3B to 0x694910) redirected, with the shot entry: the first
+// person turns a round's rows before they are sent (full-mode weapons), so the remote machines draw the turned round.
+// False: the call is not as read; the first person then turns no round (FirstPersonAimShot), on any machine.
+bool InstallShotSend() noexcept;
 bool InstallDoorGuns() noexcept;   // after CheckHeliProfile: the 410's door guns (their weapon-user hook)
 // Shared with jet.cpp: map ray (metres a->b to terrain/buildings, -1 with none; `hit` gets the point).
 float MapRay(const float* a,const float* b,float* hit) noexcept;
