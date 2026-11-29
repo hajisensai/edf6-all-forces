@@ -458,13 +458,13 @@ UNITS: dict[str, Unit] = {u.key: u for u in (
     # weapons on the same guns: anti-air rounds (main_weapon, both barrels) and ground rounds (core_weapon, the
     # barrels in turn). The 2S6's 30 mm belt as its round.
     _u('ground/medium_apc', 'wheeled', 'tunguska', 'ported', 'APC',
-       texts={'SC': ('X-Morph 运兵车', '请求一辆人类军队的运兵车（原作从后门放出步兵小队，未移植）：八轮，炮塔上的双联重机枪为主攻击，三发一组、两根枪管齐射（对空弹）；'
+       texts={'SC': ('X-Morph 运兵车', '请求一辆人类军队的运兵车（到达后与原作一样从后门放出一支 X-Morph 步兵小队，可在 M 地图指挥）：八轮，炮塔上的双联重机枪为主攻击，三发一组、两根枪管齐射（对空弹）；'
                                       '副武器为同一对枪管轮流射出的对地弹；装甲中等。'),
-              'CN': ('X-Morph 裝甲運兵車', '請求一輛人類軍隊的裝甲運兵車（原作從後門放出步兵小隊，未移植）：八輪，砲塔上的雙聯重機槍為主攻擊，三發一組、兩根槍管齊射（對空彈）；'
+              'CN': ('X-Morph 裝甲運兵車', '請求一輛人類軍隊的裝甲運兵車（到達後與原作一樣從後門放出一支 X-Morph 步兵小隊，可在 M 地圖指揮）：八輪，砲塔上的雙聯重機槍為主攻擊，三發一組、兩根槍管齊射（對空彈）；'
                                       '副武器為同一對槍管輪流射出的對地彈；裝甲中等。'),
-              'JA': ('X-Morph 装甲兵員輸送車', '人類軍の装甲兵員輸送車を要請する（原作では後部ドアから歩兵分隊を降ろす。未移植）。8 輪で、砲塔の連装重機関銃（3 発ずつ、2 門同時：対空弾）を'
+              'JA': ('X-Morph 装甲兵員輸送車', '人類軍の装甲兵員輸送車を要請する（到着すると原作どおり後部ドアから X-Morph 歩兵分隊を降ろす。M マップで指揮できる）。8 輪で、砲塔の連装重機関銃（3 発ずつ、2 門同時：対空弾）を'
                                          '主攻撃とする。副武器は同じ銃身から交互に撃つ対地弾。装甲は中程度。'),
-              'EN': ('X-Morph APC', "Requests the human army's APC (in the game it drops an infantry squad from its rear door: not ported): eight wheels, its turret's twin heavy machine gun on the "
+              'EN': ('X-Morph APC', "Requests the human army's APC (on arrival it lets an X-Morph infantry squad off at its rear door, as in the game; command them from the M map): eight wheels, its turret's twin heavy machine gun on the "
                                     'primary attack, bursts of three from both barrels (anti-air rounds); on the secondary '
                                     'the same barrels\' ground rounds, in turn; medium armour.')},
        gun=('Twin Heavy MG', '双联重机枪', '連装重機関銃', '雙聯重機槍'),

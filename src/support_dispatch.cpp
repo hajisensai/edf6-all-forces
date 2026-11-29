@@ -28,6 +28,7 @@
 #include "npc_arms.h"
 #include "support_spawn.h"
 #include "support_net.h"
+#include "apc_troops.h"
 #include "pvp.h"
 #include "mission_crew_support.h"
 #include "mission_participants.h"
@@ -1928,6 +1929,14 @@ bool SubmitSubmarineDrone(const ObjRef& parent,const float* from,const float* he
     if(!PvpRefreshSupportOwner(&plan) || !AddUnit(plan,kSupportSubDroneResource,0,from,heading))return false;
     plan.units[0].variant=key;
     return Validate(plan) && SubmitPreparedSupportPlan(plan)!=0;
+}
+bool DeployPreparedSquad(SupportPlan& plan) noexcept {
+    if(!OnlineHostOnly())return false;
+    if(!PvpRefreshSupportOwner(&plan)){Log("SUPPORT prepared squad catalog=%u: no owner team for it",plan.catalogId);return false;}
+    if(!Validate(plan)){Log("SUPPORT prepared squad catalog=%u (%u units) refused by validation",plan.catalogId,plan.count);return false;}
+    if(LocalAuthority())return SpawnDeployment(nextOffline++,plan,false,false);
+    if(!SubmitPreparedSupportPlan(plan)){Log("SUPPORT prepared squad catalog=%u: the room's transaction refused it",plan.catalogId);return false;}
+    return true;
 }
 bool SupportCallComposedAt(int index,const float* target,const SupportLoadout* load,wchar_t* note,std::size_t capacity,
                            const float* strikeHeading,const sortie::RunSpec& run) noexcept {

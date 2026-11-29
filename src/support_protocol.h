@@ -53,8 +53,12 @@ constexpr std::uint32_t kDetailPvpSupport=1u,kDetailDynamicDrones=2u,kDetailTran
 // registered submarine / gun / blast / doll carrier. This is a separate narrow
 // admission contract, never permission to submit an arbitrary prepared plan.
 constexpr std::uint32_t kPreparedDroneCatalog=16;
-enum class PreparedKind : std::uint8_t { missionCrew,dynamicDrone };
+enum class PreparedKind : std::uint8_t { missionCrew,dynamicDrone,troops };
 bool ValidPreparedDronePlan(const Plan&) noexcept;
+// A host-prepared foot squad (an X-Morph APC's troops, apc_troops.cpp): independent soldiers only, of an ordinary call
+// catalog, no requester or a canonical one. It goes through the map's channel like a request (queued while another is in
+// flight) but skips the planner: every peer validates and spawns it as it does that catalog's own squad.
+bool ValidPreparedTroopPlan(const Plan&) noexcept;
 constexpr std::uint32_t kBeginRequesterMetadata=0x52565050u;
 // Request statuses kept per requester (host) and for this machine's own requests (any machine): the map's call and the
 // sea rescue are separate requests, each told its own outcome even when the other came later. This machine never has
