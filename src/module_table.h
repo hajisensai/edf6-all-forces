@@ -405,6 +405,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kBoarding,&Install<&InstallBoarding>},      // after the heli profile's board button check
     {IP::kFeatures,Id::kAirdrop,[](const LoadContext&) noexcept {Log("AIRDROP container step watched=%d",InstallAirdrop());}},   // the transport planes' container airdrops
     {IP::kFeatures,Id::kPlayerVehicles,[](const LoadContext&) noexcept {Log("PLAYERVEH loaded requested jets=%d",InstallPlayerVehicles());}},   // after the airdrop: its vehicle step swaps the path
+    {IP::kFeatures,Id::kVehicleWeapons,&Install<&InstallScriptPreload>},   // the scripts' Preload / LoadResource: a placed vehicle's weapons queued with it (script_preload.cpp)
     {IP::kFeatures,Id::kPlayerJet,&Install<&InstallPlayerJets>},   // its frame is the vehicles' own input; it needs only the 506 physics hook
     {IP::kFeatures,Id::kSazabi,&Install<&InstallSazabi>},          // the same: the 506 physics hook and the vehicles' own input
     {IP::kFeatures,Id::kDreadnought,&Install<&InstallDreadnought>},   // the same
@@ -605,7 +606,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kTerrainShare,&Call<&ResetTerrainShare>},
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
     {RP::kMissionState,Id::kEdf5Online,&Call<&ResetEdf5Online>},   // the EDF5 creation loop's online arguments (edf5online.cpp)
-    {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // nothing of this mission's vehicle weapons queued yet (vehicle_weapons.h)
+    {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // the mission's log count only: the queued list is the scene group's (vehicle_weapons.h)
     {RP::kMissionState,Id::kUnderground,&Call<&frame::UnderReset>},   // the last mission's objects not watched (their addresses may be the new ones)
     {RP::kMissionState,Id::kWarn,&Call<&ResetWarn>},   // nothing lit, no missile counted from the last mission (warn.cpp)
 };

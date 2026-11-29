@@ -208,6 +208,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/bullet_expand_cull.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/object_update_mt.cpp)
 # The game thread's synchronous file reads in the resource cache 0x84E80 (src/sync_load_probe.h, docs/sync-load-re.md).
 target_sources(EDF6VehicleCrew PRIVATE src/sync_load_probe.cpp)
+# The mission scripts' own preloads chained: a script-placed vehicle's weapon SGOs queued with it (src/script_preload.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/script_preload.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/coop_attr.cpp src/host_settings.cpp src/preload_set.cpp)
 # More than four players in an EDF5 / EDF4.1 script mission online: EDF6Coop's BvmPlayerTableHooks and every member's
 # word (src/edf5online_room.h; the creation and the table: src/edf5online.cpp).
@@ -1083,6 +1085,11 @@ add_executable(vehicle_weapons_test tests/vehicle_weapons_test.cpp)
 target_include_directories(vehicle_weapons_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_options(vehicle_weapons_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME vehicle_weapons COMMAND vehicle_weapons_test)
+# The queued list lives as long as the scene's group 2: freed with it, queued again; a RETRY keeps it (src/vehicle_weapons.h).
+add_executable(vehicle_weapons_scene_test tests/vehicle_weapons_scene_test.cpp)
+target_include_directories(vehicle_weapons_scene_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(vehicle_weapons_scene_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME vehicle_weapons_scene COMMAND vehicle_weapons_scene_test)
 # The scoped weapons' spread rule (src/scope_spread_logic.h); its guard and native audit are with the Python tests below.
 add_executable(scope_spread_test tests/scope_spread_test.cpp)
 target_include_directories(scope_spread_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -1531,6 +1538,8 @@ add_test(NAME debug_spawn_ini COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DI
 set_tests_properties(debug_spawn_ini PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME debug_spawn_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/debug_spawn_resource_audit.py")
 set_tests_properties(debug_spawn_resources PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
+# The queued list cleared where group 2 is released, not at MissionStart (tests/vehicle_weapons_scene_guard.py).
+add_test(NAME vehicle_weapons_scene_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/vehicle_weapons_scene_guard.py")
 # The vehicles' weapon SGOs (tests/vehicle_weapons_test.cpp): the stock table covers every stock vehicle the plugin
 # preloads; it is Root.cpk's; the plugin's scan of every vehicle row's real SGO queues the hitch2 SYNC LOAD list (77: no game).
 add_test(NAME vehicle_weapons_covers COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/gen_vehicle_weapons.py" --covers)
@@ -1626,7 +1635,7 @@ add_dependencies(offline_checks transport_runtime_test edf41fortress_runtime_tes
 add_dependencies(offline_checks objref_test)
 add_dependencies(offline_checks worker_pool_test)
 add_dependencies(offline_checks keybind_test)
-add_dependencies(offline_checks vehicle_weapons_test)
+add_dependencies(offline_checks vehicle_weapons_test vehicle_weapons_scene_test)
 add_dependencies(offline_checks rip_sampler)   # built in CI so it keeps compiling; never run there
 add_test(NAME npc_backpack_native_check COMMAND npc_backpack_native_check)
 add_dependencies(offline_checks stab_native_readback_test)
@@ -2906,6 +2915,9 @@ set_tests_properties(perf_probe_native PROPERTIES SKIP_RETURN_CODE 77)
 # The sync load probe's call sites and the bytes around them in 0x84E80 (src/sync_load_probe.cpp, docs/sync-load-re.md).
 add_test(NAME sync_load_probe_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/sync_load_probe_native_audit.py" --dll "${EDF6_NATIVE_DLL}")
 set_tests_properties(sync_load_probe_native PROPERTIES SKIP_RETURN_CODE 77)
+# The mission scripts' preload sites the plugin chains for the placed vehicles' weapons (src/script_preload.cpp).
+add_test(NAME script_preload_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/script_preload_native_audit.py" --dll "${EDF6_NATIVE_DLL}")
+set_tests_properties(script_preload_native PROPERTIES SKIP_RETURN_CODE 77)
 # The performance panel's means (src/perf_hud.h, docs/perf-hud.md).
 add_executable(perf_hud_test EXCLUDE_FROM_ALL tests/perf_hud_test.cpp)
 target_include_directories(perf_hud_test PRIVATE src)

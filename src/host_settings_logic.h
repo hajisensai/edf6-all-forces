@@ -61,12 +61,13 @@ enum : std::uint32_t {
     kFeatCommander=512u,       // the commander mode (commander.cpp): the commander's NPC request (support catalog
                                // kCommanderCatalog), the players' NoTarget / NoHpLoss and the NPC-wipe failure
     kFeatScopeSpread=1024u,
-    kFeatPreloadSet=2048u,     // the room's preload set (word v4 n= / p=): every member preloads the host's p=
+    // 2048: retired (was kFeatPreloadSet, the room's preload set of word v4 n= / p=): every member runs one build
+    // (mod_room.h kAllForcesRoomProtocol), so the word's n= / p= are every member's; not reused for another feature
     kFeatHostRules=4096u,     // word v5: host support policy for the armory
 };
 inline constexpr std::uint32_t kFeatures=kFeatHostSettings|kFeatCreditReload41|kFeatBikeCarDrive|kFeatBikeGunner|
                                          kFeatOutfit41Colours|kFeatNoClimb41|kFeatBikeGrounded|kFeatBikeGunMount|
-                                         kFeatBikeRide|kFeatCommander|kFeatScopeSpread|kFeatPreloadSet|kFeatHostRules;
+                                         kFeatBikeRide|kFeatCommander|kFeatScopeSpread|kFeatHostRules;
 inline constexpr std::size_t kVersionMost=24;
 
 struct Word {

@@ -122,8 +122,11 @@ namespace crew {
 //  34 (2026-11-29): the preset share (preset_share_room.h): a member's 分享方案码 is its member attribute EDF6X_VCSHARE
 //      (preset_share.h RoomValue, the code EDF6P1-), read by every other member's 整备 for 收下房间分享的方案. An older
 //      build reads no such key: its player would never see a teammate's share.
+//  35 (2026-11-29): the host-settings word's feature bit 2048 (kFeatPreloadSet) retired (host_settings_logic.h): the
+//      room's preload set needs no bit of its own (this protocol keeps every member on one build). A build of 34 still
+//      publishes the bit and would name this build in its room notice as one without the room's preload set.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=34;  // the preset share (EDF6X_VCSHARE)
+constexpr std::int64_t kAllForcesRoomProtocol=35;  // feature bit 2048 retired (kFeatPreloadSet)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {
