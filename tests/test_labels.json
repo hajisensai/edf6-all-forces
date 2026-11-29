@@ -6997,28 +6997,6 @@
     "tests/room_pack_native_audit.py"
    ]
   },
-  "room_pack_runtime": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-support"
-   ],
-   "scripts": []
-  },
-  "room_pack_runtime_partial": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-support"
-   ],
-   "scripts": []
-  },
   "room_preview": {
    "labels": [
     "plugin-air",
