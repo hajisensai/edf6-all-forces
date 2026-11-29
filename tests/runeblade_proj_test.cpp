@@ -112,6 +112,10 @@ void Looks() {
     Check(pj::RingMark(at,3).env.life>=static_cast<float>(rb::kRingFrames)/60.0f,"a ring mark lasts to its burst");
     const auto t1=pj::TwinArc(at,0.0f,1,0),t2=pj::TwinArc(at,0.0f,1,1);
     Check(t1.sweep*t2.sweep<0.0f,"the twin blades cross");
+    // their rune circles' lines: the ether one (src/runeblade_fx_logic.h kRuneLine; were 0.03-0.06, the pattern lost)
+    for(const auto& d:{pj::ArrayRune(at,0.0f,0),pj::RingDisc(at),pj::RingMark(at,0),pj::BoltMark(at,0),pj::RingForm(at,0.0f)})
+        Check(Near(d.lineWidth,crew::runeblade::fx::kRuneLine) &&
+              d.lineWidth<=crew::gpufx::shapes::kRuneLineMost,"an R3 rune circle: the ether line");
 }
 
 void Codec() {

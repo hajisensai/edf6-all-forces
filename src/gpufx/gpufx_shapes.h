@@ -144,11 +144,18 @@ struct Envelope {
 };
 
 // ---- the descriptions (world metres, seconds, radians; colours linear 0..1, times `intensity`) ----
+// A rune disc's widest line (half width, fraction of its radius). The pattern (gpufx_gpu.cpp ShapeRune) is drawn in
+// fractions of the radius too: the two outer rings 0.065 apart (the outer one 1.6 x as wide), the 72 ticks ~0.08 apart,
+// the glyphs on a ~0.057 x 0.07 grid. Past ~0.012 its lines run into each other and the disc reads as one bright ring
+// (2026-11-30, the ether circles at 0.02-0.06: 「法阵特效的描边是不是太宽了，有点看不清……特别是这个法阵小」). A line
+// is a fraction of the radius, so a small disc's lines are as fine to it as a large one's; far off the shader keeps
+// them at least half a pixel (ShapeRune's `w`). tests/rune_line_guard.py holds every disc in src/ to it.
+inline constexpr float kRuneLineMost=0.012f;
 struct RuneDisc {
     float center[3]{};
     float normal[3]{0.0f,1.0f,0.0f};
     float radius=5.0f;
-    float lineWidth=0.008f;        // line half width, fraction of the radius
+    float lineWidth=0.008f;        // line half width, fraction of the radius (at most kRuneLineMost)
     float color[3]{0.35f,0.7f,1.0f};
     float core[3]{1.0f,1.0f,1.0f};
     float intensity=4.0f;

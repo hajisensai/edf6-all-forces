@@ -3553,6 +3553,8 @@ add_executable(runeblade_fx_test tests/runeblade_fx_test.cpp)
 target_include_directories(runeblade_fx_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_options(runeblade_fx_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME runeblade_fx COMMAND runeblade_fx_test)
+# Every rune disc's line in src/ within gpufx_shapes.h kRuneLineMost (the pattern still reads on a small circle).
+add_test(NAME rune_line_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/rune_line_guard.py")
 # The RuneBlade's plugin-flown projectiles (src/runeblade_proj*.h): R3's homing bolts, M3's ring's looks and cuts, ZWRM v3 seek.
 target_sources(EDF6VehicleCrew PRIVATE src/runeblade_proj.cpp)
 add_executable(runeblade_proj_test tests/runeblade_proj_test.cpp)

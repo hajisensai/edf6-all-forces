@@ -96,7 +96,7 @@ inline constexpr float kArrayLife=30.0f;   // s an array stays raised at most (r
 // Array `i` (0..6) at `at`, upright and facing the view: a rune disc, every other one turning the other way.
 inline sh::RuneDisc ArrayRune(V3 at,float yaw,int i) noexcept {
     sh::RuneDisc d=fx::Rune(at,Flat(yaw),0.55f,kArrayLife);
-    d.revealTime=0.2f;d.spin=(i&1) ? -2.2f : 2.2f;d.lineWidth=0.035f;d.intensity=5.5f;
+    d.revealTime=0.2f;d.spin=(i&1) ? -2.2f : 2.2f;d.intensity=5.5f;
     d.seed=0x53455054u+static_cast<std::uint32_t>(i);
     d.env={kArrayLife,0.08f,0.25f};
     return d;
@@ -121,7 +121,7 @@ inline sh::Ribbon BoltTrail() noexcept {
 inline constexpr float kRingLife=static_cast<float>(kRingFrames)/60.0f+0.4f;
 inline sh::RuneDisc RingDisc(V3 at) noexcept {
     sh::RuneDisc d=fx::Rune(at,{0.0f,1.0f,0.0f},1.1f,kRingLife);
-    d.revealTime=0.05f;d.spin=16.0f;d.lineWidth=0.06f;d.intensity=7.0f;d.seed=0x52494E47u;
+    d.revealTime=0.05f;d.spin=16.0f;d.intensity=7.0f;d.seed=0x52494E47u;
     d.env={kRingLife,0.03f,0.15f};
     return d;
 }
@@ -140,7 +140,7 @@ inline sh::Ribbon RingTrail() noexcept {
 inline constexpr float kRingMarkLife=static_cast<float>(kRingFrames+kMarksMost*kMarkStagger)/60.0f+0.3f;
 inline sh::RuneDisc RingMark(V3 at,int order) noexcept {
     sh::RuneDisc d=fx::Rune(at,{0.0f,1.0f,0.0f},0.8f,kRingMarkLife);
-    d.revealTime=0.12f;d.spin=-3.0f;d.lineWidth=0.03f;d.intensity=5.0f;
+    d.revealTime=0.12f;d.spin=-3.0f;d.intensity=5.0f;
     d.seed=0x53544152u+static_cast<std::uint32_t>(order);
     d.env={kRingMarkLife,0.03f,0.2f};
     return d;
@@ -149,7 +149,7 @@ inline sh::RuneDisc RingMark(V3 at,int order) noexcept {
 inline constexpr float kBoltMarkLife=static_cast<float>(kBoltMarkDelay)/60.0f+0.3f;
 inline sh::RuneDisc BoltMark(V3 at,int index) noexcept {
     sh::RuneDisc d=fx::Rune(at,{0.0f,1.0f,0.0f},0.7f,kBoltMarkLife);
-    d.revealTime=0.08f;d.spin=4.0f;d.lineWidth=0.035f;d.intensity=5.5f;
+    d.revealTime=0.08f;d.spin=4.0f;d.intensity=5.5f;
     d.seed=0x53455054u+static_cast<std::uint32_t>(index);
     d.env={kBoltMarkLife,0.02f,0.15f};
     return d;

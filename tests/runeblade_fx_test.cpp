@@ -116,8 +116,23 @@ void Steps() {
 }
 }  // namespace
 
+// Every ether rune circle's lines one fraction of its radius, fine enough for the pattern to read (gpufx_shapes.h
+// kRuneLineMost; 2026-11-30 「法阵特效的描边是不是太宽了……特别是这个法阵小」): the small ones no wider than the large.
+void Lines() {
+    Check(fx::kRuneLine>0.0f && fx::kRuneLine<=sh::kRuneLineMost,"the ether line within the pattern's widest");
+    const rb::V3 o{0.0f,0.0f,0.0f},z{0.0f,0.0f,1.0f};
+    const sh::RuneDisc small[]={fx::HitRune(HitOf(rb::Effect::slash,1.0f)),fx::HitRune(HitOf(rb::Effect::smash,4.0f)),
+                                fx::HitRune(HitOf(rb::Effect::burst,3.0f)),fx::ChargeRing(o,z,0,3),fx::StanceDial(o),
+                                fx::MarkDial(o,0),fx::MuzzleRune(o,z),fx::ImpactRune(o,z),
+                                fx::StepRune(rb::Cue::takeoff,o,z),fx::StepRune(rb::Cue::step,o,z)};
+    for(const sh::RuneDisc& d:small)
+        Check(Near(d.lineWidth,fx::kRuneLine) && d.radius<8.0f,"a small ether circle: the ether line (as fine as a large one's)");
+    const sh::RuneDisc big=fx::SmashRune(o,6.0f);
+    Check(big.lineWidth>0.0f && big.lineWidth<=fx::kRuneLine,"M4's landing circle: no wider");
+}
+
 int main() {
-    Hits();Slashes();Lance();Smash();Iaido();Shots();Steps();
+    Hits();Slashes();Lance();Smash();Iaido();Shots();Steps();Lines();
     std::printf("runeblade_fx: %d checks, %d failed\n",checks,failed);
     return failed ? 1 : 0;
 }

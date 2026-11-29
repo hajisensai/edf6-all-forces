@@ -7455,6 +7455,12 @@
    ],
    "scripts": []
   },
+  "rune_line_guard": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "runeblade": {
    "labels": [
     "plugin-core",
