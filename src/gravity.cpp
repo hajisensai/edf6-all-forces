@@ -714,13 +714,10 @@ int Radial(const float* centre,float radius,float speed,const unsigned char* by,
         if(!TargetOf(s.found[i],kNoBody,&t) || !(::gravmath::HoldCap(t.kg)>0.0f))continue;
         float at[3];
         if(!Position(t,at))continue;
-        float d[3]={at[0]-centre[0],at[1]-centre[1],at[2]-centre[2]};
-        const float len=::gravmath::Len(d);
-        const float falloff=1.0f-::gravmath::Clamp(len/radius,0.0f,1.0f);
-        if(len<1e-3f){d[0]=0.0f;d[1]=1.0f;d[2]=0.0f;}
-        else for(float& c:d)c/=len;
-        const float dv[3]={d[0]*speed*falloff,d[1]*speed*falloff,d[2]*speed*falloff};
-        if(AddVelocity(t,dv)){if(track)Track(t,by,false,scale);++moved;}
+        const float rel[3]={at[0]-centre[0],at[1]-centre[1],at[2]-centre[2]};
+        float vel[3],next[3];
+        if(!Velocity(t,vel) || !::gravmath::RadialVelocity(rel,vel,radius,speed,t.kg,next))continue;
+        if(SetVelocity(t,next)){if(track)Track(t,by,false,scale);++moved;}
     }
     return moved;
 }

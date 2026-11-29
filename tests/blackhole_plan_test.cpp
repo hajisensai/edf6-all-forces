@@ -152,10 +152,66 @@ void TickChecks() {
     Check(EndSeek(200,300)==kBurstAt+1 && EndSeek(kBurstAt,kBurstAt)==-1 && EndSeek(50,kAfterEnd)==-1,
           "an end winds a show down past its burst (none past it already, none of a show that ran out)");
 }
+
+// The pull played out (gravity.cpp Radial each pulse, the physics between: straight on, the world's gravity): a thing is
+// drawn in steadily and settles at the core, never flung out of the reach before the burst, whatever it starts with.
+struct Run { float most=0.0f,end=0.0f,start=0.0f; bool rose=false; };
+Run Pulled(const float* from,const float* vel0,float kg,int first) {
+    float p[3]={from[0],from[1],from[2]},v[3]={vel0[0],vel0[1],vel0[2]};
+    Run r;r.start=gravmath::Len(p);
+    float last=r.start;
+    for(int f=first;f<kPullEnd;++f) {
+        if(PulseAt(f)) {
+            float next[3];
+            if(!gravmath::RadialVelocity(p,v,kReach,PullSpeed(f),kg,next))return r;
+            for(int k=0;k<3;++k)v[k]=next[k];
+            // Between two pulses: each pulse no farther out than the last (a gravity sag at the centre aside).
+            const float d=gravmath::Len(p);
+            if(f>first && d>last+0.25f)r.rose=true;
+            last=d;
+        }
+        for(int k=0;k<3;++k)p[k]+=v[k]/kFps;
+        v[1]-=gravmath::kWorldGravity/kFps;
+        const float d=gravmath::Len(p);
+        if(d>r.most)r.most=d;
+    }
+    r.end=gravmath::Len(p);
+    return r;
+}
+
+constexpr float kKgs[]={100.0f,2000.0f,40000.0f};
+void PullChecks() {
+    const float none[3]={0.0f,0.0f,0.0f};
+    bool held=true,never=true,settled=true;
+    for(float x=10.0f;x<kReach;x+=12.0f)for(float y=-16.0f;y<=16.0f;y+=16.0f)for(const float kg:kKgs) {
+        const float at[3]={x,y,0.3f*x};
+        if(gravmath::Len(at)>=kReach)continue;
+        const Run r=Pulled(at,none,kg,kOpenEnd-30);
+        held=held && r.most<=r.start+0.5f;
+        never=never && !r.rose;
+        settled=settled && r.end<3.0f;
+    }
+    Check(held,"a pulled thing never goes farther out than it started");
+    Check(never,"each pulse finds it nearer the core than the last");
+    Check(settled,"by the collapse it has settled at the core (within 3 m), light or heavy");
+    // Knocked about in the core (a crush's blast) or running across: the next pulse takes it back, it settles all the same.
+    const float at[3]={6.0f,0.0f,2.0f};
+    const float out[3]={30.0f,25.0f,10.0f},across[3]={0.0f,0.0f,40.0f};
+    const Run a=Pulled(at,out,500.0f,kOpenEnd+120),b=Pulled(at,across,500.0f,kOpenEnd+120);
+    Check(a.most<kCore && a.end<3.0f,"a blast's knock in the core taken back by the next pulse, never out of the core");
+    Check(b.most<kCore && b.end<3.0f,"a sideways run swirls in, never out of the core");
+    float v[3];
+    const float far[3]={0.0f,0.0f,40.0f},still[3]={0.0f,0.0f,0.0f};
+    Check(!gravmath::RadialVelocity(far,still,kReach,kPullMost,gravmath::kMostLiftKg*2.0f,v) && v[0]==0.0f,
+          "nothing too heavy to lift is pulled");
+    Check(gravmath::RadialVelocity(far,still,kReach,kFlingSpeed,500.0f,v) && v[2]>0.0f && std::fabs(v[2]-kFlingSpeed*(1.0f-40.0f/kReach))<1e-3f,
+          "the fling still adds its speed outward, less with the distance");
+}
 }  // namespace
 
 int main() {
     TimelineChecks();
+    PullChecks();
     SeedChecks();
     WireChecks();
     ShowChecks();
