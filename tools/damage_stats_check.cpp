@@ -281,6 +281,21 @@ void Layout() {
 }
 }  // namespace
 
+// The game's friendly-fire test (GameFriendlyFire, 0x547DB7..0x547DE4): the stock relation table (0x5E03C0: diagonal 1,
+// 0<->1 2, 0<->2 1, 1<->2 2, 1<->4 2, the rest 0), team -1 on either side no test at all.
+void GameFriend() {
+    std::int32_t rel[7][7]{};
+    for(int i=0;i<7;++i)rel[i][i]=1;
+    rel[0][1]=rel[1][0]=2;rel[0][2]=rel[2][0]=1;rel[1][2]=rel[2][1]=2;rel[1][4]=rel[4][1]=2;
+    using dmgstat::GameFriendlyFire;
+    Check(GameFriendlyFire(0,2,rel[0],7),"the player's weapon on an allied NPC (team 2): friendly fire, the difficulty's factor");
+    Check(GameFriendlyFire(0,0,rel[0],7),"on the player's own team (another player, self): friendly fire");
+    Check(!GameFriendlyFire(0,1,rel[0],7),"on an enemy: not friendly fire");
+    Check(!GameFriendlyFire(0,3,rel[0],7) && !GameFriendlyFire(0,5,rel[0],7),"on a neutral team (relation 0): not friendly fire");
+    Check(!GameFriendlyFire(-1,2,rel[0],7) && !GameFriendlyFire(0,-1,rel[0],7),"no team on either side: no test, full damage");
+    Check(!GameFriendlyFire(0,7,rel[0],7) && !GameFriendlyFire(0,2,nullptr,7),"a team past the table, an unread row: not friendly");
+}
+
 int main() {
     Sums();
     FriendlyFire();
@@ -292,6 +307,7 @@ int main() {
     Ranking();
     Clicks();
     Numbers();
+    GameFriend();
     Layout();
     std::printf("damage_stats_check: %d cases, %d failures\n",cases,failures);
     return failures ? 1 : 0;
