@@ -60,7 +60,8 @@ constexpr float kSunk=0.15f;           // m under the floor that is in it (feet 
 constexpr float kLift=0.05f;           // m over the floor they are put
 // m: the most a soldier is lifted. Under the terrain the underlay holds them at its surface, a few cm under the ground
 // (more where the ground's relief is finer than the field's samples: tools/make_map_underlay.py --check prints the gaps,
-// p95 well under a metre); deeper is not "in the ground" (a tunnel, a lower floor, another floor over them).
+// p95 under a metre on open maps, a few metres on the cave maps' steep walls, tens of metres at the foot of a cliff);
+// deeper is left alone and reported: it may be a tunnel, a lower floor, another floor over them.
 constexpr float kMostLift=3.0f;
 constexpr float kProbeDown=4000.0f;    // m the ray from the feet looks down
 static_assert(kMostLift>kSunk,"a soldier sunk past kSunk can be lifted");
