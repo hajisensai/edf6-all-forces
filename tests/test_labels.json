@@ -6972,15 +6972,20 @@
    "labels": [
     "plugin-core",
     "plugin-native",
-    "plugin-net"
+    "plugin-net",
+    "test-data"
    ],
    "scripts": []
   },
   "room_pack_native": {
    "labels": [
+    "plugin-net",
+    "pylib-model",
     "test-data"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/room_pack_native_audit.py"
+   ]
   },
   "room_preview": {
    "labels": [
