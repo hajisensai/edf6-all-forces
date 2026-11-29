@@ -8677,6 +8677,13 @@
    ],
    "scripts": []
   },
+  "terrain_destruct_net": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "terrain_shader_native": {
    "labels": [
     "cockpit",

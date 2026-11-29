@@ -1,0 +1,294 @@
+// Offline room of src/terrain_destruct_net.h: a host and its guests in one process, their messages through queues (the
+// game's plugin_net is a peer index and a payload; nothing else of it matters here). Each machine's pieces dig with the
+// real terraindig::Dig on a flat ground, so a guest that applies the host's events in the host's order ends with the
+// host's grid bit for bit. Covered: the host's broadcast (and a guest's own order out of any arrival order), a joining
+// guest's catch-up (events or grid, whichever is fewer bytes; before its map loads or its piece is placed), the hash
+// round's repair of a guest that differs, a new mission's run, the roles (a guest never takes a guest's message, the
+// host answers a piece's request once a round) and the wire's refusals.
+#include "terrain_destruct_net.h"
+
+#include <cstdio>
+#include <deque>
+#include <iterator>
+#include <map>
+#include <vector>
+
+using namespace terraindig;
+using namespace terraindig::net;
+
+static int g_fail=0;
+#define CHECK(c) do{ if(!(c)){ std::printf("FAIL %s:%d %s\n",__FILE__,__LINE__,#c); ++g_fail; } }while(0)
+
+namespace {
+constexpr std::uint64_t kData=0x1234ABCD5678EF01ull;
+const Grid kGrid{0.0f,0.0f,1.0f,1.0f,96,96};
+
+struct Wire { std::uint32_t from,to; Bytes bytes; };
+std::deque<Wire> wires;
+
+struct Spot { bool placed=true; Depths depths; Applied applied; };
+
+class Machine final : public Env {
+public:
+    Machine(std::uint32_t id,bool host) : id_(id),host_(host),node_(*this) {}
+    std::uint32_t id_;
+    bool host_;
+    std::uint32_t hostPeer=1;
+    std::vector<std::uint32_t> peers;   // who a broadcast reaches
+    std::uint64_t data=kData;
+    std::map<std::uint32_t,Spot> pieces;
+    Node node_;
+
+    bool Host() const override { return host_; }
+    std::uint32_t HostPeer() const override { return host_ ? 0u : hostPeer; }
+    bool Online() const override { return true; }
+    std::uint64_t Data() const override { return data; }
+    bool Send(std::uint32_t peer,const Bytes& b) override { wires.push_back({id_,peer,b});return true; }
+    void Broadcast(const Bytes& b) override { for(std::uint32_t p:peers)wires.push_back({id_,p,b}); }
+    bool SendHost(const Bytes& b) override { wires.push_back({id_,hostPeer,b});return true; }
+    bool Digest(std::uint32_t instance,Applied& a,std::uint64_t& hash) override {
+        const auto it=pieces.find(instance);
+        if(it==pieces.end() || !it->second.placed)return false;
+        a=it->second.applied;hash=DepthsHash(it->second.depths);
+        return true;
+    }
+    bool Snapshot(std::uint32_t instance,Applied& a,Depths& out) override {
+        const auto it=pieces.find(instance);
+        if(it==pieces.end() || !it->second.placed)return false;
+        a=it->second.applied;out=it->second.depths;
+        return true;
+    }
+    // The game's Apply: the real crater math on a flat ground (the event's centre in the piece's model space here).
+    static bool Dig1(Spot& p,const Event& e) {
+        const Blast b{{e.centre[0],e.centre[1],e.centre[2]},e.radius,e.damage};
+        const Changed c=terraindig::Dig(p.depths,kGrid,b,e.depth,[](float,float,float* y){*y=0.0f;return true;},
+                                        [](float,float){return false;});
+        return c.points>0;
+    }
+    // The host's blast on one piece: numbered, applied, sent.
+    bool Boom(std::uint32_t instance,float x,float z,float radius,float depth) {
+        Spot& p=pieces[instance];
+        const Event e{node_.NextSeq(instance),instance,{x,0.0f,z},radius,1000.0f,depth};
+        if(!Dig1(p,e))return false;
+        node_.Dug(e,p.applied);
+        return true;
+    }
+    // The tick: every placed piece brought to the ledger.
+    void Tick() {
+        for(auto& e:pieces) {
+            Spot& p=e.second;
+            if(!p.placed)continue;
+            node_.Bring(e.first,p.applied,[&p](const Depths& d){ p.depths=d; },[&p](const Event& x){ Dig1(p,x); });
+        }
+    }
+    std::uint64_t Hash(std::uint32_t instance) { return DepthsHash(pieces[instance].depths); }
+};
+
+std::vector<Machine*> room;
+Machine* ById(std::uint32_t id) { for(Machine* m:room)if(m->id_==id)return m; return nullptr; }
+// Every queued message delivered (and whatever they make sent), each machine ticked between.
+std::size_t Pump(std::size_t most=100000) {
+    std::size_t n=0;
+    while(!wires.empty() && n<most) {
+        Wire w=wires.front();wires.pop_front();
+        if(Machine* m=ById(w.to))m->node_.Receive(w.from,w.bytes.data(),w.bytes.size());
+        ++n;
+    }
+    for(Machine* m:room)m->Tick();
+    return n;
+}
+void Setup(std::vector<Machine*> machines) {
+    room=machines;wires.clear();
+    for(Machine* m:room) {
+        m->peers.clear();
+        for(std::uint32_t i=0;i<3;++i)m->pieces[i];   // the map's pieces, placed
+        for(Machine* o:room)if(o!=m && (m->host_ || o->host_))m->peers.push_back(o->id_);
+        m->node_.Mission(m->host_ ? 0x5151u : 0x9999u);
+    }
+}
+}  // namespace
+
+static void TestWire() {
+    const RunKey k{kData,7};
+    const Event e{3,2,{1,2,3},4,500,0.25f};
+    Message m;
+    Bytes b=EncodeEvent(k,e);
+    CHECK(b.size()==kEventMessage && Decode(b.data(),b.size(),m) && m.kind==Kind::event && m.key==k && m.event.seq==3 &&
+          m.event.instance==2 && m.event.depth==0.25f);
+    CHECK(!Decode(b.data(),b.size()-1,m));
+    {Bytes c=b;c[4]=1;CHECK(!Decode(c.data(),c.size(),m));}            // TDIG v1
+    {Bytes c=b;std::memset(c.data()+16,0,4);CHECK(!Decode(c.data(),c.size(),m));}   // no run
+    {Bytes c=b;c[20]=9;CHECK(!Decode(c.data(),c.size(),m));}           // no such kind
+    // hashes: split at kHashRows
+    std::vector<HashRow> rows;
+    for(std::uint32_t i=0;i<kHashRows+5;++i)rows.push_back({i,i+1,0xABCDull*i});
+    const std::vector<Bytes> hs=EncodeHashes(k,rows);
+    CHECK(hs.size()==2);
+    CHECK(Decode(hs[1].data(),hs[1].size(),m) && m.kind==Kind::hashes && m.hashes.size()==5 && m.hashes[4].instance==kHashRows+4);
+    for(const Bytes& x:hs)CHECK(x.size()<=kMaxPayload);
+    // a snapshot: parts, a bad depth refused, an empty grid one part
+    Depths d;
+    for(std::uint32_t i=0;i<300;++i)d[Key(static_cast<std::int32_t>(i%50),static_cast<std::int32_t>(i/50))]=0.01f*static_cast<float>(i%90+1);
+    const std::vector<Bytes> parts=EncodeSnapshot(k,4,9,d);
+    CHECK(parts.size()==(300+kSnapshotRows-1)/kSnapshotRows);
+    CHECK(Decode(parts[0].data(),parts[0].size(),m) && m.kind==Kind::snapshot && m.part.total==300 && m.part.rows.size()==kSnapshotRows);
+    {Bytes c=parts[0];const float bad=2.0f;std::memcpy(c.data()+kSnapshotHead+4,&bad,4);CHECK(!Decode(c.data(),c.size(),m));}
+    const std::vector<Bytes> none=EncodeSnapshot(k,4,9,Depths{});
+    CHECK(none.size()==1 && Decode(none[0].data(),none[0].size(),m) && m.part.total==0 && m.part.rows.empty());
+    Bytes r=EncodeRequest(k,4,9);
+    CHECK(Decode(r.data(),r.size(),m) && m.kind==Kind::request && m.instance==4 && m.seq==9);
+    // the join's choice
+    CHECK(SnapshotBytes(0)==kSnapshotHead && SnapshotBytes(kSnapshotRows+1)==2*kSnapshotHead+(kSnapshotRows+1)*kSnapshotRow);
+    CHECK(EventsBytes(3)==3*kEventMessage);
+}
+
+static void TestLedger() {
+    Ledger l;
+    l.Start(RunKey{kData,1});
+    Event e1{1,0,{10,0,10},4,1000,0.3f},e2{2,0,{12,0,10},4,1000,0.3f},e3{3,0,{14,0,10},4,1000,0.3f};
+    CHECK(l.Take(e3) && l.Head(0)==0);
+    CHECK(l.Take(e1) && l.Head(0)==1);
+    CHECK(!l.Take(e1) && !l.Take(e3));
+    CHECK(l.Take(e2) && l.Head(0)==3);
+    // a snapshot inside the events: the ones after it kept
+    Depths s;s[Key(10,10)]=0.5f;
+    CHECK(l.TakeSnapshot(0,2,Depths(s)) && l.Head(0)==3 && l.Logs().at(0).events.size()==1 && l.Logs().at(0).events[0].seq==3);
+    CHECK(!l.TakeSnapshot(0,1,Depths{}));   // older than the one held
+    // Bring: set the snapshot, then event 3
+    Applied a;int sets=0,applies=0;
+    l.Bring(0,a,[&](const Depths& d){ ++sets;CHECK(d.size()==1); },[&](const Event& x){ ++applies;CHECK(x.seq==3); });
+    CHECK(sets==1 && applies==1 && a.seq==3);
+    l.Bring(0,a,[&](const Depths&){ ++sets; },[&](const Event&){ ++applies; });
+    CHECK(sets==1 && applies==1);
+    // another run: the piece whole first
+    l.Start(RunKey{kData,2});
+    Depths got{{1,1.0f}};
+    l.Bring(0,a,[&](const Depths& d){ got=d; },[&](const Event&){ ++applies; });
+    CHECK(got.empty() && a.seq==0 && a.epoch==l.Epoch());
+}
+
+static void TestBroadcast() {
+    Machine host(1,true),a(2,false),b(3,false);
+    Setup({&host,&a,&b});
+    CHECK(host.Boom(0,20,20,8,0.6f));
+    CHECK(host.Boom(0,24,22,6,0.5f));
+    CHECK(host.Boom(1,50,50,10,0.8f));
+    Pump();
+    for(Machine* g:{&a,&b}) {
+        CHECK(g->Hash(0)==host.Hash(0) && !host.pieces[0].depths.empty());
+        CHECK(g->Hash(1)==host.Hash(1));
+        CHECK(g->pieces[0].applied.seq==2 && g->pieces[1].applied.seq==1);
+    }
+    // a guest's arrival order does not matter: events of piece 0 delivered last-first
+    CHECK(host.Boom(0,30,30,5,0.4f));
+    CHECK(host.Boom(0,31,30,5,0.4f));
+    std::deque<Wire> forA,rest;
+    for(const Wire& w:wires)(w.to==a.id_ ? forA : rest).push_back(w);
+    wires.clear();
+    for(auto it=forA.rbegin();it!=forA.rend();++it)wires.push_back(*it);
+    for(const Wire& w:rest)wires.push_back(w);
+    Pump();
+    CHECK(a.Hash(0)==host.Hash(0) && b.Hash(0)==host.Hash(0) && a.pieces[0].applied.seq==4);
+    // a guest's own message to a guest is dropped; a guest never digs on its own
+    const std::uint32_t dropped=b.node_.Counts().dropped;
+    wires.push_back({a.id_,b.id_,EncodeEvent(host.node_.Book().Of(),Event{5,0,{60,0,60},5,1000,0.4f})});
+    Pump();
+    CHECK(b.node_.Counts().dropped==dropped+1 && b.Hash(0)==host.Hash(0));
+}
+
+static void TestJoin() {
+    Machine host(1,true),a(2,false);
+    Setup({&host,&a});
+    // piece 0: many small blasts on the same spot (its grid is cheaper); piece 1: one wide blast (its event is)
+    for(int k=0;k<40;++k)CHECK(host.Boom(0,40.0f+0.05f*static_cast<float>(k),40,3,0.02f));
+    CHECK(host.Boom(1,48,48,30,0.9f));
+    Pump();
+    CHECK(a.Hash(0)==host.Hash(0) && a.Hash(1)==host.Hash(1));
+    // b joins now: its map not loaded yet and piece 1 not placed yet
+    Machine b(3,false);
+    b.data=0;
+    b.pieces[0].placed=true;b.pieces[1].placed=false;
+    room.push_back(&b);host.peers.push_back(b.id_);b.peers={host.id_};
+    b.node_.Mission(0x7777u);
+    host.node_.Joined(b.id_);
+    CHECK(host.node_.Counts().joinSnapshots==1 && host.node_.Counts().joinEvents==1);
+    Pump();
+    CHECK(b.pieces[0].depths.empty());   // another map here: nothing applied
+    b.data=kData;                        // its map loaded
+    Pump();
+    CHECK(b.Hash(0)==host.Hash(0) && b.pieces[0].applied.seq==40);
+    CHECK(b.pieces[1].depths.empty());
+    b.pieces[1].placed=true;             // its piece placed
+    Pump();
+    CHECK(b.Hash(1)==host.Hash(1) && b.pieces[1].applied.seq==1);
+    // after the join, the next event reaches b on top of the grid
+    CHECK(host.Boom(0,44,40,4,0.3f));
+    Pump();
+    CHECK(b.Hash(0)==host.Hash(0) && a.Hash(0)==host.Hash(0) && b.pieces[0].applied.seq==41);
+}
+
+static void TestRepair() {
+    Machine host(1,true),a(2,false),b(3,false);
+    Setup({&host,&a,&b});
+    for(int k=0;k<6;++k)CHECK(host.Boom(2,10.0f+6.0f*static_cast<float>(k),30,12,0.7f));   // > kSnapshotRows points
+    Pump();
+    CHECK(host.pieces[2].depths.size()>kSnapshotRows);
+    CHECK(a.Hash(2)==host.Hash(2));
+    // a's grid goes astray (a refused rebuild, a missed write: anything)
+    a.pieces[2].depths.begin()->second*=0.5f;
+    a.pieces[2].depths.erase(std::next(a.pieces[2].depths.begin()));
+    CHECK(a.Hash(2)!=host.Hash(2));
+    CHECK(host.node_.HashRound()==1);
+    // the snapshot's parts reach a out of order
+    std::size_t n=Pump(2);   // the two hash broadcasts
+    CHECK(n==2 && a.node_.Counts().mismatches==1 && b.node_.Counts().mismatches==0);
+    Pump(1);                 // a's request
+    CHECK(host.node_.Counts().requests==1);
+    std::vector<Wire> parts(wires.begin(),wires.end());
+    CHECK(parts.size()>1);
+    wires.clear();
+    for(auto it=parts.rbegin();it!=parts.rend();++it)wires.push_back(*it);
+    Pump();
+    CHECK(a.node_.Counts().snapshots==1 && a.Hash(2)==host.Hash(2) && b.Hash(2)==host.Hash(2));
+    // a second request in the same round is not answered again; the next round finds nothing to repair
+    a.SendHost(EncodeRequest(host.node_.Book().Of(),2,6));
+    Pump();
+    CHECK(host.node_.Counts().requests==1);
+    host.node_.HashRound();
+    Pump();
+    CHECK(a.node_.Counts().mismatches==1 && b.node_.Counts().mismatches==0 && wires.empty());
+    // and events go on after the repair
+    CHECK(host.Boom(2,15,35,6,0.4f));
+    Pump();
+    CHECK(a.Hash(2)==host.Hash(2) && a.pieces[2].applied.seq==7);
+}
+
+static void TestNewRun() {
+    Machine host(1,true),a(2,false);
+    Setup({&host,&a});
+    CHECK(host.Boom(0,20,20,8,0.6f));
+    Pump();
+    CHECK(!a.pieces[0].depths.empty());
+    // the next mission on the same map with the pieces still standing: every machine whole again, numbering from 1
+    host.pieces[0]=Spot{};
+    host.node_.Mission(0x6262u);
+    a.node_.Mission(0x1111u);
+    CHECK(host.node_.NextSeq(0)==1);
+    CHECK(host.Boom(0,60,60,5,0.3f));
+    Pump();
+    CHECK(a.Hash(0)==host.Hash(0) && a.pieces[0].applied.seq==1);
+    CHECK(a.pieces[0].depths.count(Key(20,20))==0);
+}
+
+int main() {
+    std::setvbuf(stdout,nullptr,_IONBF,0);
+    std::puts("wire");TestWire();
+    std::puts("ledger");TestLedger();
+    std::puts("broadcast");TestBroadcast();
+    std::puts("join");TestJoin();
+    std::puts("repair");TestRepair();
+    std::puts("new run");TestNewRun();
+    if(g_fail){std::printf("%d failed\n",g_fail);return 1;}
+    std::printf("terrain_destruct_net: all passed\n");
+    return 0;
+}

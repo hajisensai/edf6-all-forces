@@ -378,6 +378,8 @@
     float terrainDestructScale=0.08f; // metres dug at a blast centre per metre of blast radius, at full damage on the softest ground
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
+    int terrainDestructHashSeconds=10; // online: seconds between the host's crater checks (each dug piece's hash; a guest that differs gets the host's grid; 0: none)
+    int terrainDestructDesyncKey=0; // development, a guest's: every dug piece put back whole on this machine alone, for the host's next check to repair (virtual-key code, 0: none)
     bool edf41Sound=true;           // EDF4.1's weapon sound effects and voices added to EDF6's banks (edf41sound.cpp), from the game's start
     bool edf41VoiceProbe=false;     // development only: log each voice key the game looks up in each bank and each caption it finds (edf41sound.cpp)
     bool edf41Ai=true;              // EDF4.1 Hector's weapon gating and back-off cycle on the converted Hectors (edf41ai.cpp)
@@ -931,6 +933,8 @@
     n.terrainDestructScale=ReadFloat(L"TerrainDestructScale",n.terrainDestructScale);
     n.terrainDestructDamageRef=ReadFloat(L"TerrainDestructDamageRef",n.terrainDestructDamageRef);
     n.terrainDestructDebugKey=ReadInt(L"TerrainDestructDebugKey",static_cast<DWORD>(n.terrainDestructDebugKey));
+    n.terrainDestructHashSeconds=ReadInt(L"TerrainDestructHashSeconds",static_cast<DWORD>(n.terrainDestructHashSeconds));
+    n.terrainDestructDesyncKey=ReadInt(L"TerrainDestructDesyncKey",static_cast<DWORD>(n.terrainDestructDesyncKey));
     n.edf41Sound=ReadBool(L"Edf41Sound",n.edf41Sound);
     n.edf41VoiceProbe=ReadBool(L"Edf41VoiceProbe",n.edf41VoiceProbe);
     n.edf41Ai=ReadBool(L"Edf41Ai",n.edf41Ai);
@@ -1338,6 +1342,8 @@
     Fix("TerrainDestructScale",n.terrainDestructScale,0.0f,1.0f);
     Fix("TerrainDestructDamageRef",n.terrainDestructDamageRef,1.0f,1000000.0f);
     n.terrainDestructDebugKey=static_cast<int>(FixInt("TerrainDestructDebugKey",n.terrainDestructDebugKey,0,254));
+    n.terrainDestructHashSeconds=static_cast<int>(FixInt("TerrainDestructHashSeconds",n.terrainDestructHashSeconds,0,600));
+    n.terrainDestructDesyncKey=static_cast<int>(FixInt("TerrainDestructDesyncKey",n.terrainDestructDesyncKey,0,254));
     n.edf41MotherParts=static_cast<int>(FixInt("Edf41MotherParts",n.edf41MotherParts,0,31));
     n.edf41MotherForce=static_cast<int>(FixInt("Edf41MotherForce",n.edf41MotherForce,0,4095));
     n.edf41RoboGunEvery=static_cast<int>(FixInt("Edf41RoboGunEvery",n.edf41RoboGunEvery,0,100000));

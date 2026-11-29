@@ -379,10 +379,11 @@ inline bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vect
 
 // ---------------------------------------------------------------------------------------------------- the events
 // A dig as the room shares it: which placed piece (its DESTRUCT instance), where (world), how big, how deep at its
-// centre, in the host's order. The depth is the host's (CentreDepth with its ini and the ground's hardness there), so a
-// guest never computes it from ini values of its own: every machine digs the same.
+// centre, in the host's order of that piece (terrain_destruct_net.h: the room's ledger). The depth is the host's
+// (CentreDepth with its ini and the ground's hardness there), so a guest never computes it from ini values of its own:
+// every machine digs the same.
 struct Event {
-    std::uint32_t seq=0;         // the host's running number in this mission (applied in this order)
+    std::uint32_t seq=0;         // the host's running number of this piece in this mission (applied in this order)
     std::uint32_t instance=0;    // DESTRUCT instance index
     float centre[3]={};          // world
     float radius=0.0f,damage=0.0f;
@@ -400,22 +401,6 @@ inline bool GetEvent(const unsigned char* in,std::size_t n,Event& e) noexcept {
     return std::isfinite(e.centre[0]+e.centre[1]+e.centre[2]+e.radius+e.damage+e.depth) && e.radius>0.0f &&
            e.radius<1000.0f && e.depth>0.0f && e.depth<=kMaxDepth && e.seq>0;
 }
-
-// Events in by any order, out in seq order with none twice and none skipped: the guest's side of the host's order.
-struct Order {
-    std::uint32_t next=1;
-    std::map<std::uint32_t,Event> waiting;
-    template<class Apply>
-    void Take(const Event& e,Apply apply) {
-        if(e.seq<next || waiting.count(e.seq))return;
-        waiting.emplace(e.seq,e);
-        for(auto it=waiting.find(next);it!=waiting.end();it=waiting.find(next)) {
-            apply(it->second);
-            waiting.erase(it);
-            ++next;
-        }
-    }
-};
 
 // One blast's identity, so the two paths a bullet's blast takes into 0x542860 in one frame dig once.
 struct Seen { const void* gdi=nullptr; float centre[3]={}; std::uint64_t frame=0; };

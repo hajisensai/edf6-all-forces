@@ -131,18 +131,11 @@ static void TestDeterminism() {
     Depths r;
     for(int k=3;k>=0;--k)Dig(r,g,list[k],CentreDepth(list[k],p,1),ground,none);
     CHECK(a.size()==r.size());
-    // the event wire and the reordering
+    // the event wire (the ledger and its order: terrain_destruct_net_test.cpp)
     Event e{5,3,{1,2,3},4,5,0.5f};
     unsigned char buf[kEventBytes];PutEvent(e,buf);
     Event back{};CHECK(GetEvent(buf,sizeof buf,back) && back.seq==5 && back.instance==3 && back.centre[2]==3 && back.damage==5 && back.depth==0.5f);
     CHECK(!GetEvent(buf,sizeof buf-1,back));
-    Order o;std::vector<std::uint32_t> got;
-    auto ap=[&](const Event& x){got.push_back(x.seq);};
-    Event e3{3,0,{},1,1,0.1f},e1{1,0,{},1,1,0.1f},e2{2,0,{},1,1,0.1f};
-    o.Take(e3,ap);CHECK(got.empty());
-    o.Take(e1,ap);CHECK(got.size()==1);
-    o.Take(e1,ap);o.Take(e2,ap);
-    CHECK(got.size()==3 && got[0]==1 && got[1]==2 && got[2]==3 && o.next==4);
 }
 
 static void TestQuantize() {

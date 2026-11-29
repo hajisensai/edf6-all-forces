@@ -1,0 +1,419 @@
+// Terrain destruction online, the pure part (src/terrain_destruct.cpp drives it in the game; tests/terrain_destruct_net_test.cpp
+// runs a host and its guests offline). No game, no Windows, game thread only (every plugin_net callback is).
+//
+// The host alone turns blasts into dig events; a guest never digs from a blast of its own (each machine would dig its own
+// craters, twice where both heard one), it applies the host's. An event is numbered per placed piece (its DESTRUCT
+// instance): a piece's ground is f(the map's data, its events in their order), and the pieces do not touch each other.
+// Everything rides one channel, magic TDIG version 2 (every message the 24-byte Head first):
+//  - event (host -> all): one dig, as terraindig::Event (seq: the piece's running number);
+//  - hashes (host -> all, every ini TerrainDestructHashSeconds): each dug piece's (instance, seq, DepthsHash);
+//  - snapshot (host -> one): a piece's whole depth grid at a seq, in parts of at most kSnapshotRows points;
+//  - request (guest -> host): "my piece `instance` at seq hashes other than yours": the host answers with a snapshot.
+// A peer that joins is sent, per dug piece, its events or its snapshot, whichever is fewer bytes (Joined).
+// Head.data is the map's DESTRUCT hash and Head.run the host's mission (a new random one each mission start): a guest
+// keeps what it is sent under (data, run) even before its own map is loaded, and starts over when either moves, so a
+// guest that joins in the lobby, or loads slower than the host, still gets every crater once its piece is placed.
+// The room protocol (mod_room.h kAllForcesRoomProtocol 36) keeps every other build out of the room: no feature bits.
+#pragma once
+#include "terrain_destruct_logic.h"
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <set>
+#include <utility>
+#include <vector>
+
+namespace terraindig::net {
+constexpr std::uint32_t kMagic=0x47494454;   // 'TDIG'
+constexpr std::uint32_t kVersion=2;
+constexpr std::size_t kMaxPayload=1024;      // plugin_net::kMaxPayload (EDF6COOP_EXTENSION_MAX_PAYLOAD)
+enum class Kind : std::uint32_t { event=1, hashes=2, snapshot=3, request=4 };
+constexpr std::size_t kHead=24;              // magic, version, u64 data, u32 run, u32 kind
+constexpr std::size_t kEventMessage=kHead+kEventBytes;
+constexpr std::size_t kHashRow=16;           // u32 instance, u32 seq, u64 hash
+constexpr std::size_t kHashRows=(kMaxPayload-kHead-4)/kHashRow;
+constexpr std::size_t kSnapshotHead=kHead+20;   // + u32 instance, seq, total, first, count
+constexpr std::size_t kSnapshotRow=8;           // u32 Key, f32 depth
+constexpr std::size_t kSnapshotRows=(kMaxPayload-kSnapshotHead)/kSnapshotRow;
+constexpr std::size_t kRequestMessage=kHead+8;
+constexpr std::uint32_t kMostSnapshotPoints=1u<<20;   // a piece's grid is at most 1024 x 1024 points dug
+constexpr std::size_t kMinMessage=kHead,kMaxMessage=kMaxPayload;
+static_assert(kEventMessage<=kMaxPayload && kHead+4+kHashRows*kHashRow<=kMaxPayload &&
+              kSnapshotHead+kSnapshotRows*kSnapshotRow<=kMaxPayload,"TDIG messages fit one payload");
+
+using Bytes=std::vector<unsigned char>;
+struct RunKey { std::uint64_t data=0; std::uint32_t run=0; };
+inline bool operator==(const RunKey& a,const RunKey& b) noexcept { return a.data==b.data && a.run==b.run; }
+inline bool operator!=(const RunKey& a,const RunKey& b) noexcept { return !(a==b); }
+
+struct HashRow { std::uint32_t instance=0,seq=0; std::uint64_t hash=0; };
+struct Part { std::uint32_t instance=0,seq=0,total=0,first=0; std::vector<std::pair<std::uint32_t,float>> rows; };
+struct Message {
+    Kind kind=Kind::event;
+    RunKey key;
+    Event event;
+    std::vector<HashRow> hashes;
+    Part part;
+    std::uint32_t instance=0,seq=0;   // request
+};
+
+namespace detail {
+inline Bytes Head(const RunKey& k,Kind kind,std::size_t size) {
+    Bytes b(size,0);
+    const std::uint32_t v=kVersion,kd=static_cast<std::uint32_t>(kind);
+    std::memcpy(b.data(),&kMagic,4);std::memcpy(b.data()+4,&v,4);std::memcpy(b.data()+8,&k.data,8);
+    std::memcpy(b.data()+16,&k.run,4);std::memcpy(b.data()+20,&kd,4);
+    return b;
+}
+inline void Put32(Bytes& b,std::size_t at,std::uint32_t v) noexcept { std::memcpy(b.data()+at,&v,4); }
+inline std::uint32_t Get32(const unsigned char* p,std::size_t at) noexcept { std::uint32_t v;std::memcpy(&v,p+at,4);return v; }
+inline bool GoodDepth(float d) noexcept { return d>0.0f && d<=kMaxDepth; }
+}  // namespace detail
+
+inline Bytes EncodeEvent(const RunKey& k,const Event& e) {
+    Bytes b=detail::Head(k,Kind::event,kEventMessage);
+    PutEvent(e,b.data()+kHead);
+    return b;
+}
+inline std::vector<Bytes> EncodeHashes(const RunKey& k,const std::vector<HashRow>& rows) {
+    std::vector<Bytes> out;
+    for(std::size_t at=0;at<rows.size();at+=kHashRows) {
+        const std::size_t n=std::min(kHashRows,rows.size()-at);
+        Bytes b=detail::Head(k,Kind::hashes,kHead+4+n*kHashRow);
+        detail::Put32(b,kHead,static_cast<std::uint32_t>(n));
+        for(std::size_t i=0;i<n;++i) {
+            unsigned char* r=b.data()+kHead+4+i*kHashRow;
+            std::memcpy(r,&rows[at+i].instance,4);std::memcpy(r+4,&rows[at+i].seq,4);std::memcpy(r+8,&rows[at+i].hash,8);
+        }
+        out.push_back(std::move(b));
+    }
+    return out;
+}
+// A piece's whole grid in Key order (an empty grid is one part of no rows: the piece whole).
+inline std::vector<Bytes> EncodeSnapshot(const RunKey& k,std::uint32_t instance,std::uint32_t seq,const Depths& depths) {
+    std::vector<std::pair<std::uint32_t,float>> v(depths.begin(),depths.end());
+    std::sort(v.begin(),v.end(),[](const auto& a,const auto& b){ return a.first<b.first; });
+    std::vector<Bytes> out;
+    std::size_t at=0;
+    do {
+        const std::size_t n=std::min(kSnapshotRows,v.size()-at);
+        Bytes b=detail::Head(k,Kind::snapshot,kSnapshotHead+n*kSnapshotRow);
+        detail::Put32(b,kHead,instance);detail::Put32(b,kHead+4,seq);detail::Put32(b,kHead+8,static_cast<std::uint32_t>(v.size()));
+        detail::Put32(b,kHead+12,static_cast<std::uint32_t>(at));detail::Put32(b,kHead+16,static_cast<std::uint32_t>(n));
+        for(std::size_t i=0;i<n;++i) {
+            unsigned char* r=b.data()+kSnapshotHead+i*kSnapshotRow;
+            std::memcpy(r,&v[at+i].first,4);std::memcpy(r+4,&v[at+i].second,4);
+        }
+        out.push_back(std::move(b));
+        at+=n;
+    } while(at<v.size());
+    return out;
+}
+inline Bytes EncodeRequest(const RunKey& k,std::uint32_t instance,std::uint32_t seq) {
+    Bytes b=detail::Head(k,Kind::request,kRequestMessage);
+    detail::Put32(b,kHead,instance);detail::Put32(b,kHead+4,seq);
+    return b;
+}
+// Bytes a piece costs to send a joining peer each way (the payloads; one message an event, a part a snapshot's rows).
+inline std::size_t EventsBytes(std::size_t events) noexcept { return events*kEventMessage; }
+inline std::size_t SnapshotBytes(std::size_t points) noexcept {
+    const std::size_t parts=points ? (points+kSnapshotRows-1)/kSnapshotRows : 1;
+    return parts*kSnapshotHead+points*kSnapshotRow;
+}
+
+// False: not a TDIG v2 message, or one whose sizes / values do not hold (dropped whole).
+inline bool Decode(const void* bytes,std::size_t size,Message& m) {
+    const auto* p=static_cast<const unsigned char*>(bytes);
+    if(!p || size<kHead || size>kMaxPayload || detail::Get32(p,0)!=kMagic || detail::Get32(p,4)!=kVersion)return false;
+    std::memcpy(&m.key.data,p+8,8);
+    m.key.run=detail::Get32(p,16);
+    const std::uint32_t kind=detail::Get32(p,20);
+    if(!m.key.run)return false;
+    switch(kind) {
+    case static_cast<std::uint32_t>(Kind::event):
+        m.kind=Kind::event;
+        return size==kEventMessage && GetEvent(p+kHead,size-kHead,m.event);
+    case static_cast<std::uint32_t>(Kind::hashes): {
+        m.kind=Kind::hashes;
+        if(size<kHead+4)return false;
+        const std::uint32_t n=detail::Get32(p,kHead);
+        if(n==0 || n>kHashRows || size!=kHead+4+static_cast<std::size_t>(n)*kHashRow)return false;
+        m.hashes.resize(n);
+        for(std::uint32_t i=0;i<n;++i) {
+            const unsigned char* r=p+kHead+4+static_cast<std::size_t>(i)*kHashRow;
+            std::memcpy(&m.hashes[i].instance,r,4);std::memcpy(&m.hashes[i].seq,r+4,4);std::memcpy(&m.hashes[i].hash,r+8,8);
+            if(!m.hashes[i].seq)return false;
+        }
+        return true;
+    }
+    case static_cast<std::uint32_t>(Kind::snapshot): {
+        m.kind=Kind::snapshot;
+        if(size<kSnapshotHead)return false;
+        Part& t=m.part;
+        t.instance=detail::Get32(p,kHead);t.seq=detail::Get32(p,kHead+4);t.total=detail::Get32(p,kHead+8);
+        t.first=detail::Get32(p,kHead+12);
+        const std::uint32_t n=detail::Get32(p,kHead+16);
+        if(!t.seq || t.total>kMostSnapshotPoints || n>kSnapshotRows || size!=kSnapshotHead+static_cast<std::size_t>(n)*kSnapshotRow ||
+           static_cast<std::uint64_t>(t.first)+n>t.total || (t.total && !n) || (!t.total && t.first))return false;
+        t.rows.resize(n);
+        for(std::uint32_t i=0;i<n;++i) {
+            const unsigned char* r=p+kSnapshotHead+static_cast<std::size_t>(i)*kSnapshotRow;
+            std::memcpy(&t.rows[i].first,r,4);std::memcpy(&t.rows[i].second,r+4,4);
+            if(!detail::GoodDepth(t.rows[i].second))return false;
+        }
+        return true;
+    }
+    case static_cast<std::uint32_t>(Kind::request):
+        m.kind=Kind::request;
+        if(size!=kRequestMessage)return false;
+        m.instance=detail::Get32(p,kHead);m.seq=detail::Get32(p,kHead+4);
+        return true;
+    default:
+        return false;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------- the ledger
+// What a placed piece of this machine has applied of the ledger: the ledger's epoch (another (data, run): the piece is
+// put back whole first), the snapshot it was set from (gen, this machine's count; 0: none) and its last event.
+struct Applied { std::uint32_t epoch=0,gen=0,seq=0; };
+
+// Every piece's events of one (data, run), in each piece's order. The host appends; a guest takes the host's messages
+// in any order (a later one waits for the ones before it, a repeat is dropped) and a snapshot, which stands for every
+// event up to its seq.
+class Ledger {
+public:
+    struct Log {
+        std::uint32_t baseSeq=0,baseGen=0;   // the snapshot's (0: none)
+        Depths base;
+        std::vector<Event> events;           // seq baseSeq+1, +2, ... with no gap
+        std::map<std::uint32_t,Event> waiting;
+        std::uint32_t Head() const noexcept { return baseSeq+static_cast<std::uint32_t>(events.size()); }
+    };
+    const RunKey& Of() const noexcept { return key_; }
+    std::uint32_t Epoch() const noexcept { return epoch_; }
+    // Another (data, run): everything before it dropped, the epoch moved (each piece put back whole, then brought on).
+    void Start(const RunKey& k) {
+        if(k==key_)return;
+        key_=k;logs_.clear();++epoch_;
+    }
+    // The room changed: what waited on a message of the old room's is dropped (the new host sends what it has).
+    void ForgetWaiting() noexcept { for(auto& e:logs_)e.second.waiting.clear(); }
+    const std::map<std::uint32_t,Log>& Logs() const noexcept { return logs_; }
+    std::uint32_t Head(std::uint32_t instance) const noexcept {
+        const auto it=logs_.find(instance);
+        return it==logs_.end() ? 0u : it->second.Head();
+    }
+    // The host: the piece's next event (its seq Head + 1).
+    void Append(const Event& e) {
+        Log& l=logs_[e.instance];
+        if(e.seq==l.Head()+1)l.events.push_back(e);
+    }
+    // A guest: false for a repeat (already in, or covered by a snapshot).
+    bool Take(const Event& e) {
+        Log& l=logs_[e.instance];
+        if(e.seq<=l.Head() || l.waiting.count(e.seq))return false;
+        l.waiting.emplace(e.seq,e);
+        Drain(l);
+        return true;
+    }
+    // A guest: the piece's grid at seq (the host's). One older than the snapshot held already is dropped (false).
+    bool TakeSnapshot(std::uint32_t instance,std::uint32_t seq,Depths&& depths) {
+        Log& l=logs_[instance];
+        if(seq<l.baseSeq)return false;
+        if(seq<l.Head())l.events.erase(l.events.begin(),l.events.begin()+(seq-l.baseSeq));
+        else l.events.clear();
+        for(auto it=l.waiting.begin();it!=l.waiting.end();)it=it->first<=seq ? l.waiting.erase(it) : std::next(it);
+        l.baseSeq=seq;l.base=std::move(depths);l.baseGen=++gens_;
+        Drain(l);
+        return true;
+    }
+    // A placed piece brought to the ledger's head: set(depths) puts its whole grid (empty: whole again), apply(event)
+    // digs one event. Anything of another epoch is put back whole first.
+    template<class Set,class ApplyFn>
+    void Bring(std::uint32_t instance,Applied& a,Set set,ApplyFn apply) const {
+        if(a.epoch!=epoch_) {
+            if(a.seq || a.gen)set(Depths{});
+            a=Applied{epoch_,0,0};
+        }
+        const auto it=logs_.find(instance);
+        if(it==logs_.end())return;
+        const Log& l=it->second;
+        if(l.baseGen && a.gen!=l.baseGen){set(l.base);a.gen=l.baseGen;a.seq=l.baseSeq;}
+        for(const Event& e:l.events)if(e.seq>a.seq){apply(e);a.seq=e.seq;}
+    }
+private:
+    static void Drain(Log& l) {
+        for(auto it=l.waiting.find(l.Head()+1);it!=l.waiting.end();it=l.waiting.find(l.Head()+1)) {
+            l.events.push_back(it->second);
+            l.waiting.erase(it);
+        }
+    }
+    RunKey key_{};
+    std::uint32_t epoch_=1,gens_=0;
+    std::map<std::uint32_t,Log> logs_;
+};
+
+// A guest's snapshots in parts: one complete piece out.
+class Assembler {
+public:
+    void Clear() noexcept { open_.clear(); }
+    // True with `out` filled when this part completes its piece's snapshot.
+    bool Take(const Part& p,Depths& out) {
+        Open& o=open_[p.instance];
+        if(o.seq!=p.seq || o.total!=p.total || o.got.size()!=p.total){o=Open{};o.seq=p.seq;o.total=p.total;o.got.assign(p.total,false);}
+        for(std::size_t i=0;i<p.rows.size();++i) {
+            const std::uint32_t at=p.first+static_cast<std::uint32_t>(i);
+            if(o.got[at])continue;
+            o.got[at]=true;++o.have;
+            o.depths[p.rows[i].first]=p.rows[i].second;
+        }
+        if(o.have<o.total)return false;
+        out=std::move(o.depths);
+        open_.erase(p.instance);
+        return true;
+    }
+private:
+    struct Open { std::uint32_t seq=0,total=0,have=0; std::vector<bool> got; Depths depths; };
+    std::map<std::uint32_t,Open> open_;
+};
+
+// ---------------------------------------------------------------------------------------------------- one machine
+// The machine's side of the room: what it sends and what it does with what it hears. The game (or a test) is its Env.
+class Env {
+public:
+    virtual ~Env()=default;
+    virtual bool Host() const=0;                 // this machine hosts (offline too: it digs its own)
+    virtual std::uint32_t HostPeer() const=0;    // a guest's host (0: this machine hosts, or offline)
+    virtual bool Online() const=0;               // a room to send to
+    virtual std::uint64_t Data() const=0;        // the loaded map's DESTRUCT hash (0: none)
+    virtual bool Send(std::uint32_t peer,const Bytes& b)=0;
+    virtual void Broadcast(const Bytes& b)=0;
+    virtual bool SendHost(const Bytes& b)=0;
+    // The piece placed and dug here: what it applied and its grid's hash / its whole grid. False: not placed or not
+    // usable here (nothing to compare, nothing to send).
+    virtual bool Digest(std::uint32_t instance,Applied& a,std::uint64_t& hash)=0;
+    virtual bool Snapshot(std::uint32_t instance,Applied& a,Depths& out)=0;
+};
+
+struct Stats { std::uint32_t events=0,snapshots=0,requests=0,mismatches=0,dropped=0,joinEvents=0,joinSnapshots=0; };
+
+class Node {
+public:
+    explicit Node(Env& env) : env_(env) {}
+    Ledger& Book() noexcept { return ledger_; }
+    const Ledger& Book() const noexcept { return ledger_; }
+    Stats& Counts() noexcept { return stats_; }
+    // The mission's start: the host's next run (never 0). A guest's ledger follows the host's messages instead.
+    void Mission(std::uint32_t run) {
+        run_=run ? run : 1;
+        if(env_.Host())ledger_.Start(RunKey{env_.Data(),run_});
+        assembler_.Clear();answered_.clear();
+    }
+    void RoomReset() { ledger_.ForgetWaiting();assembler_.Clear();answered_.clear(); }
+
+    // The host: the seq the piece's next event takes.
+    std::uint32_t NextSeq(std::uint32_t instance) {
+        HostKey();
+        return ledger_.Head(instance)+1;
+    }
+    // The host: an event applied here (a.seq = e.seq), then sent to every peer.
+    void Dug(const Event& e,Applied& a) {
+        HostKey();
+        ledger_.Append(e);
+        a.epoch=ledger_.Epoch();a.seq=e.seq;
+        if(env_.Online())env_.Broadcast(EncodeEvent(ledger_.Of(),e));
+    }
+    // The host, every hash period: each dug piece's (seq, hash) to every peer; the answered requests forgotten.
+    std::size_t HashRound() {
+        answered_.clear();
+        if(!env_.Host() || !env_.Online())return 0;
+        HostKey();
+        std::vector<HashRow> rows;
+        for(const auto& e:ledger_.Logs()) {
+            Applied a;std::uint64_t h=0;
+            if(e.second.Head() && env_.Digest(e.first,a,h) && a.epoch==ledger_.Epoch() && a.seq==e.second.Head())
+                rows.push_back({e.first,a.seq,h});
+        }
+        for(const Bytes& b:EncodeHashes(ledger_.Of(),rows))env_.Broadcast(b);
+        return rows.size();
+    }
+    // The host: a peer that joined gets every dug piece, each the cheaper way.
+    void Joined(std::uint32_t peer) {
+        if(!env_.Host())return;
+        HostKey();
+        for(const auto& e:ledger_.Logs()) {
+            const std::size_t n=e.second.events.size();
+            if(!n)continue;
+            Applied a;Depths d;
+            if(env_.Snapshot(e.first,a,d) && a.epoch==ledger_.Epoch() && a.seq==e.second.Head() &&
+               SnapshotBytes(d.size())<EventsBytes(n)) {
+                for(const Bytes& b:EncodeSnapshot(ledger_.Of(),e.first,a.seq,d))env_.Send(peer,b);
+                ++stats_.joinSnapshots;
+            } else {
+                for(const Event& x:e.second.events)env_.Send(peer,EncodeEvent(ledger_.Of(),x));
+                stats_.joinEvents+=static_cast<std::uint32_t>(n);
+            }
+        }
+    }
+    // Any machine: one TDIG message from `peer`. A guest takes its host's alone; the host, its guests' requests.
+    void Receive(std::uint32_t peer,const void* bytes,std::size_t size) {
+        Message m;
+        if(!peer || !Decode(bytes,size,m)){++stats_.dropped;return;}
+        if(env_.Host()) {
+            if(m.kind!=Kind::request || m.key!=ledger_.Of()){++stats_.dropped;return;}
+            if(!answered_.insert({peer,m.instance}).second)return;   // once a hash round a piece a peer
+            Applied a;Depths d;
+            if(!env_.Snapshot(m.instance,a,d) || a.epoch!=ledger_.Epoch() || !a.seq)return;
+            for(const Bytes& b:EncodeSnapshot(ledger_.Of(),m.instance,a.seq,d))env_.Send(peer,b);
+            ++stats_.requests;
+            return;
+        }
+        if(peer!=env_.HostPeer() || m.kind==Kind::request){++stats_.dropped;return;}
+        if(m.key!=ledger_.Of()){ledger_.Start(m.key);assembler_.Clear();}
+        switch(m.kind) {
+        case Kind::event:
+            if(ledger_.Take(m.event))++stats_.events;
+            break;
+        case Kind::snapshot: {
+            Depths d;
+            if(assembler_.Take(m.part,d) && ledger_.TakeSnapshot(m.part.instance,m.part.seq,std::move(d)))++stats_.snapshots;
+            break;
+        }
+        case Kind::hashes:
+            if(m.key.data!=env_.Data())break;   // another map loaded here yet: nothing to compare
+            for(const HashRow& r:m.hashes) {
+                Applied a;std::uint64_t h=0;
+                if(!env_.Digest(r.instance,a,h) || a.epoch!=ledger_.Epoch() || a.seq!=r.seq || h==r.hash)continue;
+                ++stats_.mismatches;
+                env_.SendHost(EncodeRequest(ledger_.Of(),r.instance,a.seq));
+            }
+            break;
+        case Kind::request:
+            break;
+        }
+    }
+    // A placed piece brought to the ledger (a guest every frame; the host's own are there already). The ledger's data
+    // must be the loaded map's.
+    template<class Set,class ApplyFn>
+    bool Bring(std::uint32_t instance,Applied& a,Set set,ApplyFn apply) const {
+        if(ledger_.Of().data!=env_.Data() && a.epoch==ledger_.Epoch())return false;
+        if(ledger_.Of().data!=env_.Data()) {
+            if(a.seq || a.gen)set(Depths{});
+            a=Applied{ledger_.Epoch(),0,0};
+            return false;
+        }
+        ledger_.Bring(instance,a,set,apply);
+        return true;
+    }
+private:
+    void HostKey() { if(env_.Host())ledger_.Start(RunKey{env_.Data(),run_}); }
+    Env& env_;
+    Ledger ledger_;
+    Assembler assembler_;
+    std::set<std::pair<std::uint32_t,std::uint32_t>> answered_;
+    std::uint32_t run_=1;
+    Stats stats_;
+};
+}  // namespace terraindig::net
