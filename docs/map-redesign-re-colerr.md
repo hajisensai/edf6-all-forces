@@ -146,7 +146,7 @@
 
 ## 5. terrain_check 复核（A2，11-29）
 
-`tools/terrain_survey.py` 演化为 `tools/terrain_check.py` 后重测，上面三条结论要改：
+测量脚本 terrain_survey 演化为 `tools/terrain_check.py` 后重测，上面三条结论要改：
 
 1. **城市块「渲染高于碰撞」是抽样伪影。** 逐顶点抽样把凸边上的顶点算成高出（竖直线落在凸边外侧，打到下一层面）。改为在渲染三角形重心取样、按 XZ 面积加权后，各块对自己碰撞的「高出 0.3 m 以上」面积：
 

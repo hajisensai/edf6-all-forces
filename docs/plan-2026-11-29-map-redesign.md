@@ -45,7 +45,7 @@
 
 ### 层 A：防穿底 / 防穿模
 - ~~A1 **城市 MDB 块碰撞对齐渲染**~~：**取消**（11-29 A2 复核）。「渲染高于碰撞 ≥0.3 m」是逐顶点抽样的伪影：按三角形重心、面积加权，NW_DANTI01 / NW_KOUSOUBLD601 的地面块都 ≤ 0.01%；高出的顶点在凸边上，旁移 2 cm 就有 5 cm 内的碰撞。原版只剩地下房间内部的几块小面积（≤ 14 m²）。证据见 `docs/map-redesign-re-colerr.md` §5，`tests/test_terrain_check.py` 守着。
-- A2 **`tools/terrain_check.py`**（已做，由 `tools/terrain_survey.py` 演化）：洞 / 台阶缝 / 缺碰撞块 / 渲染碰撞高差 / 非流形边，库接口 `check_map()` 返回结构化报告；`tools/edf41_maps.py`（SK 图）和 `tools/make_xm_maps.py build` 不过就抛 `ValueError`、不出包；`tests/test_terrain_check.py` 用合成网格。SK 接缝焊接不需要（台阶缝是伪影），X-Morph `_o` 块不需要碰撞。仍未做：2014 碰撞图（NW_KASENJIKI01）补摆放链；带俯仰 / 横滚的记录（如 SK_CRATER01 的 `sk_rockll02b`）不检查，因为记录 x / z 旋转的顺序未知。
+- A2 **`tools/terrain_check.py`**（已做，由原测量脚本 terrain_survey 演化）：洞 / 台阶缝 / 缺碰撞块 / 渲染碰撞高差 / 非流形边，库接口 `check_map()` 返回结构化报告；`tools/edf41_maps.py`（SK 图）和 `tools/make_xm_maps.py build` 不过就抛 `ValueError`、不出包；`tests/test_terrain_check.py` 用合成网格。SK 接缝焊接不需要（台阶缝是伪影），X-Morph `_o` 块不需要碰撞。仍未做：2014 碰撞图（NW_KASENJIKI01）补摆放链；带俯仰 / 横滚的记录（如 SK_CRATER01 的 `sk_rockll02b`）不检查，因为记录 x / z 旋转的顺序未知。
 - A3 **托底凸体**：安装期往 MAD 加额外静态 body（原版建体链 0x17D2A0 照常建，不需要插件生命周期）。按 FMB 地面四叉树切块，每块取「地表顶点 ∪ 下移 3 m」的凸包，顶面与地表偏差 > 0.1 m 就继续细分；下方 3 m 内有其它碰撞（隧道、地下层）的块跳过。filterInfo 自己构造为 layer 17。
 - A4 **运动质量**：写接口 slot 37 0xE51280 / 包装 0x6ED2D0。布娃娃、尸体、载具、碎片升到带连续投射的质量；ini 开关可热切换，对比实机。可选：动态体开 0x2000（读取点未确认，作为实验开关）。
 - A5 **`src/ground_snap.h`**：合并 9 种找地实现（两份逐字相同的 Foot、ClearGround/OverGround 等），只在规划层调用；地面射线跳过活动刚体。
