@@ -103,6 +103,8 @@ bool HeliLeft(const void* vehicle) noexcept;
 // `hover` > 0: held that many m over `at` instead of HeliHeight (a rope descent's hover: transport_logic.h kRopeHeight).
 bool HeliFerry(const void* vehicle,const float* at,bool land,float hover=0.0f) noexcept;
 bool HeliGrounded(const void* vehicle) noexcept;
+// The top speed (m/s) an NPC flies this helicopter at (its stock top or the ini's HeliSpeed), 0: not one the plugin flies.
+float HeliTopSpeed(const void* vehicle) noexcept;
 // A squad's transport now: no leaving for fuel or ammo (only badly damaged, or on WITHDRAW).
 bool HeliKeep(const void* vehicle) noexcept;
 bool HeliStartLeaving(const void* vehicle) noexcept;

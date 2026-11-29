@@ -162,6 +162,14 @@ DriveGearInput::~DriveGearInput() noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 
+float VehicleTopSpeed(const void* vehicle) noexcept {
+    __try {
+        const auto* v=static_cast<const unsigned char*>(vehicle);
+        if(!v || !Readable(v,kGearCount+8) || !Geared(v))return 0.0f;
+        const char* why=nullptr;
+        return TopOf(v,&why);
+    } __except(EXCEPTION_EXECUTE_HANDLER){return 0.0f;}
+}
 int DriveGearOf(const void* vehicle) noexcept {
     __try {
         if(!Cfg().enabled || !Cfg().vehicleGears || !drive.vehicle.Is(vehicle) || GameMs()-drive.ms>kStaleMs)return kNoDriveGear;

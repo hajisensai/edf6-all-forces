@@ -3500,6 +3500,10 @@ bool HeliKeep(const void* vehicle) noexcept {
     if(h && !h->keep){h->keep=true;Log("HELI v=%p a squad's transport now: it stays until withdrawn",vehicle);}
     return h!=nullptr;
 }
+float HeliTopSpeed(const void* vehicle) noexcept {
+    const Heli* const h=Find(vehicle);
+    return h ? h->top : 0.0f;
+}
 bool HeliGrounded(const void* vehicle) noexcept {
     const Heli* const h=Find(vehicle);
     return h && h->grounded;
