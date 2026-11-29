@@ -21,6 +21,7 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "heli.h"
+#include "drivegear.h"
 #include "jet.h"
 #include "playerjet.h"
 #include "transport.h"
@@ -73,7 +74,14 @@ struct Trip {
     Act last;
     npc::navigation::State nav;
     bool leave;   // a support delivery: once over, the vehicle goes back (SupportWithdrawVehicle), unpaired
+    // The auto ride's (AutoTick): `chase` the squad walks on to its order while its vehicle comes for it (nobody stands
+    // waiting: 2026-10-10 「站原地冷暴力我」); `held` it was stopped once the vehicle came within kChaseHold x its reach, so
+    // the last of the pickup (a landing beside them, the stop) has a still squad to meet.
+    bool chase,held;
 };
+// The auto ride's orders of this frame (TransportAutoRide), weighed together at the next TransportTick (AutoTick).
+struct AutoAsk { ObjRef top; mapcmd::Command c; };
+constexpr float kChaseHold=2.0f;
 // `wayLogged`: its way out of the plane logged (the drift StickLead assumes, transport_logic.h kJumpInherit).
 // `descent`: how it comes down (DescentOf); `carrier`: what it jumped from; `burning`: a Wing Diver's jets on, `pressed`:
 // their jump pressed since (TransportJumperIntent); `rope`: the rope it goes down (index into ropes, -1 none yet).
@@ -92,6 +100,8 @@ LazyRows<Trip,kTrips> trips;   // heap from the first trip (plugin_image_size_gu
 Drop drops[kDrops]{};
 Jumper jumpers[kJumpers]{};
 Rope ropes[kRopes]{};
+AutoAsk asks[transport::kAutoSquads]{};
+int askCount=0;
 transport::Tuning tuning{};
 Jumper* FreeJumper() noexcept;
 int NextJumper(unsigned char* vehicle) noexcept;
@@ -243,6 +253,14 @@ void Act1(Trip& t,Act a,const transport::View& view,ULONGLONG ms) noexcept {
         }
         if(!farthest)return;
         const float* sp=Pos(farthest->top.obj);
+        if(view.driven && t.chase && !t.held && view.squadToVehicle<=kChaseHold*transport::ReachOf(t.t.carrier,tuning)) {
+            t.held=true;   // the vehicle all but there: they stop where they are for it (they walked on until now)
+            for(int i=0;i<t.count;++i)if(Alive(t.riders[i].top)) {
+                const float* rp=Pos(t.riders[i].top.obj);
+                NpcSquadSetOrder(t.riders[i].top.obj,mapcmd::Command{mapcmd::Order::guard,{rp[0],rp[1],rp[2]}},true);
+            }
+            Log("TRANSPORT v=%p %.0f m from the squad it comes for: they stop for it",v,view.squadToVehicle);
+        }
         if(view.driven) {
             if(heli) {   // down beside the squad, on its side of it
                 float dir[3]={Pos(v)[0]-sp[0],0.0f,Pos(v)[2]-sp[2]};
@@ -361,12 +379,16 @@ bool StartOrJoin(unsigned char* v,const void* top,const mapcmd::Command& after,b
     for(auto& row:trips)if(row.count==0){t=&row;break;}
     if(!t){Log("TRANSPORT trips full (%d): squad %p walks",kTrips,top);return false;}
     t->vehicle=ObjRef::Of(v);t->count=1;t->riders[0]=TripRider{ObjRef::Of(top),after};t->leave=false;
-    t->sampleAt=0;t->speed=0.0f;t->actAt=0;t->loggedAt=0;t->last=Act::none;t->nav.initialized=false;
+    t->sampleAt=0;t->speed=0.0f;t->actAt=0;t->loggedAt=0;t->last=Act::none;t->nav.initialized=false;t->chase=t->held=false;
     t->t=transport::Trip{};t->t.carrier=CarrierOf(v);
     Aim(*t,v,after,ms);
     Log("TRANSPORT v=%p (%s) trip for squad %p to (%.0f,%.0f,%.0f): drop (%.0f,%.0f), %s",v,t->t.carrier==Carrier::heli ? "heli" : "ground",
         top,after.at[0],after.at[1],after.at[2],t->t.drop[0],t->t.drop[2],transport::kPhaseNames[static_cast<int>(t->t.phase)]);
     return true;
+}
+
+void DropAsk(const void* top) noexcept {
+    for(int i=0;i<askCount;++i)if(asks[i].top.Is(top)){asks[i]=asks[--askCount];asks[askCount]=AutoAsk{};return;}
 }
 
 void LeaveTrips(const void* top) noexcept {
@@ -522,7 +544,87 @@ void DropFrame(Drop& d,ULONGLONG ms) noexcept {
     Log("TRANSPORT jump %d from plane %p (seat %d) %.0f m from the point (%s)",d.jumped,plane,seat,dist,
         transport::kDescentNames[static_cast<int>(descent)]);
 }
+// --- The auto ride (transport_logic.h Allocate; test site #45 4) ---
+// The vehicle's top speed for the estimate: a helicopter's as the plugin flies it, a ground vehicle's native top gear.
+float TopSpeedOf(const void* v) noexcept { return IsHelicopter(v) ? HeliTopSpeed(v) : VehicleTopSpeed(v); }
+// A vehicle the auto ride may give squad `top`: a transport of this machine's, on no trip, paired with no other live squad.
+bool Free(const void* v,const void* top) noexcept {
+    if(!Transportable(v) || !IsOnlineAuthority(v) || TripOf(v))return false;
+    for(const auto& p:pairs)if(p.vehicle.Is(v) && Alive(p.top) && !p.top.Is(top))return false;
+    return true;
+}
+// This frame's asks weighed together: each squad's walk against a ride in each vehicle it could take, the vehicles shared
+// out (Allocate), the chosen ones paired and their trips begun with the squad walking on (Trip::chase).
+void AutoTick(ULONGLONG ms) noexcept {
+    if(askCount<=0)return;
+    const int squads=askCount;
+    AutoAsk ask[transport::kAutoSquads];
+    for(int i=0;i<squads;++i)ask[i]=asks[i];
+    for(auto& a:asks)a=AutoAsk{};
+    askCount=0;
+    const void* carrier[transport::kAutoCarriers]{};int carriers=0;
+    float walk[transport::kAutoSquads];
+    float ride[transport::kAutoSquads][transport::kAutoCarriers];
+    for(int s=0;s<squads;++s) {
+        walk[s]=transport::kNoRide;
+        for(float& r:ride[s])r=transport::kNoRide;
+        const void* top=ask[s].top.obj;
+        if(!Alive(ask[s].top) || !IsOnlineAuthority(top))continue;
+        ObjRef member[16];const int n=NpcSquadMembers(top,member,16);
+        float pace=0.0f;bool afoot=n>0;
+        for(int i=0;i<n;++i) {
+            if(!Alive(member[i]))continue;
+            if(!HumanOnFoot(static_cast<const unsigned char*>(member[i].obj))){afoot=false;break;}
+            const float w=transport::WalkSpeed(NpcSoldierClass(member[i].obj));
+            if(pace<=0.0f || w<pace)pace=w;
+        }
+        const float* sp=Pos(top);
+        const float toTarget=transport::Level(sp,ask[s].c.at);
+        if(!afoot || pace<=0.0f || toTarget<transport::kRideLeast)continue;   // aboard (TransportOrder's), or near: they walk
+        walk[s]=transport::WalkEta(toTarget,pace);
+        const Pair* own=PairOf(top);
+        NpcCarrier found[transport::kAutoCarriers];
+        const int got=NpcAutoCarriers(top,own && Alive(own->vehicle) ? own->vehicle.obj : nullptr,found,transport::kAutoCarriers);
+        for(int k=0;k<got;++k) {
+            const void* v=found[k].vehicle;
+            if(!Free(v,top))continue;
+            int c=0;while(c<carriers && carrier[c]!=v)++c;
+            if(c==carriers){if(carriers>=transport::kAutoCarriers)continue;carrier[carriers++]=v;}
+            transport::Option o;
+            o.carrier=CarrierOf(v);o.toSquad=transport::Level(Pos(v),sp);o.toTarget=transport::Level(Pos(v),ask[s].c.at);
+            o.top=TopSpeedOf(v);o.driven=found[k].driven;
+            ride[s][c]=transport::RideEta(o,toTarget,pace,Standoff(o.carrier));
+        }
+    }
+    int pick[transport::kAutoSquads];
+    transport::Allocate(walk,ride,squads,carriers,pick);
+    for(int s=0;s<squads;++s) {
+        const void* top=ask[s].top.obj;
+        if(walk[s]>=transport::kNoRide)continue;
+        float best=transport::kNoRide;
+        for(int c=0;c<carriers;++c)if(ride[s][c]<best)best=ride[s][c];
+        if(pick[s]<0) {
+            Log("TRANSPORT auto: squad %p walks (%.0f s on foot; best ride %.0f s, %d vehicle(s) weighed)",top,walk[s],
+                best>=transport::kNoRide ? -1.0f : best,carriers);
+            continue;
+        }
+        auto* const v=static_cast<unsigned char*>(const_cast<void*>(carrier[pick[s]]));
+        if(!Alive(ask[s].top) || !TransportPair(top,v) || !StartOrJoin(v,top,ask[s].c,false,ms))continue;
+        if(Trip* t=TripOf(v))t->chase=true;
+        Log("TRANSPORT auto: squad %p takes v=%p (%s): ride %.0f s against %.0f s on foot; it walks on meanwhile",top,v,
+            IsHelicopter(v) ? "heli" : "ground",ride[s][pick[s]],walk[s]);
+    }
+}
 }  // namespace
+
+void TransportAutoRide(const void* top,const mapcmd::Command& c) noexcept {
+    __try {
+        if(!top || (c.order!=mapcmd::Order::move && c.order!=mapcmd::Order::attackMove) || !std::isfinite(c.at[0]+c.at[1]+c.at[2]))return;
+        for(int i=0;i<askCount;++i)if(asks[i].top.Is(top)){asks[i].c=c;return;}
+        if(askCount>=transport::kAutoSquads){Log("TRANSPORT auto: %d squads ordered this frame already: squad %p walks",askCount,top);return;}
+        asks[askCount++]=AutoAsk{ObjRef::Of(top),c};
+    } __except(EXCEPTION_EXECUTE_HANDLER){}
+}
 
 bool TransportPair(const void* top,const void* vehicle) noexcept {
     __try {
@@ -593,7 +695,7 @@ bool TransportOrder(const void* top,const mapcmd::Command& c) noexcept {
 }
 
 void TransportCancel(const void* top) noexcept {
-    __try {LeaveTrips(top);} __except(EXCEPTION_EXECUTE_HANDLER){}
+    __try {DropAsk(top);LeaveTrips(top);} __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 
 bool TransportWithdrawable(const void* top) noexcept {
@@ -687,6 +789,7 @@ void TransportTick() noexcept {
             if(Alive(p.top) && !Alive(p.vehicle))Log("TRANSPORT squad %p: its transport is gone",p.top.obj);
             p=Pair{};
         }
+        AutoTick(ms);
         for(auto& t:trips)if(t.count>0)TripFrame(t,ms);
         for(auto& d:drops)if(d.plane)DropFrame(d,ms);
         for(auto& j:jumpers)if(j.human)JumpFrame(j,ms);
@@ -713,6 +816,8 @@ void ResetTransports() noexcept {
     for(auto& d:drops)d=Drop{};
     for(auto& j:jumpers)j=Jumper{};   // the canopies went with the last mission's objects
     for(auto& r:ropes)r=Rope{};       // so did the ropes
+    for(auto& a:asks)a=AutoAsk{};
+    askCount=0;
 }
 
 int TransportLinks(TransportLink* out,int most) noexcept {
@@ -722,7 +827,9 @@ int TransportLinks(TransportLink* out,int most) noexcept {
             if(n>=most || !Alive(p.top) || !Alive(p.vehicle))continue;
             if(!HumanOnFoot(static_cast<const unsigned char*>(p.top.obj)))continue;   // aboard: its vehicle's mark stands for it
             std::memcpy(out[n].squad,Pos(p.top.obj),12);std::memcpy(out[n].vehicle,Pos(p.vehicle.obj),12);
-            out[n].trip=TripOf(p.vehicle.obj)!=nullptr;
+            const Trip* t=TripOf(p.vehicle.obj);
+            out[n].trip=t!=nullptr;
+            out[n].pickup=t && t->t.phase==Phase::pickup;
             ++n;
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){}

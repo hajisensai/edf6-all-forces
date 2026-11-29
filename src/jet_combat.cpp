@@ -156,7 +156,12 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     int mates=0;
     for(int i=0;i<k.claims;++i)if(k.claimed[i]==object)++mates;
     score+=spread::ClaimScore(mates);
-    if(prefer!=Prefer::any && flyer!=(prefer==Prefer::air))score+=2000.0f;   // the other kind: only with none of its own
+    if(prefer!=Prefer::any && flyer!=(prefer==Prefer::air)) {
+        // A gunless jet (the X-Morph fighter, its air-to-air missiles alone; the gunship, its rockets) cannot hit the other
+        // kind at all: it leaves those to others rather than fly at them with nothing to fire.
+        if(k.j->gunless && k.j->sortie.pass==SortiePass::none)return;
+        score+=2000.0f;   // the other kind: only with none of its own
+    }
     if(!k.best || score<k.score){k.best=object;k.score=score;std::memcpy(k.aim,p,12);k.flyer=flyer;}
 }
 
@@ -417,6 +422,7 @@ Arms ReadArms(unsigned char* v) noexcept {
     a.rocket=-1;
     for(int i=0;i<a.storeCount;++i) {
         if(a.stores[i].spec->role==StoreRole::bomb)a.bombs+=a.stores[i].ammo;
+        if(a.stores[i].spec->role==StoreRole::rocket)a.hasRocket=true;
         if(a.stores[i].spec->role==StoreRole::rocket && a.stores[i].ammo>0 && a.rocket<0)a.rocket=i;
     }
     return a;
@@ -515,6 +521,8 @@ void Attack(Jet& j,const Arms& arms,const float* pos,const float* nose,const flo
     const bool dogfight=arms.guns>0 && Len(d)<GunReach(kind,arms)*(fighting ? kDogfightKeep : 1.0f);
     if(arms.missiles>0 && reach>0.0f && ms>=t.gunsUntil && !dogfight) {
         if(!t.lockSeen || arms.locked>0)t.lockSeen=ms;
+        // A jet with no gun (Jet::gunless) has no guns to turn to: it keeps on its standoff run.
+        if(ms-t.lockSeen>kNoLockMs && !arms.hasGun)t.lockSeen=ms;
         if(ms-t.lockSeen>kNoLockMs) {
             Log("JET v=%p no missile lock in %.0f s: guns for %.0f s",j.Vehicle(),static_cast<float>(kNoLockMs)*0.001f,
                 static_cast<float>(kGunSpellMs)*0.001f);

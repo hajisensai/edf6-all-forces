@@ -1974,8 +1974,10 @@ void MapCommands(void* drawer,void* ctx,Text* text,const float* vp,float width,f
     for(int i=0;i<c.links && i<kMapTransportLinks;++i) {
         float sx,sy,sd,vx,vy,vd;
         float sp[3],vp3[3];mapcmd::BodyPoint(c.link[i].squad,false,sp);mapcmd::BodyPoint(c.link[i].vehicle,false,vp3);
-        if(Project(vp,sp,width,height,&sx,&sy,&sd) && Project(vp,vp3,width,height,&vx,&vy,&vd))
-            Seg(drawer,ctx,sx,sy,vx,vy,1.0f*s,c.link[i].trip ? kMapOrder : kMapOrderDim);
+        if(!Project(vp,sp,width,height,&sx,&sy,&sd) || !Project(vp,vp3,width,height,&vx,&vy,&vd))continue;
+        // The auto ride's pickup (transport.cpp AutoTick): a dashed arrow from the vehicle on its way to the squad.
+        if(c.link[i].pickup)MapPathArrow(drawer,ctx,vx,vy,sx,sy,1.0f*s,s,true,kMapOrder);
+        else Seg(drawer,ctx,sx,sy,vx,vy,1.0f*s,c.link[i].trip ? kMapOrder : kMapOrderDim);
     }
     wchar_t one[64]{};
     for(int i=0;i<c.count && i<kCmdUnits;++i) {

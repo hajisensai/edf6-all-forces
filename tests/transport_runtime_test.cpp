@@ -170,6 +170,20 @@ bool SupportWithdrawVehicle(const void* v) noexcept {
 bool SupportWithdrawable(const void*) noexcept {return withdrawOk;}
 int heliLeaves=0;
 bool HeliStartLeaving(const void* v) noexcept {if(v==heli.m)++heliLeaves;return v==heli.m;}
+// The auto ride's world (npcai.cpp NpcAutoCarriers, drivegear.cpp / heli.cpp top speeds): the vehicles offered to any
+// squad (each with room for it), the truck at 22 m/s, the helicopter at 30.
+const void* offered[2]{};int offeredCount=0;
+int NpcSquadMembers(const void* top,ObjRef* out,int most) noexcept {
+    if(!SquadOf(top) || most<1)return 0;
+    out[0]=ObjRef::Of(top);return 1;
+}
+int NpcAutoCarriers(const void*,const void*,NpcCarrier* out,int most) noexcept {
+    int n=0;
+    for(int i=0;i<offeredCount && n<most;++i)out[n++]=NpcCarrier{offered[i],8,4,NpcDriver(static_cast<const unsigned char*>(offered[i]))};
+    return n;
+}
+float VehicleTopSpeed(const void* v) noexcept {return v==truck.m ? 22.0f : 0.0f;}
+float HeliTopSpeed(const void* v) noexcept {return v==heli.m ? 30.0f : 0.0f;}
 }  // namespace crew
 
 namespace {
@@ -218,7 +232,7 @@ void Reset() {
     ropeMakes=ropeFrees=0;jumpersFall=false;ground=0.0f;ferryHover=0.0f;
     for(int i=0;i<kJumperRows;++i){jumper[i]=nullptr;jumperOut[i]=false;jumperClass[i]=0;jumperSquad[i]=0;}
     planeFerries=true;ferryDones=0;planeVel[0]=planeVel[1]=planeVel[2]=0.0f;
-    seatKicks=seatedAtWithdraw=0;refuses=nullptr;dismountStalls=false;
+    seatKicks=seatedAtWithdraw=0;refuses=nullptr;dismountStalls=false;offeredCount=0;
     std::memset(truckSeats,0,sizeof(truckSeats));std::memset(heliSeats,0,sizeof(heliSeats));
 }
 bool Done(const void* top) noexcept {for(const auto& t:trips)for(int i=0;i<t.count;++i)if(t.riders[i].top.obj==top)return false;return true;}
@@ -567,12 +581,56 @@ void ParadropReusedTop() {
     Step(5);
     Check(jetLeaves==1 && squads[0].orders==orders,"all out: the plane leaves, no order to what lives at the old top",squads[0].orders,orders);
 }
+// The auto ride (test site #45 4): a far move on foot takes the crewed truck nearby; the squad is not held until the truck
+// is close; it rides, gets off short of the point and carries out its move. A near order and a squad already given the
+// truck elsewhere walk.
+void AutoRide() {
+    Reset();
+    MakeVehicle(truck,truckSeats,5);Place(truck,100,0,0);MakeObj(soldier[0]);Place(soldier[0],0,0,0);
+    MakeObj(soldier[1]);Place(soldier[1],0,0,-10);
+    squads[0]={&soldier[0],4,0,nullptr,{},0,0,0};squads[1]={&soldier[1],4,0,nullptr,{},0,0,0};
+    offered[0]=truck.m;offeredCount=1;
+    TransportAutoRide(soldier[0].m,mapcmd::Command{mapcmd::Order::move,{0,0,100}});
+    Step();
+    Check(Done(soldier[0].m) && TransportOf(soldier[0].m)==nullptr,"a near move: they walk (no vehicle weighed)");
+    // Two squads ordered in one frame, one truck: it goes to the one that gains more (the farther order); the other walks.
+    TransportAutoRide(soldier[0].m,mapcmd::Command{mapcmd::Order::move,{0,0,1500}});
+    TransportAutoRide(soldier[1].m,mapcmd::Command{mapcmd::Order::move,{0,0,700}});
+    Step();
+    Check(!Done(soldier[0].m) && TransportOf(soldier[0].m)==truck.m,"a far move: the squad takes the crewed truck");
+    Check(Done(soldier[1].m) && TransportOf(soldier[1].m)==nullptr,"one truck, two squads: the other walks (no grabbing)");
+    Check(squads[0].orders==0,"not held: it walks on while the truck comes",squads[0].orders);
+    int heldAt=-1;
+    for(int i=0;i<20000 && !Done(soldier[0].m);++i) {
+        Step();
+        if(heldAt<0 && squads[0].orders>0)heldAt=i;
+    }
+    Check(heldAt>0,"stopped for the truck only once it came near",heldAt);
+    Check(Done(soldier[0].m) && squads[0].dismounts>0,"the trip ends: they got off",squads[0].dismounts);
+    const float* tp=PosOf(truck);
+    Check(std::fabs(tp[2]-1460.0f)<15.0f,"the truck stopped 40 m short of the point",tp[0],tp[2]);
+    Check(squads[0].order.order==mapcmd::Order::move && squads[0].order.at[2]==1500.0f,"off, the squad carries out its move");
+    // Another order cancels a pending ask (it never got its vehicle).
+    Place(truck,100,0,0);Place(soldier[0],0,0,0);
+    TransportAutoRide(soldier[1].m,mapcmd::Command{mapcmd::Order::move,{0,0,1500}});
+    TransportCancel(soldier[1].m);
+    Step();
+    Check(Done(soldier[1].m) && TransportOf(soldier[1].m)==nullptr,"an order after it: the ask is dropped");
+    // Far off, a crewed helicopter: it comes for them.
+    Reset();
+    MakeVehicle(heli,heliSeats,13);Place(heli,100,0,0);MakeObj(soldier[0]);Place(soldier[0],0,0,0);
+    squads[0]={&soldier[0],4,0,nullptr,{},0,0,0};
+    offered[0]=heli.m;offeredCount=1;
+    TransportAutoRide(soldier[0].m,mapcmd::Command{mapcmd::Order::attackMove,{0,0,3000}});
+    Step();
+    Check(TransportOf(soldier[0].m)==heli.m && !Done(soldier[0].m),"3 km: a crewed helicopter comes for them");
+}
 }  // namespace
 
 int main() {
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1800000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
     CombatCrewStaysAboard();
-    GroundTrip();EmptyTruck();DeliverHere();HeliAssault();HeliHoverNeverHeld();Withdraw();Succession();Paradrop();ReOrder();SuccessionMidTrip();ParadropReusedTop();LeaveMidUnload();
+    GroundTrip();EmptyTruck();DeliverHere();HeliAssault();HeliHoverNeverHeld();Withdraw();Succession();Paradrop();ReOrder();SuccessionMidTrip();ParadropReusedTop();LeaveMidUnload();AutoRide();
     std::printf("transport_runtime: %d checks, %d failed\n",checks,failed);
     return failed ? 1 : 0;
 }

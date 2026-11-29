@@ -6,7 +6,49 @@
 
 - **按距离分座、不抢座**：`src/ride_along.h` `Assign` + `src/npcai.cpp` `BoardInto`。一支小队上一辆车时，按角色顺序每次取最短步行距离的（队员, 空座）一对；别的小队正走向的座位保留给它（`Reserved`），不重复分配。地图 B、运输配对上车、跟随玩家随车都走这一条。离线覆盖：`tools/ride_along_check.cpp`。
 
-## 未实现：自动选「最快方式 + 最近载具」
+## 已实现：自动选「最快方式 + 最近载具」（PR #444，2026-11-29）
+
+### 做了什么
+
+- **估时与分配**（`src/transport_logic.h`，离线覆盖 `tools/transport_check.cpp` `AutoRide`）：
+  - `WalkSpeed` / `WalkEta`：按兵种的步行速度估时，直线距离乘绕路系数 `kDetour`。
+  - `RideEta`：车到小队的时间、小队上车、车到目标前停车点（standoff）的时间、下车，再加上剩下那段步行。车速取极速乘系数（地面 `kGroundShare`，直升机 `kHeliShare`）。
+  - `RideBeats`：乘车估时小于步行 × `kRideGain`（0.7）才选车。目标不到 `kRideLeast`（150 m）时直接步行。
+  - `Allocate`：同一帧下令的多支小队一起分配，收益最大的先选，每辆车只给一支小队。
+- **候选车**（`src/npcai.cpp` `NpcAutoCarriers`）：
+  - 本队已配对的运输车，不限距离。
+  - `kBoardFar` 内完全空着、谁也不属于的友方载具。这种车没有司机时，小队里要有人能坐驾驶座。
+  - 空座数要不少于步行的队员数。玩家的车、别的小队的车都不选。
+- **车速**：
+  - 地面车：`VehicleTopSpeed`（`src/drivegear.cpp`）取原生齿轮表的末档。
+  - 直升机：`HeliTopSpeed`（`src/heli.cpp`）取插件飞行的巡航速度 `top`。
+- **执行**（`src/transport.cpp` `TransportAutoRide` / `AutoTick`）：
+  - 入口：`NpcSquadCommandForRequester` 接下步行小队的移动 / 攻击移动后调用。
+  - 下一次 `TransportTick` 统一分配，选中的车走现有 `TransportPair` + `StartOrJoin`。
+  - `Trip::chase` 期间小队继续往目标走。车开到可上车距离的 `kChaseHold`（2）倍以内时，小队才原地停下等它最后靠近或降落（`Trip::held`）。
+  - 上车超时、车被毁时，沿用原有 trip 的中止逻辑，小队继续步行。
+  - 下一道命令会丢弃还没处理的请求（`TransportCancel` → `DropAsk`）。
+- **界面**：车在去接人（pickup 阶段）时，M 地图从车到小队画一条虚线箭头（`src/hud_map.cpp`，`TransportLink::pickup`）。
+- **测试**：
+  - `tests/transport_runtime_test.cpp` `AutoRide`：近处步行；一车两队，收益大的那队上车；车没到时不停；距离目标 40 m 下车后继续执行原命令；取消命令；3 km 选直升机。
+  - `tools/npc_core_check.cpp`：移动命令会交给自动运输，守卫命令不会。
+
+### 与下面原方案的差别
+
+- **没有「自动运输」开关，始终开启**。用户原话要的是「自动选用」，所以开关去掉了。
+- **不升命令协议 / 房间协议**。命令本身没变，只在小队的权威端（房主运行客机玩家的小队）计算和配对，不发任何网络消息。联机时各机看到的是同一套原有的上车 / 驾驶同步。
+- 步行估时按直线 × 绕路系数，不调用 `ground_navigation` 求路径长度。这只是给「步行 vs 乘车」做相对比较，0.7 的余量能盖住误差。
+- 候选只有「本队运输」和「无主空车」，不会去征用别的小队正在用的车。
+
+### 待实机（PR #444 已登记到测试站遗留）
+
+- 城市地图里，地面车按导航路径能否开到正在步行的小队身边，接上人后在目标前下车。
+- 运输直升机能否在步行小队附近找到落点，降落后小队上机。
+- 估时参数（`WalkSpeed`、`kGroundShare`、`kHeliShare`、`kRideGain`）是否合理：近处不乱叫车，远处会叫车。
+
+---
+
+以下是 2026-11-10 的原方案，留作记录。
 
 ### 约束（来自以前的用户决定）
 
@@ -32,8 +74,6 @@
 
 ### 待办
 
-- [ ] `transport_logic.h`：`WalkEta` / `RideEta` / `PickCarrier`，`tools/transport_check.cpp` 补用例（步行更快不选车、两队抢一车只给收益大的那队、直升机远距离优先）。
-- [ ] `npcai.cpp`：多队下令时的分配（3.）。
-- [ ] `transport.cpp`：车追小队而不是小队等车（4.）。
-- [ ] M 地图开关与虚线、命令协议 / 房间协议升号。
-- [ ] 实机：直升机降落点选择、车辆在城市中的路径能否接到人。
+- 估时、分配、车追小队、地图虚线：已在 PR #444 实现（见上）。
+- M 地图开关、协议升号：按上文不做。
+- 实机验证：见上「待实机」，已登记到测试站遗留。

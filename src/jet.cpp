@@ -129,7 +129,8 @@ Jet* CrewPlaced(unsigned char* v,const float* pos,ULONGLONG ms) noexcept {
 // Why it leaves (fuel, damage, ammo, its carrier lost, out of drones), or a drone's way back to its carrier.
 void Leave(Jet& j,const Kind& kind,const Arms& arms,Jet* mother,float hp,float hpMax,ULONGLONG ms) noexcept {
     const char* why=ms-j.bornAt>j.fuelMs ? "fuel" : hpMax>0.0f && hp<hpMax*kWithdrawHp ? "damaged" :
-                    arms.guns<=0 && arms.missiles<=0 && arms.bombs<=0 && (arms.hasGun || arms.hasMissile) ? "out of ammo" : nullptr;
+                    arms.guns<=0 && arms.missiles<=0 && arms.bombs<=0 && arms.rocket<0 && (arms.hasGun || arms.hasMissile || arms.hasRocket)
+                        ? "out of ammo" : nullptr;
     // A drone goes back to its carrier instead, and after kDroneSortieMs, half its HP gone, the carrier
     // leaving, or kIdleMs with nothing to attack; with the carrier gone it withdraws.
     if(j.drone.carried && !mother && !why)why="carrier lost";
@@ -742,6 +743,7 @@ void JetFrame(unsigned char* v) noexcept {
             else if(r==StoreRole::ground || r==StoreRole::bomb || r==StoreRole::rocket)++ground;
         }
         j->loadPrefer=LoadoutPrefer(kind.prefer,left>0 ? air : 0,left>0 ? ground : 0);j->loadSet=true;
+        j->gunless=!arms.hasGun && air+ground>0;   // its stores its only arms (a charge or a drone bay is none: no kind)
     }
     const bool follow=player.at && ms-player.at<10000;
     // A drone works round its launch assignment, a launched jet round its strike point, a placed one guards the

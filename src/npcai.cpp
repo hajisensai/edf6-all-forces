@@ -4276,8 +4276,9 @@ bool BoardsInto(const unsigned char* v,const unsigned char* h) noexcept {
 // The seats of `v` the squad of `members` could take now: free, its class's, not walked to by another, the seat's
 // riding point within kBoardFar of a member who boards (BoardsInto). `nearest`: that member's distance to the nearest.
 // One predicate for both: the card greys BOARD by it (NpcBoardRoom) and BoardTarget picks by it.
-int OpenSeats(unsigned char* v,unsigned char* const* members,int count,ULONGLONG ms,float* nearest=nullptr) noexcept {
-    if(nearest)*nearest=kBoardFar+1;
+// `reachMost`: how far from a member a seat is offered (kBoardFar; the auto ride's own transport: anywhere, transport.cpp).
+int OpenSeats(unsigned char* v,unsigned char* const* members,int count,ULONGLONG ms,float* nearest=nullptr,float reachMost=kBoardFar) noexcept {
+    if(nearest)*nearest=reachMost+1;
     if(!Boardable(v) || !OnlineMaySeatNpc(v))return 0;
     int room=0;
     for(unsigned seat=0;seat<SeatCount(v) && seat<edf::kMaxSeats;++seat) {
@@ -4288,7 +4289,7 @@ int OpenSeats(unsigned char* v,unsigned char* const* members,int count,ULONGLONG
             auto* h=members[m];
             if(!BoardsInto(v,h) || !SeatTakes(v,seat,h) || Reserved(v,seat,ms,h))continue;
             const float distance=npc::Dist(Pos(h),point);
-            if(distance>kBoardFar)continue;
+            if(distance>reachMost)continue;
             open=true;
             if(nearest && distance<*nearest)*nearest=distance;
         }
@@ -4738,6 +4739,41 @@ int NpcBoardRoom(const void* leader,const void* vehicle) noexcept {
         return most;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return 0; }
 }
+int NpcAutoCarriers(const void* leader,const void* own,NpcCarrier* out,int most) noexcept {
+    if(!NpcBoardingOn() || !leader || !out || most<=0)return 0;
+    __try {
+        auto* top=static_cast<unsigned char*>(const_cast<void*>(leader));
+        if(!Readable(top,kDead+1) || !Readable(top,kPosition+12) || top[kDead])return 0;
+        unsigned char* members[kMaxSquad];const int count=Members(top,members,kMaxSquad);
+        int going=0;
+        for(int i=0;i<count;++i)
+            if(HumanOnFoot(members[i]) && !SupportSoldierHeld(members[i]) && IsOnlineAuthority(members[i]) &&
+               !npc::Scripted(ControlOf(members[i],RootLeader(members[i]))))++going;
+        if(going<=0)return 0;
+        const ULONGLONG ms=GameMs();
+        int n=0;
+        const auto consider=[&](const void* candidate,bool mine) {
+            auto* v=static_cast<unsigned char*>(const_cast<void*>(candidate));
+            if(n>=most || !Boardable(v))return;
+            for(int k=0;k<n;++k)if(out[k].vehicle==v)return;
+            const bool driven=NpcDriver(v);
+            if(!mine)   // nobody's vehicle: empty, every seat (nobody's driver, passenger or gunner is taken from)
+                for(unsigned seat=0;seat<SeatCount(v) && seat<edf::kMaxSeats;++seat)if(SeatRider(SeatAt(v,seat))!=Rider::none)return;
+            if(!driven) {   // a member of theirs drives it
+                bool drives=false;
+                for(int i=0;i<count && !drives;++i)drives=BoardsInto(v,members[i]) && SeatTakes(v,0,members[i]);
+                if(!drives)return;
+            }
+            float nearest=0.0f;
+            const int room=OpenSeats(v,members,count,ms,&nearest,mine ? FLT_MAX : kBoardFar);
+            if(room<going)return;
+            out[n++]=NpcCarrier{v,room,going,driven};
+        };
+        if(own)consider(own,true);
+        for(int i=0;i<world.nobodys;++i)consider(world.nobody[i],false);
+        return n;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
 bool NpcPickupHealthToggle() noexcept {
     healthPick=PickupHealth() ? 0 : 1;
     Log("NPCAI health boxes: %s (the map)",healthPick ? "hurt soldiers may take them" : "left for the player");
@@ -5156,6 +5192,9 @@ NpcCommandResult NpcSquadCommandForRequester(const ObjRef& selected,const mapcmd
         default:return CommandResult(Reason::unsupported);
         }
         TransportCancel(top);
+        // On foot, a move / attack-move walks off at once; a vehicle that gets it there clearly sooner may be given it
+        // (transport.cpp TransportAutoRide, weighed with every squad ordered this frame: test site #45 4).
+        if(c.order==Order::move || c.order==Order::attackMove)TransportAutoRide(top,c);
         // Riding along with the player (ride_along.h): FOLLOW / RECRUIT / STOP give the squad back to it (the player's
         // vehicle offered again at once); any other order takes the ride over until the player's vehicle changes.
         if(c.order==Order::follow || c.order==Order::recruit || c.order==Order::none)q->along=ridealong::Follow{};

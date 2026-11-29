@@ -985,12 +985,15 @@ _DRONE = _load(('AGM_L', 4))
 _M101 = _load(('AAM_S', 2), ('AGM_L', 2))
 _SHIP = _load(('ESSM', 32))
 # The X-Morph jets' (XM_JETS): their gun pair (the jets' gatling with the game's numbers, XM_GUN_FILES; a unit with no gun
-# the jets' own guns), then their stores.
+# in the original game, Unit.air 'gun' empty, two empty holders: '' here, a bare 0.0 entry in its weapon list, which the
+# 506's SetWeaponObject 0x633330 leaves without a weapon as it does the stock Heron request's missile slot,
+# docs/stock-payload-re.md), then their stores.
+XM_NO_GUN = ('', '')
 XM_GUN_FILES: dict[str, tuple[str, str]] = {f'EDF6VC_{u.key.upper()}_GUN_{s}.SGO': (stock, u.key)
                                             for u in xm_units.ported('jet') if u.air['gun']
                                             for s, stock in zip('LR', JET_GUN_FILES.values())}
 XM_LOADS: dict[str, tuple[str, ...]] = {
-    u.key: (tuple(_weapon(f) for f, (_s, k) in XM_GUN_FILES.items() if k == u.key) or _GUNS)
+    u.key: (tuple(_weapon(f) for f, (_s, k) in XM_GUN_FILES.items() if k == u.key) or XM_NO_GUN)
     + tuple(_weapon(store_file(xm_store(u, a), a.rounds)) for a in u.air['stores'])
     for u in xm_units.ported('jet')}
 HOMING_WEAPONS = tuple(w for jet_weapons in (_FIGHTER, _INTERCEPTOR, _ARSENAL, _MULTIROLE, _STRIKE, _DRONE, _M101, _SHIP)
@@ -2193,8 +2196,8 @@ def jet_sgo(game: Game, name: str, model: list[str] | None = None, body: str = J
     setup[1][0] = jet.mark
     setup[0] = [float(x) for x in tier_of(name)]
     stock = {w[0]: w for w in setup[3]}   # each weapon keeps its stock per-weapon parameters (a derived one its stock's)
-    setup[3] = with_fuel([[w, stock[_STOCK_OF[w]][1]] if _STOCK_OF.get(w) in stock else stock.get(w, [w, [0.0001, 0.1]])
-                          for w in jet.weapons], stock['app:/weapon/v_fuel01.sgo'])
+    setup[3] = with_fuel([0.0 if not w else [w, stock[_STOCK_OF[w]][1]] if _STOCK_OF.get(w) in stock
+                          else stock.get(w, [w, [0.0001, 0.1]]) for w in jet.weapons], stock['app:/weapon/v_fuel01.sgo'])
     m['mission_setup'] = setup
     if jet.player or jet.mark in BOARDABLE_MARKS:
         # Every class flies it (the user, 2026-10-05: Wing Divers and Fencers too): the seat's class mask (R 1, WD 2,

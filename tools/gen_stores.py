@@ -78,7 +78,7 @@ def render() -> str:
         lines.append(f'    {{{mark:.1f}f,{mass:.1f}f,{durability.get(mark, 0.0):.1f}f}},')
     lines.append('};')
     lines.append('inline constexpr JetWeaponRow kJetWeapons[]={')
-    for mark, w in sorted({(jet.mark, w) for jet in vc.JETS.values() if 7001.0 <= jet.mark <= 7099.0 for w in jet.weapons}):
+    for mark, w in sorted({(jet.mark, w) for jet in vc.JETS.values() if 7001.0 <= jet.mark <= 7099.0 for w in jet.weapons if w}):
         lines.append(f'    {{{mark:.1f}f,L"{w}"}},')
     lines.append('};')
     return '\n'.join(lines) + '\n'

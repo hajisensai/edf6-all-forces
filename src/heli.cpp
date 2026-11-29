@@ -1321,6 +1321,14 @@ Loadout Arms(Heli& h,unsigned char* v,ULONGLONG ms) noexcept {
     return l;
 }
 
+// No weapon on any of its holders nor its doors: the X-Morph transport helicopter (pylib/xm_heli.py weapon_paths: its
+// holders' entries empty, the 506 builds nothing on them). It engages nothing; it flies its orders and its squads.
+bool Unarmed(const Heli& h,const Loadout& l) noexcept {
+    if(l.gun || l.missile || l.rockets || l.store)return false;
+    for(const auto& d:h.doors)if(d.weapon)return false;
+    return true;
+}
+
 // Seconds the 409's rocket takes to fly `d` metres (see kRocketStart).
 float RocketTime(float d) noexcept {
     return (-kRocketStart+std::sqrt(kRocketStart*kRocketStart+2.0f*kRocketAccel*d))/kRocketAccel/60.0f;
@@ -2027,14 +2035,14 @@ bool SenseFrame(Heli& h,unsigned char* v,bool playerAboard,Sense& s) noexcept {
     if(medic!=h.medic)Log("HELI v=%p %s",v,medic ? "medic: its door guns heal, it aims at hurt friends" : "no longer a medic");
     h.medic=medic;
     const bool moving=!h.focus && CommandMoving(h,pos,anchor);   // a focus order: at it first
-    s.engage=!moving && !Ferrying(h) && !s.rescuing && !Leaving(h) && PickTarget(h,v,anchor,pos,pick,s.aim);
+    s.arms=Arms(h,v,ms);   // before the pick: an unarmed heli (Unarmed) takes on nothing
+    s.engage=!moving && !Ferrying(h) && !s.rescuing && !Leaving(h) && !Unarmed(h,s.arms) && PickTarget(h,v,anchor,pos,pick,s.aim);
     if(s.engage) {
         TrackVelocity(h.tgtPrev,h.tgtVel,s.aim,dt,40.0f,!Same(h.tracked,h.target));
         h.tracked=h.target;
     } else {
         h.tracked=ObjRef{};h.extend=false;
     }
-    s.arms=Arms(h,v,ms);
     if(h.called && !Leaving(h) && !playerAboard && !s.rescuing)
         if(const char* why=LeaveReason(h,v,s.arms))StartLeave(h,pos,fwd,why);
     // Lead the target by the rounds' flight time and drop: the gun's, and the rockets' for a rocket-run type
@@ -3513,6 +3521,10 @@ bool HeliKeep(const void* vehicle) noexcept {
     Heli* const h=Find(vehicle);
     if(h && !h->keep){h->keep=true;Log("HELI v=%p a squad's transport now: it stays until withdrawn",vehicle);}
     return h!=nullptr;
+}
+float HeliTopSpeed(const void* vehicle) noexcept {
+    const Heli* const h=Find(vehicle);
+    return h ? h->top : 0.0f;
 }
 bool HeliGrounded(const void* vehicle) noexcept {
     const Heli* const h=Find(vehicle);
