@@ -17,7 +17,9 @@ This guard keeps the registry seeing every write:
   - the plugins (src/, autoturret/) write no code by hand: no VirtualProtect at all (code and import / vtable slots go
     through PatchCode / RedirectToThunk / RedirectToCode / PatchVtableSlot, a fresh code page through AllocateNearCode /
     AllocateCodeAbove; design review 1126 P9), and a pointer swap (InterlockedCompareExchangePointer /
-    InterlockedExchangePointer) of their own claims its bytes with edf::ClaimCode within the few lines before;
+    InterlockedExchangePointer) of their own claims its bytes with edf::ClaimCode within the few lines before, unless
+    it swaps a data pointer listed in DATA_SWAPS (the file and the swapped field: heap objects of the game's, not code;
+    the registry is for code bytes, and a heap address freed and reused would be a false conflict);
   - no plugin file names an owner itself (__builtin_FILE / a file name passed), and only the files listed here chain
     (Claim::kLayered) over another's patch;
   - both plugins send conflicts to their log before the first patch and log the totals once loaded.
@@ -33,6 +35,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LAYERED_OK = {
     "src/perf_probe.cpp",           # Chain: on top of whatever a site calls now, by design (perf_probe.h)
     "src/bullet_expand_cull.cpp",   # the damage settle 0x23426F chained at kLast over damagestats' redirect (its own Chain)
+}
+# (file, the swapped field as written in the call's first argument) -> why it is data, not code
+DATA_SWAPS = {
+    ("src/terrain_destruct.cpp", "+kChunkSelf)"):   # the terrain render chunk's (heap, 0x190 bytes) pointer at +0xF8
+        "the dug terrain's chunk published / restored: the renderer reads which copy to draw from the chunk's +0xF8",
 }
 failures = []
 
@@ -88,6 +95,7 @@ for header, names in (("common/edf/memory.h", ("RedirectCall",)),
 PROTECT = re.compile(r"\bVirtualProtect\(")
 SWAP = re.compile(r"Interlocked(CompareExchange|Exchange)Pointer\(")
 scanned = owners = layered = 0
+data_swaps = collections.Counter()
 for top in ("src", "autoturret"):
     for dirpath, _, files in os.walk(os.path.join(ROOT, top)):
         for name in files:
@@ -101,7 +109,10 @@ for top in ("src", "autoturret"):
                 if PROTECT.search(line):
                     check(False, f"{rel}:{i + 1}: a hand-written VirtualProtect (write through edf::PatchCode / "
                                  f"RedirectToThunk / PatchVtableSlot, allocate code by AllocateNearCode / AllocateCodeAbove)")
-                if SWAP.search(line):
+                listed = [k for k in DATA_SWAPS if k[0] == rel and SWAP.search(line) and k[1] in line]
+                if listed:
+                    data_swaps[listed[0]] += 1
+                elif SWAP.search(line):
                     before = "\n".join(lines[max(0, i - 4):i + 1])
                     check("edf::ClaimCode(" in before, f"{rel}:{i + 1}: a code write of its own claims its bytes first")
             if "__builtin_FILE" in text or re.search(r"(RedirectCall|PatchCode|RedirectToThunk|RedirectToCode|RedirectImportCall|PatchVtableSlot|"
@@ -113,6 +124,8 @@ for top in ("src", "autoturret"):
                 check(rel in LAYERED_OK, f"{rel}: chains over another's patch (Claim::kLayered) only where listed")
 check(scanned >= 100, f"the plugin sources scanned ({scanned})")
 check(layered == len(LAYERED_OK), "the listed files' Chains are layered")
+for key in DATA_SWAPS:
+    check(data_swaps[key] > 0, f"{key[0]}: the data pointer swap listed ({key[1]}) is still there ({data_swaps[key]})")
 
 for rel in ("src/plugin.cpp", "autoturret/src/plugin.cpp"):
     text = read(rel)
