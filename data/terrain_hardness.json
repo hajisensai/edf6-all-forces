@@ -1,0 +1,5 @@
+{
+ "version": 1,
+ "comment": "tools/make_destruct_data.py: per map colour-array slice hardness 0-3 that the automatic colour classification gets wrong; key MAPNAME.slice (upper-case map name, colour array slice index), value 0 soft .. 3 rock/concrete. Imported maps take their MAPINFO.JSON hardness and are not listed here.",
+ "overrides": {}
+}
