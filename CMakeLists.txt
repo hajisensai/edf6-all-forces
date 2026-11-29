@@ -222,6 +222,10 @@ target_sources(EDF6VehicleCrew PRIVATE src/room_share.cpp)
 # The room's mission pack switch: the host's list offers only packs every member takes, a guest never follows one it does
 # not (src/room_pack.h; the pure parts room_pack_logic.h).
 target_sources(EDF6VehicleCrew PRIVATE src/room_pack.cpp)
+# The camcorder: a free / fixed / follow camera, its picture-in-picture (viewport 3), photos (WIC PNG) and recordings
+# (Media Foundation H.264 MP4) taken at the Present (src/camcorder.h, src/camcorder_capture.h).
+target_sources(EDF6VehicleCrew PRIVATE src/camcorder.cpp src/camcorder_capture.cpp)
+target_link_libraries(EDF6VehicleCrew PRIVATE mfplat mfreadwrite mfuuid)
 # edf6common: the memory / patch / image / seat code both plugins link (common/)
 add_subdirectory(common)
 target_link_libraries(EDF6VehicleCrew PRIVATE edf6common)
@@ -857,6 +861,11 @@ add_executable(scope_lens_test tests/scope_lens_test.cpp)
 target_link_libraries(scope_lens_test PRIVATE edf6common)
 target_compile_options(scope_lens_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME scope_lens COMMAND scope_lens_test)
+# The camcorder's pure part (src/camcorder_logic.h): modes, flight, follow, the picture-in-picture's rectangle, pacing.
+add_executable(camcorder_logic_test tests/camcorder_logic_test.cpp)
+target_include_directories(camcorder_logic_test PRIVATE src)
+target_compile_options(camcorder_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME camcorder_logic COMMAND camcorder_logic_test)
 add_executable(screen_view_test tests/screen_view_test.cpp)
 target_compile_options(screen_view_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME screen_view COMMAND screen_view_test)

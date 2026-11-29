@@ -23,6 +23,10 @@
 // samples its input and its ticks, when the GPU can take it, not a queued frame earlier. A chain made again (a mode
 // change) has a new object; the old one's handle is not closed (the game thread may be waiting on it), one handle a
 // mode change.
+//
+// The Present's leaf is also what the camcorder's capture needs (camcorder_capture.cpp, SwapFlipBeforePresent): the
+// frame as the display gets it, the HUD drawn. With FrameRateCap=0 nothing above is installed and the camcorder installs
+// the leaf alone (InstallPresent: idempotent, the same leaf; tearingFlags stays 0, so the Present's flags are the game's).
 #include "swap_flip.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
@@ -56,6 +60,9 @@ std::uint64_t qpcFreq=0,windowStart=0,windowCalls=0;
 UINT lastPresentCount=0,lastRefreshCount=0;
 LONGLONG lastSyncQpc=0;
 unsigned failedCalls=0,occludedCalls=0;
+// Called on the render thread before each Present (the camcorder's capture), or null.
+std::atomic<SwapFlipPresentFn> beforePresent{nullptr};
+bool presentInstalled=false;   // the leaf at 0x1118B36 (load only: EML6_Load's installs run on one thread)
 
 void SampleStatistics(IDXGISwapChain* chain,std::uint64_t now) noexcept {
     DXGI_FRAME_STATISTICS st{};
@@ -89,6 +96,7 @@ void SampleStatistics(IDXGISwapChain* chain,std::uint64_t now) noexcept {
 // In place of the chain's Present at 0x1118B45 (`call [rax+40h]`: the leaf stub at 0x1118B36 loads rax with
 // presentTable, whose slot 8 is this), render thread. The chain's own Present, then the counts.
 HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags) {
+    if(const SwapFlipPresentFn before=beforePresent.load(std::memory_order_acquire))before(chain);
     const HRESULT hr=reinterpret_cast<PresentFn>((*reinterpret_cast<void***>(chain))[8])(chain,sync,flags);
     if(hr==DXGI_STATUS_OCCLUDED)++occludedCalls;
     else if(FAILED(hr))++failedCalls;
@@ -147,7 +155,48 @@ HRESULT CreateSwapChainHook(IDXGIFactory* factory,IUnknown* device,DXGI_SWAP_CHA
     Log("FLIP the flip swap chain was refused (0x%08X): created as the game asks",static_cast<unsigned>(hr));
     return create(factory,device,desc,out);
 }
+
+// A `call to; nop` in place of the 6 bytes `expected` at `rva`.
+bool callTo(unsigned rva,const void* to,const unsigned char* expected) noexcept {
+    unsigned char* const site=image+rva;
+    const auto delta=static_cast<const unsigned char*>(to)-(site+5);
+    if(delta>0x7FFFFFF0 || delta<-0x7FFFFFF0)return false;
+    unsigned char code[6]={0xE8,0,0,0,0,0x90};
+    const auto rel=static_cast<std::int32_t>(delta);
+    std::memcpy(code+1,&rel,4);
+    return edf::PatchCode(site,expected,code,sizeof(code));
+}
+
+// The Present's flags, a leaf (once): `mov rax,&presentTable (in place of the chain's vtable: the `call [rax+40h]` that
+// follows at 0x1118B45 goes to PresentHook; nothing between touches rax); xor r8d,r8d; pextrd r10d,xmm0,2 (the sync
+// interval, about to go to edx); test r10d,r10d; jnz 1f; mov r10,&tearingFlags; mov r8d,[r10]; 1: ret`.
+bool InstallPresent() noexcept {
+    if(presentInstalled)return true;
+    if(!edf::Matches(image,kPresentFlags,kPresentSig,sizeof(kPresentSig))) {
+        Log("FLIP the swap chain's Present is not where docs/frame-pacing-re.md has it: not hooked");
+        return false;
+    }
+    unsigned char leaf[]={0x48,0xB8,0,0,0,0,0,0,0,0,0x45,0x33,0xC0,0x66,0x41,0x0F,0x3A,0x16,0xC2,0x02,0x45,0x85,0xD2,
+                          0x75,0x0D,0x49,0xBA,0,0,0,0,0,0,0,0,0x45,0x8B,0x02,0xC3};
+    const auto table=reinterpret_cast<std::uintptr_t>(&presentTable[0]);
+    const auto flags=reinterpret_cast<std::uintptr_t>(&tearingFlags);
+    std::memcpy(leaf+2,&table,sizeof(table));
+    std::memcpy(leaf+27,&flags,sizeof(flags));
+    LARGE_INTEGER freq;
+    QueryPerformanceFrequency(&freq);
+    qpcFreq=static_cast<std::uint64_t>(freq.QuadPart);
+    void* const presentStub=edf::AllocateNearCode(image+kPresentFlags,leaf,sizeof(leaf));
+    if(!presentStub || !callTo(kPresentFlags,presentStub,kPresentSig))return false;
+    presentInstalled=true;
+    return true;
+}
 }  // namespace
+
+bool SwapFlipBeforePresent(SwapFlipPresentFn fn) noexcept {
+    if(!InstallPresent())return false;
+    beforePresent.store(fn,std::memory_order_release);
+    return true;
+}
 
 void SwapFlipUseWaitable(unsigned latency) noexcept { waitableLatency=latency; }
 
@@ -174,32 +223,10 @@ bool InstallSwapFlip(bool flipModel) noexcept {
     unsigned char jump[12]={0x48,0xB8,0,0,0,0,0,0,0,0,0xFF,0xE0};
     const auto hook=reinterpret_cast<std::uintptr_t>(&CreateSwapChainHook);
     std::memcpy(jump+2,&hook,sizeof(hook));
-    // The Present's flags, a leaf: `mov rax,&presentTable (in place of the chain's vtable: the `call [rax+40h]` that
-    // follows at 0x1118B45 goes to PresentHook; nothing between touches rax); xor r8d,r8d; pextrd r10d,xmm0,2 (the sync
-    // interval, about to go to edx); test r10d,r10d; jnz 1f; mov r10,&tearingFlags; mov r8d,[r10]; 1: ret`.
-    unsigned char leaf[]={0x48,0xB8,0,0,0,0,0,0,0,0,0x45,0x33,0xC0,0x66,0x41,0x0F,0x3A,0x16,0xC2,0x02,0x45,0x85,0xD2,
-                          0x75,0x0D,0x49,0xBA,0,0,0,0,0,0,0,0,0x45,0x8B,0x02,0xC3};
-    const auto table=reinterpret_cast<std::uintptr_t>(&presentTable[0]);
-    const auto flags=reinterpret_cast<std::uintptr_t>(&tearingFlags);
-    std::memcpy(leaf+2,&table,sizeof(table));
-    std::memcpy(leaf+27,&flags,sizeof(flags));
-    LARGE_INTEGER freq;
-    QueryPerformanceFrequency(&freq);
-    qpcFreq=static_cast<std::uint64_t>(freq.QuadPart);
     void* const createStub=edf::AllocateNearCode(image+kCreateCall,jump,sizeof(jump));
-    void* const presentStub=edf::AllocateNearCode(image+kPresentFlags,leaf,sizeof(leaf));
-    if(!createStub || !presentStub)return false;
-    auto callTo=[](unsigned rva,const void* to,const unsigned char* expected)->bool {
-        unsigned char* const site=image+rva;
-        const auto delta=static_cast<const unsigned char*>(to)-(site+5);
-        if(delta>0x7FFFFFF0 || delta<-0x7FFFFFF0)return false;
-        unsigned char code[6]={0xE8,0,0,0,0,0x90};
-        const auto rel=static_cast<std::int32_t>(delta);
-        std::memcpy(code+1,&rel,4);
-        return edf::PatchCode(site,expected,code,sizeof(code));
-    };
+    if(!createStub)return false;
     // The Present first: tearingFlags is 0 until a chain with tearing exists.
-    if(!callTo(kPresentFlags,presentStub,kPresentSig))return false;
+    if(!InstallPresent())return false;
     // The flip model is a developer switch (the review of #386): a windowed chain with tearing that the game turns
     // exclusive in place (SetFullscreenState at 0x111CAC3 / 0x111BF4D, no rebuild) fails its Present with the tearing
     // flag; the rebuild 0x111B220 leaves +0x90 null when both creations fail; a minimised window's waitable object never

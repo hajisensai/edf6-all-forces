@@ -43,6 +43,14 @@ void Want(const void* camera,float scopeFov) noexcept;
 bool Refused() noexcept;
 // The lens view's side (S x S) the last armed recording used (render thread: the lens view's world end checks it). 0: none.
 int Side() noexcept;
+// The camcorder's picture-in-picture (camcorder.cpp, game thread, every step it is wanted): viewport 3 renders `world`
+// (the camera's 16-float world matrix, as +0x220 holds it) at the vertical field `fov`, into `share` {x, y, w, h} of the
+// main view (camcorder_logic.h PipShare), its tail recorded where the engine records it (post stage and composite into
+// that rectangle, a split screen's second viewport). The lens comes first: while the scope wants it there is no
+// picture-in-picture. Stale after stepfresh::kEveryStep steps; nullptr: none.
+void WantPip(const float* world,float fov,const float* share) noexcept;
+// Whether the last recording rendered the picture-in-picture (any thread).
+bool PipShown() noexcept;
 // Mission start (game thread): the lens camera (the engine destroyed it with the mission's cameras) let go, a refusal
 // forgotten.
 void Reset() noexcept;

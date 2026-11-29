@@ -61,6 +61,7 @@
 #include "memory.h"
 #include "turretaim.h"
 #include "tvguide.h"
+#include "camcorder.h"
 #include "vecmath.h"
 #include <Xinput.h>
 #include <algorithm>
@@ -791,6 +792,13 @@ TvInput TvRead(const unsigned char* human) noexcept {
     return in;
 }
 
+// The player's input for the camcorder (camcorder.cpp): the mouse in front (its keys and pad it reads itself).
+CamInput CamRead(const unsigned char* human) noexcept {
+    CamInput in{InFront(),0.0f,0.0f};
+    if(in.front && !MouseDelta(human,&in.dx,&in.dy))in.dx=in.dy=0.0f;
+    return in;
+}
+
 // Called by the shim (rcx = the soldier) from every soldier's pre-update, the player's or not.
 bool __fastcall MapHumanFrame(unsigned char* human) noexcept {
     __try {
@@ -811,25 +819,27 @@ bool __fastcall MapHumanFrame(unsigned char* human) noexcept {
         Edf41Mother401DevTick();   // development only (Edf41Mother401Dev bit 32768); once a frame (the tick keeps its own frame check)
         InfantryScopeFrame(human);   // a scoped weapon open: the real optic's cue (infantryscope.cpp)
         const bool tv=TvFrame(human,open && game.open,TvRead(human));
+        const bool camcorder=CamcorderFrame(human,open && game.open,CamRead(human));   // free flight holds the soldier
         const bool enemy=EnemyControlSuppressHuman(human);
-        return tv || open || enemy;
+        return tv || open || enemy || camcorder;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
 // --- The camera ---
 // The matrix the game's look-to makes from `eye` toward `look`, into the camera.
 bool PutView(unsigned char* cam,const float* eye,const float* look) noexcept {
-    alignas(16) float dir[4]={look[0]-eye[0],look[1]-eye[1],look[2]-eye[2],0.0f};
-    if(!vec::Normalize(dir))return false;
     alignas(16) float m[16];
-    reinterpret_cast<LookToFn>(image+kLookTo)(m,dir);
-    for(int i=0;i<16;++i)if(!std::isfinite(m[i]))return false;
-    m[12]=eye[0];m[13]=eye[1];m[14]=eye[2];m[15]=1.0f;
+    if(!MapLookMatrix(eye,look,m))return false;
     std::memcpy(cam+kCamMatrix,m,sizeof(m));
     return true;
 }
 
 void Ease(float* at,const float* to,float k) noexcept { for(int i=0;i<3;++i)at[i]+=(to[i]-at[i])*k; }
+
+// The stock view of the camera step last seen (the camcorder starts its free camera there: MapStockView), under stockLock.
+struct StockView { const void* targetRef; const void* target; float eye[3],fwd[3]; stepfresh::Step at; };
+StockView stockView{};
+SRWLOCK stockLock=SRWLOCK_INIT;
 
 void Camera(unsigned char* cam,std::uint64_t generation) noexcept {
     if(camSide.shown && camSide.cam!=cam)return;   // another camera (a second local player's): the map is not its
@@ -847,14 +857,29 @@ void Camera(unsigned char* cam,std::uint64_t generation) noexcept {
     float tvEye[3],tvLook[3];
     const bool tv=!mapOpen && TvView(&tvHuman,tvEye,tvLook) &&
                   (At<const void*>(cam,kCamTargetRef)==tvHuman || At<const void*>(cam,kCamTarget)==tvHuman);
-    const bool open=mapOpen || tv;
-    const float* toEye=mapOpen ? p.eye : tvEye;
-    const float* toLook=mapOpen ? p.look : tvLook;
-    if(!open && !camSide.shown)return;
+    // The camcorder's free flight (camcorder.cpp) the same way, when neither the map nor the TV has the view.
+    const void* freeHuman=nullptr;
+    float freeEye[3],freeLook[3];
+    const bool flying=!mapOpen && !tv && CamcorderView(&freeHuman,freeEye,freeLook) &&
+                      (At<const void*>(cam,kCamTargetRef)==freeHuman || At<const void*>(cam,kCamTarget)==freeHuman);
+    const bool open=mapOpen || tv || flying;
+    const float* toEye=mapOpen ? p.eye : tv ? tvEye : freeEye;
+    const float* toLook=mapOpen ? p.look : tv ? tvLook : freeLook;
+    if(!open && !camSide.shown) {
+        AcquireSRWLockExclusive(&stockLock);
+        stockView.targetRef=At<const void*>(cam,kCamTargetRef);stockView.target=At<const void*>(cam,kCamTarget);
+        std::memcpy(stockView.eye,cam+kCamEyeRow,12);std::memcpy(stockView.fwd,cam+kCamFwdRow,12);stockView.at=stepfresh::Now();
+        ReleaseSRWLockExclusive(&stockLock);
+        return;
+    }
     // The stock view this frame (its eye; a point ahead along its forward row): where the map eases from and back to.
     const float* stockEye=reinterpret_cast<const float*>(cam+kCamEyeRow);
     const float* fwd=reinterpret_cast<const float*>(cam+kCamFwdRow);
     const float stockLook[3]={stockEye[0]+fwd[0]*100.0f,stockEye[1]+fwd[1]*100.0f,stockEye[2]+fwd[2]*100.0f};
+    AcquireSRWLockExclusive(&stockLock);
+    stockView.targetRef=At<const void*>(cam,kCamTargetRef);stockView.target=At<const void*>(cam,kCamTarget);
+    std::memcpy(stockView.eye,stockEye,12);std::memcpy(stockView.fwd,fwd,12);stockView.at=stepfresh::Now();
+    ReleaseSRWLockExclusive(&stockLock);
     std::memcpy(camSide.stock,cam+kCamMatrix,sizeof(camSide.stock));camSide.haveStock=true;
     if(open) {
         if(!camSide.shown || camSide.leaving) {   // taken: from where the camera is (or the way back), easing in
@@ -1055,16 +1080,34 @@ bool PlayerMap(MapReadout* out) noexcept {
     return fresh;
 }
 
-bool MapHoldsKeys() noexcept { return holds.load(std::memory_order_relaxed) || TvHoldsKeys(); }
+bool MapHoldsKeys() noexcept { return holds.load(std::memory_order_relaxed) || TvHoldsKeys() || CamcorderHoldsKeys(); }
 bool MapHoldsHumanKeys(const unsigned char* human) noexcept {
     if(!human)return false;
     AcquireSRWLockShared(&lock);
     const ObjRef owner=inputOwner;const bool held=holds.load(std::memory_order_relaxed);
     ReleaseSRWLockShared(&lock);
-    __try {return (held && owner.Is(human)) || TvHoldsHumanKeys(human);}
+    __try {return (held && owner.Is(human)) || TvHoldsHumanKeys(human) || CamcorderHoldsHumanKeys(human);}
     __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 bool MapOwnsView() noexcept { return cameraSession.Owns(); }
+bool MapStockView(const void* human,float* eye,float* forward) noexcept {
+    AcquireSRWLockShared(&stockLock);
+    const StockView v=stockView;
+    ReleaseSRWLockShared(&stockLock);
+    if(!human || !stepfresh::Fresh(v.at) || (v.targetRef!=human && v.target!=human))return false;
+    std::memcpy(eye,v.eye,12);std::memcpy(forward,v.fwd,12);
+    return true;
+}
+bool MapLookMatrix(const float* eye,const float* look,float* m) noexcept {
+    alignas(16) float dir[4]={look[0]-eye[0],look[1]-eye[1],look[2]-eye[2],0.0f};
+    if(!vec::Normalize(dir))return false;
+    alignas(16) float out[16];
+    reinterpret_cast<LookToFn>(image+kLookTo)(out,dir);
+    for(int i=0;i<16;++i)if(!std::isfinite(out[i]))return false;
+    out[12]=eye[0];out[13]=eye[1];out[14]=eye[2];out[15]=1.0f;
+    std::memcpy(m,out,sizeof(out));
+    return true;
+}
 bool MapHidesStockHud(const void* camera) noexcept {
     AcquireSRWLockShared(&hudLock);
     const bool hidden=maphud::Hides(hudRecord,camera,cameraSession.Generation());

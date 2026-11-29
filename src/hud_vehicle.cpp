@@ -252,6 +252,23 @@ void HighCamHint(Text* text,float width,float height,float s,bool on,bool keys,L
     l.x=(width-l.w)*0.5f;l.y=height*0.86f+2.0f*s;
 }
 
+void CamcorderLine(Text* text,float width,float height,float s,const CamcorderReadout& c,Line* lines,int* at) noexcept {
+    if(!LineSink{lines,at}.Room(1,__func__))return;
+    Line& l=lines[(*at)++];
+    Format(l,L"%ls",Tr(c.mode==camcorder::Mode::free ? Tx::camFree : c.mode==camcorder::Mode::fixed ? Tx::camFixed :
+                       c.mode==camcorder::Mode::follow ? Tx::camFollow : Tx::camIdle));
+    if(c.recording) {
+        const int sec=static_cast<int>(c.seconds);
+        Append(l,Tr(Tx::camRec),sec/60,sec%60);
+    }
+    if(c.saved==1)Append(l,L"%ls",Tr(Tx::camPhotoSaved));
+    else if(c.saved==2)Append(l,L"%ls",Tr(Tx::camVideoSaved));
+    else if(c.saved<0)Append(l,L"%ls",Tr(Tx::camSaveFailed));
+    l.scale=kLineScale*0.85f;l.rgba=c.recording ? kRed : c.saved<0 ? kAmber : kWhite;l.w=l.h=0.0f;
+    if(text)MeasureAll(*text,&l,1);
+    l.x=(width-l.w)*0.5f;l.y=height*0.04f+2.0f*s;
+}
+
 // The seats of the vehicle the player sits in (seatswitch.cpp, the user 2026-10-06 / 2026-10-07): a line low on the
 // screen, each seat's number, what it is and who holds it, the player's in brackets. The prompt's moment (p.hints) adds
 // the keys that move them; amber a moment after a refused press (the seat named taken, or no free seat), grey online with

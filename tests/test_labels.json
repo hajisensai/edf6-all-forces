@@ -554,6 +554,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "camcorder_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "camera_frame_native": {
    "labels": [
     "plugin-hud",
