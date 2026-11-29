@@ -37,6 +37,7 @@ import dsgo
 import mesh_simplify
 from mdb import (Mdb, Mesh, RabFile, bind_world, cmpl_compress, insert_member, mdb_read, mdb_write, rab_read,
                  rab_write)
+from menu_model import MENU_MODEL as MENU_MODEL_KEY
 
 MAX_VERTS = 0xFFFF                 # u16 index buffers: fewer than 65536 vertices per mesh
 # The classes built on VehicleBase, which load their model through the generic loader that reads the LOD table
@@ -350,7 +351,8 @@ def _archive_key(files: dict[str, bytes], path: str) -> str | None:
 
 class _Sgo:
     """A vehicle SGO's animation_model[0] in either file format (DSGO: pylib/dsgo.py; SGO: pylib/sgo.py, written back
-    with the writer that reproduces the file, so nothing else in it moves)."""
+    with the writer that reproduces the file, so nothing else in it moves), and the menu's model reference of a unified
+    model file (menu_animation_model[0]: [archive, model], pylib/menu_model.py), which names an archive too."""
 
     def __init__(self, data: bytes) -> None:
         self.dsgo = data[:4] == b'DSGO'
@@ -361,6 +363,8 @@ class _Sgo:
             self.cls = r.get('xgs_scene_object_class') if 'xgs_scene_object_class' in names else None
             self.entry = r.get('animation_model').items[0] if 'animation_model' in names else None
             items = self.entry.items if isinstance(self.entry, dsgo.Node) else None
+            menu = r.get(MENU_MODEL_KEY).items[0] if MENU_MODEL_KEY in names else None
+            self.menu = menu.items if isinstance(menu, dsgo.Node) else None
         else:
             import sgo
             self.version, self.members = sgo.read(data)
@@ -370,6 +374,8 @@ class _Sgo:
             am = self.members.get('animation_model')
             self.entry = am[0] if isinstance(am, list) and am else None
             items = self.entry if isinstance(self.entry, list) else None
+            mm = self.members.get(MENU_MODEL_KEY)
+            self.menu = mm[0] if isinstance(mm, list) and mm and isinstance(mm[0], list) else None
         self.items = items
 
     def model(self) -> tuple[str, str] | None:
@@ -388,32 +394,36 @@ class _Sgo:
             out.append((name, float(d) if not hasattr(d, 'value') else float(d.value)))
         return out
 
-    def with_archive(self, path: str) -> bytes:
-        """The SGO with its model drawn from archive `path` (app:/object/x.mrab), the model and any LOD table as they
-        were (pylib/texshare.py: models merged into one archive)."""
-        _req(self.items is not None and len(self.items) >= 2, 'no animation_model[0]')
-        if self.dsgo:
-            self.entry.items[0] = path
-            return dsgo.compact(self.doc)
-        _req(self.writer is not None, 'an SGO neither SGO writer reproduces')
-        self.entry[0] = path
-        return self.writer(self.version, self.members)
+    def menu_model(self) -> tuple[str, str] | None:
+        """menu_animation_model[0] (archive, model), None when the file has no menu model."""
+        it = self.menu
+        if not it or len(it) < 2 or not isinstance(it[0], str) or not isinstance(it[1], str):
+            return None
+        return it[0], it[1]
 
-    def with_models(self, rename) -> bytes:  # noqa: ANN001 - Callable[[str], str]
-        """The SGO with its model and every LOD table row's model `rename`d (pylib/texshare.py OWN_MODELS: a source's
-        models given names of their own in a merged archive), the archive and the distances as they were."""
-        _req(self.items is not None and len(self.items) >= 2, 'no animation_model[0]')
+    def with_moved(self, archive, rename) -> bytes:  # noqa: ANN001 - Callable[[str], str | None], Callable[[str, str], str]
+        """The SGO with every model reference (animation_model[0] with its LOD table, menu_animation_model[0]) whose
+        archive `archive` maps (an archive path -> its new path, None = stays) drawn from that path, its model and any
+        LOD table row's model rename(old archive path, name); the rest as it was (pylib/texshare.py: models merged into
+        one archive). Both references: the battle loads the one, the room / HQ preview the other (src/room_preview.cpp
+        MenuModelLoad), and an archive one of them names that is not installed is a null model the preview's load
+        dereferences (EDF.dll 0x1100303)."""
+        for items in (self.items, self.menu):
+            if not items or len(items) < 2 or not isinstance(items[0], str) or not isinstance(items[1], str):
+                continue
+            old = items[0]
+            path = archive(old)
+            if path is None:
+                continue
+            items[0] = path
+            items[1] = rename(old, items[1])
+            if len(items) >= 3:
+                for row in (items[2].items if self.dsgo else items[2]):
+                    cells = row.items if self.dsgo else row
+                    cells[0] = rename(old, cells[0])
         if self.dsgo:
-            self.entry.items[1] = rename(self.entry.items[1])
-            if len(self.entry.items) >= 3:
-                for row in self.entry.items[2].items:
-                    row.items[0] = rename(row.items[0])
             return dsgo.compact(self.doc)
         _req(self.writer is not None, 'an SGO neither SGO writer reproduces')
-        self.entry[1] = rename(self.entry[1])
-        if len(self.entry) >= 3:
-            for row in self.entry[2]:
-                row[0] = rename(row[0])
         return self.writer(self.version, self.members)
 
     def with_table(self, table: list[tuple[str, float]]) -> bytes:
