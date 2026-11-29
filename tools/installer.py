@@ -1023,6 +1023,10 @@ def install(game: str, campaign_requested: bool = False) -> None:
                  '! The test range\'s pack was not registered this time (see why above) and the range stays as it was; '
                  'run the installer again once the missing resources above are there.'))
     install_zw_texts(game)   # after every writer of the text tables above (the packs, the range's registration)
+    # The map texture pool (pylib/maptexpool.py, MapTexturePool): last, over every map archive the writers above left.
+    import maptexpool
+    for line in maptexpool.install(game, maptexpool.wanted(planned)):
+        print(line)
     print(tr('\n安装完成。启动游戏即可。', '\nInstall complete. Start the game.'))
     print(tr('联机请同时更新配套 EDF Coop：全军出击房间仅对兼容的 MOD 玩家开放。',
              'For online play also update the matching EDF Coop: All Forces rooms are open only to players with compatible mods.'))
@@ -1201,6 +1205,9 @@ def uninstall(game: str) -> None:
             print(tr('保留（之后被别的工具改过）', 'Kept (changed by another tool since)'), path)
     for path in make_bigmap.remove(game)[0]:
         print(tr('删除', 'Deleting'), path)
+    import maptexpool   # with 1 and 2: the pooled archives need the plugin's lookup; back to their originals
+    for path in maptexpool.remove(game):
+        print(tr('还原/删除', 'Restoring / deleting'), path)
     if choice == '1':
         for path in make_optics.remove(game)[0]:
             print(tr('还原/删除瞄具资源', 'Restoring / deleting sight files'), path)

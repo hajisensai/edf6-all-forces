@@ -4999,6 +4999,22 @@
    ],
    "scripts": []
   },
+  "maptexpool": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/maptexpool_test.py"
+   ]
+  },
   "march_pace": {
    "labels": [
     "plugin-native",

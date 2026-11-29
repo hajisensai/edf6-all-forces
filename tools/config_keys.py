@@ -2880,6 +2880,12 @@ K('Edf41MaterialCompatibility', None, TEXT, '1',
       '; 保留 EDF6 的光照与反射渲染；修改后需重跑安装器生成资源，0 恢复 EDF6 同名着色器。',
       ';   EDF4.1 的金色涂装（BM03 维加泰金色）同时转为 EDF6 原版金色涂装的金属金材质（pylib/goldcoat.py）。',
       ';   （原版的爬行战车金色及其武器、巴尔加金色不受此项控制：安装时总是生成私有金色模型并重定向。）')),
+K('MapTexturePool', None, TEXT, '1',
+  read='pylib/maptexpool.py',
+  ini=(
+      '',
+      '; 安装生成期：1 = 安装器把多个地图包里完全相同的贴图只留一份，放进 Mods/MAP/_SHARED.RAB，各地图包的模型改用它',
+      ';   （插件按 _POOL_ 前缀到共享包里找贴图），省下几个 GB 磁盘；0 = 下次运行安装器时把地图包逐字节还原、删除共享包。')),
 K('AuraVehicles', 'auraVehicles', BOOL, True,
   note=("aura.cpp: the command / repair / ammo trucks' auras (docs/feature-aura-vehicles.md)",),
   ini=(
