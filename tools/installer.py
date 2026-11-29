@@ -1020,6 +1020,8 @@ def install(game: str, campaign_requested: bool = False) -> None:
         cache.record('bigmap', {f'MAP/{make_bigmap.MAP_FILE}': mac,
                                 **{f'MAP/{name}': data for name, data in pieces.items()}})
     cache.save()  # assets succeeded: a later mission failure must not force expensive regeneration
+    import make_map_underlay   # after every writer of Mods/MAP (EDF5 / 4.1 / X-Morph maps, the big map) and its cache record
+    make_map_underlay.run(game, make_map_underlay.wanted(planned), cache)
     print(tr('写入测试场关卡（「EDF6VehicleCrew 测试场」任务包：测试场一关只有靶子、没有敌人，之后是几关对战预制关；联机时大家要有同样的关卡和物体）……',
              'Writing the test range missions (the "EDF6VehicleCrew test range" pack: the range itself with targets and no '
              'enemies, then a few preset versus missions; everyone in an online room needs the same missions and objects)...'))
@@ -1031,6 +1033,14 @@ def install(game: str, campaign_requested: bool = False) -> None:
                  '! The test range\'s pack was not registered this time (see why above) and the range stays as it was; '
                  'run the installer again once the missing resources above are there.'))
     install_zw_texts(game)   # after every writer of the text tables above (the packs, the range's registration)
+    # The terrain destruction data (tools/make_destruct_data.py): after every map writer above, before the pool.
+    import make_destruct_data
+    print(tr('生成每张地图的地形破坏数据（Mods/MAP/<地图>.DESTRUCT：地形块、层硬度、禁挖区）……',
+             'Building the terrain destruction data of every map (Mods/MAP/<map>.DESTRUCT: ground pieces, layer hardness, no-dig areas)...'))
+    written_dd, skipped_dd = make_destruct_data.install(game)
+    print(tr(f'  写入 {len(written_dd)} 个', f'  Wrote {len(written_dd)}'))
+    for name, why in skipped_dd:
+        print(tr('  跳过', '  Skipped'), name, why)
     # The map texture pool (pylib/maptexpool.py, MapTexturePool): last, over every map archive the writers above left.
     import maptexpool
     for line in maptexpool.install(game, maptexpool.wanted(planned)):
@@ -1124,6 +1134,7 @@ def uninstall(game: str) -> None:
     import edf41_maps
     import make_xm_maps
     import map_import
+    import make_destruct_data
     import worldmap_pack
     import edf41_menu_bg
     import ui_skin
@@ -1186,7 +1197,7 @@ def uninstall(game: str) -> None:
         remove_autoturret(game)
         import menu_preview
         import support_loadout
-        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, edf41_maps.remove, make_xm_maps.remove, map_import.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
+        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, edf41_maps.remove, make_xm_maps.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
                        make_sub.remove, make_jets.remove):
             deleted, kept = remove(game)
             for path in deleted:
@@ -1212,6 +1223,9 @@ def uninstall(game: str) -> None:
             print(tr('还原', 'Restoring'), path)
         for path in kept:
             print(tr('保留（之后被别的工具改过）', 'Kept (changed by another tool since)'), path)
+    import make_map_underlay   # its stock map copies (the other maps' bodies go with their writers' files)
+    for path in make_map_underlay.remove(game)[0]:
+        print(tr('删除', 'Deleting'), path)
     for path in make_bigmap.remove(game)[0]:
         print(tr('删除', 'Deleting'), path)
     import maptexpool   # with 1 and 2: the pooled archives need the plugin's lookup; back to their originals

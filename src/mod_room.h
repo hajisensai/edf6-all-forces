@@ -131,8 +131,10 @@ namespace crew {
 //      pack list offers only a pack every member takes, and a guest whose room follows one it does not take leaves the
 //      room. A build of 34 still publishes bit 2048, accepts a loadout this one refuses, and writes a v5 word (no k=,
 //      read as no word): it would be named as lacking the preload set, fly a loaded jet stock, and skip the pack checks.
+// 36 (2026-11-29): the terrain destruction channel (terrain_destruct.cpp, magic TDIG v1: the host's numbered craters).
+//      A build of 35 neither sends nor reads it: its ground would stay whole where the host's is dug.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=35;  // bit 2048 retired + pylon weighs its rack + room mission packs (word v6)
+constexpr std::int64_t kAllForcesRoomProtocol=36;  // + terrain destruction channel (TDIG)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

@@ -1,0 +1,258 @@
+"""pylib/map_underlay.py, pylib/hkheightfield.py and tools/make_map_underlay.py (map redesign task A3). The first class
+needs no game files: the field solved under synthetic collision (never over a triangle, checked by dense random points
+and by `above`; CLEAR under flat ground; under a tunnel roof, not into it; open quads at the floor), the spacing budget, the MAD-level
+contract on a synthetic collision file without ground (unchanged bytes), the ini switch and the ownership rules. The
+second needs the player's game (skipped without it): a stock map built and read back, nothing over its collision,
+idempotence, strip as the inverse; a height field written into its tagfile (the hknp types are the stock file's) and
+read back (fields, tree, never over what was asked)."""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+sys.path[:0] = [os.path.join(ROOT, 'pylib'), os.path.join(ROOT, 'tools')]
+import gamedir  # noqa: E402
+import hkfile  # noqa: E402
+import hkheightfield as hf  # noqa: E402
+import ledger  # noqa: E402
+import make_map_underlay as mmu  # noqa: E402
+import map_underlay as mu  # noqa: E402
+
+
+def grid(n: int, step: float, h=lambda x, z: 0.0, x0: float = 0.0, z0: float = 0.0) -> np.ndarray:  # noqa: ANN001
+    """n x n cells of `step` metres, two triangles each, heights h(x, z): (2 n^2, 3, 3)."""
+    def p(i: int, j: int) -> tuple[float, float, float]:
+        x, z = x0 + i * step, z0 + j * step
+        return (x, float(h(x, z)), z)
+    out = []
+    for i in range(n):
+        for j in range(n):
+            out.append((p(i, j), p(i, j + 1), p(i + 1, j)))
+            out.append((p(i + 1, j), p(i, j + 1), p(i + 1, j + 1)))
+    return np.array(out, dtype=np.float64)
+
+
+def quad(x0: float, x1: float, z0: float, z1: float, y: float) -> np.ndarray:
+    return np.array([((x0, y, z0), (x0, y, z1), (x1, y, z0)), ((x1, y, z0), (x0, y, z1), (x1, y, z1))])
+
+
+def field_at(h: np.ndarray, g: mu.Grid, x: np.ndarray, z: np.ndarray) -> np.ndarray:
+    """The field (the higher fold) at points inside the grid."""
+    fx, fz = (x - g.x0) / g.d, (z - g.z0) / g.d
+    qi = np.clip(np.floor(fx).astype(np.int64), 0, g.nx - 1)
+    qj = np.clip(np.floor(fz).astype(np.int64), 0, g.nz - 1)
+    return mu._field_max(h, qi, qj, np.clip(fx - qi, 0, 1), np.clip(fz - qj, 0, 1))
+
+
+def solve(tri: np.ndarray, d: float) -> tuple[mu.Grid, np.ndarray, np.ndarray, np.ndarray]:
+    pts = tri.reshape(-1, 3)
+    g = mu.Grid.over(pts.min(0), pts.max(0), d)
+    h, touched, surf = mu.solve(tri, g)
+    return g, h, touched, surf
+
+
+class Portable(unittest.TestCase):
+    def assert_under(self, tri: np.ndarray, g: mu.Grid, h: np.ndarray, touched: np.ndarray, per: int = 40) -> None:
+        """At random points of every triangle over a quad with collision: the field CLEAR under it at least."""
+        self.assertEqual(mu.above(tri, g, h + mu.CLEAR - 1e-4), 0, 'over a triangle at a vertex or crossing')
+        rng = np.random.default_rng(3)
+        w = rng.dirichlet((1.0, 1.0, 1.0), size=(len(tri), per))
+        p = np.einsum('nsk,nkd->nsd', w, tri).reshape(-1, 3)
+        fx = np.clip(np.floor((p[:, 0] - g.x0) / g.d).astype(np.int64), 0, g.nx - 1)
+        fz = np.clip(np.floor((p[:, 2] - g.z0) / g.d).astype(np.int64), 0, g.nz - 1)
+        on = touched[fx, fz]
+        f = field_at(h, g, p[on, 0], p[on, 2])
+        self.assertLessEqual(float((f - (p[on, 1] - mu.CLEAR)).max()), 1e-6, 'over a triangle inside it')
+
+    def test_flat_ground_at_clear(self) -> None:
+        tri = grid(10, 3.0)
+        g, h, touched, _ = solve(tri, 2.0)
+        self.assertTrue(touched.all())
+        np.testing.assert_allclose(h, -mu.CLEAR, atol=1e-9)
+        self.assert_under(tri, g, h, touched)
+
+    def test_rolling_ground(self) -> None:
+        tri = grid(30, 2.5, lambda x, z: 3.0 * np.sin(x / 9.0) + 2.0 * np.cos(z / 7.0))
+        g, h, touched, surf = solve(tri, 1.5)
+        self.assert_under(tri, g, h, touched)
+        gap = (surf - h)[np.isfinite(surf)]
+        self.assertLess(float(np.percentile(gap, 95)), mu.CLEAR + 0.1, 'smooth ground: the field close under it')
+
+    def test_rough_ground_and_soup(self) -> None:
+        """Random bumps of a metre at every vertex, and a soup of random steep triangles over them."""
+        rng = np.random.default_rng(5)
+        tri = grid(12, 2.0, lambda x, z: float(np.sin(x * 12.9898 + z * 78.233) * 43758.5453 % 1.0))
+        soup = rng.uniform((0, -3, 0), (24, 6, 24), (60, 3, 3))
+        tri = np.concatenate([tri, soup])
+        for d in (1.0, 2.5, 4.0):
+            g, h, touched, _ = solve(tri, d)
+            self.assert_under(tri, g, h, touched)
+
+    def test_walls_and_pit(self) -> None:
+        """A pit 5 m deep with vertical walls: the field in it under its floor; a vertical wall on flat ground does not
+        lower the field off its foot by more than a quad."""
+        ground = np.concatenate([quad(0, 40, 0, 15, 0.0), quad(0, 40, 25, 40, 0.0), quad(0, 15, 15, 25, 0.0),
+                                 quad(25, 40, 15, 25, 0.0), quad(15, 25, 15, 25, -5.0)])
+        walls = []
+        for (ax, az), (bx, bz) in (((15, 15), (25, 15)), ((25, 15), (25, 25)), ((25, 25), (15, 25)), ((15, 25), (15, 15))):
+            walls += [((ax, 0, az), (bx, 0, bz), (ax, -5, az)), ((bx, 0, bz), (bx, -5, bz), (ax, -5, az))]
+        tri = np.concatenate([ground, np.array(walls, dtype=np.float64)])
+        g, h, touched, _ = solve(tri, 2.0)
+        self.assert_under(tri, g, h, touched)
+        x = g.x0 + np.arange(g.nx + 1) * g.d
+        z = g.z0 + np.arange(g.nz + 1) * g.d
+        xx, zz = np.meshgrid(x, z, indexing='ij')
+        pit = (xx > 15) & (xx < 25) & (zz > 15) & (zz < 25)
+        self.assertLessEqual(float(h[pit].max()), -5.0 - mu.CLEAR + 1e-9)
+        far = (np.abs(xx - 20) > 5 + 2 * g.d) | (np.abs(zz - 20) > 5 + 2 * g.d)
+        np.testing.assert_allclose(h[far], -mu.CLEAR, atol=1e-9)
+
+    def test_tunnel_roof_below_is_not_filled(self) -> None:
+        """A tunnel roof 1.5 m under the ground's middle: the field under the roof there (nothing fills the tunnel);
+        the ground elsewhere CLEAR over the field."""
+        tri = np.concatenate([grid(4, 20.0), quad(30.0, 50.0, 30.0, 50.0, -1.5)])
+        g, h, touched, _ = solve(tri, 2.0)
+        self.assert_under(tri, g, h, touched)
+        x = g.x0 + np.arange(g.nx + 1) * g.d
+        xx, zz = np.meshgrid(x, g.z0 + np.arange(g.nz + 1) * g.d, indexing='ij')
+        under = (xx >= 30) & (xx <= 50) & (zz >= 30) & (zz <= 50)
+        self.assertLessEqual(float(h[under].max()), -1.5 - mu.CLEAR + 1e-9)
+        away = (np.abs(xx - 40) > 10 + g.d) | (np.abs(zz - 40) > 10 + g.d)
+        np.testing.assert_allclose(h[away], -mu.CLEAR, atol=1e-9)
+
+    def test_open_quads_at_the_floor(self) -> None:
+        """A hole without collision in the ground (a shaft down to nothing): its quads are open, their samples at the
+        floor, the field around it still CLEAR under the ground."""
+        tri = np.concatenate([quad(0, 40, 0, 10, 0.0), quad(0, 40, 30, 40, 0.0), quad(0, 10, 10, 30, 0.0),
+                              quad(30, 40, 10, 30, 0.0)])
+        g, h, touched, _ = solve(tri, 2.0)
+        self.assertFalse(touched[6:14, 6:14].any())
+        self.assertTrue(touched[:5].all())
+        f = mu.settle(h, touched, g.d)
+        self.assertEqual(f.floor, -mu.CLEAR - mu.DIG)
+        self.assertTrue((f.h[7:14, 7:14] == f.floor).all(), 'nothing over the hole')
+        np.testing.assert_allclose(f.h[:5], -mu.CLEAR, atol=1e-9)
+        self.assertAlmostEqual(f.ceiling, -mu.CLEAR + mu.RAISE)
+
+    def test_spacing_budget(self) -> None:
+        pieces = [(4000.0, 3000.0, 2_000_000), (4000.0, 500.0, 3000), (200.0, 200.0, 50_000)]
+        ds = mu._spacing(pieces)
+        n = sum((np.ceil(sx / d) + 1) * (np.ceil(sz / d) + 1) for (sx, sz, _), d in zip(pieces, ds))
+        self.assertLessEqual(n, mu.SAMPLE_BUDGET)
+        self.assertEqual(ds[0], ds[2], 'one map-wide step')
+        self.assertGreater(ds[0], mu.SPACING_MAX, 'the budget alone makes the step coarser than SPACING_MAX')
+        roomy = mu._spacing([(1000.0, 1000.0, 2_000_000), (4000.0, 500.0, 3000), (200.0, 200.0, 50_000)])
+        self.assertEqual(roomy, [mu.SPACING_MIN, mu.SPACING_MAX, mu.SPACING_MIN],
+                         'a few big triangles: coarser, but no coarser than SPACING_MAX')
+        self.assertEqual(mu._spacing([(100.0, 100.0, 100_000)]), [mu.SPACING_MIN])
+        for d in ds:
+            self.assertEqual(d * 8, int(d * 8))
+
+    # ---------------------------------------------------------------------------------------- the height field
+
+    def sample_mad(self) -> bytes:
+        import frozen_collision_probe
+        import hkcms_build
+        return hkcms_build.write_mad(frozen_collision_probe._sample()[0])
+
+    # ---------------------------------------------------------------------------------------- the MAD contract
+
+    def test_no_ground_no_change(self) -> None:
+        mad = self.sample_mad()
+        self.assertEqual(mu.underlay(mad, mu.MapLookup([], {})), mad)
+        out, rep = mu.build(mad, mu.MapLookup(['ragdoll_doppler_radar'], {}))
+        self.assertEqual(out, mad)
+        self.assertIn('no ground mesh', rep.pieces[0].note)
+        self.assertFalse(mu.underlaid(mad))
+        self.assertEqual(mu.strip(mad), mad)
+        self.assertEqual(mu.verify(mad)[0], [])
+        self.assertTrue(mmu.havok2020(mad))
+
+    def test_ini_switch(self) -> None:
+        self.assertTrue(mmu.wanted(''))
+        self.assertTrue(mmu.wanted('[VehicleCrew]\nOther=0\n'))
+        self.assertFalse(mmu.wanted('﻿[VehicleCrew]\nmapunderlay = 0 ; off\n'))
+        self.assertTrue(mmu.wanted('[VehicleCrew]\nMapUnderlay=1\n'))
+        self.assertTrue(mmu.wanted('[Other]\nMapUnderlay=0\n'), 'another section')
+        self.assertFalse(mmu.wanted('[VehicleCrew]\nMapUnderlay=0\nMapUnderlay=1\n'), 'the first one')
+
+    def test_workers(self) -> None:
+        self.assertGreaterEqual(mmu.workers(1), 1)
+        self.assertLessEqual(mmu.workers(100), mmu.WORKERS)
+        self.assertEqual(mmu.workers(1), 1)
+
+    def test_ownership(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            led = ledger.Ledger(root)
+            self.assertEqual(mmu._basis(led, 'MAP/A.MAD'), (mmu.OWNER, ''), 'a stock map')
+            os.makedirs(os.path.join(root, 'Mods', 'MAP'))
+            with open(led.disk('MAP/B.MAD'), 'wb') as f:
+                f.write(b'other mod')
+            self.assertIsNone(mmu._basis(led, 'MAP/B.MAD')[0], 'unknown to the ledger')
+            led.put('bigmap', 'MAP/C.MAD', b'ours')
+            self.assertEqual(mmu._basis(led, 'MAP/C.MAD'), ('bigmap', ''), 'another step\'s: written back as its')
+            led.put(mmu.OWNER, 'MAP/C.MAD', b'ours')
+            self.assertEqual(mmu._basis(led, 'MAP/C.MAD')[0], 'bigmap', 'our claim beside it does not count')
+            led.put(mmu.OWNER, 'MAP/D.MAD', b'mine')
+            self.assertEqual(mmu._basis(led, 'MAP/D.MAD')[0], mmu.OWNER)
+            led.put('xmmaps', 'MAP/E.MAD', b'x')
+            led.put('edf41maps', 'MAP/E.MAD', b'x')
+            self.assertIsNone(mmu._basis(led, 'MAP/E.MAD')[0], 'several writers')
+            with open(led.disk('MAP/D.MAD'), 'wb') as f:
+                f.write(b'edited')
+            self.assertIsNone(mmu._basis(led, 'MAP/D.MAD')[0], 'changed since')
+
+
+GAME = gamedir.find()
+STOCK_MAP = 'IG_2000MCITY'          # a stock map with a small FMB ground (a few seconds)
+
+
+@unittest.skipUnless(GAME, 'needs the game (Chunk02.cpk)')
+class Stock(unittest.TestCase):
+    def test_stock_map(self) -> None:
+        maps = mmu.Maps(GAME)
+        mad = maps.read_stock(f'{STOCK_MAP}.MAD')
+        lookup = mu.MapLookup.from_mac(maps.read_stock(f'{STOCK_MAP}.MAC'))
+        self.assertTrue(lookup.terrain)
+        out, rep = mu.build(mad, lookup, stats=True)
+        self.assertGreater(rep.samples, 0)
+        self.assertLessEqual(rep.samples, mu.SAMPLE_BUDGET)
+        self.assertEqual(sum(p.above for p in rep.pieces), 0, 'the field over a collision triangle')
+        problems, stats = mu.verify(out)
+        self.assertEqual(problems, [])
+        self.assertEqual(stats['samples'], rep.samples)
+        self.assertLessEqual(stats['memory'], mu.MEMORY_LIMIT)
+        self.assertEqual(stats['bodies'], rep.bodies_after)
+        self.assertEqual(stats['bodies'] - stats['underlay_bodies'], rep.bodies_before)
+        self.assertTrue(mu.underlaid(out))
+        again, rep2 = mu.build(out, lookup)
+        self.assertTrue(rep2.already)
+        self.assertEqual(again, out, 'idempotent')
+        self.assertEqual(mu.strip(out), mad, 'strip is the inverse')
+
+    def test_height_field_round_trip(self) -> None:
+        import bigmap
+        tf = hkfile.read(bigmap.Marc.parse(mmu.Maps(GAME).read_stock(f'{STOCK_MAP}.MAD')).get('collision.hkt'))
+        x = np.linspace(0, 20, 37)[:, None]
+        z = np.linspace(0, 30, 53)[None, :]
+        h = 5 * np.sin(x / 3) + 2 * np.cos(z / 4)
+        f = hf.Field(h, 1.5, 2.0, float(h.min()) - mu.DIG, float(h.max()) + mu.RAISE)
+        body = hkfile.Physics(tf).bodies()[0]
+        body.set_shape(hf.write(tf, f))
+        back = hkfile.Physics(hkfile.read(tf.write())).bodies()[0].shape
+        self.assertEqual(back.type.full_name, hf.SHAPE)
+        self.assertEqual(hf.problems(back), [])
+        r = hf.read(back)
+        self.assertEqual((r.res_x, r.res_z, r.sx, r.sz), (37, 53, 1.5, 2.0))
+        self.assertLessEqual(float((r.h - h).max()), 0.0, 'never over what was asked')
+        self.assertLess(float((h - r.h).max()), (f.ceiling - f.floor) / 65535 * 2 + 1e-5)
+        self.assertLess(hf.memory(back), 37 * 53 * 2 + 4096)
+
+
+if __name__ == '__main__':
+    unittest.main()

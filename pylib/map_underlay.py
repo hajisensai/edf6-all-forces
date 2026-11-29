@@ -1,0 +1,665 @@
+"""A height field under every terrain piece of a map (map redesign task A3, docs/plan-2026-11-29-map-redesign.md).
+
+EDF6's ground collision is the terrain mesh itself (docs/map-redesign-re-colerr.md: render = collision), and its
+triangles are two-sided and have no thickness: whatever gets pushed through them keeps falling. The underlay is one
+hknpHeightFieldShape body per terrain piece (pylib/hkheightfield.py), added to the map's own MAD (collision.hkt) at
+install time so that the stock loader builds it like every other map body (docs/map-redesign-re-addbody.md). Its
+dispatch type is DISTANCE_FIELD: the height field has its signed-distance query (0xE377E0, registered at 0xD9C76D in
+the shape-function table's +0xC8 slot), so everything under its surface is inside it and pushed up, however deep.
+
+  underlay(mad, lookup) -> mad      the pure entry point (MAD bytes in, MAD bytes out); `build` also returns a Report
+  MapLookup.from_mac(mac)           the map's terrain pieces and every record's placement
+  verify(mad) -> (problems, stats)  the read-back check
+
+The field of a terrain piece (mapb def type 3, .fmep, record +0x44 far-only flag 0), in the piece's model space:
+  * A grid of samples over the XZ bounds of the piece's own mesh bodies (its ground). One spacing for the whole map
+    (the smallest on a 1/8 m step whose samples fit SAMPLE_BUDGET, run-time bytes under MEMORY_LIMIT, no closer than
+    SPACING_MIN, no wider than SPACING_MAX); a piece with few ground triangles for its area (far scenery) is sampled
+    at its own triangle size instead.
+  * Every collision triangle there limits the samples: the piece's own bodies, and every other placed body of the map
+    (each placement of its model) brought into the piece's model space for each placement of the piece. A sample
+    starts CLEAR under the lowest surface over it (the ground, and under it a tunnel's floor, a basement, a lower
+    level: nothing gets filled in). The field over a quad is linear on either of its two triangles (either fold), and
+    the collision is linear on each triangle, so their difference peaks at the triangles' vertices and at the
+    crossings of their edges with the grid's lines and both diagonal families: at each such point, for each quad
+    holding it, the four corners of the quad are lowered by the worst excess of either fold. The field ends at least
+    CLEAR under every triangle whichever way the run time folds the quad.
+  * A quad without any collision (beyond the edge of an irregular piece, a hole down to nothing) has its corners at
+    the field's floor (DIG under its lowest sample): nothing is put over open air.
+  * The floor and the ceiling (RAISE over the highest sample) bound the samples at run time too (the u16 storage and
+    the bounding volume's tree cover that range): terrain deformation may move a sample anywhere within them.
+A map without terrain pieces (an underground map) gets nothing.
+
+Writing: one body per terrain model named `<model>.<node of the model's ground body>_edf6underlay0` (the map loader
+splits body names at '.', the model part picks the placed object: docs/map-format.md), with the model's ground body
+cinfo as the template: static (motionType / qualityId as the stock ground), materialId of the ground,
+collisionFilterInfo FILTER_INFO (layer 17 in bits 0-4, the 0xD929F0 layout; docs/map-redesign-re-havok.md),
+orientation identity and position (x0, 0, z0), the grid's first sample in the model space (a height field's own space
+starts at its first sample; the body sits in the placed object's space like the stock ground body, every placement of
+the model).
+
+The model's placements are mapb records: position (+0x04), rotation in degrees (+0x10 x, +0x14 y, +0x18 z), turned
+into the object matrix the way the map loader does (0x1169B0: _rotation).
+"""
+from __future__ import annotations
+
+import math
+import struct
+from dataclasses import dataclass, field
+
+import numpy as np
+
+import bigmap
+import hkcms
+import hkfile
+import hkheightfield
+import hkshape
+import hktag
+
+CLEAR = 0.05             # m the field lies under the lowest collision of its quad
+DIG = 20.0               # m under the lowest sample the field's floor lies (room for craters at run time)
+RAISE = 2.0              # m over the highest sample its ceiling lies
+SPACING_MIN = 1.0        # m between samples, at least
+SPACING_MAX = 2.5        # m between samples the plan allows (a map needing more is reported)
+MEMORY_LIMIT = 5 << 20   # run-time bytes the underlay of one map may take
+SAMPLE_BUDGET = 1_900_000   # samples of one map: 2 bytes each + the tree (~0.33 bytes each) + bodies, under the limit
+STEEP = 2.0              # |dy / dx| + |dy / dz| over which a triangle limits a quad by its lowest point there
+FILTER_INFO = 0x11       # layer 17 (bits 0-4), group / subsystem / don't-collide 0 (0xD929F0)
+TAG = '_edf6underlay'    # in the node part of every underlay body's name
+FAR_ONLY = 0x44          # mapb record: the far-only flag
+CHUNK = 1_000_000        # points / (triangle, sample) pairs per step (memory)
+
+Vec3 = tuple[float, float, float]
+Placement = tuple[Vec3, Vec3]          # record position, rotation in degrees (x, y, z)
+
+
+# ------------------------------------------------------------------------------------------------ map lookup
+
+
+@dataclass
+class MapLookup:
+    """What the underlay needs besides the MAD: the terrain pieces (models), every placed model's records (model ->
+    placements; model = the def name without its extension, lower case, as the MAD's body names begin)."""
+    terrain: list[str]
+    placements: dict[str, list[Placement]]
+
+    @classmethod
+    def from_mac(cls, mac: bytes) -> 'MapLookup':
+        """From the map's MAC (map.mapb)."""
+        mb = bigmap.MapB(bigmap.Marc.parse(mac).get('map.mapb'))
+        terrain: list[str] = []
+        placements: dict[str, list[Placement]] = {}
+        for i in range(mb.rec_n):
+            k = mb.def_index(i)
+            stem, _, ext = mb.def_name(k).lower().rpartition('.')
+            at = mb.rec_off + i * bigmap.REC
+            placements.setdefault(stem, []).append((struct.unpack_from('<3f', mb.raw, at + 4),
+                                                    struct.unpack_from('<3f', mb.raw, at + 0x10)))
+            # FMB ground: a terrain def (type 3; its .mdx entries are far meshes) loaded as .fmep
+            if (mb.def_type(k) == 3 and ext == 'fmep' and not struct.unpack_from('<i', mb.raw, at + FAR_ONLY)[0]
+                    and stem not in terrain):
+                terrain.append(stem)
+        return cls(terrain, placements)
+
+
+# ------------------------------------------------------------------------------------------------ geometry
+
+
+def _rotation(rot: Vec3) -> np.ndarray:
+    """A mapb record's rotation (degrees x, y, z) as a column-vector matrix: world = R @ local + position. The map
+    loader's own matrix (0x1169B0, sinf / cosf of each angle, row vectors): row x = (cz cy, sz cy, -sy),
+    row y = (cz sy sx - sz cx, sz sy sx + cz cx, cy sx), row z = (cz sy cx + sz sx, sz sy cx - cz sx, cy cx)."""
+    sx, cx = math.sin(math.radians(rot[0])), math.cos(math.radians(rot[0]))
+    sy, cy = math.sin(math.radians(rot[1])), math.cos(math.radians(rot[1]))
+    sz, cz = math.sin(math.radians(rot[2])), math.cos(math.radians(rot[2]))
+    rows = np.array([[cz * cy, sz * cy, -sy],
+                     [cz * sy * sx - sz * cx, sz * sy * sx + cz * cx, cy * sx],
+                     [cz * sy * cx + sz * sx, sz * sy * cx - cz * sx, cy * cx]])
+    return rows.T
+
+
+def _quat_mat(q) -> np.ndarray:  # noqa: ANN001
+    return np.array(hkshape.quat_matrix(tuple(q)), dtype=np.float64)
+
+
+class Shapes:
+    """Triangles of every body of a collision.hkt in its model space: meshes (compressed meshes, compounds of them)
+    as their triangles, convex shapes (convex hulls, boxes) as their hull faces."""
+
+    def __init__(self, hkt: bytes) -> None:
+        self.tag = t = hktag.Tag(hkt)
+        self.buf = bytearray(hkt)
+        self.inst = t.size('hknpShapeInstance')
+        self.io = {m: t.offset('hknpShapeInstance', m) for m in ('rotation', 'translation', 'scale', 'shape')}
+        self.unknown: dict[str, int] = {}
+        self.cache: dict[int, tuple[np.ndarray, bool]] = {}
+        B = 'hknpPhysicsSystemData::bodyCinfoWithAttachment'
+        o = {m: t.offset(B, m) for m in ('shape', 'name', 'position', 'orientation')}
+        scene = t.root_variant('hknpPhysicsSceneData')
+        _, sat, ns = t.item(t.u32(scene + t.offset('hknpPhysicsSceneData', 'systemDatas')))
+        self.bodies: list[tuple[str, int, Vec3, tuple]] = []      # name, shape item, position, orientation
+        for k in range(ns):
+            _, sys_at, _ = t.item(t.u32(sat + 4 * k))
+            bi = t.u32(sys_at + t.offset('hknpPhysicsSystemData', 'bodyCinfos'))
+            if not bi:
+                continue
+            _, bat, nb = t.item(bi)
+            for j in range(nb):
+                at = bat + j * t.size(B)
+                self.bodies.append((t.cstr(t.u32(at + o['name'])), t.u32(at + o['shape']),
+                                    struct.unpack_from('<3f', hkt, at + o['position']),
+                                    struct.unpack_from('<4f', hkt, at + o['orientation'])))
+
+    def _arr(self, item: int) -> tuple[str, int, int, int]:
+        ty, at, n = self.tag.item(item)
+        return ty, at, n, (self.tag.size(ty) if n else 0)
+
+    def _convex(self, item: int) -> np.ndarray | None:
+        t = self.tag
+        ty, at, _ = t.item(item)
+        if 'hull' not in t.members(t.type_index(ty)):
+            return None
+        hull = at + t.offset(ty, 'hull')
+        H = 'hknpConvexHull'
+        vi, fi, ii = (t.u32(hull + t.offset(H, m)) for m in ('vertices', 'faces', 'indices'))
+        if not vi:
+            return np.zeros((0, 3, 3))
+        vty, vat, nv, vsz = self._arr(vi)
+        verts = np.array([struct.unpack_from('<3f', self.buf, vat + k * vsz) for k in range(nv)])
+        if not fi or not ii:
+            return np.zeros((0, 3, 3))
+        fty, fat, nf, fsz = self._arr(fi)
+        _, iat, ni, _ = self._arr(ii)
+        idx = bytes(self.buf[iat:iat + ni])
+        of, on = t.offset(fty, 'firstIndex'), t.offset(fty, 'numIndices')
+        out = []
+        for k in range(nf):
+            first = struct.unpack_from('<H', self.buf, fat + k * fsz + of)[0]
+            num = self.buf[fat + k * fsz + on]
+            loop = idx[first:first + num]
+            out += [(verts[loop[0]], verts[loop[j]], verts[loop[j + 1]]) for j in range(1, num - 1)]
+        return np.array(out).reshape(-1, 3, 3)
+
+    def shape(self, item: int) -> tuple[np.ndarray, bool]:
+        """(triangles, is a mesh) of one shape."""
+        got = self.cache.get(item)
+        if got is None:
+            got = self.cache[item] = self._shape(item)
+        return got
+
+    def _shape(self, item: int) -> tuple[np.ndarray, bool]:
+        t = self.tag
+        ty = t.item(item)[0]
+        if ty == 'hknpCompressedMeshShape':
+            return hkcms.Cms(t, self.buf, item).triangles(), True
+        if ty == 'hknpCompoundShape':
+            _, at, _ = t.item(item)
+            _, iat, n = t.item(t.u32(at + t.offset('hknpCompoundShape', 'instances')))
+            out, mesh = [], False
+            for k in range(n):
+                ia = iat + k * self.inst
+                sh = t.u32(ia + self.io['shape'])
+                if not sh:
+                    continue
+                tri, m = self.shape(sh)
+                mesh |= m
+                if not len(tri):
+                    continue
+                q = struct.unpack_from('<4f', self.buf, ia + self.io['rotation'])
+                tr = np.array(struct.unpack_from('<3f', self.buf, ia + self.io['translation']))
+                sc = np.array(struct.unpack_from('<3f', self.buf, ia + self.io['scale']))
+                out.append((tri * sc) @ _quat_mat(q).T + tr)
+            return (np.concatenate(out) if out else np.zeros((0, 3, 3))), mesh
+        tri = self._convex(item)
+        if tri is None:
+            self.unknown[ty] = self.unknown.get(ty, 0) + 1
+            return np.zeros((0, 3, 3)), False
+        return tri, False
+
+    def body(self, k: int) -> tuple[np.ndarray, bool]:
+        name, item, pos, rot = self.bodies[k]
+        if not item:
+            return np.zeros((0, 3, 3)), False
+        tri, mesh = self.shape(item)
+        if any(abs(v) > 1e-6 for v in pos) or abs(abs(rot[3]) - 1) > 1e-6:
+            tri = tri @ _quat_mat(rot).T + np.array(pos)
+        return tri, mesh
+
+
+# ------------------------------------------------------------------------------------------------ the field
+
+
+@dataclass
+class Grid:
+    x0: float
+    z0: float
+    d: float
+    nx: int                  # quads along x (samples nx + 1)
+    nz: int
+
+    @staticmethod
+    def over(lo: np.ndarray, hi: np.ndarray, d: float) -> 'Grid':
+        """Samples d apart from (lo x, lo z) covering hi."""
+        nx = max(1, math.ceil((hi[0] - lo[0]) / d - 1e-9))
+        nz = max(1, math.ceil((hi[2] - lo[2]) / d - 1e-9))
+        return Grid(float(lo[0]), float(lo[2]), d, nx, nz)
+
+    @property
+    def samples(self) -> int:
+        return (self.nx + 1) * (self.nz + 1)
+
+
+def _chunks(cnt: np.ndarray):  # noqa: ANN202
+    """(item index, ordinal within its item) of `cnt[i]` entries per item i, CHUNK entries at a time (an item whole)."""
+    ends = np.cumsum(cnt)
+    start = 0
+    while start < len(cnt):
+        base = ends[start - 1] if start else 0
+        stop = max(start + 1, int(np.searchsorted(ends, base + CHUNK, side='right')))
+        c = cnt[start:stop]
+        k = np.repeat(np.arange(start, stop), c)
+        yield k, np.arange(len(k)) - np.repeat(np.cumsum(c) - c, c)
+        start = stop
+
+
+def _surface(tri: np.ndarray, g: Grid, out: np.ndarray) -> None:
+    """The lowest triangle over every sample point (`out` lowered in place, +inf where none)."""
+    if not len(tri):
+        return
+    d = g.d
+    xs, zs = tri[:, :, 0], tri[:, :, 2]
+    i0 = np.maximum(np.ceil((xs.min(1) - g.x0) / d - 1e-9).astype(np.int64), 0)
+    i1 = np.minimum(np.floor((xs.max(1) - g.x0) / d + 1e-9).astype(np.int64), g.nx)
+    j0 = np.maximum(np.ceil((zs.min(1) - g.z0) / d - 1e-9).astype(np.int64), 0)
+    j1 = np.minimum(np.floor((zs.max(1) - g.z0) / d + 1e-9).astype(np.int64), g.nz)
+    keep = (i1 >= i0) & (j1 >= j0)
+    tri, i0, i1, j0, j1 = tri[keep], i0[keep], i1[keep], j0[keep], j1[keep]
+    if not len(tri):
+        return
+    w = j1 - j0 + 1
+    for k, off in _chunks((i1 - i0 + 1) * w):
+        si = i0[k] + off // w[k]
+        sj = j0[k] + off % w[k]
+        px, pz = g.x0 + si * d, g.z0 + sj * d
+        t = tri[k]
+        ax, az = t[:, 0, 0], t[:, 0, 2]
+        e1x, e1z = t[:, 1, 0] - ax, t[:, 1, 2] - az
+        e2x, e2z = t[:, 2, 0] - ax, t[:, 2, 2] - az
+        det = e1x * e2z - e2x * e1z
+        ok = np.abs(det) > 1e-12
+        det = np.where(ok, det, 1.0)
+        u = ((px - ax) * e2z - e2x * (pz - az)) / det
+        v = (e1x * (pz - az) - (px - ax) * e1z) / det
+        eps = 1e-9
+        inside = ok & (u >= -eps) & (v >= -eps) & (u + v <= 1 + eps)
+        y = t[:, 0, 1] + u * (t[:, 1, 1] - t[:, 0, 1]) + v * (t[:, 2, 1] - t[:, 0, 1])
+        np.minimum.at(out, (si[inside], sj[inside]), y[inside])
+
+
+def _points(tri: np.ndarray, g: Grid):  # noqa: ANN202
+    """The points where the difference between a triangle and the field can be least, in batches of (x, z, y): the
+    triangles' vertices and their edges' crossings with the grid's lines and both diagonals of every quad (whichever
+    fold the field uses, over one fold triangle the difference is linear over each piece of a triangle, so its least
+    value lies on these points or on the quad's corners)."""
+    d = g.d
+    for t0 in range(0, len(tri), CHUNK // 8):
+        t = tri[t0:t0 + CHUNK // 8]
+        pts = t.reshape(-1, 3)
+        yield pts[:, 0], pts[:, 2], pts[:, 1]
+        a = np.concatenate([t[:, 0], t[:, 1], t[:, 2]])
+        b = np.concatenate([t[:, 1], t[:, 2], t[:, 0]])
+        ua, ub = (a[:, 0] - g.x0) / d, (b[:, 0] - g.x0) / d
+        va, vb = (a[:, 2] - g.z0) / d, (b[:, 2] - g.z0) / d
+        for fa, fb in ((ua, ub), (va, vb), (ua - va, ub - vb), (ua + va, ub + vb)):
+            lo, hi = np.minimum(fa, fb), np.maximum(fa, fb)
+            k0 = np.ceil(lo).astype(np.int64)
+            k1 = np.floor(hi).astype(np.int64)
+            cnt = np.where(hi - lo > 1e-12, np.maximum(k1 - k0 + 1, 0), 0)
+            for e, off in _chunks(cnt):
+                s = (k0[e] + off - fa[e]) / (fb[e] - fa[e])
+                q = a[e] + s[:, None] * (b[e] - a[e])
+                yield q[:, 0], q[:, 2], q[:, 1]
+
+
+def _quads(x: np.ndarray, z: np.ndarray, g: Grid):  # noqa: ANN202
+    """(point index, quad i, quad j, u, v within the quad) of every quad each point lies in (on a line: both sides)."""
+    fx, fz = (x - g.x0) / g.d, (z - g.z0) / g.d
+    i, j = np.floor(fx).astype(np.int64), np.floor(fz).astype(np.int64)
+    ri, rj = fx - i, fz - j
+    on_i = (ri < 1e-7) | (ri > 1 - 1e-7)
+    on_j = (rj < 1e-7) | (rj > 1 - 1e-7)
+    i = np.where(ri > 1 - 1e-7, i + 1, i)
+    j = np.where(rj > 1 - 1e-7, j + 1, j)
+    idx = np.arange(len(x))
+    for di, dj, m in ((0, 0, None), (-1, 0, on_i), (0, -1, on_j), (-1, -1, on_i & on_j)):
+        sel = idx if m is None else idx[m]
+        qi, qj = i[sel] + di, j[sel] + dj
+        ok = (qi >= 0) & (qi < g.nx) & (qj >= 0) & (qj < g.nz)
+        sel, qi, qj = sel[ok], qi[ok], qj[ok]
+        yield sel, qi, qj, np.clip(fx[sel] - qi, 0, 1), np.clip(fz[sel] - qj, 0, 1)
+
+
+def _field_max(h: np.ndarray, qi: np.ndarray, qj: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """The field at (u, v) of quads (qi, qj), the higher of its two folds."""
+    h00, h10, h01, h11 = h[qi, qj], h[qi + 1, qj], h[qi, qj + 1], h[qi + 1, qj + 1]
+    fa = np.where(u >= v, h00 + u * (h10 - h00) + v * (h11 - h10), h00 + v * (h01 - h00) + u * (h11 - h01))
+    fb = np.where(u + v <= 1, h00 + u * (h10 - h00) + v * (h01 - h00),
+                  h11 + (1 - u) * (h01 - h11) + (1 - v) * (h10 - h11))
+    return np.maximum(fa, fb)
+
+
+def solve(tri: np.ndarray, g: Grid) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(samples h (nx + 1, nz + 1), quads with collision (nx, nz), the lowest triangle over every sample) of the
+    field under `tri` (in the grid's space): every sample at the lowest triangle over it, CLEAR lower (where none is:
+    CLEAR under the lowest point of its quads); then the four corners of every quad lowered by the most the field
+    (either fold) exceeds a triangle minus CLEAR at a point of `_points` in it: the field ends up under every triangle
+    by at least CLEAR. Samples of quads without collision are left at +inf."""
+    surf = np.full((g.nx + 1, g.nz + 1), np.inf)
+    _surface(tri, g, surf)
+    qmin = np.full((g.nx, g.nz), np.inf)
+    for x, z, y in _points(tri, g):
+        for sel, qi, qj, _u, _v in _quads(x, z, g):
+            np.minimum.at(qmin, (qi, qj), y[sel])
+    # quads where a sample lies inside a triangle have collision too (a triangle covering the whole quad)
+    s = np.isfinite(surf)
+    touched = np.isfinite(qmin) | (s[:-1, :-1] & s[1:, :-1] & s[:-1, 1:] & s[1:, 1:])
+    near = np.full((g.nx + 1, g.nz + 1), np.inf)
+    q = np.where(touched, np.minimum(qmin, np.minimum.reduce([surf[:-1, :-1], surf[1:, :-1], surf[:-1, 1:],
+                                                               surf[1:, 1:]])), np.inf)
+    for di in (0, 1):
+        for dj in (0, 1):
+            sl = (slice(di, di + g.nx), slice(dj, dj + g.nz))
+            near[sl] = np.minimum(near[sl], q)
+    h = np.where(np.isfinite(surf), surf, near) - CLEAR
+    lower = np.zeros((g.nx, g.nz))
+    for x, z, y in _points(tri, g):
+        for sel, qi, qj, u, v in _quads(x, z, g):
+            over = _field_max(h, qi, qj, u, v) - (y[sel] - CLEAR)
+            pos = over > 0
+            np.maximum.at(lower, (qi[pos], qj[pos]), over[pos])
+    drop = np.zeros_like(h)
+    for di in (0, 1):
+        for dj in (0, 1):
+            sl = (slice(di, di + g.nx), slice(dj, dj + g.nz))
+            drop[sl] = np.maximum(drop[sl], lower)
+    return h - drop, touched, surf
+
+
+def settle(h: np.ndarray, touched: np.ndarray, d: float) -> hkheightfield.Field:
+    """The field of `solve`'s samples: those of no quad with collision at the floor (DIG under the lowest other one:
+    nothing over open air), the ceiling RAISE over the highest."""
+    keep = np.zeros(h.shape, dtype=bool)
+    nx, nz = touched.shape
+    for di in (0, 1):
+        for dj in (0, 1):
+            keep[di:di + nx, dj:dj + nz] |= touched
+    floor = float(h[keep].min()) - DIG
+    h = np.where(keep, h, floor)
+    return hkheightfield.Field(h, d, d, floor, float(h.max()) + RAISE)
+
+
+def above(tri: np.ndarray, g: Grid, h: np.ndarray) -> int:
+    """Points of `_points` (in quads with collision) where the field `h` (either fold) is over a triangle: the check
+    of `solve`, independent of how it got there (must be 0)."""
+    n = 0
+    for x, z, y in _points(tri, g):
+        for sel, qi, qj, u, v in _quads(x, z, g):
+            n += int((_field_max(h, qi, qj, u, v) > y[sel] + 1e-4).sum())
+    return n
+
+
+@dataclass
+class PieceReport:
+    model: str
+    triangles: int = 0           # collision triangles that limit the field
+    samples: int = 0
+    spacing: float = 0.0
+    open_quads: int = 0          # quads without collision (corners at the floor)
+    gaps: np.ndarray | None = None   # per sample with a surface over it: that surface minus the field (statistics)
+    above: int = 0               # samples over the lowest surface (must be 0)
+    memory: int = 0
+    note: str = ''
+
+
+@dataclass
+class Report:
+    pieces: list[PieceReport] = field(default_factory=list)
+    bodies_before: int = 0
+    bodies_after: int = 0
+    bytes_before: int = 0
+    bytes_after: int = 0
+    unknown_shapes: dict[str, int] = field(default_factory=dict)
+    already: bool = False        # the MAD already had underlay bodies: left as it was
+    spacing: float = 0.0
+
+    @property
+    def memory(self) -> int:
+        return sum(p.memory for p in self.pieces)
+
+    @property
+    def samples(self) -> int:
+        return sum(p.samples for p in self.pieces)
+
+    def gap_stats(self) -> dict[str, float]:
+        g = [p.gaps for p in self.pieces if p.gaps is not None and len(p.gaps)]
+        if not g:
+            return {}
+        a = np.concatenate(g)
+        return dict(p50=float(np.percentile(a, 50)), p95=float(np.percentile(a, 95)), max=float(a.max()),
+                    within10cm=float((a <= 0.1 + 1e-6).mean()))
+
+    def lines(self) -> list[str]:
+        out = [f'bodies {self.bodies_before} -> {self.bodies_after}, hkt {self.bytes_before} -> {self.bytes_after} bytes, '
+               f'samples {self.samples} from {self.spacing:.3g} m, est. run-time memory {self.memory / 1024:.0f} KiB'
+               + (', already underlaid' if self.already else '')]
+        for p in self.pieces:
+            s = ''
+            if p.gaps is not None and len(p.gaps):
+                s = (f', gap p50 {np.percentile(p.gaps, 50):.3f} p95 {np.percentile(p.gaps, 95):.3f} '
+                     f'max {p.gaps.max():.2f} m, above {p.above}')
+            out.append(f'  {p.model}: triangles {p.triangles}, samples {p.samples} at {p.spacing:.3g} m, '
+                       f'open quads {p.open_quads}{s}'
+                       + (f' ({p.note})' if p.note else ''))
+        if self.unknown_shapes:
+            out.append(f'  shapes without geometry: {self.unknown_shapes}')
+        return out
+
+
+def _cinfos(tf: hkfile.Tagfile) -> tuple[hkfile.Block, hkfile.Block]:
+    """(the system data, its body cinfo array) of the scene's first system."""
+    scene = tf.root_variant('hknpPhysicsSceneData')
+    system = scene.value['systemDatas'].target[0].target
+    return system, system.value['bodyCinfos'].target
+
+
+def _spacing(pieces: list[tuple[float, float, int]]) -> list[float]:
+    """Each piece's sample spacing (pieces: XZ size, triangles of its ground): one map-wide step D, the least on a 1/8 m
+    step at which all the samples fit SAMPLE_BUDGET, at least SPACING_MIN; a piece whose ground has fewer triangles than
+    samples at D (far scenery: a few big triangles) as coarse as its triangles (area / triangles per sample), but never
+    coarser than SPACING_MAX for that (only the budget makes D itself coarser): a grid much coarser than the relief
+    cannot follow it, however few triangles describe it."""
+    def each(base: float) -> list[float]:
+        return [max(base, min(SPACING_MAX, math.ceil(math.sqrt(sx * sz / max(n, 1)) * 8) / 8)) for sx, sz, n in pieces]
+
+    def samples(ds: list[float]) -> int:
+        return sum((math.ceil(sx / dd - 1e-9) + 1) * (math.ceil(sz / dd - 1e-9) + 1)
+                   for (sx, sz, _), dd in zip(pieces, ds))
+    lo, hi = 8, 8 * 64                                                 # D in 1/8 m
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if samples(each(mid / 8)) <= SAMPLE_BUDGET:
+            hi = mid
+        else:
+            lo = mid + 1
+    return each(lo / 8)
+
+
+def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Report]:
+    """The MAD with an underlay body under every terrain piece, and what was done (`stats`: the gap between the
+    surfaces and the field per sample, for --check)."""
+    marc = bigmap.Marc.parse(mad)
+    hkt = marc.get('collision.hkt')
+    rep = Report(bytes_before=len(hkt))
+    shapes = Shapes(hkt)
+    rep.bodies_before = rep.bodies_after = len(shapes.bodies)
+    rep.bytes_after = len(hkt)
+    if any(TAG in name for name, *_ in shapes.bodies):
+        rep.already = True
+        return mad, rep
+    if not lookup.terrain:
+        return mad, rep
+    model_of = [name.split('.', 1)[0].lower() for name, *_ in shapes.bodies]
+    bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
+    rep.unknown_shapes = dict(shapes.unknown)
+
+    # the pieces: own meshes (the ground) and own bodies
+    plan = []
+    for model in lookup.terrain:
+        own = [k for k, mo in enumerate(model_of) if mo == model and len(bodies[k][0])]
+        ground = [k for k in own if bodies[k][1]]
+        if not ground:
+            rep.pieces.append(PieceReport(model, note='no ground mesh in the MAD (the piece does not collide)'))
+            continue
+        pts = np.concatenate([bodies[k][0].reshape(-1, 3) for k in ground])
+        lo, hi = pts.min(0), pts.max(0)
+        plan.append((model, own, ground[0], lo, hi, sum(len(bodies[k][0]) for k in ground)))
+    if not plan:
+        return mad, rep
+    spacing = _spacing([(hi[0] - lo[0], hi[2] - lo[2], n) for _, _, _, lo, hi, n in plan])
+    rep.spacing = min(spacing)
+
+    tf = hkfile.read(hkt)
+    system, cinfos = _cinfos(tf)
+    names = [cinfos[j]['name'].string() for j in range(cinfos.count)]
+    added: list[tuple[int, str, hkfile.Block, Vec3]] = []
+    for (model, own, tmpl, lo, hi, _n), d in zip(plan, spacing):
+        pr = PieceReport(model, spacing=d)
+        rep.pieces.append(pr)
+        g = Grid.over(lo, hi, d)
+        glo = np.array([g.x0, g.z0])
+        ghi = np.array([g.x0 + g.nx * d, g.z0 + g.nz * d])
+        parts: list[np.ndarray] = []
+
+        def feed(tri: np.ndarray) -> None:
+            if not len(tri):
+                return
+            tlo, thi = tri.min(1), tri.max(1)
+            keep = (thi[:, 0] >= glo[0]) & (tlo[:, 0] <= ghi[0]) & (thi[:, 2] >= glo[1]) & (tlo[:, 2] <= ghi[1])
+            if keep.any():
+                parts.append(tri[keep])
+        for k in own:
+            feed(bodies[k][0])
+        own_set = set(own)
+        places = lookup.placements.get(model, [])
+        for p, (pos, rot) in enumerate(places):
+            r_p, pos_p = _rotation(rot), np.array(pos)
+            for k, (tri, _mesh) in enumerate(bodies):
+                if not len(tri):
+                    continue
+                for q, (opos, orot) in enumerate(lookup.placements.get(model_of[k], [])):
+                    if k in own_set and q == p:
+                        continue                                    # own bodies: fed in their model space already
+                    # local = R_p^T (R_q t + pos_q - pos_p): row vectors t @ (R_q^T R_p) + (pos_q - pos_p) @ R_p
+                    m = _rotation(orot).T @ r_p
+                    feed(tri @ m + (np.array(opos) - pos_p) @ r_p)
+        tri = np.concatenate(parts) if parts else np.zeros((0, 3, 3))
+        parts.clear()
+        pr.triangles = len(tri)
+        h, touched, surf = solve(tri, g)
+        if not touched.any():
+            pr.note = 'no collision over its grid'
+            continue
+        pr.open_quads = int((~touched).sum())
+        shape = hkheightfield.write(tf, settle(h, touched, d))
+        pr.samples = g.samples
+        pr.memory = hkheightfield.memory(shape)
+        if stats:
+            stored = hkheightfield.read(shape).h
+            has = np.isfinite(surf)
+            pr.gaps = (surf - stored)[has]
+            pr.above = above(tri, g, stored)
+        node = names[tmpl].split('.', 1)[1] if '.' in names[tmpl] else model
+        prefix = names[tmpl].split('.', 1)[0]
+        added.append((tmpl, f'{prefix}.{node}{TAG}0', shape, (g.x0, 0.0, g.z0)))
+    if not added:
+        return mad, rep
+    new = tf.new(cinfos.type, cinfos.count + len(added))
+    for j in range(cinfos.count):
+        cinfos.copy_element(j, new, j)
+    for k, (tmpl, name, shape, origin) in enumerate(added, cinfos.count):
+        cinfos.copy_element(tmpl, new, k)
+        e = new[k]
+        e['shape'].set_target(shape)
+        e['name'].set_target(tf.string(name))
+        e['collisionFilterInfo'].set_int(FILTER_INFO)
+        e['position'].set_vec(origin)
+        e['orientation'].set_vec((0.0, 0.0, 0.0, 1.0))
+    system.value['bodyCinfos'].set_target(new)
+    out = tf.write()
+    marc.put('collision.hkt', out)
+    rep.bodies_after = new.count
+    rep.bytes_after = len(out)
+    return marc.build(), rep
+
+
+def underlay(mad: bytes, lookup: MapLookup) -> bytes:
+    """The MAD with underlay bodies under its terrain (the same bytes when it has none or has them already)."""
+    return build(mad, lookup)[0]
+
+
+def underlaid(mad: bytes) -> bool:
+    """The MAD has underlay bodies."""
+    return any(TAG in name for name, *_ in Shapes(bigmap.Marc.parse(mad).get('collision.hkt')).bodies)
+
+
+def strip(mad: bytes) -> bytes:
+    """The MAD without its underlay bodies (the inverse of `underlay`: the writer leaves nothing unreachable, so their
+    shapes go with them)."""
+    marc = bigmap.Marc.parse(mad)
+    tf = hkfile.read(marc.get('collision.hkt'))
+    system, cinfos = _cinfos(tf)
+    keep = [j for j in range(cinfos.count) if TAG not in cinfos[j]['name'].string()]
+    if len(keep) == cinfos.count:
+        return mad
+    new = tf.new(cinfos.type, len(keep))
+    for k, j in enumerate(keep):
+        cinfos.copy_element(j, new, k)
+    system.value['bodyCinfos'].set_target(new)
+    hkheightfield.remove_types(tf)          # the underlay bodies held the file's only height fields
+    marc.put('collision.hkt', tf.write())
+    return marc.build()
+
+
+# ------------------------------------------------------------------------------------------------ read back
+
+
+def verify(mad: bytes) -> tuple[list[str], dict]:
+    """(problems, stats) of a MAD's underlay bodies: every one static, filter info FILTER_INFO, orientation identity,
+    a height field whose fields, sizes and tree are consistent (hkheightfield.problems), the run-time memory of them
+    all under MEMORY_LIMIT."""
+    tf = hkfile.read(bigmap.Marc.parse(mad).get('collision.hkt'))
+    problems: list[str] = []
+    stats = dict(bodies=0, underlay_bodies=0, samples=0, memory=0)
+    for b in hkfile.Physics(tf).bodies():
+        stats['bodies'] += 1
+        if TAG not in b.name:
+            continue
+        stats['underlay_bodies'] += 1
+        if b.filter_info != FILTER_INFO:
+            problems.append(f'{b.name}: filter info {b.filter_info:#x}')
+        if b.motion_type != 0:
+            problems.append(f'{b.name}: motion type {b.motion_type}')
+        if any(abs(a - w) > 1e-6 for a, w in zip(b.orientation, (0.0, 0.0, 0.0, 1.0))):
+            problems.append(f'{b.name}: orientation {b.orientation}')
+        sh = b.shape
+        if sh is None or sh.type.full_name != hkheightfield.SHAPE:
+            problems.append(f'{b.name}: not a height field')
+            continue
+        for msg in hkheightfield.problems(sh):
+            problems.append(f'{b.name}: {msg}')
+        r = hkheightfield.read(sh)
+        stats['samples'] += r.res_x * r.res_z
+        stats['memory'] += hkheightfield.memory(sh)
+    if stats['memory'] > MEMORY_LIMIT:
+        problems.append(f"run-time memory {stats['memory']} bytes over {MEMORY_LIMIT}")
+    return problems, stats

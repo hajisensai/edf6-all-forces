@@ -111,6 +111,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/jet_sortie.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/jet_lever_net.cpp)
 # The aura trucks (src/aura.cpp; the rules src/aura_logic.h, tests/aura_logic_test.cpp; docs/feature-aura-vehicles.md).
 target_sources(EDF6VehicleCrew PRIVATE src/aura.cpp)
+# Terrain destruction (src/terrain_destruct.cpp; the pure part src/terrain_destruct_logic.h, tests/terrain_destruct_test.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp)
 # The Proteus rework (its own line too).
 target_sources(EDF6VehicleCrew PRIVATE src/proteus.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/proteus_net.cpp)
@@ -2123,6 +2125,10 @@ target_include_directories(fieldshare_test PRIVATE src common)
 target_link_libraries(fieldshare_test PRIVATE edf6common)
 target_compile_options(fieldshare_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME fieldshare COMMAND fieldshare_test)
+add_executable(terrain_destruct_test tests/terrain_destruct_test.cpp)
+target_include_directories(terrain_destruct_test PRIVATE src common)
+target_compile_options(terrain_destruct_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME terrain_destruct COMMAND terrain_destruct_test)
 add_test(NAME autopilot_driver COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/autopilot/test_drive.py")
 # One real-game test at a time per game folder, first come first served (pylib/gamelease.py, tools/gamequeue.py).
 add_test(NAME game_lease COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/game_lease_test.py")
@@ -3116,6 +3122,8 @@ add_test(NAME xm_maps COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests
 add_test(NAME terrain_check COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_terrain_check.py")
 # glTF + map.json -> a new map (tools/map_import.py, docs/map-import.md): a glTF made in the test, the whole build with the game.
 add_test(NAME map_import COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_map_import.py")
+# Every map's terrain destruction data (tools/make_destruct_data.py, docs/destruct-format.md): a synthetic map.
+add_test(NAME destruct_data COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_destruct_data.py")
 add_test(NAME level_list COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_level_list.py")
 # The generated vehicles' mesh merge and LODs (pylib/model_lod.py, pylib/mesh_simplify.py) on synthetic meshes.
 add_test(NAME model_lod COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_model_lod.py")
