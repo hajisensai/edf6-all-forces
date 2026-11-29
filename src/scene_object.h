@@ -15,6 +15,12 @@
 
 namespace crew::scene {
 constexpr unsigned kCreateObject=0x11945E0,kInitParamBaseVtable=0x1762068,kDeleteObject=0x118A1B0,kObjectManager=0x20B2958;
+// Delete's entry prologue (0x118A1B0..0x118A1BE: mov [rsp+8],rbx / mov [rsp+10h],rsi / push rdi / sub rsp,60h).
+// Every plugin check of Delete's entry uses this one array. 0x118A1BF onward (mov rbx,rcx; test byte[rcx+18h],4)
+// is ObjectUpdateMT's delete gate (object_update_mt_logic.h kGateSites), which becomes a jump at load. The old
+// 16-byte copies included 0x118A1BF, so with OBJMT on, support ground vehicles, the Vehicler's
+// own vehicle and the debug spawn all reported a profile mismatch. tests/delete_entry_guard.py keeps the two apart.
+constexpr unsigned char kDeleteObjectEntry[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x60};
 constexpr std::size_t kObjFlags=0x18;
 constexpr unsigned char kObjDeleted=4;
 struct alignas(16) InitParamBase { const void* vtable; unsigned char rest[0x28]; };

@@ -1694,6 +1694,9 @@ add_test(NAME jet_withdraw_suite COMMAND jet_obstacle_sim --withdraw-suite WORKI
 # soft edge (tests/support_exit_guard.py).
 add_test(NAME support_exit_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/support_exit_guard.py")
 set_tests_properties(support_exit_guard PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
+# Delete's entry check stays clear of ObjectUpdateMT's gate (tests/delete_entry_guard.py).
+add_test(NAME delete_entry_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/delete_entry_guard.py")
+set_tests_properties(delete_entry_guard PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # Ground attack runs on a stock-size map, whose soft box is narrower than the strike's own run (jet_obstacle_sim
 # --strike-room-suite; the 2026-10-09 log's multirole jets that never fired).
 add_test(NAME jet_strike_room COMMAND jet_obstacle_sim --strike-room-suite --out "${CMAKE_BINARY_DIR}")
