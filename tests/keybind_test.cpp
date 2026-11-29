@@ -88,6 +88,7 @@ void Catalog(const char* crewIni,const char* turretIni) {
         "DebugSpawnKey","DebugSpawnPrevKey","DebugSpawnNextKey","DebugSpawnCategoryKey","DebugSpawnSpawnKey",   // a dev tool, off by default
         "TerrainDestructDebugKey","TerrainDestructDesyncKey",   // the terrain destruction's dev keys (a dig, a guest's desync), 0: off
         "SeatNumberKeys",   // on / off of the number keys
+        "MechJumpKey",   // the walking mechs' jump (mech_jump.cpp): read only in a walker's seat 0, the ini's alone
         // the map's command keys (src/map_keys.h): read only while the map is open, the ini's alone
         "MapAttackMoveKey","MapStopKey","MapReverseMoveKey","MapFireMissionKey","MapUnloadKey",
         "MapHoldFireKey","MapSprintKey","MapDecoyKey","MapAltitudeKey","MapBackKey","MapSubgroupKey",

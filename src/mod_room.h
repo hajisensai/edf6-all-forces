@@ -158,8 +158,11 @@ namespace crew {
 //      it makes then registered alike on every machine), and the host tells its guests where it lets go (channel AFAD).
 //      A build of 39 refuses the airdrop entry in a session and has no AFAD: a guest of it would answer the host's
 //      transaction with no container, and never let one go.
+// 40 (2026-11-30): the walking mechs' jump (mech_jump.cpp): the stock A|B|L3 press patched out and the press sent as
+//      object kind 'MCJP' (tag 15) from the machine that presses to every copy. A build of 39 still jumps on B / L3 and
+//      never replays its copies' jumps, so a host's NPC walker jumps on the host alone.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=40;  // + vehicle shields; container airdrop online
+constexpr std::int64_t kAllForcesRoomProtocol=40;  // + vehicle shields; container airdrop online; the walking mechs' jump (MCJP)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {
