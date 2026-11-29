@@ -86,6 +86,7 @@ void Catalog(const char* crewIni,const char* turretIni) {
     // Every *Key of the inis: a slot, or one of these (not keyboard keys of the menu's kind).
     const std::set<std::string> notSlots={"NpcMarkKey","LockKey",   // the stock 「标记」's key (0: off)
         "DebugSpawnKey","DebugSpawnPrevKey","DebugSpawnNextKey","DebugSpawnCategoryKey","DebugSpawnSpawnKey",   // a dev tool, off by default
+        "TerrainDestructDebugKey","TerrainDestructDesyncKey",   // the terrain destruction's dev keys (a dig, a guest's desync), 0: off
         "SeatNumberKeys",   // on / off of the number keys
         // the map's command keys (src/map_keys.h): read only while the map is open, the ini's alone
         "MapAttackMoveKey","MapStopKey","MapReverseMoveKey","MapFireMissionKey","MapUnloadKey",
