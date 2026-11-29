@@ -57,6 +57,7 @@ import rmpa_legacy  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
 import sk_map  # noqa: E402
+import terrain_check  # noqa: E402
 from modfiles import load_json, sha256, sha256_file  # noqa: E402
 
 OWNER = 'edf41maps'   # pylib/ledger.py OWNERS
@@ -198,6 +199,10 @@ def convert(name: str, e41: Archives, e6: Archives) -> dict[str, bytes]:
     out: dict[str, bytes] = {f'MAP/{name}.MAC': mac.build(), f'MAP/{name}.MAD': mad, f'MAP/{name}.RAB': rab}
     if fmb_bytes is not None:
         out[f'MAP/{sk_map.fmb_file(name)}'] = fmb_bytes
+        # the rebuilt terrain must be walkable everywhere it is drawn: no holes, step seams, pieces without collision
+        rep = terrain_check.check_map(name, terrain_check.dict_reader(out, 'MAP/'))
+        if not rep.ok:
+            raise ValueError(f'{name}: terrain check failed: ' + '; '.join(rep.problems()))
     for w in weathers:
         for ext in ('MAE', 'RAB'):
             out[f'MAP/{name}_{w}.{ext}'] = e6.read(f'{donor}_{w}.{ext}')

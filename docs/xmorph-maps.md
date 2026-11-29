@@ -48,6 +48,9 @@ X-Morph 文件夹取 `xm_pack.Packs.map_dir()` 的最高修订版。天气名都
   2 的幂、64–2048）；悬崖按（变体，地形层）分组，各自把变体合成到地形层上。碰撞 = 这块的全部三角形，地形材质调色板。
 - **覆盖层**：每块 `b` 一个模型，无碰撞：道路 / 贴花 alpha 测试，水面重画成 2 m 格子按行合并的几个四边形（`water_grid`），
   水色半透明（`WATER_ALPHA` 0.55）。河流（`water/animated_*` 材质，法国）按原网格、用同一水色。泡沫跳过。
+  不给覆盖层做碰撞（`xm_map.is_overlay`，`<前缀>_o<k>b`），11-29 用 `tools/terrain_check.py` 在 FRANCE / JAPAN 上核过：道路和贴花
+  贴在同块 `a` 地面上方 5–7.5 cm，单位踩的就是地面碰撞；水面在河床上方约 6 m，本来就不该能站；高出地面 0.3 m 以上的只有
+  悬崖边缘伸出去的几个贴花角（每块 1–12 个顶点）。
 - **道具**：每个（蓝图，残余变换）一个模型。放置的偏航作为 mapb 记录的 rot y；倾斜与缩放烘进顶点。X-Morph 几乎每个道具
   都略微不水平、缩放略偏 1，所以倾斜 < 2.5° 的抹平、缩放按 0.03 取整（1 附近归 1）后再去重（日本图 551 → 526 个模型）。
 - 建筑（BuildingDef）的子网格材质本身不存在时（导出残留，如冰岛油井 `oil_shaft_01` 的 `Standard_5`），用建筑的
@@ -117,6 +120,8 @@ python tools/make_xm_maps.py build                # 开发机：5 张图写进 D
 python tools/make_xm_maps.py install <游戏目录>    # 安装器也会调用；remove 卸载
 ```
 
+- `build` 写文件前对每张图跑 `terrain_check.check_map`（覆盖层按 `is_overlay` 算纯装饰）：有洞、台阶缝、缺碰撞的地面块、
+  非流形边超出渲染本身的、渲染高出碰撞 0.3 m 的面积超 1% 时抛 `ValueError`，这张图不写、不进模型包。
 - `xm_maps.json`：版本、每张图的借用图 / 天气 / 文件 SHA-256 / 单位登记 / 地面包围盒。安装时文件缺失或哈希不对就跳过该图并说明。
 - 安装写进 `Mods/MAP`，账本属主 `xmmaps`；Mods 里已有别的 MOD 的同名文件就跳过该图，不覆盖。
 - 发布：`build_release.RELEASE_MODELS` 含 `xm_maps`，进模型包（分享流程 `run_export.py` 的 `EXTERNAL_MODELS` 要同步加，

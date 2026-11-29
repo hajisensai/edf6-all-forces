@@ -140,6 +140,14 @@ def to_edf(p: np.ndarray) -> np.ndarray:
     return xm_model.to_edf(p)
 
 
+OVERLAY = re.compile(r'[0-9a-z]+_o[0-9]+b')  # chunk `<k>b`; no stock piece matches
+
+
+def is_overlay(stem: str) -> bool:
+    """Whether terrain piece `stem` is an overlay chunk (Reader.overlay: `<prefix>_o<chunk>`), drawn only."""
+    return OVERLAY.fullmatch(stem.lower()) is not None
+
+
 # ------------------------------------------------------------------------------------------ materials
 
 class Materials:
@@ -504,7 +512,11 @@ class Reader:
         self.scene.placements.append(Placement(name, (0.0, 0.0, 0.0), 0.0))
 
     def overlay(self, chunk_path: str) -> None:
-        """Chunk `b`: roads, decals, water; drawn only."""
+        """Chunk `b`: roads, decals, water; drawn only, no collision (is_overlay). Measured on XM_DLC_FRANCE and
+        XM_STORY_JAPAN (docs/xmorph-maps.md): the decals and roads lie 5 to 7.5 cm over the chunk `a` ground (whose
+        collision is its every triangle), so units already stand on them; the water lies on the river ~6 m over the
+        riverbed and must not be walkable; the only parts more than 0.3 m over the ground are a few decal corners
+        hanging past a cliff edge (1 to 12 vertices a chunk)."""
         chunk = chunk_path.rsplit('_chunk_', 1)[1][:-len('.mesh')]
         parts = []
         for s in subs(self.packs, chunk_path):
