@@ -584,7 +584,7 @@ void RunesFrame(Show& s,int frame) noexcept {
         float inner[3];Mix(col,kLayerColor[(i+3)%kLayers],0.5f,inner);
         const float soft=p.lift<10.0f ? 2.0f : 1.0f;
         made=Rune(x,y,z,p.radius,p.angle,col,k,LayerLine(i),LayerSeed(s.seed,i),soft) && made;
-        made=Rune(x,y+0.2f,z,p.radius*kInnerSize,p.inner,inner,0.8f*k,LayerLine(i)*1.3f,LayerSeed(s.seed,i+kLayers),soft) && made;
+        made=Rune(x,y+0.2f,z,p.radius*kInnerSize,p.inner,inner,0.8f*k,InnerLayerLine(i),LayerSeed(s.seed,i+kLayers),soft) && made;
     }
     // the axis through the gathering column, the slam's beam behind the falling one
     const AxisBeam a=AxisAt(frame);

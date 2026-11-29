@@ -44,7 +44,8 @@ constexpr unsigned kSettleCalls[]={0x232702,0x23426F},kAreaCalls[]={0x23250E,0x5
 // 0x547C30's first 14 bytes (mov rax,rsp; mov [rax+18h],rbx; push rbp/rsi/rdi/r12/r13): whole instructions, nothing
 // rip-relative, so they run as they are from the trampoline.
 const unsigned char kDamageHead[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x18,0x55,0x56,0x57,0x41,0x54,0x41,0x55};
-constexpr std::size_t kGdiAttacker=0x10,kGdiAttackerCtrl=0x18,kGdiTeam=0x24;
+constexpr std::size_t kGdiAttacker=0x10,kGdiAttackerCtrl=0x18,kGdiTeam=0x24,kGdiFlags=0x60;
+constexpr std::uint8_t kGdiFriendlyFire=0x20;   // GDI +0x60: the weapon hurts friends (a player's; RideAi clears it)
 constexpr std::size_t kQueueGdi=0x50;                       // a round's hit queue (core+0x6E0) to its GDI (core+0x730)
 constexpr std::size_t kRoundGdi=0x870;                      // a round to its GDI (core = round+0x140)
 constexpr std::size_t kRoundOwner=0xAE8,kRoundOwnerCtrl=0xAF0;   // core+0x9A8 / +0x9B0
@@ -235,6 +236,7 @@ float uiRect[kTargets*4];
 int uiCode[kTargets],uiCount=0,uiRows=0,uiVisible=1;
 // How the hits were named (under lock): by a round's tag, by a friendly attacker (no tag), by an enemy; the last summary.
 std::uint32_t namedByTag=0,namedByAttacker=0,namedByEnemy=0,namedByWorld=0;
+int friendlyFireSaid=0;   // a mission's friendly-fire lines (debug)
 ULONGLONG summaryAt=0;
 
 // One log line of the book (under lock): its tables, the totals, the three weapons that dealt the most, how hits were named.
@@ -293,7 +295,8 @@ void Record(unsigned char* obj,const unsigned char* gdi,float hpBefore,bool dead
             if(attacker && VehicleClassOf(attacker)>=0)KindName(attacker,source,_countof(source));
             else swprintf_s(source,L"%ls",Tr(Tx::statsUnknownWeapon));
         }
-        const dmgstat::Group group=GroupOf(obj,At<std::int32_t>(obj,kTeam),target,_countof(target));
+        const std::int32_t objTeam=At<std::int32_t>(obj,kTeam);
+        const dmgstat::Group group=GroupOf(obj,objTeam,target,_countof(target));
         const dmgstat::Hit h{side,source,group,target,change>0.0f ? change : -change,change<0.0f,!deadBefore && obj[kDead]!=0,
                              static_cast<std::uint32_t>(GameMs()-missionAt)};
         AcquireSRWLockExclusive(&lock);
@@ -303,7 +306,24 @@ void Record(unsigned char* obj,const unsigned char* gdi,float hpBefore,bool dead
         ++(named==0 ? namedByTag : named==1 ? namedByAttacker : named==2 ? namedByEnemy : namedByWorld);
         const ULONGLONG now=GetTickCount64();
         if(Cfg().debug && now-summaryAt>=10000){summaryAt=now;Summary("so far");}
+        const bool sayFriendlyFire=Cfg().debug && change>0.0f && dmgstat::Friendly(side) && dmgstat::Friendly(group) &&
+                                   friendlyFireSaid<16;
+        if(sayFriendlyFire)++friendlyFireSaid;
         ReleaseSRWLockExclusive(&lock);
+        // A friendly-fire hit, what the game made of it: its own friend test and the weapon's friendly-fire bit, so a
+        // booked friendly fire is told from a mis-sorted target (a neutral team, none) by the log alone.
+        if(sayFriendlyFire) {
+            const std::int32_t* row=edf::Relations(image,team);
+            char from[3*dmgstat::kNameLen]{},on[3*dmgstat::kNameLen]{};
+            WideCharToMultiByte(CP_UTF8,0,source,-1,from,sizeof(from),nullptr,nullptr);
+            WideCharToMultiByte(CP_UTF8,0,target,-1,on,sizeof(on),nullptr,nullptr);
+            Log("DAMAGESTATS friendly fire %.0f: [%s] (side %d, team %d) on [%s] (group %d, team %d): the game's relation %d, "
+                "friend %d, weapon hurts friends %d, target +0x380 0x100000 %d",change,from,static_cast<int>(side),team,on,
+                static_cast<int>(group),objTeam,row && objTeam>=0 && objTeam<kMostTeams ? row[objTeam] : -1,
+                dmgstat::GameFriendlyFire(team,objTeam,row,kMostTeams) ? 1 : 0,
+                Readable(gdi,kGdiFlags+1) && (gdi[kGdiFlags]&kGdiFriendlyFire) ? 1 : 0,
+                Readable(obj,0x384) && (At<std::uint32_t>(obj,0x380)&0x100000u) ? 1 : 0);
+        }
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 
@@ -491,6 +511,7 @@ void ResetDamageStats() noexcept {
     AcquireSRWLockExclusive(&lock);
     if(book.sources || book.targets)Summary("the mission before");
     namedByTag=namedByAttacker=namedByEnemy=namedByWorld=0;
+    friendlyFireSaid=0;
     const std::uint32_t serial=book.serial;
     dmgstat::Clear(book);
     book.serial=serial+1;   // never back to a number the draw's copy may hold: the new book is copied
