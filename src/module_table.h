@@ -92,6 +92,7 @@
 #include "weapon_equip.h"
 #include "loadout_store.h"
 #include "room_ui.h"
+#include "room_pack.h"
 #include "worldmap.h"
 #include "ui_chrome.h"
 #include "support_soldier.h"
@@ -214,6 +215,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kWeaponEquip,"weapon equip",kLoadOnly) \
     M(kPackSwitch,"pack switch",kLoadOnly) \
     M(kRoomUi,"room ui",nullptr) \
+    M(kRoomPack,"room pack","its state is the room screen's, dropped with it (room_ui.cpp RoomGoneHook)") \
     M(kWorldMap,"world map",kLoadOnly) \
     M(kUiChrome,"ui chrome",kLoadOnly) \
     M(kKeyConfig,"key config",kLoadOnly) \
@@ -405,6 +407,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kBoarding,&Install<&InstallBoarding>},      // after the heli profile's board button check
     {IP::kFeatures,Id::kAirdrop,[](const LoadContext&) noexcept {Log("AIRDROP container step watched=%d",InstallAirdrop());}},   // the transport planes' container airdrops
     {IP::kFeatures,Id::kPlayerVehicles,[](const LoadContext&) noexcept {Log("PLAYERVEH loaded requested jets=%d",InstallPlayerVehicles());}},   // after the airdrop: its vehicle step swaps the path
+    {IP::kFeatures,Id::kVehicleWeapons,&Install<&InstallScriptPreload>},   // the scripts' Preload / LoadResource: a placed vehicle's weapons queued with it (script_preload.cpp)
     {IP::kFeatures,Id::kPlayerJet,&Install<&InstallPlayerJets>},   // its frame is the vehicles' own input; it needs only the 506 physics hook
     {IP::kFeatures,Id::kSazabi,&Install<&InstallSazabi>},          // the same: the 506 physics hook and the vehicles' own input
     {IP::kFeatures,Id::kDreadnought,&Install<&InstallDreadnought>},   // the same
@@ -453,6 +456,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kWeaponEquip,&Install<&wequip::InstallWeaponEquip>},   // the 整备 weapons page's equip (weapon_equip.cpp): signatures only, no patch
     {IP::kFeatures,Id::kPackSwitch,&Install<&InstallPackSwitch>},  // the HQ's Q / E mission pack switch (pack_switch.cpp): before InstallRoomUi, which wraps its HQ hook
     {IP::kFeatures,Id::kRoomUi,&Install<&InstallRoomUi>},          // the support loadout menu in the online room and the offline HQ (chains both OnUpdates)
+    {IP::kFeatures,Id::kRoomPack,&Install<&roompack::InstallRoomPack>},   // the room's pack list: packs every member takes; a guest never follows one it lacks (room_pack.cpp)
     {IP::kFeatures,Id::kWorldMap,&Install<&InstallWorldMap>},      // the mission select's list as the world map (worldmap.cpp: the select's update, draw, destructor)
     {IP::kFeatures,Id::kUiChrome,&Install<&uichrome::InstallUiChrome>},   // the stock frame (HUiMainFrame) not drawn under 整备 / the map (ui_chrome.cpp: its Draw slot)
     {IP::kFeatures,Id::kKeyConfig,&Install<&InstallKeyConfig>},    // the plugins' keys as pages of the game's own key config (keyconfig.cpp)
@@ -605,7 +609,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kTerrainShare,&Call<&ResetTerrainShare>},
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
     {RP::kMissionState,Id::kEdf5Online,&Call<&ResetEdf5Online>},   // the EDF5 creation loop's online arguments (edf5online.cpp)
-    {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // nothing of this mission's vehicle weapons queued yet (vehicle_weapons.h)
+    {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // the mission's log count only: the queued list is the scene group's (vehicle_weapons.h)
     {RP::kMissionState,Id::kUnderground,&Call<&frame::UnderReset>},   // the last mission's objects not watched (their addresses may be the new ones)
     {RP::kMissionState,Id::kWarn,&Call<&ResetWarn>},   // nothing lit, no missile counted from the last mission (warn.cpp)
 };

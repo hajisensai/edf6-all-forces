@@ -60,7 +60,8 @@ def check(files: dict[str, bytes], unit: xm_units.Unit) -> None:
             raise ValueError(f'{file}: mark / durability')
         if m['animation_model'][0] != list(jet.model) or m['animation_model'][1] != jet.cas:
             raise ValueError(f'{file}: model {m["animation_model"][:2]}')
-        if [w[0] for w in m['mission_setup'][3] if 'fuel' not in w[0]] != list(jet.weapons):
+        held = [w[0] if isinstance(w, list) else '' for w in m['mission_setup'][3]]   # an empty holder: a bare 0.0
+        if [w for w in held if 'fuel' not in w] != list(jet.weapons):
             raise ValueError(f'{file}: weapons')
         if ('vehicle_setup' in m) != jet.requested:
             raise ValueError(f'{file}: vehicle_setup')

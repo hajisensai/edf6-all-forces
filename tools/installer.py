@@ -690,6 +690,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     import make_ultimate
     import make_barrage
     import make_tracked_combat
+    import make_emp
     import xm_units
     import make_xmorph
     import make_chute
@@ -748,7 +749,9 @@ def install(game: str, campaign_requested: bool = False) -> None:
     # the X-Morph aircraft (the helicopters: the stock V506 in their own models, pylib/xm_heli.py; the jets: the plugin's
     # aircraft in their own models, pylib/xm_jet.py), the X-Morph cars on the V512 (make_xmorph.CARS: pylib/car_model.py)
     # and its walkers and infantry (make_xmorph's own: pylib/xm_walker.py, xm_infantry.py).
-    tracked_kinds = [*make_tracked_combat.LABELS, *(u.key for u in (*xm_units.ported('heli'), *xm_units.ported('jet')))]
+    # The Dreadnought's three emplacements are one group (tools/make_emp.py: one archive for the three).
+    tracked_kinds = [*(k for k in make_tracked_combat.LABELS if k not in make_emp.KINDS),
+                     *(u.key for u in (*xm_units.ported('heli'), *xm_units.ported('jet')))]
     xmorph_kinds = [kind for kind in make_xmorph.LABELS if kind in make_xmorph.OWN]
     assets: list[Asset] = [
         ('optics', tr('载具实体瞄具模型', 'Vehicle sight models'), (), None),
@@ -761,7 +764,9 @@ def install(game: str, campaign_requested: bool = False) -> None:
         ('emc', tr('EMC 蓄力光束', 'EMC charged beam'), (), None),
         ('ultimate', tr('终极支援「天罚」特效', 'Ultimate support "Judgement" effects'), (), None),
         ('barrage', tr('远程炮击弹药', 'Long-range barrage shells'), (), None),
-        *((kind, label, (), None) for kind, label in make_tracked_combat.LABELS.items()),
+        *((kind, label, (), None) for kind, label in make_tracked_combat.LABELS.items() if kind not in make_emp.KINDS),
+        ('emp', tr('无畏舰副炮炮台（中型、短管、长管；三者共用一个模型包）',
+                   'Dreadnought secondary-turret emplacements (mid, short, long; one model archive for the three)'), (), None),
         *((u.key, xm_units.label(u), (), None) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))),
         *((kind, label, (), None) for kind, label in make_xmorph.CARS.items()),
         *((kind, make_xmorph.LABELS[kind], (), None) for kind in xmorph_kinds),
@@ -790,6 +795,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     sidecar, sedan, sazabi, dreadnought, c130, helicarrier, proteus, bigmap = (
         built[g] for g in ('sidecar', 'sedan', 'sazabi', 'dreadnought', 'c130', 'helicarrier', 'proteus', 'bigmap'))
     aura = built['aura_vehicles']
+    emp = built['emp']
     stock = None
     if stock_stores:
         print(tr('给原版载具的请求加上应有的挂载（坦克、导弹车、防空车、摩托、直升机；ini StockVehicleStores=1；读取 Root.cpk，不修改它）……',
@@ -828,6 +834,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
             (make_barrage.install(game, barrage) if barrage is not None else []) + \
             [path for kind, files in tracked.items() if files is not None
              for path in make_tracked_combat.install(game, files, kind)] + \
+            (make_emp.install(game, emp) if emp is not None else []) + \
             [path for kind, files in cars.items() if files is not None
              for path in make_xmorph.install(game, files, kind)] + \
             [path for kind, files in xmorph.items() if files is not None
@@ -997,7 +1004,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     else:
         make_bigmap.set_big_world(game, make_bigmap.world_half(1))
     for group, files in (('jets', jets), ('sub', sub), ('katyusha', katyusha), ('artillery', artillery),
-                         ('chute', chute), ('drill', drill), ('emc', emc), ('ultimate', ult), ('barrage', barrage), *tracked.items(), *cars.items(), *xmorph.items(), ('sidecar', sidecar), ('sedan', sedan), ('aura_vehicles', aura), ('sazabi', sazabi), ('dreadnought', dreadnought), ('c130', c130), ('helicarrier', helicarrier), ('proteus', proteus), ('optics', optics)):
+                         ('chute', chute), ('drill', drill), ('emc', emc), ('ultimate', ult), ('barrage', barrage), *tracked.items(), ('emp', emp), *cars.items(), *xmorph.items(), ('sidecar', sidecar), ('sedan', sedan), ('aura_vehicles', aura), ('sazabi', sazabi), ('dreadnought', dreadnought), ('c130', c130), ('helicarrier', helicarrier), ('proteus', proteus), ('optics', optics)):
         if files is not None:
             cache.record(group, files)
     if bigmap is not None:
@@ -1093,6 +1100,7 @@ def uninstall(game: str) -> None:
     import make_ultimate
     import make_barrage
     import make_tracked_combat
+    import make_emp
     import xm_units
     import make_xmorph
     import make_chute
@@ -1165,7 +1173,7 @@ def uninstall(game: str) -> None:
         remove_autoturret(game)
         import menu_preview
         import support_loadout
-        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, edf41_maps.remove, make_xm_maps.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
+        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, edf41_maps.remove, make_xm_maps.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
                        make_sub.remove, make_jets.remove):
             deleted, kept = remove(game)
             for path in deleted:
@@ -1789,10 +1797,12 @@ def check_package() -> int:
     import make_tracked_combat
     import frozen_collision_probe
     frozen_collision_probe.check()
+    import make_emp
     for kind in make_tracked_combat.KINDS:
-        builder = buildcache.tool(kind)
+        group = make_emp.OWNER if kind in make_emp.KINDS else kind   # the Dreadnought's three: one group
+        builder = buildcache.tool(group)
         model = make_tracked_combat.model_module(kind)
-        assert builder.OWNER == kind and kind in ledger.OWNERS and kind in buildcache.GROUPS
+        assert builder.OWNER == group and group in ledger.OWNERS and group in buildcache.GROUPS
         assert callable(builder.build) and callable(builder.install) and callable(builder.remove)
         assert callable(model.build) and callable(model.check) and model.OUT_ARC.startswith('EDF6VC_')
     import make_xmorph

@@ -145,10 +145,10 @@ check('SaveSupportLoadouts(&one,1,' in one and 'ReplaceFileAtomic' not in one, '
 variants = open(os.path.join(ROOT, 'src', 'support_variants.cpp'), encoding='utf-8').read()
 preload = body(variants, 'void PreloadSupportVariants() noexcept')
 check('FindFirstFile' not in variants and 'FindNextFile' not in variants, 'no directory scan of Mods/OBJECT')
-check('variants::MissionVariants(&wanted' in preload and 'ForEachConfiguredVariant' in preload and
+check('variants::MissionVariants(&v.wanted' in preload and 'ForEachConfiguredVariant' in preload and
       'roomsync::ForEachRoomVariant' in preload and 'PendingText()' in preload,
       'the preload set: configuration + the room\'s set (every member\'s loadout) + the pending list')
-check('variants::HelloBloom(ready,&hostList,bloom)' in preload, 'the hello names the room set\'s files when there is one')
+check('variants::HelloBloom(v.ready,&v.hostList,bloom)' in preload, 'the hello names the room set\'s files when there is one')
 sync = open(os.path.join(ROOT, 'src', 'room_sync.cpp'), encoding='utf-8').read()
 check('engine.Tick(Api(),GetTickCount64(),TheEnv());PublishRoomList();PublishPlayers();PublishMembers();' in sync and
       'AcquireSRWLockShared(&roomLock)' in sync and 'AcquireSRWLockShared(&membersLock)' in sync,

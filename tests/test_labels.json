@@ -1193,6 +1193,7 @@
   },
   "commander_native": {
    "labels": [
+    "plugin-core",
     "plugin-support",
     "test-data"
    ],
@@ -1226,7 +1227,8 @@
     "plugin-native",
     "plugin-net",
     "plugin-ports",
-    "plugin-support"
+    "plugin-support",
+    "test-data"
    ],
    "scripts": []
   },
@@ -2369,6 +2371,7 @@
   },
   "enemy_control_action_protocol": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2877,6 +2880,7 @@
   },
   "enemy_control_pose_protocol": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2905,6 +2909,7 @@
   },
   "enemy_control_protocol": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2913,6 +2918,7 @@
   },
   "enemy_control_provider_trace_rtt250_bg0": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2921,6 +2927,7 @@
   },
   "enemy_control_provider_trace_rtt250_bg32": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2929,6 +2936,7 @@
   },
   "enemy_control_provider_trace_rtt250_bg64": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2937,6 +2945,7 @@
   },
   "enemy_control_provider_trace_rtt600_bg0": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2945,6 +2954,7 @@
   },
   "enemy_control_provider_trace_rtt600_bg32": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2953,6 +2963,7 @@
   },
   "enemy_control_provider_trace_rtt600_bg64": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -6967,6 +6978,47 @@
     "tests/room_native_menu_contract_test.py"
    ]
   },
+  "room_pack": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "room_pack_native": {
+   "labels": [
+    "plugin-net",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/room_pack_native_audit.py"
+   ]
+  },
+  "room_pack_runtime": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "room_pack_runtime_partial": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "room_preview": {
    "labels": [
     "plugin-air",
@@ -7413,6 +7465,15 @@
     "plugin-support"
    ],
    "scripts": []
+  },
+  "script_preload_native": {
+   "labels": [
+    "plugin-core",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/script_preload_native_audit.py"
+   ]
   },
   "seat_aim_check": {
    "labels": [
@@ -8057,6 +8118,7 @@
     "installer",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-net",
     "plugin-support",
@@ -8935,6 +8997,24 @@
    ],
    "scripts": [
     "tests/vehicle_weapons_native_audit.py"
+   ]
+  },
+  "vehicle_weapons_scene": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "vehicle_weapons_scene_guard": {
+   "labels": [
+    "plugin-core",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/vehicle_weapons_scene_guard.py"
    ]
   },
   "vehicle_weapons_stock": {
@@ -19189,6 +19269,35 @@
     "re",
     "src",
     "team_changes_go_through_set_team"
+   ]
+  },
+  "testhub_decisions_cli_files_leftovers_on_the_board": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tools/selftest.py"
+   ],
+   "uses": [
+    "__name__",
+    "contextlib",
+    "io",
+    "testhub_decisions_cli_files_leftovers_on_the_board"
    ]
   },
   "texture_files_decode_and_slice": {

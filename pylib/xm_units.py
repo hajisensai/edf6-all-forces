@@ -196,7 +196,7 @@ class Unit:
     # the bomber an A-6E (12,093 + 9,030 L)),
     # 'ram' (src/playerjet_kinds.h kBoardable: m, half its size), 'guns'
     # (the gun pair's muzzle attachments, left and right) and 'gun' (their SGO numbers over the jets' gatling: empty,
-    # the stock jet guns: the unit has no gun), 'stores' (Arm, each with `store`: on the missile trigger, cycled).
+    # the unit has no gun, its gun holders empty: vcobjects XM_NO_GUN), 'stores' (Arm, each with `store`: on the missile trigger, cycled).
     air: dict = field(default_factory=dict)
 
 
@@ -726,21 +726,20 @@ UNITS: dict[str, Unit] = {u.key: u for u in (
                                 'FireBurstInterval': 4.0, 'FireInterval': 180.0})},
        # models/xm_large_helicopter_core: 13.6 x 6.6 x 19.1 m
        eye=(0.0, 8.0, -6.0), durability=6000.0, reload=16000, level=3.0, after='EDF6VC_CALL_XM_MEDIUM_HELICOPTER_CORE'),
-    # The transport helicopter: tandem rotors, no weapon (it drops troops). EDF's V506 holds four weapons whatever it
-    # carries, so it keeps the stock 506's (the Eros's autocannons and missiles, as they are); ten passenger seats as the
-    # plugin's transport helicopter (tools/make_jets.py TRANSPORT_HELI_EXTRA): squads ride it (src/transport.cpp).
+    # The transport helicopter: tandem rotors, no weapon (it drops troops), unarmed here too: its three weapon holders
+    # empty (pylib/xm_heli.py weapon_paths: a bare 0.0 entry each, the V506 builds no weapon on it; the fuel tank kept);
+    # ten passenger seats as the plugin's transport helicopter (tools/make_jets.py TRANSPORT_HELI_EXTRA): squads ride it
+    # (src/transport.cpp). Its NPC pilot engages nothing (src/heli.cpp: no weapon on any holder).
     _u('air/large_helicopter_transport', 'heli', status='ported', title='Transport Helicopter',
-       texts={'SC': ('X-Morph 运输直升机', '请求一架人类军队的运输直升机：纵列双旋翼，原作里没有武器，这里保留 EDF 直升机原有的机炮和导弹；'
+       texts={'SC': ('X-Morph 运输直升机', '请求一架人类军队的运输直升机：纵列双旋翼，与原作一样没有武器；'
                                        '另有十个乘员座位，可以运送小队（与运输直升机相同）；装甲中等。'),
-              'CN': ('X-Morph 運輸直升機', '請求一架人類軍隊的運輸直升機：縱列雙旋翼，原作裡沒有武器，這裡保留 EDF 直升機原有的機砲和飛彈；'
+              'CN': ('X-Morph 運輸直升機', '請求一架人類軍隊的運輸直升機：縱列雙旋翼，與原作一樣沒有武器；'
                                        '另有十個乘員座位，可以運送小隊（與運輸直升機相同）；裝甲中等。'),
-              'JA': ('X-Morph 輸送ヘリコプター', '人類軍の輸送ヘリコプターを要請する。タンデムローター機で、原作では非武装。ここでは EDF のヘリ本来の機関砲とミサイルを'
-                                      '残す。乗員席が 10 あり、分隊を運べる（輸送ヘリと同じ）。装甲は中程度。'),
-              'EN': ('X-Morph Transport Helicopter', "Requests the human army's transport helicopter: tandem rotors; unarmed in "
-                                                     "the game, it keeps the EDF helicopter's own autocannons and missiles here; "
-                                                     'ten passenger seats that carry a squad (as the transport helicopter); '
+              'JA': ('X-Morph 輸送ヘリコプター', '人類軍の輸送ヘリコプターを要請する。タンデムローター機で、原作と同じく非武装。'
+                                      '乗員席が 10 あり、分隊を運べる（輸送ヘリと同じ）。装甲は中程度。'),
+              'EN': ('X-Morph Transport Helicopter', "Requests the human army's transport helicopter: tandem rotors; unarmed, as in "
+                                                     'the game; ten passenger seats that carry a squad (as the transport helicopter); '
                                                      'medium armour.')},
-       gun=('Autocannon', '机炮', '機関砲', '機砲'),
        air={'seats': 10},
        # models/xm_large_helicopter_transport: 13.8 x 5.5 x 22.7 m, the cockpit at the nose
        eye=(0.0, 7.5, -4.0), durability=3000.0, reload=9000, level=1.5, after='EDF6VC_CALL_XM_LARGE_HELICOPTER_CORE'),
@@ -772,39 +771,36 @@ UNITS: dict[str, Unit] = {u.key: u for u in (
     # their kBodies rows; the player's, their kBoardable rows), each its role's way; their requests bring one empty to fly
     # (the Air Raider's EDF6VC_CALL_FLY_* way). Their gun pair on the gun trigger, their stores on the missile trigger.
     # The fighter: an air-superiority jet with no gun (main_weapon: fire_rate 3, two 0.4 s apart from its two wing rails:
-    # enemy_missile_anti_aa_small, 8 anti_player, homing on flyers). Its gun trigger fires the jets' own guns.
+    # enemy_missile_anti_aa_small, 8 anti_player, homing on flyers): its gun holders empty (vcobjects XM_NO_GUN), its
+    # NPC pilot fights flyers only (src/jet_combat.cpp: a gunless jet keeps to its stores' kind of target).
     _u('air/medium_fighter_aa', 'jet', status='ported', title='Jet Fighter',
-       texts={'SC': ('X-Morph 喷气战斗机', '请求一架人类军队的喷气战斗机，空投到信号弹处后自己驾驶：原作只挂对空导弹，这里导弹键发射翼下对空导弹'
-                                     '（每三秒两枚，追踪空中目标），机炮键是本插件喷气机的机炮；机体很小、装甲很薄。'),
-              'CN': ('X-Morph 噴射戰鬥機', '請求一架人類軍隊的噴射戰鬥機，空投到信號彈處後自己駕駛：原作只掛對空飛彈，這裡飛彈鍵發射翼下對空飛彈'
-                                     '（每三秒兩枚，追蹤空中目標），機砲鍵是本插件噴射機的機砲；機體很小、裝甲很薄。'),
-              'JA': ('X-Morph ジェット戦闘機', '人類軍のジェット戦闘機を要請し、信号弾の位置に届いた機体を自分で操縦する。原作は対空ミサイルのみで、ここではミサイル'
-                                     'キーで翼下の対空ミサイル（3 秒に 2 発、空中目標を追尾）、機銃キーで本プラグインのジェット機関砲を撃つ。'
+       texts={'SC': ('X-Morph 喷气战斗机', '请求一架人类军队的喷气战斗机，空投到信号弹处后自己驾驶：原作只挂对空导弹，这里同样没有机炮，导弹键发射翼下对空导弹'
+                                     '（每三秒两枚，追踪空中目标）；机体很小、装甲很薄。'),
+              'CN': ('X-Morph 噴射戰鬥機', '請求一架人類軍隊的噴射戰鬥機，空投到信號彈處後自己駕駛：原作只掛對空飛彈，這裡同樣沒有機砲，飛彈鍵發射翼下對空飛彈'
+                                     '（每三秒兩枚，追蹤空中目標）；機體很小、裝甲很薄。'),
+              'JA': ('X-Morph ジェット戦闘機', '人類軍のジェット戦闘機を要請し、信号弾の位置に届いた機体を自分で操縦する。原作と同じく機銃はなく、ミサイル'
+                                     'キーで翼下の対空ミサイル（3 秒に 2 発、空中目標を追尾）を撃つ。'
                                      '機体は小さく装甲は薄い。'),
               'EN': ('X-Morph Jet Fighter', "Requests the human army's jet fighter, dropped empty at the flare for you to fly: in the "
-                                        'game it carries only air-to-air missiles; here its missile trigger fires them from '
-                                        'its wing rails (two every 3 s, homing on flyers) and its gun trigger the jets\' own '
-                                        'cannon; very small, thin armour.')},
-       gun=('Jet Cannon', '机炮', '機関砲', '機砲'),
+                                        'game it carries only air-to-air missiles and no gun, as here: its missile trigger fires them '
+                                        'from its wing rails (two every 3 s, homing on flyers); very small, thin armour.')},
        air={'mark': 7051.0, 'mass': 2800.0, 'body': 'xmFighter', 'role': 'fighter', 'ram': 4.0, 'guns': (), 'gun': {},
             'stores': (Arm('aam', ('main_weapon',), 'air', ('AA Missiles', '対空ミサイル', '防空飛彈', '防空导弹', '대공 미사일'),
                            8, store=('AAM_S', {'damage': 240.0, 'blast': 3.0, 'burst': 2.0, 'burst_gap': 24.0, 'interval': 180.0})),)},
        # models/xm_medium_fighter_aa: 5.7 x 1.6 x 7.7 m
        eye=(0.0, 2.6, -6.5), durability=1200.0, reload=7000, level=1.0, after='EDF6VC_CALL_XM_LARGE_GUNSHIP_CORE'),
     # The attack plane: two rocket pods under its wings (main_weapon: fire_rate 2, two 0.4 s apart: enemy_rocket_small,
-    # 10 anti_player, barely guided), no gun.
+    # 10 anti_player, barely guided), no gun: its gun holders empty (vcobjects XM_NO_GUN).
     _u('air/medium_gunship_aa', 'jet', status='ported', title='Gunship',
        texts={'SC': ('X-Morph 空中炮艇', '请求一架人类军队的空中炮艇，空投到信号弹处后自己驾驶：导弹键发射翼下火箭弹（每两秒两枚，几乎不制导），'
-                                     '机炮键是本插件喷气机的机炮（原作没有机炮）；机体小、装甲薄。'),
+                                     '与原作一样没有机炮；机体小、装甲薄。'),
               'CN': ('X-Morph 空中炮艇', '請求一架人類軍隊的空中炮艇，空投到信號彈處後自己駕駛：飛彈鍵發射翼下火箭彈（每兩秒兩枚，幾乎不制導），'
-                                     '機砲鍵是本插件噴射機的機砲（原作沒有機砲）；機體小、裝甲薄。'),
+                                     '與原作一樣沒有機砲；機體小、裝甲薄。'),
               'JA': ('X-Morph ガンシップ', '人類軍のガンシップを要請し、信号弾の位置に届いた機体を自分で操縦する。ミサイルキーで翼下のロケット弾（2 秒に 2 発、'
-                                     'ほぼ無誘導）、機銃キーで本プラグインのジェット機関砲（原作に機銃はない）を撃つ。機体は小さく装甲は薄い。'),
+                                     'ほぼ無誘導）を撃つ。原作と同じく機銃はない。機体は小さく装甲は薄い。'),
               'EN': ('X-Morph Gunship', "Requests the human army's gunship, dropped empty at the flare for you to fly: "
                                              'its missile trigger fires the rocket pods under its wings (two every 2 s, barely '
-                                             'guided), its gun trigger the jets\' own cannon (it has no gun in the game); '
-                                             'small, thin armour.')},
-       gun=('Jet Cannon', '机炮', '機関砲', '機砲'),
+                                             'guided); no gun, as in the game; small, thin armour.')},
        air={'mark': 7052.0, 'mass': 2800.0, 'body': 'xmAttack', 'role': 'multirole', 'ram': 5.0, 'guns': (), 'gun': {},
             'stores': (Arm('rockets', ('main_weapon',), 'rocket', ('Rockets', 'ロケット', '火箭', '火箭', '로켓'), 38,
                            store=('RKT', {'damage': 300.0, 'blast': 3.0, 'burst': 2.0, 'burst_gap': 24.0, 'interval': 120.0})),)},
@@ -970,6 +966,12 @@ HULLS = ('tracked', 'wheeled')
 WHEELED_FLOOR = 800.0    # a wheeled row's durability at least (its comment)
 
 
+def unarmed_air(u: Unit) -> bool:
+    """An aircraft with no gun (the original game's): a jet without Unit.air 'gun' (the fighter, the gunship: their gun
+    holders empty), a helicopter without 'guns' (the transport: all its holders empty). No gun name: it has no gun."""
+    return (u.family == 'jet' and not u.air.get('gun')) or (u.family == 'heli' and 'guns' not in u.air)
+
+
 def check(u: Unit) -> None:
     """A ported row carries everything its registries read (a planned one nothing it would need)."""
     if u.status != 'ported':
@@ -977,7 +979,7 @@ def check(u: Unit) -> None:
     why = [what for what, ok in (
         ('family', u.family in PORTABLE), ('like', bool(u.like) or u.family not in V603), ('title_en', bool(u.title_en)),
         ('texts', set(u.texts) == set(LANGS) and all(len(t) == 2 and all(t) for t in u.texts.values())),
-        ('gun', not (u.gun or u.guns or u.arms) if u.family in V512
+        ('gun', not (u.gun or u.guns or u.arms) if u.family in V512 or unarmed_air(u)
                 else (len(u.gun) == 4 and all(u.gun)) or u.family not in REQUESTED),
         ('cab', bool(u.cab) == (u.family in V512)), ('eye', len(u.eye) == 3 or u.family in ('mech', 'infantry')),
         ('durability', u.durability > 0),

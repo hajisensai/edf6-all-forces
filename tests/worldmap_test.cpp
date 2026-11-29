@@ -373,19 +373,47 @@ void Routes2() {
 // Who is on screen while the select slides (worldmap_logic.h Motion / SelectCover): the stock windows moving are never
 // left showing; 整备 waiting under a closing select is painted over it; the hold of 整备 ends once the map is on.
 void Sliding() {
+    constexpr float k60=1.f/60.f;
     MotionTrack t;
-    // the slide in: from (0, -10.2) up to rest, two draws in place before at rest
-    Expect(MotionStep(t,true,0.f,-10.2f)==Motion::entering,"the first draw: entering");
-    Expect(MotionStep(t,true,0.f,-6.f)==Motion::entering && MotionStep(t,true,0.f,-1.f)==Motion::entering,"moving: entering");
-    Expect(MotionStep(t,true,0.f,0.f)==Motion::entering,"arrived, not yet still");
-    Expect(MotionStep(t,true,0.f,0.f)==Motion::entering,"one draw in place: still entering");
-    Expect(MotionStep(t,true,0.f,0.f)==Motion::rest && MotionStep(t,true,0.f,0.f)==Motion::rest,"two in place: at rest");
+    // the slide in at 60 Hz: from (0, -10.2) up to rest, two draws in place before at rest
+    Expect(MotionStep(t,true,0.f,-10.2f,k60)==Motion::entering,"the first draw: entering");
+    Expect(MotionStep(t,true,0.f,-6.f,k60)==Motion::entering && MotionStep(t,true,0.f,-1.f,k60)==Motion::entering,"moving: entering");
+    Expect(MotionStep(t,true,0.f,0.f,k60)==Motion::entering,"arrived, not yet still");
+    Expect(MotionStep(t,true,0.f,0.f,k60)==Motion::entering,"one draw in place: still entering");
+    Expect(MotionStep(t,true,0.f,0.f,k60)==Motion::rest && MotionStep(t,true,0.f,0.f,k60)==Motion::rest,"two in place: at rest");
     // the slide out
-    Expect(MotionStep(t,true,0.f,-0.5f)==Motion::leaving && MotionStep(t,true,0.f,-5.f)==Motion::leaving,"moving after rest: leaving");
-    Expect(MotionStep(t,false,0.f,0.f)==Motion::rest,"an unreadable transform: at rest");
+    Expect(MotionStep(t,true,0.f,-0.5f,k60)==Motion::leaving && MotionStep(t,true,0.f,-5.f,k60)==Motion::leaving,"moving after rest: leaving");
+    Expect(MotionStep(t,false,0.f,0.f,k60)==Motion::rest,"an unreadable transform: at rest");
     MotionTrack fresh;
-    Expect(MotionStep(fresh,true,0.f,0.f)==Motion::entering && MotionStep(fresh,true,0.f,0.f)==Motion::entering &&
-           MotionStep(fresh,true,0.f,0.f)==Motion::rest,"no slide at all: at rest from the third draw");
+    Expect(MotionStep(fresh,true,0.f,0.f,k60)==Motion::entering && MotionStep(fresh,true,0.f,0.f,k60)==Motion::entering &&
+           MotionStep(fresh,true,0.f,0.f,k60)==Motion::rest,"no slide at all: at rest from the third draw");
+    // Above 60 Hz the rule is by time. At 240 Hz a slide's slow end (0.004 a draw: 0.96 a second, moving at 60 Hz's
+    // 0.016 a draw) is not at rest; in place, rest takes the same 1/40 s (6 draws), not two draws.
+    constexpr float k240=1.f/240.f;
+    MotionTrack fast;
+    float y=-10.2f;
+    Expect(MotionStep(fast,true,0.f,y,k240)==Motion::entering,"240 Hz: the first draw");
+    bool early=false;
+    for(int i=0;i<12;++i){y+=0.004f;early=early || MotionStep(fast,true,0.f,y,k240)!=Motion::entering;}
+    Expect(!early,"240 Hz: a slow end of the slide (still moving at 60 Hz's measure) never at rest");
+    int draws=0;
+    while(MotionStep(fast,true,0.f,y,k240)!=Motion::rest && draws<20)++draws;
+    Expect(draws>=5 && draws<=6,"240 Hz in place: at rest after about 1/40 s (6 or 7 draws), not the second");
+    // A slide the game moves once a tick, drawn at 240 Hz: three draws in place between its ticks are not at rest.
+    MotionTrack ticked;
+    y=-10.2f;
+    MotionStep(ticked,true,0.f,y,k240);
+    bool rested=false;
+    for(int tick=0;tick<10;++tick) {
+        y+=1.f;rested=rested || MotionStep(ticked,true,0.f,y,k240)!=Motion::entering;
+        for(int i=0;i<3;++i)rested=rested || MotionStep(ticked,true,0.f,y,k240)!=Motion::entering;
+    }
+    Expect(!rested,"240 Hz, moved once a tick: never at rest between its ticks");
+    // A hitch counts for kMostDrawGap at most, and a draw without a time (the first, a clock not read) none.
+    MotionTrack hitch;
+    MotionStep(hitch,true,0.f,0.f,k60);
+    Expect(MotionStep(hitch,true,0.f,0.f,0.f)==Motion::entering && MotionStep(hitch,true,0.f,0.05f,5.f)==Motion::rest,
+           "no time: not still yet; a 5 s hitch moved by 0.05: counted as 0.1 s, at rest");
     // what covers the stock draw
     Expect(CoverFor(true,Motion::entering,false)==SelectCover::whole && CoverFor(true,Motion::leaving,false)==SelectCover::whole,
            "moving: the whole new screen over the stock draw");

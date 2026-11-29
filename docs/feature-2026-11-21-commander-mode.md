@@ -77,7 +77,7 @@ NPC 生成流程：
 - **加载时校验。** `KillLocalPlayer` 检查上述函数头和 switch 的字节，并检查该士兵 vtable 的槽 9 是 `0x598FD0` 或 `0x567250`；不符就写一行日志、不判负。
   - 调用后若 +0x2E8 未置位（脚本设了最低 HP，或受伤倍率为 0），只记日志，不重试，也不直接改 HP。
   - 离线审计：`tests/commander_native_audit.py`（需要 `EDF6_NATIVE_DLL`）。
-- **顺带发现（不在本次范围）。** `src/edf41classes.h` 的 `kMsgDamage=0xF0000000` 到不了槽 9 的伤害 case（`0xF0000000+0xF0000000=0xE0000000 > 0xF`）。按槽 9 判断这个值的 hook（如 `primer.cpp`）需要另行核对是否从未命中。
+- **顺带发现（不在本次范围）。** `src/edf41classes.h` 的 `kMsgDamage=0xF0000000` 到不了槽 9 的伤害 case（`0xF0000000+0xF0000000=0xE0000000 > 0xF`）。按槽 9 判断这个值的 hook（如 `primer.cpp`）需要另行核对是否从未命中。**已处理（2026-11-29）**：常量统一到 `src/game_message.h kMsgDamage=0x10000000u`；受影响的只有用 edf41classes.h 那份的 401 船体（吞伤害，现在生效）和 UFO 机器人（变形时吞伤害，冗余于槽 16，已删）；`primer.cpp` / `sazabi.cpp` / `subcarrier.cpp` 一直用 body506.h 的 0x10000000，没受影响。
 
 ## 3. 联机
 

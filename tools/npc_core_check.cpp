@@ -70,6 +70,8 @@ bool TransportPair(const void* top,const void* v) noexcept {++transportPairs;tra
 const void* TransportOf(const void*) noexcept {return transportPaired;}
 bool TransportOrder(const void*,const mapcmd::Command&) noexcept {++transportOrders;return transportTakes;}
 void TransportCancel(const void*) noexcept {++transportCancels;}
+int transportAutoRides=0;mapcmd::Order transportAutoOrder=mapcmd::Order::none;
+void TransportAutoRide(const void*,const mapcmd::Command& c) noexcept {++transportAutoRides;transportAutoOrder=c.order;}
 NpcCommandReason TransportWithdraw(const void*) noexcept {return transportWithdraw;}
 bool TransportWithdrawable(const void*) noexcept {return transportPaired && transportWithdrawable;}
 void TransportSucceed(const void*,const void* lead) noexcept {transportSucceededTo=lead;}
@@ -995,7 +997,9 @@ int main() {
         config.npcEvade=true;world.enemies=1;world.enemy[0]=Enemy{enemy,{0,0,4},1};IndexFixture();
         auto fights=[](const char* m){return std::strcmp(m,"combat spot")==0 || std::strcmp(m,"back off")==0 ||
                                              std::strcmp(m,"side-step")==0 || std::strcmp(m,"roll")==0;};
+        const int ridesBeforeGuard=transportAutoRides;
         result=NpcSquadCommandForRequester(ObjRef::Of(human),Command{Order::guard,{40,0,0}},ObjRef::Of(other),{});
+        Expect(transportAutoRides==ridesBeforeGuard,"a guard order asks for no auto ride (move / attack-move only)");
         behavior=Drive(*soldier,human,kSoldiers[0],available,nullptr,eyePoint,Pos(human),commandSquad,now);
         Expect(result.Accepted() && fights(behavior.move),"under a guard order an enemy close by takes the soldier's moves");
         result=NpcSquadCommandForRequester(ObjRef::Of(human),Command{Order::move,{40,0,0}},ObjRef::Of(other),{});
@@ -1003,6 +1007,8 @@ int main() {
         Expect(result.Accepted() && std::strcmp(behavior.move,"move order")==0 && soldier->target.Is(enemy),
                "a move order walks on through the fight, still turned on its target");
         Expect(commandSquad->cmd.order==Order::move,"on the way: still a move");
+        Expect(transportAutoRides==ridesBeforeGuard+1 && transportAutoOrder==Order::move,
+               "a move taken on foot is offered to the auto ride (transport.cpp TransportAutoRide; test site #45)");
         result=NpcSquadCommandForRequester(ObjRef::Of(human),Command{Order::attackMove,{40,0,0}},ObjRef::Of(other),{});
         behavior=Drive(*soldier,human,kSoldiers[0],available,nullptr,eyePoint,Pos(human),commandSquad,now);
         Expect(result.Accepted() && fights(behavior.move),"an attack-move fights the enemy pressing on it");

@@ -1,6 +1,7 @@
 // Executes the production controller ownership, queue and restoration code.
 #include "../src/enemy_control.cpp"
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 namespace crew {
 unsigned char* image=nullptr;
@@ -170,6 +171,26 @@ bool ExecuteAbility(const NativeLease&,const NativeAbility&,std::uint64_t sequen
 namespace {
 int checks=0,failures=0;
 void Check(bool pass,const char* label){++checks;if(!pass){++failures;std::printf("FAIL %s\n",label);}}
+// Readable keeps each page's answer for the system tick it asked in (common/memory.cpp: the tick is how long a
+// page's answer is trusted), so a protection the fixture changes is seen from the next tick on: each change here
+// waits for that tick. Asked again in the same tick it read the old answer. A full ctest run (PR #379) crashed once:
+// the tick turned between the body made read-only for "failed live-vptr restoration" and that restore's first ask,
+// so the ask was fresh and kept "read-only" for the retry after the page was writable again; the retry failed and
+// the next check read a lease that was never begun (a null session).
+bool Reprotect(void* at,SIZE_T size,DWORD protect,DWORD* old) {
+    const bool changed=VirtualProtect(at,size,protect,old)!=0;
+    const auto tick=GetTickCount64();while(GetTickCount64()==tick)Sleep(1);
+    return changed;
+}
+// The session of a lease the next lines read: a missing one ends the run as a failure, not as a null read.
+crew::Session& Leased(std::uint64_t lease) {
+    auto* session=crew::ByLease(lease);
+    if(!session) {
+        Check(false,"the lease the next checks read is held");
+        std::printf("enemy control runtime: %d checks, %d failures\n",checks,failures);std::fflush(stdout);std::exit(1);
+    }
+    return *session;
+}
 void* originalTable[46]{};
 unsigned char owner1[0x3000]{},owner2[0x3000]{},ownerCtrl1[32]{},ownerCtrl2[32]{};
 // Controller objects (human+0x340): four 0xA80 records, the pad-path flag at +0x2D68 (enemy_control_pad.h).
@@ -225,10 +246,10 @@ void SoldierKeys() {
     Check(EnemyControlBegin(ObjRef::Of(owner),ObjRef::Of(target),soldier.hash,95001,true) && EnemyControlActivate(95001),"soldier lease");
     HWND window=CreateWindowExW(0,L"STATIC",L"enemy-control soldier keys",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
     fixtureInputWindow=window;edf::SetInputSource(&FixtureKeys,&FixtureWindow);
-    fixtureHeldKey=VK_LBUTTON;Input lmb{};Sample(*ByLease(95001),lmb);
+    fixtureHeldKey=VK_LBUTTON;Input lmb{};Sample(Leased(95001),lmb);
     Check(lmb.active[0].id==soldier.abilities[0].id && !std::wcscmp(soldier.abilities[0].name,L"装备武器齐射") && !lmb.active[1].id,
           "the left mouse button fires (not 跳跃)");
-    fixtureHeldKey=VK_RBUTTON;Input rmb{};Sample(*ByLease(95001),rmb);
+    fixtureHeldKey=VK_RBUTTON;Input rmb{};Sample(Leased(95001),rmb);
     Check(rmb.active[0].id==soldier.abilities[1].id && !std::wcscmp(soldier.abilities[1].name,L"举枪瞄准"),"the right mouse button aims (not 掩体)");
     fixtureHeldKey=0;edf::SetInputSource(nullptr,nullptr);DestroyWindow(window);fixtureInputWindow=nullptr;std::memset(pad,0,sizeof(pad));
     Check(EnemyControlRestore(95001),"soldier lease returned");
@@ -245,21 +266,21 @@ void UnreadableSourceRestoration() {
     Catalogue catalogue{};Check(ReadCatalogue(ObjRef::Of(target),catalogue),"unreadable source fixture reads its native catalogue");
     Check(EnemyControlBegin(ObjRef::Of(owner),ObjRef::Of(target),catalogue.hash,90001,true),"unreadable source fixture acquires a real controller lease");
     DWORD protection=0,ignored=0;
-    Check(VirtualProtect(owner,0x1000,PAGE_NOACCESS,&protection)!=0,"source page becomes temporarily inaccessible");Sleep(20);
+    Check(Reprotect(owner,0x1000,PAGE_NOACCESS,&protection),"source page becomes temporarily inaccessible");
     Check(!EnemyControlRestore(90001) && ByLease(90001) && ByLease(90001)->sourceProtected,"inaccessible source retains its owned protection and restoration baseline");
-    Check(VirtualProtect(owner,0x1000,protection,&ignored)!=0,"source page is readable again");Sleep(20);
+    Check(Reprotect(owner,0x1000,protection,&ignored),"source page is readable again");
     Check((At<unsigned>(owner,0x380)&0x81u)==0x81u,"pending source protection remains on the same native actor");
-    Check(VirtualProtect(ownerControl,0x1000,PAGE_NOACCESS,&protection)!=0,"source control becomes temporarily inaccessible");Sleep(20);
+    Check(Reprotect(ownerControl,0x1000,PAGE_NOACCESS,&protection),"source control becomes temporarily inaccessible");
     Check(!EnemyControlRestore(90001) && ByLease(90001) && ByLease(90001)->sourceProtected,"inaccessible source control cannot prove destruction");
-    Check(VirtualProtect(ownerControl,0x1000,protection,&ignored)!=0,"source control is readable again");Sleep(20);
+    Check(Reprotect(ownerControl,0x1000,protection,&ignored),"source control is readable again");
     Check(EnemyControlRestore(90001) && !ByLease(90001) && At<unsigned>(owner,0x380)==0x2840u,"source retry restores its exact protection baseline before retiring the lease");
     Check(At<LONG>(ownerControl,12)==1 && At<LONG>(targetControl,12)==1,"inaccessible identity retries release source and target weak references once");
     // A known zero strong count permits retirement without reading expired storage.
     Check(EnemyControlBegin(ObjRef::Of(owner),ObjRef::Of(target),catalogue.hash,90002,true),"destroyed source fixture acquires a fresh controller lease");
     Put<LONG>(ownerControl,8,0);
-    Check(VirtualProtect(owner,0x1000,PAGE_NOACCESS,&protection)!=0,"expired source storage is inaccessible");Sleep(20);
+    Check(Reprotect(owner,0x1000,PAGE_NOACCESS,&protection),"expired source storage is inaccessible");
     Check(EnemyControlRestore(90002) && !ByLease(90002),"strong zero is explicit destruction even when old storage is unreadable");
-    Check(VirtualProtect(owner,0x1000,protection,&ignored)!=0,"expired source storage restored for fixture cleanup");Sleep(20);
+    Check(Reprotect(owner,0x1000,protection,&ignored),"expired source storage restored for fixture cleanup");
     VirtualFree(owner,0,MEM_RELEASE);VirtualFree(target,0,MEM_RELEASE);VirtualFree(ownerControl,0,MEM_RELEASE);
 }
 int main() {
@@ -289,7 +310,7 @@ int main() {
     Check(EnemyControlSuppressHuman(owner1) && !EnemyControlSuppressHuman(owner2),"a second local player keeps its own input");
     Check(At<const void*>(target1,0)!=originalTable+1,"native input and AI are intercepted per object");
     bool knownOnline=true;Check(EnemyControlNetworkContext(target1,&knownOnline) && !knownOnline && !EnemyControlNetworkContext(target2,&knownOnline),"exact offline control context cannot be confused with an unknown object");
-    ByLease(active.lease)->yaw=0.73f;ByLease(active.lease)->pitch=0.4f;
+    Leased(active.lease).yaw=0.73f;Leased(active.lease).pitch=0.4f;
     float eye[3]{},look[3]{};
     Check(EnemyControlCamera(owner1,nullptr,nullptr,eye,look),"controlled camera uses the source player's own lease");
     // over its shoulder (2026-10-25): the centre looks at the skill's own aim ray (from the lock point at its yaw and
@@ -324,10 +345,10 @@ int main() {
     for(unsigned i=0;i<64;++i){press.sequence=6+i;Check(EnemyControlApply(active.lease,press),"bounded edge queue accepts each semantic press");}
     press.sequence=70;Check(!EnemyControlApply(active.lease,press),"a full event queue explicitly refuses input instead of dropping an acknowledged edge");
     Put<unsigned>(owner1,0x380,At<unsigned>(owner1,0x380)|0x2840u);
-    DWORD old=0;VirtualProtect(target1,0x1000,PAGE_READONLY,&old);
+    DWORD old=0;Reprotect(target1,0x1000,PAGE_READONLY,&old);
     Check(!EnemyControlRestore(active.lease) && ByLease(active.lease)!=nullptr,"failed live-vptr restoration retains session and baseline");
     Check(At<LONG>(targetCtrl1,12)>1,"restoration failure retains the native weak reference");
-    VirtualProtect(target1,0x1000,old,&old);fixtureRestoreFails=true;
+    Reprotect(target1,0x1000,old,&old);fixtureRestoreFails=true;
     Check(!EnemyControlRestore(active.lease) && ByLease(active.lease)!=nullptr,"failed native intent restoration remains retryable after vptr is returned");
     fixtureRestoreFails=false;Check(EnemyControlRestore(active.lease),"restoration retry succeeds");
     Check(EnemyControlBodyForMap(owner1)==nullptr,"map returns to the source player immediately after control exit");
@@ -336,7 +357,7 @@ int main() {
     Check(EnemyControlBegin(ObjRef::Of(owner1),ObjRef::Of(target1),candidate.profileHash,123,false),"network begin can capture without activating");
     fixtureOnline=true;Check(EnemyControlActivate(123),"core activation succeeds before transport published phase catches up");
     Input input{};input.sequence=1;input.seed=1;
-    Check(ByLease(123)->snapshot.phase==Phase::active && EnemyControlApply(123,input),"UI beginning status cannot mutate core active state or reject immediate ordered input");
+    Check(Leased(123).snapshot.phase==Phase::active && EnemyControlApply(123,input),"UI beginning status cannot mutate core active state or reject immediate ordered input");
     fixtureOnline=false;target1[kDead]=1;
     Check(EnemyControlRestore(123) && At<const void*>(target1,0)==originalTable+1,"dead but existing object returns its cloned vtable before session reuse");
     target1[kDead]=0;
@@ -350,26 +371,26 @@ int main() {
     Put<int>(pad,0x2D68,1);Put<int>(pad2,0x2D68,1);
     Put<float>(pad,0x0C,0.75f);Put<float>(pad,0x24,0.5f);pad[0xD0]=1;
     Put<float>(pad2,0x0C,-0.5f);Put<float>(pad2,0x24,0.25f);Put<float>(pad2,0x3C,0.5f);pad2[0xA80+0xD0]=1;
-    fixtureMapOwner=owner1;Input p1Map{},p2Pad{};Sample(*ByLease(124),p1Map);Sample(*ByLease(secondActive.lease),p2Pad);
+    fixtureMapOwner=owner1;Input p1Map{},p2Pad{};Sample(Leased(124),p1Map);Sample(Leased(secondActive.lease),p2Pad);
     Check(p1Map.move[0]==0 && p1Map.move[2]==0 && !p1Map.active[0].id,"the map owner consumes its own movement and physical trigger");
     Check(p2Pad.move[0]==-0.5f && p2Pad.move[2]==-0.25f && p2Pad.look[0]==0.5f && p2Pad.active[0].id,"P1 map and closing drain cannot swallow P2 native movement look or fire");
-    fixtureMapOwner=owner2;Input p1Pad{},p2Map{};Sample(*ByLease(124),p1Pad);Sample(*ByLease(secondActive.lease),p2Map);
+    fixtureMapOwner=owner2;Input p1Pad{},p2Map{};Sample(Leased(124),p1Pad);Sample(Leased(secondActive.lease),p2Map);
     Check(p1Pad.move[0]==0.75f && p1Pad.active[0].id && p2Map.move[0]==0 && !p2Map.active[0].id,"owner-aware input holds also isolate P2 map from P1 controls");
     {
         // The keyboard path (the user, 2026-10-21: 「我怎么左键往右走，右键往后走，wasd没反应」): the soldier walks with its
         // record's movement keys and looks with its mouse motion; the pad floats are not its sticks there.
         fixtureMapOwner=nullptr;Put<int>(pad,0x2D68,0);Put<int>(pad2,0x2D68,0);pad[0xD0]=0;pad2[0xA80+0xD0]=0;
         Put<float>(pad,0x0C,1.0f);Put<float>(pad,0x24,1.0f);Put<float>(pad,0x3C,1.0f);
-        Input idle{};Sample(*ByLease(124),idle);
+        Input idle{};Sample(Leased(124),idle);
         Check(idle.move[0]==0 && idle.move[2]==0 && idle.look[0]==0,"keyboard path: the pad floats a mouse button sets move and turn nothing");
-        pad[0x610]=1;Input forward{};Sample(*ByLease(124),forward);
+        pad[0x610]=1;Input forward{};Sample(Leased(124),forward);
         Check(forward.move[2]==1.0f && forward.move[0]==0,"keyboard path: the forward key (W) walks forward");
-        pad[0x610]=0;pad[0x640]=1;pad[0x658]=1;Input backRight{};Sample(*ByLease(124),backRight);
+        pad[0x610]=0;pad[0x640]=1;pad[0x658]=1;Input backRight{};Sample(Leased(124),backRight);
         Check(backRight.move[2]==-1.0f && backRight.move[0]==1.0f,"keyboard path: back (S) and right (D) as the soldier reads them");
-        pad[0x640]=pad[0x658]=0;pad[0x628]=1;Put<float>(pad,0x66C,12.0f);Put<float>(pad,0x684,-6.0f);Input left{};Sample(*ByLease(124),left);
+        pad[0x640]=pad[0x658]=0;pad[0x628]=1;Put<float>(pad,0x66C,12.0f);Put<float>(pad,0x684,-6.0f);Input left{};Sample(Leased(124),left);
         Check(left.move[0]==-1.0f && left.look[0]==0.5f && left.look[1]==-0.25f,"keyboard path: left (A), and the mouse motion over 24 turns the camera");
         pad[0x628]=0;Put<float>(pad,0x66C,0.0f);Put<float>(pad,0x684,0.0f);
-        pad2[0xA80+0x628]=1;Input p1Keys{},p2Keys{};Sample(*ByLease(124),p1Keys);Sample(*ByLease(secondActive.lease),p2Keys);
+        pad2[0xA80+0x628]=1;Input p1Keys{},p2Keys{};Sample(Leased(124),p1Keys);Sample(Leased(secondActive.lease),p2Keys);
         Check(p2Keys.move[0]==-1.0f && p1Keys.move[0]==0,"keyboard path: each local player's own record, P1's keys never P2's");
         pad2[0xA80+0x628]=0;std::memset(pad,0,sizeof(pad));
         // The game's own flag (0x1183D70: movzx eax, byte [rip+rel]; ret) is found from its code.
@@ -383,23 +404,23 @@ int main() {
         fixtureMapOwner=nullptr;pad[0xD0]=0;pad2[0xA80+0xD0]=0;fixtureHeldKey=VK_RBUTTON;
         Snapshot p1{};EnemyControlReadSnapshot(ObjRef::Of(owner1),&p1);
         Ability own[2]{};Check(EnemyControlAbilities(p1,0,own,2)==2,"controlled catalogue readable");
-        Input first{},again{};Sample(*ByLease(124),first);Sample(*ByLease(124),again);
+        Input first{},again{};Sample(Leased(124),first);Sample(Leased(124),again);
         const bool held=(own[1].flags&AbilityFlag::held)!=0;
         Check(first.active[0].id==own[1].id && first.active[0].phase==(held ? 1u : 2u) && !first.active[1].id,"the second attack's own key uses that attack and nothing else");
         Check(held ? again.active[0].id==own[1].id : !again.active[0].id,"an edge attack is pressed once per key press, a held one stays held");
-        fixtureHeldKey=0;Input up{};Sample(*ByLease(124),up);Check(!up.active[0].id,"releasing the key releases the attack");
+        fixtureHeldKey=0;Input up{};Sample(Leased(124),up);Check(!up.active[0].id,"releasing the key releases the attack");
         // +0xD40 is the soldier class's key record, not the player (enemy_control_pad.h): P1 as an Air Raider
         // (record 2) walks with that record's keys and keeps the attack keys; P2 with the Ranger's record 0
         // (pad 1) still never reads P1's keys.
         Put<int>(owner1,0xD40,2);Put<int>(owner2,0xD40,0);pad[2*0xA80+0x610]=1;fixtureHeldKey=VK_RBUTTON;
-        Input raider{},p2Ranger{};Sample(*ByLease(124),raider);Sample(*ByLease(secondActive.lease),p2Ranger);
+        Input raider{},p2Ranger{};Sample(Leased(124),raider);Sample(Leased(secondActive.lease),p2Ranger);
         Check(raider.move[2]==1.0f && raider.active[0].id==own[1].id,"P1 as an Air Raider (record 2): its record's W and the attack keys");
         Check(!p2Ranger.active[0].id && p2Ranger.move[2]==0,"P2 with the Ranger's record 0 still never reads P1's keys");
-        fixtureHeldKey=0;pad[2*0xA80+0x610]=0;Input released{};Sample(*ByLease(124),released);Sample(*ByLease(secondActive.lease),p2Ranger);
+        fixtureHeldKey=0;pad[2*0xA80+0x610]=0;Input released{};Sample(Leased(124),released);Sample(Leased(secondActive.lease),p2Ranger);
         Put<int>(owner1,0xD40,0);Put<int>(owner2,0xD40,1);
         Check(EnemyControlHoldAbility(p1,own[0].id),"the M card holds an attack directly");
-        Input card{};Sample(*ByLease(124),card);Check(card.active[0].id==own[0].id,"the card's held row uses its attack");
-        Check(EnemyControlHoldAbility(p1,0),"the card lets go");Input none{};Sample(*ByLease(124),none);Check(!none.active[0].id,"no attack after the card lets go");
+        Input card{};Sample(Leased(124),card);Check(card.active[0].id==own[0].id,"the card's held row uses its attack");
+        Check(EnemyControlHoldAbility(p1,0),"the card lets go");Input none{};Sample(Leased(124),none);Check(!none.active[0].id,"no attack after the card lets go");
     }
     fixtureMapOwner=nullptr;edf::SetInputSource(nullptr,nullptr);DestroyWindow(fixtureInputWindow);fixtureInputWindow=nullptr;std::memset(pad,0,sizeof(pad));std::memset(pad2,0,sizeof(pad2));
     Snapshot wrong=secondActive;wrong.ownerHumanKey=reinterpret_cast<std::uintptr_t>(owner1);
@@ -462,7 +483,7 @@ int main() {
     Check(fixtureRadar.size()==1 && fixtureRadar[0].ownerObject==reinterpret_cast<std::uintptr_t>(owner1) && fixtureRadar[0].team==2,"controlled radar uses exact local owner and native closed last-team");
     fixtureTargetRestoreFails=true;Check(!EnemyControlRestore(2001) && ByLease(2001) && (At<unsigned>(owner1,0x380)&0x81u)==0x81u,"target restoration failure retains ownership and source protection");
     fixtureTargetRestoreFails=false;fixtureFocusClearFails=true;
-    Check(!EnemyControlRestore(2001) && At<const void*>(target1,0)!=originalTable+1 && EnemyControlSuppressHuman(owner1) && ByLease(2001)->sourceProtected,"focus weak cleanup failure retains the input table and source protection before returning ownership");
+    Check(!EnemyControlRestore(2001) && At<const void*>(target1,0)!=originalTable+1 && EnemyControlSuppressHuman(owner1) && Leased(2001).sourceProtected,"focus weak cleanup failure retains the input table and source protection before returning ownership");
     fixtureFocusClearFails=false;Check(EnemyControlRestore(2001) && fixtureRadar.empty(),"complete exit clears the radar set and returns target fields");
     Put<int>(target1,0x314,1);
     // Network action queue and full focus identity normalization are core seams;
@@ -478,7 +499,7 @@ int main() {
     networkInput.active[0]={abilities[1].id,2};Check(EnemyControlApply(2002,networkInput),"online named ability enters the ordered input queue");NativeStep(target1);
     Check(fixtureBefore==beforeScope+1 && fixtureAfter==afterScope+1,"accepted action scope brackets native input and named command once");
     Check(EnemyControlNeedsHostActions(2002),"network core exposes its real bound native action provider");
-    fixtureActionPending=3;Check(EnemyControlQuiesceNetworkActions(2002) && fixtureActionQuiesced && ByLease(2002)->closing,"normal exit quiesces without dropping accepted outcomes");
+    fixtureActionPending=3;Check(EnemyControlQuiesceNetworkActions(2002) && fixtureActionQuiesced && Leased(2002).closing,"normal exit quiesces without dropping accepted outcomes");
     Check(!EnemyControlLeaseLive(2002) && !EnemyControlNetworkActionsEmpty(2002),"quiescing blocks new input while its accepted outbox remains nonempty");
     Check(!EnemyControlApply(2002,networkInput),"closing lease rejects new semantic input");
     Check(EnemyControlWeaponAim(target1,weaponPoint),"finishing accepted actions retain their canonical weapon aim during drain");
@@ -497,7 +518,7 @@ int main() {
     Check(EnemyControlBegin(ObjRef::Of(owner1),ObjRef::Of(target1),candidate.profileHash,2004,true,"FixturePuid") && EnemyControlActivate(2004),"input failure cleanup fixture begins");
     networkInput.sequence=1;Check(EnemyControlApply(2004,networkInput),"input failure fixture queues one real sample");
     const unsigned afterFailure=fixtureAfter;fixtureRunFails=true;NativeStep(target1);fixtureRunFails=false;
-    Check(fixtureAfter==afterFailure+1 && ByLease(2004)->faulted,"native input failure still releases the accepted-action temporary scope");
+    Check(fixtureAfter==afterFailure+1 && Leased(2004).faulted,"native input failure still releases the accepted-action temporary scope");
     fixtureOnline=fixtureNetworkIds=fixtureActions=false;fixtureFocus={};ResetEnemyControl();
     Check(EnemyControlBegin(ObjRef::Of(owner1),ObjRef::Of(target1),candidate.profileHash,2005,true) && EnemyControlActivate(2005),"guide cleanup fixture begins an ordinary native lease");
     fixtureGuideReady=false;fixtureGuideRestoreFails=true;++fixtureFrame;EnemyControlFrame();
@@ -512,11 +533,9 @@ int main() {
     auto* protectedControl=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x1000,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
     Put<LONG>(protectedControl,8,1);Put<LONG>(protectedControl,12,2);
     ObjRef protectedRef{target1,protectedControl};DWORD controlProtection=0;
-    VirtualProtect(protectedControl,0x1000,PAGE_READONLY,&controlProtection);
+    Reprotect(protectedControl,0x1000,PAGE_READONLY,&controlProtection);
     Check(!Drop(protectedRef) && protectedRef.ctrl==protectedControl && At<LONG>(protectedControl,12)==2,"readonly native weak release retains its identity and exact count");
-    VirtualProtect(protectedControl,0x1000,controlProtection,&controlProtection);
-    // Readable intentionally caches VirtualQuery regions for one system tick.
-    const auto cacheTick=GetTickCount64();while(GetTickCount64()==cacheTick)Sleep(1);
+    Reprotect(protectedControl,0x1000,controlProtection,&controlProtection);
     Check(Drop(protectedRef) && !protectedRef && At<LONG>(protectedControl,12)==1,"weak restoration retry releases the retained identity exactly once");
     VirtualFree(protectedControl,0,MEM_RELEASE);
     Check(At<LONG>(ownerCtrl1,12)==1 && At<LONG>(ownerCtrl2,12)==1 && At<LONG>(targetCtrl1,12)==1 && At<LONG>(targetCtrl2,12)==1,"all source/target weak references are released exactly once");

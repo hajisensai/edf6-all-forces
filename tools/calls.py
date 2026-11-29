@@ -266,11 +266,11 @@ CALLS: tuple[Call, ...] = (
          jet='edf6tr_dreadnought_mission'),
     # Appended 2026-10-24: the quad Vulcan, the M163 with four M61s (tools/make_quadvulcan.py, pylib/quadvulcan_model.py), its upgrade (the user, 2026-10-24: 「火神炮做一个四管的」「我说的四管是4联装转轮机枪」).
     Call('EDF6VC_CALL_QUADVULCAN', 0, 'quadvulcan', False, 0, 10000, 1.4, 'vehicle', vehicle='EDF6VC_QUADVULCAN', ground='quadvulcan'),
-    # Appended 2026-10-24: the Dreadnought's SecMid turret as a fixed emplacement (tools/make_emp_mid.py, pylib/emplacement_model.py; the user, 2026-10-24: 「再做一类在地图上固定的炮台。这个炮台使用无畏舰上面那几个」).
+    # Appended 2026-10-24: the Dreadnought's SecMid turret as a fixed emplacement (tools/make_emp.py, pylib/emplacement_model.py; the user, 2026-10-24: 「再做一类在地图上固定的炮台。这个炮台使用无畏舰上面那几个」).
     Call('EDF6VC_CALL_EMP_MID', 0, 'emp_mid', False, 0, 9000, 1.4, 'vehicle', vehicle='EDF6VC_EMP_MID', ground='emp_mid'),
-    # Appended 2026-10-24: the Dreadnought's SecShort turret as a fixed emplacement (tools/make_emp_short.py).
+    # Appended 2026-10-24: the Dreadnought's SecShort turret as a fixed emplacement (tools/make_emp.py).
     Call('EDF6VC_CALL_EMP_SHORT', 0, 'emp_short', False, 0, 12000, 1.8, 'vehicle', vehicle='EDF6VC_EMP_SHORT', ground='emp_short'),
-    # Appended 2026-10-24: the Dreadnought's SecLong turret as a fixed emplacement (tools/make_emp_long.py).
+    # Appended 2026-10-24: the Dreadnought's SecLong turret as a fixed emplacement (tools/make_emp.py).
     Call('EDF6VC_CALL_EMP_LONG', 0, 'emp_long', False, 0, 12000, 1.8, 'vehicle', vehicle='EDF6VC_EMP_LONG', ground='emp_long'),
     # Appended 2026-10-24 (the user: 「各种现实的炮台、近防炮……做一堆出名、独特的载具」): the 2S6 Tunguska, guns and
     # missiles in one mount (tools/make_tunguska.py; its War Thunder model, models/wt_tunguska).

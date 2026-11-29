@@ -1035,9 +1035,10 @@ GROUND_MISSION: dict[str, str] = {'edf6tr_katyusha_mission': 'make_katyusha', 'e
                                   # build cache reads the tools it names (pylib/buildcache.py source_recipes)
                                   'edf6tr_vulcan_mission': 'make_vulcan', 'edf6tr_bmpt_mission': 'make_bmpt',
                                   'edf6tr_quadvulcan_mission': 'make_quadvulcan',
-                                  'edf6tr_emp_mid_mission': 'make_emp_mid',
-                                  'edf6tr_emp_short_mission': 'make_emp_short',
-                                  'edf6tr_emp_long_mission': 'make_emp_long',
+                                  # the Dreadnought's three in one tool, one archive (tools/make_emp.py)
+                                  'edf6tr_emp_mid_mission': 'make_emp',
+                                  'edf6tr_emp_short_mission': 'make_emp',
+                                  'edf6tr_emp_long_mission': 'make_emp',
                                   'edf6tr_tunguska_mission': 'make_tunguska',
                                   'edf6tr_pzh2000_mission': 'make_pzh2000',
                                   'edf6tr_sturmtiger_mission': 'make_sturmtiger', 'edf6tr_ciws_phalanx_mission': 'make_ciws_phalanx', 'edf6tr_flak88_mission': 'make_flak88', 'edf6tr_apocalypse_mission': 'make_apocalypse', 'edf6tr_gdf005_mission': 'make_gdf005', 'edf6tr_laser_mission': 'make_laser', 'edf6tr_railgun_mission': 'make_railgun', 'edf6tr_tos1_mission': 'make_tos1', 'edf6tr_patriot_mission': 'make_patriot'}
@@ -1049,7 +1050,8 @@ GROUND_MISSION.update({f'{DERIVED_PREFIX}{u.key}_mission': 'make_xmorph'
 
 
 # GROUND_MISSION rows whose tool makes another vehicle by default: the vehicle_sgo argument naming theirs.
-GROUND_VARIANTS: dict[str, tuple] = {'edf6tr_andryusha_mission': (GROUND_VEHICLES['andryusha'],)}
+GROUND_VARIANTS: dict[str, tuple] = {'edf6tr_andryusha_mission': (GROUND_VEHICLES['andryusha'],),
+                                     **{f'edf6tr_{k}_mission': (k,) for k in ('emp_mid', 'emp_short', 'emp_long')}}
 
 
 def ground_tool(sgo_name: str):  # noqa: ANN201 - a make_<kind> module or make_xmorph's builder (buildcache.tool)
@@ -1074,9 +1076,13 @@ def range_files(sgo_name: str) -> tuple[str, ...]:
     vehicle = TRACKED_MISSION.get(sgo_name)
     if vehicle is None:
         return (own,)
+    import texshare
     from make_tracked_combat import animation_path, collision_path
     kind = sgo_name.removeprefix(DERIVED_PREFIX).removesuffix('_mission')
-    return (own, f'OBJECT/{vehicle.sgo}.MRAB', collision_path(kind), animation_path(kind),
+    # its model's archive as its tool writes it: one merged with others' (pylib/texshare.py SHARED: the Dreadnought's
+    # three emplacements, tools/make_emp.py)
+    arc = f'{vehicle.sgo}.MRAB'
+    return (own, f'OBJECT/{texshare.SHARED_IN.get(arc, arc)}', collision_path(kind), animation_path(kind),
             *(path.removeprefix('app:/').upper() for path in vehicle.weapons))
 
 
@@ -1325,6 +1331,7 @@ def _write_derived(game_root: str, game: Game, wanted: set[str], uses: tuple[str
             led.put(OWNER, rel, aircraft_collision.build(game, key))
             held.add(ledger.key(rel))
     built = {**TRACKED_MISSION, **WALKER_MISSION}
+    built_by: dict[str, dict[str, bytes]] = {}   # a tool building several of these rows (make_emp): built once
     cache = None
     for name in sorted(wanted & built.keys()):
         vehicle = built[name]
@@ -1333,7 +1340,10 @@ def _write_derived(game_root: str, game: Game, wanted: set[str], uses: tuple[str
         # buildcache.py Cache.current, as the Dreadnought's above): every one of these was built again here, one after
         # the other, on every install, the installer's cockpits grafted again too (2026-11-10: about 3 of an update's 13
         # minutes, docs/feedback-2026-11-10-installer-en.md), else built here.
-        group = name.removeprefix(DERIVED_PREFIX).removesuffix('_mission')
+        # its tool's build-cache group and ledger owner: the kind's own, the Dreadnought's three emplacements' one
+        # (tools/make_emp.py, which builds all three: what this row needs of it is `expected`)
+        kind = name.removeprefix(DERIVED_PREFIX).removesuffix('_mission')
+        group = kind if vehicle.tool == 'make_xmorph' else vehicle.tool.removeprefix('make_')
         if cache is None:
             import buildcache
             cache = buildcache.Cache(game_root)
@@ -1343,8 +1353,12 @@ def _write_derived(game_root: str, game: Game, wanted: set[str], uses: tuple[str
                 led.need(OWNER, rel)
                 held.add(ledger.key(rel))
             continue
-        files = ground_tool(name).build(game.root)
+        files = built_by.get(group)
+        if files is None:
+            files = built_by[group] = ground_tool(name).build(game.root)
         dependencies = {rel: data for rel, data in files.items() if rel != f'OBJECT/{vehicle.sgo}.SGO'}
+        if group != kind:   # one of the tool's vehicles: its files, the shared archive among them
+            dependencies = {rel: data for rel, data in dependencies.items() if rel in expected}
         if set(dependencies) != expected:
             raise ValueError(f'{name}: builder dependencies differ from the range catalog')
         for rel, data in dependencies.items():

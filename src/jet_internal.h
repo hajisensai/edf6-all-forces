@@ -614,6 +614,8 @@ struct Jet {
     bool reap;               // withdrawn: delete from another object's update (JetReap)
     bool loadSet;            // loadPrefer read this frame from its stores (jet.cpp; else its kind's preference)
     Prefer loadPrefer;       // LoadoutPrefer of its stores
+    bool gunless;            // loadSet and no gun on its gun holders (the gunless X-Morph jets, pylib/vcobjects.py
+                             // XM_NO_GUN): the other kind of target than loadPrefer's it cannot hit at all
     const char* why;         // why it withdrew
     ULONGLONG emptyFrame;    // the game frame its rider was put off for the reap (JetReap: the delete waits for it), 0 none
     bool launched;           // made at run time (jet_spawn.cpp: a call's, a drone): anchor is its strike point
@@ -890,7 +892,7 @@ constexpr float kHoverLeave=500.0f;    // m: leaving, it heads this far along it
 struct Arms {
     float gunSpeed,gunGravity,gunRange,missileRange;
     std::int32_t guns,missiles,locked,bombs;
-    bool hasGun,hasMissile;
+    bool hasGun,hasMissile,hasRocket;   // hasRocket: a rocket store (StoreRole::rocket), spent or not
     Store stores[kMostStores];
     int storeCount,pick;     // pick: the missile store PickStore chose (-1: none, or no stores: the stock fire byte)
     int rocket;              // the rocket store with rounds left (StoreRole::rocket), or -1

@@ -66,7 +66,10 @@ struct View {
 enum class Act : std::uint8_t { none, comeTo, board, goTo, land, unload, release, abort, hover, rope, settle };
 const char* const kActNames[]={"none","come to","board","go to","land","unload","release","abort","hover","rope","settle"};
 
-struct Trip { Phase phase=Phase::none; Carrier carrier=Carrier::ground; float drop[3]{}; std::uint64_t since=0; bool hover=false; };
+// `pickupMs`: this trip's own limit on the pickup (the auto ride's, PickupBudget: as long as riding still pays); 0: the
+// Tuning's.
+struct Trip { Phase phase=Phase::none; Carrier carrier=Carrier::ground; float drop[3]{}; std::uint64_t since=0; bool hover=false;
+              std::uint64_t pickupMs=0; };
 struct Step { Phase next; Act act; };
 
 inline float Level(const float* a,const float* b) noexcept { return std::hypot(a[0]-b[0],a[2]-b[2]); }
@@ -108,7 +111,7 @@ inline Step Advance(const Trip& trip,const View& v,const Tuning& t) noexcept {
     switch(trip.phase) {
     case Phase::pickup:
         if(Ready(trip.carrier,v,t))return {Phase::boarding,Act::board};
-        if(age>t.pickupMs)return {Phase::none,Act::abort};
+        if(age>(trip.pickupMs ? trip.pickupMs : t.pickupMs))return {Phase::none,Act::abort};
         return {Phase::pickup,Act::comeTo};
     case Phase::boarding:
         if(v.aboardAll)return {Phase::moving,Act::goTo};
@@ -139,6 +142,82 @@ inline Step Advance(const Trip& trip,const View& v,const Tuning& t) noexcept {
         if(age>t.unloadMs)return {Phase::none,Act::release};
         return {Phase::unloading,Act::unload};
     default: return {Phase::none,Act::none};
+    }
+}
+
+// --- The auto ride: the fastest way, the nearest vehicle (test site #45 4, docs/plan-2026-11-10-transport-coop.md) ---
+// The user, 2026-11-10: 「行动前会计算距离/速度，会自动选用最快方式，并且自动选用最近载具。npc不会抢载具，会自动分配」. A move /
+// attack-move for a squad on foot: it walks off at once as ever (2026-10-10 「站原地冷暴力我」: nobody stands waiting); a
+// vehicle with room for all of it is taken only when riding beats walking by a clear margin (kRideGain), the one of the
+// least total time, each vehicle to one squad, the squads that gain most choosing first (Allocate). transport.cpp gathers
+// the candidates (an empty vehicle a member can drive, or the squad's own transport) and runs the trip.
+// The times are estimates (s): a straight line stretched by kDetour for a route on the ground, a soldier's pace on a
+// move order by class (WalkSpeed), a vehicle at kGroundShare / kHeliShare of its top (its native gear table's top, a
+// helicopter's own top: drivegear.cpp / heli.cpp).
+inline constexpr float kDetour=1.3f,kGroundShare=0.6f,kHeliShare=0.8f,kRideGain=0.7f;
+inline constexpr float kBoardS=12.0f,kGroundOffS=6.0f,kHeliOffS=20.0f;   // getting in; stopping and getting off (a landing)
+inline constexpr float kRideLeast=150.0f;   // m: an order nearer than this is walked (no vehicle weighed)
+inline constexpr float kNoRide=1e9f;
+// A move order's pace (m/s) by class (npcai.cpp kSoldiers order; 4 / 5 the new classes walk as a Ranger): a Wing Diver
+// flies most of the way, a Fencer dashes. The squad goes at its slowest member's.
+inline float WalkSpeed(int soldierClass) noexcept {
+    return soldierClass==1 ? 7.0f : soldierClass==2 ? 4.5f : 4.0f;
+}
+inline float WalkEta(float toTarget,float walk) noexcept {
+    return walk>0.1f ? toTarget*kDetour/walk : kNoRide;
+}
+// A candidate: `toSquad` m (level) from the squad's top, `toTarget` m from the order's point; `driven` an NPC drives it
+// (it comes for them: the squad walks on meanwhile and boards where they meet, so it rides from about where it stands),
+// else the squad walks to it and a member drives it from there; `top` its top speed (m/s, 0 not known: no ride).
+struct Option { Carrier carrier=Carrier::ground; float toSquad=0.0f,toTarget=0.0f,top=0.0f; bool driven=false; };
+// The meet (s), RideEta's first leg: a driven vehicle's drive to the squad, or the squad's walk to one it drives itself.
+inline float MeetEta(const Option& o,float walk) noexcept {
+    const bool heli=o.carrier==Carrier::heli;
+    const float cruise=o.top*(heli ? kHeliShare : kGroundShare),route=heli ? 1.0f : kDetour;
+    if(!(cruise>0.5f) || !(walk>0.1f))return kNoRide;
+    return o.driven ? o.toSquad*route/cruise : o.toSquad*kDetour/walk;
+}
+inline float RideEta(const Option& o,float squadToTarget,float walk,float standoff) noexcept {
+    const bool heli=o.carrier==Carrier::heli;
+    const float cruise=o.top*(heli ? kHeliShare : kGroundShare),route=heli ? 1.0f : kDetour;
+    if(!(cruise>0.5f) || !(walk>0.1f))return kNoRide;
+    const float meet=MeetEta(o,walk);
+    const float from=o.driven ? squadToTarget : o.toTarget;
+    const float ride=from>standoff ? (from-standoff)*route/cruise : 0.0f;
+    const float rest=(from>standoff ? standoff : from)*kDetour/walk;   // the walk from the drop point
+    return meet+kBoardS+ride+(heli ? kHeliOffS : kGroundOffS)+rest;
+}
+inline bool RideBeats(float ride,float walk) noexcept { return ride<walk*kRideGain; }
+// How long (s) the pickup may take with the ride still beating the walk (RideBeats): the estimated meet plus the margin
+// riding has over walking (walk x kRideGain - ride). 0: riding does not pay (from where the squad is now). The auto ride
+// limits its pickup by it (Trip::pickupMs) when it begins, and again once the vehicle is near the squad, which walked on
+// meanwhile (transport.cpp Act1): a squad that got near its point by then walks the rest.
+inline float PickupBudget(const Option& o,float squadToTarget,float walk,float standoff) noexcept {
+    const float ride=RideEta(o,squadToTarget,walk,standoff),onFoot=WalkEta(squadToTarget,walk);
+    if(ride>=kNoRide || onFoot>=kNoRide || !RideBeats(ride,onFoot))return 0.0f;
+    return onFoot*kRideGain-ride+MeetEta(o,walk);
+}
+
+// The squads ordered in one frame and the vehicles they could take: `walk[s]` squad s's walk (s), `ride[s][c]` its ride
+// in vehicle c (kNoRide: it has no room for all of them, or not this one's to take). Each vehicle to one squad (a trip
+// carries its riders to one drop point); the pair of the greatest gain (walk - ride) first, among those riding beats
+// walking (RideBeats), then the next among the rest. `out[s]`: its vehicle, -1: it walks.
+inline constexpr int kAutoSquads=8,kAutoCarriers=16;
+inline void Allocate(const float* walk,const float (*ride)[kAutoCarriers],int squads,int carriers,int* out) noexcept {
+    bool taken[kAutoCarriers]{};
+    for(int s=0;s<squads;++s)out[s]=-1;
+    for(;;) {
+        int bs=-1,bc=-1;float best=0.0f;
+        for(int s=0;s<squads && s<kAutoSquads;++s) {
+            if(out[s]>=0)continue;
+            for(int c=0;c<carriers && c<kAutoCarriers;++c) {
+                if(taken[c] || !RideBeats(ride[s][c],walk[s]))continue;
+                const float gain=walk[s]-ride[s][c];
+                if(gain>best){best=gain;bs=s;bc=c;}
+            }
+        }
+        if(bs<0)return;
+        out[bs]=bc;taken[bc]=true;
     }
 }
 

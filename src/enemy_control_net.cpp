@@ -82,6 +82,9 @@ unsigned statusCount=0;
 // not 16 for the whole process.
 std::atomic<int> requesterLogs{0};
 ep::Result lastLogged=ep::Result::Idle;
+// Messages received since the last Publish (net-8): a frame's messages publish the status once, after the poll's last
+// message (the channel's update), not once per message.
+bool statusDirty=false;
 
 bool Match(const ep::NativeId& id,const unsigned char* bytes) noexcept {return bytes && !std::memcmp(id.data(),bytes,id.size());}
 const ep::LeaseView* Lease(std::uint64_t id) noexcept;
@@ -253,6 +256,7 @@ void Publish() noexcept {
         if(const auto* lease=Lease(request->lease))Fill(status,*lease);
         if(request->cancelPending)status.phase=ep::Phase::restoring;
     }
+    statusDirty=false;
     AcquireSRWLockExclusive(&statusLock);roomStatus=room;statusCount=count;std::memcpy(statuses,next,sizeof(statuses));
     ReleaseSRWLockExclusive(&statusLock);
     if(room.result!=lastLogged) {
@@ -260,6 +264,9 @@ void Publish() noexcept {
         lastLogged=room.result;
     }
 }
+// The protocol's clock (hellos, timeouts, retries, the host's Advance of leases). Run once a frame, by
+// EnemyControlNetworkFrame; the channel's update runs it only when the room moved, so the new room's context is in force
+// before that poll's messages. Messages advance their leases themselves (Protocol::Receive), so nothing waits for a tick.
 void Tick(std::uint64_t now) noexcept {
     networkNow=now;protocol.Tick({transport.ready && Cfg().enabled,transport.host,transport.epoch,transport.hostPeer,transport.peerCount,localPuid,EnemyControlLocalCapacityReady() ? ep::kCapability : 0},now);
 }
@@ -275,7 +282,7 @@ bool SameSnapshot(const ep::LeaseView& lease,const enemy_control::Snapshot& snap
         current.ownerHumanKey==snapshot.ownerHumanKey && current.profileHash==snapshot.profileHash;
 }
 bool Request(const enemy_control::Snapshot& snapshot) noexcept {
-    Tick(GetTickCount64());ep::NativeId source{},target{};std::memcpy(source.data(),snapshot.owner,32);std::memcpy(target.data(),snapshot.target,32);
+    ep::NativeId source{},target{};std::memcpy(source.data(),snapshot.owner,32);std::memcpy(target.data(),snapshot.target,32);
     const auto* before=protocol.RequestFor(source);const std::uint64_t previous=before ? before->request : 0;
     const bool accepted=protocol.Request(source,target,snapshot.profileHash,GetTickCount64());
     if(const auto* request=protocol.RequestFor(source);request && request->request!=previous) {
@@ -293,7 +300,7 @@ bool SendSample(Sample& sample,const enemy_control::Input& input,std::uint64_t n
     sample.previous=input;sample.lastSent=now;sample.lastFrame=GameFrame();sample.sent=true;sample.waiting=false;return true;
 }
 bool Input(const enemy_control::Snapshot& snapshot,const enemy_control::Input& input) noexcept {
-    const auto now=GetTickCount64();Tick(now);
+    const auto now=GetTickCount64();
     const auto* lease=Lease(snapshot.lease);
     if(!lease || lease->phase!=ep::Phase::active || !SameSnapshot(*lease,snapshot) || !en::ValidSemanticInput(input))return false;
     Sample* sample=nullptr;
@@ -307,7 +314,7 @@ bool Input(const enemy_control::Snapshot& snapshot,const enemy_control::Input& i
     sample->pending=input;sample->waiting=true;return true; // retained latest axes/held sample, never an unacknowledged skill edge
 }
 bool Stop(const enemy_control::Snapshot& snapshot) noexcept {
-    const auto now=GetTickCount64();Tick(now);
+    const auto now=GetTickCount64();
     if(const auto* lease=Lease(snapshot.lease);lease && SameSnapshot(*lease,snapshot)) {
         const bool accepted=protocol.Exit(snapshot.lease,now);Publish();return accepted;
     }
@@ -362,6 +369,7 @@ bool InstallEnemyControlNetwork() noexcept {
 void UpdateEnemyControlNetwork(const CommandNetworkContext& context,std::uint64_t now) noexcept {
     const bool same=context.epoch==transport.epoch && context.host==transport.host && context.hostPeer==transport.hostPeer &&
         context.peerCount==transport.peerCount && ep::ValidPuid(context.localPuid) && !std::strcmp(localPuid,context.localPuid);
+    const bool moved=!same || context.ready!=transport.ready;   // what the protocol's Tick reads of the room
     // Lease numbers are scoped to an epoch/host. A new host can legitimately start at one; deferred local input from
     // the previous world must not match that new lease merely because its number/source/target were reused.
     if(!context.ready || !same) {
@@ -371,10 +379,12 @@ void UpdateEnemyControlNetwork(const CommandNetworkContext& context,std::uint64_
     }
     transport=context;std::memset(localPuid,0,sizeof(localPuid));
     if(ep::ValidPuid(context.localPuid))std::memcpy(localPuid,context.localPuid,std::strlen(context.localPuid)+1);
-    transport.localPuid=localPuid;Tick(now);Publish();
+    transport.localPuid=localPuid;
+    if(moved)Tick(now);           // else this frame's EnemyControlNetworkFrame ticks: once a frame (net-8)
+    if(moved || statusDirty)Publish();   // the poll's messages: one publish after the last of them
 }
 bool ReceiveEnemyControlNetwork(std::uint32_t peer,const char* puid,const void* bytes,std::size_t size,std::uint64_t now) noexcept {
-    networkNow=now;const bool owned=protocol.Receive(peer,puid,bytes,size,now);if(owned)Publish();return owned;
+    networkNow=now;const bool owned=protocol.Receive(peer,puid,bytes,size,now);statusDirty=statusDirty || owned;return owned;
 }
 void EnemyControlNetworkFrame() noexcept {
     const auto now=GetTickCount64();Tick(now);protocol.TransportFrame(now);PrunePoses();

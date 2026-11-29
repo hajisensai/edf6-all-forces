@@ -37,9 +37,12 @@
 // passengers). A skin is drawn from each bone's own matrix, so all bones move, not the root only. The same frame's end
 // fence puts the poses back where they still hold what was written. A new root (the soldier, the vehicle, their
 // control blocks or the instance changed: boarding, a seat, down / revived, a cutscene) cuts its camera too. The first person's view model (firstperson.cpp DrawTransforms)
-// takes its anchor from the drawn pose, so D cancels there; its riding path (stepT) does not and is a known gap.
-// Not covered: other soldiers in the same vehicle, and frames with ticks (the render thread can read a pose the step
-// is writing, the stock race the 60 Hz frame hides; R1 in the plan).
+// takes its anchor from the drawn pose, so D cancels there. Riding it is no gap: firstperson.cpp sets the riding view
+// to the identity and hides the body bones, so the riding stepT moves nothing and the vehicle's D written here stays.
+// Other soldiers in the same vehicle get the vehicle's D through the riders path (#395). Frames with ticks are not
+// touched; whether the render thread can read a pose a tick is writing (R1 in the plan) is open: the stock copy
+// rec+0xB0 -> inst+0x30 (0x1100F10) runs from the recording's slot 3 loop for soldiers, but not every caller of
+// 0x1100F10 is traced (docs/unlimited-fps-re.md).
 #include "frame_rate_view.h"
 #include "soldier_factory.h"
 #include "frame_rate_objects.h"

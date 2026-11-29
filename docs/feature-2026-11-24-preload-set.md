@@ -43,11 +43,19 @@ support_soldier / airdrop / ultimate）每个任务都把装了的插件内容�
     **不**再去查原版表（`WeaponsOf` 返回 -2，与「不认识这辆车」的 -1 分开）；
   - Mods 里没有、原版表里也没有：记一行日志，不回退。
 - 每个任务在预载后写一行 `PRELOAD vehicle weapons: <n> weapon files queued with <m> vehicles`。
+- 任务脚本自己预载的载具（测试场 `plan.vehicles` 摆的车、原版任务自带的车）：2026-11-29 起 `src/script_preload.cpp` 把两种
+  脚本引擎的预载入口链到同一个钩子——AngelScript `void Preload(const string&in,int)`（`0x1B87E0` 末尾 `jmp 0x7A3780`
+  于 `0x1B87FA`）与 BVM 原生 13 `LoadResource`（`0x21096F`，`call 0x7A3780` 于 `0x210988`）。钩子先调原版预载，再对
+  `app:/object/NAME.sgo` 以 `anyObject` 调 `QueueVehicleWeapons`（脚本也预载敌人和士兵：Mods 与原版表都没有的对象静默跳过，
+  不记「不认识」）。排进了就写 `PRELOAD vehicle weapons: <n> weapon files queued with the script's <path>`；安装写
+  `HOOK script preload vehicle weapons: AngelScript=1 BVM=1`。PreloadMap 与玩家资源预载不摆载具，未接。离线核对：
+  `tests/script_preload_native_audit.py`（ctest `script_preload_native`，无游戏 77 跳过）。
 
 ## 联机协议
 
 - host-settings 词 v3 → v4（加 `n=` / `p=`，各 32 位大写十六进制，高字在前），`kWordMost` 128 → 200；
-  新能力位 `kFeatPreloadSet=2048`（房间公告里的名字 `featPreloadSet`）。
+  新能力位 `kFeatPreloadSet=2048`（房间公告里的名字 `featPreloadSet`）。2026-11-29 已撤掉（房间协议 35）：全员同版本由房间协议保证，
+  这一位不再单独公布；2048 留空不复用。
 - 房间协议 `kAllForcesRoomProtocol` 取合并时 main 的值 + 1（写这份文档时 main 是 16，17 已由 #390 占用，本分支为 18；谁先合进 main 谁拿下一个号：本 PR 先合则用 17、#390 改用 18）：旧版本不公布需求却会照旧全量预载，房主的集合就漏掉它的呼叫，所以旧版不能进房
   （房主侧按协议拒绝，房间公告所需版本，沿用现有机制）。不写兼容分支。
 - 为什么不用 `plugin_net.h` 通道：预载在 MissionSync 之后、任务对象建立之前，此时 plugin_net 还没起来；成员属性（coop_attr）
@@ -71,4 +79,9 @@ support_soldier / airdrop / ultimate）每个任务都把装了的插件内容�
   `support_spawn` 断言三个支援车体的 3 个武器随车体排队。
 - 实机（未做，交协调者统一采）：同一任务 `PreloadMode=1` 对 `PreloadMode=0` 各 1–2 次，对比进图时长、MISSION 阶段 ms、
   MEMORY 行；配合 hitch2 的 `SyncLoadProbe=1` 看叫出各类呼叫时有没有 `SYNC LOAD ...EDF6VC_...` 漏项；
-  同时看进关的 `SYNC LOAD` 里 V_* / EDF6VC_* 武器行是否消失，以及 `PRELOAD vehicle weapons` 行。
+  同时看进关的 `SYNC LOAD` 里 V_* / EDF6VC_* 武器行是否消失，以及 `PRELOAD vehicle weapons` 行；测试场摆车时
+  `SYNC LOAD` 里不应再有它们的武器行（脚本预载钩子），并有 `...the script's app:/object/...` 行。
+- 同一任务后几次进入偶发几十秒长阶段（#385，原因未查）：`src/mission_watch.cpp` 在阶段超过 5 s 后每 5 s 采一次游戏线程栈
+  （最多 8 次），写 `MISSION phase <名> stack after <n> s (...): EDF+0x... ntdll+0x...`。下次实机用同一任务 `--cycle` 多次进，
+  Debug=1、SyncLoadProbe=1，收 MISSION 阶段 ms 与 stack 行、MEMORY 行、SYNC LOAD / SYNC WAIT 行、PRELOAD 行，按栈里的
+  EDF RVA 查原版代码索引定位。

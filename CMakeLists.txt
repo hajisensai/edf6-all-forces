@@ -208,12 +208,17 @@ target_sources(EDF6VehicleCrew PRIVATE src/bullet_expand_cull.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/object_update_mt.cpp)
 # The game thread's synchronous file reads in the resource cache 0x84E80 (src/sync_load_probe.h, docs/sync-load-re.md).
 target_sources(EDF6VehicleCrew PRIVATE src/sync_load_probe.cpp)
+# The mission scripts' own preloads chained: a script-placed vehicle's weapon SGOs queued with it (src/script_preload.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/script_preload.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/coop_attr.cpp src/host_settings.cpp src/preload_set.cpp)
 # More than four players in an EDF5 / EDF4.1 script mission online: EDF6Coop's BvmPlayerTableHooks and every member's
 # word (src/edf5online_room.h; the creation and the table: src/edf5online.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/edf5online_room.cpp)
 # One-key room sharing: Ctrl+Shift+C / V in the room / HQ, +connect_lobby (src/room_share.h; the pure parts room_share_logic.h).
 target_sources(EDF6VehicleCrew PRIVATE src/room_share.cpp)
+# The room's mission pack switch: the host's list offers only packs every member takes, a guest never follows one it does
+# not (src/room_pack.h; the pure parts room_pack_logic.h).
+target_sources(EDF6VehicleCrew PRIVATE src/room_pack.cpp)
 # edf6common: the memory / patch / image / seat code both plugins link (common/)
 add_subdirectory(common)
 target_link_libraries(EDF6VehicleCrew PRIVATE edf6common)
@@ -230,8 +235,13 @@ target_link_libraries(EDF6VehicleCrew PRIVATE xaudio2 sapi ole32)
 target_compile_options(EDF6VehicleCrew PRIVATE /W4 /WX /utf-8 /permissive-)
 # /MAP: build/EDF6VehicleCrew.map, outside Mods/Plugins (never shipped): plugin_image_size_guard reads it to name the
 # biggest objects in .data.
+# /INCREMENTAL:NO /OPT:REF /OPT:NOICF (PR #379): RelWithDebInfo links /INCREMENTAL, whose jump thunks and padding
+# made the DLL 21.3 MB; a full link drops unreferenced code and data: 15.4 MB, .text 8.4 -> 5.0 MB, .data 21.2 ->
+# 17.7 MB virtual. Identical-code folding stays off: it saved 1.7% more, and the code compares function addresses
+# for identity (hook slots, crash_dump's filter chain), which folding makes unsound; it also names the wrong
+# function in crash stacks. crash_dump's TLS callback is kept by its /INCLUDE.
 target_link_options(EDF6VehicleCrew PRIVATE /DYNAMICBASE /NXCOMPAT /PDBALTPATH:EDF6VehicleCrew.pdb
-    "/MAP:${CMAKE_BINARY_DIR}/EDF6VehicleCrew.map")
+    "/MAP:${CMAKE_BINARY_DIR}/EDF6VehicleCrew.map" /INCREMENTAL:NO /OPT:REF /OPT:NOICF)
 # Build output, never tracked: build/Mods/Plugins holds both plugins and their ini files, laid out as they go
 # into the game (tools/installer.py and tools/build_release.py take them from there).
 set_target_properties(EDF6VehicleCrew PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Mods/Plugins")
@@ -990,6 +1000,12 @@ add_test(NAME room_dialog COMMAND room_dialog_test)
 add_executable(pack_switch_test tests/pack_switch_test.cpp)
 target_compile_options(pack_switch_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME pack_switch COMMAND pack_switch_test)
+# The online room's pack switch, its pure side: the k= field of every member's host-settings word, which packs a
+# member takes, a guest's admission to the pack its room follows (src/room_pack_logic.h; src/room_pack.cpp hooks with it),
+# and its addresses against the real EDF.dll (tests/room_pack_native_audit.py, skipped without the game).
+add_executable(room_pack_test tests/room_pack_test.cpp)
+target_compile_options(room_pack_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME room_pack COMMAND room_pack_test)
 # The PvP unit catalogue: the enemy rows a PvP player can be and their sides (src/pvp_units.h; src/pvp_units.inc is
 # written by tools/gen_pvp_units.py).
 add_executable(pvp_units_test tests/pvp_units_test.cpp)
@@ -1078,6 +1094,11 @@ add_executable(vehicle_weapons_test tests/vehicle_weapons_test.cpp)
 target_include_directories(vehicle_weapons_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_options(vehicle_weapons_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME vehicle_weapons COMMAND vehicle_weapons_test)
+# The queued list lives as long as the scene's group 2: freed with it, queued again; a RETRY keeps it (src/vehicle_weapons.h).
+add_executable(vehicle_weapons_scene_test tests/vehicle_weapons_scene_test.cpp)
+target_include_directories(vehicle_weapons_scene_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(vehicle_weapons_scene_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME vehicle_weapons_scene COMMAND vehicle_weapons_scene_test)
 # The scoped weapons' spread rule (src/scope_spread_logic.h); its guard and native audit are with the Python tests below.
 add_executable(scope_spread_test tests/scope_spread_test.cpp)
 target_include_directories(scope_spread_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -1420,6 +1441,9 @@ set_tests_properties(room_dialog_native PROPERTIES ENVIRONMENT PYTHONIOENCODING=
 # The HQ's pack switch against EDF.dll and MAINSCRIPT.AS (src/pack_switch.cpp; skipped without the game).
 add_test(NAME pack_switch_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/pack_switch_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(pack_switch_native PROPERTIES SKIP_RETURN_CODE 77)
+# The online room's pack switch against EDF.dll (src/room_pack.cpp; skipped without the game).
+add_test(NAME room_pack_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_pack_native_audit.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(room_pack_native PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME weapon_equip_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/weapon_equip_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(weapon_equip_native PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # The 整备 look page: its signatures and GameStatus offsets against EDF.dll read as a file (skipped without the game).
@@ -1526,6 +1550,8 @@ add_test(NAME debug_spawn_ini COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DI
 set_tests_properties(debug_spawn_ini PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME debug_spawn_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/debug_spawn_resource_audit.py")
 set_tests_properties(debug_spawn_resources PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
+# The queued list cleared where group 2 is released, not at MissionStart (tests/vehicle_weapons_scene_guard.py).
+add_test(NAME vehicle_weapons_scene_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/vehicle_weapons_scene_guard.py")
 # The vehicles' weapon SGOs (tests/vehicle_weapons_test.cpp): the stock table covers every stock vehicle the plugin
 # preloads; it is Root.cpk's; the plugin's scan of every vehicle row's real SGO queues the hitch2 SYNC LOAD list (77: no game).
 add_test(NAME vehicle_weapons_covers COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/gen_vehicle_weapons.py" --covers)
@@ -1621,7 +1647,7 @@ add_dependencies(offline_checks transport_runtime_test edf41fortress_runtime_tes
 add_dependencies(offline_checks objref_test)
 add_dependencies(offline_checks worker_pool_test)
 add_dependencies(offline_checks keybind_test)
-add_dependencies(offline_checks vehicle_weapons_test)
+add_dependencies(offline_checks vehicle_weapons_test vehicle_weapons_scene_test)
 add_dependencies(offline_checks rip_sampler)   # built in CI so it keeps compiling; never run there
 add_test(NAME npc_backpack_native_check COMMAND npc_backpack_native_check)
 add_dependencies(offline_checks stab_native_readback_test)
@@ -2901,6 +2927,9 @@ set_tests_properties(perf_probe_native PROPERTIES SKIP_RETURN_CODE 77)
 # The sync load probe's call sites and the bytes around them in 0x84E80 (src/sync_load_probe.cpp, docs/sync-load-re.md).
 add_test(NAME sync_load_probe_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/sync_load_probe_native_audit.py" --dll "${EDF6_NATIVE_DLL}")
 set_tests_properties(sync_load_probe_native PROPERTIES SKIP_RETURN_CODE 77)
+# The mission scripts' preload sites the plugin chains for the placed vehicles' weapons (src/script_preload.cpp).
+add_test(NAME script_preload_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/script_preload_native_audit.py" --dll "${EDF6_NATIVE_DLL}")
+set_tests_properties(script_preload_native PROPERTIES SKIP_RETURN_CODE 77)
 # The performance panel's means (src/perf_hud.h, docs/perf-hud.md).
 add_executable(perf_hud_test EXCLUDE_FROM_ALL tests/perf_hud_test.cpp)
 target_include_directories(perf_hud_test PRIVATE src)
@@ -3035,6 +3064,15 @@ target_compile_options(room_native_entry_runtime_test PRIVATE /W4 /WX /utf-8 /pe
 target_link_options(room_native_entry_runtime_test PRIVATE /OPT:REF)
 add_dependencies(offline_checks room_native_entry_runtime_test)
 add_test(NAME room_native_entry_runtime COMMAND room_native_entry_runtime_test)
+
+add_executable(room_pack_runtime_test EXCLUDE_FROM_ALL tests/room_pack_runtime_test.cpp)
+target_include_directories(room_pack_runtime_test PRIVATE src common third_party/EDFModLoader)
+target_link_libraries(room_pack_runtime_test PRIVATE edf6common user32)
+target_compile_options(room_pack_runtime_test PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
+target_link_options(room_pack_runtime_test PRIVATE /OPT:REF)
+add_dependencies(offline_checks room_pack_runtime_test)
+add_test(NAME room_pack_runtime COMMAND room_pack_runtime_test)
+add_test(NAME room_pack_runtime_partial COMMAND room_pack_runtime_test partial)
 
 add_executable(npc_action_look_test EXCLUDE_FROM_ALL tests/npc_action_look_test.cpp src/ground_navigation.cpp)
 target_include_directories(npc_action_look_test PRIVATE src common third_party/EDFModLoader "${CMAKE_BINARY_DIR}/generated")

@@ -9,6 +9,7 @@
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
+#include "room_attr_budget.h"
 #include "scene.h"
 #include "mapcmd.h"
 #include "npcai.h"
@@ -132,9 +133,11 @@ void AdvertiseChecked() noexcept {
     // Capability/preselection only. Lobby attributes can arrive seconds apart;
     // they never change gameplay teams. All runtime changes use Prepare/Apply ACKs.
     static coopattr::Publisher publisher{"EDF6X_PVP"};   // coop_attr.h: published once, again after EDF6Coop changes
+    static constexpr char kValue[]="3";                   // pvp_protocol kVersion
+    static_assert(sizeof(kValue)-1<=roomattr::kPvpMost,"the value fits its allotment of EDF6Coop's budget (room_attr_budget.h)");
     const coopattr::Table* t=coopattr::Api();
     if(!t){publisher.Forget();return;}
-    publisher.Publish(t,"3");   // pvp_protocol kVersion
+    publisher.Publish(t,kValue);
 }
 void Advertise() noexcept {
     AcquireSRWLockExclusive(&advertiseLock);AdvertiseChecked();ReleaseSRWLockExclusive(&advertiseLock);

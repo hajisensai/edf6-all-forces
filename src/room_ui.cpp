@@ -908,6 +908,8 @@ bool Chain(Screen& s,void* hook,void* goneHook) noexcept {
 }
 }  // namespace
 
+bool RoomSlotCoopStillToLoad() noexcept { return CoopStillToLoad(); }
+
 bool InstallRoomUi() noexcept {
     constexpr const char* kUntouched="both screens stay as they are";
     // RoomLoadout=0 at load: nothing is installed, nothing checked (config.h: both screens untouched; the room pre-sync never

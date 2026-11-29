@@ -390,6 +390,14 @@ class Store:
         if self.seat and (self.key or self.turret is None):
             raise ValueError(f'{self.name}: a gunner seat weapon has its turret and no key (the seat trigger fires it)')
 
+    def load_kg(self, rounds: int) -> float:
+        """What a holder loaded with `rounds` of it weighs at the start, kg: its rounds and the ceil(rounds / per_pylon)
+        pylons they hang on (src/store_burden.h HolderLoad with ammo == rounds; tests/support_loadout_ini_test.py checks
+        the two agree on every pylon store and round count)."""
+        n = max(rounds, 0)
+        pylons = -(-n // self.per_pylon) if self.per_pylon else 0
+        return self.mass * n + self.pylon_mass * pylons
+
 
 @dataclass(frozen=True)
 class Turret:
@@ -985,12 +993,15 @@ _DRONE = _load(('AGM_L', 4))
 _M101 = _load(('AAM_S', 2), ('AGM_L', 2))
 _SHIP = _load(('ESSM', 32))
 # The X-Morph jets' (XM_JETS): their gun pair (the jets' gatling with the game's numbers, XM_GUN_FILES; a unit with no gun
-# the jets' own guns), then their stores.
+# in the original game, Unit.air 'gun' empty, two empty holders: '' here, a bare 0.0 entry in its weapon list, which the
+# 506's SetWeaponObject 0x633330 leaves without a weapon as it does the stock Heron request's missile slot,
+# docs/stock-payload-re.md), then their stores.
+XM_NO_GUN = ('', '')
 XM_GUN_FILES: dict[str, tuple[str, str]] = {f'EDF6VC_{u.key.upper()}_GUN_{s}.SGO': (stock, u.key)
                                             for u in xm_units.ported('jet') if u.air['gun']
                                             for s, stock in zip('LR', JET_GUN_FILES.values())}
 XM_LOADS: dict[str, tuple[str, ...]] = {
-    u.key: (tuple(_weapon(f) for f, (_s, k) in XM_GUN_FILES.items() if k == u.key) or _GUNS)
+    u.key: (tuple(_weapon(f) for f, (_s, k) in XM_GUN_FILES.items() if k == u.key) or XM_NO_GUN)
     + tuple(_weapon(store_file(xm_store(u, a), a.rounds)) for a in u.air['stores'])
     for u in xm_units.ported('jet')}
 HOMING_WEAPONS = tuple(w for jet_weapons in (_FIGHTER, _INTERCEPTOR, _ARSENAL, _MULTIROLE, _STRIKE, _DRONE, _M101, _SHIP)
@@ -1341,14 +1352,15 @@ GROUND_VEHICLES: dict[str, GroundVehicle] = {
                                 ('app:/weapon/edf6vc_quadvulcan_l.sgo', 'app:/weapon/edf6vc_quadvulcan_r.sgo',
                                  'app:/weapon/edf6vc_qvulcan_ap_1000.sgo', 'app:/weapon/edf6vc_qvulcan_ap_r_1000.sgo'),
                                 1100.0, 'make_quadvulcan', slots=('left', 'right', 'left', 'right')),
-    # The fixed emplacements (tools/make_emp_*.py, pylib/emplacement_model.py; the user, 2026-10-24: 「再做一类在地图上
+    # The fixed emplacements (tools/make_<kind>.py, the Dreadnought's three tools/make_emp.py; pylib/emplacement_model.py; the user, 2026-10-24: 「再做一类在地图上
     # 固定的炮台。这个炮台使用无畏舰上面那几个」): the Dreadnought's secondary turrets, each on a base, the Kepler's class
     # (its turret and guns laid natively) that the plugin never lets drive (src/emplacement.cpp). Requested like the
     # Kepler; each twin gun's barrels fire in turn.
     **{kind: GroundVehicle(f'EDF6VC_{kind.upper()}', 'V603_FLAK', 'AWEAPON346',
                            ('AWEAPON346', 'AWEAPON349', 'AWEAPON352', 'AWEAPON359', 'AWEAPON361'),
                            (f'app:/weapon/edf6vc_{kind}_l.sgo', f'app:/weapon/edf6vc_{kind}_r.sgo'), durability,
-                           f'make_{kind}', slots=('left', 'right'), alternate=True)
+                           'make_emp' if kind.startswith('emp_') else f'make_{kind}', slots=('left', 'right'),
+                           alternate=True)
        for kind, durability in (('emp_mid', 3000.0), ('emp_short', 3600.0), ('emp_long', 3300.0),
                                 ('ciws_phalanx', 1800.0), ('flak88', 1500.0), ('laser', 1600.0),
                                 ('railgun', 2400.0))},
@@ -2192,8 +2204,8 @@ def jet_sgo(game: Game, name: str, model: list[str] | None = None, body: str = J
     setup[1][0] = jet.mark
     setup[0] = [float(x) for x in tier_of(name)]
     stock = {w[0]: w for w in setup[3]}   # each weapon keeps its stock per-weapon parameters (a derived one its stock's)
-    setup[3] = with_fuel([[w, stock[_STOCK_OF[w]][1]] if _STOCK_OF.get(w) in stock else stock.get(w, [w, [0.0001, 0.1]])
-                          for w in jet.weapons], stock['app:/weapon/v_fuel01.sgo'])
+    setup[3] = with_fuel([0.0 if not w else [w, stock[_STOCK_OF[w]][1]] if _STOCK_OF.get(w) in stock
+                          else stock.get(w, [w, [0.0001, 0.1]]) for w in jet.weapons], stock['app:/weapon/v_fuel01.sgo'])
     m['mission_setup'] = setup
     if jet.player or jet.mark in BOARDABLE_MARKS:
         # Every class flies it (the user, 2026-10-05: Wing Divers and Fencers too): the seat's class mask (R 1, WD 2,

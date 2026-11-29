@@ -24,6 +24,7 @@ bool PatchVtableSlot(void** slot,void* expected,void* replacement,Claim kind,con
     if(!VirtualProtect(slot,sizeof(void*),PAGE_READWRITE,&old))return false;
     const bool ok=InterlockedCompareExchangePointer(slot,replacement,expected)==expected;
     RestoreProtection(slot,sizeof(void*),old);
+    if(ok)ReleaseRestored(slot,sizeof(void*));   // the slot put back: its claims go
     return ok;
 }
 
@@ -62,7 +63,9 @@ bool WriteRedirect(unsigned char* site,const unsigned char* expected,std::size_t
 bool PatchCode(unsigned char* at,const unsigned char* expected,const unsigned char* replacement,std::size_t size,
                Claim kind,const char* owner) noexcept {
     ClaimCode(at,size,kind,owner);
-    return WriteCode(at,expected,replacement,size);
+    if(!WriteCode(at,expected,replacement,size))return false;
+    ReleaseRestored(at,size);   // a patch undone (the bytes back to what they were when claimed): its claims go
+    return true;
 }
 
 bool BuildRedirect(const unsigned char* site,std::size_t size,const void* thunk,Branch branch,

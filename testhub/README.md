@@ -10,6 +10,7 @@ Cloudflare Worker + D1（测试版、测试项、反馈的元数据）+ R2（安
 | CI | 推 main → 本站 `nightly`；在任意分支手动运行 Build → `test`（修复合并前先发给测试者） | `.github/workflows/build.yml` 的「Mirror to the test site」，需要仓库 secret `EDF6_TESTHUB_AUTH`（开发者账号 `user:password`） |
 | 测试者 | 安装器 3 = 下载最新测试版（校验 SHA-256，解压到 exe 旁边）；4 = 回传日志 | `tools/installer.py` → `tools/testhub.py`。回传带上 Mods/Plugins 的全部 `.log`（各留最后 12 MB）/`.ini`、ModLoader 日志、安装清单、各 DLL 的 sha256 与 PE 时间戳、三天内最新的 EDF6 崩溃转储。游戏开着也能传（插件日志是共享读打开的）。账号第一次输入后存在 `%APPDATA%\EDF6AllForces\testhub.json` |
 | 开发者 | 看反馈、拉日志、回复、标处理状态、改测试项、手动发包 | `python tools/testhub.py state / pull / reply [--status S] / status ID S / case add|set / publish`（`EDF6_TESTHUB_AUTH=user:password`） |
+| 开发者 | 反馈处理台 `/dev`、拍板台 `/decisions`（顶栏「反馈」「拍板」，只有开发者看得到） | 网页；代理用 `python tools/testhub.py decisions … / leftover`（见下面「拍板台与反馈处理台」） |
 
 测试项状态：`todo` 待测 / `verify` 已修待验证 / `pass` / `fail` / `done` 已完成 / `closed`。测试者提交「还有问题」时该项自动变 `fail`。
 
@@ -116,6 +117,26 @@ secret `ACCOUNTS = "user:password:role[:组名],..."`（role `tester` / `dev`；
 独立配置中的重名账号不会覆盖原有账号（包括密码、角色、分组和现有会话）；不同独立配置重名时按配置名排序，第一份生效。
 这些配置仅由 Cloudflare 管理员维护，不读取请求中的账号配置；密码不得写入源码或普通 vars。删除对应 secret 即撤销该账号。
 
+## 拍板台与反馈处理台（/decisions、/dev，只给开发者）
+
+照 fushi 的拍板台和 `/dev` 处理台搬来；代理的用法见 [docs/agent/decision-board.md](../docs/agent/decision-board.md)。
+
+- **拍板台 `/decisions`**：要开发者拍板的事项（`decisions` 表，kind = pr / leftover / feedback / issue / review / design / other）一张一张卡片：
+  问题、建议、好处 / 代价、方案、原文、附件、留言；按钮「做 / 选方案、不做、以后、永远不做、没看懂、要设计图、你定」，
+  快捷键 J/K 1-6 X L N E D Y C U，Ctrl+Enter 只发留言。栏：待拍 / 等解释 / 待执行 / 以后 / 永远不做 / 已结 / 全部（带条数）。
+  拍板带乐观锁 `base`（页面看到的旧决定），别人先改了回 409 `verdict_conflict`，已结单回 409 `decision_closed`，都附上最新那条让页面换卡；
+  页面可见时每 20 秒按签名（`?sig=`，没变只回 `{same: true}`）同步。附件存 R2 `decisions/<id>/<随机>-<名>`，
+  下载带 `Content-Security-Policy: sandbox …`（html 预览的脚本能跑，但读不到本站 Cookie 与接口）。
+  `kind = feedback` 且 id 为 `r<N>`（或 source 写 `#N`）的事项联到第 N 条反馈，卡片显示反馈正文与附件。
+- **反馈处理台 `/dev`**：反馈按处理状态分栏（未结案 / 待处理 / 处理中 / 已修待确认 / 已完成 / 不处理 / 全部，带条数）、搜索（`#编号`、正文、提交人、测试项）、
+  一行一条带徽标；详情 `?id=N`：原文、附件、关联的拍板事项、时间线（`report_messages`：回复、状态变化、开发者私注、提交者撤回），
+  可回复（同时改状态）、只改状态、写私注（`POST /api/report_note`，提交者看不到）。`/api/reply`、`/api/report_status`、撤回都会记一条进时间线。
+  首页的反馈表、玩家提交、安装器回传日志不变。
+- 接口（都要开发者）：`GET /api/decisions[?sig=]`、`POST /api/decisions {items}`（同 id 跳过）、`GET|POST /api/decisions/:id`（网页拍板 `{v, text, base}`）、
+  `POST /api/decisions/:id/note|close|verdict|files`、`GET|DELETE /api/decisions/:id/files/:n`；`GET /api/dev/reports?status=&q=&before=`、`GET /api/dev/reports/:id`、`POST /api/report_note`。
+- 已有库执行一次 `migrations/0011-decisions.sql`（可重复执行；把已有的开发者回复补进时间线）。测试 `test/decisions.test.mjs`。
+- 以前用 `testhub.py leftover` 登的【遗留】反馈仍是普通反馈，不自动搬；新的遗留都进拍板台。
+
 ## 部署
 
 ```
@@ -129,7 +150,7 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 `schema.sql` 全是 `IF NOT EXISTS`，加了新表后对线上库再执行一次即可，不动已有数据。
 给已有表加列走 `migrations/`（按编号各执行一次，`--file migrations/0001-report-status.sql`）：`schema.sql` 已含这些列，新建的库不用执行。
 
-测试：`node --test test/auth.test.mjs test/plan.test.mjs`（Node 22.5+，用内置 `node:sqlite` 加载真实 `schema.sql` 模拟 D1）。
+测试：在 `test/` 下 `node --test *.test.mjs`（Node 22.5+，用内置 `node:sqlite` 加载真实 `schema.sql` 模拟 D1）。
 
 关卡策划上线：执行 schema → 部署 → `python tools/make_level_list.py`（只在游戏更新、关卡列表变了时）→
 `python tools/make_mission_digest.py` → `EDF6_TESTHUB_AUTH=dev:… python tools/testhub.py digests` → 给 `ACCOUNTS` 里的人加组名。

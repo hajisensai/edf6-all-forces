@@ -19,10 +19,14 @@ void FirstPersonShot(const unsigned char* weapon) noexcept { ++firstPersonShots;
 // ...and the aim's turn of each round (before the stock shot) and its rows put back (after it).
 int aimShots=0,aimRestores=0,shotCallsAtAim=-1,shotCallsAtRestore=-1;bool aimReplay=false;unsigned aimMuzzle=0;
 const unsigned char* aimWeapon=nullptr;
+float* aimRowsGiven=nullptr;const float* aimRowsRestored=nullptr;   // the rows a turn reports, the rows put back
 bool FirstPersonAimShot(unsigned char* weapon,unsigned muzzle,bool replay,FpShotAim* out) noexcept {
-    ++aimShots;shotCallsAtAim=shotCalls;aimReplay=replay;aimMuzzle=muzzle;aimWeapon=weapon;out->rows=nullptr;return false;
+    ++aimShots;shotCallsAtAim=shotCalls;aimReplay=replay;aimMuzzle=muzzle;aimWeapon=weapon;out->rows=aimRowsGiven;
+    return aimRowsGiven!=nullptr;
 }
-void FirstPersonAimRestore(const FpShotAim&) noexcept { ++aimRestores;shotCallsAtRestore=shotCalls; }
+void FirstPersonAimRestore(const FpShotAim& aim) noexcept {
+    ++aimRestores;shotCallsAtRestore=shotCalls;aimRowsRestored=aim.rows;
+}
 // scope_spread.cpp: each round's cone by the scope (before the stock shot) and put back (after it), replay passed on.
 int scopeShots=0,scopeRestores=0,shotCallsAtScope=-1,shotCallsAtScopeRestore=-1;bool scopeReplay=false;
 const unsigned char* scopeWeapon=nullptr;
@@ -150,6 +154,38 @@ void __fastcall StockMedicShot(unsigned char* weapon,unsigned muzzle,void* overr
     Put<int>(weapon,0xBD4,1); // Native fire's recoil marker, reached only if the hook permits the shot.
 }
 
+int shotSends=0,aimShotsAtSend=-1;
+void __fastcall StockShotSend(unsigned char* weapon,unsigned muzzle,unsigned shots,unsigned seed) {
+    Check(weapon==medicWeapon && muzzle==3 && shots==2 && seed==7,"the send gets the local fire's arguments unchanged");
+    ++shotSends;aimShotsAtSend=aimShots;
+}
+
+// The local fire 0x690CC0 sends its shot rows (0x690D3B) before its shot entry 0x696FD0 (0x690D54): the first person's
+// turn is made before the send and the shot entry takes it, not a second turn; any other entry turns its own round.
+void CheckShotSend() {
+    const int32_t rel=static_cast<int32_t>(kShotSend-(kShotSendCall+5));
+    image[kShotSendCall]=0xE8;std::memcpy(image+kShotSendCall+1,&rel,4);
+    Check(InstallShotSend() && shotSendNext==reinterpret_cast<ShotSendFn>(image+kShotSend),"the send's call is redirected");
+    int32_t now=0;std::memcpy(&now,image+kShotSendCall+1,4);
+    Check(image[kShotSendCall]==0xE8 && now!=rel,"the call at 0x690D3B no longer goes straight to 0x694910");
+    shotSendNext=&StockShotSend;medicShotNext=&StockMedicShot;
+    float rows[12]{};aimRowsGiven=rows;
+    const int aims=aimShots,restores=aimRestores,shotsBefore=shotCalls;
+    ShotSendHook(medicWeapon,3,2,7);
+    Check(shotSends==1 && aimShotsAtSend==aims+1 && aimMuzzle==3 && !aimReplay,"the round is turned before its rows are sent");
+    aimRowsGiven=nullptr;
+    MedicShotHook(medicWeapon,3,nullptr,&shotCounter,false);
+    Check(shotCalls==shotsBefore+1 && aimShots==aims+1,"the shot entry right after the send takes that turn, no second one");
+    Check(aimRestores==restores+1 && aimRowsRestored==rows && shotCallsAtRestore==shotsBefore+1,
+          "the sent turn's rows are put back after the stock shot");
+    MedicShotHook(medicWeapon,3,nullptr,&shotCounter,false);
+    Check(aimShots==aims+2 && aimRowsRestored==nullptr,"another entry (no send before it) turns its own round");
+    ShotSendHook(medicWeapon,3,2,7);
+    MedicShotHook(medicWeapon,3,inputSeat,&shotCounter,true);
+    Check(aimShots==aims+4 && aimReplay,"a replayed round never takes a sent turn");
+    shotSendNext=nullptr;
+}
+
 void CheckMedicPermission() {
     Check(!InstallShotEntry() && !medicShotNext,"unknown shot signature leaves hook off");
     std::memcpy(image+kMedicShot,kMedicShotSig,sizeof(kMedicShotSig));
@@ -214,6 +250,7 @@ void CheckMedicPermission() {
     Put<const void*>(medicWeapon,0x120,nullptr);RestoreMedicPermission(medicWeapon);
     Check(medicWeapon[kWeaponFriendlyDamage]==0,"missing owner is unchanged");
     RestoreMedicPermission(nullptr);
+    CheckShotSend();
     inputConfig.enabled=true;inputConfig.medicGunnerAim=true;
     VirtualFree(trampoline,0,MEM_RELEASE);medicShotNext=nullptr;medicOn=false;
 }

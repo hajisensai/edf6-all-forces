@@ -2399,14 +2399,22 @@ bool Translation(unsigned char* self,float* x,float* y) noexcept {
 }
 // Render thread: the select's motion (worldmap_logic.h MotionStep), the select it is of.
 // (A select is told apart by its generation too: the next one may be allocated where the last was.)
-struct Slide { unsigned char* self=nullptr; unsigned generation=0; MotionTrack track; Motion logged=Motion::rest; bool any=false; };
+// `drawnAt`: the performance counter at its last draw (the seconds MotionStep counts still by; 0 before its first).
+struct Slide { unsigned char* self=nullptr; unsigned generation=0; MotionTrack track; Motion logged=Motion::rest; bool any=false;
+               long long drawnAt=0; };
 Slide slide;
 Motion MotionOf(unsigned char* self) noexcept {
     float x=0.f,y=0.f;
     const bool readable=Translation(self,&x,&y);
     const unsigned generation=selectGeneration.load();
     if(slide.self!=self || slide.generation!=generation){slide=Slide{};slide.self=self;slide.generation=generation;}
-    const Motion m=MotionStep(slide.track,readable,x,y);
+    LARGE_INTEGER now{},rate{};
+    float seconds=0.f;
+    if(QueryPerformanceCounter(&now) && QueryPerformanceFrequency(&rate) && rate.QuadPart>0) {
+        if(slide.drawnAt)seconds=static_cast<float>(static_cast<double>(now.QuadPart-slide.drawnAt)/static_cast<double>(rate.QuadPart));
+        slide.drawnAt=now.QuadPart;
+    }
+    const Motion m=MotionStep(slide.track,readable,x,y,seconds);
     if(!slide.any || m!=slide.logged) {
         static const char* const kName[]={"entering","at rest","leaving"};
         Log("WORLDMAP select %p: transform translation (%.1f, %.1f)%s: %s",static_cast<void*>(self),static_cast<double>(x),

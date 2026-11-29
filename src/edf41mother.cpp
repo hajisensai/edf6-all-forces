@@ -2129,15 +2129,12 @@ std::uint64_t __fastcall PartUpdate(void* self,void* dt) {
     return r;
 }
 
-// The damage message as GameObjectBase's slot 9 (0x54A530) takes it: `add edx, 0xF0000000; cmp edx, 0xF` dispatches 0x10000000..
-// 0x1000000F and case 0 (0x10000000) is ApplyDamage (0x54A586 -> 0x547C30); the damage queue 0x543920 sends exactly that, for a
-// direct hit and for each object of an area damage alike (docs/damage-stats-re.md, docs/edf41-uforobo.md). edf41classes.h's
-// kMsgDamage (0xF0000000) never reaches this case, so until 2026-10-17 no part of the mothership ever played its hit sound here.
-constexpr std::uint32_t kMsgHit=0x10000000u;
+// The damage message (game_message.h kMsgDamage, slot 9 0x54A530's case 0 -> ApplyDamage): the damage queue 0x543920 sends it for
+// a direct hit and for each object of an area damage alike (docs/damage-stats-re.md, docs/edf41-uforobo.md).
 std::uint64_t __fastcall PartMessage(void* self,std::uint32_t msg,void* data) {
     const float before=F(self,kDurabilityAt);
     const std::uint64_t r=reinterpret_cast<MessageFn>(partClass.orig[kSlotMessage])(self,msg,data);
-    if(msg!=kMsgHit || !data)return r;
+    if(msg!=kMsgDamage || !data)return r;
     std::lock_guard<std::recursive_mutex> hold(lock);
     Part* p=PartOf(self);
     const float after=F(self,kDurabilityAt);

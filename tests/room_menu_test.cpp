@@ -380,7 +380,7 @@ void VehicleWeight() {
     Tap(m,&Keys::confirm);                 // guns alone
     Unit& u=m.unit[m.unitAt];
     Expect(Tap(m,&Keys::add)==Act::changed && u.vehicle.store[0]==1 && kRoundCounts[u.vehicle.rounds[0]]==2,"a new pylon: 2 AIM-9X");
-    // Pylon 1's rounds stepped right as far as they go: AIM-9X x40 (3400 kg) fits; then AIM-54 keeps what fits of them.
+    // Pylon 1's rounds stepped right as far as they go: AIM-9X x40 and rails (4800 kg) fits; then AIM-54 keeps what fits of them.
     Tap(m,&Keys::confirm);Tap(m,&Keys::down);   // its rounds field
     TapN(m,&Keys::right,40);
     Expect(WithinPayload(u.vehicle) && LoadoutMassKg(u.vehicle)<=PayloadBudgetKg(VehicleBody::interceptor),"rounds only within the weight");
@@ -390,22 +390,23 @@ void VehicleWeight() {
         Expect(WithinPayload(u.vehicle),"every store stepped to keeps the weight (its rounds cut to fit)");
     }
     Tap(m,&Keys::cancel);
-    // Fill it up with AIM-54 x15 (6.75 t) pylons by hand: a second does not fit 15, adding offers what still fits.
+    // Fill it up with AIM-54 x15 (8.1 t with rails) pylons by hand: a second does not fit 15, adding offers what still fits.
     u.vehicle.count=1;u.vehicle.store[0]=3;u.vehicle.rounds[0]=static_cast<std::uint8_t>(RoundCode(15));
     Expect(Tap(m,&Keys::add)==Act::changed && WithinPayload(u.vehicle) && u.vehicle.count==2,"a pylon added within the weight");
-    u.vehicle.count=1;u.vehicle.rounds[0]=static_cast<std::uint8_t>(RoundCode(19));   // 8550 kg: 2330 kg left
+    u.vehicle.count=1;u.vehicle.rounds[0]=static_cast<std::uint8_t>(RoundCode(19));   // 10260 kg: 620 kg left
     for(int i=0;i<4;++i)Tap(m,&Keys::add);
     Expect(WithinPayload(u.vehicle),"as many pylons as fit, each within the weight");
-    u.vehicle.count=1;u.vehicle.store[0]=7;u.vehicle.rounds[0]=static_cast<std::uint8_t>(RoundCode(40));   // RKT x40 1280 kg
+    u.vehicle.count=1;u.vehicle.store[0]=7;u.vehicle.rounds[0]=static_cast<std::uint8_t>(RoundCode(40));   // RKT x40 in 3 pods: 1400 kg
     VehicleLoadout full=u.vehicle;full.body=VehicleBody::fighter;
     Unit fighter=u;fighter.body=VehicleBody::fighter;fighter.vehicle=full;
     fighter.vehicle.count=5;for(int i=0;i<5;++i){fighter.vehicle.store[i]=7;fighter.vehicle.rounds[i]=static_cast<std::uint8_t>(RoundCode(40));}
     Expect(WithinPayload(fighter.vehicle) && !CanAddPylon(fighter),"five full pylons: nothing more (no sixth anyway)");
-    // 5400 + 1520 + 800 = 7720 of 7720 kg: two pylons free, but not one round of anything (Hydra 70 32 kg) fits.
+    // Their racks counted (「算挂架，和载具统一」): 20 x 280 + 6 x 120 + 5 x 280 = 7720 of 7720 kg: two pylons free, but
+    // not one round of anything (the lightest: a Hydra 70 32 kg in its 40 kg pod) fits.
     fighter.vehicle.count=3;
-    fighter.vehicle.store[0]=3;fighter.vehicle.rounds[0]=static_cast<std::uint8_t>(RoundCode(12));
-    fighter.vehicle.store[1]=2;fighter.vehicle.rounds[1]=static_cast<std::uint8_t>(RoundCode(10));
-    fighter.vehicle.store[2]=7;fighter.vehicle.rounds[2]=static_cast<std::uint8_t>(RoundCode(25));
+    fighter.vehicle.store[0]=6;fighter.vehicle.rounds[0]=static_cast<std::uint8_t>(RoundCode(20));
+    fighter.vehicle.store[1]=1;fighter.vehicle.rounds[1]=static_cast<std::uint8_t>(RoundCode(6));
+    fighter.vehicle.store[2]=6;fighter.vehicle.rounds[2]=static_cast<std::uint8_t>(RoundCode(5));
     Expect(WithinPayload(fighter.vehicle) && LoadoutMassKg(fighter.vehicle)==7720 && !CanAddPylon(fighter),
            "free pylons but no weight left: no pylon offered");
     fighter.vehicle.count=2;

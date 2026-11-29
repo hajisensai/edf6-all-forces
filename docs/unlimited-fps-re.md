@@ -317,7 +317,9 @@ HUiRoomFixedPhrase+0x8F4、HUiRoomSetting+0x7EC、HUiOpening+0x10、UiNotice+0x2
       `PatchVtableSlot` 在读写字节之前，把这几个字节登记给调用它的源文件（默认参数 `__builtin_FILE()`，在调用处展开）；
       插件自己 `VirtualProtect` 写代码的地方先调 `edf::ClaimCode`。两个文件登记到同一字节就在日志写
       `PATCH conflict: A and B both patch EDF.dll+0x…`，不管第二个改写成功还是被拒；装载完写 `PATCH owners: N claims, M conflicts`。
-      `perf_probe.cpp` 的 `Chain` 按设计叠在别人的 thunk 上，登记为 `Claim::kLayered`，不和任何人冲突。离线
+      `perf_probe.cpp` 的 `Chain` 按设计叠在别人的 thunk 上，登记为 `Claim::kLayered`，不和任何人冲突。登记时同时存下这几个
+      字节当时的值；`PatchCode` / `PatchVtableSlot` 每次写成功后调 `ReleaseRestored`，字节回到登记时原样的登记就撤销（回滚、
+      任务结束卸补丁的模块不再让后来改同一处的模块误报冲突），同一文件重登不再重复报冲突；装载汇总多一项 `let go (put back)`。离线
       `code_owner_test` 覆盖冲突、链式、同文件重登、部分重叠、默认所有者；`redirect_owner_guard.py` 只守「所有写入都经过登记」。
       #395 时的静态扫描只认首参里的 `k*` 常量，漏了字面地址、循环变量、`PatchCode` 写 E8 和手写 `VirtualProtect`。
   `D = cur⁻¹ · InterpolateRigid(prev, cur, alpha)`，
@@ -326,10 +328,18 @@ HUiRoomFixedPhrase+0x8F4、HUiRoomSetting+0x7EC、HUiOpening+0x10、UiNotice+0x2
   `v+0xE40`。骑乘时身体和武器也乘载具的 D（刚性乘客）。蒙皮按每根骨自己的矩阵算，只改根骨会把皮撕开，所以全部骨骼都要乘。
 - 还原：本帧帧末栅栏后（`BeginFrame` 开头兜底），实例 / pose 指针 / 个数没变的，**逐骨**比对：仍等于写入值的骨还原成写入前，
   别人写过的骨归别人。记录和前后两份拷贝在第一次写之前就入表，写到一半出异常也能还原。
-- 第一人称视图模型的锚点取自绘制时的 pose，D 在 `anchor⁻¹` 里抵消，徒步不会乘两次。骑乘第一人称走镜头步进时算的 stepT
-  （`firstperson.cpp` DrawTransforms 失败分支），不跟插值后的镜头，是已知缺口。
-- 没覆盖：n ≥ 1 帧的原版竞争（渲染线程可能读到本帧步进正在写的 pose，60 帧下每帧都同样
-  落后所以看不出；根治要挂 `0x1100F10` 写暂存区，阶段 4 一起做）。
+- 第一人称视图模型的锚点取自绘制时的 pose，D 在 `anchor⁻¹` 里抵消，徒步不会乘两次。骑乘第一人称不是缺口（H，源码核对）：
+  `firstperson.cpp` 骑乘时把两手 `view` 设成单位阵、`shown=false`（身体骨不改），`DrawOwnedModel` 骑乘一律走 stepT，
+  即乘单位阵，载具 pose 上本模块写的 D 原样保留。徒步时 `DrawTransforms` 失败（罕见）才退回镜头步进时的 stepT，那一帧视图
+  模型跟 tick 镜头而不是插值镜头，需实机确认是否可见。同车其他士兵经 #395 的乘员路径乘载具 D。
+- n ≥ 1 帧（有 tick）不写。原版是否有「渲染线程读到 tick 正在写的 pose」的竞争（计划里的 R1）**未定**，原先「60 帧下每帧都同样
+  落后所以看不出」的说法没有证据。已核对（H，汇编 refs）：画面姿态 `inst+0x30` 由 `0x1100F10` 从骨骼记录 `rec+0xB0` 整块复制，
+  士兵这次复制在录制的 slot 3 循环里（`0x1197950`，渲染线程此时空闲，见上），tick 只写 `rec+0xB0`；若 `0x1100F10` 只在录制
+  里被调，原版就是双缓冲、没有 R1。`0x1100F10` 共 26 个直接调用点：子弹 / 弹壳 / `LODModelObject` / `efs::RenderInfo_Model`
+  等 `vslot_3`（与 `+0x428` 表同一槽，推测同样由录制循环调）、UI `Skin_*::vslot_3`、`HudPlayer_CrossHair::vslot_3`、
+  `UiHQ_3DModelView::vslot_2`（菜单）、`DropItemManager::Unit::vslot_1`，以及未命名的 `0x14EC50`（经 `0x1127B0` / `0x117495`）、
+  `0x176200`（`0x17A5B4`）、`0x22F9A0`（`0x23F58C`）、`0x2695F0`（`0x26AD94`）、`0x6BA950`、`0x6BB890`、`0x7F5560`。
+  后面这几处和 `DropItemManager::Unit::vslot_1` 的调用线程未追完；追完前不挂 `0x1100F10`。
 - 日志：每 5 s 的 `FRAMERATE` 行带 `0-tick projections blended / as stepped` 和 `player root blended / as stepped`。
 
 #### 4.3.3 其余对象的根变换（阶段 4 PR-e，`src/frame_rate_objects.cpp`）

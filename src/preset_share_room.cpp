@@ -4,6 +4,7 @@
 #include "coop_attr.h"
 #include "hudtext.h"
 #include "plugin_log.h"
+#include "room_attr_budget.h"
 #include <Windows.h>
 #include <cstdint>
 #include <cstring>
@@ -12,6 +13,7 @@
 namespace crew::presetshare {
 namespace {
 namespace ps=crew::preset::share;
+static_assert(8+1+ps::kCodeMost<=roomattr::kShareMost,"the room's share value fits its allotment of EDF6Coop's budget (room_attr_budget.h)");
 using hudtext::Tx;
 
 void Say(wchar_t* why,std::size_t cap,const wchar_t* text) noexcept { if(why && cap)wcsncpy_s(why,cap,text,_TRUNCATE); }

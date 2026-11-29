@@ -5,6 +5,7 @@
 #include <Windows.h>
 #include <cstddef>
 #include <cstdint>
+#include "game_message.h"
 
 namespace crew {
 // Metres the ground (terrain, buildings: map rays) is under `p`, negative under the ground (the surface over
@@ -45,7 +46,7 @@ bool PlayerJetMessage(unsigned char* v,std::uint32_t msg,void* data,MessageResto
 bool PrimerMessage(unsigned char* v,std::uint32_t msg,void* data,MessageRestore* restore) noexcept;     // primer.cpp
 bool SazabiMessage(unsigned char* v,std::uint32_t msg,void* data,MessageRestore* restore) noexcept;     // sazabi.cpp
 bool DreadnoughtMessage(unsigned char* v,std::uint32_t msg,void* data,MessageRestore* restore) noexcept;   // dreadnought.cpp
-constexpr std::uint32_t kMsgDamage=0x10000000,kMsgWater=0x10000025,kMsgDie=0x1000000F;
+constexpr std::uint32_t kMsgWater=0x10000025,kMsgDie=0x1000000F;
 bool Body506MessageOk() noexcept;   // the slot 9 hook is in
 // The vehicle's death as the game delivers it: message 0x1000000F through its own message slot, which the 506
 // passes to the vehicle handler 0x62ECB0, whose death step 0x6329B0 kicks every seat, sets HP 0 and the dead

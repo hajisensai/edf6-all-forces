@@ -7,6 +7,9 @@ namespace crew {
 // At load: checks the code it calls and chains both OnUpdates (reading each slot's current value: EDF6Coop chains the
 // room's too). False, logged REFUSED, when anything differs: both screens stay as they are.
 bool InstallRoomUi() noexcept;
+// Whether an older EDF6Coop.dll lies beside us, not loaded yet, that would refuse a room OnUpdate slot another plugin
+// already chained (InstallRoomUi then leaves the room's slot stock; room_pack.cpp refuses whole for the same reason).
+bool RoomSlotCoopStillToLoad() noexcept;
 // mission.cpp MissionStart: the room or HQ screen is gone (its sync stops publishing, the menu closes, nothing is kept).
 void ResetRoomUi() noexcept;
 }  // namespace crew

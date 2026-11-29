@@ -8,6 +8,7 @@
 //    module set given back (enemy_control.cpp ProtectSource's rule).
 #include "commander.h"
 #include "commander_logic.h"
+#include "game_message.h"
 #include "command_identity.h"
 #include "host_settings.h"
 #include "layout.h"
@@ -380,7 +381,6 @@ namespace {
 //    network message 0x11 (slot 40 0x59D2B0), the receivers' slot 41 0x577020 (the stock's own way a player dies online).
 constexpr unsigned kSendMessage=0x1DA480,kGobMessage=0x54A530,kGobSwitch=0x54A555,kGobDamageCase=0x54A579,kApplyDamage=0x547C30;
 constexpr unsigned kSoldierMessage=0x598FD0,kHeavyMessage=0x567250;
-constexpr std::uint32_t kDamageMessage=0x10000000u;
 constexpr std::size_t kMessageSlot=9,kRemoteFlags=0x128,kHpMaxAt=0x2F4;
 const unsigned char kSendMessageCode[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xF9};
 const unsigned char kGobMessageCode[]={0x48,0x89,0x5C,0x24,0x10,0x56,0x57,0x41,0x56,0x48,0x81,0xEC,0x80,0x00,0x00,0x00};
@@ -416,7 +416,7 @@ bool KillLocalPlayer(unsigned char* human) noexcept {
         Put<float>(gdi,0x50,damage);
         Put<std::uint16_t>(gdi,0x60,0x40);
         Put<void*>(gdi,0x78,hit);
-        reinterpret_cast<bool(*)(void*,std::uint32_t,void*)>(image+kSendMessage)(human,kDamageMessage,gdi);
+        reinterpret_cast<bool(*)(void*,std::uint32_t,void*)>(image+kSendMessage)(human,kMsgDamage,gdi);
         const bool dead=human[kDead]!=0;
         Log("COMMANDER the stock death given (damage %.0f): %s",damage,dead ? "down" : "still standing (a script's lowest HP or no damage taken): left as it is");
         return dead;

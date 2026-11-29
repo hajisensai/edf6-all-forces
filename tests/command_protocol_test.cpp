@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 #include <limits>
+namespace crew { void Log(const char*,...) noexcept {} }   // lazy_rows.h (Session's peers): its MEMORY line
 using namespace crew;
 using namespace crew::command_net;
 namespace {

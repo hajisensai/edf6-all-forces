@@ -255,4 +255,10 @@ EDF.dll TimeDateStamp 0x678CCB46，RVA。置信度：H 读代码确认，M 推�
   满挂多了挂架重量（攻击机 21.6 t 满挂多 810 kg）。火箭巢打空后阻力仍有满巢的 87%。
 - 原版直升机：净重按机种取（`kHeliMass506` 5.5 t：N9 Eros 与 602 Heron 同一个运行时类、无字段可区分；`kHeliMass409` 6.8 t；`kHeliMass410` 15 t，Brute 不挂挂载），
   质量比怎么作用到原版飞行律见 `docs/aircraft-re.md` §2「挂载重量」。
-- 未做：战前配装菜单的「挂载重量」与 40% 上限只算弹重（`support_loadout.h` `LoadoutMassKg`），不含挂架。
+- 战前配装（2026-11-29，用户：「算挂架，和载具统一」）：配装菜单 / 整备挂点页的「挂载重量 X / Y kg」、40% 上限判定、
+  安装器编辑器和房间里校验别人配置（`LoadoutOfVariant`）都用 `support_loadout.h` `LoadoutMassKg`，它对每个挂点按
+  `StoreSpecOfKind(<名称>)`（`src/store_table.h`，与 `stores.cpp` 共用同一份 `stores.inc`）调用 `burden::HolderLoad(spec, 发数, 发数)`，
+  即进任务后战机按 `BurdenOver` 给自己称重的同一个函数、同一组数（起飞时满弹）。`kLoadStores` 不再有自己的每发质量列。
+  Python 编辑器 `tools/support_loadout.py` `mass_kg` 用 `vcobjects.Store.load_kg`，`tests/support_loadout_ini_test.py` 逐挂载逐发数核对两边相等。
+  上限仍是净重 40%：例如攻击机 37 枚 Mk 82 原来 8510 kg 在限内，算上炸弹架是 10360 kg、超限（30 枚 8400 kg 可以）；原版自带挂载都在限内
+  （攻击机 3696 kg 最重）。规则变了，房间协议升到 35，旧版本不能进房（`src/mod_room.h`）。

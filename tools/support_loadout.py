@@ -274,9 +274,6 @@ def store_label(name: str) -> str:
 STORE_BY_CODE = {s[0]: s for s in LOAD_STORES}
 ROUND_COUNTS = (1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 19, 20, 25, 30, 38, 40)   # kRoundCounts
 PYLONS_MOST = 7                                                            # kPylonsMost
-# kLoadStores massKg: kg a round (pylib/vcobjects.py STORES mass; the tank's rounds weigh nothing there).
-STORE_MASS_KG = {'AAM_S': 85, 'AAM_M': 152, 'AAM_L': 450, 'AGM': 300, 'AGM_L': 50, 'MK82': 230, 'RKT': 32,
-                 'AP': 0, 'HE': 0, 'GLM': 0}
 # kVehicleBodies payloadKg: the most a body's pylons may weigh, kPayloadSharePercent of the jet's clean mass
 # (pylib/vcobjects.py JET_MASSES of its NPC mark); 0 = not weighed (the tank). tests/support_loadout_ini_test.py
 # derives them from vcobjects and the C++ table.
@@ -568,8 +565,10 @@ def parse_vehicle(text: str, body: str) -> Loadout | None:
 
 
 def mass_kg(l: Loadout) -> int:
-    """support_loadout.h LoadoutMassKg: each pylon's store mass x its rounds."""
-    return sum(STORE_MASS_KG[name] * rounds for name, rounds in l.pylons)
+    """support_loadout.h LoadoutMassKg: each pylon's holder as the vehicle weighs it at the start, its rounds and the
+    pylons they hang on (pylib/vcobjects.py Store.load_kg; 2026-11-29, the user: 「算挂架，和载具统一」)."""
+    import vcobjects   # what the stores weigh is theirs (src/stores.inc is generated from the same table)
+    return int(sum(vcobjects.STORES[name].load_kg(rounds) for name, rounds in l.pylons) + 0.5)
 
 
 def within_payload(l: Loadout) -> bool:

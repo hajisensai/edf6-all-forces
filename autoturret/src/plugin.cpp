@@ -1077,8 +1077,8 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
     Log("LOADED patches flak=%d gunners=%d",flak,gunners);
     if(const unsigned n=edf::ProtectRestoreFailures())Log("PATCH %u code writes left their pages writable (the protection restore failed)",n);
     const edf::ClaimStats claims=edf::GetClaimStats();
-    Log("PATCH owners: %u claims at load, %u conflicts, %u not registered (no room)",claims.claims,claims.conflicts,
-        claims.dropped);
+    Log("PATCH owners: %u claims at load, %u conflicts, %u not registered (no room), %u let go (put back)",claims.claims,
+        claims.conflicts,claims.dropped,claims.released);
     return flak+gunners>0;
 }
 

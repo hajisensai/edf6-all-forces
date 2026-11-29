@@ -5,7 +5,9 @@ plugin ever touches it. In 2026-11 the .data section had grown to 120 MB (RawSiz
 25 MB) because the enemy-control and support streams were static arrays; they now live in
 src/lazy_rows.h tables made on first use. On 2026-11-27 it was back at the 28 MB limit (per-vehicle /
 per-heli / per-jet slot tables, the kill-count and damage-stats rows, ...); those moved to LazyRows
-too. This guard reads the PE header of the DLL that was just built and fails when .data's
+too. On 2026-11-29 (#379 follow-up) the native-object resolve slots, the command-net peer rows, the
+support-variant preload sets and the enemy-control action pool moved as well (21.2 -> 15.6 MB) and the
+limit came down to 16 MB. This guard reads the PE header of the DLL that was just built and fails when .data's
 VirtualSize passes the limit, so a new multi-megabyte static table is caught before it ships. It also
 prints .data's RawSize and the file size.
 
@@ -17,9 +19,8 @@ run.
 Large per-session state belongs in a crew::LazyRows (or another first-use allocation), not in a
 namespace-scope array.
 
-Note: RelWithDebInfo links /INCREMENTAL, which keeps an old, larger section layout across relinks.
-If this fails right after a table was removed, delete build/Mods/Plugins/EDF6VehicleCrew.ilk and
-relink.
+The plugin links /INCREMENTAL:NO /OPT:REF (CMakeLists.txt, PR #379): every link lays the sections out
+afresh, so the sizes read here are the ones the game maps.
 
 Usage: plugin_image_size_guard.py <path to EDF6VehicleCrew.dll> <path to its linker .map>
        plugin_image_size_guard.py --top <path to EDF6VehicleCrew.dll> <path to its linker .map>
@@ -30,9 +31,9 @@ import re
 import struct
 import sys
 
-LIMIT_DATA_VIRTUAL = 28 * 1024 * 1024
+LIMIT_DATA_VIRTUAL = 16 * 1024 * 1024
 MB = 1024 * 1024
-WARN_MARGIN = 2 * MB
+WARN_MARGIN = 1 * MB
 TOP = 10
 
 # ' 0003:00b47030       ?rows@...@3PAU...@A    0000000180b4f030 f i  crew.cpp.obj'
@@ -55,6 +56,22 @@ def sections(path):
         name = image[base:base + 8].rstrip(b"\0").decode("ascii", "replace")
         virtual_size, _, raw_size = struct.unpack_from("<III", image, base + 8)
         yield name, virtual_size, raw_size
+
+
+def incremental(path):
+    """True when the image was linked /INCREMENTAL: its entry point is then a jump thunk (E9 rel32) in the
+    incremental link table, a full link puts the CRT entry's own code there."""
+    with open(path, "rb") as f:
+        image = f.read()
+    pe = struct.unpack_from("<I", image, 0x3C)[0]
+    entry = struct.unpack_from("<I", image, pe + 24 + 16)[0]
+    count = struct.unpack_from("<H", image, pe + 6)[0]
+    table = pe + 24 + struct.unpack_from("<H", image, pe + 20)[0]
+    for i in range(count):
+        virtual_size, address, _, raw = struct.unpack_from("<IIII", image, table + i * 40 + 8)
+        if address <= entry < address + virtual_size:
+            return image[raw + entry - address] == 0xE9
+    raise ValueError("the entry point is in no section")
 
 
 def top_objects(map_path, section, virtual_size, raw_size, count=TOP):
@@ -90,6 +107,9 @@ def main():
     if not os.path.isfile(path):
         print(f"FAIL: {path} was not built")
         return 1
+    if incremental(path):
+        print(f"FAIL: {path} was linked /INCREMENTAL; the plugins link /INCREMENTAL:NO /OPT:REF (CMakeLists.txt)")
+        return 1
     found = [(i + 1, v, r) for i, (n, v, r) in enumerate(sections(path)) if n == ".data"]
     if len(found) != 1:
         print(f"FAIL: {path} has {len(found)} .data sections")
@@ -107,7 +127,7 @@ def main():
             print(f"  {bytes_ / MB:8.2f} MB  {kind:4}  {obj:36}  {name}")
     if virtual_size > LIMIT_DATA_VIRTUAL:
         print("FAIL: a large static table was added; make it a crew::LazyRows (src/lazy_rows.h) "
-              "or allocate it on first use. (After removing one under /INCREMENTAL, delete the .ilk and relink.)")
+              "or allocate it on first use.")
         return 1
     print("OK")
     return 0

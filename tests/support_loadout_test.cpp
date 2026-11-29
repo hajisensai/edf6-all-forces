@@ -140,18 +140,37 @@ int main() {
           PayloadBudgetKg(VehicleBody::interceptor)==10880 && PayloadBudgetKg(VehicleBody::multirole)==8480 &&
           PayloadBudgetKg(VehicleBody::tank)==0 && PayloadBudgetKg(VehicleBody::none)==0,"each body's budget");
     l=Load(L"AAM_L:40,AAM_L:40,AAM_L:40,AAM_L:40,AAM_L:40",VehicleBody::interceptor,&ok,why);
-    Check(!ok && !l.On() && std::wcsstr(why,L"90000 kg") && std::wcsstr(why,L"10880 kg"),"200 AIM-54 refused, the weight and the budget named");
-    l=Load(L"MK82:40",VehicleBody::strike,&ok,why);Check(!ok && std::wcsstr(why,L"9200 kg"),"40 Mk 82 (9.2 t) over the strike jet's 8.64 t");
-    l=Load(L"MK82:25,MK82:12",VehicleBody::strike,&ok);Check(ok && LoadoutMassKg(l)==8510,"37 Mk 82 (8.51 t) within it");
-    l=Load(L"AAM_L:12,AAM_M:10,RKT:25",VehicleBody::fighter,&ok);
-    Check(ok && LoadoutMassKg(l)==7720,"exactly the budget is within it");
+    // A pylon weighs its rounds and the rails / racks / pods they hang on (2026-11-29, the user: 「算挂架，和载具统一」;
+    // store_burden.h HolderLoad, the very sum the jet weighs itself by in flight): an AIM-54 450 kg + its 90 kg rail.
+    Check(!ok && !l.On() && std::wcsstr(why,L"108000 kg") && std::wcsstr(why,L"10880 kg"),"200 AIM-54 refused, the weight and the budget named");
+    l=Load(L"MK82:40",VehicleBody::strike,&ok,why);Check(!ok && std::wcsstr(why,L"11200 kg"),"40 Mk 82 and racks (11.2 t) over the strike jet's 8.64 t");
+    l=Load(L"MK82:25,MK82:12",VehicleBody::strike,&ok,why);
+    Check(!ok && std::wcsstr(why,L"10360 kg"),"37 Mk 82: 8.51 t of bombs, 10.36 t with their racks: over");
+    l=Load(L"MK82:25,MK82:5",VehicleBody::strike,&ok);Check(ok && LoadoutMassKg(l)==8400,"30 Mk 82 and racks (8.4 t) within it");
+    l=Load(L"MK82:25,AAM_S:6",VehicleBody::fighter,&ok);
+    Check(ok && LoadoutMassKg(l)==7720,"exactly the budget is within it (25 x 280 + 6 x 120)");
+    // Each pylon is what the vehicle weighs for its holder: its rounds and ceil(rounds / perPylon) pylons.
+    {
+        int wrong=0;
+        for(const auto& s:kLoadStores)for(int r=0;r<16;++r) {
+            VehicleLoadout one{};one.body=VehicleBody::fighter;one.count=1;one.store[0]=s.code;one.rounds[0]=static_cast<std::uint8_t>(r);
+            const StoreSpec* spec=StoreSpecOfKind(s.name);
+            const std::int32_t n=kRoundCounts[r];
+            const float want=spec->mass*static_cast<float>(n)+spec->pylonMass*static_cast<float>(burden::Pylons(n,spec->perPylon));
+            wrong+=!(spec==LoadSpecOf(s.code) && LoadoutMassKg(one)==static_cast<int>(want+0.5f) &&
+                   LoadoutMassKg(one)==static_cast<int>(burden::HolderLoad(*spec,n,n).kg+0.5f));
+        }
+        Check(wrong==0,"every pylon store and round count weighs what its holder weighs the vehicle at take-off");
+        VehicleLoadout pods{};pods.body=VehicleBody::fighter;pods.count=1;pods.store[0]=7;pods.rounds[0]=static_cast<std::uint8_t>(RoundCode(20));
+        Check(LoadoutMassKg(pods)==20*32+2*40,"20 Hydra 70 hang on two pods of 19");
+    }
     l=Load(L"AP,AP:40,AP:40,GLM:40,HE:40",VehicleBody::tank,&ok);Check(ok && l.count==4,"the tank is not weighed: its 4 pylons");
     {   // A peer's / a host list's variant over the weight decodes to nothing (never generated, never applied).
         VehicleLoadout over{};over.body=VehicleBody::interceptor;over.count=1;over.store[0]=3;over.rounds[0]=static_cast<std::uint8_t>(RoundCode(40));
         VehicleLoadout got{};
         Check(!WithinPayload(over) && !LoadoutOfVariant(LoadoutVariant(over),VehicleBody::interceptor,&got) && !got.On(),
               "an over-weight variant is no loadout");
-        over.rounds[0]=static_cast<std::uint8_t>(RoundCode(12));   // 5.4 t
+        over.rounds[0]=static_cast<std::uint8_t>(RoundCode(12));   // 6.48 t with its rails
         Check(WithinPayload(over) && LoadoutOfVariant(LoadoutVariant(over),VehicleBody::interceptor,&got) && got.count==1,
               "within the weight it decodes");
     }

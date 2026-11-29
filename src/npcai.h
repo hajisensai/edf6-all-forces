@@ -101,6 +101,12 @@ bool NpcBoardingOn() noexcept;
 // Whether `vehicle` is one a squad gets into at all (a vehicle the plugin knows with a seat a soldier fits, not a fighter):
 // the map's BOARD names, counts and right-clicks only these (mapcmd.cpp Entry::u.boards). Not whether a seat is free.
 bool NpcBoardable(const void* vehicle) noexcept;
+// The auto ride's vehicles for squad `leader` (transport.cpp AutoTick, test site #45 4): `own` its transport (any distance;
+// crewed or driven by a member), and the empty vehicles nobody owns (team 5, NpcDrivable) within kBoardFar a member of it
+// can drive -- never one with anyone in it, a player's or another squad's. Each with seats for all its members on foot
+// (`going`: how many; `room`: the seats OpenSeats offers them). How many written.
+struct NpcCarrier { const void* vehicle=nullptr; int room=0,going=0; bool driven=false; };
+int NpcAutoCarriers(const void* leader,const void* own,NpcCarrier* out,int most) noexcept;
 bool NpcPickupHealthToggle() noexcept;
 bool NpcPickupHealthOn() noexcept;
 int NpcMarchShape() noexcept;

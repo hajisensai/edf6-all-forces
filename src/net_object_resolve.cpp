@@ -1,5 +1,6 @@
 #include "net_object_resolve.h"
 #include "net_counters.h"
+#include "lazy_rows.h"
 #include "coop_extension_api.h"
 #include "memory.h"
 #include "team_walk.h"
@@ -107,12 +108,17 @@ bool StillSeen(const Seen& s,unsigned expected) noexcept {
 // again (present, its own weak reference, still that NetId) before use, and one that fails sends the lookup back to a walk,
 // as does a NetId the walk did not meet (an object made since). Open addressing, a stamp per slot (no clearing per walk);
 // more objects than kMaxNatives leaves the table unused for the frame (each NetId walks, as before). Game thread only.
+// The slots (1 MB) are made at the first walk (crew::LazyRows, mem-4: not in the DLL's image for an offline game); a heap
+// that refuses them leaves the table unused for good (each NetId walks), said once.
 struct NativeSeen { unsigned char id[32];ObjRef ref; };
 constexpr unsigned kNativeSlots=16384,kMaxNatives=kNativeSlots/2;   // at most half full: short probes
-struct Natives {
-    unsigned stamp=0;bool valid=false;unsigned count=0;
+struct NativeSlots {
     unsigned stamps[kNativeSlots]{};
     NativeSeen seen[kNativeSlots];
+};
+struct Natives {
+    unsigned stamp=0;bool valid=false;unsigned count=0;
+    LazyRows<NativeSlots,1> slots;
 };
 Natives natives;
 unsigned NativeSlot(const unsigned char* id) noexcept {
@@ -122,18 +128,21 @@ unsigned NativeSlot(const unsigned char* id) noexcept {
 }
 void BeginNatives() noexcept {
     natives.valid=false;natives.count=0;
-    if(++natives.stamp==0){std::memset(natives.stamps,0,sizeof natives.stamps);natives.stamp=1;}
+    if(!natives.slots.Allocate("NET object table")){natives.count=kMaxNatives+1;return;}   // none: unused, as at an overflow
+    NativeSlots& t=natives.slots[0];
+    if(++natives.stamp==0){std::memset(t.stamps,0,sizeof t.stamps);natives.stamp=1;}
 }
 void RecordNative(const unsigned char* id,const ObjRef& ref) noexcept {
+    if(natives.count>kMaxNatives)return;   // overflowed (or no slots): the table is not used this frame
+    NativeSlots& t=natives.slots[0];
     unsigned slot=NativeSlot(id);
-    for(;natives.stamps[slot]==natives.stamp;slot=(slot+1)&(kNativeSlots-1)) {
-        const NativeSeen& s=natives.seen[slot];
+    for(;t.stamps[slot]==natives.stamp;slot=(slot+1)&(kNativeSlots-1)) {
+        const NativeSeen& s=t.seen[slot];
         if(Same(s.ref,ref) && !std::memcmp(s.id,id,32))return;   // the same object met again in another team
     }
     if(natives.count==kMaxNatives){natives.count=kMaxNatives+1;return;}   // overflow: the table is not used this frame
-    if(natives.count>kMaxNatives)return;
-    natives.stamps[slot]=natives.stamp;
-    std::memcpy(natives.seen[slot].id,id,32);natives.seen[slot].ref=ref;
+    t.stamps[slot]=natives.stamp;
+    std::memcpy(t.seen[slot].id,id,32);t.seen[slot].ref=ref;
     ++natives.count;
 }
 
@@ -197,10 +206,11 @@ bool WalkWorld(Visitor& v,const World& w,ULONGLONG frame) noexcept {
 // `matchTwice`) as the walk would have set them; false when the table cannot answer it (not met, or an entry of it no
 // longer that object or that NetId): the caller walks.
 bool CachedNative(Query& q) noexcept {
-    if(!natives.valid)return false;
+    if(!natives.valid)return false;   // valid: the slots made (BeginNatives)
+    const NativeSlots& t=natives.slots[0];
     bool met=false;
-    for(unsigned slot=NativeSlot(q.id);natives.stamps[slot]==natives.stamp;slot=(slot+1)&(kNativeSlots-1)) {
-        const NativeSeen& s=natives.seen[slot];
+    for(unsigned slot=NativeSlot(q.id);t.stamps[slot]==natives.stamp;slot=(slot+1)&(kNativeSlots-1)) {
+        const NativeSeen& s=t.seen[slot];
         if(std::memcmp(s.id,q.id,32))continue;
         met=true;
         const auto object=static_cast<const unsigned char*>(s.ref.obj);

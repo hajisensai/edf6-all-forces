@@ -778,6 +778,77 @@ class HeliWeaponNameTests(unittest.TestCase):
 
 # ------------------------------------------------------------------------------------------ the walkers and the infantry
 
+class UnarmedAirTests(unittest.TestCase):
+    """The original game's unarmed aircraft stay unarmed (#339): the fighter and the gunship have no gun, the transport
+    helicopter no weapon. Their holders stay (the 506 builds four at least) with empty entries: '' in their weapon
+    tuples, a bare 0.0 in their SGOs' weapon lists and their requests' (the stock Heron request's missile slot)."""
+
+    GUNLESS = ('xm_medium_fighter_aa', 'xm_medium_gunship_aa')
+    TRANSPORT = 'xm_large_helicopter_transport'
+
+    def test_empty_holders_in_the_registries(self) -> None:
+        import vcobjects as vc
+        import xm_heli
+        import xm_units
+        unarmed = {u.key for u in xm_units.UNITS.values() if u.status == 'ported' and xm_units.unarmed_air(u)}
+        self.assertEqual(unarmed, {*self.GUNLESS, self.TRANSPORT})
+        for key in self.GUNLESS:
+            with self.subTest(jet=key):
+                load = vc.XM_LOADS[key]
+                self.assertEqual(load[:2], vc.XM_NO_GUN)
+                self.assertTrue(all(load[2:]), load)
+                self.assertFalse(xm_units.UNITS[key].gun, 'no gun: no gun name')
+                self.assertFalse(any(k == key for _s, k in vc.XM_GUN_FILES.values()))
+                self.assertEqual(vc.JETS[xm_units.jet_request(key)].weapons, load)
+        for key, load in vc.XM_LOADS.items():
+            if key not in self.GUNLESS:
+                self.assertTrue(all(load), (key, load))   # the armed ones keep their guns
+        self.assertEqual(xm_heli.weapon_paths(xm_units.UNITS[self.TRANSPORT]), ('', '', ''))
+        self.assertFalse(xm_units.UNITS[self.TRANSPORT].gun)
+        for u in xm_units.ported('heli'):
+            if u.key != self.TRANSPORT:
+                self.assertTrue(all(xm_heli.weapon_paths(u)), u.key)
+        import gen_stores
+        text = gen_stores.render()
+        self.assertNotIn('L""', text)   # kJetWeapons names no empty holder
+
+    def test_built_lists_carry_bare_zeros(self) -> None:
+        import rootcpk
+        if not (Path(rootcpk.DEFAULT_GAME) / 'Root.cpk').is_file():
+            self.skipTest('EDF6 Root.cpk unavailable')
+        import call_weapons as cw
+        import calls
+        import dsgo
+        import sgo
+        import vcobjects as vc
+        import xm_units
+        game = rootcpk.default()
+        for key in self.GUNLESS:
+            with self.subTest(jet=key):
+                name = xm_units.jet_request(key)
+                _v, m = sgo.read(vc.jet_sgo(game, name))
+                setup = m['mission_setup'][3]
+                self.assertEqual(len(setup), len(m['vehicle_weapon_setting']))
+                self.assertFalse(isinstance(setup[0], list) or isinstance(setup[1], list), setup[:2])
+                self.assertEqual((vc._value(setup[0]), vc._value(setup[1])), (0.0, 0.0))
+                self.assertIn('fuel', setup[vc.FUEL_AT][0])
+                call = next(c for c in calls.CALLS if c.jet == name)
+                template = game.read('WEAPON', cw.template_of(call) + '.SGO')
+                data = cw.vehicle_sgo(template, call, (1.0, 1.0))
+                root = dsgo.parse(data).root
+                weapons = root.get('Ammo_CustomParameter').items[4].items[3].items[3].items
+                self.assertEqual(weapons[:2], [0.0, 0.0])
+                self.assertTrue(isinstance(weapons[2], dsgo.Node) and weapons[2].items[0] == vc.XM_LOADS[key][2])
+                self.assertNotIn('', root.get('resource').items)
+                self.assertEqual(cw.vehicle_needs(call, data)[1:], [f'WEAPON/{vc.XM_LOADS[key][2].split("/")[-1].upper()}'])
+        heli = next(c for c in calls.CALLS if c.heli == self.TRANSPORT)
+        template = game.read('WEAPON', cw.template_of(heli) + '.SGO')
+        root = dsgo.parse(cw.vehicle_sgo(template, heli, (1.0, 1.0))).root
+        weapons = root.get('Ammo_CustomParameter').items[4].items[3].items[3].items
+        self.assertEqual([w for w in weapons if not isinstance(w, dsgo.Node)], [0.0, 0.0, 0.0])
+        self.assertEqual(len(weapons), 4)   # and the Eros's fuel tank
+
+
 class RetargetTests(unittest.TestCase):
     """pylib/xm_rig.py's pieces that need no model folder or game (CI), and the walkers' weapon lists."""
 

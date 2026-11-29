@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include "game_message.h"
 
 namespace crew::edf41c {
 
@@ -57,7 +58,7 @@ extern const std::uint32_t kCarrierSlots[49];
 // ---- object fields (GameObjectBase) ------------------------------------------------------------------------------
 constexpr std::size_t kMatrixAt=0x60,kPosAt=0x90,kSgoAt=0xA0,kFlagsAt=0x18,kDestroyedAt=0x2E8,kDurabilityAt=0x2F8,
                       kMaxDurabilityAt=0x2F4,kBaseDurabilityAt=0x2EC,kTeamAt=0x314,kWeakSelfAt=0x28;
-constexpr std::uint32_t kMsgDamage=0xF0000000u,kMsgAction=0x1000000Du,kMsgParts=0x10000017u,kMsgGenerator=0x20100u;
+constexpr std::uint32_t kMsgAction=0x1000000Du,kMsgParts=0x10000017u,kMsgGenerator=0x20100u;
 
 // ---- SGO --------------------------------------------------------------------------------------------------------
 // A node is 12 bytes {type, a, b}: 0 array (a children at node + b), 1 int and 2 float (value at node + 8), 3 UTF-16 string
@@ -175,7 +176,7 @@ bool SetRagdollLayer(void* ragdoll,int layer) noexcept;
 // record at [ragdoll+0x78], count [+0x88]) is set has it cleared and leaves the physics world (0x6ED480(body, 0)); its one stock
 // caller is 0x38B321. True when a body was enabled (and is not now); false too when the code is not this build's.
 bool DisableRagdoll(void* ragdoll) noexcept;
-// GDI (the data of 0xF0000000): +0x30 hit centre, +0x50 damage, +0x60 u16 flags (0x40 forced).
+// GDI (the data of kMsgDamage 0x10000000, game_message.h): +0x30 hit centre, +0x50 damage, +0x60 u16 flags (0x40 forced).
 constexpr std::size_t kGdiCentre=0x30,kGdiDamage=0x50,kGdiFlags=0x60;
 
 // Sounds: a raw ACB cue by name (the lookup 0x7AEAE0 over every loaded bank, a SePreset filled as FireSe 0x7B3EA0 does) played

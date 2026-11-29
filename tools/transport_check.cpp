@@ -242,10 +242,74 @@ void HoverTrip() {
     w.grounded=true;st=Advance(trip,ViewOf(w,1000),t);
     Check(st.next==Phase::unloading && st.act==Act::unload,"settled: an ordinary landing's unload");
 }
+
+// The auto ride (test site #45 4): ride only when it clearly beats walking; each vehicle to one squad, the greatest gain first.
+void AutoRide() {
+    Check(WalkSpeed(1)>WalkSpeed(0) && WalkSpeed(2)>WalkSpeed(0) && WalkSpeed(4)==WalkSpeed(0),"a Wing Diver and a Fencer are quicker on foot");
+    const float walkFar=WalkEta(1200.0f,4.0f);
+    Option truck{Carrier::ground,60.0f,1150.0f,22.0f,true};
+    const float rideFar=RideEta(truck,1200.0f,4.0f,40.0f);
+    Check(RideBeats(rideFar,walkFar),"1.2 km: a crewed truck 60 m off beats walking",rideFar,walkFar);
+    const float walkNear=WalkEta(200.0f,4.0f),rideNear=RideEta(Option{Carrier::ground,60.0f,180.0f,22.0f,true},200.0f,4.0f,40.0f);
+    Check(!RideBeats(rideNear,walkNear),"200 m: they walk (getting in and out costs more than it saves)",rideNear,walkNear);
+    Option empty=truck;empty.driven=false;empty.toSquad=140.0f;empty.toTarget=1300.0f;
+    const float rideEmpty=RideEta(empty,1200.0f,4.0f,40.0f);
+    Check(rideEmpty>rideFar && RideBeats(rideEmpty,walkFar),"an empty truck behind them: walked to, slower than a crewed one, still worth it",rideEmpty,rideFar);
+    Option unknown=truck;unknown.top=0.0f;
+    Check(RideEta(unknown,1200.0f,4.0f,40.0f)>=kNoRide,"no top speed known: no ride");
+    const float walkDiver=WalkEta(1200.0f,WalkSpeed(1));
+    Option slow=truck;slow.top=8.0f;
+    Check(!RideBeats(RideEta(slow,1200.0f,WalkSpeed(1),40.0f),walkDiver),"a slow vehicle does not beat a Wing Diver squad's own flight");
+    Option heli{Carrier::heli,300.0f,2500.0f,30.0f,true};
+    Option far2=truck;far2.toSquad=300.0f;
+    Check(RideEta(heli,2500.0f,4.0f,60.0f)<RideEta(far2,2500.0f,4.0f,40.0f),"far away the helicopter's straight line beats the truck's road");
+    // Two squads, one truck: it goes to the one that gains more; the other walks.
+    float walk[2]={WalkEta(1500.0f,4.0f),WalkEta(900.0f,4.0f)};
+    float ride[kAutoSquads][kAutoCarriers];
+    for(auto& r:ride)for(float& x:r)x=kNoRide;
+    ride[0][0]=RideEta(Option{Carrier::ground,80.0f,1450.0f,22.0f,true},1500.0f,4.0f,40.0f);
+    ride[1][0]=RideEta(Option{Carrier::ground,30.0f,880.0f,22.0f,true},900.0f,4.0f,40.0f);
+    int out[2];
+    Allocate(walk,ride,2,1,out);
+    Check(out[0]==0 && out[1]==-1,"two squads, one truck: the one that gains most gets it, the other walks",out[0],out[1]);
+    // Two trucks: each its own (no vehicle given twice), the greater gain choosing first.
+    ride[0][1]=ride[0][0]+5.0f;ride[1][1]=ride[1][0]+5.0f;
+    Allocate(walk,ride,2,2,out);
+    Check(out[0]>=0 && out[1]>=0 && out[0]!=out[1],"two trucks: one each",out[0],out[1]);
+    // No room (kNoRide) and a ride that does not pay: everyone walks.
+    for(auto& r:ride)for(float& x:r)x=kNoRide;
+    ride[0][0]=walk[0]*0.9f;
+    Allocate(walk,ride,2,2,out);
+    Check(out[0]==-1 && out[1]==-1,"nothing clearly faster: they all walk");
+}
+
+// The auto ride's pickup limit (PickupBudget): as long as riding still beats walking, from the estimates, not a fixed
+// time; weighed again from where the squad walked to, it is nothing once they are near their point.
+void AutoPickup() {
+    const Option truck{Carrier::ground,60.0f,1150.0f,22.0f,true};
+    const float budget=PickupBudget(truck,1200.0f,4.0f,40.0f);
+    const float ride=RideEta(truck,1200.0f,4.0f,40.0f),walk=WalkEta(1200.0f,4.0f),meet=MeetEta(truck,4.0f);
+    Check(budget>meet,"the pickup may run past its estimate by the margin riding has",budget,meet);
+    Check(std::fabs(ride-meet+budget-walk*kRideGain)<0.01f,"a pickup of the whole budget: riding just stops beating walking",
+          ride-meet+budget,walk*kRideGain);
+    Option far2=truck;far2.toSquad=600.0f;
+    Check(PickupBudget(far2,1200.0f,4.0f,40.0f)!=budget,"the limit follows the estimate (not one fixed time)");
+    Check(PickupBudget(truck,100.0f,4.0f,40.0f)==0.0f,"the squad 100 m from its point: riding no longer pays");
+    Check(PickupBudget(Option{Carrier::ground,60.0f,1150.0f,0.0f,true},1200.0f,4.0f,40.0f)==0.0f,"no top speed: no ride");
+    // The trip's own limit replaces the Tuning's.
+    const Tuning t{};
+    World w;
+    Trip trip{Phase::pickup,Carrier::ground,{0,0,0},0};
+    trip.pickupMs=20000;
+    Check(Advance(trip,ViewOf(w,19000),t).act==Act::comeTo,"within the trip's own pickup limit: it keeps coming");
+    Check(Advance(trip,ViewOf(w,20001),t).act==Act::abort,"past the trip's own pickup limit: abort",double(trip.pickupMs));
+    trip.pickupMs=t.pickupMs*2;
+    Check(Advance(trip,ViewOf(w,t.pickupMs+1),t).act==Act::comeTo,"a longer limit of its own: past the Tuning's it keeps coming");
+}
 }  // namespace
 
 int main() {
-    Decisions();GroundTrip();HeliTrip();Aborts();Paradrop();Descents();HoverTrip();
+    Decisions();GroundTrip();HeliTrip();Aborts();Paradrop();Descents();HoverTrip();AutoRide();AutoPickup();
     std::printf("transport_check: %d cases, %d failures\n",cases,failures);
     return failures ? 1 : 0;
 }

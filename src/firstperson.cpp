@@ -201,6 +201,7 @@ using CamStepFn=void(__fastcall*)(void*,void*);
 using DrawFn=void(__fastcall*)(void*,void*,int,void*);
 CamStepFn nextCamStep=nullptr;
 bool camOk=false,drawOk=false;
+bool shotSendOk=false;   // InstallShotSend: a round is turned only when its send sends the turned rows (heli.h)
 // The module that holds the model draw when another plugin replaced it outright (not a chain onto the stock draw
 // our hook could sit on): EDF6RangerFPS swaps the slot and recolours the same skin palette, so the two first
 // persons cannot both draw. Named in the install line and once when the key is pressed (empty: not the reason).
@@ -2701,7 +2702,7 @@ void FirstPersonShot(const unsigned char* weapon) noexcept {
 
 bool FirstPersonAimShot(unsigned char* weapon,unsigned muzzle,bool replay,FpShotAim* out) noexcept {
     out->rows=nullptr;
-    if(!camOk || !weapon || replay)return false;
+    if(!camOk || !shotSendOk || !weapon || replay)return false;
     State* before=selected;
     bool turned=false;
     __try {
@@ -2844,6 +2845,7 @@ bool InstallFirstPerson() noexcept {
     const bool flashOk=RedirectCall(image+kFlashCall,image+kEffectCreate,reinterpret_cast<void*>(&FlashCreateHook),changed);
     // The kick's rounds (FirstPersonShot): the shot entry's hook, by its own check, whatever the heli profile.
     const bool shotOk=InstallShotEntry();
+    shotSendOk=shotOk && InstallShotSend();
     placeOk=Matches(kUmbraPlace,kUmbraPlaceCode,sizeof(kUmbraPlaceCode));
     const bool lineOk=RedirectCall(image+kAimLineCall,image+kAimLineBuild,reinterpret_cast<void*>(&AimLineHook),changed);
     placeOk=placeOk && renderrecord::Install();
@@ -2854,7 +2856,7 @@ bool InstallFirstPerson() noexcept {
     const bool passOk=placeOk && RedirectCall(image+kPassEndCall,image+kPassEnd,reinterpret_cast<void*>(&PassEndHook),changed);
     toggled=Cfg().firstPersonStart;
     Log("FP installed: camera=%d draw=%d flash=%d aim line=%d culling=%d pass=%d start=%d",camOk,drawOk,flashOk,lineOk,placeOk,passOk,toggled.load());
-    Log("FP skin=%d laser=%d laser ray=%d shot entry=%d",skinOk,laserOk,rayOk,shotOk);
+    Log("FP skin=%d laser=%d laser ray=%d shot entry=%d shot send=%d",skinOk,laserOk,rayOk,shotOk,shotSendOk);
     return drawOk;
 }
 }  // namespace crew
