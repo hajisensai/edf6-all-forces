@@ -1,5 +1,6 @@
 #pragma once
 #include "command_net.h"
+#include "lazy_rows.h"
 #include <array>
 namespace crew::command_net {
 // Version 3 (2026-10-09): the move / attack-move orders (mapcmd::Order, formation slots for every point order) and
@@ -123,7 +124,10 @@ private:
     bool ready_=false,host_=false,hostCapable_=false;
     std::uint64_t epoch_=0,lastHello_=0,pendingAt_=0,lastSend_=0;
     std::uint32_t hostPeer_=0,peers_=0,nextSequence_=0;
-    std::array<Peer,kMaxPeers+1> peer_{};
+    // Per peer index (1..peers_, 0 the host's own requests): made when the session first goes ready (Update), so the
+    // 2.4 MB are on the heap of an online game alone (mem-4); every reader runs after that (ready_). A heap that refuses
+    // them keeps the session not ready (said once).
+    crew::LazyRows<Peer,kMaxPeers+1> peer_;
     Message pending_{};
     CommandNetworkResult result_{};
     bool Send(std::uint32_t,const Message&) noexcept;

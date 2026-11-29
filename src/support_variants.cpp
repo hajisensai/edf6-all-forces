@@ -10,6 +10,7 @@
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "memory.h"
+#include "lazy_rows.h"
 #include <string>
 #include <cwchar>
 #include <cwctype>
@@ -24,9 +25,14 @@ constexpr std::size_t kPreloadMgr=0x20B29A8;
 const unsigned char kPreloadSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
 static_assert(kConfiguredVariantsMost==kSupportConfigUnits*(kSupportLoadoutMost*2+2)+2,
               "ForEachConfiguredVariant's bound: two looks per seat, a crew and a loadout per entry, the mission crews' two");
-variants::MissionSet wanted;     // what this mission's plans can ask for (MissionVariants)
-variants::MissionSet ready;      // ...of those, preloaded here
-variants::HostSet hostList;      // the room's host list this mission came from (empty: none)
+// The name sets (0.9 MB), made at the first mission that preloads (crew::LazyRows, mem-4: not in the DLL's image);
+// before that, or when the heap refuses them (said once), no variant is ready and the hello names none.
+struct Sets {
+    variants::MissionSet wanted;     // what this mission's plans can ask for (MissionVariants)
+    variants::MissionSet ready;      // ...of those, preloaded here
+    variants::HostSet hostList;      // the room's host list this mission came from (empty: none)
+};
+LazyRows<Sets,1> sets;
 unsigned char bloom[kVariantBloomBytes]{};
 wchar_t noted[32][96]{};
 int notedCount=0;
@@ -81,25 +87,27 @@ std::string PendingText() noexcept {
 }  // namespace
 
 void PreloadSupportVariants() noexcept {
-    ready.count=0;wanted.count=0;hostList.count=0;std::memset(bloom,0,sizeof(bloom));notedCount=0;
+    if(sets.Allocated()){Sets& old=sets[0];old.ready.count=0;old.wanted.count=0;old.hostList.count=0;}
+    std::memset(bloom,0,sizeof(bloom));notedCount=0;
     if(!image || !Matches(kPreload,kPreloadSig,sizeof(kPreloadSig))){Log("SUPPORT variants: preload profile mismatch, none loaded");return;}
     void* const mgr=PreloadManager();
-    if(!mgr)return;
-    roomsync::ForEachRoomVariant([](void*,const wchar_t* file) noexcept { hostList.Add(file); },nullptr);
+    if(!mgr || !sets.Allocate("SUPPORT variants"))return;
+    Sets& v=sets[0];
+    roomsync::ForEachRoomVariant([](void*,const wchar_t* file) noexcept { sets[0].hostList.Add(file); },nullptr);
     const std::string pending=PendingText();
-    const variants::MissionParts parts=variants::MissionVariants(&wanted,
+    const variants::MissionParts parts=variants::MissionVariants(&v.wanted,
         [](auto&& put){ForEachConfiguredVariant([](void* c,const wchar_t* f){(*static_cast<decltype(&put)>(c))(f);},&put);},
-        [](auto&& put){for(int i=0;i<hostList.count;++i)put(hostList.name[i]);},
+        [](auto&& put){const variants::HostSet& host=sets[0].hostList;for(int i=0;i<host.count;++i)put(host.name[i]);},
         pending.data(),pending.size());
-    for(int i=0;i<wanted.count;++i)
-        if(PreloadOne(wanted.name[i],mgr))ready.Add(wanted.name[i]);
-    variants::HelloBloom(ready,&hostList,bloom);
+    for(int i=0;i<v.wanted.count;++i)
+        if(PreloadOne(v.wanted.name[i],mgr))v.ready.Add(v.wanted.name[i]);
+    variants::HelloBloom(v.ready,&v.hostList,bloom);
     Log("SUPPORT variants: %d of %d wanted files preloaded (configured %d, the room's set %d, pending %d; %d over a bound)%s",
-        ready.count,wanted.count,parts.configured,parts.host,parts.pending,parts.dropped,
-        hostList.count ? "; the hello names the room set's alone" : "");
+        v.ready.count,v.wanted.count,parts.configured,parts.host,parts.pending,parts.dropped,
+        v.hostList.count ? "; the hello names the room set's alone" : "");
 }
 bool SupportVariantReady(const wchar_t* file) noexcept {
-    return file && ready.Has(file);
+    return file && sets.Allocated() && sets[0].ready.Has(file);
 }
 void SupportVariantHello(std::uint32_t* ext,unsigned char* bloom32) noexcept {
     if(ext)*ext=support_net::kExtVariants;

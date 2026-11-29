@@ -6,6 +6,7 @@
 #pragma once
 #include "enemy_control_action_types.h"
 #include "net_object_ref.h"
+#include "lazy_rows.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -237,6 +238,7 @@ public:
         if(!live_ || !context_.host || !hooks_.ApplyAction)return false;
         for(const auto& l:leases_)if(l.view.id==id && (l.view.phase==Phase::active || l.view.phase==Phase::draining) &&
             (!blocked_ || l.view.phase==Phase::draining) && l.actionCount<kActionWindow) {
+            if(!actionPool_.Allocated())return true;   // none made yet: every one free
             for(const auto& action:actionPool_)if(!action.used)return true;return false;
         }
         return false;
@@ -275,7 +277,10 @@ private:
     };
     struct Cancellation {std::uint64_t request=0,profile=0;NativeId source{},target{};char owner[65]{};};
     std::array<Cancellation,kMaxLeases> cancelled_{};
-    std::array<Action,kMaxActions> actionPool_{}; // shared bounded pool, not a separate large payload pool per native lease
+    // Shared bounded pool, not a separate large payload pool per native lease. Made at the first action queued (1.1 MB on
+    // the heap of a game that has one, mem-4); an index into it (Lease::actions) exists only after that. A heap that
+    // refuses it fails that action (ApplyFailed), the pool said once.
+    crew::LazyRows<Action,kMaxActions> actionPool_;
     Hooks hooks_{};Context context_{};char local_[65]{},hostPuid_[65]{};
     bool live_=false,welcomed_=false,blocked_=false,paced_=false;Result last_=Result::Idle;
     std::uint64_t transportFrameAt_=0,appliedAckAt_=0;std::size_t sendCursor_=0,ackCursor_=0;
@@ -710,6 +715,7 @@ inline bool Protocol::SubmitAction(std::uint64_t id,const void* bytes,std::size_
         End(*l,Result::ApplyFailed,now);return false;
     }
     if(!context_.peerCount){++l->nextAction;return true;}
+    if(!actionPool_.Allocate("ENEMYCTRL action pool")){End(*l,Result::ApplyFailed,now);return false;}
     std::size_t free=0;while(free<kMaxActions && actionPool_[free].used)++free;
     if(free==kMaxActions){End(*l,Result::ApplyFailed,now);return false;}
     auto& action=actionPool_[free];action={};action.used=true;action.sequence=++l->nextAction;action.since=now;action.ack[0]=true;
@@ -1003,6 +1009,7 @@ inline bool Protocol::Receive(std::uint32_t peer,const char* authenticatedPuid,c
         std::memcpy(action.bytes.data()+offset,m.input.data(),m.inputSize);action.size=offset+m.inputSize;++l->actionNext;
         if(l->actionNext==parts) {
             if(l->actionCount>=kActionWindow){Fault(*l,Result::ApplyFailed,now);return true;}
+            if(!actionPool_.Allocate("ENEMYCTRL action pool")){Fault(*l,Result::ApplyFailed,now);return true;}
             std::size_t free=0;while(free<kMaxActions && actionPool_[free].used)++free;if(free==kMaxActions){Fault(*l,Result::ApplyFailed,now);return true;}
             auto& queued=actionPool_[free];queued=action;queued.used=true;queued.since=now;
             l->actions[(l->actionHead+l->actionCount)%kActionWindow]=static_cast<ActionIndex>(free);++l->actionCount;l->nextAction=m.sequence;

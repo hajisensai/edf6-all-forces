@@ -137,7 +137,7 @@ bool Owned(const void* bytes,std::size_t size) noexcept {
     if(!bytes || size<4)return false;auto p=static_cast<const unsigned char*>(bytes);return U32(p)==kMagic;
 }
 void Session::Reset() noexcept {
-    ready_=false;hostCapable_=false;epoch_=0;nextSequence_=0;lastHello_=0;result_={};peer_.fill(Peer{});
+    ready_=false;hostCapable_=false;epoch_=0;nextSequence_=0;lastHello_=0;result_={};for(auto& p:peer_)p=Peer{};
     ways_.fill(WaysEntry{});waysRevision_=0;
     pings_.fill(Ping{});pingHead_=pingCount_=0;pingSequence_=0;lastPing_=0;
 }
@@ -230,7 +230,7 @@ void Session::ResultOf(const Message& m) noexcept {
     for(std::uint32_t i=0;i<m.request.count;++i)result_.units[i]={static_cast<NpcCommandReason>(m.results[i].reason),m.results[i].affected};
 }
 void Session::Update(bool ready,bool host,std::uint64_t epoch,std::uint32_t hostPeer,std::uint32_t peers,std::uint64_t now) noexcept {
-    if(!ready || !epoch || peers>kMaxPeers || (!host && (!hostPeer || hostPeer>peers))) {
+    if(!ready || !epoch || peers>kMaxPeers || (!host && (!hostPeer || hostPeer>peers)) || !peer_.Allocate("COMMAND NET peers")) {
         ready_=false;hostCapable_=false;
         if(result_.state==CommandNetworkState::pending){auto reply=pending_;reply.rpc=Rpc::interrupted;ResultOf(reply);}return;
     }
