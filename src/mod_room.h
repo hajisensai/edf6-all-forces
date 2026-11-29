@@ -145,8 +145,12 @@ namespace crew {
 //      EDF6VC_CALL_ARSENAL_BIRD: one lap round the mark, then away; its follow call retired), so every flown call after
 //      it has another catalog index, as in 33. A build of 37 replays the old ultimate timeline from the same ULTS message,
 //      flings the pulled out past the core on its own machine, and reads the catalog ids after the Arsenal Bird wrong.
+// 39 (2026-11-30): the host's terrain destruction gate (room_pack.cpp): every member's host-settings word carries its
+//      room pack hook state (host_settings_logic.h kStateRoomDig, in f=), and the host digs only while every other
+//      member's word has it and its g= is the host's. A build of 38 never sets the bit (its host would dig alone while a
+//      guest without the hooks digs nothing, its guests would hold every host of 39 closed).
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=38;  // + ultimate without lasers, black hole pull, Arsenal Bird sortie
+constexpr std::int64_t kAllForcesRoomProtocol=39;  // + the host's terrain gate (word f= kStateRoomDig)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

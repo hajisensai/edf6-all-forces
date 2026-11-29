@@ -3125,6 +3125,7 @@ target_link_options(room_pack_runtime_test PRIVATE /OPT:REF)
 add_dependencies(offline_checks room_pack_runtime_test)
 add_test(NAME room_pack_runtime COMMAND room_pack_runtime_test)
 add_test(NAME room_pack_runtime_partial COMMAND room_pack_runtime_test partial)
+add_test(NAME room_pack_runtime_hosting COMMAND room_pack_runtime_test hosting)
 
 add_executable(npc_action_look_test EXCLUDE_FROM_ALL tests/npc_action_look_test.cpp src/ground_navigation.cpp)
 target_include_directories(npc_action_look_test PRIVATE src common third_party/EDFModLoader "${CMAKE_BINARY_DIR}/generated")
