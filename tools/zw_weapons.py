@@ -75,6 +75,11 @@ class Tune:
     stats: dict[int, tuple[str, ...]]   # text line index -> the values of its $0, $1 (a line without $: its number)
     color: tuple[float, ...] = ()       # AmmoColor (empty: the template's)
     mark: int = 0                       # AmmoHitSizeAdjust = the float of bits RUNE_MARK_BASE | mark (0: the template's)
+    # A backpack row's (a support-1 slot's: SLOTS / src/soldier_classes_logic.h kClasses): the stock Weapon_Sub whose
+    # SUB_KEYS it takes. The backpack key's input (0x5A1D70) and its peers' copy (0x59E6FD) cast the slot's weapon to
+    # Weapon_Sub (__RTDynamicCast at 0x12DA7AA, TD 0x20476E8; docs/npc-backpack-re.md 2.1) and do nothing with any other
+    # class: a Weapon_Throw (Weapon_Throw : WeaponBase, not Weapon_Sub) there never fires.
+    sub_from: str = ''
 
 
 @dataclass(frozen=True)
@@ -92,6 +97,13 @@ class Weapon:
 
 
 NONE_TEMPLATE = 'aSupportNone'
+# What a backpack row takes from its Weapon_Sub (Tune.sub_from): the class, its custom_parameter (a dict: the body's
+# animation, whole body or not; a Weapon_Throw's is a list of its charge / swing states) and the toss (a Weapon_Sub has
+# no charge: the stock request's speed and lift for the same marker, docs/edf5-weapons-plan.md 4).
+SUB_KEYS = ('xgs_scene_object_class', 'custom_parameter', 'AmmoSpeed', 'FireVector')
+# The categories of the support-1 slots (the backpack: src/soldier_classes_logic.h kClasses, its slots' support flag):
+# a tuned row of one of them is a Weapon_Sub (Tune.sub_from).
+SUPPORT_CATEGORIES = frozenset({400, 502})
 
 # The Rune Blade's weapons (plan §2): one blue-violet for every trace (the plan's RuneBlade colour (0.6, 0.4, 1), HDR-bright),
 # and the bullet marks the plugin will tell their rounds apart by (src/runeblade_weapons_logic.h kMarkBase: AmmoHitSizeAdjust
@@ -364,7 +376,7 @@ WEAPONS: tuple[Weapon, ...] = (
                                '모델은 임시로 원작의 신호탄을 사용한다.'),
     }, tune=Tune('SmokeCandleBullet01', {
         'AmmoCount': 1.0, 'ReloadTime': 4000.0, 'AmmoDamage': 1000.0,
-    }, {0: ('1000',), 2: ('4000',)}, (0.6, 0.4, 1.0, 0.5), RUNE_MARKS['beacon'])),
+    }, {0: ('1000',), 2: ('4000',)}, (0.6, 0.4, 1.0, 0.5), RUNE_MARKS['beacon'], sub_from='aWeapon338')),
     Weapon('ZW_V4_OBJ279', 400, NONE_TEMPLATE, 'vehicle', {
         'SC': ('279 工程重型坦克',
                '最重的坦克，开局坐在车里入场。\n130 mm 主炮威力极大、装填很慢；装甲极厚，速度很慢。在废墟里找到完好的 279 并登上它也能解锁。战役推进到中期（通关三分之一）解锁。\n\n模型暂用原版布莱克战车代替。'),
@@ -537,8 +549,12 @@ def hold_on_body(root: Node) -> None:
     mc.items[0] = hand
 
 
-def build_sgo(w: Weapon, template: bytes) -> bytes:
-    """Its SGO from its template's stock one (a DSGO)."""
+def build_sgo(w: Weapon, template: bytes, sub: bytes | None = None) -> bytes:
+    """Its SGO from its template's stock one (a DSGO); a backpack row's also from its Weapon_Sub's (sub: Tune.sub_from's
+    stock SGO)."""
+    sub_from = w.tune.sub_from if w.kind == 'tuned' and w.tune is not None else ''
+    if bool(sub_from) != (sub is not None):
+        raise ValueError(f'{w.id}: its Weapon_Sub {sub_from or "(none)"} and the SGO given do not go together')
     if template[:4] != b'DSGO':
         raise ValueError(f'{w.template}: not a DSGO')
     doc = dsgo.parse(template)
@@ -589,6 +605,17 @@ def build_sgo(w: Weapon, template: bytes) -> bytes:
             if root.get('AmmoHitSizeAdjust') != 1.0:   # the mark sits where the stock value is exactly 1.0
                 raise ValueError(f'{w.template}: AmmoHitSizeAdjust {root.get("AmmoHitSizeAdjust")}, want 1.0 to mark it')
             root.set('AmmoHitSizeAdjust', rune_mark(t.mark))
+        if sub is not None:
+            if sub[:4] != b'DSGO':
+                raise ValueError(f'{sub_from}: not a DSGO')
+            src = dsgo.parse(sub).root
+            if src.get('xgs_scene_object_class') != 'Weapon_Sub':
+                raise ValueError(f'{sub_from}: {src.get("xgs_scene_object_class")}, want Weapon_Sub')
+            if src.get('AmmoClass') != t.ammo_class:
+                raise ValueError(f'{sub_from}: AmmoClass {src.get("AmmoClass")}, want {t.ammo_class}')
+            for k in SUB_KEYS:
+                root.get(k)   # KeyError: a key the template does not have
+                root.set(k, copy.deepcopy(src.get(k)))
     else:
         raise ValueError(w.kind)
     hold_on_body(root)
@@ -602,9 +629,16 @@ def rune_mark(n: int) -> float:
     return struct.unpack('<f', struct.pack('<I', RUNE_MARK_BASE | n))[0]
 
 
+def build_one(w: Weapon, stock: Callable[[str], bytes]) -> bytes:
+    """Its SGO; stock(rel) reads the EDF6 file at WEAPON/<NAME>.SGO."""
+    sub_from = w.tune.sub_from if w.kind == 'tuned' and w.tune is not None else ''
+    return build_sgo(w, stock(f'WEAPON/{w.template.upper()}.SGO'),
+                     stock(f'WEAPON/{sub_from.upper()}.SGO') if sub_from else None)
+
+
 def build(stock: Callable[[str], bytes]) -> dict[str, bytes]:
     """{Mods path: SGO} of every weapon; stock(rel) reads the EDF6 file at WEAPON/<NAME>.SGO."""
-    return {sgo_file(w): build_sgo(w, stock(f'WEAPON/{w.template.upper()}.SGO')) for w in WEAPONS}
+    return {sgo_file(w): build_one(w, stock) for w in WEAPONS}
 
 
 # ---------------------------------------------------------------- the rows

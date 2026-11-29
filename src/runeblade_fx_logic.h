@@ -34,6 +34,9 @@ inline constexpr float kShotRange=144.0f;               // R1: AmmoSpeed 12 x Am
 inline constexpr float kShotReach=2.0f;                 // m off the line an enemy counts as hit (R1, R2)
 inline constexpr float kImpactLife=1.0f;                // s R1's rune stays where it hit
 inline constexpr int kMarkFrames=kIaidoDelay;           // M5: frames from the draw to the burst
+// Every ether rune circle's line half width (fraction of its radius, gpufx_shapes.h kRuneLineMost): one fraction at every
+// size, so a 0.5 m muzzle rune reads like the 30 m beacon's (they were 0.02-0.06, the small ones the widest)
+inline constexpr float kRuneLine=0.01f;
 
 inline void Set(float d[3],V3 v) noexcept { d[0]=v.x;d[1]=v.y;d[2]=v.z; }
 inline void Copy(float d[3],const float s[3]) noexcept { d[0]=s[0];d[1]=s[1];d[2]=s[2]; }
@@ -47,7 +50,7 @@ inline sh::RuneDisc Rune(V3 at,V3 normal,float radius,float life) noexcept {
     sh::RuneDisc d;
     Set(d.center,at);Set(d.normal,normal);d.radius=radius;
     Copy(d.color,kEther);Copy(d.core,kEdge);
-    d.intensity=5.0f;d.lineWidth=0.02f;d.spin=1.6f;d.revealTime=0.12f;d.seed=SeedOf(at);
+    d.intensity=5.0f;d.lineWidth=kRuneLine;d.spin=1.6f;d.revealTime=0.12f;d.seed=SeedOf(at);
     d.rotation=sh::Unit(d.seed,3u)*2.0f*sh::kPi;
     d.env={life,0.03f,life*0.5f};
     return d;
@@ -75,7 +78,7 @@ inline sh::RuneDisc HitRune(const Hit& h) noexcept {
     const bool ground=h.effect==Effect::smash || h.effect==Effect::dive;
     V3 at=h.at;if(ground)at.y+=0.15f;
     sh::RuneDisc d=Rune(at,{0.0f,1.0f,0.0f},HitRuneRadius(h),h.effect==Effect::smash ? 0.7f : 0.45f);
-    if(h.effect==Effect::smash){d.revealTime=0.08f;d.lineWidth=0.012f;d.spin=0.8f;}
+    if(h.effect==Effect::smash){d.revealTime=0.08f;d.spin=0.8f;}
     if(h.effect==Effect::burst){d.intensity=7.0f;d.revealTime=0.06f;}
     return d;
 }
@@ -116,7 +119,7 @@ inline sh::RuneDisc ChargeRing(V3 tip,V3 look,int i,int level) noexcept {
     sh::RuneDisc d=Rune(Add(tip,Mul(look,0.35f*static_cast<float>(i))),look,0.35f+0.15f*static_cast<float>(i),
                         static_cast<float>(kLanceFull)/60.0f+2.0f);
     const float speed=2.0f+3.0f*static_cast<float>(level<1 ? 1 : level>3 ? 3 : level);
-    d.spin=(i==1 ? -speed : speed);d.revealTime=0.2f;d.lineWidth=0.03f;d.intensity=4.0f+static_cast<float>(level);
+    d.spin=(i==1 ? -speed : speed);d.revealTime=0.2f;d.intensity=4.0f+static_cast<float>(level);
     d.seed=static_cast<std::uint32_t>(0x52554E45u+static_cast<std::uint32_t>(i));
     return d;
 }
@@ -158,7 +161,7 @@ inline sh::GroundCrack SmashCrack(V3 at,float radius) noexcept {
 // The dial: its lines sweep in over the whole charge (kDialTicks x kStanceTick frames).
 inline sh::RuneDisc StanceDial(V3 feet) noexcept {
     sh::RuneDisc d=Rune(Add(feet,{0.0f,0.1f,0.0f}),{0.0f,1.0f,0.0f},1.8f,60.0f);
-    d.revealTime=static_cast<float>(kDialTicks*kStanceTick)/60.0f;d.spin=0.4f;d.lineWidth=0.015f;
+    d.revealTime=static_cast<float>(kDialTicks*kStanceTick)/60.0f;d.spin=0.4f;
     d.env={60.0f,0.1f,0.25f};
     return d;
 }
@@ -182,7 +185,7 @@ inline sh::Beam CleaveView(V3 eye,V3 look,float yaw) noexcept {
 // A mark's dial on an enemy (it follows it: the runtime moves it each frame) until the burst kMarkFrames later.
 inline sh::RuneDisc MarkDial(V3 at,int order) noexcept {
     sh::RuneDisc d=Rune(at,{0.0f,1.0f,0.0f},1.3f,static_cast<float>(kMarkFrames)/60.0f+1.0f);
-    d.revealTime=0.25f;d.spin=2.5f;d.lineWidth=0.025f;d.intensity=5.0f;
+    d.revealTime=0.25f;d.spin=2.5f;d.intensity=5.0f;
     d.seed=0x4D41524Bu+static_cast<std::uint32_t>(order);
     return d;
 }
@@ -199,7 +202,7 @@ inline float AlongHit(V3 from,V3 dir,float range,V3 p,float reach) noexcept {
 inline V3 Muzzle(V3 pos,V3 look) noexcept { return Add(Add(pos,{0.0f,1.45f,0.0f}),Mul(look,1.1f)); }
 inline sh::RuneDisc MuzzleRune(V3 at,V3 look) noexcept {
     sh::RuneDisc d=Rune(at,look,0.45f,0.3f);
-    d.revealTime=0.05f;d.spin=4.0f;d.lineWidth=0.04f;
+    d.revealTime=0.05f;d.spin=4.0f;
     return d;
 }
 inline sh::Beam ShotBeam(V3 from,V3 to) noexcept {
@@ -211,7 +214,7 @@ inline sh::Beam ShotBeam(V3 from,V3 to) noexcept {
 }
 inline sh::RuneDisc ImpactRune(V3 at,V3 look) noexcept {
     sh::RuneDisc d=Rune(at,Mul(look,-1.0f),0.8f,kImpactLife);
-    d.revealTime=0.08f;d.spin=1.2f;d.lineWidth=0.03f;
+    d.revealTime=0.08f;d.spin=1.2f;
     d.env={kImpactLife,0.02f,0.4f};
     return d;
 }

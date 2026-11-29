@@ -96,6 +96,25 @@ nothing = dsgo.Node([])
 zw.hold_on_body(nothing)
 check(nothing.items == [], 'a row without ModelConstraint (Weapon_Accessory) untouched')
 
+# the backpack (F): a support-1 slot's weapon is fired by the backpack input only, which casts it to Weapon_Sub
+# (0x5A1D70 / 0x59E6FD, docs/npc-backpack-re.md 2.1); a Weapon_Throw there never fires. The support flags here are
+# the C++ class table's (src/soldier_classes_logic.h kClasses), and every tuned row of those categories takes its class
+# from a stock Weapon_Sub (Tune.sub_from)
+classes = (ROOT / 'src' / 'soldier_classes_logic.h').read_text(encoding='utf-8')
+support = {int(c) for c, f in re.findall(r'\{L"ZW_Slot\w+",L"\w+",(\d+),\d+,(\d)\}', classes) if f == '1'}
+check(support == set(zw.SUPPORT_CATEGORIES), f'support-1 categories {support} vs {set(zw.SUPPORT_CATEGORIES)}')
+for w in zw.WEAPONS:
+    if w.kind == 'tuned':
+        check(bool(w.tune.sub_from) == (w.category in zw.SUPPORT_CATEGORIES),
+              f'{w.id}: a backpack row is a Weapon_Sub (sub_from), a hand row is not')
+check(zw.BY_ID['ZW_EtherBeacon01'].tune.sub_from == 'aWeapon338', "R4: the Ranger's own SmokeCandle request")
+try:
+    zw.build_sgo(zw.BY_ID['ZW_EtherBeacon01'], b'DSGO')
+    refused = False
+except ValueError:
+    refused = True
+check(refused, 'R4 without its Weapon_Sub SGO: refused')
+
 # with the game: SGOs and text rows from the stock templates (CI has no game)
 game_root = gamedir.find()
 if game_root is None:
@@ -119,7 +138,7 @@ else:
         mdb_name, bones = body_bones(rel)
         check(set(zw.BODY_HANDS) <= bones, f'BODY_HANDS {zw.BODY_HANDS} on {mdb_name}')
         for w in zw.WEAPONS:
-            sgo = dsgo.parse(zw.build_sgo(w, cw.stock(game_root, f'WEAPON/{w.template.upper()}.SGO'))).root
+            sgo = dsgo.parse(zw.build_one(w, lambda rel: cw.stock(game_root, rel))).root
             try:
                 hand = sgo.get('ModelConstraint').items[0]
             except KeyError:
@@ -131,8 +150,14 @@ else:
     texts = {lang: cw._rows(dsgo.parse(cw.stock(game_root, f'WEAPON/WEAPONTEXT.{lang}.SGO')), lang) for lang in zw.LANGS}
     for rid in RUNE:
         w = zw.BY_ID[rid]
-        sgo = dsgo.parse(zw.build_sgo(w, cw.stock(game_root, f'WEAPON/{w.template.upper()}.SGO'))).root
+        sgo = dsgo.parse(zw.build_one(w, lambda rel: cw.stock(game_root, rel))).root
         check(sgo.get('name.en') == w.text['EN'][0], f'{rid}: its name')
+        want_class = 'Weapon_Sub' if w.category in zw.SUPPORT_CATEGORIES else None
+        if want_class:
+            check(sgo.get('xgs_scene_object_class') == want_class, f'{rid}: a backpack weapon is a Weapon_Sub')
+            check(dsgo.to_py(sgo.get('custom_parameter')).get('animation') == 'vehicle_call',
+                  f"{rid}: the Ranger's request motion (in the class's CAS, the Ranger's)")
+            check(dsgo.to_py(sgo.get('Ammo_CustomParameter'))[3] == 0.0, f'{rid}: the howitzer barrage, not a delivery')
         if w.kind == 'tuned':
             for k, v in w.tune.params.items():
                 got = dsgo.to_py(sgo.get(k))

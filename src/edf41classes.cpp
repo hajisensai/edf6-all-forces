@@ -43,6 +43,10 @@ constexpr std::size_t kCasAt=0x8F0,kCasPlayerAt=0xC80;
 constexpr std::size_t kFactoryByName=0x1195C50;       // the same lookup serves bullet classes
 constexpr std::size_t kParamCtor=0x1001D0,kParamDtor=0x100C90,kWeakAssign=0x6CEBB0,kSpawn=0x1194280;
 constexpr std::size_t kParamSize=0x1E0;
+// ClearListFlags(object, const uint8_t* bits): +0x1A &= ~bits, the change queued for the object manager's list pass
+// (0x1195F20 at 0x11961E8: a newly set +0x1A bit 0 puts the object in list +0x420, whose members get vtable slot 3 every
+// frame, 0x11978D0 at 0x1197950). The counterpart of 0x118A4B0, which sets bits.
+constexpr std::size_t kClearListFlags=0x118A3E0;
 
 struct Print { std::size_t rva; unsigned char bytes[8]; };
 constexpr Print kPrints[]={
@@ -499,6 +503,7 @@ constexpr Print kPrimPrints[]={
     {kDropItems,{0x48,0x8B,0xC4,0x48,0x89,0x58,0x18,0x48}},{kActivate,{0x40,0x53,0x48,0x83,0xEC,0x20,0x80,0xB9}},
     {kParamCtor,{0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x74}},{kParamDtor,{0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x74}},
     {kWeakAssign,{0x48,0x89,0x74,0x24,0x20,0x57,0x48,0x83}},{kSpawn,{0x40,0x53,0x55,0x56,0x57,0x41,0x56,0x48}},
+    {kClearListFlags,{0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83}},
 };
 std::atomic<int> primState{0};   // 0 unchecked, 1 good, 2 refused
 bool Prims() noexcept {
@@ -950,12 +955,27 @@ void BlastBullet(const float* pos,float radius,float damage,Bullet& b,float* m) 
     const float dir[3]={0.0f,-1.0f,0.0f};
     AimMatrix(pos,dir,m);
 }
+// A blast's bullet has no model, and GrenadeBullet01 assumes one: its ctor (0x264F7E) asks for the per-frame model list
+// (+0x1A bits 5, bit 0 = list +0x420), and its slot 3 (0x2648F0) poses the model there with no null check (0x2649A9 ->
+// 0x1100B90 writes [+0x1170 +0xB0]); the model comes from InitParam +0x190 (0x2658D6), which a plugin bullet has none of.
+// A 1-frame bullet usually dies before the manager's list pass, but not always (crash dumps 2026-11-29: C0000005 at
+// 0x1100B90, writing 0xB0, the object a GrenadeBullet01 with +0x1168 / +0x1170 = 0). Its damage and explosion are its
+// slot 5 (0x264AB0) and the bullet core, not slot 3: the bullet leaves the model list before the pass sees it.
+bool LeaveModelList(void* bullet) noexcept {
+    if(!bullet)return true;   // spawned and deleted at once
+    if(!Rd(static_cast<char*>(bullet)+0x1A,1,"blast bullet list flags"))return false;
+    const std::uint8_t modelList=1;
+    reinterpret_cast<void(__fastcall*)(void*,const std::uint8_t*)>(image+kClearListFlags)(bullet,&modelList);
+    return true;
+}
 }  // namespace
 bool Blast(void* owner,const float* pos,float radius,float damage) noexcept {
+    if(!Prims())return false;
     Bullet b;
     float m[16];
     BlastBullet(pos,radius,damage,b,m);
-    return Fire(owner,m,b);
+    void* made=nullptr;
+    return FireMade(owner,m,b,&made) && LeaveModelList(made);
 }
 
 // ---- the quiet blast (docs/newclass-re/runeblade-fx-re.md 4): Blast without its stock explosion --------------------------
@@ -1002,12 +1022,12 @@ bool InstallQuietBlasts() noexcept {
 }
 
 bool QuietBlast(void* owner,const float* pos,float radius,float damage) noexcept {
-    if(!quietIn.load())return false;
+    if(!quietIn.load() || !Prims())return false;
     Bullet b;
     float m[16];
     BlastBullet(pos,radius,damage,b,m);
     void* made=nullptr;
-    if(!FireMade(owner,m,b,&made))return false;
+    if(!FireMade(owner,m,b,&made) || !LeaveModelList(made))return false;
     if(made) {
         const int i=static_cast<int>(quietNext.fetch_add(1)%kQuietSlots);
         quietSince[i].store(GetTickCount64(),std::memory_order_relaxed);
