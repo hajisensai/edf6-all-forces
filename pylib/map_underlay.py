@@ -28,7 +28,12 @@ The field of a terrain piece (mapb def type 3, .fmep, record +0x44 far-only flag
     the field's floor (DIG under its lowest sample): nothing is put over open air.
   * The floor and the ceiling (RAISE over the highest sample) bound the samples at run time too (the u16 storage and
     the bounding volume's tree cover that range): terrain deformation may move a sample anywhere within them.
-A map without terrain pieces (an underground map) gets nothing.
+A city map has no FMB ground: its ground is mdx terrain defs (type 3, not far-only; `MapLookup.blocks`) with mesh collision
+in the MAD. Those of XZ area >= AREA_MIN (the one big field block of a city, the 50 x 50 m tiles of IG_HAIKYO603) get a
+field the same way, sampled from the MAD's collision meshes, but CITY_CLEAR under the lowest collision: the buildings'
+bodies are placed by something other than the mapb, so their basements are not seen here. A map with neither (an
+underground map) gets nothing. Maps of an older Havok format (EDF5's 2015, EDF4.1's 2014 hkp) are not read here at all
+(tools/make_map_underlay.py says so).
 
 Writing: one body per terrain model named `<model>.<node of the model's ground body>_edf6underlay0` (the map loader
 splits body names at '.', the model part picks the placed object: docs/map-format.md), with the model's ground body
@@ -59,6 +64,9 @@ import hktag
 CLEAR = 0.05             # m the field lies under the lowest collision of its quad
 DIG = 20.0               # m under the lowest sample the field's floor lies (room for craters at run time)
 RAISE = 2.0              # m over the highest sample its ceiling lies
+CITY_CLEAR = 3.0        # m the field lies under the lowest collision of a city map (a map without FMB ground): its buildings'
+                         # bodies are placed by something other than the mapb, so a basement under the ground block is unseen
+AREA_MIN = 2000.0       # m^2 of XZ extent a city map's ground block needs to get a field of its own (a 50 x 50 m tile does)
 SPACING_MIN = 1.0        # m between samples, at least
 SPACING_MAX = 2.5        # m between samples the plan allows (a map needing more is reported)
 MEMORY_LIMIT = 5 << 20   # run-time bytes the underlay of one map may take
@@ -82,12 +90,14 @@ class MapLookup:
     placements; model = the def name without its extension, lower case, as the MAD's body names begin)."""
     terrain: list[str]
     placements: dict[str, list[Placement]]
+    blocks: list[str] = field(default_factory=list)    # a map without FMB ground: its other terrain defs (type 3)
 
     @classmethod
     def from_mac(cls, mac: bytes) -> 'MapLookup':
         """From the map's MAC (map.mapb)."""
         mb = bigmap.MapB(bigmap.Marc.parse(mac).get('map.mapb'))
         terrain: list[str] = []
+        blocks: list[str] = []
         placements: dict[str, list[Placement]] = {}
         for i in range(mb.rec_n):
             k = mb.def_index(i)
@@ -96,10 +106,11 @@ class MapLookup:
             placements.setdefault(stem, []).append((struct.unpack_from('<3f', mb.raw, at + 4),
                                                     struct.unpack_from('<3f', mb.raw, at + 0x10)))
             # FMB ground: a terrain def (type 3; its .mdx entries are far meshes) loaded as .fmep
-            if (mb.def_type(k) == 3 and ext == 'fmep' and not struct.unpack_from('<i', mb.raw, at + FAR_ONLY)[0]
-                    and stem not in terrain):
-                terrain.append(stem)
-        return cls(terrain, placements)
+            if mb.def_type(k) == 3 and not struct.unpack_from('<i', mb.raw, at + FAR_ONLY)[0]:
+                group = terrain if ext == 'fmep' else blocks
+                if stem not in group:
+                    group.append(stem)
+        return cls(terrain, placements, [b for b in blocks if b not in terrain])
 
 
 # ------------------------------------------------------------------------------------------------ geometry
@@ -348,12 +359,12 @@ def _field_max(h: np.ndarray, qi: np.ndarray, qj: np.ndarray, u: np.ndarray, v: 
     return np.maximum(fa, fb)
 
 
-def solve(tri: np.ndarray, g: Grid) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def solve(tri: np.ndarray, g: Grid, clear: float = CLEAR) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(samples h (nx + 1, nz + 1), quads with collision (nx, nz), the lowest triangle over every sample) of the
-    field under `tri` (in the grid's space): every sample at the lowest triangle over it, CLEAR lower (where none is:
-    CLEAR under the lowest point of its quads); then the four corners of every quad lowered by the most the field
+    field under `tri` (in the grid's space): every sample at the lowest triangle over it, `clear` lower (where none is:
+    `clear` under the lowest point of its quads); then the four corners of every quad lowered by the most the field
     (either fold) exceeds a triangle minus CLEAR at a point of `_points` in it: the field ends up under every triangle
-    by at least CLEAR. Samples of quads without collision are left at +inf."""
+    by at least `clear`. Samples of quads without collision are left at +inf."""
     surf = np.full((g.nx + 1, g.nz + 1), np.inf)
     _surface(tri, g, surf)
     qmin = np.full((g.nx, g.nz), np.inf)
@@ -370,11 +381,11 @@ def solve(tri: np.ndarray, g: Grid) -> tuple[np.ndarray, np.ndarray, np.ndarray]
         for dj in (0, 1):
             sl = (slice(di, di + g.nx), slice(dj, dj + g.nz))
             near[sl] = np.minimum(near[sl], q)
-    h = np.where(np.isfinite(surf), surf, near) - CLEAR
+    h = np.where(np.isfinite(surf), surf, near) - clear
     lower = np.zeros((g.nx, g.nz))
     for x, z, y in _points(tri, g):
         for sel, qi, qj, u, v in _quads(x, z, g):
-            over = _field_max(h, qi, qj, u, v) - (y[sel] - CLEAR)
+            over = _field_max(h, qi, qj, u, v) - (y[sel] - clear)
             pos = over > 0
             np.maximum.at(lower, (qi[pos], qj[pos]), over[pos])
     drop = np.zeros_like(h)
@@ -506,7 +517,8 @@ def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Re
     if any(TAG in name for name, *_ in shapes.bodies):
         rep.already = True
         return mad, rep
-    if not lookup.terrain:
+    city = not lookup.terrain
+    if city and not lookup.blocks:
         return mad, rep
     model_of = [name.split('.', 1)[0].lower() for name, *_ in shapes.bodies]
     bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
@@ -514,14 +526,17 @@ def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Re
 
     # the pieces: own meshes (the ground) and own bodies
     plan = []
-    for model in lookup.terrain:
+    for model in lookup.blocks if city else lookup.terrain:
         own = [k for k, mo in enumerate(model_of) if mo == model and len(bodies[k][0])]
         ground = [k for k in own if bodies[k][1]]
         if not ground:
-            rep.pieces.append(PieceReport(model, note='no ground mesh in the MAD (the piece does not collide)'))
+            if not city:
+                rep.pieces.append(PieceReport(model, note='no ground mesh in the MAD (the piece does not collide)'))
             continue
         pts = np.concatenate([bodies[k][0].reshape(-1, 3) for k in ground])
         lo, hi = pts.min(0), pts.max(0)
+        if city and (hi[0] - lo[0]) * (hi[2] - lo[2]) < AREA_MIN:
+            continue                                # a small block of a city map: the big ground pieces around it hold it
         plan.append((model, own, ground[0], lo, hi, sum(len(bodies[k][0]) for k in ground)))
     if not plan:
         return mad, rep
@@ -565,7 +580,7 @@ def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Re
         tri = np.concatenate(parts) if parts else np.zeros((0, 3, 3))
         parts.clear()
         pr.triangles = len(tri)
-        h, touched, surf = solve(tri, g)
+        h, touched, surf = solve(tri, g, CITY_CLEAR if city else CLEAR)
         if not touched.any():
             pr.note = 'no collision over its grid'
             continue

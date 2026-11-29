@@ -173,6 +173,18 @@ class Portable(unittest.TestCase):
         self.assertEqual(mu.verify(mad)[0], [])
         self.assertTrue(mmu.havok2020(mad))
 
+    def test_city_clear(self) -> None:
+        """A city map's field lies CITY_CLEAR under the lowest collision (the basements of buildings placed outside the
+        mapb are unseen), still never over a triangle."""
+        tri = grid(8, 2.0, lambda x, z: 0.3 * np.sin(x / 2))
+        pts = tri.reshape(-1, 3)
+        g = mu.Grid.over(pts.min(0), pts.max(0), 2.0)
+        h, touched, surf = mu.solve(tri, g, mu.CITY_CLEAR)
+        self.assertTrue(touched.all())
+        self.assertEqual(mu.above(tri, g, h + mu.CITY_CLEAR - 1e-4), 0)
+        self.assertLessEqual(float((surf - h).min()), 0.3 * 2 + mu.CITY_CLEAR)
+        self.assertGreaterEqual(float((surf - h).min()), mu.CITY_CLEAR - 1e-9)
+
     def test_ini_switch(self) -> None:
         self.assertTrue(mmu.wanted(''))
         self.assertTrue(mmu.wanted('[VehicleCrew]\nOther=0\n'))
@@ -233,6 +245,23 @@ class Stock(unittest.TestCase):
         again, rep2 = mu.build(out, lookup)
         self.assertTrue(rep2.already)
         self.assertEqual(again, out, 'idempotent')
+        self.assertEqual(mu.strip(out), mad, 'strip is the inverse')
+
+    def test_city_map(self) -> None:
+        """A map whose ground is an mdx block (type 3, not the FMB's fmep): NW_EUROPE01's one field gets a body."""
+        maps = mmu.Maps(GAME)
+        name = 'NW_EUROPE01'
+        mad = maps.read_stock(f'{name}.MAD')
+        lookup = mu.MapLookup.from_mac(maps.read_stock(f'{name}.MAC'))
+        self.assertEqual(lookup.terrain, [])
+        self.assertIn('eu1_nw_field01', lookup.blocks)
+        out, rep = mu.build(mad, lookup, stats=True)
+        self.assertEqual([p.model for p in rep.pieces if p.samples], ['eu1_nw_field01'])
+        self.assertEqual(sum(p.above for p in rep.pieces), 0)
+        self.assertGreaterEqual(float(rep.pieces[0].gaps.min()), mu.CITY_CLEAR - 1e-3)
+        problems, stats = mu.verify(out)
+        self.assertEqual(problems, [])
+        self.assertEqual(stats['underlay_bodies'], 1)
         self.assertEqual(mu.strip(out), mad, 'strip is the inverse')
 
     def test_height_field_round_trip(self) -> None:
