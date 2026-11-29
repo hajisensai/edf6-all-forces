@@ -230,8 +230,13 @@ target_link_libraries(EDF6VehicleCrew PRIVATE xaudio2 sapi ole32)
 target_compile_options(EDF6VehicleCrew PRIVATE /W4 /WX /utf-8 /permissive-)
 # /MAP: build/EDF6VehicleCrew.map, outside Mods/Plugins (never shipped): plugin_image_size_guard reads it to name the
 # biggest objects in .data.
+# /INCREMENTAL:NO /OPT:REF /OPT:NOICF (PR #379): RelWithDebInfo links /INCREMENTAL, whose jump thunks and padding
+# made the DLL 21.3 MB; a full link drops unreferenced code and data: 15.4 MB, .text 8.4 -> 5.0 MB, .data 21.2 ->
+# 17.7 MB virtual. Identical-code folding stays off: it saved 1.7% more, and the code compares function addresses
+# for identity (hook slots, crash_dump's filter chain), which folding makes unsound; it also names the wrong
+# function in crash stacks. crash_dump's TLS callback is kept by its /INCLUDE.
 target_link_options(EDF6VehicleCrew PRIVATE /DYNAMICBASE /NXCOMPAT /PDBALTPATH:EDF6VehicleCrew.pdb
-    "/MAP:${CMAKE_BINARY_DIR}/EDF6VehicleCrew.map")
+    "/MAP:${CMAKE_BINARY_DIR}/EDF6VehicleCrew.map" /INCREMENTAL:NO /OPT:REF /OPT:NOICF)
 # Build output, never tracked: build/Mods/Plugins holds both plugins and their ini files, laid out as they go
 # into the game (tools/installer.py and tools/build_release.py take them from there).
 set_target_properties(EDF6VehicleCrew PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Mods/Plugins")

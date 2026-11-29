@@ -1043,11 +1043,14 @@ void RunCommand(const char* text) noexcept {
 
 void PollCommand() noexcept {
     char text[1024]{};
-    const HANDLE f=CreateFileW(cmdPath,GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,0,nullptr);
+    // Deleted when closed (FILE_FLAG_DELETE_ON_CLOSE): the file deleted is the one read. A command the driver renames
+    // over it meanwhile (drive.replace_open, POSIX semantics) is another file and stays for the next poll; deleting by
+    // name after the read deleted that one unread.
+    const HANDLE f=CreateFileW(cmdPath,GENERIC_READ|DELETE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,
+                               OPEN_EXISTING,FILE_FLAG_DELETE_ON_CLOSE,nullptr);
     if(f==INVALID_HANDLE_VALUE)return;
     DWORD got=0;ReadFile(f,text,sizeof(text)-1,&got,nullptr);CloseHandle(f);
     if(!got)return;
-    DeleteFileW(cmdPath);
     // One command per line (the driver may hand several before the launch: the mission, then a probe).
     char* next=nullptr;
     for(char* line=strtok_s(text,"\r\n",&next);line;line=strtok_s(nullptr,"\r\n",&next))RunCommand(line);
