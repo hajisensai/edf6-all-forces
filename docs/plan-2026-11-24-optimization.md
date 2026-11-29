@@ -132,7 +132,8 @@ stress:100 插件栈里排前面的还有 ShotOk / ShotClearOf / Grid::Capsule�
   5. 实机验收按 §7-6。阶段 3 验收过后，才考虑让 `FrameRateCap` 脱离开发开关。
 - 阶段 3 进展（分支 `claude/fps-stage3-dev`，基于 PR2）：fps-5～9 与翻转模型 + 可等待对象完成，只在 `FrameRateDev=1` 下生效。
   上面 5 条核查：4（音量平滑）、5（`[rdi+9]` 帧）已修，守卫改读主循环最终 n（`0x11A2FD8`），共 8 个守卫；1（相机 vslot_3）、
-  3（`Application+0x60`）未查；2（UI）里按调用次数自增的几个界面字段列为人测项（`unlimited-fps-re.md` §4.2、§7-3）。
+  3（`Application+0x60`）2026-11-30 已查：相机槽 3 不累加，但其 `+0xB00` 快照早于投影插值，HUD 标记有抖动缺口（`unlimited-fps-re.md` §4.3.1）；
+  `+0x60` 在 EDF.dll 内无读者（§2.2）；R1 有条件成立（§4.3.2）；2（UI）里按调用次数自增的几个界面字段列为人测项（`unlimited-fps-re.md` §4.2、§7-3）。
   实机冒烟（M001，`FrameRateCap=144`，160 Hz 显示器，一次启动进出任务 3 次）：tick 稳定段 59.9–60/s、出帧 125–138 fps，
   投影与玩家根变换每 5 s blended 100–390 次、as stepped 0，无转储，画面正常。本机游戏开着 8× MSAA，交换链按设计保留 blt，
   **翻转模型与可等待对象没测到**，留给维护者关 MSAA 测（§7-6a）。
