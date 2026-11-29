@@ -12,12 +12,15 @@ is the generator's last step, so what is written has the target only:
   * every TEXTURE / HD-TEXTURE pair of the same content once, under the first source's name (a name another source
     uses for other content gets the source's stem in front); a model whose texture is renamed has its filename
     rewritten;
-  * every MODEL member of every source (their names must not collide);
+  * every MODEL member of every source (their names must not collide: a source built on a host model whose name the
+    other sources' carry too, OWN_MODELS, has its models renamed to its own stem first, and every SGO that draws from
+    it names them so);
   * members in folder-table order, TEXTURE -> MODEL -> HD-TEXTURE (mdb.insert_member: the load-order contract);
   * every SGO in the output that drew from a source draws from the target (its model and LOD table as they were).
 
 Only sources one generator builds together are merged (one ledger owner, pylib/ledger.py, one build cache group): the
-jets' four (tools/make_jets.py) and the C-130's two (tools/make_c130.py). Another writer of an SGO on one of these
+jets' four (tools/make_jets.py), the C-130's two (tools/make_c130.py) and the Dreadnought's three secondary-turret
+emplacements (tools/make_emp.py). Another writer of an SGO on one of these
 models (testrange/gen.py) asks `installed` which archive is there and `redirect`s its SGO to it.
 
   python pylib/texshare.py [Mods/OBJECT dir] [A,B,...]...   duplicate texture bytes across the given archives
@@ -44,8 +47,18 @@ SHARED: dict[str, tuple[str, ...]] = {
                              'EDF6VC_HELI_TRANSPORT.MRAB'),
     # tools/make_c130.py: the AC-130 and the paratroop plane, one airframe's textures twice
     'EDF6VC_C130.MRAB': ('EDF6VC_C130_GUNSHIP.MRAB', 'EDF6VC_C130_TRANSPORT.MRAB'),
+    # tools/make_emp.py: the Dreadnought's secondary turrets on their bases (pylib/emplacement_model.py), each plated
+    # with the Dreadnought hull's four 4K maps (VH_DreadH_ID01_Inst, 33.7 MB) and its own gun's. Measured on the
+    # 2026-11 install, members uncompressed: 19.1 + 19.3 + 19.5 = 57.7 MB apart, 24.1 MB merged. Each is its own call
+    # (src/calls.inc), preloaded by the mission's set (src/preload_set_logic.h): one of them alone loads 4.8 MB more
+    # than before, two 14.5 MB less, all three 33.6 MB less.
+    'EDF6VC_EMP.MRAB': ('EDF6VC_EMP_MID.MRAB', 'EDF6VC_EMP_SHORT.MRAB', 'EDF6VC_EMP_LONG.MRAB'),
 }
 SHARED_IN: dict[str, str] = {src: target for target, srcs in SHARED.items() for src in srcs}
+# A source whose models are named after the host model it was built on (and so are the other sources'): source ->
+# that host stem. Its MODEL members `<host>*.mdb` (the model, its LODs: model_lod.lod_name) are `<source stem>*.mdb`
+# in the target. The emplacements are each built on the stock V603 (pylib/tracked_combat_model.py HOST_MDB).
+OWN_MODELS: dict[str, str] = {src: 'v603_flak' for src in SHARED['EDF6VC_EMP.MRAB']}
 
 
 class TexShareError(ValueError):
@@ -73,6 +86,24 @@ def _textures(rab: Rab) -> dict[str, list[RabFile]]:
         if f.folder in (TEXTURE, HD):
             out[tex_key(f.name).lower()].append(f)
     return out
+
+
+def model_name(src: str, name: str) -> str:
+    """A MODEL member `name` of source archive `src` as the target holds it (OWN_MODELS), else as it was."""
+    host = OWN_MODELS.get(src.upper())
+    if host is None or not name.lower().startswith(host):
+        return name
+    return src.rsplit('.', 1)[0].lower() + name[len(host):]
+
+
+def own_models(src: str, data: bytes) -> bytes:
+    """Source archive `src`'s bytes with its MODEL members named model_name (unchanged bytes when none is)."""
+    rab = rab_read(data)
+    renamed = [RabFile(model_name(src, f.name), f.folder, f.flag, f.stored, f.unk) if f.folder == MODEL else f
+               for f in rab.files]
+    if all(a.name == b.name for a, b in zip(rab.files, renamed)):
+        return data
+    return rab_write(Rab(rab.version, rab.folders, renamed))
 
 
 def _content(members: list[RabFile]) -> tuple:
@@ -142,8 +173,9 @@ def _object_path(file: str) -> str:
 
 
 def redirect(data: bytes, moved: dict[str, str]) -> bytes:
-    """An SGO's bytes with its animation_model archive (one of `moved`'s keys: file names under OBJECT) its target's;
-    anything else (its model, its LOD table) as it was. Unchanged bytes when it draws from none of them."""
+    """An SGO's bytes with its animation_model archive (one of `moved`'s keys: file names under OBJECT) its target's,
+    its model and LOD table rows as that target names them (model_name); anything else as it was. Unchanged bytes when
+    it draws from none of them."""
     import model_lod
     if data[:4] not in (b'DSGO', b'SGO\0'):
         return data
@@ -154,7 +186,10 @@ def redirect(data: bytes, moved: dict[str, str]) -> bytes:
     file = ref[0].split('/')[-1].upper()
     if file not in moved:
         return data
-    return doc.with_archive(_object_path(moved[file]))
+    out = doc.with_archive(_object_path(moved[file]))
+    if file not in OWN_MODELS:
+        return out
+    return doc.with_models(lambda name: model_name(file, name))
 
 
 def apply(files: dict[str, bytes], target: str) -> dict[str, bytes]:
@@ -166,7 +201,7 @@ def apply(files: dict[str, bytes], target: str) -> dict[str, bytes]:
     _req(not missing, f'{target}: sources not built: {missing}')
     _req(f'OBJECT/{target}' not in files, f'{target} already in the output')
     out = {rel: data for rel, data in files.items() if rel not in rels.values()}
-    out[f'OBJECT/{target}'] = merge([(s, files[rels[s]]) for s in srcs])
+    out[f'OBJECT/{target}'] = merge([(s, own_models(s, files[rels[s]])) for s in srcs])
     moved = {s: target for s in srcs}
     for rel, data in out.items():
         if rel.upper().startswith('OBJECT/') and rel.upper().endswith('.SGO'):

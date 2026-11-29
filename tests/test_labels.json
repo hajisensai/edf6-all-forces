@@ -2369,6 +2369,7 @@
   },
   "enemy_control_action_protocol": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2877,6 +2878,7 @@
   },
   "enemy_control_pose_protocol": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2905,6 +2907,7 @@
   },
   "enemy_control_protocol": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2913,6 +2916,7 @@
   },
   "enemy_control_provider_trace_rtt250_bg0": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2921,6 +2925,7 @@
   },
   "enemy_control_provider_trace_rtt250_bg32": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2929,6 +2934,7 @@
   },
   "enemy_control_provider_trace_rtt250_bg64": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2937,6 +2943,7 @@
   },
   "enemy_control_provider_trace_rtt600_bg0": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2945,6 +2952,7 @@
   },
   "enemy_control_provider_trace_rtt600_bg32": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"
@@ -2953,6 +2961,7 @@
   },
   "enemy_control_provider_trace_rtt600_bg64": {
    "labels": [
+    "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net"

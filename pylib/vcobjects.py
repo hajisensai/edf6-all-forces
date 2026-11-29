@@ -1341,14 +1341,15 @@ GROUND_VEHICLES: dict[str, GroundVehicle] = {
                                 ('app:/weapon/edf6vc_quadvulcan_l.sgo', 'app:/weapon/edf6vc_quadvulcan_r.sgo',
                                  'app:/weapon/edf6vc_qvulcan_ap_1000.sgo', 'app:/weapon/edf6vc_qvulcan_ap_r_1000.sgo'),
                                 1100.0, 'make_quadvulcan', slots=('left', 'right', 'left', 'right')),
-    # The fixed emplacements (tools/make_emp_*.py, pylib/emplacement_model.py; the user, 2026-10-24: 「再做一类在地图上
+    # The fixed emplacements (tools/make_<kind>.py, the Dreadnought's three tools/make_emp.py; pylib/emplacement_model.py; the user, 2026-10-24: 「再做一类在地图上
     # 固定的炮台。这个炮台使用无畏舰上面那几个」): the Dreadnought's secondary turrets, each on a base, the Kepler's class
     # (its turret and guns laid natively) that the plugin never lets drive (src/emplacement.cpp). Requested like the
     # Kepler; each twin gun's barrels fire in turn.
     **{kind: GroundVehicle(f'EDF6VC_{kind.upper()}', 'V603_FLAK', 'AWEAPON346',
                            ('AWEAPON346', 'AWEAPON349', 'AWEAPON352', 'AWEAPON359', 'AWEAPON361'),
                            (f'app:/weapon/edf6vc_{kind}_l.sgo', f'app:/weapon/edf6vc_{kind}_r.sgo'), durability,
-                           f'make_{kind}', slots=('left', 'right'), alternate=True)
+                           'make_emp' if kind.startswith('emp_') else f'make_{kind}', slots=('left', 'right'),
+                           alternate=True)
        for kind, durability in (('emp_mid', 3000.0), ('emp_short', 3600.0), ('emp_long', 3300.0),
                                 ('ciws_phalanx', 1800.0), ('flak88', 1500.0), ('laser', 1600.0),
                                 ('railgun', 2400.0))},

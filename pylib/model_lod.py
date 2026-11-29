@@ -399,6 +399,23 @@ class _Sgo:
         self.entry[0] = path
         return self.writer(self.version, self.members)
 
+    def with_models(self, rename) -> bytes:  # noqa: ANN001 - Callable[[str], str]
+        """The SGO with its model and every LOD table row's model `rename`d (pylib/texshare.py OWN_MODELS: a source's
+        models given names of their own in a merged archive), the archive and the distances as they were."""
+        _req(self.items is not None and len(self.items) >= 2, 'no animation_model[0]')
+        if self.dsgo:
+            self.entry.items[1] = rename(self.entry.items[1])
+            if len(self.entry.items) >= 3:
+                for row in self.entry.items[2].items:
+                    row.items[0] = rename(row.items[0])
+            return dsgo.compact(self.doc)
+        _req(self.writer is not None, 'an SGO neither SGO writer reproduces')
+        self.entry[1] = rename(self.entry[1])
+        if len(self.entry) >= 3:
+            for row in self.entry[2]:
+                row[0] = rename(row[0])
+        return self.writer(self.version, self.members)
+
     def with_table(self, table: list[tuple[str, float]]) -> bytes:
         arc, model = self.model()  # type: ignore[misc]
         if self.dsgo:

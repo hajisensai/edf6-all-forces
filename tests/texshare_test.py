@@ -176,8 +176,64 @@ def ledger_moves(files: dict[str, bytes]) -> None:
         expect(not os.path.isfile(os.path.join(root, 'Mods', ledger.MANIFEST)), 'and an empty ledger')
 
 
+def own_named() -> None:
+    """OWN_MODELS: sources whose models share one name (the Dreadnought's three emplacements, each v603_flak.mdb as the
+    tracked builder writes it) merge with each model named after its source, every SGO following."""
+    srcs = texshare.SHARED['EDF6VC_EMP.MRAB']
+    expect(srcs == ('EDF6VC_EMP_MID.MRAB', 'EDF6VC_EMP_SHORT.MRAB', 'EDF6VC_EMP_LONG.MRAB')
+           and all(texshare.SHARED_IN[s] == 'EDF6VC_EMP.MRAB' and texshare.OWN_MODELS[s] == 'v603_flak' for s in srcs),
+           'the three emplacement archives one target, their models renamed')
+    expect(texshare.model_name('EDF6VC_EMP_SHORT.MRAB', 'v603_flak_lod1.mdb') == 'edf6vc_emp_short_lod1.mdb'
+           and texshare.model_name('EDF6VC_EMP_SHORT.MRAB', 'other.mdb') == 'other.mdb'
+           and texshare.model_name('EDF6VC_A.MRAB', 'v603_flak.mdb') == 'v603_flak.mdb', 'model_name')
+    hull = {'hull.dds': b'HULL'}
+    files = {}
+    for k, s in enumerate(srcs):
+        files[f'OBJECT/{s}'] = archive({**hull, f'gun{k}.dds': b'GUN%d' % k},
+                                        {'v603_flak.mdb': model('hull.dds', f'gun{k}.dds'), 'v603_flak_lod1.mdb': model('hull.dds')})
+        files[f'OBJECT/{s.replace(".MRAB", ".SGO")}'] = vehicle(s, 'v603_flak.mdb', ['v603_flak.mdb', 'v603_flak_lod1.mdb'])
+    raises(lambda: texshare.merge([(s, files[f'OBJECT/{s}']) for s in srcs]), 'unrenamed, one model name in three sources refused')
+    expect(texshare.own_models('EDF6VC_A.MRAB', A) == A, 'own_models: an archive not in OWN_MODELS unchanged')
+    out = texshare.apply(dict(files), 'EDF6VC_EMP.MRAB')
+    m = rab_read(out['OBJECT/EDF6VC_EMP.MRAB'])
+    got = [f.name for f in m.files if f.folder == texshare.MODEL]
+    expect(got == ['edf6vc_emp_mid.mdb', 'edf6vc_emp_mid_lod1.mdb', 'edf6vc_emp_short.mdb', 'edf6vc_emp_short_lod1.mdb',
+                   'edf6vc_emp_long.mdb', 'edf6vc_emp_long_lod1.mdb'], f'each model named after its source: {got}')
+    hd = sorted(f.name for f in m.files if f.folder == texshare.HD)
+    expect(hd == ['gun0.dds', 'gun1.dds', 'gun2.dds', 'hull.dds'], f'the hull plating once: {hd}')
+    long = sgo.read(out['OBJECT/EDF6VC_EMP_LONG.SGO'])[1]['animation_model'][0]
+    expect(long[0] == 'app:/object/edf6vc_emp.mrab' and long[1] == 'edf6vc_emp_long.mdb'
+           and [r[0] for r in long[2]] == ['edf6vc_emp_long.mdb', 'edf6vc_emp_long_lod1.mdb'],
+           f'an SGO on the target, its model and LOD rows renamed: {long}')
+    expect(texshare.problems(out) == [], 'the merged output passes problems')
+    stale = dict(out)
+    stale['OBJECT/EDF6VC_EMP_MID.SGO'] = vehicle('EDF6VC_EMP.MRAB', 'v603_flak.mdb', [])
+    expect(len(texshare.problems(stale)) == 1, 'an SGO on the target still naming v603_flak.mdb is a problem')
+
+
+def emp_registry() -> None:
+    """tools/make_emp.py: the three kinds one generator, one ledger owner, one build-cache group; the old per-kind
+    tools gone from every registry."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
+    import buildcache
+    import make_emp
+    import vcobjects
+    expect(make_emp.KINDS == ('emp_mid', 'emp_short', 'emp_long') and make_emp.OWNER in ledger.OWNERS
+           and make_emp.OWNER in buildcache.GROUPS and buildcache.tool(make_emp.OWNER) is make_emp, 'make_emp registered')
+    old = {f'emp_{k}' for k in ('mid', 'short', 'long')}
+    expect(not old & set(ledger.OWNERS) and not old & set(buildcache.GROUPS), 'the per-kind owners and groups retired')
+    expect(all(vcobjects.GROUND_VEHICLES[k].tool == 'make_emp' for k in make_emp.KINDS), 'every emplacement built by make_emp')
+    tools = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools')
+    expect(not any(os.path.exists(os.path.join(tools, f'make_{k}.py')) for k in old), 'the per-kind generators deleted')
+    names = make_emp.names()
+    expect('OBJECT/EDF6VC_EMP.MRAB' in names and not any(n.endswith(('_MID.MRAB', '_SHORT.MRAB', '_LONG.MRAB')) for n in names),
+           f'names: one archive for the three: {names}')
+
+
 def main() -> int:
     merging()
+    own_named()
+    emp_registry()
     ledger_moves(applying())
     print(f'{failures} failure(s)')
     return 1 if failures else 0
