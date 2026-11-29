@@ -5,6 +5,7 @@
 #include "coop_attr.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
+#include "room_attr_budget.h"
 #include "campaign.h"
 #include <Windows.h>
 #include <cstdio>
@@ -68,6 +69,7 @@ bool Edf5CoopBvmTableHooked() noexcept {
 }
 
 namespace {
+static_assert(sizeof(kValue)-1<=roomattr::kBvmPlayersMost,"the value fits its allotment of EDF6Coop's budget (room_attr_budget.h)");
 coopattr::Publisher publisher{kKey};
 coopattr::Beat beat;
 bool Says(const char* value,void*) { return Capable(value); }

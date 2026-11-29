@@ -384,7 +384,7 @@ void ConfigCoding() {
     values[0]=e.value[0];
     Expect(DecodeConfig(values,1,line,&hash)==ListState::ok && !line[0],"and decodes as defaults");
     // Long: split over parts, each within Coop's limits; the longest line fits the budget with its headers.
-    for(const std::size_t length:{900ul,1500ul,2900ul,static_cast<unsigned long>(kConfigLineMost)}) {
+    for(const std::size_t length:{300ul,900ul,static_cast<unsigned long>(kConfigLineMost)}) {
         std::string big;
         for(std::size_t i=0;big.size()<length;++i)big+=static_cast<char>('A'+i%26);
         big.resize(length);
@@ -588,12 +588,16 @@ void BadMember() {
 void PartsInFlight() {
     ResetLobby(2);
     static Machine host;host=Machine{};
+    // As many files as the longest line takes with one more name still fitting (the replacement below).
     std::string line;
-    const VariantSet big=BigSet(60);
-    std::vector<std::wstring> names;
-    for(int i=0;i<big.count;++i){names.push_back(Name(big.ref[i]));if(i)line+=',';for(wchar_t c:names.back())line+=static_cast<char>(c);}
+    VariantSet big;
+    for(int soldiers=60;soldiers>0;--soldiers) {
+        big=BigSet(soldiers);line.clear();
+        for(int i=0;i<big.count;++i){if(i)line+=',';for(wchar_t c:Name(big.ref[i]))line+=static_cast<char>(c);}
+        if(line.size()+64<=kConfigLineMost)break;
+    }
     ConfigValues v;
-    Expect(EncodeConfig(line.c_str(),&v) && v.parts>1,"a 62-file line takes several parts");
+    Expect(EncodeConfig(line.c_str(),&v) && v.parts>1,"a line of many files takes several parts");
     lobby.current=1;Publish(kKeyConfig,v.value[0]);   // the header first: its parts not there yet
     Tick(host,0,1000);
     Expect(host.engine.Now().list==ListState::waiting && HasLine(host,L"Waiting for the members' loadouts") && host.pending.empty(),
@@ -683,12 +687,21 @@ void Budget() {
     // and this member's longest room word (host_settings_logic.h v4: the host's SupportDisabled / SupportPtScale in it).
     lobby.current=0;
     Expect(Publish(crew::hostcfg::kKey,std::string(crew::hostcfg::kWordLongest-1,'w').c_str())!=0,"the longest room word published");
+    // and every other key of this process at its longest (room_attr_budget.h): the budget counts them all.
+    namespace ra=crew::roomattr;
+    const std::pair<const char*,std::size_t> others[]={{"EDF6X_VCSHARE",ra::kShareMost},{"EDF6X_PVP",ra::kPvpMost},
+        {"EDF6X_PVPSEL",ra::kPvpSelMost},{"EDF6X_PVPSET",ra::kPvpSetMost},{"EDF6X_PVPLOCK",ra::kPvpLockMost},
+        {"EDF6X_PVPACK",ra::kPvpAckMost},{"EDF6X_OUTFIT41",ra::kOutfit41Most},{"EDF6X_BVMPLAYERS",ra::kBvmPlayersMost}};
+    static_assert(std::size(others)==ra::kOtherKeys,"every other key");
+    bool othersOut=true;
+    for(const auto& o:others)othersOut=othersOut && Publish(o.first,std::string(o.second,'o').c_str())!=0;
+    Expect(othersOut,"every other key of this process published at its longest");
     Tick(host,0,1000);
     std::size_t published=0;
     for(const auto& kv:lobby.member[0].values)published+=kv.second.size();
-    Expect(lobby.refused==0 && published<=EDF6COOP_MEMBER_ATTRIBUTE_MAX_TOTAL_VALUE && ValueOf(0,kKeyHave) && ValueOf(0,"EDF6X_VCCFG3") &&
+    Expect(lobby.refused==0 && published<=EDF6COOP_MEMBER_ATTRIBUTE_MAX_TOTAL_VALUE && ValueOf(0,kKeyHave) && ValueOf(0,"EDF6X_VCCFG1") &&
            ValueOf(0,crew::hostcfg::kKey),
-           "the longest line in every part, its readiness, the player loadouts and the room word within Coop's budget");
+           "the longest line over its parts, its readiness, the player loadouts and the room word within Coop's budget");
     // Fewer: the parts no longer needed are withdrawn.
     host.line="short";
     Tick(host,0,3000);

@@ -15,6 +15,7 @@
 #pragma once
 #include "pvp_match.h"
 #include "pvp_protocol.h"
+#include "room_attr_budget.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -187,6 +188,18 @@ inline std::uint32_t LockHash(const Lock& l) noexcept {
     char text[kValueMost];
     return EncodeLock(l,text,sizeof(text)) ? detail::Fnv(text) : 0;
 }
+// Each value's longest (3 digits a uint8, 5 a uint16, 10 a uint32; relations "-" or kMaxFactions^2/2 hex digits), within
+// its allotment of EDF6Coop's budget (room_attr_budget.h).
+namespace wire {
+constexpr std::size_t kU8=3,kU16=5,kU32=10,kRel=pm::kMaxFactions*pm::kMaxFactions/2,kId=64;
+constexpr std::size_t kPick=kU8+1+kU8+1+kU8+1+kU16;
+constexpr std::size_t kSettings=kU8+1+1+1+kU8+1+kRel;
+constexpr std::size_t kLock=kU8+1+kU32+1+(1+1+kU8+1+kRel)+1+1+kMaxMembers*(1+kId+1+kU8+1+kU8+1+kU16);
+constexpr std::size_t kAck=kU8+1+kU32+1+8;
+static_assert(kMaxMembers<=9,"the lock's member count is one digit");
+static_assert(kPick<=roomattr::kPvpSelMost && kSettings<=roomattr::kPvpSetMost && kLock<=roomattr::kPvpLockMost &&
+              kAck<=roomattr::kPvpAckMost,"the 对战 values fit their allotments of EDF6Coop's budget (room_attr_budget.h)");
+}  // namespace wire
 // EDF6X_PVPACK: "<version>;<serial>;<hash hex>".
 inline void EncodeAck(const Lock& l,char* out,std::size_t n) noexcept {
     std::snprintf(out,n,"%u;%u;%08X",static_cast<unsigned>(pvp_protocol::kVersion),l.serial,LockHash(l));
