@@ -111,6 +111,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/jet_sortie.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/jet_lever_net.cpp)
 # The aura trucks (src/aura.cpp; the rules src/aura_logic.h, tests/aura_logic_test.cpp; docs/feature-aura-vehicles.md).
 target_sources(EDF6VehicleCrew PRIVATE src/aura.cpp)
+# Terrain destruction (src/terrain_destruct.cpp; the pure part src/terrain_destruct_logic.h, tests/terrain_destruct_test.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp)
 # The Proteus rework (its own line too).
 target_sources(EDF6VehicleCrew PRIVATE src/proteus.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/proteus_net.cpp)
@@ -206,6 +208,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/native_body_math.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/target_grid.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/bullet_expand_cull.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/object_update_mt.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/body_quality.cpp)
 # The game thread's synchronous file reads in the resource cache 0x84E80 (src/sync_load_probe.h, docs/sync-load-re.md).
 target_sources(EDF6VehicleCrew PRIVATE src/sync_load_probe.cpp)
 # The mission scripts' own preloads chained: a script-placed vehicle's weapon SGOs queued with it (src/script_preload.cpp).
@@ -1019,6 +1022,11 @@ add_test(NAME pvp_units COMMAND pvp_units_test)
 add_executable(havok_mt_test tests/havok_mt_test.cpp)
 target_compile_options(havok_mt_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME havok_mt COMMAND havok_mt_test)
+# 贴图共享池的调用点、指纹与查找决策（src/texture_pool_logic.h），离线；对真 EDF.dll 的原字节、0x110F110 里两处 find
+# 恰好且都在全局锁里、0x192870 的调用者见 tests/texture_pool_audit.py（缺 EDF.dll 或 capstone 时跳过）。
+add_executable(texture_pool_test tests/texture_pool_test.cpp)
+target_compile_options(texture_pool_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME texture_pool COMMAND texture_pool_test)
 add_executable(team_native_test tests/team_native_test.cpp)
 target_compile_options(team_native_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME team_native COMMAND team_native_test)
@@ -1028,6 +1036,11 @@ add_test(NAME team_native COMMAND team_native_test)
 add_executable(havok_props_test tests/havok_props_test.cpp)
 target_compile_options(havok_props_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME havok_props COMMAND havok_props_test)
+# The hknp body quality upgrade (src/body_quality_logic.h): presets, remap table, caves; EDF.dll's sites when given.
+add_executable(body_quality_test tests/body_quality_test.cpp)
+target_compile_options(body_quality_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME body_quality COMMAND body_quality_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(body_quality PROPERTIES SKIP_RETURN_CODE 77)
 # ai::World's agent capacity sites (src/aiworld_capacity_logic.h) offline, and against the real EDF.dll: every site's
 # bytes, and no access to the stock agent table outside them (tests/aiworld_capacity_audit.py, skipped without one).
 add_executable(aiworld_capacity_test tests/aiworld_capacity_test.cpp)
@@ -1330,6 +1343,8 @@ set_tests_properties(zw_vehicler_sgo PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf
 add_test(NAME runeblade_weapons_sgo COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/runeblade_weapons_test.py")
 set_tests_properties(runeblade_weapons_sgo PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME texshare COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/texshare_test.py")
+# The map texture pool (pylib/maptexpool.py): shared map textures into the per-map pool groups MAP/_SHARED_<KK>.RAB (+ index _SHARED.IDX) and back, a fake Mods/MAP.
+add_test(NAME maptexpool COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/maptexpool_test.py")
 add_test(NAME gltf_glb COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/gltf_glb_test.py")
 add_test(NAME input_source_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/input_source_guard_test.py")
 # The soldiers' parallel Decide reads only (tests/npc_parallel_guard.py: its call graph, the memo wrappers).
@@ -1463,6 +1478,8 @@ add_test(NAME havok_mt_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DI
 set_tests_properties(havok_mt_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME havok_mt_sim COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/havok_mt_sim.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(havok_mt_sim PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
+add_test(NAME texture_pool_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/texture_pool_audit.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(texture_pool_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME aiworld_capacity_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/aiworld_capacity_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(aiworld_capacity_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME room_ui_sigs COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_ui_sig_audit.py" "${EDF6_NATIVE_DLL}")
@@ -1760,6 +1777,13 @@ target_compile_options(crew_first_use_test PRIVATE /W4 /WX /utf-8 /permissive- /
 target_link_options(crew_first_use_test PRIVATE /OPT:REF)
 add_dependencies(offline_checks crew_first_use_test)
 add_test(NAME crew_first_use COMMAND crew_first_use_test)
+
+# The ground finders (src/ground_snap.h) and the ground ray past moving bodies (src/map_floor.h FixedHit) offline.
+add_executable(ground_snap_check EXCLUDE_FROM_ALL tools/ground_snap_check.cpp)
+target_compile_options(ground_snap_check PRIVATE /W4 /WX /utf-8 /permissive-)
+set_target_properties(ground_snap_check PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_dependencies(offline_checks ground_snap_check)
+add_test(NAME ground_snap_check COMMAND ground_snap_check)
 
 foreach(check IN ITEMS proteus_frame_test gunner_aim_object_test stab_interpolation_test heli_player_input_test)
     add_executable(${check} EXCLUDE_FROM_ALL tests/${check}.cpp)
@@ -2101,6 +2125,14 @@ target_include_directories(fieldshare_test PRIVATE src common)
 target_link_libraries(fieldshare_test PRIVATE edf6common)
 target_compile_options(fieldshare_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME fieldshare COMMAND fieldshare_test)
+add_executable(terrain_destruct_test tests/terrain_destruct_test.cpp)
+target_include_directories(terrain_destruct_test PRIVATE src common)
+target_compile_options(terrain_destruct_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME terrain_destruct COMMAND terrain_destruct_test)
+add_executable(terrain_destruct_net_test tests/terrain_destruct_net_test.cpp)
+target_include_directories(terrain_destruct_net_test PRIVATE src common)
+target_compile_options(terrain_destruct_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME terrain_destruct_net COMMAND terrain_destruct_net_test)
 add_test(NAME autopilot_driver COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/autopilot/test_drive.py")
 # One real-game test at a time per game folder, first come first served (pylib/gamelease.py, tools/gamequeue.py).
 add_test(NAME game_lease COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/game_lease_test.py")
@@ -2752,6 +2784,8 @@ add_test(NAME bvm41_dataflow COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR
 target_sources(EDF6VehicleCrew PRIVATE src/sight_contacts.cpp src/pvp.cpp src/pvp_native.cpp src/team_native.cpp src/room_pvp.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/havok_props.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/havok_mt.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/texture_pool.cpp)
+add_dependencies(offline_checks texture_pool_test)
 target_sources(EDF6VehicleCrew PRIVATE src/aiworld_capacity.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/step_objects_hook.cpp)
 add_executable(debug_spawn_net_test EXCLUDE_FROM_ALL tests/debug_spawn_net_test.cpp src/support_protocol.cpp)
@@ -3088,6 +3122,12 @@ add_test(NAME tracked_collision COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_
 # packs with the game installed (the developer machine), built on the V603 with Root.cpk too.
 add_test(NAME xmorph COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_xmorph.py")
 add_test(NAME xm_maps COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_xm_maps.py")
+# tools/terrain_check.py (the converted maps' gate): synthetic meshes always, a stock city map / an X-Morph map when there.
+add_test(NAME terrain_check COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_terrain_check.py")
+# glTF + map.json -> a new map (tools/map_import.py, docs/map-import.md): a glTF made in the test, the whole build with the game.
+add_test(NAME map_import COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_map_import.py")
+# Every map's terrain destruction data (tools/make_destruct_data.py, docs/destruct-format.md): a synthetic map.
+add_test(NAME destruct_data COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_destruct_data.py")
 add_test(NAME level_list COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_level_list.py")
 # The generated vehicles' mesh merge and LODs (pylib/model_lod.py, pylib/mesh_simplify.py) on synthetic meshes.
 add_test(NAME model_lod COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_model_lod.py")

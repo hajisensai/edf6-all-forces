@@ -32,6 +32,7 @@
 #include "mission_participants.h"
 #include "mission_participant_gate.h"
 #include "ground_navigation.h"
+#include "ground_snap.h"
 #include "npcai.h"
 #include "online_authority.h"
 #include "memory.h"
@@ -336,13 +337,6 @@ void Matrix(const float* at,const float* heading,float* out) noexcept {
     const float matrix[16]={heading[2],0,-heading[0],0,0,1,0,0,heading[0],0,heading[2],0,at[0],at[1],at[2],1};
     std::memcpy(out,matrix,sizeof(matrix));
 }
-bool Foot(float x,float z,float level,float& floor,float height=2.0f) noexcept {
-    if(!MapGroundNear(x,z,level,&floor,true) || !std::isfinite(floor))return false;
-    float surface=0.0f;const Sea sea=SeaAt(x,z,&surface);
-    if(sea==Sea::unknown || (sea==Sea::water && (!std::isfinite(surface) || surface-floor>npc::navigation::Profile{}.maxWaterDepth)))return false;
-    const float from[3]={x,floor+0.08f,z},to[3]={x,floor+height,z};float hit[3];
-    return MapRay(from,to,hit)<0;
-}
 bool AddUnit(SupportPlan& plan,std::uint32_t resource,std::uint32_t parent,const float* at,const float* heading) noexcept {
     if(plan.count>=support_net::kMaxUnits)return false;
     auto& unit=plan.units[plan.count++];unit={};unit.resourceId=resource;unit.role=parent;Matrix(at,heading,unit.matrix);return true;
@@ -356,7 +350,7 @@ bool AddCrew(SupportPlan& plan,unsigned parent,const float* entry,const float* h
         const unsigned row=bothSides ? i/2 : i;
         const float side=(bothSides && (i&1) ? -1.0f : 1.0f)*(width+2.0f),back=-3.0f-static_cast<float>(row)*2.0f;
         float at[3]={entry[0]+heading[2]*side+heading[0]*back,entry[1],entry[2]-heading[0]*side+heading[2]*back};
-        if(!Foot(at[0],at[2],entry[1],at[1]) || std::fabs(at[1]-entry[1])>rise)return false;
+        if(!groundsnap::Find(at[0],at[2],entry[1],groundsnap::kStandHeight,npc::navigation::Profile{}.maxWaterDepth,&MapGroundNear,&SeaAt,&MapRay,&at[1]) || std::fabs(at[1]-entry[1])>rise)return false;
         if(!AddUnit(plan,resources[i],parent,at,heading))return false;
     }
     return true;
@@ -831,7 +825,8 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         Log("SUPPORT plan catalog=%u entry %d (%.0f,%.0f) rejected: %s",catalog,planning.edge,entry[0],entry[2],why);
         ++planning.edge;Renew(planning.navigation);return PlanResult::pending;
     };
-    if(!Foot(entry[0],entry[2],target[1],entry[1]))return nextEdge("no dry standable ground");
+    if(!groundsnap::Find(entry[0],entry[2],target[1],groundsnap::kStandHeight,npc::navigation::Profile{}.maxWaterDepth,&MapGroundNear,&SeaAt,&MapRay,&entry[1]))
+        return nextEdge("no dry standable ground");
     auto profile=InfantryRouteProfile();
     if(spec)profile=VehicleRouteProfile(*spec);
     // Admission needs a safe initial movement corridor, not a complete cross-map A* search. The actual crew
@@ -886,7 +881,8 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         const unsigned count=composed ? static_cast<unsigned>(load.count) : platoon ? 12u : 4u;
         for(unsigned i=0;i<count;++i) {
             float at[3]={entry[0]+static_cast<float>(i%4)*2.0f,entry[1],entry[2]+static_cast<float>(i/4)*2.0f};
-            if(!Foot(at[0],at[2],entry[1],at[1]) || std::fabs(at[1]-entry[1])>0.55f)return nextEdge("no level ground for the squad");
+            if(!groundsnap::Find(at[0],at[2],entry[1],groundsnap::kStandHeight,npc::navigation::Profile{}.maxWaterDepth,&MapGroundNear,&SeaAt,&MapRay,&at[1]) ||
+               std::fabs(at[1]-entry[1])>0.55f)return nextEdge("no level ground for the squad");
             const auto resource=composed ? SupportLoadoutResource(load,static_cast<int>(i)) : InfantryResource(platoon,i);
             if(!AddUnit(plan,resource,0,at,heading))return nextEdge("plan full");
             if(composed) {

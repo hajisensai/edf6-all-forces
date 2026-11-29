@@ -289,5 +289,15 @@ class Cache:
         self.entries[group] = {'signature': self.signatures[group],
                                'outputs': {ledger.key(p): sha256(b) for p, b in files.items()}}
 
+    def amend(self, group: str, rel: str, data: bytes) -> bool:
+        """A later step of the same install (tools/make_map_underlay.py) rewrote one of `group`'s recorded outputs
+        under the group's name: `data` is what the install leaves there now. False when it is not a recorded output.
+        Any other writer's change still makes the group stale (current compares the disk with these hashes)."""
+        outputs = self.entries.get(group, {}).get('outputs') if isinstance(self.entries.get(group), dict) else None
+        if not isinstance(outputs, dict) or ledger.key(rel) not in outputs:
+            return False
+        outputs[ledger.key(rel)] = sha256(data)
+        return True
+
     def save(self) -> None:
         atomic_write(self.path, json.dumps({'version': 1, 'groups': self.entries}, sort_keys=True).encode())

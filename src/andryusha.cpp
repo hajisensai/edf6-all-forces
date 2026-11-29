@@ -39,6 +39,7 @@
 #include "andryusha.h"
 #include "andryusha_net.h"
 #include "heli.h"            // MapRay
+#include "ground_snap.h"
 #include "layout.h"
 #include "map.h"             // MapHoldsKeys
 #include "memory.h"
@@ -173,11 +174,7 @@ void __fastcall UpdateHook(void* b,void* ctx) {
     __try { After(static_cast<unsigned char*>(b)); } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 
-float Ground(void*,float x,float z,float y) noexcept {
-    const float from[3]={x,y+200.0f,z},to[3]={x,y-300.0f,z};
-    float hit[3];
-    return MapRay(from,to,hit)>=0.0f ? hit[1] : y;
-}
+float Ground(void*,float x,float z,float y) noexcept { return groundsnap::Height(x,y,z,200.0f,300.0f,&MapFixedRay); }
 
 // One burst split into its bomblets (andryusha.h), each fired by the carrier's owner.
 void Split(const Burst& q) noexcept {

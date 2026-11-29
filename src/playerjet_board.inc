@@ -439,12 +439,11 @@ constexpr float kMissPast=100.0f,kMissSide=150.0f,kMissHigh=80.0f,kMissLow=40.0f
 
 // The ground at (x, z) between y-kProbe and y+kProbe: its height, or false.
 bool GroundAt(float x,float z,float y,float* out) noexcept {
-    const float top[3]={x,y+kProbe,z},bottom[3]={x,y-kProbe,z};
-    float hit[3];
-    if(MapRay(top,bottom,hit)<0.0f)return false;
+    float p[3]={x,y,z};
+    if(!groundsnap::Over(p,0.0f,groundsnap::Lay::put,kProbe,kProbe,&MapFixedRay))return false;   // ground_snap.h
     float surface=0.0f;
-    if(SeaAt(x,z,&surface)==Sea::water && surface>=hit[1]-0.5f)return false;   // the sea is no runway
-    *out=hit[1];
+    if(SeaAt(x,z,&surface)==Sea::water && surface>=p[1]-0.5f)return false;   // the sea is no runway
+    *out=p[1];
     return true;
 }
 

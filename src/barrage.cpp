@@ -36,6 +36,7 @@
 #include "command_identity.h"   // SenderIsPlayer
 #include "edf41classes.h"   // WeakRef
 #include "heli.h"           // MapRay, VisitEnemiesOf
+#include "ground_snap.h"
 #include "memory.h"
 #include "plugin_net.h"
 #include "support_soldier.h"    // ReadNativeObjectId
@@ -119,11 +120,7 @@ void Finish(int i,const char* why) noexcept {
 }
 
 // The height of what stands at (x, z) (terrain or a roof), from well over the marked point's height down; `y` with none.
-float Top(float x,float z,float y) noexcept {
-    const float from[3]={x,y+2500.0f,z},to[3]={x,y-1500.0f,z};
-    float hit[3];
-    return MapRay(from,to,hit)>=0.0f ? hit[1] : y;
-}
+float Top(float x,float z,float y) noexcept { return groundsnap::Height(x,y,z,2500.0f,1500.0f,&MapFixedRay); }
 
 // The guided rockets' aims: the enemies of the caller's side within kGuidedReach of the mark, nearest it first.
 struct Aims {

@@ -27,6 +27,7 @@
 #include "emplacement.h"
 #include "ground.h"
 #include "helisight.h"
+#include "terrain_destruct.h"
 #include "highcam.h"
 #include "hud.h"
 #include "jet.h"
@@ -66,6 +67,7 @@
 #include "gravity.h"
 #include "gravity_net.h"
 #include "havok_mt.h"
+#include "texture_pool.h"
 #include "object_update_mt.h"
 #include "floatgun.h"
 #include "firstperson.h"
@@ -199,6 +201,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kInfantryScope,"infantry scope",nullptr) \
     M(kPhysics,"physics",kLoadOnly) \
     M(kHavokMultithread,"havok multithread",kLoadOnly) \
+    M(kTexturePool,"texture pool",kLoadOnly) \
     M(kObjectUpdateMultithread,"object update multithread",kLoadOnly) \
     M(kGunnerRecoil,"gunner recoil",kLoadOnly) \
     M(kStoreRecoil,"store recoil",kLoadOnly) \
@@ -272,6 +275,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kEnemyControlNativePvp,"enemy control native pvp",nullptr) \
     M(kEnemyControlWeaponAim,"enemy control weapon aim",kLoadOnly) \
     M(kTerrainShare,"terrain share",nullptr) \
+    M(kTerrainDestruct,"terrain destruct",nullptr) \
     M(kMission,"mission","the mission's start hook itself: what a mission keeps is the modules' (ResetAll)") \
     M(kLoadout,"loadout",kLoadOnly) \
     M(kSoldierIdentity,"soldier identity",kLoadOnly) \
@@ -508,9 +512,12 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kEnemyControlNativePvp,[](const LoadContext&) noexcept {Log("ENEMY CONTROL native PVP ownership=%d",EnemyControlNativePvpInstall());}},
     {IP::kFeatures,Id::kEnemyControlWeaponAim,[](const LoadContext&) noexcept {Log("ENEMY CONTROL weapon aiming=%d",InstallEnemyControlWeaponAim());}},
     {IP::kFeatures,Id::kTerrainShare,&Install<&InstallTerrainShare>},   // before any map loads: the pieces of one terrain decoded once
+    {IP::kFeatures,Id::kTerrainDestruct,&Install<&InstallTerrainDestruct>},   // after the terrain share: blasts dig the FMB ground (terrain_destruct.cpp)
     // before any mission: the online code that names players knows All Forces' classes 4 / 5 (soldier_identity.h)
     {IP::kFeatures,Id::kSoldierIdentity,&Install<&InstallSoldierIdentity>},
     {IP::kMission,Id::kMission,&Install<&InstallMission>},         // the mission's start (ResetAll, the preloads) and a trigger of the per-frame hooks
+    // after the mission's: its scene-end hook lets the groups go (refused without it)
+    {IP::kMission,Id::kTexturePool,&Install<&InstallTexturePool>},   // _POOL_<KK>_ textures from the per-map pool groups Mods/MAP/_SHARED_<KK>.RAB (ini TexturePool; texture_pool.cpp)
     {IP::kMission,Id::kLoadout,[](const LoadContext& c) noexcept {InstallLoadout(c.iniPath);}},
     {IP::kMission,Id::kAirstrikes,[](const LoadContext&) noexcept {Log("AIRSTRIKE takeovers=%d",InstallAirstrikes());}},
     {IP::kMission,Id::kCrew,[](const LoadContext&) noexcept {
@@ -607,6 +614,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kAura,&Call<&ResetAura>},
     {RP::kMissionState,Id::kBigWorld,&Call<&ResetBigWorld>},
     {RP::kMissionState,Id::kTerrainShare,&Call<&ResetTerrainShare>},
+    {RP::kMissionState,Id::kTerrainDestruct,&Call<&ResetTerrainDestruct>},
     {RP::kMissionState,Id::kPlayArea,&Call<&ResetPlayArea>},
     {RP::kMissionState,Id::kEdf5Online,&Call<&ResetEdf5Online>},   // the EDF5 creation loop's online arguments (edf5online.cpp)
     {RP::kMissionState,Id::kVehicleWeapons,&Call<&ResetVehicleWeapons>},   // the mission's log count only: the queued list is the scene group's (vehicle_weapons.h)
@@ -623,7 +631,7 @@ inline void GravityTick() noexcept { gravity::Frame(); GravityGunTick(); gravity
 // (the sea rescue, which needs no heli to exist yet; the HUD's publish of what it gathered last frame).
 constexpr TickEntry kTicks[]={
     {TP::kWorld,Id::kUnderground,&Call<&frame::UnderPlayerTick>},
-    {TP::kWorld,Id::kExitGround,&Call<&frame::ExitGroundWatchTick>},   // off a vehicle: on the floor, not in it (exit_ground.h)
+    {TP::kWorld,Id::kExitGround,&Call<&frame::ExitGroundWatchTick>},   // off a vehicle: on the floor, not in it (ground_snap.h Correct)
     {TP::kWorld,Id::kRescue,&Call<&RescueTick>},
     {TP::kBeforeHudPublish,Id::kWarn,&Call<&WarnTick>},   // the HUD's publish carries what this decides
     {TP::kBeforeHudPublish,Id::kThermal,&Call<&ThermalTick>},
@@ -653,6 +661,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kJetSound,&Call<&JetSoundTick>},
     {TP::kAfterHudPublish,Id::kBlastSound,&Call<&BlastSoundTick>},
     {TP::kAfterHudPublish,Id::kMapQueue,&Call<&MapCommandQueueTick>},   // the Shift-queued points of this machine's units (mapcmd.cpp)
+    {TP::kAfterHudPublish,Id::kTerrainDestruct,&Call<&TerrainDestructTick>},   // the blasts heard dig, the host's events applied (terrain_destruct.cpp)
     {TP::kAfterHudPublish,Id::kAura,&Call<&AuraTick>},               // the aura trucks' auras applied (aura.cpp)
 };
 

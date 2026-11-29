@@ -221,6 +221,17 @@ class IncrementalTests(unittest.TestCase):
             stack.enter_context(patch.object(make_zw_classes, 'build', return_value={rel: b'zw class' for rel in make_zw_classes.ASSETS}))
             import make_zw_vehicles   # the same for the Vehicler's vehicles
             stack.enter_context(patch.object(make_zw_vehicles, 'build', return_value={'OBJECT/EDF6VC_ZW_HSTVL.SGO': b'zw vehicle'}))
+            # the map steps: Chunk02.cpk here is a stand-in, no stock maps to read; their ledger install and the pool run for real
+            import make_destruct_data
+            import make_map_underlay
+
+            class ModsOnly(make_map_underlay.Maps):   # Mods/MAP alone
+                def __init__(self, root: str) -> None:
+                    self.root = root
+                    self.mods = os.path.join(root, 'Mods', 'MAP')
+                    self.stock: dict[str, str] = {}
+            stack.enter_context(patch.object(make_map_underlay, 'Maps', ModsOnly))
+            stack.enter_context(patch.object(make_destruct_data, 'build_all', return_value=({}, [], [])))
             builders = {}
             for group in buildcache.GROUPS:
                 module = buildcache.tool(group)   # make_<group>, an X-Morph unit's builder

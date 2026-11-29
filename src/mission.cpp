@@ -45,6 +45,7 @@
 #include "enemy_control_net.h"
 #include "enemy_control_pvp_native.h"
 #include "vulcan_rotor.h"
+#include "terrain_destruct.h"
 #include "seat_turret.h"
 #include "barrel_recoil.h"
 #include "support_variants.h"
@@ -53,6 +54,7 @@
 #include "support_warning.h"
 #include "player_vehicle.h"
 #include "commander.h"
+#include "texture_pool.h"
 #include "module.h"
 #include <iterator>
 
@@ -117,14 +119,21 @@ const unsigned char kFreeGroupSig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xE
                                      0x85,0xC0,0x75,0x58,0x48,0x8B,0x0D,0x4C,0x46,0x9A,0x01,0x8B,0xD7,0xE8,0x7D,0x4B,0x09,
                                      0x00,0x83,0xFF,0x02};   // ... mov rcx,[0x20B29A8]; mov edx,edi; call 0x7A2EE0; cmp edi,2
 using ReleaseGroupFn=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uintptr_t);
+bool sceneEndHooked=false;
 std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t group) {
-    if(static_cast<std::uint32_t>(group)==kSceneGroup) {
+    const bool scene=static_cast<std::uint32_t>(group)==kSceneGroup;
+    if(scene) {
         SceneOver();
         frameobjects::SceneOver();   // the unlimited frame rate's weak counts on the scene's objects (frame_rate_objects.h)
         stepobj::Close();            // nothing of the scene's object lists trusted until the next frame's release
         VehicleWeaponsSceneOver();   // the vehicle weapons queued in the group freed with it: queued again next scene (vehicle_weapons.h)
+        TerrainDestructSceneOver();  // the dug ground put back before the map's shapes are freed with the group (terrain_destruct.h)
     }
-    return reinterpret_cast<ReleaseGroupFn>(image+kReleaseGroup)(manager,group);
+    const std::uintptr_t result=reinterpret_cast<ReleaseGroupFn>(image+kReleaseGroup)(manager,group);
+    // After the scene's own resources (its map archives among them): the texture pool's groups, held for every map RAB
+    // the scene opened, all let go (texture_pool.h); the next mission opens its own.
+    if(scene)TexturePoolSceneOver();
+    return result;
 }
 
 int Redirect(const unsigned* sites,std::size_t count,unsigned target,void* hook) noexcept {
@@ -174,6 +183,8 @@ void MissionStart() noexcept {
     WatchMissionPhase(nullptr);
 }
 
+bool MissionSceneEndHooked() noexcept { return sceneEndHooked; }
+
 bool InstallMission() noexcept {
     int offline=0,online=0;
     if(Matches(kPreloadPlayer,kPreloadSig,sizeof(kPreloadSig))) {
@@ -194,6 +205,7 @@ bool InstallMission() noexcept {
     if(Matches(kFreeGroup,kFreeGroupSig,sizeof(kFreeGroupSig))) {
         bool changed=false;
         sceneEnd=RedirectCall(image+kFreeGroupCall,image+kReleaseGroup,reinterpret_cast<void*>(&ReleaseGroupHook),changed) ? 1 : 0;
+        sceneEndHooked=sceneEnd!=0;
         if(!sceneEnd && changed)Log("MISSION FreeResourceGroup call site half patched");
     } else Log("MISSION FreeResourceGroup: profile mismatch (the scene's end leaves the step stamps fresh until the next mission)");
     Log("HOOK mission sync=%d scene-end=%d",sync,sceneEnd);

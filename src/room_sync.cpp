@@ -11,6 +11,7 @@
 #include "loadout_store.h"
 #include "member_config.h"
 #include "preset_share_room.h"
+#include "room_pack.h"
 #include "support_config.h"
 #include "support_variants.h"
 #include <Windows.h>
@@ -200,6 +201,9 @@ bool RoomSyncStartHeldLine(wchar_t* out,std::size_t n) noexcept {
 void RoomSyncNudge() noexcept { engine.Nudge(); }
 void SetRoomArmed(bool armed) noexcept {
     if(armed==engine.Armed())return;
+    // Not before the host's terrain dig data was read and found this machine's (room_pack.h; logged there): a host
+    // cannot start a room whose guest would dig other craters, or whose dig data is not known yet.
+    if(armed && !roompack::GuestTerrainArmable())return;
     engine.SetArmed(armed);
     engine.Nudge();   // published on the next frame's tick, not up to a second later
     Log("ROOMSYNC 准备 %s",armed ? "on" : "off");

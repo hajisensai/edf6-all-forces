@@ -55,7 +55,7 @@
 #include "support_call.h"
 #include "transport.h"
 #include "body506.h"
-#include "exit_ground.h"
+#include "ground_snap.h"
 #include "heli.h"
 #include "memory.h"
 #include "online_authority.h"
@@ -271,14 +271,17 @@ void Take(Sidecar& s,unsigned char* v,unsigned char* human,bool byPlayer) noexce
 }
 
 // Out of the tub, beside it on the ground: kStepOff past its outer side, level with the gunner's point; on the floor
-// there when that point is in it (the bike leaning or on a side slope: exit_ground.h).
+// there when that point is in it (the bike leaning or on a side slope: ground_snap.h Correct).
 void StepOff(Sidecar& s,unsigned char* v,unsigned char* human,const char* why) noexcept {
     float at[3];FramePoint(v,kTubOut-kStepOff,0.2f,kGunnerZ,at);
     float to=0.0f;
-    if(exitground::Correct(at,&MapFloorRay,&MapGroundNear,&to)) {
-        Log("SIDECAR v=%p step-off point %.2f m in the floor: put on it",v,to-exitground::kLift-at[1]);
+    const groundsnap::Fix fix=groundsnap::Correct(at,&MapGroundRay,&MapGroundNear,&to);
+    if(fix==groundsnap::Fix::lift) {
+        Log("SIDECAR v=%p step-off point %.2f m in the floor: put on it",v,to-groundsnap::kLift-at[1]);
         at[1]=to;
-    }
+    } else if(fix==groundsnap::Fix::deep)
+        Log("SIDECAR v=%p step-off point (%.1f,%.1f,%.1f) more than %.0f m under the nearest floor: not moved",v,at[0],at[1],at[2],
+            groundsnap::kMostLift);
     Warp(human,at);
     HoldBoard(human);
     Let(s,v,why);

@@ -86,7 +86,7 @@ ULONGLONG GameMs() noexcept {return 100;}
 float BodyMark(const void*) noexcept {return 0;}
 Burden BurdenOf(float,const Store*,int) noexcept {return Burden{1.0f,0.0f};}   // stores.cpp (not linked here): no stores' burden
 bool IsHelicopter(const void*) noexcept {return false;}
-float MapRay(const float*,const float*,float*) noexcept {++fixture::terrain;return -1;}
+float MapFixedRay(const float*,const float*,float*) noexcept {++fixture::terrain;return -1;}
 void HeliCalled(unsigned char*,bool,const float*,DWORD) noexcept {}
 void HeliSortie(unsigned char*,SortiePass,const float*) noexcept {}   // a sortie heli's pass (heli.cpp, not linked here)
 bool HeliCommand(const void*,const Command&,const ObjRef&) noexcept {return false;}

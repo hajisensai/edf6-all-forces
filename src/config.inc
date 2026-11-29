@@ -8,6 +8,7 @@
     bool perfHud=false;             // the performance panel in a mission: frame rate, the step's phases, the population, CPU, memory (perf_hud.h); read live
     int preloadMode=0;              // a measurement's switch: 0 the mission's set, 1 everything installed, 2 nothing (preload_set_logic.h)
     bool syncLoadProbe=true;        // with debug: SYNC LOAD / SYNC WAIT lines, the game thread's file reads (sync_load_probe.h; read at load)
+    bool texturePool=true;          // map models' _POOL_<KK>_ textures from the pool groups Mods/MAP/_SHARED_<KK>.RAB, each map opening only its own (index _SHARED.IDX; texture_pool.cpp); 0 at start: nothing patched, live 0: the next map opens no group, no pool lookups
     bool autoCrew=true;             // an eligible empty friendly vehicle recruits an existing soldier to walk aboard
     DWORD crewDelayMs=3000;         // ...after it has stood empty this long
     float crewRange=600.0f;         // metres from the player; 0 = any distance
@@ -80,6 +81,10 @@
     float carrierLaserBreak=0.15f;  // the share of the ship's max HP that, taken during the charge, breaks it off
     bool vehicleWelding=true;       // wheeled chassis get the VEHICLE body quality (motion welding) instead of CHARACTER (physics.cpp)
     bool giantContactCap=true;      // vertical contacts with dynamic bodies limited to maxForce*dt like EDF5's hkp (physics.cpp)
+    bool bodyQualityUpgrade=false;  // ragdolls (corpses, the EDF4.1 UFO robot) and the car chassis moved to hknp body qualities that cast; live (body_quality.cpp)
+    int ragdollQuality=13;          // the hknp quality preset ragdolls are moved to while BodyQualityUpgrade is on (13 FULL_CAST)
+    int chassisQuality=9;           // the hknp quality preset the car chassis is moved to while BodyQualityUpgrade is on (9 VEHICLE)
+    bool bodyFlipBackface=false;    // experimental: body flag 0x2000 on the chassis while BodyQualityUpgrade is on; where the engine reads it is not known
     bool havokMultithread=true;     // the game's Havok worker pool processes the physics task queue (havok_mt.cpp); read at start only; on since the game tests (docs/havok-mt-re.md §13)
     int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); read at start only (docs/object-update-mt-re.md)
     bool expandCull=true;           // the bullets' broadphase group expansion (addBody 0x109DA0's walk) appends only the parts whose world box the sweep touches (bullet_expand_cull.cpp); read every cast (docs/bullet-expand-cull-re.md)
@@ -369,6 +374,12 @@
     bool portedWeaponsUnlocked=false; // every ported weapon owned at the next save load (airstrike.cpp UnlockDlcHook); never taken back
     bool allWeaponsUnlocked=false;  // every weapon row of the table owned at max stars at the next save load (airstrike.cpp GrantAll); never taken back
     bool terrainShare=true;         // every placement of one terrain piece drawn from one decode (fieldshare.cpp), from the game's start
+    bool terrainDestruction=false;  // explosions dig the map's terrain pieces (terrain_destruct.cpp): render and collision sink together, host-ordered online
+    float terrainDestructScale=0.08f; // metres dug at a blast centre per metre of blast radius, at full damage on the softest ground
+    float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
+    int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
+    int terrainDestructHashSeconds=10; // online: seconds between the host's crater checks (each dug piece's hash; a guest that differs gets the host's grid; 0: none)
+    int terrainDestructDesyncKey=0; // development, a guest's: every dug piece put back whole on this machine alone, for the host's next check to repair (virtual-key code, 0: none)
     bool edf41Sound=true;           // EDF4.1's weapon sound effects and voices added to EDF6's banks (edf41sound.cpp), from the game's start
     bool edf41VoiceProbe=false;     // development only: log each voice key the game looks up in each bank and each caption it finds (edf41sound.cpp)
     bool edf41Ai=true;              // EDF4.1 Hector's weapon gating and back-off cycle on the converted Hectors (edf41ai.cpp)
@@ -605,6 +616,7 @@
     n.perfHud=ReadBool(L"PerfHud",n.perfHud);
     n.preloadMode=ReadInt(L"PreloadMode",static_cast<DWORD>(n.preloadMode));
     n.syncLoadProbe=ReadBool(L"SyncLoadProbe",n.syncLoadProbe);
+    n.texturePool=ReadBool(L"TexturePool",n.texturePool);
     n.autoCrew=ReadBool(L"AutoCrew",n.autoCrew);
     n.crewDelayMs=static_cast<DWORD>(ReadInt(L"CrewDelayMs",n.crewDelayMs));
     n.crewRange=ReadFloat(L"CrewRange",n.crewRange);
@@ -671,6 +683,10 @@
     n.carrierLaserBreak=ReadFloat(L"CarrierLaserBreak",n.carrierLaserBreak);
     n.vehicleWelding=ReadBool(L"VehicleWelding",n.vehicleWelding);
     n.giantContactCap=ReadBool(L"GiantContactCap",n.giantContactCap);
+    n.bodyQualityUpgrade=ReadBool(L"BodyQualityUpgrade",n.bodyQualityUpgrade);
+    n.ragdollQuality=ReadInt(L"RagdollQuality",static_cast<DWORD>(n.ragdollQuality));
+    n.chassisQuality=ReadInt(L"ChassisQuality",static_cast<DWORD>(n.chassisQuality));
+    n.bodyFlipBackface=ReadBool(L"BodyFlipBackface",n.bodyFlipBackface);
     n.havokMultithread=ReadBool(L"HavokMultithread",n.havokMultithread);
     n.objectUpdateMT=ReadInt(L"ObjectUpdateMT",static_cast<DWORD>(n.objectUpdateMT));
     n.expandCull=ReadBool(L"ExpandCull",n.expandCull);
@@ -913,6 +929,12 @@
     n.portedWeaponsUnlocked=ReadBool(L"PortedWeaponsUnlocked",n.portedWeaponsUnlocked);
     n.allWeaponsUnlocked=ReadBool(L"AllWeaponsUnlocked",n.allWeaponsUnlocked);
     n.terrainShare=ReadBool(L"TerrainShare",n.terrainShare);
+    n.terrainDestruction=ReadBool(L"TerrainDestruction",n.terrainDestruction);
+    n.terrainDestructScale=ReadFloat(L"TerrainDestructScale",n.terrainDestructScale);
+    n.terrainDestructDamageRef=ReadFloat(L"TerrainDestructDamageRef",n.terrainDestructDamageRef);
+    n.terrainDestructDebugKey=ReadInt(L"TerrainDestructDebugKey",static_cast<DWORD>(n.terrainDestructDebugKey));
+    n.terrainDestructHashSeconds=ReadInt(L"TerrainDestructHashSeconds",static_cast<DWORD>(n.terrainDestructHashSeconds));
+    n.terrainDestructDesyncKey=ReadInt(L"TerrainDestructDesyncKey",static_cast<DWORD>(n.terrainDestructDesyncKey));
     n.edf41Sound=ReadBool(L"Edf41Sound",n.edf41Sound);
     n.edf41VoiceProbe=ReadBool(L"Edf41VoiceProbe",n.edf41VoiceProbe);
     n.edf41Ai=ReadBool(L"Edf41Ai",n.edf41Ai);
@@ -1150,6 +1172,8 @@
     Fix("HudScale",n.hudScale,hudscale::kUserMin,hudscale::kUserMax);
     Fix("CarrierLaserDamage",n.carrierLaserDamage,0.0f,1.0e6f);
     Fix("CarrierLaserBreak",n.carrierLaserBreak,0.0f,1.0f);
+    n.ragdollQuality=static_cast<int>(FixInt("RagdollQuality",n.ragdollQuality,1,13));
+    n.chassisQuality=static_cast<int>(FixInt("ChassisQuality",n.chassisQuality,1,13));
     n.objectUpdateMT=static_cast<int>(FixInt("ObjectUpdateMT",n.objectUpdateMT,0,1));
     n.maxFrameLatency=static_cast<int>(FixInt("MaxFrameLatency",n.maxFrameLatency,0,3));
     Reset("StockMissileNav",n.stockMissileNav,2.0f,6.0f,3.0f);
@@ -1315,6 +1339,11 @@
     Fix("ProteusPriority",n.proteusPriority,0.05f,1.0f);
     Fix("ProteusPriorityRadius",n.proteusPriorityRadius,0.0f,1000.0f);
     if(n.bigWorld!=0.0f)Fix("BigWorld",n.bigWorld,3000.0f,20000.0f);
+    Fix("TerrainDestructScale",n.terrainDestructScale,0.0f,1.0f);
+    Fix("TerrainDestructDamageRef",n.terrainDestructDamageRef,1.0f,1000000.0f);
+    n.terrainDestructDebugKey=static_cast<int>(FixInt("TerrainDestructDebugKey",n.terrainDestructDebugKey,0,254));
+    n.terrainDestructHashSeconds=static_cast<int>(FixInt("TerrainDestructHashSeconds",n.terrainDestructHashSeconds,0,600));
+    n.terrainDestructDesyncKey=static_cast<int>(FixInt("TerrainDestructDesyncKey",n.terrainDestructDesyncKey,0,254));
     n.edf41MotherParts=static_cast<int>(FixInt("Edf41MotherParts",n.edf41MotherParts,0,31));
     n.edf41MotherForce=static_cast<int>(FixInt("Edf41MotherForce",n.edf41MotherForce,0,4095));
     n.edf41RoboGunEvery=static_cast<int>(FixInt("Edf41RoboGunEvery",n.edf41RoboGunEvery,0,100000));

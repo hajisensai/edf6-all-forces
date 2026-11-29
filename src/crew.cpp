@@ -58,7 +58,7 @@
 #include "aim_line_want.h"
 #include "boarding_entrance.h"
 #include "mission_crew.h"
-#include "exit_ground.h"
+#include "ground_snap.h"
 #include "body506.h"
 #include "game_clock.h"
 #include "edf/game_frame.h"
@@ -819,7 +819,7 @@ void UnderPlayer() noexcept {
     if(const auto human=PlayerHuman())WatchUnder(human,"player",human);
 }
 
-// The player off a vehicle onto the floor (exit_ground.h): from the frame they are on foot, kExitWatchMs in which the
+// The player off a vehicle onto the floor (ground_snap.h Correct): from the frame they are on foot, kExitWatchMs in which the
 // stock get-off (0x5701B0) and the ride state's exit (0x57B12F's warp to the same point) put them down; whenever in it
 // they are in the floor under them, they are put on it.
 constexpr ULONGLONG kExitWatchMs=1000;
@@ -836,11 +836,19 @@ void ExitGroundTick() noexcept {
     if(!exitWatch.off)return;
     if(ms-exitWatch.off>kExitWatchMs){exitWatch.off=0;return;}
     const float* p=reinterpret_cast<const float*>(human+kPosition);
+    if(!std::isfinite(p[0]+p[1]+p[2]))return;
     float to=0.0f;
-    if(!std::isfinite(p[0]+p[1]+p[2]) || !exitground::Correct(p,&MapFloorRay,&MapGroundNear,&to))return;
+    const groundsnap::Fix fix=groundsnap::Correct(p,&MapGroundRay,&MapGroundNear,&to);
+    if(fix==groundsnap::Fix::deep) {   // under the terrain's support bodies: reported once, not moved (plan A3)
+        Log("EXIT the player put down under the ground at (%.1f,%.1f,%.1f): more than %.0f m under the nearest floor, not moved",
+            p[0],p[1],p[2],groundsnap::kMostLift);
+        exitWatch.off=0;
+        return;
+    }
+    if(fix!=groundsnap::Fix::lift)return;
     const float at[3]={p[0],to,p[2]};
     const float was=p[1];
-    if(WarpHuman(human,at))Log("EXIT the player put down %.2f m in the floor at (%.1f,%.1f,%.1f): put on it",to-exitground::kLift-was,at[0],at[1],at[2]);
+    if(WarpHuman(human,at))Log("EXIT the player put down %.2f m in the floor at (%.1f,%.1f,%.1f): put on it",to-groundsnap::kLift-was,at[0],at[1],at[2]);
 }
 
 void UnderVehicle(unsigned char* v) noexcept {

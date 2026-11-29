@@ -41,7 +41,7 @@ import ledger  # noqa: E402
 from i18n import tr  # noqa: E402
 import mdb  # noqa: E402
 import rootcpk  # noqa: E402
-from modfiles import sha256  # noqa: E402
+from modfiles import sha256, sha256_file  # noqa: E402
 
 OWNER = 'edf5dlc'   # pylib/ledger.py OWNERS
 # The data: bundled next to the frozen installer (tools/build_release.py), else the source tree's.
@@ -209,14 +209,14 @@ def _member_shas(e6: Edf6, archive: str, rel: str) -> list[tuple[str, str]]:
 
 
 def _installed_sha(path: str) -> str | None:
-    """SHA-256 of a file in Mods (cached by its stat: the installed maps are hundreds of MB)."""
+    """SHA-256 of a file in Mods as modfiles.sha256_file sees it (a pooled map archive: its original's; cached by its
+    stat: the installed maps are hundreds of MB)."""
     if not os.path.isfile(path):
         return None
     st = os.stat(path)
     key = (os.path.normcase(os.path.abspath(path)), st.st_mtime_ns, st.st_size)
     if key not in _FILE_SHA:
-        with open(path, 'rb') as f:
-            _FILE_SHA[key] = sha256(f.read())
+        _FILE_SHA[key] = sha256_file(path)
     return _FILE_SHA[key]
 
 

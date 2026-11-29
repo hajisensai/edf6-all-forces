@@ -66,6 +66,8 @@ class CampaignLifecycleTests(unittest.TestCase):
         import call_weapons
         import gen
         import make_bigmap
+        import make_destruct_data
+        import make_map_underlay
         import make_optics
         import make_stock_holds
         import make_stock_stores
@@ -84,8 +86,16 @@ class CampaignLifecycleTests(unittest.TestCase):
                                         (gen, 'target_range', None), (make_stock_stores, 'wanted', False),
                                         (make_stock_stores, 'remove', ([], [])), (make_bigmap, 'set_big_world', None),
                                         (make_optics, 'build_stock_redirects', {}), (make_stock_holds, 'build', ({}, [])),
-                                        (make_zw_classes, 'build', {}), (make_zw_vehicles, 'build', {})):   # no Root.cpk here: no Ranger SGOs to derive from
+                                        (make_zw_classes, 'build', {}), (make_zw_vehicles, 'build', {}),   # no Root.cpk here: no Ranger SGOs to derive from
+                                        (make_destruct_data, 'build_all', ({}, [], []))):   # no Chunk02.cpk: no maps
                 stack.enter_context(patch.object(module, name, return_value=value))
+
+            class ModsOnly(make_map_underlay.Maps):   # no Chunk02.cpk here: Mods/MAP alone, no stock maps
+                def __init__(self, root: str) -> None:
+                    self.root = root
+                    self.mods = os.path.join(root, 'Mods', 'MAP')
+                    self.stock: dict[str, str] = {}
+            stack.enter_context(patch.object(make_map_underlay, 'Maps', ModsOnly))
             stack.enter_context(patch.object(buildcache, 'Cache'))
             build = stack.enter_context(self.stub_build())
             stack.enter_context(redirect_stdout(io.StringIO()))

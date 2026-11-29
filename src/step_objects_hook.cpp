@@ -5,6 +5,7 @@
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
+#include "patches.h"
 #include "edf/game_frame.h"
 #include "edf/memory.h"
 #include "edf/step_objects.h"
@@ -29,6 +30,7 @@ void __fastcall FrameRelease(void* system) {
     // caller: a battle without one never reloaded, perfrun --flip's B windows ran A, 2026-11-28). At most a file
     // time a second (IniWatch); the steps' workers are idle here.
     ReloadConfigIfChanged();
+    BodyQualityFrame();   // body_quality.cpp: a new world's quality library checked before its bodies step
 }
 void __fastcall FlushRelease(void* system) {
     stepobj::Releasing();

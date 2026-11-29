@@ -984,6 +984,10 @@ int main() {
           "disabled NPC configuration takes precedence over soldier resource or constructor failure");
     config.customNpcAi=true;allReady=true;
     float footY=0;
+    // The plan's ground finder (ground_snap.h Find) as support_dispatch.cpp calls it.
+    const auto Foot=[](float x,float z,float level,float& floor) {
+        return groundsnap::Find(x,z,level,groundsnap::kStandHeight,npc::navigation::Profile{}.maxWaterDepth,&MapGroundNear,&SeaAt,&MapRay,&floor);
+    };
     terrainSea=Sea::water;waterSurface=1;
     check(!Foot(0,0,0,footY),"soldier collection point cannot use a submerged floor as dry ground");
     waterSurface=0.2f;check(Foot(0,0,0,footY),"shallow wading matches the navigation allowance");

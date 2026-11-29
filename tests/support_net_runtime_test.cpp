@@ -189,6 +189,12 @@ plugin_net::Channel ZwRingGunNetChannel() noexcept {
     plugin_net::Channel c;c.name="zw ring gun";c.magic=0x4752575Au;c.version=1;
     c.minSize=c.maxSize=80;c.receive=&ReceiveZwRingGun;return c;
 }
+// The terrain destruction's craters (terrain_destruct.cpp): TDIG messages, not under test here.
+bool ReceiveTerrainDestruct(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel TerrainDestructNetChannel() noexcept {
+    plugin_net::Channel c;c.name="terrain destruct";c.magic=0x47494454u;c.version=2;
+    c.minSize=24;c.maxSize=1024;c.receive=&ReceiveTerrainDestruct;return c;
+}
 void ResetPvpNetwork() noexcept { ++fixture::pvpResets; }
 void ResetPvp() noexcept { ResetPvpNetwork(); }
 int PvpSupportTeam(const char*) noexcept {return fixture::pvpTeam;}

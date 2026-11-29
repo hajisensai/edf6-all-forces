@@ -131,8 +131,16 @@ namespace crew {
 //      pack list offers only a pack every member takes, and a guest whose room follows one it does not take leaves the
 //      room. A build of 34 still publishes bit 2048, accepts a loadout this one refuses, and writes a v5 word (no k=,
 //      read as no word): it would be named as lacking the preload set, fly a loaded jet stock, and skip the pack checks.
+// 36 (2026-11-29): the terrain destruction channel (terrain_destruct.cpp, terrain_destruct_net.h, magic TDIG v2: the
+//      host's craters numbered per piece, a joining guest's catch-up, the host's hash rounds and a differing guest's
+//      piece grid). A build of 35 neither sends nor reads it: its ground would stay whole where the host's is dug.
+// 37 (2026-11-30): TDIG v4 (a guest's hello at its mission start naming the run it left, which it never takes again,
+//      hash rounds of no row carrying the run: a retry of the same map no longer keeps the last run's craters on a
+//      guest, whichever of host and guest starts first), the guest digs by its host's events whatever its
+//      own ini says, and the host-settings word v7 (g=, the member's terrain dig data: a guest whose data is not its
+//      host's: no 准备 and the room left, room_pack.cpp). A build of 36 sends TDIG v2 (refused here) and writes a v6 word.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=35;  // bit 2048 retired + pylon weighs its rack + room mission packs (word v6)
+constexpr std::int64_t kAllForcesRoomProtocol=37;  // + TDIG v4, word v7 g= (terrain dig data)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

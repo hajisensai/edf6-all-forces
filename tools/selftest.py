@@ -3995,7 +3995,9 @@ def heli_sight_after_aim_lines() -> None:
     "Read" means: by src/plugin.cpp (L"Key"), or by a configuration module plugin.cpp's LoadConfig hands the same ini
     to (INI_MODULES: src/support_config.cpp, LoadSupportConfig(iniPath)). A module's suffixed keys (Prefix_<suffix>, read
     as L"Prefix_%ls") count when the module reads that prefix and the suffix is one of its keys (tools/support_config.py
-    UNIT_KEYS for SupportAircraftCount_); every key a module reads is shipped in the ini, the suffixed ones as an example."""
+    UNIT_KEYS for SupportAircraftCount_); every key a module reads is shipped in the ini, the suffixed ones as an example.
+    Install-time keys count when tools/config_keys.py names the Python module that reads them (read='<path>.py') and
+    that module declares it (INI_KEY = '<Key>'): MapUnderlay (tools/make_map_underlay.py), MapTexturePool (pylib/maptexpool.py)."""
     crew = src('src/crew.cpp')
     hook = crew.split('void __fastcall InputHook(', 1)[1].split('\n}\n', 1)[0]
     lines, sight = registry_index('kVehicleSteps', 'AimLines'), registry_index('kVehicleSteps', 'HeliSightFrame')
@@ -4016,11 +4018,16 @@ def heli_sight_after_aim_lines() -> None:
     example = {'SupportAircraftCount_': r'\d', 'SupportPreset_': r'[a-z]', 'SupportVehicle_': r'[A-Z]',
                'SupportCrewColour_': r'[0-9A-FX]'}   # a count; a kind; a gun; a colour
 
+    import config_keys
+    install_time = {k.name: k.read for k in config_keys.KEYS if k.read.endswith('.py') and k.name != 'Edf41MaterialCompatibility'}
+
     def read(key: str) -> bool:
         if f'L"{key}"' in plugin or any(f'L"{key}"' in m for m in modules.values()):
             return True
         if key == 'Edf41MaterialCompatibility':
             return key.lower() in src('tools/installer.py').lower() and 'material_compat=' in src('tools/installer.py')
+        if key in install_time:   # read at install time by the Python module tools/config_keys.py names (read=...)
+            return bool(re.search(rf"^INI_KEY = '{key}'$", src(install_time[key]), re.M))
         for prefix, known in suffixes.items():
             if key.startswith(prefix) and key[len(prefix):] in known:
                 return any(f'L"{prefix}%ls"' in m for m in modules.values())
@@ -5042,6 +5049,16 @@ def ini_sections_match_windows() -> None:
 # ---------------------------------------------------------------- interrupted runs
 
 
+def _mods_only_maps(mmu):  # make_map_underlay
+    """make_map_underlay.Maps of a stand-in game with no Chunk02.cpk: Mods/MAP alone, no stock maps."""
+    class ModsOnly(mmu.Maps):
+        def __init__(self, root: str) -> None:
+            self.root = root
+            self.mods = os.path.join(root, 'Mods', 'MAP')
+            self.stock: dict[str, str] = {}
+    return ModsOnly
+
+
 @contextlib.contextmanager
 def patched(obj: object, **attrs: object) -> Iterator[None]:
     """Sets attributes of `obj` for the duration of the block, then puts the originals back."""
@@ -5712,6 +5729,11 @@ def pack_install_upgrade_uninstall() -> None:
             # the stock shotguns held as the rifles (tools/make_stock_holds.py): written, gone again with uninstall 1
             holds = {'WEAPON/FAKE_SHOTGUN.SGO': b'held'}
             enter(patched(importlib.import_module('make_stock_holds'), build=lambda game: (dict(holds), [])))
+            # the map steps (tools/make_map_underlay.py, tools/make_destruct_data.py): no Chunk02.cpk here, so no stock
+            # maps to read; their ledger install / release and the texture pool run for real
+            mmu = importlib.import_module('make_map_underlay')
+            enter(patched(mmu, Maps=_mods_only_maps(mmu)))
+            enter(patched(importlib.import_module('make_destruct_data'), build_all=lambda game, names=None, say=None: ({}, [], [])))
             # the out-of-game loadouts' files (tools/support_loadout.py): written after the plugin's ini, gone with uninstall 1
             loadout = {'OBJECT/EDF6VC_LO_TANK_4000000000000C81.SGO': b'loaded tank'}
             built_from: list[str] = []
@@ -6994,8 +7016,10 @@ def map_wired() -> None:
     assert 'if(pauseClose.CloseNow(game.open))Close("the game was paused");' in code, 'Frame must close the map after a pause'
     assert 'pauseClose.Reset();' in code, 'ResetMap must drop a pause seen in the last mission'
     # The scene's end (mission.cpp ReleaseGroupHook, FreeResourceGroup(2)): every step stamp stale, the scope wheel let go.
-    assert re.search(r'if\(static_cast<std::uint32_t>\(group\)==kSceneGroup\)\s*\{?\s*SceneOver\(\);', mission), \
-        'the scene end must reach SceneOver'
+    # (the group's test inline, or named `scene` once: the texture pool's step runs after the original release)
+    assert re.search(r'if\(static_cast<std::uint32_t>\(group\)==kSceneGroup\)\s*\{?\s*SceneOver\(\);', mission) or \
+        re.search(r'const bool scene=static_cast<std::uint32_t>\(group\)==kSceneGroup;\s*if\(scene\)\s*\{?\s*SceneOver\(\);',
+                  mission), 'the scene end must reach SceneOver'
     for key in ('Map', 'MapKey', 'MapButton', 'MapViewDistance'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
     for key in ('MapKey', 'MapButton', 'MapViewDistance'):
@@ -7083,13 +7107,14 @@ def map_wired() -> None:
     assert sorted(readers) == sorted(['heli.cpp', 'highcam.cpp', 'payload.cpp', 'playerjet.cpp', 'seatswitch.cpp', 'turretcam.cpp',
                                       'map.cpp', 'mapcmd.cpp', 'proteus.cpp', 'npcai.cpp', 'drill.cpp', 'sazabi.cpp', 'dreadnought.cpp', 'sightzoom.cpp',
                                       'debug_spawn.cpp', 'firstperson.cpp', 'room_ui.cpp', 'vehicle_look.cpp', 'thermal.cpp', 'enemy_control.cpp',
-                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp']), f'a new key reader: make it give way to the map ({readers})'
+                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp']), f'a new key reader: make it give way to the map ({readers})'
     assert 'InFront() && !MapHoldsKeys()' in src('src/worldmap.cpp'), "the world map select's keys give way to the map"
     assert 'if(!InFront() || MapHoldsKeys()){in.ntyped=0;return in;}' in src('src/armory.cpp'), "整备's keys give way to the map"
     assert 'InFront() && !MapHoldsKeys()' in src('src/debug_spawn.cpp'), 'the debug spawn keys give way to the map'
     assert 'Keys k;\n    if(MapHoldsKeys())return k;' in src('src/pack_switch.cpp'), "the HQ's pack switch keys give way to the map"
     assert 'if(MapHoldsKeys())return false;' in src('src/vehicler_logistics.cpp'), "the Vehicler's resupply key gives way to the map"
     assert 'return !MapHoldsKeys() && (edf::AsyncKey(vk)&0x8000)!=0;' in src('src/room_share.cpp'), "the room share's copy / paste keys give way to the map"
+    assert 'InFront() && !MapHoldsKeys() && (edf::AsyncKey(vk)&0x8000)!=0' in src('src/terrain_destruct.cpp'), "the terrain destruction's dev keys give way to the map"
     fp = src('src/firstperson.cpp')
     key_input = fp.split('bool KeyInputAllowed(const unsigned char* human) noexcept {', 1)[1].split('\n}', 1)[0]
     assert 'if(MapHoldsHumanKeys(human))return false;' in key_input

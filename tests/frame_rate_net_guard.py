@@ -154,6 +154,8 @@ check(sum(n in src for n in PER_FRAME_FILES) >= 15, 'the per-frame files are whe
 PLUGIN_SENDERS = {'barrage.cpp', 'floatgun.cpp', 'gravity_net.cpp', 'player_vehicle.cpp', 'support_points.cpp', 'ultimate.cpp',
                   'runeblade.cpp', 'runeblade_melee.cpp', 'vehicler_logistics.cpp',
                   'blackhole.cpp',   # as ultimate.cpp: start / end once a show, a keep every kKeepMs (GetTickCount64)
+                  'terrain_destruct.cpp',   # TerrainDestructTick (module tick kAfterHudPublish): an event a host blast
+                                            # dug, the hash round every TerrainDestructHashSeconds (GetTickCount64)
                   'zw_ringgun.cpp'}  # ZwRingGunTick from ZwVehicleGearTick (module tick kAfterHudPublish, SharedFrameTick:
                                      # once a logic frame); a shot a zwring::Fire clock step (kInterval logic frames) held
 senders = {n for n, t in src.items() if re.search(r'plugin_net::(Send|Broadcast|SendHost)\(', t)} - {'plugin_net.cpp'}

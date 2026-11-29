@@ -34,6 +34,10 @@
 // the host's in-room pack list offers only a pack every member takes, and a guest whose room follows one it does not take
 // leaves the room (room_pack.cpp). In this word rather than a key of its own: this process already publishes
 // EDF6COOP_MEMBER_ATTRIBUTE_MAX_KEYS (16) distinct keys.
+// Word v7 (2026-11-30, room protocol 37) adds g=, this member's installed terrain dig data (terrain_destruct.h
+// TerrainDestructFingerprint: every Mods\MAP\*.DESTRUCT's name and hash, 16 upper-case hex digits, 0 none): a guest
+// digs by its host's events on its own copy of the map's data, so a guest whose g= is not its host's leaves the room
+// with the reason said (room_pack.cpp) rather than dig other craters than the host's.
 //
 #pragma once
 #include "preload_set_logic.h"
@@ -70,11 +74,12 @@ enum : std::uint32_t {
     // (mod_room.h kAllForcesRoomProtocol), so the word's n= / p= are every member's; not reused for another feature
     kFeatHostRules=4096u,     // word v5: host support policy for the armory
     kFeatRoomPacks=8192u,     // word v6: k=, the member's installed mission packs (room_pack_logic.h)
+    kFeatTerrainData=16384u,  // word v7: g=, the member's installed terrain dig data (terrain_destruct.h)
 };
 inline constexpr std::uint32_t kFeatures=kFeatHostSettings|kFeatCreditReload41|kFeatBikeCarDrive|kFeatBikeGunner|
                                          kFeatOutfit41Colours|kFeatNoClimb41|kFeatBikeGrounded|kFeatBikeGunMount|
                                          kFeatBikeRide|kFeatCommander|kFeatScopeSpread|kFeatHostRules|
-                                         kFeatRoomPacks;
+                                         kFeatRoomPacks|kFeatTerrainData;
 inline constexpr std::size_t kVersionMost=24;
 
 struct Word {
@@ -86,12 +91,15 @@ struct Word {
     std::uint64_t supportDisabled=0;
     float ptScale=1.0f;
     char packs[roompack::kTextSize]{};   // k= (room_pack_logic.h), "" no pack installed
+    std::uint64_t terrain=0;             // g= (terrain_destruct.h TerrainDestructFingerprint), 0 no dig data installed
 };
-inline constexpr std::size_t kWordMost=200+roompack::kTextSize;
+inline constexpr std::size_t kWordMost=220+roompack::kTextSize;
 inline constexpr float kMostPtScale=100.0f;   // plugin.cpp's bound of SupportPtScale (support_points_net.h kMostScale)
-// The longest word FormatWord writes: "6;v=" + version + ";f=" + 8 + ";r=1;c=1;m=1" + ";s=1," + 4 numbers of 6 digits
-// with 3 commas + ";d=" + 16 + ";t=" + 8 followed by both 32-digit preload sets, ";k=" + the packs, and its NUL. room_sync_logic.h reserves kWordMost of Coop's 4096 bytes for it.
-inline constexpr std::size_t kWordLongest=4+(kVersionMost-1)+3+8+12+5+(4*6+3)+3+16+3+8+2*(3+preload::kTextSize-1)+3+(roompack::kTextSize-1)+1;
+// The longest word FormatWord writes: "7;v=" + version + ";f=" + 8 + ";r=1;c=1;m=1" + ";s=1," + 4 numbers of 6 digits
+// with 3 commas + ";d=" + 16 + ";t=" + 8 followed by both 32-digit preload sets, ";k=" + the packs, ";g=" + 16, and its
+// NUL. room_sync_logic.h reserves kWordMost of Coop's 4096 bytes for it.
+inline constexpr std::size_t kWordLongest=4+(kVersionMost-1)+3+8+12+5+(4*6+3)+3+16+3+8+2*(3+preload::kTextSize-1)+3+(roompack::kTextSize-1)+
+                                          3+16+1;
 static_assert(kWordLongest<=kWordMost,"the longest word fits its buffer and its share of Coop's budget");
 // A SupportPtScale in the word: the float's bits (exact), and back (false: not a scale plugin.cpp would have taken).
 inline std::uint32_t ScaleBits(float v) noexcept { std::uint32_t b=0;std::memcpy(&b,&v,sizeof(b));return b; }
@@ -115,11 +123,11 @@ inline bool FormatWord(const Word& w,char* out,std::size_t size) noexcept {
     if(!ScaleOfBits(ScaleBits(w.ptScale),scale))return false;
     char needs[preload::kTextSize]{},room[preload::kTextSize]{};
     if(!preload::Format(w.needs,needs,sizeof(needs)) || !preload::Format(w.room,room,sizeof(room)))return false;
-    const int n=std::snprintf(out,size,"6;v=%s;f=%X;r=%d;c=%d;m=%d;s=%d,%d,%d,%d,%d;d=%llX;t=%08X;n=%s;p=%s;k=%s",w.version,static_cast<unsigned>(w.features),
+    const int n=std::snprintf(out,size,"7;v=%s;f=%X;r=%d;c=%d;m=%d;s=%d,%d,%d,%d,%d;d=%llX;t=%08X;n=%s;p=%s;k=%s;g=%016llX",w.version,static_cast<unsigned>(w.features),
                               w.vanillaRecruit ? 1 : 0,w.npcFreeSquadCover ? 1 : 0,w.commander ? 1 : 0,w.scope.on ? 1 : 0,
                               static_cast<int>(ScopeToWord(w.scope.sniperHip)),static_cast<int>(ScopeToWord(w.scope.sniperHipMin)),
                               static_cast<int>(ScopeToWord(w.scope.hip)),static_cast<int>(ScopeToWord(w.scope.aim)),static_cast<unsigned long long>(w.supportDisabled),
-                              static_cast<unsigned>(ScaleBits(w.ptScale)),needs,room,w.packs);
+                              static_cast<unsigned>(ScaleBits(w.ptScale)),needs,room,w.packs,static_cast<unsigned long long>(w.terrain));
     return n>0 && static_cast<std::size_t>(n)<size;
 }
 namespace detail {
@@ -177,7 +185,7 @@ inline bool Hex(std::string_view v,std::size_t most,std::uint64_t& out) noexcept
 inline bool ParseWord(std::string_view text,Word& out) noexcept {
     Word w;
     std::string_view rest=text,v;
-    if(rest.substr(0,2)!="6;")return false;
+    if(rest.substr(0,2)!="7;")return false;
     rest.remove_prefix(2);
     if(!detail::Field(rest,"v=",v) || v.empty() || v.size()>=kVersionMost)return false;
     std::memcpy(w.version,v.data(),v.size());
@@ -194,8 +202,9 @@ inline bool ParseWord(std::string_view text,Word& out) noexcept {
        !ScaleOfBits(static_cast<std::uint32_t>(bits),w.ptScale))return false;
     if(!detail::Field(rest,"n=",v) || !preload::Parse(v,w.needs))return false;
     if(!detail::Field(rest,"p=",v) || !preload::Parse(v,w.room))return false;
-    if(!detail::Field(rest,"k=",v) || v.size()>=roompack::kTextSize || !roompack::Valid(v) || !rest.empty())return false;
+    if(!detail::Field(rest,"k=",v) || v.size()>=roompack::kTextSize || !roompack::Valid(v))return false;
     std::memcpy(w.packs,v.data(),v.size());
+    if(!detail::Field(rest,"g=",v) || v.size()!=16 || !detail::Hex(v,16,w.terrain) || !rest.empty())return false;
     out=w;
     return true;
 }

@@ -18,6 +18,7 @@ bool HumanOnFoot(const unsigned char*) noexcept { return true; }
 void SupportDispatchTick() noexcept {}
 void VehiclerStartTick() noexcept {}   // the Vehicler's start seat (vehicler_start.cpp, not linked here)
 void ZwVehicleGearTick() noexcept {}   // the Vehicler's V4..V9 gear (zw_vehicle_gear.cpp, not linked here)
+void TerrainDestructTick() noexcept {}   // terrain destruction (terrain_destruct.cpp, not linked here)
 void FlushLog() noexcept {}
 namespace modules {   // the reset pass is modules_load.cpp's (not linked here): a module taken off has nothing to reset
 ResetRun ResetModule(Id) noexcept { return {}; }
@@ -58,8 +59,8 @@ bool testJet=false;
 bool testDrone=false;   // JetFliesItself: one of the plugin's launched drones
 float testDoor[3]={30.3f,0.0f,1.8f};
 bool testHail=false,testComing=false;float testHailAt[3]={500.0f,150.0f,0.0f};   // PlayerJetHailHint
-float testFloor=exitground::kNoFloor,warpedTo[3]{};int warpCount=0;   // ExitGroundTick's world
-float testLower=exitground::kNoFloor;
+float testFloor=groundsnap::kNoFloor,warpedTo[3]{};int warpCount=0;   // ExitGroundTick's world
+float testLower=groundsnap::kNoFloor;
 void Check(bool value,const char* why){++checks;if(!value){++failures;std::printf("FAIL %s\n",why);}}
 void __fastcall Ride(void*,bool){++calls;}
 void Time(unsigned ms){clock.game=3600000+ms;clock.wall=GetTickCount64();player.at=clock.game;}
@@ -111,11 +112,11 @@ bool InstallNpcAi() noexcept{return false;}
 bool PlayerJetHailHint(const float*,float* at,float* distance,bool* coming) noexcept{
     if(!testHail)return false;
     std::memcpy(at,testHailAt,12);*distance=520.0f;*coming=testComing;return true;}
-bool MapGroundNear(float,float,float,float* h,bool) noexcept{if(testFloor==exitground::kNoFloor)return false;*h=testFloor;return true;}
-float MapFloorRay(const float* a,const float* b,float* hit) noexcept {
-    float y=exitground::kNoFloor;
+bool MapGroundNear(float,float,float,float* h,bool) noexcept{if(testFloor==groundsnap::kNoFloor)return false;*h=testFloor;return true;}
+float MapGroundRay(const float* a,const float* b,float* hit) noexcept {
+    float y=groundsnap::kNoFloor;
     for(float h:{testFloor,testLower})if(h<=a[1] && h>=b[1] && h>y)y=h;
-    if(y==exitground::kNoFloor)return -1.0f;
+    if(y==groundsnap::kNoFloor)return -1.0f;
     hit[0]=a[0];hit[1]=y;hit[2]=a[2];return a[1]-y;
 }
 bool WarpHuman(unsigned char* h,const float* p) noexcept{std::memcpy(warpedTo,p,12);std::memcpy(h+kPosition,p,12);++warpCount;return true;}
@@ -262,30 +263,30 @@ int main(){
     Put<void*>(testHuman,kHumanVehicleCtrl,testCtrl);
     Check(!PlayerBoardingEntrance(&entry),"riding: no hail hint either");
     Put<void*>(testHuman,kHumanVehicleCtrl,nullptr);testHail=false;
-    // Off a vehicle, in the floor (exit_ground.h): put on it, inside the watch only, and only after a ride.
+    // Off a vehicle, in the floor (ground_snap.h Correct): put on it, inside the watch only, and only after a ride.
     auto exitCase=[&](float y,float floor,unsigned after,bool rode) {
         Setup();testFloor=floor;warpCount=0;
         if(rode){Put<void*>(testHuman,kHumanVehicleCtrl,testCtrl);ExitGroundTick();}
         Put<void*>(testHuman,kHumanVehicleCtrl,nullptr);Put<float>(testHuman,kPosition+4,y);ExitGroundTick();
         Time(100+after);ExitGroundTick();
-        testFloor=exitground::kNoFloor;
+        testFloor=groundsnap::kNoFloor;
         return warpCount;
     };
-    Check(exitCase(-1.0f,0.0f,0,true)==1 && warpedTo[1]==exitground::kLift,"a soldier put down a metre in the floor is put on it");
+    Check(exitCase(-1.0f,0.0f,0,true)==1 && warpedTo[1]==groundsnap::kLift,"a soldier put down a metre in the floor is put on it");
     Check(exitCase(0.0f,0.05f,0,true)==0,"feet a few cm in a slope are left standing");
     Check(exitCase(-1.0f,0.0f,0,false)==0,"no ride, no exit: a soldier walking is not touched");
     Check(exitCase(-12.0f,0.0f,0,true)==0,"a floor 12 m over them (a deck, a roof) is not theirs");
     testLower=0.0f;
     Check(exitCase(3.5f,6.0f,0,true)==0,"a legal bridge-under exit remains below the nearer deck");
     Check(exitCase(6.5f,6.0f,0,true)==0,"an exit above a bridge stays above it");
-    testLower=exitground::kNoFloor;
+    testLower=groundsnap::kNoFloor;
     {
         Setup();testFloor=0.0f;warpCount=0;
         Put<void*>(testHuman,kHumanVehicleCtrl,testCtrl);ExitGroundTick();
         ResetCrew(); // the next mission may reuse the exact same Human allocation
         Put<void*>(testHuman,kHumanVehicleCtrl,nullptr);Put<float>(testHuman,kPosition+4,-1.0f);ExitGroundTick();
         Check(warpCount==0,"a mission reset cancels the old ride even when the Human address is reused");
-        testFloor=exitground::kNoFloor;
+        testFloor=groundsnap::kNoFloor;
     }
     {
         Setup();testFloor=0.0f;warpCount=0;
@@ -293,21 +294,21 @@ int main(){
         testHuman[kDead]=1;ExitGroundTick();testHuman[kDead]=0;
         Put<void*>(testHuman,kHumanVehicleCtrl,nullptr);Put<float>(testHuman,kPosition+4,-1.0f);ExitGroundTick();
         Check(warpCount==0,"revival cannot inherit a pre-death exit watch");
-        testFloor=exitground::kNoFloor;
+        testFloor=groundsnap::kNoFloor;
     }
     {
         Setup();testFloor=0.0f;warpCount=0;
         Put<void*>(testHuman,kHumanVehicleCtrl,testCtrl);ExitGroundTick();testConfig.enabled=false;
         Put<void*>(testHuman,kHumanVehicleCtrl,nullptr);Put<float>(testHuman,kPosition+4,-1.0f);ExitGroundTick();
         Check(warpCount==0,"disabling the plugin cancels the exit correction");
-        testFloor=exitground::kNoFloor;
+        testFloor=groundsnap::kNoFloor;
     }
     {   // in the floor only after the watch: not touched
         Setup();testFloor=0.0f;warpCount=0;
         Put<void*>(testHuman,kHumanVehicleCtrl,testCtrl);ExitGroundTick();
         Put<void*>(testHuman,kHumanVehicleCtrl,nullptr);ExitGroundTick();
         Time(100+kExitWatchMs+500);Put<float>(testHuman,kPosition+4,-1.0f);ExitGroundTick();
-        testFloor=exitground::kNoFloor;
+        testFloor=groundsnap::kNoFloor;
         Check(warpCount==0,"past the exit watch the soldier is the game's again");
     }
     {   // Turning off the plugin must give back its own line counts even in empty seats.
