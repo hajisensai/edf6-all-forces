@@ -46,13 +46,13 @@
 ### 层 A：防穿底 / 防穿模
 - ~~A1 **城市 MDB 块碰撞对齐渲染**~~：**取消**（11-29 A2 复核）。「渲染高于碰撞 ≥0.3 m」是逐顶点抽样的伪影：按三角形重心、面积加权，NW_DANTI01 / NW_KOUSOUBLD601 的地面块都 ≤ 0.01%；高出的顶点在凸边上，旁移 2 cm 就有 5 cm 内的碰撞。原版只剩地下房间内部的几块小面积（≤ 14 m²）。证据见 `docs/map-redesign-re-colerr.md` §5，`tests/test_terrain_check.py` 守着。
 - A2 **`tools/terrain_check.py`**（已做，由原测量脚本 terrain_survey 演化）：洞 / 台阶缝 / 缺碰撞块 / 渲染碰撞高差 / 非流形边，库接口 `check_map()` 返回结构化报告；`tools/edf41_maps.py`（SK 图）和 `tools/make_xm_maps.py build` 不过就抛 `ValueError`、不出包；`tests/test_terrain_check.py` 用合成网格。SK 接缝焊接不需要（台阶缝是伪影），X-Morph `_o` 块不需要碰撞。仍未做：2014 碰撞图（NW_KASENJIKI01）补摆放链；带俯仰 / 横滚的记录（如 SK_CRATER01 的 `sk_rockll02b`）不检查，因为记录 x / z 旋转的顺序未知。
-- A3 **托底凸体**：安装期往 MAD 加额外静态 body（原版建体链 0x17D2A0 照常建，不需要插件生命周期）。按 FMB 地面四叉树切块，每块取「地表顶点 ∪ 下移 3 m」的凸包，顶面与地表偏差 > 0.1 m 就继续细分；下方 3 m 内有其它碰撞（隧道、地下层）的块跳过。filterInfo 自己构造为 layer 17。
+- A3 **托底高度场**（落地版）：凸包方案太慢已弃。安装期按 FMB 地面块各生成一个 hknpHeightFieldShape（type 13），body 名 `<model>.<node>_edf6underlay0`、filterInfo 0x11（layer 17），表面在地表下方贴合，原版建体链照常建出（`pylib/map_underlay.py`、`pylib/hkheightfield.py`、`tools/make_map_underlay.py`）。8 进程安装约 98 s，单图运行时内存 ≤ 4.3 MiB。地形破坏时同步改高度场采样（geom+0x18 u16，updateRegion 0xE3C530）。旧格式 Havok 地图（11 张）和非 FMB 城市图暂无托底，登遗留。
 - A4 **运动质量**：写接口 slot 37 0xE51280 / 包装 0x6ED2D0。布娃娃、尸体、载具、碎片升到带连续投射的质量；ini 开关可热切换，对比实机。可选：动态体开 0x2000（读取点未确认，作为实验开关）。
 - A5 **`src/ground_snap.h`**：合并 9 种找地实现（两份逐字相同的 Foot、ClearGround/OverGround 等），只在规划层调用；地面射线跳过活动刚体。
 - 托底之下仍有物体：只记日志（地图、坐标、类型）回传测试站，不传送。
 
 ### 层 B：硬盘
-- B1 **贴图共享池**：安装器把重复贴图移进 `Mods/MAP/_SHARED.RAB`，在 mdb 里改名为池专用名 `_POOL_<sha256 前 16 位>.DDS`；插件把 0x110F640 / 0x110F70F 两处 call 同时换成 thunk，本档案查不到且名字以 `_POOL_` 开头时查池的 TEXTURE 表；开局用 0x110B460 打开池并永久持有。地图和载具共用这条路径，所以必须靠前缀限定。预计省约 2.7 GB（mod 地图），原版地图另算。
+- B1 **贴图共享池**（落地版）：单一永久池会让显存常驻上涨，改为按地图分组：安装器把重复贴图移进 `Mods/MAP/_SHARED_<KK>.RAB`，成员改名 `_POOL_<KK>_<H16>`，索引 `_SHARED.IDX`（`pylib/maptexpool.py`，ini `MapTexturePool`）。插件把 0x110F640 / 0x110F70F 两处 call 同时换成 thunk（必须两处一起换），名字以 `_POOL_` 开头且本档案查不到时查池；分组按本场景全部地图 RAB 的并集打开持有，场景资源组 2 释放时（0x70E35E→0x7A2EE0 之后）全放。HD 流式请求对分组持强引用（已用汇编守卫证明）。天气 RAB（约 1.3 GB）尚未入池，登遗留。
 - ~~B2 中分辨率贴图选项~~：用户 11-29 否掉（「删掉这个设定，直接全分辨率就行了」）。贴图一律全分辨率，只靠 B1 去重省空间。
 - B3 安装包与磁盘分开给前后对比。
 
