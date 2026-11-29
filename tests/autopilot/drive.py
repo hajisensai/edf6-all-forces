@@ -733,7 +733,9 @@ def command(game: str, text: str, gate: Gate | None = None) -> None:
     path = os.path.join(plugins(game), NAME + '.cmd')
     with open(path + '.tmp', 'w') as f:
         f.write(text)
-    os.replace(path + '.tmp', path)
+    # The plugin's poll holds the command file open (FILE_SHARE_DELETE) as the keys file's: os.replace refuses it
+    # then (WinError 5, PR #364), the POSIX rename takes and the poll reads the new file the next time.
+    replace_open(path + '.tmp', path)
 
 
 def mem(game: str, n: int) -> None:

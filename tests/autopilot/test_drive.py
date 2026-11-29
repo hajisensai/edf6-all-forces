@@ -812,6 +812,29 @@ class ReplaceOpenTest(unittest.TestCase):
             self.assertEqual(keys.read_text(), '10c 112')
             self.assertFalse(Path(str(keys) + '.tmp').exists())
 
+    def test_command_renamed_over_the_one_the_plugin_is_taking(self):
+        # The plugin's PollCommand opens the command file to delete it when closed (autopilot.cpp): a command
+        # replace_open renames over it meanwhile is another file, still there for the next poll, where os.replace
+        # was refused (WinError 5) and the old read-then-DeleteFileW deleted it unread.
+        from ctypes import wintypes as wt
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.CreateFileW.restype = wt.HANDLE
+        kernel.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.LPVOID, wt.DWORD, wt.DWORD, wt.HANDLE]
+        kernel.CloseHandle.argtypes = [wt.HANDLE]
+        with tempfile.TemporaryDirectory() as d:
+            cmd = Path(d) / 'EDF6Autopilot.cmd'
+            cmd.write_text('next M001 1')
+            # GENERIC_READ | DELETE, every share mode, OPEN_EXISTING, FILE_FLAG_DELETE_ON_CLOSE
+            taking = kernel.CreateFileW(str(cmd), 0x80000000 | 0x00010000, 7, None, 3, 0x04000000, None)
+            self.assertNotEqual(taking, wt.HANDLE(-1).value)
+            try:
+                Path(str(cmd) + '.tmp').write_text('quit')
+                drive.replace_open(str(cmd) + '.tmp', str(cmd))
+            finally:
+                kernel.CloseHandle(taking)
+            self.assertEqual(cmd.read_text(), 'quit')
+            self.assertFalse(Path(str(cmd) + '.tmp').exists())
+
 
 if __name__ == '__main__':
     unittest.main()
