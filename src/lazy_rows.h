@@ -10,6 +10,11 @@
 // (one log line), never a half-initialised table.
 #pragma once
 #include "plugin_log.h"
+// The protocol headers that hold LazyRows (enemy_control_protocol.h, command_protocol.h) are included by pure tests
+// that use std::min / std::max: Windows.h must not bring its min / max macros with this header.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <Windows.h>
 #include <atomic>
 #include <cstddef>

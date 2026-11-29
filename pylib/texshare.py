@@ -23,6 +23,24 @@ jets' four (tools/make_jets.py), the C-130's two (tools/make_c130.py) and the Dr
 emplacements (tools/make_emp.py). Another writer of an SGO on one of these
 models (testrange/gen.py) asks `installed` which archive is there and `redirect`s its SGO to it.
 
+Not merged, by measure (2026-11-29, the installed archives, members uncompressed; a merge pays only where its archives
+are always resident together, src/preload_set_logic.h decides what a mission loads):
+  * the Dreadnought and its four fighters (tools/make_dreadnought.py, EDF6VC_DN_*.MRAB): the ship carries a copy of each
+    fighter's textures for the fighters parked in its bays (10.9 MB of its 59.1). But the fighters' models are also the
+    four support aircraft's (vcobjects.SUPPORT_JETS, Body::sup*), whose bodies every mission with the support bar on
+    preloads (SupportPreloadCatalog; SupportConfig.disabled is 0 by default), while the Dreadnought is loaded only when
+    a member equips its call. One archive for all five: +48.5 MB in every mission without the Dreadnought. The ship
+    with the fighters and the supports on the fighter archives apart: +1.4 MB when both are loaded (the default with
+    the Dreadnought equipped: the fighters' models twice), -10.9 MB only without the support bar. Neither is a gain.
+  * the Dreadnought with its emplacements (EDF6VC_EMP.MRAB wears the hull's 33.7 MB plating): the emplacements are
+    calls of their own (src/calls.inc), the Dreadnought's turrets fire their rounds, not their models.
+  * the rest (`python pylib/texshare.py <Mods/OBJECT> <every EDF6VC_*.MRAB>`: 582 MB of texture copies among 135
+    archives): the largest groups are one vehicle's colour variants (EDF6VC_OPTIC_V515_RETROBALAM*, _V504_BEGARUTA*,
+    _V612_NIX_*: the optics generator's per-variant cockpit archives, one per vehicle variant a mission spawns), stock
+    hulls a generated vehicle shares with an optics archive (V505 / V403 / V404 tanks, the 410 heli), or vehicles of
+    different calls (VULCAN / QUADVULCAN, KATYUSHA / V607): none of them is loaded as a set, so one archive would load
+    every member's models for any one of them.
+
   python pylib/texshare.py [Mods/OBJECT dir] [A,B,...]...   duplicate texture bytes across the given archives
 """
 from __future__ import annotations
