@@ -206,6 +206,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/native_body_math.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/target_grid.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/bullet_expand_cull.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/object_update_mt.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/body_quality.cpp)
 # The game thread's synchronous file reads in the resource cache 0x84E80 (src/sync_load_probe.h, docs/sync-load-re.md).
 target_sources(EDF6VehicleCrew PRIVATE src/sync_load_probe.cpp)
 # The mission scripts' own preloads chained: a script-placed vehicle's weapon SGOs queued with it (src/script_preload.cpp).
@@ -1028,6 +1029,11 @@ add_test(NAME team_native COMMAND team_native_test)
 add_executable(havok_props_test tests/havok_props_test.cpp)
 target_compile_options(havok_props_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME havok_props COMMAND havok_props_test)
+# The hknp body quality upgrade (src/body_quality_logic.h): presets, remap table, caves; EDF.dll's sites when given.
+add_executable(body_quality_test tests/body_quality_test.cpp)
+target_compile_options(body_quality_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME body_quality COMMAND body_quality_test "${EDF6_NATIVE_DLL}")
+set_tests_properties(body_quality PROPERTIES SKIP_RETURN_CODE 77)
 # ai::World's agent capacity sites (src/aiworld_capacity_logic.h) offline, and against the real EDF.dll: every site's
 # bytes, and no access to the stock agent table outside them (tests/aiworld_capacity_audit.py, skipped without one).
 add_executable(aiworld_capacity_test tests/aiworld_capacity_test.cpp)

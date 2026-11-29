@@ -486,6 +486,13 @@
    ],
    "scripts": []
   },
+  "body_quality": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "bullet_expand_cull": {
    "labels": [
     "plugin-core",

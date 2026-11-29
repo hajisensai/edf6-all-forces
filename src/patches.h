@@ -30,4 +30,11 @@ bool InstallBodyBox() noexcept;                    // body_box.cpp: before Insta
 bool BodyWorldBox(const void* body,float* box) noexcept;
 // physics.cpp: stock EDF6 physics defects, patched at load (needs a game restart to toggle)
 bool InstallPhysics() noexcept;
+// body_quality.cpp: ragdolls and the car chassis moved to hknp body qualities that cast (ini BodyQualityUpgrade, live).
+// InstallBodyQuality from InstallPhysics; SetBodyQuality from every config load; BodyQualityFrame once a frame
+// (FrameRelease: the world's quality library checked once a world); BodyQualityChassis from the car step's setLinVel.
+bool InstallBodyQuality() noexcept;
+void SetBodyQuality(bool on,int ragdoll,int chassis,bool flip) noexcept;
+void BodyQualityFrame() noexcept;
+void BodyQualityChassis(void* wrapper) noexcept;
 }  // namespace crew
