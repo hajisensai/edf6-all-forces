@@ -3606,6 +3606,15 @@
    ],
    "scripts": []
   },
+  "flight_plan": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "flight_spread_check": {
    "labels": [
     "plugin-air",

@@ -11,8 +11,8 @@
 //   Run kind     a dive (guns or rockets on board: their nose has to be on the line) or level (bombs only: they fall where
 //                they fall from any height, so the run is flown level over the line at LevelOver)
 //   DiveFloor    the lowest a dive comes to over the mark: over the lane's own ground and buildings (its profile, sampled
-//                once), over its bombs' blast (kBombLeastAlt) while it has bombs, plus the height its pull-out at the
-//                end loses at its speed and g (PullDrop) -- so nothing on the line makes it pull up before the line's end
+//                once) by kClearOverTop and the height its pull-out at the end loses at its speed and g (PullDrop), over
+//                its bombs' blast (kBombLeastAlt) while it has bombs -- nothing on the line lifts it before the line's end
 //   Radius       an aircraft's room by its size: a flight's others kept off by the sum of the two (spread::Mate::want)
 #pragma once
 #include "flight_spread.h"
@@ -24,7 +24,10 @@ namespace flightplan {
 
 constexpr float kG=9.8f;
 constexpr float kLayerGap=40.0f;          // m: every other lane this much higher
-constexpr float kClearOverTop=35.0f;      // m over the highest ground / building on its lane a dive's floor keeps
+constexpr float kClearOverTop=25.0f;      // m over the highest ground / building its lowest keeps (jet_internal.h kMinAlt: the
+                                          // ground guard never lifts it on its line)
+constexpr float kFloorDip=sortie::kStrafeFloor*0.4f;   // m under its floor a dive dips before its nose is pushed up (jet_sortie.cpp
+                                                       // StrafeNose; the stock 0.6 x kStrafeFloor over flat ground)
 constexpr float kBombClear=14.0f;         // m over kBombLeastAlt a bomb-carrying dive's floor keeps
 constexpr float kLevelLeast=150.0f;       // m over the mark: a level bomb run's least height
 constexpr float kLevelOverTop=60.0f;      // m over the highest ground / building on its lane a level run keeps
@@ -55,13 +58,31 @@ inline float PullDrop(float speed,float g,float angle) noexcept {
     const float n=g>1.2f ? g-1.0f : 0.2f;
     return speed*speed/(n*kG)*(1.0f-std::cos(angle));
 }
-// The lowest a dive comes to over the mark (StrafeHeight / StrafeLead's floor). `top`: the highest ground or building
-// on its lane over the mark (m; below the mark negative).
-inline float DiveFloor(float top,bool bombs,float speed,float g) noexcept {
-    float floorOver=sortie::kStrafeFloor;
-    if(top+kClearOverTop>floorOver)floorOver=top+kClearOverTop;
-    if(bombs && sortie::kBombLeastAlt+kBombClear>floorOver)floorOver=sortie::kBombLeastAlt+kBombClear;
-    return floorOver+PullDrop(speed,g,kDiveAngle);
+// The least floor a dive keeps over the mark before its pull-out is counted: the stock kStrafeFloor, kClearOverTop over
+// its lane's top (`top`: its highest ground or building, m over the mark, below it negative), a bomber's blast clearance.
+inline float DiveBase(float top,bool bombs) noexcept {
+    float base=sortie::kStrafeFloor;
+    if(top+kClearOverTop>base)base=top+kClearOverTop;
+    if(bombs && sortie::kBombLeastAlt+kBombClear>base)base=sortie::kBombLeastAlt+kBombClear;
+    return base;
+}
+// The lead (m) a dive of `run` m (half its line and settling) planned on DiveBase flies its descent with: in at
+// StrafeHeight for its `preferred` lead (`over`: that height as flown, mapcmd JetOver), StrafeLead from there. The
+// floor only ever rises from DiveBase, which lengthens the lead (a smaller over / floor ratio): this is its steepest.
+inline float DiveLead(float base,float over,float run,float least) noexcept {
+    return sortie::StrafeLead(run,over,least,sortie::kStrafeLeadMost,base);
+}
+// The lowest a dive comes to over the mark (StrafeHeight / StrafeLead's floor). `lead`: its descent's lead (DiveLead):
+// the strafe's descent, exp(-x / lead), slopes its height over its lead, so at the floor its path is no steeper than
+// base / lead, kDiveAngle at most. Its lowest (kFloorDip under the floor, where StrafeNose pushes its nose up) less its
+// pull-out from that slope (PullDrop) still leaves it kClearOverTop over its lane's top (the ground guard's own kMinAlt: jet_flight.cpp Guard
+// lifts nothing before the line's end), and a bomber over its bombs' blast.
+inline float DiveFloor(float top,bool bombs,float speed,float g,float lead) noexcept {
+    const float base=DiveBase(top,bombs);
+    float angle=std::atan(base/(lead>1.0f ? lead : 1.0f));
+    if(angle>kDiveAngle)angle=kDiveAngle;
+    const float clear=top+kClearOverTop+kFloorDip+PullDrop(speed,g,angle);
+    return clear>base ? clear : base;
 }
 // The height (m over the mark) a level bomb run flies at over a lane whose highest point is `top` over the mark.
 inline float LevelOver(float top) noexcept {

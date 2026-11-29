@@ -52,7 +52,7 @@ void CountMissile(Jet& j) noexcept {
 const char* const kPassNames[]={"none","gun run","missile pass","gunship lap","heli strafe","heli circle"};
 // The strafe's nose on `aim`: the guns and rockets fire along the nose, which rides the angle of attack above the path,
 // so the path is aimed under the line to it by the nose's offset (as jet_combat.cpp GunToward); no steeper than
-// kNoseDown, and up off it below `floorY`.
+// kNoseDown, and up off it below `floorY` (its planned floor less flight_plan.h kFloorDip).
 void StrafeNose(const Jet& j,const float* pos,const float* nose,const float* aim,float floorY,float* want) noexcept {
     Toward(pos,aim,want);
     float path[3]={j.m.vel[0],j.m.vel[1],j.m.vel[2]};
@@ -92,7 +92,7 @@ float LaneTop(const sortie::Line& l,float half) noexcept {
 // it over its lane's ground and buildings, its bombs' blast and its pull-out's drop, the whole line down; every other
 // lane a layer up (its formation never level with its neighbours). The aircraft are the owner's and flown only there
 // (jet_spawn.cpp ActivateSupportAircraft): every other machine sees the game's replication of them, no message.
-void PlanRun(Jet& j,const Kind& kind,const Arms& arms) noexcept {
+void PlanRun(Jet& j,const Kind& kind,const Arms& arms,float run,float preferred,float least) noexcept {
     Sortie& s=j.sortie;
     s.planned=true;
     const float top=LaneTop(s.line,s.runHalf);
@@ -100,7 +100,10 @@ void PlanRun(Jet& j,const Kind& kind,const Arms& arms) noexcept {
     s.level=flightplan::LevelRun(arms.hasGun,arms.hasRocket);
     s.layer=flightplan::Layer(s.place);
     s.levelOver=flightplan::LevelOver(top);
-    s.floorOver=flightplan::DiveFloor(top,arms.bombs>0,kind.attack,kind.maxG/mass);
+    const bool bombs=arms.bombs>0;
+    const float base=flightplan::DiveBase(top,bombs);
+    const float lead=flightplan::DiveLead(base,mapcmd::JetOver(sortie::StrafeHeight(run,preferred,base),j.high),run,least);
+    s.floorOver=flightplan::DiveFloor(top,bombs,kind.attack,kind.maxG/mass,lead);
     Log("JET v=%p sortie: run planned %s, its lane's top %.0f m over the mark, %s %.0f m, layer +%.0f m",j.Vehicle(),
         s.level ? "level (bombs only)" : "a dive",top,s.level ? "flown at" : "its floor",s.level ? s.levelOver : s.floorOver,
         s.layer);
@@ -122,7 +125,7 @@ void MarkedRun(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const f
     const float settle=kind.attack*sortie::kStrafeSettleS,run=half+settle*0.5f;   // the line and its settling, halved
     const float least=kind.gunClose*2.6f,reach=GunReach(kind,arms);
     const float preferred=std::fmax(least,reach*0.9f);
-    if(!s.planned)PlanRun(j,kind,arms);
+    if(!s.planned)PlanRun(j,kind,arms,run,preferred,least);
     const float floorOver=s.floorOver+s.layer,levelY=mark+s.levelOver+s.layer;
     const float inHeight=s.level ? levelY :
                          mark+mapcmd::JetOver(sortie::StrafeHeight(run,preferred,floorOver),j.high)+s.layer;
@@ -172,7 +175,7 @@ void MarkedRun(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const f
         return;
     }
     s.strafing=true;
-    StrafeNose(j,pos,nose,s.shotPoint,mark+floorOver*0.6f,want);
+    StrafeNose(j,pos,nose,s.shotPoint,mark+floorOver-flightplan::kFloorDip,want);
     *gunsOk=strike::OnBand(along,s.strafeLead,half,cross,angle);
     *missileOk=j.t.target && !j.t.flyer && arms.missiles>0 && MissileReach(kind,arms)>0.0f;
 }

@@ -38,6 +38,7 @@
 // The "before" build (jet_obstacle_sim_before) compiles the same files with Wing's Ahead call and Strike's InSight
 // test cut out (CMakeLists.txt makes the copies), so the two show what Ahead and InSight change.
 #include "../src/jet_internal.h"
+#include "../src/flight_plan.h"
 #include "../src/gear.h"
 #include "../src/jet_pullout.h"
 #include "../src/stores.h"
@@ -391,7 +392,12 @@ StrafeResult StrafeCase(Role role,float half,float cross,float angleDeg) {
     static const StoreSpec rocketSpec{L"sim","rockets",StoreRole::rocket,1.0f,0.0f};
     arms.stores[0]=Store{pod.data(),&rocketSpec,38,0,0.0f,38};arms.storeCount=1;arms.rocket=0;
     const float least=k.gunClose*2.6f,reach=GunReach(k,arms);
-    const float over=sortie::StrafeHeight(half+k.attack*sortie::kStrafeSettleS*0.5f,std::fmax(least,reach*0.9f));
+    // At the height its plan comes in at (jet_sortie.cpp PlanRun: flat ground, no bombs; flight_plan.h DiveFloor).
+    const float run=half+k.attack*sortie::kStrafeSettleS*0.5f,preferred=std::fmax(least,reach*0.9f);
+    const float base=flightplan::DiveBase(0.0f,false);
+    const float lead=flightplan::DiveLead(base,sortie::StrafeHeight(run,preferred,base),run,least);
+    const float floorOver=flightplan::DiveFloor(0.0f,false,k.attack,k.maxG,lead);
+    const float over=sortie::StrafeHeight(run,preferred,floorOver);
     const float off=angleDeg*kPi/180.0f;
     const float at[3]={cross,over,-half-3000.0f},dir[3]={std::sin(off),0.0f,std::cos(off)};
     std::vector<unsigned char> mem(kBodySize,0),ctrl(kCtrlSize,0);
