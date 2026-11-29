@@ -37,7 +37,7 @@ import struct
 import sys
 import uuid
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Any, Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'pylib'))
@@ -906,7 +906,7 @@ def build_files(sc: Scene, read: Callable[[str], bytes], say: Callable[[str], No
 # ------------------------------------------------------------------------------------------------ check
 
 def check(name: str, files: dict[str, bytes], render_collision: list[str]) -> tuple[list[str], list[str]]:
-    """The built files read back (the minimal terrain check until tools/terrain_check exists): (errors, notes).
+    """The built files read back (with tools/terrain_check's collision reader, ray grid and open edges): (errors, notes).
 
     - MAC: the members, the terrain def / record, every model def has its mdb in the RAB, externals name the FMB;
     - RAB: the terrain colour array's layout covers the FMB's slices, the normal is there, every texture an mdb names;
@@ -918,7 +918,7 @@ def check(name: str, files: dict[str, bytes], render_collision: list[str]) -> tu
     import mdb
     import sgo
     import sk_map
-    import terrain_survey as ts
+    import terrain_check as ts
     errors: list[str] = []
     notes: list[str] = []
     base = name.lower()
@@ -948,13 +948,14 @@ def check(name: str, files: dict[str, bytes], render_collision: list[str]) -> tu
         errors.append('RAB 成员没按 TEXTURE / MODEL / HD-TEXTURE 排')
     models = [d[:-4] for d in defs[1:]]
     placed = {}
+    md_of: dict[str, Any] = {}
     for i in range(mb.rec_n):
         placed.setdefault(mb.def_name(mb.def_index(i))[:-4], []).append(mb.pos(i))
     for model in models:
         if f'{model}.mdb' not in have:
             errors.append(f'RAB 缺 {model}.mdb')
             continue
-        md = mdb.mdb_read(have[f'{model}.mdb'].data)
+        md = md_of[model] = mdb.mdb_read(have[f'{model}.mdb'].data)
         for t in md.textures:
             if t.filename not in have or (have[t.filename].folder == 2 and f'{t.filename[:-4]}.lod.dds' not in have):
                 errors.append(f'{model}.mdb 用的贴图 {t.filename} 不在 RAB 里')
@@ -967,17 +968,17 @@ def check(name: str, files: dict[str, bytes], render_collision: list[str]) -> tu
     except ValueError as e:
         errors.append(f'{base}_color.dds：{e}')
         return errors, notes
-    fpts = ts.fmb_points(files[f'{piece.upper()}.FMB'])
+    fpts = np.unique(ts.fmb_triangles(files[f'{piece.upper()}.FMB']).reshape(-1, 3), axis=0)
     col = ts.Collision(_hkt(files[f'{name}.MAD']))
     if f'{piece}.{piece}' not in col.bodies:
         errors.append(f'MAD 缺地面碰撞体 {piece}.{piece}')
         return errors, notes
     gtri = col.body_tris(f'{piece}.{piece}')
-    es = ts.edge_stats(gtri)
-    if len(es['inner_open']):
-        errors.append(f'地面碰撞有 {len(es["inner_open"])} 条内部开口边（不闭合）')
-    dy = ts.Grid(gtri).nearest_dy(fpts[:, :3])
-    st = ts.stats(dy)
+    es = _open_edges(ts, gtri)
+    if es['inner']:
+        errors.append(f'地面碰撞有 {es["inner"]} 条内部开口边（不闭合）')
+    dy = ts.Grid(gtri).nearest_dy(fpts)
+    st = _dy_stats(dy)
     if st['miss'] or st.get('max', 0.0) > GROUND_TOL:
         errors.append(f'FMB 渲染与地面碰撞高差超限：{st}')
     notes.append(f'地面：碰撞 {len(gtri)} 个三角形，渲染顶点 {len(fpts)} 个，高差最大 {st.get("max", 0.0):.4f} 米；'
@@ -993,22 +994,45 @@ def check(name: str, files: dict[str, bytes], render_collision: list[str]) -> tu
                 errors.append(f'{model} 应有碰撞体 {body}')
             continue
         tri = col.body_tris(body)
-        es = ts.edge_stats(tri)
+        es = _open_edges(ts, tri)
         if model not in render_collision:
-            if len(es['inner_open']) or es['open_rim']:
+            if es['open']:
                 notes.append(f'{model}（COL_ 碰撞）有 {es["open"]} 条开口边')
             continue
         if es['open']:
             notes.append(f'{model} 的网格有 {es["open"]} 条开口边（不闭合的网格，碰撞照原样）')
-        pts = ts.mdb_points(have[f'{model}.mdb'].data)
-        up = pts[pts[:, 4] >= ts.UP_NY, :3]
+        up = np.unique(ts.ground_tris(ts.mdb_triangles(md_of[model])).reshape(-1, 3), axis=0)   # upward faces' vertices
         if not len(up):
             continue
         d = ts.Grid(tri).nearest_dy(up)
-        s = ts.stats(d)
+        s = _dy_stats(d)
         if s['miss'] or s.get('max', 0.0) > OBJECT_TOL:
             errors.append(f'{model} 渲染与碰撞高差超限：{s}')
     return errors, notes
+
+
+def _open_edges(ts: Any, tri: Any) -> dict[str, int]:
+    """terrain_check's open edges of `tri` (welded within its WELD): all of them and those not on the mesh's outer XZ box
+    (within its RIM: the inner ones, a hole in a mesh that should be closed)."""
+    import numpy as np
+    flat = ts.open_edges(tri)
+    if not len(flat):
+        return {'open': 0, 'inner': 0}
+    mid = ts.tri_edges(tri).reshape(-1, 2, 3)[flat].mean(1)
+    lo, hi = tri.reshape(-1, 3).min(0), tri.reshape(-1, 3).max(0)
+    rim = ((np.abs(mid[:, 0] - lo[0]) < ts.RIM) | (np.abs(mid[:, 0] - hi[0]) < ts.RIM)
+           | (np.abs(mid[:, 2] - lo[2]) < ts.RIM) | (np.abs(mid[:, 2] - hi[2]) < ts.RIM))
+    return {'open': int(len(flat)), 'inner': int((~rim).sum())}
+
+
+def _dy_stats(dy: Any) -> dict[str, float]:
+    """Render-to-collision height gaps (nan: no collision on the vertical): n, miss, and of the hits p50 / max |dy|."""
+    import numpy as np
+    hit = dy[~np.isnan(dy)]
+    out: dict[str, float] = {'n': len(dy), 'miss': len(dy) - len(hit)}
+    if len(hit):
+        out.update(p50=float(np.percentile(np.abs(hit), 50)), max=float(np.abs(hit).max()))
+    return out
 
 
 def _hkt(mad_bytes: bytes) -> bytes:

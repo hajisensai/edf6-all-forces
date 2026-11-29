@@ -451,8 +451,8 @@ class EndToEnd(unittest.TestCase):
             self.assertLess(names.index('mi_testfield_t0000.lod.dds'), names.index('mi_testfield_m0000.mdb'))
             self.assertEqual(len(fmb.parse(files['MI_TESTFIELD_GROUND.FMB']).leaves), 9)   # 120 m / 40 m leaves
             col = bigmap.Marc.parse(files['MI_TESTFIELD.MAD']).get('collision.hkt')
-            import terrain_survey
-            bodies = set(terrain_survey.Collision(col).bodies)
+            import terrain_check
+            bodies = set(terrain_check.Collision(col).bodies)
             self.assertEqual(bodies, {'mi_testfield_ground.mi_testfield_ground', 'mi_testfield_ground.col_wall',
                                       'mi_testfield_m0000.mi_testfield_m0000',
                                       'mi_testfield_m0001.mi_testfield_m0001'})
