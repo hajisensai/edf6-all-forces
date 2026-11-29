@@ -54,11 +54,40 @@ def sha256(data: bytes) -> str:
 
 
 def sha256_file(path: str) -> str | None:
-    """The file's SHA-256, or None when it does not exist."""
+    """The file's SHA-256, or None when it does not exist. A map archive the map texture pool rewrote
+    (pylib/maptexpool.py) answers its original's: what the ledger, the build cache and every writer recorded and
+    compare against is the archive as its writer made it (the pool's step restores that byte for byte)."""
     if not os.path.isfile(path):
         return None
     with open(path, 'rb') as f:
-        return sha256(f.read())
+        return _map_pool_original(path, sha256(f.read()))
+
+
+# pylib/maptexpool.py's manifest, in Mods: {'archives': {NAME.RAB: {'sha': original, 'pooled': [{'sha': ...}, ...]}}}.
+MAP_POOL_MANIFEST = '.edf6vc_mappool.json'
+_MAP_POOL: dict[tuple, dict[str, tuple[set[str], str]]] = {}
+
+
+def _map_pool_original(path: str, sha: str) -> str:
+    """`sha` of `path`, or its original's when `path` is a Mods/MAP/*.RAB the pool's manifest lists in that state."""
+    folder, name = os.path.split(os.path.abspath(path))
+    if not name.upper().endswith('.RAB') or os.path.basename(folder).upper() != 'MAP':
+        return sha
+    manifest = os.path.join(os.path.dirname(folder), MAP_POOL_MANIFEST)
+    try:
+        st = os.stat(manifest)
+    except OSError:
+        return sha
+    stamp = (os.path.normcase(manifest), st.st_mtime_ns, st.st_size, st.st_ino)
+    archives = _MAP_POOL.get(stamp)
+    if archives is None:
+        with open(manifest, encoding='utf-8') as f:
+            archives = {n.upper(): ({p['sha'] for p in e['pooled']}, e['sha'])
+                        for n, e in json.load(f).get('archives', {}).items()}
+        _MAP_POOL.clear()
+        _MAP_POOL[stamp] = archives
+    entry = archives.get(name.upper())
+    return entry[1] if entry is not None and sha in entry[0] else sha
 
 
 def read(path: str) -> bytes | None:
