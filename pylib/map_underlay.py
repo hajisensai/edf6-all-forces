@@ -21,8 +21,9 @@ Cutting (per terrain piece = mapb def type 3 whose record +0x44 far-only flag is
     somewhere (an exact half-space clip, not sampling). Such a block is split, down to one triangle's prism.
   * Other collision: any other collision triangle (other bodies placed by their records, the piece's own non-ground
     FMB triangles, e.g. a tunnel roof) inside the hull lowered by CLEAR from the top (sides shrunk by SIDE). Such a
-    block is split too; a single triangle's prism that still meets other collision is left out (tunnels, lower levels:
-    nothing may be filled in under them).
+    block is split too; a single triangle's prism that still meets other collision is quartered at its edge midpoints
+    down to MIN_EDGE and the parts that still do are left out (tunnels, lower levels, buried rocks: nothing may be
+    filled in under them, and the hole stays at most MIN_EDGE wider than what is under it).
   * Hulls over hkshape.MAX_VERTICES vertices are split as well.
   * A map without FMB ground (an underground map) gets nothing.
 
@@ -69,8 +70,9 @@ UP = 0.1                 # ground = triangles whose oriented face normal has y a
 FILTER_INFO = 0x11       # layer 17 (bits 0-4), group / subsystem / don't-collide 0 (0xD929F0)
 COMPOUND_LIMIT = 4096    # convex instances per compound body
 TAG = '_edf6underlay'    # in the node part of every underlay body's name
-MIN_EDGE = 1.0           # a triangle with other collision under it is quartered down to this longest edge
+MIN_EDGE = 4.0           # a triangle with other collision under it is quartered down to this longest edge
 MAX_POINTS = 4096        # a block with more distinct vertices is split before a hull is tried
+MERGE_CORNERS = 16       # the most corners of a polygon the kept quarters of a triangle are merged into
 SIDE_NY = 1e-4           # hull planes with |normal y| below this are its (vertical) sides
 FAR_ONLY = 0x44          # mapb record: the far-only flag
 
@@ -350,6 +352,7 @@ class PieceReport:
     skipped: int = 0             # triangle parts left without underlay: other collision under them
     skipped_area: float = 0.0    # their area, m^2
     degenerate: int = 0          # triangles too thin for a hull
+    tested: int = 0              # blocks tested (cost)
     bodies: int = 0
     deviations: list[float] = field(default_factory=list)
     note: str = ''
@@ -378,7 +381,7 @@ class Report:
             dv = np.array(p.deviations) if p.deviations else np.zeros(1)
             out.append(f'  {p.model}: ground tris {p.ground}, hulls {p.hulls} (prisms {p.prisms}), skipped {p.skipped} '
                        f'({p.skipped_area:.0f} m^2), '
-                       f'degenerate {p.degenerate}, bodies {p.bodies}, top-ground gap max {dv.max():.3f} '
+                       f'degenerate {p.degenerate}, tested {p.tested}, bodies {p.bodies}, top-ground gap max {dv.max():.3f} '
                        f'p95 {np.percentile(dv, 95):.3f} mean {dv.mean():.3f} m' + (f' ({p.note})' if p.note else ''))
         if self.unknown_shapes:
             out.append(f'  shapes without geometry for the below test: {self.unknown_shapes}')
@@ -396,7 +399,15 @@ def _sample_gap(planes: np.ndarray, tri: np.ndarray) -> float:
     return float(max(0.0, (y_top - pts[:, 1]).max()))
 
 
+def _centre(pts: np.ndarray) -> np.ndarray:
+    """A hull's local origin (its instance translation): the mean of its distinct points and them DEPTH lower, as
+    _try_hull centres it."""
+    p = np.unique(np.round(pts.reshape(-1, 3), 4), axis=0)
+    return np.concatenate([p, p - (0.0, DEPTH, 0.0)]).mean(0)
+
+
 def _try_hull(tri: np.ndarray) -> hkshape.ConvexData | None:
+    """The hull of the triangles' (or a polygon's: shape (1, n, 3)) points and them DEPTH lower, about _centre."""
     pts = np.unique(np.round(tri.reshape(-1, 3), 4), axis=0)
     if len(pts) > MAX_POINTS:
         return None
@@ -410,11 +421,85 @@ def _try_hull(tri: np.ndarray) -> hkshape.ConvexData | None:
         return None
 
 
+def _prism_planes(t: np.ndarray) -> np.ndarray | None:
+    """The planes (n, d; n . p + d <= 0 inside, n outward) of one triangle's prism: the triangle on top, it DEPTH lower
+    at the bottom, vertical sides through its edges. None for a triangle without area seen from above. The same region
+    as the convex hull _try_hull builds of its six points, without QuickHull: the tests run on every quarter, the
+    hull is built only for the ones kept."""
+    a, b, c = t
+    n = np.cross(b - a, c - a)
+    ln = float(np.linalg.norm(n))
+    if ln < 1e-9 or abs(n[1]) / ln <= SIDE_NY:
+        return None
+    n = n / ln if n[1] > 0 else -n / ln
+    out = [(*n, -float(n @ a)), (*-n, float(n @ (a - (0.0, DEPTH, 0.0))))]
+    for p, q, r in ((a, b, c), (b, c, a), (c, a, b)):
+        e = np.array((q[2] - p[2], 0.0, p[0] - q[0]))         # (q - p) x (0, 1, 0): horizontal, normal to the edge
+        le = float(np.linalg.norm(e))
+        if le < 1e-9:
+            return None
+        e /= le
+        if e @ (r - p) > 0:
+            e = -e
+        out.append((*e, -float(e @ p)))
+    return np.array(out)
+
+
 def _quarters(t: np.ndarray) -> list[np.ndarray]:
     """A triangle cut at its edge midpoints into four (the same plane: the prisms stay on the ground)."""
     a, b, c = t
     ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
     return [np.array(q) for q in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))]
+
+
+def _area_xz(p: np.ndarray) -> float:
+    x, z = p[:, 0], p[:, 2]
+    return 0.5 * abs(float(x @ np.roll(z, -1) - z @ np.roll(x, -1)))
+
+
+def _hull_xz(p: np.ndarray) -> np.ndarray:
+    """The convex hull of points seen from above (monotone chain, collinear points dropped)."""
+    order = sorted(range(len(p)), key=lambda i: (p[i, 0], p[i, 2]))
+
+    def turn(o: int, a: int, b: int) -> float:
+        return float((p[a, 0] - p[o, 0]) * (p[b, 2] - p[o, 2]) - (p[a, 2] - p[o, 2]) * (p[b, 0] - p[o, 0]))
+
+    lower: list[int] = []
+    upper: list[int] = []
+    for i in order:
+        while len(lower) >= 2 and turn(lower[-2], lower[-1], i) <= 1e-9:
+            lower.pop()
+        lower.append(i)
+    for i in reversed(order):
+        while len(upper) >= 2 and turn(upper[-2], upper[-1], i) <= 1e-9:
+            upper.pop()
+        upper.append(i)
+    return p[lower[:-1] + upper[:-1]]
+
+
+def _merge(polys: list[np.ndarray]) -> list[np.ndarray]:
+    """Coplanar convex polygons merged pairwise while the union of two is itself convex (its hull seen from above has
+    their summed area) and has at most MERGE_CORNERS corners: the same region in fewer hulls, with no test (the prism
+    of the union is the union of the prisms, each of which passed)."""
+    polys = list(polys)
+    i = 0
+    while i < len(polys):
+        merged = False
+        for j in range(i + 1, len(polys)):
+            a, b = polys[i], polys[j]
+            if (a[:, [0, 2]].min(0) > b[:, [0, 2]].max(0) + 1e-6).any() or \
+                    (b[:, [0, 2]].min(0) > a[:, [0, 2]].max(0) + 1e-6).any():
+                continue
+            u = _hull_xz(np.concatenate([a, b]))
+            area = _area_xz(a) + _area_xz(b)
+            if len(u) <= MERGE_CORNERS and abs(_area_xz(u) - area) <= 1e-6 * max(area, 1.0):
+                polys[i] = u
+                del polys[j]
+                merged = True
+                break
+        if not merged:
+            i += 1
+    return polys
 
 
 def cut(gtri: np.ndarray, gindex: _Index, oindex: _Index, rep: PieceReport) -> list[Hull]:
@@ -424,49 +509,76 @@ def cut(gtri: np.ndarray, gindex: _Index, oindex: _Index, rep: PieceReport) -> l
     A block is a set of ground triangles; one that fails is split by the quadtree, down to a single triangle (a prism:
     its top is the triangle, no gap). A single triangle that still meets other collision (or another ground layer)
     within DEPTH under it is quartered at its edge midpoints while its longest edge exceeds MIN_EDGE, and the parts
-    that still do are left out: the hole stays about as small as what is under it (a buried rock under one of
-    IG_HEIGEN601's 114 m ground triangles would otherwise leave the whole triangle open)."""
+    that still do are left out: the hole stays at most about MIN_EDGE wider than what is under it (a buried rock under
+    one of IG_HEIGEN601's 114 m ground triangles would otherwise leave the whole triangle open). The parts kept are
+    merged back into convex polygons (_merge) before their hulls are built."""
     out: list[Hull] = []
     cen = gtri.mean(1)
 
-    def accept(tri: np.ndarray) -> bool | None:
-        """True: a hull was kept; False: split it; None: a single triangle left out."""
-        single = len(tri) == 1
-        data = _try_hull(tri)
-        if data is None:
-            if single:
-                rep.degenerate += 1
-                return None
-            return False
-        c = np.unique(np.round(tri.reshape(-1, 3), 4), axis=0)
-        c = np.concatenate([c, c - (0.0, DEPTH, 0.0)]).mean(0)
-        planes = np.array(data.hull.planes, dtype=np.float64)
-        planes[:, 3] -= planes[:, :3] @ c                     # into model space
-        lo = tri.reshape(-1, 3).min(0) - (0.0, DEPTH, 0.0)
-        hi = tri.reshape(-1, 3).max(0)
-        if _clip_hits(_region(planes, TOLERANCE), gindex.query(lo, hi)):
-            return False                                        # a gap over the ground, or another ground layer
-        if _clip_hits(_region(planes, CLEAR), oindex.query(lo, hi)):
-            return False
+    def fails(planes: np.ndarray, pts: np.ndarray) -> bool:
+        lo = pts.min(0) - (0.0, DEPTH, 0.0)
+        hi = pts.max(0)
+        return (_clip_hits(_region(planes, TOLERANCE), gindex.query(lo, hi))     # a gap, or another ground layer
+                or _clip_hits(_region(planes, CLEAR), oindex.query(lo, hi)))   # other collision below
+
+    def keep(data: hkshape.ConvexData, planes: np.ndarray, c: np.ndarray, tri: np.ndarray, prism: bool) -> None:
         gap = _sample_gap(planes, tri)
         out.append(Hull(data, (float(c[0]), float(c[1]), float(c[2])), gap))
         rep.deviations.append(gap)
         rep.hulls += 1
-        rep.prisms += single
+        rep.prisms += prism
+
+    def block(tri: np.ndarray) -> bool:
+        """Several triangles: their hull kept (True), or split them (False)."""
+        rep.tested += 1
+        data = _try_hull(tri)
+        if data is None:
+            return False
+        c = _centre(tri)
+        planes = np.array(data.hull.planes, dtype=np.float64)
+        planes[:, 3] -= planes[:, :3] @ c                     # into model space
+        if fails(planes, tri.reshape(-1, 3)):
+            return False
+        keep(data, planes, c, tri, False)
         return True
 
-    stack: list[tuple[np.ndarray | None, np.ndarray]] = [(np.arange(len(gtri)), gtri)]
-    while stack:
-        ids, tri = stack.pop()
-        if accept(tri) is not False:
-            continue
-        if ids is None or len(ids) == 1:                        # a single triangle (or a part of one)
-            t = tri[0]
-            if max(np.linalg.norm(t[1] - t[0]), np.linalg.norm(t[2] - t[1]), np.linalg.norm(t[0] - t[2])) <= MIN_EDGE:
-                rep.skipped += 1
-                rep.skipped_area += float(np.linalg.norm(np.cross(t[1] - t[0], t[2] - t[0]))) / 2
+    def single(t: np.ndarray) -> None:
+        """One ground triangle: its prism, or the prisms of its quarters that pass, merged."""
+        parts: list[np.ndarray] = []
+        todo = [t]
+        while todo:
+            q = todo.pop()
+            rep.tested += 1
+            planes = _prism_planes(q)
+            if planes is None:
+                rep.degenerate += 1
                 continue
-            stack.extend((None, q[None]) for q in _quarters(t))
+            if not fails(planes, q):
+                parts.append(q)
+                continue
+            if max(np.linalg.norm(q[1] - q[0]), np.linalg.norm(q[2] - q[1]), np.linalg.norm(q[0] - q[2])) <= MIN_EDGE:
+                rep.skipped += 1
+                rep.skipped_area += float(np.linalg.norm(np.cross(q[1] - q[0], q[2] - q[0]))) / 2
+                continue
+            todo.extend(_quarters(q))
+        for poly in _merge(parts) if len(parts) > 1 else parts:
+            data = _try_hull(poly[None])
+            if data is None:
+                rep.degenerate += 1
+                continue
+            c = _centre(poly)
+            planes = np.array(data.hull.planes, dtype=np.float64)
+            planes[:, 3] -= planes[:, :3] @ c
+            fan = np.array([(poly[0], poly[k], poly[k + 1]) for k in range(1, len(poly) - 1)])
+            keep(data, planes, c, fan, True)
+
+    stack: list[np.ndarray] = [np.arange(len(gtri))]
+    while stack:
+        ids = stack.pop()
+        if len(ids) == 1:
+            single(gtri[ids[0]])
+            continue
+        if block(gtri[ids]):
             continue
         c = cen[ids]
         lo, hi = c.min(0), c.max(0)
@@ -476,7 +588,7 @@ def cut(gtri: np.ndarray, gindex: _Index, oindex: _Index, rep: PieceReport) -> l
         parts = [p for p in parts if len(p)]
         if len(parts) == 1:                                     # every centroid in one spot: triangle by triangle
             parts = [ids[k:k + 1] for k in range(len(ids))]
-        stack.extend((p, gtri[p]) for p in parts)
+        stack.extend(parts)
     return out
 
 
