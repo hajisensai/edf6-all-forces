@@ -38,6 +38,7 @@ from hktag import Tag
 Q21 = (1 << 21) - 1
 Q22 = (1 << 22) - 1
 FLT_MAX = 3.4028234663852886e38
+DEAD_PRIM = (0xDE, 0xAD, 0xDE, 0xAD)   # an empty primitive slot (stock NW_HAIKYO602 / NW_DANTI01 / NW_SUIDEN): no triangle
 
 
 def _aabb(b: bytes | bytearray, at: int) -> np.ndarray:
@@ -146,6 +147,8 @@ class Cms:
         """('p', packed index) / ('s', shared index) of every vertex the section's primitives use."""
         out = []
         for pr in self.prims[s.first_prim:s.first_prim + s.num_prims]:
+            if tuple(int(x) for x in pr) == DEAD_PRIM:
+                continue
             for i in {int(x) for x in pr}:
                 out.append(('p', s.first_packed + i) if i < s.num_packed
                            else ('s', int(self.svi[s.first_shared + i - s.num_packed])))
@@ -160,6 +163,8 @@ class Cms:
             def vtx(i: int) -> np.ndarray:
                 return pp[i] if i < s.num_packed else sp[self.svi[s.first_shared + i - s.num_packed]]
             for a, b, c, d in self.prims[s.first_prim:s.first_prim + s.num_prims].astype(int):
+                if (a, b, c, d) == DEAD_PRIM:
+                    continue
                 tris.append((vtx(a), vtx(b), vtx(c)))
                 if c != d:
                     tris.append((vtx(a), vtx(c), vtx(d)))
