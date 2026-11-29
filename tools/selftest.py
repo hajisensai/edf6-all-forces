@@ -5042,6 +5042,16 @@ def ini_sections_match_windows() -> None:
 # ---------------------------------------------------------------- interrupted runs
 
 
+def _mods_only_maps(mmu):  # make_map_underlay
+    """make_map_underlay.Maps of a stand-in game with no Chunk02.cpk: Mods/MAP alone, no stock maps."""
+    class ModsOnly(mmu.Maps):
+        def __init__(self, root: str) -> None:
+            self.root = root
+            self.mods = os.path.join(root, 'Mods', 'MAP')
+            self.stock: dict[str, str] = {}
+    return ModsOnly
+
+
 @contextlib.contextmanager
 def patched(obj: object, **attrs: object) -> Iterator[None]:
     """Sets attributes of `obj` for the duration of the block, then puts the originals back."""
@@ -5712,6 +5722,11 @@ def pack_install_upgrade_uninstall() -> None:
             # the stock shotguns held as the rifles (tools/make_stock_holds.py): written, gone again with uninstall 1
             holds = {'WEAPON/FAKE_SHOTGUN.SGO': b'held'}
             enter(patched(importlib.import_module('make_stock_holds'), build=lambda game: (dict(holds), [])))
+            # the map steps (tools/make_map_underlay.py, tools/make_destruct_data.py): no Chunk02.cpk here, so no stock
+            # maps to read; their ledger install / release and the texture pool run for real
+            mmu = importlib.import_module('make_map_underlay')
+            enter(patched(mmu, Maps=_mods_only_maps(mmu)))
+            enter(patched(importlib.import_module('make_destruct_data'), build_all=lambda game, names=None, say=None: ({}, [], [])))
             # the out-of-game loadouts' files (tools/support_loadout.py): written after the plugin's ini, gone with uninstall 1
             loadout = {'OBJECT/EDF6VC_LO_TANK_4000000000000C81.SGO': b'loaded tank'}
             built_from: list[str] = []
