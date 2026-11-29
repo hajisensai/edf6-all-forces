@@ -4,7 +4,7 @@
 // The host alone turns blasts into dig events; a guest never digs from a blast of its own (each machine would dig its own
 // craters, twice where both heard one), it applies the host's. An event is numbered per placed piece (its DESTRUCT
 // instance): a piece's ground is f(the map's data, its events in their order), and the pieces do not touch each other.
-// Everything rides one channel, magic TDIG version 3 (every message the 24-byte Head first):
+// Everything rides one channel, magic TDIG version 4 (every message the 24-byte Head first):
 //  - event (host -> all): one dig, as terraindig::Event (seq: the piece's running number);
 //  - hashes (host -> all, right after its mission's start and then every ini TerrainDestructHashSeconds; to one guest
 //    that says hello): the run (a round of no row when nothing is dug: a guest still learns the run is new) and each
@@ -12,12 +12,18 @@
 //  - snapshot (host -> one): a piece's whole depth grid at a seq, in parts of at most kSnapshotRows points;
 //  - request (guest -> host): "my piece `instance` at seq hashes other than yours / lacks events up to yours": the host
 //    answers with a snapshot;
-//  - hello (guest -> host, the guest's mission start): the host sends it what a joining peer gets and a hash round.
+//  - hello (guest -> host, the guest's mission start; + u32 the run it left, 0: none): the host sends it what a joining
+//    peer gets and a hash round, unless the host is still in the run the guest left (the guest started first): then
+//    nothing (the host's own mission start announces its next run to every guest).
 // A peer that joins is sent, per dug piece, its events or its snapshot, whichever is fewer bytes (Joined).
 // Head.data is the map's DESTRUCT hash and Head.run the host's mission (a new random one each mission start): a guest
 // keeps what it is sent under (data, run) even before its own map is loaded, and starts over when either moves. At its
 // own mission start a guest drops its ledger (every piece whole: a retry of the same map must not keep the last run's
 // craters) and says hello, so whatever of the new run it heard while loading slower than the host is sent again.
+// The run a guest left is the one it took first after its previous mission start (the host's run of that mission; a
+// newer one heard while it loaded slower is not it), and from then on that run is refused: a guest that starts before
+// its host would otherwise take the host's still running last run again (its events in flight, a hello answered, a
+// join) and dig its craters back. Only a newer run is taken.
 // The room protocol (mod_room.h kAllForcesRoomProtocol 37) keeps every other build out of the room: no feature bits.
 #pragma once
 #include "terrain_destruct_logic.h"
@@ -31,7 +37,7 @@
 
 namespace terraindig::net {
 constexpr std::uint32_t kMagic=0x47494454;   // 'TDIG'
-constexpr std::uint32_t kVersion=3;
+constexpr std::uint32_t kVersion=4;   // 4: hello says the run the guest left
 constexpr std::size_t kMaxPayload=1024;      // plugin_net::kMaxPayload (EDF6COOP_EXTENSION_MAX_PAYLOAD)
 enum class Kind : std::uint32_t { event=1, hashes=2, snapshot=3, request=4, hello=5 };
 constexpr std::size_t kHead=24;              // magic, version, u64 data, u32 run, u32 kind
@@ -42,6 +48,7 @@ constexpr std::size_t kSnapshotHead=kHead+20;   // + u32 instance, seq, total, f
 constexpr std::size_t kSnapshotRow=8;           // u32 Key, f32 depth
 constexpr std::size_t kSnapshotRows=(kMaxPayload-kSnapshotHead)/kSnapshotRow;
 constexpr std::size_t kRequestMessage=kHead+8;
+constexpr std::size_t kHelloMessage=kHead+4;   // + u32 the run the guest left (0: none)
 constexpr std::uint32_t kMostSnapshotPoints=1u<<20;   // a piece's grid is at most 1024 x 1024 points dug
 constexpr std::size_t kMinMessage=kHead,kMaxMessage=kMaxPayload;
 static_assert(kEventMessage<=kMaxPayload && kHead+4+kHashRows*kHashRow<=kMaxPayload &&
@@ -61,6 +68,7 @@ struct Message {
     std::vector<HashRow> hashes;
     Part part;
     std::uint32_t instance=0,seq=0;   // request
+    std::uint32_t left=0;             // hello: the run the guest left (0: none)
 };
 
 namespace detail {
@@ -127,7 +135,11 @@ inline Bytes EncodeRequest(const RunKey& k,std::uint32_t instance,std::uint32_t 
     detail::Put32(b,kHead,instance);detail::Put32(b,kHead+4,seq);
     return b;
 }
-inline Bytes EncodeHello(const RunKey& k) { return detail::Head(k,Kind::hello,kHead); }
+inline Bytes EncodeHello(const RunKey& k,std::uint32_t left) {
+    Bytes b=detail::Head(k,Kind::hello,kHelloMessage);
+    detail::Put32(b,kHead,left);
+    return b;
+}
 // Bytes a piece costs to send a joining peer each way (the payloads; one message an event, a part a snapshot's rows).
 inline std::size_t EventsBytes(std::size_t events) noexcept { return events*kEventMessage; }
 inline std::size_t SnapshotBytes(std::size_t points) noexcept {
@@ -135,7 +147,7 @@ inline std::size_t SnapshotBytes(std::size_t points) noexcept {
     return parts*kSnapshotHead+points*kSnapshotRow;
 }
 
-// False: not a TDIG v3 message, or one whose sizes / values do not hold (dropped whole).
+// False: not a TDIG v4 message, or one whose sizes / values do not hold (dropped whole).
 inline bool Decode(const void* bytes,std::size_t size,Message& m) {
     const auto* p=static_cast<const unsigned char*>(bytes);
     if(!p || size<kHead || size>kMaxPayload || detail::Get32(p,0)!=kMagic || detail::Get32(p,4)!=kVersion)return false;
@@ -184,7 +196,9 @@ inline bool Decode(const void* bytes,std::size_t size,Message& m) {
         return true;
     case static_cast<std::uint32_t>(Kind::hello):
         m.kind=Kind::hello;
-        return size==kHead;
+        if(size!=kHelloMessage)return false;
+        m.left=detail::Get32(p,kHead);
+        return true;
     default:
         return false;
     }
@@ -314,7 +328,10 @@ public:
 };
 
 struct Stats { std::uint32_t events=0,snapshots=0,requests=0,mismatches=0,dropped=0,joinEvents=0,joinSnapshots=0,hellos=0,
-                       behind=0; };
+                       behind=0,
+                       early=0,   // the host: hellos of a guest that left the host's current run (not answered)
+                       stale=0;   // a guest: the host's messages of the run it left (refused)
+};
 
 class Node {
 public:
@@ -322,19 +339,25 @@ public:
     Ledger& Book() noexcept { return ledger_; }
     const Ledger& Book() const noexcept { return ledger_; }
     Stats& Counts() noexcept { return stats_; }
-    // The mission's start: the host's next run (never 0), announced by the next HashRound (RoundDue). A guest drops its
-    // ledger (its pieces whole: the next run starts from the map) and asks its host for the run (hello).
+    // The mission's start: the host's next run (never 0, never its last), announced by the next HashRound (RoundDue). A
+    // guest drops its ledger (its pieces whole: the next run starts from the map), refuses from now on the run it took
+    // first since its last mission start (that mission's) and asks its host for the next run (hello).
     void Mission(std::uint32_t run) {
-        run_=run ? run : 1;
         assembler_.Clear();answered_.clear();
         if(env_.Host()) {
+            run_=run ? run : 1;
+            if(run_==ledger_.Of().run)run_=run_+1 ? run_+1 : 1;
             ledger_.Start(RunKey{env_.Data(),run_});
             roundDue_=true;
             return;
         }
+        if(played_.run)left_=played_;
+        played_=RunKey{};
         ledger_.Start(RunKey{});
-        if(env_.Online())env_.SendHost(EncodeHello(RunKey{env_.Data(),1}));
+        if(env_.Online())env_.SendHost(EncodeHello(RunKey{env_.Data(),1},left_.run));
     }
+    // A guest: the run it refuses (the one its last mission left; run 0: none).
+    const RunKey& Left() const noexcept { return left_; }
     // The host: a hash round is owed now (the mission just started: the guests learn the run).
     bool RoundDue() const noexcept { return roundDue_ && env_.Host(); }
     void RoomReset() { ledger_.ForgetWaiting();assembler_.Clear();answered_.clear(); }
@@ -387,6 +410,10 @@ public:
         if(env_.Host()) {
             if(m.kind==Kind::hello) {   // a guest's mission started: what a joining peer gets, then the run's round
                 ++stats_.hellos;
+                HostKey();
+                // The guest started before this machine: it left the run still going here, which it refuses; the
+                // host's own mission start sends it the next run (RoundDue's round, then the events).
+                if(m.left && m.left==ledger_.Of().run){++stats_.early;return;}
                 Joined(peer);
                 for(const Bytes& b:EncodeHashes(ledger_.Of(),Rows()))env_.Send(peer,b);
                 return;
@@ -400,7 +427,11 @@ public:
             return;
         }
         if(peer!=env_.HostPeer() || m.kind==Kind::request || m.kind==Kind::hello){++stats_.dropped;return;}
-        if(m.key!=ledger_.Of()){ledger_.Start(m.key);assembler_.Clear();}
+        if(m.key!=ledger_.Of()) {
+            if(left_.run && m.key==left_){++stats_.stale;return;}   // the run its last mission left: never again
+            ledger_.Start(m.key);assembler_.Clear();
+        }
+        if(!played_.run)played_=m.key;   // the first run taken since its mission start: this mission's
         switch(m.kind) {
         case Kind::event:
             if(ledger_.Take(m.event))++stats_.events;
@@ -462,6 +493,7 @@ private:
     Assembler assembler_;
     std::set<std::pair<std::uint32_t,std::uint32_t>> answered_;
     std::uint32_t run_=1;
+    RunKey played_{},left_{};   // a guest: the first run taken since its mission start / the run it refuses
     Stats stats_;
 };
 }  // namespace terraindig::net

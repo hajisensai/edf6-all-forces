@@ -871,6 +871,10 @@ bool Receive(std::uint32_t peer,const char*,const void* bytes,std::size_t size,s
         Log("TERRAINDIG hash round: %u placed pieces differ from the host's: their grids asked for",after.mismatches-before.mismatches);
     if(after.snapshots!=before.snapshots)Log("TERRAINDIG snapshot from the host taken (%u so far)",after.snapshots);
     if(after.requests!=before.requests)Log("TERRAINDIG peer %u asked for a piece's grid: sent (%u so far)",peer,after.requests);
+    if(after.early!=before.early)
+        Log("TERRAINDIG peer %u started its mission before this machine: its hello waits for this machine's next run",peer);
+    if(after.stale!=before.stale && logs++<kMostLogs)
+        Log("TERRAINDIG a message of the host's run this machine's last mission left: refused (%u so far)",after.stale);
     if(after.dropped!=before.dropped && logs++<kMostLogs)Log("TERRAINDIG peer %u: a message dropped (not its role's, or unreadable)",peer);
     return true;
 }
