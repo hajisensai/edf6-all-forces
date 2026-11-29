@@ -9,6 +9,7 @@
 //    an MSVC std::wstring of the upper-cased path (inline under 8 characters' capacity, +0x38).
 #include "stores.h"
 #include "store_burden.h"
+#include "store_table.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -25,7 +26,6 @@
 
 namespace crew {
 namespace {
-#include "stores.inc"
 constexpr std::size_t kSeatWeapons=0xC8,kSeatWeaponCount=0xD8,kHolderWeapon=0x10;
 constexpr std::size_t kWeaponNode=0x08,kNodeKey=0x20,kKeyLength=0x30,kKeyCapacity=0x38;
 constexpr std::size_t kWeaponTrigger=0x139,kWeaponLockRange=0x6D0,kWeaponAmmo=0xBE8,kWeaponLocked=0xC68;

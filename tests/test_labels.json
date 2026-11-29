@@ -8076,6 +8076,7 @@
     "installer",
     "native-codec",
     "plugin-air",
+    "plugin-core",
     "plugin-native",
     "plugin-net",
     "plugin-support",

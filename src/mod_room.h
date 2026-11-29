@@ -122,11 +122,17 @@ namespace crew {
 //  34 (2026-11-29): the preset share (preset_share_room.h): a member's 分享方案码 is its member attribute EDF6X_VCSHARE
 //      (preset_share.h RoomValue, the code EDF6P1-), read by every other member's 整备 for 收下房间分享的方案. An older
 //      build reads no such key: its player would never see a teammate's share.
-//  35 (2026-11-29): the host-settings word's feature bit 2048 (kFeatPreloadSet) retired (host_settings_logic.h): the
-//      room's preload set needs no bit of its own (this protocol keeps every member on one build). A build of 34 still
-//      publishes the bit and would name this build in its room notice as one without the room's preload set.
+//  35 (2026-11-29): three changes in one step. (a) the host-settings word's feature bit 2048 (kFeatPreloadSet) retired
+//      (host_settings_logic.h): the room's preload set needs no bit of its own (this protocol keeps every member on one
+//      build); (b) a pylon weighs its rounds and the rails / racks / pods they hang on (support_loadout.h LoadoutMassKg =
+//      store_burden.h HolderLoad, the jet's own weight in flight; the user: 「算挂架，和载具统一」), against the same 40 %
+//      budget: LoadoutOfVariant refuses a peer's / the host list's variant over it; (c) the room's mission pack switch
+//      (room_pack_logic.h): every member's host-settings word is v6 (k=, its installed mission packs), the host's in-room
+//      pack list offers only a pack every member takes, and a guest whose room follows one it does not take leaves the
+//      room. A build of 34 still publishes bit 2048, accepts a loadout this one refuses, and writes a v5 word (no k=,
+//      read as no word): it would be named as lacking the preload set, fly a loaded jet stock, and skip the pack checks.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=35;  // feature bit 2048 retired (kFeatPreloadSet)
+constexpr std::int64_t kAllForcesRoomProtocol=35;  // bit 2048 retired + pylon weighs its rack + room mission packs (word v6)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

@@ -390,6 +390,14 @@ class Store:
         if self.seat and (self.key or self.turret is None):
             raise ValueError(f'{self.name}: a gunner seat weapon has its turret and no key (the seat trigger fires it)')
 
+    def load_kg(self, rounds: int) -> float:
+        """What a holder loaded with `rounds` of it weighs at the start, kg: its rounds and the ceil(rounds / per_pylon)
+        pylons they hang on (src/store_burden.h HolderLoad with ammo == rounds; tests/support_loadout_ini_test.py checks
+        the two agree on every pylon store and round count)."""
+        n = max(rounds, 0)
+        pylons = -(-n // self.per_pylon) if self.per_pylon else 0
+        return self.mass * n + self.pylon_mass * pylons
+
 
 @dataclass(frozen=True)
 class Turret:
