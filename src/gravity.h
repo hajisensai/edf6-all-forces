@@ -99,8 +99,9 @@ bool Throw(const Target& t,const float* dir,float baseSpeed,const float* carry,c
 void Track(const Target& t,const unsigned char* by,bool held,float scale=1.0f) noexcept;
 void Untrack(const Target& t) noexcept;
 // What `mask` names (gravity_logic.h kRadial*: by default the enemies of `by`'s side alone) within `radius` of `centre` given
-// `speed` m/s along the line from the centre (negative: toward it, a pull), less with the distance (none at the edge), and
-// (`track`) followed for `by`. The nearest kMostRadial at most; nothing past kMostLiftKg. How many were moved. The corpses
+// `speed` m/s along the line from the centre (negative: toward it, a pull), and (`track`) followed for `by`: a push adds to
+// what it has, less with the distance (none at the edge); a pull sets an inflow that slows into the centre and holds it
+// there (gravity_logic.h RadialVelocity). The nearest kMostRadial at most; nothing past kMostLiftKg. How many were moved. The corpses
 // and vehicles come from the team manager's sets (docs/gravity-re.md §13). This machine's copies alone: online use
 // gravity::net::Radial (every machine moves its copies with the same mask, the damage dealt here only).
 constexpr int kMostRadial=64;

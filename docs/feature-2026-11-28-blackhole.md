@@ -7,7 +7,7 @@
 | 帧 | 阶段 |
 | --- | --- |
 | 0–90 | 开启：gpufx 暗核（DarkCore，引力透镜）在标记点上空 `kHover`=16 米长出来，外圈符文盘、地上警告圈 |
-| 90–630 | 吸引：每 `kPullGap` 帧做一次 `gravity::net::Radial(核心, kReach=70, PullSpeed<0)`，吸力从第 60 帧起约 2.5 秒内逐渐加到 `kPullMost`；每 `kCrushGap`=30 帧在核心球（半径 `kCore`=18，碰到地面）内的两个种子点各炸一发 `edf41c::Blast`（半径 10） |
+| 90–630 | 吸引：每 `kPullGap` 帧做一次 `gravity::net::Radial(核心, kReach=70, PullSpeed<0)`，吸力从第 60 帧起约 2.5 秒内逐渐加到 `kPullMost`（吸引是**设定**向心速度而不是叠加：边缘 0.3 倍、核心全速，离核心越近越慢、在中心收住，横向只留一点旋涡，见 `gravity_logic.h RadialVelocity`；原先每次叠加速度不衰减，怪会冲过核心被甩出范围）；每 `kCrushGap`=30 帧在核心球（半径 `kCore`=18，碰到地面）内的两个种子点各炸一发 `edf41c::Blast`（半径 10） |
 | 630–666 | 坍缩：吸力 ×1.5，核心收缩 |
 | 666 | 爆发：向外 `Radial(+kFlingSpeed, kFlingReach)`，再炸一发 `kBurstRadius`=40 的 Blast，加上闪光、地裂焦痕、震屏和音效 |
 | 666–786 | 余波，结束 |

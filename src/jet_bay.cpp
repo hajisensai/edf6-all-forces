@@ -169,13 +169,9 @@ const EmcFile kEmcFiles[]={
     {L"app:/object/edf6vc_sz_funnel.sgo",L"EDF6VC_SZ_FUNNEL.SGO","Sazabi funnel beam"},
     {L"app:/object/edf6vc_proteus_shield.sgo",L"EDF6VC_PROTEUS_SHIELD.SGO","Proteus shield",true},   // tools/make_proteus.py
     // the ultimate strike's (ultimate.cpp; pylib/vcobjects.py ULT_FILES, tools/make_ultimate.py)
-    {L"app:/object/edf6vc_ult_sight.sgo",L"EDF6VC_ULT_SIGHT.SGO","ultimate aim beam"},
     {L"app:/object/edf6vc_ult_bolt.sgo",L"EDF6VC_ULT_BOLT.SGO","ultimate bolt"},
     {L"app:/object/edf6vc_ult_spark.sgo",L"EDF6VC_ULT_SPARK.SGO","ultimate spark"},
-    {L"app:/object/edf6vc_ult_beam.sgo",L"EDF6VC_ULT_BEAM.SGO","ultimate beam"},
-    {L"app:/object/edf6vc_ult_core.sgo",L"EDF6VC_ULT_CORE.SGO","ultimate core"},
     {L"app:/object/edf6vc_ult_blast.sgo",L"EDF6VC_ULT_BLAST.SGO","ultimate blast"},
-    {L"app:/object/edf6vc_ult_gather.sgo",L"EDF6VC_ULT_GATHER.SGO","ultimate gather pulse"},
     // the long-range barrages' (barrage.cpp; pylib/vcobjects.py BARRAGE_FILES, tools/make_barrage.py)
     {L"app:/object/edf6vc_barrage_round.sgo",L"EDF6VC_BARRAGE_ROUND.SGO","barrage round"},
     {L"app:/object/edf6vc_barrage_burst.sgo",L"EDF6VC_BARRAGE_BURST.SGO","barrage burst"},

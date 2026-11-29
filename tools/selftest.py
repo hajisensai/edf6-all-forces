@@ -2030,7 +2030,7 @@ def emc_copies_agree() -> None:
     bay, plan, emc = src('src/jet_bay.cpp'), src('src/emc_plan.h'), src('src/emc.cpp')
     files = re.findall(r'\{L"app:/object/(edf6vc_emc_[a-z_]+\.sgo)",L"(EDF6VC_EMC_[A-Z_]+\.SGO)"', bay)
     assert [f for _, f in files] == list(vc.EMC_FILES) and all(s == f.lower() for s, f in files), files
-    assert re.search(r'enum class EmcRound \{ beam, sight, breakCharge, blast, szMega, szCharge, szFunnel, proteusShield,\s+ultSight, ultBolt, ultSpark, ultBeam, ultCore, ultBlast,\s+ultGather, barrage, barrageBurst, barrageMissile,\s+andryushaBlast, andryushaFire \};',
+    assert re.search(r'enum class EmcRound \{ beam, sight, breakCharge, blast, szMega, szCharge, szFunnel, proteusShield,\s+ultBolt, ultSpark, ultBlast, barrage, barrageBurst, barrageMissile,\s+andryushaBlast, andryushaFire \};',
                      src('src/bay_rounds.h')), 'src/bay_rounds.h EmcRound'
     # after the EMC's, the Sazabi's beams (src/sazabi_arms.inc), in EmcRound's order: the files tools/make_sazabi.py writes
     sz_files = re.findall(r'\{L"app:/object/(edf6vc_sz_[a-z_]+\.sgo)",L"(EDF6VC_SZ_[A-Z_]+\.SGO)"', bay)
@@ -2101,9 +2101,9 @@ def ultimate_copies_agree() -> None:
     radii = re.search(r'kModelRadius\[kModelCount\]=\{([^}]*)\}', plan)
     assert radii and [float(x.strip().rstrip('f')) for x in radii.group(1).split(',')] ==         [magic_circle.LAYERS[k].radius for k in magic_circle.LAYERS], radii
     assert srcscan.has(src('src/jet_spawn.cpp'), 'PreloadUltimate(mgr);')
-    # a ring's blast, a spark's, the gather's reach, a bolt's rounds: vcobjects' through src/py_consts.inc
+    # a ring's blast, a spark's, a bolt's rounds: vcobjects' through src/py_consts.inc
     for name, const in (('kRingBlast', 'kUltBlastRadius'), ('kSparkRadius', 'kUltSparkRadius'),
-                        ('kGatherReach', 'kUltGatherReach'), ('kBoltFrames', 'kUltBoltRounds')):
+                        ('kBoltFrames', 'kUltBoltRounds')):
         assert srcscan.takes(plan, name, f'pyconst::{const}'), name
     ults = [c for c in calls.CALLS if c.brings == 'ultimate']
     assert ults and all(cw.template_of(c) == cw.ULTIMATE_TEMPLATE and c.mark >= 1 and float(c.mark).is_integer()
@@ -2113,7 +2113,7 @@ def ultimate_copies_agree() -> None:
     assert srcscan.has(airstrike, 'UltimateStart(caller,target,k.damage,seed)') and 'SatFireHook' not in airstrike
     assert srcscan.has(strike, 'WarnUltimate(s.at,')
     assert ticks('UltimateTick') and resets('ResetUltimate')
-    assert srcscan.has(strike, 'EmcRound::ultBeam') and 'kSkyBackSec' in strike
+    assert srcscan.has(strike, 'EmcRound::ultBlast') and 'kSkyBackSec' in strike
     inst = src('tools/installer.py')
     assert "('ultimate', tr(" in inst and 'make_ultimate.install(game, ult)' in inst and 'make_ultimate.remove' in inst
     assert "'ultimate'" in src('pylib/buildcache.py')

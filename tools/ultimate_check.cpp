@@ -3,17 +3,17 @@
 //  - the replay: the same seed gives the same bolts, rings and fires on any frame whatever was replayed before it (a late
 //    joiner starts mid-show), another seed another storm;
 //  - the area: every bolt and fire lands inside it, the rings reach its edge, each ring closed (its blasts touch);
-//  - the rays from the circles: the aims leave the sky circles' rims (on their height) onto the edge and close in on the
-//    centre, growing; the bolts leave the lowest sky circle's disc; the gather's rays are only in the gather, the bolts stop;
-//  - the shock waves: each runs out before the show ends, the great one past the area's edge with the last ring;
+//  - the bolts leave the lowest sky circle's disc and stop for the gather; no lasers (a player, 2026-11-30: 「天罚的激光取消吧」);
+//  - the burst's run out: the rings from the impact on, fast first and slowing (BurstOut), the shock waves the same; each
+//    wave runs out before the show ends, the great one past the area's edge with the last ring;
 //  - the load: bolts a frame and objects alive at once (a bolt's rounds live kBoltFrames) printed, under a ceiling;
 //  - the looks (LooksAt): each on its burst, the frame's list room enough, all within the show (no count, size or light
 //    cap: the maintainer, 2026-11-28, 「加的特效预算上限（烟火 ≤12、光 ≤5）删掉」); and the damage dealt (the rounds and
 //    their shares) the same as before the looks were reworked (2026-10-31);
 //  - the rune column (src/ultimate_runes.h, Small Magic's "Explosion" look): the layers stack up from the ground in order
 //    (each higher one larger and brighter, its own colour, turn and glyphs), whole before the gather, drawn together by it,
-//    crashing down in the slam onto the impact with the sky circles; the pillar is the main beam's; the impact's flash, the
-//    waves' rune rings, the seal and the crater in their time.
+//    crashing down in the slam onto the impact with the sky circles; the impact's flash, the waves' rune rings, the seal
+//    and the crater in their time.
 //
 //   cmake --build build --target ultimate_check && build\ultimate_check.exe        exit code 0: every check passed
 #include "../src/ultimate_plan.h"
@@ -121,50 +121,7 @@ void AreaChecks() {
     Check(closed,line);
 }
 
-void AimChecks() {
-    bool ok=true,fromCircle=true;
-    for(int i=0;i<kAims;++i) {
-        const int start=AimStart(i);
-        ok=ok && !AimAt(i,start-1).shown && AimAt(i,start).shown && !AimAt(i,kChargeEnd).shown;
-        const Aim s=AimAt(i,start),e=AimAt(i,kChargeEnd-1);
-        ok=ok && std::fabs(std::hypot(s.at[0],s.at[1])-kRadius)<1e-2f && std::hypot(e.at[0],e.at[1])<1.0f && s.size<e.size;
-        float last=1e9f;
-        for(int f=start;f<kChargeEnd;f+=10) {
-            const Aim a=AimAt(i,f);
-            const float r=std::hypot(a.at[0],a.at[1]);
-            ok=ok && r<=last+1e-3f;
-            last=r;
-            const int c=kSkyLow+i%3;
-            const CirclePose p=CircleAt(c,f);
-            const float rim=kModelRadius[static_cast<int>(CircleModel::sky)]*p.scale*kAimRim;
-            fromCircle=fromCircle && p.shown && std::fabs(std::hypot(a.from[0],a.from[2])-rim)<1e-2f &&
-                       std::fabs(a.from[1]-p.lift)<1e-3f;
-        }
-    }
-    Check(ok,"each aim beam comes out once its circle is open, onto the edge, closing in on the centre, growing");
-    Check(fromCircle,"every aim beam leaves its sky circle's rune band, at the circle's height, turning with it");
-    Check(BeamScale(0)>0.0f && BeamScale(kBeamGrow)==1.0f && BeamScale(kCannonEnd-kStormEnd)==0.0f &&
-          BeamScale(kCannonEnd-kStormEnd-1)<0.1f,"the main beam grows in and thins away");
-}
 void GatherChecks() {
-    bool only=true,sized=true;
-    for(int k=0;k<kGatherRays;++k) {
-        only=only && !GatherAt(k,kGatherAt-1).shown && GatherAt(k,kGatherAt).shown && !GatherAt(k,kStormEnd).shown;
-        only=only && GatherAt(k,kSlamAt-1).shown && !GatherAt(k,kSlamAt).shown;
-        sized=sized && GatherAt(k,kSlamAt-1).size>GatherAt(k,kGatherAt).size && CircleAt(GatherAt(k,kGatherAt).circle,kGatherAt).shown;
-    }
-    Check(only && sized,"the gather's rays: only in the gather before the slam, from circles that are there, growing");
-    bool room=true;   // every ray longer than a pulse (the ground's plane up to kPlaneMost over the centre), its pulses ending on the centre
-    for(int f=kGatherAt;f<kSlamAt;++f)
-        for(int k=0;k<kGatherRays;++k) {
-            const GatherRay g=GatherAt(k,f);
-            float p[3];
-            CirclePoint(g.circle,f,kGatherRim,g.angle,p);
-            const float lift=kCircles[g.circle].sky ? p[1] : p[1]+kPlaneMost;
-            const float d=std::hypot(std::hypot(p[0],p[2]),CircleAt(kSkyTop,f).lift-lift);
-            room=room && d>kGatherReach+20.0f && g.slide>=0.0f && g.slide<1.0f;
-        }
-    Check(room,"every gather ray is longer than a pulse: each pulse runs from the rim and ends on the top circle's centre");
     int late=0;
     for(std::uint64_t seed=1;seed<=20;++seed)
         for(int f=kGatherAt-kChargeEnd+kBoltCalm;f<kStormEnd-kChargeEnd;++f){Bolt b[kMaxBoltsAFrame];late+=BoltsAt(seed,f,b);}
@@ -287,15 +244,18 @@ void LookChecks() {
     Check(kSkyBackAt+static_cast<int>(kSkyBackSec*kFps)<=kCannonEnd+5*kFps,"the sky is back within 5 s of the cannon's end");
 }
 // The damage dealt (the user's 「伤害」 unchanged by the looks, the rune column's 2026-11-28 rework too): every bolt's
-// share, every burst's, the main beam's and its core's, a show's whole as a share of the weapon's damage, and the bursts by
-// kind: as they were before the looks were reworked (2026-10-31, the plan before LooksAt: seeds 1 .. 8).
+// share, every burst's, a show's whole as a share of the weapon's damage, and the bursts by kind. The bolts and the ring
+// blasts as before the looks were reworked (2026-10-31, the plan before LooksAt: seeds 1 .. 8); the main beam's and its
+// core's shares (0.03 each) gone with the lasers (2026-11-30); the wave bursts as many as their fronts' steps.
 void DamageChecks() {
     constexpr int kBefore[8]={994,1006,994,1024,1007,1002,1013,1019};   // bolts (and as many spark bursts)
-    constexpr double kShareBefore[8]={676.26,682.26,676.26,691.26,682.76,680.26,685.76,688.76};
+    int wantWaves=0;
+    for(int w=0;w<kWaveCount;++w)
+        for(int f=kWaves[w].at;f<kWaves[w].at+WaveFrames(w);++f){float r;wantWaves+=WaveBursts(w,f,&r) ? kWaveBursts : 0;}
     bool same=true;
     for(std::uint64_t seed=1;seed<=8;++seed) {
         int bolts=0,sparks=0,blasts=0,waves=0;
-        double share=kBeamShare+kCoreShare;
+        double share=0.0;
         for(int f=0;f<kAfterEnd;++f) {
             Bolt b[kMaxBoltsAFrame];
             if(PhaseAt(f)==Phase::storm){const int n=BoltsAt(seed,f-kChargeEnd,b);bolts+=n;share+=n*kBoltShare;}
@@ -306,10 +266,11 @@ void DamageChecks() {
                 (u[k].kind==BurstKind::spark ? sparks : u[k].kind==BurstKind::blast ? blasts : waves)+=1;
             }
         }
-        same=same && bolts==kBefore[seed-1] && sparks==bolts && blasts==148 && waves==624 &&
-             std::fabs(share-kShareBefore[seed-1])<1e-3;
+        const double want=bolts*static_cast<double>(kBoltShare+kSparkShare)+blasts*static_cast<double>(kBlastShare)+
+                          waves*static_cast<double>(kWaveShare);
+        same=same && bolts==kBefore[seed-1] && sparks==bolts && blasts==148 && waves==wantWaves && std::fabs(share-want)<1e-3;
     }
-    Check(same,"the damage as before the looks' rework: every bolt, spark, ring blast and wave burst, their shares' sum");
+    Check(same,"the damage: every bolt, spark and ring blast as before the looks' rework, every wave front's burst, no laser's");
 }
 void CircleChecks() {
     bool inCharge=true,gone=true,bounded=true,smooth=true,shownWhole=true;
@@ -396,8 +357,6 @@ void RuneChecks() {
     Check(falls && last>4.0f*first,"the slam takes the whole column down, accelerating, every layer landing on the impact");
     bool axis=AxisAt(kGatherAt).shown && !AxisAt(kGatherAt-1).shown && !AxisAt(kStormEnd).shown && AxisAt(kSlamAt).from>kColumnTop;
     Check(axis,"the axis beam through the gathering column, the slam's from the sky");
-    Check(PillarAt(kStormEnd)>0.0f && PillarAt(kStormEnd+kBeamGrow)==kPillarRadius && PillarAt(kStormEnd-1)==0.0f &&
-          PillarAt(kCannonEnd)==0.0f,"the pillar is the main beam's: from the impact, its size, gone with it");
     Check(!ImpactAt(kStormEnd-1).shown && ImpactAt(kStormEnd).shown && ImpactAt(kStormEnd+kImpactFrames/2).radius>ImpactAt(kStormEnd+1).radius &&
           !ImpactAt(kStormEnd+kImpactFrames).shown,"the impact's flash on the cannon's first frame, swelling and gone");
     bool rings=true;
@@ -414,7 +373,6 @@ int main() {
     TimelineChecks();
     ReplayChecks();
     AreaChecks();
-    AimChecks();
     GatherChecks();
     WaveChecks();
     BurstChecks();

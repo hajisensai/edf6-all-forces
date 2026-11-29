@@ -65,7 +65,7 @@ inline bool BarrageArea(int kind,const float* target,const float* heading,Barrag
     return true;
 }
 
-// The ultimate's: everything inside its storm and the main beam's rings, the outermost ring's blast too (ultimate_plan.h).
+// The ultimate's: everything inside its storm and its rings, the outermost ring's blast too (ultimate_plan.h).
 constexpr float UltimateRadius() noexcept { return ultimate::kRadius+ultimate::kRingBlast; }
 
 // `n` points round `c` on its plane (the first at +x, counter-clockwise seen from above).
