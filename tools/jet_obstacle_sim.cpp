@@ -188,6 +188,10 @@ bool Alive(const ObjRef& ref) noexcept {
 }
 
 bool Preloaded(Body) noexcept { return true; }   // every body there (Charges: a doll carrier launches doll drones)
+// jet_carrier.cpp's: the Arsenal Bird's odd places escort her (the M101 case flies an even one).
+bool EscortsMother(const Jet& d,const Jet& mother) noexcept {
+    return CarrierOf(mother.role).escorts && d.drone.slot>=0 && d.drone.slot%2==1;
+}
 bool HostileJet(const unsigned char*) noexcept { return false; }   // the sim's jets one side (PickTarget's claims)
 }  // namespace jet
 }  // namespace crew
@@ -450,6 +454,69 @@ StrafeResult StrafeCase(Role role,float half,float cross,float angleDeg) {
         Move(j,v);
     }
     r.done=j.sortie.done;
+    return r;
+}
+
+// The M101 case (the decision board pr451-0315c863, 2026-11-30): an Arsenal Bird's gun drone with its mother on her
+// lap over the mark (jet_sortie.cpp DroneStrafe: her line, no line drawn: dronestrafe::kDefaultHalf), made `over` m up
+// `out` m short of the mark on her line (0: over the mark, out of her bays) heading `headingDeg` off it. It must come
+// down off its height, dive down the line straight and fire, and go round for run after run.
+struct M101Result {
+    float startY=0.0f,firstFireY=-1.0f,lowest=1e9f,fireCross=0.0f,fireAngle=0.0f;
+    int gunFrames=0,runs=0;
+    bool openedFirst=false,hit=false;
+};
+M101Result M101Case(float out,float over,float headingDeg,float seconds) {
+    boxes.clear();
+    const Kind& k=KindOf(Role::drone);
+    const float mark[3]={0.0f,0.0f,0.0f},heading[3]={0.0f,0.0f,1.0f};
+    Arms arms{};arms.gunSpeed=960.0f;arms.gunRange=960.0f;arms.pick=-1;arms.rocket=-1;arms.guns=3600;arms.hasGun=true;
+    std::vector<unsigned char> mem(kBodySize,0),ctrl(kCtrlSize,0),motherMem(kBodySize,0),motherCtrl(kCtrlSize,0);
+    unsigned char* v=mem.data();
+    Jet& mother=jets[1];
+    const float motherAt[3]={0.0f,900.0f,-600.0f};
+    Place(mother,motherMem.data(),motherCtrl.data(),Role::arsenal,motherAt,heading,25.0f,0.0f);
+    SortieBegin(mother,SortiePass::gunshipLap,mark,motherAt,heading,nowMs,sortie::RunSpec{0.0f,1.0f,0.0f});
+    const float off=headingDeg*kPi/180.0f;
+    const float at[3]={0.0f,over,-out},dir[3]={std::sin(off),0.0f,std::cos(off)};
+    Jet& j=jets[0];
+    Place(j,v,ctrl.data(),Role::drone,at,dir,k.attack,0.0f);
+    j.launched=true;j.burden=Burden{1.0f,0.0f};j.drone.mother=mother.ref.ctrl;j.drone.carried=true;j.drone.slot=4;   // lane 0
+    static int targetDummy=0;
+    j.t.target=&targetDummy;j.t.flyer=false;std::memcpy(j.t.aim,mark,12);std::memcpy(j.t.tgtPrev,mark,12);
+    M101Result r;
+    r.startY=over;
+    bool first=true;
+    for(int f=0;f<static_cast<int>(seconds*60.0f);++f) {
+        nowMs+=16;
+        const float* pos=reinterpret_cast<const float*>(v+kPosition);
+        const float* m=reinterpret_cast<const float*>(v+kMatrix);
+        float nose[3]={m[8],m[9],m[10]};
+        if(!Normalize(nose)){nose[0]=0;nose[1]=0;nose[2]=1;}
+        j.seen=nowMs;mother.seen=nowMs;
+        Sense(j,pos,nowMs);
+        const float clear=GroundClearance(pos);
+        float want[3]={nose[0],0.0f,nose[2]},speed=k.cruise;
+        bool gunsOk=false,missileOk=false;
+        if(!DroneStrafe(j,k,arms,mother,pos,nose,want,&speed,&gunsOk,&missileOk))break;
+        if(first){r.openedFirst=j.drone.runLeg==dronestrafe::Leg::open;first=false;}
+        Wing(j,k,v,pos,clear,nose,want,speed,kDt,nowMs);
+        HoldOffGround(j,pos,clear,kDt,nowMs);
+        j.m.ready=true;
+        Fire(j,v,pos,nose,j.sortie.strafing ? j.sortie.shotPoint : mark,gunsOk,missileOk,arms,nowMs);
+        if(v[kFireGun]) {
+            if(r.firstFireY<0.0f) {
+                r.firstFireY=pos[1];
+                r.fireCross=pos[0];
+                r.fireAngle=std::atan2(j.m.vel[0],j.m.vel[2]);
+            }
+            ++r.gunFrames;
+            if(pos[1]<r.lowest)r.lowest=pos[1];
+        }
+        if(clear<1.0f)r.hit=true;
+        Move(j,v);
+    }
+    r.runs=j.drone.runs;
     return r;
 }
 
@@ -772,6 +839,27 @@ int SelfTest(const char* outDir) {
                         static_cast<double>(window),static_cast<double>(s.firstAim),static_cast<double>(s.lastAim),s.gunFrames,
                         s.rockets,s.missiles,static_cast<double>(s.lowest),static_cast<double>(s.turned*180.0f/kPi),
                         ok ? "ok" : "FAIL");
+        }
+    }
+    // The Arsenal Bird's M101 down her line while she circles (DroneStrafe): made at 300 m over the mark out of her bays
+    // (along the line, across it, against it) it opens first; from 3 km out it comes straight in. Each comes down off its
+    // 300 m, dives and fires straight on the line (no turn: inside the band's 65 m and 20 deg), clear of the ground, and is
+    // round again for more runs while she circles.
+    {
+        const struct { float out,over,heading; bool opens; } cases[]={
+            {0.0f,300.0f,0.0f,true},{0.0f,300.0f,90.0f,true},{0.0f,300.0f,180.0f,true},{3000.0f,300.0f,0.0f,false}};
+        for(const auto& c:cases) {
+            const M101Result m=M101Case(c.out,c.over,c.heading,150.0f);
+            const bool straight=std::fabs(m.fireCross)<=strike::kBandCross && std::fabs(m.fireAngle)<=strike::kBandAngle;
+            const bool ok=m.gunFrames>=30 && m.firstFireY>0.0f && m.firstFireY<m.startY && straight && !m.hit &&
+                          m.lowest>=sortie::kStrafeFloor-flightplan::kFloorDip-15.0f && m.runs>=2 && m.openedFirst==c.opens;
+            if(!ok)++bad;
+            std::printf("m101 from %4.0f m out at %3.0f m heading %3.0f deg: %s, first shot at %.0f m %.0f m off at %.0f deg, "
+                        "lowest %.0f m, guns %d frames, %d runs%s %s\n",static_cast<double>(c.out),static_cast<double>(c.over),
+                        static_cast<double>(c.heading),m.openedFirst ? "opened first" : "straight in",
+                        static_cast<double>(m.firstFireY),static_cast<double>(m.fireCross),
+                        static_cast<double>(m.fireAngle*180.0f/kPi),static_cast<double>(m.lowest),m.gunFrames,m.runs,
+                        m.hit ? ", hit the ground" : "",ok ? "ok" : "FAIL");
         }
     }
     if(logFile)std::fclose(logFile);

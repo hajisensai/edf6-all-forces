@@ -14,7 +14,6 @@
 #include "jet_internal.h"
 #include "sortie_plan.h"
 #include "flight_plan.h"
-#include "plugin_body.h"
 #include "plugin_log.h"
 
 namespace crew {
@@ -292,8 +291,8 @@ bool DroneStrafe(Jet& j,const Kind& kind,const Arms& arms,const Jet& mother,cons
     DroneState& d=j.drone;
     const Sortie& lap=mother.sortie;
     j.sortie.strafing=false;
-    const bool on=d.slot>=0 && mother.role==Role::arsenal && !EscortsMother(j,mother) &&
-                  BodyMark(j.Vehicle())==Row(Body::m101Drone).mark && kind.weapon==Weapon::guns &&
+    // Her gun drones are her M101s (jet_internal.h: CarrierDrone(arsenalCarrier) is Body::m101Drone, asserted there).
+    const bool on=d.slot>=0 && mother.role==Role::arsenal && !EscortsMother(j,mother) && kind.weapon==Weapon::guns &&
                   kind.flight==FlightModel::wing && lap.pass==SortiePass::gunshipLap && !lap.done &&
                   mother.phase!=jetphase::Phase::withdraw;
     if(!on) {
