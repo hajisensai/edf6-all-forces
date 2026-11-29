@@ -8,6 +8,10 @@
    0x190770 只有 0x1184A7 一个调用者（每张地图的 RAB 都经 0x1907AC，组按地图换不会漏）；
 5. 放组：0x192D50 是一个 .pdata 函数，结尾清 handle[1]；guard 0x50BC0 调的 IAT 0x1755870 是 EnterCriticalSection
    （插件直接对 0x21358F8 调 EnterCriticalSection 与 PoolFind 互斥）；
+6. HD 流式请求（构造 0x1134B10，vtable 0x1A3BFB0 = 析构 0x1133020 / 读 0x11334F0 / 替换 0x1133870）持强引用：
+   串流记录经 lock()（weak、uses 两次 lock cmpxchg）存进 request+8/+0x10，GPU holder 的 std 控制块 lock inc 后存进
+   request+0x58；工作线程 0x1133950 摘请求前同样 lock() 记录；替换只经 request+0x50 / +0x70。所以场景结束时放组
+   （texture_pool.cpp TexturePoolSceneOver）不必等未完成的 HD 请求：请求自己拿着记录与 holder，做完才放；
 反向：把一个调用点的期望字节改掉，检查必须失败。
 EDF.dll 路径作参数，否则用 gamedir 找；没有 EDF.dll、capstone 或 pefile 时退出码 77（跳过）。"""
 from __future__ import annotations
@@ -193,6 +197,55 @@ check(rng is not None and IMG[0x192E3C:0x192E54].find(bytes([0x49, 0xC7, 0x46, 0
 pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_IMPORT']])
 iat = {imp.address - pe.OPTIONAL_HEADER.ImageBase: imp.name for d in getattr(pe, 'DIRECTORY_ENTRY_IMPORT', []) for imp in d.imports}
 check(iat.get(0x1755870) == b'EnterCriticalSection', f'IAT 0x1755870 is EnterCriticalSection ({iat.get(0x1755870)})')
+
+
+# 6. HD 流式请求对串流记录与 GPU holder 持强引用（放组不必等未完成的 HD 请求）
+def insns(begin, end):
+    return [(i.address, i.mnemonic, i.op_str) for i in md.disasm(IMG[begin:end], begin)]
+
+
+def has(seq, wanted):
+    """`wanted`（(mnemonic, op_str) 列表）按顺序连续出现在 seq 里。"""
+    pairs = [(m, o) for _, m, o in seq]
+    return any(pairs[k:k + len(wanted)] == wanted for k in range(len(pairs) - len(wanted) + 1))
+
+
+base = pe.OPTIONAL_HEADER.ImageBase
+lea = insns(0x1134B8B, 0x1134B95)
+check(len(lea) == 2 and lea[0][1] == 'lea' and lea[0][0] + 7 + struct.unpack_from('<i', IMG, 0x1134B8E)[0] == 0x1A3BFB0
+      and lea[1][1:] == ('mov', 'qword ptr [rbx], rax'), 'request ctor 0x1134B10 puts vtable 0x1A3BFB0 at request+0')
+slots = [struct.unpack_from('<Q', IMG, 0x1A3BFB0 + 8 * k)[0] - base for k in range(3)]
+check(slots == [0x1133020, 0x11334F0, 0x1133870], f'vtable 0x1A3BFB0: destroy / read / replace = {[hex(s) for s in slots]}')
+# 记录：lock() 式（uses 非零才 +1 的 cmpxchg 循环，先 weak 后 uses）再存进 request+8 / +0x10
+check(has(insns(0x1134C73, 0x1134CA9), [
+    ('mov', 'eax, dword ptr [r8 + 4]'), ('test', 'eax, eax'), ('je', '0x1134cc4'), ('lea', 'ecx, [rax + 1]'),
+    ('lock cmpxchg', 'dword ptr [r8 + 4], ecx'), ('jne', '0x1134c73'),
+    ('mov', 'eax, dword ptr [r8]'), ('test', 'eax, eax'), ('je', '0x1134cab'), ('lea', 'ecx, [rax + 1]'),
+    ('lock cmpxchg', 'dword ptr [r8], ecx'), ('jne', '0x1134c86'),
+    ('mov', 'rax, qword ptr [r15]'), ('mov', 'qword ptr [rbx + 8], rax'),
+    ('mov', 'rax, qword ptr [r15]'), ('mov', 'rcx, qword ptr [rax + 8]'), ('mov', 'qword ptr [rbx + 0x10], rcx')]),
+    '0x1134C73: the stream record locked (weak then uses, both cmpxchg) into request+8 / +0x10')
+# holder：std 控制块 uses(+8) lock inc，存进 request+0x40 子对象的 +0x18（= request+0x58），旧的放掉
+check(has(insns(0x1134CE4, 0x1134D2A), [
+    ('lea', 'rdi, [rbx + 0x40]')]) and has(insns(0x1134CF9, 0x1134D2A), [
+    ('mov', 'rcx, qword ptr [r13 + 0x18]'), ('test', 'rcx, rcx'), ('je', '0x1134d0a'), ('lock inc', 'dword ptr [rcx + 8]'),
+    ('mov', 'rcx, qword ptr [r13 + 0x18]'), ('mov', 'rax, qword ptr [r13 + 0x10]'), ('mov', 'qword ptr [rdi + 0x10], rax'),
+    ('mov', 'rbx, qword ptr [rdi + 0x18]'), ('mov', 'qword ptr [rdi + 0x18], rcx')]),
+    '0x1134D02: the GPU holder\'s std control block +1 (lock inc [cb+8]) into request+0x58')
+# 工作线程 0x1133950 摘节点前先 lock() 记录（同样两次 cmpxchg），uses 已为 0 就不碰
+check(has(insns(0x11339F0, 0x1133A2A), [
+    ('mov', 'eax, dword ptr [r8 + 4]'), ('test', 'eax, eax'), ('je', '0x1133a47'), ('lea', 'ecx, [rax + 1]'),
+    ('lock cmpxchg', 'dword ptr [r8 + 4], ecx'), ('jne', '0x11339f0'),
+    ('mov', 'eax, dword ptr [r8]'), ('test', 'eax, eax'), ('je', '0x1133a2c'), ('lea', 'ecx, [rax + 1]'),
+    ('lock cmpxchg', 'dword ptr [r8], ecx'), ('jne', '0x1133a03')]),
+    'worker 0x1133950 locks the record (0x11339F0) before it takes the request')
+# 替换 0x1133870 只经 request+0x70（新贴图）与 +0x50（holder），不读裸指针的记录
+rep = insns(0x1133870, 0x1133949)
+# rcx（request）在 0x1133897 被 mov rcx,[rbx] 覆盖之前用到的偏移
+head = [o for a, _, o in rep if a < 0x1133897]
+offs = sorted({int(m, 16) for o in head for m in re.findall(r'\[rcx \+ (0x[0-9a-f]+)\]', o)})
+check(offs == [0x50, 0x70] and ('mov', 'rcx, qword ptr [rbx]') in [(m, o) for a, m, o in rep if a == 0x1133897]
+      and rep[-1][1] == 'ret', f'replace 0x1133870 reads only request+0x50 / +0x70 ({[hex(o) for o in offs]})')
 
 print(f'texture_pool_audit: {failures} failed')
 sys.exit(1 if failures else 0)

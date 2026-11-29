@@ -1,11 +1,14 @@
 // 贴图共享池（texture_pool_logic.h、docs/map-redesign-re-rabtex.md §3.1 / §6）：模型材质在本档案 TEXTURE 表里找不到
 // _POOL_<KK>_ 开头的贴图时，到第 KK 组池档案 MAP/_SHARED_<KK>.RAB 的 TEXTURE 表里找。
-// 组跟着地图走：打开地图 RAB 前（OpenMapRab，0x1907AC 的替身）按索引打开这张地图要的组、放掉不要的组，整段在插件
-// 自己的 SRW 锁里（含原 0x192870，PoolFind 只在它里面碰池表），所以池表只在没有绑定进行时换。
+// 组跟着场景走：打开地图 RAB 前（OpenMapRab，0x1907AC 的替身）按索引打开这张地图要的、还没开的组，不放任何组（一个
+// 任务会打开多个地图 RAB，前一个要的组留着）；场景组释放时（TexturePoolSceneOver，mission.cpp 的 FreeResourceGroup(2)
+// 钩子：任务结束、换任务、回标题）全部放掉。两段都在插件自己的 SRW 锁里（OpenMapRab 含原 0x192870，PoolFind 只在它
+// 里面碰池表），所以池表只在没有绑定进行时换。
 // PoolFind 在游戏的全局锁 0x21358F8 里跑（0x110F110 自己加的），自己不取锁，只读组表指针；放组前先在同一把全局锁里
 // 撤下组表指针，再在锁外调 0x192D50 拆档案（拆的时候会析构贴图资源、改档案缓存，不能占着全局锁）。
 #include "texture_pool.h"
 #include "texture_pool_logic.h"
+#include "core.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -77,45 +80,54 @@ void ReleaseGroup(int k) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){Log("TEXPOOL group %02X: release faulted",k);}
 }
 
-// 把打开的组换成 want：先开缺的（同一组两张地图都要就不动，不重读），再放多余的。
-void SwitchGroups(std::uint64_t want,const wchar_t* path) noexcept {
-    std::uint64_t opened=0,released=0,failed=0;
+// 按计划开 / 放组（在 groupLock 里）。打开失败也记为占着 holder（0x110B460 失败路径也可能已拿到缓存节点）：场景结束
+// 时照样放。
+void ApplyPlan(const GroupPlan& plan,const wchar_t* what) noexcept {
+    std::uint64_t opened=0,failed=0;
     std::size_t textures=0;
     for(int k=0;k<static_cast<int>(kMaxGroups);++k) {
         const std::uint64_t bit=std::uint64_t{1}<<k;
-        if(!(want&bit) || (openGroups&bit))continue;
+        if(!(plan.open&bit) || (openGroups&bit))continue;
         std::size_t count=0;
         void* table=OpenGroup(k,count);
-        openGroups|=bit;   // 失败也记为占着 holder：下次不要时照样放
+        openGroups|=bit;
         if(!table){failed|=bit;continue;}
         groups[k].table.store(table,std::memory_order_release);
         opened|=bit;
         textures+=count;
     }
+    std::uint64_t released=0;
     for(int k=0;k<static_cast<int>(kMaxGroups);++k) {
         const std::uint64_t bit=std::uint64_t{1}<<k;
-        if((want&bit) || !(openGroups&bit))continue;
+        if(!(plan.release&bit) || !(openGroups&bit))continue;
         ReleaseGroup(k);
         openGroups&=~bit;
         released|=bit;
     }
     if(opened|released|failed)
-        Log("TEXPOOL map %ls: groups %#llx open (opened %#llx with %zu textures, released %#llx)",path ? path : L"?",
+        Log("TEXPOOL %ls: groups %#llx open (opened %#llx with %zu textures, released %#llx)",what,
             static_cast<unsigned long long>(openGroups),static_cast<unsigned long long>(opened),textures,
             static_cast<unsigned long long>(released));
     if(failed)
-        Log("TEXPOOL map %ls: groups %#llx could not be read (install broken); their _POOL_ textures stay empty",
-            path ? path : L"?",static_cast<unsigned long long>(failed));
+        Log("TEXPOOL %ls: groups %#llx could not be read (install broken); their _POOL_ textures stay empty",what,
+            static_cast<unsigned long long>(failed));
 }
 
-// 0x1907AC（0x190770 里打开地图 RAB）的替身：按索引换好这张地图的组，再照原样打开地图（同一把锁里：绑定期间组不变）。
+// 0x1907AC（0x190770 里打开地图 RAB）的替身：补开这张地图要的组（本场景已开的留着），再照原样打开地图（同一把锁里：
+// 绑定期间组不变）。开关运行中关掉时不再开新组；已开的等场景结束放。
 bool OpenMapRab(void* holder,const wchar_t* path) noexcept {
     AcquireSRWLockExclusive(&groupLock);
-    SwitchGroups(Cfg().texturePool ? GroupsFor(poolIndex,path) : 0,path);
+    if(Cfg().texturePool) {
+        wchar_t what[300];
+        _snwprintf_s(what,_TRUNCATE,L"map %ls",path ? path : L"?");   // 截断而不是 swprintf_s 的无效参数处理（过长路径）
+        ApplyPlan(PlanMapOpen(openGroups,GroupsFor(poolIndex,path)),what);
+    }
     const bool ok=reinterpret_cast<OpenRabFn>(image+kOpenRab)(holder,path);
     ReleaseSRWLockExclusive(&groupLock);
     return ok;
 }
+
+bool installed=false;   // InstallTexturePool 成功后为真（之后只读）
 
 // 游戏 exe 目录 + rel（失败返回空）。
 std::wstring GamePath(const wchar_t* rel) {
@@ -191,6 +203,11 @@ bool InstallTexturePool() noexcept {
     if(!Cfg().texturePool){Log("TEXPOOL off (ini TexturePool=0): no call site changed, _POOL_ textures stay empty");return false;}
     const char* why=nullptr;
     if(!LoadIndexNoThrow(why)){Log("TEXPOOL not installed: %s (install broken); no call site changed",why);return false;}
+    if(!MissionSceneEndHooked()) {
+        Log("TEXPOOL REFUSED: the scene's end (FreeResourceGroup 0x70E35E) is not hooked, so the pool groups would never be "
+            "released; no call site changed, _POOL_ textures stay empty");
+        return false;
+    }
     if(!CheckCodeGuarded())return false;
     // 两个 find 调用点要么都换要么都不换：只换第一处会让第二处把本表 head 当节点读。先换第二处（单独换它时第一处仍
     // 按本表判断，池节点不会出现），再换第一处，最后换打开点（组在它之前一直没开，PoolFind 只是原样转发）。
@@ -209,9 +226,18 @@ bool InstallTexturePool() noexcept {
             return false;
         }
     }
+    installed=true;
     Log("TEXPOOL on: material binds %#x / %#x fall back to the pool groups MAP/_SHARED_<KK>.RAB for _POOL_<KK>_ names; "
-        "%zu maps in the index, each map's groups open before it (%#x) and the others are released",
+        "%zu maps in the index, each map's groups open before it (%#x) and stay open until the scene's resource group "
+        "is released (mission end / next mission / title)",
         kFoundSite.call,kTakeSite.call,poolIndex.size(),kOpenSite.call);
     return true;
+}
+
+void TexturePoolSceneOver() noexcept {
+    if(!installed)return;
+    AcquireSRWLockExclusive(&groupLock);
+    ApplyPlan(PlanSceneOver(openGroups),L"scene over");
+    ReleaseSRWLockExclusive(&groupLock);
 }
 }  // namespace crew

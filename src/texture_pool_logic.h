@@ -8,10 +8,13 @@
 // （必崩），所以两处一起装、一起撤。
 // 分组（pylib/maptexpool.py）：打开一个池档案会给每个成员建贴图并排上 HD 读取（引擎无条件串流），一个大池常开等于
 // 每张地图都把全部池贴图的 HD 留在显存里。安装器按「哪些地图用到」分组，写索引 MAP/_SHARED.IDX（地图 → 组）。
-// 插件在打开地图 RAB 前（0x190770 里 0x1907AC 调 0x192870）用同一个 0x192870 打开这张地图要的组、用 0x192D50 放掉
-// 不要的组：handle[0] = 档案缓存节点（0x110A89C），目录表对象 = 节点 +0x48（0x1109BDA），TEXTURE 表 =
-// 0x110A940(目录表, L"TEXTURE")。放掉安全的证据见 docs/map-redesign-re-rabtex.md §6：材质只共享 GPU holder，绑定在
-// 0x110B460 打开地图时同步做完，HD 请求自己持有强引用。
+// 插件在打开地图 RAB 前（0x190770 里 0x1907AC 调 0x192870）用同一个 0x192870 打开这张地图要的、还没开的组：
+// handle[0] = 档案缓存节点（0x110A89C），目录表对象 = 节点 +0x48（0x1109BDA），TEXTURE 表 = 0x110A940(目录表, L"TEXTURE")。
+// 一个场景（任务）里会打开多个地图 RAB（大地图的各个地图件、子区域），所以打开时只加不减：持有的是「本场景打开过的
+// 全部地图 RAB 所需组的并集」（PlanMapOpen）。场景组释放时（脚本 FreeResourceGroup(2)：任务结束、进下一个任务的
+// 加载前、Before() 演出前后、回标题的 InitializeAll，mission.cpp ReleaseGroupHook；重开 RETRY 不释放）用 0x192D50
+// 全部放掉（PlanSceneOver），下一个任务再按它的地图重新开。放掉安全的证据见 docs/map-redesign-re-rabtex.md §6：
+// 材质只共享 GPU holder，绑定在 0x110B460 打开地图时同步做完，HD 请求对串流记录和 GPU holder 持有强引用（汇编已核）。
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -145,6 +148,13 @@ void** PoolFindWith(Find find,void* table,void** out,const GameWStr* key,Group g
 
 // 索引：每行 <档案文件名（大写）> <KK> <KK> ...；组用位掩码（kMaxGroups <= 64）。
 static_assert(kMaxGroups<=64,"groups fit a 64-bit mask");
+
+// 组的开放计划：held = 已打开（含打开失败仍占着 holder 的）组。
+struct GroupPlan { std::uint64_t open; std::uint64_t release; };
+// 打开一个地图 RAB 前：只开它要的、还没开的组，什么都不放（同一场景先前打开的地图 RAB 要的组留着，不来回重读）。
+constexpr GroupPlan PlanMapOpen(std::uint64_t held,std::uint64_t want) noexcept { return {want&~held,0}; }
+// 场景组释放（任务结束 / 换任务 / 回标题）：全部放掉，下一个场景从空集开始。
+constexpr GroupPlan PlanSceneOver(std::uint64_t held) noexcept { return {0,held}; }
 struct IndexEntry { std::string name; std::uint64_t groups; };
 using Index=std::vector<IndexEntry>;
 
