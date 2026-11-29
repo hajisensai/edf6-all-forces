@@ -9,7 +9,8 @@ Groups: opening a pool archive creates every member's texture and queues every H
 unconditional), so one big pool held open keeps every pooled texture's HD in VRAM on every map. Units are grouped by
 the set of archives (maps) that use them; while there are more than MAX_GROUPS sets, the group with the fewest bytes
 joins the one it costs the fewest needless bytes to open alongside (group_units). The plugin opens, right before a map
-archive (EDF.dll 0x1907AC), only the groups the index names for it, and lets go of the others.
+archive (EDF.dll 0x1907AC), the groups the index names for it that are not open yet; a scene holds the union of its
+map archives' groups, all let go when the scene's resource group is freed (mission end, title).
 
 The contract with the plugin:
   - group KK (two upper-case hex digits, 00..MAX_GROUPS-1) is Mods/MAP/_SHARED_<KK>.RAB, folders TEXTURE and

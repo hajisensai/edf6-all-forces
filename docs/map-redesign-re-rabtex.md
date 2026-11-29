@@ -97,7 +97,8 @@ EDF.dll（TimeDateStamp `0x678CCB46`），地址均为 RVA。全部为静态分�
 
 - 问题：池档案常开 = 打开时给**每个**成员建 lod 贴图、并为每个成员排 HD 读取（§4，无画质判断），HD 读完就留在显存里。所以一个大池常开，等于每张地图都把全部池贴图的 HD 常驻，是回退。
 - 做法：安装器（`pylib/maptexpool.py`）按「用到它的地图集合」把池单元分组（`group_units`：集合相同的放一组；组数超过 `MAX_GROUPS=64` 时，字节最少的组并进「额外打开字节 × 地图数」最小的组），写进 `Mods/MAP/_SHARED_<KK>.RAB`，成员名 `_POOL_<KK>_<H16>`（KK 是两位大写十六进制组号），索引 `Mods/MAP/_SHARED.IDX`（第一行 `EDF6 MAP TEXTURE POOL 1`，之后每行 `<地图 RAB 文件名> <KK> ...`）。
-- 插件（`src/texture_pool.cpp`）：`0x1907AC` 的替身在插件自己的 SRW 锁里，先按索引打开这张地图要的组（同一个 `0x192870`，每组一个 holder）、放掉不要的组，再调原 `0x192870` 打开地图；PoolFind 按 key 里的 KK 只查那一组的表。
+- 插件（`src/texture_pool.cpp`）：`0x1907AC` 的替身在插件自己的 SRW 锁里，先按索引补开这张地图要的、本场景还没开的组（同一个 `0x192870`，每组一个 holder），再调原 `0x192870` 打开地图；PoolFind 按 key 里的 KK 只查那一组的表。
+- 持有：一个任务会先后打开多张地图 RAB（大地图、子区域），打开时**只加组不放组**，所以场景里持有的是本场景打开过的全部地图 RAB 所需组的并集（`texture_pool_logic.h` `PlanMapOpen`）。场景资源组 2 释放时（`0x70E330` 在 `0x70E35E` 调 `0x7A2EE0`，`mission.cpp` `ReleaseGroupHook` 已钩：任务结束、进下一个任务的加载前、Before() 演出、回标题；RETRY 不释放）放掉全部组（`PlanSceneOver`，`TexturePoolSceneOver` 在原函数之后调），下一个任务只开它自己的。场景结束钩子没装上时整个贴图池拒装（`TEXPOOL REFUSED`），所以 `kTexturePool` 在 `module_table.h` 的 `IP::kMission`、`InstallMission` 之后装。不用任务开始作收缩点：它在玩家 preload 里跑，可能晚于地图打开。
 - 换组只需要覆盖「打开地图 RAB」这一段：`0x192870` 只有 `0x1907AC`（地图）和 `0x191EA1`（天气）两个调用者，`0x190770` 只有 `0x1184A7` 一个调用者 [证：`tests/texture_pool_audit.py`]。天气 RAB 没有 MODEL，不进池。
 
 ## 6. 释放路径与安全性（原「未核」各条的答案）
@@ -116,7 +117,12 @@ EDF.dll（TimeDateStamp `0x678CCB46`），地址均为 RVA。全部为静态分�
 - **放组安全 [证 / 伪]**：
   - 材质只共享 GPU holder（`tex+0x18/+0x20` 的 `std::shared_ptr`），不持有 TextureResource。所以已绑定的材质在组释放后仍然有效。
   - 绑定在 `0x110B460` 打开地图时同步完成：MODEL 加载链 `0x1107DB0→0x1108100→0x110FA40→0x110F110`，在读档时由 `0x110AD70` 分发。组只需要在地图 RAB 打开期间活着。
-  - HD 请求 `0x1134B10` 自己持有串流记录（`req+8/+0x10`）和 GPU holder（`req+0x58`，取自 `tex+0x20`）的强引用 [伪]，所以串流进行中放组也安全。记录缓存（`0x1133C50`，`[mgr+0x18]+0x28` 的 map，`node+0x38`）是弱引用。
+  - HD 请求 `0x1134B10` 自己持有串流记录（`req+8/+0x10`）和 GPU holder（`req+0x58`，取自 `tex+0x20`）的强引用 [证：`tests/texture_pool_audit.py` 第 6 节]，所以串流进行中放组也安全：
+    - 请求 0x90 字节，`0x1134B8B` 写 vtable `0x1A3BFB0`（slot 0 析构 `0x1133020` / 1 读 `0x11334F0` / 2 替换 `0x1133870`）；
+    - 记录：`0x1134C73..0x1134CA5` 是 lock()（游戏计数块 `{uses, weak, ptr}`：先对 `+4` weak、再对 `+0` uses 各一次 `lock cmpxchg`，uses 为 0 就不取），再存进 `req+8/+0x10`；
+    - holder：`0x1134D02` 对 std 控制块 `lock inc [cb+8]`（uses），存进 `req+0x40` 子对象的 `+0x18`（= `req+0x58`），旧的 `lock xadd` 放掉；
+    - 工作线程 `0x1133950` 在 `0x11339F0` 先同样 lock() 记录再摘请求；替换 `0x1133870` 只经 `req+0x50`（holder）与 `+0x70`（新贴图）。
+    - 所以不必等未完成的 HD 请求再放组，也不必推迟到安全点。记录缓存（`0x1133C50`，`[mgr+0x18]+0x28` 的 map，`node+0x38`）是弱引用。
 - **与 PoolFind 的并发**：
   - PoolFind 在游戏全局锁 `0x21358F8` 里跑。`0x50BC0` 就是 `EnterCriticalSection(rdx)`，IAT `0x1755870` [证]。
   - 插件放组时先 `EnterCriticalSection(image+0x21358F8)` 撤下组表指针，再在锁外调 `0x192D50`：拆档案会析构资源、改缓存，不能占着全局锁。

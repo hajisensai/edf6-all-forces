@@ -11,6 +11,9 @@ bool InstallCrew() noexcept;
 void EnsureInputs() noexcept;
 // mission.cpp: hooks the mission's player preload (offline and session), where MissionStart runs.
 bool InstallMission() noexcept;
+// mission.cpp: true once InstallMission has hooked the scene's end (FreeResourceGroup's 0x7A2EE0 call 0x70E35E), where
+// the texture pool lets its groups go (texture_pool.h TexturePoolSceneOver).
+bool MissionSceneEndHooked() noexcept;
 // The preload's call (0x59DE50's signature): mission.cpp's hook hands it to loadout.cpp, which wraps it in
 // the forced test-range loadout when that is on, else just makes it.
 using PlayerPreloadFn=std::uintptr_t(__fastcall*)(std::uintptr_t,std::uintptr_t,std::uintptr_t,std::uintptr_t);

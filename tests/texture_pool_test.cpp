@@ -3,7 +3,8 @@
 // 第一处之前加的锁是 0x21358F8，第一处之后是「与本表 head 比较 → jne」，第二处之后是 mov rbx,[node+0x48]；
 // 打开点解到 0x192870，0x192870 里调 0x110B460 并写 holder+0x10；指纹里的 +0x48 / +0x40 / handle 布局与常量一致；
 // 放组：0x192D50 按 mgr 判空、减缓存节点引用、结尾把 mgr 清零；0x50BC0 是 EnterCriticalSection 的 guard；
-// IsPoolKey / PoolGroup 与 PoolFindWith 的每个分支（用假的 map 模拟 0x195D30）；索引解析与按地图路径查组。
+// IsPoolKey / PoolGroup 与 PoolFindWith 的每个分支（用假的 map 模拟 0x195D30）；索引解析与按地图路径查组；
+// 组的持有（PlanMapOpen / PlanSceneOver）：一个场景里先后打开多张地图 RAB 持有并集、不放不重读，场景结束全放。
 // cmake --build build --target texture_pool_test && build\texture_pool_test.exe
 #include "../src/texture_pool_logic.h"
 #include <cstdio>
@@ -216,6 +217,51 @@ void Indexes() {
            GroupsFor(idx,nullptr)==0,"no prefix / suffix matches: no groups");
     Expect(GroupsFor(idx,L"app:/NW_A.RAB/X.RAB")==0,"the last path part only");
 }
+// 组的持有：按 texture_pool.cpp ApplyPlan 的规则（先开 plan.open 里没开的，再放 plan.release 里开着的）模拟一个场景里
+// 先后打开多个地图 RAB、场景结束、下一个任务。
+struct Held {
+    std::uint64_t open=0;
+    int reads=0,releases=0;   // 打开 / 放掉的组次数（重读一组就是一次 reads）
+    void Apply(const GroupPlan& p) {
+        for(int k=0;k<static_cast<int>(kMaxGroups);++k) {
+            const std::uint64_t bit=std::uint64_t{1}<<k;
+            if((p.open&bit) && !(open&bit)){open|=bit;++reads;}
+        }
+        for(int k=0;k<static_cast<int>(kMaxGroups);++k) {
+            const std::uint64_t bit=std::uint64_t{1}<<k;
+            if((p.release&bit) && (open&bit)){open&=~bit;++releases;}
+        }
+    }
+};
+
+void Holding() {
+    Index idx;
+    Expect(ParseIndex("EDF6 MAP TEXTURE POOL 1\nBIG.RAB 00 01\nSUB_A.RAB 01 02\nSUB_B.RAB 03\nNEXT.RAB 02 04\n",idx),"holding index");
+    Held h;
+    // 大地图 → 子区域 A → 子区域 B → 再回 A：每次只补开缺的组，一组都不放、不重读
+    h.Apply(PlanMapOpen(h.open,GroupsFor(idx,L"app:/Map/BIG.RAB")));
+    Expect(h.open==0x3 && h.reads==2 && !h.releases,"the big map opens its groups");
+    h.Apply(PlanMapOpen(h.open,GroupsFor(idx,L"app:/Map/SUB_A.RAB")));
+    Expect(h.open==0x7 && h.reads==3 && !h.releases,"a sub-area adds only its missing group; the big map's stay open");
+    h.Apply(PlanMapOpen(h.open,GroupsFor(idx,L"app:/Map/SUB_B.RAB")));
+    Expect(h.open==0xF && h.reads==4 && !h.releases,"another sub-area: the union of every map RAB opened so far");
+    h.Apply(PlanMapOpen(h.open,GroupsFor(idx,L"app:/Map/SUB_A.RAB")));
+    h.Apply(PlanMapOpen(h.open,GroupsFor(idx,L"app:/Map/BIG.RAB")));
+    Expect(h.open==0xF && h.reads==4 && !h.releases,"opening them again reads nothing again");
+    h.Apply(PlanMapOpen(h.open,GroupsFor(idx,L"app:/Map/UNPOOLED.RAB")));
+    Expect(h.open==0xF && !h.releases,"a map with no groups releases nothing");
+    // 场景结束（任务结束 / 换任务 / 回标题）：全部放掉
+    h.Apply(PlanSceneOver(h.open));
+    Expect(!h.open && h.releases==4,"the scene's end lets every group go");
+    h.Apply(PlanSceneOver(h.open));
+    Expect(!h.open && h.releases==4,"a second scene end (title after a mission end) has nothing left");
+    // 下一个任务：只按它的地图开
+    h.Apply(PlanMapOpen(h.open,GroupsFor(idx,L"app:/Map/NEXT.RAB")));
+    Expect(h.open==0x14 && h.reads==6,"the next mission holds only its own maps' groups");
+    Expect(PlanMapOpen(0x14,0x14).open==0 && PlanMapOpen(0x14,0x15).open==0x1 && PlanMapOpen(0x14,0x15).release==0,
+           "PlanMapOpen: the missing ones, never a release");
+    Expect(PlanSceneOver(0x14).open==0 && PlanSceneOver(0x14).release==0x14,"PlanSceneOver: all held, nothing opened");
+}
 }  // namespace
 
 int main() {
@@ -224,6 +270,7 @@ int main() {
     Keys();
     Decisions();
     Indexes();
+    Holding();
     std::printf("texture_pool_test: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }
