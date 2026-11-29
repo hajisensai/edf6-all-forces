@@ -320,9 +320,25 @@
   },
   "arsenal_bay": {
    "labels": [
-    "test-data"
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/arsenal_bay_test.py",
+    "tools/terrain_check.py"
+   ]
   },
   "as_registration": {
    "labels": [
