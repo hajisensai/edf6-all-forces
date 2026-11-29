@@ -179,6 +179,9 @@ WT_ONLY = {'tunguska': {'model_eye': (0., 2.9, .9), 'model_look_at': (0., 2.6, 7
 # The emplacements' round, sound and flash: the E551's cannon's (the Kepler gun's numbers and muzzle locator stay).
 EMPLACEMENT_SHELL = 'V_505TANK_CANNON01.SGO'
 DREADNOUGHT_GUNS = ('emp_mid', 'emp_short', 'emp_long')
+# kind -> its build-cache group / ledger owner (pylib/buildcache.py GROUPS) where that is not the kind itself: the three
+# emplacements are built together by tools/make_emp.py.
+BUILD_GROUP = {kind: 'emp' for kind in DREADNOUGHT_GUNS}
 # The emplacements firing that shell (the Kepler gun's numbers are theirs: GUNS), with its sound, flash and a big case;
 # the laser turret the Brute heli's laser cannon's beam (its round, sound and flash).
 CANNON_SHELL = DREADNOUGHT_GUNS + ('flak88', 'apocalypse', 'laser', 'railgun', 'tos1', 'patriot')
@@ -507,10 +510,12 @@ def _assets_key(game: vc.Game, kind: str) -> dict:
     are used (wt_tracked.ENABLED: tests switch it off)."""
     import buildcache
     import wt_tracked
+    # The Dreadnought's emplacements are one build-cache group, tools/make_emp.py's (BUILD_GROUP).
+    group = BUILD_GROUP.get(kind, kind)
     if kind not in _RECIPES:
-        _RECIPES[kind] = buildcache.source_recipe(str(HERE.parent), kind)
+        _RECIPES[kind] = buildcache.source_recipe(str(HERE.parent), group)
     return {'kind': kind, 'wt': wt_tracked.ENABLED, 'recipe': _RECIPES[kind],
-            'inputs': buildcache.inputs(game.root, kind, _INPUTS_MEMO)}
+            'inputs': buildcache.inputs(game.root, group, _INPUTS_MEMO)}
 
 
 def _build_assets(game: vc.Game, kind: str) -> tuple:
