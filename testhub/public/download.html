@@ -11,6 +11,7 @@
 <main>
   <header class="top">
     <h1>EDF 全军出击 · 下载 / Download</h1>
+    <nav><a href="#feedback">提交反馈 / Send feedback</a></nav>
   </header>
 
   <p class="muted">
@@ -42,6 +43,23 @@
     <div class="multi" hidden></div>
     <div class="files"></div>
     <details class="notesBox" hidden><summary class="muted">说明 / Notes</summary><pre class="notes"></pre></details>
+  </section>
+  <section id="feedback">
+    <h2>提交反馈 / Send feedback</h2>
+    <p class="muted">无需登录。请写明出问题的关卡、操作步骤和游戏表现，可附日志、截图或短录屏。最多 5 个附件，整次提交上限 25 MiB，仅开发者可查看。</p>
+    <p class="muted">No account needed. Tell us the mission, steps, and what happened. Add up to 5 attachments, with a total submission limit of 25 MiB. Only the developers can see your feedback.</p>
+    <form id="download-feedback" action="/api/download-feedback" method="post" enctype="multipart/form-data">
+      <label for="feedback-version">主包版本 / Main package version</label>
+      <input type="text" id="feedback-version" name="version" maxlength="80">
+      <label for="feedback-note">问题说明 / What happened?</label>
+      <textarea id="feedback-note" name="note" maxlength="20000"></textarea>
+      <label for="feedback-file">附件 / Attachments</label>
+      <input type="file" id="feedback-file" name="file" multiple>
+      <div class="row gap-top">
+        <button class="btn" type="submit">提交反馈 / Send feedback</button>
+        <output id="feedback-status" role="status"></output>
+      </div>
+    </form>
   </section>
 </main>
 </body>

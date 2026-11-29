@@ -7,7 +7,7 @@
 // level plan, the story list and the story outline, so what the groups write can be shown to anyone.
 import { loadAccounts, checkLogin, makeSession, readSession, basicUser } from './auth.js';
 import { HttpError, json, body } from './http.js';
-import { planRoute } from './plan.js';
+import { clean, planRoute } from './plan.js';
 import { storyRoute } from './story.js';
 import { outlineRoute } from './outline.js';
 import { designRoute } from './design.js';
@@ -18,6 +18,9 @@ import { listReports, reportDetail, reportNote, logMessage } from './devreports.
 import MISSIONS from './missions.json' with { type: 'json' };
 
 const MAX_UPLOAD = 95 * 1024 * 1024;        // the Workers request limit is 100 MB
+const PUBLIC_UPLOAD = 25 * 1024 * 1024;
+const PUBLIC_REPORTER = '@download';
+const FEEDBACK_RATE_PREFIX = 'download-feedback:';
 const MAX_NOTE = 20000;
 const RESULTS = ['pass', 'fail', 'new', 'info'];
 const STATUSES = ['todo', 'verify', 'pass', 'fail', 'done', 'closed'];
@@ -94,6 +97,10 @@ async function route(request, env) {
   if (path === '/download') return env.ASSETS.fetch(new Request(new URL('/download.html', url), request));
   // /rate/en, /rate/ja, /rate/zh: the review page in that language (a link to hand out; rate.js reads the suffix).
   if (/^\/rate\/(zh|en|ja)$/.test(path)) return env.ASSETS.fetch(new Request(new URL('/rate.html', url), request));
+  if (path === '/api/download-feedback' && method === 'POST') {
+    if (origin !== url.origin) throw new HttpError(403, 'cross-site request');
+    return json(await downloadFeedback(request, env), 201);
+  }
   if (path.startsWith('/share/')) {
     const out = await shareRoute(request, env, path);
     if (out) return out;
@@ -149,7 +156,7 @@ async function route(request, env) {
   if (path === '/api/state' && method === 'GET') return json(await state(env, me));
   if (path === '/api/latest' && method === 'GET') return json(await latest(env, url.searchParams.get('channel')));
   if (path.startsWith('/dl/') && method === 'GET') return download(env, 'builds/' + decodeURIComponent(path.slice(4)));
-  if (path.startsWith('/file/') && method === 'GET') return attachment(env, Number(path.slice(6)));
+  if (path.startsWith('/file/') && method === 'GET') return attachment(env, Number(path.slice(6)), dev);
   if (path === '/api/report' && method === 'POST') return json(await report(request, env, me));
   if (path === '/api/report/mine' && method === 'GET') return json(await myReports(env, me, url.searchParams.get('ids')));
   if (path === '/api/report/append' && method === 'POST') return json(await appendReport(request, env, me));
@@ -194,11 +201,14 @@ async function login(request, env, accounts) {
 // ---------------------------------------------------------------- reads
 
 async function state(env, me) {
+  const reportsQuery = 'SELECT * FROM reports WHERE (?1 OR author <> ?2) ORDER BY id DESC LIMIT 200';
+  const canReadPublic = me.role === 'dev' ? 1 : 0;
   const [builds, cases, reports, files] = await Promise.all([
     env.DB.prepare('SELECT * FROM builds ORDER BY at DESC LIMIT 20').all(),
     env.DB.prepare('SELECT * FROM cases ORDER BY sort, id').all(),
-    env.DB.prepare('SELECT * FROM reports ORDER BY id DESC LIMIT 200').all(),
-    env.DB.prepare('SELECT id, report_id, name, size FROM files WHERE report_id >= (SELECT COALESCE(MIN(id),0) FROM (SELECT id FROM reports ORDER BY id DESC LIMIT 200))').all(),
+    env.DB.prepare(reportsQuery).bind(canReadPublic, PUBLIC_REPORTER).all(),
+    env.DB.prepare(`SELECT id, report_id, name, size FROM files WHERE report_id IN (SELECT id FROM (${reportsQuery}))`)
+      .bind(canReadPublic, PUBLIC_REPORTER).all(),
   ]);
   return { me: { user: me.user, role: me.role, group: me.group }, builds: builds.results, cases: cases.results, reports: attach(reports.results, files.results) };
 }
@@ -237,8 +247,10 @@ async function download(env, key) {
   });
 }
 
-async function attachment(env, id) {
-  const row = await env.DB.prepare('SELECT r2_key FROM files WHERE id = ?1').bind(id).first();
+async function attachment(env, id, dev) {
+  const row = await env.DB.prepare(`SELECT files.r2_key, reports.author FROM files
+    JOIN reports ON reports.id = files.report_id WHERE files.id = ?1`).bind(id).first();
+  if (row?.author === PUBLIC_REPORTER && !dev) throw new HttpError(404, 'no such file');
   if (!row) throw new HttpError(404, 'not found');
   return download(env, row.r2_key);
 }
@@ -260,10 +272,60 @@ async function report(request, env, me) {
   const source = form.get('source') === 'exe' ? 'exe' : 'web';
   if (!note.trim() && !uploads.length) throw new HttpError(400, '说明和附件至少要有一样');
 
+  return createReport(env, { author: me.user, result, note, caseId, version, source, uploads });
+}
+
+async function downloadFeedback(request, env) {
+  const type = request.headers.get('content-type') || '';
+  if (!/^multipart\/form-data\s*;/i.test(type)) throw new HttpError(415, 'multipart/form-data expected');
+  if (Number(request.headers.get('content-length') || 0) > PUBLIC_UPLOAD) {
+    throw new HttpError(413, '反馈和附件合计不能超过 25 MiB');
+  }
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${env.SESSION_SECRET}\0download-feedback\0${ip}`));
+  const client = FEEDBACK_RATE_PREFIX + Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  const now = Date.now();
+  const charged = await env.DB.prepare(`INSERT INTO write_log (author, at) SELECT ?1, ?2
+    WHERE (SELECT COUNT(*) FROM write_log WHERE author = ?1 AND at > ?3) < 5`)
+    .bind(client, now, now - 3600000).run();
+  if (!charged.meta.changes) throw new HttpError(429, '提交太频繁，请稍后再试');
+  await env.DB.prepare('DELETE FROM write_log WHERE author >= ?1 AND author < ?2 AND at <= ?3')
+    .bind(FEEDBACK_RATE_PREFIX, 'download-feedback;', now - 3600000).run();
+
+  let total = 0;
+  let form;
+  try {
+    const bounded = request.body.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        total += chunk.byteLength;
+        if (total > PUBLIC_UPLOAD) throw new HttpError(413, '反馈和附件合计不能超过 25 MiB');
+        controller.enqueue(chunk);
+      },
+    }));
+    form = await new Response(bounded, { headers: { 'content-type': type } }).formData();
+  } catch (error) {
+    if (total > PUBLIC_UPLOAD) throw new HttpError(413, '反馈和附件合计不能超过 25 MiB');
+    throw new HttpError(400, '反馈表单无效');
+  }
+  const uploads = form.getAll('file').filter((file) => file instanceof File && file.size > 0);
+  if (uploads.length > 5) throw new HttpError(400, '最多上传 5 个附件');
+  const note = clean(form.get('note'), MAX_NOTE);
+  if (!note && !uploads.length) throw new HttpError(400, '请填写问题说明或添加附件');
+  const version = clean(form.get('version'), 80);
+  return createReport(env, { author: PUBLIC_REPORTER, result: 'new', note, caseId: null, version, source: 'web', uploads });
+}
+
+async function createReport(env, { author, result, note, caseId, version, source, uploads }) {
   const row = await env.DB.prepare(
     'INSERT INTO reports (case_id, author, result, note, version, source, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id',
-  ).bind(caseId, me.user, result, note, version, source, Date.now()).first();
-  const files = await saveFiles(env, row.id, uploads);
+  ).bind(caseId, author, result, note, version, source, Date.now()).first();
+  let files;
+  try {
+    files = await saveFiles(env, row.id, uploads);
+  } catch (error) {
+    await env.DB.prepare('DELETE FROM reports WHERE id = ?1').bind(row.id).run();
+    throw error;
+  }
   if (caseId && result === 'fail') {
     await env.DB.prepare("UPDATE cases SET status = 'fail', updated_at = ?2 WHERE id = ?1").bind(caseId, Date.now()).run();
   }
@@ -280,14 +342,22 @@ async function uploadsOf(request) {
 }
 
 async function saveFiles(env, reportId, uploads) {
+  if (!uploads.length) return 0;
   const files = [];
-  for (const f of uploads) {
-    const name = cleanName(f.name);
-    const key = `reports/${reportId}/${crypto.randomUUID().slice(0, 8)}-${name}`;
-    await env.FILES.put(key, f.stream(), { httpMetadata: { contentType: f.type || 'application/octet-stream' } });
-    files.push(env.DB.prepare('INSERT INTO files (report_id, name, size, r2_key) VALUES (?1, ?2, ?3, ?4)').bind(reportId, name, f.size, key));
+  const keys = [];
+  try {
+    for (const f of uploads) {
+      const name = cleanName(f.name);
+      const key = `reports/${reportId}/${crypto.randomUUID().slice(0, 8)}-${name}`;
+      keys.push(key);
+      await env.FILES.put(key, f.stream(), { httpMetadata: { contentType: f.type || 'application/octet-stream' } });
+      files.push(env.DB.prepare('INSERT INTO files (report_id, name, size, r2_key) VALUES (?1, ?2, ?3, ?4)').bind(reportId, name, f.size, key));
+    }
+    await env.DB.batch(files);
+  } catch (error) {
+    await Promise.allSettled(keys.map((key) => env.FILES.delete(key)));
+    throw error;
   }
-  if (files.length) await env.DB.batch(files);
   return files.length;
 }
 
@@ -296,7 +366,7 @@ async function saveFiles(env, reportId, uploads) {
 // handled it yet. Someone else's report is a 404 (developers may act on any).
 async function ownReport(env, me, id) {
   const row = Number.isSafeInteger(id) && id > 0 ? await env.DB.prepare('SELECT * FROM reports WHERE id = ?1').bind(id).first() : null;
-  if (!row || (row.author !== me.user && me.role !== 'dev')) throw new HttpError(404, 'no such report');
+  if (!row || (me.role !== 'dev' && (row.author === PUBLIC_REPORTER || row.author !== me.user))) throw new HttpError(404, 'no such report');
   return row;
 }
 
@@ -306,7 +376,7 @@ async function myReports(env, me, ids) {
   const rows = await env.DB.prepare(
     `SELECT id, author, result, status, status_at, reply, reply_at FROM reports WHERE id IN (${list.map((_, i) => '?' + (i + 1)).join(',')})`,
   ).bind(...list).all();
-  return { reports: rows.results.filter((r) => r.author === me.user || me.role === 'dev') };
+  return { reports: rows.results.filter((r) => me.role === 'dev' || (r.author !== PUBLIC_REPORTER && r.author === me.user)) };
 }
 
 async function appendReport(request, env, me) {
