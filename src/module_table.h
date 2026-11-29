@@ -92,6 +92,7 @@
 #include "weapon_equip.h"
 #include "loadout_store.h"
 #include "room_ui.h"
+#include "room_pack.h"
 #include "worldmap.h"
 #include "ui_chrome.h"
 #include "support_soldier.h"
@@ -214,6 +215,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kWeaponEquip,"weapon equip",kLoadOnly) \
     M(kPackSwitch,"pack switch",kLoadOnly) \
     M(kRoomUi,"room ui",nullptr) \
+    M(kRoomPack,"room pack","its state is the room screen's, dropped with it (room_ui.cpp RoomGoneHook)") \
     M(kWorldMap,"world map",kLoadOnly) \
     M(kUiChrome,"ui chrome",kLoadOnly) \
     M(kKeyConfig,"key config",kLoadOnly) \
@@ -453,6 +455,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kWeaponEquip,&Install<&wequip::InstallWeaponEquip>},   // the 整备 weapons page's equip (weapon_equip.cpp): signatures only, no patch
     {IP::kFeatures,Id::kPackSwitch,&Install<&InstallPackSwitch>},  // the HQ's Q / E mission pack switch (pack_switch.cpp): before InstallRoomUi, which wraps its HQ hook
     {IP::kFeatures,Id::kRoomUi,&Install<&InstallRoomUi>},          // the support loadout menu in the online room and the offline HQ (chains both OnUpdates)
+    {IP::kFeatures,Id::kRoomPack,&Install<&roompack::InstallRoomPack>},   // the room's pack list: packs every member takes; a guest never follows one it lacks (room_pack.cpp)
     {IP::kFeatures,Id::kWorldMap,&Install<&InstallWorldMap>},      // the mission select's list as the world map (worldmap.cpp: the select's update, draw, destructor)
     {IP::kFeatures,Id::kUiChrome,&Install<&uichrome::InstallUiChrome>},   // the stock frame (HUiMainFrame) not drawn under 整备 / the map (ui_chrome.cpp: its Draw slot)
     {IP::kFeatures,Id::kKeyConfig,&Install<&InstallKeyConfig>},    // the plugins' keys as pages of the game's own key config (keyconfig.cpp)

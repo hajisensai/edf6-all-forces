@@ -214,6 +214,9 @@ target_sources(EDF6VehicleCrew PRIVATE src/coop_attr.cpp src/host_settings.cpp s
 target_sources(EDF6VehicleCrew PRIVATE src/edf5online_room.cpp)
 # One-key room sharing: Ctrl+Shift+C / V in the room / HQ, +connect_lobby (src/room_share.h; the pure parts room_share_logic.h).
 target_sources(EDF6VehicleCrew PRIVATE src/room_share.cpp)
+# The room's mission pack switch: the host's list offers only packs every member takes, a guest never follows one it does
+# not (src/room_pack.h; the pure parts room_pack_logic.h).
+target_sources(EDF6VehicleCrew PRIVATE src/room_pack.cpp)
 # edf6common: the memory / patch / image / seat code both plugins link (common/)
 add_subdirectory(common)
 target_link_libraries(EDF6VehicleCrew PRIVATE edf6common)
@@ -990,6 +993,12 @@ add_test(NAME room_dialog COMMAND room_dialog_test)
 add_executable(pack_switch_test tests/pack_switch_test.cpp)
 target_compile_options(pack_switch_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME pack_switch COMMAND pack_switch_test)
+# The online room's pack switch, its pure side: the k= field of every member's host-settings word, which packs a
+# member takes, a guest's admission to the pack its room follows (src/room_pack_logic.h; src/room_pack.cpp hooks with it),
+# and its addresses against the real EDF.dll (tests/room_pack_native_audit.py, skipped without the game).
+add_executable(room_pack_test tests/room_pack_test.cpp)
+target_compile_options(room_pack_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME room_pack COMMAND room_pack_test)
 # The PvP unit catalogue: the enemy rows a PvP player can be and their sides (src/pvp_units.h; src/pvp_units.inc is
 # written by tools/gen_pvp_units.py).
 add_executable(pvp_units_test tests/pvp_units_test.cpp)
@@ -1420,6 +1429,9 @@ set_tests_properties(room_dialog_native PROPERTIES ENVIRONMENT PYTHONIOENCODING=
 # The HQ's pack switch against EDF.dll and MAINSCRIPT.AS (src/pack_switch.cpp; skipped without the game).
 add_test(NAME pack_switch_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/pack_switch_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(pack_switch_native PROPERTIES SKIP_RETURN_CODE 77)
+# The online room's pack switch against EDF.dll (src/room_pack.cpp; skipped without the game).
+add_test(NAME room_pack_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_pack_native_audit.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(room_pack_native PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME weapon_equip_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/weapon_equip_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(weapon_equip_native PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # The 整备 look page: its signatures and GameStatus offsets against EDF.dll read as a file (skipped without the game).

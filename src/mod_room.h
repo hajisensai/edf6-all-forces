@@ -122,8 +122,12 @@ namespace crew {
 //  34 (2026-11-29): the preset share (preset_share_room.h): a member's 分享方案码 is its member attribute EDF6X_VCSHARE
 //      (preset_share.h RoomValue, the code EDF6P1-), read by every other member's 整备 for 收下房间分享的方案. An older
 //      build reads no such key: its player would never see a teammate's share.
+//  35 (2026-11-29): the room's mission pack switch (room_pack_logic.h): every member's host-settings word is v6 (k=, its
+//      installed mission packs), the host's in-room pack list offers only a pack every member takes, and a guest whose
+//      room follows one it does not take leaves the room. An older build's word is v5 (no k=): it reads as no word, so
+//      its host would offer no other pack and its guest would follow any pack unchecked.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=34;  // the preset share (EDF6X_VCSHARE)
+constexpr std::int64_t kAllForcesRoomProtocol=35;  // the room's mission pack switch (word v6 k=)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

@@ -8,6 +8,7 @@
 #include "hudtext.h"
 #include "support_config.h"
 #include "preload_set.h"
+#include "room_pack.h"
 #include "version.h"
 #include <Windows.h>
 #include <atomic>
@@ -59,6 +60,7 @@ Word Mine() noexcept {
     const preload::Set others=othersNeeds;
     ReleaseSRWLockShared(&lock);
     w.room=preload::RoomSet(w.needs,&others,1);
+    roompack::FormatMine(w.packs,sizeof(w.packs));   // k=: the packs this machine takes in a room (room_pack.h)
     return w;
 }
 

@@ -1226,7 +1226,8 @@
     "plugin-native",
     "plugin-net",
     "plugin-ports",
-    "plugin-support"
+    "plugin-support",
+    "test-data"
    ],
    "scripts": []
   },
@@ -6966,6 +6967,20 @@
    "scripts": [
     "tests/room_native_menu_contract_test.py"
    ]
+  },
+  "room_pack": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
+  "room_pack_native": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
   },
   "room_preview": {
    "labels": [
