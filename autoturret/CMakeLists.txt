@@ -12,7 +12,9 @@ add_library(EDF6AutoTurret SHARED src/plugin.cpp src/gunner.cpp src/designate.cp
 target_link_libraries(EDF6AutoTurret PRIVATE edf6common)
 target_include_directories(EDF6AutoTurret PRIVATE ${CMAKE_SOURCE_DIR}/third_party/EDFModLoader)
 target_compile_options(EDF6AutoTurret PRIVATE /W4 /WX /utf-8 /permissive-)
-target_link_options(EDF6AutoTurret PRIVATE /DYNAMICBASE /NXCOMPAT /PDBALTPATH:EDF6AutoTurret.pdb)
+# A full link without identical-code folding, as EDF6VehicleCrew (the CMakeLists.txt beside src/ says why).
+target_link_options(EDF6AutoTurret PRIVATE /DYNAMICBASE /NXCOMPAT /PDBALTPATH:EDF6AutoTurret.pdb
+    /INCREMENTAL:NO /OPT:REF /OPT:NOICF)
 set_target_properties(EDF6AutoTurret PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/Mods/Plugins")
 # The version is the one project(VERSION) above (src/version.h.in), the commit generated/build_id.h (CMakeLists.txt).
 configure_file(src/version.h.in "${CMAKE_BINARY_DIR}/generated/autoturret_version.h" @ONLY)

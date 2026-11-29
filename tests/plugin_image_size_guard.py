@@ -17,9 +17,8 @@ run.
 Large per-session state belongs in a crew::LazyRows (or another first-use allocation), not in a
 namespace-scope array.
 
-Note: RelWithDebInfo links /INCREMENTAL, which keeps an old, larger section layout across relinks.
-If this fails right after a table was removed, delete build/Mods/Plugins/EDF6VehicleCrew.ilk and
-relink.
+The plugin links /INCREMENTAL:NO /OPT:REF (CMakeLists.txt, PR #379): every link lays the sections out
+afresh, so the sizes read here are the ones the game maps.
 
 Usage: plugin_image_size_guard.py <path to EDF6VehicleCrew.dll> <path to its linker .map>
        plugin_image_size_guard.py --top <path to EDF6VehicleCrew.dll> <path to its linker .map>
@@ -57,6 +56,22 @@ def sections(path):
         yield name, virtual_size, raw_size
 
 
+def incremental(path):
+    """True when the image was linked /INCREMENTAL: its entry point is then a jump thunk (E9 rel32) in the
+    incremental link table, a full link puts the CRT entry's own code there."""
+    with open(path, "rb") as f:
+        image = f.read()
+    pe = struct.unpack_from("<I", image, 0x3C)[0]
+    entry = struct.unpack_from("<I", image, pe + 24 + 16)[0]
+    count = struct.unpack_from("<H", image, pe + 6)[0]
+    table = pe + 24 + struct.unpack_from("<H", image, pe + 20)[0]
+    for i in range(count):
+        virtual_size, address, _, raw = struct.unpack_from("<IIII", image, table + i * 40 + 8)
+        if address <= entry < address + virtual_size:
+            return image[raw + entry - address] == 0xE9
+    raise ValueError("the entry point is in no section")
+
+
 def top_objects(map_path, section, virtual_size, raw_size, count=TOP):
     """The `count` biggest symbols of PE section number `section` (1-based) in the linker map:
     (size, name, object file, 'bss' or 'init'). A symbol runs to the next symbol of the section
@@ -90,6 +105,9 @@ def main():
     if not os.path.isfile(path):
         print(f"FAIL: {path} was not built")
         return 1
+    if incremental(path):
+        print(f"FAIL: {path} was linked /INCREMENTAL; the plugins link /INCREMENTAL:NO /OPT:REF (CMakeLists.txt)")
+        return 1
     found = [(i + 1, v, r) for i, (n, v, r) in enumerate(sections(path)) if n == ".data"]
     if len(found) != 1:
         print(f"FAIL: {path} has {len(found)} .data sections")
@@ -107,7 +125,7 @@ def main():
             print(f"  {bytes_ / MB:8.2f} MB  {kind:4}  {obj:36}  {name}")
     if virtual_size > LIMIT_DATA_VIRTUAL:
         print("FAIL: a large static table was added; make it a crew::LazyRows (src/lazy_rows.h) "
-              "or allocate it on first use. (After removing one under /INCREMENTAL, delete the .ilk and relink.)")
+              "or allocate it on first use.")
         return 1
     print("OK")
     return 0
