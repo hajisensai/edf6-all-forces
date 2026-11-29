@@ -139,8 +139,12 @@ namespace crew {
 //      guest, whichever of host and guest starts first), the guest digs by its host's events whatever its
 //      own ini says, and the host-settings word v7 (g=, the member's terrain dig data: a guest whose data is not its
 //      host's: no 准备 and the room left, room_pack.cpp). A build of 36 sends TDIG v2 (refused here) and writes a v6 word.
+// 38 (2026-11-30): the host's terrain destruction gate (room_pack.cpp): every member's host-settings word carries its
+//      room pack hook state (host_settings_logic.h kStateRoomDig, in f=), and the host digs only while every other
+//      member's word has it and its g= is the host's. A build of 37 never sets the bit (its host would dig alone while a
+//      guest without the hooks digs nothing, its guests would hold every host of 38 closed).
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=37;  // + TDIG v4, word v7 g= (terrain dig data)
+constexpr std::int64_t kAllForcesRoomProtocol=38;  // + the host's terrain gate (word f= kStateRoomDig)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

@@ -4,8 +4,11 @@
 //              room's frame input (OnUpdate sees ctx+8) while the follow's own GetInput answers null; not waiting, the
 //              follow's GetInput is the stock answer.
 //              The terrain dig data gate: not installed, 准备 not held but the room's dig channel refused (logged); installed,
-//              a guest's 准备 and dig channel refused until the host's word reads with this machine's g=, the host's not;
+//              a guest's 准备 and dig channel refused until the host's word reads with this machine's g=;
 //              the verdict kept past the room screen (its missions read it), a new screen deciding again.
+//   hosting    the host's side of the gate: every other member's word read for its room pack hook state (the dig state
+//              bit) and its g=; one guest without the hooks, with other data, or with its word unread closes the host's
+//              digging for the whole room (logged naming it), a member joining mid-mission decides it again.
 //   partial    a later step failing after the room's slots and the follow's call were already hooked: the whole feature
 //              refused (k= empty, every hook passing straight on), no half state.
 // Link with /Gy and /OPT:REF.
@@ -33,11 +36,21 @@ std::uint64_t TerrainDestructFingerprint() noexcept { return kMyTerrain; }
 namespace coopattr {
 // The host's word: null, not out (a guest keeps waiting); otherwise the host member publishes it.
 const char* hostWord=nullptr;
-std::uint32_t EDF6COOP_MA_CALL FakeSnapshot(const char*,EDF6CoopMemberValueFn each,void* context,std::uint64_t*) {
+// This machine hosting: the room is this machine (the host) and its guests, each with its word (null: not out yet).
+bool hosting=false;
+struct Guest { const char* id; bool present; const char* word; };
+Guest guests[2]={{"GUEST1",false,nullptr},{"GUEST2",false,nullptr}};
+void Member(EDF6CoopMemberValueFn each,void* context,const char* id,bool host,bool self,const char* word) {
     EDF6CoopMemberValue m{};
-    m.memberId="HOST";m.isHost=1;m.hasValue=hostWord ? 1 : 0;m.value=hostWord ? hostWord : "";
+    m.memberId=id;m.isHost=host ? 1 : 0;m.isSelf=self ? 1 : 0;m.hasValue=word ? 1 : 0;m.value=word ? word : "";
     m.valueBytes=static_cast<std::uint32_t>(std::strlen(m.value));
     each(context,&m);
+}
+std::uint32_t EDF6COOP_MA_CALL FakeSnapshot(const char*,EDF6CoopMemberValueFn each,void* context,std::uint64_t*) {
+    Member(each,context,"HOST",true,hosting,hostWord);
+    if(hosting)
+        for(const Guest& g:guests)
+            if(g.present)Member(each,context,g.id,false,false,g.word);
     return 1;
 }
 Table MakeTable() {
@@ -49,7 +62,7 @@ const Table fakeTable=MakeTable();
 const Table* Api() noexcept { return &fakeTable; }
 EDF6CoopRoomState Room() noexcept {
     EDF6CoopRoomState s{};
-    s.size=sizeof(s);s.inRoom=1;s.memberCount=2;s.isHost=0;s.generation=1;
+    s.size=sizeof(s);s.inRoom=1;s.memberCount=2;s.isHost=hosting ? 1 : 0;s.generation=1;
     return s;
 }
 }  // namespace coopattr
@@ -150,6 +163,7 @@ void Normal() {
            "not installed: 准备 not held for the terrain check (logged: terrain destruction off online here)");
     Expect(TerrainDestructRefusal(false)!=nullptr && TerrainDestructRefusal(true)!=nullptr,
            "not installed: the room's dig channel refused, guest and host alike (never a silent pass)");
+    Expect(!ChecksRoomTerrain(),"not installed: this machine's word carries no dig state (its host closes the room's digging)");
     image[kFollowInput+1]^=0xFF;
     const unsigned char* const site=image+kFollowInputCall;
     std::int32_t rel=0;std::memcpy(&rel,site+1,4);
@@ -179,8 +193,7 @@ void Normal() {
     Expect(Frame(input)==7 && seenInput==input && followAnswer==input,"the host switched back: the stock follow again");
     // The terrain dig data: the host's word not out yet, a guest's 准备 and its dig channel refused, the host's channel not.
     Expect(!GuestTerrainArmable() && std::strstr(lastLog,"not read yet"),"the host's word not read: the guest's 准备 refused (logged)");
-    Expect(TerrainDestructRefusal(false)!=nullptr && TerrainDestructRefusal(true)==nullptr,
-           "the host's word not read: a guest's dig channel refused, a host's not");
+    Expect(TerrainDestructRefusal(false)!=nullptr,"the host's word not read: a guest's dig channel refused (the host's: Hosting)");
     // Another machine's dig data in the word: refused (the room's exit after the frame is the game's own code, not run
     // here: the screen is destroyed before another frame).
     char text[hostcfg::kWordMost]{},other[hostcfg::kWordMost]{};
@@ -213,6 +226,83 @@ void Normal() {
     Frame(input);
     Expect(TerrainDestructRefusal(false)==nullptr && GuestTerrainArmable(),"read from the room's frame: ok");
     Expect(Mine(""),"installed, no pack installed here: k= is empty (FormatInstalled over none)");
+    Expect(ChecksRoomTerrain(),"installed: this machine's word carries the dig state");
+}
+
+// The host's side of the gate: every other member's word read for its g= and its room pack hook state.
+// A guest's word: this build's features, the dig state bit as its hooks say, its g=.
+void GuestWord(char (&out)[hostcfg::kWordMost],bool hooks,std::uint64_t terrain) {
+    hostcfg::Word w;
+    strcpy_s(w.version,"0.8.0");
+    w.features=hostcfg::kFeatures|(hooks ? hostcfg::kStateRoomDig : 0u);
+    w.terrain=terrain;
+    if(!hostcfg::FormatWord(w,out,sizeof(out)))out[0]=0;
+}
+// The host's verdict now (its 250 ms survey beat let through: no wall clock in the test).
+const char* HostNow() {
+    hostTerrainAt=0;
+    return TerrainDestructRefusal(true);
+}
+void Hosting() {
+    Expect(InstallRoomPack(),"installed whole");
+    coopattr::hosting=true;
+    char ok[hostcfg::kWordMost]{},noHooks[hostcfg::kWordMost]{},otherData[hostcfg::kWordMost]{},self[hostcfg::kWordMost]{};
+    GuestWord(ok,true,kMyTerrain);
+    GuestWord(noHooks,false,kMyTerrain);
+    GuestWord(otherData,true,kMyTerrain^1);
+    GuestWord(self,true,kMyTerrain);
+    Expect(ok[0] && noHooks[0] && otherData[0],"the guests' words formatted");
+    coopattr::hostWord=self;
+    Expect(hostTerrainWhy.load()!=nullptr,"before any survey: closed (never open unchecked)");
+    // Alone in the room: no other member to hold it.
+    Expect(HostNow()==nullptr && std::strstr(lastLog,"terrain destruction on"),"hosting alone: open (logged)");
+    // A guest whose word is not out yet: closed until it reads.
+    coopattr::guests[0]={"GUEST1",true,nullptr};
+    Expect(HostNow()!=nullptr && std::strstr(lastLog,"off for the whole room") && std::strstr(lastLog,"GUEST1") &&
+           std::strstr(lastLog,"not read yet"),"a guest's word not read: the host's digging closed for the whole room (logged with the guest)");
+    // The case of the decision board's item: the guest's room pack hooks not installed (no dig state in its word).
+    coopattr::guests[0].word=noHooks;
+    const char* const why=HostNow();
+    Expect(why!=nullptr && std::strstr(why,"hooks are not installed"),"a guest without the room pack hooks: the host refuses its own digging");
+    Expect(std::strstr(lastLog,"off for the whole room") && std::strstr(lastLog,"GUEST1") && std::strstr(lastLog,"hooks are not installed") &&
+           std::strstr(lastLog,"state bit 0"),"and logs this room's terrain destruction off, naming the guest");
+    const int logsBefore=logs;
+    Expect(HostNow()==why && logs==logsBefore,"the same verdict again: not logged again");
+    // Its hooks there but other dig data: closed.
+    coopattr::guests[0].word=otherData;
+    Expect(HostNow()!=nullptr && std::strstr(lastLog,"not the host's"),"a guest with other dig data (g=): closed (logged)");
+    // A word of another build: closed.
+    coopattr::guests[0].word="6;v=old";
+    Expect(HostNow()!=nullptr && std::strstr(lastLog,"does not read"),"a guest's word of another build: closed (logged)");
+    // Every guest right: open again.
+    coopattr::guests[0].word=ok;
+    Expect(HostNow()==nullptr && std::strstr(lastLog,"terrain destruction on"),"the guest's hooks and g= the host's: open (logged)");
+    // A member joining mid-mission decides again: closed until its word reads right, open once it does.
+    coopattr::guests[1]={"GUEST2",true,nullptr};
+    Expect(HostNow()!=nullptr && std::strstr(lastLog,"GUEST2"),"a member joining mid-mission, its word not read: closed again");
+    coopattr::guests[1].word=noHooks;
+    Expect(HostNow()!=nullptr && std::strstr(lastLog,"GUEST2") && std::strstr(lastLog,"hooks are not installed"),
+           "the joiner without the room pack hooks: stays closed for the whole room (logged)");
+    coopattr::guests[1].word=ok;
+    Expect(HostNow()==nullptr && std::strstr(lastLog,"(2)"),"the joiner's word right: open for the room again");
+    // The joiner without hooks leaving: the rest decide.
+    coopattr::guests[1].word=noHooks;
+    Expect(HostNow()!=nullptr,"closed by the joiner");
+    coopattr::guests[1].present=false;
+    Expect(HostNow()==nullptr,"the member holding it left: open again");
+    // Within the survey beat, the last verdict stands (the next survey decides).
+    coopattr::guests[1]={"GUEST2",true,noHooks};
+    hostTerrainAt=GetTickCount64();
+    Expect(TerrainDestructRefusal(true)==nullptr,"within 250 ms of a survey: the last verdict");
+    Expect(HostNow()!=nullptr,"the next survey: closed");
+    // A guest machine's own verdict is not the host's survey.
+    coopattr::hosting=false;
+    coopattr::hostWord=ok;
+    reinterpret_cast<GoneFn>(SlotValue(kRoomGoneSlot))(room,1);
+    unsigned char input[16]{};
+    LobbySays(true,0);
+    Frame(input);
+    Expect(TerrainDestructRefusal(false)==nullptr,"as a guest: its own verdict (the host's g= this machine's)");
 }
 
 void Partial() {
@@ -231,8 +321,10 @@ void Partial() {
 
 int main(int argc,char** argv) {
     if(!BuildImage()){std::puts("FAIL: the fake image");return 1;}
-    const bool partial=argc>1 && !std::strcmp(argv[1],"partial");
-    if(partial)Partial();else Normal();
-    std::printf("%s: %d failure(s)\n",partial ? "partial" : "normal",failures);
+    const char* const which=argc>1 ? argv[1] : "normal";
+    if(!std::strcmp(which,"partial"))Partial();
+    else if(!std::strcmp(which,"hosting"))Hosting();
+    else Normal();
+    std::printf("%s: %d failure(s)\n",which,failures);
     return failures ? 1 : 0;
 }

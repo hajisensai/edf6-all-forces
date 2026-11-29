@@ -7280,6 +7280,17 @@
    ],
    "scripts": []
   },
+  "room_pack_runtime_hosting": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "room_pack_runtime_partial": {
    "labels": [
     "plugin-core",
