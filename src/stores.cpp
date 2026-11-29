@@ -228,22 +228,14 @@ unsigned char* HolderWeaponAt(const unsigned char* holders,std::uint64_t i) noex
     return At<unsigned char*>(holders+i*kHolderStride,kHolderWeapon);
 }
 
-// The setup's weapon list: the child with an entry a holder, one of them a node (a weapon's [path, params]; the scale
-// pair and the drive's numbers are numbers, and so is an empty holder's entry: the gunless X-Morph jets' gun holders,
-// the transport helicopter's arms, pylib/vcobjects.py XM_NO_GUN). The last such, as the helicopters' list follows
-// their numbers.
+// The setup's weapon list: the child with an entry a holder, its first entry a node (the scale pair and the drive's
+// numbers are numbers). The last such, as the helicopters' list follows their numbers.
 bool WeaponList(const Node& setup,std::uint64_t holders,Node* out) noexcept {
     bool found=false;
     const int n=NodeCount(setup);
     for(int i=0;i<n;++i) {
-        Node c{};
-        if(!NodeChild(setup,i,&c) || static_cast<std::uint64_t>(NodeCount(c))!=holders)continue;
-        bool weapon=false;
-        for(int k=0;k<static_cast<int>(holders) && !weapon;++k) {
-            Node e{};
-            weapon=NodeChild(c,k,&e);
-        }
-        if(!weapon)continue;
+        Node c{},first{};
+        if(!NodeChild(setup,i,&c) || static_cast<std::uint64_t>(NodeCount(c))!=holders || !NodeChild(c,0,&first))continue;
         *out=c;found=true;
     }
     return found;
