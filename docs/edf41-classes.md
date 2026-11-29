@@ -104,12 +104,12 @@ if(i>=0 && i<*reinterpret_cast<std::int64_t*>(obj+0x660+0x20)) {
 
 ---
 
-## 2. Damage message 0xF0000000, the hit body, rejecting damage
+## 2. Damage message 0x10000000, the hit body, rejecting damage
 
 ### 2a. Path (H)
-SendMessage 0x1DA480 → slot 10 / **slot 9** / 11. GOB slot 9 `0x54A530` (fp `48 89 5C 24 10 56 57 41`): msg-0xF0000000 jump
+SendMessage 0x1DA480 → slot 10 / **slot 9** / 11. GOB slot 9 `0x54A530` (fp `48 89 5C 24 10 56 57 41`): `add edx,0xF0000000; cmp edx,0xF` (msg 0x10000000..0x1000000F) jump
 table 0x54A928; case 0 = `0x547C30(obj, GDI*)` (ApplyDamage, fp `48 8B C4 48 89 58 18 55`), then RequestDead on the edge
-of +0x2E8 and sets GDI+3 |= 1. Data of 0xF0000000 = **GameDamageInfo\*** (the queue entry +0x10).
+of +0x2E8 and sets GDI+3 |= 1. Data of 0x10000000 = **GameDamageInfo\*** (the queue entry +0x10). (Corrected 2026-11-29: this section said 0xF0000000, the switch addend; `src/game_message.h kMsgDamage`.)
 
 ### 2b. GameDamageInfo (GDI) layout (H unless noted; docs/decoy-blast-re.md §1.2 + filters below)
 | off | type | meaning |

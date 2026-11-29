@@ -2081,11 +2081,8 @@ std::uint64_t __fastcall MessageWrap(void* self,std::uint32_t msg,void* data) {
             return 1;
         }
     }
-    if(msg==kMsgDamage) {
-        std::lock_guard<std::mutex> hold(lock);
-        auto it=robos.find(self);
-        if(it!=robos.end() && it->second.body==kS4)return 0;
-    }
+    // No damage refusal here: the transform's invulnerability is slot 16 (AcceptWrap), 4.1's slot 10, which lets forced damage
+    // (GDI flag 0x40) through as 4.1 does; swallowing kMsgDamage in this slot would block that too.
     return reinterpret_cast<MessageFn>(roboClass.orig[kSlotMessage])(self,msg,data);
 }
 

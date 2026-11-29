@@ -11102,10 +11102,18 @@ def edf41_robo_plugin_contract() -> None:
         assert re.search(rf'kEv\w+={value}', cpp), kind
     assert srcscan.has(cpp, 'SetFlag(obj,kNoHpLoss,false)') and srcscan.has(cpp, 'SetSlot(roboClass,kSlotOnLevel') and srcscan.has(cpp, 'SizeDurability(self)')
     message = cpp.split('MessageWrap(void* self', 1)[1].split('\n}\n', 1)[0]
-    assert 'msg==kMsgDamage' in message and 'it->second.body==kS4)return 0;' in message
+    # one damage message for every module: slot 9 0x54A530's case 0 is 0x10000000 (0xF0000000 is the switch's addend)
+    assert 'kMsgDamage=0x10000000u' in src('src/game_message.h')
+    assert all('kMsgDamage=' not in src(f) for f in ('src/edf41classes.h', 'src/body506.h', 'src/commander.cpp', 'src/edf41mother.cpp'))
+    # the transform's invulnerability is slot 16 only (4.1's slot 10 lets forced damage through): no kMsgDamage swallow here
+    assert 'kMsgDamage' not in message and 'kS4' not in message
+    accept = cpp.split('AcceptWrap(void* self,void* gdi)', 1)[1].split('
+}
+', 1)[0]
+    assert 'it->second.body==kS4)return false;' in accept and srcscan.has(cpp, 'SetSlot(roboClass,kSlotAccept')
     assert 'action==0' in message and 'action==1' in message and 'action==2' in message
     # ObjectAction is never handed to EventAnimationObject's OnMessage (it throws without an `action` table: M411, 2026-10-15)
-    action = message.split('if(msg==kMsgAction', 1)[1].split('if(msg==kMsgDamage', 1)[0]
+    action = message.split('if(msg==kMsgAction', 1)[1].split('// No damage refusal here', 1)[0]
     assert re.search(r'return 1;\s*\}\s*\}\s*$', action), action
     assert srcscan.has(cpp, 'AllowAnyTeam(roboClass);')
     # the robot's AI is 4.1's A3 / A4 / A5 (src/edf41robo_ai.h, tests/edf41robo_ai_test.cpp): A5 holds the AI through the

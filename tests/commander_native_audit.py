@@ -43,7 +43,9 @@ rel = int.from_bytes(image[0x5728F5:0x5728F9], 'little', signed=True)
 assert 0x5728F9 + rel == 0x54A530
 checks += 2
 source = (Path(__file__).resolve().parents[1] / 'src' / 'commander.cpp').read_text(encoding='utf-8-sig')
-assert re.search(r'kDamageMessage=0x10000000u', source)
+message_source = (Path(__file__).resolve().parents[1] / 'src' / 'game_message.h').read_text(encoding='utf-8-sig')
+assert re.search(r'kMsgDamage=0x10000000u', message_source)
+assert '(human,kMsgDamage,gdi)' in source and '#include "game_message.h"' in source
 assert 'kSendMessage=0x1DA480' in source and 'kApplyDamage=0x547C30' in source
 assert 'Put<std::uint16_t>(gdi,0x60,0x40)' in source and 'Put<void*>(gdi,0x78,hit)' in source
 checks += 3
