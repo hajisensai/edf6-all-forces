@@ -439,6 +439,29 @@ class MdxBlocks(unittest.TestCase):
         self.assertEqual([b['record'] for b in d['boxes']], [5])
         self.assertTrue(all(struct.unpack_from('<2I', data, 0x28 + 8 * j)[1] >= dd.HEADER for j in range(8)))
 
+    def test_older_havok_collision_has_no_bodies(self) -> None:
+        """EDF4.1's 2014 / EDF5's 2015 hkt (no TAG0 header) have no hknp bodies: no model blocks, no parse."""
+        for head in (bytes([0x57, 0xE0, 0xE0, 0x57, 0x10, 0xC0, 0xC0, 0x10]), bytes(4) + b'TAG1'):
+            mad = bigmap.Marc(1, [('collision.hkt', head + bytes(64))]).build()
+            self.assertEqual(dd.mad_body_models(mad), set())
+        self.assertEqual(dd.mad_body_models(None), set())
+
+    def test_dig_coverage_alignment_of_a_correct_and_a_shifted_matrix(self) -> None:
+        import dig_coverage as dc
+        md = mdb.mdb_read(block_mdb())
+        meshes, _l, _b = dd.mdx_meshes(md)
+        tris = dc.mesh_triangles(md, meshes[:1])
+        self.assertEqual(tris.shape, (2, 3, 3))
+        # BIG through BONE1: (lx, ly, lz) -> (10 - lz, ly + 2, lx + 5); the vertices land at y = 2 or 5
+        v = tris.reshape(-1, 3)
+        h = dc.height_at(tris, v[:, [0, 2]], v[:, 1])
+        np.testing.assert_allclose(h, v[:, 1], atol=1e-4)
+        h = dc.height_at(tris, np.array([[-40.0, 30.0]]), np.array([3.0]))
+        self.assertTrue(2.0 <= h[0] <= 5.0)
+        # a shifted copy of the surface (a wrong matrix) is a metre off at every point
+        np.testing.assert_allclose(dc.height_at(tris + [0, 1.0, 0], v[:, [0, 2]], v[:, 1]) - v[:, 1], 1.0, atol=1e-4)
+        self.assertTrue(np.isnan(dc.height_at(tris, np.array([[500.0, 500.0]]), np.array([0.0]))).all())
+
     def test_no_collision_body_drops_blocks(self) -> None:
         """No hknp collision body of that name = distant scenery (or no MAD): no model block."""
         files = self._map()

@@ -422,7 +422,10 @@ def mad_body_models(mad: bytes | None) -> set[str]:
     import hkfile
     if mad is None:
         return set()
-    tf = hkfile.read(bigmap.Marc.parse(mad).get('collision.hkt'))
+    hkt = bigmap.Marc.parse(mad).get('collision.hkt')
+    if hkt[4:8] != b'TAG0':                      # EDF4.1's 2014 packfile / EDF5's 2015 tagfile: no hknp bodies
+        return set()
+    tf = hkfile.read(hkt)
     if tf.find_root_variant('hknpPhysicsSceneData') is None:
         return set()
     return {b.name.split('.', 1)[0].lower() for b in hkfile.Physics(tf).bodies() if b.shape is not None}

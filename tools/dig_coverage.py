@@ -1,0 +1,264 @@
+"""Dig coverage of every map of the local game (read-only): which maps get which DESTRUCT pieces (make_destruct_data v4)
+and whether the model blocks' meshes line up with the maps' collision.
+
+  python tools/dig_coverage.py [game dir] [--maps A,B] [--no-align] [--jobs N]
+
+Prints a markdown table by category (FMB tiles, 2020 city blocks, 2014 hkp, 2015 tagfile, no MAD), then the rejected
+meshes by reason and the alignment self-check, and per map lines with --verbose. Writes nothing.
+
+Alignment self-check (offline): a model block's collision body (the MAD's hknp body named after the model) is in the
+model's own space, like the mesh vertices after their bone matrix `m`; for each block the collision's vertices
+are looked up in the block's mesh surface (XZ point-in-triangle, the nearest mesh height) and the height difference is
+taken. A wrong matrix shifts the whole surface (metres at the median), a right one sits at centimetres: median and p95 are
+reported with the fraction within 2 cm and the fraction of samples the mesh covers at all.
+"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
+import collections
+import os
+import struct
+import sys
+import time
+
+import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import numpy as np  # noqa: E402
+
+import make_destruct_data as dd  # noqa: E402
+
+SAMPLES = 3000          # collision vertices sampled per block
+CM_MEDIAN = 0.05        # median height difference above this (metres) = the matrix is wrong
+MIN_COVER = 0.05        # the mesh covers less of the collision's footprint than this = not comparable
+
+
+def havok_format(mad: bytes | None) -> str:
+    import bigmap
+    import hkfile
+    if mad is None:
+        return 'no MAD'
+    try:
+        hkt = bigmap.Marc.parse(mad).get('collision.hkt')
+    except (ValueError, KeyError, struct.error):
+        return 'no MAD'
+    if hkt[4:8] == b'TAG0':
+        return '2020'
+    try:
+        hkfile.read(hkt)
+    except ValueError:
+        return '2014'
+    return '2015'
+
+
+def mesh_triangles(md, meshes) -> np.ndarray:  # noqa: ANN001
+    """(n, 3, 3) model-space triangles of the written meshes (strips unrolled, degenerate ones dropped)."""
+    out = []
+    for mi in meshes:
+        me = md.objects[mi.object].meshes[mi.mesh]
+        e = next(x for x in me.elems if x.name.lower() == 'position' and x.channel == 0)
+        dt, n = dd.POS_FORMATS[e.fmt]
+        raw = np.frombuffer(me.vdata, np.uint8).reshape(me.nverts, me.vsize)
+        p = raw[:, e.offset:e.offset + np.dtype(dt).itemsize * n].copy().view(dt).reshape(me.nverts, n)[:, :3]
+        m = np.asarray(mi.m, np.float64).reshape(4, 3)
+        p = p.astype(np.float64) @ m[:3] + m[3]
+        ix = np.frombuffer(me.indices, '<u2').astype(np.int64)
+        if mi.topology == dd.TOPO_STRIP:
+            k = np.arange(len(ix) - 2)
+            a, b, c = ix[k], ix[k + 1], ix[k + 2]
+            ok = (a != b) & (b != c) & (a != c)
+            odd = (k % 2) == 1
+            t = np.stack([np.where(odd, b, a), np.where(odd, a, b), c], axis=1)[ok]
+        else:
+            t = ix[:len(ix) // 3 * 3].reshape(-1, 3)
+        out.append(p[t])
+    return np.concatenate(out) if out else np.zeros((0, 3, 3))
+
+
+def height_at(tris: np.ndarray, xz: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """For each sample the height of the mesh surface under (x, z) closest to y; nan where no triangle covers it."""
+    from scipy.spatial import cKDTree
+    cen = tris.mean(axis=1)[:, [0, 2]]
+    tree = cKDTree(cen)
+    res = np.full(len(xz), np.nan)
+    k = min(24, len(tris))
+    _d, nb = tree.query(xz, k=k)
+    nb = nb.reshape(len(xz), -1)
+    for s in range(len(xz)):
+        t = tris[nb[s]]
+        ax, az = t[:, 0, 0], t[:, 0, 2]
+        v0x, v0z = t[:, 1, 0] - ax, t[:, 1, 2] - az
+        v1x, v1z = t[:, 2, 0] - ax, t[:, 2, 2] - az
+        px, pz = xz[s, 0] - ax, xz[s, 1] - az
+        den = v0x * v1z - v1x * v0z
+        with np.errstate(all='ignore'):
+            u = (px * v1z - v1x * pz) / den
+            v = (v0x * pz - px * v0z) / den
+        with np.errstate(all='ignore'):
+            hit = (np.abs(den) > 1e-9) & (u >= -1e-4) & (v >= -1e-4) & (u + v <= 1 + 1e-4)
+        if hit.any():
+            yy = t[hit, 0, 1] + u[hit] * (t[hit, 1, 1] - t[hit, 0, 1]) + v[hit] * (t[hit, 2, 1] - t[hit, 0, 1])
+            res[s] = yy[np.argmin(np.abs(yy - y[s]))]
+    return res
+
+
+def align(sh, stem: str, tris: np.ndarray, rng) -> tuple[float, float, float, float, int] | None:  # noqa: ANN001
+    """(median |dy|, p95 |dy|, fraction within 2 cm, covered fraction, samples) of block `stem`'s collision against its mesh surface."""
+    col = []
+    for k, (nm, it, _a, _b) in enumerate(sh.bodies):
+        if it and nm.split('.', 1)[0].lower() == stem:
+            t = sh.body(k)[0]
+            if len(t):
+                col.append(t)
+    if not col or not len(tris):
+        return None
+    ct = np.concatenate(col)
+    c = np.unique(ct.reshape(-1, 3).astype(np.float32), axis=0).astype(np.float64)    # the collision's own vertices
+    if len(c) > SAMPLES:
+        c = c[rng.choice(len(c), SAMPLES, replace=False)]
+    h = height_at(tris, c[:, [0, 2]], c[:, 1])
+    ok = ~np.isnan(h)
+    if not ok.any():
+        return (float('nan'), float('nan'), 0.0, 0.0, len(c))
+    dy = np.abs(c[ok, 1] - h[ok])
+    return (float(np.median(dy)), float(np.percentile(dy, 95)), float((dy <= 0.02).mean()), float(ok.mean()), len(c))
+
+
+def scan(name: str, kind: int, read, info, do_align: bool) -> dict:  # noqa: ANN001
+    """Everything the table needs of one map."""
+    import bigmap
+    import mdb
+    mad = read(f'{name}.MAD')
+    fmt = havok_format(mad)
+    data, rep = dd.build(name, read, kind, {}, info)
+    d = dd.unpack(data)
+    out = {'name': name, 'fmt': fmt, 'tiles': 0, 'once': 0, 'multi': 0, 'meshes': 0, 'strips': 0, 'maxv': 0,
+           'pos': collections.Counter(), 'left': collections.Counter(rep.mdx_left), 'dropped': rep.mdx_dropped,
+           'notes': list(rep.notes), 'align': []}
+    uses = collections.Counter(i['piece'] for i in d['instances'])
+    mdx = [(k, p) for k, p in enumerate(d['pieces']) if p['kind'] == dd.PIECE_MDX]
+    out['tiles'] = sum(1 for p in d['pieces'] if p['kind'] == dd.PIECE_FMB)
+    for k, _p in mdx:
+        out['once' if uses[k] == 1 else 'multi'] += 1
+    out['meshes'] = len(d['meshes'])
+    out['strips'] = sum(1 for m in d['meshes'] if m['topology'] == dd.TOPO_STRIP)
+    out['maxv'] = max((m['verts'] for m in d['meshes']), default=0)
+    if not mdx:
+        return out
+    rab = mdb.rab_read(read(f'{name}.RAB'))
+    files = {f.name.lower(): f for f in rab.files}
+    sh = rng = None
+    if do_align and fmt == '2020' and mad is not None:
+        import map_underlay
+        sh = map_underlay.Shapes(bigmap.Marc.parse(mad).get('collision.hkt'))
+        rng = np.random.default_rng(1)
+    for _k, p in mdx:
+        md = mdb.mdb_read(files[p['name'] + '.mdb'].data)
+        meshes, _left, _box = dd.mdx_meshes(md)
+        for mi in meshes:
+            me = md.objects[mi.object].meshes[mi.mesh]
+            e = next(x for x in me.elems if x.name.lower() == 'position' and x.channel == 0)
+            out['pos'][e.fmt] += 1
+        if sh is not None:
+            r = align(sh, p['name'], mesh_triangles(md, meshes), rng)
+            if r is not None:
+                out['align'].append((p['name'], *r))
+    return out
+
+
+def one(game: str, name: str, do_align: bool) -> dict:
+    """One worker: map `name` of the game (the readers do not pickle, so each process lists the maps again)."""
+    for n, kind, read, info in dd.maps_of(game)[0]:
+        if n == name:
+            try:
+                return scan(n, kind, read, info, do_align)
+            except (ValueError, KeyError, struct.error, IndexError) as e:
+                print(f'{n}: FAILED {type(e).__name__}: {e}', file=sys.stderr)
+                return {'name': n, 'fmt': '?', 'tiles': 0, 'once': 0, 'multi': 0, 'meshes': 0, 'strips': 0, 'maxv': 0,
+                        'pos': collections.Counter(), 'left': collections.Counter(), 'dropped': 0, 'notes': [str(e)],
+                        'align': []}
+    raise KeyError(name)
+
+
+def table(rows: list[dict]) -> list[str]:
+    cats = ['FMB', '2020 city block', '2014 hkp', '2015 tagfile', 'no MAD']
+    by: dict[str, list[dict]] = {c: [] for c in cats}
+    for r in rows:
+        if r['fmt'] == 'no MAD':
+            c = 'no MAD'
+        elif r['fmt'] == '2014':
+            c = '2014 hkp'
+        elif r['fmt'] == '2015':
+            c = '2015 tagfile'
+        elif r['tiles']:
+            c = 'FMB'
+        else:
+            c = '2020 city block'
+        by[c].append(r)
+    lines = ['| category | maps | FMB tiles | model blocks (placed once) | model blocks (placed several times) | meshes '
+             '| strips | max vertices | position formats | not dug (no collision body) |',
+             '|---|---|---|---|---|---|---|---|---|---|']
+    for c in cats:
+        rs = by[c]
+        pos = sum((r['pos'] for r in rs), collections.Counter())
+        lines.append('| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |'.format(
+            c, len(rs), sum(r['tiles'] for r in rs), sum(r['once'] for r in rs), sum(r['multi'] for r in rs),
+            sum(r['meshes'] for r in rs), sum(r['strips'] for r in rs), max((r['maxv'] for r in rs), default=0),
+            ', '.join(f'fmt{k}: {v}' for k, v in sorted(pos.items())) or '-', sum(r['dropped'] for r in rs)))
+    return lines
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('game', nargs='?')
+    ap.add_argument('--maps')
+    ap.add_argument('--no-align', action='store_true')
+    ap.add_argument('--verbose', action='store_true')
+    ap.add_argument('--jobs', type=int, default=4, help='maps in parallel (default 4)')
+    a = ap.parse_args(argv)
+    import gamedir
+    game = a.game or gamedir.find()
+    maps, _bad = dd.maps_of(game)
+    want = {m.strip().upper() for m in a.maps.split(',')} if a.maps else None
+    names = [n for n, _k, _r, _i in maps if not want or n.upper() in want]
+    rows = []
+    t0 = time.time()
+    with ProcessPoolExecutor(max_workers=max(1, a.jobs)) as ex:
+        futs = [ex.submit(one, game, n, not a.no_align) for n in names]
+        for f in as_completed(futs):
+            r = f.result()
+            rows.append(r)
+            if a.verbose:
+                print(f"{r['name']}: {r['fmt']} tiles {r['tiles']} blocks {r['once']}+{r['multi']} meshes {r['meshes']} "
+                      f"strips {r['strips']} dropped {r['dropped']}", flush=True)
+    rows.sort(key=lambda r: r['name'])
+    print('\n'.join(table(rows)))
+    left = sum((r['left'] for r in rows), collections.Counter())
+    print('\nrejected meshes of written blocks: ' + (', '.join(f'{k}: {v}' for k, v in sorted(left.items())) or 'none'))
+    al = [(r['name'], *x) for r in rows for x in r['align']]
+    if not a.no_align:
+        # a wrong matrix moves the whole surface (metres at the median); the collision is authored apart from the
+        # visible mesh, so its odd vertices differ by decimetres (p95) while most sit within 2 cm of the surface
+        ok = [x for x in al if x[2] == x[2]]
+        bad = [x for x in al if not (x[2] <= CM_MEDIAN and x[5] >= MIN_COVER)]
+        print(f'\nalignment (collision vertices vs block mesh surface, model space): {len(al)} blocks')
+        if ok:
+            ms = sorted(x[2] for x in ok)
+            ps = sorted(x[3] for x in ok)
+            print(f'  median |dy|: median over blocks {ms[len(ms) // 2]:.4f} m, max {ms[-1]:.4f} m')
+            print(f'  p95 |dy|: median over blocks {ps[len(ps) // 2]:.4f} m, max {ps[-1]:.4f} m')
+            print(f'  vertices within 2 cm: mean {sum(x[4] for x in ok) / len(ok):.2f}, min {min(x[4] for x in ok):.2f}; '
+                  f'covered by the mesh: min {min(x[5] for x in ok):.2f}')
+        print(f'  blocks with median |dy| above {CM_MEDIAN} m or under {MIN_COVER} covered (matrix suspect): {len(bad)}')
+        for m, st, med, p95, w2, cov, n in sorted(bad, key=lambda x: -(x[2] if x[2] == x[2] else 1e9))[:40]:
+            print(f'    {m}/{st}: median {med:.4f} m, p95 {p95:.4f} m, within 2 cm {w2:.2f}, covered {cov:.2f} of {n}')
+    nm = [(r['name'], x) for r in rows for x in r['notes'] if 'mdb' in x]
+    if nm:
+        print(f'\nnotes: {len(nm)} (first 10)')
+        for m, x in nm[:10]:
+            print(f'  {m}: {x}')
+    print(f'\n{len(rows)} maps in {time.time() - t0:.0f} s', file=sys.stderr)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
