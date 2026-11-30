@@ -564,6 +564,27 @@ class Stock(unittest.TestCase):
         self.assertNotIn(wall, rep.clones)
         self.assertTrue(any(n.startswith(f'{wall}: not dug ({bv.REASON})') for n in rep.notes), rep.notes)
 
+    @unittest.skipUnless(GAME and os.path.isfile(os.path.join(GAME, 'Mods', 'MAP', 'NW_SOUKOGAI01.MAD')),
+                         'needs the EDF4.1 maps installed')
+    def test_block_with_no_clear_quad_is_left_whole(self) -> None:
+        """NW_SOUKOGAI01's crane rail nw_sou_cranerail100m01 (placed 4 times, 0.1 m high: no quad of it can lie CLEAR)
+        is not ground to dig: not cloned (the clones would cost for nothing), not cut into cells (the state
+        make_destruct_data reads as 'not retiled'), and the check finds nothing."""
+        import dig_coverage
+        maps = dig_coverage.installed_maps(GAME)
+        rail = 'nw_sou_cranerail100m01'
+        mac = maps.read('NW_SOUKOGAI01.MAC')
+        mad0 = maps.read('NW_SOUKOGAI01.MAD')
+        self.assertEqual(len(map_clone.candidates(mac, mad0).get(rail, [])), 4)
+        mad, out, rep = mmu.build_map(maps, 'NW_SOUKOGAI01', stats=True, clone=True)
+        self.assertNotIn(rail, rep.clones)
+        self.assertFalse(any(rail in r.name for r in rep.retiled))
+        self.assertFalse(any(p.model == rail and p.dug for p in rep.pieces))
+        self.assertEqual(mmu.retile_problems(mad, out, rep), [])
+        self.assertEqual(mu.verify(out)[0], [])
+        state = __import__('make_destruct_data').mad_dig_models(out, {rail})
+        self.assertEqual(state, {rail: 'not retiled'})
+
     def test_stale_underlay_rebuilt(self) -> None:
         """A MAD installed by the old writer (height field dispatch DISTANCE_FIELD, the crash of 01ee82bb) fails
         verify, and building it again replaces its underlay with the current one (not left as 'already underlaid')."""

@@ -300,8 +300,6 @@ def build_map(maps: Maps, name: str, stats: bool = False,
         return None, tr('碰撞是旧版 Havok 格式（插件载入时转换）', 'its collision is an older Havok format (the plugin migrates it at load)'), None
     if clone is None:
         clone = clonable(ledger.Ledger(maps.root), name)
-    files: dict[str, bytes] = {}
-    cloned = map_clone.Report()
     notes: list[str] = []
     blocks = map_underlay.MapLookup.from_mac(mac).blocks
     rab = maps.read(f'{name}.RAB') if blocks else None
@@ -313,18 +311,32 @@ def build_map(maps: Maps, name: str, stats: bool = False,
         bad = map_clone.problems(mac, rab, mad)
         if bad:
             return None, tr(f'MAC / RAB / MAD 的克隆块对不上：{bad[0]}', f'the clones of MAC / RAB / MAD disagree: {bad[0]}'), None
-        mac2, rab2, mad, cloned = map_clone.clone(mac, rab, mad, hidden)
-        if mac2 != mac:
-            files = {'MAC': mac2, 'RAB': rab2}
-            mac = mac2
-    lookup = map_underlay.MapLookup.from_mac(mac)
-    lookup.refused.update(dict.fromkeys(hidden, block_visibility.REASON))
-    lookup.notes += notes + cloned.notes
-    if lookup.blocks:
-        basements(maps, name, mac, lookup)
-    out, rep = map_underlay.build(mad, lookup, stats)
+    # a block whose placements all turn out to have no quad lying CLEAR (a bridge, a crane rail: not ground) is not
+    # dug: its clones would cost RAB bytes and GPU memory for nothing, so it is built again left as one model
+    keep = set(hidden)
+    while True:
+        files: dict[str, bytes] = {}
+        cloned = map_clone.Report()
+        mac_c, mad_c = mac, mad
+        if clone and rab is not None:
+            mac2, rab2, mad_c, cloned = map_clone.clone(mac, rab, mad, keep)
+            if mac2 != mac:
+                files = {'MAC': mac2, 'RAB': rab2}
+                mac_c = mac2
+        lookup = map_underlay.MapLookup.from_mac(mac_c)
+        lookup.refused.update(dict.fromkeys(hidden, block_visibility.REASON))
+        lookup.notes += notes + cloned.notes
+        if lookup.blocks:
+            basements(maps, name, mac_c, lookup)
+        out, rep = map_underlay.build(mad_c, lookup, stats)
+        idle = {b for b, k in cloned.clones.items()
+                if all(lookup.refused.get(m) == map_underlay.NO_CLEAR
+                       for m in (b, *(map_clone.clone_name(b, j) for j in range(1, k + 1))))}
+        if not idle:
+            break
+        keep |= idle
     rep.files, rep.clones, rep.clone_bytes = files, cloned.clones, sum(cloned.added_bytes.values())
-    return mad, out, rep
+    return mad_c, out, rep
 
 
 def retile_problems(mad: bytes, out: bytes, rep: map_underlay.Report) -> list[str]:
@@ -348,6 +360,8 @@ def retile_problems(mad: bytes, out: bytes, rep: map_underlay.Report) -> list[st
         tiled = bool(mine) and all(st.kind == 'compound' and st.tiled for st in mine)
         if p.clear_quads > 0 and not tiled:
             problems.append(f'{p.model}: {p.clear_quads} CLEAR quads but its ground is not a compound of cells')
+        if p.clear_quads == 0 and tiled:
+            problems.append(f'{p.model}: its ground is cut into cells but no quad lies CLEAR under it')
         if p.dug != (p.clear_quads > 0):
             problems.append(f'{p.model}: dug={p.dug} but {p.clear_quads} CLEAR quads')
     return problems

@@ -764,6 +764,9 @@ def ground_blocks(mad: bytes, lookup: MapLookup) -> list[str]:
     return out
 
 
+NO_CLEAR = 'no quad of its ground can lie CLEAR under it'     # MapLookup.refused: a block that is not ground to dig
+
+
 def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Report]:
     """The MAD with an underlay body under every terrain piece, and what was done (`stats`: the gap between the
     surfaces and the field per sample, for --check). A MAD that has underlay bodies already is built again from its
@@ -937,7 +940,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
             pr.uncovered_quads, pr.buried_quads = info.get('uncovered_quads', 0), info.get('buried_quads', 0)
             pr.dug = pr.clear_quads > 0
             if not pr.dug:      # nothing of its ground can lie CLEAR: it is not a diggable block
-                lookup.refused[model] = 'no quad of its ground can lie CLEAR under it'
+                lookup.refused[model] = NO_CLEAR
                 digs.discard(model)
                 pr.note = (pr.note + '; ' if pr.note else '') + 'not diggable: no CLEAR quad'
         else:
@@ -957,6 +960,12 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         node = names[tmpl].split('.', 1)[1] if '.' in names[tmpl] else model
         prefix = names[tmpl].split('.', 1)[0]
         added.append((tmpl, f'{prefix}.{node}{TAG}0', shape, (g.x0, 0.0, g.z0)))
+    # a block found to have no CLEAR quad was cut into cells above, before its field was solved: built again from the
+    # MAD as given, with it refused (lookup.refused) and so not retiled, its ground stays as it was, the state that says
+    # "not dug" to the run time and to tools/make_destruct_data.py (mad_dig_models: 'not retiled')
+    cut = {r.name.split('.', 1)[0].lower() for r in done}
+    if any(m in cut and why == NO_CLEAR for m, why in lookup.refused.items()):
+        return _build(mad, lookup, stats)
     if not added and not done:
         return mad, rep
     count = cinfos.count
