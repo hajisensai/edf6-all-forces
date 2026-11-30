@@ -18,7 +18,6 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import collections
 import os
-import struct
 import sys
 import time
 
@@ -34,19 +33,11 @@ MIN_COVER = 0.05        # the mesh covers less of the collision's footprint than
 
 def havok_format(mad: bytes | None) -> str:
     import bigmap
-    import hkfile
+    import hktag
     if mad is None:
         return 'no MAD'
-    try:
-        hkt = bigmap.Marc.parse(mad).get('collision.hkt')
-    except (ValueError, KeyError, struct.error):
-        return 'no MAD'
-    try:
-        tf = hkfile.read(hkt)
-    except ValueError:
-        return '2014'
-    # the 2020 files carry hknpPhysicsSceneData; EDF5's 2015 tagfile (root hkpPhysicsData) has none
-    return '2020' if tf.find_root_variant('hknpPhysicsSceneData') is not None else '2015'
+    hkt = bigmap.Marc.parse(mad).get('collision.hkt')
+    return hktag.havok_format(hkt)
 
 
 def mesh_triangles(md, meshes) -> np.ndarray:  # noqa: ANN001
@@ -212,13 +203,8 @@ def one(game: str, name: str, do_align: bool) -> dict:
     """One worker: map `name` of the game (the readers do not pickle, so each process lists the maps again)."""
     for n, kind, read, info in dd.maps_of(game)[0]:
         if n == name:
-            try:
-                return scan(n, kind, read, info, do_align, game)
-            except (ValueError, KeyError, struct.error, IndexError) as e:
-                print(f'{n}: FAILED {type(e).__name__}: {e}', file=sys.stderr)
-                return {'name': n, 'fmt': '?', 'tiles': 0, 'blocks': 0, 'area': 0.0, 'meshes': 0, 'strips': 0, 'maxv': 0,
-                        'pos': collections.Counter(), 'left': collections.Counter(), 'why': collections.Counter(),
-                        'notes': [str(e)], 'align': [], 'gap_blocks': 0, 'gap_bad': [], 'gaps': 0, 'gaps_near': 0}
+            # a map that cannot be read is a bug of the tools (or a broken install): it fails the run, not a row of 0
+            return scan(n, kind, read, info, do_align, game)
     raise KeyError(name)
 
 

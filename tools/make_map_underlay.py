@@ -227,11 +227,7 @@ def basements(maps: Maps, name: str, mac: bytes, lookup: map_underlay.MapLookup)
                 lookup.notes.append(f'{model} is missing from {name}.RAB: a building with it is not counted')
                 cache[model] = None
             else:
-                try:
-                    cache[model] = _mdb_aabb(f.data)
-                except (ValueError, struct.error, AssertionError, KeyError, IndexError) as e:
-                    lookup.notes.append(f'{model}: {type(e).__name__}: {e}')
-                    cache[model] = None
+                cache[model] = _mdb_aabb(f.data)
         return cache[model]
     for i in range(mb.rec_n):
         at = mb.rec_off + i * bigmap.REC

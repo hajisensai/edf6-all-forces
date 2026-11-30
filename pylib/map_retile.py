@@ -216,11 +216,10 @@ def body_stats(hkt: bytes, models: set[str] | None = None) -> dict[str, BodyStat
             c = hkcms.Cms(tag, buf, item)
             out[name] = stat_of(name, c.triangles(), c.triangle_values(), 'mesh')
         elif kind == 'hknpCompoundShape':
-            try:
-                comp = hkcms.Compound(tag, buf, item)
-            except NotImplementedError:
+            if hkcms.compound_unsupported(tag, buf, item) is not None:
                 out[name] = BodyStat(name, 'compound')
                 continue
+            comp = hkcms.Compound(tag, buf, item)
             tris = [c.triangles() for c in comp.instances]
             vals = [c.triangle_values() for c in comp.instances]
             boxes = []
@@ -304,11 +303,9 @@ def targets(hkt: bytes, models: set[str], size: float = TILE_CITY) -> list[str]:
         if kind == 'hknpCompressedMeshShape':
             out.append(n)
         elif kind == 'hknpCompoundShape':
-            try:
-                comp = hkcms.Compound(tag, buf, item)
-            except NotImplementedError:
+            if hkcms.compound_unsupported(tag, buf, item) is not None:
                 continue
-            if not _is_tiled(_boxes(comp), size):
+            if not _is_tiled(_boxes(hkcms.Compound(tag, buf, item)), size):
                 out.append(n)
     return out
 
@@ -328,12 +325,11 @@ def untiled(hkt: bytes, models: set[str], size: float = TILE_CITY) -> dict[str, 
         if kind == 'hknpCompressedMeshShape':
             out.setdefault(m, []).append(f'{n}: a single mesh')
         elif kind == 'hknpCompoundShape':
-            try:
-                comp = hkcms.Compound(tag, buf, item)
-            except NotImplementedError as e:
-                out.setdefault(m, []).append(f'{n}: {e}')
+            why = hkcms.compound_unsupported(tag, buf, item)
+            if why is not None:
+                out.setdefault(m, []).append(f'{n}: {why}')
                 continue
-            if not _is_tiled(_boxes(comp), size):
+            if not _is_tiled(_boxes(hkcms.Compound(tag, buf, item)), size):
                 out.setdefault(m, []).append(f'{n}: an instance is over a {size:g} m cell')
     return out
 
@@ -367,8 +363,9 @@ def retile(hkt: bytes, models: set[str], size: float = TILE_CITY) -> tuple[hkfil
 
 def _text_of(body, name: str, k: int) -> str:  # noqa: ANN001
     """The body's own shape-properties string (the stock '{"name": ..., id=N }'), else one in its form."""
-    try:
-        prop = body.shape.value['properties']['properties'].target
-        return prop[0]['object'].target.value['string'].string()
-    except (AttributeError, IndexError, KeyError, TypeError):
-        return '{"name": "%s",id=%d }' % (name, k)
+    own = body.shape.value['properties'].target          # hkRefCountedProperties (null: the shape has none)
+    arr = own.value['properties'].target if own is not None else None
+    obj = arr[0]['object'].target if arr is not None and arr.count else None
+    if obj is not None and obj.value.has('string'):
+        return obj.value['string'].string()
+    return '{"name": "%s",id=%d }' % (name, k)

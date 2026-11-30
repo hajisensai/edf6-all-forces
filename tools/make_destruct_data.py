@@ -447,12 +447,9 @@ def mad_dig_models(mad: bytes | None, models: set[str]) -> dict[str, str]:
     if mad is None or not models:
         return {}
     hkt = bigmap.Marc.parse(mad).get('collision.hkt')
-    if hkt[4:8] != b'TAG0':
-        return {}
-    try:
-        tag = hktag.Tag(hkt)
-    except ValueError:
-        return {}                       # a 2015 classic hkp tagfile (IG_DESERT508 ...): no hknp bodies
+    if hktag.havok_format(hkt) != '2020':
+        return {}                       # 2014 / 2015 classic hkp physics: no hknp bodies
+    tag = hktag.Tag(hkt)
     names = hkcms.bodies(tag)
     field_of = {n.split('.', 1)[0].lower() for n in names if map_underlay.TAG in n}
     ground = {m for m in {n.split('.', 1)[0].lower() for n in names if map_underlay.TAG not in n} if m in models}
@@ -524,11 +521,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
                 if f is None:
                     rep.notes.append(f'{stem}.mdb is missing from {name}.RAB: model block not dug')
                 else:
-                    try:
-                        mp, left = mdx_piece(stem, f.data)
-                    except (ValueError, struct.error, AssertionError, KeyError, IndexError) as e:
-                        rep.notes.append(f'{stem}.mdb: {type(e).__name__}: {e}')
-                        mp, left = None, {}
+                    mp, left = mdx_piece(stem, f.data)
                     if mp is not None and (mp.hi[0] - mp.lo[0]) * (mp.hi[2] - mp.lo[2]) >= AREA_MIN:
                         # a model placed twice is one shared resource: a pit in one placement would be in all (not dug)
                         why = 'placed several times' if places[stem] > 1 else None
@@ -597,11 +590,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
         def aabb_of(model: str):  # noqa: ANN202
             if model not in cache:
                 f = rab_by.get(model)
-                try:
-                    cache[model] = mdb_aabb(f.data) if f is not None else None
-                except (ValueError, struct.error, AssertionError, KeyError, IndexError) as e:
-                    rep.notes.append(f'{model}: {type(e).__name__}: {e}')
-                    cache[model] = None
+                cache[model] = mdb_aabb(f.data) if f is not None else None
             return cache[model]
         for i in others:
             pos = mb.pos(i)

@@ -378,28 +378,43 @@ def refresh_simd(tag: Tag, buf: bytearray, simd_item: int,
     return node(1)
 
 
+def _compound_instances(tag: Tag, buf: bytearray, shape_item: int) -> tuple[list[int], str | None]:
+    """(each instance's shape item, why the compound is not one this module reads: None = it is)."""
+    _, at, _ = tag.item(shape_item)
+    _, iat, n = tag.item(tag.u32(at + tag.offset('hknpCompoundShape', 'instances')))
+    isz = tag.size('hknpShapeInstance')
+    o_shape, o_scale = tag.offset('hknpShapeInstance', 'shape'), tag.offset('hknpShapeInstance', 'scale')
+    out = []
+    for k in range(n):
+        ia = iat + k * isz
+        rot_tr = struct.unpack_from('<7f', buf, ia)
+        scale = struct.unpack_from('<3f', buf, ia + o_scale)
+        if rot_tr != (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0) or scale != (1.0, 1.0, 1.0):
+            return out, 'compound instance %d has a transform' % k
+        sh = tag.u32(ia + o_shape)
+        if tag.item(sh)[0] != 'hknpCompressedMeshShape':
+            return out, 'compound instance %d is a %s' % (k, tag.item(sh)[0])
+        out.append(sh)
+    return out, None
+
+
+def compound_unsupported(tag: Tag, buf: bytearray, shape_item: int) -> str | None:
+    """Why Compound cannot read this hknpCompoundShape (an instance with a transform / of another shape), None if it can."""
+    return _compound_instances(tag, buf, shape_item)[1]
+
+
 class Compound:
-    """A body's hknpCompoundShape of compressed meshes (the terrain pieces)."""
+    """A body's hknpCompoundShape of compressed meshes (the terrain pieces). Only one with untransformed compressed-mesh
+    instances: check compound_unsupported first, the constructor raises NotImplementedError on any other."""
 
     def __init__(self, tag: Tag, buf: bytearray, shape_item: int) -> None:
         self.tag, self.buf = tag, buf
         C = 'hknpCompoundShape'
         _, self.at, _ = tag.item(shape_item)
-        inst_item = tag.u32(self.at + tag.offset(C, 'instances'))
-        _, iat, n = tag.item(inst_item)
-        isz = tag.size('hknpShapeInstance')
-        o_shape = tag.offset('hknpShapeInstance', 'shape')
-        self.instances: list[Cms] = []
-        for k in range(n):
-            ia = iat + k * isz
-            rot_tr = struct.unpack_from('<7f', buf, ia)
-            scale = struct.unpack_from('<3f', buf, ia + tag.offset('hknpShapeInstance', 'scale'))
-            if rot_tr != (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0) or scale != (1.0, 1.0, 1.0):
-                raise NotImplementedError('compound instance %d has a transform' % k)
-            sh = tag.u32(ia + o_shape)
-            if tag.item(sh)[0] != 'hknpCompressedMeshShape':
-                raise NotImplementedError('compound instance %d is a %s' % (k, tag.item(sh)[0]))
-            self.instances.append(Cms(tag, buf, sh))
+        shapes, why = _compound_instances(tag, buf, shape_item)
+        if why is not None:
+            raise NotImplementedError(why)
+        self.instances: list[Cms] = [Cms(tag, buf, sh) for sh in shapes]
         bvd = self.at + tag.offset(C, 'boundingVolumeData')
         self.simd_item = tag.u32(bvd + tag.offset('hknpCompoundShapeData', 'simdTree')
                                  + tag.offset('hkcdSimdTree', 'nodes'))

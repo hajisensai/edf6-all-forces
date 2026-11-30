@@ -1,4 +1,4 @@
-"""A Havok 2020.1 tagfile seen at byte offsets: the map collision editors (pylib/hkcms.py) patch the DATA bytes of a
+"""A Havok 2020.1 (or 2015.1: the older type section names) tagfile seen at byte offsets: the map collision editors (pylib/hkcms.py) patch the DATA bytes of a
 `collision.hkt` in place, which keeps every size, item and type entry as it was (format notes in docs/map-collision.md).
 The type table is pylib/hkfile.py's (one TBDY parser); hkfile is also what reads and writes a tagfile as a graph.
 
@@ -29,6 +29,24 @@ def sections(b: bytes, o: int = 0, end: int | None = None, path: str = '') -> di
     return out
 
 
+BINARY_2014 = bytes.fromhex('1e0db0cacefa11d0')     # hk_2014.1 binary tagfile (pylib/hk2014.py)
+
+
+def havok_format(b: bytes) -> str:
+    """Which Havok file a map's collision.hkt is, from its bytes: '2020' (TAG0, SDKV 20200100+: hknp physics, every
+    map the underlay and the dig data work on), '2015' (TAG0, SDKV 20150100: classic hkp physics), '2014' (the binary
+    tagfile, hkp physics) or 'unknown'."""
+    if b[:8] == BINARY_2014:
+        return '2014'
+    if b[4:8] != b'TAG0':
+        return 'unknown'
+    sdkv = sections(b).get('/TAG0/SDKV')
+    if sdkv is None:
+        return 'unknown'
+    v = b[sdkv[0]:sdkv[1]]
+    return '2015' if v == b'20150100' else '2020' if v[:4] == b'2020' else 'unknown'
+
+
 @dataclass
 class Member:
     name: str
@@ -47,7 +65,8 @@ class Tag:
         sec = sections(b)
         for need in ('/TAG0/DATA', '/TAG0/TYPE/TST1', '/TAG0/TYPE/TNA1', '/TAG0/TYPE/FST1', '/TAG0/TYPE/TBDY',
                      '/TAG0/INDX/ITEM'):
-            if need not in sec:
+            # the 2015.1 files name the type sections TSTR / TNAM / FSTR / TBOD (hkfile.LEGACY_TYPE_TAGS, same payloads)
+            if need not in sec and need.rsplit('/', 1)[0] + '/' + hkfile.LEGACY_TYPE_TAGS.get(need[-4:], '') not in sec:
                 raise ValueError('tagfile without ' + need)
         self.data0 = sec['/TAG0/DATA'][0]
         self.table = hkfile.TypeTable.read(b, hkfile.sections(b, *sec['/TAG0/TYPE']))
