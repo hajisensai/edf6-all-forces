@@ -263,6 +263,16 @@
    ],
    "scripts": []
   },
+  "apc_troops_owner": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "armor_hud_check": {
    "labels": [
     "plugin-core",
@@ -5745,7 +5755,8 @@
     "plugin-air",
     "plugin-core",
     "plugin-native",
-    "plugin-support"
+    "plugin-support",
+    "test-data"
    ],
    "scripts": []
   },

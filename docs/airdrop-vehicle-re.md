@@ -106,7 +106,9 @@ python tests/autopilot/drive.py run RM015 1 160 <log> --loadout tests/autopilot/
   未设）、`0x5E8B40` 配置（无请求者、车辆 SGO、空设定、等级 1）。
 - `AirdropTick`：每帧把集装箱矩阵写到直升机下方；满足 `ReleaseNow` 时调 `0x5E84D0` 放手，直升机 `HeliStartLeaving`
   （`Retire` 在场外连驾驶员一起删除）。
-- 出车：`0x5E8FDC` 的调用改道到 `VehicleStep`：原版 `CreateObject` 之后，若是本插件放的集装箱（按集装箱 `+0xB80`
+- 出车：`0x5E8FDC` 的调用改道到 stub `mov rcx,rdi; jmp VehicleStep`（`0x5E8C61` 起 rdi 是集装箱，尾跳不建栈帧），
+  `VehicleStep(box, matrix, sgo, param)` 从 `EDF+0x20B2958` 自取对象管理器调原版 `CreateObject`，之后把箱子 `+0xB70/+0xB78`
+  的请求者交给 `ApcTroopsVehicleMade`（`docs/feature-apc-troops.md` 归属）；若是本插件放的集装箱（按集装箱 `+0xB80`
   路径缓冲区的地址认），核对车辆类、套用任务设定，然后集装箱照原版设队伍 5、删除自己。
 - 签名：`CreateObject`、`0x5E8B40`、`0x5E84D0`、`0x7A3780` 的序言字节，两个虚表可读，`0x5E8FDC` 的 rel32 目标；任一不符则
   不提供投送（`AirdropReady` 为假，支援栏说明原因）。
