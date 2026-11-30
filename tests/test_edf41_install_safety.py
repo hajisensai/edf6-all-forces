@@ -217,12 +217,13 @@ class ObjectDependencyLifecycleTests(unittest.TestCase):
 
     @staticmethod
     def strip_metadata(root: str) -> None:
-        path = Path(root, 'Mods', ledger.MANIFEST)
-        data = json.loads(path.read_text())
+        led = ledger.Ledger(root)
+        data = {'version': 1, 'files': led.files}
         for entry in data['files'].values():
             entry.pop('writers', None)
             entry.pop('dependencies', None)
-        path.write_text(json.dumps(data), encoding='utf-8')
+        led._clear()   # a ledger from before the provenance fields: a plain snapshot, no journal
+        Path(root, 'Mods', ledger.MANIFEST).write_text(json.dumps(data), encoding='utf-8')
 
     def test_reinstall_after_writer_release_and_legacy_variant_migration(self) -> None:
         raw = {self.OBJ: sgo.write(0x102, {'model': 'app:/' + self.MODEL.lower()}), self.MODEL: self.model()}
