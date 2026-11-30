@@ -1906,7 +1906,7 @@ def sazabi_rifle_files() -> None:
 @test
 def hand_copies_agree() -> None:
     # kKinds rows: {"name",mark,...}, the mark an integer or a float literal.
-    pjet = dict(re.findall(r'\{"(\w+)",\s*(\d+)(?:\.0f)?\s*,', src('src/playerjet.cpp').split('kKinds[]={', 1)[1].split('};', 1)[0]))
+    pjet = dict(re.findall(r'pjet::AeroWing\("(\w+)",(\d+)(?:\.0f)?,', src('src/playerjet.cpp')))
     for c in calls.CALLS:
         if c.brings != 'vehicle' or c.ground or c.heli:
             continue
@@ -6787,7 +6787,7 @@ def impact_charges_agree() -> None:
     assert 'ram::NearestCharge(' in pick, 'src/jet_bay.cpp ChargeFor: the nearest charge'
     pj = src('src/playerjet.cpp')
     assert srcscan.has(pj, 'ram::Damage(') and 'kRamJoulesPerDamage' not in pj, 'the jets take the one ram formula (vehicleram.h)'
-    assert re.search(r'\{"fighter",7201,.*, 8\.0f\}', pj) and re.search(r'\{"strike", 7202,.*, 12\.0f\}', pj), 'half of 16 m / 25 m'
+    assert re.search(r'AeroWing\("fighter",7201\.0f,.*,8\.0f\)', pj) and re.search(r'AeroWing\("strike",7202\.0f,.*,12\.0f\)', pj), 'half of 16 m / 25 m'
     readme = src('README.md')
     assert '战斗机约 8 米、攻击机约 12 米' in readme and '约 10 米' not in readme.split('**撞击伤害**', 1)[1].split('\n', 1)[0]
 
