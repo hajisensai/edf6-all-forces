@@ -15,7 +15,7 @@ import { Plan, canWrite, clean, pick, readable, scope } from './plan.js';
 import { HttpError, body } from './http.js';
 
 export const TONES = ['edf', 'hazard', 'violet'];
-export const OUTLINE_LIMIT = { books: 20, lanes: 12, steps: 100, title: 60, name: 40, note: 1000, stepTitle: 80, tag: 20, body: 4000, review: 1000 };
+export const OUTLINE_LIMIT = { books: 20, lanes: 12, steps: 100, title: 60, name: 40, note: 1000, stepTitle: 80, tag: 20, body: 4000, review: 1000, eras: 30, era: 40 };
 const ID = /^[A-Za-z0-9_-]{1,24}$/;
 
 // The outline as stored: only known fields, cleaned and bounded; bad shapes are a 400, not silently dropped.
@@ -30,6 +30,15 @@ export function normalize(raw) {
     seen.add(s);
     return s;
   };
+  // The timeline's time axis: ordered periods (left to right); a step names the one it happens in (`era`), or none.
+  const eraList = raw.eras == null ? [] : raw.eras;
+  if (!Array.isArray(eraList)) throw new HttpError(400, '大纲格式不对');
+  if (eraList.length > L.eras) throw new HttpError(400, `时间段最多 ${L.eras} 个`);
+  const eras = eraList.map((e) => {
+    if (!e || typeof e !== 'object') throw new HttpError(400, '大纲格式不对');
+    return { id: id(e.id), name: clean(e.name, L.era) || '（未命名）' };
+  });
+  const eraIds = new Set(eras.map((e) => e.id));
   const lanes = raw.lanes.map((l) => {
     if (!l || typeof l !== 'object' || !Array.isArray(l.steps)) throw new HttpError(400, '大纲格式不对');
     if (l.steps.length > L.steps) throw new HttpError(400, `每条任务线最多 ${L.steps} 步`);
@@ -43,13 +52,15 @@ export function normalize(raw) {
         if (!s || typeof s !== 'object') throw new HttpError(400, '大纲格式不对');
         // A step's own colour (one of TONES) sets it apart inside its line; none = the line's colour.
         const tone = TONES.includes(s.tone) ? { tone: s.tone } : {};
-        return { id: id(s.id), title: clean(s.title, L.stepTitle) || '（未命名）', tag: clean(s.tag, L.tag), body: clean(s.body, L.body), ...tone };
+        // A period that is not on the axis (deleted meanwhile) = none.
+        const era = eraIds.has(String(s.era ?? '')) ? { era: String(s.era) } : {};
+        return { id: id(s.id), title: clean(s.title, L.stepTitle) || '（未命名）', tag: clean(s.tag, L.tag), body: clean(s.body, L.body), ...tone, ...era };
       }),
     };
   });
   const laneIds = new Set(lanes.map((l) => l.id));
   for (const l of lanes) l.after = [...new Set(l.after)].filter((a) => a !== l.id && laneIds.has(a));
-  return { title: clean(raw.title, L.title), lanes };
+  return { title: clean(raw.title, L.title), lanes, ...(eras.length ? { eras } : {}) };
 }
 
 // Every lane's and step's id in a stored outline.

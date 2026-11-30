@@ -277,3 +277,24 @@ test('outline: migration 0009 adds the main / open flags to a database made befo
   const cols = e.DB.raw.prepare('PRAGMA table_info(story_outlines)').all().map((c) => c.name);
   assert.ok(cols.includes('open') && cols.includes('main'), cols.join());
 });
+
+test('outline: the timeline keeps its periods in order; a step names one of them or none', async () => {
+  const e = env();
+  const o = sample();
+  o.eras = [{ id: 'e1', name: '1983 冷战' }, { id: 'e2', name: '门楔作战' }];
+  o.lanes[0].steps[0].era = 'e2';
+  o.lanes[0].steps.push({ id: 's2', title: '没定时间', tag: '', body: '', era: 'gone' });
+  await call(e, '/api/outline/save', { outline: o, version: 0 });
+  const got = (await get(e)).outline;
+  assert.deepEqual(got.eras, [{ id: 'e1', name: '1983 冷战' }, { id: 'e2', name: '门楔作战' }]);
+  assert.equal(got.lanes[0].steps[0].era, 'e2');
+  assert.equal('era' in got.lanes[0].steps[1], false);   // a period not on the axis is dropped
+  // no periods: nothing stored; an id shared with a line or step is refused like any duplicate id
+  assert.equal('eras' in (await (await call(e, '/api/outline/save', { outline: sample(), version: 0 })).json()).outline, false);
+  const clash = sample();
+  clash.eras = [{ id: 'l56', name: 'x' }];
+  assert.equal((await call(e, '/api/outline/save', { outline: clash, version: 0 })).status, 400);
+  const many = sample();
+  many.eras = Array.from({ length: 31 }, (_, i) => ({ id: 'e' + i, name: String(i) }));
+  assert.equal((await call(e, '/api/outline/save', { outline: many, version: 0 })).status, 400);
+});

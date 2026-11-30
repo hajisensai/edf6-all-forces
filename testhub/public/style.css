@@ -253,6 +253,20 @@ body.dragActive .stStep { outline: 1px dashed var(--line); outline-offset: 2px; 
 .olNode:hover rect:first-of-type, .olNode:focus-visible rect:first-of-type { stroke: var(--tone); stroke-width: 2.4; }
 .olNodeName { fill: var(--ink); font-weight: 700; font-size: 15px; }
 .olNodeInfo { fill: var(--muted); font-size: 12.5px; }
+.olAxis { stroke: var(--muted); stroke-width: 1.6; fill: none; }
+.olAxisName { fill: var(--muted); font-size: 12.5px; font-weight: 600; }
+.olEraName { fill: var(--ink); font-size: 13px; font-weight: 700; }
+.olEraName.loose { fill: var(--muted); font-weight: 400; }
+.olEraTick { fill: var(--muted); }
+.olEraLine { stroke: var(--line); stroke-width: 1; stroke-dasharray: 4 4; }
+.olJoin { stroke-dasharray: 5 4; }
+.olTLane { cursor: default; }
+.olNodeName.small { font-size: 13.5px; }
+.olTStepText { fill: var(--ink); font-size: 13px; }
+.olEras { gap: 6px; flex-wrap: wrap; margin: 4px 0 6px; }
+.olEra { display: inline-flex; gap: 2px; align-items: center; }
+.olEra input { width: 9em; padding: 3px 6px; }
+.olWhen { font-size: 11px; padding: 0 6px; border-radius: 4px; color: var(--muted); border: 1px solid var(--line); font-weight: 400; }
 .olPip { fill: none; stroke: var(--tone); stroke-width: 1.4; }
 .olPip.on { fill: var(--tone); }
 .olLane { scroll-margin-top: 12px; }
