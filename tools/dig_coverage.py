@@ -240,12 +240,12 @@ def table(rows: list[dict]) -> list[str]:
     reasons = ['placed several times', 'not retiled', 'no field', 'no collision body']
     lines = ['| category | maps | FMB tiles | diggable model blocks | diggable area (m2) | ' + ' | '.join(reasons) +
              ' | meshes | strips | max vertices | position formats |',
-             '|' + '---|' * (10 + len(reasons))]
+             '|' + '---|' * (9 + len(reasons))]
     for c in cats:
         rs = by[c]
         pos = sum((r['pos'] for r in rs), collections.Counter())
         why = sum((r['why'] for r in rs), collections.Counter())
-        lines.append('| {} | {} | {} | {} | {:.0f} | {} | {} | {} | {} | {} | {} |'.format(
+        lines.append('| {} | {} | {} | {} | {:.0f} | {} | {} | {} | {} | {} |'.format(
             c, len(rs), sum(r['tiles'] for r in rs), sum(r['blocks'] for r in rs), sum(r['area'] for r in rs),
             ' | '.join(str(why[k]) for k in reasons),
             sum(r['meshes'] for r in rs), sum(r['strips'] for r in rs), max((r['maxv'] for r in rs), default=0),
