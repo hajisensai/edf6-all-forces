@@ -19,8 +19,12 @@
   One check per worktree: a second one while the first is queued or running exits 3 at once.
 
 Why (the maintainer, 2026-11-10: 「太慢了 ... 特别吃性能，电脑很卡」):
-- Idle priority (Windows; below the perfrun game's below normal): this process and everything it starts (the compiler, ctest, every test, selftest's
-  workers inherit it), so the desktop, the game and the editor keep the cores whenever they want them.
+- Idle priority (Windows) for this process and everything it starts (the compiler, ctest, every test, selftest's
+  workers): one job object the kernel holds at IDLE_PRIORITY_CLASS, so no child raises itself (pylib/checklock.py
+  gentle). Before 2026-12-01 the class was asked through a truncated handle and never set: every check ran at normal
+  priority, above the perfrun game's below normal (live run 4: the game on 0.02-0.11 of a core). While the game runs
+  (EDF6.exe, a test's or the user's) the job keeps off game_cores() of the cores: the graphics driver's threads in the
+  game run at THREAD_PRIORITY_IDLE, below any busy idle-class process, and the game waits on them.
 - No more tests at once on the machine than it has cores (pylib/checklock.py core slots, one a test, shared test by
   test by every check and selftest.py): every worktree's session ran its own ctest -j 8 + selftest -j 8 at once, 16
   cores asked for 32+ processes and each run took 3-7 times as long. 2026-11-26 (「太慢了，特别是并发」): one whole
@@ -315,7 +319,9 @@ def main(argv: list[str]) -> int:
                 print(f'{part}: ' + ' '.join(sel[part]))
         print('generators: ' + ' '.join(a[0] for a, _ in generators(sel)))
         return 0
-    checklock.children_die_with_me()   # killed alone, it would leave ctest / selftest running in the same build folder
+    # one job for everything it starts: killed alone, it would leave ctest / selftest running in the same build
+    # folder; idle priority the kernel holds; off the game's cores while the game runs (pylib/checklock.py gentle)
+    checklock.gentle(idle='--normal-priority' not in argv)
     try:
         with checklock.worktree_once(ROOT):
             return _main(argv, jobs)
@@ -366,8 +372,6 @@ SELFTEST_COST = os.path.join(BUILD, 'selftest-cost.json')   # tools/selftest.py'
 
 
 def _main(argv: list[str], jobs: int) -> int:
-    if '--normal-priority' not in argv:
-        checklock.below_normal()
     os.makedirs(BUILD, exist_ok=True)
     results: dict[str, tuple[int, float]] = {}
     logs = {k: os.path.join(BUILD, f'check-{k}.log') for k in ('build', 'ctest', 'selftest', 'gen')}
@@ -379,7 +383,9 @@ def _main(argv: list[str], jobs: int) -> int:
     label = f'tools/check.py ({os.path.basename(ROOT)})'
     # the parts' output goes to their logs: a line every few minutes for whoever watches this run (pylib/heartbeat.py)
     with heartbeat.beating('check.py', lambda: heartbeat.parts_progress(results, logs)):
-        print(f'check.py: {ROOT}, {jobs} processes, idle priority; logs build/check-*.log', flush=True)
+        print(f'check.py: {ROOT}, {jobs} processes, {"normal" if "--normal-priority" in argv else "idle"} priority, '
+              f'{checklock.game_cores(os.cpu_count() or 8)} cores left to the game while it runs; logs build/check-*.log',
+              flush=True)
         defines, game = game_defines()
         print(f'check.py: native audits {"read " + game if game else "skip (no game found)"}', flush=True)
         if '--no-build' not in argv:

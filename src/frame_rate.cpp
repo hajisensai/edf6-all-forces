@@ -538,7 +538,12 @@ bool InstallSync() noexcept {
 void InstallFrameRate() noexcept {
     const Config& c=Cfg();
     if(!image)return;
-    if(c.frameRateCap==framerate::kOff)return;   // the game's own rate: nothing installed
+    if(c.frameRateCap==framerate::kOff) {   // the game's own rate: nothing installed
+        // Said, so tools/perf_report.py knows the run's Present waited for the display (its pacing note).
+        Log("FRAMERATE FrameRateCap=0: nothing installed, the game paces itself: sync interval 1 (0 for %d ticks after a catch-up)",
+            kCatchUpTicks);
+        return;
+    }
     if(!GateSitesAsRead())return;                // another frame limiter (EDF6VR) or another MOD: nothing installed
     // The input move first: the gate needs it.
     const bool input=InstallInputMove();

@@ -721,6 +721,40 @@ CONTENDED_OTHERS = 1.0
 HITCH_COMPUTING = 0.5   # the game thread on the CPU this share of a hitch's wall time: it was computing
 
 
+PACING = re.compile(r'FRAMERATE (?:display (\d+) Hz, cap (-?\d+)|FrameRateCap=0: nothing installed[^:]*): sync interval (\d)')
+
+
+def read_pacing(log: str) -> dict | None:
+    """The run's frame pacing as the plugin logged it (src/frame_rate.cpp InstallFrameRate / InstallSync), the last
+    such line: 'sync' (the Present's sync interval, 1: it waits for the display), 'cap' (0: the game's own pacing,
+    FrameRateCap=0), 'hz' (the display's, None at cap 0). None: no line (an older build)."""
+    out = None
+    try:
+        with open(log, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                m = PACING.search(line)
+                if m:
+                    out = {'sync': int(m[3]), 'cap': int(m[2]) if m[2] else 0, 'hz': int(m[1]) if m[1] else None}
+    except OSError:
+        pass
+    return out
+
+
+def pacing_note(p: dict | None) -> str | None:
+    """A Frames note when the Present waited for the display (sync interval 1): the frame rate is then the display's
+    pacing of the harness's window, not the game's work. tests/autopilot/drive.py runs the game in a window off screen
+    and out of the foreground; there a sync interval 1 run can pace far below the display (2026-12-01, live run 4: at
+    FrameRateCap=0 16 fps on an idle machine, three ~265 ms frames of 3 steps each, then the game's 8 catch-up frames
+    at sync interval 0; at cap 170, sync interval 0, 170 fps in the same window). The game has no background throttle
+    of its own (its WndProc handles no WM_ACTIVATEAPP, its loop sleeps 1 ms at most; docs/frame-pacing-re.md)."""
+    if not p or p['sync'] != 1:
+        return None
+    how = "FrameRateCap=0, the game's own pacing" if p['cap'] == 0 else f'cap {p["cap"]} at a {p["hz"]} Hz display'
+    return (f"Pacing: sync interval 1 ({how}): each Present waited for the display. Under the harness's window (off "
+            "screen, not in the foreground) that can be far below the display's rate: these frame numbers are not "
+            'what a player sees. Compare runs at a cap above the refresh rate (sync interval 0).')
+
+
 def read_hitches(log: str) -> list[dict]:
     """The HITCH rows (src/perf_probe.cpp, a frame of 1 s and more): the stamp, QPC begin / end, ms, steps, the game
     thread's CPU ms, the game process's and the machine's busy cores, the machine's cores, and `cause`
@@ -1205,6 +1239,9 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
                        '(59.94 a second is the game\'s full speed; a frame steps at most 3 times)')
     else:
         out.append('no PERF rows in the window (Debug=1 not on, or the window too short)')
+    note = pacing_note(read_pacing(log))
+    if note:
+        out += ['', note]
     objs = read_objects(log, cw)
     if objs:
         out += ['', 'Living objects (the game\'s team counts, mean over the window): ' + objects_text(objs)]

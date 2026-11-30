@@ -171,3 +171,28 @@ A 与 B 是同一份源码；A 不调用 `InstallFramePacing`。PERF 来自插�
 - 推测（未实机证实）：别的会话的编译（普通优先级）/ 测试把核占满时，被压到 below normal 的游戏、尤其是绝对优先级 1 的驱动工作线程拿不到 CPU，渲染线程等驱动、游戏线程等渲染命令环。
 
 为此 Debug=1 时每个 ≥1 s 的帧多记一行 `HITCH`（`src/perf_probe.cpp`）：这一帧里游戏线程自己的 CPU、游戏进程用了几个核、整机忙几个核。`python tools/perf_report.py --hitches <log>` 按它判 computing（游戏线程一直在算）/ starved（整机 ≥90% 忙且别的进程占 >1 核）/ waiting（机器空闲但游戏线程不在 CPU 上：渲染线程、驱动、锁、IO）。下一轮实机在同一局里分别在安静和有编译时刷 45+ 敌人，看两组 HITCH 的判定即可证实或推翻上面的推测。
+
+## 第 4 轮：饿死的两层根因、后台帧率、Heigen02 白屏（2026-12-01，离线复现，拍板台 pr474-cdb95d36）
+
+### 1. 外部负载饿死游戏（已离线证实，已修）
+
+- **check.py / selftest 从来没真的降到 idle。** 旧写法 `ctypes.windll.kernel32.SetPriorityClass(k.GetCurrentProcess(), 0x40)` 没设 restype / argtypes：`GetCurrentProcess()` 的伪句柄 -1 被当 int 截断后传回去，调用返回 0 且没人看。对运行中的 `check.py --full` 逐秒采样：python.exe 与各测试 exe 全是 base 8、NORMAL（0x20）。第 4 轮 check 05:45:31 开跑，05:45:40（build 阶段）游戏只拿到 0.02–0.11 核、15 帧 1.3–7.5 s：普通优先级的 check 对 BELOW_NORMAL 的游戏，正是上一节的推测。
+- **就算真降到 idle 也不够。** 游戏里 NVIDIA 驱动的约 80 个工作线程是 THREAD_PRIORITY_IDLE，在任何优先级类里绝对优先级都是 1，低于 idle 类普通线程的 4；它们只能等平衡集管理器隔秒级的临时提升。离线测：16 核全被 idle 类负载占满时，一个 THREAD_PRIORITY_IDLE 工作线程中位等待 47–62 ms、最长约 0.6 s；负载被限制在 12 核、留 4 核时最长 3–7 ms。普通类负载下，普通类进程里的 THREAD_PRIORITY_IDLE 线程最长等 2.8 s、THREAD_PRIORITY_NORMAL 线程最长 15 ms：游戏自己的优先级类对驱动线程无关紧要，进程优先级也压不到 1 以下，只有让出核这一条路。
+- **修法**（`pylib/checklock.py` `gentle()`）：check.py、selftest、build.cmd（经 `tools/gentle.py`）把自己和所有子孙放进一个作业对象，由内核用 `JOB_OBJECT_LIMIT_PRIORITY_CLASS` 钉在 IDLE（子进程自己提优先级也会被拉回；不需要特权），并在游戏运行期间（每秒查一次 EDF6.exe）用 `JOB_OBJECT_LIMIT_AFFINITY` 让出最高的 `max(2, 核数/4)` 个逻辑核；游戏退出后掩码恢复全核（标志保留、掩码写回全核：清掉标志的话进程会留在受限核上，实测 Windows 11 26200）。嵌套在别的 gentle 作业里时（环境变量 `EDF6_GENTLE`）什么都不做，由外层作业管。限制必须走 ExtendedLimitInformation（类 9），走 Basic（类 2）配 KILL_ON_JOB_CLOSE 会报错 87。
+- **代价**：游戏开着时离线检查 / 编译少 1/4 的核（16 核机上 12 核），会慢一些；游戏不开时没有区别。`check.py --normal-priority` 仍可关掉 idle（让核照旧）。drive.py 继续把游戏设为 BELOW_NORMAL（用户 11-28 要求不卡电脑，且它不是根因）。
+- 待实机：同一局在有 check 运行时刷 45+ 敌人，HITCH 不应再判 starved。
+
+### 2. 后台帧率：原版没有后台降速（已静态证伪）
+
+- WndProc `0x1183E20` 不处理 WM_ACTIVATEAPP，WM_ACTIVATE 只改窗口样式；前台标志 `[[0x21361F0]+0x30]` 只有输入 / UI / EOS 读；主循环 `0x11A2ECA–0x11A3116` 里只有 `Sleep(1)`，全模块没有 `Sleep(250)` 一类；Present（`0x1118B45`）不看 OCCLUDED。
+- 第 4 轮 A（cap 170，sync interval 0）与 B（FrameRateCap=0，原版节奏）都在离屏、非前台窗口里（前台采样 0 次），A 跑满 170 fps，B 只有约 16 fps：三帧约 265 ms（每帧 3 步）后接约 10 个快帧，正是原版追帧后 8 帧 SyncInterval 0（`0x11A306B` / `0x11A308C` → `0x111D890`）再回到 1 的周期。差别在 sync interval 1 的 Present，不在游戏逻辑。
+- 推测（未证实）：drive 的隐藏 / 离屏窗口上 SyncInterval 1 的 Present 会被 DWM 拖慢。反例：11-28 有一次 cap 0 后台跑稳 60 fps，所以不是每次都发生。
+- 处理：FrameRateCap=0 是设计上「不装任何东西」，插件不接管节奏；改为在 cap 0 时也记一行 `FRAMERATE FrameRateCap=0: nothing installed ... sync interval 1`，`tools/perf_report.py` 读到 sync interval 1 就在 Frames 下注明「Present 等显示器，后台窗口下的帧率不是玩家看到的，请用高于刷新率的 cap 对比」。
+- 待实机：cap 0 + PerfProbe=1 看 fence 列；把窗口挪到屏幕内 / 前台再跑；强制 sync 0 对比。
+
+### 3. Heigen02 白屏 / 品红屏（未定论，未改代码）
+
+- SK_HEIGEN02 是地图（移植的 4.1 地图），不是武器。只在任务 301（`edf41:28`，heigen02-301）出现，第 3 轮 heigen02-m119-020 / -079 截图里也有；同图任务 401 正常。
+- 白屏早于玩家开火（约 05:58:19 的 hector0–4 截图已白，玩家首次开火 05:58:57），随敌人死亡恢复，不需要重载。排除 GPU 饿死 / 设备丢失（140–170 fps，PRESENT failed 0）与贴图池（TEXPOOL 正常加载无错）。
+- 最可能的触发：插件的 4.1 Hector 301 等离子炮（`tools/make_edf41_objects.py`，子弹借 E602_BERSERKER_MIDDLE_SPREAD，颜色最高 (2, 0.5, 5)；HECTOR_WEAPONS ('301','C') 半径 (8, 17)、速度 0.8、1800 帧，`hector_bullet()` 重力 0），该任务 9 门。可能的放大因素：被点光源照亮的 gpufx 烟、炮口 StencilLight ×3。这些都是 4.1 原值，未证实前不改。
+- 待实机：固定机位单刷 HECTOR301CC 与 HECTOR301LL 对比；热重载 GpuFx=0 / GpuFxNative=0 / GpuFxLayers=0；等离子半径 3–6、颜色降低的一版；每秒记等离子子弹 / 光源数、sceneLuma 与 `*(EDF+0x20B2958)+0xB00` 处的浮点。

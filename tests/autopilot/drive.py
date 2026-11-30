@@ -528,7 +528,10 @@ def ini_text_with(raw: bytes, settings: tuple[str, ...]) -> bytes:
 # The game below normal priority (the user, 2026-11-28: 「测试 ... 还会把我的电脑弄得很卡」): a bench of thousands of
 # enemies keeps every core busy, the desktop and the editor take them back whenever they want them. On an idle machine
 # the game's throughput is the same; a run's A/B halves alternate in one launch (perfrun's stay legs), so both see the
-# same machine. perfrun.py --normal-priority keeps the game normal.
+# same machine. perfrun.py --normal-priority keeps the game normal. This holds only with this machine's offline work
+# (check.py, selftest, build.cmd) really idle and off the game's cores (pylib/checklock.py gentle): a check that only
+# claimed idle priority ran normal beside it and starved it (2026-12-01, live run 4); and the driver's
+# THREAD_PRIORITY_IDLE workers in the game are at priority 1 whatever this class is, so raising it would not feed them.
 BELOW_NORMAL = True
 
 
