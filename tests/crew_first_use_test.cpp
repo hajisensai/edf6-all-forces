@@ -86,6 +86,8 @@ bool IsSazabi(const void*) noexcept{return false;}
 bool IsDreadnought(const void*) noexcept{return false;}
 void SazabiFrame(unsigned char*) noexcept{}
 void DreadnoughtFrame(unsigned char*) noexcept{}
+void MechJumpFrame(unsigned char*) noexcept{}
+void VehicleShieldFrame(unsigned char*) noexcept{}
 void DreadnoughtInput(unsigned char*) noexcept{}
 void EmplacementInput(unsigned char*) noexcept{}
 bool DreadnoughtHangarBoard(unsigned char*,unsigned char*) noexcept{return false;}

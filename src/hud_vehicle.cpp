@@ -1641,6 +1641,8 @@ void StockBlock(void* drawer,void* ctx,Text* text,float width,float height,float
                 Line* lines,int* at,float bottom=-1.0f,bool compact=false) noexcept {
     if(!LineSink{lines,at}.Room(3,__func__))return;   // the head's three lines first
     int room=LineSink{lines,at}.Free()-3;
+    const bool shieldOn=r.shieldMax>0.0f && room>0;   // a shielded vehicle's shield (vehicle_shield.cpp): under the hull's bar
+    room-=shieldOn ? 1 : 0;
     const bool armorOn=x.armor && room>0;   // the hidden stock armor gauge's numbers: next after the head (ArmorRows)
     room-=armorOn ? 1 : 0;
     const int want=compact ? 0 : r.arms<kStockArms ? r.arms : kStockArms;
@@ -1655,6 +1657,7 @@ void StockBlock(void* drawer,void* ctx,Text* text,float width,float height,float
     Line& warn=lines[(*at)++];
     Line& title=lines[(*at)++];
     Line& info=lines[(*at)++];
+    Line* const shield=shieldOn ? &lines[(*at)++] : nullptr;
     Line* const armor=armorOn ? &lines[(*at)++] : nullptr;
     Line* const arm=&lines[*at];
     *at+=arms;
@@ -1711,8 +1714,15 @@ void StockBlock(void* drawer,void* ctx,Text* text,float width,float height,float
     }
     for(int i=0;i<prots;++i){pl[i].line->w=pl[i].line->h=0.0f;if(text)MeasureAll(*text,pl[i].line,1);}
     if(armor)DurabilityLine(*armor,Tx::armorRow,x.armor->armor,text);
+    const float shieldShare=shield ? Unit(r.shield/r.shieldMax) : 0.0f;
+    if(shield) {   // cyan while it holds, red once broken (the hull takes the hits)
+        Format(*shield,Tr(Tx::shieldRow),static_cast<int>(std::lround(r.shield)),static_cast<int>(std::lround(r.shieldMax)));
+        shield->scale=kLineScale;shield->rgba=r.shield>0.0f ? kCyan : kRed;shield->w=shield->h=0.0f;
+        if(text)MeasureAll(*text,shield,1);
+    }
     const float lineH=18.0f*s,gap=3.0f*s,barW=kDurabilityBarW*s,barH=kDurabilityBarH*s;
     float h=(title.h>0.0f ? title.h : lineH)+gap+(info.h>0.0f ? info.h : lineH)+gap+barH+gap*2.0f;
+    if(shield)h+=(shield->h>0.0f ? shield->h : lineH)+gap+barH+gap*2.0f;
     if(armor)h+=(armor->h>0.0f ? armor->h : lineH)+gap+barH+gap*2.0f;
     for(int i=0;i<arms;++i)h+=(arm[i].h>0.0f ? arm[i].h : lineH)+gap;
     if(drill)h+=(drill->h>0.0f ? drill->h : lineH)+gap;
@@ -1739,6 +1749,11 @@ void StockBlock(void* drawer,void* ctx,Text* text,float width,float height,float
     info.x=x0;info.y=y;y+=(info.h>0.0f ? info.h : lineH)+gap;
     Bar(drawer,ctx,x0,y,barW,barH,hp,TrailOf(&kStockHpKey,hp,GetTickCount64()),HpColour(hp),s);
     y+=barH+gap*2.0f;
+    if(shield) {
+        shield->x=x0;shield->y=y;y+=(shield->h>0.0f ? shield->h : lineH)+gap;
+        Bar(drawer,ctx,x0,y,barW,barH,shieldShare,shieldShare,kCyan,s);
+        y+=barH+gap*2.0f;
+    }
     if(armor) {
         armor->x=x0;armor->y=y;y+=(armor->h>0.0f ? armor->h : lineH)+gap;
         Bar(drawer,ctx,x0,y,barW,barH,x.armor->armor.share,x.armor->armor.share,DurabilityFill(x.armor->armor,true),s);

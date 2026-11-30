@@ -15,6 +15,8 @@
 //    Weapon state is each machine's own: written on every copy.
 // Online the host decides which auras stand and sends them (AFAU, state stream auraVehicles, every second and at a
 // change); every machine applies them. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+// Units with an aura of their own (aura::kUnitAuras: the X-Morph anti-air tank's repair, 30 m) are told by their own
+// marker bone and stand by the same rules; only their radius is theirs (aura::MarkerRadius), not AuraRadius.
 #include "aura.h"
 #include "soldier_factory.h"
 #include "edf_layout.h"
@@ -71,6 +73,7 @@ static_assert(kAuraRing<=64,"a ring's rays every kRingMs");
 struct Truck {
     ObjRef ref;
     int kind=-2;             // -2: its model not looked at yet; -1: no aura truck
+    int marker=-1;           // which marker (aura::MarkerBone): a truck's (0..kKinds-1) or a unit's own
     float pos[3]{};
     float at[3]{};           // where it was at `atMs` (its speed)
     ULONGLONG atMs=0,seen=0;
@@ -104,12 +107,13 @@ bool Soldier(const void* o) noexcept {
     return soldier::IsZwVtable(vt);   // classes 4 / 5 (their own vtables, src/soldier_factory.h)
 }
 
-// The aura kind of `v`'s model (its marker bone), -1 for none; -2 while its bones are not there yet.
-int KindOf(const unsigned char* v) noexcept {
+// The marker of `v`'s model (aura::MarkerBone: a truck's or a unit's own), -1 for none; -2 while its bones are not
+// there yet.
+int MarkerOf(const unsigned char* v) noexcept {
     if(!Readable(v,kModelInst506+kInstBoneCount+4))return -2;
     const unsigned char* const inst=v+kModelInst506;
     if(!At<const void*>(inst,kInstBones506) || At<std::int32_t>(inst,kInstBoneCount)<=0)return -2;
-    for(int k=0;k<aura::kKinds;++k)if(BoneRecord506(inst,aura::kMarkers[k]))return k;
+    for(int k=0;k<aura::kMarkerCount;++k)if(BoneRecord506(inst,aura::MarkerBone(k)))return k;
     return -1;
 }
 
@@ -145,7 +149,7 @@ aura::Msg Standing(ULONGLONG ms) noexcept {
         aura::Source s{};
         s.kind=static_cast<aura::Kind>(t.kind);
         std::memcpy(s.pos,t.pos,12);
-        s.radius=c.auraRadius;s.strength=Strength(s.kind,c);s.team=player.team;
+        s.radius=aura::MarkerRadius(t.marker,c.auraRadius);s.strength=Strength(s.kind,c);s.team=player.team;
         if(s.radius>0.0f && s.strength>0.0f && aura::SourceOk(s))m.sources[m.count++]=s;
     }
     return m;
@@ -361,7 +365,11 @@ void AuraVehicleFrame(unsigned char* v) noexcept {
     Truck* const t=TruckOf(v,ms);
     if(!t)return;
     t->seen=ms;
-    if(t->kind==-2)t->kind=KindOf(v);
+    if(t->kind==-2) {
+        const int m=MarkerOf(v);
+        t->marker=m;
+        t->kind=m<0 ? m : static_cast<int>(aura::MarkerKind(m));
+    }
     if(t->kind<0)return;
     std::memcpy(t->pos,Pos(v),12);
     if(!t->atMs || ms<t->atMs){std::memcpy(t->at,t->pos,12);t->atMs=ms;}
@@ -386,17 +394,18 @@ void LogStates(ULONGLONG ms) noexcept {
         const bool dead=v[kDead]!=0;
         const bool active=aura::Active(dead,t.driven,t.speed,c.auraParkSpeed);
         aura::Source s{};
-        std::memcpy(s.pos,t.pos,12);s.radius=c.auraRadius;
+        const float radius=aura::MarkerRadius(t.marker,c.auraRadius);
+        std::memcpy(s.pos,t.pos,12);s.radius=radius;
         const bool inside=have && aura::Inside(s,Pos(human));
         if(!aura::StateLogDue(t.mark,active,inside,ms,stateLines))continue;
         ++stateLines;
         t.mark=aura::StateMark{true,active,inside,ms};
         const float d=have ? std::sqrt(aura::Dist2(t.pos,Pos(human))) : -1.0f;
-        Log("AURA truck %p %s: active=%d (dead=%d driven=%d speed=%.2f m/s, park %.2f) at (%.1f,%.1f,%.1f), player %.1f m "
-            "(radius %.0f, inside=%d)",t.ref.obj,kNames[t.kind],active ? 1 : 0,dead ? 1 : 0,t.driven ? 1 : 0,
+        Log("AURA %s %p %s: active=%d (dead=%d driven=%d speed=%.2f m/s, park %.2f) at (%.1f,%.1f,%.1f), player %.1f m "
+            "(radius %.0f, inside=%d)",t.marker>=aura::kKinds ? "unit" : "truck",t.ref.obj,kNames[t.kind],active ? 1 : 0,dead ? 1 : 0,t.driven ? 1 : 0,
             static_cast<double>(t.speed),static_cast<double>(c.auraParkSpeed),static_cast<double>(t.pos[0]),
             static_cast<double>(t.pos[1]),static_cast<double>(t.pos[2]),static_cast<double>(d),
-            static_cast<double>(c.auraRadius),inside ? 1 : 0);
+            static_cast<double>(radius),inside ? 1 : 0);
     }
 }
 

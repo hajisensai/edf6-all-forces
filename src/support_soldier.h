@@ -58,6 +58,10 @@ bool CreateSupportSoldierUnregistered(const float* worldMatrix,std::uint32_t res
                                       bool local,ObjRef* out,const wchar_t* look=nullptr,std::uint64_t weapon=0,
                                       std::uint64_t offhand=0) noexcept;
 bool DeriveSupportSoldierNetId(const void* registeredAnchor,unsigned ordinal,unsigned char* out32) noexcept;
+// The same derivation on any peer (not the host's alone): a child a registered object makes alike on every machine and
+// binds by the identity derived from its own (the stock Transporter508's container, 0x5E5105..0x5E518D: 0x776790 of the
+// carrier's network entry and a counter). The same anchor and ordinal give the same identity on every machine.
+bool DeriveChildNetId(const void* registeredAnchor,unsigned ordinal,unsigned char* out32) noexcept;
 // Register a freshly created canonical support object (soldier/aircraft/ground vehicle) on this peer.
 // Never call twice; the reliable spawn transaction owns validation and rollback on failure.
 bool RegisterSupportObject(const void* object,const unsigned char* nativeNetId32) noexcept;

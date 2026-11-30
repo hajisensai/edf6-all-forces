@@ -42,6 +42,7 @@
 #include "npc_mark.h"
 #include "ifc_model.h"
 #include "tactical.h"
+#include "mech_jump.h"
 #include <cmath>
 #include <cstring>
 #include <cwchar>
@@ -541,6 +542,7 @@ void NpcPostInput(unsigned char* v) noexcept {
     }
     c1*=pace;
     Write(v,f,*p,c0,c1);
+    if(f==Family::mech)MechJumpNpcDrive(v,goal,c1);   // a ledge, a drop or an obstacle on its way: jumped (mech_jump.cpp)
     if(Cfg().debug && ms-p->loggedAt>kLogMs) {
         p->loggedAt=ms;
         Log("NPCPOST v=%p dist=%.1f bearing=%.2f reverse=%d ch=(%.2f,%.2f) family=%d",v,s.dist,s.bearing,s.reverse,c0,c1,static_cast<int>(f));

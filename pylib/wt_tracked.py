@@ -58,6 +58,7 @@ import graft_pure as g
 import obj_model as om
 import tracked_combat_model as t
 import xm_units
+import xm_units
 from mdb import Material, Mdb, Mesh, bind_world, cmpl_compress, cmpl_decompress, mdb_read, mdb_write, rab_read, rab_write
 
 FOLDERS = {'vulcan': 'wt_m163', 'bmpt': 'wt_bmpt', 'tunguska': 'wt_tunguska', 'pzh2000': 'wt_pzh2000',
@@ -206,6 +207,13 @@ def check_skeleton(md: Mdb, host: Mdb, spec: Spec) -> None:
     """Names, links, flags and rotations are the native ones (plus the visual leaves); every bone sits where
     model.json puts it, the others where the stock model has them."""
     extra = {b.name for b in visual_bones(spec)}
+    # A repairing unit's marker (xm_units.REPAIR_MARKER, make_tracked_combat.repair_marked): a transform-only leaf
+    # appended last under the root, so no native bone moves; the plugin only asks that it exists (src/aura.cpp).
+    marker = md.bone_index(xm_units.REPAIR_MARKER)
+    if marker >= 0:
+        _req(marker == len(md.bones) - 1 and md.bones[md.bones[marker].parent].parent < 0,
+             f'{xm_units.REPAIR_MARKER}: not the last bone under the root')
+        extra = extra | {xm_units.REPAIR_MARKER}
     native = [b for b in md.bones if md.name_of(b.name) not in extra]
     _req([md.name_of(b.name) for b in native] == [host.name_of(b.name) for b in host.bones],
          'bone names or order differ from the V603')

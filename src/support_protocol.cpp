@@ -170,6 +170,12 @@ bool ValidPreparedDronePlan(const Plan& plan) noexcept {
         CanonicalRequester(plan.requester) && !plan.units[0].role && plan.units[0].variant &&
         DynamicDroneResource(plan.units[0].resourceId) && ZeroId(plan.units[0].netId);
 }
+bool ValidPreparedTroopPlan(const Plan& plan) noexcept {
+    if(!ValidPlan(plan,false) || plan.catalogId>=kMissionCrewCatalog || plan.catalogId==kPreparedDroneCatalog || !plan.count)return false;
+    for(std::uint32_t i=0;i<plan.count;++i)
+        if(plan.units[i].role || !IsSupportSoldierResource(plan.units[i].resourceId) || !ZeroId(plan.units[i].netId))return false;
+    return true;
+}
 bool Encode(const Message& m,void* bytes,std::size_t size) noexcept {
     if(!bytes || size!=kWireSize || !ValidMessage(m))return false;
     auto p=static_cast<unsigned char*>(bytes);
@@ -476,8 +482,10 @@ void Session::HostRequest(std::uint32_t peer,const Message& m,std::uint64_t now)
 std::uint64_t Session::SubmitPrepared(const Plan& plan,std::uint64_t now,PreparedKind kind) noexcept {
     if(!host_ || !Ready() || !ValidPlan(plan,false) ||
        nextTransaction_==UINT32_MAX || nextToken_==UINT64_MAX)return 0;
-    if(kind!=PreparedKind::missionCrew && kind!=PreparedKind::dynamicDrone)return 0;
-    if(kind==PreparedKind::dynamicDrone) {
+    if(kind!=PreparedKind::missionCrew && kind!=PreparedKind::dynamicDrone && kind!=PreparedKind::troops)return 0;
+    if(kind==PreparedKind::troops) {
+        if(!ValidPreparedTroopPlan(plan) || !backend_.hooks.validate || !backend_.hooks.validate(plan))return 0;
+    } else if(kind==PreparedKind::dynamicDrone) {
         if(!ValidPreparedDronePlan(plan) || !PeersHaveDetails(kDetailPvpSupport|kDetailDynamicDrones|kDetailTransactionGenerations) ||
            !backend_.hooks.validate(plan))return 0;
         for(const auto& prior:transactions_) {
@@ -498,7 +506,7 @@ std::uint64_t Session::SubmitPrepared(const Plan& plan,std::uint64_t now,Prepare
         for(const auto& t:transactions_)if(InFlight(t) && !t.rescue && !t.dynamicDrone)return 0;
     }
     auto* allocated=AllocateTransaction();if(!allocated)return 0;
-    auto& t=*allocated;t.phase=Phase::planning;t.external=true;t.plan=plan;t.since=now;
+    auto& t=*allocated;t.phase=kind==PreparedKind::troops && MapBusy() ? Phase::queued : Phase::planning;t.external=true;t.plan=plan;t.since=now;
     t.dynamicDrone=kind==PreparedKind::dynamicDrone;
     return t.token;
 }

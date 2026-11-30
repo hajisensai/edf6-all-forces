@@ -149,8 +149,20 @@ namespace crew {
 //      room pack hook state (host_settings_logic.h kStateRoomDig, in f=), and the host digs only while every other
 //      member's word has it and its g= is the host's. A build of 38 never sets the bit (its host would dig alone while a
 //      guest without the hooks digs nothing, its guests would hold every host of 39 closed).
+// 40 (2026-11-30): vehicle shields (vehicle_shield.cpp; pylib/vehicle_shields.py): the X-Morph advanced tank's and
+//      the Tortuga's hits spend a shield before the hull, counted on the vehicle's damage owner and sent to the other
+//      copies (object_net kind VSHD). A build of 39 lets every hit through to the hull on its own machine and shows no
+//      shield for the owner it hears nothing from.
+// 40 (2026-11-30): the container airdrop online (airdrop_protocol.h): every machine makes the container under its copy of
+//      the registered transport helicopter and registers it by the identity derived from the helicopter's (the vehicle
+//      it makes then registered alike on every machine), and the host tells its guests where it lets go (channel AFAD).
+//      A build of 39 refuses the airdrop entry in a session and has no AFAD: a guest of it would answer the host's
+//      transaction with no container, and never let one go.
+// 40 (2026-11-30): the walking mechs' jump (mech_jump.cpp): the stock A|B|L3 press patched out and the press sent as
+//      object kind 'MCJP' (tag 15) from the machine that presses to every copy. A build of 39 still jumps on B / L3 and
+//      never replays its copies' jumps, so a host's NPC walker jumps on the host alone.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=39;  // + the host's terrain gate (word f= kStateRoomDig)
+constexpr std::int64_t kAllForcesRoomProtocol=40;  // + vehicle shields; container airdrop online; the walking mechs' jump (MCJP)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

@@ -4,6 +4,7 @@
 #include "jet_internal.h"
 #include "online_authority.h"
 #include "ownround.h"
+#include "collision_group_logic.h"
 #include <atomic>
 #include "config.h"
 #include "plugin_log.h"
@@ -229,6 +230,48 @@ void Publish(bool force) noexcept {
     flown.store(f.count,std::memory_order_relaxed);
 }
 
+namespace {
+// The Arsenal Bird's family in one Havok collision group (collision_group_logic.h FamilyInfo; docs/havok-group-filter-re.md):
+// the mother and its M101s never touch each other, by the filter, not by their spacing alone (the decision board,
+// 2026-11-30). The group is the game's own: a new one from the filter's counter (kNewGroup, as the ragdoll's 0x6E69A0 takes
+// its), one for the whole family, again when the filter is another (a new mission's world). Only the flight body (kBody)
+// and only while it is in no group (a vehicle's is in none); its layer stays, so everything else still meets it by the layer
+// table. Every machine its own copies (crew::JetPropellers, from HeliFrame on the game thread): no message.
+constexpr unsigned kNewGroup=0x1061C0,kFilterInfo=0x11B1240,kSetFilterInfo=0x11B1840,kGroupFilterWrapper=0x20B2970;
+const unsigned char kNewGroupSig[]={0x48,0x8B,0x41,0x08,0xFF,0x40,0x20,0x0F,0xB7,0x40,0x20,0xC3};
+const unsigned char kFilterInfoSig[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x8B,0x91,0xF0,0x00,0x00,0x00,0x48,
+                                      0x8B,0x48,0x58,0x48,0x8B,0x41,0x20,0x48,0x83,0xC1,0x20,0xFF,0x90,0x80,0x00,0x00,0x00,0x8B,
+                                      0x80,0x8C,0x00,0x00,0x00};
+const unsigned char kSetFilterInfoSig[]={0x48,0x83,0xEC,0x38,0x48,0x8B,0x81,0x00,0x01,0x00,0x00,0x45,0x33,0xC9,0x4C,0x8B,0x58,0x58,
+                                         0x41,0x0F,0xB6,0xC0,0x44,0x8B,0xC2,0x8B,0x91,0xF0,0x00,0x00,0x00};
+using NewGroupFn=std::uint16_t(__fastcall*)(void*);
+using FilterInfoFn=std::uint32_t(__fastcall*)(const void*);
+using SetFilterInfoFn=void(__fastcall*)(void*,std::uint32_t,bool);
+bool familyOk=false;
+const void* familyFilter=nullptr;   // the group filter familyGroup was taken from
+std::uint32_t familyGroup=0;
+}  // namespace
+
+void ArsenalFamily(unsigned char* v) noexcept {
+    if(!familyOk || !v || v[kDead])return;
+    __try {
+        void* const body=At<void*>(v,kBody);
+        void* const wrapper=*reinterpret_cast<void**>(image+kGroupFilterWrapper);
+        if(!body || !wrapper || !Readable(wrapper,16))return;
+        const void* const filter=At<const void*>(wrapper,8);
+        if(!filter)return;
+        if(filter!=familyFilter || !familyGroup) {
+            familyGroup=reinterpret_cast<NewGroupFn>(image+kNewGroup)(wrapper);
+            familyFilter=filter;
+            Log("JET arsenal family: collision group %u (filter %p)",familyGroup,filter);
+        }
+        const std::uint32_t now=reinterpret_cast<FilterInfoFn>(image+kFilterInfo)(body);
+        const std::uint32_t want=collisiongroup::FamilyInfo(now,familyGroup);
+        if(!want)return;   // already the family's, or in another system's group (never overwritten)
+        reinterpret_cast<SetFilterInfoFn>(image+kSetFilterInfo)(body,want,true);
+    } __except(FaultLog("JET arsenal family",GetExceptionInformation())) {}
+}
+
 bool PassThrough() noexcept { return passOk; }
 
 bool HooksOk() noexcept { return hooksOk; }
@@ -295,6 +338,9 @@ bool InstallJets() noexcept {
         if(!Body506Ok()){Log("JET: no 506 physics hook (body506): jets off");return false;}
         if(!Matches(kDelete,scene::kDeleteObjectEntry,sizeof(scene::kDeleteObjectEntry))){Log("JET profile mismatch: jets off");return false;}
         hooksOk=true;
+        familyOk=Matches(kNewGroup,kNewGroupSig,sizeof(kNewGroupSig)) && Matches(kFilterInfo,kFilterInfoSig,sizeof(kFilterInfoSig)) &&
+                 Matches(kSetFilterInfo,kSetFilterInfoSig,sizeof(kSetFilterInfoSig));
+        if(!familyOk)Log("JET arsenal family: filter functions mismatch, the family is kept apart by spacing only");
         InstallJetProps();
         InstallBoosters();
         InstallShields();

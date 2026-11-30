@@ -320,13 +320,51 @@ int wmain() {
     Reset();
     Check(!lens.object && lensControl.weaks==0 && lensControl.deleted==1,"the reset lets the lens camera's control block go");
 
+    // The camcorder's picture-in-picture (WantPip -> ArmPip): viewport 3 renders the camcorder's view into its share of the
+    // main view, at the native rectangle (not the lens's local one), and its tail IS recorded (a split screen's second viewport).
+    {
+        const float world[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 7,8,9,1};
+        const float share[4]={0.5f,0.25f,0.25f,0.25f};
+        const int before=factories;
+        WantPip(world,0.9f,share);
+        Record();
+        Check(factories==before+1 && !PipShown() && Trace()==passThrough,"the picture-in-picture wanted: the camera made, not armed before it joins");
+        Join();
+        Record();
+        Check(Trace()=="P0 T0a T0c P3 T3a T3c S ","armed: viewport 3's world rendered and its tail recorded after viewport 0's");
+        Check(PipShown(),"the picture-in-picture is shown once armed");
+        {
+            const Event* pipProject=Find(Kind::project,1);
+            Check(pipProject && pipProject->c==lensCam && std::fabs(pipProject->fov-0.9f)<1e-6f,"viewport 3 renders the camera at the picture-in-picture's field");
+            Check(std::memcmp(lensCam+0x220,world,64)==0,"...from the camcorder's own world matrix");
+            int rect[4];
+            camcorder::PixelRect(camcorder::Share{share[0],share[1],share[2],share[3]},1280,720,rect);
+            Check(At<int>(SlotAt(3),0x34)==rect[0] && At<int>(SlotAt(3),0x38)==rect[1] && At<int>(SlotAt(3),0x3C)==rect[2] &&
+                  At<int>(SlotAt(3),0x40)==rect[3],"...into its native rectangle on the screen (not the lens's local one)");
+        }
+        Check(!CurrentOf(SlotAt(3)),"taken off viewport 3 at the submit");
+        // The lens first: a wanted scope while the picture-in-picture is wanted.
+        Want(cam0,kScopeFov);
+        Record();
+        Check(Trace().find("T3")==std::string::npos,"a scope wanted: the lens, not the picture-in-picture (viewport 3's tail never recorded)");
+        stepfresh::See(stepfresh::Now()+stepfresh::kEveryStep+1);
+        Record();
+        Check(Trace()==passThrough && !PipShown(),"stale wants: neither");
+        WantPip(nullptr,0.0f,nullptr);
+        Record();
+        Check(!PipShown(),"no picture-in-picture wanted");
+        Teardown();
+        Reset();
+    }
+
     // Refusals: a split screen, viewport 3 in use, a camera that never joins. Logged once, until the reset.
     {
+        const int base=factories;
         Want(cam0,kScopeFov);
         SetSlotCamera(1,otherCam,&otherControl);
         const int before=logs;
         Record();Record();
-        Check(Refused() && logs==before+1 && Trace()=="P0 T0a T0c P1 T1a T1c S " && factories==2,"a split screen: refused once, no camera made, both players' views as they were");
+        Check(Refused() && logs==before+1 && Trace()=="P0 T0a T0c P1 T1a T1c S " && factories==base,"a split screen: refused once, no camera made, both players' views as they were");
         SetSlotCamera(1,nullptr,nullptr);
         Record();
         Check(Refused() && Trace()==passThrough,"...until the mission's reset");
@@ -336,13 +374,13 @@ int wmain() {
 
         Put<std::uint64_t>(SlotAt(3),0x20,1);
         Record();
-        Check(Refused() && factories==2,"viewport 3 in use: refused");
+        Check(Refused() && factories==base,"viewport 3 in use: refused");
         Put<std::uint64_t>(SlotAt(3),0x20,0);
         Reset();
 
         Want(cam0,kScopeFov);
         Record();
-        Check(factories==3 && !Refused(),"made again after the reset");
+        Check(factories==base+1 && !Refused(),"made again after the reset");
         createdAt=GetTickCount64()-2*kJoinMs;
         Record();
         Check(Refused(),"a camera that never joins viewport 3: refused");

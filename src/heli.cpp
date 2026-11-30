@@ -82,6 +82,8 @@
 #include "profile_sigs.h"
 #include "firstperson.h"
 #include "gpufx/gpufx.h"
+#include "aircraft_obstacle_logic.h"
+#include "patches.h"
 #include "scope_spread.h"
 #include "edf/enemy_points.h"
 #include "edf/world_tables.h"
@@ -3311,6 +3313,7 @@ void HeliFrame(unsigned char* vehicle) noexcept {
     if(!profileOk || vehicle[kDead])return;
     const bool stockHeli=!IsJet(vehicle) && !IsSub(vehicle) && !IsPlayerJet(vehicle) && !IsSazabi(vehicle) && !IsDreadnought(vehicle) && TypeOf(vehicle);
     if(stockHeli)NoteParked(vehicle);
+    NoteAirTraffic(vehicle,stockHeli && SeatCount(vehicle)>0 && NpcDriver(vehicle));   // the NPC jets keep off it (jet.cpp)
     // NPC gunners have their own firing authority. A remote player pilot must not suppress host/local NPC door
     // gunners; the native weapon messages replicate their shots. NPC pilots already call DoorGun through Fly.
     if(stockHeli && SeatCount(vehicle)>0 && !NpcDriver(vehicle))CrewDoorGuns(vehicle);
@@ -4056,11 +4059,15 @@ float ObjectRay(const float* a,const float* b,float* hit,std::uint32_t* body) no
 }
 
 float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,const void* intentionalTarget,float* hit) noexcept {
-    constexpr unsigned kBodyObject=0x108260,kTeleportShip=0x17C9DC0;
+    // kGetBody(world = *(image+kHavokGlobal)+0x10, id): the met body's wrapper (as gravity.cpp BodyOf), for its box.
+    constexpr unsigned kBodyObject=0x108260,kTeleportShip=0x17C9DC0,kGetBody=0x11AD2E0;
     static const unsigned char kOwnerHead[]={0x48,0x83,0xEC,0x28,0x48,0x8B,0x05};
     static const unsigned char kOwnerCall[]={0x8B,0xD1,0x48,0x8D,0x48,0x10,0xE8};
+    static const unsigned char kGetBodyHead[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0xF9,0x8B,0xDA,0x48,
+                                               0x8B,0x49,0x58,0x48,0x83,0xC1,0x20,0x48,0x8B,0x01,0xFF,0x50,0x68,0x85,0xC0,0x74};
     static const bool ownerOk=Matches(kBodyObject,kOwnerHead,sizeof(kOwnerHead)) &&
-                              Matches(kBodyObject+11,kOwnerCall,sizeof(kOwnerCall));
+                              Matches(kBodyObject+11,kOwnerCall,sizeof(kOwnerCall)) &&
+                              Matches(kGetBody,kGetBodyHead,sizeof(kGetBodyHead));
     if(!ownerOk)return -1.0f;
     const float d[3]={b[0]-a[0],b[1]-a[1],b[2]-a[2]};
     const float length=vec::Len(d);
@@ -4077,18 +4084,20 @@ float AircraftObstacleRay(const float* a,const float* b,const void* aircraft,con
         const void* owner=nullptr;
         __try { owner=reinterpret_cast<BodyOwner>(image+kBodyObject)(body); }
         __except(EXCEPTION_EXECUTE_HANDLER) {}
-        // A vehicle, a teleport ship, or any other object whose body reaches kBigBody from its root where the ray met it (a
-        // giant: an Erginus, a frog, a mothership's hull; the user, 2026-11-30: 「飞机不会自动避让实体，他会直接撞上去」).
+        // A vehicle, a teleport ship, or any other object whose met body is a giant by its own world box (aircraft_obstacle_logic.h
+        // BigBox: an Erginus's leg, a frog, a mothership's hull; the user, 2026-11-30: 「飞机不会自动避让实体，他会直接撞上去」).
         // The jet's ray runs at its own height, so a small enemy under it is never met; only what it would fly into is.
-        constexpr float kBigBody=12.0f;
-        const auto big=[&](const void* o) noexcept {
-            if(!Readable(o,kPosition+12))return false;
-            const float* root=reinterpret_cast<const float*>(static_cast<const unsigned char*>(o)+kPosition);
-            const float r[3]={at[0]-root[0],at[1]-root[1],at[2]-root[2]};
-            return std::isfinite(r[0]+r[1]+r[2]) && vec::Len(r)>=kBigBody;
+        const auto big=[&]() noexcept {
+            const auto g=At<unsigned char*>(image,kHavokGlobal);
+            if(!Readable(g,0x70) || !At<const void*>(g,0x68))return false;
+            const void* wrapper=nullptr;
+            __try { wrapper=reinterpret_cast<void*(__fastcall*)(void*,std::uint32_t)>(image+kGetBody)(g+0x10,body); }
+            __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+            float box[6];
+            return wrapper && BodyWorldBox(wrapper,box) && obstacle::BigBox(box);
         };
         if(owner && owner!=aircraft && owner!=intentionalTarget && Readable(owner,8) &&
-           (At<const void*>(owner,0)==image+kTeleportShip || KnownVehicle(owner) || big(owner))) {
+           (At<const void*>(owner,0)==image+kTeleportShip || KnownVehicle(owner) || big())) {
             std::memcpy(hit,at,12);
             return along;
         }

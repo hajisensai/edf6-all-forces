@@ -6,19 +6,27 @@
 > 2026-11-30 改动（玩家反馈「天罚的激光取消吧。然后那个爆炸第一阶段往外扩散的太慢了，感觉不够劲」）：激光全部删除——蓄力的瞄准光束、
 > 汇聚的金色光脉冲（`EDF6VC_ULT_GATHER.SGO`）、主炮光束及其核心（`EDF6VC_ULT_SIGHT/BEAM/CORE.SGO`）、gpufx 光柱与光晕，连同它们的
 > 伤害份额（各 0.03）一起去掉，不留开关；安装器按 ledger 释放这四个旧文件。保留落雷（原卫星激光 SGO 改的闪电）、符文柱自身的轴光、
-> 冲击闪光。冲击后 11 圈爆环从冲击那一帧起按前快后慢的曲线（`BurstOut`：起速 1.6 倍均速、末速 0.4 倍）在 1.5 s 内扩到边缘
-> （原先冲击 2 s 后才开始、匀速约 46 m/s），冲击波同样前快后慢；开炮阶段缩短为 4 s。房间协议升到 38。下文旧描述以代码为准。
+> 冲击闪光。冲击后 12 圈爆环（首圈即冲击帧中心那一炸）按前快后慢的曲线（`BurstOut`：起速 1.6 倍均速、末速 0.4 倍）在 1.5 s 内
+> 扩到边缘（原先冲击 2 s 后才开始、匀速约 46 m/s），冲击波同样前快后慢；开炮阶段缩短为 4 s。房间协议升到 38。
+> 正文的时间轴、模块、第二轮已按这版代码（`src/ultimate_plan.h`、`src/ultimate.cpp`）逐节改写；第三轮以后是当时的记录，
+> 其中提到主光柱 / 瞄准光 / 汇聚光的地方是历史，现已不存在。
 
 置信度：H = 反汇编 / 源码直接读到；M = 推断；L = 猜测，待实机。
 
-## 演出时间轴（约 36 s；10-20 首测后放慢：「来的太快了，应该慢一点，不然没那种宏状感」，初版 25 s；10-31 余波缩为 6 s）
+## 演出时间轴（32 s；`src/ultimate_plan.h` kChargeEnd / kStormEnd / kCannonEnd / kAfterEnd，H）
+
+历史：初版 25 s；10-20 首测后放慢（「来的太快了，应该慢一点，不然没那种宏状感」）到约 36 s；10-31 余波缩为 6 s；11-30 删激光、
+开炮阶段由 8 s 缩为 4 s，共 32 s。
 
 | 阶段 | 时长 | 内容 |
 |---|---|---|
-| 蓄力 charge | 0–12 s（6 个法阵约 7 s 内逐个展开，天色 8 s 压暗） | 环境渐变：雾色转红紫、雾距压近、环境光 / 主光压暗、天空变色、色调压低；地面法阵 3 层逐层展开、正反旋转，天空同心法阵升起；8 道细光从高空圆周会聚到目标点并逐帧变粗；地面 StencilLight 红光脉动；粒子光点上升 |
-| 雷暴 storm | 12–22 s | 半径内每帧随机落雷（落点爆炸 40 m，铺满整个法阵；首测嫌「攻击范围那么小」）（LightningBullet01 竖直劈；不行退 PlasmaBullet01 + 闪光），配 Explosion、Quake；法阵加速旋转、亮度脉动 |
-| 主炮 cannon | 22–30 s | VSRADON 派生粗光柱（粗 ≥ 48、颜色按主题）2 s 内贯下变粗；光柱满粗后由中心向外每 k 帧一圈 M 个大爆炸，半径逐圈增大，形成环形冲击波；强 Quake |
-| 余波 after | 30–36 s | 头 2 s 少量 Blazing 残火与烟（10-31 起有预算：`LooksAt`，docs/feedback-2026-10-31-ultimate-fx.md）；法阵淡出、删除；31 s 起天色 3 s 还原（最后一圈爆炸后约 5 s 复原；10-31 前 32 s 起 8 s） |
+| 蓄力 charge | 0–12 s（6 个法阵约 7 s 内逐个展开，天色 8 s 压暗） | 环境渐变：雾色转红紫、雾距压近、环境光 / 主光压暗、天空变色、色调压低；地面法阵 3 层逐层展开、正反旋转，天空同心法阵升起；符文柱轴光渐亮；地面 StencilLight 红光脉动；粒子光点上升（不再有会聚的瞄准光束） |
+| 雷暴 storm | 12–22 s | 半径 220 m 内每帧随机落雷（落雷从最低一层天空法阵盘面落下，落点火花爆炸 40 m 铺满整个法阵），配 Explosion、Quake；法阵加速旋转、亮度脉动。最后 2.5 s（`kGather` = 150 帧）为汇聚：落雷停歇、法阵收拢加速、顶层法阵中心金光渐强（只是法阵自身的光，不发光脉冲弹）；最后 0.4 s（`kSlam` = 24 帧）符文柱与天空法阵砸向中心，落在开炮第一帧 |
+| 开炮 cannon | 22–26 s | 冲击那一帧：强闪光、强震；12 圈爆环（`kRings`，每炸 `kRingBlast` 55 m）由中心向外，按 `BurstOut` 前快后慢（起速约 235 m/s、到边缘约 60 m/s）在 1.5 s（`kRingSpread` = 90 帧）内扩到 220 m 边缘；4 道冲击波（`kWaves`）：符文柱落地一道（地面，1.6 R）、冲击上空一道（空中，2.2 R）、最后一圈的大冲击波（地面，3 R，强闪光、强震、前沿扬尘）及其回波（2.2 R）。没有主炮光柱 |
+| 余波 after | 26–32 s | 少量 Blazing 残火与烟（10-31 起有预算：`LooksAt`，docs/feedback-2026-10-31-ultimate-fx.md）；法阵淡出、删除；27 s 起（`kSkyBackAt`）天色 3 s 还原 |
+
+伤害（`ultimate_plan.h` kBoltShare / kSparkShare / kBlastShare / kWaveShare，按呼叫武器伤害的份额，H）：落雷 0.25、落点火花 0.25、
+每圈爆炸 1.0、地面冲击波波前每处 0.05。开演要求三种弹全部预载（`ultimate.cpp kShowRounds` = ultBolt / ultSpark / ultBlast）。
 
 ## 模块
 
@@ -32,7 +40,8 @@
 3. **演出状态机** `src/ultimate.cpp` + 纯逻辑 `src/ultimate_plan.h`（种子驱动的确定性时间轴，`tools/ultimate_check.cpp` 离线检查）。
    挂 `SharedFrameTick`（crew.cpp）里的 `GuardedTick`，计时用 `GameFrame()`。`MissionStart` 里 `ResetUltimate()` 只忘指针。
 4. **弹幕**：`ShellMake`（src/jet_bay.cpp）发 DemoIndirectFire，运行中 RoundSteer / RoundSize / RoundBlast / RoundDrop。
-   新 SGO 由 `tools/make_ultimate.py` 从原版派生（VSRADON 粗光柱、细光、雷、爆炸），保留 `indirect_fire_param` #13 custom。
+   新 SGO 由 `tools/make_ultimate.py` 从原版派生，现只剩三种：雷（卫星激光改的闪电）、落点火花、圈爆，保留
+   `indirect_fire_param` #13 custom。VSRADON 粗光柱、细光（瞄准 / 汇聚 / 核心）11-30 已删。
    颜色运行时改不了（L）：每种颜色一份 SGO。
 5. **天色**：调游戏自己的环境渐变管理器：`mgr` 读全局 base+0x20B34A0（为空就跳过，不调会新建的 0x5BEFA0），
    `0x5C1160(mgr, type, float4*, dur)` 渐变，`0x5C0840(mgr, type, a, dur)` 还原（H）。用 type 12/13/14/0/21/25。时长单位 L。
@@ -62,9 +71,10 @@
 
 ## 第二轮（2026-10-20，反馈见 feedback-2026-10-19-ultimate.md）
 
-- 射线全部从法阵出发：蓄力瞄准线从三层天空法阵的符文带发出（随法阵旋转）；落雷从最低一层天空法阵的盘面落下；主炮光柱从最高一层天空法阵中心贯下。
-- 汇聚（雷暴最后 2.5 s）：落雷停歇，所有法阵收缩 18 %、加速旋转，除顶层外每层法阵边缘 4 道金色光脉冲沿射线流向顶层中心（`EDF6VC_ULT_GATHER.SGO`：恰好 120 m 的短激光，从「距中心 120 m 以外」的滑动点发射，终点停在中心、不会穿过去），中心金光渐强；开炮时法阵回弹。
-- 冲击波：新模型 `EDF6VC_ULT_CIRCLE_SHOCK`（亮环 + 拖尾波纹 + 外抛条纹），4 道：光柱落地一道、顶层法阵释放一道（空中）、最后一圈爆炸一道大的（跑到 3R，强闪光、强震、前沿扬尘）及其回波。
+- 落雷从最低一层天空法阵的盘面落下。（当时还有：蓄力瞄准线从天空法阵符文带发出、主炮光柱从顶层法阵中心贯下——11-30 已删。）
+- 汇聚（雷暴最后 2.5 s）：落雷停歇，所有法阵收缩 18 %、加速旋转，中心金光渐强；最后 0.4 s 符文柱与天空法阵砸向中心，开炮时法阵回弹。
+  （当时每层法阵边缘还有 4 道金色光脉冲流向顶层中心，`EDF6VC_ULT_GATHER.SGO`——11-30 随激光一起删除。）
+- 冲击波：新模型 `EDF6VC_ULT_CIRCLE_SHOCK`（亮环 + 拖尾波纹 + 外抛条纹），4 道：符文柱落地一道、冲击上空一道（空中）、最后一圈爆炸一道大的（跑到 3R，强闪光、强震、前沿扬尘）及其回波。11-30 起都从冲击起按 `BurstOut` 前快后慢。
 - 音效：每个节点（蓄力、法阵展开、雷、汇聚、主炮、每圈爆炸、冲击波）先找 DLL 旁的 `EDF6VehicleCrew_ult_<名>.wav`（`tools/sound_pack.py` 从素材包做），没有就播游戏常驻音效库 TIKYUUX_SE.ACB 里的对应 cue（创世系 / 卫星 / XL 爆炸）。
 - 原版斯普莱特的无线电台词（CP[5] 与 Ammo_EquipVoice）全部置空。
 
@@ -96,6 +106,8 @@
 ## 第四轮：冒烟测试的两个问题（2026-10-20，日志 `vcE.log` / `cdbE.out`）
 
 ### 每帧 `FAULT ultimate: C0000005`
+
+（历史记录：下文的主光柱 / 核心光柱 / 汇聚光 11-30 已删除，「伤害的 6 %」不再存在。）
 
 - 栈：`UltimateTick → CirclesFrame → Sound → SoundAt → Place → Dot`。`Sound` 播玩家录音（`UltClipThere`）时调
   `SoundAt(pos,nullptr,&p)`，`jetsound.cpp Place` 无条件 `Dot(vel,u)` 读空指针（H，代码与栈一致）。只在装了录音时触发；
@@ -155,7 +167,7 @@
   （`kWaveBursts` 处、每 `kWaveEvery` 帧、到 `kWaveBurstReach`）。`ultimate.cpp BurstsFrame` 对每一处：在同一点、以与该弹 SGO
   爆炸半径相同的半径（火花 40 m = `kSparkRadius`，圈爆 55 m = `kRingBlast`）发伤害弹，特效（`Explosion` / `BigExplosion` 按
   半径×0.5，波前再加扬尘）只在弹造出来时画；发起者还在而弹造不出来的计数，演出结束日志写出。开演（本机与远端）要求七种弹全部
-  预载（`ShowRoundsReady`）。波前每处伤害 `kWaveShare` = 0.05（600，**未调**）。
+  预载（`ShowRoundsReady`；11-30 删激光后只剩雷 / 火花 / 圈爆三种）。波前每处伤害 `kWaveShare` = 0.05（600，**未调**）。
 - 联机：清单是种子与帧的纯函数，各机同一组落点；伤害仍只在发起者机器结算（`ShellMake` 的 `OnlineShotCounts`），其他机器的弹
   伤害为 0、特效照画；发起者离开后只播特效（原设计）。
 - 离线：`ultimate_check` `BurstChecks`（雷落点一一对应、圈爆在圈上、波前只在地面波前且不超 1.6 R、每处都有伤害且半径等于

@@ -25,6 +25,15 @@ enum class Group : std::uint8_t { me, myVehicle, teammate, ally, vehicle, enemy,
 constexpr int kGroups=static_cast<int>(Group::count);
 inline bool Friendly(Side s) noexcept { return s<Side::enemy; }
 inline bool Friendly(Group g) noexcept { return g!=Group::enemy; }
+// The game's own friendly-fire test (0x547C30, 0x547DB7..0x547DE4, docs/damage-stats-re.md 9): the attacker's team (GDI
+// +0x24) and the target's (+0x314) both set (not -1) and the attacker's relation row (TeamManager, edf/world_tables.h)
+// 1 (friend) for the target's team. Only then does the game skip the hit, or (GDI +0x60 bit 0x20: a player's weapon, or
+// the target's +0x380 bit 0x100000) scale it by the difficulty's friendly-fire factor (0xD8110: 0.1 / 0.25 / 0.5 / 0.75 /
+// 1.0, the hardest whole). `row`: the attacker team's `teams` relations, or nullptr (unread).
+constexpr std::int32_t kFriendRelation=1;
+inline bool GameFriendlyFire(std::int32_t attackerTeam,std::int32_t targetTeam,const std::int32_t* row,int teams) noexcept {
+    return attackerTeam!=-1 && targetTeam>=0 && targetTeam<teams && row && row[targetTeam]==kFriendRelation;
+}
 
 constexpr int kNameLen=40;
 struct Name { wchar_t text[kNameLen]; };

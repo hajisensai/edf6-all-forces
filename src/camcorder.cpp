@@ -291,11 +291,15 @@ bool PlayerCamcorder(CamcorderReadout* out) noexcept {
 }
 
 bool InstallCamcorder() noexcept {
-    if(!Cfg().camera){Log("CAMERA off (ini Camera=0)");return true;}
+    // Installed whatever the ini's Camera says: the hooks only pass through until the camera is wanted (viewport 3's
+    // recording until WantPip, the Present's callback until a photo / recording is requested), and code patches are not
+    // made later on the live render thread. CamcorderFrame reads Camera every frame, so Camera=0 -> 1 in the ini
+    // (the hot reload, plugin.cpp ReloadConfigIfChanged) turns the camera on without a restart; 1 -> 0 turns it off
+    // (a recording ended, the camera released).
     // Viewport 3's hooks (idempotent: the infantry scope installs them too when it is on).
     const bool pip=scopelens::Install();
     const bool capture=camcap::Install();
-    Log("CAMERA installed: picture-in-picture %d, photos / recordings %d",pip,capture);
+    Log("CAMERA installed (ini Camera=%d, hot-reloaded): picture-in-picture %d, photos / recordings %d",Cfg().camera ? 1 : 0,pip,capture);
     return true;
 }
 

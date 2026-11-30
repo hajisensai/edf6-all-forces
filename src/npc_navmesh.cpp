@@ -1,0 +1,275 @@
+// The soldiers walk the stock navmesh through their own navigation agent (docs/npc-navmesh-re.md). Each human has an
+// ai::Character at h+0x850 that the AI world steps every frame (0xE7C80): given a goal (0xE65A0) it finds a navmesh path
+// and steers along it (+0x150), and with flag 0x80 it keeps the path's corners (0xE7990: +0x290 / +0x2A0). The stock
+// soldier gives it its own goal every frame (MoveAndLook 0x5A2C6E, the route state 0x584F6D) and turns from walls by
+// 0x58F7E0 (0x5A2DDB). Those three calls are redirected: an agent the plugin walked within npc::navmesh::kClaimFrames
+// keeps the plugin's goal, and its wall slide is stepped once a frame by the plugin (Slide), on the plugin's heading.
+// All addresses are RVAs into EDF.dll 0x678CCB46.
+#include "npc_navmesh.h"
+#include "edf_layout.h"
+#include "config.h"
+#include "memory.h"
+#include "plugin_log.h"
+#include "scene.h"
+#include <atomic>
+#include <intrin.h>
+#include <cstring>
+#include <iterator>
+
+namespace crew::navmesh {
+namespace {
+using npc::navmesh::Corner;
+constexpr std::size_t kAgent=0x850;        // human: the ai::Character (shared_ptr's object; control block +0x858)
+constexpr std::size_t kSteers=0x1D54;      // human byte: the stock walk follows the agent's steering (0x57E7FD)
+constexpr std::size_t kFlags=0x68;         // agent: flags (0x80: keep the corners, E7990)
+constexpr std::uint32_t kKeepCorners=0x80;
+constexpr std::size_t kSteer=0x150;        // agent: the velocity the navigator wants (E7C80 from hkaiCharacter+0x90)
+constexpr std::size_t kCornerData=0x290,kCornerCapacity=0x298,kCornerCount=0x2A0;   // agent: the corners' vector
+constexpr std::size_t kSlideOut=0x20;      // 0x58F7E0's out: int state, byte jump at +4, the heading at +0x10
+constexpr float kHullUp=0.9f;              // m above the floor the next leg is checked against the vehicles' bodies
+
+constexpr unsigned kSetGoal=0xE65A0;       // ai::Character::SetGoal(agent, float4* goal)
+constexpr unsigned kWallSlide=0x58F7E0;    // human wall slide / jump (h, out, float4* heading)
+struct Site { unsigned at,target; };
+constexpr Site kSites[]={
+    {0x5A2C6E,kSetGoal},      // MoveAndLook: the stock soldier's goal
+    {0x584F6D,kSetGoal},      // the route state 0x584D30: the script route's goal
+    {0x5A2DDB,kWallSlide},    // MoveAndLook: the wall slide on the stock heading
+};
+struct Signature { std::size_t rva; unsigned char bytes[16]; std::size_t size; };
+const Signature kSignatures[]={
+    {kSetGoal,{0xF3,0x0F,0x10,0x41,0x50,0x0F,0x2E,0x02},8},                     // movss xmm0,[rcx+0x50]; ucomiss xmm0,[rdx]
+    {kWallSlide,{0x48,0x8B,0xC4,0x55,0x53,0x56},6},                             // mov rax,rsp; push rbp/rbx/rsi
+    {0x5A2C13,{0x48,0x8B,0x89,0x50,0x08,0x00,0x00},7},                          // MoveAndLook: mov rcx,[rcx+0x850]
+    {0x5A2CC0,{0x80,0xBB,0x54,0x1D,0x00,0x00,0x00},7},                          // cmp byte [rbx+0x1D54],0
+    {0x5A2D35,{0x0F,0x10,0xB0,0x50,0x01,0x00,0x00},7},                          // movups xmm6,[rax+0x150]: the steering
+    {0x5A2DC8,{0x4C,0x8D,0x44,0x24,0x30,0x66,0x0F,0x7F,0x74,0x24,0x30,0x48,0x8D,0x54,0x24,0x60},16},   // the slide's heading / out
+    {0x584F37,{0x48,0x8B,0x8B,0x50,0x08,0x00,0x00},7},                          // the route state: mov rcx,[rbx+0x850]
+    {0x57E7F3,{0x80,0xB9,0xF0,0x1E,0x00,0x00,0x00,0x0F,0x94,0xC0,0x88,0x81,0x54,0x1D,0x00,0x00},16},   // +0x1D54 = (+0x1EF0 == 0)
+    {0xE79B2,{0x4C,0x89,0xA1,0xA0,0x02,0x00,0x00,0xF6,0x41,0x68,0x80},11},      // E7990: count = 0; test flags,0x80
+    {0xE7A15,{0x48,0x81,0xC3,0x88,0x02,0x00,0x00},7},                           // add rbx,0x288: the vector
+    {0xE7AEB,{0x48,0x8B,0x43,0x18,0x48,0x8B,0xC8,0x48,0xC1,0xE1,0x04,0x48,0x03,0x4B,0x08},15},   // count +0x18, data +8
+    {0xE7F17,{0x0F,0x11,0xB3,0x50,0x01,0x00,0x00},7},                           // E7C80: movups [rbx+0x150],xmm6
+};
+
+using SetGoalFn=void(__fastcall*)(void* agent,const float* goal);
+using WallSlideFn=void(__fastcall*)(void* h,void* out,const float* heading);
+SetGoalFn setGoal=nullptr;
+WallSlideFn wallSlide=nullptr;
+bool ready=false;
+
+// The agents the plugin walks: open addressing on the agent's address, the frame (+1) it was last walked. A slot is never
+// emptied: one gone stale (ClaimFresh false) is taken by the next agent that needs one.
+constexpr std::size_t kSlots=1024,kProbe=32;
+struct Claim { std::atomic<const void*> agent{nullptr}; std::atomic<std::uint64_t> frame{0}; };
+Claim claims[kSlots];
+std::size_t SlotOf(const void* agent) noexcept {
+    auto v=reinterpret_cast<std::uintptr_t>(agent)>>4;
+    v^=v>>17;v*=0x9E3779B97F4A7C15ull;
+    return static_cast<std::size_t>(v>>40)&(kSlots-1);
+}
+bool Claimed(const void* agent) noexcept {
+    const std::uint64_t now=GameFrame();
+    for(std::size_t i=0,s=SlotOf(agent);i<kProbe;++i,s=(s+1)&(kSlots-1)) {
+        const void* a=claims[s].agent.load(std::memory_order_relaxed);
+        if(!a)return false;
+        if(a==agent)return npc::navmesh::ClaimFresh(claims[s].frame.load(std::memory_order_relaxed),now);
+    }
+    return false;
+}
+void Hold(const void* agent) noexcept {
+    const std::uint64_t now=GameFrame(),stamp=now+1;
+    std::size_t free=kSlots;
+    for(std::size_t i=0,s=SlotOf(agent);i<kProbe;++i,s=(s+1)&(kSlots-1)) {
+        const void* a=claims[s].agent.load(std::memory_order_relaxed);
+        if(a==agent){claims[s].frame.store(stamp,std::memory_order_relaxed);return;}
+        if(free==kSlots && (!a || !npc::navmesh::ClaimFresh(claims[s].frame.load(std::memory_order_relaxed),now)))free=s;
+        if(!a)break;
+    }
+    if(free==kSlots)return;   // 32 live agents on one probe: this one stays the stock's (its goal is given anyway)
+    claims[free].frame.store(stamp,std::memory_order_relaxed);
+    claims[free].agent.store(agent,std::memory_order_relaxed);
+}
+
+void __fastcall SetGoalHook(void* agent,const float* goal) {
+    if(ready && agent && Claimed(agent))return;   // the plugin's goal stands (it gives it every frame it walks)
+    setGoal(agent,goal);
+}
+void __fastcall WallSlideHook(void* h,void* out,const float* heading) {
+    if(ready && h) {
+        const void* agent=At<const void*>(static_cast<unsigned char*>(h),kAgent);
+        if(agent && Claimed(agent)) {
+            // The plugin steps it on its own heading (Slide): stepped here too it would run twice as fast. The out as the
+            // function leaves it with nothing to do (state 0, no jump, heading 0 0 0 1).
+            std::memset(out,0,kSlideOut);
+            const float one=1.0f;
+            std::memcpy(static_cast<unsigned char*>(out)+0x1C,&one,4);
+            return;
+        }
+    }
+    wallSlide(h,out,heading);
+}
+
+bool CallsTarget(const Site& s) noexcept {
+    const unsigned char* p=image+s.at;
+    if(!Readable(p,5) || p[0]!=0xE8)return false;
+    std::int32_t rel;
+    std::memcpy(&rel,p+1,4);
+    return p+5+rel==image+s.target;
+}
+
+Corner corners[npc::navmesh::kMaxCorners];   // the agent's corners this Walk read (Step::corners)
+
+// The agent's corners, copied (the vector is rebuilt by the world step: read once, used from the copy).
+int ReadCorners(const unsigned char* agent) noexcept {
+    int n=0;
+    __try {
+        const auto* data=At<const Corner*>(agent,kCornerData);
+        n=npc::navmesh::Usable(data,At<std::int64_t>(agent,kCornerCount),At<std::int64_t>(agent,kCornerCapacity));
+        if(n>0)std::memcpy(corners,data,sizeof(Corner)*static_cast<std::size_t>(n));
+        n=npc::navmesh::Usable(corners,n,n);
+    } __except(EXCEPTION_EXECUTE_HANDLER){n=0;}
+    return n;
+}
+bool ReadAgent(const unsigned char* h,unsigned char** agent) noexcept {
+    __try {
+        *agent=At<unsigned char*>(h,kAgent);
+        return *agent && h[kSteers]!=0;
+    } __except(EXCEPTION_EXECUTE_HANDLER){*agent=nullptr;return false;}
+}
+// The goal given (every frame the plugin walks the agent: E65A0 marks the agent wanted each call, +0x198's +0x58, and
+// searches again only for a goal that changed) and the corners kept.
+bool Give(unsigned char* agent,const float* goal,float* steer) noexcept {
+    alignas(16) const float g[4]={goal[0],goal[1],goal[2],0.0f};
+    __try {
+        auto* flags=reinterpret_cast<volatile long*>(agent+kFlags);
+        if(!(*flags&static_cast<long>(kKeepCorners)))_InterlockedOr(flags,static_cast<long>(kKeepCorners));
+        setGoal(agent,g);
+        std::memcpy(steer,agent+kSteer,12);
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    return true;
+}
+const char* PathName(npc::navmesh::Path p) noexcept {
+    switch(p) {
+    case npc::navmesh::Path::pending: return "pending";
+    case npc::navmesh::Path::reach: return "reach";
+    case npc::navmesh::Path::partial: return "partial";
+    case npc::navmesh::Path::none: break;
+    }
+    return "none";
+}
+}  // namespace
+
+bool Ready() noexcept { return ready; }
+
+bool Install() noexcept {
+    static bool tried=false;
+    if(tried)return ready;
+    tried=true;
+    bool profile=true;
+    __try {
+        for(const auto& s:kSignatures)profile=profile && Matches(s.rva,s.bytes,s.size);
+        for(const auto& s:kSites)profile=profile && CallsTarget(s);
+    } __except(EXCEPTION_EXECUTE_HANDLER){profile=false;}
+    int done=0;
+    if(profile) {
+        setGoal=reinterpret_cast<SetGoalFn>(image+kSetGoal);
+        wallSlide=reinterpret_cast<WallSlideFn>(image+kWallSlide);
+        for(const auto& s:kSites) {
+            void* hook=s.target==kSetGoal ? reinterpret_cast<void*>(&SetGoalHook) : reinterpret_cast<void*>(&WallSlideHook);
+            bool changed=false;
+            if(RedirectCall(image+s.at,image+s.target,hook,changed))++done;
+            else Log("NAVMESH call %#x %s",s.at,changed ? "half patched" : "not patched");
+        }
+    }
+    // A redirect that fails leaves the hooks passing every call through (`ready` false): the stock goal and slide stay
+    // the stock's everywhere, and the soldiers walk the grid router.
+    ready=done==static_cast<int>(std::size(kSites));
+    Log("HOOK npc navmesh=%d (profile=%d, %d/%d calls, config=%d): the soldiers walk the stock navmesh",ready,profile,done,
+        static_cast<int>(std::size(kSites)),Cfg().npcNavmesh);
+    return ready;
+}
+
+Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const float* to,float stop,ULONGLONG ms,
+             const Hull& hull,FloorFn floor,Step& out) noexcept {
+    using namespace npc::navmesh;
+    if(!ready || !Cfg().npcNavmesh || hull.object || !Finite3(pos) || !Finite3(to))return Outcome::grid;
+    unsigned char* agent=nullptr;
+    if(!ReadAgent(h,&agent))return Outcome::grid;
+    if(agent!=t.agent)t.hasSent=false;
+    if(GoalMoved(t.hasSent,t.asked,to,pos)) {
+        float goal[3];
+        floor(to,goal);
+        Retarget(t,agent,to,goal,ms);
+    }
+    Hold(agent);
+    float steer[3]{};
+    if(!Give(agent,t.sent,steer))return Outcome::grid;
+    // On the goal: stands (the agent stays the plugin's while its MoveTo is called: the stock does not walk it off).
+    const float flat=Flat(pos[0],pos[2],to[0],to[2]);
+    if(std::isfinite(stop) && flat<=stop && std::fabs(pos[1]-t.sent[1])<kReachRise) {
+        Restart(t.progress);
+        return Outcome::stand;
+    }
+    const int n=ReadCorners(agent);
+    const ULONGLONG since=ms>=t.sentMs ? ms-t.sentMs : 0;
+    const Path path=Classify(corners,n,t.sent,since);
+    const int k=n>=2 ? NextCorner(corners,n,pos) : 0;
+    const float left=n>=2 ? PathLeft(corners,n,pos,k) : flat;
+    // The vehicles' bodies are not in the navmesh: the leg to the next corner checked (every kHullEveryMs).
+    if(hull.clear && n>=2 && ms>=t.gridUntil && ms-t.hullAt>=kHullEveryMs) {
+        t.hullAt=ms;
+        const float a[3]={pos[0],pos[1]+kHullUp,pos[2]},b[3]={corners[k].x,corners[k].y+kHullUp,corners[k].z};
+        if(!hull.clear(hull.object,a,b)) {
+            t.gridUntil=ms+kVehicleGridMs;
+            if(Cfg().debug)Log("NAVMESH %p: a vehicle on the leg to corner %d/%d, the grid router walks %llu ms",h,k,n,
+                               static_cast<unsigned long long>(kVehicleGridMs));
+        }
+    }
+    Router router=Choose(path,left,t.gridUntil,ms);
+    if(router==Router::navmesh && Stalled(t.progress,pos,ms)) {
+        t.gridUntil=ms+kGridMs;
+        router=Router::grid;
+        Log("NAVMESH %p: stalled %llu ms %s at %.1f m left (%d corners), the grid router walks %llu ms",h,
+            static_cast<unsigned long long>(kStallMs),PathName(path),left,n,static_cast<unsigned long long>(kGridMs));
+    }
+    if(Cfg().debug && ms-t.logAt>=5000) {
+        t.logAt=ms;
+        Log("NAVMESH %p: %s, %d corners, next %d, %.1f m left, steer %.2f %.2f, %s",h,PathName(path),n,k,left,steer[0],
+            steer[2],router==Router::navmesh ? "navmesh" : "grid");
+    }
+    t.path=path;
+    if(router==Router::grid){Restart(t.progress);return Outcome::grid;}
+    if(!Heading(steer,n>=2 ? corners : nullptr,n,k,pos,out.dir)){Restart(t.progress);return Outcome::stand;}
+    out.left=left;
+    out.path=path;
+    if(n>=2) {
+        out.way[0]=corners[k].x;out.way[1]=corners[k].y;out.way[2]=corners[k].z;
+        out.corners=corners+k;out.count=n-k;
+    } else {
+        out.way[0]=pos[0]+out.dir[0];out.way[1]=pos[1];out.way[2]=pos[2]+out.dir[2];
+        out.corners=nullptr;out.count=0;
+    }
+    return Outcome::walk;
+}
+
+bool Slide(unsigned char* h,float* dir,bool* jump) noexcept {
+    *jump=false;
+    if(!ready || !Cfg().npcNavmesh)return false;
+    const void* agent=nullptr;
+    __try { agent=At<const void*>(h,kAgent); } __except(EXCEPTION_EXECUTE_HANDLER){agent=nullptr;}
+    if(!agent || !Claimed(agent))return false;
+    alignas(16) unsigned char result[kSlideOut]{};
+    alignas(16) const float heading[4]={dir[0],0.0f,dir[2],0.0f};
+    __try { wallSlide(h,result,heading); } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    std::int32_t state;
+    std::memcpy(&state,result,4);
+    if(!state)return true;
+    float turned[3];
+    std::memcpy(turned,result+0x10,12);
+    const float len=std::sqrt(turned[0]*turned[0]+turned[2]*turned[2]);
+    if(len>1e-3f && std::isfinite(len)){dir[0]=turned[0]/len;dir[1]=0.0f;dir[2]=turned[2]/len;}
+    *jump=result[4]!=0;
+    return true;
+}
+}  // namespace crew::navmesh

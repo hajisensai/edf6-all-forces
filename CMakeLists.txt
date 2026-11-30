@@ -89,6 +89,12 @@ target_sources(EDF6VehicleCrew PRIVATE src/transport.cpp)
 # The container airdrops (src/airdrop.cpp, the stock container's data and the carrier's decisions in src/airdrop_logic.h;
 # tools/airdrop_check.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/airdrop.cpp)
+# The X-Morph APC's troops let off at its rear door (src/apc_troops.cpp; where they stand in src/apc_troops_logic.h,
+# tests/apc_troops_logic_test.cpp; docs/feature-apc-troops.md).
+target_sources(EDF6VehicleCrew PRIVATE src/apc_troops.cpp)
+add_executable(apc_troops_logic_test tests/apc_troops_logic_test.cpp)
+target_compile_options(apc_troops_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME apc_troops_logic COMMAND apc_troops_logic_test)
 # The jets a player summons with a vehicle request, loaded before the battle (src/player_vehicle.cpp; the decision and the
 # wire in src/player_vehicle_logic.h; tests/player_vehicle_test.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/player_vehicle.cpp)
@@ -113,11 +119,15 @@ target_sources(EDF6VehicleCrew PRIVATE src/jet_sortie.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/jet_lever_net.cpp)
 # The aura trucks (src/aura.cpp; the rules src/aura_logic.h, tests/aura_logic_test.cpp; docs/feature-aura-vehicles.md).
 target_sources(EDF6VehicleCrew PRIVATE src/aura.cpp)
+# The vehicle shields (src/vehicle_shield.cpp; the rules src/vehicle_shield_logic.h; docs/feature-vehicle-shield.md).
+target_sources(EDF6VehicleCrew PRIVATE src/vehicle_shield.cpp)
 # Terrain destruction (src/terrain_destruct.cpp; the pure part src/terrain_destruct_logic.h, tests/terrain_destruct_test.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp)
 # The Proteus rework (its own line too).
 target_sources(EDF6VehicleCrew PRIVATE src/proteus.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/proteus_net.cpp)
+# The walking mechs' jump (src/mech_jump.cpp, src/mech_jump_logic.h; docs/mech-jump-re.md).
+target_sources(EDF6VehicleCrew PRIVATE src/mech_jump.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/boarding.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/primer.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/sazabi.cpp)
@@ -156,6 +166,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/tvguide.cpp)
 # The friendly NPC soldiers' own AI (src/npcai.cpp, decisions in src/npc_logic.h; docs/npc-ai-design.md).
 target_sources(EDF6VehicleCrew PRIVATE src/npcai.cpp src/npcpost.cpp src/npc_backpack.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/ground_navigation.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/npc_navmesh.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/mission_crew_support.cpp src/mission_crew_team.cpp src/mission_crew_radar.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/commander.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/support_soldier.cpp)
@@ -901,10 +912,23 @@ add_test(NAME support_entry COMMAND support_entry_test)
 add_executable(strike_path_test tests/strike_path_test.cpp)
 target_compile_options(strike_path_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME strike_path COMMAND strike_path_test)
+# An Arsenal Bird's M101 strafing its mother's line flown offline (src/drone_strafe_logic.h; 2026-11-30).
+add_executable(drone_strafe_test tests/drone_strafe_test.cpp)
+target_compile_options(drone_strafe_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME drone_strafe COMMAND drone_strafe_test)
 # A flight's plan before it comes in: lanes, layers, the dive's floor, level bombing, traffic (src/flight_plan.h).
 add_executable(flight_plan_test tests/flight_plan_test.cpp)
 target_compile_options(flight_plan_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME flight_plan COMMAND flight_plan_test)
+# The Havok group filter's info as EDF.dll packs and tests it, and the Arsenal Bird's family kept in one group
+# (src/collision_group_logic.h, docs/havok-group-filter-re.md).
+add_executable(collision_group_test tests/collision_group_test.cpp)
+target_compile_options(collision_group_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME collision_group COMMAND collision_group_test)
+# A giant among what an aircraft's obstacle ray meets: the met body's own world box (src/aircraft_obstacle_logic.h).
+add_executable(aircraft_obstacle_test tests/aircraft_obstacle_test.cpp)
+target_compile_options(aircraft_obstacle_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME aircraft_obstacle COMMAND aircraft_obstacle_test)
 # The paratroop plane's passes along one straight line through its drop point (src/ferry_line.h; 2026-10-10).
 add_executable(ferry_line_test tests/ferry_line_test.cpp)
 target_compile_options(ferry_line_test PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -1299,6 +1323,10 @@ add_test(NAME online_authority COMMAND online_authority_test)
 add_executable(drill_net_test tests/drill_net_test.cpp)
 target_compile_options(drill_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME drill_net COMMAND drill_net_test)
+# The walking mechs' jump: the press's source, the NPC driver's decision, the MCJP message (src/mech_jump_logic.h).
+add_executable(mech_jump_test tests/mech_jump_test.cpp)
+target_compile_options(mech_jump_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME mech_jump COMMAND mech_jump_test)
 # The object messages' tag 15 kinds: the seat pick (src/seat_net.h) and the old kinds' layouts under the common head.
 add_executable(seat_net_test tests/seat_net_test.cpp)
 target_compile_options(seat_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -1941,7 +1969,7 @@ target_link_libraries(drill_sync_test PRIVATE edf6common user32)
 target_include_directories(drill_sync_test PRIVATE src common)
 target_compile_options(drill_sync_test PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
 target_link_options(drill_sync_test PRIVATE /OPT:REF)
-add_dependencies(offline_checks drill_net_test drill_sync_test seat_net_test object_net_test dreadnought_net_test dreadnought_deck_test)
+add_dependencies(offline_checks drill_net_test mech_jump_test drill_sync_test seat_net_test object_net_test dreadnought_net_test dreadnought_deck_test)
 add_test(NAME drill_sync COMMAND drill_sync_test)
 add_executable(drill_launch_test EXCLUDE_FROM_ALL tests/drill_launch_test.cpp)
 target_link_libraries(drill_launch_test PRIVATE edf6common user32)
@@ -1982,6 +2010,15 @@ add_test(NAME edf41mother_pose COMMAND edf41mother_pose_test)
 add_executable(edf41_hitlayer_test tests/edf41_hitlayer_test.cpp)
 target_compile_options(edf41_hitlayer_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME edf41_hitlayer COMMAND edf41_hitlayer_test)
+# A plugin-made bullet (FireMade, no model) leaves the per-frame model list when its class poses an unchecked model
+# (src/edf41_bullet_model_logic.h, docs/plugin-bullet-model-re.md).
+add_executable(edf41_bullet_model_test tests/edf41_bullet_model_test.cpp)
+target_compile_options(edf41_bullet_model_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME edf41_bullet_model COMMAND edf41_bullet_model_test)
+add_dependencies(offline_checks edf41_bullet_model_test)
+add_test(NAME edf41_bullet_model_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_bullet_model_guard.py")
+add_test(NAME edf41_bullet_model_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/edf41_bullet_model_native_audit.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(edf41_bullet_model_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "PYTHONIOENCODING=utf-8;PYTHONUTF8=1")
 add_executable(edf41net_native_test EXCLUDE_FROM_ALL tests/edf41net_native_test.cpp)
 target_link_libraries(edf41net_native_test PRIVATE edf6common user32)
 target_include_directories(edf41net_native_test PRIVATE src common)
@@ -2162,6 +2199,10 @@ add_test(NAME game_launch COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/t
 add_executable(ground_navigation_test tests/ground_navigation_test.cpp)
 target_compile_options(ground_navigation_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME ground_navigation COMMAND ground_navigation_test)
+# The soldiers' walk along the stock navmesh: the router, the corners, the stall (src/npc_navmesh_logic.h).
+add_executable(npc_navmesh_logic_test tests/npc_navmesh_logic_test.cpp)
+target_compile_options(npc_navmesh_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME npc_navmesh_logic COMMAND npc_navmesh_logic_test)
 add_executable(payload_runtime_test EXCLUDE_FROM_ALL tests/payload_runtime_test.cpp)
 target_include_directories(payload_runtime_test PRIVATE src common)
 target_link_libraries(payload_runtime_test PRIVATE edf6common user32)
@@ -2576,6 +2617,12 @@ add_executable(jet_lever_net_test EXCLUDE_FROM_ALL tests/jet_lever_net_test.cpp)
 target_compile_options(jet_lever_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks jet_lever_net_test)
 add_test(NAME jet_lever_net COMMAND jet_lever_net_test)
+# The container airdrop online (src/airdrop_protocol.h: the host's release, AFAD) and an offline request's deadline
+# (src/support_offline_logic.h), offline.
+add_executable(airdrop_net_test EXCLUDE_FROM_ALL tests/airdrop_net_test.cpp)
+target_compile_options(airdrop_net_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks airdrop_net_test)
+add_test(NAME airdrop_net COMMAND airdrop_net_test)
 # The marker's name from the game's own name tag source (src/player_name.cpp), read from EDF.dll without running it.
 add_test(NAME player_name_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/player_name_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(player_name_native PROPERTIES SKIP_RETURN_CODE 77)
@@ -3531,6 +3578,11 @@ add_executable(aura_logic_test EXCLUDE_FROM_ALL tests/aura_logic_test.cpp)
 target_compile_options(aura_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks aura_logic_test)
 add_test(NAME aura_logic COMMAND aura_logic_test)
+# The vehicle shields (src/vehicle_shield.cpp; the rules src/vehicle_shield_logic.h; docs/feature-vehicle-shield.md).
+add_executable(vehicle_shield_logic_test EXCLUDE_FROM_ALL tests/vehicle_shield_logic_test.cpp)
+target_compile_options(vehicle_shield_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks vehicle_shield_logic_test)
+add_test(NAME vehicle_shield_logic COMMAND vehicle_shield_logic_test)
 # The heli / jet mission phases (src/heli_logic.h, src/jet_logic.h; design-review-1126 step 8): transition tables, illegal
 # transitions rejected, Derive() over every bool combination the old code made, old-vs-new random sequences.
 foreach(t heli_phase_test jet_phase_test)

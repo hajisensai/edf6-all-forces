@@ -484,8 +484,11 @@ bool RegisterSupportObject(const void* object,const unsigned char* id) noexcept 
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 bool DeriveSupportSoldierNetId(const void* anchor,unsigned ordinal,unsigned char* out) noexcept {
+    return OnlineHostOnly() && DeriveChildNetId(anchor,ordinal,out);
+}
+bool DeriveChildNetId(const void* anchor,unsigned ordinal,unsigned char* out) noexcept {
     using namespace support_native;
-    if(!out || !profile || !deriveId || !InSession() || !OnlineHostOnly() || !Readable(anchor,0x138))return false;
+    if(!out || !profile || !deriveId || !InSession() || !Readable(anchor,0x138))return false;
     __try {
         if(!(At<unsigned>(anchor,0x128)&3u))return false;
         const auto ctrl=At<const unsigned char*>(anchor,0x130);

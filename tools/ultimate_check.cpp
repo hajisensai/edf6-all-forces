@@ -18,6 +18,7 @@
 //   cmake --build build --target ultimate_check && build\ultimate_check.exe        exit code 0: every check passed
 #include "../src/ultimate_plan.h"
 #include "../src/ultimate_runes.h"
+#include "../src/gpufx/gpufx_shapes.h"
 #include <cmath>
 #include <cstdio>
 
@@ -326,6 +327,12 @@ void RuneChecks() {
     Check(order,"the layers stack up one after another from the ground, each there until the impact");
     Check(grows,"each layer higher than the one below, larger and brighter");
     Check(apart,"every layer its own colour, turn (the next the other way round) and glyphs");
+    // every disc's lines within the rune shader's limit (gpufx_shapes.h kRuneLineMost), the inner discs' (bolder) too
+    bool fine=true;
+    for(int i=0;i<kLayers;++i)
+        fine=fine && LayerLine(i)>0.0f && LayerLine(i)<=crew::gpufx::shapes::kRuneLineMost && InnerLayerLine(i)<=crew::gpufx::shapes::kRuneLineMost &&
+             InnerLayerLine(i)>LayerLine(i) && (i==0 || LayerLine(i)<LayerLine(i-1));
+    Check(fine,"every layer's lines and its inner disc's within kRuneLineMost, finer up the column");
     // a new layer rises from the stack's top to its place, never below the one under it
     bool stacks=true;
     for(int i=1;i<kLayers;++i) {

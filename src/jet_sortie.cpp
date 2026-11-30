@@ -279,6 +279,93 @@ bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const
     }
 }
 
+// An Arsenal Bird's M101 strafing her line while she circles (src/drone_strafe_logic.h; the decision board pr451-0315c863,
+// 2026-11-30). Her gun drones (not the escorts: EscortsMother) fly straight runs down her marked line (her sortie's line
+// and half; her lap has no line drawn: kDefaultHalf about the mark), each pair on its own lane kLaneGun apart (every
+// other a layer up) so a bay's pairs never share one: opened away the reverse way first when the run in is short (a
+// drone just out of her bays over the mark), then in straight onto the line, the strafe (the marked run's own lead,
+// nose and band), and round again while her lap goes on. Its aim (Arm) is the strafe's point, as a marked run's.
+// Flown where the drone is (the host or its native authority, as every jet's guidance): nothing on the wire.
+bool DroneStrafe(Jet& j,const Kind& kind,const Arms& arms,const Jet& mother,const float* pos,const float* nose,
+                 float* want,float* speed,bool* gunsOk,bool* missileOk) noexcept {
+    DroneState& d=j.drone;
+    const Sortie& lap=mother.sortie;
+    j.sortie.strafing=false;
+    // Her gun drones are her M101s (jet_internal.h: CarrierDrone(arsenalCarrier) is Body::m101Drone, asserted there).
+    const bool on=d.slot>=0 && mother.role==Role::arsenal && !EscortsMother(j,mother) && kind.weapon==Weapon::guns &&
+                  kind.flight==FlightModel::wing && lap.pass==SortiePass::gunshipLap && !lap.done &&
+                  mother.phase!=jetphase::Phase::withdraw;
+    if(!on) {
+        if(d.runSet)Log("JET v=%p drone strafe over: %d run(s) down its mother's line",j.Vehicle(),d.runs);
+        d.runSet=false;
+        return false;
+    }
+    // Its lane: her line moved across by its pair's place (-2..2 lanes), every other lane a layer up.
+    const int lane=(d.slot/2)%5;
+    sortie::Line l=lap.line;
+    const float across=static_cast<float>(lane-2)*spread::kLaneGun;
+    l.at[0]+=l.side[0]*across;l.at[2]+=l.side[2]*across;
+    const float layer=(lane&1) ? flightplan::kLayerGap : 0.0f;
+    const float half=lap.runHalf>0.0f ? lap.runHalf : dronestrafe::kDefaultHalf;
+    const float mark=l.at[1];
+    const float settle=kind.attack*sortie::kStrafeSettleS,run=half+settle*0.5f;
+    const float least=kind.gunClose*2.6f,reach=GunReach(kind,arms);
+    const float preferred=std::fmax(least,reach*0.9f);
+    const float inHeight=mark+mapcmd::JetOver(sortie::StrafeHeight(run,preferred),j.high)+layer;
+    const float mass=j.burden.mass>1.0f ? j.burden.mass : 1.0f,hard=kind.maxG/mass;
+    const float sharp=airbound::TurnRadius(kind.attack,std::sqrt(hard*hard>1.0f ? hard*hard-1.0f : 0.25f));
+    const float along=sortie::Along(l,pos);
+    const float relative[3]={pos[0]-l.at[0],0.0f,pos[2]-l.at[2]};
+    const float cross=sortie::Dot2(relative,l.side);
+    const float angle=std::atan2(sortie::Dot2(nose,l.side),sortie::Dot2(nose,l.dir));
+    *speed=kind.attack;
+    using dronestrafe::Leg;
+    if(d.runLeg!=Leg::strafe || !d.runSet) {   // its lead from its height until its strafe begins, then held
+        const float over=std::fmax(pos[1]-mark-layer,sortie::kStrafeFloor*1.1f);
+        d.runLead=sortie::StrafeLead(run,over,least,sortie::kStrafeLeadMost);
+    }
+    if(!d.runSet) {
+        d.runSet=true;d.runs=0;
+        d.runLeg=dronestrafe::Begin(along,half,settle,d.runLead,sharp);
+        Log("JET v=%p drone strafe: lane %d of its mother's line (%.0f m half), %.0f m along, %s",j.Vehicle(),lane-2,half,
+            along,d.runLeg==Leg::in ? "in straight" : "opening first (too short a run in)");
+    }
+    const Leg was=d.runLeg;
+    d.runLeg=dronestrafe::Next(d.runLeg,along,half,settle,d.runLead,kind.gunClose*1.5f,sharp);
+    if(d.runLeg!=was) {
+        if(d.runLeg==Leg::over)++d.runs;
+        if(d.runLeg==Leg::strafe || d.runLeg==Leg::over || was==Leg::over)
+            Log("JET v=%p drone strafe: %s (run %d), %.0f m along, %.0f m off at %.0f deg, lead %.0f m",j.Vehicle(),
+                d.runLeg==Leg::strafe ? "strafing" : d.runLeg==Leg::over ? "run made" : "opening for the next run",
+                d.runs+(d.runLeg==Leg::strafe ? 1 : 0),along,cross,angle*180.0f/kPi,d.runLead);
+    }
+    switch(d.runLeg) {
+    case Leg::open: {
+        const float back[3]={-l.dir[0],0.0f,-l.dir[2]},backSide[3]={-l.side[0],0.0f,-l.side[2]};
+        float to[3];strike::CourseVector(back,backSide,dronestrafe::OpenCourse(cross,sharp),to);
+        Level(pos,to,inHeight,want);
+        return true;
+    }
+    case Leg::in: {
+        float to[3];strike::CourseVector(l.dir,l.side,strike::CaptureCourse(cross,sharp),to);
+        Level(pos,to,inHeight,want);
+        return true;
+    }
+    case Leg::over:
+        Level(pos,l.dir,inHeight,want);
+        return true;
+    case Leg::strafe:
+        break;
+    }
+    const float point=std::fmin(along+d.runLead,half);
+    for(int i=0;i<3;++i)j.sortie.shotPoint[i]=l.at[i]+l.dir[i]*point;
+    j.sortie.strafing=true;
+    StrafeNose(j,pos,nose,j.sortie.shotPoint,mark+layer+sortie::kStrafeFloor-flightplan::kFloorDip,want);
+    *gunsOk=strike::OnBand(along,d.runLead,half,cross,angle);
+    *missileOk=j.t.target && !j.t.flyer && arms.missiles>0 && MissileReach(kind,arms)>0.0f;
+    return true;
+}
+
 void SortieFire(Jet& j,const unsigned char* v,const float* pos,const Arms& arms,ULONGLONG ms) noexcept {
     Sortie& s=j.sortie;
     // A gun run on a line drawn on the map lays its bombs along it; no other pass lets bombs go here.

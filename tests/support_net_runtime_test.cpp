@@ -195,6 +195,12 @@ plugin_net::Channel TerrainDestructNetChannel() noexcept {
     plugin_net::Channel c;c.name="terrain destruct";c.magic=0x47494454u;c.version=2;
     c.minSize=24;c.maxSize=1024;c.receive=&ReceiveTerrainDestruct;return c;
 }
+// The container airdrop's releases (airdrop.cpp): AFAD messages, not under test here.
+bool ReceiveAirdropRelease(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel AirdropNetChannel() noexcept {
+    plugin_net::Channel c;c.name="airdrop";c.magic=0x44414641u;c.version=1;
+    c.minSize=c.maxSize=64;c.receive=&ReceiveAirdropRelease;return c;
+}
 void ResetPvpNetwork() noexcept { ++fixture::pvpResets; }
 void ResetPvp() noexcept { ResetPvpNetwork(); }
 int PvpSupportTeam(const char*) noexcept {return fixture::pvpTeam;}

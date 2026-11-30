@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <vector>
 namespace crew {
+bool VehicleShieldOf(const void*,float*,float*) noexcept { return false; }   // the sight fixture carries no vehicle shield
 unsigned char* image=nullptr;Config config{};
 const Config& Cfg() noexcept{return config;}
 void Log(const char*,...) noexcept{}

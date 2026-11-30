@@ -270,6 +270,8 @@ HUDTEXT(stab,L"STAB",L"稳定器",L"穩定器",L"スタビ")
 // vehicle whose HUD shows no durability of its own (the aircraft, the Sazabi) the vehicle's.
 HUDTEXT(armorRow,L"ARMOR %d / %d",L"护甲 %d / %d",L"護甲 %d / %d",L"アーマー %d / %d")
 HUDTEXT(hullRow,L"HULL %d / %d",L"耐久 %d / %d",L"耐久 %d / %d",L"耐久 %d / %d")
+// A shielded vehicle's shield (vehicle_shield.cpp; hud_vehicle.cpp StockBlock), under the hull's bar.
+HUDTEXT(shieldRow,L"SHIELD %d / %d",L"护盾 %d / %d",L"護盾 %d / %d",L"シールド %d / %d")
 
 // --- The map (map.cpp, mapcmd.cpp) ---
 HUDTEXT(orderFollow,L"FOLLOW",L"跟随",L"跟隨",L"追従")

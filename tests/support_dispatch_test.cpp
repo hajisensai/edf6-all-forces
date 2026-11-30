@@ -265,11 +265,13 @@ bool JetFerry(const void*,const float*,const float* heading) noexcept {++ferries
 bool JetWithdrawNow(const void*,const char*) noexcept {++jetWithdrawals;return true;}
 bool HeliStartLeaving(const void*) noexcept {++heliLeaves;return true;}
 // The container airdrops (airdrop.cpp).
-int airdrops=0;bool airdropReady=true,airdropTakes=true;SupportVehicleKind lastAirdrop{};const void* airdropPlane=nullptr;
+int airdrops=0,airdropsAbandoned=0;bool airdropReady=true,airdropTakes=true,airdropFlown=false;SupportVehicleKind lastAirdrop{};
+const void* airdropPlane=nullptr;
 bool AirdropReady(SupportVehicleKind) noexcept {return airdropReady;}
-bool AirdropBegin(const void* plane,SupportVehicleKind kind,const float*) noexcept {
-    ++airdrops;lastAirdrop=kind;airdropPlane=plane;return airdropTakes;
+bool AirdropBegin(const void* plane,SupportVehicleKind kind,const float*,bool flown) noexcept {
+    ++airdrops;lastAirdrop=kind;airdropPlane=plane;airdropFlown=flown;return airdropTakes;
 }
+void AirdropAbandon(const void*) noexcept {++airdropsAbandoned;}
 bool IsHelicopter(const void*) noexcept {return heliHull;}
 #ifndef SUPPORT_ROUTE_NATIVE_TEST
 bool NpcDriver(const unsigned char*) noexcept {return driverAboard;}
@@ -819,6 +821,19 @@ int main() {
         check(SupportCallAt(21,target,note,128) && SupportPoints()<pt,"paid");
         SupportDispatchTick();
         check(!made && !offlinePending && SupportPoints()==pt,"its weapons cannot be loaded: nothing made, its pt back");}
+        // Its weapons' loads never done (the preload manager's global wait held): after the online planning's 120 s it is
+        // called off, its pt back, the bar free for the next call (support_offline_logic.h; before: pending all mission).
+        ResetSupportDispatch();made=0;resourceCount=0;fixtureMs+=40000;
+        {const std::int32_t pt=SupportPoints();
+        armsLoad=support_net::PlanResult::pending;
+        check(SupportCallAt(21,target,note,128) && SupportPoints()<pt,"paid");
+        SupportDispatchTick();fixtureMs+=support_offline::kPlanLimitMs-1;SupportDispatchTick();
+        check(!made && offlinePending && SupportPoints()<pt,"within the limit: still waiting");
+        fixtureMs+=1;SupportDispatchTick();SupportCallStatus(note,128);
+        check(!made && !offlinePending && !offlinePlanned && SupportPoints()==pt && std::wcsstr(note,L"超时"),
+              "at the limit: called off, its pt back, said why");
+        armsLoad=support_net::PlanResult::ready;
+        check(SupportCallAt(21,target,note,128),"the bar free: the next call taken");}
         // The weapon hooks not in here: a plan whose soldiers carry player weapons is refused, never made stock.
         ResetSupportDispatch();made=0;resourceCount=0;fixtureMs+=40000;
         armsLoad=support_net::PlanResult::ready;armsReady=false;
@@ -1152,16 +1167,17 @@ int main() {
     {
         const SupportPlan drop=deployments[0].plan;
         check(made==2 && drop.count==2 && lastPrepared.heli==static_cast<int>(HeliBody::transport410) && !ferries && airdrops==1 &&
-              lastAirdrop==SupportVehicleKind::transport && airdropPlane==objects[0] && !heliLeaves,
+              lastAirdrop==SupportVehicleKind::transport && airdropPlane==objects[0] && airdropFlown && !heliLeaves,
               "an airdrop: the transport helicopter and its pilot, handed to airdrop.cpp with the APC's container");
         check(Validate(drop),"its plan is valid");
         SupportPlan wrong=drop;wrong.count=3;wrong.units[2]=wrong.units[1];check(!Validate(wrong),"no riders in an airdrop plan");
         wrong=drop;wrong.units[0].resourceId=kSupportAircraftResource+kSupportAirborneOffset+33;check(!Validate(wrong),"another airdrop's helicopter is refused");
         wrong=drop;wrong.units[1].role=0;check(!Validate(wrong),"a pilot detached from its helicopter is refused");
     }
-    ResetSupportDispatch();made=airdrops=ferries=heliLeaves=0;airdropTakes=false;fixtureMs+=40000;
-    SupportCallAt(33,target,note,128);SupportDispatchTick();
-    check(airdrops==1 && heliLeaves==1,"no container made: the helicopter is sent off, not left at the point");
+    ResetSupportDispatch();made=deleted=airdrops=ferries=heliLeaves=0;airdropTakes=false;fixtureMs+=40000;
+    SupportCallAt(33,target,note,128);SupportDispatchTick();SupportCallStatus(note,128);
+    check(airdrops==1 && !heliLeaves && made==2 && deleted==2 && !deployments[0].used && airdropsAbandoned==1 && std::wcsstr(note,L"已撤销"),
+          "no container made: the whole deployment rolled back (never an empty helicopter sent off and reaped at the map's edge)");
     airdropTakes=true;
     ResetSupportDispatch();made=airdrops=0;airdropReady=false;fixtureMs+=40000;
     SupportCallAt(35,target,note,128);SupportDispatchTick();SupportCallStatus(note,128);
@@ -1170,8 +1186,10 @@ int main() {
     ResetSupportDispatch();made=airdrops=0;testOnline=true;
     {
         SupportPlan plan{};
-        check(Plan(33,target,0,&plan)==support_net::PlanResult::refused && !made && !airdrops,
-              "in a session: refused (the stock container registers its vehicle on the room's network)");
+        check(Plan(33,target,0,&plan)==support_net::PlanResult::ready && plan.count==2 && Validate(plan) && !made && !airdrops,
+              "in a session: planned (every machine makes the container under its helicopter, airdrop_protocol.h)");
+        transportReady=false;check(!Validate(plan),"a machine without the helicopter preloaded: not valid there (READY !ok)");transportReady=true;
+        airdropReady=false;check(!Validate(plan),"without the container or the vehicle preloaded: not valid there");airdropReady=true;
     }
     testOnline=false;heliLeaves=0;
     // Retired with its soldiers got off: only the pilot still aboard is deleted (Retire), never the ones fighting on.
@@ -1481,7 +1499,7 @@ int main() {
         const auto& tr=deployments[0].plan;
         check(tr.count==6 && (tr.units[1].variant&kVariantApplied) && !tr.units[2].variant && lastLooks[0]==memberPath &&
               lastLooks[1].empty() && Validate(tr),"a transport's pilot coloured, its riders the squad's own");
-        // An airdrop (offline only): its helicopter's pilot.
+        // An airdrop: its helicopter's pilot.
         ResetSupportDispatch();made=0;resourceCount=0;fixtureMs+=40000;
         check(SupportCallAt(33,target,note,128),"a tank airdrop queued");SupportDispatchTick();
         check(deployments[0].plan.count==2 && (deployments[0].plan.units[1].variant&kVariantApplied) && lastLooks[0]==memberPath,

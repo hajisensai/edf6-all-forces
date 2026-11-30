@@ -460,6 +460,40 @@ void Existing() {
     }
     r.With(0);Check(!r.nodes[0]->session->SubmitPrepared(p,r.now),"same registered vehicle cannot receive duplicate crew transaction");
 }
+// An X-Morph APC's troops (apc_troops.cpp): a host-built foot squad of an ordinary catalog, made on every peer; only the
+// host submits it, only independent soldiers, and it waits behind a map call in flight instead of being dropped.
+Plan TroopPlan() {
+    Plan p;p.catalogId=5;p.count=4;p.target[0]=1;
+    for(unsigned i=0;i<4;++i) {
+        p.units[i].matrix[0]=p.units[i].matrix[5]=p.units[i].matrix[10]=p.units[i].matrix[15]=1;
+        p.units[i].resourceId=i==0 ? crew::kSupportLeaderResource : crew::kSupportRangerResource;
+    }
+    return p;
+}
+void PreparedTroops() {
+    {Room r(3);const Plan p=TroopPlan();
+     Check(ValidPreparedTroopPlan(p),"a foot squad is a troop plan");
+     r.With(1);Check(!r.nodes[1]->session->SubmitPrepared(p,r.now,PreparedKind::troops),"a guest cannot submit troops");
+     r.With(0);Check(r.nodes[0]->session->SubmitPrepared(p,r.now,PreparedKind::troops)!=0,"the host submits its APC's troops");r.Settle();
+     for(const auto& n:r.nodes)
+         Check(n->spawns==1 && n->last.count==4 && n->last.catalogId==5 && n->last.units[3].netId[12]!=0,
+               "every peer makes the same squad with derived identities");}
+    {Plan p=TroopPlan();p.units[1].role=1;Check(!ValidPreparedTroopPlan(p),"a soldier riding a unit is no foot squad");
+     p=TroopPlan();p.units[0].resourceId=kExistingVehicle;Check(!ValidPreparedTroopPlan(p),"an existing vehicle is no troop");
+     p=TroopPlan();p.catalogId=kMissionCrewCatalog;Check(!ValidPreparedTroopPlan(p),"the mission crew catalog is not troops'");
+     p=TroopPlan();p.catalogId=kPreparedDroneCatalog;Check(!ValidPreparedTroopPlan(p),"the drone catalog is not troops'");
+     p=TroopPlan();p.count=0;Check(!ValidPreparedTroopPlan(p),"an empty squad");
+     Room r(3);r.With(0);Check(!r.nodes[0]->session->SubmitPrepared(p,r.now,PreparedKind::troops),"the host's empty squad refused");
+     p=TroopPlan();r.nodes[0]->reject=true;
+     Check(!r.nodes[0]->session->SubmitPrepared(p,r.now,PreparedKind::troops),"a squad its own validate refuses is never sent");}
+    {Room r(3);r.nodes[0]->pending=true;
+     Check(r.Submit(1,5),"a guest's map call being planned");r.Settle();
+     r.With(0);Check(r.nodes[0]->session->SubmitPrepared(TroopPlan(),r.now,PreparedKind::troops)!=0,"troops queue behind it");r.Settle();
+     Check(r.nodes[1]->spawns==0,"nothing made while the map call plans");
+     r.nodes[0]->pending=false;
+     for(int i=0;i<6;++i)r.Settle();
+     for(unsigned n=0;n<3;++n)Check(r.nodes[n]->spawns==2,"the call, then the troops, made on every machine");}
+}
 // 2026-11-10 (docs/feature-npc-weapon-tier.md 2.4): a mission crew's plan carries the host's player's weapon on each
 // soldier (no request, no requester's arms: the host builds it); every peer makes the same and loads it before READY.
 void ExistingArms() {
@@ -1209,4 +1243,4 @@ void PreparedDroneDetails() {
     }
 }
 } // namespace
-int main() { PlanSpecComparison();PvpSupportCodec();PvpSupport();Codec();Arms();FencerHands();Capabilities();Variants();Loadout();RoomBuilds();RescueChannel();MapQueue();TransportResume();LocalOutcomes();Success();Failure();Epoch();Existing();ExistingArms();ActivationAndTransport();RequestOutcomes();PreparedDroneAdmission();PreparedDroneResources();PreparedDroneLifecycle();PreparedDroneFailure();PreparedDroneChannels();PreparedDroneDetails();PreparedDroneRecycling();PreparedDroneCapacity();PreparedDroneFailureIsNotCancellationAck();PreparedDroneCancelledBeforeBegin();LegacyTransactionCapacity();GenerationDetailsWithdrawal();std::printf("support protocol: %d checks passed\n",checks); }
+int main() { PlanSpecComparison();PvpSupportCodec();PvpSupport();Codec();Arms();FencerHands();Capabilities();Variants();Loadout();RoomBuilds();RescueChannel();MapQueue();TransportResume();LocalOutcomes();Success();Failure();Epoch();Existing();ExistingArms();PreparedTroops();ActivationAndTransport();RequestOutcomes();PreparedDroneAdmission();PreparedDroneResources();PreparedDroneLifecycle();PreparedDroneFailure();PreparedDroneChannels();PreparedDroneDetails();PreparedDroneRecycling();PreparedDroneCapacity();PreparedDroneFailureIsNotCancellationAck();PreparedDroneCancelledBeforeBegin();LegacyTransactionCapacity();GenerationDetailsWithdrawal();std::printf("support protocol: %d checks passed\n",checks); }

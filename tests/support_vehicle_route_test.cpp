@@ -22,6 +22,7 @@ float MapFloorRay(const float* from,const float* to,float* hit) noexcept {
     hit[0]=from[0];hit[1]=floor;hit[2]=from[2];return from[1]-floor;
 }
 Sea SeaAt(float,float,float*) noexcept {return Sea::land;}
+void MechJumpNpcDrive(unsigned char*,const float*,float) noexcept {}   // the route fixture drives no walking mech
 }
 #include "../src/npcpost.cpp"
 #include "../src/ground_navigation.cpp"
