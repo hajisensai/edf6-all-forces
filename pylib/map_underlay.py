@@ -649,6 +649,11 @@ class Report:
     notes: list[str] = field(default_factory=list)
     retiled: list[map_retile.Retiled] = field(default_factory=list)
     split: list[map_retile.Split] = field(default_factory=list)
+    # tools/make_map_underlay.py's clone pass (pylib/map_clone.py): the map's other files it changed ('MAC', 'RAB' ->
+    # bytes), block -> clones made, the RAB bytes they added
+    files: dict[str, bytes] = field(default_factory=dict)
+    clones: dict[str, int] = field(default_factory=dict)
+    clone_bytes: int = 0
 
     @property
     def memory(self) -> int:
@@ -670,6 +675,10 @@ class Report:
         out = [f'bodies {self.bodies_before} -> {self.bodies_after}, hkt {self.bytes_before} -> {self.bytes_after} bytes, '
                f'samples {self.samples} from {self.spacing:.3g} m, est. run-time memory {self.memory / 1024:.0f} KiB'
                + (', already underlaid' if self.already else '')]
+        if self.clones:
+            out.append(f'  clones: {sum(self.clones.values())} of {len(self.clones)} blocks placed several times '
+                       f'(+{self.clone_bytes / 1024**2:.1f} MiB RAB): '
+                       + ', '.join(f'{m} {n}' for m, n in sorted(self.clones.items())))
         for p in self.pieces:
             s = ''
             if p.gaps is not None and len(p.gaps):
@@ -717,6 +726,43 @@ def _spacing(pieces: list[tuple[float, float, int]]) -> list[float]:
     return each(lo / 8)
 
 
+def _ground_of(model: str, model_of: list[str], body) -> tuple | None:  # noqa: ANN001 - k -> Shapes.body(k)
+    """(its bodies with triangles, the ground ones (meshes), lo, hi of the ground, its triangles) of a piece, or None: the
+    model has no ground mesh in the MAD."""
+    own = [k for k, mo in enumerate(model_of) if mo == model and len(body(k)[0])]
+    ground = [k for k in own if body(k)[1]]
+    if not ground:
+        return None
+    pts = np.concatenate([body(k)[0].reshape(-1, 3) for k in ground])
+    return own, ground, pts.min(0), pts.max(0), sum(len(body(k)[0]) for k in ground)
+
+
+def _big_block(lo: np.ndarray, hi: np.ndarray) -> bool:
+    """A city block's ground of this extent gets a field of its own (AREA_MIN)."""
+    return (hi[0] - lo[0]) * (hi[2] - lo[2]) >= AREA_MIN
+
+
+def ground_blocks(mad: bytes, lookup: MapLookup) -> list[str]:
+    """The city blocks `build` gives a field (a map without FMB ground: `lookup.blocks` with a ground mesh in the MAD of
+    AREA_MIN extent), in `lookup.blocks` order; none on a map with FMB ground."""
+    if lookup.terrain or not lookup.blocks:
+        return []
+    shapes = Shapes(bigmap.Marc.parse(mad).get('collision.hkt'))
+    model_of = [name.split('.', 1)[0].lower() for name, *_ in shapes.bodies]
+    cache: dict[int, tuple[np.ndarray, bool]] = {}
+
+    def body(k: int) -> tuple[np.ndarray, bool]:
+        if k not in cache:
+            cache[k] = shapes.body(k)
+        return cache[k]
+    out = []
+    for model in lookup.blocks:
+        got = _ground_of(model, model_of, body)
+        if got is not None and _big_block(got[2], got[3]):
+            out.append(model)
+    return out
+
+
 def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Report]:
     """The MAD with an underlay body under every terrain piece, and what was done (`stats`: the gap between the
     surfaces and the field per sample, for --check). A MAD that has underlay bodies already is built again from its
@@ -747,17 +793,15 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         """The pieces: own meshes (the ground) and own bodies."""
         plan = []
         for model in lookup.blocks if city else lookup.terrain:
-            own = [k for k, mo in enumerate(model_of) if mo == model and len(bodies[k][0])]
-            ground = [k for k in own if bodies[k][1]]
-            if not ground:
+            got = _ground_of(model, model_of, lambda k: bodies[k])
+            if got is None:
                 if not city and report:
                     rep.pieces.append(PieceReport(model, note='no ground mesh in the MAD (the piece does not collide)'))
                 continue
-            pts = np.concatenate([bodies[k][0].reshape(-1, 3) for k in ground])
-            lo, hi = pts.min(0), pts.max(0)
-            if city and (hi[0] - lo[0]) * (hi[2] - lo[2]) < AREA_MIN:
+            own, ground, lo, hi, n = got
+            if city and not _big_block(lo, hi):
                 continue                            # a small block of a city map: the big ground pieces around it hold it
-            plan.append((model, own, ground, lo, hi, sum(len(bodies[k][0]) for k in ground)))
+            plan.append((model, own, ground, lo, hi, n))
         return plan
     plan = make_plan(True)
     if not plan:

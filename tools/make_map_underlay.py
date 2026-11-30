@@ -17,6 +17,10 @@ side in WORKERS processes at most (each holds one map: MAP_MEMORY), the files wr
     is, said so. So are MADs of older Havok formats (EDF5's 2015, EDF4.1's 2014 hkt: the plugin migrates those at load).
 A MAD that already has the bodies is built again from its stripped self: the same bytes are left as they are
 (map_underlay.build is idempotent), an older writer's underlay (the crashing DISTANCE_FIELD one) is replaced.
+Before the underlay, a city map's ground blocks placed several times are made one model per placement (pylib/map_clone.py:
+a model placed twice is one resource in the game, a pit in one would be in all), so that each can be dug: only where the
+map's MAC, RAB and MAD are all stock or OWNER's (`clonable`); the three are then written as OWNER's together (a removal
+takes them away whole). Elsewhere such a block stays one shared model and is not dug (a note says so).
 
 The switch is MapUnderlay in the plugin's ini (tools/config_keys.py; 0 = off): off, `remove` runs instead.
 
@@ -46,6 +50,7 @@ import crilayla  # noqa: E402
 import gamedir  # noqa: E402
 from i18n import tr  # noqa: E402
 import ledger  # noqa: E402
+import map_clone  # noqa: E402
 import map_retile  # noqa: E402,F401
 import map_underlay  # noqa: E402
 import model_workers  # noqa: E402
@@ -260,18 +265,46 @@ def basements(maps: Maps, name: str, mac: bytes, lookup: map_underlay.MapLookup)
         lookup.basements.append(_footprint(lo, hi, mb.pos(i), rot))
 
 
-def build_map(maps: Maps, name: str, stats: bool = False) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
-    """(MAD as read, underlaid MAD, report), or (None, why not, None)."""
+def clonable(led: ledger.Ledger, name: str) -> bool:
+    """The map's MAC, RAB and MAD may all be written under OWNER (stock ones, or ours): the clone pass changes the three
+    together, and only for files `remove` takes back whole."""
+    return all(_basis(led, f'MAP/{name}.{ext}')[0] == OWNER for ext in ('MAC', 'RAB', 'MAD'))
+
+
+def build_map(maps: Maps, name: str, stats: bool = False,
+              clone: bool | None = None) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
+    """(MAD before the underlay, underlaid MAD, report), or (None, why not, None). `clone` (None: `clonable` by the
+    game's ledger): first make each city ground block placed several times one model per placement (pylib/map_clone.py;
+    the MAC / RAB it changed in `report.files`, the MAD it changed is the first of the three)."""
     mad = maps.read(f'{name}.MAD')
     mac = maps.read(f'{name}.MAC')
     if mad is None or mac is None:
         return None, tr('没有 MAC / MAD', 'no MAC / MAD'), None
     if not havok2020(mad):
         return None, tr('碰撞是旧版 Havok 格式（插件载入时转换）', 'its collision is an older Havok format (the plugin migrates it at load)'), None
+    if clone is None:
+        clone = clonable(ledger.Ledger(maps.root), name)
+    files: dict[str, bytes] = {}
+    cloned = map_clone.Report()
+    notes: list[str] = []
+    if clone:
+        rab = maps.read(f'{name}.RAB')
+        if rab is None:
+            notes.append(f'{name}.RAB is missing: blocks placed several times not cloned')
+        else:
+            bad = map_clone.problems(mac, rab, mad)
+            if bad:
+                return None, tr(f'MAC / RAB / MAD 的克隆块对不上：{bad[0]}', f'the clones of MAC / RAB / MAD disagree: {bad[0]}'), None
+            mac2, rab2, mad, cloned = map_clone.clone(mac, rab, mad)
+            if mac2 != mac:
+                files = {'MAC': mac2, 'RAB': rab2}
+                mac = mac2
     lookup = map_underlay.MapLookup.from_mac(mac)
+    lookup.notes += notes + cloned.notes
     if not lookup.terrain and lookup.blocks:
         basements(maps, name, mac, lookup)
     out, rep = map_underlay.build(mad, lookup, stats)
+    rep.files, rep.clones, rep.clone_bytes = files, cloned.clones, sum(cloned.added_bytes.values())
     return mad, out, rep
 
 
@@ -316,7 +349,7 @@ def _job(root: str, name: str, check: bool) -> tuple[str, float, Any, Any, Any]:
         problems, stats = map_underlay.verify(out)
         problems += retile_problems(mad, out, rep)
         return name, time.perf_counter() - started, None, rep, (problems, stats)
-    return name, time.perf_counter() - started, None, rep, (out if out != mad else None)
+    return name, time.perf_counter() - started, None, rep, (out if out != mad or rep.files else None)
 
 
 def workers(jobs: int) -> int:
@@ -378,6 +411,19 @@ def install(root: str, say: Callable[[str], None] = print, cache: Any = None) ->
             continue
         for line in [p for p in rep.pieces if p.note]:
             say(f'  {name} {line.model}: {line.note}')
+        for ext, data in rep.files.items():          # the clone pass (only when all three files are OWNER's to write)
+            other = f'MAP/{name}.{ext}'
+            written.append(_put(led, cache, OWNER, other, data))
+            wanted.add(ledger.key(other))
+        for ext in ('MAC', 'RAB'):                   # cloned by an earlier install: still ours
+            other = f'MAP/{name}.{ext}'
+            if not rep.files and OWNER in led.owners(other):
+                wanted.add(ledger.key(other))
+        if rep.clones:
+            say(tr(f'  {name}：{len(rep.clones)} 种多处摆放的地面块拆成每处一个模型，共 {sum(rep.clones.values())} 个克隆'
+                   f'（RAB 增加 {rep.clone_bytes / 1024**2:.1f} MiB）',
+                   f'  {name}: {len(rep.clones)} ground blocks placed several times made one model per placement, '
+                   f'{sum(rep.clones.values())} clones (+{rep.clone_bytes / 1024**2:.1f} MiB of RAB)'))
         if rep.already:
             if owner == OWNER:
                 wanted.add(ledger.key(rel))

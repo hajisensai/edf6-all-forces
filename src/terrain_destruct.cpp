@@ -113,7 +113,7 @@ const unsigned char kMeshBuildHead[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x54,0x
 constexpr std::size_t kModelResVtbl=0x1A3AEB8,kModelResDtor=0x1107D20;
 const unsigned char kModelResDtorSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x8B,0xFA,
                                         0x48,0x8B,0xF1,0x48,0x81,0xC1,0xB0,0x00,0x00,0x00};
-// Which model a resource is (a block's placements each have their own model, tools/make_map_clones.py: the same
+// Which model a resource is (a block's placements each have their own model, pylib/map_clone.py: the same
 // meshes under another name): 0x18DD30 (the container lookup of `<model>.mdb`) makes the model's holder with
 // 0x185020(holder+0x10, archive+0x18 / +0x40, ModelResource, name) at its three sites; the resource is the archive's
 // "Model" entry +0x48, built (0x1107DB0 -> Init 0x1108100 -> each mesh 0x1106050) when the archive was read, so its

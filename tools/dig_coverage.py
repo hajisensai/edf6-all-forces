@@ -118,8 +118,9 @@ _REAL_GAPS = dd.ground_gaps
 
 
 def underlaid(game: str, name: str, read):  # noqa: ANN001, ANN201
-    """(reader whose <NAME>.MAD is the MAD after the underlay build = the installed state, the build report or None).
-    Built in memory (make_map_underlay.build_map); nothing is written. A map the build leaves alone (older Havok): as is."""
+    """(reader whose <NAME>.MAD is the MAD after the underlay build = the installed state, and <NAME>.MAC / .RAB the
+    ones its clone pass made, the build report or None). Built in memory (make_map_underlay.build_map); nothing is
+    written. A map the build leaves alone (older Havok): as is."""
     import make_map_underlay
     maps = _MAPS.get(game)
     if maps is None:
@@ -127,8 +128,8 @@ def underlaid(game: str, name: str, read):  # noqa: ANN001, ANN201
     mad, out, rep = make_map_underlay.build_map(maps, name)
     if mad is None:
         return read, None
-    key = f'{name}.MAD'.upper()
-    return (lambda n: out if n.upper() == key else read(n)), rep
+    built = {f'{name}.MAD'.upper(): out, **{f'{name}.{ext}'.upper(): data for ext, data in rep.files.items()}}
+    return (lambda n: built[n.upper()] if n.upper() in built else read(n)), rep
 
 
 def compound_counts(mad: bytes, model: str) -> list[int]:
