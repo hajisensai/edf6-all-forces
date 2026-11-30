@@ -258,7 +258,8 @@
   "apc_troops_logic": {
    "labels": [
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "test-data"
    ],
    "scripts": []
   },
@@ -1814,15 +1815,21 @@
   },
   "edf41_bullet_model_guard": {
    "labels": [
+    "plugin-ports",
     "test-data"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/edf41_bullet_model_guard.py"
+   ]
   },
   "edf41_bullet_model_native": {
    "labels": [
+    "plugin-ports",
     "test-data"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/edf41_bullet_model_native_audit.py"
+   ]
   },
   "edf41_caption_contract": {
    "labels": [
