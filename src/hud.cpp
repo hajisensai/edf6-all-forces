@@ -405,7 +405,8 @@ void NpcPingHud(void* drawer,void* ctx,Text* text,const float* vp,float width,fl
 }
 
 // The aura trucks (aura.cpp): each standing aura's edge on the ground near the player, dashed in its kind's colour, and
-// under the banners what reaches the player now (one line: the kinds and their strengths).
+// under the banners what reaches the player now (one line: the kinds and their strengths). The Tortuga's domes alike:
+// their edge dashed in blue, and the pool left of the one over the player on the same line.
 void AuraHud(void* drawer,void* ctx,Text* text,const float* vp,float width,float height,float s,Line* lines,int* at) noexcept {
     static AuraView v;   // the draw thread's own (a view is too big to copy onto its stack each frame)
     if(!AuraViewNow(&v))return;
@@ -420,7 +421,17 @@ void AuraHud(void* drawer,void* ctx,Text* text,const float* vp,float width,float
                 WorldSeg(drawer,ctx,x0,y0,x1,y1,2.0f*s,tint);
         }
     }
-    if(!v.here.kinds)return;
+    alignas(16) static const float kDomeTint[4]={0.45f,0.65f,1.0f,0.95f};
+    for(int i=0;i<v.domes && i<kAuraDomes;++i) {
+        const AuraRingView& r=v.dome[i];
+        for(int j=0;j<r.points && j<kAuraRing;j+=2) {
+            float x0,y0,x1,y1;
+            const int k=(j+1)%r.points;
+            if(sight::ToScreen(vp,r.pt[j],1.0f,width,height,&x0,&y0) && sight::ToScreen(vp,r.pt[k],1.0f,width,height,&x1,&y1))
+                WorldSeg(drawer,ctx,x0,y0,x1,y1,2.0f*s,kDomeTint);
+        }
+    }
+    if(!v.here.kinds && !v.underDome)return;
     wchar_t line[160];
     int n=std::swprintf(line,_countof(line),L"%ls",Tr(Tx::auraTitle));
     const auto room=[&]() noexcept { return n>=0 && n<static_cast<int>(_countof(line))-2; };
@@ -430,8 +441,9 @@ void AuraHud(void* drawer,void* ctx,Text* text,const float* vp,float width,float
     if(v.here.attack>0.0f && room()){gap();step(std::swprintf(line+n,rest(),Tr(Tx::auraAttack),static_cast<int>(std::lround(v.here.attack*100.0f))));}
     if(v.here.repair>0.0f && room()){gap();step(std::swprintf(line+n,rest(),Tr(Tx::auraRepair),static_cast<double>(v.here.repair*100.0f)));}
     if(v.here.ammo>0.0f && room()){gap();step(std::swprintf(line+n,rest(),Tr(Tx::auraAmmo),static_cast<double>(v.here.ammo*100.0f)));}
+    if(v.underDome && room()){gap();step(std::swprintf(line+n,rest(),Tr(Tx::auraDome),v.domePercent));}
     if(n<0)return;
-    const float* const tint=v.here.attack>0.0f ? kAmber : v.here.repair>0.0f ? kGreen : kCyan;
+    const float* const tint=v.here.attack>0.0f ? kAmber : v.here.repair>0.0f ? kGreen : v.here.ammo>0.0f ? kCyan : kDomeTint;
     Label(text,lines,at,width*0.5f,height*0.5f+318.0f*s,1,kLineScale*0.75f,tint,L"%ls",line);
 }
 

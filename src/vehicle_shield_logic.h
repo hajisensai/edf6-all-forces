@@ -160,6 +160,14 @@ inline bool DomeHear(Dome& d,std::uint64_t sender,float taken,float pool) noexce
     return true;
 }
 // The Tortuga's own dome's friend test: `pos` of a friend within `radius` of the dome's centre `at`.
+// What the HUD shows of the dome over the player (aura.cpp Publish): its pool left in whole percent, 0..100 (a sliver
+// left shows 1, not 0: 0 is the dome gone).
+inline int DomePercent(float left,float pool) noexcept {
+    if(!(pool>0.0f) || !(left>0.0f))return 0;
+    if(!(left<pool))return 100;
+    const int p=static_cast<int>(left*100.0f/pool);
+    return p<1 ? 1 : p>99 ? 99 : p;
+}
 inline bool DomeCovers(const float* at,float radius,const float* pos) noexcept {
     if(!at || !pos || !(radius>0.0f))return false;
     const float d[3]={at[0]-pos[0],at[1]-pos[1],at[2]-pos[2]};

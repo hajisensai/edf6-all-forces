@@ -333,7 +333,21 @@ void Apply(const aura::Msg& m,float dt,ULONGLONG frame) noexcept {
     }
 }
 
-// The HUD's view: the rings near the player (each kRingMs, on the ground under them) and what reaches it.
+// A ring of `radius` round `pos`, each point on the ground under it (the HUD draws it dashed).
+void FillRing(AuraRingView& r,const float* pos,float radius) noexcept {
+    r.points=kAuraRing;
+    for(int j=0;j<kAuraRing;++j) {
+        const float a=2.0f*kPi*static_cast<float>(j)/static_cast<float>(kAuraRing);
+        const float x=pos[0]+radius*std::cos(a),z=pos[2]+radius*std::sin(a);
+        const float top[3]={x,pos[1]+60.0f,z},bottom[3]={x,pos[1]-60.0f,z};
+        float hit[3];
+        r.pt[j][0]=x;r.pt[j][2]=z;
+        r.pt[j][1]=(MapRay(top,bottom,hit)>=0.0f ? hit[1] : pos[1])+0.5f;
+    }
+}
+
+// The HUD's view: the rings near the player (each kRingMs, on the ground under them) and what reaches it; the Tortuga
+// domes alike (their edge, and the pool left of the one over the player).
 void Publish(const aura::Msg& m,ULONGLONG ms) noexcept {
     const unsigned char* const human=PlayerHuman();
     aura::Effect here{};
@@ -348,17 +362,34 @@ void Publish(const aura::Msg& m,ULONGLONG ms) noexcept {
             const aura::Source& s=m.sources[i];
             if(s.team!=player.team || aura::Dist2(s.pos,at)>(kRingReach+s.radius)*(kRingReach+s.radius))continue;
             AuraRingView& r=next.ring[next.rings++];
-            r.kind=s.kind;r.points=kAuraRing;
-            for(int j=0;j<kAuraRing;++j) {
-                const float a=2.0f*kPi*static_cast<float>(j)/static_cast<float>(kAuraRing);
-                const float x=s.pos[0]+s.radius*std::cos(a),z=s.pos[2]+s.radius*std::sin(a);
-                const float top[3]={x,s.pos[1]+60.0f,z},bottom[3]={x,s.pos[1]-60.0f,z};
-                float hit[3];
-                r.pt[j][0]=x;r.pt[j][2]=z;
-                r.pt[j][1]=(MapRay(top,bottom,hit)>=0.0f ? hit[1] : s.pos[1])+0.5f;
-            }
+            r.kind=s.kind;
+            FillRing(r,s.pos,s.radius);
         }
     }
+    // The standing domes (aura::Active and a pool left, DomeFrame), read under domeLock; their rays outside it.
+    struct Seen { float pos[3]; float radius; };
+    Seen domes[kAuraDomes];
+    int nd=0;
+    bool under=false;
+    int percent=0;
+    if(have) {
+        AcquireSRWLockShared(&domeLock);
+        for(const Truck& t:trucks) {
+            if(t.dome<0 || !t.domeUp || ms-t.seen>kGoneMs)continue;
+            const vshield::Spec& spec=vshield::kSpecs[t.dome];
+            if(!under && vshield::DomeCovers(t.pos,spec.domeRadius,at)) {
+                under=true;
+                percent=vshield::DomePercent(vshield::DomeLeft(t.pool,spec.domePool),spec.domePool);
+            }
+            const float reach=kRingReach+spec.domeRadius;
+            if(nd<kAuraDomes && aura::Dist2(t.pos,at)<=reach*reach) {
+                Seen& d=domes[nd++];
+                std::memcpy(d.pos,t.pos,12);d.radius=spec.domeRadius;
+            }
+        }
+        ReleaseSRWLockShared(&domeLock);
+    }
+    if(rays)for(int i=0;i<nd;++i)FillRing(next.dome[i],domes[i].pos,domes[i].radius);
     // what the HUD block shows, logged when it changes (a kind flickering: which source and how far, LogStates)
     if(stateLines<aura::kStateLines && (!hereLogged || here.kinds!=hereKinds) && (ms<hereAt || ms-hereAt>=aura::kStateGapMs)) {
         ++stateLines;hereLogged=true;hereKinds=here.kinds;hereAt=ms;
@@ -369,13 +400,17 @@ void Publish(const aura::Msg& m,ULONGLONG ms) noexcept {
     AcquireSRWLockExclusive(&viewLock);
     if(rays){view.rings=next.rings;std::memcpy(view.ring,next.ring,sizeof(next.ring));}
     if(!m.count)view.rings=0;
+    if(rays){view.domes=nd;std::memcpy(view.dome,next.dome,sizeof(next.dome));}
+    if(!nd)view.domes=0;
     view.here=here;
+    view.underDome=under;view.domePercent=percent;
     ReleaseSRWLockExclusive(&viewLock);
 }
 
 void ClearView() noexcept {
     AcquireSRWLockExclusive(&viewLock);
     view.rings=0;view.here=aura::Effect{};
+    view.domes=0;view.underDome=false;view.domePercent=0;
     ReleaseSRWLockExclusive(&viewLock);
     ringAt=0;
 }
@@ -538,7 +573,7 @@ bool AuraViewNow(AuraView* out) noexcept {
     AcquireSRWLockShared(&viewLock);
     *out=view;
     ReleaseSRWLockShared(&viewLock);
-    return out->rings>0 || out->here.kinds!=0;
+    return out->rings>0 || out->here.kinds!=0 || out->domes>0 || out->underDome;
 }
 
 plugin_net::Channel AuraNetChannel() noexcept {

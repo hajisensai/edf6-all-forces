@@ -18,6 +18,7 @@ plugin_net::Channel AuraNetChannel() noexcept;     // support_net.cpp registers 
 // The HUD's view (hud.cpp AuraHud, the draw thread): each standing aura's edge on the ground near the player, and what
 // reaches the local player (on foot or its vehicle).
 constexpr int kAuraRing=48;
+constexpr int kAuraDomes=4;   // the Tortuga domes whose edge is drawn at once
 struct AuraRingView {
     aura::Kind kind;
     int points;
@@ -27,6 +28,10 @@ struct AuraView {
     int rings;
     AuraRingView ring[aura::kMaxSources];
     aura::Effect here;
+    int domes;                       // the standing Tortuga domes near the player: their edge (the kind unused)
+    AuraRingView dome[kAuraDomes];
+    bool underDome;                  // the player stands under one: what is left of its pool (vshield::DomePercent)
+    int domePercent;
 };
 bool AuraViewNow(AuraView* out) noexcept;
 }  // namespace crew

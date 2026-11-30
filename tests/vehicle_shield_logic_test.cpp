@@ -116,6 +116,10 @@ int main() {
     bool all=true;
     for(int i=0;i<kDomePeers;++i)all=all && DomeHear(many,static_cast<std::uint64_t>(i+1),1.0f,pool);
     Check(all && !DomeHear(many,1000,1.0f,pool) && DomeHear(many,3,2.0f,pool),"eight senders, a ninth refused, a known one still counts");
+    // What the HUD shows of it (aura.cpp Publish / hud.cpp AuraHud).
+    Check(DomePercent(pool,pool)==100 && DomePercent(pool*2.0f,pool)==100 && DomePercent(pool*0.5f,pool)==50,"whole, half");
+    Check(DomePercent(0.0f,pool)==0 && DomePercent(-1.0f,pool)==0 && DomePercent(1.0f,0.0f)==0,"gone or no pool: 0");
+    Check(DomePercent(pool*0.001f,pool)==1 && DomePercent(pool*0.9999f,pool)==99,"a sliver shows 1, almost whole 99");
     // Who it covers.
     const float at[3]={0,0,0},in[3]={20,5,20},out[3]={30,0,30};
     Check(DomeCovers(at,32.0f,in) && !DomeCovers(at,32.0f,out) && !DomeCovers(at,0.0f,in) && !DomeCovers(nullptr,32.0f,in),"inside the radius");
