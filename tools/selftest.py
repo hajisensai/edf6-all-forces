@@ -16480,9 +16480,9 @@ def main(argv: list[str] | None = None) -> int:
     (pylib/checklock.py core, pylib/testpool.py: with a check or another selftest running, they share the cores test
     by test). The tests share no file outside their own temporary folders. Took ~21 min in one process (2026-10-25)."""
     argv = sys.argv[1:] if argv is None else argv
-    import checklock   # below normal, the machine's core slots (pylib/checklock.py)
+    import checklock   # idle priority and off the game's cores (gentle), the machine's core slots (pylib/checklock.py)
     import heartbeat   # a line every few minutes for whoever watches the run (pylib/heartbeat.py): a test can be silent for long
-    checklock.below_normal()
+    checklock.gentle()   # started by a check: its job holds this process already
     with checklock.running(f'tools/selftest.py ({os.path.basename(ROOT)})'), \
             heartbeat.beating('selftest.py', lambda: f'{_reported[0]}/{len(TESTS)} done'):
         return _main(argv)

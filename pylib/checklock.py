@@ -19,7 +19,7 @@ import json
 import os
 import threading
 import time
-from typing import Iterator
+from typing import Callable, Iterator
 
 import heartbeat
 
@@ -28,16 +28,13 @@ HELD = 'EDF6_CHECK_LOCK'
 
 
 _JOB = None   # the job object children_die_with_me() put this process in: open as long as the process lives
+_JOB_IDLE = False   # gentle(): the job holds its processes at IDLE_PRIORITY_CLASS
+_JOB_MASK = 0       # the job's affinity mask (JOB_OBJECT_LIMIT_AFFINITY), 0: no limit set yet
+_JOB_LOCK = threading.Lock()
+GENTLE = 'EDF6_GENTLE'   # set by gentle(): the pid whose job holds this process and everything it starts
 
 
-def children_die_with_me() -> None:
-    """Every process this one starts from now on, and theirs, ends when this one does, however it ends (killed
-    included): Windows puts them in a job object set to KILL_ON_JOB_CLOSE whose only handle this process holds, so the
-    system closes it, and ends them, when this process goes. A check.py killed alone left its ctest and selftest
-    running against the same build folder, under the next check. Elsewhere: nothing (CI and this machine are Windows)."""
-    global _JOB
-    if os.name != 'nt' or _JOB is not None:
-        return
+def _kernel32():
     import ctypes
     from ctypes import wintypes
     k = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -46,6 +43,18 @@ def children_die_with_me() -> None:
     k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     k.GetCurrentProcess.restype = wintypes.HANDLE
+    k.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k.GetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_size_t),
+                                         ctypes.POINTER(ctypes.c_size_t)]
+    return k
+
+
+def _job_limits(k) -> None:
+    """Writes the job's limits: KILL_ON_JOB_CLOSE always, IDLE_PRIORITY_CLASS for every process in it (_JOB_IDLE),
+    the affinity mask (_JOB_MASK). The kernel applies them to the processes already in the job and to every one it
+    gets; a priority class or an affinity a process sets itself is overridden. Under _JOB_LOCK."""
+    import ctypes
+    from ctypes import wintypes
 
     class Basic(ctypes.Structure):
         _fields_ = [('PerProcessUserTimeLimit', ctypes.c_int64), ('PerJobUserTimeLimit', ctypes.c_int64),
@@ -62,16 +71,39 @@ def children_die_with_me() -> None:
                     ('JobMemoryLimit', ctypes.c_size_t), ('PeakProcessMemoryUsed', ctypes.c_size_t),
                     ('PeakJobMemoryUsed', ctypes.c_size_t)]
 
+    info = Extended()
+    basic = info.BasicLimitInformation
+    basic.LimitFlags = 0x2000   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if _JOB_IDLE:
+        basic.LimitFlags |= 0x20   # JOB_OBJECT_LIMIT_PRIORITY_CLASS
+        basic.PriorityClass = 0x40   # IDLE_PRIORITY_CLASS
+    if _JOB_MASK:
+        # Kept once set, with every core to give them back: a job whose affinity limit is cleared leaves its
+        # processes on the cores the limit gave them (measured, Windows 11 26200).
+        basic.LimitFlags |= 0x10   # JOB_OBJECT_LIMIT_AFFINITY
+        basic.Affinity = _JOB_MASK
+    if not k.SetInformationJobObject(_JOB, 9, ctypes.byref(info), ctypes.sizeof(info)):   # ExtendedLimitInformation
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def children_die_with_me() -> None:
+    """Every process this one starts from now on, and theirs, ends when this one does, however it ends (killed
+    included): Windows puts them in a job object set to KILL_ON_JOB_CLOSE whose only handle this process holds, so the
+    system closes it, and ends them, when this process goes. A check.py killed alone left its ctest and selftest
+    running against the same build folder, under the next check. Elsewhere: nothing (CI and this machine are Windows)."""
+    global _JOB
+    if os.name != 'nt' or _JOB is not None:
+        return
+    import ctypes
+    k = _kernel32()
     job = k.CreateJobObjectW(None, None)   # not inheritable: no child holds it open after this process is gone
     if not job:
         raise ctypes.WinError(ctypes.get_last_error())
-    info = Extended()
-    info.BasicLimitInformation.LimitFlags = 0x2000   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    if not k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):   # ExtendedLimitInformation
-        raise ctypes.WinError(ctypes.get_last_error())
+    _JOB = job
+    with _JOB_LOCK:
+        _job_limits(k)
     if not k.AssignProcessToJobObject(job, k.GetCurrentProcess()):
         raise ctypes.WinError(ctypes.get_last_error())
-    _JOB = job
     # The compiler's PDB server (mspdbsrv.exe, /Zi /FS) is one per endpoint for the whole machine: the first compile
     # to need it starts it, and here that compile is in the job, so the server is too and ends with this process,
     # under every other session's build connected to it (their compiles fail on the PDB). This process's builds get
@@ -79,13 +111,90 @@ def children_die_with_me() -> None:
     os.environ['_MSPDBSRV_ENDPOINT_'] = f'edf6-check-{os.getpid()}'
 
 
+# While the game runs, the cores no offline work on this machine takes (a check, a selftest, a build: gentle()).
+# Idle priority alone does not keep the game fed (2026-12-01, live run 4: check.py --full beside the game, every core
+# busy at idle priority, the game on 0.02-0.11 of a core, 15 frames of 1.3-7.5 s): the NVIDIA driver's ~80 worker
+# threads in the game run at THREAD_PRIORITY_IDLE, base priority 1 in any priority class, below an idle-class
+# compiler's 4, and the game waits on them (its render ring). A thread at priority 1 beside busy idle-class threads
+# runs when the balance set manager boosts it, seconds later (measured: a normal-class process's THREAD_PRIORITY_IDLE
+# worker, 2.8 s at worst beside a check, 15 ms at THREAD_PRIORITY_NORMAL); on a core nothing else may use it runs
+# at once. A process cannot be below priority 1, so the cores are the only way.
+def game_cores(cores: int) -> int:
+    """How many of `cores` logical cores gentle() leaves to the game while it runs: a quarter, at least 2."""
+    return max(2, cores // 4) if cores > 2 else 0
+
+
+def offline_mask(system_mask: int, game_running: bool) -> int:
+    """The cores the offline work may use: every core of `system_mask`; while the game runs, all but the top
+    game_cores() of them (the same ones for every gentle() process on the machine, so they stay free)."""
+    if not game_running:
+        return system_mask
+    cores = [b for b in range(system_mask.bit_length()) if system_mask >> b & 1]
+    return sum(1 << b for b in cores[:len(cores) - game_cores(len(cores))])
+
+
+def game_running() -> bool:
+    """Whether the game (gamelaunch.PROCESS) runs on this machine: the user's or a test's."""
+    import gamelaunch
+    try:
+        return bool(gamelaunch.pids_of(gamelaunch.PROCESS, gamelaunch.processes()))
+    except OSError:
+        return False
+
+
+GAME_POLL = 1.0   # seconds between gentle()'s looks at whether the game runs
+
+
+def _yield_to_game(k, detect: Callable[[], bool], stop: threading.Event) -> None:
+    import ctypes
+    global _JOB_MASK
+    proc, system = ctypes.c_size_t(), ctypes.c_size_t()
+    if not k.GetProcessAffinityMask(k.GetCurrentProcess(), ctypes.byref(proc), ctypes.byref(system)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    while True:
+        mask = offline_mask(system.value, detect())
+        if mask != _JOB_MASK:
+            with _JOB_LOCK:
+                _JOB_MASK = mask
+                _job_limits(k)
+        if stop.wait(GAME_POLL):
+            return
+
+
+def gentle(idle: bool = True, detect: Callable[[], bool] | None = None) -> threading.Event | None:
+    """This process and everything it starts, and theirs, in one job (children_die_with_me) that the kernel holds at
+    IDLE_PRIORITY_CLASS (`idle`: a child that raises its own class is put back; inheriting it is not enough) and,
+    while the game runs (`detect`, default game_running(), looked at every GAME_POLL s), off the game_cores() cores
+    it leaves the game. Started inside another process's gentle() job (GENTLE names it): nothing, that job holds this
+    one too. Elsewhere: os.nice (below_normal). The event returned stops the watch (tests)."""
+    global _JOB_IDLE
+    if os.environ.get(GENTLE) and os.environ[GENTLE] != str(os.getpid()):
+        return None
+    if os.name != 'nt':
+        if idle:
+            below_normal()
+        return None
+    children_die_with_me()
+    k = _kernel32()
+    with _JOB_LOCK:
+        _JOB_IDLE = idle
+        _job_limits(k)
+    if idle:
+        below_normal()
+    os.environ[GENTLE] = str(os.getpid())
+    stop = threading.Event()
+    threading.Thread(target=_yield_to_game, args=(k, detect or game_running, stop), daemon=True,
+                     name='checklock.gentle').start()
+    return stop
+
+
 def below_normal() -> None:
-    """This process at idle priority (the name kept: what it asks is "below everything the user runs"); on Windows
-    every process it starts inherits the class. Idle, not below normal: a perfrun's game runs below normal, and a
-    check's ctest beside it at the same class took its cores (2026-11-28: the game at 5% of a core, 921 ms frames)."""
+    """This process at idle priority (the name kept: what it asks is "below everything the user runs"). The processes
+    it starts inherit the class, but one may raise its own (measured): gentle()'s job holds the whole tree. Idle, not
+    below normal: a perfrun's game runs below normal, and a check's ctest beside it at the same class took its cores
+    (2026-11-28: the game at 5% of a core, 921 ms frames)."""
     if os.name == 'nt':
-        import ctypes
-        k = ctypes.windll.kernel32
+        k = _kernel32()
         k.SetPriorityClass(k.GetCurrentProcess(), 0x40)   # IDLE_PRIORITY_CLASS: below the game's BELOW_NORMAL
     else:
         with contextlib.suppress(OSError):

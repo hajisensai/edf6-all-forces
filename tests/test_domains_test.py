@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import shutil
 import os
 import subprocess
 import sys
@@ -658,6 +659,131 @@ class ChildrenDieWithMe(unittest.TestCase):
         r = subprocess.run([sys.executable, '-c', code], stdout=subprocess.PIPE, text=True, check=True)
         pid, endpoint = r.stdout.split()
         self.assertEqual(endpoint, f'edf6-check-{pid}')
+
+
+class GameCores(unittest.TestCase):
+    """pylib/checklock.py offline_mask: the cores gentle() work may use, with and without the game."""
+
+    def test_the_top_quarter_is_the_games_while_it_runs(self) -> None:
+        self.assertEqual(checklock.game_cores(16), 4)
+        self.assertEqual(checklock.game_cores(4), 2)
+        self.assertEqual(checklock.offline_mask(0xFFFF, False), 0xFFFF)
+        self.assertEqual(checklock.offline_mask(0xFFFF, True), 0x0FFF)
+        self.assertEqual(checklock.offline_mask(0b1111, True), 0b0011)
+        self.assertEqual(checklock.offline_mask(0b1011_0110, True), 0b0001_0110)   # a mask with holes: its own cores
+        self.assertEqual(checklock.offline_mask(0b11, True), 0b11)   # two cores: nothing to give
+
+
+@unittest.skipUnless(os.name == 'nt', 'a job object is Windows')
+class Gentle(unittest.TestCase):
+    """pylib/checklock.py gentle(): the whole tree a check, a selftest or a build starts at idle priority, held by the
+    kernel, and off the game's cores while the game runs. 2026-12-01 live run 4: check.py said "idle priority" but
+    asked for it through a truncated handle (windll's int GetCurrentProcess): the call failed, every check ran at
+    normal priority above the below-normal game, which got 0.02-0.11 of a core."""
+
+    def setUp(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.WinDLL('kernel32', use_last_error=True)
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.GetPriorityClass.argtypes = [wintypes.HANDLE]
+        k.GetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_size_t),
+                                             ctypes.POINTER(ctypes.c_size_t)]
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+        self.k, self.ctypes = k, ctypes
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def of(self, pid: int) -> tuple[int, int, int]:
+        """(priority class, affinity mask, the system's mask) of process `pid`."""
+        h = self.k.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+        self.assertTrue(h, self.ctypes.get_last_error())
+        try:
+            mine, system = self.ctypes.c_size_t(), self.ctypes.c_size_t()
+            self.assertTrue(self.k.GetProcessAffinityMask(h, self.ctypes.byref(mine), self.ctypes.byref(system)))
+            return self.k.GetPriorityClass(h), mine.value, system.value
+        finally:
+            self.k.CloseHandle(h)
+
+    def tree(self, flag: str) -> tuple[subprocess.Popen, list[int]]:
+        """A process that calls gentle() (the game "runs" while `flag` exists), its child that asks for above normal
+        priority, and that child's child: their pids, once all three are up."""
+        grandchild = 'import time; print("up", flush=True); time.sleep(120)'
+        child = ('import ctypes, subprocess, sys, time\n'
+                 'from ctypes import wintypes\n'
+                 'k = ctypes.WinDLL("kernel32")\n'
+                 'k.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]\n'
+                 'assert k.SetPriorityClass(wintypes.HANDLE(-1), 0x8000)\n'   # ABOVE_NORMAL, a correct handle
+                 f'g = subprocess.Popen([sys.executable, "-c", {grandchild!r}], stdout=subprocess.PIPE, text=True)\n'
+                 'g.stdout.readline()\n'
+                 'print(g.pid, flush=True)\n'
+                 'time.sleep(120)\n')
+        code = ('import os, subprocess, sys, time\n'
+                f'sys.path.insert(0, {os.path.join(ROOT, "pylib")!r})\n'
+                'import checklock\n'
+                'checklock.GAME_POLL = 0.05\n'
+                f'checklock.gentle(detect=lambda: os.path.exists({flag!r}))\n'
+                f'c = subprocess.Popen([sys.executable, "-c", {child!r}], stdout=subprocess.PIPE, text=True)\n'
+                'print(os.getpid(), c.pid, c.stdout.readline().strip(), flush=True)\n'
+                'time.sleep(120)\n')
+        env = {k: v for k, v in os.environ.items() if k != checklock.GENTLE}   # its own job, inside a check's too
+        p = subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE, text=True, env=env)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)   # its job ends the child and the grandchild with it
+        self.addCleanup(p.stdout.close)
+        return p, [int(x) for x in p.stdout.readline().split()]
+
+    def until(self, pids: list[int], want_mask: int) -> list[int]:
+        """The affinity masks of `pids` once they are all `want_mask` (at most ~20 s: a poll of 0.05 s)."""
+        import time
+        for _ in range(400):
+            masks = [self.of(pid)[1] for pid in pids]
+            if all(m == want_mask for m in masks):
+                return masks
+            time.sleep(0.05)
+        return masks
+
+    def test_the_whole_tree_is_idle_even_a_child_that_raises_itself(self) -> None:
+        _, pids = self.tree(os.path.join(self.tmp, 'no-game'))
+        self.assertEqual(len(pids), 3)
+        for pid in pids:
+            self.assertEqual(self.of(pid)[0], 0x40, f'pid {pid} not IDLE_PRIORITY_CLASS')
+
+    def test_off_the_games_cores_while_it_runs_and_back_after(self) -> None:
+        flag = os.path.join(self.tmp, 'game')
+        _, pids = self.tree(flag)
+        _, mine, system = self.of(os.getpid())
+        if bin(system).count('1') <= 2:
+            self.skipTest('two cores or fewer: none to give the game')
+        if mine != system:   # a nested job's cores are a subset of its parent's: every core is not this one's to give
+            self.skipTest('this process is held off some cores already (a check beside a running game)')
+        self.assertEqual(self.until(pids, system), [system] * 3)
+        open(flag, 'w').close()   # the game starts
+        game = checklock.offline_mask(system, True)
+        self.assertNotEqual(game, system)
+        self.assertEqual(self.until(pids, game), [game] * 3, 'the tree kept the game\'s cores')
+        os.remove(flag)   # the game ends: every core back (a cleared limit would leave them where they were)
+        self.assertEqual(self.until(pids, system), [system] * 3)
+
+    def test_inside_another_gentle_job_it_does_nothing(self) -> None:
+        saved = os.environ.get(checklock.GENTLE)
+        os.environ[checklock.GENTLE] = str(os.getpid() + 1)
+        try:
+            self.assertIsNone(checklock.gentle(detect=lambda: True))
+        finally:
+            if saved is None:
+                os.environ.pop(checklock.GENTLE, None)
+            else:
+                os.environ[checklock.GENTLE] = saved
+
+    def test_check_selftest_and_build_go_through_it(self) -> None:
+        def text(rel: str) -> str:
+            with open(os.path.join(ROOT, rel), encoding='utf-8') as f:
+                return f.read()
+        self.assertIn("checklock.gentle(idle='--normal-priority' not in argv)", text('tools/check.py'))
+        self.assertIn('checklock.gentle()', text('tools/selftest.py'))
+        self.assertIn('tools\\gentle.py" cmake --build', text('build.cmd'))
 
 
 class BlindScans(unittest.TestCase):
