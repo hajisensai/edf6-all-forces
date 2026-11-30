@@ -876,15 +876,17 @@ inline bool GetEvent(const unsigned char* in,std::size_t n,Event& e) noexcept {
 // the field is found by walking each body's shape tree (FindLeaves), and a ray's shape key is followed down the same
 // tree (KeyToInstance), so the instance turned off is the ground mesh's in its own compound, never the field nor the
 // whole ground compound the merged compound holds.
-// hknpShape: type u8 +0x18, dispatch type u8 +0x19 (0xEBCE6D), numShapeKeyBits u8 +0x14. hknpCompoundShape: instances
-// an hkRelArray at +0x48 (i64 from +0x48), count i32 +0x50. hknpShapeInstance (0x40, the child walk 0xDC5760): rotation
+// hknpShape: type u8 +0x18, dispatch type u8 +0x19 (0xEBCE6D), numShapeKeyBits u8 +0x1C (the collector 0xDC5877, the
+// compound ctor 0xDC3DC7: the bit length of the instance count; +0x10 is the qword 1 of the base ctor 0xDFBDF1, so +0x14
+// is always 0: read there, every compound was a leaf and no field was ever found, live round 3 2026-12-01).
+// hknpCompoundShape: instances an hkRelArray at +0x48 (i64 from +0x48), count i32 +0x50. hknpShapeInstance (0x40, the child walk 0xDC5760): rotation
 // quaternion xyzw +0x00 (0xDC5B3D), translation +0x10 (0xDC5B2A), scale +0x20 (0xDC5D6A), flags u8/u16 +0x1E (0x40
 // enabled 0xDC5816, 0x04 rotated, 0x08 scaled 0xDC5AED, 0x01 a free slot), the child shape an i64 relative pointer at
 // +0x30 (from +0x30, 0 = none: 0xDC59B3..0xDC59CA). A shape key: the compound's instance in its top numShapeKeyBits
 // bits, the child's key in the bits below, shifted up (the caller's convention since the first single-level version).
 // `readable(p, n)`: whether n bytes at p may be read (the game's memory; a test's own buffers).
 namespace hk {
-constexpr std::size_t kShapeKeyBits=0x14,kShapeType=0x18,kShapeDispatch=0x19,kCompoundRel=0x48,kCompoundCount=0x50,
+constexpr std::size_t kShapeKeyBits=0x1C,kShapeType=0x18,kShapeDispatch=0x19,kCompoundRel=0x48,kCompoundCount=0x50,
                       kCompoundHead=0x58,kInstanceSize=0x40,kInstanceQuat=0x00,kInstancePos=0x10,kInstanceScale=0x20,
                       kInstanceFlags=0x1E,kInstanceShape=0x30;
 constexpr std::uint8_t kTypeCompound=11,kDispatchComposite=3;

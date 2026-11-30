@@ -110,7 +110,27 @@ compound 遍历子形状时只会递归进 dispatch 3（COMPOSITE）的子形状
 - 修法：`terraindig::hk::FindLeaves` 沿每个 body 的形状树向下找高度场，位姿 = body 位姿 ∘ instance 位姿；挖坑关地面网格时
   `KeyToInstance` 按射线 shape key 逐层下钻到最内层 compound 的网格 instance，不会关掉合成 compound 的 instance 0
   （整块地面）或托底本身。离线测试：`tests/terrain_destruct_test.cpp` TestShapeTree。
-- [推断] shape key 的分层约定（外层 instance 占最高 numShapeKeyBits 位，子 key 左移接在下面）沿用单层版本的写法，没有单独逆向。
+- [证实，2026-12-01 补] shape key 的分层约定：子形状遍历 0xDC5760 给第 idx 个 instance 的 key 是
+  `((idx+1) << (32 - bits - 父层已用位)) - 1` 再或上父 key 的高位，即外层 instance 占最高 numShapeKeyBits 位、
+  低位全 1，子层接在下面。插件 `index = key >> (32 - bits)` 与之一致。
+
+### 5.1 实机第 3 轮仍 fieldsSeen=0（2026-12-01，build d6b92e0ef4）
+
+现象：5 张测试图 `FindField` 全部 `no height field underlay found (0 height fields in the world...)`。
+
+- [证实] 根因：`hk::kShapeKeyBits` 写成 +0x14。numShapeKeyBits 实际在 **+0x1C**（u8）：子形状遍历 0xDC5877
+  `movzx byte [r13+0x1c]`，compound 构造 0xDC3CF0 在 0xDC3D92..0xDC3DC7 把 instance 数的位长写到 +0x1C；
+  hknpShape 基类构造 0xDFBDE0（0xDFBDF1）在 +0x10 写 qword 1，所以 +0x14 恒为 0。`Instances()` 读到 bits=0
+  就判定「不是 compound」，每个 compound 都当叶子，形状树从不下钻，高度场一个也找不到；`KeyToInstance` 用同一个常量，
+  关地面网格同样失效。
+- [证实] 转储 EDF6.exe.188732.plugin.dmp 的真实字节：compound（vtable EDF+0x18A9860）+0x14 全为 0，+0x1C 分别为
+  1 / 2 / 3，对应 +0x50 的 instance 数 1 / 3 / 5；+0x48 相对偏移 0xD8 / 0xE8；instance +0x1C..+0x1F = `ff ff 40 00`
+  （+0x1E 标志 0x40 启用），+0x30 子形状 i64 相对指针。IG_CRATER601 托底高度场（vtable EDF+0x18AE6E8）+0x18 = 0x0D、
+  +0x1C = 19，+0x48 geometry 的 vtable = EDF+0x18BBB00、+0x3C / +0x40 = 376 / 249。世界 / body 遍历、
+  instance 各偏移、kFieldGeomVtbl 与 geometry +0x48 都是对的，只有 key bits 偏移错。
+- 为什么离线测试没抓到：TestShapeTree 的假内存用 `hk::` 常量自己写自己读，偏移错了两边一起错。修法：新增
+  `TestRealLayout`，按字面偏移铺转储里的真实字节（compound 头、instance、高度场头），不经 `hk::` 常量；
+  把常量改回 0x14 时该用例 3 处失败（已做变异验证）。
 
 城市图（NW_TRAINCITY / IG_HAIKYO603 / NW_EUROPE01 / NW_DANTI01）`0 pieces`：地面是 mdx 模型块，没有 FMB 地块，
 层 D 只挖 FMB 地块，DESTRUCT 只有 96 字节的空头；空头里不含图名，所以哈希都是 25d49342fd7a9219。这是范围限制，不是数据没装。

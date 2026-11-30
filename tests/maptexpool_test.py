@@ -243,12 +243,45 @@ def weather_case() -> None:
                'removed: every weather archive back byte for byte')
 
 
+def dotted_case() -> None:
+    """A stock name with a dot before `.lod.` (IG_EDFROOM01.RAB: rubble_04.1.lod.dds + HD rubble_04.1.dds, its
+    ya_antHole.mdb names rubble_04.1.dds): the slot binds before pooling, the pair is pooled as a pair, still binds."""
+    rubble = b'rubble-texture' * 40
+    with tempfile.TemporaryDirectory() as root:
+        led = ledger.Ledger(root)
+        orig = {n: archive(STOCK, {'rubble_04.1.dds': rubble}, {}, {f'{n[0].lower()}.mdb': model('rubble_04.1.dds')})
+                for n in ('P.RAB', 'Q.RAB')}
+        expect('rubble_04.1.lod.dds' in names(orig['P.RAB']), 'the fixture carries rubble_04.1.lod.dds')
+        for n, d in orig.items():
+            led.put('edf41maps', f'MAP/{n}', d)
+            led.put('edf41maps', f'MAP/{n[0]}.MAC', CONTAINERS['D.MAC'])
+        expect(mp.problems(root) == [], f'before pooling: rubble_04.1.dds binds rubble_04.1.lod.dds ({mp.problems(root)})')
+        r = mp.run(root, log=lambda s: None)
+        pool = rab_read(read(mapfile(root, mp.pool_file(0))))
+        lods = [f for f in pool.files if f.folder == 0]
+        hds = [f for f in pool.files if f.folder == 1]
+        expect(r['pool'] == 2 and len(lods) == 1 and lods[0].name.endswith('.lod.dds') and lods[0].stored == rubble + b'-lod'
+               and len(hds) == 1 and hds[0].name == lods[0].name.replace('.lod.', '.') and hds[0].stored == rubble + b'-hd',
+               f'pooled as a lod + HD pair ({[f.name for f in pool.files]})')
+        named = {n: filenames(read(mapfile(root, n))) for n in orig}
+        expect(all([f.upper() for f in fs] == [mp.key_of(lods[0].name)] for fs in named.values())
+               and mp.problems(root) == [], f'both models name the pool key, every slot binds ({named}, {mp.problems(root)})')
+        mp.remove(root)
+        expect(all(read(mapfile(root, n)) == d for n, d in orig.items()), 'removed: back byte for byte')
+
+
 def main() -> int:
     expect(mp.wanted('') and mp.wanted('[VehicleCrew]\nMapTexturePool=1\n'), 'MapTexturePool missing or 1: on')
     expect(not mp.wanted('[VehicleCrew]\nmaptexturepool = 0 ; off\nMapTexturePool=1\n'), 'the first key, any case: 0 is off')
     expect(mp.wanted('[Other]\nMapTexturePool=0\n[VehicleCrew]\nMapTexturePool=x\n'), 'another section / not a number: on')
-    expect(mp.parse('a.lod.dds') == (True, 'a.dds', '.dds') and mp.parse('a.dds') == (False, 'a.dds', '.dds')
-           and mp.key_of('X.y.lod.dds') == 'X.Y.LOD.DDS', 'names split at the first dot, as the engine does')
+    expect(mp.parse('a.lod.dds') == (True, 'a.dds', '.dds') and mp.parse('a.dds') == (False, 'a.dds', '.dds'),
+           'a.lod.dds is the lod of key A.DDS')
+    # the engine's find(L".lod.") over the whole name (EDF.dll 0x110B16D..0x110B22D), not a test of the first '.'
+    expect(mp.parse('rubble_04.1.lod.dds') == (True, 'rubble_04.1.dds', '.dds') and mp.key_of('X.y.lod.dds') == 'X.Y.DDS'
+           and mp.parse('a.1.dds') == (False, 'a.1.dds', '.1.dds') and mp.parse('a.lod.b.lod.dds') == (True, 'a.b.lod.dds', '.b.lod.dds'),
+           'a name with more dots: its first `.lod.` is cut, wherever it is (stock rubble_04.1.lod.dds is RUBBLE_04.1.DDS)')
+    expect(mp._ambiguous('a.1.LOD.dds') and not mp._ambiguous('a.1.lod.dds') and not mp._ambiguous('a.1.dds'),
+           '`.LOD.` without `.lod.` stays where it is')
 
     with tempfile.TemporaryDirectory() as root:
         orig = setup(root)
@@ -370,6 +403,7 @@ def main() -> int:
                and not os.path.exists(mapfile(root, mp.INDEX_FILE)), 'one archive: no pool, no index, no manifest')
     groups_case()
     weather_case()
+    dotted_case()
 
     print(f'{failures} failures')
     return 1 if failures else 0
