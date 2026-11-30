@@ -184,6 +184,17 @@ void WaitDone(VariantGenerator& g) {
     Check(!g.Running(),"the stand-in finished");
 }
 
+// The class a child asked to run at `asked` gets: under a job that holds a priority class (tools/check.py, selftest,
+// build.cmd: pylib/checklock.py gentle, IDLE) the kernel gives every process in it the job's class whatever its creator
+// asked; outside one, what was asked.
+DWORD ClassUnderJob(DWORD asked) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+    if(QueryInformationJobObject(nullptr,JobObjectExtendedLimitInformation,&info,sizeof info,nullptr)
+       && (info.BasicLimitInformation.LimitFlags&JOB_OBJECT_LIMIT_PRIORITY_CLASS))
+        return info.BasicLimitInformation.PriorityClass;
+    return asked;
+}
+
 void Process() {
     wchar_t cmd[MAX_PATH];GetSystemDirectoryW(cmd,MAX_PATH);wcscat_s(cmd,L"\\cmd.exe");
     const std::wstring status=TempPath(L"status.txt");
@@ -193,7 +204,7 @@ void Process() {
         // The plugin's generator below normal priority, asked of the child itself; not waited for (the handle closes,
         // the child ends on its own whenever it gets the CPU).
         VariantGenerator stock;
-        Check(stock.Start(cmd,L"/c exit 0",why,200) && stock.PriorityClass()==BELOW_NORMAL_PRIORITY_CLASS,
+        Check(stock.Start(cmd,L"/c exit 0",why,200) && stock.PriorityClass()==ClassUnderJob(BELOW_NORMAL_PRIORITY_CLASS),
               "the generator starts its child below normal priority");
     }
     VariantGenerator g(NORMAL_PRIORITY_CLASS);
