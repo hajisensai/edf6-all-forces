@@ -90,20 +90,31 @@ inline void CrewPrimaryName(const rm::Palette& p,const CrewColour& c,bool ownDef
     if(!c.set){detail::Put(out,n,L"%ls",hudtext::Tr(ownDefault ? Tx::roomStockColour : Tx::roomCrewDefault));return;}
     ColourName(p,c.look.primary,out,n);
 }
-// A mech row's name ("Right arm") and a value of it in the HUD's language (the parts tables' own four labels; -1 the
-// request's own frame / core or an empty slot).
-inline const wchar_t* MechRowName(int row) noexcept {
+// A parts row's name ("Right arm", "Hull") of body `body` and a value of it in the HUD's language (the parts tables' own
+// four labels; -1 the request's own frame / core / hull / engine, an empty slot, or what a ground slot carries as it comes).
+inline const wchar_t* PartsRowName(VehicleBody body,int row) noexcept {
+    if(row<0 || row>=rm::kPartsFields)return L"?";
+    if(body==VehicleBody::ground || body==VehicleBody::crawler) {
+        if(row==rm::kPartsRowRequest)return hudtext::Tr(Tx::roomPartsRequest);
+        if(row==rm::kPartsRowHull)return hudtext::Tr(Tx::roomPartsHull);
+        if(row==rm::kPartsRowEnd)return hudtext::Tr(Tx::roomPartsEngine);
+        static constexpr Tx kVehicle[kGroundSlots]={Tx::roomGroundMain,Tx::roomGroundSecondary,Tx::roomGroundHullGun,Tx::roomGroundSide};
+        static constexpr Tx kCrawler[kGroundSlots]={Tx::roomCrawlerRightArm,Tx::roomCrawlerLeftArm,Tx::roomCrawlerGatling,Tx::roomCrawlerNoSlot};
+        return hudtext::Tr((body==VehicleBody::crawler ? kCrawler : kVehicle)[row-rm::kPartsRowSlot]);
+    }
     static constexpr Tx kRows[kMechFields]={Tx::roomMechRequest,Tx::roomMechFrame,Tx::roomMechRightArm,Tx::roomMechLeftArm,
                                             Tx::roomMechRightShoulder,Tx::roomMechLeftShoulder,Tx::roomMechCore};
-    return row>=0 && row<kMechFields ? hudtext::Tr(kRows[row]) : L"?";
+    return hudtext::Tr(kRows[row]);
 }
-inline const wchar_t* MechValueName(int row,int v) noexcept {
-    if(const wchar_t* label=rm::MechValueLabel(row,v,static_cast<int>(hudtext::InUse())))return label;
-    return v==-1 ? hudtext::Tr(row==rm::kMechRowFrame || row==rm::kMechRowCore ? Tx::roomMechOwn : Tx::roomMechEmpty) : L"?";
+inline const wchar_t* PartsValueName(const VehicleLoadout& l,int row) noexcept {
+    const int v=rm::PartsShownValue(l,row);
+    if(const wchar_t* label=rm::PartsValueLabel(l.body,row,v,static_cast<int>(hudtext::InUse())))return label;
+    const bool own=row==rm::kPartsRowHull || row==rm::kPartsRowEnd;   // the mech's frame / core, the ground's hull / engine
+    return v==-1 ? hudtext::Tr(own ? Tx::roomMechOwn : Tx::roomMechEmpty) : L"?";
 }
 // "Right arm: Machine Gun".
-inline void MechLine(const MechLoadout& m,int row,wchar_t* out,std::size_t n) noexcept {
-    detail::Put(out,n,hudtext::Tr(Tx::roomMechPart),MechRowName(row),MechValueName(row,rm::MechRowValue(m,row)));
+inline void PartsLine(const VehicleLoadout& l,int row,wchar_t* out,std::size_t n) noexcept {
+    detail::Put(out,n,hudtext::Tr(Tx::roomMechPart),PartsRowName(l.body,row),PartsValueName(l,row));
 }
 inline const wchar_t* UnitName(const rm::Unit& u) noexcept { return u.label ? u.label : u.key ? u.key : L"?"; }
 inline bool OwnDefault(const rm::Unit& u) noexcept { return !u.key || !*u.key; }   // the default's own crew row

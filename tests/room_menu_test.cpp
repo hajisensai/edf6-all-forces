@@ -120,7 +120,7 @@ void ExhaustiveRoundTrip() {
     for(const auto& body:kVehicleBodies)
         for(const auto& store:kLoadStores)for(int r=0;r<16;++r) {
             if(!(body.tank ? store.tank : store.jet))continue;
-            if(body.body==VehicleBody::mech)continue;   // no pylons: its slots go round in MechRows
+            if(IsPartsBody(body.body))continue;   // no pylons: its slots go round in MechRows / GroundRows
             VehicleLoadout a{};a.body=body.body;a.apGun=body.tank && r%2;a.count=body.most;
             for(int i=0;i<a.count;++i){a.store[i]=store.code;a.rounds[i]=static_cast<std::uint8_t>(r);}
             wchar_t out[kValueMost],why[8];VehicleLoadout back;
@@ -804,6 +804,145 @@ void MechRows() {
     Expect(trips==kMechRequestCount*(kMechFrameCount+1),"every request with every frame round-trips");
 }
 
+// The ground vehicle (OWN_GROUND) and the Depth Crawler (OWN_CRAWLER, ground_loadout.h): the mech's seven rows (request, hull,
+// four slots, engine), every left / right a value the parser takes, the two families never mixed, a new hull clearing the
+// weapons it does not take, a save that reads back.
+bool GroundSaves(const Unit& u) {
+    wchar_t out[kValueMost],why[64];VehicleLoadout back;
+    if(!SerialiseVehicle(u.vehicle,out,kValueMost))return false;
+    return ParseVehicleLoadout(out,u.body,&back,why,64) && SameVehicle(back,u.vehicle);
+}
+bool OneFamily(const GroundLoadout& g,GroundFamily f) {
+    bool ok=GroundFamilyOfRequest(g.request)==f && (g.hull<0 || kGroundHulls[g.hull].family==f) &&
+            (g.engine<0 || kGroundEngines[g.engine].family==f);
+    for(int i=0;i<kGroundSlots;++i)ok=ok && (g.weapon[i]<0 || kGroundWeapons[g.weapon[i]].family==f);
+    return ok;
+}
+void GroundRows(VehicleBody body,const wchar_t* key,const wchar_t* start) {
+    const GroundFamily family=GroundFamilyOfBody(body);
+    Ini ini;Menu m;
+    OpenAt(m,ini,key,false);
+    Unit& u=m.unit[m.unitAt];
+    Expect(IsGround(u) && IsParts(u) && !IsMech(u) && IsPlayerVehicleUnit(u) && !u.hasCrew && !u.refused,"the player's ground body, no crew row");
+    Expect(RowCount(u)==1 && Snapshot(m).rows.row[0].text==RowText::stockMech,"stock: one stock row");
+    Expect(Tap(m,&Keys::add)==Act::refused && Tap(m,&Keys::remove)==Act::refused && !u.vehicle.On(),"add / remove refused on a stock body");
+    Expect(!std::wcscmp(kGroundRequests[GroundStartRequest(body)].token,start) && GroundFamilyOfRequest(GroundStartRequest(body))==family,
+           "the start request");
+    Expect(Tap(m,&Keys::confirm)==Act::changed && u.vehicle.On() && u.vehicle.body==body && u.vehicle.count==1 &&
+           u.vehicle.ground==GroundStock(GroundStartRequest(body)) && GroundValid(u.vehicle.ground,family),"confirm: the start request as it comes");
+    Expect(RowCount(u)==kPartsFields && FieldCount(u,0)==1 && FieldCount(u,6)==1 && FieldCount(u,7)==0,"seven rows of one field");
+    View v=Snapshot(m);
+    bool rows=v.rows.total==kPartsFields;
+    for(int r=0;r<kPartsFields && r<v.rows.count;++r)
+        rows=rows && v.rows.row[r].text==RowText::mechPart && v.rows.row[r].index==r && v.rows.row[r].part==PartsRowValue(u.vehicle,r) &&
+             v.rows.row[r].choice>=1 && v.rows.row[r].choice<=v.rows.row[r].choices;
+    Expect(rows,"the snapshot: each row its value and place");
+    for(int r=0;r<kPartsFields;++r) {
+        m.level=Level::rows;m.rowAt=r;
+        Expect(Tap(m,&Keys::add)==Act::refused && Tap(m,&Keys::remove)==Act::refused && RowCount(u)==kPartsFields,"add / remove refused on every row");
+    }
+    // Every row's offered values are valid, of the family, and settable; the request row offers exactly its family.
+    int values[kPartsValuesMost];
+    int bad=0,requests=0,sawEmptyOnly=0;
+    for(int rq=0;rq<kGroundRequestCount;++rq) {
+        if(GroundFamilyOfRequest(rq)!=family)continue;
+        VehicleLoadout l=u.vehicle;l.ground=GroundStock(rq);
+        for(int r=1;r<kPartsFields;++r) {
+            const int n=PartsRowValues(l,r,values);
+            if(r>=kPartsRowSlot && r<kPartsRowEnd && n==1 && values[0]==-1)++sawEmptyOnly;
+            bad+=n<=0 || values[0]!=-1;
+            for(int i=0;i<n;++i) {
+                VehicleLoadout t=l;
+                bad+=!(SetPartsRow(t,r,values[i]) && GroundValid(t.ground,family) && OneFamily(t.ground,family));
+            }
+        }
+        // a value the row does not offer is refused
+        VehicleLoadout t=l;
+        bad+=SetPartsRow(t,kPartsRowHull,kGroundHullCount) || t.ground!=l.ground;
+    }
+    Expect(bad==0,"every offered value of every row of every request is valid, of the family, and settable");
+    Expect(sawEmptyOnly>0 || family==GroundFamily::vehicle,"a slot its hull has no mount for offers only as-it-comes");
+    const int nr=PartsRowValues(u.vehicle,kPartsRowRequest,values);
+    for(int i=0;i<nr;++i){++requests;bad+=GroundFamilyOfRequest(values[i])!=family;}
+    int expected=0;for(int i=0;i<kGroundRequestCount;++i)expected+=GroundFamilyOfRequest(i)==family;
+    Expect(nr==expected && requests==nr && bad==0 && nr>0,"the request row offers the body's own family only");
+    // The request goes round all of its family and back, every one valid and reading back.
+    m.level=Level::rows;m.rowAt=kPartsRowRequest;Tap(m,&Keys::confirm);
+    bool valid=true;
+    const int startAt=u.vehicle.ground.request;
+    for(int i=0;i<nr;++i){Tap(m,&Keys::right);valid=valid && GroundValid(u.vehicle.ground,family) && GroundSaves(u);}
+    Expect(valid && u.vehicle.ground.request==startAt,"the request goes round its family and back");
+    // A hull change clears the weapons the new hull does not take: the highest request, a weapon on one hull, another hull.
+    int top=-1;
+    for(int i=0;i<kGroundRequestCount;++i)if(GroundFamilyOfRequest(i)==family && (top<0 || kGroundRequests[i].cents>kGroundRequests[top].cents))top=i;
+    bool cleared=false,anyChange=false;
+    for(int h1=0;h1<kGroundHullCount && !cleared;++h1) {
+        if(!GroundHullAllowed(h1,top))continue;
+        for(int h2=0;h2<kGroundHullCount && !cleared;++h2) {
+            if(h2==h1 || !GroundHullAllowed(h2,top))continue;
+            for(int slot=0;slot<kGroundSlots && !cleared;++slot)for(int w=0;w<kGroundWeaponCount;++w) {
+                if(!GroundWeaponAllowed(w,slot,h1,top) || GroundWeaponAllowed(w,slot,h2,top))continue;
+                VehicleLoadout l=u.vehicle;l.ground=GroundStock(top);
+                if(!SetPartsRow(l,kPartsRowHull,h1) || !SetPartsRow(l,kPartsRowSlot+slot,w))continue;
+                if(!SetPartsRow(l,kPartsRowHull,h2))continue;
+                anyChange=true;
+                cleared=l.ground.weapon[slot]==-1 && l.ground.hull==h2 && GroundValid(l.ground,family);
+                break;
+            }
+        }
+    }
+    // the crawler's hulls all take the same weapons: nothing to clear there, only the ground vehicle's hulls differ
+    Expect(family==GroundFamily::vehicle ? anyChange && cleared : !anyChange || cleared,"a new hull clears a weapon it does not take");
+    // Random edits over every row: never an invalid loadout, always a value that reads back.
+    std::uint32_t seed=4242;
+    int broken=0;
+    for(int i=0;i<5000;++i) {
+        seed=seed*1664525u+1013904223u;
+        m.level=Level::rows;m.rowAt=static_cast<int>((seed>>16)%kPartsFields);
+        Tap(m,&Keys::confirm);
+        Tap(m,(seed>>8)&1 ? &Keys::right : &Keys::left);
+        broken+=!(GroundValid(u.vehicle.ground,family) && OneFamily(u.vehicle.ground,family) && GroundSaves(u) && RowCount(u)==kPartsFields);
+    }
+    Expect(broken==0,"5000 random edits: every loadout valid, one family, read back");
+    SaveSet s;
+    wchar_t name[64];
+    std::swprintf(name,64,L"SupportVehicle_%ls",key);
+    Expect(CollectSave(m,&s) && s.count==1,"the edited body saves");
+    m.level=Level::rows;
+    Expect(Tap(m,&Keys::reset)==Act::changed && !u.vehicle.On() && RowCount(u)==1,"reset: stock");
+    Expect(CollectSave(m,&s) && s.count==0,"reset to what the ini held (nothing): nothing to write");
+    // From the ini: a loadout loads (and is not rewritten); a refused one is shown stock.
+    VehicleLoadout made=PartsStart(body);
+    made.ground=GroundStock(top);
+    wchar_t text[kValueMost];
+    Expect(SerialiseVehicle(made,text,kValueMost)>0,"a loadout serialises");
+    Set(ini,name,text);
+    OpenAt(m,ini,key,false);
+    const Unit& loaded=m.unit[m.unitAt];
+    Expect(loaded.vehicle.On() && !loaded.refused && RowCount(loaded)==kPartsFields && loaded.vehicle.ground==made.ground && !Dirty(m),
+           "an ini loadout loads, seven rows, not dirty");
+    Tap(m,&Keys::reset);
+    Expect(CollectSave(m,&s) && SaysValue(s,name,L""),"reset writes the empty value");
+    // The other family's request is refused by the parser.
+    int other=-1;
+    for(int i=0;i<kGroundRequestCount && other<0;++i)if(GroundFamilyOfRequest(i)!=family)other=i;
+    VehicleLoadout wrong=PartsStart(body);wrong.ground=GroundStock(other);
+    wchar_t why[64];VehicleLoadout back;
+    Expect(SerialiseVehicle(wrong,text,kValueMost)==0 || !ParseVehicleLoadout(text,body,&back,why,64),"the other family's request does not parse");
+    // Round trips: every request of the family as it comes, with each of its hulls allowed.
+    int trips=0,wanted=0;
+    for(int rq=0;rq<kGroundRequestCount;++rq) {
+        if(GroundFamilyOfRequest(rq)!=family)continue;
+        for(int h=-1;h<kGroundHullCount;++h) {
+            if(h>=0 && !GroundHullAllowed(h,rq))continue;
+            VehicleLoadout a=PartsStart(body);a.ground=GroundWithHull(GroundStock(rq),h);
+            ++wanted;
+            trips+=SerialiseVehicle(a,text,kValueMost)>0 && ParseVehicleLoadout(text,body,&back,why,64) && SameVehicle(a,back);
+        }
+    }
+    Expect(wanted>0 && trips==wanted,"every request with every hull round-trips");
+}
+
 int main() {
     XmInfantryNotInstalled();
     SetSupportKindInstalled(SupportWeapon::xmInfantry,true);   // the rest: the model pack installed
@@ -823,6 +962,8 @@ int main() {
     RandomPresses();
     SnapshotAndScroll();
     MechRows();
+    GroundRows(VehicleBody::ground,L"OWN_GROUND",L"EWEAPON418");
+    GroundRows(VehicleBody::crawler,L"OWN_CRAWLER",L"GROUNDROBO01");
     std::printf("%d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }

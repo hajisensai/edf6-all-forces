@@ -235,7 +235,8 @@ inline constexpr UnitText kUnitTexts[]={
     {L"TANK_CREWED",Tx::roomUnitTankCrewed},{L"TANK_DELIVERY",Tx::roomUnitTankDelivery},{L"STRIKE",Tx::roomUnitStrike},
     {L"FIGHTER",Tx::roomUnitFighter},{L"INTERCEPTOR",Tx::roomUnitInterceptor},{L"MULTIROLE",Tx::roomUnitMultirole},
     {L"OWN_PFIGHTER",Tx::roomUnitOwnPFighter},{L"OWN_PSTRIKE",Tx::roomUnitOwnPStrike},{L"OWN_FIGHTER",Tx::roomUnitOwnFighter},
-    {L"OWN_INTERCEPTOR",Tx::roomUnitOwnInterceptor},{L"OWN_MULTIROLE",Tx::roomUnitOwnMultirole},{L"OWN_MECH",Tx::roomUnitOwnMech}};
+    {L"OWN_INTERCEPTOR",Tx::roomUnitOwnInterceptor},{L"OWN_MULTIROLE",Tx::roomUnitOwnMultirole},{L"OWN_MECH",Tx::roomUnitOwnMech},
+    {L"OWN_GROUND",Tx::roomUnitOwnGround},{L"OWN_CRAWLER",Tx::roomUnitOwnCrawler}};
 // The unit's label: the table's in the HUD's language, else `fallback` (the catalog's own name).
 inline const wchar_t* UnitLabel(const wchar_t* key,const wchar_t* fallback) noexcept {
     if(key && !*key)return hudtext::Tr(Tx::roomUnitCrewDefault);     // SupportCrewColour

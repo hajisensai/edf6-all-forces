@@ -415,7 +415,7 @@ inline constexpr int kCalloutSpotsMost=kMechCallouts>crew::menucallouts::kPylonC
 // count written to `out` (kCalloutSpotsMost).
 inline int CalloutSpots(const Env& e,const rm::Unit& u,bool shown,CalloutSpot* out,const skin::Rect& view) noexcept {
     namespace mc=crew::menucallouts;
-    if(rm::IsCrewUnit(u) || !u.vehicle.On() || rm::IsTank(u))return 0;
+    if(rm::IsCrewUnit(u) || !u.vehicle.On() || rm::IsTank(u) || rm::IsGround(u))return 0;
     const bool mech=rm::IsMech(u);
     const int n=mech ? kMechCallouts : u.vehicle.count<mc::kPylonCallouts ? u.vehicle.count : mc::kPylonCallouts;
     int tag[kCalloutSpotsMost]{};
@@ -473,16 +473,16 @@ public:
         const auto add=[&](It kind,int row) noexcept { if(out)out[k]=ItemRef{kind,row}; ++k; };
         if(!rm::IsCrewUnit(u)){
             if(!u.vehicle.On())add(It::stock,0);
-            else if(rm::IsMech(u))for(int r=0;r<kMechFields;++r)add(It::mech,r);
+            else if(rm::IsParts(u))for(int r=0;r<rm::kPartsFields;++r)add(It::mech,r);
             else {add(It::gun,0);for(int i=0;i<u.vehicle.count;++i)add(It::pylon,i+1);}
         }
         if(u.hasCrew)add(It::crew,rm::CrewRow(u));
-        if(!rm::IsCrewUnit(u) && !rm::IsMech(u))add(It::addPylon,0);
+        if(!rm::IsCrewUnit(u) && !rm::IsParts(u))add(It::addPylon,0);
         add(It::reset,0);
         return k;
     }
     static ItemRef ItemOf(const rm::Unit& u,int item) noexcept {
-        ItemRef all[kMechFields+kPylonsMost+4];
+        ItemRef all[rm::kPartsFields+kPylonsMost+4];
         const int k=ItemsOf(u,all);
         return item>=0 && item<k ? all[item] : ItemRef{};
     }
@@ -495,7 +495,8 @@ public:
         if(!u)return;
         const ItemRef it=ItemOf(*u,p.item);
         switch(it.kind){
-        case It::stock:detail::Say(out,rm::IsMech(*u) ? Tx::roomStockMech : Tx::roomStockVehicle);out->acts=true;break;
+        case It::stock:detail::Say(out,u->body==VehicleBody::crawler ? Tx::roomStockCrawler : u->body==VehicleBody::ground ? Tx::roomStockGround :
+                                       rm::IsMech(*u) ? Tx::roomStockMech : Tx::roomStockVehicle);out->acts=true;break;
         case It::gun:
             detail::Say(out,rm::IsTank(*u) ? Tx::spMainGun : Tx::spGuns);
             if(rm::IsTank(*u))ar::CopyText(out->value,ar::kTextMost,u->vehicle.apGun ? L"AP" : L"HE");
@@ -506,7 +507,7 @@ public:
             detail::Put(out->value,L"×%d",kRoundCounts[u->vehicle.rounds[i]&0xF]);
             break;
         }
-        case It::mech:roomdialog::MechLine(u->vehicle.mech,it.row,out->label,ar::kTextMost);break;
+        case It::mech:roomdialog::PartsLine(u->vehicle,it.row,out->label,ar::kTextMost);break;
         case It::crew:{
             wchar_t name[ar::kTextMost];
             roomdialog::CrewPrimaryName(model->menu.palette,u->crew,roomdialog::OwnDefault(*u),name,ar::kTextMost);
@@ -553,8 +554,8 @@ public:
             break;
         }
         case It::mech:
-            ar::CopyText(out->label,ar::kTextMost,roomdialog::MechRowName(it.row));out->steps=true;
-            ar::CopyText(out->value,ar::kTextMost,roomdialog::MechValueName(it.row,rm::MechRowValue(u->vehicle.mech,it.row)));
+            ar::CopyText(out->label,ar::kTextMost,roomdialog::PartsRowName(u->body,it.row));out->steps=true;
+            ar::CopyText(out->value,ar::kTextMost,roomdialog::PartsValueName(u->vehicle,it.row));
             break;
         case It::crew:
             out->steps=true;

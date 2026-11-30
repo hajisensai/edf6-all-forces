@@ -19,6 +19,8 @@
 // left / right change the field being edited (wrapping); add / remove a soldier or pylon; reset puts the unit stock.
 // Levels: the unit list (its last row is "save"), a unit's rows (soldiers; a vehicle's gun row then its pylons), the
 // fields of one row (kind / primary / secondary / backpack; store / rounds; the tank's gun).
+// The ground vehicle and the Depth Crawler (OWN_GROUND / OWN_CRAWLER, ground_loadout.h) have the same seven rows: request,
+// hull, four slots, engine (PartsRowValues and the helpers beside it).
 // The mech (OWN_MECH, docs/feature-2026-11-21-mech-custom.md §2.5): instead of pylons seven rows of one field each, the
 // request, the frame, the four weapon slots and the core (mech_loadout.h); left / right step over the values that keep it
 // valid (MechRowValues). A stock mech made explicit starts as MechStartRequest as it comes; add / remove are refused.
@@ -87,6 +89,7 @@ inline constexpr UnitSpec kDefaultUnits[]={
     {L"OWN_PFIGHTER",L"我召唤的·玩家战斗机",0,false},{L"OWN_PSTRIKE",L"我召唤的·玩家攻击机",0,false},
     {L"OWN_FIGHTER",L"我召唤的·制空战斗机",0,false},{L"OWN_INTERCEPTOR",L"我召唤的·截击机",0,false},
     {L"OWN_MULTIROLE",L"我召唤的·多用途机",0,false},{L"OWN_MECH",L"我召唤的·机甲",0,false},
+    {L"OWN_GROUND",L"我召唤的·地面载具",0,false},{L"OWN_CRAWLER",L"我召唤的·深渊爬行战车",0,false},
     {L"",L"所有支援乘员（默认）",0,true},{kCrewMissionKey,L"任务载具的支援乘员",0,true},
 };
 inline constexpr int kDefaultUnitCount=static_cast<int>(sizeof(kDefaultUnits)/sizeof(kDefaultUnits[0]));
@@ -111,6 +114,9 @@ constexpr bool IsCrewUnit(const Unit& u) noexcept { return u.kind==UnitKind::cre
 // A vehicle the player summons with a vehicle request (support_loadout.h kPlayerVehicles), not a support unit.
 constexpr bool IsPlayerVehicleUnit(const Unit& u) noexcept { return u.kind==UnitKind::vehicle && IsPlayerBody(u.body); }
 constexpr bool IsMech(const Unit& u) noexcept { return u.kind==UnitKind::vehicle && u.body==VehicleBody::mech; }
+// A vehicle built of parts, seven rows of one field each (no pylons): the mech, the ground vehicle, the Depth Crawler.
+constexpr bool IsParts(const Unit& u) noexcept { return u.kind==UnitKind::vehicle && IsPartsBody(u.body); }
+constexpr bool IsGround(const Unit& u) noexcept { return u.kind==UnitKind::vehicle && IsGroundBody(u.body); }
 
 // --- The mech's rows (each one field: its value a table index, -1 the request's own frame / core or an empty slot) ---
 inline constexpr int kMechRowRequest=0,kMechRowFrame=1,kMechRowWeapon=2,kMechRowCore=2+kMechSlots;
@@ -170,6 +176,95 @@ inline const wchar_t* MechValueLabel(int row,int v,int lang) noexcept {
     if(row==kMechRowFrame)return v>=0 && v<kMechFrameCount ? kMechFrames[v].label[l] : nullptr;
     if(row==kMechRowCore)return v>=0 && v<kMechCoreCount ? kMechCores[v].label[l] : nullptr;
     return v>=0 && v<kMechWeaponCount ? kMechWeapons[v].label[l] : nullptr;
+}
+
+// --- The parts bodies' rows, whichever body: the mech's (above), the ground vehicle's and the crawler's (ground_loadout.h:
+// request, hull, four slots, engine; -1 the request's own hull / engine, or a slot as it comes) ---
+inline constexpr int kPartsRowRequest=0,kPartsRowHull=1,kPartsRowSlot=2,kPartsRowEnd=2+kGroundSlots,kPartsFields=kPartsRowEnd+1;
+static_assert(kPartsFields==kMechFields && kPartsRowEnd==kMechRowCore && kPartsRowSlot==kMechRowWeapon && kGroundSlots==kMechSlots,
+              "the parts bodies share the mech's seven rows");
+// The request a stock ground vehicle / crawler starts from when the player customises it: the Blacker E1 (EWEAPON418) /
+// the Depth Crawler I (GROUNDROBO01), the first of each family every player has.
+inline int GroundStartRequest(VehicleBody body) noexcept {
+    static constexpr wchar_t kVehicle[]=L"EWEAPON418",kCrawler[]=L"GROUNDROBO01";
+    const bool crawler=body==VehicleBody::crawler;
+    const wchar_t* t=crawler ? kCrawler : kVehicle;
+    const int i=GroundIndexOf(kGroundRequests,t,t+(crawler ? sizeof(kCrawler) : sizeof(kVehicle))/sizeof(wchar_t)-1);
+    return i>=0 ? i : 0;
+}
+// The stock loadout of parts body `body` made explicit (the mech's start request, the ground's / crawler's).
+inline VehicleLoadout PartsStart(VehicleBody body) noexcept {
+    VehicleLoadout l{};
+    l.body=body;l.count=1;
+    if(body==VehicleBody::mech)l.mech=MechStock(MechStartRequest());
+    else l.ground=GroundStock(GroundStartRequest(body));
+    return l;
+}
+inline constexpr int kGroundValuesMost=1+(kGroundRequestCount>kGroundWeaponCount ? kGroundRequestCount : kGroundWeaponCount);
+inline constexpr int kPartsValuesMost=kMechValuesMost>kGroundValuesMost ? kMechValuesMost : kGroundValuesMost;
+constexpr int GroundRowValue(const GroundLoadout& g,int row) noexcept {
+    return row==kPartsRowRequest ? g.request : row==kPartsRowHull ? g.hull : row==kPartsRowEnd ? g.engine :
+           row>=kPartsRowSlot && row<kPartsRowEnd ? g.weapon[row-kPartsRowSlot] : -1;
+}
+// The value row `row` of `l` holds now.
+constexpr int PartsRowValue(const VehicleLoadout& l,int row) noexcept {
+    return IsGroundBody(l.body) ? GroundRowValue(l.ground,row) : MechRowValue(l.mech,row);
+}
+// Every value row `row` may take with the rest of `l` as it is (never one the parser refuses), the request's own / as it
+// comes (-1) first where there is one: the request the requests of its family; the hull the allowed ones; a slot every
+// weapon its hull's mounts take at the request's level (only -1 when the hull takes none); the engine the allowed ones.
+// `out` holds at least kPartsValuesMost. Returns how many.
+inline int GroundRowValues(const GroundLoadout& g,GroundFamily family,int row,int* out) noexcept {
+    int n=0;
+    if(row==kPartsRowRequest){
+        for(int i=0;i<kGroundRequestCount;++i)if(GroundFamilyOfRequest(i)==family)out[n++]=i;
+        return n;
+    }
+    if(!g.On())return 0;
+    if(row==kPartsRowHull){out[n++]=-1;for(int h=0;h<kGroundHullCount;++h)if(GroundHullAllowed(h,g.request))out[n++]=h;return n;}
+    if(row==kPartsRowEnd){out[n++]=-1;for(int e=0;e<kGroundEngineCount;++e)if(GroundEngineAllowed(e,g.request))out[n++]=e;return n;}
+    if(row<kPartsRowSlot || row>=kPartsRowEnd)return 0;
+    const int slot=row-kPartsRowSlot,h=GroundHullOf(g);
+    out[n++]=-1;
+    for(int w=0;w<kGroundWeaponCount;++w)if(GroundWeaponAllowed(w,slot,h,g.request))out[n++]=w;
+    return n;
+}
+inline int PartsRowValues(const VehicleLoadout& l,int row,int* out) noexcept {
+    return IsGroundBody(l.body) ? GroundRowValues(l.ground,GroundFamilyOfBody(l.body),row,out) : MechRowValues(l.mech,row,out);
+}
+// Row `row` of `l` set to `v`; false (unchanged) when `v` is not one of its values. A new request / hull clears what it
+// does not allow (GroundWithRequest / GroundWithHull).
+inline bool SetPartsRow(VehicleLoadout& l,int row,int v) noexcept {
+    if(!IsGroundBody(l.body))return SetMechRow(l.mech,row,v);
+    int values[kPartsValuesMost];
+    const int n=GroundRowValues(l.ground,GroundFamilyOfBody(l.body),row,values);
+    bool ok=false;
+    for(int i=0;i<n;++i)ok=ok || values[i]==v;
+    if(!ok)return false;
+    GroundLoadout& g=l.ground;
+    if(row==kPartsRowRequest)g=g.On() ? GroundWithRequest(g,v) : GroundStock(v);
+    else if(row==kPartsRowHull)g=GroundWithHull(g,v);
+    else if(row==kPartsRowEnd)g.engine=v;
+    else g.weapon[row-kPartsRowSlot]=v;
+    return true;
+}
+// A value's name in language `lang`; nullptr for -1 (the caller's words).
+inline const wchar_t* PartsValueLabel(VehicleBody body,int row,int v,int lang) noexcept {
+    if(!IsGroundBody(body))return MechValueLabel(row,v,lang);
+    const int l=lang>=0 && lang<4 ? lang : 0;
+    if(row==kPartsRowRequest)return v>=0 && v<kGroundRequestCount ? kGroundRequests[v].label[l] : nullptr;
+    if(row==kPartsRowHull)return v>=0 && v<kGroundHullCount ? kGroundHulls[v].label[l] : nullptr;
+    if(row==kPartsRowEnd)return v>=0 && v<kGroundEngineCount ? kGroundEngines[v].label[l] : nullptr;
+    return v>=0 && v<kGroundWeaponCount ? kGroundWeapons[v].label[l] : nullptr;
+}
+// The value to name for row `row` of `l`: its own, but a ground slot at -1 the weapon it carries as it comes (-1 none).
+constexpr int PartsShownValue(const VehicleLoadout& l,int row) noexcept {
+    const int v=PartsRowValue(l,row);
+    return IsGroundBody(l.body) && v==-1 && row>=kPartsRowSlot && row<kPartsRowEnd ? GroundWeaponIn(l.ground,row-kPartsRowSlot) : v;
+}
+// Whether `l`'s parts are a loadout its parser accepts.
+constexpr bool PartsValid(const VehicleLoadout& l) noexcept {
+    return IsGroundBody(l.body) ? GroundValid(l.ground,GroundFamilyOfBody(l.body)) : MechValid(l.mech);
 }
 
 // Reads one ini value (support_config.h SupportIniRead's shape: empty when absent); returns its length.
@@ -256,6 +351,7 @@ inline std::size_t SerialisePreset(const SupportPreset& p,wchar_t* out,std::size
 inline std::size_t SerialiseVehicle(const VehicleLoadout& l,wchar_t* out,std::size_t capacity) noexcept {
     if(!out || !capacity)return 0;
     if(l.body==VehicleBody::mech)return FormatMechLoadout(l.mech,out,capacity);   // the mech's seven fields
+    if(IsGroundBody(l.body))return FormatGroundLoadout(l.ground,GroundFamilyOfBody(l.body),out,capacity);   // so are these
     detail::Text t{out,capacity};
     const VehicleBodyRow* row=VehicleBodyOf(l.body);
     if(row && row->tank)t.Puts(l.apGun ? L"AP" : L"HE");
@@ -288,7 +384,7 @@ inline bool SamePreset(const SupportPreset& a,const SupportPreset& b) noexcept {
     return true;
 }
 inline bool SameVehicle(const VehicleLoadout& a,const VehicleLoadout& b) noexcept {
-    if(a.body!=b.body || a.apGun!=b.apGun || a.count!=b.count || a.mech!=b.mech)return false;
+    if(a.body!=b.body || a.apGun!=b.apGun || a.count!=b.count || a.mech!=b.mech || a.ground!=b.ground)return false;
     for(int i=0;i<a.count;++i)if(a.store[i]!=b.store[i] || a.rounds[i]!=b.rounds[i])return false;
     return true;
 }
@@ -359,13 +455,13 @@ inline void Load(Menu& m,const UnitSpec* specs,int count,IniRead read,void* cont
 inline int CrewRow(const Unit& u) noexcept {
     if(!u.hasCrew)return -1;
     if(IsCrewUnit(u))return 0;
-    if(IsMech(u))return u.vehicle.On() ? kMechFields : 1;
+    if(IsParts(u))return u.vehicle.On() ? kPartsFields : 1;
     return 1+(u.vehicle.On() ? u.vehicle.count : 0);
 }
 inline int RowCount(const Unit& u) noexcept {
     if(IsSquad(u))return u.squad.count>0 ? u.squad.count : 1;
     if(IsCrewUnit(u))return 1;
-    if(IsMech(u))return (u.vehicle.On() ? kMechFields : 1)+(u.hasCrew ? 1 : 0);
+    if(IsParts(u))return (u.vehicle.On() ? kPartsFields : 1)+(u.hasCrew ? 1 : 0);
     return 1+(u.vehicle.On() ? u.vehicle.count : 0)+(u.hasCrew ? 1 : 0);
 }
 inline int MostRows(const Unit& u) noexcept {
@@ -387,7 +483,7 @@ inline int FieldCount(const Unit& u,int r) noexcept {
     }
     if(r==CrewRow(u))return 2;
     if(!u.vehicle.On())return 0;
-    if(IsMech(u))return r>=0 && r<kMechFields ? 1 : 0;
+    if(IsParts(u))return r>=0 && r<kPartsFields ? 1 : 0;
     if(r==0)return VehicleBodyOf(u.body)->tank ? 1 : 0;
     return 2;
 }
@@ -453,7 +549,7 @@ inline int Wrap(int v,int step,int n) noexcept { return n>0 ? ((v+step)%n+n)%n :
 inline void Materialise(Unit& u) noexcept {
     if(u.vehicle.On())return;
     u.vehicle=VehicleLoadout{};u.vehicle.body=u.body;
-    if(IsMech(u)){u.vehicle.count=1;u.vehicle.mech=MechStock(MechStartRequest());}
+    if(IsParts(u))u.vehicle=PartsStart(u.body);
 }
 inline Act AddSoldier(Menu& m,Unit& u) noexcept {
     SupportPreset& p=u.squad;
@@ -467,7 +563,7 @@ inline Act AddSoldier(Menu& m,Unit& u) noexcept {
     return Act::changed;
 }
 inline Act AddPylon(Menu& m,Unit& u) noexcept {
-    if(IsCrewUnit(u) || IsMech(u))return Act::refused;   // a mech has slots, not pylons
+    if(IsCrewUnit(u) || IsParts(u))return Act::refused;   // a parts body has slots, not pylons
     Materialise(u);
     VehicleLoadout& l=u.vehicle;
     if(l.count>=MostRows(u))return Act::refused;
@@ -486,7 +582,7 @@ inline Act RemoveSoldier(Menu& m,Unit& u) noexcept {
     return Act::changed;
 }
 inline Act RemovePylon(Menu& m,Unit& u) noexcept {
-    if(IsCrewUnit(u) || IsMech(u))return Act::refused;
+    if(IsCrewUnit(u) || IsParts(u))return Act::refused;
     VehicleLoadout& l=u.vehicle;
     if(!l.On() || m.rowAt<1 || m.rowAt>l.count)return Act::refused;
     for(int i=m.rowAt-1;i+1<l.count;++i){l.store[i]=l.store[i+1];l.rounds[i]=l.rounds[i+1];}
@@ -557,20 +653,20 @@ inline void ChangeCrew(Menu& m,CrewColour& c,int step) noexcept {
 }
 // A mech's row steps over its values (MechRowValues: never one the parser refuses); a value it holds that is not among
 // them (the menu never makes one) counts as before the first.
-inline void ChangeMech(Menu& m,Unit& u,int step) noexcept {
-    int values[kMechValuesMost];
-    const int n=MechRowValues(u.vehicle.mech,m.rowAt,values);
+inline void ChangeParts(Menu& m,Unit& u,int step) noexcept {
+    int values[kPartsValuesMost];
+    const int n=PartsRowValues(u.vehicle,m.rowAt,values);
     if(n<=0)return;
-    const int now=MechRowValue(u.vehicle.mech,m.rowAt);
+    const int now=PartsRowValue(u.vehicle,m.rowAt);
     int at=-1;
     for(int i=0;i<n;++i)if(values[i]==now)at=i;
     at=at<0 ? (step>0 ? 0 : n-1) : Wrap(at,step,n);
-    SetMechRow(u.vehicle.mech,m.rowAt,values[at]);
+    SetPartsRow(u.vehicle,m.rowAt,values[at]);
 }
 inline Act Change(Menu& m,Unit& u,int step) noexcept {
     if(IsSquad(u))ChangeSoldier(m,u,step);
     else if(m.rowAt==CrewRow(u))ChangeCrew(m,u.crew,step);
-    else if(IsMech(u))ChangeMech(m,u,step);
+    else if(IsParts(u))ChangeParts(m,u,step);
     else if(m.rowAt==0)u.vehicle.apGun=!u.vehicle.apGun;
     else ChangePylon(m,u,step);
     return Act::changed;
@@ -771,11 +867,11 @@ inline ViewRow CrewViewRow(const Unit& u,int i) noexcept {
 inline ViewRow VehicleRow(const Unit& u,int i) noexcept {
     if(i==CrewRow(u))return CrewViewRow(u,i);
     ViewRow r;r.index=i;
-    if(!u.vehicle.On()){r.text=IsMech(u) ? RowText::stockMech : RowText::stockVehicle;return r;}
-    if(IsMech(u)) {
-        int values[kMechValuesMost];
-        r.text=RowText::mechPart;r.part=MechRowValue(u.vehicle.mech,i);
-        r.choices=MechRowValues(u.vehicle.mech,i,values);
+    if(!u.vehicle.On()){r.text=IsParts(u) ? RowText::stockMech : RowText::stockVehicle;return r;}
+    if(IsParts(u)) {
+        int values[kPartsValuesMost];
+        r.text=RowText::mechPart;r.part=PartsRowValue(u.vehicle,i);
+        r.choices=PartsRowValues(u.vehicle,i,values);
         for(int k=0;k<r.choices;++k)if(values[k]==r.part)r.choice=k+1;
         return r;
     }

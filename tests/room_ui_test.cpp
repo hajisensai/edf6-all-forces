@@ -215,6 +215,14 @@ void Texts() {
     Expect(Same(UnitLabel(L"NEW_KEY",L"新单位"),L"新单位"),"unknown key: the catalog's name");
     hudtext::Use(hudtext::Lang::ja);
     Expect(Same(UnitLabel(L"OWN_MECH",L"x"),L"自分の要請・コンバットフレーム"),"the mech's label in the HUD's language");
+    Expect(Same(UnitLabel(L"OWN_GROUND",L"x"),L"自分の要請・地上車両") && Same(UnitLabel(L"OWN_CRAWLER",L"x"),L"自分の要請・デプスクロウラー"),
+           "the ground vehicle's and the crawler's labels, ja");
+    hudtext::Use(hudtext::Lang::zhCN);
+    Expect(Same(UnitLabel(L"OWN_GROUND",L"x"),L"我召唤的·地面载具") && Same(UnitLabel(L"OWN_CRAWLER",L"x"),L"我召唤的·深渊爬行战车"),"zh-CN");
+    hudtext::Use(hudtext::Lang::zhTW);
+    Expect(Same(UnitLabel(L"OWN_GROUND",L"x"),L"我召喚的·地面載具") && Same(UnitLabel(L"OWN_CRAWLER",L"x"),L"我召喚的·深淵爬行戰車"),"zh-TW");
+    hudtext::Use(hudtext::Lang::en);
+    Expect(Same(UnitLabel(L"OWN_GROUND",L"x"),L"My summons: ground vehicle") && Same(UnitLabel(L"OWN_CRAWLER",L"x"),L"My summons: Depth Crawler"),"en");
 }
 
 // The catalog as support_dispatch.cpp lists it (keys, seats).
@@ -296,10 +304,12 @@ void Preview() {
     Expect(p.kind==SupportWeapon::flame && p.look.primary==0xABCDEF,"the default's own row: its own colours");
     p=CrewPreview(m,m.unit[3],kinds);
     Expect(p.kind==SupportWeapon::rifle && !p.leader && p.look.primary==0xABCDEF,"the mission crews: a rifle member");
-    roommenu::UnitSpec vehicles[]={{L"TANK_CREWED",L"t",0},{L"STRIKE",L"j",0},{L"OWN_MECH",L"m",0}};
-    roommenu::Load(m,vehicles,3,nullptr,nullptr);
+    roommenu::UnitSpec vehicles[]={{L"TANK_CREWED",L"t",0},{L"STRIKE",L"j",0},{L"OWN_MECH",L"m",0},
+                                   {L"OWN_GROUND",L"g",0},{L"OWN_CRAWLER",L"c",0}};
+    roommenu::Load(m,vehicles,5,nullptr,nullptr);
     Expect(VehiclePreview(m.unit[0]).body==VehicleBody::tank && VehiclePreview(m.unit[1]).body==VehicleBody::strike &&
-           VehiclePreview(m.unit[2]).body==VehicleBody::mech,"a vehicle's preview: its body");
+           VehiclePreview(m.unit[2]).body==VehicleBody::mech && VehiclePreview(m.unit[3]).body==VehicleBody::ground &&
+           VehiclePreview(m.unit[4]).body==VehicleBody::crawler,"a vehicle's preview: its body");
     // A loadout: its own file (room_preview_logic.h VehicleFileOf), so the preview carries it; stock (no loadout) is the base.
     Expect(!VehiclePreview(m.unit[0]).load.On(),"a stock tank: no loadout, the base file");
     m.unit[0].vehicle.body=VehicleBody::tank;m.unit[0].vehicle.apGun=true;
