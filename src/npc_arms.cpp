@@ -5,6 +5,10 @@
 // (docs/airdrop-vehicle-re.md), not from its global completion query 0x7A3600 that any other load holds.
 #include "npc_arms.h"
 #include "npc_tier.h"
+#include "npcai.h"
+#include "scene.h"
+#include "soldier_type_logic.h"
+#include "stores.h"
 #include "support_soldier.h"
 #include "weapon_records.h"
 #include "memory.h"
@@ -80,6 +84,7 @@ struct PathSet {
 };
 PathSet loaded,asked;
 void* mission=nullptr;   // the object manager the sets belong to
+bool noPlayerLogged=false;   // this mission's "no live player" line written (NoLivePlayer)
 
 // The preload and the manager's layout, set once their bytes matched (tests/npc_arms_test.cpp records them instead).
 int profileState=-1;
@@ -166,7 +171,7 @@ void* ObjectManager() noexcept {
     __try { return At<void*>(image,kObjectMgr); } __except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
 }
 // The mission boundary (PreloadNpcArms, from MissionStart): the sets begin empty whether or not the object manager moved.
-void Reset() noexcept { mission=ObjectManager();loaded.count=0;asked.count=0; }
+void Reset() noexcept { mission=ObjectManager();loaded.count=0;asked.count=0;noPlayerLogged=false; }
 // Between mission starts, another object manager is another mission too: the sets were the last mission's.
 void Follow() noexcept {
     if(ObjectManager()!=mission)Reset();
@@ -193,19 +198,66 @@ bool Stars(const void* context,int id,std::uint8_t* out) noexcept {
     std::memcpy(out,r+kRecordStars,npctier::kStarCount);
     return true;
 }
-// The game status's weapon records, and its Fencer hand slots into `inv` (the Fencer class's, whatever class plays now).
-bool ReadInventory(Records& records,npctier::Inventory& inv,bool current,int* playerClass=nullptr) noexcept {
+// Whose equipped weapons an inventory takes: none (the records and the saved Fencer hands only), the save's (the game
+// status's class and its slots: the mission's preload, before any soldier is built) or the live soldier's own.
+enum class Equipped { none,saved,live };
+// The game status's weapon records, and its Fencer hand slots into `inv` (the Fencer class's, whatever class plays now);
+// with `saved`, its class's slots too.
+bool ReadInventory(Records& records,npctier::Inventory& inv,bool saved) noexcept {
     __try {
         records.gs=At<unsigned char*>(image,kGameStatus);
         if(!records.gs || !Readable(records.gs+kClass,4) || !Readable(records.gs+kWeapons,4*kClassStride))return false;
         const auto cls=At<std::int32_t>(records.gs,kClass);
-        if(playerClass)*playerClass=cls;
-        if(current && cls>=0 && cls<4)
+        if(saved && cls>=0 && cls<4)
             for(int i=0;i<kSlotsPerClass[cls];++i)inv.equipped[i]=At<std::int32_t>(records.gs,kWeapons+cls*kClassStride+i*4);
         for(int i=0;i<npctier::kFencerHandSlots;++i)inv.fencer[i]=At<std::int32_t>(records.gs,kWeapons+kFencerClass*kClassStride+i*4);
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
     inv.context=&records;inv.owned=&Owned;inv.stars=&Stars;
     return true;
+}
+// This machine's live player soldier as it plays (PlayerHuman), not the save: the test range's loadout (loadout.cpp)
+// writes its class and weapons into the game status only around the build and puts the save's back after, and a class
+// the plugin builds (soldier_factory.cpp) is in no save. Its class: the soldier's vtable slot 83 (+0x298), the one the
+// game's GetPlayerSoldierType 0x1B5030 asks (AssultSoldier 0x550A20 0, PaleWing 0x580510 1, Engineer 0x563D90 2,
+// HeavyArmor 0x567240 3; the plugin's classes 4 / 5). Its weapons: [+0x1950] (count +0x1960), which the player build
+// 0x5A3F90 fills one per loadout id in the loadout's order (0x5A4330..0x5A44D3, no id skipped), each known by its SGO
+// file (npctier::WeaponIdOfFile). A Fencer's first four are its hand slots 1L, 1R, 2L, 2R.
+constexpr std::size_t kSoldierWeapons=0x1950,kSoldierWeaponCount=0x1960;
+constexpr std::uint64_t kSoldierWeaponsMost=64;
+using SoldierTypeFn=int(__fastcall*)(void*);
+bool ReadLive(const unsigned char* soldier,npctier::Inventory& inv,int* playerClass) noexcept {
+    if(!soldier || !IsSoldierClass(soldier))return false;
+    int cls=-1;
+    __try {
+        auto* const self=const_cast<unsigned char*>(soldier);
+        cls=(*reinterpret_cast<SoldierTypeFn* const*>(self))[soldier_type::kSlotType](self);
+        if(!Readable(soldier,kSoldierWeaponCount+8))return false;
+        const auto list=At<const unsigned char* const*>(soldier,kSoldierWeapons);
+        const auto n=At<std::uint64_t>(soldier,kSoldierWeaponCount);
+        if(n>kSoldierWeaponsMost || (n && (!list || !Readable(list,static_cast<std::size_t>(n)*8))))return false;
+        const int slots=cls>=0 && cls<4 ? kSlotsPerClass[cls] : 0;
+        for(int i=0;i<npctier::kWeaponSlots;++i) {
+            inv.equipped[i]=-1;
+            if(i>=slots || static_cast<std::uint64_t>(i)>=n)continue;
+            std::size_t length=0;
+            const wchar_t* file=WeaponFile(list[i],&length);
+            inv.equipped[i]=npctier::WeaponIdOfFile(file,length);
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    if(cls==kFencerClass)for(int i=0;i<npctier::kFencerHandSlots;++i)inv.fencer[i]=inv.equipped[i];
+    if(playerClass)*playerClass=cls;
+    return true;
+}
+// The requester's inventory: the records and the saved Fencer hands, then what `how` says is equipped.
+bool ReadPlayer(Records& records,npctier::Inventory& inv,Equipped how,const unsigned char* soldier=nullptr,
+                int* playerClass=nullptr) noexcept {
+    if(!ReadInventory(records,inv,how==Equipped::saved))return false;
+    return how!=Equipped::live || ReadLive(soldier,inv,playerClass);
+}
+void NoLivePlayer(const char* what) noexcept {
+    if(noPlayerLogged)return;
+    noPlayerLogged=true;
+    Log("SUPPORT arms: %s: this machine's player soldier is not live or not readable (PlayerHuman): no player weapons, the stock templates'",what);
 }
 // Whether `plan`'s weapon `word` (a main hand: `hand` false) for `kind` is loaded here; its path asked for when not.
 enum class Load { ready,waiting,refused };
@@ -232,7 +284,7 @@ bool PresetHandArms(int right,int left,std::uint64_t* arms,std::uint64_t* offhan
     if(!SupportSoldierArmsReady() || !Profile())return false;
     Records records;
     npctier::Inventory inv;
-    if(!ReadInventory(records,inv,false))return false;
+    if(!ReadPlayer(records,inv,Equipped::none))return false;
     const npctier::Arms r=npctier::PresetHand(inv,right),l=npctier::PresetHand(inv,left);
     if(!r.on || !l.on)return false;
     *arms=npctier::PackArms(r);*offhand=npctier::PackArms(l);
@@ -240,9 +292,9 @@ bool PresetHandArms(int right,int left,std::uint64_t* arms,std::uint64_t* offhan
 }
 
 
-bool LocalPlayerLoadout(int* cls,int* equipped,int slots) noexcept {
+bool PlayerLoadout(const unsigned char* soldier,int* cls,int* equipped,int slots) noexcept {
     Records records;npctier::Inventory inv;int c=-1;
-    if(!ReadInventory(records,inv,true,&c) || c<0 || c>=4)return false;
+    if(!ReadPlayer(records,inv,Equipped::live,soldier,&c))return false;
     if(cls)*cls=c;
     for(int i=0;equipped && i<slots;++i)equipped[i]=i<npctier::kWeaponSlots ? inv.equipped[i] : -1;
     return true;
@@ -253,7 +305,7 @@ void CommanderRequesterArms(int kind,support_net::RequesterArms* out) noexcept {
     *out=support_net::RequesterArms{};
     if(kind<0 || kind>=static_cast<int>(support_net::kArmsKinds) || !SupportSoldierArmsReady() || !Profile())return;
     Records records;npctier::Inventory inv;
-    if(!ReadInventory(records,inv,true))return;
+    if(!ReadPlayer(records,inv,Equipped::live,PlayerHuman())){NoLivePlayer("a commander's NPC");return;}
     out->kind[kind]=npctier::PackArms(npctier::PickBase(static_cast<SupportWeapon>(kind),inv));
     Log("COMMANDER arms: kind %d carries the player's weapon %u",kind,static_cast<unsigned>(out->kind[kind]&0xFFFFu));
 }
@@ -266,7 +318,7 @@ void LocalRequesterArms(support_net::RequesterArms* out) noexcept {
     if(!SupportSoldierArmsReady() || !Profile())return;
     Records records;
     npctier::Inventory inv;
-    if(!ReadInventory(records,inv,true))return;
+    if(!ReadPlayer(records,inv,Equipped::live,PlayerHuman())){NoLivePlayer("the requester's weapons");return;}
     for(int k=0;k<static_cast<int>(support_net::kArmsKinds);++k) {
         const auto kind=static_cast<SupportWeapon>(k);
         if(!npctier::KindArmed(kind))continue;
@@ -293,7 +345,9 @@ void PreloadNpcArms() noexcept {
     // blocks the loading screen even when no support is called. The other loadouts already wait in NpcArmsLoaded.
     Records records;
     npctier::Inventory inv;
-    if(!ReadInventory(records,inv,true))return;
+    // Before any soldier is built: the save's loadout. A test range loadout or a plugin class is the live soldier's,
+    // read by the requests; its weapons then load through NpcArmsLoaded.
+    if(!ReadPlayer(records,inv,Equipped::saved))return;
     constexpr auto kind=SupportWeapon::rifle;
     const auto arms=npctier::PickArms(kind,inv);
     wchar_t path[96];

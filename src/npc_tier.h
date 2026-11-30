@@ -51,6 +51,27 @@ constexpr const HandRow* HandOf(int id) noexcept {
     for(const auto& r:kFencerHands)if(r.id==id)return &r;
     return nullptr;
 }
+namespace detail {
+constexpr wchar_t AsciiLower(wchar_t c) noexcept { return c>=L'A' && c<=L'Z' ? static_cast<wchar_t>(c-L'A'+L'a') : c; }
+// Whether zero-terminated `name` is the `length` characters of `file`, ASCII case folded.
+constexpr bool SameName(const wchar_t* name,const wchar_t* file,std::size_t length) noexcept {
+    std::size_t i=0;
+    for(;i<length && name[i];++i)if(AsciiLower(name[i])!=AsciiLower(file[i]))return false;
+    return i==length && !name[i];
+}
+}  // namespace detail
+// The weapon id whose WEAPONTABLE name `file` is: a live soldier's weapon's SGO file name (stores.h WeaponFile: `length`
+// characters, not zero-terminated, any case, with or without its ".sgo"), the name the player build loads it by
+// (app:/weapon/<name>.sgo, as ArmsPath). One of the series rows or the Fencer hands (each name one id); -1 none.
+constexpr int WeaponIdOfFile(const wchar_t* file,std::size_t length) noexcept {
+    if(!file)return -1;
+    constexpr std::size_t kExtLength=4;
+    if(length>kExtLength && detail::SameName(L".sgo",file+length-kExtLength,kExtLength))length-=kExtLength;
+    if(!length)return -1;
+    for(const auto& r:kTierRows)if(detail::SameName(r.sgo,file,length))return r.id;
+    for(const auto& r:kFencerHands)if(detail::SameName(r.sgo,file,length))return r.id;
+    return -1;
+}
 constexpr bool FencerKind(SupportWeapon kind) noexcept { return SupportSoldierClass(kind)==2; }
 // The WEAPONTABLE name of weapon `id` in `kind`'s main hand: one of its series, or for a Fencer kind any Fencer hand
 // weapon (a preset's hands, PresetHand). nullptr: not one it may hold.
