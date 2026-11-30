@@ -3,8 +3,8 @@
 和飞机一样的实际速度，要根据实际马力，重量，阻力等计算"): the parts, the rules and the real numbers, the one Python source.
 
   SupportVehicle_OWN_GROUND=<request>,<hull>,<slot 1>,<slot 2>,<slot 3>,<slot 4>,<engine>
-  SupportVehicle_OWN_GROUND=EWEAPON418,TITAN,RAILGUN,-,-,SIDE_MISSILE,MB873
-  SupportVehicle_OWN_CRAWLER=GROUNDROBO01,-,SNIPER_CANNON,INCINERATOR,FK210,-,QSB67
+  SupportVehicle_OWN_GROUND=MPACK_A_WEAPON072,TITAN,RAILGUN,MG,SUB_SMOOTHBORE,SIDE_MISSILE,MB873
+  SupportVehicle_OWN_CRAWLER=MPACK_B_WEAPON110,-,SNIPER_CANNON,INCINERATOR,FK210,-,QSB67
 
 Two families, never mixed (the player: 车辆是车辆的，蜘蛛车是蜘蛛车的): FAMILIES 'vehicle' (the tanks, the Naegling, the
 EMC, the Kepler and the plugin's tracked combat vehicles; not the X-series, not the cars / trucks / emplacements / the
