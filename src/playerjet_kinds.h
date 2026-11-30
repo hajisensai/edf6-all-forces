@@ -1,21 +1,16 @@
 // The plugin's NPC aircraft the player can board (2026-10-05, the user: "every one of our planes, and each really
 // good to fly"): which they are, how each flies, what it fights with besides its guns and stores, and its flight
-// performance for the player's flight model (playerjet.cpp Kind), derived here from the very row the NPC flies by
-// (jet_internal.h kKinds), so the player gets the performance the NPC has. playerjet.cpp turns each Perf into its
-// Kind; tools/pjet_kinds.cpp prints and checks the table offline.
+// performance for the player's flight model (playerjet.cpp Kind). playerjet.cpp turns each Perf into its Kind;
+// tools/pjet_kinds.cpp prints and checks the table offline.
 //
-// The derivation (a wing), from the NPC row n (m/s, m/s^2, g, rad/s):
-//   top     = n.attack + kTopOver        the NPC's attack speed is what it flies flat out (jet_flight.cpp JetSteer
-//                                        holds it under 1.3 x attack); the player's throttle's full is a little over it
-//   maxG    = n.maxG (+1 for a dogfighter, Prefer::air: the player's fighter pulls 6 to the NPC fighter's 5)
-//   corner  = kCornerShare x n.cruise    the speed from which the wing gives its maxG
-//   minAir  = the larger of kIdleShare x n.minSpeed and kIdleOver x the speed the wing holds 1 g at
-//             (corner / sqrt(maxG)): at idle in level flight it is never already sinking
-//   rotate  = minAir + kRotateOver, thrust = n.thrust + 1 (at least kLeastThrust), brake = kBrakeShare x n.brake,
-//   roll    = n.roll + 0.2 (at least kLeastRoll: the body keeps up with the attitude), landMax = the larger of
-//             top / 2 and rotate + kLandOver
-// Applied to the NPC fighter and strike jet these come within 10% of the hand-tuned player fighter and strike jet
-// (playerjet.cpp checks that at compile time: kKinds[0] / kKinds[1]).
+// A wing flies as the real aircraft it stands for (aero.h, 2026-11-30: 「全按真实数据」): each row names its prototype
+// by its role (the fighters an F-16C, the interceptors an F-15C, the multiroles an F/A-18C, the strike jets an A-10C,
+// the bombers a B-52H, the C-130s a C-130H / AC-130U, the jet drones an XQ-58A) and every number of its Perf comes out of
+// that airframe (AeroWing): minAir = kMinAirOver x its 1 g stall speed, rotate = kRotateStall x it, top = what its
+// afterburner (or military power) levels at, at most its Vne; cruise = what military power (the lever let go) levels
+// at; thrust = its static thrust over its mass; brake = its airbrake at top; maxG = its g limit; corner = where its
+// CLmax gives that. Only the roll (the body keeping up with its attitude: n.roll + 0.2, at least kLeastRoll) and the
+// ram stay the game's. Before, the performance was the NPC row's, stretched (top = attack + 25 ...).
 // A rotor craft (the carriers, the blast and doll drones) flies its NPC row as it is (jet_flight.cpp Hover, its
 // lean): top = n.cruise, thrust = n.thrust, brake = n.brake, roll = n.roll; no wing speeds (minAir = rotate = 0);
 // landMax is the fastest it may touch down (any way) without damage.
@@ -28,6 +23,7 @@
 // own (it was the bomber401 strike jet with passenger seats, found by BoardRowOf as bomber401, until 2026-11-10).
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #pragma once
+#include "aero.h"
 #include "jet_internal.h"
 
 namespace crew {
@@ -87,6 +83,8 @@ struct Perf {
     const char* name;
     int mark;
     float minAir,rotate,top,thrust,brake,maxG,corner,roll,landMax,ram;
+    float cruise;                 // m/s: what the lever let go levels at (a wing's; a rotor craft's 0)
+    const aero::Airframe* air;    // the real aircraft a wing flies as (aero.h); a rotor craft's nullptr
 };
 
 struct Boardable {
@@ -98,28 +96,24 @@ struct Boardable {
     const char* catchWhy;
 };
 
-constexpr float kTopOver=25.0f,kCornerShare=0.72f,kIdleShare=0.6f,kIdleOver=1.05f,kRotateOver=10.0f,kLeastThrust=6.0f,
-                kBrakeShare=1.65f,kLeastRoll=1.0f,kLandOver=25.0f,kRotorTouch=6.0f;
+constexpr float kMinAirOver=1.1f,kRotateStall=1.25f,kLandOver=40.0f,kLeastRoll=1.0f,kRotorTouch=6.0f;
 
-constexpr float Root(float x) noexcept {
-    float r=x>1.0f ? x : 1.0f;
-    for(int i=0;i<24;++i)r=0.5f*(r+x/r);
-    return r;
-}
+constexpr float Root(float x) noexcept { return aero::Sqrt(x); }
 constexpr float Most(float a,float b) noexcept { return a>b ? a : b; }
 
-// A wing's Perf from its NPC flight row (see the file comment). `ram`: m, its ram's blast radius (half its size).
-constexpr Perf Wing(const char* name,float mark,const jet::Kind& n,float ram) noexcept {
-    const float top=n.attack+kTopOver;
-    const float maxG=n.maxG+(n.prefer==jet::Prefer::air ? 1.0f : 0.0f);
-    const float corner=kCornerShare*n.cruise;
-    const float minAir=Most(kIdleShare*n.minSpeed,kIdleOver*corner/Root(maxG));
-    const float rotate=minAir+kRotateOver;
-    return Perf{name,static_cast<int>(mark),minAir,rotate,top,Most(n.thrust+1.0f,kLeastThrust),kBrakeShare*n.brake,maxG,corner,
-                Most(n.roll+0.2f,kLeastRoll),Most(top*0.5f,rotate+kLandOver),ram};
+// A wing's Perf as the airframe `a` (see the file comment); `roll` rad/s, `ram` m (its ram's blast radius, half its size).
+constexpr Perf AeroWing(const char* name,float mark,const aero::Airframe& a,float roll,float ram) noexcept {
+    const float stall=aero::Stall(a),rotate=kRotateStall*stall,top=aero::Level(a,1.0f);
+    return Perf{name,static_cast<int>(mark),kMinAirOver*stall,rotate,top,aero::Thrust(a,1.0f,0.0f)/a.mass,
+                0.5f*aero::kRho*top*top*a.brakeArea/a.mass,a.gLimit,aero::Corner(a),Most(roll,kLeastRoll),rotate+kLandOver,ram,
+                aero::Level(a,aero::kLever),&a};
+}
+// A wing the NPC row n flies, as the airframe `a`: its roll is the NPC's (+0.2).
+constexpr Perf Wing(const char* name,float mark,const jet::Kind& n,const aero::Airframe& a,float ram) noexcept {
+    return AeroWing(name,mark,a,n.roll+0.2f,ram);
 }
 constexpr Perf Rotor(const char* name,float mark,const jet::Kind& n,float ram) noexcept {
-    return Perf{name,static_cast<int>(mark),0.0f,0.0f,n.cruise,n.thrust,n.brake,n.maxG,0.0f,n.roll,kRotorTouch,ram};
+    return Perf{name,static_cast<int>(mark),0.0f,0.0f,n.cruise,n.thrust,n.brake,n.maxG,0.0f,n.roll,kRotorTouch,ram,0.0f,nullptr};
 }
 
 // The stock bomber as a flight row (see the file comment): 180 m/s cruise and attack, the strike jet's least speed,
@@ -135,40 +129,40 @@ constexpr float MarkOf(Body b) noexcept { return jet::Row(b).mark; }
 // the interceptor 16 m (8), the multirole 26 m (13), the carrier 59 x 77 m (35), the drones 5.7 m long (3), the
 // bomber401 bodies (gunship, BOMBER401) ~40 m (20). jet_bay.cpp ImpactDamage takes the impact charge nearest it.
 inline constexpr Boardable kBoardable[]={
-    {Body::strike,Airframe::wing,Arm::none,Wing("strike",MarkOf(Body::strike),Npc(jet::Role::strike),12.0f),kCatchPlayerStrike,kStrikeTwin},
-    {Body::fighter,Airframe::wing,Arm::none,Wing("fighter",MarkOf(Body::fighter),Npc(jet::Role::fighter),12.0f),kCatchFighter,kOwnTwin},
-    {Body::bomber401,Airframe::wing,Arm::none,Wing("bomber401",MarkOf(Body::bomber401),kStockBomber,20.0f),kCatchPlayerStrike,kBomberCatch},
-    {Body::bomber501_2,Airframe::wing,Arm::none,Wing("bomber501_2",MarkOf(Body::bomber501_2),kStockBomber,12.0f),kCatchPlayerStrike,kBomberCatch},
-    {Body::interceptor,Airframe::wing,Arm::none,Wing("interceptor",MarkOf(Body::interceptor),Npc(jet::Role::interceptor),8.0f),kCatchInterceptor,kOwnTwin},
-    {Body::multirole,Airframe::wing,Arm::none,Wing("multirole",MarkOf(Body::multirole),Npc(jet::Role::multirole),13.0f),kCatchMultirole,kOwnTwin},
+    {Body::strike,Airframe::wing,Arm::none,Wing("strike",MarkOf(Body::strike),Npc(jet::Role::strike),aero::kA10,12.0f),kCatchPlayerStrike,kStrikeTwin},
+    {Body::fighter,Airframe::wing,Arm::none,Wing("fighter",MarkOf(Body::fighter),Npc(jet::Role::fighter),aero::kF16,12.0f),kCatchFighter,kOwnTwin},
+    {Body::bomber401,Airframe::wing,Arm::none,Wing("bomber401",MarkOf(Body::bomber401),kStockBomber,aero::kB52,20.0f),kCatchPlayerStrike,kBomberCatch},
+    {Body::bomber501_2,Airframe::wing,Arm::none,Wing("bomber501_2",MarkOf(Body::bomber501_2),kStockBomber,aero::kB52,12.0f),kCatchPlayerStrike,kBomberCatch},
+    {Body::interceptor,Airframe::wing,Arm::none,Wing("interceptor",MarkOf(Body::interceptor),Npc(jet::Role::interceptor),aero::kF15,8.0f),kCatchInterceptor,kOwnTwin},
+    {Body::multirole,Airframe::wing,Arm::none,Wing("multirole",MarkOf(Body::multirole),Npc(jet::Role::multirole),aero::kFA18,13.0f),kCatchMultirole,kOwnTwin},
     {Body::carrier,Airframe::rotor,Arm::drones,Rotor("carrier",MarkOf(Body::carrier),Npc(jet::Role::carrier),35.0f),kCatchPlayerFighter,kCarrierCatch},
     {Body::blastCarrier,Airframe::rotor,Arm::drones,Rotor("blastCarrier",MarkOf(Body::blastCarrier),Npc(jet::Role::carrier),35.0f),kCatchPlayerFighter,kCarrierCatch},
     {Body::dollCarrier,Airframe::rotor,Arm::drones,Rotor("dollCarrier",MarkOf(Body::dollCarrier),Npc(jet::Role::carrier),35.0f),kCatchPlayerFighter,kCarrierCatch},
-    {Body::drone,Airframe::wing,Arm::none,Wing("drone",MarkOf(Body::drone),Npc(jet::Role::drone),3.0f),kCatchDrone,kOwnTwin},
+    {Body::drone,Airframe::wing,Arm::none,Wing("drone",MarkOf(Body::drone),Npc(jet::Role::drone),aero::kXQ58,3.0f),kCatchDrone,kOwnTwin},
     {Body::blast,Airframe::rotor,Arm::charge,Rotor("blast",MarkOf(Body::blast),Npc(jet::Role::blast),3.0f),kCatchPlayerFighter,kChargeCatch},
     {Body::doll,Airframe::rotor,Arm::charge,Rotor("doll",MarkOf(Body::doll),Npc(jet::Role::doll),3.0f),kCatchPlayerFighter,kChargeCatch},
-    {Body::gunship,Airframe::wing,Arm::shells,Wing("gunship",MarkOf(Body::gunship),Npc(jet::Role::gunship),20.0f),kCatchGunship,kOwnTwin},
+    {Body::gunship,Airframe::wing,Arm::shells,Wing("gunship",MarkOf(Body::gunship),Npc(jet::Role::gunship),aero::kAC130,20.0f),kCatchGunship,kOwnTwin},
     // The Dreadnought's fighters (29, 30, 28 m across; the interceptor 30 m long): its hangar's, crewless.
-    {Body::dnFighter,Airframe::wing,Arm::none,Wing("dnFighter",MarkOf(Body::dnFighter),Npc(jet::Role::fighter),14.0f),kCatchPlayerFighter,kDnCatch},
-    {Body::dnDefender,Airframe::wing,Arm::none,Wing("dnDefender",MarkOf(Body::dnDefender),Npc(jet::Role::fighter),15.0f),kCatchPlayerFighter,kDnCatch},
-    {Body::dnBomber,Airframe::wing,Arm::none,Wing("dnBomber",MarkOf(Body::dnBomber),Npc(jet::Role::strike),14.0f),kCatchPlayerFighter,kDnCatch},
-    {Body::dnInterceptor,Airframe::wing,Arm::none,Wing("dnInterceptor",MarkOf(Body::dnInterceptor),Npc(jet::Role::interceptor),15.0f),kCatchPlayerFighter,kDnCatch},
+    {Body::dnFighter,Airframe::wing,Arm::none,Wing("dnFighter",MarkOf(Body::dnFighter),Npc(jet::Role::fighter),aero::kF16,14.0f),kCatchPlayerFighter,kDnCatch},
+    {Body::dnDefender,Airframe::wing,Arm::none,Wing("dnDefender",MarkOf(Body::dnDefender),Npc(jet::Role::fighter),aero::kF16,15.0f),kCatchPlayerFighter,kDnCatch},
+    {Body::dnBomber,Airframe::wing,Arm::none,Wing("dnBomber",MarkOf(Body::dnBomber),Npc(jet::Role::strike),aero::kA10,14.0f),kCatchPlayerFighter,kDnCatch},
+    {Body::dnInterceptor,Airframe::wing,Arm::none,Wing("dnInterceptor",MarkOf(Body::dnInterceptor),Npc(jet::Role::interceptor),aero::kF15,15.0f),kCatchPlayerFighter,kDnCatch},
     // The X-Morph jets (5.7, 4.8, 12.3, 20.1 m across): requested to fly (tools/calls.py EDF6VC_CALL_XM_*).
-    {Body::xmFighter,Airframe::wing,Arm::none,Wing("xmFighter",MarkOf(Body::xmFighter),Npc(jet::Role::fighter),4.0f),kCatchPlayerFighter,kXmCatch},
-    {Body::xmAttack,Airframe::wing,Arm::none,Wing("xmAttack",MarkOf(Body::xmAttack),Npc(jet::Role::multirole),5.0f),kCatchPlayerFighter,kXmCatch},
-    {Body::xmHeavyAttack,Airframe::wing,Arm::none,Wing("xmHeavyAttack",MarkOf(Body::xmHeavyAttack),Npc(jet::Role::multirole),7.0f),kCatchPlayerFighter,kXmCatch},
-    {Body::xmBomber,Airframe::wing,Arm::none,Wing("xmBomber",MarkOf(Body::xmBomber),Npc(jet::Role::strike),10.0f),kCatchPlayerFighter,kXmCatch},
+    {Body::xmFighter,Airframe::wing,Arm::none,Wing("xmFighter",MarkOf(Body::xmFighter),Npc(jet::Role::fighter),aero::kF16,4.0f),kCatchPlayerFighter,kXmCatch},
+    {Body::xmAttack,Airframe::wing,Arm::none,Wing("xmAttack",MarkOf(Body::xmAttack),Npc(jet::Role::multirole),aero::kFA18,5.0f),kCatchPlayerFighter,kXmCatch},
+    {Body::xmHeavyAttack,Airframe::wing,Arm::none,Wing("xmHeavyAttack",MarkOf(Body::xmHeavyAttack),Npc(jet::Role::multirole),aero::kFA18,7.0f),kCatchPlayerFighter,kXmCatch},
+    {Body::xmBomber,Airframe::wing,Arm::none,Wing("xmBomber",MarkOf(Body::xmBomber),Npc(jet::Role::strike),aero::kA10,10.0f),kCatchPlayerFighter,kXmCatch},
     // The support calls' aircraft (jet_internal.h Body::sup*: the Dreadnought models, 28 / 29 / 18 x 30 / 30 m across), each
     // flown as its kind; caught by a player jet (no twin of its own): the strike jet's the player strike jet, the others' the
     // player fighter.
-    {Body::supStrike,Airframe::wing,Arm::none,Wing("supStrike",MarkOf(Body::supStrike),Npc(jet::Role::strike),14.0f),kCatchPlayerStrike,kSupportCatch},
-    {Body::supFighter,Airframe::wing,Arm::none,Wing("supFighter",MarkOf(Body::supFighter),Npc(jet::Role::fighter),14.0f),kCatchPlayerFighter,kSupportCatch},
-    {Body::supInterceptor,Airframe::wing,Arm::none,Wing("supInterceptor",MarkOf(Body::supInterceptor),Npc(jet::Role::interceptor),15.0f),kCatchPlayerFighter,kSupportCatch},
-    {Body::supMultirole,Airframe::wing,Arm::none,Wing("supMultirole",MarkOf(Body::supMultirole),Npc(jet::Role::multirole),15.0f),kCatchPlayerFighter,kSupportCatch},
+    {Body::supStrike,Airframe::wing,Arm::none,Wing("supStrike",MarkOf(Body::supStrike),Npc(jet::Role::strike),aero::kA10,14.0f),kCatchPlayerStrike,kSupportCatch},
+    {Body::supFighter,Airframe::wing,Arm::none,Wing("supFighter",MarkOf(Body::supFighter),Npc(jet::Role::fighter),aero::kF16,14.0f),kCatchPlayerFighter,kSupportCatch},
+    {Body::supInterceptor,Airframe::wing,Arm::none,Wing("supInterceptor",MarkOf(Body::supInterceptor),Npc(jet::Role::interceptor),aero::kF15,15.0f),kCatchPlayerFighter,kSupportCatch},
+    {Body::supMultirole,Airframe::wing,Arm::none,Wing("supMultirole",MarkOf(Body::supMultirole),Npc(jet::Role::multirole),aero::kFA18,15.0f),kCatchPlayerFighter,kSupportCatch},
     // The support's C-130s (jet_internal.h Body::transportPlane, Body::c130Gunship: 40 m across, 30 m long): the paratroop
     // plane flown as the strike jet, the AC-130 flown and crewed as the gunship.
-    {Body::transportPlane,Airframe::wing,Arm::none,Wing("transportPlane",MarkOf(Body::transportPlane),Npc(jet::Role::strike),20.0f),kCatchPlayerStrike,kC130Catch},
-    {Body::c130Gunship,Airframe::wing,Arm::shells,Wing("c130Gunship",MarkOf(Body::c130Gunship),Npc(jet::Role::gunship),20.0f),kCatchPlayerStrike,kC130Catch},
+    {Body::transportPlane,Airframe::wing,Arm::none,Wing("transportPlane",MarkOf(Body::transportPlane),Npc(jet::Role::strike),aero::kC130,20.0f),kCatchPlayerStrike,kC130Catch},
+    {Body::c130Gunship,Airframe::wing,Arm::shells,Wing("c130Gunship",MarkOf(Body::c130Gunship),Npc(jet::Role::gunship),aero::kAC130,20.0f),kCatchPlayerStrike,kC130Catch},
     // The support's Helicarriers (jet_internal.h Body::supCarrier ..: 46 m across, 80 m long): flown as the carriers.
     {Body::supCarrier,Airframe::rotor,Arm::drones,Rotor("supCarrier",MarkOf(Body::supCarrier),Npc(jet::Role::carrier),35.0f),kCatchPlayerFighter,kHelicarrierCatch},
     {Body::supBlastCarrier,Airframe::rotor,Arm::drones,Rotor("supBlastCarrier",MarkOf(Body::supBlastCarrier),Npc(jet::Role::carrier),35.0f),kCatchPlayerFighter,kHelicarrierCatch},
@@ -177,7 +171,7 @@ inline constexpr Boardable kBoardable[]={
     // are, a rotor carrier, on its own kind's numbers (Role::arsenal: slow, heavy); its M101 (Body::m101Drone) as the
     // carrier's gun drone is (the gun drone's numbers).
     {Body::arsenalCarrier,Airframe::rotor,Arm::drones,Rotor("arsenalCarrier",MarkOf(Body::arsenalCarrier),Npc(jet::Role::arsenal),50.0f),kCatchPlayerFighter,kArsenalCatch},
-    {Body::m101Drone,Airframe::wing,Arm::none,Wing("m101Drone",MarkOf(Body::m101Drone),Npc(jet::Role::drone),3.0f),kCatchPlayerFighter,kM101Catch},
+    {Body::m101Drone,Airframe::wing,Arm::none,Wing("m101Drone",MarkOf(Body::m101Drone),Npc(jet::Role::drone),aero::kXQ58,3.0f),kCatchPlayerFighter,kM101Catch},
 };
 constexpr int kBoardableCount=static_cast<int>(sizeof(kBoardable)/sizeof(kBoardable[0]));
 

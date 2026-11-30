@@ -28,8 +28,8 @@ constexpr float kRollRate=4.2f;        // rad/s: the most a path rolls (the figh
 constexpr float kLevelRate=1.8f;       // rad/s: wings levelled / a turn's bank taken, let go
 constexpr float kPathRollShare=1.6f,kPathRollLeast=2.0f;
 constexpr float kBodyRollOver=1.15f;   // the body's cap over the path's roll
-constexpr float kTurnBankG=0.95f,kTurnBankMost=1.36f;  // 77.9 deg at most (was 1.3: at the War Thunder cruise, 2026-11-30, the
-                                                       // fighter turned no faster than the bomber; under Hold's kMinBankCos)
+constexpr float kTurnBankG=0.95f,kTurnBankMost=1.36f;  // 77.9 deg at most (was 1.3: at the real airframes' faster cruise,
+                                                       // 2026-11-30, the fighter turned no faster than the bomber; under kMinBankCos)
 constexpr float kMinBankCos=0.2f;      // Hold's coordinated turn up to 78 deg of bank (was 0.25: 75.5 deg, under kTurnBankMost)
 constexpr float kCruiseThrottle=0.55f; // playerjet.cpp's: the throttle let go in the air
 constexpr float kAimFine=0.35f,kAimFineLeast=0.25f,kAimRollFull=0.3f;   // rad
@@ -42,52 +42,9 @@ inline float PathRoll(float roll,float scale) noexcept { return Clamp(kPathRollS
 inline float BodyCap(float roll,float maxG,float corner,float scale) noexcept {
     return kBodyRollOver*PathRoll(roll,scale)+maxG*kG/(corner>1.0f ? corner : 1.0f);
 }
-// The engine, War Thunder's way (the user, 2026-11-30: 「固定翼飞的那么慢」「抄一下战雷的速度之类的，还有阻力什么的」).
-// Its thrust does not depend on the speed: a share of Kind::thrust (the full afterburner's, m/s^2) set by the lever.
-// The lever keeps its meaning (playerjet.cpp Lever, wing_engine.h, the net's quantized lever): let go it is
-// kCruiseThrottle, which is now military power, kMilShare of the full thrust (War Thunder's 100%); pushed it is the
-// afterburner (1.0, wing_engine.h kBurnerAt lights it); pulled back it is idle, kIdle... The speed is what the thrust
-// and the drag (playerjet.cpp Air: parasitic Kind::thrust (v / top)^2, induced kInduced n^2 (corner / v)^2) settle on,
-// not a speed the lever asks for. Before, the lever asked a speed minAir..top and the thrust went as its square: let
-// go, the fighter had 44% of its thrust and held 172 m/s (620 km/h; its NPC wingmen cruise at 210 and attack at 235),
-// and any hard turn sank it to ~100 m/s. Now let go it holds sqrt(kMilShare) x top level (the fighter 225 m/s,
-// 810 km/h), sustains ~4-5 g at military power and ~6 g on the burner, bleeding past that as War Thunder's do.
-constexpr float kMilShare=0.75f;
-// The idle's share: what holds minAir level (as before: closed, it slows to minAir, never already sinking).
-inline float IdleShare(float minAir,float top) noexcept { return top>1.0f ? Clamp((minAir/top)*(minAir/top),0.0f,kMilShare) : 0.0f; }
-// The share of the full thrust at lever `t` (0..1): idle closed, kMilShare at kCruiseThrottle, 1 open, linear between.
-inline float ThrustShare(float t,float minAir,float top) noexcept {
-    t=Clamp(t,0.0f,1.0f);
-    const float idle=IdleShare(minAir,top);
-    return t<=kCruiseThrottle ? idle+(kMilShare-idle)*(t/kCruiseThrottle)
-                              : kMilShare+(1.0f-kMilShare)*((t-kCruiseThrottle)/(1.0f-kCruiseThrottle));
-}
-// The lever whose thrust share is `share` (ThrustShare's inverse), 0..1.
-inline float LeverFor(float share,float minAir,float top) noexcept {
-    const float idle=IdleShare(minAir,top);
-    if(share<=kMilShare)return kMilShare>idle ? Clamp(kCruiseThrottle*(share-idle)/(kMilShare-idle),0.0f,kCruiseThrottle) : kCruiseThrottle;
-    return Clamp(kCruiseThrottle+(1.0f-kCruiseThrottle)*(share-kMilShare)/(1.0f-kMilShare),kCruiseThrottle,1.0f);
-}
-// One step (dt s) of the speed along the path (m/s): the thrust (ThrustShare of `thrust` at `lever`, over `mass`,
-// its mass over clean), less the parasitic drag (`thrust` (speed / top)^2, times 1 + `dragExtra`: stores, gear) and
-// the induced (kInduced per g^2 pulled at `corner`, as (corner / speed)^2), less the airbrake (`brake` at top, as the
-// speed's square) when `airbrake`, less gravity along the path (`climb`, its sine). Unclamped (Air clamps it).
-constexpr float kInduced=0.3f;   // m/s^2 per g^2 at the corner speed (playerjet.cpp kInduced)
-inline float Accelerate(float speed,float lever,float minAir,float top,float thrust,float brake,float corner,float g,float mass,
-                        float dragExtra,bool airbrake,float climb,float dt) noexcept {
-    const float m=mass>1.0f ? mass : 1.0f,v=speed>1.0f ? speed : 1.0f,q=(v/top)*(v/top),slow=corner/v;
-    const float push=thrust*ThrustShare(lever,minAir,top)/m;
-    const float drag=thrust*q*(1.0f+dragExtra)/m+kInduced*g*g*slow*slow*m;
-    return speed+(push-drag-(airbrake ? brake*q : 0.0f)-kG*climb)*dt;
-}
-// The kind's cruise (m/s): the speed military power holds level (the parasitic drag's; the 1 g induced is small there).
-inline float Cruise(float minAir,float top) noexcept {
-    const float c=top*std::sqrt(kMilShare);
-    return c>minAir ? c : minAir;
-}
-// rad: the bank of a full turn stick.
-inline float TurnBank(float maxG,float corner,float minAir,float top) noexcept {
-    const float cruise=Cruise(minAir,top),wing=cruise<corner ? (cruise/corner)*(cruise/corner) : 1.0f;
+// rad: the bank of a full turn stick, at its `cruise` (Kind::cruise: what the lever let go levels at).
+inline float TurnBank(float maxG,float corner,float cruise) noexcept {
+    const float wing=cruise<corner ? (cruise/corner)*(cruise/corner) : 1.0f;
     const float g=kTurnBankG*maxG*wing;
     return g>1.0f ? std::fmin(std::acos(1.0f/g),kTurnBankMost) : 0.0f;
 }
@@ -99,7 +56,7 @@ inline float AimShare(float off) noexcept { return Clamp(off/kAimFine,kAimFineLe
 // rudder moves the path sideways across the wings, at most kRudderG g, fully within kRudderFull rad and gone by
 // kRudderFade: a few degrees off are taken without banking (the wings rocked on every small correction).
 constexpr float kAimSpeedCap=1.2f;
-constexpr float kRudderG=0.6f,kRudderFull=0.035f,kRudderFade=0.12f;   // g; rad (2 deg, 7 deg)
+constexpr float kRudderG=0.6f,kRudderFull=0.052f,kRudderFade=0.21f;   // g; rad (3 deg, 12 deg)
 inline float AimSpeed(float speed,float corner) noexcept {
     const float cap=kAimSpeedCap*(corner>1.0f ? corner : 1.0f);
     return speed<cap ? speed : cap;

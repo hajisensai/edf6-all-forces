@@ -112,11 +112,16 @@ struct Kind {
     float roll;          // rad/s: how fast the body turns onto its attitude
     float landMax;       // m/s: the fastest it can touch down without damage
     float ram;           // m: its ram's blast radius, half its model's width (the fighter's model is 16 m across, the strike jet's 25 m)
+    float cruise;        // m/s: what the lever let go (military power) levels at
+    const aero::Airframe* air;   // the real aircraft it flies as (aero.h): its thrust, drag and Vne (Air)
 };
-constexpr Kind kKinds[]={
-    {"fighter",7201, 65.0f,75.0f,260.0f, 16.0f,32.0f, 6.0f,150.0f, 2.6f, 130.0f, 8.0f},    // 1 g at 61 m/s
-    {"strike", 7202, 60.0f,70.0f,240.0f, 11.0f,26.0f, 5.0f,140.0f, 1.6f, 120.0f, 12.0f},   // 1 g at 63 m/s
-};
+// The player's own jets (2026-11-30, playerjet_kinds.h AeroWing): the fighter an F-16C, the strike jet an A-10C.
+constexpr pjet::Perf kPlayerFighter=pjet::AeroWing("fighter",7201.0f,aero::kF16,2.6f,8.0f);
+constexpr pjet::Perf kPlayerStrike=pjet::AeroWing("strike",7202.0f,aero::kA10,1.6f,12.0f);
+constexpr Kind KindOfPerf(const pjet::Perf& p) noexcept {
+    return Kind{p.name,p.mark,p.minAir,p.rotate,p.top,p.thrust,p.brake,p.maxG,p.corner,p.roll,p.landMax,p.ram,p.cruise,p.air};
+}
+constexpr Kind kKinds[]={KindOfPerf(kPlayerFighter),KindOfPerf(kPlayerStrike)};
 // Every other aircraft of the plugin the player can board (playerjet_kinds.h, the NPC's own performance): their Kinds.
 #include "playerjet_kinds.inc"
 constexpr float kAutoRotate=20.0f;     // m/s over rotate: it lifts off without the stick...
@@ -129,6 +134,7 @@ constexpr float kThrottleRate=1.0f;    // the throttle lever's travel a second (
 // let go it returns to kCruiseThrottle; on the ground it stays where the stick left it (taxi, hold, roll out).
 constexpr float kCruiseThrottle=0.55f;
 static_assert(kCruiseThrottle==handling::kCruiseThrottle,"pjet_handling.h's cruise is the throttle let go");
+static_assert(kCruiseThrottle==aero::kLever,"aero.h's military power is the throttle let go");
 constexpr float kAirThrottleRate=1.5f;
 constexpr float kDeadZone=0.08f;
 constexpr float kTaxiTurn=0.8f;        // rad/s: the slowest taxi turn rate (the nose wheel), less fast
@@ -152,11 +158,8 @@ constexpr float kVertical=0.97f;       // sine of the climb past which there is 
 // slowly over, a dive is held. Never more than the wing gives at its speed.
 constexpr float kHold=0.988f,kSettleSink=1.5f;   // m/s
 constexpr float kPush=0.5f;            // the stick forward: down to kPush of the most lift, negative
-// Drag (Air): parasitic, Kind::thrust * (speed / top)^2 (full throttle levels off at top); induced, kInduced per g^2
-// pulled at the corner speed, more as the square of corner / speed (a 6 g turn at the corner: 11 m/s^2). Both as a
-// real wing's (q Cd0 S; Cl^2 / (pi e AR) for a fighter's ~400 kg/m^2, AR 3.5: 11.4 m/s^2 there): War Thunder's.
-// The thrust against them: pjet_handling.h ThrustShare.
-constexpr float kInduced=handling::kInduced;
+// The thrust and the drag (Air): the kind's real airframe's (aero.h: its engines, its Cd0 and transonic rise, its
+// induced drag at the lift it pulls, its airbrake), War Thunder's way.
 constexpr float kStallWarn=1.05f;
 // The mouse's aim (AimSteer): its heading turns kAimPerUnit rad per unit of a frame's mouse X (the seat's right stick
 // on the keyboard: the frame's movement, at most 1), times ini PlayerJetMouseSpeed, its elevation likewise; the mouse
@@ -183,7 +186,7 @@ constexpr float kAttGain=6.0f;         // 1/s: the body closes on its attitude t
 // The least speed in the air: its wing gives next to nothing there (6% of 1 g for the fighter), so a plane
 // slowed this far (pulled up too long) has its path fall through: the nose drops and it dives out, a stall.
 constexpr float kStallFloor=25.0f;
-constexpr float kBodyTop=340.0f;       // m/s: the steepest dive's (the drag holds it about there; jetprops.cpp 600)
+constexpr float kBodyTop=450.0f;       // m/s: the most any flies (each its own Vne first, aero.h; jetprops.cpp lifts Havok's cap to 600)
 // The walls where the map's ground ends (playarea.h, WallTurn): a path out through one is turned along it and kWallIn
 // back in, so the plane never stops at the wall and never flies out over the void.
 constexpr float kWallIn=0.3f;   // past a wall, at least this share of the path points back in
@@ -715,7 +718,7 @@ bool Across(float* u,const float* dir) noexcept {
 // bank of a full turn stick.
 float PathRoll(const Kind& k) noexcept { return handling::PathRoll(k.roll,Cfg().playerJetRollScale); }
 float BodyCap(const Kind& k) noexcept { return handling::BodyCap(k.roll,k.maxG,k.corner,Cfg().playerJetRollScale); }
-float TurnBank(const Kind& k) noexcept { return handling::TurnBank(k.maxG,k.corner,k.minAir,k.top); }
+float TurnBank(const Kind& k) noexcept { return handling::TurnBank(k.maxG,k.corner,k.cruise); }
 
 // The plane's up for this step (see kLevelPull): the roll stick turns it about the path, let go it returns toward the
 // bank the turn stick asks for. `level`: the world's up off the path (valid unless `vertical`).
@@ -818,19 +821,20 @@ float AimSteer(PJet& j,const unsigned char* v,const Stick& s,const float* dir,co
     const float turn=kSteer*Cfg().playerJetAimGain*handling::AimShare(off)*off*handling::AimSpeed(speed,j.kind->corner);
     float lift[3];
     for(int i=0;i<3;++i)lift[i]=toward[i]*turn-(across>1e-4f ? gPerp[i]/across*hold : 0.0f);
-    float want[3];std::memcpy(want,lift,12);
-    const bool turning=off>=kAimTurnFrom,steep=vertical || std::fabs(dir[1])>kAimSteep;
-    if(Len(lift)>kAimBankMin*kG && (turning || !steep) && Across(want,dir))
-        BankToward(j.up,dir,want,handling::AimRoll(PathRoll(*j.kind),off)*dt);
-    // The rudder (handling::RudderShare): near the aim the turn's part across the wings is flown flat, not banked into.
+    // The rudder first (handling::RudderShare, after MouseAimFlight): near the aim the turn's part across the wings is
+    // flown flat; only what it leaves is banked into and pulled.
     const float rudder=handling::RudderShare(off);
     if(rudder>0.0f) {
         float wingwise[3];Cross(dir,j.up,wingwise);   // the wings' line (either hand: only the part along it is taken)
         if(Normalize(wingwise)) {
             const float t=Clamp(turn*Dot(toward,wingwise)*rudder,-handling::kRudderG*kG,handling::kRudderG*kG);
-            for(int i=0;i<3;++i)side[i]=wingwise[i]*t;
+            for(int i=0;i<3;++i){side[i]=wingwise[i]*t;lift[i]-=side[i];}
         }
     }
+    float want[3];std::memcpy(want,lift,12);
+    const bool turning=off>=kAimTurnFrom,steep=vertical || std::fabs(dir[1])>kAimSteep;
+    if(Len(lift)>kAimBankMin*kG && (turning || !steep) && Across(want,dir))
+        BankToward(j.up,dir,want,handling::AimRoll(PathRoll(*j.kind),off)*dt);
     return Clamp(Dot(lift,j.up),-kPush*most,most);
 }
 
@@ -894,9 +898,8 @@ void Air(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bo
     j.load=g;
     // On the keys' lever S brakes once the lever is closed (War Thunder's airbrake); else the stick held back does.
     const bool airbrake=s.throttle<0.0f && !(s.lever && j.throttle>0.0f);
-    speed=handling::Accelerate(speed,j.throttle,k.minAir,k.top,k.thrust,k.brake,k.corner,g,mass,j.burden.drag+GearDragShare(v),airbrake,
-                               next[1],dt);
-    speed=Clamp(speed,kStallFloor,kBodyTop);
+    speed+=aero::Along(*k.air,speed,j.throttle,g,mass,j.burden.drag+GearDragShare(v),airbrake,next[1])*dt;
+    speed=Clamp(speed,kStallFloor,k.air->vne<kBodyTop ? k.air->vne : kBodyTop);   // never past its Vne
     for(int i=0;i<3;++i)j.vel[i]=next[i]*speed;
     // The nose above the path by what the wing needs, pitched about the body's right only (no sideslip).
     const float mid=0.5f*(k.minAir+k.top),past=mid/speed;
@@ -1681,9 +1684,8 @@ void AutoFly(PJet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) no
         const float run=std::hypot(j.aim[0],j.aim[2]),least=Clamp((kCatchFloor-clear)/kCatchEase,-pjet::kCatchSlope,pjet::kCatchSlope);
         if(run>1e-4f && j.aim[1]/run<least){j.aim[1]=least*run;Normalize(j.aim);}
     }
-    // The lever whose thrust holds its corner speed level at 1 g: the parasitic drag there and the induced (kInduced).
-    const float corner=j.kind ? handling::LeverFor((j.kind->corner/j.kind->top)*(j.kind->corner/j.kind->top)+kInduced/j.kind->thrust,
-                                                   j.kind->minAir,j.kind->top) : 0.7f;
+    // The lever whose thrust holds its corner speed level at 1 g (its airframe's drag there, aero.h).
+    const float corner=j.kind && j.kind->air ? aero::LeverFor(*j.kind->air,j.kind->corner) : 0.7f;
     j.throttle=onIt && dist>kCatchHoming ? 1.0f : corner;
     Stick s{};
     s.keys=true;
@@ -2227,8 +2229,9 @@ bool InstallPlayerJets() noexcept {
     Log("HOOK player jets fly=%d water=%d die=%d bodyPart=%d chute=%d",flyOk,Body506MessageOk(),Die506Ok(),BodyPartOk(),chuteOk);
     for(int i=0;i<pjet::kBoardableCount && Cfg().debug;++i) {   // what each of the plugin's aircraft flies like under the player
         const Kind& k=kBoardKinds[i];
-        Log("PJET boardable %s (%s): minAir %.0f rotate %.0f top %.0f m/s, thrust %.1f, %.1f g, roll %.2f, land %.0f, ram %.0f m",k.name,
-            pjet::kBoardable[i].frame==pjet::Airframe::rotor ? "rotor" : "wing",k.minAir,k.rotate,k.top,k.thrust,k.maxG,k.roll,k.landMax,k.ram);
+        Log("PJET boardable %s (%s%s%s): minAir %.0f rotate %.0f cruise %.0f top %.0f m/s, thrust %.1f, %.1f g, roll %.2f, land %.0f, ram %.0f m",
+            k.name,pjet::kBoardable[i].frame==pjet::Airframe::rotor ? "rotor" : "wing",k.air ? " as " : "",k.air ? k.air->type : "",k.minAir,
+            k.rotate,k.cruise,k.top,k.thrust,k.maxG,k.roll,k.landMax,k.ram);
     }
     return flyOk;
 }

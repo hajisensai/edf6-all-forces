@@ -6449,12 +6449,8 @@
   },
   "pjet_energy_check": {
    "labels": [
-    "plugin-air",
     "plugin-core",
-    "plugin-enemy",
-    "plugin-native",
-    "plugin-net",
-    "plugin-support"
+    "plugin-native"
    ],
    "scripts": []
   },

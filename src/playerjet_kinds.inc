@@ -2,7 +2,7 @@
 // (kBoardable, the NPC's performance), and which of them a vehicle is.
 
 constexpr Kind KindFrom(const pjet::Perf& p) noexcept {
-    return Kind{p.name,p.mark,p.minAir,p.rotate,p.top,p.thrust,p.brake,p.maxG,p.corner,p.roll,p.landMax,p.ram};
+    return KindOfPerf(p);
 }
 template<std::size_t... I> struct BoardKinds {
     static constexpr Kind rows[sizeof...(I)]={KindFrom(pjet::kBoardable[I].perf)...};

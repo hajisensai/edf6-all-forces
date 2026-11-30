@@ -26,11 +26,14 @@ constexpr float kG=9.8f,kLevelRate=1.8f,kRollDead=0.08f,kLevelPull=0.15f,kVertic
 constexpr float kHold=0.988f,kSettleSink=1.5f,kMinBankCos=0.25f,kPush=0.5f;
 constexpr float kAimBankMin=0.3f,kAimTurnFrom=0.09f,kAimSteep=0.77f;
 constexpr float kAoaPerG=0.026f,kAoaMin=-0.05f,kAoaMax=0.2f,kAoaTau=0.3f,kAttGain=6.0f;
-constexpr float kStallFloor=25.0f,kBodyTop=340.0f,kStickTau=0.12f,kCruiseThrottle=0.55f;
+constexpr float kStallFloor=25.0f,kBodyTop=450.0f,kStickTau=0.12f,kCruiseThrottle=0.55f;
 constexpr float kDt=1.0f/60.0f,kPi=3.14159265f;
 constexpr float kStepDeg=6.0f;
 
-struct K { const char* name; float minAir,top,thrust,maxG,corner,roll; };
+struct K { const char* name; float minAir,top,thrust,maxG,corner,roll,cruise; const aero::Airframe* air; };
+K FromPerf(const pjet::Perf& p){return K{p.name,p.minAir,p.top,p.thrust,p.maxG,p.corner,p.roll,p.cruise,p.air};}
+// playerjet.cpp kKinds: the player's own fighter (an F-16C) and strike jet (an A-10C).
+const pjet::Perf kFighter=pjet::AeroWing("fighter*",7201.0f,aero::kF16,2.6f,8.0f),kStrike=pjet::AeroWing("strike*",7202.0f,aero::kA10,1.6f,12.0f);
 
 // The model's knobs: as is (fix false) or proposed.
 struct Model {
@@ -45,7 +48,7 @@ struct Model {
     float MinBankCos() const noexcept { return fix ? handling::kMinBankCos : kMinBankCos; }
     float BodyCap(const K& k) const noexcept { return fix ? handling::BodyCap(k.roll,k.maxG,k.corner,rollScale) : k.roll; }
     // The bank a full turn stick asks for (as was: kTurnBank 69 deg for every kind).
-    float Bank(const K& k,float) const noexcept { return fix ? handling::TurnBank(k.maxG,k.corner,k.minAir,k.top) : turnBank; }
+    float Bank(const K& k,float) const noexcept { return fix ? handling::TurnBank(k.maxG,k.corner,k.cruise) : turnBank; }
     // The aim's sideways demand share at `off` (as was: 1).
     float AimShare(float off) const noexcept { return fix ? handling::AimShare(off) : 1.0f; }
     // The roll rate toward the aim's lift (as was: a step kRollRate / kLevelRate at kAimTurnFrom).
@@ -74,7 +77,7 @@ enum class Input { pad, keys, mouse, step };
 struct Out { float pathTo90,bodyTo90,head1,head3,rate,lag,stepBank,drop3; int stepFlips; };
 
 Out Fly(const K& k,const Model& m,Input in){
-    const float want=handling::Cruise(k.minAir,k.top);
+    const float want=k.cruise;
     float dir[3]={0,0,1},up[3]={0,1,0};
     float speed=want,aoa=0.0f;
     float bf[3]={0,0,1},bu[3]={0,1,0};   // the body's nose and up (right = up x nose: BodyAttitude's hand = +1)
@@ -126,23 +129,23 @@ Out Fly(const K& k,const Model& m,Input in){
             if(!Norm(toward))toward[0]=toward[1]=toward[2]=0.0f;
             const float off=std::acos(c),turn=m.steer*off*(m.fix ? handling::AimSpeed(speed,k.corner) : speed)*m.AimShare(off);
             float l[3];for(int i=0;i<3;++i)l[i]=toward[i]*turn-(across>1e-4f ? gPerp[i]/across*hold : 0.0f);
+            if(m.fix) {   // the rudder first (handling::RudderShare): near the aim, across the wings flat; the rest banked into
+                float ww[3];Cross(dir,up,ww);
+                if(Norm(ww)){const float r=Clamp(turn*Dot(toward,ww)*handling::RudderShare(off),-handling::kRudderG*kG,handling::kRudderG*kG);
+                    for(int i=0;i<3;++i){side[i]=ww[i]*r;l[i]-=side[i];}}
+            }
             float w[3];std::memcpy(w,l,12);
             const bool steep=vertical || std::fabs(dir[1])>kAimSteep;
             if(Len(l)>kAimBankMin*kG && (off>=kAimTurnFrom || !steep) && Across(w,dir))BankToward(up,dir,w,m.AimRoll(k,off)*kDt);
             lift=Clamp(Dot(l,up),-kPush*most,most);
-            if(m.fix) {   // the rudder (handling::RudderShare): near the aim, across the wings flat
-                float ww[3];Cross(dir,up,ww);
-                if(Norm(ww)){const float r=Clamp(turn*Dot(toward,ww)*handling::RudderShare(off),-handling::kRudderG*kG,handling::kRudderG*kG);
-                    for(int i=0;i<3;++i)side[i]=ww[i]*r;}
-            }
         } else lift=stickPitch>=0.0f ? hold+stickPitch*(most-hold) : hold+stickPitch*(hold+kPush*most);
         float next[3];for(int i=0;i<3;++i)next[i]=dir[i]+(up[i]*lift+side[i]+gPerp[i])*kDt/speed;
         Norm(next);
         Across(up,next);
         // Air's speed step (pjet_handling.h Accelerate: War Thunder's thrust and drag), the lever let go.
         const float g=lift/kG;
-        speed=Clamp(handling::Accelerate(speed,kCruiseThrottle,k.minAir,k.top,k.thrust,0.0f,k.corner,g,1.0f,0.0f,false,next[1],kDt),
-                    kStallFloor,kBodyTop);
+        speed=Clamp(speed+aero::Along(*k.air,speed,kCruiseThrottle,g,1.0f,0.0f,false,next[1])*kDt,kStallFloor,
+                    k.air->vne<kBodyTop ? k.air->vne : kBodyTop);
         std::memcpy(dir,next,12);
         y+=dir[1]*speed*kDt;
         const float mid=0.5f*(k.minAir+k.top),past=mid/speed;
@@ -177,14 +180,14 @@ Out Fly(const K& k,const Model& m,Input in){
 
 void Table(const Model& m){
     K kinds[16];int n=0;
-    kinds[n++]=K{"fighter*",65.0f,260.0f,16.0f,6.0f,150.0f,2.6f};   // playerjet.cpp:87 kKinds[0]
-    kinds[n++]=K{"strike*",60.0f,240.0f,11.0f,5.0f,140.0f,1.6f};    // playerjet.cpp:88 kKinds[1]
+    kinds[n++]=FromPerf(kFighter);
+    kinds[n++]=FromPerf(kStrike);
     for(const auto& b:pjet::kBoardable){if(b.frame!=pjet::Airframe::wing)continue;const auto& p=b.perf;
-        kinds[n++]=K{p.name,p.minAir,p.top,p.thrust,p.maxG,p.corner,p.roll};}
+        kinds[n++]=FromPerf(p);}
     std::printf("== %s (path roll / body cap / turn bank / aim)\n",m.fix ? "PROPOSED" : "AS IS");
     std::printf("%-12s %5s %4s %5s | %5s %5s %5s | %-24s | %-24s | %-24s | %s\n","kind","cruise","maxG","corner","pRoll","bCap","bank",
                 "pad: 1s/3s deg, rate d/s","keys: p90/b90 s, 1s/3s","mouse90: 1s/3s, rate, lag","aim 6deg: bank | pad drop 3s m");
-    for(int i=0;i<n;++i){const K& k=kinds[i];const float cruise=handling::Cruise(k.minAir,k.top);
+    for(int i=0;i<n;++i){const K& k=kinds[i];const float cruise=k.cruise;
         const Out pad=Fly(k,m,Input::pad),keys=Fly(k,m,Input::keys),mouse=Fly(k,m,Input::mouse),step=Fly(k,m,Input::step);
         std::printf("%-12s %5.0f %4.1f %5.0f | %5.2f %5.2f %5.1f | %5.1f %5.1f %5.1f          | %4.2f %4.2f %5.1f %5.1f    | %5.1f %5.1f %5.1f lag%4.0f | %4.0f | %5.1f\n",
                     k.name,cruise,k.maxG,k.corner,m.PathRoll(k),m.BodyCap(k),m.Bank(k,cruise)*180/kPi,pad.head1,pad.head3,pad.rate,
@@ -214,10 +217,10 @@ int Check(const Model& m){
         if(std::strcmp(k.name,"fighter")==0)fighterRate=pad.rate;
         if(std::strcmp(k.name,"bomber401")==0)bomberRate=pad.rate;
     };
-    kind(K{"fighter*",65.0f,260.0f,16.0f,6.0f,150.0f,2.6f});
-    kind(K{"strike*",60.0f,240.0f,11.0f,5.0f,140.0f,1.6f});
-    for(const auto& b:pjet::kBoardable){if(b.frame!=pjet::Airframe::wing)continue;const auto& p=b.perf;
-        kind(K{p.name,p.minAir,p.top,p.thrust,p.maxG,p.corner,p.roll});}
+    kind(FromPerf(kFighter));
+    kind(FromPerf(kStrike));
+    for(const auto& b:pjet::kBoardable){if(b.frame!=pjet::Airframe::wing)continue;
+        kind(FromPerf(b.perf));}
     const bool order=fighterRate>=kFighterOver*bomberRate;
     std::printf("%s the fighter's pad turn %.1f deg/s against the bomber's %.1f\n",order ? "ok  " : "FAIL",fighterRate,bomberRate);
     fails+=!order;
