@@ -14,7 +14,8 @@ unsigned char* image=nullptr;
 bool IsSoldierClass(const void* o) noexcept {return Readable(o,8) && At<unsigned>(o,0)==0x534F4C44;}
 const Config& Cfg() noexcept {static const Config cfg{};return cfg;}
 void Log(const char*,...) noexcept {}
-bool InSession() noexcept {return false;}
+bool session=true;   // a session (online User binding); OfflinePlayers clears it
+bool InSession() noexcept {return session;}
 bool OnlineHostOnly() noexcept {return false;}
 ULONGLONG frameNow=0;   // 0: no frame, the resolver keeps no player table (each lookup walks)
 ULONGLONG GameFrame() noexcept {return frameNow;}
@@ -51,7 +52,7 @@ void Patch(unsigned rva,const void* bytes,std::size_t size) {
     std::memcpy(image+rva,bytes,size);FlushInstructionCache(GetCurrentProcess(),image+rva,size);
 }
 void Reset() {
-    mutation=0;sceneCount=19;
+    mutation=0;sceneCount=19;session=true;
     std::memset(actors,0,sizeof actors);std::memset(ctrls,0,sizeof ctrls);
     std::memset(netctrls,0,sizeof netctrls);std::memset(entries,0,sizeof entries);
     std::memset(user,0,sizeof user);std::memset(userctrl,0,sizeof userctrl);
@@ -227,6 +228,43 @@ void PlayerRequesters() {
     Check(!PlayerRequesterOf(ObjRef{actors[2],ctrls[2]},again) && !again[0],"a soldier that is no player has no requester");
     Reset();
 }
+// Offline (no session) 1DC450 makes the player soldier through 591410, which binds no User (+1ED0/+1ED8 stay zero, no
+// PUID); the slot is the local pad index 54ED40 stores at +338 (its pad object +340), the count GameStatus+14FF4 (14FF8 is
+// the session's, left at its init 1). Live log cc8007576b: every offline player request read "no live player".
+void OfflinePlayers() {
+    auto offline=[](unsigned count) {
+        session=false;
+        Put<void*>(actors[0],0x1ED0,nullptr);Put<void*>(actors[0],0x1ED8,nullptr);
+        Put<int>(actors[0],0x338,0);Put<unsigned>(status,0x14FF4,count);Put<unsigned>(status,0x14FF8,0);
+    };
+    Reset();offline(1);
+    unsigned char requester[32]{};int slot=-1;
+    Check(PlayerRequesterOf(actors[0],requester) && netref::IsPlayer(requester,&slot) && slot==0,
+          "offline: this machine's player, no User bound, is slot 0 by its pad");
+    Check(EncodeNetRef(actors[0],requester) && netref::IsPlayer(requester,&slot) && slot==0,"offline: EncodeNetRef names the player");
+    NetResolved r{};
+    Check(ResolveNetRef(requester,NetLife::live,&r) && r.found && r.obj.obj==actors[0] && r.slot==0 && !r.puid &&
+          StillNetRef(requester,NetLife::live,r),"offline: the slot finds the player again, no PUID");
+    MarkIdentities m{};
+    Check(ResolveMarkIdentities(requester,nullptr,&m) && m.player.obj==actors[0] && m.slot==0,"offline: a mark's player found");
+    Put<int>(actors[0],0x338,1);
+    Check(!PlayerRequesterOf(actors[0],requester),"offline: a pad index outside 14FF4's players names none");
+    // Split screen: the second local player's pad 1, two offline players (14FF4=2 while 14FF8 says nothing).
+    Put<int>(actors[0],0x338,0);Put<unsigned>(status,0x14FF4,2);
+    actors[1][edf::kHumanPlayer]=1;Put<void*>(actors[1],edf::kHumanPad,user2);Put<int>(actors[1],0x338,1);
+    Check(PlayerRequesterOf(actors[1],requester) && netref::IsPlayer(requester,&slot) && slot==1,"offline split screen: pad 1 is slot 1");
+    Check(ResolveNetRef(requester,NetLife::live,&r) && r.found && r.obj.obj==actors[1],"offline split screen: slot 1 finds it");
+    Put<void*>(actors[1],edf::kHumanPad,nullptr);
+    Check(!PlayerRequesterOf(actors[1],requester),"offline: a player soldier with no pad names none");
+    Put<unsigned>(status,0x14FF4,0);
+    Check(!PlayerRequesterOf(actors[0],requester),"offline: no players counted, none named");
+    // Online the slot is User+48 only: the pad index never stands in for a User the session did not bind.
+    Reset();session=true;Put<void*>(actors[0],0x1ED0,nullptr);Put<int>(actors[0],0x338,0);Put<unsigned>(status,0x14FF4,1);
+    Check(!PlayerRequesterOf(actors[0],requester),"online: a player without User is named by no pad index");
+    Reset();Put<unsigned>(status,0x14FF4,0);
+    Check(PlayerRequesterOf(actors[0],requester) && netref::IsPlayer(requester,&slot) && slot==0,"online: the count is 14FF8, not 14FF4");
+    Reset();
+}
 void Native(const char* path) {
     auto mod=LoadLibraryExA(path,nullptr,DONT_RESOLVE_DLL_REFERENCES);
     Check(mod!=nullptr,"map EDF.dll without entry point");image=reinterpret_cast<unsigned char*>(mod);
@@ -273,6 +311,7 @@ int main(int argc,char** argv) {
     unsigned char got[32]{};Check(ReadNativeObjectId(actors[1],got) && !std::memcmp(got,ids[1],32),"production ID reader zeros dirty native padding");
     Check(Resolve(0,nullptr) && !out.count && !out.focus,"requester-only commands allowed");
     Check(!Resolve(17),"capacity rejected");
+    OfflinePlayers();
     Check(!ResolveCommandIdentities(requester0,nullptr,1,nullptr,&out),"missing units rejected");
     Check(!ResolveCommandIdentities(requester0,ids+1,1,nullptr,nullptr),"missing output rejected");
     ids[1][20]=1;Rejected("noncanonical padding rejected");Reset();

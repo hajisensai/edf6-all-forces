@@ -85,6 +85,9 @@ void ConfigureSupportNet(const support_net::Hooks& hooks) noexcept;
 // The request carries this machine's player's soldier weapons (npc_arms.h LocalRequesterArms).
 bool SubmitSupportRequest(int catalogId,const float* target,wchar_t* note,std::size_t noteSize,std::uint64_t loadout=0,
                           const sortie::RunSpec& run={}) noexcept;
+// A commander's NPC request (commander.cpp, catalog commander::kCatalog, soldier kind `kind`): its arms read from the live
+// player soldier `soldier` the commander frame runs on (npc_arms.h CommanderRequesterArms), not the camera's PlayerHuman.
+bool SubmitCommanderRequest(const unsigned char* soldier,int kind,const float* target,wchar_t* note,std::size_t noteSize) noexcept;
 void SupportNetTick() noexcept;
 void ResetSupportNet() noexcept;
 void ReportSupportFailure(std::uint64_t transaction) noexcept;

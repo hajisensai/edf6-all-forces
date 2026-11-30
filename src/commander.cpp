@@ -227,7 +227,7 @@ void Ask(unsigned char* human,ULONGLONG now) noexcept {
     if(!SupportKindInstalled(static_cast<SupportWeapon>(kind))){Release("this class's NPC body is not installed (reinstall)");return;}
     if(!InSession()) {
         if(!BuildPlan(human,kind,&offlinePlan))return;
-        support_net::RequesterArms arms;CommanderRequesterArms(kind,&arms);
+        support_net::RequesterArms arms;CommanderRequesterArms(human,kind,&arms);
         // Only the armed kinds carry a player weapon (support_net.h kArmsKinds); the others their body's own.
         offlinePlan.units[0].arms=kind<static_cast<int>(support_net::kArmsKinds) ? arms.kind[kind] : 0;
         offlinePending=true;
@@ -237,7 +237,7 @@ void Ask(unsigned char* human,ULONGLONG now) noexcept {
     const float* p=reinterpret_cast<const float*>(human+kPosition);
     wchar_t note[128]{};
     submitting=true;requestId=0;
-    const bool sent=SubmitSupportRequest(static_cast<int>(commander::kCatalog),p,note,_countof(note),static_cast<std::uint64_t>(kind));
+    const bool sent=SubmitCommanderRequest(human,kind,p,note,_countof(note));
     submitting=false;
     Log("COMMANDER request (try %d): class %d -> soldier kind %d %s (request %u)",request.tries,cls,kind,
         sent ? "sent to the host" : "not sent",requestId);
