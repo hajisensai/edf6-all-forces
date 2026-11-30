@@ -17,6 +17,9 @@ archives; imported maps: Mods/MAP/<NAME>.MAPINFO.JSON beside them):
     to xz and grown by GROW metres; tilted records get a conservative square of the AABB's radius; only rectangles that
     touch the dig area are kept. The only no-dig area is the map boundary ring: outside the dig rectangle, the union of
     the pieces' world xz AABBs shrunk by RING metres;
+  - a city map's ground is mdx model blocks (mapb def type 3 '.mdx', not far-only, XZ area >= AREA_MIN, with a collision
+    body of that name in the MAD): written as pieces of kind PIECE_MDX whose leaves are the model's meshes (MESH rows:
+    object / mesh index, vertex and index counts, topology, local bounds, local -> model matrix); one default hardness;
   - per terrain piece, the ground gap of every instance of its ground compound shapes (the collision mesh parts a
     crater hands over to the underlay height field, src/terrain_destruct.cpp DisableGroundOver): the most any vertex
     or triangle centre of the instance lies above the underlay field under it (the lower of the field's two folds of
@@ -892,7 +895,8 @@ def main(argv: list[str]) -> int:
                 f.write(data)
         for r in reps:
             print(f'{r.name:28} kind {r.kind} pieces {r.pieces:2} inst {r.instances:3} leaves {r.leaves:5} '
-                  f'boxes {r.boxes:5} unresolved {r.unresolved:4} too_big {r.too_big:2} {r.size:8} B'
+                  f'boxes {r.boxes:5} unresolved {r.unresolved:4} too_big {r.too_big:2} '
+                  f'mdx {r.mdx_blocks:2}/{r.mdx_meshes:3} dropped {r.mdx_dropped:2} {r.size:8} B'
                   + (f'  notes {len(r.notes)}' if r.notes else ''))
         for n, why in skipped:
             print('SKIPPED', n, why)
