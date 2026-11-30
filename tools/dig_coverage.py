@@ -243,7 +243,7 @@ def table(rows: list[dict]) -> list[str]:
         else:
             c = '2020 city block'
         by[c].append(r)
-    reasons = ['placed several times', 'not retiled', 'no field', 'no collision body', 'older Havok']
+    reasons = ['draws nothing', 'placed several times', 'not retiled', 'no field', 'no collision body', 'older Havok']
     lines = ['| category | maps | FMB tiles | diggable model blocks | diggable area (m2) | ' + ' | '.join(reasons) +
              ' | meshes | strips | max vertices | position formats |',
              '|' + '---|' * (9 + len(reasons))]
@@ -282,7 +282,8 @@ def main(argv: list[str]) -> int:
             if a.verbose:
                 print(f"{r['name']}: {r['fmt']} tiles {r['tiles']} blocks {r['blocks']} area {r['area']:.0f} m2 "
                       f"meshes {r['meshes']} strips {r['strips']} not dug {dict(r['why'])}", flush=True)
-                for why in ('placed several times', 'not retiled', 'no field', 'older Havok'):
+                for why in ('draws nothing', 'placed several times', 'not retiled', 'no field', 'no collision body',
+                            'older Havok'):
                     if r['why_models'].get(why):
                         print(f"  {r['name']} {why}: {' '.join(r['why_models'][why])}", flush=True)
     rows.sort(key=lambda r: r['name'])

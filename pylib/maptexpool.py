@@ -553,6 +553,28 @@ def _state_groups(state: dict | None) -> set[int]:
     return {group_of(row[6]) for row in state['recipe']['removed']} if state else set()
 
 
+def read_original(root: str, path: str) -> bytes:
+    """The map archive at `path` (in game `root`'s Mods/MAP) as its writer made it: a pooled one restored from the
+    groups its state took textures to (only those are read), any other as it is on disk. What a writer that changes an
+    archive the pool may have rewritten reads (tools/make_map_underlay.py's clone pass, the blocks' textures)."""
+    _mods, mapdir, _index, man_path = _paths(root)
+    with open(path, 'rb') as f:
+        data = f.read()
+    entry = load_manifest(man_path)['archives'].get(os.path.basename(path).upper())
+    state = _state(entry, modfiles.sha256(data))
+    if state is None:
+        return data
+    pool: dict[str, RabFile] = {}
+    for k in sorted(_state_groups(state)):
+        _req(os.path.isfile(os.path.join(mapdir, pool_file(k))), f'{pool_rel(k)}: missing, {os.path.basename(path)} '
+             'names its textures')
+        with open(os.path.join(mapdir, pool_file(k)), 'rb') as f:
+            pool.update((m.name, m) for m in rab_read(f.read()).files)
+    orig = restore(data, state['recipe'], _Stored(pool))
+    _req(modfiles.sha256(orig) == entry['sha'], f'{os.path.basename(path)}: the pooled archive does not restore to its original')
+    return orig
+
+
 class _Stored(Mapping[str, bytes]):
     """Pool member name -> stored bytes, over RabFiles."""
 

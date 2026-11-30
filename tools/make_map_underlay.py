@@ -19,8 +19,11 @@ A MAD that already has the bodies is built again from its stripped self: the sam
 (map_underlay.build is idempotent), an older writer's underlay (the crashing DISTANCE_FIELD one) is replaced.
 Before the underlay, the city ground blocks placed several times are made one model per placement (pylib/map_clone.py:
 a model placed twice is one resource in the game, a pit in one would be in all), so that each can be dug: only where the
-map's MAC, RAB and MAD are all stock or OWNER's (`clonable`); the three are then written as OWNER's together (a removal
-takes them away whole). Elsewhere such a block stays one shared model and is not dug (a note says so).
+map's MAC, RAB and MAD have one writer (`clone_owner`: all stock or OWNER's, or all one other step of ours, the EDF4.1 /
+EDF5 maps); the three are then written under it together. OWNER's go away whole on removal; another step's are written
+back uncloned (map_clone.unclone: its MAC and RAB byte for byte), its next install sees its own files. Elsewhere such a
+block stays one shared model and is not dug (a note says so). A block that draws nothing (pylib/block_visibility.py: an
+invisible wall) is neither cloned nor dug.
 
 The switch is MapUnderlay in the plugin's ini (tools/config_keys.py; 0 = off): off, `remove` runs instead.
 
@@ -45,6 +48,7 @@ from typing import Any, Callable, Iterator
 HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import bigmap  # noqa: E402
+import block_visibility  # noqa: E402
 import cpk  # noqa: E402
 import crilayla  # noqa: E402
 import gamedir  # noqa: E402
@@ -53,6 +57,8 @@ import ledger  # noqa: E402
 import map_clone  # noqa: E402
 import map_retile  # noqa: E402,F401
 import map_underlay  # noqa: E402
+import maptexpool  # noqa: E402
+import mdb  # noqa: E402
 import model_workers  # noqa: E402
 
 OWNER = 'mapunderlay'   # pylib/ledger.py OWNERS
@@ -91,8 +97,12 @@ class Maps:
         return crilayla.decompress(data) if int(e['ExtractSize']) != int(e['FileSize']) else data
 
     def read(self, name: str) -> bytes | None:
+        """Mods/MAP's file, else the stock one; a model archive as its writer made it (the texture pool, which runs
+        after this step, may have rewritten it: the clone pass and block_visibility read the original)."""
         path = os.path.join(self.mods, name)
         if os.path.isfile(path):
+            if name.upper().endswith('.RAB'):
+                return maptexpool.read_original(self.root, path)
             with open(path, 'rb') as f:
                 return f.read()
         return self.read_stock(name)
@@ -265,10 +275,16 @@ def basements(maps: Maps, name: str, mac: bytes, lookup: map_underlay.MapLookup)
         lookup.basements.append(_footprint(lo, hi, mb.pos(i), rot))
 
 
+def clone_owner(led: ledger.Ledger, name: str) -> str | None:
+    """Whose name the clone pass writes the map's MAC, RAB and MAD under: their one writer (OWNER for stock files or
+    ours, or the one other step of ours that wrote all three); None when they differ or one is not to be touched. The
+    clone pass changes the three together, and `remove` takes them back whole (OWNER's) or uncloned (another step's)."""
+    got = {_basis(led, f'MAP/{name}.{ext}')[0] for ext in ('MAC', 'RAB', 'MAD')}
+    return got.pop() if len(got) == 1 and None not in got else None
+
+
 def clonable(led: ledger.Ledger, name: str) -> bool:
-    """The map's MAC, RAB and MAD may all be written under OWNER (stock ones, or ours): the clone pass changes the three
-    together, and only for files `remove` takes back whole."""
-    return all(_basis(led, f'MAP/{name}.{ext}')[0] == OWNER for ext in ('MAC', 'RAB', 'MAD'))
+    return clone_owner(led, name) is not None
 
 
 def build_map(maps: Maps, name: str, stats: bool = False,
@@ -287,19 +303,22 @@ def build_map(maps: Maps, name: str, stats: bool = False,
     files: dict[str, bytes] = {}
     cloned = map_clone.Report()
     notes: list[str] = []
-    if clone:
-        rab = maps.read(f'{name}.RAB')
-        if rab is None:
-            notes.append(f'{name}.RAB is missing: blocks placed several times not cloned')
-        else:
-            bad = map_clone.problems(mac, rab, mad)
-            if bad:
-                return None, tr(f'MAC / RAB / MAD 的克隆块对不上：{bad[0]}', f'the clones of MAC / RAB / MAD disagree: {bad[0]}'), None
-            mac2, rab2, mad, cloned = map_clone.clone(mac, rab, mad)
-            if mac2 != mac:
-                files = {'MAC': mac2, 'RAB': rab2}
-                mac = mac2
+    blocks = map_underlay.MapLookup.from_mac(mac).blocks
+    rab = maps.read(f'{name}.RAB') if blocks else None
+    if blocks and rab is None:
+        notes.append(f'{name}.RAB is missing: blocks placed several times not cloned')
+    # a block that draws nothing (an invisible wall) is not ground: neither cloned nor dug
+    hidden = block_visibility.invisible(mdb.rab_read(rab), blocks) if rab is not None else set()
+    if clone and rab is not None:
+        bad = map_clone.problems(mac, rab, mad)
+        if bad:
+            return None, tr(f'MAC / RAB / MAD 的克隆块对不上：{bad[0]}', f'the clones of MAC / RAB / MAD disagree: {bad[0]}'), None
+        mac2, rab2, mad, cloned = map_clone.clone(mac, rab, mad, hidden)
+        if mac2 != mac:
+            files = {'MAC': mac2, 'RAB': rab2}
+            mac = mac2
     lookup = map_underlay.MapLookup.from_mac(mac)
+    lookup.refused.update(dict.fromkeys(hidden, block_visibility.REASON))
     lookup.notes += notes + cloned.notes
     if lookup.blocks:
         basements(maps, name, mac, lookup)
@@ -411,10 +430,11 @@ def install(root: str, say: Callable[[str], None] = print, cache: Any = None) ->
             continue
         for line in [p for p in rep.pieces if p.note]:
             say(f'  {name} {line.model}: {line.note}')
-        for ext, data in rep.files.items():          # the clone pass (only when all three files are OWNER's to write)
+        for ext, data in rep.files.items():          # the clone pass (only when all three files are `owner`'s to write)
             other = f'MAP/{name}.{ext}'
-            written.append(_put(led, cache, OWNER, other, data))
-            wanted.add(ledger.key(other))
+            written.append(_put(led, cache, owner, other, data))
+            if owner == OWNER:
+                wanted.add(ledger.key(other))
         for ext in ('MAC', 'RAB'):                   # cloned by an earlier install: still ours
             other = f'MAP/{name}.{ext}'
             if not rep.files and OWNER in led.owners(other):
@@ -442,7 +462,8 @@ def install(root: str, say: Callable[[str], None] = print, cache: Any = None) ->
 
 
 def remove(root: str, cache: Any = None) -> tuple[list[str], list[str]]:
-    """OWNER's stock copies deleted; the MADs of our other steps written back without the bodies (still theirs).
+    """OWNER's stock copies deleted; the maps of our other steps written back without the bodies and the clones (still
+    theirs: map_clone.unclone gives their MAC and RAB back byte for byte; a city block retiled stays cut into cells).
     (deleted, kept): kept = OWNER's files someone changed since."""
     led = ledger.Ledger(root)
     mods = os.path.join(root, 'Mods', 'MAP')
@@ -455,8 +476,20 @@ def remove(root: str, cache: Any = None) -> tuple[list[str], list[str]]:
             continue
         with open(led.disk(rel), 'rb') as f:
             mad = f.read()
-        if havok2020(mad) and map_underlay.underlaid(mad):
-            _put(led, cache, owners[0], rel, map_underlay.strip(mad))
+        if not havok2020(mad):
+            continue
+        out = map_underlay.strip(mad) if map_underlay.underlaid(mad) else mad
+        name = fn[:-4].upper()
+        if clone_owner(led, name) == owners[0]:     # its MAC and RAB are that step's too, in Mods
+            with open(led.disk(f'MAP/{name}.MAC'), 'rb') as f:
+                mac = f.read()
+            if map_clone.cloned(mac):
+                rab = maptexpool.read_original(root, led.disk(f'MAP/{name}.RAB'))
+                mac, rab, out = map_clone.unclone(mac, rab, out)
+                _put(led, cache, owners[0], f'MAP/{name}.MAC', mac)
+                _put(led, cache, owners[0], f'MAP/{name}.RAB', rab)
+        if out != mad:
+            _put(led, cache, owners[0], rel, out)
     return led.release(OWNER, sorted(set(led.owned_by(OWNER))), writer=True)
 
 

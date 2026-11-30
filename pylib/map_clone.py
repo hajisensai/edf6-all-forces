@@ -8,7 +8,9 @@ block gets a model of its own, the same block under another name `<model>_edf6di
   * MAPB: a def per clone, a copy of the placement's def but for its name; the record's +00 points at it. The def table
     is written anew at the end (the copies of the old defs, then the clones; their self-relative fields re-based), and
     after it the UTF-16 string table anew (the old strings, then the clones' names) so it stays the last block and
-    header +08 / +0C keep describing it (the old table and defs stay where they were, unreferenced). Records stay
+    header +08 / +0C keep describing it (the old table and defs stay where they were, unreferenced). Right before the
+    new def table, an undo block (UNDO_MAGIC: the old length, string table and def table, and each cloned record's old
+    def) that nothing of the game reads: `unclone` gives back the very bytes cloned. Records stay
     where they are; the MAPO is not touched (its per-record parts name `<model>.mdb` strings that the model load does not
     use: Preload_Model 0x1555A0 takes the def's +0C name).
   * RAB: a member `<model>_edf6dig<k>.mdb` per clone, the block's member byte for byte, right after it (the engine
@@ -22,13 +24,18 @@ ground collision mesh of AREA_MIN extent; far-only records do not count), placed
 no collision and are not cloned. A block whose member is missing from the RAB is a broken install: one note, not
 cloned. A map cloned already has no block placed twice left (cloning again changes nothing).
 
+Undoing it (`unclone`, make_map_underlay.remove for a map another installer of ours wrote): the MAPB from its undo
+block, the RAB without the clone members, the MAD without the clone bodies; the MAC and RAB come back byte for byte.
+
 The cost: every clone is the block's model again (RAB bytes, the model's GPU memory at run time) and its bodies
 (`Report.added_bytes`).
 """
 from __future__ import annotations
 
+import re
 import struct
 from dataclasses import dataclass, field
+from typing import Iterable
 
 import bigmap
 import hkfile
@@ -36,6 +43,9 @@ import map_underlay
 import mdb
 
 SUFFIX = '_edf6dig'
+CLONE_STEM = re.compile(re.escape(SUFFIX) + r'\d+$')   # a clone's name (lower-case stem)
+UNDO_MAGIC = b'EDF6CLN1'                         # mapb undo block: (record, old def) pairs, magic, 6 ints, then the defs
+UNDO_FIXED = len(UNDO_MAGIC) + 24
 DEF_PARAM = 0x04                               # def: the embedded SGO param block (offset relative to +04, size at +08)
 DEF_STRINGS = (0x0C, 0x14, 0x24, 0x2C, 0x34)   # def: UTF-16 names in the string table (offsets relative to themselves;
                                                # +0C the model, +14 its `_gr`, +24 / +2C its LODs; 0 = none)
@@ -57,13 +67,14 @@ def _stem(name: str) -> tuple[str, str]:
     return (stem, dot + ext) if dot else (name, '')
 
 
-def candidates(mac: bytes, mad: bytes) -> dict[str, list[int]]:
-    """block (lower case) -> its records, of the blocks to clone (see the module doc), in record order."""
+def candidates(mac: bytes, mad: bytes, keep: Iterable[str] = ()) -> dict[str, list[int]]:
+    """block (lower case) -> its records, of the blocks to clone (see the module doc) but those of `keep` (blocks that
+    are not ground: pylib/block_visibility.py), in record order."""
     lookup = map_underlay.MapLookup.from_mac(mac)
     many = [b for b in lookup.blocks if lookup.block_places[b] > 1]
     if not many:
         return {}
-    wanted = set(many) & set(map_underlay.ground_blocks(mad, lookup))
+    wanted = set(many) & set(map_underlay.ground_blocks(mad, lookup)) - set(keep)
     mb = bigmap.MapB(bigmap.Marc.parse(mac).get('map.mapb'))
     out: dict[str, list[int]] = {}
     for i in range(mb.rec_n):
@@ -87,9 +98,13 @@ def clone_mapb(raw: bytes, clones: dict[int, str]) -> bytes:
             raise ValueError(f'def {name} is in the mapb already')
         taken.add(name.lower())
 
-    # the def table anew, then the string table anew (the old strings, then the new names) after it
-    new_do = bigmap._align(len(b))
+    # the undo block, the def table anew, then the string table anew (the old strings, then the new names) after it
     order = sorted(clones)
+    old_def = [(struct.unpack_from('<i', b, ro + i * bigmap.REC)[0] + ro + i * bigmap.REC - do) // bigmap.DEF
+              for i in order]
+    undo = b''.join(struct.pack('<ii', i, k) for i, k in zip(order, old_def))
+    undo += UNDO_MAGIC + struct.pack('<6i', len(b), so, sn, do, dn, len(order))
+    new_do = bigmap._align(len(b) + len(undo))
     new_so = new_do + (dn + len(order)) * bigmap.DEF
     pool = bytearray(b[so:s_end])
     name_at: dict[int, int] = {}
@@ -123,8 +138,8 @@ def clone_mapb(raw: bytes, clones: dict[int, str]) -> bytes:
         bigmap._put(d, 0x0C, name_at[i] - (at + 0x0C))
         defs += d
         new_def[i] = at
-    b += bytes(new_do - len(b))
-    b += defs + pool
+    b += bytes(new_do - len(undo) - len(b))
+    b += undo + defs + pool
     for i in range(rn):
         o = ro + i * bigmap.REC
         k = (struct.unpack_from('<i', b, o)[0] + o - do) // bigmap.DEF
@@ -132,6 +147,68 @@ def clone_mapb(raw: bytes, clones: dict[int, str]) -> bytes:
     struct.pack_into('<ii', b, 0x08, new_so, len(pool) // 2)
     struct.pack_into('<ii', b, 0x18, new_do, dn + len(order))
     return bytes(b)
+
+
+def unclone_mapb(raw: bytes) -> bytes:
+    """The mapb `clone_mapb` made `raw` of, from its undo block (ValueError: `raw` has none)."""
+    do = struct.unpack_from('<i', raw, 0x18)[0]
+    at = do - UNDO_FIXED
+    if at < 0 or raw[at:at + len(UNDO_MAGIC)] != UNDO_MAGIC:
+        raise ValueError('no clone undo block before the def table')
+    length, so, sn, do0, dn0, n = struct.unpack_from('<6i', raw, at + len(UNDO_MAGIC))
+    old = dict(struct.unpack_from('<ii', raw, at - 8 * (n - j)) for j in range(n))
+    b = bytearray(raw[:length])
+    ro, rn = struct.unpack_from('<ii', b, 0x20)
+    for i in range(rn):
+        o = ro + i * bigmap.REC
+        j = (struct.unpack_from('<i', raw, o)[0] + o - do) // bigmap.DEF
+        if (j >= dn0) != (i in old):
+            raise ValueError(f'record {i}: def {j} and the undo block disagree')
+        bigmap._put(b, o, do0 + old.get(i, j) * bigmap.DEF - o)
+    struct.pack_into('<ii', b, 0x08, so, sn)
+    struct.pack_into('<ii', b, 0x18, do0, dn0)
+    return bytes(b)
+
+
+def cloned(mac: bytes) -> bool:
+    """The MAC's mapb was cloned (`clone_mapb`'s undo block is there)."""
+    raw = bigmap.Marc.parse(mac).get('map.mapb')
+    at = struct.unpack_from('<i', raw, 0x18)[0] - UNDO_FIXED
+    return at >= 0 and raw[at:at + len(UNDO_MAGIC)] == UNDO_MAGIC
+
+
+def unclone(mac: bytes, rab: bytes, mad: bytes) -> tuple[bytes, bytes, bytes]:
+    """The MAC, RAB and MAD `clone` made these of: the MAPB from its undo blocks (a clone of a clone too), the RAB
+    without the clones' members, the MAD without the clones' bodies. The same bytes for a map not cloned."""
+    marc = bigmap.Marc.parse(mac)
+    raw = marc.get('map.mapb')
+    if not cloned(mac):
+        return mac, rab, mad
+    while True:
+        raw = unclone_mapb(raw)
+        do = struct.unpack_from('<i', raw, 0x18)[0]
+        if do < UNDO_FIXED or raw[do - UNDO_FIXED:do - UNDO_FIXED + len(UNDO_MAGIC)] != UNDO_MAGIC:
+            break
+    marc.put('map.mapb', raw)
+    archive = mdb.rab_read(rab)
+    archive.files = [f for f in archive.files if not CLONE_STEM.search(_stem(f.name)[0].lower())]
+    return marc.build(), mdb.rab_write(archive), unclone_mad(mad)
+
+
+def unclone_mad(mad: bytes) -> bytes:
+    """The MAD without the clones' bodies (`<block>_edf6dig<k>.<node>`); the same bytes when it has none."""
+    marc = bigmap.Marc.parse(mad)
+    tf = hkfile.read(marc.get('collision.hkt'))
+    system, cinfos = map_underlay._cinfos(tf)
+    keep = [j for j in range(cinfos.count) if not CLONE_STEM.search(cinfos[j]['name'].string().partition('.')[0].lower())]
+    if len(keep) == cinfos.count:
+        return mad
+    new = tf.new(cinfos.type, len(keep))
+    for k, j in enumerate(keep):
+        cinfos.copy_element(j, new, k)
+    system.value['bodyCinfos'].set_target(new)
+    marc.put('collision.hkt', tf.write())
+    return marc.build()
 
 
 def clone_mad(mad: bytes, models: dict[str, int]) -> bytes:
@@ -159,11 +236,11 @@ def clone_mad(mad: bytes, models: dict[str, int]) -> bytes:
     return marc.build()
 
 
-def clone(mac: bytes, rab: bytes, mad: bytes) -> tuple[bytes, bytes, bytes, Report]:
-    """(MAC, RAB, MAD, report) with every block to clone (`candidates`) made one model per placement; the same bytes
-    when there is none."""
+def clone(mac: bytes, rab: bytes, mad: bytes, keep: Iterable[str] = ()) -> tuple[bytes, bytes, bytes, Report]:
+    """(MAC, RAB, MAD, report) with every block to clone (`candidates`, `keep` left out) made one model per placement;
+    the same bytes when there is none."""
     rep = Report()
-    todo = candidates(mac, mad)
+    todo = candidates(mac, mad, keep)
     if not todo:
         return mac, rab, mad, rep
     archive = mdb.rab_read(rab)

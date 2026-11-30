@@ -111,7 +111,8 @@ class MapLookup:
     # world XZ footprints (cx, cz, hx, hz, cos, sin; test: u = dx cos - dz sin, v = dx sin + dz cos, |u| <= hx, |v| <= hz)
     # of the buildings with a basement (tools/make_map_underlay.py computes them: pylib reads no models)
     notes: list[str] = field(default_factory=list)     # what the one that filled `basements` could not resolve
-    refused: dict[str, str] = field(default_factory=dict)   # block -> why its ground cannot be dug (set by build)
+    refused: dict[str, str] = field(default_factory=dict)   # block -> why it is not dug (set by build; by the caller
+    # before it for a block that is not ground: tools/make_map_underlay.py's DRAWS_NOTHING, pylib/block_visibility.py)
 
     def diggable(self, model: str) -> bool:
         """A ground block is dug only when it is placed once: a model placed twice is one shared ModelResource, so a pit in
@@ -829,7 +830,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
             digs.discard(m)
     for m in sorted(lookup.refused):
         if any(m == p[0] for p in plan):
-            rep.notes.append(f'{m}: ground cannot be closed cell by cell ({lookup.refused[m]}): not dug, field '
+            rep.notes.append(f'{m}: not dug ({lookup.refused[m]}), field '
                              f'{CITY_CLEAR:g} m under')
     rep.retiled = done
     xforms = {mo: _transforms(pl) for mo, pl in lookup.placements.items() if pl}

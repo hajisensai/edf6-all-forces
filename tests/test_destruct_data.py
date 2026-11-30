@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 import numpy as np  # noqa: E402
 
 import bigmap  # noqa: E402
+import block_visibility  # noqa: E402
 import fmb_build  # noqa: E402
 import make_destruct_data as dd  # noqa: E402
 import mdb  # noqa: E402
@@ -480,6 +481,12 @@ class MdxBlocks(unittest.TestCase):
                 mock.patch.object(dd, 'mdb_aabb', fake_aabb):
             rep = dd.build('CITY', read, dd.KIND_STOCK, {})[1]
         self.assertEqual(rep.mdx_why, {'older Havok': 2})
+        # a block that draws nothing (block_visibility: an invisible wall) is that first, whatever its bodies say
+        with mock.patch.object(dd, 'mad_dig_models', lambda mad, models: {'blk': '', 'tile': ''}), \
+                mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
+                mock.patch.object(block_visibility, 'invisible', lambda rab, models: set(models) & {'blk'}):
+            rep = dd.build('CITY', read, dd.KIND_STOCK, {})[1]
+        self.assertEqual(rep.mdx_why_models, {block_visibility.REASON: ['blk'], 'placed several times': ['tile']})
 
     def test_mad_dig_models_reads_retiled_state(self) -> None:
         """mad_dig_models: a compound tiled in cells with a field body is dug; a mesh body is not retiled; no field."""

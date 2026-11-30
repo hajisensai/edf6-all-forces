@@ -401,8 +401,8 @@ class Report:
     mdx_blocks: int = 0                  # model-block pieces written
     mdx_meshes: int = 0                  # their meshes
     mdx_left: dict = field(default_factory=dict)   # meshes of kept blocks not written, by reason
-    mdx_why: dict = field(default_factory=dict)    # big blocks not written: placed several times / no collision body /
-                                                   # not retiled / no field / older Havok
+    mdx_why: dict = field(default_factory=dict)    # big blocks not written: draws nothing / placed several times /
+                                                   # no collision body / not retiled / no field / older Havok
     mdx_why_models: dict = field(default_factory=dict)   # the same, reason -> the blocks
     size: int = 0
     notes: list[str] = field(default_factory=list)
@@ -471,6 +471,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
           mapinfo: dict | None = None) -> tuple[bytes, Report]:
     """The <NAME>.DESTRUCT bytes of map `name` (its MAP files through `read`) and what went into it."""
     import bigmap
+    import block_visibility
     import mdb
     rep = Report(name, kind)
     mac_raw = read(f'{name}.MAC')
@@ -524,12 +525,15 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
                 else:
                     mp, left = mdx_piece(stem, f.data)
                     if mp is not None and (mp.hi[0] - mp.lo[0]) * (mp.hi[2] - mp.lo[2]) >= AREA_MIN:
-                        # no ground body first (far scenery, placed once or nine times); then a model placed twice
-                        # is one shared resource: a pit in one placement would be in all (not dug)
+                        # a model that draws nothing is an invisible wall, not ground; then no ground body (far
+                        # scenery, placed once or nine times); then a model placed twice is one shared resource: a pit
+                        # in one placement would be in all (not dug)
                         if not mad_state:
                             mad_state.append(mad_dig_models(read(f'{name}.MAD'), set(places)))
                         why = mad_state[0].get(stem, 'no collision body')
-                        if why not in ('no collision body', 'older Havok') and places[stem] > 1:
+                        if block_visibility.invisible(rab, [stem]):
+                            why = block_visibility.REASON
+                        elif why not in ('no collision body', 'older Havok') and places[stem] > 1:
                             why = 'placed several times'
                         why = why or None
                         if why is not None:
@@ -810,6 +814,7 @@ def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
 def maps_of(game: str) -> tuple[list[tuple[str, int, Reader, dict | None]], list[tuple[str, str]]]:
     """(name, kind, reader, mapinfo) of every map: the archives' MACs and Mods/MAP's (which win)."""
     import edf41_maps
+    import maptexpool
     mods = os.path.join(game, 'Mods', 'MAP')
     local = {n.upper(): os.path.join(mods, n) for n in (os.listdir(mods) if os.path.isdir(mods) else [])}
     ar = edf41_maps.Archives(game)
@@ -817,6 +822,8 @@ def maps_of(game: str) -> tuple[list[tuple[str, int, Reader, dict | None]], list
     def read(name: str) -> bytes | None:
         p = local.get(name.upper())
         if p is not None:
+            if name.upper().endswith('.RAB'):     # the archive as its writer made it (its textures: block_visibility)
+                return maptexpool.read_original(game, p)
             with open(p, 'rb') as f:
                 return f.read()
         try:
