@@ -1402,6 +1402,9 @@ set_tests_properties(runeblade_weapons_sgo PROPERTIES ENVIRONMENT PYTHONIOENCODI
 add_test(NAME texshare COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/texshare_test.py")
 # The map texture pool (pylib/maptexpool.py): shared map textures into the per-map pool groups MAP/_SHARED_<KK>.RAB (+ index _SHARED.IDX) and back, a fake Mods/MAP.
 add_test(NAME maptexpool COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/maptexpool_test.py")
+# The map underlay step's jobs (tools/make_map_underlay.py _job, in worker processes) never open the ledger install
+# is saving meanwhile (a replace over a file another process holds open: WinError 5).
+add_test(NAME map_underlay_worker_ledger COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/map_underlay_worker_ledger_test.py")
 add_test(NAME gltf_glb COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/gltf_glb_test.py")
 add_test(NAME input_source_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/input_source_guard_test.py")
 # The soldiers' parallel Decide reads only (tests/npc_parallel_guard.py: its call graph, the memo wrappers).
