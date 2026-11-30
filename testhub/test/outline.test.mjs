@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import worker from '../src/worker.js';
 import { d1 } from './d1.mjs';
 import { RATE } from '../src/plan.js';
@@ -297,4 +297,12 @@ test('outline: the timeline keeps its periods in order; a step names one of them
   const many = sample();
   many.eras = Array.from({ length: 31 }, (_, i) => ({ id: 'e' + i, name: String(i) }));
   assert.equal((await call(e, '/api/outline/save', { outline: many, version: 0 })).status, 400);
+});
+
+test('pages set no style="" attributes: the CSP (style-src \'self\') drops them, so layout set that way silently breaks', () => {
+  const dir = new URL('../public/', import.meta.url);
+  for (const name of readdirSync(dir).filter((n) => n.endsWith('.js'))) {
+    const src = readFileSync(new URL(name, dir), 'utf8');
+    assert.doesNotMatch(src, /[{,]\s*style:\s*['"`]|setAttribute\(\s*['"]style['"]/, `${name} sets a style attribute`);
+  }
 });
