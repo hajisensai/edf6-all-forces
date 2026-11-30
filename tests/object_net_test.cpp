@@ -66,7 +66,7 @@ int main() {
     }
     // Every kind the plugin registers has its own magic, and they fit the registry.
     const std::uint32_t magics[]={drill_net::kMagic,proteus_net::kMagic,sazabi_net::kMagic,seat_net::kPickMagic,edf41net::kMagic,
-        andryusha_net::kMagic,dreadnought_net::kMagic,seat_turret_net::kMagic,vshield::kMagic};
+        andryusha_net::kMagic,dreadnought_net::kMagic,seat_turret_net::kMagic,vshield::kMagic,vshield::kDomeMagic};
     constexpr std::size_t kinds=sizeof(magics)/sizeof(magics[0]);
     for(std::size_t i=0;i<kinds;++i) {
         Check(magics[i]!=0,"a kind's magic is never 0");

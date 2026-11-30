@@ -8,6 +8,9 @@
 namespace crew {
 bool InstallAura() noexcept;                       // the signatures (plugin.cpp, at load): off when one is not as expected
 void AuraVehicleFrame(unsigned char* vehicle) noexcept;   // each vehicle's frame (crew.cpp): an aura truck seen
+// The Tortuga's dome (vehicle_shield.cpp ShieldHit calls it inside the stock damage sum): what a hit `change` (negative)
+// on `object` leaves for the hull after the dome over it took its share.
+float AuraDomeHit(unsigned char* object,float change) noexcept;
 void AuraTick() noexcept;                          // once a frame (crew.cpp SharedFrameTick): the auras applied
 void ResetAura() noexcept;                         // a new mission (mission.cpp)
 plugin_net::Channel AuraNetChannel() noexcept;     // support_net.cpp registers it
