@@ -281,6 +281,7 @@ const eraOf = (id) => (data.eras || []).find((e) => e.id === id);
 const canEdit = () => !!state?.editable;
 let tlOpen = null;       // the step open in the timeline's side panel
 let tlDrag = null;       // the card being dragged: {lane, step}
+let tlRowDrag = null;    // the world line whose whole row is being dragged (by its name cell)
 let tlSizer = null;      // redraws the joining lines when the grid changes size
 
 // Where a period is on the axis; no period (or one deleted) = after all of them.
@@ -306,15 +307,14 @@ function renderTimeline() {
   const known = new Set(eras.map((e) => e.id));
   const loose = data.lanes.reduce((n, l) => n + l.steps.filter((st) => !known.has(st.era)).length, 0);
   const cols = [...eras.map((e) => ({ id: e.id, era: e })), ...(loose || !eras.length ? [{ id: '' }] : [])];
-  const lanes = columns().flat();
+  // Rows in the outline's own order of lines (not the map's columns), so a line dragged to the top stays there.
+  const lanes = data.lanes;
   const grid = h('div', { class: 'tl' + (can ? ' can' : ''), role: 'grid', 'aria-label': '时间线' },
   h('div', { class: 'tlCorner' }, h('span', {}, '世界线'), h('span', { class: 'tlAxis' }, '时间 →')),
   cols.map((c, i) => eraHead(c, i)),
   can ? h('div', { class: 'tlHead tlHeadAdd' }, h('button', { type: 'button', class: 'tlAddEra', onclick: addEra, disabled: eras.length >= 30 || busy }, '＋ 时间段')) : null,
   lanes.map((l) => [
-    h('div', { class: 'tlLane', 'data-tone': l.tone || 'edf' },
-      h('button', { type: 'button', class: 'tlLaneName', title: '跳到这条线', onclick: () => goLane(l) }, l.name),
-      h('span', { class: 'tlLaneInfo' }, `${l.steps.length} 步`)),
+    laneHead(l, can),
     cols.map((c, i) => cell(l, c, known, i)),
     can ? h('div', { class: 'tlCell tlPad' }) : null]));
   // Set through the CSSOM: the site's CSP (style-src 'self') drops style="" attributes.
@@ -328,11 +328,81 @@ function renderTimeline() {
   wrapBox.replaceChildren(grid);
   if (at) [wrapBox.scrollLeft, wrapBox.scrollTop] = at;
   $('timeInfo').textContent = `${eras.length} 个时间段` + (loose ? ` · ${loose} 步还没定时间` : '');
-  $('timeHelp').textContent = can ? '拖动卡片换时间段或世界线 · 点卡片在右侧编辑 · 格子里的 ＋ 在那里加一步 · 表头直接改时间段名称 · 改完 Ctrl+S 保存'
+  $('timeHelp').textContent = can ? '拖动卡片换时间段或世界线 · 拖动最左一格整行换位置 · 点卡片在右侧编辑 · 格子里的 ＋ 在那里加一步 · 表头直接改时间段名称 · 改完 Ctrl+S 保存'
     : '横坐标是时间，一行一条世界线；点卡片跳到那一步。';
+  if (can) rowDrop(grid);
   tlSizer = new ResizeObserver(() => drawLinks(grid));
   tlSizer.observe(grid);
   renderDrawer();
+}
+
+// A row's name cell. Whoever may edit drags it (anywhere on the cell) to move the whole line up or down, or presses
+// Alt+↑ / Alt+↓ on the name.
+function laneHead(l, can) {
+  const li = data.lanes.indexOf(l);
+  const name = h('button', { type: 'button', class: 'tlLaneName', title: can ? '跳到这条线（拖动这一格整行换位置，或 Alt+↑/↓）' : '跳到这条线', onclick: () => goLane(l) }, l.name);
+  const el = h('div', { class: 'tlLane', 'data-tone': l.tone || 'edf', 'data-lane': l.id, draggable: can ? 'true' : null },
+    can ? h('span', { class: 'tlGrip', 'aria-hidden': 'true' }, '⠿') : null, name,
+    h('span', { class: 'tlLaneInfo' }, `${l.steps.length} 步`));
+  if (!can) return el;
+  name.addEventListener('keydown', (e) => {
+    const to = { ArrowUp: li - 1, ArrowDown: li + 1 }[e.key];
+    if (!e.altKey || to == null) return;
+    e.preventDefault();
+    moveLane(l, to);
+  });
+  el.addEventListener('dragstart', (e) => {
+    tlRowDrag = l;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', l.id);
+    requestAnimationFrame(() => el.classList.add('dragging'));
+    document.body.classList.add('tlDragging');
+  });
+  el.addEventListener('dragend', tlEnd);
+  return el;
+}
+
+// While a row is dragged: the row under the pointer is marked, the drop goes above it (pointer in its top half) or
+// below it.
+function rowDrop(grid) {
+  const at = (y) => {
+    for (const k of grid.querySelectorAll('.tlLane')) {
+      const r = k.getBoundingClientRect();
+      if (y >= r.top && y < r.bottom) return { k, below: y >= r.top + r.height / 2 };
+    }
+    return null;
+  };
+  const clear = () => { for (const k of grid.querySelectorAll('.rowAbove, .rowBelow')) k.classList.remove('rowAbove', 'rowBelow'); };
+  grid.addEventListener('dragover', (e) => {
+    if (!tlRowDrag) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    clear();
+    const t = at(e.clientY);
+    t?.k.classList.add(t.below ? 'rowBelow' : 'rowAbove');
+  });
+  grid.addEventListener('dragleave', (e) => { if (!grid.contains(e.relatedTarget)) clear(); });
+  grid.addEventListener('drop', (e) => {
+    if (!tlRowDrag) return;
+    e.preventDefault();
+    const l = tlRowDrag, t = at(e.clientY);
+    tlEnd();
+    const on = t && laneOf(t.k.dataset.lane);
+    if (!on || on === l) return;
+    let to = data.lanes.indexOf(on) + (t.below ? 1 : 0);
+    if (data.lanes.indexOf(l) < to) to -= 1;
+    moveLane(l, to);
+  });
+}
+
+function moveLane(l, to) {
+  const from = data.lanes.indexOf(l);
+  if (from < 0 || to < 0 || to >= data.lanes.length || to === from) return;
+  change(() => { data.lanes.splice(from, 1); data.lanes.splice(to, 0, l); });
+  const k = document.querySelector(`.tlLane[data-lane="${CSS.escape(l.id)}"]`);
+  k?.querySelector('.tlLaneName')?.focus({ preventScroll: true });
+  if (k) flash(k);
+  toast(`「${l.name}」移到了第 ${to + 1} 行`, { label: '撤销', fn: undo });
 }
 
 function eraHead(c, i) {
@@ -410,8 +480,9 @@ function card(l, st) {
 
 function tlEnd() {
   tlDrag = null;
+  tlRowDrag = null;
   document.body.classList.remove('tlDragging');
-  for (const k of document.querySelectorAll('.tl .over, .tl .dropBefore, .tl .dragging')) k.classList.remove('over', 'dropBefore', 'dragging');
+  for (const k of document.querySelectorAll('.tl .over, .tl .dropBefore, .tl .dragging, .tl .rowAbove, .tl .rowBelow')) k.classList.remove('over', 'dropBefore', 'dragging', 'rowAbove', 'rowBelow');
 }
 
 // A dragged card dropped in line `to`, period `eraId` ('' = none): in front of `before`, or else after the line's last
