@@ -58,9 +58,11 @@ DATA = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.join(HERE, '..
 OVERRIDES = os.path.join(DATA, 'data', 'terrain_hardness.json')
 
 MAGIC = b'DSTR'
-VERSION = 4                 # 4: model-block pieces + the meshes section (3: the hash covers the whole file but itself)
+VERSION = 5                 # 5: the covers section (4: model-block pieces + the meshes section; 3: the hash covers the
+                            # whole file but itself)
 KIND_STOCK, KIND_MOD, KIND_IMPORTED = 0, 1, 2
-HEADER = 0x68
+HEADER = 0x70
+SECTIONS = 9                # pieces, instances, leaves, boxes, hardness, strings, gaps, meshes, covers: (count, offset)
 HASH_AT = 0x10              # u64: FNV-1a 64 of [0, 0x10) + [0x18, end)
 PIECE = struct.Struct('<6I6f2I')                 # 0x38: ..., kind, flags
 MESH = struct.Struct('<6I6f12f')                 # 0x60
@@ -69,6 +71,7 @@ LEAF = struct.Struct('<2I6f')                    # 0x20
 BOX = struct.Struct('<6fIHH')                    # 0x20
 HARD = struct.Struct('<HBB')                     # 4
 NO_GAPS = 0xFFFFFFFF                             # Piece +0x14: no ground gap list
+NO_COVER = 0xFFFFFFFF                            # Instance +0x3C: nothing lies over the placement's ground (pylib/dig_cover)
 GAP_MOST = 0.15                                  # m: the runtime's limit (src/terrain_destruct.cpp kGapMost, map_underlay.GAP_MOST)
 SRC_AUTO, SRC_OVERRIDE, SRC_MAPINFO, SRC_MODEL = 0, 1, 2, 3   # SRC_MODEL: a model block's one default record
 PIECE_FMB, PIECE_MDX = 0, 1                      # Piece kind: an FMB ground tile, an mdx model block
@@ -404,6 +407,8 @@ class Report:
     mdx_why: dict = field(default_factory=dict)    # big blocks not written: draws nothing / placed several times /
                                                    # no collision body / not retiled / no field / older Havok
     mdx_why_models: dict = field(default_factory=dict)   # the same, reason -> the blocks
+    covered: int = 0                     # placements with covered field samples (pylib/dig_cover)
+    covered_samples: int = 0
     size: int = 0
     notes: list[str] = field(default_factory=list)
 
@@ -482,6 +487,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
     mo = bigmap.MapO(mac.get('map.mapo'))
     pieces: dict[str, Piece] = {}
     insts: list[tuple[str, int, tuple, tuple]] = []
+    terrain: list[tuple[str, int, tuple, tuple]] = []   # every terrain record (def type 3, not far-only): dig_cover
     others: list[int] = []
     mdx_recs: list[tuple[str, int, tuple, tuple]] = []
     for i in range(mb.rec_n):
@@ -491,6 +497,8 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
         k = mb.def_index(i)
         dname = mb.def_name(k).lower()
         stem, _, ext = dname.rpartition('.')
+        if mb.def_type(k) == 3:
+            terrain.append((stem, i, mb.pos(i), struct.unpack_from('<3f', mb.raw, at + 0x10)))
         if ext == 'fmep' and mb.def_type(k) == 3:
             if stem not in pieces:
                 data = read(stem.upper() + '.FMB')
@@ -589,6 +597,15 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
             rep.gap_lists += len(lists)
     elif pieces:
         rep.notes.append(f'{name}.MAD is missing: no ground gaps (nothing is dug on this map at run time)')
+    # what lies over each placement's ground (a street block over the FMB of IG_CRATER601): not dug there
+    covers: dict = {}
+    if mad is not None and insts:
+        placed: dict[str, int] = {}
+        for stem, *_ in insts:
+            placed[stem] = placed.get(stem, 0) + 1
+        covers = ground_covers(mad, terrain, {i for stem, i, *_ in insts if placed[stem] == 1})
+        rep.covered = len(covers)
+        rep.covered_samples = sum(c.samples for c in covers.values())
     # hard footprints
     boxes = []
     if winst and rect[2] > rect[0]:
@@ -623,7 +640,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
                 continue
             if box_hits_rect(box, rect):
                 boxes.append((*box[:6], i, mb.def_type(k), box[6]))
-    data = pack(kind, rect, pieces, winst, boxes)
+    data = pack(kind, rect, pieces, winst, boxes, covers)
     rep.pieces, rep.instances, rep.boxes, rep.size = len(pieces), len(winst), len(boxes), len(data)
     rep.leaves = sum(len(p.leaves) for p in pieces.values())
     rep.mdx_blocks = sum(1 for p in pieces.values() if p.kind == PIECE_MDX)
@@ -644,7 +661,9 @@ def file_hash(data: bytes) -> int:
     return fnv1a64(data[HASH_AT + 8:], fnv1a64(data[:HASH_AT]))
 
 
-def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, boxes: list) -> bytes:
+def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, boxes: list,
+         covers: dict | None = None) -> bytes:
+    """`covers`: mapb record -> pylib/dig_cover.Cover of the placements with covered field samples."""
     order = sorted(pieces)
     index = {s: n for n, s in enumerate(order)}
     strings = bytearray()
@@ -675,18 +694,26 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
             hard += HARD.pack(sl, h, src)
         nhard += len(p.hard)
     inst = bytearray()
+    cover = bytearray()             # u32 words; per covered placement: res_x, res_z, runs, then per run at, n, n f32
     for stem, i, pos, rot, lo, hi in winst:
-        inst += INST.pack(index[stem], i, *pos, *rot, *lo, *hi, PIECE_FLAG_TILTED if tilted(rot) else 0, 0)
+        c = (covers or {}).get(i)
+        at = NO_COVER
+        if c is not None and c.runs:
+            at = len(cover) // 4
+            cover += struct.pack('<3I', c.res_x, c.res_z, len(c.runs))
+            for start, ceil in c.runs:
+                cover += struct.pack('<2I%df' % len(ceil), start, len(ceil), *ceil)
+        inst += INST.pack(index[stem], i, *pos, *rot, *lo, *hi, PIECE_FLAG_TILTED if tilted(rot) else 0, at)
     box = bytearray()
     for cx, cz, hx, hz, c, s, rec, cat, bk in boxes:
         box += BOX.pack(cx, cz, hx, hz, c, s, rec, cat, bk)
     body = bytearray()
     offs = []
-    for blob in (prec, inst, leaves, box, hard, strings, gaps, meshes):
+    for blob in (prec, inst, leaves, box, hard, strings, gaps, meshes, cover):
         offs.append(HEADER + len(body))
         body += blob
         body += b'\0' * (-len(body) % 4)
-    counts = (len(order), len(winst), nleaf, len(boxes), nhard, len(strings), len(gaps) // 4, nmesh)
+    counts = (len(order), len(winst), nleaf, len(boxes), nhard, len(strings), len(gaps) // 4, nmesh, len(cover) // 4)
     head = struct.pack('<4sIIIQ4f', MAGIC, VERSION, kind, 0, 0, *rect)
     for n, o in zip(counts, offs):
         head += struct.pack('<2I', n, o)
@@ -701,7 +728,7 @@ def unpack(data: bytes) -> dict:
     magic, ver, kind, flags, h, *rect = struct.unpack_from('<4sIIIQ4f', data, 0)
     if magic != MAGIC or ver != VERSION:
         raise ValueError(f'not a DESTRUCT v{VERSION}')
-    secs = [struct.unpack_from('<2I', data, 0x28 + 8 * j) for j in range(8)]
+    secs = [struct.unpack_from('<2I', data, 0x28 + 8 * j) for j in range(SECTIONS)]
     if file_hash(data) != h:
         raise ValueError('DESTRUCT hash mismatch')
 
@@ -712,6 +739,20 @@ def unpack(data: bytes) -> dict:
     strings = data[so:so + sn]
     gn, go = secs[6]
     words = data[go:go + 4 * gn]
+    cn, co = secs[8]
+    cwords = data[co:co + 4 * cn]
+
+    def cover_of(at: int) -> dict | None:
+        if at == NO_COVER:
+            return None
+        rx, rz, nr = struct.unpack_from('<3I', cwords, 4 * at)
+        q = 4 * at + 12
+        runs = []
+        for _ in range(nr):
+            start, n = struct.unpack_from('<2I', cwords, q)
+            runs.append((start, list(struct.unpack_from('<%df' % n, cwords, q + 8))))
+            q += 8 + 4 * n
+        return {'res_x': rx, 'res_z': rz, 'runs': runs}
     pieces = []
     for r in rows(0, PIECE):
         end = strings.index(b'\0', r[0])
@@ -727,7 +768,7 @@ def unpack(data: bytes) -> dict:
                        'kind': r[12], 'flags': r[13]})
     return {'kind': kind, 'flags': flags, 'hash': h, 'rect': tuple(rect), 'pieces': pieces,
             'instances': [{'piece': r[0], 'record': r[1], 'pos': r[2:5], 'rot': r[5:8], 'min': r[8:11],
-                           'max': r[11:14], 'flags': r[14]} for r in rows(1, INST)],
+                           'max': r[11:14], 'flags': r[14], 'cover': cover_of(r[15])} for r in rows(1, INST)],
             'leaves': [{'chunk': r[0], 'verts': r[1], 'min': r[2:5], 'max': r[5:8]} for r in rows(2, LEAF)],
             'boxes': [{'c': (r[0], r[1]), 'h': (r[2], r[3]), 'cs': (r[4], r[5]), 'record': r[6], 'category': r[7],
                        'kind': r[8]} for r in rows(3, BOX)],
@@ -753,6 +794,14 @@ def hard_footprint(d: dict, x: float, z: float) -> bool:
 
 
 # ------------------------------------------------------------------------------------------------ ground gaps
+
+def ground_covers(mad: bytes, terrain: list, pieces: set[int]) -> dict:
+    """Per placement (mapb record) in `pieces` of an underlaid MAD: what other ground lies over its field (pylib/dig_cover);
+    `terrain` every terrain record of the map (model, record, pos, rot)."""
+    import bigmap
+    import dig_cover
+    return dig_cover.covers(bigmap.Marc.parse(mad).get('collision.hkt'), terrain, pieces)
+
 
 def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
     """Per terrain piece (model) of an underlaid MAD: per instance count of its ground compound shapes (ascending), the
@@ -913,7 +962,8 @@ def main(argv: list[str]) -> int:
         for r in reps:
             print(f'{r.name:28} kind {r.kind} pieces {r.pieces:2} inst {r.instances:3} leaves {r.leaves:5} '
                   f'boxes {r.boxes:5} unresolved {r.unresolved:4} too_big {r.too_big:2} '
-                  f'mdx {r.mdx_blocks:2}/{r.mdx_meshes:3} dropped {r.mdx_dropped:2} {r.size:8} B'
+                  f'mdx {r.mdx_blocks:2}/{r.mdx_meshes:3} dropped {r.mdx_dropped:2} '
+                  f'covered {r.covered:3}/{r.covered_samples:6} {r.size:8} B'
                   + (f'  notes {len(r.notes)}' if r.notes else ''))
         for n, why in skipped:
             print('SKIPPED', n, why)
