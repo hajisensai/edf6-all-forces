@@ -153,8 +153,10 @@ constexpr float kVertical=0.97f;       // sine of the climb past which there is 
 constexpr float kHold=0.988f,kSettleSink=1.5f;   // m/s
 constexpr float kPush=0.5f;            // the stick forward: down to kPush of the most lift, negative
 // Drag (Air): parasitic, Kind::thrust * (speed / top)^2 (full throttle levels off at top); induced, kInduced per g^2
-// pulled at the corner speed, more as the square of corner / speed (a 6 g turn at the corner: 11 m/s^2).
-constexpr float kInduced=0.3f;
+// pulled at the corner speed, more as the square of corner / speed (a 6 g turn at the corner: 11 m/s^2). Both as a
+// real wing's (q Cd0 S; Cl^2 / (pi e AR) for a fighter's ~400 kg/m^2, AR 3.5: 11.4 m/s^2 there): War Thunder's.
+// The thrust against them: pjet_handling.h ThrustShare.
+constexpr float kInduced=handling::kInduced;
 constexpr float kStallWarn=1.05f;
 // The mouse's aim (AimSteer): its heading turns kAimPerUnit rad per unit of a frame's mouse X (the seat's right stick
 // on the keyboard: the frame's movement, at most 1), times ini PlayerJetMouseSpeed, its elevation likewise; the mouse
@@ -799,7 +801,8 @@ void KeepAimOnScreen(PJet& j,const unsigned char* v,const float* dir,const float
 // up (`hold`, Hold's: the same slight sag as the stick let go); the plane banked toward where that lift points. Too
 // slow for it, the wing gives what it can (a turn too tight for it is wider, a climb too steep sinks).
 float AimSteer(PJet& j,const unsigned char* v,const Stick& s,const float* dir,const float* level,bool vertical,float speed,
-               float most,float hold,const float* gPerp,float dt) noexcept {
+               float most,float hold,const float* gPerp,float dt,float* side) noexcept {
+    side[0]=side[1]=side[2]=0.0f;
     EnsureUp(j,v,dir,level,vertical);
     if(!j.hasAim){std::memcpy(j.aim,dir,12);j.hasAim=true;}
     float was[3];std::memcpy(was,j.aim,12);
@@ -811,13 +814,23 @@ float AimSteer(PJet& j,const unsigned char* v,const Stick& s,const float* dir,co
         if(c>0.0f)toward[0]=toward[1]=toward[2]=0.0f;
         else RightOf(dir,toward);
     }
-    const float off=std::acos(c),turn=kSteer*Cfg().playerJetAimGain*handling::AimShare(off)*off*speed,across=Len(gPerp);
+    const float off=std::acos(c),across=Len(gPerp);
+    const float turn=kSteer*Cfg().playerJetAimGain*handling::AimShare(off)*off*handling::AimSpeed(speed,j.kind->corner);
     float lift[3];
     for(int i=0;i<3;++i)lift[i]=toward[i]*turn-(across>1e-4f ? gPerp[i]/across*hold : 0.0f);
     float want[3];std::memcpy(want,lift,12);
     const bool turning=off>=kAimTurnFrom,steep=vertical || std::fabs(dir[1])>kAimSteep;
     if(Len(lift)>kAimBankMin*kG && (turning || !steep) && Across(want,dir))
         BankToward(j.up,dir,want,handling::AimRoll(PathRoll(*j.kind),off)*dt);
+    // The rudder (handling::RudderShare): near the aim the turn's part across the wings is flown flat, not banked into.
+    const float rudder=handling::RudderShare(off);
+    if(rudder>0.0f) {
+        float wingwise[3];Cross(dir,j.up,wingwise);   // the wings' line (either hand: only the part along it is taken)
+        if(Normalize(wingwise)) {
+            const float t=Clamp(turn*Dot(toward,wingwise)*rudder,-handling::kRudderG*kG,handling::kRudderG*kG);
+            for(int i=0;i<3;++i)side[i]=wingwise[i]*t;
+        }
+    }
     return Clamp(Dot(lift,j.up),-kPush*most,most);
 }
 
@@ -861,12 +874,12 @@ void Air(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bo
     const float most=k.maxG*kG*wing/mass;   // all the wing gives at this speed
     const float gPerp[3]={dir[0]*kG*dir[1],-kG+dir[1]*kG*dir[1],dir[2]*kG*dir[1]};   // gravity across the path
     const float across=Len(gPerp);   // g * cos(climb)
-    const float want=k.minAir+j.throttle*(k.top-k.minAir);
     const float hold=Clamp(Hold(j,s,up,vertical,across,-dir[1]*speed),0.0f,most);
-    const float pitch=aiming ? AimSteer(j,v,s,dir,up,vertical,speed,most,hold,gPerp,dt)
+    float side[3]={0.0f,0.0f,0.0f};   // AimSteer's rudder: across the wings
+    const float pitch=aiming ? AimSteer(j,v,s,dir,up,vertical,speed,most,hold,gPerp,dt,side)
                              : s.pitch>=0.0f ? hold+s.pitch*(most-hold) : hold+s.pitch*(hold+kPush*most);
     float lift[3];
-    for(int i=0;i<3;++i)lift[i]=j.up[i]*pitch;
+    for(int i=0;i<3;++i)lift[i]=j.up[i]*pitch+side[i];
     j.stall=most<kStallWarn*across;
     j.stallShare=most>1e-6f ? kStallWarn*across/most : 2.0f;
     float next[3];
@@ -877,13 +890,12 @@ void Air(PJet& j,unsigned char* v,const Stick& s,const float* pos,float clear,bo
     if(!aiming){std::memcpy(j.aim,next,12);j.hasAim=s.keys;}
     FlightWatch(j,v,s,next,!s.keys ? 2 : aiming ? 1 : 0);
     float bodyUp[3];std::memcpy(bodyUp,j.up,12);
-    const float g=pitch/kG,top2=k.top*k.top;
+    const float g=pitch/kG;
     j.load=g;
-    const float thrust=k.thrust*want*want/top2/mass;   // the engine's force over a heavier jet
-    const float slow=k.corner/speed,drag=(k.thrust*speed*speed/top2*(1.0f+j.burden.drag+GearDragShare(v)))/mass+kInduced*g*g*slow*slow*mass;
     // On the keys' lever S brakes once the lever is closed (War Thunder's airbrake); else the stick held back does.
-    const float airbrake=s.throttle<0.0f && !(s.lever && j.throttle>0.0f) ? k.brake*speed*speed/top2 : 0.0f;
-    speed+=(thrust-drag-airbrake-kG*next[1])*dt;
+    const bool airbrake=s.throttle<0.0f && !(s.lever && j.throttle>0.0f);
+    speed=handling::Accelerate(speed,j.throttle,k.minAir,k.top,k.thrust,k.brake,k.corner,g,mass,j.burden.drag+GearDragShare(v),airbrake,
+                               next[1],dt);
     speed=Clamp(speed,kStallFloor,kBodyTop);
     for(int i=0;i<3;++i)j.vel[i]=next[i]*speed;
     // The nose above the path by what the wing needs, pitched about the body's right only (no sideslip).
@@ -1669,7 +1681,9 @@ void AutoFly(PJet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) no
         const float run=std::hypot(j.aim[0],j.aim[2]),least=Clamp((kCatchFloor-clear)/kCatchEase,-pjet::kCatchSlope,pjet::kCatchSlope);
         if(run>1e-4f && j.aim[1]/run<least){j.aim[1]=least*run;Normalize(j.aim);}
     }
-    const float corner=j.kind ? Clamp((j.kind->corner-j.kind->minAir)/(j.kind->top-j.kind->minAir),0.0f,1.0f) : 0.7f;
+    // The lever whose thrust holds its corner speed level at 1 g: the parasitic drag there and the induced (kInduced).
+    const float corner=j.kind ? handling::LeverFor((j.kind->corner/j.kind->top)*(j.kind->corner/j.kind->top)+kInduced/j.kind->thrust,
+                                                   j.kind->minAir,j.kind->top) : 0.7f;
     j.throttle=onIt && dist>kCatchHoming ? 1.0f : corner;
     Stick s{};
     s.keys=true;

@@ -6447,6 +6447,17 @@
    ],
    "scripts": []
   },
+  "pjet_energy_check": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "pjet_kinds": {
    "labels": [
     "plugin-air",
