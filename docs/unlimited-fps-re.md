@@ -263,11 +263,20 @@ HUiRoomFixedPhrase+0x8F4、HUiRoomSetting+0x7EC、HUiOpening+0x10、UiNotice+0x2
   `SceneCamera` 的空实现 `0x118DE80`（`ret`）。`0xF8210` 每次调用都是「清空再重填」或整块快照覆盖（`+0xB00..+0xB40` 的视图 / 投影
   快照、`+0x5A4..` 的标记列表），不按调用次数累加，n = 0 帧多调一次无害（H，镜头本身；它遍历的 `0x5E11D0` / `0x5E0D60` /
   `0x22E510` 只核到读，M）。
-- **由此带出的阶段 3 缺口（推测，需实机）**：槽 3 在录制里 `0x11979B4` 调，早于投影回调 `BeforeProject` 写插值 `cam+0x220`。
-  所以 `+0xB00..+0xB40` 快照拿的是步进矩阵，而槽 2 `0xF7650`（准星 / 目标标记绘制，`0xF7C7D` 读 `+0xB00`，经 `0xF6CF0` 在
-  `0xF6D8D` 读 `+0xB40`）按这份快照投影。n = 0 帧场景按插值镜头画、HUD 标记按步进镜头投，标记会相对场景抖动（槽 2 的调用者 /
-  线程没追到）。修法二选一：镜头插值提前到录制前（`0x11979B4` 之前，`render_record.cpp` 加录制前回合）；或投影回合里同时改写
-  `+0xB00..+0xB40`、帧末栅栏后与 `cam+0x220` 一起还原。实机清单：`FrameRateCap≠0` 下转镜头看敌人标记 / 准星是否贴合目标。
+- **由此带出的阶段 3 缺口（汇编已核，已修；画面效果待实机）**：槽 3 在录制里 `0x11979B4` 调，早于投影回调 `BeforeProject`
+  写插值 `cam+0x220`。快照的来源（H）：`0xF8210` 开头 `0xF8248..0xF8286` 把 `cam+0x220..+0x25F`（世界矩阵，与插值写的是同一块）
+  逐行抄到 `+0xB00..+0xB3F`，`+0x530` 抄到 `+0xB40`；全 DLL 只有这一处写 `+0xB00..+0xB3F`。读者是**槽 5** `0xF7B80`（不是之前写的
+  槽 2 `0xF7650`：`0xF7C7D` / `0xF7C85` 读 `+0xB20` / `+0xB00`，`0xF8156 → 0xF6CF0` 在 `0xF6D8D` 读 `+0xB40`，这几处都在槽 5 函数体里）。
+  线程（H）：`Application::Update` 在 `System::Update`（`0x705715`）之后的 `0x7058B7` 调 `0x11977F0`，它对 4 个视口（`sys+0x4D8`，
+  步长 0x188，镜头 weak_ptr）调 `0x118E500(cam, renderer)`，往渲染环录一条 `{0x118D810, cam}`；渲染线程按 FIFO 在本帧录制的绘制命令
+  之后执行 `0x118D810`：它从环里取出镜头（`0x51E90` / `0x51F00`），设视口后在 `0x118D98F` 调镜头 `[vtable+0x28]`（槽 5），再遍历
+  `[cam+0x208]` 的子项（`0x11D43F0`）。所以 `+0xB00` 在渲染线程上、本帧 tick 之后、帧末栅栏之前被读。
+  后果：n ≥ 1 帧录制时 `cam+0x220` 就是步进值，快照与场景一致；n = 0 帧场景按插值镜头画，标记按步进镜头投，会相对场景抖动。
+  修法（`frame_rate_view.cpp` `BeforeProject` / `RestoreCameras`）：投影回合写插值时，镜头 vtable 是 `CharacterGhostCamera`
+  `0x1768C10` 且 `+0xB00..+0xB3F` 仍等于步进矩阵 cur，就把同一插值写进快照；帧末栅栏后（渲染线程已读完）与 `cam+0x220` 一起还原，
+  只还原仍等于写入值的。`+0xB40`（来自 `+0x530`）不插值，不动。没有选「插值提前到录制前」：那会让录制前回合里的其它读者
+  （`FrameRateDrawnEye` 的调用者、第一人称）提前看到插值，改动面大。`frame_rate_sig_audit.py` 对真 `EDF.dll` 核对上述 vtable 槽、
+  抄写指令、读点与 `0x118D98F`。实机清单：`FrameRateCap≠0` 下转镜头看敌人标记 / 准星是否贴合目标。
 
 #### 4.3.2 玩家根变换（fps-7）
 
@@ -342,7 +351,7 @@ HUiRoomFixedPhrase+0x8F4、HUiRoomSetting+0x7EC、HUiOpening+0x10、UiNotice+0x2
   `firstperson.cpp` 骑乘时把两手 `view` 设成单位阵、`shown=false`（身体骨不改），`DrawOwnedModel` 骑乘一律走 stepT，
   即乘单位阵，载具 pose 上本模块写的 D 原样保留。徒步时 `DrawTransforms` 失败（罕见）才退回镜头步进时的 stepT，那一帧视图
   模型跟 tick 镜头而不是插值镜头，需实机确认是否可见。同车其他士兵经 #395 的乘员路径乘载具 D。
-- n ≥ 1 帧（有 tick）不写。原版是否有「渲染线程读到 tick 正在写的 pose」的竞争（计划里的 R1）：**有条件成立**，见下面逐个调用点的
+- n ≥ 1 帧（有 tick）不写。原版是否有「渲染线程读到 tick 正在写的 pose」的竞争（计划里的 R1）：**成立（受击反应，已修）**，见下面逐个调用点的
   结论；原先「60 帧下每帧都同样落后所以看不出」的说法没有证据。已核对（H，汇编 refs）：画面姿态 `inst+0x30` 由 `0x1100F10` 从骨骼记录 `rec+0xB0` 整块复制，
   士兵这次复制在录制的 slot 3 循环里（`0x1197950`，渲染线程此时空闲，见上），tick 只写 `rec+0xB0`；若 `0x1100F10` 只在录制
   里被调，原版就是双缓冲、没有 R1。`0x1100F10` 共 26 个直接调用点：子弹 / 弹壳 / `LODModelObject` / `efs::RenderInfo_Model`
@@ -366,24 +375,33 @@ HUiRoomFixedPhrase+0x8F4、HUiRoomSetting+0x7EC、HUiOpening+0x10、UiNotice+0x2
   | `0x6BB890` | 只有各 `Factory@X::vslot_2`（Create）链：`EntityMissileBody`、`BarrierBullet01`、`DecoyBullet01`、`SentryGunBullet_Open01`、`SupportUnitBullet01`，及 `0x29AC60` / `0x314AD0` | tick（生成） | 无：新建对象，尚不在任何录制里（M） |
   | `0x7F5560` | 无直接 / rel32 / 绝对指针引用 | 静态不可达 | 无（H） |
   | `UiHQ_3DModelView::vslot_2` | 菜单 | 菜单 | 不涉及任务内插值 |
-  | `0x6BA950`（`0x1100B90` 写模型矩阵 → `0x11005E0` → `0x1100F10`） | ①`Factory@EDF6_GiantDangoLarge::vslot_2`（生成，无竞争）；②`EventHelicopter` / `FarEventObject::vslot_9` 经 `0x5C50C0`（消息）；③`HumanBase::vslot_18` `0x5717D0` 在 `0x571E40`，参数是身体模型 `h+0x860`、`[h+0x1420]`、矩阵 `h+0x60`。③有条件：`h+0x1181/0x1182/0x1183 == 0`、`[h+0x39C] == 0`、槽 `0x108` 检查、`0x56FAD0(h+0x1150, 0x56C9B4)` 为假、`[h+0x1590]+8 != 0`。`vslot_18` 由 `GameObjectBase::vslot_9` 的消息 `0x10000000`（伤害类）→ `0x547C30` → `0x5485F9` 调 | tick：已找到的 `0x10000000` 发送者都在 `OnUpdate` 或消息处理里（`SpiderStringBase` 槽 5 `0x27CC00`、`SpiderStringBullet03` 槽 5 `0x285700`、载具槽 9 `0x612AB0` / `0x644130` / `0x652E70` / `0x673850`、`0x543920`、`0x5EE8E0`、`0x5F30E0`、`0x6CA920`） | **有**：受击反应那一 tick 在主线程改写已进上一份录制的士兵身体 `inst+0x30`，渲染线程可能同时在读（M：发送者走槽 10 `0x54AA50` → `0x774260`（`obj+0x120` 组件）到槽 9 的投递路径没追通） |
-  | `DropItemManager::Unit::vslot_1` `0x2C8670`（把 `this+0x70` 矩阵经 `0x1100B90` 写进 `[this+0xD0] + [this+0xC0]*0x370 + 0x20`，再 `0x1100F10`） | Unit 由 `0x2CA610` 构造（另两个构造点 `0x2C6D40` / `0x2C7110` 无调用者），`0x2CA610` ← `0x2C7950` ← `0x548AE0` ← {`0x547C30`（消息 `0x10000000`，`0x54849E`）、`Humanoid/Martian/SoftBodyHumanoidBase::vslot_17` `0x4704B0`、`0x2C88E0`、`0x2C8C80`（`Event_ItemDrop::OnEvent` lambda）}，以及任务原生 `0x98450` | 掉落物在 tick 的受击 / 死亡 / 事件里生成；`Unit::vslot_1` 本身的调用者没追完（DropItemManager 遍历 `+0xDE0` 的函数 `0x2C68D0`、`0x2CA420` 等里只有一处间接调用，未逐个对上），推测也在 tick | 推测有（M-L） |
-  | `0x176200` | `TreeSkinningModel::vslot_4` `0x17A170`（`0x17A5B4`）。`TreeSkinningModel` 继承 `TreeRenderer_Billboard` / `TreeRenderer_Base`，不是 SceneObject（叶 ctor `0x177610` 只设 `+8`、`+0x10 = owner`），由 `MapObject_Trees::vslot_3`（OnSyncRender）链 `0x149E50` / `0x148F70` → `0x149480`（`0x1495A5`）建，也经 `MapObject_Fmex_GrowObjects::vslot_4` → `0x145AD0`。渲染器槽 4 的候选调用者是 `MapObject_Trees::vslot_14` `0x14AB20`（`0x14AC58`，从 `tree+0x1F8` 哈希表取渲染器调 `[rax+0x20]`，返回值当 bool） | 未定：`MapObject_Trees::vslot_14` 的调用者没找到 | 未定 |
+  | `0x6BA950`（`0x1100B90` 写模型矩阵 → `0x11005E0` → `0x1100F10`） | ①`Factory@EDF6_GiantDangoLarge::vslot_2`（生成，无竞争）；②`EventHelicopter` / `FarEventObject::vslot_9` 经 `0x5C50C0`（消息）；③`HumanBase::vslot_18` `0x5717D0` 在 `0x571E40`，参数是身体模型 `h+0x860`、`[h+0x1420]`、矩阵 `h+0x60`。③有条件：`h+0x1181/0x1182/0x1183 == 0`、`[h+0x39C] == 0`、槽 `0x108` 检查、`0x56FAD0(h+0x1150, 0x56C9B4)` 为假、`[h+0x1590]+8 != 0`。`vslot_18` 由 `GameObjectBase::vslot_9` 的消息 `0x10000000`（伤害类）→ `0x547C30` → `0x5485F9` 调 | tick：已找到的 `0x10000000` 发送者都在 `OnUpdate` 或消息处理里（`SpiderStringBase` 槽 5 `0x27CC00`、`SpiderStringBullet03` 槽 5 `0x285700`、载具槽 9 `0x612AB0` / `0x644130` / `0x652E70` / `0x673850`、`0x543920`、`0x5EE8E0`、`0x5F30E0`、`0x6CA920`） | **有，③已修**（`frame_rate_tick_pose.cpp`）：受击反应那一 tick 在主线程改写已进本帧录制的士兵身体 `inst+0x30`，渲染线程可能同时在读。投递路径（H）：发送者在自己的函数里同步先调目标槽 10（`+0x50`，`0x54AA50` → `0x774260` 联机预处理 / 改写消息 id），紧接着调槽 9（`+0x48`），例如 `SpiderStringBase` 槽 5 `0x27D646..0x27D672`，所以槽 9 的受击处理跑在发送方所在的 tick 主线程。②（`0x5C51B6`，远景事件物体）同型，未钩 |
+  | `DropItemManager::Unit::vslot_1` `0x2C8670`（把 `this+0x70` 矩阵经 `0x1100B90` 写进 `[this+0xD0] + [this+0xC0]*0x370 + 0x20`，再 `0x1100F10`） | Unit 由 `0x2CA610` 构造（另两个构造点 `0x2C6D40` / `0x2C7110` 无调用者），`0x2CA610` ← `0x2C7950` ← `0x548AE0` ← {`0x547C30`（消息 `0x10000000`，`0x54849E`）、`Humanoid/Martian/SoftBodyHumanoidBase::vslot_17` `0x4704B0`、`0x2C88E0`、`0x2C8C80`（`Event_ItemDrop::OnEvent` lambda）}，以及任务原生 `0x98450` | `Unit::vslot_1` 静态无调用者（M-H）：无直接 / rel32 引用；vtable `0x17A6C18` 只被构造 / 析构引用（`0x2C6D4E`、`0x2C7122`、`0x2C74B9`、`0x2CA713`、`0x2CAD52`）；遍历 `+0xDE0` 链表的函数里没有对 Unit 的 `[rax+8]` 调用（`0x2C8C12` 是 Collect `0x2C8AC0` 里拾取回调 functor 的槽 1，其余 `[rax+8]` 是控制块释放，`0x2C8EE2 call r9` 是别的对象的 `+0x18`）。另外它写的是管理器共用的模型槽 `mgr+0x20+type*0x370`，不是每个箱子自己的模型；箱子平时由每帧的 `0x2CA350` → `0x11B30C0(model, unit+0x70)` 放置 | 无（M-H），不钩 |
+  | `0x176200` | `TreeSkinningModel::vslot_4` `0x17A170`（`0x17A5B4`）。`TreeSkinningModel` 继承 `TreeRenderer_Billboard` / `TreeRenderer_Base`，不是 SceneObject（叶 ctor `0x177610` 只设 `+8`、`+0x10 = owner`），由 `MapObject_Trees::vslot_3`（OnSyncRender）链 `0x149E50` / `0x148F70` → `0x149480`（`0x1495A5`）建，也经 `MapObject_Fmex_GrowObjects::vslot_4` → `0x145AD0`。渲染器槽 4 的候选调用者是 `MapObject_Trees::vslot_14` `0x14AB20`（`0x14AC58`，从 `tree+0x1F8` 哈希表取渲染器调 `[rax+0x20]`，返回值当 bool） | `MapObject_Trees` vtable `0x176BB40`：槽 9 `0x14AF30`（OnMessage）遇伤害 `0x10000000` 先查槽 12、`[obj+0x120]` 组件槽 3、`0x14D750`，再调槽 13；基类 `MapObject` 槽 13 `0x1267A0` / 槽 15 `0x125A30` 在 `[obj+0x188]==0` 时置 1 后调槽 14；槽 14（`0x14AC58`）和槽 15 `0x14CE70`（`0x14CEFB`）都调渲染器 `[rax+0x20]` → `0x176200` → `0x1100F10`；`0x11E880` 调槽 15。树的槽 13 是 `0x149840`（覆写），它到槽 14 的直接链没完全核到 | 推测有（M）：树被打倒那一 tick 走消息路径改写树的画面姿态；未钩 |
 
-  **R1 结论：有条件成立。** `0x1100F10` 主要在录制里调（双缓冲，无竞争），但至少 `HumanBase` 的受击反应（`0x6BA950` ←
-  `vslot_18`）会在 tick 里直接改写已进录制的士兵 `inst+0x30`，掉落物 `Unit::vslot_1` 很可能同样；树木未定。所以 60 帧原版本身就
-  可能在受击那一帧画出半新半旧的身体姿态（概率取决于渲染线程此刻是否正读这只士兵）。不限帧率不新增这种竞争：n = 0 帧没有 tick。
+  **R1 结论：成立（受击反应，H 链 + M 时机）。** 录制的绘制命令边录边流给渲染线程（H）：渲染环（renderer `0x2136FF0` `+0x28A8`）
+  `0x51D00` 预留、`0x51D60` 提交、`0x51DB0` 发布，`0x51D60` 每满 0x100 项自动发布一次（`lock xadd [rcx+0x44]` 后唤醒 `[rcx+8]`），
+  渲染线程在 `0x51E90` / `0x51EC2` 取命令；所以渲染线程可以和本帧 tick 同时执行本帧已录的绘制（某只士兵是否正好此刻被画是 M）。
+  画面姿态 `inst+0x30` 只在渲染线程执行绘制时读（蒙皮调色板 `0x11009A0`，读点 `0x11009CB`）。`0x6BA950` 拆开（H）：
+  `[model+0x340]` 非空时 `0x116DFB0(model+0x330, [0x1C36994])`、`0x1165A90(model+0x330, animId)`；`0x1100B90(model+0xA0, mat)`
+  （置 `inst+0xB0=1`、写根记录 `rec+0xB0..+0xE0`、`jmp 0x1100010` 更新层级）；`0x11005E0`（`inst+0xB0` 置位时重算包围盒
+  `inst+0x70..+0xA8`）；末尾 `jmp 0x1100F10` 把 `rec+0xB0`（`rec=[inst+0x10]`，步长 0x110）逐骨抄进 `[inst+0x30]`（每骨 0x40）。
+  调用点只有 `0x5717D0`（HumanBase vtable `0x17CFD20` 槽 18；士兵类槽 18 `0x5985C0` 在 `0x59860C` 直接调它，另一个直接调用点
+  `0x586388`）里的 `0x571E40`，前置门 `0x571E26 call 0x5A6CF0([rbx+0x1590])`；返回后 `0x571E45` 不读 `rax`。
+  士兵的录制槽 3 `0x6C06A0(model)` 在 `[model+0x31C] & 1` 时依次 `0x11005E0` → `0x1100F10` → `0x11005E0` → `0x11B30C0`，所以下一份录制
+  本来就会重抄；士兵都在 `+0x428` 表里（#404 实测）。60 帧原版同样有这个竞争；不限帧率的 n = 0 帧没有 tick，不新增。
 
-  对 fps-7 / PR-e 的影响与修复方案（**未实施**）：
-  1. 不全局挂 `0x1100F10`（26 处里大多数在录制里，挂了只会多一层开销，也改不了 tick 里那几处的时序）。
-  2. 插值层的契约：本模块写 D 的模型若在 tick 里被 `0x1100F10` 改写过，`inst+0x30` 就不再是「上一份录制 + 本模块的 D」。现有
-     「字节已不等于写入值就不动」的比较已经把这种情况当成别人写过、放弃这一帧的插值（不会叠两次），这一点保持。
-  3. 根修（要改原版时序，需实机）：让 tick 里的两处（`HumanBase::vslot_18` 的 `0x6BA950` 调用、`Unit::vslot_1`）只写骨骼记录
-     `rec+0xB0` / 模型矩阵，`inst+0x30` 的整块复制留给下一次录制槽 3（士兵的槽 3 本来就做这次复制）。做法是钩这两处调用点，
-     把 `0x1100F10` 换成「标脏」，录制前回合里对标脏模型补一次 `0x1100F10`。要先确认这两类对象都在 `+0x428` 表里（`[obj+0x1A]`
-     bit0），否则会少一次复制。
-  4. 实机证据：在 `0x1100F10` 入口按调用点记线程 id 与是否处于录制区间（`0x11978D0` 进出），跑一局有受击 / 掉落物 / 树木的任务，
-     确认上表推测的几行。
+  修复（已实施，`src/frame_rate_tick_pose.cpp`，随插值层安装）：
+  1. 不全局挂 `0x1100F10`（26 处里大多数在录制里）。
+  2. `0x571E40` 的 `call 0x6BA950` 改到 `Reposition`：照做 `0x6BA950` 的前四步（同样的参数、同一个混合常量 `[0x1C36994]`），
+     不做尾部的 `0x1100F10`，把模型记下（去重，最多 64 个，满了就当场照原版复制）。安装前整段比对调用点和 `0x6BA950` 全部
+     131 字节（`frame_rate_sig_audit.py` 另核每个 call 目标和常量地址）。
+  3. 补复制放在帧末栅栏之后（`FrameEndHook`，`RestoreFrame` 之后调 `tickpose::Flush`），不放在下一次录制前：栅栏返回时渲染线程
+     已画完本帧，而下一帧的对象删除 `0x1195F20` 还没跑，tick 里记下的模型都还在；放到录制前回合则要跨过 `0x1195F20`。补复制前
+     核对对象的控制块（`+kSelfCtrl`）没变。士兵自己的录制槽 3 之后照常再抄一次。
+  4. 插值层契约不变：本模块写 D 的模型若被别人改写过，「字节已不等于写入值就不动」照旧放弃这一帧的插值。
+  5. 没钩的：`0x6BA950` 的 ②（`0x5C51B6`）和树的槽 14 / 15（推测同型竞争），`Unit::vslot_1` 静态不可达不用钩。
+  6. 实机证据：受击帧不再出现半新半旧的身体姿态；`FRAMERATE R1 hit poses deferred / copied / gone` 日志行看到推迟与补复制计数。
 - 日志：每 5 s 的 `FRAMERATE` 行带 `0-tick projections blended / as stepped` 和 `player root blended / as stepped`。
 
 #### 4.3.3 其余对象的根变换（阶段 4 PR-e，`src/frame_rate_objects.cpp`）
