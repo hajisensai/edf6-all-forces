@@ -5314,6 +5314,24 @@
    ],
    "scripts": []
   },
+  "map_underlay_worker_ledger": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/map_underlay_worker_ledger_test.py"
+   ]
+  },
   "maptexpool": {
    "labels": [
     "cockpit",
