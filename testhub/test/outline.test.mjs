@@ -306,3 +306,10 @@ test('pages set no style="" attributes: the CSP (style-src \'self\') drops them,
     assert.doesNotMatch(src, /[{,]\s*style:\s*['"`]|setAttribute\(\s*['"]style['"]/, `${name} sets a style attribute`);
   }
 });
+
+test('outline timeline: rows follow the outline\'s own line order, and the name cell drags the whole row', () => {
+  const src = readFileSync(new URL('../public/outline.js', import.meta.url), 'utf8');
+  assert.match(src, /const lanes = data\.lanes;/, 'timeline rows must follow data.lanes so a line moved to the top stays there');
+  assert.match(src, /class: 'tlLane'[^\n]*draggable: can \? 'true'/, 'the row name cell must be draggable for editors');
+  assert.match(src, /function moveLane\(l, to\)[\s\S]*?change\(/, 'moving a row goes through change() (undo, draft, save)');
+});
