@@ -4,6 +4,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 using namespace terraindig;
@@ -341,6 +342,107 @@ static void TestShapeTree() {
     CHECK(hk::KeyToInstance(merged,key,field,inArena,&h) && Flags(h.inst)==0);
 }
 
+// v4: a model block piece indexes the meshes section, not the FMB leaves; an unknown kind is refused.
+static void TestBlockPiece() {
+    std::vector<unsigned char> f=MakeFile();
+    MeshLeaf ml{};ml.object=1;ml.mesh=2;ml.verts=4;ml.indices=6;ml.stride=32;ml.topology=kTopologyList;ml.m[0]=ml.m[4]=ml.m[8]=1.0f;
+    const std::uint32_t oMesh=static_cast<std::uint32_t>(f.size());
+    const auto* b=reinterpret_cast<const unsigned char*>(&ml);f.insert(f.end(),b,b+sizeof ml);
+    const std::uint32_t one=1,zero=0,block=kPieceBlock,two=2;
+    std::memcpy(&f[0x60],&one,4);std::memcpy(&f[0x64],&oMesh,4);
+    std::memcpy(&f[kHeader+0x30],&block,4);   // Piece::kind
+    Rehash(f);
+    Destruct d;
+    CHECK(Parse(f.data(),f.size(),d)==Load::ok);
+    CHECK(d.meshes.size()==1 && d.pieces[0].kind==kPieceBlock && d.meshes[0].stride==32 && d.meshes[0].m[8]==1.0f);
+    {std::vector<unsigned char> g=f;std::memcpy(&g[0x60],&zero,4);Rehash(g);CHECK(Parse(g.data(),g.size(),d)==Load::range);}
+    {std::vector<unsigned char> g=f;std::memcpy(&g[kHeader+0x30],&two,4);Rehash(g);CHECK(Parse(g.data(),g.size(),d)==Load::range);}
+    {std::vector<unsigned char> g=f;const std::uint32_t low=0x40;std::memcpy(&g[0x64],&low,4);Rehash(g);CHECK(Parse(g.data(),g.size(),d)==Load::range);}
+}
+
+// half <-> float: every finite half survives the round trip; rounding to nearest, ties to even; overflow to infinity.
+static void TestHalf() {
+    int bad=0;
+    for(std::uint32_t h=0;h<0x10000u;++h) {
+        if((h&0x7C00u)==0x7C00u && (h&0x3FFu))continue;   // NaN
+        if(mdb::FloatToHalf(mdb::HalfToFloat(static_cast<std::uint16_t>(h)))!=h)++bad;
+    }
+    CHECK(bad==0);
+    CHECK(mdb::FloatToHalf(1.0f)==0x3C00u);CHECK(mdb::FloatToHalf(-2.0f)==0xC000u);
+    CHECK(mdb::FloatToHalf(65504.0f)==0x7BFFu);CHECK(mdb::FloatToHalf(65520.0f)==0x7C00u);
+    CHECK(mdb::FloatToHalf(std::ldexp(1.0f,-24))==1u);CHECK(mdb::FloatToHalf(std::ldexp(1.0f,-25))==0u);
+    CHECK(mdb::FloatToHalf(std::ldexp(3.0f,-25))==2u);                  // 1.5 units: ties to even
+    CHECK(mdb::FloatToHalf(1.0f+std::ldexp(1.0f,-11))==0x3C00u);        // halfway 1 .. 1+2^-10: even
+    CHECK(mdb::FloatToHalf(1.0f+std::ldexp(3.0f,-11))==0x3C02u);
+    CHECK(mdb::FloatToHalf(std::ldexp(2047.0f,-25))==0x0400u);          // a subnormal that rounds up to the smallest normal
+}
+
+// A city block mesh: position float3 @0, normal half4 @12, texcoord float2 @20, BLENDINDICES ubyte4 @28 (stride 32), a
+// 4 x 4 m square in its own space, the model turned 90 degrees about y and lifted 1 m (MeshLeaf::m).
+static void TestRebuildMdb() {
+    mdb::Mesh src;
+    src.stride=32;
+    src.elems={{mdb::kFloat3,0,mdb::RoleOf("POSITION")},{mdb::kHalf4,12,mdb::RoleOf("normal")},{mdb::kFloat2,20,mdb::RoleOf("texcoord")},
+               {mdb::kUbyte4,28,mdb::RoleOf("BLENDINDICES")}};
+    CHECK(src.elems[0].role==mdb::kPosition && src.elems[1].role==mdb::kNormal && src.elems[2].role==mdb::kOther);
+    const float corners[4][2]={{0,0},{4,0},{4,4},{0,4}};
+    for(const auto& c:corners) {
+        unsigned char v[32]={};
+        const float p[4]={c[0],0.0f,c[1],0.0f},n[4]={0,1,0,0},tc[4]={c[0]/4.0f,c[1]/4.0f,0,0};
+        mdb::Write(v,src.elems[0],p);mdb::Write(v,src.elems[1],n);mdb::Write(v,src.elems[2],tc);
+        v[28]=1;v[29]=2;v[30]=3;v[31]=4;
+        src.bytes.insert(src.bytes.end(),v,v+32);
+    }
+    src.tris={0,1,2,0,2,3};
+    CHECK(mdb::Cuttable(src));
+    // local x -> model -z, local z -> model x; origin at model (10, 1, 20): the square covers x 10..14, z 16..20
+    const float t[12]={0,0,-1, 0,1,0, 1,0,0, 10,1,20};
+    const std::vector<Vertex> model=mdb::ModelVertices(src,t);
+    CHECK(model.size()==4 && Near(model[1].p[2],16.0f) && Near(model[2].p[0],14.0f) && Near(model[0].p[1],1.0f));
+    CHECK(Near(model[0].n[1],1.0f));
+    Grid g{0,0,1,1,100,100};
+    mdb::Mesh out;
+    Depths none;
+    CHECK(RebuildMdb(src,model,t,g,none,out));
+    CHECK(out.tris==src.tris && out.bytes==src.bytes);
+    Depths d;
+    d[Key(12,18)]=0.5f;
+    CHECK(RebuildMdb(src,model,t,g,d,out));
+    CHECK(out.tris.size()>=src.tris.size() && out.tris.size()%3==0 && out.Verts()>4);
+    CHECK(std::memcmp(out.bytes.data(),src.bytes.data(),src.bytes.size())==0);   // the source's vertices first, as they were
+    const std::vector<Vertex> om=mdb::ModelVertices(out,t);
+    bool deepest=false,attrs=true,bounded=true;
+    for(std::size_t v=0;v<om.size();++v) {
+        const unsigned char* b=out.bytes.data()+v*32;
+        float p[4],tc[4],n[4];
+        mdb::Read(b,out.elems[0],p);mdb::Read(b,out.elems[2],tc);mdb::Read(b,out.elems[1],n);
+        if(!Near(tc[0],p[0]/4.0f,1e-4f) || !Near(tc[1],p[2]/4.0f,1e-4f) || b[28]!=1 || b[31]!=4)attrs=false;
+        if(om[v].p[1]<0.5f-1e-4f || om[v].p[1]>1.0f+1e-4f)bounded=false;
+        if(Near(om[v].p[0],12.0f) && Near(om[v].p[2],18.0f)) {
+            deepest=Near(om[v].p[1],0.5f);
+            CHECK(n[1]>0.99f);                                // a symmetric pit: up at its bottom
+        }
+    }
+    CHECK(deepest && attrs && bounded);
+    // the xz area and the winding are kept; nothing outside the dug cells moved
+    float area=0.0f,areaSrc=0.0f;
+    auto signedArea=[](const std::vector<Vertex>& vs,const std::vector<std::uint16_t>& tr) {
+        float a=0.0f;
+        for(std::size_t k=0;k+2<tr.size();k+=3) {
+            const float* A=vs[tr[k]].p;const float* B=vs[tr[k+1]].p;const float* C=vs[tr[k+2]].p;
+            a+=(B[0]-A[0])*(C[2]-A[2])-(C[0]-A[0])*(B[2]-A[2]);
+        }
+        return a;
+    };
+    area=signedArea(om,out.tris);areaSrc=signedArea(model,src.tris);
+    CHECK(Near(area,areaSrc,1e-3f) && std::fabs(areaSrc)>1.0f);
+    for(std::size_t v=0;v<om.size();++v)
+        if(std::fabs(om[v].p[0]-12.0f)>=1.0f-1e-4f || std::fabs(om[v].p[2]-18.0f)>=1.0f-1e-4f)CHECK(Near(om[v].p[1],1.0f));
+    // a layout it cannot cut, a singular matrix: refused
+    {mdb::Mesh bad=src;bad.elems[2].format=99;CHECK(!RebuildMdb(bad,model,t,g,d,out));}
+    {const float s[12]={};CHECK(!RebuildMdb(src,model,s,g,d,out));}
+}
+
 int main() {
     TestParse();
     TestDominantLayer();
@@ -349,6 +451,9 @@ int main() {
     TestQuantize();
     TestRebuild();
     TestShapeTree();
+    TestBlockPiece();
+    TestHalf();
+    TestRebuildMdb();
     if(g_fail){std::printf("%d failed\n",g_fail);return 1;}
     std::printf("terrain_destruct: all passed\n");
     return 0;

@@ -17,6 +17,7 @@
 //    triangle away from every dug point keeps its indices and vertices as they were.
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -31,16 +32,22 @@ constexpr std::uint32_t kMaxVertices=65535;   // u16 indices: a leaf's vertex bu
 
 // ---------------------------------------------------------------------------------------------------- DESTRUCT
 constexpr char kMagic[4]={'D','S','T','R'};
-constexpr std::uint32_t kVersion=3;   // 3: the hash covers the whole file but itself (2: [0x60, end) alone)
-constexpr std::size_t kHeader=0x60;
+constexpr std::uint32_t kVersion=4;   // 4: model-block pieces and the meshes section (3: the hash covers the whole file but itself)
+constexpr std::size_t kHeader=0x68;
 constexpr std::size_t kHashAt=0x10;   // u64, the FNV-1a 64 of [0, 0x10) then [0x18, end)
-struct Piece { std::uint32_t nameOff,firstLeaf,leafCount,hardFirst,hardCount,firstGap; float lo[3],hi[3]; };
+struct Piece { std::uint32_t nameOff,firstLeaf,leafCount,hardFirst,hardCount,firstGap; float lo[3],hi[3]; std::uint32_t kind,flags; };
 struct Instance { std::uint32_t piece,record; float pos[3],rot[3],wlo[3],whi[3]; std::uint32_t flags,zero; };
 struct Leaf { std::uint32_t chunk,verts; float lo[3],hi[3]; };
 struct Box { float cx,cz,hx,hz,c,s; std::uint32_t record; std::uint16_t category,kind; };
 struct Hard { std::uint16_t slice; std::uint8_t hardness,source; };
-static_assert(sizeof(Piece)==0x30 && sizeof(Instance)==0x40 && sizeof(Leaf)==0x20 && sizeof(Box)==0x20 && sizeof(Hard)==4,
+// A model block's mesh (Piece::kind kPieceBlock: its leaves are these): which MDB mesh, what identifies its build at run
+// time (counts, stride, the decoded position bounds in the mesh's own space), and the mesh's space into the model's:
+// model = x * m[0..2] + y * m[3..5] + z * m[6..8] + m[9..11].
+struct MeshLeaf { std::uint32_t object,mesh,verts,indices,stride,topology; float lo[3],hi[3]; float m[12]; };
+static_assert(sizeof(Piece)==0x38 && sizeof(MeshLeaf)==0x60 && sizeof(Instance)==0x40 && sizeof(Leaf)==0x20 && sizeof(Box)==0x20 && sizeof(Hard)==4,
               "DESTRUCT records");
+constexpr std::uint32_t kPieceFmb=0,kPieceBlock=1;   // Piece::kind: an FMB ground tile, an mdx model block
+constexpr std::uint32_t kTopologyList=4,kTopologyStrip=5;   // MeshLeaf::topology (the mesh record's +0x60)
 constexpr std::uint32_t kInstanceTilted=1;   // Instance::flags bit 0: x / z tilt (its world box is a bounding sphere's)
 constexpr std::uint32_t kNoGaps=0xFFFFFFFFu;  // Piece::firstGap: the piece has no ground gap list
 constexpr float kGapMost=0.15f;   // m an instance of the ground compound may lie over the field and still be turned off
@@ -52,6 +59,7 @@ struct Destruct {
     std::vector<Piece> pieces;
     std::vector<Instance> instances;
     std::vector<Leaf> leaves;
+    std::vector<MeshLeaf> meshes;   // the model blocks' leaves
     std::vector<Box> boxes;
     std::vector<Hard> hard;
     std::vector<char> strings;
@@ -97,10 +105,11 @@ inline Load Parse(const unsigned char* p,std::size_t n,Destruct& out) {
     std::memcpy(out.dig,p+0x18,16);
     if(!Section(p,n,0x28,out.pieces) || !Section(p,n,0x30,out.instances) || !Section(p,n,0x38,out.leaves) ||
        !Section(p,n,0x40,out.boxes) || !Section(p,n,0x48,out.hard) || !Section(p,n,0x50,out.strings) ||
-       !Section(p,n,0x58,out.gaps))
+       !Section(p,n,0x58,out.gaps) || !Section(p,n,0x60,out.meshes))
         return Load::range;
     for(const Piece& c:out.pieces) {
-        if(c.nameOff>=out.strings.size() || static_cast<std::uint64_t>(c.firstLeaf)+c.leafCount>out.leaves.size() ||
+        const std::size_t leaves=c.kind==kPieceFmb ? out.leaves.size() : c.kind==kPieceBlock ? out.meshes.size() : 0;
+        if(c.kind>kPieceBlock || c.nameOff>=out.strings.size() || static_cast<std::uint64_t>(c.firstLeaf)+c.leafCount>leaves ||
            static_cast<std::uint64_t>(c.hardFirst)+c.hardCount>out.hard.size())return Load::range;
         if(c.firstGap==kNoGaps)continue;
         if(c.firstGap>=out.gaps.size())return Load::range;
@@ -415,6 +424,348 @@ inline bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vect
         const float l=std::sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
         if(l>1e-12f){outVerts[v].n[0]=n[0]/l;outVerts[v].n[1]=n[1]/l;outVerts[v].n[2]=n[2]/l;}
     }
+    return true;
+}
+
+// ------------------------------------------------------------------------------------- model block meshes (MDB)
+// A city block's ground mesh as its MDB has it (docs/map-redesign-re-mdxground.md): vertices of `stride` bytes laid
+// out by the layout's elements, a u16 triangle list. The run time copies it while the game builds it (0x1106050) and
+// uploads RebuildMdb's bytes as they are, so every element the shader reads survives the cut.
+namespace mdb {
+constexpr std::uint32_t kFloat4=1,kFloat3=4,kHalf4=7,kFloat2=12,kUbyte4=21;
+enum Role : std::uint8_t { kOther,kPosition,kNormal,kTangent,kBinormal };
+struct Elem { std::uint32_t format=0,offset=0; Role role=kOther; };
+struct Mesh {
+    std::uint32_t stride=0;
+    std::vector<Elem> elems;
+    std::vector<unsigned char> bytes;   // vertices * stride
+    std::vector<std::uint16_t> tris;    // a triangle list
+    std::uint32_t Verts() const noexcept { return stride ? static_cast<std::uint32_t>(bytes.size()/stride) : 0; }
+};
+// The element's size in bytes, 0 for a format this code does not know.
+inline std::uint32_t Size(std::uint32_t format) noexcept {
+    switch(format){case kFloat4:return 16;case kFloat3:return 12;case kHalf4:return 8;case kFloat2:return 8;case kUbyte4:return 4;default:return 0;}
+}
+// The role a layout name gives (any case: the stock files write both "position" and "POSITION").
+inline Role RoleOf(const char* name) noexcept {
+    char s[16]={};
+    for(int k=0;k<15 && name[k];++k)s[k]=static_cast<char>(name[k]>='A' && name[k]<='Z' ? name[k]-'A'+'a' : name[k]);
+    if(!std::strcmp(s,"position"))return kPosition;
+    if(!std::strcmp(s,"normal"))return kNormal;
+    if(!std::strcmp(s,"tangent"))return kTangent;
+    if(!std::strcmp(s,"binormal"))return kBinormal;
+    return kOther;
+}
+inline float HalfToFloat(std::uint16_t h) noexcept {
+    const std::uint32_t sign=static_cast<std::uint32_t>(h&0x8000u)<<16,e=(h>>10)&0x1Fu,m=h&0x3FFu;
+    std::uint32_t bits;
+    if(e==0) {
+        const float f=static_cast<float>(m)*(1.0f/16777216.0f);   // m x 2^-24, exact
+        std::memcpy(&bits,&f,4);
+        bits|=sign;
+    } else if(e==31)bits=sign|0x7F800000u|(m<<13);
+    else bits=sign|((e+112u)<<23)|(m<<13);
+    float f;
+    std::memcpy(&f,&bits,4);
+    return f;
+}
+// Round to nearest, ties to even (numpy's float16, what the installer's bounds come from).
+inline std::uint16_t FloatToHalf(float f) noexcept {
+    std::uint32_t x;
+    std::memcpy(&x,&f,4);
+    const std::uint32_t sign=(x>>16)&0x8000u,ax=x&0x7FFFFFFFu;
+    if(ax>0x7F800000u)return static_cast<std::uint16_t>(sign|0x7E00u);   // NaN
+    if(ax>=0x477FF000u)return static_cast<std::uint16_t>(sign|0x7C00u);  // rounds past 65504: infinity
+    std::uint32_t out,rem,half;
+    if(ax<0x38800000u) {                                                // under 2^-14: a subnormal (or 0)
+        if(ax<0x33000000u)return static_cast<std::uint16_t>(sign);
+        const std::uint32_t e=ax>>23,m=(ax&0x7FFFFFu)|0x800000u,sh=126u-e;   // value / 2^-24 = m >> (126 - e)
+        out=m>>sh;rem=m&((1u<<sh)-1u);half=1u<<(sh-1u);
+    } else {
+        out=(((ax>>23)-112u)<<10)|((ax&0x7FFFFFu)>>13);
+        rem=ax&0x1FFFu;half=0x1000u;
+    }
+    if(rem>half || (rem==half && (out&1u)))++out;   // a carry into the exponent is right
+    return static_cast<std::uint16_t>(sign|out);
+}
+// The element's numbers (up to 4, the rest 0); false for one not blended (ubyte4: blend indices / weights).
+inline bool Read(const unsigned char* v,const Elem& e,float out[4]) noexcept {
+    out[0]=out[1]=out[2]=out[3]=0.0f;
+    const unsigned char* p=v+e.offset;
+    switch(e.format) {
+    case kFloat4:std::memcpy(out,p,16);return true;
+    case kFloat3:std::memcpy(out,p,12);return true;
+    case kFloat2:std::memcpy(out,p,8);return true;
+    case kHalf4:
+        for(int k=0;k<4;++k){std::uint16_t h;std::memcpy(&h,p+2*k,2);out[k]=HalfToFloat(h);}
+        return true;
+    default:return false;
+    }
+}
+inline void Write(unsigned char* v,const Elem& e,const float in[4]) noexcept {
+    unsigned char* p=v+e.offset;
+    switch(e.format) {
+    case kFloat4:std::memcpy(p,in,16);break;
+    case kFloat3:std::memcpy(p,in,12);break;
+    case kFloat2:std::memcpy(p,in,8);break;
+    case kHalf4:
+        for(int k=0;k<4;++k){const std::uint16_t h=FloatToHalf(in[k]);std::memcpy(p+2*k,&h,2);}
+        break;
+    default:break;
+    }
+}
+inline const Elem* Find(const Mesh& m,Role r) noexcept {
+    for(const Elem& e:m.elems)if(e.role==r)return &e;
+    return nullptr;
+}
+// A layout RebuildMdb can cut: a float3 / half4 position, every element of a known format inside the stride, whole
+// vertices, indices inside them.
+inline bool Cuttable(const Mesh& m) noexcept {
+    const Elem* pos=Find(m,kPosition);
+    if(!pos || (pos->format!=kFloat3 && pos->format!=kHalf4) || !m.stride || m.bytes.size()%m.stride || m.tris.size()%3)return false;
+    for(const Elem& e:m.elems)if(!Size(e.format) || e.offset+Size(e.format)>m.stride)return false;
+    const std::uint32_t n=m.Verts();
+    for(std::uint16_t i:m.tris)if(i>=n)return false;
+    return true;
+}
+// p (mesh-local) -> model by MeshLeaf::m: model = x m[0..2] + y m[3..5] + z m[6..8] + m[9..11].
+inline void ToModel(const float* t,const float* p,float* out) noexcept {
+    for(int k=0;k<3;++k)out[k]=p[0]*t[k]+p[1]*t[3+k]+p[2]*t[6+k]+t[9+k];
+}
+// Every vertex in the model's space (positions by ToModel, normals by the 3x3 part), what Surface and FindField read.
+inline std::vector<Vertex> ModelVertices(const Mesh& m,const float* t) {
+    std::vector<Vertex> out(m.Verts());
+    const Elem* pos=Find(m,kPosition);
+    const Elem* nor=Find(m,kNormal);
+    if(!pos)return {};
+    for(std::size_t v=0;v<out.size();++v) {
+        const unsigned char* b=m.bytes.data()+v*m.stride;
+        float p[4],n[4]={0.0f,1.0f,0.0f,0.0f};
+        Read(b,*pos,p);
+        if(nor)Read(b,*nor,n);
+        ToModel(t,p,out[v].p);
+        for(int k=0;k<3;++k)out[v].n[k]=n[0]*t[k]+n[1]*t[3+k]+n[2]*t[6+k];
+    }
+    return out;
+}
+// The inverse of MeshLeaf::m's 3x3 part, row-major (local = inv x (model - m[9..11])); false when singular.
+inline bool Invert(const float* t,float* inv) noexcept {
+    const double a=t[0],b=t[3],c=t[6],d=t[1],e=t[4],f=t[7],g=t[2],h=t[5],i=t[8];   // row-major M: model = M local
+    const double det=a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g);
+    if(!(std::fabs(det)>1e-12))return false;
+    const double r[9]={(e*i-f*h)/det,(c*h-b*i)/det,(b*f-c*e)/det,
+                       (f*g-d*i)/det,(a*i-c*g)/det,(c*d-a*f)/det,
+                       (d*h-e*g)/det,(b*g-a*h)/det,(a*e-b*d)/det};
+    for(int k=0;k<9;++k)inv[k]=static_cast<float>(r[k]);
+    return true;
+}
+}  // namespace mdb
+
+namespace detail {
+// `poly` clipped to the half plane a x + b z <= c, its orientation kept.
+inline void ClipHalf(std::vector<P2>& poly,float a,float b,float c) {
+    std::vector<P2> in;
+    in.swap(poly);
+    for(std::size_t k=0;k<in.size();++k) {
+        const P2 p=in[k],q=in[(k+1)%in.size()];
+        const float dp=a*p.x+b*p.z-c,dq=a*q.x+b*q.z-c;
+        if(dp<=0.0f)poly.push_back(p);
+        if((dp<=0.0f)!=(dq<=0.0f)) {
+            const float s=dp/(dp-dq);
+            poly.push_back({p.x+s*(q.x-p.x),p.z+s*(q.z-p.z)});
+        }
+    }
+}
+inline float Area(const std::vector<P2>& poly) noexcept {
+    float a=0.0f;
+    for(std::size_t k=1;k+1<poly.size();++k)a+=Cross(poly[0],poly[k],poly[k+1]);
+    return a;
+}
+}  // namespace detail
+
+// A model block's mesh rebuilt over the dug points. `model`: src's vertices in the model's space (mdb::ModelVertices
+// with `t` = MeshLeaf::m); the grid and depths are the model's. Out: `out` starts with src's vertices as they were; a
+// triangle with no dug grid corner under its box keeps its indices; any other is cut in two parts. Inside R (the box
+// of the grid cells its range covers that have a dug corner): its pieces on the grid triangles, sunk by the depth
+// interpolated there. Outside R: at most four convex pieces (x <= R's left, x >= R's right, the middle band below /
+// above R), left where they were. A new vertex carries every element interpolated on the source triangle (ubyte4: the
+// nearest corner's), its position written back in the mesh's own space; vertices are welded per source triangle by
+// position (1 mm). A sunk vertex's normal is the area-weighted normal of the sunk triangles at its position (all
+// source triangles together), its tangent / binormal made orthogonal to it. The list is padded with degenerate
+// triangles to src's length at least, so a swapped draw's count only grows. False: over kMaxVertices, a layout
+// mdb::Cuttable refuses, or a singular `t`.
+inline bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,const float* t,const Grid& g,
+                       const Depths& depths,mdb::Mesh& out) {
+    using detail::P2;
+    float inv[9];
+    if(!mdb::Cuttable(src) || model.size()!=src.Verts() || !mdb::Invert(t,inv))return false;
+    out.stride=src.stride;
+    out.elems=src.elems;
+    out.bytes=src.bytes;
+    out.tris.clear();
+    const mdb::Elem* pos=mdb::Find(src,mdb::kPosition);
+    const mdb::Elem* nor=mdb::Find(src,mdb::kNormal);
+    const std::size_t stride=src.stride;
+    using Key2=std::pair<std::int64_t,std::int64_t>;
+    auto keyOf=[](float x,float z){ return Key2{std::llround(static_cast<double>(x)*1000.0),std::llround(static_cast<double>(z)*1000.0)}; };
+    std::vector<std::uint32_t> sunkVerts;
+    std::map<Key2,std::array<float,3>> normals;   // model xz -> the sunk triangles' summed normal
+    auto dugNear=[&](std::int32_t i0,std::int32_t i1,std::int32_t j0,std::int32_t j1) {
+        for(std::int32_t j=j0;j<=j1;++j)for(std::int32_t i=i0;i<=i1;++i)if(DepthOf(depths,i,j)>0.0f)return true;
+        return false;
+    };
+    for(std::size_t tri=0;tri<src.tris.size();tri+=3) {
+        const std::uint16_t ia=src.tris[tri],ib=src.tris[tri+1],ic=src.tris[tri+2];
+        const float* A=model[ia].p;
+        const float* B=model[ib].p;
+        const float* C=model[ic].p;
+        const float minx=std::min({A[0],B[0],C[0]}),maxx=std::max({A[0],B[0],C[0]});
+        const float minz=std::min({A[2],B[2],C[2]}),maxz=std::max({A[2],B[2],C[2]});
+        const std::int32_t ci0=static_cast<std::int32_t>(std::floor((minx-g.x0)/g.sx)),ci1=static_cast<std::int32_t>(std::floor((maxx-g.x0)/g.sx));
+        const std::int32_t cj0=static_cast<std::int32_t>(std::floor((minz-g.z0)/g.sz)),cj1=static_cast<std::int32_t>(std::floor((maxz-g.z0)/g.sz));
+        const float det=(B[0]-A[0])*(C[2]-A[2])-(C[0]-A[0])*(B[2]-A[2]);
+        if(std::fabs(det)<1e-9f || !dugNear(ci0,ci1+1,cj0,cj1+1)) {   // a wall (no xz extent) or away from the dug points
+            out.tris.insert(out.tris.end(),{ia,ib,ic});
+            continue;
+        }
+        std::int32_t di0=ci1,di1=ci0,dj0=cj1,dj1=cj0;
+        for(std::int32_t cj=cj0;cj<=cj1;++cj)
+            for(std::int32_t ci=ci0;ci<=ci1;++ci)
+                if(dugNear(ci,ci+1,cj,cj+1)){di0=std::min(di0,ci);di1=std::max(di1,ci);dj0=std::min(dj0,cj);dj1=std::max(dj1,cj);}
+        const float rx0=g.x0+static_cast<float>(di0)*g.sx,rx1=g.x0+static_cast<float>(di1+1)*g.sx;
+        const float rz0=g.z0+static_cast<float>(dj0)*g.sz,rz1=g.z0+static_cast<float>(dj1+1)*g.sz;
+        const unsigned char* va=src.bytes.data()+ia*stride;
+        const unsigned char* vb=src.bytes.data()+ib*stride;
+        const unsigned char* vc=src.bytes.data()+ic*stride;
+        std::map<Key2,std::uint32_t> weld;
+        auto vertexAt=[&](float x,float z,float depth,bool sunk)->std::int64_t {
+            const Key2 k=keyOf(x,z);
+            if(auto it=weld.find(k);it!=weld.end())return it->second;
+            const std::size_t at=out.bytes.size()/stride;
+            if(at>=kMaxVertices)return -1;
+            const float u=((x-A[0])*(C[2]-A[2])-(C[0]-A[0])*(z-A[2]))/det;   // weight of B
+            const float w=((B[0]-A[0])*(z-A[2])-(x-A[0])*(B[2]-A[2]))/det;   // weight of C
+            const float l=1.0f-u-w;
+            out.bytes.resize(out.bytes.size()+stride);
+            unsigned char* v=out.bytes.data()+at*stride;
+            std::memcpy(v,l>=u && l>=w ? va : u>=w ? vb : vc,stride);   // what is not blended: the nearest corner's
+            for(const mdb::Elem& e:src.elems) {
+                float a[4],b[4],c[4],r[4];
+                if(!mdb::Read(va,e,a))continue;
+                mdb::Read(vb,e,b);
+                mdb::Read(vc,e,c);
+                for(int q=0;q<4;++q)r[q]=l*a[q]+u*b[q]+w*c[q];
+                if(&e==pos) {
+                    const float d[3]={x-t[9],A[1]+u*(B[1]-A[1])+w*(C[1]-A[1])-depth-t[10],z-t[11]};
+                    for(int q=0;q<3;++q)r[q]=inv[q*3]*d[0]+inv[q*3+1]*d[1]+inv[q*3+2]*d[2];
+                }
+                mdb::Write(v,e,r);
+            }
+            if(sunk)sunkVerts.push_back(static_cast<std::uint32_t>(at));
+            weld.emplace(k,static_cast<std::uint32_t>(at));
+            return static_cast<std::int64_t>(at);
+        };
+        // the polygon's vertices (false: over kMaxVertices), consecutive repeats dropped
+        auto idsOf=[&](const std::vector<P2>& poly,const float* d,const P2* win,float wd,bool sunk,std::vector<std::int64_t>& ids) {
+            ids.clear();
+            for(const P2& q:poly) {
+                float depth=0.0f;
+                if(d) {
+                    const float l1=detail::Cross(win[0],q,win[2])/wd,l2=detail::Cross(win[0],win[1],q)/wd;
+                    depth=(1.0f-l1-l2)*d[0]+l1*d[1]+l2*d[2];
+                }
+                const std::int64_t id=vertexAt(q.x,q.z,depth,sunk);
+                if(id<0)return false;
+                if(ids.empty() || ids.back()!=id)ids.push_back(id);
+            }
+            if(ids.size()>1 && ids.front()==ids.back())ids.pop_back();
+            return true;
+        };
+        std::vector<std::int64_t> ids;
+        auto fan=[&](bool sunk) {
+            for(std::size_t k=1;k+1<ids.size();++k) {
+                const std::int64_t abc[3]={ids[0],ids[k],ids[k+1]};
+                if(abc[0]==abc[1] || abc[1]==abc[2] || abc[0]==abc[2])continue;
+                for(std::int64_t i:abc)out.tris.push_back(static_cast<std::uint16_t>(i));
+                if(!sunk)continue;
+                float p3[3][3];
+                for(int q=0;q<3;++q) {
+                    float lp[4];
+                    mdb::Read(out.bytes.data()+static_cast<std::size_t>(abc[q])*stride,*pos,lp);
+                    mdb::ToModel(t,lp,p3[q]);
+                }
+                const float e1[3]={p3[1][0]-p3[0][0],p3[1][1]-p3[0][1],p3[1][2]-p3[0][2]};
+                const float e2[3]={p3[2][0]-p3[0][0],p3[2][1]-p3[0][1],p3[2][2]-p3[0][2]};
+                float n[3]={e1[1]*e2[2]-e1[2]*e2[1],e1[2]*e2[0]-e1[0]*e2[2],e1[0]*e2[1]-e1[1]*e2[0]};
+                if(n[1]<0.0f)for(float& c:n)c=-c;   // ground faces up whichever way the source winds
+                for(int q=0;q<3;++q) {
+                    std::array<float,3>& acc=normals[keyOf(p3[q][0],p3[q][2])];
+                    for(int r=0;r<3;++r)acc[static_cast<std::size_t>(r)]+=n[r];
+                }
+            }
+        };
+        // outside R
+        constexpr float kInf=3.0e38f;
+        struct Band { float x0,x1,z0,z1; };
+        const Band bands[4]={{-kInf,rx0,-kInf,kInf},{rx1,kInf,-kInf,kInf},{rx0,rx1,-kInf,rz0},{rx0,rx1,rz1,kInf}};
+        for(const Band& k:bands) {
+            std::vector<P2> poly={{A[0],A[2]},{B[0],B[2]},{C[0],C[2]}};
+            if(k.x0>-kInf)detail::ClipHalf(poly,-1.0f,0.0f,-k.x0);
+            if(k.x1<kInf)detail::ClipHalf(poly,1.0f,0.0f,k.x1);
+            if(k.z0>-kInf)detail::ClipHalf(poly,0.0f,-1.0f,-k.z0);
+            if(k.z1<kInf)detail::ClipHalf(poly,0.0f,1.0f,k.z1);
+            if(poly.size()<3 || std::fabs(detail::Area(poly))<1e-6f)continue;
+            if(!idsOf(poly,nullptr,nullptr,1.0f,false,ids))return false;
+            fan(false);
+        }
+        // inside R: the grid triangles of every cell
+        for(std::int32_t cj=dj0;cj<=dj1;++cj)
+            for(std::int32_t ci=di0;ci<=di1;++ci) {
+                const float x0=g.x0+static_cast<float>(ci)*g.sx,z0=g.z0+static_cast<float>(cj)*g.sz;
+                const float x1=x0+g.sx,z1=z0+g.sz;
+                const float d00=DepthOf(depths,ci,cj),d10=DepthOf(depths,ci+1,cj),d01=DepthOf(depths,ci,cj+1),d11=DepthOf(depths,ci+1,cj+1);
+                struct Tri { P2 p[3]; float d[3]; };
+                const Tri cell[2]={kFold ? Tri{{{x0,z0},{x1,z0},{x1,z1}},{d00,d10,d11}} : Tri{{{x0,z0},{x1,z0},{x0,z1}},{d00,d10,d01}},
+                                   kFold ? Tri{{{x0,z0},{x1,z1},{x0,z1}},{d00,d11,d01}} : Tri{{{x1,z0},{x1,z1},{x0,z1}},{d10,d11,d01}}};
+                for(const Tri& w:cell) {
+                    std::vector<P2> poly={{A[0],A[2]},{B[0],B[2]},{C[0],C[2]}};
+                    detail::Clip(poly,w.p,3);
+                    if(poly.size()<3 || std::fabs(detail::Area(poly))<1e-6f)continue;
+                    if(!idsOf(poly,w.d,w.p,detail::Cross(w.p[0],w.p[1],w.p[2]),true,ids))return false;
+                    fan(true);
+                }
+            }
+    }
+    if(nor) {
+        for(std::uint32_t at:sunkVerts) {
+            unsigned char* v=out.bytes.data()+static_cast<std::size_t>(at)*stride;
+            float lp[4],mp[3];
+            mdb::Read(v,*pos,lp);
+            mdb::ToModel(t,lp,mp);
+            const auto it=normals.find(keyOf(mp[0],mp[2]));
+            if(it==normals.end())continue;
+            float n[3];
+            for(int q=0;q<3;++q)n[q]=t[q*3]*it->second[0]+t[q*3+1]*it->second[1]+t[q*3+2]*it->second[2];   // M^T n
+            const float len=std::sqrt(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
+            if(!(len>1e-12f))continue;
+            for(float& c:n)c/=len;
+            float old[4];
+            mdb::Read(v,*nor,old);
+            const float nn[4]={n[0],n[1],n[2],old[3]};
+            mdb::Write(v,*nor,nn);
+            for(const mdb::Elem& e:src.elems) {
+                float a[4];
+                if((e.role!=mdb::kTangent && e.role!=mdb::kBinormal) || !mdb::Read(v,e,a))continue;
+                const float d=a[0]*n[0]+a[1]*n[1]+a[2]*n[2];
+                float o[4]={a[0]-d*n[0],a[1]-d*n[1],a[2]-d*n[2],a[3]};
+                const float lo=std::sqrt(o[0]*o[0]+o[1]*o[1]+o[2]*o[2]);
+                if(!(lo>1e-6f))continue;
+                for(int q=0;q<3;++q)o[q]/=lo;
+                mdb::Write(v,e,o);
+            }
+        }
+    }
+    while(out.tris.size()<src.tris.size())out.tris.push_back(0);
     return true;
 }
 
