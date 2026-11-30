@@ -1,6 +1,7 @@
 // Offline flight of the hail's approach (src/playerjet_board.inc Approach / SteerAt, src/hail_glide.h) for every wing
 // the player can call down, on flat ground, with the wing flight model of src/playerjet.cpp Air / AimSteer (the same
-// handling functions, src/pjet_handling.h; formulas as tools/pjet_turn_sim.cpp mirrors them).
+// handling functions, src/pjet_handling.h, and the airframe's thrust and drag, src/aero.h; formulas as
+// tools/pjet_turn_sim.cpp mirrors them).
 //  - the two logged hails of 2026-10-09 (EDF6VehicleCrew.log 10:34:38 and 11:24:15: fighters that crashed at 110 and
 //    50 m/s of sink before their final) flown with the legacy law (aim at the entry, its lead shrinking, a 30 m floor
 //    clamp) and with the production law: the legacy one must crash in at least one (the negative control: the sim
@@ -23,12 +24,15 @@
 namespace {
 using namespace crew;
 // playerjet.cpp's (lines 107-170) and playerjet_board.inc's constants.
-constexpr float kG=9.8f,kHold=0.988f,kSettleSink=1.5f,kPush=0.5f,kInduced=0.3f,kVertical=0.97f,kSteer=1.6f;
-constexpr float kAimBankMin=0.3f,kAimTurnFrom=0.09f,kAimSteep=0.77f,kStallFloor=25.0f,kBodyTop=340.0f,kTouch=3.0f;
+constexpr float kG=9.8f,kHold=0.988f,kSettleSink=1.5f,kPush=0.5f,kVertical=0.97f,kSteer=1.6f;
+constexpr float kAimBankMin=0.3f,kAimTurnFrom=0.09f,kAimSteep=0.77f,kStallFloor=25.0f,kBodyTop=450.0f,kTouch=3.0f;
 constexpr float kLandSink=10.0f,kLandBank=0.77f,kLandNose=-0.26f;
 constexpr float kFinal=1500.0f,kGlide=0.07f,kStripHigh=4.0f,kApproachOver=10.0f,kFinalLead=450.0f,kFinalOn=400.0f,kFinalAlign=0.85f;
 constexpr float kMissPast=100.0f,kMissSide=150.0f,kMissHigh=80.0f,kMissLow=40.0f,kCatchFloor=30.0f;
-constexpr float kAirbrakeOver=15.0f,kSpeedGain=0.03f;
+constexpr float kAirbrakeOver=15.0f;
+// gear.cpp: its gear down (on the final, GearStep) adds kGearDrag of the clean parasitic drag, each leg kLegSeconds
+// down to up (the legs' staggered starts, 0.6 s at most, left out).
+constexpr float kGearDrag=1.5f,kLegSeconds=2.5f;
 constexpr int kTries=3;
 constexpr float kDt=1.0f/60.0f,kPi=3.14159265f,kMostSeconds=240.0f;
 bool trace=false;
@@ -48,19 +52,28 @@ void RightOf(const float* d,float* r){r[0]=-d[2];r[1]=0;r[2]=d[0];if(!Norm(r)){r
 struct Jet {
     float pos[3],dir[3],up[3],speed;
     float aim[3];
+    float load=1.0f;   // g: last frame's lift (PJet::load: SteerAt's lever reads it)
+    float gearUp=1.0f; // 1 up, 0 down (gear.cpp's legs, as one)
 };
 enum class Law { legacy, production };
 enum class End { landed, crashed, gaveUp, refused };
 struct Result { End end; float sink,speed,minClear,seconds; int phase; float beyond; };   // beyond: its furthest past the box (m, < 0 inside)
 
-// One frame of Air with the aim's law (AimSteer) toward `aim`, at the throttle SteerAt sets for `want`.
-void Fly(Jet& j,const pjet::Perf& k,const float* aim,float want){
+// One frame of Air with the aim's law (AimSteer: its speed cap and rudder) toward `aim`, at the throttle and airbrake
+// SteerAt sets for `want` (aero.h HoldLever at last frame's g), the gear down on the final, its speed by the airframe's
+// thrust and drag (aero.h Along) to its Vne. A clean jet: no burden (PJet::burden: mass 1, drag 0); the ini's aim gain
+// and roll scale at 1.
+void Fly(Jet& j,const pjet::Perf& k,const float* aim,float want,bool final){
+    const aero::Airframe& a=*k.air;
     float dir[3];std::memcpy(dir,j.dir,12);
     const float speed=j.speed<kStallFloor ? kStallFloor : j.speed;
     float level[3]={-dir[0]*dir[1],1.0f-dir[1]*dir[1],-dir[2]*dir[1]};
     const bool vertical=!Norm(level) || std::fabs(dir[1])>kVertical;
     if(vertical){level[0]=0;level[1]=1;level[2]=0;}
     Across(j.up,dir);
+    j.gearUp=Clamp(j.gearUp+(final ? -kDt : kDt)/kLegSeconds,0.0f,1.0f);   // GearStep(v,!final)
+    const float gearDrag=kGearDrag*(1.0f-j.gearUp);
+    const float throttle=aero::HoldLever(a,want,speed,j.load,1.0f,gearDrag);
     const float wing=speed<k.corner ? (speed/k.corner)*(speed/k.corner) : 1.0f;
     const float most=k.maxG*kG*wing;
     const float gPerp[3]={dir[0]*kG*dir[1],-kG+dir[1]*kG*dir[1],dir[2]*kG*dir[1]};
@@ -69,21 +82,28 @@ void Fly(Jet& j,const pjet::Perf& k,const float* aim,float want){
     const float c=Clamp(Dot(aim,dir),-1.0f,1.0f);
     float toward[3]={aim[0]-dir[0]*c,aim[1]-dir[1]*c,aim[2]-dir[2]*c};
     if(!Norm(toward)){if(c>0.0f)toward[0]=toward[1]=toward[2]=0.0f;else RightOf(dir,toward);}
-    const float off=std::acos(c),turn=kSteer*handling::AimShare(off)*off*speed;
+    const float off=std::acos(c),turn=kSteer*handling::AimShare(off)*off*handling::AimSpeed(speed,k.corner);
     float l[3];for(int i=0;i<3;++i)l[i]=toward[i]*turn-(across>1e-4f ? gPerp[i]/across*hold : 0.0f);
+    float side[3]={0.0f,0.0f,0.0f};
+    const float rudder=handling::RudderShare(off);
+    if(rudder>0.0f) {
+        float wingwise[3];Cross(dir,j.up,wingwise);
+        if(Norm(wingwise)) {
+            const float t=Clamp(turn*Dot(toward,wingwise)*rudder,-handling::kRudderG*kG,handling::kRudderG*kG);
+            for(int i=0;i<3;++i){side[i]=wingwise[i]*t;l[i]-=side[i];}
+        }
+    }
     float w[3];std::memcpy(w,l,12);
     const bool steep=vertical || std::fabs(dir[1])>kAimSteep;
     if(Len(l)>kAimBankMin*kG && (off>=kAimTurnFrom || !steep) && Across(w,dir))
         BankToward(j.up,dir,w,handling::AimRoll(handling::PathRoll(k.roll,1.0f),off)*kDt);
     const float lift=Clamp(Dot(l,j.up),-kPush*most,most);
-    float next[3];for(int i=0;i<3;++i)next[i]=dir[i]+(j.up[i]*lift+gPerp[i])*kDt/speed;
+    float next[3];for(int i=0;i<3;++i)next[i]=dir[i]+(j.up[i]*lift+side[i]+gPerp[i])*kDt/speed;
     Norm(next);Across(j.up,next);
-    // SteerAt's throttle and airbrake, Air's engine and drag.
-    const float throttle=Clamp((want-k.minAir)/(k.top-k.minAir)+(want-speed)*kSpeedGain,0.0f,1.0f);
-    const float wantT=k.minAir+throttle*(k.top-k.minAir),top2=k.top*k.top,g=lift/kG,slow=k.corner/speed;
-    const float thrust=k.thrust*wantT*wantT/top2,drag=k.thrust*speed*speed/top2+kInduced*g*g*slow*slow;
-    const float brake=speed>want+kAirbrakeOver ? k.brake*speed*speed/top2 : 0.0f;
-    j.speed=Clamp(speed+(thrust-drag-brake-kG*next[1])*kDt,kStallFloor,kBodyTop);
+    const float g=lift/kG;
+    j.load=g;
+    const bool airbrake=speed>want+kAirbrakeOver;
+    j.speed=Clamp(speed+aero::Along(a,speed,throttle,g,1.0f,gearDrag,airbrake,next[1])*kDt,kStallFloor,a.vne<kBodyTop ? a.vne : kBodyTop);
     std::memcpy(j.dir,next,12);
     for(int i=0;i<3;++i)j.pos[i]+=j.dir[i]*j.speed*kDt;
 }
@@ -135,7 +155,7 @@ Result Hail(const pjet::Perf& k,Jet j,const float* touch,float head,Law law,cons
                 const float wing=j.speed<k.corner ? (j.speed/k.corner)*(j.speed/k.corner) : 1.0f;
                 hail::FerryGoal(j.pos,track,entry,d,pattern.room,hail::TurnRadius(j.speed,hail::LevelTurnLateral(k.maxG*kG*wing)),inbound,goal);
             }
-            if(out<kFinalOn && Dot(track,d)>kFinalAlign && (law==Law::legacy || hail::FinalReady(j.pos,entry,d,kMissHigh,kMissLow,kMissSide)))final=true;   // the final's goal from the next frame, as Approach
+            if(out<kFinalOn && Dot(track,d)>kFinalAlign && (law==Law::legacy || hail::FinalReady(j.pos,entry,d,kGlide,kMissHigh,kMissLow,kMissSide)))final=true;   // the final's goal from the next frame, as Approach
         }
         float to[3]={goal[0]-j.pos[0],goal[1]-j.pos[1],goal[2]-j.pos[2]};
         if(law==Law::legacy){if(!final && clear<kCatchFloor && to[1]<0.0f)to[1]=0.0f;}
@@ -143,17 +163,18 @@ Result Hail(const pjet::Perf& k,Jet j,const float* touch,float head,Law law,cons
             const float vel[3]={j.dir[0]*j.speed,j.dir[1]*j.speed,j.dir[2]*j.speed};
             hail::LimitAim(to,vel,clear,true,final);
             const float wing=j.speed<k.corner ? (j.speed/k.corner)*(j.speed/k.corner) : 1.0f;
-            hail::LimitTurn(to,vel,hail::LevelTurnLateral(k.maxG*kG*wing),kSteer);
+            hail::LimitTurn(to,vel,hail::LevelTurnLateral(k.maxG*kG*wing),kSteer,k.corner);
         }
         if(Norm(to))std::memcpy(j.aim,to,12);
         if(trace && std::fmod(t,1.0f)<kDt)std::printf("  t=%5.1f pos=(%6.0f,%5.0f,%6.0f) v=%5.1f climb=%5.1f up.y=%5.2f %s goal=(%6.0f,%5.0f,%6.0f) aim.y=%5.2f\n",
             t,j.pos[0],j.pos[1],j.pos[2],j.speed,std::asin(Clamp(j.dir[1],-1,1))*57.3f,j.up[1],final ? "FINAL" : "ferry",goal[0],goal[1],goal[2],j.aim[1]);
-        Fly(j,k,j.aim,want);
+        Fly(j,k,j.aim,want,final);
         if(j.pos[1]-ground<=kTouch && j.dir[1]<0.0f) {
             const float sink=-j.dir[1]*j.speed;
             const bool level=j.up[1]>=kLandBank,nose=j.dir[1]>=kLandNose;
             r.sink=sink;r.speed=j.speed;r.seconds=t;r.phase=final ? 1 : 0;
             r.end=sink<=kLandSink && level && nose && j.speed<=k.landMax && final ? End::landed : End::crashed;
+            if(trace)std::printf("  touch: sink %.1f up.y %.2f dir.y %.2f speed %.1f final %d at (%.0f,%.0f,%.0f)\n",sink,j.up[1],j.dir[1],j.speed,(int)final,j.pos[0],j.pos[1],j.pos[2]);
             return r;
         }
     }
@@ -206,16 +227,35 @@ int Logged(){
     return fails+!control;
 }
 
+// Whether its own airframe takes it out of the hail state `s` (flat ground at 0) before the ground: the production
+// law's recovery (hail_glide.h LimitAim: its wings levelled along its track and kRecoverClimb asked, its lift all the
+// wing gives) flown from the first frame, until it climbs wings level. A hail state its airframe cannot pull out of is
+// no claim on the law: the B-52 (2 g) inverted in a 20 deg dive at 190 m/s needs ~3.7 km of radius to pull out,
+// ~220 m of height after rolling upright, from 250 m (2026-11-30: the real airframes; the fighter's 9 g an eighth of it).
+bool Recovers(const pjet::Perf& k,Jet j){
+    for(float t=0;t<kMostSeconds;t+=kDt) {
+        if(j.dir[1]>=0.0f && j.up[1]>=kLandBank)return true;
+        float track[3]={j.dir[0],0.0f,j.dir[2]};
+        if(!Norm(track)){track[0]=j.up[0];track[2]=j.up[2];if(!Norm(track)){track[0]=0;track[2]=1;}}
+        float to[3]={track[0],hail::kRecoverClimb,track[2]};Norm(to);
+        Fly(j,k,to,k.rotate+kApproachOver*4.0f,false);
+        if(j.pos[1]<=kTouch)return false;
+    }
+    return false;
+}
+
 // The sweep of one wing kind: hail states round a strip at the origin heading north. Never into the ground, and most
 // of them must actually land (a law that never descends would not crash either): 9 in 10 of this kind's (before the
-// split: of all the kinds' together; every kind lands all 1296).
+// split: of all the kinds' together; every kind lands all 1296). Only the states its airframe can pull out of
+// (Recovers): the others are counted and shown, never flown.
 int Sweep(const pjet::Perf& k){
     const float touch[3]={0,0,0};
-    int flown=0,landed=0,gaveUpShown=0,kindFails=0;
+    int flown=0,landed=0,gaveUpShown=0,kindFails=0,beyond=0;
     for(float y:{250.0f,500.0f,800.0f})for(float sp:{k.minAir+20.0f,0.5f*(k.minAir+k.top),k.top-10.0f})
     for(float climb:{-20.0f,0.0f,30.0f})for(float bank:{0.0f,90.0f,175.0f})for(int bearing=0;bearing<4;++bearing)for(int head=0;head<4;++head) {
         const float a=bearing*kPi/2.0f;
         const Jet s=Start(std::sin(a)*1500.0f,y,std::cos(a)*1500.0f,sp,climb,head*90.0f+20.0f,bank);
+        if(!Recovers(k,s)){++beyond;continue;}
         const Result r=Hail(k,s,touch,0.0f,Law::production);
         ++flown;
         if(r.end==End::landed)++landed;
@@ -228,7 +268,8 @@ int Sweep(const pjet::Perf& k){
         }
     }
     const bool lands=landed*10>=flown*9;
-    std::printf("%s %-12s sweep: %d crashes, %d of %d landed\n",kindFails || !lands ? "FAIL" : "ok  ",k.name,kindFails,landed,flown);
+    std::printf("%s %-12s sweep: %d crashes, %d of %d landed (%d more past its airframe's pull-out)\n",kindFails || !lands ? "FAIL" : "ok  ",
+                k.name,kindFails,landed,flown,beyond);
     return kindFails+!lands;
 }
 

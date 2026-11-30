@@ -540,8 +540,9 @@ void PlanStrip(PJet& j,unsigned char* v,ULONGLONG ms) noexcept {
 
 // A wing flown at `goal` at `want` m/s by the aim's law (Air on the autopilot: the catch's way), its descent within
 // the hail's envelope (hail_glide.h LimitAim: no steeper than a glide, a ground margin it keeps at its sink, wings
-// level and up first when that margin runs out); above `want` + kAirbrakeOver the airbrake.
-constexpr float kAirbrakeOver=15.0f,kSpeedGain=0.03f;
+// level and up first when that margin runs out); its lever the one that holds `want` at the g it pulls (aero.h
+// HoldLever: its airframe's thrust and drag, as Air flies them); above `want` + kAirbrakeOver the airbrake.
+constexpr float kAirbrakeOver=15.0f;
 // The sideways lift its wing holds a level turn with now (hail_glide.h LevelTurnLateral), m/s^2.
 float HailLateralAt(const PJet& j,float speed) noexcept {
     const Kind& k=*j.kind;
@@ -556,11 +557,11 @@ void SteerAt(PJet& j,unsigned char* v,const float* pos,const float* goal,float w
     float to[3]={goal[0]-pos[0],goal[1]-pos[1],goal[2]-pos[2]};
     hail::LimitAim(to,j.vel,clear,clear!=kNoGround,final);
     // ... and no tighter a turn than the wing holds level (a 2 g gunship banked past 80 deg for a goal behind it).
-    hail::LimitTurn(to,j.vel,HailLateral(j),kSteer*Cfg().playerJetAimGain);
+    hail::LimitTurn(to,j.vel,HailLateral(j),kSteer*Cfg().playerJetAimGain,k.corner);
     if(!Normalize(to))std::memcpy(to,j.aim,12);
     std::memcpy(j.aim,to,12);j.hasAim=true;
     const float speed=Len(j.vel);
-    j.throttle=Clamp((want-k.minAir)/(k.top-k.minAir)+(want-speed)*kSpeedGain,0.0f,1.0f);
+    j.throttle=aero::HoldLever(*k.air,want,speed,j.load,j.burden.mass,j.burden.drag+GearDragShare(v));   // Air's drag: its gear too
     Stick s{};
     s.keys=true;s.throttle=speed>want+kAirbrakeOver ? -1.0f : 0.0f;
     j.climb=j.vel[1];
@@ -598,7 +599,7 @@ void Approach(PJet& j,unsigned char* v,const float* pos,float clear,bool water,f
         if(inbound!=(h.phase==kHailInbound)){h.phase=inbound ? kHailInbound : kHailFerry;Log("PJET hail v=%p: %s",v,kHailNames[h.phase]);}
         SteerAt(j,v,pos,goal,k.rotate+kApproachOver*4.0f,false,clear,water,dt,ms);
         // Onto the final only on its slope and line too (hail_glide.h FinalReady): else it goes round.
-        if(out<kFinalOn && Dot(track,d)>kFinalAlign && hail::FinalReady(pos,entry,d,kMissHigh,kMissLow,kMissSide)) {
+        if(out<kFinalOn && Dot(track,d)>kFinalAlign && hail::FinalReady(pos,entry,d,kGlide,kMissHigh,kMissLow,kMissSide)) {
             h.phase=kHailFinal;h.at=ms;Log("PJET hail v=%p: on the final",v);
         }
         return;
