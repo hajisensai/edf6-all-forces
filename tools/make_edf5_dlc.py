@@ -20,8 +20,9 @@ ships differs, and these formats moved):
   weather  EDF6 keeps a map's weather (lights, fog, sky) in <map>_<weather>.MAE beside the weather .RAB; EDF5 has no .MAE.
          The donor's .MAE / .RAB pair, whole: the map EDF5 built this one from (its MAC carries the donor's .rmpa:
          ig_base502.rmpa, ig_edfroom02.rmpa), whose EDF6 copy is the developers' own conversion of that weather
-  .MAD   collision.hkt is Havok 2015 hkpPhysicsData (EDF6's: 2020 hknpPhysicsSceneData); the plugin migrates hkp
-         physics at load (src/legacymap.cpp). Kept, re-packed as edf41_maps does (not proven in game for 2015 files)
+  .MAD   collision.hkt is Havok 2015 hkpPhysicsData (EDF6's: 2020 hknpPhysicsSceneData). Stored as EDF5's bytes and
+         converted at install to EDF6's Havok 2020 file on the player's EDF6 NW_SUIDEN.MAD (kind 'havok',
+         pylib/hkp_legacy.py): the dig's tools (make_map_underlay, make_destruct_data) work on 2020 files only
   .FMB   version 0x110 in both games (the loader's check, EDF.dll 0x10E8B0): as it is
 The fortress SGOs are classic SGOs in both games (so is all of EDF6's MovingFortress family: no DSGO form needed). Each is
 EDF6's own counterpart (E510_FORTRESS*.SGO) with what the DLC changed against EDF5's counterpart (rebase): the fortress
@@ -52,6 +53,7 @@ import make_edf5_campaign  # noqa: E402
 import make_edf41_objects as m41  # noqa: E402
 import map_legacy  # noqa: E402
 import gamedir  # noqa: E402
+import hkp_legacy  # noqa: E402
 import mdb  # noqa: E402
 import rmpa_legacy  # noqa: E402
 import rootcpk  # noqa: E402
@@ -135,6 +137,13 @@ def convert_map(name: str, e5: Archives, e6: Archives) -> tuple[dict[str, bytes]
     for n in NAVMESH:
         whole[f'MAP/{name}.{n}'] = _edf6_entry(e6, f'MAP/{donor}.{n}')
     return made, whole, notes
+
+
+def convert_mads(made: dict[str, bytes], e6: Archives) -> dict[str, tuple[dict, bytes]]:
+    """{Mods path: (the donor's entry, the MAD as the install converts it)} of the legacy MADs in `made`."""
+    rel = f'MAP/{hkp_legacy.DONOR_MAD}'
+    return {m: (_edf6_entry(e6, rel), hkp_legacy.convert_mad(d, e6.read(rel)))
+            for m, d in made.items() if m.endswith('.MAD') and hkp_legacy.is_legacy(d)}
 
 
 def _edf6_entry(e6: Archives, rel: str) -> dict:
@@ -333,6 +342,7 @@ def generate(edf5: str, edf6: str, out: str = OUT) -> dict:
     groups: dict[str, dict] = {}
     files: dict[str, dict] = {}
     made: dict[str, bytes] = {}
+    havok: dict[str, tuple[dict, bytes]] = {}
     notes: list[str] = []
     for name in DONORS:
         print(f'converting {name} ...', flush=True)
@@ -340,6 +350,7 @@ def generate(edf5: str, edf6: str, out: str = OUT) -> dict:
         notes += n + [donor_evidence(name, e5)]
         made.update(mine)
         files.update(whole)
+        havok.update(convert_mads(mine, e6))
         groups[name] = {'kind': 'map', 'missions': [], 'files': sorted([*mine, *whole]), 'needs': []}
     fort, needs, n = fortress(e5, e6, edf6)
     notes += n
@@ -360,7 +371,7 @@ def generate(edf5: str, edf6: str, out: str = OUT) -> dict:
     print('looking for the members in EDF6 ...', flush=True)
     found = edf6_members(e6, want)
     sources = pick_sources([sha256(f.stored) for r in rabs.values() for f in r.files], found)
-    stored, stats = edf5_dlc.pack(groups, made, files, sources, notes)
+    stored, stats = edf5_dlc.pack(groups, made, files, sources, notes, havok)
     reg = json.loads(stored[edf5_dlc.REGISTRY].decode('utf-8'))
     if os.path.isdir(out):
         shutil.rmtree(out)
@@ -397,6 +408,7 @@ def verify(edf5: str, edf6: str) -> int:
     for name in DONORS:
         mine, whole, _ = convert_map(name, e5, e6)
         expect.update({rel: sha256(d) for rel, d in mine.items()})
+        expect.update({rel: sha256(d) for rel, (_, d) in convert_mads(mine, e6).items()})
         expect.update({rel: w['sha'] for rel, w in whole.items()})
     fort, _, _ = fortress(e5, e6, edf6)
     expect.update({rel: sha256(d) for rel, d in fort.items()})
@@ -407,6 +419,8 @@ def verify(edf5: str, edf6: str) -> int:
         same = sha256(data) == expect.get(rel)
         if entry['kind'] == 'edf6':
             what = f"EDF6 donor {entry['path']}"
+        elif entry['kind'] == 'havok':
+            what = f"EDF5's converted on EDF6 {entry['donor']['path']}"
         elif rel.upper() in e5.at:
             what = 'EDF5 bytes as they are' if data == e5.read(rel) else 'converted from EDF5'
         else:

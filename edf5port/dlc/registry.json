@@ -91,9 +91,15 @@
    "size": 345848
   },
   "MAP/IG_DESERT508.MAD": {
-   "kind": "blob",
-   "sha": "22fba012b81ffa47ed5eff671d1401be9f244bf08c0ca0bbfae6fec23cec12bb",
-   "size": 38953096
+   "kind": "havok",
+   "source": "22fba012b81ffa47ed5eff671d1401be9f244bf08c0ca0bbfae6fec23cec12bb",
+   "donor": {
+    "archive": "Chunk02.cpk",
+    "path": "MAP/NW_SUIDEN.MAD",
+    "sha": "f4fb0cf4e4d1713ae74188baf6c3112a6f300f33637fc0f8ace2241492f01522"
+   },
+   "sha": "d415de76b3a1f0283c4fa64d1fc9cc2ba203a778dcaafda4a03817af38cfa77a",
+   "size": 92815736
   },
   "MAP/IG_DESERT508.NAVMESH.HKT": {
    "kind": "edf6",
@@ -159,9 +165,15 @@
    "size": 224680
   },
   "MAP/NG_DLC_EDFROOM03.MAD": {
-   "kind": "blob",
-   "sha": "9fa9709affb1a63b251cb36a39a90a7a21faa8a17c53fb8d323f911e3013fa7e",
-   "size": 10959608
+   "kind": "havok",
+   "source": "9fa9709affb1a63b251cb36a39a90a7a21faa8a17c53fb8d323f911e3013fa7e",
+   "donor": {
+    "archive": "Chunk02.cpk",
+    "path": "MAP/NW_SUIDEN.MAD",
+    "sha": "f4fb0cf4e4d1713ae74188baf6c3112a6f300f33637fc0f8ace2241492f01522"
+   },
+   "sha": "5e7b7907181e77bf9ee42da37d9793c457c31d7c4e19f301e2a6ad142e5c6954",
+   "size": 14109432
   },
   "MAP/NG_DLC_EDFROOM03.NAVMESH.HKT": {
    "kind": "edf6",
