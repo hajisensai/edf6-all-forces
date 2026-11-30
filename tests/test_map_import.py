@@ -194,6 +194,73 @@ class SceneCase(unittest.TestCase):
         cls.tmp.cleanup()
 
 
+def make_city(path: str) -> None:
+    """Four copies of one tower (turned 0 / 90 / 200 degrees and one moved, with a COL_ child each) and one different."""
+    gl = Glb()
+    grass = gl.material('MAT_grass', (0.2, 0.6, 0.2, 1.0))
+    concrete = gl.material('MAT_concrete', (0.5, 0.5, 0.5, 1.0))
+    gp, gn, guv, gt = ground_grid()
+    gl.node('GROUND_terrain', gl.mesh(gp, gn, gt, grass, guv))
+    p, n, t = box((-5, 0, -3), (5, 12, 3))
+    mesh = gl.mesh(p, n, t, concrete)
+    cp, cn, ct = box((-5.5, 0, -3.5), (5.5, 12, 3.5))
+    col = gl.mesh(cp, cn, ct, concrete)
+    for k, (x, deg) in enumerate(((-30.0, 0.0), (30.0, 90.0), (0.0, 200.0), (0.0, 0.0))):
+        z = 25.0 if k == 3 else -25.0
+        b = gl.node(f'Tower.{k:03d}', mesh, translation=[x, 0.0, z], rotation=yaw(deg))
+        gl.node('COL_tower', col, parent=b)
+    q, qn, qt = box((-2, 0, -2), (2, 5, 2))
+    gl.node('Shed', gl.mesh(q, qn, qt, concrete), translation=[0.0, 0.0, 0.0])
+    gl.node('SPAWN_player', translation=[0.0, 1.0, 10.0])
+    gl.write(path)
+
+
+class Instancing(unittest.TestCase):
+    def test_copies_share_a_model(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            glb = os.path.join(tmp, 'city.glb')
+            make_city(glb)
+            sc = map_import.scene_of(glb, map_import.parse_spec({**SPEC, 'name': 'MI_CITY'}), quiet)
+        self.assertEqual(len(sc.placements), 5)
+        self.assertEqual(len(sc.models), 2)                      # the tower once, the shed once
+        self.assertEqual([p.model for p in sc.placements], ['mi_city_m0000'] * 4 + ['mi_city_m0001'])
+        self.assertEqual([round((p.yaw + 180) % 360 - 180) for p in sc.placements[:4]], [0, 90, -160, 0])
+        tower = sc.models['mi_city_m0000']
+        self.assertFalse(tower.from_render)                      # the COL_ child's box
+        self.assertEqual(len(tower.collision), 12)
+        # the turned copy stands where the node put it: model space turned by its yaw and moved to its position
+        for pl, (x, deg) in zip(sc.placements[:3], ((-30.0, 0.0), (30.0, 90.0), (0.0, 200.0))):
+            w = np.concatenate([p.pos for p in tower.parts]) @ map_import.yaw_matrix(pl.yaw).T + np.asarray(pl.pos)
+            c = math.cos(math.radians(deg))
+            s = math.sin(math.radians(deg))
+            ex = np.array([[c * a + s * b_, 0, -s * a + c * b_] for a, b_ in
+                           ((-5, -3), (5, -3), (5, 3), (-5, 3))])
+            self.assertAlmostEqual(float(w[:, 0].min()), float((ex[:, 0] + x).min()), places=4)
+            self.assertAlmostEqual(float(w[:, 2].max()), float(ex[:, 2].max() - 25.0), places=4)
+        lo, hi = sc.bounds
+        self.assertLessEqual(lo[0], -35.0)
+        mb = bigmap.MapB(map_import.mapb(sc, TEMPLATE_SGO))
+        mo = bigmap.MapO(map_import.mapo(sc))
+        self.assertEqual((mb.def_n, mb.rec_n, mo.ent_n, mo.obj_n), (3, 6, 6, 6))
+        self.assertEqual([mb.def_index(i) for i in range(mb.rec_n)], [0, 1, 1, 1, 1, 2])
+        rots = [struct.unpack_from('<3f', mb.raw, mb.rec_off + i * bigmap.REC + 0x10) for i in range(mb.rec_n)]
+        self.assertAlmostEqual(rots[2][1], 90.0, places=3)
+        self.assertEqual(len({mb.guid(i) for i in range(mb.rec_n)}), mb.rec_n)
+        d = json.loads(map_import.mapinfo(sc))
+        self.assertEqual(d['models']['mi_city_m0000']['instances'], 4)
+
+    def test_size_does_not_grow_with_instances(self) -> None:
+        """The mapb / mapo grow by a record per copy, the models (the RAB's bulk) not at all."""
+        with tempfile.TemporaryDirectory() as tmp:
+            glb = os.path.join(tmp, 'city.glb')
+            make_city(glb)
+            sc = map_import.scene_of(glb, map_import.parse_spec({**SPEC, 'name': 'MI_CITY'}), quiet)
+        one = map_import.Scene(sc.spec, dict(sc.models), sc.placements[:1], sc.textures, sc.ground)
+        many = len(map_import.mapb(sc, TEMPLATE_SGO)) + len(map_import.mapo(sc))
+        few = len(map_import.mapb(one, TEMPLATE_SGO)) + len(map_import.mapo(one))
+        self.assertLess(many - few, 1000)
+
+
 class Spec(unittest.TestCase):
     def test_refuses_bad_fields(self) -> None:
         for bad in ({**SPEC, 'name': 'lower'}, {**SPEC, 'weathers': []}, {**SPEC, 'extra': 1},
@@ -245,7 +312,7 @@ class Objects(SceneCase):
         ms = list(self.sc.models.values())
         self.assertEqual([m.node for m in ms], ['BuildingA', 'BuildingB.001', 'NOCOL_lamp'])
         a, b, lamp = ms
-        self.assertEqual(a.origin, (20.0, 1.0, 20.0))
+        self.assertEqual(self.sc.placements[0].pos, (20.0, 1.0, 20.0))
         self.assertTrue(a.from_render)
         self.assertEqual(len(a.collision), 12)
         np.testing.assert_allclose(np.concatenate([p.pos for p in a.parts]).min(0), [-5, 0, -5], atol=1e-6)
@@ -324,7 +391,7 @@ class Layout(SceneCase):
     def test_mapinfo(self) -> None:
         d = json.loads(map_import.mapinfo(self.sc))
         self.assertEqual(d['layers'], [{'slice': 0, 'material': 'MAT_grass', 'hardness': 0}])
-        self.assertEqual(d['models']['mi_testfield_m0002'], {'node': 'NOCOL_lamp', 'hardness': 1})
+        self.assertEqual(d['models']['mi_testfield_m0002'], {'node': 'NOCOL_lamp', 'hardness': 1, 'instances': 1})
 
 
 class Refusals(unittest.TestCase):
