@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -130,6 +131,27 @@ inline const char* PieceName(const Destruct& d,const Piece& c) noexcept {
     if(c.nameOff>=d.strings.size())return "";
     for(std::size_t i=c.nameOff;i<d.strings.size();++i)if(d.strings[i]==0)return d.strings.data()+c.nameOff;
     return "";
+}
+
+// The model a resource holder's name names, as a piece names it: lower case (ASCII), without its last dot and what
+// follows ("Fld_A_edf6dig2.mdb" -> "fld_a_edf6dig2"). A block placed several times is one model per placement
+// (pylib/map_clone.py), so the name is what tells the copies of one block's meshes apart.
+inline std::string ModelName(const std::wstring& holder) {
+    std::string out;
+    out.reserve(holder.size());
+    for(const wchar_t ch:holder)out.push_back(static_cast<char>(ch>=L'A' && ch<=L'Z' ? ch-L'A'+L'a' : ch));
+    const std::size_t dot=out.rfind('.');
+    if(dot!=std::string::npos)out.resize(dot);
+    return out;
+}
+
+// A copied mesh of a model block (its model's name, vertex / index count, stride and positions' box) is the piece's
+// mesh leaf `ml`: the model is the piece's, the counts and the stride are the leaf's, the box is the leaf's within 1 cm.
+inline bool BlockMeshMatches(const char* piece,const std::string& model,std::uint32_t verts,std::size_t indices,
+                             std::uint32_t stride,const float lo[3],const float hi[3],const MeshLeaf& ml) noexcept {
+    if(model!=piece || verts!=ml.verts || indices!=ml.indices || stride!=ml.stride)return false;
+    for(int a=0;a<3;++a)if(!(std::fabs(ml.lo[a]-lo[a])<=1e-2f && std::fabs(ml.hi[a]-hi[a])<=1e-2f))return false;
+    return true;
 }
 
 inline bool InBox(const Box& b,float x,float z) noexcept {

@@ -360,6 +360,34 @@ static void TestBlockPiece() {
     {std::vector<unsigned char> g=f;const std::uint32_t low=0x40;std::memcpy(&g[0x64],&low,4);Rehash(g);CHECK(Parse(g.data(),g.size(),d)==Load::range);}
 }
 
+// A block placed several times is one model per placement (pylib/map_clone.py): a copied mesh is a piece's only when
+// its holder names the piece's model, the clone's own name and not its block's, nor another clone's.
+static void TestBlockNames() {
+    CHECK(ModelName(L"Fld_NW_Unit50_2000CV_edf6dig2.mdb")=="fld_nw_unit50_2000cv_edf6dig2");
+    CHECK(ModelName(L"fld_a.mdb")=="fld_a");
+    CHECK(ModelName(L"a.b.MDB")=="a.b");   // only the last dot
+    CHECK(ModelName(L"noext")=="noext");
+    CHECK(ModelName(L"")=="");
+    MeshLeaf ml{};ml.verts=4;ml.indices=6;ml.stride=32;
+    for(int a=0;a<3;++a){ml.lo[a]=-1.0f;ml.hi[a]=1.0f;}
+    const float lo[3]={-1.0f,-1.0f,-1.005f},hi[3]={1.0f,1.008f,1.0f};
+    CHECK(BlockMeshMatches("fld_a",ModelName(L"Fld_A.mdb"),4,6,32,lo,hi,ml));
+    CHECK(BlockMeshMatches("fld_a_edf6dig1",ModelName(L"fld_a_edf6dig1.mdb"),4,6,32,lo,hi,ml));
+    // the same mesh under another model: the block's own copy is not its clone's, nor one clone another's
+    CHECK(!BlockMeshMatches("fld_a_edf6dig1",ModelName(L"fld_a.mdb"),4,6,32,lo,hi,ml));
+    CHECK(!BlockMeshMatches("fld_a",ModelName(L"fld_a_edf6dig1.mdb"),4,6,32,lo,hi,ml));
+    CHECK(!BlockMeshMatches("fld_a_edf6dig1",ModelName(L"fld_a_edf6dig2.mdb"),4,6,32,lo,hi,ml));
+    CHECK(!BlockMeshMatches("",ModelName(L"fld_a.mdb"),4,6,32,lo,hi,ml));   // a piece name off the strings
+    // the same model, another mesh of it: counts, stride, box (1 cm)
+    CHECK(!BlockMeshMatches("fld_a","fld_a",5,6,32,lo,hi,ml));
+    CHECK(!BlockMeshMatches("fld_a","fld_a",4,9,32,lo,hi,ml));
+    CHECK(!BlockMeshMatches("fld_a","fld_a",4,6,28,lo,hi,ml));
+    const float off_lo[3]={-1.0f,-1.02f,-1.0f};
+    CHECK(!BlockMeshMatches("fld_a","fld_a",4,6,32,off_lo,hi,ml));
+    const float nan_hi[3]={1.0f,NAN,1.0f};
+    CHECK(!BlockMeshMatches("fld_a","fld_a",4,6,32,lo,nan_hi,ml));
+}
+
 // half <-> float: every finite half survives the round trip; rounding to nearest, ties to even; overflow to infinity.
 static void TestHalf() {
     int bad=0;
@@ -452,6 +480,7 @@ int main() {
     TestRebuild();
     TestShapeTree();
     TestBlockPiece();
+    TestBlockNames();
     TestHalf();
     TestRebuildMdb();
     if(g_fail){std::printf("%d failed\n",g_fail);return 1;}

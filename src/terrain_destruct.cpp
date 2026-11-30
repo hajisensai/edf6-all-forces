@@ -487,10 +487,9 @@ void* __fastcall HolderHook(void* holder,void* archive,unsigned char* res,const 
                                                          [&](const auto& e){ return e.second->res==res; });
     ReleaseSRWLockShared(&dataLock);
     if(!ours)return r;
-    std::string model;
-    for(int i=0;i<256 && Readable(name+i,2) && name[i];++i)model.push_back(static_cast<char>(std::towlower(name[i])));
-    const std::size_t dot=model.rfind('.');
-    if(dot!=std::string::npos)model.resize(dot);
+    std::wstring held;
+    for(int i=0;i<256 && Readable(name+i,2) && name[i];++i)held.push_back(name[i]);
+    std::string model=terraindig::ModelName(held);
     AcquireSRWLockExclusive(&dataLock);
     resNames[res]=std::move(model);
     ReleaseSRWLockExclusive(&dataLock);
@@ -765,11 +764,8 @@ bool ResolveBlockMeshes(Placed& p) noexcept {
         for(const auto& e:blockCopies) {
             const BlockCopy& b=*e.second;
             const auto named=resNames.find(b.res);
-            if(named==resNames.end() || named->second!=terraindig::PieceName(*p.d,c))continue;
-            if(b.mesh.Verts()!=ml.verts || b.mesh.tris.size()!=ml.indices || b.mesh.stride!=ml.stride)continue;
-            bool same=true;
-            for(int a=0;a<3;++a)same=same && std::fabs(ml.lo[a]-b.lo[a])<=1e-2f && std::fabs(ml.hi[a]-b.hi[a])<=1e-2f;
-            if(same){found=e.second;++n;}
+            if(named!=resNames.end() && terraindig::BlockMeshMatches(terraindig::PieceName(*p.d,c),named->second,b.mesh.Verts(),
+                                                                       b.mesh.tris.size(),b.mesh.stride,b.lo,b.hi,ml)){found=e.second;++n;}
         }
         if(n!=1 || !Readable(found->rec,kRecSize,true) || At<unsigned char*>(found->rec,kRecGeom)!=found->geom ||
            !Readable(found->geom,kGeomSize)){++(n>1 ? twice : missing);continue;}
