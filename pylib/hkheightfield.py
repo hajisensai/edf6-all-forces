@@ -300,11 +300,24 @@ def quantise(f: Field) -> tuple[np.ndarray, float, float]:
     return s.astype(np.uint16).T.reshape(-1), scale, offset
 
 
+def heights(storage: np.ndarray, res_x: int, res_z: int, scale: float, offset: float) -> np.ndarray:
+    """The heights (resX, resZ) in metres of u16 `storage` [z * resX + x]: float32 as the game reads them."""
+    return (storage.reshape(res_z, res_x).T.astype(np.float32) * np.float32(scale) + np.float32(offset)).astype(
+        np.float64)
+
+
+def stored(f: Field) -> np.ndarray:
+    """The heights `write` stores for `f`, as `read` gives them back (each at most what `f` asks)."""
+    storage, scale, offset = quantise(f)
+    return heights(storage, *f.h.shape, scale, offset)
+
+
 def write(tf: hkfile.Tagfile, f: Field) -> hkfile.Block:
     """A new hknpHeightFieldShape block (with its geometry and bounding volume) of the field."""
     add_types(tf)
     res_x, res_z = f.h.shape
     storage, scale, offset = quantise(f)
+    stored = heights(storage, res_x, res_z, scale, offset)
     geom = tf.new(GEOMETRY)
     gv = geom.value
     arr = tf.new('hkUint16', len(storage), storage.astype('<u2').tobytes())
@@ -314,8 +327,6 @@ def write(tf: hkfile.Tagfile, f: Field) -> hkfile.Block:
     gv['resZ'].set_int(res_z)
     gv['heightScale'].set_f32(scale)
     gv['heightOffset'].set_f32(offset)
-    stored = (storage.reshape(res_z, res_x).T.astype(np.float32) * np.float32(scale) + np.float32(offset)).astype(
-        np.float64)
     top = float(stored.max())
     tree = build_tree(stored, offset, max(offset + Q * scale, top))
     vol = tf.new(VOLUME)

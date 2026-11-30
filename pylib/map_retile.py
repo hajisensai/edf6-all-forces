@@ -154,19 +154,27 @@ def ground_compound(b: hkcms_build.Builder, tri: np.ndarray, val: np.ndarray, te
     (a cell over one section's limit: several meshes), cells, meshes, triangles after the cut). Always a compound, even
     of one mesh: the run time closes its instances."""
     cut_t, cut_v = cut_cells(tri, val, size)
-    so = b.string_object(text)
     meshes, cells = [], 0
     for _cell, t, v in cells_of(cut_t, cut_v, size):
         cells += 1
-        for verts, prims, vals in hkcms_build.soup_tiles(t, v, quads=True):
-            meshes.append(hkcms_build.make_mesh(verts, prims, vals))
+        meshes += _meshes(t, v)
+    return _compound(b, meshes, text), cells, len(meshes), len(cut_t)
+
+
+def _meshes(tri: np.ndarray, val: np.ndarray) -> list[hkcms_build.Mesh]:
+    """The compressed meshes of a triangle soup (several when it is over one section's limit)."""
+    return [hkcms_build.make_mesh(verts, prims, vals) for verts, prims, vals in hkcms_build.soup_tiles(tri, val, quads=True)]
+
+
+def _compound(b: hkcms_build.Builder, meshes: list[hkcms_build.Mesh], text: str) -> hkfile.Block:
+    """An hknpCompoundShape of one instance per mesh, in order."""
     if not meshes:
         raise ValueError('no triangles')
     if len(meshes) >= MAX_INSTANCES:
         raise ValueError(f'{len(meshes)} meshes in one compound')
+    so = b.string_object(text)
     shapes = [b.mesh(m, so) for m in meshes]
-    comp = b.compound(shapes, [m.domain for m in meshes], [(m.max_key + 1).bit_length() for m in meshes], so)
-    return comp, cells, len(meshes), len(cut_t)
+    return b.compound(shapes, [m.domain for m in meshes], [(m.max_key + 1).bit_length() for m in meshes], so)
 
 
 # ------------------------------------------------------------------------------------------------ read back
@@ -358,6 +366,54 @@ def retile(hkt: bytes, models: set[str], size: float = TILE_CITY) -> tuple[hkfil
         comp, cells, n, after = ground_compound(b, tri, val, _text_of(body, name, k), size)
         body.set_shape(comp)
         done.append(Retiled(name, len(tri), after, cells, n))
+    return tf, done
+
+
+@dataclass
+class Split:
+    name: str
+    instances_before: int
+    instances_after: int
+    split: int                   # instances cut in two (on the field / off it)
+
+
+def split(hkt: bytes, on: dict[str, list[np.ndarray | None]]) -> tuple[hkfile.Tagfile, list[Split]]:
+    """(the file's tagfile with the compound of cells of every body of `on` rebuilt: an instance whose entry is a bool
+    per triangle (hkcms.Compound's instances, Cms.triangles' order) becomes two meshes, the triangles marked first, then the rest; one whose
+    entry is None stays one mesh. Same name, cinfo, material values; every instance still inside its cell. What was
+    done.) The run time closes a compound's instances one at a time: a cell holding ground lying on the underlay field
+    and ground standing off it (a kerb, the roof of a basement) is cut so the part on the field can be closed."""
+    tag = hktag.Tag(hkt)
+    buf = bytearray(hkt)
+    items = hkcms.bodies(tag)
+    tf = hkfile.read(hkt)
+    b = hkcms_build.Builder(tf)
+    done: list[Split] = []
+    for k, body in enumerate(hkfile.Physics(tf).bodies()):
+        name = body.name
+        if name not in on:
+            continue
+        comp = hkcms.Compound(tag, buf, items[name])
+        marks = on[name]
+        if len(marks) != len(comp.instances):
+            raise ValueError(f'{name}: {len(marks)} instance marks for {len(comp.instances)} instances')
+        meshes: list[hkcms_build.Mesh] = []
+        cut = 0
+        for c, mark in zip(comp.instances, marks):
+            tri, val = c.triangles(), c.triangle_values()
+            if not len(tri):
+                continue
+            if mark is None:
+                meshes += _meshes(tri, val)
+                continue
+            if len(mark) != len(tri):
+                raise ValueError(f'{name}: {len(mark)} triangle marks for {len(tri)} triangles')
+            if not mark.any() or mark.all():
+                raise ValueError(f'{name}: an instance to cut is all on one side')
+            cut += 1
+            meshes += _meshes(tri[mark], val[mark]) + _meshes(tri[~mark], val[~mark])
+        body.set_shape(_compound(b, meshes, _text_of(body, name, k)))
+        done.append(Split(name, len(comp.instances), len(meshes), cut))
     return tf, done
 
 

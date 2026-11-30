@@ -2,9 +2,10 @@
 the ground's thickness-less triangles lands on a second surface CLEAR under it (the field's quads; dispatch COMPOSITE,
 docs/map-redesign-re-underlay-crash.md), instead of falling out of the world.
 
-Every map the game loads with Havok 2020 collision (TAG0 collision.hkt): the stock maps of Chunk02.cpk and the maps the
+Every map the game loads with Havok 2020 collision (TAG0 collision.hkt): the stock maps of ARCHIVES (most are in
+Chunk02.cpk; NW_HAIKYO601 and the EDF base's rooms are in Root.cpk, EDFROOM601 in Chunk01.cpk) and the maps the
 other installer steps put into Mods/MAP (the big map, X-Morph's, EDF4.1's SK maps rebuilt in EDF6's format). Each
-map's MAD is read where the game reads it (Mods/MAP first, else Chunk02.cpk), and so are its MAC (the placements) and
+map's MAD is read where the game reads it (Mods/MAP first, else its archive), and so are its MAC (the placements) and
 The step runs after every other writer of Mods/MAP, so it sees their files as installed. The maps are built side by
 side in WORKERS processes at most (each holds one map: MAP_MEMORY), the files written here as they come.
 
@@ -50,28 +51,37 @@ import map_underlay  # noqa: E402
 import model_workers  # noqa: E402
 
 OWNER = 'mapunderlay'   # pylib/ledger.py OWNERS
-ARCHIVE = 'Chunk02.cpk'
+ARCHIVES = ('Root.cpk', 'Chunk01.cpk', 'Chunk02.cpk')   # the archives with a MAP folder (no file is in two of them)
 INI_KEY = 'MapUnderlay'
 WORKERS = 8                  # processes at most
 MAP_MEMORY = 1536 * 1024**2  # bytes one map's build takes at the peak (IG_BASE502, 79 MB of collision: 1.3 GB)
 
 
 class Maps:
-    """The map folder as the game sees it: Mods/MAP over Chunk02.cpk's MAP (the archive's table read once)."""
+    """The map folder as the game sees it: Mods/MAP over the MAP folders of ARCHIVES (their tables read once)."""
 
     def __init__(self, root: str) -> None:
         self.root = root
         self.mods = os.path.join(root, 'Mods', 'MAP')
-        self.cpk = cpk.Cpk(os.path.join(root, ARCHIVE))
-        self.stock = {name.upper(): name for d, name in self.cpk.names('MAP')}
+        self.stock: dict[str, tuple[cpk.Cpk, str]] = {}      # upper-case name -> (its archive, its name there)
+        for archive in ARCHIVES:
+            c = cpk.Cpk(os.path.join(root, archive))
+            for _d, name in c.names('MAP'):
+                if name.upper() in self.stock:
+                    raise ValueError(f'MAP/{name} is in {archive} and in {self.stock[name.upper()][0].path}')
+                self.stock[name.upper()] = (c, name)
+
+    def _entry(self, name: str) -> tuple[cpk.Cpk, dict] | None:
+        got = self.stock.get(name.upper())
+        return None if got is None else (got[0], got[0].index[('MAP', got[1])])
 
     def read_stock(self, name: str) -> bytes | None:
-        real = self.stock.get(name.upper())
-        if real is None:
+        got = self._entry(name)
+        if got is None:
             return None
-        e = self.cpk.index[('MAP', real)]
-        with open(self.cpk.path, 'rb') as h:
-            h.seek(self.cpk.base + int(e['FileOffset']))
+        c, e = got
+        with open(c.path, 'rb') as h:
+            h.seek(c.base + int(e['FileOffset']))
             data = h.read(int(e['FileSize']))
         return crilayla.decompress(data) if int(e['ExtractSize']) != int(e['FileSize']) else data
 
@@ -87,8 +97,8 @@ class Maps:
         path = os.path.join(self.mods, f'{name}.MAD')
         if os.path.isfile(path):
             return os.path.getsize(path)
-        real = self.stock.get(f'{name}.MAD'.upper())
-        return int(self.cpk.index[('MAP', real)]['ExtractSize']) if real else 0
+        got = self._entry(f'{name}.MAD')
+        return int(got[1]['ExtractSize']) if got else 0
 
     def names(self) -> list[str]:
         """Every map with a MAD (upper-case stems), stock and Mods."""
@@ -205,7 +215,8 @@ def _mapo_models(mo, i: int) -> list[str]:  # noqa: ANN001
 
 def basements(maps: Maps, name: str, mac: bytes, lookup: map_underlay.MapLookup) -> None:
     """Fills `lookup.basements` / `notes`: the world XZ footprints of the buildings with a basement, i.e. the mapb
-    records that are not terrain (type 3) and not far-only whose model's AABB (the mapo's part models, else the def's own
+    records that are not terrain (type 3), not a destructible prop (map_underlay.PROP_TYPES: a tree group's trunks reach
+    under its origin, its box is no basement) and not far-only whose model's AABB (the mapo's part models, else the def's own
     mdb, from the map's RAB) reaches more than map_underlay.BASEMENT_DEPTH under the placement's origin. Their quads keep
     CITY_CLEAR under the ground (the MAD's bodies do not show what is under a building). A model missing from the RAB is a
     broken install: one note line each, and that building is not counted."""
@@ -235,7 +246,7 @@ def basements(maps: Maps, name: str, mac: bytes, lookup: map_underlay.MapLookup)
             continue
         k = mb.def_index(i)
         stem, _, ext = mb.def_name(k).lower().rpartition('.')
-        if mb.def_type(k) == 3 or ext == 'efs':
+        if mb.def_type(k) == 3 or mb.def_type(k) in map_underlay.PROP_TYPES or ext == 'efs':
             continue
         models = _mapo_models(mo, i) or [stem + '.mdb']
         got = [b for b in (aabb_of(m) for m in models) if b is not None]

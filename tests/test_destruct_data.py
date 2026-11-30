@@ -237,17 +237,20 @@ class DestructData(unittest.TestCase):
 
     def test_instance_gap(self) -> None:
         import numpy as np
+        import map_underlay
+        self.assertEqual(dd.GAP_MOST, map_underlay.GAP_MOST)      # one limit: the runtime's kGapMost
+        self.assertEqual(dd.PROPS, map_underlay.PROP_TYPES)
         h = np.zeros((5, 5))          # field at 0 over x, z in [0, 4] (spacing 1, origin 0)
         h[2, 2] = -0.5                # one low sample: the quads around it dip to it (the lower fold)
         on = np.array([[[0.5, 0.05, 0.5], [1.5, 0.05, 0.5], [0.5, 0.05, 1.5]]])
-        self.assertAlmostEqual(dd.instance_gap(on, 0.0, 0.0, 1.0, 1.0, h), 0.05)
+        self.assertAlmostEqual(map_underlay.instance_gap(on, 0.0, 0.0, 1.0, 1.0, h), 0.05)
         near_low = np.array([[[1.5, 0.05, 1.5], [1.8, 0.05, 1.5], [1.5, 0.05, 1.8]]])
-        self.assertAlmostEqual(dd.instance_gap(near_low, 0.0, 0.0, 1.0, 1.0, h), 0.35)   # the centre (1.6, 1.6), lower fold
+        self.assertAlmostEqual(map_underlay.instance_gap(near_low, 0.0, 0.0, 1.0, 1.0, h), 0.35)   # the centre (1.6, 1.6), lower fold
         bridge = on + np.array([0.0, 6.0, 0.0])
-        self.assertGreater(dd.instance_gap(bridge, 0.0, 0.0, 1.0, 1.0, h), dd.GAP_MOST)
+        self.assertGreater(map_underlay.instance_gap(bridge, 0.0, 0.0, 1.0, 1.0, h), dd.GAP_MOST)
         off = on + np.array([10.0, 0.0, 0.0])
-        self.assertTrue(math.isinf(dd.instance_gap(off, 0.0, 0.0, 1.0, 1.0, h)))
-        self.assertEqual(dd.instance_gap(np.zeros((0, 3, 3)), 0.0, 0.0, 1.0, 1.0, h), 0.0)
+        self.assertTrue(math.isinf(map_underlay.instance_gap(off, 0.0, 0.0, 1.0, 1.0, h)))
+        self.assertEqual(map_underlay.instance_gap(np.zeros((0, 3, 3)), 0.0, 0.0, 1.0, 1.0, h), 0.0)
 
     def test_hash_and_determinism(self) -> None:
         with mock.patch.object(dd, 'mdb_aabb', fake_aabb):

@@ -69,7 +69,7 @@ LEAF = struct.Struct('<2I6f')                    # 0x20
 BOX = struct.Struct('<6fIHH')                    # 0x20
 HARD = struct.Struct('<HBB')                     # 4
 NO_GAPS = 0xFFFFFFFF                             # Piece +0x14: no ground gap list
-GAP_MOST = 0.15                                  # m: the runtime's limit (src/terrain_destruct.cpp kGapMost)
+GAP_MOST = 0.15                                  # m: the runtime's limit (src/terrain_destruct.cpp kGapMost, map_underlay.GAP_MOST)
 SRC_AUTO, SRC_OVERRIDE, SRC_MAPINFO, SRC_MODEL = 0, 1, 2, 3   # SRC_MODEL: a model block's one default record
 PIECE_FMB, PIECE_MDX = 0, 1                      # Piece kind: an FMB ground tile, an mdx model block
 MDX_HARDNESS = 2                                 # a model block has no colour layers: one default hardness
@@ -79,7 +79,7 @@ POS_FORMATS = {4: ('<f4', 3), 7: ('<f2', 4)}     # position element formats a du
 BOX_YAW, BOX_TILTED = 0, 1
 PIECE_FLAG_TILTED = 1
 
-PROPS = frozenset({2, 4, 5, 6, 8})   # mapb def categories that are destructible props: never a hard footprint
+PROPS = frozenset({2, 4, 5, 6, 8})   # mapb def categories that are destructible props: never a hard footprint (pylib/map_underlay.PROP_TYPES)
 RING = 10.0
 GROW = 1.0
 MIN_HEIGHT = 1.0
@@ -746,38 +746,6 @@ def hard_footprint(d: dict, x: float, z: float) -> bool:
 
 # ------------------------------------------------------------------------------------------------ ground gaps
 
-def field_under(xz, x0: float, z0: float, sx: float, sz: float, h):  # noqa: ANN001, ANN201
-    """The underlay field under model-space points (n, 2): the lower of the quad's two folds (the run time cuts a quad
-    along either diagonal: the field there is no lower than this); -inf off the field."""
-    import numpy as np
-    rx, rz = h.shape
-    u = (xz[:, 0] - x0) / sx
-    v = (xz[:, 1] - z0) / sz
-    off = ~np.isfinite(u + v) | (u < -1e-6) | (v < -1e-6) | (u > rx - 1 + 1e-6) | (v > rz - 1 + 1e-6)
-    i = np.clip(np.floor(np.nan_to_num(u)), 0, max(rx - 2, 0)).astype(np.int64)
-    j = np.clip(np.floor(np.nan_to_num(v)), 0, max(rz - 2, 0)).astype(np.int64)
-    i1, j1 = np.minimum(i + 1, rx - 1), np.minimum(j + 1, rz - 1)
-    a = np.clip(np.nan_to_num(u) - i, 0.0, 1.0)
-    b = np.clip(np.nan_to_num(v) - j, 0.0, 1.0)
-    h00, h10, h01, h11 = h[i, j], h[i1, j], h[i, j1], h[i1, j1]
-    # fold along (0,0)-(1,1)
-    f1 = np.where(a >= b, h00 + a * (h10 - h00) + b * (h11 - h10), h00 + b * (h01 - h00) + a * (h11 - h01))
-    # fold along (1,0)-(0,1)
-    f2 = np.where(a + b <= 1.0, h00 + a * (h10 - h00) + b * (h01 - h00),
-                  h11 + (1.0 - a) * (h01 - h11) + (1.0 - b) * (h10 - h11))
-    return np.where(off, -np.inf, np.minimum(f1, f2))
-
-
-def instance_gap(tri, x0: float, z0: float, sx: float, sz: float, h) -> float:  # noqa: ANN001
-    """The most a mesh instance's triangles (n, 3, 3, model space) lie over the field: their vertices and centres
-    against field_under; 0 for an empty instance, +inf when part of it is off the field."""
-    import numpy as np
-    if not len(tri):
-        return 0.0
-    pts = np.concatenate([tri.reshape(-1, 3), tri.mean(1)])
-    return float(np.max(pts[:, 1] - field_under(pts[:, [0, 2]], x0, z0, sx, sz, h)))
-
-
 def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
     """Per terrain piece (model) of an underlaid MAD: per instance count of its ground compound shapes (ascending), the
     gap of every instance (instance_gap); compounds of one count merged by their worst gap per index (the runtime
@@ -826,7 +794,7 @@ def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
                 tri = (tri * sc) @ map_underlay._quat_mat(q).T + tr
                 if moved:
                     tri = tri @ map_underlay._quat_mat(rot).T + np.array(pos)
-            gaps.append(instance_gap(tri, *fields[model]))
+            gaps.append(map_underlay.instance_gap(tri, *fields[model]))
         lists = out.setdefault(model, {})
         old = lists.get(n)
         lists[n] = gaps if old is None else [max(a, b) for a, b in zip(old, gaps)]

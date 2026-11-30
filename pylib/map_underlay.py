@@ -72,6 +72,8 @@ RAISE = 2.0              # m over the highest sample its ceiling lies
 CITY_CLEAR = 3.0        # m the field lies under the lowest collision of a city map (a map without FMB ground): its buildings'
                          # bodies are placed by something other than the mapb, so a basement under the ground block is unseen
 BASEMENT_DEPTH = 2.5    # m a building's model reaches under its placement origin to have a basement (its footprint keeps CITY_CLEAR)
+PROP_TYPES = frozenset({2, 4, 5, 6, 8})   # mapb def categories of destructible props (trees, signs; make_destruct_data.PROPS):
+                                          # never a basement, however deep they reach (a 180 m tree group 4.9 m under its origin)
 AREA_MIN = 2000.0       # m^2 of XZ extent a city map's ground block needs to get a field of its own (a 50 x 50 m tile does)
 SPACING_MIN = 1.0        # m between samples, at least
 SPACING_MAX = 2.5        # m between samples the plan allows (a map needing more is reported)
@@ -83,6 +85,12 @@ TAG = '_edf6underlay'    # in the node part of every underlay body's name
 DISPATCH_DISTANCE_FIELD = 4  # hknpCollisionDispatchType DISTANCE_FIELD: never written to a map (dispatch_problems)
 FAR_ONLY = 0x44          # mapb record: the far-only flag
 CHUNK = 1_000_000        # points / (triangle, sample) pairs per step (memory)
+GAP_MOST = 0.15          # m a dug block's ground mesh instance may lie over its field for the run time to close it over a
+                         # crater (src/terrain_destruct.cpp kGapMost; make_destruct_data writes each instance's gap)
+SPLIT_MARGIN = 0.02      # m: a ground cell is cut at GAP_MOST minus this, and only when it holds ground within GAP_MOST minus
+                         # twice this; the field solved again on the cut ground moves by the mesh codec's step (micrometres)
+                         # and the u16 storage's (millimetres), far less: the cut ground is never cut again (`_cuts`)
+SPLIT_AT = GAP_MOST - SPLIT_MARGIN
 
 Vec3 = tuple[float, float, float]
 Placement = tuple[Vec3, Vec3]          # record position, rotation in degrees (x, y, z)
@@ -533,6 +541,68 @@ def settle(h: np.ndarray, touched: np.ndarray, d: float) -> hkheightfield.Field:
     return hkheightfield.Field(h, d, d, floor, float(h.max()) + RAISE)
 
 
+def field_under(xz: np.ndarray, x0: float, z0: float, sx: float, sz: float, h: np.ndarray) -> np.ndarray:
+    """The field (samples h, the first at (x0, z0), sx / sz apart) under model-space points (n, 2): the lower of the
+    quad's two folds (the run time cuts a quad along either diagonal: the field there is no lower than this); -inf off
+    the field."""
+    rx, rz = h.shape
+    u = (xz[:, 0] - x0) / sx
+    v = (xz[:, 1] - z0) / sz
+    off = ~np.isfinite(u + v) | (u < -1e-6) | (v < -1e-6) | (u > rx - 1 + 1e-6) | (v > rz - 1 + 1e-6)
+    i = np.clip(np.floor(np.nan_to_num(u)), 0, max(rx - 2, 0)).astype(np.int64)
+    j = np.clip(np.floor(np.nan_to_num(v)), 0, max(rz - 2, 0)).astype(np.int64)
+    i1, j1 = np.minimum(i + 1, rx - 1), np.minimum(j + 1, rz - 1)
+    a = np.clip(np.nan_to_num(u) - i, 0.0, 1.0)
+    b = np.clip(np.nan_to_num(v) - j, 0.0, 1.0)
+    h00, h10, h01, h11 = h[i, j], h[i1, j], h[i, j1], h[i1, j1]
+    # fold along (0,0)-(1,1)
+    f1 = np.where(a >= b, h00 + a * (h10 - h00) + b * (h11 - h10), h00 + b * (h01 - h00) + a * (h11 - h01))
+    # fold along (1,0)-(0,1)
+    f2 = np.where(a + b <= 1.0, h00 + a * (h10 - h00) + b * (h01 - h00),
+                  h11 + (1.0 - a) * (h01 - h11) + (1.0 - b) * (h10 - h11))
+    return np.where(off, -np.inf, np.minimum(f1, f2))
+
+
+def triangle_gaps(tri: np.ndarray, x0: float, z0: float, sx: float, sz: float, h: np.ndarray) -> np.ndarray:
+    """The most each triangle (n, 3, 3, model space) lies over the field: its vertices and its centre against
+    field_under (+inf for one partly off the field)."""
+    if not len(tri):
+        return np.zeros(0)
+    pts = np.concatenate([tri, tri.mean(1, keepdims=True)], axis=1).reshape(-1, 3)
+    return (pts[:, 1] - field_under(pts[:, [0, 2]], x0, z0, sx, sz, h)).reshape(-1, 4).max(1)
+
+
+def instance_gap(tri: np.ndarray, x0: float, z0: float, sx: float, sz: float, h: np.ndarray) -> float:
+    """The most a mesh instance's triangles (n, 3, 3, model space) lie over the field (triangle_gaps); 0 for an empty
+    instance, +inf when part of it is off the field."""
+    return float(triangle_gaps(tri, x0, z0, sx, sz, h).max()) if len(tri) else 0.0
+
+
+def _cuts(shapes: Shapes, grounds: list[int], fld: tuple) -> dict[str, list[np.ndarray | None]]:
+    """Body name -> per instance (None: left whole; else per triangle: it goes with the part on the field) of the ground
+    compounds among bodies `grounds` with an instance to cut against the field `fld` (x0, z0, sx, sz, stored samples):
+    one holding a triangle at most SPLIT_AT - SPLIT_MARGIN over the field and one more than GAP_MOST over it. The part
+    on the field takes the triangles at most SPLIT_AT over it."""
+    out: dict[str, list[np.ndarray | None]] = {}
+    t = shapes.tag
+    for k in grounds:
+        name, item, pos, rot = shapes.bodies[k]
+        if not item or t.item(item)[0] != 'hknpCompoundShape':
+            continue
+        moved = any(abs(v) > 1e-6 for v in pos) or abs(abs(rot[3]) - 1) > 1e-6
+        marks: list[np.ndarray | None] = []
+        for c in hkcms.Compound(t, shapes.buf, item).instances:
+            tri = c.triangles()
+            if moved and len(tri):
+                tri = tri @ _quat_mat(rot).T + np.array(pos)
+            gap = triangle_gaps(tri, *fld)
+            cut = bool(len(gap)) and bool((gap <= SPLIT_AT - SPLIT_MARGIN).any()) and bool((gap > GAP_MOST).any())
+            marks.append(gap <= SPLIT_AT if cut else None)
+        if any(m is not None for m in marks):
+            out[name] = marks
+    return out
+
+
 def above(tri: np.ndarray, g: Grid, h: np.ndarray) -> int:
     """Points of `_points` (in quads with collision) where the field `h` (either fold) is over a triangle: the check
     of `solve`, independent of how it got there (must be 0)."""
@@ -561,6 +631,7 @@ class PieceReport:
     buried_quads: int = 0        # of the rest, those with collision under the ground
     dug: bool = False            # city block: the field lies CLEAR on its ground (it is dug at run time)
     retiled: int = 0             # city block: ground bodies cut into cells
+    split: int = 0               # city block: ground cells cut in two (on the field / off it)
     cells: int = 0
     instances: int = 0
 
@@ -577,6 +648,7 @@ class Report:
     spacing: float = 0.0
     notes: list[str] = field(default_factory=list)
     retiled: list[map_retile.Retiled] = field(default_factory=list)
+    split: list[map_retile.Split] = field(default_factory=list)
 
     @property
     def memory(self) -> int:
@@ -605,7 +677,8 @@ class Report:
                      f'max {p.gaps.max():.2f} m, above {p.above}')
             if p.retiled or p.clear_quads or p.city_quads:
                 s += (f', CLEAR quads {p.clear_quads}, {CITY_CLEAR:g} m quads {p.city_quads} (basements '
-                      f'{p.basement_quads}), retiled bodies {p.retiled} in {p.cells} cells / {p.instances} meshes')
+                      f'{p.basement_quads}), retiled bodies {p.retiled} in {p.cells} cells / {p.instances} meshes, '
+                      f'cells cut on / off the field {p.split}')
             out.append(f'  {p.model}: triangles {p.triangles}, samples {p.samples} at {p.spacing:.3g} m, '
                        f'open quads {p.open_quads}{s}'
                        + (f' ({p.note})' if p.note else ''))
@@ -714,13 +787,6 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
             rep.notes.append(f'{m}: ground cannot be closed cell by cell ({lookup.refused[m]}): not dug, field '
                              f'{CITY_CLEAR:g} m under')
     rep.retiled = done
-    spacing = _spacing([(hi[0] - lo[0], hi[2] - lo[2], n) for _, _, _, lo, hi, n in plan])
-    rep.spacing = min(spacing)
-
-    tf = hkfile.read(hkt)
-    system, cinfos = _cinfos(tf)
-    names = [cinfos[j]['name'].string() for j in range(cinfos.count)]
-    added: list[tuple[int, str, hkfile.Block, Vec3]] = []
     xforms = {mo: _transforms(pl) for mo, pl in lookup.placements.items() if pl}
     boxes: dict[int, np.ndarray] = {}
 
@@ -731,12 +797,12 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
             lo_, hi_ = pts.min(0), pts.max(0)
             boxes[k] = np.array([[x, y, z] for x in (lo_[0], hi_[0]) for y in (lo_[1], hi_[1]) for z in (lo_[2], hi_[2])])
         return boxes[k]
-    for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing):
-        tmpl = grounds[0]
-        pr = PieceReport(model, spacing=d)
-        rep.pieces.append(pr)
-        mine = [r for r in done if r.name.split('.', 1)[0].lower() == model]
-        pr.retiled, pr.cells, pr.instances = len(mine), sum(r.cells for r in mine), sum(r.instances for r in mine)
+
+    def spacings() -> list[float]:
+        return _spacing([(hi[0] - lo[0], hi[2] - lo[2], n) for _, _, _, lo, hi, n in plan])
+
+    def piece_field(model: str, own: list[int], grounds: list[int], lo: np.ndarray, hi: np.ndarray, d: float):  # noqa: ANN202
+        """(grid, the triangles limiting the field, samples, quads with collision, surface, solve's info) of one piece."""
         g = Grid.over(lo, hi, d)
         glo = np.array([g.x0, g.z0])
         ghi = np.array([g.x0 + g.nx * d, g.z0 + g.nz * d])
@@ -763,14 +829,63 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
                                         p if k in own_set else -1)      # own bodies: fed in their model space already
         tri = np.concatenate(parts) if parts else np.zeros((0, 3, 3))
         parts.clear()
-        pr.triangles = len(tri)
+        info: dict = {}
         if dug:
             ground = np.concatenate([bodies[k][0] for k in grounds])
             forced = None
             if lookup.basements and places:
                 forced = footprint_mask(g, lookup.basements, *places[0])
-            info: dict = {}
             h, touched, surf = solve(tri, g, CITY_CLEAR, ground, forced, info)
+        else:
+            h, touched, surf = solve(tri, g, CITY_CLEAR if city else CLEAR)
+        return g, tri, h, touched, surf, info
+
+    spacing = spacings()
+    # A dug block's ground cells hold ground lying CLEAR on the field and ground standing off it (a kerb, a basement's
+    # roof, a hole's edge: the quads that keep CITY_CLEAR): the run time closes a cell's instance only when all of it
+    # lies on the field (GAP_MOST), so such a cell is cut in two (map_retile.split) against the field the ground would
+    # get, and the field is solved again on the cut ground (the same surface: the cut moves no vertex by more than the
+    # mesh codec's step). A ground cut already (an earlier install) is left as it is (`_cuts`' margin): the same bytes.
+    solved: dict[str, tuple] = {}
+    cuts: dict[str, list[np.ndarray | None]] = {}
+    for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing):
+        if model not in digs:
+            continue
+        got = piece_field(model, own, grounds, lo, hi, d)
+        g, _tri, h, touched, _surf, _info = got
+        mine = _cuts(shapes, grounds, (g.x0, g.z0, d, d, hkheightfield.stored(settle(h, touched, d)))) \
+            if touched.any() else {}
+        if mine:
+            cuts.update(mine)
+        else:
+            solved[model] = got
+    if cuts:
+        split_tf, rep.split = map_retile.split(hkt, cuts)
+        hkt = split_tf.write()
+        shapes = Shapes(hkt)
+        bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
+        rep.unknown_shapes = dict(shapes.unknown)
+        boxes.clear()
+        plan = make_plan(False)
+        spacing = spacings()
+        solved.clear()               # the plan's bounds and the spacing come from the cut ground now
+    rep.spacing = min(spacing)
+
+    tf = hkfile.read(hkt)
+    system, cinfos = _cinfos(tf)
+    names = [cinfos[j]['name'].string() for j in range(cinfos.count)]
+    added: list[tuple[int, str, hkfile.Block, Vec3]] = []
+    for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing):
+        tmpl = grounds[0]
+        pr = PieceReport(model, spacing=d)
+        rep.pieces.append(pr)
+        mine = [r for r in done if r.name.split('.', 1)[0].lower() == model]
+        pr.retiled, pr.cells, pr.instances = len(mine), sum(r.cells for r in mine), sum(r.instances for r in mine)
+        pr.split = sum(s.split for s in rep.split if s.name.split('.', 1)[0].lower() == model)
+        dug = model in digs
+        g, tri, h, touched, surf, info = solved.pop(model, None) or piece_field(model, own, grounds, lo, hi, d)
+        pr.triangles = len(tri)
+        if dug:
             pr.clear_quads, pr.city_quads = info.get('clear_quads', 0), info.get('city_quads', 0)
             pr.basement_quads = info.get('basement_quads', 0)
             pr.uncovered_quads, pr.buried_quads = info.get('uncovered_quads', 0), info.get('buried_quads', 0)
@@ -780,7 +895,6 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
                 digs.discard(model)
                 pr.note = (pr.note + '; ' if pr.note else '') + 'not diggable: no CLEAR quad'
         else:
-            h, touched, surf = solve(tri, g, CITY_CLEAR if city else CLEAR)
             pr.city_quads = int(touched.sum()) if city else 0
         if not touched.any():
             pr.note = 'no collision over its grid'
