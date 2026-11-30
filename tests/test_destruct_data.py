@@ -126,9 +126,16 @@ class DestructData(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.files = map_files()
         cls.read = staticmethod(lambda n: cls.files.get(n.upper()))
+        # the fixture's models are AABB stand-ins, not MDBs: none is a model block (no mesh qualifies), in every test
+        cls._no_blocks = mock.patch.object(dd, 'mdx_piece', lambda n, d: (None, {}))
+        cls._no_blocks.start()
         with mock.patch.object(dd, 'mdb_aabb', fake_aabb):
             cls.data, cls.rep = dd.build(NAME, cls.read, dd.KIND_MOD, {})
         cls.d = dd.unpack(cls.data)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls._no_blocks.stop()
 
     def test_pieces_and_leaves(self) -> None:
         d = self.d
@@ -476,7 +483,7 @@ class MdxBlocks(unittest.TestCase):
         st = lambda kind, tiled: map_retile.BodyStat('x', kind, tiled=tiled)  # noqa: E731
         stats = {'a.n': st('compound', True), 'b.n': st('mesh', False), 'c.n': st('compound', True),
                  'd.n': st('compound', False)}
-        with mock.patch.object(hktag, 'Tag', lambda hkt: object()), mock.patch.object(hkcms, 'bodies', lambda t: names), \
+        with mock.patch.object(hktag, 'havok_format', lambda hkt: '2020'),                 mock.patch.object(hktag, 'Tag', lambda hkt: object()), mock.patch.object(hkcms, 'bodies', lambda t: names), \
                 mock.patch.object(map_retile, 'body_stats',
                                   lambda hkt, models: {k: v for k, v in stats.items() if k.split('.')[0] in models}):
             got = dd.mad_dig_models(mad, {'a', 'b', 'c', 'd', 'e'})

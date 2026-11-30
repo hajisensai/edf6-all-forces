@@ -363,8 +363,7 @@ def retile(hkt: bytes, models: set[str], size: float = TILE_CITY) -> tuple[hkfil
 
 def _text_of(body, name: str, k: int) -> str:  # noqa: ANN001
     """The body's own shape-properties string (the stock '{"name": ..., id=N }'), else one in its form."""
-    own = body.shape.value['properties'].target          # hkRefCountedProperties (null: the shape has none)
-    arr = own.value['properties'].target if own is not None else None
+    arr = body.shape.value['properties']['properties'].target      # hknpShapeProperties' array (null: none)
     obj = arr[0]['object'].target if arr is not None and arr.count else None
     if obj is not None and obj.value.has('string'):
         return obj.value['string'].string()
