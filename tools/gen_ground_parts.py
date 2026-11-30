@@ -54,7 +54,8 @@ def render() -> str:
            '// The physics constants (src/ground_drive.h), with their sources in pylib/ground_parts.py.',
            f'inline constexpr float kGroundG={_float(gp.G)},kGroundRho={_float(gp.RHO)};',
            f'inline constexpr float kTrackCd={_float(gp.TRACK_CD)},kTrackCrr={_float(gp.TRACK_CRR)},'
-           f'kTrackEta={_float(gp.TRACK_ETA)},kTrackMu={_float(gp.TRACK_MU)},kMassFactor={_float(gp.MASS_FACTOR)};',
+           f'kTrackEta={_float(gp.TRACK_ETA)},kTrackMu={_float(gp.TRACK_MU)},kMassFactor={_float(gp.MASS_FACTOR)},'
+           f'kTrackGearTopMs={_float(gp.TRACK_GEAR_TOP_KMH / 3.6)};',
            f'inline constexpr float kLegCot={_float(gp.LEG_COT)},kLegFroude={_float(gp.LEG_FROUDE)},'
            f'kLegLengthM={_float(gp.LEG_LENGTH_M)};',
            'inline constexpr GroundWeapon kGroundWeapons[]={']

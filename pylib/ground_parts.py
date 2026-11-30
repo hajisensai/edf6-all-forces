@@ -125,6 +125,8 @@ TRACK_CRR = 0.04         # tracked rolling resistance on a firm road (Wong, Theo
 TRACK_ETA = 0.75         # engine to sprocket (Wong: tracked transmissions, final drives and tracks 0.7-0.8)
 TRACK_MU = 0.75          # rubber-padded tracks on dry concrete / asphalt (Wong Table 2.x: 0.6-0.9)
 MASS_FACTOR = 1.2        # the rotating masses' share in acceleration (Wong's mass factor γm, tracked, mid gears)
+TRACK_GEAR_TOP_KMH = 72.0   # the fastest a tracked running gear is governed to (KNDS Leopard 2A7 data: 72 km/h): a hull's
+                            # documented top is its own powerpack's governor; with another engine this is the limit
 LEG_COT = 0.2            # a large legged walker's specific resistance P / (m g v) (Gabrielli & von Kármán 1950; Tucker 1975,
                          # "The energetic cost of moving about", Am. Sci. 63: large quadrupeds ~0.2)
 LEG_FROUDE = 2.5         # the fastest gait a leg keeps: v^2 / (g L) at the trot-gallop change (Alexander & Jayes 1983,

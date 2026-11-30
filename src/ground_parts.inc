@@ -2,7 +2,7 @@
 // The custom ground vehicle parts (docs/feature-2026-12-01-ground-custom.md); src/ground_loadout.h includes it.
 // The physics constants (src/ground_drive.h), with their sources in pylib/ground_parts.py.
 inline constexpr float kGroundG=9.8100004196167f,kGroundRho=1.225000023841858f;
-inline constexpr float kTrackCd=1.0f,kTrackCrr=0.03999999910593033f,kTrackEta=0.75f,kTrackMu=0.75f,kMassFactor=1.2000000476837158f;
+inline constexpr float kTrackCd=1.0f,kTrackCrr=0.03999999910593033f,kTrackEta=0.75f,kTrackMu=0.75f,kMassFactor=1.2000000476837158f,kTrackGearTopMs=20.0f;
 inline constexpr float kLegCot=0.20000000298023224f,kLegFroude=2.5f,kLegLengthM=4.0f;
 inline constexpr GroundWeapon kGroundWeapons[]={
     {L"COMPACT_CANNON",{L"Compact Cannon",L"紧凑型加农炮",L"緊湊型加農砲",L"コンパクト・キャノン"},GroundFamily::crawler,GroundMount::arm,7},
