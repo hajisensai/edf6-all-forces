@@ -12,10 +12,11 @@
 //    through. First a ray from the feet down: any floor below keeps them where they are (a nearer floor over them may be
 //    a bridge or a ceiling; a ray from under the ground sees nothing below, body506.cpp GroundClearance). Only with none,
 //    the floor nearest their own height, lifted onto when more than kSunk and no more than kMostLift under it. Deeper is
-//    reported (Fix::deep), never moved: the terrain's underlay (plan A3, pylib/map_underlay.py: a height field just
-//    under the lowest collision of every spot, solid all the way down) pushes whatever gets under the ground back up to
-//    its surface, so a soldier that deep is not under the ground but somewhere the underlay leaves open (a tunnel, a
-//    basement, a hole), or the floor found is another one over them (a deck, a roof).
+//    reported (Fix::deep), never moved: the terrain's underlay (plan A3, pylib/map_underlay.py: a height field surface
+//    just under the lowest collision of every spot) catches whatever falls through the ground at its surface, so a
+//    soldier that deep is not under the ground but somewhere the underlay leaves open (a tunnel, a basement, a hole), or
+//    the floor found is another one over them (a deck, a roof). The underlay is a surface, not a solid (dispatch
+//    COMPOSITE: docs/map-redesign-re-underlay-crash.md); what is already under it is not pushed back up.
 //  - Over: a point put / raised `clear` over the first fixed surface down from over it (roofs too): a jet's or a drone's
 //    start (jet_spawn.cpp), the Primer creatures' goals (primer.cpp), the debug spawn (debug_spawn.cpp); Height the same
 //    for an effect's or a round's ground point (barrage, ultimate, black hole, Andryusha, the supports' warnings).

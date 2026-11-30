@@ -445,7 +445,7 @@ class Report:
     bytes_before: int = 0
     bytes_after: int = 0
     unknown_shapes: dict[str, int] = field(default_factory=dict)
-    already: bool = False        # the MAD already had underlay bodies: left as it was
+    already: bool = False        # the MAD already had these very underlay bodies (the same bytes out)
     spacing: float = 0.0
 
     @property
@@ -512,16 +512,23 @@ def _spacing(pieces: list[tuple[float, float, int]]) -> list[float]:
 
 def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Report]:
     """The MAD with an underlay body under every terrain piece, and what was done (`stats`: the gap between the
-    surfaces and the field per sample, for --check)."""
+    surfaces and the field per sample, for --check). A MAD that has underlay bodies already is built again from its
+    stripped self, so an older writer's underlay (the DISTANCE_FIELD one that crashed, docs/map-redesign-re-underlay-
+    crash.md) is replaced; `already` says the result is the same bytes."""
+    if underlaid(mad):
+        out, rep = _build(strip(mad), lookup, stats)
+        rep.already = out == mad
+        return out, rep
+    return _build(mad, lookup, stats)
+
+
+def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
     marc = bigmap.Marc.parse(mad)
     hkt = marc.get('collision.hkt')
     rep = Report(bytes_before=len(hkt))
     shapes = Shapes(hkt)
     rep.bodies_before = rep.bodies_after = len(shapes.bodies)
     rep.bytes_after = len(hkt)
-    if any(TAG in name for name, *_ in shapes.bodies):
-        rep.already = True
-        return mad, rep
     city = not lookup.terrain
     if city and not lookup.blocks:
         return mad, rep
@@ -623,7 +630,7 @@ def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Re
 
 
 def underlay(mad: bytes, lookup: MapLookup) -> bytes:
-    """The MAD with underlay bodies under its terrain (the same bytes when it has none or has them already)."""
+    """The MAD with underlay bodies under its terrain (the same bytes when it has no terrain or has them already)."""
     return build(mad, lookup)[0]
 
 

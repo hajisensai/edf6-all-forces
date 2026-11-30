@@ -292,6 +292,27 @@ class Stock(unittest.TestCase):
         self.assertEqual(stats['underlay_bodies'], 1)
         self.assertEqual(mu.strip(out), mad, 'strip is the inverse')
 
+    def test_stale_underlay_rebuilt(self) -> None:
+        """A MAD installed by the old writer (height field dispatch DISTANCE_FIELD, the crash of 01ee82bb) fails
+        verify, and building it again replaces its underlay with the current one (not left as 'already underlaid')."""
+        import bigmap
+        maps = mmu.Maps(GAME)
+        name = 'NW_EUROPE01'
+        lookup = mu.MapLookup.from_mac(maps.read_stock(f'{name}.MAC'))
+        out, _ = mu.build(maps.read_stock(f'{name}.MAD'), lookup)
+        marc = bigmap.Marc.parse(out)
+        tf = hkfile.read(marc.get('collision.hkt'))
+        fields = [b for b in hkfile.Physics(tf).bodies() if mu.TAG in b.name]
+        self.assertEqual(len(fields), 1)
+        fields[0].shape.value['dispatchType'].set_int(mu.DISPATCH_DISTANCE_FIELD)
+        marc.put('collision.hkt', tf.write())
+        stale = marc.build()
+        self.assertTrue(any('dispatch type 4' in p for p in mu.verify(stale)[0]))
+        again, rep = mu.build(stale, lookup)
+        self.assertFalse(rep.already)
+        self.assertEqual(again, out)
+        self.assertEqual(mu.verify(again)[0], [])
+
     def test_height_field_round_trip(self) -> None:
         import bigmap
         tf = hkfile.read(bigmap.Marc.parse(mmu.Maps(GAME).read_stock(f'{STOCK_MAP}.MAD')).get('collision.hkt'))
