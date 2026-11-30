@@ -75,54 +75,117 @@ const addReport = async (e, note = '炸了') => {
 };
 const sha256 = async (bytes) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
 
-test('download feedback accepts a guest attachment and only developers can read it', async () => {
+const MACHINE = 'ab'.repeat(32);
+const zip = (text = 'sample log') => new File([new Uint8Array([0x50, 0x4b, 0x03, 0x04]), text], 'logs-20261130.zip');
+const exeFeedback = (e, { machine = MACHINE, ip = '192.0.2.10', headers = {}, fields = {}, logs = [zip()], shots = [] } = {}) => {
+  const form = new FormData();
+  form.set('note', '复现步骤' + String.fromCharCode(0x202e));   // a direction override: cleaned away
+  form.set('version', 'EDF6VehicleCrew-2.0.0-build.abc1234');
+  form.set('client', 'Windows 10.0.26200\n EDF.dll 0x678CCB46 (Steam)');
+  form.set('case_id', '1');
+  for (const [k, v] of Object.entries(fields)) { if (v === null) form.delete(k); else form.set(k, v); }
+  for (const f of logs) form.append('logs', f);
+  for (const f of shots) form.append('file', f);
+  return worker.fetch(new Request('https://edf6.test/api/exe-feedback', {
+    method: 'POST', body: form,
+    headers: { 'cf-connecting-ip': ip, ...(machine ? { 'x-edf6-machine': machine } : {}), ...headers },
+  }), e);
+};
+
+test('exe feedback: logs, version and machine id required; only developers read it', async () => {
   const e = env();
-  const submit = (origin, fields = {}) => {
-    const form = new FormData();
-    form.set('note', '复现步骤\u202e');
-    form.set('version', '9ae9ff0');
-    form.set('case_id', '1');
-    form.append('file', new File(['sample log'], 'game.log'));
-    return worker.fetch(new Request('https://edf6.test/api/download-feedback', {
-      method: 'POST', body: form, headers: { 'cf-connecting-ip': '192.0.2.10', ...(origin ? { origin } : {}), ...fields },
-    }), e);
-  };
-  assert.equal((await submit()).status, 403);
-  assert.equal((await submit('https://offsite.test')).status, 403);
-  assert.equal((await submit('https://edf6.test', { 'content-length': String(26 * 1024 * 1024) })).status, 413);
-  const response = await submit('https://edf6.test');
+  // A page (any origin, this site's own too) cannot post it: feedback comes from the installer exe.
+  assert.equal((await exeFeedback(e, { headers: { origin: 'https://edf6.test' } })).status, 403);
+  assert.equal((await exeFeedback(e, { headers: { origin: 'https://offsite.test' } })).status, 403);
+  assert.equal((await exeFeedback(e, { machine: '' })).status, 400);
+  assert.equal((await exeFeedback(e, { machine: 'not-a-hash' })).status, 400);
+  assert.equal((await exeFeedback(e, { headers: { 'content-length': String(26 * 1024 * 1024) } })).status, 413);
+  assert.equal((await exeFeedback(e, { logs: [] })).status, 400);
+  assert.equal((await exeFeedback(e, { logs: [new File(['plain text'], 'logs.zip')] })).status, 400);
+  assert.equal((await exeFeedback(e, { fields: { version: null } })).status, 400);
+  assert.equal((await exeFeedback(e, { shots: [new File(['x'], 'run.exe')] })).status, 400);
+  const five = Array.from({ length: 5 }, (_, i) => new File(['img'], `shot${i}.png`));
+  assert.equal((await exeFeedback(e, { shots: five })).status, 400);
+  const response = await exeFeedback(e, { shots: [new File(['png bytes'], 'shot.png')] });
   assert.equal(response.status, 201);
   const { id, files } = await response.json();
-  assert.equal(files, 1);
+  assert.equal(files, 2);
   const state = await (await call(e, '/api/state')).json();
   const record = state.reports.find((row) => row.id === id);
+  assert.equal(record.author, '@player');
+  assert.equal(record.source, 'exe');
   assert.equal(record.note, '复现步骤');
   assert.equal(record.case_id, null);
-  assert.equal(record.version, '9ae9ff0');
+  assert.equal(record.machine_id, MACHINE);
+  assert.equal(record.client, 'Windows 10.0.26200 EDF.dll 0x678CCB46 (Steam)');
+  assert.deepEqual(record.files.map((f) => f.name), ['logs-20261130.zip', 'shot.png']);
+  // the developer console lists it with its machine id, and finds it by that id
+  const list = await (await call(e, '/api/dev/reports?status=all&q=' + MACHINE.slice(0, 10))).json();
+  assert.deepEqual(list.reports.map((r) => [r.id, r.machine_id, r.source]), [[id, MACHINE, 'exe']]);
+  assert.equal((await (await call(e, `/api/dev/reports/${id}`)).json()).report.client, record.client);
+  assert.equal((await (await call(e, '/api/reports?since=0')).json()).reports[0].machine_id, MACHINE);
+  // a tester sees none of it
   assert.deepEqual((await (await call(e, '/api/state', { user: 'alice' })).json()).reports, []);
   const filePath = `/file/${record.files[0].id}`;
   assert.equal((await call(e, filePath, { user: 'alice' })).status, 404);
   assert.equal((await worker.fetch(new Request('https://edf6.test' + filePath), e)).status, 401);
-  assert.equal(await (await call(e, filePath)).text(), 'sample log');
-  for (let i = 0; i < 4; i++) assert.equal((await submit('https://edf6.test')).status, 201);
-  assert.equal((await submit('https://edf6.test')).status, 429);
-  assert.equal((await submit('https://edf6.test', { 'cf-connecting-ip': '192.0.2.11' })).status, 201);
+  assert.equal((await call(e, filePath)).status, 200);
+  assert.equal((await (await call(e, '/api/report/mine?ids=' + id, { user: 'alice' })).json()).reports.length, 0);
+});
+
+test('exe feedback: 20 an hour per source IP and per machine id', async () => {
+  const e = env();
+  for (let i = 0; i < 20; i++) assert.equal((await exeFeedback(e, { machine: (i % 2 ? 'cd' : 'ef').repeat(32) })).status, 201, `#${i}`);
+  assert.equal((await exeFeedback(e, { machine: '12'.repeat(32) })).status, 429);        // the IP is spent
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await exeFeedback(e, { machine: 'cd'.repeat(32), ip: '192.0.2.' + (20 + i) })).status, 201);
+  }
+  assert.equal((await exeFeedback(e, { machine: 'cd'.repeat(32), ip: '192.0.2.99' })).status, 429);   // the machine is spent
+  assert.equal((await exeFeedback(e, { machine: '34'.repeat(32), ip: '192.0.2.99' })).status, 201);   // the refusal charged neither
+  // an hour later both have room again
+  e.DB.raw.exec('UPDATE write_log SET at = at - 3600001');
+  assert.equal((await exeFeedback(e, { machine: 'cd'.repeat(32) })).status, 201);
+});
+
+test('the download page has no feedback form any more', async () => {
+  const e = env();
+  const form = new FormData();
+  form.set('note', 'x');
+  const r = await worker.fetch(new Request('https://edf6.test/api/download-feedback', {
+    method: 'POST', body: form, headers: { origin: 'https://edf6.test' },
+  }), e);
+  assert.equal(r.status, 401);
+  const page = readFileSync(new URL('../public/download.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(page, /<form|download-feedback/);
+  assert.doesNotMatch(readFileSync(new URL('../public/download.js', import.meta.url), 'utf8'), /feedback/);
+});
+
+test('migration 0012 adds the machine id and system columns; the download form reports become @player', async () => {
+  const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
+  const before = schema.replace(/,\r?\n\s*machine_id TEXT[^\n]*\n\s*client TEXT[^\n]*\n/, '\n');
+  assert.notEqual(before, schema);
+  const e = env();
+  e.DB.raw.exec('DROP TABLE reports; DROP TABLE write_log;');
+  e.DB.raw.exec(before);
+  e.DB.raw.exec("INSERT INTO reports (author, result, note, at) VALUES ('@download', 'new', 'old guest report', 1)");
+  e.DB.raw.exec("INSERT INTO write_log (author, at) VALUES ('download-feedback:abc', 1), ('alice', 1)");
+  e.DB.raw.exec(readFileSync(new URL('../migrations/0012-exe-feedback.sql', import.meta.url), 'utf8'));
+  const r = e.DB.raw.prepare('SELECT * FROM reports').get();
+  assert.deepEqual([r.author, r.machine_id, r.client], ['@player', '', '']);
+  assert.deepEqual(e.DB.raw.prepare('SELECT author FROM write_log').all().map((x) => x.author), ['alice']);
+  assert.equal((await (await call(e, '/api/state')).json()).reports.length, 1);
+  assert.deepEqual((await (await call(e, '/api/state', { user: 'alice' })).json()).reports, []);
 });
 
 test('a failed feedback upload removes the report and any files already saved', async (t) => {
   const e = env();
   const put = e.FILES.put.bind(e.FILES);
   e.FILES.put = (key, ...args) => {
-    if (key.endsWith('-failed.log')) throw new Error('simulated R2 failure');
+    if (key.endsWith('-failed.png')) throw new Error('simulated R2 failure');
     return put(key, ...args);
   };
   t.mock.method(console, 'error', () => {});
-  const form = new FormData();
-  form.append('file', new File(['saved first'], 'first.log'));
-  form.append('file', new File(['write fails'], 'failed.log'));
-  const result = await worker.fetch(new Request('https://edf6.test/api/download-feedback', {
-    method: 'POST', body: form, headers: { origin: 'https://edf6.test' },
-  }), e);
+  const result = await exeFeedback(e, { shots: [new File(['write fails'], 'failed.png')] });
   assert.equal(result.status, 500);
   assert.equal(e.FILES.objects.size, 0);
   assert.deepEqual((await (await call(e, '/api/state')).json()).reports, []);
@@ -336,7 +399,8 @@ test('uploads started together have isolated staging keys and only one publishes
 test('migration 0001 adds the handling status to a database made before it, keeping the reports', () => {
   const db = new DatabaseSync(':memory:');
   const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-  const before = schema.replace(/,\r?\n\s*status TEXT NOT NULL DEFAULT 'open'[^\n]*\n\s*status_at INTEGER\r?\n/, '\n');
+  const without0012 = schema.replace(/,\r?\n\s*machine_id TEXT[^\n]*\n\s*client TEXT[^\n]*\n/, '\n');
+  const before = without0012.replace(/,\r?\n\s*status TEXT NOT NULL DEFAULT 'open'[^\n]*\n\s*status_at INTEGER\r?\n/, '\n');
   assert.notEqual(before, schema);
   db.exec(before);
   db.prepare("INSERT INTO reports (author, result, note, at) VALUES ('t', 'fail', 'old', 1)").run();
@@ -345,7 +409,8 @@ test('migration 0001 adds the handling status to a database made before it, keep
   assert.equal(r.note, 'old');
   assert.equal(r.status, 'open');
   assert.equal(r.status_at, null);
-  const cols = (sql) => sql.prepare("SELECT name FROM pragma_table_info('reports') ORDER BY name").all().map((c) => c.name);
+  db.exec(readFileSync(new URL('../migrations/0012-exe-feedback.sql', import.meta.url), 'utf8'));
+  const cols =(sql) => sql.prepare("SELECT name FROM pragma_table_info('reports') ORDER BY name").all().map((c) => c.name);
   const fresh = new DatabaseSync(':memory:');
   fresh.exec(schema);
   assert.deepEqual(cols(db), cols(fresh));

@@ -1468,6 +1468,10 @@ add_test(NAME save_backup COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/t
 set_tests_properties(save_backup PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME frozen_cockpit_package COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_frozen_cockpit_package.py")
 set_tests_properties(frozen_cockpit_package PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
+# The installer's own window (tools/installer_ui.py, pywebview) and its anonymous feedback (testhub.py, /api/exe-feedback),
+# offline; build_release passes pywebview / pythonnet and the page to PyInstaller.
+add_test(NAME installer_ui COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_installer_ui.py")
+set_tests_properties(installer_ui PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME texture_acceleration COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_texture_acceleration.py")
 add_test(NAME bc5_normals COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_bc5_normals.py")
 # The model conversion chain's quality fixes (docs/model-quality-1110.md): DXT1 candidates, auto-smoothed normals,

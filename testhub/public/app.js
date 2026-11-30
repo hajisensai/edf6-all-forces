@@ -41,7 +41,8 @@ function reportHtml(r) {
   const files = r.files.map((f) => `<a href="/file/${f.id}">${esc(f.name)}</a><span class="muted">${size(f.size)}</span>`).join(' ');
   return `<div class="report" id="r${r.id}">
     <div class="row"><span class="badge r-${esc(r.result)}">${RESULT[r.result] || esc(r.result)}</span>${handling(r)}
-      <span class="muted">#${r.id} · ${esc(r.author)} · ${when(r.at)}${r.version ? ' · ' + esc(r.version) : ''}${r.source === 'exe' ? ' · 安装器回传' : ''}</span></div>
+      <span class="muted">#${r.id} · ${esc(r.author)} · ${when(r.at)}${r.version ? ' · ' + esc(r.version) : ''}${r.source === 'exe' ? ' · 安装器回传' : ''}${r.machine_id ? ' · 机器 ' + esc(r.machine_id.slice(0, 12)) : ''}</span></div>
+    ${r.client ? `<div class="muted">${esc(r.client)}</div>` : ''}
     ${r.note ? `<pre>${esc(r.note)}</pre>` : ''}
     ${files ? `<div class="files">${files}</div>` : ''}
     ${r.reply ? `<div class="reply"><b>开发者回复</b> <span class="muted">${when(r.reply_at)}</span><pre>${esc(r.reply)}</pre></div>` : ''}

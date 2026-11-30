@@ -31,7 +31,9 @@ CREATE TABLE IF NOT EXISTS reports (
   reply TEXT NOT NULL DEFAULT '',
   reply_at INTEGER,
   status TEXT NOT NULL DEFAULT 'open', -- the developer's handling: open / doing / verify / done / closed (migrations/0001)
-  status_at INTEGER
+  status_at INTEGER,
+  machine_id TEXT NOT NULL DEFAULT '', -- a player's feedback from the installer exe (author @player): its salted machine id (migrations/0012)
+  client TEXT NOT NULL DEFAULT ''      -- and its one-line system summary (Windows, EDF.dll, plugin)
 );
 CREATE TABLE IF NOT EXISTS files (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

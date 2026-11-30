@@ -18,9 +18,18 @@ import { listReports, reportDetail, reportNote, logMessage } from './devreports.
 import MISSIONS from './missions.json' with { type: 'json' };
 
 const MAX_UPLOAD = 95 * 1024 * 1024;        // the Workers request limit is 100 MB
+// Players' feedback from the installer exe (POST /api/exe-feedback, no account): the exe sends its machine id (a salted
+// SHA-256 of Windows' MachineGuid, tools/testhub.py machine_id), its version and the logs it collected itself; a note and
+// screenshots are optional. Only developers read these reports (author PLAYER_REPORTER). The download page's form that
+// came before (author '@download') is gone; migrations/0012 renamed its reports to PLAYER_REPORTER.
 const PUBLIC_UPLOAD = 25 * 1024 * 1024;
-const PUBLIC_REPORTER = '@download';
-const FEEDBACK_RATE_PREFIX = 'download-feedback:';
+const PUBLIC_FILES = 5;                     // the logs zip and up to four screenshots
+const PLAYER_REPORTER = '@player';
+const FEEDBACK_RATE_PREFIX = 'exe-feedback:';
+const FEEDBACK_RATE = 20;                   // per source IP and per machine id, each in any hour
+const MACHINE_ID = /^[0-9a-f]{64}$/;
+const SCREENSHOT = /\.(png|jpe?g|webp|bmp|gif)$/i;
+const MAX_CLIENT = 500;
 const MAX_NOTE = 20000;
 const RESULTS = ['pass', 'fail', 'new', 'info'];
 const STATUSES = ['todo', 'verify', 'pass', 'fail', 'done', 'closed'];
@@ -97,9 +106,11 @@ async function route(request, env) {
   if (path === '/download') return env.ASSETS.fetch(new Request(new URL('/download.html', url), request));
   // /rate/en, /rate/ja, /rate/zh: the review page in that language (a link to hand out; rate.js reads the suffix).
   if (/^\/rate\/(zh|en|ja)$/.test(path)) return env.ASSETS.fetch(new Request(new URL('/rate.html', url), request));
-  if (path === '/api/download-feedback' && method === 'POST') {
-    if (origin !== url.origin) throw new HttpError(403, 'cross-site request');
-    return json(await downloadFeedback(request, env), 201);
+  // The installer exe has no Origin; a page anywhere (this site's own included) has one and is refused: feedback comes
+  // from the exe only, with the logs it collected.
+  if (path === '/api/exe-feedback' && method === 'POST') {
+    if (origin) throw new HttpError(403, 'feedback is sent from the installer');
+    return json(await exeFeedback(request, env), 201);
   }
   if (path.startsWith('/share/')) {
     const out = await shareRoute(request, env, path);
@@ -206,9 +217,9 @@ async function state(env, me) {
   const [builds, cases, reports, files] = await Promise.all([
     env.DB.prepare('SELECT * FROM builds ORDER BY at DESC LIMIT 20').all(),
     env.DB.prepare('SELECT * FROM cases ORDER BY sort, id').all(),
-    env.DB.prepare(reportsQuery).bind(canReadPublic, PUBLIC_REPORTER).all(),
+    env.DB.prepare(reportsQuery).bind(canReadPublic, PLAYER_REPORTER).all(),
     env.DB.prepare(`SELECT id, report_id, name, size FROM files WHERE report_id IN (SELECT id FROM (${reportsQuery}))`)
-      .bind(canReadPublic, PUBLIC_REPORTER).all(),
+      .bind(canReadPublic, PLAYER_REPORTER).all(),
   ]);
   return { me: { user: me.user, role: me.role, group: me.group }, builds: builds.results, cases: cases.results, reports: attach(reports.results, files.results) };
 }
@@ -250,7 +261,7 @@ async function download(env, key) {
 async function attachment(env, id, dev) {
   const row = await env.DB.prepare(`SELECT files.r2_key, reports.author FROM files
     JOIN reports ON reports.id = files.report_id WHERE files.id = ?1`).bind(id).first();
-  if (row?.author === PUBLIC_REPORTER && !dev) throw new HttpError(404, 'no such file');
+  if (row?.author === PLAYER_REPORTER && !dev) throw new HttpError(404, 'no such file');
   if (!row) throw new HttpError(404, 'not found');
   return download(env, row.r2_key);
 }
@@ -275,22 +286,35 @@ async function report(request, env, me) {
   return createReport(env, { author: me.user, result, note, caseId, version, source, uploads });
 }
 
-async function downloadFeedback(request, env) {
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+// One statement charges the source IP and the machine id together, or neither (D1 runs each statement atomically):
+// FEEDBACK_RATE per hour each. Charged before the body is read, so a flood costs no parsing.
+async function chargeFeedback(env, ip, machine) {
+  const now = Date.now();
+  const byIp = FEEDBACK_RATE_PREFIX + 'ip:' + await sha256Hex(`${env.SESSION_SECRET}\0exe-feedback\0${ip}`);
+  const byMachine = FEEDBACK_RATE_PREFIX + 'm:' + machine;
+  const charged = await env.DB.prepare(`INSERT INTO write_log (author, at) SELECT k, ?3 FROM (SELECT ?1 AS k UNION ALL SELECT ?2)
+    WHERE (SELECT COUNT(*) FROM write_log WHERE author = ?1 AND at > ?4) < ?5
+      AND (SELECT COUNT(*) FROM write_log WHERE author = ?2 AND at > ?4) < ?5`)
+    .bind(byIp, byMachine, now, now - 3600000, FEEDBACK_RATE).run();
+  if (!charged.meta.changes) throw new HttpError(429, '提交太频繁，请一小时后再试 / too many reports, try again in an hour');
+  await env.DB.prepare('DELETE FROM write_log WHERE author >= ?1 AND author < ?2 AND at <= ?3')
+    .bind(FEEDBACK_RATE_PREFIX, 'exe-feedback;', now - 3600000).run();
+}
+
+async function exeFeedback(request, env) {
   const type = request.headers.get('content-type') || '';
   if (!/^multipart\/form-data\s*;/i.test(type)) throw new HttpError(415, 'multipart/form-data expected');
+  const machine = String(request.headers.get('x-edf6-machine') || '').toLowerCase();
+  if (!MACHINE_ID.test(machine)) throw new HttpError(400, 'x-edf6-machine (64 hex digits) required');
   if (Number(request.headers.get('content-length') || 0) > PUBLIC_UPLOAD) {
     throw new HttpError(413, '反馈和附件合计不能超过 25 MiB');
   }
-  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${env.SESSION_SECRET}\0download-feedback\0${ip}`));
-  const client = FEEDBACK_RATE_PREFIX + Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-  const now = Date.now();
-  const charged = await env.DB.prepare(`INSERT INTO write_log (author, at) SELECT ?1, ?2
-    WHERE (SELECT COUNT(*) FROM write_log WHERE author = ?1 AND at > ?3) < 5`)
-    .bind(client, now, now - 3600000).run();
-  if (!charged.meta.changes) throw new HttpError(429, '提交太频繁，请稍后再试');
-  await env.DB.prepare('DELETE FROM write_log WHERE author >= ?1 AND author < ?2 AND at <= ?3')
-    .bind(FEEDBACK_RATE_PREFIX, 'download-feedback;', now - 3600000).run();
+  await chargeFeedback(env, request.headers.get('cf-connecting-ip') || 'unknown', machine);
 
   let total = 0;
   let form;
@@ -307,18 +331,27 @@ async function downloadFeedback(request, env) {
     if (total > PUBLIC_UPLOAD) throw new HttpError(413, '反馈和附件合计不能超过 25 MiB');
     throw new HttpError(400, '反馈表单无效');
   }
-  const uploads = form.getAll('file').filter((file) => file instanceof File && file.size > 0);
-  if (uploads.length > 5) throw new HttpError(400, '最多上传 5 个附件');
-  const note = clean(form.get('note'), MAX_NOTE);
-  if (!note && !uploads.length) throw new HttpError(400, '请填写问题说明或添加附件');
   const version = clean(form.get('version'), 80);
-  return createReport(env, { author: PUBLIC_REPORTER, result: 'new', note, caseId: null, version, source: 'web', uploads });
+  if (!version) throw new HttpError(400, 'version required');
+  const logs = form.getAll('logs').filter((file) => file instanceof File && file.size > 0);
+  if (logs.length !== 1 || !/\.zip$/i.test(logs[0].name)) throw new HttpError(400, 'one logs zip required');
+  const magic = new Uint8Array(await logs[0].slice(0, 4).arrayBuffer());
+  if (magic[0] !== 0x50 || magic[1] !== 0x4b) throw new HttpError(400, 'logs must be a zip');
+  const shots = form.getAll('file').filter((file) => file instanceof File && file.size > 0);
+  if (shots.length + 1 > PUBLIC_FILES) throw new HttpError(400, `最多上传 ${PUBLIC_FILES} 个附件（含日志）`);
+  if (shots.some((file) => !SCREENSHOT.test(file.name))) throw new HttpError(400, '截图只收 png / jpg / webp / bmp / gif');
+  const note = clean(form.get('note'), MAX_NOTE);
+  const client = clean(form.get('client'), MAX_CLIENT).replace(/\s+/g, ' ');
+  return createReport(env, {
+    author: PLAYER_REPORTER, result: 'new', note, caseId: null, version, source: 'exe', uploads: [...logs, ...shots], machine, client,
+  });
 }
 
-async function createReport(env, { author, result, note, caseId, version, source, uploads }) {
+async function createReport(env, { author, result, note, caseId, version, source, uploads, machine = '', client = '' }) {
   const row = await env.DB.prepare(
-    'INSERT INTO reports (case_id, author, result, note, version, source, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id',
-  ).bind(caseId, author, result, note, version, source, Date.now()).first();
+    `INSERT INTO reports (case_id, author, result, note, version, source, at, machine_id, client)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id`,
+  ).bind(caseId, author, result, note, version, source, Date.now(), machine, client).first();
   let files;
   try {
     files = await saveFiles(env, row.id, uploads);
@@ -366,7 +399,7 @@ async function saveFiles(env, reportId, uploads) {
 // handled it yet. Someone else's report is a 404 (developers may act on any).
 async function ownReport(env, me, id) {
   const row = Number.isSafeInteger(id) && id > 0 ? await env.DB.prepare('SELECT * FROM reports WHERE id = ?1').bind(id).first() : null;
-  if (!row || (me.role !== 'dev' && (row.author === PUBLIC_REPORTER || row.author !== me.user))) throw new HttpError(404, 'no such report');
+  if (!row || (me.role !== 'dev' && (row.author === PLAYER_REPORTER || row.author !== me.user))) throw new HttpError(404, 'no such report');
   return row;
 }
 
@@ -376,7 +409,7 @@ async function myReports(env, me, ids) {
   const rows = await env.DB.prepare(
     `SELECT id, author, result, status, status_at, reply, reply_at FROM reports WHERE id IN (${list.map((_, i) => '?' + (i + 1)).join(',')})`,
   ).bind(...list).all();
-  return { reports: rows.results.filter((r) => me.role === 'dev' || (r.author !== PUBLIC_REPORTER && r.author === me.user)) };
+  return { reports: rows.results.filter((r) => me.role === 'dev' || (r.author !== PLAYER_REPORTER && r.author === me.user)) };
 }
 
 async function appendReport(request, env, me) {

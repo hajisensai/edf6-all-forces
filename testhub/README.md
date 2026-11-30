@@ -1,14 +1,15 @@
 # 测试站 testhub（https://edf6.fushi.moe）
 
 开发者和测试者共用的一页：下载测试版、看要测什么、提交结果（附录屏 / 日志）、看开发者回复。
-Cloudflare Worker + D1（测试版、测试项、反馈的元数据）+ R2（安装包与附件，桶 `edf6-testhub`），整站要登录，例外是公开下载页和三个策划页的只读查看（见下面「游客」）。
+Cloudflare Worker + D1（测试版、测试项、反馈的元数据）+ R2（安装包与附件，桶 `edf6-testhub`），整站要登录，例外是公开下载页、三个策划页的只读查看（见下面「游客」）和安装器的匿名反馈接口（见下面「玩家反馈」）。
 
 ## 三条路
 
 | 谁 | 做什么 | 怎么做 |
 |---|---|---|
 | CI | 推 main → 本站 `nightly`；在任意分支手动运行 Build → `test`（修复合并前先发给测试者） | `.github/workflows/build.yml` 的「Mirror to the test site」，需要仓库 secret `EDF6_TESTHUB_AUTH`（开发者账号 `user:password`） |
-| 测试者 | 安装器 3 = 下载最新测试版（校验 SHA-256，解压到 exe 旁边）；4 = 回传日志 | `tools/installer.py` → `tools/testhub.py`。回传带上 Mods/Plugins 的全部 `.log`（各留最后 12 MB）/`.ini`、ModLoader 日志、安装清单、各 DLL 的 sha256 与 PE 时间戳、三天内最新的 EDF6 崩溃转储。游戏开着也能传（插件日志是共享读打开的）。账号第一次输入后存在 `%APPDATA%\EDF6AllForces\testhub.json` |
+| 玩家 | 安装器界面的「反馈问题」：自动收集日志、机器 ID、版本，没账号走匿名接口 `/api/exe-feedback` | `tools/installer_ui.py` → `tools/testhub.py post_exe_feedback`（见下面「玩家反馈」） |
+| 测试者 | 安装器 3 = 下载最新测试版（校验 SHA-256，解压到 exe 旁边）；4 = 回传日志（界面里：反馈页登录测试员账号、选测试项） | `tools/installer.py` → `tools/testhub.py`。回传带上 Mods/Plugins 的全部 `.log`（各留最后 12 MB）/`.ini`、ModLoader 日志、安装清单、各 DLL 的 sha256 与 PE 时间戳、三天内最新的 EDF6 崩溃转储。游戏开着也能传（插件日志是共享读打开的）。账号第一次输入后存在 `%APPDATA%\EDF6AllForces\testhub.json` |
 | 开发者 | 看反馈、拉日志、回复、标处理状态、改测试项、手动发包 | `python tools/testhub.py state / pull / reply [--status S] / status ID S / case add|set / publish`（`EDF6_TESTHUB_AUTH=user:password`） |
 | 开发者 | 反馈处理台 `/dev`、拍板台 `/decisions`（顶栏「反馈」「拍板」，只有开发者看得到） | 网页；代理用 `python tools/testhub.py decisions … / leftover`（见下面「拍板台与反馈处理台」） |
 
@@ -131,7 +132,8 @@ secret `ACCOUNTS = "user:password:role[:组名],..."`（role `tester` / `dev`；
 - **反馈处理台 `/dev`**：反馈按处理状态分栏（未结案 / 待处理 / 处理中 / 已修待确认 / 已完成 / 不处理 / 全部，带条数）、搜索（`#编号`、正文、提交人、测试项）、
   一行一条带徽标；详情 `?id=N`：原文、附件、关联的拍板事项、时间线（`report_messages`：回复、状态变化、开发者私注、提交者撤回），
   可回复（同时改状态）、只改状态、写私注（`POST /api/report_note`，提交者看不到）。`/api/reply`、`/api/report_status`、撤回都会记一条进时间线。
-  首页的反馈表、玩家提交、安装器回传日志不变。
+  搜索也匹配机器 ID；安装器匿名反馈（提交人 `@player`）在列表与详情里显示机器 ID、版本、来源 exe 和系统摘要。
+  首页的反馈表、测试员提交、安装器回传日志不变。
 - 接口（都要开发者）：`GET /api/decisions[?sig=]`、`POST /api/decisions {items}`（同 id 跳过）、`GET|POST /api/decisions/:id`（网页拍板 `{v, text, base}`）、
   `POST /api/decisions/:id/note|close|verdict|files`、`GET|DELETE /api/decisions/:id/files/:n`；`GET /api/dev/reports?status=&q=&before=`、`GET /api/dev/reports/:id`、`POST /api/report_note`。
 - 已有库执行一次 `migrations/0011-decisions.sql`（可重复执行；把已有的开发者回复补进时间线）。测试 `test/decisions.test.mjs`。
@@ -164,7 +166,7 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 
 ## 公开下载页（/download）
 
-公开下载页放最新分享包，链接可以直接发给玩家（https://edf6.fushi.moe/download）。玩家可在页面上免登录提交反馈，支持文字和至多 5 个附件，整次提交上限 25 MiB，每个来源 IP 每小时至多 5 次。开发者在原有反馈记录中查看和处理，反馈内容和附件仅开发者可见。
+公开下载页放最新分享包，链接可以直接发给玩家（https://edf6.fushi.moe/download）。页面上没有反馈表单，只提示「反馈请在安装器里提交」（见下面「玩家反馈」）。
 
 两个槽位各放最新一版：
 `main` 主包、`models` 模型包（主包的 `models-required.json` 写明要哪一版模型包）。
@@ -178,3 +180,20 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 发布：`python tools/testhub.py share <zip>... --slot main|models [--version V] [--notes TEXT] [--part-mb N]`（开发者账号；多个 zip 即同一版的多个文件，按给出的顺序，必须带 `--version`；`--part-mb` 是每个上传请求的大小，默认 64，上行慢时用 8 之类的小值，避免单个请求太久被断开，每个文件最多 999 片）。每片上传时带 SHA-256，由 R2 校验；
 每片先 `GET /api/share/part`（同样的查询参数，不带数据）问一句，已存在且哈希、大小相同的片不再发送，所以断线后原样重跑只会补传缺的片。最后一步 publish 一次带上全部文件，逐个核对分片首尾相接、大小与哈希，再切换该槽位的 `latest.json`；
 每个槽位只留这一版，旧版本全部删除（省 R2 空间；正在下载旧版的人会中断，刷新页面拿新版）。
+
+## 玩家反馈（安装器 → POST /api/exe-feedback）
+
+用户 2026-11-30：「网页上的删掉吧，改成必须从 exe 里面反馈……会自动带上日志、id 之类的数据，这样不怕被刷了」。
+PR #450 的下载页免登录表单（`/api/download-feedback`，提交人 `@download`）已删除；反馈只从安装器界面（`tools/installer_ui.py`）发。
+
+- 请求：`multipart/form-data`，**不能带 `Origin`**（任何网页、包括本站自己的页面都回 403；安装器是 urllib，没有 Origin）。
+  - 头 `X-EDF6-Machine`：64 位小写十六进制，必填。安装器对 `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid` 加盐做 SHA-256（`tools/testhub.py machine_id`），不上传原值。
+  - `version` 必填（安装器构建名）；`logs` 必填，恰好一个 `.zip`（以 `PK` 开头，安装器 `testhub.collect` 自动收集）；
+    `note` 可选；`client` 可选（一行系统摘要：Windows 版本、EDF.dll 时间戳 / 是否 Steam 版、已装插件）；`file` 可选截图（png / jpg / webp / bmp / gif）。
+  - 上限：整次 25 MiB、日志加截图共 5 个文件。
+- 限流：每个来源 IP（`cf-connecting-ip`，以 `SESSION_SECRET` 加盐哈希后记）**和**每个机器 ID 各自每小时 20 次，同一条语句同时记两边，任一边满了回 429、两边都不记；
+  在读请求体之前就记账，计数行放 `write_log`（前缀 `exe-feedback:`），过期即删。
+- 存储：`reports` 一行，`author = '@player'`、`source = 'exe'`、`result = 'new'`、`machine_id`、`client` 两列（`migrations/0012`），附件进 R2。
+  只有开发者能看到（`/api/state`、`/file/N`、`/api/report/mine` 对其他账号都隐藏），开发者在首页反馈记录、`/dev`、`testhub.py state / pull` 里看到机器 ID、版本和来源。
+- 已有库执行一次 `migrations/0012-exe-feedback.sql`（**不可重复执行**：ADD COLUMN 第二次会报错）：加两列，把旧的 `@download` 报告改成 `@player`（仍只给开发者看），删掉旧限流行。
+- 测试 `test/hub.test.mjs`（`exe feedback: …`、`migration 0012 …`）。

@@ -1,0 +1,484 @@
+"""The installer's own window (tools/installer_ui.py, pywebview in a native window) and its anonymous feedback
+(tools/testhub.py feedback_request / send_feedback, the site's POST /api/exe-feedback), offline: no window is shown,
+nothing is sent, no game folder is touched.
+
+- the machine id: a salted SHA-256 of MachineGuid, the GUID itself never in it; EDF_STAMP kept equal to pylib's;
+- feedback_request: no Authorization / Origin, the id in X-EDF6-Machine, the multipart fields the worker reads, the
+  site's limits (five files, 25 MiB) refused before sending; check_screenshots' count / kind / size;
+- state / pull print a report's source, machine id and client line, the player's text cleaned of control characters;
+- the WebView2 check (registry injected), the page inlined into one string, the menu items' child command;
+- Task / Api: a child's output streamed (a progress line's carriage return kept), answers echoed (a password as
+  stars), end of input, one task at a time, the window's close refused while it runs, EDF6_DIR for a picked folder;
+- Api feedback: what prepare shows, how send routes (tester account or anonymous);
+- installer.run: --console / --ui-child / a mode / a piped stdin never open the window;
+- build_release: pywebview / pythonnet / clr_loader required, and build_exe passes their hidden imports, collected
+  data and DLLs, the page files and installer_ui itself to PyInstaller.
+
+  python tests/test_installer_ui.py
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import urllib.request
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+for _d in ('pylib', 'tools'):
+    if str(ROOT / _d) not in sys.path:
+        sys.path.insert(0, str(ROOT / _d))
+
+import build_release  # noqa: E402
+import gamedir  # noqa: E402
+import installer  # noqa: E402
+import installer_ui  # noqa: E402
+import testhub  # noqa: E402
+
+GUID = '3F2504E0-4F89-11D3-9A0C-0305E82C3301'
+MACHINE = testhub.machine_hash(GUID)
+
+
+def zip_bytes(files: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return buf.getvalue()
+
+
+def multipart_parts(req: urllib.request.Request) -> dict[str, list[tuple[str | None, bytes]]]:
+    """The request's multipart body as {field: [(filename, data)]}."""
+    ctype = req.get_header('Content-type')
+    boundary = ctype.split('boundary=')[1].encode()
+    out: dict[str, list[tuple[str | None, bytes]]] = {}
+    for part in req.data.split(b'--' + boundary)[1:]:
+        if part.startswith(b'--'):
+            break
+        head, _, body = part.lstrip(b'\r\n').partition(b'\r\n\r\n')
+        disp = head.decode('utf-8').split('\r\n')[0]
+        name = disp.split('name="')[1].split('"')[0]
+        fname = disp.split('filename="')[1].split('"')[0] if 'filename="' in disp else None
+        out.setdefault(name, []).append((fname, body[:-2] if body.endswith(b'\r\n') else body))
+    return out
+
+
+class MachineIdTests(unittest.TestCase):
+    def test_hash_is_salted_sha256_of_the_normalized_guid(self) -> None:
+        self.assertRegex(MACHINE, r'^[0-9a-f]{64}$')
+        self.assertEqual(MACHINE, testhub.machine_hash('  ' + GUID.lower() + '\n'))
+        want = hashlib.sha256((testhub.MACHINE_SALT + GUID.lower()).encode()).hexdigest()
+        self.assertEqual(MACHINE, want)
+        self.assertNotEqual(MACHINE, hashlib.sha256(GUID.lower().encode()).hexdigest(), 'unsalted')
+        self.assertNotIn(GUID.lower().replace('-', ''), MACHINE)
+        self.assertNotEqual(MACHINE, testhub.machine_hash('00000000-0000-0000-0000-000000000000'))
+
+    def test_machine_id_reads_this_machine(self) -> None:
+        if os.name != 'nt':
+            self.skipTest('Windows only')
+        mid = testhub.machine_id()
+        self.assertRegex(mid, r'^[0-9a-f]{64}$')
+        self.assertEqual(mid, testhub.machine_id())
+
+    def test_edf_stamp_matches_pylib(self) -> None:
+        self.assertEqual(testhub.EDF_STAMP, gamedir.EDF_STAMP)
+
+
+class FeedbackRequestTests(unittest.TestCase):
+    LOGS = ('logs-1.zip', zip_bytes({'versions.txt': b'v'}))
+
+    def test_request_shape(self) -> None:
+        req = testhub.feedback_request(MACHINE, 'edf6-1.2.3', 'installer x; Windows 10', '坏了\n第二行', self.LOGS,
+                                       [('a"b\r\n.png', b'\x89PNG..'), ('dir/c.jpg', b'jpg')], site='https://hub.test')
+        self.assertEqual(req.full_url, 'https://hub.test/api/exe-feedback')
+        self.assertEqual(req.get_method(), 'POST')
+        heads = {k.lower(): v for k, v in req.header_items()}
+        self.assertNotIn('authorization', heads)
+        self.assertNotIn('origin', heads)
+        self.assertNotIn('cookie', heads)
+        self.assertEqual(heads['x-edf6-machine'], MACHINE)
+        self.assertEqual(heads['user-agent'], 'edf6-installer')
+        parts = multipart_parts(req)
+        self.assertEqual(parts['version'], [(None, b'edf6-1.2.3')])
+        self.assertEqual(parts['client'], [(None, b'installer x; Windows 10')])
+        self.assertEqual(parts['note'], [(None, '坏了\n第二行'.encode())])
+        self.assertEqual(parts['logs'], [('logs-1.zip', self.LOGS[1])])
+        self.assertEqual([n for n, _ in parts['file']], ['a_b__.png', 'c.jpg'])
+        self.assertEqual(parts['file'][1][1], b'jpg')
+
+    def test_refusals(self) -> None:
+        bad = [
+            dict(machine=GUID),                                  # the raw GUID never goes
+            dict(machine=MACHINE.upper()),
+            dict(machine=MACHINE[:-1]),
+            dict(version=''),
+            dict(logs=('logs.zip', b'not a zip')),
+            dict(shots=[(f'{i}.png', b'x') for i in range(testhub.FEEDBACK_FILES)]),
+            dict(note='x' * (testhub.FEEDBACK_UPLOAD + 1)),
+        ]
+        for kw in bad:
+            args = dict(machine=MACHINE, version='v', client='c', note='n', logs=self.LOGS, shots=[])
+            args.update(kw)
+            with self.subTest(kw=list(kw)), self.assertRaises(testhub.HubError):
+                testhub.feedback_request(**args)
+        ok = testhub.feedback_request(MACHINE, 'v', 'c', 'n', self.LOGS,
+                                      [(f'{i}.png', b'x') for i in range(testhub.FEEDBACK_FILES - 1)])
+        self.assertEqual(len(multipart_parts(ok)['file']), testhub.FEEDBACK_FILES - 1)
+
+    def test_limits_match_the_worker(self) -> None:
+        js = (ROOT / 'testhub' / 'src' / 'worker.js').read_text(encoding='utf-8')
+        self.assertIn('/api/exe-feedback', js)
+        self.assertIn('const PUBLIC_UPLOAD = 25 * 1024 * 1024;', js)
+        self.assertEqual(testhub.FEEDBACK_UPLOAD, 25 * 1024 * 1024)
+        self.assertIn(f'const PUBLIC_FILES = {testhub.FEEDBACK_FILES};', js)
+        self.assertIn('x-edf6-machine', js.lower())
+        self.assertLess(testhub.FEEDBACK_LOGS + testhub.FEEDBACK_SHOTS, testhub.FEEDBACK_UPLOAD)
+
+    def test_check_screenshots(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            paths = []
+            for i in range(testhub.FEEDBACK_FILES):
+                p = os.path.join(d, f'{i}.PNG')
+                with open(p, 'wb') as f:
+                    f.write(b'x' * (i + 1))
+                paths.append(p)
+            self.assertEqual(testhub.check_screenshots(paths[:2]), [(paths[0], 1), (paths[1], 2)])
+            with self.assertRaises(testhub.HubError):
+                testhub.check_screenshots(paths)                       # five: the logs take one of the five files
+            txt = os.path.join(d, 'notes.txt')
+            open(txt, 'wb').close()
+            with self.assertRaises(testhub.HubError):
+                testhub.check_screenshots([txt])
+            with self.assertRaises(testhub.HubError):
+                testhub.check_screenshots([os.path.join(d, 'gone.png')])
+            big = os.path.join(d, 'big.png')
+            with open(big, 'wb') as f:
+                f.truncate(testhub.FEEDBACK_SHOTS + 1)
+            with self.assertRaises(testhub.HubError):
+                testhub.check_screenshots([big])
+
+    def test_send_feedback_routes(self) -> None:
+        fb = testhub.Feedback(MACHINE, 'v1', 'sys line', 'logs.zip', self.LOGS[1], [('versions.txt', 1)])
+        with patch.object(testhub, 'post_feedback', return_value=41) as post, \
+                patch.object(testhub, 'post_report', side_effect=AssertionError('tester route')):
+            self.assertEqual(testhub.send_feedback(fb, 'note', []), 41)
+        req = post.call_args.args[0]
+        self.assertEqual(req.get_header('X-edf6-machine'), MACHINE)
+        hub = object()
+        with patch.object(testhub, 'post_report', return_value=42) as rep, \
+                patch.object(testhub, 'post_feedback', side_effect=AssertionError('anonymous route')):
+            self.assertEqual(testhub.send_feedback(fb, 'note', [], hub, 7, 'fail'), 42)
+        h, case, result, text, version, files = rep.call_args.args
+        self.assertEqual((h, case, result, version), (hub, 7, 'fail', 'v1'))
+        self.assertIn('note', text)
+        self.assertIn('[sys line]', text)
+        self.assertEqual(files, [('logs.zip', self.LOGS[1])])
+
+
+class DeveloperViewTests(unittest.TestCase):
+    def test_origin_and_state_show_machine_and_client_cleaned(self) -> None:
+        r = {'id': 9, 'status': None, 'case_id': None, 'result': 'new', 'author': '@player', 'version': 'v9',
+             'reply': '', 'note': 'n', 'files': [{'name': 'logs.zip'}], 'source': 'exe',
+             'machine_id': MACHINE, 'client': 'Windows\x1b[31m 10\u202e\r\nfake line'}
+        origin = testhub._origin(r)
+        self.assertIn('source=exe', origin)
+        self.assertIn(f'machine={MACHINE[:16]}', origin)
+        self.assertNotIn(MACHINE, origin)
+        for ch in ('\x1b', '\u202e', '\r', '\n'):
+            self.assertNotIn(ch, origin)
+        self.assertEqual(testhub._origin({'source': None}), '  source=-')
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            testhub._print_state({'builds': [], 'cases': [], 'reports': [r]})
+        line = out.getvalue()
+        self.assertEqual(line.count('\n'), 1, line)
+        self.assertIn('by @player v9', line)
+        self.assertIn('machine=', line)
+        self.assertIn('client=', line)
+
+
+class WindowPieceTests(unittest.TestCase):
+    def test_webview2_version(self) -> None:
+        self.assertIsNone(installer_ui.webview2_version(lambda hive, path: None))
+        self.assertIsNone(installer_ui.webview2_version(lambda hive, path: '0.0.0.0'))       # uninstalled leaves this
+        self.assertIsNone(installer_ui.webview2_version(lambda hive, path: '86.0.621.99'))
+        self.assertIsNone(installer_ui.webview2_version(lambda hive, path: 'garbage'))
+        seen = []
+
+        def read(hive: str, path: str) -> str | None:
+            seen.append((hive, path))
+            return '120.0.1.2' if hive == 'HKCU' and installer_ui.WEBVIEW2_CLIENTS[2] in path else None
+        self.assertEqual(installer_ui.webview2_version(read), '120.0.1.2')
+        self.assertTrue(any('WOW6432Node' in p for _, p in seen))
+        self.assertEqual(installer_ui.webview2_version(lambda h, p: '86.0.622.0'), '86.0.622.0')
+
+    def test_page_inlined(self) -> None:
+        html = installer_ui.page_html()
+        self.assertNotIn('/*STYLE*/', html)
+        self.assertNotIn('/*SCRIPT*/', html)
+        self.assertIn('Content-Security-Policy', html)
+        self.assertIn('window.pywebview', html)
+        self.assertNotIn('innerHTML', html, 'the page shows every text with textContent')
+        self.assertNotRegex(html, r'(?i)<script[^>]+src=|<link[^>]+href=|https?://', 'nothing loaded from outside')
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in zip(installer_ui.PAGE_FILES, ('<style>/*STYLE*/</style><script>/*SCRIPT*/</script>',
+                                                             'b{}', 'x = "</script>"')):
+                Path(d, name).write_text(text, encoding='utf-8')
+            with self.assertRaises(ValueError):
+                installer_ui.page_html(d)
+            Path(d, 'app.js').write_text('x=1', encoding='utf-8')
+            self.assertEqual(installer_ui.page_html(d), '<style>b{}</style><script>x=1</script>')
+            Path(d, 'index.html').write_text('/*SCRIPT*/ /*SCRIPT*/ /*STYLE*/', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                installer_ui.page_html(d)
+
+    def test_page_dir_is_the_bundle(self) -> None:
+        self.assertEqual(installer_ui.page_dir(), str(ROOT / 'tools' / 'installer_page'))
+        with patch.object(sys, '_MEIPASS', 'X:/bundle', create=True):
+            self.assertEqual(installer_ui.page_dir(), os.path.join('X:/bundle', installer_ui.PAGE_DIR))
+
+    def test_child_command(self) -> None:
+        cmd = installer_ui.child_command('install', 'en')
+        self.assertEqual(cmd[0], sys.executable)
+        self.assertEqual(os.path.normcase(cmd[1]), os.path.normcase(str(ROOT / 'tools' / 'installer.py')))
+        self.assertEqual(cmd[2:], ['--ui-child', '--lang', 'en', 'install'])
+        with patch.object(sys, 'frozen', True, create=True):
+            self.assertEqual(installer_ui.child_command('loadout', 'zh'),
+                             [sys.executable, '--ui-child', '--lang', 'zh', 'loadout'])
+        with self.assertRaises(ValueError):
+            installer_ui.child_command('loadout-generate', 'zh')
+
+    def test_modes_are_the_console_menu(self) -> None:
+        import re
+        src = (ROOT / 'tools' / 'installer.py').read_text(encoding='utf-8')
+        menu = re.search(r"if mode not in \(([^)]*)\):", src)
+        self.assertTrue(menu, 'installer.main: its modes')
+        console = set(re.findall(r"'([a-z]+)'", menu.group(1)))
+        # logs (menu 4) is the window's feedback page; every other menu item is a card
+        self.assertEqual(set(installer_ui.MODES), console - {'logs'})
+
+
+CHILD = r'''
+import os, sys
+out = sys.stdout.buffer
+out.write("开始 hello\n".encode()); out.flush()
+out.write(b"progress 50%\r"); out.flush()
+out.write(("dir=" + os.environ.get("EDF6_DIR", "-") + "\n").encode()); out.flush()
+line = sys.stdin.buffer.readline().decode("utf-8")
+out.write(("got:" + line).encode()); out.flush()
+rest = sys.stdin.buffer.readline()
+out.write(b"eof\n" if not rest else b"more\n"); out.flush()
+sys.exit(3)
+'''
+
+
+class TaskTests(unittest.TestCase):
+    def wait_for(self, task: installer_ui.Task, text: str) -> str:
+        import time
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            got = task.output(0)['text']
+            if text in got:
+                return got
+            time.sleep(0.02)
+        self.fail(f'{text!r} not in {task.output(0)!r}')
+
+    def test_task_streams_and_answers(self) -> None:
+        task = installer_ui.Task('install', [sys.executable, '-c', CHILD], dict(os.environ))
+        got = self.wait_for(task, 'dir=')
+        self.assertIn('开始 hello\nprogress 50%\r', got)
+        self.assertTrue(task.running)
+        task.send('密码 x\ny', secret=True)
+        self.wait_for(task, 'got:')
+        task.end_input()
+        self.assertEqual(task.wait(30), 3)
+        out = task.output(0)
+        self.assertEqual((out['running'], out['code'], out['mode']), (False, 3, 'install'))
+        self.assertIn('*' * len('密码 x y') + '\n', out['text'])
+        self.assertNotIn('密码 x y\n*', out['text'])
+        self.assertIn('got:密码 x y\n', out['text'])       # the line break inside the answer did not split it
+        self.assertTrue(out['text'].endswith('eof\n'))
+        tail = task.output(out['next'])
+        self.assertEqual(tail['text'], '')
+        with self.assertRaises(testhub.HubError):
+            task.send('late')
+
+    def test_output_keeps_the_newest(self) -> None:
+        task = installer_ui.Task('check', [sys.executable, '-c', 'pass'], dict(os.environ))
+        task.wait(30)
+        with patch.object(installer_ui, 'OUTPUT_KEEP', 10):
+            for piece in ('aaaa', 'bbbb', 'cccc', 'dddd'):
+                task._append(piece)
+        out = task.output(0)
+        self.assertEqual(out['text'], 'ccccdddd')
+        self.assertEqual(out['next'], 4)
+        self.assertEqual(task.output(3)['text'], 'dddd')
+
+
+class ApiTests(unittest.TestCase):
+    def test_task_flow_and_close(self) -> None:
+        api = installer_ui.Api('build-x', env=dict(os.environ))
+        self.assertTrue(api._on_closing())
+        self.assertEqual(api.task_output()['running'], False)
+        self.assertIn('error', api.task_input('x'))
+        self.assertIn('error', api.start_task('format-disk'))
+        with tempfile.TemporaryDirectory() as game:
+            api._game = game
+            with patch.object(installer_ui, 'child_command', return_value=[sys.executable, '-c', CHILD]) as cc:
+                self.assertEqual(api.start_task('update'), {'mode': 'update', 'next': 0})
+                cc.assert_called_once_with('update', installer_ui.lang())
+                self.assertIn('error', api.start_task('install'))           # one at a time
+            self.assertFalse(api._on_closing())                             # the window stays while it runs
+            self.assertTrue(api.task_output(0)['close_blocked'])
+            import time
+            deadline = time.monotonic() + 30
+            while 'dir=' not in api.task_output(0)['text'] and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertIn(f'dir={game}\n', api.task_output(0)['text'])
+            self.assertEqual(api.task_input('hi'), {'ok': True})
+            self.assertEqual(api.task_end_input(), {'ok': True})
+            api._task.wait(30)
+        out = api.task_output(0)
+        self.assertEqual((out['running'], out['code']), (False, 3))
+        self.assertTrue(api._on_closing())
+
+    def test_exposed_names(self) -> None:
+        public = {n for n in dir(installer_ui.Api) if not n.startswith('_')}
+        self.assertEqual(public, {'info', 'set_language', 'pick_game', 'start_task', 'task_output', 'task_input',
+                                  'task_end_input', 'feedback_prepare', 'feedback_add_screenshots',
+                                  'feedback_check_screenshots', 'feedback_show_logs', 'feedback_send', 'account_login'})
+        api = installer_ui.Api(env={})
+        self.assertFalse([n for n in vars(api) if not n.startswith('_')], 'state stays out of the page')
+
+    def test_feedback_prepare_and_send(self) -> None:
+        fb = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs.zip', b'PK..', [('a.log', 10), ('versions.txt', 3)])
+
+        class Hub:
+            user = 'tester1'
+
+            def get_json(self, path: str) -> dict:
+                assert path == '/api/state'
+                return {'cases': [{'id': 5, 'title': '<b>x</b>', 'status': 'open'},
+                                  {'id': 6, 'title': 'old', 'status': 'closed'}]}
+        api = installer_ui.Api('v2', env={})
+        with patch.object(installer_ui.gamedir, 'find', return_value=None):
+            self.assertIn('error', api.feedback_prepare())
+        self.assertIn('error', api.feedback_send('n'))                     # nothing gathered yet
+        api._game = 'D:/Game'
+        with patch.object(testhub, 'prepare_feedback', return_value=fb) as prep, \
+                patch.object(testhub, 'saved_hub', return_value=Hub()):
+            got = api.feedback_prepare()
+        prep.assert_called_once_with('D:/Game', 'v2')
+        self.assertEqual(got['machine'], MACHINE)
+        self.assertEqual(got['logs_size'], 4)
+        self.assertEqual(got['entries'], [['a.log', 10], ['versions.txt', 3]])
+        self.assertEqual(got['account'], {'user': 'tester1', 'cases': [{'id': 5, 'title': '<b>x</b>'}], 'error': ''})
+        self.assertEqual(got['limits']['shots'], testhub.FEEDBACK_FILES - 1)
+
+        with patch.object(testhub, 'saved_hub', return_value=None):
+            self.assertIn('error', api.feedback_send('n', as_tester=True))
+        with patch.object(testhub, 'saved_hub', side_effect=AssertionError('anonymous needs no account')), \
+                patch.object(testhub, 'send_feedback', return_value=77) as send:
+            self.assertEqual(api.feedback_send('说明', ['a.png'], False, '5', 'pass'), {'id': 77})
+        self.assertEqual(send.call_args.args, (fb, '说明', ['a.png'], None, 5, 'pass'))
+        self.assertIn('error', api.feedback_send('again'))                 # sent: the next one gathers fresh logs
+
+        api._feedback = fb
+        hub = Hub()
+        with patch.object(testhub, 'saved_hub', return_value=hub), \
+                patch.object(testhub, 'send_feedback', return_value=78) as send:
+            self.assertEqual(api.feedback_send('n', [], True, 'x; drop', 'rm -rf'), {'id': 78})
+        self.assertEqual(send.call_args.args, (fb, 'n', [], hub, None, 'new'))
+
+    def test_guard_turns_failures_into_errors(self) -> None:
+        api = installer_ui.Api(env={})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(api._guard(lambda: 1 / 0), {'error': 'ZeroDivisionError: division by zero'})
+        self.assertIn('error', api.account_login('', ''))
+        self.assertIn('error', api.feedback_check_screenshots(['x.exe']))
+
+
+class RunTests(unittest.TestCase):
+    def run_installer(self, argv: list[str], tty: bool) -> list:
+        calls = []
+
+        class Stdin(io.StringIO):
+            def isatty(self) -> bool:
+                return tty
+        with patch.object(sys, 'argv', ['installer.py'] + argv), patch.object(sys, 'stdin', Stdin()), \
+                patch.object(installer, 'main', side_effect=lambda a: calls.append(('main', a)) or 0), \
+                patch.object(installer, 'child_streams', side_effect=lambda: calls.append(('child',))), \
+                patch.object(installer_ui, 'run_window', side_effect=lambda a, b: calls.append(('window', a)) or 0):
+            self.assertEqual(installer.run(), 0)
+        return calls
+
+    def test_window_only_when_bare_on_a_console(self) -> None:
+        self.assertEqual(self.run_installer([], True), [('window', [])])
+        self.assertEqual(self.run_installer(['--lang', 'en'], True), [('window', ['--lang', 'en'])])
+        self.assertEqual(self.run_installer([], False), [('main', [])])
+        self.assertEqual(self.run_installer(['--console'], True), [('main', [])])
+        self.assertEqual(self.run_installer(['install'], True), [('main', ['install'])])
+        self.assertEqual(self.run_installer(['--ui-child', '--lang', 'en', 'check'], True),
+                         [('child',), ('main', ['--lang', 'en', 'check'])])
+
+    def test_no_webview2_falls_back_to_the_console(self) -> None:
+        with patch.object(installer_ui, 'webview2_version', return_value=None), \
+                patch.object(installer_ui, '_message_box') as box, \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertIsNone(installer_ui.run_window([], 'b'))
+        box.assert_called_once()
+        self.assertIn('WebView2', out.getvalue())
+        self.assertIn('WebView2', box.call_args.args[0])
+
+
+class PackagingTests(unittest.TestCase):
+    def test_bundled_and_ci(self) -> None:
+        mods = {m for m, _ in build_release.BUNDLED}
+        self.assertTrue({'webview', 'pythonnet', 'clr_loader'} <= mods)
+        yml = (ROOT / '.github' / 'workflows' / 'build.yml').read_text(encoding='utf-8')
+        self.assertIn('pywebview', yml)
+
+    def test_build_exe_passes_the_window(self) -> None:
+        runs = []
+
+        def fake_run(cmd, **kw):  # noqa: ANN001, ANN003
+            runs.append(cmd)
+            raise RuntimeError('stop after PyInstaller')
+        with tempfile.TemporaryDirectory() as work, \
+                patch.object(build_release, 'WORK', work), \
+                patch.object(build_release, 'check_bundled'), \
+                patch.object(build_release, 'cmpl_binary', return_value=[]), \
+                patch.object(build_release, 'plugin_data', return_value=[]), \
+                patch.object(build_release.subprocess, 'run', side_effect=fake_run):
+            with self.assertRaises(RuntimeError):
+                build_release.build_exe('edf6-test')
+        cmd = runs[0]
+        self.assertIn('PyInstaller', cmd)
+        pairs = list(zip(cmd, cmd[1:]))
+        for mod in build_release.WINDOW_IMPORTS + ('installer_ui', 'testhub'):
+            self.assertIn(('--hidden-import', mod), pairs)
+        for need in ('webview', 'webview.platforms.edgechromium', 'webview.platforms.winforms', 'clr', 'clr_loader'):
+            self.assertIn(need, build_release.WINDOW_IMPORTS)
+        for flag_pkg in build_release.WINDOW_COLLECT:
+            self.assertIn(flag_pkg, pairs)
+        for flag_pkg in (('--collect-data', 'webview'), ('--collect-binaries', 'webview'),
+                         ('--collect-binaries', 'pythonnet')):
+            self.assertIn(flag_pkg, pairs)
+        datas = [b for a, b in pairs if a == '--add-data']
+        for name in installer_ui.PAGE_FILES:
+            src = os.path.join(build_release.WINDOW_PAGE, name)
+            self.assertTrue(os.path.isfile(src), src)
+            self.assertIn(f'{src}{os.pathsep}{installer_ui.PAGE_DIR}', datas)
+        self.assertEqual(cmd[-1], os.path.join(build_release.ROOT, 'tools', 'installer.py'))
+
+    def test_check_package_loads_the_window(self) -> None:
+        self.assertEqual(installer_ui.check_package(), 'window=1')
+
+
+if __name__ == '__main__':
+    unittest.main()

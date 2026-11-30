@@ -1,0 +1,451 @@
+"""The installer's window: tools/installer.py opens it when the exe is double-clicked (no mode, no --console, a
+console to read from). A native window of the installer's own (pywebview on Windows' WebView2 runtime: the
+installer's title and icon, no address bar or tabs; never a browser), its page tools/installer_page/ inlined
+into one HTML string, and the page calls Python straight through pywebview's js_api bridge (Api): no local
+HTTP server, no port, no token.
+
+Every console menu item runs as it does in the console, in a child of this process (installer.py --ui-child
+--lang L MODE): its output streams into the page (Api.task_output, polled), and the page's input line answers
+its prompts (ask() reads the child's stdin; closing it is the console's "just Enter": cancel). One task at a
+time; the window does not close while one runs (closing it would leave a hidden install writing the game).
+
+The feedback page (Api.feedback_*): the logs zip (testhub.collect, bounded), the machine id (a salted SHA-256 of
+MachineGuid), the installer's version, Windows and EDF.dll / plugin stamps, a note and screenshots; every file is
+listed before it goes. With a tester's account it goes to /api/report with a test case and a result, without one
+to the anonymous /api/exe-feedback (testhub.py).
+
+No WebView2 runtime: no fallback to a browser or to MSHTML; one line in the console, a message box saying so,
+and run_window returns None: installer.py goes on with the console menu (--console always gets that menu).
+"""
+from __future__ import annotations
+
+import codecs
+import ctypes
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import traceback
+from typing import Any
+
+import gamedir
+import testhub
+from i18n import lang, set_lang, take_lang_arg, tr
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PAGE_DIR = 'installer_page'            # tools/installer_page; build_release.py bundles it under this name
+PAGE_FILES = ('index.html', 'style.css', 'app.js')
+# The console menu's modes (installer.py main), each a button of the window; feedback is the window's own page.
+MODES = ('install', 'uninstall', 'update', 'check', 'campaign', 'support', 'loadout')
+OUTPUT_KEEP = 4 << 20                  # characters of a task's output kept for the page (an install prints far less)
+# WebView2 (Evergreen runtime, beta, dev, canary): pywebview's own test (webview/platforms/winforms.py _is_chromium),
+# done first so its fallback to MSHTML is never reached.
+WEBVIEW2_CLIENTS = ('{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}', '{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}',
+                    '{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}', '{65C35B14-6C1D-4122-AC46-7148CC9D6497}')
+WEBVIEW2_MIN = (86, 0, 622, 0)
+WEBVIEW2_URL = 'https://go.microsoft.com/fwlink/p/?LinkId=2124703'
+CREATE_NO_WINDOW = 0x08000000
+
+
+def page_dir() -> str:
+    """The page's folder: in PyInstaller's bundle (_MEIPASS, where build_release.window_args puts it), else beside
+    this file. Keyed on the bundle itself, like pylib/edf6native.path."""
+    base = getattr(sys, '_MEIPASS', None)
+    return os.path.join(base, PAGE_DIR) if base else os.path.join(HERE, PAGE_DIR)
+
+
+def page_html(folder: str | None = None) -> str:
+    """index.html with style.css and app.js put in its <style> / <script> placeholders: one string for the window
+    (WebView2's NavigateToString), nothing served."""
+    folder = folder or page_dir()
+    html, css, js = (Path(folder, n).read_text(encoding='utf-8') for n in PAGE_FILES)
+    if '</script' in js.lower() or '</style' in css.lower():
+        raise ValueError('the page script / style must not close its own element')
+    for mark in ('/*STYLE*/', '/*SCRIPT*/'):
+        if html.count(mark) != 1:
+            raise ValueError(f'index.html: {mark} must appear once')
+    return html.replace('/*STYLE*/', css).replace('/*SCRIPT*/', js)
+
+
+def _version(text: str) -> tuple[int, ...]:
+    try:
+        return tuple(int(p) for p in str(text).split('.'))
+    except ValueError:
+        return ()
+
+
+def webview2_version(read=None) -> str | None:  # noqa: ANN001 - read(hive, path) -> pv or None; a test's registry
+    """The installed WebView2 runtime's version (86.0.622.0 or newer), else None. `read` defaults to the registry:
+    HKCU, then HKLM's 32-bit view (where the 64-bit Windows installer puts it) and HKLM itself."""
+    if read is None:
+        read = _read_pv
+    for key in WEBVIEW2_CLIENTS:
+        for hive, path in (('HKCU', rf'SOFTWARE\Microsoft\EdgeUpdate\Clients\{key}'),
+                           ('HKLM', rf'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{key}'),
+                           ('HKLM', rf'SOFTWARE\Microsoft\EdgeUpdate\Clients\{key}')):
+            pv = read(hive, path)
+            if pv and _version(pv) >= WEBVIEW2_MIN:
+                return str(pv)
+    return None
+
+
+def _read_pv(hive: str, path: str) -> str | None:
+    try:
+        import winreg
+        root = winreg.HKEY_CURRENT_USER if hive == 'HKCU' else winreg.HKEY_LOCAL_MACHINE
+        with winreg.OpenKey(root, path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as k:
+            return str(winreg.QueryValueEx(k, 'pv')[0])
+    except (ImportError, OSError):
+        return None
+
+
+def child_command(mode: str, code: str) -> list[str]:
+    """A menu item's child: the frozen exe itself, or this checkout's installer.py under the same Python."""
+    if mode not in MODES:
+        raise ValueError(f'mode {mode!r}')
+    head = [sys.executable] if getattr(sys, 'frozen', False) else [sys.executable, os.path.join(HERE, 'installer.py')]
+    return head + ['--ui-child', '--lang', code, mode]
+
+
+class Task:
+    """A menu item running in its child: its output (stdout and stderr, UTF-8) gathered as it comes, its prompts
+    answered through its stdin."""
+
+    def __init__(self, mode: str, cmd: list[str], env: dict[str, str]) -> None:
+        self.mode = mode
+        self.code: int | None = None
+        self._text: list[str] = []
+        self._size = 0
+        self._dropped = 0
+        self._lock = threading.Lock()
+        self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                      env=env, creationflags=CREATE_NO_WINDOW if os.name == 'nt' else 0)
+        self._reader = threading.Thread(target=self._read, name=f'task-{mode}', daemon=True)
+        self._reader.start()
+
+    def _append(self, text: str) -> None:
+        with self._lock:
+            self._text.append(text)
+            self._size += len(text)
+            while self._size > OUTPUT_KEEP and len(self._text) > 1:   # the oldest output goes first
+                self._size -= len(self._text[0])
+                self._dropped += 1
+                del self._text[0]
+
+    def _read(self) -> None:
+        decoder = codecs.getincrementaldecoder('utf-8')('replace')
+        out = self._proc.stdout
+        assert out is not None
+        while True:
+            chunk = out.read1(65536)   # type: ignore[attr-defined]
+            if not chunk:
+                break
+            text = decoder.decode(chunk)
+            if text:
+                self._append(text)
+        out.close()
+        tail = decoder.decode(b'', final=True)
+        if tail:
+            self._append(tail)
+        self.code = self._proc.wait()
+        if self._proc.stdin is not None and not self._proc.stdin.closed:   # the child is gone: nothing reads it now
+            try:
+                self._proc.stdin.close()
+            except OSError:
+                pass
+
+    @property
+    def running(self) -> bool:
+        return self.code is None
+
+    def output(self, since: int) -> dict[str, Any]:
+        """The output after piece `since` (pieces counted from the start, the dropped ones too)."""
+        with self._lock:
+            start = max(since - self._dropped, 0)
+            return {'text': ''.join(self._text[start:]), 'next': self._dropped + len(self._text),
+                    'running': self.running, 'code': self.code, 'mode': self.mode}
+
+    def send(self, line: str, secret: bool = False) -> None:
+        """One answer to the child's prompt; echoed into the output (a password as stars), as a console would."""
+        stdin = self._proc.stdin
+        if stdin is None or stdin.closed or not self.running:
+            raise testhub.HubError(tr('任务没有在等输入', 'the task is not waiting for input'))
+        line = line.replace('\r', ' ').replace('\n', ' ')
+        stdin.write((line + '\n').encode('utf-8'))
+        stdin.flush()
+        self._append(('*' * len(line) if secret else line) + '\n')
+
+    def end_input(self) -> None:
+        """Close the child's stdin: every prompt from now on reads end of file, ask()'s '' (the console's cancel)."""
+        stdin = self._proc.stdin
+        if stdin is not None and not stdin.closed:
+            stdin.close()
+
+    def wait(self, timeout: float | None = None) -> int | None:
+        self._reader.join(timeout)
+        return self.code
+
+
+class Api:
+    """What the page calls (window.pywebview.api.<name>): public methods only; the state stays in _ names (pywebview
+    exposes an object's public attributes to the page too). Each returns plain JSON; a failure is {'error': text}."""
+
+    def __init__(self, build: str = '', env: dict[str, str] | None = None) -> None:
+        self._build = build
+        self._env = env if env is not None else os.environ
+        self._task: Task | None = None
+        self._game: str | None = None
+        self._feedback: testhub.Feedback | None = None
+        self._window: Any = None
+        self._close_blocked = False
+        self._lock = threading.Lock()
+
+    # ---- helpers (not exposed: leading underscore)
+
+    def _guard(self, fn, *args):  # noqa: ANN001, ANN202
+        try:
+            return fn(*args)
+        except testhub.HubError as e:
+            return {'error': str(e)}
+        except Exception as e:   # the page shows it; the trace goes to the console the developer runs it from
+            traceback.print_exc()
+            return {'error': f'{type(e).__name__}: {e}'}
+
+    def _game_dir(self) -> str | None:
+        return self._game or gamedir.find()
+
+    # ---- page
+
+    def info(self) -> dict[str, Any]:
+        return {'lang': lang(), 'build': self._build, 'game': self._game_dir() or '', 'modes': list(MODES),
+                'site': testhub.SITE}
+
+    def set_language(self, code: str) -> dict[str, Any]:
+        return self._guard(lambda: (set_lang(code), self.info())[1])
+
+    def pick_game(self) -> dict[str, Any]:
+        """A folder dialog; the folder counts when it holds EDF6.exe and Root.cpk. Children get it as EDF6_DIR."""
+        def go():
+            import webview
+            picked = self._window.create_file_dialog(webview.FileDialog.FOLDER)
+            if not picked:
+                return {'game': self._game_dir() or ''}
+            path = os.path.normpath(picked[0] if isinstance(picked, (list, tuple)) else picked)
+            if not gamedir.is_game(path):
+                raise testhub.HubError(tr('这个目录里没有 EDF6.exe 和 Root.cpk', 'that folder has no EDF6.exe and Root.cpk'))
+            self._game = path
+            self._feedback = None
+            return {'game': path}
+        return self._guard(go)
+
+    # ---- the console menu's items
+
+    def start_task(self, mode: str) -> dict[str, Any]:
+        def go():
+            with self._lock:
+                if self._task is not None and self._task.running:
+                    raise testhub.HubError(tr('已有任务在运行，等它结束', 'a task is already running; wait for it to end'))
+                env = dict(self._env)
+                if self._game:
+                    env['EDF6_DIR'] = self._game   # gamedir.candidates(): the folder picked in the window first
+                self._task = Task(mode, child_command(mode, lang()), env)
+                self._close_blocked = False
+                return {'mode': mode, 'next': 0}
+        return self._guard(go)
+
+    def task_output(self, since: int = 0) -> dict[str, Any]:
+        task = self._task
+        if task is None:
+            return {'text': '', 'next': 0, 'running': False, 'code': None, 'mode': '', 'close_blocked': False}
+        out = task.output(int(since))
+        out['close_blocked'] = self._close_blocked
+        return out
+
+    def task_input(self, text: str, secret: bool = False) -> dict[str, Any]:
+        def go():
+            if self._task is None:
+                raise testhub.HubError(tr('没有任务在运行', 'no task is running'))
+            self._task.send(str(text), bool(secret))
+            return {'ok': True}
+        return self._guard(go)
+
+    def task_end_input(self) -> dict[str, Any]:
+        def go():
+            if self._task is not None:
+                self._task.end_input()
+            return {'ok': True}
+        return self._guard(go)
+
+    # ---- feedback
+
+    def feedback_prepare(self) -> dict[str, Any]:
+        """Gather what goes along (the logs zip, machine id, version, system); the page lists it before sending."""
+        def go():
+            game = self._game_dir()
+            if not game:
+                raise testhub.HubError(tr('没有找到游戏目录：先点「选择游戏目录」', 'game folder not found: pick it first'))
+            fb = testhub.prepare_feedback(game, self._build)
+            self._feedback = fb
+            hub = testhub.saved_hub()
+            account: dict[str, Any] | None = None
+            if hub is not None:
+                account = {'user': hub.user, 'cases': [], 'error': ''}
+                try:
+                    st = hub.get_json('/api/state')
+                    account['cases'] = [{'id': c['id'], 'title': str(c['title'])} for c in st.get('cases', [])
+                                        if c.get('status') != 'closed']
+                except testhub.HubError as e:
+                    account['error'] = str(e)
+            return {'game': game, 'machine': fb.machine, 'version': fb.version, 'client': fb.client,
+                    'logs_name': fb.logs_name, 'logs_size': len(fb.logs), 'entries': [list(e) for e in fb.entries],
+                    'account': account, 'limits': {'shots': testhub.FEEDBACK_FILES - 1, 'shots_bytes': testhub.FEEDBACK_SHOTS}}
+        return self._guard(go)
+
+    def feedback_add_screenshots(self, current: list | None = None) -> dict[str, Any]:
+        """A file dialog for pictures; the picked ones added to `current`, all checked (count, kind, size)."""
+        def go():
+            import webview
+            picked = self._window.create_file_dialog(
+                webview.FileDialog.OPEN, allow_multiple=True,
+                file_types=(tr('图片', 'Pictures') + ' (*.png;*.jpg;*.jpeg;*.webp;*.bmp;*.gif)',))
+            return self._shots(list(current or []) + list(picked or []))
+        return self._guard(go)
+
+    def feedback_check_screenshots(self, paths: list) -> dict[str, Any]:
+        return self._guard(self._shots, list(paths or []))
+
+    def _shots(self, paths: list[str]) -> dict[str, Any]:
+        seen: list[str] = []
+        for p in paths:
+            p = os.path.normpath(str(p))
+            if p not in seen:
+                seen.append(p)
+        return {'shots': [{'path': p, 'name': os.path.basename(p), 'size': s} for p, s in testhub.check_screenshots(seen)]}
+
+    def feedback_show_logs(self) -> dict[str, Any]:
+        """The logs zip written to a temporary folder and that folder opened: the player can look inside first."""
+        def go():
+            if self._feedback is None:
+                raise testhub.HubError(tr('先收集日志', 'collect the logs first'))
+            folder = tempfile.mkdtemp(prefix='edf6-feedback-')
+            path = os.path.join(folder, self._feedback.logs_name)
+            with open(path, 'wb') as f:
+                f.write(self._feedback.logs)
+            os.startfile(folder)  # type: ignore[attr-defined]
+            return {'path': path}
+        return self._guard(go)
+
+    def feedback_send(self, note: str, shots: list | None = None, as_tester: bool = False,
+                      case_id: Any = None, result: str = 'new') -> dict[str, Any]:
+        def go():
+            fb = self._feedback
+            if fb is None:
+                raise testhub.HubError(tr('先收集日志', 'collect the logs first'))
+            hub = testhub.saved_hub() if as_tester else None
+            if as_tester and hub is None:
+                raise testhub.HubError(tr('还没有登录测试员账号', 'no tester account logged in'))
+            res = result if result in {v[0] for v in testhub.RESULTS.values()} else 'new'
+            cid = int(case_id) if str(case_id or '').isdigit() else None
+            rid = testhub.send_feedback(fb, str(note or ''), [str(p) for p in (shots or [])], hub, cid, res)
+            self._feedback = None   # sent: the next feedback gathers fresh logs
+            return {'id': rid}
+        return self._guard(go)
+
+    def account_login(self, user: str, password: str) -> dict[str, Any]:
+        def go():
+            if not user or not password:
+                raise testhub.HubError(tr('账号和密码都要填', 'account and password both needed'))
+            hub = testhub.login(str(user), str(password))
+            return {'user': hub.user}
+        return self._guard(go)
+
+    # ---- the window
+
+    def _on_closing(self) -> bool:
+        """The window's close: refused while a task runs (the page says why), else the process ends with it."""
+        if self._task is not None and self._task.running:
+            self._close_blocked = True
+            return False
+        return True
+
+
+def _message_box(text: str, title: str) -> None:
+    try:
+        ctypes.windll.user32.MessageBoxW(None, text, title, 0x30)   # MB_ICONWARNING
+    except (AttributeError, OSError):
+        pass
+
+
+def refuse(reason: str) -> None:
+    """No window: the console's line and a message box, then installer.py's console menu."""
+    print(tr(f'[installer] 无法打开安装器窗口：{reason}；改用控制台菜单。',
+             f'[installer] cannot open the installer window: {reason}; using the console menu.'), flush=True)
+    _message_box(tr('安装器窗口需要 Microsoft Edge WebView2 运行时（Windows 10 / 11 一般已自带）。\n\n'
+                    f'原因：{reason}\n\n可以从 {WEBVIEW2_URL} 安装后重新打开安装器。\n'
+                    '现在先在控制台窗口里用文字菜单（所有功能都在）。',
+                    'The installer window needs the Microsoft Edge WebView2 Runtime (Windows 10 / 11 usually has it).\n\n'
+                    f'Reason: {reason}\n\nInstall it from {WEBVIEW2_URL} and open the installer again.\n'
+                    'For now the console window has the text menu (everything is there).'),
+                 tr('EDF6 全军出击 安装器', 'EDF6 All Forces installer'))
+
+
+def _hide_console() -> None:
+    """The console window the double-click opened, hidden once the window is up (one started from a command prompt,
+    which other processes share, stays). A onefile exe's console holds its bootloader and itself."""
+    try:
+        kernel32 = ctypes.windll.kernel32
+        hwnd = kernel32.GetConsoleWindow()
+        if not hwnd:
+            return
+        pids = (ctypes.c_uint32 * 8)()
+        if kernel32.GetConsoleProcessList(pids, 8) <= (2 if getattr(sys, 'frozen', False) else 1):
+            ctypes.windll.user32.ShowWindow(hwnd, 0)   # SW_HIDE
+    except (AttributeError, OSError):
+        pass
+
+
+def run_window(argv: list[str], build: str = '') -> int | None:
+    """The window, until it is closed (0); None when it cannot open (refuse said why): the console menu follows."""
+    take_lang_arg(argv)
+    version = webview2_version()
+    if not version:
+        refuse(tr('没有安装 WebView2 运行时', 'the WebView2 Runtime is not installed'))
+        return None
+    try:
+        import webview
+        from webview.platforms import winforms   # pywebview's engine choice, made on import
+    except Exception as e:   # pythonnet / .NET Framework missing or broken: the same refusal, with its reason
+        refuse(f'{type(e).__name__}: {e}')
+        return None
+    if getattr(winforms, 'renderer', '') != 'edgechromium':
+        refuse(tr(f'pywebview 没有选用 WebView2（{getattr(winforms, "renderer", "?")}）',
+                  f'pywebview did not pick WebView2 ({getattr(winforms, "renderer", "?")})'))
+        return None
+    api = Api(build)
+    title = tr('EDF6 全军出击 安装器', 'EDF6 All Forces installer') + (f' {build}' if build else '')
+    window = webview.create_window(title, html=page_html(), js_api=api, width=1100, height=760, min_size=(820, 560))
+    api._window = window
+    window.events.closing += api._on_closing
+    window.events.shown += _hide_console
+    webview.start(gui='edgechromium', private_mode=True)
+    return 0
+
+
+def check_package() -> str:
+    """installer.py --check-package's part (build_release.py runs it in the frozen exe, from an empty folder): the
+    page inlines from the bundle, and pywebview's WebView2 engine module loads with its assemblies through pythonnet
+    (Python.Runtime, WinForms, Microsoft.Web.WebView2.Core / WinForms, the interop DLL) - all without a window."""
+    import importlib
+    import importlib.util
+    html = page_html()
+    assert 'pywebview.api' in html and '/*SCRIPT*/' not in html and '/*STYLE*/' not in html
+    import webview
+    base = os.path.dirname(webview.__file__)
+    for rel in (('lib', 'Microsoft.Web.WebView2.Core.dll'), ('lib', 'Microsoft.Web.WebView2.WinForms.dll'),
+                ('lib', 'WebBrowserInterop.x64.dll'), ('js', 'api.js'), ('js', 'finish.js')):
+        assert os.path.isfile(os.path.join(base, *rel)), f'pywebview {"/".join(rel)} not bundled'
+    importlib.import_module('webview.platforms.edgechromium')   # import clr + AddReference of the WebView2 assemblies
+    assert importlib.util.find_spec('webview.platforms.winforms') is not None
+    return 'window=1'
