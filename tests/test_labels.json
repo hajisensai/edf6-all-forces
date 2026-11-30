@@ -4549,6 +4549,25 @@
     "tools/terrain_check.py"
    ]
   },
+  "hkp_legacy": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_hkp_legacy.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "hkshape": {
    "labels": [
     "autoturret-tools",

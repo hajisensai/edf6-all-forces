@@ -242,6 +242,14 @@ class NativeSectionTreeTests(unittest.TestCase):
         # float32 rounding at the edges: values a float32 holds exactly, and halfway ones
         b = np.round(boxes_of(rng, 40), 0) + np.array([0.0, 2.0**-30])[None, :, None]
         self.assertEqual(hkcms_build.simd_tree(b, list(range(40))), hkcms_build.simd_tree_py(b, list(range(40))))
+        # equal zeros of both signs in one lane's min / max (a converted map's mirrored pieces): written as 0.0 both ways
+        z = boxes_of(rng, 64)
+        z[::2, 0, 1], z[1::2, 0, 1], z[::3, 1, 0], z[1::3, 1, 0] = -0.0, 0.0, 0.0, -0.0
+        z[:, 1, 1] = np.maximum(z[:, 1, 1], 1.0)
+        z[:, 0, 0] = np.minimum(z[:, 0, 0], -1.0)
+        out = hkcms_build.simd_tree(z, list(range(64)))
+        self.assertEqual(out, hkcms_build.simd_tree_py(z, list(range(64))))
+        self.assertNotIn(b'\0\0\0\x80', [out[i:i + 4] for i in range(0, len(out), 4)])
 
     def test_simd_tree_refused_inputs_fall_back(self) -> None:
         nan = boxes_of(np.random.default_rng(1), 6)

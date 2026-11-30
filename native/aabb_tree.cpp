@@ -201,8 +201,15 @@ extern "C" __declspec(dllexport) int edf6_simd_tree(const double* boxes, size_t 
     for (size_t i = 0; i < n * 6; ++i)
         if (std::isnan(boxes[i])) return 0;
     const double lo_empty = double(u2f(0x7F7FFFEEu)), hi_empty = double(u2f(0xFF7FFFEEu));   // hkcms_build.EMPTY_LO / HI
+    // -0.0 as 0.0 (the Python's `boxes + 0.0`): which of two equal zeros std::min / max keeps differs from numpy's
+    std::vector<Box> plain(n);
+    for (size_t i = 0; i < n; ++i)
+        for (int k = 0; k < 3; ++k) {
+            plain[i].lo[k] = boxes[i * 6 + k] + 0.0;
+            plain[i].hi[k] = boxes[i * 6 + 3 + k] + 0.0;
+        }
     Simd t;
-    t.boxes = reinterpret_cast<const Box*>(boxes);
+    t.boxes = plain.data();
     t.centres.resize(n * 3);
     for (size_t i = 0; i < n; ++i)
         for (int k = 0; k < 3; ++k) t.centres[i * 3 + k] = t.boxes[i].lo[k] + t.boxes[i].hi[k];
