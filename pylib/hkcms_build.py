@@ -47,7 +47,7 @@ class Mesh:
     sv: np.ndarray               # (n,) uint64 packed shared vertices
     pos: np.ndarray              # (n, 3) float64 their decoded positions
     prims: np.ndarray            # (m, 4) uint8
-    values: np.ndarray           # (m,) uint8 per primitive material index
+    values: np.ndarray           # (m,) uint16 per primitive material value (primitiveDataRuns)
     boxes: np.ndarray            # (m, 2, 3) float64 each primitive's box (decoded vertices)
     num_triangles: int
     max_key: int
@@ -74,7 +74,7 @@ def make_mesh(verts: np.ndarray, prims: np.ndarray, values: np.ndarray | None = 
     boxes = np.stack([pts.min(1), pts.max(1)], 1)
     quads = int((idx[:, 2] != idx[:, 3]).sum())
     max_key = 2 * (m - 1) + (1 if idx[-1, 2] != idx[-1, 3] else 0)
-    vals = np.zeros(m, dtype=np.uint8) if values is None else np.asarray(values, dtype=np.uint8)
+    vals = np.zeros(m, dtype=np.uint16) if values is None else np.asarray(values, dtype=np.uint16)
     return Mesh(dom, sv, pos, idx.astype(np.uint8), vals, boxes, m + quads, max_key)
 
 
@@ -317,14 +317,14 @@ class Builder:
 
 
 def _runs(values: np.ndarray) -> list[bytes]:
-    """The primitiveDataRuns of a section: (value, 0, first primitive, count) for each stretch of equal values."""
+    """The primitiveDataRuns of a section: (value u16, first primitive, count) for each stretch of equal values."""
     out = []
     k = 0
     while k < len(values):
         j = k
         while j < len(values) and values[j] == values[k] and j - k < 255:
             j += 1
-        out.append(bytes((int(values[k]), 0, k, j - k)))
+        out.append(struct.pack('<HBB', int(values[k]), k, j - k))
         k = j
     return out
 
@@ -395,10 +395,13 @@ def grid_tiles(heights: np.ndarray, x0: float, z0: float, step: float, tile_cell
     return out
 
 
-def soup_tiles(tris: np.ndarray) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+def soup_tiles(tris: np.ndarray, values: np.ndarray | None = None
+               ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """A triangle soup (n, 3, 3) cut by median splits until each part holds <= MAX_PRIMS triangles and <= MAX_VERTS
-    distinct vertices: (vertices, primitives (c repeated as d), values) each."""
+    distinct vertices: (vertices, primitives (c repeated as d), values) each. `values` (n,): each triangle's material
+    value (default 0), carried to its primitive."""
     out = []
+    vals = np.zeros(len(tris), dtype=np.uint16) if values is None else np.asarray(values, dtype=np.uint16)
 
     def rec(ids: np.ndarray) -> None:
         pts = tris[ids].reshape(-1, 3)
@@ -406,7 +409,7 @@ def soup_tiles(tris: np.ndarray) -> list[tuple[np.ndarray, np.ndarray, np.ndarra
         if len(ids) <= MAX_PRIMS and len(uniq) <= MAX_VERTS or len(ids) == 1:
             t = inv.reshape(-1, 3)
             prims = np.concatenate([t, t[:, 2:3]], 1)
-            out.append((uniq, prims, np.zeros(len(prims), dtype=np.uint8)))
+            out.append((uniq, prims, vals[ids]))
             return
         c = tris[ids].mean(1)
         axis = int(np.argmax(c.max(0) - c.min(0)))
