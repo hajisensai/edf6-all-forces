@@ -11,9 +11,10 @@
 //    and descend at the craft's most; everything let go it holds its height and flies at the setpoint (0: it stops).
 // What a craft is asked (a horizontal velocity, a climb, a heading) is flown by its own law: the plugin's rotor craft
 // fly Fly's want through jet::Hover (playerjet_board.inc HoverStep). A stock heli (2026-10-09) flies the Instructor
-// below instead (War Thunder's mouse aim: the aim is the heading and pitch wanted, W / S pitch the nose, Space / brake control the
-// collective), through StockStick, CollectiveThrottle and PlayerYawInput, the pitch and the coordinated roll handed to its
-// attitude function by heli.cpp PlayerAttitudeHook.
+// below instead (War Thunder's mouse aim: the aim is the heading wanted, Space / brake control the collective; its
+// horizontal motion since 2026-11-30 heli_wt.h's War Thunder model, W / S / A / D tilting the rotor disk), through
+// heliwt::NativeStick, CollectiveThrottle and PlayerYawInput, the disk's tilt handed to its attitude function by heli.cpp
+// PlayerAttitudeHook.
 // Pure math (no EDF.dll): tools/heli_aim_check.cpp runs it against the stock heli's flight law (docs/aircraft-re.md) to
 // show the signs.
 #pragma once
@@ -202,7 +203,8 @@ inline Want Fly(Hold& h,const float* aim,const float* nose,const float* pos,cons
 //    farther the faster (full tilt the top speed), nose up slows and backs (at most kBackShare of the top), within
 //    kElDead of level it hovers (CyclicSpeed). The stock heli's own forward stick is both its tilt and its speed (its
 //    0x654E69 and 0x651E2F read the same input), so the nose and the motion agree;
-//  - roll: the sidestep's, plus a coordinated turn's bank (BankInput: tan bank = speed x turn rate / g);
+//  - roll: the sidestep's, plus a coordinated turn's bank (since 2026-11-30 heli_wt.h: the disk's tilt is the force;
+//    the course's turn rate, kTurnGain per rad off, is what the bank is for, never the yaw measured);
 //  - Space / the brake key the collective: climb / descend at the most while held, let go it holds the
 //    height it comes to (Collective, the same hold as Fly's); A / D slide.
 inline float AimPitch(const float* aim,float maxTilt) noexcept {
@@ -253,21 +255,12 @@ struct HoverMode {
     }
 };
 
-// With the cyclic released in flight mode, keep the current horizontal course and bleed its speed gradually.
-// Hover mode leaves the controller's zero velocity setpoint in place.
+// With the stick released in flight mode, keep the current horizontal course and bleed its speed gradually (the player
+// jet's hover board, playerjet_board.inc; the player heli coasts on heli_wt.h's drag instead).
 inline void Coast(float* want,const float* velocity,float dt) noexcept {
     const float remaining=1.0f-vec::Clamp(dt/8.0f,0.0f,1.0f);
     want[0]=velocity[0]*remaining;
     want[2]=velocity[2]*remaining;
-}
-
-// The coordinated turn's bank in the stock lateral channel (veh+0x1540, whose roll is -maxTilt x it, 0x654E84): the
-// centripetal acceleration `speed` x `turn` (m/s, rad/s toward the heading's row 0) tilted into, as a sidestep the same
-// way tilts it (the channel's own sign carries the handedness).
-constexpr float kGravity=9.8f;
-inline float BankInput(float speed,float turn,float maxTilt) noexcept {
-    if(!(maxTilt>1e-3f) || !std::isfinite(speed*turn))return 0.0f;
-    return vec::Clamp(std::atan(speed*turn/kGravity)/maxTilt,-1.0f,1.0f);
 }
 
 // --- A stock heli's input block for a want (the NPC pilot's law, heli.cpp Steer; docs/heli-input-re.md §2a) ---
@@ -361,18 +354,6 @@ inline float StockYaw(float off,float rate,float faceRate,float damp,float feed)
 // with the aim kept on the screen (at most ~30 deg ahead of a camera that follows the nose) that damping ate half of
 // the command and the heli turned 5-17 deg/s however the mouse moved (the user's log, 2026-10-06 15:01).
 constexpr float kTurnGain=2.0f,kRateGain=1.5f;
-// Bank into the commanded speed and turn, not the motion measured on the native attitude basis. At a nose-down attitude the
-// native 0x654A80 removes its stored pitch/roll before recovering heading; banking on that heading's derivative
-// feeds the roll's own transient back into roll (the three-dimensional native audit reproduces repeated full
-// left/right banks). The heading error is the instructor's course command; on course it asks for no bank.
-// `speed` is Instructor's cyclic speed: braking/backing banks for the requested motion instead of sustaining a
-// forward bank during the native pitch transient; at a commanded hover there is no turn bank.
-inline float PlayerBankInput(float speed,float off,float most,float maxTilt,const float* fwd,const float* right) noexcept {
-    if(!(most>0.0f) || !std::isfinite(off+most))return 0.0f;
-    const float turn=vec::Clamp(off*kTurnGain,-most,most);
-    const float sense=fwd[2]*right[0]-fwd[0]*right[2];   // atan2 heading's turn expressed toward the native row 0
-    return BankInput(speed,turn*sense,maxTilt);
-}
 inline float PlayerYaw(float off,float rate,float most) noexcept {
     if(!(most>1e-3f) || !std::isfinite(off+rate))return 0.0f;
     const float want=vec::Clamp(off*kTurnGain,-most,most);
