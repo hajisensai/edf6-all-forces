@@ -37,7 +37,7 @@ NPC 兵种按 `commander_logic.h KindFor` 选。玩家当前兵种装备栏里�
 
 NPC 生成流程：
 
-1. 请求方的 `CommanderFrame` 先读 GameStatus 槽 0 的兵种和装备（`npc_arms.h LocalPlayerLoadout`），选出 kind。
+1. 请求方的 `CommanderFrame` 先读本机活着的玩家士兵的兵种和装备（`npc_arms.h PlayerLoadout`：兵种取 vtable 槽 83，装备取 `+0x1950` 武器表按文件名对回武器 id），选出 kind。不读 GameStatus：测试场强制装备建完人就把存档的兵种写回去（2026-12-01 实机：强制空降兵时读成了 class 0），插件新兵种也不在存档里。
 2. 联机时调用 `SubmitSupportRequest(kCatalog, 自己的位置, loadout = kind)`。请求带上 `CommanderRequesterArms(kind)`，即玩家自己那把武器。离线时本机直接建计划。
 3. 房主在 `PlanCommander` 里用传输层认证过的请求者解析出它在已封存世界里的玩家士兵（`SupportAuthenticatedRequester`），在它前方 3 m 建一人计划（队长资源，`variant` 为 0）。同一名指挥官的 NPC 还在场（已建未激活，或激活后仍存活）时，第二次请求会被拒绝。
 4. 各端 `ValidateCommanderPlan` 检查：模式在本机生效、单兵、属于玩家兵种的 kind、已安装、带玩家武器时武器钩子已就位、离目标 ≤ 6 m。武器在 READY 前加载（`Hooks::prepare` → `NpcArmsLoaded`）。

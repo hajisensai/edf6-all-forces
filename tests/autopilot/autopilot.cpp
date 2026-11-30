@@ -31,6 +31,8 @@
 //  - "running" (with the mission): one "RUNNING: the mission runs (row, difficulty, mode, content id)" row once the
 //    first mission runs (its loading over), as "NEXT k entered" for the later ones.
 //    All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
+#include "key_hold.h"
+
 #include <Windows.h>
 #include <psapi.h>
 #include <intrin.h>
@@ -137,7 +139,9 @@ void* PatchImport(HMODULE module,const char* dll,const char* function,void* hook
 // The keyboard (and mouse buttons) the game sees: only the autopilot's held keys, never the desktop's. The game believes
 // it is the foreground window (Foreground), so with the real state the user's typing and clicks elsewhere would play it.
 volatile LONG crashOnGameThread=0;   // "crash av game": the next keyboard read (the game thread's, every frame) faults
+volatile LONG64 keyboardReads=0;     // the game's keyboard reads so far: its frame clock for the held keys (key_hold.h)
 BOOL WINAPI KeyboardState(PBYTE keys) {
+    InterlockedIncrement64(&keyboardReads);
     if(crashOnGameThread && InterlockedExchange(&crashOnGameThread,0)) {
         Log("CMD crash: an access violation on the game thread %lu (inside EDF.dll's keyboard read)",GetCurrentThreadId());
         *reinterpret_cast<volatile int*>(static_cast<std::uintptr_t>(0x10))=1;
@@ -1056,7 +1060,9 @@ void PollCommand() noexcept {
     for(char* line=strtok_s(text,"\r\n",&next);line;line=strtok_s(nullptr,"\r\n",&next))RunCommand(line);
 }
 
-// The keys file read every 15 ms: whitespace separated hex virtual-key codes, all held until the file changes.
+// The keys file read every 15 ms: whitespace separated hex virtual-key codes, all held until the file changes; a key
+// let go stays held until one whole game frame has read it (key_hold.h).
+autopilot::KeyHold keyHolds[kInputCodes]{};
 DWORD WINAPI Loop(void*) {
     char last[512]{};
     ULONGLONG nextMemory=0;
@@ -1075,9 +1081,22 @@ DWORD WINAPI Loop(void*) {
                 if(vk<kInputCodes)next[vk]=1;
                 p=end;
             }
-            for(int vk=0;vk<kInputCodes;++vk)InterlockedExchange(&held[vk],next[vk]);
+            const std::uint64_t reads=static_cast<std::uint64_t>(InterlockedCompareExchange64(&keyboardReads,0,0));
+            for(int vk=0;vk<kInputCodes;++vk) {
+                InterlockedExchange(&held[vk],autopilot::Hold(keyHolds[vk],next[vk]!=0,reads) ? 1 : 0);
+                if(autopilot::Waiting(keyHolds[vk]))
+                    Log("KEYS 0x%X let go after %llu of the game's keyboard reads: held until it has read %llu (one whole frame)",
+                        vk,reads-keyHolds[vk].downAt,autopilot::kReadsForAFrame);
+            }
             strcpy_s(last,text);
             Log("KEYS [%s]",text);
+        }
+        for(int vk=0;vk<kInputCodes;++vk)if(autopilot::Waiting(keyHolds[vk])) {
+            const std::uint64_t reads=static_cast<std::uint64_t>(InterlockedCompareExchange64(&keyboardReads,0,0));
+            if(!autopilot::Hold(keyHolds[vk],false,reads)) {
+                InterlockedExchange(&held[vk],0);
+                Log("KEYS 0x%X up: the game's frame read it held",vk);
+            }
         }
         const ULONGLONG now=GetTickCount64();
         if(now>=nextMemory) {

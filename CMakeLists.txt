@@ -1407,6 +1407,9 @@ set_tests_properties(runeblade_weapons_sgo PROPERTIES ENVIRONMENT PYTHONIOENCODI
 add_test(NAME texshare COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/texshare_test.py")
 # The map texture pool (pylib/maptexpool.py): shared map textures into the per-map pool groups MAP/_SHARED_<KK>.RAB (+ index _SHARED.IDX) and back, a fake Mods/MAP.
 add_test(NAME maptexpool COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/maptexpool_test.py")
+# The map underlay step's jobs (tools/make_map_underlay.py _job, in worker processes) never open the ledger install
+# is saving meanwhile (a replace over a file another process holds open: WinError 5).
+add_test(NAME map_underlay_worker_ledger COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/map_underlay_worker_ledger_test.py")
 add_test(NAME gltf_glb COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/gltf_glb_test.py")
 add_test(NAME input_source_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/input_source_guard_test.py")
 # The soldiers' parallel Decide reads only (tests/npc_parallel_guard.py: its call graph, the memo wrappers).
@@ -1605,6 +1608,8 @@ set_tests_properties(lock_registry_native PROPERTIES SKIP_RETURN_CODE 77)
 # lock, the room layouts never stopping an install, stale generated variant files removed (a fake game directory).
 add_test(NAME installer_lock COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/installer_lock_test.py")
 set_tests_properties(installer_lock PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
+# The ledger as snapshot + append-only journal: rewritten rarely, torn tails ignored, a killed process loses no finished put.
+add_test(NAME ledger_journal COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/ledger_journal_test.py")
 add_test(NAME modelpack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/modelpack_test.py")
 # The menu screen's switches (RoomLoadout / RoomPreSync) and screen identity, from its source (no game needed).
 add_test(NAME room_ui_wiring COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_ui_wiring_guard.py")
@@ -2204,6 +2209,11 @@ target_include_directories(heap_probe_test PRIVATE tests/autopilot)
 target_link_libraries(heap_probe_test PRIVATE psapi)
 target_compile_options(heap_probe_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME heap_probe COMMAND heap_probe_test)
+# The autopilot's held keys offline: a key let go before the game's frame read it stays down for one whole frame.
+add_executable(key_hold_test tests/key_hold_test.cpp)
+target_include_directories(key_hold_test PRIVATE tests/autopilot)
+target_compile_options(key_hold_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME key_hold COMMAND key_hold_test)
 
 add_executable(fieldshare_test tests/fieldshare_test.cpp)
 target_include_directories(fieldshare_test PRIVATE src common)

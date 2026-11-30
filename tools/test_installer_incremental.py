@@ -121,7 +121,7 @@ class IncrementalTests(unittest.TestCase):
 
     def test_missing_ownership_and_corrupt_manifest(self) -> None:
         self.seed()
-        (self.game / 'Mods' / ledger.MANIFEST).unlink()
+        ledger.Ledger(str(self.game))._clear()
         self.assertFalse(buildcache.Cache(str(self.game)).current('chute'))
         path = self.game / 'Mods' / buildcache.MANIFEST
         for raw in ('{', '[]', '{"version":1,"groups":{"chute":null}}'):

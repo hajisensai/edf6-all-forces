@@ -313,6 +313,9 @@ struct Rec {
     DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
     std::int64_t next=0,period=0;
     unsigned dropped=0;
+    // Its Presents and the frames taken from them: a short file shows whether the game presented few frames (a stall:
+    // each slow Present is due and taken, FrameDue) or the capture lost them (dropped).
+    unsigned presents=0,taken=0;
 };
 Rec rec;
 bool refusedLogged=false;
@@ -412,7 +415,8 @@ void Copy(ID3D11DeviceContext* ctx,ID3D11Texture2D* back,Slot& s,const int* rect
 
 void EndRecording(const char* why) noexcept {
     rec.stopping=true;
-    if(why)Log("CAMERA recording ends: %s (%u frames dropped)",why,rec.dropped);
+    Log("CAMERA recording ends: %s (%u Presents, %u frames taken, %u dropped so far)",why ? why : "stop asked",rec.presents,
+        rec.taken,rec.dropped);
     recOn.store(false,std::memory_order_release);
 }
 
@@ -476,11 +480,12 @@ void OnPresent(void* chainPtr) noexcept {
         } else {Saved(-1);recOn.store(false,std::memory_order_release);}
     }
     if(rec.active && !rec.stopping) {
+        ++rec.presents;
         if(static_cast<int>(desc.Width)<rec.rect[0]+rec.rect[2] || static_cast<int>(desc.Height)<rec.rect[1]+rec.rect[3] ||
            desc.Format!=rec.format)
             EndRecording("the screen's size or format changed");
         else if(camcorder::FrameDue(now.QuadPart,&rec.next,rec.period)) {
-            if(Slot* s=FreeSlot(device,rec.rect[2],rec.rect[3],desc.Format))Copy(ctx,source,*s,rec.rect,Kind::frame,now.QuadPart);
+            if(Slot* s=FreeSlot(device,rec.rect[2],rec.rect[3],desc.Format)){Copy(ctx,source,*s,rec.rect,Kind::frame,now.QuadPart);++rec.taken;}
             else ++rec.dropped;
         }
     }

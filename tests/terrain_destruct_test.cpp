@@ -15,15 +15,16 @@ static int g_fail=0;
 static bool Near(float a,float b,float e=1e-4f){ return std::fabs(a-b)<=e; }
 
 // A DESTRUCT file as tools/make_destruct_data.py writes it: one piece "p" with two hardness rows, one instance,
-// one leaf, one footprint box, dig rectangle [-100, 100]^2, ground gap lists for compounds of 2 and 3 instances.
+// one leaf, one footprint box, dig rectangle [-100, 100]^2, ground gap lists for compounds of 2 and 3 instances,
+// the instance's cover the words `cover` (none when empty).
 // The header's hash written over the rest (every byte but its own: FileHash).
 static void Rehash(std::vector<unsigned char>& f) { const std::uint64_t h=FileHash(f.data(),f.size());std::memcpy(&f[kHashAt],&h,8); }
-static std::vector<unsigned char> MakeFile() {
+static std::vector<unsigned char> MakeFile(const std::vector<std::uint32_t>& cover={}) {
     std::vector<unsigned char> f(kHeader,0);
     auto put=[&](const void* p,std::size_t n){ const auto* b=static_cast<const unsigned char*>(p); f.insert(f.end(),b,b+n); };
     auto pair=[&](std::size_t at,std::uint32_t count,std::uint32_t off){ std::memcpy(&f[at],&count,4); std::memcpy(&f[at+4],&off,4); };
     Piece c{};c.nameOff=0;c.firstLeaf=0;c.leafCount=1;c.hardFirst=0;c.hardCount=2;c.firstGap=0;
-    Instance in{};in.piece=0;in.record=7;in.pos[0]=10.0f;
+    Instance in{};in.piece=0;in.record=7;in.pos[0]=10.0f;in.cover=cover.empty() ? kNoCover : 0;
     Leaf l{};l.chunk=0;l.verts=3;
     Box b{};b.cx=50;b.cz=50;b.hx=5;b.hz=5;b.c=1;b.s=0;b.record=7;
     Hard h0{0,0,1},h1{1,2,1};
@@ -41,11 +42,13 @@ static std::vector<unsigned char> MakeFile() {
     gw.push_back(3u);
     for(float g:g3){std::uint32_t w;std::memcpy(&w,&g,4);gw.push_back(w);}
     const std::uint32_t oGap=static_cast<std::uint32_t>(f.size());put(gw.data(),gw.size()*4);
+    const std::uint32_t oCover=static_cast<std::uint32_t>(f.size());if(!cover.empty())put(cover.data(),cover.size()*4);
     std::memcpy(&f[0],kMagic,4);
     std::uint32_t v=kVersion;std::memcpy(&f[4],&v,4);
     const float dig[4]={-100,-100,100,100};std::memcpy(&f[0x18],dig,16);
     pair(0x28,1,oPiece);pair(0x30,1,oInst);pair(0x38,1,oLeaf);pair(0x40,1,oBox);pair(0x48,2,oHard);
     pair(0x50,static_cast<std::uint32_t>(sizeof names),oStr);pair(0x58,static_cast<std::uint32_t>(gw.size()),oGap);
+    pair(0x68,static_cast<std::uint32_t>(cover.size()),oCover);
     Rehash(f);
     return f;
 }
@@ -90,6 +93,43 @@ static void TestParse() {
     // a rotated box: 90 degrees swaps the half extents
     Box r{0,0,10,1,0,1,0,0,0};
     CHECK(InBox(r,0.5f,9.0f));CHECK(!InBox(r,9.0f,0.5f));
+}
+
+// v5 covers: what other ground lies over a placement's field (pylib/dig_cover.py). IG_CRATER601's FMB lies 5.7 m under
+// the street blocks: a blast whose sphere top reaches over a sample's ceiling meets the street first, the FMB under it
+// is not dug there; a bridge high over the sphere does not stop it.
+static std::uint32_t Bits(float v){ std::uint32_t w;std::memcpy(&w,&v,4);return w; }
+static void TestCover() {
+    // a 4 x 3 field; row 1 samples 1..2 under a street at 5.7 m, row 2 sample 0 under a bridge at 30 m
+    const std::vector<std::uint32_t> w{4u,3u,2u, 5u,2u,Bits(5.7f),Bits(5.7f), 8u,1u,Bits(30.0f)};
+    std::vector<unsigned char> f=MakeFile(w);
+    Destruct d;
+    CHECK(Parse(f.data(),f.size(),d)==Load::ok);
+    CHECK(d.covers.size()==1 && d.covers[0].resX==4 && d.covers[0].resZ==3 && d.covers[0].runs.size()==2);
+    // a blast on the FMB (centre 0, radius 8: top 8 over the street's 5.7) is refused under the street, nowhere else
+    CHECK(Covered(d,0,1,1,8.0f) && Covered(d,0,2,1,8.0f));
+    CHECK(!Covered(d,0,0,1,8.0f) && !Covered(d,0,3,1,8.0f) && !Covered(d,0,1,0,8.0f));
+    // a small blast whose sphere stays under the street (top 5) digs the FMB: the ray from over it meets the FMB first
+    CHECK(!Covered(d,0,1,1,5.0f));
+    // under the bridge: dug unless the sphere reaches over it
+    CHECK(!Covered(d,0,0,2,8.0f) && Covered(d,0,0,2,31.0f));
+    // outside the field, another instance, an instance with no cover: open
+    CHECK(!Covered(d,0,-1,1,8.0f) && !Covered(d,0,4,1,8.0f) && !Covered(d,0,1,3,8.0f) && !Covered(d,1,1,1,8.0f));
+    CHECK(CoverFits(d,0,4,3) && !CoverFits(d,0,5,3) && !CoverFits(d,0,4,2) && CoverFits(d,1,9,9));
+    {Destruct e;std::vector<unsigned char> g=MakeFile();CHECK(Parse(g.data(),g.size(),e)==Load::ok && !Covered(e,0,1,1,1e9f) &&
+     CoverFits(e,0,9,9));}
+    // damaged covers: refused whole
+    const auto bad=[&](std::vector<std::uint32_t> v){ std::vector<unsigned char> g=MakeFile(v);Destruct e;return Parse(g.data(),g.size(),e)==Load::range; };
+    CHECK(bad({4u,3u,1u, 2u,3u,0,0,0}));              // a run across the row's end
+    CHECK(bad({4u,3u,2u, 5u,1u,0, 4u,1u,0}));         // runs not ascending
+    CHECK(bad({4u,3u,2u, 5u,2u,0,0, 6u,1u,0}));       // runs overlapping
+    CHECK(bad({4u,3u,1u, 12u,1u,0}));                 // past the field
+    CHECK(bad({4u,3u,1u, 5u,0u}));                    // an empty run
+    CHECK(bad({4u,3u,0u}));                           // no runs
+    CHECK(bad({1u,3u,1u, 0u,1u,0}));                  // a field of one column
+    CHECK(bad({4u,3u,1u, 5u,2u,0}));                  // the words cut short
+    {std::vector<unsigned char> g=MakeFile();const std::uint32_t at=3;std::memcpy(&g[kHeader+0x38+0x3C],&at,4);Rehash(g);
+     Destruct e;CHECK(Parse(g.data(),g.size(),e)==Load::range);}   // a cover word past the section
 }
 
 static void TestDominantLayer() {
@@ -342,6 +382,60 @@ static void TestShapeTree() {
     CHECK(hk::KeyToInstance(merged,key,field,inArena,&h) && Flags(h.inst)==0);
 }
 
+// The real layout, from the game's own memory (EDF6.exe.188732.plugin.dmp, a hknpCompoundShape of 3 instances at
+// 0x171a0ab95c0 and the IG_CRATER601 underlay hknpHeightFieldShape at 0x171a1c98540), byte for byte and at literal
+// offsets, not through hk::: a wrong hk:: offset must fail here. Live round 3 (2026-12-01) found no field on any map:
+// numShapeKeyBits was read at +0x14, which hknpShape's ctor zeroes (0xDFBDF1 writes the qword 1 at +0x10); the real one
+// is the byte at +0x1C (the collector 0xDC5877 `movzx byte [r13+0x1c]`, the compound ctor 0xDC3DC7), 2 in this dump.
+static void TestRealLayout() {
+    std::vector<unsigned char> m(0x600,0);
+    unsigned char* const cmp=m.data();
+    static const unsigned char kRealHeader[0x60]={
+        0x60,0x98,0x14,0x21,0xfd,0x7f,0x00,0x00, 0x60,0x03,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x03,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x0b,0x03,0x04,0x00,0x02,0x00,0x00,0x00,
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0xe0,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0xff,0xff,0xff,0xff,0x00,0x00,0x00,0x00, 0xd8,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x03,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0xff,0xff,0xff,0xff,0x03,0x00,0x00,0x00};
+    static const unsigned char kRealInstance[0x40]={   // every instance of the dump: identity, flags 0xFFFF0040 at +0x1C
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,0x00,0x00,0x80,0x3f,
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,0xff,0xff,0x40,0x00,
+        0x00,0x00,0x80,0x3f,0x00,0x00,0x80,0x3f, 0x00,0x00,0x80,0x3f,0xff,0xff,0xff,0xff,
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00};
+    static const unsigned char kRealField[0x20]={    // the height field's head: type 13 at +0x18, dispatch 4, bits 19 at +0x1C
+        0xe8,0xe6,0x14,0x21,0xfd,0x7f,0x00,0x00, 0xc0,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+        0x03,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x0d,0x04,0x0c,0x00,0x13,0x00,0x00,0x00};
+    std::memcpy(cmp,kRealHeader,sizeof kRealHeader);
+    CHECK(cmp[0x14]==0 && cmp[0x1C]==2);         // the trap: +0x14 is always 0 in the game
+    unsigned char* const inst=cmp+0x48+0xd8;     // the hkRelArray at +0x48: 0xd8 from itself
+    unsigned char* const leaf[3]={cmp+0x200,cmp+0x300,cmp+0x400};
+    std::memcpy(leaf[0],kRealField,sizeof kRealField);leaf[0][0x18]=9;leaf[0][0x19]=3;   // two ground meshes, then the field
+    std::memcpy(leaf[1],kRealField,sizeof kRealField);leaf[1][0x18]=9;leaf[1][0x19]=3;
+    std::memcpy(leaf[2],kRealField,sizeof kRealField);
+    for(int k=0;k<3;++k) {
+        unsigned char* i=inst+k*0x40;
+        std::memcpy(i,kRealInstance,sizeof kRealInstance);
+        const std::int64_t rel=leaf[k]-(i+0x30);  // the child: i64 from +0x30
+        std::memcpy(i+0x30,&rel,8);
+    }
+    const auto readable=[&](const void* p,std::size_t n) {
+        const auto* b=static_cast<const unsigned char*>(p);
+        return b>=m.data() && b+n<=m.data()+m.size();
+    };
+    const unsigned char* f0=nullptr;std::int32_t n0=0;unsigned b0=0;
+    CHECK(hk::Instances(cmp,readable,&f0,&n0,&b0) && f0==inst && n0==3 && b0==2);
+    int fields=0,meshes=0;
+    hk::FindLeaves(cmp,hk::Pose{},readable,[&](const unsigned char* s,const hk::Pose&) {
+        if(s==leaf[2])++fields;
+        else if(s[0x18]==9)++meshes;
+    });
+    CHECK(fields==1 && meshes==2);
+    hk::KeyHit h;                                // the top 2 bits: instance 1
+    CHECK(hk::KeyToInstance(cmp,(1u<<30)|0x3FFFFFFFu,leaf[2],readable,&h) && h.inst==inst+0x40 && h.count==3 &&
+          h.index==1);
+    CHECK(!hk::KeyToInstance(cmp,(2u<<30)|0x3FFFFFFFu,leaf[2],readable,&h));   // the field is never turned off
+}
+
 // v4: a model block piece indexes the meshes section, not the FMB leaves; an unknown kind is refused.
 static void TestBlockPiece() {
     std::vector<unsigned char> f=MakeFile();
@@ -471,14 +565,52 @@ static void TestRebuildMdb() {
     {const float s[12]={};CHECK(!RebuildMdb(src,model,s,g,d,out));}
 }
 
+// The debug keys: every press read once, taken or said why not; the blast point: the crosshair's ground, else under the eye.
+void TestDebugKeys() {
+    using terraindig::KeyRead;
+    bool was=false;
+    CHECK(terraindig::ReadKey(false,true,false,was)==KeyRead::Up);
+    CHECK(terraindig::ReadKey(true,true,false,was)==KeyRead::Pressed);
+    CHECK(terraindig::ReadKey(true,true,false,was)==KeyRead::Held);   // held: one press, not one a frame
+    CHECK(terraindig::ReadKey(false,true,false,was)==KeyRead::Up);
+    CHECK(terraindig::ReadKey(true,false,false,was)==KeyRead::NotFront);
+    CHECK(terraindig::ReadKey(true,true,false,was)==KeyRead::Held);    // brought to front still held: no second press
+    CHECK(terraindig::ReadKey(false,true,true,was)==KeyRead::Up);
+    CHECK(terraindig::ReadKey(true,true,true,was)==KeyRead::MapHolds);
+    // ground: the plane y = 0 for |x| < 1000 (beyond: the void)
+    int casts=0;
+    auto ray=[&casts](const float* a,const float* b,float* hit) {
+        ++casts;
+        const float ground=0.0f;
+        if(!(a[1]>ground && b[1]<ground))return -1.0f;
+        const float t=(a[1]-ground)/(a[1]-b[1]);
+        for(int k=0;k<3;++k)hit[k]=a[k]+(b[k]-a[k])*t;
+        return std::fabs(hit[0])<1000.0f ? t : -1.0f;
+    };
+    float hit[3];
+    {const float eye[3]={0.0f,10.0f,0.0f},dir[3]={0.6f,-0.8f,0.0f};   // down at 53 degrees: the crosshair's ground
+     CHECK(terraindig::DebugAim(eye,dir,ray,hit)==terraindig::AimFrom::Crosshair && Near(hit[0],7.5f) && Near(hit[1],0.0f));}
+    {const float eye[3]={423.1f,1.8f,66.7f},dir[3]={-0.36f,0.04f,0.93f};   // IG_CRATER601's live aim (VIEWDIAG): a hair up
+     casts=0;
+     CHECK(terraindig::DebugAim(eye,dir,ray,hit)==terraindig::AimFrom::UnderEye && casts==2);
+     CHECK(Near(hit[0],423.1f) && Near(hit[1],0.0f) && Near(hit[2],66.7f));}
+    {const float eye[3]={0.0f,10.0f,0.0f},dir[3]={1.0f,0.0f,0.0f};   // level: never meets the plane
+     CHECK(terraindig::DebugAim(eye,dir,ray,hit)==terraindig::AimFrom::UnderEye && Near(hit[0],0.0f));}
+    {const float eye[3]={1500.0f,10.0f,0.0f},dir[3]={1.0f,0.0f,0.0f};   // out over the void: none, said so
+     CHECK(terraindig::DebugAim(eye,dir,ray,hit)==terraindig::AimFrom::None);}
+}
+
 int main() {
     TestParse();
+    TestCover();
+    TestDebugKeys();
     TestDominantLayer();
     TestCrater();
     TestDeterminism();
     TestQuantize();
     TestRebuild();
     TestShapeTree();
+    TestRealLayout();
     TestBlockPiece();
     TestBlockNames();
     TestHalf();

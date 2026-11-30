@@ -110,7 +110,60 @@ compound 遍历子形状时只会递归进 dispatch 3（COMPOSITE）的子形状
 - 修法：`terraindig::hk::FindLeaves` 沿每个 body 的形状树向下找高度场，位姿 = body 位姿 ∘ instance 位姿；挖坑关地面网格时
   `KeyToInstance` 按射线 shape key 逐层下钻到最内层 compound 的网格 instance，不会关掉合成 compound 的 instance 0
   （整块地面）或托底本身。离线测试：`tests/terrain_destruct_test.cpp` TestShapeTree。
-- [推断] shape key 的分层约定（外层 instance 占最高 numShapeKeyBits 位，子 key 左移接在下面）沿用单层版本的写法，没有单独逆向。
+- [证实，2026-12-01 补] shape key 的分层约定：子形状遍历 0xDC5760 给第 idx 个 instance 的 key 是
+  `((idx+1) << (32 - bits - 父层已用位)) - 1` 再或上父 key 的高位，即外层 instance 占最高 numShapeKeyBits 位、
+  低位全 1，子层接在下面。插件 `index = key >> (32 - bits)` 与之一致。
+
+### 5.1 实机第 3 轮仍 fieldsSeen=0（2026-12-01，build d6b92e0ef4）
+
+现象：5 张测试图 `FindField` 全部 `no height field underlay found (0 height fields in the world...)`。
+
+- [证实] 根因：`hk::kShapeKeyBits` 写成 +0x14。numShapeKeyBits 实际在 **+0x1C**（u8）：子形状遍历 0xDC5877
+  `movzx byte [r13+0x1c]`，compound 构造 0xDC3CF0 在 0xDC3D92..0xDC3DC7 把 instance 数的位长写到 +0x1C；
+  hknpShape 基类构造 0xDFBDE0（0xDFBDF1）在 +0x10 写 qword 1，所以 +0x14 恒为 0。`Instances()` 读到 bits=0
+  就判定「不是 compound」，每个 compound 都当叶子，形状树从不下钻，高度场一个也找不到；`KeyToInstance` 用同一个常量，
+  关地面网格同样失效。
+- [证实] 转储 EDF6.exe.188732.plugin.dmp 的真实字节：compound（vtable EDF+0x18A9860）+0x14 全为 0，+0x1C 分别为
+  1 / 2 / 3，对应 +0x50 的 instance 数 1 / 3 / 5；+0x48 相对偏移 0xD8 / 0xE8；instance +0x1C..+0x1F = `ff ff 40 00`
+  （+0x1E 标志 0x40 启用），+0x30 子形状 i64 相对指针。IG_CRATER601 托底高度场（vtable EDF+0x18AE6E8）+0x18 = 0x0D、
+  +0x1C = 19，+0x48 geometry 的 vtable = EDF+0x18BBB00、+0x3C / +0x40 = 376 / 249。世界 / body 遍历、
+  instance 各偏移、kFieldGeomVtbl 与 geometry +0x48 都是对的，只有 key bits 偏移错。
+- 为什么离线测试没抓到：TestShapeTree 的假内存用 `hk::` 常量自己写自己读，偏移错了两边一起错。修法：新增
+  `TestRealLayout`，按字面偏移铺转储里的真实字节（compound 头、instance、高度场头），不经 `hk::` 常量；
+  把常量改回 0x14 时该用例 3 处失败（已做变异验证）。
 
 城市图（NW_TRAINCITY / IG_HAIKYO603 / NW_EUROPE01 / NW_DANTI01）`0 pieces`：地面是 mdx 模型块，没有 FMB 地块，
 层 D 只挖 FMB 地块，DESTRUCT 只有 96 字节的空头；空头里不含图名，所以哈希都是 25d49342fd7a9219。这是范围限制，不是数据没装。
+
+### 5.2 只挖「从上方竖直向下的射线先打到的那一块」（2026-12-01，拍板台 pr467-d9ebc9cd）
+
+现象：IG_CRATER601 的 FMB `ig_wrecktowncrater` 在城区路面下约 5.7 m，炸路面时 `ground()` 也收下 FMB 的样点，挖出一个看不见的坑，
+还把那片碰撞交给路面下的高度场、白占一条房间事件和叶子的顶点预算。
+
+- 规则：一次爆炸只挖「从爆炸上方（球顶）竖直向下的射线先打到」的地形块。
+- 做法（安装时算，运行时查表）：`pylib/dig_cover.py` 按托底场的网格（即挖掘网格），对每个挖得到的放置算每个样点的「天花板」：
+  地图其他地形记录（FMB 块和全部 .mdx 块，放置变换到本块模型空间）的地面碰撞里，高出本块地面 `COVER_MIN` = `kMaxDepth` = 1 m
+  以上的最低一层；写进 DESTRUCT v5 的 covers 段（`docs/destruct-format.md`）。运行时 `terraindig::Covered`：球顶高于天花板就不挖该样点。
+- 取舍：运行时直接问 Havok（每个样点一条竖直射线）更「所见即所得」，但射线会打到车、敌人和塌落时刻各机不同的楼，房间里各机结果不同，
+  坑就不再是「地图 + 事件」的确定函数；每个样点一条射线，大爆炸一次几百条，开销也高。查表每样点一次二分，且各机字节相同（指纹已覆盖）。
+  `COVER_MIN` 取全部爆炸叠加的最大下陷，所以覆盖与挖的先后无关；比 1 m 还近的上层地面（坑 FMB 高出路面几分米）照旧两边都挖。
+- 离线试算（安装后的城市图 MAD，`fld_nw_unit50_*` 各 .mdx 块，19×19 托底网格）：每块被覆盖的样点从 17 到 324 / 324 不等，取决于上方叠了多少别的块。IG_CRATER601 路面下 FMB 的覆盖要靠实机验收（遗留项）。
+
+### 5.3 实机第 3 轮 IG_CRATER601 按 F10 一行 TERRAINDIG 都没有（2026-12-01，build d6b92e0e）
+
+现象：01:54:45–01:55:13 四次 F10，日志里没有任何 `TERRAINDIG debug key` 行，连「no ground」都没有；其他图 F10 正常。
+
+- [证实] 根因：那段时间游戏几乎停住了，F10 一次都没被读到。插件日志 `SLOW FRAME` 连续三帧 17611 ms（01:54:44.9→01:55:02.5）、
+  12835 ms（→01:55:15.4）、16280 ms（→01:55:32.3），起点是 01:54:43 刷出 45 个敌人；autopilot 日志里游戏的手柄读取
+  （`PAD XInputGetState read`）在 10.2 s 内只增加了 3 次（21133→21136），之后 12.4 s 内增加 8 次。驱动脚本每次按 F10 只按墙钟 300 ms
+  （`drive.py key`），四次都完整落在同一帧里面：插件每帧（`TerrainDestructTick`）用 `GetAsyncKeyState` 读一次按下沿，按下、松开都发生在两次读之间，
+  读不到。截图 dig2 / dig4 完全相同、`look_down` 也没生效，是同一个原因。不是 `CameraRay` 失败。
+- 修法：
+  1. autopilot（`tests/autopilot/key_hold.h`）：驱动松开的键，要等游戏的键盘读取（EDF.dll 每帧两次 `GetKeyboardState`）从按下起满 4 次、
+     即完整跨过一帧后才抬起；日志写 `KEYS 0x.. let go after N ... held until ...` / `KEYS 0x.. up`。离线测试 `tests/key_hold_test.cpp`。
+  2. 插件：F10 / 桌面同步键的每个早退分支都记一行原因（另一个窗口在前台、地图占着键、钩子没装、客人、ini 关了、没有相机射线、本帧爆炸已满、
+     准星和眼下都没有地面）。`TerrainDestructTick` 在钩子没装时也读这两个键，只为说明为什么不挖。纯逻辑 `terraindig::ReadKey` / `DebugAim`，
+     离线测试 TestDebugKeys。
+  3. 平视（或抬头）时准星 500 m 内打不到地面：改为挖眼睛正下方 2000 m 内的地面（玩家所站之处），日志注明落点来源；两者都没有（地图虚空上方）才记「nothing dug」。
+     理由：调试键是让测试者在指定处挖坑，平视在开阔地上无论多远都打不到地，往前延长射线没有意义；脚下总有地，且仍优先用准星的落点。
+- 另记 [未查]：45 个敌人进场后单帧 12–17 s 的卡顿本身不在本修复范围内，需另查（不是地形破坏引起：这期间没有任何挖掘发生）。

@@ -7106,7 +7106,9 @@ def map_wired() -> None:
     assert 'Keys k;\n    if(MapHoldsKeys())return k;' in src('src/pack_switch.cpp'), "the HQ's pack switch keys give way to the map"
     assert 'if(MapHoldsKeys())return false;' in src('src/vehicler_logistics.cpp'), "the Vehicler's resupply key gives way to the map"
     assert 'return !MapHoldsKeys() && (edf::AsyncKey(vk)&0x8000)!=0;' in src('src/room_share.cpp'), "the room share's copy / paste keys give way to the map"
-    assert 'InFront() && !MapHoldsKeys() && (edf::AsyncKey(vk)&0x8000)!=0' in src('src/terrain_destruct.cpp'), "the terrain destruction's dev keys give way to the map"
+    assert 'terraindig::ReadKey((edf::AsyncKey(vk)&0x8000)!=0,InFront(),MapHoldsKeys(),wasDown)' in src('src/terrain_destruct.cpp') \
+        and 'return mapHolds ? KeyRead::MapHolds : KeyRead::Pressed;' in src('src/terrain_destruct_logic.h'), \
+        "the terrain destruction's dev keys give way to the map"
     fp = src('src/firstperson.cpp')
     key_input = fp.split('bool KeyInputAllowed(const unsigned char* human) noexcept {', 1)[1].split('\n}', 1)[0]
     assert 'if(MapHoldsHumanKeys(human))return false;' in key_input

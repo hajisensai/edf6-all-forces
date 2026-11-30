@@ -5049,6 +5049,12 @@
    ],
    "scripts": []
   },
+  "key_hold": {
+   "labels": [
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "keybind": {
    "labels": [
     "plugin-core",
@@ -5105,6 +5111,23 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "ledger_journal": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/ledger_journal_test.py"
+   ]
   },
   "level_list": {
    "labels": [
@@ -5323,6 +5346,24 @@
     "plugin-support"
    ],
    "scripts": []
+  },
+  "map_underlay_worker_ledger": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/map_underlay_worker_ledger_test.py"
+   ]
   },
   "maptexpool": {
    "labels": [

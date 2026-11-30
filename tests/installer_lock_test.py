@@ -49,8 +49,8 @@ def make_game(root: str, ini: str = '') -> str:
 
 
 def on_disk(game: str) -> dict:
-    with open(os.path.join(game, 'Mods', ledger.MANIFEST), encoding='utf-8') as f:
-        return json.load(f)['files']
+    ledger._SNAPSHOTS.clear()   # another process's view: nothing cached, the snapshot file and the journal as they are
+    return ledger.Ledger(game).files
 
 
 @contextlib.contextmanager

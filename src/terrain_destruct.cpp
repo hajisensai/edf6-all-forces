@@ -789,6 +789,16 @@ bool ResolveBlockMeshes(Placed& p) noexcept {
     }
     return true;
 }
+// The installer measured what lies over the placement's field on the field it found (pylib/dig_cover.py); another
+// field (a MAD not the one the DESTRUCT was made from) would read that cover at the wrong samples: not dug.
+bool CoverFits(const Placed& p) noexcept {
+    if(terraindig::CoverFits(*p.d,p.instance,p.undo.field.resX,p.undo.field.resZ))return true;
+    const terraindig::Cover& c=p.d->covers[p.instance];
+    Log("TERRAINDIG instance %u: its cover was measured on a %ux%u field, the world's is %dx%d: not dug",p.instance,c.resX,
+        c.resZ,p.undo.field.resX,p.undo.field.resZ);
+    return false;
+}
+
 bool Resolve(Placed& p) noexcept {
     if(p.resolved)return p.usable;
     p.resolved=true;
@@ -805,6 +815,7 @@ bool Resolve(Placed& p) noexcept {
             terraindig::PieceName(*p.d,c),p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,static_cast<double>(p.grid.sx),
             static_cast<double>(p.grid.sz),static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),
             static_cast<double>(p.grid.z0));
+        if(!CoverFits(p))return false;
         p.usable=true;
         return true;
     }
@@ -837,6 +848,7 @@ bool Resolve(Placed& p) noexcept {
         p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,static_cast<double>(p.grid.sx),static_cast<double>(p.grid.sz),
         static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),static_cast<double>(p.grid.z0),
         p.undo.field.top==p.undo.field.shape ? "a body of its own" : "in the model's compound");
+    if(!CoverFits(p))return false;
     p.usable=true;
     return true;
 }
@@ -1101,6 +1113,8 @@ bool Apply(const terraindig::Event& e) noexcept {
         const std::int32_t i=static_cast<std::int32_t>(std::lround((x-p.grid.x0)/p.grid.sx));
         const std::int32_t j=static_cast<std::int32_t>(std::lround((z-p.grid.z0)/p.grid.sz));
         if(!terraindig::InGrid(p.grid,i,j) || !Surface(p,x,z,y))return false;
+        // other ground over this sample under the blast's sphere top takes the blast (a street block over the FMB)
+        if(terraindig::Covered(*p.d,p.instance,i,j,b.centre[1]+b.radius))return false;
         return std::fabs(*y-SampleHeight(p,i,j))<=kFieldMismatch;
     };
     const auto noDig=[&](float x,float z) {
@@ -1249,33 +1263,54 @@ bool InFront() noexcept {
     GetWindowThreadProcessId(edf::ForegroundWindow(),&pid);
     return pid==GetCurrentProcessId();
 }
-bool Pressed(int vk,bool& wasDown) noexcept {
-    // keys typed into another window, or while the map holds the input (map.h), are not ours
-    const bool down=vk>0 && vk<255 && InFront() && !MapHoldsKeys() && (edf::AsyncKey(vk)&0x8000)!=0;
-    const bool pressed=down && !wasDown;
-    wasDown=down;
-    return pressed;
+// One frame's read of debug key `vk` (`name` for the log): true for a press taken. A press not taken (another window in
+// front, the map holding the input: map.h) says so; a key unbound reads nothing. Read once a game frame
+// (TerrainDestructTick): a press that goes down and up again inside one frame is never seen, as no game key is.
+bool Pressed(int vk,const char* name,bool& wasDown) noexcept {
+    if(vk<=0 || vk>=255)return false;
+    switch(terraindig::ReadKey((edf::AsyncKey(vk)&0x8000)!=0,InFront(),MapHoldsKeys(),wasDown)) {
+    case terraindig::KeyRead::Pressed: return true;
+    case terraindig::KeyRead::NotFront: Log("TERRAINDIG %s key 0x%X: pressed with another window in front: not taken",name,vk);return false;
+    case terraindig::KeyRead::MapHolds: Log("TERRAINDIG %s key 0x%X: pressed while the map holds the keys: not taken",name,vk);return false;
+    default: return false;
+    }
 }
 bool digKeyDown=false,desyncKeyDown=false;
 void DebugKey() noexcept {
-    if(!Pressed(Cfg().terrainDestructDebugKey,digKeyDown) || !OnlineHostOnly() || !Cfg().terrainDestruction)return;
+    if(!Pressed(Cfg().terrainDestructDebugKey,"debug",digKeyDown))return;
+    if(!installed){Log("TERRAINDIG debug key: terrain destruction's hooks are not installed (HOOK terrain destruct): nothing dug");return;}
+    if(!OnlineHostOnly()){Log("TERRAINDIG debug key: a guest's (the host's blasts dig the room): nothing dug");return;}
+    if(!Cfg().terrainDestruction){Log("TERRAINDIG debug key: ini TerrainDestruction=0: nothing dug");return;}
     float eye[3],dir[3],hit[3];
-    if(!CameraRay(eye,dir))return;
-    const float reach[3]={eye[0]+dir[0]*500.0f,eye[1]+dir[1]*500.0f,eye[2]+dir[2]*500.0f};
-    if(MapRay(eye,reach,hit)<0.0f){Log("TERRAINDIG debug key: no ground under the crosshair within 500 m");return;}
+    if(!CameraRay(eye,dir)) {
+        float vp[16];
+        Log("TERRAINDIG debug key: no camera ray (%s): nothing dug",
+            LastViewProj(vp) ? "the last view's matrix gives none" : "no game view drawn yet");
+        return;
+    }
+    const terraindig::AimFrom from=terraindig::DebugAim(eye,dir,[](const float* a,const float* b,float* h){ return MapRay(a,b,h); },hit);
+    if(from==terraindig::AimFrom::None) {
+        Log("TERRAINDIG debug key: no ground along the crosshair within %.0f m nor under the eye (%.1f %.1f %.1f) within %.0f m: "
+            "nothing dug",static_cast<double>(terraindig::kDebugReach),static_cast<double>(eye[0]),static_cast<double>(eye[1]),
+            static_cast<double>(eye[2]),static_cast<double>(terraindig::kDebugDrop));
+        return;
+    }
     Heard h{{hit[0],hit[1],hit[2]},8.0f,Cfg().terrainDestructDamageRef,nullptr,GameFrame()};
     AcquireSRWLockExclusive(&heardLock);
     const bool room=heard.size()<kMostHeard;
     if(room)heard.push_back(h);
     ReleaseSRWLockExclusive(&heardLock);
-    if(!room)return;
-    Log("TERRAINDIG debug key: an 8 m blast at %.1f %.1f %.1f",static_cast<double>(hit[0]),static_cast<double>(hit[1]),
-        static_cast<double>(hit[2]));
+    if(!room){Log("TERRAINDIG debug key: %zu blasts already wait for this frame: nothing dug",kMostHeard);return;}
+    Log("TERRAINDIG debug key: an 8 m blast at %.1f %.1f %.1f (%s)",static_cast<double>(hit[0]),static_cast<double>(hit[1]),
+        static_cast<double>(hit[2]),from==terraindig::AimFrom::Crosshair ? "the first ground along the crosshair"
+                                                                         : "no ground along the crosshair: the ground under the eye");
 }
 // A guest's: every dug placement put back whole here alone (its ledger untouched), so the next hash round finds it
 // differing and the host's grid repairs it.
 void DesyncKey() noexcept {
-    if(!Pressed(Cfg().terrainDestructDesyncKey,desyncKeyDown) || OnlineHostOnly())return;
+    if(!Pressed(Cfg().terrainDestructDesyncKey,"desync",desyncKeyDown))return;
+    if(!installed){Log("TERRAINDIG desync key: terrain destruction's hooks are not installed: nothing put back");return;}
+    if(OnlineHostOnly()){Log("TERRAINDIG desync key: a guest's key (offline or hosting: nothing to repair from): nothing put back");return;}
     AcquireSRWLockExclusive(&placeLock);
     std::size_t n=0;
     for(auto& entry:placed)if(!entry.second.depths.empty()){SetDepths(entry.second,{},"desync key");++n;}
@@ -1494,7 +1529,7 @@ void ResetTerrainDestruct() noexcept {
 }
 
 void TerrainDestructTick() noexcept {
-    if(!installed)return;
+    if(!installed){DebugKey();DesyncKey();return;}   // a press says why nothing digs
     // What leaving pieces left in Havok, put back before anything digs again.
     AcquireSRWLockExclusive(&placeLock);
     PutBackPending();

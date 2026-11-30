@@ -2,8 +2,11 @@
 // mission boundary and a queue that did not take, with the preload recorded and the resource manager's state (its
 // map, in-progress list and WorkThreads, as npc_arms.cpp reads them) built here. No game.
 #include "../src/npc_arms.cpp"
+#include "../src/commander_logic.h"
 #include <cstdio>
 #include <cstdlib>
+#include <cwchar>
+#include <initializer_list>
 #include "../src/edf_layout.h"
 #include "../src/config.h"
 #include "../src/plugin_log.h"
@@ -16,6 +19,19 @@ void Log(const char*,...) noexcept {}
 bool armsReady=false;
 bool SupportSoldierArmsReady() noexcept { return armsReady; }
 unsigned char* WeaponRecord(unsigned char*,std::uint32_t) noexcept { return nullptr; }
+// The live player soldier (npc_arms.cpp ReadLive): its vtable's slot 83 answers `liveClass`, each weapon of its list
+// [+0x1950] (count +0x1960) is a pointer to its SGO file name, as stores.h WeaponFile hands it (upper case, ".SGO").
+unsigned char* liveSoldier=nullptr;
+int liveClass=0;
+unsigned char* PlayerHuman() noexcept { return liveSoldier; }
+bool IsSoldierClass(const void* human) noexcept { return human && human==liveSoldier; }
+const wchar_t* WeaponFile(const unsigned char* w,std::size_t* length) noexcept {
+    *length=0;
+    if(!w)return nullptr;
+    const wchar_t* name=*reinterpret_cast<const wchar_t* const*>(w);
+    *length=std::wcslen(name);
+    return name;
+}
 }
 namespace {
 using namespace crew;
@@ -200,12 +216,31 @@ int main() {
      Check(KeyIs(inl,k),"a short key inline");
      Check(MakeResKey(L"app:/Weapon/\u00e9X",k) && !wcscmp(k.text,L"APP:\\WEAPON\\\u00e9X"),"only a-z upper-cased");
      ClearMap();}
+    // The live soldier (PlayerHuman) the requests read, not the save: GameStatus says a Ranger, the soldier plays what
+    // `liveClass` and its weapon list say (the test range's loadout puts the save back after the build).
+    using TypeFn=int(__fastcall*)(void*);
+    static TypeFn vtable[84]{};
+    vtable[soldier_type::kSlotType]=[](void*) -> int { return liveClass; };
+    alignas(16) static unsigned char soldier[0x2000]{};
+    Put<void*>(soldier,0,vtable);
+    static const wchar_t* files[6]{};
+    static const wchar_t* const* weaponObjs[6]{};
+    for(int i=0;i<6;++i)weaponObjs[i]=&files[i];
+    Put<const void*>(soldier,0x1950,weaponObjs);
+    const auto wear=[&](int cls,std::initializer_list<const wchar_t*> names) {
+        liveClass=cls;int n=0;
+        for(const wchar_t* f:names)files[n++]=f;
+        Put<std::uint64_t>(soldier,0x1960,static_cast<std::uint64_t>(n));
+    };
     // The requester's two hands from its Fencer loadout (whatever class it plays now): GameStatus class 3's slots 1L..2R.
     {alignas(16) static unsigned char gs[0x7000]{};
      Put<void*>(image,kGameStatus,gs);Put<std::int32_t>(gs,kClass,0);   // playing a Ranger
      const std::int32_t fencerSlots[4]={773,715,690,803};
      for(int i=0;i<4;++i)Put<std::int32_t>(gs,kWeapons+3*kClassStride+i*4,fencerSlots[i]);
      support_net::RequesterArms arms;
+     armsReady=true;liveSoldier=nullptr;LocalRequesterArms(&arms);
+     Check(!arms.kind[0],"no live player soldier: no player weapons (not the save's)");
+     liveSoldier=soldier;wear(0,{});
      armsReady=false;LocalRequesterArms(&arms);
      Check(!arms.kind[0] && !arms.offhand[static_cast<int>(SupportWeapon::fencerPileBanker)],"the weapon hooks not in: none");
      armsReady=true;LocalRequesterArms(&arms);
@@ -228,6 +263,32 @@ int main() {
      Check(PresetHandArms(772,715,&a,&b) && (a&0xFFFFu)==772 && (b&0xFFFFu)==715,"a preset's two hands as unit words");
      Check(!PresetHandArms(26,715,&a,&b) && !a && !b,"a preset hand that is no Fencer weapon: none");
      armsReady=false;Check(!PresetHandArms(772,715,&a,&b),"the hooks not in: no preset hands");
+     // The test range's Air Raider over a Ranger save (live3 segA 01:48:45: "LOADOUT create class=2", then the commander
+     // read class 0): the class and weapons are the live soldier's.
+     armsReady=true;
+     int cls=-1,equipped[npctier::kWeaponSlots];
+     wear(2,{});
+     Check(PlayerLoadout(soldier,&cls,equipped,npctier::kWeaponSlots) && cls==2,"the live class, not GameStatus's 0");
+     for(int i=0;i<npctier::kWeaponSlots;++i)Check(equipped[i]==-1,"no weapon in the list: every slot empty");
+     Check(commander::KindFor(cls,equipped,npctier::kWeaponSlots)==static_cast<int>(SupportWeapon::airRaider),
+           "the commander's NPC for a live Air Raider: the Air Raider kind");
+     wear(3,{L"HWEAPON001.SGO",L"WEAPON_NOT_IN_ANY_SERIES.SGO",L"HIMPACTHAMMER01.SGO",L"HIMPACTHAMMER01.SGO"});
+     Check(PlayerLoadout(soldier,&cls,equipped,npctier::kWeaponSlots) && cls==3 && equipped[0]==691 && equipped[1]==-1 &&
+           equipped[2]==690 && equipped[3]==690 && equipped[4]==-1,"a Fencer's list by file name, slot order");
+     // A live Fencer's hands are its list's first four, not the save's Fencer slots (773, 715 | 690, 803 above).
+     wear(3,{L"HCANNON01.SGO",L"hWeapon078.sgo",L"HPILEBANKER01.SGO",L"HIMPACTHAMMER01.SGO"});
+     LocalRequesterArms(&arms);
+     Check((arms.kind[cannon]&0xFFFFu)==803 && (arms.offhand[cannon]&0xFFFFu)==773,"a live Fencer: the cannon's group 1L+1R");
+     Check((arms.kind[pile]&0xFFFFu)==715 && (arms.offhand[pile]&0xFFFFu)==690,"a live Fencer: the spear's group 2L+2R");
+     Check(PlayerLoadout(soldier,&cls,equipped,npctier::kWeaponSlots) &&
+           commander::KindFor(cls,equipped,npctier::kWeaponSlots)==cannon,"the commander's Fencer: its first hand's series");
+     Check(!PlayerLoadout(nullptr,&cls,equipped,npctier::kWeaponSlots),"no soldier: no loadout");
+     wear(4,{L"HWEAPON001.SGO"});
+     Check(PlayerLoadout(soldier,&cls,equipped,npctier::kWeaponSlots) && cls==4 && equipped[0]==-1,
+           "a plugin class: its class, none of the stock classes' slots");
+     Put<std::uint64_t>(soldier,0x1960,65);
+     Check(!PlayerLoadout(soldier,&cls,equipped,npctier::kWeaponSlots),"an unreadable list size: refused");
+     liveSoldier=nullptr;
      Put<void*>(image,kGameStatus,nullptr);}
     DeleteCriticalSection(reinterpret_cast<CRITICAL_SECTION*>(preloadMgr+0xC0));
     VirtualFree(image,0,MEM_RELEASE);
