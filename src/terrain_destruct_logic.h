@@ -6,7 +6,9 @@
 //    bounds / the FNV-1a 64 of every byte but the hash's own (FileHash); NoDig: outside the dig rectangle (the boundary ring, nothing else);
 //    HardFootprint: inside a building's footprint box (it digs as hardness 3); Hardness: 0..3 of a piece's layer (out
 //    of range: 3, the hardest); GroundGap: how far one instance of a piece's ground compound lies over the underlay
-//    field (+inf: unknown), the runtime hands an instance to the field only when it lies on it (kGapMost).
+//    field (+inf: unknown), the runtime hands an instance to the field only when it lies on it (kGapMost); Covered:
+//    other ground lies over a placement's sample under a blast's sphere top (the ray from over the blast meets that
+//    ground first: the piece under it is not dug; pylib/dig_cover.py measures it at install time).
 //  - A blast (Blast, in the piece's model space) digs CentreDepth = scale x radius x min(1, damage / damageRef) /
 //    (1 + hardness) at its centre, Falloff((distance from the centre to the ground point) / radius) around it; each
 //    grid point's total is capped at kMaxDepth (1 m) and a no-dig point never moves (Dig).
@@ -33,11 +35,11 @@ constexpr std::uint32_t kMaxVertices=65535;   // u16 indices: a leaf's vertex bu
 
 // ---------------------------------------------------------------------------------------------------- DESTRUCT
 constexpr char kMagic[4]={'D','S','T','R'};
-constexpr std::uint32_t kVersion=4;   // 4: model-block pieces and the meshes section (3: the hash covers the whole file but itself)
-constexpr std::size_t kHeader=0x68;
+constexpr std::uint32_t kVersion=5;   // 5: the covers section (4: model-block pieces and the meshes section; 3: the hash covers the whole file but itself)
+constexpr std::size_t kHeader=0x70;
 constexpr std::size_t kHashAt=0x10;   // u64, the FNV-1a 64 of [0, 0x10) then [0x18, end)
 struct Piece { std::uint32_t nameOff,firstLeaf,leafCount,hardFirst,hardCount,firstGap; float lo[3],hi[3]; std::uint32_t kind,flags; };
-struct Instance { std::uint32_t piece,record; float pos[3],rot[3],wlo[3],whi[3]; std::uint32_t flags,zero; };
+struct Instance { std::uint32_t piece,record; float pos[3],rot[3],wlo[3],whi[3]; std::uint32_t flags,cover; };   // cover: kNoCover or a covers word
 struct Leaf { std::uint32_t chunk,verts; float lo[3],hi[3]; };
 struct Box { float cx,cz,hx,hz,c,s; std::uint32_t record; std::uint16_t category,kind; };
 struct Hard { std::uint16_t slice; std::uint8_t hardness,source; };
@@ -52,6 +54,12 @@ constexpr std::uint32_t kTopologyList=4,kTopologyStrip=5;   // MeshLeaf::topolog
 constexpr std::uint32_t kInstanceTilted=1;   // Instance::flags bit 0: x / z tilt (its world box is a bounding sphere's)
 constexpr std::uint32_t kNoGaps=0xFFFFFFFFu;  // Piece::firstGap: the piece has no ground gap list
 constexpr float kGapMost=0.15f;   // m an instance of the ground compound may lie over the field and still be turned off
+constexpr std::uint32_t kNoCover=0xFFFFFFFFu;   // Instance::cover: nothing lies over the placement's ground
+// A placement's covered field samples (Instance::cover, docs/destruct-format.md covers): runs along x, each `n` samples
+// from sample index `at` (= j * resX + i0, all in one row), their ceilings (model y of the lowest other ground over
+// the piece's surface) the covers words from `first` on; ascending, apart.
+struct CoverRun { std::uint32_t at,n,first; };
+struct Cover { std::uint32_t resX=0,resZ=0; std::vector<CoverRun> runs; };
 
 struct Destruct {
     std::uint64_t hash=0;
@@ -65,6 +73,8 @@ struct Destruct {
     std::vector<Hard> hard;
     std::vector<char> strings;
     std::vector<std::uint32_t> gaps;   // per piece at firstGap: lists; list: count, then count f32 bit patterns
+    std::vector<std::uint32_t> coverWords;   // per covered instance at cover: resX, resZ, runs; run: at, n, n f32 bit patterns
+    std::vector<Cover> covers;   // per instance (Parse): its runs read out of coverWords (resX 0: none)
 };
 enum class Load : std::uint8_t { ok, size, magic, version, range, hash };
 inline const char* LoadName(Load l) noexcept {
@@ -106,7 +116,7 @@ inline Load Parse(const unsigned char* p,std::size_t n,Destruct& out) {
     std::memcpy(out.dig,p+0x18,16);
     if(!Section(p,n,0x28,out.pieces) || !Section(p,n,0x30,out.instances) || !Section(p,n,0x38,out.leaves) ||
        !Section(p,n,0x40,out.boxes) || !Section(p,n,0x48,out.hard) || !Section(p,n,0x50,out.strings) ||
-       !Section(p,n,0x58,out.gaps) || !Section(p,n,0x60,out.meshes))
+       !Section(p,n,0x58,out.gaps) || !Section(p,n,0x60,out.meshes) || !Section(p,n,0x68,out.coverWords))
         return Load::range;
     for(const Piece& c:out.pieces) {
         const std::size_t leaves=c.kind==kPieceFmb ? out.leaves.size() : c.kind==kPieceBlock ? out.meshes.size() : 0;
@@ -122,6 +132,28 @@ inline Load Parse(const unsigned char* p,std::size_t n,Destruct& out) {
         }
     }
     for(const Instance& i:out.instances)if(i.piece>=out.pieces.size())return Load::range;
+    out.covers.resize(out.instances.size());
+    for(std::size_t k=0;k<out.instances.size();++k) {
+        const std::uint32_t at=out.instances[k].cover;
+        if(at==kNoCover)continue;
+        const std::vector<std::uint32_t>& w=out.coverWords;
+        if(static_cast<std::uint64_t>(at)+3>w.size())return Load::range;
+        Cover& c=out.covers[k];
+        c.resX=w[at];c.resZ=w[at+1];
+        const std::uint32_t runs=w[at+2];
+        if(c.resX<2 || c.resZ<2 || c.resX>0x10000 || c.resZ>0x10000 || !runs)return Load::range;
+        const std::uint64_t samples=static_cast<std::uint64_t>(c.resX)*c.resZ;
+        std::uint64_t q=static_cast<std::uint64_t>(at)+3,next=0;
+        for(std::uint32_t r=0;r<runs;++r) {
+            if(q+2>w.size())return Load::range;
+            const std::uint32_t s=w[q],cnt=w[q+1];
+            if(!cnt || s<next || s+static_cast<std::uint64_t>(cnt)>samples || s%c.resX+static_cast<std::uint64_t>(cnt)>c.resX ||
+               q+2+cnt>w.size())return Load::range;
+            c.runs.push_back({s,cnt,static_cast<std::uint32_t>(q+2)});
+            next=s+static_cast<std::uint64_t>(cnt);
+            q+=2+static_cast<std::uint64_t>(cnt);
+        }
+    }
     if(FileHash(p,n)!=out.hash)return Load::hash;
     return Load::ok;
 }
@@ -186,6 +218,26 @@ inline float GroundGap(const Destruct& d,std::uint32_t piece,std::uint32_t count
         at+=1+static_cast<std::size_t>(n);
     }
     return INFINITY;
+}
+// Whether a ray shot down from model height `top` (a blast's sphere top) over sample (i, j) of instance `instance`'s
+// field meets other ground before the piece: the installer's ceiling there lies under `top`. An instance with no cover,
+// or a sample outside its runs, is open.
+inline bool Covered(const Destruct& d,std::uint32_t instance,std::int32_t i,std::int32_t j,float top) noexcept {
+    if(instance>=d.covers.size())return false;
+    const Cover& c=d.covers[instance];
+    if(!c.resX || i<0 || j<0 || static_cast<std::uint32_t>(i)>=c.resX || static_cast<std::uint32_t>(j)>=c.resZ)return false;
+    const std::uint32_t at=static_cast<std::uint32_t>(j)*c.resX+static_cast<std::uint32_t>(i);
+    const auto it=std::upper_bound(c.runs.begin(),c.runs.end(),at,[](std::uint32_t a,const CoverRun& r){ return a<r.at; });
+    if(it==c.runs.begin())return false;
+    const CoverRun& r=*(it-1);
+    if(at-r.at>=r.n)return false;
+    float ceiling;std::memcpy(&ceiling,&d.coverWords[r.first+(at-r.at)],4);
+    return ceiling<top;
+}
+// The instance's cover was measured on a field of resX x resZ samples (none: any field).
+inline bool CoverFits(const Destruct& d,std::uint32_t instance,std::int32_t resX,std::int32_t resZ) noexcept {
+    if(instance>=d.covers.size() || !d.covers[instance].resX)return true;
+    return static_cast<std::int32_t>(d.covers[instance].resX)==resX && static_cast<std::int32_t>(d.covers[instance].resZ)==resZ;
 }
 // 0..3 of the piece's FMB layer `layer` (its index in the FMB's layer table); 3 for anything out of range.
 inline int Hardness(const Destruct& d,std::uint32_t piece,std::uint32_t layer) noexcept {
