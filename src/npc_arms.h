@@ -45,8 +45,9 @@ bool PresetHandArms(int right,int left,std::uint64_t* arms,std::uint64_t* offhan
 // Mission start (before the game's WaitPreload): this player's default crew rifle joins the mission preload.
 // Requests carrying other loadouts queue and wait for the weapons they use through NpcArmsLoaded.
 void PreloadNpcArms() noexcept;
-// Whether every weapon `plan`'s soldiers carry is loaded here: ready; pending while the loads this asked for (the
-// resource manager's 0x7A3780, as debug_spawn.cpp's on-demand rows) are going on, until its completion query (0x7A3600)
-// reports them done; refused when a unit's arms are not its kind's or the loads cannot be asked for.
+// Whether every weapon `plan`'s soldiers carry is loaded here: ready; pending while a file this asked for (the resource
+// manager's 0x7A3780, as debug_spawn.cpp's on-demand rows) is not yet loaded, each file read from the manager on its own
+// (its map, its in-progress list and WorkThreads: npc_arms.cpp), so another load still going on holds none of them;
+// refused when a unit's arms are not its kind's, the loads cannot be asked for or the manager cannot be read.
 support_net::PlanResult NpcArmsLoaded(const support_net::Plan& plan) noexcept;
 }  // namespace crew
