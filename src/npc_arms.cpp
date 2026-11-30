@@ -1,13 +1,15 @@
 // npc_arms.h. EDF.dll TimeDateStamp 0x678CCB46, RVAs. GameStatus (*(EDF+0x20B2890)) slot 0: its class (+0x6E90), its 6
 // weapon ids per class (+0x6E98 + class*0x18), the weapon records (weapon_records.h: u32 flags, bit 0 owned, then 8 star
-// bytes): docs/loadout-re.md, as src/loadout.cpp reads them. The preload (0x7A3780 on *(EDF+0x20B29A8)) and its
-// completion query (0x7A3600, the script's IsCompleteResource) are debug_spawn.cpp's, checked by the same bytes.
+// bytes): docs/loadout-re.md, as src/loadout.cpp reads them. The preload (0x7A3780 on *(EDF+0x20B29A8)) is
+// debug_spawn.cpp's, checked by the same bytes. Whether one file is loaded is read from the resource manager itself
+// (docs/airdrop-vehicle-re.md), not from its global completion query 0x7A3600 that any other load holds.
 #include "npc_arms.h"
 #include "npc_tier.h"
 #include "support_soldier.h"
 #include "weapon_records.h"
 #include "memory.h"
 #include <cstring>
+#include <cwchar>
 #include <iterator>
 #include "edf_layout.h"
 #include "config.h"
@@ -19,14 +21,45 @@ constexpr unsigned kGameStatus=0x20B2890;
 constexpr std::size_t kClass=0x6E90,kWeapons=0x6E98,kClassStride=0x18,kRecordStars=4;
 constexpr int kSlotsPerClass[4]={4,4,5,6};   // src/loadout.cpp: Ranger, Wing Diver, Air Raider, Fencer
 constexpr int kFencerClass=3;                 // its slots 0..3: Slot1L, 1R, 2L, 2R (docs/loadout-re.md 1.2)
-constexpr unsigned kPreload=0x7A3780,kLoadDone=0x7A3600;
+constexpr unsigned kPreload=0x7A3780;
 constexpr std::size_t kPreloadMgr=0x20B29A8,kObjectMgr=0x20B2958;
 const unsigned char kPreloadSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
-// mov [rsp+18h],rbx; push rdi; sub rsp,20h; mov rbx,rcx; add rcx,20h; call 0x51E70 (the queue empty); test al,al
-const unsigned char kLoadDoneSig[]={0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0xD9,0x48,0x83,0xC1,0x20,
-                                    0xE8,0x5A,0xE8,0x8A,0xFF,0x84,0xC0};
 using PreloadFn=void(*)(void*,const wchar_t*,std::int32_t,std::int32_t);
-using LoadDoneFn=bool(*)(void*);
+
+// The resource manager M=*(EDF+0x20B29A8), as its load worker 0x7A1DE0 (run by WorkThread 0x7A3D30) and dispatcher
+// 0x7A38D0 use it. The worker, under the lock M+0xC0: a file whose key is in the map M+0x110 is loaded; else, one whose
+// path is in the global in-progress list EDF+0x20B3888 is being loaded by another thread (the worker returns at once);
+// else it joins that list, loads (lock released), then (lock again) enters the map and leaves the list, and loads its
+// dependencies before its WorkThread clears busy. So a file is loaded once its path is in the map, in no in-progress
+// list node, and no busy WorkThread is loading it. Keys (0xAC8A0): the path with a-z upper-cased and '/' as '\', a
+// MSVC wstring (+0 buffer or pointer, +0x10 size, +0x18 capacity), its u32 sum of UTF-16 units at +0x20. Map keys also
+// carry the load's two flags (+0x28, +0x2C; ours 2 and -1) that order the map first, and the in-progress test is by
+// path alone: another load of the file with other flags is the same file, so the map is walked whole by path.
+constexpr std::size_t kResLock=0xC0,kResMap=0x110,kResMapSize=0x118,kResThreads=0x148,kResThreadStride=0x90,
+                      kResThreadBusy=0x5C,kResThreadPath=0x60;
+constexpr int kResThreadCount=4;
+constexpr std::size_t kLoadingList=0x20B3888;
+constexpr std::size_t kNodeLeft=0,kNodeParent=8,kNodeRight=0x10,kNodeNil=0x19,kMapNodeKey=0x20,kListNodeKey=0x10;
+constexpr std::size_t kKeySize=0x10,kKeyCapacity=0x18,kKeyHash=0x20;
+struct ResSig { unsigned rva; unsigned char bytes[16]; std::size_t n; };
+const ResSig kResSigs[]={
+    // 0x7A1E35: mov rdx,[r13+40h] (the WorkThread's manager); add rdx,0C0h (its lock)
+    {0x7A1E35,{0x49,0x8B,0x55,0x40,0x48,0x81,0xC2,0xC0,0x00,0x00,0x00},11},
+    // 0x7A1EFC: mov rsi,[r13+40h]; mov r14,[rsi+110h] (the map's head); mov rbx,[r14+8] (its root)
+    {0x7A1EFC,{0x49,0x8B,0x75,0x40,0x4C,0x8B,0xB6,0x10,0x01,0x00,0x00,0x49,0x8B,0x5E,0x08},15},
+    // 0x7A1F0E: cmp byte [rbx+19h],0 (isnil); jne; lea rcx,[rbx+20h] (the key); cmp [rcx+28h],r12d (the first flag)
+    {0x7A1F0E,{0x80,0x7B,0x19,0x00,0x75,0x33,0x48,0x8D,0x4B,0x20,0x44,0x39,0x61,0x28},14},
+    // 0x7A1F89: mov rsi,[rip+19118F8h] (the in-progress list 0x20B3888); mov rax,[rsi]
+    {0x7A1F89,{0x48,0x8B,0x35,0xF8,0x18,0x91,0x01,0x48,0x8B,0x06},10},
+    // 0x7A1FB3: lea r10,[rax+10h] (the list node's key); cmp [r10+20h],edi (its sum)
+    {0x7A1FB3,{0x4C,0x8D,0x50,0x10,0x41,0x39,0x7A,0x20},8},
+    // 0x7A3E09: movzx eax,byte [rbx+5Ch] (busy); test al,al; je; lea rdx,[rbx+60h] (the path), then call 0x7A1DE0
+    {0x7A3E09,{0x0F,0xB6,0x43,0x5C,0x84,0xC0,0x74,0x29,0x48,0x8D,0x53,0x60},12},
+    // 0x7A3A32 (the dispatcher, this M+8): add rcx,90h (the next WorkThread); cmp rbx,4
+    {0x7A3A32,{0x48,0x81,0xC1,0x90,0x00,0x00,0x00,0x48,0x83,0xFB,0x04},11},
+    // 0x7A3A9B: lea rcx,[r13+1A0h] (WorkThread 0's path, M+0x1A8 = M+0x148+0x60)
+    {0x7A3A9B,{0x49,0x8D,0x8D,0xA0,0x01,0x00,0x00},7},
+};
 
 // The weapon paths of this mission: loaded (the mission's own preload, or a load this asked for that completed) or
 // asked for and not yet reported done. Bounded: a mission sees few distinct support weapons (each requester's 14 kinds).
@@ -48,17 +81,86 @@ struct PathSet {
 PathSet loaded,asked;
 void* mission=nullptr;   // the object manager the sets belong to
 
-// The preload and its completion query, set once their bytes matched (tests/npc_arms_test.cpp records them instead).
+// The preload and the manager's layout, set once their bytes matched (tests/npc_arms_test.cpp records them instead).
 int profileState=-1;
 PreloadFn preloadFn=nullptr;
-LoadDoneFn loadDoneFn=nullptr;
 bool Profile() noexcept {
     if(profileState<0) {
-        const bool ok=Matches(kPreload,kPreloadSig,sizeof(kPreloadSig)) && Matches(kLoadDone,kLoadDoneSig,sizeof(kLoadDoneSig));
-        if(ok){preloadFn=reinterpret_cast<PreloadFn>(image+kPreload);loadDoneFn=reinterpret_cast<LoadDoneFn>(image+kLoadDone);}
+        bool ok=Matches(kPreload,kPreloadSig,sizeof(kPreloadSig));
+        for(const auto& sig:kResSigs)ok=ok && Matches(sig.rva,sig.bytes,sig.n);
+        if(ok)preloadFn=reinterpret_cast<PreloadFn>(image+kPreload);
         profileState=ok ? 1 : 0;
     }
     return profileState==1;
+}
+
+// A path as the manager keys it: a-z upper-cased, '/' as '\' (0xAC8A0 by 0x452F0 / 0x477E0), and its sum.
+struct ResKey { wchar_t text[96]{}; std::size_t size=0; std::uint32_t sum=0; };
+bool MakeResKey(const wchar_t* path,ResKey& key) noexcept {
+    key.size=0;key.sum=0;
+    for(;path[key.size];++key.size) {
+        if(key.size+1>=std::size(key.text))return false;
+        wchar_t c=path[key.size];
+        if(c>=L'a' && c<=L'z')c=static_cast<wchar_t>(c-(L'a'-L'A'));
+        else if(c==L'/')c=L'\\';
+        key.text[key.size]=c;key.sum+=static_cast<std::uint16_t>(c);
+    }
+    key.text[key.size]=0;
+    return true;
+}
+// Whether the manager's wstring key at `k` is `key`: its sum, size and units (the worker's own test, 0x7A1FB7).
+bool KeyIs(const unsigned char* k,const ResKey& key) {
+    if(At<std::uint32_t>(k,kKeyHash)!=key.sum || At<std::size_t>(k,kKeySize)!=key.size)return false;
+    const auto* text=At<std::size_t>(k,kKeyCapacity)>=8 ? At<const wchar_t*>(k,0) : reinterpret_cast<const wchar_t*>(k);
+    return !std::wmemcmp(text,key.text,key.size);
+}
+bool Nil(const unsigned char* n) { return At<std::uint8_t>(n,kNodeNil)!=0; }
+const unsigned char* Link(const unsigned char* n,std::size_t at) { return At<const unsigned char*>(n,at); }
+// The next node of an MSVC std::map in order (the head after the last).
+const unsigned char* NextNode(const unsigned char* n) {
+    const auto* r=Link(n,kNodeRight);
+    if(!Nil(r)) {
+        while(!Nil(Link(r,kNodeLeft)))r=Link(r,kNodeLeft);
+        return r;
+    }
+    const auto* p=Link(n,kNodeParent);
+    while(!Nil(p) && n==Link(p,kNodeRight)){n=p;p=Link(p,kNodeParent);}
+    return p;
+}
+enum class FileLoad { loaded,loading,faulted };
+// Under the manager's lock: the map, the in-progress list, the WorkThreads.
+FileLoad ReadFileLoad(const unsigned char* mgr,const ResKey& key) noexcept {
+    __try {
+        const auto* head=Link(mgr,kResMap);
+        const std::size_t count=At<std::size_t>(mgr,kResMapSize);
+        const auto* n=Link(head,kNodeParent);   // the root, then the leftmost
+        if(Nil(n))n=head;
+        else while(!Nil(Link(n,kNodeLeft)))n=Link(n,kNodeLeft);
+        bool mapped=false;
+        for(std::size_t i=0;n!=head && i<count && !mapped;++i,n=NextNode(n))mapped=KeyIs(n+kMapNodeKey,key);
+        if(!mapped)return FileLoad::loading;
+        const auto* list=At<const unsigned char*>(image,kLoadingList);
+        std::size_t guard=0;
+        for(const auto* e=Link(list,0);e!=list && guard<4096;e=Link(e,0),++guard)
+            if(KeyIs(e+kListNodeKey,key))return FileLoad::loading;
+        for(int t=0;t<kResThreadCount;++t) {
+            const unsigned char* const w=mgr+kResThreads+t*kResThreadStride;
+            if(At<std::uint8_t>(w,kResThreadBusy) && KeyIs(w+kResThreadPath,key))return FileLoad::loading;
+        }
+        return FileLoad::loaded;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return FileLoad::faulted;}
+}
+FileLoad QueryFileLoad(const wchar_t* path) noexcept {
+    ResKey key;
+    if(!MakeResKey(path,key))return FileLoad::faulted;
+    unsigned char* mgr=nullptr;
+    __try { mgr=At<unsigned char*>(image,kPreloadMgr); } __except(EXCEPTION_EXECUTE_HANDLER){return FileLoad::faulted;}
+    if(!mgr)return FileLoad::faulted;
+    auto* const lock=reinterpret_cast<CRITICAL_SECTION*>(mgr+kResLock);
+    EnterCriticalSection(lock);
+    const FileLoad l=ReadFileLoad(mgr,key);
+    LeaveCriticalSection(lock);
+    return l;
 }
 void* ObjectManager() noexcept {
     __try { return At<void*>(image,kObjectMgr); } __except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
@@ -184,7 +286,7 @@ void LocalRequesterArms(support_net::RequesterArms* out) noexcept {
 void PreloadNpcArms() noexcept {
     Reset();
     if(!Profile() || !SupportSoldierArmsReady()) {
-        if(!Profile())Log("SUPPORT arms: the resource preload (EDF+%X / EDF+%X) is not as read: soldiers keep their stock weapons",kPreload,kLoadDone);
+        if(!Profile())Log("SUPPORT arms: the resource preload (EDF+%X) or the resource manager's layout (its worker EDF+7A1DE0) is not as read: soldiers keep their stock weapons",kPreload);
         return;
     }
     // The default crew weapon can be needed as soon as the mission starts. Preparing one of every class and hand
@@ -219,15 +321,18 @@ support_net::PlanResult NpcArmsLoaded(const support_net::Plan& plan) noexcept {
         }
     }
     if(!waiting)return PlanResult::ready;
-    bool done=false;
-    __try {
-        void* const mgr=At<void*>(image,kPreloadMgr);
-        done=mgr && loadDoneFn && loadDoneFn(mgr);
-    } __except(EXCEPTION_EXECUTE_HANDLER){Log("SUPPORT arms: the load completion query faulted: refused");return PlanResult::refused;}
-    if(!done)return PlanResult::pending;
-    for(int i=0;i<asked.count;++i)loaded.Add(asked.path[i]);
-    Log("SUPPORT arms: %d weapon loads complete",asked.count);
-    asked.count=0;
+    // Each file this asked for on its own: another mission or debug load still going on holds none of them.
+    bool pending=false;
+    for(int i=0;i<asked.count;) {
+        const FileLoad l=QueryFileLoad(asked.path[i]);
+        if(l==FileLoad::faulted){Log("SUPPORT arms: the load state of %ls could not be read: refused",asked.path[i]);return PlanResult::refused;}
+        if(l==FileLoad::loading){pending=true;++i;continue;}
+        loaded.Add(asked.path[i]);
+        Log("SUPPORT arms: %ls loaded",asked.path[i]);
+        --asked.count;
+        if(i<asked.count)wcscpy_s(asked.path[i],asked.path[asked.count]);
+    }
+    if(pending)return PlanResult::pending;
     return PlanResult::ready;
 }
 }  // namespace crew

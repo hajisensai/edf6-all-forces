@@ -49,7 +49,8 @@
     `armed` 的对象返回 1，其余（原版友军、敌人、本插件不带武器的士兵）原样调 `0xD77B0`。判据是插件自己登记的对象，不是地址特例。
   - 两个钩子同进同出；任一点字节不符就记一行日志、`SupportSoldierArmsReady()` 为 false，带武器的计划被 `Validate` 拒绝（不出动）。
 - `src/npc_arms.cpp`：`LocalRequesterArms` 读本机玩家（GameStatus 槽 0）的当前兵种装备与武器记录，按 `PickArms` 给每个种类挑一把；
-  `PreloadNpcArms` 在任务开始随原版预载排队；`NpcArmsLoaded` 在生成前确认武器已载入（`0x7A3780` 排队、`0x7A3600` 查完成），
+  `PreloadNpcArms` 在任务开始随原版预载排队；`NpcArmsLoaded` 在生成前确认武器已载入（`0x7A3780` 排队，再按文件读资源管理器的
+  map / 加载中链表 / WorkThread，见 `docs/airdrop-vehicle-re.md` 3.3；不再用全局完成查询 `0x7A3600`），
   没载完返回 pending（事务等它），排不进就 refused。
 - 单机：`support_dispatch.cpp` 离线路径规划后给每名士兵填 `arms`，等 `NpcArmsLoaded` ready 再生成。
 
@@ -74,7 +75,7 @@
 - 为什么任务乘员用「造计划的机器」而不是「全体玩家里某规则」：乘员计划只有一个造它的人（房主），武器字随计划下发，
   各机只照做、不各自重算，不需要再约定玩家排序；房主没装武器钩子 / 预载不符（`LocalRequesterArms` 全 0）时乘员是原版模板，
   这时计划里本来就没有武器字，各机仍一致。客户端没有钩子而计划带武器：`ValidateMissionCrewPlan` 拒绝（不退回原版）。
-- `LocalRequesterArms` 现在也要求资源预载（`0x7A3780` / `0x7A3600`，字节同 `debug_spawn.cpp`，H）对得上：对不上就给不出武器、
+- `LocalRequesterArms` 现在也要求资源预载（`0x7A3780`，字节同 `debug_spawn.cpp`，H；资源管理器布局字节见 `npc_arms.cpp kResSigs`）对得上：对不上就给不出武器、
   全 0（任务开始记一行日志），否则任务乘员会每帧被 `NpcArmsLoaded` 拒绝、一直刷日志。
 - 共用的「把本机玩家的武器填进计划」收成 `npc_arms.h GiveLocalArms`（离线援军、离线救援、任务乘员三处）。
 

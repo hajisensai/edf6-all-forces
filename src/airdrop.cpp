@@ -12,7 +12,7 @@
 //    support_dispatch.cpp Retire deletes it out of sight with its pilot). Where it is flown (offline, the host) only; the
 //    host tells its guests where (AFAD), and a guest lets its own container go there;
 //  - the container falls by its own physics and makes the vehicle (0x5E8FDC): that call is watched here (a rel32
-//    redirect), so a vehicle made for one of these containers gets its own mission setup at once (the stock request's
+//    redirect to a stub that hands the container itself, rdi there, in rcx: VehicleStep), so a vehicle made for one of these containers gets its own mission setup at once (the stock request's
 //    setup is its weapon's SGO value, which the plugin's call does not have; support_spawn.cpp ApplySupportVehicleSetup
 //    is the ground support's own step), before the container sets its team (5) and deletes itself. In a session the
 //    container registers its vehicle by the identity derived from its own (0x5E92B8), the same on every machine.
@@ -49,6 +49,9 @@ constexpr unsigned kCreateObject=scene::kCreateObject,kConfigure=0x5E8B40,kRelea
 constexpr unsigned kContainerParamVtable=0x17D7818,kContainerVtable=0x17D7CB8;
 constexpr std::size_t kObjectMgr=0x20B2958,kPreloadMgr=0x20B29A8;
 constexpr std::size_t kContainerVehicleSgo=0xB80;   // the configured SGO path (a std::wstring; 0x5E8BC7)
+// The configured requester: a weak_ptr (object, control block) the vehicle step locks for its delivery event (0x5E90E5 /
+// 0x5E9239), the configure's shared_ptr argument (0x5E8B40; stock: Transporter508's requester, 0x5E5687).
+constexpr std::size_t kContainerRequester=0xB70,kContainerRequesterCtrl=0xB78;
 const wchar_t kContainerSgo[]=L"app:/object/v509_transportbox.sgo";   // the stock request's (probe: init arg 5)
 // In a session: the container's identity derived from its helicopter's with this ordinal (the helicopter has no other
 // child), and the counter its vehicle's identity is derived with (container +0xC30, 0x5E926E). Constants: the same on
@@ -172,14 +175,27 @@ void Frame(Drop& d,ULONGLONG ms) noexcept {
     else if(ms-d.since>airdrop::kCarryMs)LetGo(d,"(its helicopter never reached the point)");
 }
 
+// The container's configured requester (its weak_ptr as it is, the stock step's own lock 0x5E90E5 decides whether it is
+// still there); empty for the plugin's own containers (AirdropBegin configures none) or a container not of this class.
+ObjRef ContainerRequester(const unsigned char* box) noexcept {
+    __try {
+        if(!box || At<const void*>(box,0)!=image+kContainerVtable)return ObjRef{};
+        return ObjRef{At<const void*>(box,kContainerRequester),At<const void*>(box,kContainerRequesterCtrl)};
+    } __except(EXCEPTION_EXECUTE_HANDLER){return ObjRef{};}
+}
+
 // The container's vehicle step (0x5E8FDC): the stock CreateObject, then, for a container carried here, its vehicle's own
-// mission setup (the stock request hands its weapon's; this call has none).
-unsigned char* VehicleStep(void* mgr,const float* m,const wchar_t* sgo,void* param) {
+// mission setup (the stock request hands its weapon's; this call has none). Reached through VehicleStepStub: `box` is the
+// container (rdi at the call: its update's this, 0x5E8C61, read at 0x5E8FB9 / 0x5E9048 around it), in place of the
+// object manager the call loads into rcx from the same global just before (0x5E8FD5) and that is loaded here again.
+unsigned char* VehicleStep(unsigned char* box,const float* m,const wchar_t* sgo,void* param) {
+    void* const mgr=At<void*>(image,kObjectMgr);
     // A player's request of a jet they load before the battle: the loaded jet's path, decided alike on every machine
     // (player_vehicle.cpp); any other container's path as it is.
     unsigned char* const v=reinterpret_cast<CreateFn>(image+kCreateObject)(mgr,m,PlayerVehicleStepPath(sgo),param);
     PlayerVehicleMade(v);   // a custom mech's own setup (before the stock step that would apply the request's)
-    ApcTroopsVehicleMade(v,sgo);   // an X-Morph APC's squad, let off at its next frame (apc_troops.cpp)
+    // An X-Morph APC's squad, let off at its next frame (apc_troops.cpp), owned by the container's requester (PvP: its team).
+    ApcTroopsVehicleMade(v,sgo,ContainerRequester(box));
     __try {
         for(auto& d:drops) {
             if(d.phase!=Phase::falling || sgo!=d.vehicleSgo || !objref::Exists(d.box))continue;
@@ -355,8 +371,15 @@ bool InstallAirdrop() noexcept {
             Matches(kRelease,kReleaseSig,sizeof(kReleaseSig)) && Matches(kPreload,kPreloadSig,sizeof(kPreloadSig)) &&
             Readable(image+kContainerParamVtable,8) && Readable(image+kContainerVtable,8);
     if(!profile){Log("AIRDROP profile mismatch: no container airdrops");return false;}
+    // The stub the call goes to: mov rcx,rdi (the container in place of the object manager); jmp [rip] VehicleStep. A tail
+    // jump: the caller's shadow space and return address as the stock call left them, no frame of its own to unwind.
+    unsigned char stub[]={0x48,0x8B,0xCF,0xFF,0x25,0,0,0,0,0,0,0,0,0,0,0,0};
+    const auto step=reinterpret_cast<std::uintptr_t>(&VehicleStep);
+    std::memcpy(stub+9,&step,sizeof(step));
+    void* const at=AllocateNearCode(image+kVehicleCall,stub,sizeof(stub));
     bool changed=false;
-    watching=RedirectCall(image+kVehicleCall,image+kCreateObject,reinterpret_cast<void*>(&VehicleStep),changed);
+    watching=at && RedirectCall(image+kVehicleCall,image+kCreateObject,at,changed);
+    if(at && !changed)VirtualFree(at,0,MEM_RELEASE);
     if(!watching)Log("AIRDROP the container's vehicle step not watched%s: no container airdrops",changed ? " (half patched)" : "");
     return watching;
 }

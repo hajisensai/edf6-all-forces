@@ -20,9 +20,15 @@
   - 每个人的落脚点用 `groundsnap::Find` 贴地，且与车体原点的高差不超过 2 m。
   - 车尾没有可站的地面时依次试左侧、右侧。三处都不行就记一行日志，这辆车不放兵。
 - **资源缺失**：X-Morph 模型包没装（`SupportKindInstalled(xmInfantry)` 为假）或支援士兵没就绪时，记一行 `APCTROOPS` 日志，不放兵，也不改用别的兵种。
-- **归属**：请求者为空（team 0）。
-  - 原版空投箱从 0x5E8FDC 调用时，插件拿不到箱子指针，所以读不到请求者。
-  - 后果：PvP 对局里 `PvpRefreshSupportOwner` 给空请求者分配不出阵营，会记一行日志并且不放兵。
+- **归属**：箱子的请求者（2026-11-30 起）。
+  - 原版集装箱更新函数 `0x5E8C00` 开头 `mov rdi,rcx`，到 `0x5E8FDC` 调 `CreateObject` 时 rdi 仍是箱子。改道的 stub 是
+    `mov rcx,rdi; jmp VehicleStep`（尾跳，无栈帧），`VehicleStep(box, matrix, sgo, param)` 自己从 `EDF+0x20B2958` 取对象管理器。
+  - 箱子 `+0xB70 / +0xB78` 是请求者的 weak_ptr（原版在 `0x5E90E5` / `0x5E9239` lock 它），`ContainerRequester` 核对箱子虚表后读出。
+  - 联机时 `ApcTroopsVehicleMade` 当场把它换成玩家的规范引用（`PlayerRequesterOf`，要求引用此刻存在）写进等待项，
+    下一帧 `Release` 填进计划的 `requester`；`PvpRefreshSupportOwner` 据此给小队请求者的阵营（`tests/pvp_inherit_support_test.cpp`）。
+  - 单机不填（单机只有一方，与其它离线计划一样 team 0）。联机时箱子没有请求者（脚本投放）、请求者已不在或不是玩家：
+    记一行 `APCTROOPS` 日志，请求者为空，PvP 下 `PvpRefreshSupportOwner` 拒绝、不放兵，合作模式照常放。
+  - 插件自己的 `AirdropBegin` 配置箱子时本来就不带请求者（`docs/airdrop-vehicle-re.md`），它投的不是这辆 X-Morph 运兵车。
 
 ## 联机
 
@@ -37,6 +43,8 @@
 ## 测试
 
 - `tests/apc_troops_logic_test.cpp`：文件名匹配，三个下车位置的站位、朝向、目标点。
+- `tests/apc_troops_owner_test.cpp`（带桩编入 `src/apc_troops.cpp`）：联机时箱子请求者是活着的玩家 → 计划带上他的引用；
+  单机、无请求者、请求者已不在、请求者不是玩家 → 空；引用在造车当帧取下，下一帧玩家死了也不变；不是运兵车不放兵。
 - `tests/support_protocol_test.cpp` 的 `PreparedTroops`：
   - 房主提交后每台机器都生成同一个小队；客机不能提交。
   - 骑乘单位、已有载具、保留 catalog、空小队、本机 validate 拒绝的计划，都提交不了。
@@ -47,3 +55,5 @@
 - 单机呼叫运兵车：箱子落地造车后，车尾出现 4 名 X-Morph 步兵，走出几米后警戒，M 地图里能看到并指挥他们。
 - 联机：房主或客机呼叫运兵车，各台机器上都有这支小队，位置和动作一致，客机能在 M 地图指挥。
 - 客机自己呼叫的原版空投箱，在房主机上是否也会经过 `VehicleStep` 造车（决定客机呼叫的运兵车能不能放兵），需要看 `APCTROOPS` 日志确认。
+- PvP：双方各呼叫一辆运兵车，下车的小队在各自请求者一方（房主机 `APCTROOPS ... let off`，没有「no live player here」）；
+  客机呼叫时房主机上箱子的 `+0xB70` 是否就是客机玩家的对象（`PlayerRequesterOf` 能认出），看同一行日志确认。
