@@ -26,7 +26,6 @@ constexpr std::uint32_t kKeepCorners=0x80;
 constexpr std::size_t kSteer=0x150;        // agent: the velocity the navigator wants (E7C80 from hkaiCharacter+0x90)
 constexpr std::size_t kCornerData=0x290,kCornerCapacity=0x298,kCornerCount=0x2A0;   // agent: the corners' vector
 constexpr std::size_t kSlideOut=0x20;      // 0x58F7E0's out: int state, byte jump at +4, the heading at +0x10
-constexpr float kHullUp=0.9f;              // m above the floor the next leg is checked against the vehicles' bodies
 
 constexpr unsigned kSetGoal=0xE65A0;       // ai::Character::SetGoal(agent, float4* goal)
 constexpr unsigned kWallSlide=0x58F7E0;    // human wall slide / jump (h, out, float4* heading)
@@ -220,21 +219,21 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
         return Outcome::stand;
     }
     const int n=ReadCorners(agent);
-    const ULONGLONG since=ms>=t.sentMs ? ms-t.sentMs : 0;
-    const Path path=Classify(corners,n,t.sent,since);
+    const Path path=Judge(t,corners,n,ms);
     const int k=n>=2 ? NextCorner(corners,n,pos) : 0;
     const float left=n>=2 ? PathLeft(corners,n,pos,k) : flat;
-    // The vehicles' bodies are not in the navmesh: the leg to the next corner checked (every kHullEveryMs).
+    // The vehicles' bodies are not in the navmesh: the path ahead checked (every kHullEveryMs, while walking it or round
+    // a vehicle; a stall's spell is the grid router's alone). Blocked, the grid router walks round until it is clear.
     if(hull.clear && n>=2 && ms>=t.gridUntil && ms-t.hullAt>=kHullEveryMs) {
         t.hullAt=ms;
-        const float a[3]={pos[0],pos[1]+kHullUp,pos[2]},b[3]={corners[k].x,corners[k].y+kHullUp,corners[k].z};
-        if(!hull.clear(hull.object,a,b)) {
-            t.gridUntil=ms+kVehicleGridMs;
-            if(Cfg().debug)Log("NAVMESH %p: a vehicle on the leg to corner %d/%d, the grid router walks %llu ms",h,k,n,
-                               static_cast<unsigned long long>(kVehicleGridMs));
-        }
+        const int blocked=BlockedCorner(corners,n,pos,k,[&hull](const float* a,const float* b) noexcept {
+            return hull.clear(hull.object,a,b);
+        });
+        if(Cfg().debug && blocked>=0 && GridUntil(t)<=ms)
+            Log("NAVMESH %p: a vehicle on the leg to corner %d/%d, the grid router walks round",h,blocked,n);
+        HullChecked(t,blocked>=0,ms);
     }
-    Router router=Choose(path,left,t.gridUntil,ms);
+    Router router=Choose(path,left,GridUntil(t),ms);
     if(router==Router::navmesh && Stalled(t.progress,pos,ms)) {
         t.gridUntil=ms+kGridMs;
         router=Router::grid;
