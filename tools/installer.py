@@ -28,8 +28,14 @@ back what an earlier install gave them.
 Uninstall removes the plugins and, when asked, the call weapons (their rows become placeholders that keep the
 row numbers saves use), EDF6AutoTurret's vehicle data and the generated objects no other tool still needs.
 
-Menu 3 downloads the newest build from the test site, menu 4 sends the logs back to it (tools/testhub.py;
-the site itself is testhub/), menu 5 checks what is installed (check: reads only, the game may be running).
+Double-clicked (no mode, no --console, a console to read from: wants_window) the installer opens its own window
+(tools/installer_ui.py: pywebview on WebView2, every menu item below as a button, its output streamed into the page,
+and the feedback page); without the WebView2 runtime it says so and goes on with this console menu. --console always
+gets the menu; a mode argument, --check-package, --check-workers and loadout-generate behave as before. The window
+runs each item as `installer --ui-child --lang L MODE` (child_streams: unbuffered UTF-8, no closing prompt).
+Menu 3 downloads the newest build from the test site, menu 4 sends feedback with the logs (tools/testhub.py: a
+tester's account picks a test case; without one it goes anonymously, counted by a salted hash of the machine id; the
+site itself is testhub/), menu 5 checks what is installed (check: reads only, the game may be running).
 Menu 7 edits the map support's out-of-mission configuration in the player's EDF6VehicleCrew.ini (tools/support_config.py):
 which support units can be called, their real crews' stock weapons, how many aircraft a call brings; its `l` edits the
 out-of-game loadouts (tools/support_loadout.py: each seated call's soldiers and their colours, each support tank's and jet's
@@ -1410,6 +1416,12 @@ def send_logs() -> int:
     game = pick_game()
     if not game:
         return 1
+    if testhub.saved_hub() is None and ask(tr(
+            '没有测试站账号也能反馈：直接回车 = 匿名发送日志和说明；输入 a = 用测试员账号登录（可选测试用例）：',
+            'No test site account needed: just Enter = send the logs and a note anonymously; a = log in with a tester '
+            'account (to pick a test case): ')).lower() != 'a':
+        testhub.feedback_console(game, ask, build_name())
+        return 0
     testhub.send_logs(testhub.hub_for_player(ask), game, ask, build_name())
     return 0
 
@@ -1701,11 +1713,11 @@ def main(argv: list[str]) -> int:
     print(tr(f'== {PLUGIN} 安装程序 {build_name()} ==\n', f'== {PLUGIN} installer {build_name()} ==\n'))
     mode = argv[0] if argv else ''
     if mode not in ('install', 'uninstall', 'update', 'logs', 'check', 'campaign', 'support', 'loadout'):
-        pick = ask(tr('输入 1 安装 / 更新，2 卸载，3 下载最新测试版，4 回传日志给开发者，5 检查安装状态，6 管理 EDF5 实验战役，'
+        pick = ask(tr('输入 1 安装 / 更新，2 卸载，3 下载最新测试版，4 反馈问题（日志自动附上），5 检查安装状态，6 管理 EDF5 实验战役，'
                       '7 配置地图支援（可呼叫单位 / 兵员武器 / 架数），8 战前配置（小队编组 / 每人兵种与颜色 / 坦克与战机挂载），'
                       '回车退出：',
-                      'Enter 1 install / update, 2 uninstall, 3 download the newest test build, 4 send the logs to the '
-                      'developer, 5 check the install, 6 manage the experimental EDF5 campaign, 7 configure map support '
+                      'Enter 1 install / update, 2 uninstall, 3 download the newest test build, 4 report a problem (the logs go '
+                      'along), 5 check the install, 6 manage the experimental EDF5 campaign, 7 configure map support '
                       '(callable units / crew weapons / aircraft counts), 8 pre-battle loadouts (squads / each soldier\'s class '
                       'and colour / tank and jet stores), Enter to quit: '))
         mode = {'1': 'install', '2': 'uninstall', '3': 'update', '4': 'logs', '5': 'check', '6': 'campaign', '7': 'support',
@@ -1861,7 +1873,9 @@ def check_package() -> int:
     assert mdb.native_cmpl(), 'edf6cmpl.dll not bundled: models would use the pure Python CMPL encoder'
     probe = bytes(range(256)) * 40 + b'EDF6' * 300
     assert mdb.cmpl_compress(probe) == mdb.cmpl_compress_py(probe)
-    print('EDF6VC_PACKAGE_OK cockpit families=4 tracked_collision=1')
+    import installer_ui   # the installer window: its page and pywebview's WebView2 engine with pythonnet
+    window = installer_ui.check_package()
+    print(f'EDF6VC_PACKAGE_OK cockpit families=4 tracked_collision=1 {window}')
     return 0
 
 
@@ -1879,8 +1893,20 @@ def run() -> int:
             traceback.print_exc()
             print(generate_line('failed'))
             return 1
+    args = sys.argv[1:]
+    child = args[:1] == ['--ui-child']   # a menu item the installer window runs (installer_ui.Task)
+    if child:
+        args = args[1:]
+        child_streams()
+    console = '--console' in args
+    args = [a for a in args if a != '--console']
+    if not child and not console and wants_window(args):
+        import installer_ui
+        shown = installer_ui.run_window(args, build_name())
+        if shown is not None:   # the window was closed: the process ends with it
+            return shown
     try:
-        code = main(sys.argv[1:])
+        code = main(args)
     except SystemExit as e:  # the tools report refusals this way
         if e.code not in (None, 0):
             print(tr(f'\n未完成：{e.code}', f'\nNot finished: {e.code}'))
@@ -1894,9 +1920,25 @@ def run() -> int:
                  'run the install again.'))
         offer_error_report(traceback.format_exc())
         code = 1
-    if getattr(sys, 'frozen', False):
+    if getattr(sys, 'frozen', False) and not child:
         ask(tr('\n按回车关闭窗口……', '\nPress Enter to close this window...'))
     return code
+
+
+def wants_window(args: list[str]) -> bool:
+    """The installer window (tools/installer_ui.py) instead of the console menu: started with no mode (only --lang)
+    and with a console to read from, i.e. double-clicked or run bare from a prompt. A mode, --console, or a piped
+    stdin (tests, scripts) keeps the console as it always was."""
+    return not take_lang_arg(list(args)) and sys.stdin is not None and sys.stdin.isatty()
+
+
+def child_streams() -> None:
+    """--ui-child: stdout / stderr unbuffered UTF-8 (the window shows each line, and a progress line's carriage
+    return, as it is written) and stdin read as UTF-8 (the window's answers)."""
+    import io
+    sys.stdout = io.TextIOWrapper(io.FileIO(1, 'w', closefd=False), encoding='utf-8', errors='replace', write_through=True)
+    sys.stderr = io.TextIOWrapper(io.FileIO(2, 'w', closefd=False), encoding='utf-8', errors='replace', write_through=True)
+    sys.stdin = io.TextIOWrapper(io.FileIO(0, 'r', closefd=False), encoding='utf-8', errors='replace')
 
 
 if __name__ == '__main__':

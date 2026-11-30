@@ -1,0 +1,56 @@
+:root { --bg: #f4f5f7; --card: #fff; --ink: #1d2330; --muted: #6b7280; --line: #dfe3ea; --accent: #2f6fdf;
+  --accent-ink: #fff; --ok: #1d8a4a; --err: #c0392b; --out: #10141c; --out-ink: #d7dde8; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #161a22; --card: #1f2430; --ink: #e6e9ef; --muted: #9aa3b2; --line: #2d3442; --accent: #5b8ff0;
+    --out: #0c0f15; --out-ink: #d7dde8; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { font: 14px/1.5 "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif; background: var(--bg); color: var(--ink);
+  display: flex; flex-direction: column; }
+header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--line); }
+header .brand { font-size: 16px; }
+header .game { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+nav { display: flex; gap: 4px; padding: 8px 20px 0; }
+.tab { border: 0; background: none; padding: 8px 14px; border-bottom: 2px solid transparent; color: var(--muted); cursor: pointer; font: inherit; }
+.tab.on { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+main { flex: 1; overflow: auto; padding: 16px 20px 24px; }
+button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent);
+  color: var(--accent-ink); cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+button.ghost { background: transparent; color: var(--accent); }
+button.primary { padding: 8px 22px; font-weight: 600; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.error { color: var(--err); white-space: pre-wrap; }
+.ok { color: var(--ok); }
+code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5px; }
+.banner { margin: 8px 20px 0; padding: 8px 12px; border-radius: 6px; background: #fff4d6; color: #6b4e00; border: 1px solid #f0d58a; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.card { text-align: left; background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 4px; }
+.card:hover { border-color: var(--accent); }
+.card b { font-size: 15px; }
+.card span { color: var(--muted); font-size: 12.5px; }
+.task { display: flex; flex-direction: column; gap: 8px; height: 100%; }
+.task-head { display: flex; align-items: center; gap: 10px; }
+.task-head button { margin-left: auto; }
+#out { flex: 1; min-height: 240px; margin: 0; padding: 12px; overflow: auto; background: var(--out); color: var(--out-ink);
+  border-radius: 8px; font: 12.5px/1.45 Consolas, "Cascadia Mono", "Microsoft YaHei UI", monospace; white-space: pre-wrap; word-break: break-all; }
+.answer { display: flex; gap: 8px; }
+.answer input { flex: 1; }
+input, select, textarea { font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--ink); }
+textarea { width: 100%; resize: vertical; }
+h3 { margin: 18px 0 8px; font-size: 14px; }
+.kv th { text-align: left; font-weight: normal; color: var(--muted); padding: 2px 16px 2px 0; vertical-align: top; white-space: nowrap; }
+.kv td { word-break: break-all; }
+.file { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.entries td { padding: 1px 16px 1px 0; font-family: Consolas, monospace; font-size: 12px; }
+.shots { list-style: none; padding: 0; margin: 8px 0; }
+.shots li { display: flex; gap: 8px; align-items: center; padding: 2px 0; }
+.shots li button { padding: 0 8px; }
+.tester, .login { margin-top: 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+.tester label { margin-right: 16px; }
+#fb-tester-fields { margin-top: 8px; }
+.login form { display: flex; gap: 8px; margin-top: 8px; }
+.send-row { margin-top: 18px; display: flex; align-items: center; gap: 14px; }

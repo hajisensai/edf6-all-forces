@@ -1,0 +1,86 @@
+<!doctype html>
+<!-- The installer window's page (tools/installer_ui.py page_html puts style.css and app.js in the placeholders;
+     pywebview shows it in the installer's own window and app.js calls window.pywebview.api). -->
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EDF6</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header>
+  <div class="brand"><b data-t="title"></b> <span id="build" class="muted"></span></div>
+  <div class="game"><span data-t="game"></span> <code id="game"></code>
+    <button id="pick-game" class="ghost" data-t="pickGame"></button></div>
+  <button id="lang" class="ghost"></button>
+</header>
+<nav>
+  <button data-view="menu" class="tab" data-t="tabMenu"></button>
+  <button data-view="feedback" class="tab" data-t="tabFeedback"></button>
+</nav>
+<div id="banner" class="banner" hidden></div>
+
+<main id="view-menu">
+  <section id="modes" class="cards"></section>
+  <section id="task" class="task" hidden>
+    <div class="task-head"><b id="task-title"></b> <span id="task-state" class="muted"></span>
+      <button id="task-back" class="ghost" data-t="back"></button></div>
+    <pre id="out"></pre>
+    <form id="answer" class="answer">
+      <input id="answer-text" autocomplete="off" data-ph="answerPh">
+      <button type="submit" data-t="send"></button>
+      <button type="button" id="end-input" class="ghost" data-t="endInput"></button>
+    </form>
+    <p class="muted small" data-t="answerHelp"></p>
+  </section>
+</main>
+
+<main id="view-feedback" hidden>
+  <p class="muted" data-t="fbIntro"></p>
+  <div id="fb-busy" class="muted" hidden data-t="fbCollecting"></div>
+  <div id="fb-error" class="error" hidden></div>
+  <div id="fb-done" hidden><span id="fb-sent" class="ok"></span> <button id="fb-again" class="ghost" data-t="fbAgain"></button></div>
+  <section id="fb" hidden>
+    <h3 data-t="fbWhat"></h3>
+    <table class="kv">
+      <tr><th data-t="fbVersion"></th><td id="fb-version"></td></tr>
+      <tr><th data-t="fbSystem"></th><td id="fb-client"></td></tr>
+      <tr><th data-t="fbMachine"></th><td><code id="fb-machine"></code><div class="muted small" data-t="fbMachineHelp"></div></td></tr>
+    </table>
+    <h3 data-t="fbFiles"></h3>
+    <div class="file"><b id="fb-logs"></b> <span id="fb-logs-size" class="muted"></span>
+      <button id="fb-open" class="ghost" data-t="fbOpen"></button> <button id="fb-refresh" class="ghost" data-t="fbRefresh"></button></div>
+    <details><summary data-t="fbInside"></summary><table id="fb-entries" class="entries"></table></details>
+    <ul id="fb-shots" class="shots"></ul>
+    <button id="fb-add-shot" class="ghost" data-t="fbAddShot"></button> <span id="fb-shot-limit" class="muted small"></span>
+
+    <h3 data-t="fbNote"></h3>
+    <textarea id="fb-note" rows="5" maxlength="20000" data-ph="fbNotePh"></textarea>
+
+    <div id="fb-tester" class="tester" hidden>
+      <label><input type="checkbox" id="fb-as-tester"> <span id="fb-as-tester-label"></span></label>
+      <div id="fb-tester-fields">
+        <label><span data-t="fbCase"></span> <select id="fb-case"></select></label>
+        <label><span data-t="fbResult"></span> <select id="fb-result"></select></label>
+      </div>
+      <div id="fb-account-error" class="error small" hidden></div>
+    </div>
+    <details id="fb-login" class="login">
+      <summary data-t="fbLogin"></summary>
+      <form id="fb-login-form">
+        <input id="fb-user" autocomplete="username" data-ph="fbUser">
+        <input id="fb-password" type="password" autocomplete="current-password" data-ph="fbPassword">
+        <button type="submit" data-t="fbLoginBtn"></button>
+      </form>
+    </details>
+
+    <div class="send-row">
+      <button id="fb-send" class="primary" data-t="fbSend"></button>
+    </div>
+  </section>
+</main>
+<script>/*SCRIPT*/</script>
+</body>
+</html>

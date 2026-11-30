@@ -249,7 +249,33 @@ def plugin_data() -> list[str]:
 # one is not an error to it. Without Pillow the frozen installer died generating the jets (procmesh.albedos,
 # ModuleNotFoundError: PIL) on every release built by CI from 2026-10-05 on.
 # shapely (GEOS): the fighters' cockpit tub cut to the gaps between its hardware (cockpit_tub.gap_liner).
-BUNDLED = (('numpy', 'numpy'), ('PIL', 'pillow'), ('shapely', 'shapely'))
+# pywebview with pythonnet (clr, clr_loader): the installer window (tools/installer_ui.py, on Windows' WebView2 runtime).
+BUNDLED = (('numpy', 'numpy'), ('PIL', 'pillow'), ('shapely', 'shapely'), ('webview', 'pywebview'), ('pythonnet', 'pythonnet'),
+           ('clr_loader', 'clr_loader'))
+# The installer window in the exe (tools/installer_ui.py: a hidden import below, like every module installer.py
+# imports in a function): pywebview's engine modules (loaded by name at run time: webview/guilib.py), pythonnet's clr,
+# the page (tools/installer_page, inlined
+# into one string at run time: installer_ui.page_html) and pywebview's / pythonnet's data and DLLs (the WebView2
+# assemblies and interop DLL, webview/js, Python.Runtime.dll, clr_loader's ffi DLLs). installer.py --check-package
+# loads them in the frozen exe (installer_ui.check_package). tests/test_installer_ui.py keeps build_exe passing them.
+WINDOW_IMPORTS = ('webview', 'webview.platforms.winforms', 'webview.platforms.edgechromium',
+                  'clr', 'clr_loader', 'pythonnet')
+WINDOW_COLLECT = (('--collect-data', 'webview'), ('--collect-binaries', 'webview'), ('--collect-data', 'pythonnet'),
+                  ('--collect-binaries', 'pythonnet'), ('--collect-binaries', 'clr_loader'))
+WINDOW_PAGE = os.path.join(ROOT, 'tools', 'installer_page')
+
+
+def window_args() -> list[str]:
+    """PyInstaller's arguments for the installer window (WINDOW_IMPORTS, WINDOW_COLLECT, WINDOW_PAGE)."""
+    import installer_ui
+    out: list[str] = []
+    for mod in WINDOW_IMPORTS:
+        out += ['--hidden-import', mod]
+    for flag, pkg in WINDOW_COLLECT:
+        out += [flag, pkg]
+    for name in installer_ui.PAGE_FILES:
+        out += ['--add-data', f'{os.path.join(WINDOW_PAGE, name)}{os.pathsep}{installer_ui.PAGE_DIR}']
+    return out
 
 
 def check_bundled() -> None:
@@ -325,7 +351,7 @@ def build_exe(name: str, generator: str | None = None) -> str:
         cmd += ['--paths', p]
     for mod in ('call_weapons', 'zw_weapons', 'make_zw_classes', 'make_zw_vehicles', 'zw_vehicles', 'edf41_objects', 'edf41_outfits', 'edf41_maps', 'make_xm_maps', 'map_import', 'make_destruct_data', 'worldmap_pack', 'worldmap', 'edf41_menu_bg', 'ui_skin', 'edf41_sounds', 'edf5_dlc', 'awe', 'map_legacy', 'rmpa_legacy', 'legacy_sgo', 'make_jets', 'make_sub', 'make_katyusha', 'katyusha_model', 'make_artillery', 'artillery_model', 'ragdoll_fit', 'make_chute', 'chute_model', 'obj_model', 'texfile', 'make_drill', 'drill_model', 'make_stock_stores', 'make_stock_holds', 'ranger_hold', 'graft_pure', 'primer_fighter_model', 'calls', 'make_sidecar', 'sidecar_model', 'make_sedan', 'make_aura_vehicles',
                 'make_bigmap', 'bigmap', 'seams', 'terrain_check', 'fmb', 'fmb_build', 'hkcms', 'hkcms_build', 'hktag', 'hkfile', 'hkshape', 'hk2014', 'shkt_check', 'vehicle_check', 'model_pieces', 'sk_map', 'sk_terrain', 'gen', 'catalog', 'rmpa', 'jet_models', 'jet_gear', 'weapons',
-                'testhub', 'make_emc', 'make_ultimate', 'make_barrage', 'magic_circle', 'make_vulcan', 'make_bmpt', 'make_quadvulcan', 'make_emp', 'make_tunguska', 'make_pzh2000', 'make_sturmtiger', 'make_ciws_phalanx', 'make_flak88', 'make_apocalypse', 'make_gdf005', 'make_laser', 'make_railgun', 'make_tos1', 'make_patriot', 'make_xmorph', 'xm_units', 'xm_heli', 'xm_jet', 'xm_air_model', 'car_model', 'xm_walker', 'xm_infantry', 'xm_rig', 'emplacement_model', 'quadvulcan_model', 'make_tracked_combat', 'tracked_combat_model', 'tracked_collision', 'frozen_collision_probe', 'vulcan_model', 'bmpt_model',
+                'testhub', 'installer_ui', 'make_emc', 'make_ultimate', 'make_barrage', 'magic_circle', 'make_vulcan', 'make_bmpt', 'make_quadvulcan', 'make_emp', 'make_tunguska', 'make_pzh2000', 'make_sturmtiger', 'make_ciws_phalanx', 'make_flak88', 'make_apocalypse', 'make_gdf005', 'make_laser', 'make_railgun', 'make_tos1', 'make_patriot', 'make_xmorph', 'xm_units', 'xm_heli', 'xm_jet', 'xm_air_model', 'car_model', 'xm_walker', 'xm_infantry', 'xm_rig', 'emplacement_model', 'quadvulcan_model', 'make_tracked_combat', 'tracked_combat_model', 'tracked_collision', 'frozen_collision_probe', 'vulcan_model', 'bmpt_model',
                 'edf41_materials', 'edf41materials', 'goldcoat', 'centipede_model', 'dragonfly_model', 'buildcache', 'derivedcache', 'rootcpk', 'ledger', 'maptexpool', 'make_map_underlay', 'map_underlay',
                 'cas_pose', 'aircraft_collision', 'support_config', 'support_loadout', 'room_layout', 'menu_preview',
                 'make_sazabi', 'sazabi_model', 'sazabi_arms', 'make_dreadnought', 'dreadnought_model', 'make_c130', 'c130_model', 'make_helicarrier', 'helicarrier_model', 'procmesh', 'make_edf5_campaign', 'ported_weapons', 'edf5port', 'mab_legacy', 'acb', 'legacy_assets', 'rabpool', 'mdb_legacy', 'cas_legacy', 'make_proteus', 'proteus_describe', 'make_optics', 'vehicle_optics', 'cockpit_instruments', 'cockpit_label_glyphs', 'cockpit_retrofit', 'cockpit_shell', 'cockpit_shapes', 'cockpit_tub', 'texfile_accel', 'bc7', 'model_workers', 'model_lod', 'mesh_simplify', 'mdb', 'edf6native', 'crilayla', 'wt_sound',
@@ -374,6 +400,7 @@ def build_exe(name: str, generator: str | None = None) -> str:
                      'edf41port/calls.json'):   # REGISTRIES
         folder = registry.split('/')[0]
         cmd += ['--add-data', f'{os.path.join(ROOT, *registry.split("/"))}{seps}{folder}']
+    cmd += window_args()
     cmd.append(os.path.join(ROOT, 'tools', 'installer.py'))
     subprocess.run(cmd, check=True)
     exe = os.path.join(WORK, 'dist', EXE_NAME + '.exe')

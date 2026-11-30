@@ -959,6 +959,77 @@ def post_feedback(req: urllib.request.Request, timeout: float = 600) -> int:
         return json.loads(r.read().decode('utf-8'))['id']
 
 
+class Feedback(NamedTuple):
+    """What a player's feedback sends besides their note and screenshots, gathered before they decide to send it."""
+    machine: str                      # machine_id()
+    version: str                      # the installer's build
+    client: str                       # system_summary()
+    logs_name: str
+    logs: bytes                       # collect()'s zip, within FEEDBACK_LOGS
+    entries: list[tuple[str, int]]    # the zip's files and their sizes, shown to the player first
+
+
+def prepare_feedback(game: str, build: str) -> Feedback:
+    """The logs zip (collect, its dumps bounded to FEEDBACK_LOGS), the machine id and the system line; HubError when
+    the zip is still over FEEDBACK_LOGS (the logs themselves: each is at most LOG_TAIL, so hardly ever)."""
+    data, _ = collect(game, build, upload_max=FEEDBACK_LOGS)
+    if len(data) > FEEDBACK_LOGS:
+        raise HubError(_tr(f'日志压缩后有 {len(data) >> 20} MB，超过 {FEEDBACK_LOGS >> 20} MB',
+                           f'the logs are {len(data) >> 20} MB zipped, over {FEEDBACK_LOGS >> 20} MB'))
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        entries = [(i.filename, i.file_size) for i in z.infolist()]
+    return Feedback(machine_id(), build or '?', system_summary(game, build), f'logs-{time.strftime("%Y%m%d-%H%M%S")}.zip',
+                    data, entries)
+
+
+def send_feedback(fb: Feedback, note: str, shots: list[str], hub: Hub | None = None,
+                  case_id: int | None = None, result: str = 'new') -> int:
+    """Send it: with a tester's account to /api/report (a test case and a result, like send_logs), else anonymously
+    to /api/exe-feedback. `shots`: screenshot paths (check_screenshots). The new report's id."""
+    picked = check_screenshots(shots)
+    files = []
+    for path, _ in picked:
+        with open(path, 'rb') as f:
+            files.append((os.path.basename(path), f.read()))
+    if hub is not None:
+        text = note + (f'\n\n[{fb.client}]' if fb.client else '')
+        return post_report(hub, case_id, result, text, fb.version, [(fb.logs_name, fb.logs)] + files)
+    return post_feedback(feedback_request(fb.machine, fb.version, fb.client, note, (fb.logs_name, fb.logs), files))
+
+
+def saved_hub() -> Hub | None:
+    """The tester's account the installer remembered (hub_for_player), or None: a player without one."""
+    cfg = _load_config()
+    return Hub(cfg['user'], cfg['password']) if cfg.get('user') and cfg.get('password') else None
+
+
+def login(user: str, password: str) -> Hub:
+    """A tester's account checked against the site, then remembered (the installer window's login)."""
+    hub = Hub(user, password)
+    hub.get_json('/api/state')
+    _save_config({'user': user, 'password': password})
+    return hub
+
+
+def feedback_console(game: str, ask, build: str = '') -> None:
+    """Menu 4 without an account (the console, e.g. no WebView2 for the window): a note, the files listed, then sent
+    anonymously when the player says so. Screenshots: the installer window's feedback page."""
+    print(_tr('收集日志……', 'Collecting the logs...'))
+    fb = prepare_feedback(game, build)
+    print(_tr('将上传：', 'This goes up:'))
+    print(f'  {fb.logs_name}  ({len(fb.logs) >> 10} KB)')
+    for name, size in fb.entries:
+        print(f'    {name}  {size >> 10} KB')
+    print(_tr(f'  版本 {fb.version}；系统 {fb.client}；机器 ID（MachineGuid 加盐哈希）{fb.machine[:12]}…',
+              f'  version {fb.version}; system {fb.client}; machine id (salted hash of MachineGuid) {fb.machine[:12]}...'))
+    note = ask(_tr('一句话说说遇到了什么问题：', 'In a sentence: what went wrong: '))
+    if ask(_tr('输入 y 发送；其它 = 不发：', 'Enter y to send; anything else = do not: ')).lower() != 'y':
+        raise HubError(_tr('已取消', 'cancelled'))
+    rid = send_feedback(fb, note, [])
+    print(_tr(f'已发送（#{rid}）。截图可以在安装器窗口的「反馈问题」里附上。',
+              f'Sent (#{rid}). Screenshots can go with feedback from the installer window\'s Feedback page.'))
+
+
 # ---------------------------------------------------------------- developer commands
 
 def _print_state(st: dict) -> None:
