@@ -271,148 +271,254 @@ function renderMap() {
 }
 
 // ---- the timeline ----
+// Time runs left to right through the outline's periods (eras), one row per world line, each step a card in the period
+// it happens in (steps with no period sit in a 「未定时间」 column). It is edited right there by whoever may edit the
+// outline, without 编辑 mode: drag a card to another period or line, click it to edit it in the side panel, ＋ in a
+// cell adds a step there, period names are typed in the header. Changes go through change() like every other edit
+// (undo, draft, 保存). Lines joining cards are drawn over the grid once it is laid out.
 
 const eraOf = (id) => (data.eras || []).find((e) => e.id === id);
+const canEdit = () => !!state?.editable;
+let tlOpen = null;       // the step open in the timeline's side panel
+let tlDrag = null;       // the card being dragged: {lane, step}
+let tlSizer = null;      // redraws the joining lines when the grid changes size
 
-// Text cut into lines of at most `n` characters, at most `rows` lines (the last one ending in … when cut).
-function wrap(text, n, rows) {
-  const ch = [...text];
-  const out = [];
-  for (let i = 0; i < ch.length && out.length < rows; i += n) out.push(ch.slice(i, i + n).join(''));
-  if (ch.length > n * rows) out[rows - 1] = [...out[rows - 1]].slice(0, n - 1).join('') + '…';
-  return out;
+// Where a period is on the axis; no period (or one deleted) = after all of them.
+function eraRank(id) {
+  const i = (data.eras || []).findIndex((e) => e.id === id);
+  return i < 0 ? Infinity : i;
+}
+
+function goLane(l) {
+  const el = $(`lane-${l.id}`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  flash(el);
+}
+
+function renderTimeline() {
+  const can = canEdit();
+  const eras = data.eras || [];
+  const show = data.lanes.length > 0 && (eras.length > 0 || can);
+  $('timeBox').classList.toggle('hide', !show);
+  tlSizer?.disconnect();
+  if (!show) { renderDrawer(); return; }
+  const known = new Set(eras.map((e) => e.id));
+  const loose = data.lanes.reduce((n, l) => n + l.steps.filter((st) => !known.has(st.era)).length, 0);
+  const cols = [...eras.map((e) => ({ id: e.id, era: e })), ...(loose || !eras.length ? [{ id: '' }] : [])];
+  const lanes = columns().flat();
+  const grid = h('div', { class: 'tl' + (can ? ' can' : ''), role: 'grid', 'aria-label': '时间线',
+    style: `grid-template-columns: 176px repeat(${cols.length}, minmax(220px, 1fr))${can ? ' 132px' : ''}; width: max(100%, ${176 + cols.length * 220 + (can ? 132 : 0)}px)` },
+  h('div', { class: 'tlCorner' }, h('span', {}, '世界线'), h('span', { class: 'tlAxis' }, '时间 →')),
+  cols.map((c, i) => eraHead(c, i)),
+  can ? h('div', { class: 'tlHead tlHeadAdd' }, h('button', { type: 'button', class: 'tlAddEra', onclick: addEra, disabled: eras.length >= 30 || busy }, '＋ 时间段')) : null,
+  lanes.map((l) => [
+    h('div', { class: 'tlLane', 'data-tone': l.tone || 'edf' },
+      h('button', { type: 'button', class: 'tlLaneName', title: '跳到这条线', onclick: () => goLane(l) }, l.name),
+      h('span', { class: 'tlLaneInfo' }, `${l.steps.length} 步`)),
+    cols.map((c, i) => cell(l, c, known, i)),
+    can ? h('div', { class: 'tlCell tlPad' }) : null]));
+  $('timeline').replaceChildren(h('div', { class: 'tlWrap' }, grid));
+  $('timeInfo').textContent = `${eras.length} 个时间段` + (loose ? ` · ${loose} 步还没定时间` : '');
+  $('timeHelp').textContent = can ? '拖动卡片换时间段或世界线 · 点卡片在右侧编辑 · 格子里的 ＋ 在那里加一步 · 表头直接改时间段名称 · 改完 Ctrl+S 保存'
+    : '横坐标是时间，一行一条世界线；点卡片跳到那一步。';
+  tlSizer = new ResizeObserver(() => drawLinks(grid));
+  tlSizer.observe(grid);
+  renderDrawer();
+}
+
+function eraHead(c, i) {
+  if (!c.era) return h('div', { class: 'tlHead loose' }, h('span', { class: 'tlEraName' }, '未定时间'));
+  const e = c.era;
+  if (!canEdit()) return h('div', { class: 'tlHead' }, h('span', { class: 'tlEraNo' }, i + 1), h('span', { class: 'tlEraName' }, e.name));
+  const n = (data.eras || []).length;
+  const name = h('input', { type: 'text', id: `era-${e.id}`, class: 'tlEraInput', maxlength: 40, value: e.name, autocomplete: 'off', 'aria-label': `第 ${i + 1} 个时间段的名称` });
+  name.addEventListener('input', () => edited(name.id, () => { e.name = name.value; }));
+  name.addEventListener('change', () => { if (!e.name.trim()) { e.name = '（未命名）'; stash(); } render(); });
+  name.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') name.blur(); });
+  return h('div', { class: 'tlHead' }, h('span', { class: 'tlEraNo' }, i + 1), name,
+    h('span', { class: 'tlEraTools' },
+      h('button', { type: 'button', class: 'tlIcon', title: '往前移', 'aria-label': `把「${e.name}」往前移`, disabled: i === 0 || busy, onclick: () => change(() => swap(data.eras, i, -1)) }, '‹'),
+      h('button', { type: 'button', class: 'tlIcon', title: '往后移', 'aria-label': `把「${e.name}」往后移`, disabled: i === n - 1 || busy, onclick: () => change(() => swap(data.eras, i, 1)) }, '›'),
+      h('button', { type: 'button', class: 'tlIcon danger', title: '删除这个时间段', 'aria-label': `删除时间段「${e.name}」`, disabled: busy, onclick: () => removeEra(e) }, '×')));
+}
+
+function cell(l, c, known, col) {
+  const steps = l.steps.filter((st) => (known.has(st.era) ? st.era : '') === c.id);
+  const el = h('div', { class: 'tlCell' + (col % 2 ? ' alt' : ''), role: 'gridcell' }, steps.map((st) => card(l, st)));
+  if (!canEdit()) return el;
+  el.append(h('button', { type: 'button', class: 'tlNew', title: '在这里加一步', 'aria-label': `在「${l.name}」的${c.era ? `「${c.era.name}」` : '未定时间'}加一步`,
+    disabled: busy, onclick: () => addStepAt(l, c.id) }, '＋'));
+  const clear = () => { el.classList.remove('over'); for (const k of el.querySelectorAll('.dropBefore')) k.classList.remove('dropBefore'); };
+  // The card the drop goes in front of: the first one whose middle is below the pointer (none = after them all).
+  const before = (y) => [...el.querySelectorAll('.tlCard:not(.dragging)')].find((k) => y < k.getBoundingClientRect().top + k.offsetHeight / 2);
+  el.addEventListener('dragover', (e) => {
+    if (!tlDrag) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    clear();
+    el.classList.add('over');
+    before(e.clientY)?.classList.add('dropBefore');
+  });
+  el.addEventListener('dragleave', (e) => { if (!el.contains(e.relatedTarget)) clear(); });
+  el.addEventListener('drop', (e) => {
+    if (!tlDrag) return;
+    e.preventDefault();
+    const k = before(e.clientY);
+    const d = tlDrag;
+    tlEnd();
+    placeStep(d, l, c.id, k ? l.steps.find((st) => `tl-${st.id}` === k.id) : null);
+  });
+  return el;
+}
+
+function card(l, st) {
+  const i = l.steps.indexOf(st);
+  const n = missionsOf(st.id).length;
+  const can = canEdit();
+  const el = h('div', { class: 'tlCard' + (tlOpen === st.id ? ' open' : ''), id: `tl-${st.id}`, 'data-tone': st.tone || l.tone || 'edf', tabindex: 0, role: 'button',
+    draggable: can ? 'true' : null, 'aria-label': `${l.name} 第 ${i + 1} 步：${st.title}` + (can ? '，编辑（可拖动）' : '，跳到这一步') },
+  h('div', { class: 'tlCardTop' }, h('span', { class: 'tlNo' }, `#${i + 1}`), st.tag ? h('span', { class: 'tlTag' }, st.tag) : null,
+    n ? h('span', { class: 'tlHas', title: `${n} 个关卡` }, `${n} 关`) : null),
+  h('div', { class: 'tlTitle' }, st.title),
+  st.body ? h('div', { class: 'tlBody' }, st.body) : null);
+  el.addEventListener('click', () => openCard(st.id));
+  el.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCard(st.id); }
+    else if (e.key === 'Delete' && can) { e.preventDefault(); removeStep(l, st); }
+  });
+  if (can) {
+    el.addEventListener('dragstart', (e) => {
+      tlDrag = { lane: l, step: st };
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', st.id);
+      requestAnimationFrame(() => el.classList.add('dragging'));
+      document.body.classList.add('tlDragging');
+    });
+    el.addEventListener('dragend', tlEnd);
+  }
+  return el;
+}
+
+function tlEnd() {
+  tlDrag = null;
+  document.body.classList.remove('tlDragging');
+  for (const k of document.querySelectorAll('.tl .over, .tl .dropBefore, .tl .dragging')) k.classList.remove('over', 'dropBefore', 'dragging');
+}
+
+// A dragged card dropped in line `to`, period `eraId` ('' = none): in front of `before`, or else after the line's last
+// step that is not later in time, so a line's steps stay in time order.
+function placeStep(d, to, eraId, before) {
+  const from = d.lane, st = d.step;
+  if (before === st || !from.steps.includes(st)) return;
+  if (from === to && (st.era || '') === eraId && !before && from.steps.filter((s) => (s.era || '') === eraId).at(-1) === st) return;
+  change(() => {
+    from.steps.splice(from.steps.indexOf(st), 1);
+    if (eraId) st.era = eraId; else delete st.era;
+    let at = 0;
+    if (before) at = to.steps.indexOf(before);
+    else to.steps.forEach((s, k) => { if (eraRank(s.era) <= eraRank(eraId)) at = k + 1; });
+    to.steps.splice(at, 0, st);
+  });
+  $(`tl-${st.id}`)?.focus({ preventScroll: true });
+  flash($(`tl-${st.id}`));
+  toast(`「${st.title}」移到了「${to.name}」· ${eraOf(eraId)?.name || '未定时间'}`, { label: '撤销', fn: undo });
+}
+
+function addStepAt(l, eraId) {
+  const st = { id: uid(), tag: '', title: '新的一步', body: '', ...(eraId ? { era: eraId } : {}) };
+  let at = 0;
+  l.steps.forEach((s, k) => { if (eraRank(s.era) <= eraRank(eraId)) at = k + 1; });
+  change(() => l.steps.splice(at, 0, st));
+  openCard(st.id);
+  $(`st-title-${st.id}`)?.select();
+}
+
+function openCard(id) {
+  if (!canEdit()) { goStep(id); return; }
+  tlOpen = id;
+  openStep = null;
+  typed = null;
+  render();
+  $(`st-title-${id}`)?.focus();
+}
+
+function closeDrawer() {
+  const id = tlOpen;
+  tlOpen = null;
+  typed = null;
+  render();
+  $(`tl-${id}`)?.focus({ preventScroll: true });
+}
+
+// The side panel editing the step clicked on the timeline (the same form as in the lines below).
+function renderDrawer() {
+  let box = $('tlDrawer');
+  const l = tlOpen && canEdit() ? data.lanes.find((x) => x.steps.some((st) => st.id === tlOpen)) : null;
+  if (!l) { tlOpen = null; box?.remove(); return; }
+  const st = l.steps.find((x) => x.id === tlOpen);
+  const i = l.steps.indexOf(st);
+  if (!box) {
+    document.body.append(box = h('aside', { id: 'tlDrawer', class: 'tlDrawer', 'aria-label': '编辑这一步' }));
+    box.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeDrawer(); } });
+  }
+  box.dataset.tone = st.tone || l.tone || 'edf';
+  box.replaceChildren(
+    h('div', { class: 'tlDrawerHead' }, h('div', {}, h('div', { class: 'tlDrawerLane' }, l.name), h('div', { class: 'tlDrawerNo' }, `第 ${i + 1} 步` + (eraOf(st.era) ? ` · ${eraOf(st.era).name}` : ' · 未定时间'))),
+      h('button', { type: 'button', class: 'tlIcon big', 'aria-label': '关闭', title: '关闭（Esc）', onclick: closeDrawer }, '×')),
+    stepEditor(l, st, i, closeDrawer));
 }
 
 function goStep(id) {
-  if (editing) { openForm(id); return; }
   const el = $(`step-${id}`);
   if (!el) return;
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   flash(el);
 }
 
-// The timeline: time runs left to right through the outline's periods (eras), one row per world line with its steps in
-// the periods they happen in (steps with no period go in a last 「未定时间」 column). Steps of a line are joined in
-// order; a line that follows others is joined from their last step to its first (dashed). A click goes to the step.
-function renderTimeline() {
-  const eras = data.eras || [];
-  const show = data.lanes.length > 0 && (eras.length > 0 || editing);
-  $('timeBox').classList.toggle('hide', !show);
-  if (!show) return;
-  $('eraBar').replaceChildren(...(editing ? eraEditor() : []));
-  if (!eras.length) {
-    $('timeline').replaceChildren(h('p', { class: 'muted small' }, '还没有时间段：先在上面加几个时间段（从左到右排），再在每一步里选它发生在哪个时间段。'));
-    $('timeInfo').textContent = '';
-    return;
-  }
+// The lines between cards: each line's steps in order, and (dashed) from the last step of the lines a line follows
+// to its first step. Drawn from where the cards actually are, so they follow the layout.
+function drawLinks(grid) {
+  if (!grid.isConnected) return;
   const NS = 'http://www.w3.org/2000/svg';
-  const s = (tag, attrs, ...kids) => {
+  const s = (tag, attrs) => {
     const el = document.createElementNS(NS, tag);
-    for (const [k, v] of Object.entries(attrs)) if (v != null) el.setAttribute(k, String(v));
-    for (const kid of kids) if (kid != null) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
     return el;
   };
-  const lanes = columns().flat();
-  const known = new Set(eras.map((e) => e.id));
-  const colKey = (st) => (known.has(st.era) ? st.era : '');
-  const loose = lanes.reduce((n, l) => n + l.steps.filter((st) => !known.has(st.era)).length, 0);
-  const cols = [...eras, ...(loose ? [{ id: '', name: '未定时间' }] : [])];
-  const colIndex = new Map(cols.map((c, i) => [c.id, i]));
-  const CW = 170, CH = 50, GX = 26, GY = 8, LW = 130, TOP = 46, P = 6, RG = 16;
-  const x0 = P + LW + GX;
-  const colX = (i) => x0 + i * (CW + GX);
-  // Where each step's box is: lane rows as tall as their fullest period.
-  const at = new Map();
-  const rows = [];
-  let y = TOP;
-  for (const l of lanes) {
-    const stack = new Map();
-    for (const st of l.steps) {
-      const c = colIndex.get(colKey(st));
-      const k = stack.get(c) || 0;
-      stack.set(c, k + 1);
-      at.set(st.id, { x: colX(c), y: y + k * (CH + GY) });
-    }
-    const tall = Math.max(1, ...stack.values()) * (CH + GY) - GY;
-    rows.push({ l, y, tall });
-    y += tall + RG;
-  }
-  const width = colX(cols.length) - GX + P;
-  const height = y - RG + P;
-  const svg = s('svg', { viewBox: `0 0 ${width} ${height}`, width, height, class: 'olMap olTime', role: 'group', 'aria-label': '时间线' },
-    s('defs', {}, s('marker', { id: 'tarrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' },
-      s('path', { d: 'M0 0 L10 5 L0 10 z', class: 'olArrow' }))));
-  // The axis: period names over their columns, an arrow along the top, a faint line between periods.
-  svg.append(s('path', { d: `M${x0} 30 L${width - P - 2} 30`, class: 'olAxis', 'marker-end': 'url(#tarrow)' }),
-    s('text', { x: P, y: 34, class: 'olAxisName' }, '时间 →'));
-  cols.forEach((c, i) => {
-    const cx = colX(i) + CW / 2;
-    svg.append(s('text', { x: cx, y: 20, class: 'olEraName' + (c.id ? '' : ' loose'), 'text-anchor': 'middle' }, s('title', {}, c.name), wrap(c.name, 13, 1)[0]),
-      s('circle', { cx, cy: 30, r: 3.5, class: 'olEraTick' }));
-    if (i) svg.append(s('path', { d: `M${colX(i) - GX / 2} 38 L${colX(i) - GX / 2} ${height - P}`, class: 'olEraLine' }));
-  });
-  for (const { l, y: ly, tall } of rows) {
-    const name = wrap(l.name, 8, 2);
-    svg.append(s('g', { class: 'olNode olTLane', 'data-tone': l.tone || 'edf' },
-      s('rect', { x: P, y: ly, width: LW, height: tall, rx: 8 }),
-      s('rect', { x: P, y: ly, width: 5, height: tall, rx: 2, class: 'olNodeBar' }),
-      s('title', {}, l.name),
-      ...name.map((t, k) => s('text', { x: P + 14, y: ly + 20 + k * 18, class: 'olNodeName small' }, t))));
-  }
-  const edge = (a, b, cls) => {
-    const x1 = a.x + CW, y1 = a.y + CH / 2, x2 = b.x - 2, y2 = b.y + CH / 2;
-    if (x2 > x1) {
-      const mx = (x1 + x2) / 2;
-      return s('path', { d: `M${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`, class: cls, 'marker-end': 'url(#tarrow)' });
-    }
-    // Same period (or an earlier one): from the box's bottom to the next box's top.
-    const xa = a.x + CW / 2, xb = b.x + CW / 2, ya = a.y + CH, yb = b.y - 2;
-    return s('path', { d: `M${xa} ${ya} C ${xa} ${ya + 14}, ${xb} ${yb - 14}, ${xb} ${yb}`, class: cls, 'marker-end': 'url(#tarrow)' });
+  const g = grid.getBoundingClientRect();
+  const box = (st) => {
+    const el = document.getElementById(`tl-${st.id}`);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { l: r.left - g.left, r: r.right - g.left, t: r.top - g.top, b: r.bottom - g.top };
   };
-  for (const l of lanes) {
-    l.steps.forEach((st, i) => { if (i) svg.append(edge(at.get(l.steps[i - 1].id), at.get(st.id), 'olEdge')); });
-    const first = l.steps[0];
-    for (const pid of first ? l.after || [] : []) {
+  const svg = s('svg', { class: 'tlLinks', width: grid.scrollWidth, height: grid.scrollHeight, 'aria-hidden': 'true' });
+  svg.append(s('defs', {}));
+  svg.firstChild.append(Object.assign(s('marker', { id: 'tlArrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 6, markerHeight: 6, orient: 'auto-start-reverse' })));
+  svg.querySelector('marker').append(s('path', { d: 'M0 0 L10 5 L0 10 z', class: 'tlArrowHead' }));
+  const link = (a, b, cls) => {
+    if (!a || !b) return;
+    let d;
+    if (b.l > a.r + 4) {
+      const y1 = (a.t + a.b) / 2, y2 = (b.t + b.b) / 2, mx = (a.r + b.l) / 2;
+      d = `M${a.r} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${b.l - 2} ${y2}`;
+    } else if (b.t >= a.b) {
+      const x1 = (a.l + a.r) / 2, x2 = (b.l + b.r) / 2, my = (a.b + b.t) / 2;
+      d = `M${x1} ${a.b} C ${x1} ${my}, ${x2} ${my}, ${x2} ${b.t - 2}`;
+    } else return;   // backwards in time and above: no tidy way to draw it
+    svg.append(s('path', { d, class: 'tlLink' + cls, 'marker-end': 'url(#tlArrow)' }));
+  };
+  for (const l of data.lanes) {
+    l.steps.forEach((st, i) => { if (i) link(box(l.steps[i - 1]), box(st), ''); });
+    if (!l.steps.length) continue;
+    for (const pid of l.after || []) {
       const p = laneOf(pid);
-      const last = p?.steps[p.steps.length - 1];
-      if (last) svg.append(edge(at.get(last.id), at.get(first.id), 'olEdge olJoin'));
+      if (p?.steps.length) link(box(p.steps.at(-1)), box(l.steps[0]), ' join');
     }
   }
-  for (const l of lanes) {
-    l.steps.forEach((st, i) => {
-      const { x, y: sy } = at.get(st.id);
-      const has = missionsOf(st.id).length > 0;
-      const lines = wrap(st.title, 11, 2);
-      const g = s('g', { class: 'olNode olTStep', 'data-tone': st.tone || l.tone || 'edf', tabindex: 0, role: 'link',
-        'aria-label': `${l.name} 第 ${i + 1} 步：${st.title}` + (eraOf(st.era) ? `（${eraOf(st.era).name}）` : '') + (editing ? '，编辑' : '，跳到这一步') },
-      s('title', {}, `${l.name} · 第 ${i + 1} 步${st.tag ? ` ［${st.tag}］` : ''}\n${st.title}` + (st.body ? `\n\n${st.body.length > 300 ? st.body.slice(0, 299) + '…' : st.body}` : '')),
-      s('rect', { x, y: sy, width: CW, height: CH, rx: 7 }),
-      s('rect', { x, y: sy, width: 4, height: CH, rx: 2, class: 'olNodeBar' }),
-      ...lines.map((t, k) => s('text', { x: x + 12, y: sy + (lines.length > 1 ? 20 : 30) + k * 18, class: 'olTStepText' }, t)),
-      has ? s('circle', { cx: x + CW - 9, cy: sy + 9, r: 3.5, class: 'olPip on' }, s('title', {}, '已有关卡')) : null);
-      g.addEventListener('click', () => goStep(st.id));
-      g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goStep(st.id); } });
-      svg.append(g);
-    });
-  }
-  $('timeInfo').textContent = `${eras.length} 个时间段` + (loose ? ` · ${loose} 步还没定时间` : '');
-  $('timeline').replaceChildren(svg);
-}
-
-// Editing the time axis: each period's name, its place (← →), removing it; and adding one at the end.
-function eraEditor() {
-  const eras = data.eras || [];
-  return [h('div', { class: 'row olEras' }, h('span', { class: 'lbl' }, '时间段（从左到右）'),
-    eras.map((e, i) => {
-      const name = h('input', { type: 'text', id: `era-${e.id}`, maxlength: 40, value: e.name, autocomplete: 'off', 'aria-label': `第 ${i + 1} 个时间段的名称` });
-      name.addEventListener('input', () => edited(name.id, () => { e.name = name.value; }));
-      name.addEventListener('change', () => { if (!e.name.trim()) { e.name = '（未命名）'; stash(); } render(); });
-      return h('span', { class: 'olEra' }, name,
-        small('←', () => change(() => swap(data.eras, i, -1)), { disabled: i === 0, label: `把「${e.name}」往前移`, title: '往前移' }),
-        small('→', () => change(() => swap(data.eras, i, 1)), { disabled: i === eras.length - 1, label: `把「${e.name}」往后移`, title: '往后移' }),
-        small('×', () => removeEra(e), { danger: true, label: `删除时间段「${e.name}」`, title: '删除' }));
-    }),
-    small('＋ 时间段', addEra, { disabled: eras.length >= 30 }))];
+  grid.querySelector('.tlLinks')?.remove();
+  grid.prepend(svg);
 }
 
 function addEra() {
@@ -612,7 +718,8 @@ function moveStep(from, st, to, index) {
   if (from !== to) toast(`「${st.title}」移到了「${to.name}」第 ${to.steps.indexOf(st) + 1} 步`, { label: '撤销', fn: undo });
 }
 
-function stepEditor(l, st, i) {
+// `done`: what closing the form does (the timeline's side panel passes its own); none = back to the step in its line.
+function stepEditor(l, st, i, done) {
   const field = (key, input, label) => h('div', { class: 'stField' }, h('label', { for: input.id }, label), input);
   const title = h('input', { type: 'text', id: `st-title-${st.id}`, maxlength: 80, value: st.title, autocomplete: 'off' });
   title.addEventListener('input', () => edited(title.id, () => { st.title = title.value; }));
@@ -634,6 +741,7 @@ function stepEditor(l, st, i) {
   where.addEventListener('change', () => { const to = laneOf(where.value); if (to && to !== l) moveStep(l, st, to, to.steps.length); });
   const close = () => {
     if (!st.title.trim()) { st.title = '（未命名）'; stash(); }
+    if (done) { typed = null; done(); return; }
     openStep = null;
     typed = null;
     render();
@@ -653,6 +761,7 @@ function stepEditor(l, st, i) {
 
 function openForm(id) {
   openStep = id;
+  tlOpen = null;
   typed = null;
   render();
   $(`st-title-${id}`)?.focus();
@@ -848,7 +957,7 @@ $('removeBook').addEventListener('click', async () => {
 document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
   if (mod && e.key.toLowerCase() === 's') { e.preventDefault(); save(); return; }
-  if (!editing) return;
+  if (!state?.editable) return;
   const t = e.target;
   if (t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
   if (mod && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); }
