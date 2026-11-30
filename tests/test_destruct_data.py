@@ -252,15 +252,29 @@ class DestructData(unittest.TestCase):
             dd.unpack(bytes(bad))
         # the header is covered too: kind, flags, the dig rectangle, the section table (all but the hash)
         self.assertEqual(dd.file_hash(self.data), struct.unpack_from('<Q', self.data, dd.HASH_AT)[0])
-        for at in (0x08, 0x0C, 0x18, 0x24, 0x28, 0x5C, 0x5F):
+        for at in (0x08, 0x0C, 0x18, 0x24, 0x28, 0x5C, 0x5F, 0x60, 0x67):
             bad = bytearray(self.data)
             bad[at] ^= 1
             with self.assertRaises(ValueError, msg=hex(at)):
                 dd.unpack(bytes(bad))
-        old = bytearray(self.data)   # a v2 file is refused whole (no reading it the old way)
+        old = bytearray(self.data)   # a v2 (or v3) file is refused whole (no reading it the old way)
         struct.pack_into('<I', old, 4, 2)
-        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v3'):
+        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v4'):
             dd.unpack(bytes(old))
+
+    def test_v4_layout_of_an_fmb_map(self) -> None:
+        """v4: header 0x68, piece 0x38 with kind / flags, mesh 0x60; an FMB-only map has no meshes."""
+        self.assertEqual((dd.VERSION, dd.HEADER, dd.PIECE.size, dd.MESH.size, dd.LEAF.size, dd.INST.size),
+                         (4, 0x68, 0x38, 0x60, 0x20, 0x40))
+        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 4)
+        secs = [struct.unpack_from('<2I', self.data, 0x28 + 8 * j) for j in range(8)]
+        self.assertEqual(secs[7][0], 0)
+        self.assertTrue(all(o >= 0x68 for _n, o in secs))
+        p = self.d['pieces'][0]
+        self.assertEqual((p['kind'], p['flags']), (dd.PIECE_FMB, 0))
+        self.assertEqual(self.d['meshes'], [])
+        import map_underlay
+        self.assertEqual(dd.AREA_MIN, map_underlay.AREA_MIN)
 
     def test_classify(self) -> None:
         self.assertEqual(dd.classify((220, 220, 220)), 3)
@@ -290,6 +304,148 @@ class DestructData(unittest.TestCase):
             deleted, kept = dd.remove(game)
             self.assertEqual((len(deleted), kept), (1, []))
             self.assertFalse(os.path.exists(out))
+
+
+# ------------------------------------------------------------------------------------------------ mdx model blocks
+
+def _bone(index: int, parent: int, local: list[float]) -> mdb.Bone:
+    return mdb.Bone(index, parent, -1, -1 if index == 1 else 1, index, 0, 1, 0, 0, 0, 0, local, mdb.ident(),
+                    [0., 0., 0., 1.], [0., 0., 0., 1.])
+
+
+def _mesh(flags: bytes, pos: np.ndarray, fmt: int, idx: list[int], extra: int = 0) -> mdb.Mesh:
+    """A mesh whose vertex is [position | extra bytes of padding]."""
+    if fmt == 7:
+        raw = np.concatenate([pos.astype('<f2'), np.ones((len(pos), 4 - pos.shape[1]), '<f2')], axis=1)
+    else:
+        raw = pos.astype('<f4')
+    stride = raw.itemsize * raw.shape[1] + extra
+    vd = np.zeros((len(pos), stride), np.uint8)
+    if len(pos):
+        vd[:, :raw.itemsize * raw.shape[1]] = raw.view(np.uint8).reshape(len(pos), -1)
+    return mdb.Mesh(flags, 0, 0, stride, [mdb.VElem(fmt, 0, 0, 'POSITION')], 0, vd.tobytes(),
+                    np.array(idx, '<u2').tobytes())
+
+
+# local -> model of bone 1: rows (0,0,1) (0,1,0) (-1,0,0), translation (10, 2, 5): (1,2,3) -> (7, 4, 6)
+BONE1 = [0., 0., 1., 0., 0., 1., 0., 0., -1., 0., 0., 0., 10., 2., 5., 1.]
+BIG = np.array([[0, 0, 0], [100, 0, 0], [0, 3, 100], [100, 0, 100]], float)     # 100 x 100 m ground
+HALF = np.array([[0.1, 0.2, 0.3], [1.5, -2.25, 3.0], [0.0, 0.0, 0.0]])
+ROOT_TRI = np.array([[0, 0, 0], [1, 0, 0], [0, 0, 1]], float)
+
+
+def block_mdb(too_big: bool = False) -> bytes:
+    """Object 0 on bone 1: a float3 list mesh (the ground), a half4 skinned strip, a float4 mesh (left out), an empty one,
+    and with `too_big` one over 65535 vertices; object 1 on the root bone: a float3 list."""
+    names = ['root', 'child', 'o0', 'o1']
+    bones = [_bone(0, -1, mdb.ident()), _bone(1, 0, BONE1)]
+    m = [_mesh(bytes([0, 0, 0, 0]), BIG, 4, [0, 1, 2, 1, 3, 2]),
+         _mesh(bytes([1, 1, 1, 0]), HALF, 7, [0, 1, 2, 2]),
+         _mesh(bytes([0, 0, 0, 0]), np.zeros((3, 4)), 1, [0, 1, 2]),
+         _mesh(bytes([0, 0, 0, 0]), np.zeros((0, 3)), 4, [])]
+    if too_big:
+        m.append(_mesh(bytes([0, 0, 0, 0]), np.zeros((65536, 3)), 4, [0, 1, 2]))
+    root = _mesh(bytes([0, 0, 0, 0]), ROOT_TRI, 4, [0, 1, 2])
+    return mdb.mdb_write(mdb.Mdb(0x20, names, bones, [mdb.Object(2, 1, m), mdb.Object(3, 0, [root])], [], []))
+
+
+class MdxBlocks(unittest.TestCase):
+    def test_meshes_matrix_and_bounds(self) -> None:
+        meshes, left, box = dd.mdx_meshes(mdb.mdb_read(block_mdb(too_big=True)))
+        self.assertEqual([(m.object, m.mesh, m.verts, m.indices, m.topology) for m in meshes],
+                         [(0, 0, 4, 6, dd.TOPO_LIST), (0, 1, 3, 4, dd.TOPO_STRIP), (1, 0, 3, 3, dd.TOPO_LIST)])
+        self.assertEqual(left, {'position format 1': 1, 'empty': 1, 'too many vertices': 1})
+        a = meshes[0]
+        self.assertEqual((a.stride, a.lo, a.hi), (12, (0.0, 0.0, 0.0), (100.0, 3.0, 100.0)))
+        self.assertEqual(a.m, tuple(BONE1[0:3] + BONE1[4:7] + BONE1[8:11] + BONE1[12:15]))
+        # model = lx*m[0..2] + ly*m[3..5] + lz*m[6..8] + m[9..11]
+        m = np.array(a.m).reshape(4, 3)
+        np.testing.assert_allclose(np.array([1.0, 2.0, 3.0]) @ m[:3] + m[3], [7.0, 4.0, 6.0])
+        # the half4 mesh: stride 8, positions decoded exactly (float16 values), the w half dropped, same bone matrix
+        h = meshes[1]
+        self.assertEqual(h.stride, 8)
+        self.assertEqual(h.lo, (0.0, -2.25, 0.0))
+        self.assertEqual(h.hi, (1.5, float(np.float16(0.2)), 3.0))
+        self.assertNotEqual(h.hi[1], 0.2)                    # float16(0.2), not 0.2
+        # the root-bone object keeps the identity matrix
+        self.assertEqual(meshes[2].m, (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0))
+        # the AABB of every vertex in model space: BIG and the half mesh through bone 1, the root mesh as it is
+        pts = []
+        for me, p in ((0, BIG), (1, HALF.astype('<f2').astype(float))):
+            mm = np.array(meshes[me].m).reshape(4, 3)
+            pts.append(p @ mm[:3] + mm[3])
+        pts.append(ROOT_TRI)
+        allp = np.concatenate(pts)
+        np.testing.assert_allclose(box[0], allp.min(axis=0), atol=1e-5)
+        np.testing.assert_allclose(box[1], allp.max(axis=0), atol=1e-5)
+
+    def test_strip_decided_by_flags0(self) -> None:
+        for flag0, want in ((0, dd.TOPO_LIST), (1, dd.TOPO_STRIP), (2, dd.TOPO_STRIP)):
+            md = mdb.mdb_read(mdb.mdb_write(mdb.Mdb(0x20, ['root', 'o'], [_bone(0, -1, mdb.ident())],
+                                                    [mdb.Object(1, 0, [_mesh(bytes([flag0, 0, 0, 0]), BIG, 4, [0, 1, 2, 3])])],
+                                                    [], [])))
+            self.assertEqual(dd.mdx_meshes(md)[0][0].topology, want)
+
+    @staticmethod
+    def _map() -> dict[str, bytes]:
+        defs = [(3, 'blk.mdx'), (3, 'tile.mdx'), (3, 'tiny.mdx'), (3, 'far.mdx'), (1, 'house.mdx')]
+        recs = [(0, (0, 0, 0), (0, 0, 0), 0), (1, (200, 0, 0), (0, 0, 0), 0), (1, (400, 0, 0), (0, 90, 0), 0),
+                (2, (0, 0, 300), (0, 0, 0), 0), (3, (0, 0, 600), (0, 0, 0), 0), (4, (0, 0, 100), (0, 0, 0), 0)]
+        mac = bigmap.Marc(1, [('map.mapb', mapb(defs, recs)), ('map.mapo', mapo(len(recs)))]).build()
+        tiny = mdb.mdb_write(mdb.Mdb(0x20, ['root', 'o'], [_bone(0, -1, mdb.ident())], [
+            mdb.Object(1, 0, [_mesh(bytes(4), np.array([[0, 0, 0], [10, 0, 0], [0, 0, 10]], float), 4, [0, 1, 2])])], [], []))
+        rab = mdb.rab_write(mdb.Rab(0x100, ['MODEL', 'TEXTURE'], [
+            mdb.RabFile('blk.mdb', 0, 0, block_mdb(too_big=True)), mdb.RabFile('tile.mdb', 0, 0, block_mdb()),
+            mdb.RabFile('tiny.mdb', 0, 0, tiny), mdb.RabFile('house.mdb', 0, 0, b'HOUSE')]))
+        return {'CITY.MAC': mac, 'CITY.RAB': rab, 'CITY.MAD': b'mad'}
+
+    def test_city_map_builds_model_blocks(self) -> None:
+        files = self._map()
+        read = lambda n: files.get(n.upper())  # noqa: E731
+        lists = [0.02, 0.10, 0.4]
+        with mock.patch.object(dd, 'mad_body_models', lambda mad: {'blk', 'tile', 'tiny'}), \
+                mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
+                mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'blk': [lists]} if 'blk' in terrain else {}):
+            data, rep = dd.build('CITY', read, dd.KIND_STOCK, {})
+            again = dd.build('CITY', read, dd.KIND_STOCK, {})[0]
+        self.assertEqual(data, again)
+        d = dd.unpack(data)
+        # blk (once) and tile (twice) are written; tiny is under AREA_MIN; far.mdx has no MDB in the RAB (noted)
+        self.assertEqual([p['name'] for p in d['pieces']], ['blk', 'tile'])
+        self.assertEqual((rep.pieces, rep.instances, rep.mdx_blocks, rep.mdx_meshes), (2, 3, 2, 6))
+        self.assertTrue(any('far.mdb is missing' in n for n in rep.notes))
+        self.assertEqual(rep.mdx_left, {'position format 1': 2, 'empty': 2, 'too many vertices': 1})
+        blk, tile = d['pieces']
+        self.assertEqual((blk['kind'], blk['flags'], blk['leaf_count'], blk['first_leaf']), (dd.PIECE_MDX, 0, 3, 0))
+        self.assertEqual((tile['kind'], tile['first_leaf'], tile['leaf_count']), (dd.PIECE_MDX, 3, 3))
+        self.assertEqual(d['leaves'], [])
+        self.assertEqual(len(d['meshes']), 6)
+        self.assertEqual([(m['object'], m['mesh'], m['topology']) for m in d['meshes'][:3]],
+                         [(0, 0, dd.TOPO_LIST), (0, 1, dd.TOPO_STRIP), (1, 0, dd.TOPO_LIST)])
+        self.assertEqual(d['meshes'][0]['m'][9:12], (10.0, 2.0, 5.0))
+        # hardness: one default record per block, source SRC_MODEL
+        self.assertEqual(blk['hard_count'], 1)
+        self.assertEqual((tile['hard_first'], tile['hard_count']), (1, 1))
+        self.assertEqual(d['hardness'], [{'slice': 0xFFFF, 'hardness': 2, 'source': dd.SRC_MODEL}] * 2)
+        # gaps: the compound's instance gaps ride along as for an FMB piece
+        self.assertEqual([[round(g, 5) for g in lst] for lst in blk['gaps']], [lists])
+        self.assertEqual(tile['gaps'], [])
+        # the dig rectangle is the model blocks' world AABBs less the ring
+        w = [(i['min'], i['max']) for i in d['instances']]
+        x0, x1 = min(a[0] for a, _ in w), max(b[0] for _, b in w)
+        z0, z1 = min(a[2] for a, _ in w), max(b[2] for _, b in w)
+        self.assertEqual(d['rect'], (x0 + dd.RING, z0 + dd.RING, x1 - dd.RING, z1 - dd.RING))
+        # the model blocks are no hard footprints; the house is
+        self.assertEqual([b['record'] for b in d['boxes']], [5])
+        self.assertTrue(all(struct.unpack_from('<2I', data, 0x28 + 8 * j)[1] >= dd.HEADER for j in range(8)))
+
+    def test_no_collision_body_drops_blocks(self) -> None:
+        """No hknp collision body of that name = distant scenery (or no MAD): no model block."""
+        files = self._map()
+        with mock.patch.object(dd, 'mad_body_models', lambda mad: set()), mock.patch.object(dd, 'mdb_aabb', fake_aabb):
+            data, rep = dd.build('CITY', lambda n: files.get(n.upper()), dd.KIND_STOCK, {})
+        self.assertEqual((rep.pieces, rep.mdx_dropped), (0, 2))
+        self.assertEqual(dd.unpack(data)['rect'], (0.0, 0.0, 0.0, 0.0))
 
 
 import gamedir  # noqa: E402
