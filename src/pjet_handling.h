@@ -28,7 +28,8 @@ constexpr float kRollRate=4.2f;        // rad/s: the most a path rolls (the figh
 constexpr float kLevelRate=1.8f;       // rad/s: wings levelled / a turn's bank taken, let go
 constexpr float kPathRollShare=1.6f,kPathRollLeast=2.0f;
 constexpr float kBodyRollOver=1.15f;   // the body's cap over the path's roll
-constexpr float kTurnBankG=0.95f,kTurnBankMost=1.3f;   // 74.5 deg at most
+constexpr float kTurnBankG=0.95f,kTurnBankMost=1.36f;  // 77.9 deg at most (was 1.3: at the real airframes' faster cruise,
+                                                       // 2026-11-30, the fighter turned no faster than the bomber; under kMinBankCos)
 constexpr float kMinBankCos=0.2f;      // Hold's coordinated turn up to 78 deg of bank (was 0.25: 75.5 deg, under kTurnBankMost)
 constexpr float kCruiseThrottle=0.55f; // playerjet.cpp's: the throttle let go in the air
 constexpr float kAimFine=0.35f,kAimFineLeast=0.25f,kAimRollFull=0.3f;   // rad
@@ -41,16 +42,30 @@ inline float PathRoll(float roll,float scale) noexcept { return Clamp(kPathRollS
 inline float BodyCap(float roll,float maxG,float corner,float scale) noexcept {
     return kBodyRollOver*PathRoll(roll,scale)+maxG*kG/(corner>1.0f ? corner : 1.0f);
 }
-// The kind's cruise (m/s): the speed its engine holds at the throttle let go.
-inline float Cruise(float minAir,float top) noexcept { return minAir+kCruiseThrottle*(top-minAir); }
-// rad: the bank of a full turn stick.
-inline float TurnBank(float maxG,float corner,float minAir,float top) noexcept {
-    const float cruise=Cruise(minAir,top),wing=cruise<corner ? (cruise/corner)*(cruise/corner) : 1.0f;
+// rad: the bank of a full turn stick, at its `cruise` (Kind::cruise: what the lever let go levels at).
+inline float TurnBank(float maxG,float corner,float cruise) noexcept {
+    const float wing=cruise<corner ? (cruise/corner)*(cruise/corner) : 1.0f;
     const float g=kTurnBankG*maxG*wing;
     return g>1.0f ? std::fmin(std::acos(1.0f/g),kTurnBankMost) : 0.0f;
 }
 // The share of the aim's sideways demand at `off` rad from it.
 inline float AimShare(float off) noexcept { return Clamp(off/kAimFine,kAimFineLeast,1.0f); }
+// The mouse's aim (after MouseAimFlight, MIT, worldfish5212-design: its TurnSpeedCap and its rudder for the last
+// degrees). Its turn demand grows with the speed only up to kAimSpeedCap x the corner speed (faster, the same angle off
+// asked an ever harder pull, and a cruise over the corner slammed the most g into any correction). Near the aim a
+// rudder moves the path sideways across the wings, at most kRudderG g, fully within kRudderFull rad and gone by
+// kRudderFade: a few degrees off are taken without banking (the wings rocked on every small correction).
+constexpr float kAimSpeedCap=1.2f;
+constexpr float kRudderG=0.6f,kRudderFull=0.052f,kRudderFade=0.21f;   // g; rad (3 deg, 12 deg)
+inline float AimSpeed(float speed,float corner) noexcept {
+    const float cap=kAimSpeedCap*(corner>1.0f ? corner : 1.0f);
+    return speed<cap ? speed : cap;
+}
+// The rudder's share at `off` rad from the aim: 1 within kRudderFull, 0 past kRudderFade, smooth between.
+inline float RudderShare(float off) noexcept {
+    const float x=Clamp((off-kRudderFull)/(kRudderFade-kRudderFull),0.0f,1.0f);
+    return 1.0f-x*x*(3.0f-2.0f*x);
+}
 // rad/s it banks toward the aim's lift at `off` rad from it: from the gentle levelling rate on the aim to the path's
 // roll kAimRollFull off.
 // On the ground (rolling or parked, playerjet.cpp Ground; a rotor craft set down) the airframe's contacts own its motion

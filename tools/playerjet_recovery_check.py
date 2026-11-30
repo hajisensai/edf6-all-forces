@@ -101,6 +101,15 @@ def main() -> int:
          'else if(std::atan2(std::fabs(sine),cosine)>kCatchTurnIn) {', 'else if(cosine>2.0f) {'),
         ('catch-turns-at-full-throttle', 'src/playerjet.cpp',
          'j.throttle=onIt && dist>kCatchHoming ? 1.0f : corner;', 'j.throttle=dist>kCatchHoming ? 1.0f : 0.7f;(void)onIt;(void)corner;'),
+        # 2026-11-30: the corner lever that held it level at 1 g only (near idle for the F-16): its turn bled it to half
+        # its corner speed and it never came round for its pilot
+        ('catch-corner-lever-at-1g', 'src/playerjet.cpp',
+         'aero::HoldLever(*j.kind->air,j.kind->corner,speed,j.load,j.burden.mass,j.burden.drag)',
+         'aero::LeverFor(*j.kind->air,j.kind->corner)'),
+        # 2026-11-30: going straight on whenever inside its tightest turn's circle, though a full turn still brought the
+        # door within kCaptureRange: the F-16 passed its pilot 25 m off, round and round for 45 s
+        ('catch-extends-within-capture', 'src/pjet_catch.h',
+         'if(d<circle && miss>=kCaptureRange)*extending=true;', 'if(d<circle+0.0f*miss)*extending=true;'),
         ('catch-floor-late', 'src/playerjet.cpp',
          'if(run>1e-4f && j.aim[1]/run<least)', 'if(clear<kCatchFloor && run>1e-4f && j.aim[1]<0.0f)'),
         # test hub #42: a hailed rotor craft's nose on the player whatever way it flies

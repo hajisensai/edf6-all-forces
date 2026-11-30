@@ -97,7 +97,7 @@ import re  # noqa: E402
 bodies = {b: (sgo_file, float(mark), role) for b, sgo_file, mark, role in re.findall(
     r'\{Body::(\w+),L"[^"]*",L"([^"]*)",(\d+)\.0f,Role::(\w+),', re.sub(r'\s+', ' ', text('src/jet_internal.h')))}
 boardable = {b: float(ram) for b, ram in re.findall(r'\{Body::(\w+),Airframe::wing,Arm::none,Wing\("\w+",MarkOf\(Body::\w+\),'
-                                                     r'Npc\(jet::Role::\w+\),([\d.]+)f\)', text('src/playerjet_kinds.h'))}
+                                                     r'Npc\(jet::Role::\w+\),aero::k\w+,([\d.]+)f\)', text('src/playerjet_kinds.h'))}
 for u in [u for u in ported if u.family == 'jet']:
     # a jet: one of the plugin's aircraft (pylib/vcobjects.py XM_JETS, src/jet_internal.h kBodies) in its own model
     # (pylib/xm_jet.py), the player's to board (src/playerjet_kinds.h kBoardable), requested empty to fly

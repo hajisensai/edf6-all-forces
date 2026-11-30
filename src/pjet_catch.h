@@ -31,7 +31,8 @@ inline void CatchDoor(const float* playerPosition,const float* playerVelocity,co
 // parachute comes down at 6 m/s: the pass is a level one), its tightest turn `radius` m (review 2026-11-21: pursued
 // straight at, a player 250 m abeam, inside the jet's turn, was circled 2.8 times in 45 s; one behind it was looped over,
 // 700 m up):
-//  - inside the circle of its tightest turn (closer than 2 r sin(its bearing) on the level) it cannot turn in on them:
+//  - inside the circle of its tightest turn (closer than 2 r sin(its bearing) on the level), by more than its turn could
+//    still bring the door within kCaptureRange of them, it cannot turn in on them:
 //    it goes straight on (`*extending`) until they are kCatchRoom times that far, then turns in (a pass round, not a
 //    circle about them: between the two it keeps to what it was doing, or it would ride the circle's edge);
 //  - more than kCatchTurnIn off its heading it turns level at that (a banked turn at its full lift, never a loop);
@@ -51,7 +52,11 @@ inline bool CatchAim(const float* vel,const float* to,float radius,bool* extendi
         const float t[2]={to[0]/d,to[2]/d};
         const float sine=h[0]*t[1]-h[1]*t[0],cosine=h[0]*t[0]+h[1]*t[1];
         const float circle=2.0f*radius*std::fabs(sine);
-        if(d<circle)*extending=true;
+        // Inside that circle its tightest turn passes them by r - |them - the turn's centre| (law of cosines): within
+        // kCaptureRange of them it still captures them, so it turns in (else, at a 450 m turn, a fighter coming in 115 m
+        // out and 14 degrees off went straight on and passed its pilot 25 m off, round and round for 45 s).
+        const float miss=radius-std::sqrt(std::fmax(d*d+radius*radius-2.0f*d*radius*std::fabs(sine),0.0f));
+        if(d<circle && miss>=kCaptureRange)*extending=true;
         else if(d>=circle*kCatchRoom)*extending=false;
         if(*extending){}   // straight on
         else if(std::atan2(std::fabs(sine),cosine)>kCatchTurnIn) {

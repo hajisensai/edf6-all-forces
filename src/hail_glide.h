@@ -33,19 +33,37 @@ inline float FlatLen(float x,float z) noexcept { return std::sqrt(x*x+z*z); }
 
 // The ferry leg's goal: the outer point behind the entry until near it or already lined up, then the final's line a lead
 // ahead of its own place along it (pursuit onto the line), both at the entry's height.
-// `d` the strip's unit heading; `radius` its level turn's radius (TurnRadius): the outer point lies kOuterTurns of it
-// (at least kTurnRoom) behind the entry and the lead is kLeadTurns of it (at least kInboundLead), so the pursuit
-// settles on the line instead of circling it. `inbound` is the leg's state (playerjet_board.inc keeps it as the phase
+// `d` the strip's unit heading; `radius` its level turn's radius (TurnRadius): the outer point lies OuterRoom behind
+// the entry and the lead is kLeadTurns of it (at least kInboundLead, InboundLead), so the pursuit settles on the line
+// instead of circling it. `inbound` is the leg's state (playerjet_board.inc keeps it as the phase
 // kHailInbound): once inbound it stays so until it has passed the entry (then round to the outer point again); without
 // it a wide turn left the inbound zone and swapped goals for ever.
-constexpr float kOuterTurns=4.0f,kLeadTurns=1.5f,kNearTurns=1.5f,kTurnedOnto=0.3f;
+// The lead (2026-11-30): the turn about the outer point leaves the wing ~2 radii off the line, and a pursuit a lead L
+// ahead closes that offset by e per L flown, while the final takes it only within an absolute kMissSide / 2 (75 m).
+// At 1.5 radii a B-52 (turns of 1280 m, ~4 radii of inbound leg) still stood ~200 m off at the entry, went round and
+// round until the hail ran out (22% of the sweep). A pursuit's path bends at most 0.385 / L (its heading atan(off / L)),
+// within the wing's 1 / radius from L = 0.385 radii: 0.75 keeps twice that margin.
+// The outer point's room (OuterRoom): the inbound leg that closing needs, kTurnIn radii for the turn onto it plus
+// L x ln(2 radii / kLinedUp), at least kTurnRoom. It stood a fixed 4 radii back until 2026-11-30: with the lead at
+// 0.75 a fighter's leg needs ~2.6 radii (turns of 609 m: 0.5 + 0.75 x ln(16)), and with the outer point's 2 radii
+// from the walls no +-4000 m map held its approach any more. kTurnIn from the map units (tools/hail_glide_check.cpp):
+// at 0.3 a fighter lands 1224 of 1536 hails, at 0 740 of 1792 (the leg too short to line up); at 0.5 every one.
+constexpr float kLeadTurns=0.75f,kNearTurns=1.5f,kTurnedOnto=0.3f;
+constexpr float kLinedUp=75.0f;         // m off the line the final takes (playerjet_board.inc kMissSide / 2, FinalReady)
+constexpr float kTurnIn=0.5f;           // radii of the inbound leg its turn onto the line takes
+inline float InboundLead(float radius) noexcept { return std::fmax(kInboundLead,kLeadTurns*radius); }
+inline float OuterRoom(float radius) noexcept {
+    const float closing=InboundLead(radius)*std::log(std::fmax(2.0f*radius/kLinedUp,1.0f));
+    return std::fmax(kTurnRoom,kTurnIn*radius+closing);
+}
 
 // Whether the approach fits the map (PlanPattern). 2026-10-09 16:53 a gunship hailed on a map whose walls stand at
 // +-1600 m flew for its outer point 1500 m (the final) + 4 turn radii (2.7 km) behind the touchdown, far past the wall:
 // the wall turned it back, it flew at the point again, 4 minutes along the wall at z -1600 until the hail ran out
 // ("一直在降落"). The strip search never asked whether its approach fits the map. Now it must, within `box` (x / z): the
 // final's entry kFinalLength out half a turn radius inside, the outer point (as FerryGoal places it, at the ferry's
-// turn radius `radius`) a whole turn radius inside (it turns about it). `room`: the furthest the outer point may stand
+// turn radius `radius`) kOuterMargin radii inside: it flies over it and circles back to it, a turn's diameter on (at
+// 1.5 radii fighters went 72 m, gunships 32 m past a +-4000 m map's wall; at 2 the closest came within 8 m). `room`: the furthest the outer point may stand
 // behind the entry inside the box (FerryGoal never sets it further back, however fast it flies).
 struct Box { float lo[2],hi[2]; };
 struct Pattern { float room=0.0f; bool ok=false; };
@@ -65,7 +83,7 @@ inline Pattern PlanPattern(const float* touch,const float* d,float radius,const 
         if(back>1e-4f)most=std::fmin(most,(hi-at)/back);
         else if(back< -1e-4f)most=std::fmin(most,(lo-at)/back);
     }
-    const float room=std::fmax(kTurnRoom,kOuterTurns*radius);
+    const float room=OuterRoom(radius);
     if(most<room)return p;
     p.room=most;p.ok=true;return p;
 }
@@ -73,7 +91,7 @@ inline Pattern PlanPattern(const float* touch,const float* d,float radius,const 
 // `roomMost`: the pattern's room (PlanPattern): the outer point never stands further back than that.
 inline void FerryGoal(const float* pos,const float* track,const float* entry,const float* d,float roomMost,float radius,
                       bool& inbound,float* goal) noexcept {
-    const float room=std::fmin(std::fmax(kTurnRoom,kOuterTurns*radius),roomMost),lead=std::fmax(kInboundLead,kLeadTurns*radius);
+    const float room=std::fmin(OuterRoom(radius),roomMost),lead=InboundLead(radius);
     const float outer[3]={entry[0]-d[0]*room,entry[1],entry[2]-d[2]*room};
     const float toOuter=FlatLen(pos[0]-outer[0],pos[2]-outer[2]);
     const float along=(pos[0]-entry[0])*d[0]+(pos[2]-entry[2])*d[2];   // < 0: before the entry
@@ -88,11 +106,23 @@ inline void FerryGoal(const float* pos,const float* track,const float* entry,con
     else{goal[0]=outer[0];goal[1]=outer[1];goal[2]=outer[2];}
 }
 // Whether a wing at `pos` by the final's entry (its glide point) is well inside the missed approach's bands (`high`
-// over, `low` under the slope, `side` off its line, `d` the strip's heading): the final may begin. Outside them the
-// final was a missed approach the next frame, three in three frames, and the hail was handed back.
-inline bool FinalReady(const float* pos,const float* entry,const float* d,float high,float low,float side) noexcept {
+// over, `low` under the slope, `side` off its line, `d` the strip's heading, `glide` the slope): the final may begin.
+// Outside them the final was a missed approach the next frame, three in three frames, and the hail was handed back.
+// The bands are the slope's where it is (as the missed approach measures them), not the entry's height: 330 m past the
+// entry 32 m over the entry's height is 55 m over the slope, and a fighter let onto the final there (it had gone past
+// the entry too high and was turning back) touched down 155 m past the touchdown point (tools/hail_glide_check.cpp).
+inline bool FinalReady(const float* pos,const float* entry,const float* d,float glide,float high,float low,float side) noexcept {
     const float off=std::fabs((pos[0]-entry[0])*d[2]-(pos[2]-entry[2])*d[0]);
-    return pos[1]<=entry[1]+0.5f*high && pos[1]>=entry[1]-0.5f*low && off<=0.5f*side;
+    const float slope=entry[1]-((pos[0]-entry[0])*d[0]+(pos[2]-entry[2])*d[2])*glide;
+    return pos[1]<=slope+0.5f*high && pos[1]>=slope-0.5f*low && off<=0.5f*side;
+}
+// The ferry's speed: its corner (`corner`, m/s, where its wing first gives its whole g), within `slowest` (the final's)
+// and `fastest`. Its level turns are tightest there: under the corner its lift falls with the speed squared (and the
+// 1 g it holds up takes more of it), over it the g stays and the radius grows with the speed squared. Flown at its
+// rotate + 40 m/s whatever its wing, a B-52 (corner 96 m/s) turned on 1280 m instead of ~760 m, and no map of the game
+// held its approach (2026-11-30, tools/hail_glide_check.cpp map units).
+inline float FerrySpeed(float slowest,float fastest,float corner) noexcept {
+    return std::fmin(std::fmax(corner,slowest),fastest);
 }
 // The radius (m) of a level turn at `speed` m/s with `lateral` m/s^2 of sideways lift (LevelTurnLateral).
 inline float TurnRadius(float speed,float lateral) noexcept { return lateral>0.1f ? speed*speed/lateral : 5000.0f; }
@@ -138,15 +168,17 @@ inline bool LimitAim(float* to,const float* vel,float clear,bool known,bool fina
     return false;
 }
 // Limits how far off its track (in the horizontal) the aim may point, so the turn the aim's law asks (AimSteer:
-// steer x AimShare(off) x off x speed of sideways lift) is one the wing holds level: `lateralMost` m/s^2, what its
-// lift gives over its weight (SteerAt: kTurnLift of its most). Aimed at a goal behind, a 2 g gunship otherwise banks
+// steer x AimShare(off) x off x AimSpeed(speed, `corner`) of sideways lift) is one the wing holds level: `lateralMost`
+// m/s^2, what its lift gives over its weight (SteerAt: kTurnLift of its most). Aimed at a goal behind, a 2 g gunship otherwise banks
 // past 80 deg and dives (the sweep in tools/hail_glide_check.cpp). Keeps the aim's slope.
-inline void LimitTurn(float* to,const float* vel,float lateralMost,float steer) noexcept {
+inline void LimitTurn(float* to,const float* vel,float lateralMost,float steer,float corner) noexcept {
     const float t=FlatLen(vel[0],vel[2]),h=FlatLen(to[0],to[2]);
     if(t<1e-3f || h<1e-3f)return;
     const float tx=vel[0]/t,tz=vel[2]/t,gx=to[0]/h,gz=to[2]/h;
     const float off=std::atan2(tx*gz-tz*gx,tx*gx+tz*gz);   // signed horizontal angle from the track to the goal
-    const float speed=std::sqrt(vel[0]*vel[0]+vel[1]*vel[1]+vel[2]*vel[2]);
+    // The aim's demand grows with the speed only to handling::kAimSpeedCap x its corner (2026-11-30): planned at the
+    // full speed, a B-52 over 115 m/s was let ask 8% less than its wing holds, its turns that much wider than planned.
+    const float speed=handling::AimSpeed(std::sqrt(vel[0]*vel[0]+vel[1]*vel[1]+vel[2]*vel[2]),corner);
     float lo=0.0f,hi=3.14159265f;
     for(int i=0;i<24;++i){const float m=0.5f*(lo+hi);(steer*handling::AimShare(m)*m*speed<=lateralMost ? lo : hi)=m;}
     if(std::fabs(off)<=lo)return;

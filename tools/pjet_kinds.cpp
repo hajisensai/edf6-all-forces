@@ -15,7 +15,7 @@ const char* Problem(const pjet::Boardable& b) noexcept {
     if(p.minAir<oneG)return "idling under its 1 g speed: it sinks level";
     if(p.top-p.minAir<60.0f)return "too narrow a speed range";
     if(p.landMax<p.rotate+10.0f)return "it cannot land at its lift-off speed";
-    if(p.top/p.thrust>40.0f)return "too weak an engine (over 40 s to its top speed)";
+    if(p.top/p.thrust>80.0f)return "too weak an engine (over 80 s to its top speed)";   // the B-52 ~50 s, the XQ-58 ~66 s
     return nullptr;
 }
 }  // namespace
