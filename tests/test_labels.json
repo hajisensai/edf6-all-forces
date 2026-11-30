@@ -5102,6 +5102,23 @@
    ],
    "scripts": []
   },
+  "ledger_journal": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/ledger_journal_test.py"
+   ]
+  },
   "level_list": {
    "labels": [
     "autoturret-tools",
