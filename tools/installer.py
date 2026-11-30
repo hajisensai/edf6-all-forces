@@ -708,6 +708,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     import edf41_outfits
     import make_zw_classes
     import make_zw_vehicles
+    import make_air_raider_npc
     import edf41_maps
     import make_xm_maps
     import map_import
@@ -881,6 +882,13 @@ def install(game: str, campaign_requested: bool = False) -> None:
              'Writing the new classes\' (Vehicler, Rune Blade) battle and menu SGOs and colour sets (the Ranger\'s models '
              'stand in for now)...'))
     for path in make_zw_classes.install(game, make_zw_classes.build(game)):
+        print(tr('写入', 'Writing'), path)
+    # The Air Raider support soldier's bodies (src/support_call.h airRaider): the stock player Air Raider made an AI
+    # soldier the way the stock N601 templates are made from the player Ranger, with the Limpet Detector
+    print(tr('写入空降兵支援兵本体（原版空降兵 + AI 模板键，武器为感应式粘弹枪）……',
+             "Writing the Air Raider support soldier's bodies (the stock Air Raider with the AI template's keys, the Limpet "
+             'Detector)...'))
+    for path in make_air_raider_npc.install(game, make_air_raider_npc.build(game)):
         print(tr('写入', 'Writing'), path)
     # The Vehicler's vehicles and their guns (pylib/zw_vehicles.py: the vehicle rows above name them, the plugin spawns
     # them by src/zw_vehicles.inc); stock hulls' models stand in for now
@@ -1140,6 +1148,7 @@ def uninstall(game: str) -> None:
     import edf41_outfits
     import make_zw_classes
     import make_zw_vehicles
+    import make_air_raider_npc
     import edf41_maps
     import make_xm_maps
     import map_import
@@ -1206,7 +1215,7 @@ def uninstall(game: str) -> None:
         remove_autoturret(game)
         import menu_preview
         import support_loadout
-        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, edf41_maps.remove, make_xm_maps.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
+        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, edf41_maps.remove, make_xm_maps.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
                        make_sub.remove, make_jets.remove):
             deleted, kept = remove(game)
             for path in deleted:

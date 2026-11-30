@@ -107,7 +107,7 @@ int main() {
         Check(files==0,"no variant to preload for the X-Morph infantry");
         Check(SupportLookFile(SupportWeapon::rifle,false,look,file,96)>0,"a kind with looks still names its file");
     }
-    Check(PackSupportLoadout(PresetLoadout(p))!=0 && kSupportWeaponCount==17 &&
+    Check(PackSupportLoadout(PresetLoadout(p))!=0 && kSupportWeaponCount==18 &&
           SupportSoldierResource(SupportWeapon::xmInfantry,true)==((14u<<8)|2u),"it rides the 5-bit packing as kind 14");
 
     // Vehicle pylons. A tank: its main gun, then rounds beside it (the user: 一半ap一半he = one tank carrying both).

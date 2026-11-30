@@ -17,10 +17,10 @@ namespace crew::roompreview {
 
 // --- The menu model of a soldier kind ---
 // The player class numbers (CONFIG.SGO SoldierInit[class][0]): the Desc's +0x20 and +0x4C, the msg 3 / 5 payloads.
-inline constexpr int kRangerClass=0,kWingDiverClass=1,kFencerClass=3;
+inline constexpr int kRangerClass=0,kWingDiverClass=1,kAirRaiderClass=2,kFencerClass=3;
 constexpr int MenuClassOf(SupportWeapon k) noexcept {
     const int c=SupportSoldierClass(k);
-    return c==0 || c==3 ? kRangerClass : c==1 ? kWingDiverClass : kFencerClass;   // 3: the new classes' NPCs, on the Ranger's body
+    return c==0 || c==3 ? kRangerClass : c==1 ? kWingDiverClass : c==4 ? kAirRaiderClass : kFencerClass;   // 3: the new classes' NPCs, on the Ranger's body
 }
 // --- The unified model file (docs/unified-model-re.md; pylib/menu_model.py) ---
 // The preview shows a unit from the very file the battle loads: each carries the keys only the menu reads, and the
@@ -31,12 +31,13 @@ inline constexpr std::uint16_t kDocClassic=0,kDocDsgo=2;   // doc variant tags (
 // The support soldiers' AI templates (tools/support_loadout.py KINDS; src/support_soldier.cpp kBodies), SupportWeapon
 // order; tools/menu_preview.py writes each and its _LEADER into Mods/OBJECT as a unified file. The X-Morph infantry
 // (its body the installer's own, no menu keys) previews as the rifle Ranger, and so do the new classes' NPCs (their
-// bodies the AF Ranger template's with the class's factory and weapon: tools/make_zw_classes.py).
+// bodies the AF Ranger template's with the class's factory and weapon: tools/make_zw_classes.py). The Air Raider's body
+// is itself a unified file (tools/make_air_raider_npc.py adds the stock menu Air Raider's keys): previewed as itself.
 inline constexpr const wchar_t* kSoldierTemplates[kSupportWeaponCount]={
     L"N601_COMMON_RANGER_AF",L"N601_COMMON_RANGER_FL",L"N601_COMMON_RANGER_RL",L"N601_COMMON_RANGER_SG",
     L"N601_COMMON_RANGER_SN",L"N606_AIPALEWING_LANCE",L"N606_AIPALEWING_LR",L"N606_AIPALEWING_MS",L"N606_AIPALEWING_IZN",
     L"N606_AIPALEWING_TB",L"N607_AIHEAVYARMOR_SC",L"N607_AIHEAVYARMOR_SMC",L"N607_AIHEAVYARMOR_SP",L"N607_AIHEAVYARMOR_SSG",
-    L"N601_COMMON_RANGER_AF",L"N601_COMMON_RANGER_AF",L"N601_COMMON_RANGER_AF",
+    L"N601_COMMON_RANGER_AF",L"N601_COMMON_RANGER_AF",L"N601_COMMON_RANGER_AF",L"EDF6VC_AIRRAIDER",
 };
 namespace detail {
 inline std::size_t Join(wchar_t* out,std::size_t capacity,std::initializer_list<const wchar_t*> parts,bool lower) noexcept {
@@ -99,6 +100,7 @@ constexpr MenuWeapons MenuWeaponsOf(SupportWeapon k) noexcept {
         case SupportWeapon::xmInfantry:   // the X-Morph infantry previews as the rifle Ranger
         case SupportWeapon::zwVehicler:   // the new classes' NPCs too (their bodies are the AF Ranger template's, support_call.h)
         case SupportWeapon::zwRuneBlade: return {1,{L"aWeapon003",nullptr}};
+        case SupportWeapon::airRaider: return {1,{L"eWeapon134",nullptr}};   // its body's own: the Limpet Detector
         case SupportWeapon::flame: return {1,{L"aWeapon197",nullptr}};
         case SupportWeapon::rocket: return {1,{L"RocketLauncher01",nullptr}};
         case SupportWeapon::shotgun: return {1,{L"aWeapon046",nullptr}};
@@ -140,6 +142,7 @@ inline constexpr StockColours kKindStock[kSupportWeaponCount]={
     {{{{0.709f,0.286f,0.094f,1.f}},{{0.788f,0.0f,0.0f,1.f}}}},       // fshotgun
     kRangerStock,                                                     // xminfantry: previewed as the rifle Ranger
     kRangerStock,kRangerStock,                                        // zwvehicler, zwruneblade: the same
+    kRangerStock,                                                     // airraider: its body's soldier_color (the N601 member's)
 };
 constexpr const StockColours& StockOf(SupportWeapon k,bool leader) noexcept {
     const int i=static_cast<int>(k);
