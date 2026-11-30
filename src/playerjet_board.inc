@@ -495,9 +495,16 @@ void TouchPoint(const Kind& k,PJet::Hail& h) noexcept {
 }
 
 float HailLateralAt(const PJet& j,float speed) noexcept;
-// The radius of the ferry's turns (Approach flies the ferry at k.rotate + kApproachOver * 4).
+// The ferry's speed (hail_glide.h FerrySpeed): its corner, laden (its lift's g falls with its mass: the corner grows
+// with its root), within its final's speed and rotate + kApproachOver * 4.
+float FerrySpeed(const PJet& j) noexcept {
+    const Kind& k=*j.kind;
+    const float mass=j.burden.mass>1.0f ? j.burden.mass : 1.0f;
+    return hail::FerrySpeed(k.rotate+kApproachOver,k.rotate+kApproachOver*4.0f,k.corner*std::sqrt(mass));
+}
+// The radius of the ferry's turns (Approach flies the ferry at FerrySpeed).
 float FerryRadius(const PJet& j) noexcept {
-    const float speed=j.kind->rotate+kApproachOver*4.0f;
+    const float speed=FerrySpeed(j);
     return hail::TurnRadius(speed,HailLateralAt(j,speed));
 }
 // The airspace a hail may fly in: the play area's walls (WallTurn turns a wing back at them).
@@ -542,7 +549,10 @@ void PlanStrip(PJet& j,unsigned char* v,ULONGLONG ms) noexcept {
 // the hail's envelope (hail_glide.h LimitAim: no steeper than a glide, a ground margin it keeps at its sink, wings
 // level and up first when that margin runs out); its lever the one that holds `want` at the g it pulls (aero.h
 // HoldLever: its airframe's thrust and drag, as Air flies them); above `want` + kAirbrakeOver the airbrake.
-constexpr float kAirbrakeOver=15.0f;
+// kAirbrakeOver was 15 until 2026-11-30: descending on the ferry a gunship held 105 m/s for 101, a transport 114 for 109,
+// turned that much wider than the pattern planned (PlanPattern's radius is the ferry speed's) and went 56-60 m past a
+// +-4000 m map's wall (tools/hail_glide_check.cpp map units); at 5 the turns keep the planned radius.
+constexpr float kAirbrakeOver=5.0f;
 // The sideways lift its wing holds a level turn with now (hail_glide.h LevelTurnLateral), m/s^2.
 float HailLateralAt(const PJet& j,float speed) noexcept {
     const Kind& k=*j.kind;
@@ -597,9 +607,13 @@ void Approach(PJet& j,unsigned char* v,const float* pos,float clear,bool water,f
         bool inbound=h.phase==kHailInbound;
         hail::FerryGoal(pos,track,entry,d,h.room,hail::TurnRadius(Len(j.vel),HailLateral(j)),inbound,goal);
         if(inbound!=(h.phase==kHailInbound)){h.phase=inbound ? kHailInbound : kHailFerry;Log("PJET hail v=%p: %s",v,kHailNames[h.phase]);}
-        SteerAt(j,v,pos,goal,k.rotate+kApproachOver*4.0f,false,clear,water,dt,ms);
-        // Onto the final only on its slope and line too (hail_glide.h FinalReady): else it goes round.
-        if(out<kFinalOn && Dot(track,d)>kFinalAlign && hail::FinalReady(pos,entry,d,kGlide,kMissHigh,kMissLow,kMissSide)) {
+        SteerAt(j,v,pos,goal,FerrySpeed(j),false,clear,water,dt,ms);
+        // Onto the final only on its slope and line too (hail_glide.h FinalReady), and at its ferry's speed (within
+        // kAirbrakeOver): else it goes round. A fighter hailed at 379 m/s reached the entry at 147 m/s on a short
+        // pattern, bled ~2 m/s a second on the final with the airbrake out and touched down at 125, over its landMax
+        // (tools/hail_glide_check.cpp sweep).
+        if(out<kFinalOn && Dot(track,d)>kFinalAlign && Len(j.vel)<=FerrySpeed(j)+kAirbrakeOver &&
+           hail::FinalReady(pos,entry,d,kGlide,kMissHigh,kMissLow,kMissSide)) {
             h.phase=kHailFinal;h.at=ms;Log("PJET hail v=%p: on the final",v);
         }
         return;
@@ -729,7 +743,7 @@ void HailFly(PJet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) no
         PlanStrip(j,v,ms);
         if(j.hail.phase!=kHailPlan && j.hail.phase!=kHailFerry)return;   // handed back
         const float over[3]={player.pos[0],player.pos[1]+300.0f,player.pos[2]};   // toward the player meanwhile
-        SteerAt(j,v,pos,over,j.kind->rotate+kApproachOver*4.0f,false,clear,water,dt,ms);
+        SteerAt(j,v,pos,over,FerrySpeed(j),false,clear,water,dt,ms);
         return;
     }
     case kHailFerry:

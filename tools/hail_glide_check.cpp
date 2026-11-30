@@ -29,7 +29,7 @@ constexpr float kAimBankMin=0.3f,kAimTurnFrom=0.09f,kAimSteep=0.77f,kStallFloor=
 constexpr float kLandSink=10.0f,kLandBank=0.77f,kLandNose=-0.26f;
 constexpr float kFinal=1500.0f,kGlide=0.07f,kStripHigh=4.0f,kApproachOver=10.0f,kFinalLead=450.0f,kFinalOn=400.0f,kFinalAlign=0.85f;
 constexpr float kMissPast=100.0f,kMissSide=150.0f,kMissHigh=80.0f,kMissLow=40.0f,kCatchFloor=30.0f;
-constexpr float kAirbrakeOver=15.0f;
+constexpr float kAirbrakeOver=5.0f;
 // gear.cpp: its gear down (on the final, GearStep) adds kGearDrag of the clean parasitic drag, each leg kLegSeconds
 // down to up (the legs' staggered starts, 0.6 s at most, left out).
 constexpr float kGearDrag=1.5f,kLegSeconds=2.5f;
@@ -57,7 +57,7 @@ struct Jet {
 };
 enum class Law { legacy, production };
 enum class End { landed, crashed, gaveUp, refused };
-struct Result { End end; float sink,speed,minClear,seconds; int phase; float beyond; };   // beyond: its furthest past the box (m, < 0 inside)
+struct Result { End end; float sink,speed,minClear,seconds; int phase; float beyond; float beyondAt[3],beyondSpeed; int beyondPhase; };   // beyond: its furthest past the box (m, < 0 inside), where and in which phase (0 ferry, 1 inbound, 2 final)
 
 // One frame of Air with the aim's law (AimSteer: its speed cap and rudder) toward `aim`, at the throttle and airbrake
 // SteerAt sets for `want` (aero.h HoldLever at last frame's g), the gear down on the final, its speed by the airframe's
@@ -108,9 +108,10 @@ void Fly(Jet& j,const pjet::Perf& k,const float* aim,float want,bool final){
     for(int i=0;i<3;++i)j.pos[i]+=j.dir[i]*j.speed*kDt;
 }
 
-// playerjet_board.inc FerryRadius: the ferry's turns, at its speed (k.rotate + kApproachOver * 4).
+// playerjet_board.inc FerrySpeed / FerryRadius: the ferry's speed (unladen) and its turns at it.
+float FerrySpeed(const pjet::Perf& k){return hail::FerrySpeed(k.rotate+kApproachOver,k.rotate+kApproachOver*4.0f,k.corner);}
 float FerryRadius(const pjet::Perf& k){
-    const float speed=k.rotate+kApproachOver*4.0f,wing=speed<k.corner ? (speed/k.corner)*(speed/k.corner) : 1.0f;
+    const float speed=FerrySpeed(k),wing=speed<k.corner ? (speed/k.corner)*(speed/k.corner) : 1.0f;
     return hail::TurnRadius(speed,hail::LevelTurnLateral(k.maxG*kG*wing));
 }
 const hail::Box kOpen{{-1e6f,-1e6f},{1e6f,1e6f}};
@@ -119,7 +120,7 @@ const hail::Box kOpen{{-1e6f,-1e6f},{1e6f,1e6f}};
 Result Hail(const pjet::Perf& k,Jet j,const float* touch,float head,Law law,const hail::Box& box=kOpen){
     const float d[3]={std::sin(head*kPi/180.0f),0.0f,std::cos(head*kPi/180.0f)};
     const float ground=touch[1];
-    Result r{End::gaveUp,0,0,1e9f,0,0,-1e9f};
+    Result r{End::gaveUp,0,0,1e9f,0,0,-1e9f,{0,0,0},0,0};
     hail::Pattern pattern;
     if(law==Law::production) {
         pattern=hail::PlanPattern(touch,d,FerryRadius(k),box);
@@ -131,9 +132,9 @@ Result Hail(const pjet::Perf& k,Jet j,const float* touch,float head,Law law,cons
         const float clear=j.pos[1]-ground;
         if(clear<r.minClear)r.minClear=clear;
         const float past=std::fmax(std::fmax(box.lo[0]-j.pos[0],j.pos[0]-box.hi[0]),std::fmax(box.lo[1]-j.pos[2],j.pos[2]-box.hi[1]));
-        if(past>r.beyond)r.beyond=past;
+        if(past>r.beyond){r.beyond=past;std::memcpy(r.beyondAt,j.pos,12);r.beyondSpeed=j.speed;r.beyondPhase=final ? 2 : inbound ? 1 : 0;}
         float track[3]={j.dir[0],0.0f,j.dir[2]};Norm(track);
-        float goal[3]{};float want=k.rotate+kApproachOver*4.0f;
+        float goal[3]{};float want=FerrySpeed(k);
         if(final) {   // Approach's final: a missed approach goes back to the ferry (at most kTries)
             const float rel[3]={j.pos[0]-touch[0],0.0f,j.pos[2]-touch[2]};
             const float along=rel[0]*d[0]+rel[2]*d[2],side=std::fabs(rel[0]*d[2]-rel[2]*d[0]);
@@ -155,7 +156,11 @@ Result Hail(const pjet::Perf& k,Jet j,const float* touch,float head,Law law,cons
                 const float wing=j.speed<k.corner ? (j.speed/k.corner)*(j.speed/k.corner) : 1.0f;
                 hail::FerryGoal(j.pos,track,entry,d,pattern.room,hail::TurnRadius(j.speed,hail::LevelTurnLateral(k.maxG*kG*wing)),inbound,goal);
             }
-            if(out<kFinalOn && Dot(track,d)>kFinalAlign && (law==Law::legacy || hail::FinalReady(j.pos,entry,d,kGlide,kMissHigh,kMissLow,kMissSide)))final=true;   // the final's goal from the next frame, as Approach
+            if(out<kFinalOn && Dot(track,d)>kFinalAlign && (law==Law::legacy || (j.speed<=FerrySpeed(k)+kAirbrakeOver && hail::FinalReady(j.pos,entry,d,kGlide,kMissHigh,kMissLow,kMissSide)))) {   // the final's goal from the next frame, as Approach
+                final=true;
+                if(trace)std::printf("  final from (%.0f,%.0f,%.0f) at %.1f m/s, %.0f m off the line\n",j.pos[0],j.pos[1],j.pos[2],j.speed,
+                                     std::fabs((j.pos[0]-entry[0])*d[2]-(j.pos[2]-entry[2])*d[0]));
+            }
         }
         float to[3]={goal[0]-j.pos[0],goal[1]-j.pos[1],goal[2]-j.pos[2]};
         if(law==Law::legacy){if(!final && clear<kCatchFloor && to[1]<0.0f)to[1]=0.0f;}
@@ -238,7 +243,7 @@ bool Recovers(const pjet::Perf& k,Jet j){
         float track[3]={j.dir[0],0.0f,j.dir[2]};
         if(!Norm(track)){track[0]=j.up[0];track[2]=j.up[2];if(!Norm(track)){track[0]=0;track[2]=1;}}
         float to[3]={track[0],hail::kRecoverClimb,track[2]};Norm(to);
-        Fly(j,k,to,k.rotate+kApproachOver*4.0f,false);
+        Fly(j,k,to,FerrySpeed(k),false);
         if(j.pos[1]<=kTouch)return false;
     }
     return false;
@@ -285,7 +290,7 @@ int Walls(){
     int fails=0;
     {
         const float touch16[3]={347,24,129},head16=-30.0f,d16[2]={std::sin(head16*kPi/180.0f),std::cos(head16*kPi/180.0f)};
-        const float room=std::fmax(hail::kTurnRoom,hail::kOuterTurns*FerryRadius(*gunship));
+        const float room=std::fmax(hail::kTurnRoom,4.0f*FerryRadius(*gunship));   // then: 4 turn radii back
         const float oldOuter[2]={touch16[0]-d16[0]*(kFinal+room),touch16[2]-d16[1]*(kFinal+room)};
         const bool outside=!hail::InBox(kWalls,oldOuter[0],oldOuter[1],0.0f);
         std::printf("%s negative control: the 16:53 gunship's old outer point (%.0f,%.0f) lies %s the walls\n",outside ? "ok  " : "FAIL",
@@ -296,7 +301,7 @@ int Walls(){
         std::printf("%s the 16:53 gunship hail now: %s (never flown at the wall: refused at once, or landed inside it)\n",honest ? "ok  " : "FAIL",Name(r.end));
         fails+=!honest;
     }
-    {   // The entry fits, the outer point (4 turn radii further back) does not: refused, not flown at the wall.
+    {   // The entry fits, the outer point (OuterRoom further back) does not: refused, not flown at the wall.
         const hail::Box mid{{-2500.0f,-2500.0f},{2500.0f,2500.0f}};
         const float t0[3]={0,0,0},north[3]={0,0,1},R=FerryRadius(*fighter);
         const bool entryIn=hail::InBox(mid,0.0f,-hail::kFinalLength,0.5f*R);
@@ -323,11 +328,14 @@ int OnMap(const pjet::Perf& k,const hail::Box& box){
             ++cases;down+=r.end==End::landed;crashed+=r.end==End::crashed;
             if(r.beyond>worst)worst=r.beyond;
             if(r.beyond>0.0f)++out;
+            if(trace)std::printf("  CASE %s strip (%.0f,%.0f) heading %.0f bearing %d y %.0f bank %.0f heading %.0f\n",Name(r.end),tx,tx*0.5f,head,bearing,y,bank,hd*90.0f+20.0f);
+            if(trace && r.beyond>0.0f)std::printf("  past %.0f m at (%.0f,%.0f) at %.0f m/s phase %d: strip (%.0f,%.0f) heading %.0f, from bearing %d y %.0f bank %.0f heading %.0f\n",
+                r.beyond,r.beyondAt[0],r.beyondAt[2],r.beyondSpeed,r.beyondPhase,tx,tx*0.5f,head,bearing,y,bank,hd*90.0f+20.0f);
         }
     }
     const bool ok=!crashed && !out && (!cases || down*10>=cases*8);
-    std::printf("%s %-12s (turns of %.0f m) on a +-%.0f map: %d of 36 strips fit, %d of %d hails landed, %d crashed, %d went past a wall (furthest %.0f m)\n",
-                ok ? "ok  " : "FAIL",k.name,FerryRadius(k),box.hi[0],planned,down,cases,crashed,out,worst);
+    std::printf("%s %-12s (turns of %.0f m at %.0f m/s) on a +-%.0f map: %d of 36 strips fit, %d of %d hails landed, %d crashed, %d went past a wall (furthest %.0f m)\n",
+                ok ? "ok  " : "FAIL",k.name,FerryRadius(k),FerrySpeed(k),box.hi[0],planned,down,cases,crashed,out,worst);
     return !ok;
 }
 
