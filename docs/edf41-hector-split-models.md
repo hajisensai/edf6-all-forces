@@ -44,6 +44,7 @@ EDF.dll 地址是 Steam 版（TimeDateStamp `0x678CCB46`）的 RVA；EDF41.exe �
     `xgs_scene_object_class`（`Hector41_Weapon`，盾为 `Hector401_Shield`）、
     `animation_model [[[本武器 MRAB, 4.1 的 mdb 名]], EDF41_HECTOR_WEAPON_STILL.CAS, MAB]`、
     `ragdoll`（4.1 自己的武器 ragdoll）、`game_object_durability 1.0`、
+    `game_object_camera_setting`（照抄 EDF6 原版 EventAnimationObject SGO 的值 `[[0, 2, 0], [0, 2, -3.5]]`，**必须有**，见下）、
     `material_animation [[发光块, 0], [死亡块, 2]]`（有才写）、`edf41_weapon_anim`（401 加农 / 发射器 / 加特林才有）。
   - `EDF41_<…>.MRAB`：只有这把武器的 mdb 和它绑定的贴图。
   - `RAGDOLL_HECTOR301CANNON.SHKT` 等：4.1 武器 ragdoll 的转换结果。
@@ -106,3 +107,19 @@ EDF.dll 地址是 Steam 版（TimeDateStamp `0x678CCB46`）的 RVA；EDF41.exe �
 - 301 加农的充能灯（4.1 的 120 帧块）仍不发：曾把 M113 照成全白（2026-10-17 实测），旧的未使用代码已删掉。
 - 武器对象没有 FarRender（本体也没有）。
 - `HECTOR_BODY.MRAB` 现在每个变体都带两代本体（共用一个档案，加载一次）；如果只出现 301，也会读入 401 的本体（与旧 `HECTOR_VARIANTS.MRAB` 一次读入 21 份武装本体相比仍小得多）。
+
+## 2026-11-30：武器对象缺 `game_object_camera_setting` → 插件 abort
+
+- 现象：351c3455 之后第一次实机跑到赫克托（edf41:28 SK_HEIGEN02，开局约 7 s），日志 `EDF41AI hector ... weapons: ...` 后紧接
+  `CRASH abort() in the plugin`；栈 `Weapons → CreateFromPath → MakeWeapon → CloneObject → EAO ctor 0x5B5FB0 → GameObject ctor 0x545670
+  → 0x54DDF0`，返回地址 `EDF+0x54E361`。
+- 原因（H，汇编）：GameObject 构造无条件调 `0x54DDF0`（`0x545ADA`）。它先看物体的 SGO 变体（`+0x100`，类型序号 `+0x110`）：
+  空（`0xFFFF`）才整段跳过（`0x54DE2E`）；否则按 `game_object_camera_setting`（`0x17CDBB8`）查键，查不到（`0x54DE75` 返回 -1）
+  就得到空值（`0x54DEC1`），随后取它的第 0 项时类型序号是 `0xFFFF`（`0x54DEEE`），跳到 `0x54E350` 调 `_CxxThrowException`。
+  插件的 `MakeWeapon` / `CloneObject` 是 noexcept，异常直接 terminate。
+- 生成器给 7 个武器 SGO 写的键里没有它（旧的无网格盾 `HECTOR401_SHIELD_COLLISION.SGO` 同样没有）；游戏目录里的文件与仓库逐字节相同，
+  不是旧生成物，也与预载无关。EDF6 原版 692 个带类名的顶层 SGO 里缺这个键的只有 DemoAirStrike / DemoIndirectFire /
+  HumanoidWeapon_Basic 等不经 `0x545670` 的类（DemoIndirectFire 的基类构造是 `0x548EF0`）；原版 5 个 EventAnimationObject SGO 都是
+  `[[0, 2, 0], [0, 2, -3.5]]`。
+- 修复：`weapon_object` 写 `game_object_camera_setting`，值取 EDF6 原版 EventAnimationObject SGO（`eao_camera`，不一致或没有就报错）。
+  回归：`tests/edf41_object_camera_contract_test.py` 检查 `edf41port/objects/OBJECT` 里每个带类名的 SGO 都有可读的该键。
