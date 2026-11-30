@@ -307,8 +307,7 @@ function renderTimeline() {
   const loose = data.lanes.reduce((n, l) => n + l.steps.filter((st) => !known.has(st.era)).length, 0);
   const cols = [...eras.map((e) => ({ id: e.id, era: e })), ...(loose || !eras.length ? [{ id: '' }] : [])];
   const lanes = columns().flat();
-  const grid = h('div', { class: 'tl' + (can ? ' can' : ''), role: 'grid', 'aria-label': '时间线',
-    style: `grid-template-columns: 176px repeat(${cols.length}, minmax(220px, 1fr))${can ? ' 132px' : ''}; width: max(100%, ${176 + cols.length * 220 + (can ? 132 : 0)}px)` },
+  const grid = h('div', { class: 'tl' + (can ? ' can' : ''), role: 'grid', 'aria-label': '时间线' },
   h('div', { class: 'tlCorner' }, h('span', {}, '世界线'), h('span', { class: 'tlAxis' }, '时间 →')),
   cols.map((c, i) => eraHead(c, i)),
   can ? h('div', { class: 'tlHead tlHeadAdd' }, h('button', { type: 'button', class: 'tlAddEra', onclick: addEra, disabled: eras.length >= 30 || busy }, '＋ 时间段')) : null,
@@ -318,6 +317,9 @@ function renderTimeline() {
       h('span', { class: 'tlLaneInfo' }, `${l.steps.length} 步`)),
     cols.map((c, i) => cell(l, c, known, i)),
     can ? h('div', { class: 'tlCell tlPad' }) : null]));
+  // Set through the CSSOM: the site's CSP (style-src 'self') drops style="" attributes.
+  grid.style.gridTemplateColumns = `176px repeat(${cols.length}, minmax(220px, 1fr))${can ? ' 132px' : ''}`;
+  grid.style.width = `max(100%, ${176 + cols.length * 220 + (can ? 132 : 0)}px)`;
   $('timeline').replaceChildren(h('div', { class: 'tlWrap' }, grid));
   $('timeInfo').textContent = `${eras.length} 个时间段` + (loose ? ` · ${loose} 步还没定时间` : '');
   $('timeHelp').textContent = can ? '拖动卡片换时间段或世界线 · 点卡片在右侧编辑 · 格子里的 ＋ 在那里加一步 · 表头直接改时间段名称 · 改完 Ctrl+S 保存'
