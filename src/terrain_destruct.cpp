@@ -452,7 +452,11 @@ std::shared_ptr<BlockCopy> CopyBlock(unsigned char* rec,void* device,const unsig
 }
 char __fastcall MeshBuildHook(unsigned char* rec,void* device,void* a3,void* a4,const unsigned char* hdr,void* a6) {
     const char r=reinterpret_cast<MeshBuildFn>(image+kMeshBuild)(rec,device,a3,a4,hdr,a6);
-    std::shared_ptr<BlockCopy> c=r==1 && Digging() ? CopyBlock(rec,device,hdr) : nullptr;
+    AcquireSRWLockShared(&dataLock);
+    const bool wanted=!meshFilter.empty(),held=blockCopies.count(rec)!=0;
+    ReleaseSRWLockShared(&dataLock);
+    std::shared_ptr<BlockCopy> c=wanted && r==1 && Digging() ? CopyBlock(rec,device,hdr) : nullptr;
+    if(!c && !held)return r;   // every model's every mesh comes here: most are nothing of ours
     AcquireSRWLockExclusive(&dataLock);
     if(c)blockCopies[rec]=std::move(c);
     else blockCopies.erase(rec);   // a record at an address a dead one had
