@@ -22,6 +22,7 @@
 #include "plugin_net.h"
 #include "scene.h"
 #include "edf/patch.h"
+#include "soldier_identity.h"
 #include <Windows.h>
 #include <cstdint>
 #include <cstring>
@@ -293,7 +294,7 @@ void SetStepCueSink(StepCueFn fn) noexcept { stepCue=fn; }
 }  // namespace runeblade
 
 bool RuneBladeNpcTakeoff(void* soldier) noexcept {
-    if(!OwnedHere(soldier) || soldier==PlayerHuman())return false;
+    if(!OwnedHere(soldier) || LocalPlayerSoldier(soldier))return false;   // an NPC's: no player of this machine's
     Rb* const e=Ext(soldier,true);
     if(!e)return false;
     e->takeoff=true;

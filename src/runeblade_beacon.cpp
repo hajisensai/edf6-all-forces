@@ -16,6 +16,7 @@
 #include "plugin_log.h"
 #include "scene.h"
 #include "strikes.h"
+#include "soldier_identity.h"
 #include <cmath>
 #include <cstring>
 
@@ -58,7 +59,7 @@ void Landed(unsigned char* ifc,const unsigned char* param) noexcept {
     if(runeblade::MarkOf(At<float>(bullet,kBulletMark))!=runeblade::Mark::beacon)return;
     Put<std::int32_t>(ifc,kIfcLeft,0);Put<std::int32_t>(ifc,kIfcCount,0);   // its stock barrage out (every machine)
     unsigned char* const owner=At<unsigned char*>(bullet,kBulletOwner);
-    if(!owner || owner!=PlayerHuman() || !Readable(param,kParamAt+12))return;   // a peer's copy: its caller tells us
+    if(!owner || !LocalPlayerSoldier(owner) || !Readable(param,kParamAt+12))return;   // a peer's copy: its caller tells us
     const float* at=reinterpret_cast<const float*>(param+kParamAt);
     float heading[3];
     if(!std::isfinite(at[0]+at[1]+at[2]) || !Heading(owner,at,heading)) {

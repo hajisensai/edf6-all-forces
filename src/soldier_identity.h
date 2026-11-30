@@ -6,6 +6,7 @@
 #include "memory.h"
 #include "npcai.h"
 #include "soldier_identity_logic.h"
+#include "edf/seat.h"
 
 namespace crew {
 
@@ -31,5 +32,12 @@ inline bool IsAllForcesClassSoldier(const void* object) noexcept {
 }
 // `object` is a soldier of any player class, player or NPC.
 inline bool IsPlayerClassSoldier(const void* object) noexcept { return IsSoldierClass(object) || IsAllForcesClassSoldier(object); }
+// `object` is one of this machine's player soldiers, whichever (offline split screen's second pad too): a player class
+// soldier with the player flag and its pad object (+340, 54ED40), not another machine's copy (the remote bit, edf::IsPlayer).
+// What the soldier is, from its first frame: not the camera's PlayerHuman (plugin.cpp: set by the first camera step, null
+// before it, and only the first camera's player on split screen).
+inline bool LocalPlayerSoldier(const void* object) noexcept {
+    return IsPlayerClassSoldier(object) && edf::IsPlayer(static_cast<const unsigned char*>(object));
+}
 
 }  // namespace crew
