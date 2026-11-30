@@ -10,6 +10,10 @@ namespace crew::navmesh {
 // At load (InstallNpcAi): the agent's API and the three stock call sites checked, all redirected or none.
 bool Install() noexcept;
 bool Ready() noexcept;
+// The map about to load (terrain_destruct.cpp's preload hook has its name): an imported one (tools/map_import.py) has the
+// donor map's navmesh, which does not fit its ground and buildings, so the soldiers walk the grid router there (it reads
+// the map's own collision). Per map, set before the scene loads.
+void MapLoading(bool imported) noexcept;
 
 // What the walk does this frame.
 enum class Outcome : std::uint8_t {

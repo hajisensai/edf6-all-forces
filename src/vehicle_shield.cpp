@@ -15,6 +15,7 @@
 // tag 15), the other copies take it (the room is one version: kAllForcesRoomProtocol 39).
 #include "vehicle_shield.h"
 #include "vehicle_shield_logic.h"
+#include "aura.h"
 #include "objref.h"
 #include "edf_layout.h"
 #include "config.h"
@@ -113,15 +114,16 @@ bool DamageOwner(const void* v) noexcept { return !Replicated(v) || (At<std::uin
 
 // The shim's call, on the damage function's thread inside its frame: the change the hull gets.
 float ShieldHit(unsigned char* obj,float change) noexcept {
-    if(!shielded || !(change<0.0f))return change;
+    if(!(change<0.0f))return change;
     float rest=change;
+    if(!shielded)return AuraDomeHit(obj,rest);
     __try {
         AcquireSRWLockExclusive(&lock);
         __try {
             if(Seen* const s=Find(obj))rest=vshield::Absorb(s->st,change,GameMs());
         } __finally { ReleaseSRWLockExclusive(&lock); }
     } __except(EXCEPTION_EXECUTE_HANDLER){rest=change;}
-    return rest;
+    return AuraDomeHit(obj,rest);   // what the vehicle's own shield left: the Tortuga's dome over it, if any
 }
 
 // The damage owner's count from another machine (game thread).

@@ -83,7 +83,7 @@ def originals() -> dict[str, bytes]:
         'B.RAB': archive(XM, {'Shared.dds': SHARED, 'tree.dds': TREE}, {'flat.dds': FLAT},
                          {'b.mdb': model('SHARED.DDS', 'flat.dds', 'tree.dds', cmpl=False), 'b2.mdb': model('shared.dds')},
                          unk=(877936289, 30419775)),   # a repacker's write time in the entry words: still the same
-        'C_FINE.RAB': archive(['TEXTURE', 'HD-TEXTURE'], {'shared.dds': SHARED}, {}, {}),       # weather: no models
+        'C_FINE.RAB': archive(['TEXTURE', 'HD-TEXTURE'], {'sky.dds': b'unique-sky' * 20}, {}, {}),   # weather, nothing shared
         'D.RAB': archive(STOCK, {'shared.dds': SHARED, 'd.dds': b'd' * 100}, {}, {'d.mdb': model('d.dds')}),
         # an empty filename binds the smallest key ('AAA.DDS' here): that one stays even though B and A share it
         'E.RAB': archive(STOCK, {'aaa.dds': SHARED, 'flat2.dds': FLAT}, {}, {'e.mdb': model('', 'aaa.dds')}),
@@ -167,6 +167,80 @@ def groups_case() -> None:
         mp.remove(root)
         expect(all(read(mapfile(root, n)) == d for n, d in orig.items()) and not mp.groups_in(mapdir)
                and not os.path.exists(idx), 'removed: every archive back byte for byte, no group, no index')
+
+
+SKY1, SKY2, SUN, ENV_A, ENV_B = b'sky-one' * 200, b'sky-two' * 200, b'sun-texture' * 40, b'env-a' * 100, b'env-b' * 100
+
+
+def weather_case() -> None:
+    """Weather archives (textures, no models): a texture two of them carry stays out of both, in a pool group, and the
+    index answers each lost key with an ALIAS line (the plugin looks weather textures up by name); unique ones stay;
+    regrouping and a changed archive keep the aliases right; the check finds a missing alias; removed, all back."""
+    with tempfile.TemporaryDirectory() as root:
+        led = ledger.Ledger(root)
+        weather = ['TEXTURE', 'HD-TEXTURE']
+        orig = {'M_FINE.RAB': archive(weather, {'LocalEnv_m_fine.dds': ENV_A}, {'cube_sky_sun01_BC7.dds': SKY1, 'Sun02.dds': SUN}, {}),
+                'M_CLOUDY.RAB': archive(weather, {'LocalEnv_m_cloudy.dds': ENV_B}, {'cube_sky_sun01_BC7.dds': SKY1, 'Sun02.dds': SUN,
+                                                                                   'cube_sky_sun16_BC7.dds': SKY2}, {}),
+                'N_FINE.RAB': archive(weather, {'LocalEnv_n_fine.dds': ENV_A}, {'cube_sky_sun01_BC7.dds': SKY2, 'Sun02.dds': SUN}, {})}
+        for name, data in orig.items():
+            led.put('edf41maps', f'MAP/{name}', data)
+            led.put('edf41maps', f'MAP/{name[:-4]}.MAE', b'MAE\0 cube_sky_sun01_BC7.dds')   # names the texture: still pooled
+        r = mp.run(root, log=lambda s: None)
+        mapdir = mapfile(root, '')
+        idx = mapfile(root, mp.INDEX_FILE)
+        groups, aliases = mp.read_index_full(idx)
+        expect(r['archives'] == 3 and r['after'] < r['before'] and mp.groups_in(mapdir), f'weather archives pooled ({r["archives"]})')
+        expect(set(groups) == set(orig) and all(a for a in aliases.values()) and set(aliases) == set(orig),
+               f'every weather archive has groups and aliases ({sorted(aliases)})')
+        a = rab_read(read(mapfile(root, 'M_FINE.RAB')))
+        expect([f.name for f in a.files] == [], f'M_FINE lost all three (Sun02 and the sky and the env are shared) ({names(read(mapfile(root, "M_FINE.RAB")))})')
+        c = names(read(mapfile(root, 'M_CLOUDY.RAB')))
+        expect(c == ['LocalEnv_m_cloudy.lod.dds', 'LocalEnv_m_cloudy.dds'], f'what only one archive has stays ({c})')
+        keys = {k for k, _ in aliases['M_FINE.RAB']}
+        expect(keys == {'LOCALENV_M_FINE.DDS', 'CUBE_SKY_SUN01_BC7.DDS', 'SUN02.DDS'}
+               and all(pk.startswith('_POOL_') and pk.endswith('.DDS') for _, pk in aliases['M_FINE.RAB']),
+               f'aliases: the original key (upper case) to a pool key ({sorted(aliases["M_FINE.RAB"])})')
+        sky = {pk for k, pk in aliases['M_FINE.RAB'] if k == 'CUBE_SKY_SUN01_BC7.DDS'}
+        expect(sky == {pk for k, pk in aliases['M_CLOUDY.RAB'] if k == 'CUBE_SKY_SUN01_BC7.DDS'}
+               and sky != {pk for k, pk in aliases['N_FINE.RAB'] if k == 'CUBE_SKY_SUN01_BC7.DDS'},
+               'the same name with the same bytes shares one pool texture, other bytes another')
+        env = {pk for k, pk in aliases['M_FINE.RAB'] if k == 'LOCALENV_M_FINE.DDS'}
+        expect(env == {pk for k, pk in aliases['N_FINE.RAB'] if k == 'LOCALENV_N_FINE.DDS'},
+               'a differently named texture of the same bytes: one pool texture, two aliases')
+        expect(mp.problems(root) == [], 'every lost key answers through an alias, every archive restores')
+        # a missing alias, a missing pool texture: reported
+        good = read(idx)
+        lines = good.decode('ascii').split(chr(10))
+        broken = chr(10).join(l for l in lines if not l.startswith('ALIAS M_FINE.RAB SUN02.DDS')).encode('ascii')
+        expect(broken != good, 'the fixture has that alias line')
+        modfiles.atomic_write(idx, broken)
+        found = mp.problems(root)
+        expect(any(p.startswith('M_FINE.RAB:') and 'SUN02.DDS has no alias' in p for p in found), f'a missing alias is reported ({found[:1]})')
+        modfiles.atomic_write(idx, good)
+        # a second run with a container touched: the same index; regrouped into one group: aliases follow
+        os.utime(mapfile(root, 'N_FINE.MAE'))
+        mp.run(root, log=lambda s: None)
+        expect(read(idx) == good, 'looked again: the same index')
+        saved = mp.MAX_GROUPS
+        mp.MAX_GROUPS = 1
+        try:
+            os.utime(mapfile(root, 'M_FINE.MAE'))
+            mp.run(root, log=lambda s: None)
+        finally:
+            mp.MAX_GROUPS = saved
+        groups, aliases = mp.read_index_full(idx)
+        expect(mp.groups_in(mapdir) == [0] and all(pk.startswith('_POOL_00_') for a in aliases.values() for _, pk in a)
+               and mp.problems(root) == [], 'regrouped into one group: the aliases follow')
+        # a version-1 manifest (before weather): looked again, not skipped
+        man_path = os.path.join(root, 'Mods', mp.MANIFEST)
+        man = mp.load_manifest(man_path)
+        man['version'] = 1
+        modfiles.save_json(man_path, man)
+        expect(not mp.run(root, log=lambda s: None)['skipped'], 'an older manifest: the pool is looked at again')
+        mp.remove(root)
+        expect(all(read(mapfile(root, n)) == d for n, d in orig.items()) and not mp.groups_in(mapdir) and not os.path.exists(idx),
+               'removed: every weather archive back byte for byte')
 
 
 def main() -> int:
@@ -295,6 +369,7 @@ def main() -> int:
         expect(not mp.groups_in(mapfile(root, '')) and not os.path.exists(os.path.join(root, 'Mods', mp.MANIFEST))
                and not os.path.exists(mapfile(root, mp.INDEX_FILE)), 'one archive: no pool, no index, no manifest')
     groups_case()
+    weather_case()
 
     print(f'{failures} failures')
     return 1 if failures else 0

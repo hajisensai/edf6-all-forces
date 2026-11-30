@@ -22,7 +22,7 @@ class ModuleIdentityTests(unittest.TestCase):
             data = original(path)
             return data + b'\n# in-memory dependency fingerprint probe\n' if path == selected else data
 
-        with patch.object(Path, 'read_bytes', changed):
+        with patch.object(Path, 'read_bytes', changed), patch.dict(buildcache._PARSED, clear=True):   # the per-process memo reads files once
             return buildcache.source_recipes(str(ROOT))
 
     def test_real_runtime_library_edit_invalidates_both_tracked_recipes(self) -> None:

@@ -1,5 +1,5 @@
 // The soldiers' navmesh walk decisions (src/npc_navmesh_logic.h; docs/npc-navmesh-re.md §5): the stairs, the narrow
-// door, the floors, a goal off the navmesh, a moving goal, a stall.
+// door, the floors, a goal off the navmesh, a moving goal (on and off the navmesh), a stall, a vehicle on the path.
 #include "../src/npc_navmesh_logic.h"
 #include <cmath>
 #include <cstdio>
@@ -32,17 +32,148 @@ void Retargets() {
 }
 
 void Classifies() {
-    const float goal[3]={10,0,0};
+    const float goal[3]={10,0,0},none[3]={0,0,0};
     const Corner reach[]={{0,0,0,0},{5,0,2,0},{10,0,0.5f,0}};
-    Check(Classify(reach,3,goal,0)==Path::reach,"a path ending at the goal: reach");
-    Check(Classify(reach,0,goal,100)==Path::pending,"no corners 100 ms after the goal was given: pending");
-    Check(Classify(reach,1,goal,kPendingMs)==Path::none,"no path past the pending time: none (the grid router walks)");
+    Check(Classify(reach,3,goal,none,false,0)==Path::reach,"a path ending at the goal: reach");
+    Check(Classify(reach,0,goal,none,false,100)==Path::pending,"no corners 100 ms into the wait: pending");
+    Check(Classify(reach,1,goal,none,false,kPendingMs)==Path::none,"no path past the pending time: none (the grid router walks)");
     const Corner old[]={{0,0,0,0},{-8,0,0,0}};
-    Check(Classify(old,2,goal,200)==Path::pending,"the last goal's path just after a new one was given: pending");
-    Check(Classify(old,2,goal,kPendingMs+1)==Path::partial,"...still so past the pending time: it ends short (partial)");
+    Check(Classify(old,2,goal,none,false,200)==Path::pending,"an older goal's path just after a new one was given: pending");
+    Check(Classify(old,2,goal,none,false,kPendingMs+1)==Path::partial,"...still so past the pending time: it ends short (partial)");
+    const float before[3]={-8.5f,0,0.4f};
+    Check(Classify(old,2,goal,before,true,kPendingMs+1)==Path::reach,
+          "a path to the goal given just before (a goal that moves, searched a step behind): reach");
     const Corner floorBelow[]={{0,0,0,0},{10,-3.2f,0,0}};
-    Check(Classify(floorBelow,2,goal,kPendingMs)==Path::partial,
+    Check(Classify(floorBelow,2,goal,none,false,kPendingMs)==Path::partial,
           "a path ending under the goal, a storey down: not the goal (the multi-level fault of the grid's floor rays)");
+}
+
+// A goal that keeps moving (a player followed, given again every few metres): its wait is not restarted by each new goal.
+void MovingGoals() {
+    const int agent=0;
+    const float pos[3]={0,0,0};
+    // Off the navmesh: the player on a roof walking along it, the agent's path ending at the roof's foot each time.
+    {
+        Track t{};
+        const Corner edge[]={{0,0,0,0},{20,0,0,0}};
+        Path last=Path::pending;
+        std::uint64_t partialAt=0;
+        int freshPartial=0,retargets=0;
+        for(std::uint64_t ms=1000;ms<=4000;ms+=50) {
+            const float x=static_cast<float>(ms-1000)*0.008f;   // 8 m/s along the roof, 6 m over the foot
+            const float on[3]={20.0f+x,6,12},floor[3]={20.0f+x,6,12};
+            if(GoalMoved(t.hasSent,t.asked,on,pos)){Retarget(t,&agent,on,floor,ms);++retargets;}
+            last=Judge(t,edge,2,ms);
+            if(last==Path::partial && !partialAt)partialAt=ms;
+            if(last==Path::partial && ms-t.sentMs<kPendingMs)++freshPartial;
+        }
+        Check(retargets>6,"the goal was given again and again (every few hundred ms)");
+        Check(last==Path::partial,"a goal moving off the navmesh: partial (it was pending for as long as it moved)");
+        Check(partialAt==1000+kPendingMs,"...kPendingMs after it was first given");
+        Check(freshPartial>0,"...also inside kPendingMs of a goal given again (the old clock restarted with each)");
+    }
+    // No navmesh under anyone: no corners ever, the goal moving: none kPendingMs in.
+    {
+        Track t{};
+        Path last=Path::pending;
+        for(std::uint64_t ms=1000;ms<=3000;ms+=100) {
+            const float g[3]={10.0f+static_cast<float>(ms-1000)*0.004f,0,0};
+            if(GoalMoved(t.hasSent,t.asked,g,pos))Retarget(t,&agent,g,g,ms);
+            last=Judge(t,nullptr,0,ms);
+            if(ms==1000+kPendingMs-100)Check(last==Path::pending,"no path yet inside the wait: pending");
+        }
+        Check(last==Path::none,"a moving goal with no path at all: none past kPendingMs (the grid router walks)");
+    }
+    // On the navmesh: each new goal's path found a frame or two later; meanwhile the path is the last goal's.
+    {
+        Track t{};
+        Path last=Path::none;
+        bool everPartial=false;
+        float found[3]={0,0,0};   // the goal the agent's corners lead to (a search behind)
+        bool any=false;
+        for(std::uint64_t ms=1000;ms<=5000;ms+=50) {
+            const float g[3]={10.0f+static_cast<float>(ms-1000)*0.006f,0,0};   // 6 m/s
+            if(GoalMoved(t.hasSent,t.asked,g,pos)) {
+                Retarget(t,&agent,g,g,ms);
+            } else if(t.hasSent && (ms-t.sentMs)>=50) {
+                found[0]=t.sent[0];found[1]=t.sent[1];found[2]=t.sent[2];any=true;   // searched 50 ms after it was given
+            }
+            const Corner path[]={{0,0,0,0},{found[0],found[1],found[2],0}};
+            last=Judge(t,path,any ? 2 : 0,ms);
+            everPartial=everPartial || last==Path::partial || last==Path::none;
+        }
+        Check(!everPartial,"a goal moving on the navmesh, searched a step behind: never partial or none");
+        Check(last==Path::reach || last==Path::pending,"...reach (or pending a moment after each new goal)");
+    }
+    // Every goal answered at once: each new one's wait starts afresh (the next goal off the navmesh waits its own time).
+    {
+        Track t{};
+        const float a[3]={10,0,0},b[3]={30,0,0};
+        Retarget(t,&agent,a,a,1000);
+        const Corner toA[]={{0,0,0,0},{10,0,0,0}};
+        Check(Judge(t,toA,2,1100)==Path::reach && t.answered,"answered");
+        Retarget(t,&agent,b,b,5000);
+        Check(t.waitSince==5000 && t.hasPrior && t.prior[0]==10.0f,"the next goal after an answered one: its wait starts then");
+        const Corner toEdge[]={{0,0,0,0},{20,0,0,0}};
+        Check(Judge(t,toEdge,2,5000+kPendingMs-1)==Path::pending,"...pending inside it");
+        Check(Judge(t,toEdge,2,5000+kPendingMs)==Path::partial,"...partial once it runs out");
+        int other=0;
+        Retarget(t,&other,a,a,9000);
+        Check(t.waitSince==9000 && !t.hasPrior,"another agent: no goal before, the wait afresh");
+    }
+}
+
+// The vehicles' bodies on the path ahead (BlockedCorner, HullChecked, GridUntil).
+struct Box { float x0,x1,z0,z1; };   // a vehicle's body, horizontally (any height)
+bool Crosses(const Box& v,const float* a,const float* b) {
+    for(int i=0;i<=64;++i) {
+        const float t=static_cast<float>(i)/64.0f;
+        const float x=a[0]+(b[0]-a[0])*t,z=a[2]+(b[2]-a[2])*t;
+        if(x>=v.x0 && x<=v.x1 && z>=v.z0 && z<=v.z1)return true;
+    }
+    return false;
+}
+void Vehicles() {
+    const float pos[3]={0,0,0};
+    // An L-shaped path: 6 m along x, then 20 m along z.
+    const Corner path[]={{0,0,0,0},{6,0,0,0},{6,0,20,0}};
+    int calls=0;
+    float lastUp=0.0f;
+    auto none=[&](const float* a,const float* b) noexcept { ++calls;lastUp=a[1];(void)b;return true; };
+    Check(BlockedCorner(path,3,pos,1,none)==-1 && calls==2,"nothing in the way: clear, both legs checked");
+    Check(Close(lastUp,kHullUp),"the legs checked a walker's waist above the floor");
+    const Box onSecond{4,8,3,6};
+    auto second=[&](const float* a,const float* b) noexcept { return !Crosses(onSecond,a,b); };
+    Check(BlockedCorner(path,3,pos,1,second)==2,
+          "a tank on the leg after the next corner: found before the walker gets there (only the next leg was checked)");
+    const Box far{4,8,14,16};
+    auto beyond=[&](const float* a,const float* b) noexcept { return !Crosses(far,a,b); };
+    Check(BlockedCorner(path,3,pos,1,beyond)==-1,"a vehicle further on than kHullAhead: met when nearer");
+    const float later[3]={6,0,6};
+    Check(BlockedCorner(path,3,later,2,beyond)==2,"...nearer: the leg it is on");
+    const Box onFirst{2,3,-1,1};
+    auto first=[&](const float* a,const float* b) noexcept { return !Crosses(onFirst,a,b); };
+    Check(BlockedCorner(path,3,pos,1,first)==1,"one on the next leg: that leg");
+    Check(BlockedCorner(path,3,pos,0,first)==-1 && BlockedCorner(nullptr,0,pos,1,first)==-1,"no leg: clear");
+    Corner many[12];
+    for(int i=0;i<12;++i)many[i]={0.0f,0.0f,static_cast<float>(i)*0.5f,0.0f};
+    calls=0;
+    BlockedCorner(many,12,pos,1,none);
+    Check(calls==kHullLegs,"at most kHullLegs legs a check");
+
+    // The detour: grid while blocked and kDetourHold after, the navmesh again; not a set time.
+    Track t{};
+    Check(GridUntil(t)==0,"never blocked: no detour");
+    HullChecked(t,true,1000);
+    Check(Choose(Path::reach,30,GridUntil(t),1000)==Router::grid,"blocked: the grid router walks round");
+    for(std::uint64_t ms=1100;ms<=9000;ms+=100)HullChecked(t,true,ms);
+    Check(Choose(Path::reach,30,GridUntil(t),9050)==Router::grid,
+          "a vehicle still in the way 8 s on: still walked round (the 3 s spell went back into it)");
+    HullChecked(t,false,9100);
+    Check(Choose(Path::reach,30,GridUntil(t),9100+kDetourHold-200)==Router::grid,"clear a moment: still round it");
+    Check(Choose(Path::reach,30,GridUntil(t),9000+kDetourHold)==Router::navmesh,"clear kDetourHold: the navmesh again");
+    t.gridUntil=20000;
+    Check(GridUntil(t)==20000,"a stall's spell later than the detour: the stall's");
 }
 
 void Corners() {
@@ -120,7 +251,7 @@ void Routers() {
     Check(Choose(Path::partial,10,0,100)==Router::navmesh,"a partial path far from its end: the navmesh");
     Check(Choose(Path::partial,kHandoff,0,100)==Router::grid,"...at its end: the grid router walks the rest off the navmesh");
     Check(Choose(Path::none,0,0,100)==Router::grid,"no navmesh path: the grid router");
-    Check(Choose(Path::reach,30,200,100)==Router::grid,"a stall's or a vehicle's spell: the grid router");
+    Check(Choose(Path::reach,30,200,100)==Router::grid,"a stall's spell or a vehicle's detour: the grid router");
     Check(Choose(Path::reach,30,200,200)==Router::navmesh,"...over: the navmesh again");
     Track t{};
     const float g[3]={1,2,3},air[3]={1,9,3};
@@ -137,6 +268,8 @@ void Routers() {
 int main() {
     Retargets();
     Classifies();
+    MovingGoals();
+    Vehicles();
     Corners();
     Headings();
     Reads();

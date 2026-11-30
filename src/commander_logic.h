@@ -13,7 +13,8 @@ inline constexpr std::uint32_t kCatalog=1020;
 // GameStatus classes (docs/loadout-re.md): 0 Ranger, 1 Wing Diver, 2 Air Raider, 3 Fencer.
 inline constexpr int kRanger=0,kWingDiver=1,kAirRaider=2,kFencer=3;
 // The soldier kinds (support_call.h) a class's NPC may be, its default first. The X-Morph infantry is no player's class.
-// An Air Raider has no AI template in Root.cpk (support_call.h): its NPC is a Ranger carrying an assault rifle.
+// An Air Raider's NPC is the Air Raider kind (support_call.h airRaider: the Engineer body the installer writes, its own
+// stock Air Raider weapon); the player's weapons are no kind's series, so it is the one kind whatever is equipped.
 struct Kinds { const SupportWeapon* kind; int count; };
 inline constexpr SupportWeapon kRangerKinds[]={SupportWeapon::rifle,SupportWeapon::flame,SupportWeapon::rocket,SupportWeapon::shotgun,
                                                SupportWeapon::sniper};
@@ -21,7 +22,7 @@ inline constexpr SupportWeapon kWingKinds[]={SupportWeapon::wingLance,SupportWea
                                              SupportWeapon::wingIzuna,SupportWeapon::wingThunderBow};
 inline constexpr SupportWeapon kFencerKinds[]={SupportWeapon::fencerCannon,SupportWeapon::fencerMiddleCannon,
                                                SupportWeapon::fencerPileBanker,SupportWeapon::fencerShotgun};
-inline constexpr SupportWeapon kRaiderKinds[]={SupportWeapon::rifle};
+inline constexpr SupportWeapon kRaiderKinds[]={SupportWeapon::airRaider};
 constexpr Kinds KindsOf(int cls) noexcept {
     return cls==kWingDiver ? Kinds{kWingKinds,5} : cls==kFencer ? Kinds{kFencerKinds,4} :
            cls==kAirRaider ? Kinds{kRaiderKinds,1} : Kinds{kRangerKinds,5};
@@ -37,7 +38,8 @@ constexpr int KindFor(int cls,const int* equipped,int slots) noexcept {
     }
     return static_cast<int>(k.kind[0]);
 }
-// A kind a commander's plan may carry (every peer's Validate): a player class's kind, installed by every stock install.
+// A kind a commander's plan may carry (every peer's Validate): a player class's kind. The stock templates' kinds are in
+// every install; the Air Raider's body is the installer's (SupportKindInstalled asks, commander.cpp).
 constexpr bool CommanderKind(std::uint32_t kind) noexcept {
     for(int cls=kRanger;cls<=kFencer;++cls) {
         const Kinds k=KindsOf(cls);

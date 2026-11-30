@@ -26,9 +26,11 @@ void Models() {
     wchar_t f[96],q[96];
     for(int i=0;i<kSupportWeaponCount;++i) {
         const int c=SupportSoldierClass(Kind(i));
-        Expect(MenuClassOf(Kind(i))==(c==0 || c==3 ? 0 : c==1 ? 1 : 3),"class: Ranger 0 (a new class previewed as one), Wing Diver 1, Fencer 3");
+        Expect(MenuClassOf(Kind(i))==(c==0 || c==3 ? 0 : c==1 ? 1 : c==4 ? 2 : 3),
+               "class: Ranger 0 (a new class previewed as one), Wing Diver 1, Air Raider 2, Fencer 3");
         const wchar_t* t=kSoldierTemplates[i];
-        Expect(!std::wcsncmp(t,c==0 || c==3 ? L"N601_" : c==1 ? L"N606_" : L"N607_",5),"the template is the class's (N601 / N606 / N607; a new class the rifle Ranger's)");
+        Expect(c==4 ? !std::wcscmp(t,L"EDF6VC_AIRRAIDER") : !std::wcsncmp(t,c==0 || c==3 ? L"N601_" : c==1 ? L"N606_" : L"N607_",5),
+               "the template is the class's (N601 / N606 / N607; a new class the rifle Ranger's; the Air Raider its generated body)");
         for(int l=0;l<2;++l) {
             const bool leader=l==1;
             const std::size_t nf=SoldierFileOf(Kind(i),leader,false,f,96),nq=SoldierFileOf(Kind(i),leader,true,q,96);
@@ -63,6 +65,12 @@ void Models() {
     }
     Expect(!std::wcscmp(MenuWeaponsOf(SupportWeapon::xmInfantry).name[0],MenuWeaponsOf(SupportWeapon::rifle).name[0]),
            "X-Morph infantry: the rifle's weapon");
+    // The Air Raider previews as the stock menu Air Raider (class 2) on its own generated unified body, with the Limpet.
+    Expect(MenuClassOf(SupportWeapon::airRaider)==kAirRaiderClass,"Air Raider: the Air Raider's class");
+    Expect(SoldierFileOf(SupportWeapon::airRaider,true,false,f,96)>0 && !std::wcscmp(f,L"OBJECT\\EDF6VC_AIRRAIDER_LEADER.SGO"),
+           "Air Raider leader file: the generated body (tools/make_air_raider_npc.py)");
+    Expect(MenuWeaponsOf(SupportWeapon::airRaider).count==1 && !std::wcscmp(MenuWeaponsOf(SupportWeapon::airRaider).name[0],L"eWeapon134"),
+           "Air Raider: the Limpet Detector its body loads");
 }
 
 void Colours() {

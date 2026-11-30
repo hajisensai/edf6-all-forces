@@ -94,18 +94,28 @@ def _imports(raw: bytes) -> set[str]:
     return imports
 
 
+_PARSED: dict[tuple, tuple[str, set[str]]] = {}   # (path, size, mtime) -> (digest, every top-level name it imports)
+
+
 def _recipes(root: str, groups: tuple[str, ...]) -> dict[str, str]:
     """Each of `groups`' recipe: the digest of its generator's local dependency closure. Only the modules some closure
-    reaches are read and parsed, each once (a module outside every closure cannot change a recipe)."""
+    reaches are read and parsed, each once per call (a module outside every closure cannot change a recipe) and once per
+    process while its file is unchanged (path, size and mtime: the tests ask for one group after another, 2026-11-30:
+    parsing the closure again for each of 12 calls was 32 s of one spawn-catalog shard's 83)."""
     modules = source_modules(root)
     digests: dict[str, str] = {}
     dependencies: dict[str, set[str]] = {}
 
     def read(name: str) -> set[str]:
         if name not in dependencies:
-            raw = modules[name].read_bytes()
-            digests[name] = sha256(raw)
-            dependencies[name] = _imports(raw) & modules.keys()
+            path = modules[name]
+            st = path.stat()
+            key = (os.path.normcase(str(path)), st.st_size, st.st_mtime_ns)
+            if key not in _PARSED:
+                raw = path.read_bytes()
+                _PARSED[key] = (sha256(raw), _imports(raw))
+            digests[name] = _PARSED[key][0]
+            dependencies[name] = _PARSED[key][1] & modules.keys()
         return dependencies[name]
 
     out = {}

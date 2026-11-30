@@ -173,9 +173,11 @@ class Task:
         if stdin is None or stdin.closed or not self.running:
             raise testhub.HubError(tr('任务没有在等输入', 'the task is not waiting for input'))
         line = line.replace('\r', ' ').replace('\n', ' ')
+        # echoed before the child can read it: the reader thread appends the child's reply as soon as it comes, so an
+        # echo after the write could land behind that reply (tests/test_installer_ui.py saw 'got:...' then the stars)
+        self._append(('*' * len(line) if secret else line) + '\n')
         stdin.write((line + '\n').encode('utf-8'))
         stdin.flush()
-        self._append(('*' * len(line) if secret else line) + '\n')
 
     def end_input(self) -> None:
         """Close the child's stdin: every prompt from now on reads end of file, ask()'s '' (the console's cancel)."""

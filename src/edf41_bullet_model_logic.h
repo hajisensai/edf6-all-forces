@@ -45,4 +45,24 @@ constexpr bool MustLeaveModelList(std::uint32_t slot3,std::uintptr_t model) noex
     return PoserOf(slot3)!=nullptr && model==0;
 }
 
+// What FireMade does with a bullet of life `life` (frames) and a model it may carry (`hasModel`), before it knows the
+// class: give the InitParam the model (a bullet living longer than one frame: its slot 3 poses it every frame and its
+// per-frame effects need it), or put nothing there (a 1-frame bullet, as Blast makes: nothing of slot 3 is seen).
+// Whether the bullet then leaves the list is MustLeaveModelList's, by the model the object really holds.
+constexpr bool GivesModel(std::int32_t life,bool hasModel) noexcept { return hasModel && life>1; }
+// A poser-class bullet that leaves the list although it lives longer than one frame: its slot 3 (pose and per-frame
+// effects) is lost for want of a model; the log says so once.
+constexpr bool LosesSlot3(std::int32_t life,std::uint32_t slot3,std::uintptr_t model) noexcept {
+    return life>1 && MustLeaveModelList(slot3,model);
+}
+// A reference block's counts as the InitParam copy takes them (the poser's constructor 0x265906 does the same: the count at
+// +4, then the one at +0, each only while it is not zero, by compare-exchange). `Counts` is both, as plain integers.
+struct Counts { std::int32_t at0; std::int32_t at4; };
+constexpr bool Retain(Counts& c) noexcept {
+    if(c.at4==0)return false;
+    if(c.at0==0)return false;
+    ++c.at4;++c.at0;
+    return true;
+}
+
 }  // namespace crew::edf41bullet

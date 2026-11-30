@@ -83,6 +83,9 @@ constexpr const wchar_t* kBodies[kSupportWeaponCount][2]={
     // AssultSoldier), each with its class's own weapon (the Gyrojet pistol / the rune carbine).
     {L"app:/object/EDF6VC_ZW_VEHICLER.sgo",L"app:/object/EDF6VC_ZW_VEHICLER_LEADER.sgo"},
     {L"app:/object/EDF6VC_ZW_RUNEBLADE.sgo",L"app:/object/EDF6VC_ZW_RUNEBLADE_LEADER.sgo"},
+    // The Air Raider (support_call.h airRaider): our own bodies, written by tools/make_air_raider_npc.py from the stock
+    // player Air Raider (class Engineer: its model, CAS) with the AI keys of the N601 template and the Limpet Detector.
+    {L"app:/object/EDF6VC_AIRRAIDER.sgo",L"app:/object/EDF6VC_AIRRAIDER_LEADER.sgo"},
 };
 const wchar_t* Body(std::uint32_t resource) noexcept {
     return IsSupportSoldierResource(resource) ?
@@ -345,7 +348,7 @@ void NoteSupportKindsInstalled() noexcept {
     for(int k=0;k<kSupportWeaponCount;++k) {
         const bool here=BodyInstalled(kBodies[k][0]) && BodyInstalled(kBodies[k][1]);
         SetSupportKindInstalled(static_cast<SupportWeapon>(k),here);
-        if(!here)Log("SUPPORT soldier kind %d not installed (%ls / %ls missing in Mods/OBJECT: the X-Morph model pack / make_zw_classes): not offered, never planned",
+        if(!here)Log("SUPPORT soldier kind %d not installed (%ls / %ls missing in Mods/OBJECT: the X-Morph model pack / make_zw_classes / make_air_raider_npc): not offered, never planned",
                      k,OurFile(kBodies[k][0]),OurFile(kBodies[k][1]));
     }
 }

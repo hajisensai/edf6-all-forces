@@ -41,6 +41,36 @@
    ],
    "scripts": []
   },
+  "air_raider_npc": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/air_raider_npc_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "airbound_check": {
    "labels": [
     "plugin-air",
@@ -259,6 +289,17 @@
    "labels": [
     "plugin-core",
     "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "apc_troops_owner": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support",
     "test-data"
    ],
    "scripts": []
@@ -5775,7 +5816,8 @@
     "plugin-air",
     "plugin-core",
     "plugin-native",
-    "plugin-support"
+    "plugin-support",
+    "test-data"
    ],
    "scripts": []
   },

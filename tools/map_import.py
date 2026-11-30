@@ -165,12 +165,20 @@ class Part:
 @dataclass
 class Model:
     name: str
-    node: str
-    origin: tuple[float, float, float]
+    node: str                       # the first node that uses this model
     parts: list[Part]
     collision: object               # (n, 3, 3) model space, empty: none
     from_render: bool               # the collision is the model's own triangles
     hardness: int
+
+
+@dataclass
+class Placement:
+    """One mapb record of a model: nodes whose meshes are the same up to a move and a turn about +Y share a model."""
+    model: str
+    node: str
+    pos: tuple[float, float, float]
+    yaw: float                      # degrees about +Y (the mapb record's rot y)
 
 
 @dataclass
@@ -189,6 +197,7 @@ class Ground:
 class Scene:
     spec: MapSpec
     models: dict[str, Model] = field(default_factory=dict)
+    placements: list[Placement] = field(default_factory=list)
     textures: dict[str, Tex] = field(default_factory=dict)
     ground: Ground | None = None
     ground_bodies: list[tuple[str, object]] = field(default_factory=list)    # (body name, world triangles)
@@ -207,12 +216,42 @@ class Scene:
         rows, cols = g.heights.shape
         lo = [g.x0, float(g.heights.min()), g.z0]
         hi = [g.x0 + (cols - 1) * g.step, float(g.heights.max()), g.z0 + (rows - 1) * g.step]
-        for m in self.models.values():
-            for p in m.parts:
-                w = np.asarray(p.pos) + np.asarray(m.origin)
+        for pl in self.placements:
+            rot = yaw_matrix(pl.yaw)
+            for p in self.models[pl.model].parts:
+                w = np.asarray(p.pos) @ rot.T + np.asarray(pl.pos)
                 lo = [min(a, float(b)) for a, b in zip(lo, w.min(0))]
                 hi = [max(a, float(b)) for a, b in zip(hi, w.max(0))]
         return lo, hi
+
+
+def yaw_matrix(deg: float):  # noqa: ANN201 - (3, 3): the mapb record's rot y (docs/xmorph-maps.md: local +X -> (cos, 0, -sin))
+    import numpy as np
+    c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+
+
+def yaw_of(world) -> float:  # noqa: ANN001
+    """The turn about +Y a node's world matrix carries (from its local +X); what is left (tilt, scale, a mirror) is baked
+    into the model, so copies that differ only by a turn come out as the same model."""
+    x, z = float(world[0, 0]), float(-world[2, 0])
+    return math.degrees(math.atan2(z, x)) + 0.0 if math.hypot(x, z) > 1e-6 else 0.0
+
+
+def signature(parts: list, collision, from_render: bool, hardness: int) -> bytes:  # noqa: ANN001
+    """What makes two models the same file: textures, vertices (1 mm / 0.01 / 0.1 mm for position / normal / uv),
+    triangles, collision, its kind and hardness."""
+    import hashlib
+    import numpy as np
+    h = hashlib.sha256()
+    h.update(f'{len(parts)}|{from_render}|{hardness}|'.encode())
+    for p in parts:
+        h.update(p.tex.encode() + b'\0')
+        for a, nd in ((p.pos, 3), (p.nrm, 2), (p.uv, 4)):
+            h.update((np.round(np.asarray(a, np.float64), nd) + 0.0).astype('<f8').tobytes() + b'|')   # + 0.0: no -0.0
+        h.update(np.asarray(p.tris, '<i8').tobytes() + b'|')
+    h.update(b'C' + (np.round(np.asarray(collision, np.float64), 3) + 0.0).astype('<f8').tobytes())
+    return h.digest()
 
 
 SUFFIX = re.compile(r'\.\d{3}$')         # Blender's duplicate suffix ("Cube.001")
@@ -530,29 +569,33 @@ def scene_of(gltf_path: str, spec: MapSpec, say: Callable[[str], None] = say_def
             tex_of_mat[m] = name
         return tex_of_mat[m]
 
-    model_of: dict[int, str] = {}
+    # one instance per displayed node, turned back to yaw 0 about its origin; the same models are merged below
+    inst: list[tuple[Model, np.ndarray, float, np.ndarray]] = []       # (model, origin, yaw, R) per node
+    model_of: dict[int, int] = {}
     for info in infos:
         if info.cls not in ('render', 'nocol'):
             continue
         sel = np.nonzero(gs.mesh == info.index)[0]
         origin = info.world[:3, 3].astype(np.float64)
-        name = f'{spec.base}_m{len(sc.models):04d}'
+        yaw = yaw_of(info.world)
+        rot = yaw_matrix(yaw)
+        name = f'{spec.base}_m{len(inst):04d}'
         parts = []
         area: dict[int, float] = {}
         for m in sorted(set(int(x) for x in gs.material[sel])):
             t = gs.triangles[sel[gs.material[sel] == m]]
             used_v, local = np.unique(t, return_inverse=True)
             local = local.reshape(-1, 3)
-            pos = gs.positions[used_v] - origin
-            nrm = normals[used_v] if normals is not None else _normals(pos, local)
+            pos = (gs.positions[used_v] - origin) @ rot
+            nrm = (normals[used_v] @ rot) if normals is not None else _normals(pos, local)
             parts.append(Part(texture(m), pos, nrm, uvs[used_v], local))
             p = pos[local]
             area[m] = float(np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1).sum())
         dominant = max(area, key=area.get)
-        col = gs.positions[gs.triangles[sel]] - origin if info.cls == 'render' else np.zeros((0, 3, 3))
-        sc.models[name] = Model(name, info.name, tuple(float(v) for v in origin), parts, col, info.cls == 'render',
-                                hardness_of(spec, gs.materials[dominant].name)[0])
-        model_of[info.index] = name
+        col = (gs.positions[gs.triangles[sel]] - origin) @ rot if info.cls == 'render' else np.zeros((0, 3, 3))
+        inst.append((Model(name, info.name, parts, col, info.cls == 'render',
+                           hardness_of(spec, gs.materials[dominant].name)[0]), origin, yaw, rot))
+        model_of[info.index] = len(inst) - 1
 
     # collision-only nodes: their displayed ancestor's collision, else extra ground bodies
     replaced: set[str] = set()
@@ -562,15 +605,22 @@ def scene_of(gltf_path: str, spec: MapSpec, say: Callable[[str], None] = say_def
             continue
         tris = gs.positions[gs.triangles[gs.mesh == info.index]]
         if info.owner is not None and info.owner in model_of:
-            m = sc.models[model_of[info.owner]]
+            m, origin, _yaw, rot = inst[model_of[info.owner]]
             if m.name not in replaced:
                 m.collision, m.from_render = np.zeros((0, 3, 3)), False
                 replaced.add(m.name)
-            m.collision = np.concatenate([m.collision, tris - np.asarray(m.origin)])
+            m.collision = np.concatenate([m.collision, (tris - origin) @ rot])
         else:
             body = f'{spec.piece}.{_ident(info.name)}'
             extra.setdefault(body, []).append(tris)
     sc.ground_bodies = [(b, np.concatenate(t)) for b, t in extra.items()]
+    seen: dict[bytes, str] = {}
+    for m, origin, yaw, _rot in inst:
+        key = signature(m.parts, m.collision, m.from_render, m.hardness)
+        if key not in seen:
+            m.name = seen[key] = f'{spec.base}_m{len(sc.models):04d}'
+            sc.models[m.name] = m
+        sc.placements.append(Placement(seen[key], m.node, tuple(float(v) for v in origin), yaw))
     skipped = [names[i.index] for i in infos if i.cls == 'skip']
     if skipped:
         sc.notes.append(f'SPAWN_ / ROUTE_ 节点下的网格不显示：{skipped}')
@@ -599,7 +649,7 @@ def scene_of(gltf_path: str, spec: MapSpec, say: Callable[[str], None] = say_def
         sc.routes[rname] = [p for _, p in sorted(pts)]
     if spec.player_spawn is not None and spec.player_spawn not in sc.spawns:
         raise ImportError_(f'map.json player_spawn「{spec.player_spawn}」没有对应的 SPAWN_ 节点')
-    say(f'  {len(sc.models)} 个模型、{len(sc.textures)} 张贴图、{len(sc.ground_bodies)} 个额外地面碰撞体、'
+    say(f'  {len(sc.placements)} 个摆件共用 {len(sc.models)} 个模型、{len(sc.textures)} 张贴图、{len(sc.ground_bodies)} 个额外地面碰撞体、'
         f'{len(sc.spawns)} 个出生点、{len(sc.routes)} 条路线')
     return sc
 
@@ -712,7 +762,8 @@ def mapb(sc: Scene, template_sgo: dict) -> bytes:
     import map_build
     import sk_map
     defs = [(f'{sc.spec.piece}.fmep', True)] + [(f'{m.name}.mdx', False) for m in sc.models.values()]
-    recs = [(0, (0.0, 0.0, 0.0))] + [(k + 1, m.origin) for k, m in enumerate(sc.models.values())]
+    index = {name: k + 1 for k, name in enumerate(sc.models)}
+    recs = [(0, (0.0, 0.0, 0.0), 0.0)] + [(index[p.model], p.pos, p.yaw) for p in sc.placements]
     def_at = map_build.MAPB_HDR
     rec_at = def_at + len(defs) * bigmap.DEF
     b78 = rec_at + len(recs) * bigmap.REC
@@ -740,9 +791,9 @@ def mapb(sc: Scene, template_sgo: dict) -> bytes:
         near, far = (sk_map.CULL_NEAR, sk_map.CULL_FAR) if ground else (100.0, map_build.OBJECT_FAR)
         struct.pack_into('<6i7f2i', b, o, map_build.GROUND_TYPE if ground else map_build.OBJECT_TYPE, sgo_at[k] - (o + 4),
                          0, name_at[k] - (o + 0xC), -1, 0, near, far, 0.0, 0.0, -1.0, 0.0, -1.0, 0, 0)
-    for i, (k, pos) in enumerate(recs):
+    for i, (k, pos, yaw) in enumerate(recs):
         o = rec_at + i * bigmap.REC
-        struct.pack_into('<i3f3fi', b, o, def_at + k * bigmap.DEF - o, *pos, 0.0, 0.0, 0.0, 0)
+        struct.pack_into('<i3f3fi', b, o, def_at + k * bigmap.DEF - o, *pos, 0.0, yaw, 0.0, 0)
         b[o + 0x34:o + 0x44] = uuid.uuid5(uuid.NAMESPACE_OID, f'edf6-mapimport:{sc.spec.name}:{i}').bytes
     hdr = [0] * 32
     hdr[0:2] = [struct.unpack('<i', b'MAPB')[0], 2]
@@ -754,12 +805,13 @@ def mapb(sc: Scene, template_sgo: dict) -> bytes:
 
 
 def mapo(sc: Scene) -> bytes:
-    """pylib/map_build.py's mapo for the model records (1..n: a 0x3C object struct, an int, an entry, a named entry)
+    """pylib/map_build.py's mapo for the model records (1..n, one per placement: a 0x3C object struct naming its model's
+    files, an int, an entry, a named entry; instances of one model repeat the struct, as the verified layout has it)
     with record 0, the terrain piece, as a stock .fmep piece's (IG_CAVE503): its entry's +0 at the empty plant pair
     {0, 8} (at the end of the file), no object struct, and its named entry."""
     import bigmap
-    models = list(sc.models.values())
-    n_rec, n_obj = len(models) + 1, len(models)
+    pls = sc.placements
+    n_rec, n_obj = len(pls) + 1, len(pls)
     vec_at = 0x60
     st_at = vec_at + 12
     int_at = st_at + n_obj * 0x3C
@@ -767,7 +819,7 @@ def mapo(sc: Scene) -> bytes:
     obj_at = ent_at + n_rec * bigmap.ENT
     pool_at = obj_at + n_rec * bigmap.OBJ
     texts = {str(i) for i in range(n_rec)}
-    for m in models:
+    for m in sc.models.values():
         texts |= {f'{m.name}.hkt', f'{m.name}_hk.mdb', f'{m.name}.mdb'}
     pool = bytearray()
     at: dict[str, int] = {}
@@ -779,10 +831,10 @@ def mapo(sc: Scene) -> bytes:
     pair_at = len(o)
     o += struct.pack('<ii', 0, 8)
     struct.pack_into('<3if3i', o, ent_at, pair_at - ent_at, 0, 0, 0.0, 0, 0, 0)
-    for k, m in enumerate(models):
+    for k, pl in enumerate(pls):
         s = st_at + k * 0x3C
-        struct.pack_into('<9i', o, s, 4, at[f'{m.name}.hkt'] - s, 0, vec_at - s, 0, at[f'{m.name}_hk.mdb'] - s, 0, 0,
-                         at[f'{m.name}.mdb'] - s)
+        struct.pack_into('<9i', o, s, 4, at[f'{pl.model}.hkt'] - s, 0, vec_at - s, 0, at[f'{pl.model}_hk.mdb'] - s, 0, 0,
+                         at[f'{pl.model}.mdb'] - s)
         struct.pack_into('<i', o, int_at + k * 4, s - (int_at + k * 4))
         e = ent_at + (k + 1) * bigmap.ENT
         struct.pack_into('<3if3i', o, e, 0, int_at + k * 4 - e, 1, 0.0, 0, 0, 0)
@@ -879,7 +931,9 @@ def mapinfo(sc: Scene) -> bytes:
          'layers': [{'slice': k, 'material': layer['material'], 'hardness': layer['hardness']}
                     for k, layer in enumerate(sc.ground.layers)],
          'default_hardness': sc.spec.default_hardness,
-         'models': {m.name: {'node': m.node, 'hardness': m.hardness} for m in sc.models.values()}}
+         'models': {m.name: {'node': m.node, 'hardness': m.hardness,
+                             'instances': sum(1 for p in sc.placements if p.model == m.name)}
+                    for m in sc.models.values()}}
     return json.dumps(d, indent=1, ensure_ascii=False).encode('utf-8')
 
 

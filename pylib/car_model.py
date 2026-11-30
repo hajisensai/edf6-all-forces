@@ -238,6 +238,12 @@ def out_names(kind: str) -> tuple[str, str, str]:
 
 
 def build(game, kind: str) -> dict[str, bytes]:  # noqa: ANN001 - rootcpk.Game
+    """The car's files; under the tests one build per distinct key for the whole machine (pylib/derivedcache.py)."""
+    import derivedcache
+    return derivedcache.fetch_group('car_model', game.root, kind, lambda: _build(game, kind))
+
+
+def _build(game, kind: str) -> dict[str, bytes]:  # noqa: ANN001 - rootcpk.Game
     unit = xm_units.UNITS[kind]
     spec = load(kind)
     arc, md = model(game, kind)

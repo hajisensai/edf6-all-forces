@@ -20,7 +20,10 @@ void KindChoice() {
     Check(KindFor(kRanger,none,6)==static_cast<int>(SupportWeapon::rifle),"a Ranger with nothing: the rifle");
     Check(KindFor(kWingDiver,none,6)==static_cast<int>(SupportWeapon::wingLance),"a Wing Diver with nothing: the lance");
     Check(KindFor(kFencer,none,6)==static_cast<int>(SupportWeapon::fencerCannon),"a Fencer with nothing: the cannon");
-    Check(KindFor(kAirRaider,none,6)==static_cast<int>(SupportWeapon::rifle),"an Air Raider: a Ranger with a rifle");
+    Check(KindFor(kAirRaider,none,6)==static_cast<int>(SupportWeapon::airRaider),"an Air Raider: the Air Raider kind");
+    Check(CommanderKind(static_cast<std::uint32_t>(SupportWeapon::airRaider)) && SupportSoldierClass(SupportWeapon::airRaider)==4 &&
+          !SupportKindHasLooks(SupportWeapon::airRaider) && static_cast<int>(SupportWeapon::airRaider)>=kSupportArmedKindCount,
+          "the Air Raider kind: a commander's, its own class, no looks, no player weapon");
     Check(KindFor(-1,none,6)==-1 && KindFor(4,none,6)==-1,"no class: none");
     // Every class's kinds: its first equipped weapon of the kind's series picks the kind.
     const struct { int cls; SupportWeapon kind; } cases[]={
@@ -38,8 +41,8 @@ void KindChoice() {
     const int sniper=IdOf(SupportWeapon::sniper),rocket=IdOf(SupportWeapon::rocket),lance=IdOf(SupportWeapon::wingLance);
     const int order[6]={lance,rocket,sniper,-1,-1,-1};
     Check(KindFor(kRanger,order,6)==static_cast<int>(SupportWeapon::rocket),"a Wing Diver's lance passed over by a Ranger");
-    // An Air Raider's own weapons are no kind's: the rifle whatever it carries.
-    Check(KindFor(kAirRaider,order,6)==static_cast<int>(SupportWeapon::rifle),"an Air Raider carrying a rocket row: still the rifle");
+    // An Air Raider's own weapons are no kind's: the Air Raider kind whatever it carries.
+    Check(KindFor(kAirRaider,order,6)==static_cast<int>(SupportWeapon::airRaider),"an Air Raider carrying a rocket row: still the Air Raider");
     Check(!CommanderKind(static_cast<std::uint32_t>(SupportWeapon::xmInfantry)) && !CommanderKind(static_cast<std::uint32_t>(SupportWeapon::count)),
           "the X-Morph infantry is no player's class");
 }

@@ -226,6 +226,47 @@ check(begin and 'PoseRoot' not in begin[1] and 'frameobjects::Pose' not in begin
 for vt in (0x17CDF28, 0x17D0FF8, 0x17CF5B8, 0x17CF100):
     check(f'{vt:#X}'.replace('0X', '0x') in view, f'soldier vtable {vt:#x} in frame_rate_view.cpp')
 
+# The HUD marks (docs/unlimited-fps-re.md §4.3.1): CharacterGhostCamera's slot 3 copies the world matrix +0x220..+0x25F
+# to +0xB00..+0xB3F (the only writer of that copy), its slot 5 reads the copy, and the render thread calls slot 5:
+# 0x11977F0 records {0x118D810, camera} through 0x118E500, and 0x118D810 calls [vtable+0x28].
+ghost_vt, marks = vconsts['kGhostCameraVt'], vconsts['kMarks']
+vt_slot = lambda vt, i: struct.unpack_from('<Q', img, vt + 8 * i)[0] - base
+check((vt_slot(ghost_vt, 3), vt_slot(ghost_vt, 5)) == (0xF8210, 0xF7B80), 'kGhostCameraVt: slot 3 0xF8210, slot 5 0xF7B80')
+check(all(img[0xF8248 + 14 * i:0xF8248 + 14 * i + 14][3:7] == struct.pack('<I', 0x220 + 0x10 * i) and
+          img[0xF8248 + 14 * i + 7:0xF8248 + 14 * i + 14][3:7] == struct.pack('<I', marks + 0x10 * i) for i in range(4)),
+      'slot 3 copies +0x220..+0x25F to kMarks at its start')
+check(img[0xF7C85:0xF7C8D] == bytes.fromhex('440f10b7') + struct.pack('<I', marks), 'slot 5 reads kMarks (0xF7C85)')
+check(img[0x118D98F:0x118D992] == bytes.fromhex('ff5028'), "0x118D810 calls the camera's slot 5")
+check(re.search(r'At<const unsigned char\*>\(bytes,0\)==image\+kGhostCameraVt &&\s*!std::memcmp\(bytes\+kMarks,c->cur', view) and
+      re.search(r'c\.marksWritten && !std::memcmp\(bytes\+kMarks,c\.shown', view),
+      'the marks copy takes the blend only over the step, and goes back only where it still holds the blend')
+
+# R1 (docs/unlimited-fps-re.md §4.3.2, frame_rate_tick_pose.cpp): the hit reaction's pose call is redirected and its pose
+# copy waits for the end fence. The call site and 0x6BA950 whole, the copy as 0x6BA950's tail, the blend value's address.
+tick = open(os.path.join(ROOT, 'src', 'frame_rate_tick_pose.cpp'), encoding='utf-8').read()
+tconsts = {m[0]: int(m[1], 0) for m in re.findall(r'\b(k\w+)=(0x[0-9A-Fa-f]+|\d+)\b', tick)}
+tarrays = {name: bytes(int(b, 16) for b in re.findall(r'0x([0-9A-Fa-f]{2})', body))
+           for name, body in re.findall(r'const unsigned char (k\w+)\[\]=\{(.*?)\};', tick, re.S)}
+hit_call, hit = tconsts['kHitPoseCall'], tconsts['kHitPose']
+csig, fsig = tarrays['kHitPoseCallSig'], tarrays['kHitPoseSig']
+check(img[hit_call - (len(csig) - 5):hit_call + 5] == csig and rel_target(hit_call, 5) == hit, 'kHitPoseCall calls kHitPose')
+check(img[hit:hit + len(fsig)] == fsig, 'kHitPoseSig is 0x6BA950 whole')
+tail = hit + len(fsig) - 5
+check(img[tail] == 0xE9 and rel_target(tail, 5) == tconsts['kPoseCopy'], '0x6BA950 ends in jmp kPoseCopy (the copy deferred)')
+for at, name in ((0x6BA985, 'kAnimBlend'), (0x6BA993, 'kAnimSet'), (0x6BA9A2, 'kRootRecord'), (0x6BA9AE, 'kBounds')):
+    check(img[at] == 0xE8 and rel_target(at, 5) == tconsts[name], f'0x6BA950 calls {name} at {at:#x}')
+check(rip(0x6BA976, 8) == tconsts['kBlendValue'], 'kBlendValue is the float 0x6BA950 blends with')
+check(re.search(r'Matches\(kHitPoseCall-\(sizeof\(kHitPoseCallSig\)-5\),kHitPoseCallSig,sizeof\(kHitPoseCallSig\)\) \|\|\s*'
+                r'!Matches\(kHitPose,kHitPoseSig,sizeof\(kHitPoseSig\)\)', tick) and
+      re.search(r'RedirectCall\(image\+kHitPoseCall,image\+kHitPose,reinterpret_cast<void\*>\(&Reposition\)', tick),
+      'Reposition goes in at kHitPoseCall only after both signatures match')
+reposition = re.search(r'void Reposition\([^)]*\) \{(.*?)\n\}', tick, re.S)
+check(reposition and 'kPoseCopy' not in reposition[1], 'Reposition does not copy the pose in the tick (but when its table is full)')
+end = re.search(r'void\* FrameEndHook\([^)]*\) \{(.*?)\n\}', view, re.S)
+check(end and re.search(r'reinterpret_cast<FenceFn>\(image\+kFence\)\(a,b,c,d\);.*RestoreFrame\(\);\s*tickpose::Flush\(\);', end[1], re.S),
+      'the deferred copies run after the fence returns')
+check('tickpose::Install();' in view, 'R1 installs with the view')
+
 # The swap chain (swap_flip.cpp): CreateSwapChain's call in 0x111B220 and the Present's flags.
 flip = open(os.path.join(ROOT, 'src', 'swap_flip.cpp'), encoding='utf-8').read()
 fconsts = {m[0]: int(m[1], 0) for m in re.findall(r'\b(k\w+)=(0x[0-9A-Fa-f]+|\d+)\b', flip)}

@@ -7,10 +7,13 @@
 // Game thread only.
 #pragma once
 #include "support_net.h"
+#include "objref.h"
 
 namespace crew {
-// A container's vehicle just made (`vehicle` null when CreateObject failed) from SGO `sgo`.
-void ApcTroopsVehicleMade(const unsigned char* vehicle,const wchar_t* sgo) noexcept;
+// A container's vehicle just made (`vehicle` null when CreateObject failed) from SGO `sgo`, by a container configured with
+// `requester` (its weak reference as the container holds it, +0xB70: the player whose request it brings; empty for none).
+// In a session the squad is that player's (support_net::Plan requester: PvpRefreshSupportOwner gives it their team).
+void ApcTroopsVehicleMade(const unsigned char* vehicle,const wchar_t* sgo,const ObjRef& requester) noexcept;
 void ApcTroopsTick() noexcept;      // the frame (AirdropTick)
 void ResetApcTroops() noexcept;     // mission start (ResetAirdrops)
 // support_dispatch.cpp: a host-built foot squad (independent support soldiers at their spots, its catalog and target set)

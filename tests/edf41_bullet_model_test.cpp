@@ -39,6 +39,23 @@ int main() {
         Check(PoserOf(s)==nullptr,"a class that poses no model is not a poser");
         Check(!MustLeaveModelList(s,0),"a model-less bullet of such a class stays on the list");
     }
+    // a bullet living more than one frame gets the model it carries; a 1-frame one (Blast) none; no model: nothing to give
+    Check(GivesModel(60,true) && GivesModel(2,true),"a multi-frame bullet with a model is given it");
+    Check(!GivesModel(1,true) && !GivesModel(0,true),"a 1-frame bullet is given none");
+    Check(!GivesModel(60,false),"no model carried: none given");
+    // with the model in place, slot 3 runs on the list (its class stays), whatever its life; only a model-less poser leaves
+    for(const ModelPoser& p:kModelPosers) {
+        Check(!MustLeaveModelList(p.slot3,0x2000),"a multi-frame poser with its model stays on the list: slot 3 runs");
+        Check(LosesSlot3(60,p.slot3,0),"a multi-frame poser with no model loses slot 3 (logged)");
+        Check(!LosesSlot3(1,p.slot3,0) && !LosesSlot3(60,p.slot3,0x2000),"a 1-frame blast or a modelled bullet loses nothing");
+    }
+    Check(!LosesSlot3(60,0x254D10,0),"a class that poses nothing loses nothing");
+    // the InitParam's reference on the model block: both counts, only while neither is zero
+    Counts c{1,2};
+    Check(Retain(c) && c.at0==2 && c.at4==3,"retain takes both counts");
+    Counts dead{0,2},weak{1,0};
+    Check(!Retain(dead) && dead.at0==0 && dead.at4==2,"a dead block is not retained, untouched");
+    Check(!Retain(weak) && weak.at0==1 && weak.at4==0,"a block with no weak count is not retained");
     std::printf("edf41_bullet_model_test: %d checks passed\n",checks);
     return 0;
 }

@@ -18,6 +18,7 @@
 #include "memory.h"
 #include "scene_object.h"
 
+#include <intrin.h>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -392,7 +393,24 @@ void FillRawCue(unsigned char* preset,const wchar_t* cue,const SeParams& p) noex
 // null check (src/edf41_bullet_model_logic.h, docs/plugin-bullet-model-re.md) would write through null the frame the
 // manager's list pass (0x11978D0, list +0x420 = +0x1A bit 0) first calls it, so such a bullet leaves that list here,
 // before the pass can see it. Its damage, motion and explosion are its update (slot 5) and its core, not slot 3.
-bool LeaveModelList(void* bullet) noexcept {
+// The InitParam's own reference on a model block (+0 and +4 counts, each only while it is not zero: 0x265906's copy).
+bool RetainModel(void* block) noexcept {
+    if(!block || !Rd(block,16,"bullet model block"))return false;
+    auto* const c=static_cast<volatile long*>(block);
+    for(long n=c[1];n!=0;) {
+        const long seen=_InterlockedCompareExchange(&c[1],n+1,n);
+        if(seen==n)break;
+        n=seen;
+        if(n==0)return false;
+    }
+    for(long n=c[0];;) {
+        if(n==0){_InterlockedDecrement(&c[1]);return false;}
+        const long seen=_InterlockedCompareExchange(&c[0],n+1,n);
+        if(seen==n)return true;
+        n=seen;
+    }
+}
+bool LeaveModelList(void* bullet,std::int32_t life=1) noexcept {
     if(!bullet)return true;   // spawned and deleted at once
     char* o=static_cast<char*>(bullet);
     if(!Rd(o,8,"bullet vtable"))return false;
@@ -403,7 +421,12 @@ bool LeaveModelList(void* bullet) noexcept {
     const auto* poser=edf41bullet::PoserOf(static_cast<std::uint32_t>(slot3-image));
     if(!poser)return true;
     if(!Rd(o+poser->modelAt,8,"bullet model") || !Rd(o+0x1A,1,"bullet list flags"))return false;
-    if(!edf41bullet::MustLeaveModelList(poser->slot3,*reinterpret_cast<const std::uintptr_t*>(o+poser->modelAt)))return true;
+    const auto model=*reinterpret_cast<const std::uintptr_t*>(o+poser->modelAt);
+    if(!edf41bullet::MustLeaveModelList(poser->slot3,model))return true;
+    if(edf41bullet::LosesSlot3(life,poser->slot3,model)) {
+        static std::atomic<int> said{0};
+        if(said.fetch_add(1)<8)Log("EDF41CLASS %s lives %d frames with no model (Bullet::model): its per-frame slot 3 does not run",poser->name,life);
+    }
     const std::uint8_t modelList=1;
     reinterpret_cast<void(__fastcall*)(void*,const std::uint8_t*)>(image+kClearListFlags)(bullet,&modelList);
     return true;
@@ -432,6 +455,8 @@ bool FireMade(void* owner,const float* matrix,const Bullet& b,void** made) noexc
     param[0xB7]=1;   // direct hits pass the shooter's friends
     std::memcpy(param+0x90,o+kTeamAt,4);
     reinterpret_cast<WeakAssignFn>(image+kWeakAssign)(param+0x38,o+kWeakSelfAt);
+    if(edf41bullet::GivesModel(b.life,b.model!=nullptr) && RetainModel(b.model))   // its slot 3 poses it every frame
+        std::memcpy(param+0x190,&b.model,8);
     if(b.custom) {
         const void* custom=b.custom;
         const std::uint16_t tag=1;
@@ -452,7 +477,7 @@ bool FireMade(void* owner,const float* matrix,const Bullet& b,void** made) noexc
     void* object=reinterpret_cast<SpawnFn>(image+kSpawn)(mgr,m,factory,param);   // the bullet (null: deleted at once)
     if(made)*made=object;
     reinterpret_cast<ParamDtorFn>(image+kParamDtor)(param);
-    return LeaveModelList(object);
+    return LeaveModelList(object,b.life);
 }
 
 // ---- the player -------------------------------------------------------------------------------------------------

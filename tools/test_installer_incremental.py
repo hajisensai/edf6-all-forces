@@ -221,6 +221,8 @@ class IncrementalTests(unittest.TestCase):
             stack.enter_context(patch.object(make_zw_classes, 'build', return_value={rel: b'zw class' for rel in make_zw_classes.ASSETS}))
             import make_zw_vehicles   # the same for the Vehicler's vehicles
             stack.enter_context(patch.object(make_zw_vehicles, 'build', return_value={'OBJECT/EDF6VC_ZW_HSTVL.SGO': b'zw vehicle'}))
+            import make_air_raider_npc   # the same for the Air Raider support soldier's bodies
+            stack.enter_context(patch.object(make_air_raider_npc, 'build', return_value={rel: b'air raider' for rel in make_air_raider_npc.ASSETS}))
             # the map steps: Chunk02.cpk here is a stand-in, no stock maps to read; their ledger install and the pool run for real
             import make_destruct_data
             import make_map_underlay
@@ -320,7 +322,7 @@ class IncrementalTests(unittest.TestCase):
         def changed(path: Path) -> bytes:
             return original(path) + (b'\n# changed model\n' if path.name == 'centipede_model.py' else b'')
 
-        with patch.object(Path, 'read_bytes', changed):
+        with patch.object(Path, 'read_bytes', changed), patch.dict(buildcache._PARSED, clear=True):   # the per-process memo reads files once
             after = buildcache.source_recipes(str(ROOT))
         self.assertNotEqual(before['jets'], after['jets'])
         self.assertEqual(before['bigmap'], after['bigmap'])

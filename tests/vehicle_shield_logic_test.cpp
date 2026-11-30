@@ -87,6 +87,60 @@ int main() {
     Check(SendDue(5.0f,5.0f,true,1000+kHeartbeatMs,1000),"the heartbeat");
     Check(!SendDue(4.0f,5.0f,true,1000+kSendMinMs-1,1000) && SendDue(4.0f,5.0f,true,1000+kSendMinMs,1000),"changed: at most every kSendMinMs");
     Check(SendDue(4.0f,5.0f,true,10,1000),"the clock went back");
+    // The Tortuga's dome: only the Tortuga's rows carry one, a pool shared by everyone inside.
+    const int tort=RowOf(L"EDF6VC_XM_MEDIUM_SHIELD_GENERATOR.SGO");
+    Check(kSpecs[tort].domeRadius==32.0f && kSpecs[tort].domePool>0.0f && kSpecs[RowOf(L"EDF6TR_XM_MEDIUM_SHIELD_GENERATOR_MISSION.SGO")].domePool==kSpecs[tort].domePool,
+          "the Tortuga's two bodies carry the dome");
+    Check(kSpecs[tank].domeRadius==0.0f && kSpecs[tank].domePool==0.0f,"the advanced tank has no dome");
+    const float pool=kSpecs[tort].domePool;
+    Dome d;
+    Check(Near(DomeLeft(d,pool),pool),"full at first");
+    Check(Near(DomeAbsorb(d,pool,-1000.0f),0.0f) && Near(DomeLeft(d,pool),pool-1000.0f),"a hit the pool takes whole");
+    Check(DomeAbsorb(d,pool,50.0f)==50.0f && DomeAbsorb(d,pool,0.0f)==0.0f && Near(DomeLeft(d,pool),pool-1000.0f),"a repair or a zero passes");
+    Check(std::isnan(DomeAbsorb(d,pool,std::numeric_limits<float>::quiet_NaN())),"a NaN passes untouched");
+    // A peer's total comes off the same pool; only growth counts, a repeated or older message changes nothing.
+    Check(DomeHear(d,9,2000.0f,pool) && Near(DomeLeft(d,pool),pool-3000.0f),"a peer's total");
+    Check(DomeHear(d,9,2000.0f,pool) && DomeHear(d,9,1500.0f,pool) && Near(DomeLeft(d,pool),pool-3000.0f),"repeated / older: unchanged");
+    Check(DomeHear(d,9,2500.0f,pool) && Near(DomeLeft(d,pool),pool-3500.0f),"a bigger total replaces the smaller");
+    Check(!DomeHear(d,0,1.0f,pool) && !DomeHear(d,9,-1.0f,pool) && !DomeHear(d,9,std::numeric_limits<float>::infinity(),pool) &&
+          !DomeHear(d,9,pool*100.0f,pool),"no sender, negative, infinite, past any pool: refused");
+    // The breaking hit passes its rest to the hull; broken, everything passes and nothing returns.
+    Check(Near(DomeAbsorb(d,pool,-(pool-3500.0f+700.0f)),-700.0f) && Near(DomeLeft(d,pool),0.0f),"the breaking hit: the rest to the hull");
+    Check(Near(DomeAbsorb(d,pool,-10.0f),-10.0f) && Near(DomeLeft(d,pool),0.0f),"broken: the hull takes it all");
+    // Two machines hitting at once overdraw by their hits at most, and both end at zero.
+    Dome a,c;
+    DomeAbsorb(a,pool,-(pool-100.0f));DomeAbsorb(c,pool,-(pool-100.0f));   // each saw only its own
+    Check(DomeHear(a,2,c.own,pool) && DomeHear(c,1,a.own,pool) && DomeLeft(a,pool)==0.0f && DomeLeft(c,pool)==0.0f,"both settle at zero");
+    // Peers are bounded.
+    Dome many;
+    bool all=true;
+    for(int i=0;i<kDomePeers;++i)all=all && DomeHear(many,static_cast<std::uint64_t>(i+1),1.0f,pool);
+    Check(all && !DomeHear(many,1000,1.0f,pool) && DomeHear(many,3,2.0f,pool),"eight senders, a ninth refused, a known one still counts");
+    // What the HUD shows of it (aura.cpp Publish / hud.cpp AuraHud).
+    Check(DomePercent(pool,pool)==100 && DomePercent(pool*2.0f,pool)==100 && DomePercent(pool*0.5f,pool)==50,"whole, half");
+    Check(DomePercent(0.0f,pool)==0 && DomePercent(-1.0f,pool)==0 && DomePercent(1.0f,0.0f)==0,"gone or no pool: 0");
+    Check(DomePercent(pool*0.001f,pool)==1 && DomePercent(pool*0.9999f,pool)==99,"a sliver shows 1, almost whole 99");
+    // Who it covers.
+    const float at[3]={0,0,0},in[3]={20,5,20},out[3]={30,0,30};
+    Check(DomeCovers(at,32.0f,in) && !DomeCovers(at,32.0f,out) && !DomeCovers(at,0.0f,in) && !DomeCovers(nullptr,32.0f,in),"inside the radius");
+    // Its wire block and pace.
+    DomeWire dw;
+    dw.head.sender=7;dw.head.sequence=1;dw.taken=100.0f;
+    DomeWire dg;
+    Check(DomeValid(dw,pool) && DomeDecode(&dw,sizeof(dw),pool,dg) && dg.taken==100.0f && !DomeDecode(&dw,sizeof(dw)-1,pool,dg),"dome decoded");
+    DomeWire db=dw;db.taken=-1.0f;Check(!DomeValid(db,pool),"negative total");
+    db=dw;db.taken=pool*100.0f;Check(!DomeValid(db,pool),"total past any pool");
+    db=dw;db.tail=1;Check(!DomeValid(db,pool),"dome tail");
+    db=dw;db.head.magic=kMagic;Check(!DomeValid(db,pool),"dome another kind");
+    db=dw;db.head.version=kDomeVersion+1;Check(!DomeValid(db,pool),"dome another version");
+    Dome pace;
+    Check(!DomeSendDue(pace,0),"nothing taken: nothing sent");
+    pace.own=10.0f;
+    Check(DomeSendDue(pace,0),"the first");
+    pace.everSent=true;pace.sentTotal=10.0f;pace.sentAt=1000;
+    Check(!DomeSendDue(pace,1000+kHeartbeatMs-1) && DomeSendDue(pace,1000+kHeartbeatMs),"unchanged: the heartbeat");
+    pace.own=20.0f;
+    Check(!DomeSendDue(pace,1000+kSendMinMs-1) && DomeSendDue(pace,1000+kSendMinMs),"changed: at most every kSendMinMs");
     std::printf("vehicle_shield_logic: %d checks ok\n",checks);
     return 0;
 }

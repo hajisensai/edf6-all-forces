@@ -161,8 +161,17 @@ namespace crew {
 // 40 (2026-11-30): the walking mechs' jump (mech_jump.cpp): the stock A|B|L3 press patched out and the press sent as
 //      object kind 'MCJP' (tag 15) from the machine that presses to every copy. A build of 39 still jumps on B / L3 and
 //      never replays its copies' jumps, so a host's NPC walker jumps on the host alone.
+// 41 (2026-11-30): two additions in one step.
+//      (a) the Air Raider support soldier (support_call.h SupportWeapon::airRaider, kind 17: its own Engineer body
+//      EDF6VC_AIRRAIDER[_LEADER].SGO from tools/make_air_raider_npc.py), a commander Air Raider's NPC and a composition
+//      panel row of its own (class 4). A build of 40 refuses kind 17 in every plan and list (count 17), so its guest would
+//      refuse the host's commander transaction for an Air Raider and drop that row of a squad list.
+//      (b) the Tortuga's shield dome (aura.cpp, vehicle_shield_logic.h Dome): friends within 32 m of it spend one
+//      shared pool before their hulls, each machine counting what its own hits took and sending that running total to the
+//      Tortuga's copies (object_net kind DOME). A build of 40 has no dome and no DOME: its hits never reach the pool, and
+//      the pool of the others is never spent by its hits.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=40;  // + vehicle shields; container airdrop online; the walking mechs' jump (MCJP)
+constexpr std::int64_t kAllForcesRoomProtocol=41;  // + the Air Raider support soldier (SupportWeapon kind 17); the Tortuga's dome (DOME)
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

@@ -32,6 +32,7 @@
 #include "frame_rate.h"
 #include "frame_rate_view.h"
 #include "frame_rate_objects.h"
+#include "frame_rate_tick_pose.h"
 #include "swap_flip.h"
 #include "frame_pacing_logic.h"
 #include "frame_rate_logic.h"
@@ -206,6 +207,12 @@ void CountStats(std::uint64_t now,std::uint32_t n) noexcept {
                 o.posed,o.riders,o.still,stepped,o.left[0],o.left[1],o.left[2],o.left[3],o.left[4],o.left[5],o.left[6],
                 o.left[7],o.mostPoses,o.idleTicks,o.rootRefused[1],o.rootRefused[2],o.rootRefused[3],
                 o.rootRefused[4],o.rootRefused[5],o.refused[1],o.refused[2],o.refused[3],o.refused[4],o.refused[5]);
+    }
+    if(viewOn) {
+        unsigned deferred=0,copied=0,gone=0;
+        tickpose::TakeCounts(deferred,copied,gone);
+        if(deferred || gone)
+            Log("FRAMERATE R1 hit poses deferred to the fence %u, copied there %u, gone by then %u",deferred,copied,gone);
     }
     const PresentStats p=SwapFlipPresentStats();
     if(p.valid)Log("PRESENT calls %.1f/s, shown %.1f/s, display refreshes %.1f/s; failed %u, occluded %u",

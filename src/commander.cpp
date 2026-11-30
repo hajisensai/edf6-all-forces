@@ -223,10 +223,13 @@ void Ask(unsigned char* human,ULONGLONG now) noexcept {
     if(!LocalPlayerLoadout(&cls,equipped,npctier::kWeaponSlots)){Log("COMMANDER request: the player's loadout is not readable");return;}
     const int kind=commander::KindFor(cls,equipped,npctier::kWeaponSlots);
     if(kind<0)return;
+    // A kind whose body is not installed here (the Air Raider's is the installer's file) is a broken install: no NPC.
+    if(!SupportKindInstalled(static_cast<SupportWeapon>(kind))){Release("this class's NPC body is not installed (reinstall)");return;}
     if(!InSession()) {
         if(!BuildPlan(human,kind,&offlinePlan))return;
         support_net::RequesterArms arms;CommanderRequesterArms(kind,&arms);
-        offlinePlan.units[0].arms=arms.kind[kind];
+        // Only the armed kinds carry a player weapon (support_net.h kArmsKinds); the others their body's own.
+        offlinePlan.units[0].arms=kind<static_cast<int>(support_net::kArmsKinds) ? arms.kind[kind] : 0;
         offlinePending=true;
         Log("COMMANDER request (offline, try %d): class %d -> soldier kind %d",request.tries,cls,kind);
         return;

@@ -24,6 +24,7 @@
 #include "online_authority.h"
 #include "plugin_net.h"      // RoomGeneration
 #include "object_net_transport.h"
+#include <cmath>
 #include <cstring>
 
 namespace crew {
@@ -46,10 +47,14 @@ constexpr std::uint16_t kStockButtons=0x43;  // A|B|L3: the stock's press, kept 
 constexpr ULONGLONG kPressMs=250;            // a press not taken within this is dropped (no late jump)
 constexpr ULONGLONG kStaleMs=2000;
 constexpr int kMost=64;
+// The stock AI's drive (Begaruta family think 0x63C1C0 -> 0x63BDA0): its stick lands in seat 0 (+0x2C4 forward), and with a
+// route (the explorer +0x4A8, as the base class holds it) its next point is +0x4C0, valid while byte +0x4D0 (0x63C1C0 asks
+// the same before 0x63BFA0(v,v+0x4C0); docs/mech-jump-re.md §4).
+constexpr std::size_t kSeatThrottle=0x2C4,kRouteExplorer=0x4A8,kRoutePoint=0x4C0,kRoutePointSet=0x4D0;
 
 struct Mech {
     ObjRef ref;
-    ULONGLONG seen=0,npcAt=0,netAt=0;
+    ULONGLONG seen=0,npcAt=0,netAt=0,driveAt=0;
     NpcState npc;
     Edge edge;
     Source source=Source::none;
@@ -89,6 +94,31 @@ bool KeyHeld(int vk) noexcept {
     return pid==GetCurrentProcessId() && (edf::AsyncKey(vk)&0x8000)!=0;
 }
 
+// One frame of the NPC jump decision for a drive that gives its stick and where it is walking to (null: no goal).
+void DriveStep(unsigned char* v,Mech* m,ULONGLONG ms,const float* goal,float throttle) noexcept {
+    NpcSample s;
+    std::memcpy(s.pos,v+kPosition,sizeof(s.pos));
+    if(goal){std::memcpy(s.goal,goal,sizeof(s.goal));s.hasGoal=true;}
+    s.throttle=throttle;
+    s.grounded=At<std::int32_t>(v,kGroundCount)>=10;
+    s.ms=ms;
+    const Why why=NpcStep(m->npc,s,NpcParams{});
+    if(why==Why::none)return;
+    m->npcPress=true;m->npcAt=ms;m->reason=static_cast<std::uint32_t>(why);
+    if(Cfg().debug)Log("MECHJUMP v=%p NPC driver jumps: %s (goal %.1f m up)",v,
+                       why==Why::stalled ? "held up" : why==Why::rise ? "a ledge up" : "a drop",goal ? goal[1]-s.pos[1] : 0.0f);
+}
+// The stock AI's drive of v: its stick is the seat's, its goal the route's point when it follows one.
+void StockDrive(unsigned char* v,Mech* m,ULONGLONG ms) noexcept {
+    const unsigned char* const seat=SeatAt(v,0);
+    const float throttle=At<float>(seat,kSeatThrottle);
+    const float* goal=nullptr;
+    if(Readable(v,kRoutePointSet+1) && At<const void*>(v,kRouteExplorer) && v[kRoutePointSet] &&
+       std::isfinite(At<float>(v,kRoutePoint)+At<float>(v,kRoutePoint+4)+At<float>(v,kRoutePoint+8)))
+        goal=reinterpret_cast<const float*>(v+kRoutePoint);
+    DriveStep(v,m,ms,goal,std::fabs(throttle));
+}
+
 // This frame's press for v (its controller enabled).
 bool PressNow(unsigned char* v,ULONGLONG ms) noexcept {
     unsigned char* const seat=SeatAt(v,0);
@@ -107,6 +137,9 @@ bool PressNow(unsigned char* v,ULONGLONG ms) noexcept {
         m->reason=0;
         break;
     case Source::npc:
+        // Nobody of the plugin drove it lately: the stock AI does (an original mission mech, an enemy's, a squad's with no
+        // post): the same decision from the stick the stock wrote and the route point it follows.
+        if(Cfg().npcMechJump && ms-m->driveAt>kPressMs)StockDrive(v,m,ms);
         press=m->npcPress && ms-m->npcAt<=kPressMs;m->npcPress=false;
         break;
     case Source::remote:
@@ -158,17 +191,8 @@ void MechJumpNpcDrive(unsigned char* v,const float* goal,float throttle) noexcep
     const ULONGLONG ms=GameMs();
     Mech* const m=MechOf(v,ms,true);
     if(!m)return;
-    NpcSample s;
-    std::memcpy(s.pos,v+kPosition,sizeof(s.pos));
-    if(goal){std::memcpy(s.goal,goal,sizeof(s.goal));s.hasGoal=true;}
-    s.throttle=throttle;
-    s.grounded=At<std::int32_t>(v,kGroundCount)>=10;
-    s.ms=ms;
-    const Why why=NpcStep(m->npc,s,NpcParams{});
-    if(why==Why::none)return;
-    m->npcPress=true;m->npcAt=ms;m->reason=static_cast<std::uint32_t>(why);
-    if(Cfg().debug)Log("MECHJUMP v=%p NPC driver jumps: %s (goal %.1f m up)",v,
-                       why==Why::stalled ? "held up" : why==Why::rise ? "a ledge up" : "a drop",goal ? goal[1]-s.pos[1] : 0.0f);
+    m->driveAt=ms;
+    DriveStep(v,m,ms,goal,throttle);
 }
 
 void MechJumpFrame(unsigned char* v) noexcept {

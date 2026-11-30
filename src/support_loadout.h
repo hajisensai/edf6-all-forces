@@ -57,6 +57,7 @@ inline constexpr SupportKindName kSupportKindNames[]={
     {SupportWeapon::fencerPileBanker,L"pilebanker",L"剑兵·打桩"},{SupportWeapon::fencerShotgun,L"fshotgun",L"剑兵·霰弹"},
     {SupportWeapon::xmInfantry,L"xminfantry",L"X-Morph 步兵"},
     {SupportWeapon::zwVehicler,L"zwvehicler",L"载具手"},{SupportWeapon::zwRuneBlade,L"zwruneblade",L"刻印剑士"},
+    {SupportWeapon::airRaider,L"airraider",L"空降兵"},
 };
 static_assert(sizeof(kSupportKindNames)/sizeof(kSupportKindNames[0])==static_cast<std::size_t>(kSupportWeaponCount),
               "one name per soldier kind");

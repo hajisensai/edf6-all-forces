@@ -61,7 +61,10 @@ def check_names() -> None:
     hdr = read(os.path.join(ROOT, 'src', 'room_preview_logic.h')).decode('utf-8')
     table = hdr.split('kSoldierTemplates[kSupportWeaponCount]={', 1)[1].split('};', 1)[0]
     listed = re.findall(r'L"([^"]*)"', table)
-    want = [t if support_loadout.has_looks(n) else 'N601_COMMON_RANGER_AF' for n, _, t in support_loadout.KINDS]
+    # The Air Raider has no colours but a unified body of its own (tools/make_air_raider_npc.py); the other look-less
+    # kinds are previewed as the rifle Ranger.
+    want = [t if support_loadout.has_looks(n) or n == 'airraider' else 'N601_COMMON_RANGER_AF'
+            for n, _, t in support_loadout.KINDS]
     check(listed == want, f'kSoldierTemplates: KINDS in SupportWeapon order, the X-Morph infantry as the rifle: {listed}')
     check('kJetMenuCas=L"' + mp.jet_cas_rel().replace('/', '\\\\') + '"' in hdr, 'kJetMenuCas the tool\'s jet menu CAS')
     check(f'kMenuModelKey=L"{mm.MENU_MODEL}"' in hdr, 'the key the hook reads is the one the tool writes')

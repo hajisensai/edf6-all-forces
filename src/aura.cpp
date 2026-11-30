@@ -36,6 +36,9 @@
 #include "plugin_net.h"
 #include "command_net.h"
 #include "lazy_rows.h"
+#include "vehicle_shield_logic.h"
+#include "object_net_transport.h"
+#include "stores.h"
 #include <cmath>
 #include <cstring>
 
@@ -80,6 +83,9 @@ struct Truck {
     float speed=-1.0f;       // m/s; -1: not measured yet
     bool driven=false;
     aura::StateMark mark;    // its last state line (LogStates)
+    int dome=-1;             // the vshield::kSpecs row of a Tortuga (its dome over the friends round it), -1 none
+    bool domeUp=false;       // its dome stands now: whole, driven or parked, some pool left
+    vshield::Dome pool;      // the dome's durability: this machine's hits and every peer's running total
 };
 LazyRows<Truck,kTrucks> trucks;   // heap from the first use (plugin_image_size_guard: no image table)
 bool ok=false,netReady=false;
@@ -98,6 +104,12 @@ unsigned stateLines=0;            // state lines this mission (aura::kStateLines
 bool hereLogged=false;            // the kinds reaching the player: last logged (Publish)
 std::uint8_t hereKinds=0;
 ULONGLONG hereAt=0;
+
+SRWLOCK domeLock=SRWLOCK_INIT;
+bool objReady=false,domeNet=false;
+ULONGLONG domeSeenMs=0;          // the last frame a dome's Tortuga was seen (AuraDomeHit's fast way out)
+std::uint64_t mySender=0;
+unsigned domeLogs=0;
 
 const float* Pos(const void* o) noexcept { return reinterpret_cast<const float*>(static_cast<const unsigned char*>(o)+kPosition); }
 
@@ -131,6 +143,56 @@ Truck* TruckOf(const unsigned char* v,ULONGLONG ms) noexcept {
 bool TruckLive(const Truck& t) noexcept {
     // Still this truck (deleted or dead too: what it wrote is undone on it until it is freed), objref.h.
     return objref::Identity(t.ref)>=objref::Life::removed && Readable(t.ref.obj,kHpMax+4);
+}
+
+// The Tortuga's dome, once a frame (its machine's copy, any machine: the dome is every machine's own view of the Tortuga,
+// like its pool, not the host's list): stands while it is whole and driven or parked and some pool is left; the machine's
+// running total goes to the Tortuga's other copies.
+void DomeFrame(unsigned char* v,Truck& t,ULONGLONG ms) noexcept {
+    const vshield::Spec& spec=vshield::kSpecs[t.dome];
+    const bool replicated=object_net::Replicated(InSession(),At<std::uint16_t>(v,0x128));
+    vshield::DomeWire out;
+    bool send=false;
+    AcquireSRWLockExclusive(&domeLock);
+    const bool up=aura::Active(v[kDead]!=0,t.driven,t.speed,Cfg().auraParkSpeed) && vshield::DomeLeft(t.pool,spec.domePool)>0.0f;
+    if(up!=t.domeUp && domeLogs++<64)
+        Log("DOME %p %s: radius %.0f, pool %.0f of %.0f left (dead=%d driven=%d speed=%.2f)",t.ref.obj,up ? "up" : "down",
+            static_cast<double>(spec.domeRadius),static_cast<double>(vshield::DomeLeft(t.pool,spec.domePool)),
+            static_cast<double>(spec.domePool),v[kDead]!=0 ? 1 : 0,t.driven ? 1 : 0,static_cast<double>(t.speed));
+    if(!t.pool.broken && !(vshield::DomeLeft(t.pool,spec.domePool)>0.0f)) {
+        t.pool.broken=true;
+        Log("DOME %p broken: the pool %.0f is gone",t.ref.obj,static_cast<double>(spec.domePool));
+    }
+    t.domeUp=up;
+    domeSeenMs=ms ? ms : 1;
+    if(replicated && domeNet && vshield::DomeSendDue(t.pool,ms)) {
+        out.taken=t.pool.own;
+        t.pool.sentTotal=t.pool.own;t.pool.sentAt=ms;t.pool.everSent=true;
+        send=true;
+    }
+    ReleaseSRWLockExclusive(&domeLock);
+    if(!replicated || !domeNet)return;
+    object_net::ChainVehicle(v);   // this class hears its copies' totals
+    if(send && object_net::Stamp(&out,sizeof(out)) && vshield::DomeValid(out,spec.domePool)) {
+        mySender=out.head.sender;
+        object_net::Send(v,&out,sizeof(out));
+    }
+}
+
+// A peer's running total of what its hits took from the Tortuga's dome (game thread).
+void DomeReceived(unsigned char* v,const void* block,std::size_t size) noexcept {
+    if(!ok || !domeNet || !InSession())return;
+    __try {
+        for(Truck& t:trucks) {
+            if(t.dome<0 || !t.ref.Is(v))continue;
+            vshield::DomeWire w;
+            if(!vshield::DomeDecode(block,size,vshield::kSpecs[t.dome].domePool,w) || w.head.sender==mySender)return;
+            AcquireSRWLockExclusive(&domeLock);
+            vshield::DomeHear(t.pool,w.head.sender,w.taken,vshield::kSpecs[t.dome].domePool);
+            ReleaseSRWLockExclusive(&domeLock);
+            return;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 
 float Strength(aura::Kind k,const Config& c) noexcept {
@@ -271,7 +333,21 @@ void Apply(const aura::Msg& m,float dt,ULONGLONG frame) noexcept {
     }
 }
 
-// The HUD's view: the rings near the player (each kRingMs, on the ground under them) and what reaches it.
+// A ring of `radius` round `pos`, each point on the ground under it (the HUD draws it dashed).
+void FillRing(AuraRingView& r,const float* pos,float radius) noexcept {
+    r.points=kAuraRing;
+    for(int j=0;j<kAuraRing;++j) {
+        const float a=2.0f*kPi*static_cast<float>(j)/static_cast<float>(kAuraRing);
+        const float x=pos[0]+radius*std::cos(a),z=pos[2]+radius*std::sin(a);
+        const float top[3]={x,pos[1]+60.0f,z},bottom[3]={x,pos[1]-60.0f,z};
+        float hit[3];
+        r.pt[j][0]=x;r.pt[j][2]=z;
+        r.pt[j][1]=(MapRay(top,bottom,hit)>=0.0f ? hit[1] : pos[1])+0.5f;
+    }
+}
+
+// The HUD's view: the rings near the player (each kRingMs, on the ground under them) and what reaches it; the Tortuga
+// domes alike (their edge, and the pool left of the one over the player).
 void Publish(const aura::Msg& m,ULONGLONG ms) noexcept {
     const unsigned char* const human=PlayerHuman();
     aura::Effect here{};
@@ -286,17 +362,34 @@ void Publish(const aura::Msg& m,ULONGLONG ms) noexcept {
             const aura::Source& s=m.sources[i];
             if(s.team!=player.team || aura::Dist2(s.pos,at)>(kRingReach+s.radius)*(kRingReach+s.radius))continue;
             AuraRingView& r=next.ring[next.rings++];
-            r.kind=s.kind;r.points=kAuraRing;
-            for(int j=0;j<kAuraRing;++j) {
-                const float a=2.0f*kPi*static_cast<float>(j)/static_cast<float>(kAuraRing);
-                const float x=s.pos[0]+s.radius*std::cos(a),z=s.pos[2]+s.radius*std::sin(a);
-                const float top[3]={x,s.pos[1]+60.0f,z},bottom[3]={x,s.pos[1]-60.0f,z};
-                float hit[3];
-                r.pt[j][0]=x;r.pt[j][2]=z;
-                r.pt[j][1]=(MapRay(top,bottom,hit)>=0.0f ? hit[1] : s.pos[1])+0.5f;
-            }
+            r.kind=s.kind;
+            FillRing(r,s.pos,s.radius);
         }
     }
+    // The standing domes (aura::Active and a pool left, DomeFrame), read under domeLock; their rays outside it.
+    struct Seen { float pos[3]; float radius; };
+    Seen domes[kAuraDomes];
+    int nd=0;
+    bool under=false;
+    int percent=0;
+    if(have) {
+        AcquireSRWLockShared(&domeLock);
+        for(const Truck& t:trucks) {
+            if(t.dome<0 || !t.domeUp || ms-t.seen>kGoneMs)continue;
+            const vshield::Spec& spec=vshield::kSpecs[t.dome];
+            if(!under && vshield::DomeCovers(t.pos,spec.domeRadius,at)) {
+                under=true;
+                percent=vshield::DomePercent(vshield::DomeLeft(t.pool,spec.domePool),spec.domePool);
+            }
+            const float reach=kRingReach+spec.domeRadius;
+            if(nd<kAuraDomes && aura::Dist2(t.pos,at)<=reach*reach) {
+                Seen& d=domes[nd++];
+                std::memcpy(d.pos,t.pos,12);d.radius=spec.domeRadius;
+            }
+        }
+        ReleaseSRWLockShared(&domeLock);
+    }
+    if(rays)for(int i=0;i<nd;++i)FillRing(next.dome[i],domes[i].pos,domes[i].radius);
     // what the HUD block shows, logged when it changes (a kind flickering: which source and how far, LogStates)
     if(stateLines<aura::kStateLines && (!hereLogged || here.kinds!=hereKinds) && (ms<hereAt || ms-hereAt>=aura::kStateGapMs)) {
         ++stateLines;hereLogged=true;hereKinds=here.kinds;hereAt=ms;
@@ -307,13 +400,17 @@ void Publish(const aura::Msg& m,ULONGLONG ms) noexcept {
     AcquireSRWLockExclusive(&viewLock);
     if(rays){view.rings=next.rings;std::memcpy(view.ring,next.ring,sizeof(next.ring));}
     if(!m.count)view.rings=0;
+    if(rays){view.domes=nd;std::memcpy(view.dome,next.dome,sizeof(next.dome));}
+    if(!nd)view.domes=0;
     view.here=here;
+    view.underDome=under;view.domePercent=percent;
     ReleaseSRWLockExclusive(&viewLock);
 }
 
 void ClearView() noexcept {
     AcquireSRWLockExclusive(&viewLock);
     view.rings=0;view.here=aura::Effect{};
+    view.domes=0;view.underDome=false;view.domePercent=0;
     ReleaseSRWLockExclusive(&viewLock);
     ringAt=0;
 }
@@ -351,7 +448,9 @@ bool InstallAura() noexcept {
     }
     if(!trucks.Allocate("aura trucks") || !carries.Allocate("aura carries")){ok=false;return false;}
     ok=true;
-    Log("AURA ready: %zu sites checked",sizeof(kSigs)/sizeof(kSigs[0]));
+    objReady=object_net::Install();
+    domeNet=objReady && object_net::Register(vshield::kDomeMagic,&DomeReceived);
+    Log("AURA ready (dome online=%d): %zu sites checked",domeNet ? 1 : 0,sizeof(kSigs)/sizeof(kSigs[0]));
     return true;
 }
 
@@ -359,7 +458,7 @@ void AuraVehicleFrame(unsigned char* v) noexcept {
     if(!ok || !v || !Cfg().auraVehicles)return;
     const ULONGLONG ms=GameMs();
     for(Truck& t:trucks)if(t.ref.Is(v)) {
-        if(t.kind==-1){t.seen=ms;return;}
+        if(t.kind==-1 && t.dome<0){t.seen=ms;return;}
         break;
     }
     Truck* const t=TruckOf(v,ms);
@@ -369,8 +468,14 @@ void AuraVehicleFrame(unsigned char* v) noexcept {
         const int m=MarkerOf(v);
         t->marker=m;
         t->kind=m<0 ? m : static_cast<int>(aura::MarkerKind(m));
+        if(m==-1) {   // not an aura truck: the Tortuga (its body's SGO is in the shield table with a dome)?
+            std::size_t n=0;
+            const wchar_t* const file=WeaponFile(v,&n);   // any scene object's resource key at +0x08
+            const int row=vshield::SpecOf(file,n);
+            if(row>=0 && vshield::kSpecs[row].domeRadius>0.0f)t->dome=row;
+        }
     }
-    if(t->kind<0)return;
+    if(t->kind<0 && t->dome<0)return;
     std::memcpy(t->pos,Pos(v),12);
     if(!t->atMs || ms<t->atMs){std::memcpy(t->at,t->pos,12);t->atMs=ms;}
     else if(ms-t->atMs>=kSpeedMs) {
@@ -379,6 +484,32 @@ void AuraVehicleFrame(unsigned char* v) noexcept {
     }
     const Rider r=SeatCount(v)>0 ? SeatRider(SeatAt(v,0)) : Rider::none;
     t->driven=r==Rider::player || r==Rider::other;
+    if(t->dome>=0)DomeFrame(v,*t,ms);
+}
+
+// The shield of the Tortuga's dome over a hit friend (vehicle_shield.cpp ShieldHit, inside the stock damage sum, on the
+// friend's damage owner): what the pool takes off `change` (negative), the rest for the hull. A friend is a soldier or a
+// vehicle of the player's team inside a standing dome's radius, or the Tortuga itself.
+float AuraDomeHit(unsigned char* o,float change) noexcept {
+    if(!ok || !domeSeenMs || !(change<0.0f) || !std::isfinite(change))return change;
+    const ULONGLONG ms=GameMs();
+    if(ms<domeSeenMs || ms-domeSeenMs>kGoneMs || !Cfg().enabled || !Cfg().auraVehicles)return change;
+    float rest=change;
+    __try {
+        if(!o || !Readable(o,kPosition+12) || o[kDead])return change;
+        const bool friendly=At<std::int32_t>(o,kTeam)==player.team && (Soldier(o) || KnownVehicle(o));
+        AcquireSRWLockExclusive(&domeLock);
+        __try {
+            for(Truck& t:trucks) {
+                if(t.dome<0 || !t.domeUp || ms-t.seen>kGoneMs || !(rest<0.0f))continue;
+                const vshield::Spec& spec=vshield::kSpecs[t.dome];
+                const bool self=t.ref.obj==o;
+                if(!self && !(friendly && vshield::DomeCovers(t.pos,spec.domeRadius,Pos(o))))continue;
+                rest=vshield::DomeAbsorb(t.pool,spec.domePool,rest);
+            }
+        } __finally { ReleaseSRWLockExclusive(&domeLock); }
+    } __except(EXCEPTION_EXECUTE_HANDLER){rest=change;}
+    return rest;
 }
 
 // Each aura truck this machine sees: why its aura stands or not and how far the player is (aura::StateLogDue paces it).
@@ -432,6 +563,7 @@ void ResetAura() noexcept {
     for(Truck& t:trucks)t=Truck{};
     for(Carry& c:carries)c=Carry{};
     sent=false;sentMsg=aura::Msg{};sentAt=0;heard=aura::Msg{};heardAt=0;lastMs=0;
+    domeSeenMs=0;domeLogs=0;
     stateLines=0;hereLogged=false;hereKinds=0;hereAt=0;
     ClearView();
 }
@@ -441,7 +573,7 @@ bool AuraViewNow(AuraView* out) noexcept {
     AcquireSRWLockShared(&viewLock);
     *out=view;
     ReleaseSRWLockShared(&viewLock);
-    return out->rings>0 || out->here.kinds!=0;
+    return out->rings>0 || out->here.kinds!=0 || out->domes>0 || out->underDome;
 }
 
 plugin_net::Channel AuraNetChannel() noexcept {

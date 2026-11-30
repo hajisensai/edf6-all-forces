@@ -44,6 +44,7 @@
 #include "online_authority.h"
 #include "room_pack.h"
 #include "map.h"
+#include "npc_navmesh.h"
 #include <Windows.h>
 #include <malloc.h>
 #include <algorithm>
@@ -234,6 +235,8 @@ std::wstring MapName(const wchar_t* path) {
 void MapLoading(const wchar_t* path) {
     const std::wstring name=MapName(path);
     if(name.empty())return;
+    // An imported map (tools/map_import.py) has a <NAME>.MAPINFO.JSON: its navmesh is a donor's, the soldiers do not walk it.
+    navmesh::MapLoading(GetFileAttributesW((GameDir()+L"\\Mods\\MAP\\"+name+L".MAPINFO.JSON").c_str())!=INVALID_FILE_ATTRIBUTES);
     const std::wstring file=GameDir()+L"\\Mods\\MAP\\"+name+L".DESTRUCT";
     std::vector<unsigned char> bytes;
     if(FILE* f=nullptr;!_wfopen_s(&f,file.c_str(),L"rb") && f) {
