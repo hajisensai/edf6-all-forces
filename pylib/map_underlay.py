@@ -991,8 +991,9 @@ def underlaid(mad: bytes) -> bool:
 
 
 def strip(mad: bytes) -> bytes:
-    """The MAD without its underlay bodies (the inverse of `underlay`: the writer leaves nothing unreachable, so their
-    shapes go with them)."""
+    """The MAD without its underlay bodies (the writer leaves nothing unreachable, so their shapes go with them). The
+    inverse of `underlay` on a map with nothing retiled; a city block `build` retiled stays cut into cells, and
+    `build` of the result is the same MAD again."""
     marc = bigmap.Marc.parse(mad)
     tf = hkfile.read(marc.get('collision.hkt'))
     system, cinfos = _cinfos(tf)

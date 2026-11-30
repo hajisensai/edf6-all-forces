@@ -3,7 +3,7 @@ needs no game files: the field solved under synthetic collision (never over a tr
 and by `above`; CLEAR under flat ground; under a tunnel roof, not into it; open quads at the floor), the spacing budget, the MAD-level
 contract on a synthetic collision file without ground (unchanged bytes), the ini switch and the ownership rules. The
 second needs the player's game (skipped without it): a stock map built and read back, nothing over its collision,
-idempotence, strip as the inverse; a height field written into its tagfile (the hknp types are the stock file's) and
+idempotence, strip taking the fields off (a retiled city block stays cut into cells); a height field written into its tagfile (the hknp types are the stock file's) and
 read back (fields, tree, never over what was asked)."""
 from __future__ import annotations
 
@@ -363,7 +363,7 @@ class Portable(unittest.TestCase):
 
 
 GAME = gamedir.find()
-STOCK_MAP = 'IG_2000MCITY'          # a stock map with a small FMB ground (a few seconds)
+STOCK_MAP = 'IG_2000MCITY'          # a stock map with a small FMB ground and city blocks on it (a few minutes)
 
 
 @unittest.skipUnless(GAME, 'needs the game (Chunk02.cpk)')
@@ -387,7 +387,12 @@ class Stock(unittest.TestCase):
         again, rep2 = mu.build(out, lookup)
         self.assertTrue(rep2.already)
         self.assertEqual(again, out, 'idempotent')
-        self.assertEqual(mu.strip(out), mad, 'strip is the inverse')
+        # its city blocks placed once are dug too (cut into cells), so strip takes the fields off, the cells stay
+        self.assertTrue(rep.retiled, 'the city blocks of an FMB map are retiled')
+        bare = mu.strip(out)
+        self.assertFalse(mu.underlaid(bare))
+        self.assertEqual(mu.strip(bare), bare)
+        self.assertEqual(len(mu.Shapes(bigmap.Marc.parse(bare).get('collision.hkt')).bodies), rep.bodies_before)
 
     def test_city_map(self) -> None:
         """A map whose ground is an mdx block (type 3, not the FMB's fmep): NW_EUROPE01's one field gets a body."""
