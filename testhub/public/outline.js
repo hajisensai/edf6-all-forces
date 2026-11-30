@@ -151,6 +151,7 @@ function render() {
     renderOffer();
     renderProblem();
     renderMap();
+    renderTimeline();
     if (!data.lanes.length) {
       $('board').replaceChildren(h('div', { class: 'stEmpty' }, h('p', { class: 'muted' }, group == null ? '还没有哪个组写了剧情大纲。'
         : !canEdit ? '这个组还没有剧情大纲。'
@@ -269,6 +270,167 @@ function renderMap() {
   $('map').replaceChildren(svg);
 }
 
+// ---- the timeline ----
+
+const eraOf = (id) => (data.eras || []).find((e) => e.id === id);
+
+// Text cut into lines of at most `n` characters, at most `rows` lines (the last one ending in … when cut).
+function wrap(text, n, rows) {
+  const ch = [...text];
+  const out = [];
+  for (let i = 0; i < ch.length && out.length < rows; i += n) out.push(ch.slice(i, i + n).join(''));
+  if (ch.length > n * rows) out[rows - 1] = [...out[rows - 1]].slice(0, n - 1).join('') + '…';
+  return out;
+}
+
+function goStep(id) {
+  if (editing) { openForm(id); return; }
+  const el = $(`step-${id}`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  flash(el);
+}
+
+// The timeline: time runs left to right through the outline's periods (eras), one row per world line with its steps in
+// the periods they happen in (steps with no period go in a last 「未定时间」 column). Steps of a line are joined in
+// order; a line that follows others is joined from their last step to its first (dashed). A click goes to the step.
+function renderTimeline() {
+  const eras = data.eras || [];
+  const show = data.lanes.length > 0 && (eras.length > 0 || editing);
+  $('timeBox').classList.toggle('hide', !show);
+  if (!show) return;
+  $('eraBar').replaceChildren(...(editing ? eraEditor() : []));
+  if (!eras.length) {
+    $('timeline').replaceChildren(h('p', { class: 'muted small' }, '还没有时间段：先在上面加几个时间段（从左到右排），再在每一步里选它发生在哪个时间段。'));
+    $('timeInfo').textContent = '';
+    return;
+  }
+  const NS = 'http://www.w3.org/2000/svg';
+  const s = (tag, attrs, ...kids) => {
+    const el = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) if (v != null) el.setAttribute(k, String(v));
+    for (const kid of kids) if (kid != null) el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    return el;
+  };
+  const lanes = columns().flat();
+  const known = new Set(eras.map((e) => e.id));
+  const colKey = (st) => (known.has(st.era) ? st.era : '');
+  const loose = lanes.reduce((n, l) => n + l.steps.filter((st) => !known.has(st.era)).length, 0);
+  const cols = [...eras, ...(loose ? [{ id: '', name: '未定时间' }] : [])];
+  const colIndex = new Map(cols.map((c, i) => [c.id, i]));
+  const CW = 170, CH = 50, GX = 26, GY = 8, LW = 130, TOP = 46, P = 6, RG = 16;
+  const x0 = P + LW + GX;
+  const colX = (i) => x0 + i * (CW + GX);
+  // Where each step's box is: lane rows as tall as their fullest period.
+  const at = new Map();
+  const rows = [];
+  let y = TOP;
+  for (const l of lanes) {
+    const stack = new Map();
+    for (const st of l.steps) {
+      const c = colIndex.get(colKey(st));
+      const k = stack.get(c) || 0;
+      stack.set(c, k + 1);
+      at.set(st.id, { x: colX(c), y: y + k * (CH + GY) });
+    }
+    const tall = Math.max(1, ...stack.values()) * (CH + GY) - GY;
+    rows.push({ l, y, tall });
+    y += tall + RG;
+  }
+  const width = colX(cols.length) - GX + P;
+  const height = y - RG + P;
+  const svg = s('svg', { viewBox: `0 0 ${width} ${height}`, width, height, class: 'olMap olTime', role: 'group', 'aria-label': '时间线' },
+    s('defs', {}, s('marker', { id: 'tarrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' },
+      s('path', { d: 'M0 0 L10 5 L0 10 z', class: 'olArrow' }))));
+  // The axis: period names over their columns, an arrow along the top, a faint line between periods.
+  svg.append(s('path', { d: `M${x0} 30 L${width - P - 2} 30`, class: 'olAxis', 'marker-end': 'url(#tarrow)' }),
+    s('text', { x: P, y: 34, class: 'olAxisName' }, '时间 →'));
+  cols.forEach((c, i) => {
+    const cx = colX(i) + CW / 2;
+    svg.append(s('text', { x: cx, y: 20, class: 'olEraName' + (c.id ? '' : ' loose'), 'text-anchor': 'middle' }, s('title', {}, c.name), wrap(c.name, 13, 1)[0]),
+      s('circle', { cx, cy: 30, r: 3.5, class: 'olEraTick' }));
+    if (i) svg.append(s('path', { d: `M${colX(i) - GX / 2} 38 L${colX(i) - GX / 2} ${height - P}`, class: 'olEraLine' }));
+  });
+  for (const { l, y: ly, tall } of rows) {
+    const name = wrap(l.name, 8, 2);
+    svg.append(s('g', { class: 'olNode olTLane', 'data-tone': l.tone || 'edf' },
+      s('rect', { x: P, y: ly, width: LW, height: tall, rx: 8 }),
+      s('rect', { x: P, y: ly, width: 5, height: tall, rx: 2, class: 'olNodeBar' }),
+      s('title', {}, l.name),
+      ...name.map((t, k) => s('text', { x: P + 14, y: ly + 20 + k * 18, class: 'olNodeName small' }, t))));
+  }
+  const edge = (a, b, cls) => {
+    const x1 = a.x + CW, y1 = a.y + CH / 2, x2 = b.x - 2, y2 = b.y + CH / 2;
+    if (x2 > x1) {
+      const mx = (x1 + x2) / 2;
+      return s('path', { d: `M${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`, class: cls, 'marker-end': 'url(#tarrow)' });
+    }
+    // Same period (or an earlier one): from the box's bottom to the next box's top.
+    const xa = a.x + CW / 2, xb = b.x + CW / 2, ya = a.y + CH, yb = b.y - 2;
+    return s('path', { d: `M${xa} ${ya} C ${xa} ${ya + 14}, ${xb} ${yb - 14}, ${xb} ${yb}`, class: cls, 'marker-end': 'url(#tarrow)' });
+  };
+  for (const l of lanes) {
+    l.steps.forEach((st, i) => { if (i) svg.append(edge(at.get(l.steps[i - 1].id), at.get(st.id), 'olEdge')); });
+    const first = l.steps[0];
+    for (const pid of first ? l.after || [] : []) {
+      const p = laneOf(pid);
+      const last = p?.steps[p.steps.length - 1];
+      if (last) svg.append(edge(at.get(last.id), at.get(first.id), 'olEdge olJoin'));
+    }
+  }
+  for (const l of lanes) {
+    l.steps.forEach((st, i) => {
+      const { x, y: sy } = at.get(st.id);
+      const has = missionsOf(st.id).length > 0;
+      const lines = wrap(st.title, 11, 2);
+      const g = s('g', { class: 'olNode olTStep', 'data-tone': st.tone || l.tone || 'edf', tabindex: 0, role: 'link',
+        'aria-label': `${l.name} 第 ${i + 1} 步：${st.title}` + (eraOf(st.era) ? `（${eraOf(st.era).name}）` : '') + (editing ? '，编辑' : '，跳到这一步') },
+      s('title', {}, `${l.name} · 第 ${i + 1} 步${st.tag ? ` ［${st.tag}］` : ''}\n${st.title}` + (st.body ? `\n\n${st.body.length > 300 ? st.body.slice(0, 299) + '…' : st.body}` : '')),
+      s('rect', { x, y: sy, width: CW, height: CH, rx: 7 }),
+      s('rect', { x, y: sy, width: 4, height: CH, rx: 2, class: 'olNodeBar' }),
+      ...lines.map((t, k) => s('text', { x: x + 12, y: sy + (lines.length > 1 ? 20 : 30) + k * 18, class: 'olTStepText' }, t)),
+      has ? s('circle', { cx: x + CW - 9, cy: sy + 9, r: 3.5, class: 'olPip on' }, s('title', {}, '已有关卡')) : null);
+      g.addEventListener('click', () => goStep(st.id));
+      g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goStep(st.id); } });
+      svg.append(g);
+    });
+  }
+  $('timeInfo').textContent = `${eras.length} 个时间段` + (loose ? ` · ${loose} 步还没定时间` : '');
+  $('timeline').replaceChildren(svg);
+}
+
+// Editing the time axis: each period's name, its place (← →), removing it; and adding one at the end.
+function eraEditor() {
+  const eras = data.eras || [];
+  return [h('div', { class: 'row olEras' }, h('span', { class: 'lbl' }, '时间段（从左到右）'),
+    eras.map((e, i) => {
+      const name = h('input', { type: 'text', id: `era-${e.id}`, maxlength: 40, value: e.name, autocomplete: 'off', 'aria-label': `第 ${i + 1} 个时间段的名称` });
+      name.addEventListener('input', () => edited(name.id, () => { e.name = name.value; }));
+      name.addEventListener('change', () => { if (!e.name.trim()) { e.name = '（未命名）'; stash(); } render(); });
+      return h('span', { class: 'olEra' }, name,
+        small('←', () => change(() => swap(data.eras, i, -1)), { disabled: i === 0, label: `把「${e.name}」往前移`, title: '往前移' }),
+        small('→', () => change(() => swap(data.eras, i, 1)), { disabled: i === eras.length - 1, label: `把「${e.name}」往后移`, title: '往后移' }),
+        small('×', () => removeEra(e), { danger: true, label: `删除时间段「${e.name}」`, title: '删除' }));
+    }),
+    small('＋ 时间段', addEra, { disabled: eras.length >= 30 }))];
+}
+
+function addEra() {
+  const e = { id: uid(), name: '新时间段' };
+  change(() => { (data.eras ||= []).push(e); });
+  $(`era-${e.id}`)?.select();
+}
+
+function removeEra(e) {
+  const n = data.lanes.reduce((k, l) => k + l.steps.filter((st) => st.era === e.id).length, 0);
+  change(() => {
+    data.eras = data.eras.filter((x) => x.id !== e.id);
+    if (!data.eras.length) delete data.eras;
+    for (const l of data.lanes) for (const st of l.steps) if (st.era === e.id) delete st.era;
+  });
+  toast(`已删除时间段「${e.name}」` + (n ? `（${n} 步改为未定时间）` : ''), { label: '撤销', fn: undo }, n ? 'warn' : '');
+}
+
 function flash(el) {
   el.classList.remove('flash');
   void el.offsetWidth;
@@ -364,7 +526,7 @@ function renderStep(l, st, i) {
       onkeydown: (e) => stepKeys(e, l, st, i) } : { class: 'olCard' };
     item.append(h('div', cardAttrs,
       h('h3', {}, editing ? h('span', { class: 'olGrip', draggable: 'true', title: '拖动到别的位置或别的线（或选中后按 Alt+方向键）', 'aria-hidden': 'true' }, '⠿') : null,
-        st.title, st.tag ? h('span', { class: 'olTag' }, st.tag) : null),
+        st.title, st.tag ? h('span', { class: 'olTag' }, st.tag) : null, eraOf(st.era) ? h('span', { class: 'olWhen' }, eraOf(st.era).name) : null),
       st.body ? h('p', {}, st.body) : null));
   }
   // The missions written for this step, and (for its group) a way to write one more.
@@ -464,6 +626,9 @@ function stepEditor(l, st, i) {
     [['', '跟随线'], ...Object.entries(TONES)].map(([v, t]) => h('button', { type: 'button', role: 'radio', class: v ? 'tone-' + v : '', 'aria-checked': String((st.tone || '') === v),
       onclick: () => change(() => { if (v) st.tone = v; else delete st.tone; }) }, t)));
   const li = data.lanes.indexOf(l);
+  const era = h('select', { id: `st-era-${st.id}` }, h('option', { value: '' }, '未定'),
+    (data.eras || []).map((e) => h('option', { value: e.id, selected: st.era === e.id }, e.name)));
+  era.addEventListener('change', () => change(() => { if (era.value) st.era = era.value; else delete st.era; }));
   const where = h('select', { id: `st-lane-${st.id}`, 'aria-label': '移到哪条线' },
     data.lanes.map((o) => h('option', { value: o.id, selected: o === l }, o.name)));
   where.addEventListener('change', () => { const to = laneOf(where.value); if (to && to !== l) moveStep(l, st, to, to.steps.length); });
@@ -477,6 +642,7 @@ function stepEditor(l, st, i) {
   return h('div', { class: 'olForm', onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } } },
     h('div', { class: 'olFormGrid' }, field('title', title, '标题'), field('tag', tag, '标签')),
     field('body', body, '内容'),
+    (data.eras || []).length ? field('era', era, '发生在哪个时间段（时间线的横坐标）') : null,
     h('div', { class: 'stField' }, h('span', { class: 'lbl' }, '颜色（区分同一条线里不同来源的步骤）'), tone),
     h('div', { class: 'row olFormBar' }, h('button', { type: 'button', class: 'btn small', onclick: close, title: 'Esc' }, '完成'),
       small('↑', () => moveStep(l, st, l, i - 1), { disabled: i === 0, label: '上移', title: '上移（Alt+↑）' }),
@@ -524,10 +690,10 @@ function removeLane(l) {
 }
 
 function asText() {
-  return [data.title ? `# ${data.title}` : null, ...columns().flat().map((l) => [
+  return [data.title ? `# ${data.title}` : null, (data.eras || []).length ? `时间段：${data.eras.map((e) => e.name).join(' → ')}` : null, ...columns().flat().map((l) => [
     `【${l.name}】` + ((l.after || []).length ? `（接在 ${l.after.map((id) => laneOf(id)?.name).filter(Boolean).join('、')} 之后）` : ''),
     l.note || null,
-    ...l.steps.map((st, i) => `${i + 1}. ${st.title}${st.tag ? `［${st.tag}］` : ''}` + (st.body ? '\n   ' + st.body.replace(/\n/g, '\n   ') : '')),
+    ...l.steps.map((st, i) => `${i + 1}. ${st.title}${st.tag ? `［${st.tag}］` : ''}${eraOf(st.era) ? `（${eraOf(st.era).name}）` : ''}` + (st.body ? '\n   ' + st.body.replace(/\n/g, '\n   ') : '')),
   ].filter((x) => x != null).join('\n'))].filter(Boolean).join('\n\n');
 }
 
