@@ -332,30 +332,10 @@ def box_hits_rect(box: tuple, rect: tuple) -> bool:
 # ------------------------------------------------------------------------------------------------ models
 
 def mdb_aabb(data: bytes) -> tuple[tuple, tuple] | None:
-    """Model-space AABB of an MDB's vertices (rigid meshes moved by their object's bone bind matrix)."""
-    import numpy as np
-    import mdb
-    md = mdb.mdb_read(data)
-    world = mdb.bind_world(md)
-    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
-    fmts = {1: ('<f4', 4), 4: ('<f4', 3), 7: ('<f2', 4)}
-    for ob in md.objects:
-        for me in ob.meshes:
-            e = next((x for x in me.elems if x.name.lower() == 'position' and x.channel == 0), None)
-            if e is None or e.fmt not in fmts or not me.nverts:
-                continue
-            dt, n = fmts[e.fmt]
-            raw = np.frombuffer(me.vdata, np.uint8).reshape(me.nverts, me.vsize)
-            p = raw[:, e.offset:e.offset + np.dtype(dt).itemsize * n].copy().view(dt).reshape(me.nverts, n)
-            p = p[:, :3].astype(np.float64)
-            if not me.flags[1] and 0 <= ob.bone < len(world):
-                m = np.asarray(world[ob.bone], dtype=np.float64).reshape(4, 4)
-                p = p @ m[:3, :3] + m[3, :3]
-            lo = np.minimum(lo, p.min(axis=0))
-            hi = np.maximum(hi, p.max(axis=0))
-    if not np.isfinite(lo).all():
-        return None
-    return tuple(float(x) for x in lo), tuple(float(x) for x in hi)
+    """Model-space AABB of an MDB's vertices (rigid meshes moved by their object's bone bind matrix); one per distinct
+    model content in this process (pylib/mdb_bounds.py)."""
+    import mdb_bounds
+    return mdb_bounds.aabb(data)
 
 
 def mapo_models(mo, i: int) -> list[str]:  # noqa: ANN001

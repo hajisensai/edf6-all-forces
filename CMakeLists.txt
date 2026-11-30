@@ -1508,6 +1508,8 @@ add_test(NAME model_workers COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}
 set_tests_properties(model_workers PROPERTIES TIMEOUT 600)
 add_test(NAME native_cmpl COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_native_cmpl.py")
 add_test(NAME native_helpers COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_native_helpers.py")
+# The dig steps' speed-ups give the slow definitions' bytes: level-by-level section trees, the per-content MDB AABB memo.
+add_test(NAME map_dig_perf COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_map_dig_perf.py")
 add_test(NAME native_dxt1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_native_dxt1.py")
 add_test(NAME native_bc7 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_native_bc7.py")
 # tools/edf41_maps.py converting maps in processes of their own writes what one by one writes (skipped without the games)

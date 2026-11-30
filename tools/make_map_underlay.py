@@ -59,6 +59,7 @@ import map_retile  # noqa: E402,F401
 import map_underlay  # noqa: E402
 import maptexpool  # noqa: E402
 import mdb  # noqa: E402
+import mdb_bounds  # noqa: E402
 import model_workers  # noqa: E402
 
 OWNER = 'mapunderlay'   # pylib/ledger.py OWNERS
@@ -171,34 +172,6 @@ def _footprint(lo: tuple, hi: tuple, pos: tuple, rot: tuple) -> tuple[float, flo
     return (c * ux + s * uz + pos[0], -s * ux + c * uz + pos[2], (hi[0] - lo[0]) / 2, (hi[2] - lo[2]) / 2, c, s)
 
 
-def _mdb_aabb(data: bytes) -> tuple[tuple, tuple] | None:
-    """Model-space AABB of an MDB's vertices (rigid meshes moved by their object's bone bind matrix): the copy of
-    make_destruct_data.mdb_aabb."""
-    import numpy as np
-    import mdb
-    md = mdb.mdb_read(data)
-    world = mdb.bind_world(md)
-    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
-    fmts = {1: ('<f4', 4), 4: ('<f4', 3), 7: ('<f2', 4)}
-    for ob in md.objects:
-        for me in ob.meshes:
-            e = next((x for x in me.elems if x.name.lower() == 'position' and x.channel == 0), None)
-            if e is None or e.fmt not in fmts or not me.nverts:
-                continue
-            dt, n = fmts[e.fmt]
-            raw = np.frombuffer(me.vdata, np.uint8).reshape(me.nverts, me.vsize)
-            pts = raw[:, e.offset:e.offset + np.dtype(dt).itemsize * n].copy().view(dt).reshape(me.nverts, n)
-            pts = pts[:, :3].astype(np.float64)
-            if not me.flags[1] and 0 <= ob.bone < len(world):
-                m = np.asarray(world[ob.bone], dtype=np.float64).reshape(4, 4)
-                pts = pts @ m[:3, :3] + m[3, :3]
-            lo = np.minimum(lo, pts.min(axis=0))
-            hi = np.maximum(hi, pts.max(axis=0))
-    if not np.isfinite(lo).all():
-        return None
-    return tuple(float(x) for x in lo), tuple(float(x) for x in hi)
-
-
 def _mapo_models(mo, i: int) -> list[str]:  # noqa: ANN001
     """Model names a mapo entry gives record `i`: its part structs' main mdb (else their _hk mdb), and its +0x10 mdb
     (the copy of make_destruct_data.mapo_models)."""
@@ -253,7 +226,7 @@ def basements(maps: Maps, name: str, mac: bytes, lookup: map_underlay.MapLookup)
                 lookup.notes.append(f'{model} is missing from {name}.RAB: a building with it is not counted')
                 cache[model] = None
             else:
-                cache[model] = _mdb_aabb(f.data)
+                cache[model] = mdb_bounds.aabb_stored(f.stored)
         return cache[model]
     for i in range(mb.rec_n):
         at = mb.rec_off + i * bigmap.REC

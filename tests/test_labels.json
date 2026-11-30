@@ -5309,6 +5309,22 @@
    ],
    "scripts": []
   },
+  "map_dig_perf": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_map_dig_perf.py"
+   ]
+  },
   "map_hud_check": {
    "labels": [
     "plugin-native",

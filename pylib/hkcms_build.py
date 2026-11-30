@@ -94,8 +94,107 @@ def _section_tree(boxes: np.ndarray, domain: np.ndarray) -> bytes:
     return _section_tree_py(boxes, domain)
 
 
+def _encode_boxes(parent: np.ndarray, lo_b: np.ndarray, hi_b: np.ndarray) -> np.ndarray:
+    """hkshape.encode_box for n boxes at once: parent (n, 2, 3), lo_b / hi_b (n, 3) already grown by the margin ->
+    (n, 3) uint8 codes. The same double precision operations in the same order, so the same codes."""
+    p0, p1 = parent[:, 0], parent[:, 1]
+    ext = p1 - p0
+    pos = ext > 0
+    safe = np.where(pos, ext, 1.0)
+    q = np.maximum(0.0, np.stack([(lo_b - p0), (p1 - hi_b)]) / safe * 226.0)       # (2, n, 3): lower code, upper code
+    ac = np.minimum(15, np.floor(np.sqrt(q))).astype(np.int64)
+    for _ in range(16):
+        # a: p0 + a * a / 226 * ext > lo_b; c: p1 - c * c / 226 * ext < hi_b (one step down each while it holds)
+        sq = ac * ac / 226.0 * ext
+        bad = (ac > 0) & np.stack([(p0 + sq[0]) > lo_b, (p1 - sq[1]) < hi_b])
+        if not bad.any():
+            break
+        ac -= bad
+    return np.where(pos, ac[0] << 4 | ac[1], 0).astype(np.uint8)
+
+
+def _decode_boxes(parent: np.ndarray, xyz: np.ndarray) -> np.ndarray:
+    """hkshape.decode_box for n boxes at once: parent (n, 2, 3), xyz (n, 3) uint8 -> (n, 2, 3)."""
+    ext = parent[:, 1] - parent[:, 0]
+    ac = np.stack([xyz >> 4, xyz & 15]).astype(np.float64)
+    sq = ac * ac / 226.0 * ext
+    return np.stack([parent[:, 0] + sq[0], parent[:, 1] - sq[1]], axis=1)
+
+
 def _section_tree_py(boxes: np.ndarray, domain: np.ndarray) -> bytes:
-    """_section_tree's reference."""
+    """_section_tree's reference: _section_tree_ref's bytes (see _section_trees_py)."""
+    return _section_trees_py([(boxes, domain)])[0]
+
+
+def _section_trees_py(items: list[tuple[np.ndarray, np.ndarray]]) -> list[bytes]:
+    """_section_tree_ref's bytes for every (boxes, domain) of `items`, built one tree level at a time over every node of
+    that level of every tree (no recursion, one numpy call per step instead of one per node). A node of m primitives
+    sorts them by the centre along its longest axis and gives the first m // 2 to the first child, which follows it
+    directly (the second child comes 2 * (m // 2) nodes on)."""
+    if not items:
+        return []
+    ns = np.array([len(b) for b, _ in items], dtype=np.int64)
+    arrs = [np.asarray(b, dtype=np.float64) for b, _ in items]
+    doms = [np.asarray(d, dtype=np.float64) for _, d in items]
+    if ((ns == 0) | (ns > 128)).any() or any(a.shape[1:] != (2, 3) for a in arrs) or any(d.shape != (2, 3) for d in doms)             or not all(np.isfinite(a).all() for a in arrs) or not all(np.isfinite(d).all() for d in doms):
+        # what the definition does with an empty / over-long / non-finite section (its ValueError), not a guess of ours
+        return [_section_tree_ref(a, d) for a, d in zip(arrs, doms)]
+    boxes = np.concatenate(arrs)
+    first = np.cumsum(ns) - ns                       # each tree's first box (and first primitive in `order`)
+    rows = 2 * ns - 1
+    row0 = np.cumsum(rows) - rows                    # each tree's first row in `out`
+    out = np.zeros((int(rows.sum()), 4), dtype=np.uint8)
+    centres = (boxes[:, 0] + boxes[:, 1]) * 0.5
+    blo, bhi = boxes[:, 0], boxes[:, 1]
+    local = np.repeat(first, ns)                     # box -> its tree's first box: id << 1 is the local id
+    order = np.arange(len(boxes))                    # the primitives of the level's nodes, node after node
+    start = first.copy()                             # each node's first primitive in `order`
+    size = ns.copy()
+    at = row0.copy()                                 # each node's row in `out`
+    parent = np.stack(doms)
+    while True:
+        lo = np.minimum.reduceat(blo[order], start, axis=0)
+        hi = np.maximum.reduceat(bhi[order], start, axis=0)
+        xyz = _encode_boxes(parent, lo - 1e-3, hi + 1e-3)
+        out[at, :3] = xyz
+        leaf = size == 1
+        inner = ~leaf
+        if leaf.any():
+            ids = order[start[leaf]]
+            out[at[leaf], 3] = (ids - local[ids]) << 1
+        if not inner.any():
+            break
+        half = size // 2
+        out[at[inner], 3] = (half[inner] << 1) | 1
+        node_of = np.repeat(np.arange(len(start)), size)
+        key = centres[order, np.argmax(hi - lo, axis=1)[node_of]]
+        order = order[np.lexsort((key, node_of))]    # stable: ties keep the order the primitives came in
+        order = order[inner[node_of]]                # the leaves are done
+        me = _decode_boxes(parent, xyz)
+        h, m, a = half[inner], size[inner], at[inner]
+        base = np.cumsum(m) - m                      # the inner nodes' first primitives in the new `order`
+        k = len(m)
+        start, size, at = np.empty(2 * k, np.int64), np.empty(2 * k, np.int64), np.empty(2 * k, np.int64)
+        start[0::2], start[1::2] = base, base + h
+        size[0::2], size[1::2] = h, m - h
+        at[0::2], at[1::2] = a + 1, a + 2 * h
+        parent = np.repeat(me[inner], 2, axis=0)
+    raw = out.tobytes()
+    return [raw[4 * int(r0):4 * int(r0 + r)] for r0, r in zip(row0, rows)]
+
+
+def section_trees(items: list[tuple[np.ndarray, np.ndarray]]) -> list[bytes]:
+    """_section_tree of every (boxes, domain) of `items`: natively one by one when the DLL is there, else all together
+    (_section_trees_py)."""
+    import edf6native
+    if edf6native.lib() is not None:
+        return [_section_tree(b, d) for b, d in items]
+    return _section_trees_py(items)
+
+
+def _section_tree_ref(boxes: np.ndarray, domain: np.ndarray) -> bytes:
+    """The recursive definition of _section_tree_py (kept for tests/test_native_helpers.py; 15k sections of a big map take
+    half a minute this way)."""
     out = bytearray()
     centres = (boxes[:, 0] + boxes[:, 1]) * 0.5
 
@@ -228,13 +327,15 @@ class Builder:
 
     # ---- a mesh
 
-    def mesh(self, m: Mesh, string_obj: Block) -> Block:
-        """The blocks of one compressed mesh; its hknpCompressedMeshShape."""
+    def mesh(self, m: Mesh, string_obj: Block, tree: bytes | None = None) -> Block:
+        """The blocks of one compressed mesh; its hknpCompressedMeshShape. `tree`: its section tree when already built
+        (section_trees of all the meshes of a compound)."""
         tf = self.tf
         nm = len(m.prims)
         keys = m.max_key + 1
         bpk = keys.bit_length()
-        sec_nodes = tf.new('hkcdCompressedAabbCodecs::Aabb4BytesCodec', 2 * nm - 1, _section_tree(m.boxes, m.domain))
+        sec_nodes = tf.new('hkcdCompressedAabbCodecs::Aabb4BytesCodec', 2 * nm - 1,
+                           tree if tree is not None else _section_tree(m.boxes, m.domain))
         nodes = tf.new('hkcdCompressedAabbCodecs::Aabb5BytesCodec', 1, hkcms.encode_box(m.domain, m.domain) + b'\0\0')
         runs = _runs(m.values)
         sections = tf.new(SECTION)
@@ -493,9 +594,10 @@ def build_collision(donor: bytes, terrain_name: str, heights: np.ndarray | None,
     def shapes_of(parts: list[tuple[np.ndarray, np.ndarray, np.ndarray]], name: str) -> Block:
         so = b.string_object('{"name": "%s",id=%d }' % (name, len(made)))
         items, doms, bits = [], [], []
-        for verts, prims, vals in parts:
-            m = make_mesh(verts, prims, vals)
-            items.append(b.mesh(m, so))
+        made_m = [make_mesh(verts, prims, vals) for verts, prims, vals in parts]
+        trees = section_trees([(m.boxes, m.domain) for m in made_m])
+        for m, t in zip(made_m, trees):
+            items.append(b.mesh(m, so, t))
             doms.append(m.domain)
             bits.append((m.max_key + 1).bit_length())
         if len(items) == 1:

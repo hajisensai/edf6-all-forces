@@ -173,7 +173,8 @@ def _compound(b: hkcms_build.Builder, meshes: list[hkcms_build.Mesh], text: str)
     if len(meshes) >= MAX_INSTANCES:
         raise ValueError(f'{len(meshes)} meshes in one compound')
     so = b.string_object(text)
-    shapes = [b.mesh(m, so) for m in meshes]
+    trees = hkcms_build.section_trees([(m.boxes, m.domain) for m in meshes])
+    shapes = [b.mesh(m, so, t) for m, t in zip(meshes, trees)]
     return b.compound(shapes, [m.domain for m in meshes], [(m.max_key + 1).bit_length() for m in meshes], so)
 
 
