@@ -33,6 +33,14 @@ void Pose(float,const void*,const void*,const float*) noexcept { ++poses; }
 void Restore() noexcept { ++restores; }
 void NoteRootRefusal(framerate::Refusal) noexcept { ++refusals; }
 }  // namespace frameobjects
+// R1's deferred hit poses (frame_rate_tick_pose.cpp, patched code: not run here): installed with the view, flushed at
+// each fence after the blends go.
+namespace tickpose {
+int installs=0,flushes=0;
+bool Install() noexcept { ++installs; return true; }
+void Flush() noexcept { ++flushes; }
+void TakeCounts(unsigned& a,unsigned& b,unsigned& c) noexcept { a=b=c=0; }
+}  // namespace tickpose
 
 namespace {
 int checks=0,failures=0;
@@ -84,7 +92,7 @@ unsigned char* ImageFor(std::uintptr_t function,unsigned rva) noexcept {
 unsigned char* stepImage=nullptr;
 
 // Fixtures. Kept for the whole run (Readable's page cache never sees them freed).
-alignas(16) unsigned char cam[0x400]{},cam2[0x400]{};
+alignas(16) unsigned char cam[0xC00]{},cam2[0xC00]{};   // to the HUD marks' copy (+0xB00..+0xB40)
 alignas(16) unsigned char human[0x2000]{},human2[0x2000]{},vehicle[0x1200]{},vehicle2[0x1200]{},weapon[0x1200]{};
 alignas(16) unsigned char lodInst[0x40]{},lodInst2[0x40]{},lods[2*kLodStride]{};
 alignas(16) unsigned char ctrlA[16]{},ctrlB[16]{},ctrlC[16]{},ctrlD[16]{};
@@ -758,6 +766,39 @@ void RootSampling() {
     Fence();
     Check(Counted().roots==0,"root gap: and none counted");
 }
+// 5. The HUD marks (§4.3.1): the player camera's slot 3 copies +0x220 to +0xB00 at the recording, before the
+// projection blends; the blend goes into the copy too while it still holds the step, and back at the fence.
+void HudMarks() {
+    Reset();
+    stepImage=ImageFor(reinterpret_cast<std::uintptr_t>(&StandInStep),kCameraStep);
+    const M4 a=Pose(0.0f,0,0,0),b=Pose(0.4f,4,0,2);
+    Put<const void*>(cam,0,stepImage+kGhostCameraVt);
+    TickTo(cam,a,1.0f);
+    TickTo(cam,b,1.0f);
+    const int flushesBefore=tickpose::flushes;
+    Frame0(0.5f);
+    std::memcpy(cam+kMarks,World(cam),64);   // slot 3 at 0x11979B4: the step's matrix
+    Project(cam);
+    Check(Same(cam+kMarks,World(cam),64) && !Same(World(cam),b.m,64),"marks: the copy gets the camera's blend");
+    Fence();
+    Check(Same(cam+kMarks,b.m,64) && Same(World(cam),b.m,64),"marks: the fence puts the step back in the copy");
+    Check(tickpose::flushes==flushesBefore+1,"marks: the fence flushes R1's hit poses once");
+    // A copy that is not the step's (slot 3 did not run, someone else's) is left alone.
+    const M4 other=Pose(0.0f,9,9,9);
+    Frame0(0.5f);
+    std::memcpy(cam+kMarks,other.m,64);
+    Project(cam);
+    Check(Same(cam+kMarks,other.m,64),"marks: a copy that is not the step's is not written");
+    Fence();
+    Check(Same(cam+kMarks,other.m,64),"marks: nor put back");
+    // Another camera class: no marks copy at +0xB00.
+    Put<const void*>(cam,0,nullptr);
+    Frame0(0.5f);
+    std::memcpy(cam+kMarks,b.m,64);
+    Project(cam);
+    Check(Same(cam+kMarks,b.m,64),"marks: only CharacterGhostCamera's copy");
+    Fence();
+}
 }  // namespace
 }  // namespace crew
 
@@ -775,6 +816,7 @@ int main() {
     RootSampling();
     RootIdentity();
     Off();
+    HudMarks();
     std::printf("frame_rate_view: %d checks, %d failed\n",checks,failures);
     return failures ? 1 : 0;
 }

@@ -13,7 +13,8 @@
 // On a frame with ticks the phase is 1 and the camera is drawn as the last step left it, as the game does. On a frame
 // without, the camera is drawn at InterpolateRigid(prev, cur, alpha) and the field at the same blend: the picture is one
 // tick behind the simulation, never ahead of it. The HUD after System::Update (0x7058B7) sees the same camera as the
-// picture. The step's own state goes back right after the same frame's end fence (0x11A305A -> 0x111CC20: the render
+// picture: the player camera's marks read their own copy of the matrix (+0xB00, taken by its slot 3 at the recording,
+// before the projection), which gets the blend with +0x220. The step's own state goes back right after the same frame's end fence (0x11A305A -> 0x111CC20: the render
 // thread has drawn the frame), before the next frame's Application::Update (the network, EOS / EDF6Coop's room, the
 // wind) and its step: the blend lives only while the frame is drawn (the review of #386, 3). A camera something else
 // wrote after its step (the bytes differ from cur) is left alone; a blend something else overwrote is not put back (the
@@ -40,12 +41,12 @@
 // takes its anchor from the drawn pose, so D cancels there. Riding it is no gap: firstperson.cpp sets the riding view
 // to the identity and hides the body bones, so the riding stepT moves nothing and the vehicle's D written here stays.
 // Other soldiers in the same vehicle get the vehicle's D through the riders path (#395). Frames with ticks are not
-// touched; whether the render thread can read a pose a tick is writing (R1 in the plan) is open: the stock copy
-// rec+0xB0 -> inst+0x30 (0x1100F10) runs from the recording's slot 3 loop for soldiers, but not every caller of
-// 0x1100F10 is traced (docs/unlimited-fps-re.md).
+// touched. The render thread does draw the recording while the ticks run (R1, docs/unlimited-fps-re.md §4.3.2): the one
+// tick-side copy over a drawn pose found, the hit reaction's (0x571E40), waits for the end fence (frame_rate_tick_pose.cpp).
 #include "frame_rate_view.h"
 #include "soldier_factory.h"
 #include "frame_rate_objects.h"
+#include "frame_rate_tick_pose.h"
 #include "render_record.h"
 #include "frame_rate_logic.h"
 #include "fp_view.h"
@@ -69,6 +70,12 @@ constexpr unsigned kFenceCall=0x11A305A,kFence=0x111CC20;
 // lea rdx,[rsp+38h]; call 0x118DF40
 const unsigned char kCameraStepSig[]={0x48,0x8D,0x54,0x24,0x38,0xE8,0x95,0x49,0xFF,0xFF};
 constexpr unsigned kWorld=0x220,kFov=0x24;
+// The HUD marks' camera (docs/unlimited-fps-re.md §4.3.1): CharacterGhostCamera's slot 3 (0xF8210, called by the
+// recording at 0x11979B4, before its projections) copies the world matrix +0x220..+0x25F to +0xB00..+0xB3F (and +0x530
+// to +0xB40); its slot 5 (0xF7B80: 0xF7C7D, 0xF8156 -> 0xF6CF0) reads that copy on the render thread (0x11977F0, from
+// Application::Update 0x7058B7, records {0x118D810, camera} through 0x118E500; 0x118D810 calls slot 5), after this
+// frame's recording and before its end fence. Nothing else writes +0xB00..+0xB3F.
+constexpr unsigned kGhostCameraVt=0x1768C10,kMarks=0xB00;
 constexpr float kCutMove=10.0f,kCutTurn=1.0f;   // in one tick: 600 m/s, 57 degrees
 constexpr unsigned kCameras=8;
 
@@ -78,6 +85,7 @@ struct Camera {
     float prevFov=0.0f,curFov=0.0f,shownFov=0.0f;
     unsigned age=0;              // frames with ticks since its last step
     bool havePrev=false,cut=false,written=false;
+    bool marksWritten=false;     // its HUD marks' copy (+0xB00) holds the blend too
 };
 Camera cameras[kCameras];
 float alphaNow=1.0f;
@@ -290,8 +298,11 @@ void RestoreCameras() noexcept {
                 std::memcpy(bytes+kWorld,c.cur,sizeof(c.cur));
                 if(fov==c.shownFov)std::memcpy(bytes+kFov,&c.curFov,4);
             }
+            if(c.marksWritten && !std::memcmp(bytes+kMarks,c.shown,sizeof(c.shown)))
+                std::memcpy(bytes+kMarks,c.cur,sizeof(c.cur));
         } __except(EXCEPTION_EXECUTE_HANDLER) {}
         c.written=false;
+        c.marksWritten=false;
     }
 }
 void RestoreFrame() noexcept {
@@ -305,7 +316,10 @@ using FenceFn=void*(*)(void*,void*,void*,void*);
 void* FrameEndHook(void* a,void* b,void* c,void* d) {
     void* const r=reinterpret_cast<FenceFn>(image+kFence)(a,b,c,d);
     poseDue=false;
-    if(on)RestoreFrame();
+    if(on) {
+        RestoreFrame();
+        tickpose::Flush();   // R1: the draw poses the ticks left to the fence (frame_rate_tick_pose.cpp)
+    }
     return r;
 }
 
@@ -413,6 +427,14 @@ void BeforeProject(void* camera,const int*,bool first) noexcept {
         std::memcpy(bytes+kWorld,c->shown,sizeof(c->shown));
         std::memcpy(bytes+kFov,&c->shownFov,4);
         c->written=true;
+        // The HUD marks (the camera's slot 5 on the render thread) project with the copy slot 3 took at the recording,
+        // before this blend: the step's matrix. The copy gets the blend too, when it is the step's (cur), so the marks
+        // sit on the picture; the end fence puts it back with +0x220.
+        if(At<const unsigned char*>(bytes,0)==image+kGhostCameraVt &&
+           !std::memcmp(bytes+kMarks,c->cur,sizeof(c->cur))) {
+            std::memcpy(bytes+kMarks,c->shown,sizeof(c->shown));
+            c->marksWritten=true;
+        }
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 }  // namespace
@@ -477,6 +499,7 @@ bool Install() noexcept {
     }
     renderrecord::SetProject(renderrecord::Slot::kFrameRate,&BeforeProject);
     frameobjects::Install();
+    tickpose::Install();   // R1 (logged when refused: the hit reaction then copies inside the tick, as the game does)
     on=true;
     return true;
 }
