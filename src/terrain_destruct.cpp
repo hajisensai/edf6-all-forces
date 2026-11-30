@@ -98,6 +98,7 @@ using terraindig::hk::kInstanceFlags;
 using terraindig::hk::kInstanceEnabled;
 constexpr float kFieldMismatch=0.5f;   // m a field sample may sit under its render surface and still be dug with it
 constexpr int kMostLogs=64;
+constexpr int kMostShallowLogs=8;   // blasts too small to dig (HostBlasts): kept off kMostLogs' budget
 constexpr std::size_t kMostHeard=256;   // blasts waiting for the tick (a frame of more is cut)
 constexpr ULONGLONG kRetireFrames=3;     // frames a retired chunk image lives on (the render thread may still draw it)
 // City model blocks (docs/map-redesign-re-mdxground.md): each MDB mesh is built by 0x1106050(meshRec, device, p3,
@@ -698,18 +699,21 @@ const unsigned char* Body(const unsigned char* world,std::uint32_t id) noexcept 
     const unsigned char* b=bodies+static_cast<std::size_t>(index)*kBodySize;
     return Readable(b,kBodySize) && (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)==index ? b : nullptr;
 }
-// The piece's height field underlay: a field in the placement's space, its first sample near the piece's corner. The
-// field is one instance of the model's merged compound (terraindig::hk: the game merges a model's bodies when it builds
-// them), or a body of its own when it is the model's only shape: every body's shape tree is walked.
-bool FindField(Placed& p,std::size_t* fieldsSeen) noexcept {
-    *fieldsSeen=0;
+// The piece's height field underlay: the field in the placement's space that is the one the installer wrote for the
+// piece's model (Piece::field: its first sample, steps and samples; terraindig::FieldIs). The field is one instance of
+// the model's merged compound (terraindig::hk: the game merges a model's bodies when it builds them, the underlay a
+// compound of one instance that carries its place, pylib/map_underlay.py wrap), or a body of its own when it is the
+// model's only shape: every body's shape tree is walked. Two fields matching (two models' fields on one spot) are
+// refused: which one the piece's ground lies on cannot be told.
+struct FieldSearch { std::size_t seen=0,aligned=0,matching=0; float x0=0.0f,z0=0.0f; std::int32_t resX=0,resZ=0; };
+bool FindField(Placed& p,FieldSearch* fs) noexcept {
+    *fs=FieldSearch{};
     const unsigned char* world=HavokWorld();
     if(!world)return false;
     const auto bodies=At<const unsigned char*>(world,kWorldBodies);
     const std::uint32_t count=At<std::uint32_t>(world,kWorldBodyCount);
-    const terraindig::Piece& c=p.d->pieces[p.piece];
+    const terraindig::Field& want=p.d->pieces[p.piece].field;
     const auto readable=[](const void* q,std::size_t n){ return Readable(q,n); };
-    float best=1e30f;
     for(std::uint32_t k=0;bodies && k<count && k<0x400000;++k) {
         const unsigned char* b=bodies+static_cast<std::size_t>(k)*kBodySize;
         if(!Readable(b,kBodySize))continue;
@@ -723,7 +727,7 @@ bool FindField(Placed& p,std::size_t* fieldsSeen) noexcept {
             if(!Readable(shape,0xC0))return;
             auto* geom=At<unsigned char*>(shape,kShapeGeom);
             if(!geom || !Readable(geom,0x50) || At<const unsigned char*>(geom,0)!=image+kFieldGeomVtbl)return;
-            ++*fieldsSeen;
+            ++fs->seen;
             if(at.scaled)return;   // a scaled instance: its samples are not the grid the dig writes
             const float* s=reinterpret_cast<const float*>(shape+kShapeIntToFloat);
             const std::int32_t resX=At<std::int32_t>(geom,kGeomResX),resZ=At<std::int32_t>(geom,kGeomResZ);
@@ -737,16 +741,36 @@ bool FindField(Placed& p,std::size_t* fieldsSeen) noexcept {
             if(!aligned)return;
             float local[3];
             ToModel(p.m,at.t,local);
-            if(std::fabs(local[1])>1.0f || local[0]<c.lo[0]-1.0f || local[0]>c.hi[0]+1.0f || local[2]<c.lo[2]-1.0f ||
-               local[2]>c.hi[2]+1.0f)return;
-            const float off=std::fabs(local[0]-c.lo[0])+std::fabs(local[2]-c.lo[2]);
-            if(off>=best)return;
-            best=off;
+            if(std::fabs(local[1])>1.0f)return;
+            ++fs->aligned;
+            if(!terraindig::FieldIs(want,local[0],local[2],s[0],s[2],resX,resZ)) {
+                // the nearest by its first sample, for the log
+                const float off=std::fabs(local[0]-want.x0)+std::fabs(local[2]-want.z0);
+                if(!fs->resX || off<std::fabs(fs->x0-want.x0)+std::fabs(fs->z0-want.z0)){fs->x0=local[0];fs->z0=local[2];fs->resX=resX;fs->resZ=resZ;}
+                return;
+            }
+            if(++fs->matching>1)return;
             p.undo.field={top,shape,storage,resX,resZ,At<float>(geom,kGeomScale),At<float>(geom,kGeomOffset),local[1]};
             p.grid={local[0],local[2],s[0],s[2],resX,resZ};
         });
     }
-    return p.undo.field.storage!=nullptr;
+    if(fs->matching==1)return true;
+    p.undo.field={};
+    return false;
+}
+// Why FindField found no field of the piece (a line ending ": not dug"). `what`: after the instance number.
+void LogNoField(const Placed& p,const char* what,const FieldSearch& fs) noexcept {
+    const terraindig::Field& w=p.d->pieces[p.piece].field;
+    if(!w.resX){Log("TERRAINDIG instance %u%s: its piece has no underlay field in the dig data: not dug",p.instance,what);return;}
+    if(fs.matching>1) {
+        Log("TERRAINDIG instance %u%s: %zu height fields match its field %ux%u at %.2f %.2f: which one is its ground cannot be "
+            "told: not dug",p.instance,what,fs.matching,w.resX,w.resZ,static_cast<double>(w.x0),static_cast<double>(w.z0));
+        return;
+    }
+    Log("TERRAINDIG instance %u%s: none of %zu height fields (%zu along the placement) is its field %ux%u step %.3f x %.3f at "
+        "%.2f %.2f (the nearest: %dx%d at %.2f %.2f): not dug",p.instance,what,fs.seen,fs.aligned,w.resX,w.resZ,
+        static_cast<double>(w.sx),static_cast<double>(w.sz),static_cast<double>(w.x0),static_cast<double>(w.z0),fs.resX,fs.resZ,
+        static_cast<double>(fs.x0),static_cast<double>(fs.z0));
 }
 // A block's meshes: each MeshLeaf the one copy the build hook took of it in the piece's own model (the resource whose
 // holder was made under the piece's name: a block's placements are each another model of the same meshes, and two
@@ -789,33 +813,23 @@ bool ResolveBlockMeshes(Placed& p) noexcept {
     }
     return true;
 }
-// The installer measured what lies over the placement's field on the field it found (pylib/dig_cover.py); another
-// field (a MAD not the one the DESTRUCT was made from) would read that cover at the wrong samples: not dug.
-bool CoverFits(const Placed& p) noexcept {
-    if(terraindig::CoverFits(*p.d,p.instance,p.undo.field.resX,p.undo.field.resZ))return true;
-    const terraindig::Cover& c=p.d->covers[p.instance];
-    Log("TERRAINDIG instance %u: its cover was measured on a %ux%u field, the world's is %dx%d: not dug",p.instance,c.resX,
-        c.resZ,p.undo.field.resX,p.undo.field.resZ);
-    return false;
-}
-
 bool Resolve(Placed& p) noexcept {
     if(p.resolved)return p.usable;
     p.resolved=true;
     const terraindig::Piece& c=p.d->pieces[p.piece];
     if(p.block) {
         if(!ResolveBlockMeshes(p))return false;
-        std::size_t fields=0;
-        if(!FindField(p,&fields)) {
-            Log("TERRAINDIG instance %u (block %s): no height field underlay found (%zu height fields in the world, none on "
-                "this block): not dug",p.instance,terraindig::PieceName(*p.d,c),fields);
+        FieldSearch fs;
+        if(!FindField(p,&fs)) {
+            char what[96];
+            std::snprintf(what,sizeof what," (block %s)",terraindig::PieceName(*p.d,c));
+            LogNoField(p,what,fs);
             return false;
         }
         Log("TERRAINDIG instance %u (block %s): %zu meshes, field %dx%d step %.3f x %.3f at %.2f %.2f %.2f (model)",p.instance,
             terraindig::PieceName(*p.d,c),p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,static_cast<double>(p.grid.sx),
             static_cast<double>(p.grid.sz),static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),
             static_cast<double>(p.grid.z0));
-        if(!CoverFits(p))return false;
         p.usable=true;
         return true;
     }
@@ -838,17 +852,15 @@ bool Resolve(Placed& p) noexcept {
         Log("TERRAINDIG instance %u: %u of %u leaves without their copy: not dug",p.instance,missing,c.leafCount);
         return false;
     }
-    std::size_t fields=0;
-    if(!FindField(p,&fields)) {
-        Log("TERRAINDIG instance %u: no height field underlay found (%zu height fields in the world, none on this piece): not dug",
-            p.instance,fields);
+    FieldSearch fs;
+    if(!FindField(p,&fs)) {
+        LogNoField(p,"",fs);
         return false;
     }
     Log("TERRAINDIG instance %u: %zu leaves, field %dx%d step %.3f x %.3f at %.2f %.2f %.2f (model), %s",p.instance,
         p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,static_cast<double>(p.grid.sx),static_cast<double>(p.grid.sz),
         static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),static_cast<double>(p.grid.z0),
         p.undo.field.top==p.undo.field.shape ? "a body of its own" : "in the model's compound");
-    if(!CoverFits(p))return false;
     p.usable=true;
     return true;
 }
@@ -988,10 +1000,11 @@ void DisableGroundOver(Placed& p,const unsigned char* world,float x,float surfac
     if(!body)return;
     auto* top=At<unsigned char*>(body,kBodyShape);
     if(!top)return;
-    // This piece's: the body that holds its field (the model's merged compound), or one at the placement.
-    const float* t=reinterpret_cast<const float*>(body+kBodyPos);
-    if(top!=p.undo.field.top &&
-       (std::fabs(t[0]-p.m[12])>0.05f || std::fabs(t[1]-p.m[13])>0.05f || std::fabs(t[2]-p.m[14])>0.05f))return;
+    // Only this piece's own ground: the body that holds its field (the game merges a model's bodies into one compound,
+    // terraindig::hk), the only body the installer measured the gaps of (make_destruct_data.ground_gaps: the field's
+    // model's bodies). Another model's body (a map's models all sit at the map's origin, so a body at the placement is
+    // no sign of the piece's) is no ground of this piece.
+    if(top!=p.undo.field.top)return;
     terraindig::hk::KeyHit kh;
     if(!terraindig::hk::KeyToInstance(top,key,p.undo.field.shape,[](const void* q,std::size_t n){ return Readable(q,n); },&kh))
         return;
@@ -1000,11 +1013,23 @@ void DisableGroundOver(Placed& p,const unsigned char* world,float x,float surfac
     auto& flags=*reinterpret_cast<std::uint16_t*>(inst+kInstanceFlags);
     if(!(flags&kInstanceEnabled) || p.undo.instances.count(inst))return;
     const std::uint32_t count=kh.count,index=kh.index;
-    const float gap=terraindig::GroundGap(*p.d,p.piece,static_cast<std::uint32_t>(count),index);
-    if(!(gap<=terraindig::kGapMost)) {
+    float gap=0.0f;
+    if(!terraindig::GroundGap(*p.d,p.piece,count,index,&gap)) {
+        // a mesh straight in the merged compound (a model's ground of one mesh body): turning it off takes it whole
         if(p.offGround.insert(index).second && logs++<kMostLogs)
-            Log("TERRAINDIG instance %u: ground mesh instance %u of %u stands %.2f m off the field: left on (not dug through)",
-                p.instance,index,count,static_cast<double>(gap));
+            Log("TERRAINDIG instance %u: ground mesh instance %u of %u: the dig data has no gap of it (no ground compound "
+                "of %u instances measured): left on (not dug through)",p.instance,index,count,count);
+        return;
+    }
+    if(!(gap<=terraindig::kGapMost)) {
+        if(p.offGround.insert(index).second && logs++<kMostLogs) {
+            if(std::isfinite(gap))
+                Log("TERRAINDIG instance %u: ground mesh instance %u of %u stands %.2f m off the field: left on (not dug "
+                    "through)",p.instance,index,count,static_cast<double>(gap));
+            else
+                Log("TERRAINDIG instance %u: ground mesh instance %u of %u reaches past the field's edge (no field under "
+                    "part of it): left on (not dug through)",p.instance,index,count);
+        }
         return;
     }
     p.undo.instances.emplace(inst,flags);
@@ -1109,22 +1134,41 @@ bool Apply(const terraindig::Event& e) noexcept {
     ToModel(p.m,e.centre,b.centre);
     b.radius=e.radius;b.damage=e.damage;
     terraindig::Depths trial=p.depths;
+    // why the samples under the blast were not dug (logged when none was)
+    struct Why { int samples=0,offGrid=0,noMesh=0,covered=0,mismatch=0,noDig=0; float worst=0.0f; } why;
     const auto ground=[&](float x,float z,float* y) {
+        ++why.samples;
         const std::int32_t i=static_cast<std::int32_t>(std::lround((x-p.grid.x0)/p.grid.sx));
         const std::int32_t j=static_cast<std::int32_t>(std::lround((z-p.grid.z0)/p.grid.sz));
-        if(!terraindig::InGrid(p.grid,i,j) || !Surface(p,x,z,y))return false;
+        if(!terraindig::InGrid(p.grid,i,j)){++why.offGrid;return false;}
+        if(!Surface(p,x,z,y)){++why.noMesh;return false;}
         // other ground over this sample under the blast's sphere top takes the blast (a street block over the FMB)
-        if(terraindig::Covered(*p.d,p.instance,i,j,b.centre[1]+b.radius))return false;
-        return std::fabs(*y-SampleHeight(p,i,j))<=kFieldMismatch;
+        if(terraindig::Covered(*p.d,p.instance,i,j,b.centre[1]+b.radius)){++why.covered;return false;}
+        const float off=std::fabs(*y-SampleHeight(p,i,j));
+        if(off<=kFieldMismatch)return true;
+        ++why.mismatch;why.worst=std::max(why.worst,off);
+        return false;
     };
     const auto noDig=[&](float x,float z) {
         const float m[3]={x,0.0f,z};
         float w[3];
         ToWorld(p.m,m,w);
-        return terraindig::NoDig(*p.d,w[0],w[2]);
+        const bool no=terraindig::NoDig(*p.d,w[0],w[2]);
+        why.noDig+=no ? 1 : 0;
+        return no;
     };
     const terraindig::Changed c=terraindig::Dig(trial,p.grid,b,e.depth,ground,noDig);
-    if(!c.points)return false;
+    if(!c.points) {
+        if(logs++<kMostLogs || Cfg().debug)
+            Log("TERRAINDIG event %u: instance %u at %.1f %.1f %.1f r %.1f depth %.2f: nothing dug: of %d samples under the "
+                "blast %d off the field's grid, %d under no ground mesh, %d under other ground (cover), %d with the field more "
+                "than %.1f m off the ground mesh (worst %.2f m), %d outside the dig rectangle%s",e.seq,e.instance,
+                static_cast<double>(e.centre[0]),static_cast<double>(e.centre[1]),static_cast<double>(e.centre[2]),
+                static_cast<double>(e.radius),static_cast<double>(e.depth),why.samples,why.offGrid,why.noMesh,why.covered,
+                why.mismatch,static_cast<double>(kFieldMismatch),static_cast<double>(why.worst),why.noDig,
+                why.samples ? "" : " (no sample: the blast's box misses the grid, or no depth)");
+        return false;
+    }
     std::size_t drawn=0,rebuilt=0;
     if(!Commit(p,trial,c.i0,c.j0,c.i1,c.j1,&drawn,&rebuilt)){Log("TERRAINDIG event %u of instance %u refused",e.seq,e.instance);return false;}
     if(logs++<kMostLogs || Cfg().debug)
@@ -1336,8 +1380,18 @@ void HostBlasts(std::vector<Heard>& blasts) noexcept {
             terraindig::Blast b{};
             ToModel(p.m,h.centre,b.centre);
             b.radius=h.radius;b.damage=h.damage;
-            const float depth=terraindig::CentreDepth(b,params,HardnessAt(p,b.centre[0],b.centre[2]));
-            if(!(depth>0.0f))continue;
+            const int hard=HardnessAt(p,b.centre[0],b.centre[2]);
+            const float depth=terraindig::CentreDepth(b,params,hard);
+            if(!(depth>0.0f)) {
+                // a blast under the dig's least radius (most of a fight's small arms) or of no damage: its own few lines
+                static int shallow=0;
+                if(shallow++<kMostShallowLogs || Cfg().debug)
+                    Log("TERRAINDIG instance %u: blast radius %.2f m damage %.1f (hardness %d) digs no depth (least radius "
+                        "%.2f m, full depth at damage %.1f): not dug",p.instance,static_cast<double>(h.radius),
+                        static_cast<double>(h.damage),hard,static_cast<double>(params.minRadius),
+                        static_cast<double>(params.damageRef));
+                continue;
+            }
             const terraindig::Event e{node.NextSeq(p.instance),p.instance,{h.centre[0],h.centre[1],h.centre[2]},h.radius,
                                       h.damage,depth};
             if(Apply(e))node.Dug(e,p.applied);

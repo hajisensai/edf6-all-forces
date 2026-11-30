@@ -43,9 +43,12 @@ Writing: one body per terrain model named `<model>.<node of the model's ground b
 splits body names at '.', the model part picks the placed object: docs/map-format.md), with the model's ground body
 cinfo as the template: static (motionType / qualityId as the stock ground), materialId of the ground,
 collisionFilterInfo FILTER_INFO (layer 17 in bits 0-4, the 0xD929F0 layout; docs/map-redesign-re-havok.md),
-orientation identity and position (x0, 0, z0), the grid's first sample in the model space (a height field's own space
-starts at its first sample; the body sits in the placed object's space like the stock ground body, every placement of
-the model).
+orientation identity and position 0. Its shape is an hknpCompoundShape of one instance, the field, translated to
+(x0, 0, z0), the grid's first sample in the model space (a height field's own space starts at its first sample): the
+loader merges a model's bodies into one compound and drops every body's own position on the way (0x142C40 calls the
+merge 0x1812D0 with no transform, 0x181420 gives each instance the identity: a field placed by its body position lay at
+the model's origin, live round 4 2026-12-01), so the field's place is carried by an instance, the one transform the
+merged compound keeps (`wrap` / `field_of`).
 
 The model's placements are mapb records: position (+0x04), rotation in degrees (+0x10 x, +0x14 y, +0x18 z), turned
 into the object matrix the way the map loader does (0x1169B0: _rotation).
@@ -60,6 +63,7 @@ import numpy as np
 
 import bigmap
 import hkcms
+import hkcms_build
 import hkfile
 import hkheightfield
 import hkshape
@@ -698,6 +702,35 @@ class Report:
         return out
 
 
+def wrap(tf: hkfile.Tagfile, field: hkfile.Block, x0: float, z0: float, name: str) -> hkfile.Block:
+    """The underlay body's shape: an hknpCompoundShape of one instance, `field` translated to (x0, 0, z0) (the module
+    doc's Writing: the merged compound keeps an instance's transform, never a body's position)."""
+    aabb = field.value['aabb']
+    lo, hi = np.array(aabb['min'].vec(3)), np.array(aabb['max'].vec(3))
+    at = np.array((x0, 0.0, z0))
+    b = hkcms_build.Builder(tf)
+    return b.compound([field], [np.array([lo + at, hi + at])], [field.value['numShapeKeyBits'].int()],
+                      b.string_object('{"name": "%s",id=0 }' % name), [(float(x0), 0.0, float(z0))])
+
+
+def field_of(shape: hkfile.Block | None) -> tuple[hkfile.Block, float, float] | None:
+    """(the height field, x0, z0) of an underlay body's shape (`wrap`'s: a compound of one unrotated, unscaled instance
+    of a height field, x0 / z0 its translation; y 0), None for any other shape."""
+    if shape is None or shape.type.full_name != 'hknpCompoundShape':
+        return None
+    inst = shape.value['instances']['elements'].target
+    if inst is None or inst.count != 1:
+        return None
+    e = inst[0]
+    child = e['shape'].target
+    if child is None or child.type.full_name != hkheightfield.SHAPE:
+        return None
+    rot, scale, t = e['rotation'].vec(4), e['scale'].vec(3), e['translation'].vec(3)
+    if any(abs(a - w) > 1e-6 for a, w in zip(rot, (0.0, 0.0, 0.0, 1.0))) or any(abs(a - 1.0) > 1e-6 for a in scale)             or abs(t[1]) > 1e-6:
+        return None
+    return child, t[0], t[2]
+
+
 def _cinfos(tf: hkfile.Tagfile) -> tuple[hkfile.Block, hkfile.Block]:
     """(the system data, its body cinfo array) of the scene's first system."""
     scene = tf.root_variant('hknpPhysicsSceneData')
@@ -923,7 +956,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
     tf = hkfile.read(hkt)
     system, cinfos = _cinfos(tf)
     names = [cinfos[j]['name'].string() for j in range(cinfos.count)]
-    added: list[tuple[int, str, hkfile.Block, Vec3]] = []
+    added: list[tuple[int, str, hkfile.Block]] = []
     for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing):
         tmpl = grounds[0]
         pr = PieceReport(model, spacing=d)
@@ -959,7 +992,8 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
             pr.above = above(tri, g, stored)
         node = names[tmpl].split('.', 1)[1] if '.' in names[tmpl] else model
         prefix = names[tmpl].split('.', 1)[0]
-        added.append((tmpl, f'{prefix}.{node}{TAG}0', shape, (g.x0, 0.0, g.z0)))
+        name = f'{prefix}.{node}{TAG}0'
+        added.append((tmpl, name, wrap(tf, shape, g.x0, g.z0, name)))
     # a block found to have no CLEAR quad was cut into cells above, before its field was solved: built again from the
     # MAD as given, with it refused (lookup.refused) and so not retiled, its ground stays as it was, the state that says
     # "not dug" to the run time and to tools/make_destruct_data.py (mad_dig_models: 'not retiled')
@@ -973,13 +1007,13 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         new = tf.new(cinfos.type, cinfos.count + len(added))
         for j in range(cinfos.count):
             cinfos.copy_element(j, new, j)
-        for k, (tmpl, name, shape, origin) in enumerate(added, cinfos.count):
+        for k, (tmpl, name, shape) in enumerate(added, cinfos.count):
             cinfos.copy_element(tmpl, new, k)
             e = new[k]
             e['shape'].set_target(shape)
             e['name'].set_target(tf.string(name))
             e['collisionFilterInfo'].set_int(FILTER_INFO)
-            e['position'].set_vec(origin)
+            e['position'].set_vec((0.0, 0.0, 0.0))
             e['orientation'].set_vec((0.0, 0.0, 0.0, 1.0))
         system.value['bodyCinfos'].set_target(new)
         count = new.count
@@ -1041,7 +1075,7 @@ def dispatch_problems(tf: hkfile.Tagfile) -> list[str]:
 
 def verify(mad: bytes) -> tuple[list[str], dict]:
     """(problems, stats) of a MAD's underlay bodies: every one static, filter info FILTER_INFO, orientation identity,
-    a height field whose fields, sizes and tree are consistent (hkheightfield.problems), the run-time memory of them
+    position 0, a compound of one instance (`field_of`) of a height field whose fields, sizes and tree are consistent (hkheightfield.problems), the run-time memory of them
     all under MEMORY_LIMIT; and no shape of the file that would assert once merged into a compound
     (dispatch_problems)."""
     tf = hkfile.read(bigmap.Marc.parse(mad).get('collision.hkt'))
@@ -1058,10 +1092,13 @@ def verify(mad: bytes) -> tuple[list[str], dict]:
             problems.append(f'{b.name}: motion type {b.motion_type}')
         if any(abs(a - w) > 1e-6 for a, w in zip(b.orientation, (0.0, 0.0, 0.0, 1.0))):
             problems.append(f'{b.name}: orientation {b.orientation}')
-        sh = b.shape
-        if sh is None or sh.type.full_name != hkheightfield.SHAPE:
-            problems.append(f'{b.name}: not a height field')
+        if any(abs(a) > 1e-6 for a in b.position):
+            problems.append(f'{b.name}: position {b.position} (the merged compound drops it: wrap)')
+        got = field_of(b.shape)
+        if got is None:
+            problems.append(f'{b.name}: not a height field in a compound of one translated instance (wrap)')
             continue
+        sh = got[0]
         for msg in hkheightfield.problems(sh):
             problems.append(f'{b.name}: {msg}')
         r = hkheightfield.read(sh)
