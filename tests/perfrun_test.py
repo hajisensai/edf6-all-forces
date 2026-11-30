@@ -25,7 +25,9 @@ Exit code 1 when one fails.
 """
 from __future__ import annotations
 
+import contextlib
 import inspect
+import io
 import json
 import os
 import sys
@@ -1446,6 +1448,35 @@ def flip_run() -> None:
         shutil.rmtree(d, ignore_errors=True)
 
 
+def hitch_rows() -> None:
+    """HITCH rows (src/perf_probe.cpp, a frame of 1 s and more), made from the plugin's own format, and their cause
+    (perf_report.hitch_cause): the game thread computing, starved by other processes, or waiting with the machine free.
+    2026-12-01 live run 3: 12-38 s frames while other sessions built; the rows now say which."""
+    hitch = c_format('src/perf_probe.cpp', 'HITCH %lld %lld')
+    with tempfile.TemporaryDirectory() as d:
+        log = os.path.join(d, 'vehiclecrew.log')
+        with open(log, 'w', encoding='utf-8') as f:
+            f.write('[01:54:43.100] ' + hitch % (100, 200, 17611.4, 3, 300.0, 0.4, 15.6, 16) + '\n')    # starved
+            f.write('[01:54:50.000] ' + hitch % (300, 400, 2000.0, 1, 1800.0, 1.2, 3.0, 16) + '\n')     # computing
+            f.write('[01:55:00.000] ' + hitch % (500, 600, 3000.0, 1, 20.0, 0.3, 2.0, 16) + '\n')       # waiting
+            # the machine busy but mostly by the game itself: not starved
+            f.write('[01:55:10.000] ' + hitch % (700, 800, 1500.0, 2, 100.0, 14.8, 15.5, 16) + '\n')
+            f.write('[01:55:12.000] SLOW FRAME 700 800 1500.0 ms, 2 steps\n')
+        h = perf_report.read_hitches(log)
+        check([x['cause'] for x in h] == ['starved', 'computing', 'waiting', 'waiting'],
+              'HITCH causes: starved / computing / waiting, the game\'s own load not counted as others\'')
+        check(h[0]['at'] == '01:54:43.100' and h[0]['begin'] == 100 and h[0]['end'] == 200 and h[0]['ms'] == 17611.4
+              and h[0]['steps'] == 3 and h[0]['thread_ms'] == 300.0 and h[0]['cores'] == 16,
+              'HITCH row fields read back from the plugin\'s format')
+        check(perf_report.read_slow(log) == [(700, 800, 1500.0, 2, None)], 'HITCH rows not read as SLOW FRAME rows')
+        lines = perf_report.hitch_lines(h)
+        check(lines[-1] == 'computing 1, starved 1, waiting 2' and len(lines) == 5, 'HITCH summary counts by cause')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = perf_report.main(['--hitches', log])
+        check(rc == 0 and 'starved' in out.getvalue(), 'perf_report --hitches prints the causes')
+
+
 scenario_files()
 log_turnover()
 both_plugins()
@@ -1454,6 +1485,7 @@ ini_option()
 scenarios()
 report_parsing()
 probe_parsing()
+hitch_rows()
 census_scaling()
 perfrun_probe_options()
 vanilla_names()
