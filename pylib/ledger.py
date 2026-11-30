@@ -20,6 +20,15 @@ all consumer additions and releases succeed, allowing a restarted installer to f
 
 Every write is atomic (pylib/modfiles.py atomic_write): a failed or interrupted write leaves the old file whole.
 
+Storage: a snapshot (the manifest, rewritten whole, carrying its generation `gen`) plus an append-only journal
+(Mods/.edf6vc_files.<gen>.jrnl). A save appends ONE line `{"set": {KEY: entry | null}}` (the entries it changed,
+null = removed), flushed and fsynced before it returns; the ledger is the snapshot with the journal's lines replayed on
+top. Only when the journal passes JOURNAL_LIMIT (or has a torn tail) is the snapshot rewritten, with gen + 1; the old
+journal is then no longer read (its gen is stale) and is deleted at the next rewrite. An install of thousands of
+files thus rewrites the ~0.5 MB snapshot about once instead of once per file. A line is the unit of durability: a crash
+tears at most the last line (no newline), which is ignored (that save never returned), never a middle one (that raises).
+Nothing outside this module may read the manifest file alone: use Ledger(game).files.
+
 More than one process writes it (the installer's flows, the in-game menu's background generator
 tools/loadout_generator.py, which may outlive the game): every writer holds the generator's lock
 (loadout_generator.generate_lock / wait_generate_lock) for its whole flow, and every save re-reads the file and merges
@@ -35,6 +44,9 @@ import xm_units
 from modfiles import atomic_write, sha256, sha256_file
 
 MANIFEST = '.edf6vc_files.json'
+JOURNAL_PREFIX = '.edf6vc_files.'
+JOURNAL_SUFFIX = '.jrnl'
+JOURNAL_LIMIT = 1 << 20   # bytes of journal before the snapshot is rewritten
 BACKUP = '.edf6vc_files_backup'
 OWNERS = ('jets', 'sub', 'testrange', 'testrange_sub', 'calls', 'katyusha', 'bigmap', 'artillery', 'chute', 'drill', 'stockstores', 'stockholds', 'sidecar', 'sedan', 'emc', 'ultimate', 'barrage', 'vulcan', 'bmpt', 'quadvulcan', 'emp', 'tunguska', 'pzh2000', 'sturmtiger', 'ciws_phalanx', 'flak88', 'apocalypse', 'gdf005', 'laser', 'railgun', 'tos1', 'patriot', 'sazabi', 'dreadnought', 'c130', 'helicarrier', 'proteus', 'optics', 'loadout', 'edf41', 'menu_preview', 'roomui', 'edf41maps', 'edf41sound', 'edf5dlc', 'edf41menubg', 'edf41outfit', 'xmmaps', 'importmaps', 'worldmap', 'aura_vehicles', 'zwclass', 'zwvehicle', 'airraider', 'uiskin', 'mappool', 'mapunderlay', 'destruct')
 # and every X-Morph unit, its own owner (pylib/xm_units.py: tools/make_xmorph.py writes each unit's files under its key)
@@ -117,6 +129,21 @@ def merge_files(base: dict[str, dict], mine: dict[str, dict], disk: dict[str, di
     return out
 
 
+class _Snapshot:
+    """What this process has read of one ledger: the snapshot file (identified by `stamp`), its generation, and the
+    journal lines of that generation replayed up to byte `offset` (so a re-read parses only what was appended since)."""
+
+    def __init__(self, stamp: tuple | None, gen: int, files: dict[str, dict]) -> None:
+        self.stamp = stamp
+        self.gen = gen
+        self.files = files
+        self.offset = 0
+        self.torn = False   # bytes after the last newline: an unfinished line (crash, or another writer mid-append)
+
+
+_SNAPSHOTS: dict[str, _Snapshot] = {}
+
+
 class Ledger:
     """The ownership ledger of one game directory. Every change is saved at once, merged into the file as it is then."""
 
@@ -126,11 +153,63 @@ class Ledger:
         self.files: dict[str, dict] = self._read()
         self._base: dict[str, dict] = _copy(self.files)
 
+    def _journal(self, gen: int) -> str:
+        return os.path.join(self.mods, f'{JOURNAL_PREFIX}{gen}{JOURNAL_SUFFIX}')
+
+    def _journals(self) -> dict[int, str]:
+        """Every journal file under Mods by generation."""
+        found: dict[int, str] = {}
+        if os.path.isdir(self.mods):
+            for name in os.listdir(self.mods):
+                num = name[len(JOURNAL_PREFIX):-len(JOURNAL_SUFFIX)]
+                if name.startswith(JOURNAL_PREFIX) and name.endswith(JOURNAL_SUFFIX) and num.isdigit():
+                    found[int(num)] = os.path.join(self.mods, name)
+        return found
+
+    def _snapshot(self) -> _Snapshot:
+        """The current ledger: the snapshot file plus its generation's journal, parsing only what is new."""
+        try:
+            st = os.stat(self.path)
+        except FileNotFoundError:
+            stamp = None
+        else:
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+        snap = _SNAPSHOTS.get(self.path)
+        if snap is None or snap.stamp != stamp:
+            files, gen = {}, 0
+            if stamp is not None:
+                with open(self.path, encoding='utf-8') as f:
+                    data = json.load(f)
+                files, gen = data.get('files', {}), data.get('gen', 0)
+            snap = _SNAPSHOTS[self.path] = _Snapshot(stamp, gen, files)
+        journal = self._journal(snap.gen)
+        if os.path.isfile(journal):
+            if os.path.getsize(journal) < snap.offset:   # replaced under us (a reset): start over from the snapshot
+                del _SNAPSHOTS[self.path]
+                return self._snapshot()
+            with open(journal, 'rb') as f:
+                f.seek(snap.offset)
+                tail = f.read()
+            end = tail.rfind(b'\n') + 1
+            for line in tail[:end].splitlines():
+                for k, entry in json.loads(line)['set'].items():
+                    if entry is None:
+                        snap.files.pop(k, None)
+                    else:
+                        snap.files[k] = entry
+            snap.offset += end
+            snap.torn = end < len(tail)
+        elif snap.offset:   # the journal is gone under us: start over from the snapshot
+            del _SNAPSHOTS[self.path]
+            return self._snapshot()
+        return snap
+
     def _read(self) -> dict[str, dict]:
-        if not os.path.isfile(self.path):
-            return {}
-        with open(self.path, encoding='utf-8') as f:
-            return json.load(f).get('files', {})
+        return _copy(self._snapshot().files)
+
+    def compact(self) -> None:
+        """Folds the journal into a rewritten snapshot now."""
+        self._save(compact=True)
 
     def _refresh(self) -> None:
         """Before a change: what is on disk now, with this object's unsaved changes (if any) merged on top."""
@@ -138,17 +217,44 @@ class Ledger:
         self.files = merge_files(self._base, self.files, disk)
         self._base = disk
 
-    def _save(self) -> None:
-        """Re-read, merge this object's changes into it, write (atomically) or remove the file when nothing is left."""
-        merged = merge_files(self._base, self.files, self._read())
-        if merged:
-            # One line: json's C encoder runs only without indent, and an install saves this once per file it puts.
-            data = json.dumps({'version': 1, 'files': merged}, sort_keys=True).encode('utf-8')
-            atomic_write(self.path, data)
-        elif os.path.isfile(self.path):
-            os.remove(self.path)
+    def _save(self, compact: bool = False) -> None:
+        """Re-read, merge this object's changes into it, append them to the journal (one fsynced line), rewrite the
+        snapshot when the journal is full or torn, or remove the ledger when nothing is left."""
+        snap = self._snapshot()
+        disk = snap.files
+        merged = merge_files(self._base, self.files, disk)
+        if not merged:
+            self._clear()
+        else:
+            delta = {k: merged.get(k) for k in set(disk) | set(merged) if disk.get(k) != merged.get(k)}
+            line = (json.dumps({'set': delta}, sort_keys=True) + '\n').encode('utf-8')
+            if snap.torn or compact or snap.offset + len(line) > JOURNAL_LIMIT:
+                self._rewrite(snap.gen, merged)
+            elif delta:
+                os.makedirs(self.mods, exist_ok=True)
+                with open(self._journal(snap.gen), 'ab') as f:
+                    f.write(line)
+                    f.flush()
+                    os.fsync(f.fileno())
         self.files = merged
         self._base = _copy(merged)
+
+    def _rewrite(self, gen: int, merged: dict[str, dict]) -> None:
+        """The snapshot with `merged`, generation gen + 1 (atomic): the journal of `gen` is then stale. A journal older
+        than `gen` cannot be open in any reader any more and goes now; the stale one at the next rewrite."""
+        # One line: json's C encoder runs only without indent.
+        atomic_write(self.path, json.dumps({'version': 1, 'gen': gen + 1, 'files': merged}, sort_keys=True).encode('utf-8'))
+        for old, path in self._journals().items():
+            if old < gen:
+                os.remove(path)
+
+    def _clear(self) -> None:
+        """Nothing is left: the journals first (a crash between leaves the whole old snapshot, never a part), then the file."""
+        for path in self._journals().values():
+            os.remove(path)
+        if os.path.isfile(self.path):
+            os.remove(self.path)
+        _SNAPSHOTS.pop(self.path, None)
 
     def disk(self, rel: str) -> str:
         return os.path.join(self.mods, *key(rel).split('/'))

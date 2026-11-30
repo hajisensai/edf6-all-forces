@@ -220,9 +220,9 @@ void Ask(unsigned char* human,ULONGLONG now) noexcept {
     if(next==commander::Ask::giveUp){Release("no NPC came of the requests (see the COMMANDER / SUPPORT lines above)");return;}
     ++request.tries;request.at=now;
     int cls=-1,equipped[npctier::kWeaponSlots];
-    if(!LocalPlayerLoadout(&cls,equipped,npctier::kWeaponSlots)){Log("COMMANDER request: the player's loadout is not readable");return;}
+    if(!PlayerLoadout(human,&cls,equipped,npctier::kWeaponSlots)){Log("COMMANDER request: the player soldier's loadout is not readable");return;}
     const int kind=commander::KindFor(cls,equipped,npctier::kWeaponSlots);
-    if(kind<0)return;
+    if(kind<0){Log("COMMANDER request: class %d has no commander NPC kind",cls);return;}
     // A kind whose body is not installed here (the Air Raider's is the installer's file) is a broken install: no NPC.
     if(!SupportKindInstalled(static_cast<SupportWeapon>(kind))){Release("this class's NPC body is not installed (reinstall)");return;}
     if(!InSession()) {

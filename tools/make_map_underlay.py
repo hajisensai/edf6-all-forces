@@ -343,12 +343,14 @@ def retile_problems(mad: bytes, out: bytes, rep: map_underlay.Report) -> list[st
 _MAPS: dict[str, Maps] = {}
 
 
-def _job(root: str, name: str, check: bool) -> tuple[str, float, Any, Any, Any]:
+def _job(root: str, name: str, clone: bool, check: bool) -> tuple[str, float, Any, Any, Any]:
     """One map in a worker: (name, seconds, why not | None, the report, the new MAD (install: only when it changed) or
-    (problems, stats) (check))."""
+    (problems, stats) (check)). `clone` is decided by the caller from the ledger it holds (clonable): a worker never
+    opens Mods/.edf6vc_files.json, since install saves it (atomic_write: os.replace) while the workers run, and a
+    replace over a file another process has open fails with WinError 5 (2026-12-01, a first install's ledger save)."""
     started = time.perf_counter()
     maps = _MAPS.get(root) or _MAPS.setdefault(root, Maps(root))
-    mad, out, rep = build_map(maps, name, stats=check)
+    mad, out, rep = build_map(maps, name, stats=check, clone=clone)
     if mad is None:
         return name, time.perf_counter() - started, out, None, None
     if check:
@@ -364,19 +366,20 @@ def workers(jobs: int) -> int:
                                      MAP_MEMORY)
 
 
-def _each(root: str, names: list[str], check: bool) -> Iterator[tuple[str, float, Any, Any, Any]]:
-    """`_job` of every map, the biggest first, as they finish (one process: here, one by one)."""
+def _each(root: str, clones: dict[str, bool], check: bool) -> Iterator[tuple[str, float, Any, Any, Any]]:
+    """`_job` of every map of `clones` (map name -> whether its clone pass runs), the biggest first, as they finish
+    (one process: here, one by one)."""
     maps = _MAPS.get(root) or _MAPS.setdefault(root, Maps(root))
-    names = sorted(names, key=lambda n: -maps.size(n))
+    names = sorted(clones, key=lambda n: -maps.size(n))
     count = workers(len(names))
     if count <= 1:
         for name in names:
-            yield _job(root, name, check)
+            yield _job(root, name, clones[name], check)
         return
     print(tr(f'  使用 {count} 个进程（共 {len(names)} 张地图）', f'  {count} processes ({len(names)} maps)'), flush=True)
     with model_workers._one_blas_thread(), ProcessPoolExecutor(
             max_workers=count, mp_context=multiprocessing.get_context('spawn')) as pool:
-        pending = [pool.submit(_job, root, name, check) for name in names]
+        pending = [pool.submit(_job, root, name, clones[name], check) for name in names]
         try:
             for future in as_completed(pending):
                 yield future.result()
@@ -410,7 +413,7 @@ def install(root: str, say: Callable[[str], None] = print, cache: Any = None) ->
             skipped.append((name, why))
         else:
             owner_of[name] = owner
-    for name, seconds, why, rep, out in _each(root, list(owner_of), False):
+    for name, seconds, why, rep, out in _each(root, {name: clonable(led, name) for name in owner_of}, False):
         rel, owner = f'MAP/{name}.MAD', owner_of[name]
         if why is not None:
             skipped.append((name, why))
@@ -524,8 +527,9 @@ def check(root: str, only: list[str] | None = None, verbose: bool = False) -> in
     report); writes nothing. 1 on a problem."""
     started = time.perf_counter()
     names = only or Maps(root).names()
+    led = ledger.Ledger(root)
     rows, bad, skipped = [], 0, []
-    for name, seconds, why, rep, got in _each(root, names, True):
+    for name, seconds, why, rep, got in _each(root, {name: clonable(led, name) for name in names}, True):
         if why is not None:
             skipped.append(f'{name}: {why}')
             continue

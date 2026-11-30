@@ -117,11 +117,16 @@ def wanted(ini_text: str) -> bool:
 
 
 def parse(name: str) -> tuple[bool, str, str]:
-    """(lod, the engine's key name (without `lod.`, case kept), the extension from the first dot) as the engine
-    splits a TEXTURE member's name (the first '.', then '.lod.')."""
+    """(lod, the engine's key name (without `lod.`, case kept), the extension) as the engine splits a TEXTURE member's
+    name: its member dispatch (EDF.dll 0x110B16D..0x110B215) is `std::wstring::find(L".lod.")` over the whole name
+    (each '.' in turn compared 5 characters with 0x1A3AEF0 `.lod.`, case-sensitive), and the first hit loses its 4
+    characters `.lod` (0x110B22D); not a test of the first '.' only: the stock `rubble_04.1.lod.dds`
+    (IG_EDFROOM01.RAB, its ya_antHole.mdb names `rubble_04.1.dds`) is a lod keyed RUBBLE_04.1.DDS. The extension
+    is what follows `.lod` for a lod (its pool names keep the pair's shape), else the name from its first '.'."""
+    at = name.find('.lod.')
+    if at >= 0:
+        return True, name[:at] + name[at + 4:], name[at + 4:]
     dot = name.find('.')
-    if dot >= 0 and name[dot:dot + 5] == '.lod.':
-        return True, name[:dot] + name[dot + 4:], name[dot + 4:]
     return False, name, name[dot:] if dot >= 0 else ''
 
 
@@ -130,9 +135,9 @@ def key_of(name: str) -> str:
 
 
 def _ambiguous(name: str) -> bool:
-    """`.LOD.` in another case: whether the engine takes it as a lod is not known; such a texture stays where it is."""
-    dot = name.find('.')
-    return dot >= 0 and name[dot:dot + 5].lower() == '.lod.' and name[dot:dot + 5] != '.lod.'
+    """`.LOD.` in another case and no `.lod.`: the engine's find is case-sensitive, so it is no lod (no HD streamed for
+    it), but a tool may have meant one; such a texture stays where it is."""
+    return '.lod.' in name.lower() and '.lod.' not in name
 
 
 def pool_file(group: int) -> str:
