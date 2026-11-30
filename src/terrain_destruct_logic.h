@@ -239,6 +239,34 @@ inline bool CoverFits(const Destruct& d,std::uint32_t instance,std::int32_t resX
     if(instance>=d.covers.size() || !d.covers[instance].resX)return true;
     return static_cast<std::int32_t>(d.covers[instance].resX)==resX && static_cast<std::int32_t>(d.covers[instance].resZ)==resZ;
 }
+
+// The debug keys (terrain_destruct.cpp DebugKey / DesyncKey), read once a game frame. A press is the key going down
+// between two reads, whatever else holds: one not taken says why (KeyRead), never nothing. `down` the key now, `front`
+// the game the foreground window, `mapHolds` the map holding the input (map.h); `wasDown` the last read's `down`.
+enum class KeyRead { Up, Held, Pressed, NotFront, MapHolds };
+inline KeyRead ReadKey(bool down,bool front,bool mapHolds,bool& wasDown) noexcept {
+    const bool edge=down && !wasDown;
+    wasDown=down;
+    if(!edge)return down ? KeyRead::Held : KeyRead::Up;
+    if(!front)return KeyRead::NotFront;
+    return mapHolds ? KeyRead::MapHolds : KeyRead::Pressed;
+}
+
+// Where the debug key's blast goes: the first ground along the crosshair within kDebugReach; with none (an aim level
+// or above the horizon meets no ground on open land however far it goes) the ground straight under the eye within
+// kDebugDrop, the spot the player stands at, which always has ground on a map; None when neither has (out over the
+// map's void). `ray(a, b, hit)` is the map's ray (heli.h MapRay: the fraction of a -> b, < 0 none), `hit` the point.
+enum class AimFrom { Crosshair, UnderEye, None };
+constexpr float kDebugReach=500.0f;   // m along the crosshair
+constexpr float kDebugDrop=2000.0f;   // m down from the eye
+template<class Ray>
+AimFrom DebugAim(const float* eye,const float* dir,Ray&& ray,float* hit) noexcept {
+    const float reach[3]={eye[0]+dir[0]*kDebugReach,eye[1]+dir[1]*kDebugReach,eye[2]+dir[2]*kDebugReach};
+    if(ray(eye,reach,hit)>=0.0f)return AimFrom::Crosshair;
+    const float below[3]={eye[0],eye[1]-kDebugDrop,eye[2]};
+    if(ray(eye,below,hit)>=0.0f)return AimFrom::UnderEye;
+    return AimFrom::None;
+}
 // 0..3 of the piece's FMB layer `layer` (its index in the FMB's layer table); 3 for anything out of range.
 inline int Hardness(const Destruct& d,std::uint32_t piece,std::uint32_t layer) noexcept {
     if(piece>=d.pieces.size())return 3;

@@ -565,9 +565,45 @@ static void TestRebuildMdb() {
     {const float s[12]={};CHECK(!RebuildMdb(src,model,s,g,d,out));}
 }
 
+// The debug keys: every press read once, taken or said why not; the blast point: the crosshair's ground, else under the eye.
+void TestDebugKeys() {
+    using terraindig::KeyRead;
+    bool was=false;
+    CHECK(terraindig::ReadKey(false,true,false,was)==KeyRead::Up);
+    CHECK(terraindig::ReadKey(true,true,false,was)==KeyRead::Pressed);
+    CHECK(terraindig::ReadKey(true,true,false,was)==KeyRead::Held);   // held: one press, not one a frame
+    CHECK(terraindig::ReadKey(false,true,false,was)==KeyRead::Up);
+    CHECK(terraindig::ReadKey(true,false,false,was)==KeyRead::NotFront);
+    CHECK(terraindig::ReadKey(true,true,false,was)==KeyRead::Held);    // brought to front still held: no second press
+    CHECK(terraindig::ReadKey(false,true,true,was)==KeyRead::Up);
+    CHECK(terraindig::ReadKey(true,true,true,was)==KeyRead::MapHolds);
+    // ground: the plane y = 0 for |x| < 1000 (beyond: the void)
+    int casts=0;
+    auto ray=[&casts](const float* a,const float* b,float* hit) {
+        ++casts;
+        const float ground=0.0f;
+        if(!(a[1]>ground && b[1]<ground))return -1.0f;
+        const float t=(a[1]-ground)/(a[1]-b[1]);
+        for(int k=0;k<3;++k)hit[k]=a[k]+(b[k]-a[k])*t;
+        return std::fabs(hit[0])<1000.0f ? t : -1.0f;
+    };
+    float hit[3];
+    {const float eye[3]={0.0f,10.0f,0.0f},dir[3]={0.6f,-0.8f,0.0f};   // down at 53 degrees: the crosshair's ground
+     CHECK(terraindig::DebugAim(eye,dir,ray,hit)==terraindig::AimFrom::Crosshair && Near(hit[0],7.5f) && Near(hit[1],0.0f));}
+    {const float eye[3]={423.1f,1.8f,66.7f},dir[3]={-0.36f,0.04f,0.93f};   // IG_CRATER601's live aim (VIEWDIAG): a hair up
+     casts=0;
+     CHECK(terraindig::DebugAim(eye,dir,ray,hit)==terraindig::AimFrom::UnderEye && casts==2);
+     CHECK(Near(hit[0],423.1f) && Near(hit[1],0.0f) && Near(hit[2],66.7f));}
+    {const float eye[3]={0.0f,10.0f,0.0f},dir[3]={1.0f,0.0f,0.0f};   // level: never meets the plane
+     CHECK(terraindig::DebugAim(eye,dir,ray,hit)==terraindig::AimFrom::UnderEye && Near(hit[0],0.0f));}
+    {const float eye[3]={1500.0f,10.0f,0.0f},dir[3]={1.0f,0.0f,0.0f};   // out over the void: none, said so
+     CHECK(terraindig::DebugAim(eye,dir,ray,hit)==terraindig::AimFrom::None);}
+}
+
 int main() {
     TestParse();
     TestCover();
+    TestDebugKeys();
     TestDominantLayer();
     TestCrater();
     TestDeterminism();
