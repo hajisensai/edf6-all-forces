@@ -117,6 +117,22 @@ _MAPS: dict = {}
 _REAL_GAPS = dd.ground_gaps
 
 
+def installed_maps(game: str):  # noqa: ANN201
+    """make_map_underlay.Maps whose legacy (Havok 2014 / 2015) MADs read as the install converts them before the
+    underlay (tools/edf41_maps.py, tools/edf5_dlc.py: pylib/hkp_legacy.convert_mad on the donor MAD): a game dir
+    installed before that conversion is counted as the current installer would leave it."""
+    import hkp_legacy
+    import make_map_underlay
+
+    class Installed(make_map_underlay.Maps):
+        def read(self, name: str) -> bytes | None:
+            data = super().read(name)
+            if data is not None and name.upper().endswith('.MAD') and hkp_legacy.is_legacy(data):
+                data = hkp_legacy.convert_mad(data, self.read_stock(hkp_legacy.DONOR_MAD))
+            return data
+    return Installed(game)
+
+
 def underlaid(game: str, name: str, read):  # noqa: ANN001, ANN201
     """(reader whose <NAME>.MAD is the MAD after the underlay build = the installed state, and <NAME>.MAC / .RAB the
     ones its clone pass made, the build report or None). Built in memory (make_map_underlay.build_map); nothing is
@@ -124,7 +140,7 @@ def underlaid(game: str, name: str, read):  # noqa: ANN001, ANN201
     import make_map_underlay
     maps = _MAPS.get(game)
     if maps is None:
-        maps = _MAPS[game] = make_map_underlay.Maps(game)
+        maps = _MAPS[game] = installed_maps(game)
     mad, out, rep = make_map_underlay.build_map(maps, name)
     if mad is None:
         return read, None
@@ -146,6 +162,7 @@ def scan(name: str, kind: int, read, info, do_align: bool, game: str = '') -> di
     import bigmap
     import mdb
     import map_underlay
+    src = havok_format(read(f'{name}.MAD'))     # the file as it ships (EDF4.1 2014 / EDF5 2015 ones are converted)
     read, urep = underlaid(game, name, read) if game else (read, None)
     mad = read(f'{name}.MAD')
     fmt = havok_format(mad)
@@ -155,7 +172,7 @@ def scan(name: str, kind: int, read, info, do_align: bool, game: str = '') -> di
     dd.ground_gaps = (lambda _mad, _terrain: {}) if fmb else _REAL_GAPS
     data, rep = dd.build(name, read, kind, {}, info)
     d = dd.unpack(data)
-    out = {'name': name, 'fmt': fmt, 'tiles': 0, 'blocks': 0, 'area': 0.0, 'meshes': 0, 'strips': 0, 'maxv': 0,
+    out = {'name': name, 'fmt': fmt, 'src': src, 'tiles': 0, 'blocks': 0, 'area': 0.0, 'meshes': 0, 'strips': 0, 'maxv': 0,
            'pos': collections.Counter(), 'left': collections.Counter(rep.mdx_left), 'why': collections.Counter(rep.mdx_why),
            'why_models': {k: sorted(v) for k, v in rep.mdx_why_models.items()},
            'notes': list(rep.notes), 'align': [], 'gap_blocks': 0, 'gap_bad': [], 'gaps': 0, 'gaps_near': 0}
@@ -211,15 +228,16 @@ def one(game: str, name: str, do_align: bool) -> dict:
 
 
 def table(rows: list[dict]) -> list[str]:
-    cats = ['FMB', '2020 city block', '2014 hkp', '2015 tagfile', 'no MAD']
+    cats = ['FMB', '2020 city block', '2014 hkp', '2015 tagfile', '2014 hkp -> 2020', '2015 tagfile -> 2020', 'no MAD']
     by: dict[str, list[dict]] = {c: [] for c in cats}
     for r in rows:
+        legacy = {'2014': '2014 hkp', '2015': '2015 tagfile'}
         if r['fmt'] == 'no MAD':
             c = 'no MAD'
-        elif r['fmt'] == '2014':
-            c = '2014 hkp'
-        elif r['fmt'] == '2015':
-            c = '2015 tagfile'
+        elif r['fmt'] in legacy:
+            c = legacy[r['fmt']]
+        elif r.get('src') in legacy:
+            c = legacy[r['src']] + ' -> 2020'
         elif r['tiles']:
             c = 'FMB'
         else:

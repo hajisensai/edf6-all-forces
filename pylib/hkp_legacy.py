@@ -618,8 +618,7 @@ def convert(hkt: bytes, donor: bytes) -> tuple[bytes, Report]:
 
 def is_legacy(mad: bytes) -> bool:
     """The MAD's collision.hkt is an older Havok file (2014 packfile, 2015 TAG0), not the 2020 TAG0 EDF6 ships."""
-    hkt = bigmap.Marc.parse(mad).get('collision.hkt')
-    return not (hkt[4:8] == b'TAG0' and hkt[12:16] == b'SDKV' and hkt[16:24] == b'20200100')
+    return hktag.havok_format(bigmap.Marc.parse(mad).get('collision.hkt')) != '2020'
 
 
 def convert_mad(mad: bytes, donor_mad: bytes) -> bytes:
