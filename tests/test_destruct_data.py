@@ -387,9 +387,9 @@ class MdxBlocks(unittest.TestCase):
             self.assertEqual(dd.mdx_meshes(md)[0][0].topology, want)
 
     @staticmethod
-    def _map() -> dict[str, bytes]:
+    def _map(twice: bool = False) -> dict[str, bytes]:
         defs = [(3, 'blk.mdx'), (3, 'tile.mdx'), (3, 'tiny.mdx'), (3, 'far.mdx'), (1, 'house.mdx')]
-        recs = [(0, (0, 0, 0), (0, 0, 0), 0), (1, (200, 0, 0), (0, 0, 0), 0), (1, (400, 0, 0), (0, 90, 0), 0),
+        recs = [(0, (0, 0, 0), (0, 0, 0), 0), (1, (200, 0, 0), (0, 0, 0), 0), (1 if twice else 2, (400, 0, 0), (0, 90, 0), 0),
                 (2, (0, 0, 300), (0, 0, 0), 0), (3, (0, 0, 600), (0, 0, 0), 0), (4, (0, 0, 100), (0, 0, 0), 0)]
         mac = bigmap.Marc(1, [('map.mapb', mapb(defs, recs)), ('map.mapo', mapo(len(recs)))]).build()
         tiny = mdb.mdb_write(mdb.Mdb(0x20, ['root', 'o'], [_bone(0, -1, mdb.ident())], [
@@ -403,16 +403,17 @@ class MdxBlocks(unittest.TestCase):
         files = self._map()
         read = lambda n: files.get(n.upper())  # noqa: E731
         lists = [0.02, 0.10, 0.4]
-        with mock.patch.object(dd, 'mad_body_models', lambda mad: {'blk', 'tile', 'tiny'}), \
+        ok = {'blk': '', 'tile': '', 'tiny': ''}
+        with mock.patch.object(dd, 'mad_dig_models', lambda mad, models: {m: v for m, v in ok.items() if m in models}), \
                 mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
                 mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'blk': [lists]} if 'blk' in terrain else {}):
             data, rep = dd.build('CITY', read, dd.KIND_STOCK, {})
             again = dd.build('CITY', read, dd.KIND_STOCK, {})[0]
         self.assertEqual(data, again)
         d = dd.unpack(data)
-        # blk (once) and tile (twice) are written; tiny is under AREA_MIN; far.mdx has no MDB in the RAB (noted)
+        # blk and tile (each placed once) are written; tiny is under AREA_MIN; far.mdx has no MDB in the RAB (noted)
         self.assertEqual([p['name'] for p in d['pieces']], ['blk', 'tile'])
-        self.assertEqual((rep.pieces, rep.instances, rep.mdx_blocks, rep.mdx_meshes), (2, 3, 2, 6))
+        self.assertEqual((rep.pieces, rep.instances, rep.mdx_blocks, rep.mdx_meshes), (2, 2, 2, 6))
         self.assertTrue(any('far.mdb is missing' in n for n in rep.notes))
         self.assertEqual(rep.mdx_left, {'position format 1': 2, 'empty': 2, 'too many vertices': 1})
         blk, tile = d['pieces']
@@ -438,6 +439,49 @@ class MdxBlocks(unittest.TestCase):
         # the model blocks are no hard footprints; the house is
         self.assertEqual([b['record'] for b in d['boxes']], [5])
         self.assertTrue(all(struct.unpack_from('<2I', data, 0x28 + 8 * j)[1] >= dd.HEADER for j in range(8)))
+
+    def test_blocks_not_dug_say_why(self) -> None:
+        """Placed twice, not retiled, no field, no ground body: no piece, each counted under its reason."""
+        files = self._map(twice=True)
+        read = lambda n: files.get(n.upper())  # noqa: E731
+        asked: list[set] = []
+
+        def state(mad, models):  # noqa: ANN001, ANN202
+            asked.append(set(models))
+            return {'blk': 'not retiled'}
+        with mock.patch.object(dd, 'mad_dig_models', state), mock.patch.object(dd, 'mdb_aabb', fake_aabb):
+            data, rep = dd.build('CITY', read, dd.KIND_STOCK, {})
+        self.assertEqual(rep.pieces, 0)
+        self.assertEqual(rep.mdx_why, {'placed several times': 1, 'not retiled': 1})
+        self.assertEqual(rep.mdx_dropped, 2)
+        self.assertTrue(all('tile' not in a for a in asked))        # a block placed twice is not even asked about
+        self.assertEqual(dd.unpack(data)['rect'], (0.0, 0.0, 0.0, 0.0))
+        with mock.patch.object(dd, 'mad_dig_models', lambda mad, models: {'blk': 'no field'}), \
+                mock.patch.object(dd, 'mdb_aabb', fake_aabb):
+            rep = dd.build('CITY', read, dd.KIND_STOCK, {})[1]
+        self.assertEqual(rep.mdx_why, {'placed several times': 1, 'no field': 1})
+        with mock.patch.object(dd, 'mad_dig_models', lambda mad, models: {}), mock.patch.object(dd, 'mdb_aabb', fake_aabb):
+            rep = dd.build('CITY', read, dd.KIND_STOCK, {})[1]
+        self.assertEqual(rep.mdx_why, {'placed several times': 1, 'no collision body': 1})
+
+    def test_mad_dig_models_reads_retiled_state(self) -> None:
+        """mad_dig_models: a compound tiled in cells with a field body is dug; a mesh body is not retiled; no field."""
+        import map_retile
+        import map_underlay
+        import hkcms
+        import hktag
+        mad = bigmap.Marc(1, [('collision.hkt', bytes(4) + b'TAG0' + bytes(8))]).build()
+        f = map_underlay.TAG + '0'
+        names = {'a.n': 1, 'a.n' + f: 2, 'b.n': 3, 'b.n' + f: 4, 'c.n': 5, 'd.n': 6, 'd.n' + f: 7}
+        st = lambda kind, tiled: map_retile.BodyStat('x', kind, tiled=tiled)  # noqa: E731
+        stats = {'a.n': st('compound', True), 'b.n': st('mesh', False), 'c.n': st('compound', True),
+                 'd.n': st('compound', False)}
+        with mock.patch.object(hktag, 'Tag', lambda hkt: object()), mock.patch.object(hkcms, 'bodies', lambda t: names), \
+                mock.patch.object(map_retile, 'body_stats',
+                                  lambda hkt, models: {k: v for k, v in stats.items() if k.split('.')[0] in models}):
+            got = dd.mad_dig_models(mad, {'a', 'b', 'c', 'd', 'e'})
+        self.assertEqual(got, {'a': '', 'b': 'not retiled', 'c': 'no field', 'd': 'not retiled'})
+        self.assertEqual(dd.mad_dig_models(None, {'a'}), {})
 
     def test_older_havok_collision_has_no_bodies(self) -> None:
         """EDF4.1's 2014 / EDF5's 2015 hkt (no TAG0 header) have no hknp bodies: no model blocks, no parse."""
@@ -465,7 +509,7 @@ class MdxBlocks(unittest.TestCase):
     def test_no_collision_body_drops_blocks(self) -> None:
         """No hknp collision body of that name = distant scenery (or no MAD): no model block."""
         files = self._map()
-        with mock.patch.object(dd, 'mad_body_models', lambda mad: set()), mock.patch.object(dd, 'mdb_aabb', fake_aabb):
+        with mock.patch.object(dd, 'mad_dig_models', lambda mad, models: {}), mock.patch.object(dd, 'mdb_aabb', fake_aabb):
             data, rep = dd.build('CITY', lambda n: files.get(n.upper()), dd.KIND_STOCK, {})
         self.assertEqual((rep.pieces, rep.mdx_dropped), (0, 2))
         self.assertEqual(dd.unpack(data)['rect'], (0.0, 0.0, 0.0, 0.0))

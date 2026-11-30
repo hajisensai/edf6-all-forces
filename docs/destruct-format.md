@@ -63,8 +63,11 @@ box（0x20，楼底座硬矩形）：`f32 cx, cz, hx, hz, cos, sin`，`u32 recor
 
 - 地形块 kind 0：mapb 中 def 类型 3、扩展名 `.fmep`、非 far-only（记录 +0x44）的记录；FMB 缺失 = 安装坏了，该地图跳过并记一行。
 - 模型块 kind 1（城市图的 mdx 地面）：mapb 中 def 类型 3、扩展名 `.mdx`、非 far-only，且 (1) 模型 AABB 的 XZ 面积 >= 2000 m²（`map_underlay.AREA_MIN`，托底同一判据）；
-  (2) MAD 的 hknp 物理文件里有同名（body 名第一个 `.` 之前）碰撞 body——没有的是远景平面（`*_enkei_plane`、`*_enkei_bldggroup*`）之类，不入选（试算里计 `mdx_dropped`）。
-  多次放置的块照样写 piece 与每处 instance（共享 ModelResource：运行时只挖放置一次的）。模型 = 地图 RAB 里的 `<stem>.mdb`，缺失 = 安装坏了，记一行、该块不写。
+  (2) 只放置一次（`MapLookup.diggable`；多次放置的共享 ModelResource，运行时只挖放置一次的，所以不写）；
+  (3) 按**安装后的 MAD**（托底之后）判：该模型的地面 body（`map_underlay.TAG` 以外、body 名第一个 `.` 之前等于块名）全是已重切成格的 compound（`map_retile` 的 `BodyStat.tiled`：每个实例落在一个 `TILE_CITY` 格内），
+  且存在 `_edf6underlay0` 托底场 body。判定在 `make_destruct_data.mad_dig_models`。
+  不写的块按原因计数（`Report.mdx_why`，`dig_coverage` 分列）：`placed several times` / `not retiled`（有 mesh 型 body 或 compound 没切成格）/ `no field`（无托底场）/ `no collision body`（MAD 里没有该名 body，如 `*_enkei_plane`、`*_enkei_bldggroup*` 远景）。
+  旧 Havok（2014 packfile、2015 classic hkp）的 MAD：一律不写模型块。模型 = 地图 RAB 里的 `<stem>.mdb`，缺失 = 安装坏了，记一行、该块不写。
   入选 mesh：每个 object 的每个 mesh，position 元素（channel 0）格式 4（float3）或 7（half4），顶点数 1..65535。**不看 mesh 的 skin 标志（flags[1]）**：
   原版地面块的 mesh 全是 flags = `00 01 01 00`（单骨骼 skin，带 blend indices，骨骼 bind 为单位阵），按其 object 的骨骼 bind 矩阵即模型空间。
   不符合的（position 格式不是 4 / 7、空 mesh、超 65535 顶点）不写，试算里按原因计数。

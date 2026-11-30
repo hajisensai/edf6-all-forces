@@ -122,37 +122,79 @@ def align(sh, stem: str, tris: np.ndarray, rng) -> tuple[float, float, float, fl
     return (float(np.median(dy)), float(np.percentile(dy, 95)), float((dy <= 0.02).mean()), float(ok.mean()), len(c))
 
 
-def scan(name: str, kind: int, read, info, do_align: bool) -> dict:  # noqa: ANN001
-    """Everything the table needs of one map."""
+_MAPS: dict = {}
+_REAL_GAPS = dd.ground_gaps
+
+
+def underlaid(game: str, name: str, read):  # noqa: ANN001, ANN201
+    """(reader whose <NAME>.MAD is the MAD after the underlay build = the installed state, the build report or None).
+    Built in memory (make_map_underlay.build_map); nothing is written. A map the build leaves alone (older Havok): as is."""
+    import make_map_underlay
+    maps = _MAPS.get(game)
+    if maps is None:
+        maps = _MAPS[game] = make_map_underlay.Maps(game)
+    mad, out, rep = make_map_underlay.build_map(maps, name)
+    if mad is None:
+        return read, None
+    key = f'{name}.MAD'.upper()
+    return (lambda n: out if n.upper() == key else read(n)), rep
+
+
+def compound_counts(mad: bytes, model: str) -> list[int]:
+    """Ascending distinct instance counts of the model's ground compounds (not the underlay's bodies)."""
+    import bigmap
+    import map_retile
+    import map_underlay
+    st = map_retile.body_stats(bigmap.Marc.parse(mad).get('collision.hkt'), {model})
+    return sorted({s.instances for n, s in st.items() if map_underlay.TAG not in n and s.kind == 'compound'})
+
+
+def scan(name: str, kind: int, read, info, do_align: bool, game: str = '') -> dict:  # noqa: ANN001
+    """Everything the table needs of one map, on the MAD after the underlay build."""
     import bigmap
     import mdb
+    import map_underlay
+    read, urep = underlaid(game, name, read) if game else (read, None)
     mad = read(f'{name}.MAD')
     fmt = havok_format(mad)
-    # the ground gaps (minutes on the big maps) change no count of the table: left out here
-    dd.ground_gaps = lambda _mad, _terrain: {}
+    mac = read(f'{name}.MAC')
+    fmb = bool(mac) and bool(map_underlay.MapLookup.from_mac(mac).terrain)
+    # the ground gaps of an FMB map take minutes and change no count of the table: left out there
+    dd.ground_gaps = (lambda _mad, _terrain: {}) if fmb else _REAL_GAPS
     data, rep = dd.build(name, read, kind, {}, info)
     d = dd.unpack(data)
-    out = {'name': name, 'fmt': fmt, 'tiles': 0, 'once': 0, 'multi': 0, 'meshes': 0, 'strips': 0, 'maxv': 0,
-           'pos': collections.Counter(), 'left': collections.Counter(rep.mdx_left), 'dropped': rep.mdx_dropped,
-           'notes': list(rep.notes), 'align': []}
-    uses = collections.Counter(i['piece'] for i in d['instances'])
-    mdx = [(k, p) for k, p in enumerate(d['pieces']) if p['kind'] == dd.PIECE_MDX]
+    out = {'name': name, 'fmt': fmt, 'tiles': 0, 'blocks': 0, 'area': 0.0, 'meshes': 0, 'strips': 0, 'maxv': 0,
+           'pos': collections.Counter(), 'left': collections.Counter(rep.mdx_left), 'why': collections.Counter(rep.mdx_why),
+           'notes': list(rep.notes), 'align': [], 'gap_blocks': 0, 'gap_bad': [], 'gaps': 0, 'gaps_near': 0}
+    mdx = [p for p in d['pieces'] if p['kind'] == dd.PIECE_MDX]
     out['tiles'] = sum(1 for p in d['pieces'] if p['kind'] == dd.PIECE_FMB)
-    for k, _p in mdx:
-        out['once' if uses[k] == 1 else 'multi'] += 1
+    out['blocks'] = len(mdx)
     out['meshes'] = len(d['meshes'])
     out['strips'] = sum(1 for m in d['meshes'] if m['topology'] == dd.TOPO_STRIP)
     out['maxv'] = max((m['verts'] for m in d['meshes']), default=0)
+    if urep is not None:
+        # the ground-touching cell area: CLEAR quads of the block (map_underlay) at that piece's spacing
+        by = {p.model: p for p in urep.pieces}
+        out['area'] = sum(by[p['name']].clear_quads * by[p['name']].spacing ** 2 for p in mdx if p['name'] in by)
     if not mdx:
         return out
+    if not fmb:
+        for p in mdx:
+            want = compound_counts(mad, p['name'])
+            have = sorted(len(g) for g in p['gaps'])
+            out['gap_blocks'] += 1
+            if have != want:
+                out['gap_bad'].append((p['name'], want, have))
+            for g in p['gaps']:
+                out['gaps'] += len(g)
+                out['gaps_near'] += sum(1 for x in g if x <= dd.GAP_MOST)
     rab = mdb.rab_read(read(f'{name}.RAB'))
     files = {f.name.lower(): f for f in rab.files}
     sh = rng = None
     if do_align and fmt == '2020' and mad is not None:
-        import map_underlay
         sh = map_underlay.Shapes(bigmap.Marc.parse(mad).get('collision.hkt'))
         rng = np.random.default_rng(1)
-    for _k, p in mdx:
+    for p in mdx:
         md = mdb.mdb_read(files[p['name'] + '.mdb'].data)
         meshes, _left, _box = dd.mdx_meshes(md)
         for mi in meshes:
@@ -171,12 +213,12 @@ def one(game: str, name: str, do_align: bool) -> dict:
     for n, kind, read, info in dd.maps_of(game)[0]:
         if n == name:
             try:
-                return scan(n, kind, read, info, do_align)
+                return scan(n, kind, read, info, do_align, game)
             except (ValueError, KeyError, struct.error, IndexError) as e:
                 print(f'{n}: FAILED {type(e).__name__}: {e}', file=sys.stderr)
-                return {'name': n, 'fmt': '?', 'tiles': 0, 'once': 0, 'multi': 0, 'meshes': 0, 'strips': 0, 'maxv': 0,
-                        'pos': collections.Counter(), 'left': collections.Counter(), 'dropped': 0, 'notes': [str(e)],
-                        'align': []}
+                return {'name': n, 'fmt': '?', 'tiles': 0, 'blocks': 0, 'area': 0.0, 'meshes': 0, 'strips': 0, 'maxv': 0,
+                        'pos': collections.Counter(), 'left': collections.Counter(), 'why': collections.Counter(),
+                        'notes': [str(e)], 'align': [], 'gap_blocks': 0, 'gap_bad': [], 'gaps': 0, 'gaps_near': 0}
     raise KeyError(name)
 
 
@@ -195,16 +237,19 @@ def table(rows: list[dict]) -> list[str]:
         else:
             c = '2020 city block'
         by[c].append(r)
-    lines = ['| category | maps | FMB tiles | model blocks (placed once) | model blocks (placed several times) | meshes '
-             '| strips | max vertices | position formats | not dug (no collision body) |',
-             '|---|---|---|---|---|---|---|---|---|---|']
+    reasons = ['placed several times', 'not retiled', 'no field', 'no collision body']
+    lines = ['| category | maps | FMB tiles | diggable model blocks | diggable area (m2) | ' + ' | '.join(reasons) +
+             ' | meshes | strips | max vertices | position formats |',
+             '|' + '---|' * (10 + len(reasons))]
     for c in cats:
         rs = by[c]
         pos = sum((r['pos'] for r in rs), collections.Counter())
-        lines.append('| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |'.format(
-            c, len(rs), sum(r['tiles'] for r in rs), sum(r['once'] for r in rs), sum(r['multi'] for r in rs),
+        why = sum((r['why'] for r in rs), collections.Counter())
+        lines.append('| {} | {} | {} | {} | {:.0f} | {} | {} | {} | {} | {} | {} |'.format(
+            c, len(rs), sum(r['tiles'] for r in rs), sum(r['blocks'] for r in rs), sum(r['area'] for r in rs),
+            ' | '.join(str(why[k]) for k in reasons),
             sum(r['meshes'] for r in rs), sum(r['strips'] for r in rs), max((r['maxv'] for r in rs), default=0),
-            ', '.join(f'fmt{k}: {v}' for k, v in sorted(pos.items())) or '-', sum(r['dropped'] for r in rs)))
+            ', '.join(f'fmt{k}: {v}' for k, v in sorted(pos.items())) or '-'))
     return lines
 
 
@@ -229,8 +274,8 @@ def main(argv: list[str]) -> int:
             r = f.result()
             rows.append(r)
             if a.verbose:
-                print(f"{r['name']}: {r['fmt']} tiles {r['tiles']} blocks {r['once']}+{r['multi']} meshes {r['meshes']} "
-                      f"strips {r['strips']} dropped {r['dropped']}", flush=True)
+                print(f"{r['name']}: {r['fmt']} tiles {r['tiles']} blocks {r['blocks']} area {r['area']:.0f} m2 "
+                      f"meshes {r['meshes']} strips {r['strips']} not dug {dict(r['why'])}", flush=True)
     rows.sort(key=lambda r: r['name'])
     print('\n'.join(table(rows)))
     left = sum((r['left'] for r in rows), collections.Counter())
@@ -252,6 +297,14 @@ def main(argv: list[str]) -> int:
         print(f'  blocks with median |dy| above {CM_MEDIAN} m or under {MIN_COVER} covered (matrix suspect): {len(bad)}')
         for m, st, med, p95, w2, cov, n in sorted(bad, key=lambda x: -(x[2] if x[2] == x[2] else 1e9))[:40]:
             print(f'    {m}/{st}: median {med:.4f} m, p95 {p95:.4f} m, within 2 cm {w2:.2f}, covered {cov:.2f} of {n}')
+    gb = sum(r['gap_blocks'] for r in rows)
+    bad = [(r['name'], *x) for r in rows for x in r['gap_bad']]
+    gn, gt = sum(r['gaps_near'] for r in rows), sum(r['gaps'] for r in rows)
+    print(f'\nground gaps (city maps, real ground_gaps on the underlaid MAD): {gb} blocks, list lengths against the '
+          f'compound instance counts: {len(bad)} mismatches; gaps <= {dd.GAP_MOST} m: {gn} of {gt}'
+          + (f' ({100 * gn / gt:.1f} %)' if gt else ''))
+    for m, b, want, have in bad[:30]:
+        print(f'    {m}/{b}: instance counts {want}, gap lists {have}')
     nm = [(r['name'], x) for r in rows for x in r['notes'] if 'mdb' in x]
     if nm:
         print(f'\nnotes: {len(nm)} (first 10)')

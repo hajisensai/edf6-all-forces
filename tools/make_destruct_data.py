@@ -401,6 +401,8 @@ class Report:
     mdx_blocks: int = 0                  # model-block pieces written
     mdx_meshes: int = 0                  # their meshes
     mdx_left: dict = field(default_factory=dict)   # meshes of kept blocks not written, by reason
+    mdx_why: dict = field(default_factory=dict)    # big blocks not written: placed several times / no collision body /
+                                                   # not retiled / no field
     size: int = 0
     notes: list[str] = field(default_factory=list)
 
@@ -429,6 +431,42 @@ def mad_body_models(mad: bytes | None) -> set[str]:
     if tf.find_root_variant('hknpPhysicsSceneData') is None:
         return set()
     return {b.name.split('.', 1)[0].lower() for b in hkfile.Physics(tf).bodies() if b.shape is not None}
+
+
+def mad_dig_models(mad: bytes | None, models: set[str]) -> dict[str, str]:
+    """Which of `models` (lower case, each placed once) the MAD of an installed map lets the runtime dig: '' = yes, else
+    why not. Dug is a model whose ground bodies (the collision bodies named after it, not the underlay's) are all compounds
+    cut into cells (pylib/map_retile: every instance in one TILE_CITY cell) and which has an underlay field body
+    (map_underlay.TAG in the body name). A model with no ground body is missing from the answer. An older Havok file or no
+    MAD: {}."""
+    import bigmap
+    import hktag
+    import hkcms
+    import map_retile
+    import map_underlay
+    if mad is None or not models:
+        return {}
+    hkt = bigmap.Marc.parse(mad).get('collision.hkt')
+    if hkt[4:8] != b'TAG0':
+        return {}
+    try:
+        tag = hktag.Tag(hkt)
+    except ValueError:
+        return {}                       # a 2015 classic hkp tagfile (IG_DESERT508 ...): no hknp bodies
+    names = hkcms.bodies(tag)
+    field_of = {n.split('.', 1)[0].lower() for n in names if map_underlay.TAG in n}
+    ground = {m for m in {n.split('.', 1)[0].lower() for n in names if map_underlay.TAG not in n} if m in models}
+    stats = map_retile.body_stats(hkt, ground)
+    out: dict[str, str] = {}
+    for m in ground:
+        mine = [st for n, st in stats.items() if n.split('.', 1)[0].lower() == m]
+        if not mine or not all(st.kind == 'compound' and st.tiled for st in mine):
+            out[m] = 'not retiled'
+        elif m not in field_of:
+            out[m] = 'no field'
+        else:
+            out[m] = ''
+    return out
 
 
 def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
@@ -474,7 +512,10 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
     if mdx_recs:
         # city ground blocks: mapb type 3 .mdx, big enough (the underlay's block test, map_underlay.AREA_MIN)
         rab_mdb = {f.name.lower(): f for f in rab.files}
-        mad_models: list[set[str]] = []    # parsed on the first block big enough
+        places = {}
+        for stem, *_ in mdx_recs:
+            places[stem] = places.get(stem, 0) + 1
+        mad_state: list[dict[str, str]] = []    # read on the first block big enough
         verdict: dict[str, Piece | None] = {}
         for stem, i, pos, rot in mdx_recs:
             if stem not in verdict:
@@ -489,10 +530,15 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
                         rep.notes.append(f'{stem}.mdb: {type(e).__name__}: {e}')
                         mp, left = None, {}
                     if mp is not None and (mp.hi[0] - mp.lo[0]) * (mp.hi[2] - mp.lo[2]) >= AREA_MIN:
-                        if not mad_models:
-                            mad_models.append(mad_body_models(read(f'{name}.MAD')))
-                        if stem not in mad_models[0]:
-                            rep.mdx_dropped += 1       # distant scenery planes and the like: nothing to collide with
+                        # a model placed twice is one shared resource: a pit in one placement would be in all (not dug)
+                        why = 'placed several times' if places[stem] > 1 else None
+                        if why is None:
+                            if not mad_state:
+                                mad_state.append(mad_dig_models(read(f'{name}.MAD'), {s for s, n in places.items() if n == 1}))
+                            why = mad_state[0].get(stem, 'no collision body') or None
+                        if why is not None:
+                            rep.mdx_dropped += 1
+                            rep.mdx_why[why] = rep.mdx_why.get(why, 0) + 1
                             continue
                         verdict[stem] = mp
                         for why, n in left.items():
