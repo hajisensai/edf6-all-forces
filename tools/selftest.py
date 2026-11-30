@@ -15824,6 +15824,8 @@ def edf5_dlc_shipped() -> None:
                     assert row[6] or row[5] in reg['blobs'], (rel, row)
             elif entry['kind'] == 'blob':
                 assert entry['sha'] in reg['blobs'], rel
+            elif entry['kind'] == 'havok':     # a 2015 MAD converted at install (pylib/hkp_legacy.py)
+                assert entry['source'] in reg['blobs'] and entry['donor']['path'].startswith('MAP/'), (rel, entry)
             else:
                 assert entry['kind'] == 'edf6' and entry['path'].startswith('MAP/'), (rel, entry)
     assert shipped == want, (sorted(shipped - want)[:5], sorted(want - shipped)[:5])

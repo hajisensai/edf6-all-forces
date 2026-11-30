@@ -39,6 +39,8 @@ LAYERED_OK = {
 DATA_SWAPS = {
     ("src/terrain_destruct.cpp", "+kChunkSelf)"):   # the terrain render chunk's (heap, 0x190 bytes) pointer at +0xF8
         "the dug terrain's chunk published / restored: the renderer reads which copy to draw from the chunk's +0xF8",
+    ("src/terrain_destruct.cpp", "+kRecGeom)"):     # a model block's MDB mesh record (heap, 0x70 bytes) geometry at +0x58
+        "a dug model block's mesh published / restored: the draw reads its geometry from the mesh record's +0x58",
 }
 failures = []
 

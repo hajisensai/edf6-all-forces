@@ -2,9 +2,10 @@
 the ground's thickness-less triangles lands on a second surface CLEAR under it (the field's quads; dispatch COMPOSITE,
 docs/map-redesign-re-underlay-crash.md), instead of falling out of the world.
 
-Every map the game loads with Havok 2020 collision (TAG0 collision.hkt): the stock maps of Chunk02.cpk and the maps the
+Every map the game loads with Havok 2020 collision (TAG0 collision.hkt): the stock maps of ARCHIVES (most are in
+Chunk02.cpk; NW_HAIKYO601 and the EDF base's rooms are in Root.cpk, EDFROOM601 in Chunk01.cpk) and the maps the
 other installer steps put into Mods/MAP (the big map, X-Morph's, EDF4.1's SK maps rebuilt in EDF6's format). Each
-map's MAD is read where the game reads it (Mods/MAP first, else Chunk02.cpk), and so are its MAC (the placements) and
+map's MAD is read where the game reads it (Mods/MAP first, else its archive), and so are its MAC (the placements) and
 The step runs after every other writer of Mods/MAP, so it sees their files as installed. The maps are built side by
 side in WORKERS processes at most (each holds one map: MAP_MEMORY), the files written here as they come.
 
@@ -16,6 +17,13 @@ side in WORKERS processes at most (each holds one map: MAP_MEMORY), the files wr
     is, said so. So are MADs of older Havok formats (EDF5's 2015, EDF4.1's 2014 hkt: the plugin migrates those at load).
 A MAD that already has the bodies is built again from its stripped self: the same bytes are left as they are
 (map_underlay.build is idempotent), an older writer's underlay (the crashing DISTANCE_FIELD one) is replaced.
+Before the underlay, the city ground blocks placed several times are made one model per placement (pylib/map_clone.py:
+a model placed twice is one resource in the game, a pit in one would be in all), so that each can be dug: only where the
+map's MAC, RAB and MAD have one writer (`clone_owner`: all stock or OWNER's, or all one other step of ours, the EDF4.1 /
+EDF5 maps); the three are then written under it together. OWNER's go away whole on removal; another step's are written
+back uncloned (map_clone.unclone: its MAC and RAB byte for byte), its next install sees its own files. Elsewhere such a
+block stays one shared model and is not dug (a note says so). A block that draws nothing (pylib/block_visibility.py: an
+invisible wall) is neither cloned nor dug.
 
 The switch is MapUnderlay in the plugin's ini (tools/config_keys.py; 0 = off): off, `remove` runs instead.
 
@@ -29,8 +37,10 @@ from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import multiprocessing
+import math
 import os
 import re
+import struct
 import sys
 import time
 from typing import Any, Callable, Iterator
@@ -38,43 +48,61 @@ from typing import Any, Callable, Iterator
 HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import bigmap  # noqa: E402
+import block_visibility  # noqa: E402
 import cpk  # noqa: E402
 import crilayla  # noqa: E402
 import gamedir  # noqa: E402
 from i18n import tr  # noqa: E402
 import ledger  # noqa: E402
+import map_clone  # noqa: E402
+import map_retile  # noqa: E402,F401
 import map_underlay  # noqa: E402
+import maptexpool  # noqa: E402
+import mdb  # noqa: E402
 import model_workers  # noqa: E402
 
 OWNER = 'mapunderlay'   # pylib/ledger.py OWNERS
-ARCHIVE = 'Chunk02.cpk'
+ARCHIVES = ('Root.cpk', 'Chunk01.cpk', 'Chunk02.cpk')   # the archives with a MAP folder (no file is in two of them)
 INI_KEY = 'MapUnderlay'
 WORKERS = 8                  # processes at most
 MAP_MEMORY = 1536 * 1024**2  # bytes one map's build takes at the peak (IG_BASE502, 79 MB of collision: 1.3 GB)
 
 
 class Maps:
-    """The map folder as the game sees it: Mods/MAP over Chunk02.cpk's MAP (the archive's table read once)."""
+    """The map folder as the game sees it: Mods/MAP over the MAP folders of ARCHIVES (their tables read once)."""
 
     def __init__(self, root: str) -> None:
         self.root = root
         self.mods = os.path.join(root, 'Mods', 'MAP')
-        self.cpk = cpk.Cpk(os.path.join(root, ARCHIVE))
-        self.stock = {name.upper(): name for d, name in self.cpk.names('MAP')}
+        self.stock: dict[str, tuple[cpk.Cpk, str]] = {}      # upper-case name -> (its archive, its name there)
+        for archive in ARCHIVES:
+            c = cpk.Cpk(os.path.join(root, archive))
+            for _d, name in c.names('MAP'):
+                if name.upper() in self.stock:
+                    raise ValueError(f'MAP/{name} is in {archive} and in {self.stock[name.upper()][0].path}')
+                self.stock[name.upper()] = (c, name)
+
+    def _entry(self, name: str) -> tuple[cpk.Cpk, dict] | None:
+        got = self.stock.get(name.upper())
+        return None if got is None else (got[0], got[0].index[('MAP', got[1])])
 
     def read_stock(self, name: str) -> bytes | None:
-        real = self.stock.get(name.upper())
-        if real is None:
+        got = self._entry(name)
+        if got is None:
             return None
-        e = self.cpk.index[('MAP', real)]
-        with open(self.cpk.path, 'rb') as h:
-            h.seek(self.cpk.base + int(e['FileOffset']))
+        c, e = got
+        with open(c.path, 'rb') as h:
+            h.seek(c.base + int(e['FileOffset']))
             data = h.read(int(e['FileSize']))
         return crilayla.decompress(data) if int(e['ExtractSize']) != int(e['FileSize']) else data
 
     def read(self, name: str) -> bytes | None:
+        """Mods/MAP's file, else the stock one; a model archive as its writer made it (the texture pool, which runs
+        after this step, may have rewritten it: the clone pass and block_visibility read the original)."""
         path = os.path.join(self.mods, name)
         if os.path.isfile(path):
+            if name.upper().endswith('.RAB'):
+                return maptexpool.read_original(self.root, path)
             with open(path, 'rb') as f:
                 return f.read()
         return self.read_stock(name)
@@ -84,8 +112,8 @@ class Maps:
         path = os.path.join(self.mods, f'{name}.MAD')
         if os.path.isfile(path):
             return os.path.getsize(path)
-        real = self.stock.get(f'{name}.MAD'.upper())
-        return int(self.cpk.index[('MAP', real)]['ExtractSize']) if real else 0
+        got = self._entry(f'{name}.MAD')
+        return int(got[1]['ExtractSize']) if got else 0
 
     def names(self) -> list[str]:
         """Every map with a MAD (upper-case stems), stock and Mods."""
@@ -121,16 +149,222 @@ def _basis(led: ledger.Ledger, rel: str) -> tuple[str | None, str]:
     return others[0], ''
 
 
-def build_map(maps: Maps, name: str, stats: bool = False) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
-    """(MAD as read, underlaid MAD, report), or (None, why not, None)."""
+def _yaw_cs(rot: tuple) -> tuple[float, float]:
+    a = math.radians(rot[1])
+    return math.cos(a), math.sin(a)
+
+
+def _tilted(rot: tuple) -> bool:
+    return abs(rot[0]) > 1e-4 or abs(rot[2]) > 1e-4
+
+
+def _footprint(lo: tuple, hi: tuple, pos: tuple, rot: tuple) -> tuple[float, float, float, float, float, float]:
+    """(cx, cz, hx, hz, cos, sin) of a model box's XZ footprint placed by a record (yaw as the map loader; a tilted one:
+    the bounding sphere's AABB). The copy of make_destruct_data.footprint (grow 0) the underlay needs: that tool is not
+    imported here."""
+    if _tilted(rot):
+        cc = [(lo[a] + hi[a]) / 2 for a in range(3)]
+        r = math.dist(lo, hi) / 2 + math.hypot(*cc)
+        return pos[0], pos[2], r, r, 1.0, 0.0
+    c, s = _yaw_cs(rot)
+    ux, uz = (lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2
+    return (c * ux + s * uz + pos[0], -s * ux + c * uz + pos[2], (hi[0] - lo[0]) / 2, (hi[2] - lo[2]) / 2, c, s)
+
+
+def _mdb_aabb(data: bytes) -> tuple[tuple, tuple] | None:
+    """Model-space AABB of an MDB's vertices (rigid meshes moved by their object's bone bind matrix): the copy of
+    make_destruct_data.mdb_aabb."""
+    import numpy as np
+    import mdb
+    md = mdb.mdb_read(data)
+    world = mdb.bind_world(md)
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    fmts = {1: ('<f4', 4), 4: ('<f4', 3), 7: ('<f2', 4)}
+    for ob in md.objects:
+        for me in ob.meshes:
+            e = next((x for x in me.elems if x.name.lower() == 'position' and x.channel == 0), None)
+            if e is None or e.fmt not in fmts or not me.nverts:
+                continue
+            dt, n = fmts[e.fmt]
+            raw = np.frombuffer(me.vdata, np.uint8).reshape(me.nverts, me.vsize)
+            pts = raw[:, e.offset:e.offset + np.dtype(dt).itemsize * n].copy().view(dt).reshape(me.nverts, n)
+            pts = pts[:, :3].astype(np.float64)
+            if not me.flags[1] and 0 <= ob.bone < len(world):
+                m = np.asarray(world[ob.bone], dtype=np.float64).reshape(4, 4)
+                pts = pts @ m[:3, :3] + m[3, :3]
+            lo = np.minimum(lo, pts.min(axis=0))
+            hi = np.maximum(hi, pts.max(axis=0))
+    if not np.isfinite(lo).all():
+        return None
+    return tuple(float(x) for x in lo), tuple(float(x) for x in hi)
+
+
+def _mapo_models(mo, i: int) -> list[str]:  # noqa: ANN001
+    """Model names a mapo entry gives record `i`: its part structs' main mdb (else their _hk mdb), and its +0x10 mdb
+    (the copy of make_destruct_data.mapo_models)."""
+    raw = mo.raw
+    out = []
+    e = mo.ent_off + i * bigmap.ENT
+    rel, cnt = struct.unpack_from('<ii', raw, e + 4)
+    if rel and cnt > 0:
+        a = e + rel
+        if not 0 <= a <= len(raw) - 4 * cnt:
+            raise ValueError(f'mapo entry {i}: part list outside the file')
+        for j in range(cnt):
+            at = a + 4 * j
+            so = at + struct.unpack_from('<i', raw, at)[0]
+            if not 0 <= so <= len(raw) - 0x3C:
+                raise ValueError(f'mapo entry {i}: part {j} outside the file')
+            for fo in (0x20, 0x14):
+                v = struct.unpack_from('<i', raw, so + fo)[0]
+                if v and so + v >= mo.pool_off:
+                    name = bigmap._wstr(raw, so + v)
+                    if name.lower().endswith('.mdb'):
+                        out.append(name.lower())
+                        break
+    n = mo.ent_str(i, 0x10)
+    if n and n.lower().endswith('.mdb'):
+        out.append(n.lower())
+    return out
+
+
+def basements(maps: Maps, name: str, mac: bytes, lookup: map_underlay.MapLookup) -> None:
+    """Fills `lookup.basements` / `notes`: the world XZ footprints of the buildings with a basement, i.e. the mapb
+    records that are not terrain (type 3), not a destructible prop (map_underlay.PROP_TYPES: a tree group's trunks reach
+    under its origin, its box is no basement) and not far-only whose model's AABB (the mapo's part models, else the def's own
+    mdb, from the map's RAB) reaches more than map_underlay.BASEMENT_DEPTH under the placement's origin. Their quads keep
+    CITY_CLEAR under the ground (the MAD's bodies do not show what is under a building). A model missing from the RAB is a
+    broken install: one note line each, and that building is not counted."""
+    import mdb
+    mac_m = bigmap.Marc.parse(mac)
+    mb = bigmap.MapB(mac_m.get('map.mapb'))
+    mo = bigmap.MapO(mac_m.get('map.mapo'))
+    rab_raw = maps.read(f'{name}.RAB')
+    if rab_raw is None:
+        lookup.notes.append(f'{name}.RAB is missing: no basement footprints')
+        return
+    files = {f.name.lower(): f for f in mdb.rab_read(rab_raw).files}
+    cache: dict[str, tuple | None] = {}
+
+    def aabb_of(model: str) -> tuple | None:
+        if model not in cache:
+            f = files.get(model)
+            if f is None:
+                lookup.notes.append(f'{model} is missing from {name}.RAB: a building with it is not counted')
+                cache[model] = None
+            else:
+                cache[model] = _mdb_aabb(f.data)
+        return cache[model]
+    for i in range(mb.rec_n):
+        at = mb.rec_off + i * bigmap.REC
+        if struct.unpack_from('<i', mb.raw, at + map_underlay.FAR_ONLY)[0]:
+            continue
+        k = mb.def_index(i)
+        stem, _, ext = mb.def_name(k).lower().rpartition('.')
+        if mb.def_type(k) == 3 or mb.def_type(k) in map_underlay.PROP_TYPES or ext == 'efs':
+            continue
+        models = _mapo_models(mo, i) or [stem + '.mdb']
+        got = [b for b in (aabb_of(m) for m in models) if b is not None]
+        if not got:
+            continue
+        lo = tuple(min(b[0][a] for b in got) for a in range(3))
+        hi = tuple(max(b[1][a] for b in got) for a in range(3))
+        if lo[1] >= -map_underlay.BASEMENT_DEPTH:
+            continue
+        rot = struct.unpack_from('<3f', mb.raw, at + 0x10)
+        lookup.basements.append(_footprint(lo, hi, mb.pos(i), rot))
+
+
+def clone_owner(led: ledger.Ledger, name: str) -> str | None:
+    """Whose name the clone pass writes the map's MAC, RAB and MAD under: their one writer (OWNER for stock files or
+    ours, or the one other step of ours that wrote all three); None when they differ or one is not to be touched. The
+    clone pass changes the three together, and `remove` takes them back whole (OWNER's) or uncloned (another step's)."""
+    got = {_basis(led, f'MAP/{name}.{ext}')[0] for ext in ('MAC', 'RAB', 'MAD')}
+    return got.pop() if len(got) == 1 and None not in got else None
+
+
+def clonable(led: ledger.Ledger, name: str) -> bool:
+    return clone_owner(led, name) is not None
+
+
+def build_map(maps: Maps, name: str, stats: bool = False,
+              clone: bool | None = None) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
+    """(MAD before the underlay, underlaid MAD, report), or (None, why not, None). `clone` (None: `clonable` by the
+    game's ledger): first make each city ground block placed several times one model per placement (pylib/map_clone.py;
+    the MAC / RAB it changed in `report.files`, the MAD it changed is the first of the three)."""
     mad = maps.read(f'{name}.MAD')
     mac = maps.read(f'{name}.MAC')
     if mad is None or mac is None:
         return None, tr('没有 MAC / MAD', 'no MAC / MAD'), None
     if not havok2020(mad):
         return None, tr('碰撞是旧版 Havok 格式（插件载入时转换）', 'its collision is an older Havok format (the plugin migrates it at load)'), None
-    out, rep = map_underlay.build(mad, map_underlay.MapLookup.from_mac(mac), stats)
-    return mad, out, rep
+    if clone is None:
+        clone = clonable(ledger.Ledger(maps.root), name)
+    notes: list[str] = []
+    blocks = map_underlay.MapLookup.from_mac(mac).blocks
+    rab = maps.read(f'{name}.RAB') if blocks else None
+    if blocks and rab is None:
+        notes.append(f'{name}.RAB is missing: blocks placed several times not cloned')
+    # a block that draws nothing (an invisible wall) is not ground: neither cloned nor dug
+    hidden = block_visibility.invisible(mdb.rab_read(rab), blocks) if rab is not None else set()
+    if clone and rab is not None:
+        bad = map_clone.problems(mac, rab, mad)
+        if bad:
+            return None, tr(f'MAC / RAB / MAD 的克隆块对不上：{bad[0]}', f'the clones of MAC / RAB / MAD disagree: {bad[0]}'), None
+    # a block whose placements all turn out to have no quad lying CLEAR (a bridge, a crane rail: not ground) is not
+    # dug: its clones would cost RAB bytes and GPU memory for nothing, so it is built again left as one model
+    keep = set(hidden)
+    while True:
+        files: dict[str, bytes] = {}
+        cloned = map_clone.Report()
+        mac_c, mad_c = mac, mad
+        if clone and rab is not None:
+            mac2, rab2, mad_c, cloned = map_clone.clone(mac, rab, mad, keep)
+            if mac2 != mac:
+                files = {'MAC': mac2, 'RAB': rab2}
+                mac_c = mac2
+        lookup = map_underlay.MapLookup.from_mac(mac_c)
+        lookup.refused.update(dict.fromkeys(hidden, block_visibility.REASON))
+        lookup.notes += notes + cloned.notes
+        if lookup.blocks:
+            basements(maps, name, mac_c, lookup)
+        out, rep = map_underlay.build(mad_c, lookup, stats)
+        idle = {b for b, k in cloned.clones.items()
+                if all(lookup.refused.get(m) == map_underlay.NO_CLEAR
+                       for m in (b, *(map_clone.clone_name(b, j) for j in range(1, k + 1))))}
+        if not idle:
+            break
+        keep |= idle
+    rep.files, rep.clones, rep.clone_bytes = files, cloned.clones, sum(cloned.added_bytes.values())
+    return mad_c, out, rep
+
+
+def retile_problems(mad: bytes, out: bytes, rep: map_underlay.Report) -> list[str]:
+    """What the retile of a city block's ground may not have changed (map_retile.compare: XZ coverage within 0.1 %, the
+    area of every material value, every instance inside one cell), for the blocks of `rep` that were retiled; and the
+    invariant of the field: a city block has quads lying CLEAR on its ground if and only if every collision mesh body of
+    it in `out` is a compound of cells (the run time closes a pit's cells there; a field on a ground it cannot close would
+    sink the render and leave the collision)."""
+    pieces = [p for p in rep.pieces if p.city_quads or p.clear_quads]
+    models = {p.model for p in pieces}
+    if not models:
+        return []
+    after = map_retile.body_stats(bigmap.Marc.parse(out).get('collision.hkt'), models)
+    problems = []
+    done = {p.model for p in rep.pieces if p.retiled}
+    if done:
+        before = map_retile.body_stats(bigmap.Marc.parse(mad).get('collision.hkt'), done)
+        problems += map_retile.compare(before, {k: v for k, v in after.items() if k.split('.', 1)[0].lower() in done})
+    for p in pieces:
+        mine = [st for n, st in after.items() if n.split('.', 1)[0].lower() == p.model]
+        tiled = bool(mine) and all(st.kind == 'compound' and st.tiled for st in mine)
+        if p.clear_quads > 0 and not tiled:
+            problems.append(f'{p.model}: {p.clear_quads} CLEAR quads but its ground is not a compound of cells')
+        if p.clear_quads == 0 and tiled:
+            problems.append(f'{p.model}: its ground is cut into cells but no quad lies CLEAR under it')
+        if p.dug != (p.clear_quads > 0):
+            problems.append(f'{p.model}: dug={p.dug} but {p.clear_quads} CLEAR quads')
+    return problems
 
 
 _MAPS: dict[str, Maps] = {}
@@ -145,8 +379,10 @@ def _job(root: str, name: str, check: bool) -> tuple[str, float, Any, Any, Any]:
     if mad is None:
         return name, time.perf_counter() - started, out, None, None
     if check:
-        return name, time.perf_counter() - started, None, rep, map_underlay.verify(out)
-    return name, time.perf_counter() - started, None, rep, (out if out != mad else None)
+        problems, stats = map_underlay.verify(out)
+        problems += retile_problems(mad, out, rep)
+        return name, time.perf_counter() - started, None, rep, (problems, stats)
+    return name, time.perf_counter() - started, None, rep, (out if out != mad or rep.files else None)
 
 
 def workers(jobs: int) -> int:
@@ -208,6 +444,20 @@ def install(root: str, say: Callable[[str], None] = print, cache: Any = None) ->
             continue
         for line in [p for p in rep.pieces if p.note]:
             say(f'  {name} {line.model}: {line.note}')
+        for ext, data in rep.files.items():          # the clone pass (only when all three files are `owner`'s to write)
+            other = f'MAP/{name}.{ext}'
+            written.append(_put(led, cache, owner, other, data))
+            if owner == OWNER:
+                wanted.add(ledger.key(other))
+        for ext in ('MAC', 'RAB'):                   # cloned by an earlier install: still ours
+            other = f'MAP/{name}.{ext}'
+            if not rep.files and OWNER in led.owners(other):
+                wanted.add(ledger.key(other))
+        if rep.clones:
+            say(tr(f'  {name}：{len(rep.clones)} 种多处摆放的地面块拆成每处一个模型，共 {sum(rep.clones.values())} 个克隆'
+                   f'（RAB 增加 {rep.clone_bytes / 1024**2:.1f} MiB）',
+                   f'  {name}: {len(rep.clones)} ground blocks placed several times made one model per placement, '
+                   f'{sum(rep.clones.values())} clones (+{rep.clone_bytes / 1024**2:.1f} MiB of RAB)'))
         if rep.already:
             if owner == OWNER:
                 wanted.add(ledger.key(rel))
@@ -226,7 +476,8 @@ def install(root: str, say: Callable[[str], None] = print, cache: Any = None) ->
 
 
 def remove(root: str, cache: Any = None) -> tuple[list[str], list[str]]:
-    """OWNER's stock copies deleted; the MADs of our other steps written back without the bodies (still theirs).
+    """OWNER's stock copies deleted; the maps of our other steps written back without the bodies and the clones (still
+    theirs: map_clone.unclone gives their MAC and RAB back byte for byte; a city block retiled stays cut into cells).
     (deleted, kept): kept = OWNER's files someone changed since."""
     led = ledger.Ledger(root)
     mods = os.path.join(root, 'Mods', 'MAP')
@@ -239,8 +490,20 @@ def remove(root: str, cache: Any = None) -> tuple[list[str], list[str]]:
             continue
         with open(led.disk(rel), 'rb') as f:
             mad = f.read()
-        if havok2020(mad) and map_underlay.underlaid(mad):
-            _put(led, cache, owners[0], rel, map_underlay.strip(mad))
+        if not havok2020(mad):
+            continue
+        out = map_underlay.strip(mad) if map_underlay.underlaid(mad) else mad
+        name = fn[:-4].upper()
+        if clone_owner(led, name) == owners[0]:     # its MAC and RAB are that step's too, in Mods
+            with open(led.disk(f'MAP/{name}.MAC'), 'rb') as f:
+                mac = f.read()
+            if map_clone.cloned(mac):
+                rab = maptexpool.read_original(root, led.disk(f'MAP/{name}.RAB'))
+                mac, rab, out = map_clone.unclone(mac, rab, out)
+                _put(led, cache, owners[0], f'MAP/{name}.MAC', mac)
+                _put(led, cache, owners[0], f'MAP/{name}.RAB', rab)
+        if out != mad:
+            _put(led, cache, owners[0], rel, out)
     return led.release(OWNER, sorted(set(led.owned_by(OWNER))), writer=True)
 
 
@@ -300,11 +563,21 @@ def check(root: str, only: list[str] | None = None, verbose: bool = False) -> in
         bad += bool(problems) or above > 0
         print(f'  {name} {seconds:.1f} s', flush=True)
     print(f'{"map":<24}{"s":>7}{"pieces":>7}{"samples":>10}{"from m":>8}{"KiB":>7}{"p50 m":>8}{"p95 m":>8}'
-          f'{"max m":>8}{"<=10cm":>8}{"above":>6}')
+          f'{"max m":>8}{"<=10cm":>8}{"above":>6}{"CLEAR q":>9}{"3 m q":>9}{"retiled":>8}{"cells":>7}')
     for name, seconds, samples, spacing, memory, g, above, problems, rep in sorted(rows):
         gs = (f'{g["p50"]:>8.3f}{g["p95"]:>8.3f}{g["max"]:>8.1f}{g["within10cm"]:>8.0%}' if g else f'{"-":>32}')
         print(f'{name:<24}{seconds:>7.1f}{len([p for p in rep.pieces if p.samples]):>7}{samples:>10}{spacing:>8.3g}'
-              f'{memory // 1024:>7}{gs}{above:>6}')
+              f'{memory // 1024:>7}{gs}{above:>6}'
+              f'{sum(p.clear_quads for p in rep.pieces):>9}{sum(p.city_quads for p in rep.pieces):>9}'
+              f'{sum(p.retiled for p in rep.pieces):>8}{sum(p.cells for p in rep.pieces):>7}')
+        for p in rep.pieces:
+            if p.retiled or p.clear_quads:
+                print(f'    {p.model}: CLEAR quads {p.clear_quads}, {map_underlay.CITY_CLEAR:g} m quads {p.city_quads} '
+                      f'(under basements {p.basement_quads}, ground does not cover {p.uncovered_quads}, '
+                      f'collision under the ground {p.buried_quads}), retiled bodies {p.retiled}, cells {p.cells}, '
+                      f'meshes {p.instances}')
+        for n in rep.notes[:10]:
+            print('    note', n)
         for p in problems[:20]:
             print('  PROBLEM', p)
         if verbose:

@@ -100,6 +100,30 @@ constexpr float kFieldMismatch=0.5f;   // m a field sample may sit under its ren
 constexpr int kMostLogs=64;
 constexpr std::size_t kMostHeard=256;   // blasts waiting for the tick (a frame of more is cut)
 constexpr ULONGLONG kRetireFrames=3;     // frames a retired chunk image lives on (the render thread may still draw it)
+// City model blocks (docs/map-redesign-re-mdxground.md): each MDB mesh is built by 0x1106050(meshRec, device, p3,
+// material, MDB mesh header, p6) -> char, called from 0x1106360 alone (0x1106435). The mesh record (0x70): +0x18 the
+// index count, +0x58 the geometry object (0x140; +0x50 its shared_ptr control block, left alone), both read each frame
+// by the draw (DrawIndexed from index 0); +0x60 the topology (4 list, 5 strip). The geometry object: VB wrapper +0x00,
+// IB wrapper +0x28 (the same wrappers as the FMB chunk's), input layouts +0x50, the layout description +0x120.
+// sgm::res::ModelResource (vtable 0x1A3AEB8, slot 0 the deleting destructor 0x1107D20): its object records (0x30) a
+// vector, data +0x38, count +0x40; an object's mesh records (0x70) data +0x18, count +0x20.
+constexpr std::size_t kMeshBuild=0x1106050,kMeshBuildSite=0x1106435,kMeshBuildSigAt=0x1106423;
+const unsigned char kMeshBuildSig[]={0x4C,0x8B,0x84,0x24,0x80,0x00,0x00,0x00,0x48,0x8B,0x54,0x24,0x78,0x48,0x89,0x44,0x24,0x20};
+const unsigned char kMeshBuildHead[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x54,0x24,0x10,0x55,0x56,0x57,0x41,0x54};
+constexpr std::size_t kModelResVtbl=0x1A3AEB8,kModelResDtor=0x1107D20;
+const unsigned char kModelResDtorSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x8B,0xFA,
+                                        0x48,0x8B,0xF1,0x48,0x81,0xC1,0xB0,0x00,0x00,0x00};
+// Which model a resource is (a block's placements each have their own model, pylib/map_clone.py: the same
+// meshes under another name): 0x18DD30 (the container lookup of `<model>.mdb`) makes the model's holder with
+// 0x185020(holder+0x10, archive+0x18 / +0x40, ModelResource, name) at its three sites; the resource is the archive's
+// "Model" entry +0x48, built (0x1107DB0 -> Init 0x1108100 -> each mesh 0x1106050) when the archive was read, so its
+// meshes are copied by then. The mesh build's 4th argument is ModelResource+8 (0x1108100 passes r9 = this+8 to
+// 0x1106360, which passes it on as its 4th to 0x1106050 at 0x1106435).
+constexpr std::size_t kHolderCtor=0x185020,kHolderSites[]={0x18E4D4,0x18E567,0x18EE87},kMeshBuildResOff=8;
+const unsigned char kHolderCtorHead[]={0x48,0x89,0x5C,0x24,0x20,0x55,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57,
+                                       0x48,0x8D,0xAC,0x24,0x00,0xFF,0xFF,0xFF,0x48,0x81,0xEC,0x00,0x02,0x00,0x00};
+constexpr std::size_t kRecSize=0x70,kRecIndexCount=0x18,kRecGeom=0x58,kGeomSize=0x140,kGeomVb=0x00,kGeomIb=0x28,
+                      kMdbHeader=0x28,kResObjects=0x38,kResObjectCount=0x40,kObjSize=0x30,kObjMeshes=0x18,kObjMeshCount=0x20;
 
 using PreloadFn=void(__fastcall*)(void*,const wchar_t*,std::int32_t,std::int32_t);
 using BuildFn=void*(__fastcall*)(void*,void*,const unsigned char*,void**);
@@ -109,6 +133,9 @@ using VbBuildFn=void(__fastcall*)(void*,void*,int,int,const void*);
 using IbBuildFn=void(__fastcall*)(void*,void*,int,const void*);
 using WrapperFreeFn=void(__fastcall*)(void*);
 using UpdateRegionFn=void(__fastcall*)(void*,int,int,int,int);
+using MeshBuildFn=char(__fastcall*)(unsigned char*,void*,void*,void*,const unsigned char*,void*);
+using ModelResDtorFn=void*(__fastcall*)(unsigned char*,unsigned);
+using HolderCtorFn=void*(__fastcall*)(void*,void*,unsigned char*,const wchar_t*);
 struct alignas(16) RayInput { float from[4],to[4]; std::uint32_t filter,unk24; std::uint64_t pad; };
 static_assert(sizeof(RayInput)==0x30,"EdfRayInput");
 struct alignas(16) RayHits { unsigned char raw[0xA0]; };
@@ -116,6 +143,7 @@ struct alignas(16) RayHits { unsigned char raw[0xA0]; };
 bool installed=false;
 void* nextAttach=nullptr;
 void* nextDtor=nullptr;
+void* nextModelResDtor=nullptr;
 std::atomic<int> logs{0};   // the attach hook (loader threads) and the game thread count it
 
 // ------------------------------------------------------------------------------------------- the map's data and copies
@@ -127,10 +155,24 @@ struct LeafCopy {
     std::vector<MeshGrid> grids;
     float lo[3]={},hi[3]={};
 };
-SRWLOCK dataLock=SRWLOCK_INIT;   // destruct, filter, copies (the build hook runs on the loader's threads)
+// A model block's mesh as the game built it (0x1106050): the MDB's vertex bytes, layout and triangle list, and what
+// its mesh record held then (put back when the block is whole again, and before the resource is destroyed).
+struct BlockCopy {
+    unsigned char* rec=nullptr;     // the mesh record (0x70)
+    unsigned char* res=nullptr;     // its sgm::res::ModelResource
+    void* device=nullptr;
+    unsigned char* geom=nullptr;    // +0x58 as built
+    std::uint32_t count=0;          // +0x18 as built
+    terraindig::mdb::Mesh mesh;
+    float lo[3]={},hi[3]={};        // its positions' box, in the mesh's own space (MeshLeaf::lo / hi)
+};
+SRWLOCK dataLock=SRWLOCK_INIT;   // destruct, filters, copies (the build hooks run on the loader's threads)
 std::shared_ptr<const terraindig::Destruct> destruct;
 std::unordered_multimap<std::uint32_t,terraindig::Leaf> filter;   // leaves of pieces placed once, by vertex count
 std::unordered_map<unsigned char*,std::shared_ptr<const LeafCopy>> copies;   // by chunk L
+std::unordered_multimap<std::uint32_t,terraindig::MeshLeaf> meshFilter;   // meshes of blocks placed once, by vertex count
+std::unordered_map<unsigned char*,std::shared_ptr<const BlockCopy>> blockCopies;   // by mesh record
+std::unordered_map<unsigned char*,std::string> resNames;   // a copied block's resource -> its model (lower case, no ".mdb")
 
 std::shared_ptr<const terraindig::Destruct> CurrentDestruct() noexcept {
     AcquireSRWLockShared(&dataLock);
@@ -148,9 +190,12 @@ struct Field {
     float hScale=0,hOff=0,yBase=0;
 };
 struct Published {
-    unsigned char* chunk=nullptr;   // L
-    unsigned char* image=nullptr;   // G (0x190, _aligned_malloc)
+    unsigned char* chunk=nullptr;   // L (a block: null)
+    unsigned char* image=nullptr;   // G (0x190, _aligned_malloc); a block: its geometry object (0x140)
     unsigned char* meshes=nullptr;  // G's mesh array (_aligned_malloc)
+    unsigned char* rec=nullptr;     // a block: the mesh record drawn through `image`
+    unsigned char* geom0=nullptr;   // a block: the record's own +0x58 and +0x18, put back when it is whole
+    std::uint32_t count0=0;
     std::size_t nmesh=0;
     std::vector<Vertex> verts;
     std::vector<std::vector<std::uint16_t>> idx;
@@ -170,8 +215,10 @@ struct Placed {
     float m[16]={};
     std::shared_ptr<const terraindig::Destruct> d;
     bool resolved=false,usable=false;
-    std::vector<unsigned char*> chunks;
+    bool block=false;   // a city model block (no Fmex: placed from the DESTRUCT instance, PlaceBlocks)
+    std::vector<unsigned char*> chunks;   // a block: its mesh records
     std::vector<std::shared_ptr<const LeafCopy>> leaves;
+    std::vector<std::shared_ptr<const BlockCopy>> blocks;   // a block: its meshes, as `chunks`
     Undo undo;   // undo.field: the piece's height field underlay
     terraindig::Grid grid;
     terraindig::Depths depths;
@@ -252,28 +299,30 @@ void MapLoading(const wchar_t* path) {
     auto d=std::make_shared<terraindig::Destruct>();
     const terraindig::Load load=bytes.empty() ? terraindig::Load::size : terraindig::Parse(bytes.data(),bytes.size(),*d);
     std::unordered_multimap<std::uint32_t,terraindig::Leaf> leaves;
-    std::size_t once=0;
+    std::unordered_multimap<std::uint32_t,terraindig::MeshLeaf> meshes;
+    std::size_t fmb=0,blocks=0,fmbOnce=0,blocksOnce=0;
     if(load==terraindig::Load::ok) {
         std::vector<std::uint32_t> placements(d->pieces.size(),0);
         for(const auto& in:d->instances)if(in.piece<placements.size())++placements[in.piece];
         for(std::size_t p=0;p<d->pieces.size();++p) {
-            if(placements[p]!=1)continue;
-            ++once;
             const auto& c=d->pieces[p];
-            for(std::uint32_t k=0;k<c.leafCount && c.firstLeaf+k<d->leaves.size();++k)
-                leaves.emplace(d->leaves[c.firstLeaf+k].verts,d->leaves[c.firstLeaf+k]);
+            const bool block=c.kind==terraindig::kPieceBlock;
+            ++(block ? blocks : fmb);
+            if(placements[p]!=1)continue;   // TerrainShare / one ModelResource draws every placement from one build
+            ++(block ? blocksOnce : fmbOnce);
+            for(std::uint32_t k=0;k<c.leafCount;++k) {
+                if(block)meshes.emplace(d->meshes[c.firstLeaf+k].verts,d->meshes[c.firstLeaf+k]);
+                else leaves.emplace(d->leaves[c.firstLeaf+k].verts,d->leaves[c.firstLeaf+k]);
+            }
         }
     }
     AcquireSRWLockExclusive(&dataLock);
-    if(load==terraindig::Load::ok){destruct=d;filter.swap(leaves);}
-    else{destruct.reset();filter.clear();}
+    if(load==terraindig::Load::ok){destruct=d;filter.swap(leaves);meshFilter.swap(meshes);}
+    else{destruct.reset();filter.clear();meshFilter.clear();}
     ReleaseSRWLockExclusive(&dataLock);
-    if(load==terraindig::Load::ok && d->pieces.empty())   // a city map: its ground is model blocks, no FMB piece (layer D digs FMB)
-        Log("TERRAINDIG map %ls: 0 pieces: no FMB terrain piece on this map (its ground is model blocks): nothing dug, hash %016llx",
-            name.c_str(),static_cast<unsigned long long>(d->hash));
-    else if(load==terraindig::Load::ok)
-        Log("TERRAINDIG map %ls: %zu pieces (%zu placed once, dug), %zu placements, hash %016llx",name.c_str(),
-            d->pieces.size(),once,d->instances.size(),static_cast<unsigned long long>(d->hash));
+    if(load==terraindig::Load::ok)
+        Log("TERRAINDIG map %ls: %zu FMB pieces (%zu placed once, dug), %zu model blocks (%zu placed once, dug), %zu placements, "
+            "hash %016llx",name.c_str(),fmb,fmbOnce,blocks,blocksOnce,d->instances.size(),static_cast<unsigned long long>(d->hash));
     else Log("TERRAINDIG map %ls: %ls %s (%s): nothing dug on this map",name.c_str(),file.c_str(),
              bytes.empty() ? "missing or unreadable" : "unusable",terraindig::LoadName(load));
 }
@@ -352,6 +401,101 @@ void* __fastcall BuildHook(void* task,void* device,const unsigned char* payload,
     return r;
 }
 
+// A model block's mesh as its MDB has it (the mesh header, docs/map-redesign-re-mdxground.md: flags[0] != 0 a strip,
+// +0x0C the layout, +0x10 u16 stride, +0x12 u16 its element count, +0x14 vertices, +0x1C the vertex bytes, +0x20 u16
+// indices, +0x24 them, every offset from the header; a layout element 0x10: format, offset, channel, its name's offset
+// from the element), when it is one of meshFilter's: the counts, the stride and the decoded positions' box its MeshLeaf's.
+std::shared_ptr<BlockCopy> CopyBlock(unsigned char* rec,void* device,unsigned char* res,const unsigned char* hdr) {
+    if(!Readable(hdr,kMdbHeader) || hdr[0]!=0 || !Readable(rec,kRecSize,true))return nullptr;   // a strip: not cut
+    const std::uint32_t stride=Rd<std::uint16_t>(hdr,0x10),nelem=Rd<std::uint16_t>(hdr,0x12),nverts=Rd<std::uint32_t>(hdr,0x14);
+    const std::uint32_t nindex=Rd<std::uint32_t>(hdr,0x20);
+    const std::int32_t loff=Rd<std::int32_t>(hdr,0x0C),voff=Rd<std::int32_t>(hdr,0x1C),ioff=Rd<std::int32_t>(hdr,0x24);
+    std::vector<terraindig::MeshLeaf> want;
+    AcquireSRWLockShared(&dataLock);
+    for(auto r=meshFilter.equal_range(nverts);r.first!=r.second;++r.first)
+        if(r.first->second.indices==nindex && r.first->second.stride==stride)want.push_back(r.first->second);
+    ReleaseSRWLockShared(&dataLock);
+    if(want.empty() || !nverts || nverts>terraindig::kMaxVertices || !stride || !nelem || nelem>32 || !nindex || nindex%3)
+        return nullptr;
+    const unsigned char* layout=hdr+loff;
+    const unsigned char* vb=hdr+voff;
+    const unsigned char* ib=hdr+ioff;
+    if(!Readable(layout,static_cast<std::size_t>(nelem)*0x10) || !Readable(vb,static_cast<std::size_t>(nverts)*stride) ||
+       !Readable(ib,static_cast<std::size_t>(nindex)*2))return nullptr;
+    auto c=std::make_shared<BlockCopy>();
+    terraindig::mdb::Mesh& m=c->mesh;
+    m.stride=stride;
+    for(std::uint32_t k=0;k<nelem;++k) {
+        const unsigned char* e=layout+static_cast<std::size_t>(k)*0x10;
+        terraindig::mdb::Elem el;
+        el.format=Rd<std::uint32_t>(e,0);el.offset=Rd<std::uint32_t>(e,4);
+        const std::uint32_t channel=Rd<std::uint32_t>(e,8);
+        const char* name=reinterpret_cast<const char*>(e+Rd<std::int32_t>(e,0xC));
+        char s[16]={};
+        for(int i=0;i<15 && Readable(name+i,1) && name[i];++i)s[i]=name[i];
+        el.role=channel==0 ? terraindig::mdb::RoleOf(s) : terraindig::mdb::kOther;
+        m.elems.push_back(el);
+    }
+    const terraindig::mdb::Elem* pos=terraindig::mdb::Find(m,terraindig::mdb::kPosition);
+    if(!pos || !terraindig::mdb::Size(pos->format) || pos->offset+terraindig::mdb::Size(pos->format)>stride)return nullptr;
+    m.bytes.assign(vb,vb+static_cast<std::size_t>(nverts)*stride);
+    m.tris.resize(nindex);
+    std::memcpy(m.tris.data(),ib,static_cast<std::size_t>(nindex)*2);
+    for(std::uint32_t v=0;v<nverts;++v) {
+        float p[4];
+        if(!terraindig::mdb::Read(m.bytes.data()+static_cast<std::size_t>(v)*stride,*pos,p))return nullptr;
+        for(int k=0;k<3;++k) {
+            c->lo[k]=v ? std::min(c->lo[k],p[k]) : p[k];
+            c->hi[k]=v ? std::max(c->hi[k],p[k]) : p[k];
+        }
+    }
+    bool match=false;
+    for(const auto& ml:want) {
+        bool same=true;
+        for(int k=0;k<3;++k)same=same && std::fabs(ml.lo[k]-c->lo[k])<=1e-2f && std::fabs(ml.hi[k]-c->hi[k])<=1e-2f;
+        match=match || same;
+    }
+    if(!match)return nullptr;
+    c->rec=rec;c->res=res;c->device=device;
+    c->geom=At<unsigned char*>(rec,kRecGeom);
+    c->count=At<std::uint32_t>(rec,kRecIndexCount);
+    if(!c->geom || c->count!=nindex)return nullptr;
+    return c;
+}
+char __fastcall MeshBuildHook(unsigned char* rec,void* device,void* a3,void* a4,const unsigned char* hdr,void* a6) {
+    const char r=reinterpret_cast<MeshBuildFn>(image+kMeshBuild)(rec,device,a3,a4,hdr,a6);
+    AcquireSRWLockShared(&dataLock);
+    const bool wanted=!meshFilter.empty(),held=blockCopies.count(rec)!=0;
+    ReleaseSRWLockShared(&dataLock);
+    std::shared_ptr<BlockCopy> c=wanted && r==1 && Digging() ?
+        CopyBlock(rec,device,static_cast<unsigned char*>(a4)-kMeshBuildResOff,hdr) : nullptr;
+    if(!c && !held)return r;   // every model's every mesh comes here: most are nothing of ours
+    AcquireSRWLockExclusive(&dataLock);
+    if(c)blockCopies[rec]=std::move(c);
+    else blockCopies.erase(rec);   // a record at an address a dead one had
+    ReleaseSRWLockExclusive(&dataLock);
+    return r;
+}
+
+// The holder of a model (0x185020): a resource with a copied block mesh gets its model's name (`<model>.mdb`, the
+// part before the last dot, lower case), what ResolveBlockMeshes matches a piece by.
+void* __fastcall HolderHook(void* holder,void* archive,unsigned char* res,const wchar_t* name) {
+    void* r=reinterpret_cast<HolderCtorFn>(image+kHolderCtor)(holder,archive,res,name);
+    if(!res || !name)return r;
+    AcquireSRWLockShared(&dataLock);
+    const bool ours=!blockCopies.empty() && std::any_of(blockCopies.begin(),blockCopies.end(),
+                                                         [&](const auto& e){ return e.second->res==res; });
+    ReleaseSRWLockShared(&dataLock);
+    if(!ours)return r;
+    std::wstring held;
+    for(int i=0;i<256 && Readable(name+i,2) && name[i];++i)held.push_back(name[i]);
+    std::string model=terraindig::ModelName(held);
+    AcquireSRWLockExclusive(&dataLock);
+    resNames[res]=std::move(model);
+    ReleaseSRWLockExclusive(&dataLock);
+    return r;
+}
+
 // ------------------------------------------------------------------------------ placement: attach / the destructor
 void ReleaseChunks(Placed& p) noexcept;
 void HandOn(Placed& p) noexcept;
@@ -368,7 +512,8 @@ void __fastcall AttachHook(void* self) {
     for(const auto& in:d->instances)if(in.piece<placements.size())++placements[in.piece];
     for(std::uint32_t i=0;i<d->instances.size();++i) {
         const auto& in=d->instances[i];
-        if(in.piece>=placements.size() || placements[in.piece]!=1 || (in.flags&terraindig::kInstanceTilted))continue;
+        if(in.piece>=placements.size() || placements[in.piece]!=1 || (in.flags&terraindig::kInstanceTilted) ||
+           d->pieces[in.piece].kind!=terraindig::kPieceFmb)continue;
         if(std::fabs(in.pos[0]-m[12])>0.05f || std::fabs(in.pos[1]-m[13])>0.05f || std::fabs(in.pos[2]-m[14])>0.05f)continue;
         AcquireSRWLockExclusive(&placeLock);
         Placed& p=placed[i];
@@ -402,20 +547,33 @@ void ReleaseWrapper(unsigned char* w) noexcept {
     }
 }
 void FreePublished(Published& p) noexcept {
+    if(p.rec) {   // a block's geometry object: its own buffers (the input layouts are the original's, borrowed)
+        if(p.image){ReleaseWrapper(p.image+kGeomVb);ReleaseWrapper(p.image+kGeomIb);}
+        _aligned_free(p.image);
+        p.image=nullptr;
+        return;
+    }
     if(p.image)ReleaseWrapper(p.image+kChunkVb);
     for(std::size_t i=0;p.meshes && i<p.nmesh;++i)ReleaseWrapper(p.meshes+i*kMeshSize+kMeshIb);
     _aligned_free(p.meshes);_aligned_free(p.image);
     p.meshes=p.image=nullptr;
 }
 
-// The piece's chunks drawn from themselves again (placeLock held; any thread: only the plugin's own pointer at L+0xF8).
-// What was published retires (freed kRetireFrames on: the render thread may hold it).
+// One published chunk / block mesh drawn from its own geometry again and retired (freed kRetireFrames on: the render
+// thread may hold it). A block's record: its original index count first (the published one has at least as many,
+// RebuildMdb pads), then its original geometry, so the draw never reads more indices than the geometry it takes has.
+void Unpublish(unsigned char* at,std::unique_ptr<Published>& pub) noexcept {
+    if(pub->rec) {
+        InterlockedExchange(reinterpret_cast<volatile LONG*>(pub->rec+kRecIndexCount),static_cast<LONG>(pub->count0));
+        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(pub->rec+kRecGeom),pub->geom0);
+    } else InterlockedExchangePointer(reinterpret_cast<void* volatile*>(at+kChunkSelf),at);
+    pub->retiredAt=GameFrame();
+    retired.push_back(std::move(pub));
+}
+// The piece's chunks drawn from themselves again (placeLock held; any thread: only the plugin's own pointers, L+0xF8 /
+// a block record's +0x18 and +0x58).
 void ReleaseChunks(Placed& p) noexcept {
-    for(auto& e:p.published) {
-        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(e.first+kChunkSelf),e.first);
-        e.second->retiredAt=GameFrame();
-        retired.push_back(std::move(e.second));
-    }
+    for(auto& e:p.published)Unpublish(e.first,e.second);
     p.published.clear();
 }
 // Havok as it was (placeLock held; the game thread, outside the physics step): the field's samples and the ground mesh
@@ -476,6 +634,52 @@ void* __fastcall DtorHook(unsigned char* self,unsigned flags) {
         }
     }
     return reinterpret_cast<DtorFn>(nextDtor)(self,flags);
+}
+
+// A model resource going (sgm::res::ModelResource's deleting destructor): a block drawn through one of its mesh records
+// is put back whole first (its records and their geometry go with it), its Havok undo handed to the tick, and it is
+// resolved again on its next dig (a model loaded again builds new records); the records' copies go.
+void* __fastcall ModelResDtorHook(unsigned char* self,unsigned flags) {
+    AcquireSRWLockShared(&dataLock);
+    const bool any=!blockCopies.empty(),named=resNames.count(self)!=0;
+    ReleaseSRWLockShared(&dataLock);
+    if(named) {
+        AcquireSRWLockExclusive(&dataLock);
+        resNames.erase(self);
+        ReleaseSRWLockExclusive(&dataLock);
+    }
+    std::set<unsigned char*> recs;
+    if(any && Readable(self+kResObjects,0x10)) {
+        auto* objs=At<unsigned char*>(self,kResObjects);
+        const std::uint32_t nobj=At<std::uint32_t>(self,kResObjectCount);
+        if(objs && nobj && nobj<0x10000 && Readable(objs,static_cast<std::size_t>(nobj)*kObjSize)) {
+            AcquireSRWLockShared(&dataLock);
+            for(std::uint32_t o=0;o<nobj;++o) {
+                const unsigned char* ob=objs+static_cast<std::size_t>(o)*kObjSize;
+                auto* meshes=At<unsigned char*>(ob,kObjMeshes);
+                const std::uint32_t n=At<std::uint32_t>(ob,kObjMeshCount);
+                for(std::uint32_t k=0;meshes && k<n && k<0x10000;++k)
+                    if(blockCopies.count(meshes+static_cast<std::size_t>(k)*kRecSize))recs.insert(meshes+static_cast<std::size_t>(k)*kRecSize);
+            }
+            ReleaseSRWLockShared(&dataLock);
+        }
+    }
+    if(!recs.empty()) {
+        AcquireSRWLockExclusive(&placeLock);
+        for(auto& e:placed) {
+            Placed& p=e.second;
+            if(!p.block || std::none_of(p.chunks.begin(),p.chunks.end(),[&](unsigned char* r){ return recs.count(r)!=0; }))continue;
+            HandOn(p);
+            p.applied=terraindig::net::Applied{};   // brought to the room's ledger again once resolved on the new build
+            p.resolved=p.usable=false;
+            p.chunks.clear();p.leaves.clear();p.blocks.clear();
+        }
+        ReleaseSRWLockExclusive(&placeLock);
+        AcquireSRWLockExclusive(&dataLock);
+        for(unsigned char* r:recs)blockCopies.erase(r);
+        ReleaseSRWLockExclusive(&dataLock);
+    }
+    return reinterpret_cast<ModelResDtorFn>(nextModelResDtor)(self,flags);
 }
 
 // ------------------------------------------------------------------------------- resolving a placement (game thread)
@@ -544,10 +748,66 @@ bool FindField(Placed& p,std::size_t* fieldsSeen) noexcept {
     }
     return p.undo.field.storage!=nullptr;
 }
+// A block's meshes: each MeshLeaf the one copy the build hook took of it in the piece's own model (the resource whose
+// holder was made under the piece's name: a block's placements are each another model of the same meshes, and two
+// models may share a mesh; the same counts, stride and box; a second copy in it is refused), its record still drawing
+// the geometry the copy saw built.
+bool ResolveBlockMeshes(Placed& p) noexcept {
+    const terraindig::Piece& c=p.d->pieces[p.piece];
+    std::uint32_t missing=0,twice=0,strips=0,uncut=0;
+    AcquireSRWLockShared(&dataLock);
+    for(std::uint32_t k=0;k<c.leafCount;++k) {
+        const terraindig::MeshLeaf& ml=p.d->meshes[c.firstLeaf+k];
+        if(ml.topology!=terraindig::kTopologyList){++strips;continue;}
+        std::shared_ptr<const BlockCopy> found;
+        std::uint32_t n=0;
+        for(const auto& e:blockCopies) {
+            const BlockCopy& b=*e.second;
+            const auto named=resNames.find(b.res);
+            if(named!=resNames.end() && terraindig::BlockMeshMatches(terraindig::PieceName(*p.d,c),named->second,b.mesh.Verts(),
+                                                                       b.mesh.tris.size(),b.mesh.stride,b.lo,b.hi,ml)){found=e.second;++n;}
+        }
+        if(n!=1 || !Readable(found->rec,kRecSize,true) || At<unsigned char*>(found->rec,kRecGeom)!=found->geom ||
+           !Readable(found->geom,kGeomSize)){++(n>1 ? twice : missing);continue;}
+        if(!terraindig::mdb::Cuttable(found->mesh)){++uncut;continue;}
+        auto l=std::make_shared<LeafCopy>();
+        l->device=found->device;
+        l->verts=terraindig::mdb::ModelVertices(found->mesh,ml.m);
+        if(l->verts.size()!=ml.verts){++uncut;continue;}
+        l->meshes.push_back(found->mesh.tris);
+        l->grids.resize(1);
+        for(int a=0;a<3;++a){l->lo[a]=l->verts[0].p[a];l->hi[a]=l->verts[0].p[a];}
+        for(const Vertex& v:l->verts)for(int a=0;a<3;++a){l->lo[a]=std::min(l->lo[a],v.p[a]);l->hi[a]=std::max(l->hi[a],v.p[a]);}
+        p.chunks.push_back(found->rec);p.leaves.push_back(std::move(l));p.blocks.push_back(found);
+    }
+    ReleaseSRWLockShared(&dataLock);
+    if(missing || twice || strips || uncut || p.chunks.empty()) {
+        Log("TERRAINDIG instance %u (block %s): of %u meshes %u without their copy, %u matched twice, %u strips, %u not cuttable: not dug",
+            p.instance,terraindig::PieceName(*p.d,c),c.leafCount,missing,twice,strips,uncut);
+        p.chunks.clear();p.leaves.clear();p.blocks.clear();
+        return false;
+    }
+    return true;
+}
 bool Resolve(Placed& p) noexcept {
     if(p.resolved)return p.usable;
     p.resolved=true;
     const terraindig::Piece& c=p.d->pieces[p.piece];
+    if(p.block) {
+        if(!ResolveBlockMeshes(p))return false;
+        std::size_t fields=0;
+        if(!FindField(p,&fields)) {
+            Log("TERRAINDIG instance %u (block %s): no height field underlay found (%zu height fields in the world, none on "
+                "this block): not dug",p.instance,terraindig::PieceName(*p.d,c),fields);
+            return false;
+        }
+        Log("TERRAINDIG instance %u (block %s): %zu meshes, field %dx%d step %.3f x %.3f at %.2f %.2f %.2f (model)",p.instance,
+            terraindig::PieceName(*p.d,c),p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,static_cast<double>(p.grid.sx),
+            static_cast<double>(p.grid.sz),static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),
+            static_cast<double>(p.grid.z0));
+        p.usable=true;
+        return true;
+    }
     unsigned char* fr=p.fmex+kFieldRender;
     if(!Readable(fr,0x20)){Log("TERRAINDIG instance %u: no FieldRender: not dug",p.instance);return false;}
     auto* arr=*reinterpret_cast<unsigned char**>(fr+8);
@@ -608,6 +868,7 @@ int HardnessAt(const Placed& p,float x,float z) noexcept {
         ToWorld(p.m,m,w);
         if(terraindig::HardFootprint(*p.d,w[0],w[2]))return 3;   // a building's base: the hardest ground, still dug
     }
+    if(p.block)return terraindig::Hardness(*p.d,p.piece,0);   // a model block: its one record
     for(const auto& l:p.leaves) {
         if(x<l->lo[0] || x>l->hi[0] || z<l->lo[2] || z>l->hi[2])continue;
         for(const MeshGrid& g:l->grids) {
@@ -654,6 +915,38 @@ bool Publish(Placed& p,std::size_t leaf,std::vector<Vertex>&& verts,std::vector<
     }
     InterlockedExchangePointer(reinterpret_cast<void* volatile*>(chunk+kChunkSelf),pub->image);
     auto& slot=p.published[chunk];
+    if(slot){slot->retiredAt=GameFrame();retired.push_back(std::move(slot));}
+    slot=std::move(pub);
+    return true;
+}
+
+// One block mesh's dug geometry drawn: G', a copy of the record's geometry object with a vertex and an index buffer
+// of its own (the input layouts the original's), then the record's +0x58 / +0x18 at it. The draw reads both each
+// frame: a larger count goes in after the geometry that has it, a smaller one before the geometry that has fewer.
+bool PublishBlock(Placed& p,std::size_t leaf,terraindig::mdb::Mesh&& mesh) noexcept {
+    unsigned char* rec=p.chunks[leaf];
+    const BlockCopy& b=*p.blocks[leaf];
+    if(mesh.tris.empty() || mesh.tris.size()<b.count || mesh.tris.size()>0x7FFFFFFFu || !Readable(b.geom,kGeomSize))return false;
+    auto pub=std::make_unique<Published>();
+    pub->rec=rec;pub->geom0=b.geom;pub->count0=b.count;
+    pub->image=static_cast<unsigned char*>(_aligned_malloc(kGeomSize,16));
+    if(!pub->image)return false;
+    std::memcpy(pub->image,b.geom,kGeomSize);
+    std::memset(pub->image+kGeomVb+8,0,0x20);
+    std::memset(pub->image+kGeomIb+8,0,0x20);
+    reinterpret_cast<VbBuildFn>(image+kVbBuild)(pub->image+kGeomVb,b.device,static_cast<int>(mesh.Verts()),
+                                                static_cast<int>(mesh.stride),mesh.bytes.data());
+    reinterpret_cast<IbBuildFn>(image+kIbBuild)(pub->image+kGeomIb,b.device,static_cast<int>(mesh.tris.size()),mesh.tris.data());
+    const auto count=static_cast<LONG>(mesh.tris.size());
+    auto* at=reinterpret_cast<volatile LONG*>(rec+kRecIndexCount);
+    if(count>*at) {
+        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(rec+kRecGeom),pub->image);
+        InterlockedExchange(at,count);
+    } else {
+        InterlockedExchange(at,count);
+        InterlockedExchangePointer(reinterpret_cast<void* volatile*>(rec+kRecGeom),pub->image);
+    }
+    auto& slot=p.published[rec];
     if(slot){slot->retiredAt=GameFrame();retired.push_back(std::move(slot));}
     slot=std::move(pub);
     return true;
@@ -717,12 +1010,21 @@ bool Commit(Placed& p,terraindig::Depths& target,std::int32_t i0,std::int32_t j0
             std::size_t* drawn,std::size_t* rebuilt) noexcept {
     const float x0=p.grid.x0+static_cast<float>(i0-1)*p.grid.sx,x1=p.grid.x0+static_cast<float>(i1+1)*p.grid.sx;
     const float z0=p.grid.z0+static_cast<float>(j0-1)*p.grid.sz,z1=p.grid.z0+static_cast<float>(j1+1)*p.grid.sz;
-    struct Built { std::size_t leaf; std::vector<Vertex> v; std::vector<std::vector<std::uint16_t>> m; };
+    struct Built { std::size_t leaf; std::vector<Vertex> v; std::vector<std::vector<std::uint16_t>> m; terraindig::mdb::Mesh b; };
     std::vector<Built> built;
     for(std::size_t k=0;k<p.leaves.size();++k) {
         const LeafCopy& l=*p.leaves[k];
         if(l.hi[0]<x0 || l.lo[0]>x1 || l.hi[2]<z0 || l.lo[2]>z1)continue;
-        Built r{k,{},{}};
+        Built r{k,{},{},{}};
+        if(p.block) {
+            const terraindig::MeshLeaf& ml=p.d->meshes[p.d->pieces[p.piece].firstLeaf+k];
+            if(!terraindig::RebuildMdb(p.blocks[k]->mesh,l.verts,ml.m,p.grid,target,r.b)) {
+                Log("TERRAINDIG instance %u: block mesh %zu would pass %u vertices: refused",p.instance,k,terraindig::kMaxVertices);
+                return false;
+            }
+            built.push_back(std::move(r));
+            continue;
+        }
         if(!terraindig::Rebuild(l.verts,l.meshes,p.grid,target,r.v,r.m)) {
             Log("TERRAINDIG instance %u: leaf %zu would pass %u vertices: refused",p.instance,k,terraindig::kMaxVertices);
             return false;
@@ -732,17 +1034,17 @@ bool Commit(Placed& p,terraindig::Depths& target,std::int32_t i0,std::int32_t j0
     p.depths.swap(target);
     *drawn=0;*rebuilt=built.size();
     for(Built& r:built) {
-        if(r.v.size()==p.leaves[r.leaf]->verts.size()) {   // no triangle cut: the leaf as it was
+        const std::size_t nv=p.block ? r.b.Verts() : r.v.size();
+        if(nv==p.leaves[r.leaf]->verts.size()) {   // no triangle cut: the leaf as it was
             unsigned char* chunk=p.chunks[r.leaf];
             const auto pub=p.published.find(chunk);
             if(pub==p.published.end())continue;
-            InterlockedExchangePointer(reinterpret_cast<void* volatile*>(chunk+kChunkSelf),chunk);
-            pub->second->retiredAt=GameFrame();
-            retired.push_back(std::move(pub->second));
+            Unpublish(chunk,pub->second);
             p.published.erase(pub);
             continue;
         }
-        *drawn+=Publish(p,r.leaf,std::move(r.v),std::move(r.m)) ? 1 : 0;
+        if(p.block)*drawn+=PublishBlock(p,r.leaf,std::move(r.b)) ? 1 : 0;
+        else *drawn+=Publish(p,r.leaf,std::move(r.v),std::move(r.m)) ? 1 : 0;
     }
     // The field: each point of the box at its original minus its depth.
     const std::int32_t resX=p.undo.field.resX;
@@ -1093,16 +1395,61 @@ bool InstallTerrainDestruct() noexcept {
     bool changed=false;
     const bool build=dtor && edf::RedirectCall(image+kBuild2Site,image+kBuild,reinterpret_cast<void*>(&BuildHook),changed) &&
                      edf::RedirectCall(image+kBuild1Site,image+kBuild,reinterpret_cast<void*>(&BuildHook),changed);
-    const bool preload=build &&
+    // City model blocks: the mesh build copied, the model resource's destructor puts its blocks back first.
+    void** resVt=reinterpret_cast<void**>(image+kModelResVtbl);
+    const bool blocks=build && Matches(kMeshBuildSigAt,kMeshBuildSig,sizeof kMeshBuildSig) &&
+                      Matches(kMeshBuild,kMeshBuildHead,sizeof kMeshBuildHead) &&
+                      Matches(kModelResDtor,kModelResDtorSig,sizeof kModelResDtorSig) && resVt[0]==image+kModelResDtor &&
+                      edf::ChainVtableSlot(resVt,reinterpret_cast<void*>(&ModelResDtorHook),&nextModelResDtor) &&
+                      edf::RedirectCall(image+kMeshBuildSite,image+kMeshBuild,reinterpret_cast<void*>(&MeshBuildHook),changed) &&
+                      Matches(kHolderCtor,kHolderCtorHead,sizeof kHolderCtorHead) &&
+                      std::all_of(std::begin(kHolderSites),std::end(kHolderSites),[&](std::size_t s){
+                          return edf::RedirectCall(image+s,image+kHolderCtor,reinterpret_cast<void*>(&HolderHook),changed); });
+    const bool preload=blocks &&
                        edf::RedirectCall(image+kScriptSite,image+kPreload,reinterpret_cast<void*>(&PreloadHook),changed) &&
                        edf::RedirectCall(image+kBvmSite,image+kPreload,reinterpret_cast<void*>(&PreloadHook),changed);
     const bool area=preload && InstallArea();   // last: nothing is heard before the rest is in
     installed=area;
-    Log("HOOK terrain destruct=%d (attach=%d dtor=%d build=%d preload=%d area=%d)",installed,attach,dtor,build,preload,area);
+    Log("HOOK terrain destruct=%d (attach=%d dtor=%d build=%d blocks=%d preload=%d area=%d)",installed,attach,dtor,build,blocks,
+        preload,area);
     return installed;
 }
 
 namespace {
+// The map's model blocks placed (the game thread; no object of the game's stands for one: each DESTRUCT instance of a
+// block placed once, upright, at its record's pos and yaw, the map loader's convention 0x1169B0 that
+// tools/terrain_check.place has: x' = c x + s z, z' = -s x + c z). Done once per loaded DESTRUCT.
+std::shared_ptr<const terraindig::Destruct> blocksOf;
+void PlaceBlocks() noexcept {
+    const auto d=CurrentDestruct();
+    if(d==blocksOf)return;
+    AcquireSRWLockExclusive(&placeLock);
+    for(auto it=placed.begin();it!=placed.end();) {
+        if(!it->second.block){++it;continue;}
+        HandOn(it->second);
+        it=placed.erase(it);
+    }
+    std::size_t n=0;
+    if(d) {
+        std::vector<std::uint32_t> placements(d->pieces.size(),0);
+        for(const auto& in:d->instances)if(in.piece<placements.size())++placements[in.piece];
+        for(std::uint32_t i=0;i<d->instances.size();++i) {
+            const auto& in=d->instances[i];
+            if(in.piece>=placements.size() || placements[in.piece]!=1 || (in.flags&terraindig::kInstanceTilted) ||
+               d->pieces[in.piece].kind!=terraindig::kPieceBlock)continue;
+            Placed& p=placed[i];
+            p=Placed{};
+            p.block=true;p.instance=i;p.piece=in.piece;p.d=d;
+            const float a=in.rot[1]*3.14159265358979f/180.0f,c=std::cos(a),s=std::sin(a);
+            const float m[16]={c,0,-s,0, 0,1,0,0, s,0,c,0, in.pos[0],in.pos[1],in.pos[2],1};
+            std::memcpy(p.m,m,sizeof m);
+            ++n;
+        }
+    }
+    ReleaseSRWLockExclusive(&placeLock);
+    blocksOf=d;
+    if(n)Log("TERRAINDIG %zu model blocks placed",n);
+}
 // Every placed piece whole again and what leaving ones left put back (the game thread, outside the physics step).
 // The retired chunk images wait their frames in the tick (the render thread may still draw one).
 std::size_t RestoreAll(const char* why) noexcept {
@@ -1129,6 +1476,7 @@ void TerrainDestructSceneOver() noexcept {
     AcquireSRWLockExclusive(&placeLock);
     placed.clear();byFmex.clear();
     ReleaseSRWLockExclusive(&placeLock);
+    blocksOf.reset();
 }
 
 void ResetTerrainDestruct() noexcept {
@@ -1151,6 +1499,7 @@ void TerrainDestructTick() noexcept {
     AcquireSRWLockExclusive(&placeLock);
     PutBackPending();
     ReleaseSRWLockExclusive(&placeLock);
+    PlaceBlocks();
     DebugKey();
     DesyncKey();
     std::vector<Heard> blasts;

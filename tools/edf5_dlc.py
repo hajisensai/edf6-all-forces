@@ -18,6 +18,8 @@ The data (edf5port/dlc/, make_edf5_dlc.py writes it):
   blobs/<sha256>.<codec>.<NNN>   every other stored byte string (a whole file, a RAB member), once however many files
                       hold it, compressed (codec xz, or raw where that is not smaller), split under 50 MB per part
 A file of kind 'edf6' is a whole file of the player's EDF6 (a donor map's weather and navmesh: tools/make_edf5_dlc.py).
+A file of kind 'havok' is a map's MAD made here: EDF5's (Havok 2015 hkp, stored as the blob 'source') converted to EDF6's
+Havok 2020 file on the player's EDF6 'donor' MAD (pylib/hkp_legacy.py convert_mad), so the dig's tools can work on it.
 
 A group is left out, with the reason, when a file of it must be written and one of its EDF6 sources is missing or holds
 other bytes (EDF6 updated: SHA-256 checked), when an EDF6 file it needs is gone, or when a file of the same name is in
@@ -36,6 +38,7 @@ import sys
 from collections.abc import Callable, Iterator, Mapping
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+import hkp_legacy  # noqa: E402
 import ledger  # noqa: E402
 from i18n import tr  # noqa: E402
 import mdb  # noqa: E402
@@ -78,11 +81,14 @@ def unpack_blob(sha: str, entry: dict, read: Callable[[str], bytes]) -> bytes:
 
 
 def pack(groups: dict[str, dict], made: Mapping[str, bytes], whole: Mapping[str, dict],
-         sources: Mapping[str, list], notes: list[str] | None = None) -> tuple[dict[str, bytes], dict[str, int]]:
+         sources: Mapping[str, list], notes: list[str] | None = None,
+         havok: Mapping[str, tuple[dict, bytes]] | None = None) -> tuple[dict[str, bytes], dict[str, int]]:
     """The data to commit ({path under DLC: bytes}, {'shared', 'own'}: RAB member bytes read from EDF6 / stored) from
     `made` (Mods path -> the final bytes this data holds), `whole` (Mods path -> its 'edf6' entry) and `sources` (a
     member's SHA-256 -> [archive, RAB path, index, name] of the same stored bytes in EDF6). RAB members with a source
-    are not stored. ValueError for an archive mdb.rab_write would not lay out again byte for byte."""
+    are not stored. `havok`: Mods path -> (the donor's 'edf6' entry, the final bytes) of a MAD in `made` held as its
+    EDF5 bytes and converted at install (kind 'havok'). ValueError for an archive mdb.rab_write would not lay out again
+    byte for byte."""
     files: dict[str, dict] = dict(whole)
     blobs: dict[str, dict] = {}
     stored: dict[str, bytes] = {}
@@ -96,6 +102,11 @@ def pack(groups: dict[str, dict], made: Mapping[str, bytes], whole: Mapping[str,
         return sha
 
     for rel, data in made.items():
+        if havok and rel in havok:
+            donor, final = havok[rel]
+            files[rel] = {'kind': 'havok', 'source': keep(data), 'donor': {k: donor[k] for k in ('archive', 'path', 'sha')},
+                          'sha': sha256(final), 'size': len(final)}
+            continue
         if not rel.upper().endswith('.RAB'):
             files[rel] = {'kind': 'blob', 'sha': keep(data), 'size': len(data)}
             continue
@@ -222,10 +233,11 @@ def _installed_sha(path: str) -> str | None:
 def source_problems(e6: Edf6, rel: str, entry: dict) -> list[str]:
     """Why file `rel` (registry entry) cannot be put together from the player's EDF6 and the store: [] when it can."""
     out: list[str] = []
-    if entry['kind'] == 'edf6':
-        why = e6.missing(entry['archive'], entry['path'])
-        if why is None and _file_sha(e6, entry['archive'], entry['path']) != entry['sha']:
-            why = f"EDF6 的 {entry['path']} 不是生成时的那份（游戏更新过？）"
+    if entry['kind'] in ('edf6', 'havok'):
+        src = entry['donor'] if entry['kind'] == 'havok' else entry
+        why = e6.missing(src['archive'], src['path'])
+        if why is None and _file_sha(e6, src['archive'], src['path']) != src['sha']:
+            why = f"EDF6 的 {src['path']} 不是生成时的那份（游戏更新过？）"
         return [why] if why else []
     if entry['kind'] != 'rab':
         return out
@@ -314,6 +326,10 @@ def assemble(rel: str, entry: dict, e6: Edf6, blobs: Mapping[str, dict]) -> byte
         data = e6.read(entry['archive'], entry['path'])
     elif kind == 'blob':
         data = unpack_blob(entry['sha'], blobs[entry['sha']], _read_data)
+    elif kind == 'havok':
+        donor = entry['donor']
+        data = hkp_legacy.convert_mad(unpack_blob(entry['source'], blobs[entry['source']], _read_data),
+                                      e6.read(donor['archive'], donor['path']))
     elif kind == 'rab':
         m = manifest(rel)
         stored: dict[int, bytes] = {}

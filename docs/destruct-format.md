@@ -3,7 +3,7 @@
 生成器：`tools/make_destruct_data.py`（安装器步骤，ledger owner `destruct`，可 `remove`）。计划见
 [plan-2026-11-29-map-redesign.md](plan-2026-11-29-map-redesign.md) D 层，运行时背景见 [map-redesign-re-fmbrt.md](map-redesign-re-fmbrt.md)。
 每张地图（原版档案 Chunk01/Chunk02 的 MAC，加上 `Mods/MAP` 里安装器写的 MAC，后者优先）写一份
-`Mods/MAP/<NAME>.DESTRUCT`。没有 FMB 地形块的地图（城市图，地面是 mdx）也写，只是块数为 0、挖掘矩形为全 0（运行时视为整张图不可挖）。
+`Mods/MAP/<NAME>.DESTRUCT`。没有地形块的地图（EDFROOM 室内图等）也写，只是块数为 0、挖掘矩形为全 0（运行时视为整张图不可挖）。城市图的地面是 mdx 模型块：v4 起写成 kind 1 的块（见下）。
 
 ## 为什么用二进制
 
@@ -12,12 +12,12 @@
 
 ## 布局（小端，各段 4 字节对齐，偏移都相对文件开头）
 
-头部 0x60 字节：
+头部 0x68 字节：
 
 | 偏移 | 类型 | 含义 |
 |---|---|---|
 | 0x00 | char[4] | `DSTR` |
-| 0x04 | u32 | 版本 3（2026-11-30：哈希改为覆盖整个文件除哈希字段本身；v2 = 楼底座改硬度 3、只边界环禁挖、加 gaps 段。旧版本文件运行时一律拒读，不兼容） |
+| 0x04 | u32 | 版本 4（2026-11-30：v4 = 加 kind 1 模型块和 meshes 段；v3 = 哈希改为覆盖整个文件除哈希字段本身；v2 = 楼底座改硬度 3、只边界环禁挖、加 gaps 段。旧版本文件运行时一律拒读，不兼容） |
 | 0x08 | u32 | 来源：0 原版，1 MOD 地图（Mods/MAP 的 MAC），2 导入地图（有 MAPINFO.JSON） |
 | 0x0C | u32 | flags，0 |
 | 0x10 | u64 | FNV-1a 64，算 [0x00, 0x10) 接 [0x18, 文件尾)：除本字段 8 字节外的全部字节（magic、版本、来源、flags、挖掘矩形、段表、正文）；联机时成员间比对用 |
@@ -29,18 +29,25 @@
 | 0x48 | u32×2 | hardness：个数, 偏移 |
 | 0x50 | u32×2 | strings：字节数, 偏移 |
 | 0x58 | u32×2 | gaps：u32 个数, 偏移 |
+| 0x60 | u32×2 | meshes：个数, 偏移（v4 新增；各段偏移都 >= 0x68） |
 
-piece（0x30，每个不同的 FMB 一条，按名字排序）：`u32 name_off`（strings 内，NUL 结尾 ASCII，小写，不带扩展名；文件名为 `NAME.upper() + ".FMB"`），
-`u32 first_leaf, leaf_count, hard_first, hard_count, first_gap`（gaps 段内的 u32 下标；`0xFFFFFFFF` = 无离地距离表），`f32 min[3], max[3]`（模型空间 AABB，由全部顶点算出）。
+piece（0x38，每个不同的地形块一条，按名字排序）：`u32 name_off`（strings 内，NUL 结尾 ASCII，小写，不带扩展名；kind 0 的文件名为 `NAME.upper() + ".FMB"`，kind 1 的模型为地图 RAB 里的 `<name>.mdb`），
+`u32 first_leaf, leaf_count, hard_first, hard_count, first_gap`（gaps 段内的 u32 下标；`0xFFFFFFFF` = 无离地距离表），`f32 min[3], max[3]`（模型空间 AABB，由全部顶点算出），
+`u32 kind`（0 = FMB 地块，1 = mdx 模型块），`u32 flags`（0）。**kind 1 时 `first_leaf` / `leaf_count` 指 meshes 段**（不是 leaves 段）；min / max 是全部入选 mesh 的顶点经各自矩阵 m 后的模型空间 AABB。
 
 instance（0x40，每条放置地形块的 mapb 记录一条）：`u32 piece, record`（mapb 记录序号），`f32 pos[3], rot_deg[3]`（mapb +0x04 / +0x10），
 `f32 world_min[3], world_max[3]`，`u32 flags`（bit0 = 有 x/z 倾斜，此时 world AABB 是包围球），`u32 0`。
 未倾斜时世界变换 = 绕 y 的 `R = [[c,0,s],[0,1,0],[-s,0,c]]`（`x' = c·x + s·z`，`z' = −s·x + c·z`）再平移 pos，同 `tools/terrain_check.place`。
 
+mesh（0x60，v4 新增，只有 kind 1 块有；块内按 MDB object 序号、object 内 mesh 序号升序）：`u32 object, mesh`（MDB object 序号、该 object 内 mesh 序号），
+`u32 verts`、`u32 indices`（u16 索引数）、`u32 stride`（顶点步长）、`u32 topology`（4 三角形列表 / 5 strip；mesh 头 flags[0] 非 0 为 strip，同引擎 `(flags[0]!=0)+4`），
+`f32 lo[3], hi[3]`（mesh 局部 position 解码后的包围盒；half4 按 half 精确解码成 float，w 忽略），
+`f32 m[12]`（局部到模型：`model = lx*m[0..2] + ly*m[3..5] + lz*m[6..8] + m[9..11]`，即 object 所挂骨骼的 bind 世界矩阵，`pylib/mdb.bind_world` 去掉第四列；骨骼序号无效时为单位阵）。
+
 leaf（0x20）：`u32 chunk`（FMB chunk 表序号，即 `fmb.parse().leaves` 的键），`u32 vert_count`，`f32 min[3], max[3]`（模型空间，按顶点算）。
 
-hardness（4 字节，每个地形块的每条 FMB 层记录一条，顺序同 FMB 尾部层表）：`u16 colour_slice`（层记录第 7 个 int；负数存 0xFFFF），
-`u8 hardness`（0..3，3 = 岩石 / 混凝土最硬），`u8 source`（0 颜色自动分类，1 `data/terrain_hardness.json` 覆盖，2 MAPINFO）。
+hardness（4 字节，每个 kind 0 地形块的每条 FMB 层记录一条，顺序同 FMB 尾部层表；kind 1 块固定一条，`hard_count` = 1）：`u16 colour_slice`（层记录第 7 个 int；负数存 0xFFFF；kind 1 恒 0xFFFF），
+`u8 hardness`（0..3，3 = 岩石 / 混凝土最硬；kind 1 恒 2），`u8 source`（0 颜色自动分类，1 `data/terrain_hardness.json` 覆盖，2 MAPINFO，3 模型块默认）。
 运行时取某点的硬度：FMB 叶子网格的 layer map 把槽位映射到全局层号 = 本段下标（相对 `hard_first`），再按 splat 权重取最大或加权。
 
 gaps（u32 数组）：每个地形块在 `first_gap` 处一组：`u32 lists`，再 `lists` 条表，每条 `u32 n` + `n` 个 f32（按位存）。
@@ -54,7 +61,18 @@ box（0x20，楼底座硬矩形）：`f32 cx, cz, hx, hz, cos, sin`，`u32 recor
 
 ## 规则
 
-- 地形块：mapb 中 def 类型 3、扩展名 `.fmep`、非 far-only（记录 +0x44）的记录；FMB 缺失 = 安装坏了，该地图跳过并记一行。
+- 地形块 kind 0：mapb 中 def 类型 3、扩展名 `.fmep`、非 far-only（记录 +0x44）的记录；FMB 缺失 = 安装坏了，该地图跳过并记一行。
+- 模型块 kind 1（城市图的 mdx 地面）：mapb 中 def 类型 3、扩展名 `.mdx`、非 far-only，且 (1) 模型 AABB 的 XZ 面积 >= 2000 m²（`map_underlay.AREA_MIN`，托底同一判据）；
+  (2) 只放置一次（`MapLookup.diggable`；多次放置的共享 ModelResource，运行时只挖放置一次的，所以不写）；
+  (3) 按**安装后的 MAD**（托底之后）判：该模型的地面 body（`map_underlay.TAG` 以外、body 名第一个 `.` 之前等于块名）全是已重切成格的 compound（`map_retile` 的 `BodyStat.tiled`：每个实例落在一个 `TILE_CITY` 格内），
+  且存在 `_edf6underlay0` 托底场 body。判定在 `make_destruct_data.mad_dig_models`。
+  不写的块按原因计数（`Report.mdx_why`，`dig_coverage` 分列）：`placed several times` / `not retiled`（有 mesh 型 body 或 compound 没切成格）/ `no field`（无托底场）/ `no collision body`（MAD 里没有该名 body，如 `*_enkei_plane`、`*_enkei_bldggroup*` 远景）。
+  旧 Havok（2014 packfile、2015 classic hkp）的 MAD：一律不写模型块。模型 = 地图 RAB 里的 `<stem>.mdb`，缺失 = 安装坏了，记一行、该块不写。
+  入选 mesh：每个 object 的每个 mesh，position 元素（channel 0）格式 4（float3）或 7（half4），顶点数 1..65535。**不看 mesh 的 skin 标志（flags[1]）**：
+  原版地面块的 mesh 全是 flags = `00 01 01 00`（单骨骼 skin，带 blend indices，骨骼 bind 为单位阵），按其 object 的骨骼 bind 矩阵即模型空间。
+  不符合的（position 格式不是 4 / 7、空 mesh、超 65535 顶点）不写，试算里按原因计数。
+- 模型块的 gaps：同 FMB 块，对象是该模型的地面 compound（`ground_gaps`，body 名第一个 `.` 之前等于块名，形状为 `hknpCompoundShape`，由安装器把城市块地面 CMS 重切而来）。
+- 挖掘矩形：模型块的世界 AABB 并入全部地形块的并集，再向内缩 10 m。模型块不再产生楼底座 box。
 - 硬度：地图 RAB 里 `<map>_color.dds`（DX10 BC1 数组；没有同名时取唯一一个 `_color.dds`，否则该地图跳过）对应 slice 取不大于 64 像素边长的 mip 求平均色，
   HSV：S < 0.15 且 V > 0.55 → 3；S < 0.15 其余 → 2；色相 20–60°（棕 / 黄）→ 1；色相 60–170° 且 S ≥ 0.12（绿）→ 1；其余 2。
   `data/terrain_hardness.json` 的 `"MAPNAME.slice": 0..3` 覆盖。导入地图直接用 MAPINFO 的 `layers[].hardness`（没列的 slice 用 `default_hardness`）。
@@ -69,7 +87,7 @@ box（0x20，楼底座硬矩形）：`f32 cx, cz, hx, hz, cos, sin`，`u32 recor
 
 ```cpp
 struct DestructHeader { char magic[4]; uint32_t version, kind, flags; uint64_t hash; float dig[4];
-                        struct { uint32_t count, offset; } piece, inst, leaf, box, hard, str, gap; };
+                        struct { uint32_t count, offset; } piece, inst, leaf, box, hard, str, gap, mesh; };   // 0x68
 // 整个文件读进 std::vector<uint8_t>；校验 magic / version / 各段 offset + count*size <= size / FNV-1a（FileHash：除 0x10..0x18 外全部字节）；失败记一行日志，本图不开挖。
 bool  DestructLoad(const char* mapName, DestructMap& out);         // Mods/MAP/<mapName>.DESTRUCT
 bool  DestructNoDig(const DestructMap&, float x, float z);         // 挖掘矩形外（边界环）

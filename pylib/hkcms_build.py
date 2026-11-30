@@ -47,7 +47,7 @@ class Mesh:
     sv: np.ndarray               # (n,) uint64 packed shared vertices
     pos: np.ndarray              # (n, 3) float64 their decoded positions
     prims: np.ndarray            # (m, 4) uint8
-    values: np.ndarray           # (m,) uint8 per primitive material index
+    values: np.ndarray           # (m,) uint16 per primitive material value (primitiveDataRuns)
     boxes: np.ndarray            # (m, 2, 3) float64 each primitive's box (decoded vertices)
     num_triangles: int
     max_key: int
@@ -74,7 +74,7 @@ def make_mesh(verts: np.ndarray, prims: np.ndarray, values: np.ndarray | None = 
     boxes = np.stack([pts.min(1), pts.max(1)], 1)
     quads = int((idx[:, 2] != idx[:, 3]).sum())
     max_key = 2 * (m - 1) + (1 if idx[-1, 2] != idx[-1, 3] else 0)
-    vals = np.zeros(m, dtype=np.uint8) if values is None else np.asarray(values, dtype=np.uint8)
+    vals = np.zeros(m, dtype=np.uint16) if values is None else np.asarray(values, dtype=np.uint16)
     return Mesh(dom, sv, pos, idx.astype(np.uint8), vals, boxes, m + quads, max_key)
 
 
@@ -139,7 +139,9 @@ def simd_tree_py(boxes: np.ndarray, data: list[int]) -> bytes:
     an inner node), leaf nodes of four boxes (the last may hold fewer) whose lane data is `data[i]`, inner nodes of
     four child nodes (lane data = their node index); empty lanes +-huge (leaf data -1, inner data 0), lanes rounded
     outward to float32. The leaves follow a median split order (the stock builder's trees pack leaves the same way:
-    48 primitives = 12 leaf nodes), the levels above group four neighbours."""
+    48 primitives = 12 leaf nodes), the levels above group four neighbours. A -0.0 is written as 0.0: which of two equal
+    zeros a min / max keeps is not defined (numpy's reductions and std::min differ), so no lane may depend on it."""
+    boxes = np.asarray(boxes, dtype=np.float64) + 0.0    # -0.0 + 0.0 = 0.0
     n = len(boxes)
     centres = boxes[:, 0] + boxes[:, 1]
     order: list[int] = []
@@ -317,14 +319,14 @@ class Builder:
 
 
 def _runs(values: np.ndarray) -> list[bytes]:
-    """The primitiveDataRuns of a section: (value, 0, first primitive, count) for each stretch of equal values."""
+    """The primitiveDataRuns of a section: (value u16, first primitive, count) for each stretch of equal values."""
     out = []
     k = 0
     while k < len(values):
         j = k
         while j < len(values) and values[j] == values[k] and j - k < 255:
             j += 1
-        out.append(bytes((int(values[k]), 0, k, j - k)))
+        out.append(struct.pack('<HBB', int(values[k]), k, j - k))
         k = j
     return out
 
@@ -395,19 +397,66 @@ def grid_tiles(heights: np.ndarray, x0: float, z0: float, step: float, tile_cell
     return out
 
 
-def soup_tiles(tris: np.ndarray) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
-    """A triangle soup (n, 3, 3) cut by median splits until each part holds <= MAX_PRIMS triangles and <= MAX_VERTS
-    distinct vertices: (vertices, primitives (c repeated as d), values) each."""
+def pair_triangles(t: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(primitives (m, 4), their material values) of the triangles `t` (n, 3) (vertex indices) with the same material
+    value that share an edge joined as quads: two triangles (a, b, c) and (a, c, d) become the primitive (a, b, c, d), which
+    the mesh reads as exactly those two triangles (a triangle left alone repeats c as d). A quad costs one primitive's
+    tree nodes instead of two."""
+    n = len(t)
+    start: dict[tuple[int, int], tuple[int, int]] = {}
+    for j in range(n):
+        p, q, r = (int(x) for x in t[j])
+        start[(p, q)] = (j, r)
+        start[(q, r)] = (j, p)
+        start[(r, p)] = (j, q)
+    used = np.zeros(n, dtype=bool)
+    prims: list[tuple[int, int, int, int]] = []
+    vals: list[int] = []
+    for i in range(n):
+        if used[i]:
+            continue
+        used[i] = True
+        a0, b0, c0 = (int(x) for x in t[i])
+        done = False
+        for a, b, c in ((a0, b0, c0), (b0, c0, a0), (c0, a0, b0)):
+            hit = start.get((a, c))                  # a triangle (a, c, d) whose edge a -> c is the shared one
+            if hit is not None and not used[hit[0]] and values[hit[0]] == values[i]:
+                used[hit[0]] = True
+                prims.append((a, b, c, hit[1]))
+                done = True
+                break
+        if not done:
+            prims.append((a0, b0, c0, c0))
+        vals.append(int(values[i]))
+    return np.array(prims, dtype=np.int64).reshape(-1, 4), np.array(vals, dtype=np.uint16)
+
+
+def soup_tiles(tris: np.ndarray, values: np.ndarray | None = None, quads: bool = False
+               ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """A triangle soup (n, 3, 3) cut by median splits until each part holds <= MAX_PRIMS primitives and <= MAX_VERTS
+    distinct vertices: (vertices, primitives, values) each. `values` (n,): each triangle's material value (default 0),
+    carried to its primitive. A triangle is a primitive of its own (c repeated as d); with `quads`, triangles of the same
+    value sharing an edge are joined into quads (pair_triangles), so a part holds up to 2 * MAX_PRIMS triangles."""
     out = []
+    vals = np.zeros(len(tris), dtype=np.uint16) if values is None else np.asarray(values, dtype=np.uint16)
 
     def rec(ids: np.ndarray) -> None:
+        if len(ids) > (2 if quads else 1) * MAX_PRIMS:
+            split(ids)
+            return
         pts = tris[ids].reshape(-1, 3)
         uniq, inv = np.unique(np.round(pts, 6), axis=0, return_inverse=True)
-        if len(ids) <= MAX_PRIMS and len(uniq) <= MAX_VERTS or len(ids) == 1:
-            t = inv.reshape(-1, 3)
-            prims = np.concatenate([t, t[:, 2:3]], 1)
-            out.append((uniq, prims, np.zeros(len(prims), dtype=np.uint8)))
+        t = inv.reshape(-1, 3)
+        if quads:
+            prims, pv = pair_triangles(t, vals[ids])
+        else:
+            prims, pv = np.concatenate([t, t[:, 2:3]], 1), vals[ids]
+        if len(prims) <= MAX_PRIMS and len(uniq) <= MAX_VERTS or len(ids) == 1:
+            out.append((uniq, prims, pv))
             return
+        split(ids)
+
+    def split(ids: np.ndarray) -> None:
         c = tris[ids].mean(1)
         axis = int(np.argmax(c.max(0) - c.min(0)))
         o = ids[np.argsort(c[:, axis], kind='stable')]

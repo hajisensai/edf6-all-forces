@@ -463,10 +463,18 @@ def _merge_coplanar(pts: list[Vec3], tris: list[tuple[int, int, int]], tol: floa
 
 
 def _polys(points) -> tuple[list[Vec3], list[tuple[Vec3, list[int]]]]:  # noqa: ANN001
+    pts, tris = hull_triangles(points)
+    scale = max(max((max(abs(c) for c in p) for p in pts), default=0.0), 1e-6)
+    return pts, _merge_coplanar(pts, tris, DISTANCE_TOLERANCE * scale)
+
+
+def hull_triangles(points) -> tuple[list[Vec3], list[tuple[int, int, int]]]:  # noqa: ANN001
+    """(the distinct float32 points, the hull's outward triangles before coplanar ones are merged into faces): every
+    hull edge, each plane through three hull vertices exactly; no Havok limits. HullError for a flat / degenerate
+    cloud."""
     pts = _distinct(points)
     scale = max(max((max(abs(c) for c in p) for p in pts), default=0.0), 1e-6)
-    tris = quickhull(pts, max(1e-9, 1e-7 * scale))
-    return pts, _merge_coplanar(pts, tris, DISTANCE_TOLERANCE * scale)
+    return pts, quickhull(pts, max(1e-9, 1e-7 * scale))
 
 
 def hull_vertices(points) -> list[Vec3]:  # noqa: ANN001

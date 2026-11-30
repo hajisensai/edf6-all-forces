@@ -17,6 +17,9 @@ archives; imported maps: Mods/MAP/<NAME>.MAPINFO.JSON beside them):
     to xz and grown by GROW metres; tilted records get a conservative square of the AABB's radius; only rectangles that
     touch the dig area are kept. The only no-dig area is the map boundary ring: outside the dig rectangle, the union of
     the pieces' world xz AABBs shrunk by RING metres;
+  - a city map's ground is mdx model blocks (mapb def type 3 '.mdx', not far-only, XZ area >= AREA_MIN, with a collision
+    body of that name in the MAD): written as pieces of kind PIECE_MDX whose leaves are the model's meshes (MESH rows:
+    object / mesh index, vertex and index counts, topology, local bounds, local -> model matrix); one default hardness;
   - per terrain piece, the ground gap of every instance of its ground compound shapes (the collision mesh parts a
     crater hands over to the underlay height field, src/terrain_destruct.cpp DisableGroundOver): the most any vertex
     or triangle centre of the instance lies above the underlay field under it (the lower of the field's two folds of
@@ -55,28 +58,35 @@ DATA = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.join(HERE, '..
 OVERRIDES = os.path.join(DATA, 'data', 'terrain_hardness.json')
 
 MAGIC = b'DSTR'
-VERSION = 3                 # 3: the hash covers the whole file but itself (2: the payload alone)
+VERSION = 4                 # 4: model-block pieces + the meshes section (3: the hash covers the whole file but itself)
 KIND_STOCK, KIND_MOD, KIND_IMPORTED = 0, 1, 2
-HEADER = 0x60
+HEADER = 0x68
 HASH_AT = 0x10              # u64: FNV-1a 64 of [0, 0x10) + [0x18, end)
-PIECE = struct.Struct('<6I6f')                   # 0x30
+PIECE = struct.Struct('<6I6f2I')                 # 0x38: ..., kind, flags
+MESH = struct.Struct('<6I6f12f')                 # 0x60
 INST = struct.Struct('<2I12f2I')                 # 0x40
 LEAF = struct.Struct('<2I6f')                    # 0x20
 BOX = struct.Struct('<6fIHH')                    # 0x20
 HARD = struct.Struct('<HBB')                     # 4
 NO_GAPS = 0xFFFFFFFF                             # Piece +0x14: no ground gap list
-GAP_MOST = 0.15                                  # m: the runtime's limit (src/terrain_destruct.cpp kGapMost)
-SRC_AUTO, SRC_OVERRIDE, SRC_MAPINFO = 0, 1, 2
+GAP_MOST = 0.15                                  # m: the runtime's limit (src/terrain_destruct.cpp kGapMost, map_underlay.GAP_MOST)
+SRC_AUTO, SRC_OVERRIDE, SRC_MAPINFO, SRC_MODEL = 0, 1, 2, 3   # SRC_MODEL: a model block's one default record
+PIECE_FMB, PIECE_MDX = 0, 1                      # Piece kind: an FMB ground tile, an mdx model block
+MDX_HARDNESS = 2                                 # a model block has no colour layers: one default hardness
+TOPO_LIST, TOPO_STRIP = 4, 5                      # Mesh topology (D3D primitive topology: list 4, strip 5)
+MAX_MESH_VERTS = 65535                           # u16 indices
+POS_FORMATS = {4: ('<f4', 3), 7: ('<f2', 4)}     # position element formats a dug mesh may have: float3, half4
 BOX_YAW, BOX_TILTED = 0, 1
 PIECE_FLAG_TILTED = 1
 
-PROPS = frozenset({2, 4, 5, 6, 8})   # mapb def categories that are destructible props: never a hard footprint
+PROPS = frozenset({2, 4, 5, 6, 8})   # mapb def categories that are destructible props: never a hard footprint (pylib/map_underlay.PROP_TYPES)
 RING = 10.0
 GROW = 1.0
 MIN_HEIGHT = 1.0
 SMALL_AREA = 25.0
 SMALL_HEIGHT = 3.0
 MAX_AREA = 1e6
+AREA_MIN = 2000.0                    # m^2: a model block of a city map this big gets dug (pylib/map_underlay.AREA_MIN)
 NEAR = 300.0                         # records farther than this outside the dig rectangle are not resolved
 LAYER_REC = 0x50
 COLOR_INT = 7
@@ -150,6 +160,20 @@ def load_overrides(path: str = OVERRIDES) -> dict[str, int]:
 # ------------------------------------------------------------------------------------------------ FMB
 
 @dataclass
+class MeshInfo:
+    """One rigid mesh of an mdx model block (a MESH row)."""
+    object: int           # MDB object index
+    mesh: int             # mesh index inside that object
+    verts: int
+    indices: int          # u16 index count
+    stride: int           # vertex size
+    topology: int         # 4 triangle list, 5 triangle strip (mesh flags[0] != 0)
+    lo: tuple             # position bounds, mesh-local (half4 decoded exactly)
+    hi: tuple
+    m: tuple              # 12 floats: model = lx*m[0:3] + ly*m[3:6] + lz*m[6:9] + m[9:12] (the object's bone bind matrix)
+
+
+@dataclass
 class Piece:
     name: str
     leaves: list[tuple[int, int, tuple, tuple]]    # chunk, vertex count, min xyz, max xyz (model space)
@@ -158,6 +182,8 @@ class Piece:
     hi: tuple
     hard: list[tuple[int, int, int]] = field(default_factory=list)   # (slice, hardness, source)
     gaps: list[list[float]] = field(default_factory=list)            # per ground compound instance count: gaps
+    kind: int = PIECE_FMB
+    meshes: list['MeshInfo'] = field(default_factory=list)           # kind PIECE_MDX: the rigid meshes (instead of leaves)
 
 
 def fmb_piece(name: str, data: bytes) -> Piece:
@@ -199,6 +225,59 @@ def fmb_piece(name: str, data: bytes) -> Piece:
     if not leaves:
         return Piece(name, leaves, slices, (0.0,) * 3, (0.0,) * 3)
     return Piece(name, leaves, slices, tuple(float(x) for x in lo), tuple(float(x) for x in hi))
+
+
+def mdx_meshes(md) -> tuple[list[MeshInfo], dict[str, int], tuple | None]:  # noqa: ANN001
+    """The meshes of an mdx model block's MDB (mdb.Mdb) a dug mesh may be (position float3 / half4, <= 65535 vertices),
+    how many were left out and why (position format / too many vertices / empty), and the (lo, hi) model-space AABB of
+    every kept vertex (None when none is kept). A mesh's flags[1] (skin) is not a reason: every stock ground block's
+    meshes carry it (one rigid bone, blend indices into it), and the object's bone bind matrix is their model space."""
+    import numpy as np
+    import mdb
+    world = mdb.bind_world(md)
+    out: list[MeshInfo] = []
+    left: dict[str, int] = {}
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    for oi, ob in enumerate(md.objects):
+        for mi, me in enumerate(ob.meshes):
+            e = next((x for x in me.elems if x.name.lower() == 'position' and x.channel == 0), None)
+            if e is None or e.fmt not in POS_FORMATS:
+                key = f'position format {e.fmt if e is not None else "none"}'
+                left[key] = left.get(key, 0) + 1
+                continue
+            if not me.nverts:
+                left['empty'] = left.get('empty', 0) + 1
+                continue
+            if me.nverts > MAX_MESH_VERTS:
+                left['too many vertices'] = left.get('too many vertices', 0) + 1
+                continue
+            dt, n = POS_FORMATS[e.fmt]
+            raw = np.frombuffer(me.vdata, np.uint8).reshape(me.nverts, me.vsize)
+            p = raw[:, e.offset:e.offset + np.dtype(dt).itemsize * n].copy().view(dt).reshape(me.nverts, n)
+            p = p[:, :3].astype(np.float64)
+            if 0 <= ob.bone < len(world):
+                m = [float(x) for x in world[ob.bone]]
+                mat = tuple(m[k] for k in (0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14))
+            else:
+                mat = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0)
+            out.append(MeshInfo(oi, mi, me.nverts, len(me.indices) // 2, me.vsize,
+                                TOPO_STRIP if me.flags[0] else TOPO_LIST,
+                                tuple(float(np.float32(x)) for x in p.min(axis=0)),
+                                tuple(float(np.float32(x)) for x in p.max(axis=0)), mat))
+            mm = np.asarray(mat, dtype=np.float64).reshape(4, 3)
+            q = p @ mm[:3] + mm[3]
+            lo, hi = np.minimum(lo, q.min(axis=0)), np.maximum(hi, q.max(axis=0))
+    return out, left, ((tuple(float(x) for x in lo), tuple(float(x) for x in hi)) if out else None)
+
+
+def mdx_piece(name: str, data: bytes) -> tuple[Piece | None, dict[str, int]]:
+    """An mdx model block as a piece (kind PIECE_MDX): its meshes, the AABB of every vertex in model space, the one
+    default hardness record. None when no mesh qualifies."""
+    import mdb
+    meshes, left, box = mdx_meshes(mdb.mdb_read(data))
+    if box is None:
+        return None, left
+    return Piece(name, [], [], box[0], box[1], [(0xFFFF, MDX_HARDNESS, SRC_MODEL)], kind=PIECE_MDX, meshes=meshes), left
 
 
 # ------------------------------------------------------------------------------------------------ geometry
@@ -318,6 +397,13 @@ class Report:
     gap_lists: int = 0
     unresolved: int = 0
     too_big: int = 0
+    mdx_dropped: int = 0                 # qualifying-size mdx blocks without a ground body in the MAD (far scenery)
+    mdx_blocks: int = 0                  # model-block pieces written
+    mdx_meshes: int = 0                  # their meshes
+    mdx_left: dict = field(default_factory=dict)   # meshes of kept blocks not written, by reason
+    mdx_why: dict = field(default_factory=dict)    # big blocks not written: draws nothing / placed several times /
+                                                   # no collision body / not retiled / no field / older Havok
+    mdx_why_models: dict = field(default_factory=dict)   # the same, reason -> the blocks
     size: int = 0
     notes: list[str] = field(default_factory=list)
 
@@ -332,10 +418,60 @@ def _colour_array(name: str, rab) -> bytes:  # noqa: ANN001
     raise ValueError(f'{name}.RAB: no single terrain colour array ({sorted(cols)})')
 
 
+def mad_body_models(mad: bytes | None) -> set[str]:
+    """The model names (body name before the first '.', lower case) of the bodies of a MAD's hknp physics file; empty for
+    no MAD or an older Havok one (no field to dig towards, see ground_gaps)."""
+    import bigmap
+    import hkfile
+    if mad is None:
+        return set()
+    hkt = bigmap.Marc.parse(mad).get('collision.hkt')
+    if hkt[4:8] != b'TAG0':                      # EDF4.1's 2014 packfile / EDF5's 2015 tagfile: no hknp bodies
+        return set()
+    tf = hkfile.read(hkt)
+    if tf.find_root_variant('hknpPhysicsSceneData') is None:
+        return set()
+    return {b.name.split('.', 1)[0].lower() for b in hkfile.Physics(tf).bodies() if b.shape is not None}
+
+
+def mad_dig_models(mad: bytes | None, models: set[str]) -> dict[str, str]:
+    """Which of `models` (lower case) the MAD of an installed map lets the runtime dig (placed once): '' = yes, else
+    why not. Dug is a model whose ground bodies (the collision bodies named after it, not the underlay's) are all compounds
+    cut into cells (pylib/map_retile: every instance in one TILE_CITY cell) and which has an underlay field body
+    (map_underlay.TAG in the body name). A model with no ground body is missing from the answer. No MAD: {}; an older Havok
+    file: every model 'older Havok' (its classic hkp bodies are not read here; the underlay leaves such maps alone)."""
+    import bigmap
+    import hktag
+    import hkcms
+    import map_retile
+    import map_underlay
+    if mad is None or not models:
+        return {}
+    hkt = bigmap.Marc.parse(mad).get('collision.hkt')
+    if hktag.havok_format(hkt) != '2020':
+        return {m: 'older Havok' for m in models}       # 2014 / 2015 classic hkp physics: no hknp bodies
+    tag = hktag.Tag(hkt)
+    names = hkcms.bodies(tag)
+    field_of = {n.split('.', 1)[0].lower() for n in names if map_underlay.TAG in n}
+    ground = {m for m in {n.split('.', 1)[0].lower() for n in names if map_underlay.TAG not in n} if m in models}
+    stats = map_retile.body_stats(hkt, ground)
+    out: dict[str, str] = {}
+    for m in ground:
+        mine = [st for n, st in stats.items() if n.split('.', 1)[0].lower() == m]
+        if not mine or not all(st.kind == 'compound' and st.tiled for st in mine):
+            out[m] = 'not retiled'
+        elif m not in field_of:
+            out[m] = 'no field'
+        else:
+            out[m] = ''
+    return out
+
+
 def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
           mapinfo: dict | None = None) -> tuple[bytes, Report]:
     """The <NAME>.DESTRUCT bytes of map `name` (its MAP files through `read`) and what went into it."""
     import bigmap
+    import block_visibility
     import mdb
     rep = Report(name, kind)
     mac_raw = read(f'{name}.MAC')
@@ -347,6 +483,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
     pieces: dict[str, Piece] = {}
     insts: list[tuple[str, int, tuple, tuple]] = []
     others: list[int] = []
+    mdx_recs: list[tuple[str, int, tuple, tuple]] = []
     for i in range(mb.rec_n):
         at = mb.rec_off + i * bigmap.REC
         if struct.unpack_from('<i', mb.raw, at + 0x44)[0]:
@@ -361,14 +498,58 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
                     raise ValueError(f'{stem.upper()}.FMB is missing')
                 pieces[stem] = fmb_piece(stem, data)
             insts.append((stem, i, mb.pos(i), struct.unpack_from('<3f', mb.raw, at + 0x10)))
+        elif ext == 'mdx' and mb.def_type(k) == 3:
+            mdx_recs.append((stem, i, mb.pos(i), struct.unpack_from('<3f', mb.raw, at + 0x10)))
         elif ext != 'efs' and mb.def_type(k) not in PROPS:
             others.append(i)
     rab = None
-    if pieces:
+    if pieces or mdx_recs:
         rab_raw = read(f'{name}.RAB')
         if rab_raw is None:
             raise ValueError(f'{name}.RAB is missing')
         rab = mdb.rab_read(rab_raw)
+    if mdx_recs:
+        # city ground blocks: mapb type 3 .mdx, big enough (the underlay's block test, map_underlay.AREA_MIN)
+        rab_mdb = {f.name.lower(): f for f in rab.files}
+        places = {}
+        for stem, *_ in mdx_recs:
+            places[stem] = places.get(stem, 0) + 1
+        mad_state: list[dict[str, str]] = []    # read on the first block big enough
+        verdict: dict[str, Piece | None] = {}
+        for stem, i, pos, rot in mdx_recs:
+            if stem not in verdict:
+                verdict[stem] = None
+                f = rab_mdb.get(stem + '.mdb')
+                if f is None:
+                    rep.notes.append(f'{stem}.mdb is missing from {name}.RAB: model block not dug')
+                else:
+                    mp, left = mdx_piece(stem, f.data)
+                    if mp is not None and (mp.hi[0] - mp.lo[0]) * (mp.hi[2] - mp.lo[2]) >= AREA_MIN:
+                        # a model that draws nothing is an invisible wall, not ground; then no ground body (far
+                        # scenery, placed once or nine times); then a model placed twice is one shared resource: a pit
+                        # in one placement would be in all (not dug)
+                        if not mad_state:
+                            mad_state.append(mad_dig_models(read(f'{name}.MAD'), set(places)))
+                        why = mad_state[0].get(stem, 'no collision body')
+                        if block_visibility.invisible(rab, [stem]):
+                            why = block_visibility.REASON
+                        elif why not in ('no collision body', 'older Havok') and places[stem] > 1:
+                            why = 'placed several times'
+                        why = why or None
+                        if why is not None:
+                            rep.mdx_why_models.setdefault(why, []).append(stem)
+                            rep.mdx_dropped += 1
+                            rep.mdx_why[why] = rep.mdx_why.get(why, 0) + 1
+                            continue
+                        verdict[stem] = mp
+                        for why, n in left.items():
+                            rep.mdx_left[why] = rep.mdx_left.get(why, 0) + n
+            mp = verdict[stem]
+            if mp is None:
+                others.append(i)
+            else:
+                pieces[stem] = mp
+                insts.append((stem, i, pos, rot))
     # hardness per slice
     want = {s for p in pieces.values() for s in p.slices if s >= 0}
     hard_of: dict[int, tuple[int, int]] = {}
@@ -382,6 +563,8 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
             o = overrides.get(f'{name.upper()}.{s}')
             hard_of[s] = (o, SRC_OVERRIDE) if o is not None else (classify(cols[s]), SRC_AUTO)
     for p in pieces.values():
+        if p.kind != PIECE_FMB:
+            continue
         p.hard = [(s if s >= 0 else 0xFFFF, *(hard_of.get(s, (2, SRC_AUTO)) if s >= 0 else (2, SRC_AUTO)))
                   for s in p.slices]
     # world AABBs and the dig rectangle
@@ -415,11 +598,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
         def aabb_of(model: str):  # noqa: ANN202
             if model not in cache:
                 f = rab_by.get(model)
-                try:
-                    cache[model] = mdb_aabb(f.data) if f is not None else None
-                except (ValueError, struct.error, AssertionError, KeyError, IndexError) as e:
-                    rep.notes.append(f'{model}: {type(e).__name__}: {e}')
-                    cache[model] = None
+                cache[model] = mdb_aabb(f.data) if f is not None else None
             return cache[model]
         for i in others:
             pos = mb.pos(i)
@@ -447,6 +626,8 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
     data = pack(kind, rect, pieces, winst, boxes)
     rep.pieces, rep.instances, rep.boxes, rep.size = len(pieces), len(winst), len(boxes), len(data)
     rep.leaves = sum(len(p.leaves) for p in pieces.values())
+    rep.mdx_blocks = sum(1 for p in pieces.values() if p.kind == PIECE_MDX)
+    rep.mdx_meshes = sum(len(p.meshes) for p in pieces.values())
     return data, rep
 
 
@@ -467,8 +648,8 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
     order = sorted(pieces)
     index = {s: n for n, s in enumerate(order)}
     strings = bytearray()
-    prec, leaves, hard, gaps = bytearray(), bytearray(), bytearray(), bytearray()
-    nleaf = nhard = 0
+    prec, leaves, hard, gaps, meshes = bytearray(), bytearray(), bytearray(), bytearray(), bytearray()
+    nleaf = nhard = nmesh = 0
     for s in order:
         p = pieces[s]
         name_off = len(strings)
@@ -479,12 +660,19 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
             gaps += struct.pack('<I', len(p.gaps))
             for g in p.gaps:
                 gaps += struct.pack('<I%df' % len(g), len(g), *g)
-        prec += PIECE.pack(name_off, nleaf, len(p.leaves), nhard, len(p.hard), first_gap, *p.lo, *p.hi)
-        for ci, nv, mn, mx in p.leaves:
-            leaves += LEAF.pack(ci, nv, *mn, *mx)
+        if p.kind == PIECE_MDX:
+            prec += PIECE.pack(name_off, nmesh, len(p.meshes), nhard, len(p.hard), first_gap, *p.lo, *p.hi, p.kind, 0)
+            for me in p.meshes:
+                meshes += MESH.pack(me.object, me.mesh, me.verts, me.indices, me.stride, me.topology,
+                                    *me.lo, *me.hi, *me.m)
+            nmesh += len(p.meshes)
+        else:
+            prec += PIECE.pack(name_off, nleaf, len(p.leaves), nhard, len(p.hard), first_gap, *p.lo, *p.hi, p.kind, 0)
+            for ci, nv, mn, mx in p.leaves:
+                leaves += LEAF.pack(ci, nv, *mn, *mx)
+            nleaf += len(p.leaves)
         for sl, h, src in p.hard:
             hard += HARD.pack(sl, h, src)
-        nleaf += len(p.leaves)
         nhard += len(p.hard)
     inst = bytearray()
     for stem, i, pos, rot, lo, hi in winst:
@@ -494,11 +682,11 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
         box += BOX.pack(cx, cz, hx, hz, c, s, rec, cat, bk)
     body = bytearray()
     offs = []
-    for blob in (prec, inst, leaves, box, hard, strings, gaps):
+    for blob in (prec, inst, leaves, box, hard, strings, gaps, meshes):
         offs.append(HEADER + len(body))
         body += blob
         body += b'\0' * (-len(body) % 4)
-    counts = (len(order), len(winst), nleaf, len(boxes), nhard, len(strings), len(gaps) // 4)
+    counts = (len(order), len(winst), nleaf, len(boxes), nhard, len(strings), len(gaps) // 4, nmesh)
     head = struct.pack('<4sIIIQ4f', MAGIC, VERSION, kind, 0, 0, *rect)
     for n, o in zip(counts, offs):
         head += struct.pack('<2I', n, o)
@@ -513,7 +701,7 @@ def unpack(data: bytes) -> dict:
     magic, ver, kind, flags, h, *rect = struct.unpack_from('<4sIIIQ4f', data, 0)
     if magic != MAGIC or ver != VERSION:
         raise ValueError(f'not a DESTRUCT v{VERSION}')
-    secs = [struct.unpack_from('<2I', data, 0x28 + 8 * j) for j in range(7)]
+    secs = [struct.unpack_from('<2I', data, 0x28 + 8 * j) for j in range(8)]
     if file_hash(data) != h:
         raise ValueError('DESTRUCT hash mismatch')
 
@@ -535,14 +723,17 @@ def unpack(data: bytes) -> dict:
                 lists.append(list(struct.unpack_from('<%df' % n, words, at + 8)))
                 at += 4 + 4 * n
         pieces.append({'name': strings[r[0]:end].decode('ascii'), 'first_leaf': r[1], 'leaf_count': r[2],
-                       'hard_first': r[3], 'hard_count': r[4], 'min': r[6:9], 'max': r[9:12], 'gaps': lists})
+                       'hard_first': r[3], 'hard_count': r[4], 'min': r[6:9], 'max': r[9:12], 'gaps': lists,
+                       'kind': r[12], 'flags': r[13]})
     return {'kind': kind, 'flags': flags, 'hash': h, 'rect': tuple(rect), 'pieces': pieces,
             'instances': [{'piece': r[0], 'record': r[1], 'pos': r[2:5], 'rot': r[5:8], 'min': r[8:11],
                            'max': r[11:14], 'flags': r[14]} for r in rows(1, INST)],
             'leaves': [{'chunk': r[0], 'verts': r[1], 'min': r[2:5], 'max': r[5:8]} for r in rows(2, LEAF)],
             'boxes': [{'c': (r[0], r[1]), 'h': (r[2], r[3]), 'cs': (r[4], r[5]), 'record': r[6], 'category': r[7],
                        'kind': r[8]} for r in rows(3, BOX)],
-            'hardness': [{'slice': r[0], 'hardness': r[1], 'source': r[2]} for r in rows(4, HARD)]}
+            'hardness': [{'slice': r[0], 'hardness': r[1], 'source': r[2]} for r in rows(4, HARD)],
+            'meshes': [{'object': r[0], 'mesh': r[1], 'verts': r[2], 'indices': r[3], 'stride': r[4], 'topology': r[5],
+                        'lo': r[6:9], 'hi': r[9:12], 'm': r[12:24]} for r in rows(7, MESH)]}
 
 
 def no_dig(d: dict, x: float, z: float) -> bool:
@@ -562,38 +753,6 @@ def hard_footprint(d: dict, x: float, z: float) -> bool:
 
 
 # ------------------------------------------------------------------------------------------------ ground gaps
-
-def field_under(xz, x0: float, z0: float, sx: float, sz: float, h):  # noqa: ANN001, ANN201
-    """The underlay field under model-space points (n, 2): the lower of the quad's two folds (the run time cuts a quad
-    along either diagonal: the field there is no lower than this); -inf off the field."""
-    import numpy as np
-    rx, rz = h.shape
-    u = (xz[:, 0] - x0) / sx
-    v = (xz[:, 1] - z0) / sz
-    off = ~np.isfinite(u + v) | (u < -1e-6) | (v < -1e-6) | (u > rx - 1 + 1e-6) | (v > rz - 1 + 1e-6)
-    i = np.clip(np.floor(np.nan_to_num(u)), 0, max(rx - 2, 0)).astype(np.int64)
-    j = np.clip(np.floor(np.nan_to_num(v)), 0, max(rz - 2, 0)).astype(np.int64)
-    i1, j1 = np.minimum(i + 1, rx - 1), np.minimum(j + 1, rz - 1)
-    a = np.clip(np.nan_to_num(u) - i, 0.0, 1.0)
-    b = np.clip(np.nan_to_num(v) - j, 0.0, 1.0)
-    h00, h10, h01, h11 = h[i, j], h[i1, j], h[i, j1], h[i1, j1]
-    # fold along (0,0)-(1,1)
-    f1 = np.where(a >= b, h00 + a * (h10 - h00) + b * (h11 - h10), h00 + b * (h01 - h00) + a * (h11 - h01))
-    # fold along (1,0)-(0,1)
-    f2 = np.where(a + b <= 1.0, h00 + a * (h10 - h00) + b * (h01 - h00),
-                  h11 + (1.0 - a) * (h01 - h11) + (1.0 - b) * (h10 - h11))
-    return np.where(off, -np.inf, np.minimum(f1, f2))
-
-
-def instance_gap(tri, x0: float, z0: float, sx: float, sz: float, h) -> float:  # noqa: ANN001
-    """The most a mesh instance's triangles (n, 3, 3, model space) lie over the field: their vertices and centres
-    against field_under; 0 for an empty instance, +inf when part of it is off the field."""
-    import numpy as np
-    if not len(tri):
-        return 0.0
-    pts = np.concatenate([tri.reshape(-1, 3), tri.mean(1)])
-    return float(np.max(pts[:, 1] - field_under(pts[:, [0, 2]], x0, z0, sx, sz, h)))
-
 
 def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
     """Per terrain piece (model) of an underlaid MAD: per instance count of its ground compound shapes (ascending), the
@@ -643,7 +802,7 @@ def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
                 tri = (tri * sc) @ map_underlay._quat_mat(q).T + tr
                 if moved:
                     tri = tri @ map_underlay._quat_mat(rot).T + np.array(pos)
-            gaps.append(instance_gap(tri, *fields[model]))
+            gaps.append(map_underlay.instance_gap(tri, *fields[model]))
         lists = out.setdefault(model, {})
         old = lists.get(n)
         lists[n] = gaps if old is None else [max(a, b) for a, b in zip(old, gaps)]
@@ -655,6 +814,7 @@ def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
 def maps_of(game: str) -> tuple[list[tuple[str, int, Reader, dict | None]], list[tuple[str, str]]]:
     """(name, kind, reader, mapinfo) of every map: the archives' MACs and Mods/MAP's (which win)."""
     import edf41_maps
+    import maptexpool
     mods = os.path.join(game, 'Mods', 'MAP')
     local = {n.upper(): os.path.join(mods, n) for n in (os.listdir(mods) if os.path.isdir(mods) else [])}
     ar = edf41_maps.Archives(game)
@@ -662,6 +822,8 @@ def maps_of(game: str) -> tuple[list[tuple[str, int, Reader, dict | None]], list
     def read(name: str) -> bytes | None:
         p = local.get(name.upper())
         if p is not None:
+            if name.upper().endswith('.RAB'):     # the archive as its writer made it (its textures: block_visibility)
+                return maptexpool.read_original(game, p)
             with open(p, 'rb') as f:
                 return f.read()
         try:
@@ -750,7 +912,8 @@ def main(argv: list[str]) -> int:
                 f.write(data)
         for r in reps:
             print(f'{r.name:28} kind {r.kind} pieces {r.pieces:2} inst {r.instances:3} leaves {r.leaves:5} '
-                  f'boxes {r.boxes:5} unresolved {r.unresolved:4} too_big {r.too_big:2} {r.size:8} B'
+                  f'boxes {r.boxes:5} unresolved {r.unresolved:4} too_big {r.too_big:2} '
+                  f'mdx {r.mdx_blocks:2}/{r.mdx_meshes:3} dropped {r.mdx_dropped:2} {r.size:8} B'
                   + (f'  notes {len(r.notes)}' if r.notes else ''))
         for n, why in skipped:
             print('SKIPPED', n, why)

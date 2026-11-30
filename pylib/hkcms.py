@@ -78,6 +78,8 @@ class Section:
     first_prim: int
     num_packed: int
     num_prims: int
+    first_run: int = 0   # its slice of the meshTree's primitiveDataRuns
+    num_runs: int = 0
 
 
 class Cms:
@@ -91,7 +93,7 @@ class Cms:
         T = 'hknpCompressedMeshShapeTree'
         d = self.data_at
         off = {m: tag.offset(T, m) for m in ('nodes', 'domain', 'sections', 'primitives', 'sharedVerticesIndex',
-                                              'packedVertices', 'sharedVertices')}
+                                              'packedVertices', 'sharedVertices', 'primitiveDataRuns')}
         self.tree_nodes = tag.u32(d + off['nodes'])
         self.domain_at = d + off['domain']
         self.domain = _aabb(buf, self.domain_at)
@@ -101,12 +103,14 @@ class Cms:
         self.svi = self._arr(tag.u32(d + off['sharedVerticesIndex']), '<u2')
         self.pv_item = tag.u32(d + off['packedVertices'])
         self.sv_item = tag.u32(d + off['sharedVertices'])
+        self.runs_item = tag.u32(d + off['primitiveDataRuns'])
+        self.runs = self._arr(self.runs_item, 'u1').reshape(-1, 4)    # PrimitiveDataRun: value (u16), index, count
         self.pv = self._arr(self.pv_item, '<u4')
         self.sv = self._arr(self.sv_item, '<u8')
         S = 'hkcdStaticMeshTree::Section'
         so = {m: tag.offset(S, m) for m in ('nodes', 'domain', 'codecParms', 'firstPackedVertexIndex',
-                                            'firstSharedVertexIndex', 'firstPrimitiveIndex', 'numPackedVertices',
-                                            'numPrimitives')}
+                                            'firstSharedVertexIndex', 'firstPrimitiveIndex', 'firstDataRunIndex',
+                                            'numPackedVertices', 'numPrimitives', 'numDataRuns')}
         ssize = tag.size(S)
         sec_item = tag.u32(d + off['sections'])
         self.sections: list[Section] = []
@@ -119,7 +123,8 @@ class Cms:
                     np.array(struct.unpack_from('<6f', buf, at + so['codecParms']), dtype=np.float64),
                     tag.u32(at + so['firstPackedVertexIndex']), tag.u32(at + so['firstSharedVertexIndex']) & 0xFFFFFF,
                     tag.u32(at + so['firstPrimitiveIndex']), buf[at + so['numPackedVertices']],
-                    buf[at + so['numPrimitives']]))
+                    buf[at + so['numPrimitives']], tag.u32(at + so['firstDataRunIndex']),
+                    buf[at + so['numDataRuns']]))
         self._sec_domain_off = so['domain']
 
     def _arr(self, idx: int, dt: str) -> np.ndarray:
@@ -185,6 +190,34 @@ class Cms:
         two = np.stack([pos[:, [0, 1, 2]], pos[:, [0, 2, 3]]], 1)          # (n, 2, 3, 3)
         keep = np.stack([np.ones(len(prim), bool), prim[:, 2] != prim[:, 3]], 1)
         return two[keep].reshape(-1, 3, 3)
+
+    def triangle_values(self) -> np.ndarray:
+        """The material value (u16, the primitiveDataRuns' `value`: an index into the body's hknpMaterialPalette) of
+        every triangle, in the order of `triangles()` (a quad's two triangles share its primitive's value; a primitive
+        no run covers has value 0). Each section's runs are (value, first primitive of the section, count)."""
+        if not self.sections:
+            return np.zeros(0, dtype=np.uint16)
+        S = self.sections
+        npr = np.array([s.num_prims for s in S], dtype=np.int64)
+        fpr = np.array([s.first_prim for s in S], dtype=np.int64)
+        nrun = np.array([s.num_runs for s in S], dtype=np.int64)
+        frun = np.array([s.first_run for s in S], dtype=np.int64)
+        start = np.cumsum(npr) - npr                                       # each section's first global primitive
+        val = np.zeros(int(npr.sum()), dtype=np.uint16)
+        if len(self.runs) and nrun.any():
+            sec_of = np.repeat(np.arange(len(S)), nrun)
+            row = np.repeat(frun, nrun) + np.arange(len(sec_of)) - np.repeat(np.cumsum(nrun) - nrun, nrun)
+            row = np.minimum(row, len(self.runs) - 1)
+            r = self.runs[row].astype(np.int64)
+            first = start[sec_of] + r[:, 2]
+            count = np.minimum(r[:, 3], np.maximum(npr[sec_of] - r[:, 2], 0))
+            at = np.repeat(first, count) + np.arange(int(count.sum())) - np.repeat(np.cumsum(count) - count, count)
+            val[at] = np.repeat(r[:, 0] | (r[:, 1] << 8), count).astype(np.uint16)
+        sec = np.repeat(np.arange(len(S)), npr)
+        prim = self.prims[fpr[sec] + np.arange(len(sec)) - np.repeat(start, npr)].astype(np.int64)
+        live = ~np.all(prim == np.array(DEAD_PRIM), axis=1)
+        prim, val = prim[live], val[live]
+        return np.repeat(val, 1 + (prim[:, 2] != prim[:, 3]))
 
     # -------------------------------------------------------------------- edit
 
@@ -345,28 +378,43 @@ def refresh_simd(tag: Tag, buf: bytearray, simd_item: int,
     return node(1)
 
 
+def _compound_instances(tag: Tag, buf: bytearray, shape_item: int) -> tuple[list[int], str | None]:
+    """(each instance's shape item, why the compound is not one this module reads: None = it is)."""
+    _, at, _ = tag.item(shape_item)
+    _, iat, n = tag.item(tag.u32(at + tag.offset('hknpCompoundShape', 'instances')))
+    isz = tag.size('hknpShapeInstance')
+    o_shape, o_scale = tag.offset('hknpShapeInstance', 'shape'), tag.offset('hknpShapeInstance', 'scale')
+    out = []
+    for k in range(n):
+        ia = iat + k * isz
+        rot_tr = struct.unpack_from('<7f', buf, ia)
+        scale = struct.unpack_from('<3f', buf, ia + o_scale)
+        if rot_tr != (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0) or scale != (1.0, 1.0, 1.0):
+            return out, 'compound instance %d has a transform' % k
+        sh = tag.u32(ia + o_shape)
+        if tag.item(sh)[0] != 'hknpCompressedMeshShape':
+            return out, 'compound instance %d is a %s' % (k, tag.item(sh)[0])
+        out.append(sh)
+    return out, None
+
+
+def compound_unsupported(tag: Tag, buf: bytearray, shape_item: int) -> str | None:
+    """Why Compound cannot read this hknpCompoundShape (an instance with a transform / of another shape), None if it can."""
+    return _compound_instances(tag, buf, shape_item)[1]
+
+
 class Compound:
-    """A body's hknpCompoundShape of compressed meshes (the terrain pieces)."""
+    """A body's hknpCompoundShape of compressed meshes (the terrain pieces). Only one with untransformed compressed-mesh
+    instances: check compound_unsupported first, the constructor raises NotImplementedError on any other."""
 
     def __init__(self, tag: Tag, buf: bytearray, shape_item: int) -> None:
         self.tag, self.buf = tag, buf
         C = 'hknpCompoundShape'
         _, self.at, _ = tag.item(shape_item)
-        inst_item = tag.u32(self.at + tag.offset(C, 'instances'))
-        _, iat, n = tag.item(inst_item)
-        isz = tag.size('hknpShapeInstance')
-        o_shape = tag.offset('hknpShapeInstance', 'shape')
-        self.instances: list[Cms] = []
-        for k in range(n):
-            ia = iat + k * isz
-            rot_tr = struct.unpack_from('<7f', buf, ia)
-            scale = struct.unpack_from('<3f', buf, ia + tag.offset('hknpShapeInstance', 'scale'))
-            if rot_tr != (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0) or scale != (1.0, 1.0, 1.0):
-                raise NotImplementedError('compound instance %d has a transform' % k)
-            sh = tag.u32(ia + o_shape)
-            if tag.item(sh)[0] != 'hknpCompressedMeshShape':
-                raise NotImplementedError('compound instance %d is a %s' % (k, tag.item(sh)[0]))
-            self.instances.append(Cms(tag, buf, sh))
+        shapes, why = _compound_instances(tag, buf, shape_item)
+        if why is not None:
+            raise NotImplementedError(why)
+        self.instances: list[Cms] = [Cms(tag, buf, sh) for sh in shapes]
         bvd = self.at + tag.offset(C, 'boundingVolumeData')
         self.simd_item = tag.u32(bvd + tag.offset('hknpCompoundShapeData', 'simdTree')
                                  + tag.offset('hkcdSimdTree', 'nodes'))
@@ -385,6 +433,10 @@ class Compound:
 
     def triangles(self) -> np.ndarray:
         return np.concatenate([c.triangles() for c in self.instances])
+
+    def triangle_values(self) -> np.ndarray:
+        """Each triangle's material value, in the order of `triangles()` (Cms.triangle_values of every instance)."""
+        return np.concatenate([c.triangle_values() for c in self.instances])
 
 
 def bodies(tag: Tag) -> dict[str, int]:

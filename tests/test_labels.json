@@ -1631,6 +1631,14 @@
     "installer",
     "misc",
     "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
     "pylib-model",
     "test-data",
     "testhub",
@@ -4565,6 +4573,25 @@
    ],
    "scripts": [
     "tests/test_hkfile.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "hkp_legacy": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_hkp_legacy.py",
     "tools/terrain_check.py"
    ]
   },
