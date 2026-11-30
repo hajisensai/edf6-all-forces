@@ -117,6 +117,11 @@ bool EnemyTeam(std::int32_t t) noexcept {
     const std::int32_t* rel=edf::Relations(image,mine);
     return rel ? t>=0 && t<kMostTeams && rel[t]==kEnemyRelation : true;
 }
+// Whether a target of team `t` is neutral to the player (dmgstat::NeutralTeam over the player's team's relation row).
+bool NeutralTeam(std::int32_t t) noexcept {
+    const std::int32_t mine=player.at ? player.team : kTeamFriend;
+    return t!=mine && dmgstat::NeutralTeam(t,edf::Relations(image,mine),kMostTeams);
+}
 bool Soldier(const unsigned char* o) noexcept { return DerivesFrom(o,".?AVSoldierBase@@"); }
 // Who in vehicle `v` holds weapon `w` (the seat whose holders have it); for no weapon, anyone aboard: a player of this
 // machine (the side "my vehicle"), another machine's (another player's), or nobody's (an NPC vehicle).
@@ -151,9 +156,11 @@ dmgstat::Group GroupOf(unsigned char* o,std::int32_t team,wchar_t* name,std::siz
     Group g=Group::ally;
     if(EnemyTeam(team))g=Group::enemy;
     else if(o==PlayerHuman() || (Soldier(o) && edf::IsPlayer(o)))g=Group::me;
+    else if(NeutralTeam(team))g=Group::neutral;   // neither the player's side nor its enemy: no friendly fire, no kill
     else if(VehicleClassOf(o)>=0)g=VehicleSide(o,nullptr)==dmgstat::Side::myVehicle ? Group::myVehicle : Group::vehicle;
     else if(Soldier(o) && edf::IsAnyPlayer(o))g=Group::teammate;
-    static const Tx kName[]={Tx::statsGroupMe,Tx::statsGroupMyVehicle,Tx::statsGroupTeammate,Tx::statsGroupAlly};
+    static const Tx kName[]={Tx::statsGroupMe,Tx::statsGroupMyVehicle,Tx::statsGroupTeammate,Tx::statsGroupAlly,Tx::statsGroupVehicle,
+                             Tx::statsGroupNeutral};
     if(g==Group::enemy || g==Group::vehicle)KindName(o,name,size);   // an enemy's kind, an allied vehicle's model
     else swprintf_s(name,size,L"%ls",Tr(kName[static_cast<int>(g)]));
     return g;
