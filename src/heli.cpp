@@ -2559,6 +2559,16 @@ float HeliMass(const unsigned char* v) noexcept {
 burden::HeliFlight FlightNow(const unsigned char* v) noexcept {
     return burden::Weighed(burden::HeliFlight{At<float>(v,kLiftPerRotor),At<float>(v,kBlend)},HeliMass(v));
 }
+// The real rotorcraft the mouse flight flies it as (heli_aero.h; docs/aircraft-re.md「玩家鼠标飞行」's table): the 409
+// Nereid an AH-64D, the 410 Brute a CH-47F, the 506 class by its lift (heli_movement: the Eros 34, the Heron 602 70) a
+// light MD 530F or a heavy Mi-24V.
+constexpr float kHeavyLift=52.0f/60.0f;   // +0x1610 (lift / 60) between the Eros's 34 and the Heron's 70
+const heliaero::Rotorcraft& AirframeOf(const unsigned char* v) noexcept {
+    const HeliType* const t=TypeOf(v);
+    if(t && t->vtable==kVt409)return heliaero::kApache;
+    if(t && t->vtable==kVt410)return heliaero::kChinook;
+    return At<float>(v,kLiftPerRotor)>kHeavyLift ? heliaero::kHind : heliaero::kLittleBird;
+}
 SRWLOCK cueLock=SRWLOCK_INIT;
 HeliCue cue{};
 // the step it was published in (step_fresh.h): HeliCueStep, every step the player's heli is on the ground
@@ -2730,11 +2740,12 @@ void PlayerAssist(unsigned char* v,bool hoverMode=false,bool mouse=false) noexce
     const float denom=1.0f-d*(1.0f-b),frames=std::fmax(sec*60.0f,15.0f);
     if(!std::isfinite(k+b+d) || k<=0.0f || b<=0.0f || b>=1.0f || d<=0.5f || d>=1.0f || denom<1e-6f)return;
     if(mouse) {
-        const float authority=heliwt::Authority(d,b,Cfg().playerHeliSpeed);
+        const heliaero::Rotorcraft& r=AirframeOf(v);
+        const float authority=heliwt::Authority(d,b,r);
         if(!a->said) {
             a->said=true;
-            Log("HELI v=%p player flight (War Thunder model): top %.1f m/s, stock b=%.5f d=%.4f k=%.2f -> b k=%.2f m/s a frame",v,
-                Cfg().playerHeliSpeed,b,d,k,authority);
+            Log("HELI v=%p player flight (War Thunder model) as %s: top %.1f m/s (published %.1f, Vne %.1f), stock b=%.5f d=%.4f "
+                "k=%.2f -> b k=%.2f m/s a frame",v,r.type,heliwt::TopOf(r,1.0f),r.published,r.vne,b,d,k,authority);
         }
         Put<float>(v,kSpeedGain,authority/b);Put<float>(v,kBlend,b);
         return;
@@ -2949,8 +2960,8 @@ float PlayerTop(const unsigned char* v) noexcept {
     return std::isfinite(top) && top>1.0f ? top : kTopSpeed;
 }
 
-// The War Thunder model's top speed (heli_wt.h) of the heli the mouse flies: ini PlayerHeliSpeed, its stores slowing it.
-float ModelTop(const unsigned char* v) noexcept { return heliwt::TopOf(Cfg().playerHeliSpeed,HeliMass(v)); }
+// The War Thunder model's top speed (heli_wt.h) of the heli the mouse flies: its prototype's, its stores slowing it.
+float ModelTop(const unsigned char* v) noexcept { return heliwt::TopOf(AirframeOf(v),HeliMass(v)); }
 
 bool KeyDown(int vk) noexcept {
     if(vk<=0 || MapHoldsKeys())return false;   // the map view holds the player's keys (map.cpp)
@@ -2981,7 +2992,8 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
     const float mx=SeatAxis(seat,kSeatRX),my=Cfg().playerJetInvertPitch ? ry : -ry,k=aim::kPerUnit*Cfg().playerJetMouseSpeed;
     // A world-held mouse direction: neither the screen boundary nor the moving hull recentres it.
     if(mx!=0.0f || my!=0.0f)aim::Move(p.aim,mx,my,k);
-    const float top=Cfg().playerHeliSpeed,mass=HeliMass(v),maxTilt=At<float>(v,kPlayerMaxTilt);
+    const heliaero::Rotorcraft& craft=AirframeOf(v);
+    const float mass=HeliMass(v),maxTilt=At<float>(v,kPlayerMaxTilt);
     if(grounded)p.groundAt=ms;
     const bool lifting=ms-p.groundAt<kLiftOffMs;   // the NPC's lift-off: straight up, nothing horizontal
     const bool level=grounded || lifting;   // the disk level, nothing horizontal
@@ -3000,20 +3012,22 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
     const float yaw=aim::PlayerYawInput(off,p.yawRate,rateLimit,maxYaw,state,blend,spring);
     const float turn=Clamp(off*aim::kTurnGain,-rateLimit,rateLimit);
     const heliwt::Ask ask{fore,side,turn,p.mode.on ? Cfg().playerHeliStopSec : 0.0f,level};
-    const heliwt::Tilt want=heliwt::Wanted(ask,p.vel,fwd,right);
+    const heliwt::Tilt want=heliwt::Wanted(craft,ask,p.vel,fwd,right);
     if(level)p.tilt=heliwt::Tilt{0.0f,0.0f};
     else heliwt::Ease(p.tilt,want,At<float>(v,kTiltSmooth),dt);
-    p.pitchIn=Clamp(want.fore/heliwt::kDiskTilt,-1.0f,1.0f);   // the native nose eases to it as the model's disk does
-    p.rollIn=Clamp(want.right/heliwt::kDiskTilt,-1.0f,1.0f);
+    // The native nose eases to it as the model's disk does (its own max tilt the most it shows).
+    const float shown=maxTilt>0.05f && std::isfinite(maxTilt) ? maxTilt : craft.maxTilt;
+    p.pitchIn=Clamp(want.fore/shown,-1.0f,1.0f);
+    p.rollIn=Clamp(want.right/shown,-1.0f,1.0f);
     // 3. The stick that makes the stock law take the model's step (nothing horizontal on the ground or lifting off).
     float forward=0.0f,lateral=0.0f,acc[3]={0.0f,0.0f,0.0f};
     if(!level) {
-        heliwt::Accel(p.tilt,p.vel,fwd,right,top,mass,acc);
+        heliwt::Accel(craft,mass,p.tilt,p.vel,fwd,right,acc);
         heliwt::NativeStick(p.vel,acc,At<float>(v,kDamp),FlightNow(v).blend,At<float>(v,kSpeedGain),fwd,right,&forward,&lateral);
     }
     // The HUD's speed set: where the tilt is taking it (W / S), 0 the hover mode's brake, else (coasting) the speed it has.
     const float along=p.vel[0]*fwd[0]+p.vel[2]*fwd[2];
-    p.hold.speed=level ? 0.0f : fore!=0.0f ? heliwt::Heading(want,top,mass) : ask.stopSec>0.0f ? 0.0f : along;
+    p.hold.speed=level ? 0.0f : fore!=0.0f ? heliwt::Heading(craft,mass,want) : ask.stopSec>0.0f ? 0.0f : along;
     Put<float>(v,kInLateral,lateral);Put<float>(v,kInForward,forward);Put<float>(v,kInW,1.0f);Put<float>(v,kInYaw,yaw);
     // 3. The collective. Space spins up the rotor on the ground; W/S never add lift.
     if(!grounded) {
@@ -3025,8 +3039,8 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
                                         aim::ManualCollectiveThrottle(vert,p.hover,actual,rotor);
         Put<float>(v,kInThrottle,throttle);
     } else if(vert>0.0f)Put<float>(v,kInThrottle,1.0f);
-    if(!p.flying)Log("HELI v=%p the mouse-aim flight (instructor, War Thunder model): top %.1f m/s (x%.3f stores), hover rotor %.3f, "
-                     "max tilt %.0f deg",v,ModelTop(v),mass,p.hover,maxTilt*180.0f/kPi);
+    if(!p.flying)Log("HELI v=%p the mouse-aim flight (instructor, War Thunder model) as %s: top %.1f m/s (x%.3f stores), hover "
+                     "rotor %.3f, max tilt %.0f deg",v,craft.type,ModelTop(v),mass,p.hover,maxTilt*180.0f/kPi);
     if(Cfg().debug && ms-p.inputLogAt>=1000) {
         p.inputLogAt=ms;
         Log("HELI INPUT v=%p mouse=(%.3f,%.3f) vert=%.0f side=%.2f set=%.2f climb=%.2f aim=(%.3f,%.3f,%.3f) pitch=%.3f roll=%.3f "
