@@ -181,7 +181,7 @@ def banked_loop(command_bank: bool, pitch: float, angular_blend: float, target_h
         demand = max(-limit, min(limit, wanted+1.5*(wanted-measured)))
         state = C.c_float.from_address(attitude+0x44).value
         command = (demand/9.-state*.995)/(limit*.005)
-        # Native identity heading rows have row 0 toward increasing atan2 heading (PlayerBankInput's sense).
+        # Native identity heading rows have row 0 toward increasing atan2 heading (the sense heli_wt.h Wanted banks a turn in).
         past = pitch-.05 if pitch > .05 else pitch+.05 if pitch < -.05 else 0.
         speed = max(-.3, min(1., past/(tilt-.05)))*18.5   # heliaim.h CyclicSpeed, native positive pitch is nose down
         bank = max(-1., min(1., math.atan(speed*(wanted if command_bank else measured)/9.8)/tilt))

@@ -327,8 +327,8 @@ int main() {
     pilot.aim[0]=pilot.aim[1]=0.0f;pilot.aim[2]=1.0f;pilot.yawRate=0.0f;
     Put<float>(inputVehicle,kMaxYaw,1.0f);Put<float>(inputVehicle,kYawSmooth,0.005f);Put<float>(inputVehicle,0x1604,0.0f);
     // Actual Root.cpk Heron YG10E request parameters (AWEAPON371) and N9 Eros. Exercise the production
-    // controller through full acceleration/braking, including the original high-damping failure. The instructor's
-    // cyclic: the aim pitched down the full tilt flies the top speed, level it stops.
+    // controller through full acceleration/braking, including the original high-damping failure. The War Thunder model
+    // (heli_wt.h, 2026-11-30): W tilts the disk, the drag holds it at PlayerHeliSpeed; let go in the hover mode it brakes.
     const float fullTilt=At<float>(inputVehicle,kPlayerMaxTilt);
     const auto pitchAim=[&](float el){pilot.aim[0]=pilot.aim[1]=0.0f;pilot.aim[2]=1.0f;Put<float>(inputSeat,kSeatLY,el/fullTilt);};
     // The stock actuators the player's frames quicken (PlayerMouseTune) and put back.
@@ -351,22 +351,31 @@ int main() {
         Check(At<float>(inputVehicle,kRotorUp)==aim::kPlayerRotorRate && At<float>(inputVehicle,kRotorDown)==aim::kPlayerRotorRate &&
               At<float>(inputVehicle,kTiltSmooth)==kPlayerTiltSmooth,"mouse flight quickens the rotor and the tilt");
         Check(std::fabs(PlayerTop(inputVehicle)-top)<0.01f,"player assist preserves the request's actual top speed");
-        pilot.hold={};pilot.vel[0]=pilot.vel[1]=pilot.vel[2]=0.0f;
+        // The mouse flight: the stock blend kept, the gain raised so a stick of at most 1 flies the model's step.
+        PlayerAssist(inputVehicle,true,true);
+        Check(At<float>(inputVehicle,kBlend)==blend &&
+              At<float>(inputVehicle,kSpeedGain)*blend>=heliwt::Authority(damp,blend,inputConfig.playerHeliSpeed)-1e-3f,
+              "mouse flight keeps the stock blend and gives the stock law the model's authority");
+        const float modelTop=inputConfig.playerHeliSpeed;
+        const auto fly=[&](int frames,float* peak) {
+            for(int frame=0;frame<frames;++frame) {
+                AimFly(pilot,inputVehicle,inputSeat,pos,forward,right,false,100.0f,1.0f/60.0f,inputTime);
+                Check(std::fabs(At<float>(inputVehicle,kInForward))<=1.0f+1e-5f,"the model's step fits a full stick");
+                const float desired=At<float>(inputVehicle,kSpeedGain)*At<float>(inputVehicle,kInForward);
+                pilot.vel[2]=damp*pilot.vel[2]+At<float>(inputVehicle,kBlend)*(desired-damp*pilot.vel[2]);
+                if(peak)*peak=std::fmax(*peak,std::fabs(pilot.vel[2]));
+                if(frame==59 && peak)Check(pilot.vel[2]<0.5f*modelTop,"W has inertia: one second is far from the top speed");
+            }
+        };
+        pilot.hold={};pilot.vel[0]=pilot.vel[1]=pilot.vel[2]=0.0f;pilot.tilt={};
         pitchAim(-fullTilt);
-        for(int frame=0;frame<600;++frame) {
-            AimFly(pilot,inputVehicle,inputSeat,pos,forward,right,false,100.0f,1.0f/60.0f,inputTime);
-            const float desired=At<float>(inputVehicle,kSpeedGain)*At<float>(inputVehicle,kInForward);
-            pilot.vel[2]=damp*pilot.vel[2]+At<float>(inputVehicle,kBlend)*(desired-damp*pilot.vel[2]);
-        }
-        Check(std::fabs(pilot.hold.speed-top)<0.01f && std::fabs(pilot.vel[2]-top)<0.05f,
-              "nose down the full tilt reaches the real helicopter top speed through the native velocity law");
+        float peak=0.0f;
+        fly(3600,&peak);
+        Check(std::fabs(pilot.hold.speed-modelTop)<0.5f && std::fabs(pilot.vel[2]-modelTop)<0.02f*modelTop && peak<1.02f*modelTop,
+              "W held reaches the model's top speed (PlayerHeliSpeed) through the native velocity law");
         pitchAim(0.0f);
-        for(int frame=0;frame<600;++frame) {
-            AimFly(pilot,inputVehicle,inputSeat,pos,forward,right,false,100.0f,1.0f/60.0f,inputTime);
-            const float desired=At<float>(inputVehicle,kSpeedGain)*At<float>(inputVehicle,kInForward);
-            pilot.vel[2]=damp*pilot.vel[2]+At<float>(inputVehicle,kBlend)*(desired-damp*pilot.vel[2]);
-        }
-        Check(pilot.hold.speed==0.0f && std::fabs(pilot.vel[2])<0.05f,"a level nose brakes to hover without reversing");
+        fly(1200,nullptr);
+        Check(pilot.hold.speed==0.0f && std::fabs(pilot.vel[2])<0.05f,"the hover mode's keys let go brake to hover without reversing");
         Put<float>(inputSeat,kSeatLY,1.0f);Put<float>(inputVehicle,kInThrottle,0.75f);
         pitchAim(-fullTilt);
         AimFly(pilot,inputVehicle,inputSeat,pos,forward,right,true,0.0f,1.0f/60.0f,inputTime);
@@ -429,7 +438,7 @@ int main() {
     Check(pilot.aim[1]>0.0f && recordedInput[2]>0.0f && pilot.hold.speed>0.0f && movement[2]>0.0f,
           "W lowers the nose and flies forward even when mouse aims up");
     // A coordinated turn: flying forward with the nose turning toward row 0 (a slide's way), the roll the attitude gets is
-    // the lateral plus the bank into the turn; the movement's lateral stays the velocity law's.
+    // the bank into the turn (the model's disk, heli_wt.h Wanted); the movement's lateral stays the velocity law's.
     Put<float>(inputSeat,kSeatRY,0.0f);
     pilot.vel[2]=15.0f;
     const float turned=0.2f;   // course wanted toward row 0 (right = (-1, 0, 0) here)
@@ -438,11 +447,11 @@ int main() {
         AimFly(pilot,inputVehicle,inputSeat,pos,forward,right,false,100.0f,1.0f/60.0f,inputTime);
     }
     PlayerAttitudeHook(inputVehicle+kHeadRight,inputVehicle,movement,&contact);
-    Check(recordedInput[0]>movement[0]+0.1f,"course wanted toward row 0 banks the way a slide there rolls it");
+    Check(recordedInput[0]>0.1f && recordedInput[0]==pilot.rollIn,"course wanted toward row 0 banks the way a slide there rolls it");
     pitchAim(-0.3f);pilot.yawRate=1.0f;
     AimFly(pilot,inputVehicle,inputSeat,pos,forward,right,false,100.0f,1.0f/60.0f,inputTime);
     PlayerAttitudeHook(inputVehicle+kHeadRight,inputVehicle,movement,&contact);
-    Check(std::fabs(recordedInput[0]-movement[0])<1e-5f,"on course a measured yaw transient cannot feed its own bank");
+    Check(std::fabs(recordedInput[0])<1e-5f,"on course a measured yaw transient cannot feed its own bank");
     pilot.yawRate=0.0f;
     pilot.vel[2]=0.0f;
     pitchAim(0.0f);

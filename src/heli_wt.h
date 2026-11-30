@@ -18,7 +18,7 @@
 // the body's velocity v to v + a / 60 through v' = d (1 - b) v + b k stick, on the params heli.cpp PlayerAssist leaves
 // (its stock b and d, k raised to Authority / b so a stick of at most 1 covers any step this model asks). The state is
 // the body's own velocity: a wall that stopped it stopped the model too.
-// Pure math (no EDF.dll): tools/heli_wt_check.cpp flies it against the stock law and prints the War Thunder figures.
+// Pure math (no EDF.dll): tools/heli_aim_check.cpp flies it on the stock law and prints the War Thunder figures.
 #pragma once
 #include <cmath>
 
