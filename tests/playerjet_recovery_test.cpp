@@ -408,25 +408,39 @@ int main() {
     const auto wingOk=[&](const CatchRun& r) {
         return r.slowest>=kStallFloor && r.hardest<=(j.kind->maxG+2.0f)*kG;
     };
+    // Turning round, its corner speed held at the g it pulls (AutoFly: aero.h HoldLever): never bled under 85% of it,
+    // or under what it started at if that was slower (2026-11-30: the lever that held corner speed level at 1 g, near
+    // idle for the F-16, bled it to 108 m/s, half its corner speed, a third of its lift there).
+    const auto holdsCorner=[&](const CatchRun& r,float startSpeed) {
+        return r.slowest>=std::fmin(startSpeed,0.85f*j.kind->corner)-0.5f;
+    };
     {   // the jet the player left: flying on away from them at 150 m/s, 500 m past them, they drift after it
         const float at[3]={600,400,0},v[3]={150,0,0},h[3]={100,420,0},hv[3]={40,-6,0};
         const CatchRun r=runCatch(at,v,h,hv,"self, 500 m past and flying away");
         Check(r.captured && r.seconds*1000.0f<kCatchMostMs && r.gap<pjet::kCaptureRange,"the jet left turns round and captures its pilot");
-        Check(wingOk(r),"turning round for its pilot it flies as a wing");
+        Check(wingOk(r) && holdsCorner(r,150.0f),"turning round for its pilot it flies as a wing at its corner speed");
         Check(r.turned<2.0f*kWatchPi*1.5f,"its pilot captured within a lap and a half");
+    }
+    {   // the jet left fast (260 m/s, over its corner speed), 300 m past: it comes down to its corner speed to turn
+        // (2026-11-30: at full throttle in the turn the F-16 held 260 m/s, its turn 1.5 km across, and never came round)
+        const float at[3]={400,400,0},v[3]={260,0,0},h[3]={100,420,0},hv[3]={30,-6,0};
+        const CatchRun r=runCatch(at,v,h,hv,"fast, 300 m past and flying away");
+        Check(r.captured && r.seconds*1000.0f<kCatchMostMs && r.gap<pjet::kCaptureRange,"left fast: it slows to turn round and captures");
+        Check(wingOk(r) && holdsCorner(r,260.0f),"left fast: it flies as a wing at its corner speed");
+        Check(r.turned<2.0f*kWatchPi*1.5f,"left fast: captured within a lap and a half");
     }
     {   // passing abeam, 250 m off, its turn wider than that: it cannot turn in on the first pass
         const float at[3]={-300,300,-250},v[3]={150,0,0},h[3]={0,300,0},hv[3]={0,-6,0};
         const CatchRun r=runCatch(at,v,h,hv,"abeam 250 m, turn wider than that");
         Check(r.captured && r.seconds*1000.0f<kCatchMostMs && r.gap<pjet::kCaptureRange,"abeam and too close to turn in: it comes round and captures");
-        Check(wingOk(r),"coming round it flies as a wing");
+        Check(wingOk(r) && holdsCorner(r,150.0f),"coming round it flies as a wing at its corner speed");
         Check(r.turned<2.0f*kWatchPi*1.5f,"abeam: captured within a lap and a half");
     }
     {   // straight overhead the wrong way, 150 m up and 100 m past
         const float at[3]={100,450,0},v[3]={160,0,0},h[3]={0,300,0},hv[3]={-20,-6,0};
         const CatchRun r=runCatch(at,v,h,hv,"overhead, past and flying away");
         Check(r.captured && r.seconds*1000.0f<kCatchMostMs,"overhead and past: it comes round and captures");
-        Check(wingOk(r),"overhead: it flies as a wing");
+        Check(wingOk(r) && holdsCorner(r,160.0f),"overhead: it flies as a wing at its corner speed");
     }
     testGround=0.0f;
     {   // a low parachute (just over kCatchClear at the send) and the jet near: caught before it is down, never under
@@ -565,12 +579,17 @@ int main() {
         }
     };
     resetRam();EnemyRam(j,recoveryVehicle,ramPos,10000);
+    // The self hit at 200 m/s closing, by the kind's own landMax (it comes out of its airframe since 2026-11-30: the
+    // fighter's 123 m/s, 10.7% a hit; the 900 / 800 written here before were the old stretched NPC row's 130 m/s, 10%).
+    Check(j.kind->landMax<200.0f,"the ram's closing speed is over the kind's landMax");
+    const float hitShare=Clamp(kEnemyRamBase+kEnemyRamPerSpeed*(200.0f-j.kind->landMax),kEnemyRamBase,kEnemyRamMost);
+    const float afterOne=1000.0f-hitShare*1000.0f,afterTwo=afterOne-hitShare*1000.0f;
     Check(ramBlasts==1 && std::fabs(ramDamage-ram::Damage(16000.0f,200.0f,1.0f,1.0f))<0.01f,"contact uses production kinetic-energy ram damage");
-    Check(std::fabs(At<float>(recoveryVehicle,kHp)-900.0f)<0.01f,"enemy ram takes speed-scaled self damage once");
+    Check(std::fabs(At<float>(recoveryVehicle,kHp)-afterOne)<0.01f,"enemy ram takes speed-scaled self damage once");
     EnemyRam(j,recoveryVehicle,ramPos,10500);
-    Check(ramBlasts==1 && At<float>(recoveryVehicle,kHp)==900.0f,"same enemy remains throttled for a full second");
+    Check(ramBlasts==1 && At<float>(recoveryVehicle,kHp)==afterOne,"same enemy remains throttled for a full second");
     EnemyRam(j,recoveryVehicle,ramPos,11000);
-    Check(ramBlasts==2 && At<float>(recoveryVehicle,kHp)==800.0f,"enemy becomes eligible at cooldown boundary");
+    Check(ramBlasts==2 && At<float>(recoveryVehicle,kHp)==afterTwo,"enemy becomes eligible at cooldown boundary");
     resetRam();Put<float>(ramEnemies[0],kPosition+8,30.0f);EnemyRam(j,recoveryVehicle,ramPos,10000);
     Check(ramBlasts==0 && At<float>(recoveryVehicle,kHp)==1000.0f,"nearby non-contact enemy cannot trigger a blast");
     Put<float>(ramEnemies[0],kPosition+8,-5.0f);EnemyRam(j,recoveryVehicle,ramPos,10000);
@@ -578,9 +597,9 @@ int main() {
     resetRam();j.measured[2]=19.0f;EnemyRam(j,recoveryVehicle,ramPos,10000);
     Check(ramVisits==0 && ramBlasts==0,"slow movement does not enumerate enemies or ram");
     resetRam();ramEnemyCount=20;EnemyRam(j,recoveryVehicle,ramPos,10000);
-    Check(ramBlasts==8 && At<float>(recoveryVehicle,kHp)==900.0f,"swarm is batched and takes only one self hit");
+    Check(ramBlasts==8 && At<float>(recoveryVehicle,kHp)==afterOne,"swarm is batched and takes only one self hit");
     EnemyRam(j,recoveryVehicle,ramPos,10016);
-    Check(ramBlasts==16 && At<float>(recoveryVehicle,kHp)==900.0f,"cooling first batch cannot starve later enemies or multiply self damage");
+    Check(ramBlasts==16 && At<float>(recoveryVehicle,kHp)==afterOne,"cooling first batch cannot starve later enemies or multiply self damage");
     EnemyRam(j,recoveryVehicle,ramPos,10032);
     Check(ramBlasts==16,"full cooldown table never evicts live hits");
     resetRam();EnemyRam(j,recoveryVehicle,ramPos,10000);

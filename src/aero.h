@@ -119,12 +119,18 @@ constexpr float Level(const Airframe& a,float lever) noexcept {
     for(int i=0;i<40;++i){const float mid=0.5f*(lo+hi);(Along(a,mid,lever,1.0f,1.0f,0.0f,false,0.0f)>0.0f ? lo : hi)=mid;}
     return 0.5f*(lo+hi);
 }
-// The lever that holds `v` level (1 g, clean): 1 when nothing does.
-constexpr float LeverFor(const Airframe& a,float v) noexcept {
+// The lever that holds `v` level pulling `n` g (`heavy`, `extra`: its stores', as Along): 1 when nothing does.
+constexpr float LeverFor(const Airframe& a,float v,float n=1.0f,float heavy=1.0f,float extra=0.0f) noexcept {
     float lo=0.0f,hi=1.0f;
-    if(Along(a,v,hi,1.0f,1.0f,0.0f,false,0.0f)<=0.0f)return 1.0f;
-    for(int i=0;i<30;++i){const float mid=0.5f*(lo+hi);(Along(a,v,mid,1.0f,1.0f,0.0f,false,0.0f)>0.0f ? hi : lo)=mid;}
+    if(Along(a,v,hi,n,heavy,extra,false,0.0f)<=0.0f)return 1.0f;
+    for(int i=0;i<30;++i){const float mid=0.5f*(lo+hi);(Along(a,v,mid,n,heavy,extra,false,0.0f)>0.0f ? hi : lo)=mid;}
     return hi;
+}
+// An autothrottle (the catch's and the hail's, playerjet.cpp AutoFly / playerjet_board.inc SteerAt): the lever that holds
+// `want` m/s at the `n` g it pulls now, and `gain` more per m/s it flies under `want` (less over).
+constexpr float kHoldGain=0.03f;
+constexpr float HoldLever(const Airframe& a,float want,float speed,float n,float heavy,float extra) noexcept {
+    return Clamp(LeverFor(a,want,n>1.0f ? n : 1.0f,heavy,extra)+(want-speed)*kHoldGain,0.0f,1.0f);
 }
 
 }  // namespace aero

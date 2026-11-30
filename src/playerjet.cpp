@@ -1684,8 +1684,11 @@ void AutoFly(PJet& j,unsigned char* v,const float* pos,float dt,ULONGLONG ms) no
         const float run=std::hypot(j.aim[0],j.aim[2]),least=Clamp((kCatchFloor-clear)/kCatchEase,-pjet::kCatchSlope,pjet::kCatchSlope);
         if(run>1e-4f && j.aim[1]/run<least){j.aim[1]=least*run;Normalize(j.aim);}
     }
-    // The lever whose thrust holds its corner speed level at 1 g (its airframe's drag there, aero.h).
-    const float corner=j.kind && j.kind->air ? aero::LeverFor(*j.kind->air,j.kind->corner) : 0.7f;
+    // Turning, and its pass, the lever that holds its corner speed at the g it pulls (aero.h HoldLever: its airframe's
+    // drag there, induced included). The lever that held it level at 1 g (2026-11-30, the first cut of the real
+    // airframes) was near idle for a fighter: in the turn its induced drag bled it to half its corner speed, a third of
+    // the lift there, and the F-16 left 500 m past its pilot was still coming round after 45 s.
+    const float corner=j.kind && j.kind->air ? aero::HoldLever(*j.kind->air,j.kind->corner,speed,j.load,j.burden.mass,j.burden.drag) : 0.7f;
     j.throttle=onIt && dist>kCatchHoming ? 1.0f : corner;
     Stick s{};
     s.keys=true;
