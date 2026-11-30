@@ -203,6 +203,31 @@ class DestructData(unittest.TestCase):
         self.assertTrue(math.isinf(got[1][2]))
         self.assertNotEqual(data[0x10:0x18], self.data[0x10:0x18])   # the hash covers them
 
+    def test_covers_written(self) -> None:
+        """What lies over a placement's ground (pylib/dig_cover) is written per instance, read back by unpack, and in the
+        hash; ground_covers is asked about the placements dug (their model's only one)."""
+        import dig_cover
+        files = dict(self.files, **{f'{NAME}.MAD': b'mad'})
+        rec = self.d['instances'][0]['record']
+        asked = []
+
+        def covers(mad, terrain, pieces):  # noqa: ANN001, ANN202
+            asked.append((mad, sorted(pieces), sorted(r[1] for r in terrain)))
+            return {rec: dig_cover.Cover(4, 3, [(1, [5.7, 5.75]), (9, [30.0])])}
+        with mock.patch.object(dd, 'mdb_aabb', fake_aabb),                 mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {}),                 mock.patch.object(dd, 'ground_covers', covers):
+            data, rep = dd.build(NAME, lambda n: files.get(n.upper()), dd.KIND_MOD, {})
+        self.assertEqual(asked[0][0], b'mad')
+        self.assertIn(rec, asked[0][1])
+        self.assertIn(rec, asked[0][2])
+        self.assertEqual((rep.covered, rep.covered_samples), (1, 3))
+        got = dd.unpack(data)['instances']
+        c = next(i['cover'] for i in got if i['record'] == rec)
+        self.assertEqual((c['res_x'], c['res_z']), (4, 3))
+        self.assertEqual([(a, len(v)) for a, v in c['runs']], [(1, 2), (9, 1)])
+        self.assertAlmostEqual(c['runs'][0][1][0], 5.7, places=5)
+        self.assertTrue(all(i['cover'] is None for i in got if i['record'] != rec))
+        self.assertNotEqual(data[0x10:0x18], self.data[0x10:0x18])   # the hash covers them
+
     def test_ground_gaps_of_a_2015_hkp_collision(self) -> None:
         """IG_DESERT508 / NG_DLC_EDFROOM03 ship a Havok 2015.1 classic hkp collision.hkt (section names TSTR / TNAM /
         FSTR / TBOD, root hkpPhysicsData): no underlay is possible, so no gap lists (it was KeyError 'TST1', which
@@ -544,6 +569,47 @@ class MdxBlocks(unittest.TestCase):
             data, rep = dd.build('CITY', lambda n: files.get(n.upper()), dd.KIND_STOCK, {})
         self.assertEqual((rep.pieces, rep.mdx_dropped), (0, 2))
         self.assertEqual(dd.unpack(data)['rect'], (0.0, 0.0, 0.0, 0.0))
+
+
+class DigCover(unittest.TestCase):
+    """pylib/dig_cover on hand-made ground: a street 5.7 m over the dug piece covers it, ground within COVER_MIN of it
+    does not (it may come out once the piece sinks), a sample with no surface of the piece is never covered."""
+
+    @staticmethod
+    def quad(x0: float, x1: float, z0: float, z1: float, y: float) -> np.ndarray:
+        a, b, c, d = (x0, y, z0), (x1, y, z0), (x1, y, z1), (x0, y, z1)
+        return np.array([[a, b, c], [a, c, d]], dtype=np.float64)
+
+    def test_ceilings_and_runs(self) -> None:
+        import dig_cover
+        grid = (0.0, 0.0, 1.0, 1.0, 6, 3)                   # x 0..5, z 0..2
+        own = [self.quad(0, 4, 0, 2, 0.0)]                  # the piece: x 0..4 at y 0 (x 5: none)
+        street = self.quad(1, 2, 0, 2, 5.7)                 # 5.7 m over: covers x 1..2
+        near_ = self.quad(3, 3.5, 0, 2, 0.6)                # 0.6 m over (< COVER_MIN): not cover
+        over5 = self.quad(4.5, 5.5, 0, 2, 9.0)              # over x 5, where the piece has no surface
+        bridge = self.quad(1.5, 2.5, 0, 0.5, 30.0)          # higher than the street: the lowest ground counts
+        top, ceil = dig_cover.ceilings(own, [street, near_, over5, bridge], grid)
+        self.assertTrue(np.isneginf(top[5, 0]) and np.isinf(ceil[5, 0]))
+        self.assertAlmostEqual(ceil[1, 0], 5.7)
+        self.assertAlmostEqual(ceil[2, 1], 5.7)
+        self.assertTrue(np.isinf(ceil[3, 1]))               # 0.6 m over: open
+        self.assertTrue(np.isinf(ceil[0, 0]))
+        runs = dig_cover.runs_of(ceil)
+        self.assertEqual([(a, len(c)) for a, c in runs], [(1, 2), (7, 2), (13, 2)])
+        c = dig_cover.Cover(6, 3, runs)
+        self.assertEqual(c.samples, 6)
+        # the run time's test: a blast whose sphere top is over the street's ceiling is refused there
+        self.assertTrue(dig_cover.covered(c, 1, 0, 8.0))
+        self.assertFalse(dig_cover.covered(c, 1, 0, 5.0))  # a small blast under the street's ceiling: dug
+        self.assertFalse(dig_cover.covered(c, 0, 0, 8.0))  # open ground
+        self.assertFalse(dig_cover.covered(c, 9, 0, 8.0))  # outside the grid
+        self.assertFalse(dig_cover.covered(None, 1, 0, 8.0))
+
+    def test_cover_min_is_the_deepest_dig(self) -> None:
+        """COVER_MIN is kMaxDepth: ground that much over the piece stays over it whatever the room digs."""
+        import dig_cover
+        src = (ROOT / 'src' / 'terrain_destruct_logic.h').read_text(encoding='utf-8')
+        self.assertIn(f'constexpr float kMaxDepth={dig_cover.COVER_MIN}f;', src)
 
 
 import gamedir  # noqa: E402

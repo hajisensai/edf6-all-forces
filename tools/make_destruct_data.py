@@ -962,7 +962,8 @@ def main(argv: list[str]) -> int:
         for r in reps:
             print(f'{r.name:28} kind {r.kind} pieces {r.pieces:2} inst {r.instances:3} leaves {r.leaves:5} '
                   f'boxes {r.boxes:5} unresolved {r.unresolved:4} too_big {r.too_big:2} '
-                  f'mdx {r.mdx_blocks:2}/{r.mdx_meshes:3} dropped {r.mdx_dropped:2} {r.size:8} B'
+                  f'mdx {r.mdx_blocks:2}/{r.mdx_meshes:3} dropped {r.mdx_dropped:2} '
+                  f'covered {r.covered:3}/{r.covered_samples:6} {r.size:8} B'
                   + (f'  notes {len(r.notes)}' if r.notes else ''))
         for n, why in skipped:
             print('SKIPPED', n, why)
