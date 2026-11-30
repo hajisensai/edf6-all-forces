@@ -1124,8 +1124,11 @@ int main() {
         const void* roster[8]{};
         Expect(SweepRoster(now,roster,8)==1 && roster[0]==human,"remote-owned followers cannot reserve boxes they will never walk to");
         sweep.tops=1;sweep.top[0]=ObjRef::Of(human);
-        playerObj=nullptr;
+        playerObj=nullptr;   // the camera's player is someone else (split screen's second pad): still this machine's
+        Expect(SweepRoster(now,roster,8)==1 && roster[0]==human,"a selected squad of this machine's player who is not the camera's is swept");
+        dead[edf::kRiderNet+edf::kNetFlags]|=1;   // another machine's player copied here
         Expect(SweepRoster(now,roster,8)==0,"a selected squad recruited by another player is not redirected to this player's sweep online");
+        dead[edf::kRiderNet+edf::kNetFlags]&=static_cast<unsigned char>(~1u);
         playerObj=dead;Put<void*>(human,kRoute,human);
         Expect(SweepRoster(now,roster,8)==0,"a newly scripted selected squad leaves the sweep before the cached squad control updates");
         playerObj=nullptr;

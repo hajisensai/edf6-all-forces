@@ -5217,7 +5217,8 @@
    "labels": [
     "plugin-core",
     "plugin-native",
-    "plugin-support"
+    "plugin-support",
+    "test-data"
    ],
    "scripts": []
   },
