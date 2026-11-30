@@ -8,7 +8,9 @@ Per map (MAPS):
               wire routes' links to other routes through the mapb's wire points), its .trb trees in EDF6's form
               (map_legacy.trb_from_legacy), and the textures its wires draw with as members, where EDF6 keeps them
               (with_wire_textures)
-  <MAP>.MAD   4.1's collision.hkt (Havok 2014) repacked; the plugin migrates it at load (src/legacymap.cpp)
+  <MAP>.MAD   4.1's collision.hkt (Havok 2014 hkp) as EDF6's Havok 2020 hknp file (pylib/hkp_legacy.py, on EDF6's
+              NW_SUIDEN.MAD as the donor): the maps' bodies and shapes as the game's own migration would make them, so
+              tools/make_map_underlay.py and make_destruct_data.py can give them a dig field and diggable ground
   <MAP>.RAB   pylib/legacy_assets.py, map parts
 
 The SK_* maps (their ground is a heightfield, .shfb, that EDF6 has no loader for) differ in three of those files
@@ -47,6 +49,7 @@ from typing import Callable, Iterator
 HERE = os.path.dirname(os.path.abspath(__file__))
 import bigmap  # noqa: E402
 import edf41src  # noqa: E402
+import hkp_legacy  # noqa: E402
 from i18n import tr  # noqa: E402
 import ledger  # noqa: E402
 import legacy_assets  # noqa: E402
@@ -60,7 +63,7 @@ import terrain_check  # noqa: E402
 from modfiles import load_json, sha256, sha256_file  # noqa: E402
 
 OWNER = 'edf41maps'   # pylib/ledger.py OWNERS
-VERSION = 4           # raise when a converter's output changes: installed maps are converted again
+VERSION = 5           # raise when a converter's output changes: installed maps are converted again
 # 2: wire textures in the MAC, cross-route wire links kept, SK grass, SK leaf shader records (docs/feedback-2026-10-17-edf41-maps.md)
 # 3: .trb in EDF6's form, SK trees / bushes / small objects as plant groups
 # 4: optional SHFB multipliers use an explicit identity; all positive leaf layers retained (up to native 15)
@@ -194,7 +197,7 @@ def convert(name: str, e41: Archives, e6: Archives) -> dict[str, bytes]:
         mad, _missing = sk_map.collision(terrain, hkt41, e6)
     else:
         version, members = map_legacy.parse_marc_lenient(e41.read(f'{name}.MAD'))
-        mad = bigmap.Marc(version, list(members)).build()
+        mad = hkp_legacy.convert_mad(bigmap.Marc(version, list(members)).build(), e6.read(hkp_legacy.DONOR_MAD))
     out: dict[str, bytes] = {f'MAP/{name}.MAC': mac.build(), f'MAP/{name}.MAD': mad, f'MAP/{name}.RAB': rab}
     if fmb_bytes is not None:
         out[f'MAP/{sk_map.fmb_file(name)}'] = fmb_bytes
