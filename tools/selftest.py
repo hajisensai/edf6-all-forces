@@ -15190,6 +15190,9 @@ def edf41_hector_weapons() -> None:
         cls = m.HECTOR_SHIELD_CLASS if w.cls == m.HECTOR_SHIELD_CLASS else m.HECTOR_WEAPON_CLASS
         assert weapon['xgs_scene_object_class'] == cls, (w.sgo, weapon['xgs_scene_object_class'])
         assert weapon['game_object_durability'] > 0
+        # GameObject's constructor throws without it (EDF+0x54DDF0 -> 0x54E350): EventAnimationObject's stock value
+        assert weapon.get('game_object_camera_setting') == [[0.0, 2.0, 0.0], [0.0, 2.0, -3.5]], (w.sgo, weapon.get(
+            'game_object_camera_setting'))
         am = weapon['animation_model']
         assert am[0] == [[m.app_path(m.weapon_rel(w, 'MRAB')), am[0][0][1]]] and am[0][0][1].lower() == w.mdb.lower(), am[0]
         assert am[1] == m.app_path(m.HECTOR_WEAPON_CAS), am[1]
