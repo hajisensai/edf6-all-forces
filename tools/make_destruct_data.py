@@ -605,8 +605,14 @@ def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
     import hkheightfield
     import map_underlay
     hkt = bigmap.Marc.parse(mad).get('collision.hkt')
+    tf = hkfile.read(hkt)
+    if tf.find_root_variant('hknpPhysicsSceneData') is None:
+        # Not an hknp (Havok 2020.1) physics file: IG_DESERT508 and NG_DLC_EDFROOM03 ship a 2015.1 classic hkp one
+        # (root hkpPhysicsData, section names TSTR / TNAM / FSTR / TBOD). The underlay tool (map_underlay) only makes
+        # hknp ground shapes, so such a MAD never has one: no gap lists, the same as a MAD without underlay.
+        return {}
     fields: dict[str, tuple] = {}
-    for b in hkfile.Physics(hkfile.read(hkt)).bodies():
+    for b in hkfile.Physics(tf).bodies():
         if map_underlay.TAG not in b.name or b.shape is None:
             continue
         r = hkheightfield.read(b.shape)
@@ -690,8 +696,9 @@ def build_all(game: str, names: list[str] | None = None,
         try:
             data, rep = build(n, read, kind, overrides, info)
         except (ValueError, KeyError, struct.error, AssertionError, IndexError) as e:
-            skipped.append((n, f'{type(e).__name__}: {e}'))
-            continue
+            # A map this tool cannot read is a bug in the tool (or a broken install), not something to skip: a map
+            # without its DESTRUCT file has no terrain destruction at run time, silently.
+            raise RuntimeError(f'{n}: DESTRUCT data cannot be built: {type(e).__name__}: {e}') from e
         files[f'MAP/{n}.DESTRUCT'] = data
         reps.append(rep)
     return files, reps, skipped

@@ -97,6 +97,27 @@ class RangeCatalogTests(unittest.TestCase):
             self.assertEqual(len(skipped), 1)
             self.assertIn('OBJECT/VEHICLE301_TANK_AI.SGO', skipped[0])
 
+    def test_walking_mech_in_friends_is_refused(self):
+        """CreateFriend of a walking mech faults the game (slot 6 reads a missing ai_attack_setting): the plan is
+        refused with the way out, from the file and from code; the same mech in vehicles is fine."""
+        for mech in ('v504_begaruta_mission', 'v612_nix_g_mission', 'edf6tr_v614_proteus_mk2_mission',
+                     'v515_retrobalam_mission', 'vehicle406_begaruta'):
+            with self.subTest(mech=mech):
+                with self.assertRaisesRegex(ValueError, 'friends.*步行机甲.*vehicles'):
+                    gen.placements(gen.Plan(vehicles={}, friends={mech: 1}))
+                gen.placements(gen.Plan(vehicles={mech: 1}))
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, 'plan.json')
+            path.write_text(json.dumps({'friends': {'v504_begaruta_mission': 1}}), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'v504_begaruta_mission'):
+                gen.load_plan(str(path))
+            path.write_text(json.dumps({'vehicles': {'v504_begaruta_mission': 1},
+                                        'friends': {'vehicle403_tank_mission': 1}}), encoding='utf-8')
+            self.assertEqual(gen.load_plan(str(path)).friends, {'vehicle403_tank_mission': 1})
+        for plan in (gen.Plan(), gen.target_range(gen.Plan()), gen.grand_battle(gen.Plan()),
+                     gen.air_battle(gen.Plan()), *gen.PVP_PLANS.values()):
+            gen.check_friends(plan)
+
     def test_m_map_requires_model_and_every_generated_weapon(self):
         rows = {row.sgo: row for row in catalog.rows()}
         with tempfile.TemporaryDirectory() as root:
