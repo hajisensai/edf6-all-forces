@@ -16,7 +16,7 @@ constexpr float kRetargetShare=0.1f;          // ...or this share of the way to 
 constexpr float kRetargetRise=1.0f;           // m up or down: another floor's goal is given at once
 constexpr float kReachFlat=1.5f;              // the path ends at the goal: within this horizontally...
 constexpr float kReachRise=2.0f;              // ...and this vertically (a storey is ~3 m: the path's end on another floor is not the goal)
-constexpr std::uint64_t kPendingMs=500;       // ms a new goal's path may take before no path is taken as none
+constexpr std::uint64_t kPendingMs=500;       // ms the agent may go without a path answering a goal given (Judge)
 constexpr float kCornerPass=0.45f;            // m short of a corner the walk heads for the next one
 constexpr float kRiseWeight=2.0f;             // vertical distance's weight picking the path's segment (floors stay apart)
 constexpr float kSteerLeast=0.05f;            // m/s of the agent's steering (+0x150) taken as a heading
@@ -26,8 +26,11 @@ constexpr float kHandoff=1.5f;                // m short of a partial path's end
 constexpr float kStallGain=1.0f;              // m the walker must get from where it was...
 constexpr std::uint64_t kStallMs=6000;        // ...within this, or the navmesh route is taken as not walkable...
 constexpr std::uint64_t kGridMs=10000;        // ...and the grid router walks this goal this long
-constexpr std::uint64_t kVehicleGridMs=3000;  // ms the grid router walks a leg a vehicle's body blocks
-constexpr std::uint64_t kHullEveryMs=100;     // the next leg checked against the vehicles' bodies this often
+constexpr std::uint64_t kHullEveryMs=100;     // the path ahead checked against the vehicles' bodies this often...
+constexpr float kHullAhead=12.0f;             // ...this many m of it (a vehicle further on is met when nearer)...
+constexpr int kHullLegs=4;                    // ...over at most this many legs...
+constexpr float kHullUp=0.9f;                 // ...this far above the corners (on the floor): a walker's waist
+constexpr std::uint64_t kDetourHold=1000;     // ms the path ahead stays clear before the navmesh walks it again
 
 inline bool Finite3(const float* p) noexcept { return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]); }
 inline bool Finite(const Corner& c) noexcept { return std::isfinite(c.x) && std::isfinite(c.y) && std::isfinite(c.z); }
@@ -62,16 +65,21 @@ inline bool Near(const Corner& c,const float* goal) noexcept {
     return Flat(goal,c)<=kReachFlat && std::fabs(c.y-goal[1])<=kReachRise;
 }
 
-// What the agent's path is for the goal it was last given (`sent`, `since` ms ago):
-//  - reach: it ends at the goal;
-//  - pending: a new goal's path not found yet (the corners, if any, are the last goal's: still the way, it was near);
+// What the agent's path is for the goal it was last given (`sent`; `prior` the one given before it, if `hasPrior`),
+// the agent having gone `waited` ms without a path answering a goal (Track::waitSince):
+//  - reach: it ends at the goal, or at the one given before it (a goal that moves on is searched for a step behind it:
+//    the way to where it just was is the way to it);
+//  - pending: a path to a goal given not found yet (the corners, if any, are an older goal's: still the way, it was near);
 //  - partial: it ends short of the goal, at the navmesh's edge (the goal is off the navmesh: a roof, a vehicle's deck);
 //  - none: no path at all, past kPendingMs (no navmesh there, the agent not stepped).
+// `waited` is not the time since the goal was given: a goal that moves on (a player followed, given again every few
+// metres) would never be kPendingMs old, and one off the navmesh would stay pending as long as it moved.
 enum class Path : std::uint8_t { pending, reach, partial, none };
-inline Path Classify(const Corner* c,int n,const float* sent,std::uint64_t since) noexcept {
-    if(n<2)return since<kPendingMs ? Path::pending : Path::none;
-    if(Near(c[n-1],sent))return Path::reach;
-    return since<kPendingMs ? Path::pending : Path::partial;
+inline Path Classify(const Corner* c,int n,const float* sent,const float* prior,bool hasPrior,
+                     std::uint64_t waited) noexcept {
+    if(n<2)return waited<kPendingMs ? Path::pending : Path::none;
+    if(Near(c[n-1],sent) || (hasPrior && Near(c[n-1],prior)))return Path::reach;
+    return waited<kPendingMs ? Path::pending : Path::partial;
 }
 
 // The distance from `p` to the segment a-b, its vertical part weighted (kRiseWeight), squared.
@@ -153,10 +161,33 @@ inline bool Stalled(Progress& p,const float* pos,std::uint64_t ms) noexcept {
     return ms-p.since>=kStallMs;
 }
 
+// The vehicles' bodies are not in the navmesh (docs/npc-navmesh-re.md §5): the path ahead checked against them, leg by
+// leg from the walker (`pos`, heading for corner k), kHullAhead m of it over kHullLegs legs at most, kHullUp above the
+// legs' ends; `clear(a,b)` whether the segment a-b misses every vehicle's bodies (npcai.cpp HullClear). The first leg a
+// body blocks: the corner it ends at (k..n-1); -1 the path ahead is clear.
+template<class Clear>
+inline int BlockedCorner(const Corner* c,int n,const float* pos,int k,Clear&& clear) noexcept {
+    if(!c || k<1 || k>=n)return -1;
+    float from[3]={pos[0],pos[1],pos[2]};
+    float budget=kHullAhead;
+    for(int i=k,legs=0;i<n && legs<kHullLegs && budget>0.0f;++i,++legs) {
+        const float to[3]={c[i].x,c[i].y,c[i].z};
+        const float d[3]={to[0]-from[0],to[1]-from[1],to[2]-from[2]};
+        const float len=std::sqrt(d[0]*d[0]+d[1]*d[1]+d[2]*d[2]);
+        const float t=len>budget ? budget/len : 1.0f;   // the part of a long leg within kHullAhead
+        const float a[3]={from[0],from[1]+kHullUp,from[2]};
+        const float b[3]={from[0]+d[0]*t,from[1]+d[1]*t+kHullUp,from[2]+d[2]*t};
+        if(!clear(a,b))return i;
+        budget-=len;
+        from[0]=to[0];from[1]=to[1];from[2]=to[2];
+    }
+    return -1;
+}
+
 // Which router walks this frame.
 enum class Router : std::uint8_t { navmesh, grid };
 // `path`: Classify's; `left`: m of the path left (PathLeft); `gridUntil` the ms the grid router has this goal until
-// (a stall, a vehicle); `ms` now.
+// (a stall's spell, a vehicle on the path ahead: GridUntil); `ms` now.
 inline Router Choose(Path path,float left,std::uint64_t gridUntil,std::uint64_t ms) noexcept {
     if(ms<gridUntil)return Router::grid;
     switch(path) {
@@ -174,18 +205,49 @@ struct Track {
     bool hasSent;
     std::uint64_t sentMs;     // when
     const void* agent;        // the agent `sent` went to (another agent: given again)
+    float prior[3];           // the goal given before `sent` (Classify: the path a step behind a goal that moves)
+    bool hasPrior;
+    std::uint64_t waitSince;  // ms since which no path has answered a goal given (Classify's `waited`)
+    bool answered;            // a path answered the goal given (reach): the next goal's wait starts afresh
     Progress progress;
-    std::uint64_t gridUntil;  // ms: the grid router walks until then (Choose)
-    std::uint64_t hullAt;     // ms of the last vehicle check of the next leg
+    std::uint64_t gridUntil;  // ms: the grid router walks until then: a stall's spell (GridUntil)
+    std::uint64_t hullAt;     // ms of the last vehicle check of the path ahead
+    std::uint64_t blockedAt;  // ms a vehicle's body last blocked the path ahead (0 never): GridUntil
     std::uint64_t logAt;      // ms of its last debug line
     bool usedLast;            // the navmesh walked it last time: a switch to the grid starts its route afresh
     Path path;
 };
-// A goal given to the agent. A stall's or a vehicle's grid spell runs out by its own time: a goal that moves (a player
-// followed) is given again every few metres, and would end it at once.
+// A goal given to the agent. The wait for a path answering it starts now if the last goal's was answered (or there was
+// none, or another agent had it); a goal given again before any path answered the last keeps the wait it had: a goal
+// that moves off the navmesh (a player followed onto a roof) is partial kPendingMs after it was first given, not pending
+// for as long as it moves. A stall's grid spell and a vehicle's detour run by their own clocks: a goal that moves is
+// given again every few metres, and would end them at once.
 inline void Retarget(Track& t,const void* agent,const float* asked,const float* goal,std::uint64_t ms) noexcept {
+    const bool same=t.hasSent && t.agent==agent;
+    if(!same || t.answered)t.waitSince=ms;
+    t.hasPrior=same;
+    if(same){t.prior[0]=t.sent[0];t.prior[1]=t.sent[1];t.prior[2]=t.sent[2];}
+    t.answered=false;
     t.asked[0]=asked[0];t.asked[1]=asked[1];t.asked[2]=asked[2];
     t.sent[0]=goal[0];t.sent[1]=goal[1];t.sent[2]=goal[2];
     t.hasSent=true;t.sentMs=ms;t.agent=agent;
+}
+// The agent's path this frame for the goal given (Classify), the wait kept: a path that answers ends it.
+inline Path Judge(Track& t,const Corner* c,int n,std::uint64_t ms) noexcept {
+    const std::uint64_t waited=ms>=t.waitSince ? ms-t.waitSince : 0;
+    const Path p=Classify(c,n,t.sent,t.prior,t.hasPrior,waited);
+    if(p==Path::reach)t.answered=true;
+    return p;
+}
+// The path ahead checked (BlockedCorner >= 0: `blocked`): the grid router walks round while a vehicle's body blocks it
+// and until it has been clear kDetourHold, the navmesh again after. By what the check sees, not a set time: a vehicle
+// passed is left to the navmesh a moment later, one still in the way is walked round however long that takes.
+inline void HullChecked(Track& t,bool blocked,std::uint64_t ms) noexcept {
+    if(blocked)t.blockedAt=ms ? ms : 1;
+}
+// The ms the grid router has the walk until: a stall's spell or a vehicle's detour, whichever is later.
+inline std::uint64_t GridUntil(const Track& t) noexcept {
+    const std::uint64_t detour=t.blockedAt ? t.blockedAt+kDetourHold : 0;
+    return detour>t.gridUntil ? detour : t.gridUntil;
 }
 }  // namespace npc::navmesh
