@@ -41,13 +41,12 @@ def havok_format(mad: bytes | None) -> str:
         hkt = bigmap.Marc.parse(mad).get('collision.hkt')
     except (ValueError, KeyError, struct.error):
         return 'no MAD'
-    if hkt[4:8] == b'TAG0':
-        return '2020'
     try:
-        hkfile.read(hkt)
+        tf = hkfile.read(hkt)
     except ValueError:
         return '2014'
-    return '2015'
+    # the 2020 files carry hknpPhysicsSceneData; EDF5's 2015 tagfile (root hkpPhysicsData) has none
+    return '2020' if tf.find_root_variant('hknpPhysicsSceneData') is not None else '2015'
 
 
 def mesh_triangles(md, meshes) -> np.ndarray:  # noqa: ANN001
@@ -129,6 +128,8 @@ def scan(name: str, kind: int, read, info, do_align: bool) -> dict:  # noqa: ANN
     import mdb
     mad = read(f'{name}.MAD')
     fmt = havok_format(mad)
+    # the ground gaps (minutes on the big maps) change no count of the table: left out here
+    dd.ground_gaps = lambda _mad, _terrain: {}
     data, rep = dd.build(name, read, kind, {}, info)
     d = dd.unpack(data)
     out = {'name': name, 'fmt': fmt, 'tiles': 0, 'once': 0, 'multi': 0, 'meshes': 0, 'strips': 0, 'maxv': 0,
