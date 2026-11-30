@@ -94,3 +94,23 @@ compound 遍历子形状时只会递归进 dispatch 3（COMPOSITE）的子形状
   穿到托底表面以下的东西不会被推回来。托底仍然在地表下 CLEAR 处多兜一层面，只是没有厚度。
 - 托底在 compound 里和顶层时都走 (2,3) / (3,3)，经 +0xA8 / +0xD0 / +0xD8，这几格 type 13 都有实现（§2.1）。
 - 地形破坏（`src/terrain_destruct.cpp`）改高度场靠 updateRegion 0xE3C530，和 dispatch 无关。
+
+## 5. 地形破坏找不到托底（2026-11-30 实机，build fb935362）
+
+现象：IG_CRATER601 按 F10 有爆点，紧接 `TERRAINDIG instance 0: no height field underlay found: not dug`。
+
+- [证实] 插件的 `FindField` 原来只看世界里每个 body 的**顶层形状**是不是高度场（shape+0x48 的 geometry vtable
+  = 0x18BBB00）。但托底在世界里不是独立 body：§2.4 转储里它是游戏合成的 compound 的 instance 1，compound 的
+  +0x48 是 instance 数组的相对偏移，不是 geometry 指针，所以永远匹配不上。和 dispatch 3 / 4 无关，#456 之前也一样找不到。
+- [证实] 安装的 IG_CRATER601.MAD 里，地块模型 `ig_wrecktowncrater` 正好两个 body：`ig_WreckTownCrater`
+  （hknpCompoundShape，302 个 instance）和 `ig_WreckTownCrater_edf6underlay0`（hknpHeightFieldShape，位置 -1000, 0, -1000），
+  与转储里「2 个 instance、其一是高度场」的合成形态一致。
+- [证实] instance 布局（compound 子形状遍历 0xDC5760）：+0x00 旋转四元数（0xDC5B3D），+0x10 平移（0xDC5B2A），
+  +0x20 缩放（0xDC5D6A），+0x1E 标志（0x40 启用 0xDC5816、0x08 有缩放 0xDC5AED），+0x30 子形状 i64 相对指针（0xDC59B3..0xDC59CA）。
+- 修法：`terraindig::hk::FindLeaves` 沿每个 body 的形状树向下找高度场，位姿 = body 位姿 ∘ instance 位姿；挖坑关地面网格时
+  `KeyToInstance` 按射线 shape key 逐层下钻到最内层 compound 的网格 instance，不会关掉合成 compound 的 instance 0
+  （整块地面）或托底本身。离线测试：`tests/terrain_destruct_test.cpp` TestShapeTree。
+- [推断] shape key 的分层约定（外层 instance 占最高 numShapeKeyBits 位，子 key 左移接在下面）沿用单层版本的写法，没有单独逆向。
+
+城市图（NW_TRAINCITY / IG_HAIKYO603 / NW_EUROPE01 / NW_DANTI01）`0 pieces`：地面是 mdx 模型块，没有 FMB 地块，
+层 D 只挖 FMB 地块，DESTRUCT 只有 96 字节的空头；空头里不含图名，所以哈希都是 25d49342fd7a9219。这是范围限制，不是数据没装。
