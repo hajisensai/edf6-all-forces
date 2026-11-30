@@ -125,6 +125,7 @@
 #include "vehicle_shield.h"
 #include "transport.h"
 #include "gear.h"
+#include "ground_drive.h"
 #include "playarea.h"
 #include "vehicle_weapons.h"
 #include "sazabi_sound.h"
@@ -317,6 +318,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kStockHud,"stock hud",nullptr) \
     M(kBargaAim,"barga aim",nullptr) \
     M(kGear,"gear",nullptr) \
+    M(kGroundDrive,"ground drive",nullptr) \
     M(kTrace,"trace",nullptr) \
     M(kSazabiSound,"sazabi sound",nullptr) \
     M(kGravityNet,"gravity net",nullptr) \
@@ -606,6 +608,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kVehiclerStart,&Call<&ResetVehiclerStart>},
     {RP::kMissionState,Id::kZwVehicleGear,&Call<&ResetZwVehicleGear>},
     {RP::kMissionState,Id::kGear,&Call<&ResetGear>},
+    {RP::kMissionState,Id::kGroundDrive,&Call<&ResetGroundDrive>},
     {RP::kMissionState,Id::kJetSound,&Call<&ResetJetSound>},
     {RP::kMissionState,Id::kVehicleSound,&Call<&ResetVehicleSound>},
     {RP::kMissionState,Id::kTrace,&Call<&TraceReset>},   // after it: the replay resets where the game did (trace_rec.cpp)
@@ -686,6 +689,8 @@ constexpr std::uint8_t kOff=kRunsWhenDisabled;
 // Each vehicle's input, at the hook's seams (VehiclePhase).
 constexpr VehicleEntry kVehicleSteps[]={
     // the drill tank's trigger is its drill's: taken off the seat before the stock input reads it (drill.cpp)
+    // the ground vehicles' real speed: the gear row / walker setting for this frame (ground_drive.cpp)
+    {VP::kBeforeGears,Id::kGroundDrive,&Vehicle<&GroundDriveInput>,kNone},
     {VP::kBeforeGears,Id::kDrill,&Vehicle<&DrillInput>,kNone},
     {VP::kBeforeGears,Id::kEmc,&Vehicle<&EmcInput>,kNone},   // the EMC's trigger is its charge's (emc.cpp): the same, the stock burst never starts
     // an NPC tank pushed off its post drives back: seat 0's stick written before the stock input reads it (npcpost.cpp)

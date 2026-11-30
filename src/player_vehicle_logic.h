@@ -31,7 +31,7 @@
 namespace crew::playerveh {
 
 inline constexpr char kKey[]="EDF6X_VCPVEH";           // the room's member attribute: "1;<tokens>"
-inline constexpr std::size_t kValueMost=128;           // 6 tokens of 17 characters, their commas and the header
+inline constexpr std::size_t kValueMost=160;           // 8 tokens of 17 characters, their commas and the header
 inline constexpr int kPeersMost=64;
 inline constexpr int kHaveMost=100;                    // the variants a have names (kMaxPayload 1024: 16 + 9 x 100)
 inline constexpr int kDecisionsMost=128;
@@ -109,8 +109,9 @@ inline bool ParseValue(const char* value,Variant* out,int* count) noexcept {
 // Version 2 (2026-10-31): that ID; version 1 sent the NetId, which a guest did not find for the host's player.
 // Version 3 (2026-10-31): the requester is its object reference (net_object_ref.h: its slot, the tag at bytes 20..23).
 // Version 4 (2026-11-21): the mech (body 11, support_loadout.h VehicleBody::mech; docs/feature-2026-11-21-mech-custom.md).
+// Version 5 (2026-12-01): the ground vehicle and the crawler (bodies 12 / 13; docs/feature-2026-12-01-ground-custom.md).
 inline constexpr std::uint32_t kMagic=0x48455650u;   // "PVEH"
-inline constexpr std::uint32_t kVersion=4;
+inline constexpr std::uint32_t kVersion=5;
 inline constexpr std::size_t kHead=16;                // magic, version, kind @8, origin @12
 inline constexpr std::size_t kDecideSize=kHead+8+4+4+wire::kIdBytes;   // body @16, seq @20, bits @24, requester @32
 inline constexpr std::size_t kSyncSize=kHead+8+wire::kIdBytes;          // body @16, next seq @20, requester @24
@@ -339,6 +340,8 @@ inline bool LoadedPath(const Variant& v,wchar_t* out,std::size_t capacity) noexc
 inline int TwinOfPath(const wchar_t* path) noexcept {
     if(!path)return -1;
     if(IsMechFrameFile(path))return PlayerVehicleOfBody(VehicleBody::mech);
+    if(IsGroundRequestFile(path,GroundFamily::vehicle))return PlayerVehicleOfBody(VehicleBody::ground);
+    if(IsGroundRequestFile(path,GroundFamily::crawler))return PlayerVehicleOfBody(VehicleBody::crawler);
     const wchar_t* name=path;
     for(const wchar_t* c=path;*c;++c)if(*c==L'/' || *c==L'\\')name=c+1;
     for(int i=0;i<kPlayerVehicleCount;++i)if(!_wcsicmp(name,kPlayerVehicles[i].twin))return i;

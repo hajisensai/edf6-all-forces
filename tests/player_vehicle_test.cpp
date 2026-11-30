@@ -5,6 +5,7 @@
 #include "../src/player_vehicle_logic.h"
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <vector>
 
 namespace {
@@ -33,9 +34,13 @@ void RoomValue() {
     VehicleLoadout all[kPlayerVehicleCount]{};
     for(int i=0;i<kPlayerVehicleCount;++i)
         all[i]=kPlayerVehicles[i].body==VehicleBody::mech ? Jet(VehicleBody::mech,L"MPACK_B_WEAPON109,OLDROBOT,HYPERLASER,SABER,PBEAM,POWERDYNE_GC,MPACK_A_WEAPON076")
-                                                          : Jet(kPlayerVehicles[i].body,L"AAM_S:2,AAM_S:2,AAM_S:2,AAM_S:2,AAM_S:2");
-    Check(OwnValue(all,kPlayerVehicleCount,value,sizeof(value)) && std::strlen(value)<=kValueMost,"all six fit (the mech too)");
-    Check(ParseValue(value,back,&n) && n==kPlayerVehicleCount && Same(back[n-1],Of(all[kPlayerVehicleCount-1])),"the mech's token reads back");
+             : kPlayerVehicles[i].body==VehicleBody::ground ? Jet(VehicleBody::ground,L"MPACK_A_WEAPON072,TITAN,RAILGUN,MG,SUB_SMOOTHBORE,SIDE_MISSILE,MB873")
+             : kPlayerVehicles[i].body==VehicleBody::crawler ? Jet(VehicleBody::crawler,L"GROUNDROBO01,-,-,-,-,-,-")
+                                                             : Jet(kPlayerVehicles[i].body,L"AAM_S:2,AAM_S:2,AAM_S:2,AAM_S:2,AAM_S:2");
+    for(int i=0;i<kPlayerVehicleCount;++i)Check(all[i].On(),"each player vehicle's loadout parses");
+    Check(OwnValue(all,kPlayerVehicleCount,value,sizeof(value)) && std::strlen(value)<=kValueMost,"all eight fit (the mech, ground vehicle and crawler too)");
+    Check(ParseValue(value,back,&n) && n==kPlayerVehicleCount && Same(back[n-1],Of(all[kPlayerVehicleCount-1])),"the last one's token reads back");
+    for(int i=0;i<kPlayerVehicleCount;++i)Check(Same(back[i],Of(all[i])),"every token reads back");
     VehicleLoadout none[kPlayerVehicleCount]{};
     none[1]=Jet(VehicleBody::pstrike,L"GUNS");
     Check(!OwnValue(none,kPlayerVehicleCount,value,sizeof(value)),"guns alone / stock: nothing published (the stock twin's guns)");
@@ -69,7 +74,8 @@ void Wire() {
     bytes[4]=1;Check(!Decode(bytes,size,back),"an older version (the requester its NetId) refused");
     bytes[4]=2;Check(!Decode(bytes,size,back),"version 2 (the player's tag at bytes 0..3) refused");
     bytes[4]=3;Check(!Decode(bytes,size,back),"version 3 (no mech) refused");
-    bytes[4]=5;Check(!Decode(bytes,size,back),"a newer version refused");
+    bytes[4]=4;Check(!Decode(bytes,size,back),"version 4 (no ground vehicle / crawler) refused");
+    bytes[4]=6;Check(!Decode(bytes,size,back),"a newer version refused");
     // The requester: a player's reference (net_object_ref.h), mission player 1.
     Msg d;d.kind=Kind::decide;d.origin=9;d.seq=3;d.variant=m.have[0];crew::netref::MakePlayer(1,d.requester);
     size=Encode(d,bytes,sizeof(bytes));
@@ -102,6 +108,17 @@ void Paths() {
     Check(mech>=0 && TwinOfPath(L"app:/Object/v612_nix_red.sgo")==mech && TwinOfPath(L"APP:/OBJECT/V504_BEGARUTA_BLUE.SGO")==mech &&
           TwinOfPath(L"app:/object/v608_oldrobot.sgo")==mech && TwinOfPath(L"app:/object/v614_proteus_mk2_call.sgo")<0,
           "every mech frame's request is the mech's, the Proteus not");
+    // A ground vehicle / Depth Crawler: any stock request's vehicle of its family (docs/feature-2026-12-01-ground-custom.md).
+    const int ground=PlayerVehicleOfBody(VehicleBody::ground),crawler=PlayerVehicleOfBody(VehicleBody::crawler);
+    Check(ground>=0 && crawler>=0 && ground!=crawler && ground!=mech && crawler!=mech,"both have a player vehicle row");
+    for(int r=0;r<kGroundRequestCount;++r) {
+        const GroundRequest& q=kGroundRequests[r];
+        wchar_t p[96];std::swprintf(p,96,L"app:/object/%ls",q.vehicle);
+        const bool crawls=kGroundHulls[q.hull].family==GroundFamily::crawler;
+        Check(TwinOfPath(p)==(crawls ? crawler : ground),"a stock ground request's vehicle is its family's");
+    }
+    const Variant gv=Of(Jet(VehicleBody::ground,L"MPACK_A_WEAPON072,TITAN,RAILGUN,MG,SUB_SMOOTHBORE,SIDE_MISSILE,MB873"));
+    Check(Valid(gv) && LoadedPath(gv,path,160) && !std::wcsncmp(path,L"app:/object/edf6vc_lo_ground_",29),"a ground vehicle's lower-case path");
     const Variant mv=Of(Jet(VehicleBody::mech,L"EWEAPON378,NIX_RED,EMLASER,EMLASER,PBEAM,MIRAGE,-"));
     Check(Valid(mv) && LoadedPath(mv,path,160) && !std::wcsncmp(path,L"app:/object/edf6vc_lo_mech_",27),"a mech's lower-case path");
     for(int i=0;i<kPlayerVehicleCount;++i) {

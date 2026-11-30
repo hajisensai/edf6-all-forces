@@ -3,6 +3,7 @@
 // （机甲按位置示意、战机列在右边、坦克不画在模型上），关抽屉时一次写入（拒绝时留着改动并说原因），联机房间的禁用标记，
 // 以及随机按键下光标总在有效位置、画面装得下。
 #include "../src/hardpoint_view_logic.h"
+#include "../src/room_dialog_logic.h"
 #include <cstdio>
 #include <cstdlib>
 #include <iterator>
@@ -230,6 +231,29 @@ void RefusedSave() {
     Check(r.h.drawer<0 && !r.page.Pending(),"then it closes and writes");
 }
 
+// The ground vehicle and the crawler: own summons (not promoted like the mech), eight items once explicit, no callout boxes,
+// no payload bar.
+void GroundBodies() {
+    for(const wchar_t* key:{L"OWN_GROUND",L"OWN_CRAWLER"}) {
+        Rig r;
+        int row=-1;
+        for(int i=0;i<r.page.Rows();++i)if(r.page.UnitOfRow(i)->key && !std::wcscmp(r.page.UnitOfRow(i)->key,key))row=i;
+        Check(row>=0,"the body is listed");
+        if(row<0)continue;
+        Check(hv::GroupOf(*r.page.UnitOfRow(row))==hv::kGroupOwn && rm::IsGround(*r.page.UnitOfRow(row)),"under 我召唤的, not the mech's group");
+        r.OpenDrawer(row);
+        if(!r.Unit().vehicle.On()){
+            r.Tap(ar::kRight);
+            r.Tap(ar::kConfirm);
+        }
+        Check(r.Unit().vehicle.On() && sp::VehicleEdit::ItemOf(r.Unit(),0).kind==sp::It::mech,"its slots made explicit");
+        sp::CalloutSpot s[sp::kCalloutSpotsMost];
+        Check(sp::CalloutSpots(model.env,r.Unit(),r.view.Hole(nullptr),s,hv::geo::kHole)==0,"no callouts on the model");
+        ar::View& v=r.Built();
+        Check(Said(v,crew::roomdialog::PartsRowName(r.Unit().body,rm::kPartsRowHull)),"the drawer lists the hull row");
+    }
+}
+
 void Captions() {
     {
         Rig r(false);
@@ -314,6 +338,7 @@ int main() {
     EditPylons();
     RefusedSave();
     Captions();
+    GroundBodies();
     OnlineRule();
     Fuzz();
     std::printf("hardpoint_view_logic_test: %d checks ok\n",checks);

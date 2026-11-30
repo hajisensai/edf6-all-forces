@@ -32,6 +32,7 @@
 // extension word and a Bloom filter of the files it has, in the hello's unused unit fields): support_protocol.h.
 #pragma once
 #include "mech_loadout.h"
+#include "ground_loadout.h"
 #include "npc_pack_table.h"
 #include "npc_tier.h"
 #include "store_burden.h"
@@ -348,9 +349,20 @@ static_assert(EveryLoadStoreHasSpec(),"every kLoadStores name is a kStores EDF6V
 // interceptor and the multirole jet), the twin the request brings their base (player_vehicle_logic.h).
 // The mech (2026-11-21, docs/feature-2026-11-21-mech-custom.md): a player's mech request, its four weapon slots, frame
 // and core (mech_loadout.h) instead of pylons; its base is whichever frame the loadout names.
+// The ground vehicles (2026-12-01, docs/feature-2026-12-01-ground-custom.md): a player's tank / AA vehicle / rocket
+// vehicle request (ground) or Depth Crawler request (crawler), its hull, four weapon slots and engine (ground_loadout.h),
+// the two families apart.
 enum class VehicleBody : std::uint8_t { none, tank, strike, fighter, interceptor, multirole,
-                                        pfighter, pstrike, rfighter, rinterceptor, rmultirole, mech };
-inline constexpr int kVehicleBodyLast=static_cast<int>(VehicleBody::mech);
+                                        pfighter, pstrike, rfighter, rinterceptor, rmultirole, mech, ground, crawler };
+inline constexpr int kVehicleBodyLast=static_cast<int>(VehicleBody::crawler);
+// A body built of parts (no pylons): the mech, the ground vehicle, the crawler.
+constexpr bool IsPartsBody(VehicleBody b) noexcept {
+    return b==VehicleBody::mech || b==VehicleBody::ground || b==VehicleBody::crawler;
+}
+constexpr bool IsGroundBody(VehicleBody b) noexcept { return b==VehicleBody::ground || b==VehicleBody::crawler; }
+constexpr GroundFamily GroundFamilyOfBody(VehicleBody b) noexcept {
+    return b==VehicleBody::crawler ? GroundFamily::crawler : GroundFamily::vehicle;
+}
 // `most` pylons: a tank's stock gun and 4 (src/payload.h kMostPayload 8 a seat), a jet's 5 (its guns L / R, the fuel tank
 // and 5 make 8 holders: src/jet_combat.cpp ReadArms reads at most 8, src/stores.h kMostStores 7 stores).
 // `payloadKg`: the most its pylons may weigh (LoadoutMassKg: the stores and the pylons they hang on), 0 = not weighed (2026-10-25, the user: "支援
@@ -378,6 +390,10 @@ inline constexpr VehicleBodyRow kVehicleBodies[]={
     {VehicleBody::rmultirole,L"RMULTIROLE",L"EDF6VC_FLY_MULTIROLE.SGO",5,false,21200*kPayloadSharePercent/100},
     // No pylons (VehicleLoadout::mech): built on the frame the loadout names; the Nix stands for the family here.
     {VehicleBody::mech,L"MECH",L"V504_BEGARUTA.SGO",0,false,0},
+    // No pylons (VehicleLoadout::ground): built on the hull the loadout names; the Blacker / the Depth Crawler stand for
+    // each family here.
+    {VehicleBody::ground,L"GROUND",L"V505_TANK.SGO",0,false,0},
+    {VehicleBody::crawler,L"CRAWLER",L"VEHICLE502_GROUNDROBO.SGO",0,false,0},
 };
 constexpr const VehicleBodyRow* VehicleBodyOf(VehicleBody b) noexcept {
     for(const auto& r:kVehicleBodies)if(r.body==b)return &r;
@@ -393,11 +409,13 @@ inline constexpr VehicleKey kVehicleKeys[]={
     {L"OWN_PFIGHTER",VehicleBody::pfighter},{L"OWN_PSTRIKE",VehicleBody::pstrike},{L"OWN_FIGHTER",VehicleBody::rfighter},
     {L"OWN_INTERCEPTOR",VehicleBody::rinterceptor},{L"OWN_MULTIROLE",VehicleBody::rmultirole},
     {L"OWN_MECH",VehicleBody::mech},
+    {L"OWN_GROUND",VehicleBody::ground},{L"OWN_CRAWLER",VehicleBody::crawler},
 };
 // The vehicles a player summons with a vehicle request and may load before the battle: the key of its
 // SupportVehicle_<KEY>, its body, the twin the request's container makes (its CreateObject path's file name: tools/calls.py
 // `vehicle`, written by tools/make_jets.py). Not support catalog entries: never in a host's support list. The mech's
-// "twin" stands for its whole family: any mech frame's request (mech_loadout.h IsMechFrameFile, playerveh::TwinOfPath).
+// "twin" stands for its whole family: any mech frame's request (mech_loadout.h IsMechFrameFile, playerveh::TwinOfPath);
+// the ground vehicle's / crawler's for any stock request of its family (ground_loadout.h IsGroundRequestFile).
 struct PlayerVehicle { const wchar_t* key; VehicleBody body; const wchar_t* twin; };
 inline constexpr PlayerVehicle kPlayerVehicles[]={
     {L"OWN_PFIGHTER",VehicleBody::pfighter,L"EDF6VC_PJET_FIGHTER.SGO"},
@@ -406,6 +424,8 @@ inline constexpr PlayerVehicle kPlayerVehicles[]={
     {L"OWN_INTERCEPTOR",VehicleBody::rinterceptor,L"EDF6VC_FLY_INTERCEPTOR.SGO"},
     {L"OWN_MULTIROLE",VehicleBody::rmultirole,L"EDF6VC_FLY_MULTIROLE.SGO"},
     {L"OWN_MECH",VehicleBody::mech,L"V504_BEGARUTA.SGO"},
+    {L"OWN_GROUND",VehicleBody::ground,L"V505_TANK.SGO"},
+    {L"OWN_CRAWLER",VehicleBody::crawler,L"VEHICLE502_GROUNDROBO.SGO"},
 };
 inline constexpr int kPlayerVehicleCount=static_cast<int>(sizeof(kPlayerVehicles)/sizeof(kPlayerVehicles[0]));
 // The player vehicle `key` names, or -1.
@@ -419,7 +439,7 @@ inline int PlayerVehicleOfBody(VehicleBody body) noexcept {
 }
 constexpr bool IsPlayerBody(VehicleBody b) noexcept {
     return b==VehicleBody::pfighter || b==VehicleBody::pstrike || b==VehicleBody::rfighter || b==VehicleBody::rinterceptor ||
-           b==VehicleBody::rmultirole || b==VehicleBody::mech;
+           b==VehicleBody::rmultirole || IsPartsBody(b);
 }
 inline VehicleBody VehicleBodyOfKey(const wchar_t* key) noexcept {
     if(!key)return VehicleBody::none;
@@ -435,6 +455,7 @@ struct VehicleLoadout {
     std::uint8_t store[kPylonsMost]{};    // kLoadStores code
     std::uint8_t rounds[kPylonsMost]{};   // kRoundCounts code
     MechLoadout mech{};                   // a mech's (body mech: count 1, no pylons)
+    GroundLoadout ground{};               // a ground vehicle's / crawler's (body ground / crawler: count 1, no pylons)
     constexpr bool On() const noexcept { return body!=VehicleBody::none; }
 };
 // What `l`'s pylons weigh (kg), loaded as the battle starts: each pylon's holder of its rounds weighed exactly as the
@@ -515,9 +536,68 @@ inline std::size_t FormatMechLoadout(const MechLoadout& m,wchar_t* out,std::size
     if(n<=0 || static_cast<std::size_t>(n)>=capacity){out[0]=0;return 0;}
     return static_cast<std::size_t>(n);
 }
+// The ground vehicle's / crawler's value (ground_loadout.h): request, hull, four slots, engine; - as it comes. Empty: true,
+// no loadout. False: *out none, `why` says why.
+inline bool ParseGroundLoadout(const wchar_t* text,VehicleBody body,VehicleLoadout* out,wchar_t* why,std::size_t whyCapacity) noexcept {
+    using namespace loadout_detail;
+    if(why && whyCapacity)why[0]=0;
+    const GroundFamily family=GroundFamilyOfBody(body);
+    GroundLoadout g;
+    int tokens=0;
+    bool parsed=Tokens(text,[&](const wchar_t* a,const wchar_t* b) noexcept {
+        const int at=tokens++;
+        if(at>=kGroundFields)return true;   // counted: refused below
+        const bool none=b-a==1 && *a==L'-';
+        if(at==0) {
+            if(none){Say(why,whyCapacity,L"第一项是底座请求");return false;}
+            g.request=GroundIndexOf(kGroundRequests,a,b);
+            if(g.request<0){Say(why,whyCapacity,L"未知的载具请求：",a,b);return false;}
+            if(GroundFamilyOfRequest(g.request)!=family){Say(why,whyCapacity,L"请求不是这一类载具的：",a,b);return false;}
+        } else if(at==1) {
+            if(none)return true;
+            g.hull=GroundIndexOf(kGroundHulls,a,b);
+            if(g.hull<0){Say(why,whyCapacity,L"未知的车体：",a,b);return false;}
+            if(kGroundHulls[g.hull].family!=family){Say(why,whyCapacity,L"车体不是这一类载具的：",a,b);return false;}
+            if(!GroundHullAllowed(g.hull,g.request)){Say(why,whyCapacity,L"车体等级高于底座请求：",a,b);return false;}
+        } else if(at==kGroundFields-1) {
+            if(none)return true;
+            g.engine=GroundIndexOf(kGroundEngines,a,b);
+            if(g.engine<0){Say(why,whyCapacity,L"未知的引擎：",a,b);return false;}
+            if(kGroundEngines[g.engine].family!=family){Say(why,whyCapacity,L"引擎不是这一类载具的：",a,b);return false;}
+            if(!GroundEngineAllowed(g.engine,g.request)){Say(why,whyCapacity,L"引擎等级高于底座请求：",a,b);return false;}
+        } else if(!none) {
+            static constexpr const wchar_t* kSlotFault[kGroundSlots]={L"第 1 槽装不了：",L"第 2 槽装不了：",L"第 3 槽装不了：",L"第 4 槽装不了："};
+            const int slot=at-2,w=GroundIndexOf(kGroundWeapons,a,b),h=GroundHullOf(g);
+            if(w<0){Say(why,whyCapacity,L"未知的载具武器：",a,b);return false;}
+            if(!GroundWeaponFits(w,slot,h)){Say(why,whyCapacity,kSlotFault[slot],a,b);return false;}
+            if(!GroundWeaponAllowed(w,slot,h,g.request)){Say(why,whyCapacity,L"武器等级高于底座请求：",a,b);return false;}
+            g.weapon[slot]=w;
+        }
+        return true;
+    });
+    if(parsed && tokens && tokens!=kGroundFields) {
+        parsed=false;Say(why,whyCapacity,L"写成 底座请求,车体,槽1,槽2,槽3,槽4,引擎（7 项，原样写 -）");
+    }
+    VehicleLoadout l{};
+    if(parsed && tokens){l.body=body;l.count=1;l.ground=g;}
+    if(out)*out=parsed ? l : VehicleLoadout{};
+    return parsed;
+}
+// The value of a ground loadout (what ParseGroundLoadout reads back), 0 when it is none or not valid for `family`.
+inline std::size_t FormatGroundLoadout(const GroundLoadout& g,GroundFamily family,wchar_t* out,std::size_t capacity) noexcept {
+    if(!out || !capacity || !GroundValid(g,family)){if(out && capacity)out[0]=0;return 0;}
+    const auto token=[](const wchar_t* t) noexcept { return t ? t : L"-"; };
+    const auto weapon=[&](int i) noexcept { return token(g.weapon[i]>=0 ? kGroundWeapons[g.weapon[i]].token : nullptr); };
+    const int n=std::swprintf(out,capacity,L"%ls,%ls,%ls,%ls,%ls,%ls,%ls",kGroundRequests[g.request].token,
+                              token(g.hull>=0 ? kGroundHulls[g.hull].token : nullptr),weapon(0),weapon(1),weapon(2),weapon(3),
+                              token(g.engine>=0 ? kGroundEngines[g.engine].token : nullptr));
+    if(n<=0 || static_cast<std::size_t>(n)>=capacity){out[0]=0;return 0;}
+    return static_cast<std::size_t>(n);
+}
 inline bool ParseVehicleLoadout(const wchar_t* text,VehicleBody body,VehicleLoadout* out,wchar_t* why,std::size_t whyCapacity) noexcept {
     using namespace loadout_detail;
     if(body==VehicleBody::mech)return ParseMechLoadout(text,out,why,whyCapacity);
+    if(IsGroundBody(body))return ParseGroundLoadout(text,body,out,why,whyCapacity);
     VehicleLoadout l{};
     if(why && whyCapacity)why[0]=0;
     const VehicleBodyRow* row=VehicleBodyOf(body);
@@ -563,8 +643,9 @@ inline bool ParseVehicleLoadout(const wchar_t* text,VehicleBody body,VehicleLoad
 // A look: bit 0 primary set, bit 1 secondary set, bits 2-25 primary, 26-49 secondary, 50-57 the backpack weapon
 // (npc_pack_table.h code). A loadout: bits 0-2 pylons,
 // bit 3 the tank's AP gun, bits 4-59 a pylon a byte (store code, then the round code in the high nibble).
-// A mech loadout (body mech): bits 62 and 61, bits 0-37 mech_loadout.h MechVariantBits.
-inline constexpr std::uint64_t kVariantApplied=1ull<<63,kVariantVehicle=1ull<<62,kVariantMech=1ull<<61;
+// A mech loadout (body mech): bits 62 and 61, bits 0-37 mech_loadout.h MechVariantBits. A ground vehicle's / crawler's
+// (body ground / crawler, the body telling the family): bits 62 and 60, bits 0-40 ground_loadout.h GroundVariantBits.
+inline constexpr std::uint64_t kVariantApplied=1ull<<63,kVariantVehicle=1ull<<62,kVariantMech=1ull<<61,kVariantGround=1ull<<60;
 constexpr std::uint64_t LookVariant(const SupportLook& l) noexcept {
     if(!l.On())return 0;
     std::uint64_t v=0;
@@ -589,6 +670,8 @@ constexpr bool LookOfVariant(std::uint64_t v,SupportLook* out) noexcept {
 }
 constexpr std::uint64_t LoadoutVariant(const VehicleLoadout& l) noexcept {
     if(l.body==VehicleBody::mech)return MechValid(l.mech) ? kVariantVehicle|kVariantMech|MechVariantBits(l.mech) : 0;
+    if(IsGroundBody(l.body))
+        return GroundValid(l.ground,GroundFamilyOfBody(l.body)) ? kVariantVehicle|kVariantGround|GroundVariantBits(l.ground) : 0;
     if(!l.On() || l.count<0 || l.count>kPylonsMost)return 0;
     std::uint64_t v=kVariantVehicle|static_cast<std::uint64_t>(l.count)|(l.apGun ? 8ull : 0ull);
     for(int i=0;i<l.count;++i)
@@ -603,6 +686,14 @@ inline bool LoadoutOfVariant(std::uint64_t v,VehicleBody body,VehicleLoadout* ou
         VehicleLoadout l{};
         if((bits&(kVariantVehicle|kVariantMech))!=(kVariantVehicle|kVariantMech) ||
            !MechOfVariantBits(bits&~(kVariantVehicle|kVariantMech),&l.mech))return false;
+        l.body=body;l.count=1;
+        if(out)*out=l;
+        return true;
+    }
+    if(IsGroundBody(body)) {
+        VehicleLoadout l{};
+        if((bits&(kVariantVehicle|kVariantMech|kVariantGround))!=(kVariantVehicle|kVariantGround) ||
+           !GroundOfVariantBits(bits&~(kVariantVehicle|kVariantGround),GroundFamilyOfBody(body),&l.ground))return false;
         l.body=body;l.count=1;
         if(out)*out=l;
         return true;

@@ -4,6 +4,7 @@
 // model or schematic), the host's rule text, and the drawer's Viewport (its camera and hand-turned 自由). What the
 // drawers draw is checked by squad_view_logic_test.cpp / hardpoint_view_logic_test.cpp.
 #include "../src/support_edit_logic.h"
+#include "../src/room_dialog_logic.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -222,6 +223,37 @@ void Vehicles() {
     // reset
     const int resetAt=page.Items(m)-1;
     Expect(page.Activate(ar::Pos{0,mech,resetAt,0}) && !UnitOf(page,mech).vehicle.On(),"reset: the stock mech");
+    // the ground vehicle and the crawler: the mech's seven rows (request, hull, four slots, engine), no callouts, no pylons
+    for(const wchar_t* key:{L"OWN_GROUND",L"OWN_CRAWLER"}) {
+        const int gr=RowOf(page,key);
+        Expect(gr>=0,"the body is in the vehicle list");
+        if(gr<0)continue;
+        ar::Pos g{0,gr,0,0};
+        Expect(page.Items(g)==2 && sp::VehicleEdit::ItemOf(UnitOf(page,gr),0).kind==sp::It::stock,"stock: its stock line and reset");
+        page.Activate(g);
+        const rm::Unit& gu=UnitOf(page,gr);
+        Expect(page.Items(g)==rm::kPartsFields+1,"request, hull, four slots, engine, reset");
+        bool kinds=true;
+        for(int r=0;r<rm::kPartsFields;++r)
+            kinds=kinds && sp::VehicleEdit::ItemOf(gu,r).kind==sp::It::mech && sp::VehicleEdit::ItemOf(gu,r).row==r && page.Fields(ar::Pos{0,gr,r,0})==1;
+        Expect(kinds,"every row an item of one field");
+        bool named=true;
+        for(int r=0;r<rm::kPartsFields;++r) {
+            const ar::Line l=LineOf(page,ar::Pos{0,gr,r,0},1);
+            named=named && std::wcsstr(l.label,crew::roomdialog::PartsRowName(gu.body,r))!=nullptr;
+            const ar::Line f=LineOf(page,ar::Pos{0,gr,r,0},2);
+            named=named && !std::wcscmp(f.label,crew::roomdialog::PartsRowName(gu.body,r)) && f.steps && f.value[0];
+        }
+        Expect(named,"each row's line and field name the row and its value");
+        const int hull=gu.vehicle.ground.hull;
+        const bool stepped=page.Step(ar::Pos{0,gr,rm::kPartsRowHull,0},1);
+        Expect(stepped && gu.vehicle.ground.hull!=hull && GroundValid(gu.vehicle.ground,GroundFamilyOfBody(gu.body)),"the hull steps, still valid");
+        Expect(!page.Step(ar::Pos{0,gr,page.Items(g)-1,0},1),"reset is no stepper");
+        sp::CalloutSpot cs[sp::kCalloutSpotsMost];
+        Expect(sp::CalloutSpots(model.env,gu,true,cs,kView)==0 && sp::CalloutSpots(model.env,gu,false,cs,kView)==0,"no callouts (no callouts file)");
+        Expect(rm::CollectSave(model.menu,&model.set),"every edit reads back");
+        Expect(page.Activate(ar::Pos{0,gr,page.Items(g)-1,0}) && !gu.vehicle.On(),"reset: the stock body");
+    }
 }
 
 // What the 3D shows: the soldier, the vehicle's unified file, the crew's soldier.

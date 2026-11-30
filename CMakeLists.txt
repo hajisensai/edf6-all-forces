@@ -12,7 +12,7 @@ set(EDF6_GAME_DIR "" CACHE PATH "Optional EDF6 game directory for read-only gene
 set(EDF6_NATIVE_DLL "" CACHE FILEPATH "Optional supported EDF.dll for isolated native checks (tools/check.py sets it from pylib/gamedir)")
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-add_library(EDF6VehicleCrew SHARED src/plugin.cpp src/crew.cpp src/modules.cpp src/modules_load.cpp src/heli.cpp src/ground.cpp src/jet.cpp src/jet_flight.cpp src/jet_combat.cpp src/jet_carrier.cpp src/jet_bay.cpp src/jet_spawn.cpp src/jet_hooks.cpp src/airstrike.cpp src/loadout.cpp src/subcarrier.cpp src/carrierlaser.cpp src/hud.cpp src/hud_text.cpp src/hud_vehicle.cpp src/hud_air.cpp src/hud_map.cpp src/hud_scope.cpp src/launcher.cpp src/barga_aim.cpp src/katyusha.cpp src/highcam.cpp src/helisight.cpp src/jetsound.cpp src/jetaudio.cpp src/playerjet.cpp src/missile.cpp src/stores.cpp src/bigworld.cpp src/legacymap.cpp src/edf41sound.cpp src/edf41ai.cpp src/edf41classes.cpp src/edf41_persist.cpp src/edf41mother.cpp src/edf41fortress.cpp src/edf41dragon.cpp src/fieldshare.cpp src/jetprops.cpp src/booster.cpp src/shield.cpp src/body_box.cpp src/view.cpp src/mission.cpp src/mission_watch.cpp src/crash_dump.cpp src/body506.cpp src/physics.cpp src/drill.cpp src/gear.cpp src/netprobe.cpp src/glyphs.cpp src/edf5campaign.cpp src/edf5online.cpp src/turretaim.cpp src/rounds.cpp src/vhud.cpp src/stockgauge.cpp src/warn.cpp src/payload.cpp src/seatswitch.cpp src/sidecar.cpp src/turretcam.cpp src/vehsound.cpp src/blastsound.cpp src/sightzoom.cpp src/drivegear.cpp)
+add_library(EDF6VehicleCrew SHARED src/plugin.cpp src/crew.cpp src/modules.cpp src/modules_load.cpp src/heli.cpp src/ground.cpp src/jet.cpp src/jet_flight.cpp src/jet_combat.cpp src/jet_carrier.cpp src/jet_bay.cpp src/jet_spawn.cpp src/jet_hooks.cpp src/airstrike.cpp src/loadout.cpp src/subcarrier.cpp src/carrierlaser.cpp src/hud.cpp src/hud_text.cpp src/hud_vehicle.cpp src/hud_air.cpp src/hud_map.cpp src/hud_scope.cpp src/launcher.cpp src/barga_aim.cpp src/katyusha.cpp src/highcam.cpp src/helisight.cpp src/jetsound.cpp src/jetaudio.cpp src/playerjet.cpp src/missile.cpp src/stores.cpp src/bigworld.cpp src/legacymap.cpp src/edf41sound.cpp src/edf41ai.cpp src/edf41classes.cpp src/edf41_persist.cpp src/edf41mother.cpp src/edf41fortress.cpp src/edf41dragon.cpp src/fieldshare.cpp src/jetprops.cpp src/booster.cpp src/shield.cpp src/body_box.cpp src/view.cpp src/mission.cpp src/mission_watch.cpp src/crash_dump.cpp src/body506.cpp src/physics.cpp src/drill.cpp src/gear.cpp src/netprobe.cpp src/glyphs.cpp src/edf5campaign.cpp src/edf5online.cpp src/turretaim.cpp src/rounds.cpp src/vhud.cpp src/stockgauge.cpp src/warn.cpp src/payload.cpp src/seatswitch.cpp src/sidecar.cpp src/turretcam.cpp src/vehsound.cpp src/blastsound.cpp src/sightzoom.cpp src/drivegear.cpp src/ground_drive.cpp)
 # The sources the vehicles' sounds are made by (src/trace_rec.cpp records a run of them, tests/vehsound_replay_test.cpp
 # plays it back): their hash in a recording's header and in the replay, which holds a recording made from the same sources
 # to exactly what the game did (docs/trace-replay.md).
@@ -954,6 +954,11 @@ add_test(NAME support_config COMMAND support_config_test)
 add_executable(support_loadout_test tests/support_loadout_test.cpp)
 target_compile_options(support_loadout_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME support_loadout COMMAND support_loadout_test)
+# The custom ground vehicles' rules and real speed (src/ground_loadout.h, src/ground_drive_logic.h;
+# docs/feature-2026-12-01-ground-custom.md).
+add_executable(ground_loadout_test tests/ground_loadout_test.cpp)
+target_compile_options(ground_loadout_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME ground_loadout COMMAND ground_loadout_test)
 # The room / HQ loadout menu's model, navigation, save and snapshot (src/room_menu.h; docs/feature-2026-10-12-room-loadout-menu.md).
 add_executable(room_menu_test tests/room_menu_test.cpp)
 target_compile_options(room_menu_test PRIVATE /W4 /WX /utf-8 /permissive-)
@@ -1423,6 +1428,10 @@ set_tests_properties(support_config_ini PROPERTIES ENVIRONMENT PYTHONIOENCODING=
 add_test(NAME support_loadout_ini COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/support_loadout_ini_test.py")
 # The custom mech parts (pylib/mech_parts.py): the rules, and with the game every table entry against Root.cpk.
 add_test(NAME mech_parts COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/mech_parts_test.py")
+# The custom ground vehicle parts (pylib/ground_parts.py): the rules, and with the game every request against Root.cpk
+# and every vehicle file built.
+add_test(NAME ground_parts COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/ground_parts_test.py")
+set_tests_properties(ground_parts PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 set_tests_properties(support_loadout_ini PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # The installer's headless loadout-generate the in-game menu runs (no prompt, new files only, status file).
 add_test(NAME loadout_generate COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/loadout_generate_test.py")
@@ -1810,7 +1819,7 @@ target_compile_options(map_command_runtime_check PRIVATE /W4 /WX /utf-8 /permiss
 add_dependencies(offline_checks map_command_runtime_check)
 add_dependencies(offline_checks support_dispatch_test)
 add_dependencies(offline_checks lazy_rows_test preload_set_test zw_dispatch_test zw_v4v9_test)
-add_dependencies(offline_checks soldier_type_test soldier_classes_test soldier_save_test worldmap_tiles_test support_loadout_test support_config_test support_spawn_test room_menu_test room_preview_test preview_camera_test worldmap_test outfit41_test weapon_records_test room_ui_test room_dialog_test pvp_units_test team_native_test aiworld_capacity_test havok_mt_test havok_props_test pvp_match_test room_pvp_test player_vehicle_test game_dialog_test ini_text_test coop_attr_test loadout_writer_test loadout_preset_test preset_share_test armory_skin_test player_slots_test armory_logic_test armory_nav_test armory_edit_test support_edit_logic_test weapon_list_logic_test weapon_page_logic_test weapon_view_logic_test squad_view_logic_test hardpoint_view_logic_test room_view_logic_test armory_look_logic_test room_coop_capability_test room_sync_test member_config_test ui_chrome_logic_test ui_skin_logic_test)
+add_dependencies(offline_checks soldier_type_test soldier_classes_test soldier_save_test worldmap_tiles_test support_loadout_test ground_loadout_test support_config_test support_spawn_test room_menu_test room_preview_test preview_camera_test worldmap_test outfit41_test weapon_records_test room_ui_test room_dialog_test pvp_units_test team_native_test aiworld_capacity_test havok_mt_test havok_props_test pvp_match_test room_pvp_test player_vehicle_test game_dialog_test ini_text_test coop_attr_test loadout_writer_test loadout_preset_test preset_share_test armory_skin_test player_slots_test armory_logic_test armory_nav_test armory_edit_test support_edit_logic_test weapon_list_logic_test weapon_page_logic_test weapon_view_logic_test squad_view_logic_test hardpoint_view_logic_test room_view_logic_test armory_look_logic_test room_coop_capability_test room_sync_test member_config_test ui_chrome_logic_test ui_skin_logic_test)
 add_dependencies(offline_checks support_infantry_route_test)
 add_dependencies(offline_checks support_vehicle_route_test)
 add_dependencies(offline_checks support_policy_test)

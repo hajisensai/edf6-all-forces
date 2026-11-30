@@ -109,7 +109,7 @@ def variants() -> list[sl.Loadout]:
             mech_parts.FRAMES)].token, weapons=weapons)))
     out.append(sl.Loadout('MECH', mech=mech_parts.Mech(top.token, weapons=(per_slot[0][0], '', per_slot[2][0], ''))))
     stores = [s[1] for s in sl.LOAD_STORES if s[4]]
-    jets = [b for b, (_, most, tank) in sl.BODIES.items() if not tank and b != 'MECH']
+    jets = [b for b, (_, most, tank) in sl.BODIES.items() if not tank and b != 'MECH' and b not in sl.GROUND_FAMILY]
     for i, b in enumerate(jets):
         most = sl.BODIES[b][1]
         out.append(sl.Loadout(b, pylons=[(stores[(i + k) % len(stores)], 2) for k in range(most)]))

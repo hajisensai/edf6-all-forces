@@ -74,6 +74,7 @@ GENERATED = [
     (['tools/gen_katyusha_cab.py', '--check'], None),
     (['tools/gen_barga_reach.py', '--check'], None),
     (['tools/gen_mech_parts.py', '--check'], None),
+    (['tools/gen_ground_parts.py', '--check'], None),
     (['tools/gen_py_consts.py', '--check'], None),
     (['tools/gen_weapon_series.py', '--check'], None),
     (['tools/gen_zw_vehicles.py', '--check'], None),

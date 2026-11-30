@@ -138,6 +138,7 @@ void Camera() {
     Expect(pt[0][0]==1.f && pt[0][1]==2.f && pt[0][2]==3.f && pt[1][0]==10.f,"restored from the scaled placement exactly");
     Expect(VehicleScale(VehicleBody::tank)==kTankScale && VehicleScale(VehicleBody::strike)==kJetScale &&
            VehicleScale(VehicleBody::rmultirole)==kJetScale && VehicleScale(VehicleBody::mech)==kTankScale &&
+           VehicleScale(VehicleBody::ground)==kTankScale && VehicleScale(VehicleBody::crawler)==kTankScale &&
            VehicleScale(VehicleBody::none)==1.f,"scale by body (the mech framed as the tank)");
     Expect(Turned(1.f,0.5f)==1.5f && Turned(6.28f,0.01f)<0.01f && Turned(0.f,-0.01f)>6.f,"the turntable wraps");
     // The turntable: the stand's yaw saved when a vehicle first turns, put back once none does (soldier / closed).
@@ -184,6 +185,26 @@ void Vehicles() {
     Expect(mech.mech.On(),"a four-weapon mech on another frame");
     Expect(VehicleVariantFile(mech,lo,96)>0 && VehicleFileOf(VehicleBody::mech,mech,false,b,96)>0 && !std::wcscmp(b+7,lo) &&
            !std::wcsncmp(lo,L"EDF6VC_LO_MECH_",15),"a loaded mech: frame + core + four weapons, the battle's file");
+    // A ground vehicle / crawler loadout previews its hull's own file (kGroundHulls[..].file), at the tank scale.
+    for(const VehicleBody gb:{VehicleBody::ground,VehicleBody::crawler}) {
+        const GroundFamily fam=GroundFamilyOfBody(gb);
+        VehicleLoadout g{};g.body=gb;g.count=1;
+        int top=-1;   // the dearest request: the most hulls allowed
+        for(int r=0;r<kGroundRequestCount;++r)if(GroundFamilyOfRequest(r)==fam && (top<0 || kGroundRequests[r].cents>kGroundRequests[top].cents))top=r;
+        g.ground=GroundStock(top);
+        Expect(VehicleFileOf(gb,g,false,b,96)>0 && !std::wcsncmp(b,L"OBJECT\\",7) &&
+               !std::wcscmp(b+7,kGroundHulls[GroundHullOf(g.ground)].file),"a loaded ground body: its request's hull file");
+        int other=-1;
+        for(int h=0;h<kGroundHullCount && other<0;++h)
+            if(h!=GroundHullOf(g.ground) && GroundHullAllowed(h,g.ground.request) && std::wcscmp(kGroundHulls[h].file,kGroundHulls[GroundHullOf(g.ground)].file))other=h;
+        // the crawler's hulls share one file: only the ground vehicle has another to pick
+        Expect(other>=0 || fam==GroundFamily::crawler,"another hull to pick");
+        if(other>=0)g.ground=GroundWithHull(g.ground,other);
+        const int shown=GroundHullOf(g.ground);
+        Expect(VehicleFileOf(gb,g,true,b,96)>0 && !std::wcsncmp(b,L"app:/object/",12) && !_wcsicmp(b+12,kGroundHulls[shown].file),
+               "the picked hull's file, as the path");
+        Expect(VehicleFileOf(gb,false,b,96)>0 && !std::wcscmp(b+7,VehicleBodyOf(gb)->base) && !VehicleJet(gb),"stock: the body's base, not a jet");
+    }
     Expect(VehicleFileOf(VehicleBody::strike,tank,false,b,96)==0 && b[0]==0,"a loadout of another body: none");
     Expect(VehicleFileOf(VehicleBody::rmultirole,false,b,96)>0 && !std::wcscmp(b,L"OBJECT\\EDF6VC_FLY_MULTIROLE.SGO"),"jet file under Mods");
     Expect(VehicleFileOf(VehicleBody::strike,true,b,96)>0 && !std::wcscmp(b,L"app:/object/edf6vc_dn_support_strike.sgo"),"path");
@@ -192,7 +213,7 @@ void Vehicles() {
     Expect(!std::wcscmp(kJetMenuCas,L"MENUOBJECT\\EDF6VC_MENU_V506_HELI.CAS"),"the jets' menu CAS");
     for(const auto& row:kVehicleBodies) {
         wchar_t f[96],q[96];
-        const bool unified=!row.tank && row.body!=VehicleBody::mech;
+        const bool unified=!row.tank && !IsPartsBody(row.body);
         Expect(VehicleUnified(row.body) && VehicleJet(row.body)==unified,"every body unified, the jets on the jet CAS");
         Expect(VehicleFileOf(row.body,false,f,96)>0 && VehicleFileOf(row.body,true,q,96)>0,"every body has a file");
         Expect(!std::wcscmp(f+7,row.base) && std::wcslen(q+12)==std::wcslen(row.base),"the file and the path name its base");
