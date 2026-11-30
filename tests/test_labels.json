@@ -91,13 +91,6 @@
     "tools/terrain_check.py"
    ]
   },
-  "aircraft_obstacle": {
-   "labels": [
-    "plugin-air",
-    "plugin-native"
-   ],
-   "scripts": []
-  },
   "aircraft_payload_click": {
    "labels": [
     "plugin-air",
@@ -113,15 +106,6 @@
   "airdrop_check": {
    "labels": [
     "plugin-native",
-    "plugin-support"
-   ],
-   "scripts": []
-  },
-  "airdrop_net": {
-   "labels": [
-    "plugin-core",
-    "plugin-native",
-    "plugin-net",
     "plugin-support"
    ],
    "scripts": []
@@ -255,14 +239,6 @@
    ],
    "scripts": []
   },
-  "apc_troops_logic": {
-   "labels": [
-    "plugin-core",
-    "plugin-native",
-    "test-data"
-   ],
-   "scripts": []
-  },
   "armor_hud_check": {
    "labels": [
     "plugin-core",
@@ -341,28 +317,6 @@
     "plugin-native"
    ],
    "scripts": []
-  },
-  "arsenal_bay": {
-   "labels": [
-    "autoturret-tools",
-    "cockpit",
-    "edf41",
-    "edf5",
-    "installer",
-    "misc",
-    "native-codec",
-    "plugin-air",
-    "pylib-model",
-    "test-data",
-    "testhub",
-    "testrange",
-    "tools-misc",
-    "worldmap"
-   ],
-   "scripts": [
-    "tests/arsenal_bay_test.py",
-    "tools/terrain_check.py"
-   ]
   },
   "as_registration": {
    "labels": [
@@ -601,13 +555,6 @@
     "tests/cabin_view_test.py",
     "tools/terrain_check.py"
    ]
-  },
-  "camcorder_logic": {
-   "labels": [
-    "plugin-core",
-    "plugin-native"
-   ],
-   "scripts": []
   },
   "camera_frame_native": {
    "labels": [
@@ -1280,13 +1227,6 @@
    ],
    "scripts": []
   },
-  "collision_group": {
-   "labels": [
-    "plugin-core",
-    "plugin-native"
-   ],
-   "scripts": []
-  },
   "command_identity": {
    "labels": [
     "plugin-air",
@@ -1542,23 +1482,6 @@
    ],
    "scripts": []
   },
-  "delete_entry_guard": {
-   "labels": [
-    "plugin-air",
-    "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-sound",
-    "plugin-support",
-    "pylib-model",
-    "test-data"
-   ],
-   "scripts": [
-    "tests/delete_entry_guard.py"
-   ]
-  },
   "derived_cache": {
    "labels": [
     "autoturret-tools",
@@ -1765,13 +1688,6 @@
     "tests/drive_gear_native_audit.py"
    ]
   },
-  "drone_strafe": {
-   "labels": [
-    "plugin-core",
-    "plugin-native"
-   ],
-   "scripts": []
-  },
   "edf41_before_native": {
    "labels": [
     "cockpit",
@@ -1804,31 +1720,6 @@
    ],
    "scripts": [
     "tests/test_edf41bike.py"
-   ]
-  },
-  "edf41_bullet_model": {
-   "labels": [
-    "plugin-native",
-    "plugin-ports"
-   ],
-   "scripts": []
-  },
-  "edf41_bullet_model_guard": {
-   "labels": [
-    "plugin-ports",
-    "test-data"
-   ],
-   "scripts": [
-    "tests/edf41_bullet_model_guard.py"
-   ]
-  },
-  "edf41_bullet_model_native": {
-   "labels": [
-    "plugin-ports",
-    "test-data"
-   ],
-   "scripts": [
-    "tests/edf41_bullet_model_native_audit.py"
    ]
   },
   "edf41_caption_contract": {
@@ -3668,15 +3559,6 @@
    ],
    "scripts": []
   },
-  "flight_plan": {
-   "labels": [
-    "plugin-air",
-    "plugin-core",
-    "plugin-native",
-    "plugin-support"
-   ],
-   "scripts": []
-  },
   "flight_spread_check": {
    "labels": [
     "plugin-air",
@@ -5219,13 +5101,6 @@
    ],
    "scripts": []
   },
-  "mech_jump": {
-   "labels": [
-    "plugin-core",
-    "plugin-native"
-   ],
-   "scripts": []
-  },
   "mech_parts": {
    "labels": [
     "misc",
@@ -5928,13 +5803,6 @@
    "scripts": [
     "tests/npc_mobility_native_audit.py"
    ]
-  },
-  "npc_navmesh_logic": {
-   "labels": [
-    "plugin-native",
-    "plugin-support"
-   ],
-   "scripts": []
   },
   "npc_parallel_guard": {
    "labels": [
@@ -7338,17 +7206,6 @@
    ],
    "scripts": []
   },
-  "room_pack_runtime_hosting": {
-   "labels": [
-    "plugin-core",
-    "plugin-hud",
-    "plugin-native",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-support"
-   ],
-   "scripts": []
-  },
   "room_pack_runtime_partial": {
    "labels": [
     "plugin-core",
@@ -7524,22 +7381,6 @@
     "plugin-native"
    ],
    "scripts": []
-  },
-  "rune_line_guard": {
-   "labels": [
-    "plugin-air",
-    "plugin-core",
-    "plugin-enemy",
-    "plugin-hud",
-    "plugin-net",
-    "plugin-ports",
-    "plugin-sound",
-    "plugin-support",
-    "test-data"
-   ],
-   "scripts": [
-    "tests/rune_line_guard.py"
-   ]
   },
   "runeblade": {
    "labels": [
@@ -9431,13 +9272,6 @@
     "tools/terrain_check.py",
     "tools/test_vehicle_model_shapes.py"
    ]
-  },
-  "vehicle_shield_logic": {
-   "labels": [
-    "plugin-core",
-    "plugin-native"
-   ],
-   "scripts": []
   },
   "vehicle_weapons": {
    "labels": [
