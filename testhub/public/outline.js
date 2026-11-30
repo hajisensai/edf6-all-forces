@@ -320,7 +320,13 @@ function renderTimeline() {
   // Set through the CSSOM: the site's CSP (style-src 'self') drops style="" attributes.
   grid.style.gridTemplateColumns = `176px repeat(${cols.length}, minmax(220px, 1fr))${can ? ' 132px' : ''}`;
   grid.style.width = `max(100%, ${176 + cols.length * 220 + (can ? 132 : 0)}px)`;
-  $('timeline').replaceChildren(h('div', { class: 'tlWrap' }, grid));
+  // The scroll box stays (only its grid is swapped) and keeps where it was scrolled to: a drop or an edit re-renders
+  // the grid, and the view must not jump back to the top-left.
+  let wrapBox = $('timeline').querySelector(':scope > .tlWrap');
+  const at = wrapBox ? [wrapBox.scrollLeft, wrapBox.scrollTop] : null;
+  if (!wrapBox) $('timeline').replaceChildren(wrapBox = h('div', { class: 'tlWrap' }));
+  wrapBox.replaceChildren(grid);
+  if (at) [wrapBox.scrollLeft, wrapBox.scrollTop] = at;
   $('timeInfo').textContent = `${eras.length} 个时间段` + (loose ? ` · ${loose} 步还没定时间` : '');
   $('timeHelp').textContent = can ? '拖动卡片换时间段或世界线 · 点卡片在右侧编辑 · 格子里的 ＋ 在那里加一步 · 表头直接改时间段名称 · 改完 Ctrl+S 保存'
     : '横坐标是时间，一行一条世界线；点卡片跳到那一步。';
