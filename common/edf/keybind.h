@@ -173,6 +173,8 @@ inline constexpr Slot kSlots[]={
     {0x80,13,5,Owner::crew,L"HeliHoverKey",0x48},
     // page 11 again: the Vehicler's resupply (src/vehicler_logistics.cpp: tap the next vehicle, hold to call it)
     {0x81,11,9,Owner::crew,L"VehiclerLogisticsKey",0x4F},
+    // page 12 again: the walking mechs' jump (src/mech_jump.cpp: read in a walker's seat 0)
+    {0x82,12,11,Owner::crew,L"MechJumpKey",0x20},
 };
 inline constexpr int kSlotCount=static_cast<int>(sizeof(kSlots)/sizeof(kSlots[0]));
 inline constexpr int kFirstAction=0x4F;

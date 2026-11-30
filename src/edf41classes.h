@@ -102,6 +102,11 @@ struct Bullet {
     float gravity=0.0f;           // +0xE0 (4.1 +0xA0)
     float radiusFactor=-1.0f;     // +0xC4 collision radius factor (4.1 +0x80); < 0: the default
     float speedFactor=-1.0f;      // +0xC8 (4.1 +0x84); < 0: the default
+    // (added for the classes whose slot 3 poses a model every frame, docs/plugin-bullet-model-re.md 4) the model's reference
+    // block, as a weapon's InitParam holds it at +0x190 (counts at +0 and +4, the model at +8; the InitParam keeps a
+    // reference of its own, FireMade takes it). Used for a bullet living longer than one frame (edf41_bullet_model_logic.h
+    // PlanOf); null: a model-less bullet of such a class leaves the per-frame model list.
+    void* model=nullptr;
     const SgoNode* custom=nullptr;// +0xE8 (tag +0xF8 = 1); must outlive the bullet (Persist)
     // (added for UfoMother301) the hit sound: InitParam +0x100 is a SePreset (the constructor 0x1001D0 inits it with 0x7B3200;
     // a weapon's key 14 fills it by SEPRESET name, 0x6CEF81), played where the bullet hits. 4.1 fills its +0xB0 the same way.

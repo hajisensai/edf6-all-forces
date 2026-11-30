@@ -88,7 +88,6 @@ void Catalog(const char* crewIni,const char* turretIni) {
         "DebugSpawnKey","DebugSpawnPrevKey","DebugSpawnNextKey","DebugSpawnCategoryKey","DebugSpawnSpawnKey",   // a dev tool, off by default
         "TerrainDestructDebugKey","TerrainDestructDesyncKey",   // the terrain destruction's dev keys (a dig, a guest's desync), 0: off
         "SeatNumberKeys",   // on / off of the number keys
-        "MechJumpKey",   // the walking mechs' jump (mech_jump.cpp): read only in a walker's seat 0, the ini's alone
         // the map's command keys (src/map_keys.h): read only while the map is open, the ini's alone
         "MapAttackMoveKey","MapStopKey","MapReverseMoveKey","MapFireMissionKey","MapUnloadKey",
         "MapHoldFireKey","MapSprintKey","MapDecoyKey","MapAltitudeKey","MapBackKey","MapSubgroupKey",
@@ -136,7 +135,7 @@ std::vector<Bind> Binds() {
         kJet,kJet|kHeli,kJet,kJet,kJet,kDrill,kProteus,kProteus,kProteus,
         kDread,kDread,kDread,kDread,kDread,kDread,
         kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,
-        kGround,kGround,kGround,kGround,kGround,kGround,kGround,kHeli};
+        kGround,kGround,kGround,kGround,kGround,kGround,kGround,kHeli,0,kMech};
     for(int i=0;i<kb::kSlotCount;++i)b.push_back({Narrow(kb::kSlots[i].ini),kb::CodeOfVk(kb::kSlots[i].defaultVk),ctx[i],kb::kSlots[i].page});
     return b;
 }
