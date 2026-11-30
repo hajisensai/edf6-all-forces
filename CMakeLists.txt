@@ -2198,6 +2198,11 @@ target_include_directories(heap_probe_test PRIVATE tests/autopilot)
 target_link_libraries(heap_probe_test PRIVATE psapi)
 target_compile_options(heap_probe_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME heap_probe COMMAND heap_probe_test)
+# The autopilot's held keys offline: a key let go before the game's frame read it stays down for one whole frame.
+add_executable(key_hold_test tests/key_hold_test.cpp)
+target_include_directories(key_hold_test PRIVATE tests/autopilot)
+target_compile_options(key_hold_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME key_hold COMMAND key_hold_test)
 
 add_executable(fieldshare_test tests/fieldshare_test.cpp)
 target_include_directories(fieldshare_test PRIVATE src common)

@@ -5039,6 +5039,12 @@
    ],
    "scripts": []
   },
+  "key_hold": {
+   "labels": [
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "keybind": {
    "labels": [
     "plugin-core",
