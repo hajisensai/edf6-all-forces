@@ -443,7 +443,9 @@ def mad_dig_models(mad: bytes | None, models: set[str]) -> dict[str, str]:
     stats = map_retile.body_stats(hkt, ground)
     out: dict[str, str] = {}
     for m in ground:
-        mine = [st for n, st in stats.items() if n.split('.', 1)[0].lower() == m]
+        # its ground bodies, not its underlay body: that is a compound too (one height field instance carrying its
+        # place, map_underlay.wrap), never cut into cells (IG_CAVE01's ig_cave2 was 'not retiled' for it, nothing dug)
+        mine = [st for n, st in stats.items() if n.split('.', 1)[0].lower() == m and map_underlay.TAG not in n]
         if not mine or not all(st.kind == 'compound' and st.tiled for st in mine):
             out[m] = 'not retiled'
         elif m not in field_of:
