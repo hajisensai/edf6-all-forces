@@ -328,12 +328,17 @@ int main() {
     Put<float>(inputVehicle,kMaxYaw,1.0f);Put<float>(inputVehicle,kYawSmooth,0.005f);Put<float>(inputVehicle,0x1604,0.0f);
     // Actual Root.cpk Heron YG10E request parameters (AWEAPON371) and N9 Eros. Exercise the production
     // controller through full acceleration/braking, including the original high-damping failure. The War Thunder model
-    // (heli_wt.h, 2026-11-30): W tilts the disk, the drag holds it at PlayerHeliSpeed; let go in the hover mode it brakes.
+    // (heli_wt.h, 2026-11-30): W tilts the disk, the drags hold it at its prototype's top (heli_aero.h: the 506 lifting 34
+    // flies as the MD 530F, 70 as the Mi-24V); let go in the hover mode it brakes.
     const float fullTilt=At<float>(inputVehicle,kPlayerMaxTilt);
     const auto pitchAim=[&](float el){pilot.aim[0]=pilot.aim[1]=0.0f;pilot.aim[2]=1.0f;Put<float>(inputSeat,kSeatLY,el/fullTilt);};
     // The stock actuators the player's frames quicken (PlayerMouseTune) and put back.
     Put<float>(inputVehicle,kRotorUp,0.001f);Put<float>(inputVehicle,kRotorDown,0.0007f);Put<float>(inputVehicle,kTiltSmooth,0.005f);
+    Put<float>(inputVehicle,kLiftPerRotor,70.0f/60.0f);
+    Check(&AirframeOf(inputVehicle)==&heliaero::kHind,"a 506-class heli lifting 70 (the Heron 602) flies as the Mi-24V");
     Put<float>(inputVehicle,kLiftPerRotor,34.0f/60.0f);Put<float>(inputVehicle,kVertDamp,0.95f);Put<float>(inputVehicle,kRotorIdle,0.13f);
+    Check(TypeOf(inputVehicle)!=nullptr && &AirframeOf(inputVehicle)==&heliaero::kLittleBird,
+          "a 506-class heli lifting 34 (the N9 Eros) flies as the MD 530F");
     Check(!pilot.mode.on,"flight is the default instead of hover");
     Check(pilot.mode.Step(true) && pilot.mode.on && !pilot.mode.Step(true),"hover toggles on the rising edge");
     Check(!pilot.mode.Step(false) && pilot.mode.Step(true) && !pilot.mode.on,"releasing and pressing returns to flight");
@@ -354,9 +359,11 @@ int main() {
         // The mouse flight: the stock blend kept, the gain raised so a stick of at most 1 flies the model's step.
         PlayerAssist(inputVehicle,true,true);
         Check(At<float>(inputVehicle,kBlend)==blend &&
-              At<float>(inputVehicle,kSpeedGain)*blend>=heliwt::Authority(damp,blend,inputConfig.playerHeliSpeed)-1e-3f,
+              At<float>(inputVehicle,kSpeedGain)*blend>=heliwt::Authority(damp,blend,AirframeOf(inputVehicle))-1e-3f,
               "mouse flight keeps the stock blend and gives the stock law the model's authority");
-        const float modelTop=inputConfig.playerHeliSpeed;
+        const float modelTop=ModelTop(inputVehicle);
+        Check(std::fabs(modelTop-heliaero::kLittleBird.published)<0.05f*heliaero::kLittleBird.published,
+              "the clean Eros's model top is the MD 530F's published top speed");
         const auto fly=[&](int frames,float* peak) {
             for(int frame=0;frame<frames;++frame) {
                 AimFly(pilot,inputVehicle,inputSeat,pos,forward,right,false,100.0f,1.0f/60.0f,inputTime);
@@ -372,7 +379,7 @@ int main() {
         float peak=0.0f;
         fly(3600,&peak);
         Check(std::fabs(pilot.hold.speed-modelTop)<0.5f && std::fabs(pilot.vel[2]-modelTop)<0.02f*modelTop && peak<1.02f*modelTop,
-              "W held reaches the model's top speed (PlayerHeliSpeed) through the native velocity law");
+              "W held reaches the model's top speed (its prototype's) through the native velocity law");
         pitchAim(0.0f);
         fly(1200,nullptr);
         Check(pilot.hold.speed==0.0f && std::fabs(pilot.vel[2])<0.05f,"the hover mode's keys let go brake to hover without reversing");

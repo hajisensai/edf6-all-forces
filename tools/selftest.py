@@ -4034,7 +4034,8 @@ def heli_mouse_aim_wired() -> None:
     """The helicopters' mouse-aim flight (src/heliaim.h) and HUD: their ini keys are read, shipped and documented, the
     lever they replaced (HeliMousePitch) is shipped no more and an old ini's is said ignored; the NPC pilot writes the
     horizontal input through StockStick (heli.cpp Steer), the player's heli through the War Thunder model since 2026-11-30
-    (heli_wt.h: the disk's tilt, drag and inertia, flown by the stock law's own step, NativeStick; ini PlayerHeliSpeed);
+    (heli_wt.h: the disk's tilt, drag and inertia, flown by the stock law's own step, NativeStick; each heli as its real
+    prototype, heli_aero.h via heli.cpp AirframeOf, no fixed speed key);
     since 2026-10-09 the player's heli flies the War Thunder instructor (aim::Instructor: W / S the collective, the nose
     pitch the cyclic) with its own collective (aim::CollectiveThrottle: the stock vertical law inverted, on the rotor
     PlayerMouseTune quickens) while the NPC keeps StockThrottle; the rotor craft still fly aim::Fly (HoverAim)."""
@@ -4048,7 +4049,8 @@ def heli_mouse_aim_wired() -> None:
     fly = heli.split('void AimFly(', 1)[1].split('\n}\n', 1)[0]
     assert 'aim::StockStick(' in steer and 'aim::StockStick(' not in fly, 'aim::StockStick: the NPC only'
     assert all(f'heliwt::{f}(' in fly for f in ('Wanted', 'Ease', 'Accel', 'NativeStick')), 'AimFly: the War Thunder model'
-    assert 'Cfg().playerHeliSpeed' in fly and re.search(r'^PlayerHeliSpeed=85', ini, re.M), 'PlayerHeliSpeed shipped at 85'
+    assert 'AirframeOf(' in fly and 'playerHeliSpeed' not in heli and not re.search(r'^PlayerHeliSpeed=', ini, re.M), \
+        'AimFly: each heli its prototype (heli_aero.h), no fixed PlayerHeliSpeed'
     assert 'aim::StockThrottle(' in steer and 'aim::CollectiveThrottle(' in fly and 'aim::StockThrottle(' not in fly
     assert 'aim::Instructor(' in fly and 'aim::Fly(' not in fly, 'heli.cpp AimFly: the instructor, not the rotor craft law'
     # The yaw is the one law apart (2026-10-06, the user: the mouse did not turn the heli): the NPC damps its turn
