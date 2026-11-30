@@ -139,7 +139,9 @@ def simd_tree_py(boxes: np.ndarray, data: list[int]) -> bytes:
     an inner node), leaf nodes of four boxes (the last may hold fewer) whose lane data is `data[i]`, inner nodes of
     four child nodes (lane data = their node index); empty lanes +-huge (leaf data -1, inner data 0), lanes rounded
     outward to float32. The leaves follow a median split order (the stock builder's trees pack leaves the same way:
-    48 primitives = 12 leaf nodes), the levels above group four neighbours."""
+    48 primitives = 12 leaf nodes), the levels above group four neighbours. A -0.0 is written as 0.0: which of two equal
+    zeros a min / max keeps is not defined (numpy's reductions and std::min differ), so no lane may depend on it."""
+    boxes = np.asarray(boxes, dtype=np.float64) + 0.0    # -0.0 + 0.0 = 0.0
     n = len(boxes)
     centres = boxes[:, 0] + boxes[:, 1]
     order: list[int] = []
