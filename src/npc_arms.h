@@ -6,16 +6,19 @@
 #include <cstdint>
 
 namespace crew {
-// This machine's player (GameStatus slot 0, its current class: docs/loadout-re.md) as the requester: for each soldier kind
+// This machine's player (its live soldier's class and weapons, PlayerLoadout; its weapon records' stars and owned bits
+// and its Fencer hand slots from GameStatus slot 0: docs/loadout-re.md) as the requester: for each soldier kind
 // the weapon one tier below its own (npc_tier.h PickArms), packed (npctier::PackArms). All zero when the soldiers' weapon
 // hooks are not in (support_soldier.cpp: the profile did not match, logged), the resource preload is not as read (logged
-// at the mission start) or the game status is not readable: the soldiers then come as the stock templates, under the
-// stock rule. The requester: whoever calls (support_dispatch.cpp, support_net.cpp), for a sea rescue the swimmer, for a
+// at the mission start), the game status or the live player soldier (PlayerHuman, logged once a mission) is not
+// readable: the soldiers then come as the stock templates, under the stock rule. The requester: whoever calls (support_dispatch.cpp, support_net.cpp), for a sea rescue the swimmer, for a
 // mission vehicle's crew the machine that builds its plan (offline this one, online the host: mission_crew_support.cpp).
 void LocalRequesterArms(support_net::RequesterArms* out) noexcept;
-// The commander mode (commander.cpp): this machine's player's class (docs/loadout-re.md: 0 Ranger, 1 Wing Diver, 2 Air
-// Raider, 3 Fencer) and its class's equipped weapon ids (-1 empty; `slots` of them). False: GameStatus not readable.
-bool LocalPlayerLoadout(int* cls,int* equipped,int slots) noexcept;
+// The commander mode (commander.cpp): live player soldier `soldier`'s own class (its vtable slot 83: 0 Ranger, 1 Wing
+// Diver, 2 Air Raider, 3 Fencer, the plugin's 4 / 5) and the ids of the weapons it carries in its class's slot order (-1
+// empty or no series / hand weapon; `slots` of them): what it plays, not the save (a test range loadout, a plugin class:
+// npc_arms.cpp ReadLive). False: no soldier class, or it or the game status's records not readable.
+bool PlayerLoadout(const unsigned char* soldier,int* cls,int* equipped,int slots) noexcept;
 // A commander's NPC request: kind `kind` carries this player's own weapon of that kind's series (npc_tier.h PickBase: the
 // equipped one, else the best owned; no tier down), every other kind none. All zero as LocalRequesterArms' are.
 void CommanderRequesterArms(int kind,support_net::RequesterArms* out) noexcept;

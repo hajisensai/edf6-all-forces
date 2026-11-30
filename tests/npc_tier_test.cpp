@@ -192,8 +192,27 @@ void HandWeapons() {
 }
 }  // namespace
 
+// A live soldier's weapon by its SGO file name (npc_arms.cpp ReadLive): any case, with or without ".sgo"; each table
+// name is one id; anything else none.
+void FileNames() {
+    using npctier::WeaponIdOfFile;
+    const auto id=[](const wchar_t* f){return WeaponIdOfFile(f,std::wcslen(f));};
+    Check(id(L"HCANNON01.SGO")==803 && id(L"hCannon01.sgo")==803 && id(L"hcannon01")==803,"a series row by file name, any case");
+    Check(id(L"HIMPACTHAMMER01.SGO")==690,"a Fencer hand weapon (no series row)");
+    Check(id(L"HCANNON0.SGO")==-1 && id(L"HCANNON011.SGO")==-1 && id(L".SGO")==-1 && id(L"")==-1,"no prefix or longer match");
+    Check(WeaponIdOfFile(nullptr,0)==-1,"no file");
+    Check(WeaponIdOfFile(L"HCANNON01.SGOxyz",13)==803,"the name's own length, not its terminator");
+    for(const auto& r:npctier::kTierRows) {
+        Check(id(r.sgo)==r.id,"every series row's name is its id");
+        bool unique=true;
+        for(const auto& o:npctier::kTierRows)if(o.id!=r.id && npctier::detail::SameName(r.sgo,o.sgo,std::wcslen(o.sgo)))unique=false;
+        Check(unique,"no series name names two ids");
+    }
+    for(const auto& h:npctier::kFencerHands)Check(id(h.sgo)==h.id,"every hand row's name is its id");
+}
+
 int main() {
-    Table();Tier();Pick();Pack();Path();HandWeapons();
+    Table();Tier();Pick();Pack();Path();HandWeapons();FileNames();
     std::printf("npc_tier_test: %d checks passed\n",checks);
     return 0;
 }
