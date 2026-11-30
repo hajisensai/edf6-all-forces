@@ -1,11 +1,14 @@
 // The mouse-aim flight of a stock helicopter (src/heliaim.h), checked without the game: the plugin's own law as heli.cpp
-// AimFly runs it (aim::Move, the Instructor's attitude wanted, StockStick / CollectiveThrottle / PlayerYawInput, the
-// pitch and the coordinated roll PlayerAttitudeHook hands the attitude function) flown against a stand-in of the stock
-// heli's flight law as docs/aircraft-re.md and docs/heli-input-re.md §2a give it:
+// AimFly runs it (aim::Move, the Instructor's heading and climb, heli_wt.h's War Thunder model: its disk tilt, Accel and
+// NativeStick; CollectiveThrottle / PlayerYawInput, the disk's tilt PlayerAttitudeHook hands the attitude function) flown
+// against a stand-in of the stock heli's flight law as docs/aircraft-re.md and docs/heli-input-re.md §2a give it:
 //  - heading angle a, nose (sin a, 0, cos a), heading rows: row 2 the nose, row 0 its right (-cos a, 0, sin a) (the
 //    stock's -LX moves it right for LX > 0, docs/player-jet-re.md §2);
-//  - horizontal: a frame v = d v + b (k (lateral row0 + forward row2) - d v), d 0.999, b and k as PlayerAssist makes them
-//    for PlayerHeliStopSec 1 at the 506's stock top speed (18.5 m/s); nothing horizontal on the ground;
+//  - horizontal: a frame v = d v + b (k (lateral row0 + forward row2) - d v), the stock d and b (the 506's 0.999 /
+//    0.0003; the War Thunder table also a Heron-like 0.99 / 0.003, and a craft its stores weigh 1.3: b / 1.3, as
+//    HeliPhysicsHook weighs it), k as PlayerAssist makes it for the mouse (heliwt::Authority / b); the "before" law
+//    PlayerAssist's old hover params (PlayerHeliStopSec 1 at the 506's stock 18.5 m/s); nothing horizontal on the ground;
+//    the pilot's velocity the game's estimate (heli.cpp PlayerHeli: positions differenced, eased 0.3 a frame);
 //  - attitude: pitch = lerp(pitch, maxTilt x forward input, tilt smoothing) (0x654E69; the input the hook hands it), the
 //    tilt smoothing PlayerMouseTune's kPlayerTiltSmooth (the stock 0.005 for the "before" law);
 //  - yaw: +0x1604 eases toward maxAngle*input, then the angular spring asks for angle*spring*60 rad/s.
@@ -18,10 +21,14 @@
 // Each sign scenario starts at a hover 50 m up, the nose along +Z, and prints where it went in its starting frame
 // (forward, right, up), its compass turn (+ right) and speed, and whether that is the sign the keys and the mouse mean.
 // Then the step responses (the user, 2026-10-09: 「这个直升机的飞控依旧怪怪的，参考战雷做吧」): the collective's climb and
-// hold, the cyclic's speed, the nose following the mouse, the coordinated bank; each beside the law it replaces ("before":
-// aim::Fly + StockThrottle on the stock rotor), whose porpoising is the root cause measured. Exit code 1 when one fails.
+// hold beside the law it replaces ("before": aim::Fly + StockThrottle on the stock rotor, whose porpoising is the root
+// cause measured), the nose following the mouse, the coordinated bank; and the War Thunder table (the user, 2026-11-30:
+// 「抄一下战雷的速度之类的，还有阻力什么的。直升机也是」): 0 to 100 / 200 km/h and to 90 % of the top, the top, the coast
+// let go, S's brake, the hover mode's stop, a hard turn's and a climb's speed lost, the sidestep, stores, each within
+// War Thunder's range. Exit code 1 when one fails.
 // Built on request (offline_checks): cmake --build build --target heli_aim_check && build\heli_aim_check.exe
 #include "../src/heliaim.h"
+#include "../src/heli_wt.h"
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -40,11 +47,22 @@ constexpr float kDamp=0.999f,kTop=18.5f,kStopFrames=60.0f,kYawMost=50.0f*3.14159
 constexpr float kScreenYaw=0.55f;
 constexpr float kHover=0.288f,kIdle=0.13f,kFall=9.8f/60.0f,kLift=kFall/kHover,kHoverDamp=0.95f;
 
+// The War Thunder model's top (ini PlayerHeliSpeed's default) and the hover mode's brake (PlayerHeliStopSec's).
+constexpr float kModelTop=85.0f,kStopSec=1.0f;
+// A stock craft's horizontal law: its own d and b (the 506's by default), k as PlayerAssist writes it for the mouse.
+struct Craft { const char* name; float d,b; };
+constexpr Craft k506{"506 (d .999, b .0003)",0.999f,0.0003f},kHeron{"Heron-like (d .99, b .003)",0.99f,0.003f};
 struct Heli {
     float pos[3],vel[3],a,yawRate,rotor,maxYaw;
     float yawOffset=0.0f,pitch=0.0f,roll=0.0f;
     float up=aim::kPlayerRotorRate,down=aim::kPlayerRotorRate,tilt=kTiltSmooth;   // PlayerMouseTune's (Before: the stock's)
+    float d=k506.d,b=k506.b,k=heliwt::Authority(k506.d,k506.b,kModelTop)/k506.b;  // the horizontal law (Before: its own)
+    float mass=1.0f;   // its stores' weight: the blend / mass for the step (HeliPhysicsHook)
 };
+Heli Of(const Craft& c,Heli h) noexcept {
+    h.d=c.d;h.b=c.b;h.k=heliwt::Authority(c.d,c.b,kModelTop)/c.b;
+    return h;
+}
 float Wrap(float a) noexcept {
     while(a>kPi)a-=2.0f*kPi;
     while(a<-kPi)a+=2.0f*kPi;
@@ -55,11 +73,11 @@ struct Inputs { float lateral,forward,throttle,yaw,pitchIn,rollIn; };
 
 void Step(Heli& h,const Inputs& in) noexcept {
     const bool ground=h.pos[1]<=0.0f;
-    const float blend=1.0f-(1.0f-1.0f/kStopFrames)/kDamp,k=kTop/(kStopFrames*blend);   // PlayerAssist's params
+    const float blend=h.b/h.mass,k=h.k,d=h.d;
     const float fwd[3]={std::sin(h.a),0.0f,std::cos(h.a)},right[3]={-std::cos(h.a),0.0f,std::sin(h.a)};
     if(!ground)for(int i=0;i<3;i+=2) {
         const float want=k*(in.lateral*right[i]+in.forward*fwd[i]);
-        h.vel[i]=kDamp*h.vel[i]+blend*(want-kDamp*h.vel[i]);
+        h.vel[i]=d*h.vel[i]+blend*(want-d*h.vel[i]);
     } else h.vel[0]=h.vel[2]=0.0f;
     // The attitude (0x654E69 / 0x654E84): + pitch nose down at + input, roll -maxTilt x the lateral; contact levels it.
     if(ground)h.pitch=h.roll=0.0f;
@@ -80,7 +98,10 @@ void Step(Heli& h,const Inputs& in) noexcept {
 struct Hand { float fore,side,vert; float from,to; float mx,my; float mouseAt; int frames; };
 
 constexpr float kLiftOffSec=1.5f;   // heli.cpp kLiftOffMs
-struct Pilot { float aim[3]; aim::Hold hold; float hover,yawPrev,yawRate,vel[3],groundAt; };
+struct Pilot {
+    float aim[3]; aim::Hold hold; float hover,yawPrev,yawRate,vel[3],groundAt;
+    float prev[3]; bool havePrev; heliwt::Tilt tilt; bool hoverMode=true;   // the H toggle (the sign rows: hover mode)
+};
 
 void MoveAim(Pilot& p,const Heli& h,const Hand& hand,int frame) noexcept {
     const int mouseFrame=static_cast<int>(std::lround(hand.mouseAt/kDt));
@@ -93,6 +114,13 @@ void MoveAim(Pilot& p,const Heli& h,const Hand& hand,int frame) noexcept {
     aim::Move(p.aim,0.0f,hand.my,aim::kPerUnit);
 }
 
+// heli.cpp PlayerHeli's velocity: the positions differenced, eased 0.3 a frame.
+void Measure(Pilot& p,const Heli& h) noexcept {
+    if(p.havePrev)for(int i=0;i<3;++i)p.vel[i]+=((h.pos[i]-p.prev[i])/kDt-p.vel[i])*0.3f;
+    else std::memcpy(p.vel,h.vel,12);
+    std::memcpy(p.prev,h.pos,12);p.havePrev=true;
+}
+
 float YawIn(Pilot& p,const Heli& h,const aim::Want& w) noexcept {
     p.yawRate+=((h.a-p.yawPrev)/kDt-p.yawRate)*0.3f;p.yawPrev=h.a;
     return aim::PlayerYawInput(Wrap(std::atan2(w.face[0],w.face[2])-h.a),p.yawRate,kYawMost,h.maxYaw,h.yawOffset,kYawBlend,kSpring);
@@ -101,26 +129,37 @@ float YawIn(Pilot& p,const Heli& h,const aim::Want& w) noexcept {
 // AimFly's frame on the stand-in (heli.cpp AimFly, the same calls in the same order).
 Inputs Fly(Pilot& p,const Heli& h,const Hand& hand,float t,int frame) noexcept {
     const bool held=t>=hand.from && t<hand.to;
-    const float vert=held ? std::fmax(-1.0f,std::fmin(1.0f,hand.vert)) : 0.0f,side=held ? hand.side : 0.0f;
+    const float vert=held ? std::fmax(-1.0f,std::fmin(1.0f,hand.vert)) : 0.0f,side=held ? hand.side : 0.0f,fore=held ? hand.fore : 0.0f;
+    Measure(p,h);
     MoveAim(p,h,hand,frame);
     const float fwd[3]={std::sin(h.a),0.0f,std::cos(h.a)},right[3]={-std::cos(h.a),0.0f,std::sin(h.a)};
     const bool grounded=h.pos[1]<=0.0f;
     if(grounded)p.groundAt=t;
-    const bool lifting=t-p.groundAt<kLiftOffSec;
+    const bool lifting=t-p.groundAt<kLiftOffSec,level=grounded || lifting;
     float pitch=0.0f;
-    const aim::Want w=aim::Instructor(p.hold,p.aim,fwd,h.pos,h.vel,vert,side,kTop,kPlayerClimb,kMaxTilt,grounded,lifting,h.pos[1],held ? hand.fore : 0.0f,&pitch);
+    const aim::Want w=aim::Instructor(p.hold,p.aim,fwd,h.pos,p.vel,vert,side,heliwt::TopOf(kModelTop,h.mass),kPlayerClimb,kMaxTilt,
+                                      grounded,lifting,h.pos[1],fore,&pitch,p.hoverMode);
     Inputs in{};
-    aim::StockStick(w.vel,h.vel,kTop,kBrakeGain,fwd,right,&in.forward,&in.lateral);
-    if(lifting)in.forward=in.lateral=0.0f;
     in.yaw=YawIn(p,h,w);
-    in.pitchIn=-pitch/kMaxTilt;
-    const float off=Wrap(std::atan2(w.face[0],w.face[2])-h.a);
-    const float bank=aim::PlayerBankInput(p.hold.speed,off,kYawMost,kMaxTilt,fwd,right);
-    in.rollIn=grounded ? in.lateral : std::fmax(-1.0f,std::fmin(1.0f,in.lateral+bank));
+    const float off=Wrap(std::atan2(w.face[0],w.face[2])-h.a),turn=std::fmax(-kYawMost,std::fmin(kYawMost,off*aim::kTurnGain));
+    const heliwt::Ask ask{fore,side,turn,p.hoverMode ? kStopSec : 0.0f,level};
+    const heliwt::Tilt want=heliwt::Wanted(ask,p.vel,fwd,right);
+    if(level)p.tilt=heliwt::Tilt{0.0f,0.0f};
+    else heliwt::Ease(p.tilt,want,h.tilt,kDt);
+    in.pitchIn=std::fmax(-1.0f,std::fmin(1.0f,want.fore/heliwt::kDiskTilt));
+    in.rollIn=std::fmax(-1.0f,std::fmin(1.0f,want.right/heliwt::kDiskTilt));
+    if(!level) {
+        float acc[3];
+        heliwt::Accel(p.tilt,p.vel,fwd,right,kModelTop,h.mass,acc);
+        heliwt::NativeStick(p.vel,acc,h.d,h.b/h.mass,h.k,fwd,right,&in.forward,&in.lateral);
+    }
+    const float along=p.vel[0]*fwd[0]+p.vel[2]*fwd[2];
+    p.hold.speed=level ? 0.0f : fore!=0.0f ? heliwt::Heading(want,kModelTop,h.mass) : ask.stopSec>0.0f ? 0.0f : along;
     if(!grounded) {
         const bool learn=p.hold.holding && std::fabs(p.hold.y-h.pos[1])<6.0f;
         const aim::Rotor r{kLift,kHoverDamp,kIdle,h.up,h.down};
-        in.throttle=aim::CollectiveThrottle(w.climb,h.vel[1],h.rotor,&p.hover,learn,kDt,r);
+        in.throttle=p.hoverMode ? aim::CollectiveThrottle(w.climb,h.vel[1],h.rotor,&p.hover,learn,kDt,r) :
+                                  aim::ManualCollectiveThrottle(vert,p.hover,h.rotor,r);
     } else in.throttle=vert>0.0f ? 1.0f : 0.0f;
     return in;
 }
@@ -149,7 +188,10 @@ using Law=Inputs(*)(Pilot&,const Heli&,const Hand&,float,int);
 
 Heli Hovering(float y,float maxYaw,bool stock) noexcept {
     Heli h{{0.0f,y,0.0f},{0.0f,0.0f,0.0f},0.0f,0.0f,kHover,maxYaw};
-    if(stock){h.up=0.001f;h.down=0.0007f;h.tilt=kStockTilt;}
+    if(stock) {
+        h.up=0.001f;h.down=0.0007f;h.tilt=kStockTilt;
+        h.b=1.0f-(1.0f-1.0f/kStopFrames)/kDamp;h.d=kDamp;h.k=kTop/(kStopFrames*h.b);   // the old PlayerAssist's hover params
+    }
     return h;
 }
 Pilot Fresh(float hover) noexcept {
@@ -233,65 +275,163 @@ bool CollectiveSteps() noexcept {
     return ok;
 }
 
-// The cyclic: the mouse pitches the aim down 20 deg (in 0.5 s) and holds it 12 s, then levels it (in 0.5 s): the speed it
-// flies at (the CyclicSpeed of that pitch), its overshoot, the time to 90 %, the nose's pitch 1 s after the mouse
-// stopped (of the aim's), the speed left 6 s after levelling, the height it lost.
-bool CyclicStep() noexcept {
-    Heli h=Hovering(50.0f,kYawMost,false);
-    Pilot p=Fresh(kHover);
-    const float el=-20.0f*kPi/180.0f;
-    const int tilt=static_cast<int>(std::lround(-el/aim::kPerUnit/1.0f));   // frames at a unit of mouse a frame
-    const Hand down{-el/kMaxTilt,0,0,0,12,0,0,0,0},up{0,0,0,12,18,0,0,0,0};
-    const float want=aim::CyclicSpeed(el,kMaxTilt,kTop);
-    float peak=0.0f,to90=-1.0f,nose1=0.0f,lowest=50.0f;
-    const int frames=static_cast<int>(12.0f/kDt);
-    for(int f=0;f<frames;++f) {
-        Step(h,Fly(p,h,down,static_cast<float>(f)*kDt,f));
-        const float speed=h.vel[2];
-        peak=std::fmax(peak,speed);
-        if(to90<0.0f && speed>=0.9f*want)to90=static_cast<float>(f)*kDt;
-        if(f==tilt+60)nose1=h.pitch;
-        lowest=std::fmin(lowest,h.pos[1]);
+// --- The War Thunder table (heli_wt.h) ---
+// A run on the stand-in: the frames go on from one hand to the next (Hand times are its own clock).
+struct Sim {
+    Heli h;Pilot p;int f=0;
+    Sim(const Craft& c,float mass,bool hoverMode) noexcept : h(Of(c,Hovering(300.0f,kYawMost,false))),p(Fresh(kHover)) {
+        h.mass=mass;p.hoverMode=hoverMode;
     }
-    float back=0.0f;
-    for(int f=frames;f<frames+static_cast<int>(6.0f/kDt);++f) {
-        Step(h,Fly(p,h,up,static_cast<float>(f)*kDt,f));
-        back=std::fmin(back,h.vel[2]);
-        lowest=std::fmin(lowest,h.pos[1]);
+    float T() const noexcept { return static_cast<float>(f)*kDt; }
+    float Along() const noexcept { return h.vel[0]*std::sin(h.a)+h.vel[2]*std::cos(h.a); }
+    float Across() const noexcept { return -h.vel[0]*std::cos(h.a)+h.vel[2]*std::sin(h.a); }
+    float Speed() const noexcept { return std::sqrt(h.vel[0]*h.vel[0]+h.vel[2]*h.vel[2]); }
+    // `hand` held (fore, side, vert; the mouse `mx` a frame for `frames` frames from now) for `sec` s, `each` after every frame
+    // (returns false to stop early).
+    template<class F> void Hold(float fore,float side,float vert,float sec,float mx,int frames,F&& each) noexcept {
+        const Hand hand{fore,side,vert,T(),T()+sec+1.0f,mx,0.0f,T(),frames};
+        for(int n=static_cast<int>(std::lround(sec/kDt));n>0;--n) {
+            Step(h,Fly(p,h,hand,T(),f));++f;
+            if(!each())break;
+        }
     }
-    const float left=h.vel[2],noseShare=nose1/(-el);
-    const bool ok=want>0.4f*kTop && peak<1.05f*want && to90>0.0f && to90<4.0f && noseShare>0.9f && std::fabs(left)<0.5f &&
-                  back>-0.5f && 50.0f-lowest<1.0f;
-    std::printf("%-28s %-36s want %.1f m/s, peak %.1f, 90%% at %.1f s, nose %.0f%% of the aim 1 s on, after levelling %.2f m/s "
-                "(back at most %.2f), height lost %.2f m  %s\n","W pitch, release to level","flies forward, then stops",want,peak,to90,
-                noseShare*100.0f,left,back,50.0f-lowest,ok ? "ok" : "WRONG");
-    // The nose the old law gave the same mouse: the stock tilt smoothing 0.005 a frame (3.3 s).
-    Heli b=Hovering(50.0f,kYawMost,true);
-    Pilot q=Fresh(kHover);
-    for(int f=0;f<tilt+60;++f)Step(b,Before(q,b,down,static_cast<float>(f)*kDt,f));
-    std::printf("%-28s %-36s before: nose %.0f%% of the aim 1 s on, flying %.1f m/s, sinking %.1f m/s\n","","",b.pitch/(-el)*100.0f,
-                b.vel[2],-b.vel[1]);
-    return ok;
+    void Hold(float fore,float side,float vert,float sec) noexcept { Hold(fore,side,vert,sec,0.0f,0,[]{return true;}); }
+};
+struct Range { float lo,hi; };
+bool In(float x,Range r) noexcept { return x>=r.lo && x<=r.hi; }
+int Row(const char* what,float value,const char* unit,Range r,const char* why) noexcept {
+    const bool ok=In(value,r);
+    std::printf("  %-44s %8.1f %-5s  want %6.1f .. %-6.1f %-38s %s\n",what,value,unit,r.lo,r.hi,why,ok ? "ok" : "WRONG");
+    return ok ? 0 : 1;
+}
+constexpr float kKmh=1.0f/3.6f;
+
+// From a hover, W held 60 s (the flight mode: nothing but the model): 0 to 100 / 200 km/h, to 90 % of the top, the top.
+struct Sprint { float to100,to200,to90,top,height; };
+Sprint Accelerate(Sim& s) noexcept {
+    Sprint r{-1.0f,-1.0f,-1.0f,0.0f,0.0f};
+    const float t0=s.T(),y0=s.h.pos[1];
+    s.Hold(1.0f,0.0f,0.0f,60.0f,0.0f,0,[&]{
+        const float v=s.Speed(),t=s.T()-t0;
+        if(r.to100<0.0f && v>=100.0f*kKmh)r.to100=t;
+        if(r.to200<0.0f && v>=200.0f*kKmh)r.to200=t;
+        if(r.to90<0.0f && v>=0.9f*kModelTop)r.to90=t;
+        return true;
+    });
+    r.top=s.Speed();r.height=s.h.pos[1]-y0;
+    return r;
 }
 
-// The coordinated bank: flying forward (aim 20 deg down), the mouse swept right: the roll the attitude is asked is the
-// way a slide to the right rolls it (the lateral's sign), at about atan(V w / g) of the max tilt; level flight none.
-bool Banks() noexcept {
-    Heli h=Hovering(50.0f,kYawMost,false);
-    Pilot p=Fresh(kHover);
-    const Hand fly{20.0f*kPi/180.0f/kMaxTilt,0,0,0,10,0,0,0,0};
-    float level=0.0f;
-    for(int f=0;f<static_cast<int>(8.0f/kDt);++f){const Inputs in=Fly(p,h,fly,static_cast<float>(f)*kDt,f);level=in.rollIn;Step(h,in);}
-    const Hand sweep{20.0f*kPi/180.0f/kMaxTilt,0,0,8,10,1.0f,0,8.0f,120};
-    float roll=0.0f,expect=0.0f;
-    for(int f=static_cast<int>(8.0f/kDt);f<static_cast<int>(10.0f/kDt);++f) {
-        const Inputs in=Fly(p,h,sweep,static_cast<float>(f)*kDt,f);
-        roll=in.rollIn;expect=std::atan(h.vel[2]*std::fabs(h.yawRate)/aim::kGravity)/kMaxTilt;
-        Step(h,in);
+int WarThunder(const Craft& c) noexcept {
+    int bad=0;
+    std::printf("War Thunder table, %s, PlayerHeliSpeed %.0f m/s:\n",c.name,kModelTop);
+    Sim a(c,1.0f,false);
+    const Sprint r=Accelerate(a);
+    bad+=Row("0 -> 100 km/h",r.to100,"s",{3.0f,8.0f},"(WT helis ~4-6 s)");
+    bad+=Row("0 -> 200 km/h",r.to200,"s",{7.0f,18.0f},"(WT ~10-14 s)");
+    bad+=Row("0 -> 90 % of the top",r.to90,"s",{12.0f,28.0f},"(inertia: no instant speed)");
+    bad+=Row("top speed, W held 60 s",r.top,"m/s",{80.0f,90.0f},"(WT ~280-320 km/h)");
+    bad+=Row("  = km/h",r.top*3.6f,"km/h",{288.0f,324.0f},"");
+    bad+=Row("height drift, level flight 60 s",r.height,"m",{-5.0f,5.0f},"(the collective's neutral holds it)");
+    // Let go at the top (the flight mode): the drag alone (c1 v + c2 v^2) slows it.
+    {
+        Sim s=a;
+        const float t0=s.T(),v0=s.Speed();
+        float half=-1.0f,dist=0.0f,at10=-1.0f;
+        s.Hold(0.0f,0.0f,0.0f,90.0f,0.0f,0,[&]{
+            const float v=s.Speed();
+            if(half<0.0f && v<=0.5f*v0)half=s.T()-t0;
+            if(at10<0.0f)dist+=v*kDt;
+            if(at10<0.0f && v<=10.0f){at10=s.T()-t0;return false;}
+            return true;
+        });
+        bad+=Row("let go at the top: to half speed",half,"s",{6.0f,16.0f},"(coasts: drag, not a brake)");
+        bad+=Row("  ... coasting to 10 m/s",at10,"s",{20.0f,80.0f},"");
+        bad+=Row("  ... the distance it coasted",dist,"m",{600.0f,2500.0f},"");
     }
-    const bool ok=std::fabs(level)<0.05f && roll>0.3f*expect && roll>0.05f;
-    std::printf("%-28s %-36s roll input %.2f (a right slide's sign +; atan(V w/g) %.2f), level flight %.2f  %s\n",
-                "forward, mouse swept right","banks into the turn",roll,expect,level,ok ? "ok" : "WRONG");
+    // S held at the top: the disk tilted back against the motion, plus the drag.
+    {
+        Sim s=a;
+        const float t0=s.T();
+        float stop=-1.0f;
+        s.Hold(-1.0f,0.0f,0.0f,30.0f,0.0f,0,[&]{ if(s.Along()<=0.0f){stop=s.T()-t0;return false;} return true; });
+        bad+=Row("S at the top: to a stop",stop,"s",{5.0f,12.0f},"(a full tilt back + drag)");
+    }
+    // The hover mode at the top, the keys let go: its brake (PlayerHeliStopSec) at most a full tilt.
+    {
+        Sim s=a;s.p.hoverMode=true;
+        const float t0=s.T();
+        float stop=-1.0f;
+        s.Hold(0.0f,0.0f,0.0f,30.0f,0.0f,0,[&]{ if(s.Speed()<=1.0f){stop=s.T()-t0;return false;} return true; });
+        bad+=Row("hover mode let go at the top: under 1 m/s",stop,"s",{5.0f,14.0f},"(auto-brake, a full tilt at most)");
+        float drift=0.0f;
+        s.Hold(0.0f,0.0f,0.0f,5.0f,0.0f,0,[&]{ drift=std::fmax(drift,s.Speed());return true; });
+        bad+=Row("  ... then holds still (most speed in 5 s)",drift,"m/s",{0.0f,1.0f},"");
+    }
+    // A hard turn at the top, W held: the mouse swept right and held at the screen edge; the speed when the nose has turned 85 deg.
+    {
+        Sim s=a;
+        const float a0=s.h.a,t0=s.T(),v0=s.Speed();
+        float least=v0,at=-1.0f,left=0.0f;
+        s.Hold(1.0f,0.0f,0.0f,30.0f,1.0f,1800,[&]{
+            least=std::fmin(least,s.Speed());
+            if(at<0.0f && std::fabs(s.h.a-a0)>=85.0f*kPi/180.0f){at=s.T()-t0;left=s.Speed();return false;}
+            return true;
+        });
+        bad+=Row("hard 90 deg turn at the top: turned in",at,"s",{1.5f,15.0f},"");
+        bad+=Row("  ... speed left of the top",left/v0*100.0f,"%",{20.0f,80.0f},"(a hard turn bleeds speed)");
+        float back=-1.0f;
+        const float t1=s.T();
+        s.Hold(1.0f,0.0f,0.0f,40.0f,0.0f,0,[&]{ if(s.Speed()>=0.9f*v0){back=s.T()-t1;return false;} return true; });
+        bad+=Row("  ... back to 90 % of the top after",back,"s",{3.0f,30.0f},"");
+    }
+    // A climb at the top: W and Space held 15 s, the power paid for in speed.
+    {
+        Sim s=a;
+        const float y0=s.h.pos[1];
+        s.Hold(1.0f,0.0f,1.0f,15.0f);
+        const float climb=s.h.vel[1],v=s.Speed();
+        std::printf("  (climbing %.1f m/s, %.0f m up)\n",climb,s.h.pos[1]-y0);
+        bad+=Row("climbing at full collective: speed of the top",v/r.top*100.0f,"%",{70.0f,98.0f},"(a climb costs speed)");
+    }
+    // A dive: W and the brake key held 10 s from the top: faster than the top.
+    {
+        Sim s=a;
+        s.Hold(1.0f,0.0f,-1.0f,8.0f);
+        std::printf("  (sinking %.1f m/s)\n",-s.h.vel[1]);
+        bad+=Row("diving: speed of the top",s.Speed()/r.top*100.0f,"%",{100.5f,125.0f},"(a dive gains speed)");
+    }
+    // The sidestep: D held 20 s from a hover.
+    {
+        Sim s(c,1.0f,false);
+        s.Hold(0.0f,1.0f,0.0f,20.0f);
+        bad+=Row("D held 20 s: sideways speed",s.Across(),"m/s",{15.0f,25.0f},"(the fuselage's side drag)");
+        Sim b(c,1.0f,false);
+        b.Hold(-1.0f,0.0f,0.0f,30.0f);
+        bad+=Row("S held 30 s: backwards speed",-b.Along(),"m/s",{20.0f,35.0f},"(tail first)");
+    }
+    // Stores weighing it 1.3: slower.
+    {
+        Sim s(c,1.3f,false);
+        const Sprint w=Accelerate(s);
+        bad+=Row("stores x1.3: top speed",w.top,"m/s",{60.0f,0.97f*r.top},"(thrust / mass)");
+        bad+=Row("  ... 0 -> 200 km/h",w.to200,"s",{r.to200+1.0f,40.0f},"");
+    }
+    return bad;
+}
+
+// The coordinated bank: flying forward (W, the flight mode), the mouse swept right: the roll the attitude is asked is the
+// way a slide to the right rolls it (the lateral's +), level flight none.
+bool Banks() noexcept {
+    Sim s(k506,1.0f,false);
+    float level=0.0f;
+    s.Hold(1.0f,0.0f,0.0f,8.0f,0.0f,0,[&]{ return true; });
+    level=std::fabs(s.p.tilt.right/heliwt::kDiskTilt);
+    float roll=0.0f;
+    s.Hold(1.0f,0.0f,0.0f,1.0f,1.0f,20,[&]{ roll=std::fmax(roll,s.p.tilt.right/heliwt::kDiskTilt);return true; });
+    const bool ok=level<0.05f && roll>0.3f;
+    std::printf("%-28s %-36s roll input %.2f (a right slide's sign +), level flight %.2f  %s\n",
+                "forward, mouse swept right","banks into the turn",roll,level,ok ? "ok" : "WRONG");
     return ok;
 }
 
@@ -409,7 +549,8 @@ int main() {
                 g.pos[1],g.pos[2],setMost,still ? "ok" : "WRONG");
     bad+=still ? 0 : 1;
     bad+=CollectiveSteps() ? 0 : 1;
-    bad+=CyclicStep() ? 0 : 1;
+    bad+=WarThunder(k506);
+    bad+=WarThunder(kHeron);
     bad+=Banks() ? 0 : 1;
     bad+=FollowsTheMouse() ? 0 : 1;
     bad+=HoverRotors() ? 0 : 1;

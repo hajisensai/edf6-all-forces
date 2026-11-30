@@ -58,6 +58,7 @@
 #include "map_floor.h"
 #include "body506.h"
 #include "heliaim.h"
+#include "heli_wt.h"
 #include "airbound.h"
 #include "rotor_clear.h"
 #include "layout.h"
@@ -2696,7 +2697,7 @@ Assist* AssistOf(unsigned char* v) noexcept {
 //    the stock 0.001 / 0.0007 lag the collective by 17 / 24 s, and no throttle can make up for it (heliaim.h
 //    CollectiveThrottle; heli_aim_check's "before" rows porpoise +-10 m for 40 s after one climb);
 //  - the tilt smoothing (+0x1644, pitch = lerp(pitch, maxTilt x input, it) 0x654E69) to kPlayerTiltSmooth: the stock
-//    0.005 a frame lagged the nose 3 s behind the mouse. The tilt is only the attitude: the motion is the velocity law's.
+//    0.005 a frame lagged the nose 3 s behind the mouse. heli_wt.h eases its disk tilt (the force) at the same rate.
 constexpr float kPlayerTiltSmooth=0.05f;
 float AtLeast(float stock,float want) noexcept { return std::isfinite(stock) && stock>want ? stock : want; }
 void PlayerMouseTune(unsigned char* v,bool mouse) noexcept {
@@ -2719,13 +2720,25 @@ void PlayerMouseTune(unsigned char* v,bool mouse) noexcept {
             smooth<kTunedYawSmooth ? kTunedYawSmooth : smooth,yaw*180.0f/kPi,smooth);
 }
 
-void PlayerAssist(unsigned char* v,bool hoverMode=false) noexcept {
+// The mouse-aim flight (`mouse`) flies heli_wt.h's model through the stock law instead: its own b and d kept, k raised to
+// heliwt::Authority / b (b k the most a frame's stick moves its velocity), AimFly's NativeStick asking each step's change.
+void PlayerAssist(unsigned char* v,bool hoverMode=false,bool mouse=false) noexcept {
     const float sec=hoverMode ? Cfg().playerHeliStopSec : 0.0f;
     Assist* const a=AssistOf(v);
     if(!a)return;
     const float k=a->k,b=a->b,d=At<float>(v,kDamp);
     const float denom=1.0f-d*(1.0f-b),frames=std::fmax(sec*60.0f,15.0f);
     if(!std::isfinite(k+b+d) || k<=0.0f || b<=0.0f || b>=1.0f || d<=0.5f || d>=1.0f || denom<1e-6f)return;
+    if(mouse) {
+        const float authority=heliwt::Authority(d,b,Cfg().playerHeliSpeed);
+        if(!a->said) {
+            a->said=true;
+            Log("HELI v=%p player flight (War Thunder model): top %.1f m/s, stock b=%.5f d=%.4f k=%.2f -> b k=%.2f m/s a frame",v,
+                Cfg().playerHeliSpeed,b,d,k,authority);
+        }
+        Put<float>(v,kSpeedGain,authority/b);Put<float>(v,kBlend,b);
+        return;
+    }
     const float blend=1.0f-(1.0f-1.0f/frames)/d;
     const float nativeTop=b*k/denom,top=std::fmax(nativeTop,Cfg().heliSpeed);
     const float response=sec>0.0f && blend>b && blend<1.0f ? blend : b;
@@ -2742,15 +2755,16 @@ void PlayerAssist(unsigned char* v,bool hoverMode=false) noexcept {
 // the stock input (slot 55) copies LX, the trigger, LY and RX to the heli and never RY, so the mouse's Y only ever moved
 // the camera (heli-input-re.md §2, §4). After it (HeliFrame runs in its post-hook, crew.cpp InputHook, so slot 57 reads
 // this frame's values) the input block is written in three layers:
-//  1. the attitude wanted (aim::Instructor): the mouse's heading and keyboard pitch, the cyclic's forward speed for that pitch, the
-//     A / D slide, the collective's climb (Space / brake key; let go: the height held);
+//  1. the attitude wanted (aim::Instructor): the mouse's heading, the collective's climb (Space / brake key; let go: the
+//     height held in the hover mode); the rotor disk's tilt (heli_wt.h Wanted, the War Thunder model, 2026-11-30): W / S
+//     tilt it forward / back, A / D sideways, a turn banks it for its centripetal, the hover mode's keys let go brake;
 //  2. the attitude controller: the yaw onto the aim's heading through the native yaw lag's inverse (aim::PlayerYawInput;
-//     + grows the heading angle with a positive max yaw rate, aim::YawSign), the pitch the keyboard's (PlayerAttitudeHook
-//     hands it to the attitude function alone), the roll the slide's plus a coordinated turn's bank (aim::BankInput);
-//  3. the native input block: forward / lateral the velocity law's stick (aim::StockStick: the stock heli flies its
-//     velocity directly, docs/aircraft-re.md §2), the throttle the collective through the rotor lag's inverse
-//     (aim::CollectiveThrottle), on the actuators PlayerMouseTune quickens.
-// PlayerAssist's settle runs first: let go of the pitch the heli stops within PlayerHeliStopSec. On the ground (OnGround:
+//     + grows the heading angle with a positive max yaw rate, aim::YawSign), the pitch and roll the disk's tilt
+//     (PlayerAttitudeHook hands them to the attitude function alone);
+//  3. the native input block: forward / lateral the stick that makes the stock velocity law (docs/aircraft-re.md §2) take
+//     the model's step (heliwt::Accel: the tilt's thrust, the drag, the climb's trade; heliwt::NativeStick), the throttle
+//     the collective through the rotor lag's inverse (aim::CollectiveThrottle), on the actuators PlayerMouseTune quickens.
+// PlayerAssist runs first (its k the model's authority). On the ground (OnGround:
 // contact bit 1 with the map under it, not perched on a body) nothing horizontal and the stock throttle, Space
 // spinning it up to lift off; for kLiftOffMs after it no horizontal stick (the NPC's lift-off).
 // The readout (PlayerHeliHud) is gathered while the mouse flies it, the HUD (ini HeliFlightHud) is on or the warnings are
@@ -2772,6 +2786,7 @@ struct Pilot {
     float hover;                       // the rotor that holds its height (learned, StockThrottle)
     float prevHeading,yawRate;
     float pitchIn,rollIn;              // the attitude the controller asks this frame (PlayerAttitudeHook's pitch / roll input)
+    heliwt::Tilt tilt;                 // the rotor disk's tilt (heli_wt.h: eased toward the one wanted as the nose is)
     bool flying;                       // the mouse-aim flight wrote its input last frame (logged as it changes)
 };
 Pilot pilots[4];
@@ -2934,6 +2949,9 @@ float PlayerTop(const unsigned char* v) noexcept {
     return std::isfinite(top) && top>1.0f ? top : kTopSpeed;
 }
 
+// The War Thunder model's top speed (heli_wt.h) of the heli the mouse flies: ini PlayerHeliSpeed, its stores slowing it.
+float ModelTop(const unsigned char* v) noexcept { return heliwt::TopOf(Cfg().playerHeliSpeed,HeliMass(v)); }
+
 bool KeyDown(int vk) noexcept {
     if(vk<=0 || MapHoldsKeys())return false;   // the map view holds the player's keys (map.cpp)
     DWORD pid=0;
@@ -2963,33 +2981,39 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
     const float mx=SeatAxis(seat,kSeatRX),my=Cfg().playerJetInvertPitch ? ry : -ry,k=aim::kPerUnit*Cfg().playerJetMouseSpeed;
     // A world-held mouse direction: neither the screen boundary nor the moving hull recentres it.
     if(mx!=0.0f || my!=0.0f)aim::Move(p.aim,mx,my,k);
-    const float top=PlayerTop(v),maxTilt=At<float>(v,kPlayerMaxTilt);
+    const float top=Cfg().playerHeliSpeed,mass=HeliMass(v),maxTilt=At<float>(v,kPlayerMaxTilt);
     if(grounded)p.groundAt=ms;
     const bool lifting=ms-p.groundAt<kLiftOffMs;   // the NPC's lift-off: straight up, nothing horizontal
-    // 1. The attitude wanted.
+    const bool level=grounded || lifting;   // the disk level, nothing horizontal
+    // 1. The attitude wanted: the heading and the climb (the instructor), the disk's tilt (the War Thunder model).
     float pitch=0.0f;
-    aim::Want w=aim::Instructor(p.hold,p.aim,fwd,pos,p.vel,vert,side,top,kPlayerClimb,maxTilt,grounded,lifting,clear,fore,&pitch,
-                                p.mode.on);
-    if(!grounded && !lifting && !p.mode.on && std::fabs(fore)<0.05f && std::fabs(side)<0.05f) {
-        aim::Coast(w.vel,p.vel,dt);
-        p.hold.speed=vec::Dot(w.vel,fwd);
-    }
-    // 3. (the velocity first: the roll is built on its lateral) The cyclic's stick for the velocity.
-    float forward=0.0f,lateral=0.0f;
-    aim::StockStick(w.vel,p.vel,top,kBrakeGain,fwd,right,&forward,&lateral);
-    if(lifting)forward=lateral=0.0f;
+    aim::Want w=aim::Instructor(p.hold,p.aim,fwd,pos,p.vel,vert,side,ModelTop(v),kPlayerClimb,maxTilt,grounded,lifting,clear,fore,
+                                &pitch,p.mode.on);
     // 2. The attitude controller. The native yaw channel is a lagged heading offset, not a rate: compensate its current
-    // state and the native spring conversion (aim::PlayerYawInput). The pitch the keyboard's; the roll the slide's plus the
-    // turn's bank (the course command, not a feedback from the bank's own native heading transient).
+    // state and the native spring conversion (aim::PlayerYawInput). The disk banks for the turn the course commands (not
+    // for the yaw measured: the bank's own native heading transient fed back into it, heli_yaw_native_audit.py).
     const float heading=std::atan2(fwd[0],fwd[2]);
     const float maxYaw=At<float>(v,kMaxYaw);
     const float spring=At<float>(v,kPlayerYawSpring),blend=At<float>(v,kYawSmooth),state=At<float>(v,kPlayerYawState);
     const float rateLimit=Cfg().heliYawRate>0.0f ? Cfg().heliYawRate*kPi/180.0f : std::fabs(maxYaw)*spring*60.0f;
     const float off=Wrap(std::atan2(w.face[0],w.face[2])-heading);
     const float yaw=aim::PlayerYawInput(off,p.yawRate,rateLimit,maxYaw,state,blend,spring);
-    p.pitchIn=maxTilt>1e-3f ? Clamp(-pitch/maxTilt,-1.0f,1.0f) : 0.0f;
-    const float bank=aim::PlayerBankInput(p.hold.speed,off,rateLimit,maxTilt,fwd,right);
-    p.rollIn=grounded ? lateral : Clamp(lateral+bank,-1.0f,1.0f);
+    const float turn=Clamp(off*aim::kTurnGain,-rateLimit,rateLimit);
+    const heliwt::Ask ask{fore,side,turn,p.mode.on ? Cfg().playerHeliStopSec : 0.0f,level};
+    const heliwt::Tilt want=heliwt::Wanted(ask,p.vel,fwd,right);
+    if(level)p.tilt=heliwt::Tilt{0.0f,0.0f};
+    else heliwt::Ease(p.tilt,want,At<float>(v,kTiltSmooth),dt);
+    p.pitchIn=Clamp(want.fore/heliwt::kDiskTilt,-1.0f,1.0f);   // the native nose eases to it as the model's disk does
+    p.rollIn=Clamp(want.right/heliwt::kDiskTilt,-1.0f,1.0f);
+    // 3. The stick that makes the stock law take the model's step (nothing horizontal on the ground or lifting off).
+    float forward=0.0f,lateral=0.0f,acc[3]={0.0f,0.0f,0.0f};
+    if(!level) {
+        heliwt::Accel(p.tilt,p.vel,fwd,right,top,mass,acc);
+        heliwt::NativeStick(p.vel,acc,At<float>(v,kDamp),FlightNow(v).blend,At<float>(v,kSpeedGain),fwd,right,&forward,&lateral);
+    }
+    // The HUD's speed set: where the tilt is taking it (W / S), 0 the hover mode's brake, else (coasting) the speed it has.
+    const float along=p.vel[0]*fwd[0]+p.vel[2]*fwd[2];
+    p.hold.speed=level ? 0.0f : fore!=0.0f ? heliwt::Heading(want,top,mass) : ask.stopSec>0.0f ? 0.0f : along;
     Put<float>(v,kInLateral,lateral);Put<float>(v,kInForward,forward);Put<float>(v,kInW,1.0f);Put<float>(v,kInYaw,yaw);
     // 3. The collective. Space spins up the rotor on the ground; W/S never add lift.
     if(!grounded) {
@@ -3001,13 +3025,14 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
                                         aim::ManualCollectiveThrottle(vert,p.hover,actual,rotor);
         Put<float>(v,kInThrottle,throttle);
     } else if(vert>0.0f)Put<float>(v,kInThrottle,1.0f);
-    if(!p.flying)Log("HELI v=%p the mouse-aim flight (instructor): top %.1f m/s, hover rotor %.3f, max tilt %.0f deg",v,top,p.hover,
-                     maxTilt*180.0f/kPi);
+    if(!p.flying)Log("HELI v=%p the mouse-aim flight (instructor, War Thunder model): top %.1f m/s (x%.3f stores), hover rotor %.3f, "
+                     "max tilt %.0f deg",v,ModelTop(v),mass,p.hover,maxTilt*180.0f/kPi);
     if(Cfg().debug && ms-p.inputLogAt>=1000) {
         p.inputLogAt=ms;
         Log("HELI INPUT v=%p mouse=(%.3f,%.3f) vert=%.0f side=%.2f set=%.2f climb=%.2f aim=(%.3f,%.3f,%.3f) pitch=%.3f roll=%.3f "
-            "move=%.3f yaw=%.3f rate=%.3f bank=%.3f state=%.4f ground=%d lift=%d",v,mx,my,vert,side,p.hold.speed,w.climb,p.aim[0],
-            p.aim[1],p.aim[2],p.pitchIn,p.rollIn,forward,yaw,p.yawRate,bank,state,grounded,lifting);
+            "move=%.3f/%.3f yaw=%.3f rate=%.3f tilt=(%.3f,%.3f) acc=(%.2f,%.2f) state=%.4f ground=%d lift=%d",v,mx,my,vert,side,
+            p.hold.speed,w.climb,p.aim[0],p.aim[1],p.aim[2],p.pitchIn,p.rollIn,forward,lateral,yaw,p.yawRate,p.tilt.fore,p.tilt.right,
+            acc[0],acc[2],state,grounded,lifting);
     }
     p.flying=true;
     PilotView view{p.ref,seat,ms,{p.aim[0],p.aim[1],p.aim[2]}};PublishPilotView(view);
@@ -3026,7 +3051,7 @@ void PublishHud(const Pilot& p,unsigned char* v,const float* pos,bool grounded,f
     f.ground=clear!=kNoGround;f.clear=f.ground ? clear : pos[1];f.climb=p.vel[1];
     f.hp=At<float>(v,kHp);f.hpMax=At<float>(v,kHpMax);
     f.keys=keys;f.aiming=p.flying;f.collective=p.flying;f.holding=p.hold.holding;f.landed=grounded;f.hoverMode=p.mode.on;
-    f.setSpeed=p.hold.speed;f.top=PlayerTop(v);
+    f.setSpeed=p.hold.speed;f.top=p.flying ? ModelTop(v) : PlayerTop(v);
     const float engine=At<float>(v,kRotor);   // its rotor is its engine: the collective's throttle drives it (CollectiveThrottle)
     f.power=std::isfinite(engine) ? Clamp(engine,0.0f,1.0f) : -1.0f;
     // The ground-proximity warning (warn.cpp), off the ground: sinking faster than the descent key's kPlayerClimb (plus
@@ -3100,7 +3125,10 @@ void PlayerHeli(unsigned char* v) noexcept {
         p->hold=aim::Hold{};
         Log("HELI v=%p player switched to %s",v,p->mode.on ? "hover" : "flight");
     }
-    PlayerAssist(v,p->mode.on);
+    const unsigned char* seat=SeatAt(v,0);
+    const bool keys=At<unsigned char>(seat,kSeatPad)==0;
+    const bool mouse=Cfg().heliMouseAim && keys && playerAttitudeNext;
+    PlayerAssist(v,p->mode.on,mouse);
     const float* pos=reinterpret_cast<const float*>(v+kPosition);
     const float dt=GameStep(ms-p->lastMs);   // game time: a slow frame moved it no more than 1/60 s (body506.h)
     p->lastMs=ms;p->seen=ms;
@@ -3114,9 +3142,6 @@ void PlayerHeli(unsigned char* v) noexcept {
     // locked the sidestep for kLiftOffMs.
     const float clear=GroundClearance(pos);
     const bool grounded=OnGround((v[kContact]&kContactGround)!=0,rayOk,clear==kNoGround ? -1.0f : clear);
-    const unsigned char* seat=SeatAt(v,0);
-    const bool keys=At<unsigned char>(seat,kSeatPad)==0;
-    const bool mouse=Cfg().heliMouseAim && keys && playerAttitudeNext;
     PlayerMouseTune(v,mouse);
     if(mouse)AimFly(*p,v,seat,pos,fwd,right,grounded,clear==kNoGround ? -1.0f : clear,dt,ms);
     else {

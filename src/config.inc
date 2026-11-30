@@ -30,7 +30,8 @@
     DWORD heliLandMs=5000;          // it lands by a player who stood still, with no enemy near, this long; 0 = never (it orbits)
     float heliSpeed=65.0f;          // m/s at full stick (0 or below the stock speed: stock)
     float heliAgility=4.0f;         // seconds (time constant) to reach it
-    float playerHeliStopSec=1.0f;   // a stock heli's horizontal response in hover mode (s; 0: stock damping)
+    float playerHeliSpeed=85.0f;    // m/s: the top speed of a stock heli the player flies with the mouse (full forward tilt; its stores slow it)
+    float playerHeliStopSec=1.0f;   // hover mode: the time constant the keys let go brake a stock heli to a stop in (s; 0: it coasts)
     int heliHoverKey=0x48;          // H while piloting a rotorcraft: flight / hover
     int heliHoverButton=0;          // optional XInput chord
     bool playerHeliGunSight=true;   // a stock heli the player flies or mans: our gun sight (boresight, impact pipper), its gun's red aim line hidden
@@ -655,6 +656,7 @@
     n.heliLandMs=static_cast<DWORD>(ReadInt(L"HeliLandMs",n.heliLandMs));
     n.heliSpeed=ReadFloat(L"HeliSpeed",n.heliSpeed);
     n.heliAgility=ReadFloat(L"HeliAgility",n.heliAgility);
+    n.playerHeliSpeed=ReadFloat(L"PlayerHeliSpeed",n.playerHeliSpeed);
     n.playerHeliStopSec=ReadFloat(L"PlayerHeliStopSec",n.playerHeliStopSec);
     n.heliHoverKey=ReadInt(L"HeliHoverKey",static_cast<DWORD>(n.heliHoverKey));
     n.heliHoverButton=ReadInt(L"HeliHoverButton",static_cast<DWORD>(n.heliHoverButton));
@@ -1186,6 +1188,8 @@
     // heli.cpp Tune rewrites the speed only with a time constant of at least half a second (30 frames).
     Fix("HeliSpeed",n.heliSpeed,0.0f,200.0f);
     Fix("HeliAgility",n.heliAgility,0.5f,60.0f);
+    // heli_wt.h: the War Thunder style flight of a stock heli the player flies with the mouse (HeliMouseAim).
+    Fix("PlayerHeliSpeed",n.playerHeliSpeed,20.0f,200.0f);
     Fix("PlayerHeliStopSec",n.playerHeliStopSec,0.0f,10.0f);
     n.heliHoverKey=static_cast<int>(FixInt("HeliHoverKey",n.heliHoverKey,0,254));
     n.heliHoverButton=static_cast<int>(FixInt("HeliHoverButton",n.heliHoverButton,0,0xFFFF));
