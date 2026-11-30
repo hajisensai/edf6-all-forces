@@ -15,8 +15,8 @@
 //    CPU when the chunk is built (calls 0x10C940 / 0x10C9A0 into 0x10D8A0, the device in rdx); a dug leaf is rebuilt
 //    on the depth grid (Rebuild: subdivided, normals recomputed) into a new chunk image G (a copy of L with its own
 //    vertex buffer L+0x140 and index buffers mesh+8) and L+0xF8 is pointed at G;
-//  - collision: the piece's height field underlay (map_underlay.py, hknpDefaultHeightFieldGeometry vtable 0x18BBB00)
-//    is lowered by the same depths on the same grid (the dig grid IS the field's sample grid), updateRegion 0xE3C530;
+//  - collision: the piece's height field underlay (map_underlay.py, hknpDefaultHeightFieldGeometry vtable 0x18BBB00;
+//    in the world one instance of the compound the game merges the model's bodies into, terraindig::hk) is lowered by the same depths on the same grid (the dig grid IS the field's sample grid), updateRegion 0xE3C530;
 //    the ground mesh instance over a dug point (the stock collision: render = collision) is disabled
 //    (hknpShapeInstance, stride 0x40, flags u16 at +0x1E bit 0x40), so the field carries what stands there: only an
 //    instance the installer measured lying on the field (DESTRUCT ground gaps, at most kGapMost above it), never a
@@ -92,11 +92,10 @@ constexpr std::size_t kWorldVtbl=0x18BC9C0,kWorldBodies=0x18,kWorldBodyCount=0x2
                       kBodyId=0x50,kBodyShape=0x78;
 constexpr std::size_t kFieldGeomVtbl=0x18BBB00,kShapeGeom=0x48,kShapeIntSizeX=0x58,kShapeIntToFloat=0x80,
                       kGeomStorage=0x18,kGeomStorageSize=0x20,kGeomResX=0x3C,kGeomResZ=0x40,kGeomScale=0x44,kGeomOffset=0x48;
-// hknpCompoundShape: its instances an hkRelArray at +0x48 (i64 offset from +0x48), their count i32 at +0x50; the shape
-// key's top numShapeKeyBits (u8 at shape +0x14, = count's bit length) the instance. hknpShapeInstance: 0x40 bytes,
-// flags u16 at +0x1E (0x40 enabled, 0x01 a free slot).
-constexpr std::size_t kShapeKeyBits=0x14,kCompoundRel=0x48,kCompoundCount=0x50,kInstanceSize=0x40,kInstanceFlags=0x1E;
-constexpr std::uint16_t kInstanceEnabled=0x40,kInstanceFree=0x01;
+// Compounds and their instances (the merged model compound that holds the underlay, the ground compounds): the walk is
+// terraindig::hk (terrain_destruct_logic.h).
+using terraindig::hk::kInstanceFlags;
+using terraindig::hk::kInstanceEnabled;
 constexpr float kFieldMismatch=0.5f;   // m a field sample may sit under its render surface and still be dug with it
 constexpr int kMostLogs=64;
 constexpr std::size_t kMostHeard=256;   // blasts waiting for the tick (a frame of more is cut)
@@ -142,6 +141,7 @@ std::shared_ptr<const terraindig::Destruct> CurrentDestruct() noexcept {
 
 // --------------------------------------------------------------------------------------------------- placed pieces
 struct Field {
+    unsigned char* top=nullptr;     // the body's shape the field is in (itself, or the model's merged compound)
     unsigned char* shape=nullptr;
     std::uint16_t* storage=nullptr;
     std::int32_t resX=0,resZ=0;
@@ -268,7 +268,10 @@ void MapLoading(const wchar_t* path) {
     if(load==terraindig::Load::ok){destruct=d;filter.swap(leaves);}
     else{destruct.reset();filter.clear();}
     ReleaseSRWLockExclusive(&dataLock);
-    if(load==terraindig::Load::ok)
+    if(load==terraindig::Load::ok && d->pieces.empty())   // a city map: its ground is model blocks, no FMB piece (layer D digs FMB)
+        Log("TERRAINDIG map %ls: 0 pieces: no FMB terrain piece on this map (its ground is model blocks): nothing dug, hash %016llx",
+            name.c_str(),static_cast<unsigned long long>(d->hash));
+    else if(load==terraindig::Load::ok)
         Log("TERRAINDIG map %ls: %zu pieces (%zu placed once, dug), %zu placements, hash %016llx",name.c_str(),
             d->pieces.size(),once,d->instances.size(),static_cast<unsigned long long>(d->hash));
     else Log("TERRAINDIG map %ls: %ls %s (%s): nothing dug on this map",name.c_str(),file.c_str(),
@@ -491,41 +494,53 @@ const unsigned char* Body(const unsigned char* world,std::uint32_t id) noexcept 
     const unsigned char* b=bodies+static_cast<std::size_t>(index)*kBodySize;
     return Readable(b,kBodySize) && (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)==index ? b : nullptr;
 }
-// The piece's height field underlay: a field body in the placement's space, its first sample near the piece's corner.
-bool FindField(Placed& p) noexcept {
+// The piece's height field underlay: a field in the placement's space, its first sample near the piece's corner. The
+// field is one instance of the model's merged compound (terraindig::hk: the game merges a model's bodies when it builds
+// them), or a body of its own when it is the model's only shape: every body's shape tree is walked.
+bool FindField(Placed& p,std::size_t* fieldsSeen) noexcept {
+    *fieldsSeen=0;
     const unsigned char* world=HavokWorld();
     if(!world)return false;
     const auto bodies=At<const unsigned char*>(world,kWorldBodies);
     const std::uint32_t count=At<std::uint32_t>(world,kWorldBodyCount);
     const terraindig::Piece& c=p.d->pieces[p.piece];
+    const auto readable=[](const void* q,std::size_t n){ return Readable(q,n); };
     float best=1e30f;
     for(std::uint32_t k=0;bodies && k<count && k<0x400000;++k) {
         const unsigned char* b=bodies+static_cast<std::size_t>(k)*kBodySize;
         if(!Readable(b,kBodySize))continue;
-        auto* shape=At<unsigned char*>(b,kBodyShape);
-        if(!shape || !Readable(shape,0xC0))continue;
-        auto* geom=At<unsigned char*>(shape,kShapeGeom);
-        if(!geom || !Readable(geom,0x50) || At<const unsigned char*>(geom,0)!=image+kFieldGeomVtbl)continue;
-        const float* s=reinterpret_cast<const float*>(shape+kShapeIntToFloat);
-        const std::int32_t resX=At<std::int32_t>(geom,kGeomResX),resZ=At<std::int32_t>(geom,kGeomResZ);
-        auto* storage=At<std::uint16_t*>(geom,kGeomStorage);
-        if(std::fabs(s[1]-1.0f)>1e-4f || !(s[0]>0.0f) || !(s[2]>0.0f) || resX<2 || resZ<2 || resX>0x10000 || resZ>0x10000 ||
-           At<std::int32_t>(shape,kShapeIntSizeX)+1!=resX || At<std::int32_t>(geom,kGeomStorageSize)!=resX*resZ ||
-           !storage || !Readable(storage,static_cast<std::size_t>(resX)*static_cast<std::size_t>(resZ)*2,true))continue;
-        // The body's rotation must be the placement's (the field's axes along the piece's).
-        const float* r=reinterpret_cast<const float*>(b);
-        bool aligned=true;
-        for(int col=0;col<3;++col)for(int e=0;e<3;++e)aligned=aligned && std::fabs(r[col*4+e]-p.m[col*4+e])<1e-3f;
-        if(!aligned)continue;
-        float local[3];
-        ToModel(p.m,reinterpret_cast<const float*>(b+kBodyPos),local);
-        if(std::fabs(local[1])>1.0f || local[0]<c.lo[0]-1.0f || local[0]>c.hi[0]+1.0f || local[2]<c.lo[2]-1.0f ||
-           local[2]>c.hi[2]+1.0f)continue;
-        const float off=std::fabs(local[0]-c.lo[0])+std::fabs(local[2]-c.lo[2]);
-        if(off>=best)continue;
-        best=off;
-        p.undo.field={shape,storage,resX,resZ,At<float>(geom,kGeomScale),At<float>(geom,kGeomOffset),local[1]};
-        p.grid={local[0],local[2],s[0],s[2],resX,resZ};
+        auto* top=At<unsigned char*>(b,kBodyShape);
+        if(!top)continue;
+        terraindig::hk::Pose pose;
+        for(int col=0;col<3;++col)for(int e=0;e<4;++e)pose.r[col*4+e]=reinterpret_cast<const float*>(b)[col*4+e];
+        std::memcpy(pose.t,b+kBodyPos,12);
+        terraindig::hk::FindLeaves(top,pose,readable,[&](const unsigned char* leaf,const terraindig::hk::Pose& at) {
+            auto* shape=const_cast<unsigned char*>(leaf);
+            if(!Readable(shape,0xC0))return;
+            auto* geom=At<unsigned char*>(shape,kShapeGeom);
+            if(!geom || !Readable(geom,0x50) || At<const unsigned char*>(geom,0)!=image+kFieldGeomVtbl)return;
+            ++*fieldsSeen;
+            if(at.scaled)return;   // a scaled instance: its samples are not the grid the dig writes
+            const float* s=reinterpret_cast<const float*>(shape+kShapeIntToFloat);
+            const std::int32_t resX=At<std::int32_t>(geom,kGeomResX),resZ=At<std::int32_t>(geom,kGeomResZ);
+            auto* storage=At<std::uint16_t*>(geom,kGeomStorage);
+            if(std::fabs(s[1]-1.0f)>1e-4f || !(s[0]>0.0f) || !(s[2]>0.0f) || resX<2 || resZ<2 || resX>0x10000 || resZ>0x10000 ||
+               At<std::int32_t>(shape,kShapeIntSizeX)+1!=resX || At<std::int32_t>(geom,kGeomStorageSize)!=resX*resZ ||
+               !storage || !Readable(storage,static_cast<std::size_t>(resX)*static_cast<std::size_t>(resZ)*2,true))return;
+            // The field's rotation in the world must be the placement's (the field's axes along the piece's).
+            bool aligned=true;
+            for(int col=0;col<3;++col)for(int e=0;e<3;++e)aligned=aligned && std::fabs(at.r[col*4+e]-p.m[col*4+e])<1e-3f;
+            if(!aligned)return;
+            float local[3];
+            ToModel(p.m,at.t,local);
+            if(std::fabs(local[1])>1.0f || local[0]<c.lo[0]-1.0f || local[0]>c.hi[0]+1.0f || local[2]<c.lo[2]-1.0f ||
+               local[2]>c.hi[2]+1.0f)return;
+            const float off=std::fabs(local[0]-c.lo[0])+std::fabs(local[2]-c.lo[2]);
+            if(off>=best)return;
+            best=off;
+            p.undo.field={top,shape,storage,resX,resZ,At<float>(geom,kGeomScale),At<float>(geom,kGeomOffset),local[1]};
+            p.grid={local[0],local[2],s[0],s[2],resX,resZ};
+        });
     }
     return p.undo.field.storage!=nullptr;
 }
@@ -552,10 +567,16 @@ bool Resolve(Placed& p) noexcept {
         Log("TERRAINDIG instance %u: %u of %u leaves without their copy: not dug",p.instance,missing,c.leafCount);
         return false;
     }
-    if(!FindField(p)){Log("TERRAINDIG instance %u: no height field underlay found: not dug",p.instance);return false;}
-    Log("TERRAINDIG instance %u: %zu leaves, field %dx%d step %.3f x %.3f at %.2f %.2f %.2f (model)",p.instance,
+    std::size_t fields=0;
+    if(!FindField(p,&fields)) {
+        Log("TERRAINDIG instance %u: no height field underlay found (%zu height fields in the world, none on this piece): not dug",
+            p.instance,fields);
+        return false;
+    }
+    Log("TERRAINDIG instance %u: %zu leaves, field %dx%d step %.3f x %.3f at %.2f %.2f %.2f (model), %s",p.instance,
         p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,static_cast<double>(p.grid.sx),static_cast<double>(p.grid.sz),
-        static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),static_cast<double>(p.grid.z0));
+        static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),static_cast<double>(p.grid.z0),
+        p.undo.field.top==p.undo.field.shape ? "a body of its own" : "in the model's compound");
     p.usable=true;
     return true;
 }
@@ -660,20 +681,20 @@ void DisableGroundOver(Placed& p,const unsigned char* world,float x,float surfac
     const std::uint32_t id=Rd<std::uint32_t>(col.raw,0x78),key=Rd<std::uint32_t>(col.raw,0x7C);
     const unsigned char* body=Body(world,id);
     if(!body)return;
+    auto* top=At<unsigned char*>(body,kBodyShape);
+    if(!top)return;
+    // This piece's: the body that holds its field (the model's merged compound), or one at the placement.
     const float* t=reinterpret_cast<const float*>(body+kBodyPos);
-    if(std::fabs(t[0]-p.m[12])>0.05f || std::fabs(t[1]-p.m[13])>0.05f || std::fabs(t[2]-p.m[14])>0.05f)return;   // not this piece's
-    auto* compound=At<unsigned char*>(body,kBodyShape);
-    if(!compound || compound==p.undo.field.shape || !Readable(compound,0x58))return;
-    const std::int32_t count=At<std::int32_t>(compound,kCompoundCount);
-    const std::int64_t rel=At<std::int64_t>(compound,kCompoundRel);
-    const unsigned bits=At<std::uint8_t>(compound,kShapeKeyBits);
-    if(count<=0 || count>0x10000 || !rel || bits==0 || bits>16 || (static_cast<std::uint32_t>(count)>>bits)!=0)return;
-    const std::uint32_t index=key>>(32-bits);
-    if(index>=static_cast<std::uint32_t>(count))return;
-    unsigned char* inst=compound+kCompoundRel+rel+static_cast<std::ptrdiff_t>(index)*static_cast<std::ptrdiff_t>(kInstanceSize);
-    if(!Readable(inst,kInstanceSize,true))return;
+    if(top!=p.undo.field.top &&
+       (std::fabs(t[0]-p.m[12])>0.05f || std::fabs(t[1]-p.m[13])>0.05f || std::fabs(t[2]-p.m[14])>0.05f))return;
+    terraindig::hk::KeyHit kh;
+    if(!terraindig::hk::KeyToInstance(top,key,p.undo.field.shape,[](const void* q,std::size_t n){ return Readable(q,n); },&kh))
+        return;
+    unsigned char* inst=kh.inst;
+    if(!Readable(inst,terraindig::hk::kInstanceSize,true))return;
     auto& flags=*reinterpret_cast<std::uint16_t*>(inst+kInstanceFlags);
-    if(!(flags&kInstanceEnabled) || (flags&kInstanceFree) || p.undo.instances.count(inst))return;
+    if(!(flags&kInstanceEnabled) || p.undo.instances.count(inst))return;
+    const std::uint32_t count=kh.count,index=kh.index;
     const float gap=terraindig::GroundGap(*p.d,p.piece,static_cast<std::uint32_t>(count),index);
     if(!(gap<=terraindig::kGapMost)) {
         if(p.offGround.insert(index).second && logs++<kMostLogs)

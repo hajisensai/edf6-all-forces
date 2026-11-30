@@ -443,6 +443,127 @@ inline bool GetEvent(const unsigned char* in,std::size_t n,Event& e) noexcept {
            e.radius<1000.0f && e.depth>0.0f && e.depth<=kMaxDepth && e.seq>0;
 }
 
+// ------------------------------------------------------------------------------------------- Havok shape trees
+// The game merges the bodies of one model into an hknpCompoundShape when it builds them (0x142C40 -> 0x181420, more
+// than one shape: docs/map-redesign-re-underlay-crash.md §2.5; the TRAINCITY dump's body 1 a compound of 2 instances,
+// instance 1 the underlay field). So a terrain piece's underlay (its own body `<model>.<node>_edf6underlay0` in the
+// MAD) is in the world as one instance of a compound next to the piece's ground compound, not as a body of its own:
+// the field is found by walking each body's shape tree (FindLeaves), and a ray's shape key is followed down the same
+// tree (KeyToInstance), so the instance turned off is the ground mesh's in its own compound, never the field nor the
+// whole ground compound the merged compound holds.
+// hknpShape: type u8 +0x18, dispatch type u8 +0x19 (0xEBCE6D), numShapeKeyBits u8 +0x14. hknpCompoundShape: instances
+// an hkRelArray at +0x48 (i64 from +0x48), count i32 +0x50. hknpShapeInstance (0x40, the child walk 0xDC5760): rotation
+// quaternion xyzw +0x00 (0xDC5B3D), translation +0x10 (0xDC5B2A), scale +0x20 (0xDC5D6A), flags u8/u16 +0x1E (0x40
+// enabled 0xDC5816, 0x04 rotated, 0x08 scaled 0xDC5AED, 0x01 a free slot), the child shape an i64 relative pointer at
+// +0x30 (from +0x30, 0 = none: 0xDC59B3..0xDC59CA). A shape key: the compound's instance in its top numShapeKeyBits
+// bits, the child's key in the bits below, shifted up (the caller's convention since the first single-level version).
+// `readable(p, n)`: whether n bytes at p may be read (the game's memory; a test's own buffers).
+namespace hk {
+constexpr std::size_t kShapeKeyBits=0x14,kShapeType=0x18,kShapeDispatch=0x19,kCompoundRel=0x48,kCompoundCount=0x50,
+                      kCompoundHead=0x58,kInstanceSize=0x40,kInstanceQuat=0x00,kInstancePos=0x10,kInstanceScale=0x20,
+                      kInstanceFlags=0x1E,kInstanceShape=0x30;
+constexpr std::uint8_t kTypeCompound=11,kDispatchComposite=3;
+constexpr std::uint16_t kInstanceEnabled=0x40,kInstanceFree=0x01,kInstanceScaled=0x08;
+constexpr int kMostDepth=4;   // compounds in compounds walked at most
+constexpr std::int32_t kMostInstances=0x10000;
+
+// A shape's place in the world: r[c*4+e] the image of axis c (a body's own layout at body+0), t its origin.
+struct Pose { float r[12]={1,0,0,0, 0,1,0,0, 0,0,1,0}; float t[3]={}; bool scaled=false; };
+
+template<class T> T Rd(const unsigned char* p,std::size_t off) noexcept { T v;std::memcpy(&v,p+off,sizeof v);return v; }
+
+// The compound's instances (first, count, numShapeKeyBits), or false when `shape` is not a well-formed compound.
+template<class R> bool Instances(const unsigned char* shape,R&& readable,const unsigned char** first,std::int32_t* count,
+                                 unsigned* bits) noexcept {
+    if(!shape || !readable(shape,kCompoundHead))return false;
+    if(Rd<std::uint8_t>(shape,kShapeType)!=kTypeCompound || Rd<std::uint8_t>(shape,kShapeDispatch)!=kDispatchComposite)
+        return false;
+    const std::int32_t n=Rd<std::int32_t>(shape,kCompoundCount);
+    const std::int64_t rel=Rd<std::int64_t>(shape,kCompoundRel);
+    const unsigned b=Rd<std::uint8_t>(shape,kShapeKeyBits);
+    if(n<=0 || n>kMostInstances || !rel || b==0 || b>16 || (static_cast<std::uint32_t>(n)>>b)!=0)return false;
+    const unsigned char* f=shape+kCompoundRel+rel;
+    if(!readable(f,static_cast<std::size_t>(n)*kInstanceSize))return false;
+    *first=f;*count=n;*bits=b;
+    return true;
+}
+// An instance's child shape (its relative pointer), null for none.
+inline const unsigned char* Child(const unsigned char* inst) noexcept {
+    const std::int64_t rel=Rd<std::int64_t>(inst,kInstanceShape);
+    return rel ? inst+kInstanceShape+rel : nullptr;
+}
+// The child's pose: the parent's after the instance's rotation and translation.
+inline Pose Compose(const Pose& parent,const unsigned char* inst) noexcept {
+    float q[4],tr[3];
+    std::memcpy(q,inst+kInstanceQuat,16);std::memcpy(tr,inst+kInstancePos,12);
+    const float x=q[0],y=q[1],z=q[2],w=q[3];
+    const float m[3][3]={{1-2*(y*y+z*z),2*(x*y+z*w),2*(x*z-y*w)},     // the instance's image of x
+                         {2*(x*y-z*w),1-2*(x*x+z*z),2*(y*z+x*w)},     // of y
+                         {2*(x*z+y*w),2*(y*z-x*w),1-2*(x*x+y*y)}};    // of z
+    const auto turn=[&](const float* v,float* out) {
+        for(int e=0;e<3;++e)out[e]=v[0]*parent.r[e]+v[1]*parent.r[4+e]+v[2]*parent.r[8+e];
+    };
+    Pose c;
+    for(int a=0;a<3;++a){turn(m[a],c.r+a*4);c.r[a*4+3]=0.0f;}
+    turn(tr,c.t);
+    for(int e=0;e<3;++e)c.t[e]+=parent.t[e];
+    c.scaled=parent.scaled || (Rd<std::uint16_t>(inst,kInstanceFlags)&kInstanceScaled)!=0;
+    return c;
+}
+// f(shape, pose) for every shape of the tree under `shape` that is not a compound (the top itself when it is none),
+// through enabled instances only.
+template<class R,class F> void FindLeaves(const unsigned char* shape,const Pose& pose,R&& readable,F&& f,int depth=0) {
+    const unsigned char* first=nullptr;
+    std::int32_t n=0;
+    unsigned bits=0;
+    if(!Instances(shape,readable,&first,&n,&bits)) {
+        if(shape)f(shape,pose);
+        return;
+    }
+    if(depth>=kMostDepth)return;
+    for(std::int32_t k=0;k<n;++k) {
+        const unsigned char* inst=first+static_cast<std::size_t>(k)*kInstanceSize;
+        const std::uint16_t flags=Rd<std::uint16_t>(inst,kInstanceFlags);
+        if(!(flags&kInstanceEnabled) || (flags&kInstanceFree))continue;
+        if(const unsigned char* child=Child(inst))FindLeaves(child,Compose(pose,inst),readable,f,depth+1);
+    }
+}
+// The instance a ray's shape key names under `top`: the innermost compound's instance whose child is not a compound
+// (the ground mesh), with that compound's count and the index. False when the key leaves the tree, names a free slot or
+// a turned-off compound on the way, or ends on `field` (the underlay is never turned off) or on a shape that is no
+// compound's child (a body of one mesh: nothing to turn off).
+struct KeyHit { unsigned char* inst=nullptr; std::uint32_t count=0,index=0; };
+template<class R> bool KeyToInstance(unsigned char* top,std::uint32_t key,const unsigned char* field,R&& readable,
+                                     KeyHit* out) noexcept {
+    const unsigned char* shape=top;
+    for(int depth=0;depth<kMostDepth;++depth) {
+        const unsigned char* first=nullptr;
+        std::int32_t n=0;
+        unsigned bits=0;
+        if(shape==field || !Instances(shape,readable,&first,&n,&bits))return false;
+        const std::uint32_t index=key>>(32-bits);
+        if(index>=static_cast<std::uint32_t>(n))return false;
+        const unsigned char* inst=first+static_cast<std::size_t>(index)*kInstanceSize;
+        const std::uint16_t flags=Rd<std::uint16_t>(inst,kInstanceFlags);
+        if(flags&kInstanceFree)return false;
+        const unsigned char* child=Child(inst);
+        if(!child || child==field)return false;
+        const unsigned char* f2=nullptr;
+        std::int32_t n2=0;
+        unsigned b2=0;
+        if(Instances(child,readable,&f2,&n2,&b2)) {
+            if(!(flags&kInstanceEnabled))return false;
+            key<<=bits;
+            shape=child;
+            continue;
+        }
+        out->inst=const_cast<unsigned char*>(inst);out->count=static_cast<std::uint32_t>(n);out->index=index;
+        return true;
+    }
+    return false;
+}
+}  // namespace hk
+
 // One blast's identity, so the two paths a bullet's blast takes into 0x542860 in one frame dig once.
 struct Seen { const void* gdi=nullptr; float centre[3]={}; std::uint64_t frame=0; };
 inline bool Same(const Seen& a,const Seen& b) noexcept {

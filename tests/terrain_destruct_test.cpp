@@ -222,6 +222,125 @@ static void TestRebuild() {
     CHECK(!Rebuild(v,m,fine,all,ov,om));
 }
 
+
+// ------------------------------------------------------------------------------------------- Havok shape trees
+// One arena of fake game memory: a model's merged compound (what the game builds of a terrain piece's two MAD bodies,
+// docs/map-redesign-re-underlay-crash.md §2.4) of instance 0 the ground compound (3 mesh instances) and instance 1 the
+// underlay field at (-1000, 0, -1000). The runtime used to look for the field only as a body's top shape, so a field
+// inside the compound was never found ("no height field underlay found", IG_CRATER601 2026-11-30).
+struct Arena {
+    std::vector<unsigned char> m=std::vector<unsigned char>(0x4000,0);
+    std::size_t used=0;
+    unsigned char* Take(std::size_t n){ used=(used+15)&~std::size_t{15}; unsigned char* p=m.data()+used; used+=n; return p; }
+};
+static unsigned char* MakeShape(Arena& a,std::uint8_t type,std::uint8_t dispatch) {
+    unsigned char* s=a.Take(0xC0);
+    s[hk::kShapeType]=type;s[hk::kShapeDispatch]=dispatch;
+    return s;
+}
+static unsigned char* MakeCompound(Arena& a,std::int32_t n,std::uint8_t bits) {
+    unsigned char* s=MakeShape(a,hk::kTypeCompound,hk::kDispatchComposite);
+    unsigned char* inst=a.Take(static_cast<std::size_t>(n)*hk::kInstanceSize);
+    const std::int64_t rel=inst-(s+hk::kCompoundRel);
+    std::memcpy(s+hk::kCompoundRel,&rel,8);std::memcpy(s+hk::kCompoundCount,&n,4);s[hk::kShapeKeyBits]=bits;
+    return s;
+}
+static unsigned char* Inst(unsigned char* compound,std::int32_t k) {
+    std::int64_t rel;std::memcpy(&rel,compound+hk::kCompoundRel,8);
+    return compound+hk::kCompoundRel+rel+static_cast<std::size_t>(k)*hk::kInstanceSize;
+}
+static void SetInst(unsigned char* inst,const unsigned char* child,float tx,float ty,float tz,const float q[4],std::uint16_t flags) {
+    std::memcpy(inst+hk::kInstanceQuat,q,16);
+    const float t[4]={tx,ty,tz,0.0f};std::memcpy(inst+hk::kInstancePos,t,12);
+    const float one[4]={1,1,1,0};std::memcpy(inst+hk::kInstanceScale,one,16);
+    std::memcpy(inst+hk::kInstanceFlags,&flags,2);
+    const std::int64_t rel=child ? child-(inst+hk::kInstanceShape) : 0;
+    std::memcpy(inst+hk::kInstanceShape,&rel,8);
+}
+static std::uint16_t Flags(const unsigned char* inst){ std::uint16_t f;std::memcpy(&f,inst+hk::kInstanceFlags,2);return f; }
+
+static void TestShapeTree() {
+    Arena a;
+    const float qi[4]={0,0,0,1};
+    const std::uint8_t kMesh=9,kField=13;
+    unsigned char* mesh[3];
+    for(auto& m:mesh)m=MakeShape(a,kMesh,hk::kDispatchComposite);
+    unsigned char* field=MakeShape(a,kField,hk::kDispatchComposite);
+    unsigned char* ground=MakeCompound(a,3,2);
+    for(int k=0;k<3;++k)SetInst(Inst(ground,k),mesh[k],0,0,0,qi,hk::kInstanceEnabled);
+    unsigned char* merged=MakeCompound(a,2,2);
+    SetInst(Inst(merged,0),ground,0,0,0,qi,hk::kInstanceEnabled);
+    SetInst(Inst(merged,1),field,-1000.0f,0.0f,-1000.0f,qi,hk::kInstanceEnabled);
+    const auto inArena=[&](const void* p,std::size_t n) {
+        const auto* b=static_cast<const unsigned char*>(p);
+        return b>=a.m.data() && b+n<=a.m.data()+a.m.size();
+    };
+    hk::Pose body;body.t[1]=-0.2f;
+
+    // The field is found inside the merged compound, at the body's pose after its instance's.
+    int fields=0,meshes=0;
+    hk::Pose at;
+    hk::FindLeaves(merged,body,inArena,[&](const unsigned char* s,const hk::Pose& p) {
+        if(s==field){++fields;at=p;}
+        else if(s[hk::kShapeType]==kMesh)++meshes;
+    });
+    CHECK(fields==1 && meshes==3);
+    CHECK(Near(at.t[0],-1000.0f) && Near(at.t[1],-0.2f) && Near(at.t[2],-1000.0f) && !at.scaled);
+    CHECK(Near(at.r[0],1.0f) && Near(at.r[5],1.0f) && Near(at.r[10],1.0f));
+    // A field that is a body's own shape: the top itself.
+    fields=0;
+    hk::FindLeaves(field,body,inArena,[&](const unsigned char* s,const hk::Pose&){ fields+=s==field; });
+    CHECK(fields==1);
+    // A body turned 90 degrees about y (x -> -z, z -> x): the instance's offset turns with it.
+    hk::Pose yaw;
+    const float r[12]={0,0,-1,0, 0,1,0,0, 1,0,0,0};
+    std::memcpy(yaw.r,r,sizeof r);
+    hk::FindLeaves(merged,yaw,inArena,[&](const unsigned char* s,const hk::Pose& p){ if(s==field)at=p; });
+    CHECK(Near(at.t[0],-1000.0f) && Near(at.t[2],1000.0f));
+    CHECK(Near(at.r[2],-1.0f) && Near(at.r[8],1.0f));
+    // The instance's own rotation (90 degrees about y as xyzw) composes with the body's.
+    const float qy[4]={0.0f,std::sqrt(0.5f),0.0f,std::sqrt(0.5f)};
+    SetInst(Inst(merged,1),field,-1000.0f,0.0f,-1000.0f,qy,hk::kInstanceEnabled|0x04);
+    hk::FindLeaves(merged,body,inArena,[&](const unsigned char* s,const hk::Pose& p){ if(s==field)at=p; });
+    CHECK(Near(at.r[0],0.0f) && Near(at.r[2],-1.0f) && Near(at.r[8],1.0f) && Near(at.r[10],0.0f));
+    // A scaled instance is marked; a turned-off or free one is not walked.
+    SetInst(Inst(merged,1),field,-1000.0f,0.0f,-1000.0f,qi,hk::kInstanceEnabled|hk::kInstanceScaled);
+    hk::FindLeaves(merged,body,inArena,[&](const unsigned char* s,const hk::Pose& p){ if(s==field)at=p; });
+    CHECK(at.scaled);
+    SetInst(Inst(merged,1),field,-1000.0f,0.0f,-1000.0f,qi,0);
+    fields=0;
+    hk::FindLeaves(merged,body,inArena,[&](const unsigned char* s,const hk::Pose&){ fields+=s==field; });
+    CHECK(fields==0);
+    SetInst(Inst(merged,1),field,-1000.0f,0.0f,-1000.0f,qi,hk::kInstanceEnabled);
+    // Not a compound unless type 11 and dispatch 3 (a field of the old dispatch 4 is a leaf, not walked as a compound).
+    unsigned char* odd=MakeCompound(a,1,1);
+    odd[hk::kShapeDispatch]=4;
+    const unsigned char* f0=nullptr;std::int32_t n0=0;unsigned b0=0;
+    CHECK(!hk::Instances(odd,inArena,&f0,&n0,&b0));
+    CHECK(hk::Instances(merged,inArena,&f0,&n0,&b0) && n0==2 && b0==2);
+
+    // A ray's key through the merged compound: outer instance 0 (the ground compound), its instance 2.
+    const std::uint32_t key=(0u<<30)|(2u<<28)|0x0FFFFFFFu;
+    hk::KeyHit h;
+    CHECK(hk::KeyToInstance(merged,key,field,inArena,&h) && h.inst==Inst(ground,2) && h.count==3 && h.index==2);
+    // The outer instance is never what is turned off (the whole ground), nor the field.
+    CHECK(!hk::KeyToInstance(merged,(1u<<30)|0x3FFFFFFFu,field,inArena,&h));
+    CHECK(!hk::KeyToInstance(field,key,field,inArena,&h));
+    // The MAD's own layout (the ground compound a body's top shape): its instance from the top bits.
+    CHECK(hk::KeyToInstance(ground,(1u<<30)|0x3FFFFFFFu,field,inArena,&h) && h.inst==Inst(ground,1) && h.count==3 &&
+          h.index==1);
+    // An index past the count, a free slot, a turned-off ground compound: nothing.
+    CHECK(!hk::KeyToInstance(ground,(3u<<30),field,inArena,&h));
+    SetInst(Inst(ground,1),mesh[1],0,0,0,qi,hk::kInstanceEnabled|hk::kInstanceFree);
+    CHECK(!hk::KeyToInstance(ground,(1u<<30),field,inArena,&h));
+    SetInst(Inst(merged,0),ground,0,0,0,qi,0);
+    CHECK(!hk::KeyToInstance(merged,key,field,inArena,&h));
+    // A turned-off mesh instance is still named (the runtime skips what it turned off itself).
+    SetInst(Inst(merged,0),ground,0,0,0,qi,hk::kInstanceEnabled);
+    SetInst(Inst(ground,2),mesh[2],0,0,0,qi,0);
+    CHECK(hk::KeyToInstance(merged,key,field,inArena,&h) && Flags(h.inst)==0);
+}
+
 int main() {
     TestParse();
     TestDominantLayer();
@@ -229,6 +348,7 @@ int main() {
     TestDeterminism();
     TestQuantize();
     TestRebuild();
+    TestShapeTree();
     if(g_fail){std::printf("%d failed\n",g_fail);return 1;}
     std::printf("terrain_destruct: all passed\n");
     return 0;
