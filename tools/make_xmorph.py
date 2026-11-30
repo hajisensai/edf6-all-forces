@@ -57,6 +57,13 @@ def build(root: str, kind: str) -> dict[str, bytes]:
         print(f'未找到 {xm_units.label(xm_units.UNITS[kind])} 的模型文件夹 {xm_units.folder(kind)}（模型包）：不部署这个单位。',
               flush=True)
         return {}
+    # Under the tests one build per distinct key for the whole machine (pylib/derivedcache.py; the installer builds).
+    import derivedcache
+    import wt_tracked
+    return derivedcache.fetch_group('xmorph_build', root, kind, lambda: _build(root, kind), wt=wt_tracked.ENABLED)
+
+
+def _build(root: str, kind: str) -> dict[str, bytes]:
     if kind in HELIS:
         files = xm_heli.files(vc.Game(root), xm_units.UNITS[kind])
         check(files, kind)

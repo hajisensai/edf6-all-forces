@@ -174,5 +174,58 @@ class TrackedAssetsTests(unittest.TestCase):
             self.assertNotEqual(combat._assets_key(game, self.KIND), key)
 
 
+class GroupBuildTests(unittest.TestCase):
+    """The other generators' builds (make_xmorph.build, car_model.build, gen.ground_sgo) through the store: a group's key
+    is its generator closure, its inputs and its switches, and the stored files are the fresh ones."""
+
+    KIND = 'xm_small_infantry'   # a cheap build (the walkers' and the car's go the same way)
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        import rootcpk
+        import make_xmorph
+        if not (Path(rootcpk.DEFAULT_GAME) / 'Root.cpk').is_file():
+            raise unittest.SkipTest('EDF6 Root.cpk unavailable')
+        if not make_xmorph.deployable(cls.KIND):
+            raise unittest.SkipTest(f'{cls.KIND}: its model folder is missing')
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = mock.patch.dict(os.environ, {derivedcache.ENV: self.tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_a_stored_build_is_the_fresh_build_and_the_second_call_does_not_build(self) -> None:
+        import make_xmorph
+        import rootcpk
+        with mock.patch.dict(os.environ, {}, clear=True):
+            fresh = make_xmorph.build(rootcpk.DEFAULT_GAME, self.KIND)
+        stored = make_xmorph.build(rootcpk.DEFAULT_GAME, self.KIND)   # built and stored
+        with mock.patch.object(make_xmorph, '_build', side_effect=AssertionError('built again')):
+            read = make_xmorph.build(rootcpk.DEFAULT_GAME, self.KIND)
+        self.assertEqual(fresh, stored)
+        self.assertEqual(fresh, read)
+
+    def test_the_recipe_the_inputs_and_the_switches_are_the_key(self) -> None:
+        import buildcache
+        import rootcpk
+        key = derivedcache.group_key(rootcpk.DEFAULT_GAME, self.KIND)
+        self.assertEqual(key['inputs'], buildcache.inputs(rootcpk.DEFAULT_GAME, self.KIND))
+        self.assertEqual(key['recipe'], buildcache.source_recipes(str(ROOT))[self.KIND])
+        self.assertNotEqual(derivedcache.group_key(rootcpk.DEFAULT_GAME, self.KIND, wt=True),
+                            derivedcache.group_key(rootcpk.DEFAULT_GAME, self.KIND, wt=False))
+        with mock.patch.object(buildcache, 'inputs', return_value={**key['inputs'], 'model': None}):
+            self.assertNotEqual(derivedcache.group_key(rootcpk.DEFAULT_GAME, self.KIND), key)
+
+    def test_every_ground_mission_names_a_build_cache_group(self) -> None:
+        import buildcache
+        import gen
+        for sgo_name, module in gen.GROUND_MISSION.items():
+            kind = sgo_name.removeprefix(gen.DERIVED_PREFIX).removesuffix('_mission')
+            group = kind if kind in buildcache.XMORPH else module.removeprefix('make_')
+            self.assertIn(group, buildcache.GROUPS, sgo_name)
+
+
 if __name__ == '__main__':
     unittest.main()
