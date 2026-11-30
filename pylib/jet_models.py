@@ -51,12 +51,14 @@ from dataclasses import dataclass, replace
 HERE = os.path.dirname(os.path.abspath(__file__))
 from mdb import (Bone, Mat, Mdb, Mesh, Object, bind_world, cmpl_compress, cmpl_decompress, ident, inverse_affine, mdb_read,  # noqa: E402
                  mdb_write, mmul, rab_read, rab_write, read_elem, verify)
+import derivedcache  # noqa: E402
 import gamedir  # noqa: E402
 import graft_pure  # noqa: E402
 import jet_gear  # noqa: E402
 import jet_hardpoints  # noqa: E402
 import jet_skids  # noqa: E402
 import mdb_jet  # noqa: E402
+from modfiles import sha256_file  # noqa: E402
 import xm_units  # noqa: E402
 
 Box = tuple[list[float], list[float]]          # (min xyz, max xyz)
@@ -521,8 +523,28 @@ def _model_of(game, file: str | None) -> Mdb:  # noqa: ANN001 - rootcpk.Game
     its door off it: vcobjects.jet_sgo). Callers only read it."""
     key = (id(game), file)
     if key not in _MODELS_MADE:
-        _MODELS_MADE[key] = _make_model_of(game, file)
+        group = _cache_group(file)
+        # Under the tests one build per distinct key for the whole machine (pylib/derivedcache.py; the installer builds).
+        _MODELS_MADE[key] = _make_model_of(game, file) if group is None else derivedcache.fetch_group(
+            'jet_model_of', game.root, group, lambda: _make_model_of(game, file), file=file,
+            wiring=sha256_file(__file__))
     return _MODELS_MADE[key]
+
+
+def _cache_group(file: str | None) -> str | None:
+    """The build-cache group (pylib/buildcache.py) whose model folder, cockpits and generator `file`'s model is made from
+    (the keys of derivedcache.group_key): None for the stock archives' models and the M101's (no group of theirs)."""
+    if file == SAZABI_FILE:
+        return 'sazabi'
+    if file in DN_FILES:
+        return 'dreadnought'
+    if file in C130_FILES:
+        return 'c130'
+    if file == HELICARRIER_FILE:
+        return 'helicarrier'
+    if file == SALVO_FILE:
+        return 'jets'
+    return XM_FILES.get(file)
 
 
 def _make_model_of(game, file: str | None) -> Mdb:  # noqa: ANN001 - rootcpk.Game
