@@ -109,6 +109,26 @@ def fetch(namespace: str, key: Callable[[], dict[str, Any]], build: Callable[[],
     return value
 
 
+_INPUTS_MEMO: dict = {}   # buildcache.inputs' file hashes (by path, size and time), for every group of this process
+_RECIPES: dict[str, str] = {}   # each group's generator closure: the code this process runs, read once
+
+
+def group_key(root: str, group: str, **extra: Any) -> dict[str, Any]:
+    """The key of a build-cache group's (pylib/buildcache.py GROUPS) generated files: the generator's import closure,
+    what it reads (the archive, the model and cockpit folders: buildcache.inputs, the installer's incremental-update key
+    of the same build) and `extra` (a switch the build also depends on). Never made in the frozen installer."""
+    import buildcache
+    if group not in _RECIPES:
+        _RECIPES[group] = buildcache.source_recipe(str(Path(__file__).resolve().parent.parent), group)
+    return {'group': group, 'recipe': _RECIPES[group], 'inputs': buildcache.inputs(root, group, _INPUTS_MEMO), **extra}
+
+
+def fetch_group(namespace: str, root: str, group: str, build: Callable[[], T], **extra: Any) -> T:
+    """fetch() of `build()` under group_key(root, group, **extra): a group's generated files, built once per distinct
+    key by every test process of the machine."""
+    return fetch(namespace, lambda: group_key(root, group, **extra), build)
+
+
 def trim(root: Path, cap: int) -> None:
     """Entries of `root` removed, least recently used first, until the rest is at most `cap` bytes. Another process may
     be reading or removing the same entry: a file that is gone or held is skipped."""

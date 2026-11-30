@@ -1185,8 +1185,15 @@ _GROUND_SGOS: dict[str, bytes] = {}
 
 def ground_sgo(game: Game, sgo_name: str) -> bytes:
     """A GROUND_MISSION vehicle's SGO as its tool makes it (vehicle_sgo before the mission setup and the recoil)."""
-    return ground_tool(sgo_name).vehicle_sgo(game, *GROUND_VARIANTS.get(sgo_name, ()))
-
+    import buildcache
+    import derivedcache
+    import wt_tracked
+    kind = sgo_name.removeprefix(DERIVED_PREFIX).removesuffix('_mission')
+    group = kind if kind in buildcache.XMORPH else GROUND_MISSION[sgo_name].removeprefix('make_')
+    # Under the tests one build per distinct key for the whole machine (pylib/derivedcache.py; the installer builds).
+    return derivedcache.fetch_group('ground_sgo', game.root, group,
+                                    lambda: ground_tool(sgo_name).vehicle_sgo(game, *GROUND_VARIANTS.get(sgo_name, ())),
+                                    sgo=sgo_name, wt=wt_tracked.ENABLED)
 
 def _ground_sgo_job(cpk_root: str, sgo_name: str) -> bytes:
     """ground_sgo in a process of its own (model_workers.run_jobs): its game the same Root.cpk, read only."""
