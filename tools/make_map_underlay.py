@@ -29,8 +29,10 @@ from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import multiprocessing
+import math
 import os
 import re
+import struct
 import sys
 import time
 from typing import Any, Callable, Iterator
@@ -43,6 +45,7 @@ import crilayla  # noqa: E402
 import gamedir  # noqa: E402
 from i18n import tr  # noqa: E402
 import ledger  # noqa: E402
+import map_retile  # noqa: E402,F401
 import map_underlay  # noqa: E402
 import model_workers  # noqa: E402
 
@@ -121,6 +124,135 @@ def _basis(led: ledger.Ledger, rel: str) -> tuple[str | None, str]:
     return others[0], ''
 
 
+def _yaw_cs(rot: tuple) -> tuple[float, float]:
+    a = math.radians(rot[1])
+    return math.cos(a), math.sin(a)
+
+
+def _tilted(rot: tuple) -> bool:
+    return abs(rot[0]) > 1e-4 or abs(rot[2]) > 1e-4
+
+
+def _footprint(lo: tuple, hi: tuple, pos: tuple, rot: tuple) -> tuple[float, float, float, float, float, float]:
+    """(cx, cz, hx, hz, cos, sin) of a model box's XZ footprint placed by a record (yaw as the map loader; a tilted one:
+    the bounding sphere's AABB). The copy of make_destruct_data.footprint (grow 0) the underlay needs: that tool is not
+    imported here."""
+    if _tilted(rot):
+        cc = [(lo[a] + hi[a]) / 2 for a in range(3)]
+        r = math.dist(lo, hi) / 2 + math.hypot(*cc)
+        return pos[0], pos[2], r, r, 1.0, 0.0
+    c, s = _yaw_cs(rot)
+    ux, uz = (lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2
+    return (c * ux + s * uz + pos[0], -s * ux + c * uz + pos[2], (hi[0] - lo[0]) / 2, (hi[2] - lo[2]) / 2, c, s)
+
+
+def _mdb_aabb(data: bytes) -> tuple[tuple, tuple] | None:
+    """Model-space AABB of an MDB's vertices (rigid meshes moved by their object's bone bind matrix): the copy of
+    make_destruct_data.mdb_aabb."""
+    import numpy as np
+    import mdb
+    md = mdb.mdb_read(data)
+    world = mdb.bind_world(md)
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    fmts = {1: ('<f4', 4), 4: ('<f4', 3), 7: ('<f2', 4)}
+    for ob in md.objects:
+        for me in ob.meshes:
+            e = next((x for x in me.elems if x.name.lower() == 'position' and x.channel == 0), None)
+            if e is None or e.fmt not in fmts or not me.nverts:
+                continue
+            dt, n = fmts[e.fmt]
+            raw = np.frombuffer(me.vdata, np.uint8).reshape(me.nverts, me.vsize)
+            pts = raw[:, e.offset:e.offset + np.dtype(dt).itemsize * n].copy().view(dt).reshape(me.nverts, n)
+            pts = pts[:, :3].astype(np.float64)
+            if not me.flags[1] and 0 <= ob.bone < len(world):
+                m = np.asarray(world[ob.bone], dtype=np.float64).reshape(4, 4)
+                pts = pts @ m[:3, :3] + m[3, :3]
+            lo = np.minimum(lo, pts.min(axis=0))
+            hi = np.maximum(hi, pts.max(axis=0))
+    if not np.isfinite(lo).all():
+        return None
+    return tuple(float(x) for x in lo), tuple(float(x) for x in hi)
+
+
+def _mapo_models(mo, i: int) -> list[str]:  # noqa: ANN001
+    """Model names a mapo entry gives record `i`: its part structs' main mdb (else their _hk mdb), and its +0x10 mdb
+    (the copy of make_destruct_data.mapo_models)."""
+    raw = mo.raw
+    out = []
+    e = mo.ent_off + i * bigmap.ENT
+    rel, cnt = struct.unpack_from('<ii', raw, e + 4)
+    if rel and cnt > 0:
+        a = e + rel
+        if not 0 <= a <= len(raw) - 4 * cnt:
+            raise ValueError(f'mapo entry {i}: part list outside the file')
+        for j in range(cnt):
+            at = a + 4 * j
+            so = at + struct.unpack_from('<i', raw, at)[0]
+            if not 0 <= so <= len(raw) - 0x3C:
+                raise ValueError(f'mapo entry {i}: part {j} outside the file')
+            for fo in (0x20, 0x14):
+                v = struct.unpack_from('<i', raw, so + fo)[0]
+                if v and so + v >= mo.pool_off:
+                    name = bigmap._wstr(raw, so + v)
+                    if name.lower().endswith('.mdb'):
+                        out.append(name.lower())
+                        break
+    n = mo.ent_str(i, 0x10)
+    if n and n.lower().endswith('.mdb'):
+        out.append(n.lower())
+    return out
+
+
+def basements(maps: Maps, name: str, mac: bytes, lookup: map_underlay.MapLookup) -> None:
+    """Fills `lookup.basements` / `notes`: the world XZ footprints of the buildings with a basement, i.e. the mapb
+    records that are not terrain (type 3) and not far-only whose model's AABB (the mapo's part models, else the def's own
+    mdb, from the map's RAB) reaches more than map_underlay.BASEMENT_DEPTH under the placement's origin. Their quads keep
+    CITY_CLEAR under the ground (the MAD's bodies do not show what is under a building). A model missing from the RAB is a
+    broken install: one note line each, and that building is not counted."""
+    import mdb
+    mac_m = bigmap.Marc.parse(mac)
+    mb = bigmap.MapB(mac_m.get('map.mapb'))
+    mo = bigmap.MapO(mac_m.get('map.mapo'))
+    rab_raw = maps.read(f'{name}.RAB')
+    if rab_raw is None:
+        lookup.notes.append(f'{name}.RAB is missing: no basement footprints')
+        return
+    files = {f.name.lower(): f for f in mdb.rab_read(rab_raw).files}
+    cache: dict[str, tuple | None] = {}
+
+    def aabb_of(model: str) -> tuple | None:
+        if model not in cache:
+            f = files.get(model)
+            if f is None:
+                lookup.notes.append(f'{model} is missing from {name}.RAB: a building with it is not counted')
+                cache[model] = None
+            else:
+                try:
+                    cache[model] = _mdb_aabb(f.data)
+                except (ValueError, struct.error, AssertionError, KeyError, IndexError) as e:
+                    lookup.notes.append(f'{model}: {type(e).__name__}: {e}')
+                    cache[model] = None
+        return cache[model]
+    for i in range(mb.rec_n):
+        at = mb.rec_off + i * bigmap.REC
+        if struct.unpack_from('<i', mb.raw, at + map_underlay.FAR_ONLY)[0]:
+            continue
+        k = mb.def_index(i)
+        stem, _, ext = mb.def_name(k).lower().rpartition('.')
+        if mb.def_type(k) == 3 or ext == 'efs':
+            continue
+        models = _mapo_models(mo, i) or [stem + '.mdb']
+        got = [b for b in (aabb_of(m) for m in models) if b is not None]
+        if not got:
+            continue
+        lo = tuple(min(b[0][a] for b in got) for a in range(3))
+        hi = tuple(max(b[1][a] for b in got) for a in range(3))
+        if lo[1] >= -map_underlay.BASEMENT_DEPTH:
+            continue
+        rot = struct.unpack_from('<3f', mb.raw, at + 0x10)
+        lookup.basements.append(_footprint(lo, hi, mb.pos(i), rot))
+
+
 def build_map(maps: Maps, name: str, stats: bool = False) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
     """(MAD as read, underlaid MAD, report), or (None, why not, None)."""
     mad = maps.read(f'{name}.MAD')
@@ -129,8 +261,22 @@ def build_map(maps: Maps, name: str, stats: bool = False) -> tuple[bytes, bytes,
         return None, tr('没有 MAC / MAD', 'no MAC / MAD'), None
     if not havok2020(mad):
         return None, tr('碰撞是旧版 Havok 格式（插件载入时转换）', 'its collision is an older Havok format (the plugin migrates it at load)'), None
-    out, rep = map_underlay.build(mad, map_underlay.MapLookup.from_mac(mac), stats)
+    lookup = map_underlay.MapLookup.from_mac(mac)
+    if not lookup.terrain and lookup.blocks:
+        basements(maps, name, mac, lookup)
+    out, rep = map_underlay.build(mad, lookup, stats)
     return mad, out, rep
+
+
+def retile_problems(mad: bytes, out: bytes, rep: map_underlay.Report) -> list[str]:
+    """What the retile of a city block's ground may not have changed (map_retile.compare: XZ coverage within 0.1 %, the
+    area of every material value, every instance inside one cell), for the blocks of `rep` that were retiled."""
+    models = {p.model for p in rep.pieces if p.retiled}
+    if not models:
+        return []
+    before = map_retile.body_stats(bigmap.Marc.parse(mad).get('collision.hkt'), models)
+    after = map_retile.body_stats(bigmap.Marc.parse(out).get('collision.hkt'), models)
+    return map_retile.compare(before, after)
 
 
 _MAPS: dict[str, Maps] = {}
@@ -145,7 +291,9 @@ def _job(root: str, name: str, check: bool) -> tuple[str, float, Any, Any, Any]:
     if mad is None:
         return name, time.perf_counter() - started, out, None, None
     if check:
-        return name, time.perf_counter() - started, None, rep, map_underlay.verify(out)
+        problems, stats = map_underlay.verify(out)
+        problems += retile_problems(mad, out, rep)
+        return name, time.perf_counter() - started, None, rep, (problems, stats)
     return name, time.perf_counter() - started, None, rep, (out if out != mad else None)
 
 
@@ -300,11 +448,20 @@ def check(root: str, only: list[str] | None = None, verbose: bool = False) -> in
         bad += bool(problems) or above > 0
         print(f'  {name} {seconds:.1f} s', flush=True)
     print(f'{"map":<24}{"s":>7}{"pieces":>7}{"samples":>10}{"from m":>8}{"KiB":>7}{"p50 m":>8}{"p95 m":>8}'
-          f'{"max m":>8}{"<=10cm":>8}{"above":>6}')
+          f'{"max m":>8}{"<=10cm":>8}{"above":>6}{"CLEAR q":>9}{"3 m q":>9}{"retiled":>8}{"cells":>7}')
     for name, seconds, samples, spacing, memory, g, above, problems, rep in sorted(rows):
         gs = (f'{g["p50"]:>8.3f}{g["p95"]:>8.3f}{g["max"]:>8.1f}{g["within10cm"]:>8.0%}' if g else f'{"-":>32}')
         print(f'{name:<24}{seconds:>7.1f}{len([p for p in rep.pieces if p.samples]):>7}{samples:>10}{spacing:>8.3g}'
-              f'{memory // 1024:>7}{gs}{above:>6}')
+              f'{memory // 1024:>7}{gs}{above:>6}'
+              f'{sum(p.clear_quads for p in rep.pieces):>9}{sum(p.city_quads for p in rep.pieces):>9}'
+              f'{sum(p.retiled for p in rep.pieces):>8}{sum(p.cells for p in rep.pieces):>7}')
+        for p in rep.pieces:
+            if p.retiled or p.clear_quads:
+                print(f'    {p.model}: CLEAR quads {p.clear_quads}, {map_underlay.CITY_CLEAR:g} m quads {p.city_quads} '
+                      f'(of them under basements {p.basement_quads}), retiled bodies {p.retiled}, cells {p.cells}, '
+                      f'meshes {p.instances}')
+        for n in rep.notes[:10]:
+            print('    note', n)
         for p in problems[:20]:
             print('  PROBLEM', p)
         if verbose:

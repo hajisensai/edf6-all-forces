@@ -18,14 +18,18 @@ import hkcms_build  # noqa: E402
 import hkfile  # noqa: E402
 import hktag  # noqa: E402
 import map_retile as mr  # noqa: E402
+import map_underlay as mu  # noqa: E402
 
 
 def synthetic_tagfile() -> hkfile.Tagfile:
     """A tagfile of the probe's type table (compressed mesh, compound, bodies) with hkStringObject and the u64 type of the
     mesh writer, and its three sample bodies (shapes: the cube hull)."""
     import frozen_collision_probe
-    tf = hkfile.read(frozen_collision_probe._sample()[0])
+    return with_writer_types(hkfile.read(frozen_collision_probe._sample()[0]))
 
+
+def with_writer_types(tf: hkfile.Tagfile) -> hkfile.Tagfile:
+    """`tf` with the types the mesh writer needs that the file may lack."""
     def add(name: str, kind: int, size: int, members=()) -> None:  # noqa: ANN001
         t = hkfile.Type(name)
         t.has_body = True
@@ -33,8 +37,10 @@ def synthetic_tagfile() -> hkfile.Tagfile:
         t.subtype_flags, t.pointee, t.size, t.align_raw, t.parent = kind, None, size, 4, None
         t.members = [hkfile.Member(n, 0, o, m) for n, o, m in members]
         tf.types.add(t)
-    add('unsigned long long', hkfile.INT, 8)
-    add('hkStringObject', hkfile.RECORD, 4, [('string', 0, tf.types.get('hkStringPtr'))])
+    if tf.types.find('unsigned long long') is None:
+        add('unsigned long long', hkfile.INT, 8)
+    if tf.types.find('hkStringObject') is None:
+        add('hkStringObject', hkfile.RECORD, 4, [('string', 0, tf.types.get('hkStringPtr'))])
     return tf
 
 
@@ -181,6 +187,112 @@ class Retile(unittest.TestCase):
         hkt = tf.write()
         self.assertEqual(mr.targets(hkt, {'blk'}), [])
         self.assertEqual(mr.retile(hkt, {'blk'}), (None, []))
+
+
+GAME = gamedir.find()
+BASE_MAP = 'IG_2000MCITY'       # a stock map whose collision file holds every type the underlay writes (a few seconds)
+
+
+def city_mad(n: int = 6, step: float = 20.0) -> bytes:
+    """A MAD whose collision has one city ground block `blk.fld` (an n x n lattice, hilly, material values 0-3, one mesh section), 120 x 120 m
+    by default (over AREA_MIN): the type table and the first body's cinfo are a stock map's (the height field needs the
+    game's own types), the body count one."""
+    import make_map_underlay as mmu
+    base = bigmap.Marc.parse(mmu.Maps(GAME).read_stock(f'{BASE_MAP}.MAD')).get('collision.hkt')
+    tf = with_writer_types(hkfile.read(base))
+    scene = tf.root_variant('hknpPhysicsSceneData')
+    system = scene.value['systemDatas'].target[0].target
+    cinfos = system.value['bodyCinfos'].target
+    one = tf.new(cinfos.type, 1)
+    cinfos.copy_element(0, one, 0)
+    system.value['bodyCinfos'].set_target(one)
+    tris = field(n, step, 0.0, 0.0, lambda x, z: 0.8 * np.sin(x / 9) * np.cos(z / 11))
+    vals = (tris[:, 0, 0] > 60).astype(np.uint16) + 2 * (tris[:, 0, 2] > 90).astype(np.uint16)
+    make_body(tf, 0, 'blk.fld', tris, vals)
+    return hkcms_build.write_mad(tf.write())
+
+
+def lookup_of(places: int = 1, basements=()) -> mu.MapLookup:  # noqa: ANN001
+    at = [((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))] * places
+    return mu.MapLookup([], {'blk': at}, ['blk'], {'blk': places}, list(basements))
+
+
+class CityQuads(unittest.TestCase):
+    """The per-quad clearance of the field of a city block (no game files)."""
+
+    def test_per_quad_clearance(self) -> None:
+        """Ground over a lower floor plate: the quads over the plate (the ground is not the lowest collision there) and
+        outside the ground keep `clear`, the others lie CLEAR under it; never over a triangle."""
+        ground = field(10, 4.0)                                       # 40 x 40 m at y = 0
+        plate = field(3, 4.0, 0.0, 0.0, lambda x, z: -5.0)             # a floor 12 x 12 m under the ground
+        tri = np.concatenate([ground, plate])
+        g = mu.Grid.over(tri.reshape(-1, 3).min(0), tri.reshape(-1, 3).max(0), 2.0)
+        info: dict = {}
+        h, touched, _ = mu.solve(tri, g, mu.CITY_CLEAR, ground, None, info)
+        self.assertEqual(mu.above(tri, g, h + mu.CLEAR - 1e-4), 0)
+        self.assertAlmostEqual(float(h[15, 15]), -mu.CLEAR, places=6)      # (30, 30): CLEAR under the ground
+        self.assertLess(float(h[2, 2]), -5.0 - mu.CITY_CLEAR + 1e-6)       # (4, 4): over the plate
+        self.assertGreater(info['clear_quads'], 0)
+        self.assertGreater(info['city_quads'], 0)
+        self.assertEqual(info['clear_quads'] + info['city_quads'], int(touched.sum()))
+
+    def test_forced_quads_keep_city_clear(self) -> None:
+        ground = field(10, 4.0)
+        g = mu.Grid.over(ground.reshape(-1, 3).min(0), ground.reshape(-1, 3).max(0), 2.0)
+        mask = mu.footprint_mask(g, [(20.0, 20.0, 5.0, 3.0, 1.0, 0.0)], (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+        self.assertTrue(mask[10, 10] and mask[12, 10] and not mask[10, 4] and not mask[3, 3])
+        h, _, _ = mu.solve(ground, g, mu.CITY_CLEAR, ground, mask)
+        self.assertAlmostEqual(float(h[10, 10]), -mu.CITY_CLEAR, places=6)
+        self.assertAlmostEqual(float(h[3, 3]), -mu.CLEAR, places=6)
+        # a footprint turned 90 degrees about the vertical covers the other way round
+        turned = mu.footprint_mask(g, [(20.0, 20.0, 5.0, 3.0, 0.0, 1.0)], (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+        self.assertTrue(turned[10, 12] and not turned[12, 10] and turned[10, 10])
+
+
+@unittest.skipUnless(GAME, 'needs the game (a stock collision file for the height field types)')
+class CityBlock(unittest.TestCase):
+    """A city ground block through map_underlay.build: retiled, CLEAR under the ground, CITY_CLEAR under a basement."""
+
+    def test_build_retiles_and_underlays(self) -> None:
+        mad = city_mad()
+        lookup = lookup_of(1, [(30.0, 30.0, 6.0, 6.0, 1.0, 0.0)])
+        out, rep = mu.build(mad, lookup, stats=True)
+        p = rep.pieces[0]
+        self.assertEqual((p.model, p.retiled), ('blk', 1))
+        self.assertGreater(p.cells, 20)                                # 120 m / 16 m: 8 x 8 cells
+        self.assertGreater(p.clear_quads, 0)
+        self.assertGreater(p.basement_quads, 0)
+        self.assertGreater(p.city_quads, 0)
+        self.assertEqual(p.above, 0)
+        self.assertEqual(mu.verify(out)[0], [])
+        hkt0, hkt1 = (bigmap.Marc.parse(m).get('collision.hkt') for m in (mad, out))
+        self.assertEqual(mr.compare(mr.body_stats(hkt0, {'blk'}), mr.body_stats(hkt1, {'blk'})), [])
+        self.assertTrue(mr.body_stats(hkt1, {'blk'})['blk.fld'].tiled)
+        # the field lies CLEAR under the ground away from the basement, CITY_CLEAR under it
+        gaps = p.gaps
+        self.assertAlmostEqual(float(np.percentile(gaps, 50)), mu.CLEAR, delta=0.02)
+        self.assertGreaterEqual(float(gaps.max()), mu.CITY_CLEAR - 1e-3)
+
+    def test_stable_under_repeated_build_and_strip(self) -> None:
+        mad = city_mad()
+        lookup = lookup_of(1, [(30.0, 30.0, 6.0, 6.0, 1.0, 0.0)])
+        out, _ = mu.build(mad, lookup)
+        again, rep = mu.build(out, lookup)
+        self.assertEqual(again, out)
+        self.assertTrue(rep.already)
+        bare = mu.strip(out)                                           # without the field, the ground stays retiled
+        self.assertFalse(mu.underlaid(bare))
+        self.assertEqual(mu.strip(bare), bare)
+        self.assertEqual(mu.build(bare, lookup)[0], out)
+        self.assertEqual(mu.build(bare, lookup)[1].retiled, [])        # nothing left to cut
+
+    def test_a_block_placed_twice_is_not_dug(self) -> None:
+        mad = city_mad()
+        out, rep = mu.build(mad, lookup_of(2))
+        self.assertEqual(rep.pieces[0].retiled, 0)
+        self.assertTrue(any('placed 2 times' in n for n in rep.notes))
+        self.assertTrue(mr.body_stats(bigmap.Marc.parse(out).get('collision.hkt'), {'blk'})['blk.fld'].kind == 'mesh')
+        self.assertTrue(mu.underlaid(out))
 
 
 if __name__ == '__main__':

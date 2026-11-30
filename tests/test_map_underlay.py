@@ -286,11 +286,16 @@ class Stock(unittest.TestCase):
         out, rep = mu.build(mad, lookup, stats=True)
         self.assertEqual([p.model for p in rep.pieces if p.samples], ['eu1_nw_field01'])
         self.assertEqual(sum(p.above for p in rep.pieces), 0)
-        self.assertGreaterEqual(float(rep.pieces[0].gaps.min()), mu.CITY_CLEAR - 1e-3)
+        self.assertGreaterEqual(float(rep.pieces[0].gaps.min()), mu.CLEAR - 1e-3)    # CLEAR where the ground is the lowest
+        self.assertGreater(rep.pieces[0].clear_quads, 0)
         problems, stats = mu.verify(out)
         self.assertEqual(problems, [])
         self.assertEqual(stats['underlay_bodies'], 1)
-        self.assertEqual(mu.strip(out), mad, 'strip is the inverse')
+        bare = mu.strip(out)                                   # the field is gone, the ground stays cut into cells
+        self.assertFalse(mu.underlaid(bare))
+        self.assertEqual(mu.strip(bare), bare)
+        self.assertEqual(mu.build(bare, lookup)[0], out, 'build(strip(out)) is out')
+        self.assertEqual(mu.build(out, lookup)[0], out, 'idempotent')
 
     def test_stale_underlay_rebuilt(self) -> None:
         """A MAD installed by the old writer (height field dispatch DISTANCE_FIELD, the crash of 01ee82bb) fails
