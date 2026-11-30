@@ -38,6 +38,35 @@ class Portable(unittest.TestCase):
         shapes = {id(b.shape) for b in p.bodies()}
         self.assertEqual(len(shapes), 1, 'one shared hull stays one block')
 
+    LEGACY = {b'TST1': b'TSTR', b'TNA1': b'TNAM', b'FST1': b'FSTR', b'TBDY': b'TBOD'}
+
+    def legacy(self, raw: bytes) -> bytes:
+        """The same file with the 2015.1 section names (SDKV 20150100: IG_DESERT508 / NG_DLC_EDFROOM03)."""
+        out = raw
+        for new, old in self.LEGACY.items():
+            self.assertEqual(out.count(new), 1)
+            out = out.replace(new, old)
+        return out
+
+    def test_2015_section_names(self) -> None:
+        """The 2015.1 tagfiles name the TYPE sections TSTR / TNAM / FSTR / TBOD (read: KeyError 'TST1' before)."""
+        raw = self.sample()
+        tf = hkfile.read(self.legacy(raw))
+        self.assertEqual([b.name for b in hkfile.Physics(tf).bodies()],
+                         [b.name for b in hkfile.Physics(hkfile.read(raw)).bodies()])
+        self.assertEqual(tf.write(), raw)   # written with the 2020.1 names
+
+    def test_no_hknp_root_variant(self) -> None:
+        """A classic hkp physics file (no hknpPhysicsSceneData): find_root_variant says None, root_variant raises."""
+        raw = self.sample()
+        name = b'hknpPhysicsSceneData\0'
+        self.assertGreaterEqual(raw.count(name), 1)   # the root's variant name and the type table's
+        tf = hkfile.read(raw.replace(name, b'hkpPhysicsData'.ljust(len(name), b'\0')))
+        self.assertIsNone(tf.find_root_variant('hknpPhysicsSceneData'))
+        with self.assertRaises(KeyError):
+            tf.root_variant('hknpPhysicsSceneData')
+        self.assertIsNotNone(hkfile.read(raw).find_root_variant('hknpPhysicsSceneData'))
+
     def test_writer_rules(self) -> None:
         """Strings are shared by content, empty arrays and unreachable blocks are not written, an object comes
         before the arrays only it reaches."""

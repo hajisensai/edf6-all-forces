@@ -20,11 +20,16 @@ namespace dmgstat {
 // blast, the ground; the review of 2026-10-10: it was booked as an ally's friendly fire).
 enum class Side : std::uint8_t { me, myVehicle, squad, support, teammate, ally, enemy, world, count };
 constexpr int kSides=static_cast<int>(Side::count);
-// Who took it: the player's side by group, or an enemy.
-enum class Group : std::uint8_t { me, myVehicle, teammate, ally, vehicle, enemy, count };
+// Who took it: the player's side by group, a neutral target, or an enemy (last: the page's per-group splits run over every
+// group but the enemy).
+enum class Group : std::uint8_t { me, myVehicle, teammate, ally, vehicle, neutral, enemy, count };
 constexpr int kGroups=static_cast<int>(Group::count);
 inline bool Friendly(Side s) noexcept { return s<Side::enemy; }
-inline bool Friendly(Group g) noexcept { return g!=Group::enemy; }
+// The player's side. A neutral target is neither side: a hit on it is no friendly fire (the game does not treat it so:
+// GameFriendlyFire) and no damage to the enemies, so it counts in no total, only in the table's cells.
+inline bool Friendly(Group g) noexcept { return g!=Group::enemy && g!=Group::neutral; }
+inline bool Enemy(Group g) noexcept { return g==Group::enemy; }
+inline bool Neutral(Group g) noexcept { return g==Group::neutral; }
 // The game's own friendly-fire test (0x547C30, 0x547DB7..0x547DE4, docs/damage-stats-re.md 9): the attacker's team (GDI
 // +0x24) and the target's (+0x314) both set (not -1) and the attacker's relation row (TeamManager, edf/world_tables.h)
 // 1 (friend) for the target's team. Only then does the game skip the hit, or (GDI +0x60 bit 0x20: a player's weapon, or
@@ -33,6 +38,14 @@ inline bool Friendly(Group g) noexcept { return g!=Group::enemy; }
 constexpr std::int32_t kFriendRelation=1;
 inline bool GameFriendlyFire(std::int32_t attackerTeam,std::int32_t targetTeam,const std::int32_t* row,int teams) noexcept {
     return attackerTeam!=-1 && targetTeam>=0 && targetTeam<teams && row && row[targetTeam]==kFriendRelation;
+}
+// A neutral target of the player's team, whose relation row is `row` (of `teams`): no team (-1: the game skips its friend
+// test, and the 2026-11-30 log booked a team -1 soldier as friendly fire), a team outside the table, or relation 0 (the
+// default table's 3 / 5 / 6 against the others: neither friend 1 nor enemy 2, docs/swarm-team-re.md). An unreadable row
+// says nothing about a team in the table.
+constexpr std::int32_t kNeutralRelation=0;
+inline bool NeutralTeam(std::int32_t targetTeam,const std::int32_t* row,int teams) noexcept {
+    return targetTeam<0 || targetTeam>=teams || (row && row[targetTeam]==kNeutralRelation);
 }
 
 constexpr int kNameLen=40;
@@ -129,7 +142,8 @@ inline int SourceOf(Book& b,Side side,const wchar_t* name,const wchar_t* other) 
                 [&](Source& f,Source& e){SetName(f.name,other);f.side=Side::ally;SetName(e.name,other);e.side=Side::enemy;});
 }
 inline int TargetOf(Book& b,Group group,const wchar_t* name,const wchar_t* other) noexcept {
-    return Slot(b.target,b.targets,kTargets,Friendly(group),[&](const Target& t){return t.group==group && SameName(t.name,name);},
+    // A full table's overflow of neutral targets goes to the friendly "other" row (not the enemies': it is no enemy).
+    return Slot(b.target,b.targets,kTargets,!Enemy(group),[&](const Target& t){return t.group==group && SameName(t.name,name);},
                 [&](Target& t){SetName(t.name,name);t.group=group;},
                 [&](Target& f,Target& e){SetName(f.name,other);f.group=Group::ally;SetName(e.name,other);e.group=Group::enemy;});
 }
@@ -171,12 +185,14 @@ inline void Add(Book& b,const Hit& h,const wchar_t* other) noexcept {
     tg.damage+=h.amount;++tg.hits;
     cell.damage+=h.amount;++cell.hits;
     b.sourceColumn[s][c]+=h.amount;
-    if(Friendly(h.side) && !Friendly(h.group)){b.time.dealt[c][side]+=h.amount;b.dealt[side]+=h.amount;}
-    else if(Friendly(h.side)){b.time.friendlyFire[c][side]+=h.amount;b.friendlyFire[side]+=h.amount;}
+    if(Friendly(h.side)) {   // a neutral target: neither the enemies' nor the side's own
+        if(Enemy(h.group)){b.time.dealt[c][side]+=h.amount;b.dealt[side]+=h.amount;}
+        else if(Friendly(h.group)){b.time.friendlyFire[c][side]+=h.amount;b.friendlyFire[side]+=h.amount;}
+    }
     else if(Friendly(h.group)){b.time.taken[c]+=h.amount;b.taken[group]+=h.amount;}
     if(!h.killed)return;
     ++src.kills;++tg.kills;++cell.kills;
-    if(Friendly(h.side) && !Friendly(h.group))++b.kills[side];
+    if(Friendly(h.side) && Enemy(h.group))++b.kills[side];
     if(Friendly(h.group))++b.deaths[group];
 }
 
@@ -226,7 +242,7 @@ inline int Rank(const float* value,int n,int* order) noexcept {
 constexpr int kRows=kSources>kTargets ? kSources : kTargets;
 inline int BarValues(const Book& b,Tab tab,Scope scope,float* value) noexcept {
     if(tab==Tab::enemies) {
-        for(int t=0;t<b.targets;++t)value[t]=Friendly(b.target[t].group) ? 0.0f : ColumnSum(b,t,scope).damage;
+        for(int t=0;t<b.targets;++t)value[t]=Enemy(b.target[t].group) ? ColumnSum(b,t,scope).damage : 0.0f;
         return b.targets;
     }
     for(int s=0;s<b.sources;++s) {

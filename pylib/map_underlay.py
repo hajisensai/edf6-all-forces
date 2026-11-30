@@ -4,8 +4,12 @@ EDF6's ground collision is the terrain mesh itself (docs/map-redesign-re-colerr.
 triangles are two-sided and have no thickness: whatever gets pushed through them keeps falling. The underlay is one
 hknpHeightFieldShape body per terrain piece (pylib/hkheightfield.py), added to the map's own MAD (collision.hkt) at
 install time so that the stock loader builds it like every other map body (docs/map-redesign-re-addbody.md). Its
-dispatch type is DISTANCE_FIELD: the height field has its signed-distance query (0xE377E0, registered at 0xD9C76D in
-the shape-function table's +0xC8 slot), so everything under its surface is inside it and pushed up, however deep.
+dispatch type is COMPOSITE, the stock composites' (compressed mesh, compound): the field collides as the surface of its
+quads, CLEAR under the ground. It must not be DISTANCE_FIELD: the game merges a placed model's bodies into one
+hknpCompoundShape at load (0x142C40 -> 0x181420), the compound walks only into COMPOSITE children (0xDC59FB) and hands
+any other child on as a convex leaf, whose face clipping calls the height field's unimplemented
+convertVertexIdsToVertices (0xE30450) and asserts: the crash of 01ee82bb (docs/map-redesign-re-underlay-crash.md).
+`verify` rejects such a shape anywhere in the MAD (`dispatch_problems`).
 
   underlay(mad, lookup) -> mad      the pure entry point (MAD bytes in, MAD bytes out); `build` also returns a Report
   MapLookup.from_mac(mac)           the map's terrain pieces and every record's placement
@@ -74,6 +78,7 @@ SAMPLE_BUDGET = 1_900_000   # samples of one map: 2 bytes each + the tree (~0.33
 STEEP = 2.0              # |dy / dx| + |dy / dz| over which a triangle limits a quad by its lowest point there
 FILTER_INFO = 0x11       # layer 17 (bits 0-4), group / subsystem / don't-collide 0 (0xD929F0)
 TAG = '_edf6underlay'    # in the node part of every underlay body's name
+DISPATCH_DISTANCE_FIELD = 4  # hknpCollisionDispatchType DISTANCE_FIELD: never written to a map (dispatch_problems)
 FAR_ONLY = 0x44          # mapb record: the far-only flag
 CHUNK = 1_000_000        # points / (triangle, sample) pairs per step (memory)
 
@@ -440,7 +445,7 @@ class Report:
     bytes_before: int = 0
     bytes_after: int = 0
     unknown_shapes: dict[str, int] = field(default_factory=dict)
-    already: bool = False        # the MAD already had underlay bodies: left as it was
+    already: bool = False        # the MAD already had these very underlay bodies (the same bytes out)
     spacing: float = 0.0
 
     @property
@@ -507,16 +512,23 @@ def _spacing(pieces: list[tuple[float, float, int]]) -> list[float]:
 
 def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Report]:
     """The MAD with an underlay body under every terrain piece, and what was done (`stats`: the gap between the
-    surfaces and the field per sample, for --check)."""
+    surfaces and the field per sample, for --check). A MAD that has underlay bodies already is built again from its
+    stripped self, so an older writer's underlay (the DISTANCE_FIELD one that crashed, docs/map-redesign-re-underlay-
+    crash.md) is replaced; `already` says the result is the same bytes."""
+    if underlaid(mad):
+        out, rep = _build(strip(mad), lookup, stats)
+        rep.already = out == mad
+        return out, rep
+    return _build(mad, lookup, stats)
+
+
+def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
     marc = bigmap.Marc.parse(mad)
     hkt = marc.get('collision.hkt')
     rep = Report(bytes_before=len(hkt))
     shapes = Shapes(hkt)
     rep.bodies_before = rep.bodies_after = len(shapes.bodies)
     rep.bytes_after = len(hkt)
-    if any(TAG in name for name, *_ in shapes.bodies):
-        rep.already = True
-        return mad, rep
     city = not lookup.terrain
     if city and not lookup.blocks:
         return mad, rep
@@ -618,7 +630,7 @@ def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Re
 
 
 def underlay(mad: bytes, lookup: MapLookup) -> bytes:
-    """The MAD with underlay bodies under its terrain (the same bytes when it has none or has them already)."""
+    """The MAD with underlay bodies under its terrain (the same bytes when it has no terrain or has them already)."""
     return build(mad, lookup)[0]
 
 
@@ -648,12 +660,30 @@ def strip(mad: bytes) -> bytes:
 # ------------------------------------------------------------------------------------------------ read back
 
 
+def dispatch_problems(tf: hkfile.Tagfile) -> list[str]:
+    """Every shape of the file that the game cannot collide once it is merged into a compound: one of
+    hkheightfield.COMPOSITE_ONLY_TYPES (whose convertVertexIdsToVertices is the assert 0xE30450) whose dispatch type
+    is not COMPOSITE, or any shape of dispatch DISTANCE_FIELD (4; the signed-distance detector is only reached for a
+    body's own top-level shape, and the map loader may merge any body into its model's compound)."""
+    out: list[str] = []
+    for b in tf.blocks():
+        if not b.type.derives_from('hknpShape'):
+            continue
+        for k, v in enumerate(b):
+            t, d = v['type'].int(), v['dispatchType'].int()
+            leaf_only = t in hkheightfield.COMPOSITE_ONLY_TYPES and d != hkheightfield.DISPATCH_COMPOSITE
+            if leaf_only or d == DISPATCH_DISTANCE_FIELD:
+                out.append(f'{b.type.full_name}[{k}]: shape type {t} with dispatch type {d}')
+    return out
+
+
 def verify(mad: bytes) -> tuple[list[str], dict]:
     """(problems, stats) of a MAD's underlay bodies: every one static, filter info FILTER_INFO, orientation identity,
     a height field whose fields, sizes and tree are consistent (hkheightfield.problems), the run-time memory of them
-    all under MEMORY_LIMIT."""
+    all under MEMORY_LIMIT; and no shape of the file that would assert once merged into a compound
+    (dispatch_problems)."""
     tf = hkfile.read(bigmap.Marc.parse(mad).get('collision.hkt'))
-    problems: list[str] = []
+    problems: list[str] = dispatch_problems(tf)
     stats = dict(bodies=0, underlay_bodies=0, samples=0, memory=0)
     for b in hkfile.Physics(tf).bodies():
         stats['bodies'] += 1

@@ -1,6 +1,6 @@
 """A height field under every map's FMB ground (map redesign task A3, pylib/map_underlay.py): what gets pushed through
-the ground's thickness-less triangles is pushed back up by a solid that reaches all the way down, instead of falling out
-of the world.
+the ground's thickness-less triangles lands on a second surface CLEAR under it (the field's quads; dispatch COMPOSITE,
+docs/map-redesign-re-underlay-crash.md), instead of falling out of the world.
 
 Every map the game loads with Havok 2020 collision (TAG0 collision.hkt): the stock maps of Chunk02.cpk and the maps the
 other installer steps put into Mods/MAP (the big map, X-Morph's, EDF4.1's SK maps rebuilt in EDF6's format). Each
@@ -14,7 +14,8 @@ side in WORKERS processes at most (each holds one map: MAP_MEMORY), the files wr
     OWNER drops its claim on it if it had one.
   * A MAD the ledger does not know, of several owners, or edited since its writer wrote it (another mod's): left as it
     is, said so. So are MADs of older Havok formats (EDF5's 2015, EDF4.1's 2014 hkt: the plugin migrates those at load).
-A MAD that already has the bodies is left as it is (map_underlay.build is idempotent).
+A MAD that already has the bodies is built again from its stripped self: the same bytes are left as they are
+(map_underlay.build is idempotent), an older writer's underlay (the crashing DISTANCE_FIELD one) is replaced.
 
 The switch is MapUnderlay in the plugin's ini (tools/config_keys.py; 0 = off): off, `remove` runs instead.
 
@@ -270,11 +271,11 @@ def run(root: str, on: bool, cache: Any = None) -> None:
         for path in kept:
             print(tr('保留（之后被别的工具改过）', 'Kept (changed by another tool since)'), path)
         return
-    print(tr('给各地图的地面加托底高度场（紧贴地面之下、往下实心到底的碰撞，防止物体穿过地面掉出地图；'
-             '只读 Chunk02.cpk 与 Mods/MAP，已加过的跳过）……',
-             'Adding an underlay height field under every map\'s ground (collision just under the ground, solid all the way '
-             'down, so that nothing pushed through the ground falls out of the map; reading Chunk02.cpk and Mods/MAP only, '
-             'maps already done skipped)...'), flush=True)
+    print(tr('给各地图的地面加托底高度场（地面之下再兜一层碰撞面，防止物体穿过地面掉出地图；'
+             '只读 Chunk02.cpk 与 Mods/MAP，已是当前版本的跳过）……',
+             'Adding an underlay height field under every map\'s ground (a second collision surface just under the ground, '
+             'so that nothing pushed through the ground falls out of the map; reading Chunk02.cpk and Mods/MAP only, '
+             'maps already current skipped)...'), flush=True)
     written, skipped = install(root, cache=cache)
     for path in written:
         print(tr('写入', 'Writing'), path)

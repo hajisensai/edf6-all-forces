@@ -11,6 +11,7 @@ import contextlib
 import json
 import math
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass, field, replace
@@ -460,9 +461,32 @@ def grand_points(lay: Layout) -> list[tuple[str, float, rmpa.Point]]:
     return [(sgo, dy, p) for (sgo, dy), p in zip(GRAND_SHIPS, far)]
 
 
+# Walking mechs (the Begaruta / Nix / Proteus / old robot / Balam families, the X-Morph walkers on them): a plan may not put
+# one in `friends`. CreateFriend makes the vehicle with its own AI driver, and a mech's slot 6 (0x642970 and kin, docs/
+# ground-ai-re.md) builds the attack table from the SGO's `ai_attack_setting`: the range's mission / call-in SGOs of a mech
+# have none, the read throws bad_variant_access (0x6434A9) and the game dies. A mech goes in `vehicles` (placed empty; the
+# plugin's real NPC driver takes the seat and sets the table up, src/npcpost.cpp EnsureMechAiSetup).
+WALKER_NAME = re.compile(r'begaruta|nix|proteus|oldrobot|retrobalam')
+
+
+def is_walker(sgo: str) -> bool:
+    return (sgo in WALKER_MISSION or bool(WALKER_NAME.search(sgo))
+            or sgo in {f'{DERIVED_PREFIX}{u.key}_mission' for u in xm_units.requested() if u.family == 'mech'})
+
+
+def check_friends(plan: Plan) -> None:
+    """Refuses a walking mech in plan.friends (see WALKER_NAME)."""
+    bad = sorted(s for s, n in plan.friends.items() if n > 0 and is_walker(s))
+    if bad:
+        raise ValueError(
+            f'friends（CreateFriend）里不能放步行机甲：{", ".join(bad)}。机甲第 6 槽读不到 ai_attack_setting，游戏必崩；'
+            f'请把它放进 vehicles（空车，由插件的真实 NPC 驾驶员上座）或驾驶员位。')
+
+
 def placements(plan: Plan) -> list[tuple[str, bool]]:
     """(sgo, NPC-driven) for every vehicle to place, empty ones first, the BIG ones last. A player jet
     (Jet.player) is always placed empty: it is the player's to fly, and an NPC in it would be flown as a heli."""
+    check_friends(plan)
     chosen = ([(s, False) for s, n in plan.vehicles.items() for _ in range(max(0, n))] +
               [(s, not (s in JETS and (JETS[s].player or JETS[s].parked))) for s, n in plan.friends.items()
                for _ in range(max(0, n))])
@@ -520,6 +544,7 @@ def load_plan(path: str) -> Plan:
         return out
     plan.vehicles = vehicles(data.get('vehicles', plan.vehicles))
     plan.friends = vehicles(data.get('friends', {}))
+    check_friends(plan)
     plan.vehicle_level = float(data.get('vehicle_level', plan.vehicle_level))
     plan.waves = Waves(**{k: v for k, v in data.get('waves', {}).items() if k in Waves.__dataclass_fields__})
     plan.air = AirWaves(**{k: v for k, v in data.get('air', {}).items() if k in AirWaves.__dataclass_fields__})

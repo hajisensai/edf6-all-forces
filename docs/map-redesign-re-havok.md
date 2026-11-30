@@ -287,6 +287,8 @@ desc+0x10 里 cinfo 各字段（偏移相对 desc）：
    5. new 一个 0x110 字节的 Body 包装（ctor 0x11B0580），+0xF0 = id，+0x100 = wrapper；
    6. 调 vtbl+0x168(id, 0x8001, …) 订阅事件。
 
+6. **合成 compound**：载入时游戏会把一组 body 形状合成一个 hknpCompoundShape（0x181420，由 0x142C40 / 0x157580 调用，组里多于 1 个形状时才合）。compound 遍历子形状时只递归 dispatch 3（0xDC59FB），其余当凸叶。所以往 MAD 里加的形状要么是凸体，要么是 dispatch 3 的复合形状，见 docs/map-redesign-re-underlay-crash.md。
+
 ### 3.3 插件加静态体（[推断]，所有入口都已证实）
 可以复用上面的链路：
 1. 在栈上或堆上调 0x11B0780 构造 desc；

@@ -23,11 +23,12 @@ alignas(16) const float kStatsSide[dmgstat::kSides][4]={{0.3f,0.85f,1.0f,0.95f},
                                                          {1.0f,0.7f,0.15f,0.95f},{0.78f,0.55f,1.0f,0.95f},{0.62f,0.66f,0.7f,0.95f},
                                                          {1.0f,0.35f,0.3f,0.95f},{0.75f,0.62f,0.45f,0.95f}};
 alignas(16) const float kStatsGroup[dmgstat::kGroups][4]={{0.3f,0.85f,1.0f,0.95f},{0.4f,0.55f,1.0f,0.95f},{0.78f,0.55f,1.0f,0.95f},
-                                                           {0.4f,0.9f,0.45f,0.95f},{1.0f,0.82f,0.25f,0.95f},{1.0f,0.5f,0.2f,0.95f}};
+                                                           {0.4f,0.9f,0.45f,0.95f},{1.0f,0.82f,0.25f,0.95f},{0.62f,0.66f,0.7f,0.95f},
+                                                           {1.0f,0.5f,0.2f,0.95f}};
 const Tx kStatsSideName[dmgstat::kSides]={Tx::statsSideMe,Tx::statsSideMyVehicle,Tx::statsSideSquad,Tx::statsSideSupport,
                                           Tx::statsSideTeammate,Tx::statsSideAlly,Tx::statsSideEnemy,Tx::statsSideWorld};
 const Tx kStatsGroupName[dmgstat::kGroups]={Tx::statsGroupMe,Tx::statsGroupMyVehicle,Tx::statsGroupTeammate,Tx::statsGroupAlly,
-                                            Tx::statsGroupVehicle,Tx::statsGroupEnemy};
+                                            Tx::statsGroupVehicle,Tx::statsGroupNeutral,Tx::statsGroupEnemy};
 const Tx kStatsTabName[dmgstat::kTabs]={Tx::statsTabWeapons,Tx::statsTabEnemies,Tx::statsTabTaken,Tx::statsTabHeals,Tx::statsTabTimeline};
 
 // The pointer (the map's: hidden with a pad).
@@ -82,7 +83,8 @@ Fig Amount(float v) noexcept { Fig f;dmgstat::Num(f.t,_countof(f.t),v,static_cas
 Fig When(std::uint32_t ms) noexcept { Fig f;dmgstat::Clock(f.t,_countof(f.t),ms);return f; }
 float Share(float part,float whole) noexcept { return whole>0.0f ? 100.0f*part/whole : 0.0f; }
 bool ToFriend(dmgstat::Group g) noexcept { return dmgstat::Friendly(g); }
-bool ToEnemy(dmgstat::Group g) noexcept { return !dmgstat::Friendly(g); }
+bool ToEnemy(dmgstat::Group g) noexcept { return dmgstat::Enemy(g); }
+bool ToNeutral(dmgstat::Group g) noexcept { return dmgstat::Neutral(g); }
 
 // A bar tab's row (a source, on the enemies tab a target): its name and colour.
 const wchar_t* RowName(const dmgstat::Book& b,dmgstat::Tab tab,int i) noexcept {
@@ -121,6 +123,8 @@ void RowFigures(StatsTip& t,const dmgstat::Book& b,const dmgstat::View& v,int i,
     const dmgstat::Cell foe=dmgstat::RowSum(b,i,ToEnemy),own=dmgstat::RowSum(b,i,ToFriend);
     TipLine(t,Tr(Tx::statsTipDamage),Amount(src.damage).t,Share(value,total));
     if(own.damage>0.0f)TipLine(t,Tr(Tx::statsTipSplit),Amount(foe.damage).t,Amount(own.damage).t);
+    const dmgstat::Cell neutral=dmgstat::RowSum(b,i,ToNeutral);
+    if(neutral.damage>0.0f)TipLine(t,Tr(Tx::statsTipNeutral),Amount(neutral.damage).t);
     TipLine(t,Tr(Tx::statsTipHits),src.hits,Amount(src.biggest).t,Amount(src.hits ? src.damage/static_cast<float>(src.hits) : 0.0f).t);
     TipLine(t,Tr(Tx::statsTipKills),foe.kills);
     if(src.heal>0.0f)TipLine(t,Tr(Tx::statsTipColumnHealed),Amount(src.heal).t);
@@ -148,9 +152,10 @@ void StatsBar(void* drawer,void* ctx,const dmgstat::Box& r,float share,const flo
 void RowBar(void* drawer,void* ctx,const dmgstat::Box& track,float share,const dmgstat::Book& b,dmgstat::Tab tab,int i) noexcept {
     using dmgstat::Tab;
     if(tab==Tab::weapons) {
-        const float split[2]={dmgstat::RowSum(b,i,ToEnemy).damage,dmgstat::RowSum(b,i,ToFriend).damage};
-        const float* colours[2]={RowColour(b,tab,i),kStatsFriendly};
-        StatsBar(drawer,ctx,track,share,nullptr,split,colours,2);
+        const float split[3]={dmgstat::RowSum(b,i,ToEnemy).damage,dmgstat::RowSum(b,i,ToFriend).damage,
+                              dmgstat::RowSum(b,i,ToNeutral).damage};
+        const float* colours[3]={RowColour(b,tab,i),kStatsFriendly,kStatsGroup[static_cast<int>(dmgstat::Group::neutral)]};
+        StatsBar(drawer,ctx,track,share,nullptr,split,colours,3);
         return;
     }
     if(tab==Tab::taken) {
@@ -211,8 +216,8 @@ const float* DetailRow(const dmgstat::Book& b,const dmgstat::View& v,int k,wchar
         return kStatsSide[static_cast<int>(b.source[k].side)];
     }
     const dmgstat::Target& tgt=b.target[k];
-    const bool mark=v.tab==Tab::heals ? !dmgstat::Friendly(tgt.group) : v.tab==Tab::weapons && dmgstat::Friendly(tgt.group);
-    if(mark)swprintf_s(name,nameSize,Tr(v.tab==Tab::heals ? Tx::statsTagEnemy : Tx::statsTagFriendly),tgt.name.text);
+    const bool mark=v.tab==Tab::heals ? dmgstat::Enemy(tgt.group) : v.tab==Tab::weapons && !dmgstat::Enemy(tgt.group);
+    if(mark)swprintf_s(name,nameSize,Tr(v.tab==Tab::heals ? Tx::statsTagEnemy : dmgstat::Neutral(tgt.group) ? Tx::statsTagNeutral : Tx::statsTagFriendly),tgt.name.text);
     else swprintf_s(name,nameSize,L"%ls",tgt.name.text);
     return kStatsGroup[static_cast<int>(tgt.group)];
 }

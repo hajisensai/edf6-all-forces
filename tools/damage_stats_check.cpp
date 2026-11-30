@@ -296,6 +296,52 @@ void GameFriend() {
     Check(!GameFriendlyFire(0,7,rel[0],7) && !GameFriendlyFire(0,2,nullptr,7),"a team past the table, an unread row: not friendly");
 }
 
+// A neutral target (team -1, or relation 0: the 2026-11-30 log booked a team -1 soldier as friendly fire): its own group, no
+// friendly fire, no damage to the enemies, no kill, no death of ours; only the table's cells hold it.
+void Neutrals() {
+    std::int32_t rel[7][7]{};
+    for(int i=0;i<7;++i)rel[i][i]=1;
+    rel[0][1]=rel[1][0]=2;rel[0][2]=rel[2][0]=1;rel[1][2]=rel[2][1]=2;rel[1][4]=rel[4][1]=2;
+    using dmgstat::NeutralTeam;
+    Check(NeutralTeam(-1,rel[0],7) && NeutralTeam(-1,nullptr,7),"team -1: neutral, whatever the row");
+    Check(NeutralTeam(3,rel[0],7) && NeutralTeam(5,rel[0],7) && NeutralTeam(9,rel[0],7),"relation 0, or a team past the table: neutral");
+    Check(!NeutralTeam(2,rel[0],7) && !NeutralTeam(1,rel[0],7) && !NeutralTeam(0,rel[0],7),"friend 1 and enemy 2: not neutral");
+    Check(!NeutralTeam(3,nullptr,7),"an unread row says nothing about a team in the table");
+    Check(!Friendly(Group::neutral) && !Enemy(Group::neutral) && Neutral(Group::neutral) && Friendly(Group::ally) && Enemy(Group::enemy),
+          "the neutral group is neither side");
+    Check(static_cast<int>(Group::enemy)==kGroups-1,"the enemy group stays last (the page's per-group splits run to kGroups-1)");
+    auto b=std::make_unique<Book>();
+    Clear(*b);
+    Add(*b,Shot(Side::squad,L"Rifle",Group::neutral,L"Neutral targets",200.0f,true,1000),L"other");
+    Add(*b,Shot(Side::me,L"Rifle",Group::enemy,L"ant",300.0f,true,1000),L"other");
+    Add(*b,Shot(Side::me,L"Rifle",Group::ally,L"ranger",50.0f,false,1000),L"other");
+    Add(*b,Shot(Side::enemy,L"ant",Group::neutral,L"Neutral targets",70.0f,true,2000),L"other");
+    Add(*b,Heal(Side::me,L"Vendor",Group::neutral,L"Neutral targets",40.0f,3000),L"other");
+    Check(Near(b->friendlyFire[static_cast<int>(Side::squad)],0.0f) && Near(b->friendlyFire[static_cast<int>(Side::me)],50.0f),"no friendly fire on a neutral");
+    Check(Near(b->dealt[static_cast<int>(Side::squad)],0.0f) && Near(b->dealt[static_cast<int>(Side::me)],300.0f),"no damage to the enemies either");
+    Check(Near(b->taken[static_cast<int>(Group::ally)],0.0f) && Near(b->taken[static_cast<int>(Group::me)],0.0f),"an enemy's hit on a neutral is nothing taken");
+    Check(b->kills[static_cast<int>(Side::squad)]==0 && b->kills[static_cast<int>(Side::me)]==1,"a neutral's death is no kill");
+    for(int g=0;g<kGroups;++g)Check(b->deaths[g]==0,"...and no death of ours",g);
+    Check(Near(b->healGiven[static_cast<int>(Side::me)],0.0f),"a heal on a neutral is no heal given to the player's side");
+    int t=-1;
+    for(int i=0;i<b->targets;++i)if(b->target[i].group==Group::neutral)t=i;
+    Check(t>=0 && Near(b->target[t].damage,270.0f) && Near(b->target[t].heal,40.0f),"the target table still holds it",t);
+    Check(Near(Value(*b,Tab::enemies,Scope::everyone,t),0.0f),"the enemies tab leaves it out");
+    float ff=0.0f,dealt=0.0f;
+    for(int c=0;c<b->time.used;++c){for(const float v:b->time.friendlyFire[c])ff+=v;for(const float v:b->time.dealt[c])dealt+=v;}
+    Check(Near(ff,50.0f) && Near(dealt,300.0f),"the timeline's totals leave it out",ff,dealt);
+    // a full target table: the neutral overflow goes to the friendly "other" row, not the enemies'
+    Clear(*b);
+    for(int i=0;i<kTargets;++i) {
+        wchar_t name[16];
+        swprintf_s(name,L"n%d",i);
+        Add(*b,Shot(Side::me,L"Rifle",Group::neutral,name,1.0f,false,100),L"other");
+    }
+    Check(b->target[kTargets-2].group==Group::ally && b->target[kTargets-1].group==Group::enemy && Near(b->target[kTargets-2].damage,2.0f) &&
+          Near(b->target[kTargets-1].damage,0.0f),"neutral overflow in the friendly other row");
+    Check(Near(b->dealt[static_cast<int>(Side::me)],0.0f) && Near(b->friendlyFire[static_cast<int>(Side::me)],0.0f),"...and in no total");
+}
+
 int main() {
     Sums();
     FriendlyFire();
@@ -308,6 +354,7 @@ int main() {
     Clicks();
     Numbers();
     GameFriend();
+    Neutrals();
     Layout();
     std::printf("damage_stats_check: %d cases, %d failures\n",cases,failures);
     return failures ? 1 : 0;

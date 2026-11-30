@@ -1624,6 +1624,7 @@
   },
   "destruct_data": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -1632,6 +1633,7 @@
     "native-codec",
     "pylib-model",
     "test-data",
+    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"
