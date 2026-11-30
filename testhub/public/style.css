@@ -100,6 +100,9 @@ dialog.digestBox .row label.inline { margin-left: auto; font-weight: 500; }
 .pack .multi { margin-top: 10px; color: var(--warn); }
 .pack .file + .file { border-top: 1px solid var(--code); padding-top: 12px; }
 main.wide { max-width: 1200px; }
+/* The planning pages (剧情大纲, 关卡策划, 设定集) use the whole screen: wide timelines and maps fit without scrolling. */
+main.full { max-width: none; }
+@media (min-width: 721px) { main.full { padding-left: 24px; padding-right: 24px; } }
 .olBoard { display: grid; gap: 12px; }
 .olRow { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); }
 .olLane { --tone: var(--ok); border: 1px solid var(--line); border-top: 4px solid var(--tone); border-radius: 8px; padding: 12px; min-width: 0; }
