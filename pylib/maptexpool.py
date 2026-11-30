@@ -58,14 +58,16 @@ PREFIX = '_POOL_'
 MAX_GROUPS = 64                     # the plugin's texpool::kMaxGroups
 POOL_FILE_RE = re.compile(r'^_SHARED_([0-9A-F]{2})\.RAB$')
 GROUP_RE = re.compile(r'^_POOL_([0-9A-F]{2})_')
+ALIAS_KEY_RE = re.compile(r'[!-~]+')    # a weather key the index can carry (ASCII, no space)
 INDEX_FILE = '_SHARED.IDX'
 INDEX_REL = f'MAP/{INDEX_FILE}'
-INDEX_MAGIC = 'EDF6 MAP TEXTURE POOL 1'
+INDEX_MAGIC = 'EDF6 MAP TEXTURE POOL 2'
+ALIAS_TOKEN = 'ALIAS'
 OWNER = 'mappool'
 MANIFEST = modfiles.MAP_POOL_MANIFEST
 INI_KEY = 'MapTexturePool'
 INI_SECTION = 'VehicleCrew'
-VERSION = 1
+VERSION = 2
 TEXTURE, HD, MODEL = 'TEXTURE', 'HD-TEXTURE', 'MODEL'
 POOL_FOLDERS = [TEXTURE, HD]
 CONTAINERS = ('.MAC', '.MAE', '.MAD')
@@ -205,6 +207,7 @@ class Archive:
     sha: str                  # the original's SHA-256
     version: int
     units: dict[str, Unit]    # digest -> eligible unit
+    weather: bool = False     # a weather archive (textures, no models): its lookups go through the index's aliases
 
 
 def _models(rab: Rab) -> list[tuple[int, object]]:
@@ -223,8 +226,9 @@ def excluded(key: str, tokens: set[str]) -> bool:
 def analyse(name: str, data: bytes, tokens: set[str]) -> Archive:
     """The eligible units of archive `name` (its original bytes `data`), each with its members (Unit.files)."""
     rab = rab_read(data)
-    arch = Archive(name.upper(), modfiles.sha256(data), rab.version, {})
-    if TEXTURE not in rab.folders or MODEL not in rab.folders:
+    weather = TEXTURE in rab.folders and MODEL not in rab.folders
+    arch = Archive(name.upper(), modfiles.sha256(data), rab.version, {}, weather)
+    if TEXTURE not in rab.folders or (MODEL not in rab.folders and not weather):
         return arch
     ti = rab.folders.index(TEXTURE)
     hi = rab.folders.index(HD) if HD in rab.folders else -1
@@ -244,7 +248,12 @@ def analyse(name: str, data: bytes, tokens: set[str]) -> Archive:
             keys[key_of(f.name)].append(i)
     smallest = min(keys) if keys else None
     for k, at in keys.items():
-        if k not in refs or len(at) != 1 or (empty and k == smallest) or excluded(k, tokens):
+        if weather:
+            # looked up by name through the weather set (EDF.dll 0x18EE0D / 0x18EE21 / 0x18EFD9 / 0x18EFE9), which the
+            # plugin answers from the index's aliases: no model names it, no container exclusion applies
+            if len(at) != 1 or ALIAS_KEY_RE.fullmatch(k) is None:
+                continue
+        elif k not in refs or len(at) != 1 or (empty and k == smallest) or excluded(k, tokens):
             continue
         f = rab.files[at[0]]
         if _ambiguous(f.name):
@@ -292,7 +301,10 @@ def transform(data: bytes, units: list[Unit]) -> tuple[bytes, dict]:
     out = Rab(rab.version, rab.folders, [f for i, f in enumerate(files) if i not in removed])
     _req(folder_order_ok(out) or not folder_order_ok(rab), 'the members left out of folder order')
     rows = [[i, f.name, f.folder, f.flag, f.unk[0], f.unk[1], removed[i]] for i, f in enumerate(rab.files) if i in removed]
-    return rab_write(out), {'removed': rows, 'models': models}
+    recipe = {'removed': rows, 'models': models}
+    if MODEL not in rab.folders:
+        recipe['weather'] = True                    # looked up by name: the index's aliases (state_aliases)
+    return rab_write(out), recipe
 
 
 def restore(pooled: bytes, recipe: dict, pool: Mapping[str, bytes]) -> bytes:
@@ -429,17 +441,41 @@ def pool_keys(members: Mapping[str, RabFile]) -> set[str]:
     return {key_of(f.name) for f in members.values() if f.folder == 0}
 
 
-def index_bytes(groups: Mapping[str, set[int]]) -> bytes:
-    """The plugin's index: archive -> the groups it opens (module docstring)."""
+Aliases = dict[str, set[tuple[str, str]]]
+
+
+def entry_aliases(arch: Archive) -> set[tuple[str, str]]:
+    """A weather archive's pooled keys: (its original key, the pool key that answers it)."""
+    if not arch.weather:
+        return set()
+    return {(e.key, key_of(e.names[0])) for u in arch.units.values() if u.group is not None for e in u.entries}
+
+
+def state_aliases(state: dict | None) -> set[tuple[str, str]]:
+    """The same, of a weather archive's pooled state on disk (its recipe's removed rows; an HD row repeats its pair's)."""
+    if not state or not state['recipe'].get('weather'):
+        return set()
+    return {(key_of(row[1]), key_of(row[6])) for row in state['recipe']['removed']}
+
+
+def index_bytes(groups: Mapping[str, set[int]], aliases: Mapping[str, set[tuple[str, str]]] | None = None) -> bytes:
+    """The plugin's index: archive -> the groups it opens, then one `ALIAS <archive> <key> <pool key>` line per pooled
+    weather texture (module docstring). A key may have two pool keys (an old and a new state of the archive)."""
     lines = [INDEX_MAGIC]
     for name in sorted(groups):
         _req(re.fullmatch(r'[\x21-\x7e]+', name) is not None, f'{name}: not a plain ASCII file name for the index')
         lines.append(' '.join([name] + [f'{k:02X}' for k in sorted(groups[name])]))
+    for name in sorted(aliases or {}):
+        _req(name in groups, f'{name}: aliases without groups')
+        for key, pool_key in sorted(aliases[name]):
+            _req(ALIAS_KEY_RE.fullmatch(key) is not None and group_of(pool_key) >= 0,
+                 f'{name}: {key}: not an alias the index can carry')
+            lines.append(f'{ALIAS_TOKEN} {name} {key} {pool_key}')
     return ('\n'.join(lines) + '\n').encode('ascii')
 
 
-def read_index(path: str) -> dict[str, list[int]] | None:
-    """The index on disk (None: none, or not one)."""
+def read_index_full(path: str) -> tuple[dict[str, list[int]], Aliases] | None:
+    """The index on disk: (archive -> groups, archive -> aliases); None: none, or not one."""
     if not os.path.isfile(path):
         return None
     with open(path, 'rb') as f:
@@ -447,11 +483,23 @@ def read_index(path: str) -> dict[str, list[int]] | None:
     if not lines or lines[0] != INDEX_MAGIC:
         return None
     out: dict[str, list[int]] = {}
+    aliases: Aliases = {}
     for line in lines[1:]:
-        if line:
-            name, *groups = line.split(' ')
-            out[name] = [int(g, 16) for g in groups]
-    return out
+        if not line:
+            continue
+        name, *rest = line.split(' ')
+        if name == ALIAS_TOKEN:
+            arch, key, pool_key = rest
+            aliases.setdefault(arch, set()).add((key, pool_key))
+        else:
+            out[name] = [int(g, 16) for g in rest]
+    return out, aliases
+
+
+def read_index(path: str) -> dict[str, list[int]] | None:
+    """The index's archive -> groups (None: none, or not an index)."""
+    full = read_index_full(path)
+    return None if full is None else full[0]
 
 
 def group_units(usage: Mapping[str, frozenset[str]], sizes: Mapping[str, int], limit: int = MAX_GROUPS) -> dict[str, int]:
@@ -519,8 +567,9 @@ def _put_groups(led: ledger.Ledger, members: Mapping[str, RabFile], before: Mapp
             led.put(OWNER, pool_rel(k), pool_bytes(now[k], version))
 
 
-def _put_index(led: ledger.Ledger, path: str, groups: Mapping[str, set[int]]) -> None:
-    data = index_bytes(groups)
+def _put_index(led: ledger.Ledger, path: str, groups: Mapping[str, set[int]],
+               aliases: Mapping[str, set[tuple[str, str]]] | None = None) -> None:
+    data = index_bytes(groups, aliases)
     if not os.path.isfile(path) or modfiles.sha256_file(path) != modfiles.sha256(data):
         led.put(OWNER, INDEX_REL, data)
 
@@ -536,8 +585,9 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
     led = ledger.Ledger(root)
     man = load_manifest(man_path)
     before = sum(s[0] for s in seen(mapdir).values() if s)
-    if write and os.path.isfile(man_path) and man.get('seen') == seen(mapdir):
+    if write and os.path.isfile(man_path) and man.get('seen') == seen(mapdir) and man['version'] == VERSION:
         return {'before': before, 'after': before, 'archives': len(man['archives']), 'skipped': True}
+    man['version'] = VERSION                        # an older manifest's states restore as they are; the index is rewritten
     ours_rels = [pool_rel(k) for k in groups_in(mapdir)] + ([INDEX_REL] if os.path.isfile(index_path) else [])
     foreign = [r for r in ours_rels if OWNER not in led.owners(r) or led.changed(r)]
     if foreign:
@@ -601,6 +651,7 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
     size_of_group = {k: sum(len(f.stored) for f in m.values()) for k, m in split(new).items()}
     uses = {n: {groups[d] for d in a.units if d in chosen} for n, a in archives.items()}
     uses = {n: g for n, g in uses.items() if g}
+    aliases = {n: a for n, a in ((n, entry_aliases(a)) for n, a in archives.items()) if a}
     pooled_size = 0
     pooled_count = 0
     report_archives: dict[str, list[int]] = {}
@@ -613,7 +664,8 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
     if write and superset:
         _put_groups(led, superset, old, version)
         both = {n: uses.get(n, set()) | _state_groups(s) for n, s in states.items()}
-        _put_index(led, index_path, {n: g for n, g in both.items() if g})
+        both_aliases = {n: aliases.get(n, set()) | state_aliases(s) for n, s in states.items()}
+        _put_index(led, index_path, {n: g for n, g in both.items() if g}, {n: a for n, a in both_aliases.items() if a})
     lookup = _Stored(superset)
     for fn in names:
         name = fn.upper()
@@ -633,7 +685,9 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
         pooled, recipe = transform(data, units)
         _req(modfiles.sha256(restore(pooled, recipe, lookup)) == modfiles.sha256(data),
              f'{name}: the pooled archive would not restore to its original')
-        problems = slot_problems(name, pooled, set().union(*(keys_of_group[k] for k in uses[name])))
+        reachable = set().union(*(keys_of_group[k] for k in uses[name]))
+        problems = slot_problems(name, pooled, reachable) +             [f'{name}: {k} answers with {pk}, which the pool lacks' for k, pk in sorted(aliases.get(name, ()))
+             if pk not in reachable]
         _req(not problems, '; '.join(problems[:5]))
         psha = modfiles.sha256(pooled)
         pooled_size += len(pooled)
@@ -657,7 +711,7 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
         elif os.path.isfile(man_path):
             os.remove(man_path)                     # nothing pooled: no manifest (nor a pool) left behind
         if new:
-            _put_index(led, index_path, uses)
+            _put_index(led, index_path, uses, aliases)
             _put_groups(led, new, superset, version)
         gone = [pool_rel(k) for k in groups_in(mapdir) if k not in size_of_group] + \
             ([INDEX_REL] if not new and os.path.isfile(index_path) else [])
@@ -736,11 +790,11 @@ def problems(root: str) -> list[str]:
     mods, mapdir, index_path, man_path = _paths(root)
     members = read_pool(mapdir)
     by_group = {k: pool_keys(m) for k, m in split(members).items()}
-    index = read_index(index_path)
+    full = read_index_full(index_path)
     out = []
-    if index is None and (members or os.path.isfile(index_path)):
+    if full is None and (members or os.path.isfile(index_path)):
         out.append(f'{INDEX_REL}: missing or not an index')
-    index = index or {}
+    index, index_aliases = full or ({}, {})
     for name, gs in sorted(index.items()):
         out += [f'{INDEX_REL}: {name} opens group {k:02X}, which is not there' for k in gs if k not in by_group]
     man = load_manifest(man_path)
@@ -748,9 +802,14 @@ def problems(root: str) -> list[str]:
         path = os.path.join(mapdir, fn)
         with open(path, 'rb') as f:
             data = f.read()
-        out += slot_problems(fn.upper(), data, set().union(*(by_group.get(k, set()) for k in index.get(fn.upper(), []))))
+        reachable = set().union(*(by_group.get(k, set()) for k in index.get(fn.upper(), [])))
+        out += slot_problems(fn.upper(), data, reachable)
         entry = man['archives'].get(fn.upper())
         state = _state(entry, modfiles.sha256(data))
+        # a pooled weather archive: every texture it lost answers through an alias to a pool texture its groups hold
+        have = index_aliases.get(fn.upper(), set())
+        out += [f'{fn.upper()}: {k} has no alias to a pool texture it opens' for k in sorted({k for k, _ in state_aliases(state)})
+                if not any(a == k and pk in reachable for a, pk in have)]
         if state is not None:
             try:
                 ok = modfiles.sha256(restore(data, state['recipe'], _Stored(members))) == entry['sha']
