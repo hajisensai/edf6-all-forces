@@ -25,6 +25,7 @@
 #include "plugin_log.h"
 #include "netprobe.h"
 #include "mapcmd.h"
+#include "soldier_identity.h"
 
 namespace crew {
 namespace {
@@ -191,7 +192,8 @@ bool Apply(std::uint64_t tx,const SupportPlan& plan,bool remote) noexcept {
 }
 
 // Every machine, every frame: a made soldier let go once its transaction is active (offline at once), then following its
-// requester's player (the leader every peer resolves from the plan's requester; offline this machine's player).
+// requester's player (the leader every peer resolves from the plan's requester; offline as online: the offline plan's
+// requester is the soldier that asked, by its pad slot, net_object_resolve.cpp Player).
 void Activate() noexcept {
     for(auto& d:deployments) {
         if(!d.transaction || d.active || !d.soldier.obj)continue;
@@ -200,12 +202,8 @@ void Activate() noexcept {
         if(!Alive(d.soldier))continue;
         HoldSupportSoldier(d.soldier,false);
         ObjRef leader{};
-        if(!InSession()) {
-            if(unsigned char* me=PlayerHuman())leader=ObjRef::Of(me);
-        } else {
-            MarkIdentities ids{};
-            if(ResolveMarkIdentities(d.requester,nullptr,&ids))leader=ids.player;
-        }
+        MarkIdentities ids{};
+        if(ResolveMarkIdentities(d.requester,nullptr,&ids))leader=ids.player;
         d.leader=leader;
         const bool follows=leader && FollowSupportSoldier(d.soldier,leader);
         Log("COMMANDER %llu active: %s",static_cast<unsigned long long>(d.transaction),
@@ -227,6 +225,8 @@ void Ask(unsigned char* human,ULONGLONG now) noexcept {
     if(!SupportKindInstalled(static_cast<SupportWeapon>(kind))){Release("this class's NPC body is not installed (reinstall)");return;}
     if(!InSession()) {
         if(!BuildPlan(human,kind,&offlinePlan))return;
+        // Its leader: the soldier that asked (Activate resolves it), not whichever the camera follows then.
+        if(!PlayerRequesterOf(human,offlinePlan.requester)){Log("COMMANDER request (offline): the soldier has no player slot");return;}
         support_net::RequesterArms arms;CommanderRequesterArms(human,kind,&arms);
         // Only the armed kinds carry a player weapon (support_net.h kArmsKinds); the others their body's own.
         offlinePlan.units[0].arms=kind<static_cast<int>(support_net::kArmsKinds) ? arms.kind[kind] : 0;

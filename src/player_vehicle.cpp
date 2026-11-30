@@ -35,6 +35,7 @@
 #include "support_protocol.h"
 #include "support_soldier.h"
 #include "support_variants.h"
+#include "soldier_identity.h"
 #include <cstring>
 #include <cwchar>
 #include <iterator>
@@ -135,7 +136,7 @@ void ConfigureHook(unsigned char* box,const airdrop::SharedRef* requester,const 
             return;
         }
         p.box=box;p.path=ConfiguredPath(box);p.body=kPlayerVehicles[twin].body;
-        p.local=who==PlayerHuman();
+        p.local=LocalPlayerSoldier(who);   // any of this machine's players (split screen's second pad too)
         if(p.local) {
             // A mech / ground vehicle / crawler: only a call of the loadout's base request (its vehicle file and level:
             // mech_loadout.h MechRequestOf, ground_loadout.h GroundRequestOf), and only while the setup swap is possible.

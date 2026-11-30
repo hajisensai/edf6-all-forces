@@ -81,6 +81,7 @@
 #include "edf/hash_index.h"
 #include "crash_dump.h"
 #include "worker_pool.h"
+#include "soldier_identity.h"
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
@@ -4172,7 +4173,7 @@ int SweepRoster(ULONGLONG ms,const void** out,int most) noexcept {
         const Squad* q=FindSquad(t);
         if(!q || !Live(*q,ms) || q->dismissed || TopNpc(t)!=t || npc::Scripted(ControlOf(t,RootLeader(t))))continue;
         const unsigned char* const root=RootLeader(t);
-        if(InSession() && root && IsAnyPlayer(root) && root!=PlayerHuman())continue;
+        if(InSession() && root && IsAnyPlayer(root) && !LocalPlayerSoldier(root))continue;
         unsigned char* m[kMaxSquad];
         const int k=Members(t,m,kMaxSquad);
         for(int j=0;j<k && n<most;++j)

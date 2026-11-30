@@ -1144,7 +1144,7 @@ bool RequestZwStart(unsigned char* human,int kind) noexcept {
         Activate();
         return true;
     }
-    if(human!=PlayerHuman()){Log("ZW START request refused: online only this machine's player asks");return false;}
+    if(!LocalPlayerSoldier(human)){Log("ZW START request refused: online only this machine's player asks");return false;}
     float at[3]{};
     __try {std::memcpy(at,human+kPosition,sizeof(at));} __except(EXCEPTION_EXECUTE_HANDLER){return false;}
     wchar_t note[128]{};
@@ -1226,7 +1226,9 @@ bool RequestZwDeliver(unsigned char* human,int kind,const float* around) noexcep
     if(ZwDeliverPending(human)){Log("ZW DELIVER request refused: one is on its way already");return false;}
     if(soldier::ZwType(human)!=zwclass::kVehicler){Log("ZW DELIVER request refused: not a Vehicler");return false;}
     if(UnderGround()){Log("ZW DELIVER request refused: underground (no vehicle is driven in there)");return false;}
-    const int slot=human==PlayerHuman() ? 0 : 1;
+    // This machine's player index: online its one player (0), offline its pad (54ED40 +338: split screen's 0 / 1).
+    const int slot=InSession() ? 0 : At<std::int32_t>(human,0x338);
+    if(slot<0 || slot>1){Log("ZW DELIVER request refused: not one of this machine's players");return false;}
     const std::uint32_t unlocked=ZwUnlockedKinds(slot);
     if(kind>=32 || !(unlocked&(1u<<kind))){Log("ZW DELIVER request refused: %ls not unlocked",kZwVehicles[kind].row);return false;}
     if(!ZwVehicleReady(kind)){Log("ZW DELIVER request refused: %ls not ready here (not installed / not preloaded)",kZwVehicles[kind].row);return false;}
@@ -1235,7 +1237,7 @@ bool RequestZwDeliver(unsigned char* human,int kind,const float* around) noexcep
         Log("ZW DELIVER request (offline): %ls, planning",kZwVehicles[kind].row);
         return true;
     }
-    if(human!=PlayerHuman()){Log("ZW DELIVER request refused: online only this machine's player asks");return false;}
+    if(!LocalPlayerSoldier(human)){Log("ZW DELIVER request refused: online only this machine's player asks");return false;}
     wchar_t note[128]{};
     l->delivering=true;l->deliverRequest=0;
     submittingDeliver=true;submittingFor=l;
@@ -1251,7 +1253,7 @@ unsigned char* ZwDeliverVehicle(const unsigned char* human) noexcept {
     if(!human)return nullptr;
     for(const auto& m:made) {
         if(!m.transaction || !m.deliver || m.handed || !Alive(m.vehicle))continue;
-        if(InSession() ? m.own && human==PlayerHuman() : m.owner.Is(human))return m.vehicle.Obj();
+        if(InSession() ? m.own && LocalPlayerSoldier(human) : m.owner.Is(human))return m.vehicle.Obj();
     }
     return nullptr;
 }
@@ -1261,7 +1263,7 @@ bool ZwDeliverPending(const unsigned char* human) noexcept {
     if(const Local* l=FindLocal(human))if(l->delivering)return true;
     for(const auto& m:made) {
         if(!m.transaction || !m.deliver || m.handed)continue;
-        if(InSession() ? m.own && human==PlayerHuman() : m.owner.Is(human))return true;
+        if(InSession() ? m.own && LocalPlayerSoldier(human) : m.owner.Is(human))return true;
     }
     return false;
 }
