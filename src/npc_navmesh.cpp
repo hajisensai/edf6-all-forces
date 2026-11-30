@@ -63,6 +63,7 @@ bool ready=false;
 constexpr std::size_t kSlots=1024,kProbe=32;
 struct Claim { std::atomic<const void*> agent{nullptr}; std::atomic<std::uint64_t> frame{0}; };
 Claim claims[kSlots];
+std::atomic<bool> importedMap{false};   // the map's navmesh is another map's (MapLoading)
 std::size_t SlotOf(const void* agent) noexcept {
     auto v=reinterpret_cast<std::uintptr_t>(agent)>>4;
     v^=v>>17;v*=0x9E3779B97F4A7C15ull;
@@ -162,6 +163,12 @@ const char* PathName(npc::navmesh::Path p) noexcept {
 
 bool Ready() noexcept { return ready; }
 
+void MapLoading(bool imported) noexcept {
+    if(importedMap.exchange(imported)!=imported)
+        Log("NAVMESH %s",imported ? "imported map: its navmesh is the donor's, the soldiers walk the grid router"
+                                  : "stock map: the soldiers walk the stock navmesh");
+}
+
 bool Install() noexcept {
     static bool tried=false;
     if(tried)return ready;
@@ -193,7 +200,8 @@ bool Install() noexcept {
 Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const float* to,float stop,ULONGLONG ms,
              const Hull& hull,FloorFn floor,Step& out) noexcept {
     using namespace npc::navmesh;
-    if(!ready || !Cfg().npcNavmesh || hull.object || !Finite3(pos) || !Finite3(to))return Outcome::grid;
+    if(!ready || !Cfg().npcNavmesh || importedMap.load(std::memory_order_relaxed) || hull.object || !Finite3(pos) ||
+       !Finite3(to))return Outcome::grid;
     unsigned char* agent=nullptr;
     if(!ReadAgent(h,&agent))return Outcome::grid;
     if(agent!=t.agent)t.hasSent=false;
