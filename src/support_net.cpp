@@ -507,8 +507,10 @@ void SupportNetTick() noexcept {
         netPerf.ticks,netPerf.sum,netPerf.worst,netPerf.messages,netPerf.contexts);
     netPerf={};netPerf.at=now;
 }
-bool SubmitSupportRequest(int catalogId,const float* target,wchar_t* note,std::size_t size,std::uint64_t loadout,
-                          const sortie::RunSpec& run) noexcept {
+namespace {
+// `commanderSoldier`: a commander request's live player soldier (SubmitCommanderRequest), null for every other catalog.
+bool SubmitRequest(int catalogId,const float* target,wchar_t* note,std::size_t size,std::uint64_t loadout,
+                   const sortie::RunSpec& run,const unsigned char* commanderSoldier) noexcept {
     SupportNetTick();
     if(blockedUntilMission) {
         Note(note,size,L"联机参与者同步已暂停，现有支援保留；重新开始关卡后可再呼叫");return false;
@@ -524,7 +526,7 @@ bool SubmitSupportRequest(int catalogId,const float* target,wchar_t* note,std::s
     support_net::RequesterArms arms{};
     const auto catalog=static_cast<std::uint32_t>(catalogId);
     // A commander's NPC (commander.cpp): the kind in `loadout` carries the player's own weapon, not one below it.
-    if(catalog==commander::kCatalog)CommanderRequesterArms(static_cast<int>(loadout),&arms);
+    if(catalog==commander::kCatalog)CommanderRequesterArms(commanderSoldier,static_cast<int>(loadout),&arms);
     else if(!debugspawn::NetworkCatalog(catalog))LocalRequesterArms(&arms);
     if(!session.Submit(catalog,target,GetTickCount64(),loadout,&arms,run)) {
         Log("SUPPORT NET request not admitted: catalog=%d pending=%u",catalogId,session.PendingHandshakes());
@@ -532,6 +534,14 @@ bool SubmitSupportRequest(int catalogId,const float* target,wchar_t* note,std::s
     }
     Log("SUPPORT NET request accepted: catalog=%d host=%u",catalogId,snapshot.isHost);
     Note(note,size,L"支援调度中：规划入场路线并同步部署");return true;
+}
+}  // namespace
+bool SubmitSupportRequest(int catalogId,const float* target,wchar_t* note,std::size_t size,std::uint64_t loadout,
+                          const sortie::RunSpec& run) noexcept {
+    return SubmitRequest(catalogId,target,note,size,loadout,run,nullptr);
+}
+bool SubmitCommanderRequest(const unsigned char* soldier,int kind,const float* target,wchar_t* note,std::size_t size) noexcept {
+    return SubmitRequest(static_cast<int>(commander::kCatalog),target,note,size,static_cast<std::uint64_t>(kind),{},soldier);
 }
 void ReportSupportFailure(std::uint64_t transaction) noexcept {
     if(transaction) {

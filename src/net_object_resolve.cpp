@@ -8,6 +8,8 @@
 #include <cstring>
 #include "scene.h"
 #include "soldier_identity.h"
+#include "netprobe.h"
+#include "edf_layout.h"
 
 // The one native all-team walk every resolver of object references makes (net_object_resolve.h). Static RE
 // (docs/mission-participants-native.md): 5E0C80 visits every team's GameObjects with no HP or dead-state filter, a player
@@ -41,31 +43,45 @@ bool Alive(const NetLife life,const unsigned char* object,ObjRef* ref) noexcept 
 bool PlayerSoldier(const unsigned char* object) noexcept {
     return Readable(object,0x1EE0) && IsPlayerClassSoldier(object) && IsAnyPlayer(object);
 }
-// A mission player's soldier: its slot (User+48, inside the mission's `expected` players) and its native PUID (User+18).
-bool Player(const unsigned char* object,unsigned expected,void** puid,int* slot) noexcept {
+// A mission player's soldier and its slot (inside the mission's `expected` players).
+// Online (a session, the test 1DC450 makes): 591130 binds the soldier's User (+1ED0, its control +1ED8) at 591254; the slot
+// is User+48 and the native PUID User+18.
+// Offline: 1DC450 makes the soldier through 591410, which binds no User (the ctor 58D40A/58D411 leaves +1ED0/+1ED8 zero), so
+// a local player has neither User nor PUID; its slot is the local pad index 54ED40 stores at +338 (with that pad's object at
+// +340, kHumanPad), split screen's 0 and 1. `puid` is null offline: no other machine asks for it.
+bool Player(const unsigned char* object,unsigned expected,bool online,void** puid,int* slot) noexcept {
     if(!Readable(object,0x1EE0) || !IsAnyPlayer(object) || !IsPlayerClassSoldier(object))return false;
-    const auto user=At<const unsigned char*>(object,0x1ED0);
-    const auto ctrl=At<const unsigned char*>(object,0x1ED8);
-    if(!Readable(user,0x4C) || !Readable(ctrl,16) || At<LONG>(ctrl,8)<=0)return false;
-    const int index=At<int>(user,0x48);
+    int index=-1;void* id=nullptr;
+    if(online) {
+        const auto user=At<const unsigned char*>(object,0x1ED0);
+        const auto ctrl=At<const unsigned char*>(object,0x1ED8);
+        if(!Readable(user,0x4C) || !Readable(ctrl,16) || At<LONG>(ctrl,8)<=0)return false;
+        index=At<int>(user,0x48);id=At<void*>(user,0x18);
+        if(!id)return false;
+    } else {
+        if(!At<const void*>(object,edf::kHumanPad))return false;
+        index=At<int>(object,0x338);
+    }
     if(index<0 || static_cast<unsigned>(index)>=expected)return false;
     if(slot)*slot=index;
-    *puid=At<void*>(user,0x18);return *puid!=nullptr;
+    *puid=id;return true;
 }
-// The mission's player count (*(EDF+20B2890)+14FF8), 0 without a world.
-unsigned Expected() noexcept {
+// The mission's player count, 0 without a world: online GameStatus+14FF8, offline +14FF4 (1D95BC / 1D95F4 pick by the same
+// session test; the offline paths DB713, 70F8CB, 8C3FB6 write only 14FF4, so 14FF8 keeps its init 1 with two on split screen).
+unsigned Expected(bool* online) noexcept {
+    *online=InSession();
     const auto status=At<const unsigned char*>(image,kGameStatus);
     if(!Readable(status,0x14FFC))return 0;
-    const unsigned expected=At<unsigned>(status,0x14FF8);
+    const unsigned expected=At<unsigned>(status,*online ? 0x14FF8 : 0x14FF4);
     return expected<=kMaxPlayers ? expected : 0;
 }
 bool Same(const ObjRef& a,const ObjRef& b) noexcept { return a.obj==b.obj && a.ctrl==b.ctrl; }
 
 // The world a walk ran in: its team manager, its rows, its status and player count.
 struct World {
-    void* mgr=nullptr;void* teams=nullptr;const void* status=nullptr;unsigned expected=0;
+    void* mgr=nullptr;void* teams=nullptr;const void* status=nullptr;unsigned expected=0;bool online=false;
     bool operator==(const World& o) const noexcept {
-        return mgr==o.mgr && teams==o.teams && status==o.status && expected==o.expected;
+        return mgr==o.mgr && teams==o.teams && status==o.status && expected==o.expected && online==o.online;
     }
 };
 bool CurrentWorld(World* w) noexcept {
@@ -73,9 +89,10 @@ bool CurrentWorld(World* w) noexcept {
     void* mgr=At<void*>(image,kTeamManager);
     const auto status=At<const unsigned char*>(image,kGameStatus);
     if(!Readable(mgr,0x50) || !Readable(status,0x14FFC))return false;
-    const unsigned expected=At<unsigned>(status,0x14FF8);
-    if(!expected || expected>kMaxPlayers)return false;
-    *w=World{mgr,At<void*>(mgr,0x38),status,expected};return true;
+    bool online=false;
+    const unsigned expected=Expected(&online);
+    if(!expected)return false;
+    *w=World{mgr,At<void*>(mgr,0x38),status,expected,online};return true;
 }
 
 // The mission players one walk met (every player soldier with its User bound, dead or alive), kept for its frame
@@ -96,10 +113,10 @@ void Record(Players& t,const ObjRef& ref,void* puid,int slot) noexcept {
     t.seen[t.count++]=Seen{ref,puid,slot};
 }
 // Seen `s` is still the player it was: present, its weak reference, its slot and PUID.
-bool StillSeen(const Seen& s,unsigned expected) noexcept {
+bool StillSeen(const Seen& s,const World& w) noexcept {
     ObjRef now{};void* puid=nullptr;int slot=-1;
     const auto object=static_cast<const unsigned char*>(s.ref.obj);
-    return Present(object,&now) && Same(now,s.ref) && Player(object,expected,&puid,&slot) && slot==s.slot && puid==s.puid;
+    return Present(object,&now) && Same(now,s.ref) && Player(object,w.expected,w.online,&puid,&slot) && slot==s.slot && puid==s.puid;
 }
 
 // The NetIds the same walk met (every present object that is no player soldier), kept for the same frame and world as
@@ -158,7 +175,7 @@ struct Visitor {
     const void* const* vtable;
     Query q[kMaxNetRefs]{};
     unsigned n=0,expected=0;
-    bool natives=false;
+    bool online=false,natives=false;
     Players* table=nullptr;
 };
 void __fastcall Ignore(void*) noexcept {}
@@ -169,7 +186,7 @@ void __fastcall Visit(Visitor* v,const unsigned char* object) noexcept {
         if(!Present(object,&ref))return;
         if(PlayerSoldier(object)) {   // by its slot alone: its NetId is matched by no reference
             void* puid=nullptr;int slot=-1;
-            if(Player(object,v->expected,&puid,&slot))Record(*v->table,ref,puid,slot);
+            if(Player(object,v->expected,v->online,&puid,&slot))Record(*v->table,ref,puid,slot);
             return;
         }
         unsigned char id[32]{};
@@ -194,7 +211,7 @@ bool WalkWorld(Visitor& v,const World& w,ULONGLONG frame) noexcept {
     players.valid=false;players.overflow=false;players.count=0;
     BeginNatives();
     if(!Matches(kEnumAllTeams,kEnumSignature,sizeof(kEnumSignature)) || !team_walk::WalkRows(w.mgr))return false;
-    v.expected=w.expected;v.table=&players;
+    v.expected=w.expected;v.online=w.online;v.table=&players;
     reinterpret_cast<WalkFn>(image+kEnumAllTeams)(w.mgr,&v);
     World after{};
     if(!CurrentWorld(&after) || !(after==w) || players.overflow){players.count=0;return false;}
@@ -223,7 +240,7 @@ bool CachedNative(Query& q) noexcept {
     }
     return met;
 }
-NetResolved Result(const Query& q,unsigned expected) noexcept {
+NetResolved Result(const Query& q,const World& w) noexcept {
     NetResolved r{};
     r.slot=q.slot;
     if(q.kind==netref::Kind::player) {
@@ -231,7 +248,7 @@ NetResolved Result(const Query& q,unsigned expected) noexcept {
         unsigned lives=0,deaths=0;
         for(unsigned i=0;i<players.count;++i) {
             const Seen& s=players.seen[i];
-            if(s.slot!=q.slot || !StillSeen(s,expected))continue;
+            if(s.slot!=q.slot || !StillSeen(s,w))continue;
             if(!static_cast<const unsigned char*>(s.ref.obj)[kDead]){live=&s;++lives;}
             else {dead=&s;++deaths;}
         }
@@ -263,10 +280,11 @@ bool EncodeNetRef(const ObjRef& who,unsigned char out[32]) noexcept {
         ObjRef ref{};
         if(!Named(object,&ref) || ref.ctrl!=who.ctrl)return false;
         if(PlayerSoldier(object)) {
-            // A player by its slot alone; one outside the mission's players (no User bound) has no name another machine shares.
-            void* puid=nullptr;int slot=-1;
-            const unsigned expected=Expected();
-            return expected && Player(object,expected,&puid,&slot) && netref::MakePlayer(slot,out);
+            // A player by its slot alone; one outside the mission's players (online no User bound) has no name another machine
+            // shares.
+            void* puid=nullptr;int slot=-1;bool online=false;
+            const unsigned expected=Expected(&online);
+            return expected && Player(object,expected,online,&puid,&slot) && netref::MakePlayer(slot,out);
         }
         unsigned char id[32]{};
         return ReadNativeObjectId(object,id) && netref::MakeNative(id,out);
@@ -310,7 +328,7 @@ bool ResolveNetRefs(const unsigned char* const* refs,const NetLife* lives,unsign
             for(unsigned i=0;cached && i<players.count;++i) {
                 const Seen& s=players.seen[i];
                 if(s.slot!=q.slot)continue;
-                if(!StillSeen(s,world.expected)){cached=false;break;}
+                if(!StillSeen(s,world)){cached=false;break;}
                 held=held || q.life==NetLife::present || !static_cast<const unsigned char*>(s.ref.obj)[kDead];
             }
             cached=cached && held;
@@ -324,7 +342,7 @@ bool ResolveNetRefs(const unsigned char* const* refs,const NetLife* lives,unsign
             QueryPerformanceCounter(&b);netcount::Walk(b.QuadPart-a.QuadPart);   // counted only (PERF NET CHANNELS)
             if(!walked)return false;
         }
-        for(unsigned i=0;i<n;++i)out[i]=Result(visitor.q[i],world.expected);
+        for(unsigned i=0;i<n;++i)out[i]=Result(visitor.q[i],world);
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){for(unsigned i=0;i<n;++i)out[i]=NetResolved{};players.valid=false;natives.valid=false;return false;}
 }
@@ -344,9 +362,9 @@ bool StillNetRef(const unsigned char* ref,NetLife life,const NetResolved& r) noe
         int slot=-1;
         switch(netref::Classify(ref,&slot)) {
         case netref::Kind::player: {
-            void* puid=nullptr;int found=-1;
-            const unsigned expected=Expected();
-            return expected && Player(object,expected,&puid,&found) && found==slot && puid==r.puid && (object[kDead]!=0)==r.dead;
+            void* puid=nullptr;int found=-1;bool online=false;
+            const unsigned expected=Expected(&online);
+            return expected && Player(object,expected,online,&puid,&found) && found==slot && puid==r.puid && (object[kDead]!=0)==r.dead;
         }
         case netref::Kind::native: {
             unsigned char id[32]{};

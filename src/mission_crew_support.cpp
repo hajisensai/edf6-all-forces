@@ -158,6 +158,12 @@ bool Request(unsigned char* v,bool restored) noexcept {
     }
     // Online only the host builds a crew plan (its player's weapons go into it): another machine neither picks nor loads any.
     if(InSession() && !OnlineHostOnly())return false;
+    // The plan carries this machine's player's weapons (Build: GiveLocalArms, read from PlayerHuman), offline as on the
+    // host: not built before that soldier is this machine's camera player (its first camera step, firstperson.cpp
+    // SeeLocal; the mission's first vehicle frames come before it). Not dispatched: the mission crew asks again next
+    // frame (mission_crew.cpp), so the crew is made once the player is there, with its weapons, never the stock ones
+    // for want of reading them (live 2026-12-01: "the requester's weapons ... not live" at the mission start).
+    if(!PlayerHuman())return false;
     SupportPlan plan;if(!Build(v,&plan))return false;
     // The weapons it gives loaded here first (the host's own pick: its mission preload has them, npc_arms.h
     // PreloadNpcArms); pending: the mission crew asks again next frame (mission_crew.cpp: not dispatched). Each peer
@@ -165,7 +171,7 @@ bool Request(unsigned char* v,bool restored) noexcept {
     if(NpcArmsLoaded(plan)!=support_net::PlanResult::ready)return false;
     if(!InSession())return Apply(++nextOffline,plan,false,v);
     unsigned char anchor[32]{};
-    if(!OnlineHostOnly() || !PlayerHuman() || !ReadNativeObjectId(PlayerHuman(),anchor))return false;
+    if(!OnlineHostOnly() || !ReadNativeObjectId(PlayerHuman(),anchor))return false;
     Deployment* slot=Free();if(!slot)return false;
     const auto tx=SubmitPreparedSupportPlan(plan);
     if(!tx)return false;

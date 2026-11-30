@@ -257,7 +257,7 @@ bool ReadPlayer(Records& records,npctier::Inventory& inv,Equipped how,const unsi
 void NoLivePlayer(const char* what) noexcept {
     if(noPlayerLogged)return;
     noPlayerLogged=true;
-    Log("SUPPORT arms: %s: this machine's player soldier is not live or not readable (PlayerHuman): no player weapons, the stock templates'",what);
+    Log("SUPPORT arms: %s: this machine's player soldier is not live or not readable: no player weapons, the stock templates'",what);
 }
 // Whether `plan`'s weapon `word` (a main hand: `hand` false) for `kind` is loaded here; its path asked for when not.
 enum class Load { ready,waiting,refused };
@@ -300,12 +300,12 @@ bool PlayerLoadout(const unsigned char* soldier,int* cls,int* equipped,int slots
     return true;
 }
 
-void CommanderRequesterArms(int kind,support_net::RequesterArms* out) noexcept {
+void CommanderRequesterArms(const unsigned char* soldier,int kind,support_net::RequesterArms* out) noexcept {
     if(!out)return;
     *out=support_net::RequesterArms{};
     if(kind<0 || kind>=static_cast<int>(support_net::kArmsKinds) || !SupportSoldierArmsReady() || !Profile())return;
     Records records;npctier::Inventory inv;
-    if(!ReadPlayer(records,inv,Equipped::live,PlayerHuman())){NoLivePlayer("a commander's NPC");return;}
+    if(!ReadPlayer(records,inv,Equipped::live,soldier)){NoLivePlayer("a commander's NPC");return;}
     out->kind[kind]=npctier::PackArms(npctier::PickBase(static_cast<SupportWeapon>(kind),inv));
     Log("COMMANDER arms: kind %d carries the player's weapon %u",kind,static_cast<unsigned>(out->kind[kind]&0xFFFFu));
 }
