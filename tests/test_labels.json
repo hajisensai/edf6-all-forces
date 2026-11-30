@@ -5262,6 +5262,12 @@
    ],
    "scripts": []
   },
+  "map_dig_perf": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "map_hud_check": {
    "labels": [
     "plugin-native",
