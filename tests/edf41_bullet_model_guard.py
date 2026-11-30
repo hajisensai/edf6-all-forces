@@ -16,16 +16,18 @@ if not m:
     fails.append('FireMade not found')
 else:
     fire = m.group(0)
-    if 'return LeaveModelList(object);' not in fire:
-        fails.append('FireMade must end with return LeaveModelList(object)')
+    if 'return LeaveModelList(object,b.life);' not in fire:
+        fails.append('FireMade must end with return LeaveModelList(object,b.life)')
+    if 'edf41bullet::GivesModel(b.life,' not in fire:
+        fails.append('FireMade must give a multi-frame bullet its model (edf41bullet::GivesModel)')
     if fire.count('image+kSpawn') != 1:
         fails.append('FireMade must spawn exactly once')
-leave = re.search(r'\nbool LeaveModelList\(void\* bullet\) noexcept \{.*?\n\}', src, re.S)
+leave = re.search(r'\nbool LeaveModelList\(void\* bullet,std::int32_t life=1\) noexcept \{.*?\n\}', src, re.S)
 if not leave:
     fails.append('LeaveModelList not found')
 else:
     body = leave.group(0)
-    for need in ('edf41bullet::PoserOf(', 'edf41bullet::MustLeaveModelList(', 'image+kClearListFlags', 'vt+0x18'):
+    for need in ('edf41bullet::PoserOf(', 'edf41bullet::MustLeaveModelList(', 'edf41bullet::LosesSlot3(', 'image+kClearListFlags', 'vt+0x18'):
         if need not in body:
             fails.append(f'LeaveModelList lacks {need}')
 if len(re.findall(r"\bLeaveModelList\(", src)) != 2:   # its definition and FireMade's call: no caller-side copies
