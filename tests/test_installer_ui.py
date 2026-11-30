@@ -237,6 +237,11 @@ class WindowPieceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 installer_ui.page_html(d)
 
+    def test_page_dir_is_the_bundle(self) -> None:
+        self.assertEqual(installer_ui.page_dir(), str(ROOT / 'tools' / 'installer_page'))
+        with patch.object(sys, '_MEIPASS', 'X:/bundle', create=True):
+            self.assertEqual(installer_ui.page_dir(), os.path.join('X:/bundle', installer_ui.PAGE_DIR))
+
     def test_child_command(self) -> None:
         cmd = installer_ui.child_command('install', 'en')
         self.assertEqual(cmd[0], sys.executable)

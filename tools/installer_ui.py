@@ -50,7 +50,10 @@ CREATE_NO_WINDOW = 0x08000000
 
 
 def page_dir() -> str:
-    return os.path.join(sys._MEIPASS, PAGE_DIR) if getattr(sys, 'frozen', False) else os.path.join(HERE, PAGE_DIR)  # type: ignore[attr-defined]
+    """The page's folder: in PyInstaller's bundle (_MEIPASS, where build_release.window_args puts it), else beside
+    this file. Keyed on the bundle itself, like pylib/edf6native.path."""
+    base = getattr(sys, '_MEIPASS', None)
+    return os.path.join(base, PAGE_DIR) if base else os.path.join(HERE, PAGE_DIR)
 
 
 def page_html(folder: str | None = None) -> str:
