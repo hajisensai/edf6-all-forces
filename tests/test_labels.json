@@ -41,6 +41,12 @@
    ],
    "scripts": []
   },
+  "air_raider_npc": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "airbound_check": {
    "labels": [
     "plugin-air",

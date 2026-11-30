@@ -1375,6 +1375,8 @@ add_test(NAME cockpit_tub COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/t
 add_test(NAME cockpit_panoramic COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cockpit_panoramic_test.py")
 # The new player classes' weapon rows and resources (tools/zw_weapons.py, tools/make_zw_classes.py); the Root.cpk part skips without the game.
 add_test(NAME zw_classes COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/zw_classes_test.py")
+# The Air Raider support soldier's bodies (tools/make_air_raider_npc.py); the Root.cpk part skips without the game.
+add_test(NAME air_raider_npc COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/air_raider_npc_test.py")
 # The Vehicler's vehicles (pylib/zw_vehicles.py, tools/make_zw_vehicles.py) and src/zw_vehicles.inc being current.
 add_test(NAME zw_vehicles COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/zw_vehicles_test.py")
 # The Vehicler's Gyrojet SGO (tools/zw_weapons.py): six single shots, slow then fast, damage growing with flight, a thin trail;
