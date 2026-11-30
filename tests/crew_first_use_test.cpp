@@ -153,6 +153,7 @@ void VehicleRamFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void DrillInput(unsigned char *) noexcept{unexpectedHook();return;}
 void DrillFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void EmcInput(unsigned char *) noexcept{unexpectedHook();return;}
+void GroundDriveInput(unsigned char *) noexcept{unexpectedHook();return;}
 void EmcFrame(unsigned char *) noexcept{unexpectedHook();return;}
 void EmcTick(void) noexcept{unexpectedHook();return;}
 void SazabiSoundTick(void) noexcept{unexpectedHook();return;}

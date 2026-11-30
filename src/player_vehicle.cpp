@@ -12,6 +12,7 @@
 //             docs/feature-2026-11-21-mech-custom.md) brings its own setup (its file's mission_setup), so PlayerVehicleMade
 //             empties the container's variant (destroyed by its type through 0x1765220, set 0xFFFF: the stock step and the
 //             container's destructor skip it) and applies the vehicle's own, the level written first as the stock does.
+//             A custom ground vehicle / crawler (2026-12-01, docs/feature-2026-12-01-ground-custom.md) the same way.
 // Every machine of the room runs its own transporter and container for every member's request (the vehicle is then
 // registered under the ID the container derives, the same everywhere): every machine swaps the path the same way, by the
 // requester machine's decision (player_vehicle_logic.h Engine). Game thread only (the transporter's init, the container's
@@ -136,22 +137,23 @@ void ConfigureHook(unsigned char* box,const airdrop::SharedRef* requester,const 
         p.box=box;p.path=ConfiguredPath(box);p.body=kPlayerVehicles[twin].body;
         p.local=who==PlayerHuman();
         if(p.local) {
-            // A mech: only a call of the loadout's base request (its vehicle file and level: mech_loadout.h
-            // MechRequestOf), and only while the setup swap is possible.
+            // A mech / ground vehicle / crawler: only a call of the loadout's base request (its vehicle file and level:
+            // mech_loadout.h MechRequestOf, ground_loadout.h GroundRequestOf), and only while the setup swap is possible.
             bool eligible=true;
             int request=-1;
-            if(p.body==VehicleBody::mech) {
+            const bool mech=p.body==VehicleBody::mech;
+            if(IsPartsBody(p.body)) {
                 const VehicleLoadout& own=SupportCfg().playerVehicle[twin];
-                request=MechRequestOf(sgo,level);
-                eligible=mechSetup && own.On() && request>=0 && request==own.mech.request;
+                request=mech ? MechRequestOf(sgo,level) : GroundRequestOf(sgo,level);
+                eligible=mechSetup && own.On() && request>=0 && request==(mech ? own.mech.request : own.ground.request);
             }
             const playerveh::Msg m=engine.Decide(p.requester,p.body,origin ? origin : 1,InSession(),eligible);
             p.seq=m.seq;
             if(InSession())SendMsg(m);
-            if(p.body==VehicleBody::mech)
-                Log("PLAYERVEH this player's mech request #%u (%ls, level %.3f: %ls): %s",m.seq,sgo,level,
-                    request>=0 ? kMechRequests[request].token : L"no stock request",
-                    m.variant.bits ? "the custom mech (every machine has it)" :
+            if(IsPartsBody(p.body))
+                Log("PLAYERVEH this player's %ls request #%u (%ls, level %.3f: %ls): %s",kPlayerVehicles[twin].key,m.seq,sgo,level,
+                    request<0 ? L"no stock request" : mech ? kMechRequests[request].token : kGroundRequests[request].token,
+                    m.variant.bits ? "the custom vehicle (every machine has it)" :
                     !eligible ? (mechSetup ? "stock (not the loadout's base request)" : "stock (the setup swap is off)") :
                     "stock (not preloaded, or a machine lacks it)");
             else Log("PLAYERVEH this player's %ls request #%u: %s",kPlayerVehicles[twin].twin,m.seq,
@@ -214,7 +216,7 @@ bool InstallPlayerVehicles() noexcept {
     bool changed=false;
     mechSetup=Matches(kLanded,kLandedSig,sizeof(kLandedSig)) && Matches(kReadSetup,kReadSetupSig,sizeof(kReadSetupSig)) &&
               Readable(image+kSetupDtors,8);
-    if(!mechSetup)Log("PLAYERVEH the container's setup step is not the expected code: mech requests land stock");
+    if(!mechSetup)Log("PLAYERVEH the container's setup step is not the expected code: mech / ground vehicle requests land stock");
     watching=RedirectCall(image+kConfigureCall,image+kConfigure,reinterpret_cast<void*>(&ConfigureHook),changed);
     if(!watching)Log("PLAYERVEH the configure call not watched%s: the requests make the stock twins",changed ? " (half patched)" : "");
     landing=watching && AirdropWatching();
@@ -232,7 +234,7 @@ void PreloadPlayerVehicles() noexcept {
     __try { mgr=At<void*>(image,kPreloadMgr); } __except(EXCEPTION_EXECUTE_HANDLER){mgr=nullptr;}
     const auto preload=[&](const playerveh::Variant& v) noexcept {
         if(!landing || !mgr || n>=playerveh::kHaveMost || !playerveh::Valid(v))return;
-        if(v.body==VehicleBody::mech && !mechSetup)return;
+        if(IsPartsBody(v.body) && !mechSetup)return;
         for(int i=0;i<n;++i)if(playerveh::Same(preloaded[i],v))return;
         VehicleLoadout l;wchar_t file[96],app[160];
         if(!LoadoutOfVariant(v.bits,v.body,&l) || !VehicleVariantFile(l,file,96))return;
@@ -262,7 +264,7 @@ const wchar_t* PlayerVehicleStepPath(const wchar_t* sgo) noexcept {
         if(!p.box || p.path!=sgo)continue;
         const Pending q=p;p=Pending{};
         const playerveh::Engine::Landing l=engine.Land(q.requester,q.body,q.seq);
-        if(q.body==VehicleBody::mech && !mechSetup)return sgo;
+        if(IsPartsBody(q.body) && !mechSetup)return sgo;
         const int twin=PlayerVehicleOfBody(q.body);
         if(!l.found)Log("PLAYERVEH %s request #%u of %ls landed with no decision heard: the stock twin",q.local ? "this player's" : "a member's",
                         q.seq,twin>=0 ? kPlayerVehicles[twin].twin : L"?");
@@ -270,7 +272,7 @@ const wchar_t* PlayerVehicleStepPath(const wchar_t* sgo) noexcept {
         if(!l.bits)return sgo;
         if(!playerveh::LoadedPath(playerveh::Variant{q.body,l.bits},swapped,std::size(swapped)))return sgo;
         Log("PLAYERVEH request #%u lands as %ls",q.seq,swapped);
-        if(q.body==VehicleBody::mech)mechBox=q.box;
+        if(IsPartsBody(q.body))mechBox=q.box;
         return swapped;
     }
     return sgo;
@@ -303,7 +305,7 @@ void PlayerVehicleMade(unsigned char* vehicle) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){Log("PLAYERVEH mech %p: setup swap fault",vehicle);}
     if(!emptied)return;
     const bool applied=ApplyMissionSetup(vehicle);
-    Log("PLAYERVEH mech %p: %s",vehicle,applied ? "its own setup applied (frame, weapons, core)" : "its own setup FAILED (no weapons)");
+    Log("PLAYERVEH mech %p: %s",vehicle,applied ? "its own setup applied (frame / hull, weapons, core / engine)" : "its own setup FAILED (no weapons)");
 }
 
 plugin_net::Channel PlayerVehicleNetChannel() noexcept {

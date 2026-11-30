@@ -69,7 +69,7 @@ constexpr bool VehicleUnified(VehicleBody body) noexcept { return VehicleBodyOf(
 // Whether `body` flies on a jet CAS (its menu file names the renamed menu copy kJetMenuCas, not its battle CAS).
 constexpr bool VehicleJet(VehicleBody body) noexcept {
     const VehicleBodyRow* row=VehicleBodyOf(body);
-    return row && !row->tank && body!=VehicleBody::mech;
+    return row && !row->tank && !IsPartsBody(body);
 }
 // The jets' menu CAS (tools/menu_preview.py jet_cas_rel; pylib/menu_model.py menu_cas_name) under Mods: a jet's unified
 // file names it, so a jet is previewed only when it is there (a CAS without `main` crashes the renderer).
@@ -81,7 +81,10 @@ inline std::size_t VehicleFileOf(VehicleBody body,const VehicleLoadout& load,boo
     const VehicleBodyRow* row=VehicleBodyOf(body);
     if(!row || (load.On() && load.body!=body)){if(out && capacity)out[0]=0;return 0;}
     wchar_t variant[96];
-    const wchar_t* name=load.On() && VehicleVariantFile(load,variant,sizeof(variant)/sizeof(variant[0])) ? variant : row->base;
+    // A ground vehicle / crawler loadout previews its hull's own file (the weapons and engine are not drawn); a mech its variant.
+    const int hull=IsGroundBody(body) && load.On() && GroundValid(load.ground,GroundFamilyOfBody(body)) ? GroundHullOf(load.ground) : -1;
+    const wchar_t* name=hull>=0 ? kGroundHulls[hull].file :
+        load.On() && VehicleVariantFile(load,variant,sizeof(variant)/sizeof(variant[0])) ? variant : row->base;
     return path ? detail::Join(out,capacity,{L"app:/object/",name},true) : detail::Join(out,capacity,{L"OBJECT\\",name},false);
 }
 // The body's base file (no loadout).
@@ -241,7 +244,7 @@ struct CameraShift {
 inline constexpr float kTankScale=3.0f,kJetScale=6.0f;
 constexpr float VehicleScale(VehicleBody b) noexcept {
     const VehicleBodyRow* row=VehicleBodyOf(b);
-    return !row ? 1.f : row->tank || b==VehicleBody::mech ? kTankScale : kJetScale;
+    return !row ? 1.f : row->tank || IsPartsBody(b) ? kTankScale : kJetScale;
 }
 // A vehicle turns slowly on its stand (the yaw +0x2A4 the menu otherwise holds): every pylon comes round. rad a 60 Hz
 // frame (0.6 rad/s); Hold takes the frame's length in such frames (the UI's dt * 60), so the turn keeps its speed at any

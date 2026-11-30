@@ -4,6 +4,8 @@
   python tools/perf_report.py --ab RUN_DIR...       the A/B table of several runs (perfrun --ab writes it itself)
   python tools/perf_report.py --scaling RUN_DIR...  the scaling table of several legs (their metrics.json; perfrun
                                                     appends it to a multi-leg launch's summary.md)
+  python tools/perf_report.py --hitches LOG         each HITCH row of a plugin log (any Debug=1 run: perfrun,
+                                                    tests/autopilot/drive.py, the test range) and its cause
 
 RUN_DIR holds what perfrun left: run.json (scenario, DLL, the windows as wall-clock seconds), cpu.txt (rip_sampler with
 interval 0: each thread's CPU over the clean window, nothing suspended), stacks.txt (rip_sampler stacks), gpu.csv
@@ -78,6 +80,8 @@ GPUROW = re.compile(r'\[(\d+):(\d+):(\d+(?:\.\d+)?)\] PERF GPU a frame: occlusio
 NETCH = re.compile(r'\[(\d+):(\d+):(\d+(?:\.\d+)?)\] PERF NET CHANNELS out: (.*?); in: (.*?); world walks (\d+) '
                    r'\(([\d.]+) ms, ([\d.]+) a frame\)')
 NETROW = re.compile(r'((?:bit|head) 0x[0-9A-Fa-f]+) (\d+)/(\d+) B')
+HITCH = re.compile(r'(?:\[(\d+):(\d+):(\d+(?:\.\d+)?)\] )?HITCH (\d+) (\d+) ([\d.]+) ms, (\d+) steps: game thread cpu '
+                   r'([\d.]+) ms, game process ([\d.]+) cores, machine ([\d.]+) of (\d+) cores busy')
 SLOW = re.compile(r'SLOW FRAME (\d+) (\d+) ([\d.]+) ms, (\d+) steps(?:: app ([\d.]+), draw ([\d.]+), steps ([\d.]+), '
                   r'fence ([\d.]+), tail ([\d.]+))?')
 # EDF6Coop's log stamps the date too ([2026-11-24 13:00:15.000], edf-coop-stable src/log.cpp)
@@ -709,6 +713,55 @@ def read_slow(log: str) -> list[tuple[int, int, float, int, tuple | None]]:
     return out
 
 
+# The machine this busy (a share of all cores) with other processes on more than CONTENDED_OTHERS cores: the game
+# (below normal under the harnesses) may not have had the cores it wanted (2026-11-28 r2: a check.py's ctest beside a
+# bench, the game at 5% of a core and 921 ms frames). perfrun flags a leg's clean window with it, --hitches a frame.
+CONTENDED_BUSY = 0.9
+CONTENDED_OTHERS = 1.0
+HITCH_COMPUTING = 0.5   # the game thread on the CPU this share of a hitch's wall time: it was computing
+
+
+def read_hitches(log: str) -> list[dict]:
+    """The HITCH rows (src/perf_probe.cpp, a frame of 1 s and more): the stamp, QPC begin / end, ms, steps, the game
+    thread's CPU ms, the game process's and the machine's busy cores, the machine's cores, and `cause`
+    (hitch_cause)."""
+    out = []
+    try:
+        with open(log, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                m = HITCH.search(line)
+                if m:
+                    h = {'at': f'{int(m[1]):02d}:{int(m[2]):02d}:{float(m[3]):06.3f}' if m[1] else None,
+                         'begin': int(m[4]), 'end': int(m[5]), 'ms': float(m[6]), 'steps': int(m[7]),
+                         'thread_ms': float(m[8]), 'process': float(m[9]), 'machine': float(m[10]), 'cores': int(m[11])}
+                    h['cause'] = hitch_cause(h)
+                    out.append(h)
+    except OSError:
+        pass
+    return out
+
+
+def hitch_cause(h: dict) -> str:
+    """What a HITCH row says held the frame: 'computing' (the game thread on the CPU most of it: its own work, the
+    plugin's or the game's, stacks inside it show which), 'starved' (the machine's cores busy, other processes on more
+    than CONTENDED_OTHERS of them: the game did not get the CPU), else 'waiting' (the game thread off the CPU with the
+    machine free: the render thread, the driver, a lock, IO)."""
+    if h['thread_ms'] >= HITCH_COMPUTING * h['ms']:
+        return 'computing'
+    if h['machine'] >= CONTENDED_BUSY * h['cores'] and h['machine'] - h['process'] > CONTENDED_OTHERS:
+        return 'starved'
+    return 'waiting'
+
+
+def hitch_lines(hitches: list[dict]) -> list[str]:
+    """One line a HITCH row and a count by cause."""
+    out = [f"{h['at'] or '-'} {h['ms']:.0f} ms, {h['steps']} steps: {h['cause']} (game thread cpu {h['thread_ms']:.0f} "
+           f"ms, game {h['process']:.2f} cores, machine {h['machine']:.2f} of {h['cores']})" for h in hitches]
+    by = collections.Counter(h['cause'] for h in hitches)
+    out.append(', '.join(f'{c} {by[c]}' for c in ('computing', 'starved', 'waiting') if by[c]) or 'no HITCH rows')
+    return out
+
+
 def in_slow(samples: list[tuple[int | None, list[str]]], slow: list[tuple]) -> list[list[str]]:
     """The stacks taken inside a slow frame's [begin, end] (QPC)."""
     spans = sorted((s[0], s[1]) for s in slow)
@@ -1313,6 +1366,10 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
                 out += ['#### Plugin functions (game thread)', ''] + plugin_functions(
                     plug, s, top, fs['mean_ms'] if fs else None) + ['']
                 slow = read_slow(log)
+                hitches = read_hitches(log)
+                if hitches:
+                    out += [f'#### Hitches ({len(hitches)} frames of 1 s and more)', ''] + [
+                        f'- {x}' for x in hitch_lines(hitches)] + ['']
                 inside = in_slow(timed[t], slow)
                 if inside:
                     out += [f'#### Inside the slow frames ({len(slow)} SLOW FRAME rows in the run, {len(inside)} of '
@@ -1474,6 +1531,12 @@ def main(argv: list[str]) -> int:
         return 1
     if argv[0] == '--ab':
         print(ab_table(argv[1:]))
+        return 0
+    if argv[0] == '--hitches':
+        if len(argv) != 2:
+            print(__doc__)
+            return 1
+        print('\n'.join(hitch_lines(read_hitches(argv[1]))))
         return 0
     if argv[0] == '--scaling':
         print(scaling_table(argv[1:]) or 'no legs with metrics.json and enemies')

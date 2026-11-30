@@ -4192,6 +4192,16 @@
    ],
    "scripts": []
   },
+  "ground_loadout": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "ground_navigation": {
    "labels": [
     "plugin-core",
@@ -4206,6 +4216,20 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "ground_parts": {
+   "labels": [
+    "misc",
+    "native-codec",
+    "plugin-core",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc"
+   ],
+   "scripts": [
+    "tests/ground_parts_test.py"
+   ]
   },
   "ground_snap_check": {
    "labels": [

@@ -399,8 +399,8 @@ private:
             b.quads.Box(r,0xC0141310u);
             detail::Frame(&b.quads,r,c,sel ? 3.f : 1.f);
             wchar_t t[ar::kTextMost];
-            if(mech)detail::Put(t,L"%d %ls：%ls",k+1,roomdialog::MechRowName(s[k].row),
-                                roomdialog::MechValueName(s[k].row,rm::MechRowValue(u.vehicle.mech,s[k].row)));
+            if(mech)detail::Put(t,L"%d %ls：%ls",k+1,roomdialog::PartsRowName(u.body,s[k].row),
+                                roomdialog::PartsValueName(u.vehicle,s[k].row));
             else {
                 const int i=s[k].row-1;
                 detail::Put(t,L"#%d %ls ×%d",i+1,roomdialog::StoreName(u.vehicle.store[i]),kRoundCounts[u.vehicle.rounds[i]&0xF]);
@@ -410,7 +410,7 @@ private:
     }
     void DrawWeight(ar::Layer& b,const rm::Unit& u) const noexcept {
         const int budget=rm::UnitBudgetKg(u),mass=rm::UnitMassKg(u);
-        if(rm::IsCrewUnit(u) || rm::IsMech(u) || budget<=0)return;
+        if(rm::IsCrewUnit(u) || rm::IsParts(u) || budget<=0)return;
         const skin::Rect& p=geo::kWeight;
         skin::Panel(&b.quads,p);
         wchar_t t[ar::kTextMost];
