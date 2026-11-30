@@ -832,6 +832,10 @@ def release_third_party_notices() -> None:
     text = build_release.notices()
     assert 'Copyright (c) 2026 Ktaro' in text and 'MIT License' in text and 'edf6-cpk' in text, text[:200]
     assert "z.writestr('THIRD-PARTY-NOTICES.txt', notices()" in src('tools/build_release.py')
+    # every package PyInstaller bundles (BUNDLED and what they require) carries its licence (build_release.bundled_licences)
+    for name, licence in build_release.bundled_licences():
+        assert f'\n{name}\n' in text and licence.strip()[:40] in text, name
+    assert {d for d in build_release.bundled_dists()} >= {'pywebview', 'pythonnet', 'clr-loader', 'numpy', 'pillow'}
     for mod in ('hkfile', 'hkshape', 'model_pieces', 'shkt_check', 'vehicle_check'):
         head = src(f'pylib/{mod}.py').split('from __future__', 1)[0]
         assert 'Ktaro' in head and 'LICENSE.edf6-shkt-editor' in head, mod

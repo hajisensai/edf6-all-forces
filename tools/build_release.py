@@ -237,7 +237,52 @@ def notices() -> str:
     for name in sorted(f for f in os.listdir(folder) if f.startswith('LICENSE.')):
         with open(os.path.join(folder, name), encoding='utf-8') as h:
             parts.append(f'{"=" * 78}\n{name[len("LICENSE."):]}\n{"=" * 78}\n\n{h.read().strip()}\n')
+    for dist, text in bundled_licences():
+        parts.append(f'{"=" * 78}\n{dist}\n{"=" * 78}\n\n{text.strip()}\n')
     return 'EDF6VehicleCrew - third-party notices\n\n' + '\n'.join(parts)
+
+
+def bundled_dists() -> list[str]:
+    """BUNDLED's distributions and every distribution they require on Windows (importlib.metadata), sorted: what
+    PyInstaller puts in the exe besides the standard library."""
+    import importlib.metadata as md
+    from packaging.requirements import Requirement   # PyInstaller's own dependency
+    seen: set[str] = set()
+    todo = [dist for _mod, dist in BUNDLED]
+    while todo:
+        name = re.sub(r'[-_.]+', '-', todo.pop()).lower()
+        if name in seen:
+            continue
+        seen.add(name)
+        for text in md.requires(name) or ():
+            req = Requirement(text)
+            if req.marker is None or req.marker.evaluate({'extra': ''}):   # this Python, no extras
+                todo.append(req.name)
+    return sorted(seen)
+
+
+THIRD_PARTY_LICENCES = os.path.join(ROOT, 'tools', 'third_party_licences')
+
+
+def bundled_licences() -> list[tuple[str, str]]:
+    """(distribution and version, its licence files' text) for bundled_dists(): the licence files its wheel ships in
+    its dist-info. A bundled package without one stops the build: the zip carries every licence."""
+    import importlib.metadata as md
+    out = []
+    for name in bundled_dists():
+        d = md.distribution(name)
+        files = [f for f in (d.files or ()) if '.dist-info' in str(f)
+                 and any(k in f.name.upper() for k in ('LICEN', 'COPYING', 'NOTICE', 'AUTHORS'))]
+        texts = [f.locate().read_text(encoding='utf-8', errors='replace').strip() for f in files]
+        own = os.path.join(THIRD_PARTY_LICENCES, f'{name}.txt')   # a wheel that ships none: its declared licence, kept here
+        if os.path.isfile(own):
+            with open(own, encoding='utf-8') as h:
+                texts.append(h.read().strip())
+        if not texts:
+            raise SystemExit(f'{name}: no licence file in its dist-info or {own} (THIRD-PARTY-NOTICES needs it)')
+        text = '\n\n'.join(texts)
+        out.append((f'{d.metadata["Name"]} {d.version}', text))
+    return out
 
 
 def plugin_data() -> list[str]:
