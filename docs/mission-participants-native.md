@@ -26,6 +26,21 @@ An actor whose index exceeds the expected range invalidates the entire snapshot.
 with unique mission indices, a matching actor count then proves coverage of every index
 from zero through expected count minus one; indices such as `{0,9}` cannot seal a two-player world.
 
+## Offline players have no User
+
+The player creation at `1DC450` takes the same session test as the plugin's `InSession`
+(`GameStatus+38 != -1` and the mode byte `+68 != 0`). Online it creates through `591130`,
+which binds the User to `Soldier+1ED0` / `+1ED8` at `591254`. Offline it creates through
+`591410`, which binds no User: the Soldier constructor (`58D40A` / `58D411`) leaves both
+fields zero, so an offline player has neither `User+48` (mission index) nor `User+18`
+(PUID). Its slot is the local pad index `54ED40` writes to `Soldier+338` (the pad object
+at `+340`), and the player count is `GameStatus+14FF4` (`1D95BC` / `1D95F4` choose
+`14FF4` offline and `14FF8` online by the same test; the offline paths `DB713`, `70F8CB`,
+`8C3FB6` write only `14FF4`). `net_object_resolve.cpp` `Player` names a player by these:
+online the User's index and PUID against `14FF8`, offline the pad index against `14FF4`
+with no PUID. Until 2026-12-01 it read the User offline too, so every offline player
+reference failed ("no live player": the custom ground vehicle never applied).
+
 No pointer/address serves as an epoch. The support transport must reset its frozen cohort
 from the genuine MissionStart/ResetScene lifecycle and allocate its own epoch. Manager
 addresses may be reused. A user joining only the lobby creates no Soldier in these trees
