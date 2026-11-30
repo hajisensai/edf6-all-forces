@@ -22,6 +22,7 @@ from __future__ import annotations
 import codecs
 import ctypes
 import os
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
@@ -56,7 +57,7 @@ def page_html(folder: str | None = None) -> str:
     """index.html with style.css and app.js put in its <style> / <script> placeholders: one string for the window
     (WebView2's NavigateToString), nothing served."""
     folder = folder or page_dir()
-    html, css, js = (open(os.path.join(folder, n), encoding='utf-8').read() for n in PAGE_FILES)
+    html, css, js = (Path(folder, n).read_text(encoding='utf-8') for n in PAGE_FILES)
     if '</script' in js.lower() or '</style' in css.lower():
         raise ValueError('the page script / style must not close its own element')
     for mark in ('/*STYLE*/', '/*SCRIPT*/'):
@@ -141,10 +142,16 @@ class Task:
             text = decoder.decode(chunk)
             if text:
                 self._append(text)
+        out.close()
         tail = decoder.decode(b'', final=True)
         if tail:
             self._append(tail)
         self.code = self._proc.wait()
+        if self._proc.stdin is not None and not self._proc.stdin.closed:   # the child is gone: nothing reads it now
+            try:
+                self._proc.stdin.close()
+            except OSError:
+                pass
 
     @property
     def running(self) -> bool:
