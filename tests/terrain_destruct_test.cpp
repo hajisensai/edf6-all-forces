@@ -15,15 +15,16 @@ static int g_fail=0;
 static bool Near(float a,float b,float e=1e-4f){ return std::fabs(a-b)<=e; }
 
 // A DESTRUCT file as tools/make_destruct_data.py writes it: one piece "p" with two hardness rows, one instance,
-// one leaf, one footprint box, dig rectangle [-100, 100]^2, ground gap lists for compounds of 2 and 3 instances.
+// one leaf, one footprint box, dig rectangle [-100, 100]^2, ground gap lists for compounds of 2 and 3 instances,
+// the instance's cover the words `cover` (none when empty).
 // The header's hash written over the rest (every byte but its own: FileHash).
 static void Rehash(std::vector<unsigned char>& f) { const std::uint64_t h=FileHash(f.data(),f.size());std::memcpy(&f[kHashAt],&h,8); }
-static std::vector<unsigned char> MakeFile() {
+static std::vector<unsigned char> MakeFile(const std::vector<std::uint32_t>& cover={}) {
     std::vector<unsigned char> f(kHeader,0);
     auto put=[&](const void* p,std::size_t n){ const auto* b=static_cast<const unsigned char*>(p); f.insert(f.end(),b,b+n); };
     auto pair=[&](std::size_t at,std::uint32_t count,std::uint32_t off){ std::memcpy(&f[at],&count,4); std::memcpy(&f[at+4],&off,4); };
     Piece c{};c.nameOff=0;c.firstLeaf=0;c.leafCount=1;c.hardFirst=0;c.hardCount=2;c.firstGap=0;
-    Instance in{};in.piece=0;in.record=7;in.pos[0]=10.0f;
+    Instance in{};in.piece=0;in.record=7;in.pos[0]=10.0f;in.cover=cover.empty() ? kNoCover : 0;
     Leaf l{};l.chunk=0;l.verts=3;
     Box b{};b.cx=50;b.cz=50;b.hx=5;b.hz=5;b.c=1;b.s=0;b.record=7;
     Hard h0{0,0,1},h1{1,2,1};
@@ -41,11 +42,13 @@ static std::vector<unsigned char> MakeFile() {
     gw.push_back(3u);
     for(float g:g3){std::uint32_t w;std::memcpy(&w,&g,4);gw.push_back(w);}
     const std::uint32_t oGap=static_cast<std::uint32_t>(f.size());put(gw.data(),gw.size()*4);
+    const std::uint32_t oCover=static_cast<std::uint32_t>(f.size());if(!cover.empty())put(cover.data(),cover.size()*4);
     std::memcpy(&f[0],kMagic,4);
     std::uint32_t v=kVersion;std::memcpy(&f[4],&v,4);
     const float dig[4]={-100,-100,100,100};std::memcpy(&f[0x18],dig,16);
     pair(0x28,1,oPiece);pair(0x30,1,oInst);pair(0x38,1,oLeaf);pair(0x40,1,oBox);pair(0x48,2,oHard);
     pair(0x50,static_cast<std::uint32_t>(sizeof names),oStr);pair(0x58,static_cast<std::uint32_t>(gw.size()),oGap);
+    pair(0x68,static_cast<std::uint32_t>(cover.size()),oCover);
     Rehash(f);
     return f;
 }
@@ -90,6 +93,43 @@ static void TestParse() {
     // a rotated box: 90 degrees swaps the half extents
     Box r{0,0,10,1,0,1,0,0,0};
     CHECK(InBox(r,0.5f,9.0f));CHECK(!InBox(r,9.0f,0.5f));
+}
+
+// v5 covers: what other ground lies over a placement's field (pylib/dig_cover.py). IG_CRATER601's FMB lies 5.7 m under
+// the street blocks: a blast whose sphere top reaches over a sample's ceiling meets the street first, the FMB under it
+// is not dug there; a bridge high over the sphere does not stop it.
+static std::uint32_t Bits(float v){ std::uint32_t w;std::memcpy(&w,&v,4);return w; }
+static void TestCover() {
+    // a 4 x 3 field; row 1 samples 1..2 under a street at 5.7 m, row 2 sample 0 under a bridge at 30 m
+    const std::vector<std::uint32_t> w{4u,3u,2u, 5u,2u,Bits(5.7f),Bits(5.7f), 8u,1u,Bits(30.0f)};
+    std::vector<unsigned char> f=MakeFile(w);
+    Destruct d;
+    CHECK(Parse(f.data(),f.size(),d)==Load::ok);
+    CHECK(d.covers.size()==1 && d.covers[0].resX==4 && d.covers[0].resZ==3 && d.covers[0].runs.size()==2);
+    // a blast on the FMB (centre 0, radius 8: top 8 over the street's 5.7) is refused under the street, nowhere else
+    CHECK(Covered(d,0,1,1,8.0f) && Covered(d,0,2,1,8.0f));
+    CHECK(!Covered(d,0,0,1,8.0f) && !Covered(d,0,3,1,8.0f) && !Covered(d,0,1,0,8.0f));
+    // a small blast whose sphere stays under the street (top 5) digs the FMB: the ray from over it meets the FMB first
+    CHECK(!Covered(d,0,1,1,5.0f));
+    // under the bridge: dug unless the sphere reaches over it
+    CHECK(!Covered(d,0,0,2,8.0f) && Covered(d,0,0,2,31.0f));
+    // outside the field, another instance, an instance with no cover: open
+    CHECK(!Covered(d,0,-1,1,8.0f) && !Covered(d,0,4,1,8.0f) && !Covered(d,0,1,3,8.0f) && !Covered(d,1,1,1,8.0f));
+    CHECK(CoverFits(d,0,4,3) && !CoverFits(d,0,5,3) && !CoverFits(d,0,4,2) && CoverFits(d,1,9,9));
+    {Destruct e;std::vector<unsigned char> g=MakeFile();CHECK(Parse(g.data(),g.size(),e)==Load::ok && !Covered(e,0,1,1,1e9f) &&
+     CoverFits(e,0,9,9));}
+    // damaged covers: refused whole
+    const auto bad=[&](std::vector<std::uint32_t> v){ std::vector<unsigned char> g=MakeFile(v);Destruct e;return Parse(g.data(),g.size(),e)==Load::range; };
+    CHECK(bad({4u,3u,1u, 2u,3u,0,0,0}));              // a run across the row's end
+    CHECK(bad({4u,3u,2u, 5u,1u,0, 4u,1u,0}));         // runs not ascending
+    CHECK(bad({4u,3u,2u, 5u,2u,0,0, 6u,1u,0}));       // runs overlapping
+    CHECK(bad({4u,3u,1u, 12u,1u,0}));                 // past the field
+    CHECK(bad({4u,3u,1u, 5u,0u}));                    // an empty run
+    CHECK(bad({4u,3u,0u}));                           // no runs
+    CHECK(bad({1u,3u,1u, 0u,1u,0}));                  // a field of one column
+    CHECK(bad({4u,3u,1u, 5u,2u,0}));                  // the words cut short
+    {std::vector<unsigned char> g=MakeFile();const std::uint32_t at=3;std::memcpy(&g[kHeader+0x38+0x3C],&at,4);Rehash(g);
+     Destruct e;CHECK(Parse(g.data(),g.size(),e)==Load::range);}   // a cover word past the section
 }
 
 static void TestDominantLayer() {
@@ -527,6 +567,7 @@ static void TestRebuildMdb() {
 
 int main() {
     TestParse();
+    TestCover();
     TestDominantLayer();
     TestCrater();
     TestDeterminism();

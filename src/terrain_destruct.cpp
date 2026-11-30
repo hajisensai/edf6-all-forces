@@ -789,6 +789,16 @@ bool ResolveBlockMeshes(Placed& p) noexcept {
     }
     return true;
 }
+// The installer measured what lies over the placement's field on the field it found (pylib/dig_cover.py); another
+// field (a MAD not the one the DESTRUCT was made from) would read that cover at the wrong samples: not dug.
+bool CoverFits(const Placed& p) noexcept {
+    if(terraindig::CoverFits(*p.d,p.instance,p.undo.field.resX,p.undo.field.resZ))return true;
+    const terraindig::Cover& c=p.d->covers[p.instance];
+    Log("TERRAINDIG instance %u: its cover was measured on a %ux%u field, the world's is %dx%d: not dug",p.instance,c.resX,
+        c.resZ,p.undo.field.resX,p.undo.field.resZ);
+    return false;
+}
+
 bool Resolve(Placed& p) noexcept {
     if(p.resolved)return p.usable;
     p.resolved=true;
@@ -805,6 +815,7 @@ bool Resolve(Placed& p) noexcept {
             terraindig::PieceName(*p.d,c),p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,static_cast<double>(p.grid.sx),
             static_cast<double>(p.grid.sz),static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),
             static_cast<double>(p.grid.z0));
+        if(!CoverFits(p))return false;
         p.usable=true;
         return true;
     }
@@ -837,6 +848,7 @@ bool Resolve(Placed& p) noexcept {
         p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,static_cast<double>(p.grid.sx),static_cast<double>(p.grid.sz),
         static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),static_cast<double>(p.grid.z0),
         p.undo.field.top==p.undo.field.shape ? "a body of its own" : "in the model's compound");
+    if(!CoverFits(p))return false;
     p.usable=true;
     return true;
 }
@@ -1101,6 +1113,8 @@ bool Apply(const terraindig::Event& e) noexcept {
         const std::int32_t i=static_cast<std::int32_t>(std::lround((x-p.grid.x0)/p.grid.sx));
         const std::int32_t j=static_cast<std::int32_t>(std::lround((z-p.grid.z0)/p.grid.sz));
         if(!terraindig::InGrid(p.grid,i,j) || !Surface(p,x,z,y))return false;
+        // other ground over this sample under the blast's sphere top takes the blast (a street block over the FMB)
+        if(terraindig::Covered(*p.d,p.instance,i,j,b.centre[1]+b.radius))return false;
         return std::fabs(*y-SampleHeight(p,i,j))<=kFieldMismatch;
     };
     const auto noDig=[&](float x,float z) {
