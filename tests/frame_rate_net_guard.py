@@ -169,7 +169,10 @@ PUMPERS = {'command_net.cpp', 'support_dispatch.cpp', 'support_net.cpp'}
 pumpers = {n for n, t in src.items() if re.search(r'(?<![\w:])SupportNetTick\(\);', t)}
 check(pumpers == PUMPERS, f'SupportNetTick callers are the reviewed ones: {sorted(pumpers)}')
 NATIVE_SENDERS = {'andryusha.cpp', 'dreadnought_turrets.inc', 'drill_net.cpp', 'edf41mother.cpp', 'edf41mother401.cpp', 'edf41robo.cpp', 'payload.cpp',
-                  'proteus_net.cpp', 'sazabi_net.cpp', 'seat_turret.cpp'}   # vehicle input / object update hooks
+                  'proteus_net.cpp', 'sazabi_net.cpp', 'seat_turret.cpp',
+                  'mech_jump.cpp',        # MechJumpFrame (vehicle stage kAfterStockInput): one MCJP on a press's rising edge
+                  'vehicle_shield.cpp'}   # VehicleShieldFrame (vehicle stage kFrame): paced by vshield::SendDue (kSendMinMs, kHeartbeatMs)
+# the rest: vehicle input / object update hooks
 # edf41net.cpp is the EDF4.1 kind itself (its Send over object_net::Send): its senders are the classes listed above
 native = {n for n, t in src.items() if n != 'edf41net.cpp' and re.search(r'(object_net|edf41net)::Send\(', t)}
 check(native <= NATIVE_SENDERS, f'native object senders are the reviewed ones: new {sorted(native - NATIVE_SENDERS)}')
