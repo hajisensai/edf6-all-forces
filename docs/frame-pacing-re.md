@@ -159,3 +159,15 @@ A 与 B 是同一份源码；A 不调用 `InstallFramePacing`。PERF 来自插�
 ## 没有改的
 
 - 提交内存约 4 GB，其中常驻 RAM 只有 0.5–0.9 GB，其余是游戏预先提交、没有碰过的堆，只占提交额度、不占内存，不值得动。
+
+## 秒级长帧：外部负载饿死，不是插件（2026-12-01，实机第 3 轮，拍板台 pr470-a28da7a6）
+
+现象：IG_CRATER601 刷 45 只敌人后单帧 17.6 / 12.8 / 16.3 s；M119 段 SLOW FRAME 8–38 s、jets 预加载 101 s（平时 0.9–3.9 s）并写了 hang dump。
+
+- 时间对得上外部负载：按各 worktree `build/.ninja_log` 还原，长帧窗口与别的会话编译窗口逐段重合（01:52:20–01:53:40 编译 ↔ 01:52:35–01:53:18 长帧；01:54:40–01:55:40 编译 ↔ 01:54:42–01:55:40 的三个 12–17 s 帧；M119 加载 01:41–01:47 ↔ 另一会话 ctest/selftest 01:39–01:49:46）。编译一停（01:55:41），同一局 traincity 91 只敌人约 30 fps、最差 743 ms，cave01 / m203 也平稳：敌人数量不是原因。
+- 长帧里跑了的步都很快（约 5.7 ms 一步，一帧只 3 步），PRESENT 0/s，SYNC LOAD 63 s 里 +0 次（游戏线程没有读文件），时间不在插件每步的工作里。
+- dump（jets 阶段）：游戏线程在 `crew::PreloadPlayerJets` ← `crew::MissionStart` ← 预载钩子 ← `EDF+0x1B8F57`，栈顶 `EDF+0x7A3780`（往渲染命令环投预载命令）→ `0x51D00` 环满时 `WaitForSingleObject(ring+0x10, INFINITE)`（`0x51D2F`）。即预载由渲染线程执行，游戏线程只在环满时等；平时这只是加载画面的 1–4 s，不是游戏中的卡顿。写这个 6 MB 的 dump 本身花了 67 s，整个进程都在挨饿。
+- dump 里的优先级：进程 BELOW_NORMAL（autopilot 的 `below_normal`），NVIDIA 驱动 `nvwgf2umx` 的约 80 个工作线程是 THREAD_PRIORITY_IDLE（绝对优先级 1），低于 idle 类进程的普通线程（4）。插件不改任何线程 / 进程优先级。
+- 推测（未实机证实）：别的会话的编译（普通优先级）/ 测试把核占满时，被压到 below normal 的游戏、尤其是绝对优先级 1 的驱动工作线程拿不到 CPU，渲染线程等驱动、游戏线程等渲染命令环。
+
+为此 Debug=1 时每个 ≥1 s 的帧多记一行 `HITCH`（`src/perf_probe.cpp`）：这一帧里游戏线程自己的 CPU、游戏进程用了几个核、整机忙几个核。`python tools/perf_report.py --hitches <log>` 按它判 computing（游戏线程一直在算）/ starved（整机 ≥90% 忙且别的进程占 >1 核）/ waiting（机器空闲但游戏线程不在 CPU 上：渲染线程、驱动、锁、IO）。下一轮实机在同一局里分别在安静和有编译时刷 45+ 敌人，看两组 HITCH 的判定即可证实或推翻上面的推测。

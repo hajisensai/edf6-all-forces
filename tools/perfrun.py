@@ -112,6 +112,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gamedir  # noqa: E402
 import gamelease  # noqa: E402
+# a leg's clean window CONTENDED_BUSY busy with others on more than CONTENDED_OTHERS cores is flagged (contention)
+from perf_report import CONTENDED_BUSY, CONTENDED_OTHERS  # noqa: E402
 
 # bench: soldiers by default (the same S at every E, so the slope is the enemies'); seconds after E is reached before
 # sampling (the enemies walking in from 180-450 m); how long a count that stops rising is waited on before sampling it
@@ -251,13 +253,6 @@ def machine_times() -> tuple[int, int] | None:
     if not ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
         return None
     return kernel.value + user.value - idle.value, kernel.value + user.value
-
-
-# A leg whose clean window had the machine this busy (a share of all cores) with other processes using more than
-# CONTENDED_OTHERS cores is flagged: the game (below normal) may not have had the cores it wanted (2026-11-28 r2: a
-# check.py's ctest beside a bench, the game at 5% of a core and 921 ms frames, its numbers worthless)
-CONTENDED_BUSY = 0.9
-CONTENDED_OTHERS = 1.0
 
 
 QUIET_WAIT = 180.0   # at most this long before a clean window for the machine to have cores free (others' tests ...)

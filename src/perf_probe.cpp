@@ -655,7 +655,29 @@ void InstallCollideProbe() noexcept {
 }
 
 // --- The frame (game thread only) ---
-struct Frame { LONGLONG begin,inputEnd,update,draw,resolve,fenceBegin,fence,present; const void* scene; std::uint32_t step; bool open; };
+// The CPU a frame had, Debug only (a HITCH row for a frame of kHitchMs and more): the game thread's own time, the
+// whole process's, and the machine's busy / all (GetSystemTimes over every core; kernel includes idle), 100 ns units.
+// They tell a hitch's three causes apart: the game thread computing (its CPU near the wall time), the process starved
+// by other processes (the machine's cores busy, little of it the game's: 2026-12-01 live run 3, 12-38 s frames while
+// other sessions built and ran tests, the game below normal), or waiting with the machine idle (the render thread,
+// the driver, a lock, IO).
+struct CpuMark { ULONGLONG thread,process,busy,all; };
+ULONGLONG Ticks(const FILETIME& t) noexcept { return (static_cast<ULONGLONG>(t.dwHighDateTime)<<32)|t.dwLowDateTime; }
+CpuMark CpuNow() noexcept {
+    CpuMark m{};
+    FILETIME created,exited,kernel,user,idle;
+    if(GetThreadTimes(GetCurrentThread(),&created,&exited,&kernel,&user))m.thread=Ticks(kernel)+Ticks(user);
+    if(GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel,&user))m.process=Ticks(kernel)+Ticks(user);
+    if(GetSystemTimes(&idle,&kernel,&user)) {
+        m.all=Ticks(kernel)+Ticks(user);
+        m.busy=m.all-Ticks(idle);
+    }
+    return m;
+}
+constexpr double kHitchMs=1000.0;
+unsigned cores=1;   // logical processors (Install)
+
+struct Frame { LONGLONG begin,inputEnd,update,draw,resolve,fenceBegin,fence,present; const void* scene; std::uint32_t step; bool open; CpuMark cpu; };
 Frame cur{};
 struct Base { unsigned frames,steps,over20,over33,slowLines,slowDropped; double sum,worst; } base{};
 struct Split { unsigned frames,noStep; double input,app,draw,resolve,steps,stepCount,fence,present,tail,without; } parts{};
@@ -726,6 +748,15 @@ void CloseFrame(LONGLONG now) noexcept {
             Log("SLOW FRAME %lld %lld %.1f ms, %u steps",cur.begin,now,ms,steps);
         }
     }
+    if(ms>=kHitchMs && Cfg().debug && cur.cpu.all) {   // not capped: a period of 5 s holds at most 5
+        const CpuMark e=CpuNow();
+        const double wall=ms*1e4;   // 100 ns units
+        const double all=static_cast<double>(e.all-cur.cpu.all);
+        Log("HITCH %lld %lld %.1f ms, %u steps: game thread cpu %.1f ms, game process %.2f cores, machine %.2f of %u cores busy",
+            cur.begin,now,ms,steps,static_cast<double>(e.thread-cur.cpu.thread)/1e4,
+            static_cast<double>(e.process-cur.cpu.process)/wall,
+            all>0.0 ? static_cast<double>(e.busy-cur.cpu.busy)/all*cores : 0.0,cores);
+    }
 }
 
 void TryPresentHook() noexcept;
@@ -759,6 +790,7 @@ void __fastcall InputHook(void* input) {
     if(cur.open)CloseFrame(now);
     const SceneStep s=SceneStepNow();
     cur=Frame{};cur.begin=now;cur.scene=s.scene;cur.step=s.count;cur.open=true;
+    if(Cfg().debug)cur.cpu=CpuNow();
     inputs[2]=inputs[1];inputs[1]=inputs[0];inputs[0]=now;
     {   // a new frame's skinned instances (generation 0 is the empty slot's)
         unsigned g=(skinGen.load(std::memory_order_relaxed)+1)&0xFFFF;
@@ -968,6 +1000,7 @@ bool InstallScopes() noexcept {
 void Install() noexcept {
     LARGE_INTEGER hz;QueryPerformanceFrequency(&hz);
     tickMs=1000.0/static_cast<double>(hz.QuadPart);
+    {SYSTEM_INFO si{};GetSystemInfo(&si);cores=si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 1u;}
     const bool anchor=InstallScopes();
     anchored=anchor;
     if(!Cfg().debug)return;

@@ -8,6 +8,8 @@
 //  - Debug=1: the frame anchor. Frame times, the steps each frame took (System +0xCE0's delta), and a
 //    SLOW FRAME <qpc begin> <qpc end> line for a frame over kSlowMs (tools/rip_sampler.cpp stamps every sample with the
 //    same QPC, so perf_report can take the stacks inside the slow frames).
+//    A frame of 1 s and more also gets a HITCH row: the game thread's CPU in it, the game process's cores and the
+//    machine's busy cores over it (perf_report.py --hitches says computing / starved by other processes / waiting).
 //  - PerfProbe=1 (perfrun sets it): the frame split by the main loop's calls (Application::Update's System::update,
 //    its draw 0x11978D0, the Umbra resolve 0x12D6110 in it, the render fence wait 0x111CC20, the Present command
 //    0x111D890), the render thread's Present (the swap chain's vtable), input to Present, and the draw submits by pass
