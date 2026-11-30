@@ -223,6 +223,9 @@ class Type:
         return f'<Type {self.full_name}>'
 
 
+LEGACY_TYPE_TAGS = {'TST1': 'TSTR', 'TNA1': 'TNAM', 'FST1': 'FSTR', 'TBDY': 'TBOD'}
+
+
 def _read_strings(b: bytes) -> list[str]:
     out, p = [], 0
     while p < len(b) and b[p] != 0xFF:
@@ -297,7 +300,10 @@ class TypeTable:
     @staticmethod
     def read(file: bytes, secs: dict[str, tuple[int, int]]) -> 'TypeTable':
         def payload(tag: str) -> bytes:
-            at, size = secs[tag]
+            # The 2015.1 files (SDKV 20150100: IG_DESERT508's and NG_DLC_EDFROOM03's collision.hkt, classic hkp
+            # physics) name these sections TSTR / TNAM / FSTR / TBOD; the 2020.1 ones (every other map) TST1 / TNA1 /
+            # FST1 / TBDY. The payload encodings are the same (the 2015 tables parse into the same type names).
+            at, size = secs[tag] if tag in secs else secs[LEGACY_TYPE_TAGS[tag]]
             return bytes(file[at + 8:at + size])
         table = TypeTable()
         table.type_strings = _read_strings(payload('TST1'))
@@ -840,8 +846,8 @@ class Tagfile:
 
     # ---- the parts every EDF6 file has
 
-    def root_variant(self, class_name: str) -> Block:
-        """The object the root container (hkRootLevelContainer) names with `class_name`."""
+    def find_root_variant(self, class_name: str) -> Block | None:
+        """The object the root container (hkRootLevelContainer) names with `class_name`, None when it names none."""
         nv = self.root.value['namedVariants'].target
         if nv is not None:
             for v in nv:
@@ -849,7 +855,13 @@ class Tagfile:
                     t = v['variant'].target
                     if t is not None:
                         return t
-        raise KeyError(f'tagfile: no root variant {class_name}')
+        return None
+
+    def root_variant(self, class_name: str) -> Block:
+        t = self.find_root_variant(class_name)
+        if t is None:
+            raise KeyError(f'tagfile: no root variant {class_name}')
+        return t
 
 
 def read(data: bytes) -> Tagfile:

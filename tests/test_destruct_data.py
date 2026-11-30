@@ -194,6 +194,40 @@ class DestructData(unittest.TestCase):
         self.assertTrue(math.isinf(got[1][2]))
         self.assertNotEqual(data[0x10:0x18], self.data[0x10:0x18])   # the hash covers them
 
+    def test_ground_gaps_of_a_2015_hkp_collision(self) -> None:
+        """IG_DESERT508 / NG_DLC_EDFROOM03 ship a Havok 2015.1 classic hkp collision.hkt (section names TSTR / TNAM /
+        FSTR / TBOD, root hkpPhysicsData): no underlay is possible, so no gap lists (it was KeyError 'TST1', which
+        build_all turned into 'skipped', leaving the map without a DESTRUCT file)."""
+        import frozen_collision_probe
+        raw = frozen_collision_probe._sample()[0]
+        for new, old in ((b'TST1', b'TSTR'), (b'TNA1', b'TNAM'), (b'FST1', b'FSTR'), (b'TBDY', b'TBOD')):
+            raw = raw.replace(new, old)
+        name = b'hknpPhysicsSceneData\0'
+        raw = raw.replace(name, b'hkpPhysicsData'.ljust(len(name), b'\0'))
+
+        class Marc:
+            @staticmethod
+            def get(_name: str) -> bytes:
+                return raw
+        parse = bigmap.Marc.parse
+
+        def fake_parse(data: bytes):  # noqa: ANN202
+            return Marc if data == b'mad' else parse(data)
+        with mock.patch.object(bigmap.Marc, 'parse', fake_parse):
+            self.assertEqual(dd.ground_gaps(b'mad', {'tp_ground'}), {})
+        files = dict(self.files, **{f'{NAME}.MAD': b'mad'})
+        with mock.patch.object(dd, 'mdb_aabb', fake_aabb), mock.patch.object(bigmap.Marc, 'parse', fake_parse):
+            data, rep = dd.build(NAME, lambda n: files.get(n.upper()), dd.KIND_MOD, {})
+        self.assertEqual(rep.gap_lists, 0)
+        self.assertEqual(dd.unpack(data)['pieces'][0]['gaps'], [])
+
+    def test_build_all_does_not_swallow_a_broken_map(self) -> None:
+        """A map the tool cannot read is an error naming the map, not a 'skipped' line."""
+        maps = [(NAME, dd.KIND_MOD, lambda n: None, None)]
+        with mock.patch.object(dd, 'maps_of', lambda game: (maps, [])):
+            with self.assertRaisesRegex(RuntimeError, NAME + r'.*MAC is missing'):
+                dd.build_all('game')
+
     def test_instance_gap(self) -> None:
         import numpy as np
         h = np.zeros((5, 5))          # field at 0 over x, z in [0, 4] (spacing 1, origin 0)
@@ -256,6 +290,21 @@ class DestructData(unittest.TestCase):
             deleted, kept = dd.remove(game)
             self.assertEqual((len(deleted), kept), (1, []))
             self.assertFalse(os.path.exists(out))
+
+
+import gamedir  # noqa: E402
+
+GAME = gamedir.find()
+
+
+@unittest.skipUnless(GAME, 'needs the game (Root.cpk / Chunk02.cpk, only read)')
+class StockMaps(unittest.TestCase):
+    def test_2015_hkp_maps_build(self) -> None:
+        """IG_DESERT508 and NG_DLC_EDFROOM03 (Havok 2015.1 collision) build a DESTRUCT file; none is skipped."""
+        files, reps, skipped = dd.build_all(GAME, ['IG_DESERT508', 'NG_DLC_EDFROOM03'], say=lambda s: None)
+        self.assertEqual(skipped, [])
+        self.assertIn('MAP/IG_DESERT508.DESTRUCT', files)
+        self.assertEqual({r.name for r in reps}, {'IG_DESERT508', 'NG_DLC_EDFROOM03'})
 
 
 if __name__ == '__main__':
