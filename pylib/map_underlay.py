@@ -152,6 +152,38 @@ def _rotation(rot: Vec3) -> np.ndarray:
     return rows.T
 
 
+def _transforms(placed: list) -> tuple[np.ndarray, np.ndarray]:
+    """(rotations (n, 3, 3), positions (n, 3)) of a model's placements (`_rotation`, mapb position)."""
+    return (np.array([_rotation(rot) for _, rot in placed]).reshape(-1, 3, 3),
+            np.array([pos for pos, _ in placed], dtype=np.float64).reshape(-1, 3))
+
+
+def _placed_around(tri: np.ndarray, box: np.ndarray, rots: np.ndarray, poss: np.ndarray, r_p: np.ndarray,
+                   pos_p: np.ndarray, glo: np.ndarray, ghi: np.ndarray, skip: int) -> list[np.ndarray]:
+    """The triangles `tri` of a body (corners `box` of its box), placed by every one of its placements (`rots`, `poss`)
+    except the `skip`-th, in the model space of a block placed at `pos_p` / `r_p`, those that reach into the XZ rectangle
+    glo..ghi. local = R_p^T (R_q t + pos_q - pos_p): row vectors t @ (R_q^T R_p) + (pos_q - pos_p) @ R_p. All placements
+    at once (a chunk of them at a time), the ones whose box is outside first dropped."""
+    m = rots.transpose(0, 2, 1) @ r_p
+    shift = (poss - pos_p) @ r_p
+    c = np.einsum('ec,mcd->med', box, m) + shift[:, None, :]
+    lo_, hi_ = c.min(1), c.max(1)
+    ok = (hi_[:, 0] >= glo[0]) & (lo_[:, 0] <= ghi[0]) & (hi_[:, 2] >= glo[1]) & (lo_[:, 2] <= ghi[1])
+    if 0 <= skip < len(ok):
+        ok[skip] = False
+    idx = np.flatnonzero(ok)
+    out: list[np.ndarray] = []
+    step = max(1, CHUNK // 2 // len(tri))
+    for i0 in range(0, len(idx), step):
+        sel = idx[i0:i0 + step]
+        t = np.einsum('ntc,mcd->mntd', tri, m[sel]) + shift[sel][:, None, None, :]
+        tlo, thi = t.min(2), t.max(2)
+        keep = (thi[..., 0] >= glo[0]) & (tlo[..., 0] <= ghi[0]) & (thi[..., 2] >= glo[1]) & (tlo[..., 2] <= ghi[1])
+        if keep.any():
+            out.append(t[keep])
+    return out
+
+
 def _quat_mat(q) -> np.ndarray:  # noqa: ANN001
     return np.array(hkshape.quat_matrix(tuple(q)), dtype=np.float64)
 
@@ -432,7 +464,9 @@ def solve(tri: np.ndarray, g: Grid, clear: float = CLEAR, ground: np.ndarray | N
             info['clear_quads'] = int(fine.sum())
             info['city_quads'] = int((touched & ~fine).sum())
             info['basement_quads'] = int((touched & forced).sum()) if forced is not None else 0
-            rest = touched & ~fine & ~(forced if forced is not None else False)        # why else a quad stays CITY
+            rest = touched & ~fine                                                      # why else a quad stays CITY
+            if forced is not None:
+                rest &= ~forced
             info['uncovered_quads'] = int((rest & ~covered).sum())                    # the ground does not cover its corners
             info['buried_quads'] = int((rest & covered).sum())                        # collision lies under the ground
     near = np.full((g.nx + 1, g.nz + 1), np.inf)
@@ -686,6 +720,16 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
     system, cinfos = _cinfos(tf)
     names = [cinfos[j]['name'].string() for j in range(cinfos.count)]
     added: list[tuple[int, str, hkfile.Block, Vec3]] = []
+    xforms = {mo: _transforms(pl) for mo, pl in lookup.placements.items() if pl}
+    boxes: dict[int, np.ndarray] = {}
+
+    def bbox(k: int) -> np.ndarray:
+        """The 8 corners of body k's box in its model space."""
+        if k not in boxes:
+            pts = bodies[k][0].reshape(-1, 3)
+            lo_, hi_ = pts.min(0), pts.max(0)
+            boxes[k] = np.array([[x, y, z] for x in (lo_[0], hi_[0]) for y in (lo_[1], hi_[1]) for z in (lo_[2], hi_[2])])
+        return boxes[k]
     for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing):
         tmpl = grounds[0]
         pr = PieceReport(model, spacing=d)
@@ -696,6 +740,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         glo = np.array([g.x0, g.z0])
         ghi = np.array([g.x0 + g.nx * d, g.z0 + g.nz * d])
         parts: list[np.ndarray] = []
+        dug = model in digs          # a dug block's field lies under its ground and the meshes around it: not the convex volumes (water)
 
         def feed(tri: np.ndarray) -> None:
             if not len(tri):
@@ -710,19 +755,15 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         places = lookup.placements.get(model, [])
         for p, (pos, rot) in enumerate(places):
             r_p, pos_p = _rotation(rot), np.array(pos)
-            for k, (tri, _mesh) in enumerate(bodies):
-                if not len(tri):
+            for k, (btri, mesh) in enumerate(bodies):
+                if not len(btri) or (dug and not mesh) or model_of[k] not in xforms:
                     continue
-                for q, (opos, orot) in enumerate(lookup.placements.get(model_of[k], [])):
-                    if k in own_set and q == p:
-                        continue                                    # own bodies: fed in their model space already
-                    # local = R_p^T (R_q t + pos_q - pos_p): row vectors t @ (R_q^T R_p) + (pos_q - pos_p) @ R_p
-                    m = _rotation(orot).T @ r_p
-                    feed(tri @ m + (np.array(opos) - pos_p) @ r_p)
+                parts += _placed_around(btri, bbox(k), *xforms[model_of[k]], r_p, pos_p, glo, ghi,
+                                        p if k in own_set else -1)      # own bodies: fed in their model space already
         tri = np.concatenate(parts) if parts else np.zeros((0, 3, 3))
         parts.clear()
         pr.triangles = len(tri)
-        if model in digs:
+        if dug:
             ground = np.concatenate([bodies[k][0] for k in grounds])
             forced = None
             if lookup.basements and places:

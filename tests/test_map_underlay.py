@@ -213,6 +213,33 @@ class Portable(unittest.TestCase):
         self.assertLessEqual(float((surf - h).min()), 0.3 * 2 + mu.CITY_CLEAR)
         self.assertGreaterEqual(float((surf - h).min()), mu.CITY_CLEAR - 1e-9)
 
+    def test_placed_around_matches_the_plain_loop(self) -> None:
+        """`_placed_around` (all placements of a body at once, the far ones dropped by their box) gives the triangles a
+        placement-by-placement transform gives: local = t @ (R_q^T R_p) + (pos_q - pos_p) @ R_p, those in the rectangle."""
+        rng = np.random.default_rng(5)
+        tri = rng.uniform(-5, 5, (40, 3, 3))
+        placed = [((float(x), 0.0, float(z)), (0.0, float(a), 0.0)) for x, z, a in rng.uniform(-60, 60, (30, 3))]
+        rots, poss = mu._transforms(placed)
+        r_p, pos_p = mu._rotation((0.0, 33.0, 0.0)), np.array([4.0, 0.0, -7.0])
+        glo, ghi = np.array([-30.0, -20.0]), np.array([25.0, 40.0])
+        box = np.array([[x, y, z] for x in (tri[..., 0].min(), tri[..., 0].max()) for y in (tri[..., 1].min(), tri[..., 1].max())
+                        for z in (tri[..., 2].min(), tri[..., 2].max())])
+        got = mu._placed_around(tri, box, rots, poss, r_p, pos_p, glo, ghi, 3)
+        want = []
+        for q, (opos, orot) in enumerate(placed):
+            if q == 3:
+                continue
+            t = tri @ (mu._rotation(orot).T @ r_p) + (np.array(opos) - pos_p) @ r_p
+            lo, hi = t.min(1), t.max(1)
+            keep = (hi[:, 0] >= glo[0]) & (lo[:, 0] <= ghi[0]) & (hi[:, 2] >= glo[1]) & (lo[:, 2] <= ghi[1])
+            want.append(t[keep])
+        a = np.concatenate(got) if got else np.zeros((0, 3, 3))
+        b = np.concatenate(want)
+        self.assertGreater(len(b), 0)
+        self.assertEqual(a.shape, b.shape)
+        key = lambda t: t[np.lexsort(t.reshape(len(t), -1).T)]  # noqa: E731
+        np.testing.assert_allclose(key(a), key(b), atol=1e-9)
+
     def test_ini_switch(self) -> None:
         self.assertTrue(mmu.wanted(''))
         self.assertTrue(mmu.wanted('[VehicleCrew]\nOther=0\n'))
