@@ -20,6 +20,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <string>
+#include <vector>
 
 namespace crew {
 namespace {
@@ -29,6 +30,8 @@ using MapFindFn=void**(*)(void* table,void** out,const GameWStr* key);
 using OpenRabFn=bool(*)(void* holder,const wchar_t* path);
 using ReleaseRabFn=void(*)(void* handle);
 using DirTableFn=void*(*)(void* dir,const GameWStr* name);
+using SetContainsFn=bool(*)(void* table,const GameWStr* key);
+using SetGetFn=void*(*)(void* table,const GameWStr* key);
 
 struct Group {
     alignas(8) unsigned char holder[kHolderSize];  // 0x192870 的 holder；放掉后 mgr 被 0x192D50 清零，可以再用
@@ -48,6 +51,18 @@ void** PoolFind(void* table,void** out,const GameWStr* key) noexcept {
 
 void GroupPath(int k,wchar_t (&path)[40]) noexcept { swprintf_s(path,kGroupPathFormat,k); }
 
+// 已打开的 holder 的 TEXTURE 表（档案节点 +kNodeDir 的目录里取）；没有 nullptr。调用方包 SEH。
+void* TextureTableOf(unsigned char* holder,std::size_t& count) {
+    unsigned char* node=At<unsigned char*>(holder,0);
+    if(!node)return nullptr;
+    GameWStr name{};
+    std::memcpy(name.u.buf,L"TEXTURE",sizeof(L"TEXTURE"));
+    name.size=7;name.cap=7;
+    void* table=reinterpret_cast<DirTableFn>(image+kDirTable)(node+kNodeDir,&name);
+    if(table)count=At<std::size_t>(table,kTableSize);
+    return table;
+}
+
 // 打开第 k 组，取它的 TEXTURE 表。只读写插件自己的 holder 与游戏的档案缓存，坏指针在这里变成 nullptr。
 void* OpenGroup(int k,std::size_t& count) noexcept {
     wchar_t path[40];
@@ -55,14 +70,7 @@ void* OpenGroup(int k,std::size_t& count) noexcept {
     unsigned char* holder=groups[k].holder;
     __try {
         if(!reinterpret_cast<OpenRabFn>(image+kOpenRab)(holder,path))return nullptr;
-        unsigned char* node=At<unsigned char*>(holder,0);
-        if(!node)return nullptr;
-        GameWStr name{};
-        std::memcpy(name.u.buf,L"TEXTURE",sizeof(L"TEXTURE"));
-        name.size=7;name.cap=7;
-        void* table=reinterpret_cast<DirTableFn>(image+kDirTable)(node+kNodeDir,&name);
-        if(table)count=At<std::size_t>(table,kTableSize);
-        return table;
+        return TextureTableOf(holder,count);
     } __except(EXCEPTION_EXECUTE_HANDLER){return nullptr;}
 }
 
@@ -127,6 +135,107 @@ bool OpenMapRab(void* holder,const wchar_t* path) noexcept {
     return ok;
 }
 
+// ---- 天气 RAB（texture_pool_logic.h 里 kSetContains 一段）----
+// 天气对象的 holder（this+0x40）→ 它的 TEXTURE 表和别名。游戏同时可能有几个天气对象（0x191E60 两个调用者），按 holder
+// 各占一格。写只在 groupLock 里（天气打开替身、场景结束）；读（四个查表替身）无锁：先读表再读别名，写时先发布别名再发布
+// 表、清除时先清表再清别名。
+struct WeatherSlot {
+    std::atomic<void*> holder{nullptr};
+    std::atomic<void*> table{nullptr};
+    std::atomic<const std::vector<Alias>*> aliases{nullptr};
+};
+constexpr std::size_t kWeatherSlots=8;
+WeatherSlot weatherSlots[kWeatherSlots];
+
+void ClearWeatherSlot(WeatherSlot& w) noexcept {
+    w.table.store(nullptr,std::memory_order_release);
+    w.aliases.store(nullptr,std::memory_order_release);
+    w.holder.store(nullptr,std::memory_order_release);
+}
+
+// 目录表 table 是某个在册天气档案的 TEXTURE 表时，返回它的别名；否则 nullptr。
+const std::vector<Alias>* WeatherAliasesOf(void* table) noexcept {
+    if(!table)return nullptr;
+    for(WeatherSlot& w:weatherSlots)
+        if(w.table.load(std::memory_order_acquire)==table)
+            return w.aliases.load(std::memory_order_acquire);
+    return nullptr;
+}
+
+// 原函数没找到：按别名换成池 key，在池组表里找，返回池里的节点（没有 nullptr）。在游戏全局锁里读组表（与 ReleaseGroup
+// 撤表互斥；全局锁可重入，调用方已持有时照样进）。
+void* WeatherPoolNode(void* table,const GameWStr* key) noexcept {
+    const std::vector<Alias>* aliases=WeatherAliasesOf(table);
+    if(!aliases || !key)return nullptr;
+    auto* lock=reinterpret_cast<CRITICAL_SECTION*>(image+kGlobalLock);
+    EnterCriticalSection(lock);
+    void* node=AliasLookup(*aliases,*key,[](const std::string& poolKey)->void* {
+        wchar_t chars[64];
+        if(poolKey.size()>=std::size(chars))return nullptr;
+        for(std::size_t i=0;i<poolKey.size();++i)chars[i]=static_cast<unsigned char>(poolKey[i]);
+        chars[poolKey.size()]=0;
+        GameWStr k{};
+        k.size=poolKey.size();
+        if(poolKey.size()<8){k.cap=7;std::memcpy(k.u.buf,chars,(poolKey.size()+1)*sizeof(wchar_t));}
+        else{k.cap=poolKey.size();k.u.ptr=chars;}
+        const int g=PoolGroup(k);
+        void* pool=g<0 ? nullptr : GroupTable(g);
+        if(!pool)return nullptr;
+        void* hit=nullptr;
+        reinterpret_cast<MapFindFn>(image+kMapFind)(pool,&hit,&k);
+        return hit!=*static_cast<void**>(pool) ? hit : nullptr;
+    });
+    LeaveCriticalSection(lock);
+    return node;
+}
+
+// 0x18DD30 里天气贴图查表的两对替身（判有没有 / 取节点值）。原函数找到了就原样返回。
+bool WeatherContains(void* table,const GameWStr* key) noexcept {
+    if(reinterpret_cast<SetContainsFn>(image+kSetContains)(table,key))return true;
+    return Cfg().texturePool && WeatherPoolNode(table,key)!=nullptr;
+}
+void* WeatherGet(void* table,const GameWStr* key) noexcept {
+    void* v=reinterpret_cast<SetGetFn>(image+kSetGet)(table,key);
+    if(v || !Cfg().texturePool)return v;
+    void* node=WeatherPoolNode(table,key);
+    return node ? At<void*>(node,kNodeValue) : nullptr;
+}
+
+// 0x191EA1（天气档案打开）的替身：补开这个天气要的组（同地图），照原样打开，再记下它的 TEXTURE 表和别名。同一个
+// holder 上次的记录先清掉（0x191E91 已放掉旧档案）。
+bool OpenWeatherRab(void* holder,const wchar_t* path) noexcept {
+    AcquireSRWLockExclusive(&groupLock);
+    for(WeatherSlot& w:weatherSlots)
+        if(w.holder.load(std::memory_order_relaxed)==holder)ClearWeatherSlot(w);
+    const IndexEntry* entry=nullptr;
+    if(Cfg().texturePool) {
+        entry=FindEntry(poolIndex,path);
+        wchar_t what[300];
+        _snwprintf_s(what,_TRUNCATE,L"weather %ls",path ? path : L"?");
+        ApplyPlan(PlanMapOpen(openGroups,entry ? entry->groups : 0),what);
+    }
+    const bool ok=reinterpret_cast<OpenRabFn>(image+kOpenRab)(holder,path);
+    if(ok && entry && !entry->aliases.empty()) {
+        WeatherSlot* mine=nullptr;
+        for(WeatherSlot& w:weatherSlots)
+            if(!w.holder.load(std::memory_order_relaxed)){mine=&w;break;}
+        std::size_t count=0;
+        void* table=nullptr;
+        __try {
+            table=TextureTableOf(static_cast<unsigned char*>(holder),count);
+        } __except(EXCEPTION_EXECUTE_HANDLER){table=nullptr;}
+        if(mine && table) {
+            mine->holder.store(holder,std::memory_order_relaxed);
+            mine->aliases.store(&entry->aliases,std::memory_order_release);
+            mine->table.store(table,std::memory_order_release);
+        } else
+            Log("TEXPOOL weather %ls: pooled textures cannot be found (%s)",path ? path : L"?",
+                mine ? "no TEXTURE table" : "no free slot");
+    }
+    ReleaseSRWLockExclusive(&groupLock);
+    return ok;
+}
+
 bool installed=false;   // InstallTexturePool 成功后为真（之后只读）
 
 // 游戏 exe 目录 + rel（失败返回空）。
@@ -166,7 +275,8 @@ bool LoadIndex(const char*& why) {
 }
 
 bool CheckCode() noexcept {
-    for(const CallSite* s:{&kFoundSite,&kTakeSite,&kOpenSite})
+    for(const CallSite* s:{&kFoundSite,&kTakeSite,&kOpenSite,&kWeatherOpenSite,&kContainsSiteA,&kGetSiteA,&kContainsSiteB,
+                           &kGetSiteB})
         if(!Matches(s->context,s->stock,s->size)){Log("TEXPOOL REFUSED: unexpected code at %#x",s->context);return false;}
     for(const Fingerprint& f:kFingerprints)
         if(!Matches(f.rva,f.bytes,f.size)){Log("TEXPOOL REFUSED: unexpected code at %#x",f.rva);return false;}
@@ -214,7 +324,13 @@ bool InstallTexturePool() noexcept {
     struct Step { const CallSite* site; std::uint32_t target; void* hook; };
     const Step steps[]={{&kTakeSite,kMapFind,reinterpret_cast<void*>(&PoolFind)},
                         {&kFoundSite,kMapFind,reinterpret_cast<void*>(&PoolFind)},
-                        {&kOpenSite,kOpenRab,reinterpret_cast<void*>(&OpenMapRab)}};
+                        {&kOpenSite,kOpenRab,reinterpret_cast<void*>(&OpenMapRab)},
+                        // 天气：四处查表替身在没有在册天气表时原样转发（先换），天气打开点最后换。
+                        {&kContainsSiteA,kSetContains,reinterpret_cast<void*>(&WeatherContains)},
+                        {&kContainsSiteB,kSetContains,reinterpret_cast<void*>(&WeatherContains)},
+                        {&kGetSiteA,kSetGet,reinterpret_cast<void*>(&WeatherGet)},
+                        {&kGetSiteB,kSetGet,reinterpret_cast<void*>(&WeatherGet)},
+                        {&kWeatherOpenSite,kOpenRab,reinterpret_cast<void*>(&OpenWeatherRab)}};
     std::size_t done=0;
     for(const Step& s:steps) {
         bool changed=false;
@@ -229,14 +345,17 @@ bool InstallTexturePool() noexcept {
     installed=true;
     Log("TEXPOOL on: material binds %#x / %#x fall back to the pool groups MAP/_SHARED_<KK>.RAB for _POOL_<KK>_ names; "
         "%zu maps in the index, each map's groups open before it (%#x) and stay open until the scene's resource group "
-        "is released (mission end / next mission / title)",
-        kFoundSite.call,kTakeSite.call,poolIndex.size(),kOpenSite.call);
+        "is released (mission end / next mission / title); weather archives (open %#x) pool their textures through "
+        "aliases answered at %#x / %#x / %#x / %#x",
+        kFoundSite.call,kTakeSite.call,poolIndex.size(),kOpenSite.call,kWeatherOpenSite.call,kContainsSiteA.call,
+        kGetSiteA.call,kContainsSiteB.call,kGetSiteB.call);
     return true;
 }
 
 void TexturePoolSceneOver() noexcept {
     if(!installed)return;
     AcquireSRWLockExclusive(&groupLock);
+    for(WeatherSlot& w:weatherSlots)ClearWeatherSlot(w);
     ApplyPlan(PlanSceneOver(openGroups),L"scene over");
     ReleaseSRWLockExclusive(&groupLock);
 }

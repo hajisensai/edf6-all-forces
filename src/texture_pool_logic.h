@@ -39,9 +39,20 @@ constexpr std::size_t kMaxGroups=64;            // 组号 00..3F，与 pylib/map
 constexpr wchar_t kGroupPathFormat[]=L"app:/Map/_SHARED_%02X.RAB";      // ModLoader 解析到 Mods/MAP/_SHARED_<KK>.RAB
 constexpr wchar_t kGroupFileFormat[]=L"\\Mods\\MAP\\_SHARED_%02X.RAB";  // 相对游戏 exe 目录，安装检查用
 constexpr wchar_t kIndexFile[]=L"\\Mods\\MAP\\_SHARED.IDX";              // 安装器写的索引（地图 → 组）
-constexpr char kIndexMagic[]="EDF6 MAP TEXTURE POOL 1";                  // 索引第一行（maptexpool.INDEX_MAGIC）
+constexpr char kIndexMagic[]="EDF6 MAP TEXTURE POOL 2";                  // 索引第一行（maptexpool.INDEX_MAGIC）
+constexpr char kAliasToken[]="ALIAS";            // 别名行 `ALIAS <档案> <原 key> <池 key>`（天气 RAB 的贴图按名字查，见下）
 constexpr wchar_t kPoolPrefix[]=L"_POOL_";       // 池贴图名前缀（表 key 已转大写，安装器写 _POOL_<KK>_<H>.dds）
 constexpr std::size_t kPoolPrefixLength=6;
+
+// 天气 RAB（没有 MODEL，贴图是游戏按名字查的）：天气档案是资源管理器 0x18DD30 里 param_1+0xE8 的第二套档案（+0x40，
+// 地图是 +0x18），它按名字取贴图的两处（各一对）：先 0x192560(目录表, 名字) 判断有没有，再 0x195780(目录表, 名字) 取节点
+// 的 [node+0x48]；目录表是 0x18FDD0(+0x40 档案, 目录名) 取的（= 0x110A940 返回的 lea [目录节点+0x40]，和插件开组时取
+// TEXTURE 表同一个对象）。安装器把几张天气 RAB 共有的贴图移进池，档案里不再有，索引里留别名 `ALIAS <档案> <原 key>
+// <池 key>`；插件在天气档案打开（0x191EA1 替身）后记下它的 TEXTURE 表和别名，这四处查表（四个 call 换成替身）在原函数
+// 找不到、且目录表正是那张天气 TEXTURE 表时，按别名换成池 key 到池组表里找。
+constexpr std::uint32_t kSetContains=0x192560;   // bool (目录表, const wstring* 名字)：名字转大写后 0x195D30 找
+constexpr std::uint32_t kSetGet=0x195780;        // node value* (目录表, const wstring* 名字)：找不到 0；空名取第一个
+constexpr std::size_t kNodeValue=0x48;           // 资源表节点 → 值（0x195780 的返回，0x1957EB / 0x19585D 的 [node+0x48]）
 
 // 改写的两个调用点：E8 rel32 → 0x195D30。context 起的 stock 字节含前后指令，call 在 context+callOffset。
 struct CallSite { std::uint32_t context; std::uint32_t call; std::uint8_t size; std::uint8_t stock[51]; };
@@ -60,12 +71,30 @@ constexpr CallSite kTakeSite={0x110F6FF,0x110F70F,28,
 constexpr CallSite kOpenSite={0x1907A2,0x1907AC,19,
     {0x48,0x8B,0xF1,0x48,0x83,0xC1,0x18,0x49,0x8B,0xD0,0xE8,0xBF,0x20,0x00,0x00,0x84,0xC0,0x75,0x4A}};
 
+// 天气档案打开（0x191E60 里，rdi = 天气对象，rsi = 路径）：mov rdx,rsi; lea rcx,[rdi+0x40]; call 0x192870; test al,al; jne
+constexpr CallSite kWeatherOpenSite={0x191E9A,0x191EA1,16,
+    {0x48,0x8B,0xD6,0x48,0x8D,0x4F,0x40,0xE8,0xCA,0x09,0x00,0x00,0x84,0xC0,0x75,0x16}};
+// 0x18DD30 里按名字取贴图（+0x40 档案）的两对：lea rdx,[名字]; mov rcx,rax(表); call 0x192560; test al,al; je
+// 与 lea rdx,[名字]; mov rcx,rbx(表); call 0x195780; mov r15,rax / mov [rsp+0x30],rax
+constexpr CallSite kContainsSiteA={0x18EE06,0x18EE0D,20,
+    {0x48,0x8D,0x55,0xA8,0x48,0x8B,0xC8,0xE8,0x4E,0x37,0x00,0x00,0x84,0xC0,0x0F,0x84,0x85,0x00,0x00,0x00}};
+constexpr CallSite kGetSiteA={0x18EE1A,0x18EE21,15,
+    {0x48,0x8D,0x55,0xA8,0x48,0x8B,0xCB,0xE8,0x5A,0x69,0x00,0x00,0x4C,0x8B,0xF8}};
+constexpr CallSite kContainsSiteB={0x18EFD2,0x18EFD9,16,
+    {0x48,0x8D,0x55,0xC8,0x48,0x8B,0xC8,0xE8,0x82,0x35,0x00,0x00,0x84,0xC0,0x74,0x46}};
+constexpr CallSite kGetSiteB={0x18EFE2,0x18EFE9,17,
+    {0x48,0x8D,0x55,0xC8,0x48,0x8B,0xCB,0xE8,0x92,0x67,0x00,0x00,0x48,0x89,0x44,0x24,0x30}};
+
 // 只核对、不写的指纹。
 struct Fingerprint { std::uint32_t rva; std::uint8_t size; std::uint8_t bytes[76]; };
 constexpr Fingerprint kFingerprints[]={
     // 0x195D30 开头：r15=[rcx]（head），rbx=r8（key），r14=rdx（输出），[[head]+8]+0x19 isnil
     {kMapFind,35,{0x48,0x89,0x5C,0x24,0x18,0x57,0x41,0x56,0x41,0x57,0x48,0x83,0xEC,0x20,0x4C,0x8B,0x39,0x49,0x8B,0xD8,0x4C,0x8B,
                   0xF2,0x49,0x8B,0xFF,0x4D,0x8B,0x57,0x08,0x41,0x80,0x7A,0x19,0x00}},
+    // 0x192560 开头：push rbx; sub rsp,0x50; 安全 cookie; rbx=rcx（目录表）
+    {kSetContains,16,{0x40,0x53,0x48,0x83,0xEC,0x50,0x48,0x8B,0x05,0xEB,0xCA,0xE5,0x01,0x48,0x33,0xC4}},
+    // 0x195780 开头：mov [rsp+0x18],rbx; push rdi; sub rsp,0x60; 安全 cookie
+    {kSetGet,17,{0x48,0x89,0x5C,0x24,0x18,0x57,0x48,0x83,0xEC,0x60,0x48,0x8B,0x05,0xC7,0x98,0xE5,0x01}},
     // 0x192870 判存在后：lea r9,[0x2139A90]; lea r8,[0x2136FF0]; lea rdx,[rsp+0x20]; mov rcx,rbx; call 0x110B460;
     // mov [rbx+0x10],al; movzx ebx,byte [rbx+0x10]
     {0x19293F,34,{0x4C,0x8D,0x0D,0x4A,0x71,0xFA,0x01,0x4C,0x8D,0x05,0xA3,0x46,0xFA,0x01,0x48,0x8D,0x54,0x24,0x20,0x48,0x8B,0xCB,
@@ -155,27 +184,46 @@ struct GroupPlan { std::uint64_t open; std::uint64_t release; };
 constexpr GroupPlan PlanMapOpen(std::uint64_t held,std::uint64_t want) noexcept { return {want&~held,0}; }
 // 场景组释放（任务结束 / 换任务 / 回标题）：全部放掉，下一个场景从空集开始。
 constexpr GroupPlan PlanSceneOver(std::uint64_t held) noexcept { return {0,held}; }
-struct IndexEntry { std::string name; std::uint64_t groups; };
+struct Alias { std::string key; std::string pool; };   // 天气贴图的原 key（大写）→ 池 key
+struct IndexEntry { std::string name; std::uint64_t groups; std::vector<Alias> aliases; };
 using Index=std::vector<IndexEntry>;
 
-// 解析安装器写的索引（ASCII、LF）。第一行不是 kIndexMagic、组号不是两位大写十六进制或越界、档案名重复：false。
+// 解析安装器写的索引（ASCII、LF）：组行 `<档案> <KK> ...`，别名行 `ALIAS <档案> <原 key> <池 key>`（档案须已有组行）。
+// 第一行不是 kIndexMagic、组号不是两位大写十六进制或越界、档案名重复、别名行格式不对或档案没有组行：false。
 inline bool ParseIndex(std::string_view text,Index& out) {
     out.clear();
     bool first=true;
-    while(!text.empty()) {
-        const std::size_t eol=text.find('\n');
-        const std::string_view line=text.substr(0,eol);
-        text=eol==std::string_view::npos ? std::string_view{} : text.substr(eol+1);
-        if(first){if(line!=kIndexMagic)return false;first=false;continue;}
-        if(line.empty())continue;
-        IndexEntry e{{},0};
+    const auto split=[](std::string_view line,std::vector<std::string_view>& toks)->bool {
+        toks.clear();
         std::size_t at=0;
         while(at<=line.size()) {
             const std::size_t sp=line.find(' ',at);
             const std::string_view tok=line.substr(at,sp==std::string_view::npos ? std::string_view::npos : sp-at);
             at=sp==std::string_view::npos ? line.size()+1 : sp+1;
             if(tok.empty())return false;
-            if(e.name.empty()){e.name.assign(tok);continue;}
+            toks.push_back(tok);
+        }
+        return true;
+    };
+    std::vector<std::string_view> toks;
+    while(!text.empty()) {
+        const std::size_t eol=text.find('\n');
+        const std::string_view line=text.substr(0,eol);
+        text=eol==std::string_view::npos ? std::string_view{} : text.substr(eol+1);
+        if(first){if(line!=kIndexMagic)return false;first=false;continue;}
+        if(line.empty())continue;
+        if(!split(line,toks))return false;
+        if(toks[0]==kAliasToken) {
+            if(toks.size()!=4)return false;
+            IndexEntry* owner=nullptr;
+            for(IndexEntry& o:out)if(o.name==toks[1])owner=&o;
+            if(!owner || toks[2].empty() || toks[3].substr(0,6)!="_POOL_")return false;
+            owner->aliases.push_back({std::string(toks[2]),std::string(toks[3])});
+            continue;
+        }
+        IndexEntry e{std::string(toks[0]),0,{}};
+        for(std::size_t i=1;i<toks.size();++i) {
+            const std::string_view tok=toks[i];
             if(tok.size()!=2)return false;
             const int hi=HexDigit(static_cast<wchar_t>(tok[0])),lo=HexDigit(static_cast<wchar_t>(tok[1]));
             if(hi<0 || lo<0 || hi*16+lo>=static_cast<int>(kMaxGroups))return false;
@@ -187,9 +235,9 @@ inline bool ParseIndex(std::string_view text,Index& out) {
     return !first;
 }
 
-// 地图 RAB 路径（L"app:/Map/XXX.rab" 一类）要开的组：按文件名（最后一个 / 或 \ 之后）不分大小写（ASCII）查索引。
-inline std::uint64_t GroupsFor(const Index& index,const wchar_t* path) noexcept {
-    if(!path)return 0;
+// 路径（L"app:/Map/XXX.rab" 一类）按文件名（最后一个 / 或 \ 之后）不分大小写（ASCII）查索引条目；没有 nullptr。
+inline const IndexEntry* FindEntry(const Index& index,const wchar_t* path) noexcept {
+    if(!path)return nullptr;
     const wchar_t* base=path;
     for(const wchar_t* p=path;*p;++p)if(*p==L'/' || *p==L'\\')base=p+1;
     for(const IndexEntry& e:index) {
@@ -199,8 +247,39 @@ inline std::uint64_t GroupsFor(const Index& index,const wchar_t* path) noexcept 
             if(c>=L'a' && c<=L'z')c=static_cast<wchar_t>(c-L'a'+L'A');
             if(c!=static_cast<unsigned char>(e.name[i]))break;
         }
-        if(i==e.name.size() && !base[i])return e.groups;
+        if(i==e.name.size() && !base[i])return &e;
     }
-    return 0;
+    return nullptr;
+}
+// 地图 RAB 要开的组。
+inline std::uint64_t GroupsFor(const Index& index,const wchar_t* path) noexcept {
+    const IndexEntry* e=FindEntry(index,path);
+    return e ? e->groups : 0;
+}
+
+// 天气贴图的别名查找：key 是游戏传来的名字（任意大小写），按大写 ASCII 在 aliases 里找原 key，返回池 key（可能多条，全试）。
+// 游戏用的名字是 wstring；非 ASCII 字符不会匹配任何别名（安装器只收 ASCII 名）。
+inline std::string UpperAscii(const GameWStr& k) {
+    std::string r;
+    const wchar_t* c=Chars(k);
+    r.reserve(k.size);
+    for(std::size_t i=0;i<k.size;++i) {
+        wchar_t w=c[i];
+        if(w>=L'a' && w<=L'z')w=static_cast<wchar_t>(w-L'a'+L'A');
+        if(w<0x21 || w>0x7e)return {};
+        r.push_back(static_cast<char>(w));
+    }
+    return r;
+}
+// 原函数没找到（miss）时，按别名在池里找：pool(poolKey) 返回池 key 对应的节点（没有 nullptr）。第一个命中的节点；没有 nullptr。
+template<class PoolLookup>
+void* AliasLookup(const std::vector<Alias>& aliases,const GameWStr& key,PoolLookup pool) {
+    if(aliases.empty() || key.size==0)return nullptr;
+    const std::string up=UpperAscii(key);
+    if(up.empty())return nullptr;
+    for(const Alias& a:aliases)
+        if(a.key==up)
+            if(void* node=pool(a.pool))return node;
+    return nullptr;
 }
 }  // namespace crew::texpool
