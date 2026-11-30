@@ -5264,9 +5264,19 @@
   },
   "map_dig_perf": {
    "labels": [
-    "test-data"
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "worldmap"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/test_map_dig_perf.py"
+   ]
   },
   "map_hud_check": {
    "labels": [
