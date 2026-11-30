@@ -75,14 +75,15 @@ def site(name):
     return int(m.group(1), 16), int(m.group(2), 16), int(m.group(3)), bytes(hexes(m.group(4)))
 
 
-SITES = {n: site(n) for n in ('kFoundSite', 'kTakeSite', 'kOpenSite')}
+SITES = {n: site(n) for n in ('kFoundSite', 'kTakeSite', 'kOpenSite', 'kWeatherOpenSite', 'kContainsSiteA', 'kGetSiteA',
+                              'kContainsSiteB', 'kGetSiteB')}
 fp_block = HEADER[HEADER.index('constexpr Fingerprint kFingerprints[]={'):]
 fp_block = fp_block[:fp_block.index('};')]
 FINGERPRINTS = []
 for m in re.finditer(r'\{(k\w+|0x[0-9A-Fa-f]+),(\d+),\{([^}]*)\}\}', fp_block):
     rva = CONST[m.group(1)] if m.group(1).startswith('k') else int(m.group(1), 16)
     FINGERPRINTS.append((rva, int(m.group(2)), bytes(hexes(m.group(3)))))
-check(len(FINGERPRINTS) == 9, f'the header lists 9 fingerprints ({len(FINGERPRINTS)})')
+check(len(FINGERPRINTS) == 11, f'the header lists 11 fingerprints ({len(FINGERPRINTS)})')
 
 
 def matches(rva, data):
@@ -184,6 +185,26 @@ check(sorted(openers) == [SITES['kOpenSite'][1], 0x191EA1], f'{OPEN:#x} is calle
 rng = function_range(OPEN)
 check(rng is not None and [a for a, t in calls_in(*rng) if t == CONST['kOpenArchive']] == [0x192955],
       f'{OPEN:#x} opens through {CONST["kOpenArchive"]:#x} once, at 0x192955')
+
+# 4b. 天气：0x18DD30 里 +0x40（天气）档案的两对查表恰好是四个替身点；别处的 0x192560 / 0x195780 调用者原样不动
+CONTAINS, GET = CONST['kSetContains'], CONST['kSetGet']
+rng = function_range(0x18DD30)
+check(rng is not None, '0x18DD30 has a .pdata entry')
+if rng:
+    cs = calls_in(*rng)
+    got_contains = sorted(a for a, t in cs if t == CONTAINS)
+    got_get = sorted(a for a, t in cs if t == GET)
+    want_contains = sorted((SITES['kContainsSiteA'][1], SITES['kContainsSiteB'][1]))
+    want_get = sorted((SITES['kGetSiteA'][1], SITES['kGetSiteB'][1]))
+    check(all(a in got_contains for a in want_contains) and all(a in got_get for a in want_get),
+          f'0x18DD30 calls {CONTAINS:#x} at {[hex(a) for a in got_contains]} and {GET:#x} at {[hex(a) for a in got_get]} '
+          f'(includes {[hex(a) for a in want_contains]} / {[hex(a) for a in want_get]})')
+    # 每处前面是 lea rdx,[rbp+disp8] 取名字；Contains 后 test al,al；Get 后取返回值：已在 5 个调用点的逐字节核对里
+    # 两个天气点之外的查表（地图 +0x18 档案）也走这两个函数，替身只在表恰是在册天气 TEXTURE 表时介入，其余原样转发。
+    print(f'     0x18DD30 other contains {[hex(a) for a in got_contains if a not in want_contains]} / get {[hex(a) for a in got_get if a not in want_get]} (forwarded unchanged)')
+for target, name in ((CONTAINS, '0x192560'), (GET, '0x195780')):
+    cal = rel32_callers(target)
+    check(len(cal) >= 2, f'{name} has {len(cal)} rel32 callers (generic; entry not hooked)')
 
 check(rel32_callers(0x190770) == [0x1184A7], f'0x190770 (the map RAB open) has one caller ({[hex(a) for a in rel32_callers(0x190770)]})')
 

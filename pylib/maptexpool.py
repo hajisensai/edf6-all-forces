@@ -20,7 +20,17 @@ The contract with the plugin:
     `_POOL_<KK>_<H>.dds` in HD-TEXTURE (the engine's own HD streaming finds the HD in the same archive by that name);
   - the engine's key is the name without `lod.`, upper case (`_POOL_<KK>_<H>.DDS`): what the models' filenames become;
   - the index Mods/MAP/_SHARED.IDX (ASCII, LF): the line INDEX_MAGIC, then one line per pooled archive:
-    `<ARCHIVE FILE NAME, upper case> <KK> <KK> ...` (the groups its models name, ascending).
+    `<ARCHIVE FILE NAME, upper case> <KK> <KK> ...` (the groups its models name, ascending), then for each weather
+    archive one `ALIAS <ARCHIVE> <ORIGINAL KEY> <POOL KEY>` line per pooled texture (see Weather).
+
+Weather: a weather archive (<MAP>_<WEATHER>.RAB: TEXTURE and HD-TEXTURE, no MODEL: the sky cube map, Sun, LocalEnv) is
+pooled too, ~1.3 GB of its bytes repeat across the weathers and maps. Its textures are not named by a model but looked
+up by name (EDF.dll 0x18DD30: 0x192560 contains / 0x195780 get on the weather archive's TEXTURE map), so a member that
+is renamed cannot be found; the index keeps the name the engine asks for as an alias of the pool key and the plugin
+answers the lookup the archive's own map missed from the alias. A weather unit is eligible when it is the archive's only
+key of its name; the model-reference, container and smallest-key rules do not apply (no model, no container names it).
+A key may carry several pool keys while an old and a new pooled state of the archive are both on disk (crash-safe
+rewrite of the index): the plugin tries them in order.
 
 Which textures (eligible): a TEXTURE member (with its HD when it is a lod) of an archive with models, that a model of
 that archive names, whose key is the archive's only one of its name, not named by the maps' containers (MAC / MAE /

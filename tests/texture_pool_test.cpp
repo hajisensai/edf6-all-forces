@@ -13,6 +13,7 @@
 #include <initializer_list>
 #include <map>
 #include <string>
+#include <vector>
 
 namespace {
 using namespace crew::texpool;
@@ -44,7 +45,10 @@ void Sites() {
     Expect(CallTarget(kFoundSite)==kMapFind,"0x110F640 calls 0x195D30",kFoundSite.call);
     Expect(CallTarget(kTakeSite)==kMapFind,"0x110F70F calls 0x195D30",kTakeSite.call);
     Expect(CallTarget(kOpenSite)==kOpenRab,"0x1907AC calls 0x192870",kOpenSite.call);
-    for(const CallSite* s:{&kFoundSite,&kTakeSite,&kOpenSite}) {
+    Expect(CallTarget(kWeatherOpenSite)==kOpenRab,"0x191EA1 calls 0x192870",kWeatherOpenSite.call);
+    Expect(CallTarget(kContainsSiteA)==kSetContains && CallTarget(kContainsSiteB)==kSetContains,"weather contains sites call 0x192560");
+    Expect(CallTarget(kGetSiteA)==kSetGet && CallTarget(kGetSiteB)==kSetGet,"weather get sites call 0x195780");
+    for(const CallSite* s:{&kFoundSite,&kTakeSite,&kOpenSite,&kWeatherOpenSite,&kContainsSiteA,&kGetSiteA,&kContainsSiteB,&kGetSiteB}) {
         Expect(s->call>=s->context && s->call+5<=s->context+s->size,"the call lies in its context",s->call);
         Expect(s->stock[s->call-s->context]==0xE8,"an E8 rel32 call",s->call);
         Expect(s->size<=sizeof(s->stock),"context fits",s->context);
@@ -197,20 +201,47 @@ void Decisions() {
     Expect(first!=a.head && first==second,"both sites see the same pool node");
 }
 
+void Aliases() {
+    Index idx;
+    Expect(ParseIndex("EDF6 MAP TEXTURE POOL 2\nM_FINE.RAB 00 01\nALIAS M_FINE.RAB SKY.DDS _POOL_00_AB\n"
+                      "ALIAS M_FINE.RAB SKY.DDS _POOL_01_CD\nALIAS M_FINE.RAB SUN02.DDS _POOL_00_EF\nN.RAB 01\n",idx) &&
+           idx.size()==2 && idx[0].aliases.size()==3 && idx[1].aliases.empty() &&
+           idx[0].aliases[1].key=="SKY.DDS" && idx[0].aliases[1].pool=="_POOL_01_CD","alias lines attach to their archive");
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 2\nALIAS A.RAB K _POOL_00_A\nA.RAB 00\n",idx),"alias before its archive's group line: refused");
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 2\nA.RAB 00\nALIAS B.RAB K _POOL_00_A\n",idx),"alias of an unknown archive: refused");
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 2\nA.RAB 00\nALIAS A.RAB K\n",idx) &&
+           !ParseIndex("EDF6 MAP TEXTURE POOL 2\nA.RAB 00\nALIAS A.RAB K _POOL_00_A X\n",idx),"alias with the wrong field count: refused");
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 2\nA.RAB 00\nALIAS A.RAB K NOTPOOL\n",idx),"alias to a non-pool key: refused");
+    ParseIndex("EDF6 MAP TEXTURE POOL 2\nM_FINE.RAB 00\nALIAS M_FINE.RAB SKY.DDS _POOL_00_AB\nALIAS M_FINE.RAB SKY.DDS _POOL_00_CD\n",idx);
+    Expect(FindEntry(idx,L"app:/Map/m_fine.rab")==&idx[0] && !FindEntry(idx,L"app:/Map/M_FINE.RAB2") && !FindEntry(idx,nullptr),
+           "FindEntry by file name");
+    const auto name=[](const wchar_t* w){GameWStr k{};k.size=std::wcslen(w);k.cap=k.size<8 ? 7 : k.size;
+        if(k.size<8)std::memcpy(k.u.buf,w,(k.size+1)*sizeof(wchar_t));else k.u.ptr=w;return k;};
+    std::vector<std::string> asked;
+    const auto pool=[&](const std::string& pk)->void*{asked.push_back(pk);return pk=="_POOL_00_CD" ? &asked : nullptr;};
+    const std::vector<Alias>& al=idx[0].aliases;
+    Expect(AliasLookup(al,name(L"sky.dds"),pool)==&asked && asked.size()==2 && asked[0]=="_POOL_00_AB",
+           "any case; the first pool key that answers wins, the others are tried in order");
+    asked.clear();
+    Expect(!AliasLookup(al,name(L"other.dds"),pool) && asked.empty(),"no alias: nothing asked");
+    Expect(!AliasLookup(al,name(L""),pool) && !AliasLookup({},name(L"sky.dds"),pool),"empty key / no aliases: nothing");
+    Expect(!AliasLookup(al,name(L"sk\u00ffy.dds"),pool) && asked.empty(),"a non-ASCII name matches no alias");
+}
+
 void Indexes() {
     Index idx;
-    Expect(ParseIndex("EDF6 MAP TEXTURE POOL 1\nNW_A.RAB 00 03\nNW_B.RAB 3F\n\n",idx) && idx.size()==2 &&
+    Expect(ParseIndex("EDF6 MAP TEXTURE POOL 2\nNW_A.RAB 00 03\nNW_B.RAB 3F\n\n",idx) && idx.size()==2 &&
            idx[0].name=="NW_A.RAB" && idx[0].groups==0x9 && idx[1].groups==(std::uint64_t{1}<<63),"an index parses");
-    Expect(ParseIndex("EDF6 MAP TEXTURE POOL 1\n",idx) && idx.empty(),"magic alone: empty index");
-    Expect(!ParseIndex("",idx) && !ParseIndex("EDF6 MAP TEXTURE POOL 2\nA.RAB 00\n",idx),"no magic / another version: refused");
-    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB 40\n",idx),"group past kMaxGroups: refused");
-    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB 0a\n",idx) && !ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB 001\n",idx),
+    Expect(ParseIndex("EDF6 MAP TEXTURE POOL 2\n",idx) && idx.empty(),"magic alone: empty index");
+    Expect(!ParseIndex("",idx) && !ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB 00\n",idx),"no magic / the old version: refused");
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 2\nA.RAB 40\n",idx),"group past kMaxGroups: refused");
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 2\nA.RAB 0a\n",idx) && !ParseIndex("EDF6 MAP TEXTURE POOL 2\nA.RAB 001\n",idx),
            "not two upper-case hex digits: refused");
-    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB  00\n",idx) && !ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB 00 \n",idx),
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 2\nA.RAB  00\n",idx) && !ParseIndex("EDF6 MAP TEXTURE POOL 2\nA.RAB 00 \n",idx),
            "an empty field: refused");
-    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 1\nA.RAB 00\nA.RAB 01\n",idx),"an archive twice: refused");
-    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 1\r\nA.RAB 00\r\n",idx),"CRLF: refused (the installer writes LF)");
-    ParseIndex("EDF6 MAP TEXTURE POOL 1\nNW_A.RAB 00 03\nNW_B.RAB 01\n",idx);
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 2\nA.RAB 00\nA.RAB 01\n",idx),"an archive twice: refused");
+    Expect(!ParseIndex("EDF6 MAP TEXTURE POOL 2\r\nA.RAB 00\r\n",idx),"CRLF: refused (the installer writes LF)");
+    ParseIndex("EDF6 MAP TEXTURE POOL 2\nNW_A.RAB 00 03\nNW_B.RAB 01\n",idx);
     Expect(GroupsFor(idx,L"app:/Map/nw_a.rab")==0x9 && GroupsFor(idx,L"app:/Map/NW_B.RAB")==0x2,"by file name, any case");
     Expect(GroupsFor(idx,L"C:\\x\\NW_A.RAB")==0x9 && GroupsFor(idx,L"NW_A.RAB")==0x9,"backslash / no folder");
     Expect(GroupsFor(idx,L"app:/Map/NW_A.RAB2")==0 && GroupsFor(idx,L"app:/Map/NW_.RAB")==0 && GroupsFor(idx,L"app:/Map/")==0 &&
@@ -236,7 +267,7 @@ struct Held {
 
 void Holding() {
     Index idx;
-    Expect(ParseIndex("EDF6 MAP TEXTURE POOL 1\nBIG.RAB 00 01\nSUB_A.RAB 01 02\nSUB_B.RAB 03\nNEXT.RAB 02 04\n",idx),"holding index");
+    Expect(ParseIndex("EDF6 MAP TEXTURE POOL 2\nBIG.RAB 00 01\nSUB_A.RAB 01 02\nSUB_B.RAB 03\nNEXT.RAB 02 04\n",idx),"holding index");
     Held h;
     // 大地图 → 子区域 A → 子区域 B → 再回 A：每次只补开缺的组，一组都不放、不重读
     h.Apply(PlanMapOpen(h.open,GroupsFor(idx,L"app:/Map/BIG.RAB")));
@@ -269,6 +300,7 @@ int main() {
     Fingerprints();
     Keys();
     Decisions();
+    Aliases();
     Indexes();
     Holding();
     std::printf("texture_pool_test: %d checks, %d failed\n",checks,failures);
