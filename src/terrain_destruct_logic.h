@@ -398,23 +398,110 @@ static_assert(sizeof(Vertex)==0x18,"FMB vertex stride");
 // Which diagonal each quad of the grid is cut by: (i, j) - (i + 1, j + 1). Collision and render use the same one.
 constexpr bool kFold=true;
 
+// The height at (x, z) of triangle a b c seen from above, false off it (a vertical one: off).
+inline bool OnTriangle(const float* a,const float* b,const float* c,float x,float z,float* h) noexcept {
+    const float d=(b[0]-a[0])*(c[2]-a[2])-(c[0]-a[0])*(b[2]-a[2]);
+    if(std::fabs(d)<1e-12f)return false;
+    const float u=((x-a[0])*(c[2]-a[2])-(c[0]-a[0])*(z-a[2]))/d;
+    const float w=((b[0]-a[0])*(z-a[2])-(x-a[0])*(b[2]-a[2]))/d;
+    const float e=-1e-5f;
+    if(u<e || w<e || u+w>1.0f-e)return false;
+    *h=a[1]+u*(b[1]-a[1])+w*(c[1]-a[1]);
+    return true;
+}
 // The ground's height at (x, z) on a triangle list, false off every triangle (the highest when several cover it).
 inline bool SurfaceOn(const std::vector<Vertex>& v,const std::vector<std::uint16_t>& idx,float x,float z,float* y) noexcept {
     bool any=false;
     for(std::size_t t=0;t+2<idx.size();t+=3) {
         if(idx[t]>=v.size() || idx[t+1]>=v.size() || idx[t+2]>=v.size())continue;
-        const float* a=v[idx[t]].p;const float* b=v[idx[t+1]].p;const float* c=v[idx[t+2]].p;
-        const float d=(b[0]-a[0])*(c[2]-a[2])-(c[0]-a[0])*(b[2]-a[2]);
-        if(std::fabs(d)<1e-12f)continue;
-        const float u=((x-a[0])*(c[2]-a[2])-(c[0]-a[0])*(z-a[2]))/d;
-        const float w=((b[0]-a[0])*(z-a[2])-(x-a[0])*(b[2]-a[2]))/d;
-        const float e=-1e-5f;
-        if(u<e || w<e || u+w>1.0f-e)continue;
-        const float h=a[1]+u*(b[1]-a[1])+w*(c[1]-a[1]);
+        float h=0.0f;
+        if(!OnTriangle(v[idx[t]].p,v[idx[t+1]].p,v[idx[t+2]].p,x,z,&h))continue;
         if(!any || h>*y){*y=h;any=true;}
     }
     return any;
 }
+
+// A leaf's triangles (every mesh's) bucketed on a uniform x / z grid, so the height under a point looks at the few
+// triangles over its cell, not at every triangle of the leaf (a city block's ground mesh has ~24 000 of them and spans
+// the map: the dig asked each one for each sample, live round 4 2026-12-01: 15..188 ms a blast). A triangle goes in
+// every cell its x / z box meets, the box widened past OnTriangle's edge tolerance, so At gives exactly SurfaceOn's
+// answer over all the meshes (the same triangles hold the point, the same arithmetic, the highest taken).
+struct SurfaceIndex {
+    struct Ref { std::uint32_t mesh,at; };   // meshes[mesh][at..at+2]
+    float x0=0.0f,z0=0.0f,cx=1.0f,cz=1.0f;
+    std::int32_t nx=0,nz=0;
+    std::vector<std::uint32_t> first;   // cell (i, j) = j * nx + i: refs [first[c], first[c + 1])
+    std::vector<Ref> refs;
+
+    static constexpr std::int32_t kMostCells=1024;   // a side at most
+    // The widening of a triangle's box: OnTriangle takes a point up to 1e-5 of the triangle's size past its edges.
+    static float Pad(float size) noexcept { return 1e-3f+1e-4f*size; }
+    // The cell of a coordinate, clamped to the grid (floor is monotonic: a point inside a triangle's widened box falls
+    // in one of the box's cells).
+    static std::int32_t Cell(float v,float o,float c,std::int32_t n) noexcept {
+        const float f=std::floor((v-o)/c);
+        return f<0.0f ? 0 : f>=static_cast<float>(n-1) ? n-1 : static_cast<std::int32_t>(f);
+    }
+
+    void Build(const std::vector<Vertex>& v,const std::vector<std::vector<std::uint16_t>>& meshes) {
+        *this=SurfaceIndex{};
+        struct Box { float lo[2],hi[2]; Ref r; };
+        std::vector<Box> boxes;
+        float lo[2]={INFINITY,INFINITY},hi[2]={-INFINITY,-INFINITY};
+        for(std::size_t m=0;m<meshes.size();++m) {
+            const std::vector<std::uint16_t>& idx=meshes[m];
+            for(std::size_t t=0;t+2<idx.size();t+=3) {
+                if(idx[t]>=v.size() || idx[t+1]>=v.size() || idx[t+2]>=v.size())continue;
+                const float* a=v[idx[t]].p;const float* b=v[idx[t+1]].p;const float* c=v[idx[t+2]].p;
+                if(std::fabs((b[0]-a[0])*(c[2]-a[2])-(c[0]-a[0])*(b[2]-a[2]))<1e-12f)continue;   // never OnTriangle
+                Box x{};
+                x.lo[0]=std::min({a[0],b[0],c[0]});x.hi[0]=std::max({a[0],b[0],c[0]});
+                x.lo[1]=std::min({a[2],b[2],c[2]});x.hi[1]=std::max({a[2],b[2],c[2]});
+                if(!std::isfinite(x.lo[0]+x.hi[0]+x.lo[1]+x.hi[1]))continue;
+                const float pad=Pad(std::max(x.hi[0]-x.lo[0],x.hi[1]-x.lo[1]));
+                for(int k=0;k<2;++k){x.lo[k]-=pad;x.hi[k]+=pad;lo[k]=std::min(lo[k],x.lo[k]);hi[k]=std::max(hi[k],x.hi[k]);}
+                x.r={static_cast<std::uint32_t>(m),static_cast<std::uint32_t>(t)};
+                boxes.push_back(x);
+            }
+        }
+        if(boxes.empty())return;
+        // about one triangle a cell, the cells as square as the box allows
+        const float ex=std::max(hi[0]-lo[0],1e-3f),ez=std::max(hi[1]-lo[1],1e-3f);
+        const double side=std::sqrt(static_cast<double>(boxes.size())/(static_cast<double>(ex)*static_cast<double>(ez)));
+        nx=static_cast<std::int32_t>(std::clamp<double>(std::ceil(static_cast<double>(ex)*side),1.0,kMostCells));
+        nz=static_cast<std::int32_t>(std::clamp<double>(std::ceil(static_cast<double>(ez)*side),1.0,kMostCells));
+        x0=lo[0];z0=lo[1];cx=ex/static_cast<float>(nx);cz=ez/static_cast<float>(nz);
+        const std::size_t cols=static_cast<std::size_t>(nx);
+        std::vector<std::uint32_t> at(cols*static_cast<std::size_t>(nz)+1,0);
+        for(const Box& b:boxes)
+            for(std::int32_t j=Cell(b.lo[1],z0,cz,nz);j<=Cell(b.hi[1],z0,cz,nz);++j)
+                for(std::int32_t i=Cell(b.lo[0],x0,cx,nx);i<=Cell(b.hi[0],x0,cx,nx);++i)
+                    ++at[static_cast<std::size_t>(j)*cols+static_cast<std::size_t>(i)+1];
+        for(std::size_t c=1;c<at.size();++c)at[c]+=at[c-1];
+        first=at;
+        refs.resize(at.back());
+        for(const Box& b:boxes)
+            for(std::int32_t j=Cell(b.lo[1],z0,cz,nz);j<=Cell(b.hi[1],z0,cz,nz);++j)
+                for(std::int32_t i=Cell(b.lo[0],x0,cx,nx);i<=Cell(b.hi[0],x0,cx,nx);++i)
+                    refs[at[static_cast<std::size_t>(j)*cols+static_cast<std::size_t>(i)]++]=b.r;
+    }
+    // The highest of the leaf's triangles over (x, z) (SurfaceOn over every mesh), false off them all.
+    bool At(const std::vector<Vertex>& v,const std::vector<std::vector<std::uint16_t>>& meshes,float x,float z,
+            float* y) const noexcept {
+        if(!nx || !std::isfinite(x) || !std::isfinite(z))return false;
+        const std::size_t c=static_cast<std::size_t>(Cell(z,z0,cz,nz))*static_cast<std::size_t>(nx)+
+                            static_cast<std::size_t>(Cell(x,x0,cx,nx));
+        bool any=false;
+        for(std::uint32_t k=first[c];k<first[c+1];++k) {
+            const Ref& r=refs[k];
+            const std::vector<std::uint16_t>& idx=meshes[r.mesh];
+            float h=0.0f;
+            if(!OnTriangle(v[idx[r.at]].p,v[idx[r.at+1]].p,v[idx[r.at+2]].p,x,z,&h))continue;
+            if(!any || h>*y){*y=h;any=true;}
+        }
+        return any;
+    }
+};
 
 namespace detail {
 struct P2 { float x,z; };

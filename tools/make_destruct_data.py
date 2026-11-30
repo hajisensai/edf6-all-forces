@@ -685,6 +685,11 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
         c = (covers or {}).get(i)
         at = NO_COVER
         if c is not None and c.runs:
+            fld = pieces[stem].field
+            if fld is None or (c.res_x, c.res_z) != tuple(fld[4:6]):
+                # the runtime refuses the whole file for it (terraindig::Parse): a cover is measured on the piece's field
+                raise ValueError(f'placement {i} ({stem}): cover measured on a {c.res_x}x{c.res_z} field, its piece\'s '
+                                 f'field is {"none" if fld is None else "%dx%d" % tuple(fld[4:6])}')
             at = len(cover) // 4
             cover += struct.pack('<3I', c.res_x, c.res_z, len(c.runs))
             for start, ceil in c.runs:

@@ -285,6 +285,78 @@ static void TestRebuild() {
 }
 
 
+// SurfaceIndex::At gives SurfaceOn's answer over every mesh, bit for bit: on a jittered grid, on long thin slivers and
+// overlapping triangles in a second mesh, on a dug mesh (Rebuild's output), at random points, on vertices and on
+// edges (where OnTriangle's tolerance decides).
+static std::uint32_t g_rng=12345u;
+static float Rnd(float lo,float hi){ g_rng=g_rng*1664525u+1013904223u; return lo+(hi-lo)*static_cast<float>(g_rng>>8)/16777216.0f; }
+static bool AllOn(const std::vector<Vertex>& v,const std::vector<std::vector<std::uint16_t>>& m,float x,float z,float* y) {
+    bool any=false;
+    for(const auto& idx:m){float h=0;if(SurfaceOn(v,idx,x,z,&h) && (!any || h>*y)){*y=h;any=true;}}
+    return any;
+}
+static void CheckIndex(const std::vector<Vertex>& v,const std::vector<std::vector<std::uint16_t>>& m,float lo,float hi) {
+    SurfaceIndex si;si.Build(v,m);
+    CHECK(si.nx>0 && si.nz>0);
+    int bad=0,on=0;
+    auto probe=[&](float x,float z) {
+        float a=0,b=0;
+        const bool ha=si.At(v,m,x,z,&a),hb=AllOn(v,m,x,z,&b);
+        if(ha!=hb || (ha && std::memcmp(&a,&b,4)!=0))++bad;
+        on+=hb;
+    };
+    for(int k=0;k<20000;++k)probe(Rnd(lo,hi),Rnd(lo,hi));
+    for(const Vertex& p:v)probe(p.p[0],p.p[2]);
+    for(const auto& idx:m)
+        for(std::size_t t=0;t+2<idx.size();t+=3)
+            for(int e=0;e<3;++e) {
+                const float* a=v[idx[t+e]].p;const float* b=v[idx[t+(e+1)%3]].p;const float f=Rnd(0,1);
+                probe(a[0]+f*(b[0]-a[0]),a[2]+f*(b[2]-a[2]));
+                // just past the corner, inside OnTriangle's tolerance (1e-5 of the triangle) or just outside it
+                const float size=std::fabs(b[0]-a[0])+std::fabs(b[2]-a[2]);
+                for(const float o:{2e-6f,6e-6f,2e-5f})
+                    for(int q=0;q<4;++q)probe(a[0]+((q&1) ? o : -o)*size,a[2]+((q&2) ? o : -o)*size);
+            }
+    CHECK(bad==0);
+    CHECK(on>0);
+    if(bad)std::printf("  SurfaceIndex: %d points differ from SurfaceOn\n",bad);
+}
+static void TestSurfaceIndex() {
+    std::vector<Vertex> v;std::vector<std::vector<std::uint16_t>> m(2);
+    const int n=40;
+    for(int j=0;j<=n;++j)for(int i=0;i<=n;++i)
+        v.push_back({{i*2.5f+(i%n ? Rnd(-0.6f,0.6f) : 0.0f),Rnd(-3,3),j*2.5f+(j%n ? Rnd(-0.6f,0.6f) : 0.0f)},{0,1,0}});
+    for(int j=0;j<n;++j)for(int i=0;i<n;++i) {
+        const auto at=[&](int a,int b){ return static_cast<std::uint16_t>(b*(n+1)+a); };
+        m[0].insert(m[0].end(),{at(i,j),at(i,j+1),at(i+1,j+1),at(i,j),at(i+1,j+1),at(i+1,j)});
+    }
+    // slivers across the whole grid and overlapping big triangles, higher and lower
+    for(int k=0;k<30;++k) {
+        const std::uint16_t b=static_cast<std::uint16_t>(v.size());
+        const float x=Rnd(0,100),z=Rnd(0,100);
+        if(k%2){v.push_back({{0,Rnd(-5,5),z},{0,1,0}});v.push_back({{100,Rnd(-5,5),z+Rnd(-1e-2f,1e-2f)},{0,1,0}});v.push_back({{50,Rnd(-5,5),z+0.05f},{0,1,0}});}
+        else {v.push_back({{x,Rnd(-5,5),z},{0,1,0}});v.push_back({{x+Rnd(5,40),Rnd(-5,5),z+Rnd(-5,5)},{0,1,0}});v.push_back({{x+Rnd(-5,5),Rnd(-5,5),z+Rnd(5,40)},{0,1,0}});}
+        m[1].insert(m[1].end(),{b,static_cast<std::uint16_t>(b+1),static_cast<std::uint16_t>(b+2)});
+    }
+    // a vertical triangle and an index past the vertices: never on
+    v.push_back({{10,0,10},{0,1,0}});v.push_back({{10,5,10},{0,1,0}});v.push_back({{20,0,20},{0,1,0}});
+    const std::uint16_t e=static_cast<std::uint16_t>(v.size());
+    m[1].insert(m[1].end(),{static_cast<std::uint16_t>(e-3),static_cast<std::uint16_t>(e-2),static_cast<std::uint16_t>(e-1),0,1,e});
+    CheckIndex(v,m,-5.0f,105.0f);
+    // a dug mesh
+    Depths d;Params p;Blast b{{50,0,50},8,1000};
+    Grid g{0,0,0.5f,0.5f,201,201};
+    Dig(d,g,b,CentreDepth(b,p,0),[&](float x,float z,float* y){return AllOn(v,m,x,z,y);},
+        [](float,float){return false;});
+    std::vector<Vertex> ov;std::vector<std::vector<std::uint16_t>> om;
+    CHECK(!d.empty() && Rebuild(v,m,g,d,ov,om));
+    CheckIndex(ov,om,-5.0f,105.0f);
+    // nothing to index: never on
+    SurfaceIndex none;none.Build({},{});
+    float y=0;
+    CHECK(!none.At(v,m,1,1,&y));
+}
+
 // ------------------------------------------------------------------------------------------- Havok shape trees
 // One arena of fake game memory: a model's merged compound (what the game builds of a terrain piece's two MAD bodies,
 // docs/map-redesign-re-underlay-crash.md §2.4) of instance 0 the ground compound (3 mesh instances) and instance 1 the
@@ -631,6 +703,7 @@ int main() {
     TestDeterminism();
     TestQuantize();
     TestRebuild();
+    TestSurfaceIndex();
     TestShapeTree();
     TestRealLayout();
     TestBlockPiece();

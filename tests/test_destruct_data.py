@@ -194,6 +194,7 @@ class DestructData(unittest.TestCase):
         lists = [[0.05, 0.5], [0.0, 0.1, math.inf]]
         with mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
                 mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'tp_ground': lists}), \
+                mock.patch.object(dd, 'ground_fields', lambda mad, terrain: {}), \
                 mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces: {}):
             data, rep = dd.build(NAME, lambda n: files.get(n.upper()), dd.KIND_MOD, {})
         got = dd.unpack(data)['pieces'][0]['gaps']
@@ -214,7 +215,27 @@ class DestructData(unittest.TestCase):
         def covers(mad, terrain, pieces):  # noqa: ANN001, ANN202
             asked.append((mad, sorted(pieces), sorted(r[1] for r in terrain)))
             return {rec: dig_cover.Cover(4, 3, [(1, [5.7, 5.75]), (9, [30.0])])}
-        with mock.patch.object(dd, 'mdb_aabb', fake_aabb),                 mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {}),                 mock.patch.object(dd, 'ground_covers', covers):
+        field = {'tp_ground': (-1.5, -1.0, 1.0, 1.0, 4, 3)}
+        with mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
+                mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {}), \
+                mock.patch.object(dd, 'ground_fields', lambda mad, terrain: field), \
+                mock.patch.object(dd, 'ground_covers', covers):
+            data, rep = dd.build(NAME, lambda n: files.get(n.upper()), dd.KIND_MOD, {})
+        self.assertEqual(dd.unpack(data)['pieces'][0]['field'], (-1.5, -1.0, 1.0, 1.0, 4, 3))
+        # a cover measured on another field than the piece's one is the installer's bug: refused, not written
+        field = {'tp_ground': (-1.5, -1.0, 1.0, 1.0, 5, 3)}
+        with mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
+                mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {}), \
+                mock.patch.object(dd, 'ground_fields', lambda mad, terrain: field), \
+                mock.patch.object(dd, 'ground_covers', covers), \
+                self.assertRaisesRegex(ValueError, 'cover'):
+            dd.build(NAME, lambda n: files.get(n.upper()), dd.KIND_MOD, {})
+        asked.clear()
+        field = {'tp_ground': (-1.5, -1.0, 1.0, 1.0, 4, 3)}
+        with mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
+                mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {}), \
+                mock.patch.object(dd, 'ground_fields', lambda mad, terrain: field), \
+                mock.patch.object(dd, 'ground_covers', covers):
             data, rep = dd.build(NAME, lambda n: files.get(n.upper()), dd.KIND_MOD, {})
         self.assertEqual(asked[0][0], b'mad')
         self.assertIn(rec, asked[0][1])
@@ -296,16 +317,17 @@ class DestructData(unittest.TestCase):
                 dd.unpack(bytes(bad))
         old = bytearray(self.data)   # an older file is refused whole (no reading it the old way)
         struct.pack_into('<I', old, 4, 4)
-        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v5'):
+        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v6'):
             dd.unpack(bytes(old))
 
-    def test_v5_layout_of_an_fmb_map(self) -> None:
-        """v5: header 0x70 (9 sections, the covers last), piece 0x38 with kind / flags, mesh 0x60, instance 0x40 ending
-        in its cover word; an FMB-only map has no meshes, a map without MAD no covers."""
+    def test_v6_layout_of_an_fmb_map(self) -> None:
+        """v6: header 0x70 (9 sections, the covers last), piece 0x50 with kind / flags and its underlay field, mesh 0x60,
+        instance 0x40 ending in its cover word; an FMB-only map has no meshes, a map without MAD no covers and no field."""
         self.assertEqual((dd.VERSION, dd.HEADER, dd.PIECE.size, dd.MESH.size, dd.LEAF.size, dd.INST.size),
-                         (5, 0x70, 0x38, 0x60, 0x20, 0x40))
+                         (6, 0x70, 0x50, 0x60, 0x20, 0x40))
         self.assertEqual(0x28 + 8 * dd.SECTIONS, dd.HEADER)
-        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 5)
+        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 6)
+        self.assertIsNone(self.d['pieces'][0]['field'])
         secs = [struct.unpack_from('<2I', self.data, 0x28 + 8 * j) for j in range(dd.SECTIONS)]
         self.assertEqual((secs[7][0], secs[8][0]), (0, 0))
         self.assertTrue(all(o >= 0x70 for _n, o in secs))
@@ -447,6 +469,7 @@ class MdxBlocks(unittest.TestCase):
         with mock.patch.object(dd, 'mad_dig_models', lambda mad, models: {m: v for m, v in ok.items() if m in models}), \
                 mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
                 mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'blk': [lists]} if 'blk' in terrain else {}), \
+                mock.patch.object(dd, 'ground_fields', lambda mad, terrain: {}), \
                 mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces: {}):
             data, rep = dd.build('CITY', read, dd.KIND_STOCK, {})
             again = dd.build('CITY', read, dd.KIND_STOCK, {})[0]
