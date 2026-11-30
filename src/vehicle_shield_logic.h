@@ -18,6 +18,8 @@ struct Spec {
     float shield;         // full
     std::uint32_t delayMs;   // without a hit before it comes back
     float regen;          // points a second while it comes back
+    float domeRadius=0.0f;   // m: the dome over the friends round it (aura.cpp, the Tortuga's), 0 none
+    float domePool=0.0f;     // the dome's durability, shared by all inside
 };
 inline constexpr Spec kSpecs[]={
 #include "vehicle_shields.inc"
@@ -111,5 +113,81 @@ inline bool SendDue(float shield,float sent,bool everSent,unsigned long long ms,
     if(!everSent || ms<sentMs)return true;
     const unsigned long long since=ms-sentMs;
     return since>=kHeartbeatMs || (shield!=sent && since>=kSendMinMs);
+}
+// --- The Tortuga's dome (aura.cpp; docs/feature-vehicle-shield.md "dome"): one pool of durability over the friends
+// inside its radius. A hit on a friend inside is settled on the friend's damage owner, so every machine takes from the
+// pool what its own hits take and tells the others its running total (DOME, object_net.h tag 15, to the Tortuga's
+// copies); the pool left is the full pool less every machine's total. A machine's total only grows (a message is
+// the total, so a lost or repeated one is harmless), and the pool never returns once it is gone, as the original's.
+constexpr int kDomePeers=8;
+struct Dome {
+    float own=0.0f;                 // what this machine's hits took
+    struct Peer { std::uint64_t sender=0; float taken=0.0f; } peers[kDomePeers]{};
+    float sentTotal=0.0f;           // the total last sent
+    unsigned long long sentAt=0;
+    bool everSent=false,broken=false;   // broken: logged once (aura.cpp)
+};
+inline float DomeTaken(const Dome& d) noexcept {
+    float t=d.own;
+    for(const auto& p:d.peers)t+=p.taken;
+    return t;
+}
+inline float DomeLeft(const Dome& d,float pool) noexcept {
+    const float left=pool-DomeTaken(d);
+    return left>0.0f ? left : 0.0f;
+}
+// A hit `change` (negative) on a friend inside: what the dome takes comes off the pool, the rest returned for the hull.
+// A repair, a zero or a non-finite change pass through.
+inline float DomeAbsorb(Dome& d,float pool,float change) noexcept {
+    if(!std::isfinite(change) || change>=0.0f)return change;
+    const float left=DomeLeft(d,pool);
+    if(!(left>0.0f))return change;
+    const float take=-change<left ? -change : left;
+    d.own+=take;
+    return change+take;
+}
+// A peer's total (a sender's count only grows: a late older message is ignored). False: not taken (no room for another
+// sender, a total out of range).
+inline bool DomeHear(Dome& d,std::uint64_t sender,float taken,float pool) noexcept {
+    if(!sender || !std::isfinite(taken) || taken<0.0f || taken>pool*static_cast<float>(kDomePeers+1))return false;
+    Dome::Peer* empty=nullptr;
+    for(auto& p:d.peers) {
+        if(p.sender==sender){if(taken>p.taken)p.taken=taken;return true;}
+        if(!p.sender && !empty)empty=&p;
+    }
+    if(!empty)return false;
+    empty->sender=sender;empty->taken=taken;
+    return true;
+}
+// The Tortuga's own dome's friend test: `pos` of a friend within `radius` of the dome's centre `at`.
+inline bool DomeCovers(const float* at,float radius,const float* pos) noexcept {
+    if(!at || !pos || !(radius>0.0f))return false;
+    const float d[3]={at[0]-pos[0],at[1]-pos[1],at[2]-pos[2]};
+    return d[0]*d[0]+d[1]*d[1]+d[2]*d[2]<=radius*radius;
+}
+constexpr std::uint32_t kDomeMagic=0x454D4F44u;   // 'DOME'
+constexpr std::uint32_t kDomeVersion=1;
+struct DomeWire {
+    object_net::Head head{kDomeMagic,kDomeVersion,0,0,-1};
+    float taken=0.0f;             // the sender's running total
+    std::uint32_t tail=0;         // written 0
+};
+static_assert(sizeof(DomeWire)==24+8,"the dome wire block");
+inline bool DomeValid(const DomeWire& w,float pool) noexcept {
+    return object_net::HeadValid(w.head,kDomeMagic,kDomeVersion) && !w.tail && std::isfinite(w.taken) && w.taken>=0.0f &&
+           w.taken<=pool*static_cast<float>(kDomePeers+1);
+}
+inline bool DomeDecode(const void* bytes,std::size_t size,float pool,DomeWire& out) noexcept {
+    if(!bytes || size!=sizeof(DomeWire))return false;
+    DomeWire w;
+    std::memcpy(&w,bytes,sizeof(w));
+    if(!DomeValid(w,pool))return false;
+    out=w;
+    return true;
+}
+// Whether this machine sends its total now: only once its hits took something, then a changed total at most every
+// kSendMinMs, else a heartbeat (a member who joined, a lost message).
+inline bool DomeSendDue(const Dome& d,unsigned long long ms) noexcept {
+    return d.own>0.0f && SendDue(d.own,d.sentTotal,d.everSent,ms,d.sentAt);
 }
 }  // namespace crew::vshield

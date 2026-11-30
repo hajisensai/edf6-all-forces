@@ -23,14 +23,22 @@ class Shield:
     shield: float    # the full shield, in durability points
     delay_ms: int    # how long without a hit before it comes back
     regen: float     # points a second while it comes back
+    # The dome over the friends round it (the Tortuga's: its entity's shield/medium_shield_generator_shield, an
+    # is_shield object with max_health 2000, its mesh 32.3 m across; broken it stays broken). 0: no dome.
+    dome_radius: float = 0.0   # metres
+    dome_pool: float = 0.0     # the dome's own durability, shared by everyone inside
 
 
 # The X-Morph units the original gives a shield (docs/xmorph-names.md): the advanced tank's own shield, and the Tortuga's
-# (its dome over nearby ground units is not this: only the vehicle's own shield). Half the hull again, so a shielded
-# tank shrugs off a few hits and then is an ordinary tank until it gets a breather.
+# (its dome over nearby ground units is the dome_* columns, not this vehicle shield). Half the hull again, so a shielded
+# tank shrugs off a few hits and then is an ordinary tank until it gets a breather. The Tortuga's dome: radius 32 m (the
+# shield mesh's bounds in 00_win32_data.zip meshes/shield/medium_shield_generator_shield.mesh: x, y +-32.3, z 0..23.1),
+# one pool of durability for everyone inside; the original's 2000 is X-Morph scale (its units have 100..250), EDF's hits
+# are an order bigger, so the pool is 8000 (twice the Tortuga's hull). Broken it stays broken, as the original's lua
+# (medium_shield_generator.lua OnShieldDestroyed: the generator smokes, the dome never returns).
 SHIELDS: tuple[Shield, ...] = (
     Shield('xm_medium_tank_advanced', shield=2500.0, delay_ms=5000, regen=250.0),
-    Shield('xm_medium_shield_generator', shield=3000.0, delay_ms=4000, regen=300.0),
+    Shield('xm_medium_shield_generator', shield=3000.0, delay_ms=4000, regen=300.0, dome_radius=32.0, dome_pool=8000.0),
 )
 
 
@@ -45,6 +53,7 @@ def check() -> None:
         assert row.unit in xm_units.UNITS, row.unit
         assert xm_units.UNITS[row.unit].status == 'ported', row.unit
         assert row.shield > 0 and row.regen >= 0 and row.delay_ms >= 0, row
+        assert (row.dome_radius > 0) == (row.dome_pool > 0) and row.dome_radius <= 100.0, row
         for name in sgo_names(row):
             assert name not in seen, name
             seen.add(name)

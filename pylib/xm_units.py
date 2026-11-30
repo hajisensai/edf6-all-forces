@@ -402,19 +402,20 @@ UNITS: dict[str, Unit] = {u.key: u for u in (
        camera={'model_eye': (0., 3.2, -2.9), 'model_look_at': (0., 2.9, 8.), 'third_person_distance': 10.,
                'third_person_height': 4.4},
        eye=(0.0, 3.55, -1.4), durability=1500.0, reload=14000, level=2.5, after='EDF6VC_CALL_XM_LARGE_TANK_EMP'),
-    # The shield generator: a hull carrying a shield dome for the units round it (not ported) and a small laser turret
+    # The shield generator: a hull carrying a shield dome for the units round it (src/aura.cpp, pylib/vehicle_shields.py) and a small laser turret
     # (enemy_laser_medium, one a second); its armour between the battle and the advanced tank (250). The laser cannon's
     # beam as its round, as the advanced tank's.
     _u('ground/medium_shield_generator', 'tracked', 'apocalypse', 'ported', 'Tortuga Mobile Shield Generator',
-       texts={'SC': ('X-Morph 托尔图加移动护盾战车', '请求一辆人类军队的托尔图加移动护盾战车：原作用护盾罩保护附近地面部队（护盾罩未移植）；车顶小型激光炮塔为主攻击，'
+       texts={'SC': ('X-Morph 托尔图加移动护盾战车', '请求一辆人类军队的托尔图加移动护盾战车：原作用护盾罩保护附近地面部队：护盾罩罩住 32 米内的友军（士兵、载具共用一份耐久，打穿就不再恢复），车自身另有会回复的车体护盾；车顶小型激光炮塔为主攻击，'
                                     '有目标就持续照射、光束穿透目标；装甲中等。'),
-              'CN': ('X-Morph 托爾圖加移動護盾戰車', '請求一輛人類軍隊的托爾圖加移動護盾戰車：原作用護盾罩保護附近地面部隊（護盾罩未移植）；車頂小型雷射砲塔為主攻擊，'
+              'CN': ('X-Morph 托爾圖加移動護盾戰車', '請求一輛人類軍隊的托爾圖加移動護盾戰車：原作用護盾罩保護附近地面部隊：護盾罩罩住 32 公尺內的友軍（士兵、載具共用一份耐久，打穿就不再恢復），車身另有會回復的車體護盾；車頂小型雷射砲塔為主攻擊，'
                                     '有目標就持續照射、光束穿透目標；裝甲中等。'),
-              'JA': ('X-Morph トルトゥーガシールド戦車', '人類軍のトルトゥーガシールド戦車を要請する。原作ではシールドで周囲の地上部隊を守る。車体上の小型レーザー砲塔（目標がいる間照射し続ける、'
-                                              '貫通）を主攻撃とする（シールドは未移植）。装甲は中程度。'),
+              'JA': ('X-Morph トルトゥーガシールド戦車', '人類軍のトルトゥーガシールド戦車を要請する。原作ではシールドで周囲の地上部隊を守る。半径 32 m 内の味方（兵士と車両が耐久を共有、破られると復活しない）を覆い、車体自身の再生シールドも持つ。車体上の小型レーザー砲塔（目標がいる間照射し続ける、'
+                                              '貫通）を主攻撃とする。装甲は中程度。'),
               'EN': ('X-Morph Tortuga Mobile Shield Generator', "Requests the human army's Tortuga mobile shield generator, in the game shielding the ground units near it: the small laser turret on its "
-                                                 'hull on the primary attack, a beam held on its target, through what it hits '
-                                                 ' (its shield dome is not ported); medium armour.')},
+                                                 'hull on the primary attack, a beam held on its target, through what it hits; '
+                                                 'its dome covers friends within 32 m (soldiers and vehicles share one pool that stays broken once broken) '
+                                                 'and the hull has its own regenerating shield; medium armour.')},
        gun=('Laser Turret', '激光炮塔', 'レーザー砲塔', '雷射砲塔'), shell='V_506HELI_LASERCANNON01_L.SGO',
        # main_weapon: the advanced tank's beam (enemy_laser_medium, BeamWeaponDef), the same stream
        guns={'AmmoCount': 900.0, 'AmmoDamage': 80.0, 'AmmoSpeed': 40.0, 'AmmoAlive': 20.0, 'AmmoSize': 0.6,

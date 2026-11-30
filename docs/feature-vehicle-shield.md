@@ -13,7 +13,7 @@
 | 高级铠甲坦克（`xm_medium_tank_advanced`，耐久 5000） | 2500 | 5 s | 250 |
 | 托尔图加（`xm_medium_shield_generator`，耐久 4000） | 3000 | 4 s | 300 |
 
-托尔图加原作的「给周围地面部队加护盾罩」没有做，这里只有车辆自身的护盾。
+托尔图加原作的「给周围地面部队加护盾罩」见下面「护盾罩」一节；上表是车辆自身的护盾。
 
 ## 伤害结算（汇编依据：vanilla-code）
 
@@ -44,9 +44,29 @@
 
 `StockHudReadout` 新增 `shield / shieldMax`，在 `vhud.cpp StockHudFrame` 里填入。`hud_vehicle.cpp StockBlock` 在车体耐久条下面画一行「护盾 当前 / 上限」和一条青色护盾条，护盾打空后这行字变红。文本是 `hudtext.inc shieldRow`。
 
+## 护盾罩（托尔图加）
+
+拍板台条目 pr453-76f7b2d4。原作（X-Morph Defense `packs/00_win32_data.zip`）：
+
+- `entities/units/ground/medium_shield_generator.ent` 的 `ChildDescComp` 把 `shield/medium_shield_generator_shield` 挂在 `att_shield_generator` 骨骼上，是一个跟车走的罩子实体。
+- 罩子 `HealthComp`：`max_health 2000`、`is_shield 1`。罩内单位受到的弹丸被罩子挡下，伤害扣罩子的耐久，所有人共用这一份。
+- 罩子耐久打空后触发 `OnShieldDestroyed`（`lua/units/ground/medium_shield_generator.lua`）：发生器冒烟，罩子淡出移除，**不会再回来**。
+- 罩子网格（`meshes/shield/medium_shield_generator_shield.mesh` 的 Ogre 包围盒）：x、y 方向 ±32.3 m，z 0 ~ 23.1 m，半径取 **32 m**。
+
+移植：
+
+- **罩子跟随托尔图加**：`aura.cpp` 在载具帧里按车体 SGO 名认出托尔图加（查 `vehicle_shields.inc` 里 `domeRadius > 0` 的行，呼叫版和测试场版都认），位置、有人驾驶或停着（同光环车的 `Active`）沿用光环的 `Truck` 记录。罩子立着的条件：车没毁、有人驾驶或停着、罩子耐久还有。总开关是 `AuraVehicles`。
+- **谁受益**：同玩家阵营的士兵和已知载具（`Soldier` / `KnownVehicle`），在车半径 32 m 内；托尔图加自己也算。
+- **怎么扣**：`ShieldHit`（载具护盾之后）调 `AuraDomeHit`：这次受击在载具自身护盾吃完后剩下的伤害，再从罩子的耐久里扣；剩下的才进 HP。修理不受影响。罩子盖住不止一个（两辆托尔图加）时依次扣。
+- **数值**：耐久 8000，不用原作的 2000：X-Morph 的单位耐久 100~250，EDF 的伤害大一个数量级，2000 一两下就没了。打穿不再恢复（同原作），托尔图加自己的车体护盾（3000，会回复）不受影响。数据在 `pylib/vehicle_shields.py` 的 `dome_radius / dome_pool`。
+- **联机**：每台机器只在**友军的伤害权威机**上结算友军的受击，所以耐久池是每台机器各扣各的：每台机器把「自己的受击从罩子里扣走的累计」用 object_net（tag 15，类型 `DOME`，`vshield::DomeWire`）发给托尔图加的其他副本，余量 = 池 − 本机累计 − 各对端最新累计。累计只增不减，收到旧的或重复的无影响，丢包由心跳（500 ms）补；一台机器没有扣过就不发。两台机器同时扣最多多扣各自那一次的伤害，之后两边都归零，不会出现一边还有罩子一边没有。罩子立不立由各机器按托尔图加副本的位置、驾驶状态自己算（和光环列表无关，不走 AFAU）。
+- 房间协议升到 41（`src/mod_room.h`）：旧版没有 `DOME`，收不到别人的扣除，罩子耐久在两台机器上各算各的。
+
 ## 实机待验
 
 - 受击先扣护盾，打空后才扣耐久；修理不受影响。
 - HUD 护盾行和护盾条的数值、位置。
 - 脱战 5 s / 4 s 后开始回复，回复速度符合数据表。
 - 联机：房主和客机看到的护盾值一致；客机驾驶（owner 交接）后护盾值连续，不会重置。
+- 护盾罩（和托尔图加同一局里测，看日志 `DOME`）：托尔图加停着或有人驾驶时日志出现 `DOME ... up`；32 m 内的士兵、NPC、载具受击先扣罩子，日志里池子在减；走出 32 m 外受击照常扣 HP；罩子打空时日志 `DOME ... broken`，之后不再回来；车被毁或无人驾驶且在移动时 `down`。
+- 联机：客机的士兵在罩内受击，房主那边托尔图加的 `DOME` 余量同步下降；两边同时打到空时都是 `broken`。
