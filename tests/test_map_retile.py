@@ -17,6 +17,7 @@ import hkcms  # noqa: E402
 import hkcms_build  # noqa: E402
 import hkfile  # noqa: E402
 import hktag  # noqa: E402
+import map_retile as mr  # noqa: E402
 
 
 def synthetic_tagfile() -> hkfile.Tagfile:
@@ -93,6 +94,94 @@ class TriangleValues(unittest.TestCase):
         a, b = np.argsort(got_t[:, 0, 0]), np.argsort(tris[:, 0, 0])
         np.testing.assert_allclose(got_t[a], tris[b], atol=1e-3)
         np.testing.assert_array_equal(got_v[a], vals[b])
+
+def field(n: int, step: float, x0: float = 0.0, z0: float = 0.0, ys=lambda x, z: 0.0) -> np.ndarray:  # noqa: ANN001
+    """An n x n lattice of `step` metre cells, two triangles each, facing up."""
+    def p(i: int, j: int) -> tuple[float, float, float]:
+        x, z = x0 + i * step, z0 + j * step
+        return (x, float(ys(x, z)), z)
+    out = []
+    for i in range(n):
+        for j in range(n):
+            out.append((p(i, j), p(i, j + 1), p(i + 1, j)))
+            out.append((p(i + 1, j), p(i, j + 1), p(i + 1, j + 1)))
+    return np.array(out, dtype=np.float64)
+
+
+class Retile(unittest.TestCase):
+    def test_cut_conserves_area_and_values(self) -> None:
+        """Random triangles across many cells (some along a boundary, some vertical): every piece in one cell, the XZ
+        area of each material value unchanged, the winding kept."""
+        rng = np.random.default_rng(7)
+        tri = rng.uniform(-40, 90, (300, 3, 3))
+        tri[:20, :, 0] = np.round(tri[:20, :, 0] / 16) * 16         # vertices on the x boundaries
+        tri[20:30, :, 2] = tri[20:30, 0:1, 2]                        # vertical walls (zero XZ area on z)
+        val = rng.integers(0, 6, 300).astype(np.uint16)
+        cut, cv = mr.cut_cells(tri, val)
+        self.assertGreater(len(cut), len(tri))
+        for axis in (0, 2):
+            lo = np.floor(cut[:, :, axis].min(1) / 16 + 1e-9)
+            hi = np.ceil(cut[:, :, axis].max(1) / 16 - 1e-9)
+            self.assertTrue(((hi - lo) <= 1).all(), 'a piece across a cell boundary')
+        a, b = mr.area_by_value(tri, val), mr.area_by_value(cut, cv)
+        self.assertEqual(set(a), set(b))
+        for v in a:
+            self.assertAlmostEqual(a[v], b[v], delta=1e-6 * max(a[v], 1.0))
+        ny = lambda t: np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])[:, 1]   # noqa: E731
+        self.assertAlmostEqual(float(ny(tri).sum()), float(ny(cut).sum()), places=6)
+
+    def test_retile_keeps_everything_but_the_shape(self) -> None:
+        tf = synthetic_tagfile()
+        tris = np.concatenate([field(4, 20.0), field(4, 20.0, 80.0, 0.0, lambda x, z: 0.5 * np.sin(x))])
+        vals = np.arange(len(tris)) % 3 * 2                            # values 0, 2, 4
+        make_body(tf, 0, 'blk_fld.fld1', tris, vals)
+        before_cinfo = [(b.name, b.material_id, b.filter_info, b.motion_type) for b in hkfile.Physics(tf).bodies()]
+        hkt = tf.write()
+        self.assertEqual(mr.targets(hkt, {'blk_fld'}), ['blk_fld.fld1'])
+        stat0 = mr.body_stats(hkt, {'blk_fld'})
+        self.assertEqual(stat0['blk_fld.fld1'].kind, 'mesh')
+        new, done = mr.retile(hkt, {'blk_fld'})
+        self.assertEqual([d.name for d in done], ['blk_fld.fld1'])
+        out = new.write()
+        self.assertEqual([(b.name, b.material_id, b.filter_info, b.motion_type) for b in hkfile.Physics(new).bodies()],
+                         before_cinfo)
+        stat1 = mr.body_stats(out, {'blk_fld'})
+        st = stat1['blk_fld.fld1']
+        self.assertEqual(st.kind, 'compound')
+        self.assertTrue(st.tiled)
+        self.assertEqual(st.cells, done[0].cells)
+        self.assertGreater(st.cells, 8)
+        self.assertEqual(mr.compare(stat0, stat1), [])
+        # the other bodies are what they were
+        self.assertEqual(mr.body_stats(out, {'tracking_radar'}), mr.body_stats(hkt, {'tracking_radar'}))
+        # a second retile finds nothing to do
+        again, done2 = mr.retile(out, {'blk_fld'})
+        self.assertIsNone(again)
+        self.assertEqual(done2, [])
+
+    def test_a_crowded_cell_is_split(self) -> None:
+        """More triangles in one cell than a section holds: several meshes in that cell, each a direct instance of the
+        compound (flags 0x40), none outside its cell."""
+        tf = synthetic_tagfile()
+        tris = field(16, 1.0, 0.5, 0.5)                                # 512 triangles, all in the cell (0, 0)
+        comp, cells, meshes, after = mr.ground_compound(hkcms_build.Builder(tf), tris, np.zeros(len(tris), np.uint16), 'g')
+        self.assertEqual(cells, 4)
+        self.assertGreater(after, len(tris))
+        hkfile.Physics(tf).bodies()[0].set_shape(comp)
+        st = mr.body_stats(tf.write(), {hkfile.Physics(tf).bodies()[0].name.split('.')[0].lower()})
+        s0 = next(iter(st.values()))
+        self.assertTrue(s0.tiled)
+        self.assertEqual((s0.cells, s0.instances), (cells, meshes))
+        self.assertGreater(meshes, cells, 'a cell over the section limit is split into several meshes')
+        self.assertEqual({i['flags'].int() for i in comp.value['instances']['elements'].target}, {0x40})
+
+    def test_a_compound_ground_is_left_alone(self) -> None:
+        tf = synthetic_tagfile()
+        make_body(tf, 0, 'blk.fld', field(4, 20.0), compound=True)     # already a compound of one mesh
+        hkt = tf.write()
+        self.assertEqual(mr.targets(hkt, {'blk'}), [])
+        self.assertEqual(mr.retile(hkt, {'blk'}), (None, []))
+
 
 if __name__ == '__main__':
     unittest.main()
