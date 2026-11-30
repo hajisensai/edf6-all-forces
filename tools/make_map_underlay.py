@@ -270,13 +270,27 @@ def build_map(maps: Maps, name: str, stats: bool = False) -> tuple[bytes, bytes,
 
 def retile_problems(mad: bytes, out: bytes, rep: map_underlay.Report) -> list[str]:
     """What the retile of a city block's ground may not have changed (map_retile.compare: XZ coverage within 0.1 %, the
-    area of every material value, every instance inside one cell), for the blocks of `rep` that were retiled."""
-    models = {p.model for p in rep.pieces if p.retiled}
+    area of every material value, every instance inside one cell), for the blocks of `rep` that were retiled; and the
+    invariant of the field: a city block has quads lying CLEAR on its ground if and only if every collision mesh body of
+    it in `out` is a compound of cells (the run time closes a pit's cells there; a field on a ground it cannot close would
+    sink the render and leave the collision)."""
+    pieces = [p for p in rep.pieces if p.city_quads or p.clear_quads]
+    models = {p.model for p in pieces}
     if not models:
         return []
-    before = map_retile.body_stats(bigmap.Marc.parse(mad).get('collision.hkt'), models)
     after = map_retile.body_stats(bigmap.Marc.parse(out).get('collision.hkt'), models)
-    return map_retile.compare(before, after)
+    problems = []
+    done = {p.model for p in rep.pieces if p.retiled}
+    if done:
+        before = map_retile.body_stats(bigmap.Marc.parse(mad).get('collision.hkt'), done)
+        problems += map_retile.compare(before, {k: v for k, v in after.items() if k.split('.', 1)[0].lower() in done})
+    for p in pieces:
+        mine = [st for n, st in after.items() if n.split('.', 1)[0].lower() == p.model]
+        tiled = bool(mine) and all(st.kind == 'compound' and st.tiled for st in mine)
+        if tiled != (p.clear_quads > 0):
+            problems.append(f'{p.model}: {p.clear_quads} CLEAR quads but its ground is '
+                            f'{"" if tiled else "not "}a compound of cells')
+    return problems
 
 
 _MAPS: dict[str, Maps] = {}
@@ -458,7 +472,8 @@ def check(root: str, only: list[str] | None = None, verbose: bool = False) -> in
         for p in rep.pieces:
             if p.retiled or p.clear_quads:
                 print(f'    {p.model}: CLEAR quads {p.clear_quads}, {map_underlay.CITY_CLEAR:g} m quads {p.city_quads} '
-                      f'(of them under basements {p.basement_quads}), retiled bodies {p.retiled}, cells {p.cells}, '
+                      f'(under basements {p.basement_quads}, ground does not cover {p.uncovered_quads}, '
+                      f'collision under the ground {p.buried_quads}), retiled bodies {p.retiled}, cells {p.cells}, '
                       f'meshes {p.instances}')
         for n in rep.notes[:10]:
             print('    note', n)

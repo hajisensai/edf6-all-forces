@@ -31,7 +31,7 @@ import hkcms_build
 import hkfile
 import hktag
 
-TILE_CITY = 16.0            # m: the XZ cell of a retiled ground body
+TILE_CITY = 32.0            # m: the XZ cell of a retiled ground body
 AREA_TOLERANCE = 1e-3       # of a body's XZ area: what `compare` lets coverage and each material's area move by
 CELL_EPS = 1e-3             # m: a mesh's vertices may lie this far outside its cell (the mesh codec's quantisation)
 MIN_AREA = 1e-9             # m^2: pieces of a clipped triangle below this are dropped (a vertex on a boundary)
@@ -158,7 +158,7 @@ def ground_compound(b: hkcms_build.Builder, tri: np.ndarray, val: np.ndarray, te
     meshes, cells = [], 0
     for _cell, t, v in cells_of(cut_t, cut_v, size):
         cells += 1
-        for verts, prims, vals in hkcms_build.soup_tiles(t, v):
+        for verts, prims, vals in hkcms_build.soup_tiles(t, v, quads=True):
             meshes.append(hkcms_build.make_mesh(verts, prims, vals))
     if not meshes:
         raise ValueError('no triangles')
@@ -244,7 +244,7 @@ def compare(before: dict[str, BodyStat], after: dict[str, BodyStat]) -> list[str
         if a is None:
             out.append(f'{name}: gone')
             continue
-        if b.kind == a.kind:
+        if b.kind == a.kind and b.tiled == a.tiled:
             if (b.triangles, round(b.area, 3)) != (a.triangles, round(a.area, 3)):
                 out.append(f'{name}: changed although it is not retiled')
             continue
@@ -272,17 +272,76 @@ class Retiled:
     instances: int
 
 
-def targets(hkt: bytes, models: set[str]) -> list[str]:
-    """The names of the bodies of `models` that `retile` replaces: those whose shape is one compressed mesh."""
+def _boxes(comp: hkcms.Compound) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The XZ extent (lo, hi) of every instance of a compound."""
+    out = []
+    for c in comp.instances:
+        p = c.triangles().reshape(-1, 3)
+        out.append((np.array([p[:, 0].min(), p[:, 2].min()]), np.array([p[:, 0].max(), p[:, 2].max()]))
+                   if len(p) else (np.zeros(2), np.zeros(2)))
+    return out
+
+
+def _is_tiled(boxes: list[tuple[np.ndarray, np.ndarray]], size: float) -> bool:
+    for lo, hi in boxes:
+        c = np.floor((lo + hi) * 0.5 / size).astype(np.int64)
+        if np.any(lo < c * size - CELL_EPS) or np.any(hi > (c + 1) * size + CELL_EPS):
+            return False
+    return bool(boxes)
+
+
+def targets(hkt: bytes, models: set[str], size: float = TILE_CITY) -> list[str]:
+    """The names of the bodies of `models` that `retile` replaces: those whose shape is one compressed mesh, and those
+    compounds of plain compressed meshes (no instance transform) that are not tiled yet (an instance reaches over a cell
+    of `size`: a stock ground piece)."""
     tag = hktag.Tag(hkt)
-    return [n for n, item in hkcms.bodies(tag).items()
-            if n.split('.', 1)[0].lower() in models and tag.item(item)[0] == 'hknpCompressedMeshShape']
+    buf = bytearray(hkt)
+    out = []
+    for n, item in hkcms.bodies(tag).items():
+        if n.split('.', 1)[0].lower() not in models:
+            continue
+        kind = tag.item(item)[0]
+        if kind == 'hknpCompressedMeshShape':
+            out.append(n)
+        elif kind == 'hknpCompoundShape':
+            try:
+                comp = hkcms.Compound(tag, buf, item)
+            except NotImplementedError:
+                continue
+            if not _is_tiled(_boxes(comp), size):
+                out.append(n)
+    return out
+
+
+def untiled(hkt: bytes, models: set[str], size: float = TILE_CITY) -> dict[str, list[str]]:
+    """model -> why its ground cannot be closed cell by cell, for the models of `models` that have a collision mesh body
+    which is not a compound of cells (a compound with an instance transform / of other shapes, an instance over a cell):
+    the run time closes a pit's cells in a compound, so such a block's field may not lie on its ground."""
+    tag = hktag.Tag(hkt)
+    buf = bytearray(hkt)
+    out: dict[str, list[str]] = {}
+    for n, item in hkcms.bodies(tag).items():
+        m = n.split('.', 1)[0].lower()
+        if m not in models:
+            continue
+        kind = tag.item(item)[0]
+        if kind == 'hknpCompressedMeshShape':
+            out.setdefault(m, []).append(f'{n}: a single mesh')
+        elif kind == 'hknpCompoundShape':
+            try:
+                comp = hkcms.Compound(tag, buf, item)
+            except NotImplementedError as e:
+                out.setdefault(m, []).append(f'{n}: {e}')
+                continue
+            if not _is_tiled(_boxes(comp), size):
+                out.setdefault(m, []).append(f'{n}: an instance is over a {size:g} m cell')
+    return out
 
 
 def retile(hkt: bytes, models: set[str], size: float = TILE_CITY) -> tuple[hkfile.Tagfile | None, list[Retiled]]:
-    """(the file's tagfile with every body of `models` that is a single compressed mesh replaced by a compound of its
-    XZ cells (same name, same cinfo, same material values), what was done). (None, []) when no body qualifies."""
-    names = set(targets(hkt, models))
+    """(the file's tagfile with every body of `targets` replaced by a compound of its XZ cells (same name, same cinfo,
+    same material values), what was done). (None, []) when no body qualifies."""
+    names = set(targets(hkt, models, size))
     if not names:
         return None, []
     tag = hktag.Tag(hkt)
@@ -295,8 +354,9 @@ def retile(hkt: bytes, models: set[str], size: float = TILE_CITY) -> tuple[hkfil
         name = body.name
         if name not in names:
             continue
-        cms = hkcms.Cms(tag, buf, items[name])
-        tri, val = cms.triangles(), cms.triangle_values()
+        kind = tag.item(items[name])[0]
+        src = hkcms.Cms(tag, buf, items[name]) if kind == 'hknpCompressedMeshShape'             else hkcms.Compound(tag, buf, items[name])
+        tri, val = src.triangles(), src.triangle_values()
         if not len(tri):
             continue
         comp, cells, n, after = ground_compound(b, tri, val, _text_of(body, name, k), size)

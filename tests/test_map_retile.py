@@ -45,11 +45,11 @@ def with_writer_types(tf: hkfile.Tagfile) -> hkfile.Tagfile:
 
 
 def make_body(tf: hkfile.Tagfile, k: int, name: str, tris: np.ndarray, values: np.ndarray | None = None,
-              compound: bool = False) -> None:
+              compound: bool = False, quads: bool = False) -> None:
     """Body k of `tf` renamed `name` with the compressed mesh of `tris` (n, 3, 3) as its shape (<= one section)."""
     b = hkcms_build.Builder(tf)
     so = b.string_object(name)
-    parts = hkcms_build.soup_tiles(tris, values)
+    parts = hkcms_build.soup_tiles(tris, values, quads)
     meshes = [hkcms_build.make_mesh(v, p, vals) for v, p, vals in parts]
     shapes = [b.mesh(m, so) for m in meshes]
     body = hkfile.Physics(tf).bodies()[k]
@@ -120,14 +120,14 @@ class Retile(unittest.TestCase):
         area of each material value unchanged, the winding kept."""
         rng = np.random.default_rng(7)
         tri = rng.uniform(-40, 90, (300, 3, 3))
-        tri[:20, :, 0] = np.round(tri[:20, :, 0] / 16) * 16         # vertices on the x boundaries
+        tri[:20, :, 0] = np.round(tri[:20, :, 0] / mr.TILE_CITY) * mr.TILE_CITY         # vertices on the x boundaries
         tri[20:30, :, 2] = tri[20:30, 0:1, 2]                        # vertical walls (zero XZ area on z)
         val = rng.integers(0, 6, 300).astype(np.uint16)
         cut, cv = mr.cut_cells(tri, val)
         self.assertGreater(len(cut), len(tri))
         for axis in (0, 2):
-            lo = np.floor(cut[:, :, axis].min(1) / 16 + 1e-9)
-            hi = np.ceil(cut[:, :, axis].max(1) / 16 - 1e-9)
+            lo = np.floor(cut[:, :, axis].min(1) / mr.TILE_CITY + 1e-9)
+            hi = np.ceil(cut[:, :, axis].max(1) / mr.TILE_CITY - 1e-9)
             self.assertTrue(((hi - lo) <= 1).all(), 'a piece across a cell boundary')
         a, b = mr.area_by_value(tri, val), mr.area_by_value(cut, cv)
         self.assertEqual(set(a), set(b))
@@ -169,7 +169,7 @@ class Retile(unittest.TestCase):
         """More triangles in one cell than a section holds: several meshes in that cell, each a direct instance of the
         compound (flags 0x40), none outside its cell."""
         tf = synthetic_tagfile()
-        tris = field(16, 1.0, 0.5, 0.5)                                # 512 triangles, all in the cell (0, 0)
+        tris = field(32, 1.4, 16.0, 16.0)                             # 2048 triangles over 16..60.8 m, a corner in each of 4 cells
         comp, cells, meshes, after = mr.ground_compound(hkcms_build.Builder(tf), tris, np.zeros(len(tris), np.uint16), 'g')
         self.assertEqual(cells, 4)
         self.assertGreater(after, len(tris))
@@ -181,12 +181,49 @@ class Retile(unittest.TestCase):
         self.assertGreater(meshes, cells, 'a cell over the section limit is split into several meshes')
         self.assertEqual({i['flags'].int() for i in comp.value['instances']['elements'].target}, {0x40})
 
-    def test_a_compound_ground_is_left_alone(self) -> None:
+    def test_a_tiled_compound_is_left_alone(self) -> None:
         tf = synthetic_tagfile()
-        make_body(tf, 0, 'blk.fld', field(4, 20.0), compound=True)     # already a compound of one mesh
+        make_body(tf, 0, 'blk.fld', field(1, 20.0), compound=True)     # a compound of one mesh inside the cell (0, 0)
         hkt = tf.write()
         self.assertEqual(mr.targets(hkt, {'blk'}), [])
+        self.assertEqual(mr.untiled(hkt, {'blk'}), {})
         self.assertEqual(mr.retile(hkt, {'blk'}), (None, []))
+
+    def test_a_stock_compound_ground_is_cut_too(self) -> None:
+        """A compound whose instance reaches over cells (a stock ground piece) is cut into cells like a single mesh; until
+        then `untiled` names it."""
+        tf = synthetic_tagfile()
+        tris = field(6, 20.0)
+        vals = np.arange(len(tris)) % 3
+        make_body(tf, 0, 'blk.fld', tris, vals, compound=True)
+        hkt = tf.write()
+        self.assertEqual(mr.targets(hkt, {'blk'}), ['blk.fld'])
+        self.assertIn('blk', mr.untiled(hkt, {'blk'}))
+        new, done = mr.retile(hkt, {'blk'})
+        out = new.write()
+        self.assertEqual(mr.untiled(out, {'blk'}), {})
+        self.assertEqual(mr.compare(mr.body_stats(hkt, {'blk'}), mr.body_stats(out, {'blk'})), [])
+        self.assertEqual(mr.retile(out, {'blk'}), (None, []))
+
+    def test_quads_keep_triangles_and_values(self) -> None:
+        """soup_tiles(quads=True) joins triangles of one value that share an edge: fewer primitives, the same triangles
+        (winding included), each with its value."""
+        tris = field(8, 5.0, 0.0, 0.0, lambda x, z: 0.3 * x)
+        vals = (np.arange(len(tris)) // 16 % 3).astype(np.uint16)
+        plain = hkcms_build.soup_tiles(tris, vals)
+        quad = hkcms_build.soup_tiles(tris, vals, quads=True)
+        self.assertLess(sum(len(p) for _, p, _ in quad), sum(len(p) for _, p, _ in plain))
+        tf = synthetic_tagfile()
+        make_body(tf, 0, 'q.node', tris, vals, quads=True)
+        got_t, got_v = read_body(tf.write(), 'q.node')
+        self.assertEqual(len(got_t), len(tris))
+        key = lambda t: sorted(map(tuple, np.round(t, 3).reshape(3, 3).tolist()))   # noqa: E731
+        want = {tuple(map(tuple, key(t))): int(v) for t, v in zip(tris, vals)}
+        self.assertEqual(len(want), len(tris))
+        for t, v in zip(got_t, got_v):
+            self.assertEqual(want[tuple(map(tuple, key(t)))], int(v))
+        ny = lambda t: np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])[:, 1]   # noqa: E731
+        self.assertTrue((ny(got_t) > 0).all() == (ny(tris) > 0).all())
 
 
 GAME = gamedir.find()
@@ -259,7 +296,7 @@ class CityBlock(unittest.TestCase):
         out, rep = mu.build(mad, lookup, stats=True)
         p = rep.pieces[0]
         self.assertEqual((p.model, p.retiled), ('blk', 1))
-        self.assertGreater(p.cells, 20)                                # 120 m / 16 m: 8 x 8 cells
+        self.assertGreaterEqual(p.cells, 9)                            # 120 m / 32 m: 4 x 4 cells
         self.assertGreater(p.clear_quads, 0)
         self.assertGreater(p.basement_quads, 0)
         self.assertGreater(p.city_quads, 0)

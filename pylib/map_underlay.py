@@ -71,7 +71,7 @@ DIG = 20.0               # m under the lowest sample the field's floor lies (roo
 RAISE = 2.0              # m over the highest sample its ceiling lies
 CITY_CLEAR = 3.0        # m the field lies under the lowest collision of a city map (a map without FMB ground): its buildings'
                          # bodies are placed by something other than the mapb, so a basement under the ground block is unseen
-BASEMENT_DEPTH = 0.5    # m a building's model reaches under its placement origin to have a basement (its footprint keeps CITY_CLEAR)
+BASEMENT_DEPTH = 2.5    # m a building's model reaches under its placement origin to have a basement (its footprint keeps CITY_CLEAR)
 AREA_MIN = 2000.0       # m^2 of XZ extent a city map's ground block needs to get a field of its own (a 50 x 50 m tile does)
 SPACING_MIN = 1.0        # m between samples, at least
 SPACING_MAX = 2.5        # m between samples the plan allows (a map needing more is reported)
@@ -103,11 +103,14 @@ class MapLookup:
     # world XZ footprints (cx, cz, hx, hz, cos, sin; test: u = dx cos - dz sin, v = dx sin + dz cos, |u| <= hx, |v| <= hz)
     # of the buildings with a basement (tools/make_map_underlay.py computes them: pylib reads no models)
     notes: list[str] = field(default_factory=list)     # what the one that filled `basements` could not resolve
+    refused: dict[str, str] = field(default_factory=dict)   # block -> why its ground cannot be dug (set by build)
 
     def diggable(self, model: str) -> bool:
         """A ground block is dug only when it is placed once: a model placed twice is one shared ModelResource, so a pit in
-        one placement would be in all of them (docs/map-redesign-re-mdxground.md)."""
-        return self.block_places.get(model, 1) == 1
+        one placement would be in all of them (docs/map-redesign-re-mdxground.md); and only when its ground bodies are
+        compounds of cells (`build` retiles them; one it cannot, it puts in `refused`): a field lying on the ground
+        needs the run time to close the pit's cells in the collision."""
+        return self.block_places.get(model, 1) == 1 and model not in self.refused
 
     @classmethod
     def from_mac(cls, mac: bytes) -> 'MapLookup':
@@ -429,6 +432,9 @@ def solve(tri: np.ndarray, g: Grid, clear: float = CLEAR, ground: np.ndarray | N
             info['clear_quads'] = int(fine.sum())
             info['city_quads'] = int((touched & ~fine).sum())
             info['basement_quads'] = int((touched & forced).sum()) if forced is not None else 0
+            rest = touched & ~fine & ~(forced if forced is not None else False)        # why else a quad stays CITY
+            info['uncovered_quads'] = int((rest & ~covered).sum())                    # the ground does not cover its corners
+            info['buried_quads'] = int((rest & covered).sum())                        # collision lies under the ground
     near = np.full((g.nx + 1, g.nz + 1), np.inf)
     sample_clear = np.zeros((g.nx + 1, g.nz + 1))
     for di in (0, 1):
@@ -517,6 +523,8 @@ class PieceReport:
     clear_quads: int = 0         # city block: quads CLEAR under the ground
     city_quads: int = 0          # city block: other quads with collision, CITY_CLEAR under
     basement_quads: int = 0      # of those, the quads of a basement's footprint
+    uncovered_quads: int = 0     # of the rest, those whose corners the ground does not all cover (a hole, the block's edge)
+    buried_quads: int = 0        # of the rest, those with collision under the ground
     retiled: int = 0             # city block: ground bodies cut into cells
     cells: int = 0
     instances: int = 0
@@ -652,7 +660,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
     done: list[map_retile.Retiled] = []
     digs = {m for m, *_ in plan if city and lookup.diggable(m)}
     for m, *_ in plan:
-        if city and m not in digs:
+        if city and m not in digs and m not in lookup.refused:
             rep.notes.append(f'{m}: placed {lookup.block_places.get(m, 0)} times (one shared model): not dug, field '
                              f'{CITY_CLEAR:g} m under')
     if digs:
@@ -663,6 +671,13 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
             bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
             rep.unknown_shapes = dict(shapes.unknown)
             plan = make_plan(False)
+        for m, why in map_retile.untiled(hkt, digs).items():     # a ground the retile could not cut into cells
+            lookup.refused[m] = why[0]
+            digs.discard(m)
+    for m in sorted(lookup.refused):
+        if any(m == p[0] for p in plan):
+            rep.notes.append(f'{m}: ground cannot be closed cell by cell ({lookup.refused[m]}): not dug, field '
+                             f'{CITY_CLEAR:g} m under')
     rep.retiled = done
     spacing = _spacing([(hi[0] - lo[0], hi[2] - lo[2], n) for _, _, _, lo, hi, n in plan])
     rep.spacing = min(spacing)
@@ -716,6 +731,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
             h, touched, surf = solve(tri, g, CITY_CLEAR, ground, forced, info)
             pr.clear_quads, pr.city_quads = info.get('clear_quads', 0), info.get('city_quads', 0)
             pr.basement_quads = info.get('basement_quads', 0)
+            pr.uncovered_quads, pr.buried_quads = info.get('uncovered_quads', 0), info.get('buried_quads', 0)
         else:
             h, touched, surf = solve(tri, g, CITY_CLEAR if city else CLEAR)
             pr.city_quads = int(touched.sum()) if city else 0
