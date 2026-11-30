@@ -3648,6 +3648,15 @@ def hector_weapons(games: 'Games', files: dict[str, bytes], mine: dict, out: dsg
     out.set('resource', dsgo_value(resource))
 
 
+def eao_camera(games: 'Games') -> list:
+    """game_object_camera_setting of EDF6's own EventAnimationObject SGOs (the doors: [[0, 2, 0], [0, 2, -3.5]]), the class
+    the weapon objects are clones of. ValueError when EDF6 has none or they disagree (not what this was written for)."""
+    values = [m.get('game_object_camera_setting') for m in games.stock_by_class().get('EventAnimationObject', {}).values()]
+    if not values or any(v is None or v != values[0] for v in values):
+        raise ValueError(f"EDF6's EventAnimationObject SGOs: game_object_camera_setting {values}, not one value")
+    return values[0]
+
+
 def weapon_object(games: 'Games', files: dict[str, bytes], w: HectorWeapon, rab41: bytes, loop: bytes,
                   death: bytes) -> list[str]:
     """The object of weapon `w` (see above): files[weapon_rel(w, 'SGO')] (classic SGO, made of 4.1's weapon SGO, which the
@@ -3699,6 +3708,10 @@ def weapon_object(games: 'Games', files: dict[str, bytes], w: HectorWeapon, rab4
         'ragdoll': rag,
         # EventAnimationObject's durability (GameObjectBase reads it): any above 0; the plugin makes it take no damage
         'game_object_durability': 1.0,
+        # Required of every GameObject: its constructor (0x545670 -> 0x54DDF0) looks the key up in the object's SGO and
+        # takes item 0 of what it finds; a classed SGO without it throws (0x54DEF1 -> 0x54E350), inside the plugin's
+        # noexcept MakeWeapon: abort the moment a Hector first updates. EventAnimationObject's own value (eao_camera).
+        'game_object_camera_setting': eao_camera(games),
     }
     if anims:
         members['material_animation'] = anims

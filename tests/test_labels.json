@@ -2066,6 +2066,25 @@
     "tools/terrain_check.py"
    ]
   },
+  "edf41_object_camera_contract": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/edf41_object_camera_contract_test.py"
+   ]
+  },
   "edf41_sound_bank": {
    "labels": [
     "plugin-core",

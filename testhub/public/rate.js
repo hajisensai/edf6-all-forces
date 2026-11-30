@@ -334,7 +334,7 @@ async function loadResults() {
   const total = out.items.reduce((a, it) => a + it.entries.length, 0);
   $('resultsNote').textContent = `共 ${out.items.length} 份大纲、${total} 条评分 / 评论。访客文字只作展示。`;
   $('resultsList').replaceChildren(...out.items.slice().sort((a, b) => b.active - a.active || b.id - a.id).map((it) => h('div', { class: 'report' },
-    h('h3', { style: 'margin:0' }, it.title),
+    h('h3', { class: 'flush' }, it.title),
     h('div', { class: 'muted' }, `${it.group || '（未分组）'} · 第 ${it.book} 份 · 版本 ${it.version} · ${it.active ? '展示中' : '已下架'}`),
     h('div', {}, h('b', {}, `平均 ★ ${num(it.avg)}（${it.n} 人评分）`), '　',
       h('span', { class: 'muted' }, Object.entries(it.by_lang).map(([k, v]) => `${LANGS[k]} ${num(v.avg)}（${v.n}）`).join(' · '))),
