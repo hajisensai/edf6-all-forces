@@ -49,6 +49,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import dsgo  # noqa: E402
 import ledger  # noqa: E402
+import ground_parts  # noqa: E402
 import mech_parts  # noqa: E402
 from i18n import is_zh, tr  # noqa: E402
 import rootcpk  # noqa: E402
@@ -285,7 +286,8 @@ PAYLOAD_KG = {'TANK': 0, 'STRIKE': 21600 * PAYLOAD_SHARE_PERCENT // 100, 'FIGHTE
               'INTERCEPTOR': 27200 * PAYLOAD_SHARE_PERCENT // 100, 'MULTIROLE': 21200 * PAYLOAD_SHARE_PERCENT // 100,
               'PFIGHTER': 19300 * PAYLOAD_SHARE_PERCENT // 100, 'PSTRIKE': 21600 * PAYLOAD_SHARE_PERCENT // 100,
               'RFIGHTER': 19300 * PAYLOAD_SHARE_PERCENT // 100, 'RINTERCEPTOR': 27200 * PAYLOAD_SHARE_PERCENT // 100,
-              'RMULTIROLE': 21200 * PAYLOAD_SHARE_PERCENT // 100, 'MECH': 0}
+              'RMULTIROLE': 21200 * PAYLOAD_SHARE_PERCENT // 100, 'MECH': 0, 'GROUND': 0,
+              'CRAWLER': 0}
 # src/support_loadout.h kVehicleBodies: name -> (base file, most pylons, tank).
 BODIES: dict[str, tuple[str, int, bool]] = {
     'TANK': ('V505_TANK_MISSION.SGO', 4, True),
@@ -301,25 +303,31 @@ BODIES: dict[str, tuple[str, int, bool]] = {
     'RMULTIROLE': ('EDF6VC_FLY_MULTIROLE.SGO', 5, False),
     # A player's mech (pylib/mech_parts.py): no pylons, built on the frame its loadout names.
     'MECH': ('V504_BEGARUTA.SGO', 0, False),
+    # A player's own ground vehicle / Depth Crawler (pylib/ground_parts.py): built on the hull its loadout names.
+    'GROUND': ('V505_TANK.SGO', 0, False),
+    'CRAWLER': ('VEHICLE502_GROUNDROBO.SGO', 0, False),
 }
+GROUND_FAMILY = {'GROUND': 'vehicle', 'CRAWLER': 'crawler'}   # support_loadout.h GroundFamilyOfBody
 # kVehicleKeys: catalog key -> body.
 VEHICLE_KEYS: dict[str, str] = {
     'TANK_CREWED': 'TANK', 'TANK_DELIVERY': 'TANK', 'STRIKE': 'STRIKE', 'FIGHTER': 'FIGHTER',
     'INTERCEPTOR': 'INTERCEPTOR', 'MULTIROLE': 'MULTIROLE',
     'OWN_PFIGHTER': 'PFIGHTER', 'OWN_PSTRIKE': 'PSTRIKE', 'OWN_FIGHTER': 'RFIGHTER', 'OWN_INTERCEPTOR': 'RINTERCEPTOR',
-    'OWN_MULTIROLE': 'RMULTIROLE', 'OWN_MECH': 'MECH',
+    'OWN_MULTIROLE': 'RMULTIROLE', 'OWN_MECH': 'MECH', 'OWN_GROUND': 'GROUND', 'OWN_CRAWLER': 'CRAWLER',
 }
-PLAYER_VEHICLE_KEYS = ('OWN_PFIGHTER', 'OWN_PSTRIKE', 'OWN_FIGHTER', 'OWN_INTERCEPTOR', 'OWN_MULTIROLE', 'OWN_MECH')   # kPlayerVehicles
+PLAYER_VEHICLE_KEYS = ('OWN_PFIGHTER', 'OWN_PSTRIKE', 'OWN_FIGHTER', 'OWN_INTERCEPTOR', 'OWN_MULTIROLE', 'OWN_MECH',
+                       'OWN_GROUND', 'OWN_CRAWLER')   # kPlayerVehicles
 VEHICLE_LABELS = {'TANK_CREWED': '坦克·有人', 'TANK_DELIVERY': '坦克·空车交付', 'STRIKE': '对地攻击机',
                   'FIGHTER': '制空战斗机', 'INTERCEPTOR': '截击机', 'MULTIROLE': '多用途机', 'OWN_PFIGHTER': '我召唤的·玩家战斗机', 'OWN_PSTRIKE': '我召唤的·玩家攻击机',
                   'OWN_FIGHTER': '我召唤的·制空战斗机', 'OWN_INTERCEPTOR': '我召唤的·截击机', 'OWN_MULTIROLE': '我召唤的·多用途机',
-                  'OWN_MECH': '我召唤的·机甲'}
+                  'OWN_MECH': '我召唤的·机甲', 'OWN_GROUND': '我召唤的·地面载具', 'OWN_CRAWLER': '我召唤的·蜘蛛车'}
 VEHICLE_LABELS_EN = {'TANK_CREWED': 'Tank, crewed', 'TANK_DELIVERY': 'Tank, delivered empty', 'STRIKE': 'Ground attack jet',
                      'FIGHTER': 'Air superiority fighter', 'INTERCEPTOR': 'Interceptor',
                      'MULTIROLE': 'Multirole jet', 'OWN_PFIGHTER': 'My summons: player fighter',
                      'OWN_PSTRIKE': 'My summons: player attack jet', 'OWN_FIGHTER': 'My summons: air superiority fighter',
                      'OWN_INTERCEPTOR': 'My summons: interceptor', 'OWN_MULTIROLE': 'My summons: multirole jet',
-                     'OWN_MECH': 'My summons: mech'}
+                     'OWN_MECH': 'My summons: mech', 'OWN_GROUND': 'My summons: ground vehicle',
+                     'OWN_CRAWLER': 'My summons: Depth Crawler'}
 
 
 def label(key: str) -> str:
@@ -354,15 +362,16 @@ class Loadout:
     """A vehicle's pylons (support_loadout.h VehicleLoadout): its body, a tank's AP main gun, the pylons in order."""
 
     def __init__(self, body: str, ap_gun: bool = False, pylons: list[Pylon] | None = None,
-                 mech: mech_parts.Mech | None = None) -> None:
+                 mech: mech_parts.Mech | None = None, ground: ground_parts.Ground | None = None) -> None:
         self.body, self.ap_gun, self.pylons, self.mech = body, ap_gun, list(pylons or []), mech   # mech: body MECH's
+        self.ground = ground   # body GROUND's / CRAWLER's
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, Loadout) and (self.body, self.ap_gun, self.pylons, self.mech) == (
-            other.body, other.ap_gun, other.pylons, other.mech)
+        return isinstance(other, Loadout) and (self.body, self.ap_gun, self.pylons, self.mech, self.ground) == (
+            other.body, other.ap_gun, other.pylons, other.mech, other.ground)
 
     def __repr__(self) -> str:
-        return f'Loadout({self.body!r}, {self.ap_gun}, {self.pylons}, {self.mech!r})'
+        return f'Loadout({self.body!r}, {self.ap_gun}, {self.pylons}, {self.mech!r}, {self.ground!r})'
 
 
 def _tokens(text: str) -> list[str]:
@@ -534,6 +543,11 @@ def parse_vehicle(text: str, body: str) -> Loadout | None:
             return Loadout(body, mech=mech_parts.parse(tokens))
         except mech_parts.Invalid as e:
             raise Invalid(tr(e.args[0], e.args[1])) from None
+    if body in GROUND_FAMILY:
+        try:
+            return Loadout(body, ground=ground_parts.parse(tokens, GROUND_FAMILY[body]))
+        except ground_parts.Invalid as e:
+            raise Invalid(tr(e.args[0], e.args[1])) from None
     _, most, tank = BODIES[body]
     out = Loadout(body)
     if not tank and len(tokens) == 1 and tokens[0].upper() == 'GUNS':
@@ -582,6 +596,8 @@ def within_payload(l: Loadout) -> bool:
 def format_vehicle(l: Loadout) -> str:
     if l.mech is not None:
         return mech_parts.format_mech(l.mech)
+    if l.ground is not None:
+        return ground_parts.format_ground(l.ground)
     parts =(['AP' if l.ap_gun else 'HE'] if BODIES[l.body][2] else []) + [f'{n}:{r}' for n, r in l.pylons]
     return ','.join(parts) or 'GUNS'
 
@@ -590,6 +606,8 @@ def variant(l: Loadout) -> int:
     """support_loadout.h LoadoutVariant."""
     if l.mech is not None:
         return mech_parts.variant(l.mech)
+    if l.ground is not None:
+        return ground_parts.variant(l.ground)
     v = VEHICLE | len(l.pylons) | (8 if l.ap_gun else 0)
     for i, (name, rounds) in enumerate(l.pylons):
         v |= (STORE_CODE[name] | ROUND_COUNTS.index(rounds) << 4) << (4 + 8 * i)
@@ -602,6 +620,9 @@ def of_variant(v: int, body: str) -> Loadout | None:
     if body == 'MECH':
         m = mech_parts.of_variant(bits)
         return Loadout(body, mech=m) if m is not None else None
+    if body in GROUND_FAMILY:
+        g = ground_parts.of_variant(bits, GROUND_FAMILY[body])
+        return Loadout(body, ground=g) if g is not None else None
     if body not in BODIES or not bits & VEHICLE or (bits >> 60) & 3:
         return None
     _, most, tank = BODIES[body]
@@ -939,7 +960,7 @@ def menu_files(name: str) -> list[str]:
     a loaded mech's or jet's; [] for a soldier and a tank (nothing to graft: its rounds leave from the main gun)."""
     import menu_graft
     what = decode_name(name)
-    if not what or what[0] != 'lo' or (what[1].mech is None and BODIES[what[1].body][2]):
+    if not what or what[0] != 'lo' or what[1].ground is not None or (what[1].mech is None and BODIES[what[1].body][2]):
         return []
     return [menu_graft.archive_rel(name), menu_graft.callouts_rel(name)]
 
@@ -979,6 +1000,13 @@ def _build_one(root: str | None, game: rootcpk.Game, file: str, out: dict[str, b
         one = _menu_model(root, game, file, made, l)
         one['OBJECT/' + file] = menu_preview.unify_vehicle(game, file, made, root, menu_graft.menu_model_ref(file))
         return one
+    if l.ground is not None:   # the hull with its setup (pylib/ground_parts.py); its weapons are the game's own
+        read = ground_parts.reader(game, root and os.path.join(root, 'Mods'))
+        made = ground_parts.ground_sgo(read, l.ground)
+        ground_parts.check_sgo(made, read('OBJECT', l.ground.hull_row().file), l.ground)
+        # Battle only: the room previews the hull's own file (src/room_preview_logic.h), and a hull without a CAS (the
+        # Titan's) could not carry the menu keys anyway (pylib/menu_model.py menu_problems).
+        return {'OBJECT/' + file: made}
     tank = BODIES[l.body][2]
     made = tank_sgo(root, game, l) if tank else jet_sgo(root, game, l)
     check_vehicle(made, _source(root, game, 'OBJECT', BODIES[l.body][0]), l)
@@ -1164,6 +1192,8 @@ def describe_vehicle(l: Loadout | None) -> str:
         return tr('（原版挂载）', '(stock stores)')
     if l.mech is not None:
         return describe_mech(l.mech)
+    if l.ground is not None:
+        return describe_ground(l.ground)
     head =([tr('主炮 ', 'main gun ') + (tr('90mm 滑膛炮（AP，30 发）', '90mm smoothbore (AP, 30 rounds)') if l.ap_gun else
                                        tr('105mm 榴弹炮（HE，25 发）', '105mm howitzer (HE, 25 rounds)'))] if BODIES[l.body][2]
             else [tr('机炮', 'guns')])
@@ -1335,11 +1365,99 @@ def edit_mech(text: str, key: str, ask: Callable[[str], str]) -> str:
             print(tr(f'  未修改：{e}', f'  Not changed: {e}'))
 
 
+def describe_ground(g: ground_parts.Ground) -> str:
+    req, h, e = ground_parts.REQUEST_BY[g.request], g.hull_row(), g.engine_row()
+    names = ground_parts.SLOT_LABELS[h.family]
+    slots = [tr(names[i][1], names[i][0]) + ' '
+             + (_mech_label(ground_parts.WEAPON_BY[g.weapon_in(i)]) if g.weapon_in(i) else tr('空', 'empty'))
+             for i in range(ground_parts.SLOT_COUNT) if h.slots[i]]
+    return tr('，', ', ').join([tr('底座 ', 'request ') + _mech_label(req), tr('车体 ', 'hull ') + _mech_label(h), *slots,
+                               tr('引擎 ', 'engine ') + _mech_label(e)])
+
+
+def edit_ground(text: str, key: str, ask: Callable[[str], str]) -> str:
+    """A ground vehicle's / Depth Crawler's seven fields (pylib/ground_parts.py), until an empty answer. Only the parts of
+    its own kind are offered; writes only a loadout the plugin accepts."""
+    body = VEHICLE_KEYS[key]
+    family = GROUND_FAMILY[body]
+    try:
+        l = parse_vehicle(get(text, 'SupportVehicle_' + key), body)
+    except Invalid:
+        l = None
+    g = l.ground if l is not None else None
+    changed = False
+    while True:
+        print(f'  {vehicle_label(key)}: ' + (describe_ground(g) if g else tr('（原版）', '(stock)')))
+        pick = ask(tr('r 换底座请求；h 车体；1-4 武器槽；e 引擎；s 恢复原版；回车保存并返回：',
+                      'r request; h hull; 1-4 a weapon slot; e engine; s back to stock; Enter to save and go back: ')).strip().lower()
+        if not pick:
+            if changed and g:
+                text = put(text, 'SupportVehicle_' + key, ground_parts.format_ground(g))
+                assert parse_vehicle(get(text, 'SupportVehicle_' + key), body) == Loadout(body, ground=g)
+            return text
+        try:
+            if pick == 's':
+                return put(text, 'SupportVehicle_' + key, '')
+            if pick == 'r':
+                token = _pick(ask, [(r.token, f'{_mech_label(r)}  Lv{r.level:g}') for r in ground_parts.REQUESTS
+                                    if ground_parts.family_of(r) == family],
+                              tr('哪个请求（编号）：', 'Which request (number): '))
+                req = ground_parts.REQUEST_BY[token]
+                if g is None:
+                    g = ground_parts.stock(req)
+                else:   # what no longer fits its level cleared
+                    hull = g.hull if g.hull and ground_parts.hull_allowed(ground_parts.HULL_BY[g.hull], req) else ''
+                    h = ground_parts.HULL_BY[hull] if hull else ground_parts.hull_of_request(req)
+                    weapons = tuple(t if t and ground_parts.allowed(ground_parts.WEAPON_BY[t], i, h, req) else ''
+                                    for i, t in enumerate(g.weapons))
+                    engine = g.engine if g.engine and ground_parts.engine_allowed(ground_parts.ENGINE_BY[g.engine], req) else ''
+                    g = ground_parts.Ground(token, hull, weapons, engine)
+                changed = True
+                continue
+            if g is None:
+                raise Invalid(tr('先选底座请求（r）', 'pick the request first (r)'))
+            req = ground_parts.REQUEST_BY[g.request]
+            if pick == 'h':
+                options = [('', tr('（请求自己的）', '(the request\'s own)'))] + [
+                    (h.token, f'{_mech_label(h)}  Lv{h.level:g}') for h in ground_parts.HULLS if ground_parts.hull_allowed(h, req)]
+                hull = _pick(ask, options, tr('哪个车体（编号）：', 'Which hull (number): '))
+                h = ground_parts.HULL_BY[hull] if hull else ground_parts.hull_of_request(req)
+                weapons = tuple(t if t and ground_parts.fits(ground_parts.WEAPON_BY[t], i, h) else ''
+                                for i, t in enumerate(g.weapons))   # what the new hull cannot mount: as it comes
+                candidate = ground_parts.Ground(g.request, hull, weapons, g.engine)
+            elif pick == 'e':
+                options = [('', tr('（车体自己的）', '(the hull\'s own)'))] + [
+                    (e.token, f'{_mech_label(e)}  {e.power_kw:g} kW  Lv{e.level:g}') for e in ground_parts.ENGINES
+                    if ground_parts.engine_allowed(e, req)]
+                candidate = ground_parts.Ground(g.request, g.hull, g.weapons, _pick(ask, options, tr('哪个引擎（编号）：', 'Which engine (number): ')))
+            elif pick in ('1', '2', '3', '4'):
+                slot, h = int(pick) - 1, g.hull_row()
+                options = [('', tr('（原样）', '(as it comes)'))] + [
+                    (w.token, f'{_mech_label(w)}  Lv{w.level:g}') for w in ground_parts.WEAPONS if ground_parts.allowed(w, slot, h, req)]
+                if len(options) == 1:
+                    raise Invalid(tr('这个车体的这个槽不能换武器', 'this hull\'s slot takes no other weapon'))
+                weapons = list(g.weapons)
+                weapons[slot] = _pick(ask, options, tr('装什么（编号）：', 'Which weapon (number): '))
+                candidate = ground_parts.Ground(g.request, g.hull, tuple(weapons), g.engine)
+            else:
+                raise Invalid(tr(f'不认识“{pick}”', f'"{pick}" is not a choice'))
+            try:
+                ground_parts.check(candidate, family)
+            except ground_parts.Invalid as e:
+                raise Invalid(tr(e.args[0], e.args[1])) from None
+            g = candidate
+            changed = True
+        except Invalid as e:
+            print(tr(f'  未修改：{e}', f'  Not changed: {e}'))
+
+
 def edit_vehicle(text: str, key: str, ask: Callable[[str], str]) -> str:
     """载具 → 挂点 → 武器: one vehicle's pylons, until an empty answer. Writes only a loadout the plugin accepts."""
     body = VEHICLE_KEYS[key]
     if body == 'MECH':
         return edit_mech(text, key, ask)
+    if body in GROUND_FAMILY:
+        return edit_ground(text, key, ask)
     _, most, tank = BODIES[body]
     try:
         l = parse_vehicle(get(text, 'SupportVehicle_' + key), body) or Loadout(body)

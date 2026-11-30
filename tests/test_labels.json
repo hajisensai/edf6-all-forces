@@ -4192,6 +4192,16 @@
    ],
    "scripts": []
   },
+  "ground_loadout": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "ground_navigation": {
    "labels": [
     "plugin-core",
