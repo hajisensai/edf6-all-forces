@@ -1,15 +1,20 @@
 """The test site (testhub/, https://edf6.fushi.moe): the installer's menu items 3 (download the newest test build)
 and 4 (send the logs back), and the developer's commands. Standard library only: the installer exe bundles it.
 
-Player side (tools/installer.py calls these):
+Player side (tools/installer.py and the installer window tools/installer_ui.py call these):
   download_latest()   the newest build from the site into a folder next to the exe, checked against its SHA-256;
   send_logs(game)     the plugins' logs, ini files, versions and a recent crash dump, zipped, with a test case,
-                      a result and a note.
+                      a result and a note (a tester's account: POST /api/report).
+  feedback_request()  a player's feedback without an account (POST /api/exe-feedback): the logs zip, the installer's
+  post_feedback()     version, a system line (system_summary), a note and screenshots, counted by machine_id() (a
+                      salted SHA-256 of Windows' MachineGuid, never the GUID) and by IP, 20 an hour each.
 The account (given by the developer) is asked once and kept in %APPDATA%/EDF6AllForces/testhub.json.
 
 Developer side:
   python tools/testhub.py state                          builds, cases, the last reports
-  python tools/testhub.py pull [--since N] [--out DIR]   reports after #N with their files, into DIR (default tmp/testhub)
+  python tools/testhub.py pull [--since N] [--out DIR]   reports after #N with their files, into DIR (default tmp/testhub);
+                                                         state and pull name each report's source, version and, for
+                                                         the installer's anonymous feedback, machine id and system
   python tools/testhub.py reply ID TEXT [--status S]     answer a report (shown under it on the page), optionally
                                                          setting its handling status in the same step
   python tools/testhub.py status ID S                    a report's handling status (the page's 处理状态 column)
@@ -113,6 +118,26 @@ def _auth_header(user: str, password: str) -> str:
     return 'Basic ' + base64.b64encode(f'{user}:{password}'.encode('utf-8')).decode('ascii')
 
 
+def _open(req: urllib.request.Request, timeout: float) -> urllib.request.addinfourl:
+    """urlopen with the site's answers as HubError (its JSON `error` text), a failed connection as HubUnreachable."""
+    site = '{0.scheme}://{0.netloc}'.format(urllib.parse.urlsplit(req.full_url))
+    try:
+        return urllib.request.urlopen(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read().decode('utf-8')).get('error', '')
+        except (ValueError, OSError, AttributeError):
+            msg = ''
+        if e.code == 401:
+            raise HubError(_tr('账号或密码不对', 'wrong account or password')) from None
+        if e.code == 429:
+            raise HubError(_tr('提交太频繁（每台电脑、每个网络每小时 20 次），请一小时后再试',
+                               'too many reports (20 an hour per computer and per network); try again in an hour')) from None
+        raise HubError(_tr(f'测试站返回 {e.code} {msg}', f'the test site answered {e.code} {msg}').strip()) from None
+    except urllib.error.URLError as e:
+        raise HubUnreachable(_tr(f'连不上测试站 {site}：{e.reason}', f'cannot reach the test site {site}: {e.reason}')) from None
+
+
 class Hub:
     def __init__(self, user: str, password: str, site: str = SITE) -> None:
         self.site = site
@@ -123,18 +148,7 @@ class Hub:
                 timeout: float = 60) -> urllib.request.addinfourl:
         req = urllib.request.Request(self.site + path, data=data, method=method,
                                      headers={'Authorization': self.auth, 'User-Agent': 'edf6-testhub', **(headers or {})})
-        try:
-            return urllib.request.urlopen(req, timeout=timeout)
-        except urllib.error.HTTPError as e:
-            try:
-                msg = json.loads(e.read().decode('utf-8')).get('error', '')
-            except (ValueError, OSError):
-                msg = ''
-            if e.code == 401:
-                raise HubError(_tr('账号或密码不对', 'wrong account or password')) from None
-            raise HubError(_tr(f'测试站返回 {e.code} {msg}', f'the test site answered {e.code} {msg}').strip()) from None
-        except urllib.error.URLError as e:
-            raise HubUnreachable(_tr(f'连不上测试站 {self.site}：{e.reason}', f'cannot reach the test site {self.site}: {e.reason}')) from None
+        return _open(req, timeout)
 
     def get_json(self, path: str):
         with self.request('GET', path) as r:
@@ -668,7 +682,7 @@ def wer_report(game: str, start: float | None) -> tuple[str | None, str]:
                   f'于 {wer.get("Sig[3].Value", "?")}+0x{wer.get("Sig[7].Value", "?").lstrip("0") or "0"}')
 
 
-def collect(game: str, build: str = '') -> tuple[bytes, list[str]]:
+def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[bytes, list[str]]:
     """The logs zipped: Mods/Plugins' logs (tails), ini files and DLL versions, the mod loader's log, the
     install ledgers (Mods/.edf6*.json), and the newest EDF6 crash dumps of the last three days written by this install
     (dump_matches) in the run the logs end with (dump_in_session): the plugin's own (*.plugin.dmp, src/crash_dump.cpp)
@@ -676,7 +690,7 @@ def collect(game: str, build: str = '') -> tuple[bytes, list[str]]:
     cannot be matched to the log session by path and EventTime alone.
     crash/dumps.txt is always there: which dumps were left out and why, and when none was sent, why none was written
     (2026-10-18: reports #19 / #20 of a crash came with no dump and no word on it). Returns the zip and the names it
-    holds."""
+    holds. upload_max bounds the dumps it takes (the anonymous feedback's share of the site's 25 MiB: FEEDBACK_LOGS)."""
     mem = io.BytesIO()
     names: list[str] = []
     plugins = os.path.join(game, 'Mods', 'Plugins')
@@ -743,7 +757,9 @@ def collect(game: str, build: str = '') -> tuple[bytes, list[str]]:
                 continue
             size = os.path.getsize(path)
             if matches(path):
-                if size > DUMP_MAX:
+                if mem.tell() + size > upload_max - (4 << 20):
+                    verdicts.append(f'{os.path.basename(path)}: {size} 字节，加上它会超过上传上限 {upload_max}，未上传')
+                elif size > DUMP_MAX:
                     too_big(path, size)
                     add(path, 'crash/' + os.path.basename(path) + '.too-big.txt',
                         f'{os.path.basename(path)}: {size} bytes, over the {DUMP_MAX} limit; left at home\r\n'.encode('utf-8'))
@@ -755,7 +771,7 @@ def collect(game: str, build: str = '') -> tuple[bytes, list[str]]:
         # Of each source the newest of this install's (dump_matches) and of a run the sent logs hold (logged_runs, or
         # by time the run they end with: dump_in_session): an older build's or an unlogged run's dump is named in
         # crash/dumps.txt, not sent; one too big to send, or older than DUMP_AGE, is named with its crash. The plugin's
-        # first (it has the crash's own context); Windows' too while the upload stays under UPLOAD_MAX.
+        # first (it has the crash's own context); Windows' too while the upload stays under upload_max.
         sent = 0
         for source in ('plugin', 'windows'):
             group = [p for p in dumps if p.lower().endswith('.plugin.dmp') == (source == 'plugin')]
@@ -769,8 +785,8 @@ def collect(game: str, build: str = '') -> tuple[bytes, list[str]]:
                 if size > DUMP_MAX:
                     too_big(path, size)
                     continue
-                if mem.tell() + size > UPLOAD_MAX - (4 << 20):
-                    verdicts.append(f'{os.path.basename(path)}: {size} 字节，加上它会超过上传上限 {UPLOAD_MAX}，未上传')
+                if mem.tell() + size > upload_max - (4 << 20):
+                    verdicts.append(f'{os.path.basename(path)}: {size} 字节，加上它会超过上传上限 {upload_max}，未上传')
                 else:
                     with open(path, 'rb') as f:
                         add(path, 'crash/' + os.path.basename(path), f.read())
@@ -789,14 +805,16 @@ def collect(game: str, build: str = '') -> tuple[bytes, list[str]]:
     return mem.getvalue(), names
 
 
-def _multipart(fields: dict[str, str], files: list[tuple[str, bytes]]) -> tuple[bytes, str]:
+def _multipart(fields: dict[str, str], files: list[tuple[str, bytes] | tuple[str, str, bytes]]) -> tuple[bytes, str]:
+    """A multipart/form-data body; a file is (name, data) under the field `file`, or (field, name, data)."""
     boundary = uuid.uuid4().hex
     out = io.BytesIO()
     for k, v in fields.items():
         out.write(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n'.encode('utf-8'))
         out.write(v.encode('utf-8') + b'\r\n')
-    for name, data in files:
-        out.write(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+    for item in files:
+        field, name, data = item if len(item) == 3 else ('file', *item)
+        out.write(f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="{name}"\r\n'
                   'Content-Type: application/octet-stream\r\n\r\n'.encode('utf-8'))
         out.write(data + b'\r\n')
     out.write(f'--{boundary}--\r\n'.encode('utf-8'))
@@ -836,6 +854,111 @@ def send_logs(hub: Hub, game: str, ask, build: str = '') -> None:
               f'Uploaded (#{rid}, {len(data) >> 10} KB). Recordings and screenshots can be added to the report on {SITE}.'))
 
 
+# ---------------------------------------------------------------- player feedback (installer window, no account)
+
+# POST /api/exe-feedback (testhub/src/worker.js exeFeedback): anyone with the installer, no account; the site counts
+# 20 an hour per source IP and per machine id, and takes 25 MiB in at most five files (the logs zip and screenshots).
+FEEDBACK_UPLOAD = 25 << 20       # worker.js PUBLIC_UPLOAD
+FEEDBACK_FILES = 5               # worker.js PUBLIC_FILES: the logs zip and up to four screenshots
+FEEDBACK_LOGS = 16 << 20         # the logs zip's share (collect upload_max); the screenshots get the rest
+FEEDBACK_SHOTS = FEEDBACK_UPLOAD - FEEDBACK_LOGS - (256 << 10)   # less the form fields and the multipart framing
+SCREENSHOT_EXT = ('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif')   # worker.js SCREENSHOT
+MACHINE_SALT = 'edf6-all-forces/feedback/v1'
+EDF_STAMP = 0x678CCB46   # pylib/gamedir.py EDF_STAMP (this module stays standard library only; a test keeps them equal)
+_MACHINE_KEY = r'SOFTWARE\Microsoft\Cryptography'
+
+
+def machine_hash(guid: str) -> str:
+    """The id the site counts a machine's reports by: SHA-256 of a fixed salt and Windows' MachineGuid, so the GUID
+    itself never leaves the machine (and the hash says nothing outside this project)."""
+    return hashlib.sha256((MACHINE_SALT + guid.strip().lower()).encode('utf-8')).hexdigest()
+
+
+def machine_id() -> str:
+    """machine_hash of HKLM/SOFTWARE/Microsoft/Cryptography MachineGuid (the 64-bit view: a 32-bit process would
+    read the WOW64 copy). No GUID, no anonymous feedback: the site needs the id to count by."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _MACHINE_KEY, 0,
+                            winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            guid, _ = winreg.QueryValueEx(key, 'MachineGuid')
+    except (ImportError, OSError) as e:
+        raise HubError(_tr(f'读不到本机的 MachineGuid（{e}）', f'cannot read this machine\'s MachineGuid ({e})')) from None
+    if not isinstance(guid, str) or not guid.strip():
+        raise HubError(_tr('本机的 MachineGuid 是空的', 'this machine\'s MachineGuid is empty'))
+    return machine_hash(guid)
+
+
+def system_summary(game: str, build: str) -> str:
+    """One line for the report's client field (the developer's list shows it): the installer build, Windows, EDF.dll
+    (Steam's 0x678CCB46 or not) and the installed plugins' stamps. versions.txt in the logs zip has the full table."""
+    parts = [f'installer {build or "?"}', f'Windows {platform.version() or platform.platform()}']
+    dll = os.path.join(game, 'EDF.dll') if game else ''
+    if dll and os.path.isfile(dll):
+        stamp = _pe_stamp(dll)
+        steam = stamp == '0x%08X' % EDF_STAMP
+        parts.append(f'EDF.dll {stamp} ({"Steam" if steam else "not the supported Steam build"})')
+    else:
+        parts.append('EDF.dll not found')
+    for name in ('EDF6VehicleCrew.dll', 'EDF6AutoTurret.dll'):
+        path = os.path.join(game, 'Mods', 'Plugins', name) if game else ''
+        parts.append(f'{name[:-4]} {_pe_stamp(path) if path and os.path.isfile(path) else "not installed"}')
+    return '; '.join(parts)
+
+
+def _part_name(name: str) -> str:
+    """A file name as it goes into a multipart header: the base name, no quotes or line breaks."""
+    base = re.split(r'[\/]', name)[-1]
+    return re.sub(r'["\r\n]', '_', base) or 'file'
+
+
+def check_screenshots(paths: list[str]) -> list[tuple[str, int]]:
+    """The screenshots the player picked, with their sizes; HubError when they cannot all go (kind, count, size)."""
+    if len(paths) > FEEDBACK_FILES - 1:
+        raise HubError(_tr(f'截图最多 {FEEDBACK_FILES - 1} 张', f'at most {FEEDBACK_FILES - 1} screenshots'))
+    out = []
+    for path in paths:
+        if not path.lower().endswith(SCREENSHOT_EXT):
+            raise HubError(_tr(f'{os.path.basename(path)} 不是图片（只收 png / jpg / webp / bmp / gif）',
+                               f'{os.path.basename(path)} is not a picture (png / jpg / webp / bmp / gif only)'))
+        try:
+            out.append((path, os.path.getsize(path)))
+        except OSError as e:
+            raise HubError(_tr(f'读不到 {path}：{e}', f'cannot read {path}: {e}')) from None
+    total = sum(size for _, size in out)
+    if total > FEEDBACK_SHOTS:
+        raise HubError(_tr(f'截图合计 {total >> 20} MB，最多 {FEEDBACK_SHOTS >> 20} MB',
+                           f'the screenshots are {total >> 20} MB together; at most {FEEDBACK_SHOTS >> 20} MB'))
+    return out
+
+
+def feedback_request(machine: str, version: str, client: str, note: str, logs: tuple[str, bytes],
+                     shots: list[tuple[str, bytes]], site: str = SITE) -> urllib.request.Request:
+    """The anonymous feedback's request: no Authorization, no Origin (the site refuses a page's), the machine id in
+    X-EDF6-Machine (counted before the body is read), the logs zip as `logs`, screenshots as `file`."""
+    if not re.fullmatch(r'[0-9a-f]{64}', machine):
+        raise HubError('machine id: 64 hex digits expected')
+    if not version:
+        raise HubError(_tr('没有安装器版本号', 'no installer version'))
+    if not logs[1].startswith(b'PK'):
+        raise HubError(_tr('日志不是 zip', 'the logs are not a zip'))
+    if len(shots) + 1 > FEEDBACK_FILES:
+        raise HubError(_tr(f'截图最多 {FEEDBACK_FILES - 1} 张', f'at most {FEEDBACK_FILES - 1} screenshots'))
+    body, ctype = _multipart({'version': version, 'client': client, 'note': note},
+                             [('logs', _part_name(logs[0]), logs[1])] + [('file', _part_name(n), d) for n, d in shots])
+    if len(body) > FEEDBACK_UPLOAD:
+        raise HubError(_tr(f'要上传的内容有 {len(body) / (1 << 20):.1f} MB，超过 {FEEDBACK_UPLOAD >> 20} MB',
+                           f'the upload is {len(body) / (1 << 20):.1f} MB, over {FEEDBACK_UPLOAD >> 20} MB'))
+    return urllib.request.Request(site + '/api/exe-feedback', data=body, method='POST',
+                                  headers={'Content-Type': ctype, 'X-EDF6-Machine': machine, 'User-Agent': 'edf6-installer'})
+
+
+def post_feedback(req: urllib.request.Request, timeout: float = 600) -> int:
+    """Send feedback_request's request; the new report's id."""
+    with _open(req, timeout) as r:
+        return json.loads(r.read().decode('utf-8'))['id']
+
+
 # ---------------------------------------------------------------- developer commands
 
 def _print_state(st: dict) -> None:
@@ -846,7 +969,19 @@ def _print_state(st: dict) -> None:
     for r in st['reports'][:10]:
         files = ', '.join(f['name'] for f in r['files'])
         print(f'report #{r["id"]} [{r.get("status") or "open"}] case {r["case_id"]} {r["result"]} by {r["author"]} {r["version"]}'
-              f'{" reply✓" if r["reply"] else ""}  {r["note"][:80]!r} {files}')
+              f'{" reply✓" if r["reply"] else ""}  {r["note"][:80]!r} {files}{_origin(r)}')
+
+
+def _origin(r: dict) -> str:
+    """Where a report came from, for state / pull: its source (exe: the installer), the anonymous feedback's machine id
+    (worker.js exeFeedback: a salted hash of MachineGuid) and the system line its installer sent. The client line is
+    the player's machine's text: cleaned like a note (_clean), and repr'd."""
+    out = f'  source={_clean(r.get("source") or "-")}'
+    if r.get('machine_id'):
+        out += f' machine={_clean(r["machine_id"])[:16]}'
+    if r.get('client'):
+        out += f' client={_clean(r["client"])[:200]!r}'
+    return out
 
 
 def _pull(hub: Hub, since: int, out: str) -> None:
@@ -864,7 +999,8 @@ def _pull(hub: Hub, since: int, out: str) -> None:
                 if path.lower().endswith('.zip'):
                     with zipfile.ZipFile(path) as z:
                         z.extractall(path[:-4])
-        print(f'#{r["id"]} {r["result"]} case {r["case_id"]}: {r["note"][:100]!r} -> {d}')
+        print(f'#{r["id"]} {r["result"]} case {r["case_id"]} by {r["author"]} {_clean(r.get("version"))}: {r["note"][:100]!r} -> {d}'
+              f'{_origin(r)}')
     print(f'{len(rs)} report(s); next: --since {max([r["id"] for r in rs], default=since)}')
 
 
