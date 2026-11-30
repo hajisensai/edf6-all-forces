@@ -17,7 +17,7 @@ block gets a model of its own, the same block under another name `<model>_edf6di
   * MAD: each body `<model>.<node>` of the block copied as `<model>_edf6dig<k>.<node>` (the same shape: the underlay's
     retile gives each ground body a compound of its own; the rest is never changed at run time).
 
-Which blocks: the ones the underlay gives a field (map_underlay.ground_blocks: a city map's type-3 terrain blocks with a
+Which blocks: the ones the underlay gives a field (map_underlay.ground_blocks: the type-3 terrain blocks with a
 ground collision mesh of AREA_MIN extent; far-only records do not count), placed more than once. Far-view planes have
 no collision and are not cloned. A block whose member is missing from the RAB is a broken install: one note, not
 cloned. A map cloned already has no block placed twice left (cloning again changes nothing).

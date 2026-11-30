@@ -157,6 +157,7 @@ def scan(name: str, kind: int, read, info, do_align: bool, game: str = '') -> di
     d = dd.unpack(data)
     out = {'name': name, 'fmt': fmt, 'tiles': 0, 'blocks': 0, 'area': 0.0, 'meshes': 0, 'strips': 0, 'maxv': 0,
            'pos': collections.Counter(), 'left': collections.Counter(rep.mdx_left), 'why': collections.Counter(rep.mdx_why),
+           'why_models': {k: sorted(v) for k, v in rep.mdx_why_models.items()},
            'notes': list(rep.notes), 'align': [], 'gap_blocks': 0, 'gap_bad': [], 'gaps': 0, 'gaps_near': 0}
     mdx = [p for p in d['pieces'] if p['kind'] == dd.PIECE_MDX]
     out['tiles'] = sum(1 for p in d['pieces'] if p['kind'] == dd.PIECE_FMB)
@@ -224,7 +225,7 @@ def table(rows: list[dict]) -> list[str]:
         else:
             c = '2020 city block'
         by[c].append(r)
-    reasons = ['placed several times', 'not retiled', 'no field', 'no collision body']
+    reasons = ['placed several times', 'not retiled', 'no field', 'no collision body', 'older Havok']
     lines = ['| category | maps | FMB tiles | diggable model blocks | diggable area (m2) | ' + ' | '.join(reasons) +
              ' | meshes | strips | max vertices | position formats |',
              '|' + '---|' * (9 + len(reasons))]
@@ -263,6 +264,9 @@ def main(argv: list[str]) -> int:
             if a.verbose:
                 print(f"{r['name']}: {r['fmt']} tiles {r['tiles']} blocks {r['blocks']} area {r['area']:.0f} m2 "
                       f"meshes {r['meshes']} strips {r['strips']} not dug {dict(r['why'])}", flush=True)
+                for why in ('placed several times', 'not retiled', 'no field', 'older Havok'):
+                    if r['why_models'].get(why):
+                        print(f"  {r['name']} {why}: {' '.join(r['why_models'][why])}", flush=True)
     rows.sort(key=lambda r: r['name'])
     print('\n'.join(table(rows)))
     left = sum((r['left'] for r in rows), collections.Counter())

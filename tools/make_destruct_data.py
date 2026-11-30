@@ -402,7 +402,8 @@ class Report:
     mdx_meshes: int = 0                  # their meshes
     mdx_left: dict = field(default_factory=dict)   # meshes of kept blocks not written, by reason
     mdx_why: dict = field(default_factory=dict)    # big blocks not written: placed several times / no collision body /
-                                                   # not retiled / no field
+                                                   # not retiled / no field / older Havok
+    mdx_why_models: dict = field(default_factory=dict)   # the same, reason -> the blocks
     size: int = 0
     notes: list[str] = field(default_factory=list)
 
@@ -434,11 +435,11 @@ def mad_body_models(mad: bytes | None) -> set[str]:
 
 
 def mad_dig_models(mad: bytes | None, models: set[str]) -> dict[str, str]:
-    """Which of `models` (lower case, each placed once) the MAD of an installed map lets the runtime dig: '' = yes, else
+    """Which of `models` (lower case) the MAD of an installed map lets the runtime dig (placed once): '' = yes, else
     why not. Dug is a model whose ground bodies (the collision bodies named after it, not the underlay's) are all compounds
     cut into cells (pylib/map_retile: every instance in one TILE_CITY cell) and which has an underlay field body
-    (map_underlay.TAG in the body name). A model with no ground body is missing from the answer. An older Havok file or no
-    MAD: {}."""
+    (map_underlay.TAG in the body name). A model with no ground body is missing from the answer. No MAD: {}; an older Havok
+    file: every model 'older Havok' (its classic hkp bodies are not read here; the underlay leaves such maps alone)."""
     import bigmap
     import hktag
     import hkcms
@@ -448,7 +449,7 @@ def mad_dig_models(mad: bytes | None, models: set[str]) -> dict[str, str]:
         return {}
     hkt = bigmap.Marc.parse(mad).get('collision.hkt')
     if hktag.havok_format(hkt) != '2020':
-        return {}                       # 2014 / 2015 classic hkp physics: no hknp bodies
+        return {m: 'older Havok' for m in models}       # 2014 / 2015 classic hkp physics: no hknp bodies
     tag = hktag.Tag(hkt)
     names = hkcms.bodies(tag)
     field_of = {n.split('.', 1)[0].lower() for n in names if map_underlay.TAG in n}
@@ -523,13 +524,16 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
                 else:
                     mp, left = mdx_piece(stem, f.data)
                     if mp is not None and (mp.hi[0] - mp.lo[0]) * (mp.hi[2] - mp.lo[2]) >= AREA_MIN:
-                        # a model placed twice is one shared resource: a pit in one placement would be in all (not dug)
-                        why = 'placed several times' if places[stem] > 1 else None
-                        if why is None:
-                            if not mad_state:
-                                mad_state.append(mad_dig_models(read(f'{name}.MAD'), {s for s, n in places.items() if n == 1}))
-                            why = mad_state[0].get(stem, 'no collision body') or None
+                        # no ground body first (far scenery, placed once or nine times); then a model placed twice
+                        # is one shared resource: a pit in one placement would be in all (not dug)
+                        if not mad_state:
+                            mad_state.append(mad_dig_models(read(f'{name}.MAD'), set(places)))
+                        why = mad_state[0].get(stem, 'no collision body')
+                        if why not in ('no collision body', 'older Havok') and places[stem] > 1:
+                            why = 'placed several times'
+                        why = why or None
                         if why is not None:
+                            rep.mdx_why_models.setdefault(why, []).append(stem)
                             rep.mdx_dropped += 1
                             rep.mdx_why[why] = rep.mdx_why.get(why, 0) + 1
                             continue

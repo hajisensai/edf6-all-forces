@@ -32,11 +32,11 @@ The field of a terrain piece (mapb def type 3, .fmep, record +0x44 far-only flag
     the field's floor (DIG under its lowest sample): nothing is put over open air.
   * The floor and the ceiling (RAISE over the highest sample) bound the samples at run time too (the u16 storage and
     the bounding volume's tree cover that range): terrain deformation may move a sample anywhere within them.
-A city map has no FMB ground: its ground is mdx terrain defs (type 3, not far-only; `MapLookup.blocks`) with mesh collision
-in the MAD. Those of XZ area >= AREA_MIN (the one big field block of a city, the 50 x 50 m tiles of IG_HAIKYO603) get a
-field the same way, sampled from the MAD's collision meshes, but CITY_CLEAR under the lowest collision: the buildings'
-bodies are placed by something other than the mapb, so their basements are not seen here. A map with neither (an
-underground map) gets nothing. Maps of an older Havok format (EDF5's 2015, EDF4.1's 2014 hkp) are not read here at all
+A city map's ground is mdx terrain defs (type 3, not far-only; `MapLookup.blocks`) with mesh collision in the MAD, with
+no FMB ground or beside it (IG_2000MCITY: FMB parks, 50 x 50 m street blocks). Those of XZ area >= AREA_MIN (the one big
+field block of a city, the 50 x 50 m tiles of IG_HAIKYO603) get a field the same way, sampled from the MAD's collision
+meshes, but CITY_CLEAR under the lowest collision: the buildings' bodies are placed by something other than the mapb, so
+their basements are not seen here. A map with neither (an underground map) gets nothing. Maps of an older Havok format (EDF5's 2015, EDF4.1's 2014 hkp) are not read here at all
 (tools/make_map_underlay.py says so).
 
 Writing: one body per terrain model named `<model>.<node of the model's ground body>_edf6underlay0` (the map loader
@@ -69,12 +69,12 @@ import map_retile
 CLEAR = 0.05             # m the field lies under the lowest collision of its quad
 DIG = 20.0               # m under the lowest sample the field's floor lies (room for craters at run time)
 RAISE = 2.0              # m over the highest sample its ceiling lies
-CITY_CLEAR = 3.0        # m the field lies under the lowest collision of a city map (a map without FMB ground): its buildings'
+CITY_CLEAR = 3.0        # m the field lies under the lowest collision of a city block: its buildings'
                          # bodies are placed by something other than the mapb, so a basement under the ground block is unseen
 BASEMENT_DEPTH = 2.5    # m a building's model reaches under its placement origin to have a basement (its footprint keeps CITY_CLEAR)
 PROP_TYPES = frozenset({2, 4, 5, 6, 8})   # mapb def categories of destructible props (trees, signs; make_destruct_data.PROPS):
                                           # never a basement, however deep they reach (a 180 m tree group 4.9 m under its origin)
-AREA_MIN = 2000.0       # m^2 of XZ extent a city map's ground block needs to get a field of its own (a 50 x 50 m tile does)
+AREA_MIN = 2000.0       # m^2 of XZ extent a city ground block needs to get a field of its own (a 50 x 50 m tile does)
 SPACING_MIN = 1.0        # m between samples, at least
 SPACING_MAX = 2.5        # m between samples the plan allows (a map needing more is reported)
 MEMORY_LIMIT = 5 << 20   # run-time bytes the underlay of one map may take
@@ -743,9 +743,9 @@ def _big_block(lo: np.ndarray, hi: np.ndarray) -> bool:
 
 
 def ground_blocks(mad: bytes, lookup: MapLookup) -> list[str]:
-    """The city blocks `build` gives a field (a map without FMB ground: `lookup.blocks` with a ground mesh in the MAD of
-    AREA_MIN extent), in `lookup.blocks` order; none on a map with FMB ground."""
-    if lookup.terrain or not lookup.blocks:
+    """The city blocks `build` gives a field (`lookup.blocks` with a ground mesh in the MAD of AREA_MIN extent, on a map
+    with FMB ground too), in `lookup.blocks` order."""
+    if not lookup.blocks:
         return []
     shapes = Shapes(bigmap.Marc.parse(mad).get('collision.hkt'))
     model_of = [name.split('.', 1)[0].lower() for name, *_ in shapes.bodies]
@@ -782,25 +782,26 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
     shapes = Shapes(hkt)
     rep.bodies_before = rep.bodies_after = len(shapes.bodies)
     rep.bytes_after = len(hkt)
-    city = not lookup.terrain
-    if city and not lookup.blocks:
+    if not lookup.terrain and not lookup.blocks:
         return mad, rep
     model_of = [name.split('.', 1)[0].lower() for name, *_ in shapes.bodies]
     bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
     rep.unknown_shapes = dict(shapes.unknown)
+    terrain = set(lookup.terrain)
 
     def make_plan(report: bool) -> list:
-        """The pieces: own meshes (the ground) and own bodies."""
+        """The pieces: own meshes (the ground) and own bodies; the FMB pieces, then the big city blocks (a map may have
+        both: IG_2000MCITY's parks are FMB, its streets 50 x 50 m blocks)."""
         plan = []
-        for model in lookup.blocks if city else lookup.terrain:
+        for model in [*lookup.terrain, *lookup.blocks]:
             got = _ground_of(model, model_of, lambda k: bodies[k])
             if got is None:
-                if not city and report:
+                if model in terrain and report:
                     rep.pieces.append(PieceReport(model, note='no ground mesh in the MAD (the piece does not collide)'))
                 continue
             own, ground, lo, hi, n = got
-            if city and not _big_block(lo, hi):
-                continue                            # a small block of a city map: the big ground pieces around it hold it
+            if model not in terrain and not _big_block(lo, hi):
+                continue                            # a small block: the big ground pieces around it hold it
             plan.append((model, own, ground, lo, hi, n))
         return plan
     plan = make_plan(True)
@@ -810,9 +811,9 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
     # a city block placed once is dug at run time: its ground bodies are cut into cells (pylib/map_retile.py), and its
     # field lies CLEAR under the ground except where there may be a basement
     done: list[map_retile.Retiled] = []
-    digs = {m for m, *_ in plan if city and lookup.diggable(m)}
+    digs = {m for m, *_ in plan if m not in terrain and lookup.diggable(m)}
     for m, *_ in plan:
-        if city and m not in digs and m not in lookup.refused:
+        if m not in terrain and m not in digs and m not in lookup.refused:
             rep.notes.append(f'{m}: placed {lookup.block_places.get(m, 0)} times (one shared model): not dug, field '
                              f'{CITY_CLEAR:g} m under')
     if digs:
@@ -881,7 +882,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
                 forced = footprint_mask(g, lookup.basements, *places[0])
             h, touched, surf = solve(tri, g, CITY_CLEAR, ground, forced, info)
         else:
-            h, touched, surf = solve(tri, g, CITY_CLEAR if city else CLEAR)
+            h, touched, surf = solve(tri, g, CLEAR if model in terrain else CITY_CLEAR)
         return g, tri, h, touched, surf, info
 
     spacing = spacings()
@@ -939,7 +940,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
                 digs.discard(model)
                 pr.note = (pr.note + '; ' if pr.note else '') + 'not diggable: no CLEAR quad'
         else:
-            pr.city_quads = int(touched.sum()) if city else 0
+            pr.city_quads = 0 if model in terrain else int(touched.sum())
         if not touched.any():
             pr.note = 'no collision over its grid'
             continue

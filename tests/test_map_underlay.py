@@ -8,6 +8,7 @@ read back (fields, tree, never over what was asked)."""
 from __future__ import annotations
 
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -15,12 +16,15 @@ import unittest
 import numpy as np
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+import bigmap  # noqa: E402
 import gamedir  # noqa: E402
 import hkfile  # noqa: E402
 import hkheightfield as hf  # noqa: E402
 import ledger  # noqa: E402
 import make_map_underlay as mmu  # noqa: E402
+import map_clone  # noqa: E402
 import map_underlay as mu  # noqa: E402
+import mdb  # noqa: E402
 
 
 def grid(n: int, step: float, h=lambda x, z: 0.0, x0: float = 0.0, z0: float = 0.0) -> np.ndarray:  # noqa: ANN001
@@ -53,6 +57,51 @@ def solve(tri: np.ndarray, d: float) -> tuple[mu.Grid, np.ndarray, np.ndarray, n
     g = mu.Grid.over(pts.min(0), pts.max(0), d)
     h, touched, surf = mu.solve(tri, g)
     return g, h, touched, surf
+
+
+def synthetic_mapb() -> bytes:
+    """A MAPB v2: records 0..2 placing def 0 `blk.mdx` (with a `_gr` name and a param block), record 3 def 1 `other.mdx`;
+    the records, the param blocks, the defs, then the string table last (the stock layout)."""
+    rec_off, rec_n, def_n = 0x30, 4, 2
+    par_off = rec_off + rec_n * bigmap.REC
+    def_off = par_off + 2 * 0x10
+    str_off = def_off + def_n * bigmap.DEF
+    strings = bytearray()
+    at: dict[str, int] = {}
+    for s in ('blk.mdx', 'blk_gr', 'other.mdx'):
+        at[s] = str_off + len(strings)
+        strings += s.encode('utf-16le') + b'\0\0'
+    b = bytearray(str_off) + strings
+    b[0:4] = b'MAPB'
+    struct.pack_into('<i', b, 0x04, 2)
+    struct.pack_into('<ii', b, 0x08, str_off, len(strings) // 2)
+    struct.pack_into('<ii', b, 0x18, def_off, def_n)
+    struct.pack_into('<ii', b, 0x20, rec_off, rec_n)
+    for k, (name, gr) in enumerate((('blk.mdx', 'blk_gr'), ('other.mdx', None))):
+        o = def_off + k * bigmap.DEF
+        struct.pack_into('<i', b, o, 3)
+        struct.pack_into('<ii', b, o + 0x04, par_off + k * 0x10 - (o + 0x04), 0x10)
+        b[par_off + k * 0x10:par_off + (k + 1) * 0x10] = bytes([0x40 + k]) * 0x10
+        struct.pack_into('<i', b, o + 0x0C, at[name] - (o + 0x0C))
+        if gr:
+            struct.pack_into('<i', b, o + 0x14, at[gr] - (o + 0x14))
+    for i in range(rec_n):
+        o = rec_off + i * bigmap.REC
+        struct.pack_into('<i', b, o, def_off + (1 if i == 3 else 0) * bigmap.DEF - o)
+        struct.pack_into('<3f', b, o + 4, 50.0 * i, 0.0, -50.0 * i)
+        b[o + 0x34:o + 0x44] = bytes([i + 1]) * 0x10
+    return bytes(b)
+
+
+def def_param(b: bytes, o: int) -> bytes:
+    """The param block of the def at `o`."""
+    v, n = struct.unpack_from('<ii', b, o + 0x04)
+    return b[o + 0x04 + v:o + 0x04 + v + n]
+
+
+def def_string(b: bytes, o: int, f: int) -> str | None:
+    v = struct.unpack_from('<i', b, o + f)[0]
+    return bigmap._wstr(b, o + f + v) if v else None
 
 
 class Portable(unittest.TestCase):
@@ -274,6 +323,44 @@ class Portable(unittest.TestCase):
                 f.write(b'edited')
             self.assertIsNone(mmu._basis(led, 'MAP/D.MAD')[0], 'changed since')
 
+    def test_clonable(self) -> None:
+        """The clone pass writes MAC, RAB and MAD together: only when all three are stock or OWNER's."""
+        with tempfile.TemporaryDirectory() as root:
+            led = ledger.Ledger(root)
+            self.assertTrue(mmu.clonable(led, 'A'), 'all stock')
+            led.put(mmu.OWNER, 'MAP/A.MAD', b'ours')
+            led.put(mmu.OWNER, 'MAP/A.RAB', b'ours')
+            self.assertTrue(mmu.clonable(led, 'A'), 'stock MAC, our RAB / MAD')
+            led.put('xmmaps', 'MAP/A.MAC', b'theirs')
+            self.assertFalse(mmu.clonable(led, 'A'), 'another step\'s MAC')
+
+    def test_clone_mapb(self) -> None:
+        """map_clone.clone_mapb on a synthetic MAPB: each cloned record gets a def of its own (the source def's fields but
+        its name, re-based), the old defs keep their names / params / LOD strings, the string table stays last, the records'
+        other bytes are unchanged; a name in the table already or a string field outside it is refused."""
+        raw = synthetic_mapb()
+        mb0 = bigmap.MapB(raw)
+        out = map_clone.clone_mapb(raw, {1: 'blk_edf6dig1.mdx', 2: 'blk_edf6dig2.mdx'})
+        mb = bigmap.MapB(out)
+        so, sn = struct.unpack_from('<ii', out, 0x08)
+        self.assertEqual(so + 2 * sn, len(out), 'the string table is the last block')
+        self.assertEqual(mb.def_n, 4)
+        self.assertEqual([mb.def_name(mb.def_index(i)) for i in range(mb.rec_n)],
+                         ['blk.mdx', 'blk_edf6dig1.mdx', 'blk_edf6dig2.mdx', 'other.mdx'])
+        for i in range(mb.rec_n):
+            self.assertEqual(mb.record(i)[4:], mb0.record(i)[4:])
+            k, k0 = mb.def_index(i), mb0.def_index(i)
+            o, o0 = mb.def_off + k * bigmap.DEF, mb0.def_off + k0 * bigmap.DEF
+            self.assertEqual(def_param(out, o), def_param(raw, o0), 'the same param block')
+            self.assertEqual(def_string(out, o, 0x14), def_string(raw, o0, 0x14), 'the same _gr name')
+            self.assertEqual(out[o:o + 4], raw[o0:o0 + 4], 'the same type')
+        with self.assertRaises(ValueError):
+            map_clone.clone_mapb(raw, {1: 'OTHER.mdx'})
+        bad = bytearray(raw)
+        bigmap._put(bad, mb0.def_off + 0x14, -mb0.def_off - 0x14)        # +14 points at the header
+        with self.assertRaises(ValueError):
+            map_clone.clone_mapb(bytes(bad), {1: 'blk_edf6dig1.mdx'})
+
 
 GAME = gamedir.find()
 STOCK_MAP = 'IG_2000MCITY'          # a stock map with a small FMB ground (a few seconds)
@@ -323,6 +410,39 @@ class Stock(unittest.TestCase):
         self.assertEqual(mu.strip(bare), bare)
         self.assertEqual(mu.build(bare, lookup)[0], out, 'build(strip(out)) is out')
         self.assertEqual(mu.build(out, lookup)[0], out, 'idempotent')
+
+    def test_clone_blocks_placed_several_times(self) -> None:
+        """IG_EDFROOM02's room ya_edfroom_roomb is placed 3 times: map_clone makes it one model per placement (two clones,
+        `_edf6dig1` / `_edf6dig2`): their RAB members right after the block's, byte for byte; their MAD bodies as many as
+        the block's; the MAC verifies; the three agree (problems); again changes nothing; the build digs each placement."""
+        maps = mmu.Maps(GAME)
+        name, block = 'IG_EDFROOM02', 'ya_edfroom_roomb'
+        mac0, rab0, mad0 = (maps.read_stock(f'{name}.{ext}') for ext in ('MAC', 'RAB', 'MAD'))
+        self.assertEqual(map_clone.problems(mac0, rab0, mad0), [], 'stock: no clone to check')
+        self.assertEqual(list(map_clone.candidates(mac0, mad0)), [block])
+        mac, rab, mad, rep = map_clone.clone(mac0, rab0, mad0)
+        self.assertEqual(rep.clones, {block: 2})
+        self.assertEqual(rep.notes, [])
+        self.assertEqual(bigmap.verify(mac), [])
+        self.assertEqual(map_clone.problems(mac, rab, mad), [])
+        files = mdb.rab_read(rab).files
+        names = [f.name.lower() for f in files]
+        at = names.index(f'{block}.mdb')
+        self.assertEqual(names[at + 1:at + 3], [f'{block}_edf6dig1.mdb', f'{block}_edf6dig2.mdb'])
+        self.assertTrue(files[at].stored == files[at + 1].stored == files[at + 2].stored)
+        self.assertEqual([n for n in names if '_edf6dig' not in n], [f.name.lower() for f in mdb.rab_read(rab0).files])
+        lookup = mu.MapLookup.from_mac(mac)
+        self.assertEqual({b: lookup.block_places[b] for b in lookup.blocks if b.startswith(block)},
+                         {block: 1, f'{block}_edf6dig1': 1, f'{block}_edf6dig2': 1})
+        mb0, mb = (bigmap.MapB(bigmap.Marc.parse(m).get('map.mapb')) for m in (mac0, mac))
+        self.assertTrue(all(mb.record(i)[4:] == mb0.record(i)[4:] for i in range(mb.rec_n)), 'records untouched but +00')
+        self.assertEqual(map_clone.clone(mac, rab, mad)[:3], (mac, rab, mad), 'idempotent')
+        self.assertEqual(map_clone.clone_mad(mad0, {}), mad0)
+        _, _, urep = mmu.build_map(maps, name, clone=True)
+        dug = {p.model for p in urep.pieces if p.dug}
+        self.assertLessEqual({block, f'{block}_edf6dig1', f'{block}_edf6dig2'}, dug)
+        self.assertEqual(urep.clones, {block: 2})
+        self.assertEqual(set(urep.files), {'MAC', 'RAB'})
 
     def test_stale_underlay_rebuilt(self) -> None:
         """A MAD installed by the old writer (height field dispatch DISTANCE_FIELD, the crash of 01ee82bb) fails

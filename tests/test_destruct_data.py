@@ -451,28 +451,35 @@ class MdxBlocks(unittest.TestCase):
         self.assertTrue(all(struct.unpack_from('<2I', data, 0x28 + 8 * j)[1] >= dd.HEADER for j in range(8)))
 
     def test_blocks_not_dug_say_why(self) -> None:
-        """Placed twice, not retiled, no field, no ground body: no piece, each counted under its reason."""
+        """Placed twice, not retiled, no field, no ground body, older Havok: no piece, each counted under its reason (its
+        blocks listed); a block without a ground body is that, however often it is placed (far scenery)."""
         files = self._map(twice=True)
         read = lambda n: files.get(n.upper())  # noqa: E731
         asked: list[set] = []
 
         def state(mad, models):  # noqa: ANN001, ANN202
             asked.append(set(models))
-            return {'blk': 'not retiled'}
+            return {'blk': 'not retiled', 'tile': ''}
         with mock.patch.object(dd, 'mad_dig_models', state), mock.patch.object(dd, 'mdb_aabb', fake_aabb):
             data, rep = dd.build('CITY', read, dd.KIND_STOCK, {})
         self.assertEqual(rep.pieces, 0)
         self.assertEqual(rep.mdx_why, {'placed several times': 1, 'not retiled': 1})
+        self.assertEqual(rep.mdx_why_models, {'placed several times': ['tile'], 'not retiled': ['blk']})
         self.assertEqual(rep.mdx_dropped, 2)
-        self.assertTrue(all('tile' not in a for a in asked))        # a block placed twice is not even asked about
+        self.assertEqual(len(asked), 1)                             # asked once, about every block
+        self.assertLessEqual({'tile', 'blk'}, asked[0])
         self.assertEqual(dd.unpack(data)['rect'], (0.0, 0.0, 0.0, 0.0))
-        with mock.patch.object(dd, 'mad_dig_models', lambda mad, models: {'blk': 'no field'}), \
+        with mock.patch.object(dd, 'mad_dig_models', lambda mad, models: {'blk': 'no field', 'tile': 'not retiled'}), \
                 mock.patch.object(dd, 'mdb_aabb', fake_aabb):
             rep = dd.build('CITY', read, dd.KIND_STOCK, {})[1]
         self.assertEqual(rep.mdx_why, {'placed several times': 1, 'no field': 1})
         with mock.patch.object(dd, 'mad_dig_models', lambda mad, models: {}), mock.patch.object(dd, 'mdb_aabb', fake_aabb):
             rep = dd.build('CITY', read, dd.KIND_STOCK, {})[1]
-        self.assertEqual(rep.mdx_why, {'placed several times': 1, 'no collision body': 1})
+        self.assertEqual(rep.mdx_why, {'no collision body': 2})
+        with mock.patch.object(dd, 'mad_dig_models', lambda mad, models: {m: 'older Havok' for m in models}), \
+                mock.patch.object(dd, 'mdb_aabb', fake_aabb):
+            rep = dd.build('CITY', read, dd.KIND_STOCK, {})[1]
+        self.assertEqual(rep.mdx_why, {'older Havok': 2})
 
     def test_mad_dig_models_reads_retiled_state(self) -> None:
         """mad_dig_models: a compound tiled in cells with a field body is dug; a mesh body is not retiled; no field."""
@@ -492,6 +499,8 @@ class MdxBlocks(unittest.TestCase):
             got = dd.mad_dig_models(mad, {'a', 'b', 'c', 'd', 'e'})
         self.assertEqual(got, {'a': '', 'b': 'not retiled', 'c': 'no field', 'd': 'not retiled'})
         self.assertEqual(dd.mad_dig_models(None, {'a'}), {})
+        old = bigmap.Marc(1, [('collision.hkt', bytes(4) + b'TAG1' + bytes(64))]).build()
+        self.assertEqual(dd.mad_dig_models(old, {'a', 'b'}), {'a': 'older Havok', 'b': 'older Havok'})
 
     def test_older_havok_collision_has_no_bodies(self) -> None:
         """EDF4.1's 2014 / EDF5's 2015 hkt (no TAG0 header) have no hknp bodies: no model blocks, no parse."""

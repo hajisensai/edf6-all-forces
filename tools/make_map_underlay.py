@@ -17,7 +17,7 @@ side in WORKERS processes at most (each holds one map: MAP_MEMORY), the files wr
     is, said so. So are MADs of older Havok formats (EDF5's 2015, EDF4.1's 2014 hkt: the plugin migrates those at load).
 A MAD that already has the bodies is built again from its stripped self: the same bytes are left as they are
 (map_underlay.build is idempotent), an older writer's underlay (the crashing DISTANCE_FIELD one) is replaced.
-Before the underlay, a city map's ground blocks placed several times are made one model per placement (pylib/map_clone.py:
+Before the underlay, the city ground blocks placed several times are made one model per placement (pylib/map_clone.py:
 a model placed twice is one resource in the game, a pit in one would be in all), so that each can be dug: only where the
 map's MAC, RAB and MAD are all stock or OWNER's (`clonable`); the three are then written as OWNER's together (a removal
 takes them away whole). Elsewhere such a block stays one shared model and is not dug (a note says so).
@@ -301,7 +301,7 @@ def build_map(maps: Maps, name: str, stats: bool = False,
                 mac = mac2
     lookup = map_underlay.MapLookup.from_mac(mac)
     lookup.notes += notes + cloned.notes
-    if not lookup.terrain and lookup.blocks:
+    if lookup.blocks:
         basements(maps, name, mac, lookup)
     out, rep = map_underlay.build(mad, lookup, stats)
     rep.files, rep.clones, rep.clone_bytes = files, cloned.clones, sum(cloned.added_bytes.values())
