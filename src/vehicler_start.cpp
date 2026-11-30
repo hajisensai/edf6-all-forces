@@ -24,6 +24,7 @@
 #include "edf_layout.h"
 #include "memory.h"
 #include "plugin_log.h"
+#include "soldier_identity.h"
 #include <intrin.h>
 #include <cstdint>
 
@@ -121,7 +122,7 @@ void Consider(unsigned char* h,bool online) noexcept {
     f.zwType=soldier::ZwType(h);
     if(f.zwType!=vstart::kVehiclerType)return;   // the common case, before anything else is read
     const int index=PlayerOf(h,online);
-    f.local=LocalHuman(h) && index>=0 && (!online || h==PlayerHuman());
+    f.local=LocalHuman(h) && index>=0 && LocalPlayerSoldier(h);
     f.alive=!h[kDead];
     f.underground=SupportMissionPolicy().underground;
     f.kind=index>=0 ? ZwMissionVehicle(index) : -1;

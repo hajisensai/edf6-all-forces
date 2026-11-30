@@ -60,6 +60,7 @@
 #include "support_protocol.h"
 #include "support_net.h"
 #include "support_soldier.h"
+#include "soldier_identity.h"
 #include <cmath>
 #include <cstring>
 #include <cwchar>
@@ -432,7 +433,7 @@ bool TargetFor(const float* from,float reach,std::int32_t team,const void** obje
 void FireOne(Gun& g,const unsigned char* soldier,const void* target,const float* at) noexcept {
     // The rounds count on the owner's machine alone (online_authority.h ShotCounts' rule): every machine fires each gun round
     // its owner (the same sight), only there with its damage.
-    const bool counts=!InSession() || soldier==PlayerHuman();
+    const bool counts=!InSession() || LocalPlayerSoldier(soldier);
     const float* p=g.matrix+12;
     float dir[3]={at[0]-p[0],at[1]-p[1],at[2]-p[2]};
     const float dl=Len(dir);

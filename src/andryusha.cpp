@@ -50,6 +50,7 @@
 #include "seat_switch_logic.h"
 #include "edf/patch.h"
 #include "edf/weapon.h"
+#include "soldier_identity.h"
 #include <cmath>
 #include <cstring>
 
@@ -245,7 +246,7 @@ bool SpeaksHere(unsigned char* v) noexcept {
     if(!SeatCount(v))return IsOnlineAuthority(v);
     const unsigned char* seat=SeatAt(v,0);
     const bool byPlayer=SeatRider(seat)==Rider::player;
-    return andryusha_net::Speaks(byPlayer && At<const void*>(seat,kSeatRider)==PlayerHuman(),byPlayer,IsOnlineAuthority(v));
+    return andryusha_net::Speaks(byPlayer && LocalPlayerSoldier(At<const void*>(seat,kSeatRider)),byPlayer,IsOnlineAuthority(v));
 }
 Speaker* SpeakerFor(const unsigned char* v,ULONGLONG now) noexcept {
     Speaker* free=nullptr;

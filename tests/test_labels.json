@@ -5213,6 +5213,15 @@
    ],
    "scripts": []
   },
+  "local_player_soldier": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "lock_cue": {
    "labels": [
     "plugin-core",
