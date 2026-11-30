@@ -44,11 +44,11 @@ enum class Item : std::uint8_t {
     vehicleRounds=57,        // the impact charges, the drill charge, the EMC / Sazabi / Proteus / Andryusha rounds
     bodyMore=58,             // .. bodyMore+5: kBodies[kLowBodies+k] (the bodies past body0's room: every bit below keeps
                              // what it says, the host-settings word's p= / n= unchanged for the items already there)
-    soldier0=64,             // .. soldier0+16: support_call.h SupportWeapon k's two bodies (support_soldier.cpp)
+    soldier0=64,             // .. soldier0+17: support_call.h SupportWeapon k's two bodies (support_soldier.cpp)
     zwVehicle0=96,           // .. zwVehicle0+9: zw_vehicle_catalog.h kZwVehicles[k], the Vehicler's vehicle (support_spawn.cpp)
     end=128,
 };
-inline constexpr int kBodyItems=40,kCatchItems=7,kSoldierItems=17,kLowBodies=40;
+inline constexpr int kBodyItems=40,kCatchItems=7,kSoldierItems=18,kLowBodies=40;
 // jet_internal.h Body's indexes this file names (static_assert against Body in preload_set.cpp).
 namespace body {
 enum : int { strike=0, fighter=1, bomber401=2, bomber501_2=3, interceptor=4, multirole=5, carrier=6, drone=7, blast=8,

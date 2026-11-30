@@ -11,14 +11,14 @@ namespace crew {
 // After the five Rangers, the other stock AI templates of Root.cpk a player composes a transport's load from (the user,
 // 2026-10-09: "支援栏是断剑那种，先点载具，然后选里面的人"): the Wing Divers N606_AIPALEWING_<LANCE|LR|MS|IZN|TB>[_LEADER]
 // (class PaleWing, EDF6_wingDiver.cas) and the Fencers N607_AIHEAVYARMOR_<SC|SMC|SP|SSG>[_LEADER] (HeavyArmor,
-// EDF6HeavyArmor.cas), each with its own stock AI weapon; Root.cpk has no Air Raider AI template. Every transport's
+// EDF6HeavyArmor.cas), each with its own stock AI weapon; Root.cpk has no Air Raider AI template (airRaider below). Every transport's
 // passenger seat takes all four classes (the APC's mask 143, the truck's 15, the transports' 15). Only the Rangers are
 // ini weapons (kSupportRangerWeaponCount, support_config.cpp); the others come only in a composed load, which a host
 // plans only when every peer announced support_protocol.h kCapLoadout.
 enum class SupportWeapon : std::uint8_t { rifle, flame, rocket, shotgun, sniper,
                                           wingLance, wingLaser, wingMonster, wingIzuna, wingThunderBow,
                                           fencerCannon, fencerMiddleCannon, fencerPileBanker, fencerShotgun,
-                                          xmInfantry, zwVehicler, zwRuneBlade, count };
+                                          xmInfantry, zwVehicler, zwRuneBlade, airRaider, count };
 inline constexpr int kSupportWeaponCount=static_cast<int>(SupportWeapon::count);
 inline constexpr int kSupportRangerWeaponCount=5;
 // The last kind: the X-Morph: Defense powered-suit infantry (EDF6VC_XM_SMALL_INFANTRY[_LEADER].SGO, written by the
@@ -30,15 +30,25 @@ inline constexpr int kSupportRangerWeaponCount=5;
 // (support_net.h kArmsKinds stops before them): the body's own weapon is the class's (the Gyrojet pistol, the rune carbine).
 constexpr bool SupportKindIsZw(SupportWeapon w) noexcept { return w==SupportWeapon::zwVehicler || w==SupportWeapon::zwRuneBlade; }
 inline constexpr int kSupportArmedKindCount=static_cast<int>(SupportWeapon::zwVehicler);
-// A soldier kind's class: 0 Ranger, 1 Wing Diver, 2 Fencer, 3 the new classes (the bar's composition panel rows).
+// Last the Air Raider (docs/air-raider-npc-re.md): Root.cpk has no Air Raider AI template, so its body is the installer's
+// own, EDF6VC_AIRRAIDER[_LEADER].SGO (tools/make_air_raider_npc.py): the stock player Air Raider P508_AIRRADER (class
+// Engineer, its model and EDF6Engineer.cas) with the AI keys the N601 Ranger template has over the player Ranger, and a
+// stock Air Raider weapon of its own (the Limpet Detector: proximity-fused, so no detonation the AI would have to press).
+// It carries no player weapons either (after kSupportArmedKindCount) and has no looks.
+constexpr bool SupportKindIsAirRaider(SupportWeapon w) noexcept { return w==SupportWeapon::airRaider; }
+// A soldier kind's class: 0 Ranger, 1 Wing Diver, 2 Fencer, 3 the new classes, 4 Air Raider (the bar's composition panel
+// rows).
 constexpr int SupportSoldierClass(SupportWeapon w) noexcept {
-    return SupportKindIsZw(w) ? 3 : w==SupportWeapon::xmInfantry ? 0 : static_cast<int>(w)<kSupportRangerWeaponCount ? 0 :
-           w<SupportWeapon::fencerCannon ? 1 : 2;
+    return SupportKindIsAirRaider(w) ? 4 : SupportKindIsZw(w) ? 3 : w==SupportWeapon::xmInfantry ? 0 :
+           static_cast<int>(w)<kSupportRangerWeaponCount ? 0 : w<SupportWeapon::fencerCannon ? 1 : 2;
 }
 // Whether a kind can wear a colour or a backpack: those are generated from the kind's stock template in Root.cpk. The
 // X-Morph infantry has no such template and its model no change-colour material, so it is always the plain body.
 // The new classes' bodies are the installer's too (no generated variants): the plain body as well.
-constexpr bool SupportKindHasLooks(SupportWeapon k) noexcept { return k!=SupportWeapon::xmInfantry && !SupportKindIsZw(k); }
+// So is the Air Raider's (its body the installer's, no stock template a variant could be generated from).
+constexpr bool SupportKindHasLooks(SupportWeapon k) noexcept {
+    return k!=SupportWeapon::xmInfantry && !SupportKindIsZw(k) && !SupportKindIsAirRaider(k);
+}
 // Whether a kind's bodies (member and leader) are installed here, so that it is offered at all: the room menu, its
 // dialogs, the map's composition panel, a SupportPreset_ value and the host's plan / every peer's Validate all ask this
 // one answer (CLAUDE.md: a missing resource is a broken install, the feature does not deploy; no stand-in). The stock
@@ -49,7 +59,7 @@ namespace support_kind_detail {
 constexpr std::uint32_t StockKinds() noexcept {
     std::uint32_t m=0;
     for(int k=0;k<kSupportWeaponCount;++k)
-        if(static_cast<SupportWeapon>(k)!=SupportWeapon::xmInfantry && !SupportKindIsZw(static_cast<SupportWeapon>(k)))m|=1u<<k;
+        if(SupportKindHasLooks(static_cast<SupportWeapon>(k)))m|=1u<<k;   // the stock templates' kinds
     return m;
 }
 inline std::atomic<std::uint32_t> installed{StockKinds()};

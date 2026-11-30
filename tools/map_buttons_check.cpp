@@ -260,6 +260,7 @@ void Compose() {
     // Without the X-Morph model pack (support_call.h SupportKindInstalled false): not in the Rangers' row, its click refused.
     // The new classes' bodies installed (support_soldier.cpp NoteSupportKindsInstalled): their row is the panel's fourth.
     crew::SetSupportKindInstalled(SupportWeapon::zwVehicler,true);crew::SetSupportKindInstalled(SupportWeapon::zwRuneBlade,true);
+    crew::SetSupportKindInstalled(SupportWeapon::airRaider,true);   // the Air Raider's too (make_air_raider_npc): the panel's fifth row
     crew::SetSupportKindInstalled(SupportWeapon::xmInfantry,false);
     {
         SupportLoadout none{};

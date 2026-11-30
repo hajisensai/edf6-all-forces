@@ -63,7 +63,7 @@ inline constexpr Tx kKindTexts[kSupportWeaponCount]={
     Tx::roomKindRifle,Tx::roomKindFlame,Tx::roomKindRocket,Tx::roomKindShotgun,Tx::roomKindSniper,
     Tx::roomKindLance,Tx::roomKindLaser,Tx::roomKindMonster,Tx::roomKindIzuna,Tx::roomKindThunderBow,
     Tx::roomKindCannon,Tx::roomKindMidCannon,Tx::roomKindPileBanker,Tx::roomKindShotgunFencer,Tx::roomKindXmInfantry,
-    Tx::roomKindZwVehicler,Tx::roomKindZwRuneBlade};
+    Tx::roomKindZwVehicler,Tx::roomKindZwRuneBlade,Tx::roomKindAirRaider};
 inline constexpr Tx kStoreTexts[kLoadStoreCount]={
     Tx::roomStoreAamS,Tx::roomStoreAamM,Tx::roomStoreAamL,Tx::roomStoreAgm,Tx::roomStoreAgmL,Tx::roomStoreMk82,
     Tx::roomStoreRkt,Tx::roomStoreAp,Tx::roomStoreHe,Tx::roomStoreGlm};

@@ -3062,6 +3062,7 @@ int wmain(int argc,wchar_t** argv) {
     // the scenes are a full install's (the X-Morph model pack's infantry among the kinds: support_call.h SupportKindInstalled)
     SetSupportKindInstalled(SupportWeapon::xmInfantry,true);
     SetSupportKindInstalled(SupportWeapon::zwVehicler,true);SetSupportKindInstalled(SupportWeapon::zwRuneBlade,true);   // the new classes' bodies installed too
+    SetSupportKindInstalled(SupportWeapon::airRaider,true);   // and the Air Raider's (make_air_raider_npc)
     wchar_t temp[MAX_PATH]{};
     GetTempPathW(MAX_PATH,temp);
     std::wstring dir=std::wstring(temp)+L"edf6_hud_view";
