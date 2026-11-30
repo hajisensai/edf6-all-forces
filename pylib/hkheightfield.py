@@ -48,7 +48,17 @@ import numpy as np
 import hkfile
 
 TYPE = 13                 # hknpShapeType: height field
-DISPATCH_SDF = 4          # hknpCollisionDispatchType DISTANCE_FIELD: the field is solid under its surface
+DISPATCH = 3              # hknpCollisionDispatchType COMPOSITE (not DISTANCE_FIELD 4: see COMPOSITE_ONLY_TYPES)
+DISPATCH_CONVEX = 2       # hknpCollisionDispatchType CONVEX
+DISPATCH_COMPOSITE = 3    # hknpCollisionDispatchType COMPOSITE
+# Shape types whose shape-function-table entry for convertVertexIdsToVertices (call +0x68 through [0x20F1930], the
+# table built by 0xD9E510) is the not-implemented assert 0xE30450: compressed mesh 8, compound 11, height field 13.
+# A shape of these types must have dispatch COMPOSITE. The game merges the bodies of a placed model into one
+# hknpCompoundShape at load (0x142C40 -> 0x181420), and the compound's child walk (0xDC5760, gate at 0xDC59FB
+# `cmp byte [child+0x19], 3`) recurses only into a COMPOSITE child (its table call +0xD8); any other child is handed
+# on as a convex leaf, the face clipper (0x15DA320) calls +0x68 on it (0x15DA40F) and Havok asserts (int3 0xE30511).
+# Every slot those paths call is implemented for type 13 or shared with type 8 (docs/map-redesign-re-underlay-crash.md).
+COMPOSITE_ONLY_TYPES = frozenset((8, 11, TYPE))
 FLAGS = 4 | 8             # the composite constructor's 4, the height field's 8
 MIN_LEVEL = 2             # the constructor's bounding volume (0xE34510(geometry, 2))
 Q = 65535
@@ -325,7 +335,7 @@ def write(tf: hkfile.Tagfile, f: Field) -> hkfile.Block:
     shape = tf.new(SHAPE)
     v = shape.value
     v['type'].set_int(TYPE)
-    v['dispatchType'].set_int(DISPATCH_SDF)
+    v['dispatchType'].set_int(DISPATCH)
     v['flags'].set_int(FLAGS)
     int_x, int_z = res_x - 1, res_z - 1
     bits_x, bits_z = int_x.bit_length(), int_z.bit_length()
@@ -391,7 +401,7 @@ def problems(shape: hkfile.Block) -> list[str]:
     out: list[str] = []
     v = shape.value
     r = read(shape)
-    if v['type'].int() != TYPE or v['dispatchType'].int() != DISPATCH_SDF or v['flags'].int() != FLAGS:
+    if v['type'].int() != TYPE or v['dispatchType'].int() != DISPATCH or v['flags'].int() != FLAGS:
         out.append(f"type / dispatch / flags {v['type'].int()} / {v['dispatchType'].int()} / {v['flags'].int():#x}")
     ix, iz = v['intSizeX'].int(), v['intSizeZ'].int()
     if (ix, iz) != (r.res_x - 1, r.res_z - 1):

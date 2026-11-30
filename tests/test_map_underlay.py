@@ -172,6 +172,35 @@ class Portable(unittest.TestCase):
         self.assertEqual(mu.verify(mad)[0], [])
         self.assertTrue(mmu.havok2020(mad))
 
+    def test_dispatch_composite(self) -> None:
+        """The height field's dispatch type is COMPOSITE (3), never DISTANCE_FIELD (4): merged into a model's compound
+        by the game (0x142C40 -> 0x181420), a non-COMPOSITE child is handed on as a convex leaf (gate 0xDC59FB) and
+        asserts in convertVertexIdsToVertices (0xE30450; the crash of 01ee82bb)."""
+        self.assertEqual(hf.DISPATCH, hf.DISPATCH_COMPOSITE)
+        self.assertEqual(hf.DISPATCH_COMPOSITE, 3)
+        self.assertEqual(hf.COMPOSITE_ONLY_TYPES, frozenset((8, 11, 13)))
+        self.assertIn(hf.TYPE, hf.COMPOSITE_ONLY_TYPES)
+
+    def test_dispatch_problems(self) -> None:
+        """verify (and so make_map_underlay --check) rejects a composite-only shape type without dispatch COMPOSITE and
+        any DISTANCE_FIELD shape, wherever it is in the file."""
+        import bigmap
+        tf = hkfile.read(bigmap.Marc.parse(self.sample_mad()).get('collision.hkt'))
+        self.assertEqual(mu.dispatch_problems(tf), [])
+        sh = hkfile.Physics(tf).bodies()[0].shape
+        cases = [((hf.TYPE, mu.DISPATCH_DISTANCE_FIELD), 1), ((hf.TYPE, hf.DISPATCH_CONVEX), 1),
+                 ((hf.TYPE, hf.DISPATCH_COMPOSITE), 0), ((8, hf.DISPATCH_CONVEX), 1), ((11, hf.DISPATCH_COMPOSITE), 0),
+                 ((0, mu.DISPATCH_DISTANCE_FIELD), 1), ((0, hf.DISPATCH_CONVEX), 0)]
+        for (t, d), bad in cases:
+            sh.value['type'].set_int(t)
+            sh.value['dispatchType'].set_int(d)
+            self.assertEqual(len(mu.dispatch_problems(tf)), bad, (t, d))
+        sh.value['type'].set_int(hf.TYPE)
+        sh.value['dispatchType'].set_int(mu.DISPATCH_DISTANCE_FIELD)
+        mad = bigmap.Marc.parse(self.sample_mad())
+        mad.put('collision.hkt', tf.write())
+        self.assertTrue(any('dispatch type 4' in p for p in mu.verify(mad.build())[0]))
+
     def test_city_clear(self) -> None:
         """A city map's field lies CITY_CLEAR under the lowest collision (the basements of buildings placed outside the
         mapb are unseen), still never over a triangle."""
@@ -263,6 +292,27 @@ class Stock(unittest.TestCase):
         self.assertEqual(stats['underlay_bodies'], 1)
         self.assertEqual(mu.strip(out), mad, 'strip is the inverse')
 
+    def test_stale_underlay_rebuilt(self) -> None:
+        """A MAD installed by the old writer (height field dispatch DISTANCE_FIELD, the crash of 01ee82bb) fails
+        verify, and building it again replaces its underlay with the current one (not left as 'already underlaid')."""
+        import bigmap
+        maps = mmu.Maps(GAME)
+        name = 'NW_EUROPE01'
+        lookup = mu.MapLookup.from_mac(maps.read_stock(f'{name}.MAC'))
+        out, _ = mu.build(maps.read_stock(f'{name}.MAD'), lookup)
+        marc = bigmap.Marc.parse(out)
+        tf = hkfile.read(marc.get('collision.hkt'))
+        fields = [b for b in hkfile.Physics(tf).bodies() if mu.TAG in b.name]
+        self.assertEqual(len(fields), 1)
+        fields[0].shape.value['dispatchType'].set_int(mu.DISPATCH_DISTANCE_FIELD)
+        marc.put('collision.hkt', tf.write())
+        stale = marc.build()
+        self.assertTrue(any('dispatch type 4' in p for p in mu.verify(stale)[0]))
+        again, rep = mu.build(stale, lookup)
+        self.assertFalse(rep.already)
+        self.assertEqual(again, out)
+        self.assertEqual(mu.verify(again)[0], [])
+
     def test_height_field_round_trip(self) -> None:
         import bigmap
         tf = hkfile.read(bigmap.Marc.parse(mmu.Maps(GAME).read_stock(f'{STOCK_MAP}.MAD')).get('collision.hkt'))
@@ -275,6 +325,10 @@ class Stock(unittest.TestCase):
         back = hkfile.Physics(hkfile.read(tf.write())).bodies()[0].shape
         self.assertEqual(back.type.full_name, hf.SHAPE)
         self.assertEqual(hf.problems(back), [])
+        self.assertEqual(back.value['dispatchType'].int(), hf.DISPATCH_COMPOSITE)
+        back.value['dispatchType'].set_int(mu.DISPATCH_DISTANCE_FIELD)
+        self.assertTrue(any('dispatch' in p for p in hf.problems(back)), 'the old DISTANCE_FIELD dispatch is rejected')
+        back.value['dispatchType'].set_int(hf.DISPATCH_COMPOSITE)
         r = hf.read(back)
         self.assertEqual((r.res_x, r.res_z, r.sx, r.sz), (37, 53, 1.5, 2.0))
         self.assertLessEqual(float((r.h - h).max()), 0.0, 'never over what was asked')
