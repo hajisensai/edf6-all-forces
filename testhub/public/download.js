@@ -125,11 +125,6 @@ async function pack(section) {
     $('multi').hidden = false;
   }
   $('files').replaceChildren(...rows);
-  if (slot === 'main') {
-    const version = document.getElementById('feedback-version');
-    if (!version.value) version.value = raw.version;
-    version.defaultValue = raw.version;
-  }
   if (raw.notes) {
     $('notes').textContent = raw.notes;
     $('notesBox').hidden = false;
@@ -137,33 +132,3 @@ async function pack(section) {
 }
 
 document.querySelectorAll('section.pack').forEach(pack);
-
-const feedback = document.getElementById('download-feedback');
-const feedbackStatus = document.getElementById('feedback-status');
-feedback.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const data = new FormData(feedback);
-  const files = data.getAll('file').filter((file) => file.size);
-  if (files.length > 5 || files.reduce((size, file) => size + file.size, 0) >= 25 * 1024 * 1024) {
-    feedbackStatus.textContent = '最多 5 个附件，整次提交上限 25 MiB。 / Up to 5 files and 25 MiB per submission.';
-    return;
-  }
-  if (!String(data.get('note')).trim() && !files.length) {
-    feedbackStatus.textContent = '请填写问题说明或添加附件。 / Add a description or an attachment.';
-    return;
-  }
-  const submit = feedback.querySelector('button[type="submit"]');
-  submit.disabled = true;
-  feedbackStatus.textContent = '正在提交… / Sending…';
-  try {
-    const response = await fetch(feedback.action, { method: 'POST', body: data });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || `HTTP ${response.status}`);
-    feedback.reset();
-    feedbackStatus.textContent = `已收到反馈 / Feedback received #${result.id}`;
-  } catch (error) {
-    feedbackStatus.textContent = `提交失败 / Submission failed: ${error.message}`;
-  } finally {
-    submit.disabled = false;
-  }
-});

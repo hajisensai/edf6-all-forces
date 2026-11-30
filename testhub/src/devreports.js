@@ -28,7 +28,8 @@ function search(q) {
   const id = /^#?(\d{1,9})$/.exec(s);
   if (id) return { sql: ' AND r.id = ?', args: [Number(id[1])] };
   const like = '%' + s.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
-  return { sql: " AND (r.note LIKE ? ESCAPE '\\' OR r.author LIKE ? ESCAPE '\\' OR c.title LIKE ? ESCAPE '\\')", args: [like, like, like] };
+  return { sql: " AND (r.note LIKE ? ESCAPE '\\' OR r.author LIKE ? ESCAPE '\\' OR c.title LIKE ? ESCAPE '\\'"
+    + " OR r.machine_id LIKE ? ESCAPE '\\')", args: [like, like, like, like] };
 }
 
 export async function listReports(env, url, statuses) {
@@ -40,7 +41,7 @@ export async function listReports(env, url, statuses) {
     : status === 'all' ? '' : ' AND r.status = ?';
   const args = [...(status === 'active' || status === 'all' ? [] : [status]), ...q.args, ...(before ? [before] : [])];
   // 只用不编号的 ?（D1 与 SQLite 都按出现顺序绑定）。
-  const sql = `SELECT r.id, r.case_id, r.author, r.result, r.status, r.source, r.version, r.at, r.status_at, r.reply_at,
+  const sql = `SELECT r.id, r.case_id, r.author, r.result, r.status, r.source, r.version, r.machine_id, r.client, r.at, r.status_at, r.reply_at,
       substr(r.note, 1, ${SNIPPET}) AS snippet, c.title AS case_title,
       (SELECT COUNT(*) FROM files f WHERE f.report_id = r.id) AS files,
       (SELECT COUNT(*) FROM report_messages m WHERE m.report_id = r.id AND m.kind != 'status') AS messages,
