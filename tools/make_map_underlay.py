@@ -287,9 +287,10 @@ def retile_problems(mad: bytes, out: bytes, rep: map_underlay.Report) -> list[st
     for p in pieces:
         mine = [st for n, st in after.items() if n.split('.', 1)[0].lower() == p.model]
         tiled = bool(mine) and all(st.kind == 'compound' and st.tiled for st in mine)
-        if tiled != (p.clear_quads > 0):
-            problems.append(f'{p.model}: {p.clear_quads} CLEAR quads but its ground is '
-                            f'{"" if tiled else "not "}a compound of cells')
+        if p.clear_quads > 0 and not tiled:
+            problems.append(f'{p.model}: {p.clear_quads} CLEAR quads but its ground is not a compound of cells')
+        if p.dug != (p.clear_quads > 0):
+            problems.append(f'{p.model}: dug={p.dug} but {p.clear_quads} CLEAR quads')
     return problems
 
 

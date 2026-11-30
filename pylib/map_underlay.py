@@ -559,6 +559,7 @@ class PieceReport:
     basement_quads: int = 0      # of those, the quads of a basement's footprint
     uncovered_quads: int = 0     # of the rest, those whose corners the ground does not all cover (a hole, the block's edge)
     buried_quads: int = 0        # of the rest, those with collision under the ground
+    dug: bool = False            # city block: the field lies CLEAR on its ground (it is dug at run time)
     retiled: int = 0             # city block: ground bodies cut into cells
     cells: int = 0
     instances: int = 0
@@ -773,6 +774,11 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
             pr.clear_quads, pr.city_quads = info.get('clear_quads', 0), info.get('city_quads', 0)
             pr.basement_quads = info.get('basement_quads', 0)
             pr.uncovered_quads, pr.buried_quads = info.get('uncovered_quads', 0), info.get('buried_quads', 0)
+            pr.dug = pr.clear_quads > 0
+            if not pr.dug:      # nothing of its ground can lie CLEAR: it is not a diggable block
+                lookup.refused[model] = 'no quad of its ground can lie CLEAR under it'
+                digs.discard(model)
+                pr.note = (pr.note + '; ' if pr.note else '') + 'not diggable: no CLEAR quad'
         else:
             h, touched, surf = solve(tri, g, CITY_CLEAR if city else CLEAR)
             pr.city_quads = int(touched.sum()) if city else 0
