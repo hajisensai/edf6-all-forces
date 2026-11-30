@@ -363,7 +363,7 @@ class Portable(unittest.TestCase):
 
 
 GAME = gamedir.find()
-STOCK_MAP = 'IG_2000MCITY'          # a stock map with a small FMB ground and city blocks on it (a few minutes)
+STOCK_MAP = 'IG_MOUNTAINVILLAGE'    # a stock map with an FMB ground and a city block on it (about 40 s)
 
 
 @unittest.skipUnless(GAME, 'needs the game (Chunk02.cpk)')
