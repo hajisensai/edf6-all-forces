@@ -136,7 +136,17 @@ class Context(unittest.TestCase):
         import buildcache
         shipped = buildcache.source_recipes(coderecipe.ROOT)
         for generator in buildcache.RECIPE_ONLY:
-            self.assertEqual(mapcache.context(generator)['recipe'], shipped[generator], generator)
+            if generator not in buildcache.RECIPE_MODULES:
+                self.assertEqual(mapcache.context(generator)['recipe'], shipped[generator], generator)
+
+    def test_texture_pool_memo_recipe_is_the_release_one(self) -> None:
+        """pylib/maptexpool.py's Memo keys what it remembers by its own recipe: the one the release ships too."""
+        import buildcache
+        import maptexpool
+        shipped = buildcache.source_recipes(coderecipe.ROOT)
+        with tempfile.TemporaryDirectory() as folder:
+            memo = maptexpool.Memo(os.path.join(folder, maptexpool.MEMO))
+        self.assertEqual(memo.recipe, shipped[maptexpool.RECIPE_KEY])
 
 
 class StockBasis(unittest.TestCase):

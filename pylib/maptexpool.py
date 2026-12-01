@@ -58,7 +58,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
-from typing import Callable, Mapping
+from typing import Callable, Iterable, Mapping
 
 import ledger
 import modfiles
@@ -75,6 +75,8 @@ INDEX_MAGIC = 'EDF6 MAP TEXTURE POOL 2'
 ALIAS_TOKEN = 'ALIAS'
 OWNER = 'mappool'
 MANIFEST = modfiles.MAP_POOL_MANIFEST
+MEMO = '.edf6vc_mappool_memo.json'   # in Mods: Memo
+RECIPE_KEY = 'maptexpool'          # its code's recipe (pylib/buildcache.py RECIPE_ONLY)
 INI_KEY = 'MapTexturePool'
 INI_SECTION = 'VehicleCrew'
 VERSION = 2
@@ -240,11 +242,33 @@ def excluded(key: str, tokens: set[str]) -> bool:
 
 def analyse(name: str, data: bytes, tokens: set[str]) -> Archive:
     """The eligible units of archive `name` (its original bytes `data`), each with its members (Unit.files)."""
+    rab, weather, cands = candidates(name, data)
+    return build_archive(name, modfiles.sha256(data), rab.version, weather, cands, tokens, rab)
+
+
+def build_archive(name: str, sha: str, version: int, weather: bool, cands: list[list], tokens: set[str],
+                  rab: Rab | None = None) -> Archive:
+    """The Archive of `candidates`' list: those the containers do not name (`tokens`: excluded), each unit's members'
+    RabFiles from `rab` when given (None: Unit.files None)."""
+    arch = Archive(name.upper(), sha, version, {}, weather)
+    for k, members, kind, ext, digest, size in cands:
+        if not weather and excluded(k, tokens):
+            continue
+        files = [rab.files[m] for m in members] if rab is not None else None
+        unit = arch.units.setdefault(digest, Unit(digest, kind, ext, size, files=files))
+        unit.entries.append(Entry(k, list(members), pool_names(digest, kind, ext)))
+    return arch
+
+
+def candidates(name: str, data: bytes) -> tuple[Rab, bool, list[list]]:
+    """(the archive, a weather archive, its candidate units' entries before the containers' exclusion: [key, member
+    indices, kind, ext, digest, the unit's stored bytes]) of archive `name`'s original bytes `data`: everything of
+    analyse that depends on the archive alone (what run() remembers by the original's SHA, _Memo)."""
     rab = rab_read(data)
     weather = TEXTURE in rab.folders and MODEL not in rab.folders
-    arch = Archive(name.upper(), modfiles.sha256(data), rab.version, {}, weather)
+    out: list[list] = []
     if TEXTURE not in rab.folders or (MODEL not in rab.folders and not weather):
-        return arch
+        return rab, weather, out
     ti = rab.folders.index(TEXTURE)
     hi = rab.folders.index(HD) if HD in rab.folders else -1
     refs: set[str] = set()
@@ -268,7 +292,7 @@ def analyse(name: str, data: bytes, tokens: set[str]) -> Archive:
             # plugin answers from the index's aliases: no model names it, no container exclusion applies
             if len(at) != 1 or ALIAS_KEY_RE.fullmatch(k) is None:
                 continue
-        elif k not in refs or len(at) != 1 or (empty and k == smallest) or excluded(k, tokens):
+        elif k not in refs or len(at) != 1 or (empty and k == smallest):
             continue
         f = rab.files[at[0]]
         if _ambiguous(f.name):
@@ -282,10 +306,13 @@ def analyse(name: str, data: bytes, tokens: set[str]) -> Archive:
             members.append(hd)
         kind = 'pair' if len(members) == 2 else 'lod' if lod else 'one'
         files = [rab.files[m] for m in members]
-        digest = unit_digest(kind, ext, [(rab.folders[g.folder], g.flag, g.unk, g.stored) for g in files])
-        unit = arch.units.setdefault(digest, Unit(digest, kind, ext, sum(len(g.stored) for g in files), files=files))
-        unit.entries.append(Entry(k, members, pool_names(digest, kind, ext)))
-    return arch
+        out.append([k, members, kind, ext, member_digest(kind, ext, rab, members), sum(len(g.stored) for g in files)])
+    return rab, weather, out
+
+
+def member_digest(kind: str, ext: str, rab: Rab, members: list[int]) -> str:
+    files = [rab.files[m] for m in members]
+    return unit_digest(kind, ext, [(rab.folders[g.folder], g.flag, g.unk, g.stored) for g in files])
 
 
 def transform(data: bytes, units: list[Unit]) -> tuple[bytes, dict]:
@@ -360,25 +387,108 @@ def slot_problems(name: str, data: bytes, pool_keys: set[str]) -> list[str]:
 # ------------------------------------------------------------------------------------------------ the folder
 
 
-def container_tokens(mapdir: str) -> set[str]:
-    """Every name-like string (lower case) of the maps' containers (MAC / MAE / MAD, their MARC members unpacked),
-    ASCII and UTF-16: what the map looks up by name besides its models."""
+# A name-like run of a container's bytes, ASCII and UTF-16: what the map looks up by name besides its models.
+RUNS = ((re.compile(rb'[A-Za-z0-9_.\-]{4,}'), 'ascii'), (re.compile(rb'(?:[A-Za-z0-9_.\-]\x00){4,}'), 'utf-16le'))
+SHORTEST = 4                        # the runs' least length
+
+
+def token_queries(keys: Iterable[str]) -> set[str]:
+    """What excluded() asks of the containers for these archive keys: each key and its name without the extension,
+    lower case (one shorter than SHORTEST no run can name)."""
+    out = set()
+    for k in keys:
+        low = k.lower()
+        out.update(q for q in (low, low.rsplit('.', 1)[0]) if len(q) >= SHORTEST)
+    return out
+
+
+def container_matches(data: bytes, queries: Iterable[str]) -> set[str]:
+    """The `queries` container `data` (MAC / MAE / MAD; a MARC's members unpacked) names: those some name-like run of
+    it (lower case) ends with. A run can start inside the bytes before the name (b'MAC\\0' + UTF-16 'tree' reads
+    'Ctree'), so a name is any tail of a run, as long as SHORTEST at least; the tails share the run's last SHORTEST
+    characters, so only the queries ending in those are tried."""
     import bigmap
     from mdb import cmpl_decompress
-    tokens: set[str] = set()
-    for fn in sorted(os.listdir(mapdir)):
-        if not fn.upper().endswith(CONTAINERS):
-            continue
-        with open(os.path.join(mapdir, fn), 'rb') as f:
-            blobs = [f.read()]
-        if blobs[0][:4] == b'MARC':
-            blobs += [cmpl_decompress(d) if d[:4] == b'CMPL' else d for _, d in bigmap.Marc.parse(blobs[0]).files]
-        for b in blobs:
-            found = {s.decode('ascii').lower() for s in re.findall(rb'[A-Za-z0-9_.\-]{4,}', b)}
-            found |= {s.decode('utf-16le').lower() for s in re.findall(rb'(?:[A-Za-z0-9_.\-]\x00){4,}', b)}
-            # a run can start inside the bytes before the name (b'MAC\0' + UTF-16 'tree' reads 'Ctree'): its tails too
-            tokens.update(t[i:] for t in found for i in range(len(t) - 3))
-    return tokens
+    by_end: dict[str, list[str]] = collections.defaultdict(list)
+    for q in set(queries):
+        if len(q) >= SHORTEST:
+            by_end[q[-SHORTEST:]].append(q)
+    blobs = [data]
+    if data[:4] == b'MARC':
+        blobs += [cmpl_decompress(d) if d[:4] == b'CMPL' else d for _, d in bigmap.Marc.parse(data).files]
+    found: set[str] = set()
+    for b in blobs:
+        for pattern, encoding in RUNS:
+            for s in set(pattern.findall(b)):
+                run_ = s.decode(encoding).lower()
+                found.update(q for q in by_end.get(run_[-SHORTEST:], ()) if run_.endswith(q))
+    return found
+
+
+HASH_WORKERS = 4                    # files hashed at once (hashlib lets go of the GIL over a big buffer)
+
+
+def file_shas(paths: list[str]) -> dict[str, str]:
+    """path -> the SHA-256 of its bytes (as they are on disk: not modfiles.sha256_file, which answers a pooled
+    archive's original)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(path: str) -> str:
+        h = hashlib.sha256()
+        with open(path, 'rb') as f:
+            while chunk := f.read(1 << 24):
+                h.update(chunk)
+        return h.hexdigest()
+    with ThreadPoolExecutor(HASH_WORKERS) as ex:
+        return dict(zip(paths, ex.map(one, paths)))
+
+
+class Memo:
+    """What a run worked out of bytes it found before, by their SHA-256 (Mods/MEMO; remove() deletes it): each
+    original archive's candidates (`candidates`: {SHA: {'version', 'weather', 'size', 'cands'}}), and each container's
+    answers to the token queries asked so far ({SHA: [query]}, all against `queries`; a new query asks every container
+    again). Under the code's recipe (coderecipe: this module's import closure, the frozen installer's
+    asset_recipes.json): other code, nothing remembered. Every value is a function of the bytes its key hashes, so a
+    hit is the very result a run of those bytes works out."""
+
+    def __init__(self, path: str) -> None:
+        import coderecipe
+        self.path = path
+        self.recipe = coderecipe.recipe(RECIPE_KEY, __name__.rsplit('.', 1)[-1])
+        data = modfiles.load_json(path, {})
+        if data.get('recipe') != self.recipe:
+            data = {}
+        self.analysis: dict[str, dict] = data.get('analysis', {})
+        self.queries: set[str] = set(data.get('queries', []))
+        self.found: dict[str, set[str]] = {k: set(v) for k, v in data.get('found', {}).items()}
+        self.saved = self._value()
+
+    def _value(self) -> dict:
+        return {'recipe': self.recipe, 'analysis': self.analysis, 'queries': sorted(self.queries),
+                'found': {k: sorted(v) for k, v in sorted(self.found.items())}}
+
+    def tokens(self, paths: list[str], shas: Mapping[str, str], queries: set[str]) -> set[str]:
+        """The `queries` the containers at `paths` (their SHAs `shas`) name (container_matches)."""
+        if not queries <= self.queries:
+            self.queries |= queries
+            self.found = {}
+        out: set[str] = set()
+        for path in paths:
+            sha = shas[path]
+            if sha not in self.found:
+                with open(path, 'rb') as f:
+                    self.found[sha] = container_matches(f.read(), self.queries)
+            out |= self.found[sha]
+        return out & queries
+
+    def save(self, archives: set[str], containers: set[str]) -> None:
+        """Keeps what these original archives' and containers' SHAs need (Mods/MAP now), written when it changed."""
+        self.analysis = {k: v for k, v in self.analysis.items() if k in archives}
+        self.found = {k: v for k, v in self.found.items() if k in containers}
+        value = self._value()
+        if value != self.saved:
+            modfiles.save_json(self.path, value)
+            self.saved = value
 
 
 def _stat(path: str) -> list[int] | None:
@@ -596,19 +706,30 @@ class _Stored(Mapping[str, bytes]):
         return len(self.members)
 
 
-def _put_groups(led: ledger.Ledger, members: Mapping[str, RabFile], before: Mapping[str, RabFile], version: int) -> None:
-    """Writes each group archive whose members differ from `before`'s."""
+def _put_groups(led: ledger.Ledger, members: Mapping[str, RabFile], before: Mapping[str, RabFile], version: int) -> bool:
+    """Writes each group archive whose members differ from `before`'s; True: one was written."""
     now, was = split(members), split(before)
+    wrote = False
     for k in sorted(now):
         if set(now[k]) != set(was.get(k, {})):
             led.put(OWNER, pool_rel(k), pool_bytes(now[k], version))
+            wrote = True
+    return wrote
 
 
 def _put_index(led: ledger.Ledger, path: str, groups: Mapping[str, set[int]],
-               aliases: Mapping[str, set[tuple[str, str]]] | None = None) -> None:
+               aliases: Mapping[str, set[tuple[str, str]]] | None = None) -> bool:
     data = index_bytes(groups, aliases)
     if not os.path.isfile(path) or modfiles.sha256_file(path) != modfiles.sha256(data):
         led.put(OWNER, INDEX_REL, data)
+        return True
+    return False
+
+
+def removed_pairs(units: Iterable[Unit]) -> set[tuple[int, str]]:
+    """(member index of the original, pool member) of every member `units` take out of an archive: what a pooled
+    state's recipe records of them (its 'removed' rows' first and last fields)."""
+    return {(m, n) for u in units for e in u.entries for m, n in zip(e.members, e.names)}
 
 
 # ------------------------------------------------------------------------------------------------ run / remove
@@ -617,53 +738,71 @@ def _put_index(led: ledger.Ledger, path: str, groups: Mapping[str, set[int]],
 def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> dict:
     """Pools the shared textures of game `root`'s Mods/MAP (write=False: everything in memory, nothing written; the
     estimate). Returns {'before', 'after': Mods/MAP's bytes, 'archives': pooled archives, 'pool': pool members,
-    'pool_size', 'groups', 'per_archive', 'open': pool bytes each map opens, 'skipped': nothing to do}."""
+    'pool_size', 'groups', 'per_archive', 'open': pool bytes each map opens, 'skipped': nothing written, 'current':
+    archives found already pooled as this run pools them}.
+
+    Every run reads what is on disk now: each archive's and container's bytes are hashed (file_shas), an archive's
+    state is the pooled state of the manifest its SHA is (else it is an original, as its writer wrote it), the pool's
+    groups are read. What the archives and containers give is worked out of their bytes once (Memo, by SHA): an
+    install whose map writers wrote the same bytes again (their own skip checks see the original through the
+    manifest, modfiles.sha256_file) restores nothing and analyses nothing. An archive whose pooled state on disk takes
+    out exactly the members this pooling does, into the same pool members, is that pooling (the recipe and the bytes
+    are a function of the original and those): it is left as it is; any other is pooled from its original again."""
     mods, mapdir, index_path, man_path = _paths(root)
     led = ledger.Ledger(root)
+    loaded = json.dumps(modfiles.load_json(man_path, {}), sort_keys=True)   # the manifest as it is on disk
     man = load_manifest(man_path)
     before = sum(s[0] for s in seen(mapdir).values() if s)
-    if write and os.path.isfile(man_path) and man.get('seen') == seen(mapdir) and man['version'] == VERSION:
-        return {'before': before, 'after': before, 'archives': len(man['archives']), 'skipped': True}
-    man['version'] = VERSION                        # an older manifest's states restore as they are; the index is rewritten
+    same_version = man['version'] == VERSION        # an older manifest's states restore as they are, none is kept as
+    man['version'] = VERSION                        # it is (its recipe may differ); the index is rewritten
+    man.pop('seen', None)                           # the stat stamp of the runs before 2026-12-02
     ours_rels = [pool_rel(k) for k in groups_in(mapdir)] + ([INDEX_REL] if os.path.isfile(index_path) else [])
     foreign = [r for r in ours_rels if led.blocked(OWNER, r)]   # ledger.Ledger.blocked: one rule for every writer
     if foreign:
         _req(not man['archives'], f'{foreign[0]}: another tool wrote it, and archives name the pool\'s textures')
         log(f'{foreign[0]}: another tool\'s file; the map texture pool is not built')
-        return {'before': before, 'after': before, 'archives': 0, 'skipped': True}
+        return {'before': before, 'after': before, 'archives': 0, 'skipped': True, 'current': 0}
+    names = archives_in(mapdir)
+    present = {n.upper() for n in names}
+    containers = sorted(os.path.join(mapdir, fn) for fn in os.listdir(mapdir)
+                        if fn.upper().endswith(CONTAINERS)) if os.path.isdir(mapdir) else []
+    shas = file_shas([os.path.join(mapdir, fn) for fn in names] + containers)
+    memo = Memo(os.path.join(mods, MEMO))
     old = read_pool(mapdir)
     old_bare = {bare(n): n for n in old}
     old_stored = _Stored(old)
-    tokens = container_tokens(mapdir) if os.path.isdir(mapdir) else set()
-    names = archives_in(mapdir)
-    present = {n.upper() for n in names}
-    archives: dict[str, Archive] = {}
     states: dict[str, dict | None] = {}
-    first: dict[str, str] = {}                      # digest -> the first archive with it
-    kept: dict[str, list[RabFile]] = {}             # digest -> its members' bytes (from its second archive on)
+    infos: dict[str, tuple[str, dict]] = {}         # archive -> (its original's SHA, Memo.analysis's value)
     for fn in names:
         name = fn.upper()
         rel = f'MAP/{name}'
+        path = os.path.join(mapdir, fn)
         entry = man['archives'].get(name)
-        data, real, state = _original(os.path.join(mapdir, fn), entry, old_stored)
+        state = _state(entry, shas[path])
         states[name] = state
         stem = name[:-4]
         ours = [o for o in led.owners(rel) if o not in (ledger.LEGACY, OWNER)]
-        orig = entry['sha'] if state else real
+        orig = entry['sha'] if state else shas[path]
         # the archive as its step wrote it (ledger.Ledger.state CURRENT; `orig`: a pooled one's original): an earlier
         # product of ours left over (STALE) its step wrote anew before this one, or the installer swept it
         if not ours or led.files[ledger.key(rel)].get('sha') != orig \
                 or not any(f'{stem}{c}' in present or os.path.isfile(os.path.join(mapdir, stem + c)) for c in CONTAINERS):
             continue                                # not ours as we wrote it, or no container to read its names from
-        arch = analyse(name, data, tokens)
-        del data
-        for d, u in arch.units.items():
-            if d not in first:
-                first[d] = name
-            elif d not in kept and not all(n in old_bare for n in u.entries[0].names):
-                kept[d] = u.files
-            u.files = None
-        archives[name] = arch
+        if orig not in memo.analysis:
+            data, _real, _state_now = _original(path, entry, old_stored)
+            _req(modfiles.sha256(data) == orig, f'{name}: changed while the pool was read')
+            rab, weather, cands = candidates(name, data)
+            memo.analysis[orig] = {'version': rab.version, 'weather': weather, 'size': len(data), 'cands': cands}
+            del data, rab
+        infos[name] = (orig, memo.analysis[orig])
+    queries = token_queries(c[0] for _o, info in infos.values() if not info['weather'] for c in info['cands'])
+    tokens = memo.tokens(containers, shas, queries)
+    archives = {name: build_archive(name, orig, info['version'], info['weather'], info['cands'], tokens)
+                for name, (orig, info) in infos.items()}
+    first: dict[str, str] = {}                      # digest -> the first archive with it
+    for name, a in archives.items():
+        for d in a.units:
+            first.setdefault(d, name)
     count = collections.Counter(d for a in archives.values() for d in a.units)
     chosen = {d for d, c in count.items() if c >= 2}
     usage = {d: frozenset(n for n, a in archives.items() if d in a.units) for d in chosen}
@@ -675,17 +814,27 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
     short: dict[str, str] = {}
     new: dict[str, RabFile] = {}
     version = next((archives[first[d]].version for d in sorted(chosen)), 0x200)
+    fetch: dict[str, list[str]] = collections.defaultdict(list)   # archive -> the units the pool lacks, from its original
     for d in sorted(chosen):
         _req(short.setdefault(d[:16], d) == d, f'two textures share the pool name {PREFIX}..{d[:16].upper()}')
-        unit = archives[first[d]].units[d]
-        names_d = unit.entries[0].names
-        if d in kept:
-            for k, (n, f) in enumerate(zip(names_d, kept[d])):   # a pair's HD in HD-TEXTURE, the rest in TEXTURE
-                new[n] = RabFile(n, 1 if k == 1 else 0, f.flag, f.stored, f.unk)
-        else:
+        names_d = archives[first[d]].units[d].entries[0].names
+        if all(bare(n) in old_bare for n in names_d):
             for n in names_d:
                 f = old[old_bare[bare(n)]]
                 new[n] = RabFile(n, f.folder, f.flag, f.stored, f.unk)
+        else:
+            fetch[first[d]].append(d)
+    for name in sorted(fetch):
+        data, _real, _st = _original(os.path.join(mapdir, name), man['archives'].get(name), old_stored)
+        rab = rab_read(data)
+        for d in fetch[name]:
+            u = archives[name].units[d]
+            e = u.entries[0]
+            _req(member_digest(u.kind, u.ext, rab, e.members) == d, f'{name}: its members {e.members} are not unit {d[:16]}')
+            for k, (n, m) in enumerate(zip(e.names, e.members)):   # a pair's HD in HD-TEXTURE, the rest in TEXTURE
+                f = rab.files[m]
+                new[n] = RabFile(n, 1 if k == 1 else 0, f.flag, f.stored, f.unk)
+        del data, rab
     keys_of_group = {k: pool_keys(m) for k, m in split(new).items()}
     size_of_group = {k: sum(len(f.stored) for f in m.values()) for k, m in split(new).items()}
     uses = {n: {groups[d] for d in a.units if d in chosen} for n, a in archives.items()}
@@ -693,6 +842,8 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
     aliases = {n: a for n, a in ((n, entry_aliases(a)) for n, a in archives.items()) if a}
     pooled_size = 0
     pooled_count = 0
+    current = 0
+    wrote = False
     report_archives: dict[str, list[int]] = {}
     # The pool first, with everything an archive on disk still needs (its pooled state's members), and an index that
     # opens both states' groups: a crash anywhere below leaves every archive restorable and its textures found.
@@ -701,10 +852,11 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
         for row in state['recipe']['removed'] if state else ():
             superset.setdefault(row[6], old[row[6]])
     if write and superset:
-        _put_groups(led, superset, old, version)
+        wrote |= _put_groups(led, superset, old, version)
         both = {n: uses.get(n, set()) | _state_groups(s) for n, s in states.items()}
         both_aliases = {n: aliases.get(n, set()) | state_aliases(s) for n, s in states.items()}
-        _put_index(led, index_path, {n: g for n, g in both.items() if g}, {n: a for n, a in both_aliases.items() if a})
+        wrote |= _put_index(led, index_path, {n: g for n, g in both.items() if g},
+                            {n: a for n, a in both_aliases.items() if a})
     lookup = _Stored(superset)
     for fn in names:
         name = fn.upper()
@@ -714,18 +866,30 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
             continue
         path = os.path.join(mapdir, fn)
         entry = man['archives'].get(name)
+        if units and state is not None and same_version and archives[name].weather == bool(state['recipe'].get('weather')) \
+                and {(row[0], row[6]) for row in state['recipe']['removed']} == removed_pairs(units):
+            # on disk (its SHA is the state's): this very pooling of this very original; its members are in `new`
+            size = os.path.getsize(path)
+            pooled_size += size
+            pooled_count += 1
+            current += 1
+            report_archives[name] = [infos[name][1]['size'], size, len(units)]
+            man['archives'][name] = {'sha': entry['sha'], 'pooled': [state]}
+            continue
         data, real, state = _original(path, entry, lookup)
         if not units:                               # pooled before, nothing to pool now: back to its original
             if write:
                 modfiles.atomic_write(path, data)
                 del man['archives'][name]
                 modfiles.save_json(man_path, man)
+                wrote = True
             continue
         pooled, recipe = transform(data, units)
         _req(modfiles.sha256(restore(pooled, recipe, lookup)) == modfiles.sha256(data),
              f'{name}: the pooled archive would not restore to its original')
         reachable = set().union(*(keys_of_group[k] for k in uses[name]))
-        problems = slot_problems(name, pooled, reachable) +             [f'{name}: {k} answers with {pk}, which the pool lacks' for k, pk in sorted(aliases.get(name, ()))
+        problems = slot_problems(name, pooled, reachable) + \
+            [f'{name}: {k} answers with {pk}, which the pool lacks' for k, pk in sorted(aliases.get(name, ()))
              if pk not in reachable]
         _req(not problems, '; '.join(problems[:5]))
         psha = modfiles.sha256(pooled)
@@ -740,25 +904,28 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
             man['archives'][name] = {'sha': modfiles.sha256(data), 'pooled': ([state] if state else []) + [mine]}
             modfiles.save_json(man_path, man)
             modfiles.atomic_write(path, pooled)
+            wrote = True
         man['archives'][name] = {'sha': modfiles.sha256(data), 'pooled': [mine]}
     for name in [n for n in man['archives'] if n not in present]:
         del man['archives'][name]                   # its writer removed it since
     if write:
         # The manifest (every archive in its final state) before the pool loses what only the old states needed.
         if man['archives']:
-            modfiles.save_json(man_path, man)
+            if json.dumps(man, sort_keys=True) != loaded or not os.path.isfile(man_path):
+                modfiles.save_json(man_path, man)
+                wrote = True
         elif os.path.isfile(man_path):
             os.remove(man_path)                     # nothing pooled: no manifest (nor a pool) left behind
+            wrote = True
         if new:
-            _put_index(led, index_path, uses, aliases)
-            _put_groups(led, new, superset, version)
+            wrote |= _put_index(led, index_path, uses, aliases)
+            wrote |= _put_groups(led, new, superset, version)
         gone = [pool_rel(k) for k in groups_in(mapdir) if k not in size_of_group] + \
             ([INDEX_REL] if not new and os.path.isfile(index_path) else [])
         if gone:
             led.release(OWNER, gone)
-        if man['archives']:
-            man['seen'] = seen(mapdir)
-            modfiles.save_json(man_path, man)
+            wrote = True
+        memo.save({orig for orig, _info in infos.values()}, {shas[p] for p in containers})
         after = sum(s[0] for s in seen(mapdir).values() if s)
         pool_size = sum(os.path.getsize(os.path.join(mapdir, pool_file(k))) for k in groups_in(mapdir))
     else:
@@ -776,13 +943,16 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
     return {'before': before, 'after': after, 'archives': pooled_count, 'pool': len(new), 'pool_size': pool_size,
             'units': len(chosen), 'groups': len(size_of_group), 'per_archive': report_archives,
             'open': {'single_pool': total, 'max': max(each), 'mean': sum(each) // len(each), 'per_archive': opened},
-            'skipped': False}
+            'skipped': not wrote, 'current': current}
 
 
 def remove(root: str) -> list[str]:
     """Every pooled archive back to its original, the pool and the index deleted, the manifest too. Returns the
     paths written or deleted."""
     mods, mapdir, index_path, man_path = _paths(root)
+    memo_path = os.path.join(mods, MEMO)
+    if os.path.isfile(memo_path):
+        os.remove(memo_path)                        # what the runs worked out: nothing the game reads
     if not os.path.isfile(man_path) and not groups_in(mapdir) and not os.path.isfile(index_path):
         return []
     man = load_manifest(man_path)
@@ -811,6 +981,10 @@ def install(root: str, enabled: bool) -> list[str]:
     if not enabled:
         return [tr('还原/删除（MapTexturePool=0）', 'Restoring / deleting (MapTexturePool=0)') + f' {p}' for p in remove(root)]
     r = run(root, log=print)
+    if r['skipped'] and r['current']:
+        return [tr(f'地图贴图共享池：已是当前版本（{r["current"]} 个地图包、{r["groups"]} 组共享包按内容核对过，未写盘）',
+                   f'Map texture pool: up to date ({r["current"]} map archives and {r["groups"]} groups checked by '
+                   'content, nothing written)')]
     if r['skipped']:
         return []
     mb = 1 << 20
