@@ -4,7 +4,7 @@ VehicleTank301 was removed. The native Vehicle601_Tank keeps the single-gun trac
 behavior without Vehicle505_Tank's hard-coded antenna and mudguard bodies. V301
 keeps its seven wheel pairs and real model/physics contracts. The source model,
 textures, Havok collision and bindings stay together. EDF6's ragdoll loader migrates hkpPhysicsData to hknp itself
-(src/legacymap.cpp); the map loader's separate limitation does not apply here.
+(0x11A5270 -> 0x160B950); the map loader's separate limitation does not apply here.
 """
 from __future__ import annotations
 

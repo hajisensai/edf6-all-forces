@@ -74,7 +74,7 @@ DOMAINS: list[tuple[str, str, tuple[str, ...]]] = [
     # of the files its exe compiles (cpp_files' #include closure), a change selects by those files themselves.
     ('plugin-enemy', 'src/: the player\'s control of enemies, PvP', ('src/enemy*', 'src/pvp*', 'src/greyboss*')),
     ('plugin-ports', 'src/: the EDF4.1 / EDF5 ports\' classes, outfits, maps and campaign',
-     ('src/edf41*', 'src/edf5*', 'src/outfit41*', 'src/nix*', 'src/legacymap*', 'src/bigworld*')),
+     ('src/edf41*', 'src/edf5*', 'src/outfit41*', 'src/nix*', 'src/bigworld*')),
     ('plugin-support', 'src/: support calls, map commands, NPC squads, transports and drops',
      ('src/support*', 'src/airdrop*', 'src/transport*', 'src/map*', 'src/command*', 'src/unit*', 'src/route*',
       'src/formation*', 'src/march*', 'src/npc*', 'src/rescue*', 'src/ferry*', 'src/strikes*', 'src/qmark*', 'src/hq*',

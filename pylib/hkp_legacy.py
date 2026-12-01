@@ -1,9 +1,9 @@
 """The ported maps' older Havok collision (EDF4.1's hk_2014 binary tagfile, EDF5's hk_2015 TAG0: hkpPhysicsData of
 hkpRigidBody) read into plain bodies and written as the Havok 2020 hknp collision every stock map ships, at install time.
 
-Why at install time: EDF.dll only builds hknp scenes; the plugin migrates an hkp map when it loads (src/legacymap.cpp:
-Havok's own hkpPhysicsData -> hknpPhysicsSceneData 0x160B950). Everything the dig needs is written into the 2020 file
-(the underlay field body, the retiled ground compound: tools/make_map_underlay.py), so a legacy MAD could not be dug.
+Why at install time: EDF.dll's map loader only takes hknp scenes (an hkp MAD crashes it, docs/legacy-map-collision-re.md),
+and everything the dig needs is written into the 2020 file (the underlay field body, the retiled ground compound:
+tools/make_map_underlay.py). Every legacy MAD is converted here; there is no runtime migration.
 The game loads a 2020 file of any map the same way (0x9908A0 -> 0xF0A220 -> FindVariant 0xF09810, no branch on the map),
 so converting here makes these maps like every other one. The conversion follows the migration's own rules
 (docs/legacy-map-collision-re.md):

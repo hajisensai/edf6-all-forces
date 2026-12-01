@@ -17,8 +17,8 @@ UTF-16; the only height field names are Havok class names). Its terrain is the F
 leaves placed by a `.fmep` def, textured by layers of a colour / normal texture array named after the map
 (`<map>_color.dds`, `<map>_normal.dds`, EDF.dll 0x152A06 builds the names, 0x18DD30 finds them in the map's RAB), shaded
 by `MAP_FIELD_RENDER<n>_<m>_14_<pass>` (DX11.cpk), with the collision as a compound of compressed meshes in the map's
-MAD, found by the model name (`<model>.<node>` bodies, docs/map-format.md). The Havok migration the plugin runs on 4.1's
-collision (src/legacymap.cpp, hkpPhysicsMigrationUtils) does not support height fields, so converting the field to EDF6's
+MAD, found by the model name (`<model>.<node>` bodies, docs/map-format.md). Havok's hkp -> hknp migration (hkpPhysicsMigrationUtils
+0x160B950, docs/legacy-map-collision-re.md) does not support height fields, so converting the field to EDF6's
 own kinds was the only route: **(b)**, mesh + compressed mesh collision, with the field's layers as EDF6 terrain layers.
 Both games' terrain pixel shaders are the same design (a colour array + normal array, per-layer tiled textures with a
 multiplier, blend weights at 4 corners per cell), which is why the layers carry over.

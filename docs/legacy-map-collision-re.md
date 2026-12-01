@@ -2,15 +2,17 @@
 
 用途：`pylib/hkp_legacy.py` 在安装时把 EDF4.1（hk_2014 二进制 tagfile）和 EDF5（hk_2015 TAG0）地图的 `collision.hkt`
 转成 EDF6 原版地图同款的 Havok 2020 `hknpPhysicsSceneData`，让 `tools/make_map_underlay.py`（托底场）和
-`tools/make_destruct_data.py`（可挖地块）能处理这 11 张图。转换照抄游戏运行时迁移（`src/legacymap.cpp` 调用的
-Havok `hkpPhysicsMigrationUtils` 0x160B950）的规则，下面是依据。RVA 均为 Steam 版 `EDF.dll`（0x678CCB46），汇编以
+`tools/make_destruct_data.py`（可挖地块）能处理这 11 张图。转换照抄游戏自带的 Havok 迁移
+`hkpPhysicsMigrationUtils` 0x160B950（ragdoll 加载 0x11A5270 遇到 `hkpPhysicsData` 时调用）的规则，下面是依据。RVA 均为 Steam 版 `EDF.dll`（0x678CCB46），汇编以
 `vanilla-code` 索引为准。
 
 ## 加载路径与格式无关
 
 - 地图碰撞：0x9908A0 → 0xF0A220 → `hkRootLevelContainer::findVariant` 0xF09810，按类型找 `hknpPhysicsSceneData`；
-  路径上没有按地图名 / 来源分支。2020 文件不经过迁移；`src/legacymap.cpp` 的钩子先问原版查找，2020 文件直接返回，
-  所以转好的 MAD 走的就是原版地图的路。
+  路径上没有按地图名 / 来源分支，所以转好的 MAD 走的就是原版地图的路。地图加载 0x18C5E0 只在 0x18CB31 找
+  `hknpPhysicsSceneData`，结果在 0x18CB4B 不判空直接用：未转换的 2014 / 2015 MAD 必崩。插件曾在 0x18CB31 挂运行时
+  迁移钩子（已删的 legacymap 模块），安装期转换上线后实机第四轮确认全部旧图都走 2020 文件、钩子从未迁移过，
+  2026-12-01 删除（拍板台 pr467-8a9f3460）；安装器对每张旧图无条件转换、转不了就报错，不留未转换的 MAD。
 - 场景装载 0x17D2A0：逐个 `bodyCinfo` 原样复制（含 position / orientation，`plVar4[6..9]`），
   `materialId`、`motionPropertiesId` 置 0xFFFF（统一用共享材质 / 运动属性，文件里的值不读）；形状里三角形
   material 值为 0xFFFF 时编解码器 0x11B8800 直接返回；λ 0x183000 把形状属性 0xF201 字符串哈希进 userData，

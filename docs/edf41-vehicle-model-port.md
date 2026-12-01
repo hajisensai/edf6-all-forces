@@ -24,7 +24,7 @@
 - 406 在 EDF6 中缺失的音效 preset 只替换为已验证同一原 bank、同一 cue 的 504 命名；45 个 MAB 音效事件保留原时间与定位点。全部特殊载具的类音效表和 MAB 事件都会校验 preset 存在，且 cue 位于该载具实际加载或常驻的 bank；注册名存在而 bank 未加载也会被拒绝。16 种原武器补齐 HUD 名称。
 - 4.1 的 `_light.rab` 是源安装也不存在的可选次模型；不把它视为可用模型或作为缺失资源补造。实际主模型独立保留。
 
-EDF6 的 ragdoll loader 已内置旧 `hkpPhysicsData` 到 `hknpPhysicsSceneData` 的迁移，并保留刚体名称，见 `src/legacymap.cpp` 开头及对应 native RVA。这里通过该正常加载路径使用源 SHKT。
+EDF6 的 ragdoll loader 已内置旧 `hkpPhysicsData` 到 `hknpPhysicsSceneData` 的迁移，并保留刚体名称（ragdoll 加载 0x11A5270 → `hkpPhysicsMigrationUtils` 0x160B950，见 docs/legacy-map-collision-re.md）。这里通过该正常加载路径使用源 SHKT。
 
 ## M 直接摆放与呼叫原型分离
 

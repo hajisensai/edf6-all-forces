@@ -1,12 +1,10 @@
-// The EDF4.1 port's installers (edf41*.cpp, legacymap.cpp).
+// The EDF4.1 port's installers (edf41*.cpp).
 #pragma once
 #include <Windows.h>
 #include <cstddef>
 #include <cstdint>
 
 namespace crew {
-// legacymap.cpp: EDF4.1 maps' Havok 2014 collision migrated to hknp on the map path (plan P6).
-bool InstallLegacyMap() noexcept;
 // edf41sound.cpp: EDF4.1's weapon SE bank and voice banks beside EDF6's own (plan P7).
 bool InstallEdf41Sound() noexcept;
 // edf41ai.cpp: the converted EDF4.1 Hectors attack as 4.1's do (per-arm range gate, back-off cycle).
