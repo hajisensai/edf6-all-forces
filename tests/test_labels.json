@@ -1695,6 +1695,14 @@
     "tests/doll_follow_guard.py"
    ]
   },
+  "doll_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "dreadnought_deck": {
    "labels": [
     "plugin-air",
