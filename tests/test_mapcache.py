@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import coderecipe
 import ledger
 import mapcache
 import make_map_underlay as mmu
@@ -106,6 +107,16 @@ class Memo(unittest.TestCase):
                                 lambda n: sha256(self.files['M.MAC']) if n == 'M.MAC' else mapcache.UNKNOWN)
         self.assertEqual(self.memo.lookup('M', self.ctx, rec), b'x')
         self.assertNotIn('M.MAC', calls)
+
+
+class Context(unittest.TestCase):
+    def test_recipe_is_the_release_one(self) -> None:
+        """mapcache reads the recipe from coderecipe (not buildcache, which reaches every generator): the same digest
+        buildcache ships in the release's asset_recipes.json for the frozen installer."""
+        import buildcache
+        shipped = buildcache.source_recipes(coderecipe.ROOT)
+        for generator in buildcache.RECIPE_ONLY:
+            self.assertEqual(mapcache.context(generator)['recipe'], shipped[generator], generator)
 
 
 class StockBasis(unittest.TestCase):

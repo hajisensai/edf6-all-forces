@@ -8,7 +8,6 @@ tables and the optional stock-helicopter requests deliberately stay outside this
 """
 from __future__ import annotations
 
-import ast
 import json
 import os
 from pathlib import Path
@@ -17,10 +16,10 @@ from typing import Any
 
 import ledger
 import xm_units
+from coderecipe import MODULE_FOLDERS, RECIPES, _PARSED, digests, source_modules
 from modfiles import atomic_write, sha256, sha256_file
 
 MANIFEST = '.edf6vc_builds.json'
-RECIPES = 'asset_recipes.json'
 GROUPS = ('jets', 'sub', 'katyusha', 'artillery', 'chute', 'drill', 'emc', 'ultimate', 'barrage', 'sidecar', 'sedan', 'vulcan', 'bmpt', 'quadvulcan', 'emp', 'tunguska', 'pzh2000', 'sturmtiger', 'ciws_phalanx', 'flak88', 'apocalypse', 'gdf005', 'laser', 'railgun', 'tos1', 'patriot', 'bigmap', 'sazabi', 'dreadnought', 'c130', 'helicarrier', 'dolls', 'proteus', 'optics', 'aura_vehicles')
 MODEL_INPUTS = {'artillery': 'twin_tank', 'drill': 'drill_tank', 'sazabi': 'sazabi', 'dreadnought': 'dreadnought', 'c130': 'c130', 'helicarrier': 'helicarrier', 'dolls': ('doll_nailong', 'doll_tomori'), 'jets': 'arsenal_bird', 'vulcan': 'wt_m163', 'bmpt': 'wt_bmpt', 'quadvulcan': 'wt_m163', 'tunguska': 'wt_tunguska',
                 'pzh2000': 'wt_pzh2000', 'sturmtiger': 'wt_sturmtiger',
@@ -38,7 +37,6 @@ MODEL_INPUTS.update({key: xm_units.folder(key) for key in XMORPH})
 # Steps with no build group whose code version the installer still needs (pylib/mapcache.py keys its memo by it): their
 # recipe is in asset_recipes.json beside the groups'.
 RECIPE_ONLY = ('map_underlay', 'destruct_data')
-MODULE_FOLDERS = ('tools', 'pylib', 'testrange', 'autoturret/tools')
 
 
 def generator(group: str) -> str:
@@ -54,84 +52,8 @@ def tool(group: str) -> Any:
     return module.builder(group) if group in XMORPH else module
 
 
-def source_modules(root: str) -> dict[str, Path]:
-    """Unique local modules from the runtime/frozen search set; reject Windows stem aliases.
-
-    Choosing either duplicate silently would fingerprint or freeze a different implementation from the one
-    normal source imports execute. CLI wrappers must have their own module names.
-    """
-    base = Path(root).resolve()
-    modules: dict[str, Path] = {}
-    names: dict[str, Path] = {}
-    for folder in MODULE_FOLDERS:
-        for path in sorted((base / folder).glob('*.py')):
-            if not path.is_file():
-                continue
-            identity = path.stem.casefold()
-            if identity in names:
-                raise ValueError(f'duplicate local module {identity!r}: {names[identity]} and {path}')
-            names[identity] = path
-            modules[path.stem] = path
-    return modules
-
-
-def _imports(raw: bytes) -> set[str]:
-    """The top-level names a module imports (also function-local imports and importlib.import_module of a constant or
-    of a module-level table's values)."""
-    imports: set[str] = set()
-    tree = ast.parse(raw)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            imports.update(a.name.split('.')[0] for a in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imports.add(node.module.split('.')[0])
-        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == 'import_module' and node.args:
-            arg = node.args[0]
-            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                imports.add(arg.value)
-            elif isinstance(arg, ast.Subscript) and isinstance(arg.value, ast.Name):
-                for assignment in tree.body:
-                    targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target] if isinstance(assignment, ast.AnnAssign) else []
-                    if any(isinstance(t, ast.Name) and t.id == arg.value.id for t in targets):
-                        imports.update(ast.literal_eval(assignment.value).values())
-    return imports
-
-
-_PARSED: dict[tuple, tuple[str, set[str]]] = {}   # (path, size, mtime) -> (digest, every top-level name it imports)
-
-
 def _recipes(root: str, groups: tuple[str, ...]) -> dict[str, str]:
-    """Each of `groups`' recipe: the digest of its generator's local dependency closure. Only the modules some closure
-    reaches are read and parsed, each once per call (a module outside every closure cannot change a recipe) and once per
-    process while its file is unchanged (path, size and mtime: the tests ask for one group after another, 2026-11-30:
-    parsing the closure again for each of 12 calls was 32 s of one spawn-catalog shard's 83)."""
-    modules = source_modules(root)
-    digests: dict[str, str] = {}
-    dependencies: dict[str, set[str]] = {}
-
-    def read(name: str) -> set[str]:
-        if name not in dependencies:
-            path = modules[name]
-            st = path.stat()
-            key = (os.path.normcase(str(path)), st.st_size, st.st_mtime_ns)
-            if key not in _PARSED:
-                raw = path.read_bytes()
-                _PARSED[key] = (sha256(raw), _imports(raw))
-            digests[name] = _PARSED[key][0]
-            dependencies[name] = _PARSED[key][1] & modules.keys()
-        return dependencies[name]
-
-    out = {}
-    for group in groups:
-        seen: set[str] = set()
-        pending = [generator(group)]
-        while pending:
-            name = pending.pop()
-            if name not in seen:
-                seen.add(name)
-                pending.extend(read(name) - seen)
-        out[group] = sha256(json.dumps({n: digests[n] for n in sorted(seen)}, sort_keys=True).encode())
-    return out
+    return digests(root, {group: generator(group) for group in groups})
 
 
 def source_recipes(root: str) -> dict[str, str]:

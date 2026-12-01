@@ -2,8 +2,8 @@
 
 Both are pure functions of the files they read and of their code: a map's result is remembered under what its build
 read (each file's name and the sha256 of its bytes, None for a file that was not there) and its context (the
-generator's recipe: buildcache's import-closure digest, also in the frozen installer's asset_recipes.json; the native
-helpers, Python's and numpy's versions: derivedcache.environment; the switches the build takes). A later install
+generator's recipe: coderecipe's import-closure digest, also in the frozen installer's asset_recipes.json; the native
+helpers, Python's and numpy's versions: coderecipe.environment; the switches the build takes). A later install
 first reads the same files again: only when every one of an entry's files has the recorded bytes and the context is the
 same is its value taken; anything else builds again (and records the new entry). A hit is the very value the build
 gave for those inputs, never an older one for other inputs.
@@ -52,9 +52,9 @@ _CONTEXT: dict[str, dict[str, Any]] = {}
 def context(generator: str, **extra: Any) -> dict[str, Any]:
     """The code a build of `generator` (a buildcache recipe name: 'map_underlay', 'destruct_data') runs, and `extra`."""
     if generator not in _CONTEXT:
-        import buildcache
-        import derivedcache
-        _CONTEXT[generator] = {'recipe': buildcache.recipes()[generator], 'environment': derivedcache.environment()}
+        import coderecipe   # not buildcache: it names every generator (see coderecipe)
+        _CONTEXT[generator] = {'recipe': coderecipe.recipe(generator, 'make_' + generator),
+                               'environment': coderecipe.environment()}
     return {'version': VERSION, 'generator': generator, **_CONTEXT[generator], **extra}
 
 

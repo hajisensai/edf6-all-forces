@@ -50,7 +50,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import bigmap  # noqa: E402
 import block_visibility  # noqa: E402
-import checklock  # noqa: E402
 import cpk  # noqa: E402
 import crilayla  # noqa: E402
 import gamedir  # noqa: E402
@@ -65,6 +64,7 @@ import mdb  # noqa: E402
 import mdb_bounds  # noqa: E402
 import model_workers  # noqa: E402
 from modfiles import sha256, sha256_file  # noqa: E402
+import procpriority  # noqa: E402
 
 OWNER = 'mapunderlay'   # pylib/ledger.py OWNERS
 ARCHIVES = ('Root.cpk', 'Chunk01.cpk', 'Chunk02.cpk')   # the archives with a MAP folder (no file is in two of them)
@@ -465,16 +465,16 @@ def _destruct_job(root: str, name: str) -> tuple[str, float, bytes, bool]:
 
 
 def workers(jobs: int) -> int:
-    """Processes for `jobs` maps: one a core but the cores a running game keeps (pylib/checklock.game_cores: the game
+    """Processes for `jobs` maps: one a core but the cores a running game keeps (pylib/procpriority.game_cores: the game
     and the desktop stay smooth beside an install), MAP_MEMORY each of the memory free now (2 GiB kept), at most
     WORKERS."""
     cores = os.cpu_count() or 1
-    return model_workers.workers_for(2 * (cores - checklock.game_cores(cores)), model_workers.available_memory(),
+    return model_workers.workers_for(2 * (cores - procpriority.game_cores(cores)), model_workers.available_memory(),
                                      min(WORKERS, jobs), MAP_MEMORY)
 
 
 def _worker_start() -> None:
-    checklock.below_normal()   # idle class: the user's programs (a game) first, the maps on what they leave
+    procpriority.below_normal()   # idle class: the user's programs (a game) first, the maps on what they leave
 
 
 class _Pool:
