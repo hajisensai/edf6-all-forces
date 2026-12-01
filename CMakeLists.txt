@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
+# The debug information format as a target property (/Z7 for the compile cache: cmake/compiler_cache.cmake).
+if(POLICY CMP0141)
+  cmake_policy(SET CMP0141 NEW)
+endif()
 project(EDF6VehicleCrew VERSION 0.8.0 LANGUAGES CXX)
+
+# The compile cache shared by the worktrees, debug information only where it is used (cmake/compiler_cache.cmake).
+include("${CMAKE_SOURCE_DIR}/cmake/compiler_cache.cmake")
+edf6_exe_no_debug_at_end()
 
 include("${CMAKE_SOURCE_DIR}/cmake/test_pythonpath.cmake")
 # Every exe / DLL this file builds carries a version resource (cmake/versioninfo.cmake: antivirus false positives).
@@ -1386,6 +1394,10 @@ foreach(_shard RANGE ${_cockpit_last})
 endforeach()
 # Every generated ground vehicle's seats have their first-person eye: fitted, grafted, rebuilt on a fit change.
 add_test(NAME cockpit_coverage_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cockpit_coverage_guard.py")
+# The compile cache's launcher keeps ninja's header dependencies in this worktree (cmake/compiler_cache.cmake).
+add_test(NAME cc_launcher COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cc_launcher_test.py")
+# tools/check.py builds only what the chosen tests run and configures only when build/ is not set up as build.cmd would.
+add_test(NAME check_build_targets COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/check_build_targets_test.py")
 # Every gun camera seat (remote_display) of a V603 vehicle sees along its gun at every elevation: nothing of the vehicle
 # swings through the aim line from its eye (pylib/cockpit_sweep.py; the TOS-1's launcher pack did from 31 deg up).
 add_test(NAME gun_camera_sweep_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/gun_camera_sweep_guard.py")
@@ -3292,6 +3304,7 @@ set_tests_properties(vulcan_rotor_native PROPERTIES SKIP_RETURN_CODE 77)
 
 # Production-source fixtures use function sections so unrelated game entry points
 # are discarded; the exercised runtime paths still execute the real implementation.
+# Extra arguments after the source go to the test's command (files it reads: by path, not __FILE__, tools/cc_launcher.cpp).
 function(edf6_feedback_fixture target test_name source)
     add_executable(${target} EXCLUDE_FROM_ALL ${source})
     target_include_directories(${target} PRIVATE src common third_party/EDFModLoader "${CMAKE_BINARY_DIR}/generated")
@@ -3299,7 +3312,7 @@ function(edf6_feedback_fixture target test_name source)
     target_compile_options(${target} PRIVATE /W4 /WX /utf-8 /permissive- /Gy)
     target_link_options(${target} PRIVATE /OPT:REF)
     add_dependencies(offline_checks ${target})
-    add_test(NAME ${test_name} COMMAND ${target})
+    add_test(NAME ${test_name} COMMAND ${target} ${ARGN})
 endfunction()
 edf6_feedback_fixture(sub_support_net_test sub_support_net tests/sub_support_net_test.cpp)
 target_sources(sub_support_net_test PRIVATE src/sub_support_net.cpp)
@@ -3327,7 +3340,8 @@ edf6_feedback_fixture(enemy_control_catalog_test enemy_control_catalog tests/ene
 edf6_feedback_fixture(enemy_control_native_fixture enemy_control_native_fixture tests/enemy_control_native_fixture.cpp)
 edf6_feedback_fixture(enemy_control_native_look_test enemy_control_native_look tests/enemy_control_native_look_test.cpp)
 edf6_feedback_fixture(enemy_control_net_fixture enemy_control_net_runtime tests/enemy_control_net_fixture.cpp)
-edf6_feedback_fixture(enemy_control_legacy_robo_test enemy_control_legacy_robo tests/enemy_control_legacy_robo_test.cpp)
+edf6_feedback_fixture(enemy_control_legacy_robo_test enemy_control_legacy_robo tests/enemy_control_legacy_robo_test.cpp
+    "${CMAKE_SOURCE_DIR}/edf41port/objects/OBJECT/UFOROBO401.SGO")
 target_sources(enemy_control_legacy_robo_test PRIVATE src/enemy_control_logic.cpp)
 add_test(NAME enemy_control_native_audit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/enemy_control_native_audit.py" "${EDF6_NATIVE_DLL}")
 add_test(NAME enemy_control_native_look_audit COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/enemy_control_native_look_audit.py" "${EDF6_NATIVE_DLL}")

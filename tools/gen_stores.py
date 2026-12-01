@@ -86,9 +86,15 @@ def render() -> str:
 
 def main(argv: list[str]) -> int:
     text = render()
-    if '--check' in argv:
+    current = None
+    if os.path.isfile(OUT):
         with open(OUT, encoding='utf-8', newline='') as f:
-            return 0 if f.read().replace('\r\n', '\n') == text else 1
+            current = f.read().replace('\r\n', '\n')
+    if '--check' in argv:
+        return 0 if current == text else 1
+    if current == text:   # unchanged: keep its time, or every build after (tools/check.py runs this) recompiles its includers
+        print(OUT, 'is current')
+        return 0
     with open(OUT, 'w', encoding='utf-8', newline='\n') as f:
         f.write(text)
     print('wrote', OUT)
