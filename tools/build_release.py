@@ -50,6 +50,7 @@ RELEASE_MODELS = ('twin_tank', 'drill_tank', 'sazabi', 'dreadnought', 'c130', 'h
 # and every ported X-Morph unit's folder (pylib/xm_units.py; the model pack's, never the repository's: the share package's
 # run_export.py EXTERNAL_MODELS lists the same folders, CLAUDE.md)
 RELEASE_MODELS += tuple(xm_units.folder(u.key) for u in xm_units.ported())
+RELEASE_MODELS += ('doll_nailong', 'doll_tomori')   # pylib/doll_model.py: the doll drone's GMod dolls and their voices (tools/prep_gmod_doll.py)
 RELEASE_MODELS += ('xm_maps',)   # tools/make_xm_maps.py MODEL_DIR: X-Morph's maps, built by the developer
 RELEASE_MODELS += ('worldmap_tex',)   # pylib/worldmap.py TEXTURE_DIR: the world map's NASA Blue Marble JPEG tile pyramid (tools/worldmap_basemap.py tiles)
 
