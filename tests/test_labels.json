@@ -5232,6 +5232,15 @@
    ],
    "scripts": []
   },
+  "local_player_soldier": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-support",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "lock_cue": {
    "labels": [
     "plugin-core",
@@ -16070,7 +16079,14 @@
     "edf41",
     "edf5",
     "installer",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
     "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
     "plugin-support",
     "pylib-model",
     "test-data",

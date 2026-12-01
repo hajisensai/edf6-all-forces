@@ -2522,6 +2522,13 @@ target_link_libraries(command_identity_test PRIVATE edf6common)
 target_include_directories(command_identity_test PRIVATE src common third_party/EDFModLoader)
 target_compile_options(command_identity_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME command_identity COMMAND command_identity_test "${EDF6_NATIVE_DLL}")
+# This machine's player soldiers by what they are (soldier_identity.h LocalPlayerSoldier), split screen's second too.
+add_executable(local_player_soldier_test EXCLUDE_FROM_ALL tests/local_player_soldier_test.cpp)
+target_link_libraries(local_player_soldier_test PRIVATE edf6common)
+target_include_directories(local_player_soldier_test PRIVATE src common third_party/EDFModLoader)
+target_compile_options(local_player_soldier_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks local_player_soldier_test)
+add_test(NAME local_player_soldier COMMAND local_player_soldier_test)
 # Object references on the wire (net_object_ref.h): a player by its slot, anything else by its NetId.
 add_executable(net_object_ref_test EXCLUDE_FROM_ALL tests/net_object_ref_test.cpp)
 target_include_directories(net_object_ref_test PRIVATE src)

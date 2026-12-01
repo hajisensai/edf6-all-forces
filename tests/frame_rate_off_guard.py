@@ -51,8 +51,10 @@ fr = code(read('src', 'frame_rate.cpp'))
 m = re.search(r'void InstallFrameRate\(\) noexcept \{\n(.*?)\n\}\n', fr, re.S)
 check(m, 'InstallFrameRate found')
 body = m.group(1)
-off = body.find('if(c.frameRateCap==framerate::kOff)return;')
-check(off >= 0, 'InstallFrameRate returns at FrameRateCap=0')
+# The return says so first (its FRAMERATE line: tools/perf_report.py notes the game's own pacing), nothing else.
+off_return = re.search(r'if\(c\.frameRateCap==framerate::kOff\) \{\s*Log\("FRAMERATE [^"]*"[^;]*\);\s*return;\s*\}', body)
+check(off_return, 'InstallFrameRate logs and returns at FrameRateCap=0')
+off = off_return.start() if off_return else -1
 first = min(i for i in (body.find('Install'), body.find('Swap'), body.find('framerateview::')) if i >= 0)
 check(off < first, 'nothing is installed before the FrameRateCap=0 return')
 

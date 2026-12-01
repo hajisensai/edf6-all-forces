@@ -220,6 +220,18 @@ def main() -> int:
     if 'm.team' not in receive or 'PlayerHuman()' not in receive:
         fail('src/barrage.cpp: a barrage whose caller is not here neither warns nor fires from a stand-in of its side')
 
+    # This machine's player is what the soldier is (soldier_identity.h LocalPlayerSoldier: any local pad, offline split
+    # screen's second too), never "the camera's player" (PlayerHuman: null before the first camera step, the first camera's
+    # only): a vehicle request's, a commander's leader, a Vehicler's start / delivery.
+    if 'p.local=LocalPlayerSoldier(who)' not in code_only(read(root, 'src/player_vehicle.cpp')):
+        fail("src/player_vehicle.cpp: a vehicle request is this machine's by the camera player, not LocalPlayerSoldier")
+    commander = code_only(read(root, 'src/commander.cpp'))
+    if 'PlayerHuman(' in body(commander, 'void Activate(') or 'PlayerRequesterOf(human,offlinePlan.requester)' not in commander:
+        fail("src/commander.cpp: an offline commander's leader is not the soldier that asked (its requester slot)")
+    for rel in ('src/vehicler_start.cpp', 'src/zw_vehicle_dispatch.cpp'):
+        if re.search(r'[!=]=\s*PlayerHuman\(\)', code_only(read(root, rel))):
+            fail(f"{rel}: this machine's player told by PlayerHuman (the camera's): LocalPlayerSoldier")
+
     for rel, pattern, least in VERSIONS:
         found = re.search(pattern, code_only(read(root, rel)))
         if not found or int(found.group(1)) < least:

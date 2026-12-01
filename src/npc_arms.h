@@ -19,9 +19,11 @@ void LocalRequesterArms(support_net::RequesterArms* out) noexcept;
 // empty or no series / hand weapon; `slots` of them): what it plays, not the save (a test range loadout, a plugin class:
 // npc_arms.cpp ReadLive). False: no soldier class, or it or the game status's records not readable.
 bool PlayerLoadout(const unsigned char* soldier,int* cls,int* equipped,int slots) noexcept;
-// A commander's NPC request: kind `kind` carries this player's own weapon of that kind's series (npc_tier.h PickBase: the
-// equipped one, else the best owned; no tier down), every other kind none. All zero as LocalRequesterArms' are.
-void CommanderRequesterArms(int kind,support_net::RequesterArms* out) noexcept;
+// A commander's NPC request: kind `kind` carries live player soldier `soldier`'s own weapon of that kind's series
+// (npc_tier.h PickBase: the equipped one, else the best owned; no tier down), every other kind none. All zero as
+// LocalRequesterArms' are. The soldier is the one the commander frame runs on (commander.cpp Ask), not PlayerHuman: that is
+// the camera's (set by its first step, null before), and the commander asks from the soldier's first frames.
+void CommanderRequesterArms(const unsigned char* soldier,int kind,support_net::RequesterArms* out) noexcept;
 // Each soldier of `plan` given this machine's player's weapons of its kind (LocalRequesterArms: its main hand and, a
 // Fencer kind's, its second hand; a unit not a soldier: 0): the plans this machine builds as their requester (an offline
 // call or rescue, a host's mission crew). A Fencer the planner already gave both hands (a preset's #R:L,

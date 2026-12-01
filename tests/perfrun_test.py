@@ -365,6 +365,32 @@ def c_format(path: str, head: str) -> str:
     return re.sub(r'%(?:ll|l)?([udXs])', lambda m: '%' + ('d' if m[1] in 'ud' else m[1]), fmt)
 
 
+def pacing_note() -> None:
+    """The Frames note on a run whose Present waited for the display (sync interval 1), read from the plugin's own
+    FRAMERATE lines (src/frame_rate.cpp): at FrameRateCap=0 and at a cap with vsync; none at sync interval 0."""
+    off = c_format('src/frame_rate.cpp', 'FRAMERATE FrameRateCap=0')
+    sync = c_format('src/frame_rate.cpp', 'FRAMERATE display')
+    with tempfile.TemporaryDirectory() as d:
+        log = os.path.join(d, 'vehiclecrew.log')
+        cases = (([off % 8], {'sync': 1, 'cap': 0, 'hz': None}, 'FrameRateCap=0'),
+                 ([sync % (60, 60, 1, 8)], {'sync': 1, 'cap': 60, 'hz': 60}, 'cap 60 at a 60 Hz display'),
+                 ([off % 8, sync % (144, 170, 0, 8)], {'sync': 0, 'cap': 170, 'hz': 144}, None),
+                 ([], None, None))
+        for rows, want, says in cases:
+            with open(log, 'w', encoding='utf-8') as f:
+                f.writelines(f'[13:00:00.000] {r}\n' for r in rows)
+            got = perf_report.read_pacing(log)
+            check(got == want, f'read_pacing {rows}: {got}')
+            note = perf_report.pacing_note(got)
+            check((note is None) == (says is None) and (says is None or (says in note and 'not what a player sees' in note)),
+                  f'pacing_note {rows}: {note}')
+        with open(log, 'w', encoding='utf-8') as f:
+            f.write(f'[13:00:00.000] {off % 8}\n')
+        with open(os.path.join(d, 'run.json'), 'w', encoding='utf-8') as f:
+            json.dump({'scenario': 'bench:0', 'warm': 30, 'windows': {'cpu': [0, 10]}}, f)
+        check('Pacing: sync interval 1' in perf_report.report(d), 'report.md carries the pacing note under Frames')
+
+
 def probe_parsing() -> None:
     """The measurement probes' rows (src/perf_probe.cpp, crew.cpp PerfTick) and their parsers (cpu-1, hitch-1, hitch-5,
     gpu-2, latency-2, net-1, cpu-11), the rows made from the plugin's own format strings."""
@@ -1485,6 +1511,7 @@ ini_option()
 scenarios()
 report_parsing()
 probe_parsing()
+pacing_note()
 hitch_rows()
 census_scaling()
 perfrun_probe_options()

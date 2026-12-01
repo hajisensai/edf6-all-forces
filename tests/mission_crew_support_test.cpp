@@ -29,7 +29,8 @@ bool NpcRestoreMissionSeat(unsigned char*,unsigned char*) noexcept {return true;
 bool SupportSoldiersReady() noexcept {return ready;}
 bool ReadNativeObjectId(const unsigned char* p,unsigned char* id) noexcept {std::memset(id,0,32);id[0]=p==vehicle ? 5 : 6;return true;}
 unsigned char* MissionVehicleById(const unsigned char* id) noexcept {return id && id[0]==5 && !vehicle[kDead] ? vehicle : nullptr;}
-unsigned char* PlayerHuman() noexcept {return vehicle;}
+bool playerSeen=true;   // PlayerHuman: this machine's camera player seen (false before its first camera step)
+unsigned char* PlayerHuman() noexcept {return playerSeen ? vehicle : nullptr;}
 bool SeatPoint(const unsigned char*,unsigned seat,float* at,float* reach) noexcept {at[0]=static_cast<float>(seat*2);at[1]=at[2]=0;*reach=3;return true;}
 // The crew colours (support_dispatch.cpp, stage 5): the host's variant for each crew seat, and the file a peer makes it from.
 std::uint32_t crewCatalogAsked=0;std::uint64_t crewVariant=0;bool lookHere=true;
@@ -65,7 +66,7 @@ std::uint64_t SubmitPreparedSupportPlan(const SupportPlan&) noexcept {return ++s
 namespace {
 int checks=0;
 void Check(bool b,const char* what){++checks;if(!b){std::fprintf(stderr,"FAIL %s\n",what);std::exit(1);}}
-void Reset(){using namespace crew;ResetMissionCrewSupport();teamReady=true;spawned=deleted=boards=releases=retries=failAt=0;sessionFlag=false;ready=true;active=true;unholds=0;
+void Reset(){using namespace crew;ResetMissionCrewSupport();teamReady=true;spawned=deleted=boards=releases=retries=failAt=0;sessionFlag=false;ready=true;active=true;unholds=0;playerSeen=true;
  armsReady=true;localArms={};armsLoad=support_net::PlanResult::ready;armsAsked=0;std::memset(weapons,0,sizeof(weapons));
  std::memset(vehicle,0,sizeof(vehicle));std::memset(seats,0,sizeof(seats));std::memset(people,0,sizeof(people));
  Put<void*>(vehicle,kSelfCtrl,vctrl);Put<int>(vctrl,8,1);Put<void*>(vehicle,kSeats,seats);Put<std::uint64_t>(vehicle,kSeatCount,2);
@@ -208,6 +209,17 @@ int main(){using namespace crew;image=static_cast<unsigned char*>(VirtualAlloc(n
         "each crew seat (leader and member: the rifle templates) carries the builder's rifle pick; the vehicle none");
   Check(Request(vehicle,false) && spawned==2 && weapons[0]==rifle && weapons[1]==rifle && armsAsked==1,
         "offline: the crew made with that weapon once it is loaded");
+  // The mission's first vehicle frames come before this machine's first camera step (PlayerHuman null): no plan then,
+  // offline as on the host, so the crew is never made without the player's weapons for want of reading them.
+  Reset();localArms.kind[static_cast<int>(SupportWeapon::rifle)]=rifle;playerSeen=false;
+  Check(!Request(vehicle,false) && spawned==0 && releases==0 && armsAsked==0,"offline: before the player is seen no crew plan (asked again)");
+  playerSeen=true;
+  Check(Request(vehicle,false) && spawned==2 && weapons[0]==rifle && weapons[1]==rifle,"offline: once seen, made with its weapon");
+  Reset();sessionFlag=true;localArms.kind[static_cast<int>(SupportWeapon::rifle)]=rifle;playerSeen=false;
+  const auto before1=submitted;
+  Check(!Request(vehicle,false) && submitted==before1 && armsAsked==0,"host: before its player is seen no crew plan");
+  playerSeen=true;
+  Check(Request(vehicle,false) && submitted==before1+1,"host: once seen, submitted");
   Reset();localArms.kind[static_cast<int>(SupportWeapon::rifle)]=rifle;armsLoad=support_net::PlanResult::pending;
   Check(!Request(vehicle,false) && spawned==0 && releases==0,"its weapon still loading: nothing made, the old riders kept (asked again)");
   armsLoad=support_net::PlanResult::refused;
