@@ -30,11 +30,31 @@ class Memo(unittest.TestCase):
     def recorder(self) -> mapcache.Recorder:
         return mapcache.Recorder(lambda n: self.files.get(n.upper()))
 
-    def record(self, value: object) -> None:
+    def record(self, value: object, outs: dict[str, str] | None = None) -> None:
         read = self.recorder()
         for n in ('M.MAD', 'M.MAC', 'M.RAB'):
             read(n)
-        self.memo.store('M', self.ctx, read.reads(), value)
+        self.memo.store('M', self.ctx, read.reads(), value, outs)
+
+    def test_settled_is_the_value_whose_result_the_files_hold(self) -> None:
+        """A build that wrote its result over a file it read (another step's map, underlaid): the next install reads
+        that result; the entry is then the one whose result is on disk, nothing to build (a build of its own result is
+        not always the same bytes: the key would never settle)."""
+        self.record(b'x', {'M.MAD': sha256(b'mad underlaid')})
+        self.files['M.MAD'] = b'mad underlaid'
+        self.assertIsNone(self.memo.lookup('M', self.ctx, self.recorder()))
+        self.assertEqual(self.memo.settled('M', self.ctx, self.recorder()), b'x')
+        self.assertIsNone(self.memo.settled('M', {**self.ctx, 'recipe': 'r2'}, self.recorder()))
+        self.files['M.MAC'] = b'mac2'       # another file than the result's changed since: built again
+        self.assertIsNone(self.memo.settled('M', self.ctx, self.recorder()))
+        self.files['M.MAC'] = b'mac'
+        self.files['M.MAD'] = b'mad underlaid twice'
+        self.assertIsNone(self.memo.settled('M', self.ctx, self.recorder()))
+
+    def test_no_outs_never_settled(self) -> None:
+        self.record(b'x')
+        self.assertIsNone(self.memo.settled('M', self.ctx, self.recorder()))
+        self.assertEqual(self.memo.lookup('M', self.ctx, self.recorder()), b'x')
 
     def test_hit_is_the_recorded_value_of_the_same_bytes(self) -> None:
         self.record({'out': b'x'})
@@ -128,9 +148,10 @@ class StockBasis(unittest.TestCase):
             led.put(mmu.OWNER, 'MAP/S.MAD', b'mad')
             led.put(mmu.OWNER, 'MAP/S.MAC', b'mac')
             led.put('edf41maps', 'MAP/E.MAD', b'mad')
-            self.assertEqual(mmu.stock_basis(led, 'S'), ('MAD', 'MAC'))
-            self.assertEqual(mmu.stock_basis(led, 'E'), ())
-            self.assertEqual(mmu.stock_basis(led, 'NONE'), ())
+            self.assertEqual(mmu.stock_basis(led, 'E'), ('MAC', 'RAB'))   # its MAD is the step's
+            # a file Mods does not hold is read from stock either way: the key is the same before and after `sweep`
+            self.assertEqual(mmu.stock_basis(led, 'NONE'), ('MAD', 'MAC', 'RAB'))
+            self.assertEqual(mmu.stock_basis(led, 'S'), ('MAD', 'MAC', 'RAB'))
 
 
 class Writes(unittest.TestCase):

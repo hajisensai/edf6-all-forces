@@ -8,6 +8,13 @@ first reads the same files again: only when every one of an entry's files has th
 same is its value taken; anything else builds again (and records the new entry). A hit is the very value the build
 gave for those inputs, never an older one for other inputs.
 
+A build that writes its result over files it reads (the underlay of a map another step wrote: that step leaves its
+file, now underlaid, as it is) reads its own result at the next install, and a build of its own result is not always
+the same bytes (map_underlay's retiling): its key would never settle. So an entry also records the sha256 of the files
+its result writes (`store`'s `outs`), and `settled` takes its value when the files hold that result now (every file
+the result wrote has the recorded result's bytes, every other file its recorded input's): what is on disk is then that
+very build's result, nothing to build or write. 2026-12-02: the four EDF4.1 maps were underlaid again at every install.
+
 One folder of the machine (%LOCALAPPDATA%\\edf6-all-forces\\install-cache, beside pylib/checklock.py's lock folder):
 every game folder and every install shares it (the key holds what the value depends on, so sharing can only miss).
 A map's entries are a small manifest (NAMESPACE/<map>.json: the newest KEEP of them) and one blob each, holding its
@@ -115,13 +122,23 @@ class Memo:
 
     def lookup(self, name: str, ctx: dict[str, Any], read: Recorder) -> Any | None:
         """The value recorded for `name` whose files `read` gives with the same bytes, under `ctx`; else None."""
+        return self._find(name, ctx, read, lambda entry: entry['reads'])
+
+    def settled(self, name: str, ctx: dict[str, Any], read: Recorder) -> Any | None:
+        """The value recorded for `name` under `ctx` whose result the files `read` gives hold now (module doc): each
+        file the result wrote with the result's bytes, each other file it read with the bytes it read; else None."""
+        return self._find(name, ctx, read, lambda entry: {**entry['reads'], **entry['outs']} if 'outs' in entry else None)
+
+    def _find(self, name: str, ctx: dict[str, Any], read: Recorder,
+              wanted: Callable[[dict[str, Any]], dict[str, str | None] | None]) -> Any | None:
         ctx_digest = _digest(json.dumps(ctx, sort_keys=True, ensure_ascii=True))
         for entry in self._entries(name):
             if entry.get('context') != ctx_digest:
                 continue
-            reads = entry['reads']
-            if any(read.sha(n) != sha for n, sha in reads.items()):
+            want = wanted(entry)
+            if want is None or any(read.sha(n) != sha for n, sha in want.items()):
                 continue
+            reads = entry['reads']
             key = _key_text(ctx, dict(sorted(reads.items())))
             blob = self.dir / f'{_digest(key)}.bin'
             try:
@@ -138,14 +155,18 @@ class Memo:
             return pickle.loads(data[head:])
         return None
 
-    def store(self, name: str, ctx: dict[str, Any], reads: dict[str, str | None], value: Any) -> None:
-        """Records `value` as `name`'s build under `ctx` of the files `reads` (Recorder.reads)."""
+    def store(self, name: str, ctx: dict[str, Any], reads: dict[str, str | None], value: Any,
+              outs: dict[str, str] | None = None) -> None:
+        """Records `value` as `name`'s build under `ctx` of the files `reads` (Recorder.reads); `outs`: the files its
+        result writes (name -> sha256), for `settled`."""
         key = _key_text(ctx, reads)
         payload = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
         blob = self.dir / f'{_digest(key)}.bin'
         _write(blob, MAGIC + hashlib.sha256(key.encode()).digest() + hashlib.sha256(payload).digest() + payload)
         entry = {'context': _digest(json.dumps(ctx, sort_keys=True, ensure_ascii=True)), 'reads': reads,
                  'blob': blob.name}
+        if outs is not None:
+            entry['outs'] = {n.upper(): sha for n, sha in outs.items()}
         old = [e for e in self._entries(name) if e.get('blob') != blob.name]
         kept = [entry, *old][:KEEP]
         _write(self._manifest(name), json.dumps(kept, sort_keys=True).encode())

@@ -6,8 +6,12 @@ the same tracked vehicles from Root.cpk again: the War Thunder models' collision
 tracked test and the spawn catalog's shards (2026-11-27: about a third of tools/check.py --full's CPU time).
 
 Only when $EDF6_DERIVED_CACHE names a folder (CMakeLists.txt and tools/selftest.py give every test shared_folder(), one
-folder for the whole machine: every worktree's check.py reads the others' entries, a new worktree starts warm): the
-installer and the release never set it and always build. The key holds everything an entry depends on, so sharing it
+folder for the whole machine: every worktree's check.py reads the others' entries, a new worktree starts warm). The
+installer sets $EDF6_INSTALL_DERIVED instead (tools/installer.py: install-cache/derived, beside pylib/mapcache.py's
+memo): it keeps only INSTALL_NAMESPACES, the small results an unchanged reinstall built again for minutes (2026-12-02:
+the test range's 38 ground SGOs, ~140 s of a reinstall of nothing new), trimmed to INSTALL_CAP_BYTES; the big
+intermediate builds (tracked_assets, the models: GBs) are never kept on a player's disk. The key is the same in the
+frozen installer: the recipe is coderecipe.recipe's, the release's asset_recipes.json there. The key holds everything an entry depends on, so sharing it
 between worktrees (different generator sources, different inputs) can only miss, never return another tree's value.
 A machine without the folder (CI's) builds everything for real once. The store is trimmed to CAP_BYTES, least recently
 used first (a hit touches its entry's mtime).
@@ -35,6 +39,9 @@ from coderecipe import environment
 
 ENV = 'EDF6_DERIVED_CACHE'
 CAP_BYTES = 6 << 30
+INSTALL_ENV = 'EDF6_INSTALL_DERIVED'
+INSTALL_NAMESPACES = ('ground_sgo',)
+INSTALL_CAP_BYTES = 256 << 20
 VERSION = 1
 MAGIC = b'EDF6DC1\n'
 T = TypeVar('T')
@@ -46,9 +53,18 @@ def shared_folder() -> Path:
     return Path(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~')) / 'edf6-all-forces' / 'derived-cache'
 
 
-def folder() -> Path | None:
+def folder(namespace: str | None = None) -> Path | None:
+    """The store `namespace`'s entries go to: the tests' ($EDF6_DERIVED_CACHE), else the installer's for its few
+    namespaces ($EDF6_INSTALL_DERIVED); None: build every time."""
     value = os.environ.get(ENV)
+    if not value and namespace in INSTALL_NAMESPACES:
+        value = os.environ.get(INSTALL_ENV)
     return Path(value) if value else None
+
+
+def _cap(root: Path) -> int:
+    value = os.environ.get(ENV)
+    return CAP_BYTES if value and Path(value) == root else INSTALL_CAP_BYTES
 
 
 def _encode(key_text: bytes, payload: bytes) -> bytes:
@@ -69,9 +85,9 @@ def _decode(data: bytes, key_text: bytes) -> bytes | None:
 
 
 def entry_path(namespace: str, key: dict[str, Any]) -> tuple[Path, bytes]:
-    root = folder()
+    root = folder(namespace)
     if root is None:
-        raise RuntimeError(f'${ENV} is not set')
+        raise RuntimeError(f'${ENV} is not set ({namespace})')
     key_text = json.dumps({'version': VERSION, 'namespace': namespace, 'key': key, 'environment': environment()},
                           sort_keys=True, ensure_ascii=True).encode('ascii')
     return root / namespace / (hashlib.sha256(key_text).hexdigest() + '.pickle'), key_text
@@ -79,8 +95,8 @@ def entry_path(namespace: str, key: dict[str, Any]) -> tuple[Path, bytes]:
 
 def fetch(namespace: str, key: Callable[[], dict[str, Any]], build: Callable[[], T]) -> T:
     """`build()`'s value for `key()`: from the store when it holds a whole entry of it, else built and stored. Without
-    $EDF6_DERIVED_CACHE, build() every time (and key() is never made: the frozen installer has no source to hash)."""
-    if folder() is None:
+    $EDF6_DERIVED_CACHE (or the installer's, for INSTALL_NAMESPACES), build() every time (and key() is never made)."""
+    if folder(namespace) is None:
         return build()
     path, key_text = entry_path(namespace, key())
     try:
@@ -96,7 +112,7 @@ def fetch(namespace: str, key: Callable[[], dict[str, Any]], build: Callable[[],
         path.unlink(missing_ok=True)   # torn or foreign: built again below
     value = build()
     _store(path, _encode(key_text, pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)))
-    trim(path.parent.parent, CAP_BYTES)
+    trim(path.parent.parent, _cap(path.parent.parent))
     return value
 
 
@@ -107,10 +123,12 @@ _RECIPES: dict[str, str] = {}   # each group's generator closure: the code this 
 def group_key(root: str, group: str, **extra: Any) -> dict[str, Any]:
     """The key of a build-cache group's (pylib/buildcache.py GROUPS) generated files: the generator's import closure,
     what it reads (the archive, the model and cockpit folders: buildcache.inputs, the installer's incremental-update key
-    of the same build) and `extra` (a switch the build also depends on). Never made in the frozen installer."""
+    of the same build) and `extra` (a switch the build also depends on). The recipe is coderecipe.recipe's (the
+    source's closure, buildcache.source_recipe's digest; the release's asset_recipes.json in the frozen installer)."""
     import buildcache
+    import coderecipe
     if group not in _RECIPES:
-        _RECIPES[group] = buildcache.source_recipe(str(Path(__file__).resolve().parent.parent), group)
+        _RECIPES[group] = coderecipe.recipe(group, buildcache.generator(group))
     return {'group': group, 'recipe': _RECIPES[group], 'inputs': buildcache.inputs(root, group, _INPUTS_MEMO), **extra}
 
 

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import unittest
 
+import bigmap
 import ledger
 import make_destruct_data
 import make_map_underlay as mmu
@@ -45,6 +46,15 @@ def orphan(led: ledger.Ledger, rel: str) -> None:
     led._refresh()
     del led.files[ledger.key(rel)]
     led._save()
+
+
+def mad(collision: bytes) -> bytes:
+    """A map MAD (MARC) holding `collision` as its collision.hkt."""
+    return bigmap.Marc(0, [('collision.hkt', collision), ('other.bin', b'x')]).build()
+
+
+# an XM_STORY_HAWAII.MAD body of the underlay (2026-12-02), and a body of no underlay
+MARKED, UNMARKED = mad(b'TAG0 ... xmhw_g10a_edf6underlay0 ...'), mad(b'TAG0 ... xmhw_g10a_ground0 ...')
 
 
 class Base(unittest.TestCase):
@@ -133,6 +143,28 @@ class Provenance(Base):
         self.assertFalse(os.path.exists(led.disk('MAP/OLD.DESTRUCT')))
         self.assertEqual(read(led.disk('MAP/FOREIGN.DESTRUCT')), b'not ours')
         self.assertEqual(read(led.disk('MAP/HELD.DESTRUCT')), b'held')
+
+    def test_marked_without_history(self) -> None:
+        """A MAD no writer recorded, carrying our underlay's mark (an earlier release's): ours, overwritten and swept;
+        one without the mark stays of unknown origin."""
+        self.assertEqual(ledger.UNDERLAY_TAG, map_underlay.TAG)
+        led = ledger.Ledger(self.root)
+        led.put('jets', 'OBJECT/KEEP.SGO', b'k')
+        write(led.disk('MAP/XM_STORY_HAWAII.MAD'), MARKED)
+        write(led.disk('MAP/XM_ALIEN.MAD'), UNMARKED)
+        write(led.disk('MAP/XM_ALIEN.MAC'), MARKED)     # the mark is a MAD's: any other file is not claimed by it
+        led = fresh(self.root)
+        self.assertEqual(led.history('MAP/XM_STORY_HAWAII.MAD'), {})
+        self.assertEqual(led.state('MAP/XM_STORY_HAWAII.MAD'), ledger.STALE)
+        self.assertFalse(led.blocked('xmmaps', 'MAP/XM_STORY_HAWAII.MAD'))
+        self.assertEqual(led.state('MAP/XM_ALIEN.MAD'), ledger.FOREIGN)
+        self.assertEqual(led.state('MAP/XM_ALIEN.MAC'), ledger.FOREIGN)
+        self.assertEqual(ledger.refused(), [])
+        self.assertTrue(led.blocked('xmmaps', 'MAP/XM_ALIEN.MAD'))
+        self.assertEqual(ledger.refused(), [('MAP/XM_ALIEN.MAD', ['xmmaps'])])
+        self.assertEqual(fresh(self.root).sweep(), [led.disk('MAP/XM_STORY_HAWAII.MAD')])
+        self.assertEqual(read(led.disk('MAP/XM_ALIEN.MAD')), UNMARKED)
+        self.assertEqual(read(led.disk('MAP/XM_ALIEN.MAC')), MARKED)
 
     def test_blocked(self) -> None:
         led = ledger.Ledger(self.root)
@@ -262,6 +294,44 @@ class Underlay(Base):
         self.assertIn(led.disk('MAP/NW_STALE.MAD'), written)
         self.assertEqual(read(led.disk('MAP/NW_STALE.MAD')), NEW)
         self.assertEqual(fresh(self.root).owners('MAP/NW_STALE.MAD'), [mmu.OWNER])
+
+    def test_another_steps_map_underlaid_once(self) -> None:
+        """Another step's map (EDF4.1's): that step leaves its file, underlaid, as it is; the next install reads the
+        underlay's own result and takes it from the memo (mapcache `settled`), not building it again at every install
+        (2026-12-02: the four EDF4.1 maps and their DESTRUCT)."""
+        led = ledger.Ledger(self.root)
+        led.put('edf41maps', 'MAP/E41_MAP.MAD', b'edf41 map')
+        led.put('edf41maps', 'MAP/E41_MAP.MAC', b'mac')
+        written, _skipped = mmu.install(self.root)
+        self.assertEqual(self.built, ['E41_MAP'])
+        self.assertIn(led.disk('MAP/E41_MAP.MAD'), written)
+        self.assertEqual(fresh(self.root).owners('MAP/E41_MAP.MAD'), ['edf41maps'])
+        written, skipped = mmu.install(self.root)
+        self.assertEqual(self.built, ['E41_MAP'])
+        self.assertEqual((written, skipped), ([], []))
+        self.assertEqual(read(led.disk('MAP/E41_MAP.MAD')), NEW)
+
+    def test_marked_without_entry_is_rebuilt(self) -> None:
+        """No entry, no history, but our underlay's mark in the MAD (2026-12-02, XM_STORY_HAWAII.MAD): rebuilt as ours."""
+        write(os.path.join(self.root, 'Mods', 'MAP', 'NW_MARKED.MAD'), MARKED)
+        written, skipped = mmu.install(self.root)
+        path = os.path.join(self.root, 'Mods', 'MAP', 'NW_MARKED.MAD')
+        self.assertEqual(self.built, ['NW_MARKED'])
+        self.assertEqual(skipped, [])
+        self.assertIn(path, written)
+        self.assertEqual(read(path), NEW)
+        self.assertEqual(fresh(self.root).owners('MAP/NW_MARKED.MAD'), [mmu.OWNER])
+        self.assertEqual(ledger.refused(), [])
+
+    def test_unmarked_without_entry_is_refused(self) -> None:
+        """The same without the mark: of unknown origin, left as it is and reported."""
+        path = os.path.join(self.root, 'Mods', 'MAP', 'NW_OTHER.MAD')
+        write(path, UNMARKED)
+        _written, skipped = mmu.install(self.root)
+        self.assertEqual(self.built, [])
+        self.assertEqual([n for n, _ in skipped], ['NW_OTHER'])
+        self.assertEqual(read(path), UNMARKED)
+        self.assertEqual(ledger.refused(), [('MAP/NW_OTHER.MAD', [mmu.OWNER])])
 
     def test_old_format_left_fails_the_install(self) -> None:
         path = os.path.join(self.root, 'Mods', 'MAP', 'NW_ALIEN.MAD')

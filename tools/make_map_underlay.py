@@ -164,8 +164,10 @@ def _basis(led: ledger.Ledger, rel: str) -> tuple[str | None, str]:
     owners = led.owners(rel)
     if not owners:   # an earlier product of ours no entry holds
         writers = sorted(led.history(rel))
-        if writers == [OWNER]:
-            return OWNER, ''   # a stock copy of ours: rebuilt from the stock bytes (stock_basis)
+        if writers in ([OWNER], []):
+            # a stock copy of ours, or a MAD our underlay marks as ours (ledger.marked) that no writer recorded:
+            # rebuilt from the stock bytes (stock_basis); a map with no stock files has no build (swept at the end)
+            return OWNER, ''
         return None, tr(f"{'、'.join(writers)} 早先写的旧文件，已不在安装记录里（安装结束时清理）",
                         f"an earlier file of {', '.join(writers)} no longer in the ledger (swept at the end)")
     others = [o for o in owners if o != OWNER]
@@ -419,11 +421,12 @@ class Spec(NamedTuple):
 
 def stock_basis(led: ledger.Ledger, name: str) -> tuple[str, ...]:
     """The extensions of the map's files read from their stock bytes: OWNER's own files in Mods (an earlier install's
-    result) are not the build's input. Every install then builds a map from the same bytes (every other step of ours
+    result) are not the build's input, and neither are files Mods does not hold (read from stock either way: `Maps.read`
+    falls back to them); not asking whether Mods holds them keeps the memo key (`stock`) the same whether an earlier
+    install's file is there or was swept (2026-12-02: 65 maps built again after `sweep` removed their old underlay). Every install then builds a map from the same bytes (every other step of ours
     writes its maps anew before the underlay): the same result whatever an earlier install left (map_underlay.build of
     its own result is not always the same bytes: NW_HAIKYO602, 2026-12-01), and the same memo key (pylib/mapcache.py)."""
-    return tuple(ext for ext in ('MAD', 'MAC', 'RAB')
-                 if os.path.exists(led.disk(f'MAP/{name}.{ext}')) and _basis(led, f'MAP/{name}.{ext}')[0] == OWNER)
+    return tuple(ext for ext in ('MAD', 'MAC', 'RAB') if _basis(led, f'MAP/{name}.{ext}')[0] == OWNER)
 
 
 def _writes(root: str, name: str, outs: dict[str, tuple[str, Any]]) -> dict[str, bytes | None] | None:
@@ -464,6 +467,10 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
     value = memo.lookup(name, ctx, read)
     writes = None if value is None or value.get('why') else _writes(root, name, value['outs'])
     cached = value is not None and (value.get('why') is not None or writes is not None)
+    if not cached:   # Mods holds a recorded build's result already (another step's map, underlaid: mapcache `settled`)
+        value = memo.settled(name, ctx, read)
+        cached = value is not None and value.get('why') is None
+        writes = {ext: None for ext in value['outs']} if cached else None
     if not cached:
         mad, out, rep = build_map(maps, name, clone=spec.clone, read=read)
         if mad is None:
@@ -474,7 +481,8 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
             rep.files = {}
             value = {'rep': rep, 'outs': {ext: ('data', data) if spec.keep else ('sha', sha256(data))
                                           for ext, data in outs.items()}}
-        memo.store(name, ctx, read.reads(), value)
+        memo.store(name, ctx, read.reads(), value,
+                   None if value.get('why') else {f'{name}.{ext}': sha256(data) for ext, data in outs.items()})
     if value.get('why') is not None:
         return name, time.perf_counter() - started, value['why'], None, None, cached
     rep = value['rep']
@@ -619,6 +627,7 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
            f'  The underlay of {len(order)} maps' + (f', the destruction data of {len(dd_names)}' if destruct else '')
            + f', {count} processes'))
     done = 0
+    built = {'underlay': [0, 0], 'destruct': [0, 0]}   # [from the memo, built]
     with _Pool(count) as pool:
         for name in order:
             pool.submit(_job, root, name, specs[name], False)
@@ -630,10 +639,12 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
             if fn is _destruct_job:
                 name, seconds, data, cached = got
                 dd_files[f'MAP/{name}.DESTRUCT'] = data
+                built['destruct'][0 if cached else 1] += 1
                 say(tr(f'  [{done}/{total}] {name} 地形破坏数据 ' + ('（缓存）' if cached else f'{seconds:.1f} 秒'),
                        f'  [{done}/{total}] {name} destruction data ' + ('(cached)' if cached else f'{seconds:.1f} s')))
                 continue
             name, seconds, why, rep, writes, cached = got
+            built['underlay'][0 if cached else 1] += 1
             say(tr(f'  [{done}/{total}] {name} 托底 ' + ('（缓存）' if cached else f'{seconds:.1f} 秒'),
                    f'  [{done}/{total}] {name} underlay ' + ('(cached)' if cached else f'{seconds:.1f} s')))
             if why is not None:
@@ -642,6 +653,10 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
                 _commit(led, cache, name, owner_of[name], rep, writes, wanted, written, say)
             if name in dd_names:
                 pool.submit(_destruct_job, root, name)
+    say(tr(f"  托底 {built['underlay'][0]} 张来自缓存、{built['underlay'][1]} 张重算；地形破坏数据 "
+           f"{built['destruct'][0]} 张来自缓存、{built['destruct'][1]} 张重算",
+           f"  Underlay: {built['underlay'][0]} maps from the memo, {built['underlay'][1]} built; destruction data: "
+           f"{built['destruct'][0]} from the memo, {built['destruct'][1]} built"))
     if underlay:
         led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
     dd = make_destruct_data.commit(root, dd_files, dd_skipped) if destruct else None

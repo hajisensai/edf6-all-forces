@@ -31,6 +31,10 @@ unchanged one (only FOREIGN bytes are kept), and `sweep` deletes the STALE files
 2026-12-02: 239 files under Mods/MAP that an earlier release had left without an entry ("someone else changed it") were
 taken by every map writer for another mod's and never rewritten again (stale DESTRUCT data, old-format underlay MADs,
 an empty shared texture pool).
+Provenance by content (`marked`): a file whose own bytes carry a mark only our tools put there is an earlier product of
+ours too (STALE) though no writer recorded its bytes: a map MAD whose collision has underlay bodies
+(map_underlay.TAG in their names: tools/make_map_underlay.py's). 2026-12-02: Mods/MAP/XM_STORY_HAWAII.MAD, written by
+a release before the ledger's history, underlaid, was taken for another mod's and failed the install.
 
 Storage: a snapshot (the manifest, rewritten whole, carrying its generation `gen`) plus an append-only journal
 (Mods/.edf6vc_files.<gen>.jrnl). A save appends ONE line `{"set": {KEY: entry | null}}` (the entries it changed,
@@ -51,7 +55,9 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 
+import bigmap
 import xm_units
 from modfiles import atomic_write, sha256, sha256_file
 
@@ -102,6 +108,25 @@ def _remember(history: dict[str, dict[str, list[str]]], k: str, entry: dict | No
 
 
 _DISK_SHA: dict[tuple, str | None] = {}
+_MARKED: dict[tuple[str, bool], bool] = {}   # (disk sha, a MAD) -> marked
+
+# The underlay bodies' mark (pylib/map_underlay.py TAG; that module needs numpy, this one is in every tool): in the name
+# of every body tools/make_map_underlay.py adds to a map's collision, and in no stock or other mod's map.
+UNDERLAY_TAG = '_edf6underlay'
+
+
+def marked(path: str) -> bool:
+    """The file's own bytes say a tool of ours wrote it (module doc, provenance by content): a map MAD (MARC) whose
+    collision.hkt names an underlay body. Any other file, or one that does not parse, is not."""
+    if not path.upper().endswith('.MAD'):
+        return False
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+        hkt = bigmap.Marc.parse(data).get('collision.hkt')
+    except (OSError, ValueError, KeyError, struct.error):
+        return False
+    return UNDERLAY_TAG.encode('ascii') in hkt
 
 
 def _pool_stamp(mods: str) -> tuple | None:
@@ -366,7 +391,10 @@ class Ledger:
             return CURRENT
         if any(disk in shas for shas in self.history(rel).values()):
             return STALE
-        return FOREIGN
+        mark = (disk, key(rel).endswith('.MAD'))   # the bytes, and whether a mark in them counts at this path
+        if mark not in _MARKED:
+            _MARKED[mark] = marked(self.disk(rel))
+        return STALE if _MARKED[mark] else FOREIGN
 
     def refuse(self, owner: str, rel: str) -> None:
         """`owner` leaves the FOREIGN file at `rel` as it is: the installer reports it at its end (refused())."""
@@ -383,11 +411,15 @@ class Ledger:
         return st == CURRENT and any(o != owner for o in self.owners(rel))
 
     def sweep(self) -> list[str]:
-        """Deletes every file no entry holds that is STALE (bytes one of our writers wrote there: left by a release
-        before 2026-12-02, or by a write lost since): nobody needs it. Returns the paths deleted."""
+        """Deletes every file no entry holds that is STALE (bytes one of our writers wrote there, or bytes `marked` as
+        ours: left by an earlier release, or by a write lost since): nobody needs it. Returns the paths deleted."""
         self._refresh()
         deleted = []
-        for k in sorted(set(self._snapshot().history) - set(self.files)):
+        known = set(self._snapshot().history)
+        maps = os.path.join(self.mods, 'MAP')
+        if os.path.isdir(maps):   # the files `marked` can claim, with no history to name them
+            known |= {key(f'MAP/{n}') for n in os.listdir(maps) if n.upper().endswith('.MAD')}
+        for k in sorted(known - set(self.files)):
             if self.state(k) == STALE:
                 os.remove(self.disk(k))
                 deleted.append(self.disk(k))
