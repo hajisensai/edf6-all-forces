@@ -399,7 +399,27 @@ def _chunks(cnt: np.ndarray):  # noqa: ANN202
         start = stop
 
 
+def _native():  # noqa: ANN202
+    import edf6native
+    return edf6native.lib()
+
+
+def _grid_args(tri: np.ndarray, g: Grid) -> tuple:
+    return tri.ctypes.data, len(tri), float(g.x0), float(g.z0), float(g.d), int(g.nx), int(g.nz)
+
+
 def _surface(tri: np.ndarray, g: Grid, out: np.ndarray) -> None:
+    """_surface_py, natively when native/underlay.cpp's DLL is there (pylib/edf6native.py)."""
+    lib = _native()
+    if lib is not None and len(tri):
+        t = np.ascontiguousarray(tri, dtype=np.float64)
+        if out.dtype == np.float64 and out.flags.c_contiguous and lib.edf6_underlay_surface(*_grid_args(t, g),
+                                                                                             out.ctypes.data):
+            return
+    _surface_py(tri, g, out)
+
+
+def _surface_py(tri: np.ndarray, g: Grid, out: np.ndarray) -> None:
     """The lowest triangle over every sample point (`out` lowered in place, +inf where none)."""
     if not len(tri):
         return
@@ -489,11 +509,51 @@ def _surface_quads(tri: np.ndarray, g: Grid) -> tuple[np.ndarray, np.ndarray]:
     """(the lowest triangle over every sample, the lowest point of the triangles in every quad: +inf where none)."""
     surf = np.full((g.nx + 1, g.nz + 1), np.inf)
     _surface(tri, g, surf)
+    return surf, _quad_min(tri, g)
+
+
+def _quad_min(tri: np.ndarray, g: Grid) -> np.ndarray:
+    """_quad_min_py, natively when native/underlay.cpp's DLL is there (pylib/edf6native.py)."""
+    lib = _native()
+    if lib is not None and len(tri):
+        qmin = np.full((g.nx, g.nz), np.inf)
+        if lib.edf6_underlay_quad_min(*_grid_args(np.ascontiguousarray(tri, dtype=np.float64), g), qmin.ctypes.data):
+            return qmin
+    return _quad_min_py(tri, g)
+
+
+def _quad_min_py(tri: np.ndarray, g: Grid) -> np.ndarray:
+    """The lowest point of the triangles in every quad (nx, nz): +inf where none."""
     qmin = np.full((g.nx, g.nz), np.inf)
     for x, z, y in _points(tri, g):
         for sel, qi, qj, _u, _v in _quads(x, z, g):
             np.minimum.at(qmin, (qi, qj), y[sel])
-    return surf, qmin
+    return qmin
+
+
+def _lower(tri: np.ndarray, g: Grid, h: np.ndarray, qclear: np.ndarray) -> np.ndarray:
+    """_lower_py, natively when native/underlay.cpp's DLL is there (pylib/edf6native.py)."""
+    lib = _native()
+    if lib is not None and len(tri):
+        lower = np.zeros((g.nx, g.nz))
+        hh = np.ascontiguousarray(h, dtype=np.float64)
+        qc = np.ascontiguousarray(qclear, dtype=np.float64)
+        if lib.edf6_underlay_lower(*_grid_args(np.ascontiguousarray(tri, dtype=np.float64), g), hh.ctypes.data,
+                                   qc.ctypes.data, lower.ctypes.data):
+            return lower
+    return _lower_py(tri, g, h, qclear)
+
+
+def _lower_py(tri: np.ndarray, g: Grid, h: np.ndarray, qclear: np.ndarray) -> np.ndarray:
+    """How far each quad's corners must drop (nx, nz): the most the field `h` (either fold) exceeds a triangle minus its
+    quad's clearance `qclear` at a point of `_points` in it."""
+    lower = np.zeros((g.nx, g.nz))
+    for x, z, y in _points(tri, g):
+        for sel, qi, qj, u, v in _quads(x, z, g):
+            over = _field_max(h, qi, qj, u, v) - (y[sel] - qclear[qi, qj])
+            pos = over > 0
+            np.maximum.at(lower, (qi[pos], qj[pos]), over[pos])
+    return lower
 
 
 def _quad_low(surf: np.ndarray, qmin: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -549,12 +609,7 @@ def solve(tri: np.ndarray, g: Grid, clear: float = CLEAR, ground: np.ndarray | N
             sample_clear[sl] = np.maximum(sample_clear[sl], np.where(touched, qclear, 0.0))
     sample_clear = np.where(sample_clear > 0, sample_clear, clear)
     h = np.where(np.isfinite(surf), surf, near) - sample_clear
-    lower = np.zeros((g.nx, g.nz))
-    for x, z, y in _points(tri, g):
-        for sel, qi, qj, u, v in _quads(x, z, g):
-            over = _field_max(h, qi, qj, u, v) - (y[sel] - qclear[qi, qj])
-            pos = over > 0
-            np.maximum.at(lower, (qi[pos], qj[pos]), over[pos])
+    lower = _lower(tri, g, h, qclear)
     drop = np.zeros_like(h)
     for di in (0, 1):
         for dj in (0, 1):

@@ -1,11 +1,14 @@
 """The map dig steps' speed-ups return the bytes of the slow definitions: hkcms_build's level-by-level section trees
-against the recursive one, and pylib/mdb_bounds' per-content AABB memo against computing every time. No game needed."""
+against the recursive one, pylib/mdb_bounds' per-content AABB memo against computing every time, and the map underlay's
+native height field kernels (native/underlay.cpp) against map_underlay's numpy ones. No game needed."""
 import unittest
 from unittest import mock
 
 import numpy as np
 
+import edf6native
 import hkcms_build
+import map_underlay as mu
 import mdb_bounds
 
 
@@ -83,6 +86,56 @@ class MdbBoundsTests(unittest.TestCase):
         with mock.patch.object(mdb_bounds, 'compute', return_value=None) as comp:
             self.assertIsNone(mdb_bounds.aabb(b'broken'))
             self.assertEqual(comp.call_count, 1)
+
+
+def random_soup(rng: np.random.Generator, g: mu.Grid, n: int, kind: int) -> np.ndarray:
+    """n triangles over and around grid `g`: some on its lines and diagonals (rounded to the spacing), some flat or
+    degenerate, some far bigger than a quad. -0.0 made 0.0: which of two equal zeros a min keeps is the only thing the
+    order of the points could change, and a field's samples are only ever subtracted from (the same either way)."""
+    span = np.array([g.nx * g.d, g.nz * g.d])
+    c = np.array([g.x0, g.z0]) + rng.random((n, 1, 2)) * span * 1.2 - span * 0.1
+    xz = c + rng.normal(size=(n, 3, 2)) * g.d * rng.choice([0.3, 2.0, 15.0])
+    if kind % 3 == 1:
+        xz = np.round((xz - [g.x0, g.z0]) / g.d * 2) / 2 * g.d + [g.x0, g.z0]     # on lines and half way
+    y = rng.normal(size=(n, 3, 1)) * rng.choice([0.0, 0.5, 20.0]) + rng.normal() * 5
+    if kind % 4 == 2:
+        y = np.round(y)
+    tri = np.concatenate([xz[:, :, :1], y, xz[:, :, 1:]], 2) + 0.0
+    if kind % 5 == 3:
+        tri[::7, 2] = tri[::7, 1]                                                 # degenerate: two equal corners
+    return tri
+
+
+class UnderlayKernelsTests(unittest.TestCase):
+    def test_native_is_the_numpy(self) -> None:
+        self.assertIsNotNone(edf6native.lib(), 'build/pylib/edf6cmpl.dll missing: run build.cmd first')
+        rng = np.random.default_rng(20261201)
+        for kind in range(40):
+            g = mu.Grid(float(rng.normal() * 100), float(rng.normal() * 100), float(rng.choice([0.5, 2.875, 3.0])),
+                        int(rng.integers(1, 40)), int(rng.integers(1, 40)))
+            tri = random_soup(rng, g, int(rng.integers(1, 400)), kind)
+            want = np.full((g.nx + 1, g.nz + 1), np.inf)
+            got = want.copy()
+            mu._surface_py(tri, g, want)
+            mu._surface(tri, g, got)
+            self.assertEqual(got.tobytes(), want.tobytes(), kind)
+            qmin = mu._quad_min_py(tri, g)
+            self.assertEqual(mu._quad_min(tri, g).tobytes(), qmin.tobytes(), kind)
+            h = np.where(np.isfinite(want), want, rng.normal(size=want.shape)) - rng.random(want.shape) * 3
+            h[rng.random(h.shape) < 0.1] = np.inf                                 # samples of quads without collision
+            qclear = rng.choice([mu.CLEAR, mu.CITY_CLEAR], size=(g.nx, g.nz))
+            want_low = mu._lower_py(tri, g, h, qclear)
+            self.assertTrue((want_low > 0).any() or kind % 4 == 0, kind)
+            self.assertEqual(mu._lower(tri, g, h, qclear).tobytes(), want_low.tobytes(), kind)
+
+    def test_nan_is_handed_back(self) -> None:
+        g = mu.Grid(0.0, 0.0, 1.0, 4, 4)
+        tri = np.array([[[0.5, 0.0, 0.5], [3.0, 1.0, 0.5], [np.nan, 0.0, 3.0]]])
+        lib = edf6native.lib()
+        self.assertIsNotNone(lib, 'build/pylib/edf6cmpl.dll missing: run build.cmd first')
+        out = np.full((5, 5), np.inf)
+        self.assertEqual(lib.edf6_underlay_surface(*mu._grid_args(tri, g), out.ctypes.data), 0)
+        self.assertEqual(lib.edf6_underlay_quad_min(*mu._grid_args(tri, g), out.ctypes.data), 0)
 
 
 if __name__ == '__main__':
