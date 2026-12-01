@@ -646,12 +646,15 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
         led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
     dd = make_destruct_data.commit(root, dd_files, dd_skipped) if destruct else None
     if underlay:
-        broken = outdated(root, dict.fromkeys(name for name, _ in skipped))
+        why_not = {}
+        for name, why in skipped:
+            why_not.setdefault(name, why)
+        broken = outdated(root, why_not)
         if broken:
-            raise SystemExit(tr('这些地图的托底是旧格式（校验不过）且这次没能重建，游戏读到会出错：',
-                                  'these maps carry an underlay of an old format (it fails the check) that this '
-                                  'install could not rebuild; the game would fail on it: ')
-                               + '; '.join(f'{name}（{why}）' for name, why in broken))
+            raise SystemExit(tr('这些地图的托底是旧格式（校验不过）且这次没能重建，游戏读到会出错：\n',
+                                'these maps carry an underlay of an old format (it fails the check) that this '
+                                'install could not rebuild; the game would fail on it:\n')
+                             + '\n'.join(f'  Mods/MAP/{name}.MAD: {problem}; {why_not[name]}' for name, problem in broken))
     return written, skipped, dd
 
 

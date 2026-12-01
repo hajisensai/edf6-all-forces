@@ -404,7 +404,7 @@ def _current(led: ledger.Ledger, stamp: dict, group: str, source: dict[str, list
     if entry.get('version') != VERSIONS[group] or entry.get('source') != source:
         return False
     mine = set(led.owned_by(OWNER))
-    return all(ledger.key(rel) in mine and os.path.exists(led.disk(rel)) for rel in GROUPS[group])
+    return all(ledger.key(rel) in mine and led.state(rel) == ledger.CURRENT for rel in GROUPS[group])
 
 
 def install(root6: str, root41: str | None, say: Callable[[str], None] = print) -> tuple[list[str], list[tuple[str, str]]]:

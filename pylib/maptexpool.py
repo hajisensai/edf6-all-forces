@@ -650,8 +650,8 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
         stem = name[:-4]
         ours = [o for o in led.owners(rel) if o not in (ledger.LEGACY, OWNER)]
         orig = entry['sha'] if state else real
-        # CURRENT (ledger.Ledger.state) as `orig` is the bytes as written, a pooled one's too; an earlier product of
-        # ours (STALE) the map's own step rewrote before this one
+        # the archive as its step wrote it (ledger.Ledger.state CURRENT; `orig`: a pooled one's original): an earlier
+        # product of ours left over (STALE) its step wrote anew before this one, or the installer swept it
         if not ours or led.files[ledger.key(rel)].get('sha') != orig \
                 or not any(f'{stem}{c}' in present or os.path.isfile(os.path.join(mapdir, stem + c)) for c in CONTAINERS):
             continue                                # not ours as we wrote it, or no container to read its names from

@@ -225,10 +225,8 @@ def _current(led: ledger.Ledger, stamp: dict, name: str, source: dict[str, list[
             or bool(entry.get('material_compat', False)) != material_compat):
         return False
     mine = set(led.owned_by(OWNER))
-    shaders = entry.get('material_shaders', [])
-    return (all(ledger.key(rel) in mine and os.path.exists(led.disk(rel))
-                for rel in files_of(name) + shaders)
-            and all(not led.changed(rel) for rel in shaders))
+    return all(ledger.key(rel) in mine and led.state(rel) == ledger.CURRENT
+               for rel in files_of(name) + entry.get('material_shaders', []))
 
 
 NO_EDF41 = '没有找到 EDF4.1 也没有 EDF4.1 素材包（需要其中之一才能转换它的地图）'

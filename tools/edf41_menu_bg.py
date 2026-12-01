@@ -538,7 +538,7 @@ def install(root: str, root41: str | None, say: Callable[[str], None] = print) -
     stamp = load_json(stamp_path, {})
     mine = set(led.owned_by(OWNER))
     if stamp.get('version') == VERSION and stamp.get('source') == source and \
-            all(ledger.key(rel) in mine and os.path.exists(led.disk(rel)) for rel in FILES):
+            all(ledger.key(rel) in mine and led.state(rel) == ledger.CURRENT for rel in FILES):
         return [], []
     say(tr('  转换 4.1 的本部（出击界面）背景……', '  Converting the 4.1 HQ (sortie screen) background...'))
     try:

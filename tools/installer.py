@@ -1058,6 +1058,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     # The underlay and the terrain destruction data (tools/make_map_underlay.py, tools/make_destruct_data.py): after
     # every writer of Mods/MAP above (EDF5 / 4.1 / X-Morph maps, the big map, its cache record), one pool, before the
     # texture pool.
+    sweep_ledger(game)   # before the underlay: an earlier product of ours left over is not taken for a map to keep
     make_map_underlay.run(game, make_map_underlay.wanted(planned), cache, destruct=True)
     # The map texture pool (pylib/maptexpool.py, MapTexturePool): last, over every map archive the writers above left.
     import maptexpool
@@ -1072,10 +1073,8 @@ def install(game: str, campaign_requested: bool = False) -> None:
              'replace only the DLLs.'))
 
 
-def finish_ledger(game: str) -> None:
-    """After every writer: the earlier products of ours no entry holds any more are deleted (pylib/ledger.py sweep),
-    and the files a writer left because no writer of ours ever wrote their bytes (ledger.refused) end the install with
-    their list, never silently."""
+def sweep_ledger(game: str) -> None:
+    """The earlier products of ours no entry holds any more deleted (pylib/ledger.py sweep), and said."""
     import ledger
     swept = ledger.Ledger(game).sweep()
     if swept:
@@ -1083,6 +1082,13 @@ def finish_ledger(game: str) -> None:
                  f'Removed {len(swept)} earlier files of ours nothing needs any more:'))
         for path in swept:
             print('  ', path)
+
+
+def finish_ledger(game: str) -> None:
+    """After every writer: what is left over swept (sweep_ledger), and the files a writer left because no writer of
+    ours ever wrote their bytes (ledger.refused) end the install with their list, never silently."""
+    import ledger
+    sweep_ledger(game)
     refused = ledger.refused()
     if refused:
         lines = '\n'.join(f'  Mods/{k}（{", ".join(writers)}）' for k, writers in refused)
