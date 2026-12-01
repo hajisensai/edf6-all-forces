@@ -868,13 +868,17 @@ def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
 
 # ------------------------------------------------------------------------------------------------ every map
 
+_ARCHIVES: dict[str, object] = {}   # game -> its edf41_maps.Archives (the archives' tables: read once a process)
+
+
 def maps_of(game: str) -> tuple[list[tuple[str, int, Reader, dict | None]], list[tuple[str, str]]]:
-    """(name, kind, reader, mapinfo) of every map: the archives' MACs and Mods/MAP's (which win)."""
+    """(name, kind, reader, mapinfo) of every map: the archives' MACs and Mods/MAP's (which win). Mods/MAP is listed
+    now: a reader sees the files there at this call (the underlay's, written as its maps finish: `job`)."""
     import edf41_maps
     import maptexpool
     mods = os.path.join(game, 'Mods', 'MAP')
     local = {n.upper(): os.path.join(mods, n) for n in (os.listdir(mods) if os.path.isdir(mods) else [])}
-    ar = edf41_maps.Archives(game)
+    ar = _ARCHIVES.get(game) or _ARCHIVES.setdefault(game, edf41_maps.Archives(game))
 
     def read(name: str) -> bytes | None:
         p = local.get(name.upper())
@@ -903,6 +907,43 @@ def maps_of(game: str) -> tuple[list[tuple[str, int, Reader, dict | None]], list
     return out, bad
 
 
+def plan(game: str) -> tuple[list[str], list[tuple[str, str]]]:
+    """(every map's name, [(map, why not)]): what `job` builds, one map a call (tools/make_map_underlay.py runs them in
+    its pool, each once the underlay of its map is written)."""
+    maps, skipped = maps_of(game)
+    return [n for n, *_ in maps], skipped
+
+
+def _build_one(n: str, read: Reader, kind: int, overrides: dict[str, int], info: dict | None) -> bytes:
+    try:
+        return build(n, read, kind, overrides, info)[0]
+    except (ValueError, KeyError, struct.error, AssertionError, IndexError) as e:
+        # A map this tool cannot read is a bug in the tool (or a broken install), not something to skip: a map
+        # without its DESTRUCT file has no terrain destruction at run time, silently.
+        raise RuntimeError(f'{n}: DESTRUCT data cannot be built: {type(e).__name__}: {e}') from e
+
+
+def job(game: str, name: str) -> tuple[bytes, bool]:
+    """(map `name`'s DESTRUCT, whether it came from the installer's memo): built from the files as they are now, or
+    the memo's value for the very same files read (pylib/mapcache.py: each file the build reads, by its bytes, the
+    map's kind and mapinfo, the hardness overrides and this tool's code)."""
+    import mapcache
+    got = next(((kind, read, info) for n, kind, read, info in maps_of(game)[0] if n == name), None)
+    if got is None:
+        raise RuntimeError(f'{name}: no MAC any more (DESTRUCT)')
+    kind, read, info = got
+    overrides = load_overrides()
+    recorder = mapcache.Recorder(read)
+    ctx = mapcache.context('destruct_data', kind=kind, info=info, overrides=overrides)
+    memo = mapcache.Memo('destruct')
+    hit = memo.lookup(name, ctx, recorder)
+    if isinstance(hit, bytes):
+        return hit, True
+    data = _build_one(name, recorder, kind, overrides, info)
+    memo.store(name, ctx, recorder.reads(), data)
+    return data, False
+
+
 def build_all(game: str, names: list[str] | None = None,
               say: Callable[[str], None] = say_default) -> tuple[dict[str, bytes], list[Report], list[tuple[str, str]]]:
     overrides = load_overrides()
@@ -915,8 +956,6 @@ def build_all(game: str, names: list[str] | None = None,
         try:
             data, rep = build(n, read, kind, overrides, info)
         except (ValueError, KeyError, struct.error, AssertionError, IndexError) as e:
-            # A map this tool cannot read is a bug in the tool (or a broken install), not something to skip: a map
-            # without its DESTRUCT file has no terrain destruction at run time, silently.
             raise RuntimeError(f'{n}: DESTRUCT data cannot be built: {type(e).__name__}: {e}') from e
         files[f'MAP/{n}.DESTRUCT'] = data
         reps.append(rep)
@@ -926,8 +965,14 @@ def build_all(game: str, names: list[str] | None = None,
 def install(game: str, say: Callable[[str], None] = say_default) -> tuple[list[str], list[tuple[str, str]]]:
     """Every map's DESTRUCT written as OWNER's; what OWNER wrote before and no map writes now is released. A file
     another tool wrote, or changed since we wrote it, is left as it is (skipped)."""
-    led = ledger.Ledger(game)
     files, _reps, skipped = build_all(game, say=say)
+    return commit(game, files, skipped)
+
+
+def commit(game: str, files: dict[str, bytes], skipped: list[tuple[str, str]]) -> tuple[list[str], list[tuple[str, str]]]:
+    """`install`'s writing: `files` (rel -> DESTRUCT) written as OWNER's where they are not already, OWNER's others
+    released; (paths written, `skipped` and the files left to another tool)."""
+    led = ledger.Ledger(game)
     written = []
     mine = set(led.owned_by(OWNER))
     wanted = set()

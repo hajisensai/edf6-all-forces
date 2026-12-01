@@ -15,6 +15,7 @@ import tempfile
 import unittest
 
 import ledger
+import mapcache
 import make_map_underlay as mmu
 
 
@@ -34,7 +35,7 @@ class WorkerLedger(unittest.TestCase):
         self.calls: list[tuple[str, object]] = []
         self.in_job = False
 
-        def build_map(maps, name, stats=False, clone=None):  # noqa: ANN001, ANN202
+        def build_map(maps, name, stats=False, clone=None, read=None):  # noqa: ANN001, ANN202
             self.calls.append((name, clone))
             return None, 'stub', None
 
@@ -60,6 +61,9 @@ class WorkerLedger(unittest.TestCase):
         mmu.ledger.Ledger = guarded
         mmu._job = job
         self.orig_job = orig_job
+        self.memo = tempfile.TemporaryDirectory()                     # the installer's memo: not the user's
+        self.saved_env = os.environ.get(mapcache.ENV)
+        os.environ[mapcache.ENV] = self.memo.name
 
     def tearDown(self) -> None:
         for n, v in self.saved.items():
@@ -67,14 +71,19 @@ class WorkerLedger(unittest.TestCase):
         mmu.ledger.Ledger = self.saved_ledger
         mmu._job = self.orig_job
         mmu._MAPS.clear()
+        if self.saved_env is None:
+            os.environ.pop(mapcache.ENV, None)
+        else:
+            os.environ[mapcache.ENV] = self.saved_env
+        self.memo.cleanup()
 
     def test_job_takes_clone_and_never_reads_the_ledger(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             mmu._MAPS[root] = ModsOnly(root)
-            got = list(mmu._each(root, {'A': True, 'B': False}, False))
+            got = list(mmu._each(root, {'A': mmu.Spec(True), 'B': mmu.Spec(False)}, False))
         self.assertEqual(sorted(self.calls), [('A', True), ('B', False)])
         self.assertEqual(sorted(r[0] for r in got), ['A', 'B'])
-        self.assertIn('clone', inspect.signature(self.orig_job).parameters)
+        self.assertIn('spec', inspect.signature(self.orig_job).parameters)
         self.assertNotIn('Ledger', inspect.getsource(self.orig_job))
 
     def test_install_decides_clone_from_its_own_ledger(self) -> None:

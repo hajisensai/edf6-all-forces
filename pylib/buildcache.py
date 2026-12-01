@@ -35,6 +35,9 @@ XMORPH = tuple(u.key for u in xm_units.ported())
 GROUPS += XMORPH
 COCKPIT_GROUPS += tuple(u.key for u in xm_units.ported() if u.family in (*xm_units.V603, *xm_units.V512, 'mech'))
 MODEL_INPUTS.update({key: xm_units.folder(key) for key in XMORPH})
+# Steps with no build group whose code version the installer still needs (pylib/mapcache.py keys its memo by it): their
+# recipe is in asset_recipes.json beside the groups'.
+RECIPE_ONLY = ('map_underlay', 'destruct_data')
 MODULE_FOLDERS = ('tools', 'pylib', 'testrange', 'autoturret/tools')
 
 
@@ -133,7 +136,7 @@ def _recipes(root: str, groups: tuple[str, ...]) -> dict[str, str]:
 
 def source_recipes(root: str) -> dict[str, str]:
     """Fingerprint each generator's dependency closure, without importing or executing it."""
-    return _recipes(root, GROUPS)
+    return _recipes(root, GROUPS + RECIPE_ONLY)
 
 
 def source_recipe(root: str, group: str) -> str:

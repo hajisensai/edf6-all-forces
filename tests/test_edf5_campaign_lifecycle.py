@@ -88,7 +88,7 @@ class CampaignLifecycleTests(unittest.TestCase):
                                         (make_optics, 'build_stock_redirects', {}), (make_stock_holds, 'build', ({}, [])),
                                         (make_zw_classes, 'build', {}), (make_zw_vehicles, 'build', {}),   # no Root.cpk here: no Ranger SGOs to derive from
                                         (make_air_raider_npc, 'build', {}),   # nor the Air Raider's
-                                        (make_destruct_data, 'build_all', ({}, [], []))):   # no Chunk02.cpk: no maps
+                                        (make_destruct_data, 'plan', ([], []))):   # no Chunk02.cpk: no maps
                 stack.enter_context(patch.object(module, name, return_value=value))
 
             class ModsOnly(make_map_underlay.Maps):   # no Chunk02.cpk here: Mods/MAP alone, no stock maps

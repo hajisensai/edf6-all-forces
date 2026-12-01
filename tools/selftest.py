@@ -50,6 +50,7 @@ os.environ['EDF6_LANG'] = 'zh'
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import derivedcache  # noqa: E402
 os.environ.setdefault(derivedcache.ENV, str(derivedcache.shared_folder()))
+os.environ.setdefault('EDF6_INSTALL_CACHE', str(derivedcache.shared_folder().parent / 'install-cache-tests'))   # pylib/mapcache.py: not the user's
 import ballistics  # noqa: E402
 import build as at_build  # noqa: E402
 import call_weapons as cw  # noqa: E402
@@ -5725,7 +5726,7 @@ def pack_install_upgrade_uninstall() -> None:
             # maps to read; their ledger install / release and the texture pool run for real
             mmu = importlib.import_module('make_map_underlay')
             enter(patched(mmu, Maps=_mods_only_maps(mmu)))
-            enter(patched(importlib.import_module('make_destruct_data'), build_all=lambda game, names=None, say=None: ({}, [], [])))
+            enter(patched(importlib.import_module('make_destruct_data'), plan=lambda game: ([], [])))
             # the out-of-game loadouts' files (tools/support_loadout.py): written after the plugin's ini, gone with uninstall 1
             loadout = {'OBJECT/EDF6VC_LO_TANK_4000000000000C81.SGO': b'loaded tank'}
             built_from: list[str] = []

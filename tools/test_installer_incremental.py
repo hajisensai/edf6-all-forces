@@ -233,7 +233,7 @@ class IncrementalTests(unittest.TestCase):
                     self.mods = os.path.join(root, 'Mods', 'MAP')
                     self.stock: dict[str, str] = {}
             stack.enter_context(patch.object(make_map_underlay, 'Maps', ModsOnly))
-            stack.enter_context(patch.object(make_destruct_data, 'build_all', return_value=({}, [], [])))
+            stack.enter_context(patch.object(make_destruct_data, 'plan', return_value=([], [])))
             builders = {}
             for group in buildcache.GROUPS:
                 module = buildcache.tool(group)   # make_<group>, an X-Morph unit's builder

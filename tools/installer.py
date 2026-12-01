@@ -1042,7 +1042,6 @@ def install(game: str, campaign_requested: bool = False) -> None:
                                 **{f'MAP/{name}': data for name, data in pieces.items()}})
     cache.save()  # assets succeeded: a later mission failure must not force expensive regeneration
     import make_map_underlay   # after every writer of Mods/MAP (EDF5 / 4.1 / X-Morph maps, the big map) and its cache record
-    make_map_underlay.run(game, make_map_underlay.wanted(planned), cache)
     print(tr('写入测试场关卡（「EDF6VehicleCrew 测试场」任务包：测试场一关只有靶子、没有敌人，之后是几关对战预制关；联机时大家要有同样的关卡和物体）……',
              'Writing the test range missions (the "EDF6VehicleCrew test range" pack: the range itself with targets and no '
              'enemies, then a few preset versus missions; everyone in an online room needs the same missions and objects)...'))
@@ -1054,14 +1053,10 @@ def install(game: str, campaign_requested: bool = False) -> None:
                  '! The test range\'s pack was not registered this time (see why above) and the range stays as it was; '
                  'run the installer again once the missing resources above are there.'))
     install_zw_texts(game)   # after every writer of the text tables above (the packs, the range's registration)
-    # The terrain destruction data (tools/make_destruct_data.py): after every map writer above, before the pool.
-    import make_destruct_data
-    print(tr('生成每张地图的地形破坏数据（Mods/MAP/<地图>.DESTRUCT：地形块、层硬度、禁挖区）……',
-             'Building the terrain destruction data of every map (Mods/MAP/<map>.DESTRUCT: ground pieces, layer hardness, no-dig areas)...'))
-    written_dd, skipped_dd = make_destruct_data.install(game)
-    print(tr(f'  写入 {len(written_dd)} 个', f'  Wrote {len(written_dd)}'))
-    for name, why in skipped_dd:
-        print(tr('  跳过', '  Skipped'), name, why)
+    # The underlay and the terrain destruction data (tools/make_map_underlay.py, tools/make_destruct_data.py): after
+    # every writer of Mods/MAP above (EDF5 / 4.1 / X-Morph maps, the big map, its cache record), one pool, before the
+    # texture pool.
+    make_map_underlay.run(game, make_map_underlay.wanted(planned), cache, destruct=True)
     # The map texture pool (pylib/maptexpool.py, MapTexturePool): last, over every map archive the writers above left.
     import maptexpool
     for line in maptexpool.install(game, maptexpool.wanted(planned)):
