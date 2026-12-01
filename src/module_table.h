@@ -257,7 +257,6 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kZwVehicleGear,"vehicler gear",nullptr) \
     M(kAllClassesRide,"all classes ride",kLoadOnly) \
     M(kBigWorld,"big world",nullptr) \
-    M(kLegacyMap,"legacy map",kLoadOnly) \
     M(kEdf41Ai,"edf41 ai",kLoadOnly) \
     M(kEdf41Fortress,"edf41 fortress",kLoadOnly) \
     M(kEdf41Dragon,"edf41 dragon",kLoadOnly) \
@@ -504,7 +503,6 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kVehiclerStart,&Install<&InstallVehiclerStart>},   // the Vehicler's start seat: the stock ride's natives checked (vehicler_start.cpp)
     {IP::kFeatures,Id::kAllClassesRide,&Install<&InstallAllClassesRide>},   // every class in every seat: before any mission makes a vehicle (the seat build is in its constructor)
     {IP::kFeatures,Id::kBigWorld,&Install<&InstallBigWorld>},
-    {IP::kFeatures,Id::kLegacyMap,[](const LoadContext&) noexcept {Log("LEGACYMAP collision migration hooked=%d",InstallLegacyMap());}},   // EDF4.1 maps (plan P6)
     {IP::kFeatures,Id::kEdf41Ai,&Install<&InstallEdf41Ai>},        // the converted EDF4.1 Hectors' arm gate and back-off cycle (edf41ai.cpp)
     {IP::kFeatures,Id::kEdf41Fortress,&Install<&InstallEdf41Fortress>},   // the converted EDF4.1 fortress: standing, its drop through the core hatch (edf41fortress.cpp)
     {IP::kFeatures,Id::kEdf41Dragon,&Install<&InstallEdf41Dragon>},   // the converted EDF4.1 giant dragon: its flame stream, ranges and glide pass (edf41dragon.cpp)
