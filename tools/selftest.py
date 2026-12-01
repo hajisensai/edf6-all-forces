@@ -8098,9 +8098,18 @@ def edf5_campaign_build() -> None:
     import mdb
     import rootcpk
     import sgo
+    import edf5_dlc
     if not _e5c_have_game():   # the real data: a developer's machine (CI has no game)
         return
-    files, content, p = e5c.build(rootcpk.DEFAULT_GAME)
+    # The real game's archives over an empty Mods: what an install writes from the game, not what this machine's
+    # Mods happens to hold (every session installs into it; a file restored under a ledger that still records other
+    # bytes makes edf5_dlc leave its maps out, and the missions on them placeholders the successors skip).
+    archives = edf5_dlc.Edf6(rootcpk.DEFAULT_GAME)
+    with _e5c_game() as (root, _game), patched(edf5_dlc, Edf6=lambda _root: archives):
+        files, content, p = e5c.build(root)
+    # EDF5 Mission Pack 1's four (maps and fortress pre-generated: tools/edf5_dlc.py) are offered too: checked before
+    # the successor chains, which skip a placeholder and would only say the chain is off
+    assert not [x for x in p['skipped'] if x[0] in {pk.group for pk in e5c.PACKS}], p['skipped']
     assert not set(files) & set(e5c.LEGACY), 'EDF6\'s own offline list written'
     assert set(files) == set(e5c.FILES)
     stock = sgo.plain(sgo.read(rootcpk.default().read('DEFAULTPACKAGE', 'CONFIG.SGO'))[1]['ModeList'])
@@ -8151,8 +8160,6 @@ def edf5_campaign_build() -> None:
                 assert f.stored == own[e5c.thumb_name(path).upper()].stored, (pack.tag, path)
             assert dsgo.compact(dsgo.parse(files[listed])) == files[listed]
     assert counts == {'main': 110, 'dlc1': 15, 'dlc2': 14}, counts
-    # EDF5 Mission Pack 1's four (maps and fortress pre-generated: tools/edf5_dlc.py) are offered too
-    assert not [x for x in p['skipped'] if x[0] in {pk.group for pk in e5c.PACKS}], p['skipped']
     # the plugin's EDF6VehicleCrew.packs.ini: a section per pack written, by its fixed id, nothing missing here
     packs_ini = files[e5c.PACKS_FILE].decode('ascii')
     for pack in (*e5c.PACKS, e5c.RANGE):

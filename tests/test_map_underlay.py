@@ -190,11 +190,17 @@ class Portable(unittest.TestCase):
         np.testing.assert_allclose(f.h[:5], -mu.CLEAR, atol=1e-9)
         self.assertAlmostEqual(f.ceiling, -mu.CLEAR + mu.RAISE)
 
+    @staticmethod
+    def plan_memory(pieces: list, ds: list) -> int:
+        return sum(hf.memory_of(int(np.ceil(sx / d - 1e-9)) + 1, int(np.ceil(sz / d - 1e-9)) + 1)
+                   for (sx, sz, _), d in zip(pieces, ds))
+
     def test_spacing_budget(self) -> None:
         pieces = [(4000.0, 3000.0, 2_000_000), (4000.0, 500.0, 3000), (200.0, 200.0, 50_000)]
         ds = mu._spacing(pieces)
-        n = sum((np.ceil(sx / d) + 1) * (np.ceil(sz / d) + 1) for (sx, sz, _), d in zip(pieces, ds))
-        self.assertLessEqual(n, mu.SAMPLE_BUDGET)
+        self.assertLessEqual(self.plan_memory(pieces, ds), mu.MEMORY_LIMIT)
+        finer = [max(d - 0.125, mu.SPACING_MIN) if d == ds[0] else d for d in ds]
+        self.assertGreater(self.plan_memory(pieces, finer), mu.MEMORY_LIMIT, 'the least step that fits')
         self.assertEqual(ds[0], ds[2], 'one map-wide step')
         self.assertGreater(ds[0], mu.SPACING_MAX, 'the budget alone makes the step coarser than SPACING_MAX')
         roomy = mu._spacing([(1000.0, 1000.0, 2_000_000), (4000.0, 500.0, 3000), (200.0, 200.0, 50_000)])
@@ -203,6 +209,25 @@ class Portable(unittest.TestCase):
         self.assertEqual(mu._spacing([(100.0, 100.0, 100_000)]), [mu.SPACING_MIN])
         for d in ds:
             self.assertEqual(d * 8, int(d * 8))
+
+    def test_spacing_counts_every_field(self) -> None:
+        """IG_2000MCITY cloned: 1869 city blocks of 50 x 50 m beside a 3 x 3 km margin. Its samples alone fit 1.9 M at
+        2.875 m, yet every field's fixed cost and tree took the underlay to 6.2 MB: the step is chosen on the bytes."""
+        pieces = [(3000.0, 3000.0, 600_000)] + [(50.0, 50.0, 400)] * 1869
+        ds = mu._spacing(pieces)
+        self.assertLessEqual(self.plan_memory(pieces, ds), mu.MEMORY_LIMIT)
+        self.assertGreater(ds[0], 2.875)
+
+    def test_memory_of_is_memory(self) -> None:
+        """hkheightfield.memory_of (a plan's cost from the fields' sizes) is `memory` (its formula over the tree
+        `write` stores: build_tree's) of the field of that size; the stock-map test checks `memory` of written ones."""
+        rng = np.random.default_rng(5)
+        for rx, rz in [(2, 2), (3, 7), (5, 5), (19, 19), (21, 400), (64, 65), (129, 33), (300, 301)]:
+            h = rng.normal(size=(rx, rz))
+            t = hf.build_tree(h, float(h.min()) - 1, float(h.max()) + 1)
+            words = sum(len(d) for _, _, d in t.levels)
+            want = 0xC0 + 0x50 + 2 * rx * rz + 0x60 + 4 * words + 0x18 * len(t.levels) + 0x200
+            self.assertEqual(hf.memory_of(rx, rz), want, (rx, rz))
 
     # ---------------------------------------------------------------------------------------- the height field
 
@@ -321,6 +346,64 @@ class Portable(unittest.TestCase):
             self.assertEqual(a.shape, b.shape, trial)
             self.assertEqual(a.tobytes(), b.tobytes(), trial)
 
+    def test_scene_gather_native_is_the_definition(self) -> None:
+        """Scene.around natively (native/underlay.cpp edf6_underlay_gather) gives `_gather_py`'s triangles, bytes and
+        order: a big body grouped by `Cells`, small ones whole, several placements, a placement skipped, a non-mesh body
+        dropped."""
+        if mu._native() is None:
+            self.skipTest('no edf6cmpl DLL (build.cmd)')
+        rng = np.random.default_rng(20261202)
+        big = rng.uniform(-200, 200, (mu.CELLS_FROM * 2, 1, 3)) * np.array([1.0, 0.05, 1.0]) + rng.normal(0, 2, (mu.CELLS_FROM * 2, 3, 3))
+        bodies = [(big, True), (rng.uniform(-8, 8, (60, 3, 3)), True), (rng.uniform(-3, 3, (12, 3, 3)), False)]
+        model_of = ['ground', 'house', 'water']
+        xforms = {m: mu._transforms([(tuple(map(float, rng.uniform(-150, 150, 3))),
+                                      (0.0, float(rng.uniform(-180, 180)), 0.0)) for _ in range(n)])
+                  for m, n in [('ground', 1), ('house', 9), ('water', 3)]}
+        scene = mu.Scene(bodies, model_of, xforms)
+        total = 0
+        for trial in range(12):
+            places = [(mu._rotation((0.0, float(rng.uniform(-180, 180)), 0.0)), rng.uniform(-150, 150, 3), q)
+                      for q in range(int(rng.integers(1, 4)))]
+            glo = rng.uniform(-120, 60, 2)
+            ghi = glo + rng.uniform(10, 120, 2)
+            args = places, glo, ghi, [1], 'house', bool(trial % 2)
+            native = scene.around(*args)
+            lib, mu._native = mu._native, lambda: None
+            try:
+                plain = scene.around(*args)
+            finally:
+                mu._native = lib
+            self.assertEqual(native.shape, plain.shape, trial)
+            self.assertEqual(native.tobytes(), plain.tobytes(), trial)
+            total += len(native)
+        self.assertGreater(total, 0)
+
+    def test_kernel_parts_same_bytes(self) -> None:
+        """The surface / quad minimum / lowering of many triangles, run in THREADS parts at once (`_kernel`, from
+        SPLIT_FROM), is what one run over all of them gives, bytes: the kernels only take minima / maxima."""
+        if mu._native() is None:
+            self.skipTest('no edf6cmpl DLL (build.cmd)')
+        rng = np.random.default_rng(7)
+        tri = rng.uniform(0, 60, (5000, 1, 3)) * np.array([1.0, 0.1, 1.0]) + rng.normal(0, 1.5, (5000, 3, 3))
+        g = mu.Grid.over(np.array([0.0, -10.0, 0.0]), np.array([60.0, 10.0, 60.0]), 1.25)
+        h = rng.uniform(-5, 5, (g.nx + 1, g.nz + 1))
+        qclear = np.full((g.nx, g.nz), mu.CLEAR)
+
+        def run() -> tuple[bytes, ...]:
+            surf = np.full((g.nx + 1, g.nz + 1), np.inf)
+            mu._surface(tri, g, surf)
+            return surf.tobytes(), mu._quad_min(tri, g).tobytes(), mu._lower(tri, g, h, qclear).tobytes()
+
+        saved = mu.SPLIT_FROM, mu.THREADS
+        try:
+            mu.SPLIT_FROM = 1 << 30
+            one = run()
+            mu.SPLIT_FROM, mu.THREADS = 100, 5
+            parts = run()
+        finally:
+            mu.SPLIT_FROM, mu.THREADS = saved
+        self.assertEqual(one, parts)
+
     def test_ini_switch(self) -> None:
         self.assertTrue(mmu.wanted(''))
         self.assertTrue(mmu.wanted('[VehicleCrew]\nOther=0\n'))
@@ -333,6 +416,19 @@ class Portable(unittest.TestCase):
         self.assertGreaterEqual(mmu.workers(1), 1)
         self.assertLessEqual(mmu.workers(100), mmu.WORKERS)
         self.assertEqual(mmu.workers(1), 1)
+
+    def test_jobs_cap_cores(self) -> None:
+        """--jobs=N: at most N processes, their threads together at most N (one map alone: up to N threads)."""
+        saved = mmu.JOBS
+        try:
+            for n in (1, 4, 6):
+                mmu.JOBS = n
+                count = mmu.workers(100)
+                self.assertLessEqual(count, n)
+                self.assertLessEqual(count * mmu.threads(count), n)
+                self.assertEqual(mmu.threads(1), min(n, mu.THREADS_MAX))
+        finally:
+            mmu.JOBS = saved
 
     def test_ownership(self) -> None:
         with tempfile.TemporaryDirectory() as root:
@@ -464,7 +560,7 @@ class Stock(unittest.TestCase):
         self.assertTrue(lookup.terrain)
         out, rep = mu.build(mad, lookup, stats=True)
         self.assertGreater(rep.samples, 0)
-        self.assertLessEqual(rep.samples, mu.SAMPLE_BUDGET)
+        self.assertLessEqual(sum(p.memory for p in rep.pieces), mu.MEMORY_LIMIT)
         self.assertEqual(sum(p.above for p in rep.pieces), 0, 'the field over a collision triangle')
         problems, stats = mu.verify(out)
         self.assertEqual(problems, [])

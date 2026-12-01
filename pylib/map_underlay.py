@@ -17,8 +17,8 @@ convertVertexIdsToVertices (0xE30450) and asserts: the crash of 01ee82bb (docs/m
 
 The field of a terrain piece (mapb def type 3, .fmep, record +0x44 far-only flag 0), in the piece's model space:
   * A grid of samples over the XZ bounds of the piece's own mesh bodies (its ground). One spacing for the whole map
-    (the smallest on a 1/8 m step whose samples fit SAMPLE_BUDGET, run-time bytes under MEMORY_LIMIT, no closer than
-    SPACING_MIN, no wider than SPACING_MAX); a piece with few ground triangles for its area (far scenery) is sampled
+    (the smallest on a 1/8 m step whose fields' run-time bytes, every piece's fixed cost and tree with its samples, fit
+    MEMORY_LIMIT, no closer than SPACING_MIN, no wider than SPACING_MAX); a piece with few ground triangles for its area (far scenery) is sampled
     at its own triangle size instead.
   * Every collision triangle there limits the samples: the piece's own bodies, and every other placed body of the map
     (each placement of its model) brought into the piece's model space for each placement of the piece. A sample
@@ -55,9 +55,12 @@ into the object matrix the way the map loader does (0x1169B0: _rotation).
 """
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import math
+import os
 import struct
+import threading
 from dataclasses import dataclass, field
 from typing import Callable, Iterator
 
@@ -83,14 +86,20 @@ PROP_TYPES = frozenset({2, 4, 5, 6, 8})   # mapb def categories of destructible 
 AREA_MIN = 2000.0       # m^2 of XZ extent a city ground block needs to get a field of its own (a 50 x 50 m tile does)
 SPACING_MIN = 1.0        # m between samples, at least
 SPACING_MAX = 2.5        # m between samples the plan allows (a map needing more is reported)
-MEMORY_LIMIT = 5 << 20   # run-time bytes the underlay of one map may take
-SAMPLE_BUDGET = 1_900_000   # samples of one map: 2 bytes each + the tree (~0.33 bytes each) + bodies, under the limit
+MEMORY_LIMIT = 5 << 20   # run-time bytes the underlay of one map may take (hkheightfield.memory of all its fields: the
+                         # spacing is chosen on it, every field's fixed cost included: IG_2000MCITY's 1893 cloned 50 m
+                         # blocks cost 2.5 MB of it before a sample, which a sample count alone missed: 6.2 MB)
 STEEP = 2.0              # |dy / dx| + |dy / dz| over which a triangle limits a quad by its lowest point there
 FILTER_INFO = 0x11       # layer 17 (bits 0-4), group / subsystem / don't-collide 0 (0xD929F0)
 TAG = '_edf6underlay'    # in the node part of every underlay body's name
 DISPATCH_DISTANCE_FIELD = 4  # hknpCollisionDispatchType DISTANCE_FIELD: never written to a map (dispatch_problems)
 FAR_ONLY = 0x44          # mapb record: the far-only flag
 CHUNK = 1_000_000        # points / (triangle, sample) pairs per step (memory)
+THREADS_MAX = min(8, os.cpu_count() or 1)
+THREADS = THREADS_MAX    # pieces a build solves at once (`_each`), parts a big piece's kernels run in (`_kernel`);
+                         # tools/make_map_underlay.py shares the cores out among its processes
+FOOTPRINT_TESTS = 1 << 20   # (footprint, quad) pairs `footprint_mask` tests at once, at most (else footprint by footprint)
+SPLIT_FROM = 100_000     # triangles from which `_kernel` runs a native kernel on THREADS parts of them at once
 CELLS_FROM = 4096        # triangles of a body from which `_placed_around` culls by `Cells` first (a big ground mesh: an
                          # FMB crater of millions, placed once, overlaps every city block's grid)
 CELL_TRIS = 512          # triangles per `Cells` cell on average
@@ -260,23 +269,193 @@ def _placed_around(tri: np.ndarray, box: np.ndarray, rots: np.ndarray, poss: np.
     return out
 
 
+class Scene:
+    """The bodies of a collision (`bodies[k]` = (its triangles, is a mesh)) placed by their models' placements
+    (`xforms`: model -> (rotations, positions), `_transforms`): `around` gives what of them reaches a grid in the model
+    space of a placed piece. Every body's triangles are grouped (a big body's by `Cells`, any other's as one group), each
+    group with a box no triangle of it leaves, grown by CELL_PAD (rounding of its placed corners never drops a triangle
+    the exact test keeps); a placed group whose box misses the grid is skipped whole. Built once per collision: a map's
+    pieces all gather from it, natively (native/underlay.cpp edf6_underlay_gather; `_gather_py` the definition)."""
+
+    def __init__(self, bodies: list[tuple[np.ndarray, bool]], model_of: list[str],
+                 xforms: dict[str, tuple[np.ndarray, np.ndarray]]) -> None:
+        grouped = [_grouped(t) for t, _ in bodies]
+        self.tris = [t for t, _ in grouped]
+        self.mesh = np.array([bool(m) for _, m in bodies] + [False])
+        self.orders: list[np.ndarray | None] = []
+        goff, first, count, boxes = [0], [], [], []
+        for t, c in grouped:
+            groups = 0
+            if c is not None:
+                self.orders.append(np.ascontiguousarray(c.order, dtype=np.int64))
+                first.append(c.start[:-1])
+                count.append(np.diff(c.start))
+                boxes.append(c.corners)
+                groups = len(c.start) - 1
+            else:
+                self.orders.append(None)
+                if len(t):
+                    pts = t.reshape(-1, 3)
+                    lo, hi = pts.min(0) - CELL_PAD, pts.max(0) + CELL_PAD
+                    first.append(np.zeros(1, dtype=np.int64))
+                    count.append(np.array([len(t)], dtype=np.int64))
+                    boxes.append(np.array([[[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1])
+                                            for z in (lo[2], hi[2])]]))
+                    groups = 1
+            goff.append(goff[-1] + groups)
+        self.goff = np.array(goff, dtype=np.int64)
+        self.gfirst = np.ascontiguousarray(np.concatenate(first) if first else np.zeros(0), dtype=np.int64)
+        self.gcount = np.ascontiguousarray(np.concatenate(count) if count else np.zeros(0), dtype=np.int64)
+        self.gbox = np.ascontiguousarray(np.concatenate(boxes) if boxes else np.zeros((0, 8, 3)), dtype=np.float64)
+        # every placement of every body with triangles: its body, model, number, rotation, position, the world centre
+        # of its box and the box's half diagonal (its corners all lie that far from the centre, however it is turned)
+        ks, qs, rs, ps, cs, rad = [], [], [], [], [], []
+        for k, t in enumerate(self.tris):
+            if not len(t) or model_of[k] not in xforms:
+                continue
+            rots, poss = xforms[model_of[k]]
+            box = self.gbox[self.goff[k]:self.goff[k + 1]].reshape(-1, 3)
+            lo, hi = box.min(0), box.max(0)
+            ks.append(np.full(len(poss), k, dtype=np.int64))
+            qs.append(np.arange(len(poss), dtype=np.int64))
+            rs.append(rots)
+            ps.append(poss)
+            cs.append(np.einsum('c,mdc->md', (lo + hi) * 0.5, rots) + poss)
+            rad.append(np.full(len(poss), float(np.linalg.norm(hi - lo)) * 0.5))
+        self.model_of = model_of
+        self.pk = np.concatenate(ks) if ks else np.zeros(0, dtype=np.int64)
+        self.pq = np.concatenate(qs) if qs else np.zeros(0, dtype=np.int64)
+        self.prot = np.concatenate(rs) if rs else np.zeros((0, 3, 3))
+        self.ppos = np.concatenate(ps) if ps else np.zeros((0, 3))
+        self.pc = np.concatenate(cs) if cs else np.zeros((0, 3))
+        self.pr = np.concatenate(rad) if rad else np.zeros(0)
+        self.pmodel = np.array([model_of[k] for k in self.pk.tolist()], dtype=object)
+        self.ptrs = np.array([t.ctypes.data for t in self.tris] + [0], dtype=np.int64)
+        self.optrs = np.array([o.ctypes.data if o is not None else 0 for o in self.orders] + [0], dtype=np.int64)
+        self._local = threading.local()     # each thread's gather buffer (`_each`: pieces gather on threads)
+
+    def around(self, places: list[tuple[np.ndarray, np.ndarray, int]], glo: np.ndarray, ghi: np.ndarray,
+               own: list[int] = (), model: str | None = None, meshes_only: bool = False) -> np.ndarray:
+        """The triangles (n, 3, 3) reaching the XZ rectangle glo..ghi of a piece's model space: those of the bodies `own`
+        as they are (in that model space already), and for every placement (rotation r_p, position pos_p, number q) of
+        the piece those of every placed body (local = R_p^T (R_q t + pos_q - pos_p)) whose placement's sphere comes
+        within NEAR_PAD of the rectangle, but placement q of `model` (the piece's own there: its bodies are `own`) and,
+        `meshes_only`, the bodies that are no mesh (convex volumes: water)."""
+        own = list(own)
+        pk = [np.array(own, dtype=np.int64)]
+        pm = [np.repeat(np.eye(3)[None], len(own), 0)]
+        ps = [np.zeros((len(own), 3))]
+        mine = self.pmodel == model if model is not None else np.zeros(len(self.pk), dtype=bool)
+        drop = ~self.mesh[self.pk] if meshes_only else np.zeros(len(self.pk), dtype=bool)
+        for r_p, pos_p, q in places:
+            lc = (self.pc - pos_p) @ r_p
+            rs = self.pr
+            ok = ((lc[:, 0] + rs >= glo[0] - NEAR_PAD) & (lc[:, 0] - rs <= ghi[0] + NEAR_PAD)
+                  & (lc[:, 2] + rs >= glo[1] - NEAR_PAD) & (lc[:, 2] - rs <= ghi[1] + NEAR_PAD) & ~drop
+                  & ~(mine & (self.pq == q)))
+            sel = np.flatnonzero(ok)
+            pk.append(self.pk[sel])
+            pm.append(self.prot[sel].transpose(0, 2, 1) @ r_p)
+            ps.append((self.ppos[sel] - pos_p) @ r_p)
+        k = np.ascontiguousarray(np.concatenate(pk), dtype=np.int64)
+        if not len(k):
+            return np.zeros((0, 3, 3))
+        m = np.ascontiguousarray(np.concatenate(pm), dtype=np.float64)
+        s = np.ascontiguousarray(np.concatenate(ps), dtype=np.float64)
+        lib = _native()
+        if lib is None:
+            return _gather_py(self, k, m, s, glo, ghi)
+        rect = (float(glo[0]), float(glo[1]), float(ghi[0]), float(ghi[1]))
+        out = getattr(self._local, 'out', None)
+        if out is None:
+            out = self._local.out = np.zeros((1 << 16, 3, 3))
+        while True:
+            n = lib.edf6_underlay_gather(self.ptrs.ctypes.data, self.optrs.ctypes.data, self.goff.ctypes.data,
+                                         self.gfirst.ctypes.data, self.gcount.ctypes.data, self.gbox.ctypes.data,
+                                         k.ctypes.data, m.ctypes.data, s.ctypes.data, len(k), *rect,
+                                         out.ctypes.data, len(out))
+            if n <= len(out):
+                return out[:n].copy()
+            out = self._local.out = np.zeros((max(n, 2 * len(out)), 3, 3))
+
+
+def _gather_py(scene: Scene, pk: np.ndarray, pm: np.ndarray, ps: np.ndarray, glo: np.ndarray,
+               ghi: np.ndarray) -> np.ndarray:
+    """native/underlay.cpp's edf6_underlay_gather: body pk[i]'s triangles placed by x @ pm[i] + ps[i], of the groups
+    whose placed box reaches the rectangle those whose placed XZ box reaches it; pair by pair, group by group."""
+    out = []
+    for k, m, s in zip(pk.tolist(), pm, ps):
+        g0, g1 = int(scene.goff[k]), int(scene.goff[k + 1])
+        if g1 == g0:
+            continue
+        c = np.einsum('gec,cd->ged', scene.gbox[g0:g1], m) + s
+        lo, hi = c.min(1), c.max(1)
+        ok = np.flatnonzero((hi[:, 0] >= glo[0]) & (lo[:, 0] <= ghi[0]) & (hi[:, 2] >= glo[1]) & (lo[:, 2] <= ghi[1]))
+        if not len(ok):
+            continue
+        first, count = scene.gfirst[g0 + ok], scene.gcount[g0 + ok]
+        at = np.repeat(first - (np.cumsum(count) - count), count) + np.arange(int(count.sum()))
+        order = scene.orders[k]
+        t = np.einsum('ntc,cd->ntd', scene.tris[k][order[at] if order is not None else at], m) + s
+        tlo, thi = t.min(1), t.max(1)
+        keep = (thi[:, 0] >= glo[0]) & (tlo[:, 0] <= ghi[0]) & (thi[:, 2] >= glo[1]) & (tlo[:, 2] <= ghi[1])
+        out.append(t[keep])
+    return np.concatenate(out) if out else np.zeros((0, 3, 3))
+
+
 _DECODED: dict[bytes, np.ndarray] | None = None     # `decoded`: compressed mesh content -> its triangles
+_GROUPED: dict[int, tuple] | None = None            # `decoded`: id(a body's triangles) -> (them, `_grouped` of them)
+_READ: dict[bytes, tuple] | None = None              # `decoded`: a collision.hkt -> (its Shapes, their bodies)
+
+
+def _grouped(t: np.ndarray) -> tuple[np.ndarray, 'Cells | None']:
+    """(a body's triangles as (n, 3, 3) contiguous float64, their `Cells` when CELLS_FROM or more): `Scene`'s per body,
+    within `decoded` made once per triangle array (a body the retile / split left as it was keeps its array, `_read`)."""
+    got = _GROUPED.get(id(t)) if _GROUPED is not None else None
+    if got is not None and got[0] is t:
+        return got[1]
+    tt = np.ascontiguousarray(t, dtype=np.float64).reshape(-1, 3, 3)
+    out = tt, (Cells.of(tt) if len(tt) >= CELLS_FROM else None)
+    if _GROUPED is not None:
+        _GROUPED[id(t)] = (t, out)          # holding `t`: its id is not another array's while it is here
+    return out
+
+
+def _read(hkt: bytes, was: tuple | None = None, changed: set[str] = frozenset()) -> tuple['Shapes', list]:
+    """(Shapes(hkt), every body's (triangles, is a mesh)). `was`: (Shapes, bodies) of the file `hkt` was written from
+    with only the bodies named `changed` given other shapes (map_retile.retile / split: the same bodies in the same
+    order, same names): the others' are taken from it as they are (the same arrays). Within `decoded`, a file read
+    before is not read again (`screen` and `build` read the same MAD)."""
+    if was is None and _READ is not None and hkt in _READ:
+        return _READ[hkt]
+    shapes = Shapes(hkt)
+    if was is None:
+        bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
+        if _READ is not None:
+            _READ[hkt] = shapes, bodies
+        return shapes, bodies
+    old, old_bodies = was
+    if [b[0] for b in shapes.bodies] != [b[0] for b in old.bodies]:
+        raise ValueError('the collision was rewritten with other bodies than it had')
+    shapes.unknown = dict(old.unknown)      # the bodies changed are ground meshes, shapes all known
+    return shapes, [shapes.body(k) if b[0] in changed else old_bodies[k] for k, b in enumerate(shapes.bodies)]
 
 
 @contextlib.contextmanager
 def decoded() -> Iterator[None]:
     """Within it, every `Shapes` decodes a compressed mesh of the same content (`hkcms.Cms.content`) once: a map's build
     reads its collision again after each retile / split / clone, where most meshes are the same bytes. The triangles
-    are the same arrays (read-only), freed on leaving. And the meshes the retile makes of a soup (map_retile.made)."""
-    global _DECODED
-    outer = _DECODED
-    if outer is None:
-        _DECODED = {}
+    are the same arrays (read-only), freed on leaving. And the meshes the retile makes of a soup (map_retile.made), a
+    collision file's bodies read once (`_read`), a body's grouping for `Scene` made once (`_grouped`)."""
+    global _DECODED, _GROUPED, _READ
+    outer = _DECODED, _GROUPED, _READ
+    if outer[0] is None:
+        _DECODED, _GROUPED, _READ = {}, {}, {}
     try:
         with map_retile.made():
             yield
     finally:
-        _DECODED = outer
+        _DECODED, _GROUPED, _READ = outer
 
 
 def _quat_mat(q) -> np.ndarray:  # noqa: ANN001
@@ -430,6 +609,16 @@ def _chunks(cnt: np.ndarray):  # noqa: ANN202
         start = stop
 
 
+def _each(f: Callable, items: list) -> list:
+    """[f(*item) for item in items], THREADS at once: a piece's field is numpy and native/underlay.cpp, both letting
+    go of the GIL, and pieces share nothing they change (a Scene's gather buffer is its thread's). In the items' order:
+    the same build at any THREADS."""
+    if THREADS <= 1 or len(items) <= 1:
+        return [f(*it) for it in items]
+    with concurrent.futures.ThreadPoolExecutor(min(THREADS, len(items))) as pool:
+        return list(pool.map(lambda it: f(*it), items))
+
+
 def _native():  # noqa: ANN202
     import edf6native
     return edf6native.lib()
@@ -439,13 +628,34 @@ def _grid_args(tri: np.ndarray, g: Grid) -> tuple:
     return tri.ctypes.data, len(tri), float(g.x0), float(g.z0), float(g.d), int(g.nx), int(g.nz)
 
 
+def _kernel(tri: np.ndarray, shape: tuple[int, int], fill: float, ufunc: np.ufunc,
+            run: Callable[[np.ndarray, np.ndarray], int]) -> np.ndarray | None:
+    """A native kernel's array (`shape`, from `fill`) over the triangles `tri` (contiguous float64): run(triangles, out)
+    lowers / raises `out` by each triangle (0: a NaN among them, nothing done). Every kernel of native/underlay.cpp only
+    reduces (`ufunc`: np.minimum / np.maximum, the NaN kept as the kernel keeps it), so the triangles may come in any
+    order and in parts: from SPLIT_FROM of them, THREADS parts at once (the DLL lets go of the GIL), each into an array of
+    its own, these reduced. None: a NaN (the caller's numpy path)."""
+    parts = THREADS if len(tri) >= SPLIT_FROM else 1
+    outs = [np.full(shape, fill) for _ in range(parts)]
+    if parts == 1:
+        return outs[0] if run(tri, outs[0]) else None
+    with concurrent.futures.ThreadPoolExecutor(parts) as pool:
+        if not all(pool.map(run, np.array_split(tri, parts), outs)):
+            return None
+    for o in outs[1:]:
+        ufunc(outs[0], o, out=outs[0])
+    return outs[0]
+
+
 def _surface(tri: np.ndarray, g: Grid, out: np.ndarray) -> None:
     """_surface_py, natively when native/underlay.cpp's DLL is there (pylib/edf6native.py)."""
     lib = _native()
     if lib is not None and len(tri):
         t = np.ascontiguousarray(tri, dtype=np.float64)
-        if out.dtype == np.float64 and out.flags.c_contiguous and lib.edf6_underlay_surface(*_grid_args(t, g),
-                                                                                             out.ctypes.data):
+        got = _kernel(t, out.shape, np.inf, np.minimum,
+                      lambda part, o: lib.edf6_underlay_surface(*_grid_args(part, g), o.ctypes.data))
+        if got is not None:
+            np.minimum(out, got, out=out)   # the kernel's step (_NPY_MIN): a NaN in `out` stays
             return
     _surface_py(tri, g, out)
 
@@ -547,8 +757,9 @@ def _quad_min(tri: np.ndarray, g: Grid) -> np.ndarray:
     """_quad_min_py, natively when native/underlay.cpp's DLL is there (pylib/edf6native.py)."""
     lib = _native()
     if lib is not None and len(tri):
-        qmin = np.full((g.nx, g.nz), np.inf)
-        if lib.edf6_underlay_quad_min(*_grid_args(np.ascontiguousarray(tri, dtype=np.float64), g), qmin.ctypes.data):
+        qmin = _kernel(np.ascontiguousarray(tri, dtype=np.float64), (g.nx, g.nz), np.inf, np.minimum,
+                       lambda part, o: lib.edf6_underlay_quad_min(*_grid_args(part, g), o.ctypes.data))
+        if qmin is not None:
             return qmin
     return _quad_min_py(tri, g)
 
@@ -566,11 +777,12 @@ def _lower(tri: np.ndarray, g: Grid, h: np.ndarray, qclear: np.ndarray) -> np.nd
     """_lower_py, natively when native/underlay.cpp's DLL is there (pylib/edf6native.py)."""
     lib = _native()
     if lib is not None and len(tri):
-        lower = np.zeros((g.nx, g.nz))
         hh = np.ascontiguousarray(h, dtype=np.float64)
         qc = np.ascontiguousarray(qclear, dtype=np.float64)
-        if lib.edf6_underlay_lower(*_grid_args(np.ascontiguousarray(tri, dtype=np.float64), g), hh.ctypes.data,
-                                   qc.ctypes.data, lower.ctypes.data):
+        lower = _kernel(np.ascontiguousarray(tri, dtype=np.float64), (g.nx, g.nz), 0.0, np.maximum,
+                        lambda part, o: lib.edf6_underlay_lower(*_grid_args(part, g), hh.ctypes.data, qc.ctypes.data,
+                                                                o.ctypes.data))
+        if lower is not None:
             return lower
     return _lower_py(tri, g, h, qclear)
 
@@ -597,6 +809,26 @@ def _quad_low(surf: np.ndarray, qmin: np.ndarray) -> tuple[np.ndarray, np.ndarra
     return touched, low
 
 
+def _fine(g: Grid, touched: np.ndarray, low: np.ndarray, ground: np.ndarray,
+          forced: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+    """(the quads that lie CLEAR under a dug block's ground, the quads whose four corners the ground covers): `solve`'s
+    test, with `touched` / `low` its `_quad_low` of all the collision."""
+    gsurf, gqmin = _surface_quads(ground, g)
+    gs = np.isfinite(gsurf)
+    covered = gs[:-1, :-1] & gs[1:, :-1] & gs[:-1, 1:] & gs[1:, 1:]
+    _, glow = _quad_low(gsurf, gqmin)
+    fine = touched & covered & (glow <= low + 1e-4)            # nothing under the ground in this quad
+    if forced is not None:
+        fine &= ~forced
+    return fine, covered
+
+
+def clear_quads(tri: np.ndarray, g: Grid, ground: np.ndarray, forced: np.ndarray | None = None) -> int:
+    """How many quads `solve` would lay CLEAR under the ground (its info['clear_quads']), without solving the field."""
+    touched, low = _quad_low(*_surface_quads(tri, g))
+    return int(_fine(g, touched, low, ground, forced)[0].sum())
+
+
 def solve(tri: np.ndarray, g: Grid, clear: float = CLEAR, ground: np.ndarray | None = None,
           forced: np.ndarray | None = None, info: dict | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(samples h (nx + 1, nz + 1), quads with collision (nx, nz), the lowest triangle over every sample) of the
@@ -614,13 +846,7 @@ def solve(tri: np.ndarray, g: Grid, clear: float = CLEAR, ground: np.ndarray | N
     touched, low = _quad_low(surf, qmin)
     qclear = np.full((g.nx, g.nz), clear)
     if ground is not None:
-        gsurf, gqmin = _surface_quads(ground, g)
-        gs = np.isfinite(gsurf)
-        covered = gs[:-1, :-1] & gs[1:, :-1] & gs[:-1, 1:] & gs[1:, 1:]
-        _, glow = _quad_low(gsurf, gqmin)
-        fine = touched & covered & (glow <= low + 1e-4)            # nothing under the ground in this quad
-        if forced is not None:
-            fine &= ~forced
+        fine, covered = _fine(g, touched, low, ground, forced)
         qclear[fine] = CLEAR
         if info is not None:
             info['clear_quads'] = int(fine.sum())
@@ -649,23 +875,32 @@ def solve(tri: np.ndarray, g: Grid, clear: float = CLEAR, ground: np.ndarray | N
     return h - drop, touched, surf
 
 
-def footprint_mask(g: Grid, basements: list, pos: Vec3, rot: Vec3) -> np.ndarray:
+def footprint_mask(g: Grid, basements: list | np.ndarray, pos: Vec3, rot: Vec3) -> np.ndarray:
     """The quads (nx, nz) of the grid (the model space of a block placed at `pos` / `rot`) that a basement footprint
     (world XZ rectangles, see MapLookup.basements) touches: a quad whose centre lies in the rectangle grown by 3/4 of the
     spacing (its half diagonal and a little). The model's Y is taken as 0 (a block is turned about the vertical)."""
     mask = np.zeros((g.nx, g.nz), dtype=bool)
     r, p = _rotation(rot), np.array(pos)
     grow = 0.75 * g.d
-    if not basements:
+    if not len(basements):
         return mask
     # the footprints whose window below can hold a quad: a corner lies no farther from the centre than
     # (hx + hz) (|c| + |s|), and the window takes a quad past the corners' extent on each side (two spacings here)
-    b = np.array(basements, dtype=np.float64).reshape(-1, 6)
+    b = np.asarray(basements, dtype=np.float64).reshape(-1, 6)     # a build passes them as one array (`_build`)
     reach = (b[:, 2] + b[:, 3] + 2 * grow) * (np.abs(b[:, 4]) + np.abs(b[:, 5])) + 2 * g.d
     lc = (np.stack([b[:, 0], np.full(len(b), float(pos[1])), b[:, 1]], 1) - p) @ r
     maybe = ((lc[:, 0] + reach >= g.x0) & (lc[:, 0] - reach <= g.x0 + g.nx * g.d)
              & (lc[:, 2] + reach >= g.z0) & (lc[:, 2] - reach <= g.z0 + g.nz * g.d))
-    for cx, cz, hx, hz, c, s in (basements[i] for i in np.flatnonzero(maybe).tolist()):
+    near = b[maybe]
+    if len(near) * g.nx * g.nz <= FOOTPRINT_TESTS:
+        # every quad against every footprint at once (a block's grid): the windows below hold every quad whose centre
+        # lies in a footprint, so testing all of them marks the same quads
+        gx, gz = np.meshgrid(g.x0 + (np.arange(g.nx) + 0.5) * g.d, g.z0 + (np.arange(g.nz) + 0.5) * g.d, indexing='ij')
+        w = np.stack([gx, np.zeros_like(gx), gz], axis=-1) @ r.T + p
+        cx, cz, hx, hz, c, s = (near[:, k, None, None] for k in range(6))
+        dx, dz = w[None, ..., 0] - cx, w[None, ..., 2] - cz
+        return ((np.abs(dx * c - dz * s) <= hx + grow) & (np.abs(dx * s + dz * c) <= hz + grow)).any(0)
+    for cx, cz, hx, hz, c, s in near.tolist():
         hx, hz = hx + grow, hz + grow
         corners = np.array([[cx + su * hx * c + sv * hz * s, pos[1], cz - su * hx * s + sv * hz * c]
                             for su in (-1, 1) for sv in (-1, 1)])
@@ -803,6 +1038,7 @@ class Report:
     bytes_after: int = 0
     unknown_shapes: dict[str, int] = field(default_factory=dict)
     already: bool = False        # the MAD already had these very underlay bodies (the same bytes out)
+    rebuilds: int = 0            # builds begun again from the MAD (a retiled block found NO_CLEAR: `screen` missed it)
     spacing: float = 0.0
     notes: list[str] = field(default_factory=list)
     retiled: list[map_retile.Retiled] = field(default_factory=list)
@@ -893,20 +1129,21 @@ def _cinfos(tf: hkfile.Tagfile) -> tuple[hkfile.Block, hkfile.Block]:
 
 def _spacing(pieces: list[tuple[float, float, int]]) -> list[float]:
     """Each piece's sample spacing (pieces: XZ size, triangles of its ground): one map-wide step D, the least on a 1/8 m
-    step at which all the samples fit SAMPLE_BUDGET, at least SPACING_MIN; a piece whose ground has fewer triangles than
-    samples at D (far scenery: a few big triangles) as coarse as its triangles (area / triangles per sample), but never
-    coarser than SPACING_MAX for that (only the budget makes D itself coarser): a grid much coarser than the relief
-    cannot follow it, however few triangles describe it."""
+    step at which the fields' run-time bytes (hkheightfield.memory_of: 2 per sample, the tree, the fixed cost of a
+    field and its body) fit MEMORY_LIMIT, at least SPACING_MIN; a piece whose ground has fewer triangles than samples at
+    D (far scenery: a few big triangles) as coarse as its triangles (area / triangles per sample), but never coarser
+    than SPACING_MAX for that (only the budget makes D itself coarser): a grid much coarser than the relief cannot
+    follow it, however few triangles describe it."""
     def each(base: float) -> list[float]:
         return [max(base, min(SPACING_MAX, math.ceil(math.sqrt(sx * sz / max(n, 1)) * 8) / 8)) for sx, sz, n in pieces]
 
-    def samples(ds: list[float]) -> int:
-        return sum((math.ceil(sx / dd - 1e-9) + 1) * (math.ceil(sz / dd - 1e-9) + 1)
+    def cost(ds: list[float]) -> int:
+        return sum(hkheightfield.memory_of(math.ceil(sx / dd - 1e-9) + 1, math.ceil(sz / dd - 1e-9) + 1)
                    for (sx, sz, _), dd in zip(pieces, ds))
     lo, hi = 8, 8 * 64                                                 # D in 1/8 m
     while lo < hi:
         mid = (lo + hi) // 2
-        if samples(each(mid / 8)) <= SAMPLE_BUDGET:
+        if cost(each(mid / 8)) <= MEMORY_LIMIT:
             hi = mid
         else:
             lo = mid + 1
@@ -979,18 +1216,33 @@ def build(mad: bytes, lookup: MapLookup, stats: bool = False,
     return _build(mad, lookup, stats, stop)
 
 
+def screen(mad: bytes, lookup: MapLookup) -> set[str]:
+    """The blocks `build` would dig (as it finds them before retiling: `lookup.diggable`, big, with ground) none of
+    whose quads can lie CLEAR under their ground (NO_CLEAR: a bridge, a crane rail), from the MAD as given, at the
+    spacing its plan gets: the ground and the collision around it, their surfaces only (`clear_quads`; no field
+    solved, nothing retiled or cut; the retile and the cut move no vertex by more than the mesh codec's step). Put in
+    `lookup.refused` before `build`, they are not retiled nor dug, and a block all of whose clones they are is not
+    cloned (tools/make_map_underlay.py): one build, not one begun again per block found so."""
+    out: set[str] = set()
+    _build(strip(mad) if underlaid(mad) else mad, lookup, False, screened=out)
+    return out
+
+
 def _build(mad: bytes, lookup: MapLookup, stats: bool,
-           stop: Callable[[MapLookup], bool] | None = None) -> tuple[bytes | None, Report]:
+           stop: Callable[[MapLookup], bool] | None = None,
+           screened: set[str] | None = None) -> tuple[bytes | None, Report]:
     marc = bigmap.Marc.parse(mad)
     hkt = marc.get('collision.hkt')
     rep = Report(bytes_before=len(hkt), notes=list(lookup.notes))
-    shapes = Shapes(hkt)
+    if not lookup.terrain and not lookup.blocks:
+        shapes = Shapes(hkt)
+        rep.bodies_before = rep.bodies_after = len(shapes.bodies)
+        rep.bytes_after = len(hkt)
+        return mad, rep
+    shapes, bodies = _read(hkt)
     rep.bodies_before = rep.bodies_after = len(shapes.bodies)
     rep.bytes_after = len(hkt)
-    if not lookup.terrain and not lookup.blocks:
-        return mad, rep
     model_of = [name.split('.', 1)[0].lower() for name, *_ in shapes.bodies]
-    bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
     rep.unknown_shapes = dict(shapes.unknown)
     terrain = set(lookup.terrain)
 
@@ -1018,6 +1270,55 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     # field lies CLEAR under the ground except where there may be a basement
     done: list[map_retile.Retiled] = []
     digs = {m for m, *_ in plan if m not in terrain and lookup.diggable(m)}
+    xforms = {mo: _transforms(pl) for mo, pl in lookup.placements.items() if pl}
+    scenes: list[Scene] = []
+
+    def scene() -> Scene:
+        """The collision's bodies placed (`Scene`): made again after a retile / split changes them."""
+        if not scenes:
+            scenes.append(Scene(bodies, model_of, xforms))
+        return scenes[0]
+
+    def spacings() -> list[float]:
+        return _spacing([(hi[0] - lo[0], hi[2] - lo[2], n) for _, _, _, lo, hi, n in plan])
+
+    def gather(model: str, own: list[int], g: Grid) -> np.ndarray:
+        """The triangles limiting a piece's field (grid g): its own bodies in their model space, every placed body
+        around each of its placements but its own there; a dug block's not the convex volumes (water): its field lies
+        under its ground and the meshes around it."""
+        places = lookup.placements.get(model, [])
+        return scene().around([(_rotation(rot), np.array(pos), q) for q, (pos, rot) in enumerate(places)],
+                              np.array([g.x0, g.z0]), np.array([g.x0 + g.nx * g.d, g.z0 + g.nz * g.d]), own, model,
+                              model in digs)
+
+    footprints = np.array(lookup.basements, dtype=np.float64).reshape(-1, 6)
+
+    masks: dict[tuple, np.ndarray] = {}
+
+    def forced_of(model: str, g: Grid) -> np.ndarray | None:
+        places = lookup.placements.get(model, [])
+        if not (lookup.basements and places):
+            return None
+        key = model, g.x0, g.z0, g.d, g.nx, g.nz        # before the split and after it: mostly the same grid
+        if key not in masks:
+            masks[key] = footprint_mask(g, footprints, *places[0])
+        return masks[key]
+
+    def items(want: Callable[[str], bool], spacing: list[float]) -> list[tuple]:
+        """(model, own, grounds, lo, hi, spacing) of the plan's pieces `want` takes, in the plan's order."""
+        return [(model, own, grounds, lo, hi, d) for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing)
+                if want(model)]
+
+    if screened is not None:
+        def clear(model: str, own: list[int], grounds: list[int], lo: np.ndarray, hi: np.ndarray, d: float) -> int:
+            g = Grid.over(lo, hi, d)
+            ground = np.concatenate([bodies[k][0] for k in grounds])
+            return clear_quads(gather(model, own, g), g, ground, forced_of(model, g))
+        dug = items(digs.__contains__, spacings())
+        if dug:
+            scene()                  # made once, before the threads
+        screened.update(it[0] for it, n in zip(dug, _each(clear, dug)) if not n)
+        return None, rep
     for m, *_ in plan:
         if m not in terrain and m not in digs and m not in lookup.refused:
             rep.notes.append(f'{m}: placed {lookup.block_places.get(m, 0)} times (one shared model): not dug, field '
@@ -1026,9 +1327,9 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         retiled_tf, done = map_retile.retile(hkt, digs)
         if retiled_tf is not None:
             hkt = retiled_tf.write()
-            shapes = Shapes(hkt)
-            bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
+            shapes, bodies = _read(hkt, (shapes, bodies), {r.name for r in done})
             rep.unknown_shapes = dict(shapes.unknown)
+            scenes.clear()
             plan = make_plan(False)
         for m, why in map_retile.untiled(hkt, digs).items():     # a ground the retile could not cut into cells
             lookup.refused[m] = why[0]
@@ -1038,103 +1339,35 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
             rep.notes.append(f'{m}: not dug ({lookup.refused[m]}), field '
                              f'{CITY_CLEAR:g} m under')
     rep.retiled = done
-    xforms = {mo: _transforms(pl) for mo, pl in lookup.placements.items() if pl}
-    boxes: dict[int, np.ndarray] = {}
-
-    def bbox(k: int) -> np.ndarray:
-        """The 8 corners of body k's box in its model space."""
-        if k not in boxes:
-            pts = bodies[k][0].reshape(-1, 3)
-            lo_, hi_ = pts.min(0), pts.max(0)
-            boxes[k] = np.array([[x, y, z] for x in (lo_[0], hi_[0]) for y in (lo_[1], hi_[1]) for z in (lo_[2], hi_[2])])
-        return boxes[k]
-
-    spheres: list = []
-
-    def sphere_index() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """(body k, world centre, radius) of every placement of every body with triangles: its box's centre placed and
-        half diagonal (the 8 corners `bbox` all lie that far from the centre, wherever a placement turns them)."""
-        if not spheres:
-            ks, cs, rs = [np.zeros(0, dtype=np.int64)], [np.zeros((0, 3))], [np.zeros(0)]
-            for k, (btri, _mesh) in enumerate(bodies):
-                if not len(btri) or model_of[k] not in xforms:
-                    continue
-                corners = bbox(k)
-                ctr = (corners[0] + corners[7]) * 0.5
-                rots, poss = xforms[model_of[k]]
-                ks.append(np.full(len(poss), k, dtype=np.int64))
-                cs.append(np.einsum('c,mdc->md', ctr, rots) + poss)
-                rs.append(np.full(len(poss), float(np.linalg.norm(corners[7] - corners[0])) * 0.5))
-            spheres.extend([np.concatenate(ks), np.concatenate(cs), np.concatenate(rs)])
-        return spheres[0], spheres[1], spheres[2]
-
-    def near(r_p: np.ndarray, pos_p: np.ndarray, glo: np.ndarray, ghi: np.ndarray) -> np.ndarray:
-        """The bodies (ascending) one of whose placements' spheres, in the model space of a block placed at `pos_p` /
-        `r_p`, reaches the XZ rectangle glo..ghi grown by NEAR_PAD: every body whose box `_placed_around` can keep for
-        some placement (a corner is no farther than the sphere's radius), and some more."""
-        ks, cs, rs = sphere_index()
-        lc = (cs - pos_p) @ r_p
-        ok = ((lc[:, 0] + rs >= glo[0] - NEAR_PAD) & (lc[:, 0] - rs <= ghi[0] + NEAR_PAD)
-              & (lc[:, 2] + rs >= glo[1] - NEAR_PAD) & (lc[:, 2] - rs <= ghi[1] + NEAR_PAD))
-        return np.unique(ks[ok])
-
-    cells: dict[int, Cells | None] = {}
-
-    def cells_of(k: int) -> Cells | None:
-        """Body k's `Cells` when it is big (CELLS_FROM), else None."""
-        if k not in cells:
-            cells[k] = Cells.of(bodies[k][0]) if len(bodies[k][0]) >= CELLS_FROM else None
-        return cells[k]
-
-    def spacings() -> list[float]:
-        return _spacing([(hi[0] - lo[0], hi[2] - lo[2], n) for _, _, _, lo, hi, n in plan])
 
     def piece_field(model: str, own: list[int], grounds: list[int], lo: np.ndarray, hi: np.ndarray, d: float):  # noqa: ANN202
         """(grid, the triangles limiting the field, samples, quads with collision, surface, solve's info) of one piece."""
         g = Grid.over(lo, hi, d)
-        glo = np.array([g.x0, g.z0])
-        ghi = np.array([g.x0 + g.nx * d, g.z0 + g.nz * d])
-        parts: list[np.ndarray] = []
-        dug = model in digs          # a dug block's field lies under its ground and the meshes around it: not the convex volumes (water)
-
-        def feed(tri: np.ndarray) -> None:
-            if not len(tri):
-                return
-            tlo, thi = tri.min(1), tri.max(1)
-            keep = (thi[:, 0] >= glo[0]) & (tlo[:, 0] <= ghi[0]) & (thi[:, 2] >= glo[1]) & (tlo[:, 2] <= ghi[1])
-            if keep.any():
-                parts.append(tri[keep])
-        for k in own:
-            feed(bodies[k][0])
-        own_set = set(own)
-        places = lookup.placements.get(model, [])
-        for p, (pos, rot) in enumerate(places):
-            r_p, pos_p = _rotation(rot), np.array(pos)
-            for k in near(r_p, pos_p, glo, ghi).tolist():
-                btri, mesh = bodies[k]
-                if dug and not mesh:
-                    continue
-                parts += _placed_around(btri, bbox(k), *xforms[model_of[k]], r_p, pos_p, glo, ghi,
-                                        p if k in own_set else -1, cells_of(k))   # own bodies: fed in their model space already
-        tri = np.concatenate(parts) if parts else np.zeros((0, 3, 3))
-        parts.clear()
+        tri = gather(model, own, g)
         info: dict = {}
-        if dug:
+        if model in digs:
             ground = np.concatenate([bodies[k][0] for k in grounds])
-            forced = None
-            if lookup.basements and places:
-                forced = footprint_mask(g, lookup.basements, *places[0])
-            h, touched, surf = solve(tri, g, CITY_CLEAR, ground, forced, info)
+            h, touched, surf = solve(tri, g, CITY_CLEAR, ground, forced_of(model, g), info)
         else:
             h, touched, surf = solve(tri, g, CLEAR if model in terrain else CITY_CLEAR)
         return g, tri, h, touched, surf, info
 
     def slim(got: tuple) -> tuple:
-        """piece_field's result as the loops below keep it: (grid, triangles (None unless `stats`), their count, samples,
-        quads with collision, surface (None unless `stats`), info): the triangles of every dug piece are not held at
-        once."""
+        """piece_field's result as the loops below keep it: (grid, the triangles' count, samples, quads with collision,
+        `stats`' (the surface's gaps over the stored field, `above`) or None, info): no piece's triangles are held."""
         g, tri, h, touched, surf, info = got
-        return g, tri if stats else None, len(tri), h, touched, surf if stats else None, info
+        got_stats = None
+        if stats and touched.any():
+            stored = hkheightfield.stored(settle(h, touched, g.d))     # as hkheightfield.read gives the written field
+            got_stats = (surf - stored)[np.isfinite(surf)], above(tri, g, stored)
+        return g, len(tri), h, touched, got_stats, info
+
+    def fields(todo: list[tuple]) -> list[tuple]:
+        """slim(piece_field(*item)) of every item (`items`), `_each`: THREADS at once, at most THREADS pieces'
+        triangles held then."""
+        if todo:
+            scene()                  # made once, before the threads
+        return _each(lambda *it: slim(piece_field(*it)), todo)
 
     spacing = spacings()
     # A dug block's ground cells hold ground lying CLEAR on the field and ground standing off it (a kerb, a basement's
@@ -1144,26 +1377,21 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     # mesh codec's step). A ground cut already (an earlier install) is left as it is (`_cuts`' margin): the same bytes.
     solved: dict[str, tuple] = {}
     cuts: dict[str, list[np.ndarray | None]] = {}
-    for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing):
-        if model not in digs:
-            continue
-        got = piece_field(model, own, grounds, lo, hi, d)
-        g, _tri, h, touched, _surf, _info = got
+    dug = items(digs.__contains__, spacing)
+    for (model, _own, grounds, _lo, _hi, d), got in zip(dug, fields(dug)):
+        g, _n, h, touched, _stats, _info = got
         mine = _cuts(shapes, grounds, (g.x0, g.z0, d, d, hkheightfield.stored(settle(h, touched, d)))) \
             if touched.any() else {}
         if mine:
             cuts.update(mine)
         else:
-            solved[model] = slim(got)
+            solved[model] = got
     if cuts:
         split_tf, rep.split = map_retile.split(hkt, cuts)
         hkt = split_tf.write()
-        shapes = Shapes(hkt)
-        bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
+        shapes, bodies = _read(hkt, (shapes, bodies), set(cuts))
         rep.unknown_shapes = dict(shapes.unknown)
-        boxes.clear()
-        spheres.clear()
-        cells.clear()
+        scenes.clear()
         plan = make_plan(False)
         spacing = spacings()
         solved.clear()               # the plan's bounds and the spacing come from the cut ground now
@@ -1171,19 +1399,22 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
 
     # the dug pieces' fields first: a retiled block found to have no CLEAR quad means building again from the MAD as
     # given (below), and nothing else of this build is kept then, so the other pieces are not solved for it
-    for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing):
-        if model in digs and model not in solved:
-            solved[model] = slim(piece_field(model, own, grounds, lo, hi, d))
+    dug = items(lambda m: m in digs and m not in solved, spacing)
+    solved.update(zip([it[0] for it in dug], fields(dug)))
     cut = {r.name.split('.', 1)[0].lower() for r in done}
-    no_clear = [m for m, *_ in plan if m in digs and not solved[m][6].get('clear_quads', 0) > 0]
+    no_clear = [m for m, *_ in plan if m in digs and not solved[m][5].get('clear_quads', 0) > 0]
     if any(m in cut for m in no_clear):
         lookup.refused.update(dict.fromkeys(no_clear, NO_CLEAR))
-        return _build(mad, lookup, stats, stop)
+        out, again = _build(mad, lookup, stats, stop)
+        again.rebuilds += 1
+        return out, again
     if stop is not None:
         lookup.refused.update(dict.fromkeys(no_clear, NO_CLEAR))      # as the loop below sets them, in its order
         if stop(lookup):
             return None, rep
 
+    rest = items(lambda m: m not in solved, spacing)
+    solved.update(zip([it[0] for it in rest], fields(rest)))
     tf = hkfile.read(hkt)
     system, cinfos = _cinfos(tf)
     names = [cinfos[j]['name'].string() for j in range(cinfos.count)]
@@ -1196,7 +1427,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         pr.retiled, pr.cells, pr.instances = len(mine), sum(r.cells for r in mine), sum(r.instances for r in mine)
         pr.split = sum(s.split for s in rep.split if s.name.split('.', 1)[0].lower() == model)
         dug = model in digs
-        g, tri, pr.triangles, h, touched, surf, info = solved.pop(model, None) or slim(piece_field(model, own, grounds, lo, hi, d))
+        g, pr.triangles, h, touched, got_stats, info = solved.pop(model)
         if dug:
             pr.clear_quads, pr.city_quads = info.get('clear_quads', 0), info.get('city_quads', 0)
             pr.basement_quads = info.get('basement_quads', 0)
@@ -1215,11 +1446,8 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         shape = hkheightfield.write(tf, settle(h, touched, d))
         pr.samples = g.samples
         pr.memory = hkheightfield.memory(shape)
-        if stats:
-            stored = hkheightfield.read(shape).h
-            has = np.isfinite(surf)
-            pr.gaps = (surf - stored)[has]
-            pr.above = above(tri, g, stored)
+        if got_stats is not None:
+            pr.gaps, pr.above = got_stats
         node = names[tmpl].split('.', 1)[1] if '.' in names[tmpl] else model
         prefix = names[tmpl].split('.', 1)[0]
         name = f'{prefix}.{node}{TAG}0'

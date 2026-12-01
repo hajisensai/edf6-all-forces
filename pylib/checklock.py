@@ -22,7 +22,7 @@ import time
 from typing import Callable, Iterator
 
 import heartbeat
-from procpriority import below_normal, game_cores
+from procpriority import below_normal, game_cores, gentle_cores, lowest_io_memory
 
 LOCK_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'edf6-all-forces')
 HELD = 'EDF6_CHECK_LOCK'
@@ -121,12 +121,14 @@ def children_die_with_me() -> None:
 # worker, 2.8 s at worst beside a check, 15 ms at THREAD_PRIORITY_NORMAL); on a core nothing else may use it runs
 # at once. A process cannot be below priority 1, so the cores are the only way.
 def offline_mask(system_mask: int, game_running: bool) -> int:
-    """The cores the offline work may use: every core of `system_mask`; while the game runs, all but the top
-    game_cores() of them (the same ones for every gentle() process on the machine, so they stay free)."""
-    if not game_running:
-        return system_mask
+    """The cores the offline work may use: the lowest gentle_cores() of `system_mask`'s (half, always: the desktop
+    keeps the rest); while the game runs, no more than all but the top game_cores() of them (the same ones for every
+    gentle() process on the machine, so they stay free)."""
     cores = [b for b in range(system_mask.bit_length()) if system_mask >> b & 1]
-    return sum(1 << b for b in cores[:len(cores) - game_cores(len(cores))])
+    n = gentle_cores(len(cores))
+    if game_running:
+        n = min(n, len(cores) - game_cores(len(cores)))
+    return sum(1 << b for b in cores[:max(1, n)])
 
 
 def game_running() -> bool:
@@ -141,14 +143,18 @@ def game_running() -> bool:
 GAME_POLL = 1.0   # seconds between gentle()'s looks at whether the game runs
 
 
-def _yield_to_game(k, detect: Callable[[], bool], stop: threading.Event) -> None:
+def _system_mask(k) -> int:
     import ctypes
-    global _JOB_MASK
     proc, system = ctypes.c_size_t(), ctypes.c_size_t()
     if not k.GetProcessAffinityMask(k.GetCurrentProcess(), ctypes.byref(proc), ctypes.byref(system)):
         raise ctypes.WinError(ctypes.get_last_error())
+    return system.value
+
+
+def _yield_to_game(k, system: int, detect: Callable[[], bool], stop: threading.Event) -> None:
+    global _JOB_MASK
     while True:
-        mask = offline_mask(system.value, detect())
+        mask = offline_mask(system, detect())
         if mask != _JOB_MASK:
             with _JOB_LOCK:
                 _JOB_MASK = mask
@@ -159,11 +165,11 @@ def _yield_to_game(k, detect: Callable[[], bool], stop: threading.Event) -> None
 
 def gentle(idle: bool = True, detect: Callable[[], bool] | None = None) -> threading.Event | None:
     """This process and everything it starts, and theirs, in one job (children_die_with_me) that the kernel holds at
-    IDLE_PRIORITY_CLASS (`idle`: a child that raises its own class is put back; inheriting it is not enough) and,
-    while the game runs (`detect`, default game_running(), looked at every GAME_POLL s), off the game_cores() cores
-    it leaves the game. Started inside another process's gentle() job (GENTLE names it): nothing, that job holds this
+    IDLE_PRIORITY_CLASS (`idle`: a child that raises its own class is put back; inheriting it is not enough), on half
+    the cores always (the desktop keeps the rest) and, while the game runs (`detect`, default game_running(), looked at
+    every GAME_POLL s), off the game_cores() cores it leaves the game; at the lowest I/O and memory priority. Started inside another process's gentle() job (GENTLE names it): nothing, that job holds this
     one too. Elsewhere: os.nice (below_normal). The event returned stops the watch (tests)."""
-    global _JOB_IDLE
+    global _JOB_IDLE, _JOB_MASK
     if os.environ.get(GENTLE) and os.environ[GENTLE] != str(os.getpid()):
         return None
     if os.name != 'nt':
@@ -172,14 +178,18 @@ def gentle(idle: bool = True, detect: Callable[[], bool] | None = None) -> threa
         return None
     children_die_with_me()
     k = _kernel32()
+    system = _system_mask(k)   # read before the job's limit narrows it
+    detect = detect or game_running
     with _JOB_LOCK:
         _JOB_IDLE = idle
+        _JOB_MASK = offline_mask(system, detect())   # half the cores from the start, before the first child
         _job_limits(k)
     if idle:
         below_normal()
+        lowest_io_memory()
     os.environ[GENTLE] = str(os.getpid())
     stop = threading.Event()
-    threading.Thread(target=_yield_to_game, args=(k, detect or game_running, stop), daemon=True,
+    threading.Thread(target=_yield_to_game, args=(k, system, detect, stop), daemon=True,
                      name='checklock.gentle').start()
     return stop
 

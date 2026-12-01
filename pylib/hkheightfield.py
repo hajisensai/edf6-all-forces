@@ -473,3 +473,15 @@ def memory(shape: hkfile.Block) -> int:
     words = sum(len(d) for _, _, d in r.tree.levels)
     return 0xC0 + 0x50 + 2 * r.res_x * r.res_z + 0x60 + 4 * words + 0x18 * len(r.tree.levels) + 0x200
 
+
+def memory_of(res_x: int, res_z: int, min_level: int = MIN_LEVEL) -> int:
+    """`memory` of the field `write` makes of res_x x res_z samples, from its size alone (the tree's shape depends on
+    nothing else: build_tree): what a plan of fields costs before any is built (map_underlay._spacing)."""
+    int_x, int_z = res_x - 1, res_z - 1
+    block = block_size(int_x, int_z, min_level)
+    bx, bz = -(-int_x // block), -(-int_z // block)
+    bx, bz = bx + (bx & 1), bz + (bz & 1)
+    levels = _levels(bx, bz)
+    words = sum(4 * gx * gz for gx, gz in levels)
+    return 0xC0 + 0x50 + 2 * res_x * res_z + 0x60 + 4 * words + 0x18 * len(levels) + 0x200
+
