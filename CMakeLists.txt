@@ -230,6 +230,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/object_update_mt.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/body_quality.cpp)
 # The game thread's synchronous file reads in the resource cache 0x84E80 (src/sync_load_probe.h, docs/sync-load-re.md).
 target_sources(EDF6VehicleCrew PRIVATE src/sync_load_probe.cpp)
+# The mission load: the shader caches' key fix and the LOADTIME lines (src/loadtime.h, docs/loadtime-re.md).
+target_sources(EDF6VehicleCrew PRIVATE src/loadtime.cpp)
 # The mission scripts' own preloads chained: a script-placed vehicle's weapon SGOs queued with it (src/script_preload.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/script_preload.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/coop_attr.cpp src/host_settings.cpp src/preload_set.cpp)
@@ -1137,6 +1139,11 @@ add_executable(preload_set_test tests/preload_set_test.cpp)
 target_include_directories(preload_set_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_compile_options(preload_set_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME preload_set COMMAND preload_set_test)
+# The load probe's buckets and the shader cache keys' normalisation (src/loadtime_logic.h).
+add_executable(loadtime_test tests/loadtime_test.cpp)
+target_include_directories(loadtime_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_options(loadtime_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME loadtime COMMAND loadtime_test)
 # The Vehicler's start vehicles' placement (src/zw_vehicle_dispatch_logic.h) and the table's lookups (src/zw_vehicle_catalog.h).
 add_executable(zw_dispatch_test tests/zw_dispatch_test.cpp)
 target_include_directories(zw_dispatch_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -3076,6 +3083,9 @@ set_tests_properties(perf_probe_native PROPERTIES SKIP_RETURN_CODE 77)
 # The sync load probe's call sites and the bytes around them in 0x84E80 (src/sync_load_probe.cpp, docs/sync-load-re.md).
 add_test(NAME sync_load_probe_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/sync_load_probe_native_audit.py" --dll "${EDF6_NATIVE_DLL}")
 set_tests_properties(sync_load_probe_native PROPERTIES SKIP_RETURN_CODE 77)
+# The load time module's call sites, key builders and the renderer's cache fields (src/loadtime.cpp, docs/loadtime-re.md).
+add_test(NAME loadtime_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/loadtime_native_audit.py" --dll "${EDF6_NATIVE_DLL}")
+set_tests_properties(loadtime_native PROPERTIES SKIP_RETURN_CODE 77)
 # The mission scripts' preload sites the plugin chains for the placed vehicles' weapons (src/script_preload.cpp).
 add_test(NAME script_preload_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/script_preload_native_audit.py" --dll "${EDF6_NATIVE_DLL}")
 set_tests_properties(script_preload_native PROPERTIES SKIP_RETURN_CODE 77)

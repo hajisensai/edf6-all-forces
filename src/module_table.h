@@ -64,6 +64,7 @@
 #include "frame_pacing.h"
 #include "perf_probe.h"
 #include "sync_load_probe.h"
+#include "loadtime.h"
 #include "frame_rate.h"
 #include "gravity.h"
 #include "gravity_net.h"
@@ -288,6 +289,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kCrew,"crew",nullptr) \
     M(kPerfProbe,"perf probe",kLoadOnly) \
     M(kSyncLoad,"sync load",kLoadOnly) \
+    M(kLoadTime,"load time","the launch's load count and the load in progress: a load spans the mission start's reset (loadtime.h)") \
     M(kBarrelRecoil,"barrel recoil",nullptr) \
     M(kCommander,"commander",nullptr) \
     M(kPlayer,"player",nullptr) \
@@ -399,6 +401,7 @@ constexpr InstallEntry kInstalls[]={
         Log("BONES subtree composition: %u/3 native callers redirected",InstallNativeBoneUpdate());
         Log("PHYSICS attachment and collision: %u/%u native paths optimized",InstallNativeBodyMath(),kNativeBodyMathSites);
     }},
+    {IP::kBeforeAppInit,Id::kLoadTime,&Install<&loadtime::Install>},   // before the application's init makes the device: every shader cache key is the fix's (loadtime.h)
     {IP::kBeforeAppInit,Id::kFsBudget,&Install<&InstallFsLoaderBudget>},   // before the application's init starts CRI File System (fsbudget.cpp)
     {IP::kBeforeAppInit,Id::kTargetGrid,&Install<&InstallTargetGrid>},   // the nearest-enemy pick on team grids (target_grid.cpp)
     {IP::kBeforeAppInit,Id::kBulletExpandCull,&Install<&InstallBulletExpandCull>},   // bullets' group expansion: only the parts their sweep reaches (bullet_expand_cull.cpp)
@@ -643,6 +646,7 @@ inline void GravityTick() noexcept { gravity::Frame(); GravityGunTick(); gravity
 // Once a game frame, from the first vehicle input of the frame or the player's own frame: what is no one vehicle's
 // (the sea rescue, which needs no heli to exist yet; the HUD's publish of what it gathered last frame).
 constexpr TickEntry kTicks[]={
+    {TP::kWorld,Id::kLoadTime,&Call<&loadtime::Frame>},   // first: the load ends at the mission's first frame (loadtime.h)
     {TP::kWorld,Id::kUnderground,&Call<&frame::UnderPlayerTick>},
     {TP::kWorld,Id::kExitGround,&Call<&frame::ExitGroundWatchTick>},   // off a vehicle: on the floor, not in it (ground_snap.h Correct)
     {TP::kWorld,Id::kRescue,&Call<&RescueTick>},
