@@ -352,7 +352,7 @@ void LoadConfig() noexcept {
     Log("CONFIG playerJet gearKey=0x%X gearPad=0x%X (XInput bits, held %.1f s)",n.playerJetGearKey,n.playerJetGearPad,kGearPadHoldSec);
     Log("CONFIG vehicleSound=%d engine=%.2f turret=%.2f reload=%.2f gun=%.2f mg=%.2f missile=%.2f",n.vehicleSound,n.vehicleEngineVolume,
         n.vehicleTurretVolume,n.vehicleReloadVolume,n.vehicleGunVolume,n.vehicleMgVolume,n.vehicleMissileVolume);
-    Log("CONFIG explosionVolume=%.2f flybyVolume=%.2f",n.explosionVolume,n.flybyVolume);
+    Log("CONFIG explosionVolume=%.2f flybyVolume=%.2f dollVoiceVolume=%.2f",n.explosionVolume,n.flybyVolume,n.dollVoiceVolume);
     Log("CONFIG playerJetAll=%d hailKey=0x%X gunshipBoardGunner=%d gunnerKey=0x%X gatlingKey=0x%X",n.playerJetAll,n.playerJetHailKey,
         n.gunshipBoardGunner,n.gunshipGunnerKey,n.gunshipGatlingKey);
     Log("CONFIG jet pilot=%d fuel=%lus sortie=%lus airRaider=%d missionStrike=%d throwDrones=%d",n.jetPilot,n.jetFuelSec,

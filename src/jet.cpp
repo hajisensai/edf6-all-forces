@@ -372,6 +372,7 @@ void Sweep(ULONGLONG ms) noexcept {
     if(left)Log("JET JetPilot off: %d jets deleted",left);
     if(changed)Publish(true);
     DollsFollow();   // after the finished ones went (Release deletes their dolls)
+    DollVoices(ms);  // ...heard where they were just posed
     BoosterSweep(ms);
 }
 }  // namespace

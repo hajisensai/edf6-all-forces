@@ -990,6 +990,7 @@ bool DollMake(int i,const unsigned char* v,DWORD lifeSec) noexcept;
 bool DollReady() noexcept;
 void DollFree(int i) noexcept;
 void DollsFollow() noexcept;              // once a frame (Sweep): every doll kDollBelow under its drone, whoever moves it
+void DollVoices(ULONGLONG ms) noexcept;   // ...then the plugin's dolls' lines (doll_logic.h), heard where each doll is
 void ResetDolls() noexcept;                // the mission's end: forgotten, not deleted (they went with it)
 bool PreloadDolls(void* mgr,bool dollBody) noexcept;   // the dolls' SGOs with the doll drone's body: whether
 bool InstallDolls() noexcept;
