@@ -22,6 +22,7 @@ import time
 from typing import Callable, Iterator
 
 import heartbeat
+from procpriority import below_normal, game_cores
 
 LOCK_DIR = os.path.join(os.environ.get('LOCALAPPDATA') or os.path.expanduser('~'), 'edf6-all-forces')
 HELD = 'EDF6_CHECK_LOCK'
@@ -119,11 +120,6 @@ def children_die_with_me() -> None:
 # runs when the balance set manager boosts it, seconds later (measured: a normal-class process's THREAD_PRIORITY_IDLE
 # worker, 2.8 s at worst beside a check, 15 ms at THREAD_PRIORITY_NORMAL); on a core nothing else may use it runs
 # at once. A process cannot be below priority 1, so the cores are the only way.
-def game_cores(cores: int) -> int:
-    """How many of `cores` logical cores gentle() leaves to the game while it runs: a quarter, at least 2."""
-    return max(2, cores // 4) if cores > 2 else 0
-
-
 def offline_mask(system_mask: int, game_running: bool) -> int:
     """The cores the offline work may use: every core of `system_mask`; while the game runs, all but the top
     game_cores() of them (the same ones for every gentle() process on the machine, so they stay free)."""
@@ -186,19 +182,6 @@ def gentle(idle: bool = True, detect: Callable[[], bool] | None = None) -> threa
     threading.Thread(target=_yield_to_game, args=(k, detect or game_running, stop), daemon=True,
                      name='checklock.gentle').start()
     return stop
-
-
-def below_normal() -> None:
-    """This process at idle priority (the name kept: what it asks is "below everything the user runs"). The processes
-    it starts inherit the class, but one may raise its own (measured): gentle()'s job holds the whole tree. Idle, not
-    below normal: a perfrun's game runs below normal, and a check's ctest beside it at the same class took its cores
-    (2026-11-28: the game at 5% of a core, 921 ms frames)."""
-    if os.name == 'nt':
-        k = _kernel32()
-        k.SetPriorityClass(k.GetCurrentProcess(), 0x40)   # IDLE_PRIORITY_CLASS: below the game's BELOW_NORMAL
-    else:
-        with contextlib.suppress(OSError):
-            os.nice(10)
 
 
 def _try_lock(fd: int) -> bool:

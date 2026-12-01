@@ -31,6 +31,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
+from coderecipe import environment
+
 ENV = 'EDF6_DERIVED_CACHE'
 CAP_BYTES = 6 << 30
 VERSION = 1
@@ -47,17 +49,6 @@ def shared_folder() -> Path:
 def folder() -> Path | None:
     value = os.environ.get(ENV)
     return Path(value) if value else None
-
-
-def environment() -> dict[str, Any]:
-    """What every entry's value also depends on beyond its own key: the interpreter, numpy (the fitting's numerics)
-    and the native helpers (pylib/edf6native.py) the build calls."""
-    import edf6native
-    import numpy
-    from modfiles import sha256_file
-    dll = edf6native.path()
-    return {'python': sys.version, 'numpy': numpy.__version__,
-            'native': sha256_file(dll) if os.path.isfile(dll) else None}
 
 
 def _encode(key_text: bytes, payload: bytes) -> bytes:

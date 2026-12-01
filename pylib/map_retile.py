@@ -22,7 +22,10 @@ retile may not have changed: the XZ coverage (within AREA_TOLERANCE) and the dis
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 from dataclasses import dataclass, field
+from typing import Iterator
 
 import numpy as np
 
@@ -161,8 +164,42 @@ def ground_compound(b: hkcms_build.Builder, tri: np.ndarray, val: np.ndarray, te
     return _compound(b, meshes, text), cells, len(meshes), len(cut_t)
 
 
+_MADE: dict[bytes, list[hkcms_build.Mesh]] | None = None    # within `made`: a soup's content -> its meshes
+
+
+@contextlib.contextmanager
+def made() -> Iterator[None]:
+    """Within it, `_meshes` of a soup of the same content (its triangles' and values' bytes) is made once: a map's
+    underlay retiles and splits its blocks again in every pass (map_underlay.build: IG_CRATER601 made 55 352 soups, 11 975
+    of them different). The meshes are shared (their arrays read-only), freed on leaving."""
+    global _MADE
+    outer = _MADE
+    if outer is None:
+        _MADE = {}
+    try:
+        yield
+    finally:
+        _MADE = outer
+
+
 def _meshes(tri: np.ndarray, val: np.ndarray) -> list[hkcms_build.Mesh]:
     """The compressed meshes of a triangle soup (several when it is over one section's limit)."""
+    if _MADE is None:
+        return _make_meshes(tri, val)
+    h = hashlib.sha256(repr((tri.dtype.str, tri.shape, val.dtype.str, val.shape)).encode())
+    h.update(np.ascontiguousarray(tri).tobytes())
+    h.update(np.ascontiguousarray(val).tobytes())
+    key = h.digest()
+    if key not in _MADE:
+        got = _make_meshes(tri, val)
+        for m in got:
+            for a in (m.domain, m.sv, m.pos, m.prims, m.values, m.boxes):
+                a.setflags(write=False)
+        _MADE[key] = got
+    return list(_MADE[key])
+
+
+def _make_meshes(tri: np.ndarray, val: np.ndarray) -> list[hkcms_build.Mesh]:
     return [hkcms_build.make_mesh(verts, prims, vals) for verts, prims, vals in hkcms_build.soup_tiles(tri, val, quads=True)]
 
 

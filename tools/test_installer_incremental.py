@@ -233,7 +233,7 @@ class IncrementalTests(unittest.TestCase):
                     self.mods = os.path.join(root, 'Mods', 'MAP')
                     self.stock: dict[str, str] = {}
             stack.enter_context(patch.object(make_map_underlay, 'Maps', ModsOnly))
-            stack.enter_context(patch.object(make_destruct_data, 'build_all', return_value=({}, [], [])))
+            stack.enter_context(patch.object(make_destruct_data, 'plan', return_value=([], [])))
             builders = {}
             for group in buildcache.GROUPS:
                 module = buildcache.tool(group)   # make_<group>, an X-Morph unit's builder
@@ -300,7 +300,7 @@ class IncrementalTests(unittest.TestCase):
         (root / 'pylib/shared.py').write_text("import importlib\nGENERATED = {'shape': 'geometry'}\ndef build(name):\n    return importlib.import_module(GENERATED[name])\n")
         geometry = root / 'pylib/geometry.py'
         geometry.write_text('VALUE = 1\n')
-        with patch.object(buildcache, 'GROUPS', ('one', 'two')):
+        with patch.object(buildcache, 'GROUPS', ('one', 'two')), patch.object(buildcache, 'RECIPE_ONLY', ()):
             before = buildcache.source_recipes(str(root))
             geometry.write_text('VALUE = 2\n')
             after = buildcache.source_recipes(str(root))

@@ -56,6 +56,10 @@ class Report:
     clones: dict[str, int] = field(default_factory=dict)   # block (lower case) -> clones made
     added_bytes: dict[str, int] = field(default_factory=dict)   # block -> RAB bytes (stored) its clones added
     notes: list[str] = field(default_factory=list)
+    archive: object = None       # `clone(rab_out=False)`: the cloned RAB unwritten (`rab_bytes`)
+
+    def rab_bytes(self) -> bytes:
+        return mdb.rab_write(self.archive)
 
 
 def clone_name(stem: str, k: int) -> str:
@@ -67,14 +71,17 @@ def _stem(name: str) -> tuple[str, str]:
     return (stem, dot + ext) if dot else (name, '')
 
 
-def candidates(mac: bytes, mad: bytes, keep: Iterable[str] = ()) -> dict[str, list[int]]:
+def candidates(mac: bytes, mad: bytes, keep: Iterable[str] = (), grounds: list[str] | None = None) -> dict[str, list[int]]:
     """block (lower case) -> its records, of the blocks to clone (see the module doc) but those of `keep` (blocks that
-    are not ground: pylib/block_visibility.py), in record order."""
+    are not ground: pylib/block_visibility.py), in record order. `grounds`: `map_underlay.ground_blocks` of this MAC
+    and MAD, when the caller has it."""
     lookup = map_underlay.MapLookup.from_mac(mac)
     many = [b for b in lookup.blocks if lookup.block_places[b] > 1]
     if not many:
         return {}
-    wanted = set(many) & set(map_underlay.ground_blocks(mad, lookup)) - set(keep)
+    if grounds is None:
+        grounds = map_underlay.ground_blocks(mad, lookup)
+    wanted = set(many) & set(grounds) - set(keep)
     mb = bigmap.MapB(bigmap.Marc.parse(mac).get('map.mapb'))
     out: dict[str, list[int]] = {}
     for i in range(mb.rec_n):
@@ -236,11 +243,13 @@ def clone_mad(mad: bytes, models: dict[str, int]) -> bytes:
     return marc.build()
 
 
-def clone(mac: bytes, rab: bytes, mad: bytes, keep: Iterable[str] = ()) -> tuple[bytes, bytes, bytes, Report]:
+def clone(mac: bytes, rab: bytes, mad: bytes, keep: Iterable[str] = (), grounds: list[str] | None = None,
+          rab_out: bool = True) -> tuple[bytes, bytes | None, bytes, Report]:
     """(MAC, RAB, MAD, report) with every block to clone (`candidates`, `keep` left out) made one model per placement;
-    the same bytes when there is none."""
+    the same bytes when there is none. `rab_out` False: the RAB is not written (None when it changed; the report's
+    `rab_bytes()` writes it): a caller that may not keep this clone does not pay for it."""
     rep = Report()
-    todo = candidates(mac, mad, keep)
+    todo = candidates(mac, mad, keep, grounds)
     if not todo:
         return mac, rab, mad, rep
     archive = mdb.rab_read(rab)
@@ -267,7 +276,8 @@ def clone(mac: bytes, rab: bytes, mad: bytes, keep: Iterable[str] = ()) -> tuple
         return mac, rab, mad, rep
     marc.put('map.mapb', clone_mapb(marc.get('map.mapb'), clones))
     archive.files = [g for f in archive.files for g in (f, *extra.get(id(f), ()))]
-    return marc.build(), mdb.rab_write(archive), clone_mad(mad, bodies), rep
+    rep.archive = archive
+    return marc.build(), mdb.rab_write(archive) if rab_out else None, clone_mad(mad, bodies), rep
 
 
 def problems(mac: bytes, rab: bytes, mad: bytes) -> list[str]:

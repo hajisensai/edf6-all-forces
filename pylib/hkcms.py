@@ -127,6 +127,31 @@ class Cms:
                     buf[at + so['numDataRuns']]))
         self._sec_domain_off = so['domain']
 
+    @staticmethod
+    def content(tag: Tag, buf: bytes | bytearray, shape_item: int) -> bytes:
+        """Every byte `triangles()` reads of the shape `shape_item`: its domain, its sections (but their `nodes`, an item
+        reference, which a rewrite of the file renumbers) and its primitive / vertex arrays, each with its length. Two
+        shapes with the same content have the same triangles, wherever they lie in whichever tagfile."""
+        _, shape_at, _ = tag.item(shape_item)
+        _, d, _ = tag.item(tag.u32(shape_at + tag.offset('hknpCompressedMeshShape', 'data')))
+        T = 'hknpCompressedMeshShapeTree'
+        parts = [bytes(buf[d + tag.offset(T, 'domain'):d + tag.offset(T, 'domain') + 32])]
+        for m, size in (('primitives', 4), ('sharedVerticesIndex', 2), ('packedVertices', 4), ('sharedVertices', 8)):
+            idx = tag.u32(d + tag.offset(T, m))
+            n, at = (tag.item(idx)[2], tag.item(idx)[1]) if idx else (0, 0)
+            parts += [struct.pack('<I', n), bytes(buf[at:at + n * size])]
+        sec = tag.u32(d + tag.offset(T, 'sections'))
+        if sec:
+            S = 'hkcdStaticMeshTree::Section'
+            _, at, n = tag.item(sec)
+            size, nodes = tag.size(S), tag.offset(S, 'nodes')
+            rows = np.frombuffer(bytes(buf[at:at + n * size]), dtype=np.uint8).reshape(n, size).copy()
+            rows[:, nodes:nodes + 4] = 0
+            parts += [struct.pack('<I', n), rows.tobytes()]
+        else:
+            parts.append(struct.pack('<I', 0))
+        return b''.join(parts)
+
     def _arr(self, idx: int, dt: str) -> np.ndarray:
         if not idx:
             return np.zeros(0, dtype=dt)

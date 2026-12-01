@@ -332,5 +332,28 @@ class CityBlock(unittest.TestCase):
         self.assertTrue(mu.underlaid(out))
 
 
+class Made(unittest.TestCase):
+    """map_retile.made: within it a soup of the same content is meshed once (the meshes shared, read-only), the same
+    meshes as without it; another soup is meshed anew; outside it nothing is kept."""
+
+    def test_same_soup_meshed_once(self) -> None:
+        rng = np.random.default_rng(3)
+        tri = rng.uniform(0, 20, (200, 3, 3))
+        val = rng.integers(0, 4, 200).astype(np.uint16)
+        plain = mr._meshes(tri, val)
+        with mr.made():
+            first = mr._meshes(tri, val)
+            again = mr._meshes(tri.copy(), val.copy())
+            other = mr._meshes(tri[:100], val[:100])
+        self.assertIsNone(mr._MADE)
+        self.assertEqual(len(first), len(plain))
+        for a, b in zip(first, plain):
+            for f in ('domain', 'sv', 'pos', 'prims', 'values', 'boxes', 'num_triangles', 'max_key'):
+                self.assertTrue(np.array_equal(getattr(a, f), getattr(b, f)), f)
+            self.assertFalse(a.pos.flags.writeable)
+        self.assertTrue(all(a is b for a, b in zip(first, again)))
+        self.assertFalse(any(a is b for a in first for b in other))
+
+
 if __name__ == '__main__':
     unittest.main()

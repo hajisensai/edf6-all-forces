@@ -35,7 +35,8 @@ The switch is MapUnderlay in the plugin's ini (tools/config_keys.py; 0 = off): o
 """
 from __future__ import annotations
 
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+import contextlib
 import multiprocessing
 import math
 import os
@@ -43,7 +44,7 @@ import re
 import struct
 import sys
 import time
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterator, NamedTuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
@@ -54,6 +55,7 @@ import crilayla  # noqa: E402
 import gamedir  # noqa: E402
 from i18n import tr  # noqa: E402
 import ledger  # noqa: E402
+import mapcache  # noqa: E402
 import map_clone  # noqa: E402
 import map_retile  # noqa: E402,F401
 import map_underlay  # noqa: E402
@@ -61,11 +63,13 @@ import maptexpool  # noqa: E402
 import mdb  # noqa: E402
 import mdb_bounds  # noqa: E402
 import model_workers  # noqa: E402
+from modfiles import sha256, sha256_file  # noqa: E402
+import procpriority  # noqa: E402
 
 OWNER = 'mapunderlay'   # pylib/ledger.py OWNERS
 ARCHIVES = ('Root.cpk', 'Chunk01.cpk', 'Chunk02.cpk')   # the archives with a MAP folder (no file is in two of them)
 INI_KEY = 'MapUnderlay'
-WORKERS = 8                  # processes at most
+WORKERS = 12                 # processes at most
 MAP_MEMORY = 1536 * 1024**2  # bytes one map's build takes at the peak (IG_BASE502, 79 MB of collision: 1.3 GB)
 
 
@@ -97,16 +101,27 @@ class Maps:
             data = h.read(int(e['FileSize']))
         return crilayla.decompress(data) if int(e['ExtractSize']) != int(e['FileSize']) else data
 
-    def read(self, name: str) -> bytes | None:
+    def read(self, name: str, stock: bool = False) -> bytes | None:
         """Mods/MAP's file, else the stock one; a model archive as its writer made it (the texture pool, which runs
-        after this step, may have rewritten it: the clone pass and block_visibility read the original)."""
+        after this step, may have rewritten it: the clone pass and block_visibility read the original). `stock`: the
+        stock file whatever Mods holds (`stock_basis`)."""
         path = os.path.join(self.mods, name)
+        if stock:
+            return self.read_stock(name)
         if os.path.isfile(path):
             if name.upper().endswith('.RAB'):
                 return maptexpool.read_original(self.root, path)
             with open(path, 'rb') as f:
                 return f.read()
         return self.read_stock(name)
+
+    def digest(self, name: str, stock: bool = False) -> Any:
+        """The SHA-256 of what `read` gives, when it is known without its bytes (a Mods model archive's original:
+        modfiles.sha256_file answers it from the texture pool's manifest, no restore); else mapcache.UNKNOWN."""
+        path = os.path.join(self.mods, name)
+        if not stock and name.upper().endswith('.RAB') and os.path.isfile(path):
+            return sha256_file(path)
+        return mapcache.UNKNOWN
 
     def size(self, name: str) -> int:
         """The MAD's size (bytes; the biggest maps take longest, so they go first)."""
@@ -267,22 +282,30 @@ def _idle(clones: dict[str, int], lookup: map_underlay.MapLookup) -> set[str]:
                    for m in (b, *(map_clone.clone_name(b, j) for j in range(1, k + 1))))}
 
 
-def build_map(maps: Maps, name: str, stats: bool = False,
-              clone: bool | None = None) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
+def build_map(maps: Maps, name: str, stats: bool = False, clone: bool | None = None,
+              read: Callable[[str], bytes | None] | None = None)         -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
     """(MAD before the underlay, underlaid MAD, report), or (None, why not, None). `clone` (None: `clonable` by the
     game's ledger): first make each city ground block placed several times one model per placement (pylib/map_clone.py;
-    the MAC / RAB it changed in `report.files`, the MAD it changed is the first of the three)."""
-    mad = maps.read(f'{name}.MAD')
-    mac = maps.read(f'{name}.MAC')
+    the MAC / RAB it changed in `report.files`, the MAD it changed is the first of the three). `read`: how the map's
+    files are read (default `maps.read`; install: `stock_basis`'s)."""
+    read = read or maps.read
+    mad = read(f'{name}.MAD')
+    mac = read(f'{name}.MAC')
     if mad is None or mac is None:
         return None, tr('没有 MAC / MAD', 'no MAC / MAD'), None
     if not havok2020(mad):
         return None, tr('碰撞是旧版 Havok 格式（插件载入时转换）', 'its collision is an older Havok format (the plugin migrates it at load)'), None
     if clone is None:
         clone = clonable(ledger.Ledger(maps.root), name)
+    with map_underlay.decoded():
+        return _build_map(name, mad, mac, read(f'{name}.RAB') if map_underlay.MapLookup.from_mac(mac).blocks
+                          else None, stats, clone)
+
+
+def _build_map(name: str, mad: bytes, mac: bytes, rab: bytes | None, stats: bool,
+               clone: bool) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
     notes: list[str] = []
     blocks = map_underlay.MapLookup.from_mac(mac).blocks
-    rab = maps.read(f'{name}.RAB') if blocks else None
     if blocks and rab is None:
         notes.append(f'{name}.RAB is missing: blocks placed several times not cloned')
     # a block that draws nothing (an invisible wall) is not ground: neither cloned nor dug
@@ -294,14 +317,15 @@ def build_map(maps: Maps, name: str, stats: bool = False,
     # a block whose placements all turn out to have no quad lying CLEAR (a bridge, a crane rail: not ground) is not
     # dug: its clones would cost RAB bytes and GPU memory for nothing, so it is built again left as one model
     keep = set(hidden)
+    grounds = map_underlay.ground_blocks(mad, map_underlay.MapLookup.from_mac(mac)) if clone and rab is not None else None
     while True:
         files: dict[str, bytes] = {}
         cloned = map_clone.Report()
         mac_c, mad_c = mac, mad
         if clone and rab is not None:
-            mac2, rab2, mad_c, cloned = map_clone.clone(mac, rab, mad, keep)
+            mac2, _rab, mad_c, cloned = map_clone.clone(mac, rab, mad, keep, grounds, rab_out=False)
             if mac2 != mac:
-                files = {'MAC': mac2, 'RAB': rab2}
+                files = {'MAC': mac2}
                 mac_c = mac2
         lookup = map_underlay.MapLookup.from_mac(mac_c)
         lookup.refused.update(dict.fromkeys(hidden, block_visibility.REASON))
@@ -315,6 +339,8 @@ def build_map(maps: Maps, name: str, stats: bool = False,
         if not idle:
             break
         keep |= idle
+    if files:
+        files['RAB'] = cloned.rab_bytes()
     rep.files, rep.clones, rep.clone_bytes = files, cloned.clones, sum(cloned.added_bytes.values())
     return mad_c, out, rep
 
@@ -351,50 +377,158 @@ def retile_problems(mad: bytes, out: bytes, rep: map_underlay.Report) -> list[st
 _MAPS: dict[str, Maps] = {}
 
 
-def _job(root: str, name: str, clone: bool, check: bool) -> tuple[str, float, Any, Any, Any]:
-    """One map in a worker: (name, seconds, why not | None, the report, the new MAD (install: only when it changed) or
-    (problems, stats) (check)). `clone` is decided by the caller from the ledger it holds (clonable): a worker never
-    opens Mods/.edf6vc_files.json, since install saves it (atomic_write: os.replace) while the workers run, and a
-    replace over a file another process has open fails with WinError 5 (2026-12-01, a first install's ledger save)."""
+def _maps(root: str) -> Maps:
+    return _MAPS.get(root) or _MAPS.setdefault(root, Maps(root))
+
+
+class Spec(NamedTuple):
+    """How a map is built: `clone` (its clone pass runs: `clonable`, decided by the caller from the ledger it holds),
+    `stock` (the extensions read from their stock bytes: `stock_basis`), `keep` (the memo keeps the result's bytes: the
+    map's writer is another step of ours, which writes its map before the underlay anew every install; OWNER's result
+    stays in Mods, the memo keeps its hash)."""
+    clone: bool
+    stock: tuple[str, ...] = ()
+    keep: bool = False
+
+
+def stock_basis(led: ledger.Ledger, name: str) -> tuple[str, ...]:
+    """The extensions of the map's files read from their stock bytes: OWNER's own files in Mods (an earlier install's
+    result) are not the build's input. Every install then builds a map from the same bytes (every other step of ours
+    writes its maps anew before the underlay): the same result whatever an earlier install left (map_underlay.build of
+    its own result is not always the same bytes: NW_HAIKYO602, 2026-12-01), and the same memo key (pylib/mapcache.py)."""
+    return tuple(ext for ext in ('MAD', 'MAC', 'RAB')
+                 if os.path.exists(led.disk(f'MAP/{name}.{ext}')) and _basis(led, f'MAP/{name}.{ext}')[0] == OWNER)
+
+
+def _writes(root: str, name: str, outs: dict[str, tuple[str, Any]]) -> dict[str, bytes | None] | None:
+    """The result's files (extension -> ('data', bytes) or ('sha', its sha256)) against Mods/MAP: extension -> the
+    bytes to write, None where Mods holds them already; None when a file only known by its hash is not there."""
+    got: dict[str, bytes | None] = {}
+    for ext, (kind, value) in outs.items():
+        disk = sha256_file(os.path.join(root, 'Mods', 'MAP', f'{name}.{ext}'))
+        if kind == 'data':
+            got[ext] = None if disk == sha256(value) else value
+        elif disk == value:
+            got[ext] = None
+        else:
+            return None
+    return got
+
+
+def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any, Any, Any, bool]:
+    """One map in a worker: (name, seconds, why not | None, the report, what is to be written (install: extension ->
+    the bytes, None where Mods holds them already; the MAD's entry only when the underlay changed it) or (problems,
+    stats) (check), whether the installer's memo had it). A worker never opens Mods/.edf6vc_files.json (`spec` is
+    decided by the caller from the ledger it holds): install saves it (atomic_write: os.replace) while the workers run,
+    and a replace over a file another process has open fails with WinError 5 (2026-12-01, a first install's ledger
+    save)."""
     started = time.perf_counter()
-    maps = _MAPS.get(root) or _MAPS.setdefault(root, Maps(root))
-    mad, out, rep = build_map(maps, name, stats=check, clone=clone)
-    if mad is None:
-        return name, time.perf_counter() - started, out, None, None
+    maps = _maps(root)
+    read = mapcache.Recorder(lambda n: maps.read(n, n.rsplit('.', 1)[-1].upper() in spec.stock),
+                             lambda n: maps.digest(n, n.rsplit('.', 1)[-1].upper() in spec.stock))
     if check:
+        mad, out, rep = build_map(maps, name, stats=True, clone=spec.clone, read=read)
+        if mad is None:
+            return name, time.perf_counter() - started, out, None, None, False
         problems, stats = map_underlay.verify(out)
         problems += retile_problems(mad, out, rep)
-        return name, time.perf_counter() - started, None, rep, (problems, stats)
-    return name, time.perf_counter() - started, None, rep, (out if out != mad or rep.files else None)
+        return name, time.perf_counter() - started, None, rep, (problems, stats), False
+    memo = mapcache.Memo('underlay')
+    ctx = mapcache.context('map_underlay', clone=spec.clone, stock=list(spec.stock))
+    value = memo.lookup(name, ctx, read)
+    writes = None if value is None or value.get('why') else _writes(root, name, value['outs'])
+    cached = value is not None and (value.get('why') is not None or writes is not None)
+    if not cached:
+        mad, out, rep = build_map(maps, name, clone=spec.clone, read=read)
+        if mad is None:
+            value = {'why': out}
+        else:
+            outs = {**({'MAD': out} if out != mad or rep.files else {}), **rep.files}
+            writes = _writes(root, name, {ext: ('data', data) for ext, data in outs.items()})
+            rep.files = {}
+            value = {'rep': rep, 'outs': {ext: ('data', data) if spec.keep else ('sha', sha256(data))
+                                          for ext, data in outs.items()}}
+        memo.store(name, ctx, read.reads(), value)
+    if value.get('why') is not None:
+        return name, time.perf_counter() - started, value['why'], None, None, cached
+    rep = value['rep']
+    rep.already = writes.get('MAD', b'') is None
+    return name, time.perf_counter() - started, None, rep, writes, cached
+
+
+def _destruct_job(root: str, name: str) -> tuple[str, float, bytes, bool]:
+    """One map's DESTRUCT in a worker (tools/make_destruct_data.job): (name, seconds, its bytes, from the memo)."""
+    import make_destruct_data
+    started = time.perf_counter()
+    data, cached = make_destruct_data.job(root, name)
+    return name, time.perf_counter() - started, data, cached
 
 
 def workers(jobs: int) -> int:
-    """Processes for `jobs` maps: one a core, MAP_MEMORY each of the memory free now (2 GiB kept), at most WORKERS."""
-    return model_workers.workers_for((os.cpu_count() or 1) * 2, model_workers.available_memory(), min(WORKERS, jobs),
-                                     MAP_MEMORY)
+    """Processes for `jobs` maps: one a core but the cores a running game keeps (pylib/procpriority.game_cores: the game
+    and the desktop stay smooth beside an install), MAP_MEMORY each of the memory free now (2 GiB kept), at most
+    WORKERS."""
+    cores = os.cpu_count() or 1
+    return model_workers.workers_for(2 * (cores - procpriority.game_cores(cores)), model_workers.available_memory(),
+                                     min(WORKERS, jobs), MAP_MEMORY)
 
 
-def _each(root: str, clones: dict[str, bool], check: bool) -> Iterator[tuple[str, float, Any, Any, Any]]:
-    """`_job` of every map of `clones` (map name -> whether its clone pass runs), the biggest first, as they finish
-    (one process: here, one by one)."""
-    maps = _MAPS.get(root) or _MAPS.setdefault(root, Maps(root))
-    names = sorted(clones, key=lambda n: -maps.size(n))
+def _worker_start() -> None:
+    procpriority.below_normal()   # idle class: the user's programs (a game) first, the maps on what they leave
+
+
+class _Pool:
+    """`count` worker processes at idle priority (count 1: this process, one job at a time). Jobs may be added while
+    `results` is read: it yields (the job's function, its result) as each finishes, until none is left."""
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+        self.inline: list[tuple[Callable, tuple]] = []
+        self.pending: dict[Future, Callable] = {}
+        self.stack = contextlib.ExitStack()
+        self.pool: ProcessPoolExecutor | None = None
+
+    def __enter__(self) -> _Pool:
+        if self.count > 1:
+            self.stack.enter_context(model_workers._one_blas_thread())   # set before the workers spawn
+            self.pool = self.stack.enter_context(ProcessPoolExecutor(
+                max_workers=self.count, mp_context=multiprocessing.get_context('spawn'), initializer=_worker_start))
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        for future in self.pending:
+            future.cancel()
+        self.stack.close()
+
+    def submit(self, fn: Callable, *args: Any) -> None:
+        if self.pool is None:
+            self.inline.append((fn, args))
+        else:
+            self.pending[self.pool.submit(fn, *args)] = fn
+
+    def results(self) -> Iterator[tuple[Callable, Any]]:
+        while self.inline or self.pending:
+            if self.inline:
+                fn, args = self.inline.pop(0)
+                yield fn, fn(*args)
+                continue
+            done, _ = wait(self.pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                yield self.pending.pop(future), future.result()
+
+
+def _each(root: str, specs: dict[str, Spec], check: bool) -> Iterator[tuple[str, float, Any, Any, Any, bool]]:
+    """`_job` of every map of `specs`, the biggest first, as they finish."""
+    maps = _maps(root)
+    names = sorted(specs, key=lambda n: -maps.size(n))
     count = workers(len(names))
-    if count <= 1:
+    if count > 1:
+        print(tr(f'  使用 {count} 个进程（共 {len(names)} 张地图）', f'  {count} processes ({len(names)} maps)'), flush=True)
+    with _Pool(count) as pool:
         for name in names:
-            yield _job(root, name, clones[name], check)
-        return
-    print(tr(f'  使用 {count} 个进程（共 {len(names)} 张地图）', f'  {count} processes ({len(names)} maps)'), flush=True)
-    with model_workers._one_blas_thread(), ProcessPoolExecutor(
-            max_workers=count, mp_context=multiprocessing.get_context('spawn')) as pool:
-        pending = [pool.submit(_job, root, name, clones[name], check) for name in names]
-        try:
-            for future in as_completed(pending):
-                yield future.result()
-        except BaseException:
-            for future in pending:
-                future.cancel()
-            raise
+            pool.submit(_job, root, name, specs[name], check)
+        for _fn, got in pool.results():
+            yield got
 
 
 def _put(led: ledger.Ledger, cache: Any, owner: str, rel: str, data: bytes) -> str:
@@ -409,54 +543,93 @@ def _put(led: ledger.Ledger, cache: Any, owner: str, rel: str, data: bytes) -> s
 def install(root: str, say: Callable[[str], None] = print, cache: Any = None) -> tuple[list[str], list[tuple[str, str]]]:
     """Every map underlaid (see the module doc); (paths written, [(map, why not)]). OWNER's files no map needs any more
     are released. `cache`: the installer's pylib/buildcache.Cache."""
+    written, skipped, _ = _install(root, say, cache, underlay=True, destruct=False)
+    return written, skipped
+
+
+def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, destruct: bool) \
+        -> tuple[list[str], list[tuple[str, str]], tuple[list[str], list[tuple[str, str]]] | None]:
+    """`underlay`: every map underlaid; `destruct`: every map's DESTRUCT (tools/make_destruct_data.py) too, in the same
+    pool: a map the underlay builds gets its DESTRUCT once its underlay is written (the DESTRUCT reads it), the others
+    from the start. (underlay's paths written, its [(map, why not)], DESTRUCT's (paths written, skipped) or None.)
+    Each finished map is said (`say`) with its time, or that the installer's memo had it (pylib/mapcache.py)."""
+    import make_destruct_data
     led = ledger.Ledger(root)
-    maps = Maps(root)
     written: list[str] = []
     skipped: list[tuple[str, str]] = []
     wanted: set[str] = set()
     owner_of: dict[str, str] = {}
-    for name in maps.names():
-        owner, why = _basis(led, f'MAP/{name}.MAD')
-        if owner is None:
-            skipped.append((name, why))
-        else:
-            owner_of[name] = owner
-    for name, seconds, why, rep, out in _each(root, {name: clonable(led, name) for name in owner_of}, False):
-        rel, owner = f'MAP/{name}.MAD', owner_of[name]
-        if why is not None:
-            skipped.append((name, why))
-            continue
-        for line in [p for p in rep.pieces if p.note]:
-            say(f'  {name} {line.model}: {line.note}')
-        for ext, data in rep.files.items():          # the clone pass (only when all three files are `owner`'s to write)
-            other = f'MAP/{name}.{ext}'
-            written.append(_put(led, cache, owner, other, data))
-            if owner == OWNER:
-                wanted.add(ledger.key(other))
-        for ext in ('MAC', 'RAB'):                   # cloned by an earlier install: still ours
-            other = f'MAP/{name}.{ext}'
-            if not rep.files and OWNER in led.owners(other):
-                wanted.add(ledger.key(other))
-        if rep.clones:
-            say(tr(f'  {name}：{len(rep.clones)} 种多处摆放的地面块拆成每处一个模型，共 {sum(rep.clones.values())} 个克隆'
-                   f'（RAB 增加 {rep.clone_bytes / 1024**2:.1f} MiB）',
-                   f'  {name}: {len(rep.clones)} ground blocks placed several times made one model per placement, '
-                   f'{sum(rep.clones.values())} clones (+{rep.clone_bytes / 1024**2:.1f} MiB of RAB)'))
-        if rep.already:
-            if owner == OWNER:
-                wanted.add(ledger.key(rel))
-            continue
-        if out is None:                     # no FMB ground
-            continue
+    if underlay:
+        for name in Maps(root).names():
+            owner, why = _basis(led, f'MAP/{name}.MAD')
+            if owner is None:
+                skipped.append((name, why))
+            else:
+                owner_of[name] = owner
+    specs = {name: Spec(clonable(led, name), stock_basis(led, name), owner != OWNER) for name, owner in owner_of.items()}
+    dd_names, dd_skipped = make_destruct_data.plan(root) if destruct else ([], [])
+    dd_files: dict[str, bytes] = {}
+    maps = _maps(root)
+    order = sorted(specs, key=lambda n: -maps.size(n))
+    total = len(order) + len(dd_names)
+    count = workers(total)
+    say(tr(f'  {len(order)} 张地图的托底' + (f'、{len(dd_names)} 张的地形破坏数据' if destruct else '') + f'，{count} 个进程',
+           f'  The underlay of {len(order)} maps' + (f', the destruction data of {len(dd_names)}' if destruct else '')
+           + f', {count} processes'))
+    done = 0
+    with _Pool(count) as pool:
+        for name in order:
+            pool.submit(_job, root, name, specs[name], False)
+        for name in dd_names:
+            if name not in specs:
+                pool.submit(_destruct_job, root, name)
+        for fn, got in pool.results():
+            done += 1
+            if fn is _destruct_job:
+                name, seconds, data, cached = got
+                dd_files[f'MAP/{name}.DESTRUCT'] = data
+                say(tr(f'  [{done}/{total}] {name} 地形破坏数据 ' + ('（缓存）' if cached else f'{seconds:.1f} 秒'),
+                       f'  [{done}/{total}] {name} destruction data ' + ('(cached)' if cached else f'{seconds:.1f} s')))
+                continue
+            name, seconds, why, rep, writes, cached = got
+            say(tr(f'  [{done}/{total}] {name} 托底 ' + ('（缓存）' if cached else f'{seconds:.1f} 秒'),
+                   f'  [{done}/{total}] {name} underlay ' + ('(cached)' if cached else f'{seconds:.1f} s')))
+            if why is not None:
+                skipped.append((name, why))
+            else:
+                _commit(led, cache, name, owner_of[name], rep, writes, wanted, written, say)
+            if name in dd_names:
+                pool.submit(_destruct_job, root, name)
+    if underlay:
+        led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
+    return written, skipped, make_destruct_data.commit(root, dd_files, dd_skipped) if destruct else None
+
+
+def _commit(led: ledger.Ledger, cache: Any, name: str, owner: str, rep: map_underlay.Report,
+            writes: dict[str, bytes | None], wanted: set[str], written: list[str], say: Callable[[str], None]) -> None:
+    """One map's result into Mods/MAP under `owner` (`writes`: _job's; the MAD's entry only when the underlay changed
+    it, MAC / RAB the clone pass's). OWNER's files of the map not in `writes` (an earlier install's) are not `wanted`."""
+    for line in [p for p in rep.pieces if p.note]:
+        say(f'  {name} {line.model}: {line.note}')
+    if rep.clones:
+        say(tr(f'  {name}：{len(rep.clones)} 种多处摆放的地面块拆成每处一个模型，共 {sum(rep.clones.values())} 个克隆'
+               f'（RAB 增加 {rep.clone_bytes / 1024**2:.1f} MiB）',
+               f'  {name}: {len(rep.clones)} ground blocks placed several times made one model per placement, '
+               f'{sum(rep.clones.values())} clones (+{rep.clone_bytes / 1024**2:.1f} MiB of RAB)'))
+    if writes.get('MAD') is not None:
         say(tr(f'  {name}：碰撞体 {rep.bodies_before} → {rep.bodies_after}，托底高度场 {rep.samples} 个采样点'
-               f'（约 {rep.memory // 1024} KiB，{seconds:.1f} 秒）',
+               f'（约 {rep.memory // 1024} KiB）',
                f'  {name}: bodies {rep.bodies_before} -> {rep.bodies_after}, underlay height fields of {rep.samples} '
-               f'samples (about {rep.memory // 1024} KiB, {seconds:.1f} s)'))
-        written.append(_put(led, cache, owner, rel, out))
+               f'samples (about {rep.memory // 1024} KiB)'))
+    for ext in ('MAC', 'RAB', 'MAD'):   # the clone pass's first (only when all three files are `owner`'s to write)
+        if ext not in writes:
+            continue
+        rel = f'MAP/{name}.{ext}'
+        data = writes[ext]
+        if data is not None:
+            written.append(_put(led, cache, owner, rel, data))
         if owner == OWNER:
             wanted.add(ledger.key(rel))
-    led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
-    return written, skipped
 
 
 def remove(root: str, cache: Any = None) -> tuple[list[str], list[str]]:
@@ -509,25 +682,37 @@ def wanted(ini_text: str) -> bool:
     return True
 
 
-def run(root: str, on: bool, cache: Any = None) -> None:
-    """The installer's step (after every other writer of Mods/MAP, after the build cache has recorded their outputs)."""
+def run(root: str, on: bool, cache: Any = None, destruct: bool = False) -> None:
+    """The installer's step (after every other writer of Mods/MAP, after the build cache has recorded their outputs);
+    `destruct`: with every map's DESTRUCT (tools/make_destruct_data.py) built in the same pool, each map's after its
+    underlay (written whether the underlay is on or off)."""
     if not on:
         deleted, kept = remove(root, cache)
         for path in deleted:
             print(tr('删除', 'Deleting'), path)
         for path in kept:
             print(tr('保留（之后被别的工具改过）', 'Kept (changed by another tool since)'), path)
-        return
-    print(tr('给各地图的地面加托底高度场（地面之下再兜一层碰撞面，防止物体穿过地面掉出地图；'
-             '只读 Chunk02.cpk 与 Mods/MAP，已是当前版本的跳过）……',
-             'Adding an underlay height field under every map\'s ground (a second collision surface just under the ground, '
-             'so that nothing pushed through the ground falls out of the map; reading Chunk02.cpk and Mods/MAP only, '
-             'maps already current skipped)...'), flush=True)
-    written, skipped = install(root, cache=cache)
+        if not destruct:
+            return
+    if on:
+        print(tr('给各地图的地面加托底高度场（地面之下再兜一层碰撞面，防止物体穿过地面掉出地图；'
+                 '只读 Chunk02.cpk 与 Mods/MAP，上次安装算过的同样输入直接取结果）……',
+                 "Adding an underlay height field under every map's ground (a second collision surface just under the "
+                 'ground, so that nothing pushed through the ground falls out of the map; reading Chunk02.cpk and Mods/MAP '
+                 'only, a map whose inputs an earlier install built taken from its result)...'), flush=True)
+    if destruct:
+        print(tr('生成每张地图的地形破坏数据（Mods/MAP/<地图>.DESTRUCT：地形块、层硬度、禁挖区）……',
+                 'Building the terrain destruction data of every map (Mods/MAP/<map>.DESTRUCT: ground pieces, layer '
+                 'hardness, no-dig areas)...'), flush=True)
+    written, skipped, dd = _install(root, lambda line: print(line, flush=True), cache, underlay=on, destruct=destruct)
     for path in written:
         print(tr('写入', 'Writing'), path)
     for name, why in skipped:
         print(tr('  跳过', '  Skipped'), name, why)
+    if dd is not None:
+        print(tr(f'  写入 {len(dd[0])} 个地形破坏数据', f'  Wrote {len(dd[0])} destruction data files'))
+        for name, why in dd[1]:
+            print(tr('  跳过', '  Skipped'), name, why)
 
 
 def check(root: str, only: list[str] | None = None, verbose: bool = False) -> int:
@@ -537,7 +722,8 @@ def check(root: str, only: list[str] | None = None, verbose: bool = False) -> in
     names = only or Maps(root).names()
     led = ledger.Ledger(root)
     rows, bad, skipped = [], 0, []
-    for name, seconds, why, rep, got in _each(root, {name: clonable(led, name) for name in names}, True):
+    for name, seconds, why, rep, got, _cached in _each(root, {name: Spec(clonable(led, name), stock_basis(led, name))
+                                                                for name in names}, True):
         if why is not None:
             skipped.append(f'{name}: {why}')
             continue

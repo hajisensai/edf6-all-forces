@@ -1653,6 +1653,7 @@
   },
   "destruct_fields": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -4629,6 +4630,7 @@
   },
   "hkp_legacy": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -5445,6 +5447,7 @@
   },
   "map_underlay_worker_ledger": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -5458,7 +5461,29 @@
     "worldmap"
    ],
    "scripts": [
-    "tests/map_underlay_worker_ledger_test.py"
+    "tests/map_underlay_worker_ledger_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "mapcache": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_mapcache.py",
+    "tools/terrain_check.py"
    ]
   },
   "maptexpool": {

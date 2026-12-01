@@ -1410,6 +1410,7 @@ add_test(NAME maptexpool COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/te
 # The map underlay step's jobs (tools/make_map_underlay.py _job, in worker processes) never open the ledger install
 # is saving meanwhile (a replace over a file another process holds open: WinError 5).
 add_test(NAME map_underlay_worker_ledger COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/map_underlay_worker_ledger_test.py")
+add_test(NAME mapcache COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mapcache.py")
 add_test(NAME gltf_glb COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/gltf_glb_test.py")
 add_test(NAME input_source_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/input_source_guard_test.py")
 # The soldiers' parallel Decide reads only (tests/npc_parallel_guard.py: its call graph, the memo wrappers).
@@ -3679,7 +3680,9 @@ foreach(_test IN LISTS _all_tests)
     set(_env)
   endif()
   list(APPEND _env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 EDF6_LANG=zh
-       "EDF6_DERIVED_CACHE=${EDF6_DERIVED_CACHE_DIR}")
+       "EDF6_DERIVED_CACHE=${EDF6_DERIVED_CACHE_DIR}"
+       # the installer's per-map memo (pylib/mapcache.py): the tests' installs keep theirs apart from the user's
+       "EDF6_INSTALL_CACHE=${EDF6_DERIVED_CACHE_DIR}/../install-cache-tests")
   set_tests_properties(${_test} PROPERTIES ENVIRONMENT "${_env}")
 endforeach()
 

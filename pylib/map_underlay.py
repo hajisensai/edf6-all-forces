@@ -55,10 +55,11 @@ into the object matrix the way the map loader does (0x1169B0: _rotation).
 """
 from __future__ import annotations
 
+import contextlib
 import math
 import struct
 from dataclasses import dataclass, field
-from typing import Callable
+from typing import Callable, Iterator
 
 import numpy as np
 
@@ -214,7 +215,9 @@ class Cells:
         ok = np.flatnonzero((hi_[:, 0] >= glo[0]) & (lo_[:, 0] <= ghi[0]) & (hi_[:, 2] >= glo[1]) & (lo_[:, 2] <= ghi[1]))
         if not len(ok):
             return np.zeros(0, dtype=np.int64)
-        return np.sort(np.concatenate([self.order[self.start[g]:self.start[g + 1]] for g in ok]))
+        first, count = self.start[ok], self.start[ok + 1] - self.start[ok]
+        at = np.repeat(first - (np.cumsum(count) - count), count) + np.arange(int(count.sum()))
+        return np.sort(self.order[at])
 
 
 def _placed_around(tri: np.ndarray, box: np.ndarray, rots: np.ndarray, poss: np.ndarray, r_p: np.ndarray,
@@ -255,6 +258,25 @@ def _placed_around(tri: np.ndarray, box: np.ndarray, rots: np.ndarray, poss: np.
         if keep.any():
             out.append(t[keep])
     return out
+
+
+_DECODED: dict[bytes, np.ndarray] | None = None     # `decoded`: compressed mesh content -> its triangles
+
+
+@contextlib.contextmanager
+def decoded() -> Iterator[None]:
+    """Within it, every `Shapes` decodes a compressed mesh of the same content (`hkcms.Cms.content`) once: a map's build
+    reads its collision again after each retile / split / clone, where most meshes are the same bytes. The triangles
+    are the same arrays (read-only), freed on leaving. And the meshes the retile makes of a soup (map_retile.made)."""
+    global _DECODED
+    outer = _DECODED
+    if outer is None:
+        _DECODED = {}
+    try:
+        with map_retile.made():
+            yield
+    finally:
+        _DECODED = outer
 
 
 def _quat_mat(q) -> np.ndarray:  # noqa: ANN001
@@ -330,7 +352,14 @@ class Shapes:
         t = self.tag
         ty = t.item(item)[0]
         if ty == 'hknpCompressedMeshShape':
-            return hkcms.Cms(t, self.buf, item).triangles(), True
+            if _DECODED is None:
+                return hkcms.Cms(t, self.buf, item).triangles(), True
+            key = hkcms.Cms.content(t, self.buf, item)
+            tri = _DECODED.get(key)
+            if tri is None:
+                tri = _DECODED[key] = hkcms.Cms(t, self.buf, item).triangles()
+                tri.flags.writeable = False
+            return tri, True
         if ty == 'hknpCompoundShape':
             _, at, _ = t.item(item)
             _, iat, n = t.item(t.u32(at + t.offset('hknpCompoundShape', 'instances')))
@@ -884,10 +913,20 @@ def _spacing(pieces: list[tuple[float, float, int]]) -> list[float]:
     return each(lo / 8)
 
 
-def _ground_of(model: str, model_of: list[str], body) -> tuple | None:  # noqa: ANN001 - k -> Shapes.body(k)
+def _bodies_of(model_of: list[str]) -> dict[str, list[int]]:
+    """model -> its bodies (ascending)."""
+    out: dict[str, list[int]] = {}
+    for k, mo in enumerate(model_of):
+        out.setdefault(mo, []).append(k)
+    return out
+
+
+def _ground_of(model: str, model_of: list[str], body,  # noqa: ANN001 - k -> Shapes.body(k)
+               index: dict[str, list[int]] | None = None) -> tuple | None:
     """(its bodies with triangles, the ground ones (meshes), lo, hi of the ground, its triangles) of a piece, or None: the
-    model has no ground mesh in the MAD."""
-    own = [k for k, mo in enumerate(model_of) if mo == model and len(body(k)[0])]
+    model has no ground mesh in the MAD. `index`: `_bodies_of(model_of)`."""
+    ks = index.get(model, []) if index is not None else [k for k, mo in enumerate(model_of) if mo == model]
+    own = [k for k in ks if len(body(k)[0])]
     ground = [k for k in own if body(k)[1]]
     if not ground:
         return None
@@ -914,8 +953,9 @@ def ground_blocks(mad: bytes, lookup: MapLookup) -> list[str]:
             cache[k] = shapes.body(k)
         return cache[k]
     out = []
+    index = _bodies_of(model_of)
     for model in lookup.blocks:
-        got = _ground_of(model, model_of, body)
+        got = _ground_of(model, model_of, body, index)
         if got is not None and _big_block(got[2], got[3]):
             out.append(model)
     return out
@@ -958,8 +998,9 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         """The pieces: own meshes (the ground) and own bodies; the FMB pieces, then the big city blocks (a map may have
         both: IG_2000MCITY's parks are FMB, its streets 50 x 50 m blocks)."""
         plan = []
+        index = _bodies_of(model_of)
         for model in [*lookup.terrain, *lookup.blocks]:
-            got = _ground_of(model, model_of, lambda k: bodies[k])
+            got = _ground_of(model, model_of, lambda k: bodies[k], index)
             if got is None:
                 if model in terrain and report:
                     rep.pieces.append(PieceReport(model, note='no ground mesh in the MAD (the piece does not collide)'))

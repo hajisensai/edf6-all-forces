@@ -29,7 +29,9 @@ Layout rules of the writer (HkTagfile.cs):
 """
 from __future__ import annotations
 
+import array
 import struct
+import sys
 from typing import Iterator
 
 # ------------------------------------------------------------------------------------------ packed ints, sections
@@ -818,10 +820,20 @@ class Tagfile:
             at = offsets[i]
             data[at:at + len(b.data)] = b.data
             ns, size = len(b.slots), b.size
-            for e in range(b.count):
-                for s, (off, kind) in enumerate(b.slots):
-                    t = canonical(b.refs[e * ns + s], kind)
-                    struct.pack_into('<I', data, at + e * size + off, index[id(t)] if t is not None else 0)
+            if not ns or not b.count:
+                continue
+            for s, (off, kind) in enumerate(b.slots):    # a slot's column at once (one u32 every `size` bytes)
+                vals = [0 if (t := canonical(r, kind)) is None else index[id(t)] for r in b.refs[s::ns]]
+                start = at + off
+                if size % 4:
+                    for e, v in enumerate(vals):
+                        struct.pack_into('<I', data, start + e * size, v)
+                    continue
+                col = array.array('I', vals)
+                if sys.byteorder != 'little':
+                    col.byteswap()
+                with memoryview(data)[start:start + (b.count - 1) * size + 4] as raw, raw.cast('I') as words:
+                    words[::size // 4] = col
         o = bytearray()
         tag0 = _begin(o, 'TAG0')
         s = _begin(o, 'SDKV')
