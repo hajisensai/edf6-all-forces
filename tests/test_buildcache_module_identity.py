@@ -52,7 +52,7 @@ class ModuleIdentityTests(unittest.TestCase):
                 path = root / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(text, encoding='utf-8')
-            with patch.object(buildcache, 'GROUPS', ('vulcan', 'bmpt')):
+            with patch.object(buildcache, 'GROUPS', ('vulcan', 'bmpt')), patch.object(buildcache, 'RECIPE_ONLY', ()):
                 with self.assertRaises(ValueError) as failure:
                     buildcache.source_recipes(str(root))
             message = str(failure.exception).replace('\\', '/')

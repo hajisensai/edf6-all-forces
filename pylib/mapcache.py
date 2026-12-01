@@ -34,6 +34,7 @@ KEEP = 3                # entries a map keeps (the inputs of an install and of t
 CAP_BYTES = 4 << 30     # the store's size limit
 
 Read = Callable[[str], 'bytes | None']
+UNKNOWN = object()   # a Recorder's `digest` for a file it cannot name by hash without its bytes: read them
 
 
 ENV = 'EDF6_INSTALL_CACHE'   # another folder (the tests': CMakeLists.txt, tools/selftest.py; never the installer)
@@ -58,11 +59,16 @@ def context(generator: str, **extra: Any) -> dict[str, Any]:
 
 
 class Recorder:
-    """`read` remembered: each file read once (the build and the lookup share the bytes), its sha256 recorded."""
+    """`read` remembered: each file read once (the build and the lookup share the bytes), its sha256 recorded.
+    `digest` (optional): a file's sha256 (None: not there) without reading what the build would get, UNKNOWN when
+    only the bytes tell (a pooled map archive's original is named by the pool's manifest, modfiles.sha256_file:
+    restoring it was most of a hit's time). A lookup asks only the hashes; the build reads the bytes."""
 
-    def __init__(self, read: Read) -> None:
+    def __init__(self, read: Read, digest: Callable[[str], Any] | None = None) -> None:
         self._read = read
+        self._digest = digest
         self.data: dict[str, bytes | None] = {}
+        self.shas: dict[str, str | None] = {}
 
     def __call__(self, name: str) -> bytes | None:
         key = name.upper()
@@ -70,8 +76,18 @@ class Recorder:
             self.data[key] = self._read(name)
         return self.data[key]
 
+    def sha(self, name: str) -> str | None:
+        key = name.upper()
+        if key not in self.shas:
+            got = UNKNOWN if self._digest is None or key in self.data else self._digest(name)
+            if got is UNKNOWN:
+                data = self(name)
+                got = None if data is None else sha256(data)
+            self.shas[key] = got
+        return self.shas[key]
+
     def reads(self) -> dict[str, str | None]:
-        return {n: None if d is None else sha256(d) for n, d in sorted(self.data.items())}
+        return {n: self.sha(n) for n in sorted({*self.data, *self.shas})}
 
 
 def _digest(text: str) -> str:
@@ -104,7 +120,7 @@ class Memo:
             if entry.get('context') != ctx_digest:
                 continue
             reads = entry['reads']
-            if any((None if (d := read(n)) is None else sha256(d)) != sha for n, sha in reads.items()):
+            if any(read.sha(n) != sha for n, sha in reads.items()):
                 continue
             key = _key_text(ctx, dict(sorted(reads.items())))
             blob = self.dir / f'{_digest(key)}.bin'

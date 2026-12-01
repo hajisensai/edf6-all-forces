@@ -300,7 +300,7 @@ class IncrementalTests(unittest.TestCase):
         (root / 'pylib/shared.py').write_text("import importlib\nGENERATED = {'shape': 'geometry'}\ndef build(name):\n    return importlib.import_module(GENERATED[name])\n")
         geometry = root / 'pylib/geometry.py'
         geometry.write_text('VALUE = 1\n')
-        with patch.object(buildcache, 'GROUPS', ('one', 'two')):
+        with patch.object(buildcache, 'GROUPS', ('one', 'two')), patch.object(buildcache, 'RECIPE_ONLY', ()):
             before = buildcache.source_recipes(str(root))
             geometry.write_text('VALUE = 2\n')
             after = buildcache.source_recipes(str(root))

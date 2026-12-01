@@ -115,6 +115,14 @@ class Maps:
                 return f.read()
         return self.read_stock(name)
 
+    def digest(self, name: str, stock: bool = False) -> Any:
+        """The SHA-256 of what `read` gives, when it is known without its bytes (a Mods model archive's original:
+        modfiles.sha256_file answers it from the texture pool's manifest, no restore); else mapcache.UNKNOWN."""
+        path = os.path.join(self.mods, name)
+        if not stock and name.upper().endswith('.RAB') and os.path.isfile(path):
+            return sha256_file(path)
+        return mapcache.UNKNOWN
+
     def size(self, name: str) -> int:
         """The MAD's size (bytes; the biggest maps take longest, so they go first)."""
         path = os.path.join(self.mods, f'{name}.MAD')
@@ -416,7 +424,8 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
     save)."""
     started = time.perf_counter()
     maps = _maps(root)
-    read = mapcache.Recorder(lambda n: maps.read(n, n.rsplit('.', 1)[-1].upper() in spec.stock))
+    read = mapcache.Recorder(lambda n: maps.read(n, n.rsplit('.', 1)[-1].upper() in spec.stock),
+                             lambda n: maps.digest(n, n.rsplit('.', 1)[-1].upper() in spec.stock))
     if check:
         mad, out, rep = build_map(maps, name, stats=True, clone=spec.clone, read=read)
         if mad is None:

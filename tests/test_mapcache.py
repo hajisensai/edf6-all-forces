@@ -86,6 +86,27 @@ class Memo(unittest.TestCase):
         self.assertEqual(calls, ['a.mad'])
         self.assertEqual(read.reads(), {'A.MAD': sha256(b'd')})
 
+    def test_a_digest_names_a_file_without_its_bytes(self) -> None:
+        """A lookup asks only the hashes: a file `digest` names is not read for a hit (a pooled map archive's
+        restore), only for the build, which then records the same hash; UNKNOWN reads the bytes."""
+        calls = []
+        read = mapcache.Recorder(lambda n: calls.append(n) or b'orig',
+                                 lambda n: sha256(b'orig') if n.endswith('.RAB') else mapcache.UNKNOWN)
+        self.assertEqual(read.sha('M.RAB'), sha256(b'orig'))
+        self.assertEqual(calls, [])
+        self.assertEqual(read.sha('M.MAD'), sha256(b'orig'))
+        self.assertEqual(calls, ['M.MAD'])
+        read('M.RAB')
+        self.assertEqual(read.reads(), {'M.MAD': sha256(b'orig'), 'M.RAB': sha256(b'orig')})
+
+    def test_a_hit_by_digest(self) -> None:
+        self.record(b'x')
+        calls = []
+        rec = mapcache.Recorder(lambda n: calls.append(n) or self.files.get(n.upper()),
+                                lambda n: sha256(self.files['M.MAC']) if n == 'M.MAC' else mapcache.UNKNOWN)
+        self.assertEqual(self.memo.lookup('M', self.ctx, rec), b'x')
+        self.assertNotIn('M.MAC', calls)
+
 
 class StockBasis(unittest.TestCase):
     """OWNER's own files (an earlier install's underlay or clones) are not the build's input; another step's are."""

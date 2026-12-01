@@ -923,6 +923,17 @@ def _build_one(n: str, read: Reader, kind: int, overrides: dict[str, int], info:
         raise RuntimeError(f'{n}: DESTRUCT data cannot be built: {type(e).__name__}: {e}') from e
 
 
+def _digest(game: str, name: str) -> object:
+    """The SHA-256 of what maps_of's reader gives for `name` when it is known without the bytes (a Mods model
+    archive's original: modfiles.sha256_file answers it from the texture pool's manifest, no restore), else
+    mapcache.UNKNOWN."""
+    import mapcache
+    path = os.path.join(game, 'Mods', 'MAP', name)
+    if name.upper().endswith('.RAB') and os.path.isfile(path):
+        return sha256_file(path)
+    return mapcache.UNKNOWN
+
+
 def job(game: str, name: str) -> tuple[bytes, bool]:
     """(map `name`'s DESTRUCT, whether it came from the installer's memo): built from the files as they are now, or
     the memo's value for the very same files read (pylib/mapcache.py: each file the build reads, by its bytes, the
@@ -933,7 +944,7 @@ def job(game: str, name: str) -> tuple[bytes, bool]:
         raise RuntimeError(f'{name}: no MAC any more (DESTRUCT)')
     kind, read, info = got
     overrides = load_overrides()
-    recorder = mapcache.Recorder(read)
+    recorder = mapcache.Recorder(read, lambda n: _digest(game, n))
     ctx = mapcache.context('destruct_data', kind=kind, info=info, overrides=overrides)
     memo = mapcache.Memo('destruct')
     hit = memo.lookup(name, ctx, recorder)
