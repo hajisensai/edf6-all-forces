@@ -23,6 +23,7 @@
 #include "frame_rate_objects.h"
 #include "edf/step_objects.h"
 #include "mission_watch.h"
+#include "loadtime.h"
 #include "transport.h"
 #include "turretaim.h"
 #include "airdrop.h"
@@ -92,6 +93,7 @@ std::uintptr_t __fastcall MissionSyncHook(std::uintptr_t arg) {
 }
 
 std::uintptr_t __fastcall PreloadHook(std::uintptr_t a,std::uintptr_t b,std::uintptr_t c,std::uintptr_t d) {
+    loadtime::PreloadEntered();
     WatchMissionPhase("the game's player preload");
     HostSettingsOfflineMission();   // the offline preload: no room's word decides this mission (host_settings.h)
     const auto result=LoadoutPreload(preloadOrig,a,b,c,d);
@@ -100,6 +102,7 @@ std::uintptr_t __fastcall PreloadHook(std::uintptr_t a,std::uintptr_t b,std::uin
 }
 
 std::uintptr_t __fastcall SessionPreloadHook(std::uintptr_t a,std::uintptr_t b,std::uintptr_t c,std::uintptr_t d) {
+    loadtime::PreloadEntered();
     WatchMissionPhase("the game's session player preload");
     const auto result=Outfit41SessionPreload(sessionOrig,a,b,c,d);   // marks this machine's member (outfit41.cpp)
     MissionStart();
@@ -123,6 +126,7 @@ bool sceneEndHooked=false;
 std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t group) {
     const bool scene=static_cast<std::uint32_t>(group)==kSceneGroup;
     if(scene) {
+        loadtime::SceneReleased();   // the next load's start (loadtime.h)
         SceneOver();
         frameobjects::SceneOver();   // the unlimited frame rate's weak counts on the scene's objects (frame_rate_objects.h)
         stepobj::Close();            // nothing of the scene's object lists trusted until the next frame's release
@@ -181,6 +185,7 @@ void MissionStart() noexcept {
     Log("MISSION start: per-object state dropped, resources preloaded");
     LogMemory("mission start");
     WatchMissionPhase(nullptr);
+    loadtime::PluginPhasesDone();
 }
 
 bool MissionSceneEndHooked() noexcept { return sceneEndHooked; }

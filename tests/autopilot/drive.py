@@ -58,6 +58,15 @@ background"). For measurements, e.g. the big map's memory against the stock test
                            or on "CYCLE failed" / "CYCLE refused")
           --cycle-stay S   seconds in each mission before it is left (default 20)
           --cycle-reboot   back in through the script's ReBoot (SystemReset) instead of straight into the mission
+          --tour M1,M2,...  after the first mission, enter the next of these (round and round) --tour-count times in
+                           this one launch (the plugin's `next`: the mission left as it runs, the next one loaded),
+                           each after --tour-stay seconds (default 20) in the one before; then the LOADTIME rows of
+                           EDF6VehicleCrew.log (src/loadtime.h: each load's time, its stages, the caches) are printed
+                           and the run quits. SECONDS bounds the whole tour (e.g. 3600 for 20 loads)
+          --tour-count N   the loads after the first (default 20)
+          --tour-stay S    seconds in each mission before the next is asked (default 20)
+          --tour-loadouts A.ini,B.ini,...  the forced loadout (as --loadout) changed before each load, round and
+                           round: the first for the first mission, the next for each load after it
         Every run also watches the desktop (DesktopWatch): the foreground window's process, the cursor clip and the
         cursor every 20 ms, and once in the mission the real cursor moved 40 px to see that nothing pulls it back;
         the counts are printed at the end (all must be 0).
@@ -908,6 +917,51 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
                       f'{placed_dir(game)}; python tests/autopilot/drive.py restore once it is dealt with')
 
 
+def crew_rows(game: str) -> list[str]:
+    """EDF6VehicleCrew.log beside the plugins (the plugin under test's own log), [] when there is none."""
+    try:
+        with open(os.path.join(plugins(game), 'EDF6VehicleCrew.log'), encoding='utf-8', errors='replace') as f:
+            return f.read().splitlines()
+    except OSError:
+        return []
+
+
+def tour_during(game: str, missions: list[str], difficulty: int, count: int, stay: float, loadouts: list[bytes],
+                gate: Gate, result: dict) -> Callable[[], None]:
+    """run's `during` for --tour: the first mission runs when it starts; `count` times, after `stay` s, the loadout
+    file rewritten to the next of `loadouts` (none: left as it is) and the next of `missions` asked with `next`, then
+    waited for until it runs (at most 10 min a load). result['entered'] counts them, result['error'] says why it
+    stopped early. The LOADTIME rows are printed once it ends (the last load's first 10 s logged first)."""
+    def go() -> None:
+        try:
+            for k in range(1, count + 1):
+                time.sleep(stay)
+                if loadouts:
+                    with gate.writing():
+                        replace_placed(game, os.path.join('Plugins', LOADOUT), loadouts[k % len(loadouts)])
+                mission = missions[(k - 1) % len(missions)]
+                seen = len(rows(game))
+                command(game, next_command(mission, difficulty), gate)
+                end = time.time() + 600
+                how = None
+                while time.time() < end and not (how := entry_outcome(rows(game)[seen:], k)):
+                    if not game_pids() or gate.state != Gate.OPEN:
+                        result['error'] = f'the game or the run ended before load {k} ({mission}) ran'
+                        return
+                    time.sleep(1)
+                if not how or how[0] == 'failed':
+                    result['error'] = f'load {k} ({mission}): ' + (str(how[1]) if how else 'not running after 600 s')
+                    return
+                result['entered'] = k
+                print(f'tour: load {k}/{count} ({mission}) runs', flush=True)
+            time.sleep(min(stay, 12.0))   # the last load's first 10 s
+        except RunEnded as e:
+            result['error'] = str(e)
+        finally:
+            print('\n'.join(r for r in crew_rows(game) if ' LOADTIME ' in r), flush=True)
+    return go
+
+
 def cycle_command(count: int, stay: float, reboot: bool) -> str:
     """The plugin's `cycle` command (tests/autopilot/autopilot.cpp AskCycle)."""
     return f'cycle {count} {stay:g}' + (' reboot' if reboot else '')
@@ -1080,6 +1134,7 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
     ini: list[str] = []
     options: dict = {'extra': (), 'loadout': None, 'shots': None, 'keys': (), 'place': (), 'ini': (), 'hq': False, 'every': 15.0}
     cycle_count, cycle_stay, cycle_reboot = 0, 20.0, False
+    tour: dict = {'missions': [], 'count': 20, 'stay': 20.0, 'loadouts': []}
     i = 0
     while i < len(argv):
         if argv[i] in ('--hq', '--cycle-reboot'):
@@ -1090,7 +1145,7 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
             i += 1
             continue
         if argv[i] in ('--cmd', '--loadout', '--shots', '--key', '--place', '--ini', '--every', '--cycle',
-                       '--cycle-stay'):
+                       '--cycle-stay', '--tour', '--tour-count', '--tour-stay', '--tour-loadouts'):
             if i + 1 >= len(argv):
                 raise SystemExit(argv[i] + ' needs a value')
             if argv[i] == '--cmd':
@@ -1116,6 +1171,27 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
                     cycle_count = 0
                 if not 1 <= cycle_count <= 10000:
                     raise SystemExit('--cycle wants a count from 1 to 10000')
+            elif argv[i] == '--tour':
+                tour['missions'] = [m for m in argv[i + 1].split(',') if m]
+            elif argv[i] == '--tour-count':
+                try:
+                    tour['count'] = int(argv[i + 1])
+                except ValueError:
+                    tour['count'] = 0
+                if not 1 <= tour['count'] <= 1000:
+                    raise SystemExit('--tour-count wants a count from 1 to 1000')
+            elif argv[i] == '--tour-stay':
+                try:
+                    tour['stay'] = float(argv[i + 1])
+                except ValueError:
+                    tour['stay'] = 0.0
+                if not 1 <= tour['stay'] <= 3600:
+                    raise SystemExit('--tour-stay wants seconds from 1 to 3600')
+            elif argv[i] == '--tour-loadouts':
+                tour['loadouts'] = [f for f in argv[i + 1].split(',') if f]
+                for f in tour['loadouts']:
+                    if not os.path.isfile(f):
+                        raise SystemExit(f'--tour-loadouts: no file {f}')
             elif argv[i] == '--cycle-stay':
                 try:
                     cycle_stay = float(argv[i + 1])
@@ -1141,6 +1217,16 @@ def run_options(argv: list[str]) -> tuple[list[str], dict]:
         raise SystemExit('--cycle leaves a mission: not with --hq')
     if cycle_count:
         options['cycle'] = (cycle_count, cycle_stay, cycle_reboot)
+    if (tour['loadouts'] or tour['count'] != 20 or tour['stay'] != 20.0) and not tour['missions']:
+        raise SystemExit('--tour-count / --tour-stay / --tour-loadouts go with --tour M1,M2,...')
+    if tour['missions']:
+        if cycle_count or options['hq']:
+            raise SystemExit('--tour enters other missions: not with --cycle or --hq')
+        if tour['loadouts'] and options['loadout']:
+            raise SystemExit('--tour-loadouts sets the loadout: not with --loadout')
+        if tour['loadouts']:
+            options['loadout'] = tour['loadouts'][0]
+        options['tour'] = tour
     return args, options
 
 
@@ -1188,8 +1274,24 @@ def command_main(argv: list[str]) -> int:
         command(game, ' '.join(argv[1:]))
     elif cmd == 'run':
         args, options = run_options(argv[1:])
-        return run(game, args[0] if args else DEFAULT_MISSION, int(args[1]) if len(args) > 1 else 1,
-                   int(args[2]) if len(args) > 2 else 45, args[3] if len(args) > 3 else None, **options)
+        difficulty = int(args[1]) if len(args) > 1 else 1
+        tour = options.pop('tour', None)
+        result: dict = {'entered': 0, 'error': None}
+        if tour:
+            loadouts = []
+            for f in tour['loadouts']:
+                with open(f, 'rb') as src:
+                    loadouts.append(src.read())
+            options['gate'] = Gate()
+            options['during'] = tour_during(game, tour['missions'], difficulty, tour['count'], tour['stay'], loadouts,
+                                            options['gate'], result)
+        rc = run(game, args[0] if args else DEFAULT_MISSION, difficulty,
+                 int(args[2]) if len(args) > 2 else 45, args[3] if len(args) > 3 else None, **options)
+        if tour:
+            print(f'tour: {result["entered"]} of {tour["count"]} loads ran' +
+                  (f'; stopped: {result["error"]}' if result['error'] else ''))
+            return rc or (0 if result['entered'] == tour['count'] else 1)
+        return rc
     elif cmd == 'mem':
         mem(game, int(argv[1]) if len(argv) > 1 else 10)
     else:
