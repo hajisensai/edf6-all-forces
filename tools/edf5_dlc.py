@@ -264,16 +264,12 @@ def source_problems(e6: Edf6, rel: str, entry: dict) -> list[str]:
 
 # ------------------------------------------------------------------------------------------- deciding
 def _not_ours(led: ledger.Ledger, rel: str, sha: str) -> bool:
-    """A file in Mods this install must not write over: one no tool of ours wrote (no owner in the ledger), one another
-    of our tools holds with other bytes, or ours edited by someone since our recorded write (as tools/edf41_maps.py)."""
-    if not os.path.exists(led.disk(rel)):
+    """A file in Mods this install must not write over (Ledger.blocked, but a file it shares with another of our tools
+    is fine while that one holds the same bytes): bytes no writer of ours ever wrote there (refused: the installer
+    reports it), or the current file of another of our tools with other bytes."""
+    if not led.blocked(OWNER, rel):
         return False
-    owners = led.owners(rel)
-    if not owners:
-        return True
-    if any(o != OWNER for o in owners):
-        return _installed_sha(led.disk(rel)) != sha
-    return _installed_sha(led.disk(rel)) != led.files[ledger.key(rel)].get('sha')
+    return led.state(rel) == ledger.FOREIGN or _installed_sha(led.disk(rel)) != sha
 
 
 def _in_place(led: ledger.Ledger, rel: str, sha: str) -> bool:

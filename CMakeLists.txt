@@ -1632,6 +1632,10 @@ add_test(NAME installer_lock COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR
 set_tests_properties(installer_lock PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 # The ledger as snapshot + append-only journal: rewritten rarely, torn tails ignored, a killed process loses no finished put.
 add_test(NAME ledger_journal COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/ledger_journal_test.py")
+# The ledger's provenance: an earlier product of ours is overwritten (DESTRUCT, MAD), a file of unknown origin is left
+# and fails the install with its list, an old-format underlay is rebuilt or fails the install (a fake game directory).
+add_test(NAME ledger_provenance COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/ledger_provenance_test.py")
+set_tests_properties(ledger_provenance PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME modelpack COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/modelpack_test.py")
 # The menu screen's switches (RoomLoadout / RoomPreSync) and screen identity, from its source (no game needed).
 add_test(NAME room_ui_wiring COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/room_ui_wiring_guard.py")

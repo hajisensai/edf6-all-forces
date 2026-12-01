@@ -398,21 +398,13 @@ def corrupt(group: str, root6: str, root41: str) -> list[str]:
     return [why for rel in rels if edf41src.key(rel) in p41.files for why in [p41.verify(rel)] if why]
 
 
-def _foreign(led: ledger.Ledger, rel: str) -> bool:
-    """A file no tool of ours wrote, another tool's, or edited since our recorded write: preserve its bytes."""
-    if not os.path.exists(led.disk(rel)):
-        return False
-    owners = led.owners(rel)
-    return not owners or any(o != OWNER for o in owners) or led.changed(rel)
-
-
 def _current(led: ledger.Ledger, stamp: dict, group: str, source: dict[str, list[int]]) -> bool:
     """`group` is installed by its current version from these 4.1 files, every file still as written."""
     entry = stamp.get(group, {})
     if entry.get('version') != VERSIONS[group] or entry.get('source') != source:
         return False
     mine = set(led.owned_by(OWNER))
-    return all(ledger.key(rel) in mine and os.path.exists(led.disk(rel)) for rel in GROUPS[group])
+    return all(ledger.key(rel) in mine and led.state(rel) == ledger.CURRENT for rel in GROUPS[group])
 
 
 def install(root6: str, root41: str | None, say: Callable[[str], None] = print) -> tuple[list[str], list[tuple[str, str]]]:
@@ -430,7 +422,7 @@ def install(root6: str, root41: str | None, say: Callable[[str], None] = print) 
         if gone:
             skipped.append((group, f"缺少文件：{', '.join(gone)}"))
             continue
-        foreign = [rel for rel in rels if _foreign(led, rel)]
+        foreign = [rel for rel in rels if led.blocked(OWNER, rel)]
         if foreign:
             skipped.append((group, f"Mods 里已有别的 MOD 的文件：{', '.join(foreign)}"))
             continue

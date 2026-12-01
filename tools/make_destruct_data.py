@@ -992,8 +992,7 @@ def commit(game: str, files: dict[str, bytes], skipped: list[tuple[str, str]]) -
     mine = set(led.owned_by(OWNER))
     wanted = set()
     for rel, data in files.items():
-        if os.path.exists(led.disk(rel)) and (any(o != OWNER for o in led.owners(rel)) or not led.owners(rel)
-                                               or led.changed(rel)):
+        if led.blocked(OWNER, rel):
             skipped.append((rel, tr('Mods 里已有别的工具的同名文件', 'another tool\'s file is already there')))
             continue
         wanted.add(ledger.key(rel))

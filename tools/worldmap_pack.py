@@ -62,14 +62,6 @@ def _index(folder: str | None) -> tuple[dict, str | None]:
     return index['files'], None
 
 
-def _foreign(led: ledger.Ledger, rel: str) -> bool:
-    """A file no tool of ours wrote, another tool's, or edited since our recorded write: its bytes are kept."""
-    if not os.path.exists(led.disk(rel)):
-        return False
-    owners = led.owners(rel)
-    return not owners or any(o != OWNER for o in owners) or led.changed(rel)
-
-
 def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], list[tuple[str, str]]]:
     """Every file of files() written as OWNER's, or none: (paths written, [(what, why not)]). Whatever OWNER installed
     before and is not installed now is released."""
@@ -80,7 +72,7 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
     data: dict[str, bytes] = {}
     if why is None:
         for name, rel in files().items():
-            if _foreign(led, rel):
+            if led.blocked(OWNER, rel):
                 why = tr(f'Mods 里的 {rel} 是别的 MOD 的，或装后被改过（不覆盖）',
                          f'{rel} in Mods is another mod\'s, or was changed after it was installed (not written over)')
                 break

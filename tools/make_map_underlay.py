@@ -151,14 +151,23 @@ def havok2020(mad: bytes) -> bool:
 
 def _basis(led: ledger.Ledger, rel: str) -> tuple[str | None, str]:
     """(whose name the result is written under, why not): OWNER for the stock file, the one other owner for a file of
-    ours, None (with the reason) for a file not to be touched."""
-    if not os.path.exists(led.disk(rel)):
+    ours, None (with the reason) for a file not to be touched. Which files are ours is Ledger.state's: bytes no
+    writer of ours ever wrote there are refused (the installer reports them); an earlier product of ours (STALE) is
+    rebuilt as one of ours."""
+    state = led.state(rel)
+    if state == ledger.ABSENT:
         return OWNER, ''
+    if state == ledger.FOREIGN:
+        led.refuse(OWNER, rel)
+        return None, tr('Mods 里是来源不明的文件（本项目的工具从没写过这些字节）',
+                        'a file of unknown origin in Mods (bytes no tool of ours ever wrote there)')
     owners = led.owners(rel)
-    if not owners:
-        return None, tr('Mods 里是别的 MOD 的文件（安装记录里没有）', 'another mod\'s file in Mods (not in the install ledger)')
-    if led.changed(rel):
-        return None, tr('写入后被改过（别的 MOD？）', 'changed since it was written (another mod?)')
+    if not owners:   # an earlier product of ours no entry holds
+        writers = sorted(led.history(rel))
+        if writers == [OWNER]:
+            return OWNER, ''   # a stock copy of ours: rebuilt from the stock bytes (stock_basis)
+        return None, tr(f"{'、'.join(writers)} 早先写的旧文件，已不在安装记录里（安装结束时清理）",
+                        f"an earlier file of {', '.join(writers)} no longer in the ledger (swept at the end)")
     others = [o for o in owners if o != OWNER]
     if not others:
         return OWNER, ''
@@ -635,7 +644,37 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
                 pool.submit(_destruct_job, root, name)
     if underlay:
         led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
-    return written, skipped, make_destruct_data.commit(root, dd_files, dd_skipped) if destruct else None
+    dd = make_destruct_data.commit(root, dd_files, dd_skipped) if destruct else None
+    if underlay:
+        why_not = {}
+        for name, why in skipped:
+            why_not.setdefault(name, why)
+        broken = outdated(root, why_not)
+        if broken:
+            raise SystemExit(tr('这些地图的托底是旧格式（校验不过）且这次没能重建，游戏读到会出错：\n',
+                                'these maps carry an underlay of an old format (it fails the check) that this '
+                                'install could not rebuild; the game would fail on it:\n')
+                             + '\n'.join(f'  Mods/MAP/{name}.MAD: {problem}; {why_not[name]}' for name, problem in broken))
+    return written, skipped, dd
+
+
+def outdated(root: str, names: Any) -> list[tuple[str, str]]:
+    """[(map, its first problem)] of the maps `names` whose MAD in Mods/MAP carries underlay bodies that fail
+    map_underlay.verify (an earlier format's). The install rebuilds every map it does not skip; these are the skipped
+    ones it would leave so."""
+    out = []
+    for name in names:
+        path = os.path.join(root, 'Mods', 'MAP', f'{name}.MAD')
+        if not os.path.isfile(path):
+            continue
+        with open(path, 'rb') as f:
+            mad = f.read()
+        if mad[:4] != b'MARC' or not havok2020(mad) or not map_underlay.underlaid(mad):
+            continue   # no collision file of the underlay's format: nothing of an underlay in it
+        problems, _ = map_underlay.verify(mad)
+        if problems:
+            out.append((name, problems[0]))
+    return out
 
 
 def _commit(led: ledger.Ledger, cache: Any, name: str, owner: str, rep: map_underlay.Report,
