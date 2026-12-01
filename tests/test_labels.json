@@ -736,6 +736,30 @@
    ],
    "scripts": []
   },
+  "cc_launcher": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "test-data",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/cc_launcher_test.py"
+   ]
+  },
   "chase_cam": {
    "labels": [
     "plugin-core",
@@ -743,6 +767,49 @@
     "plugin-native"
    ],
    "scripts": []
+  },
+  "check_build_targets": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "docs-guard",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/check_build_targets_test.py",
+    "tests/gamedir_literal_guard.py",
+    "tests/killcount_native_audit.py",
+    "tests/npc_mobility_native_audit.py",
+    "tests/test_buildcache_module_identity.py",
+    "tests/test_npc_vehicle_ai_sgo.py",
+    "tests/test_shkt_check.py",
+    "tests/testhub_dump_source_test.py",
+    "tools/doc_links_check.py",
+    "tools/selftest.py",
+    "tools/terrain_check.py",
+    "tools/test_domains.py",
+    "tools/test_installer_incremental.py",
+    "tools/test_installer_recovery.py"
+   ]
   },
   "coax_fire_motion_native": {
    "labels": [
@@ -2359,7 +2426,6 @@
   },
   "edf41mother401_control": {
    "labels": [
-    "edf41",
     "misc",
     "native-codec",
     "plugin-air",
@@ -2926,7 +2992,6 @@
   },
   "enemy_control_export_walking": {
    "labels": [
-    "misc",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
@@ -2972,8 +3037,7 @@
     "plugin-native",
     "plugin-net",
     "plugin-ports",
-    "plugin-support",
-    "test-data"
+    "plugin-support"
    ],
    "scripts": []
   },
@@ -3370,7 +3434,6 @@
   },
   "enemy_control_pvp_transport_core": {
    "labels": [
-    "edf41",
     "misc",
     "native-codec",
     "plugin-air",
@@ -3615,14 +3678,12 @@
   },
   "enemy_control_walking_net": {
    "labels": [
-    "misc",
     "plugin-air",
     "plugin-core",
     "plugin-enemy",
     "plugin-native",
     "plugin-net",
-    "plugin-support",
-    "test-data"
+    "plugin-support"
    ],
    "scripts": []
   },

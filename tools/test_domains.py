@@ -135,7 +135,8 @@ EXTRA = {
 # every domain. tools/test_domains.py cannot see such a scan; a scan of a module folder it does see (SCANS).
 EVERYTHING = {
     'ctest': {'gamedir_literal_guard',           # git ls-files: every .py / .cmd / CMakeLists.txt
-              'test_domains'},                   # every test's script and tools/selftest.py (blind_scans), git ls-files
+              'test_domains',                    # every test's script and tools/selftest.py (blind_scans), git ls-files
+              'check_build_targets'},            # imports check.py and test_domains (git ls-files); a fraction of a second
     'selftest': {'cab_floor_katyusha_only'},     # os.listdir of tools/, pylib/, autoturret/tools/: every .py
 }
 # A listing of a folder built at run time from the repository (ROOT, __file__, a module's constant) with no folder name
