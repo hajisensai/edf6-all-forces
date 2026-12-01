@@ -11,6 +11,8 @@
 #include "plugin_log.h"
 #include "playerjet.h"
 #include "netprobe.h"
+#include "doll_logic.h"
+#include "doll_voice.h"
 
 namespace crew {
 namespace jet {
@@ -42,27 +44,28 @@ constexpr float kOrbitLead=0.5f,kLaunchSpeed=6.0f;
 constexpr float kDockHold=300.0f,kEvadeShift=180.0f,kEvadeHit=0.01f;
 constexpr ULONGLONG kLaunchHoldMs=1200,kEvadeMs=5000,kEvadeGapMs=6000;
 
-// A doll drone carries a hololive Recruiter's doll (docs/decoy-blast-re.md 2): a Decoy object made with
+// A doll drone carries a doll (docs/decoy-blast-re.md 2; which one: doll_logic.h): a Decoy object made with
 // the drone the way the Recruiter's core makes it (InitParam@Decoy, team 4, which only the enemy is hostile
 // to: they go for it), which sings and dances on its own (its SGO's random_action) and follows the matrix
 // the plugin keeps for it (dolls[], set as Decoy+0x10D0 by Decoy_Setup) kDollBelow under the drone,
 // upright, turned as the drone. kDollHp HP, its life the drone's fuel. Deleted with the drone (shot down,
-// docked, blown, gone), +0x10D0 cleared first (DollFree). The dolls are DLC: a drone whose doll cannot be
-// made flies without.
+// docked, blown, gone), +0x10D0 cleared first (DollFree). The hololive dolls are stock SGOs in Root.cpk (the DLC
+// only owns the Recruiter's weapons), the plugin's the installer's (Mods/OBJECT/EDF6VC_DOLL_*.SGO): a drone whose
+// doll cannot be made (the install broken) flies without, logged. The plugin's dolls speak (doll_logic.h Talk,
+// DollVoices): their lines played by the plugin where the doll is, stopped the moment it goes.
 constexpr unsigned kPreload=0x7A3780;
 constexpr unsigned kDecoyParamVtable=0x17A4FF0,kDecoyVtable=0x17D3F88,kDecoySetup=0x5ACC30;
 constexpr std::size_t kDecoyFollow=0x10D0;
 constexpr std::int32_t kTeamDecoy=4;
 constexpr float kDollHp=2000.0f;
 const unsigned char kDecoySetupSig[]={0x0F,0x28,0xC2,0xF3,0x0F,0x11,0x91,0xF4,0x02,0x00,0x00};
-const wchar_t* const kDollSgo[]={L"app:/object/e_throw_decoyscreen_ayame.sgo",L"app:/object/e_throw_decoyscreen_mio.sgo",
-                                 L"app:/object/e_throw_decoyscreen_fubuki.sgo"};
 bool dollOk=false;
 
-// The dolls, one per jet entry: the Decoy and its control block, and the matrix it follows. The matrices are
+// The dolls, one per jet entry: the Decoy and its control block, the matrix it follows, its voice. The matrices are
 // never freed (static), so the pointer a doll keeps never dangles.
-struct Doll { unsigned char* obj; const void* ctrl; alignas(16) float m[16]; };
+struct Doll { unsigned char* obj; const void* ctrl; alignas(16) float m[16]; doll::Talk talk; };
 Doll dolls[kMaxJets]{};
+std::uint32_t talkRng=0x2545F491u;   // this machine's own (the lines' timing need not agree between machines)
 // InitParam@Decoy as 0x29E780 builds it (0x38 bytes, padded to 0x40): the vtable, zeros; +0x30 = 0, owned
 // here (not a remote copy).
 struct alignas(16) InitParamDecoy { const void* vtable; unsigned char rest[0x38]; };
@@ -82,6 +85,20 @@ void DollPose(int i,const unsigned char* v,float clear) noexcept {
     const float below=clear!=kNoGround && clear<kDollBelow ? clear : kDollBelow;
     const float pose[16]={f[2],0,-f[0],0, 0,1,0,0, f[0],0,f[2],0, p[0],p[1]-below,p[2],1};
     std::memcpy(dolls[i].m,pose,sizeof(pose));
+}
+
+// Its voice stopped and let go of (a doll deleted, gone, or the mission over).
+void DollHush(Doll& d) noexcept {
+    const int voice=doll::Stop(d.talk);
+    if(voice>=0)dollvoice::Close(voice);
+}
+// Doll `d` still the Decoy made (not deleted, its block its own), as DollFree tests it before deleting it.
+bool DollStands(const Doll& d) noexcept {
+    const unsigned char* const o=d.obj;
+    __try {
+        return o && Readable(o,kDecoyFollow+8) && At<const void*>(o,0)==image+kDecoyVtable && At<const void*>(o,kSelfCtrl)==d.ctrl &&
+               !(o[kObjFlags]&kObjDeleted);
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
 unsigned char* DollCreate(const wchar_t* sgo,const float* m) noexcept {
@@ -461,21 +478,22 @@ void Blast(Jet& j,unsigned char* v,ULONGLONG ms) noexcept {
     DollFree(IndexOf(j));
 }
 
-// The doll of doll drone `i` (`v`), the three in turn, living `lifeSec`; none when it cannot be made.
+// The doll of doll drone `i` (`v`), the five in turn (doll_logic.h PickOf), living `lifeSec`; none when it cannot be made.
 bool DollReady() noexcept {return dollOk;}
 bool DollMake(int i,const unsigned char* v,DWORD lifeSec) noexcept {
     DollFree(i);
     if(!dollOk || !At<void*>(image,kObjectMgr))return false;
-    static unsigned next=0;
-    unsigned variant=next++;
+    static std::uint32_t next=0;
+    std::uint32_t variant=next++;
     if(jets[i].supportDrone) {
         unsigned char id[32]{};if(!ReadNativeObjectId(v,id))return false;
-        variant=2166136261u;for(unsigned char byte:id)variant=(variant^byte)*16777619u;
+        variant=doll::IdVariant(id,sizeof(id));
     }
-    const wchar_t* const sgo=kDollSgo[variant%(sizeof(kDollSgo)/sizeof(kDollSgo[0]))];
+    const doll::Pick pick=doll::PickOf(variant);
+    const wchar_t* const sgo=doll::SgoOf(pick);
     DollPose(i,v,GroundClearance(reinterpret_cast<const float*>(v+kPosition)));
     unsigned char* const d=DollCreate(sgo,dolls[i].m);
-    if(!d){Log("JET doll %ls: not made (DLC not installed?)",sgo);return false;}
+    if(!d){Log("JET doll %ls: not made (its SGO not loaded: the install is broken)",sgo);return false;}
     bool kept=false;
     __try {
         if(At<const void*>(d,0)!=image+kDecoyVtable)Log("JET doll %ls: %p is no Decoy: deleted",sgo,d);
@@ -486,6 +504,7 @@ bool DollMake(int i,const unsigned char* v,DWORD lifeSec) noexcept {
             const ObjRef child=ObjRef::Of(d);
             if(PvpInheritSupport(ObjRef::Of(v),&child,1)) {
                 dolls[i].obj=d;dolls[i].ctrl=child.ctrl;kept=true;
+                doll::Begin(dolls[i].talk,doll::kKinds[pick.kind].voice,GameMs(),doll::Rand01(talkRng));
                 Log("JET doll %ls (%p) on drone %p",sgo,d,v);
             }
         }
@@ -502,6 +521,7 @@ bool DollMake(int i,const unsigned char* v,DWORD lifeSec) noexcept {
 void DollFree(int i) noexcept {
     if(i<0 || i>=kMaxJets)return;
     Doll& d=dolls[i];
+    DollHush(d);
     unsigned char* const o=d.obj;
     d.obj=nullptr;
     if(!o)return;
@@ -529,13 +549,42 @@ void DollsFollow() noexcept {
     }
 }
 
+// The plugin's dolls' lines, once a game frame (jet.cpp Sweep, after DollsFollow: heard where the doll was just posed):
+// started and ended on their timing (doll_logic.h), each heard at its doll; a doll gone on its own (shot down, its life
+// out) silenced, its entry still DollFree's.
+void DollVoices(ULONGLONG ms) noexcept {
+    for(Doll& d:dolls) {
+        if(d.talk.group<0)continue;
+        if(!d.obj || !DollStands(d)){DollHush(d);continue;}
+        doll::Talk& t=d.talk;
+        switch(doll::Step(t,ms)) {
+        case doll::Do::close:
+            dollvoice::Close(t.voice);
+            doll::Ended(t,ms,doll::Rand01(talkRng));
+            break;
+        case doll::Do::start:
+            if(dollvoice::There(t.group)) {
+                const int line=doll::Line(t,doll::kVoiceClips[t.group],doll::Rand01(talkRng));
+                const int voice=dollvoice::Open(t.group,line);
+                if(voice>=0)doll::Started(t,voice,line,ms,dollvoice::Seconds(t.group,line));
+            }
+            break;
+        case doll::Do::nothing: break;
+        }
+        if(t.playing)dollvoice::Place(t.voice,d.m+12);
+    }
+}
+
+// The mission's end: the dolls went with it; their voices stop.
 void ResetDolls() noexcept {
-    for(auto& d:dolls){PvpForgetSupportObject(ObjRef{d.obj,d.ctrl});d.obj=nullptr;d.ctrl=nullptr;}
+    for(auto& d:dolls){DollHush(d);PvpForgetSupportObject(ObjRef{d.obj,d.ctrl});d.obj=nullptr;d.ctrl=nullptr;}
 }
 
 bool PreloadDolls(void* mgr,bool dollBody) noexcept {
     if(!dollOk || !dollBody)return false;
-    for(const auto sgo:kDollSgo)reinterpret_cast<void(*)(void*,const wchar_t*,std::int32_t,std::int32_t)>(image+kPreload)(mgr,sgo,2,-1);
+    for(const doll::Kind& k:doll::kKinds)
+        for(int look=0;look<k.looks;++look)
+            reinterpret_cast<void(*)(void*,const wchar_t*,std::int32_t,std::int32_t)>(image+kPreload)(mgr,k.sgo[look],2,-1);
     return true;
 }
 

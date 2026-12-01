@@ -19,6 +19,7 @@
 #include "lock_cue.h"
 #include "surround.h"
 #include "wt_clips.h"
+#include "doll_logic.h"
 #include "vsynth.h"
 #include <windows.h>
 #include <xaudio2.h>
@@ -458,6 +459,10 @@ ClipPcm clips[kClipCount]{};       // written by MakeClips' thread before clipsR
 ClipPcm ultClips[kUltClipCount]{};  // the same; an empty one: no recording
 ClipPcm wtClips[wt::kCount][wt::kMostVariants]{};   // the same (stereo ones kept so); wtThere: every variant read
 bool wtThere[wt::kCount]{};
+// The plugin's dolls' lines (doll_logic.h CREW_DOLL_VOICES): <dll name>_doll\<group>_<i>.wav, read with the rest; a group
+// with a line missing is not there (logged once with the rest: the install is broken) and that doll stays silent.
+ClipPcm dollClips[doll::kVoiceGroups][doll::kMostVoiceClips]{};
+bool dollThere[doll::kVoiceGroups]{};
 // The vehicles' clips War Thunder's recordings stand in for (the synthesised ones gone): the turret's and the loader's. A
 // one-shot plays the group's variants in turn, a loop the group's first; each levelled to the clip's kClipPeak (the whole
 // group by one gain: the vehicles' mix is set by those peaks). The player's own <dll>_veh_<name>.wav still first; a group
@@ -605,6 +610,28 @@ void MakeClipsNow() {
         clips[c].format=from.format;
         wtOf[c]=0;
     }
+    int dollRead=0,dollMissing=0;
+    wchar_t dollFirstMissing[MAX_PATH]{};
+    for(int g=0;g<doll::kVoiceGroups;++g) {
+        bool all=true;
+        for(int i=0;i<doll::kVoiceClips[g];++i) {
+            wchar_t path[MAX_PATH]{},suffix[96];
+            UINT32 rate=kRate;
+            int channels=1;
+            swprintf_s(suffix,L"_doll\\%ls_%d.wav",doll::kVoiceName[g],i+1);
+            ClipPcm& clip=dollClips[g][i];
+            if(BesideDll(suffix,path) && ReadWav(path,clip.pcm,rate,&channels)) {
+                clip.format=Pcm16Format(rate,static_cast<WORD>(channels));
+            } else {
+                clip.pcm.clear();all=false;++dollMissing;
+                if(!dollFirstMissing[0])wcscpy_s(dollFirstMissing,path);
+            }
+        }
+        dollThere[g]=all;
+        if(all)++dollRead;
+    }
+    if(dollMissing)Log("SOUND dolls: %d doll voice recording(s) missing (the first %ls): their %d group(s) stay silent, the "
+                       "install is broken",dollMissing,dollFirstMissing,doll::kVoiceGroups-dollRead);
     if(wtMissing)Log("SOUND vehicles: %d War Thunder recording(s) missing (the first %ls): their %d group(s) stay silent, the "
                      "install is broken",wtMissing,firstMissing,wt::kCount-wtRead);
     clipsReady.store(true,std::memory_order_release);
@@ -806,9 +833,27 @@ int OpenWtLoop(int group) noexcept {
 }
 // A one-shot that follows its source (the jets' passby: SetLoop moves it every frame): variant `variant` of `group`
 // played once from its start, silent until set; its voice stays the caller's (CloseLoop) after it ends (WtSeconds).
+int OpenOnceOf(const ClipPcm& c) noexcept;
+float SecondsOf(const ClipPcm& c) noexcept {
+    const unsigned ch=c.format.nChannels ? c.format.nChannels : 1u;
+    return c.format.nSamplesPerSec ? static_cast<float>(c.pcm.size()/ch)/static_cast<float>(c.format.nSamplesPerSec) : 0.0f;
+}
 int OpenWtOnce(int group,int variant) noexcept {
     if(!WtThere(group) || variant<0 || variant>=wt::kVariants[group])return -1;
-    const ClipPcm& c=wtClips[group][variant];
+    return OpenOnceOf(wtClips[group][variant]);
+}
+bool DollVoiceThere(int group) noexcept {
+    return group>=0 && group<doll::kVoiceGroups && ClipsReady() && dollThere[group];
+}
+int OpenDollOnce(int group,int clip) noexcept {
+    if(!DollVoiceThere(group) || clip<0 || clip>=doll::kVoiceClips[group])return -1;
+    return OpenOnceOf(dollClips[group][clip]);
+}
+float DollSeconds(int group,int clip) noexcept {
+    if(!DollVoiceThere(group) || clip<0 || clip>=doll::kVoiceClips[group])return 0.0f;
+    return SecondsOf(dollClips[group][clip]);
+}
+int OpenOnceOf(const ClipPcm& c) noexcept {
     if(c.pcm.empty())return -1;
     for(int i=0;i<kLoops;++i) {
         if(loops[i].used)continue;
@@ -830,9 +875,7 @@ int OpenWtOnce(int group,int variant) noexcept {
 }
 float WtSeconds(int group,int variant) noexcept {
     if(!WtThere(group) || variant<0 || variant>=wt::kVariants[group])return 0.0f;
-    const ClipPcm& c=wtClips[group][variant];
-    const unsigned ch=c.format.nChannels ? c.format.nChannels : 1u;
-    return c.format.nSamplesPerSec ? static_cast<float>(c.pcm.size()/ch)/static_cast<float>(c.format.nSamplesPerSec) : 0.0f;
+    return SecondsOf(wtClips[group][variant]);
 }
 int LoopsOpen() noexcept;
 int LoopsFree() noexcept { return kLoops-LoopsOpen(); }

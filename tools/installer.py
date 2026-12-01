@@ -722,6 +722,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     import make_dreadnought
     import make_c130
     import make_helicarrier
+    import make_dolls
     import make_proteus
     import make_optics
     import make_stock_holds
@@ -793,6 +794,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
                     'Gunship and paratrooper transport (the model pack\'s C-130; about 4 minutes for the model and cockpit)'), (), None),
         ('helicarrier', tr('空中航母与无人机母舰（模型包的 Helicarrier；模型与座舱生成约 1 分钟）',
                            'Air carrier and drone carriers (the model pack\'s Helicarrier; about 1 minute for the model and cockpit)'), (), None),
+        ('dolls', tr('人偶无人机的新人偶（模型包的奶龙与企鹅）', 'The doll drone\'s new dolls (the model pack\'s Nailong and penguins)'), (), None),
         ('proteus', tr('普罗透斯护盾（原版空袭兵电磁碉堡墙；同时撤销旧版生成的模型）',
                        'Proteus shield (the stock Air Raider\'s EM bunker wall; also undoes the model older versions made)'), (), None),
         ('bigmap', tr('大地图（3 x 3 无缝平原，只读 Chunk02.cpk）', 'Big map (a seamless 3 x 3 plain; reading Chunk02.cpk only)'), (), None),
@@ -806,6 +808,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     sidecar, sedan, sazabi, dreadnought, c130, helicarrier, proteus, bigmap = (
         built[g] for g in ('sidecar', 'sedan', 'sazabi', 'dreadnought', 'c130', 'helicarrier', 'proteus', 'bigmap'))
     aura = built['aura_vehicles']
+    dolls = built['dolls']
     emp = built['emp']
     stock = None
     if stock_stores:
@@ -857,6 +860,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
             (make_dreadnought.install(game, dreadnought) if dreadnought is not None else []) + \
             (make_c130.install(game, c130) if c130 is not None else []) + \
             (make_helicarrier.install(game, helicarrier) if helicarrier is not None else []) + \
+            (make_dolls.install(game, dolls) if dolls is not None else []) + \
             (make_proteus.install(game, proteus) if proteus is not None else []):
         print(tr('写入', 'Writing'), path)
     if stock is not None:   # after make_jets: the stores' weapon files are its
@@ -1029,7 +1033,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     else:
         make_bigmap.set_big_world(game, make_bigmap.world_half(1))
     for group, files in (('jets', jets), ('sub', sub), ('katyusha', katyusha), ('artillery', artillery),
-                         ('chute', chute), ('drill', drill), ('emc', emc), ('ultimate', ult), ('barrage', barrage), *tracked.items(), ('emp', emp), *cars.items(), *xmorph.items(), ('sidecar', sidecar), ('sedan', sedan), ('aura_vehicles', aura), ('sazabi', sazabi), ('dreadnought', dreadnought), ('c130', c130), ('helicarrier', helicarrier), ('proteus', proteus), ('optics', optics)):
+                         ('chute', chute), ('drill', drill), ('emc', emc), ('ultimate', ult), ('barrage', barrage), *tracked.items(), ('emp', emp), *cars.items(), *xmorph.items(), ('sidecar', sidecar), ('sedan', sedan), ('aura_vehicles', aura), ('sazabi', sazabi), ('dreadnought', dreadnought), ('c130', c130), ('helicarrier', helicarrier), ('dolls', dolls), ('proteus', proteus), ('optics', optics)):
         if files is not None:
             cache.record(group, files)
     if bigmap is not None:
@@ -1163,6 +1167,7 @@ def uninstall(game: str) -> None:
     import make_dreadnought
     import make_c130
     import make_helicarrier
+    import make_dolls
     import make_proteus
     import make_optics
     import make_stock_holds
@@ -1215,7 +1220,7 @@ def uninstall(game: str) -> None:
         remove_autoturret(game)
         import menu_preview
         import support_loadout
-        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, edf41_maps.remove, make_xm_maps.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
+        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_dolls.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, edf41_maps.remove, make_xm_maps.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
                        make_sub.remove, make_jets.remove):
             deleted, kept = remove(game)
             for path in deleted:

@@ -251,8 +251,9 @@ DecoySettings：`standby_time {min 120, max 180}`；`rotation [0, π, 0]`；anim
    该调用前应先 dynamic_cast 确认是 Decoy；插件可直接比 vtable == img+0x17D3F88。
 6. 收尾：没有父子弹，就没有「子弹没了诱饵也删」的联动；靠寿命/打死，或插件自己 Delete 0x118A1B0。插件被卸载/任务结束前必须先把 +0x10D0 置 0 或删掉诱饵，避免指向已释放的矩阵。
 
-DLC 风险：对象 SGO 在 Root.cpk 里能读到（确认），但 Ayame/Mio/Fubuki 是 DLC_、Gura/IRyS/Kiara 是 INDLC_，对应的模型/动画/语音资源是否要求拥有 DLC 未确认。
-没装 DLC 时 CreateObject 可能返回空或资源缺失，插件必须判空。
+DLC：六只诱饵（Ayame/Mio/Fubuki 的 DLC_、Gura/IRyS/Kiara 的 INDLC_）的对象 SGO 和模型 / 动画 / 语音文件都在 Root.cpk 本体里
+（2026-12-01 审查确认），DLC 只控制武器的拥有权，不影响插件直接 CreateObject 这些诱饵对象。CreateObject 仍要判空：
+返回空说明安装坏了（插件记一行日志，这架无人机不挂人偶）。
 
 联机：0x29E780 联机时会发 0x7813A0 生成包；插件自建诱饵不发，**只在单机可靠**（推断）。
 
@@ -277,12 +278,26 @@ DLC 风险：对象 SGO 在 Root.cpk 里能读到（确认），但 Ayame/Mio/Fu
 |---|---|---|
 | 诱饵碰撞体不跟矩阵走 | 中 | 只确认了 +0x60 每帧被覆盖；刚体可能留在原地。实测：移动后用子弹打旧位置/新位置。不行就退回「诱饵钉在一点、直升机去撞」 |
 | 悬垂矩阵指针 | 高 | +0x10D0 指向插件内存，必须在插件结构释放前清零；绝不指向游戏对象 |
-| DLC 资源缺失 | 中 | CreateObject 判空；改用玩家拥有的那一只 |
+| 人偶 SGO 造不出来 | 低 | CreateObject 判空：记一行日志、这一只不挂人偶（不换别的人偶；hololive 诱饵在 Root.cpk 本体，插件的人偶是安装器生成的） |
 | 预载时机 | 中 | 0x7A3780 只在任务加载期安全（已有结论）；或用武器 `resource` 让引擎自己预载 |
 | 爆炸归属 | 低 | 由直升机开火，归属 = 直升机队伍；直升机队伍必须是玩家方 |
 | 友伤 | 低 | GDI+0x60 bit 0x20（core+0xA26）会关掉敌我过滤；GrenadeBullet stock 是否带这个位未查，派生时不要改相关字段 |
 | 联机 | 中 | 插件自建的诱饵不同步；只按单机设计 |
 | 诱饵 HP | 低 | Setup 的 hp 覆盖 durability；给大值即可让它不被秒 |
+
+### 3.1 插件自己的人偶（2026-12-01）
+
+在原版三只之外新增两种（新增选项，不顶替原版）：奶龙（`app:/object/edf6vc_doll_nailong.sgo`）和咕咕嘎嘎（高松灯企鹅，四个外观
+`edf6vc_doll_tomori_kowalski / _private / _rico / _skipper.sgo`）。SGO 由安装器生成到 `Mods/OBJECT/EDF6VC_DOLL_*.SGO`，以 Ayame 诱饵
+为底派生，对象类仍是 Decoy（上面的 vtable 检查和 Decoy_Setup 照旧），去掉了原版 voice。
+
+- 轮换（`src/doll_logic.h` `PickOf`）：五种轮流（ayame, mio, fubuki, nailong, tomori），variant 对 5 取模；企鹅的外观取 variant / 5 对 4 取模。
+  联机的支援无人机 variant = 已登记子对象 ID 的 FNV-1a（每台机器读到同一个 ID），所以每台机器各自造的那份人偶是同一只、同一个外观。
+- 语音（`src/doll_voice.cpp`，`jet_carrier.cpp` `DollVoices`）：插件在人偶位置用自己的 XAudio2 声道播 WAV
+  `Mods/Plugins/<dll 名>_doll/<组>_<i>.wav`（16 位 PCM、48 kHz、单声道；组和条数见 `CREW_DOLL_VOICES`：`nailong` 2 条，`tomori` 1 条）。
+  人偶造出来后 0.5–2 s 播第一条，播完停 4–10 s 再随机一条（组里多于一条时不连续重复同一条），人偶删除 / 自己没了 / 任务结束时立刻停。
+  音量 = ini `DollVoiceVolume`（默认 1，0 = 不播）× 距离衰减（25 m 内满音量、之外 1/r），游戏主音量 × 效果音量走插件主声道（`audio::Beat`）。
+  每台机器各自在本地播，不加网络通道，播放时机不要求一致。缺文件时启动日志记一行（安装坏了），那一组不出声，不回退。
 
 ## 4. 未完成 / 待实测
 

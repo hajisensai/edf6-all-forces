@@ -28,6 +28,9 @@ jet::Role parentDrones=jet::Role::drone;
 bool host=true,carrierClass=true,dollCreateOk=true,dollInheritOk=true;
 bool nativeAuthority=false,npcDriver=false,playerHeld=false;
 unsigned endpoint=0;wchar_t dollPaths[3][260]{};
+// The registered ID's first byte (ReadNativeObjectId): 1 picks Ayame, 4 the Nailong, 6 a penguin (src/doll_logic.h PickOf).
+unsigned char idFirst=1;
+unsigned voicesOpened=0,voicesClosed=0,voicesPlaced=0;int voiceOpen=-1;
 std::uint64_t submitted=100;
 alignas(16) unsigned char controls[128][16]{},decoy[0x1120]{},decoyControl[16]{};
 unsigned serial=0,lastForget=0,firstForget=0,lastDelete=0,lastAttach=0,lastPublish=0;
@@ -36,7 +39,7 @@ void __fastcall NativeTeam(void* object,int team,bool) {Put<int>(object,kTeam,te
 unsigned char* __fastcall NativeCreate(void*,const float* matrix,const wchar_t* path,jet::InitParam*) {
     ++creates;++serial;std::memcpy(matrixSeen,matrix,64);
     if(!createOk)return nullptr;
-    if(std::wcsstr(path,L"e_throw_decoyscreen_")) {
+    if(std::wcsstr(path,L"e_throw_decoyscreen_") || std::wcsstr(path,L"edf6vc_doll_")) {
         if(!dollCreateOk)return nullptr;
         wcscpy_s(dollPaths[endpoint],path);
         ++dollCreates;std::memset(decoy,0,sizeof(decoy));std::memset(decoyControl,0,sizeof(decoyControl));
@@ -62,7 +65,7 @@ void Reset() {
     creates=deletes=attaches=forgets=publishes=releases=terrain=serial=lastForget=firstForget=lastDelete=lastAttach=lastPublish=0;
     seenParent=nullptr;seenChild={};dollCreates=submits=0;nextControl=0;
     nativeAuthority=npcDriver=playerHeld=false;parentDrones=jet::Role::drone;   // a gun-drone carrier unless a case says
-    config.enabled=true;config.jetPilot=true;config.jetFuelSec=90;
+    config.enabled=true;config.jetPilot=true;config.jetFuelSec=90;idFirst=1;
     jet::spawnOk=true;jet::levelOk=jet::bodyPartOk=false;jet::preloaded[static_cast<int>(jet::Body::drone)]=true;
     std::memset(parent,0,sizeof(parent));std::memset(parentCtrl,0,sizeof(parentCtrl));
     Put<void*>(parent,kSelfCtrl,parentCtrl);Put<LONG>(parentCtrl,8,1);
@@ -100,7 +103,7 @@ bool PlayerJetHolds(const void*) noexcept {return fixture::playerHeld;}
 bool SeatNpcRider(unsigned char*,bool) noexcept {return false;}
 bool OnlineMaySeatNpc(const void*) noexcept {return true;}
 void NoteLocalCopy(const void*,const void* parent) noexcept {fixture::seenParent=parent;}
-bool ReadNativeObjectId(const unsigned char*,unsigned char* id) noexcept {if(id){std::memset(id,0,32);id[0]=1;return true;}return false;}
+bool ReadNativeObjectId(const unsigned char*,unsigned char* id) noexcept {if(id){std::memset(id,0,32);id[0]=fixture::idFirst;return true;}return false;}
 bool FixBodyPart506(unsigned char*,const char*) noexcept {return true;}
 int FaultLog(const char*,const EXCEPTION_POINTERS*) noexcept {return EXCEPTION_EXECUTE_HANDLER;}
 bool PrepareNpcVehicle(unsigned char*,bool) noexcept {return true;}
@@ -167,6 +170,15 @@ void Publish(bool) noexcept {++fixture::publishes;fixture::lastPublish=++fixture
 }
 }
 
+// doll_voice.cpp (not linked here): the plugin's dolls' voices, counted.
+namespace crew::dollvoice {
+bool There(int) noexcept {return true;}
+int Open(int,int) noexcept {++fixture::voicesOpened;fixture::voiceOpen=5;return 5;}
+float Seconds(int,int) noexcept {return 30.0f;}
+void Place(int voice,const float*) noexcept {if(voice==fixture::voiceOpen)++fixture::voicesPlaced;}
+void Close(int voice) noexcept {if(voice==fixture::voiceOpen){++fixture::voicesClosed;fixture::voiceOpen=-1;}}
+}
+
 namespace crew {
 bool SubmitCarrierSupportRecall(const ObjRef& parent) noexcept {
     return fixture::host ? ApplyCarrierSupportRecall(parent)>0 : true;
@@ -192,8 +204,10 @@ int main() {
     float matrix[16]{};matrix[0]=matrix[5]=matrix[10]=matrix[15]=1;matrix[12]=101;matrix[13]=-22;matrix[14]=303;
     const float anchor[]={31,32,33};
     // Three endpoint simulations each execute the production slot/prepare/activate/doll/delete implementation.
+    // Each doll in turn: Ayame (her SGO's own voice), the Nailong and a penguin (the plugin's voice, stopped with the doll).
+    for(const unsigned char first:{static_cast<unsigned char>(1),static_cast<unsigned char>(4),static_cast<unsigned char>(6)})
     for(unsigned peer=0;peer<3;++peer)for(unsigned raw=0;raw<3;++raw) {
-        Reset();endpoint=peer;host=peer==0;parentDrones=raw==1 ? jet::Role::blast : raw==2 ? jet::Role::doll : jet::Role::drone;
+        Reset();idFirst=first;voicesOpened=voicesClosed=voicesPlaced=0;voiceOpen=-1;endpoint=peer;host=peer==0;parentDrones=raw==1 ? jet::Role::blast : raw==2 ? jet::Role::doll : jet::Role::drone;
         jet::preloaded[static_cast<int>(raw==1 ? jet::Body::blast : raw==2 ? jet::Body::doll : jet::Body::drone)]=true;
         const auto parentRef=ObjRef::Of(parent);const auto kind=static_cast<SupportDroneKind>(raw);
         const std::uint64_t token=1000+peer*100+raw;
@@ -224,12 +238,20 @@ int main() {
         Check(ConfirmCarrierSupportDrone(parentRef,2,token) && c->carrier.sorties==sorties-1,"duplicate apply never spends twice");
         Check((raw==2 && dollCreates==1) || (raw!=2 && dollCreates==0),"doll is created on every endpoint, only for actual doll body");
         if(raw==2){Check(At<const void*>(decoy,0x10D0)!=nullptr && attaches==2,"doll follows and inherits after its drone ownership");
-            Check(!std::wcscmp(dollPaths[0],dollPaths[peer]),"registered child ID selects identical doll resource on all endpoints");}
+            Check(!std::wcscmp(dollPaths[0],dollPaths[peer]),"registered child ID selects identical doll resource on all endpoints");
+            const bool voiced=std::wcsstr(dollPaths[peer],L"edf6vc_doll_")!=nullptr;
+            Check(voiced==(first!=1) && (first!=4 || std::wcsstr(dollPaths[peer],L"edf6vc_doll_nailong.sgo")) &&
+                  (first!=6 || std::wcsstr(dollPaths[peer],L"edf6vc_doll_tomori_")),"the ID's doll: Ayame, the Nailong, a penguin");
+            jet::DollVoices(GameMs()+400);
+            Check(voicesOpened==0,"no line before 0.5 s");
+            jet::DollVoices(GameMs()+2000);
+            Check(voicesOpened==(voiced ? 1u : 0u) && voicesPlaced==voicesOpened,"the plugin's doll speaks within 2 s, heard where it is; a stock one never");}
         if(peer==0)jet::Dock(*d,*c,1000); // peers retire on the host's reliable Destroy; they do not run the AI.
         const auto before=c->carrier.dock[2];
         Check(DeleteSupportDrone(child) && !jet::FindJet(v),"reliable destroy removes each native child and entry");
         Check(c->carrier.sorties==sorties-1 && (peer!=0 || c->carrier.dock[2]==before),"active retirement never refunds sortie and preserves host recovery rearm");
         Check(raw!=2 || At<const void*>(decoy,0x10D0)==nullptr,"reliable destroy clears every endpoint doll follow pointer");
+        Check(voicesClosed==voicesOpened && voiceOpen<0,"the doll deleted: its voice stopped at once");
         const auto next=token+10;
         Check(ReserveCarrierSupportDrone(parentRef,2,next),"authenticated next host plan ignores peer-local cooldown clocks");
         Check(!CancelCarrierSupportDrone(parentRef,2,token) && c->carrier.transaction[2].token==next,"late old Cancel cannot touch replacement slot");
