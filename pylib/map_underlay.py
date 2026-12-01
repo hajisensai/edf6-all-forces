@@ -95,7 +95,8 @@ TAG = '_edf6underlay'    # in the node part of every underlay body's name
 DISPATCH_DISTANCE_FIELD = 4  # hknpCollisionDispatchType DISTANCE_FIELD: never written to a map (dispatch_problems)
 FAR_ONLY = 0x44          # mapb record: the far-only flag
 CHUNK = 1_000_000        # points / (triangle, sample) pairs per step (memory)
-THREADS = min(8, os.cpu_count() or 1)  # pieces a build solves at once (`_each`)
+THREADS = min(8, os.cpu_count() or 1)  # pieces a build solves at once (`_each`), parts a big piece's kernels run in (`_kernel`)
+SPLIT_FROM = 100_000     # triangles from which `_kernel` runs a native kernel on THREADS parts of them at once
 CELLS_FROM = 4096        # triangles of a body from which `_placed_around` culls by `Cells` first (a big ground mesh: an
                          # FMB crater of millions, placed once, overlaps every city block's grid)
 CELL_TRIS = 512          # triangles per `Cells` cell on average
@@ -275,14 +276,14 @@ class Scene:
 
     def __init__(self, bodies: list[tuple[np.ndarray, bool]], model_of: list[str],
                  xforms: dict[str, tuple[np.ndarray, np.ndarray]]) -> None:
-        self.tris = [np.ascontiguousarray(t, dtype=np.float64).reshape(-1, 3, 3) for t, _ in bodies]
+        grouped = [_grouped(t) for t, _ in bodies]
+        self.tris = [t for t, _ in grouped]
         self.mesh = np.array([bool(m) for _, m in bodies] + [False])
         self.orders: list[np.ndarray | None] = []
         goff, first, count, boxes = [0], [], [], []
-        for t in self.tris:
+        for t, c in grouped:
             groups = 0
-            if len(t) >= CELLS_FROM:
-                c = Cells.of(t)
+            if c is not None:
                 self.orders.append(np.ascontiguousarray(c.order, dtype=np.int64))
                 first.append(c.start[:-1])
                 count.append(np.diff(c.start))
@@ -400,22 +401,58 @@ def _gather_py(scene: Scene, pk: np.ndarray, pm: np.ndarray, ps: np.ndarray, glo
 
 
 _DECODED: dict[bytes, np.ndarray] | None = None     # `decoded`: compressed mesh content -> its triangles
+_GROUPED: dict[int, tuple] | None = None            # `decoded`: id(a body's triangles) -> (them, `_grouped` of them)
+_READ: dict[bytes, tuple] | None = None              # `decoded`: a collision.hkt -> (its Shapes, their bodies)
+
+
+def _grouped(t: np.ndarray) -> tuple[np.ndarray, 'Cells | None']:
+    """(a body's triangles as (n, 3, 3) contiguous float64, their `Cells` when CELLS_FROM or more): `Scene`'s per body,
+    within `decoded` made once per triangle array (a body the retile / split left as it was keeps its array, `_read`)."""
+    got = _GROUPED.get(id(t)) if _GROUPED is not None else None
+    if got is not None and got[0] is t:
+        return got[1]
+    tt = np.ascontiguousarray(t, dtype=np.float64).reshape(-1, 3, 3)
+    out = tt, (Cells.of(tt) if len(tt) >= CELLS_FROM else None)
+    if _GROUPED is not None:
+        _GROUPED[id(t)] = (t, out)          # holding `t`: its id is not another array's while it is here
+    return out
+
+
+def _read(hkt: bytes, was: tuple | None = None, changed: set[str] = frozenset()) -> tuple['Shapes', list]:
+    """(Shapes(hkt), every body's (triangles, is a mesh)). `was`: (Shapes, bodies) of the file `hkt` was written from
+    with only the bodies named `changed` given other shapes (map_retile.retile / split: the same bodies in the same
+    order, same names): the others' are taken from it as they are (the same arrays). Within `decoded`, a file read
+    before is not read again (`screen` and `build` read the same MAD)."""
+    if was is None and _READ is not None and hkt in _READ:
+        return _READ[hkt]
+    shapes = Shapes(hkt)
+    if was is None:
+        bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
+        if _READ is not None:
+            _READ[hkt] = shapes, bodies
+        return shapes, bodies
+    old, old_bodies = was
+    if [b[0] for b in shapes.bodies] != [b[0] for b in old.bodies]:
+        raise ValueError('the collision was rewritten with other bodies than it had')
+    shapes.unknown = dict(old.unknown)      # the bodies changed are ground meshes, shapes all known
+    return shapes, [shapes.body(k) if b[0] in changed else old_bodies[k] for k, b in enumerate(shapes.bodies)]
 
 
 @contextlib.contextmanager
 def decoded() -> Iterator[None]:
     """Within it, every `Shapes` decodes a compressed mesh of the same content (`hkcms.Cms.content`) once: a map's build
     reads its collision again after each retile / split / clone, where most meshes are the same bytes. The triangles
-    are the same arrays (read-only), freed on leaving. And the meshes the retile makes of a soup (map_retile.made)."""
-    global _DECODED
-    outer = _DECODED
-    if outer is None:
-        _DECODED = {}
+    are the same arrays (read-only), freed on leaving. And the meshes the retile makes of a soup (map_retile.made), a
+    collision file's bodies read once (`_read`), a body's grouping for `Scene` made once (`_grouped`)."""
+    global _DECODED, _GROUPED, _READ
+    outer = _DECODED, _GROUPED, _READ
+    if outer[0] is None:
+        _DECODED, _GROUPED, _READ = {}, {}, {}
     try:
         with map_retile.made():
             yield
     finally:
-        _DECODED = outer
+        _DECODED, _GROUPED, _READ = outer
 
 
 def _quat_mat(q) -> np.ndarray:  # noqa: ANN001
@@ -588,13 +625,34 @@ def _grid_args(tri: np.ndarray, g: Grid) -> tuple:
     return tri.ctypes.data, len(tri), float(g.x0), float(g.z0), float(g.d), int(g.nx), int(g.nz)
 
 
+def _kernel(tri: np.ndarray, shape: tuple[int, int], fill: float, ufunc: np.ufunc,
+            run: Callable[[np.ndarray, np.ndarray], int]) -> np.ndarray | None:
+    """A native kernel's array (`shape`, from `fill`) over the triangles `tri` (contiguous float64): run(triangles, out)
+    lowers / raises `out` by each triangle (0: a NaN among them, nothing done). Every kernel of native/underlay.cpp only
+    reduces (`ufunc`: np.minimum / np.maximum, the NaN kept as the kernel keeps it), so the triangles may come in any
+    order and in parts: from SPLIT_FROM of them, THREADS parts at once (the DLL lets go of the GIL), each into an array of
+    its own, these reduced. None: a NaN (the caller's numpy path)."""
+    parts = THREADS if len(tri) >= SPLIT_FROM else 1
+    outs = [np.full(shape, fill) for _ in range(parts)]
+    if parts == 1:
+        return outs[0] if run(tri, outs[0]) else None
+    with concurrent.futures.ThreadPoolExecutor(parts) as pool:
+        if not all(pool.map(run, np.array_split(tri, parts), outs)):
+            return None
+    for o in outs[1:]:
+        ufunc(outs[0], o, out=outs[0])
+    return outs[0]
+
+
 def _surface(tri: np.ndarray, g: Grid, out: np.ndarray) -> None:
     """_surface_py, natively when native/underlay.cpp's DLL is there (pylib/edf6native.py)."""
     lib = _native()
     if lib is not None and len(tri):
         t = np.ascontiguousarray(tri, dtype=np.float64)
-        if out.dtype == np.float64 and out.flags.c_contiguous and lib.edf6_underlay_surface(*_grid_args(t, g),
-                                                                                             out.ctypes.data):
+        got = _kernel(t, out.shape, np.inf, np.minimum,
+                      lambda part, o: lib.edf6_underlay_surface(*_grid_args(part, g), o.ctypes.data))
+        if got is not None:
+            np.minimum(out, got, out=out)   # the kernel's step (_NPY_MIN): a NaN in `out` stays
             return
     _surface_py(tri, g, out)
 
@@ -696,8 +754,9 @@ def _quad_min(tri: np.ndarray, g: Grid) -> np.ndarray:
     """_quad_min_py, natively when native/underlay.cpp's DLL is there (pylib/edf6native.py)."""
     lib = _native()
     if lib is not None and len(tri):
-        qmin = np.full((g.nx, g.nz), np.inf)
-        if lib.edf6_underlay_quad_min(*_grid_args(np.ascontiguousarray(tri, dtype=np.float64), g), qmin.ctypes.data):
+        qmin = _kernel(np.ascontiguousarray(tri, dtype=np.float64), (g.nx, g.nz), np.inf, np.minimum,
+                       lambda part, o: lib.edf6_underlay_quad_min(*_grid_args(part, g), o.ctypes.data))
+        if qmin is not None:
             return qmin
     return _quad_min_py(tri, g)
 
@@ -715,11 +774,12 @@ def _lower(tri: np.ndarray, g: Grid, h: np.ndarray, qclear: np.ndarray) -> np.nd
     """_lower_py, natively when native/underlay.cpp's DLL is there (pylib/edf6native.py)."""
     lib = _native()
     if lib is not None and len(tri):
-        lower = np.zeros((g.nx, g.nz))
         hh = np.ascontiguousarray(h, dtype=np.float64)
         qc = np.ascontiguousarray(qclear, dtype=np.float64)
-        if lib.edf6_underlay_lower(*_grid_args(np.ascontiguousarray(tri, dtype=np.float64), g), hh.ctypes.data,
-                                   qc.ctypes.data, lower.ctypes.data):
+        lower = _kernel(np.ascontiguousarray(tri, dtype=np.float64), (g.nx, g.nz), 0.0, np.maximum,
+                        lambda part, o: lib.edf6_underlay_lower(*_grid_args(part, g), hh.ctypes.data, qc.ctypes.data,
+                                                                o.ctypes.data))
+        if lower is not None:
             return lower
     return _lower_py(tri, g, h, qclear)
 
@@ -1162,13 +1222,15 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     marc = bigmap.Marc.parse(mad)
     hkt = marc.get('collision.hkt')
     rep = Report(bytes_before=len(hkt), notes=list(lookup.notes))
-    shapes = Shapes(hkt)
+    if not lookup.terrain and not lookup.blocks:
+        shapes = Shapes(hkt)
+        rep.bodies_before = rep.bodies_after = len(shapes.bodies)
+        rep.bytes_after = len(hkt)
+        return mad, rep
+    shapes, bodies = _read(hkt)
     rep.bodies_before = rep.bodies_after = len(shapes.bodies)
     rep.bytes_after = len(hkt)
-    if not lookup.terrain and not lookup.blocks:
-        return mad, rep
     model_of = [name.split('.', 1)[0].lower() for name, *_ in shapes.bodies]
-    bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
     rep.unknown_shapes = dict(shapes.unknown)
     terrain = set(lookup.terrain)
 
@@ -1244,8 +1306,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         retiled_tf, done = map_retile.retile(hkt, digs)
         if retiled_tf is not None:
             hkt = retiled_tf.write()
-            shapes = Shapes(hkt)
-            bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
+            shapes, bodies = _read(hkt, (shapes, bodies), {r.name for r in done})
             rep.unknown_shapes = dict(shapes.unknown)
             scenes.clear()
             plan = make_plan(False)
@@ -1307,8 +1368,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     if cuts:
         split_tf, rep.split = map_retile.split(hkt, cuts)
         hkt = split_tf.write()
-        shapes = Shapes(hkt)
-        bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
+        shapes, bodies = _read(hkt, (shapes, bodies), set(cuts))
         rep.unknown_shapes = dict(shapes.unknown)
         scenes.clear()
         plan = make_plan(False)
