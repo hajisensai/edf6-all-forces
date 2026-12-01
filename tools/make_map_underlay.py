@@ -260,6 +260,13 @@ def clonable(led: ledger.Ledger, name: str) -> bool:
     return clone_owner(led, name) is not None
 
 
+def _idle(clones: dict[str, int], lookup: map_underlay.MapLookup) -> set[str]:
+    """The cloned blocks none of whose models (the block, its clones) is dug: every one refused for NO_CLEAR."""
+    return {b for b, k in clones.items()
+            if all(lookup.refused.get(m) == map_underlay.NO_CLEAR
+                   for m in (b, *(map_clone.clone_name(b, j) for j in range(1, k + 1))))}
+
+
 def build_map(maps: Maps, name: str, stats: bool = False,
               clone: bool | None = None) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
     """(MAD before the underlay, underlaid MAD, report), or (None, why not, None). `clone` (None: `clonable` by the
@@ -301,10 +308,10 @@ def build_map(maps: Maps, name: str, stats: bool = False,
         lookup.notes += notes + cloned.notes
         if lookup.blocks:
             basements(name, mac_c, rab, lookup)
-        out, rep = map_underlay.build(mad_c, lookup, stats)
-        idle = {b for b, k in cloned.clones.items()
-                if all(lookup.refused.get(m) == map_underlay.NO_CLEAR
-                       for m in (b, *(map_clone.clone_name(b, j) for j in range(1, k + 1))))}
+        # a build that finds an idle block is not kept: it stops once the blocks it refuses are known
+        clones = cloned.clones
+        out, rep = map_underlay.build(mad_c, lookup, stats, stop=lambda lk, c=clones: bool(_idle(c, lk)))
+        idle = _idle(clones, lookup)
         if not idle:
             break
         keep |= idle

@@ -58,6 +58,7 @@ from __future__ import annotations
 import math
 import struct
 from dataclasses import dataclass, field
+from typing import Callable
 
 import numpy as np
 
@@ -923,19 +924,23 @@ def ground_blocks(mad: bytes, lookup: MapLookup) -> list[str]:
 NO_CLEAR = 'no quad of its ground can lie CLEAR under it'     # MapLookup.refused: a block that is not ground to dig
 
 
-def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Report]:
+def build(mad: bytes, lookup: MapLookup, stats: bool = False,
+          stop: Callable[[MapLookup], bool] | None = None) -> tuple[bytes | None, Report]:
     """The MAD with an underlay body under every terrain piece, and what was done (`stats`: the gap between the
     surfaces and the field per sample, for --check). A MAD that has underlay bodies already is built again from its
     stripped self, so an older writer's underlay (the DISTANCE_FIELD one that crashed, docs/map-redesign-re-underlay-
-    crash.md) is replaced; `already` says the result is the same bytes."""
+    crash.md) is replaced; `already` says the result is the same bytes. `stop` is asked once `lookup.refused` holds
+    every block this build refuses (the dug blocks' fields solved, before the others'): True ends the build there,
+    (None, the report so far) returned, `lookup` as a whole build leaves it."""
     if underlaid(mad):
-        out, rep = _build(strip(mad), lookup, stats)
+        out, rep = _build(strip(mad), lookup, stats, stop)
         rep.already = out == mad
         return out, rep
-    return _build(mad, lookup, stats)
+    return _build(mad, lookup, stats, stop)
 
 
-def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
+def _build(mad: bytes, lookup: MapLookup, stats: bool,
+           stop: Callable[[MapLookup], bool] | None = None) -> tuple[bytes | None, Report]:
     marc = bigmap.Marc.parse(mad)
     hkt = marc.get('collision.hkt')
     rep = Report(bytes_before=len(hkt), notes=list(lookup.notes))
@@ -1132,7 +1137,11 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
     no_clear = [m for m, *_ in plan if m in digs and not solved[m][6].get('clear_quads', 0) > 0]
     if any(m in cut for m in no_clear):
         lookup.refused.update(dict.fromkeys(no_clear, NO_CLEAR))
-        return _build(mad, lookup, stats)
+        return _build(mad, lookup, stats, stop)
+    if stop is not None:
+        lookup.refused.update(dict.fromkeys(no_clear, NO_CLEAR))      # as the loop below sets them, in its order
+        if stop(lookup):
+            return None, rep
 
     tf = hkfile.read(hkt)
     system, cinfos = _cinfos(tf)
