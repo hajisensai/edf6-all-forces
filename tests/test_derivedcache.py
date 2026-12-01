@@ -1,7 +1,7 @@
 """pylib/derivedcache.py: the test processes' shared store of game-derived builds, and the tracked vehicles' builds
 (tools/make_tracked_combat.py _assets) through it.
 
-The store must be invisible: off without $EDF6_DERIVED_CACHE (the installer), a hit only for a whole entry of the same
+The store must be invisible: off without $EDF6_DERIVED_CACHE (the installer: only its INSTALL_NAMESPACES), a hit only for a whole entry of the same
 key, a torn or foreign entry built again, and a stored build the same as a fresh one.
 """
 from __future__ import annotations
@@ -85,6 +85,40 @@ class StoreTests(unittest.TestCase):
         derivedcache._store(path, derivedcache._encode(key_text, pickle.dumps('second')))
         self.assertEqual(path.read_bytes(), first)
         self.assertEqual([p.name for p in path.parent.iterdir()], [path.name])   # no temporary file left
+
+    def test_the_installer_keeps_only_its_namespaces(self) -> None:
+        """$EDF6_INSTALL_DERIVED (tools/installer.py): the small results of INSTALL_NAMESPACES are kept, the big
+        intermediate builds are built every time and never written to a player's disk; the tests' store wins."""
+        with tempfile.TemporaryDirectory() as store, \
+                mock.patch.dict(os.environ, {derivedcache.INSTALL_ENV: store}, clear=True):
+            for _ in range(2):
+                derivedcache.fetch('ground_sgo', lambda: {'k': 1}, self.build())
+            self.assertEqual(self.builds, 1)
+            for _ in range(2):
+                derivedcache.fetch('tracked_assets', lambda: self.fail('a key made for a namespace not kept'),
+                                   self.build())
+            self.assertEqual(self.builds, 3)
+            self.assertEqual([p.parent.name for p in Path(store).rglob('*.pickle')], ['ground_sgo'])
+            with mock.patch.dict(os.environ, {derivedcache.ENV: self.tmp.name}):
+                self.assertEqual(derivedcache.folder('ground_sgo'), Path(self.tmp.name))
+
+    def test_the_frozen_installer_keys_by_the_shipped_recipe(self) -> None:
+        """The frozen installer has no source: a group's recipe is the release's asset_recipes.json's
+        (coderecipe.recipe), the digest buildcache.source_recipe gives from the source."""
+        import buildcache
+        import coderecipe
+        with tempfile.TemporaryDirectory() as meipass:
+            os.makedirs(os.path.join(meipass, 'plugin'))
+            with open(os.path.join(meipass, 'plugin', coderecipe.RECIPES), 'w', encoding='utf-8') as f:
+                f.write('{"katyusha": "shipped"}')
+            with mock.patch.object(sys, 'frozen', True, create=True), \
+                    mock.patch.object(sys, '_MEIPASS', meipass, create=True), \
+                    mock.patch.object(buildcache, 'inputs', return_value={}), \
+                    mock.patch.dict(derivedcache._RECIPES, clear=True):
+                self.assertEqual(derivedcache.group_key('game', 'katyusha')['recipe'], 'shipped')
+        with mock.patch.dict(derivedcache._RECIPES, clear=True), mock.patch.object(buildcache, 'inputs', return_value={}):
+            self.assertEqual(derivedcache.group_key('game', 'katyusha')['recipe'],
+                             buildcache.source_recipe(str(ROOT), 'katyusha'))
 
     def test_the_store_is_one_folder_for_the_machine_not_a_build_dir(self) -> None:
         with mock.patch.dict(os.environ, {'LOCALAPPDATA': 'X:/local'}):

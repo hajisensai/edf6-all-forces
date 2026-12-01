@@ -1215,10 +1215,13 @@ def ground_sgo(game: Game, sgo_name: str) -> bytes:
     import wt_tracked
     kind = sgo_name.removeprefix(DERIVED_PREFIX).removesuffix('_mission')
     group = kind if kind in buildcache.XMORPH else GROUND_MISSION[sgo_name].removeprefix('make_')
-    # Under the tests one build per distinct key for the whole machine (pylib/derivedcache.py; the installer builds).
+    # One build per distinct key: under the tests for the whole machine, in the installer for its reinstalls
+    # (pylib/derivedcache.py INSTALL_NAMESPACES). The variant (GROUND_VARIANTS, this module's) is in the key: the
+    # recipe is the generator's code alone.
+    variants = GROUND_VARIANTS.get(sgo_name, ())
     return derivedcache.fetch_group('ground_sgo', game.root, group,
-                                    lambda: ground_tool(sgo_name).vehicle_sgo(game, *GROUND_VARIANTS.get(sgo_name, ())),
-                                    sgo=sgo_name, wt=wt_tracked.ENABLED)
+                                    lambda: ground_tool(sgo_name).vehicle_sgo(game, *variants),
+                                    sgo=sgo_name, wt=wt_tracked.ENABLED, variants=repr(variants))
 
 def _ground_sgo_job(cpk_root: str, sgo_name: str) -> bytes:
     """ground_sgo in a process of its own (model_workers.run_jobs): its game the same Root.cpk, read only."""

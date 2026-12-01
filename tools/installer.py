@@ -685,10 +685,37 @@ def build_packs(game: str, campaign: bool, root41: str | None = None,
     return built
 
 
+class StageClock:
+    """The install's time by stage: one line as each stage ends (`lap`), all of them at the end, longest first
+    (`summary`). 2026-12-02: a reinstall of nothing new took 842 s and its log told where only a third of it went."""
+
+    def __init__(self) -> None:
+        self.start = self.last = time.perf_counter()
+        self.laps: list[tuple[str, str, float]] = []
+
+    def lap(self, zh: str, en: str) -> None:
+        now = time.perf_counter()
+        seconds, self.last = now - self.last, now
+        self.laps.append((zh, en, seconds))
+        print(tr(f'  [耗时] {zh}：{seconds:.1f} 秒', f'  [time] {en}: {seconds:.1f} s'))
+
+    def summary(self) -> None:
+        total = time.perf_counter() - self.start
+        print(tr(f'\n各阶段耗时（共 {total:.0f} 秒）：', f'\nTime by stage ({total:.0f} s in all):'))
+        for zh, en, seconds in sorted(self.laps, key=lambda lap: -lap[2]):
+            print(tr(f'  {seconds:7.1f} 秒  {zh}', f'  {seconds:7.1f} s  {en}'))
+
+
 def install(game: str, campaign_requested: bool = False) -> None:
+    clock = StageClock()
     if why := modelpack.problem(bundle_app_dir()):   # the split share package's models: every install path (menu 1 and 6)
         raise SystemExit(why)
+    import derivedcache
     import ledger
+    import mapcache
+    # The few builds an unchanged reinstall made again (the test range's ground SGOs: pylib/derivedcache.py
+    # INSTALL_NAMESPACES) kept beside the map memo; the worker processes inherit it. The tests' own store wins.
+    os.environ.setdefault(derivedcache.INSTALL_ENV, str(mapcache.folder() / 'derived'))
     ledger.clear_refused()   # the files of unknown origin the writers below leave: reported at the end (finish_ledger)
     import buildcache
     import call_weapons
@@ -744,17 +771,20 @@ def install(game: str, campaign_requested: bool = False) -> None:
     if call_weapons.recover(game):
         print(tr('上次运行没有完成：已把武器表相关文件恢复到那次运行之前。',
                  'The last run did not finish: the weapon table\'s files are back as they were before it.'))
+    clock.lap('准备', 'Preparing')
     print(tr('检查武器表并生成呼叫武器（只读 Root.cpk 与现有武器表）……',
              'Checking the weapon table and generating the call weapons (reading Root.cpk and the current table only)...'))
     weapons = stack_weapons(game)
     if weapons is None:
         print(tr('已取消，没有写入任何文件。', 'Cancelled; nothing was written.'))
         return
+    clock.lap('检查武器表、生成呼叫武器', 'Weapon table, call weapons')
     print(tr('生成 EDF6AutoTurret 的车辆数据（只读 Root.cpk）……', 'Generating EDF6AutoTurret\'s vehicle data (reading Root.cpk only)...'))
     turret = build_autoturret(game)
     if turret is None:
         print(tr('已取消，没有写入任何文件。', 'Cancelled; nothing was written.'))
         return
+    clock.lap('生成 AutoTurret 车辆数据', 'AutoTurret vehicle data')
     cache = buildcache.Cache(game)
     # its hangar modules: the ini's (DreadnoughtHangarLeftFore .. RightAft), built into its model and collision
     hangars = make_dreadnought.dm.hangars_wanted(planned)
@@ -802,6 +832,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         ('bigmap', tr('大地图（3 x 3 无缝平原，只读 Chunk02.cpk）', 'Big map (a seamless 3 x 3 plain; reading Chunk02.cpk only)'), (), None),
     ]
     built = build_assets(cache, assets)
+    clock.lap('资产组（模型、挂载、载具）', 'Asset groups (models, stores, vehicles)')
     optics, jets, sub, katyusha, artillery, chute, drill, emc, ult, barrage = (
         built[g] for g in ('optics', 'jets', 'sub', 'katyusha', 'artillery', 'chute', 'drill', 'emc', 'ultimate', 'barrage'))
     tracked = {kind: built[kind] for kind in tracked_kinds}
@@ -822,15 +853,19 @@ def install(game: str, campaign_requested: bool = False) -> None:
                                                                        if rel.upper().startswith('WEAPON/')})
         turret = ({**turret[0], **handed}, turret[1])
         stock = files, skipped
+    clock.lap('原版载具挂载', 'Stock vehicle stores')
     print(tr('突击兵的霰弹枪改成像突击步枪那样握持（原版霰弹枪与移植霰弹枪；只读 Root.cpk，不修改它）……',
              'Making the Ranger hold shotguns like assault rifles (stock and ported shotguns; reads Root.cpk without changing it)...'))
     holds = make_stock_holds.build(game)
+    clock.lap('霰弹枪握持', 'Shotgun holds')
     root41 = find_edf41(game)
     want_campaign = campaign_requested or make_edf5_campaign.wanted(game)
     # What EDF4.1's objects and maps will leave out, as far as it can be told now; settled after they are written.
     skip41 = make_edf5_campaign.unavailable41(game, root41)
     campaign = build_packs(game, want_campaign, root41, skip41)
+    clock.lap('生成任务包', 'Mission packs')
     room = build_room_layouts(game)
+    clock.lap('房间界面布局', 'Room layouts')
     print(tr('\n全部生成完毕，开始写入。', '\nEverything generated; writing.'))
     if campaign is None and not make_edf5_campaign.wanted(game) and make_edf5_campaign.enabled(game):
         # An opt-out (finished by the packs rebuilt without the campaign) that cannot be: refused before writing.
@@ -879,9 +914,11 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for rel in holds[1]:
         print(tr('跳过（别的 mod 已经放了自己的武器文件，保持原样）', 'Skipped (another mod placed its own weapon file, left as it is)'), rel)
+    clock.lap('写入模型与挂载', 'Writing models and stores')
     print(tr('写入呼叫武器（武器表只动本插件的行，其它行不动；全部写完或全部不写）……',
              'Writing the call weapons (only this plugin\'s rows of the weapon table change; all written or none)...'))
     call_weapons.install(game, weapons)
+    clock.lap('写入呼叫武器', 'Writing the call weapons')
     # The new player classes' battle / menu SGOs and colour sets (plan-2026-11-28-new-classes: the SoldierInit the
     # plugin adds names them; their weapon rows came with the call weapons, their texts go on last: install_zw_texts)
     print(tr('写入新兵种（载具手、刻印剑士）的战斗与菜单 SGO、配色（模型暂用突击兵的占位）……',
@@ -902,6 +939,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
              "Writing the Vehicler's vehicles (HSTV-L, M247, MBT-70; stock hulls' models stand in for now)..."))
     for path in make_zw_vehicles.install(game, make_zw_vehicles.build(game)):
         print(tr('写入', 'Writing'), path)
+    clock.lap('新兵种、空降兵支援兵、载具手载具', 'New classes, Air Raider NPC, Vehicler vehicles')
     # After the weapons: a model both ship (EDF5's Blacker No.4.1, the 4.1 AI tank's look) is shared only once the
     # weapons' install has recorded it in the ledger; built before, a first upgrade from a version whose weapons
     # recorded it in their own manifest only would leave the 4.1 tank out (2026-10-12, real install).
@@ -914,6 +952,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     for obj, why in skipped41:
         print(tr('  跳过', '  Skipped'), obj, why)
     edf41_objects.install(game, objects41)
+    clock.lap('EDF4.1 敌人与 NPC', 'EDF4.1 enemies and NPCs')
     outfits41, skipped_outfits = edf41_outfits.build(game, material_compat=material_compat)
     print(tr('写入 EDF4.1 外观（突击兵、空袭兵、飞翼潜行兵、剑兵各一套，作为新增外观；预先转换好，不需要装 4.1；'
              f'不替换任何原版文件，在战前外观菜单里选「{edf41_outfits.ITEM_ZH}」才使用；'
@@ -926,6 +965,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('  跳过', '  Skipped'), cls, why)
     for path in edf41_outfits.install(game, outfits41):
         print(tr('写入', 'Writing'), path)
+    clock.lap('EDF4.1 外观', 'EDF4.1 outfits')
     # EDF5 Mission Pack 1's two maps and DLC fortress (pre-generated, the members EDF6 ships read from it): what the
     # campaign plan offered DM015 / DM018 / DM019 / DM020 on (make_edf5_campaign.plan asks edf5_dlc.offered)
     files5, skipped5 = edf5_dlc.build(game)
@@ -936,6 +976,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('  跳过', '  Skipped'), group, why)
     for path in edf5_dlc.install(game, files5):
         print(tr('写入', 'Writing'), path)
+    clock.lap('EDF5 任务包１地图与要塞', 'EDF5 Mission Pack 1 maps')
     print((tr(f'转换 EDF4.1 的任务地图（4.1 本篇任务包要用；从{edf41src.describe(root41)}转换，16 张地图按空闲内存'
               '分几个进程同时转换，共约 0.5–2 分钟，已转换且未变的跳过）……',
               f'Converting EDF4.1\'s mission maps (the 4.1 story pack needs them; from {edf41src.describe(root41)}; the 16 '
@@ -945,6 +986,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     written41, skipped_maps = edf41_maps.install(game, root41, material_compat=material_compat)
     for name, why in skipped_maps:
         print(tr('  跳过', '  Skipped'), name, why)
+    clock.lap('EDF4.1 任务地图', 'EDF4.1 maps')
     print(tr('安装 X-Morph: Defense 的 5 张地图（模型包的 xm_maps，借用 EDF6 地图的天气与寻路网格）……',
              'Installing the 5 X-Morph: Defense maps (the model pack\'s xm_maps, with EDF6 maps\' weather and path grids)...'))
     written_xm, skipped_xm = make_xm_maps.install(game)
@@ -952,6 +994,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for name, why in skipped_xm:
         print(tr('  跳过', '  Skipped'), name, why)
+    clock.lap('X-Morph 地图', 'X-Morph maps')
     print(tr('安装自制导入的地图（模型包的 imported_maps，tools/map_import.py 从 glTF 生成；借用 EDF6 地图的天气与寻路网格）……',
              'Installing the imported maps (the model pack\'s imported_maps, built from glTF by tools/map_import.py; with EDF6 maps\' weather and path grids)...'))
     written_im, skipped_im = map_import.install(game)
@@ -959,6 +1002,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for name, why in skipped_im:
         print(tr('  跳过', '  Skipped'), name, why)
+    clock.lap('自制导入地图', 'Imported maps')
     print(tr('安装世界地图的卫星底图（模型包的 worldmap_tex，NASA Blue Marble 全球瓦片；只复制，不转换）……',
              'Installing the world map\'s satellite base map (the model pack\'s worldmap_tex, NASA Blue Marble tiles of the whole Earth; copied as it is)...'))
     written_wm, skipped_wm = worldmap_pack.install(game)
@@ -966,6 +1010,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for name, why in skipped_wm:
         print(tr('  跳过', '  Skipped'), name, why)
+    clock.lap('世界地图底图', 'World map base map')
     # The pack's rows may name only what is on disk now: objects and maps left out (a shared file's owner only known
     # after the weapons' install, a map whose conversion failed) take their missions out of the pack, rebuilt here.
     left_out41 = {**dict(skipped41), **dict(skipped_maps)}
@@ -973,6 +1018,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('  4.1 的地图或敌人没有装全，重新生成 4.1 本篇任务包（不含用到它们的任务）……',
                  '  Not every 4.1 map or enemy was installed: regenerating the 4.1 story pack without the missions that use them...'))
         campaign = build_packs(game, want_campaign, root41, left_out41)
+    clock.lap('重建 4.1 任务包', 'Rebuilding the 4.1 pack')
     print((tr(f'转换 EDF4.1 的武器音效、语音和字幕（4.1 的武器与任务无线电要用；从{edf41src.describe(root41)}转换，'
               '语音约 1.6 GB，已转换且未变的跳过）……',
               f'Converting EDF4.1\'s weapon sounds, voices and subtitles (the 4.1 weapons and mission radio need them; from '
@@ -984,6 +1030,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for group, why in skipped_sound:
         print(tr('  跳过', '  Skipped'), group, why)
+    clock.lap('EDF4.1 音效与语音', 'EDF4.1 sounds and voices')
     print((tr(f'转换 EDF4.1 的本部（出击界面）背景（只在 4.1 的三个任务包显示；从{edf41src.describe(root41)}转换）……',
               f'Converting EDF4.1\'s HQ (sortie screen) background (shown in the three 4.1 packs only; from '
               f'{edf41src.describe(root41)})...'))
@@ -994,6 +1041,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for why in skipped_bg:
         print(tr('  跳过 4.1 本部背景', '  Skipped the 4.1 HQ background'), why)
+    clock.lap('EDF4.1 本部背景', 'EDF4.1 HQ background')
     print(tr('原版界面贴图（插件的整备 / 选关界面用原版窗口、按钮、光标）……',
              'The stock UI textures (the plugin\'s armory / mission select screens use the stock windows, buttons, cursor)...'))
     written_skin, skipped_skin = ui_skin.install(game)
@@ -1001,6 +1049,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for why in skipped_skin:
         print(tr('  跳过原版界面贴图', '  Skipped the stock UI textures'), why)
+    clock.lap('原版界面贴图', 'Stock UI textures')
     install_autoturret(game, *turret)
     # Mutable stock SGOs are read after every primary writer, outside the expensive model cache.
     # AutoTurret's SGOs were redirected before its own manifest write; never layer another hash over them.
@@ -1043,6 +1092,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         cache.record('bigmap', {f'MAP/{make_bigmap.MAP_FILE}': mac,
                                 **{f'MAP/{name}': data for name, data in pieces.items()}})
     cache.save()  # assets succeeded: a later mission failure must not force expensive regeneration
+    clock.lap('写入 AutoTurret、插件、ini、任务包、大地图', 'Writing AutoTurret, plugins, ini, packs, big map')
     import make_map_underlay   # after every writer of Mods/MAP (EDF5 / 4.1 / X-Morph maps, the big map) and its cache record
     print(tr('写入测试场关卡（「EDF6VehicleCrew 测试场」任务包：测试场一关只有靶子、没有敌人，之后是几关对战预制关；联机时大家要有同样的关卡和物体）……',
              'Writing the test range missions (the "EDF6VehicleCrew test range" pack: the range itself with targets and no '
@@ -1054,17 +1104,22 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('！ 测试场任务包这次没有注册（原因见上），测试场保持原样；补齐上面缺的资源后再运行安装器。',
                  '! The test range\'s pack was not registered this time (see why above) and the range stays as it was; '
                  'run the installer again once the missing resources above are there.'))
+    clock.lap('测试场关卡', 'Test range missions')
     install_zw_texts(game)   # after every writer of the text tables above (the packs, the range's registration)
     # The underlay and the terrain destruction data (tools/make_map_underlay.py, tools/make_destruct_data.py): after
     # every writer of Mods/MAP above (EDF5 / 4.1 / X-Morph maps, the big map, its cache record), one pool, before the
     # texture pool.
+    clock.lap('新兵种文本', 'New class texts')
     sweep_ledger(game)   # before the underlay: an earlier product of ours left over is not taken for a map to keep
     make_map_underlay.run(game, make_map_underlay.wanted(planned), cache, destruct=True)
+    clock.lap('地图托底与地形破坏数据', 'Map underlay and destruction data')
     # The map texture pool (pylib/maptexpool.py, MapTexturePool): last, over every map archive the writers above left.
     import maptexpool
     for line in maptexpool.install(game, maptexpool.wanted(planned)):
         print(line)
+    clock.lap('地图贴图池', 'Map texture pool')
     finish_ledger(game)
+    clock.summary()
     print(tr('\n安装完成。启动游戏即可。', '\nInstall complete. Start the game.'))
     print(tr('联机请同时更新配套 EDF Coop：全军出击房间仅对兼容的 MOD 玩家开放。',
              'For online play also update the matching EDF Coop: All Forces rooms are open only to players with compatible mods.'))

@@ -627,6 +627,7 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
            f'  The underlay of {len(order)} maps' + (f', the destruction data of {len(dd_names)}' if destruct else '')
            + f', {count} processes'))
     done = 0
+    built = {'underlay': [0, 0], 'destruct': [0, 0]}   # [from the memo, built]
     with _Pool(count) as pool:
         for name in order:
             pool.submit(_job, root, name, specs[name], False)
@@ -638,10 +639,12 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
             if fn is _destruct_job:
                 name, seconds, data, cached = got
                 dd_files[f'MAP/{name}.DESTRUCT'] = data
+                built['destruct'][0 if cached else 1] += 1
                 say(tr(f'  [{done}/{total}] {name} 地形破坏数据 ' + ('（缓存）' if cached else f'{seconds:.1f} 秒'),
                        f'  [{done}/{total}] {name} destruction data ' + ('(cached)' if cached else f'{seconds:.1f} s')))
                 continue
             name, seconds, why, rep, writes, cached = got
+            built['underlay'][0 if cached else 1] += 1
             say(tr(f'  [{done}/{total}] {name} 托底 ' + ('（缓存）' if cached else f'{seconds:.1f} 秒'),
                    f'  [{done}/{total}] {name} underlay ' + ('(cached)' if cached else f'{seconds:.1f} s')))
             if why is not None:
@@ -650,6 +653,10 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
                 _commit(led, cache, name, owner_of[name], rep, writes, wanted, written, say)
             if name in dd_names:
                 pool.submit(_destruct_job, root, name)
+    say(tr(f"  托底 {built['underlay'][0]} 张来自缓存、{built['underlay'][1]} 张重算；地形破坏数据 "
+           f"{built['destruct'][0]} 张来自缓存、{built['destruct'][1]} 张重算",
+           f"  Underlay: {built['underlay'][0]} maps from the memo, {built['underlay'][1]} built; destruction data: "
+           f"{built['destruct'][0]} from the memo, {built['destruct'][1]} built"))
     if underlay:
         led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
     dd = make_destruct_data.commit(root, dd_files, dd_skipped) if destruct else None
