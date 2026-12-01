@@ -295,6 +295,22 @@ class Underlay(Base):
         self.assertEqual(read(led.disk('MAP/NW_STALE.MAD')), NEW)
         self.assertEqual(fresh(self.root).owners('MAP/NW_STALE.MAD'), [mmu.OWNER])
 
+    def test_another_steps_map_underlaid_once(self) -> None:
+        """Another step's map (EDF4.1's): that step leaves its file, underlaid, as it is; the next install reads the
+        underlay's own result and takes it from the memo (mapcache `settled`), not building it again at every install
+        (2026-12-02: the four EDF4.1 maps and their DESTRUCT)."""
+        led = ledger.Ledger(self.root)
+        led.put('edf41maps', 'MAP/E41_MAP.MAD', b'edf41 map')
+        led.put('edf41maps', 'MAP/E41_MAP.MAC', b'mac')
+        written, _skipped = mmu.install(self.root)
+        self.assertEqual(self.built, ['E41_MAP'])
+        self.assertIn(led.disk('MAP/E41_MAP.MAD'), written)
+        self.assertEqual(fresh(self.root).owners('MAP/E41_MAP.MAD'), ['edf41maps'])
+        written, skipped = mmu.install(self.root)
+        self.assertEqual(self.built, ['E41_MAP'])
+        self.assertEqual((written, skipped), ([], []))
+        self.assertEqual(read(led.disk('MAP/E41_MAP.MAD')), NEW)
+
     def test_marked_without_entry_is_rebuilt(self) -> None:
         """No entry, no history, but our underlay's mark in the MAD (2026-12-02, XM_STORY_HAWAII.MAD): rebuilt as ours."""
         write(os.path.join(self.root, 'Mods', 'MAP', 'NW_MARKED.MAD'), MARKED)

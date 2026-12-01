@@ -421,11 +421,12 @@ class Spec(NamedTuple):
 
 def stock_basis(led: ledger.Ledger, name: str) -> tuple[str, ...]:
     """The extensions of the map's files read from their stock bytes: OWNER's own files in Mods (an earlier install's
-    result) are not the build's input. Every install then builds a map from the same bytes (every other step of ours
+    result) are not the build's input, and neither are files Mods does not hold (read from stock either way: `Maps.read`
+    falls back to them); not asking whether Mods holds them keeps the memo key (`stock`) the same whether an earlier
+    install's file is there or was swept (2026-12-02: 65 maps built again after `sweep` removed their old underlay). Every install then builds a map from the same bytes (every other step of ours
     writes its maps anew before the underlay): the same result whatever an earlier install left (map_underlay.build of
     its own result is not always the same bytes: NW_HAIKYO602, 2026-12-01), and the same memo key (pylib/mapcache.py)."""
-    return tuple(ext for ext in ('MAD', 'MAC', 'RAB')
-                 if os.path.exists(led.disk(f'MAP/{name}.{ext}')) and _basis(led, f'MAP/{name}.{ext}')[0] == OWNER)
+    return tuple(ext for ext in ('MAD', 'MAC', 'RAB') if _basis(led, f'MAP/{name}.{ext}')[0] == OWNER)
 
 
 def _writes(root: str, name: str, outs: dict[str, tuple[str, Any]]) -> dict[str, bytes | None] | None:
@@ -466,6 +467,10 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
     value = memo.lookup(name, ctx, read)
     writes = None if value is None or value.get('why') else _writes(root, name, value['outs'])
     cached = value is not None and (value.get('why') is not None or writes is not None)
+    if not cached:   # Mods holds a recorded build's result already (another step's map, underlaid: mapcache `settled`)
+        value = memo.settled(name, ctx, read)
+        cached = value is not None and value.get('why') is None
+        writes = {ext: None for ext in value['outs']} if cached else None
     if not cached:
         mad, out, rep = build_map(maps, name, clone=spec.clone, read=read)
         if mad is None:
@@ -476,7 +481,8 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
             rep.files = {}
             value = {'rep': rep, 'outs': {ext: ('data', data) if spec.keep else ('sha', sha256(data))
                                           for ext, data in outs.items()}}
-        memo.store(name, ctx, read.reads(), value)
+        memo.store(name, ctx, read.reads(), value,
+                   None if value.get('why') else {f'{name}.{ext}': sha256(data) for ext, data in outs.items()})
     if value.get('why') is not None:
         return name, time.perf_counter() - started, value['why'], None, None, cached
     rep = value['rep']
