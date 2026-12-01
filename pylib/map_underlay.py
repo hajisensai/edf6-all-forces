@@ -96,6 +96,7 @@ DISPATCH_DISTANCE_FIELD = 4  # hknpCollisionDispatchType DISTANCE_FIELD: never w
 FAR_ONLY = 0x44          # mapb record: the far-only flag
 CHUNK = 1_000_000        # points / (triangle, sample) pairs per step (memory)
 THREADS = min(8, os.cpu_count() or 1)  # pieces a build solves at once (`_each`), parts a big piece's kernels run in (`_kernel`)
+FOOTPRINT_TESTS = 1 << 20   # (footprint, quad) pairs `footprint_mask` tests at once, at most (else footprint by footprint)
 SPLIT_FROM = 100_000     # triangles from which `_kernel` runs a native kernel on THREADS parts of them at once
 CELLS_FROM = 4096        # triangles of a body from which `_placed_around` culls by `Cells` first (a big ground mesh: an
                          # FMB crater of millions, placed once, overlaps every city block's grid)
@@ -872,23 +873,32 @@ def solve(tri: np.ndarray, g: Grid, clear: float = CLEAR, ground: np.ndarray | N
     return h - drop, touched, surf
 
 
-def footprint_mask(g: Grid, basements: list, pos: Vec3, rot: Vec3) -> np.ndarray:
+def footprint_mask(g: Grid, basements: list | np.ndarray, pos: Vec3, rot: Vec3) -> np.ndarray:
     """The quads (nx, nz) of the grid (the model space of a block placed at `pos` / `rot`) that a basement footprint
     (world XZ rectangles, see MapLookup.basements) touches: a quad whose centre lies in the rectangle grown by 3/4 of the
     spacing (its half diagonal and a little). The model's Y is taken as 0 (a block is turned about the vertical)."""
     mask = np.zeros((g.nx, g.nz), dtype=bool)
     r, p = _rotation(rot), np.array(pos)
     grow = 0.75 * g.d
-    if not basements:
+    if not len(basements):
         return mask
     # the footprints whose window below can hold a quad: a corner lies no farther from the centre than
     # (hx + hz) (|c| + |s|), and the window takes a quad past the corners' extent on each side (two spacings here)
-    b = np.array(basements, dtype=np.float64).reshape(-1, 6)
+    b = np.asarray(basements, dtype=np.float64).reshape(-1, 6)     # a build passes them as one array (`_build`)
     reach = (b[:, 2] + b[:, 3] + 2 * grow) * (np.abs(b[:, 4]) + np.abs(b[:, 5])) + 2 * g.d
     lc = (np.stack([b[:, 0], np.full(len(b), float(pos[1])), b[:, 1]], 1) - p) @ r
     maybe = ((lc[:, 0] + reach >= g.x0) & (lc[:, 0] - reach <= g.x0 + g.nx * g.d)
              & (lc[:, 2] + reach >= g.z0) & (lc[:, 2] - reach <= g.z0 + g.nz * g.d))
-    for cx, cz, hx, hz, c, s in (basements[i] for i in np.flatnonzero(maybe).tolist()):
+    near = b[maybe]
+    if len(near) * g.nx * g.nz <= FOOTPRINT_TESTS:
+        # every quad against every footprint at once (a block's grid): the windows below hold every quad whose centre
+        # lies in a footprint, so testing all of them marks the same quads
+        gx, gz = np.meshgrid(g.x0 + (np.arange(g.nx) + 0.5) * g.d, g.z0 + (np.arange(g.nz) + 0.5) * g.d, indexing='ij')
+        w = np.stack([gx, np.zeros_like(gx), gz], axis=-1) @ r.T + p
+        cx, cz, hx, hz, c, s = (near[:, k, None, None] for k in range(6))
+        dx, dz = w[None, ..., 0] - cx, w[None, ..., 2] - cz
+        return ((np.abs(dx * c - dz * s) <= hx + grow) & (np.abs(dx * s + dz * c) <= hz + grow)).any(0)
+    for cx, cz, hx, hz, c, s in near.tolist():
         hx, hz = hx + grow, hz + grow
         corners = np.array([[cx + su * hx * c + sv * hz * s, pos[1], cz - su * hx * s + sv * hz * c]
                             for su in (-1, 1) for sv in (-1, 1)])
@@ -1279,9 +1289,18 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
                               np.array([g.x0, g.z0]), np.array([g.x0 + g.nx * g.d, g.z0 + g.nz * g.d]), own, model,
                               model in digs)
 
+    footprints = np.array(lookup.basements, dtype=np.float64).reshape(-1, 6)
+
+    masks: dict[tuple, np.ndarray] = {}
+
     def forced_of(model: str, g: Grid) -> np.ndarray | None:
         places = lookup.placements.get(model, [])
-        return footprint_mask(g, lookup.basements, *places[0]) if lookup.basements and places else None
+        if not (lookup.basements and places):
+            return None
+        key = model, g.x0, g.z0, g.d, g.nx, g.nz        # before the split and after it: mostly the same grid
+        if key not in masks:
+            masks[key] = footprint_mask(g, footprints, *places[0])
+        return masks[key]
 
     def items(want: Callable[[str], bool], spacing: list[float]) -> list[tuple]:
         """(model, own, grounds, lo, hi, spacing) of the plan's pieces `want` takes, in the plan's order."""
