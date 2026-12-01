@@ -626,7 +626,7 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
         return {'before': before, 'after': before, 'archives': len(man['archives']), 'skipped': True}
     man['version'] = VERSION                        # an older manifest's states restore as they are; the index is rewritten
     ours_rels = [pool_rel(k) for k in groups_in(mapdir)] + ([INDEX_REL] if os.path.isfile(index_path) else [])
-    foreign = [r for r in ours_rels if OWNER not in led.owners(r) or led.changed(r)]
+    foreign = [r for r in ours_rels if led.blocked(OWNER, r)]   # ledger.Ledger.blocked: one rule for every writer
     if foreign:
         _req(not man['archives'], f'{foreign[0]}: another tool wrote it, and archives name the pool\'s textures')
         log(f'{foreign[0]}: another tool\'s file; the map texture pool is not built')
@@ -650,6 +650,8 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
         stem = name[:-4]
         ours = [o for o in led.owners(rel) if o not in (ledger.LEGACY, OWNER)]
         orig = entry['sha'] if state else real
+        # CURRENT (ledger.Ledger.state) as `orig` is the bytes as written, a pooled one's too; an earlier product of
+        # ours (STALE) the map's own step rewrote before this one
         if not ours or led.files[ledger.key(rel)].get('sha') != orig \
                 or not any(f'{stem}{c}' in present or os.path.isfile(os.path.join(mapdir, stem + c)) for c in CONTAINERS):
             continue                                # not ours as we wrote it, or no container to read its names from

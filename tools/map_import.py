@@ -1173,14 +1173,6 @@ def _index(folder: str | None) -> dict:
     return index.get('maps', {}) if index.get('version') == VERSION else {}
 
 
-def _foreign(led: ledger.Ledger, rel: str) -> bool:
-    """A file no tool of ours wrote, another tool's, or edited since our recorded write: preserve its bytes."""
-    if not os.path.exists(led.disk(rel)):
-        return False
-    owners = led.owners(rel)
-    return not owners or any(o != OWNER for o in owners) or led.changed(rel)
-
-
 def install(root: str, say: Callable[[str], None] = say_default) -> tuple[list[str], list[tuple[str, str]]]:
     """Every map of the model pack's imported_maps written as OWNER's; (paths written, [(map, why not)]). Whatever OWNER
     installed before and no map installs now is released. No imported map: nothing to say, nothing installed."""
@@ -1198,7 +1190,7 @@ def install(root: str, say: Callable[[str], None] = say_default) -> tuple[list[s
         except (OSError, ValueError, struct.error) as e:
             skipped += [(name, f'读不了 EDF6 的档案（借用的天气 / 寻路文件在里面）：{type(e).__name__}: {e}') for name in maps]
     for name, entry in maps.items() if e6 is not None else ():
-        foreign = [rel for rel in files_of(name, entry) if _foreign(led, rel)]
+        foreign = [rel for rel in files_of(name, entry) if led.blocked(OWNER, rel)]
         if foreign:
             skipped.append((name, f"Mods 里已有别的 MOD 的文件：{', '.join(foreign)}"))
             continue

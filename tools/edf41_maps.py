@@ -217,14 +217,6 @@ def _source(name: str, e41: Archives) -> dict[str, list[int]]:
     return {rel.split('/', 1)[1]: e41.fingerprint(rel.split('/', 1)[1]) for rel in sources(name)}
 
 
-def _foreign(led: ledger.Ledger, rel: str) -> bool:
-    """A file no tool of ours wrote, another tool's, or edited since our recorded write: preserve its bytes."""
-    if not os.path.exists(led.disk(rel)):
-        return False
-    owners = led.owners(rel)
-    return not owners or any(o != OWNER for o in owners) or led.changed(rel)
-
-
 def _current(led: ledger.Ledger, stamp: dict, name: str, source: dict[str, list[int]],
              material_compat: bool = False) -> bool:
     """Map `name` is installed by this VERSION from these 4.1 files, every file still as written."""
@@ -257,7 +249,7 @@ def unavailable(root: str, root41: str | None) -> list[tuple[str, str]]:
     led = ledger.Ledger(root)
     out: list[tuple[str, str]] = []
     for name in MAPS:
-        foreign = [rel for rel in files_of(name) if _foreign(led, rel)]
+        foreign = [rel for rel in files_of(name) if led.blocked(OWNER, rel)]
         if foreign:
             out.append((name, f"Mods 里已有别的 MOD 的文件：{', '.join(foreign)}"))
             continue

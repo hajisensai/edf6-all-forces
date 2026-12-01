@@ -507,18 +507,11 @@ def build(root: str, root41: str) -> dict[str, bytes]:
 NO_EDF41 = '没有找到 EDF4.1 也没有 EDF4.1 素材包（4.1 的本部背景要从其中之一转换）'
 
 
-def _foreign(led: ledger.Ledger, rel: str) -> bool:
-    if not os.path.exists(led.disk(rel)):
-        return False
-    owners = led.owners(rel)
-    return not owners or any(o != OWNER for o in owners) or led.changed(rel)
-
-
 def unavailable(root: str, root41: str | None) -> str | None:
     """Why nothing is installed (before converting), None when it can be."""
     if not root41:
         return NO_EDF41
-    foreign = [rel for rel in FILES if _foreign(ledger.Ledger(root), rel)]
+    foreign = [rel for rel in FILES if ledger.Ledger(root).blocked(OWNER, rel)]
     if foreign:
         return f"Mods 里已有别的 MOD 的文件：{', '.join(foreign)}"
     bad = edf41src.problems(root41, list(SOURCES))

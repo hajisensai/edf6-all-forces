@@ -688,6 +688,8 @@ def build_packs(game: str, campaign: bool, root41: str | None = None,
 def install(game: str, campaign_requested: bool = False) -> None:
     if why := modelpack.problem(bundle_app_dir()):   # the split share package's models: every install path (menu 1 and 6)
         raise SystemExit(why)
+    import ledger
+    ledger.clear_refused()   # the files of unknown origin the writers below leave: reported at the end (finish_ledger)
     import buildcache
     import call_weapons
     import gen
@@ -1061,12 +1063,34 @@ def install(game: str, campaign_requested: bool = False) -> None:
     import maptexpool
     for line in maptexpool.install(game, maptexpool.wanted(planned)):
         print(line)
+    finish_ledger(game)
     print(tr('\n安装完成。启动游戏即可。', '\nInstall complete. Start the game.'))
     print(tr('联机请同时更新配套 EDF Coop：全军出击房间仅对兼容的 MOD 玩家开放。',
              'For online play also update the matching EDF Coop: All Forces rooms are open only to players with compatible mods.'))
     print(tr('本次模型、挂载、实体瞄具和测试场资源已校验并安装；更新时请运行安装器，不要只替换 DLL。',
              'The models, stores, sights and test range were verified and installed; to update, run the installer, do not '
              'replace only the DLLs.'))
+
+
+def finish_ledger(game: str) -> None:
+    """After every writer: the earlier products of ours no entry holds any more are deleted (pylib/ledger.py sweep),
+    and the files a writer left because no writer of ours ever wrote their bytes (ledger.refused) end the install with
+    their list, never silently."""
+    import ledger
+    swept = ledger.Ledger(game).sweep()
+    if swept:
+        print(tr(f'清理了 {len(swept)} 个本项目早先写下、已不再需要的文件：',
+                 f'Removed {len(swept)} earlier files of ours nothing needs any more:'))
+        for path in swept:
+            print('  ', path)
+    refused = ledger.refused()
+    if refused:
+        lines = '\n'.join(f'  Mods/{k}（{", ".join(writers)}）' for k, writers in refused)
+        raise SystemExit(tr(f'Mods 里有 {len(refused)} 个来源不明的文件（本项目的工具从没写过这些字节），用到它们的内容'
+                            f'没有安装；移走它们（或卸载放进它们的 MOD）后重新运行安装：\n{lines}',
+                            f'{len(refused)} files of unknown origin in Mods (bytes no tool of ours ever wrote there); '
+                            f'what needs them was not installed. Move them away (or uninstall the mod that put them '
+                            f'there) and run the install again:\n{lines}'))
 
 
 def build_room_layouts(game: str) -> dict[str, bytes] | None:
