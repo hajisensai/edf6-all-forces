@@ -59,6 +59,7 @@ os.environ['PYTHONPATH'] = os.pathsep.join([os.path.join(ROOT, d) for d in _path
 import checklock  # noqa: E402
 import gamedir  # noqa: E402
 import heartbeat  # noqa: E402
+import procpriority  # noqa: E402
 import test_domains  # noqa: E402  (tools/, this script's folder)
 import testpool  # noqa: E402
 
@@ -302,7 +303,7 @@ def main(argv: list[str]) -> int:
     if any(a.startswith('-') and a not in known for a in argv):
         print(__doc__)
         return 0 if {'-h', '--help'} & set(argv) else 2
-    jobs = os.cpu_count() or 8
+    jobs = 0   # 0: one a core the job leaves this process (after gentle() below)
     if '-j' in argv:
         jobs = max(2, int(argv[argv.index('-j') + 1]))
     if '--base' in argv:
@@ -322,6 +323,7 @@ def main(argv: list[str]) -> int:
     # one job for everything it starts: killed alone, it would leave ctest / selftest running in the same build
     # folder; idle priority the kernel holds; off the game's cores while the game runs (pylib/checklock.py gentle)
     checklock.gentle(idle='--normal-priority' not in argv)
+    jobs = jobs or procpriority.usable_cores()
     try:
         with checklock.worktree_once(ROOT):
             return _main(argv, jobs)
@@ -383,7 +385,7 @@ def _main(argv: list[str], jobs: int) -> int:
     label = f'tools/check.py ({os.path.basename(ROOT)})'
     # the parts' output goes to their logs: a line every few minutes for whoever watches this run (pylib/heartbeat.py)
     with heartbeat.beating('check.py', lambda: heartbeat.parts_progress(results, logs)):
-        print(f'check.py: {ROOT}, {jobs} processes, {"normal" if "--normal-priority" in argv else "idle"} priority, '
+        print(f'check.py: {ROOT}, {jobs} processes (half the cores), {"normal" if "--normal-priority" in argv else "idle"} priority, '
               f'{checklock.game_cores(os.cpu_count() or 8)} cores left to the game while it runs; logs build/check-*.log',
               flush=True)
         defines, game = game_defines()

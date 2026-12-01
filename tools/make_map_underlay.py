@@ -492,7 +492,7 @@ def _cores() -> int:
     """The cores the maps may take: `JOBS`, else one a core but those a running game keeps (twice: idle priority)."""
     if JOBS is not None:
         return max(1, JOBS)
-    cores = os.cpu_count() or 1
+    cores = procpriority.usable_cores()   # the job gentle() puts a check's run in limits it; else every core
     return 2 * (cores - procpriority.game_cores(cores))
 
 

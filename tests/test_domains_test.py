@@ -667,11 +667,27 @@ class GameCores(unittest.TestCase):
     def test_the_top_quarter_is_the_games_while_it_runs(self) -> None:
         self.assertEqual(checklock.game_cores(16), 4)
         self.assertEqual(checklock.game_cores(4), 2)
-        self.assertEqual(checklock.offline_mask(0xFFFF, False), 0xFFFF)
-        self.assertEqual(checklock.offline_mask(0xFFFF, True), 0x0FFF)
+        saved = os.environ.pop('EDF6_GENTLE_CORES', None)
+        self.addCleanup(lambda: os.environ.pop('EDF6_GENTLE_CORES', None) if saved is None
+                        else os.environ.__setitem__('EDF6_GENTLE_CORES', saved))
+        # half the cores with or without the game (the desktop keeps the rest), the game's top ones off besides
+        self.assertEqual(checklock.offline_mask(0xFFFF, False), 0x00FF)
+        self.assertEqual(checklock.offline_mask(0xFFFF, True), 0x00FF)
+        self.assertEqual(checklock.offline_mask(0b1111, False), 0b0011)
         self.assertEqual(checklock.offline_mask(0b1111, True), 0b0011)
-        self.assertEqual(checklock.offline_mask(0b1011_0110, True), 0b0001_0110)   # a mask with holes: its own cores
-        self.assertEqual(checklock.offline_mask(0b11, True), 0b11)   # two cores: nothing to give
+        self.assertEqual(checklock.offline_mask(0b1011_0110, False), 0b0000_0110)   # a mask with holes: its own cores
+        self.assertEqual(checklock.offline_mask(0b11, True), 0b01)
+        self.assertEqual(checklock.offline_mask(0b1, False), 0b1)   # one core: that one
+        for n in range(1, 65):
+            for game in (False, True):
+                self.assertLessEqual(bin(checklock.offline_mask((1 << n) - 1, game)).count('1'), max(1, n // 2))
+        os.environ['EDF6_GENTLE_CORES'] = '3'   # debugging override
+        self.assertEqual(checklock.offline_mask(0xFFFF, False), 0b111)
+
+    def test_usable_cores_reads_the_affinity(self) -> None:
+        import procpriority
+        self.assertGreaterEqual(procpriority.usable_cores(), 1)
+        self.assertLessEqual(procpriority.usable_cores(), os.cpu_count() or 1)
 
 
 @unittest.skipUnless(os.name == 'nt', 'a job object is Windows')
@@ -749,22 +765,31 @@ class Gentle(unittest.TestCase):
         self.assertEqual(len(pids), 3)
         for pid in pids:
             self.assertEqual(self.of(pid)[0], 0x40, f'pid {pid} not IDLE_PRIORITY_CLASS')
+            _, mine, system = self.of(pid)
+            self.assertLessEqual(bin(mine).count('1'), max(1, bin(system).count('1') // 2), f'pid {pid} on over half the cores')
 
     def test_off_the_games_cores_while_it_runs_and_back_after(self) -> None:
         flag = os.path.join(self.tmp, 'game')
-        _, pids = self.tree(flag)
         _, mine, system = self.of(os.getpid())
         if bin(system).count('1') <= 2:
             self.skipTest('two cores or fewer: none to give the game')
         if mine != system:   # a nested job's cores are a subset of its parent's: every core is not this one's to give
             self.skipTest('this process is held off some cores already (a check beside a running game)')
-        self.assertEqual(self.until(pids, system), [system] * 3)
-        open(flag, 'w').close()   # the game starts
+        # the override lets most cores through, so the game's top ones are what differs between the two
+        n = bin(system).count('1')
+        saved = os.environ.get('EDF6_GENTLE_CORES')
+        os.environ['EDF6_GENTLE_CORES'] = str(n - 1)
+        self.addCleanup(lambda: os.environ.pop('EDF6_GENTLE_CORES', None) if saved is None
+                        else os.environ.__setitem__('EDF6_GENTLE_CORES', saved))
+        _, pids = self.tree(flag)
+        quiet = checklock.offline_mask(system, False)   # no game: the desktop's share only
         game = checklock.offline_mask(system, True)
-        self.assertNotEqual(game, system)
-        self.assertEqual(self.until(pids, game), [game] * 3, 'the tree kept the game\'s cores')
-        os.remove(flag)   # the game ends: every core back (a cleared limit would leave them where they were)
-        self.assertEqual(self.until(pids, system), [system] * 3)
+        self.assertNotEqual(game, quiet)
+        self.assertEqual(self.until(pids, quiet), [quiet] * 3)
+        open(flag, 'w').close()   # the game starts
+        self.assertEqual(self.until(pids, game), [game] * 3, 'the tree kept the game cores')
+        os.remove(flag)   # the game ends: back to the no-game cores (a cleared limit would leave them where they were)
+        self.assertEqual(self.until(pids, quiet), [quiet] * 3)
 
     def test_inside_another_gentle_job_it_does_nothing(self) -> None:
         saved = os.environ.get(checklock.GENTLE)
