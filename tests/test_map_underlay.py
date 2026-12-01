@@ -417,6 +417,19 @@ class Portable(unittest.TestCase):
         self.assertLessEqual(mmu.workers(100), mmu.WORKERS)
         self.assertEqual(mmu.workers(1), 1)
 
+    def test_jobs_cap_cores(self) -> None:
+        """--jobs=N: at most N processes, their threads together at most N (one map alone: up to N threads)."""
+        saved = mmu.JOBS
+        try:
+            for n in (1, 4, 6):
+                mmu.JOBS = n
+                count = mmu.workers(100)
+                self.assertLessEqual(count, n)
+                self.assertLessEqual(count * mmu.threads(count), n)
+                self.assertEqual(mmu.threads(1), min(n, mu.THREADS_MAX))
+        finally:
+            mmu.JOBS = saved
+
     def test_ownership(self) -> None:
         with tempfile.TemporaryDirectory() as root:
             led = ledger.Ledger(root)

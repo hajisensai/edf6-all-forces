@@ -95,7 +95,9 @@ TAG = '_edf6underlay'    # in the node part of every underlay body's name
 DISPATCH_DISTANCE_FIELD = 4  # hknpCollisionDispatchType DISTANCE_FIELD: never written to a map (dispatch_problems)
 FAR_ONLY = 0x44          # mapb record: the far-only flag
 CHUNK = 1_000_000        # points / (triangle, sample) pairs per step (memory)
-THREADS = min(8, os.cpu_count() or 1)  # pieces a build solves at once (`_each`), parts a big piece's kernels run in (`_kernel`)
+THREADS_MAX = min(8, os.cpu_count() or 1)
+THREADS = THREADS_MAX    # pieces a build solves at once (`_each`), parts a big piece's kernels run in (`_kernel`);
+                         # tools/make_map_underlay.py shares the cores out among its processes
 FOOTPRINT_TESTS = 1 << 20   # (footprint, quad) pairs `footprint_mask` tests at once, at most (else footprint by footprint)
 SPLIT_FROM = 100_000     # triangles from which `_kernel` runs a native kernel on THREADS parts of them at once
 CELLS_FROM = 4096        # triangles of a body from which `_placed_around` culls by `Cells` first (a big ground mesh: an
