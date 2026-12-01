@@ -346,6 +346,64 @@ class Portable(unittest.TestCase):
             self.assertEqual(a.shape, b.shape, trial)
             self.assertEqual(a.tobytes(), b.tobytes(), trial)
 
+    def test_scene_gather_native_is_the_definition(self) -> None:
+        """Scene.around natively (native/underlay.cpp edf6_underlay_gather) gives `_gather_py`'s triangles, bytes and
+        order: a big body grouped by `Cells`, small ones whole, several placements, a placement skipped, a non-mesh body
+        dropped."""
+        if mu._native() is None:
+            self.skipTest('no edf6cmpl DLL (build.cmd)')
+        rng = np.random.default_rng(20261202)
+        big = rng.uniform(-200, 200, (mu.CELLS_FROM * 2, 1, 3)) * np.array([1.0, 0.05, 1.0]) + rng.normal(0, 2, (mu.CELLS_FROM * 2, 3, 3))
+        bodies = [(big, True), (rng.uniform(-8, 8, (60, 3, 3)), True), (rng.uniform(-3, 3, (12, 3, 3)), False)]
+        model_of = ['ground', 'house', 'water']
+        xforms = {m: mu._transforms([(tuple(map(float, rng.uniform(-150, 150, 3))),
+                                      (0.0, float(rng.uniform(-180, 180)), 0.0)) for _ in range(n)])
+                  for m, n in [('ground', 1), ('house', 9), ('water', 3)]}
+        scene = mu.Scene(bodies, model_of, xforms)
+        total = 0
+        for trial in range(12):
+            places = [(mu._rotation((0.0, float(rng.uniform(-180, 180)), 0.0)), rng.uniform(-150, 150, 3), q)
+                      for q in range(int(rng.integers(1, 4)))]
+            glo = rng.uniform(-120, 60, 2)
+            ghi = glo + rng.uniform(10, 120, 2)
+            args = places, glo, ghi, [1], 'house', bool(trial % 2)
+            native = scene.around(*args)
+            lib, mu._native = mu._native, lambda: None
+            try:
+                plain = scene.around(*args)
+            finally:
+                mu._native = lib
+            self.assertEqual(native.shape, plain.shape, trial)
+            self.assertEqual(native.tobytes(), plain.tobytes(), trial)
+            total += len(native)
+        self.assertGreater(total, 0)
+
+    def test_kernel_parts_same_bytes(self) -> None:
+        """The surface / quad minimum / lowering of many triangles, run in THREADS parts at once (`_kernel`, from
+        SPLIT_FROM), is what one run over all of them gives, bytes: the kernels only take minima / maxima."""
+        if mu._native() is None:
+            self.skipTest('no edf6cmpl DLL (build.cmd)')
+        rng = np.random.default_rng(7)
+        tri = rng.uniform(0, 60, (5000, 1, 3)) * np.array([1.0, 0.1, 1.0]) + rng.normal(0, 1.5, (5000, 3, 3))
+        g = mu.Grid.over(np.array([0.0, -10.0, 0.0]), np.array([60.0, 10.0, 60.0]), 1.25)
+        h = rng.uniform(-5, 5, (g.nx + 1, g.nz + 1))
+        qclear = np.full((g.nx, g.nz), mu.CLEAR)
+
+        def run() -> tuple[bytes, ...]:
+            surf = np.full((g.nx + 1, g.nz + 1), np.inf)
+            mu._surface(tri, g, surf)
+            return surf.tobytes(), mu._quad_min(tri, g).tobytes(), mu._lower(tri, g, h, qclear).tobytes()
+
+        saved = mu.SPLIT_FROM, mu.THREADS
+        try:
+            mu.SPLIT_FROM = 1 << 30
+            one = run()
+            mu.SPLIT_FROM, mu.THREADS = 100, 5
+            parts = run()
+        finally:
+            mu.SPLIT_FROM, mu.THREADS = saved
+        self.assertEqual(one, parts)
+
     def test_ini_switch(self) -> None:
         self.assertTrue(mmu.wanted(''))
         self.assertTrue(mmu.wanted('[VehicleCrew]\nOther=0\n'))
