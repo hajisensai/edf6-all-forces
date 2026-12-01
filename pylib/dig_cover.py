@@ -163,6 +163,30 @@ def covers(hkt: bytes, records: list[Record], pieces: set[int]) -> dict[int, Cov
             lo, hi = pts.min(0), pts.max(0)
             boxes[k] = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
         return boxes[k]
+    # Every placed body's box corners in world space (w = box R_q^T + pos_q), once: a piece then hands to
+    # `_placed_around` only the bodies one of whose placements comes near its grid (2026-12-01: every body of the map
+    # for every dug piece was 3.6 M calls, 176 s of IG_2000MCITY601's 211). The test here is `_placed_around`'s own (the
+    # box in the piece's model space reaching the grid's XZ rectangle), widened by map_underlay.NEAR_PAD for its
+    # rounding: a body it drops yields nothing there, so the same triangles go on, the same ceilings come out. A big body
+    # goes with its `Cells` (the underlay's: only its groups reaching the grid are transformed, the same triangles kept).
+    owner_k: list[int] = []
+    world: list[np.ndarray] = []
+    for m in places:
+        rots, poss = xforms[m]
+        for k in by_model[m]:
+            if len(shapes.body(k)[0]):
+                world.append(np.einsum('ec,qdc->qed', box(k), rots) + poss[:, None, :])
+                owner_k += [k] * len(rots)
+    corners = np.concatenate(world) if world else np.zeros((0, 8, 3))
+    owners = np.array(owner_k, dtype=np.int64)
+    pad = map_underlay.NEAR_PAD
+    cells: dict[int, map_underlay.Cells | None] = {}
+
+    def cells_of(k: int) -> map_underlay.Cells | None:
+        if k not in cells:
+            tri = shapes.body(k)[0]
+            cells[k] = map_underlay.Cells.of(tri) if len(tri) >= map_underlay.CELLS_FROM else None
+        return cells[k]
     out: dict[int, Cover] = {}
     for model, rec, pos, rot in records:
         if rec not in pieces or model not in fields:
@@ -173,14 +197,21 @@ def covers(hkt: bytes, records: list[Record], pieces: set[int]) -> dict[int, Cov
         r_p, pos_p = map_underlay._rotation(rot), np.array(pos, dtype=np.float64)
         glo = np.array([x0, z0])
         ghi = np.array([x0 + (rx - 1) * sx, z0 + (rz - 1) * sz])
+        local = np.einsum('ped,dk->pek', corners - pos_p, r_p)
+        lo_, hi_ = local.min(1), local.max(1)
+        near = set(owners[(hi_[:, 0] >= glo[0] - pad) & (lo_[:, 0] <= ghi[0] + pad)
+                          & (hi_[:, 2] >= glo[1] - pad) & (lo_[:, 2] <= ghi[1] + pad)].tolist())
 
         def others():  # noqa: ANN202
             for m, pl in places.items():
                 skip = next((n for n, r in enumerate(pl) if r[1] == rec), -1)
                 for k in by_model[m]:
+                    if k not in near:
+                        continue
                     tri = shapes.body(k)[0]
                     if len(tri):
-                        yield from map_underlay._placed_around(tri, box(k), *xforms[m], r_p, pos_p, glo, ghi, skip)
+                        yield from map_underlay._placed_around(tri, box(k), *xforms[m], r_p, pos_p, glo, ghi, skip,
+                                                                   cells_of(k))
         _top, ceil = ceilings(own, others(), grid)
         runs = runs_of(ceil)
         if runs:
