@@ -3,7 +3,10 @@
   python tools/check.py [--full | --dry-run] [--base REV] [-j N] [--no-build] [--no-ctest] [--no-selftest] [--no-gen]
                         [--normal-priority]
 
-  build.cmd + offline_checks in one of the machine's build slots, then one pool (pylib/testpool.py) of ctest's tests,
+  The build in one of the machine's build slots: build.cmd's configure only when build/ is not configured as it would
+  be now (configured), then `all` (the plugins, the DLLs, the tools) and only what the chosen tests run (build_targets;
+  offline_checks, every test's exe, with --full), each compile through the compile cache the worktrees share
+  (cmake/compiler_cache.cmake). Then one pool (pylib/testpool.py) of ctest's tests,
   tools/selftest.py's tests and the generated files' checks, the longest first, each in one of the machine's core slots.
   -j N: the tests at once (default: one a logical core); selftest's take at most SELFTEST_WORKERS of them.
   ctest and selftest run only the tests this branch's changes reach (tools/test_domains.py select_files), chosen once
@@ -11,8 +14,8 @@
   untracked ones included, against each test's own dependencies (the Python it imports or runs, the files it reads,
   and for a C++ test the sources its exe compiled, from ninja's records). A CMakeLists.txt change selects the tests and
   targets the changed commands name; one it cannot place (flags, if(), a foreach body), a change to cmake/, build.cmd,
-  CI, check.py, test_domains.py or the check's own modules (FULL), or no merge-base runs every test. The build,
-  py_compile, the docs' links and the labels' check always run; a generator only when the change reaches its code,
+  CI, check.py, test_domains.py or the check's own modules (FULL), or no merge-base runs every test. The build of
+  `all`, py_compile, the docs' links and the labels' check always run; a generator only when the change reaches its code,
   inputs or output. --full: every test and generator (CI always runs everything). --dry-run: say what would run (needs
   a configured build/), run nothing.
   --base REV: compare with REV instead of the merge-base (--base HEAD: only the uncommitted changes).
@@ -45,6 +48,7 @@ import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -101,6 +105,52 @@ def game_defines() -> tuple[list[str], str | None]:
                          f'{gamedir.EDF_STAMP:#x}: update the game or point EDF6_DIR at a supported install')
     game = game.replace(os.sep, '/')
     return [f'"-DEDF6_GAME_DIR={game}"', f'"-DEDF6_NATIVE_DLL={game}/EDF.dll"'], game
+
+
+def msvc_env(env: dict) -> dict:
+    """`env` with tools/msvc-x64-env.cmd's toolchain (cl, ninja and VS's CMake on PATH) and English compiler output."""
+    out = subprocess.run(f'call "{os.path.join(ROOT, "tools", "msvc-x64-env.cmd")}" >nul && set', shell=True, env=env,
+                         capture_output=True, text=True, encoding='utf-8', errors='replace')
+    if out.returncode:
+        raise SystemExit(f'check.py: tools/msvc-x64-env.cmd failed ({out.returncode}): {out.stderr.strip()}')
+    got = dict(line.split('=', 1) for line in out.stdout.splitlines() if '=' in line[1:])
+    return {**got, 'VSLANG': '1033'}
+
+
+def configured(defines: list[str], cache_text: str) -> bool:
+    """build/'s CMakeCache.txt (`cache_text`) is what build.cmd with `defines` would configure now: the same generator,
+    build type and -D values, and the compile cache that configure took (cmake/compiler_cache.cmake
+    EDF6_COMPILE_CACHE) still the one there is. Then the build runs cmake again only when a CMake file changed
+    (build.ninja's own rule), not on every check."""
+    cache = dict(re.findall(r'^([\w.-]+):[A-Z]+=(.*)$', cache_text, re.M))
+    want = {'CMAKE_GENERATOR': 'Ninja', 'CMAKE_BUILD_TYPE': 'RelWithDebInfo'}
+    for d in defines:
+        name, _, value = d.strip('"')[2:].partition('=')
+        want[name.split(':')[0]] = value
+    if any(cache.get(k) != v for k, v in want.items()) or 'EDF6_COMPILE_CACHE' not in cache:
+        return False
+    took, asked = cache['EDF6_COMPILE_CACHE'], cache.get('EDF6_SCCACHE', '')
+    if asked == '0':
+        return True
+    if took:
+        return os.path.isfile(took)
+    return not (asked and os.path.isfile(asked)) and not shutil.which('sccache')
+
+
+def build_targets(sel: dict, tests: list[dict], pool: list[dict], known: set[str], build: str = BUILD) -> list[str]:
+    """What the build makes: all (the plugins, the DLLs, the tools every check builds) and, on a full run,
+    offline_checks (every test's exe); else only for the chosen tests (`pool`: testpool.ctest_tests, for their
+    fixtures' setups) the files in build/ they run or are given (`tests`: test_domains.ctest_tests) that ninja makes
+    (`known`: its targets), the targets the change compiles a source of, and those a CMake change names."""
+    if sel['full']:
+        return ['all', 'offline_checks']
+    want = testpool.ctest_wanted(pool, set(sel['ctest']))
+    files = test_domains.build_outputs(tests, want, build)
+    changed = set(sel['files'])
+    compiled = {t for t, srcs in sel['cpp'][0].items() if srcs & changed}
+    lower = {k.lower(): k for k in known}
+    named = {lower[n.lower()] for n in sel['cmake'] if n.lower() in lower}
+    return ['all', *sorted(((files | compiled) & known) | named)]
 
 
 def native_tests() -> set[str]:
@@ -240,6 +290,45 @@ def run(cmd: list[str] | str, log: str, env: dict | None = None, shell: bool = F
     with open(log, 'w', encoding='utf-8', errors='replace') as out:
         code = subprocess.call(cmd, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, env=env, shell=shell)
     return code, time.perf_counter() - started
+
+
+def build(argv: list[str], defines: list[str], jobs: int, log: str, env: dict) -> tuple[int, float, dict | None]:
+    """Configure build/ only when it is not configured as build.cmd would now (configured; else build.ninja's own rule
+    runs cmake again on a CMake change), choose the tests (plan: from the code on disk and that configure), then build
+    only what they need (build_targets), `jobs` compiles at once, each through the compile cache the worktrees share
+    (cmake/compiler_cache.cmake). (exit code, seconds, the plan; None when the build failed before it)."""
+    started = time.perf_counter()
+    tools = msvc_env(env)
+    path = next((v for k, v in tools.items() if k.upper() == 'PATH'), None)
+    ninja, cmake = (shutil.which(n, path=path) or n for n in ('ninja', 'cmake'))   # Windows looks in this PATH
+    with open(log, 'w', encoding='utf-8', errors='replace') as out:
+        def step(cmd: list[str] | str, **kw) -> int:
+            out.write(f'> {cmd if isinstance(cmd, str) else subprocess.list2cmdline(cmd)}\n')
+            out.flush()
+            return subprocess.call(cmd, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, **kw)
+
+        try:
+            with open(os.path.join(BUILD, 'CMakeCache.txt'), encoding='utf-8', errors='replace') as f:
+                cache = f.read()
+        except OSError:
+            cache = ''
+        if configured(defines, cache):
+            code = step([ninja, '-C', BUILD, 'build.ninja'], env=tools)   # cmake again only on a CMake change
+        else:
+            code = step(f'call "{os.path.join(ROOT, "build.cmd")}" {" ".join(defines)}', shell=True,
+                        env={**env, 'EDF6_CONFIGURE_ONLY': '1'})
+        if code:
+            return code, time.perf_counter() - started, None
+        listing = subprocess.run([ninja, '-C', BUILD, '-t', 'targets', 'all'], env=tools, capture_output=True,
+                                 text=True, encoding='utf-8', errors='replace')
+        known = {line.rsplit(': ', 1)[0] for line in listing.stdout.splitlines() if ': ' in line}
+        sel = plan(argv)
+        say_plan(sel)
+        targets = build_targets(sel, test_domains.ctest_tests(BUILD), testpool.ctest_tests(BUILD), known)
+        print(f'check.py: building {len(targets)} target{"s" * (len(targets) != 1)} ({", ".join(targets[:4])}'
+              f'{" ..." if len(targets) > 4 else ""})', flush=True)
+        code = step([cmake, '--build', BUILD, '-j', str(jobs), '--target', *targets], env=tools)
+    return code, time.perf_counter() - started, sel
 
 
 def tail(log: str, lines: int = 60) -> str:
@@ -391,18 +480,17 @@ def _main(argv: list[str], jobs: int) -> int:
         defines, game = game_defines()
         print(f'check.py: native audits {"read " + game if game else "skip (no game found)"}', flush=True)
         if '--no-build' not in argv:
-            cmd = f'call "{os.path.join(ROOT, "build.cmd")}" {" ".join(defines)} && call "{os.path.join(ROOT, "tools", "msvc-x64-env.cmd")}" ' \
-                  f'&& cmake --build "{BUILD}" --target offline_checks'
             with checklock.build_slot(label) as waited:   # BUILDS at once on the machine, apart from the tests
-                results['build'] = run(cmd, logs['build'], env, shell=True)
-            print(f"build: {'ok' if not results['build'][0] else 'FAIL'} ({results['build'][1]:.0f} s"
+                code, seconds, sel = build(argv, defines, jobs, logs['build'], env)
+            results['build'] = code, seconds
+            print(f"build: {'ok' if not code else 'FAIL'} ({seconds:.0f} s"
                   f"{f', waited {waited:.0f} s for a build slot' if waited >= 1 else ''})", flush=True)
-            if results['build'][0]:
+            if code:
                 print(tail(logs['build']))
                 return 1
-        # chosen now: the code on disk and the build the tests will run
-        sel = plan(argv)
-        say_plan(sel)
+        else:   # chosen now: the code on disk and the build the tests will run
+            sel = plan(argv)
+            say_plan(sel)
         workers = None
         if '--no-selftest' not in argv and (sel['full'] or sel['selftest']):
             workers = testpool.SelftestWorkers(min(SELFTEST_WORKERS, jobs))
