@@ -1083,6 +1083,13 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
             h, touched, surf = solve(tri, g, CLEAR if model in terrain else CITY_CLEAR)
         return g, tri, h, touched, surf, info
 
+    def slim(got: tuple) -> tuple:
+        """piece_field's result as the loops below keep it: (grid, triangles (None unless `stats`), their count, samples,
+        quads with collision, surface (None unless `stats`), info): the triangles of every dug piece are not held at
+        once."""
+        g, tri, h, touched, surf, info = got
+        return g, tri if stats else None, len(tri), h, touched, surf if stats else None, info
+
     spacing = spacings()
     # A dug block's ground cells hold ground lying CLEAR on the field and ground standing off it (a kerb, a basement's
     # roof, a hole's edge: the quads that keep CITY_CLEAR): the run time closes a cell's instance only when all of it
@@ -1101,7 +1108,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         if mine:
             cuts.update(mine)
         else:
-            solved[model] = got
+            solved[model] = slim(got)
     if cuts:
         split_tf, rep.split = map_retile.split(hkt, cuts)
         hkt = split_tf.write()
@@ -1116,6 +1123,17 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         solved.clear()               # the plan's bounds and the spacing come from the cut ground now
     rep.spacing = min(spacing)
 
+    # the dug pieces' fields first: a retiled block found to have no CLEAR quad means building again from the MAD as
+    # given (below), and nothing else of this build is kept then, so the other pieces are not solved for it
+    for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing):
+        if model in digs and model not in solved:
+            solved[model] = slim(piece_field(model, own, grounds, lo, hi, d))
+    cut = {r.name.split('.', 1)[0].lower() for r in done}
+    no_clear = [m for m, *_ in plan if m in digs and not solved[m][6].get('clear_quads', 0) > 0]
+    if any(m in cut for m in no_clear):
+        lookup.refused.update(dict.fromkeys(no_clear, NO_CLEAR))
+        return _build(mad, lookup, stats)
+
     tf = hkfile.read(hkt)
     system, cinfos = _cinfos(tf)
     names = [cinfos[j]['name'].string() for j in range(cinfos.count)]
@@ -1128,8 +1146,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         pr.retiled, pr.cells, pr.instances = len(mine), sum(r.cells for r in mine), sum(r.instances for r in mine)
         pr.split = sum(s.split for s in rep.split if s.name.split('.', 1)[0].lower() == model)
         dug = model in digs
-        g, tri, h, touched, surf, info = solved.pop(model, None) or piece_field(model, own, grounds, lo, hi, d)
-        pr.triangles = len(tri)
+        g, tri, pr.triangles, h, touched, surf, info = solved.pop(model, None) or slim(piece_field(model, own, grounds, lo, hi, d))
         if dug:
             pr.clear_quads, pr.city_quads = info.get('clear_quads', 0), info.get('city_quads', 0)
             pr.basement_quads = info.get('basement_quads', 0)
@@ -1157,12 +1174,6 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         prefix = names[tmpl].split('.', 1)[0]
         name = f'{prefix}.{node}{TAG}0'
         added.append((tmpl, name, wrap(tf, shape, g.x0, g.z0, name)))
-    # a block found to have no CLEAR quad was cut into cells above, before its field was solved: built again from the
-    # MAD as given, with it refused (lookup.refused) and so not retiled, its ground stays as it was, the state that says
-    # "not dug" to the run time and to tools/make_destruct_data.py (mad_dig_models: 'not retiled')
-    cut = {r.name.split('.', 1)[0].lower() for r in done}
-    if any(m in cut and why == NO_CLEAR for m, why in lookup.refused.items()):
-        return _build(mad, lookup, stats)
     if not added and not done:
         return mad, rep
     count = cinfos.count

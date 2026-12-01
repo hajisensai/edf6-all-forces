@@ -201,18 +201,18 @@ def _mapo_models(mo, i: int) -> list[str]:  # noqa: ANN001
     return out
 
 
-def basements(maps: Maps, name: str, mac: bytes, lookup: map_underlay.MapLookup) -> None:
+def basements(name: str, mac: bytes, rab_raw: bytes | None, lookup: map_underlay.MapLookup) -> None:
     """Fills `lookup.basements` / `notes`: the world XZ footprints of the buildings with a basement, i.e. the mapb
     records that are not terrain (type 3), not a destructible prop (map_underlay.PROP_TYPES: a tree group's trunks reach
     under its origin, its box is no basement) and not far-only whose model's AABB (the mapo's part models, else the def's own
     mdb, from the map's RAB) reaches more than map_underlay.BASEMENT_DEPTH under the placement's origin. Their quads keep
     CITY_CLEAR under the ground (the MAD's bodies do not show what is under a building). A model missing from the RAB is a
-    broken install: one note line each, and that building is not counted."""
+    broken install: one note line each, and that building is not counted. `rab_raw`: the map's RAB as `Maps.read` gives
+    it (read once per map: a pooled one is restored, which takes seconds), None when there is none."""
     import mdb
     mac_m = bigmap.Marc.parse(mac)
     mb = bigmap.MapB(mac_m.get('map.mapb'))
     mo = bigmap.MapO(mac_m.get('map.mapo'))
-    rab_raw = maps.read(f'{name}.RAB')
     if rab_raw is None:
         lookup.notes.append(f'{name}.RAB is missing: no basement footprints')
         return
@@ -300,7 +300,7 @@ def build_map(maps: Maps, name: str, stats: bool = False,
         lookup.refused.update(dict.fromkeys(hidden, block_visibility.REASON))
         lookup.notes += notes + cloned.notes
         if lookup.blocks:
-            basements(maps, name, mac_c, lookup)
+            basements(name, mac_c, rab, lookup)
         out, rep = map_underlay.build(mad_c, lookup, stats)
         idle = {b for b, k in cloned.clones.items()
                 if all(lookup.refused.get(m) == map_underlay.NO_CLEAR
