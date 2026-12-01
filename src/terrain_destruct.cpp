@@ -227,6 +227,7 @@ struct Placed {
     bool block=false;   // a city model block (no Fmex: placed from the DESTRUCT instance, PlaceBlocks)
     std::vector<unsigned char*> chunks;   // a block: its mesh records
     std::vector<std::shared_ptr<const LeafCopy>> leaves;
+    std::shared_ptr<const std::vector<std::shared_ptr<const LeafCopy>>> layers;   // `leaves` once resolved, for the worker
     std::vector<std::shared_ptr<const BlockCopy>> blocks;   // a block: its meshes, as `chunks`
     Undo undo;   // undo.field: the piece's height field underlay
     terraindig::Grid grid;
@@ -272,6 +273,7 @@ struct RedrawJob {
     std::shared_ptr<const BlockCopy> block;              // a block's mesh as built (null: an FMB leaf)
     terraindig::MeshLeaf ml{};                           // a block's mesh record in the dig data (its transform)
     terraindig::Grid grid;
+    std::shared_ptr<const std::vector<std::shared_ptr<const LeafCopy>>> layers;   // all the placement's (IsGround)
 };
 struct Redrawn {
     std::uint64_t epoch=0,gen=0;
@@ -287,6 +289,20 @@ CONDITION_VARIABLE workWake=CONDITION_VARIABLE_INIT;
 std::deque<RedrawJob> work;
 std::vector<Redrawn> done;
 bool workerUp=false;
+
+// The lowest of the leaves' triangles over a model (x, z) (SurfaceIndex::At), false off them all: the ground the field
+// lies under (terraindig::SurfaceOn). Any thread: the copies are never changed once built.
+bool LowestOver(const std::vector<std::shared_ptr<const LeafCopy>>& leaves,float x,float z,float* y) noexcept {
+    bool any=false;
+    float low=0.0f;
+    for(const auto& l:leaves) {
+        if(x<l->lo[0]-1e-3f || x>l->hi[0]+1e-3f || z<l->lo[2]-1e-3f || z>l->hi[2]+1e-3f)continue;
+        float h=0.0f;
+        if(l->surface.At(l->verts,l->meshes,x,z,&h) && (!any || h<low)){low=h;any=true;}
+    }
+    if(any)*y=low;
+    return any;
+}
 
 DWORD WINAPI RedrawWorker(void*) {
     std::unordered_map<std::uint64_t,terraindig::Depths> mirror;
@@ -308,8 +324,11 @@ DWORD WINAPI RedrawWorker(void*) {
         Redrawn r;
         r.epoch=j.epoch;r.gen=j.gen;r.leaf=j.leaf;
         const double t0=NowMs();
-        r.ok=j.block ? terraindig::RebuildMdb(j.block->mesh,j.copy->verts,j.ml.m,j.grid,d,r.b)
-                     : terraindig::Rebuild(j.copy->verts,j.copy->meshes,j.grid,d,r.v,r.m);
+        const auto ground=[&](const float* a,const float* b,const float* c) {
+            return terraindig::IsGround(a,b,c,[&](float x,float z,float* y){ return LowestOver(*j.layers,x,z,y); });
+        };
+        r.ok=j.block ? terraindig::RebuildMdb(j.block->mesh,j.copy->verts,j.ml.m,j.grid,d,r.b,ground)
+                     : terraindig::Rebuild(j.copy->verts,j.copy->meshes,j.grid,d,r.v,r.m,ground);
         r.ms=NowMs()-t0;
         if(!r.ok){r.v.clear();r.m.clear();r.b=terraindig::mdb::Mesh{};}
         AcquireSRWLockExclusive(&workLock);
@@ -629,11 +648,46 @@ void __fastcall AttachHook(void* self) {
     if(!Upright(m))return;
     std::vector<std::uint32_t> placements(d->pieces.size(),0);
     for(const auto& in:d->instances)if(in.piece<placements.size())++placements[in.piece];
+    // The instance is the one at this Fmex's position whose piece its chunks are (FmbIsPiece): several FMBs may be
+    // placed at one position (IG_HEIGEN507: five at 0 0 0). FieldRender::Initialize built and copied the chunks in the
+    // constructor (BuildHook), before this.
+    unsigned char* fr=fmex+kFieldRender;
+    unsigned char* arr=nullptr;
+    std::size_t n=0;
+    if(Readable(fr,0x20)) {
+        arr=*reinterpret_cast<unsigned char**>(fr+8);
+        n=*reinterpret_cast<std::size_t*>(fr+0x18);
+        if(!arr || n>0x100000 || !Readable(arr,n*16)){arr=nullptr;n=0;}
+    }
+    std::uint32_t here=0,found=0,at=0;
+    AcquireSRWLockShared(&dataLock);
     for(std::uint32_t i=0;i<d->instances.size();++i) {
         const auto& in=d->instances[i];
         if(in.piece>=placements.size() || placements[in.piece]!=1 || (in.flags&terraindig::kInstanceTilted) ||
            d->pieces[in.piece].kind!=terraindig::kPieceFmb)continue;
         if(std::fabs(in.pos[0]-m[12])>0.05f || std::fabs(in.pos[1]-m[13])>0.05f || std::fabs(in.pos[2]-m[14])>0.05f)continue;
+        ++here;
+        const bool mine=terraindig::FmbIsPiece(*d,d->pieces[in.piece],[&](std::uint32_t chunk,std::uint32_t* verts,float* lo,float* hi) {
+            if(chunk>=n)return false;
+            const auto it=copies.find(*reinterpret_cast<unsigned char**>(arr+static_cast<std::size_t>(chunk)*16));
+            if(it==copies.end())return false;
+            *verts=static_cast<std::uint32_t>(it->second->verts.size());
+            std::memcpy(lo,it->second->lo,sizeof it->second->lo);std::memcpy(hi,it->second->hi,sizeof it->second->hi);
+            return true;
+        });
+        if(mine){++found;at=i;}
+    }
+    ReleaseSRWLockShared(&dataLock);
+    if(found!=1) {
+        if(here && logs++<kMostLogs)
+            Log("TERRAINDIG Fmex %p at %.1f %.1f %.1f (%zu chunks): its chunks are the pieces of %u of the %u instances "
+                "there: not dug",self,static_cast<double>(m[12]),static_cast<double>(m[13]),static_cast<double>(m[14]),n,
+                found,here);
+        return;
+    }
+    {
+        const std::uint32_t i=at;
+        const auto& in=d->instances[i];
         AcquireSRWLockExclusive(&placeLock);
         Placed& p=placed[i];
         if(p.fmex) {   // the instance placed again (another Fmex, or this one attached twice): the old one's state handed on
@@ -952,6 +1006,7 @@ bool Resolve(Placed& p) noexcept {
             "%.1f ms",p.instance,terraindig::PieceName(*p.d,c),p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,
             static_cast<double>(p.grid.sx),static_cast<double>(p.grid.sz),static_cast<double>(p.grid.x0),
             static_cast<double>(p.undo.field.yBase),static_cast<double>(p.grid.z0),NowMs()-t0);
+        p.layers=std::make_shared<const std::vector<std::shared_ptr<const LeafCopy>>>(p.leaves);
         p.usable=true;
         return true;
     }
@@ -984,22 +1039,13 @@ bool Resolve(Placed& p) noexcept {
         static_cast<double>(p.grid.sz),static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),
         static_cast<double>(p.grid.z0),p.undo.field.top==p.undo.field.shape ? "a body of its own" : "in the model's compound",
         NowMs()-t0);
+    p.layers=std::make_shared<const std::vector<std::shared_ptr<const LeafCopy>>>(p.leaves);
     p.usable=true;
     return true;
 }
 
 // ------------------------------------------------------------------------------------------------ the dig itself
-bool Surface(const Placed& p,float x,float z,float* y) noexcept {
-    bool any=false;
-    float top=-1e30f;
-    for(const auto& l:p.leaves) {
-        if(x<l->lo[0]-1e-3f || x>l->hi[0]+1e-3f || z<l->lo[2]-1e-3f || z>l->hi[2]+1e-3f)continue;
-        float h=0.0f;
-        if(l->surface.At(l->verts,l->meshes,x,z,&h) && h>top){top=h;any=true;}   // SurfaceOn over its meshes
-    }
-    if(any)*y=top;
-    return any;
-}
+bool Surface(const Placed& p,float x,float z,float* y) noexcept { return LowestOver(p.leaves,x,z,y); }
 float SampleHeight(const Placed& p,std::int32_t i,std::int32_t j) noexcept {
     const std::uint32_t at=static_cast<std::uint32_t>(j)*static_cast<std::uint32_t>(p.undo.field.resX)+static_cast<std::uint32_t>(i);
     const auto it=p.undo.samples.find(at);
@@ -1178,7 +1224,7 @@ std::size_t Commit(Placed& p,std::vector<std::pair<std::uint32_t,float>>&& delta
         const LeafCopy& l=*p.leaves[k];
         if(l.hi[0]<x0 || l.lo[0]>x1 || l.hi[2]<z0 || l.lo[2]>z1)continue;
         RedrawJob r;
-        r.kind=RedrawJob::kRedraw;r.epoch=p.epoch;r.leaf=k;r.gen=++p.gens[k];r.copy=p.leaves[k];r.grid=p.grid;
+        r.kind=RedrawJob::kRedraw;r.epoch=p.epoch;r.leaf=k;r.gen=++p.gens[k];r.copy=p.leaves[k];r.grid=p.grid;r.layers=p.layers;
         if(p.block){r.block=p.blocks[k];r.ml=p.d->meshes[p.d->pieces[p.piece].firstLeaf+k];}
         Enqueue(std::move(r));
         ++asked;
@@ -1293,7 +1339,7 @@ bool Apply(const terraindig::Event& e) noexcept {
     ToModel(p.m,e.centre,b.centre);
     b.radius=e.radius;b.damage=e.damage;
     // why the samples under the blast were not dug (logged when none was)
-    struct Why { int samples=0,offGrid=0,noMesh=0,covered=0,mismatch=0,noDig=0; float worst=0.0f; } why;
+    struct Why { int samples=0,offGrid=0,noMesh=0,covered=0,mismatch=0,noDig=0; float worst=0.0f,nearest=INFINITY; } why;
     const auto ground=[&](float x,float z,float* y) {
         ++why.samples;
         const std::int32_t i=static_cast<std::int32_t>(std::lround((x-p.grid.x0)/p.grid.sx));
@@ -1303,7 +1349,11 @@ bool Apply(const terraindig::Event& e) noexcept {
         // other ground over this sample under the blast's sphere top takes the blast (a street block over the FMB)
         if(terraindig::Covered(*p.d,p.instance,i,j,b.centre[1]+b.radius)){++why.covered;return false;}
         const float off=std::fabs(*y-SampleHeight(p,i,j));
-        if(off<=kFieldMismatch)return true;
+        if(off<=kFieldMismatch) {
+            const float dx=x-b.centre[0],dy=*y-terraindig::DepthOf(p.depths,i,j)-b.centre[1],dz=z-b.centre[2];
+            why.nearest=std::min(why.nearest,std::sqrt(dx*dx+dy*dy+dz*dz));
+            return true;
+        }
         ++why.mismatch;why.worst=std::max(why.worst,off);
         return false;
     };
@@ -1317,13 +1367,17 @@ bool Apply(const terraindig::Event& e) noexcept {
     };
     const terraindig::Changed c=terraindig::Dig(p.depths,p.grid,b,e.depth,ground,noDig);
     if(!c.points) {
+        // every sample is in one bucket: off the grid / no mesh / cover / mismatch / outside, or on the ground and
+        // past the blast's radius (its centre over the ground: a hit on a wall, a building, an enemy) / already kMaxDepth
         if(logs++<kMostLogs || Cfg().debug)
             Log("TERRAINDIG event %u: instance %u at %.1f %.1f %.1f r %.1f depth %.2f: nothing dug: of %d samples under the "
                 "blast %d off the field's grid, %d under no ground mesh, %d under other ground (cover), %d with the field more "
-                "than %.1f m off the ground mesh (worst %.2f m), %d outside the dig rectangle%s",e.seq,e.instance,
+                "than %.1f m off the ground mesh (worst %.2f m), %d outside the dig rectangle, %d on the ground past the "
+                "blast's radius (the nearest %.2f m from its centre), %d already %.1f m deep%s",e.seq,e.instance,
                 static_cast<double>(e.centre[0]),static_cast<double>(e.centre[1]),static_cast<double>(e.centre[2]),
                 static_cast<double>(e.radius),static_cast<double>(e.depth),why.samples,why.offGrid,why.noMesh,why.covered,
-                why.mismatch,static_cast<double>(kFieldMismatch),static_cast<double>(why.worst),why.noDig,
+                why.mismatch,static_cast<double>(kFieldMismatch),static_cast<double>(why.worst),why.noDig,c.beyond,
+                static_cast<double>(why.nearest),c.full,static_cast<double>(terraindig::kMaxDepth),
                 why.samples ? "" : " (no sample: the blast's box misses the grid, or no depth)");
         return false;
     }

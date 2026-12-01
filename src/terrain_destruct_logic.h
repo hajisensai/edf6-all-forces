@@ -191,6 +191,23 @@ inline bool BlockMeshMatches(const char* piece,const std::string& model,std::uin
     return true;
 }
 
+// An FMB's chunks are piece `c`'s: each of its leaves has its chunk copied (`copyOf(chunk, &verts, lo, hi)`, false for
+// a chunk past the FMB's or not copied) with the leaf's vertex count, its box the leaf's within 1 cm. The position of an
+// Fmex does not tell its piece: IG_HEIGEN507's five FMBs (the ground and four horizon tiles) are all placed at 0 0 0
+// and the first of them took every Fmex (live 2026-12-02: "256 of 256 leaves without their copy").
+template<class CopyOf>
+bool FmbIsPiece(const Destruct& d,const Piece& c,CopyOf copyOf) {
+    if(c.kind!=kPieceFmb || !c.leafCount || c.firstLeaf>d.leaves.size() || c.leafCount>d.leaves.size()-c.firstLeaf)return false;
+    for(std::uint32_t k=0;k<c.leafCount;++k) {
+        const Leaf& l=d.leaves[c.firstLeaf+k];
+        std::uint32_t verts=0;
+        float lo[3],hi[3];
+        if(!copyOf(l.chunk,&verts,lo,hi) || verts!=l.verts)return false;
+        for(int a=0;a<3;++a)if(!(std::fabs(l.lo[a]-lo[a])<=1e-2f && std::fabs(l.hi[a]-hi[a])<=1e-2f))return false;
+    }
+    return true;
+}
+
 inline bool InBox(const Box& b,float x,float z) noexcept {
     const float dx=x-b.cx,dz=z-b.cz;
     const float u=dx*b.c-dz*b.s,v=dx*b.s+dz*b.c;
@@ -334,7 +351,9 @@ inline float DepthOf(const Depths& d,std::int32_t i,std::int32_t j) noexcept {
     return it==d.end() ? 0.0f : it->second;
 }
 
-struct Changed { std::int32_t i0=0,j0=0,i1=-1,j1=-1; int points=0; float deepest=0.0f; };
+// The points dug (their box, how many, the deepest), and of the points with ground the blast left as they were:
+// `beyond` past its radius (from the centre to the point on the ground), `full` already kMaxDepth deep.
+struct Changed { std::int32_t i0=0,j0=0,i1=-1,j1=-1; int points=0; float deepest=0.0f; int beyond=0,full=0; };
 
 // One blast on the grid. `ground(x, z, &y)`: the ground's height at a model point (false: no ground there);
 // `noDig(x, z)`: a model point that must not move. The depth added at a point is centre x Falloff(distance / radius)
@@ -356,9 +375,9 @@ Changed Dig(Depths& depths,const Grid& g,const Blast& b,float centreDepth,Ground
             const float before=DepthOf(depths,i,j);
             const float dx=x-b.centre[0],dy=(y-before)-b.centre[1],dz=z-b.centre[2];
             const float add=centreDepth*Falloff(std::sqrt(dx*dx+dy*dy+dz*dz)/b.radius);
-            if(!(add>0.0f))continue;
+            if(!(add>0.0f)){++c.beyond;continue;}
             const float after=std::min(kMaxDepth,before+add);
-            if(!(after>before))continue;
+            if(!(after>before)){++c.full;continue;}
             depths[Key(i,j)]=after;
             if(c.points==0){c.i0=c.i1=i;c.j0=c.j1=j;}
             c.i0=std::min(c.i0,i);c.i1=std::max(c.i1,i);c.j0=std::min(c.j0,j);c.j1=std::max(c.j1,j);
@@ -409,14 +428,18 @@ inline bool OnTriangle(const float* a,const float* b,const float* c,float x,floa
     *h=a[1]+u*(b[1]-a[1])+w*(c[1]-a[1]);
     return true;
 }
-// The ground's height at (x, z) on a triangle list, false off every triangle (the highest when several cover it).
+// The ground under a point is the LOWEST triangle over it: the installer lays the field CLEAR under the lowest
+// collision surface (pylib/map_underlay.py), so of a cave's floor, its upper ledges and its ceiling (IG_CAVE01: up to
+// four layers over one point, live 2026-12-02) only the floor is the field's; the highest is a ceiling 15 m and more
+// over it, never within kFieldMismatch of the field (none of 25 058 multi-layer samples of IG_CAVE01's block is).
+// The ground's height at (x, z) on a triangle list, false off every triangle (the lowest when several cover it).
 inline bool SurfaceOn(const std::vector<Vertex>& v,const std::vector<std::uint16_t>& idx,float x,float z,float* y) noexcept {
     bool any=false;
     for(std::size_t t=0;t+2<idx.size();t+=3) {
         if(idx[t]>=v.size() || idx[t+1]>=v.size() || idx[t+2]>=v.size())continue;
         float h=0.0f;
         if(!OnTriangle(v[idx[t]].p,v[idx[t+1]].p,v[idx[t+2]].p,x,z,&h))continue;
-        if(!any || h>*y){*y=h;any=true;}
+        if(!any || h<*y){*y=h;any=true;}
     }
     return any;
 }
@@ -425,7 +448,7 @@ inline bool SurfaceOn(const std::vector<Vertex>& v,const std::vector<std::uint16
 // triangles over its cell, not at every triangle of the leaf (a city block's ground mesh has ~24 000 of them and spans
 // the map: the dig asked each one for each sample, live round 4 2026-12-01: 15..188 ms a blast). A triangle goes in
 // every cell its x / z box meets, the box widened past OnTriangle's edge tolerance, so At gives exactly SurfaceOn's
-// answer over all the meshes (the same triangles hold the point, the same arithmetic, the highest taken).
+// answer over all the meshes (the same triangles hold the point, the same arithmetic, the lowest taken).
 struct SurfaceIndex {
     struct Ref { std::uint32_t mesh,at; };   // meshes[mesh][at..at+2]
     float x0=0.0f,z0=0.0f,cx=1.0f,cz=1.0f;
@@ -485,7 +508,7 @@ struct SurfaceIndex {
                 for(std::int32_t i=Cell(b.lo[0],x0,cx,nx);i<=Cell(b.hi[0],x0,cx,nx);++i)
                     refs[at[static_cast<std::size_t>(j)*cols+static_cast<std::size_t>(i)]++]=b.r;
     }
-    // The highest of the leaf's triangles over (x, z) (SurfaceOn over every mesh), false off them all.
+    // The lowest of the leaf's triangles over (x, z) (SurfaceOn over every mesh), false off them all.
     bool At(const std::vector<Vertex>& v,const std::vector<std::vector<std::uint16_t>>& meshes,float x,float z,
             float* y) const noexcept {
         if(!nx || !std::isfinite(x) || !std::isfinite(z))return false;
@@ -497,11 +520,24 @@ struct SurfaceIndex {
             const std::vector<std::uint16_t>& idx=meshes[r.mesh];
             float h=0.0f;
             if(!OnTriangle(v[idx[r.at]].p,v[idx[r.at+1]].p,v[idx[r.at+2]].p,x,z,&h))continue;
-            if(!any || h>*y){*y=h;any=true;}
+            if(!any || h<*y){*y=h;any=true;}
         }
         return any;
     }
 };
+
+// Whether triangle a b c is the ground the field lies under, not a layer over it (a ledge, a ceiling, a roof over a
+// tunnel): at its centroid nothing is lower than it. `lowest(x, z, &y)`: the lowest triangle over a point of all the
+// placement's ground meshes (Surface). Only the ground is sunk by a rebuild: the field is dug under the lowest layer,
+// and a layer over it sunk with it would open a hole in a ceiling over an undug floor.
+constexpr float kSameLayer=1e-2f;   // m a triangle may lie over the lowest at its centroid and still be it (rounding)
+template<class Lowest>
+bool IsGround(const float* a,const float* b,const float* c,Lowest lowest) {
+    const float x=(a[0]+b[0]+c[0])/3.0f,y=(a[1]+b[1]+c[1])/3.0f,z=(a[2]+b[2]+c[2])/3.0f;
+    float low=0.0f;
+    return !lowest(x,z,&low) || y<=low+kSameLayer;
+}
+struct EveryTriangle { bool operator()(const float*,const float*,const float*) const noexcept { return true; } };
 
 namespace detail {
 struct P2 { float x,z; };
@@ -532,9 +568,12 @@ inline void Clip(std::vector<P2>& poly,const P2* win,int nwin) {
 // starts with `verts` as they were; a triangle with no dug grid corner under its box keeps its indices; every other
 // one is replaced by its pieces on the grid triangles, their vertices appended (welded by position to 1 mm) and sunk
 // by the depth interpolated on the grid triangle, their normals the area-weighted normals of the new triangles.
-// `toModel` is nothing (the leaf's vertices are in the piece's model space, as the grid). False: over kMaxVertices.
-inline bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vector<std::uint16_t>>& meshes,const Grid& g,
-                    const Depths& depths,std::vector<Vertex>& outVerts,std::vector<std::vector<std::uint16_t>>& outMeshes) {
+// `ground(a, b, c)` (IsGround) picks the triangles to sink: any other one keeps its indices. The leaf's vertices are in
+// the piece's model space, as the grid. False: over kMaxVertices.
+template<class OnGround>
+bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vector<std::uint16_t>>& meshes,const Grid& g,
+             const Depths& depths,std::vector<Vertex>& outVerts,std::vector<std::vector<std::uint16_t>>& outMeshes,
+             OnGround ground) {
     using detail::P2;
     outVerts=verts;
     outMeshes.assign(meshes.size(),{});
@@ -567,7 +606,7 @@ inline bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vect
             const std::int32_t ci0=static_cast<std::int32_t>(std::floor((minx-g.x0)/g.sx)),ci1=static_cast<std::int32_t>(std::floor((maxx-g.x0)/g.sx));
             const std::int32_t cj0=static_cast<std::int32_t>(std::floor((minz-g.z0)/g.sz)),cj1=static_cast<std::int32_t>(std::floor((maxz-g.z0)/g.sz));
             const float det=(B[0]-A[0])*(C[2]-A[2])-(C[0]-A[0])*(B[2]-A[2]);
-            if(std::fabs(det)<1e-9f || !dugNear(ci0,ci1+1,cj0,cj1+1)){out.insert(out.end(),{ia,ib,ic});continue;}
+            if(std::fabs(det)<1e-9f || !dugNear(ci0,ci1+1,cj0,cj1+1) || !ground(A,B,C)){out.insert(out.end(),{ia,ib,ic});continue;}
             auto planeY=[&](float x,float z) {
                 const float u=((x-A[0])*(C[2]-A[2])-(C[0]-A[0])*(z-A[2]))/det;
                 const float w=((B[0]-A[0])*(z-A[2])-(x-A[0])*(B[2]-A[2]))/det;
@@ -623,6 +662,10 @@ inline bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vect
         if(l>1e-12f){outVerts[v].n[0]=n[0]/l;outVerts[v].n[1]=n[1]/l;outVerts[v].n[2]=n[2]/l;}
     }
     return true;
+}
+inline bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vector<std::uint16_t>>& meshes,const Grid& g,
+                    const Depths& depths,std::vector<Vertex>& outVerts,std::vector<std::vector<std::uint16_t>>& outMeshes) {
+    return Rebuild(verts,meshes,g,depths,outVerts,outMeshes,EveryTriangle{});
 }
 
 // ------------------------------------------------------------------------------------- model block meshes (MDB)
@@ -790,10 +833,12 @@ inline float Area(const std::vector<P2>& poly) noexcept {
 // nearest corner's), its position written back in the mesh's own space; vertices are welded per source triangle by
 // position (1 mm). A sunk vertex's normal is the area-weighted normal of the sunk triangles at its position (all
 // source triangles together), its tangent / binormal made orthogonal to it. The list is padded with degenerate
-// triangles to src's length at least, so a swapped draw's count only grows. False: over kMaxVertices, a layout
+// triangles to src's length at least, so a swapped draw's count only grows. `ground(a, b, c)` (IsGround, on the
+// model's positions) picks the triangles to cut: any other one keeps its indices. False: over kMaxVertices, a layout
 // mdb::Cuttable refuses, or a singular `t`.
-inline bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,const float* t,const Grid& g,
-                       const Depths& depths,mdb::Mesh& out) {
+template<class OnGround>
+bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,const float* t,const Grid& g,
+                const Depths& depths,mdb::Mesh& out,OnGround ground) {
     using detail::P2;
     float inv[9];
     if(!mdb::Cuttable(src) || model.size()!=src.Verts() || !mdb::Invert(t,inv))return false;
@@ -822,7 +867,7 @@ inline bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,con
         const std::int32_t ci0=static_cast<std::int32_t>(std::floor((minx-g.x0)/g.sx)),ci1=static_cast<std::int32_t>(std::floor((maxx-g.x0)/g.sx));
         const std::int32_t cj0=static_cast<std::int32_t>(std::floor((minz-g.z0)/g.sz)),cj1=static_cast<std::int32_t>(std::floor((maxz-g.z0)/g.sz));
         const float det=(B[0]-A[0])*(C[2]-A[2])-(C[0]-A[0])*(B[2]-A[2]);
-        if(std::fabs(det)<1e-9f || !dugNear(ci0,ci1+1,cj0,cj1+1)) {   // a wall (no xz extent) or away from the dug points
+        if(std::fabs(det)<1e-9f || !dugNear(ci0,ci1+1,cj0,cj1+1) || !ground(A,B,C)) {   // a wall (no xz extent), away from the dug points, or over the ground
             out.tris.insert(out.tris.end(),{ia,ib,ic});
             continue;
         }
@@ -965,6 +1010,10 @@ inline bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,con
     }
     while(out.tris.size()<src.tris.size())out.tris.push_back(0);
     return true;
+}
+inline bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,const float* t,const Grid& g,
+                       const Depths& depths,mdb::Mesh& out) {
+    return RebuildMdb(src,model,t,g,depths,out,EveryTriangle{});
 }
 
 // ---------------------------------------------------------------------------------------------------- the events

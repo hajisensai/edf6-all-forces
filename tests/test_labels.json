@@ -1718,7 +1718,67 @@
     "tools/terrain_check.py"
    ]
   },
-  "destruct_fields": {
+  "destruct_fields_ig_cave01": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_destruct_fields.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "destruct_fields_ig_crater601": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_destruct_fields.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "destruct_fields_ig_heigen507": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_destruct_fields.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "destruct_fields_nw_kousoubld01": {
    "labels": [
     "autoturret-tools",
     "cockpit",

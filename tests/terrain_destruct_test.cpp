@@ -184,8 +184,23 @@ static void TestCrater() {
     CHECK(DepthOf(d,20,20)>DepthOf(d,25,20) && DepthOf(d,25,20)>0.0f);
     CHECK(DepthOf(d,30,20)==0.0f && DepthOf(d,31,20)==0.0f);   // radius 10: the rim and beyond stay
     CHECK(Near(DepthOf(d,25,20),DepthOf(d,20,25)) && Near(DepthOf(d,15,20),DepthOf(d,25,20)));   // symmetric
+    // the points with ground it left are counted: past its radius, or already kMaxDepth deep
+    CHECK(c.beyond>0 && c.full==0 && c.points+c.beyond==21*21);
+    // a blast 18 m over the ground (IG_CRATER601 live 2026-12-02: an 8 m blast at y 19 over ground at 0.75): every
+    // sample past its radius, none dug
+    {
+        Depths high;
+        Blast up{{0,18,0},8.0f,1000.0f};
+        const Changed h=Dig(high,g,up,CentreDepth(up,p,0),flat,none);
+        CHECK(h.points==0 && h.beyond==17*17 && h.full==0 && high.empty());
+    }
     // the cap: many blasts, never deeper than 1 m
     for(int k=0;k<10;++k)Dig(d,g,b,CentreDepth(b,p,0),flat,none);
+    {
+        Depths capped=d;
+        const Changed f=Dig(capped,g,b,CentreDepth(b,p,0),flat,none);
+        CHECK(f.full>0 && f.full+f.points+f.beyond==21*21);
+    }
     float deepest=0;for(auto& e:d)deepest=std::max(deepest,e.second);
     CHECK(deepest<=kMaxDepth && Near(deepest,kMaxDepth));
     // no-dig points never move
@@ -292,7 +307,7 @@ static std::uint32_t g_rng=12345u;
 static float Rnd(float lo,float hi){ g_rng=g_rng*1664525u+1013904223u; return lo+(hi-lo)*static_cast<float>(g_rng>>8)/16777216.0f; }
 static bool AllOn(const std::vector<Vertex>& v,const std::vector<std::vector<std::uint16_t>>& m,float x,float z,float* y) {
     bool any=false;
-    for(const auto& idx:m){float h=0;if(SurfaceOn(v,idx,x,z,&h) && (!any || h>*y)){*y=h;any=true;}}
+    for(const auto& idx:m){float h=0;if(SurfaceOn(v,idx,x,z,&h) && (!any || h<*y)){*y=h;any=true;}}
     return any;
 }
 static void CheckIndex(const std::vector<Vertex>& v,const std::vector<std::vector<std::uint16_t>>& m,float lo,float hi) {
@@ -355,6 +370,74 @@ static void TestSurfaceIndex() {
     SurfaceIndex none;none.Build({},{});
     float y=0;
     CHECK(!none.At(v,m,1,1,&y));
+}
+
+// A cave: a floor (y 0) and a ceiling (y 10) over the same 20 x 20 m, the field under the floor. The ground is the
+// lowest layer (SurfaceIndex::At, IsGround): a blast on the floor sinks the floor, never the ceiling over it (IG_CAVE01
+// 2026-12-02: the highest layer was taken for the ground, 15 m and more over the field: nothing dug).
+static void TestLayers() {
+    std::vector<Vertex> v={{{0,0,0},{0,1,0}},{{0,0,20},{0,1,0}},{{20,0,20},{0,1,0}},{{20,0,0},{0,1,0}},
+                           {{0,10,0},{0,-1,0}},{{20,10,0},{0,-1,0}},{{20,10,20},{0,-1,0}},{{0,10,20},{0,-1,0}}};
+    std::vector<std::vector<std::uint16_t>> m={{0,1,2,0,2,3},{4,5,6,4,6,7}};
+    SurfaceIndex si;si.Build(v,m);
+    float y=-1;
+    CHECK(si.At(v,m,7,13,&y) && y==0.0f);
+    CHECK(SurfaceOn(v,m[1],7,13,&y) && y==10.0f && SurfaceOn(v,m[0],7,13,&y) && y==0.0f);
+    const auto lowest=[&](float x,float z,float* h){ return si.At(v,m,x,z,h); };
+    CHECK(IsGround(v[0].p,v[1].p,v[2].p,lowest) && IsGround(v[0].p,v[2].p,v[3].p,lowest));
+    CHECK(!IsGround(v[4].p,v[5].p,v[6].p,lowest) && !IsGround(v[4].p,v[6].p,v[7].p,lowest));
+    const auto ground=[&](const float* a,const float* b,const float* c){ return IsGround(a,b,c,lowest); };
+    Grid g{0,0,1,1,21,21};
+    Depths d;Params p;Blast b{{10,0.5f,10},5,1000};
+    const Changed c=Dig(d,g,b,CentreDepth(b,p,0),lowest,[](float,float){return false;});
+    CHECK(c.points>0 && DepthOf(d,10,10)>0.0f);
+    std::vector<Vertex> ov;std::vector<std::vector<std::uint16_t>> om;
+    CHECK(Rebuild(v,m,g,d,ov,om,ground));
+    CHECK(om[1]==m[1]);                                                    // the ceiling as it was
+    CHECK(om[0]!=m[0] && SurfaceOn(ov,om[0],10,10,&y) && Near(y,-DepthOf(d,10,10),1e-3f));   // the floor sunk
+    CHECK(SurfaceOn(ov,om[1],10,10,&y) && y==10.0f);
+    // every triangle sunk (no ground told): the ceiling too, 10 m over the dug floor
+    CHECK(Rebuild(v,m,g,d,ov,om) && om[1]!=m[1]);
+    // a model block's mesh: a ceiling is kept, a floor cut
+    mdb::Mesh src;
+    src.stride=12;
+    src.elems={{mdb::kFloat3,0,mdb::RoleOf("POSITION")}};
+    for(const Vertex& q:v)src.bytes.insert(src.bytes.end(),reinterpret_cast<const unsigned char*>(q.p),reinterpret_cast<const unsigned char*>(q.p)+12);
+    src.tris={4,5,6,4,6,7};
+    const float t[12]={1,0,0, 0,1,0, 0,0,1, 0,0,0};
+    const std::vector<Vertex> model=mdb::ModelVertices(src,t);
+    mdb::Mesh out;
+    CHECK(mdb::Cuttable(src) && RebuildMdb(src,model,t,g,d,out,ground) && out.tris==src.tris && out.bytes==src.bytes);
+    src.tris={0,1,2,0,2,3};
+    CHECK(RebuildMdb(src,model,t,g,d,out,ground) && out.tris!=src.tris);
+}
+
+// The Fmex's piece is told by its chunks, not its position: two FMBs at 0 0 0 (IG_HEIGEN507: the ground and four
+// horizon tiles, 2026-12-02), each Fmex's copied chunks are one piece's leaves only.
+static void TestFmbIsPiece() {
+    Destruct d;
+    Piece a{};a.kind=kPieceFmb;a.firstLeaf=0;a.leafCount=2;
+    Piece b{};b.kind=kPieceFmb;b.firstLeaf=2;b.leafCount=1;
+    d.pieces={a,b};
+    d.leaves={{0,30,{0,0,0},{10,1,10}},{1,40,{10,0,0},{20,1,10}},{0,30,{500,0,0},{510,1,10}}};
+    struct Chunk { std::uint32_t verts; float lo[3],hi[3]; bool copied; };
+    std::vector<Chunk> fmbA={{30,{0,0,0},{10,1,10},true},{40,{10,0,0},{20,1,10},true}};
+    std::vector<Chunk> fmbB={{30,{500,0,0},{510,1,10},true}};
+    const auto of=[](const std::vector<Chunk>& f) {
+        return [&f](std::uint32_t k,std::uint32_t* verts,float* lo,float* hi) {
+            if(k>=f.size() || !f[k].copied)return false;
+            *verts=f[k].verts;std::memcpy(lo,f[k].lo,12);std::memcpy(hi,f[k].hi,12);
+            return true;
+        };
+    };
+    CHECK(FmbIsPiece(d,d.pieces[0],of(fmbA)) && !FmbIsPiece(d,d.pieces[1],of(fmbA)));
+    CHECK(!FmbIsPiece(d,d.pieces[0],of(fmbB)) && FmbIsPiece(d,d.pieces[1],of(fmbB)));
+    fmbA[1].copied=false;CHECK(!FmbIsPiece(d,d.pieces[0],of(fmbA)));            // a leaf without its copy
+    fmbA[1].copied=true;fmbA[1].verts=41;CHECK(!FmbIsPiece(d,d.pieces[0],of(fmbA)));   // another vertex count
+    fmbA[1].verts=40;fmbA[1].hi[1]=1.02f;CHECK(!FmbIsPiece(d,d.pieces[0],of(fmbA)));  // another box
+    fmbA[1].hi[1]=1.005f;CHECK(FmbIsPiece(d,d.pieces[0],of(fmbA)));                   // within 1 cm
+    Piece blk=a;blk.kind=kPieceBlock;CHECK(!FmbIsPiece(d,blk,of(fmbA)));
+    Piece past=a;past.leafCount=4;CHECK(!FmbIsPiece(d,past,of(fmbA)));
 }
 
 // ------------------------------------------------------------------------------------------- Havok shape trees
@@ -704,6 +787,8 @@ int main() {
     TestQuantize();
     TestRebuild();
     TestSurfaceIndex();
+    TestLayers();
+    TestFmbIsPiece();
     TestShapeTree();
     TestRealLayout();
     TestBlockPiece();

@@ -89,6 +89,15 @@ box（0x20，楼底座硬矩形）：`f32 cx, cz, hx, hz, cos, sin`，`u32 recor
   HSV：S < 0.15 且 V > 0.55 → 3；S < 0.15 其余 → 2；色相 20–60°（棕 / 黄）→ 1；色相 60–170° 且 S ≥ 0.12（绿）→ 1；其余 2。
   `data/terrain_hardness.json` 的 `"MAPNAME.slice": 0..3` 覆盖。导入地图直接用 MAPINFO 的 `layers[].hardness`（没列的 slice 用 `default_hardness`）。
 - 禁挖：只有边界环（挖掘矩形外）。
+- 运行时认块（kind 0）：一个 Fmex 挂上时，候选是位置与它的矩阵平移相差 ≤ 0.05 m、只放置一次、未倾斜的 FMB instance；**位置不足以认块**
+  （IG_HEIGEN507 的地面和四块远景 FMB 都放在 0 0 0，2026-12-02 实机五个 Fmex 全认成 instance 0），再按内容认：该 piece 的每个 leaf 的 chunk 在这个 Fmex 的
+  FieldRender 里有 CPU 副本、顶点数相同、顶点包围盒差 ≤ 1 cm（`terraindig::FmbIsPiece`）。恰好一个候选对上才挂，否则记一行、不挖。
+- 运行时的地面：样点上方的渲染三角形取**最低**一层（`SurfaceIndex::At` / `SurfaceOn`），与托底场「CLEAR 在最低碰撞面之下」一致；洞穴的上层台地、
+  洞顶都不是这块场的地面（IG_CAVE01 2026-12-02 实机：曾取最高层，比场高 15 m 以上，全不挖）。重建网格只沉「地面层」三角形（形心处没有更低的三角形，
+  `terraindig::IsGround`），洞顶等上层不动。一块场只能挖最低层：在上层炸的样点落在半径外，日志计入「past the blast's radius」。
+  城市块压在更低的地形上时（IG_CRATER601 的 127 块街区 `fld_nw_unit50_*_edf6dig*` 平铺在 y 0、下面是弹坑斜坡），它的场在那片地形之下
+  （CITY_CLEAR，离街面 3–6.5 m），超出 kFieldMismatch，该块不挖；弹坑本体 `ig_wrecktowncrater` 与 margin 的场贴地（0.5 m 内 ≥ 83%），能挖。
+  `tests/test_destruct_fields.py` 在真实地图上守着：每块场都不高于其最低渲染面（> 1 cm 即红），FIT 列出的块 ≥ 60% 样点在 0.5 m 内。
 - 楼底座（box 段）：落在其中的点按硬度 3 挖（最硬，能炸开但慢）。取自非地形块、非 `.efs`、非 far-only，def 类型不在可破坏道具集 {2 树, 4 电线杆, 5 护栏, 6 小物件, 8 大屏}；模型（mapo 每记录 0x3C 部件结构的 +0x20 主 mdb，否则 +0x14；
   加 mapo +0x10 mdb；都没有则 def 同名 `.mdb`）在地图 RAB 里，合并 AABB；高 ≥ 1 m，且不是「占地 < 25 m² 且高 < 3 m」的小物件（车、箱子）；
   占地 > 1e6 m² 的丢弃（计数）；xz 投影外扩 1 m；只保留与挖掘矩形相交的。模型解析不到的记录计数为 unresolved（试算输出里列出）。
