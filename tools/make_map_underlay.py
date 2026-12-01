@@ -280,9 +280,15 @@ def build_map(maps: Maps, name: str, stats: bool = False,
         return None, tr('碰撞是旧版 Havok 格式（插件载入时转换）', 'its collision is an older Havok format (the plugin migrates it at load)'), None
     if clone is None:
         clone = clonable(ledger.Ledger(maps.root), name)
+    with map_underlay.decoded():
+        return _build_map(name, mad, mac, maps.read(f'{name}.RAB') if map_underlay.MapLookup.from_mac(mac).blocks
+                          else None, stats, clone)
+
+
+def _build_map(name: str, mad: bytes, mac: bytes, rab: bytes | None, stats: bool,
+               clone: bool) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
     notes: list[str] = []
     blocks = map_underlay.MapLookup.from_mac(mac).blocks
-    rab = maps.read(f'{name}.RAB') if blocks else None
     if blocks and rab is None:
         notes.append(f'{name}.RAB is missing: blocks placed several times not cloned')
     # a block that draws nothing (an invisible wall) is not ground: neither cloned nor dug
@@ -294,14 +300,15 @@ def build_map(maps: Maps, name: str, stats: bool = False,
     # a block whose placements all turn out to have no quad lying CLEAR (a bridge, a crane rail: not ground) is not
     # dug: its clones would cost RAB bytes and GPU memory for nothing, so it is built again left as one model
     keep = set(hidden)
+    grounds = map_underlay.ground_blocks(mad, map_underlay.MapLookup.from_mac(mac)) if clone and rab is not None else None
     while True:
         files: dict[str, bytes] = {}
         cloned = map_clone.Report()
         mac_c, mad_c = mac, mad
         if clone and rab is not None:
-            mac2, rab2, mad_c, cloned = map_clone.clone(mac, rab, mad, keep)
+            mac2, _rab, mad_c, cloned = map_clone.clone(mac, rab, mad, keep, grounds, rab_out=False)
             if mac2 != mac:
-                files = {'MAC': mac2, 'RAB': rab2}
+                files = {'MAC': mac2}
                 mac_c = mac2
         lookup = map_underlay.MapLookup.from_mac(mac_c)
         lookup.refused.update(dict.fromkeys(hidden, block_visibility.REASON))
@@ -315,6 +322,8 @@ def build_map(maps: Maps, name: str, stats: bool = False,
         if not idle:
             break
         keep |= idle
+    if files:
+        files['RAB'] = cloned.rab_bytes()
     rep.files, rep.clones, rep.clone_bytes = files, cloned.clones, sum(cloned.added_bytes.values())
     return mad_c, out, rep
 
