@@ -580,6 +580,22 @@ def ctest_tests(build: str) -> list[dict]:
     return out
 
 
+def build_outputs(tests: list[dict], want: set[str], build: str) -> set[str]:
+    """The files in `build` the `want` tests (ctest_tests's) run or are given: their command, its arguments and their
+    properties' values (a CMake target's $<TARGET_FILE:...> is a path there), relative to `build` with '/'. What the
+    build makes before those tests run (tools/check.py: the ones that are ninja's outputs, besides all)."""
+    found: set[str] = set()
+    for t in tests:
+        if t['name'] not in want:
+            continue
+        for value in [*t['command'], *t['properties'].values()]:
+            for piece in re.split(r'[;=]', value):
+                r = _rel(piece, build) if os.path.isabs(piece) else None
+                if r and r.startswith('@build/'):
+                    found.add(r[len('@build/'):])
+    return found
+
+
 def conditional_tests() -> set[str]:
     """The tests CMakeLists.txt adds inside an if(EXISTS ...): configured only where that file is."""
     with open(os.path.join(ROOT, 'CMakeLists.txt'), encoding='utf-8') as f:
