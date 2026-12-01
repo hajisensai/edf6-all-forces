@@ -373,13 +373,18 @@ class OnTheBuild(unittest.TestCase):
 class Slot(unittest.TestCase):
     def test_the_build_holds_a_build_slot_and_the_tests_are_chosen_after_it(self) -> None:
         """2026-11-26 「特别是并发」: the build in one of the machine's build slots, not a slot the tests wait on too; the
-        tests chosen once the build is done (the code and the build they run), and run in the shared core slots."""
+        tests chosen once build/ is configured (the code and the build they run: 2026-12-01 「慢你倒是优化啊」, before the
+        compile, which builds only what they run), and run in the shared core slots."""
         with open(os.path.join(ROOT, 'tools', 'check.py'), encoding='utf-8') as f:
-            body = f.read().split('def _main(', 1)[1]
-        self.assertLess(body.index('with checklock.build_slot('), body.index("results['build'] = run("))
-        self.assertLess(body.index("results['build'] = run("), body.index('sel = plan(argv)'))
-        self.assertLess(body.index('sel = plan(argv)'), body.index('with checklock.running('))
+            text = f.read()
+        body = text.split('def _main(', 1)[1]
+        self.assertLess(body.index('with checklock.build_slot('), body.index('= build(argv, defines, jobs,'))
+        self.assertLess(body.index('= build(argv, defines, jobs,'), body.index('with checklock.running('))
         self.assertNotIn('checklock.held', body)
+        build = text.split('\ndef build(', 1)[1].split('\ndef ', 1)[0]
+        self.assertLess(build.index('configured(defines, cache)'), build.index('sel = plan(argv)'))
+        self.assertLess(build.index('sel = plan(argv)'), build.index('build_targets(sel,'))
+        self.assertLess(build.index('build_targets(sel,'), build.index("'--build'"))
 
 
 class MachineSlots(unittest.TestCase):

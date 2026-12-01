@@ -135,8 +135,11 @@ bool Registered(const void*) noexcept {return fixture::registered;}
 bool IsMirror(const void*) noexcept {return false;}
 }
 
-int main() {
+// argv[1]: the shipped UFOROBO401.SGO (CMakeLists.txt passes it; not __FILE__, which a compiler cache hit may take from another
+// worktree, tools/cc_launcher.cpp).
+int main(int argc,char** argv) {
  using namespace crew;using namespace fixture;
+ if(argc!=2){std::fprintf(stderr,"usage: enemy_control_legacy_robo_test <UFOROBO401.SGO>\n");return 2;}
  {
   enemy_legacy::Control frame;Check(frame.Begin(5,0),"pure control begins at native body yaw");
   enemy_control::Input sample{};sample.absoluteAim=true;sample.aimYaw=0.4f;sample.aimPitch=0.1f;sample.sequence=1;sample.look[0]=1;sample.look[1]=1;sample.active[0]={123,2};sample.seed=70;
@@ -280,8 +283,7 @@ int main() {
  Check(adapter.Abilities(object,nullptr,0)==oldCount+1 && adapter.ProfileHash(object)!=hash,"future authored actions are neither fixed-eight truncated nor silently admitted under an old profile");
  r.dead=true;Check(!adapter.Match(object) && !adapter.Begin(object,30),"death cannot acquire a control lease");
  {
-  const auto root=std::filesystem::path(__FILE__).parent_path().parent_path();
-  std::ifstream file(root/"edf41port/objects/OBJECT/UFOROBO401.SGO",std::ios::binary);
+  std::ifstream file(std::filesystem::path(argv[1]),std::ios::binary);
   sgo.assign(std::istreambuf_iterator<char>(file),std::istreambuf_iterator<char>());
   Check(sgo.size()>0x20 && !std::memcmp(sgo.data(),"SGO",3),"positive initialization reads the actual shipped UFOROBO401.SGO, not a synthetic config");
   image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x550000,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));

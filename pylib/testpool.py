@@ -177,22 +177,34 @@ def run_command(cmd: list[str], cwd: str, env: dict, timeout: float, skip_code: 
     return (PASSED, text) if p.returncode == 0 else (FAILED, text + f'\n*** exit code {p.returncode}\n')
 
 
-def ctest_jobs(tests: list[dict], chosen: set[str] | None, costs: dict[str, float], env: dict,
-               build: str) -> list[Job]:
-    """The jobs for ctest's `tests`: the `chosen` ones (None: all) and their fixtures' setup tests."""
-    by_name = {t['name']: t for t in tests}
+def _setups(tests: list[dict]) -> dict[str, list[str]]:
     setups: dict[str, list[str]] = {}
     for t in tests:
         for fx in t['props'].get('FIXTURES_SETUP') or []:
             setups.setdefault(fx, []).append(t['name'])
+    return setups
+
+
+def ctest_wanted(tests: list[dict], chosen: set[str] | None) -> set[str]:
+    """The tests that run for `chosen` (None: all): those and their fixtures' setup tests (ctest does the same)."""
+    by_name = {t['name']: t for t in tests}
+    setups = _setups(tests)
     want = set(by_name) if chosen is None else {n for n in chosen if n in by_name}
     todo = list(want)
-    while todo:   # a test asks for its fixtures' setups (ctest does the same)
+    while todo:
         for fx in by_name[todo.pop()]['props'].get('FIXTURES_REQUIRED') or []:
             for s in setups.get(fx, []):
                 if s not in want:
                     want.add(s)
                     todo.append(s)
+    return want
+
+
+def ctest_jobs(tests: list[dict], chosen: set[str] | None, costs: dict[str, float], env: dict,
+               build: str) -> list[Job]:
+    """The jobs for ctest's `tests`: the `chosen` ones (None: all) and their fixtures' setup tests."""
+    setups = _setups(tests)
+    want = ctest_wanted(tests, chosen)
     jobs = []
     for t in tests:
         if t['name'] not in want:

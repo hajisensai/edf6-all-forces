@@ -135,7 +135,8 @@ EXTRA = {
 # every domain. tools/test_domains.py cannot see such a scan; a scan of a module folder it does see (SCANS).
 EVERYTHING = {
     'ctest': {'gamedir_literal_guard',           # git ls-files: every .py / .cmd / CMakeLists.txt
-              'test_domains'},                   # every test's script and tools/selftest.py (blind_scans), git ls-files
+              'test_domains',                    # every test's script and tools/selftest.py (blind_scans), git ls-files
+              'check_build_targets'},            # imports check.py and test_domains (git ls-files); a fraction of a second
     'selftest': {'cab_floor_katyusha_only'},     # os.listdir of tools/, pylib/, autoturret/tools/: every .py
 }
 # A listing of a folder built at run time from the repository (ROOT, __file__, a module's constant) with no folder name
@@ -578,6 +579,22 @@ def ctest_tests(build: str) -> list[dict]:
                 read(os.path.join(folder, m.group(1)))
     read(build)
     return out
+
+
+def build_outputs(tests: list[dict], want: set[str], build: str) -> set[str]:
+    """The files in `build` the `want` tests (ctest_tests's) run or are given: their command, its arguments and their
+    properties' values (a CMake target's $<TARGET_FILE:...> is a path there), relative to `build` with '/'. What the
+    build makes before those tests run (tools/check.py: the ones that are ninja's outputs, besides all)."""
+    found: set[str] = set()
+    for t in tests:
+        if t['name'] not in want:
+            continue
+        for value in [*t['command'], *t['properties'].values()]:
+            for piece in re.split(r'[;=]', value):
+                r = _rel(piece, build) if os.path.isabs(piece) else None
+                if r and r.startswith('@build/'):
+                    found.add(r[len('@build/'):])
+    return found
 
 
 def conditional_tests() -> set[str]:
