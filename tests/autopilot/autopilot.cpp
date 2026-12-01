@@ -52,6 +52,7 @@
 #include "airdrop_probe.h"
 #include "wdenergy_probe.h"
 #include "hector_probe.h"
+#include "plasma_probe.h"
 #include "players_probe.h"
 #include "umbra_probe.h"
 #include "heap_probe.h"
@@ -1024,6 +1025,10 @@ void RunCommand(const char* text) noexcept {
             Log("PROBE wdenergy installed=%d",autopilot::InstallWdEnergyProbe(image,&Log));
         else if(named && !std::strcmp(what,"hector"))
             Log("PROBE hector installed=%d",autopilot::InstallHectorProbe(image,&Log));
+        else if(named && !std::strcmp(what,"plasma")) {   // "probe plasma [MODE|cycle SECONDS]", again to switch
+            const char* args=std::strstr(text,"plasma")+6;
+            Log("PROBE plasma installed=%d",autopilot::PlasmaProbeCommand(image,&Log,args));
+        }
         else if(named && !std::strcmp(what,"players"))
             Log("PROBE players installed=%d",autopilot::InstallPlayersProbe(image,&Log));
         else if(named && !std::strcmp(what,"umbra"))
@@ -1119,6 +1124,7 @@ DWORD WINAPI Loop(void*) {
         autopilot::AirdropProbeTick();
         autopilot::WdEnergyProbeTick();
         autopilot::HectorProbeTick();
+        autopilot::PlasmaProbeTick();
         autopilot::UmbraProbeTick();
         autopilot::PlayersProbeTick();
         autopilot::PhysicsProbeTick();

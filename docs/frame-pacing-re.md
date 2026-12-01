@@ -190,9 +190,15 @@ A 与 B 是同一份源码；A 不调用 `InstallFramePacing`。PERF 来自插�
 - 处理：FrameRateCap=0 是设计上「不装任何东西」，插件不接管节奏；改为在 cap 0 时也记一行 `FRAMERATE FrameRateCap=0: nothing installed ... sync interval 1`，`tools/perf_report.py` 读到 sync interval 1 就在 Frames 下注明「Present 等显示器，后台窗口下的帧率不是玩家看到的，请用高于刷新率的 cap 对比」。
 - 待实机：cap 0 + PerfProbe=1 看 fence 列；把窗口挪到屏幕内 / 前台再跑；强制 sync 0 对比。
 
-### 3. Heigen02 白屏 / 品红屏（未定论，未改代码）
+### 3. Heigen02 白屏 / 品红屏（颜色换算已修，是否独因待实机）
 
 - SK_HEIGEN02 是地图（移植的 4.1 地图），不是武器。只在任务 301（`edf41:28`，heigen02-301）出现，第 3 轮 heigen02-m119-020 / -079 截图里也有；同图任务 401 正常。
 - 白屏早于玩家开火（约 05:58:19 的 hector0–4 截图已白，玩家首次开火 05:58:57），随敌人死亡恢复，不需要重载。排除 GPU 饿死 / 设备丢失（140–170 fps，PRESENT failed 0）与贴图池（TEXPOOL 正常加载无错）。
 - 最可能的触发：插件的 4.1 Hector 301 等离子炮（`tools/make_edf41_objects.py`，子弹借 E602_BERSERKER_MIDDLE_SPREAD，颜色最高 (2, 0.5, 5)；HECTOR_WEAPONS ('301','C') 半径 (8, 17)、速度 0.8、1800 帧，`hector_bullet()` 重力 0），该任务 9 门。可能的放大因素：被点光源照亮的 gpufx 烟、炮口 StencilLight ×3。这些都是 4.1 原值，未证实前不改。
 - 待实机：固定机位单刷 HECTOR301CC 与 HECTOR301LL 对比；热重载 GpuFx=0 / GpuFxNative=0 / GpuFxLayers=0；等离子半径 3–6、颜色降低的一版；每秒记等离子子弹 / 光源数、sceneLuma 与 `*(EDF+0x20B2958)+0xB00` 处的浮点。
+- 2026-12-02 复查（拍板台 pr478-e705337b，M119 03:35:58 正常、03:36:11 74% 白 / 品红，首发 Hector 炮约早 1.6 s）：
+  - 上一条「这些都是 4.1 原值」不对。颜色是借来的 Berserker 子弹的（`lerp(1,2)`, `lerp(0.25,0.5)`, `lerp(0.25,5)`，到顶 (2, 0.5, 5)），4.1 Hector 301 炮自己的是 (0.8, 0.2, 3.0, 1.0)：EDF41.exe 炮的发射设置 `0x225690..0x2258B2` 在 `0x2257EC..0x225822` 写子弹 +0x760..+0x76C；同处速度 0.8 + 0.0225·(s+0.1−0.8)、1800 帧、伤害 40·s、半径 8 + 0.45·s（上限 17）、size 3.15。
+  - 等离子命中（EDF `0x25C8B0`，由帧 `0x25CCD0` 在 +0xF06 为 0 且（+0x818 && +0xF05）或（+0xC34 bit1 && +0xF04）时调用）生成特效（大小 R/5·scale）和 PointLight（`0x2E50C0`，vtable `0x17A1080`）：半径 10·R·scale、持续 (int)(42·R/5·scale) 帧，颜色取子弹 +0xB80。R 在 +0xB60，scale 在 +0xF28（explosion_effect_scale）。4.1 的命中 `0x18CB50` 是同一段算法（光 `0x1B15F0`，颜色 +0x340，R +0x320），所以半径 80–170、67–143 帧是 4.1 原样，错的是颜色。
+  - 截图里的偏色是 R>G 的品红，与子弹颜色一致，不是插件炮口 / 蓄力球的蓝（G>R）；401 炮走同一条插件 Effects（kind 1、同一蓝闪、kBright×3、StencilLight 半径 30）却正常，而 401 炮发的是 RocketBullet01，没有这盏光。天空变暗是自动曝光被拉低，不像 NaN。插件 `src/edf41ai.cpp` 的 StencilLight 输入是有限常数。故不支持「kBright×3 / 粒子 + StencilLight 同帧 / 蓄力球 NaN」的假设（推测，未实机排除）。
+  - 修：`tools/make_edf41_objects.py` `HECTOR_PLASMA_COLOR`，等离子子弹颜色改为 4.1 的；`tools/selftest.py` `edf41_hector_alias` 断言两门炮的子弹颜色。没有加限幅。
+  - 未证实：4.1 颜色总亮度约为旧值的一半（和 4.0 对 7.5），只换颜色是否足以消除 9 门炮叠加的白屏，要实机。诊断：`tests/autopilot/plasma_probe.cpp`（`probe plasma [0-3|cycle S]`），每次命中记 R、原色、光半径 / 帧数，并可在同一局里把命中颜色切成 4.1 / 旧借色 / 黑（无光）对比。

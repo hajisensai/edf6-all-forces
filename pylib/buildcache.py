@@ -36,12 +36,14 @@ COCKPIT_GROUPS += tuple(u.key for u in xm_units.ported() if u.family in (*xm_uni
 MODEL_INPUTS.update({key: xm_units.folder(key) for key in XMORPH})
 # Steps with no build group whose code version the installer still needs (pylib/mapcache.py keys its memo by it): their
 # recipe is in asset_recipes.json beside the groups'.
-RECIPE_ONLY = ('map_underlay', 'destruct_data')
+RECIPE_ONLY = ('map_underlay', 'destruct_data', 'maptexpool')
+# Their modules, when not tools/make_<name>.py (pylib/maptexpool.py's Memo).
+RECIPE_MODULES = {'maptexpool': 'maptexpool'}
 
 
 def generator(group: str) -> str:
-    """The module that builds `group`: tools/make_<group>.py, an X-Morph unit's tools/make_xmorph.py."""
-    return 'make_xmorph' if group in XMORPH else 'make_' + group
+    """The module that builds `group`: tools/make_<group>.py, an X-Morph unit's tools/make_xmorph.py, RECIPE_MODULES'."""
+    return 'make_xmorph' if group in XMORPH else RECIPE_MODULES.get(group, 'make_' + group)
 
 
 def tool(group: str) -> Any:

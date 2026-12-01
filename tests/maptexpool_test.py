@@ -270,6 +270,133 @@ def dotted_case() -> None:
         expect(all(read(mapfile(root, n)) == d for n, d in orig.items()), 'removed: back byte for byte')
 
 
+def reference_tokens(blobs: list[bytes]) -> set[str]:
+    """The containers' tokens as the runs before 2026-12-02 took them (every name-like run's every tail of 4 or more,
+    lower case): container_matches answers `q in` this set."""
+    import re
+    tokens: set[str] = set()
+    for b in blobs:
+        found = {s.decode('ascii').lower() for s in re.findall(rb'[A-Za-z0-9_.\-]{4,}', b)}
+        found |= {s.decode('utf-16le').lower() for s in re.findall(rb'(?:[A-Za-z0-9_.\-]\x00){4,}', b)}
+        tokens.update(t[i:] for t in found for i in range(len(t) - 3))
+    return tokens
+
+
+def tokens_case() -> None:
+    import random
+    rnd = random.Random(5)
+    alphabet = b'abcXYZ019_.-\0 \xff'
+    blobs = list(CONTAINERS.values()) + [b'MAC\0' + 'Grass.Merge.dds\0'.encode('utf-16le') + b'xxFLAT.dds\0ab.c',
+                                         bytes(rnd.choice(alphabet) for _ in range(4000))]
+    ref = reference_tokens(blobs)
+    queries = set(sorted(ref)[:300]) | {'flat', 'flat.dds', 'lat.dds', 'tree', 'ctree', 'merge.dds', 'abc', 'zzzz', 'ab.c'}
+    queries |= {''.join(chr(rnd.choice(b'abcxyz01_.')) for _ in range(rnd.randint(3, 8))) for _ in range(500)}
+    got = set().union(*(mp.container_matches(b, queries) for b in blobs))
+    wrong = sorted(q for q in queries if (q in ref) != (q in got))
+    expect(not wrong and got <= queries and len(got) > 300,
+           f'container_matches answers exactly the old token set\'s `in` ({len(got)} found, wrong {wrong[:5]})')
+    expect(mp.token_queries(['FLAT.DDS', 'AB.C', 'X.DDS']) == {'flat.dds', 'flat', 'ab.c', 'x.dds'},
+           'the queries: each key and its stem, lower case, 4 or more long')
+
+
+def snapshot(root: str, skip: tuple[str, ...] = ()) -> dict[str, tuple[bytes, int]]:
+    """Every file under `root`: its bytes and mtime (nothing written = the same snapshot)."""
+    out = {}
+    for folder, _dirs, files in os.walk(root):
+        for fn in files:
+            path = os.path.join(folder, fn)
+            if fn not in skip:
+                out[os.path.relpath(path, root)] = (read(path), os.stat(path).st_mtime_ns)
+    return out
+
+
+class Counting:
+    """How often a run restores, transforms, analyses an archive and scans a container."""
+    NAMES = ('restore', 'transform', 'candidates', 'container_matches')
+
+    def __enter__(self) -> dict[str, int]:
+        self.calls = dict.fromkeys(self.NAMES, 0)
+        self.saved = {n: getattr(mp, n) for n in self.NAMES}
+        for n, f in self.saved.items():
+            def wrap(*a, _n=n, _f=f, **k):  # noqa: ANN202
+                self.calls[_n] += 1
+                return _f(*a, **k)
+            setattr(mp, n, wrap)
+        return self.calls
+
+    def __exit__(self, *exc) -> None:  # noqa: ANN002
+        for n, f in self.saved.items():
+            setattr(mp, n, f)
+
+
+def map_bytes(root: str) -> dict[str, bytes]:
+    """Mods/MAP's archives, pool groups and index."""
+    folder = mapfile(root, '')
+    return {fn: read(os.path.join(folder, fn)) for fn in sorted(os.listdir(folder)) if fn.upper().endswith(('.RAB', '.IDX'))}
+
+
+def incremental_case() -> None:
+    """A second run of the same Mods/MAP writes nothing and works nothing out again; a writer's same bytes again
+    (the installer's map writers before the underlay, every install) pool that archive alone, from what the first run
+    worked out; a changed container or archive pools again from there, the same as a run from scratch."""
+    quiet = lambda s: None  # noqa: E731
+    with tempfile.TemporaryDirectory() as root:
+        orig = setup(root)
+        mp.run(root, log=quiet)
+        memo = os.path.join(root, 'Mods', mp.MEMO)
+        expect(os.path.isfile(memo), 'the first run remembers what it worked out (Mods/MEMO)')
+        snap = snapshot(root)
+        with Counting() as calls:
+            r = mp.run(root, log=quiet)
+        expect(r['skipped'] and r['current'] == 2 and snapshot(root) == snap and not any(calls.values()),
+               f'nothing changed: nothing restored, analysed, scanned, transformed or written ({calls})')
+        expect(bool(mp.install(root, True)) and snapshot(root) == snap, 'the installer\'s step says so, writes nothing')
+
+        pooled_a, b_stamp = read(mapfile(root, 'A.RAB')), os.stat(mapfile(root, 'B.RAB')).st_mtime_ns
+        ledger.Ledger(root).put('edf41maps', 'MAP/A.RAB', orig['A.RAB'])   # its writer: the same bytes again
+        with Counting() as calls:
+            r = mp.run(root, log=quiet)
+        expect(read(mapfile(root, 'A.RAB')) == pooled_a and os.stat(mapfile(root, 'B.RAB')).st_mtime_ns == b_stamp
+               and r['current'] == 1 and calls == {'restore': 1, 'transform': 1, 'candidates': 0, 'container_matches': 0},
+               f'A written again as it was: A pooled again (verified), B left, nothing analysed or scanned ({calls})')
+        expect(modfiles.sha256_file(mapfile(root, 'A.RAB')) == modfiles.sha256(orig['A.RAB']),
+               'the writer sees its original again')
+
+        snap = snapshot(root, (mp.MEMO,))
+        os.remove(memo)
+        with Counting() as calls:
+            r = mp.run(root, log=quiet)
+        expect(r['skipped'] and snapshot(root, (mp.MEMO,)) == snap and calls['candidates'] == 5
+               and calls['container_matches'] == len(set(CONTAINERS.values())) and calls['transform'] == 0,
+               f'no memo: worked out again from the pooled archives, the same pool, nothing written ({calls})')
+
+        ledger.Ledger(root).put('edf41maps', 'MAP/A.MAC', b'MAC\0' + 'flat\0'.encode('utf-16le'))   # A names flat.dds
+        with Counting() as calls:
+            mp.run(root, log=quiet)
+        a, b = read(mapfile(root, 'A.RAB')), read(mapfile(root, 'B.RAB'))
+        expect('flat.dds' in names(a) and 'flat.dds' in names(b) and calls['container_matches'] == 1
+               and calls['candidates'] == 0 and mp.problems(root) == [],
+               f'a container now names a pooled texture: back in its archives, that container alone scanned ({calls})')
+        a3 = archive(STOCK, {'shared.dds': SHARED, 'tree.dds': TREE, 'more.dds': b'm' * 90}, {'flat.dds': FLAT},
+                     {'a.mdb': model('shared.dds', 'flat.dds', 'tree.dds', 'more.dds')})
+        ledger.Ledger(root).put('edf41maps', 'MAP/A.RAB', a3)
+        with Counting() as calls:
+            mp.run(root, log=quiet)
+        expect(calls['candidates'] == 1 and mp.problems(root) == [], f'A changed: A alone analysed ({calls})')
+        incremental = map_bytes(root)
+
+        with tempfile.TemporaryDirectory() as fresh:   # the same Mods/MAP pooled at once
+            setup(fresh)
+            ledger.Ledger(fresh).put('edf41maps', 'MAP/A.MAC', b'MAC\0' + 'flat\0'.encode('utf-16le'))
+            ledger.Ledger(fresh).put('edf41maps', 'MAP/A.RAB', a3)
+            mp.run(fresh, log=quiet)
+            expect(map_bytes(fresh) == incremental, 'the runs one after another give what one run from scratch gives')
+
+        mp.remove(root)
+        expect(not os.path.exists(memo) and read(mapfile(root, 'A.RAB')) == a3 and read(mapfile(root, 'B.RAB')) == orig['B.RAB'],
+               'remove: the memo gone too, every archive back')
+
+
 def main() -> int:
     expect(mp.wanted('') and mp.wanted('[VehicleCrew]\nMapTexturePool=1\n'), 'MapTexturePool missing or 1: on')
     expect(not mp.wanted('[VehicleCrew]\nmaptexturepool = 0 ; off\nMapTexturePool=1\n'), 'the first key, any case: 0 is off')
@@ -338,8 +465,8 @@ def main() -> int:
         expect(mp.run(root, log=lambda s: None)['skipped'], 'nothing changed: nothing done')
         os.utime(mapfile(root, 'D.MAC'))
         r2 = mp.run(root, log=lambda s: None)
-        expect(not r2['skipped'] and os.stat(mapfile(root, 'A.RAB')).st_mtime_ns == stamp and r2['archives'] == 2,
-               'a container touched: looked again, the same pool, A not rewritten')
+        expect(r2['skipped'] and r2['current'] == 2 and os.stat(mapfile(root, 'A.RAB')).st_mtime_ns == stamp
+               and r2['archives'] == 2, 'a container touched, its bytes the same: the same pool, nothing written')
 
         # a writer's new bytes: taken as they are, pooled again
         a2 = archive(STOCK, {'shared.dds': SHARED, 'new.dds': b'n' * 80}, {}, {'a.mdb': model('shared.dds', 'new.dds')})
@@ -404,6 +531,8 @@ def main() -> int:
     groups_case()
     weather_case()
     dotted_case()
+    tokens_case()
+    incremental_case()
 
     print(f'{failures} failures')
     return 1 if failures else 0
