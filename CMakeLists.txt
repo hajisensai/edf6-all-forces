@@ -1389,6 +1389,8 @@ endforeach()
 add_test(NAME cockpit_coverage_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cockpit_coverage_guard.py")
 # The compile cache's launcher keeps ninja's header dependencies in this worktree (cmake/compiler_cache.cmake).
 add_test(NAME cc_launcher COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cc_launcher_test.py")
+# tools/check.py builds only what the chosen tests run and configures only when build/ is not set up as build.cmd would.
+add_test(NAME check_build_targets COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/check_build_targets_test.py")
 # Every gun camera seat (remote_display) of a V603 vehicle sees along its gun at every elevation: nothing of the vehicle
 # swings through the aim line from its eye (pylib/cockpit_sweep.py; the TOS-1's launcher pack did from 31 deg up).
 add_test(NAME gun_camera_sweep_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/gun_camera_sweep_guard.py")
