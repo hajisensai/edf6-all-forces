@@ -3272,9 +3272,12 @@ add_test(NAME map_import COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/te
 # Every map's terrain destruction data (tools/make_destruct_data.py, docs/destruct-format.md): a synthetic map.
 add_test(NAME destruct_data COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_destruct_data.py")
 # With the game: real maps underlaid and built into DESTRUCT data, each dug placement matching exactly one height field
-# as the runtime's FindField does and its cover measured on that field (NW_KOUSOUBLD01, IG_CAVE01, IG_CRATER601;
-# ~3 min).
-add_test(NAME destruct_fields COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_destruct_fields.py")
+# as the runtime's FindField does and its cover measured on that field, each field under the lowest render ground and
+# each FMB told by its chunks (AttachHook). One test per map (each 1..3 min).
+foreach(_map nw_kousoubld01 ig_cave01 ig_crater601 ig_heigen507)
+  add_test(NAME destruct_fields_${_map} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_destruct_fields.py"
+           DugFields.test_${_map})
+endforeach()
 # The ported maps' Havok 2014 / 2015 collision as Havok 2020 (pylib/hkp_legacy.py, docs/legacy-map-collision-re.md):
 # the hull cut always, the conversion and its invariant check on real files with the game (both need scipy).
 add_test(NAME hkp_legacy COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_hkp_legacy.py")

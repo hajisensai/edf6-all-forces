@@ -133,10 +133,16 @@ def fmb_is_piece(leaves: list[dict], chunks: dict[int, tuple]) -> bool:
 
 def window(tri: np.ndarray, x0: float, z0: float, sx: float, sz: float, rx: int, rz: int,
            most: int = 256) -> tuple[np.ndarray, int, int, int, int]:
-    """The field's middle block of at most most x most samples, and the triangles over it: IG_HEIGEN507's ground has
-    two million (minutes for the whole field). -> (triangles, first i, first j, res_x, res_z)."""
-    i0, j0 = max(rx - most, 0) // 2, max(rz - most, 0) // 2
+    """A block of at most most x most of the field's samples around its ground's middle triangle (a margin field's
+    middle is a hole), and the triangles over it: IG_HEIGEN507's ground has two million (minutes for the whole
+    field). -> (triangles, first i, first j, res_x, res_z)."""
     nx, nz = min(rx, most), min(rz, most)
+    if len(tri):
+        mid = tri[len(tri) // 2].mean(axis=0)
+        i0 = int(np.clip(round((mid[0] - x0) / sx) - nx // 2, 0, rx - nx))
+        j0 = int(np.clip(round((mid[2] - z0) / sz) - nz // 2, 0, rz - nz))
+    else:
+        i0 = j0 = 0
     xa, za = x0 + i0 * sx, z0 + j0 * sz
     xb, zb = xa + (nx - 1) * sx, za + (nz - 1) * sz
     keep = ((tri[:, :, 0].max(axis=1) >= xa) & (tri[:, :, 0].min(axis=1) <= xb) &
