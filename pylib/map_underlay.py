@@ -58,6 +58,7 @@ from __future__ import annotations
 import math
 import struct
 from dataclasses import dataclass, field
+from typing import Callable
 
 import numpy as np
 
@@ -89,6 +90,12 @@ TAG = '_edf6underlay'    # in the node part of every underlay body's name
 DISPATCH_DISTANCE_FIELD = 4  # hknpCollisionDispatchType DISTANCE_FIELD: never written to a map (dispatch_problems)
 FAR_ONLY = 0x44          # mapb record: the far-only flag
 CHUNK = 1_000_000        # points / (triangle, sample) pairs per step (memory)
+CELLS_FROM = 4096        # triangles of a body from which `_placed_around` culls by `Cells` first (a big ground mesh: an
+                         # FMB crater of millions, placed once, overlaps every city block's grid)
+CELL_TRIS = 512          # triangles per `Cells` cell on average
+CELL_PAD = 1e-3          # m a cell's box is grown by: rounding of its transformed corners never culls a triangle the exact
+                         # test keeps
+NEAR_PAD = 0.01          # m `_build`'s `near` grows a grid's rectangle by: more than the rounding of a placed box corner
 GAP_MOST = 0.15          # m a dug block's ground mesh instance may lie over its field for the run time to close it over a
                          # crater (src/terrain_destruct.cpp kGapMost; make_destruct_data writes each instance's gap)
 SPLIT_MARGIN = 0.02      # m: a ground cell is cut at GAP_MOST minus this, and only when it holds ground within GAP_MOST minus
@@ -171,12 +178,54 @@ def _transforms(placed: list) -> tuple[np.ndarray, np.ndarray]:
             np.array([pos for pos, _ in placed], dtype=np.float64).reshape(-1, 3))
 
 
+@dataclass
+class Cells:
+    """A body's triangles grouped by an XZ grid of its model space (CELL_TRIS each on average), each group's box (its
+    8 corners, grown by CELL_PAD): `_placed_around` transforms the boxes of a placement first and only the triangles of
+    the groups that reach the grid. `order` holds the triangle indices group by group (ascending within a group),
+    group g is order[start[g]:start[g + 1]]."""
+    order: np.ndarray
+    start: np.ndarray
+    corners: np.ndarray          # (groups, 8, 3)
+
+    @staticmethod
+    def of(tri: np.ndarray) -> 'Cells':
+        c = tri.mean(1)
+        lo, hi = c.min(0), c.max(0)
+        side = max(1, int(math.sqrt(len(tri) / CELL_TRIS)))
+        span = np.where(hi - lo > 0, hi - lo, 1.0)
+        ix = np.minimum(((c[:, 0] - lo[0]) / span[0] * side).astype(np.int64), side - 1)
+        iz = np.minimum(((c[:, 2] - lo[2]) / span[2] * side).astype(np.int64), side - 1)
+        key = ix * side + iz
+        order = np.argsort(key, kind='stable')
+        k = key[order]
+        start = np.concatenate([[0], np.flatnonzero(k[1:] != k[:-1]) + 1, [len(k)]])
+        pts = tri[order]
+        tlo = np.minimum.reduceat(pts.min(1), start[:-1]) - CELL_PAD
+        thi = np.maximum.reduceat(pts.max(1), start[:-1]) + CELL_PAD
+        corners = np.stack([np.stack([(thi if bx else tlo)[:, 0], (thi if by else tlo)[:, 1], (thi if bz else tlo)[:, 2]], 1)
+                            for bx in (0, 1) for by in (0, 1) for bz in (0, 1)], 1)
+        return Cells(order, start, corners)
+
+    def reaching(self, m: np.ndarray, shift: np.ndarray, glo: np.ndarray, ghi: np.ndarray) -> np.ndarray:
+        """The triangle indices (ascending) of the groups whose box, by local = x @ m + shift, reaches the XZ rectangle."""
+        c = np.einsum('gec,cd->ged', self.corners, m) + shift
+        lo_, hi_ = c.min(1), c.max(1)
+        ok = np.flatnonzero((hi_[:, 0] >= glo[0]) & (lo_[:, 0] <= ghi[0]) & (hi_[:, 2] >= glo[1]) & (lo_[:, 2] <= ghi[1]))
+        if not len(ok):
+            return np.zeros(0, dtype=np.int64)
+        return np.sort(np.concatenate([self.order[self.start[g]:self.start[g + 1]] for g in ok]))
+
+
 def _placed_around(tri: np.ndarray, box: np.ndarray, rots: np.ndarray, poss: np.ndarray, r_p: np.ndarray,
-                   pos_p: np.ndarray, glo: np.ndarray, ghi: np.ndarray, skip: int) -> list[np.ndarray]:
+                   pos_p: np.ndarray, glo: np.ndarray, ghi: np.ndarray, skip: int,
+                   cells: 'Cells | None' = None) -> list[np.ndarray]:
     """The triangles `tri` of a body (corners `box` of its box), placed by every one of its placements (`rots`, `poss`)
     except the `skip`-th, in the model space of a block placed at `pos_p` / `r_p`, those that reach into the XZ rectangle
     glo..ghi. local = R_p^T (R_q t + pos_q - pos_p): row vectors t @ (R_q^T R_p) + (pos_q - pos_p) @ R_p. All placements
-    at once (a chunk of them at a time), the ones whose box is outside first dropped."""
+    at once (a chunk of them at a time), the ones whose box is outside first dropped. With `cells` (a big body), one
+    placement at a time, only the triangles of its groups that reach the rectangle: the same triangles kept, the same
+    bytes, in the same order."""
     m = rots.transpose(0, 2, 1) @ r_p
     shift = (poss - pos_p) @ r_p
     c = np.einsum('ec,mcd->med', box, m) + shift[:, None, :]
@@ -186,6 +235,17 @@ def _placed_around(tri: np.ndarray, box: np.ndarray, rots: np.ndarray, poss: np.
         ok[skip] = False
     idx = np.flatnonzero(ok)
     out: list[np.ndarray] = []
+    if cells is not None:
+        for q in idx:                   # the triangles of the groups reaching the grid only: the same arithmetic as below
+            cand = cells.reaching(m[q], shift[q], glo, ghi)
+            if not len(cand):
+                continue
+            t = np.einsum('ntc,mcd->mntd', tri[cand], m[q:q + 1]) + shift[q:q + 1][:, None, None, :]
+            tlo, thi = t.min(2), t.max(2)
+            keep = (thi[..., 0] >= glo[0]) & (tlo[..., 0] <= ghi[0]) & (thi[..., 2] >= glo[1]) & (tlo[..., 2] <= ghi[1])
+            if keep.any():
+                out.append(t[keep])
+        return out
     step = max(1, CHUNK // 2 // len(tri))
     for i0 in range(0, len(idx), step):
         sel = idx[i0:i0 + step]
@@ -341,7 +401,27 @@ def _chunks(cnt: np.ndarray):  # noqa: ANN202
         start = stop
 
 
+def _native():  # noqa: ANN202
+    import edf6native
+    return edf6native.lib()
+
+
+def _grid_args(tri: np.ndarray, g: Grid) -> tuple:
+    return tri.ctypes.data, len(tri), float(g.x0), float(g.z0), float(g.d), int(g.nx), int(g.nz)
+
+
 def _surface(tri: np.ndarray, g: Grid, out: np.ndarray) -> None:
+    """_surface_py, natively when native/underlay.cpp's DLL is there (pylib/edf6native.py)."""
+    lib = _native()
+    if lib is not None and len(tri):
+        t = np.ascontiguousarray(tri, dtype=np.float64)
+        if out.dtype == np.float64 and out.flags.c_contiguous and lib.edf6_underlay_surface(*_grid_args(t, g),
+                                                                                             out.ctypes.data):
+            return
+    _surface_py(tri, g, out)
+
+
+def _surface_py(tri: np.ndarray, g: Grid, out: np.ndarray) -> None:
     """The lowest triangle over every sample point (`out` lowered in place, +inf where none)."""
     if not len(tri):
         return
@@ -431,11 +511,51 @@ def _surface_quads(tri: np.ndarray, g: Grid) -> tuple[np.ndarray, np.ndarray]:
     """(the lowest triangle over every sample, the lowest point of the triangles in every quad: +inf where none)."""
     surf = np.full((g.nx + 1, g.nz + 1), np.inf)
     _surface(tri, g, surf)
+    return surf, _quad_min(tri, g)
+
+
+def _quad_min(tri: np.ndarray, g: Grid) -> np.ndarray:
+    """_quad_min_py, natively when native/underlay.cpp's DLL is there (pylib/edf6native.py)."""
+    lib = _native()
+    if lib is not None and len(tri):
+        qmin = np.full((g.nx, g.nz), np.inf)
+        if lib.edf6_underlay_quad_min(*_grid_args(np.ascontiguousarray(tri, dtype=np.float64), g), qmin.ctypes.data):
+            return qmin
+    return _quad_min_py(tri, g)
+
+
+def _quad_min_py(tri: np.ndarray, g: Grid) -> np.ndarray:
+    """The lowest point of the triangles in every quad (nx, nz): +inf where none."""
     qmin = np.full((g.nx, g.nz), np.inf)
     for x, z, y in _points(tri, g):
         for sel, qi, qj, _u, _v in _quads(x, z, g):
             np.minimum.at(qmin, (qi, qj), y[sel])
-    return surf, qmin
+    return qmin
+
+
+def _lower(tri: np.ndarray, g: Grid, h: np.ndarray, qclear: np.ndarray) -> np.ndarray:
+    """_lower_py, natively when native/underlay.cpp's DLL is there (pylib/edf6native.py)."""
+    lib = _native()
+    if lib is not None and len(tri):
+        lower = np.zeros((g.nx, g.nz))
+        hh = np.ascontiguousarray(h, dtype=np.float64)
+        qc = np.ascontiguousarray(qclear, dtype=np.float64)
+        if lib.edf6_underlay_lower(*_grid_args(np.ascontiguousarray(tri, dtype=np.float64), g), hh.ctypes.data,
+                                   qc.ctypes.data, lower.ctypes.data):
+            return lower
+    return _lower_py(tri, g, h, qclear)
+
+
+def _lower_py(tri: np.ndarray, g: Grid, h: np.ndarray, qclear: np.ndarray) -> np.ndarray:
+    """How far each quad's corners must drop (nx, nz): the most the field `h` (either fold) exceeds a triangle minus its
+    quad's clearance `qclear` at a point of `_points` in it."""
+    lower = np.zeros((g.nx, g.nz))
+    for x, z, y in _points(tri, g):
+        for sel, qi, qj, u, v in _quads(x, z, g):
+            over = _field_max(h, qi, qj, u, v) - (y[sel] - qclear[qi, qj])
+            pos = over > 0
+            np.maximum.at(lower, (qi[pos], qj[pos]), over[pos])
+    return lower
 
 
 def _quad_low(surf: np.ndarray, qmin: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -491,12 +611,7 @@ def solve(tri: np.ndarray, g: Grid, clear: float = CLEAR, ground: np.ndarray | N
             sample_clear[sl] = np.maximum(sample_clear[sl], np.where(touched, qclear, 0.0))
     sample_clear = np.where(sample_clear > 0, sample_clear, clear)
     h = np.where(np.isfinite(surf), surf, near) - sample_clear
-    lower = np.zeros((g.nx, g.nz))
-    for x, z, y in _points(tri, g):
-        for sel, qi, qj, u, v in _quads(x, z, g):
-            over = _field_max(h, qi, qj, u, v) - (y[sel] - qclear[qi, qj])
-            pos = over > 0
-            np.maximum.at(lower, (qi[pos], qj[pos]), over[pos])
+    lower = _lower(tri, g, h, qclear)
     drop = np.zeros_like(h)
     for di in (0, 1):
         for dj in (0, 1):
@@ -512,7 +627,16 @@ def footprint_mask(g: Grid, basements: list, pos: Vec3, rot: Vec3) -> np.ndarray
     mask = np.zeros((g.nx, g.nz), dtype=bool)
     r, p = _rotation(rot), np.array(pos)
     grow = 0.75 * g.d
-    for cx, cz, hx, hz, c, s in basements:
+    if not basements:
+        return mask
+    # the footprints whose window below can hold a quad: a corner lies no farther from the centre than
+    # (hx + hz) (|c| + |s|), and the window takes a quad past the corners' extent on each side (two spacings here)
+    b = np.array(basements, dtype=np.float64).reshape(-1, 6)
+    reach = (b[:, 2] + b[:, 3] + 2 * grow) * (np.abs(b[:, 4]) + np.abs(b[:, 5])) + 2 * g.d
+    lc = (np.stack([b[:, 0], np.full(len(b), float(pos[1])), b[:, 1]], 1) - p) @ r
+    maybe = ((lc[:, 0] + reach >= g.x0) & (lc[:, 0] - reach <= g.x0 + g.nx * g.d)
+             & (lc[:, 2] + reach >= g.z0) & (lc[:, 2] - reach <= g.z0 + g.nz * g.d))
+    for cx, cz, hx, hz, c, s in (basements[i] for i in np.flatnonzero(maybe).tolist()):
         hx, hz = hx + grow, hz + grow
         corners = np.array([[cx + su * hx * c + sv * hz * s, pos[1], cz - su * hx * s + sv * hz * c]
                             for su in (-1, 1) for sv in (-1, 1)])
@@ -800,19 +924,23 @@ def ground_blocks(mad: bytes, lookup: MapLookup) -> list[str]:
 NO_CLEAR = 'no quad of its ground can lie CLEAR under it'     # MapLookup.refused: a block that is not ground to dig
 
 
-def build(mad: bytes, lookup: MapLookup, stats: bool = False) -> tuple[bytes, Report]:
+def build(mad: bytes, lookup: MapLookup, stats: bool = False,
+          stop: Callable[[MapLookup], bool] | None = None) -> tuple[bytes | None, Report]:
     """The MAD with an underlay body under every terrain piece, and what was done (`stats`: the gap between the
     surfaces and the field per sample, for --check). A MAD that has underlay bodies already is built again from its
     stripped self, so an older writer's underlay (the DISTANCE_FIELD one that crashed, docs/map-redesign-re-underlay-
-    crash.md) is replaced; `already` says the result is the same bytes."""
+    crash.md) is replaced; `already` says the result is the same bytes. `stop` is asked once `lookup.refused` holds
+    every block this build refuses (the dug blocks' fields solved, before the others'): True ends the build there,
+    (None, the report so far) returned, `lookup` as a whole build leaves it."""
     if underlaid(mad):
-        out, rep = _build(strip(mad), lookup, stats)
+        out, rep = _build(strip(mad), lookup, stats, stop)
         rep.already = out == mad
         return out, rep
-    return _build(mad, lookup, stats)
+    return _build(mad, lookup, stats, stop)
 
 
-def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
+def _build(mad: bytes, lookup: MapLookup, stats: bool,
+           stop: Callable[[MapLookup], bool] | None = None) -> tuple[bytes | None, Report]:
     marc = bigmap.Marc.parse(mad)
     hkt = marc.get('collision.hkt')
     rep = Report(bytes_before=len(hkt), notes=list(lookup.notes))
@@ -880,6 +1008,43 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
             boxes[k] = np.array([[x, y, z] for x in (lo_[0], hi_[0]) for y in (lo_[1], hi_[1]) for z in (lo_[2], hi_[2])])
         return boxes[k]
 
+    spheres: list = []
+
+    def sphere_index() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(body k, world centre, radius) of every placement of every body with triangles: its box's centre placed and
+        half diagonal (the 8 corners `bbox` all lie that far from the centre, wherever a placement turns them)."""
+        if not spheres:
+            ks, cs, rs = [np.zeros(0, dtype=np.int64)], [np.zeros((0, 3))], [np.zeros(0)]
+            for k, (btri, _mesh) in enumerate(bodies):
+                if not len(btri) or model_of[k] not in xforms:
+                    continue
+                corners = bbox(k)
+                ctr = (corners[0] + corners[7]) * 0.5
+                rots, poss = xforms[model_of[k]]
+                ks.append(np.full(len(poss), k, dtype=np.int64))
+                cs.append(np.einsum('c,mdc->md', ctr, rots) + poss)
+                rs.append(np.full(len(poss), float(np.linalg.norm(corners[7] - corners[0])) * 0.5))
+            spheres.extend([np.concatenate(ks), np.concatenate(cs), np.concatenate(rs)])
+        return spheres[0], spheres[1], spheres[2]
+
+    def near(r_p: np.ndarray, pos_p: np.ndarray, glo: np.ndarray, ghi: np.ndarray) -> np.ndarray:
+        """The bodies (ascending) one of whose placements' spheres, in the model space of a block placed at `pos_p` /
+        `r_p`, reaches the XZ rectangle glo..ghi grown by NEAR_PAD: every body whose box `_placed_around` can keep for
+        some placement (a corner is no farther than the sphere's radius), and some more."""
+        ks, cs, rs = sphere_index()
+        lc = (cs - pos_p) @ r_p
+        ok = ((lc[:, 0] + rs >= glo[0] - NEAR_PAD) & (lc[:, 0] - rs <= ghi[0] + NEAR_PAD)
+              & (lc[:, 2] + rs >= glo[1] - NEAR_PAD) & (lc[:, 2] - rs <= ghi[1] + NEAR_PAD))
+        return np.unique(ks[ok])
+
+    cells: dict[int, Cells | None] = {}
+
+    def cells_of(k: int) -> Cells | None:
+        """Body k's `Cells` when it is big (CELLS_FROM), else None."""
+        if k not in cells:
+            cells[k] = Cells.of(bodies[k][0]) if len(bodies[k][0]) >= CELLS_FROM else None
+        return cells[k]
+
     def spacings() -> list[float]:
         return _spacing([(hi[0] - lo[0], hi[2] - lo[2], n) for _, _, _, lo, hi, n in plan])
 
@@ -904,11 +1069,12 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         places = lookup.placements.get(model, [])
         for p, (pos, rot) in enumerate(places):
             r_p, pos_p = _rotation(rot), np.array(pos)
-            for k, (btri, mesh) in enumerate(bodies):
-                if not len(btri) or (dug and not mesh) or model_of[k] not in xforms:
+            for k in near(r_p, pos_p, glo, ghi).tolist():
+                btri, mesh = bodies[k]
+                if dug and not mesh:
                     continue
                 parts += _placed_around(btri, bbox(k), *xforms[model_of[k]], r_p, pos_p, glo, ghi,
-                                        p if k in own_set else -1)      # own bodies: fed in their model space already
+                                        p if k in own_set else -1, cells_of(k))   # own bodies: fed in their model space already
         tri = np.concatenate(parts) if parts else np.zeros((0, 3, 3))
         parts.clear()
         info: dict = {}
@@ -921,6 +1087,13 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         else:
             h, touched, surf = solve(tri, g, CLEAR if model in terrain else CITY_CLEAR)
         return g, tri, h, touched, surf, info
+
+    def slim(got: tuple) -> tuple:
+        """piece_field's result as the loops below keep it: (grid, triangles (None unless `stats`), their count, samples,
+        quads with collision, surface (None unless `stats`), info): the triangles of every dug piece are not held at
+        once."""
+        g, tri, h, touched, surf, info = got
+        return g, tri if stats else None, len(tri), h, touched, surf if stats else None, info
 
     spacing = spacings()
     # A dug block's ground cells hold ground lying CLEAR on the field and ground standing off it (a kerb, a basement's
@@ -940,7 +1113,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         if mine:
             cuts.update(mine)
         else:
-            solved[model] = got
+            solved[model] = slim(got)
     if cuts:
         split_tf, rep.split = map_retile.split(hkt, cuts)
         hkt = split_tf.write()
@@ -948,10 +1121,27 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
         rep.unknown_shapes = dict(shapes.unknown)
         boxes.clear()
+        spheres.clear()
+        cells.clear()
         plan = make_plan(False)
         spacing = spacings()
         solved.clear()               # the plan's bounds and the spacing come from the cut ground now
     rep.spacing = min(spacing)
+
+    # the dug pieces' fields first: a retiled block found to have no CLEAR quad means building again from the MAD as
+    # given (below), and nothing else of this build is kept then, so the other pieces are not solved for it
+    for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing):
+        if model in digs and model not in solved:
+            solved[model] = slim(piece_field(model, own, grounds, lo, hi, d))
+    cut = {r.name.split('.', 1)[0].lower() for r in done}
+    no_clear = [m for m, *_ in plan if m in digs and not solved[m][6].get('clear_quads', 0) > 0]
+    if any(m in cut for m in no_clear):
+        lookup.refused.update(dict.fromkeys(no_clear, NO_CLEAR))
+        return _build(mad, lookup, stats, stop)
+    if stop is not None:
+        lookup.refused.update(dict.fromkeys(no_clear, NO_CLEAR))      # as the loop below sets them, in its order
+        if stop(lookup):
+            return None, rep
 
     tf = hkfile.read(hkt)
     system, cinfos = _cinfos(tf)
@@ -965,8 +1155,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         pr.retiled, pr.cells, pr.instances = len(mine), sum(r.cells for r in mine), sum(r.instances for r in mine)
         pr.split = sum(s.split for s in rep.split if s.name.split('.', 1)[0].lower() == model)
         dug = model in digs
-        g, tri, h, touched, surf, info = solved.pop(model, None) or piece_field(model, own, grounds, lo, hi, d)
-        pr.triangles = len(tri)
+        g, tri, pr.triangles, h, touched, surf, info = solved.pop(model, None) or slim(piece_field(model, own, grounds, lo, hi, d))
         if dug:
             pr.clear_quads, pr.city_quads = info.get('clear_quads', 0), info.get('city_quads', 0)
             pr.basement_quads = info.get('basement_quads', 0)
@@ -994,12 +1183,6 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         prefix = names[tmpl].split('.', 1)[0]
         name = f'{prefix}.{node}{TAG}0'
         added.append((tmpl, name, wrap(tf, shape, g.x0, g.z0, name)))
-    # a block found to have no CLEAR quad was cut into cells above, before its field was solved: built again from the
-    # MAD as given, with it refused (lookup.refused) and so not retiled, its ground stays as it was, the state that says
-    # "not dug" to the run time and to tools/make_destruct_data.py (mad_dig_models: 'not retiled')
-    cut = {r.name.split('.', 1)[0].lower() for r in done}
-    if any(m in cut and why == NO_CLEAR for m, why in lookup.refused.items()):
-        return _build(mad, lookup, stats)
     if not added and not done:
         return mad, rep
     count = cinfos.count

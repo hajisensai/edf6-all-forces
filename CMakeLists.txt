@@ -284,7 +284,7 @@ endforeach()
 # pylib/edf6native.py loads them with ctypes, tools/build_release.py bundles the DLL. Each is a port of a Python
 # reference that stays the fallback (tests/test_native_*.py: the same bytes).
 # MODULE, not SHARED: nothing links it, and SHARED libraries are the game's plugins (selftest pack_ships_every_plugin).
-add_library(edf6cmpl MODULE native/cmpl.cpp native/crilayla.cpp native/lzss_greedy.cpp native/aabb_tree.cpp native/dxt1.cpp native/bc7.cpp native/png.cpp)
+add_library(edf6cmpl MODULE native/cmpl.cpp native/crilayla.cpp native/lzss_greedy.cpp native/aabb_tree.cpp native/dxt1.cpp native/bc7.cpp native/png.cpp native/underlay.cpp)
 target_compile_options(edf6cmpl PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(edf6cmpl PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pylib")
 
@@ -3245,7 +3245,8 @@ add_test(NAME map_import COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/te
 # Every map's terrain destruction data (tools/make_destruct_data.py, docs/destruct-format.md): a synthetic map.
 add_test(NAME destruct_data COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_destruct_data.py")
 # With the game: real maps underlaid and built into DESTRUCT data, each dug placement matching exactly one height field
-# as the runtime's FindField does and its cover measured on that field (NW_KOUSOUBLD01, IG_CAVE01; ~40 s).
+# as the runtime's FindField does and its cover measured on that field (NW_KOUSOUBLD01, IG_CAVE01, IG_CRATER601;
+# ~3 min).
 add_test(NAME destruct_fields COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_destruct_fields.py")
 # The ported maps' Havok 2014 / 2015 collision as Havok 2020 (pylib/hkp_legacy.py, docs/legacy-map-collision-re.md):
 # the hull cut always, the conversion and its invariant check on real files with the game (both need scipy).
