@@ -238,6 +238,7 @@ class Ledger:
     def __init__(self, game_root: str) -> None:
         self.mods = os.path.join(game_root, 'Mods')
         self.path = os.path.join(self.mods, MANIFEST)
+        self._at: tuple[_Snapshot, int] | None = None   # the ledger as of which `_base` is the file's (_synced)
         self.files: dict[str, dict] = self._read()
         self._base: dict[str, dict] = _copy(self.files)
 
@@ -294,7 +295,15 @@ class Ledger:
         return snap
 
     def _read(self) -> dict[str, dict]:
-        return _copy(self._snapshot().files)
+        snap = self._snapshot()
+        self._at = (snap, snap.offset)
+        return _copy(snap.files)
+
+    def _synced(self, snap: _Snapshot) -> bool:
+        """Nothing was written to the ledger since `_base` was what it held: then `_base` is the file as it is, and the
+        merge of this object's changes onto it is those changes alone. An install's hundreds of operations on an
+        unchanged ledger copied and compared all of it each time (most of a reinstall's ledger steps)."""
+        return self._at is not None and self._at[0] is snap and self._at[1] == snap.offset
 
     def compact(self) -> None:
         """Folds the journal into a rewritten snapshot now."""
@@ -302,6 +311,8 @@ class Ledger:
 
     def _refresh(self) -> None:
         """Before a change: what is on disk now, with this object's unsaved changes (if any) merged on top."""
+        if self._synced(self._snapshot()):
+            return
         disk = self._read()
         self.files = merge_files(self._base, self.files, disk)
         self._base = disk
@@ -311,11 +322,24 @@ class Ledger:
         snapshot when the journal is full or torn, or remove the ledger when nothing is left."""
         snap = self._snapshot()
         disk = snap.files
-        merged = merge_files(self._base, self.files, disk)
+        changed: dict[str, dict | None] | None = None
+        if self._synced(snap):   # disk is _base: merge_files(_base, files, _base) touches only what this object changed
+            merged = self.files
+            changed = {k: _merge_entry(self._base.get(k), merged.get(k), self._base.get(k))
+                       for k in set(self._base) | set(merged) if self._base.get(k) != merged.get(k)}
+            for k, entry in changed.items():
+                if entry is None:
+                    merged.pop(k, None)
+                else:
+                    merged[k] = entry
+            delta = {k: entry for k, entry in changed.items() if disk.get(k) != entry}
+        else:
+            merged = merge_files(self._base, self.files, disk)
+            delta = {k: merged.get(k) for k in set(disk) | set(merged) if disk.get(k) != merged.get(k)}
+        self._at = None
         if not merged:
             self._clear()
         else:
-            delta = {k: merged.get(k) for k in set(disk) | set(merged) if disk.get(k) != merged.get(k)}
             line = (json.dumps({'set': delta}, sort_keys=True) + '\n').encode('utf-8')
             if snap.torn or compact or snap.offset + len(line) > JOURNAL_LIMIT:
                 self._rewrite(snap.gen, merged, snap.history)
@@ -325,8 +349,20 @@ class Ledger:
                     f.write(line)
                     f.flush()
                     os.fsync(f.fileno())
+                offset = snap.offset
+                if self._snapshot() is snap and snap.offset == offset + len(line):   # only this line was appended
+                    self._at = (snap, snap.offset)
+            else:
+                self._at = (snap, snap.offset)
         self.files = merged
-        self._base = _copy(merged)
+        if changed is None:
+            self._base = _copy(merged)
+        else:
+            for k, entry in changed.items():
+                if entry is None:
+                    self._base.pop(k, None)
+                else:
+                    self._base[k] = _copy(entry)
 
     def _rewrite(self, gen: int, merged: dict[str, dict], history: dict[str, dict[str, list[str]]]) -> None:
         """The snapshot with `merged` and the provenance (`history` plus `merged`'s own), generation gen + 1 (atomic):
