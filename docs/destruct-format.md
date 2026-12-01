@@ -95,6 +95,9 @@ box（0x20，楼底座硬矩形）：`f32 cx, cz, hx, hz, cos, sin`，`u32 recor
 - 运行时的地面：样点上方的渲染三角形取**最低**一层（`SurfaceIndex::At` / `SurfaceOn`），与托底场「CLEAR 在最低碰撞面之下」一致；洞穴的上层台地、
   洞顶都不是这块场的地面（IG_CAVE01 2026-12-02 实机：曾取最高层，比场高 15 m 以上，全不挖）。重建网格只沉「地面层」三角形（形心处没有更低的三角形，
   `terraindig::IsGround`），洞顶等上层不动。一块场只能挖最低层：在上层炸的样点落在半径外，日志计入「past the blast's radius」。
+  城市块压在更低的地形上时（IG_CRATER601 的 127 块街区 `fld_nw_unit50_*_edf6dig*` 平铺在 y 0、下面是弹坑斜坡），它的场在那片地形之下
+  （CITY_CLEAR，离街面 3–6.5 m），超出 kFieldMismatch，该块不挖；弹坑本体 `ig_wrecktowncrater` 与 margin 的场贴地（0.5 m 内 ≥ 83%），能挖。
+  `tests/test_destruct_fields.py` 在真实地图上守着：每块场都不高于其最低渲染面（> 1 cm 即红），FIT 列出的块 ≥ 60% 样点在 0.5 m 内。
 - 楼底座（box 段）：落在其中的点按硬度 3 挖（最硬，能炸开但慢）。取自非地形块、非 `.efs`、非 far-only，def 类型不在可破坏道具集 {2 树, 4 电线杆, 5 护栏, 6 小物件, 8 大屏}；模型（mapo 每记录 0x3C 部件结构的 +0x20 主 mdb，否则 +0x14；
   加 mapo +0x10 mdb；都没有则 def 同名 `.mdb`）在地图 RAB 里，合并 AABB；高 ≥ 1 m，且不是「占地 < 25 m² 且高 < 3 m」的小物件（车、箱子）；
   占地 > 1e6 m² 的丢弃（计数）；xz 投影外扩 1 m；只保留与挖掘矩形相交的。模型解析不到的记录计数为 unresolved（试算输出里列出）。

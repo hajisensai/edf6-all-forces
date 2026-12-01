@@ -36,6 +36,12 @@ GAME = gamedir.find()
 FIELD_AT, FIELD_STEP = 0.05, 1e-4          # src/terrain_destruct_logic.h kFieldAt / kFieldStep
 FIELD_MISMATCH = 0.5                       # src/terrain_destruct.cpp kFieldMismatch: a sample further off is not dug
 OVER = 0.01                                # m the field may lie over the lowest render surface (float rounding)
+# The pieces whose field must lie on their render ground (most samples within FIELD_MISMATCH: dug), per map (None: every
+# piece). IG_CRATER601's 127 street blocks (fld_nw_unit50_*_edf6dig*, flat at y 0) stand over the crater's slope: their
+# fields lie under that terrain (3..6.5 m under the street, map_underlay CITY_CLEAR where the block's ground is not the
+# lowest collision) and they are not dug; the crater's own ground and margin are.
+FIT = {'NW_KOUSOUBLD01': None, 'IG_CAVE01': None, 'IG_HEIGEN507': None,
+       'IG_CRATER601': {'ig_wrecktowncrater', 'fld_ig_crater601margin'}}
 PLACED_AT = 0.05                           # m src/terrain_destruct.cpp AttachHook: an Fmex at an instance's position
 
 
@@ -170,7 +176,13 @@ class DugFields(unittest.TestCase):
         self.assertIsNotNone(mad0, mad)
         files = {f'{name}.MAD': mad, **{f'{name}.{k}': v for k, v in rep.files.items()}}
         kind, read, info = self.found[name]
-        read_now = lambda n: files.get(n.upper()) or read(n)  # noqa: E731
+        got: dict[str, bytes] = {}
+
+        def read_now(n: str) -> bytes:
+            # each file read once: the build and the ground check both read the map's RAB (out of a CPK: minutes)
+            if n.upper() not in got:
+                got[n.upper()] = files.get(n.upper()) or read(n)
+            return got[n.upper()]
         data, _ = dd.build(name, read_now, kind, dd.load_overrides(), info)
         d = dd.unpack(data)
         fields = _fields(mad)
@@ -216,11 +228,13 @@ class DugFields(unittest.TestCase):
 
     def ground(self, name: str, d: dict, mad: bytes, read: Callable[[str], bytes]) -> None:
         """Each field lies under the lowest render triangle over it (the ground the runtime digs and redraws), never
-        over it by more than OVER, and on most samples within FIELD_MISMATCH of it (the rest is lowered by the steep
+        over it by more than OVER; FIT's on most samples within FIELD_MISMATCH of it (the rest is lowered by the steep
         rule next to walls and stays undug)."""
         heights = dd.underlay_fields(mad)
         rab = None
         done = set()
+        for want in FIT[name] or ():
+            self.assertIn(want, heights, f'{name}: {want} has no field')
         for p in d['pieces']:
             m = p['name'].lower()
             if p['field'] is None or m in done:
@@ -232,8 +246,8 @@ class DugFields(unittest.TestCase):
                                       for ix in meshes])
             else:
                 if rab is None:
-                    rab = {f.name.lower(): f.data for f in mdb.rab_read(read(f'{name}.RAB')).files}
-                tri = mdx_triangles(rab[f'{m}.mdb'])
+                    rab = {f.name.lower(): f for f in mdb.rab_read(read(f'{name}.RAB')).files}  # members' bytes as needed
+                tri = mdx_triangles(rab[f'{m}.mdb'].data)
             x0, z0, sx, sz, h = heights[m]
             tri, i0, j0, nx, nz = window(tri, x0, z0, sx, sz, *h.shape)
             lo = lowest(tri, x0 + i0 * sx, z0 + j0 * sz, sx, sz, nx, nz)
@@ -243,6 +257,8 @@ class DugFields(unittest.TestCase):
             self.assertEqual(int((off < -OVER).sum()), 0,
                              f'{name}: {m} field over its lowest ground by up to {-off.min():.2f} m')
             near = float((off <= FIELD_MISMATCH).mean())
+            if FIT[name] is not None and m not in FIT[name]:
+                continue
             self.assertGreaterEqual(near, 0.6, f'{name}: {m} only {near:.0%} of the field within '
                                     f'{FIELD_MISMATCH} m of the ground (median {np.median(off):.2f} m)')
 
