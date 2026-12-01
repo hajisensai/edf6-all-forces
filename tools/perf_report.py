@@ -6,6 +6,8 @@
                                                     appends it to a multi-leg launch's summary.md)
   python tools/perf_report.py --hitches LOG         each HITCH row of a plugin log (any Debug=1 run: perfrun,
                                                     tests/autopilot/drive.py, the test range) and its cause
+  python tools/perf_report.py --loadtime LOG...     each mission load's LOADTIME rows (src/loadtime.h; any run, no
+                                                    Debug needed) as one table a log, and how each column grows a load
 
 RUN_DIR holds what perfrun left: run.json (scenario, DLL, the windows as wall-clock seconds), cpu.txt (rip_sampler with
 interval 0: each thread's CPU over the clean window, nothing suspended), stacks.txt (rip_sampler stacks), gpu.csv
@@ -1562,6 +1564,102 @@ def flip_table(run_dirs: list[str], flip: list[str]) -> str:
     return '\n'.join(out) + '\n'
 
 
+LOADTIME_HEAD = re.compile(r' LOADTIME mission=(-?\d+) n=(\d+) ms=(\d+) from=(\w+)')
+LOADTIME_KV = re.compile(r'(\w+)=(-?\d+(?:\.\d+)?)')
+
+
+def read_loadtime(log: str) -> list[dict]:
+    """The LOADTIME rows of a plugin log, one dict a load: mission, n, ms, from, the stages (stage_<name> ms; the
+    workers' by kind under 'kinds'), worker_n / worker_ms / wall, the five slowest ('slow': [(ms, path)]), the process
+    (cpu_ms, io_read_mb, private_mb, handles), the caches (vs, vs_dup, ps, ...) and the first 10 s (first_frames,
+    first_worst, first_over50, first_over100)."""
+    loads: list[dict] = []
+    try:
+        with open(log, encoding='utf-8', errors='replace') as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return loads
+    for line in lines:
+        if ' LOADTIME ' not in line:
+            continue
+        m = LOADTIME_HEAD.search(line)
+        if m:
+            loads.append({'mission': int(m[1]), 'n': int(m[2]), 'ms': float(m[3]), 'from': m[4], 'kinds': {},
+                          'slow': []})
+            continue
+        if not loads:
+            continue
+        load = loads[-1]
+        rest = line.split(' LOADTIME ', 1)[1]
+        kv = {k: float(v) for k, v in LOADTIME_KV.findall(rest)}
+        if rest.startswith('stage worker ext='):
+            ext = rest.split('ext=', 1)[1].split()[0]
+            load['kinds'][ext] = (int(kv.get('n', 0)), kv.get('ms', 0.0))
+        elif rest.startswith('stage worker-total'):
+            load['worker_n'], load['worker_ms'], load['wall'] = int(kv.get('n', 0)), kv.get('ms', 0.0), kv.get('wall', 0.0)
+        elif rest.startswith('stage '):
+            load['stage_' + rest.split()[1]] = kv.get('ms', 0.0)
+        elif rest.startswith('slow '):
+            parts = rest.split(' ', 2)
+            if len(parts) == 3:
+                load['slow'].append((float(parts[1]), parts[2]))
+        elif rest.startswith('process '):
+            load.update(kv)
+        elif rest.startswith('caches '):
+            load.update(kv)
+        elif rest.startswith('first10s '):
+            load.update({'first_' + k: v for k, v in kv.items()})
+    return loads
+
+
+def slope(xs: list[float], ys: list[float]) -> float | None:
+    """The least-squares growth of ys a step of xs; None under 3 points."""
+    if len(xs) < 3:
+        return None
+    mx, my = statistics.fmean(xs), statistics.fmean(ys)
+    den = sum((x - mx) ** 2 for x in xs)
+    return sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / den if den else None
+
+
+LOADTIME_COLUMNS = (('n', 'n', '{:.0f}'), ('mission', 'row', '{:.0f}'), ('ms', 'ms', '{:.0f}'),
+                    ('stage_preload', 'preload', '{:.0f}'), ('stage_to-first-frame', 'to frame', '{:.0f}'),
+                    ('worker_ms', 'workers', '{:.0f}'), ('cpu_ms', 'cpu', '{:.0f}'), ('io_read_mb', 'io MB', '{:.0f}'),
+                    ('private_mb', 'private', '{:.0f}'), ('handles', 'handles', '{:.0f}'), ('vs', 'vs', '{:.0f}'),
+                    ('ps', 'ps', '{:.0f}'), ('il', 'il', '{:.0f}'), ('vs_dup', 'vs dup', '{:.0f}'),
+                    ('ps_dup', 'ps dup', '{:.0f}'), ('il_dup', 'il dup', '{:.0f}'), ('resmap', 'resmap', '{:.0f}'),
+                    ('first_worst', 'worst 10s', '{:.0f}'), ('first_over100', '>100ms', '{:.0f}'))
+
+
+def loadtime_table(log: str) -> str:
+    """One log's loads as a markdown table, then each column's growth a load (least squares over the loads from the
+    second on: the first one is the launch's, from the title)."""
+    loads = read_loadtime(log)
+    if not loads:
+        return f'{log}: no LOADTIME rows'
+    cols = [c for c in LOADTIME_COLUMNS if any(c[0] in load for load in loads)]
+    out = [f'### {log}', '', '| ' + ' | '.join(c[1] for c in cols) + ' |', '|' + '---|' * len(cols)]
+    for load in loads:
+        out.append('| ' + ' | '.join(c[2].format(load[c[0]]) if c[0] in load else '-' for c in cols) + ' |')
+    later = loads[1:]
+    growth = []
+    for key, name, _ in cols:
+        if key in ('n', 'mission'):
+            continue
+        pts = [(float(load['n']), float(load[key])) for load in later if key in load]
+        k = slope([p[0] for p in pts], [p[1] for p in pts])
+        if k is not None:
+            growth.append(f'{name} {k:+.1f}')
+    out += ['', 'a load adds (from the second load on): ' + (', '.join(growth) or 'too few loads')]
+    kinds: dict[str, list[float]] = collections.defaultdict(list)
+    for load in later:
+        for ext, (_, ms) in load['kinds'].items():
+            kinds[ext].append(ms)
+    if kinds:
+        top = sorted(kinds.items(), key=lambda kv: -statistics.fmean(kv[1]))[:8]
+        out.append('the workers by kind (mean ms a load): ' + ', '.join(f'{e} {statistics.fmean(v):.0f}' for e, v in top))
+    return '\n'.join(out)
+
+
 def main(argv: list[str]) -> int:
     if not argv or argv[0] in ('-h', '--help'):
         print(__doc__)
@@ -1574,6 +1672,12 @@ def main(argv: list[str]) -> int:
             print(__doc__)
             return 1
         print('\n'.join(hitch_lines(read_hitches(argv[1]))))
+        return 0
+    if argv[0] == '--loadtime':
+        if len(argv) < 2:
+            print(__doc__)
+            return 1
+        print('\n\n'.join(loadtime_table(log) for log in argv[1:]))
         return 0
     if argv[0] == '--scaling':
         print(scaling_table(argv[1:]) or 'no legs with metrics.json and enemies')
