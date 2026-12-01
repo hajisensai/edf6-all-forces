@@ -468,7 +468,7 @@ def workers(jobs: int) -> int:
     """Processes for `jobs` maps: one a core but the cores a running game keeps (pylib/procpriority.game_cores: the game
     and the desktop stay smooth beside an install), MAP_MEMORY each of the memory free now (2 GiB kept), at most
     WORKERS."""
-    cores = os.cpu_count() or 1
+    cores = procpriority.usable_cores()   # the job gentle() puts a check's run in limits it; else every core
     return model_workers.workers_for(2 * (cores - procpriority.game_cores(cores)), model_workers.available_memory(),
                                      min(WORKERS, jobs), MAP_MEMORY)
 
