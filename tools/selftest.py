@@ -14958,6 +14958,9 @@ def edf41_hector_alias() -> None:
         assert struct.unpack_from('<if', blob, 0) == ((0, 180.0) if i == m.BERSERKER_DEATH_SLOT else (1, 480.0)), i
     # 4.1's time to the first shot: the 301 cannon charges 180 frames (EDF41.exe 0x225A7A, 3 s)
     assert [c['gun_battery']['charge']['time'] for c in top['gun_control']] == [180.0, 180.0], top['gun_control']
+    # 4.1's plasma colour (EDF41.exe 0x2257EC), not the donor's lerp to [2, 0.5, 5]: the hit's PointLight (EDF+0x25C8B0, radius
+    # 10 x blast) takes it, and the donor's turned Heigen02 M119 white (decision pr478-e705337b)
+    assert [c['gun_battery']['bullet']['color'] for c in top['gun_control']] == [[0.8, 0.2, 3.0, 1.0]] * 2, top['gun_control']
     # no Berserker look (the planner's report #28: e602_berserker.efarc large_gun_charge / _fire on a 4.1 weapon): the battery
     # draws nothing, the plugin draws 4.1's (HECTOR_FX): the cannons' charge ball and flash, at each gun's muzzle locator
     for c in top['gun_control']:

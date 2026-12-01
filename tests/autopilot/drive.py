@@ -26,6 +26,10 @@ background"). For measurements, e.g. the big map's memory against the stock test
                            tests/autopilot/wdenergy_probe.cpp)
                            or --cmd "probe hector" (each EDF4.1 Hector's position, facing, walk vector, velocity
                            and main CAS state from its own frame: tests/autopilot/hector_probe.cpp)
+                           or --cmd "probe plasma [MODE|cycle SECONDS]" (every PlasmaBullet01 hit: blast, colour,
+                           the PointLight radius / frames EDF.dll makes of them; MODE 0 own colour, 1 EDF4.1's Hector
+                           plasma, 2 the old donor's (2, 0.5, 5), 3 black = no light; cycle: 0, 3, 1, 2 each SECONDS
+                           from the first plasma; `cmd "probe plasma N"` switches in the run: plasma_probe.cpp)
                            or --cmd "probe players" (each local soldier's pad +0x338 and class key record +0xD40
                            every second: tests/autopilot/players_probe.cpp)
                            or --cmd "probe umbra" (every box EDF.dll hands Umbra checked for values out of reach, with
