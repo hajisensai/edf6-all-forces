@@ -55,9 +55,12 @@ into the object matrix the way the map loader does (0x1169B0: _rotation).
 """
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import math
+import os
 import struct
+import threading
 from dataclasses import dataclass, field
 from typing import Callable, Iterator
 
@@ -92,6 +95,7 @@ TAG = '_edf6underlay'    # in the node part of every underlay body's name
 DISPATCH_DISTANCE_FIELD = 4  # hknpCollisionDispatchType DISTANCE_FIELD: never written to a map (dispatch_problems)
 FAR_ONLY = 0x44          # mapb record: the far-only flag
 CHUNK = 1_000_000        # points / (triangle, sample) pairs per step (memory)
+THREADS = min(8, os.cpu_count() or 1)  # pieces a build solves at once (`_each`)
 CELLS_FROM = 4096        # triangles of a body from which `_placed_around` culls by `Cells` first (a big ground mesh: an
                          # FMB crater of millions, placed once, overlaps every city block's grid)
 CELL_TRIS = 512          # triangles per `Cells` cell on average
@@ -324,7 +328,7 @@ class Scene:
         self.pmodel = np.array([model_of[k] for k in self.pk.tolist()], dtype=object)
         self.ptrs = np.array([t.ctypes.data for t in self.tris] + [0], dtype=np.int64)
         self.optrs = np.array([o.ctypes.data if o is not None else 0 for o in self.orders] + [0], dtype=np.int64)
-        self._out = np.zeros((1 << 16, 3, 3))
+        self._local = threading.local()     # each thread's gather buffer (`_each`: pieces gather on threads)
 
     def around(self, places: list[tuple[np.ndarray, np.ndarray, int]], glo: np.ndarray, ghi: np.ndarray,
                own: list[int] = (), model: str | None = None, meshes_only: bool = False) -> np.ndarray:
@@ -358,14 +362,17 @@ class Scene:
         if lib is None:
             return _gather_py(self, k, m, s, glo, ghi)
         rect = (float(glo[0]), float(glo[1]), float(ghi[0]), float(ghi[1]))
+        out = getattr(self._local, 'out', None)
+        if out is None:
+            out = self._local.out = np.zeros((1 << 16, 3, 3))
         while True:
             n = lib.edf6_underlay_gather(self.ptrs.ctypes.data, self.optrs.ctypes.data, self.goff.ctypes.data,
                                          self.gfirst.ctypes.data, self.gcount.ctypes.data, self.gbox.ctypes.data,
                                          k.ctypes.data, m.ctypes.data, s.ctypes.data, len(k), *rect,
-                                         self._out.ctypes.data, len(self._out))
-            if n <= len(self._out):
-                return self._out[:n].copy()
-            self._out = np.zeros((max(n, 2 * len(self._out)), 3, 3))
+                                         out.ctypes.data, len(out))
+            if n <= len(out):
+                return out[:n].copy()
+            out = self._local.out = np.zeros((max(n, 2 * len(out)), 3, 3))
 
 
 def _gather_py(scene: Scene, pk: np.ndarray, pm: np.ndarray, ps: np.ndarray, glo: np.ndarray,
@@ -560,6 +567,16 @@ def _chunks(cnt: np.ndarray):  # noqa: ANN202
         k = np.repeat(np.arange(start, stop), c)
         yield k, np.arange(len(k)) - np.repeat(np.cumsum(c) - c, c)
         start = stop
+
+
+def _each(f: Callable, items: list) -> list:
+    """[f(*item) for item in items], THREADS at once: a piece's field is numpy and native/underlay.cpp, both letting
+    go of the GIL, and pieces share nothing they change (a Scene's gather buffer is its thread's). In the items' order:
+    the same build at any THREADS."""
+    if THREADS <= 1 or len(items) <= 1:
+        return [f(*it) for it in items]
+    with concurrent.futures.ThreadPoolExecutor(min(THREADS, len(items))) as pool:
+        return list(pool.map(lambda it: f(*it), items))
 
 
 def _native():  # noqa: ANN202
@@ -1204,13 +1221,20 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         places = lookup.placements.get(model, [])
         return footprint_mask(g, lookup.basements, *places[0]) if lookup.basements and places else None
 
+    def items(want: Callable[[str], bool], spacing: list[float]) -> list[tuple]:
+        """(model, own, grounds, lo, hi, spacing) of the plan's pieces `want` takes, in the plan's order."""
+        return [(model, own, grounds, lo, hi, d) for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing)
+                if want(model)]
+
     if screened is not None:
-        for (model, own, grounds, lo, hi, _n), d in zip(plan, spacings()):
-            if model in digs:
-                g = Grid.over(lo, hi, d)
-                ground = np.concatenate([bodies[k][0] for k in grounds])
-                if not clear_quads(gather(model, own, g), g, ground, forced_of(model, g)):
-                    screened.add(model)
+        def clear(model: str, own: list[int], grounds: list[int], lo: np.ndarray, hi: np.ndarray, d: float) -> int:
+            g = Grid.over(lo, hi, d)
+            ground = np.concatenate([bodies[k][0] for k in grounds])
+            return clear_quads(gather(model, own, g), g, ground, forced_of(model, g))
+        dug = items(digs.__contains__, spacings())
+        if dug:
+            scene()                  # made once, before the threads
+        screened.update(it[0] for it, n in zip(dug, _each(clear, dug)) if not n)
         return None, rep
     for m, *_ in plan:
         if m not in terrain and m not in digs and m not in lookup.refused:
@@ -1247,11 +1271,21 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         return g, tri, h, touched, surf, info
 
     def slim(got: tuple) -> tuple:
-        """piece_field's result as the loops below keep it: (grid, triangles (None unless `stats`), their count, samples,
-        quads with collision, surface (None unless `stats`), info): the triangles of every dug piece are not held at
-        once."""
+        """piece_field's result as the loops below keep it: (grid, the triangles' count, samples, quads with collision,
+        `stats`' (the surface's gaps over the stored field, `above`) or None, info): no piece's triangles are held."""
         g, tri, h, touched, surf, info = got
-        return g, tri if stats else None, len(tri), h, touched, surf if stats else None, info
+        got_stats = None
+        if stats and touched.any():
+            stored = hkheightfield.stored(settle(h, touched, g.d))     # as hkheightfield.read gives the written field
+            got_stats = (surf - stored)[np.isfinite(surf)], above(tri, g, stored)
+        return g, len(tri), h, touched, got_stats, info
+
+    def fields(todo: list[tuple]) -> list[tuple]:
+        """slim(piece_field(*item)) of every item (`items`), `_each`: THREADS at once, at most THREADS pieces'
+        triangles held then."""
+        if todo:
+            scene()                  # made once, before the threads
+        return _each(lambda *it: slim(piece_field(*it)), todo)
 
     spacing = spacings()
     # A dug block's ground cells hold ground lying CLEAR on the field and ground standing off it (a kerb, a basement's
@@ -1261,17 +1295,15 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     # mesh codec's step). A ground cut already (an earlier install) is left as it is (`_cuts`' margin): the same bytes.
     solved: dict[str, tuple] = {}
     cuts: dict[str, list[np.ndarray | None]] = {}
-    for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing):
-        if model not in digs:
-            continue
-        got = piece_field(model, own, grounds, lo, hi, d)
-        g, _tri, h, touched, _surf, _info = got
+    dug = items(digs.__contains__, spacing)
+    for (model, _own, grounds, _lo, _hi, d), got in zip(dug, fields(dug)):
+        g, _n, h, touched, _stats, _info = got
         mine = _cuts(shapes, grounds, (g.x0, g.z0, d, d, hkheightfield.stored(settle(h, touched, d)))) \
             if touched.any() else {}
         if mine:
             cuts.update(mine)
         else:
-            solved[model] = slim(got)
+            solved[model] = got
     if cuts:
         split_tf, rep.split = map_retile.split(hkt, cuts)
         hkt = split_tf.write()
@@ -1286,11 +1318,10 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
 
     # the dug pieces' fields first: a retiled block found to have no CLEAR quad means building again from the MAD as
     # given (below), and nothing else of this build is kept then, so the other pieces are not solved for it
-    for (model, own, grounds, lo, hi, _n), d in zip(plan, spacing):
-        if model in digs and model not in solved:
-            solved[model] = slim(piece_field(model, own, grounds, lo, hi, d))
+    dug = items(lambda m: m in digs and m not in solved, spacing)
+    solved.update(zip([it[0] for it in dug], fields(dug)))
     cut = {r.name.split('.', 1)[0].lower() for r in done}
-    no_clear = [m for m, *_ in plan if m in digs and not solved[m][6].get('clear_quads', 0) > 0]
+    no_clear = [m for m, *_ in plan if m in digs and not solved[m][5].get('clear_quads', 0) > 0]
     if any(m in cut for m in no_clear):
         lookup.refused.update(dict.fromkeys(no_clear, NO_CLEAR))
         out, again = _build(mad, lookup, stats, stop)
@@ -1301,6 +1332,8 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         if stop(lookup):
             return None, rep
 
+    rest = items(lambda m: m not in solved, spacing)
+    solved.update(zip([it[0] for it in rest], fields(rest)))
     tf = hkfile.read(hkt)
     system, cinfos = _cinfos(tf)
     names = [cinfos[j]['name'].string() for j in range(cinfos.count)]
@@ -1313,7 +1346,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         pr.retiled, pr.cells, pr.instances = len(mine), sum(r.cells for r in mine), sum(r.instances for r in mine)
         pr.split = sum(s.split for s in rep.split if s.name.split('.', 1)[0].lower() == model)
         dug = model in digs
-        g, tri, pr.triangles, h, touched, surf, info = solved.pop(model, None) or slim(piece_field(model, own, grounds, lo, hi, d))
+        g, pr.triangles, h, touched, got_stats, info = solved.pop(model)
         if dug:
             pr.clear_quads, pr.city_quads = info.get('clear_quads', 0), info.get('city_quads', 0)
             pr.basement_quads = info.get('basement_quads', 0)
@@ -1332,11 +1365,8 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         shape = hkheightfield.write(tf, settle(h, touched, d))
         pr.samples = g.samples
         pr.memory = hkheightfield.memory(shape)
-        if stats:
-            stored = hkheightfield.read(shape).h
-            has = np.isfinite(surf)
-            pr.gaps = (surf - stored)[has]
-            pr.above = above(tri, g, stored)
+        if got_stats is not None:
+            pr.gaps, pr.above = got_stats
         node = names[tmpl].split('.', 1)[1] if '.' in names[tmpl] else model
         prefix = names[tmpl].split('.', 1)[0]
         name = f'{prefix}.{node}{TAG}0'
