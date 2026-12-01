@@ -16,7 +16,8 @@ static bool Near(float a,float b,float e=1e-4f){ return std::fabs(a-b)<=e; }
 
 // A DESTRUCT file as tools/make_destruct_data.py writes it: one piece "p" with two hardness rows, one instance,
 // one leaf, one footprint box, dig rectangle [-100, 100]^2, ground gap lists for compounds of 2 and 3 instances,
-// the instance's cover the words `cover` (none when empty).
+// the piece's underlay field 4 x 3 samples 1 m apart from (-1.5, -1), the instance's cover the words `cover` (none when
+// empty).
 // The header's hash written over the rest (every byte but its own: FileHash).
 static void Rehash(std::vector<unsigned char>& f) { const std::uint64_t h=FileHash(f.data(),f.size());std::memcpy(&f[kHashAt],&h,8); }
 static std::vector<unsigned char> MakeFile(const std::vector<std::uint32_t>& cover={}) {
@@ -24,6 +25,7 @@ static std::vector<unsigned char> MakeFile(const std::vector<std::uint32_t>& cov
     auto put=[&](const void* p,std::size_t n){ const auto* b=static_cast<const unsigned char*>(p); f.insert(f.end(),b,b+n); };
     auto pair=[&](std::size_t at,std::uint32_t count,std::uint32_t off){ std::memcpy(&f[at],&count,4); std::memcpy(&f[at+4],&off,4); };
     Piece c{};c.nameOff=0;c.firstLeaf=0;c.leafCount=1;c.hardFirst=0;c.hardCount=2;c.firstGap=0;
+    c.field={-1.5f,-1.0f,1.0f,1.0f,4u,3u};
     Instance in{};in.piece=0;in.record=7;in.pos[0]=10.0f;in.cover=cover.empty() ? kNoCover : 0;
     Leaf l{};l.chunk=0;l.verts=3;
     Box b{};b.cx=50;b.cz=50;b.hx=5;b.hz=5;b.c=1;b.s=0;b.record=7;
@@ -67,11 +69,16 @@ static void TestParse() {
     CHECK(HardFootprint(d,52,48));
     CHECK(!HardFootprint(d,56,50));
     CHECK(!NoDig(d,56,50));
-    // ground gaps: by the compound's instance count; no list of that count / no such index / no such piece: +inf
-    CHECK(Near(GroundGap(d,0,2,0),0.05f));CHECK(Near(GroundGap(d,0,2,1),0.4f));
-    CHECK(Near(GroundGap(d,0,3,1),0.1f));CHECK(std::isinf(GroundGap(d,0,3,2)));
-    CHECK(std::isinf(GroundGap(d,0,4,0)));CHECK(std::isinf(GroundGap(d,0,2,2)));CHECK(std::isinf(GroundGap(d,1,2,0)));
-    CHECK(GroundGap(d,0,2,0)<=kGapMost && !(GroundGap(d,0,2,1)<=kGapMost));
+    // ground gaps: by the compound's instance count; no list of that count / no such index / no such piece: not measured
+    {
+        float g=-1.0f;
+        CHECK(GroundGap(d,0,2,0,&g) && Near(g,0.05f) && g<=kGapMost);
+        CHECK(GroundGap(d,0,2,1,&g) && Near(g,0.4f) && !(g<=kGapMost));
+        CHECK(GroundGap(d,0,3,1,&g) && Near(g,0.1f));
+        CHECK(GroundGap(d,0,3,2,&g) && std::isinf(g));   // measured: partly off the field (map_underlay.instance_gap)
+        g=-1.0f;
+        CHECK(!GroundGap(d,0,3,3,&g) && !GroundGap(d,0,4,0,&g) && !GroundGap(d,0,2,2,&g) && !GroundGap(d,1,2,0,&g) && g==-1.0f);
+    }
     // hardness: rows, out of range = 3
     CHECK(Hardness(d,0,0)==0);CHECK(Hardness(d,0,1)==2);CHECK(Hardness(d,0,2)==3);CHECK(Hardness(d,5,0)==3);
     // damaged files
@@ -115,9 +122,7 @@ static void TestCover() {
     CHECK(!Covered(d,0,0,2,8.0f) && Covered(d,0,0,2,31.0f));
     // outside the field, another instance, an instance with no cover: open
     CHECK(!Covered(d,0,-1,1,8.0f) && !Covered(d,0,4,1,8.0f) && !Covered(d,0,1,3,8.0f) && !Covered(d,1,1,1,8.0f));
-    CHECK(CoverFits(d,0,4,3) && !CoverFits(d,0,5,3) && !CoverFits(d,0,4,2) && CoverFits(d,1,9,9));
-    {Destruct e;std::vector<unsigned char> g=MakeFile();CHECK(Parse(g.data(),g.size(),e)==Load::ok && !Covered(e,0,1,1,1e9f) &&
-     CoverFits(e,0,9,9));}
+    {Destruct e;std::vector<unsigned char> g=MakeFile();CHECK(Parse(g.data(),g.size(),e)==Load::ok && !Covered(e,0,1,1,1e9f));}
     // damaged covers: refused whole
     const auto bad=[&](std::vector<std::uint32_t> v){ std::vector<unsigned char> g=MakeFile(v);Destruct e;return Parse(g.data(),g.size(),e)==Load::range; };
     CHECK(bad({4u,3u,1u, 2u,3u,0,0,0}));              // a run across the row's end
@@ -128,8 +133,24 @@ static void TestCover() {
     CHECK(bad({4u,3u,0u}));                           // no runs
     CHECK(bad({1u,3u,1u, 0u,1u,0}));                  // a field of one column
     CHECK(bad({4u,3u,1u, 5u,2u,0}));                  // the words cut short
-    {std::vector<unsigned char> g=MakeFile();const std::uint32_t at=3;std::memcpy(&g[kHeader+0x38+0x3C],&at,4);Rehash(g);
+    // measured on another field than the piece's (IG_CRATER601 live round 4: a 697 x 697 cover on a 19 x 19 field)
+    CHECK(bad({5u,3u,1u, 0u,1u,0}));
+    CHECK(bad({4u,4u,1u, 0u,1u,0}));
+    {std::vector<unsigned char> g=MakeFile();const std::uint32_t at=3;std::memcpy(&g[kHeader+sizeof(Piece)+0x3C],&at,4);Rehash(g);
      Destruct e;CHECK(Parse(g.data(),g.size(),e)==Load::range);}   // a cover word past the section
+}
+
+// v6: the piece's own field is told among the world's by its first sample, steps and samples (Piece::field), never the
+// first one met (IG_CRATER601 / KOUSOU live round 4: the first field met was another model's).
+static void TestFieldIs() {
+    const Field w{-363.75f,-405.95f,2.0f,2.0f,307u,344u};
+    CHECK(FieldIs(w,-363.75f,-405.95f,2.0f,2.0f,307,344));
+    CHECK(FieldIs(w,-363.75f+0.04f,-405.95f-0.04f,2.0f+5e-5f,2.0f,307,344));   // float noise of the body / instance transforms
+    CHECK(!FieldIs(w,0.0f,0.0f,2.0f,2.0f,307,344));             // the same field at the model's origin (its place dropped)
+    CHECK(!FieldIs(w,-363.75f+0.1f,-405.95f,2.0f,2.0f,307,344));
+    CHECK(!FieldIs(w,-363.75f,-405.95f,2.001f,2.0f,307,344));
+    CHECK(!FieldIs(w,-363.75f,-405.95f,2.0f,2.0f,306,344) && !FieldIs(w,-363.75f,-405.95f,2.0f,2.0f,307,345));
+    CHECK(!FieldIs(Field{0,0,1,1,0u,0u},0,0,1,1,0,0));           // a piece with no field matches none
 }
 
 static void TestDominantLayer() {
@@ -263,6 +284,78 @@ static void TestRebuild() {
     CHECK(!Rebuild(v,m,fine,all,ov,om));
 }
 
+
+// SurfaceIndex::At gives SurfaceOn's answer over every mesh, bit for bit: on a jittered grid, on long thin slivers and
+// overlapping triangles in a second mesh, on a dug mesh (Rebuild's output), at random points, on vertices and on
+// edges (where OnTriangle's tolerance decides).
+static std::uint32_t g_rng=12345u;
+static float Rnd(float lo,float hi){ g_rng=g_rng*1664525u+1013904223u; return lo+(hi-lo)*static_cast<float>(g_rng>>8)/16777216.0f; }
+static bool AllOn(const std::vector<Vertex>& v,const std::vector<std::vector<std::uint16_t>>& m,float x,float z,float* y) {
+    bool any=false;
+    for(const auto& idx:m){float h=0;if(SurfaceOn(v,idx,x,z,&h) && (!any || h>*y)){*y=h;any=true;}}
+    return any;
+}
+static void CheckIndex(const std::vector<Vertex>& v,const std::vector<std::vector<std::uint16_t>>& m,float lo,float hi) {
+    SurfaceIndex si;si.Build(v,m);
+    CHECK(si.nx>0 && si.nz>0);
+    int bad=0,on=0;
+    auto probe=[&](float x,float z) {
+        float a=0,b=0;
+        const bool ha=si.At(v,m,x,z,&a),hb=AllOn(v,m,x,z,&b);
+        if(ha!=hb || (ha && std::memcmp(&a,&b,4)!=0))++bad;
+        on+=hb;
+    };
+    for(int k=0;k<20000;++k)probe(Rnd(lo,hi),Rnd(lo,hi));
+    for(const Vertex& p:v)probe(p.p[0],p.p[2]);
+    for(const auto& idx:m)
+        for(std::size_t t=0;t+2<idx.size();t+=3)
+            for(int e=0;e<3;++e) {
+                const float* a=v[idx[t+e]].p;const float* b=v[idx[t+(e+1)%3]].p;const float f=Rnd(0,1);
+                probe(a[0]+f*(b[0]-a[0]),a[2]+f*(b[2]-a[2]));
+                // just past the corner, inside OnTriangle's tolerance (1e-5 of the triangle) or just outside it
+                const float size=std::fabs(b[0]-a[0])+std::fabs(b[2]-a[2]);
+                for(const float o:{2e-6f,6e-6f,2e-5f})
+                    for(int q=0;q<4;++q)probe(a[0]+((q&1) ? o : -o)*size,a[2]+((q&2) ? o : -o)*size);
+            }
+    CHECK(bad==0);
+    CHECK(on>0);
+    if(bad)std::printf("  SurfaceIndex: %d points differ from SurfaceOn\n",bad);
+}
+static void TestSurfaceIndex() {
+    std::vector<Vertex> v;std::vector<std::vector<std::uint16_t>> m(2);
+    const int n=40;
+    for(int j=0;j<=n;++j)for(int i=0;i<=n;++i)
+        v.push_back({{i*2.5f+(i%n ? Rnd(-0.6f,0.6f) : 0.0f),Rnd(-3,3),j*2.5f+(j%n ? Rnd(-0.6f,0.6f) : 0.0f)},{0,1,0}});
+    for(int j=0;j<n;++j)for(int i=0;i<n;++i) {
+        const auto at=[&](int a,int b){ return static_cast<std::uint16_t>(b*(n+1)+a); };
+        m[0].insert(m[0].end(),{at(i,j),at(i,j+1),at(i+1,j+1),at(i,j),at(i+1,j+1),at(i+1,j)});
+    }
+    // slivers across the whole grid and overlapping big triangles, higher and lower
+    for(int k=0;k<30;++k) {
+        const std::uint16_t b=static_cast<std::uint16_t>(v.size());
+        const float x=Rnd(0,100),z=Rnd(0,100);
+        if(k%2){v.push_back({{0,Rnd(-5,5),z},{0,1,0}});v.push_back({{100,Rnd(-5,5),z+Rnd(-1e-2f,1e-2f)},{0,1,0}});v.push_back({{50,Rnd(-5,5),z+0.05f},{0,1,0}});}
+        else {v.push_back({{x,Rnd(-5,5),z},{0,1,0}});v.push_back({{x+Rnd(5,40),Rnd(-5,5),z+Rnd(-5,5)},{0,1,0}});v.push_back({{x+Rnd(-5,5),Rnd(-5,5),z+Rnd(5,40)},{0,1,0}});}
+        m[1].insert(m[1].end(),{b,static_cast<std::uint16_t>(b+1),static_cast<std::uint16_t>(b+2)});
+    }
+    // a vertical triangle and an index past the vertices: never on
+    v.push_back({{10,0,10},{0,1,0}});v.push_back({{10,5,10},{0,1,0}});v.push_back({{20,0,20},{0,1,0}});
+    const std::uint16_t e=static_cast<std::uint16_t>(v.size());
+    m[1].insert(m[1].end(),{static_cast<std::uint16_t>(e-3),static_cast<std::uint16_t>(e-2),static_cast<std::uint16_t>(e-1),0,1,e});
+    CheckIndex(v,m,-5.0f,105.0f);
+    // a dug mesh
+    Depths d;Params p;Blast b{{50,0,50},8,1000};
+    Grid g{0,0,0.5f,0.5f,201,201};
+    Dig(d,g,b,CentreDepth(b,p,0),[&](float x,float z,float* y){return AllOn(v,m,x,z,y);},
+        [](float,float){return false;});
+    std::vector<Vertex> ov;std::vector<std::vector<std::uint16_t>> om;
+    CHECK(!d.empty() && Rebuild(v,m,g,d,ov,om));
+    CheckIndex(ov,om,-5.0f,105.0f);
+    // nothing to index: never on
+    SurfaceIndex none;none.Build({},{});
+    float y=0;
+    CHECK(!none.At(v,m,1,1,&y));
+}
 
 // ------------------------------------------------------------------------------------------- Havok shape trees
 // One arena of fake game memory: a model's merged compound (what the game builds of a terrain piece's two MAD bodies,
@@ -603,12 +696,14 @@ void TestDebugKeys() {
 int main() {
     TestParse();
     TestCover();
+    TestFieldIs();
     TestDebugKeys();
     TestDominantLayer();
     TestCrater();
     TestDeterminism();
     TestQuantize();
     TestRebuild();
+    TestSurfaceIndex();
     TestShapeTree();
     TestRealLayout();
     TestBlockPiece();

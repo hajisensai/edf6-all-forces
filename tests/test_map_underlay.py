@@ -416,6 +416,13 @@ class Portable(unittest.TestCase):
 
 
 GAME = gamedir.find()
+
+
+class StockOnly(mmu.Maps):
+    """The archives' MAP files only: an install in the game's Mods/MAP (already cloned and underlaid) does not count."""
+
+    def read(self, name: str) -> bytes | None:
+        return self.read_stock(name)
 STOCK_MAP = 'IG_MOUNTAINVILLAGE'    # a stock map with an FMB ground and a city block on it (about 40 s)
 
 
@@ -473,7 +480,7 @@ class Stock(unittest.TestCase):
         """IG_EDFROOM02's room ya_edfroom_roomb is placed 3 times: map_clone makes it one model per placement (two clones,
         `_edf6dig1` / `_edf6dig2`): their RAB members right after the block's, byte for byte; their MAD bodies as many as
         the block's; the MAC verifies; the three agree (problems); again changes nothing; the build digs each placement."""
-        maps = mmu.Maps(GAME)
+        maps = StockOnly(GAME)
         name, block = 'IG_EDFROOM02', 'ya_edfroom_roomb'
         mac0, rab0, mad0 = (maps.read_stock(f'{name}.{ext}') for ext in ('MAC', 'RAB', 'MAD'))
         self.assertEqual(map_clone.problems(mac0, rab0, mad0), [], 'stock: no clone to check')
@@ -508,7 +515,7 @@ class Stock(unittest.TestCase):
         for byte; remove (MapUnderlay=0) writes them back so and the MAD without the fields and the clones' bodies, all
         three still edf41maps', nothing of ours left. Cloning is deterministic, so a writer that puts its originals back
         each install (edf5dlc) gets the same clones again."""
-        maps = mmu.Maps(GAME)
+        maps = StockOnly(GAME)
         name = 'IG_EDFROOM02'
         mac0, rab0, mad0 = (maps.read_stock(f'{name}.{ext}') for ext in ('MAC', 'RAB', 'MAD'))
         mac, rab, mad, _ = map_clone.clone(mac0, rab0, mad0)

@@ -139,9 +139,10 @@ def covers(hkt: bytes, records: list[Record], pieces: set[int]) -> dict[int, Cov
         return {}                     # a classic hkp (2014 / 2015) collision: no underlay, nothing dug
     fields: dict[str, tuple] = {}
     for b in hkfile.Physics(tf).bodies():
-        if map_underlay.TAG in b.name and b.shape is not None:
-            r = hkheightfield.read(b.shape)
-            fields[b.name.split('.', 1)[0].lower()] = (b.position[0], b.position[2], r.sx, r.sz, *r.h.shape)
+        got = map_underlay.field_of(b.shape) if map_underlay.TAG in b.name else None
+        if got is not None:
+            r = hkheightfield.read(got[0])
+            fields[b.name.split('.', 1)[0].lower()] = (got[1], got[2], r.sx, r.sz, *r.h.shape)
     if not fields:
         return {}
     shapes = map_underlay.Shapes(hkt)

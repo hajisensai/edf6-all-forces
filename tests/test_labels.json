@@ -1651,6 +1651,25 @@
     "tools/terrain_check.py"
    ]
   },
+  "destruct_fields": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_destruct_fields.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "dmgnum_check": {
    "labels": [
     "plugin-core",

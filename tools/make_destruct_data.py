@@ -58,13 +58,13 @@ DATA = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.join(HERE, '..
 OVERRIDES = os.path.join(DATA, 'data', 'terrain_hardness.json')
 
 MAGIC = b'DSTR'
-VERSION = 5                 # 5: the covers section (4: model-block pieces + the meshes section; 3: the hash covers the
-                            # whole file but itself)
+VERSION = 6                 # 6: the piece's underlay field (5: the covers section; 4: model-block pieces + the meshes
+                            # section; 3: the hash covers the whole file but itself)
 KIND_STOCK, KIND_MOD, KIND_IMPORTED = 0, 1, 2
 HEADER = 0x70
 SECTIONS = 9                # pieces, instances, leaves, boxes, hardness, strings, gaps, meshes, covers: (count, offset)
 HASH_AT = 0x10              # u64: FNV-1a 64 of [0, 0x10) + [0x18, end)
-PIECE = struct.Struct('<6I6f2I')                 # 0x38: ..., kind, flags
+PIECE = struct.Struct('<6I6f2I4f2I')             # 0x50: ..., kind, flags, field x0 z0 sx sz, res_x res_z (0: none)
 MESH = struct.Struct('<6I6f12f')                 # 0x60
 INST = struct.Struct('<2I12f2I')                 # 0x40
 LEAF = struct.Struct('<2I6f')                    # 0x20
@@ -187,6 +187,7 @@ class Piece:
     gaps: list[list[float]] = field(default_factory=list)            # per ground compound instance count: gaps
     kind: int = PIECE_FMB
     meshes: list['MeshInfo'] = field(default_factory=list)           # kind PIECE_MDX: the rigid meshes (instead of leaves)
+    field: tuple | None = None    # its model's underlay field (ground_fields): x0, z0, sx, sz, res_x, res_z; none: not dug
 
 
 def fmb_piece(name: str, data: bytes) -> Piece:
@@ -442,7 +443,9 @@ def mad_dig_models(mad: bytes | None, models: set[str]) -> dict[str, str]:
     stats = map_retile.body_stats(hkt, ground)
     out: dict[str, str] = {}
     for m in ground:
-        mine = [st for n, st in stats.items() if n.split('.', 1)[0].lower() == m]
+        # its ground bodies, not its underlay body: that is a compound too (one height field instance carrying its
+        # place, map_underlay.wrap), never cut into cells (IG_CAVE01's ig_cave2 was 'not retiled' for it, nothing dug)
+        mine = [st for n, st in stats.items() if n.split('.', 1)[0].lower() == m and map_underlay.TAG not in n]
         if not mine or not all(st.kind == 'compound' and st.tiled for st in mine):
             out[m] = 'not retiled'
         elif m not in field_of:
@@ -575,6 +578,8 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
         for stem, lists in ground_gaps(mad, set(pieces)).items():
             pieces[stem].gaps = lists
             rep.gap_lists += len(lists)
+        for stem, f in ground_fields(mad, set(pieces)).items():
+            pieces[stem].field = f
     elif pieces:
         rep.notes.append(f'{name}.MAD is missing: no ground gaps (nothing is dug on this map at run time)')
     # what lies over each placement's ground (a street block over the FMB of IG_CRATER601): not dug there
@@ -659,14 +664,17 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
             gaps += struct.pack('<I', len(p.gaps))
             for g in p.gaps:
                 gaps += struct.pack('<I%df' % len(g), len(g), *g)
+        fld = p.field or (0.0, 0.0, 0.0, 0.0, 0, 0)
         if p.kind == PIECE_MDX:
-            prec += PIECE.pack(name_off, nmesh, len(p.meshes), nhard, len(p.hard), first_gap, *p.lo, *p.hi, p.kind, 0)
+            prec += PIECE.pack(name_off, nmesh, len(p.meshes), nhard, len(p.hard), first_gap, *p.lo, *p.hi, p.kind, 0,
+                               *fld)
             for me in p.meshes:
                 meshes += MESH.pack(me.object, me.mesh, me.verts, me.indices, me.stride, me.topology,
                                     *me.lo, *me.hi, *me.m)
             nmesh += len(p.meshes)
         else:
-            prec += PIECE.pack(name_off, nleaf, len(p.leaves), nhard, len(p.hard), first_gap, *p.lo, *p.hi, p.kind, 0)
+            prec += PIECE.pack(name_off, nleaf, len(p.leaves), nhard, len(p.hard), first_gap, *p.lo, *p.hi, p.kind, 0,
+                               *fld)
             for ci, nv, mn, mx in p.leaves:
                 leaves += LEAF.pack(ci, nv, *mn, *mx)
             nleaf += len(p.leaves)
@@ -679,6 +687,11 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
         c = (covers or {}).get(i)
         at = NO_COVER
         if c is not None and c.runs:
+            fld = pieces[stem].field
+            if fld is None or (c.res_x, c.res_z) != tuple(fld[4:6]):
+                # the runtime refuses the whole file for it (terraindig::Parse): a cover is measured on the piece's field
+                raise ValueError(f'placement {i} ({stem}): cover measured on a {c.res_x}x{c.res_z} field, its piece\'s '
+                                 f'field is {"none" if fld is None else "%dx%d" % tuple(fld[4:6])}')
             at = len(cover) // 4
             cover += struct.pack('<3I', c.res_x, c.res_z, len(c.runs))
             for start, ceil in c.runs:
@@ -745,7 +758,7 @@ def unpack(data: bytes) -> dict:
                 at += 4 + 4 * n
         pieces.append({'name': strings[r[0]:end].decode('ascii'), 'first_leaf': r[1], 'leaf_count': r[2],
                        'hard_first': r[3], 'hard_count': r[4], 'min': r[6:9], 'max': r[9:12], 'gaps': lists,
-                       'kind': r[12], 'flags': r[13]})
+                       'kind': r[12], 'flags': r[13], 'field': (*r[14:18], *r[18:20]) if r[18] else None})
     return {'kind': kind, 'flags': flags, 'hash': h, 'rect': tuple(rect), 'pieces': pieces,
             'instances': [{'piece': r[0], 'record': r[1], 'pos': r[2:5], 'rot': r[5:8], 'min': r[8:11],
                            'max': r[11:14], 'flags': r[14], 'cover': cover_of(r[15])} for r in rows(1, INST)],
@@ -783,30 +796,45 @@ def ground_covers(mad: bytes, terrain: list, pieces: set[int]) -> dict:
     return dig_cover.covers(bigmap.Marc.parse(mad).get('collision.hkt'), terrain, pieces)
 
 
+def underlay_fields(mad: bytes) -> dict[str, tuple]:
+    """Per model of an underlaid MAD: its underlay field (map_underlay.field_of) as (x0, z0, sx, sz, heights (res_x,
+    res_z)) in the model's space. A MAD without underlay, or not an hknp one: {}."""
+    import bigmap
+    import hkfile
+    import hkheightfield
+    import map_underlay
+    tf = hkfile.read(bigmap.Marc.parse(mad).get('collision.hkt'))
+    if tf.find_root_variant('hknpPhysicsSceneData') is None:
+        # Not an hknp (Havok 2020.1) physics file: IG_DESERT508 and NG_DLC_EDFROOM03 ship a 2015.1 classic hkp one
+        # (root hkpPhysicsData, section names TSTR / TNAM / FSTR / TBOD). The underlay tool (map_underlay) only makes
+        # hknp ground shapes, so such a MAD never has one: no field, the same as a MAD without underlay.
+        return {}
+    fields: dict[str, tuple] = {}
+    for b in hkfile.Physics(tf).bodies():
+        got = map_underlay.field_of(b.shape) if map_underlay.TAG in b.name else None
+        if got is not None:
+            r = hkheightfield.read(got[0])
+            fields[b.name.split('.', 1)[0].lower()] = (got[1], got[2], r.sx, r.sz, r.h)
+    return fields
+
+
+def ground_fields(mad: bytes, terrain: set[str]) -> dict[str, tuple]:
+    """Per terrain piece (model) of an underlaid MAD: what identifies its field at run time (Piece.field: x0, z0, sx,
+    sz, res_x, res_z; src/terrain_destruct.cpp FindField takes the one field of the model that matches it)."""
+    return {m: (x0, z0, sx, sz, *h.shape) for m, (x0, z0, sx, sz, h) in underlay_fields(mad).items() if m in terrain}
+
+
 def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
     """Per terrain piece (model) of an underlaid MAD: per instance count of its ground compound shapes (ascending), the
     gap of every instance (instance_gap); compounds of one count merged by their worst gap per index (the runtime
     tells a compound by its instance count). A MAD without underlay: {}."""
     import numpy as np
     import bigmap
-    import hkfile
-    import hkheightfield
     import map_underlay
-    hkt = bigmap.Marc.parse(mad).get('collision.hkt')
-    tf = hkfile.read(hkt)
-    if tf.find_root_variant('hknpPhysicsSceneData') is None:
-        # Not an hknp (Havok 2020.1) physics file: IG_DESERT508 and NG_DLC_EDFROOM03 ship a 2015.1 classic hkp one
-        # (root hkpPhysicsData, section names TSTR / TNAM / FSTR / TBOD). The underlay tool (map_underlay) only makes
-        # hknp ground shapes, so such a MAD never has one: no gap lists, the same as a MAD without underlay.
-        return {}
-    fields: dict[str, tuple] = {}
-    for b in hkfile.Physics(tf).bodies():
-        if map_underlay.TAG not in b.name or b.shape is None:
-            continue
-        r = hkheightfield.read(b.shape)
-        fields[b.name.split('.', 1)[0].lower()] = (b.position[0], b.position[2], r.sx, r.sz, r.h)
+    fields = underlay_fields(mad)
     if not fields:
         return {}
+    hkt = bigmap.Marc.parse(mad).get('collision.hkt')
     shapes = map_underlay.Shapes(hkt)
     t = shapes.tag
     out: dict[str, dict[int, list[float]]] = {}

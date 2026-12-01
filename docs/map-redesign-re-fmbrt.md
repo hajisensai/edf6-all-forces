@@ -114,3 +114,14 @@ stride 0x18：`f32 pos[3] + f32 normal[3]`（`0x10DA95 mov r9d,0x18`；docs/fmb-
 - 碰撞材质下标 0..5 的含义，以及 hkpNamedMeshMaterial 的名字。
 - 联机时 0x542860 在每个客户端是否都会执行。
 - 0x542860 函数头目前没有被钩（只有 damagestats 改写了调用点），但新钩子需要和 damagestats 的 AreaHook 一起实测执行顺序。
+
+## 6. 插件实现：挖坑在游戏线程与重绘线程的分工（2026-12-01）
+
+- 实机第 4 轮（build cc800757）单次挖坑占游戏线程 15–188 ms。分解（`plugin_runA.log` 计时）：主耗时是取地面高度 `Surface`——每个样点、每个下沉点都线性扫整片叶子（城市块地面 mesh 约 2.4 万三角形、跨整张图），约 0.34 ms/点；其次是整叶复制重切（`Rebuild` / `RebuildMdb`）。
+- 现在：
+  - `terraindig::SurfaceIndex`（`src/terrain_destruct_logic.h`）把叶子三角形按 x/z 均匀格分桶，在载入线程建好（城市块在首次解析时建）；结果与 `SurfaceOn` 逐位相同（`tests/terrain_destruct_test.cpp` `TestSurfaceIndex`）。
+  - 状态（depths、托底场样点、地面 mesh 实例开关）仍在游戏线程同步改，各机同一时刻一致；联机的 Digest / Snapshot / 哈希不变。
+  - 重绘交给一个后台线程：游戏线程按 FIFO 发「深度增量」和「重绘某叶」，线程维护每个放置的 depths 镜像，按它重切；游戏线程每 tick 在 `kPublishBudgetMs`（2 ms）内发布最新一代的结果（旧代、放置已重置 / 离开的结果丢弃，按 `Placed::epoch` 与每叶 `gens` 判）。
+  - 地面 mesh 实例的射线（`DisableGroundOver`）排队，每 tick 在 `kRayBudgetMs`（1 ms）内做，做时核对该点仍挖着。
+  - 叶子重切超过 `kMaxVertices`：不再拒掉整个事件（拒掉要等重切做完才知道，重切已不在游戏线程），状态照挖、该叶保留上一次的画面并记一行。逻辑状态各机仍一致，只差画面。
+- 日志：事件行带「%.2f ms on the game thread」，首次解析带「resolved in %.1f ms」，`Debug=1` 时每次发布带工作线程耗时和发布耗时。

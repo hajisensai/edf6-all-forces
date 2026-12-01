@@ -383,12 +383,17 @@ class Builder:
 
     # ---- a compound
 
-    def compound(self, shapes: list[Block], domains: list[np.ndarray], bits: list[int], string_obj: Block) -> Block:
+    def compound(self, shapes: list[Block], domains: list[np.ndarray], bits: list[int], string_obj: Block,
+                 translations: list[tuple[float, float, float]] | None = None) -> Block:
+        """A compound of `shapes`, each instance unrotated and unscaled at its `translations` entry (none: the origin);
+        `domains` the instances' boxes in the compound's space, `bits` their shapes' numShapeKeyBits."""
         tf = self.tf
         n = len(shapes)
         inst = tf.new('hkFreeListArrayElement<hknpShapeInstance>', n)
-        for e, sh in zip(inst, shapes):
+        for k, (e, sh) in enumerate(zip(inst, shapes)):
             e['rotation'].set_vec((0.0, 0.0, 0.0, 1.0))
+            if translations is not None:
+                e['translation'].set_vec(translations[k])
             e['leafIndex'].set_int(0xFFFF)
             e['flags'].set_int(0x40)
             e['scale'].set_vec((1.0, 1.0, 1.0))

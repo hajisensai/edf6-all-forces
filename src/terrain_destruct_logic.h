@@ -6,7 +6,7 @@
 //    bounds / the FNV-1a 64 of every byte but the hash's own (FileHash); NoDig: outside the dig rectangle (the boundary ring, nothing else);
 //    HardFootprint: inside a building's footprint box (it digs as hardness 3); Hardness: 0..3 of a piece's layer (out
 //    of range: 3, the hardest); GroundGap: how far one instance of a piece's ground compound lies over the underlay
-//    field (+inf: unknown), the runtime hands an instance to the field only when it lies on it (kGapMost); Covered:
+//    field (false: the installer measured no such instance), the runtime hands an instance to the field only when it lies on it (kGapMost); Covered:
 //    other ground lies over a placement's sample under a blast's sphere top (the ray from over the blast meets that
 //    ground first: the piece under it is not dug; pylib/dig_cover.py measures it at install time).
 //  - A blast (Blast, in the piece's model space) digs CentreDepth = scale x radius x min(1, damage / damageRef) /
@@ -35,10 +35,13 @@ constexpr std::uint32_t kMaxVertices=65535;   // u16 indices: a leaf's vertex bu
 
 // ---------------------------------------------------------------------------------------------------- DESTRUCT
 constexpr char kMagic[4]={'D','S','T','R'};
-constexpr std::uint32_t kVersion=5;   // 5: the covers section (4: model-block pieces and the meshes section; 3: the hash covers the whole file but itself)
+constexpr std::uint32_t kVersion=6;   // 6: the piece's underlay field (5: the covers section; 4: model-block pieces and the meshes section; 3: the hash covers the whole file but itself)
 constexpr std::size_t kHeader=0x70;
 constexpr std::size_t kHashAt=0x10;   // u64, the FNV-1a 64 of [0, 0x10) then [0x18, end)
-struct Piece { std::uint32_t nameOff,firstLeaf,leafCount,hardFirst,hardCount,firstGap; float lo[3],hi[3]; std::uint32_t kind,flags; };
+// Piece::field: the model's underlay field as the installer wrote it (tools/make_destruct_data.py ground_fields): its
+// first sample's x / z and its steps in the model's space, its samples (resX 0: the piece has none and is not dug).
+struct Field { float x0,z0,sx,sz; std::uint32_t resX,resZ; };
+struct Piece { std::uint32_t nameOff,firstLeaf,leafCount,hardFirst,hardCount,firstGap; float lo[3],hi[3]; std::uint32_t kind,flags; Field field; };
 struct Instance { std::uint32_t piece,record; float pos[3],rot[3],wlo[3],whi[3]; std::uint32_t flags,cover; };   // cover: kNoCover or a covers word
 struct Leaf { std::uint32_t chunk,verts; float lo[3],hi[3]; };
 struct Box { float cx,cz,hx,hz,c,s; std::uint32_t record; std::uint16_t category,kind; };
@@ -47,7 +50,7 @@ struct Hard { std::uint16_t slice; std::uint8_t hardness,source; };
 // time (counts, stride, the decoded position bounds in the mesh's own space), and the mesh's space into the model's:
 // model = x * m[0..2] + y * m[3..5] + z * m[6..8] + m[9..11].
 struct MeshLeaf { std::uint32_t object,mesh,verts,indices,stride,topology; float lo[3],hi[3]; float m[12]; };
-static_assert(sizeof(Piece)==0x38 && sizeof(MeshLeaf)==0x60 && sizeof(Instance)==0x40 && sizeof(Leaf)==0x20 && sizeof(Box)==0x20 && sizeof(Hard)==4,
+static_assert(sizeof(Piece)==0x50 && sizeof(MeshLeaf)==0x60 && sizeof(Instance)==0x40 && sizeof(Leaf)==0x20 && sizeof(Box)==0x20 && sizeof(Hard)==4,
               "DESTRUCT records");
 constexpr std::uint32_t kPieceFmb=0,kPieceBlock=1;   // Piece::kind: an FMB ground tile, an mdx model block
 constexpr std::uint32_t kTopologyList=4,kTopologyStrip=5;   // MeshLeaf::topology (the mesh record's +0x60)
@@ -141,7 +144,9 @@ inline Load Parse(const unsigned char* p,std::size_t n,Destruct& out) {
         Cover& c=out.covers[k];
         c.resX=w[at];c.resZ=w[at+1];
         const std::uint32_t runs=w[at+2];
-        if(c.resX<2 || c.resZ<2 || c.resX>0x10000 || c.resZ>0x10000 || !runs)return Load::range;
+        // measured on its piece's field: the one the run time digs (FindField matches Piece::field)
+        const Field& f=out.pieces[out.instances[k].piece].field;
+        if(c.resX!=f.resX || c.resZ!=f.resZ || c.resX<2 || c.resZ<2 || c.resX>0x10000 || c.resZ>0x10000 || !runs)return Load::range;
         const std::uint64_t samples=static_cast<std::uint64_t>(c.resX)*c.resZ;
         std::uint64_t q=static_cast<std::uint64_t>(at)+3,next=0;
         for(std::uint32_t r=0;r<runs;++r) {
@@ -202,22 +207,23 @@ inline bool HardFootprint(const Destruct& d,float x,float z) noexcept {
     for(const Box& b:d.boxes)if(InBox(b,x,z))return true;
     return false;
 }
-// The gap (m) instance `index` of the piece's ground compound of `count` instances lies over the underlay field;
-// +inf when the data has no such compound (no list of that count) or no such index.
-inline float GroundGap(const Destruct& d,std::uint32_t piece,std::uint32_t count,std::uint32_t index) noexcept {
-    if(piece>=d.pieces.size() || d.pieces[piece].firstGap==kNoGaps)return INFINITY;
+// The gap (m) instance `index` of the piece's ground compound of `count` instances lies over the underlay field, in
+// *gap (+inf: the installer found part of it off the field, map_underlay.instance_gap). False when the installer measured no such instance (no such piece, no list of that count, no such index):
+// nothing is known of how it stands, *gap untouched.
+inline bool GroundGap(const Destruct& d,std::uint32_t piece,std::uint32_t count,std::uint32_t index,float* gap) noexcept {
+    if(piece>=d.pieces.size() || d.pieces[piece].firstGap==kNoGaps)return false;
     std::size_t at=d.pieces[piece].firstGap;
     const std::uint32_t lists=d.gaps[at++];
     for(std::uint32_t k=0;k<lists;++k) {
         const std::uint32_t n=d.gaps[at];
         if(n==count) {
-            if(index>=n)return INFINITY;
-            float g;std::memcpy(&g,&d.gaps[at+1+index],4);
-            return g;
+            if(index>=n)return false;
+            std::memcpy(gap,&d.gaps[at+1+index],4);
+            return true;
         }
         at+=1+static_cast<std::size_t>(n);
     }
-    return INFINITY;
+    return false;
 }
 // Whether a ray shot down from model height `top` (a blast's sphere top) over sample (i, j) of instance `instance`'s
 // field meets other ground before the piece: the installer's ceiling there lies under `top`. An instance with no cover,
@@ -234,10 +240,13 @@ inline bool Covered(const Destruct& d,std::uint32_t instance,std::int32_t i,std:
     float ceiling;std::memcpy(&ceiling,&d.coverWords[r.first+(at-r.at)],4);
     return ceiling<top;
 }
-// The instance's cover was measured on a field of resX x resZ samples (none: any field).
-inline bool CoverFits(const Destruct& d,std::uint32_t instance,std::int32_t resX,std::int32_t resZ) noexcept {
-    if(instance>=d.covers.size() || !d.covers[instance].resX)return true;
-    return static_cast<std::int32_t>(d.covers[instance].resX)==resX && static_cast<std::int32_t>(d.covers[instance].resZ)==resZ;
+// Whether a field found at run time is the piece's (Piece::field): its first sample at (x0, z0) of the model within
+// kFieldAt, the same steps (kFieldStep) and samples. A piece with no field matches none.
+constexpr float kFieldAt=0.05f,kFieldStep=1e-4f;
+inline bool FieldIs(const Field& want,float x0,float z0,float sx,float sz,std::int32_t resX,std::int32_t resZ) noexcept {
+    return want.resX!=0 && static_cast<std::int64_t>(want.resX)==resX && static_cast<std::int64_t>(want.resZ)==resZ &&
+           std::fabs(x0-want.x0)<=kFieldAt && std::fabs(z0-want.z0)<=kFieldAt && std::fabs(sx-want.sx)<=kFieldStep &&
+           std::fabs(sz-want.sz)<=kFieldStep;
 }
 
 // The debug keys (terrain_destruct.cpp DebugKey / DesyncKey), read once a game frame. A press is the key going down
@@ -389,23 +398,110 @@ static_assert(sizeof(Vertex)==0x18,"FMB vertex stride");
 // Which diagonal each quad of the grid is cut by: (i, j) - (i + 1, j + 1). Collision and render use the same one.
 constexpr bool kFold=true;
 
+// The height at (x, z) of triangle a b c seen from above, false off it (a vertical one: off).
+inline bool OnTriangle(const float* a,const float* b,const float* c,float x,float z,float* h) noexcept {
+    const float d=(b[0]-a[0])*(c[2]-a[2])-(c[0]-a[0])*(b[2]-a[2]);
+    if(std::fabs(d)<1e-12f)return false;
+    const float u=((x-a[0])*(c[2]-a[2])-(c[0]-a[0])*(z-a[2]))/d;
+    const float w=((b[0]-a[0])*(z-a[2])-(x-a[0])*(b[2]-a[2]))/d;
+    const float e=-1e-5f;
+    if(u<e || w<e || u+w>1.0f-e)return false;
+    *h=a[1]+u*(b[1]-a[1])+w*(c[1]-a[1]);
+    return true;
+}
 // The ground's height at (x, z) on a triangle list, false off every triangle (the highest when several cover it).
 inline bool SurfaceOn(const std::vector<Vertex>& v,const std::vector<std::uint16_t>& idx,float x,float z,float* y) noexcept {
     bool any=false;
     for(std::size_t t=0;t+2<idx.size();t+=3) {
         if(idx[t]>=v.size() || idx[t+1]>=v.size() || idx[t+2]>=v.size())continue;
-        const float* a=v[idx[t]].p;const float* b=v[idx[t+1]].p;const float* c=v[idx[t+2]].p;
-        const float d=(b[0]-a[0])*(c[2]-a[2])-(c[0]-a[0])*(b[2]-a[2]);
-        if(std::fabs(d)<1e-12f)continue;
-        const float u=((x-a[0])*(c[2]-a[2])-(c[0]-a[0])*(z-a[2]))/d;
-        const float w=((b[0]-a[0])*(z-a[2])-(x-a[0])*(b[2]-a[2]))/d;
-        const float e=-1e-5f;
-        if(u<e || w<e || u+w>1.0f-e)continue;
-        const float h=a[1]+u*(b[1]-a[1])+w*(c[1]-a[1]);
+        float h=0.0f;
+        if(!OnTriangle(v[idx[t]].p,v[idx[t+1]].p,v[idx[t+2]].p,x,z,&h))continue;
         if(!any || h>*y){*y=h;any=true;}
     }
     return any;
 }
+
+// A leaf's triangles (every mesh's) bucketed on a uniform x / z grid, so the height under a point looks at the few
+// triangles over its cell, not at every triangle of the leaf (a city block's ground mesh has ~24 000 of them and spans
+// the map: the dig asked each one for each sample, live round 4 2026-12-01: 15..188 ms a blast). A triangle goes in
+// every cell its x / z box meets, the box widened past OnTriangle's edge tolerance, so At gives exactly SurfaceOn's
+// answer over all the meshes (the same triangles hold the point, the same arithmetic, the highest taken).
+struct SurfaceIndex {
+    struct Ref { std::uint32_t mesh,at; };   // meshes[mesh][at..at+2]
+    float x0=0.0f,z0=0.0f,cx=1.0f,cz=1.0f;
+    std::int32_t nx=0,nz=0;
+    std::vector<std::uint32_t> first;   // cell (i, j) = j * nx + i: refs [first[c], first[c + 1])
+    std::vector<Ref> refs;
+
+    static constexpr std::int32_t kMostCells=1024;   // a side at most
+    // The widening of a triangle's box: OnTriangle takes a point up to 1e-5 of the triangle's size past its edges.
+    static float Pad(float size) noexcept { return 1e-3f+1e-4f*size; }
+    // The cell of a coordinate, clamped to the grid (floor is monotonic: a point inside a triangle's widened box falls
+    // in one of the box's cells).
+    static std::int32_t Cell(float v,float o,float c,std::int32_t n) noexcept {
+        const float f=std::floor((v-o)/c);
+        return f<0.0f ? 0 : f>=static_cast<float>(n-1) ? n-1 : static_cast<std::int32_t>(f);
+    }
+
+    void Build(const std::vector<Vertex>& v,const std::vector<std::vector<std::uint16_t>>& meshes) {
+        *this=SurfaceIndex{};
+        struct Box { float lo[2],hi[2]; Ref r; };
+        std::vector<Box> boxes;
+        float lo[2]={INFINITY,INFINITY},hi[2]={-INFINITY,-INFINITY};
+        for(std::size_t m=0;m<meshes.size();++m) {
+            const std::vector<std::uint16_t>& idx=meshes[m];
+            for(std::size_t t=0;t+2<idx.size();t+=3) {
+                if(idx[t]>=v.size() || idx[t+1]>=v.size() || idx[t+2]>=v.size())continue;
+                const float* a=v[idx[t]].p;const float* b=v[idx[t+1]].p;const float* c=v[idx[t+2]].p;
+                if(std::fabs((b[0]-a[0])*(c[2]-a[2])-(c[0]-a[0])*(b[2]-a[2]))<1e-12f)continue;   // never OnTriangle
+                Box x{};
+                x.lo[0]=std::min({a[0],b[0],c[0]});x.hi[0]=std::max({a[0],b[0],c[0]});
+                x.lo[1]=std::min({a[2],b[2],c[2]});x.hi[1]=std::max({a[2],b[2],c[2]});
+                if(!std::isfinite(x.lo[0]+x.hi[0]+x.lo[1]+x.hi[1]))continue;
+                const float pad=Pad(std::max(x.hi[0]-x.lo[0],x.hi[1]-x.lo[1]));
+                for(int k=0;k<2;++k){x.lo[k]-=pad;x.hi[k]+=pad;lo[k]=std::min(lo[k],x.lo[k]);hi[k]=std::max(hi[k],x.hi[k]);}
+                x.r={static_cast<std::uint32_t>(m),static_cast<std::uint32_t>(t)};
+                boxes.push_back(x);
+            }
+        }
+        if(boxes.empty())return;
+        // about one triangle a cell, the cells as square as the box allows
+        const float ex=std::max(hi[0]-lo[0],1e-3f),ez=std::max(hi[1]-lo[1],1e-3f);
+        const double side=std::sqrt(static_cast<double>(boxes.size())/(static_cast<double>(ex)*static_cast<double>(ez)));
+        nx=static_cast<std::int32_t>(std::clamp<double>(std::ceil(static_cast<double>(ex)*side),1.0,kMostCells));
+        nz=static_cast<std::int32_t>(std::clamp<double>(std::ceil(static_cast<double>(ez)*side),1.0,kMostCells));
+        x0=lo[0];z0=lo[1];cx=ex/static_cast<float>(nx);cz=ez/static_cast<float>(nz);
+        const std::size_t cols=static_cast<std::size_t>(nx);
+        std::vector<std::uint32_t> at(cols*static_cast<std::size_t>(nz)+1,0);
+        for(const Box& b:boxes)
+            for(std::int32_t j=Cell(b.lo[1],z0,cz,nz);j<=Cell(b.hi[1],z0,cz,nz);++j)
+                for(std::int32_t i=Cell(b.lo[0],x0,cx,nx);i<=Cell(b.hi[0],x0,cx,nx);++i)
+                    ++at[static_cast<std::size_t>(j)*cols+static_cast<std::size_t>(i)+1];
+        for(std::size_t c=1;c<at.size();++c)at[c]+=at[c-1];
+        first=at;
+        refs.resize(at.back());
+        for(const Box& b:boxes)
+            for(std::int32_t j=Cell(b.lo[1],z0,cz,nz);j<=Cell(b.hi[1],z0,cz,nz);++j)
+                for(std::int32_t i=Cell(b.lo[0],x0,cx,nx);i<=Cell(b.hi[0],x0,cx,nx);++i)
+                    refs[at[static_cast<std::size_t>(j)*cols+static_cast<std::size_t>(i)]++]=b.r;
+    }
+    // The highest of the leaf's triangles over (x, z) (SurfaceOn over every mesh), false off them all.
+    bool At(const std::vector<Vertex>& v,const std::vector<std::vector<std::uint16_t>>& meshes,float x,float z,
+            float* y) const noexcept {
+        if(!nx || !std::isfinite(x) || !std::isfinite(z))return false;
+        const std::size_t c=static_cast<std::size_t>(Cell(z,z0,cz,nz))*static_cast<std::size_t>(nx)+
+                            static_cast<std::size_t>(Cell(x,x0,cx,nx));
+        bool any=false;
+        for(std::uint32_t k=first[c];k<first[c+1];++k) {
+            const Ref& r=refs[k];
+            const std::vector<std::uint16_t>& idx=meshes[r.mesh];
+            float h=0.0f;
+            if(!OnTriangle(v[idx[r.at]].p,v[idx[r.at+1]].p,v[idx[r.at+2]].p,x,z,&h))continue;
+            if(!any || h>*y){*y=h;any=true;}
+        }
+        return any;
+    }
+};
 
 namespace detail {
 struct P2 { float x,z; };

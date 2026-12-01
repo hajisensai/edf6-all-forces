@@ -17,7 +17,7 @@
 | 偏移 | 类型 | 含义 |
 |---|---|---|
 | 0x00 | char[4] | `DSTR` |
-| 0x04 | u32 | 版本 5（2026-12-01：v5 = 加 covers 段，instance 末字为其覆盖表偏移；2026-11-30：v4 = 加 kind 1 模型块和 meshes 段；v3 = 哈希改为覆盖整个文件除哈希字段本身；v2 = 楼底座改硬度 3、只边界环禁挖、加 gaps 段。旧版本文件运行时一律拒读，不兼容） |
+| 0x04 | u32 | 版本 6（2026-12-01：v6 = piece 加托底场 field，piece 记录 0x38 → 0x50；v5 = 加 covers 段，instance 末字为其覆盖表偏移；2026-11-30：v4 = 加 kind 1 模型块和 meshes 段；v3 = 哈希改为覆盖整个文件除哈希字段本身；v2 = 楼底座改硬度 3、只边界环禁挖、加 gaps 段。旧版本文件运行时一律拒读，不兼容） |
 | 0x08 | u32 | 来源：0 原版，1 MOD 地图（Mods/MAP 的 MAC），2 导入地图（有 MAPINFO.JSON） |
 | 0x0C | u32 | flags，0 |
 | 0x10 | u64 | FNV-1a 64，算 [0x00, 0x10) 接 [0x18, 文件尾)：除本字段 8 字节外的全部字节（magic、版本、来源、flags、挖掘矩形、段表、正文）；联机时成员间比对用 |
@@ -32,9 +32,9 @@
 | 0x60 | u32×2 | meshes：个数, 偏移（v4 新增） |
 | 0x68 | u32×2 | covers：u32 个数, 偏移（v5 新增；各段偏移都 >= 0x70） |
 
-piece（0x38，每个不同的地形块一条，按名字排序）：`u32 name_off`（strings 内，NUL 结尾 ASCII，小写，不带扩展名；kind 0 的文件名为 `NAME.upper() + ".FMB"`，kind 1 的模型为地图 RAB 里的 `<name>.mdb`），
+piece（0x50，每个不同的地形块一条，按名字排序）：`u32 name_off`（strings 内，NUL 结尾 ASCII，小写，不带扩展名；kind 0 的文件名为 `NAME.upper() + ".FMB"`，kind 1 的模型为地图 RAB 里的 `<name>.mdb`），
 `u32 first_leaf, leaf_count, hard_first, hard_count, first_gap`（gaps 段内的 u32 下标；`0xFFFFFFFF` = 无离地距离表），`f32 min[3], max[3]`（模型空间 AABB，由全部顶点算出），
-`u32 kind`（0 = FMB 地块，1 = mdx 模型块），`u32 flags`（0）。**kind 1 时 `first_leaf` / `leaf_count` 指 meshes 段**（不是 leaves 段）；min / max 是全部入选 mesh 的顶点经各自矩阵 m 后的模型空间 AABB。
+`u32 kind`（0 = FMB 地块，1 = mdx 模型块），`u32 flags`（0），`f32 field_x0, field_z0, field_sx, field_sz`、`u32 field_res_x, field_res_z`（v6 新增：安装器给该块写的托底场，模型空间第一个样点、步长、样点数；res 为 0 = 该块没有托底场，运行时不挖）。**kind 1 时 `first_leaf` / `leaf_count` 指 meshes 段**（不是 leaves 段）；min / max 是全部入选 mesh 的顶点经各自矩阵 m 后的模型空间 AABB。
 
 instance（0x40，每条放置地形块的 mapb 记录一条）：`u32 piece, record`（mapb 记录序号），`f32 pos[3], rot_deg[3]`（mapb +0x04 / +0x10），
 `f32 world_min[3], world_max[3]`，`u32 flags`（bit0 = 有 x/z 倾斜，此时 world AABB 是包围球），`u32 cover`（covers 段内的 u32 下标；`0xFFFFFFFF` = 无覆盖）。
@@ -64,7 +64,9 @@ covers（u32 数组，v5 新增）：每个有覆盖的放置在 `cover` 处一�
 由 `pylib/dig_cover.py` 从安装后的 MAD 算出，`make_destruct_data.ground_covers` 写入；只算挖得到的放置（模型只放置一次的）。
 运行时（`terraindig::Covered`）：爆炸球顶（模型 y = 球心 y + 半径）高于某样点的天花板，即「从爆炸上方竖直向下的射线先打到别的地面」，该样点不挖；
 桥面这类比球顶还高的天花板下照挖。`COVER_MIN` 取全部爆炸叠加的最大下陷深度，所以覆盖与房间里挖的先后无关，是安装后地图的固定事实，各机一致。
-运行时还核对 `res_x / res_z` 与实际托底场一致（`CoverFits`），不一致记一行、该块不挖。
+安装器只按该块自己的托底场（piece 的 field）量覆盖，`res_x / res_z` 必须等于 field 的 res（生成时不等就报错不写，运行时 Parse 不等整份拒读）。
+运行时按 field 在 Havok 世界里精确找这块的托底场（`FindField` / `terraindig::FieldIs`：方向同放置、第一个样点和步长对上、样点数相等；不再取找到的第一个高度场。2026-12-01 实机第 4 轮 CRATER601 / KOUSOU 取到别的模型的场，覆盖表尺寸对不上而整块不挖）。对上的场不是恰好一个（零个或多个）就记一行原因、该块不挖。
+托底场写成单 instance 的 hknpCompoundShape（instance 平移 = (x0, 0, z0)，body position 为 0）：游戏合并一个模型的 body 时丢掉 body 自己的 position，只留 instance 的变换（`pylib/map_underlay.py` 的 `wrap` / `field_of`）。
 
 box（0x20，楼底座硬矩形）：`f32 cx, cz, hx, hz, cos, sin`，`u32 record`（mapb 记录序号），`u16 category`（def 类型），`u16 kind`（0 绕 y 旋转，1 倾斜记录的保守正方形）。
 点 (x, z) 在内：`dx = x − cx; dz = z − cz; u = dx·cos − dz·sin; v = dx·sin + dz·cos; |u| ≤ hx && |v| ≤ hz`。

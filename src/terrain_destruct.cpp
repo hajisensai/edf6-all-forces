@@ -55,11 +55,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <map>
 #include <memory>
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace crew {
@@ -98,8 +100,12 @@ using terraindig::hk::kInstanceFlags;
 using terraindig::hk::kInstanceEnabled;
 constexpr float kFieldMismatch=0.5f;   // m a field sample may sit under its render surface and still be dug with it
 constexpr int kMostLogs=64;
+constexpr int kMostShallowLogs=8;   // blasts too small to dig (HostBlasts): kept off kMostLogs' budget
 constexpr std::size_t kMostHeard=256;   // blasts waiting for the tick (a frame of more is cut)
 constexpr ULONGLONG kRetireFrames=3;     // frames a retired chunk image lives on (the render thread may still draw it)
+// The game thread's share of a dig, per tick: the dug geometry built by the redraw worker published, the ground mesh's
+// rays cast, each until its budget is spent (at least one each tick: a large leaf's buffers take what they take).
+constexpr double kPublishBudgetMs=2.0,kRayBudgetMs=1.0;
 // City model blocks (docs/map-redesign-re-mdxground.md): each MDB mesh is built by 0x1106050(meshRec, device, p3,
 // material, MDB mesh header, p6) -> char, called from 0x1106360 alone (0x1106435). The mesh record (0x70): +0x18 the
 // index count, +0x58 the geometry object (0x140; +0x50 its shared_ptr control block, left alone), both read each frame
@@ -154,6 +160,7 @@ struct LeafCopy {
     std::vector<std::vector<std::uint16_t>> meshes;
     std::vector<MeshGrid> grids;
     float lo[3]={},hi[3]={};
+    terraindig::SurfaceIndex surface;   // its triangles by x / z cell (Surface), built with the copy
 };
 // A model block's mesh as the game built it (0x1106050): the MDB's vertex bytes, layout and triangle list, and what
 // its mesh record held then (put back when the block is whole again, and before the resource is destroyed).
@@ -209,6 +216,8 @@ struct Undo {
     std::map<unsigned char*,std::uint16_t> instances;          // ground mesh instance -> its original flags
     bool Empty() const noexcept { return samples.empty() && instances.empty(); }
 };
+std::atomic<std::uint64_t> epochs{0};
+std::uint64_t NextEpoch() noexcept { return ++epochs; }
 struct Placed {
     unsigned char* fmex=nullptr;
     std::uint32_t instance=0,piece=0;
@@ -225,12 +234,121 @@ struct Placed {
     std::unordered_map<unsigned char*,std::unique_ptr<Published>> published;   // by L
     terraindig::net::Applied applied;   // what of the room's ledger this placement has (terrain_destruct_net.h)
     std::set<std::uint32_t> offGround;   // ground mesh instances left on (logged once)
+    // The redraw worker's name for this placement's depths (a new one each time they start from whole: Forget), the
+    // latest redraw asked of each leaf (an older one built is not drawn), the dug points whose ground mesh ray waits.
+    std::uint64_t epoch=NextEpoch();
+    std::vector<std::uint64_t> gens;
+    std::deque<std::uint32_t> rays;
+    std::unordered_set<std::uint32_t> rayed;
 };
 SRWLOCK placeLock=SRWLOCK_INIT;   // everything below: attach / destructor (any thread) against the tick's digs
 std::map<std::uint32_t,Placed> placed;          // by DESTRUCT instance
 std::unordered_map<unsigned char*,std::uint32_t> byFmex;
 std::vector<std::unique_ptr<Published>> retired;
 std::vector<Undo> pending;   // a destroyed / replaced placement's Havok undo, put back by the game thread
+
+double NowMs() noexcept {
+    static const double perTick=[] { LARGE_INTEGER f;QueryPerformanceFrequency(&f);return 1000.0/static_cast<double>(f.QuadPart); }();
+    LARGE_INTEGER c;
+    QueryPerformanceCounter(&c);
+    return static_cast<double>(c.QuadPart)*perTick;
+}
+
+// ------------------------------------------------------------------------------------------- the redraw worker
+// A dig's state is the game thread's and changes at once, the same on every machine: the depths, the field's samples
+// (collision), the ground mesh's flags. Its drawing is not: a leaf rebuilt over the dug points is a copy of the whole
+// leaf cut on the grid (a city block's ground mesh spans its map, ~24 000 triangles), 15..188 ms a blast on the game
+// thread in live round 4 (2026-12-01). The worker builds it from a mirror of each placement's depths (the deltas sent
+// in order before each redraw: a redraw is built on the depths of its dig), the game thread publishes what was built
+// for the latest redraw asked of a leaf (PublishRedrawn). Every message is in one FIFO: a delta reaches the mirror
+// before the redraws after it; Forget drops a placement's mirror (its depths whole again, or it left).
+struct RedrawJob {
+    enum Kind : std::uint8_t { kDelta, kRedraw, kForget } kind=kDelta;
+    std::uint64_t epoch=0;
+    std::vector<std::pair<std::uint32_t,float>> delta;   // kDelta: grid key -> its depth now (0: whole again)
+    std::size_t leaf=0;                                  // kRedraw: the placement's leaf, the redraw's generation
+    std::uint64_t gen=0;
+    std::shared_ptr<const LeafCopy> copy;                // its original (a block's: in the model's space)
+    std::shared_ptr<const BlockCopy> block;              // a block's mesh as built (null: an FMB leaf)
+    terraindig::MeshLeaf ml{};                           // a block's mesh record in the dig data (its transform)
+    terraindig::Grid grid;
+};
+struct Redrawn {
+    std::uint64_t epoch=0,gen=0;
+    std::size_t leaf=0;
+    bool ok=false;   // false: the leaf would pass kMaxVertices
+    double ms=0.0;
+    std::vector<Vertex> v;
+    std::vector<std::vector<std::uint16_t>> m;
+    terraindig::mdb::Mesh b;
+};
+SRWLOCK workLock=SRWLOCK_INIT;   // work, done (placeLock may be held when taking it, never the other way)
+CONDITION_VARIABLE workWake=CONDITION_VARIABLE_INIT;
+std::deque<RedrawJob> work;
+std::vector<Redrawn> done;
+bool workerUp=false;
+
+DWORD WINAPI RedrawWorker(void*) {
+    std::unordered_map<std::uint64_t,terraindig::Depths> mirror;
+    for(;;) {
+        AcquireSRWLockExclusive(&workLock);
+        while(work.empty())SleepConditionVariableSRW(&workWake,&workLock,INFINITE,0);
+        RedrawJob j=std::move(work.front());
+        work.pop_front();
+        ReleaseSRWLockExclusive(&workLock);
+        if(j.kind==RedrawJob::kForget){mirror.erase(j.epoch);continue;}
+        terraindig::Depths& d=mirror[j.epoch];
+        if(j.kind==RedrawJob::kDelta) {
+            for(const auto& e:j.delta) {
+                if(e.second>0.0f)d[e.first]=e.second;
+                else d.erase(e.first);
+            }
+            continue;
+        }
+        Redrawn r;
+        r.epoch=j.epoch;r.gen=j.gen;r.leaf=j.leaf;
+        const double t0=NowMs();
+        r.ok=j.block ? terraindig::RebuildMdb(j.block->mesh,j.copy->verts,j.ml.m,j.grid,d,r.b)
+                     : terraindig::Rebuild(j.copy->verts,j.copy->meshes,j.grid,d,r.v,r.m);
+        r.ms=NowMs()-t0;
+        if(!r.ok){r.v.clear();r.m.clear();r.b=terraindig::mdb::Mesh{};}
+        AcquireSRWLockExclusive(&workLock);
+        done.push_back(std::move(r));
+        ReleaseSRWLockExclusive(&workLock);
+    }
+}
+bool StartRedrawWorker() noexcept {
+    const HANDLE t=CreateThread(nullptr,0,&RedrawWorker,nullptr,0,nullptr);
+    if(!t){Log("TERRAINDIG redraw worker not started (CreateThread error %lu)",GetLastError());return false;}
+    SetThreadPriority(t,THREAD_PRIORITY_BELOW_NORMAL);
+    CloseHandle(t);
+    workerUp=true;
+    return true;
+}
+// Any thread. A redraw replaces one of the same leaf still waiting (built later, on the later depths, it draws them
+// all); a Forget drops its placement's waiting messages.
+void Enqueue(RedrawJob&& j) noexcept {
+    if(!workerUp)return;
+    AcquireSRWLockExclusive(&workLock);
+    if(j.kind==RedrawJob::kRedraw)
+        work.erase(std::remove_if(work.begin(),work.end(),[&](const RedrawJob& w) {
+            return w.kind==RedrawJob::kRedraw && w.epoch==j.epoch && w.leaf==j.leaf; }),work.end());
+    else if(j.kind==RedrawJob::kForget)
+        work.erase(std::remove_if(work.begin(),work.end(),[&](const RedrawJob& w){ return w.epoch==j.epoch; }),work.end());
+    work.push_back(std::move(j));
+    ReleaseSRWLockExclusive(&workLock);
+    WakeConditionVariable(&workWake);
+}
+// The placement's depths start from whole again under a new epoch (placeLock held): what was asked of the old one is
+// neither built on nor drawn.
+void Forget(Placed& p) noexcept {
+    RedrawJob j;
+    j.kind=RedrawJob::kForget;j.epoch=p.epoch;
+    Enqueue(std::move(j));
+    p.epoch=NextEpoch();
+    p.gens.clear();p.rays.clear();p.rayed.clear();
+}
+std::deque<Redrawn> ready;   // built, not yet published (placeLock)
 
 // ------------------------------------------------------------------------------------------- the blasts and the room
 struct Heard { float centre[3]; float radius,damage; const void* gdi; ULONGLONG frame; };
@@ -387,6 +505,7 @@ std::shared_ptr<LeafCopy> CopyLeaf(void* device,const unsigned char* payload) {
         for(std::uint32_t k=0;k<nweight;++k)
             g.layer[k]=terraindig::DominantLayer(splat+static_cast<std::size_t>(k)*0x50,map,nmap);
     }
+    c->surface.Build(c->verts,c->meshes);   // the loader's thread: the dig asks it for every sample
     return c;
 }
 void* __fastcall BuildHook(void* task,void* device,const unsigned char* payload,void** out) {
@@ -591,6 +710,7 @@ void Restore(Placed& p) noexcept {
     ReleaseChunks(p);
     PutBack(p.undo);
     p.depths.clear();
+    Forget(p);
     p.applied=terraindig::net::Applied{};
 }
 // A placement leaving (its destructor, or placed again; placeLock held, any thread): its chunks drawn from themselves,
@@ -603,6 +723,7 @@ void HandOn(Placed& p) noexcept {
         p.undo=Undo{};
     }
     p.depths.clear();
+    Forget(p);
 }
 // The game thread: what leaving placements left, put back.
 void PutBackPending() noexcept {
@@ -698,18 +819,21 @@ const unsigned char* Body(const unsigned char* world,std::uint32_t id) noexcept 
     const unsigned char* b=bodies+static_cast<std::size_t>(index)*kBodySize;
     return Readable(b,kBodySize) && (At<std::uint32_t>(b,kBodyId)&0xFFFFFFu)==index ? b : nullptr;
 }
-// The piece's height field underlay: a field in the placement's space, its first sample near the piece's corner. The
-// field is one instance of the model's merged compound (terraindig::hk: the game merges a model's bodies when it builds
-// them), or a body of its own when it is the model's only shape: every body's shape tree is walked.
-bool FindField(Placed& p,std::size_t* fieldsSeen) noexcept {
-    *fieldsSeen=0;
+// The piece's height field underlay: the field in the placement's space that is the one the installer wrote for the
+// piece's model (Piece::field: its first sample, steps and samples; terraindig::FieldIs). The field is one instance of
+// the model's merged compound (terraindig::hk: the game merges a model's bodies when it builds them, the underlay a
+// compound of one instance that carries its place, pylib/map_underlay.py wrap), or a body of its own when it is the
+// model's only shape: every body's shape tree is walked. Two fields matching (two models' fields on one spot) are
+// refused: which one the piece's ground lies on cannot be told.
+struct FieldSearch { std::size_t seen=0,aligned=0,matching=0; float x0=0.0f,z0=0.0f; std::int32_t resX=0,resZ=0; };
+bool FindField(Placed& p,FieldSearch* fs) noexcept {
+    *fs=FieldSearch{};
     const unsigned char* world=HavokWorld();
     if(!world)return false;
     const auto bodies=At<const unsigned char*>(world,kWorldBodies);
     const std::uint32_t count=At<std::uint32_t>(world,kWorldBodyCount);
-    const terraindig::Piece& c=p.d->pieces[p.piece];
+    const terraindig::Field& want=p.d->pieces[p.piece].field;
     const auto readable=[](const void* q,std::size_t n){ return Readable(q,n); };
-    float best=1e30f;
     for(std::uint32_t k=0;bodies && k<count && k<0x400000;++k) {
         const unsigned char* b=bodies+static_cast<std::size_t>(k)*kBodySize;
         if(!Readable(b,kBodySize))continue;
@@ -723,7 +847,7 @@ bool FindField(Placed& p,std::size_t* fieldsSeen) noexcept {
             if(!Readable(shape,0xC0))return;
             auto* geom=At<unsigned char*>(shape,kShapeGeom);
             if(!geom || !Readable(geom,0x50) || At<const unsigned char*>(geom,0)!=image+kFieldGeomVtbl)return;
-            ++*fieldsSeen;
+            ++fs->seen;
             if(at.scaled)return;   // a scaled instance: its samples are not the grid the dig writes
             const float* s=reinterpret_cast<const float*>(shape+kShapeIntToFloat);
             const std::int32_t resX=At<std::int32_t>(geom,kGeomResX),resZ=At<std::int32_t>(geom,kGeomResZ);
@@ -737,16 +861,36 @@ bool FindField(Placed& p,std::size_t* fieldsSeen) noexcept {
             if(!aligned)return;
             float local[3];
             ToModel(p.m,at.t,local);
-            if(std::fabs(local[1])>1.0f || local[0]<c.lo[0]-1.0f || local[0]>c.hi[0]+1.0f || local[2]<c.lo[2]-1.0f ||
-               local[2]>c.hi[2]+1.0f)return;
-            const float off=std::fabs(local[0]-c.lo[0])+std::fabs(local[2]-c.lo[2]);
-            if(off>=best)return;
-            best=off;
+            if(std::fabs(local[1])>1.0f)return;
+            ++fs->aligned;
+            if(!terraindig::FieldIs(want,local[0],local[2],s[0],s[2],resX,resZ)) {
+                // the nearest by its first sample, for the log
+                const float off=std::fabs(local[0]-want.x0)+std::fabs(local[2]-want.z0);
+                if(!fs->resX || off<std::fabs(fs->x0-want.x0)+std::fabs(fs->z0-want.z0)){fs->x0=local[0];fs->z0=local[2];fs->resX=resX;fs->resZ=resZ;}
+                return;
+            }
+            if(++fs->matching>1)return;
             p.undo.field={top,shape,storage,resX,resZ,At<float>(geom,kGeomScale),At<float>(geom,kGeomOffset),local[1]};
             p.grid={local[0],local[2],s[0],s[2],resX,resZ};
         });
     }
-    return p.undo.field.storage!=nullptr;
+    if(fs->matching==1)return true;
+    p.undo.field={};
+    return false;
+}
+// Why FindField found no field of the piece (a line ending ": not dug"). `what`: after the instance number.
+void LogNoField(const Placed& p,const char* what,const FieldSearch& fs) noexcept {
+    const terraindig::Field& w=p.d->pieces[p.piece].field;
+    if(!w.resX){Log("TERRAINDIG instance %u%s: its piece has no underlay field in the dig data: not dug",p.instance,what);return;}
+    if(fs.matching>1) {
+        Log("TERRAINDIG instance %u%s: %zu height fields match its field %ux%u at %.2f %.2f: which one is its ground cannot be "
+            "told: not dug",p.instance,what,fs.matching,w.resX,w.resZ,static_cast<double>(w.x0),static_cast<double>(w.z0));
+        return;
+    }
+    Log("TERRAINDIG instance %u%s: none of %zu height fields (%zu along the placement) is its field %ux%u step %.3f x %.3f at "
+        "%.2f %.2f (the nearest: %dx%d at %.2f %.2f): not dug",p.instance,what,fs.seen,fs.aligned,w.resX,w.resZ,
+        static_cast<double>(w.sx),static_cast<double>(w.sz),static_cast<double>(w.x0),static_cast<double>(w.z0),fs.resX,fs.resZ,
+        static_cast<double>(fs.x0),static_cast<double>(fs.z0));
 }
 // A block's meshes: each MeshLeaf the one copy the build hook took of it in the piece's own model (the resource whose
 // holder was made under the piece's name: a block's placements are each another model of the same meshes, and two
@@ -778,6 +922,7 @@ bool ResolveBlockMeshes(Placed& p) noexcept {
         l->grids.resize(1);
         for(int a=0;a<3;++a){l->lo[a]=l->verts[0].p[a];l->hi[a]=l->verts[0].p[a];}
         for(const Vertex& v:l->verts)for(int a=0;a<3;++a){l->lo[a]=std::min(l->lo[a],v.p[a]);l->hi[a]=std::max(l->hi[a],v.p[a]);}
+        l->surface.Build(l->verts,l->meshes);
         p.chunks.push_back(found->rec);p.leaves.push_back(std::move(l));p.blocks.push_back(found);
     }
     ReleaseSRWLockShared(&dataLock);
@@ -789,33 +934,24 @@ bool ResolveBlockMeshes(Placed& p) noexcept {
     }
     return true;
 }
-// The installer measured what lies over the placement's field on the field it found (pylib/dig_cover.py); another
-// field (a MAD not the one the DESTRUCT was made from) would read that cover at the wrong samples: not dug.
-bool CoverFits(const Placed& p) noexcept {
-    if(terraindig::CoverFits(*p.d,p.instance,p.undo.field.resX,p.undo.field.resZ))return true;
-    const terraindig::Cover& c=p.d->covers[p.instance];
-    Log("TERRAINDIG instance %u: its cover was measured on a %ux%u field, the world's is %dx%d: not dug",p.instance,c.resX,
-        c.resZ,p.undo.field.resX,p.undo.field.resZ);
-    return false;
-}
-
 bool Resolve(Placed& p) noexcept {
     if(p.resolved)return p.usable;
     p.resolved=true;
+    const double t0=NowMs();
     const terraindig::Piece& c=p.d->pieces[p.piece];
     if(p.block) {
         if(!ResolveBlockMeshes(p))return false;
-        std::size_t fields=0;
-        if(!FindField(p,&fields)) {
-            Log("TERRAINDIG instance %u (block %s): no height field underlay found (%zu height fields in the world, none on "
-                "this block): not dug",p.instance,terraindig::PieceName(*p.d,c),fields);
+        FieldSearch fs;
+        if(!FindField(p,&fs)) {
+            char what[96];
+            std::snprintf(what,sizeof what," (block %s)",terraindig::PieceName(*p.d,c));
+            LogNoField(p,what,fs);
             return false;
         }
-        Log("TERRAINDIG instance %u (block %s): %zu meshes, field %dx%d step %.3f x %.3f at %.2f %.2f %.2f (model)",p.instance,
-            terraindig::PieceName(*p.d,c),p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,static_cast<double>(p.grid.sx),
-            static_cast<double>(p.grid.sz),static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),
-            static_cast<double>(p.grid.z0));
-        if(!CoverFits(p))return false;
+        Log("TERRAINDIG instance %u (block %s): %zu meshes, field %dx%d step %.3f x %.3f at %.2f %.2f %.2f (model), resolved in "
+            "%.1f ms",p.instance,terraindig::PieceName(*p.d,c),p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,
+            static_cast<double>(p.grid.sx),static_cast<double>(p.grid.sz),static_cast<double>(p.grid.x0),
+            static_cast<double>(p.undo.field.yBase),static_cast<double>(p.grid.z0),NowMs()-t0);
         p.usable=true;
         return true;
     }
@@ -838,17 +974,16 @@ bool Resolve(Placed& p) noexcept {
         Log("TERRAINDIG instance %u: %u of %u leaves without their copy: not dug",p.instance,missing,c.leafCount);
         return false;
     }
-    std::size_t fields=0;
-    if(!FindField(p,&fields)) {
-        Log("TERRAINDIG instance %u: no height field underlay found (%zu height fields in the world, none on this piece): not dug",
-            p.instance,fields);
+    FieldSearch fs;
+    if(!FindField(p,&fs)) {
+        LogNoField(p,"",fs);
         return false;
     }
-    Log("TERRAINDIG instance %u: %zu leaves, field %dx%d step %.3f x %.3f at %.2f %.2f %.2f (model), %s",p.instance,
-        p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,static_cast<double>(p.grid.sx),static_cast<double>(p.grid.sz),
-        static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),static_cast<double>(p.grid.z0),
-        p.undo.field.top==p.undo.field.shape ? "a body of its own" : "in the model's compound");
-    if(!CoverFits(p))return false;
+    Log("TERRAINDIG instance %u: %zu leaves, field %dx%d step %.3f x %.3f at %.2f %.2f %.2f (model), %s, resolved in %.1f ms",
+        p.instance,p.chunks.size(),p.undo.field.resX,p.undo.field.resZ,static_cast<double>(p.grid.sx),
+        static_cast<double>(p.grid.sz),static_cast<double>(p.grid.x0),static_cast<double>(p.undo.field.yBase),
+        static_cast<double>(p.grid.z0),p.undo.field.top==p.undo.field.shape ? "a body of its own" : "in the model's compound",
+        NowMs()-t0);
     p.usable=true;
     return true;
 }
@@ -859,10 +994,8 @@ bool Surface(const Placed& p,float x,float z,float* y) noexcept {
     float top=-1e30f;
     for(const auto& l:p.leaves) {
         if(x<l->lo[0]-1e-3f || x>l->hi[0]+1e-3f || z<l->lo[2]-1e-3f || z>l->hi[2]+1e-3f)continue;
-        for(const auto& mesh:l->meshes) {
-            float h=0.0f;
-            if(terraindig::SurfaceOn(l->verts,mesh,x,z,&h) && h>top){top=h;any=true;}
-        }
+        float h=0.0f;
+        if(l->surface.At(l->verts,l->meshes,x,z,&h) && h>top){top=h;any=true;}   // SurfaceOn over its meshes
     }
     if(any)*y=top;
     return any;
@@ -988,10 +1121,11 @@ void DisableGroundOver(Placed& p,const unsigned char* world,float x,float surfac
     if(!body)return;
     auto* top=At<unsigned char*>(body,kBodyShape);
     if(!top)return;
-    // This piece's: the body that holds its field (the model's merged compound), or one at the placement.
-    const float* t=reinterpret_cast<const float*>(body+kBodyPos);
-    if(top!=p.undo.field.top &&
-       (std::fabs(t[0]-p.m[12])>0.05f || std::fabs(t[1]-p.m[13])>0.05f || std::fabs(t[2]-p.m[14])>0.05f))return;
+    // Only this piece's own ground: the body that holds its field (the game merges a model's bodies into one compound,
+    // terraindig::hk), the only body the installer measured the gaps of (make_destruct_data.ground_gaps: the field's
+    // model's bodies). Another model's body (a map's models all sit at the map's origin, so a body at the placement is
+    // no sign of the piece's) is no ground of this piece.
+    if(top!=p.undo.field.top)return;
     terraindig::hk::KeyHit kh;
     if(!terraindig::hk::KeyToInstance(top,key,p.undo.field.shape,[](const void* q,std::size_t n){ return Readable(q,n); },&kh))
         return;
@@ -1000,11 +1134,23 @@ void DisableGroundOver(Placed& p,const unsigned char* world,float x,float surfac
     auto& flags=*reinterpret_cast<std::uint16_t*>(inst+kInstanceFlags);
     if(!(flags&kInstanceEnabled) || p.undo.instances.count(inst))return;
     const std::uint32_t count=kh.count,index=kh.index;
-    const float gap=terraindig::GroundGap(*p.d,p.piece,static_cast<std::uint32_t>(count),index);
-    if(!(gap<=terraindig::kGapMost)) {
+    float gap=0.0f;
+    if(!terraindig::GroundGap(*p.d,p.piece,count,index,&gap)) {
+        // a mesh straight in the merged compound (a model's ground of one mesh body): turning it off takes it whole
         if(p.offGround.insert(index).second && logs++<kMostLogs)
-            Log("TERRAINDIG instance %u: ground mesh instance %u of %u stands %.2f m off the field: left on (not dug through)",
-                p.instance,index,count,static_cast<double>(gap));
+            Log("TERRAINDIG instance %u: ground mesh instance %u of %u: the dig data has no gap of it (no ground compound "
+                "of %u instances measured): left on (not dug through)",p.instance,index,count,count);
+        return;
+    }
+    if(!(gap<=terraindig::kGapMost)) {
+        if(p.offGround.insert(index).second && logs++<kMostLogs) {
+            if(std::isfinite(gap))
+                Log("TERRAINDIG instance %u: ground mesh instance %u of %u stands %.2f m off the field: left on (not dug "
+                    "through)",p.instance,index,count,static_cast<double>(gap));
+            else
+                Log("TERRAINDIG instance %u: ground mesh instance %u of %u reaches past the field's edge (no field under "
+                    "part of it): left on (not dug through)",p.instance,index,count);
+        }
         return;
     }
     p.undo.instances.emplace(inst,flags);
@@ -1013,50 +1159,29 @@ void DisableGroundOver(Placed& p,const unsigned char* world,float x,float surfac
                             p.instance,index,count,key,static_cast<double>(gap),static_cast<double>(local[1]-dug));
 }
 
-/// The piece's grid set to `target` (placeLock held, the piece resolved and usable), every point that differs from its
-// grid now inside [i0, i1] x [j0, j1]: the leaves over the box rebuilt from their originals (a leaf left with no dug point
-// drawn from itself again), the field's samples lowered to the target (a point no longer dug: its original back), the
-// ground mesh over each dug point handed to the field (and every instance back when the piece is whole again). False: a
-// leaf would pass kMaxVertices: nothing changed.
-bool Commit(Placed& p,terraindig::Depths& target,std::int32_t i0,std::int32_t j0,std::int32_t i1,std::int32_t j1,
-            std::size_t* drawn,std::size_t* rebuilt) noexcept {
+// The piece's grid is now p.depths (placeLock held, the piece resolved and usable), `delta` every point whose depth
+// changed (its depth now, 0: whole again), all inside [i0, i1] x [j0, j1]. At once, the same on every machine: the
+// field's samples lowered to the depths (a point no longer dug: its original back), every ground mesh instance back
+// when the piece is whole again. Handed on: the leaves over the box to the redraw worker (drawn once built,
+// PublishRedrawn; a leaf left with no dug point drawn from itself again), the ground mesh over each dug point to its
+// ray (CastRays: handed to the field where the ray still meets it above the dug surface). Returns the leaves asked.
+std::size_t Commit(Placed& p,std::vector<std::pair<std::uint32_t,float>>&& delta,std::int32_t i0,std::int32_t j0,
+                   std::int32_t i1,std::int32_t j1) noexcept {
     const float x0=p.grid.x0+static_cast<float>(i0-1)*p.grid.sx,x1=p.grid.x0+static_cast<float>(i1+1)*p.grid.sx;
     const float z0=p.grid.z0+static_cast<float>(j0-1)*p.grid.sz,z1=p.grid.z0+static_cast<float>(j1+1)*p.grid.sz;
-    struct Built { std::size_t leaf; std::vector<Vertex> v; std::vector<std::vector<std::uint16_t>> m; terraindig::mdb::Mesh b; };
-    std::vector<Built> built;
+    RedrawJob dj;
+    dj.kind=RedrawJob::kDelta;dj.epoch=p.epoch;dj.delta=std::move(delta);
+    Enqueue(std::move(dj));
+    p.gens.resize(p.leaves.size(),0);
+    std::size_t asked=0;
     for(std::size_t k=0;k<p.leaves.size();++k) {
         const LeafCopy& l=*p.leaves[k];
         if(l.hi[0]<x0 || l.lo[0]>x1 || l.hi[2]<z0 || l.lo[2]>z1)continue;
-        Built r{k,{},{},{}};
-        if(p.block) {
-            const terraindig::MeshLeaf& ml=p.d->meshes[p.d->pieces[p.piece].firstLeaf+k];
-            if(!terraindig::RebuildMdb(p.blocks[k]->mesh,l.verts,ml.m,p.grid,target,r.b)) {
-                Log("TERRAINDIG instance %u: block mesh %zu would pass %u vertices: refused",p.instance,k,terraindig::kMaxVertices);
-                return false;
-            }
-            built.push_back(std::move(r));
-            continue;
-        }
-        if(!terraindig::Rebuild(l.verts,l.meshes,p.grid,target,r.v,r.m)) {
-            Log("TERRAINDIG instance %u: leaf %zu would pass %u vertices: refused",p.instance,k,terraindig::kMaxVertices);
-            return false;
-        }
-        built.push_back(std::move(r));
-    }
-    p.depths.swap(target);
-    *drawn=0;*rebuilt=built.size();
-    for(Built& r:built) {
-        const std::size_t nv=p.block ? r.b.Verts() : r.v.size();
-        if(nv==p.leaves[r.leaf]->verts.size()) {   // no triangle cut: the leaf as it was
-            unsigned char* chunk=p.chunks[r.leaf];
-            const auto pub=p.published.find(chunk);
-            if(pub==p.published.end())continue;
-            Unpublish(chunk,pub->second);
-            p.published.erase(pub);
-            continue;
-        }
-        if(p.block)*drawn+=PublishBlock(p,r.leaf,std::move(r.b)) ? 1 : 0;
-        else *drawn+=Publish(p,r.leaf,std::move(r.v),std::move(r.m)) ? 1 : 0;
+        RedrawJob r;
+        r.kind=RedrawJob::kRedraw;r.epoch=p.epoch;r.leaf=k;r.gen=++p.gens[k];r.copy=p.leaves[k];r.grid=p.grid;
+        if(p.block){r.block=p.blocks[k];r.ml=p.d->meshes[p.d->pieces[p.piece].firstLeaf+k];}
+        Enqueue(std::move(r));
+        ++asked;
     }
     // The field: each point of the box at its original minus its depth.
     const std::int32_t resX=p.undo.field.resX;
@@ -1082,21 +1207,79 @@ bool Commit(Placed& p,terraindig::Depths& target,std::int32_t i0,std::int32_t j0
         reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(p.undo.field.shape,ri0,rj0,ri1,rj1);
         p.undo.si0=std::min(p.undo.si0,ri0);p.undo.sj0=std::min(p.undo.sj0,rj0);p.undo.si1=std::max(p.undo.si1,ri1);p.undo.sj1=std::max(p.undo.sj1,rj1);
     }
-    // The ground mesh: over every dug point of the box (in (j, i) order) handed to the field; all of it back once whole.
+    // The ground mesh: all of it back once whole; else every dug point of the box (in (j, i) order) to its ray.
     if(p.depths.empty()) {
         for(const auto& s:p.undo.instances)*reinterpret_cast<std::uint16_t*>(s.first+kInstanceFlags)=s.second;
         p.undo.instances.clear();
-    } else if(const unsigned char* world=HavokWorld()) {
+        p.rays.clear();p.rayed.clear();
+    } else {
         for(std::int32_t j=j0;j<=j1;++j)
             for(std::int32_t i=i0;i<=i1;++i) {
-                const float d=terraindig::DepthOf(p.depths,i,j);
-                if(!(d>0.0f))continue;
-                const float x=p.grid.x0+static_cast<float>(i)*p.grid.sx,z=p.grid.z0+static_cast<float>(j)*p.grid.sz;
-                float y=0.0f;
-                if(Surface(p,x,z,&y))DisableGroundOver(p,world,x,y,z,y-d);
+                if(!terraindig::InGrid(p.grid,i,j) || !(terraindig::DepthOf(p.depths,i,j)>0.0f))continue;
+                const std::uint32_t key=terraindig::Key(i,j);
+                if(p.rayed.insert(key).second)p.rays.push_back(key);
             }
     }
-    return true;
+    return asked;
+}
+
+// The game thread (placeLock held): what the worker built, published for the latest redraw asked of each leaf of a
+// placement still on the same depths, until kPublishBudgetMs is spent; the rest waits for the next tick.
+void PublishRedrawn() noexcept {
+    AcquireSRWLockExclusive(&workLock);
+    for(Redrawn& r:done)ready.push_back(std::move(r));
+    done.clear();
+    ReleaseSRWLockExclusive(&workLock);
+    const double t0=NowMs();
+    while(!ready.empty() && NowMs()-t0<kPublishBudgetMs) {
+        Redrawn r=std::move(ready.front());
+        ready.pop_front();
+        Placed* p=nullptr;
+        for(auto& e:placed)if(e.second.epoch==r.epoch){p=&e.second;break;}
+        if(!p || !p->usable || r.leaf>=p->chunks.size() || r.leaf>=p->gens.size() || p->gens[r.leaf]!=r.gen)continue;
+        if(!r.ok) {
+            // its state (depths, field, ground mesh) is dug all the same, on every machine alike: only its drawing waits
+            if(logs++<kMostLogs)
+                Log("TERRAINDIG instance %u: %s %zu would pass %u vertices: drawn as it was before this dig",p->instance,
+                    p->block ? "block mesh" : "leaf",r.leaf,terraindig::kMaxVertices);
+            continue;
+        }
+        const double a=NowMs();
+        unsigned char* chunk=p->chunks[r.leaf];
+        const std::size_t nv=p->block ? r.b.Verts() : r.v.size();
+        bool drawn=true;
+        if(nv==p->leaves[r.leaf]->verts.size()) {   // no triangle cut: the leaf as it was
+            const auto pub=p->published.find(chunk);
+            if(pub!=p->published.end()){Unpublish(chunk,pub->second);p->published.erase(pub);}
+        } else drawn=p->block ? PublishBlock(*p,r.leaf,std::move(r.b)) : Publish(*p,r.leaf,std::move(r.v),std::move(r.m));
+        if(!drawn || Cfg().debug)
+            Log("TERRAINDIG instance %u: %s %zu %s (built in %.1f ms on the worker, published in %.2f ms)",p->instance,
+                p->block ? "block mesh" : "leaf",r.leaf,drawn ? "redrawn" : "NOT redrawn (its chunk / record changed)",r.ms,
+                NowMs()-a);
+    }
+}
+
+// The game thread (placeLock held, outside the physics step): the waiting ground mesh rays cast until kRayBudgetMs is
+// spent, each for a point still dug.
+void CastRays() noexcept {
+    const unsigned char* world=nullptr;
+    const double t0=NowMs();
+    for(auto& e:placed) {
+        Placed& p=e.second;
+        while(!p.rays.empty()) {
+            if(NowMs()-t0>=kRayBudgetMs)return;
+            if(!world && !(world=HavokWorld()))return;
+            const std::uint32_t key=p.rays.front();
+            p.rays.pop_front();
+            p.rayed.erase(key);
+            const auto i=static_cast<std::int32_t>(key&0xFFFF),j=static_cast<std::int32_t>(key>>16);
+            const float d=terraindig::DepthOf(p.depths,i,j);
+            if(!p.usable || !(d>0.0f))continue;
+            const float x=p.grid.x0+static_cast<float>(i)*p.grid.sx,z=p.grid.z0+static_cast<float>(j)*p.grid.sz;
+            float y=0.0f;
+            if(Surface(p,x,z,&y))DisableGroundOver(p,world,x,y,z,y-d);
+        }
+    }
 }
 
 // One event on its placement (placeLock held). The same on every machine: f(the installed map, the event).
@@ -1104,35 +1287,57 @@ bool Apply(const terraindig::Event& e) noexcept {
     const auto it=placed.find(e.instance);
     if(it==placed.end()){if(logs++<kMostLogs)Log("TERRAINDIG event %u: instance %u not placed here",e.seq,e.instance);return false;}
     Placed& p=it->second;
+    const double t0=NowMs();
     if(!Resolve(p))return false;
     terraindig::Blast b{};
     ToModel(p.m,e.centre,b.centre);
     b.radius=e.radius;b.damage=e.damage;
-    terraindig::Depths trial=p.depths;
+    // why the samples under the blast were not dug (logged when none was)
+    struct Why { int samples=0,offGrid=0,noMesh=0,covered=0,mismatch=0,noDig=0; float worst=0.0f; } why;
     const auto ground=[&](float x,float z,float* y) {
+        ++why.samples;
         const std::int32_t i=static_cast<std::int32_t>(std::lround((x-p.grid.x0)/p.grid.sx));
         const std::int32_t j=static_cast<std::int32_t>(std::lround((z-p.grid.z0)/p.grid.sz));
-        if(!terraindig::InGrid(p.grid,i,j) || !Surface(p,x,z,y))return false;
+        if(!terraindig::InGrid(p.grid,i,j)){++why.offGrid;return false;}
+        if(!Surface(p,x,z,y)){++why.noMesh;return false;}
         // other ground over this sample under the blast's sphere top takes the blast (a street block over the FMB)
-        if(terraindig::Covered(*p.d,p.instance,i,j,b.centre[1]+b.radius))return false;
-        return std::fabs(*y-SampleHeight(p,i,j))<=kFieldMismatch;
+        if(terraindig::Covered(*p.d,p.instance,i,j,b.centre[1]+b.radius)){++why.covered;return false;}
+        const float off=std::fabs(*y-SampleHeight(p,i,j));
+        if(off<=kFieldMismatch)return true;
+        ++why.mismatch;why.worst=std::max(why.worst,off);
+        return false;
     };
     const auto noDig=[&](float x,float z) {
         const float m[3]={x,0.0f,z};
         float w[3];
         ToWorld(p.m,m,w);
-        return terraindig::NoDig(*p.d,w[0],w[2]);
+        const bool no=terraindig::NoDig(*p.d,w[0],w[2]);
+        why.noDig+=no ? 1 : 0;
+        return no;
     };
-    const terraindig::Changed c=terraindig::Dig(trial,p.grid,b,e.depth,ground,noDig);
-    if(!c.points)return false;
-    std::size_t drawn=0,rebuilt=0;
-    if(!Commit(p,trial,c.i0,c.j0,c.i1,c.j1,&drawn,&rebuilt)){Log("TERRAINDIG event %u of instance %u refused",e.seq,e.instance);return false;}
+    const terraindig::Changed c=terraindig::Dig(p.depths,p.grid,b,e.depth,ground,noDig);
+    if(!c.points) {
+        if(logs++<kMostLogs || Cfg().debug)
+            Log("TERRAINDIG event %u: instance %u at %.1f %.1f %.1f r %.1f depth %.2f: nothing dug: of %d samples under the "
+                "blast %d off the field's grid, %d under no ground mesh, %d under other ground (cover), %d with the field more "
+                "than %.1f m off the ground mesh (worst %.2f m), %d outside the dig rectangle%s",e.seq,e.instance,
+                static_cast<double>(e.centre[0]),static_cast<double>(e.centre[1]),static_cast<double>(e.centre[2]),
+                static_cast<double>(e.radius),static_cast<double>(e.depth),why.samples,why.offGrid,why.noMesh,why.covered,
+                why.mismatch,static_cast<double>(kFieldMismatch),static_cast<double>(why.worst),why.noDig,
+                why.samples ? "" : " (no sample: the blast's box misses the grid, or no depth)");
+        return false;
+    }
+    std::vector<std::pair<std::uint32_t,float>> delta;
+    for(std::int32_t j=c.j0;j<=c.j1;++j)
+        for(std::int32_t i=c.i0;i<=c.i1;++i)
+            if(terraindig::InGrid(p.grid,i,j))delta.emplace_back(terraindig::Key(i,j),terraindig::DepthOf(p.depths,i,j));
+    const std::size_t asked=Commit(p,std::move(delta),c.i0,c.j0,c.i1,c.j1);
     if(logs++<kMostLogs || Cfg().debug)
         Log("TERRAINDIG event %u: instance %u at %.1f %.1f %.1f r %.1f dmg %.0f depth %.2f: %d points (deepest %.2f), "
-            "%zu/%zu leaves redrawn, state %016llx",e.seq,e.instance,static_cast<double>(e.centre[0]),
+            "%zu leaves to redraw, %.2f ms on the game thread, state %016llx",e.seq,e.instance,static_cast<double>(e.centre[0]),
             static_cast<double>(e.centre[1]),static_cast<double>(e.centre[2]),static_cast<double>(e.radius),
-            static_cast<double>(e.damage),static_cast<double>(e.depth),c.points,static_cast<double>(c.deepest),drawn,
-            rebuilt,static_cast<unsigned long long>(terraindig::DepthsHash(p.depths)));
+            static_cast<double>(e.damage),static_cast<double>(e.depth),c.points,static_cast<double>(c.deepest),asked,
+            NowMs()-t0,static_cast<unsigned long long>(terraindig::DepthsHash(p.depths)));
     return true;
 }
 
@@ -1144,14 +1349,18 @@ void SetDepths(Placed& p,const terraindig::Depths& target,const char* why) noexc
         const auto i=static_cast<std::int32_t>(key&0xFFFF),j=static_cast<std::int32_t>(key>>16);
         i0=std::min(i0,i);i1=std::max(i1,i);j0=std::min(j0,j);j1=std::max(j1,j);
     };
-    for(const auto& e:p.depths){const auto t=target.find(e.first);if(t==target.end() || t->second!=e.second)widen(e.first);}
-    for(const auto& e:target)if(!p.depths.count(e.first))widen(e.first);
+    std::vector<std::pair<std::uint32_t,float>> delta;
+    for(const auto& e:p.depths) {
+        const auto t=target.find(e.first);
+        if(t==target.end()){widen(e.first);delta.emplace_back(e.first,0.0f);}
+        else if(t->second!=e.second){widen(e.first);delta.emplace_back(e.first,t->second);}
+    }
+    for(const auto& e:target)if(!p.depths.count(e.first)){widen(e.first);delta.emplace_back(e.first,e.second);}
     if(i1<0)return;
-    terraindig::Depths t=target;
-    std::size_t drawn=0,rebuilt=0;
-    const bool ok=Commit(p,t,i0,j0,i1,j1,&drawn,&rebuilt);
-    Log("TERRAINDIG instance %u set (%s): %zu points, box %d..%d x %d..%d, %zu/%zu leaves redrawn%s, state %016llx",p.instance,
-        why,target.size(),i0,i1,j0,j1,drawn,rebuilt,ok ? "" : ", REFUSED",static_cast<unsigned long long>(terraindig::DepthsHash(p.depths)));
+    p.depths=target;
+    const std::size_t asked=Commit(p,std::move(delta),i0,j0,i1,j1);
+    Log("TERRAINDIG instance %u set (%s): %zu points, box %d..%d x %d..%d, %zu leaves to redraw, state %016llx",p.instance,
+        why,target.size(),i0,i1,j0,j1,asked,static_cast<unsigned long long>(terraindig::DepthsHash(p.depths)));
 }
 
 // ------------------------------------------------------------------------------------------------- the blast hook
@@ -1336,8 +1545,18 @@ void HostBlasts(std::vector<Heard>& blasts) noexcept {
             terraindig::Blast b{};
             ToModel(p.m,h.centre,b.centre);
             b.radius=h.radius;b.damage=h.damage;
-            const float depth=terraindig::CentreDepth(b,params,HardnessAt(p,b.centre[0],b.centre[2]));
-            if(!(depth>0.0f))continue;
+            const int hard=HardnessAt(p,b.centre[0],b.centre[2]);
+            const float depth=terraindig::CentreDepth(b,params,hard);
+            if(!(depth>0.0f)) {
+                // a blast under the dig's least radius (most of a fight's small arms) or of no damage: its own few lines
+                static int shallow=0;
+                if(shallow++<kMostShallowLogs || Cfg().debug)
+                    Log("TERRAINDIG instance %u: blast radius %.2f m damage %.1f (hardness %d) digs no depth (least radius "
+                        "%.2f m, full depth at damage %.1f): not dug",p.instance,static_cast<double>(h.radius),
+                        static_cast<double>(h.damage),hard,static_cast<double>(params.minRadius),
+                        static_cast<double>(params.damageRef));
+                continue;
+            }
             const terraindig::Event e{node.NextSeq(p.instance),p.instance,{h.centre[0],h.centre[1],h.centre[2]},h.radius,
                                       h.damage,depth};
             if(Apply(e))node.Dug(e,p.applied);
@@ -1424,6 +1643,7 @@ bool InstallTerrainDestruct() noexcept {
                     Matches(kCastRay,kCastRaySig,sizeof kCastRaySig) && Matches(kHitReset,kHitResetSig,sizeof kHitResetSig) &&
                     Matches(kGroundAdd,kGroundAddSig,sizeof kGroundAddSig) && Matches(kArea,kAreaSigBytes,kAreaSig);
     if(!sigs){Log("HOOK terrain destruct NOT installed: unexpected EDF.dll code");return false;}
+    if(!StartRedrawWorker()){Log("HOOK terrain destruct NOT installed: no redraw worker");return false;}
     void** vt=reinterpret_cast<void**>(image+kFmexVtbl);
     const bool attach=edf::ChainVtableSlot(vt+kAttachSlot,reinterpret_cast<void*>(&AttachHook),&nextAttach);
     const bool dtor=attach && edf::ChainVtableSlot(vt+kDtorSlot,reinterpret_cast<void*>(&DtorHook),&nextDtor);
@@ -1554,6 +1774,8 @@ void TerrainDestructTick() noexcept {
     if(OnlineHostOnly() && Cfg().terrainDestruction && !refused)HostBlasts(blasts);
     AcquireSRWLockExclusive(&placeLock);
     BringAll();
+    PublishRedrawn();
+    CastRays();
     ReleaseSRWLockExclusive(&placeLock);
     // The host's hash round: its run (even with nothing dug) and each dug piece's (seq, hash) to every guest, which
     // takes the run (a new one: its pieces whole) and asks for the grid of a piece that differs or that it lacks. The

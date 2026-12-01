@@ -329,7 +329,8 @@ def retile_problems(mad: bytes, out: bytes, rep: map_underlay.Report) -> list[st
         before = map_retile.body_stats(bigmap.Marc.parse(mad).get('collision.hkt'), done)
         problems += map_retile.compare(before, {k: v for k, v in after.items() if k.split('.', 1)[0].lower() in done})
     for p in pieces:
-        mine = [st for n, st in after.items() if n.split('.', 1)[0].lower() == p.model]
+        # its ground bodies: not its underlay body (a compound of one height field instance, map_underlay.wrap)
+        mine = [st for n, st in after.items() if n.split('.', 1)[0].lower() == p.model and map_underlay.TAG not in n]
         tiled = bool(mine) and all(st.kind == 'compound' and st.tiled for st in mine)
         if p.clear_quads > 0 and not tiled:
             problems.append(f'{p.model}: {p.clear_quads} CLEAR quads but its ground is not a compound of cells')
