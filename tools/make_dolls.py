@@ -4,7 +4,7 @@ SOURCE.txt) and the player's own Root.cpk (only read), on the stock Ayame decoy 
 
   Mods/OBJECT/EDF6VC_DOLL_<NAME>.MRAB / .SGO           each doll (look): nailong, tomori_kowalski / _private / _rico
                                                        / _skipper (src/doll_logic.h's SGO paths)
-  Mods/Plugins/<PLUGIN>_doll/<doll>_<i>.wav            its voice clips, copied as they are (src/doll_voice.cpp reads
+  Mods/Plugins/EDF6VehicleCrew_doll/<doll>_<i>.wav     its voice clips, copied as they are (src/doll_voice.cpp reads
                                                        <dll name>_doll\\<doll>_<i>.wav; CREW_DOLL_VOICES their count)
 
 Without a doll's model folder none of that doll is written (the installer says so once): the doll drone then never
@@ -27,8 +27,9 @@ import ledger  # noqa: E402
 import vcobjects as vc  # noqa: E402
 
 OWNER = 'dolls'   # pylib/ledger.py
-PLUGIN = 'EDF6VehicleCrew'   # the plugin DLL's name (tools/installer.py PLUGIN): its voice folder is <PLUGIN>_doll
-VOICE_DIR = f'Plugins/{PLUGIN}_doll'
+# The plugin's voice folder under Mods: <dll name>_doll (tools/installer.py PLUGIN; a path, as pylib/worldmap.py's
+# TILES_FILE, not the bare DLL name, which tools/test_domains.py takes for the plugin's whole build)
+VOICE_DIR = 'Plugins/EDF6VehicleCrew_doll'
 
 
 def build(root: str) -> dict[str, bytes]:
