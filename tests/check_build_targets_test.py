@@ -55,8 +55,12 @@ with tempfile.TemporaryDirectory() as tmp:
     sccache = os.path.join(tmp, 'sccache.exe')
     open(sccache, 'w').close()
     check_(check.configured(defines, cache.format(took=sccache)), 'the same -D and the compile cache still there')
+    check_(check.configured(['"-DEDF6_GAME_DIR=d:/G"', '"-DEDF6_NATIVE_DLL=d:/G/EDF.dll"'], cache.format(took=sccache)),
+           'the same game folder, its drive letter lower case (gamedir) where CMake wrote it upper case')
     check_(not check.configured(['"-DEDF6_GAME_DIR="', '"-DEDF6_NATIVE_DLL="'], cache.format(took=sccache)),
            'another game folder: configure again')
+    check_(not check.configured(['"-DEDF6_GAME_DIR=D:/H"', '"-DEDF6_NATIVE_DLL=D:/H/EDF.dll"'],
+                                cache.format(took=sccache)), 'a different game folder')
     check_(not check.configured(defines, cache.format(took=sccache).replace('RelWithDebInfo', 'Debug')),
            'another build type')
     check_(not check.configured(defines, cache.format(took=os.path.join(tmp, 'gone.exe'))),

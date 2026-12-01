@@ -125,14 +125,23 @@ def configured(defines: list[str], cache_text: str) -> bool:
     """build/'s CMakeCache.txt (`cache_text`) is what build.cmd with `defines` would configure now: the same generator,
     build type and -D values, and the compile cache that configure took (cmake/compiler_cache.cmake
     EDF6_COMPILE_CACHE) still the one there is. Then the build runs cmake again only when a CMake file changed
-    (build.ninja's own rule), not on every check."""
-    cache = dict(re.findall(r'^([\w.-]+):[A-Z]+=(.*)$', cache_text, re.M))
+    (build.ninja's own rule), not on every check. A PATH / FILEPATH entry is compared as a path: CMake writes the
+    drive letter upper case (gamedir finds d:/steam/..., the cache holds D:/steam/...)."""
+    entries = {name: (kind, value) for name, kind, value in re.findall(r'^([\w.-]+):([A-Z]+)=(.*)$', cache_text, re.M)}
     want = {'CMAKE_GENERATOR': 'Ninja', 'CMAKE_BUILD_TYPE': 'RelWithDebInfo'}
     for d in defines:
         name, _, value = d.strip('"')[2:].partition('=')
         want[name.split(':')[0]] = value
-    if any(cache.get(k) != v for k, v in want.items()) or 'EDF6_COMPILE_CACHE' not in cache:
+
+    def same(name: str, value: str) -> bool:
+        kind, have = entries.get(name, ('', None))
+        if have is None or kind not in ('PATH', 'FILEPATH') or not (have and value):
+            return have == value
+        return os.path.normcase(os.path.normpath(have)) == os.path.normcase(os.path.normpath(value))
+
+    if not all(same(k, v) for k, v in want.items()) or 'EDF6_COMPILE_CACHE' not in entries:
         return False
+    cache = {name: value for name, (_, value) in entries.items()}
     took, asked = cache['EDF6_COMPILE_CACHE'], cache.get('EDF6_SCCACHE', '')
     if asked == '0':
         return True
