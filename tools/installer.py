@@ -1104,7 +1104,6 @@ def install(game: str, campaign_requested: bool = False) -> None:
                                 **{f'MAP/{name}': data for name, data in pieces.items()}})
     cache.save()  # assets succeeded: a later mission failure must not force expensive regeneration
     clock.lap('写入 AutoTurret、插件、ini、任务包、大地图', 'Writing AutoTurret, plugins, ini, packs, big map')
-    # the map underlay: after every writer of Mods/MAP (EDF5 / 4.1 / X-Morph maps, the big map) and its cache record
     print(tr('写入测试场关卡（「EDF6VehicleCrew 测试场」任务包：测试场一关只有靶子、没有敌人，之后是几关对战预制关；联机时大家要有同样的关卡和物体）……',
              'Writing the test range missions (the "EDF6VehicleCrew test range" pack: the range itself with targets and no '
              'enemies, then a few preset versus missions; everyone in an online room needs the same missions and objects)...'))
