@@ -262,6 +262,13 @@ HECTOR_WEAPONS: dict[tuple[str, str], HectorWeapon] = {
     ('401', 'S'): HectorWeapon('Hector401_Shield', 'HECTOR401_SHIELD.SGO', 'Hector401shield.mdb', 'none'),
 }
 
+# The 301 cannon's plasma colour, 4.1's (EDF41.exe 0x2257EC..0x225822 writes it to the bullet's +0x760..+0x76C: 0.8, 0.2, 3.0,
+# 1.0), not the donor's (Berserker Middle's spread, lerp up to [2, 0.5, 5] by its level). The plasma's hit lights the scene
+# with this colour: EDF6 0x25C8B0 (4.1 0x18CB50, the same code) makes a PointLight (0x2E50C0) of radius 10 x blast (80..170
+# here) for 42 x blast / 5 frames, coloured by the bullet; at the donor's colour nine cannons turned the Heigen02 M119 screen
+# white / magenta (2026-12-02, decision pr478-e705337b).
+HECTOR_PLASMA_COLOR: tuple[float, float, float, float] = (0.8, 0.2, 3.0, 1.0)
+
 # 4.1's time from an attack's start to its first shot, per weapon class (EDF41.exe; the weapon's state machine on +0x690
 # waits on its clock *(+0x6A0), in seconds: dt, the walk's x 60 at 0x221B30). 301 cannon: its charge state 0x2259A0 waits
 # 3.0 s (0x225A7A) = 180 frames, playing its 120-frame charge light meanwhile; 401 cannon: `open` (60 frames, 0x227C1C waits
@@ -3506,6 +3513,7 @@ def hector_bullet(games: 'Games', w: HectorWeapon, damage: float, custom: list[f
         if w.bullet == 'plasma':
             bullet.set('explosion_radius', level_lerp(lo, hi, (hi - lo) / 0.45))
             bullet.set('gravity_factor', 0.0)    # 4.1's plasma flies straight
+            bullet.set('color', dsgo.Node([float(x) for x in HECTOR_PLASMA_COLOR]))
         else:
             bullet.set('explosion_radius', 0.0)
             if w.bullet == 'solid':
