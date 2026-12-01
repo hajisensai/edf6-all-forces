@@ -4,7 +4,9 @@ way the runtime does (src/terrain_destruct.cpp FindField: every placed underlay 
 its first sample within kFieldAt, its steps / samples the same: terraindig::FieldIs), and each placement's cover is
 measured on that field (its res is the field's, else terraindig::Parse refuses the file). Live round 4 (2026-12-01):
 IG_CRATER601 and NW_KOUSOUBLD01 took the first field found (19x19 / 961x962) while the cover was measured on another
-(697x697 / 410x410) and dug nothing; IG_CAVE01's block must stay dug with the underlay a compound (map_underlay.wrap)."""
+(697x697 / 410x410) and dug nothing; IG_CAVE01's block must stay dug with the underlay a compound (map_underlay.wrap).
+IG_CRATER601 itself is not built here: its underlay alone runs past 30 min on one core (on cc800757 too, 2026-12-01),
+NW_KOUSOUBLD01 (42 s) has the same several fields of different samples in one world."""
 from __future__ import annotations
 
 import unittest
@@ -94,9 +96,6 @@ class DugFields(unittest.TestCase):
                 self.assertEqual((c['res_x'], c['res_z']), tuple(want[4:6]),
                                  f'{name}: record {inst["record"]} cover on another field')
         self.assertGreater(seen, 0)
-
-    def test_ig_crater601(self) -> None:
-        self.check('IG_CRATER601')
 
     def test_nw_kousoubld01(self) -> None:
         self.check('NW_KOUSOUBLD01')
