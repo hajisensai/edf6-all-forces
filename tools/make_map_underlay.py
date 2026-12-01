@@ -164,8 +164,10 @@ def _basis(led: ledger.Ledger, rel: str) -> tuple[str | None, str]:
     owners = led.owners(rel)
     if not owners:   # an earlier product of ours no entry holds
         writers = sorted(led.history(rel))
-        if writers == [OWNER]:
-            return OWNER, ''   # a stock copy of ours: rebuilt from the stock bytes (stock_basis)
+        if writers in ([OWNER], []):
+            # a stock copy of ours, or a MAD our underlay marks as ours (ledger.marked) that no writer recorded:
+            # rebuilt from the stock bytes (stock_basis); a map with no stock files has no build (swept at the end)
+            return OWNER, ''
         return None, tr(f"{'、'.join(writers)} 早先写的旧文件，已不在安装记录里（安装结束时清理）",
                         f"an earlier file of {', '.join(writers)} no longer in the ledger (swept at the end)")
     others = [o for o in owners if o != OWNER]
