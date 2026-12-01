@@ -452,6 +452,7 @@
     float vehicleMissileVolume=1.0f; // ...the missiles' and rockets' launches
     float explosionVolume=1.0f;     // the rounds' explosions as War Thunder layers them (blastsound.cpp), times the game's; 0: the stock ones
     float flybyVolume=1.0f;         // the rounds going by and coming down (their whiz, crack, incoming whistle; blastsound.cpp); 0: none
+    float dollVoiceVolume=1.0f;     // the plugin's dolls' voices (the doll drones' Nailong and penguin: doll_voice.cpp), times the game's; 0: none
     bool primer=true;               // the Primer creatures (enemies: EDF6VC_CENTIPEDE / _DRAGONFLY a mission places) are flown (primer.cpp)
     float primerHpScale=1.0f;       // ...their HP, times the SGO's (centipede 400, dragonfly 600)
     bool primerFire=true;           // ...their guns fire
@@ -1021,6 +1022,7 @@
     n.vehicleMissileVolume=ReadFloat(L"VehicleMissileVolume",n.vehicleMissileVolume);
     n.explosionVolume=ReadFloat(L"ExplosionVolume",n.explosionVolume);
     n.flybyVolume=ReadFloat(L"FlybyVolume",n.flybyVolume);
+    n.dollVoiceVolume=ReadFloat(L"DollVoiceVolume",n.dollVoiceVolume);
     n.primer=ReadBool(L"Primer",n.primer);
     n.primerHpScale=ReadFloat(L"PrimerHpScale",n.primerHpScale);
     n.primerFire=ReadBool(L"PrimerFire",n.primerFire);
@@ -1420,6 +1422,7 @@
     Fix("VehicleMissileVolume",n.vehicleMissileVolume,0.0f,4.0f);
     Fix("ExplosionVolume",n.explosionVolume,0.0f,4.0f);
     Fix("FlybyVolume",n.flybyVolume,0.0f,4.0f);
+    Fix("DollVoiceVolume",n.dollVoiceVolume,0.0f,4.0f);
     Fix("PrimerHpScale",n.primerHpScale,0.05f,100.0f);
     n.centipedeLinkMax=static_cast<int>(FixInt("CentipedeLinkMax",n.centipedeLinkMax,2,48));
     Fix("CentipedeLinkRange",n.centipedeLinkRange,10.0f,2000.0f);

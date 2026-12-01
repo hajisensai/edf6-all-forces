@@ -83,6 +83,12 @@ void PlayWt(int clip,int variant,const Heard& h) noexcept;
 int OpenWtLoop(int group) noexcept;
 int OpenWtOnce(int group,int variant) noexcept;   // ...or once from its start (moved by SetLoop; closed by the caller)
 float WtSeconds(int group,int variant) noexcept;  // a variant's length (s); 0: not read
+// The plugin's dolls' lines (doll_logic.h CREW_DOLL_VOICES), read with the vehicles' clips from <dll name>_doll\<group>_<i>.wav;
+// a group with a line missing is not there (logged once) and plays nothing. As OpenWtOnce: moved by SetLoop, closed by
+// the caller (CloseLoop) once DollSeconds have gone by.
+bool DollVoiceThere(int group) noexcept;          // ClipsReady and every line of it read
+int OpenDollOnce(int group,int clip) noexcept;
+float DollSeconds(int group,int clip) noexcept;
 int LoopsOpen() noexcept;                 // the loop voices in use (the log's voice count)
 int LoopsFree() noexcept;                 // ...and those still free (kLoopPool of them in all)
 // The loop voices (every engine's layers, the turrets' loops): 1024, from tools/jet_voice_bench.cpp (2026-11-27,

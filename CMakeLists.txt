@@ -3456,6 +3456,12 @@ set_tests_properties(enemy_control_gun_factory_native_audit PROPERTIES SKIP_RETU
 
 target_sources(carrier_drone_transaction_test PRIVATE src/jet_carrier.cpp)
 
+# The doll drones' dolls: which one (src/doll_logic.h) and the plugin's dolls' lines (src/doll_voice.cpp).
+target_sources(EDF6VehicleCrew PRIVATE src/doll_voice.cpp)
+add_executable(doll_logic_test tests/doll_logic_test.cpp)
+target_compile_options(doll_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME doll_logic COMMAND doll_logic_test)
+
 target_sources(EDF6VehicleCrew PRIVATE src/enemy_control_boss_gun_net.cpp)
 
 target_sources(EDF6VehicleCrew PRIVATE src/enemy_control_merman_net.cpp)
