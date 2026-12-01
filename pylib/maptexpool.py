@@ -45,6 +45,13 @@ skip checks, the build cache and release all see the archive as they made it. A 
 file the manifest no longer matches: the next run takes it as it is. remove() restores every archive and deletes the
 pool and the manifest (the installer's uninstall, and an install with MapTexturePool=0).
 
+Every install (run): the archives and containers are hashed as they are on disk; what their bytes give (an original's
+candidate units, a container's answers to the name queries) is remembered by SHA in Mods/MEMO (Memo), so an unchanged
+Mods/MAP restores, analyses and scans nothing again; an archive whose pooled state takes out exactly what this pooling
+does is left as it is, nothing is written. Until 2026-12-02 a run was skipped only on the stat of every file and done
+in full otherwise: the map writers that write the same bytes again at every install (the EDF5 and X-Morph maps, then
+their underlay) made every install restore, analyse and pool all 112 archives again (1483 s).
+
 Commands (read only, nothing written but --out):
   python pylib/maptexpool.py check GAME          every model's every material slot resolves (its archive or the pool)
   python pylib/maptexpool.py estimate GAME [--out REPORT.json]   Mods/MAP's size now and pooled (all in memory)
