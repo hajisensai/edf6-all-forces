@@ -11,7 +11,7 @@
 - 地图碰撞：0x9908A0 → 0xF0A220 → `hkRootLevelContainer::findVariant` 0xF09810，按类型找 `hknpPhysicsSceneData`；
   路径上没有按地图名 / 来源分支，所以转好的 MAD 走的就是原版地图的路。地图加载 0x18C5E0 只在 0x18CB31 找
   `hknpPhysicsSceneData`，结果在 0x18CB4B 不判空直接用：未转换的 2014 / 2015 MAD 必崩。插件曾在 0x18CB31 挂运行时
-  迁移钩子（`src/legacymap.cpp`），安装期转换上线后实机第四轮确认全部旧图都走 2020 文件、钩子从未迁移过，
+  迁移钩子（已删的 legacymap 模块），安装期转换上线后实机第四轮确认全部旧图都走 2020 文件、钩子从未迁移过，
   2026-12-01 删除（拍板台 pr467-8a9f3460）；安装器对每张旧图无条件转换、转不了就报错，不留未转换的 MAD。
 - 场景装载 0x17D2A0：逐个 `bodyCinfo` 原样复制（含 position / orientation，`plVar4[6..9]`），
   `materialId`、`motionPropertiesId` 置 0xFFFF（统一用共享材质 / 运动属性，文件里的值不读）；形状里三角形
