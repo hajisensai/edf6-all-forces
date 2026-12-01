@@ -126,8 +126,8 @@ bool sceneEndHooked=false;
 std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t group) {
     const bool scene=static_cast<std::uint32_t>(group)==kSceneGroup;
     if(scene) {
-        loadtime::SceneReleased();   // the next load's start (loadtime.h)
         SceneOver();
+        loadtime::SceneReleased();   // the next load's start (loadtime.h)
         frameobjects::SceneOver();   // the unlimited frame rate's weak counts on the scene's objects (frame_rate_objects.h)
         stepobj::Close();            // nothing of the scene's object lists trusted until the next frame's release
         VehicleWeaponsSceneOver();   // the vehicle weapons queued in the group freed with it: queued again next scene (vehicle_weapons.h)
