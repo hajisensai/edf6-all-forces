@@ -32,6 +32,7 @@ The switch is MapUnderlay in the plugin's ini (tools/config_keys.py; 0 = off): o
   python tools/make_map_underlay.py [game dir] --check    build every map in memory, verify and report (writes nothing;
                                                           a table: time, samples, memory, gap to the ground)
   --maps A,B   only these maps (with --check)
+  --jobs=N     the cores the maps take at most (processes and their threads; default: every core a game leaves)
 """
 from __future__ import annotations
 
@@ -70,6 +71,7 @@ OWNER = 'mapunderlay'   # pylib/ledger.py OWNERS
 ARCHIVES = ('Root.cpk', 'Chunk01.cpk', 'Chunk02.cpk')   # the archives with a MAP folder (no file is in two of them)
 INI_KEY = 'MapUnderlay'
 WORKERS = 12                 # processes at most
+JOBS: int | None = None      # `--jobs=N`: the cores the maps take at most (processes and their threads), else `workers`'
 MAP_MEMORY = 1536 * 1024**2  # bytes one map's build takes at the peak (IG_BASE502, 79 MB of collision: 1.3 GB)
 
 
@@ -275,10 +277,12 @@ def clonable(led: ledger.Ledger, name: str) -> bool:
     return clone_owner(led, name) is not None
 
 
-def _idle(clones: dict[str, int], lookup: map_underlay.MapLookup) -> set[str]:
-    """The cloned blocks none of whose models (the block, its clones) is dug: every one refused for NO_CLEAR."""
+def _idle(clones: dict[str, int], lookup: map_underlay.MapLookup | dict[str, str]) -> set[str]:
+    """The cloned blocks none of whose models (the block, its clones) is dug: every one refused for NO_CLEAR (in
+    `lookup.refused`, or the refusals given)."""
+    refused = lookup if isinstance(lookup, dict) else lookup.refused
     return {b for b, k in clones.items()
-            if all(lookup.refused.get(m) == map_underlay.NO_CLEAR
+            if all(refused.get(m) == map_underlay.NO_CLEAR
                    for m in (b, *(map_clone.clone_name(b, j) for j in range(1, k + 1))))}
 
 
@@ -314,10 +318,15 @@ def _build_map(name: str, mad: bytes, mac: bytes, rab: bytes | None, stats: bool
         bad = map_clone.problems(mac, rab, mad)
         if bad:
             return None, tr(f'MAC / RAB / MAD 的克隆块对不上：{bad[0]}', f'the clones of MAC / RAB / MAD disagree: {bad[0]}'), None
-    # a block whose placements all turn out to have no quad lying CLEAR (a bridge, a crane rail: not ground) is not
-    # dug: its clones would cost RAB bytes and GPU memory for nothing, so it is built again left as one model
+    # a block whose placements all have no quad lying CLEAR (a bridge, a crane rail: not ground) is not dug: its clones
+    # would cost RAB bytes and GPU memory for nothing, so it is left as one model. map_underlay.screen finds them (and
+    # the single blocks so) on the MAD cloned whole, before anything is built: one build. One that finds an idle block
+    # all the same (the screen's surfaces against the retiled, cut ground's: a vertex moved by the mesh codec's step)
+    # is not kept: it stops once the blocks it refuses are known, and the map is cloned and built again without it.
     keep = set(hidden)
     grounds = map_underlay.ground_blocks(mad, map_underlay.MapLookup.from_mac(mac)) if clone and rab is not None else None
+    screened: set[str] | None = None
+    rebuilt = 0
     while True:
         files: dict[str, bytes] = {}
         cloned = map_clone.Report()
@@ -332,16 +341,24 @@ def _build_map(name: str, mad: bytes, mac: bytes, rab: bytes | None, stats: bool
         lookup.notes += notes + cloned.notes
         if lookup.blocks:
             basements(name, mac_c, rab, lookup)
-        # a build that finds an idle block is not kept: it stops once the blocks it refuses are known
         clones = cloned.clones
+        if screened is None:
+            screened = map_underlay.screen(mad_c, lookup)
+            idle = _idle(clones, {**lookup.refused, **dict.fromkeys(screened, map_underlay.NO_CLEAR)})
+            if idle:
+                keep |= idle
+                continue
+        lookup.refused.update({m: map_underlay.NO_CLEAR for m in sorted(screened) if lookup.diggable(m)})   # not a kept block
         out, rep = map_underlay.build(mad_c, lookup, stats, stop=lambda lk, c=clones: bool(_idle(c, lk)))
         idle = _idle(clones, lookup)
         if not idle:
             break
         keep |= idle
+        rebuilt += 1
     if files:
         files['RAB'] = cloned.rab_bytes()
     rep.files, rep.clones, rep.clone_bytes = files, cloned.clones, sum(cloned.added_bytes.values())
+    rep.rebuilds += rebuilt
     return mad_c, out, rep
 
 
@@ -468,13 +485,26 @@ def workers(jobs: int) -> int:
     """Processes for `jobs` maps: one a core but the cores a running game keeps (pylib/procpriority.game_cores: the game
     and the desktop stay smooth beside an install), MAP_MEMORY each of the memory free now (2 GiB kept), at most
     WORKERS."""
+    return model_workers.workers_for(_cores(), model_workers.available_memory(), min(WORKERS, jobs), MAP_MEMORY)
+
+
+def _cores() -> int:
+    """The cores the maps may take: `JOBS`, else one a core but those a running game keeps (twice: idle priority)."""
+    if JOBS is not None:
+        return max(1, JOBS)
     cores = os.cpu_count() or 1
-    return model_workers.workers_for(2 * (cores - procpriority.game_cores(cores)), model_workers.available_memory(),
-                                     min(WORKERS, jobs), MAP_MEMORY)
+    return 2 * (cores - procpriority.game_cores(cores))
 
 
-def _worker_start() -> None:
+def threads(count: int) -> int:
+    """map_underlay.THREADS of each of `count` processes: the cores they may take shared out (so many processes of
+    THREADS threads each do not ask for more than `_cores`; one big map left alone still takes several)."""
+    return max(1, min(map_underlay.THREADS_MAX, _cores() // max(1, count)))
+
+
+def _worker_start(threads_each: int = 1) -> None:
     procpriority.below_normal()   # idle class: the user's programs (a game) first, the maps on what they leave
+    map_underlay.THREADS = threads_each
 
 
 class _Pool:
@@ -492,7 +522,10 @@ class _Pool:
         if self.count > 1:
             self.stack.enter_context(model_workers._one_blas_thread())   # set before the workers spawn
             self.pool = self.stack.enter_context(ProcessPoolExecutor(
-                max_workers=self.count, mp_context=multiprocessing.get_context('spawn'), initializer=_worker_start))
+                max_workers=self.count, mp_context=multiprocessing.get_context('spawn'), initializer=_worker_start,
+                initargs=(threads(self.count),)))
+        else:
+            map_underlay.THREADS = threads(1)
         return self
 
     def __exit__(self, *exc: Any) -> None:
@@ -762,8 +795,10 @@ def check(root: str, only: list[str] | None = None, verbose: bool = False) -> in
 
 
 def main(argv: list[str]) -> int:
+    global JOBS
     args = [a for a in argv if not a.startswith('--')]
     root = args[0] if args else gamedir.find_or_dev()
+    JOBS = next((int(a.split('=', 1)[1]) for a in argv if a.startswith('--jobs=')), None)
     if '--check' in argv:
         only = next((a.split('=', 1)[1].split(',') for a in argv if a.startswith('--maps=')), None)
         return check(root, only, '--verbose' in argv)

@@ -155,3 +155,53 @@ extern "C" __declspec(dllexport) int edf6_underlay_lower(const double* tri, size
     });
     return 1;
 }
+
+// map_underlay._gather_py: the triangles of bodies placed in a grid's model space that reach its XZ rectangle
+// [x0, x1] x [z0, z1]. Body k: its triangles at bptr[k] ((n, 3, 3) doubles), its groups goff[k] .. goff[k + 1] (group g:
+// gcount[g] triangles from gfirst[g], through border[k]'s indices when that is not 0, its box's 8 corners at gbox[g * 24],
+// a box no triangle of the group leaves). Pair p: body pk[p] placed by local = x @ pm[p] (3 x 3, rows) + ps[p]; a group
+// whose placed box misses the rectangle is skipped whole, a triangle is kept when its placed XZ box reaches it. Writes
+// up to `cap` triangles (9 doubles each) to `out`, pairs in order, a group's triangles in its order; returns how many
+// there are (more than `cap`: call again with room for them).
+extern "C" __declspec(dllexport) int64_t edf6_underlay_gather(const int64_t* bptr, const int64_t* border,
+                                                             const int64_t* goff, const int64_t* gfirst,
+                                                             const int64_t* gcount, const double* gbox,
+                                                             const int64_t* pk, const double* pm, const double* ps,
+                                                             int64_t npairs, double x0, double z0, double x1, double z1,
+                                                             double* out, int64_t cap) {
+    int64_t n = 0;
+    for (int64_t p = 0; p < npairs; ++p) {
+        const int64_t k = pk[p];
+        const double* m = pm + p * 9;
+        const double* s = ps + p * 3;
+        const double* tri = reinterpret_cast<const double*>(bptr[k]);
+        const int64_t* ord = reinterpret_cast<const int64_t*>(border[k]);
+        for (int64_t g = goff[k]; g < goff[k + 1]; ++g) {
+            const double* c = gbox + g * 24;
+            double lx = INFINITY, hx = -INFINITY, lz = INFINITY, hz = -INFINITY;
+            for (int e = 0; e < 8; ++e) {
+                const double* v = c + e * 3;
+                const double x = v[0] * m[0] + v[1] * m[3] + v[2] * m[6] + s[0];
+                const double z = v[0] * m[2] + v[1] * m[5] + v[2] * m[8] + s[2];
+                lx = std::fmin(lx, x), hx = std::fmax(hx, x), lz = std::fmin(lz, z), hz = std::fmax(hz, z);
+            }
+            if (!(hx >= x0 && lx <= x1 && hz >= z0 && lz <= z1)) continue;
+            for (int64_t i = 0; i < gcount[g]; ++i) {
+                const int64_t t = ord ? ord[gfirst[g] + i] : gfirst[g] + i;
+                const double* a = tri + t * 9;
+                double o[9];
+                for (int e = 0; e < 3; ++e) {
+                    const double* v = a + e * 3;
+                    for (int d = 0; d < 3; ++d) o[e * 3 + d] = v[0] * m[d] + v[1] * m[3 + d] + v[2] * m[6 + d] + s[d];
+                }
+                const double tlx = std::fmin(std::fmin(o[0], o[3]), o[6]), thx = std::fmax(std::fmax(o[0], o[3]), o[6]);
+                const double tlz = std::fmin(std::fmin(o[2], o[5]), o[8]), thz = std::fmax(std::fmax(o[2], o[5]), o[8]);
+                if (!(thx >= x0 && tlx <= x1 && thz >= z0 && tlz <= z1)) continue;
+                if (n < cap)
+                    for (int d = 0; d < 9; ++d) out[n * 9 + d] = o[d];
+                ++n;
+            }
+        }
+    }
+    return n;
+}
