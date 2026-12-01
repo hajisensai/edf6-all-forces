@@ -94,6 +94,7 @@ CELLS_FROM = 4096        # triangles of a body from which `_placed_around` culls
 CELL_TRIS = 512          # triangles per `Cells` cell on average
 CELL_PAD = 1e-3          # m a cell's box is grown by: rounding of its transformed corners never culls a triangle the exact
                          # test keeps
+NEAR_PAD = 0.01          # m `_build`'s `near` grows a grid's rectangle by: more than the rounding of a placed box corner
 GAP_MOST = 0.15          # m a dug block's ground mesh instance may lie over its field for the run time to close it over a
                          # crater (src/terrain_destruct.cpp kGapMost; make_destruct_data writes each instance's gap)
 SPLIT_MARGIN = 0.02      # m: a ground cell is cut at GAP_MOST minus this, and only when it holds ground within GAP_MOST minus
@@ -625,7 +626,16 @@ def footprint_mask(g: Grid, basements: list, pos: Vec3, rot: Vec3) -> np.ndarray
     mask = np.zeros((g.nx, g.nz), dtype=bool)
     r, p = _rotation(rot), np.array(pos)
     grow = 0.75 * g.d
-    for cx, cz, hx, hz, c, s in basements:
+    if not basements:
+        return mask
+    # the footprints whose window below can hold a quad: a corner lies no farther from the centre than
+    # (hx + hz) (|c| + |s|), and the window takes a quad past the corners' extent on each side (two spacings here)
+    b = np.array(basements, dtype=np.float64).reshape(-1, 6)
+    reach = (b[:, 2] + b[:, 3] + 2 * grow) * (np.abs(b[:, 4]) + np.abs(b[:, 5])) + 2 * g.d
+    lc = (np.stack([b[:, 0], np.full(len(b), float(pos[1])), b[:, 1]], 1) - p) @ r
+    maybe = ((lc[:, 0] + reach >= g.x0) & (lc[:, 0] - reach <= g.x0 + g.nx * g.d)
+             & (lc[:, 2] + reach >= g.z0) & (lc[:, 2] - reach <= g.z0 + g.nz * g.d))
+    for cx, cz, hx, hz, c, s in (basements[i] for i in np.flatnonzero(maybe).tolist()):
         hx, hz = hx + grow, hz + grow
         corners = np.array([[cx + su * hx * c + sv * hz * s, pos[1], cz - su * hx * s + sv * hz * c]
                             for su in (-1, 1) for sv in (-1, 1)])
@@ -993,6 +1003,35 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
             boxes[k] = np.array([[x, y, z] for x in (lo_[0], hi_[0]) for y in (lo_[1], hi_[1]) for z in (lo_[2], hi_[2])])
         return boxes[k]
 
+    spheres: list = []
+
+    def sphere_index() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(body k, world centre, radius) of every placement of every body with triangles: its box's centre placed and
+        half diagonal (the 8 corners `bbox` all lie that far from the centre, wherever a placement turns them)."""
+        if not spheres:
+            ks, cs, rs = [np.zeros(0, dtype=np.int64)], [np.zeros((0, 3))], [np.zeros(0)]
+            for k, (btri, _mesh) in enumerate(bodies):
+                if not len(btri) or model_of[k] not in xforms:
+                    continue
+                corners = bbox(k)
+                ctr = (corners[0] + corners[7]) * 0.5
+                rots, poss = xforms[model_of[k]]
+                ks.append(np.full(len(poss), k, dtype=np.int64))
+                cs.append(np.einsum('c,mdc->md', ctr, rots) + poss)
+                rs.append(np.full(len(poss), float(np.linalg.norm(corners[7] - corners[0])) * 0.5))
+            spheres.extend([np.concatenate(ks), np.concatenate(cs), np.concatenate(rs)])
+        return spheres[0], spheres[1], spheres[2]
+
+    def near(r_p: np.ndarray, pos_p: np.ndarray, glo: np.ndarray, ghi: np.ndarray) -> np.ndarray:
+        """The bodies (ascending) one of whose placements' spheres, in the model space of a block placed at `pos_p` /
+        `r_p`, reaches the XZ rectangle glo..ghi grown by NEAR_PAD: every body whose box `_placed_around` can keep for
+        some placement (a corner is no farther than the sphere's radius), and some more."""
+        ks, cs, rs = sphere_index()
+        lc = (cs - pos_p) @ r_p
+        ok = ((lc[:, 0] + rs >= glo[0] - NEAR_PAD) & (lc[:, 0] - rs <= ghi[0] + NEAR_PAD)
+              & (lc[:, 2] + rs >= glo[1] - NEAR_PAD) & (lc[:, 2] - rs <= ghi[1] + NEAR_PAD))
+        return np.unique(ks[ok])
+
     cells: dict[int, Cells | None] = {}
 
     def cells_of(k: int) -> Cells | None:
@@ -1025,8 +1064,9 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         places = lookup.placements.get(model, [])
         for p, (pos, rot) in enumerate(places):
             r_p, pos_p = _rotation(rot), np.array(pos)
-            for k, (btri, mesh) in enumerate(bodies):
-                if not len(btri) or (dug and not mesh) or model_of[k] not in xforms:
+            for k in near(r_p, pos_p, glo, ghi).tolist():
+                btri, mesh = bodies[k]
+                if dug and not mesh:
                     continue
                 parts += _placed_around(btri, bbox(k), *xforms[model_of[k]], r_p, pos_p, glo, ghi,
                                         p if k in own_set else -1, cells_of(k))   # own bodies: fed in their model space already
@@ -1069,6 +1109,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
         rep.unknown_shapes = dict(shapes.unknown)
         boxes.clear()
+        spheres.clear()
         cells.clear()
         plan = make_plan(False)
         spacing = spacings()
