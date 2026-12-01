@@ -1,7 +1,7 @@
 // The mission load: the shader caches' key fix and the LOADTIME lines (docs/loadtime-re.md).
 //
 // The fix (ShaderCacheKeyFix=1, default): the renderer's vertex / pixel shader and input layout caches (renderer
-// 0x2136FF0 +0x2A18 / +0x2A38 / +0x2A58) never find most of what they made before: their keys carry stack garbage
+// 0x2136FF0, entries at +0x2A20 / +0x2A40 / +0x2A60) never find most of what they made before: their keys carry stack garbage
 // (0x1117AA0 / 0x1117AD0 leave dwords unwritten) and the layout's hash takes each mesh's own copy of the semantic names'
 // pointers. Each miss makes a new D3D object and appends it to a vector searched front to back and never emptied, so
 // every mission makes its shaders and layouts again, and each lookup walks all the copies the launch made before: the

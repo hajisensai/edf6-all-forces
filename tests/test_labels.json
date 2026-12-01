@@ -5242,6 +5242,23 @@
    ],
    "scripts": []
   },
+  "loadtime": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "loadtime_native": {
+   "labels": [
+    "plugin-core",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/loadtime_native_audit.py"
+   ]
+  },
   "local_player_soldier": {
    "labels": [
     "plugin-core",
