@@ -139,8 +139,7 @@ bool IsMirror(const void*) noexcept {return false;}
 // worktree, tools/cc_launcher.cpp).
 int main(int argc,char** argv) {
  using namespace crew;using namespace fixture;
- if(argc!=2){std::fprintf(stderr,"usage: enemy_control_legacy_robo_test <UFOROBO401.SGO>
-");return 2;}
+ if(argc!=2){std::fprintf(stderr,"usage: enemy_control_legacy_robo_test <UFOROBO401.SGO>\n");return 2;}
  {
   enemy_legacy::Control frame;Check(frame.Begin(5,0),"pure control begins at native body yaw");
   enemy_control::Input sample{};sample.absoluteAim=true;sample.aimYaw=0.4f;sample.aimPitch=0.1f;sample.sequence=1;sample.look[0]=1;sample.look[1]=1;sample.active[0]={123,2};sample.seed=70;
