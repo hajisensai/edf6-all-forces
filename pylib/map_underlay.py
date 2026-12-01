@@ -729,6 +729,26 @@ def _quad_low(surf: np.ndarray, qmin: np.ndarray) -> tuple[np.ndarray, np.ndarra
     return touched, low
 
 
+def _fine(g: Grid, touched: np.ndarray, low: np.ndarray, ground: np.ndarray,
+          forced: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
+    """(the quads that lie CLEAR under a dug block's ground, the quads whose four corners the ground covers): `solve`'s
+    test, with `touched` / `low` its `_quad_low` of all the collision."""
+    gsurf, gqmin = _surface_quads(ground, g)
+    gs = np.isfinite(gsurf)
+    covered = gs[:-1, :-1] & gs[1:, :-1] & gs[:-1, 1:] & gs[1:, 1:]
+    _, glow = _quad_low(gsurf, gqmin)
+    fine = touched & covered & (glow <= low + 1e-4)            # nothing under the ground in this quad
+    if forced is not None:
+        fine &= ~forced
+    return fine, covered
+
+
+def clear_quads(tri: np.ndarray, g: Grid, ground: np.ndarray, forced: np.ndarray | None = None) -> int:
+    """How many quads `solve` would lay CLEAR under the ground (its info['clear_quads']), without solving the field."""
+    touched, low = _quad_low(*_surface_quads(tri, g))
+    return int(_fine(g, touched, low, ground, forced)[0].sum())
+
+
 def solve(tri: np.ndarray, g: Grid, clear: float = CLEAR, ground: np.ndarray | None = None,
           forced: np.ndarray | None = None, info: dict | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """(samples h (nx + 1, nz + 1), quads with collision (nx, nz), the lowest triangle over every sample) of the
@@ -746,13 +766,7 @@ def solve(tri: np.ndarray, g: Grid, clear: float = CLEAR, ground: np.ndarray | N
     touched, low = _quad_low(surf, qmin)
     qclear = np.full((g.nx, g.nz), clear)
     if ground is not None:
-        gsurf, gqmin = _surface_quads(ground, g)
-        gs = np.isfinite(gsurf)
-        covered = gs[:-1, :-1] & gs[1:, :-1] & gs[:-1, 1:] & gs[1:, 1:]
-        _, glow = _quad_low(gsurf, gqmin)
-        fine = touched & covered & (glow <= low + 1e-4)            # nothing under the ground in this quad
-        if forced is not None:
-            fine &= ~forced
+        fine, covered = _fine(g, touched, low, ground, forced)
         qclear[fine] = CLEAR
         if info is not None:
             info['clear_quads'] = int(fine.sum())
@@ -935,6 +949,7 @@ class Report:
     bytes_after: int = 0
     unknown_shapes: dict[str, int] = field(default_factory=dict)
     already: bool = False        # the MAD already had these very underlay bodies (the same bytes out)
+    rebuilds: int = 0            # builds begun again from the MAD (a retiled block found NO_CLEAR: `screen` missed it)
     spacing: float = 0.0
     notes: list[str] = field(default_factory=list)
     retiled: list[map_retile.Retiled] = field(default_factory=list)
@@ -1112,8 +1127,21 @@ def build(mad: bytes, lookup: MapLookup, stats: bool = False,
     return _build(mad, lookup, stats, stop)
 
 
+def screen(mad: bytes, lookup: MapLookup) -> set[str]:
+    """The blocks `build` would dig (as it finds them before retiling: `lookup.diggable`, big, with ground) none of
+    whose quads can lie CLEAR under their ground (NO_CLEAR: a bridge, a crane rail), from the MAD as given, at the
+    spacing its plan gets: the ground and the collision around it, their surfaces only (`clear_quads`; no field
+    solved, nothing retiled or cut; the retile and the cut move no vertex by more than the mesh codec's step). Put in
+    `lookup.refused` before `build`, they are not retiled nor dug, and a block all of whose clones they are is not
+    cloned (tools/make_map_underlay.py): one build, not one begun again per block found so."""
+    out: set[str] = set()
+    _build(strip(mad) if underlaid(mad) else mad, lookup, False, screened=out)
+    return out
+
+
 def _build(mad: bytes, lookup: MapLookup, stats: bool,
-           stop: Callable[[MapLookup], bool] | None = None) -> tuple[bytes | None, Report]:
+           stop: Callable[[MapLookup], bool] | None = None,
+           screened: set[str] | None = None) -> tuple[bytes | None, Report]:
     marc = bigmap.Marc.parse(mad)
     hkt = marc.get('collision.hkt')
     rep = Report(bytes_before=len(hkt), notes=list(lookup.notes))
@@ -1151,26 +1179,6 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     # field lies CLEAR under the ground except where there may be a basement
     done: list[map_retile.Retiled] = []
     digs = {m for m, *_ in plan if m not in terrain and lookup.diggable(m)}
-    for m, *_ in plan:
-        if m not in terrain and m not in digs and m not in lookup.refused:
-            rep.notes.append(f'{m}: placed {lookup.block_places.get(m, 0)} times (one shared model): not dug, field '
-                             f'{CITY_CLEAR:g} m under')
-    if digs:
-        retiled_tf, done = map_retile.retile(hkt, digs)
-        if retiled_tf is not None:
-            hkt = retiled_tf.write()
-            shapes = Shapes(hkt)
-            bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
-            rep.unknown_shapes = dict(shapes.unknown)
-            plan = make_plan(False)
-        for m, why in map_retile.untiled(hkt, digs).items():     # a ground the retile could not cut into cells
-            lookup.refused[m] = why[0]
-            digs.discard(m)
-    for m in sorted(lookup.refused):
-        if any(m == p[0] for p in plan):
-            rep.notes.append(f'{m}: not dug ({lookup.refused[m]}), field '
-                             f'{CITY_CLEAR:g} m under')
-    rep.retiled = done
     xforms = {mo: _transforms(pl) for mo, pl in lookup.placements.items() if pl}
     scenes: list[Scene] = []
 
@@ -1183,23 +1191,57 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     def spacings() -> list[float]:
         return _spacing([(hi[0] - lo[0], hi[2] - lo[2], n) for _, _, _, lo, hi, n in plan])
 
+    def gather(model: str, own: list[int], g: Grid) -> np.ndarray:
+        """The triangles limiting a piece's field (grid g): its own bodies in their model space, every placed body
+        around each of its placements but its own there; a dug block's not the convex volumes (water): its field lies
+        under its ground and the meshes around it."""
+        places = lookup.placements.get(model, [])
+        return scene().around([(_rotation(rot), np.array(pos), q) for q, (pos, rot) in enumerate(places)],
+                              np.array([g.x0, g.z0]), np.array([g.x0 + g.nx * g.d, g.z0 + g.nz * g.d]), own, model,
+                              model in digs)
+
+    def forced_of(model: str, g: Grid) -> np.ndarray | None:
+        places = lookup.placements.get(model, [])
+        return footprint_mask(g, lookup.basements, *places[0]) if lookup.basements and places else None
+
+    if screened is not None:
+        for (model, own, grounds, lo, hi, _n), d in zip(plan, spacings()):
+            if model in digs:
+                g = Grid.over(lo, hi, d)
+                ground = np.concatenate([bodies[k][0] for k in grounds])
+                if not clear_quads(gather(model, own, g), g, ground, forced_of(model, g)):
+                    screened.add(model)
+        return None, rep
+    for m, *_ in plan:
+        if m not in terrain and m not in digs and m not in lookup.refused:
+            rep.notes.append(f'{m}: placed {lookup.block_places.get(m, 0)} times (one shared model): not dug, field '
+                             f'{CITY_CLEAR:g} m under')
+    if digs:
+        retiled_tf, done = map_retile.retile(hkt, digs)
+        if retiled_tf is not None:
+            hkt = retiled_tf.write()
+            shapes = Shapes(hkt)
+            bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
+            rep.unknown_shapes = dict(shapes.unknown)
+            scenes.clear()
+            plan = make_plan(False)
+        for m, why in map_retile.untiled(hkt, digs).items():     # a ground the retile could not cut into cells
+            lookup.refused[m] = why[0]
+            digs.discard(m)
+    for m in sorted(lookup.refused):
+        if any(m == p[0] for p in plan):
+            rep.notes.append(f'{m}: not dug ({lookup.refused[m]}), field '
+                             f'{CITY_CLEAR:g} m under')
+    rep.retiled = done
+
     def piece_field(model: str, own: list[int], grounds: list[int], lo: np.ndarray, hi: np.ndarray, d: float):  # noqa: ANN202
         """(grid, the triangles limiting the field, samples, quads with collision, surface, solve's info) of one piece."""
         g = Grid.over(lo, hi, d)
-        glo = np.array([g.x0, g.z0])
-        ghi = np.array([g.x0 + g.nx * d, g.z0 + g.nz * d])
-        dug = model in digs          # a dug block's field lies under its ground and the meshes around it: not the convex volumes (water)
-        places = lookup.placements.get(model, [])
-        # own bodies in their model space; every placed body around each placement but the piece's own bodies there
-        tri = scene().around([(_rotation(rot), np.array(pos), q) for q, (pos, rot) in enumerate(places)], glo, ghi,
-                             own, model, dug)
+        tri = gather(model, own, g)
         info: dict = {}
-        if dug:
+        if model in digs:
             ground = np.concatenate([bodies[k][0] for k in grounds])
-            forced = None
-            if lookup.basements and places:
-                forced = footprint_mask(g, lookup.basements, *places[0])
-            h, touched, surf = solve(tri, g, CITY_CLEAR, ground, forced, info)
+            h, touched, surf = solve(tri, g, CITY_CLEAR, ground, forced_of(model, g), info)
         else:
             h, touched, surf = solve(tri, g, CLEAR if model in terrain else CITY_CLEAR)
         return g, tri, h, touched, surf, info
@@ -1251,7 +1293,9 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     no_clear = [m for m, *_ in plan if m in digs and not solved[m][6].get('clear_quads', 0) > 0]
     if any(m in cut for m in no_clear):
         lookup.refused.update(dict.fromkeys(no_clear, NO_CLEAR))
-        return _build(mad, lookup, stats, stop)
+        out, again = _build(mad, lookup, stats, stop)
+        again.rebuilds += 1
+        return out, again
     if stop is not None:
         lookup.refused.update(dict.fromkeys(no_clear, NO_CLEAR))      # as the loop below sets them, in its order
         if stop(lookup):

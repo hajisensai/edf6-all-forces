@@ -275,10 +275,12 @@ def clonable(led: ledger.Ledger, name: str) -> bool:
     return clone_owner(led, name) is not None
 
 
-def _idle(clones: dict[str, int], lookup: map_underlay.MapLookup) -> set[str]:
-    """The cloned blocks none of whose models (the block, its clones) is dug: every one refused for NO_CLEAR."""
+def _idle(clones: dict[str, int], lookup: map_underlay.MapLookup | dict[str, str]) -> set[str]:
+    """The cloned blocks none of whose models (the block, its clones) is dug: every one refused for NO_CLEAR (in
+    `lookup.refused`, or the refusals given)."""
+    refused = lookup if isinstance(lookup, dict) else lookup.refused
     return {b for b, k in clones.items()
-            if all(lookup.refused.get(m) == map_underlay.NO_CLEAR
+            if all(refused.get(m) == map_underlay.NO_CLEAR
                    for m in (b, *(map_clone.clone_name(b, j) for j in range(1, k + 1))))}
 
 
@@ -314,10 +316,15 @@ def _build_map(name: str, mad: bytes, mac: bytes, rab: bytes | None, stats: bool
         bad = map_clone.problems(mac, rab, mad)
         if bad:
             return None, tr(f'MAC / RAB / MAD 的克隆块对不上：{bad[0]}', f'the clones of MAC / RAB / MAD disagree: {bad[0]}'), None
-    # a block whose placements all turn out to have no quad lying CLEAR (a bridge, a crane rail: not ground) is not
-    # dug: its clones would cost RAB bytes and GPU memory for nothing, so it is built again left as one model
+    # a block whose placements all have no quad lying CLEAR (a bridge, a crane rail: not ground) is not dug: its clones
+    # would cost RAB bytes and GPU memory for nothing, so it is left as one model. map_underlay.screen finds them (and
+    # the single blocks so) on the MAD cloned whole, before anything is built: one build. One that finds an idle block
+    # all the same (the screen's surfaces against the retiled, cut ground's: a vertex moved by the mesh codec's step)
+    # is not kept: it stops once the blocks it refuses are known, and the map is cloned and built again without it.
     keep = set(hidden)
     grounds = map_underlay.ground_blocks(mad, map_underlay.MapLookup.from_mac(mac)) if clone and rab is not None else None
+    screened: set[str] | None = None
+    rebuilt = 0
     while True:
         files: dict[str, bytes] = {}
         cloned = map_clone.Report()
@@ -332,16 +339,24 @@ def _build_map(name: str, mad: bytes, mac: bytes, rab: bytes | None, stats: bool
         lookup.notes += notes + cloned.notes
         if lookup.blocks:
             basements(name, mac_c, rab, lookup)
-        # a build that finds an idle block is not kept: it stops once the blocks it refuses are known
         clones = cloned.clones
+        if screened is None:
+            screened = map_underlay.screen(mad_c, lookup)
+            idle = _idle(clones, {**lookup.refused, **dict.fromkeys(screened, map_underlay.NO_CLEAR)})
+            if idle:
+                keep |= idle
+                continue
+        lookup.refused.update({m: map_underlay.NO_CLEAR for m in sorted(screened) if lookup.diggable(m)})   # not a kept block
         out, rep = map_underlay.build(mad_c, lookup, stats, stop=lambda lk, c=clones: bool(_idle(c, lk)))
         idle = _idle(clones, lookup)
         if not idle:
             break
         keep |= idle
+        rebuilt += 1
     if files:
         files['RAB'] = cloned.rab_bytes()
     rep.files, rep.clones, rep.clone_bytes = files, cloned.clones, sum(cloned.added_bytes.values())
+    rep.rebuilds += rebuilt
     return mad_c, out, rep
 
 
