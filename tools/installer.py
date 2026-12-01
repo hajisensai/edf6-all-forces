@@ -830,6 +830,11 @@ def install(game: str, campaign_requested: bool = False) -> None:
         ('proteus', tr('普罗透斯护盾（原版空袭兵电磁碉堡墙；同时撤销旧版生成的模型）',
                        'Proteus shield (the stock Air Raider\'s EM bunker wall; also undoes the model older versions made)'), (), None),
         ('bigmap', tr('大地图（3 x 3 无缝平原，只读 Chunk02.cpk）', 'Big map (a seamless 3 x 3 plain; reading Chunk02.cpk only)'), (), None),
+        # the new classes, the Air Raider support soldier and the Vehicler's vehicles: built here with the others (only
+        # Root.cpk and the vehicles' model folders read), written after the call weapons (their rows name them)
+        ('zwclass', tr('新兵种（载具手、刻印剑士）的战斗与菜单 SGO、配色', "The new classes' (Vehicler, Rune Blade) battle and menu SGOs, colour sets"), (), None),
+        ('airraider', tr('空降兵支援兵本体', "The Air Raider support soldier's bodies"), (), None),
+        ('zwvehicle', tr('载具手的载具（HSTV-L、M247、MBT-70）', "The Vehicler's vehicles (HSTV-L, M247, MBT-70)"), (), None),
     ]
     built = build_assets(cache, assets)
     clock.lap('资产组（模型、挂载、载具）', 'Asset groups (models, stores, vehicles)')
@@ -924,20 +929,21 @@ def install(game: str, campaign_requested: bool = False) -> None:
     print(tr('写入新兵种（载具手、刻印剑士）的战斗与菜单 SGO、配色（模型暂用突击兵的占位）……',
              'Writing the new classes\' (Vehicler, Rune Blade) battle and menu SGOs and colour sets (the Ranger\'s models '
              'stand in for now)...'))
-    for path in make_zw_classes.install(game, make_zw_classes.build(game)):
+    zwclass, airraider, zwvehicle = (built[g] for g in buildcache.ZW_GROUPS)   # None: the installed files are current
+    for path in make_zw_classes.install(game, zwclass) if zwclass is not None else ():
         print(tr('写入', 'Writing'), path)
     # The Air Raider support soldier's bodies (src/support_call.h airRaider): the stock player Air Raider made an AI
     # soldier the way the stock N601 templates are made from the player Ranger, with the Limpet Detector
     print(tr('写入空降兵支援兵本体（原版空降兵 + AI 模板键，武器为感应式粘弹枪）……',
              "Writing the Air Raider support soldier's bodies (the stock Air Raider with the AI template's keys, the Limpet "
              'Detector)...'))
-    for path in make_air_raider_npc.install(game, make_air_raider_npc.build(game)):
+    for path in make_air_raider_npc.install(game, airraider) if airraider is not None else ():
         print(tr('写入', 'Writing'), path)
     # The Vehicler's vehicles and their guns (pylib/zw_vehicles.py: the vehicle rows above name them, the plugin spawns
     # them by src/zw_vehicles.inc); stock hulls' models stand in for now
     print(tr('写入载具手的载具（HSTV-L、M247、MBT-70；模型暂用原版车体占位）……',
              "Writing the Vehicler's vehicles (HSTV-L, M247, MBT-70; stock hulls' models stand in for now)..."))
-    for path in make_zw_vehicles.install(game, make_zw_vehicles.build(game)):
+    for path in make_zw_vehicles.install(game, zwvehicle) if zwvehicle is not None else ():
         print(tr('写入', 'Writing'), path)
     clock.lap('新兵种、空降兵支援兵、载具手载具', 'New classes, Air Raider NPC, Vehicler vehicles')
     # After the weapons: a model both ship (EDF5's Blacker No.4.1, the 4.1 AI tank's look) is shared only once the
@@ -974,7 +980,11 @@ def install(game: str, campaign_requested: bool = False) -> None:
              'what EDF6 has is read from EDF6)...'))
     for group, why in skipped5:
         print(tr('  跳过', '  Skipped'), group, why)
-    for path in edf5_dlc.install(game, files5):
+    # a map the underlay reworks (after every writer of Mods/MAP) is not written again when Mods holds the underlay's
+    # result of these bytes already (make_map_underlay.underlaid_files: written, then put back, every install before)
+    import make_map_underlay
+    underlaid = make_map_underlay.underlaid_files if make_map_underlay.wanted(planned) else None
+    for path in edf5_dlc.install(game, files5, underlaid):
         print(tr('写入', 'Writing'), path)
     clock.lap('EDF5 任务包１地图与要塞', 'EDF5 Mission Pack 1 maps')
     print((tr(f'转换 EDF4.1 的任务地图（4.1 本篇任务包要用；从{edf41src.describe(root41)}转换，16 张地图按空闲内存'
@@ -989,7 +999,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     clock.lap('EDF4.1 任务地图', 'EDF4.1 maps')
     print(tr('安装 X-Morph: Defense 的 5 张地图（模型包的 xm_maps，借用 EDF6 地图的天气与寻路网格）……',
              'Installing the 5 X-Morph: Defense maps (the model pack\'s xm_maps, with EDF6 maps\' weather and path grids)...'))
-    written_xm, skipped_xm = make_xm_maps.install(game)
+    written_xm, skipped_xm = make_xm_maps.install(game, underlaid=underlaid)
     for path in written_xm:
         print(tr('写入', 'Writing'), path)
     for name, why in skipped_xm:
@@ -1084,7 +1094,8 @@ def install(game: str, campaign_requested: bool = False) -> None:
     else:
         make_bigmap.set_big_world(game, make_bigmap.world_half(1))
     for group, files in (('jets', jets), ('sub', sub), ('katyusha', katyusha), ('artillery', artillery),
-                         ('chute', chute), ('drill', drill), ('emc', emc), ('ultimate', ult), ('barrage', barrage), *tracked.items(), ('emp', emp), *cars.items(), *xmorph.items(), ('sidecar', sidecar), ('sedan', sedan), ('aura_vehicles', aura), ('sazabi', sazabi), ('dreadnought', dreadnought), ('c130', c130), ('helicarrier', helicarrier), ('dolls', dolls), ('proteus', proteus), ('optics', optics)):
+                         ('chute', chute), ('drill', drill), ('emc', emc), ('ultimate', ult), ('barrage', barrage), *tracked.items(), ('emp', emp), *cars.items(), *xmorph.items(), ('sidecar', sidecar), ('sedan', sedan), ('aura_vehicles', aura), ('sazabi', sazabi), ('dreadnought', dreadnought), ('c130', c130), ('helicarrier', helicarrier), ('dolls', dolls), ('proteus', proteus), ('optics', optics),
+                         ('zwclass', zwclass), ('airraider', airraider), ('zwvehicle', zwvehicle)):
         if files is not None:
             cache.record(group, files)
     if bigmap is not None:
@@ -1093,7 +1104,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
                                 **{f'MAP/{name}': data for name, data in pieces.items()}})
     cache.save()  # assets succeeded: a later mission failure must not force expensive regeneration
     clock.lap('写入 AutoTurret、插件、ini、任务包、大地图', 'Writing AutoTurret, plugins, ini, packs, big map')
-    import make_map_underlay   # after every writer of Mods/MAP (EDF5 / 4.1 / X-Morph maps, the big map) and its cache record
+    # the map underlay: after every writer of Mods/MAP (EDF5 / 4.1 / X-Morph maps, the big map) and its cache record
     print(tr('写入测试场关卡（「EDF6VehicleCrew 测试场」任务包：测试场一关只有靶子、没有敌人，之后是几关对战预制关；联机时大家要有同样的关卡和物体）……',
              'Writing the test range missions (the "EDF6VehicleCrew test range" pack: the range itself with targets and no '
              'enemies, then a few preset versus missions; everyone in an online room needs the same missions and objects)...'))

@@ -386,14 +386,19 @@ def build(root: str) -> tuple[Files, list[tuple[str, str]]]:
     return Files(root, list(dict.fromkeys(rels)), reg), skipped
 
 
-def install(root: str, files: Files) -> list[str]:
-    """Writes `files` as OWNER's, one at a time, but a file it already holds with these bytes; what it wrote before and
-    does not now is released."""
+Underlaid = Callable[[str, ledger.Ledger, dict[str, str]], set[str]]
+
+
+def install(root: str, files: Files, underlaid: Underlaid | None = None) -> list[str]:
+    """Writes `files` as OWNER's, one at a time, but a file it already holds with these bytes, or (`underlaid`: the map
+    underlay runs after it, tools/make_map_underlay.py underlaid_files) as the underlay left them over these bytes; what
+    it wrote before and does not now is released."""
     led = ledger.Ledger(root)
     before = set(led.owned_by(OWNER))
+    over = underlaid(root, led, {rel: files.sha(rel) for rel in files if ledger.key(rel) in before}) if underlaid else set()
     paths = []
     for rel in files:
-        if ledger.key(rel) in before and _installed_sha(led.disk(rel)) == files.sha(rel):
+        if ledger.key(rel) in before and (_installed_sha(led.disk(rel)) == files.sha(rel) or rel in over):
             continue
         paths.append(led.put(OWNER, rel, files[rel]))
     led.release(OWNER, sorted(before - {ledger.key(rel) for rel in files}))

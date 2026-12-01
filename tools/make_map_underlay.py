@@ -490,6 +490,65 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
     return name, time.perf_counter() - started, None, rep, writes, cached
 
 
+def underlaid(root: str, led: ledger.Ledger, name: str, base: dict[str, str]) -> bool:
+    """Whether Mods/MAP holds map `name` as this step leaves it over `base` ({extension: sha256} of the files another
+    step of ours, the map's writer, puts there before this step: tools/edf5_dlc.py, tools/make_xm_maps.py): the memo
+    (pylib/mapcache.py) has this step's result of a build that read those bytes (and every other file it read as it
+    reads now, under the spec and code it would run with), and Mods holds that result's files, the rest of `base` as
+    given. Such a writer has nothing to write then: rewriting its bytes only for this step to put its result back
+    rewrote the two EDF5 maps and the five X-Morph maps on every install (pr492-9ddfcad7, 2026-12-02). Run before the
+    writer writes (`led` its ledger: the map's spec is decided from it as `_install` will); False whenever that is not
+    proven (this step off: the writer is not asked, the memo trimmed, the code changed, the map refused)."""
+    rel = f'MAP/{name}.MAD'
+    if led.state(rel) == ledger.FOREIGN:
+        return False
+    owner = _basis(led, rel)[0]
+    if owner is None or owner == OWNER:
+        return False
+    spec = Spec(clonable(led, name), stock_basis(led, name), True)
+    maps = _maps(root)
+
+    def ext_of(n: str) -> str:
+        return n.rsplit('.', 1)[-1].upper()
+
+    def given(n: str) -> bool:
+        return n.upper() == f'{name}.{ext_of(n)}'.upper() and ext_of(n) in base
+
+    read = mapcache.Recorder(lambda n: maps.read(n, ext_of(n) in spec.stock),
+                             lambda n: base[ext_of(n)] if given(n) else maps.digest(n, ext_of(n) in spec.stock))
+    value = mapcache.Memo('underlay').lookup(name, mapcache.context('map_underlay', clone=spec.clone,
+                                                                    stock=list(spec.stock)), read)
+    if value is None or value.get('why') is not None:
+        return False
+    outs = value['outs']
+    for ext in {*base, *outs}:
+        disk = sha256_file(os.path.join(root, 'Mods', 'MAP', f'{name}.{ext}'))
+        if ext in outs:
+            kind, got = outs[ext]
+            want = sha256(got) if kind == 'data' else got
+        else:
+            want = base[ext]
+        if disk != want:
+            return False
+    return True
+
+
+def underlaid_files(root: str, led: ledger.Ledger, shas: dict[str, str]) -> set[str]:
+    """The files of `shas` ({Mods path: sha256 of the bytes a writer of maps puts there}) Mods holds as this step left
+    them over those bytes (`underlaid`, a map's files together: MAP/<name>.<ext>); the writer leaves them as they are."""
+    maps: dict[str, dict[str, str]] = {}
+    for rel in shas:
+        folder, _, file = rel.replace('\\', '/').partition('/')
+        if folder.upper() == 'MAP' and '/' not in file and '.' in file:
+            stem, ext = file.rsplit('.', 1)
+            maps.setdefault(stem.upper(), {})[ext.upper()] = rel
+    out: set[str] = set()
+    for name, files in maps.items():
+        if 'MAD' in files and underlaid(root, led, name, {ext: shas[rel] for ext, rel in files.items()}):
+            out.update(files.values())
+    return out
+
+
 def _destruct_job(root: str, name: str) -> tuple[str, float, bytes, bool]:
     """One map's DESTRUCT in a worker (tools/make_destruct_data.job): (name, seconds, its bytes, from the memo)."""
     import make_destruct_data
