@@ -1503,6 +1503,46 @@ def hitch_rows() -> None:
         check(rc == 0 and 'starved' in out.getvalue(), 'perf_report --hitches prints the causes')
 
 
+def loadtime_rows() -> None:
+    """LOADTIME rows (src/loadtime.cpp, one block a mission load) read back by perf_report --loadtime: the load's time,
+    its stages, the workers by kind, the process and the caches, then each column's growth a load."""
+    source = open(os.path.join(ROOT, 'src', 'loadtime.cpp'), encoding='utf-8').read()
+    for head in ('LOADTIME mission=%d n=%u ms=%.0f from=%s', 'LOADTIME stage preload ms=', 'LOADTIME stage worker ext=%s',
+                 'LOADTIME stage worker-total n=%u ms=%.0f wall=%.0f', 'LOADTIME slow %.0f %ls',
+                 'LOADTIME process cpu_ms=', 'LOADTIME caches vs=%zu vs_dup=%zu ps=%zu ps_dup=%zu il=%zu il_dup=%zu',
+                 'LOADTIME first10s frames=%u worst=%.1f over50=%u over100=%u'):
+        check(head in source, "the LOADTIME row perf_report reads is the plugin's: " + head)
+    with tempfile.TemporaryDirectory() as d:
+        log = os.path.join(d, 'EDF6VehicleCrew.log')
+        with open(log, 'w', encoding='utf-8') as f:
+            f.write('[01:00:00.000] LOADTIME first10s frames=9 worst=1.0 over50=0 over100=0\n')   # before any load
+            for n in range(1, 6):
+                f.write(f'[01:0{n}:00.000] LOADTIME mission=3 n={n} ms={1000 + 100 * n} from=release\n')
+                f.write(f'[01:0{n}:00.000] LOADTIME stage preload ms={200 + n} (the player preload)\n')
+                f.write(f'[01:0{n}:00.000] LOADTIME stage worker ext=MDB n=10 ms={50 * n}\n')
+                f.write(f'[01:0{n}:00.000] LOADTIME stage worker-total n=12 ms={60 * n} wall=900\n')
+                f.write(f'[01:0{n}:00.000] LOADTIME slow 40 MISSION/Res/a b.mdb\n')
+                f.write(f'[01:0{n}:00.000] LOADTIME process cpu_ms=300 io_read_mb=5 private_mb=2000 handles=900\n')
+                f.write(f'[01:0{n}:00.000] LOADTIME caches vs={100 + 10 * n} vs_dup=0 ps=80 ps_dup=0 il={30 + 5 * n} '
+                        'il_dup=0 sampler=4 resmap=50 inflight=0 banks=3 bankcache=2 loaders=1 rmpa=0 keyfix=4\n')
+                f.write(f'[01:0{n}:10.000] LOADTIME first10s frames=500 worst={80 + n}.5 over50=2 over100=0\n')
+        loads = perf_report.read_loadtime(log)
+        check(len(loads) == 5 and loads[0]['n'] == 1 and loads[4]['ms'] == 1500.0 and loads[0]['from'] == 'release',
+              'LOADTIME heads: one load each, the earlier first10s not taken for one')
+        check(loads[1]['stage_preload'] == 202.0 and loads[1]['kinds'] == {'MDB': (10, 100.0)} and
+              loads[1]['worker_ms'] == 120.0 and loads[1]['wall'] == 900.0 and loads[1]['slow'] == [(40.0, 'MISSION/Res/a b.mdb')],
+              'LOADTIME stages, workers by kind and the slowest read back')
+        check(loads[2]['il'] == 45.0 and loads[2]['private_mb'] == 2000.0 and loads[2]['first_worst'] == 83.5,
+              'LOADTIME process, caches and first 10 s read back')
+        table = perf_report.loadtime_table(log)
+        check('ms +100.0' in table and 'il +5.0' in table and 'vs +10.0' in table and 'MDB' in table,
+              'LOADTIME growth a load from the second on: ' + table.splitlines()[-2])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = perf_report.main(['--loadtime', log, os.path.join(d, 'none.log')])
+        check(rc == 0 and 'none.log: no LOADTIME rows' in out.getvalue(), 'perf_report --loadtime prints each log')
+
+
 scenario_files()
 log_turnover()
 both_plugins()
@@ -1513,6 +1553,7 @@ report_parsing()
 probe_parsing()
 pacing_note()
 hitch_rows()
+loadtime_rows()
 census_scaling()
 perfrun_probe_options()
 vanilla_names()

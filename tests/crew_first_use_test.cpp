@@ -136,6 +136,7 @@ void EnemyControlFrame() noexcept{unexpectedHook();++enemyFrameTicks;}
 void EnemyControlNetworkFrame() noexcept{unexpectedHook();++enemyNetworkTicks;}
 namespace thermal { void Tick(bool,unsigned) noexcept{unexpectedHook();++thermalFrameTicks;return;} }
 namespace gpufx { void Tick() noexcept {} }
+namespace loadtime { void Frame() noexcept {} }   // the load time probe's frame (loadtime.cpp, not linked here)
 void BigWorldProbe(void) noexcept{unexpectedHook();return;}
 void JetSound(unsigned char *) noexcept{unexpectedHook();return;}
 void JetSoundTick(void) noexcept{unexpectedHook();return;}

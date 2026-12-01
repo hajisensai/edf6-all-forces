@@ -8,6 +8,8 @@
     bool perfHud=false;             // the performance panel in a mission: frame rate, the step's phases, the population, CPU, memory (perf_hud.h); read live
     int preloadMode=0;              // a measurement's switch: 0 the mission's set, 1 everything installed, 2 nothing (preload_set_logic.h)
     bool syncLoadProbe=true;        // with debug: SYNC LOAD / SYNC WAIT lines, the game thread's file reads (sync_load_probe.h; read at load)
+    bool shaderCacheKeyFix=true;    // the shader caches' keys zeroed and the layout's names hashed by text: no shader made twice (loadtime.h; read at load)
+    bool loadTimeProbe=true;        // LOADTIME lines: each mission load's stages, the workers' loads by kind, the caches' sizes (loadtime.h; read at load)
     bool texturePool=true;          // map models' _POOL_<KK>_ textures from the pool groups Mods/MAP/_SHARED_<KK>.RAB, each map opening only its own (index _SHARED.IDX; texture_pool.cpp); 0 at start: nothing patched, live 0: the next map opens no group, no pool lookups
     bool autoCrew=true;             // an eligible empty friendly vehicle recruits an existing soldier to walk aboard
     DWORD crewDelayMs=3000;         // ...after it has stood empty this long
@@ -636,6 +638,8 @@
     n.perfHud=ReadBool(L"PerfHud",n.perfHud);
     n.preloadMode=ReadInt(L"PreloadMode",static_cast<DWORD>(n.preloadMode));
     n.syncLoadProbe=ReadBool(L"SyncLoadProbe",n.syncLoadProbe);
+    n.shaderCacheKeyFix=ReadBool(L"ShaderCacheKeyFix",n.shaderCacheKeyFix);
+    n.loadTimeProbe=ReadBool(L"LoadTimeProbe",n.loadTimeProbe);
     n.texturePool=ReadBool(L"TexturePool",n.texturePool);
     n.autoCrew=ReadBool(L"AutoCrew",n.autoCrew);
     n.crewDelayMs=static_cast<DWORD>(ReadInt(L"CrewDelayMs",n.crewDelayMs));
