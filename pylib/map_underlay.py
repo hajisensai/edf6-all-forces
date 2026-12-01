@@ -267,13 +267,14 @@ _DECODED: dict[bytes, np.ndarray] | None = None     # `decoded`: compressed mesh
 def decoded() -> Iterator[None]:
     """Within it, every `Shapes` decodes a compressed mesh of the same content (`hkcms.Cms.content`) once: a map's build
     reads its collision again after each retile / split / clone, where most meshes are the same bytes. The triangles
-    are the same arrays (read-only), freed on leaving."""
+    are the same arrays (read-only), freed on leaving. And the meshes the retile makes of a soup (map_retile.made)."""
     global _DECODED
     outer = _DECODED
     if outer is None:
         _DECODED = {}
     try:
-        yield
+        with map_retile.made():
+            yield
     finally:
         _DECODED = outer
 
