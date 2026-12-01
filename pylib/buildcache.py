@@ -21,8 +21,8 @@ from modfiles import atomic_write, sha256, sha256_file
 
 MANIFEST = '.edf6vc_builds.json'
 RECIPES = 'asset_recipes.json'
-GROUPS = ('jets', 'sub', 'katyusha', 'artillery', 'chute', 'drill', 'emc', 'ultimate', 'barrage', 'sidecar', 'sedan', 'vulcan', 'bmpt', 'quadvulcan', 'emp', 'tunguska', 'pzh2000', 'sturmtiger', 'ciws_phalanx', 'flak88', 'apocalypse', 'gdf005', 'laser', 'railgun', 'tos1', 'patriot', 'bigmap', 'sazabi', 'dreadnought', 'c130', 'helicarrier', 'proteus', 'optics', 'aura_vehicles')
-MODEL_INPUTS = {'artillery': 'twin_tank', 'drill': 'drill_tank', 'sazabi': 'sazabi', 'dreadnought': 'dreadnought', 'c130': 'c130', 'helicarrier': 'helicarrier', 'jets': 'arsenal_bird', 'vulcan': 'wt_m163', 'bmpt': 'wt_bmpt', 'quadvulcan': 'wt_m163', 'tunguska': 'wt_tunguska',
+GROUPS = ('jets', 'sub', 'katyusha', 'artillery', 'chute', 'drill', 'emc', 'ultimate', 'barrage', 'sidecar', 'sedan', 'vulcan', 'bmpt', 'quadvulcan', 'emp', 'tunguska', 'pzh2000', 'sturmtiger', 'ciws_phalanx', 'flak88', 'apocalypse', 'gdf005', 'laser', 'railgun', 'tos1', 'patriot', 'bigmap', 'sazabi', 'dreadnought', 'c130', 'helicarrier', 'dolls', 'proteus', 'optics', 'aura_vehicles')
+MODEL_INPUTS = {'artillery': 'twin_tank', 'drill': 'drill_tank', 'sazabi': 'sazabi', 'dreadnought': 'dreadnought', 'c130': 'c130', 'helicarrier': 'helicarrier', 'dolls': ('doll_nailong', 'doll_tomori'), 'jets': 'arsenal_bird', 'vulcan': 'wt_m163', 'bmpt': 'wt_bmpt', 'quadvulcan': 'wt_m163', 'tunguska': 'wt_tunguska',
                 'pzh2000': 'wt_pzh2000', 'sturmtiger': 'wt_sturmtiger',
                 'emp': 'dreadnought', 'ciws_phalanx': 'emp_phalanx', 'flak88': 'emp_flak88', 'apocalypse': 'wt_apocalypse', 'tos1': 'wt_tos1',
                 'gdf005': 'emp_gdf005', 'laser': 'emp_laser', 'railgun': 'emp_railgun', 'patriot': 'emp_patriot'}
@@ -201,12 +201,15 @@ def inputs(game: str, group: str, memo: dict | None = None) -> dict[str, Any]:
             for p in sorted(Path(folder).rglob('*')) if p.is_file()}
     if group in MODEL_INPUTS:
         import obj_model
-        folder = obj_model.model_dir(MODEL_INPUTS[group])
-        result['model'] = None if folder is None else {
-            str(p.relative_to(folder)).replace('\\', '/'): _file_sha(p, memo)
-            for p in sorted(Path(folder).rglob('*')) if p.is_file()}
-        if folder is not None:
-            result['external'] = model_external_inputs(folder)
+        want = MODEL_INPUTS[group]
+        for name in (want,) if isinstance(want, str) else want:   # a group of several folders (the dolls'): each its own
+            folder = obj_model.model_dir(name)
+            key = '' if isinstance(want, str) else ':' + name
+            result['model' + key] = None if folder is None else {
+                str(p.relative_to(folder)).replace('\\', '/'): _file_sha(p, memo)
+                for p in sorted(Path(folder).rglob('*')) if p.is_file()}
+            if folder is not None:
+                result['external' + key] = model_external_inputs(folder)
     return result
 
 
