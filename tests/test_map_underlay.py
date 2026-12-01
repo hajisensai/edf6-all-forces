@@ -190,11 +190,17 @@ class Portable(unittest.TestCase):
         np.testing.assert_allclose(f.h[:5], -mu.CLEAR, atol=1e-9)
         self.assertAlmostEqual(f.ceiling, -mu.CLEAR + mu.RAISE)
 
+    @staticmethod
+    def plan_memory(pieces: list, ds: list) -> int:
+        return sum(hf.memory_of(int(np.ceil(sx / d - 1e-9)) + 1, int(np.ceil(sz / d - 1e-9)) + 1)
+                   for (sx, sz, _), d in zip(pieces, ds))
+
     def test_spacing_budget(self) -> None:
         pieces = [(4000.0, 3000.0, 2_000_000), (4000.0, 500.0, 3000), (200.0, 200.0, 50_000)]
         ds = mu._spacing(pieces)
-        n = sum((np.ceil(sx / d) + 1) * (np.ceil(sz / d) + 1) for (sx, sz, _), d in zip(pieces, ds))
-        self.assertLessEqual(n, mu.SAMPLE_BUDGET)
+        self.assertLessEqual(self.plan_memory(pieces, ds), mu.MEMORY_LIMIT)
+        finer = [max(d - 0.125, mu.SPACING_MIN) if d == ds[0] else d for d in ds]
+        self.assertGreater(self.plan_memory(pieces, finer), mu.MEMORY_LIMIT, 'the least step that fits')
         self.assertEqual(ds[0], ds[2], 'one map-wide step')
         self.assertGreater(ds[0], mu.SPACING_MAX, 'the budget alone makes the step coarser than SPACING_MAX')
         roomy = mu._spacing([(1000.0, 1000.0, 2_000_000), (4000.0, 500.0, 3000), (200.0, 200.0, 50_000)])
@@ -203,6 +209,25 @@ class Portable(unittest.TestCase):
         self.assertEqual(mu._spacing([(100.0, 100.0, 100_000)]), [mu.SPACING_MIN])
         for d in ds:
             self.assertEqual(d * 8, int(d * 8))
+
+    def test_spacing_counts_every_field(self) -> None:
+        """IG_2000MCITY cloned: 1869 city blocks of 50 x 50 m beside a 3 x 3 km margin. Its samples alone fit 1.9 M at
+        2.875 m, yet every field's fixed cost and tree took the underlay to 6.2 MB: the step is chosen on the bytes."""
+        pieces = [(3000.0, 3000.0, 600_000)] + [(50.0, 50.0, 400)] * 1869
+        ds = mu._spacing(pieces)
+        self.assertLessEqual(self.plan_memory(pieces, ds), mu.MEMORY_LIMIT)
+        self.assertGreater(ds[0], 2.875)
+
+    def test_memory_of_is_memory(self) -> None:
+        """hkheightfield.memory_of (a plan's cost from the fields' sizes) is `memory` (its formula over the tree
+        `write` stores: build_tree's) of the field of that size; the stock-map test checks `memory` of written ones."""
+        rng = np.random.default_rng(5)
+        for rx, rz in [(2, 2), (3, 7), (5, 5), (19, 19), (21, 400), (64, 65), (129, 33), (300, 301)]:
+            h = rng.normal(size=(rx, rz))
+            t = hf.build_tree(h, float(h.min()) - 1, float(h.max()) + 1)
+            words = sum(len(d) for _, _, d in t.levels)
+            want = 0xC0 + 0x50 + 2 * rx * rz + 0x60 + 4 * words + 0x18 * len(t.levels) + 0x200
+            self.assertEqual(hf.memory_of(rx, rz), want, (rx, rz))
 
     # ---------------------------------------------------------------------------------------- the height field
 
@@ -464,7 +489,7 @@ class Stock(unittest.TestCase):
         self.assertTrue(lookup.terrain)
         out, rep = mu.build(mad, lookup, stats=True)
         self.assertGreater(rep.samples, 0)
-        self.assertLessEqual(rep.samples, mu.SAMPLE_BUDGET)
+        self.assertLessEqual(sum(p.memory for p in rep.pieces), mu.MEMORY_LIMIT)
         self.assertEqual(sum(p.above for p in rep.pieces), 0, 'the field over a collision triangle')
         problems, stats = mu.verify(out)
         self.assertEqual(problems, [])

@@ -8,7 +8,7 @@ accepts, and hands back what it does not (tests/test_native_*.py compare the two
   lzss_greedy.cpp  fmb_build.cmpl_fast                        (the SK maps' terrain leaves)
   aabb_tree.cpp    hkcms_build._section_tree, simd_tree       (the SK maps' collision meshes)
   dxt1.cpp         texfile._dxt1_level (texfile_accel)         (every DXT1 texture the installer encodes)
-  underlay.cpp     map_underlay._surface / _quad_min / _lower (the map underlays' height fields)
+  underlay.cpp     map_underlay._surface / _quad_min / _lower / _gather (the map underlays' height fields)
   bc7.cpp          bc7.encode_level (texfile_accel.bc7_dds)    (the external models' colour maps; no Python fallback:
                                                                bc7.py is the definition, far too slow to install with)
 
@@ -43,6 +43,9 @@ _PROTOTYPES = {
                                               ctypes.c_void_p)),
     'edf6_underlay_lower': (ctypes.c_int, (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int64, ctypes.c_int64,
                                            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)),
+    'edf6_underlay_gather': (ctypes.c_int64, (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                                              ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_double, ctypes.c_double,
+                                              ctypes.c_double, ctypes.c_double, ctypes.c_void_p, ctypes.c_int64)),
     'edf6_png_unfilter': (ctypes.c_int, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p)),
 }
 

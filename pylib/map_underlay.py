@@ -17,8 +17,8 @@ convertVertexIdsToVertices (0xE30450) and asserts: the crash of 01ee82bb (docs/m
 
 The field of a terrain piece (mapb def type 3, .fmep, record +0x44 far-only flag 0), in the piece's model space:
   * A grid of samples over the XZ bounds of the piece's own mesh bodies (its ground). One spacing for the whole map
-    (the smallest on a 1/8 m step whose samples fit SAMPLE_BUDGET, run-time bytes under MEMORY_LIMIT, no closer than
-    SPACING_MIN, no wider than SPACING_MAX); a piece with few ground triangles for its area (far scenery) is sampled
+    (the smallest on a 1/8 m step whose fields' run-time bytes, every piece's fixed cost and tree with its samples, fit
+    MEMORY_LIMIT, no closer than SPACING_MIN, no wider than SPACING_MAX); a piece with few ground triangles for its area (far scenery) is sampled
     at its own triangle size instead.
   * Every collision triangle there limits the samples: the piece's own bodies, and every other placed body of the map
     (each placement of its model) brought into the piece's model space for each placement of the piece. A sample
@@ -83,8 +83,9 @@ PROP_TYPES = frozenset({2, 4, 5, 6, 8})   # mapb def categories of destructible 
 AREA_MIN = 2000.0       # m^2 of XZ extent a city ground block needs to get a field of its own (a 50 x 50 m tile does)
 SPACING_MIN = 1.0        # m between samples, at least
 SPACING_MAX = 2.5        # m between samples the plan allows (a map needing more is reported)
-MEMORY_LIMIT = 5 << 20   # run-time bytes the underlay of one map may take
-SAMPLE_BUDGET = 1_900_000   # samples of one map: 2 bytes each + the tree (~0.33 bytes each) + bodies, under the limit
+MEMORY_LIMIT = 5 << 20   # run-time bytes the underlay of one map may take (hkheightfield.memory of all its fields: the
+                         # spacing is chosen on it, every field's fixed cost included: IG_2000MCITY's 1893 cloned 50 m
+                         # blocks cost 2.5 MB of it before a sample, which a sample count alone missed: 6.2 MB)
 STEEP = 2.0              # |dy / dx| + |dy / dz| over which a triangle limits a quad by its lowest point there
 FILTER_INFO = 0x11       # layer 17 (bits 0-4), group / subsystem / don't-collide 0 (0xD929F0)
 TAG = '_edf6underlay'    # in the node part of every underlay body's name
@@ -258,6 +259,137 @@ def _placed_around(tri: np.ndarray, box: np.ndarray, rots: np.ndarray, poss: np.
         if keep.any():
             out.append(t[keep])
     return out
+
+
+class Scene:
+    """The bodies of a collision (`bodies[k]` = (its triangles, is a mesh)) placed by their models' placements
+    (`xforms`: model -> (rotations, positions), `_transforms`): `around` gives what of them reaches a grid in the model
+    space of a placed piece. Every body's triangles are grouped (a big body's by `Cells`, any other's as one group), each
+    group with a box no triangle of it leaves, grown by CELL_PAD (rounding of its placed corners never drops a triangle
+    the exact test keeps); a placed group whose box misses the grid is skipped whole. Built once per collision: a map's
+    pieces all gather from it, natively (native/underlay.cpp edf6_underlay_gather; `_gather_py` the definition)."""
+
+    def __init__(self, bodies: list[tuple[np.ndarray, bool]], model_of: list[str],
+                 xforms: dict[str, tuple[np.ndarray, np.ndarray]]) -> None:
+        self.tris = [np.ascontiguousarray(t, dtype=np.float64).reshape(-1, 3, 3) for t, _ in bodies]
+        self.mesh = np.array([bool(m) for _, m in bodies] + [False])
+        self.orders: list[np.ndarray | None] = []
+        goff, first, count, boxes = [0], [], [], []
+        for t in self.tris:
+            groups = 0
+            if len(t) >= CELLS_FROM:
+                c = Cells.of(t)
+                self.orders.append(np.ascontiguousarray(c.order, dtype=np.int64))
+                first.append(c.start[:-1])
+                count.append(np.diff(c.start))
+                boxes.append(c.corners)
+                groups = len(c.start) - 1
+            else:
+                self.orders.append(None)
+                if len(t):
+                    pts = t.reshape(-1, 3)
+                    lo, hi = pts.min(0) - CELL_PAD, pts.max(0) + CELL_PAD
+                    first.append(np.zeros(1, dtype=np.int64))
+                    count.append(np.array([len(t)], dtype=np.int64))
+                    boxes.append(np.array([[[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1])
+                                            for z in (lo[2], hi[2])]]))
+                    groups = 1
+            goff.append(goff[-1] + groups)
+        self.goff = np.array(goff, dtype=np.int64)
+        self.gfirst = np.ascontiguousarray(np.concatenate(first) if first else np.zeros(0), dtype=np.int64)
+        self.gcount = np.ascontiguousarray(np.concatenate(count) if count else np.zeros(0), dtype=np.int64)
+        self.gbox = np.ascontiguousarray(np.concatenate(boxes) if boxes else np.zeros((0, 8, 3)), dtype=np.float64)
+        # every placement of every body with triangles: its body, model, number, rotation, position, the world centre
+        # of its box and the box's half diagonal (its corners all lie that far from the centre, however it is turned)
+        ks, qs, rs, ps, cs, rad = [], [], [], [], [], []
+        for k, t in enumerate(self.tris):
+            if not len(t) or model_of[k] not in xforms:
+                continue
+            rots, poss = xforms[model_of[k]]
+            box = self.gbox[self.goff[k]:self.goff[k + 1]].reshape(-1, 3)
+            lo, hi = box.min(0), box.max(0)
+            ks.append(np.full(len(poss), k, dtype=np.int64))
+            qs.append(np.arange(len(poss), dtype=np.int64))
+            rs.append(rots)
+            ps.append(poss)
+            cs.append(np.einsum('c,mdc->md', (lo + hi) * 0.5, rots) + poss)
+            rad.append(np.full(len(poss), float(np.linalg.norm(hi - lo)) * 0.5))
+        self.model_of = model_of
+        self.pk = np.concatenate(ks) if ks else np.zeros(0, dtype=np.int64)
+        self.pq = np.concatenate(qs) if qs else np.zeros(0, dtype=np.int64)
+        self.prot = np.concatenate(rs) if rs else np.zeros((0, 3, 3))
+        self.ppos = np.concatenate(ps) if ps else np.zeros((0, 3))
+        self.pc = np.concatenate(cs) if cs else np.zeros((0, 3))
+        self.pr = np.concatenate(rad) if rad else np.zeros(0)
+        self.pmodel = np.array([model_of[k] for k in self.pk.tolist()], dtype=object)
+        self.ptrs = np.array([t.ctypes.data for t in self.tris] + [0], dtype=np.int64)
+        self.optrs = np.array([o.ctypes.data if o is not None else 0 for o in self.orders] + [0], dtype=np.int64)
+        self._out = np.zeros((1 << 16, 3, 3))
+
+    def around(self, places: list[tuple[np.ndarray, np.ndarray, int]], glo: np.ndarray, ghi: np.ndarray,
+               own: list[int] = (), model: str | None = None, meshes_only: bool = False) -> np.ndarray:
+        """The triangles (n, 3, 3) reaching the XZ rectangle glo..ghi of a piece's model space: those of the bodies `own`
+        as they are (in that model space already), and for every placement (rotation r_p, position pos_p, number q) of
+        the piece those of every placed body (local = R_p^T (R_q t + pos_q - pos_p)) whose placement's sphere comes
+        within NEAR_PAD of the rectangle, but placement q of `model` (the piece's own there: its bodies are `own`) and,
+        `meshes_only`, the bodies that are no mesh (convex volumes: water)."""
+        own = list(own)
+        pk = [np.array(own, dtype=np.int64)]
+        pm = [np.repeat(np.eye(3)[None], len(own), 0)]
+        ps = [np.zeros((len(own), 3))]
+        mine = self.pmodel == model if model is not None else np.zeros(len(self.pk), dtype=bool)
+        drop = ~self.mesh[self.pk] if meshes_only else np.zeros(len(self.pk), dtype=bool)
+        for r_p, pos_p, q in places:
+            lc = (self.pc - pos_p) @ r_p
+            rs = self.pr
+            ok = ((lc[:, 0] + rs >= glo[0] - NEAR_PAD) & (lc[:, 0] - rs <= ghi[0] + NEAR_PAD)
+                  & (lc[:, 2] + rs >= glo[1] - NEAR_PAD) & (lc[:, 2] - rs <= ghi[1] + NEAR_PAD) & ~drop
+                  & ~(mine & (self.pq == q)))
+            sel = np.flatnonzero(ok)
+            pk.append(self.pk[sel])
+            pm.append(self.prot[sel].transpose(0, 2, 1) @ r_p)
+            ps.append((self.ppos[sel] - pos_p) @ r_p)
+        k = np.ascontiguousarray(np.concatenate(pk), dtype=np.int64)
+        if not len(k):
+            return np.zeros((0, 3, 3))
+        m = np.ascontiguousarray(np.concatenate(pm), dtype=np.float64)
+        s = np.ascontiguousarray(np.concatenate(ps), dtype=np.float64)
+        lib = _native()
+        if lib is None:
+            return _gather_py(self, k, m, s, glo, ghi)
+        rect = (float(glo[0]), float(glo[1]), float(ghi[0]), float(ghi[1]))
+        while True:
+            n = lib.edf6_underlay_gather(self.ptrs.ctypes.data, self.optrs.ctypes.data, self.goff.ctypes.data,
+                                         self.gfirst.ctypes.data, self.gcount.ctypes.data, self.gbox.ctypes.data,
+                                         k.ctypes.data, m.ctypes.data, s.ctypes.data, len(k), *rect,
+                                         self._out.ctypes.data, len(self._out))
+            if n <= len(self._out):
+                return self._out[:n].copy()
+            self._out = np.zeros((max(n, 2 * len(self._out)), 3, 3))
+
+
+def _gather_py(scene: Scene, pk: np.ndarray, pm: np.ndarray, ps: np.ndarray, glo: np.ndarray,
+               ghi: np.ndarray) -> np.ndarray:
+    """native/underlay.cpp's edf6_underlay_gather: body pk[i]'s triangles placed by x @ pm[i] + ps[i], of the groups
+    whose placed box reaches the rectangle those whose placed XZ box reaches it; pair by pair, group by group."""
+    out = []
+    for k, m, s in zip(pk.tolist(), pm, ps):
+        g0, g1 = int(scene.goff[k]), int(scene.goff[k + 1])
+        if g1 == g0:
+            continue
+        c = np.einsum('gec,cd->ged', scene.gbox[g0:g1], m) + s
+        lo, hi = c.min(1), c.max(1)
+        ok = np.flatnonzero((hi[:, 0] >= glo[0]) & (lo[:, 0] <= ghi[0]) & (hi[:, 2] >= glo[1]) & (lo[:, 2] <= ghi[1]))
+        if not len(ok):
+            continue
+        first, count = scene.gfirst[g0 + ok], scene.gcount[g0 + ok]
+        at = np.repeat(first - (np.cumsum(count) - count), count) + np.arange(int(count.sum()))
+        order = scene.orders[k]
+        t = np.einsum('ntc,cd->ntd', scene.tris[k][order[at] if order is not None else at], m) + s
+        tlo, thi = t.min(1), t.max(1)
+        keep = (thi[:, 0] >= glo[0]) & (tlo[:, 0] <= ghi[0]) & (thi[:, 2] >= glo[1]) & (tlo[:, 2] <= ghi[1])
+        out.append(t[keep])
+    return np.concatenate(out) if out else np.zeros((0, 3, 3))
 
 
 _DECODED: dict[bytes, np.ndarray] | None = None     # `decoded`: compressed mesh content -> its triangles
@@ -893,20 +1025,21 @@ def _cinfos(tf: hkfile.Tagfile) -> tuple[hkfile.Block, hkfile.Block]:
 
 def _spacing(pieces: list[tuple[float, float, int]]) -> list[float]:
     """Each piece's sample spacing (pieces: XZ size, triangles of its ground): one map-wide step D, the least on a 1/8 m
-    step at which all the samples fit SAMPLE_BUDGET, at least SPACING_MIN; a piece whose ground has fewer triangles than
-    samples at D (far scenery: a few big triangles) as coarse as its triangles (area / triangles per sample), but never
-    coarser than SPACING_MAX for that (only the budget makes D itself coarser): a grid much coarser than the relief
-    cannot follow it, however few triangles describe it."""
+    step at which the fields' run-time bytes (hkheightfield.memory_of: 2 per sample, the tree, the fixed cost of a
+    field and its body) fit MEMORY_LIMIT, at least SPACING_MIN; a piece whose ground has fewer triangles than samples at
+    D (far scenery: a few big triangles) as coarse as its triangles (area / triangles per sample), but never coarser
+    than SPACING_MAX for that (only the budget makes D itself coarser): a grid much coarser than the relief cannot
+    follow it, however few triangles describe it."""
     def each(base: float) -> list[float]:
         return [max(base, min(SPACING_MAX, math.ceil(math.sqrt(sx * sz / max(n, 1)) * 8) / 8)) for sx, sz, n in pieces]
 
-    def samples(ds: list[float]) -> int:
-        return sum((math.ceil(sx / dd - 1e-9) + 1) * (math.ceil(sz / dd - 1e-9) + 1)
+    def cost(ds: list[float]) -> int:
+        return sum(hkheightfield.memory_of(math.ceil(sx / dd - 1e-9) + 1, math.ceil(sz / dd - 1e-9) + 1)
                    for (sx, sz, _), dd in zip(pieces, ds))
     lo, hi = 8, 8 * 64                                                 # D in 1/8 m
     while lo < hi:
         mid = (lo + hi) // 2
-        if samples(each(mid / 8)) <= SAMPLE_BUDGET:
+        if cost(each(mid / 8)) <= MEMORY_LIMIT:
             hi = mid
         else:
             lo = mid + 1
@@ -1039,52 +1172,13 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
                              f'{CITY_CLEAR:g} m under')
     rep.retiled = done
     xforms = {mo: _transforms(pl) for mo, pl in lookup.placements.items() if pl}
-    boxes: dict[int, np.ndarray] = {}
+    scenes: list[Scene] = []
 
-    def bbox(k: int) -> np.ndarray:
-        """The 8 corners of body k's box in its model space."""
-        if k not in boxes:
-            pts = bodies[k][0].reshape(-1, 3)
-            lo_, hi_ = pts.min(0), pts.max(0)
-            boxes[k] = np.array([[x, y, z] for x in (lo_[0], hi_[0]) for y in (lo_[1], hi_[1]) for z in (lo_[2], hi_[2])])
-        return boxes[k]
-
-    spheres: list = []
-
-    def sphere_index() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """(body k, world centre, radius) of every placement of every body with triangles: its box's centre placed and
-        half diagonal (the 8 corners `bbox` all lie that far from the centre, wherever a placement turns them)."""
-        if not spheres:
-            ks, cs, rs = [np.zeros(0, dtype=np.int64)], [np.zeros((0, 3))], [np.zeros(0)]
-            for k, (btri, _mesh) in enumerate(bodies):
-                if not len(btri) or model_of[k] not in xforms:
-                    continue
-                corners = bbox(k)
-                ctr = (corners[0] + corners[7]) * 0.5
-                rots, poss = xforms[model_of[k]]
-                ks.append(np.full(len(poss), k, dtype=np.int64))
-                cs.append(np.einsum('c,mdc->md', ctr, rots) + poss)
-                rs.append(np.full(len(poss), float(np.linalg.norm(corners[7] - corners[0])) * 0.5))
-            spheres.extend([np.concatenate(ks), np.concatenate(cs), np.concatenate(rs)])
-        return spheres[0], spheres[1], spheres[2]
-
-    def near(r_p: np.ndarray, pos_p: np.ndarray, glo: np.ndarray, ghi: np.ndarray) -> np.ndarray:
-        """The bodies (ascending) one of whose placements' spheres, in the model space of a block placed at `pos_p` /
-        `r_p`, reaches the XZ rectangle glo..ghi grown by NEAR_PAD: every body whose box `_placed_around` can keep for
-        some placement (a corner is no farther than the sphere's radius), and some more."""
-        ks, cs, rs = sphere_index()
-        lc = (cs - pos_p) @ r_p
-        ok = ((lc[:, 0] + rs >= glo[0] - NEAR_PAD) & (lc[:, 0] - rs <= ghi[0] + NEAR_PAD)
-              & (lc[:, 2] + rs >= glo[1] - NEAR_PAD) & (lc[:, 2] - rs <= ghi[1] + NEAR_PAD))
-        return np.unique(ks[ok])
-
-    cells: dict[int, Cells | None] = {}
-
-    def cells_of(k: int) -> Cells | None:
-        """Body k's `Cells` when it is big (CELLS_FROM), else None."""
-        if k not in cells:
-            cells[k] = Cells.of(bodies[k][0]) if len(bodies[k][0]) >= CELLS_FROM else None
-        return cells[k]
+    def scene() -> Scene:
+        """The collision's bodies placed (`Scene`): made again after a retile / split changes them."""
+        if not scenes:
+            scenes.append(Scene(bodies, model_of, xforms))
+        return scenes[0]
 
     def spacings() -> list[float]:
         return _spacing([(hi[0] - lo[0], hi[2] - lo[2], n) for _, _, _, lo, hi, n in plan])
@@ -1094,30 +1188,11 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         g = Grid.over(lo, hi, d)
         glo = np.array([g.x0, g.z0])
         ghi = np.array([g.x0 + g.nx * d, g.z0 + g.nz * d])
-        parts: list[np.ndarray] = []
         dug = model in digs          # a dug block's field lies under its ground and the meshes around it: not the convex volumes (water)
-
-        def feed(tri: np.ndarray) -> None:
-            if not len(tri):
-                return
-            tlo, thi = tri.min(1), tri.max(1)
-            keep = (thi[:, 0] >= glo[0]) & (tlo[:, 0] <= ghi[0]) & (thi[:, 2] >= glo[1]) & (tlo[:, 2] <= ghi[1])
-            if keep.any():
-                parts.append(tri[keep])
-        for k in own:
-            feed(bodies[k][0])
-        own_set = set(own)
         places = lookup.placements.get(model, [])
-        for p, (pos, rot) in enumerate(places):
-            r_p, pos_p = _rotation(rot), np.array(pos)
-            for k in near(r_p, pos_p, glo, ghi).tolist():
-                btri, mesh = bodies[k]
-                if dug and not mesh:
-                    continue
-                parts += _placed_around(btri, bbox(k), *xforms[model_of[k]], r_p, pos_p, glo, ghi,
-                                        p if k in own_set else -1, cells_of(k))   # own bodies: fed in their model space already
-        tri = np.concatenate(parts) if parts else np.zeros((0, 3, 3))
-        parts.clear()
+        # own bodies in their model space; every placed body around each placement but the piece's own bodies there
+        tri = scene().around([(_rotation(rot), np.array(pos), q) for q, (pos, rot) in enumerate(places)], glo, ghi,
+                             own, model, dug)
         info: dict = {}
         if dug:
             ground = np.concatenate([bodies[k][0] for k in grounds])
@@ -1161,9 +1236,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         shapes = Shapes(hkt)
         bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
         rep.unknown_shapes = dict(shapes.unknown)
-        boxes.clear()
-        spheres.clear()
-        cells.clear()
+        scenes.clear()
         plan = make_plan(False)
         spacing = spacings()
         solved.clear()               # the plan's bounds and the spacing come from the cut ground now
