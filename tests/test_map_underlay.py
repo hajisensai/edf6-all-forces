@@ -292,6 +292,35 @@ class Portable(unittest.TestCase):
         key = lambda t: t[np.lexsort(t.reshape(len(t), -1).T)]  # noqa: E731
         np.testing.assert_allclose(key(a), key(b), atol=1e-9)
 
+    def test_placed_around_cells_same_bytes(self) -> None:
+        """With `Cells` (a big body: IG_CRATER601's FMB crater ground of 2.7 M triangles overlaps every city block, and
+        transforming all of it per block took the underlay past 30 min) `_placed_around` keeps the very triangles, bytes
+        and order, of the plain path: ties of rounded coordinates, tilted placements, a skipped one, a rectangle at the
+        body's edge."""
+        rng = np.random.default_rng(20261201)
+        for trial in range(24):
+            n = int(rng.integers(mu.CELLS_FROM, 3 * mu.CELLS_FROM))
+            tri = rng.uniform(-300, 300, (n, 1, 3)) * np.array([1.0, 0.05, 1.0]) + rng.normal(0, 2, (n, 3, 3))
+            if trial % 3 == 0:
+                tri = np.round(tri)
+            lo, hi = tri.reshape(-1, 3).min(0), tri.reshape(-1, 3).max(0)
+            box = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+            count = int(rng.integers(1, 5))
+            tilt = np.array([0.1, 1.0, 0.1]) if trial % 2 else np.ones(3)
+            placed = [(tuple(map(float, rng.uniform(-200, 200, 3))), tuple(map(float, rng.uniform(-180, 180, 3) * tilt)))
+                      for _ in range(count)]
+            rots, poss = mu._transforms(placed)
+            r_p, pos_p = mu._rotation((0.0, float(rng.uniform(-180, 180)), 0.0)), rng.uniform(-200, 200, 3)
+            glo = rng.uniform(-350, 250, 2)
+            ghi = glo + rng.uniform(5, 150, 2)
+            skip = int(rng.integers(-1, count))
+            plain = mu._placed_around(tri, box, rots, poss, r_p, pos_p, glo, ghi, skip)
+            culled = mu._placed_around(tri, box, rots, poss, r_p, pos_p, glo, ghi, skip, mu.Cells.of(tri))
+            a = np.concatenate(plain) if plain else np.zeros((0, 3, 3))
+            b = np.concatenate(culled) if culled else np.zeros((0, 3, 3))
+            self.assertEqual(a.shape, b.shape, trial)
+            self.assertEqual(a.tobytes(), b.tobytes(), trial)
+
     def test_ini_switch(self) -> None:
         self.assertTrue(mmu.wanted(''))
         self.assertTrue(mmu.wanted('[VehicleCrew]\nOther=0\n'))

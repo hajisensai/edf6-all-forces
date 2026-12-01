@@ -89,6 +89,11 @@ TAG = '_edf6underlay'    # in the node part of every underlay body's name
 DISPATCH_DISTANCE_FIELD = 4  # hknpCollisionDispatchType DISTANCE_FIELD: never written to a map (dispatch_problems)
 FAR_ONLY = 0x44          # mapb record: the far-only flag
 CHUNK = 1_000_000        # points / (triangle, sample) pairs per step (memory)
+CELLS_FROM = 4096        # triangles of a body from which `_placed_around` culls by `Cells` first (a big ground mesh: an
+                         # FMB crater of millions, placed once, overlaps every city block's grid)
+CELL_TRIS = 512          # triangles per `Cells` cell on average
+CELL_PAD = 1e-3          # m a cell's box is grown by: rounding of its transformed corners never culls a triangle the exact
+                         # test keeps
 GAP_MOST = 0.15          # m a dug block's ground mesh instance may lie over its field for the run time to close it over a
                          # crater (src/terrain_destruct.cpp kGapMost; make_destruct_data writes each instance's gap)
 SPLIT_MARGIN = 0.02      # m: a ground cell is cut at GAP_MOST minus this, and only when it holds ground within GAP_MOST minus
@@ -171,12 +176,54 @@ def _transforms(placed: list) -> tuple[np.ndarray, np.ndarray]:
             np.array([pos for pos, _ in placed], dtype=np.float64).reshape(-1, 3))
 
 
+@dataclass
+class Cells:
+    """A body's triangles grouped by an XZ grid of its model space (CELL_TRIS each on average), each group's box (its
+    8 corners, grown by CELL_PAD): `_placed_around` transforms the boxes of a placement first and only the triangles of
+    the groups that reach the grid. `order` holds the triangle indices group by group (ascending within a group),
+    group g is order[start[g]:start[g + 1]]."""
+    order: np.ndarray
+    start: np.ndarray
+    corners: np.ndarray          # (groups, 8, 3)
+
+    @staticmethod
+    def of(tri: np.ndarray) -> 'Cells':
+        c = tri.mean(1)
+        lo, hi = c.min(0), c.max(0)
+        side = max(1, int(math.sqrt(len(tri) / CELL_TRIS)))
+        span = np.where(hi - lo > 0, hi - lo, 1.0)
+        ix = np.minimum(((c[:, 0] - lo[0]) / span[0] * side).astype(np.int64), side - 1)
+        iz = np.minimum(((c[:, 2] - lo[2]) / span[2] * side).astype(np.int64), side - 1)
+        key = ix * side + iz
+        order = np.argsort(key, kind='stable')
+        k = key[order]
+        start = np.concatenate([[0], np.flatnonzero(k[1:] != k[:-1]) + 1, [len(k)]])
+        pts = tri[order]
+        tlo = np.minimum.reduceat(pts.min(1), start[:-1]) - CELL_PAD
+        thi = np.maximum.reduceat(pts.max(1), start[:-1]) + CELL_PAD
+        corners = np.stack([np.stack([(thi if bx else tlo)[:, 0], (thi if by else tlo)[:, 1], (thi if bz else tlo)[:, 2]], 1)
+                            for bx in (0, 1) for by in (0, 1) for bz in (0, 1)], 1)
+        return Cells(order, start, corners)
+
+    def reaching(self, m: np.ndarray, shift: np.ndarray, glo: np.ndarray, ghi: np.ndarray) -> np.ndarray:
+        """The triangle indices (ascending) of the groups whose box, by local = x @ m + shift, reaches the XZ rectangle."""
+        c = np.einsum('gec,cd->ged', self.corners, m) + shift
+        lo_, hi_ = c.min(1), c.max(1)
+        ok = np.flatnonzero((hi_[:, 0] >= glo[0]) & (lo_[:, 0] <= ghi[0]) & (hi_[:, 2] >= glo[1]) & (lo_[:, 2] <= ghi[1]))
+        if not len(ok):
+            return np.zeros(0, dtype=np.int64)
+        return np.sort(np.concatenate([self.order[self.start[g]:self.start[g + 1]] for g in ok]))
+
+
 def _placed_around(tri: np.ndarray, box: np.ndarray, rots: np.ndarray, poss: np.ndarray, r_p: np.ndarray,
-                   pos_p: np.ndarray, glo: np.ndarray, ghi: np.ndarray, skip: int) -> list[np.ndarray]:
+                   pos_p: np.ndarray, glo: np.ndarray, ghi: np.ndarray, skip: int,
+                   cells: 'Cells | None' = None) -> list[np.ndarray]:
     """The triangles `tri` of a body (corners `box` of its box), placed by every one of its placements (`rots`, `poss`)
     except the `skip`-th, in the model space of a block placed at `pos_p` / `r_p`, those that reach into the XZ rectangle
     glo..ghi. local = R_p^T (R_q t + pos_q - pos_p): row vectors t @ (R_q^T R_p) + (pos_q - pos_p) @ R_p. All placements
-    at once (a chunk of them at a time), the ones whose box is outside first dropped."""
+    at once (a chunk of them at a time), the ones whose box is outside first dropped. With `cells` (a big body), one
+    placement at a time, only the triangles of its groups that reach the rectangle: the same triangles kept, the same
+    bytes, in the same order."""
     m = rots.transpose(0, 2, 1) @ r_p
     shift = (poss - pos_p) @ r_p
     c = np.einsum('ec,mcd->med', box, m) + shift[:, None, :]
@@ -186,6 +233,17 @@ def _placed_around(tri: np.ndarray, box: np.ndarray, rots: np.ndarray, poss: np.
         ok[skip] = False
     idx = np.flatnonzero(ok)
     out: list[np.ndarray] = []
+    if cells is not None:
+        for q in idx:                   # the triangles of the groups reaching the grid only: the same arithmetic as below
+            cand = cells.reaching(m[q], shift[q], glo, ghi)
+            if not len(cand):
+                continue
+            t = np.einsum('ntc,mcd->mntd', tri[cand], m[q:q + 1]) + shift[q:q + 1][:, None, None, :]
+            tlo, thi = t.min(2), t.max(2)
+            keep = (thi[..., 0] >= glo[0]) & (tlo[..., 0] <= ghi[0]) & (thi[..., 2] >= glo[1]) & (tlo[..., 2] <= ghi[1])
+            if keep.any():
+                out.append(t[keep])
+        return out
     step = max(1, CHUNK // 2 // len(tri))
     for i0 in range(0, len(idx), step):
         sel = idx[i0:i0 + step]
@@ -880,6 +938,14 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
             boxes[k] = np.array([[x, y, z] for x in (lo_[0], hi_[0]) for y in (lo_[1], hi_[1]) for z in (lo_[2], hi_[2])])
         return boxes[k]
 
+    cells: dict[int, Cells | None] = {}
+
+    def cells_of(k: int) -> Cells | None:
+        """Body k's `Cells` when it is big (CELLS_FROM), else None."""
+        if k not in cells:
+            cells[k] = Cells.of(bodies[k][0]) if len(bodies[k][0]) >= CELLS_FROM else None
+        return cells[k]
+
     def spacings() -> list[float]:
         return _spacing([(hi[0] - lo[0], hi[2] - lo[2], n) for _, _, _, lo, hi, n in plan])
 
@@ -908,7 +974,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
                 if not len(btri) or (dug and not mesh) or model_of[k] not in xforms:
                     continue
                 parts += _placed_around(btri, bbox(k), *xforms[model_of[k]], r_p, pos_p, glo, ghi,
-                                        p if k in own_set else -1)      # own bodies: fed in their model space already
+                                        p if k in own_set else -1, cells_of(k))   # own bodies: fed in their model space already
         tri = np.concatenate(parts) if parts else np.zeros((0, 3, 3))
         parts.clear()
         info: dict = {}
@@ -948,6 +1014,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool) -> tuple[bytes, Report]:
         bodies = [shapes.body(k) for k in range(len(shapes.bodies))]
         rep.unknown_shapes = dict(shapes.unknown)
         boxes.clear()
+        cells.clear()
         plan = make_plan(False)
         spacing = spacings()
         solved.clear()               # the plan's bounds and the spacing come from the cut ground now
