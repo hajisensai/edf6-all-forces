@@ -5172,6 +5172,36 @@
     "tests/ledger_journal_test.py"
    ]
   },
+  "ledger_provenance": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-ports",
+    "plugin-sound",
+    "plugin-support",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/ledger_provenance_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "level_list": {
    "labels": [
     "autoturret-tools",

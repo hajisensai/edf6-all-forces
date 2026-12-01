@@ -666,8 +666,8 @@ def outdated(root: str, names: Any) -> list[tuple[str, str]]:
             continue
         with open(path, 'rb') as f:
             mad = f.read()
-        if not havok2020(mad) or not map_underlay.underlaid(mad):
-            continue
+        if mad[:4] != b'MARC' or not havok2020(mad) or not map_underlay.underlaid(mad):
+            continue   # no collision file of the underlay's format: nothing of an underlay in it
         problems, _ = map_underlay.verify(mad)
         if problems:
             out.append((name, problems[0]))
