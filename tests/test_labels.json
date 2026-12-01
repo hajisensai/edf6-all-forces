@@ -14569,11 +14569,15 @@
     "tools/terrain_check.py"
    ],
    "uses": [
+    "_e5c_game",
     "_e5c_have_game",
+    "_e5c_real",
     "dsgo",
     "e5c",
     "edf5_campaign_build",
-    "os"
+    "os",
+    "patched",
+    "tempfile"
    ]
   },
   "edf5_campaign_install_remove": {
