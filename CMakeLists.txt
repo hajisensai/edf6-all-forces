@@ -1,5 +1,13 @@
 cmake_minimum_required(VERSION 3.20)
+# The debug information format as a target property (/Z7 for the compile cache: cmake/compiler_cache.cmake).
+if(POLICY CMP0141)
+  cmake_policy(SET CMP0141 NEW)
+endif()
 project(EDF6VehicleCrew VERSION 0.8.0 LANGUAGES CXX)
+
+# The compile cache shared by the worktrees, debug information only where it is used (cmake/compiler_cache.cmake).
+include("${CMAKE_SOURCE_DIR}/cmake/compiler_cache.cmake")
+edf6_exe_no_debug_at_end()
 
 include("${CMAKE_SOURCE_DIR}/cmake/test_pythonpath.cmake")
 # Every exe / DLL this file builds carries a version resource (cmake/versioninfo.cmake: antivirus false positives).
@@ -1379,6 +1387,8 @@ foreach(_shard RANGE ${_cockpit_last})
 endforeach()
 # Every generated ground vehicle's seats have their first-person eye: fitted, grafted, rebuilt on a fit change.
 add_test(NAME cockpit_coverage_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cockpit_coverage_guard.py")
+# The compile cache's launcher keeps ninja's header dependencies in this worktree (cmake/compiler_cache.cmake).
+add_test(NAME cc_launcher COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/cc_launcher_test.py")
 # Every gun camera seat (remote_display) of a V603 vehicle sees along its gun at every elevation: nothing of the vehicle
 # swings through the aim line from its eye (pylib/cockpit_sweep.py; the TOS-1's launcher pack did from 31 deg up).
 add_test(NAME gun_camera_sweep_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/gun_camera_sweep_guard.py")
