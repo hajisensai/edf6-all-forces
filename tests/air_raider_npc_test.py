@@ -45,7 +45,9 @@ check(re.search(r'case SupportWeapon::airRaider: return \{1,\{L"eWeapon134"', pr
       ar.WEAPON == 'app:/weapon/eWeapon134.sgo', 'the preview hangs the weapon the body loads')
 check(ar.OWNER in ledger.OWNERS, 'a ledger owner')
 installer = (ROOT / 'tools' / 'installer.py').read_text(encoding='utf-8')
-check('make_air_raider_npc.install(game, make_air_raider_npc.build(game))' in installer and
+import buildcache   # the installer builds them as a build cache group (reused while its code and inputs are the same)
+check('airraider' in buildcache.ZW_GROUPS and buildcache.generator('airraider') == 'make_air_raider_npc' and
+      'make_air_raider_npc.install(game, airraider)' in installer and
       'make_air_raider_npc.remove' in installer, 'the installer writes and removes them')
 check("'make_air_raider_npc'" in (ROOT / 'tools' / 'build_release.py').read_text(encoding='utf-8'),
       'the frozen installer carries the tool')
