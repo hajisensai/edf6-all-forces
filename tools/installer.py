@@ -658,9 +658,9 @@ def find_edf41(game: str) -> str | None:
 
 
 def build_packs(game: str, campaign: bool, root41: str | None = None,
-                skip41: Mapping[str, str] | None = None) -> tuple | None:
-    """The mission packs to write (make_edf5_campaign.build), or None: the test range's always, the EDF5 campaign's
-    when wanted. A refusal of the campaign alone (a mission's resource missing, ...) still registers the range when no
+                skip41: Mapping[str, str] | None = None, underlaid: Any = None) -> tuple | None:
+    """The mission packs to write (make_edf5_campaign.build; `underlaid`: its), or None: the test range's always, the
+    EDF5 campaign's when wanted. A refusal of the campaign alone (a mission's resource missing, ...) still registers the range when no
     campaign is installed to keep; the opt-out (`campaign` False) is the packs rebuilt without it."""
     import make_edf5_campaign
     if campaign:
@@ -671,7 +671,8 @@ def build_packs(game: str, campaign: bool, root41: str | None = None,
     else:
         print(tr('生成测试场任务包（EDF5 战役已停用）……', 'Generating the test range\'s mission pack (the EDF5 campaign is turned off)...'))
     try:
-        return make_edf5_campaign.build(game, campaign=campaign, root41=root41, skip41=skip41 or {})
+        return make_edf5_campaign.build(game, campaign=campaign, root41=root41, skip41=skip41 or {},
+                                        underlaid=underlaid)
     except make_edf5_campaign.Refused as e:
         print(tr('！ 不安装任务包：', '! Mission packs not installed:'), e)
     if not campaign or make_edf5_campaign.enabled(game):
@@ -830,6 +831,11 @@ def install(game: str, campaign_requested: bool = False) -> None:
         ('proteus', tr('普罗透斯护盾（原版空袭兵电磁碉堡墙；同时撤销旧版生成的模型）',
                        'Proteus shield (the stock Air Raider\'s EM bunker wall; also undoes the model older versions made)'), (), None),
         ('bigmap', tr('大地图（3 x 3 无缝平原，只读 Chunk02.cpk）', 'Big map (a seamless 3 x 3 plain; reading Chunk02.cpk only)'), (), None),
+        # the new classes, the Air Raider support soldier and the Vehicler's vehicles: built here with the others (only
+        # Root.cpk and the vehicles' model folders read), written after the call weapons (their rows name them)
+        ('zwclass', tr('新兵种（载具手、刻印剑士）的战斗与菜单 SGO、配色', "The new classes' (Vehicler, Rune Blade) battle and menu SGOs, colour sets"), (), None),
+        ('airraider', tr('空降兵支援兵本体', "The Air Raider support soldier's bodies"), (), None),
+        ('zwvehicle', tr('载具手的载具（HSTV-L、M247、MBT-70）', "The Vehicler's vehicles (HSTV-L, M247, MBT-70)"), (), None),
     ]
     built = build_assets(cache, assets)
     clock.lap('资产组（模型、挂载、载具）', 'Asset groups (models, stores, vehicles)')
@@ -862,7 +868,12 @@ def install(game: str, campaign_requested: bool = False) -> None:
     want_campaign = campaign_requested or make_edf5_campaign.wanted(game)
     # What EDF4.1's objects and maps will leave out, as far as it can be told now; settled after they are written.
     skip41 = make_edf5_campaign.unavailable41(game, root41)
-    campaign = build_packs(game, want_campaign, root41, skip41)
+    # a map the underlay reworks (after every writer of Mods/MAP) and Mods holds as the underlay's result of the bytes
+    # its writer would write is in place: neither written again (edf5_dlc.install, make_xm_maps.install) nor its
+    # sources read to plan it (make_map_underlay.underlaid_files: written, then put back, every install before)
+    import make_map_underlay
+    underlaid = make_map_underlay.underlaid_files if make_map_underlay.wanted(planned) else None
+    campaign = build_packs(game, want_campaign, root41, skip41, underlaid)
     clock.lap('生成任务包', 'Mission packs')
     room = build_room_layouts(game)
     clock.lap('房间界面布局', 'Room layouts')
@@ -924,20 +935,21 @@ def install(game: str, campaign_requested: bool = False) -> None:
     print(tr('写入新兵种（载具手、刻印剑士）的战斗与菜单 SGO、配色（模型暂用突击兵的占位）……',
              'Writing the new classes\' (Vehicler, Rune Blade) battle and menu SGOs and colour sets (the Ranger\'s models '
              'stand in for now)...'))
-    for path in make_zw_classes.install(game, make_zw_classes.build(game)):
+    zwclass, airraider, zwvehicle = (built[g] for g in buildcache.ZW_GROUPS)   # None: the installed files are current
+    for path in make_zw_classes.install(game, zwclass) if zwclass is not None else ():
         print(tr('写入', 'Writing'), path)
     # The Air Raider support soldier's bodies (src/support_call.h airRaider): the stock player Air Raider made an AI
     # soldier the way the stock N601 templates are made from the player Ranger, with the Limpet Detector
     print(tr('写入空降兵支援兵本体（原版空降兵 + AI 模板键，武器为感应式粘弹枪）……',
              "Writing the Air Raider support soldier's bodies (the stock Air Raider with the AI template's keys, the Limpet "
              'Detector)...'))
-    for path in make_air_raider_npc.install(game, make_air_raider_npc.build(game)):
+    for path in make_air_raider_npc.install(game, airraider) if airraider is not None else ():
         print(tr('写入', 'Writing'), path)
     # The Vehicler's vehicles and their guns (pylib/zw_vehicles.py: the vehicle rows above name them, the plugin spawns
     # them by src/zw_vehicles.inc); stock hulls' models stand in for now
     print(tr('写入载具手的载具（HSTV-L、M247、MBT-70；模型暂用原版车体占位）……',
              "Writing the Vehicler's vehicles (HSTV-L, M247, MBT-70; stock hulls' models stand in for now)..."))
-    for path in make_zw_vehicles.install(game, make_zw_vehicles.build(game)):
+    for path in make_zw_vehicles.install(game, zwvehicle) if zwvehicle is not None else ():
         print(tr('写入', 'Writing'), path)
     clock.lap('新兵种、空降兵支援兵、载具手载具', 'New classes, Air Raider NPC, Vehicler vehicles')
     # After the weapons: a model both ship (EDF5's Blacker No.4.1, the 4.1 AI tank's look) is shared only once the
@@ -968,13 +980,13 @@ def install(game: str, campaign_requested: bool = False) -> None:
     clock.lap('EDF4.1 外观', 'EDF4.1 outfits')
     # EDF5 Mission Pack 1's two maps and DLC fortress (pre-generated, the members EDF6 ships read from it): what the
     # campaign plan offered DM015 / DM018 / DM019 / DM020 on (make_edf5_campaign.plan asks edf5_dlc.offered)
-    files5, skipped5 = edf5_dlc.build(game)
+    files5, skipped5 = edf5_dlc.build(game, underlaid)
     print(tr('写入 EDF5 任务包１缺的两张地图和要塞（预先生成，不需要装 EDF5；EDF6 已有的部分从 EDF6 读取）……',
              'Writing the two maps and the fortress EDF5 Mission Pack 1 lacks (generated ahead of time, EDF5 not needed; '
              'what EDF6 has is read from EDF6)...'))
     for group, why in skipped5:
         print(tr('  跳过', '  Skipped'), group, why)
-    for path in edf5_dlc.install(game, files5):
+    for path in edf5_dlc.install(game, files5, underlaid):   # `underlaid`: as decided before build_packs
         print(tr('写入', 'Writing'), path)
     clock.lap('EDF5 任务包１地图与要塞', 'EDF5 Mission Pack 1 maps')
     print((tr(f'转换 EDF4.1 的任务地图（4.1 本篇任务包要用；从{edf41src.describe(root41)}转换，16 张地图按空闲内存'
@@ -989,7 +1001,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     clock.lap('EDF4.1 任务地图', 'EDF4.1 maps')
     print(tr('安装 X-Morph: Defense 的 5 张地图（模型包的 xm_maps，借用 EDF6 地图的天气与寻路网格）……',
              'Installing the 5 X-Morph: Defense maps (the model pack\'s xm_maps, with EDF6 maps\' weather and path grids)...'))
-    written_xm, skipped_xm = make_xm_maps.install(game)
+    written_xm, skipped_xm = make_xm_maps.install(game, underlaid=underlaid)
     for path in written_xm:
         print(tr('写入', 'Writing'), path)
     for name, why in skipped_xm:
@@ -1017,7 +1029,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     if campaign is not None and root41 and left_out41.keys() != skip41.keys():
         print(tr('  4.1 的地图或敌人没有装全，重新生成 4.1 本篇任务包（不含用到它们的任务）……',
                  '  Not every 4.1 map or enemy was installed: regenerating the 4.1 story pack without the missions that use them...'))
-        campaign = build_packs(game, want_campaign, root41, left_out41)
+        campaign = build_packs(game, want_campaign, root41, left_out41, underlaid)
     clock.lap('重建 4.1 任务包', 'Rebuilding the 4.1 pack')
     print((tr(f'转换 EDF4.1 的武器音效、语音和字幕（4.1 的武器与任务无线电要用；从{edf41src.describe(root41)}转换，'
               '语音约 1.6 GB，已转换且未变的跳过）……',
@@ -1084,7 +1096,8 @@ def install(game: str, campaign_requested: bool = False) -> None:
     else:
         make_bigmap.set_big_world(game, make_bigmap.world_half(1))
     for group, files in (('jets', jets), ('sub', sub), ('katyusha', katyusha), ('artillery', artillery),
-                         ('chute', chute), ('drill', drill), ('emc', emc), ('ultimate', ult), ('barrage', barrage), *tracked.items(), ('emp', emp), *cars.items(), *xmorph.items(), ('sidecar', sidecar), ('sedan', sedan), ('aura_vehicles', aura), ('sazabi', sazabi), ('dreadnought', dreadnought), ('c130', c130), ('helicarrier', helicarrier), ('dolls', dolls), ('proteus', proteus), ('optics', optics)):
+                         ('chute', chute), ('drill', drill), ('emc', emc), ('ultimate', ult), ('barrage', barrage), *tracked.items(), ('emp', emp), *cars.items(), *xmorph.items(), ('sidecar', sidecar), ('sedan', sedan), ('aura_vehicles', aura), ('sazabi', sazabi), ('dreadnought', dreadnought), ('c130', c130), ('helicarrier', helicarrier), ('dolls', dolls), ('proteus', proteus), ('optics', optics),
+                         ('zwclass', zwclass), ('airraider', airraider), ('zwvehicle', zwvehicle)):
         if files is not None:
             cache.record(group, files)
     if bigmap is not None:
@@ -1093,7 +1106,6 @@ def install(game: str, campaign_requested: bool = False) -> None:
                                 **{f'MAP/{name}': data for name, data in pieces.items()}})
     cache.save()  # assets succeeded: a later mission failure must not force expensive regeneration
     clock.lap('写入 AutoTurret、插件、ini、任务包、大地图', 'Writing AutoTurret, plugins, ini, packs, big map')
-    import make_map_underlay   # after every writer of Mods/MAP (EDF5 / 4.1 / X-Morph maps, the big map) and its cache record
     print(tr('写入测试场关卡（「EDF6VehicleCrew 测试场」任务包：测试场一关只有靶子、没有敌人，之后是几关对战预制关；联机时大家要有同样的关卡和物体）……',
              'Writing the test range missions (the "EDF6VehicleCrew test range" pack: the range itself with targets and no '
              'enemies, then a few preset versus missions; everyone in an online room needs the same missions and objects)...'))

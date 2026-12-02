@@ -478,14 +478,30 @@ def model_box(game, file: str | None) -> list[list[float]]:  # noqa: ANN001 - ro
     """[centre, half extents] of the whole of a jet's model as the game draws it (wings, nose and tail): `file` one of
     MODELS, None the bomber with elevon bones (mdb_jet.jet_archive, the stock bomber501.mdb's geometry). A player
     jet's collision box (vcobjects.jet_sgo) is this, so it is the plane the player sees."""
-    return rigid_box(bind_positions(_model_of(game, file)), None)
+    return [list(row) for row in _extents(game, file)[0]]
 
 
 def model_bounds(game, file: str | None) -> tuple[tuple[float, float, float], tuple[float, float, float]]:  # noqa: ANN001
     """(min xyz, max xyz) of the whole of a jet's model (`file` as model_box), in its frame: what its seat camera must see
     from outside (vcobjects.seat_camera)."""
-    lo, hi = bbox(bind_positions(_model_of(game, file)))
-    return tuple(round(x, 3) for x in lo), tuple(round(x, 3) for x in hi)  # type: ignore[return-value]
+    return _extents(game, file)[1]
+
+
+_EXTENTS: dict[tuple[int, str | None], tuple[Mdb, tuple]] = {}
+
+
+def _extents(game, file: str | None) -> tuple:  # noqa: ANN001 - rootcpk.Game
+    """(model_box, model_bounds) of `file`, measured once per game reader like _model_of: every jet SGO measures its
+    model's box and bounds (vcobjects.jet_sgo), each a walk over all its vertices (the test range's jet SGOs: about a
+    minute of every reinstall, 2026-12-02)."""
+    md = _model_of(game, file)
+    key = (id(game), file)
+    if key not in _EXTENTS or _EXTENTS[key][0] is not md:   # measured off this very model (make_jets puts its own)
+        points = bind_positions(md)
+        lo, hi = bbox(points)
+        _EXTENTS[key] = (md, (tuple(tuple(row) for row in rigid_box(points, None)),
+                              (tuple(round(x, 3) for x in lo), tuple(round(x, 3) for x in hi))))
+    return _EXTENTS[key][1]
 
 
 HELI_ARCHIVE, HELI_MODEL = 'V506_HELI.MRAB', 'v506_heli.mdb'
@@ -509,10 +525,15 @@ XM_FILES = {f'EDF6VC_{u.key.upper()}.MRAB': u.key for u in xm_units.ported('jet'
 
 def heli_bounds(game) -> tuple[tuple[float, float, float], tuple[float, float, float]]:  # noqa: ANN001 - rootcpk.Game
     """(min xyz, max xyz) of the stock V506 heli's model, the one its seat camera was made for (vcobjects.seat_camera)."""
-    raw = game.read('OBJECT', HELI_ARCHIVE)
-    md = mdb_read(next(f for f in rab_read(raw).files if f.name.lower() == HELI_MODEL).data)
-    lo, hi = bbox(bind_positions(md))
-    return tuple(round(x, 3) for x in lo), tuple(round(x, 3) for x in hi)  # type: ignore[return-value]
+    if id(game) not in _HELI_BOUNDS:   # once per game reader, as _extents
+        raw = game.read('OBJECT', HELI_ARCHIVE)
+        md = mdb_read(next(f for f in rab_read(raw).files if f.name.lower() == HELI_MODEL).data)
+        lo, hi = bbox(bind_positions(md))
+        _HELI_BOUNDS[id(game)] = (tuple(round(x, 3) for x in lo), tuple(round(x, 3) for x in hi))
+    return _HELI_BOUNDS[id(game)]  # type: ignore[return-value]
+
+
+_HELI_BOUNDS: dict[int, tuple] = {}
 
 
 _MODELS_MADE: dict[tuple[int, str | None], Mdb] = {}
@@ -524,7 +545,8 @@ def _model_of(game, file: str | None) -> Mdb:  # noqa: ANN001 - rootcpk.Game
     key = (id(game), file)
     if key not in _MODELS_MADE:
         group = _cache_group(file)
-        # Under the tests one build per distinct key for the whole machine (pylib/derivedcache.py; the installer builds).
+        # One build per distinct key: under the tests for the whole machine, in the installer for its reinstalls
+        # (pylib/derivedcache.py INSTALL_NAMESPACES).
         _MODELS_MADE[key] = _make_model_of(game, file) if group is None else derivedcache.fetch_group(
             'jet_model_of', game.root, group, lambda: _make_model_of(game, file), file=file,
             wiring=sha256_file(__file__))

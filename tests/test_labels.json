@@ -2110,6 +2110,7 @@
   },
   "edf41_maps_parallel": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -2150,6 +2151,7 @@
   },
   "edf41_materials": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -2159,6 +2161,7 @@
     "pylib-model",
     "test-data",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -5062,6 +5065,27 @@
    ],
    "scripts": []
   },
+  "jet_extents_once": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_jet_extents_once.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "jet_ground_settle": {
    "labels": [
     "plugin-air",
@@ -6596,6 +6620,7 @@
   },
   "outfit41_color": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -6605,6 +6630,7 @@
     "pylib-model",
     "test-data",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -6613,6 +6639,7 @@
   },
   "outfit41_color_native": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -6631,6 +6658,7 @@
     "pylib-model",
     "test-data",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -6640,6 +6668,7 @@
   },
   "outfit41_native": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -8442,6 +8471,7 @@
   },
   "sk_terrain_materials": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -9248,6 +9278,7 @@
   },
   "terrain_shader_native": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -9746,6 +9777,26 @@
     "plugin-net"
    ],
    "scripts": []
+  },
+  "underlay_writer_settled": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_underlay_writer_settled.py",
+    "tools/terrain_check.py"
+   ]
   },
   "unlock_ported_check": {
    "labels": [
@@ -10678,6 +10729,27 @@
    ],
    "scripts": [
     "tests/xmorph_registry_guard.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "zw_build_groups": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_zw_build_groups.py",
     "tools/terrain_check.py"
    ]
   },
@@ -13201,6 +13273,7 @@
   },
   "edf41_maps_install": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -13764,6 +13837,7 @@
   },
   "edf41_outfit_item_label": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -13881,6 +13955,7 @@
   },
   "edf41_outfits_shipped": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",

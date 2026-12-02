@@ -56,11 +56,12 @@ def folder() -> Path:
 _CONTEXT: dict[str, dict[str, Any]] = {}
 
 
-def context(generator: str, **extra: Any) -> dict[str, Any]:
-    """The code a build of `generator` (a buildcache recipe name: 'map_underlay', 'destruct_data') runs, and `extra`."""
+def context(generator: str, module: str | None = None, **extra: Any) -> dict[str, Any]:
+    """The code a build of `generator` (a buildcache recipe name: 'map_underlay', 'destruct_data'; `module`: its
+    module when not tools/make_<generator>.py, buildcache.RECIPE_MODULES') runs, and `extra`."""
     if generator not in _CONTEXT:
         import coderecipe   # not buildcache: it names every generator (see coderecipe)
-        _CONTEXT[generator] = {'recipe': coderecipe.recipe(generator, 'make_' + generator),
+        _CONTEXT[generator] = {'recipe': coderecipe.recipe(generator, module or 'make_' + generator),
                                'environment': coderecipe.environment()}
     return {'version': VERSION, 'generator': generator, **_CONTEXT[generator], **extra}
 
@@ -156,9 +157,10 @@ class Memo:
         return None
 
     def store(self, name: str, ctx: dict[str, Any], reads: dict[str, str | None], value: Any,
-              outs: dict[str, str] | None = None) -> None:
+              outs: dict[str, str] | None = None, trimmed: bool = True) -> None:
         """Records `value` as `name`'s build under `ctx` of the files `reads` (Recorder.reads); `outs`: the files its
-        result writes (name -> sha256), for `settled`."""
+        result writes (name -> sha256), for `settled`. `trimmed` False: the caller trims the store (`trim`) once after
+        many small entries (trimming lists every blob of the store)."""
         key = _key_text(ctx, reads)
         payload = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
         blob = self.dir / f'{_digest(key)}.bin'
@@ -175,7 +177,43 @@ class Memo:
             if e.get('blob') not in names:
                 with contextlib.suppress(OSError):
                     (self.dir / str(e.get('blob'))).unlink()
-        trim(self.dir.parent, CAP_BYTES)
+        if trimmed:
+            trim(self.dir.parent, CAP_BYTES)
+
+
+def stock_sha(archive: str, rel: str, where: list[int], read: Callable[[], bytes | None]) -> str | None:
+    """The sha256 of stock file `rel` ('MAP/<name>') of `archive` (what `read()` gives; `where`: its offset and sizes
+    there), remembered under the archive's identity as pylib/buildcache.inputs names it (its path, size, mtime and
+    ctime: what decides a build cache group's stock input) and that place: a lookup of the memo asks the hash of every
+    stock file a build read, and reading and decompressing them out of the archive was a third of a reinstall's
+    underlay step (2026-12-02). Another archive (a game update) is a miss: read and hashed again. One small file a key,
+    never rewritten (the first writer wins: two processes store the same hash)."""
+    st = os.stat(archive)
+    key = {'archive': [os.path.normcase(os.path.abspath(archive)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, *where],
+           'file': rel.upper()}
+    path = folder() / 'stock' / f'{_digest(json.dumps(key, sort_keys=True))}.json'
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        got = json.loads(path.read_text(encoding='utf-8'))
+        if got.get('key') == key and isinstance(got.get('sha'), str):
+            return got['sha']
+    data = read()
+    if data is None:
+        return None
+    sha = sha256(data)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(json.dumps({'key': key, 'sha': sha}, sort_keys=True).encode())
+        try:
+            os.rename(tmp, path)   # never over an existing entry (a torn one is read as a miss above, every time)
+        except FileExistsError:
+            os.unlink(tmp)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return sha
 
 
 def _write(path: Path, data: bytes) -> None:

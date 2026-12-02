@@ -4678,7 +4678,7 @@ def npc_recoil_takes_the_player_call() -> None:
     # The range's own placeable vehicles follow the same rule (testrange/gen.py vehicle_sgo).
     import gen
     assert set(gen.PLAYER_CALLS) <= set(gen.DERIVED) - set(gen.JETS), 'gen.PLAYER_CALLS names a vehicle the range does not derive'
-    body = src('testrange/gen.py').split('def vehicle_sgo(', 1)[1].split('\ndef ', 1)[0]
+    body = src('testrange/gen.py').split('def _vehicle_sgo(', 1)[1].split('\ndef ', 1)[0]   # vehicle_sgo's builder
     assert body.count('_with_player_recoil(game, sgo_name,') == 2, 'gen.vehicle_sgo: GROUND_MISSION and DERIVED both take the player recoil'
     assert titan_ai.NAME in npc_recoil.PLAYER_CALL, 'build.py writes the NPC Titan through npc_recoil.PLAYER_CALL'
     code = src('autoturret/tools/build.py')
@@ -4914,6 +4914,18 @@ def commit_all_or_nothing() -> None:
         assert cw.recover(game)
         assert _read(_mods(game, 'WEAPON/A.SGO')) == b'a2' and _read(_mods(game, 'WEAPON/E.SGO')) is None
         assert not cw.recover(game)
+        # Files already as they are to be (the same bytes; absent for a delete) are no change: nothing backed up or
+        # written, only the one that differs (a reinstall of nothing new rewrote every weapon file)
+        writes: list[str] = []
+        modfiles.atomic_write = lambda path, data: (writes.append(os.path.basename(path)), real(path, data))
+        try:
+            cw.commit(game, {'WEAPON/A.SGO': b'a2', 'WEAPON/E.SGO': None})
+            assert writes == [], writes
+            cw.commit(game, {'WEAPON/A.SGO': b'a2', 'WEAPON/B.SGO': b'b3'})
+        finally:
+            modfiles.atomic_write = real
+        assert writes == [os.path.basename(cw.JOURNAL), 'B.SGO'], writes
+        assert _read(_mods(game, 'WEAPON/B.SGO')) == b'b3' and not os.path.exists(_mods(game, cw.JOURNAL))
     finally:
         shutil.rmtree(game, ignore_errors=True)
 
@@ -5704,7 +5716,7 @@ def pack_install_upgrade_uninstall() -> None:
                 ledger.Ledger(game).put(gen.OWNER, 'OBJECT/EDF6TR_FAKE.SGO', b'range object')
                 return []
             enter(patched(gen, install=mission, grand_battle=lambda plan: plan))
-            enter(patched(e5c, build=lambda game, campaign=True, test_range=True, root41=None, skip41=(): _e5c_stub()))   # its own install / remove / check run for real
+            enter(patched(e5c, build=lambda game, campaign=True, test_range=True, root41=None, skip41=(), underlaid=None: _e5c_stub()))   # its own install / remove / check run for real
             enter(patched(e5c.modfiles, refuse_while_running=lambda *a, **k: None))   # the real game may be open
             for group in buildcache.GROUPS:
                 made = (b'mac', {'FAKE_PIECE.MAC': b'piece'}) if group == 'bigmap' else \
@@ -8355,7 +8367,10 @@ def edf5_campaign_install_remove() -> None:
         assert e5c.check(root)
         again = e5c.build(root)
         assert again[0] == first[0], 'a second install added the packs again'
-        e5c.install(root, again)
+        stamps = {rel: os.stat(e5c.rel_path(root, rel)).st_mtime_ns for rel in again[0]}
+        written = e5c.install(root, again)
+        assert not {e5c.rel_path(root, rel) for rel in again[0]} & set(written), 'files already in place written again'
+        assert stamps == {rel: os.stat(e5c.rel_path(root, rel)).st_mtime_ns for rel in again[0]}, 'rewritten in place'
         done, kept = e5c.remove(root)
         assert not kept and len(done) == len(e5c.FILES)
         assert modfiles.read(e5c.rel_path(root, e5c.CONFIG)) == other, "the other mod's mode table not put back"
@@ -8509,10 +8524,13 @@ def edf5_campaign_interrupted_reinstall() -> None:
         modfiles.atomic_write(e5c.rel_path(root, e5c.CONFIG), other)
         e5c.install(root, e5c.build(root))
         real_plan = e5c.plan
-        shorter = lambda r, root41=None, skip41=(): {**real_plan(r, root41, skip41), 'rows': real_plan(r, root41, skip41)['rows'][:-1]}   # an update that writes other bytes
+        shorter = lambda r, root41=None, skip41=(), underlaid=None: {**real_plan(r, root41, skip41, underlaid), 'rows': real_plan(r, root41, skip41, underlaid)['rows'][:-1]}   # an update that writes other bytes
         with patched(e5c, plan=shorter):
             update = e5c.build(root)
-        with patched(e5c.modfiles, atomic_write=_failing_write(e5c.PACKS[0].txt['CN'])):
+        # cut short at the last file the update changes (one Mods already holds as it is is not written again)
+        changed = [rel for rel, data in update[0].items() if modfiles.read(e5c.rel_path(root, rel)) != data]
+        assert len(changed) > 1, changed
+        with patched(e5c.modfiles, atomic_write=_failing_write(changed[-1])):
             try:
                 e5c.install(root, update)
             except OSError:
@@ -8563,8 +8581,8 @@ def edf5_campaign_refusals() -> None:
         os.remove(e5c.rel_path(root, list_rel))
         os.remove(os.path.join(root, 'Mods', e5c.MANIFEST))
         real_plan = e5c.plan
-        with patched(e5c, plan=lambda r, root41=None, skip41=(): {**real_plan(r, root41, skip41),
-                                                  'rows': [x for x in real_plan(r, root41, skip41)['rows'] if x['group'] != 'dlc2']}):
+        with patched(e5c, plan=lambda r, root41=None, skip41=(), underlaid=None: {**real_plan(r, root41, skip41, underlaid),
+                                                  'rows': [x for x in real_plan(r, root41, skip41, underlaid)['rows'] if x['group'] != 'dlc2']}):
             _e5c_refuses(root, 'an empty pack')
         assert not e5c.installed(root), 'a refusal wrote a manifest'
 
@@ -8602,7 +8620,7 @@ def edf5_campaign_two_machines() -> None:
     real41 = e5c.plan41   # the 4.1 rows read the real game's archives (a stand-in game has none)
     with _e5c_game() as (root_a, game), patched(e5c, plan41=lambda _r, m, r41, skip=frozenset():
                                                 real41(rootcpk.DEFAULT_GAME, m, r41, skip)):
-        with patched(edf5_dlc, offered=lambda _root: (maps, names, {})):
+        with patched(edf5_dlc, offered=lambda _root, _underlaid=None: (maps, names, {})):
             a = e5c.build(root_a, root41=root41)
     with _e5c_game() as (root_b, game), patched(e5c, plan41=lambda _r, m, r41, skip=frozenset():
                                                 real41(rootcpk.DEFAULT_GAME, m, r41, skip)):
@@ -8613,7 +8631,7 @@ def edf5_campaign_two_machines() -> None:
             members['ModeList'][-1][e5c.M_MST] = 'MOD1.MST'
         modfiles.atomic_write(e5c.rel_path(root_b, e5c.CONFIG), sgo.write_depth_first(ver, members))
         skip41 = {'NW_KOUSOUBLD01': '转换失败：测试'} if root41 else {}
-        with patched(edf5_dlc, offered=lambda _root: (maps - {'IG_DESERT508.MAC'}, names, {'IG_DESERT508': '测试'})):
+        with patched(edf5_dlc, offered=lambda _root, _underlaid=None: (maps - {'IG_DESERT508.MAC'}, names, {'IG_DESERT508': '测试'})):
             b = e5c.build(root_b, root41=root41, skip41=skip41)
     assert a[1] == b[1] == e5c.Contents(65, 68, 69 if root41 else 0), (a[1], b[1])
     room_a, room_b = rooms(a[0]), rooms(b[0])
@@ -8645,8 +8663,8 @@ def edf5_campaign_legacy_rows() -> None:
     with _e5c_game() as (root, game):
         real_plan = e5c.plan
 
-        def older(r: str, root41: object = None, skip41: object = ()) -> dict:   # the old planner: DM018 left out
-            p = real_plan(r, root41, skip41)   # type: ignore[arg-type]
+        def older(r: str, root41: object = None, skip41: object = (), underlaid: object = None) -> dict:   # the old planner: DM018 left out
+            p = real_plan(r, root41, skip41, underlaid)   # type: ignore[arg-type]
             return {**p, 'rows': [x for x in p['rows'] if x['key'] != 'EDF5_OLD_SCRIPT/DLC/DM018']}
         with patched(e5c, plan=older):
             e5c.install(root, e5c.build(root))
@@ -15804,13 +15822,13 @@ def edf5_dlc_campaign_offers_the_four() -> None:
     names = {tuple(rel.split('/', 1)) for x in reg['groups'].values() if x['kind'] == 'object' for rel in x['files']}
     four = {'DLC/DM015', 'DLC/DM018', 'DLC/DM019', 'DLC/DM020'}
     with _e5c_game() as (root, _game):
-        with patched(edf5_dlc, offered=lambda _root: (maps, names, {})):
+        with patched(edf5_dlc, offered=lambda _root, _underlaid=None: (maps, names, {})):
             p = e5c.plan(root)
         dlc1 = {r['path'] for r in p['rows'] if r['group'] == 'dlc1' and e5c.available(r)}
         assert four <= dlc1, sorted(four - dlc1)
         assert not [s for s in p['skipped'] if s[0] == 'dlc1'], p['skipped']
         assert {m for x in reg['groups'].values() for m in x['missions']} == four, reg['groups']
-        with patched(edf5_dlc, offered=lambda _root: (maps - {'IG_DESERT508.MAC'}, names, {'IG_DESERT508': '测试'})):
+        with patched(edf5_dlc, offered=lambda _root, _underlaid=None: (maps - {'IG_DESERT508.MAC'}, names, {'IG_DESERT508': '测试'})):
             p = e5c.plan(root)
         why = {s[1]: s[2] for s in p['skipped'] if s[0] == 'dlc1'}
         assert set(why) == {'DLC/DM018', 'DLC/DM020'} and all('未安装：测试' in w for w in why.values()), why

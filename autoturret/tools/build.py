@@ -426,18 +426,28 @@ def install(mods: str, text: bool, force: bool, files: dict[str, bytes] | None =
         entry['sha'] = modfiles.sha256_file(_path(mods, rel))
         entry['pending_sha'] = modfiles.sha256(data)
     modfiles.save_json(_manifest_path(mods), manifest)
-    # Clear each pending fingerprint only after the file has landed; either manifest state recognizes it.
+    # Clear each pending fingerprint only after the file has landed; either manifest state recognizes it. A file Mods
+    # already holds with these bytes (compared, not assumed) is not written again, and its cleared fingerprint goes
+    # into the next save: a reinstall of nothing new rewrote every file and the manifest twice for each.
+    unsaved = False
     for rel, data in {**files, **texts.files}.items():
-        modfiles.atomic_write(_path(mods, rel), data)
+        landed = modfiles.read(_path(mods, rel)) == data
+        if not landed:
+            modfiles.atomic_write(_path(mods, rel), data)
         if rel in manifest['files']:
             manifest['files'][rel]['sha'] = modfiles.sha256(data)
             manifest['files'][rel].pop('pending_sha', None)
-            modfiles.save_json(_manifest_path(mods), manifest)
         if rel in texts.files:
             for row in manifest['texts'][rel]['rows'].values():
                 row.pop('previous', None)
+        if landed:
+            unsaved = True
+        else:
             modfiles.save_json(_manifest_path(mods), manifest)
+            unsaved = False
         print(f'{rel:36s} {len(data):>10d}')
+    if unsaved:
+        modfiles.save_json(_manifest_path(mods), manifest)
 
 
 def _restore_texts(mods: str, texts: dict, force: bool) -> dict:

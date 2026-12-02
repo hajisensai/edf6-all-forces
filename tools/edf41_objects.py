@@ -169,13 +169,20 @@ class _LegacyVariants:
 
     def matches(self, sourced: dict, rel: str) -> bool:
         if rel not in self.cache:
-            import edf41materials
+            import edf41_materials
             source = game_source(self.root) if rel in sourced else None
             data = read(rel, source) if source else read(rel)
             if sha256(data) != self.reg['files'][rel]:
                 raise ValueError(f'{rel}: not the file the registry lists (a damaged install of the tools)')
-            planned = data if rel in self.reg.get('shared', {}) else edf41materials.transform_models(rel, data)
-            self.cache[rel] = sha256_file(self.led.disk(rel)) == sha256(planned)
+            if rel in self.reg.get('shared', {}):
+                planned = sha256(data)
+            else:
+                converted = edf41_materials.Converted(self.root)
+                try:
+                    planned = converted.sha(rel, data)
+                finally:
+                    converted.close()
+            self.cache[rel] = sha256_file(self.led.disk(rel)) == planned
         return self.cache[rel]
 
 

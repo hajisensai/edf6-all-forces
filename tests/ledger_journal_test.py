@@ -167,4 +167,36 @@ with tempfile.TemporaryDirectory(prefix='edf6vc-journal-') as temp:
     with open(os.path.join(game5, 'Mods', ledger.MANIFEST), encoding='utf-8') as f:
         check(len(json.load(f)['files']) == 5, 'compact: the snapshot file alone holds all five')
 
+    # ------------------------------------------------------------ nothing written since: no re-read, no whole merge
+    # (2026-12-02: a reinstall's edf41 objects step spent ~40 s copying and merging the whole ledger once per need)
+    game6 = make_game(temp, 's')
+    led = ledger.Ledger(game6)
+    for i in range(50):
+        led.put('jets', f'OBJECT/N{i}.SGO', b'n%d' % i)
+    merges = []
+    real_merge = ledger.merge_files
+    ledger.merge_files = lambda *a: merges.append(1) or real_merge(*a)
+    try:
+        for i in range(50):
+            led.need('sub', f'OBJECT/N{i}.SGO')       # each saves a change: this object's line alone
+        for i in range(50):
+            led.need('sub', f'OBJECT/N{i}.SGO')       # each a no-op
+        check(not merges, f'own changes and no-ops merge nothing whole ({len(merges)} merges)')
+        check(all(fresh(game6)[f'OBJECT/N{i}.SGO']['owners'] == ['jets', 'sub'] for i in range(50)),
+              'and every change is in the ledger')
+        led = ledger.Ledger(game6)
+        other = ledger.Ledger(game6)
+        other.put('sub', 'OBJECT/OTHER.SGO', b'o')     # another writer: the next change merges onto it
+        led.need('jets', 'OBJECT/OTHER.SGO')
+        check(len(merges) >= 1 and 'OBJECT/OTHER.SGO' in led.files, 'another writer\'s line: re-read and merged')
+        led.put('jets', 'OBJECT/MINE.SGO', b'm')
+        other.release('sub', ['OBJECT/N0.SGO'])
+        files = fresh(game6)
+        check(files['OBJECT/OTHER.SGO']['owners'] == ['sub', 'jets'] and 'OBJECT/MINE.SGO' in files
+              and files['OBJECT/N0.SGO']['owners'] == ['jets'], 'both writers\' changes kept')
+        led._refresh()
+        check(led.files == files, 'the object reads the other writer\'s change before its next operation')
+    finally:
+        ledger.merge_files = real_merge
+
 print(f'ledger_journal_test: {checks} checks passed')

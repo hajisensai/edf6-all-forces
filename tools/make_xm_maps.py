@@ -115,9 +115,12 @@ def _index(folder: str | None) -> dict:
     return index.get('maps', {}) if index.get('version') == VERSION else {}
 
 
-def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], list[tuple[str, str]]]:
+def install(root: str, say: Callable[[str], None] = print,
+            underlaid: Callable[[str, ledger.Ledger, dict[str, str]], set[str]] | None = None)         -> tuple[list[str], list[tuple[str, str]]]:
     """Every map of the model pack written as OWNER's; (paths written, [(map, why not)]). Whatever OWNER installed
-    before and no map installs now (the pack's index gone or of another VERSION, a map left out) is released."""
+    before and no map installs now (the pack's index gone or of another VERSION, a map left out) is released. A file
+    already holding its bytes is not written, nor (`underlaid`: the map underlay runs after this step,
+    tools/make_map_underlay.py underlaid_files) one holding what the underlay made of them."""
     import edf41_maps
     led = ledger.Ledger(root)
     written: list[str] = []
@@ -169,8 +172,10 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
                f"  X-Morph map {name} ({entry['label']}, with the weather and path grid of EDF6 {donor})"))
         wanted.update(ledger.key(rel) for rel in files)
         mine = set(led.owned_by(OWNER))
+        shas = {rel: sha256(data) for rel, data in files.items()}
+        over = underlaid(root, led, {rel: sha for rel, sha in shas.items() if ledger.key(rel) in mine}) if underlaid else set()
         for rel, data in files.items():
-            if ledger.key(rel) in mine and sha256_file(led.disk(rel)) == sha256(data):
+            if ledger.key(rel) in mine and (sha256_file(led.disk(rel)) == shas[rel] or rel in over):
                 continue
             written.append(led.put(OWNER, rel, data))
     led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
