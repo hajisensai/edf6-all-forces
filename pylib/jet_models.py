@@ -545,7 +545,8 @@ def _model_of(game, file: str | None) -> Mdb:  # noqa: ANN001 - rootcpk.Game
     key = (id(game), file)
     if key not in _MODELS_MADE:
         group = _cache_group(file)
-        # Under the tests one build per distinct key for the whole machine (pylib/derivedcache.py; the installer builds).
+        # One build per distinct key: under the tests for the whole machine, in the installer for its reinstalls
+        # (pylib/derivedcache.py INSTALL_NAMESPACES).
         _MODELS_MADE[key] = _make_model_of(game, file) if group is None else derivedcache.fetch_group(
             'jet_model_of', game.root, group, lambda: _make_model_of(game, file), file=file,
             wiring=sha256_file(__file__))
