@@ -245,7 +245,9 @@ BULLET_DONORS: dict[str, tuple[str, str]] = {
 # 30), gatling (spread max(0.05, 0.1 - (s-1)/30), at s = 1 0.1) and launcher; the 401 shield fires nothing.
 # Gatling: SolidBullet02 every 3 frames, 2.05/frame, 60 frames, 2.5s; its bullet_custom_param is the spread shape.
 # Launcher: a salvo of RocketBullet01 (300 frames), one every max(4, 31 - floor(s)) frames = 30 at s = 1; its blast
-# (30) and its speed (10) are the cannon rocket's: nothing in 4.1's weapon SGO says otherwise, a stated assumption.
+# (30) and its speed (10) are the cannon rocket's here, NOT 4.1's: EDF41.exe's launcher class (0x226D70..0x226F9D)
+# writes speed 0.5 + 0.1 s = 0.6 (+0x744), blast 0.3 s + 5 = 5.3 (+0x750) and damage (20 + (s - 1) x 5) x difficulty
+# (+0x74C) -- left for a play-balance change of its own (testhub leftover on the PR that found it).
 HECTOR_WEAPONS: dict[tuple[str, str], HectorWeapon] = {
     ('301', 'C'): HectorWeapon('Hector301_Cannon', 'HECTOR301_CANNON.SGO', 'Hector301cannon.mdb', 'plasma',
                                0.8, 1800.0, 40.0, (8.0, 17.0), 0.1, 1.0, 1.0),
