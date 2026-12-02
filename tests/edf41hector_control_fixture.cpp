@@ -60,6 +60,7 @@ namespace crew::edf41c {
 int BoneIndex(void*,const wchar_t*) noexcept {return -1;}
 bool Particle(const float*,int,float,const float*,const wchar_t*) noexcept {return true;}
 void StencilLight(const float*,const float*,float,int) noexcept {}
+bool CameraNow(float*,float*) noexcept {return false;}   // Edf41HectorFxDev bit 16 logs the camera: none here
 bool AimPoint(const void*,float* out) noexcept {out[0]=10;out[1]=100;out[2]=20;return true;}
 // the weapons (edf41ai Weapons): made only once the fixture's object carries edf41_hector_weapons; CreateFromPath stands for
 // the factory (MakeWeapon registers the object), DeleteObject records what goes
