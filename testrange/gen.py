@@ -1173,8 +1173,21 @@ def _with_player_heli_motion(game: Game, sgo_name: str, data: bytes) -> bytes:
     return sgo.write_depth_first(version, members)
 
 
+# vehicle_sgo's results of the install running now (install: its checks and its writes make the same SGOs).
+_VEHICLE_SGOS: dict[tuple, bytes] | None = None
+
+
 def vehicle_sgo(game: Game, sgo_name: str, jet_model: list[str] | None = None) -> bytes:
     """The SGO bytes the mission will load for this vehicle (generated ones are made here)."""
+    if _VEHICLE_SGOS is None:
+        return _vehicle_sgo(game, sgo_name, jet_model)
+    key = (id(game), sgo_name, tuple(jet_model) if jet_model is not None else None)
+    if key not in _VEHICLE_SGOS:
+        _VEHICLE_SGOS[key] = _vehicle_sgo(game, sgo_name, jet_model)
+    return _VEHICLE_SGOS[key]
+
+
+def _vehicle_sgo(game: Game, sgo_name: str, jet_model: list[str] | None = None) -> bytes:
     if sgo_name == DREADNOUGHT_JET:   # with its turrets' gunner seats (tools/make_dreadnought.py)
         import make_jets
         return make_jets.with_passenger_seats(jet_sgo(game, sgo_name, jet_model), 0, DREADNOUGHT_TURRETS,
@@ -1534,10 +1547,13 @@ def spawned(plan: Plan) -> set[str]:
 
 
 def install(game_root: str, plan: Plan) -> list[str]:
+    global _VEHICLE_SGOS
+    _VEHICLE_SGOS = {}
     try:
         return _install(game_root, plan)
     finally:
         _GROUND_SGOS.clear()
+        _VEHICLE_SGOS = None
 
 
 def _install(game_root: str, plan: Plan) -> list[str]:
@@ -1561,10 +1577,9 @@ def _install(game_root: str, plan: Plan) -> list[str]:
     checked = {sgo_name for p in every
                for sgo_name in (spawned(p) & (DERIVED.keys() | JETS.keys() | {mission_vehicle(x) for x, _ in placements(p)})) | own}
     _GROUND_SGOS.update(_make_ground_sgos(game, sorted(checked & GROUND_MISSION.keys())))
-    for p in every:
-        for sgo_name in (spawned(p) & (DERIVED.keys() | JETS.keys() | {mission_vehicle(x) for x, _ in placements(p)})) | own:
-            if not has_mission_setup(game, sgo_name):
-                raise RuntimeError(f'{sgo_name} 没有 mission_setup，不能由脚本放置（会让游戏崩溃）')
+    for sgo_name in sorted(checked):   # each once (the plans share most): a jet's SGO is seconds to make
+        if not has_mission_setup(game, sgo_name):
+            raise RuntimeError(f'{sgo_name} 没有 mission_setup，不能由脚本放置（会让游戏崩溃）')
     # The installer's files the range's script names (its placed sedan / 4.1 vehicles, a 4.1 wave): needed by the range too
     # (pylib/ledger.py), so taking the installer's part away leaves them while the range uses them.
     uses = sorted({rel for p in every for s, _ in placements(p) if s in OPTIONAL_VEHICLES
