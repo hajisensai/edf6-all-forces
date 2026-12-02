@@ -5002,6 +5002,12 @@
    ],
    "scripts": []
   },
+  "jet_extents_once": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "jet_ground_settle": {
    "labels": [
     "plugin-air",
@@ -9687,6 +9693,26 @@
    ],
    "scripts": []
   },
+  "underlay_writer_settled": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_underlay_writer_settled.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "unlock_ported_check": {
    "labels": [
     "plugin-core",
@@ -10618,6 +10644,27 @@
    ],
    "scripts": [
     "tests/xmorph_registry_guard.py",
+    "tools/terrain_check.py"
+   ]
+  },
+  "zw_build_groups": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_zw_build_groups.py",
     "tools/terrain_check.py"
    ]
   },
