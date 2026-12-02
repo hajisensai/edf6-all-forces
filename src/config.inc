@@ -404,7 +404,8 @@
     bool edf41VoiceProbe=false;     // development only: log each voice key the game looks up in each bank and each caption it finds (edf41sound.cpp)
     bool edf41Ai=true;              // EDF4.1 Hector's weapon gating and back-off cycle on the converted Hectors (edf41ai.cpp)
     int edf41HectorFxDev=0;         // development only (bits, hot-reloaded): the Hector weapons' look the plugin draws (edf41ai.cpp Effects) left out:
-                                    // 1 the cannon charge ball, 2 the muzzle flash particle, 4 the light flash
+                                    // 1 the cannon charge ball, 2 the muzzle flash particle, 4 the cannon light flash, 8 the launcher light flash;
+                                    // 16 logs every effect made (part, place, size, the camera and its distance)
     bool edf41Mother=true;          // EDF4.1's UfoMother301 and its part classes (edf41mother.cpp)
     float edf41MotherPlace=0.0f;    // development only: the mothership held this many m in front of the camera each frame (0 = its route), to see it
     int edf41MotherParts=31;        // which part groups the mothership builds as real objects (bit 1 hatches, 2 covers, 4 cannons, 8 main cannon, 16 panels); 0 = none
@@ -1406,7 +1407,7 @@
     n.terrainDestructDebugKey=static_cast<int>(FixInt("TerrainDestructDebugKey",n.terrainDestructDebugKey,0,254));
     n.terrainDestructHashSeconds=static_cast<int>(FixInt("TerrainDestructHashSeconds",n.terrainDestructHashSeconds,0,600));
     n.terrainDestructDesyncKey=static_cast<int>(FixInt("TerrainDestructDesyncKey",n.terrainDestructDesyncKey,0,254));
-    n.edf41HectorFxDev=static_cast<int>(FixInt("Edf41HectorFxDev",n.edf41HectorFxDev,0,7));
+    n.edf41HectorFxDev=static_cast<int>(FixInt("Edf41HectorFxDev",n.edf41HectorFxDev,0,31));
     n.edf41MotherParts=static_cast<int>(FixInt("Edf41MotherParts",n.edf41MotherParts,0,31));
     n.edf41MotherForce=static_cast<int>(FixInt("Edf41MotherForce",n.edf41MotherForce,0,4095));
     n.edf41RoboGunEvery=static_cast<int>(FixInt("Edf41RoboGunEvery",n.edf41RoboGunEvery,0,100000));
