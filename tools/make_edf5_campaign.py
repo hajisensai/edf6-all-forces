@@ -1131,18 +1131,21 @@ def install(root: str, built: tuple[dict[str, bytes], Contents, dict] | None = N
     manifest = load_manifest(root)
     kept = manifest.get('files', {})
     entries: dict[str, dict] = {}
-    layered = set()   # under the classes' text layer already exactly as written now: left as it is
+    # in place: the file in Mods already holds the bytes written now, or (layered) the classes' text layer on top of
+    # them; neither is written again (its bytes compared, not assumed: a second install rewrote all ~380 of them)
+    in_place = set()
     for rel in files:
         old = kept.get(rel)
-        data = on_disk(root, rel)
+        there = modfiles.read(rel_path(root, rel))
+        data = make_zw_classes.beneath(root, rel, there)   # on_disk
         entry = {'sha': modfiles.sha256(files[rel])}
         if ours(old, data):   # ours from before: what it replaced stays what to put back
             entry['original'] = old['original']
             entry['also'] = [modfiles.sha256(data)]
         else:
             entry['original'] = None if data is None else base64.b64encode(data).decode('ascii')
-        if data == files[rel] and data != modfiles.read(rel_path(root, rel)):
-            layered.add(rel)
+        if data == files[rel]:
+            in_place.add(rel)
         entries[rel] = entry
     retired = {rel: e for rel, e in kept.items() if rel not in files}   # the older version's, put back below
     # Commit enable intent before the first resource mutation. If writing fails, ordinary updates must repair
@@ -1155,7 +1158,7 @@ def install(root: str, built: tuple[dict[str, bytes], Contents, dict] | None = N
     modfiles.save_json(mpath, manifest_record(content, {**retired, **entries}, legacy))
     paths = []
     for rel, data in files.items():
-        if rel in layered:
+        if rel in in_place:
             continue
         path = rel_path(root, rel)
         modfiles.atomic_write(path, data)

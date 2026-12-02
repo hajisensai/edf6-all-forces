@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 import installer
@@ -55,7 +55,7 @@ class CampaignLifecycleTests(unittest.TestCase):
 
     def stub_build(self):
         """campaign.build answered by built() (its game reads are not this test's)."""
-        return patch.object(campaign, 'build', side_effect=lambda root, campaign=True, test_range=True, root41=None, skip41=():
+        return patch.object(campaign, 'build', side_effect=lambda root, campaign=True, test_range=True, root41=None, skip41=(), underlaid=None:
                             self.built(campaign, test_range))
 
     @contextmanager
@@ -106,9 +106,26 @@ class CampaignLifecycleTests(unittest.TestCase):
         campaign.remove(self.root)
         with self.pack() as build:
             installer.install(self.root)
-            build.assert_called_once_with(self.root, campaign=True, root41=None, skip41={})
+            build.assert_called_once_with(self.root, campaign=True, root41=None, skip41={}, underlaid=ANY)
         self.assertTrue(campaign.enabled(self.root))
         self.assertTrue(campaign.range_installed(self.root))
+        self.assertTrue(campaign.check(self.root))
+
+    def test_second_install_writes_no_file_in_place(self) -> None:
+        """Files Mods already holds as this install writes them are compared, not rewritten (a second install rewrote
+        all ~380 pack files); one changed since is written again."""
+        built = self.built()
+        paths = {rel: str(Path(self.root, 'Mods', *rel.split('/'))) for rel in built[0]}
+        before = {rel: os.stat(p).st_mtime_ns for rel, p in paths.items()}
+        moved = next(iter(paths))
+        modfiles.atomic_write(paths[moved], b'someone else')
+        with patch.object(modfiles, 'atomic_write', wraps=modfiles.atomic_write) as write:
+            written = campaign.install(self.root, built)
+        self.assertEqual([p for p in written if p in paths.values()], [paths[moved]])
+        self.assertNotIn(paths[next(iter(set(paths) - {moved}))], [c.args[0] for c in write.call_args_list])
+        self.assertEqual({rel: os.stat(p).st_mtime_ns for rel, p in paths.items() if rel != moved},
+                         {rel: t for rel, t in before.items() if rel != moved})
+        self.assertEqual(Path(paths[moved]).read_bytes(), self.files[moved])
         self.assertTrue(campaign.check(self.root))
 
     def test_explicit_enable_replaces_opt_out(self) -> None:
@@ -142,7 +159,7 @@ class CampaignLifecycleTests(unittest.TestCase):
         self.assertFalse(campaign.check(self.root))
         with self.pack() as build:
             installer.install(self.root)
-            build.assert_called_once_with(self.root, campaign=True, root41=None, skip41={})
+            build.assert_called_once_with(self.root, campaign=True, root41=None, skip41={}, underlaid=ANY)
         self.assertTrue(campaign.check(self.root))
 
     def test_interrupted_disable_finishes_on_normal_update(self) -> None:
@@ -159,7 +176,7 @@ class CampaignLifecycleTests(unittest.TestCase):
         self.assertFalse(campaign.check(self.root))
         with self.pack() as build:
             installer.install(self.root)
-            build.assert_called_once_with(self.root, campaign=False, root41=None, skip41={})
+            build.assert_called_once_with(self.root, campaign=False, root41=None, skip41={}, underlaid=ANY)
         self.assertFalse(campaign.enabled(self.root))
         self.assertTrue(campaign.range_installed(self.root))
         self.assertTrue(campaign.check(self.root))
@@ -192,7 +209,7 @@ class CampaignLifecycleTests(unittest.TestCase):
         self.assertFalse(campaign.removal_blocked(self.root))
         with self.pack() as build:
             installer.install(self.root)
-            build.assert_called_once_with(self.root, campaign=False, root41=None, skip41={})
+            build.assert_called_once_with(self.root, campaign=False, root41=None, skip41={}, underlaid=ANY)
         self.assertFalse(campaign.enabled(self.root))
         self.assertTrue(campaign.range_installed(self.root))
         for rel in (f for pack in campaign.PACKS for f in pack.files()):   # the campaign's: the originals back
@@ -239,7 +256,7 @@ class CampaignLifecycleTests(unittest.TestCase):
         self.assertIn('TestRangeContent=68', self.ini.read_text())   # the range keeps its id without the campaign
         with self.pack() as build:
             installer.install(self.root)
-            build.assert_called_once_with(self.root, campaign=False, root41=None, skip41={})
+            build.assert_called_once_with(self.root, campaign=False, root41=None, skip41={}, underlaid=ANY)
         self.assertFalse(campaign.enabled(self.root))
         self.assertTrue(campaign.check(self.root))
 
@@ -253,7 +270,7 @@ class CampaignLifecycleTests(unittest.TestCase):
         self.assertTrue(campaign.check(self.root))
         with self.pack() as build:
             installer.install(self.root)
-            build.assert_called_once_with(self.root, campaign=False, root41=None, skip41={})
+            build.assert_called_once_with(self.root, campaign=False, root41=None, skip41={}, underlaid=ANY)
         self.assertEqual(modfiles.read(image), b'foreign image')
         self.assertFalse(campaign.enabled(self.root))
 
@@ -635,7 +652,7 @@ class Edf41SkipTests(unittest.TestCase):
         calls: list[object] = []
 
         def build(root: str, campaign: bool = True, test_range: bool = True, root41: str | None = None,
-                  skip41: object = frozenset()) -> tuple:
+                  skip41: object = frozenset(), underlaid: object = None) -> tuple:
             calls.append(set(skip41))   # type: ignore[call-overload]
             paths, _ = self.planned(skip41)
             built = list(pack_case.built(campaign, test_range))

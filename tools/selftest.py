@@ -4914,6 +4914,18 @@ def commit_all_or_nothing() -> None:
         assert cw.recover(game)
         assert _read(_mods(game, 'WEAPON/A.SGO')) == b'a2' and _read(_mods(game, 'WEAPON/E.SGO')) is None
         assert not cw.recover(game)
+        # Files already as they are to be (the same bytes; absent for a delete) are no change: nothing backed up or
+        # written, only the one that differs (a reinstall of nothing new rewrote every weapon file)
+        writes: list[str] = []
+        modfiles.atomic_write = lambda path, data: (writes.append(os.path.basename(path)), real(path, data))
+        try:
+            cw.commit(game, {'WEAPON/A.SGO': b'a2', 'WEAPON/E.SGO': None})
+            assert writes == [], writes
+            cw.commit(game, {'WEAPON/A.SGO': b'a2', 'WEAPON/B.SGO': b'b3'})
+        finally:
+            modfiles.atomic_write = real
+        assert writes == [os.path.basename(cw.JOURNAL), 'B.SGO'], writes
+        assert _read(_mods(game, 'WEAPON/B.SGO')) == b'b3' and not os.path.exists(_mods(game, cw.JOURNAL))
     finally:
         shutil.rmtree(game, ignore_errors=True)
 
@@ -8355,7 +8367,10 @@ def edf5_campaign_install_remove() -> None:
         assert e5c.check(root)
         again = e5c.build(root)
         assert again[0] == first[0], 'a second install added the packs again'
-        e5c.install(root, again)
+        stamps = {rel: os.stat(e5c.rel_path(root, rel)).st_mtime_ns for rel in again[0]}
+        written = e5c.install(root, again)
+        assert not {e5c.rel_path(root, rel) for rel in again[0]} & set(written), 'files already in place written again'
+        assert stamps == {rel: os.stat(e5c.rel_path(root, rel)).st_mtime_ns for rel in again[0]}, 'rewritten in place'
         done, kept = e5c.remove(root)
         assert not kept and len(done) == len(e5c.FILES)
         assert modfiles.read(e5c.rel_path(root, e5c.CONFIG)) == other, "the other mod's mode table not put back"
@@ -8509,10 +8524,13 @@ def edf5_campaign_interrupted_reinstall() -> None:
         modfiles.atomic_write(e5c.rel_path(root, e5c.CONFIG), other)
         e5c.install(root, e5c.build(root))
         real_plan = e5c.plan
-        shorter = lambda r, root41=None, skip41=(): {**real_plan(r, root41, skip41), 'rows': real_plan(r, root41, skip41)['rows'][:-1]}   # an update that writes other bytes
+        shorter = lambda r, root41=None, skip41=(), underlaid=None: {**real_plan(r, root41, skip41, underlaid), 'rows': real_plan(r, root41, skip41, underlaid)['rows'][:-1]}   # an update that writes other bytes
         with patched(e5c, plan=shorter):
             update = e5c.build(root)
-        with patched(e5c.modfiles, atomic_write=_failing_write(e5c.PACKS[0].txt['CN'])):
+        # cut short at the last file the update changes (one Mods already holds as it is is not written again)
+        changed = [rel for rel, data in update[0].items() if modfiles.read(e5c.rel_path(root, rel)) != data]
+        assert len(changed) > 1, changed
+        with patched(e5c.modfiles, atomic_write=_failing_write(changed[-1])):
             try:
                 e5c.install(root, update)
             except OSError:
@@ -8563,8 +8581,8 @@ def edf5_campaign_refusals() -> None:
         os.remove(e5c.rel_path(root, list_rel))
         os.remove(os.path.join(root, 'Mods', e5c.MANIFEST))
         real_plan = e5c.plan
-        with patched(e5c, plan=lambda r, root41=None, skip41=(): {**real_plan(r, root41, skip41),
-                                                  'rows': [x for x in real_plan(r, root41, skip41)['rows'] if x['group'] != 'dlc2']}):
+        with patched(e5c, plan=lambda r, root41=None, skip41=(), underlaid=None: {**real_plan(r, root41, skip41, underlaid),
+                                                  'rows': [x for x in real_plan(r, root41, skip41, underlaid)['rows'] if x['group'] != 'dlc2']}):
             _e5c_refuses(root, 'an empty pack')
         assert not e5c.installed(root), 'a refusal wrote a manifest'
 
@@ -8645,8 +8663,8 @@ def edf5_campaign_legacy_rows() -> None:
     with _e5c_game() as (root, game):
         real_plan = e5c.plan
 
-        def older(r: str, root41: object = None, skip41: object = ()) -> dict:   # the old planner: DM018 left out
-            p = real_plan(r, root41, skip41)   # type: ignore[arg-type]
+        def older(r: str, root41: object = None, skip41: object = (), underlaid: object = None) -> dict:   # the old planner: DM018 left out
+            p = real_plan(r, root41, skip41, underlaid)   # type: ignore[arg-type]
             return {**p, 'rows': [x for x in p['rows'] if x['key'] != 'EDF5_OLD_SCRIPT/DLC/DM018']}
         with patched(e5c, plan=older):
             e5c.install(root, e5c.build(root))

@@ -1067,7 +1067,13 @@ def recover(game_root: str) -> bool:
 
 
 def commit(game_root: str, changes: dict[str, bytes | None]) -> None:
-    """Writes every file in `changes` (None: delete it) or none: see the module doc."""
+    """Writes every file in `changes` (None: delete it) or none: see the module doc. One Mods already holds as it is
+    to be (the same bytes, compared; absent for None) is no change: neither backed up nor written again (a reinstall of
+    nothing new copied and rewrote every weapon file of ours)."""
+    changes = {rel: data for rel, data in changes.items()
+               if modfiles.read(_mods(game_root, rel)) != data}
+    if not changes:
+        return
     txn = _mods(game_root, BACKUP, 'txn')
     shutil.rmtree(txn, ignore_errors=True)
     existed: dict[str, bool] = {}
