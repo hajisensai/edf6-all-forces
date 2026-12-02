@@ -526,15 +526,16 @@ void Effects(void* self,Entry& e) noexcept {
         if(!Finite16(m))continue;
         const float at[3]={m[12]+m[8]*f.z,m[13]+m[9]*f.z,m[14]+m[10]*f.z};
         const float colour[4]={f.rgb[0]*kBright,f.rgb[1]*kBright,f.rgb[2]*kBright,1.0f};
-        if(ball) {   // grows through the charge state, as Deiroi's main gun gathers its light (ChargeEffect_DeiroiBody, Particle3_k)
+        const int dev=Cfg().edf41HectorFxDev;   // development: a part of the look left out (the whiteout A/B)
+        if(ball && !(dev&1)) {   // grows through the charge state, as Deiroi's main gun gathers its light (ChargeEffect_DeiroiBody, Particle3_k)
             const float t=1.0f-static_cast<float>(charge)/f.glow;
             edf41c::Particle(at,3,kBallSize*(kBallStart+(1.0f-kBallStart)*t),colour,L"Particle3_k.dds");
         }
         if(!shot)continue;
         ++f.shots;
-        if(f.kind==1 || f.kind==3)
+        if((f.kind==1 || f.kind==3) && !(dev&2))
             edf41c::Particle(at,(std::max)(1,f.flashLife),f.kind==1 ? kCannonFlash : kGatlingFlash,colour,L"マズルフラッシュ01.dds");
-        if(f.kind==1 || f.kind==2)edf41c::StencilLight(at,colour,kLightRadius,(std::max)(1,f.flashLife));
+        if((f.kind==1 || f.kind==2) && !(dev&4))edf41c::StencilLight(at,colour,kLightRadius,(std::max)(1,f.flashLife));
         if(f.shots<=2)Log("EDF41AI hector %p arm %d shot #%u (%u left) kind %d at %.0f %.0f %.0f",self,i,f.shots,left,f.kind,at[0],at[1],at[2]);
     }
 }

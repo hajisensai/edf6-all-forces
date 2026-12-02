@@ -8,8 +8,11 @@
 // coloured by the bullet's +0xB80..+0xB8C; blast +0xB60, scale +0xF28 (explosion_effect_scale). EDF41.exe's hit 0x18CB50
 // is the same code.
 // For a mode other than 0 the wrapper writes the mode's colour to +0xB80 just before such a hit (so the effect and the
-// light take it; the bullet's flight is left alone); the row logs the bullet's own colour. Every PlasmaBullet01 is
-// affected, not only Hectors'.
+// light take it; the bullet's flight is left alone); the row logs the bullet's own colour. Mode 4 also blanks the flight:
+// the constructor (0x25B6xx) copies +0xB80 into its two trail emitters' parameter blocks (+0xF50 and +0x1190, each a copy
+// made by 0x301EC0: rgba at +0xE0, the end colour at +0x100) and the frame emits from them (0x301600, up to 120 particles a
+// frame); mode 4 writes (0, 0, 0, 0) to both colours of both every frame before the original, so what it emits from then
+// on is invisible. Every PlasmaBullet01 is affected, not only Hectors'.
 #include "plasma_probe.h"
 #include <cstdint>
 #include <cstdio>
@@ -22,9 +25,11 @@ namespace autopilot {
 namespace {
 constexpr std::size_t kVtable=0x17A0BC0,kFrame=0x25CCD0,kFrameSlot=5;
 constexpr std::size_t kExploded=0xF06,kTarget=0x818,kTargetHit=0xF05,kFlags=0xC34,kGroundHit=0xF04,kBlast=0xB60,
-                      kColor=0xB80,kScale=0xF28;
+                      kColor=0xB80,kScale=0xF28,kTrail[2]={0xF50,0x1190},kTrailColour=0xE0,kTrailColours=0x30;
 constexpr std::size_t kMaxHitRows=400;   // the run's cap on per-hit rows (the per-second rows are not capped)
-constexpr float kModes[4][4]={{0.0f,0.0f,0.0f,0.0f},{0.8f,0.2f,3.0f,1.0f},{2.0f,0.5f,5.0f,1.0f},{0.0f,0.0f,0.0f,1.0f}};
+constexpr int kModeCount=5;
+constexpr float kModes[kModeCount][4]={{0.0f,0.0f,0.0f,0.0f},{0.8f,0.2f,3.0f,1.0f},{2.0f,0.5f,5.0f,1.0f},{0.0f,0.0f,0.0f,1.0f},
+                                       {0.0f,0.0f,0.0f,1.0f}};
 constexpr int kCycle[4]={0,3,1,2};
 
 using FrameFn=void(__fastcall*)(void*,void*);
@@ -54,11 +59,13 @@ bool HitsThisFrame(const unsigned char* s) noexcept {
 // Reads (and in a mode, writes) the bullet before its frame; true when this frame is its hit.
 bool BeforeFrame(unsigned char* s,LONG m,float& blast,float& scale,float* color) noexcept {
     __try {
+        if(m==4)
+            for(std::size_t t:kTrail)std::memset(s+t+kTrailColour,0,kTrailColours);
         if(!HitsThisFrame(s))return false;
         blast=At<float>(s,kBlast);
         scale=At<float>(s,kScale);
         std::memcpy(color,s+kColor,4*sizeof(float));
-        if(m>0 && m<4)std::memcpy(s+kColor,kModes[m],4*sizeof(float));
+        if(m>0 && m<kModeCount)std::memcpy(s+kColor,kModes[m],4*sizeof(float));
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
@@ -118,7 +125,7 @@ bool PlasmaProbeCommand(unsigned char* img,LogFn log,const char* args) noexcept 
     } else {
         const int m=got>=1 ? std::atoi(word) : 0;
         cycleEvery=0;
-        SetMode(m>=0 && m<4 ? m : 0,"set");
+        SetMode(m>=0 && m<kModeCount ? m : 0,"set");
     }
     return true;
 }
