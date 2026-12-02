@@ -56,11 +56,12 @@ def folder() -> Path:
 _CONTEXT: dict[str, dict[str, Any]] = {}
 
 
-def context(generator: str, **extra: Any) -> dict[str, Any]:
-    """The code a build of `generator` (a buildcache recipe name: 'map_underlay', 'destruct_data') runs, and `extra`."""
+def context(generator: str, module: str | None = None, **extra: Any) -> dict[str, Any]:
+    """The code a build of `generator` (a buildcache recipe name: 'map_underlay', 'destruct_data'; `module`: its
+    module when not tools/make_<generator>.py, buildcache.RECIPE_MODULES') runs, and `extra`."""
     if generator not in _CONTEXT:
         import coderecipe   # not buildcache: it names every generator (see coderecipe)
-        _CONTEXT[generator] = {'recipe': coderecipe.recipe(generator, 'make_' + generator),
+        _CONTEXT[generator] = {'recipe': coderecipe.recipe(generator, module or 'make_' + generator),
                                'environment': coderecipe.environment()}
     return {'version': VERSION, 'generator': generator, **_CONTEXT[generator], **extra}
 
@@ -156,9 +157,10 @@ class Memo:
         return None
 
     def store(self, name: str, ctx: dict[str, Any], reads: dict[str, str | None], value: Any,
-              outs: dict[str, str] | None = None) -> None:
+              outs: dict[str, str] | None = None, trimmed: bool = True) -> None:
         """Records `value` as `name`'s build under `ctx` of the files `reads` (Recorder.reads); `outs`: the files its
-        result writes (name -> sha256), for `settled`."""
+        result writes (name -> sha256), for `settled`. `trimmed` False: the caller trims the store (`trim`) once after
+        many small entries (trimming lists every blob of the store)."""
         key = _key_text(ctx, reads)
         payload = pickle.dumps(value, protocol=pickle.HIGHEST_PROTOCOL)
         blob = self.dir / f'{_digest(key)}.bin'
@@ -175,7 +177,8 @@ class Memo:
             if e.get('blob') not in names:
                 with contextlib.suppress(OSError):
                     (self.dir / str(e.get('blob'))).unlink()
-        trim(self.dir.parent, CAP_BYTES)
+        if trimmed:
+            trim(self.dir.parent, CAP_BYTES)
 
 
 def stock_sha(archive: str, rel: str, where: list[int], read: Callable[[], bytes | None]) -> str | None:

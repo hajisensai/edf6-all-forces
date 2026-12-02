@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -11,6 +12,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 import edf41_maps as maps
+import edf41_materials
+import edf41materials
+import mapcache
 import edf41_objects as objects
 import edf41_outfits as outfits
 import ledger
@@ -176,6 +180,74 @@ class MaterialRangeDependencyTests(unittest.TestCase):
             led.put(objects.OWNER, SHADER, b'another object uses this')
             gen._write_derived(root, object(), set(), (self.MODEL,))
             self.assertEqual(ledger.Ledger(root).owners(SHADER), [objects.OWNER])
+
+
+class ConvertedMemoTests(unittest.TestCase):
+    """tools/edf41_materials.py Converted: a model converted once is not converted again while its bytes, the code and
+    the environment are the same and the Mods file holds the result (hashed, not trusted); anything else converts."""
+    REL = 'OBJECT/EDF41_MEMO.MDB'
+
+    def setUp(self) -> None:
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        env = patch.dict(os.environ, {mapcache.ENV: os.path.join(self.folder.name, 'cache')})
+        env.start()
+        self.addCleanup(env.stop)
+        self.root = os.path.join(self.folder.name, 'game')
+        self.calls: list[bytes] = []
+        convert = patch.object(edf41materials, 'transform_models',
+                               side_effect=lambda rel, data: self.calls.append(data) or data + b'!')
+        convert.start()
+        self.addCleanup(convert.stop)
+
+    def converted(self) -> edf41_materials.Converted:
+        got = edf41_materials.Converted(self.root)
+        self.addCleanup(got.close)
+        return got
+
+    def put(self, data: bytes) -> None:
+        path = Path(ledger.Ledger(self.root).disk(self.REL))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def test_result_on_disk_is_taken_without_converting(self) -> None:
+        self.assertEqual(self.converted().bytes(self.REL, b'model'), b'model!')
+        self.assertEqual(self.calls, [b'model'])
+        self.put(b'model!')
+        self.assertEqual(self.converted().bytes(self.REL, b'model'), b'model!')
+        self.assertEqual(self.converted().sha(self.REL, b'model'), hashlib.sha256(b'model!').hexdigest())
+        self.assertEqual(self.calls, [b'model'])
+
+    def test_other_disk_bytes_or_input_convert_again(self) -> None:
+        self.converted().bytes(self.REL, b'model')
+        self.put(b'edited')
+        self.assertEqual(self.converted().bytes(self.REL, b'model'), b'model!')
+        self.put(b'model!')
+        self.assertEqual(self.converted().bytes(self.REL, b'other'), b'other!')
+        self.assertEqual(self.calls, [b'model', b'model', b'other'])
+
+    def test_other_code_converts_again(self) -> None:
+        self.converted().bytes(self.REL, b'model')
+        self.put(b'model!')
+        changed = self.converted()
+        changed.ctx = {**changed.ctx, 'recipe': 'another'}
+        self.assertEqual(changed.bytes(self.REL, b'model'), b'model!')
+        self.assertEqual(self.calls, [b'model', b'model'])
+
+    def test_unchanged_model_needs_no_file(self) -> None:
+        convert = patch.object(edf41materials, 'transform_models',
+                               side_effect=lambda rel, data: self.calls.append(data) or data)
+        with convert:
+            self.converted().bytes(self.REL, b'plain')
+            self.assertEqual(self.converted().bytes(self.REL, b'plain'), b'plain')
+        self.assertEqual(self.calls, [b'plain'])
+
+    def test_recipe_is_the_release_one(self) -> None:
+        """The frozen installer reads this memo's recipe from asset_recipes.json (pylib/buildcache.py RECIPE_ONLY)."""
+        import buildcache
+        import coderecipe
+        shipped = buildcache.source_recipes(coderecipe.ROOT)
+        self.assertEqual(self.converted().ctx['recipe'], shipped[edf41_materials.MEMO])
 
 
 if __name__ == '__main__':

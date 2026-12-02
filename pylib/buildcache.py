@@ -43,10 +43,11 @@ GROUPS += ZW_GROUPS
 MODEL_INPUTS['zwvehicle'] = ('wt_hstvl', 'wt_m247', 'wt_mbt70')
 # Steps with no build group whose code version the installer still needs (pylib/mapcache.py keys its memo by it): their
 # recipe is in asset_recipes.json beside the groups'.
-RECIPE_ONLY = ('map_underlay', 'destruct_data', 'maptexpool')
-# Their modules, when not tools/make_<name>.py (pylib/maptexpool.py's Memo; the new classes' generators).
-RECIPE_MODULES = {'maptexpool': 'maptexpool', 'zwclass': 'make_zw_classes', 'airraider': 'make_air_raider_npc',
-                  'zwvehicle': 'make_zw_vehicles'}
+RECIPE_ONLY = ('map_underlay', 'destruct_data', 'maptexpool', 'edf41materials')
+# Their modules, when not tools/make_<name>.py (pylib/maptexpool.py's Memo, tools/edf41_materials.py's memo of
+# pylib/edf41materials.py; the new classes' generators).
+RECIPE_MODULES = {'maptexpool': 'maptexpool', 'edf41materials': 'edf41materials', 'zwclass': 'make_zw_classes',
+                  'airraider': 'make_air_raider_npc', 'zwvehicle': 'make_zw_vehicles'}
 
 
 def generator(group: str) -> str:
