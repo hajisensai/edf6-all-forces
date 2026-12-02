@@ -83,7 +83,7 @@
     float carrierLaserBreak=0.15f;  // the share of the ship's max HP that, taken during the charge, breaks it off
     bool vehicleWelding=true;       // wheeled chassis get the VEHICLE body quality (motion welding) instead of CHARACTER (physics.cpp)
     bool giantContactCap=true;      // vertical contacts with dynamic bodies limited to maxForce*dt like EDF5's hkp (physics.cpp)
-    bool bodyQualityUpgrade=false;  // ragdolls (corpses, the EDF4.1 UFO robot) and the car chassis moved to hknp body qualities that cast; live (body_quality.cpp)
+    bool bodyQualityUpgrade=true;   // ragdolls (corpses, the EDF4.1 UFO robot) and the car chassis moved to hknp body qualities that cast; live (body_quality.cpp)
     int ragdollQuality=13;          // the hknp quality preset ragdolls are moved to while BodyQualityUpgrade is on (13 FULL_CAST)
     int chassisQuality=9;           // the hknp quality preset the car chassis is moved to while BodyQualityUpgrade is on (9 VEHICLE)
     bool bodyFlipBackface=false;    // experimental: body flag 0x2000 on the chassis while BodyQualityUpgrade is on; where the engine reads it is not known
@@ -394,7 +394,7 @@
     bool portedWeaponsUnlocked=false; // every ported weapon owned at the next save load (airstrike.cpp UnlockDlcHook); never taken back
     bool allWeaponsUnlocked=false;  // every weapon row of the table owned at max stars at the next save load (airstrike.cpp GrantAll); never taken back
     bool terrainShare=true;         // every placement of one terrain piece drawn from one decode (fieldshare.cpp), from the game's start
-    bool terrainDestruction=false;  // explosions dig the map's terrain pieces (terrain_destruct.cpp): render and collision sink together, host-ordered online
+    bool terrainDestruction=true;   // explosions dig the map's terrain pieces (terrain_destruct.cpp): render and collision sink together, host-ordered online
     float terrainDestructScale=0.08f; // metres dug at a blast centre per metre of blast radius, at full damage on the softest ground
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
