@@ -2110,6 +2110,7 @@
   },
   "edf41_maps_parallel": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -2150,6 +2151,7 @@
   },
   "edf41_materials": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -2159,6 +2161,7 @@
     "pylib-model",
     "test-data",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -5064,9 +5067,24 @@
   },
   "jet_extents_once": {
    "labels": [
-    "test-data"
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
    ],
-   "scripts": []
+   "scripts": [
+    "tests/test_jet_extents_once.py",
+    "tools/terrain_check.py"
+   ]
   },
   "jet_ground_settle": {
    "labels": [
@@ -6602,6 +6620,7 @@
   },
   "outfit41_color": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -6611,6 +6630,7 @@
     "pylib-model",
     "test-data",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -6619,6 +6639,7 @@
   },
   "outfit41_color_native": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -6637,6 +6658,7 @@
     "pylib-model",
     "test-data",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -6646,6 +6668,7 @@
   },
   "outfit41_native": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -8448,6 +8471,7 @@
   },
   "sk_terrain_materials": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -9254,6 +9278,7 @@
   },
   "terrain_shader_native": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -13248,6 +13273,7 @@
   },
   "edf41_maps_install": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -13811,6 +13837,7 @@
   },
   "edf41_outfit_item_label": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -13928,6 +13955,7 @@
   },
   "edf41_outfits_shipped": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
