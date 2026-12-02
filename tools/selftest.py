@@ -15309,6 +15309,11 @@ def edf41_hector_guns() -> None:
                 assert bullet.get('custom_parameter').items == spread_shape[gen], (name, letter)
             if w.bullet == 'rocket':
                 assert bullet.get('explosion_radius') == w.radius[0] and bullet.get('custom_parameter').items[3] == 0.0
+                # 4.1's look (EDF41.exe 0x2279D7 / 0x226D70): the size is not the blast radius, the colour not the donor's
+                size, hit_adjust, color = m.HECTOR_ROCKET_LOOK['cannon' if letter == 'C' else 'launcher']
+                assert abs(bullet.get('size') - size) < 1e-5, (name, letter, bullet.get('size'))
+                assert all(abs(a - b) < 1e-5 for a, b in zip(bullet.get('color').items, color, strict=True)), (name, letter)
+                assert hit_adjust is None or abs(bullet.get('hit_size_adjust') - hit_adjust) < 1e-6, (name, letter)
             if w.bullet == 'plasma':
                 assert bullet.get('gravity_factor') == 0.0 and isinstance(bullet.get('explosion_radius'), dsgo.Blob)
     # 401's weapons are skinned: each in its own archive, its blend indices inside its own bone table

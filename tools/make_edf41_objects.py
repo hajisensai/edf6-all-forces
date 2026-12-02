@@ -262,6 +262,21 @@ HECTOR_WEAPONS: dict[tuple[str, str], HectorWeapon] = {
     ('401', 'S'): HectorWeapon('Hector401_Shield', 'HECTOR401_SHIELD.SGO', 'Hector401shield.mdb', 'none'),
 }
 
+# What 4.1's rockets look like (size, hit_size_adjust, color), as EDF41.exe's weapon classes write them into the bullet
+# parameters they fire with (speed at +0x734 / +0x744, size at speed + 0x18, hit_size_adjust + 0x1C, colour + 0x2C), at s = 1:
+#   401 cannon (0x2279D7..0x227AC1): size 50 (+0x74C), hit_size_adjust 0.1 (+0x750), colour (2, 1, 4, 1) (+0x760..+0x76C)
+#   launchers (301: 0x226D70..0x226F9D, 401: 0x2297F0.., the same code): size min(1 + 0.04 s, 2) x 5 = 5.2 (+0x75C), colour
+#     (1, 0.25, 0.25, 1) x min(1 + 0.03 s, 3) (+0x770..+0x77C); they leave hit_size_adjust alone (the donor's stays)
+# The size is the rocket's drawn size (RocketBullet01: its body and smoke), not its blast: the blast radius written as the
+# size drew the launchers' rockets six times too large, and the donor's colour (Grand Mother's, green (1, 4, 1, 1)) is not
+# 4.1's.
+_LAUNCHER_GAIN = min(1.0 + 0.03, 3.0)
+HECTOR_ROCKET_LOOK: dict[str, tuple[float, float | None, tuple[float, float, float, float]]] = {
+    'cannon': (50.0, 0.1, (2.0, 1.0, 4.0, 1.0)),
+    'launcher': (min(1.0 + 0.04, 2.0) * 5.0, None,
+                 (1.0 * _LAUNCHER_GAIN, 0.25 * _LAUNCHER_GAIN, 0.25 * _LAUNCHER_GAIN, 1.0 * _LAUNCHER_GAIN)),
+}
+
 # The 301 cannon's plasma colour, 4.1's (EDF41.exe 0x2257EC..0x225822 writes it to the bullet's +0x760..+0x76C: 0.8, 0.2, 3.0,
 # 1.0), not the donor's (Berserker Middle's spread, lerp up to [2, 0.5, 5] by its level). The plasma's hit lights the scene
 # with this colour: EDF6 0x25C8B0 (4.1 0x18CB50, the same code) makes a PointLight (0x2E50C0) of radius 10 x blast (80..170
@@ -3505,7 +3520,11 @@ def hector_bullet(games: 'Games', w: HectorWeapon, damage: float, custom: list[f
         bullet.set('_base_damage', dmg)
         bullet.get('damage').items[0] = dmg      # [1] and [2] are the donor's caps on it
         bullet.set('explosion_radius', lo)
-        bullet.set('size', lo)
+        size, hit_adjust, color = HECTOR_ROCKET_LOOK['cannon' if w.cls.endswith('_Cannon') else 'launcher']
+        bullet.set('size', size)
+        if hit_adjust is not None:
+            bullet.set('hit_size_adjust', hit_adjust)
+        bullet.set('color', dsgo.Node([float(x) for x in color]))
         params = bullet.get('custom_parameter')
         params.items[3] = 0.0                    # 4.1's fourth rocket parameter is 0 (the donor's 0.0005 accelerates)
     else:
