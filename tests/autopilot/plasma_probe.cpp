@@ -8,8 +8,11 @@
 // coloured by the bullet's +0xB80..+0xB8C; blast +0xB60, scale +0xF28 (explosion_effect_scale). EDF41.exe's hit 0x18CB50
 // is the same code.
 // For a mode other than 0 the wrapper writes the mode's colour to +0xB80 just before such a hit (so the effect and the
-// light take it; the bullet's flight is left alone); the row logs the bullet's own colour. Every PlasmaBullet01 is
-// affected, not only Hectors'.
+// light take it; the bullet's flight is left alone); the row logs the bullet's own colour. Mode 4 also blanks the flight:
+// the constructor (0x25B6xx) copies +0xB80 into its two trail emitters' parameter blocks (+0xF50 and +0x1190, each a copy
+// made by 0x301EC0: rgba at +0xE0, the end colour at +0x100) and the frame emits from them (0x301600, up to 120 particles a
+// frame); mode 4 writes (0, 0, 0, 0) to both colours of both every frame before the original, so what it emits from then
+// on is invisible. Every PlasmaBullet01 is affected, not only Hectors'.
 #include "plasma_probe.h"
 #include <cstdint>
 #include <cstdio>
@@ -22,9 +25,14 @@ namespace autopilot {
 namespace {
 constexpr std::size_t kVtable=0x17A0BC0,kFrame=0x25CCD0,kFrameSlot=5;
 constexpr std::size_t kExploded=0xF06,kTarget=0x818,kTargetHit=0xF05,kFlags=0xC34,kGroundHit=0xF04,kBlast=0xB60,
-                      kColor=0xB80,kScale=0xF28;
+                      kColor=0xB80,kScale=0xF28,kTrail[2]={0xF50,0x1190},kTrailColour=0xE0,kTrailColours=0x30,
+                      kSize=0xB70,kSizeCopy=0xF20,kTrailSizes=0xB8;
 constexpr std::size_t kMaxHitRows=400;   // the run's cap on per-hit rows (the per-second rows are not capped)
-constexpr float kModes[4][4]={{0.0f,0.0f,0.0f,0.0f},{0.8f,0.2f,3.0f,1.0f},{2.0f,0.5f,5.0f,1.0f},{0.0f,0.0f,0.0f,1.0f}};
+// Mode 5: 4.1's Hector colour (mode 1) scaled to a largest component of 1 (EDF6's own plasma colours stay within 1: the
+// Grand Mother's cannon 0.25, 0.25, 1), hit only.
+constexpr int kModeCount=6;
+constexpr float kModes[kModeCount][4]={{0.0f,0.0f,0.0f,0.0f},{0.8f,0.2f,3.0f,1.0f},{2.0f,0.5f,5.0f,1.0f},{0.0f,0.0f,0.0f,1.0f},
+                                       {0.0f,0.0f,0.0f,1.0f},{0.8f/3.0f,0.2f/3.0f,1.0f,1.0f}};
 constexpr int kCycle[4]={0,3,1,2};
 
 using FrameFn=void(__fastcall*)(void*,void*);
@@ -52,29 +60,36 @@ bool HitsThisFrame(const unsigned char* s) noexcept {
 }
 
 // Reads (and in a mode, writes) the bullet before its frame; true when this frame is its hit.
-bool BeforeFrame(unsigned char* s,LONG m,float& blast,float& scale,float* color) noexcept {
+bool BeforeFrame(unsigned char* s,LONG m,float& blast,float& scale,float* color,float* size) noexcept {
     __try {
+        if(m==4)
+            for(std::size_t t:kTrail)std::memset(s+t+kTrailColour,0,kTrailColours);
         if(!HitsThisFrame(s))return false;
         blast=At<float>(s,kBlast);
         scale=At<float>(s,kScale);
         std::memcpy(color,s+kColor,4*sizeof(float));
-        if(m>0 && m<4)std::memcpy(s+kColor,kModes[m],4*sizeof(float));
+        // the SGO size (+0xB70), its copy the trails are made from (+0xF20), trail 0's particle count (+0) and sizes (+0xB8..)
+        size[0]=At<float>(s,kSize); size[1]=At<float>(s,kSizeCopy);
+        size[2]=static_cast<float>(At<int>(s,kTrail[0]));
+        std::memcpy(size+3,s+kTrail[0]+kTrailSizes,4*sizeof(float));
+        if(m>0 && m<kModeCount)std::memcpy(s+kColor,kModes[m],4*sizeof(float));
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 void __fastcall Frame(void* self,void* arg) noexcept {
     InterlockedIncrement(&frames);
-    float blast=0.0f,scale=0.0f,color[4]{};
+    float blast=0.0f,scale=0.0f,color[4]{},size[7]{};
     const LONG m=mode;
-    const bool hit=BeforeFrame(static_cast<unsigned char*>(self),m,blast,scale,color);
+    const bool hit=BeforeFrame(static_cast<unsigned char*>(self),m,blast,scale,color,size);
     realFrame(self,arg);
     if(!hit)return;
     const float light=10.0f*blast*scale;
     const int life=static_cast<int>(42.0f*blast/5.0f*scale);
-    char line[320];
+    char line[448];
     std::snprintf(line,sizeof(line),"PLASMA hit mode=%ld blast=%.2f scale=%.2f color=%.3f,%.3f,%.3f,%.3f light_radius=%.1f "
-                  "light_frames=%d",static_cast<long>(m),blast,scale,color[0],color[1],color[2],color[3],light,life);
+                  "light_frames=%d size=%.2f size_copy=%.2f trail_count=%.0f trail_sizes=%.2f,%.2f,%.2f,%.2f",static_cast<long>(m),
+                  blast,scale,color[0],color[1],color[2],color[3],light,life,size[0],size[1],size[2],size[3],size[4],size[5],size[6]);
     AcquireSRWLockExclusive(&lock);
     ++hits; ++hitsSecond;
     if(blast>blastMax)blastMax=blast;
@@ -118,7 +133,7 @@ bool PlasmaProbeCommand(unsigned char* img,LogFn log,const char* args) noexcept 
     } else {
         const int m=got>=1 ? std::atoi(word) : 0;
         cycleEvery=0;
-        SetMode(m>=0 && m<4 ? m : 0,"set");
+        SetMode(m>=0 && m<kModeCount ? m : 0,"set");
     }
     return true;
 }

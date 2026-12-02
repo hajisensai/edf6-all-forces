@@ -245,7 +245,9 @@ BULLET_DONORS: dict[str, tuple[str, str]] = {
 # 30), gatling (spread max(0.05, 0.1 - (s-1)/30), at s = 1 0.1) and launcher; the 401 shield fires nothing.
 # Gatling: SolidBullet02 every 3 frames, 2.05/frame, 60 frames, 2.5s; its bullet_custom_param is the spread shape.
 # Launcher: a salvo of RocketBullet01 (300 frames), one every max(4, 31 - floor(s)) frames = 30 at s = 1; its blast
-# (30) and its speed (10) are the cannon rocket's: nothing in 4.1's weapon SGO says otherwise, a stated assumption.
+# (30) and its speed (10) are the cannon rocket's here, NOT 4.1's: EDF41.exe's launcher class (0x226D70..0x226F9D)
+# writes speed 0.5 + 0.1 s = 0.6 (+0x744), blast 0.3 s + 5 = 5.3 (+0x750) and damage (20 + (s - 1) x 5) x difficulty
+# (+0x74C) -- left for a play-balance change of its own (testhub leftover on the PR that found it).
 HECTOR_WEAPONS: dict[tuple[str, str], HectorWeapon] = {
     ('301', 'C'): HectorWeapon('Hector301_Cannon', 'HECTOR301_CANNON.SGO', 'Hector301cannon.mdb', 'plasma',
                                0.8, 1800.0, 40.0, (8.0, 17.0), 0.1, 1.0, 1.0),
@@ -260,6 +262,39 @@ HECTOR_WEAPONS: dict[tuple[str, str], HectorWeapon] = {
     ('401', 'L'): HectorWeapon('Hector401_Launcher', 'HECTOR401_LAUNCHER.SGO', 'Hector401Launcher.mdb', 'rocket',
                                10.0, 300.0, None, (30.0, 30.0), 0.0, 6.0, 30.0),
     ('401', 'S'): HectorWeapon('Hector401_Shield', 'HECTOR401_SHIELD.SGO', 'Hector401shield.mdb', 'none'),
+}
+
+# What 4.1's rockets look like (size, hit_size_adjust, color), as EDF41.exe's weapon classes write them into the bullet
+# parameters they fire with (speed at +0x734 / +0x744, size at speed + 0x18, hit_size_adjust + 0x1C, colour + 0x2C), at s = 1:
+#   401 cannon (0x2279D7..0x227AC1): size 50 (+0x74C), hit_size_adjust 0.1 (+0x750), colour (2, 1, 4, 1) (+0x760..+0x76C)
+#   launchers (301: 0x226D70..0x226F9D, 401: 0x2297F0.., the same code): size min(1 + 0.04 s, 2) x 5 = 5.2 (+0x75C), colour
+#     (1, 0.25, 0.25, 1) x min(1 + 0.03 s, 3) (+0x770..+0x77C); they leave hit_size_adjust alone (the donor's stays)
+# The size is the rocket's drawn size (RocketBullet01: its body and smoke), not its blast: the blast radius written as the
+# size drew the launchers' rockets six times too large, and the donor's colour (Grand Mother's, green (1, 4, 1, 1)) is not
+# 4.1's.
+_LAUNCHER_GAIN = min(1.0 + 0.03, 3.0)
+HECTOR_ROCKET_LOOK: dict[str, tuple[float, float | None, tuple[float, float, float, float]]] = {
+    'cannon': (50.0, 0.1, (2.0, 1.0, 4.0, 1.0)),
+    'launcher': (min(1.0 + 0.04, 2.0) * 5.0, None,
+                 (1.0 * _LAUNCHER_GAIN, 0.25 * _LAUNCHER_GAIN, 0.25 * _LAUNCHER_GAIN, 1.0 * _LAUNCHER_GAIN)),
+}
+
+# The drawn size of the plasma and the gatling rounds, 4.1's: the same classes write it at speed + 0x18 (s = 1):
+#   301 cannon (vtable slot 0xA98930 -> 0x225690; speed +0x734): size 3.15 (+0x74C, 0x2257CE)
+#   301 gatling (0xA989B8 -> 0x226250; speed +0x734): size 0.6 (+0x74C, 0x22638E)
+#   401 gatling (0xA98B50 -> 0x2289E0; speed +0x754): size 1.6 (+0x76C, 0x228B42)
+#   the 401 shield has no such class (the six slots from 0xA98930 are the 301 / 401 cannon, gatling, launcher): it fires
+#     nothing, so the bullet its kept entry holds draws nothing (0).
+# The donors' size is an expression, lerp(0.5, 1) (plasma) / lerp(0.75, 1.5) (gatling) by variable 278, unclamped. Fired
+# by a Hector that variable is not the donor's 0..1: measured in game (tests/autopilot/plasma_probe.cpp, 2026-12-02,
+# heigen02 301) the plasma's size field (+0xB70) read 150.5 and 1000.5, so the PlasmaBullet01 trail (particle size
+# size / 10, 0x25B650 copies +0xB70 to +0xF20) was 15..100 wide per particle and nine cannons washed the screen white /
+# magenta. A constant from 4.1 cannot meet that variable.
+HECTOR_BULLET_SIZE: dict[str, float] = {
+    'Hector301_Cannon': 3.15,
+    'Hector301_Gatling': 0.6,
+    'Hector401_Gatling': 1.6,
+    'Hector401_Shield': 0.0,
 }
 
 # The 301 cannon's plasma colour, 4.1's (EDF41.exe 0x2257EC..0x225822 writes it to the bullet's +0x760..+0x76C: 0.8, 0.2, 3.0,
@@ -3505,11 +3540,16 @@ def hector_bullet(games: 'Games', w: HectorWeapon, damage: float, custom: list[f
         bullet.set('_base_damage', dmg)
         bullet.get('damage').items[0] = dmg      # [1] and [2] are the donor's caps on it
         bullet.set('explosion_radius', lo)
-        bullet.set('size', lo)
+        size, hit_adjust, color = HECTOR_ROCKET_LOOK['cannon' if w.cls.endswith('_Cannon') else 'launcher']
+        bullet.set('size', size)
+        if hit_adjust is not None:
+            bullet.set('hit_size_adjust', hit_adjust)
+        bullet.set('color', dsgo.Node([float(x) for x in color]))
         params = bullet.get('custom_parameter')
         params.items[3] = 0.0                    # 4.1's fourth rocket parameter is 0 (the donor's 0.0005 accelerates)
     else:
         bullet.set('damage', dmg)
+        bullet.set('size', HECTOR_BULLET_SIZE[w.cls])
         if w.bullet == 'plasma':
             bullet.set('explosion_radius', level_lerp(lo, hi, (hi - lo) / 0.45))
             bullet.set('gravity_factor', 0.0)    # 4.1's plasma flies straight

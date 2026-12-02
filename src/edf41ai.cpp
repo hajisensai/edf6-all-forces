@@ -526,15 +526,34 @@ void Effects(void* self,Entry& e) noexcept {
         if(!Finite16(m))continue;
         const float at[3]={m[12]+m[8]*f.z,m[13]+m[9]*f.z,m[14]+m[10]*f.z};
         const float colour[4]={f.rgb[0]*kBright,f.rgb[1]*kBright,f.rgb[2]*kBright,1.0f};
-        if(ball) {   // grows through the charge state, as Deiroi's main gun gathers its light (ChargeEffect_DeiroiBody, Particle3_k)
+        const int dev=Cfg().edf41HectorFxDev;   // development: a part of the look left out (the whiteout A/B)
+        const auto trace=[&](const char* part,float size,int life) noexcept {   // development (dev 16): every effect made
+            if(!(dev&16))return;
+            float eye[3]={},fwd[3]={};
+            const bool cam=edf41c::CameraNow(eye,fwd);
+            const float dx=at[0]-eye[0],dy=at[1]-eye[1],dz=at[2]-eye[2];
+            const float dist=cam ? std::sqrt(dx*dx+dy*dy+dz*dz) : -1.0f;
+            Log("EDF41FX %s%s hector %p arm %d kind %d at %.1f %.1f %.1f size %.2f life %d colour %.1f %.1f %.1f cam %.1f %.1f %.1f "
+                "fwd %.2f %.2f %.2f dist %.1f charge %d",cam && dist<50.0f ? "NEAR " : "",part,self,i,f.kind,at[0],at[1],at[2],size,life,
+                colour[0],colour[1],colour[2],eye[0],eye[1],eye[2],fwd[0],fwd[1],fwd[2],dist,charge);
+        };
+        if(ball && !(dev&1)) {   // grows through the charge state, as Deiroi's main gun gathers its light (ChargeEffect_DeiroiBody, Particle3_k)
             const float t=1.0f-static_cast<float>(charge)/f.glow;
-            edf41c::Particle(at,3,kBallSize*(kBallStart+(1.0f-kBallStart)*t),colour,L"Particle3_k.dds");
+            const float size=kBallSize*(kBallStart+(1.0f-kBallStart)*t);
+            edf41c::Particle(at,3,size,colour,L"Particle3_k.dds");
+            trace("ball",size,3);
         }
         if(!shot)continue;
         ++f.shots;
-        if(f.kind==1 || f.kind==3)
-            edf41c::Particle(at,(std::max)(1,f.flashLife),f.kind==1 ? kCannonFlash : kGatlingFlash,colour,L"マズルフラッシュ01.dds");
-        if(f.kind==1 || f.kind==2)edf41c::StencilLight(at,colour,kLightRadius,(std::max)(1,f.flashLife));
+        if((f.kind==1 || f.kind==3) && !(dev&2)) {
+            const float size=f.kind==1 ? kCannonFlash : kGatlingFlash;
+            edf41c::Particle(at,(std::max)(1,f.flashLife),size,colour,L"マズルフラッシュ01.dds");
+            trace("flash",size,(std::max)(1,f.flashLife));
+        }
+        if((f.kind==1 && !(dev&4)) || (f.kind==2 && !(dev&8))) {
+            edf41c::StencilLight(at,colour,kLightRadius,(std::max)(1,f.flashLife));
+            trace(f.kind==1 ? "light-cannon" : "light-launcher",kLightRadius,(std::max)(1,f.flashLife));
+        }
         if(f.shots<=2)Log("EDF41AI hector %p arm %d shot #%u (%u left) kind %d at %.0f %.0f %.0f",self,i,f.shots,left,f.kind,at[0],at[1],at[2]);
     }
 }
