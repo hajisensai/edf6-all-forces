@@ -213,7 +213,7 @@ class IncrementalTests(unittest.TestCase):
             import make_stock_holds   # no Root.cpk here: its file stands in; its install (skip unchanged) runs for real
             stack.enter_context(patch.object(make_stock_holds, 'build', return_value=({'WEAPON/FAKE_SHOTGUN.SGO': b'held'}, [])))
             import make_edf5_campaign   # no Root.cpk here to append to: its files stand in, its install runs for real
-            stack.enter_context(patch.object(make_edf5_campaign, 'build', lambda g, campaign=True, test_range=True, root41=None, skip41=(): (
+            stack.enter_context(patch.object(make_edf5_campaign, 'build', lambda g, campaign=True, test_range=True, root41=None, skip41=(), underlaid=None: (
                 {rel: b'stub' for rel in make_edf5_campaign.FILES}, make_edf5_campaign.Contents(3, 6),
                 {'rows': [], 'skipped': []})))
             stack.enter_context(patch.object(make_edf5_campaign.modfiles, 'refuse_while_running', lambda *a, **k: None))

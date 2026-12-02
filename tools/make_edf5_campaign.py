@@ -62,7 +62,7 @@ import os
 import re
 import struct
 import sys
-from typing import Callable, Collection, Mapping, NamedTuple, TypeVar, Union
+from typing import Any, Callable, Collection, Mapping, NamedTuple, TypeVar, Union
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
@@ -523,15 +523,16 @@ _MISSING_BRIEF = {'CN': '這一關需要的資源本機沒有，無法遊玩（�
                   'SC': '这一关需要的资源本机没有，无法游玩（补齐后重新运行安装器）。'}
 
 
-def plan(root: str, root41: str | None = None, skip41: Skip41 = frozenset()) -> dict:
+def plan(root: str, root41: str | None = None, skip41: Skip41 = frozenset(), underlaid: Any = None) -> dict:
     """What would be installed, from the game and the text; nothing written. 'rows': every mission of every pack's
     definition, in order (a mission this machine cannot install is a placeholder: 'missing' says why); 'skipped': those
-    placeholders (group, path, why), and a 4.1 pack not built at all."""
+    placeholders (group, path, why), and a 4.1 pack not built at all. `underlaid`: edf5_dlc.offered's (the install's
+    map underlay runs after edf5_dlc.install: tools/make_map_underlay.py underlaid_files)."""
     game = rootcpk.Game(root)
     text = json.load(open(TEXT, encoding='utf-8'))
     # EDF5 Mission Pack 1's maps and fortress EDF6 lacks, as far as tools/edf5_dlc.py will write them (else why not)
     import edf5_dlc
-    maps5, names5, why5 = edf5_dlc.offered(root)
+    maps5, names5, why5 = edf5_dlc.offered(root, underlaid)
     maps = map_names(root, game) | maps5
     names = root_names(game) | names5
     # What every EDF6 install has, for stable_rows: the game's own packages (Root.cpk, Chunk01/02.cpk: the base
@@ -846,16 +847,18 @@ def legacy_blocked(root: str, manifest: dict) -> bool:
 
 
 def build(root: str, campaign: bool = True, test_range: bool = True,
-          root41: str | None = None, skip41: Skip41 = frozenset()) -> tuple[dict[str, bytes], Contents, dict]:
+          root41: str | None = None, skip41: Skip41 = frozenset(),
+          underlaid: Any = None) -> tuple[dict[str, bytes], Contents, dict]:
     """The files to write (rel under Mods -> bytes), the content ids, and the plan: with `campaign` the three EDF5
-    packs, with `test_range` the test range's after them (the EDF5 ids first, as before the range had a pack)."""
+    packs, with `test_range` the test range's after them (the EDF5 ids first, as before the range had a pack);
+    `underlaid`: plan's."""
     if not (campaign or test_range):
         raise ValueError('no pack to build: remove() takes them all out')
     manifest = load_manifest(root)
     if legacy_blocked(root, manifest):
         raise Refused('旧版 EDF5 战役追加过的离线任务列表之后被其他工具改过，不能还原：不改成任务包。')
     game = rootcpk.Game(root)
-    p = plan(root, root41, skip41) if campaign else {'rows': [], 'skipped': []}
+    p = plan(root, root41, skip41, underlaid) if campaign else {'rows': [], 'skipped': []}
     by_pack = {pack.group: [r for r in p['rows'] if r['group'] == pack.group] for pack in PACKS}
     empty = [pack.tag for pack in PACKS if campaign and not any(available(r) for r in by_pack[pack.group])]
     if empty:

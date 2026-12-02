@@ -272,19 +272,28 @@ def _not_ours(led: ledger.Ledger, rel: str, sha: str) -> bool:
     return led.state(rel) == ledger.FOREIGN or _installed_sha(led.disk(rel)) != sha
 
 
-def _in_place(led: ledger.Ledger, rel: str, sha: str) -> bool:
-    """Ours already, with its final bytes: nothing to write, no source needed."""
-    return OWNER in led.owners(rel) and _installed_sha(led.disk(rel)) == sha
+Underlaid = Callable[[str, ledger.Ledger, dict[str, str]], set[str]]
 
 
-def unavailable(root: str) -> list[tuple[str, str]]:
+def _in_place(led: ledger.Ledger, rel: str, sha: str, over: set[str] | frozenset[str] = frozenset()) -> bool:
+    """Ours already, with its final bytes (or `over`: as the map underlay, which runs after this step, left them over
+    these bytes): nothing to write (install skips it alike), no source needed."""
+    return OWNER in led.owners(rel) and (rel in over or _installed_sha(led.disk(rel)) == sha)
+
+
+def unavailable(root: str, underlaid: Underlaid | None = None) -> list[tuple[str, str]]:
     """The groups build leaves out, [(group, why)]: map groups by map name ('IG_DESERT508'), object groups by their
-    root SGO ('OBJECT/E510_DLC_FORTRESS.SGO'), the keys make_edf5_campaign's skip texts use."""
+    root SGO ('OBJECT/E510_DLC_FORTRESS.SGO'), the keys make_edf5_campaign's skip texts use. `underlaid` (the map
+    underlay runs after this step: tools/make_map_underlay.py underlaid_files): a map Mods holds as the underlay left it
+    over these files' bytes is in place too, as install takes it: its EDF6 sources are not read and hashed (they were,
+    at every install: 3 s of a reinstall, 2026-12-02)."""
     reg = registry()
     if not reg:
         return []
     led = ledger.Ledger(root)
     e6 = Edf6(root)
+    over = underlaid(root, led, {rel: entry['sha'] for rel, entry in reg['files'].items()
+                                 if OWNER in led.owners(rel)}) if underlaid else set()
     out: list[tuple[str, str]] = []
     for name, group in reg['groups'].items():
         why: list[str] = []
@@ -295,7 +304,7 @@ def unavailable(root: str) -> list[tuple[str, str]]:
         if gone:
             why.append(f"EDF6 里没有 {', '.join(gone)}")
         for rel in group['files']:
-            if rel in foreign or _in_place(led, rel, reg['files'][rel]['sha']):
+            if rel in foreign or _in_place(led, rel, reg['files'][rel]['sha'], over):
                 continue
             why += source_problems(e6, rel, reg['files'][rel])
         if why:
@@ -303,11 +312,11 @@ def unavailable(root: str) -> list[tuple[str, str]]:
     return out
 
 
-def offered(root: str) -> tuple[set[str], set[tuple[str, str]], dict[str, str]]:
+def offered(root: str, underlaid: Underlaid | None = None) -> tuple[set[str], set[tuple[str, str]], dict[str, str]]:
     """For make_edf5_campaign.plan: (the map names 'X.MAC' and the (folder, name) files the install will write, and
-    {group: why} for those it leaves out)."""
+    {group: why} for those it leaves out); `underlaid`: unavailable's."""
     reg = registry()
-    why = dict(unavailable(root))
+    why = dict(unavailable(root, underlaid))
     maps = {f'{g}.MAC' for g, group in reg.get('groups', {}).items() if group['kind'] == 'map' and g not in why}
     names = {tuple(rel.upper().split('/', 1)) for g, group in reg.get('groups', {}).items()
              if group['kind'] == 'object' and g not in why for rel in group['files']}
@@ -377,16 +386,13 @@ class Files(Mapping[str, bytes]):
         return self.reg['files'][rel]['sha']
 
 
-def build(root: str) -> tuple[Files, list[tuple[str, str]]]:
-    """The files of every group but those unavailable() names."""
+def build(root: str, underlaid: Underlaid | None = None) -> tuple[Files, list[tuple[str, str]]]:
+    """The files of every group but those unavailable() names (`underlaid`: its)."""
     reg = registry()
-    skipped = unavailable(root)
+    skipped = unavailable(root, underlaid)
     left_out = {g for g, _ in skipped}
     rels = [rel for g, group in reg.get('groups', {}).items() if g not in left_out for rel in group['files']]
     return Files(root, list(dict.fromkeys(rels)), reg), skipped
-
-
-Underlaid = Callable[[str, ledger.Ledger, dict[str, str]], set[str]]
 
 
 def install(root: str, files: Files, underlaid: Underlaid | None = None) -> list[str]:

@@ -150,6 +150,40 @@ class WriterSettled(unittest.TestCase):
         written = edf5_dlc.install(self.root, self.files())
         self.assertEqual([os.path.basename(p) for p in written], ['IG_TEST.MAD'])
 
+    def test_planning_needs_no_source_of_an_underlaid_map(self) -> None:
+        """edf5_dlc.unavailable (make_edf5_campaign.plan, edf5_dlc.build): a map Mods holds as the underlay left it over
+        the registry's bytes is in place, as install takes it: its EDF6 sources are not asked (they were read and hashed
+        at every install); with the underlay off, or another registry sha, they are."""
+        self.install(self.files())
+        files = self.files().data
+        reg = {'groups': {'IG_TEST': {'kind': 'map', 'needs': [], 'files': [r for r in files if r.startswith('MAP/')]}},
+               'files': {rel: {'sha': sha256(data), 'kind': 'edf6', 'archive': 'Chunk02.cpk', 'path': rel}
+                         for rel, data in files.items()}}
+        asked: list[str] = []
+
+        class Edf6:
+            where: dict = {}
+
+            def __init__(self, root: str) -> None:
+                pass
+
+            def missing(self, archive: str, rel: str) -> str:
+                asked.append(rel)
+                return f'no {rel} here'
+
+        saved = edf5_dlc.registry, edf5_dlc.Edf6
+        edf5_dlc.registry, edf5_dlc.Edf6 = (lambda: reg), Edf6
+        try:
+            self.assertEqual(edf5_dlc.unavailable(self.root, mmu.underlaid_files), [])
+            self.assertEqual(asked, [])
+            self.assertEqual(edf5_dlc.unavailable(self.root), [('IG_TEST', 'no MAP/IG_TEST.MAD here')])
+            self.assertEqual(asked, ['MAP/IG_TEST.MAD'])                # its sha is the writer's, not the disk's
+            reg['files']['MAP/IG_TEST.MAD']['sha'] = sha256(b'mad v2')      # new bytes to write: their source needed
+            self.assertEqual(edf5_dlc.unavailable(self.root, mmu.underlaid_files),
+                             [('IG_TEST', 'no MAP/IG_TEST.MAD here')])
+        finally:
+            edf5_dlc.registry, edf5_dlc.Edf6 = saved
+
 
 if __name__ == '__main__':
     sys.exit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)

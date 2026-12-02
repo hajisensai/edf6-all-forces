@@ -658,9 +658,9 @@ def find_edf41(game: str) -> str | None:
 
 
 def build_packs(game: str, campaign: bool, root41: str | None = None,
-                skip41: Mapping[str, str] | None = None) -> tuple | None:
-    """The mission packs to write (make_edf5_campaign.build), or None: the test range's always, the EDF5 campaign's
-    when wanted. A refusal of the campaign alone (a mission's resource missing, ...) still registers the range when no
+                skip41: Mapping[str, str] | None = None, underlaid: Any = None) -> tuple | None:
+    """The mission packs to write (make_edf5_campaign.build; `underlaid`: its), or None: the test range's always, the
+    EDF5 campaign's when wanted. A refusal of the campaign alone (a mission's resource missing, ...) still registers the range when no
     campaign is installed to keep; the opt-out (`campaign` False) is the packs rebuilt without it."""
     import make_edf5_campaign
     if campaign:
@@ -671,7 +671,8 @@ def build_packs(game: str, campaign: bool, root41: str | None = None,
     else:
         print(tr('生成测试场任务包（EDF5 战役已停用）……', 'Generating the test range\'s mission pack (the EDF5 campaign is turned off)...'))
     try:
-        return make_edf5_campaign.build(game, campaign=campaign, root41=root41, skip41=skip41 or {})
+        return make_edf5_campaign.build(game, campaign=campaign, root41=root41, skip41=skip41 or {},
+                                        underlaid=underlaid)
     except make_edf5_campaign.Refused as e:
         print(tr('！ 不安装任务包：', '! Mission packs not installed:'), e)
     if not campaign or make_edf5_campaign.enabled(game):
@@ -867,7 +868,12 @@ def install(game: str, campaign_requested: bool = False) -> None:
     want_campaign = campaign_requested or make_edf5_campaign.wanted(game)
     # What EDF4.1's objects and maps will leave out, as far as it can be told now; settled after they are written.
     skip41 = make_edf5_campaign.unavailable41(game, root41)
-    campaign = build_packs(game, want_campaign, root41, skip41)
+    # a map the underlay reworks (after every writer of Mods/MAP) and Mods holds as the underlay's result of the bytes
+    # its writer would write is in place: neither written again (edf5_dlc.install, make_xm_maps.install) nor its
+    # sources read to plan it (make_map_underlay.underlaid_files: written, then put back, every install before)
+    import make_map_underlay
+    underlaid = make_map_underlay.underlaid_files if make_map_underlay.wanted(planned) else None
+    campaign = build_packs(game, want_campaign, root41, skip41, underlaid)
     clock.lap('生成任务包', 'Mission packs')
     room = build_room_layouts(game)
     clock.lap('房间界面布局', 'Room layouts')
@@ -974,17 +980,13 @@ def install(game: str, campaign_requested: bool = False) -> None:
     clock.lap('EDF4.1 外观', 'EDF4.1 outfits')
     # EDF5 Mission Pack 1's two maps and DLC fortress (pre-generated, the members EDF6 ships read from it): what the
     # campaign plan offered DM015 / DM018 / DM019 / DM020 on (make_edf5_campaign.plan asks edf5_dlc.offered)
-    files5, skipped5 = edf5_dlc.build(game)
+    files5, skipped5 = edf5_dlc.build(game, underlaid)
     print(tr('写入 EDF5 任务包１缺的两张地图和要塞（预先生成，不需要装 EDF5；EDF6 已有的部分从 EDF6 读取）……',
              'Writing the two maps and the fortress EDF5 Mission Pack 1 lacks (generated ahead of time, EDF5 not needed; '
              'what EDF6 has is read from EDF6)...'))
     for group, why in skipped5:
         print(tr('  跳过', '  Skipped'), group, why)
-    # a map the underlay reworks (after every writer of Mods/MAP) is not written again when Mods holds the underlay's
-    # result of these bytes already (make_map_underlay.underlaid_files: written, then put back, every install before)
-    import make_map_underlay
-    underlaid = make_map_underlay.underlaid_files if make_map_underlay.wanted(planned) else None
-    for path in edf5_dlc.install(game, files5, underlaid):
+    for path in edf5_dlc.install(game, files5, underlaid):   # `underlaid`: as decided before build_packs
         print(tr('写入', 'Writing'), path)
     clock.lap('EDF5 任务包１地图与要塞', 'EDF5 Mission Pack 1 maps')
     print((tr(f'转换 EDF4.1 的任务地图（4.1 本篇任务包要用；从{edf41src.describe(root41)}转换，16 张地图按空闲内存'
@@ -1027,7 +1029,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     if campaign is not None and root41 and left_out41.keys() != skip41.keys():
         print(tr('  4.1 的地图或敌人没有装全，重新生成 4.1 本篇任务包（不含用到它们的任务）……',
                  '  Not every 4.1 map or enemy was installed: regenerating the 4.1 story pack without the missions that use them...'))
-        campaign = build_packs(game, want_campaign, root41, left_out41)
+        campaign = build_packs(game, want_campaign, root41, left_out41, underlaid)
     clock.lap('重建 4.1 任务包', 'Rebuilding the 4.1 pack')
     print((tr(f'转换 EDF4.1 的武器音效、语音和字幕（4.1 的武器与任务无线电要用；从{edf41src.describe(root41)}转换，'
               '语音约 1.6 GB，已转换且未变的跳过）……',

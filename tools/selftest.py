@@ -8602,7 +8602,7 @@ def edf5_campaign_two_machines() -> None:
     real41 = e5c.plan41   # the 4.1 rows read the real game's archives (a stand-in game has none)
     with _e5c_game() as (root_a, game), patched(e5c, plan41=lambda _r, m, r41, skip=frozenset():
                                                 real41(rootcpk.DEFAULT_GAME, m, r41, skip)):
-        with patched(edf5_dlc, offered=lambda _root: (maps, names, {})):
+        with patched(edf5_dlc, offered=lambda _root, _underlaid=None: (maps, names, {})):
             a = e5c.build(root_a, root41=root41)
     with _e5c_game() as (root_b, game), patched(e5c, plan41=lambda _r, m, r41, skip=frozenset():
                                                 real41(rootcpk.DEFAULT_GAME, m, r41, skip)):
@@ -8613,7 +8613,7 @@ def edf5_campaign_two_machines() -> None:
             members['ModeList'][-1][e5c.M_MST] = 'MOD1.MST'
         modfiles.atomic_write(e5c.rel_path(root_b, e5c.CONFIG), sgo.write_depth_first(ver, members))
         skip41 = {'NW_KOUSOUBLD01': '转换失败：测试'} if root41 else {}
-        with patched(edf5_dlc, offered=lambda _root: (maps - {'IG_DESERT508.MAC'}, names, {'IG_DESERT508': '测试'})):
+        with patched(edf5_dlc, offered=lambda _root, _underlaid=None: (maps - {'IG_DESERT508.MAC'}, names, {'IG_DESERT508': '测试'})):
             b = e5c.build(root_b, root41=root41, skip41=skip41)
     assert a[1] == b[1] == e5c.Contents(65, 68, 69 if root41 else 0), (a[1], b[1])
     room_a, room_b = rooms(a[0]), rooms(b[0])
@@ -15795,13 +15795,13 @@ def edf5_dlc_campaign_offers_the_four() -> None:
     names = {tuple(rel.split('/', 1)) for x in reg['groups'].values() if x['kind'] == 'object' for rel in x['files']}
     four = {'DLC/DM015', 'DLC/DM018', 'DLC/DM019', 'DLC/DM020'}
     with _e5c_game() as (root, _game):
-        with patched(edf5_dlc, offered=lambda _root: (maps, names, {})):
+        with patched(edf5_dlc, offered=lambda _root, _underlaid=None: (maps, names, {})):
             p = e5c.plan(root)
         dlc1 = {r['path'] for r in p['rows'] if r['group'] == 'dlc1' and e5c.available(r)}
         assert four <= dlc1, sorted(four - dlc1)
         assert not [s for s in p['skipped'] if s[0] == 'dlc1'], p['skipped']
         assert {m for x in reg['groups'].values() for m in x['missions']} == four, reg['groups']
-        with patched(edf5_dlc, offered=lambda _root: (maps - {'IG_DESERT508.MAC'}, names, {'IG_DESERT508': '测试'})):
+        with patched(edf5_dlc, offered=lambda _root, _underlaid=None: (maps - {'IG_DESERT508.MAC'}, names, {'IG_DESERT508': '测试'})):
             p = e5c.plan(root)
         why = {s[1]: s[2] for s in p['skipped'] if s[0] == 'dlc1'}
         assert set(why) == {'DLC/DM018', 'DLC/DM020'} and all('未安装：测试' in w for w in why.values()), why
