@@ -277,6 +277,24 @@ HECTOR_ROCKET_LOOK: dict[str, tuple[float, float | None, tuple[float, float, flo
                  (1.0 * _LAUNCHER_GAIN, 0.25 * _LAUNCHER_GAIN, 0.25 * _LAUNCHER_GAIN, 1.0 * _LAUNCHER_GAIN)),
 }
 
+# The drawn size of the plasma and the gatling rounds, 4.1's: the same classes write it at speed + 0x18 (s = 1):
+#   301 cannon (vtable slot 0xA98930 -> 0x225690; speed +0x734): size 3.15 (+0x74C, 0x2257CE)
+#   301 gatling (0xA989B8 -> 0x226250; speed +0x734): size 0.6 (+0x74C, 0x22638E)
+#   401 gatling (0xA98B50 -> 0x2289E0; speed +0x754): size 1.6 (+0x76C, 0x228B42)
+#   the 401 shield has no such class (the six slots from 0xA98930 are the 301 / 401 cannon, gatling, launcher): it fires
+#     nothing, so the bullet its kept entry holds draws nothing (0).
+# The donors' size is an expression, lerp(0.5, 1) (plasma) / lerp(0.75, 1.5) (gatling) by variable 278, unclamped. Fired
+# by a Hector that variable is not the donor's 0..1: measured in game (tests/autopilot/plasma_probe.cpp, 2026-12-02,
+# heigen02 301) the plasma's size field (+0xB70) read 150.5 and 1000.5, so the PlasmaBullet01 trail (particle size
+# size / 10, 0x25B650 copies +0xB70 to +0xF20) was 15..100 wide per particle and nine cannons washed the screen white /
+# magenta. A constant from 4.1 cannot meet that variable.
+HECTOR_BULLET_SIZE: dict[str, float] = {
+    'Hector301_Cannon': 3.15,
+    'Hector301_Gatling': 0.6,
+    'Hector401_Gatling': 1.6,
+    'Hector401_Shield': 0.0,
+}
+
 # The 301 cannon's plasma colour, 4.1's (EDF41.exe 0x2257EC..0x225822 writes it to the bullet's +0x760..+0x76C: 0.8, 0.2, 3.0,
 # 1.0), not the donor's (Berserker Middle's spread, lerp up to [2, 0.5, 5] by its level). The plasma's hit lights the scene
 # with this colour: EDF6 0x25C8B0 (4.1 0x18CB50, the same code) makes a PointLight (0x2E50C0) of radius 10 x blast (80..170
@@ -3529,6 +3547,7 @@ def hector_bullet(games: 'Games', w: HectorWeapon, damage: float, custom: list[f
         params.items[3] = 0.0                    # 4.1's fourth rocket parameter is 0 (the donor's 0.0005 accelerates)
     else:
         bullet.set('damage', dmg)
+        bullet.set('size', HECTOR_BULLET_SIZE[w.cls])
         if w.bullet == 'plasma':
             bullet.set('explosion_radius', level_lerp(lo, hi, (hi - lo) / 0.45))
             bullet.set('gravity_factor', 0.0)    # 4.1's plasma flies straight

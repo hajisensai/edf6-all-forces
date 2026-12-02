@@ -15294,6 +15294,10 @@ def edf41_hector_guns() -> None:
             # launcher open 120; the rest fire at once
             want = {'Hector301_Cannon': 180.0, 'Hector401_Cannon': 360.0, 'Hector401_Launcher': 120.0}.get(w.cls, 1.0)
             assert battery.get('charge').get('time') == want, (name, w.cls)
+            if w.bullet != 'rocket':
+                # 4.1's drawn size (EDF41.exe 0x2257CE / 0x22638E / 0x228B42), a constant: the donors' lerp by variable 278
+                # read 150..1000 on a Hector and its plasma trail washed the screen (HECTOR_BULLET_SIZE)
+                assert bullet.get('size') == m.HECTOR_BULLET_SIZE[w.cls], (name, letter, bullet.get('size'))
             if w.bullet == 'none':                                   # a shield: nothing hurts
                 assert bullet.get('factory') == 'SolidBullet02' and coef(bullet.get('damage')) == 0.0, name
                 continue
