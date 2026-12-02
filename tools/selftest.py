@@ -15294,6 +15294,10 @@ def edf41_hector_guns() -> None:
             # launcher open 120; the rest fire at once
             want = {'Hector301_Cannon': 180.0, 'Hector401_Cannon': 360.0, 'Hector401_Launcher': 120.0}.get(w.cls, 1.0)
             assert battery.get('charge').get('time') == want, (name, w.cls)
+            if w.bullet != 'rocket':
+                # 4.1's drawn size (EDF41.exe 0x2257CE / 0x22638E / 0x228B42), a constant: the donors' lerp by variable 278
+                # read 150..1000 on a Hector and its plasma trail washed the screen (HECTOR_BULLET_SIZE)
+                assert bullet.get('size') == m.HECTOR_BULLET_SIZE[w.cls], (name, letter, bullet.get('size'))
             if w.bullet == 'none':                                   # a shield: nothing hurts
                 assert bullet.get('factory') == 'SolidBullet02' and coef(bullet.get('damage')) == 0.0, name
                 continue
@@ -15309,6 +15313,11 @@ def edf41_hector_guns() -> None:
                 assert bullet.get('custom_parameter').items == spread_shape[gen], (name, letter)
             if w.bullet == 'rocket':
                 assert bullet.get('explosion_radius') == w.radius[0] and bullet.get('custom_parameter').items[3] == 0.0
+                # 4.1's look (EDF41.exe 0x2279D7 / 0x226D70): the size is not the blast radius, the colour not the donor's
+                size, hit_adjust, color = m.HECTOR_ROCKET_LOOK['cannon' if letter == 'C' else 'launcher']
+                assert abs(bullet.get('size') - size) < 1e-5, (name, letter, bullet.get('size'))
+                assert all(abs(a - b) < 1e-5 for a, b in zip(bullet.get('color').items, color, strict=True)), (name, letter)
+                assert hit_adjust is None or abs(bullet.get('hit_size_adjust') - hit_adjust) < 1e-6, (name, letter)
             if w.bullet == 'plasma':
                 assert bullet.get('gravity_factor') == 0.0 and isinstance(bullet.get('explosion_radius'), dsgo.Blob)
     # 401's weapons are skinned: each in its own archive, its blend indices inside its own bone table

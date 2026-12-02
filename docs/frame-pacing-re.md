@@ -190,7 +190,7 @@ A 与 B 是同一份源码；A 不调用 `InstallFramePacing`。PERF 来自插�
 - 处理：FrameRateCap=0 是设计上「不装任何东西」，插件不接管节奏；改为在 cap 0 时也记一行 `FRAMERATE FrameRateCap=0: nothing installed ... sync interval 1`，`tools/perf_report.py` 读到 sync interval 1 就在 Frames 下注明「Present 等显示器，后台窗口下的帧率不是玩家看到的，请用高于刷新率的 cap 对比」。
 - 待实机：cap 0 + PerfProbe=1 看 fence 列；把窗口挪到屏幕内 / 前台再跑；强制 sync 0 对比。
 
-### 3. Heigen02 白屏 / 品红屏（颜色换算已修，是否独因待实机）
+### 3. Heigen02 白屏 / 品红屏（根因：Hector 等离子子弹 size 借了 Berserker 的变量表达式，飞行尾迹粒子 15–100 宽；2026-12-02 已修）
 
 - SK_HEIGEN02 是地图（移植的 4.1 地图），不是武器。只在任务 301（`edf41:28`，heigen02-301）出现，第 3 轮 heigen02-m119-020 / -079 截图里也有；同图任务 401 正常。
 - 白屏早于玩家开火（约 05:58:19 的 hector0–4 截图已白，玩家首次开火 05:58:57），随敌人死亡恢复，不需要重载。排除 GPU 饿死 / 设备丢失（140–170 fps，PRESENT failed 0）与贴图池（TEXPOOL 正常加载无错）。
@@ -202,3 +202,12 @@ A 与 B 是同一份源码；A 不调用 `InstallFramePacing`。PERF 来自插�
   - 截图里的偏色是 R>G 的品红，与子弹颜色一致，不是插件炮口 / 蓄力球的蓝（G>R）；401 炮走同一条插件 Effects（kind 1、同一蓝闪、kBright×3、StencilLight 半径 30）却正常，而 401 炮发的是 RocketBullet01，没有这盏光。天空变暗是自动曝光被拉低，不像 NaN。插件 `src/edf41ai.cpp` 的 StencilLight 输入是有限常数。故不支持「kBright×3 / 粒子 + StencilLight 同帧 / 蓄力球 NaN」的假设（推测，未实机排除）。
   - 修：`tools/make_edf41_objects.py` `HECTOR_PLASMA_COLOR`，等离子子弹颜色改为 4.1 的；`tools/selftest.py` `edf41_hector_alias` 断言两门炮的子弹颜色。没有加限幅。
   - 未证实：4.1 颜色总亮度约为旧值的一半（和 4.0 对 7.5），只换颜色是否足以消除 9 门炮叠加的白屏，要实机。诊断：`tests/autopilot/plasma_probe.cpp`（`probe plasma [0-3|cycle S]`），每次命中记 R、原色、光半径 / 帧数，并可在同一局里把命中颜色切成 4.1 / 旧借色 / 黑（无光）对比。
+- 2026-12-02 第二次复查（同一局内 A/B，`tests/autopilot/plasma_probe.cpp` 的 `probe plasma N` 与 ini 热重载开发键 `Edf41HectorFxDev` 分段切换，每秒截图、按亮像素占比打分；下表为各段画面亮像素占比均值）：上面两条结论都要更正——不是命中光的颜色，也不是 gpufx / 炮口光。
+  - 只换颜色不够：装 4.1 颜色后仍白屏（ab3 基线段 39.5%）。
+  - 排除 gpufx：GpuFx=0 段仍 13.9%（最高 43%，品红）。排除命中特效与命中 PointLight：probe 3（命中颜色与光置黑）段仍 37.3%，10 张里 8 张白。排除插件炮口蓄力球 / 闪光 / 光（Edf41HectorFxDev 位 1/2/4）：位 1 段仍 23.4%。排除火箭、机枪与空袭：等离子炮 Hector 约 200 s 全灭后，火箭、机枪、空袭都在，白屏为 0。
+  - 锁定飞行尾迹：probe 4（每帧把 PlasmaBullet01 两组尾迹发射器 +0xF50 / +0x1190 的颜色置黑，命中也置黑）的段降到 3.2% / 6.4%，同局相邻的原样段 26.1% / 21.2%。截图里是几百米宽的品红白云，Hector 离镜头 600–900 m。
+  - 尾迹为什么这么大：子弹 size 不是常数。借来的 E602_BERSERKER_MIDDLE_SPREAD 子弹 size 是表达式 `lerp(0.5, 1.0, V278)`（push 0.5、push 1.0、变量 0x116、call 0x80000006，t 不夹到 0..1）。实机读子弹 +0xB70（SGO 的 size）为 150.5 和 1000.5，即这时 V278 是 300 / 2000（这个变量是什么未查明，推测是发射者语境下的变量，在 Berserker 身上落在 0..1）；ctor `0x25B650` 把 +0xB70 抄到 +0xF20 作尾迹粒子尺寸基数，同一局读到的尾迹尺寸是 15.05 / 100.05（size/10）。4.1 Hector 301 炮的 size 是常数 3.15（EDF41.exe `0x2257CE` 写 +0x74C），等离子速度 0.8、寿命 1800 帧都是 4.1 原值。
+  - 同一缺陷还在机枪上：借来的 E602_BERSERKER_MIDDLE_MG 子弹 size 是 `lerp(0.75, 1.5, V278)`。4.1 的 301 机枪 size 0.6（`0x22638E`），401 机枪 1.6（`0x228B42`，该类子弹参数整体后移 0x20，速度在 +0x754）。4.1 的 6 个 Hector 武器类在 vtable 槽 `0xA98930` 起依次是 301 炮 / 机枪 / 发射器、401 炮 / 机枪 / 发射器，盾没有发射类，所以盾的空发射项 size 写 0。
+  - 修：`tools/make_edf41_objects.py` `HECTOR_BULLET_SIZE`，等离子和机枪子弹 size 改为 4.1 的常数，盾写 0；火箭在同一 PR 里改为 4.1 的 size / hit_size_adjust / 颜色（`HECTOR_ROCKET_LOOK`：401 炮 50 / 0.1 / (2, 1, 4, 1)，发射器 5.2 / 原值 / (1, 0.25, 0.25, 1)×1.03。之前把爆炸半径 30 写成了 size，颜色是 Grand Mother 的绿）。`tools/selftest.py` `edf41_hector_alias` 断言这些值。
+  - 第 2 次实机的白屏里混有外部负载饿死的长帧（本文「秒级长帧」一节），所以那一轮的亮度不能直接和这次比。
+  - 修后实机（同图同任务一局，装修正后的 23 个 HECTOR*.SGO，测后逐字节还原）：每发等离子命中时读到的 size 都是 3.15、尾迹尺寸 0.32；原样段亮像素占比 2.6% / 6.4% / 6.6%（最高 9.9%），和同局尾迹置黑段（1.9%）同一量级，修前同位置原样段是 21–39%。地平线上剩下的亮团是空袭和火箭爆炸，局部的，不再整屏品红。
