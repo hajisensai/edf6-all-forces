@@ -178,6 +178,41 @@ class Memo:
         trim(self.dir.parent, CAP_BYTES)
 
 
+def stock_sha(archive: str, rel: str, where: list[int], read: Callable[[], bytes | None]) -> str | None:
+    """The sha256 of stock file `rel` ('MAP/<name>') of `archive` (what `read()` gives; `where`: its offset and sizes
+    there), remembered under the archive's identity as pylib/buildcache.inputs names it (its path, size, mtime and
+    ctime: what decides a build cache group's stock input) and that place: a lookup of the memo asks the hash of every
+    stock file a build read, and reading and decompressing them out of the archive was a third of a reinstall's
+    underlay step (2026-12-02). Another archive (a game update) is a miss: read and hashed again. One small file a key,
+    never rewritten (the first writer wins: two processes store the same hash)."""
+    st = os.stat(archive)
+    key = {'archive': [os.path.normcase(os.path.abspath(archive)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, *where],
+           'file': rel.upper()}
+    path = folder() / 'stock' / f'{_digest(json.dumps(key, sort_keys=True))}.json'
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        got = json.loads(path.read_text(encoding='utf-8'))
+        if got.get('key') == key and isinstance(got.get('sha'), str):
+            return got['sha']
+    data = read()
+    if data is None:
+        return None
+    sha = sha256(data)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(json.dumps({'key': key, 'sha': sha}, sort_keys=True).encode())
+        try:
+            os.rename(tmp, path)   # never over an existing entry (a torn one is read as a miss above, every time)
+        except FileExistsError:
+            os.unlink(tmp)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+    return sha
+
+
 def _write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=path.parent)

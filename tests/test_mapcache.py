@@ -180,5 +180,136 @@ class Writes(unittest.TestCase):
             self.assertIsNone(mmu._writes(root, 'M', {'MAC': ('sha', sha256(b'new'))}))
 
 
+class StockSha(unittest.TestCase):
+    """mapcache.stock_sha: a stock file's hash remembered under its archive's identity (path, size, mtime, ctime) and its
+    place there: the same archive is a hit without reading the file; another archive (a game update) or another place
+    is read and hashed again."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get(mapcache.ENV)
+        os.environ[mapcache.ENV] = os.path.join(self.tmp.name, 'cache')
+        self.archive = os.path.join(self.tmp.name, 'Chunk02.cpk')
+        with open(self.archive, 'wb') as f:
+            f.write(b'archive one')
+        self.reads = 0
+
+    def tearDown(self) -> None:
+        if self.saved is None:
+            os.environ.pop(mapcache.ENV, None)
+        else:
+            os.environ[mapcache.ENV] = self.saved
+        self.tmp.cleanup()
+
+    def read(self, data: bytes | None):  # noqa: ANN201
+        def go() -> bytes | None:
+            self.reads += 1
+            return data
+        return go
+
+    def test_hit_by_archive_identity_miss_after_it_changes(self) -> None:
+        sha = mapcache.stock_sha(self.archive, 'MAP/M.MAD', [16, 3, 3], self.read(b'mad'))
+        self.assertEqual((sha, self.reads), (sha256(b'mad'), 1))
+        self.assertEqual(mapcache.stock_sha(self.archive, 'MAP/M.MAD', [16, 3, 3], self.read(b'other')), sha256(b'mad'))
+        self.assertEqual(self.reads, 1)                                    # the same archive: not read again
+        self.assertEqual(mapcache.stock_sha(self.archive, 'MAP/M.MAD', [32, 3, 3], self.read(b'moved')),
+                         sha256(b'moved'))                                 # another place in it: read
+        self.assertEqual(mapcache.stock_sha(self.archive, 'MAP/M.MAC', [16, 3, 3], self.read(b'mac')), sha256(b'mac'))
+        st = os.stat(self.archive)
+        with open(self.archive, 'wb') as f:
+            f.write(b'archive two!')                                       # a game update
+        os.utime(self.archive, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+        self.assertEqual(mapcache.stock_sha(self.archive, 'MAP/M.MAD', [16, 3, 3], self.read(b'new')), sha256(b'new'))
+        self.assertEqual(self.reads, 4)
+
+    def test_not_in_stock_is_none_and_not_remembered(self) -> None:
+        self.assertIsNone(mapcache.stock_sha(self.archive, 'MAP/X.MAD', [0, 0, 0], self.read(None)))
+        self.assertEqual(mapcache.stock_sha(self.archive, 'MAP/X.MAD', [0, 0, 0], self.read(b'x')), sha256(b'x'))
+        self.assertEqual(self.reads, 2)
+
+    def test_torn_entry_is_a_miss(self) -> None:
+        mapcache.stock_sha(self.archive, 'MAP/M.MAD', [16, 3, 3], self.read(b'mad'))
+        for f in Path(os.environ[mapcache.ENV], 'stock').glob('*.json'):
+            f.write_bytes(b'{"key"')
+        self.assertEqual(mapcache.stock_sha(self.archive, 'MAP/M.MAD', [16, 3, 3], self.read(b'mad')), sha256(b'mad'))
+        self.assertEqual(self.reads, 2)
+
+
+class DiskSha(unittest.TestCase):
+    """pylib/ledger.py disk_sha / measured / seed / known_sha: a Mods file's hash taken once per state of the file; a
+    worker seeded with the caller's hashes (`Spec.known`) does not read the file; a changed file is hashed again."""
+
+    def setUp(self) -> None:
+        self.saved = dict(ledger._DISK_SHA)
+        ledger._DISK_SHA.clear()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.mods = os.path.join(self.tmp.name, 'Mods')
+        os.makedirs(os.path.join(self.mods, 'MAP'))
+        self.path = os.path.join(self.mods, 'MAP', 'M.MAD')
+        with open(self.path, 'wb') as f:
+            f.write(b'mad')
+        self.real = ledger.sha256_file
+        self.hashed: list[str] = []
+
+        def counted(path: str) -> str | None:
+            self.hashed.append(path)
+            return self.real(path)
+        ledger.sha256_file = counted
+
+    def tearDown(self) -> None:
+        ledger.sha256_file = self.real
+        ledger._DISK_SHA.clear()
+        ledger._DISK_SHA.update(self.saved)
+        mmu._MAPS.clear()
+        self.tmp.cleanup()
+
+    def rewrite(self, data: bytes) -> None:
+        st = os.stat(self.path)
+        with open(self.path, 'wb') as f:
+            f.write(data)
+        os.utime(self.path, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+
+    def test_hashed_once_per_state(self) -> None:
+        self.assertEqual(ledger.known_sha(self.mods, self.path), (False, None))
+        self.assertEqual(ledger.disk_sha(self.mods, self.path), sha256(b'mad'))
+        self.assertEqual(ledger.disk_sha(self.mods, self.path), sha256(b'mad'))
+        self.assertEqual(len(self.hashed), 1)
+        self.assertEqual(ledger.known_sha(self.mods, self.path), (True, sha256(b'mad')))
+        self.rewrite(b'mad2')
+        self.assertEqual(ledger.known_sha(self.mods, self.path), (False, None))
+        self.assertEqual(ledger.disk_sha(self.mods, self.path), sha256(b'mad2'))
+        self.assertEqual(len(self.hashed), 2)
+        self.assertEqual(ledger.known_sha(self.mods, os.path.join(self.mods, 'MAP', 'NONE.MAD')), (True, None))
+
+    def test_ledger_hash_ahead_is_disk_sha(self) -> None:
+        led = ledger.Ledger(self.tmp.name)
+        led.hash_ahead(['MAP/M.MAD', 'MAP/NONE.MAC'], 2)
+        self.assertEqual(ledger.known_sha(self.mods, self.path), (True, sha256(b'mad')))
+        self.assertEqual(len(self.hashed), 1)
+
+    def test_seeded_worker_does_not_read(self) -> None:
+        ledger.disk_sha(self.mods, self.path)
+        known = ledger.measured(self.mods, [self.path, os.path.join(self.mods, 'MAP', 'M.MAC')])
+        self.assertEqual(len(known), 1)
+        ledger._DISK_SHA.clear()                                           # a worker process: nothing hashed yet
+        ledger.seed(known)
+        maps = _ModsOnly(self.tmp.name)
+        self.assertEqual(maps.digest('M.MAD'), sha256(b'mad'))
+        self.assertEqual(len(self.hashed), 1)                              # the caller's one hash, no read here
+        self.assertIsNone(maps.digest('M.MAC'))                            # neither in Mods nor in stock
+        self.rewrite(b'mad3')                                              # changed since: not the seeded hash
+        self.assertIs(maps.digest('M.MAD'), mapcache.UNKNOWN)
+        self.assertEqual(mapcache.Recorder(maps.read, maps.digest).sha('M.MAD'), sha256(b'mad3'))
+
+
+class _ModsOnly(mmu.Maps):
+    """Mods/MAP alone (no Chunk02.cpk)."""
+
+    def __init__(self, root: str) -> None:
+        self.root = root
+        self.mods = os.path.join(root, 'Mods', 'MAP')
+        self.stock: dict = {}
+
+
 if __name__ == '__main__':
     sys.exit(0 if unittest.main(exit=False).result.wasSuccessful() else 1)

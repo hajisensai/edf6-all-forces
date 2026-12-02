@@ -138,6 +138,48 @@ def _pool_stamp(mods: str) -> tuple | None:
     return st.st_mtime_ns, st.st_size, st.st_ino
 
 
+def _disk_stamp(mods: str, path: str) -> tuple | None:
+    """The state of Mods file `path` its hash holds for (its stat and the pool manifest's); None: not there."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return os.path.normcase(path), st.st_mtime_ns, st.st_size, st.st_ino, _pool_stamp(mods)
+
+
+def disk_sha(mods: str, path: str) -> str | None:
+    """sha256_file of Mods file `path` (`mods`: the Mods folder), hashed once per state of the file (_disk_stamp): the
+    map writers ask about the same archives of hundreds of MB several times in one install."""
+    stamp = _disk_stamp(mods, path)
+    if stamp is None:
+        return None
+    if stamp not in _DISK_SHA:
+        _DISK_SHA[stamp] = sha256_file(path)
+    return _DISK_SHA[stamp]
+
+
+def measured(mods: str, paths: list[str]) -> tuple[tuple[tuple, str | None], ...]:
+    """The hashes this process holds of `paths` as they are now ((state, sha256) pairs: `seed`'s): a worker process
+    given them does not read and hash those files again (tools/make_map_underlay.py _job)."""
+    stamps = [_disk_stamp(mods, path) for path in paths]
+    return tuple((stamp, _DISK_SHA[stamp]) for stamp in stamps if stamp is not None and stamp in _DISK_SHA)
+
+
+def seed(hashes: tuple[tuple[tuple, str | None], ...]) -> None:
+    """`measured`'s hashes taken by this process: disk_sha answers them while a file is in that state (its stat and the
+    pool manifest's unchanged), and hashes it again once it is not."""
+    _DISK_SHA.update(hashes)
+
+
+def known_sha(mods: str, path: str) -> tuple[bool, str | None]:
+    """(True, disk_sha) when this process holds the hash of `path` as it is now (or it is not there), else (False,
+    None): no read."""
+    stamp = _disk_stamp(mods, path)
+    if stamp is None:
+        return True, None
+    return (True, _DISK_SHA[stamp]) if stamp in _DISK_SHA else (False, None)
+
+
 def _copy(value):
     """A deep copy of the ledger's JSON data (dicts, lists, strings, numbers): copy.deepcopy's memo and dispatch made
     the per-file saves of an install (one per put) its slowest step; the ledger holds no shared or cyclic parts."""
@@ -405,17 +447,19 @@ class Ledger:
         return out[k]
 
     def _disk_sha(self, rel: str) -> str | None:
-        """sha256_file of `rel`, hashed once per state of the file (its stat and the pool manifest's): the map writers
-        ask about the same archives of hundreds of MB several times in one install."""
-        path = self.disk(rel)
-        try:
-            st = os.stat(path)
-        except OSError:
-            return None
-        stamp = (os.path.normcase(path), st.st_mtime_ns, st.st_size, st.st_ino, _pool_stamp(self.mods))
-        if stamp not in _DISK_SHA:
-            _DISK_SHA[stamp] = sha256_file(path)
-        return _DISK_SHA[stamp]
+        return disk_sha(self.mods, self.disk(rel))
+
+    def hash_ahead(self, rels: list[str], threads: int) -> None:
+        """_disk_sha of each of `rels`, `threads` at a time (hashlib and the reads let go of the GIL): the map underlay
+        asks the state of every map's three files before its workers start, one after the other ~10 s of a reinstall
+        (2026-12-02)."""
+        if threads <= 1 or len(rels) <= 1:
+            for rel in rels:
+                self._disk_sha(rel)
+            return
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(threads) as pool:
+            list(pool.map(self._disk_sha, rels))
 
     def state(self, rel: str) -> str:
         """ABSENT, CURRENT, STALE or FOREIGN (module doc): what the file on disk is to our writers."""

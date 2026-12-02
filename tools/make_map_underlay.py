@@ -64,7 +64,7 @@ import maptexpool  # noqa: E402
 import mdb  # noqa: E402
 import mdb_bounds  # noqa: E402
 import model_workers  # noqa: E402
-from modfiles import sha256, sha256_file  # noqa: E402
+from modfiles import sha256  # noqa: E402
 import procpriority  # noqa: E402
 
 OWNER = 'mapunderlay'   # pylib/ledger.py OWNERS
@@ -118,12 +118,22 @@ class Maps:
         return self.read_stock(name)
 
     def digest(self, name: str, stock: bool = False) -> Any:
-        """The SHA-256 of what `read` gives, when it is known without its bytes (a Mods model archive's original:
-        modfiles.sha256_file answers it from the texture pool's manifest, no restore); else mapcache.UNKNOWN."""
+        """The SHA-256 of what `read` gives, when it is known without its bytes, else mapcache.UNKNOWN: a Mods file
+        whose hash this process holds as the file is now (pylib/ledger.py disk_sha: the caller's, `Spec.known`); a Mods
+        model archive's original (modfiles.sha256_file answers it from the texture pool's manifest, no restore); a
+        stock file's, remembered under its archive's identity (mapcache.stock_sha; read and hashed once per archive)."""
         path = os.path.join(self.mods, name)
-        if not stock and name.upper().endswith('.RAB') and os.path.isfile(path):
-            return sha256_file(path)
-        return mapcache.UNKNOWN
+        if not stock and os.path.isfile(path):
+            known, sha = ledger.known_sha(os.path.dirname(self.mods), path)
+            if known:
+                return sha
+            return ledger.disk_sha(os.path.dirname(self.mods), path) if name.upper().endswith('.RAB')                 else mapcache.UNKNOWN
+        got = self._entry(name)
+        if got is None:
+            return None
+        c, e = got
+        return mapcache.stock_sha(c.path, f'MAP/{name}', [c.base + int(e['FileOffset']), int(e['FileSize']),
+                                                          int(e['ExtractSize'])], lambda: self.read_stock(name))
 
     def size(self, name: str) -> int:
         """The MAD's size (bytes; the biggest maps take longest, so they go first)."""
@@ -417,6 +427,11 @@ class Spec(NamedTuple):
     clone: bool
     stock: tuple[str, ...] = ()
     keep: bool = False
+    known: tuple = ()   # the caller's hashes of the map's Mods files as they are now (ledger.measured): not read again
+
+
+def _mods_files(root: str, name: str) -> list[str]:
+    return [os.path.join(root, 'Mods', 'MAP', f'{name}.{ext}') for ext in ('MAD', 'MAC', 'RAB')]
 
 
 def stock_basis(led: ledger.Ledger, name: str) -> tuple[str, ...]:
@@ -434,7 +449,7 @@ def _writes(root: str, name: str, outs: dict[str, tuple[str, Any]]) -> dict[str,
     bytes to write, None where Mods holds them already; None when a file only known by its hash is not there."""
     got: dict[str, bytes | None] = {}
     for ext, (kind, value) in outs.items():
-        disk = sha256_file(os.path.join(root, 'Mods', 'MAP', f'{name}.{ext}'))
+        disk = ledger.disk_sha(os.path.join(root, 'Mods'), os.path.join(root, 'Mods', 'MAP', f'{name}.{ext}'))
         if kind == 'data':
             got[ext] = None if disk == sha256(value) else value
         elif disk == value:
@@ -452,6 +467,7 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
     and a replace over a file another process has open fails with WinError 5 (2026-12-01, a first install's ledger
     save)."""
     started = time.perf_counter()
+    ledger.seed(spec.known)
     maps = _maps(root)
     read = mapcache.Recorder(lambda n: maps.read(n, n.rsplit('.', 1)[-1].upper() in spec.stock),
                              lambda n: maps.digest(n, n.rsplit('.', 1)[-1].upper() in spec.stock))
@@ -522,7 +538,7 @@ def underlaid(root: str, led: ledger.Ledger, name: str, base: dict[str, str]) ->
         return False
     outs = value['outs']
     for ext in {*base, *outs}:
-        disk = sha256_file(os.path.join(root, 'Mods', 'MAP', f'{name}.{ext}'))
+        disk = ledger.disk_sha(os.path.join(root, 'Mods'), os.path.join(root, 'Mods', 'MAP', f'{name}.{ext}'))
         if ext in outs:
             kind, got = outs[ext]
             want = sha256(got) if kind == 'data' else got
@@ -669,13 +685,16 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
     wanted: set[str] = set()
     owner_of: dict[str, str] = {}
     if underlay:
-        for name in Maps(root).names():
+        names = Maps(root).names()
+        led.hash_ahead([f'MAP/{name}.{ext}' for name in names for ext in ('MAD', 'MAC', 'RAB')], workers(len(names)))
+        for name in names:
             owner, why = _basis(led, f'MAP/{name}.MAD')
             if owner is None:
                 skipped.append((name, why))
             else:
                 owner_of[name] = owner
-    specs = {name: Spec(clonable(led, name), stock_basis(led, name), owner != OWNER) for name, owner in owner_of.items()}
+    specs = {name: Spec(clonable(led, name), stock_basis(led, name), owner != OWNER,
+                        ledger.measured(led.mods, _mods_files(root, name))) for name, owner in owner_of.items()}
     dd_names, dd_skipped = make_destruct_data.plan(root) if destruct else ([], [])
     dd_files: dict[str, bytes] = {}
     maps = _maps(root)
