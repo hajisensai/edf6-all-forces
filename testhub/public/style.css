@@ -16,6 +16,12 @@ main { max-width: 980px; margin: 0 auto; padding: 20px 16px 60px; }
 header.top { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
 header.top h1 { font-size: 20px; margin: 0; }
 header.top .me { margin-left: auto; color: var(--muted); font-size: 13px; }
+@media (max-width: 720px) {
+  header.top:has(#docLanguage) { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
+  header.top:has(#docLanguage) nav { grid-column: 1 / -1; }
+  header.top:has(#docLanguage) .me { margin-left: 0; grid-column: 1 / -1; }
+  #docLanguage { grid-column: 2; grid-row: 1; align-self: start; }
+}
 a { color: var(--accent); }
 section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin: 14px 0; }
 section h2 { font-size: 16px; margin: 0 0 10px; }
