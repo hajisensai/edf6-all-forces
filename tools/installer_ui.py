@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import codecs
 import ctypes
+from http.client import HTTPException
 import os
 from pathlib import Path
 import subprocess
@@ -28,9 +29,11 @@ import sys
 import tempfile
 import threading
 import traceback
+import webbrowser
 from typing import Any
 
 import gamedir
+import installer_update
 import testhub
 from i18n import lang, set_lang, take_lang_arg, tr
 
@@ -190,6 +193,14 @@ class Task:
         return self.code
 
 
+def _launch_update(exe: Path, env: dict[str, str], game: str | None = None) -> None:
+    # A new console is the normal double-click entry point, and a fresh bootloader extracts the new build.
+    child_env = {**env, 'PYINSTALLER_RESET_ENVIRONMENT': '1'}
+    if game:
+        child_env['EDF6_DIR'] = game
+    subprocess.Popen([str(exe), '--lang', lang()], cwd=exe.parent, env=child_env, creationflags=subprocess.CREATE_NEW_CONSOLE)
+
+
 class Api:
     """What the page calls (window.pywebview.api.<name>): public methods only; the state stays in _ names (pywebview
     exposes an object's public attributes to the page too). Each returns plain JSON; a failure is {'error': text}."""
@@ -202,6 +213,9 @@ class Api:
         self._feedback: testhub.Feedback | None = None
         self._window: Any = None
         self._close_blocked = False
+        self._release: installer_update.Release | None = None
+        self._share_offer = False
+        self._updating = False
         self._lock = threading.Lock()
 
     # ---- helpers (not exposed: leading underscore)
@@ -227,6 +241,55 @@ class Api:
     def set_language(self, code: str) -> dict[str, Any]:
         return self._guard(lambda: (set_lang(code), self.info())[1])
 
+    def installer_update_check(self) -> dict[str, Any]:
+        """Called asynchronously after the page is usable. A missing feed or offline PC keeps the ordinary window."""
+        if not getattr(sys, 'frozen', False):
+            return {'available': False}
+        try:
+            current_dir = Path(sys.executable).resolve().parent
+            if not installer_update.standalone(current_dir):
+                offer = installer_update.share_offer(self._build, current_dir)
+                with self._lock:
+                    self._share_offer = offer['available']
+                    self._release = None
+                return offer
+            release = installer_update.newest(self._build)
+        except (OSError, ValueError, HTTPException):
+            return {'available': False}
+        if release is None:
+            return {'available': False}
+        with self._lock:
+            self._release = release
+        return {'available': True, 'build': release.build, 'size': release.size}
+
+    def installer_update_download(self) -> dict[str, Any]:
+        def go():
+            if self._share_offer:
+                if not webbrowser.open(installer_update.SITE + '/download'):
+                    raise testhub.HubError(tr('无法打开整合包下载页', 'Could not open the share downloads page'))
+                return {'openedShare': True}
+            with self._lock:
+                release = self._release
+                if not release or self._updating or (self._task and self._task.running):
+                    raise testhub.HubError(tr('当前无法开始更新，请稍后再试', 'An update cannot start now. Try again later.'))
+                self._updating = True
+            try:
+                beside = Path(sys.executable).resolve().parent
+                exe = installer_update.download(release, beside)
+                try:
+                    _launch_update(exe, self._env, self._game)
+                except OSError:
+                    installer_update.discard(exe, beside)
+                    raise
+                installer_update.activate(exe)
+                with self._lock:
+                    self._release = None
+                return {'path': str(exe)}
+            finally:
+                with self._lock:
+                    self._updating = False
+        return self._guard(go)
+
     def pick_game(self) -> dict[str, Any]:
         """A folder dialog; the folder counts when it holds EDF6.exe and Root.cpk. Children get it as EDF6_DIR."""
         def go():
@@ -247,7 +310,7 @@ class Api:
     def start_task(self, mode: str) -> dict[str, Any]:
         def go():
             with self._lock:
-                if self._task is not None and self._task.running:
+                if self._updating or (self._task is not None and self._task.running):
                     raise testhub.HubError(tr('已有任务在运行，等它结束', 'a task is already running; wait for it to end'))
                 env = dict(self._env)
                 if self._game:
@@ -367,10 +430,11 @@ class Api:
 
     def _on_closing(self) -> bool:
         """The window's close: refused while a task runs (the page says why), else the process ends with it."""
-        if self._task is not None and self._task.running:
-            self._close_blocked = True
-            return False
-        return True
+        with self._lock:
+            if self._updating or (self._task is not None and self._task.running):
+                self._close_blocked = True
+                return False
+            return True
 
 
 def _message_box(text: str, title: str) -> None:
@@ -411,6 +475,14 @@ def _hide_console() -> None:
 def run_window(argv: list[str], build: str = '') -> int | None:
     """The window, until it is closed (0); None when it cannot open (refuse said why): the console menu follows."""
     take_lang_arg(argv)
+    if getattr(sys, 'frozen', False):
+        try:
+            newer = installer_update.installed(build, Path(sys.executable).resolve().parent)
+            if newer:
+                _launch_update(newer, os.environ)
+                return 0
+        except OSError:
+            pass   # This still-working installer opens if Windows refuses to start the newer copy.
     version = webview2_version()
     if not version:
         refuse(tr('没有安装 WebView2 运行时', 'the WebView2 Runtime is not installed'))

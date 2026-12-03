@@ -1,4 +1,4 @@
-// The public download page (/download): the newest version of each slot (src/share.js: main, models) with every one
+// The public download page (/download): the newest version of each slot (src/share.js: installer, main, models) with every one
 // of its files (the model pack comes in several zips, all needed, extracted into the same folder), each fetched part
 // by part the way fushi.moe fetches its recommended pack (pack-download.mjs and chunked-download.mjs are fushi.moe's,
 // copied unchanged): several Range connections per part, each part checked against its SHA-256 before it is written

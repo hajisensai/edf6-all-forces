@@ -141,7 +141,10 @@ jobs:
         shell: pwsh
         env:
           PYTHONIOENCODING: utf-8
-        run: python tools/selftest.py
+        run: |
+          python tests/test_mirror_installer.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tools/selftest.py
 
       - name: Installer package
         shell: pwsh
@@ -222,8 +225,19 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Publish release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create $env:GITHUB_REF_NAME $env:INSTALLER $env:TOOLS --title $env:GITHUB_REF_NAME --generate-notes --latest
+
+  mirror-stable:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mirror-installer.yml
+    with:
+      expected_tag: ${{ github.ref_name }}
+    secrets:
+      EDF6_TESTHUB_AUTH: ${{ secrets.EDF6_TESTHUB_AUTH }}
