@@ -17,7 +17,7 @@ const T = {
       + '请读完一份后打 1–5 分（5 = 很想玩到这个剧情），也可以写几句评论。不用注册；同一台设备可以随时改或删掉自己的评分。评论只有开发者看得到；打完分后能看到这份的平均分。',
     count: (i, n) => `第 ${i} / ${n} 份`, prev: '‹ 上一份', next: '下一份 ›', none: '现在没有待评分的大纲。',
     orig: '', tr: '',
-    steps: (n) => `${n} 步`, merge: (names) => `${names} 汇入`, sep: ' ＋ ',
+    steps: (n) => `${n} 步`, merge: (names) => `接在 ${names} 之后`, sep: '、',
     formTitle: '你的评分', scores: ['1 很差', '2 一般偏下', '3 一般', '4 不错', '5 很棒'],
     nameLabel: '昵称（可空，只有开发者看得到）', bodyLabel: '评论（可空，只有开发者看得到）',
     submit: '提交', update: '更新我的评分', remove: '删掉我的评分', saved: '已保存，谢谢！', savedNext: '上一份已保存，谢谢！这是下一份。', allDone: '已保存。全部大纲都评过了，谢谢！', removed: '已删除',
@@ -32,7 +32,7 @@ const T = {
       + 'No sign-up needed; on this device you can change or delete your own entry at any time. Comments are read only by the developers; once you have scored an outline you can see its average.',
     count: (i, n) => `Outline ${i} of ${n}`, prev: '‹ Previous', next: 'Next ›', none: 'There are no outlines to review right now.',
     orig: 'Original in Chinese', tr: 'English translation of the Chinese original.',
-    steps: (n) => `${n} step${n === 1 ? '' : 's'}`, merge: (names) => `${names} merge here`, sep: ' + ',
+    steps: (n) => `${n} step${n === 1 ? '' : 's'}`, merge: (names) => `Follows ${names}`, sep: ', ',
     formTitle: 'Your score', scores: ['1 Poor', '2 Below average', '3 Average', '4 Good', '5 Excellent'],
     nameLabel: 'Nickname (optional, seen only by the developers)', bodyLabel: 'Comment (optional, seen only by the developers)',
     submit: 'Submit', update: 'Update my entry', remove: 'Delete my entry', saved: 'Saved, thank you!', savedNext: 'Saved, thank you! Here is the next one.', allDone: 'Saved. You have reviewed every outline, thank you!', removed: 'Deleted',
@@ -46,7 +46,7 @@ const T = {
       + '一つ読み終えたら 1〜5 で評価してください（5 = このストーリーをぜひ遊びたい）。コメントも歓迎です。登録は不要で、この端末からならいつでも自分の評価を変更・削除できます。コメントは開発者だけが読みます。評価すると平均点が見られます。',
     count: (i, n) => `${n} 件中 ${i} 件目`, prev: '‹ 前へ', next: '次へ ›', none: '現在、評価できる構成案はありません。',
     orig: '原文は中国語', tr: '中国語の原文を日本語に翻訳したものです。',
-    steps: (n) => `${n} ステップ`, merge: (names) => `${names} が合流`, sep: '＋',
+    steps: (n) => `${n} ステップ`, merge: (names) => `${names} の後に続く`, sep: '、',
     formTitle: 'あなたの評価', scores: ['1 よくない', '2 いまひとつ', '3 ふつう', '4 よい', '5 とてもよい'],
     nameLabel: 'ニックネーム（任意・開発者だけが見られます）', bodyLabel: 'コメント（任意・開発者だけが読みます）',
     submit: '送信', update: '評価を更新', remove: '自分の評価を削除', saved: '保存しました。ありがとうございます！', savedNext: '保存しました。ありがとうございます！次の大綱です。', allDone: '保存しました。すべての大綱を評価していただきました。ありがとうございます！', removed: '削除しました',
@@ -138,7 +138,7 @@ function shuffle(ids) {
 
 const item = () => state.items.find((x) => x.id === order[at]);
 
-// Rows of lanes: a lane that follows other lanes sits one row below the deepest of them (as on /outline.html).
+// Lanes in reading order (as on /outline.html): a lane that follows other lanes comes after the deepest of them.
 function rows(o) {
   const lane = (id) => o.lanes.find((l) => l.id === id);
   const depth = new Map();
@@ -153,30 +153,15 @@ function rows(o) {
   };
   const out = [];
   for (const l of o.lanes) (out[d(l, new Set())] ||= []).push(l);
-  return out.filter(Boolean).map((row) => ({ row, from: [...new Set(row.flatMap((l) => l.after || []))].map(lane).filter(Boolean) }));
+  return out.filter(Boolean).flat().map((l) => ({ l, from: (l.after || []).map(lane).filter(Boolean) }));
 }
 
-function mergeBand(from) {
-  const NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 520 40');
-  svg.setAttribute('aria-hidden', 'true');
-  from.forEach((_, i) => {
-    const x = from.length === 1 ? 260 : 40 + (440 * i) / (from.length - 1);
-    const p = document.createElementNS(NS, 'path');
-    p.setAttribute('d', `M${x} 0 C ${x} 22, 260 14, 260 32`);
-    svg.append(p);
-  });
-  const tip = document.createElementNS(NS, 'polygon');
-  tip.setAttribute('points', '253,30 267,30 260,40');
-  svg.append(tip);
-  return h('div', { class: 'olMerge' }, svg, h('span', {}, t().merge(from.map((l) => l.name).join(t().sep))));
-}
-
-function renderLane(l) {
-  return h('div', { class: 'olLane', 'data-tone': l.tone || 'edf' },
-    h('div', { class: 'row' }, h('h3', { class: 'olName' }, l.name), h('span', { class: 'muted' }, t().steps(l.steps.length))),
-    l.note ? h('p', { class: 'muted olNote' }, l.note) : null,
+function renderLane({ l, from }, k) {
+  return h('section', { class: 'olLane', 'data-tone': l.tone || 'edf' },
+    h('div', { class: 'olLaneTop' }, h('span', { class: 'olMark', 'aria-hidden': 'true' }, k + 1), h('div', { class: 'olLaneText' },
+      h('div', { class: 'row' }, h('h3', { class: 'olName' }, l.name), h('span', { class: 'muted' }, t().steps(l.steps.length))),
+      l.note ? h('p', { class: 'muted olNote' }, l.note) : null,
+      from.length ? h('p', { class: 'muted small' }, t().merge(from.map((x) => x.name).join(t().sep))) : null)),
     h('ol', { class: 'olSteps' }, l.steps.map((s, i) => h('li', { class: 'olStep', 'data-tone': s.tone || null },
       h('span', { class: 'olDot' }, i + 1),
       h('div', { class: 'olCard' }, h('h3', {}, s.title, s.tag ? h('span', { class: 'olTag' }, s.tag) : null), s.body ? h('p', {}, s.body) : null)))));
@@ -228,12 +213,7 @@ function render() {
   $('title').textContent = o.title;
   $('tnote').textContent = lang === 'zh' ? '' : t().tr;
   $('tnote').classList.toggle('hide', lang === 'zh');
-  const parts = [];
-  rows(o).forEach(({ row, from }, i) => {
-    if (i && from.length) parts.push(mergeBand(from));
-    parts.push(h('div', { class: 'olRow' }, row.map(renderLane)));
-  });
-  $('board').replaceChildren(h('div', { class: 'olBoard' }, parts));
+  $('board').replaceChildren(h('div', { class: 'olBoard' }, rows(o).map(renderLane)));
   renderForm(it, mine);
   renderOthers(it, mine);
 }
