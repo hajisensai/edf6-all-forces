@@ -114,6 +114,9 @@ function columns() {
   return out.filter(Boolean);
 }
 
+// The world lines in reading order: the columns of the map, read left to right.
+const flow = () => columns().flat();
+
 function missionsOf(stepId) {
   return book ? missions.filter((m) => m.book === book && m.step === stepId) : [];
 }
@@ -163,12 +166,9 @@ function render() {
       editing ? h('button', { type: 'button', class: 'btn', onclick: addLane }, t('＋ 新世界线', '+ World line')) : null));
       return;
     }
-    const parts = [];
-    columns().forEach((col, i) => {
-      if (i) { const m = mergeBand(col); if (m) parts.push(m); }
-      parts.push(h('div', { class: 'olRow' }, col.map(renderLane)));
-    });
-    $('board').replaceChildren(h('div', { class: 'olBoard' + (editing ? ' editing' : '') }, parts));
+    // One line, top to bottom, in the outline's text order (the order 复制为文字 writes): a world line that follows
+    // others comes after them, and each line's steps run on below its heading.
+    $('board').replaceChildren(h('div', { class: 'olBoard' + (editing ? ' editing' : '') }, flow().map(renderLane)));
   });
 }
 
@@ -637,33 +637,12 @@ function flash(el) {
   el.classList.add('flash');
 }
 
-function mergeBand(col) {
-  const from = [...new Set(col.flatMap((l) => l.after || []))].map(laneOf).filter(Boolean);
-  if (!from.length) return null;
-  const NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 520 40');
-  svg.setAttribute('aria-hidden', 'true');
-  from.forEach((_, i) => {
-    const x = from.length === 1 ? 260 : 40 + (440 * i) / (from.length - 1);
-    const p = document.createElementNS(NS, 'path');
-    p.setAttribute('d', `M${x} 0 C ${x} 22, 260 14, 260 32`);
-    svg.append(p);
-  });
-  const tip = document.createElementNS(NS, 'polygon');
-  tip.setAttribute('points', '253,30 267,30 260,40');
-  svg.append(tip);
-  const names = from.map((l) => content(l.name)).join(t(' ＋ ', ' + '));
-  return h('div', { class: 'olMerge' }, svg, h('span', {}, t(`${names} 汇入`, `Continues from ${names}`)));
-}
-
 const small = (text, fn, opts = {}) => h('button', { type: 'button', class: 'btn ghost small' + (opts.danger ? ' danger' : ''), onclick: fn,
   disabled: opts.disabled || busy, title: opts.title || null, 'aria-label': opts.label || null }, text);
 
 function renderLane(l) {
-  const li = data.lanes.indexOf(l);
   const ms = l.steps.flatMap((st) => missionsOf(st.id));
-  const head = editing ? laneEditor(l, li) : [
+  const head = editing ? laneEditor(l) : [
     h('div', { class: 'row' }, h('h3', { class: 'olName' }, content(l.name)),
       h('span', { class: 'muted' }, t(`${l.steps.length} 步 · ${ms.length} 关`, `${countEn(l.steps.length, 'step')} · ${countEn(ms.length, 'mission')}`))),
     l.note ? h('p', { class: 'muted olNote' }, content(l.note)) : null,
@@ -682,11 +661,26 @@ function renderLane(l) {
       moveStep(d.lane, d.step, l, l.steps.length - (d.lane === l ? 1 : 0));
     });
   }
-  return h('section', { class: 'olLane', id: `lane-${l.id}`, 'data-tone': l.tone || 'edf', 'aria-label': content(l.name) }, head, list,
+  return h('section', { class: 'olLane', id: `lane-${l.id}`, 'data-tone': l.tone || 'edf', 'aria-label': content(l.name) },
+    h('div', { class: 'olLaneTop' }, h('span', { class: 'olMark', 'aria-hidden': 'true' }, flow().indexOf(l) + 1), h('div', { class: 'olLaneText' }, head)), list,
     editing ? small(t('＋ 在最后加一步', '+ Add a step at the end'), () => addStep(l, l.steps.length)) : null);
 }
 
-function laneEditor(l, li) {
+// Move a world line up or down the reading order. Only lines at the same depth (following the same number of lines)
+// can trade places: a line never goes above one it follows.
+function laneNeighbour(l, d) {
+  const col = columns().find((c) => c.includes(l));
+  return col?.[col.indexOf(l) + d] || null;
+}
+
+function moveLaneFlow(l, d) {
+  const o = laneNeighbour(l, d);
+  if (!o) return;
+  change(() => { const a = data.lanes.indexOf(l), b = data.lanes.indexOf(o); [data.lanes[a], data.lanes[b]] = [data.lanes[b], data.lanes[a]]; });
+  $(`lane-${l.id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function laneEditor(l) {
   const name = h('input', { type: 'text', id: `ln-${l.id}`, class: 'olNameInput', maxlength: 40, value: l.name, 'aria-label': t('世界线名称', 'World line name'), placeholder: t('世界线名称', 'World line name') });
   name.addEventListener('input', () => edited(name.id, () => { l.name = name.value; }));
   name.addEventListener('change', () => { if (!l.name.trim()) { l.name = '（未命名）'; name.value = l.name; stash(); } renderMap(); });
@@ -707,8 +701,8 @@ function laneEditor(l, li) {
   if (!l.name || l.name === '新世界线') more.open = true;
   queueMicrotask(() => grow(note));
   return [h('div', { class: 'row olLaneHead' }, name,
-    small('←', () => change(() => swap(data.lanes, li, -1)), { disabled: li === 0, label: t('往前移这条线', 'Move this world line earlier'), title: t('往前移', 'Move earlier') }),
-    small('→', () => change(() => swap(data.lanes, li, 1)), { disabled: li === data.lanes.length - 1, label: t('往后移这条线', 'Move this world line later'), title: t('往后移', 'Move later') }),
+    small('↑', () => moveLaneFlow(l, -1), { disabled: !laneNeighbour(l, -1), label: t('把这条线往上移', 'Move this world line up'), title: t('往上移（只和同一层的线换位）', 'Move up (only past lines at the same level)') }),
+    small('↓', () => moveLaneFlow(l, 1), { disabled: !laneNeighbour(l, 1), label: t('把这条线往下移', 'Move this world line down'), title: t('往下移（只和同一层的线换位）', 'Move down (only past lines at the same level)') }),
     small(t('删除', 'Delete'), () => removeLane(l), { danger: true, label: t(`删除世界线「${l.name}」`, `Delete world line “${content(l.name)}”`) })), more];
 }
 
@@ -789,14 +783,16 @@ function endDrag() {
   for (const el of document.querySelectorAll('.dragging, .dropBefore, .dropAfter, .dropInto')) el.classList.remove('dragging', 'dropBefore', 'dropAfter', 'dropInto');
 }
 
-// Keys on a step (editing): Enter opens it, Alt+↑/↓ moves it in its line, Alt+←/→ to the same place in the next line,
+// Keys on a step (editing): Enter opens it, Alt+↑/↓ moves it in its line, Alt+←/→ to the same place in the line above /
+// below it on the page,
 // Delete removes it (undoable).
 function stepKeys(e, l, st, i) {
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openForm(st.id); return; }
   if (e.key === 'Delete') { e.preventDefault(); removeStep(l, st); return; }
   if (!e.altKey) return;
-  const li = data.lanes.indexOf(l);
-  const move = { ArrowUp: [l, i - 1], ArrowDown: [l, i + 1], ArrowLeft: [data.lanes[li - 1], i], ArrowRight: [data.lanes[li + 1], i] }[e.key];
+  const order = flow();
+  const li = order.indexOf(l);
+  const move = { ArrowUp: [l, i - 1], ArrowDown: [l, i + 1], ArrowLeft: [order[li - 1], i], ArrowRight: [order[li + 1], i] }[e.key];
   if (!move) return;
   e.preventDefault();
   const [to, at] = move;
@@ -907,7 +903,7 @@ function asText() {
   const sections = [];
   if (data.title) sections.push('# ' + content(data.title));
   if (data.eras?.length) sections.push(t('时间段：', 'Periods: ') + data.eras.map((e) => content(e.name)).join(' → '));
-  for (const l of columns().flat()) {
+  for (const l of flow()) {
     const name = content(l.name);
     const parents = (l.after || []).map(laneOf).filter(Boolean).map((lane) => content(lane.name)).join(t('、', ', '));
     const heading = t(`【${name}】`, `## ${name}`) + (parents ? t(`（接在 ${parents} 之后）`, ` (follows ${parents})`) : '');
