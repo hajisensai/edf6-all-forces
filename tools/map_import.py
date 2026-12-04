@@ -151,6 +151,7 @@ class Tex:
     rgba: object        # (h, w, 4) uint8
     mode: str           # opaque / clip / blend
     cutoff: float = 0.5
+    source_name: str = ''
 
 
 @dataclass
@@ -507,23 +508,10 @@ def lattice_y(heights, x0: float, z0: float, step: float, x, z):  # noqa: ANN001
 
 # ------------------------------------------------------------------------------------------------ scene from glTF
 
-def scene_of(gltf_path: str, spec: MapSpec, say: Callable[[str], None] = say_default) -> Scene:
-    import gltf
+def read_ground(sc, gs, infos, say):
     import numpy as np
     import fmb_build
-    g, _ = gltf._container(gltf_path)
-    gs = gltf.read(gltf_path)
-    infos, points = walk_nodes(g, spec.ground)
-    if gs.mesh is None or int(gs.mesh.max()) + 1 != len(infos):
-        raise ImportError_('glTF 网格节点数与读入的不一致')
-    sc = Scene(spec)
-    normals = gs.normals
-    uvs = gs.uvs if gs.uvs is not None else np.zeros((len(gs.positions), 2))
-    names = {i.index: i.name for i in infos}
-    for n in spec.ground:
-        if not any(_clean(i.name) == n or i.name == n for i in infos):
-            raise ImportError_(f'map.json ground 里的节点「{n}」不在 glTF 里（或没有网格）')
-
+    spec = sc.spec
     # ground: every triangle of a ground node, one layer per material
     gmask = np.isin(gs.mesh, [i.index for i in infos if i.cls == 'ground'])
     if not gmask.any():
@@ -557,6 +545,28 @@ def scene_of(gltf_path: str, spec: MapSpec, say: Callable[[str], None] = say_def
         sc.notes.append(f'地面原网格与 {step:g} 米格网最大高差 {sc.ground.resample["max"]:.2f} 米：'
                         '起伏比格距细，减小 ground_step 可贴得更紧')
 
+def scene_of(gltf_path: str, spec: MapSpec, say: Callable[[str], None] = say_default, *, stock_ground=False) -> Scene:
+    import gltf
+    import numpy as np
+    g, _ = gltf._container(gltf_path)
+    gs = gltf.read(gltf_path)
+    infos, points = walk_nodes(g, spec.ground)
+    if gs.mesh is None or int(gs.mesh.max()) + 1 != len(infos):
+        raise ImportError_('glTF 网格节点数与读入的不一致')
+    sc = Scene(spec)
+    normals = gs.normals
+    uvs = gs.uvs if gs.uvs is not None else np.zeros((len(gs.positions), 2))
+    names = {i.index: i.name for i in infos}
+    for n in spec.ground:
+        if not any(_clean(i.name) == n or i.name == n for i in infos):
+            raise ImportError_(f'map.json ground 里的节点「{n}」不在 glTF 里（或没有网格）')
+
+    if stock_ground:
+        if any(info.cls == 'ground' for info in infos):
+            raise ImportError_('stock city overlay contains replacement ground')
+    else:
+        read_ground(sc, gs, infos, say)
+
     # displayed models
     tex_of_mat: dict[int, str] = {}
 
@@ -565,7 +575,7 @@ def scene_of(gltf_path: str, spec: MapSpec, say: Callable[[str], None] = say_def
             mat = gs.materials[m]
             mode = {'OPAQUE': 'opaque', 'MASK': 'clip', 'BLEND': 'blend'}[mat.alpha_mode]
             name = f'{spec.base}_t{len(tex_of_mat):04d}'
-            sc.textures[name] = Tex(name, material_rgba(mat), mode, mat.alpha_cutoff)
+            sc.textures[name] = Tex(name, material_rgba(mat), mode, mat.alpha_cutoff, mat.name)
             tex_of_mat[m] = name
         return tex_of_mat[m]
 
@@ -692,7 +702,7 @@ def texture_dds(tex: Tex) -> bytes:
     return texfile_accel.dxt5_dds(img, tex.cutoff if tex.mode == 'clip' else None)
 
 
-def rab(sc: Scene, flat_normal: bytes, say: Callable[[str], None] = say_default) -> bytes:
+def rab(sc: Scene, flat_normal: bytes, say: Callable[[str], None] = say_default, *, model_writer=None) -> bytes:
     """The map's RAB: the models' textures (HD + .lod, pylib/map_build.py's flat normal / rmo and wire texture), the
     models, and the terrain's `<map>_color.dds` / `<map>_normal.dds` (EDF6's flat normal, `flat_normal` = the stored
     member of IG_CAVE603.RAB) in TEXTURE, CMPL-compressed, the stock folder order (mdb.insert_member)."""
@@ -700,6 +710,7 @@ def rab(sc: Scene, flat_normal: bytes, say: Callable[[str], None] = say_default)
     import mdb
     import texfile
     files = map_build.TextureFiles(sc.spec.base)
+    model_writer = model_writer or map_build.model_mdb
     out = mdb.Rab(272, ['TEXTURE', 'MODEL', 'HD-TEXTURE'], [])
 
     def add_texture(name: str, dds: bytes) -> None:
@@ -714,7 +725,9 @@ def rab(sc: Scene, flat_normal: bytes, say: Callable[[str], None] = say_default)
     for tex in sc.textures.values():
         add_texture(files.albedo(tex.name), texture_dds(tex))
     for m in sc.models.values():
-        mdb.insert_member(out, mdb.RabFile(f'{m.name}.mdb', 1, 0, mdb.cmpl_compress(map_build.model_mdb(m, sc, files))))
+        mdb.insert_member(out, mdb.RabFile(f'{m.name}.mdb', 1, 0, mdb.cmpl_compress(model_writer(m, sc, files))))
+    if sc.ground is None:
+        return mdb.rab_write(out)
     colors = color_array([layer['rgba'] for layer in sc.ground.layers])
     mdb.insert_member(out, mdb.RabFile(f'{sc.spec.base}_color.dds', 0, 0, mdb.cmpl_compress(colors)))
     mdb.insert_member(out, mdb.RabFile(f'{sc.spec.base}_normal.dds', 0, 0, flat_normal))
@@ -1173,6 +1186,32 @@ def _index(folder: str | None) -> dict:
     return index.get('maps', {}) if index.get('version') == VERSION else {}
 
 
+def install_files(name: str, entry: dict, folder: str, read: Callable[[str], bytes]) -> dict[str, bytes]:
+    """Resolve one packaged map and its stock dependencies before modifying Mods."""
+    files: dict[str, bytes] = {}
+    donor = entry['donor']
+    for w in entry['weathers']:
+        for ext in ('MAE', 'RAB'):
+            files[f'MAP/{name}_{w}.{ext}'] = read(f'{donor}_{w}.{ext}')
+    for n in NAVMESH:
+        files[f'MAP/{name}.{n}'] = read(f'{donor}.{n}')
+    bad = []
+    for fn, sha in entry['files'].items():
+        path = os.path.join(folder, fn)
+        if not os.path.isfile(path):
+            bad.append(fn)
+            continue
+        with open(path, 'rb') as f:
+            data = f.read()
+        if sha256(data) != sha:
+            bad.append(fn)
+        else:
+            files[f'MAP/{fn}'] = data
+    if bad:
+        raise ValueError(f"导入地图的文件缺失或内容不对：{', '.join(bad)}")
+    return files
+
+
 def install(root: str, say: Callable[[str], None] = say_default) -> tuple[list[str], list[tuple[str, str]]]:
     """Every map of the model pack's imported_maps written as OWNER's; (paths written, [(map, why not)]). Whatever OWNER
     installed before and no map installs now is released. No imported map: nothing to say, nothing installed."""
@@ -1194,31 +1233,14 @@ def install(root: str, say: Callable[[str], None] = say_default) -> tuple[list[s
         if foreign:
             skipped.append((name, f"Mods 里已有别的 MOD 的文件：{', '.join(foreign)}"))
             continue
-        files: dict[str, bytes] = {}
         donor = entry['donor']
         try:
-            for w in entry['weathers']:
-                for ext in ('MAE', 'RAB'):
-                    files[f'MAP/{name}_{w}.{ext}'] = e6.read(f'{donor}_{w}.{ext}')
-            for n in NAVMESH:
-                files[f'MAP/{name}.{n}'] = e6.read(f'{donor}.{n}')
+            files = install_files(name, entry, folder, e6.read)
         except KeyError as e:
             skipped.append((name, f'EDF6 里没有借用的天气 / 寻路文件 {e}'))
             continue
-        bad = []
-        for fn, sha in entry['files'].items():
-            path = os.path.join(folder, fn)
-            if not os.path.isfile(path):
-                bad.append(fn)
-                continue
-            with open(path, 'rb') as f:
-                data = f.read()
-            if sha256(data) != sha:
-                bad.append(fn)
-                continue
-            files[f'MAP/{fn}'] = data
-        if bad:
-            skipped.append((name, f"导入地图的文件缺失或内容不对：{', '.join(bad)}"))
+        except ValueError as e:
+            skipped.append((name, str(e)))
             continue
         say(tr(f"  导入的地图 {name}（{entry['label']}，借用 EDF6 {donor} 的天气与寻路网格）",
                f"  Imported map {name} ({entry['label']}, with the weather and path grid of EDF6 {donor})"))
@@ -1289,7 +1311,12 @@ def main(argv: list[str]) -> int:
                 for fn in entry['files']:
                     with open(os.path.join(folder, fn), 'rb') as f:
                         files[fn] = f.read()
-                errors, notes = check(a.map, files, entry['render_collision'])
+                if entry.get('layout') == 'stock-city-overlay':
+                    import city_overlay
+                    errors = city_overlay.check(a.map, files, entry['files'], entry['overlay_models'])
+                    notes = []
+                else:
+                    errors, notes = check(a.map, files, entry['render_collision'])
                 for n in notes:
                     print('注意', n)
                 for e in errors:

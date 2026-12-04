@@ -73,6 +73,7 @@ import edf41kills  # noqa: E402
 import make_zw_classes  # noqa: E402
 import mdb  # noqa: E402
 import modfiles  # noqa: E402
+import mushroom_mission  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
 
@@ -228,11 +229,11 @@ RANGE_MISSION = 'EDF6TR_RANGE'
 RANGE = Pack('range', 'EDF6TR', 'TR00.MST', 0,
              {'CN': 'EDF6VehicleCrew 測試場', 'EN': 'EDF6VehicleCrew Test Range', 'JA': 'EDF6VehicleCrew テストレンジ',
               'KR': 'EDF6VehicleCrew 테스트 레인지', 'SC': 'EDF6VehicleCrew 测试场'},
-             {'CN': '試駕 EDF6VehicleCrew 的載具與武器：只有靶子，沒有敵人；另有幾關聯機對戰預製關；不影響劇情進度。',
-              'EN': "Try EDF6VehicleCrew's vehicles and weapons: targets only, no enemies; plus a few PvP presets for online play; the story's progress is untouched.",
-              'JA': 'EDF6VehicleCrew のビークルと武器を試せます。標的のみで敵は出ません。オンライン対戦用のプリセットもあります。本編の進行には影響しません。',
-              'KR': 'EDF6VehicleCrew의 탈것과 무기를 시험합니다. 표적만 있고 적은 없으며 온라인 대전용 프리셋도 있습니다. 본편 진행에는 영향이 없습니다.',
-              'SC': '试驾 EDF6VehicleCrew 的载具与武器：只有靶子，没有敌人；另有几关联机对战预制关；不影响剧情进度。'},
+             {'CN': '試駕 EDF6VehicleCrew 的載具與武器：可選擇靶場、聯機對戰預製關與已安裝的自製任務；不影響劇情進度。',
+              'EN': "Try EDF6VehicleCrew's vehicles and weapons: choose the firing range, online PvP presets or installed custom missions. Story progress is separate.",
+              'JA': 'EDF6VehicleCrew のビークルと武器を試せます。射撃場、オンライン対戦用プリセット、導入済みのカスタム任務を選択できます。本編の進行には影響しません。',
+              'KR': 'EDF6VehicleCrew의 탈것과 무기를 시험합니다. 사격장, 온라인 대전 프리셋 및 설치된 사용자 임무를 선택할 수 있습니다. 본편 진행에는 영향이 없습니다.',
+              'SC': '试驾 EDF6VehicleCrew 的载具与武器：可选靶场、联机对战预制关及已安装的自制任务；不影响剧情进度。'},
              (OFFLINE, ONLINE), weapon_cap=False)
 RANGE_LIKE = 'EDF6/RM015'   # the stock row whose music, progress and flags the range's rows copy (range_rows)
 RANGE_ROW = {'group': 'range', 'key': f'EDF6/{RANGE_MISSION}', 'map': None, 'thumb': 'EDF6/M045',
@@ -371,7 +372,8 @@ class Contents(NamedTuple):
 def managed(rel: str) -> bool:
     """A file this tool writes: FILES, or one of the EDF4.1 story's (only with EDF4.1: its pack's lists and texts,
     its missions' scripts)."""
-    return rel in FILES or any(rel in p.pack.files() or rel.upper().startswith(f'MISSION/{p.folder}/') for p in PACKS41)
+    return (rel in FILES or rel == mushroom_mission.SCRIPT
+            or any(rel in p.pack.files() or rel.upper().startswith(f'MISSION/{p.folder}/') for p in PACKS41))
 
 
 # ------------------------------------------------------------------------------------------- reading
@@ -710,11 +712,15 @@ def pack_image(game: rootcpk.Game, rows: list[dict], kind: str = OFFLINE) -> byt
     listed = dsgo.parse(game.read('MISSION', 'MISSIONLIST.OFFLINE.LIST.SGO')).root.get('table').items
     by_map = stock_maps(game, listed) if any(not r.get('thumb') for r in rows) else {}
     own = own_thumbs() if any(r.get('path') for r in rows) else {}
-    rab.files = pick_thumbs(rows, own, {f.name.upper(): f for f in rab.files}, by_map)
+    images = {f.name.upper(): f for f in rab.files}
+    if any(r['key'] == mushroom_mission.KEY for r in rows):
+        name = thumb_name(mushroom_mission.KEY)
+        images[name.upper()] = mdb.RabFile(name, 0, 0, mdb.cmpl_compress(mushroom_mission.thumbnail()))
+    rab.files = pick_thumbs(rows, own, images, by_map)
     return mdb.rab_write(rab)
 
 
-def range_rows(game: rootcpk.Game) -> list[dict]:
+def range_rows(game: rootcpk.Game, district: dict | None = None) -> list[dict]:
     """The test range pack's rows: RANGE_ROW, then the PvP presets (PVP_ROWS), with RANGE_LIKE's music, progress and
     flags as the game has them."""
     table = dsgo.parse(game.read('MISSION', 'MISSIONLIST.OFFLINE.LIST.SGO')).root.get('table').items
@@ -723,8 +729,8 @@ def range_rows(game: rootcpk.Game) -> list[dict]:
         raise Refused(f'原版离线任务列表里没有 {RANGE_LIKE}：不知道测试场这一关按什么取参数。')
     # stable: every install since the range had a pack (2026-10-09) has had this one row
     return [{**row, 'ui': like.items[7], 'bgm': like.items[8], 'progress': like.items[9], 'flags': like.items[10],
-             'stable': True}
-            for row in (RANGE_ROW, *PVP_ROWS)]
+             'stable': row is not district}
+            for row in (RANGE_ROW, *PVP_ROWS, *((district,) if district else ()))]
 
 
 def pack_files(game: rootcpk.Game, pack: Pack, rows: list[dict]) -> dict[str, bytes]:
@@ -863,7 +869,8 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
     empty = [pack.tag for pack in PACKS if campaign and not any(available(r) for r in by_pack[pack.group])]
     if empty:
         raise Refused(f'没有可安装的任务：{", ".join(empty)}（不写入空任务包）。')
-    by_pack[RANGE.group] = range_rows(game) if test_range else []
+    district = mushroom_mission.row(root) if test_range else None
+    by_pack[RANGE.group] = range_rows(game, district) if test_range else []
     for p41 in PACKS41:
         by_pack[p41.pack.group] = [r for r in p['rows'] if r['group'] == p41.pack.group]
     with41 = [p41 for p41 in PACKS41 if campaign and any(available(r) for r in by_pack[p41.pack.group])]
@@ -882,6 +889,8 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
         for r in by_pack[p41.pack.group]:
             for name in r['files'] if available(r) else ():   # a placeholder's mission is not installed
                 out[f'MISSION/{p41.folder}/{r["path"]}/{name}'] = edf41_script(r['path'], name, p41.data)
+    if district:
+        out[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
     p['legacy'] = legacy_layouts(root, manifest, packs, by_pack)
     out[PACKS_FILE] = packs_ini(packs, by_pack, p['legacy'])
     return out, Contents(ids.get(PACKS[0].tag, 0), ids.get(RANGE.tag, 0), edf41_content(ids)), p
@@ -937,7 +946,7 @@ def definition_keys(pack: Pack) -> list[str]:
     """`pack`'s rows' mission keys from its committed definition alone (no game: every machine's rows, placeholders
     included, are these)."""
     if pack is RANGE:
-        return [r['key'] for r in (RANGE_ROW, *PVP_ROWS)]
+        return [r['key'] for r in (RANGE_ROW, *PVP_ROWS)] + [mushroom_mission.KEY]
     for p41 in PACKS41:
         if p41.pack is pack:
             return [f'{p41.folder}/{m["id"]}' for m in edf41_text(p41.data)['missions']]
@@ -1120,7 +1129,8 @@ def manifest_record(content: Contents, files: dict[str, dict], legacy: Mapping[s
     return out
 
 
-def install(root: str, built: tuple[dict[str, bytes], Contents, dict] | None = None) -> list[str]:
+def install(root: str, built: tuple[dict[str, bytes], Contents, dict] | None = None,
+            *, scope: set[str] | None = None) -> list[str]:
     """Writes the files (the ones they replace kept in the manifest), puts back the older version's appended list,
     and sets the plugin's content ids. A build without the campaign (disable()) takes its packs out: the mode and
     text tables are rebuilt from what they replaced, and the EDF5 packs' own files, no longer written, are retired."""
@@ -1131,6 +1141,7 @@ def install(root: str, built: tuple[dict[str, bytes], Contents, dict] | None = N
     manifest = load_manifest(root)
     kept = manifest.get('files', {})
     entries: dict[str, dict] = {}
+    preserved = {} if scope is None else {rel: e for rel, e in kept.items() if rel not in scope}
     # in place: the file in Mods already holds the bytes written now, or (layered) the classes' text layer on top of
     # them; neither is written again (its bytes compared, not assumed: a second install rewrote all ~380 of them)
     in_place = set()
@@ -1147,15 +1158,15 @@ def install(root: str, built: tuple[dict[str, bytes], Contents, dict] | None = N
         if data == files[rel]:
             in_place.add(rel)
         entries[rel] = entry
-    retired = {rel: e for rel, e in kept.items() if rel not in files}   # the older version's, put back below
+    retired = {rel: e for rel, e in kept.items() if rel not in files and rel not in preserved}   # the older version's, put back below
     # Commit enable intent before the first resource mutation. If writing fails, ordinary updates must repair
     # the manifest's partial install rather than treating the earlier opt-out as still in force.
     disabled = os.path.join(root, 'Mods', DISABLED)
-    if content.campaign and os.path.isfile(disabled):
+    if scope is None and content.campaign and os.path.isfile(disabled):
         os.remove(disabled)
     # The manifest first, accepting the old bytes and the new, and still holding what is to be put back: a run cut
     # short leaves every file recognised (and what it replaced on record); once all are written only the new are ours.
-    modfiles.save_json(mpath, manifest_record(content, {**retired, **entries}, legacy))
+    modfiles.save_json(mpath, manifest_record(content, {**preserved, **retired, **entries}, legacy))
     paths = []
     for rel, data in files.items():
         if rel in in_place:
@@ -1174,11 +1185,37 @@ def install(root: str, built: tuple[dict[str, bytes], Contents, dict] | None = N
             paths.append(path)
     for entry in entries.values():
         entry.pop('also', None)
-    modfiles.save_json(mpath, manifest_record(content, {**left, **entries}, legacy))
-    ini = set_content(root, content)
+    modfiles.save_json(mpath, manifest_record(content, {**preserved, **left, **entries}, legacy))
+    ini = set_content(root, content) if scope is None else None
     if ini:
         paths.append(ini)
     return paths
+
+
+def refresh_range(root: str) -> list[str]:
+    """Rebuild only an installed range's menu and section of packs.ini. Other mission packs keep their own files."""
+    if not range_installed(root):
+        raise Refused('尚未安装测试场任务包。请先通过安装器安装测试场。')
+    manifest = load_manifest(root)
+    old_ini = on_disk(root, PACKS_FILE)
+    if not ours(manifest['files'].get(PACKS_FILE), old_ini) or old_ini is None:
+        raise Refused(f'{PACKS_FILE} 不是安装器登记的版本，无法只更新测试场。')
+    game = rootcpk.Game(root)
+    district = mushroom_mission.row(root)
+    rows = range_rows(game, district)
+    legacy = legacy_layouts(root, manifest, (RANGE,), {RANGE.group: rows})
+    new_ini = packs_ini((RANGE,), {RANGE.group: rows}, legacy)
+    header = f'[Pack{CONTENT[RANGE.tag]}]'.encode('ascii')
+    section = re.compile(rb'(?ms)^' + re.escape(header) + rb'\r?\n.*?(?=^\[|\Z)')
+    match = section.search(new_ini)
+    if match is None or len(section.findall(old_ini)) != 1:
+        raise Refused(f'{PACKS_FILE} 缺少唯一的测试场任务包段。')
+    files = pack_files(game, RANGE, rows)
+    files[PACKS_FILE] = section.sub(lambda _: match.group().rstrip() + b'\r\n\r\n', old_ini)
+    if district:
+        files[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
+    content = Contents(manifest.get('content', 0), manifest['range'], manifest.get('edf41', 0))
+    return install(root, (files, content, {'legacy': legacy}), scope={*RANGE.files(), PACKS_FILE, mushroom_mission.SCRIPT})
 
 
 def remove(root: str, *, remember_disabled: bool = False) -> tuple[list[str], list[str]]:
@@ -1303,7 +1340,9 @@ def check(root: str) -> bool:
     # (a pack taken out, what it replaced kept to put back) is reported, not a fault.
     current = {CONFIG, PACKS_FILE, *TEXTS.values(), ACHIEVEMENT, *(f for p in PACKS if enabled(root) for f in p.files()),
                *(RANGE.files() if range_installed(root) else ()),
-               *(f for f in files if manifest.get('edf41') and managed(f) and f not in FILES)}
+               *(f for f in files if manifest.get('edf41') and managed(f) and f not in FILES and f != mushroom_mission.SCRIPT)}
+    if range_installed(root) and mushroom_mission.KEY in (installed_keys(root, RANGE.list, manifest) or []):
+        current.add(mushroom_mission.SCRIPT)
 
     def foreign(rel: str, entry: dict) -> bool:   # a retired file someone changed since: kept, its record with it
         data = on_disk(root, rel)
@@ -1342,6 +1381,10 @@ def check(root: str) -> bool:
 def main(argv: list[str]) -> int:
     args = [a for a in argv if not a.startswith('--')]
     root = args[0] if args else rootcpk.DEFAULT_GAME
+    if '--refresh-range' in argv:
+        for path in refresh_range(root):
+            print('写入', path)
+        return 0
     if '--remove' in argv:
         done, kept = remove(root, remember_disabled=True)
         for path in done:

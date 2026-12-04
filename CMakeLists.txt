@@ -2225,7 +2225,7 @@ target_compile_options(rip_sampler PRIVATE /W4 /WX /utf-8 /permissive-)
 # cmake --build build --target EDF6Autopilot
 add_library(EDF6Autopilot MODULE EXCLUDE_FROM_ALL tests/autopilot/autopilot.cpp tests/autopilot/airdrop_probe.cpp
             tests/autopilot/wdenergy_probe.cpp tests/autopilot/hector_probe.cpp tests/autopilot/players_probe.cpp
-            tests/autopilot/plasma_probe.cpp
+            tests/autopilot/plasma_probe.cpp tests/autopilot/mushroom_probe.cpp
             tests/autopilot/umbra_probe.cpp tests/autopilot/heap_probe.cpp tests/autopilot/physics_probe.cpp)
 target_include_directories(EDF6Autopilot PRIVATE third_party/EDFModLoader)
 target_link_libraries(EDF6Autopilot PRIVATE edf6common psapi)
@@ -2923,6 +2923,11 @@ add_test(NAME outfit41_color COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR
 add_test(NAME as_registration COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_as_registration.py")
 add_test(NAME mission_script_contract COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mission_script.py")
 add_test(NAME bvm41_dataflow COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_bvm41_dataflow.py")
+target_sources(EDF6VehicleCrew PRIVATE src/mushroom_enemy.cpp src/mushroom_spores.cpp)
+add_executable(mushroom_spores_test tests/mushroom_spores_test.cpp)
+target_include_directories(mushroom_spores_test PRIVATE src)
+target_compile_options(mushroom_spores_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME mushroom_spores COMMAND mushroom_spores_test)
 target_sources(EDF6VehicleCrew PRIVATE src/sight_contacts.cpp src/pvp.cpp src/pvp_native.cpp src/team_native.cpp src/room_pvp.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/havok_props.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/havok_mt.cpp)
@@ -3273,6 +3278,8 @@ add_test(NAME xm_maps COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests
 add_test(NAME terrain_check COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_terrain_check.py")
 # glTF + map.json -> a new map (tools/map_import.py, docs/map-import.md): a glTF made in the test, the whole build with the game.
 add_test(NAME map_import COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_map_import.py")
+add_test(NAME city_overlay COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_city_overlay.py")
+add_test(NAME mushroom_rig COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mushroom_rig.py")
 # Every map's terrain destruction data (tools/make_destruct_data.py, docs/destruct-format.md): a synthetic map.
 add_test(NAME destruct_data COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_destruct_data.py")
 # With the game: real maps underlaid and built into DESTRUCT data, each dug placement matching exactly one height field

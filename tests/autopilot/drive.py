@@ -26,6 +26,11 @@ background"). For measurements, e.g. the big map's memory against the stock test
                            tests/autopilot/wdenergy_probe.cpp)
                            or --cmd "probe hector" (each EDF4.1 Hector's position, facing, walk vector, velocity
                            and main CAS state from its own frame: tests/autopilot/hector_probe.cpp)
+                           For a running offline range:8 with --cycle, send "probe mushroom status" for live
+                           positions and HP, "probe mushroom hit" for a light native hit on each, or
+                           "probe mushroom kill" for one lethal native hit on each mushroom currently present.
+                           "probe mushroom protect" raises the local soldier's HP for this mission instance.
+                           "probe mushroom aim" turns the local soldier towards the first live mushroom's lock point.
                            or --cmd "probe plasma [MODE|cycle SECONDS]" (every PlasmaBullet01 hit: blast, colour,
                            the PointLight radius / frames EDF.dll makes of them; MODE 0 own colour, 1 EDF4.1's Hector
                            plasma, 2 the old donor's (2, 0.5, 5), 3 black = no light; cycle: 0, 3, 1, 2 each SECONDS

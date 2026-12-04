@@ -39,6 +39,8 @@ MODEL_INPUTS.update({key: xm_units.folder(key) for key in XMORPH})
 # pylib/wt_tracked.py FOLDERS): pure functions of Root.cpk, their code and (the vehicles') model folders, rebuilt on
 # every install before (the vehicles' collision fitting and textures: 99 to 175 s of an unchanged reinstall, 2026-12-02).
 ZW_GROUPS = ('zwclass', 'airraider', 'zwvehicle')
+GROUPS += ('mushroom_district',)
+MODEL_INPUTS['mushroom_district'] = 'mushroom_district'
 GROUPS += ZW_GROUPS
 MODEL_INPUTS['zwvehicle'] = ('wt_hstvl', 'wt_m247', 'wt_mbt70')
 # Steps with no build group whose code version the installer still needs (pylib/mapcache.py keys its memo by it): their
@@ -125,6 +127,14 @@ def inputs(game: str, group: str, memo: dict | None = None) -> dict[str, Any]:
         city = Path(game) / 'Chunk02.cpk'
         stamp = city.stat()
         result['city_archive'] = [str(city.resolve()), stamp.st_size, stamp.st_mtime_ns, stamp.st_ctime_ns]
+    if group == 'mushroom_district':
+        import edf41_maps
+        result['map_archives'] = {}
+        for name in edf41_maps.ARCHIVES:
+            path = Path(game, name)
+            if path.is_file():
+                stamp = path.stat()
+                result['map_archives'][name] = [stamp.st_size, stamp.st_mtime_ns, stamp.st_ctime_ns]
     if group == 'optics':
         import vehicle_optics
         result['loose_models'] = {spec.stem: sha256_file(str(Path(game, 'Mods', spec.folder, spec.stem+spec.ext)))

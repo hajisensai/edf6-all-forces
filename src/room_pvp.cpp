@@ -111,12 +111,15 @@ void RoomPvpTick() noexcept {
     Read(t);
     if(!room.online)return;
     if(room.host) {
-        // A PvP preset map (the test range pack's rows after the range itself, testrange/gen.py PVP_PLANS) turns PvP on
-        // when the host picks it, any other map off again; between picks the host's own switch stands.
+        // Only the seven PvP presets in testrange/gen.py turn PvP on. Other range missions are cooperative.
+        // Between picks the host's own switch stands.
         std::int64_t content=-1,mission=-1;
         if(PublishedRoomMission(&content,&mission) && (content!=lastContent || mission!=lastMission)) {
-            const bool preset=Cfg().testRangeContent>0 && content==Cfg().testRangeContent && mission>=1;
-            const bool wasPreset=Cfg().testRangeContent>0 && lastContent==Cfg().testRangeContent && lastMission>=1;
+            const auto isPreset=[](std::int64_t pack,std::int64_t row) {
+                return Cfg().testRangeContent>0 && pack==Cfg().testRangeContent && row>=1 && row<=7;
+            };
+            const bool preset=isPreset(content,mission);
+            const bool wasPreset=isPreset(lastContent,lastMission);
             if(preset!=wasPreset || lastContent<0) {
                 hostSettings.enabled=preset;
                 Log("ROOMPVP the room's mission is content %lld row %lld: PvP %s",static_cast<long long>(content),
