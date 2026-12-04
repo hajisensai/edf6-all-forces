@@ -177,6 +177,10 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 
 正式 tag 的 CI 从同一次构建生成这两份资源与清单。镜像工作流从 GitHub 下载、核对每项资产和清单内容，再按 64 MiB 分片传到 R2；全部校验通过后，Worker 切换公开版本。手动重新运行 Mirror stable installer 工作流可续传 GitHub 最新正式版。首次启用时部署 Worker 并配置 GitHub Actions secret `EDF6_TESTHUB_AUTH`（本站开发者账号）。
 
+正式构建从 `data/release-model-inputs.json` 固定的内容恢复模型。仓库提供一部分文件，已有公开模型包提供按哈希选取的文件，余下文件从私有 R2 对象 `ci/release-models/<sha256>.zip` 读取。`ci/release-models/pins/<模型包版本>` 标志保留该公开版本的分片供以后重新构建，玩家下载页仍显示最新版本。
+
+将同一个随机只读凭据配置为 Worker secret 和 GitHub Actions secret `EDF6_MODEL_INPUT_TOKEN`。它只允许对 `/api/ci/release-models/<sha256>.zip` 发起 GET 或 HEAD。tag 与默认分支验证通过后，CI 恢复模型并校验每个文件。完整安装器封包后，CI 再从 ZIP 核对清单中的全部模型。
+
 整合包分两个槽位：
 `main` 主包、`models` 模型包（主包的 `models-required.json` 写明要哪一版模型包）。
 一版可以有多个文件：模型包按 QQ 群 4 GB 上限分成 `…-1of2.zip`、`…-2of2.zip` 等（即 `models-required.json` 的 `model_packs`），

@@ -340,6 +340,16 @@ class PublicInstallerUpdateTests(unittest.TestCase):
             self.assertTrue(kept)
             self.assertFalse(kept & {index for _, index in calls})
 
+    def test_large_release_uses_individual_github_part_asset(self):
+        small = self.release
+        release = installer_update.Release(small.version, 2 << 30, small.sha256, small.parts)
+        with tempfile.TemporaryDirectory() as folder, patch.object(installer_update, '_get',
+                side_effect=[OSError('CF unavailable'), io.BytesIO(self.payload)]) as get:
+            part = installer_update._fetch_part(release, Path(folder), 0)
+            self.assertEqual(part.read_bytes(), self.payload)
+            self.assertEqual(get.call_args.args[0], installer_update.GITHUB + '/download/v2.10.0/EDF6VehicleCrew-2.10.0.zip.part-000')
+            self.assertEqual(get.call_args.kwargs, {})
+
 
 class MachineIdTests(unittest.TestCase):
     def test_hash_is_salted_sha256_of_the_normalized_guid(self) -> None:

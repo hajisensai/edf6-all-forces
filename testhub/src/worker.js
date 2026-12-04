@@ -5,7 +5,7 @@
 // Everything is behind a login (ACCOUNTS secret); scripts and the installer use HTTP Basic instead of the cookie.
 // The exceptions: /download (share.js), the share package, public so a link to it can be passed around; and reading the
 // level plan, the story list and the story outline, so what the groups write can be shown to anyone.
-import { loadAccounts, checkLogin, makeSession, readSession, basicUser } from './auth.js';
+import { loadAccounts, checkLogin, makeSession, readSession, basicUser, secretMatches } from './auth.js';
 import { HttpError, json, body } from './http.js';
 import { clean, planRoute } from './plan.js';
 import { storyRoute } from './story.js';
@@ -117,6 +117,20 @@ async function route(request, env) {
     const out = await shareRoute(request, env, path);
     if (out) return out;
     throw new HttpError(404, 'not found');
+  }
+
+  const input = /^\/api\/ci\/release-models\/([0-9a-f]{64})\.zip$/.exec(path);
+  if (input && (method === 'GET' || method === 'HEAD')) {
+    const auth = request.headers.get('authorization');
+    if (!auth?.startsWith('Bearer ')) throw new HttpError(401, 'model reader token required');
+    if (!env.EDF6_MODEL_INPUT_TOKEN || !secretMatches(auth.slice(7), env.EDF6_MODEL_INPUT_TOKEN))
+      throw new HttpError(403, 'invalid model reader token');
+    const key = 'ci/release-models/' + input[1] + '.zip';
+    const obj = method === 'HEAD' ? await env.FILES.head(key) : await env.FILES.get(key);
+    if (!obj) throw new HttpError(404, 'no such model input');
+    return new Response(method === 'HEAD' ? null : obj.body, { headers: {
+      'content-type': 'application/zip', 'content-length': String(obj.size), 'cache-control': 'private, no-store',
+    } });
   }
 
   const me = await who(request, env, accounts);

@@ -148,7 +148,36 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tests/test_player_launcher.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/test_hydrate_release_models.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/selftest.py
+
+      - name: Verify stable release tag before using private inputs
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw 'Stable releases require a vX.Y.Z tag.'
+          }
+          $version = python -c "import build_release; print(build_release.cmake_version())"
+          if ($LASTEXITCODE -or "v$version" -cne $env:GITHUB_REF_NAME) { throw 'Tag does not match project version.' }
+          $commit = git rev-parse HEAD
+          $relation = gh api "repos/$env:GITHUB_REPOSITORY/compare/$commit...$env:DEFAULT_BRANCH" --jq '.status'
+          if ($LASTEXITCODE -or $relation -notin @('ahead', 'identical')) { throw 'Release commit must be on the default branch.' }
+
+      - name: Restore pinned stable model inputs
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          EDF6_MODEL_INPUT_TOKEN: ${{ secrets.EDF6_MODEL_INPUT_TOKEN }}
+        run: |
+          $modelRoot = Join-Path $env:RUNNER_TEMP 'edf6-release-models'
+          python tools/hydrate_release_models.py --output $modelRoot
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "EDF6VC_MODELS=$modelRoot" >> $env:GITHUB_ENV
 
       - name: Installer package
         shell: pwsh
@@ -164,6 +193,10 @@ jobs:
           $out = python tools/build_release.py @opts
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $zip = ($out | Select-Object -Last 1).Trim()
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            python tools/hydrate_release_models.py --check-zip $zip
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           "INSTALLER=$zip" >> $env:GITHUB_ENV
           "INSTALLER_NAME=$([IO.Path]::GetFileNameWithoutExtension($zip))" >> $env:GITHUB_ENV
 

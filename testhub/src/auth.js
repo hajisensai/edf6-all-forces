@@ -34,7 +34,7 @@ function who(a) {
   return { user: a.user, role: a.role, group: a.group };
 }
 
-function same(a, b) {
+export function secretMatches(a, b) {
   const x = new TextEncoder().encode(a);
   const y = new TextEncoder().encode(b);
   let diff = x.length ^ y.length;
@@ -44,7 +44,7 @@ function same(a, b) {
 
 export function checkLogin(accounts, user, pass) {
   const a = accounts.get(user);
-  return a && same(a.pass, pass) ? who(a) : null;
+  return a && secretMatches(a.pass, pass) ? who(a) : null;
 }
 
 export function basicUser(header) {
@@ -76,6 +76,6 @@ export async function readSession(cookieHeader, secret, accounts, now = Date.now
   const [user, expires, sig] = m[1].split('.');
   if (!user || !expires || !sig || Number(expires) < now) return null;
   const a = accounts.get(decodeURIComponent(user));
-  if (!a || !same(sig, await hmac(secret + '|' + a.pass, `${user}.${expires}`))) return null;
+  if (!a || !secretMatches(sig, await hmac(secret + '|' + a.pass, `${user}.${expires}`))) return null;
   return who(a);
 }

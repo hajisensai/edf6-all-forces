@@ -330,6 +330,7 @@ function checkFile(held, prefix, f, what, setup) {
 
 async function pruneShare(env, dir, shouldRemove) {
   const removed = [];
+  const retained = new Map();
   let cursor;
   const keys = [];
   do {
@@ -337,6 +338,11 @@ async function pruneShare(env, dir, shouldRemove) {
     for (const o of page.objects) {
       const v = o.key.slice(dir.length + 1).split('/')[0];
       if (o.key !== `${dir}/latest.json` && shouldRemove(v)) {
+        // Stable builds can pin the immutable parts of an earlier public model pack.
+        if (dir === 'share/models') {
+          if (!retained.has(v)) retained.set(v, !!(await env.FILES.head('ci/release-models/pins/' + v)));
+          if (retained.get(v)) continue;
+        }
         keys.push(o.key);
         if (!removed.includes(v)) removed.push(v);
       }

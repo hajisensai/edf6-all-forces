@@ -238,12 +238,15 @@ def _fetch_part(release: Release, cache: Path, index: int) -> Path:
     interval = f'{part.offset}-{part.offset + part.size - 1}'
     cf = f'/share/installer/{release.version}/0/{name}'
     github = f'{GITHUB}/download/v{release.version}/{release.build}.zip'
+    use_range = release.size < 2 << 30  # mirror_installer.prepare publishes larger ZIPs as separate part assets
+    if not use_range:
+        github += '.' + name
     last = None
     for source in (cf, github, cf, github):
         try:
-            options = {'byte_range': 'bytes=' + interval} if source == github else {}
+            options = {'byte_range': 'bytes=' + interval} if source == github and use_range else {}
             with _get(source, 45, **options) as response:
-                if source == github and (response.status != 206 or
+                if source == github and use_range and (response.status != 206 or
                         response.headers.get('Content-Range') != f'bytes {interval}/{release.size}'):
                     raise ValueError('Invalid ZIP byte range')
                 sha = hashlib.sha256()

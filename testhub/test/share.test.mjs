@@ -87,6 +87,30 @@ const zipOf = (n, seed = 31) => new Uint8Array(n).map((_, i) => (i * seed + (i >
 const setupBytes = zipOf(12, 47);
 const releaseFiles = (v, zip) => [[`EDF6VehicleCrew-${v}.zip`, zip], ['EDF6AllForces-Setup.exe', setupBytes]];
 
+test('CI-only inputs require their scoped reader token and pin only their immutable public base', async () => {
+  const e = env(), zip = zipOf(16), sha = await sha256(zip);
+  const path = `/api/ci/release-models/${sha}.zip`;
+  await e.FILES.put(`ci/release-models/${sha}.zip`, zip);
+  assert.equal((await call(e, path)).status, 401);
+  assert.equal((await call(e, path, { user: 'alice' })).status, 401);
+  const headers = { authorization: 'Bearer private-fixture' };
+  assert.equal((await call(e, path, { headers })).status, 403);
+  e.EDF6_MODEL_INPUT_TOKEN = 'private-fixture';
+  assert.equal((await call(e, '/api/decisions', { headers })).status, 401);
+  const good = await call(e, path, { headers });
+  assert.equal(good.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(new Uint8Array(await good.arrayBuffer()), zip);
+  assert.equal((await call(e, path, { method: 'HEAD', headers })).headers.get('content-length'), '16');
+  const publish = (v) => share(e, zip, v, 32, 'models.zip', 'models');
+  assert.equal((await publish('pinned')).status, 200);
+  await e.FILES.put('ci/release-models/pins/pinned', 'needed for CI');
+  assert.equal((await publish('old')).status, 200);
+  assert.equal((await publish('new')).status, 200);
+  assert.equal((await call(e, '/share/models/pinned/0/part-000')).status, 200);
+  assert.equal((await call(e, '/share/models/old/0/part-000')).status, 404);
+  assert.equal((await (await call(e, '/share/models/manifest.json')).json()).version, 'new');
+});
+
 test('stable installer requires a matching release zip, repeats safely and preserves the previous download and staged parts', async () => {
   const e = env(), zip = zipOf(32), hash = await sha256(zip);
   const path = (version) => `/api/share/part?slot=installer&version=${version}&file=0&name=part-000&sha256=${hash}`;

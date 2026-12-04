@@ -1,0 +1,258 @@
+"""Rebuild the stable installer's exact models/ tree from its checked-in release input manifest."""
+from __future__ import annotations
+
+import argparse
+import bisect
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import hashlib
+from http.client import HTTPException
+import io
+import json
+import os
+from pathlib import Path, PureWindowsPath
+import re
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = ROOT / 'data/release-model-inputs.json'
+SITE = 'https://edf6.fushi.moe'
+HASH = re.compile(r'[0-9a-f]{64}')
+
+
+def safe_path(name: str) -> list[str]:
+    components = name.split('/')
+    if (any(p in ('', '.', '..') or p.endswith(('.', ' ')) or PureWindowsPath(p).is_reserved() for p in components)
+            or re.search(r'[\\:<>"|?*\x00-\x1f]', name)):
+        raise ValueError(f'invalid model path {name!r}')
+    return components
+
+
+def check_file(src, size: int, digest: str, dest=None) -> None:
+    """Stream the pinned length, and reject extra, truncated or different bytes."""
+    h = hashlib.sha256()
+    left = size
+    while left:
+        block = src.read(min(left, 1 << 20))
+        if not block:
+            raise ValueError('truncated model input')
+        if dest is not None:
+            dest.write(block)
+        h.update(block)
+        left -= len(block)
+    if src.read(1) or h.hexdigest() != digest:
+        raise ValueError('model input size or SHA-256 mismatch')
+
+
+def fetch(url: str, target: Path, size: int, digest: str, *, private=False):
+    if not url.startswith('/'):
+        raise ValueError('expected a testhub path')
+    req = urllib.request.Request(SITE + url, headers={'User-Agent': 'EDF6-release-CI', 'Accept-Encoding': 'identity'})
+    if private:
+        token = os.environ.get('EDF6_MODEL_INPUT_TOKEN', '')
+        if not token:
+            raise ValueError('EDF6_MODEL_INPUT_TOKEN required to read the private model input')
+        if not re.fullmatch('/api/ci/release-models/[0-9a-f]{64}\\.zip', url):
+            raise ValueError('unrecognized private model input path')
+        req.add_unredirected_header('Authorization', 'Bearer ' + token)
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+    opener = urllib.request.build_opener(NoRedirect())
+    for attempt in range(3):
+        try:
+            with opener.open(req, timeout=60) as response, target.open('wb') as dst:
+                if response.geturl() != req.full_url:
+                    raise ValueError('unexpected model input redirect')
+                check_file(response, size, digest, dst)
+            return
+        except urllib.error.HTTPError as e:
+            e.close()
+            if e.code not in (408, 429, 500, 502, 503, 504) or attempt == 2:
+                raise
+        except (OSError, HTTPException):
+            if attempt == 2:
+                raise
+        time.sleep(2 ** attempt)
+
+
+class PinnedZip(io.BufferedIOBase):
+    """A seekable view of an immutable multipart archive. Only materialize parts used by ZIP or selected members."""
+
+    def __init__(self, archive, base, cache: Path):
+        self.size = archive['size_bytes']
+        self.parts = archive['parts']
+        self.ends = []
+        at = 0
+        for index, part in enumerate(self.parts):
+            if (part['name'] != f'part-{index:03d}' or part['offset'] != at or part['length'] <= 0
+                    or not HASH.fullmatch(part['sha256'])):
+                raise ValueError('invalid public model ZIP part')
+            at += part['length']
+            self.ends.append(at)
+        if at != self.size or not self.parts or not HASH.fullmatch(archive['sha256']):
+            raise ValueError('incomplete public model ZIP')
+        if archive['part_base_urls'] != [base]:
+            raise ValueError('unexpected public model ZIP URL')
+        self.base = base
+        self.cache = cache
+        self.pos = 0
+        cache.mkdir()
+
+    def _part(self, i: int) -> Path:
+        part = self.parts[i]
+        path = self.cache / part['name']
+        if not path.exists():
+            staging = path.with_suffix('.partial')
+            fetch(f"{self.base}/{part['name']}", staging, part['length'], part['sha256'])
+            staging.replace(path)
+        return path
+
+    def prefetch(self, entries):
+        needed = set()
+        for info in entries:
+            start = info.header_offset
+            end = min(self.size, start + 30 + info.compress_size + len(info.filename.encode('utf-8')))
+            needed.update(range(bisect.bisect_right(self.ends, start), bisect.bisect_left(self.ends, end) + 1))
+        # Extra local header fields are resolved on demand by read().
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(self._part, sorted(needed)))
+
+    def seekable(self):
+        return True
+
+    def tell(self):
+        return self.pos
+
+    def seek(self, offset, whence=0):
+        position = {0: 0, 1: self.pos, 2: self.size}[whence] + offset
+        if position < 0:
+            raise OSError('seek before archive')
+        self.pos = position
+        return position
+
+    def read(self, size=-1):
+        end = self.size if size < 0 else min(self.size, self.pos + size)
+        out = bytearray()
+        while self.pos < end:
+            i = bisect.bisect_right(self.ends, self.pos)
+            count = min(end, self.ends[i]) - self.pos
+            with self._part(i).open('rb') as src:
+                src.seek(self.pos - self.parts[i]['offset'])
+                data = src.read(count)
+            if len(data) != count:
+                raise OSError('cached model ZIP part truncated')
+            out.extend(data)
+            self.pos += count
+        return bytes(out)
+
+
+def validate(spec):
+    if spec.get('schema') != 1 or not re.fullmatch('[0-9a-f]+', spec['base_version']):
+        raise ValueError('unrecognized release model input manifest')
+    seen = set()
+    for row in spec['files']:
+        path = row['path']
+        components = safe_path(path)
+        if (len(components) < 3 or components[0] != 'models' or path.casefold() in seen
+                or not HASH.fullmatch(row['sha256']) or type(row['size_bytes']) is not int or row['size_bytes'] < 0):
+            raise ValueError(f'invalid or duplicate release model {path}')
+        seen.add(path.casefold())
+        if row['source'] == 'shared':
+            if not (type(row['archive']) is int and 0 <= row['archive'] < len(spec['archives'])):
+                raise ValueError(f'unknown shared ZIP for {path}')
+            safe_path(row['entry'])
+        elif row['source'] not in ('repo', 'overlay'):
+            raise ValueError(f'unknown source for {path}')
+    overlay = spec['overlay']
+    if (not HASH.fullmatch(overlay['sha256']) or overlay['url'] != f"/api/ci/release-models/{overlay['sha256']}.zip"
+            or type(overlay['size_bytes']) is not int or overlay['size_bytes'] <= 0):
+        raise ValueError('unexpected private model ZIP identity')
+
+
+def copy_member(src, dest: Path, row):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with dest.open('xb') as dst:
+        try:
+            check_file(src, row['size_bytes'], row['sha256'], dst)
+        except ValueError as e:
+            raise ValueError(f"{row['path']}: {e}") from e
+
+
+def hydrate(spec, repo: Path, output: Path, local=None, local_overlay=None):
+    validate(spec)
+    if output.exists():
+        raise ValueError(f'{output} already exists; a fresh release staging directory is required')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix='.release-models-') as tmp:
+        scratch = Path(tmp)
+        staged = scratch / 'tree'
+        for row in spec['files']:
+            if row['source'] == 'repo':
+                with (repo / row['path']).open('rb') as src:
+                    copy_member(src, staged / row['path'], row)
+        for i, archive in enumerate([*spec['archives'], spec['overlay']]):
+            private = i == len(spec['archives'])
+            rows = [r for r in spec['files'] if r['source'] == 'overlay' and private or
+                    r['source'] == 'shared' and r['archive'] == i]
+            if not rows:
+                continue
+            with ExitStack() as opened:
+                if private:
+                    path = local_overlay or scratch / 'overlay.zip'
+                    if not local_overlay:
+                        fetch(archive['url'], path, archive['size_bytes'], archive['sha256'], private=True)
+                elif local:
+                    path = local.joinpath(*safe_path(archive['name']))
+                else:
+                    path = None
+                if path is not None:
+                    source = opened.enter_context(path.open('rb'))
+                    check_file(source, archive['size_bytes'], archive['sha256'])
+                    source.seek(0)
+                else:
+                    source = opened.enter_context(PinnedZip(archive, f"/share/models/{spec['base_version']}/{i}", scratch / str(i)))
+                z = opened.enter_context(zipfile.ZipFile(source))
+                entries = [z.getinfo(row['path'] if private else row['entry']) for row in rows]
+                if isinstance(source, PinnedZip):
+                    source.prefetch(entries)
+                for row, info in zip(rows, entries):
+                    with z.open(info) as src:
+                        copy_member(src, staged / row['path'], row)
+        (staged / 'models').rename(output)
+
+
+def check_zip(spec, archive: Path):
+    validate(spec)
+    with zipfile.ZipFile(archive) as z:
+        rows = {r['path']: r for r in spec['files']}
+        entries = [i for i in z.infolist() if i.filename.startswith('models/') and not i.is_dir()]
+        if len(entries) != len(rows) or {i.filename for i in entries} != rows.keys():
+            raise ValueError('installer ZIP models differ from the release model manifest')
+        for info in entries:
+            row = rows[info.filename]
+            with z.open(info) as src:
+                check_file(src, row['size_bytes'], row['sha256'])
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--output', type=Path, help='new models/ directory used as EDF6VC_MODELS for packaging')
+    action.add_argument('--check-zip', type=Path, help='verify the final release ZIP before publishing')
+    parser.add_argument('--archives', type=Path, help='optional local copies of the pinned public ZIPs')
+    parser.add_argument('--overlay', type=Path, help='optional local copy of the pinned private ZIP')
+    args = parser.parse_args()
+    spec = json.loads(SPEC.read_bytes())
+    import build_release
+    if {r['path'].split('/')[1] for r in spec['files']} != set(build_release.RELEASE_MODELS):
+        raise SystemExit('release model folders differ from build_release.RELEASE_MODELS; update the input manifest')
+    if args.check_zip:
+        check_zip(spec, args.check_zip)
+    else:
+        hydrate(spec, ROOT, args.output, args.archives, args.overlay)
+    print(f"Verified {len(spec['files'])} model files ({sum(r['size_bytes'] for r in spec['files']):,} bytes)")
