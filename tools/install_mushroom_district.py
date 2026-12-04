@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 import _paths  # noqa: F401
-from modfiles import sha256_file
+from modfiles import sha256, sha256_file
 from make_mushroom_district import build, install, installed_signature
 
 
