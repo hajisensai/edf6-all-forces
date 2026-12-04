@@ -10,8 +10,10 @@
 
 namespace crew::armory::roomview {
 
-inline constexpr int kRowsMost=4;     // a room's members shown (EDF6Coop's rooms: at most 4 players)
-inline constexpr int kNeedsMost=6;    // the start panel's lines
+inline constexpr int kRowsMost=64;    // full Coop room member list (scrollable in Room workspace; compact hub shows 4)
+inline constexpr int kCompactRows=4;
+inline constexpr int kNeedsMost=8;    // the start panel's lines
+inline constexpr std::size_t kRulesCap=512;   // full unwrapped disabled-units list (never truncated at 64 chars)
 
 enum class Files : std::uint8_t { checking, ready, generating, failed, old };   // room_sync.h MemberFiles
 struct Member {
@@ -20,6 +22,7 @@ struct Member {
     int cls=-1;                       // -1: not said
     Files files=Files::checking;
     int missing=0;                    // generating: the files still missing
+    wchar_t displayName[64]{};        // real native player name from HUiRoom +0x900 (empty: fallback 成员 N)
 };
 enum class Dot : std::uint8_t { idle, busy, ready, warn };
 struct Row {
@@ -64,7 +67,7 @@ struct Panel {
     wchar_t need[kNeedsMost][kTextMost]{};
     bool needWarn[kNeedsMost]{};
     const wchar_t* rulesHead=L"";
-    wchar_t rules[kTextMost]{};
+    wchar_t rules[kRulesCap]{};
     const wchar_t* rulesNote=L"";
 };
 
@@ -93,7 +96,8 @@ inline Row RowOf(const Member& m,const wchar_t* const* classNames,int classCount
     Row r;
     r.self=m.self;
     wchar_t name[kTextMost]{};
-    _snwprintf_s(name,_TRUNCATE,w.member,static_cast<int>(m.ordinal)+1);
+    if(m.displayName[0])CopyText(name,kTextMost,m.displayName);
+    else _snwprintf_s(name,_TRUNCATE,w.member,static_cast<int>(m.ordinal)+1);
     if(m.host){detail::Append(r.name,w.hostMark);}
     detail::Append(r.name,name);
     if(m.self)detail::Append(r.name,w.you);
@@ -141,7 +145,7 @@ inline void Compose(const Member* m,int n,const wchar_t* const* classNames,int c
 inline void ComposeRules(bool known,bool host,float ptScale,const wchar_t* disabled,const Words& w,Panel* out) noexcept {
     out->rulesHead=w.rulesHead;
     out->rulesNote=host ? w.rulesHost : w.rulesNote;
-    if(!known){CopyText(out->rules,kTextMost,w.rulesWaiting);return;}
+    if(!known){CopyText(out->rules,kRulesCap,w.rulesWaiting);return;}
     wchar_t scale[16]{};
     const int tenths=static_cast<int>(ptScale*10.0f+(ptScale>=0 ? 0.5f : -0.5f));
     if(tenths%10==0)_snwprintf_s(scale,_TRUNCATE,L"%d",tenths/10);
@@ -162,9 +166,10 @@ constexpr skin::Rect RowRect(int i) noexcept {
 }  // namespace geo
 
 inline void Draw(Layer& b,const Panel& p) noexcept {
-    // members
+    // members (compact hub column shows up to kCompactRows; full Room workspace shows scrollable 64)
     b.Say(p.membersHead,geo::kMembers.x0,geo::kMembers.y0,26,skin::kText,Align::left,true,geo::kMembers.W());
-    for(int i=0;i<p.shown;++i){
+    const int compact=p.shown<kCompactRows ? p.shown : kCompactRows;
+    for(int i=0;i<compact;++i){
         const Row& r=p.row[i];
         const skin::Rect c=geo::RowRect(i);
         skin::Cell(&b.quads,c);
@@ -188,11 +193,11 @@ inline void Draw(Layer& b,const Panel& p) noexcept {
         b.Say(p.need[i],geo::kStart.x0+18,geo::kStart.y0+92+46*static_cast<float>(i),20,c,Align::left,p.go && i==0,
               geo::kStart.W()-36);
     }
-    // the host's rules
+    // the host's rules (wrapped cleanly so long disabled lists never clip)
     skin::Panel(&b.quads,geo::kRules);
-    b.Say(p.rulesHead,geo::kRules.x0+18,geo::kRules.y0+14,24,skin::kText,Align::left,true,geo::kRules.W()-36);
-    b.Say(p.rules,geo::kRules.x0+18,geo::kRules.y0+60,22,skin::kText,Align::left,false,geo::kRules.W()-36);
-    b.Say(p.rulesNote,geo::kRules.x0+18,geo::kRules.y0+104,20,skin::kTextDim,Align::left,false,geo::kRules.W()-36);
+    b.Say(p.rulesHead,geo::kRules.x0+18,geo::kRules.y0+12,24,skin::kText,Align::left,true,geo::kRules.W()-36);
+    b.SayWrapped(p.rules,geo::kRules.x0+18,geo::kRules.y0+48,20,skin::kText,geo::kRules.W()-36,24,3,false);
+    b.Say(p.rulesNote,geo::kRules.x0+18,geo::kRules.y1-34,18,skin::kTextDim,Align::left,false,geo::kRules.W()-36);
 }
 
 }  // namespace crew::armory::roomview

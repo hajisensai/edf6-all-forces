@@ -8038,6 +8038,18 @@
    ],
    "scripts": []
   },
+  "room_workspace_logic": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-enemy",
+    "plugin-hud",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
   "rotor_clear_check": {
    "labels": [
     "plugin-air",

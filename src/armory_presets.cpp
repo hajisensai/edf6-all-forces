@@ -376,6 +376,17 @@ bool RememberMission(const wchar_t* key,int index,wchar_t* why,std::size_t cap) 
     } catch(...) { Say(why,cap,L"out of memory");return false; }
 }
 
+bool ForgetMission(const wchar_t* key,wchar_t* why,std::size_t cap) noexcept {
+    if(!readable){Say(why,cap,L"EDF6VehicleCrew.presets.ini did not read: presets off");return false;}
+    try {
+        const preset::Book before=book;
+        if(!preset::ForgetMission(book,Utf8(key)))return true;   // already unbound
+        if(!Save(why,cap)){book=before;return false;}
+        Log("ARMORY mission %ls unbound (follows current preset)",key);
+        return true;
+    } catch(...) { Say(why,cap,L"out of memory");return false; }
+}
+
 bool Apply(const armory::Effects& fx,wchar_t* why,std::size_t cap) noexcept {
     if(fx.op==armory::Op::none)return true;
     if(!readable){Say(why,cap,L"EDF6VehicleCrew.presets.ini did not read: presets off");return false;}

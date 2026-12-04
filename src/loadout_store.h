@@ -27,7 +27,7 @@ bool CheckSupportLoadout(LoadoutField field,const wchar_t* unit,const wchar_t* v
 // once, written once (atomic) and the config reloaded once. False: nothing written; `*failed` the item refused (-1: none
 // in particular, e.g. the file unreadable).
 struct LoadoutSave { LoadoutField field; const wchar_t* unit; const wchar_t* value; };
-inline constexpr int kLoadoutSaveMost=128;   // room_menu.h SaveSet: 2 * kMostUnits lines
+inline constexpr int kLoadoutSaveMost=192;   // room_menu.h SaveSet: 2 * kMostUnits lines
 bool SaveSupportLoadouts(const LoadoutSave* items,int count,int* failed,wchar_t* why,std::size_t capacity) noexcept;
 // One [VehicleCrew] key of EDF6VehicleCrew.ini set (ini_text.h Rewrite), the file replaced atomically; the config is not
 // reloaded (the caller keeps its own state). Any thread. False: not read / not written.

@@ -454,11 +454,12 @@ void MissionList() {
     Expect(ml::ChapterCount(25)==3 && ml::ChapterCount(0)==0 && ml::ChapterOf(19)==1 && ml::ChapterOf(-1)==-1,"chapters of ten");
     ml::Line lines[64];
     int count=ml::Build(items,25,ml::Query{Filter::all,nullptr,1},lines,64);
-    // chapter 1: 10-11 cleared, 12-13 next, 14-19 locked: 3 headings + 10 rows
-    Expect(count==13 && lines[0].heading && lines[0].section==ml::Section::cleared && lines[1].entry==10 &&
-           lines[3].heading && lines[3].section==ml::Section::next && lines[4].entry==12 && lines[6].heading &&
-           lines[12].entry==19,"a chapter: its sections in order, each under its heading");
-    Expect(ml::Landing(lines,count)==12 && ml::LineOf(lines,count,13)==5 && ml::LineOf(lines,count,3)==-1,
+    // chapter 1: 12-13 next (FIRST!), 10-11 cleared, 14-19 locked: 3 headings + 10 rows
+    Expect(count==13 && lines[0].heading && lines[0].section==ml::Section::next && lines[1].entry==12 &&
+           lines[3].heading && lines[3].section==ml::Section::cleared && lines[4].entry==10 && lines[6].heading &&
+           lines[6].section==ml::Section::locked && lines[12].entry==19,
+           "a chapter: its sections in order (next first), each under its heading");
+    Expect(ml::Landing(lines,count)==12 && ml::LineOf(lines,count,13)==2 && ml::LineOf(lines,count,3)==-1,
            "a chapter entered at its first 接下来");
     count=ml::Build(items,25,ml::Query{Filter::all,nullptr,0},lines,64);
     Expect(count==11 && ml::Landing(lines,count)==0,"no 接下来 in the chapter: its first row");
@@ -475,15 +476,15 @@ void MissionList() {
     // The cursor.
     ml::Cursor c{0,9};
     c=ml::Move(items,25,Filter::all,nullptr,c,1,lines,64);
-    Expect(c.chapter==1 && c.entry==10,"down past the chapter's last row: the next chapter's first");
+    Expect(c.chapter==1 && c.entry==12,"down past the chapter's last row: the next chapter's first (next section first)");
     c=ml::Move(items,25,Filter::all,nullptr,c,-1,lines,64);
     Expect(c.chapter==0 && c.entry==9,"up past the first: the previous chapter's last");
     c=ml::Move(items,25,Filter::all,nullptr,ml::Cursor{0,0},-1,lines,64);
     Expect(c.chapter==0 && c.entry==0,"up at the very first: stays");
     c=ml::Move(items,25,Filter::all,nullptr,ml::Cursor{2,24},1,lines,64);
     Expect(c.chapter==2 && c.entry==24,"down at the very last: stays");
-    c=ml::Move(items,25,Filter::all,nullptr,ml::Cursor{1,11},1,lines,64);
-    Expect(c.entry==12,"down across a heading: the next row");
+    c=ml::Move(items,25,Filter::all,nullptr,ml::Cursor{1,13},1,lines,64);
+    Expect(c.entry==10,"down across a heading (next -> cleared): the next row");
     c=ml::Chapter(items,25,Filter::all,ml::Cursor{0,3},1,lines,64);
     Expect(c.chapter==1 && c.entry==12,"RB: the next chapter, on its 接下来");
     c=ml::Chapter(items,25,Filter::all,ml::Cursor{2,22},1,lines,64);

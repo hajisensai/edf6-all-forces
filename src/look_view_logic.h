@@ -1,32 +1,38 @@
 #pragma once
-// 整备的「外观」抽屉（设计稿 Main.dc.html 的外观卡、Weapons.dc.html 的抽屉样式）：顶栏（标题、出击准备 › 外观、右端兵种
-// 名），左边 3D（玩家自己的模型，换完立即重建；只能显示当前兵种），右边三段：外观（随任务 / 外观 1..4 / EDF4.1，未解锁
-// 一行说明）、主色、副色（各 12 个色块）。◆ 现在的选择，换上立即写（没有「保存」一步）。
-// 数据与编辑全在 armory_look_logic.h 的 LookEdit，这里只是抽屉的光标与画面；标题区是 armory_nav.h 的 DrawHeading。
-// 出击准备的外观卡也读 LookEdit（LookCards）。
-//
-// 键位（抽屉外壳 armory_nav.h 管预设、Ctrl+Z、出击、关闭，LT / RT 换兵种：StepsClass）：
-//   ↑ ↓ / W S        外观 / 主色 / 副色
-//   ← → / 滚轮       这一段里的选项
-//   A / Enter / 点击 换上
-//   B / Esc          关闭
+// 装备工作区 — 外观与配色子页（统一顶栏 y=0..80 下方：兵种/子模式次栏 + 左侧可旋转3D预览 + 右侧外观/主色/副色面板）。
+// 数据与编辑全在 armory_look_logic.h 的 LookEdit。
 #include "armory_look_logic.h"
 #include "armory_nav.h"
+#include "preview_camera.h"
 
 namespace crew::armory::lookview {
 namespace nav=crew::armory::nav;
+namespace rp=crew::roompreview;
 using look::LookEdit;
 
 namespace geo {
 inline constexpr skin::Rect kTitleBar=nav::kHeadingBar;
-inline constexpr skin::Rect kView3D{48,112,1000,944};
-inline constexpr skin::Rect kHole{56,160,992,936};       // the 3D shows through it (under the panel's caption)
-inline constexpr skin::Rect kList{1032,112,1872,944};
-inline constexpr float kX0=1056,kX1=1848,kHeadH=48,kTileH=52,kTileGap=8,kSectionGap=28;
+inline constexpr skin::Rect kSubBar{48,84,1872,128};
+inline constexpr skin::Rect kModeWeapons{1524,86,1692,126};
+inline constexpr skin::Rect kModeLook{1700,86,1872,126};
+inline skin::Rect ClassBtn(int i,int n) noexcept {
+    const int k=n>0 ? n : 1;
+    const float total=1420.f, gap=8.f, w=(total-gap*static_cast<float>(k-1))/static_cast<float>(k);
+    const float x=48.f+static_cast<float>(i)*(w+gap);
+    return skin::Rect{x,86,x+w,126};
+}
+
+inline constexpr skin::Rect kView3D{48,136,988,996};
+inline constexpr skin::Rect kHole{56,178,980,944};
+inline skin::Rect CamBtn(int k) noexcept {
+    const float w=86.f, gap=6.f, x1=kView3D.x1-12.f-static_cast<float>(rp::kCameraPresetCount-1-k)*(w+gap);
+    return skin::Rect{x1-w,952,x1,986};
+}
+inline constexpr skin::Rect kList{1016,136,1872,996};
+inline constexpr float kX0=1040,kX1=1848,kHeadH=48,kTileH=52,kTileGap=8,kSectionGap=28;
 inline constexpr int kOutfitColumns=3,kSwatchColumns=6;
 inline constexpr int Columns(int row) noexcept { return row==look::kRowOutfit ? kOutfitColumns : kSwatchColumns; }
-inline constexpr int TileRows(int) noexcept { return 2; }   // 6 outfits / 12 swatches
-// The section header of `row` (its label and current value) and the y its tiles start at.
+inline constexpr int TileRows(int) noexcept { return 2; }
 inline float SectionY(int row) noexcept {
     float y=kList.y0+24;
     for(int r=0;r<row;++r)
@@ -49,9 +55,13 @@ public:
     int Row() const noexcept { return row_; }
     int Item() const noexcept { return item_; }
     int Class() const noexcept { return cls_; }
+    rp::ViewCamera Camera() const noexcept {
+        return camPreset_==0 ? rp::CameraOf(freeLook_) : rp::kCameraPresets[camPreset_];
+    }
 
     void Open(int,int cls) noexcept override {
         cls_=cls;row_=0;item_=0;hoverKnown_=false;
+        reqSwitch_=-1;reqClass_=-1;dragging_=false;
         if(edit_)edit_->Refresh();
         Place();
     }
@@ -59,10 +69,34 @@ public:
         if(!edit_)return false;
         const Input& in=*k.in;
         const bool* press=k.press;
-        edit_->Refresh();   // GameStatus may have changed elsewhere (a preset switch, the room's sync)
+        edit_->Refresh();
         if(k.cls!=cls_){cls_=k.cls;Place();}
+        // Rotatable 3D preview
+        if(preview_){
+            if(in.lookX!=0.f || in.lookY!=0.f){
+                const float dt=in.dt>0.f && in.dt<0.1f ? in.dt : 1.f/60.f;
+                camPreset_=0;
+                rp::Turn(&freeLook_,in.lookX*rp::kLookStickRad*dt,in.lookY*rp::kLookStickRad*dt,0.f);
+            }
+            if(in.pointer && press[kMouseLeft] && geo::kHole.Contains(in.x,in.y)){
+                dragging_=true;dragX_=in.x;dragY_=in.y;
+            }
+            if(!in.held[kMouseLeft] || !in.pointer)dragging_=false;
+            if(dragging_ && (in.x!=dragX_ || in.y!=dragY_)){
+                camPreset_=0;
+                rp::Turn(&freeLook_,(in.x-dragX_)*rp::kLookRadPerUnit,(in.y-dragY_)*rp::kLookRadPerUnit,0.f);
+                dragX_=in.x;dragY_=in.y;
+            }
+            if(in.wheel && in.pointer && geo::kHole.Contains(in.x,in.y)){
+                camPreset_=0;
+                rp::Zoom(&freeLook_,in.wheel,0.f);
+            }
+        }
         const int rows=edit_->Rows(cls_);
-        if(rows<=0)return false;
+        if(rows<=0){
+            if(in.pointer && press[kMouseLeft])return ClickSubBar(in.x,in.y);
+            return false;
+        }
         if(row_>=rows){row_=rows-1;Place();}
         bool took=false;
         const int dy=(press[kDown] || press[kKeyS] ? 1 : 0)-(press[kUp] || press[kKeyW] ? 1 : 0);
@@ -79,15 +113,24 @@ public:
             hoverKnown_=true;hoverX_=in.x;hoverY_=in.y;
             int r=-1,i=-1;
             const bool on=TileAt(in.x,in.y,&r,&i);
-            if(moved && on){row_=r;item_=i;}
-            if(press[kMouseLeft]){
-                if(on){row_=r;item_=i;Use();took=true;}
-                else took=geo::kList.Contains(in.x,in.y) || geo::kTitleBar.Contains(in.x,in.y);
+            if(moved && on && !dragging_){row_=r;item_=i;}
+            if(press[kMouseLeft] && !dragging_){
+                if(ClickSubBar(in.x,in.y)){took=true;}
+                else{
+                    bool hitCam=false;
+                    if(preview_){
+                        for(int c=0;c<rp::kCameraPresetCount;++c)
+                            if(geo::CamBtn(c).Contains(in.x,in.y)){camPreset_=c;hitCam=true;took=true;break;}
+                    }
+                    if(!hitCam){
+                        if(on){row_=r;item_=i;Use();took=true;}
+                        else took=geo::kList.Contains(in.x,in.y) || geo::kView3D.Contains(in.x,in.y) || geo::kTitleBar.Contains(in.x,in.y);
+                    }
+                }
             }
         }
         return took;
     }
-    // The player's own model in the 3D panel: the preview on, the look readable, the player's class.
     bool Hole(skin::Rect* out) const noexcept override {
         if(!preview_ || !edit_ || !edit_->CanPreview(cls_))return false;
         if(out)*out=geo::kHole;
@@ -95,6 +138,8 @@ public:
     }
     bool StepsClass() const noexcept override { return true; }
     bool TakeNote(wchar_t* out,std::size_t cap) noexcept override { return edit_ && edit_->TakeNote(out,cap); }
+    int TakeSwitch() noexcept override { const int r=reqSwitch_;reqSwitch_=-1;return r; }
+    int TakeClass() noexcept override { const int r=reqClass_;reqClass_=-1;return r; }
     int Hints(uichrome::Key* out,int most) const noexcept override {
         using uichrome::Caps;
         const look::Texts* t=Texts();
@@ -104,7 +149,7 @@ public:
             Caps(t->hintRow,L"\x271A",nullptr,L"\x2191\x2193",nullptr),
             Caps(t->hintPick,nullptr,nullptr,L"\x2190\x2192",nullptr),
             Caps(t->hintUse,L"A",nullptr,L"Enter",nullptr),
-            Caps(t->hintClass,L"LT",L"RT",nullptr,nullptr),
+            Caps(t->hintClass,L"LT",L"RT",L"Z",L"C"),
             Caps(t->hintBack,L"B",nullptr,L"Esc",nullptr,true)};
         int n=0;
         for(int i=0;i<5 && n<most;++i){
@@ -117,6 +162,21 @@ public:
     void Build(Layer* base) const noexcept override {
         Layer& b=*base;
         const look::Texts* t=Texts();
+        // Sub-bar: 6 Class buttons + [武器装备] / [外观与配色] toggle
+        const int classes=edit_->Classes();
+        for(int i=0;i<classes && i<look::kClasses;++i){
+            const skin::Rect r=geo::ClassBtn(i,classes);
+            const bool cur=i==cls_;
+            skin::Button(&b.quads,r,cur);
+            b.Say(edit_->ClassName(i),(r.x0+r.x1)*0.5f,r.y0+8,20,skin::TextOn(cur),Align::centre,cur,r.W()-10);
+        }
+        skin::Button(&b.quads,geo::kModeWeapons,false);
+        b.Say(L"\x6B66\x5668\x88C5\x5907",(geo::kModeWeapons.x0+geo::kModeWeapons.x1)*0.5f,geo::kModeWeapons.y0+8,20,
+              skin::TextOn(false),Align::centre,false,geo::kModeWeapons.W()-10);
+        skin::Button(&b.quads,geo::kModeLook,true);
+        b.Say(L"\x5916\x89C2\x4E0E\x914D\x8272",(geo::kModeLook.x0+geo::kModeLook.x1)*0.5f,geo::kModeLook.y0+8,20,
+              skin::TextOn(true),Align::centre,true,geo::kModeLook.W()-10);
+
         skin::Rect hole{};
         const bool shown=Hole(&hole);
         if(shown){
@@ -128,17 +188,23 @@ public:
         }
         skin::Panel(&b.quads,geo::kList);
         if(!t)return;
-        wchar_t path[kTextMost]{};
-        nav::HeadingPath(t->hub,t->name,path,kTextMost);
-        nav::DrawHeading(b,geo::kTitleBar,nav::Heading{t->name,path,edit_->ClassName(cls_),760},true);
         const float x=geo::kView3D.x0+16,w=geo::kView3D.W()-32;
         if(!edit_->Ready() || edit_->Rows(cls_)<=0){
             b.Say(t->notReady,geo::kX0,geo::kList.y0+24,24,skin::kTextDim,Align::left,false,geo::kX1-geo::kX0);
             return;
         }
-        // the caption over the 3D: the class it shows, or why it shows nothing
         const wchar_t* caption=!preview_ ? t->previewOff : shown ? edit_->ClassName(cls_) : t->previewOther;
         b.Say(caption,x,geo::kView3D.y0+12,22,shown ? skin::kText : skin::kTextDim,Align::left,shown,w);
+        if(shown){
+            static constexpr const wchar_t* kCamNames[rp::kCameraPresetCount]={
+                L"\x81EA\x7531",L"\x6B63\x9762",L"\x4FA7\x9762",L"\x4FEF\x89C6",L"\x7279\x5199"};
+            for(int c=0;c<rp::kCameraPresetCount;++c){
+                const skin::Rect r=geo::CamBtn(c);
+                const bool on=c==camPreset_;
+                skin::Chip(&b.quads,r,on,false);
+                b.Say(kCamNames[c],(r.x0+r.x1)*0.5f,r.y0+6,16,skin::TextOn(on),Align::centre,on,r.W()-8);
+            }
+        }
         for(int r=0;r<edit_->Rows(cls_);++r)DrawSection(b,*t,r);
     }
 
@@ -148,9 +214,13 @@ private:
     int cls_=-1,row_=0,item_=0;
     bool hoverKnown_=false;
     float hoverX_=0,hoverY_=0;
+    int reqSwitch_=-1, reqClass_=-1;
+    int camPreset_=0;
+    rp::FreeLook freeLook_{};
+    bool dragging_=false;
+    float dragX_=0, dragY_=0;
 
     const look::Texts* Texts() const noexcept { return edit_ ? edit_->Words() : nullptr; }
-    // The cursor onto the row's current choice (none: the first).
     void Place() noexcept {
         if(!edit_)return;
         const int at=edit_->Current(cls_,row_);
@@ -162,6 +232,14 @@ private:
     }
     void Use() noexcept {
         if(item_>=0 && item_<edit_->Items(cls_,row_))edit_->Activate(cls_,row_,item_);
+    }
+    bool ClickSubBar(float x,float y) noexcept {
+        const int classes=edit_->Classes();
+        for(int i=0;i<classes && i<look::kClasses;++i)
+            if(geo::ClassBtn(i,classes).Contains(x,y)){reqClass_=i;return true;}
+        if(geo::kModeWeapons.Contains(x,y)){reqSwitch_=nav::kWeapons;return true;}
+        if(geo::kModeLook.Contains(x,y))return true;
+        return false;
     }
     bool TileAt(float x,float y,int* row,int* item) const noexcept {
         const int rows=edit_->Rows(cls_);
@@ -189,11 +267,11 @@ private:
             const bool current=i==edit_->Current(cls_,r);
             if(r==look::kRowOutfit){
                 skin::Button(&b.quads,c,current);
-                b.Say(it.label,(c.x0+c.x1)/2,c.y0+13,22,skin::TextOn(current),Align::centre,at,c.W()-12);
+                b.Say(it.label,(c.x0+c.x1)*0.5f,c.y0+13,22,skin::TextOn(current),Align::centre,at,c.W()-12);
             }else{
                 skin::Cell(&b.quads,c);
                 b.quads.Box(skin::Rect{c.x0+6,c.y0+6,c.x1-6,c.y1-6},it.chip);
-                if(current)b.Say(L"\x25C6",(c.x0+c.x1)/2,c.y0+12,24,skin::kText,Align::centre,true);
+                if(current)b.Say(L"\x25C6",(c.x0+c.x1)*0.5f,c.y0+12,24,skin::kText,Align::centre,true);
             }
             if(at)skin::Cursor(&b.quads,c);
         }

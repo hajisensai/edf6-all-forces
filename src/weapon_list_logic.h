@@ -523,6 +523,7 @@ struct SpecDiff {
     std::wstring label;
     std::optional<std::wstring> equipped,candidate;   // 值文字；缺一边为空
     int better=0;                 // +1 光标这把更好，-1 更差，0 相同、说不出或缺一边
+    int star=0,maxStar=0;         // 候选（或当前）首个带星级参数的星级进度
 };
 inline int CompareSpecLine(const SpecLine& a,const SpecLine& b) noexcept {
     const std::size_t n=(std::min)(a.params.size(),b.params.size());
@@ -547,6 +548,7 @@ inline std::vector<SpecDiff> CompareSpecs(const WeaponSpec* equipped,const Weapo
             SpecDiff d;
             d.label=c.label;
             d.candidate=FormatSpecLine(c);
+            for(const SpecParam& sp:c.params)if(sp.maxStar>0){d.star=sp.star;d.maxStar=sp.maxStar;break;}
             if(equipped)
                 for(std::size_t i=0;i<equipped->size();++i){
                     if(used[i] || (*equipped)[i].label!=c.label)continue;

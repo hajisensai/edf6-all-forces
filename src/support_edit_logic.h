@@ -371,6 +371,23 @@ public:
         if(p.item==s+1 && count>0)return rm::ResetUnit(model->menu,*Aim(p.row,0,0))==rm::Act::changed;
         return false;
     }
+    bool PromoteLeader(const ar::Pos& p) noexcept {
+        rm::Unit* u=UnitAt(p.row);
+        return u && rm::detail::PromoteSquadLeader(*u,p.item)==rm::Act::changed;
+    }
+    bool ApplySquadColour(const ar::Pos& p) noexcept {
+        rm::Unit* u=UnitAt(p.row);
+        return u && rm::detail::ApplySquadColour(*u,p.item)==rm::Act::changed;
+    }
+    bool SetSoldierColour(const ar::Pos& p,bool primary,std::int32_t colour) noexcept {
+        rm::Unit* u=UnitAt(p.row);
+        if(!u || p.item<0 || p.item>=u->squad.count)return false;
+        SupportLook& l=u->squad.look[p.item];
+        std::int32_t& dst=primary ? l.primary : l.secondary;
+        if(dst==colour)return false;
+        dst=colour;
+        return true;
+    }
     // The soldier at `p` as the 3D shows him (false: none: the unit's own load, ＋添加, 恢复默认).
     bool PreviewOf(const ar::Pos& p,rp::PreviewSpec* out) const noexcept {
         const rm::Unit* u=UnitAt(p.row);
@@ -605,16 +622,61 @@ public:
         default:return false;
         }
     }
-    // A crew's soldier, or the vehicle as its loadout makes it: the unified file the battle spawns (its loaded variant
-    // EDF6VC_LO_*, else its base; every one carries the menu's keys, room_preview_logic.h VehicleUnified). A loadout
-    // edited and not yet generated has no file: nothing shown (the drawer says so).
+    bool DuplicatePylon(const ar::Pos& p) noexcept {
+        rm::Unit* u=UnitAt(p.row);
+        if(!u)return false;
+        const ItemRef it=ItemOf(*u,p.item);
+        return it.kind==It::pylon && rm::detail::DuplicatePylon(*u,it.row-1)==rm::Act::changed;
+    }
+    bool DeletePylon(const ar::Pos& p) noexcept {
+        const rm::Unit* u0=UnitAt(p.row);
+        if(!u0)return false;
+        const ItemRef it=ItemOf(*u0,p.item);
+        if(it.kind!=It::pylon)return false;
+        rm::Unit* u=Aim(p.row,it.row,0);
+        return rm::detail::RemovePylon(model->menu,*u)==rm::Act::changed;
+    }
+    bool SetCrewColour(const ar::Pos& p,bool primary,std::int32_t colour) noexcept {
+        rm::Unit* u=UnitAt(p.row);
+        if(!u || !u->hasCrew)return false;
+        u->crew.set=true;
+        std::int32_t& dst=primary ? u->crew.look.primary : u->crew.look.secondary;
+        if(dst==colour)return false;
+        dst=colour;
+        return true;
+    }
+    // True when an edited vehicle loadout's variant .SGO is not yet generated while its base 3D model is available.
+    bool ModelPending(const ar::Pos& p) const noexcept {
+        const rm::Unit* u=UnitAt(p.row);
+        if(!u)return false;
+        const ItemRef it=ItemOf(*u,p.item);
+        if(it.kind==It::crew)return false;
+        bool there=false;
+        return VehicleModelOf(model->env,*u,nullptr,&there) && !there && u->vehicle.On();
+    }
+    // A crew's soldier, or the vehicle as its loadout makes it: if an edited variant's .SGO is not yet generated, fall
+    // back to the base vehicle model (never blacking out the 3D viewport) so the user keeps rotating while building.
     bool PreviewOf(const ar::Pos& p,rp::PreviewSpec* out) const noexcept {
         const rm::Unit* u=UnitAt(p.row);
         if(!u)return false;
         const ItemRef it=ItemOf(*u,p.item);
         if(it.kind==It::crew){if(out)*out=roomui::CrewPreview(model->menu,*u,model->env.kinds);return true;}
+        rp::PreviewSpec spec{};
         bool there=false;
-        return VehicleModelOf(model->env,*u,out,&there) && there;
+        if(!VehicleModelOf(model->env,*u,&spec,&there))return false;
+        if(there){if(out)*out=spec;return true;}
+        // Fallback to base vehicle model when variant file isn't generated yet
+        if(spec.load.On()){
+            rp::PreviewSpec base=spec;
+            base.load=VehicleLoadout{};
+            wchar_t file[96]{};
+            if(roompreview::VehicleFileOf(base.body,base.load,false,file,sizeof(file)/sizeof(file[0])) &&
+               (!model->env.fileThere || model->env.fileThere(file))){
+                if(out)*out=base;
+                return true;
+            }
+        }
+        return false;
     }
 };
 

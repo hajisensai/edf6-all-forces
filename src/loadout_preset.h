@@ -356,6 +356,14 @@ inline bool RememberMission(Book& b,std::string_view mission,int index) {
     b.missions.insert(it,{k,index});
     return true;
 }
+inline bool ForgetMission(Book& b,std::string_view mission) {
+    if(!ValidMissionKey(detail::Trim(mission)))return false;
+    const std::string k=MissionKey(mission);
+    auto it=std::lower_bound(b.missions.begin(),b.missions.end(),k,[](const auto& m,const std::string& x){return m.first<x;});
+    if(it==b.missions.end() || it->first!=k)return false;
+    b.missions.erase(it);
+    return true;
+}
 // A new preset `name` holding `support` (CaptureSupport) and `loadout`, appended; its index, -1 when the book is full or
 // the preset invalid.
 inline int AddPreset(Book& b,const std::string& name,std::vector<Entry> support,const Player& loadout) {

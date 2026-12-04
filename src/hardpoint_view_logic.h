@@ -1,16 +1,6 @@
 #pragma once
-// 整备的「载具 / 机甲」抽屉（设计稿 Vehicle.dc.html）：左边分组列表（机甲单独放最前，不再藏在「我召唤的·机甲」里；我召唤的、
-// 战机、地面载具、乘员；已改 / 本房间禁用标记），中间 3D 与挂点图（挂点位置用 menu_callouts 的骨骼投影，按编号标在模型上；
-// 投影不到时机甲按位置示意、战机列在右边，并写明），下面载重条，右边这台的挂点 / 项目列表（编号与图上一致）和所选项的字段。
-// 数据与规则全在 support_edit_logic.h 的 VehicleEdit（项目、字段、编辑、保存批次、3D 规格、CalloutSpots、联机时开房者规则），
-// 这里只是抽屉的光标、3D 视口（Viewport）与画面；标题区是 armory_nav.h 的 DrawHeading。
-//
-// 键位（抽屉外壳 armory_nav.h 管预设、Ctrl+Z、出击、关闭）：
-//   列表   ↑↓ / W S / 滚轮 选载具，→ / A 进挂点列表，LB RB / Q E 跳分组
-//   挂点   ↑↓ 选，A：有字段进字段、否则执行（＋添加挂架 / 恢复默认 / 改装），← / B 回列表
-//   字段   ↑↓ 选，← → / 滚轮改，A 执行（移除），B 回挂点
-//   LT RT / Z C / 点击 换镜头；拖动 / 右摇杆转、滚轮（在 3D 上）缩放（Viewport::Look）；点图上的挂点选中它
-//   B / Esc 在列表上关抽屉
+// 装配工作区 — 载具 / 自定义机甲与载具 / 乘员子页（统一顶栏 y=0..80 下方：装配子模式次栏 + 左分组列表 + 中3D挂点图与分段载重条 + 右明细与字段）。
+// 数据与规则全在 support_edit_logic.h 的 VehicleEdit。
 #include "armory_nav.h"
 #include "support_edit_logic.h"
 
@@ -18,10 +8,9 @@ namespace crew::supportpages::hardpointview {
 namespace nav=crew::armory::nav;
 
 enum Group : int { kGroupMech, kGroupOwn, kGroupJets, kGroupGround, kGroupCrew, kGroups };
-// The list's group of unit `u`: the mech first (promoted out of 我召唤的), the player's own summons, the jets, the ground
-// vehicles (the tanks), the crews.
+// The list's group of unit `u`: ALL custom parts builds (OWN_MECH, OWN_GROUND, OWN_CRAWLER) promoted first!
 inline int GroupOf(const rm::Unit& u) noexcept {
-    if(rm::IsMech(u))return kGroupMech;
+    if(rm::IsParts(u))return kGroupMech;
     if(rm::IsCrewUnit(u))return kGroupCrew;
     if(u.key && std::wcsncmp(u.key,L"OWN_",4)==0)return kGroupOwn;
     return rm::IsTank(u) ? kGroupGround : kGroupJets;
@@ -34,15 +23,24 @@ inline Tx GroupName(int g) noexcept {
 
 namespace geo {
 inline constexpr skin::Rect kTitleBar=nav::kHeadingBar;
-inline constexpr skin::Rect kList{48,112,560,1000};
-inline constexpr float kLineX0=64,kLineX1=544,kLineY0=128,kLinePitch=46,kLineH=42;
+// [装配] Sub-bar (y = 84..128): 4 sub-modes
+inline constexpr int kSubTabs=4;
+inline skin::Rect SubTab(int i) noexcept {
+    const float w=240.f, gap=10.f, x=48.f+static_cast<float>(i)*(w+gap);
+    return skin::Rect{x,86,x+w,126};
+}
+
+inline constexpr skin::Rect kList{48,136,560,996};
+inline constexpr float kLineX0=64,kLineX1=544,kLineY0=152,kLinePitch=44,kLineH=40;
 inline constexpr int kLinesShown=18;
-inline constexpr skin::Rect kView3D{584,112,1344,864};
-inline constexpr skin::Rect kHole{592,152,1336,856};
-inline constexpr skin::Rect kWeight{584,880,1344,1000};
-inline constexpr skin::Rect kDetails{1368,112,1872,1000};
-inline constexpr float kItemX0=1384,kItemX1=1856,kItemY0=200,kItemPitch=50,kItemH=46;
-inline constexpr float kFieldY0=680,kFieldPitch=54,kFieldH=50;
+inline constexpr skin::Rect kView3D{584,136,1344,864};
+inline constexpr skin::Rect kHole{592,176,1336,856};
+inline constexpr skin::Rect kWeight{584,878,1344,996};
+inline constexpr skin::Rect kDetails{1368,136,1872,996};
+inline constexpr float kItemX0=1384,kItemX1=1856,kItemY0=214,kItemPitch=44,kItemH=40;
+inline constexpr skin::Rect kBtnDupPylon{1384,650,1614,686};
+inline constexpr skin::Rect kBtnDelPylon{1626,650,1856,686};
+inline constexpr float kFieldY0=698,kFieldPitch=52,kFieldH=48;
 inline skin::Rect Line(int v) noexcept {
     const float y=kLineY0+kLinePitch*static_cast<float>(v);
     return skin::Rect{kLineX0,y,kLineX1,y+kLineH};
@@ -61,16 +59,13 @@ class HardpointView final : public nav::DrawerView {
 public:
     void Attach(VehicleEdit* edit,bool preview=true) noexcept {
         page_=edit;preview_=preview;
-        vp_.area=geo::kHole;   // the view's Look and the runtime's placement use this drawer's 3D panel
+        vp_.area=geo::kHole;
     }
-    // The 3D viewport (its camera, 自由 turned by hand, the panel it shows in): the runtime places the model by it.
     const Viewport& View() const noexcept { return vp_; }
-    // The cursor (row: VehicleEdit's unit row; item: its item; field: the item's field while Region() is 2).
     const ar::Pos& At() const noexcept { return pos_; }
-    const ar::Pos& PreviewAt() const noexcept { return pos_; }   // what the 3D shows (the crew item: his soldier)
+    const ar::Pos& PreviewAt() const noexcept { return pos_; }
     int Region() const noexcept { return region_; }   // 0 the list, 1 the unit's items, 2 the item's fields
     int Top() const noexcept { return top_; }
-    // The list as drawn: each line a group header (row -1, its group) or a unit row.
     struct ListLine { int group=0; int row=-1; };
     int List(ListLine* out,int most) const noexcept {
         int n=0;
@@ -90,13 +85,16 @@ public:
 
     void Open(int row,int) noexcept override {
         pos_=ar::Pos{0,row,0,0};
-        region_=0;top_=0;hoverKnown_=false;
+        region_=0;top_=0;hoverKnown_=false;hoverListRow_=-1;reqSwitch_=-1;
         Settle();
     }
     bool Frame(const nav::DrawerKeys& k) noexcept override {
         const ar::Input& in=*k.in;
         const bool* press=k.press;
-        if(!page_ || page_->Rows()<=0)return false;
+        if(!page_ || page_->Rows()<=0){
+            if(in.pointer && press[ar::kMouseLeft])return ClickSubBar(in.x,in.y);
+            return false;
+        }
         Settle();
         bool took=false;
         const int looked=preview_ ? vp_.Look(in,Hole(nullptr),page_->StandYaw()) : 0;
@@ -109,6 +107,10 @@ public:
         const int dx=(press[ar::kRight] ? 1 : 0)-(press[ar::kLeft] ? 1 : 0);
         const bool overList=in.pointer && geo::kList.Contains(in.x,in.y);
         const bool overDetails=in.pointer && geo::kDetails.Contains(in.x,in.y);
+        // 1-key Delete on a pylon (when in item or field region)
+        if(press[ar::kDelete] && region_>=1){
+            if(page_->DeletePylon(pos_)){took=true;Settle();}
+        }
         if(region_==0){
             if(dy)StepUnit(dy);
             if(wheel && overList)StepUnit(wheel>0 ? -1 : 1);
@@ -142,6 +144,8 @@ public:
         return took;
     }
     bool Commit(wchar_t* why,std::size_t cap) noexcept override { return !page_ || page_->Commit(why,cap); }
+    bool HasPendingEdits() const noexcept override { return page_ && page_->Pending(); }
+    int TakeSwitch() noexcept override { const int r=reqSwitch_;reqSwitch_=-1;return r; }
     bool Hole(ar::skin::Rect* out) const noexcept override {
         const Env* e=page_ ? page_->EnvOf() : nullptr;
         if(!preview_ || !e || !e->previewOn || !page_->PreviewOf(pos_,nullptr))return false;
@@ -155,7 +159,7 @@ public:
             region_==2 ? Caps(hudtext::Tr(first),L"\x271A",nullptr,L"\x2190\x2192",nullptr)
                        : Caps(hudtext::Tr(first),L"\x271A",nullptr,L"\x2191\x2193",nullptr),
             Caps(hudtext::Tr(Tx::armoryHpHintEnter),L"A",nullptr,L"Enter",nullptr),
-            Caps(hudtext::Tr(Tx::armoryHpHintGroup),L"LB",L"RB",L"Q",L"E"),
+            Caps(L"\x5220\x9664\x6302\x67B6",nullptr,nullptr,L"Del",nullptr),
             Caps(hudtext::Tr(Tx::armoryUnitHintCam),L"LT",L"RT",L"Z",L"C"),
             Caps(hudtext::Tr(Tx::armoryUnitHintBack),L"B",nullptr,L"Esc",nullptr,true)};
         int n=0;
@@ -164,6 +168,22 @@ public:
     }
     void Build(ar::Layer* base) const noexcept override {
         ar::Layer& b=*base;
+        // [装配] Sub-bar
+        const rm::Unit* curU=Unit();
+        const int curGroup=curU ? GroupOf(*curU) : kGroupMech;
+        const int activeSub=curGroup==kGroupMech ? 0 : curGroup==kGroupCrew ? 3 : 1;
+        static constexpr const wchar_t* kSubNames[geo::kSubTabs]={
+            L"\x673A\x7532\x4E0E\x81EA\x5B9A\x4E49\x8F7D\x5177",
+            L"\x6218\x673A\x4E0E\x5766\x514B\x6302\x8F7D",
+            L"\x652F\x63F4\x5C0F\x961F\x7F16\x6210",
+            L"\x652F\x63F4\x4E58\x5458\x914D\x8272"};
+        for(int i=0;i<geo::kSubTabs;++i){
+            const skin::Rect r=geo::SubTab(i);
+            const bool on=i==activeSub;
+            skin::Button(&b.quads,r,on);
+            b.Say(kSubNames[i],(r.x0+r.x1)*0.5f,r.y0+9,19,skin::TextOn(on),ar::Align::centre,on,r.W()-12);
+        }
+
         skin::Rect hole{};
         const bool shown=Hole(&hole);
         if(shown){
@@ -173,15 +193,11 @@ public:
         }else{
             skin::Panel(&b.quads,geo::kView3D);
         }
-        wchar_t path[ar::kTextMost]{};
-        nav::HeadingPath(hudtext::Tr(Tx::armoryHubTitle),hudtext::Tr(Tx::armoryHpTitle),path,ar::kTextMost);
-        nav::DrawHeading(b,geo::kTitleBar,nav::Heading{hudtext::Tr(Tx::armoryHpTitle),path,nullptr,600},true);
         DrawList(b);
-        const rm::Unit* u=Unit();
-        if(!u)return;
-        DrawView(b,*u,shown);
-        DrawWeight(b,*u);
-        DrawDetails(b,*u);
+        if(!curU)return;
+        DrawView(b,*curU,shown);
+        DrawWeight(b,*curU);
+        DrawDetails(b,*curU);
     }
 
 private:
@@ -192,6 +208,8 @@ private:
     int region_=0,top_=0;
     bool hoverKnown_=false;
     float hoverX_=0,hoverY_=0;
+    int hoverListRow_=-1;
+    int reqSwitch_=-1;
 
     const rm::Unit* Unit() const noexcept { return page_ ? page_->UnitOfRow(pos_.row) : nullptr; }
     int Items() const noexcept { return page_ ? page_->Items(pos_) : 0; }
@@ -202,14 +220,17 @@ private:
         for(int i=0;i<n;++i)if(l[i].row==row)return i;
         return -1;
     }
-    // The next / previous unit in the list's order (headers skipped).
     void StepUnit(int d) noexcept {
         ListLine l[rm::kMostUnits+kGroups];
         const int n=List(l,rm::kMostUnits+kGroups);
         for(int i=LineOf(pos_.row)+d;i>=0 && i<n;i+=d)
             if(l[i].row>=0){SetUnit(l[i].row);return;}
     }
-    // The first unit of the next / previous group there is (wrapping).
+    void JumpToGroup(int g) noexcept {
+        ListLine l[rm::kMostUnits+kGroups];
+        const int n=List(l,rm::kMostUnits+kGroups);
+        for(int i=0;i<n;++i)if(l[i].group==g && l[i].row>=0){SetUnit(l[i].row);return;}
+    }
     void JumpGroup(int d) noexcept {
         ListLine l[rm::kMostUnits+kGroups];
         const int n=List(l,rm::kMostUnits+kGroups);
@@ -238,30 +259,28 @@ private:
         }
         if(region_<2)pos_.field=0;
         if(region_==0)pos_.item=0;
-        // the list scrolled to the cursor
         ListLine l[rm::kMostUnits+kGroups];
         const int n=List(l,rm::kMostUnits+kGroups);
         const int at=LineOf(pos_.row);
-        if(at>=0 && at<top_+1)top_=at>0 && l[at-1].row<0 ? at-1 : at;   // its group's header shown with the first
+        if(at>=0 && at<top_+1)top_=at>0 && l[at-1].row<0 ? at-1 : at;
         if(at>=top_+geo::kLinesShown)top_=at-geo::kLinesShown+1;
         top_=ar::detail::Clamp(top_,0,n>geo::kLinesShown ? n-geo::kLinesShown : 0);
     }
     int Spots(const rm::Unit& u,CalloutSpot* s) const noexcept {
         return CalloutSpots(*page_->EnvOf(),u,Hole(nullptr),s,geo::kHole);
     }
-    // The hardpoint number item `item` has on the model's map (0: none).
     int NumberOf(const CalloutSpot* s,int spots,int item) const noexcept {
         for(int k=0;k<spots;++k)if(s[k].item==item)return k+1;
         return 0;
     }
+    // Hover NEVER steals selected unit from left list (only highlights visually); clicking selects unit!
     void Hover(float x,float y) noexcept {
-        for(int v=0;v<geo::kLinesShown;++v){
-            ListLine l[rm::kMostUnits+kGroups];
-            const int n=List(l,rm::kMostUnits+kGroups);
-            if(top_+v>=n)break;
+        hoverListRow_=-1;
+        ListLine l[rm::kMostUnits+kGroups];
+        const int n=List(l,rm::kMostUnits+kGroups);
+        for(int v=0;v<geo::kLinesShown && top_+v<n;++v){
             if(geo::Line(v).Contains(x,y) && l[top_+v].row>=0){
-                if(l[top_+v].row!=pos_.row)SetUnit(l[top_+v].row);
-                region_=0;
+                hoverListRow_=l[top_+v].row;
                 return;
             }
         }
@@ -270,7 +289,21 @@ private:
         const int fields=region_>=1 ? Fields() : 0;
         for(int f=0;f<fields;++f)if(geo::Field(f).Contains(x,y)){region_=2;pos_.field=f;return;}
     }
+    bool ClickSubBar(float x,float y) noexcept {
+        for(int i=0;i<geo::kSubTabs;++i){
+            if(!geo::SubTab(i).Contains(x,y))continue;
+            if(i==0)JumpToGroup(kGroupMech);
+            else if(i==1){
+                JumpToGroup(kGroupJets);
+                if(const rm::Unit* u=Unit();!u || GroupOf(*u)==kGroupMech)JumpToGroup(kGroupGround);
+            }else if(i==2){reqSwitch_=nav::kSquads;}
+            else if(i==3)JumpToGroup(kGroupCrew);
+            return true;
+        }
+        return false;
+    }
     bool Click(float x,float y) noexcept {
+        if(ClickSubBar(x,y))return true;
         for(int c=0;c<rp::kCameraPresetCount;++c)
             if(CamButton(c,geo::kHole).Contains(x,y)){vp_.SetCamera(c);return true;}
         if(const rm::Unit* u=Unit()){
@@ -283,9 +316,23 @@ private:
                     return true;
                 }
             }
+            // Quick Pylon Duplicate / Delete buttons
+            if(region_>=1 && ItemAt(*u).kind==It::pylon){
+                if(geo::kBtnDupPylon.Contains(x,y)){page_->DuplicatePylon(pos_);return true;}
+                if(geo::kBtnDelPylon.Contains(x,y)){page_->DeletePylon(pos_);return true;}
+            }
         }
-        for(int v=0;v<geo::kLinesShown;++v)
-            if(geo::Line(v).Contains(x,y)){region_=0;return true;}   // Hover picked it
+        {
+            ListLine l[rm::kMostUnits+kGroups];
+            const int n=List(l,rm::kMostUnits+kGroups);
+            for(int v=0;v<geo::kLinesShown && top_+v<n;++v){
+                if(geo::Line(v).Contains(x,y) && l[top_+v].row>=0){
+                    SetUnit(l[top_+v].row);
+                    region_=0;
+                    return true;
+                }
+            }
+        }
         const int items=Items();
         for(int i=0;i<items;++i){
             if(!geo::Item(i).Contains(x,y))continue;
@@ -301,7 +348,7 @@ private:
             ar::Line l;
             page_->FieldLine(pos_,&l);
             if(l.acts)page_->Activate(pos_);
-            else if(l.steps)page_->Step(pos_,x<geo::Field(f).x0+geo::Field(f).W()/2 ? -1 : 1);
+            else if(l.steps)page_->Step(pos_,x<geo::Field(f).x0+geo::Field(f).W()*0.5f ? -1 : 1);
             return true;
         }
         return geo::kTitleBar.Contains(x,y) || geo::kDetails.Contains(x,y) || geo::kList.Contains(x,y);
@@ -312,12 +359,12 @@ private:
         const HostRule& r=page_->RuleOfRow(row);
         float x=x1;
         if(e.online && e.rulesKnown && r.listed && !r.enabled){
-            b.Say(hudtext::Tr(Tx::armoryUnitDisabled),x,y,18,kRuleOffColour,ar::Align::right,true,170);
-            x-=180;
+            b.Say(hudtext::Tr(Tx::armoryUnitDisabled),x,y,17,kRuleOffColour,ar::Align::right,true,150);
+            x-=160;
         }
         if(rm::UnitChanged(u)){
-            b.quads.Box(skin::Rect{x-72,y-2,x,y+24},0xFFF0C010u);
-            b.Say(hudtext::Tr(Tx::armoryUnitChanged),x-36,y,18,skin::kTextDark,ar::Align::centre,true,68);
+            b.quads.Box(skin::Rect{x-66,y-2,x,y+22},0xFFF0C010u);
+            b.Say(hudtext::Tr(Tx::armoryUnitChanged),x-33,y,17,skin::kTextDark,ar::Align::centre,true,62);
         }
     }
     void DrawList(ar::Layer& b) const noexcept {
@@ -328,23 +375,28 @@ private:
             const ListLine& ln=l[top_+v];
             const skin::Rect r=geo::Line(v);
             if(ln.row<0){
-                b.Say(hudtext::Tr(GroupName(ln.group)),r.x0+4,r.y0+12,20,skin::kCursor,ar::Align::left,true,r.W()-8);
+                b.Say(hudtext::Tr(GroupName(ln.group)),r.x0+4,r.y0+10,19,skin::kCursor,ar::Align::left,true,r.W()-8);
                 continue;
             }
             const rm::Unit* u=page_->UnitOfRow(ln.row);
             if(!u)continue;
             const bool at=ln.row==pos_.row;
+            const bool hovered=ln.row==hoverListRow_ && !at;
             skin::Cell(&b.quads,r);
-            ar::Line line;
-            page_->RowLine(ln.row,&line);
-            b.Say(line.label,r.x0+14,r.y0+10,22,line.dim ? skin::kTextDim : skin::kText,ar::Align::left,at,r.W()-210);
-            Tags(b,*u,ln.row,r.x1-10,r.y0+10);
+            if(hovered)detail::Frame(&b.quads,r,0x80EDE6D2u,1.5f);
+            wchar_t name[ar::kTextMost]{};
+            roomdialog::UnitPlainName(*u,name,ar::kTextMost);
+            const HostRule& hr=page_->RuleOfRow(ln.row);
+            const Env& e=*page_->EnvOf();
+            const bool dim=e.online && e.rulesKnown && hr.listed && !hr.enabled;
+            b.Say(name,r.x0+14,r.y0+9,20,dim ? skin::kTextDim : skin::kText,ar::Align::left,at,r.W()-190);
+            Tags(b,*u,ln.row,r.x1-10,r.y0+9);
             if(at && region_==0)skin::Cursor(&b.quads,r);
             else if(at)detail::Frame(&b.quads,r,skin::kCursor);
         }
-        if(top_>0)b.Say(L"\x25B2",(geo::kLineX0+geo::kLineX1)/2,geo::kList.y0-2,16,skin::kTextDim,ar::Align::centre);
+        if(top_>0)b.Say(L"\x25B2",(geo::kLineX0+geo::kLineX1)*0.5f,geo::kList.y0-2,16,skin::kTextDim,ar::Align::centre);
         if(top_+geo::kLinesShown<n)
-            b.Say(L"\x25BC",(geo::kLineX0+geo::kLineX1)/2,geo::kList.y1-22,16,skin::kTextDim,ar::Align::centre);
+            b.Say(L"\x25BC",(geo::kLineX0+geo::kLineX1)*0.5f,geo::kList.y1-22,16,skin::kTextDim,ar::Align::centre);
     }
     void DrawView(ar::Layer& b,const rm::Unit& u,bool shown) const noexcept {
         const Env& e=*page_->EnvOf();
@@ -354,33 +406,39 @@ private:
         const int spots=Spots(u,s);
         bool anchored=spots>0;
         for(int k=0;k<spots;++k)anchored=anchored && s[k].anchored;
-        // the caption: what the 3D and the hardpoint map show
         bool there=false;
         const bool model=VehicleModelOf(e,u,nullptr,&there);
         const bool crewShown=ItemAt(u).kind==It::crew;
         Tx caption=Tx::armoryHpOnModel;
         if(!preview_ || !e.previewOn)caption=Tx::spPreviewOff;
         else if(!shown)caption=model && !there ? Tx::spNotGenerated : Tx::armoryHpNoModel;
-        else if(crewShown)caption=Tx::armoryHpNoModel;   // not drawn: the crew's soldier is (his own caption-free view)
+        else if(crewShown)caption=Tx::armoryHpNoModel;
         else if(rm::IsTank(u))caption=Tx::spPylonsOffModel;
         else if(spots>0 && !anchored)caption=Tx::armoryHpSchematic;
         else if(spots==0)caption=Tx::armoryHpListed;
         if(!(shown && crewShown))
-            b.Say(hudtext::Tr(caption),x,v.y0+10,22,caption==Tx::armoryHpOnModel ? skin::kText : skin::kTextDim,
+            b.Say(hudtext::Tr(caption),x,v.y0+10,20,caption==Tx::armoryHpOnModel ? skin::kText : skin::kTextDim,
                   ar::Align::left,false,w);
         if(shown){
             detail::Frame(&b.quads,geo::kHole,skin::CellEdge());
+            // Amber corner pill when showing base fallback model while edited variant builds in background
+            if(page_->ModelPending(pos_)){
+                const skin::Rect badge{geo::kHole.x1-310,geo::kHole.y0+10,geo::kHole.x1-10,geo::kHole.y0+42};
+                b.quads.Box(badge,0xE8382808u);
+                detail::Frame(&b.quads,badge,0xFFF0C010u,1.5f);
+                b.Say(L"\x914D\x7F6E\x5DF2\x6539 \x00B7 \x540E\x53F0\x751F\x6210\x6A21\x578B\x4E2D",
+                      (badge.x0+badge.x1)*0.5f,badge.y0+7,16,0xFFF5D060u,ar::Align::centre,true,badge.W()-12);
+            }
             static constexpr Tx kCams[rp::kCameraPresetCount]={Tx::spCamFree,Tx::spCamFront,Tx::spCamSide,Tx::spCamTop,
                                                                Tx::spCamClose};
             for(int c=0;c<rp::kCameraPresetCount;++c){
                 const skin::Rect r=CamButton(c,geo::kHole);
                 const bool at=c==vp_.CameraIndex();
                 skin::Tab(&b.quads,r,at);
-                b.Say(hudtext::Tr(kCams[c]),(r.x0+r.x1)/2,r.y0+6,20,skin::TextOn(at),ar::Align::centre,false,r.W()-8);
+                b.Say(hudtext::Tr(kCams[c]),(r.x0+r.x1)*0.5f,r.y0+6,19,skin::TextOn(at),ar::Align::centre,false,r.W()-8);
             }
         }
         if(shown && crewShown)return;
-        // the hardpoint map: each numbered, a leader from its box to its point on the model
         const ItemRef at=ItemAt(u);
         const bool mech=rm::IsMech(u);
         for(int k=0;k<spots;++k){
@@ -399,11 +457,11 @@ private:
             b.quads.Box(r,0xC0141310u);
             detail::Frame(&b.quads,r,c,sel ? 3.f : 1.f);
             wchar_t t[ar::kTextMost];
-            if(mech)detail::Put(t,L"%d %ls：%ls",k+1,roomdialog::PartsRowName(u.body,s[k].row),
+            if(mech)detail::Put(t,L"%d %ls\xFF1A%ls",k+1,roomdialog::PartsRowName(u.body,s[k].row),
                                 roomdialog::PartsValueName(u.vehicle,s[k].row));
             else {
                 const int i=s[k].row-1;
-                detail::Put(t,L"#%d %ls ×%d",i+1,roomdialog::StoreName(u.vehicle.store[i]),kRoundCounts[u.vehicle.rounds[i]&0xF]);
+                detail::Put(t,L"#%d %ls \x00D7%d",i+1,roomdialog::StoreName(u.vehicle.store[i]),kRoundCounts[u.vehicle.rounds[i]&0xF]);
             }
             b.Say(t,r.x0+8,r.y0+(r.H()-20)*0.5f,mech ? 18.f : 16.f,skin::kText,ar::Align::left,false,r.W()-16);
         }
@@ -414,13 +472,42 @@ private:
         const skin::Rect& p=geo::kWeight;
         skin::Panel(&b.quads,p);
         wchar_t t[ar::kTextMost];
-        detail::Put(t,hudtext::Tr(Tx::armoryHpLoad),mass,budget);
+        const int remain=budget-mass;
+        detail::Put(t,L"%ls  (\x5269\x4F59 %d kg)",hudtext::Tr(Tx::armoryHpLoad),remain>0 ? remain : 0);
+        // Format mass/budget into armoryHpLoad first
+        wchar_t base[ar::kTextMost];
+        detail::Put(base,hudtext::Tr(Tx::armoryHpLoad),mass,budget);
+        detail::Put(t,L"%ls  \x00B7  \x5269\x4F59 %d kg",base,remain>0 ? remain : 0);
         const bool over=mass>budget;
-        b.Say(t,p.x0+20,p.y0+16,22,over ? ar::kStatusWarn : skin::kText,ar::Align::left,true,p.W()-40);
-        const skin::Rect bar{p.x0+20,p.y0+62,p.x1-20,p.y0+90};
+        b.Say(t,p.x0+20,p.y0+14,20,over ? ar::kStatusWarn : skin::kText,ar::Align::left,true,p.W()-240);
+        // Explicit cap reason right-aligned when cannot add pylon
+        if(!rm::CanAddPylon(u)){
+            const wchar_t* reason=u.vehicle.count>=kPylonsMost
+                ? L"\x6302\x67B6\x5DF2\x6EE1 (\x4E0A\x9650 8)"
+                : L"\x5269\x4F59\x8F7D\x91CD\x4E0D\x8DB3";
+            b.Say(reason,p.x1-20,p.y0+16,18,ar::kStatusWarn,ar::Align::right,true,220);
+        }
+        // Segmented weight bar (each pylon gets its proportional colored segment)
+        const skin::Rect bar{p.x0+20,p.y0+56,p.x1-20,p.y0+86};
         b.quads.Box(bar,skin::CellFill());
-        const float f=mass<=0 ? 0.f : mass>=budget ? 1.f : static_cast<float>(mass)/static_cast<float>(budget);
-        if(f>0)b.quads.Box(skin::Rect{bar.x0,bar.y0,bar.x0+bar.W()*f,bar.y1},over ? ar::kStatusWarn : skin::kCursor);
+        static constexpr std::uint32_t kSegCol[8]={
+            0xFFE8A430u,0xFF56B4E9u,0xFF6CC070u,0xFFE07A5Fu,0xFFB48EEAu,0xFFF0D040u,0xFF4ECDC4u,0xFFFF6B6Bu};
+        if(u.vehicle.count>0 && budget>0){
+            float xCur=bar.x0;
+            const ItemRef at=ItemAt(u);
+            for(int i=0;i<u.vehicle.count && xCur<bar.x1;++i){
+                const StoreSpec* sp=LoadSpecOf(u.vehicle.store[i]);
+                const std::int32_t rnds=kRoundCounts[u.vehicle.rounds[i]&0xF];
+                const float wkg=sp ? burden::HolderLoad(*sp,rnds,rnds).kg : 0.f;
+                const float segW=bar.W()*wkg/static_cast<float>(budget);
+                const float xEnd=(xCur+segW)<bar.x1 ? (xCur+segW) : bar.x1;
+                const bool sel=region_>=1 && at.kind==It::pylon && at.row==i+1;
+                b.quads.Box(skin::Rect{xCur,bar.y0,xEnd-1.5f>xCur ? xEnd-1.5f : xEnd,bar.y1},
+                            over ? ar::kStatusWarn : kSegCol[i%8]);
+                if(sel)detail::Frame(&b.quads,skin::Rect{xCur,bar.y0-2,xEnd,bar.y1+2},0xFFFFFFFFu,2.f);
+                xCur=xEnd;
+            }
+        }
         detail::Frame(&b.quads,bar,skin::CellEdge());
     }
     ItemRef ItemAt(const rm::Unit& u) const noexcept { return VehicleEdit::ItemOf(u,pos_.item); }
@@ -428,24 +515,23 @@ private:
         const skin::Rect& d=geo::kDetails;
         skin::Panel(&b.quads,d);
         const float x=d.x0+16,w=d.W()-32;
-        ar::Line head;
-        page_->RowLine(pos_.row,&head);
-        b.Say(head.label,x,d.y0+18,26,skin::kText,ar::Align::left,true,w);
-        Tags(b,u,pos_.row,d.x1-16,d.y0+56);
-        // online: the host's rule for this call (read-only; a guest's until the host's word came: waiting)
+        wchar_t headName[ar::kTextMost]{};
+        roomdialog::UnitPlainName(u,headName,ar::kTextMost);
+        b.Say(headName,x,d.y0+16,24,skin::kText,ar::Align::left,true,w);
+        Tags(b,u,pos_.row,d.x1-16,d.y0+50);
         const Env& e=*page_->EnvOf();
         if(e.online){
             wchar_t rule[ar::kTextMost]{};
             bool refused=false;
             RuleText(e,page_->RuleOfRow(pos_.row),rule,ar::kTextMost,&refused);
-            b.Say(rule,x,d.y1-68,20,refused ? kRuleOffColour : skin::kText,ar::Align::left,true,w);
-            b.Say(hudtext::Tr(e.host ? Tx::spHostRules : Tx::spGuestRules),x,d.y1-38,16,skin::kTextDim,ar::Align::left,
+            b.Say(rule,x,d.y1-64,19,refused ? kRuleOffColour : skin::kText,ar::Align::left,true,w);
+            b.Say(hudtext::Tr(e.host ? Tx::spHostRules : Tx::spGuestRules),x,d.y1-36,15,skin::kTextDim,ar::Align::left,
                   false,w);
         }
         CalloutSpot s[kCalloutSpotsMost];
         const int spots=Spots(u,s);
         const int items=Items();
-        for(int i=0;i<items;++i){
+        for(int i=0;i<items && i<10;++i){
             const skin::Rect r=geo::Item(i);
             ar::Pos p=pos_;
             p.item=i;p.field=0;
@@ -454,16 +540,26 @@ private:
             const bool at=region_>=1 && pos_.item==i;
             skin::Cell(&b.quads,r);
             wchar_t label[ar::kTextMost];
-            const int number=rm::IsMech(u) ? NumberOf(s,spots,i) : 0;   // a pylon's own line has its #
+            const int number=rm::IsMech(u) ? NumberOf(s,spots,i) : 0;
             if(number>0)detail::Put(label,L"%d  %ls",number,l.label);
             else ar::CopyText(label,ar::kTextMost,l.label);
-            b.Say(label,r.x0+12,r.y0+11,20,l.dim ? skin::kTextDim : skin::kText,ar::Align::left,at,r.W()-140);
-            if(l.chip)b.quads.Box(skin::Rect{r.x1-140,r.y0+10,r.x1-112,r.y0+36},l.chip);
-            if(l.value[0])b.Say(l.value,r.x1-12,r.y0+12,20,skin::kTextDim,ar::Align::right,false,100);
+            b.Say(label,r.x0+12,r.y0+9,19,l.dim ? skin::kTextDim : skin::kText,ar::Align::left,at,r.W()-140);
+            if(l.chip)b.quads.Box(skin::Rect{r.x1-136,r.y0+8,r.x1-110,r.y0+32},l.chip);
+            if(l.value[0])b.Say(l.value,r.x1-12,r.y0+10,19,skin::kTextDim,ar::Align::right,false,100);
             if(at && region_==1)skin::Cursor(&b.quads,r);
             else if(at)detail::Frame(&b.quads,r,skin::kCursor);
         }
         if(region_<1)return;
+        // Quick Pylon Duplicate / Delete bar when on a pylon item
+        if(ItemAt(u).kind==It::pylon){
+            const bool canDup=rm::CanAddPylon(u);
+            skin::Button(&b.quads,geo::kBtnDupPylon,canDup ? uiskin::State::normal : uiskin::State::disable);
+            b.Say(L"\x590D\x5236\x6302\x67B6",(geo::kBtnDupPylon.x0+geo::kBtnDupPylon.x1)*0.5f,geo::kBtnDupPylon.y0+7,18,
+                  canDup ? skin::kText : skin::kTextDim,ar::Align::centre,true);
+            skin::Button(&b.quads,geo::kBtnDelPylon,false);
+            b.Say(L"\x79FB\x9664\x6302\x67B6 (Del)",(geo::kBtnDelPylon.x0+geo::kBtnDelPylon.x1)*0.5f,geo::kBtnDelPylon.y0+7,18,
+                  ar::kStatusWarn,ar::Align::centre,true);
+        }
         const int fields=Fields();
         for(int f=0;f<fields;++f){
             const skin::Rect r=geo::Field(f);
@@ -474,14 +570,14 @@ private:
             const bool at=region_==2 && pos_.field==f;
             skin::Cell(&b.quads,r);
             if(l.acts){
-                b.Say(l.label,(r.x0+r.x1)/2,r.y0+13,22,l.dim ? skin::kTextDim : skin::kText,ar::Align::centre,at,r.W()-24);
+                b.Say(l.label,(r.x0+r.x1)*0.5f,r.y0+12,20,l.dim ? skin::kTextDim : skin::kText,ar::Align::centre,at,r.W()-24);
             }else{
-                b.Say(l.label,r.x0+12,r.y0+13,20,skin::kTextDim,ar::Align::left,false,150);
+                b.Say(l.label,r.x0+12,r.y0+12,19,skin::kTextDim,ar::Align::left,false,150);
                 wchar_t value[ar::kTextMost];
                 if(l.steps)detail::Put(value,L"\x25C0  %ls  \x25B6",l.value);
                 else ar::CopyText(value,ar::kTextMost,l.value);
-                if(l.chip)b.quads.Box(skin::Rect{r.x0+160,r.y0+11,r.x0+186,r.y0+37},l.chip);
-                b.Say(value,r.x1-12,r.y0+13,20,skin::kText,ar::Align::right,at,r.W()-210);
+                if(l.chip)b.quads.Box(skin::Rect{r.x0+160,r.y0+10,r.x0+186,r.y0+36},l.chip);
+                b.Say(value,r.x1-12,r.y0+12,19,skin::kText,ar::Align::right,at,r.W()-210);
             }
             if(at)skin::Cursor(&b.quads,r);
         }

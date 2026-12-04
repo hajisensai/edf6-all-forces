@@ -241,6 +241,7 @@ public:
     bool FavouritesOnly() const noexcept { return favouritesOnly_; }
     void SetFavouritesOnly(bool on) noexcept { favouritesOnly_=on;++gen_; }
     void StartTyping() noexcept { typing_=true; }
+    void ClearSearch() noexcept { typing_=false; if(!search_.empty()){search_.clear();++gen_;} }
     std::vector<wlist::SpecDiff> Compare(const Pos& p) const { return Diffs(p); }
     // 行的名字（系列行是系列名），不带列表的标记。
     std::wstring NameOf(const wlist::Line& ln) const {

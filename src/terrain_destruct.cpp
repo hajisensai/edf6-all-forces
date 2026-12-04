@@ -1679,13 +1679,23 @@ std::uint64_t ComputeFingerprint() noexcept {
     return files.empty() ? 0 : (v ? v : 1);
 }
 std::atomic<std::uint64_t> fingerprint{0};
+std::atomic<bool> fingerprintComputed{false};
 }  // namespace
 
-std::uint64_t TerrainDestructFingerprint() noexcept { return fingerprint.load(); }
+std::uint64_t TerrainDestructFingerprint() noexcept {
+    if(!fingerprintComputed.load(std::memory_order_acquire)) {
+        const std::uint64_t v=ComputeFingerprint();
+        fingerprint.store(v,std::memory_order_release);
+        fingerprintComputed.store(true,std::memory_order_release);
+        return v;
+    }
+    return fingerprint.load(std::memory_order_acquire);
+}
 
 bool InstallTerrainDestruct() noexcept {
     // Installed whatever the ini says: a guest digs as its host does (Digging), offline the ini decides.
-    fingerprint=ComputeFingerprint();
+    fingerprint.store(ComputeFingerprint(),std::memory_order_release);
+    fingerprintComputed.store(true,std::memory_order_release);
     Log("TERRAINDIG installed map data fingerprint %016llx (ini TerrainDestruction=%d: offline / hosting %s)",
         static_cast<unsigned long long>(fingerprint.load()),Cfg().terrainDestruction ? 1 : 0,
         Cfg().terrainDestruction ? "digs" : "does not dig");

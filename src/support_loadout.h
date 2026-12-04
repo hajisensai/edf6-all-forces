@@ -58,7 +58,7 @@ inline constexpr SupportKindName kSupportKindNames[]={
     {SupportWeapon::fencerPileBanker,L"pilebanker",L"剑兵·打桩"},{SupportWeapon::fencerShotgun,L"fshotgun",L"剑兵·霰弹"},
     {SupportWeapon::xmInfantry,L"xminfantry",L"X-Morph 步兵"},
     {SupportWeapon::zwVehicler,L"zwvehicler",L"载具手"},{SupportWeapon::zwRuneBlade,L"zwruneblade",L"刻印剑士"},
-    {SupportWeapon::airRaider,L"airraider",L"空降兵"},
+    {SupportWeapon::airRaider,L"airraider",L"空袭兵"},
 };
 static_assert(sizeof(kSupportKindNames)/sizeof(kSupportKindNames[0])==static_cast<std::size_t>(kSupportWeaponCount),
               "one name per soldier kind");
@@ -254,8 +254,8 @@ struct CrewColour {
     constexpr bool operator==(const CrewColour& o) const noexcept { return set==o.set && (!set || look==o.look); }
 };
 inline constexpr const wchar_t* kCrewMissionKey=L"MISSION";
-// The catalog entries that bring no crew, only soldiers (support_dispatch.cpp: the infantry squad and platoon).
-inline constexpr const wchar_t* kCrewlessKeys[]={L"SQUAD",L"PLATOON"};
+// The catalog entries that bring no crew (infantry squad/platoon and fire-support strikes without vehicles).
+inline constexpr const wchar_t* kCrewlessKeys[]={L"SQUAD",L"PLATOON",L"BARRAGE_ROCKETS",L"BARRAGE_GUIDED",L"BARRAGE_THERMO",L"BARRAGE_CLUSTER",L"BARRAGE_CREEPING",L"BARRAGE_MRSI",L"BARRAGE_HEAVY",L"BARRAGE_CRUISE",L"BARRAGE_BALLISTIC",L"ULTIMATE",L"BLACKHOLE"};
 inline bool HasCrew(const wchar_t* key) noexcept {
     if(!key)return false;
     for(const wchar_t* k:kCrewlessKeys)if(!_wcsicmp(k,key))return false;

@@ -201,9 +201,7 @@ bool RoomSyncStartHeldLine(wchar_t* out,std::size_t n) noexcept {
 void RoomSyncNudge() noexcept { engine.Nudge(); }
 void SetRoomArmed(bool armed) noexcept {
     if(armed==engine.Armed())return;
-    // Not before the host's terrain dig data was read and found this machine's (room_pack.h; logged there): a host
-    // cannot start a room whose guest would dig other craters, or whose dig data is not known yet.
-    if(armed && !roompack::GuestTerrainArmable())return;
+    // Terrain data mismatch is refused before JoinLobby (mod_room.cpp AF_TERRAIN); ready is never silently blocked here.
     engine.SetArmed(armed);
     engine.Nudge();   // published on the next frame's tick, not up to a second later
     Log("ROOMSYNC 准备 %s",armed ? "on" : "off");

@@ -170,8 +170,11 @@ namespace crew {
 //      shared pool before their hulls, each machine counting what its own hits took and sending that running total to the
 //      Tortuga's copies (object_net kind DOME). A build of 40 has no dome and no DOME: its hits never reach the pool, and
 //      the pool of the others is never spent by its hits.
+// 42 (2026-12-03): pre-join terrain destruction data admission (mod_room.cpp AF_TERRAIN, EDF6AF_RoomTerrainCompatible):
+//      the host publishes its Mods\MAP\*.DESTRUCT fingerprint beside AF_PROFILE, and guests check it before JoinLobby,
+//      refusing entry immediately if terrain data differs instead of waiting or kicking inside the room.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=41;  // + the Air Raider support soldier (SupportWeapon kind 17); the Tortuga's dome (DOME)
+constexpr std::int64_t kAllForcesRoomProtocol=42;  // + pre-join AF_TERRAIN terrain destruction admission
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

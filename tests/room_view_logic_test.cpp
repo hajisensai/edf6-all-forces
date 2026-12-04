@@ -61,7 +61,17 @@ void Compose() {
     const bool warn[]={false,false,true};
     rv::Panel p;
     rv::Compose(m,5,kClasses,4,lines,warn,3,false,w,&p);
-    Check(p.members==5 && p.shown==rv::kRowsMost && !std::wcscmp(p.membersHead,L"Members 5"),"the count; the rows capped");
+    Check(p.members==5 && p.shown==5 && !std::wcscmp(p.membersHead,L"Members 5"),"all 5 members kept (up to 64)");
+    rv::Member manyM[rv::kRowsMost+5];
+    for(int i=0;i<rv::kRowsMost+5;++i)manyM[i].ordinal=i;
+    rv::Compose(manyM,rv::kRowsMost+5,kClasses,4,lines,warn,0,false,w,&p);
+    Check(p.members==rv::kRowsMost+5 && p.shown==rv::kRowsMost,"capped cleanly at 64");
+    rv::Member named{};
+    named.ordinal=0;named.host=true;
+    ar::CopyText(named.displayName,64,L"CaptainEDF");
+    rv::Compose(&named,1,kClasses,4,lines,warn,0,false,w,&p);
+    Check(std::wcsstr(p.row[0].name,L"CaptainEDF")!=nullptr,"real display name preferred over ordinal");
+    rv::Compose(m,5,kClasses,4,lines,warn,3,false,w,&p);
     Check(p.needs==2 && !std::wcscmp(p.need[0],L"M3 is not ready") && !p.needWarn[0] && p.needWarn[1],
           "held: the gate's lines, who is missing (empty ones skipped)");
     rv::Compose(m,2,kClasses,4,lines,warn,0,true,w,&p);
@@ -103,8 +113,8 @@ void Draw() {
     Check(Said(b,L"To start") && Said(b,L"everyone ready") && Said(b,L"M2 is not ready"),"the start conditions");
     Check(Said(b,L"Rules") && Said(b,L"x1 off:none") && Said(b,L"read only"),"the host's rules");
     Check(b.droppedTexts==0 && b.quads.n>0,"drawn whole");
-    Check(rv::geo::RowRect(rv::kRowsMost-1).y1<=rv::geo::kStart.y0 && rv::geo::kRules.x1<=rv::geo::kMembers.x0,
-          "the panels do not overlap");
+    Check(rv::geo::RowRect(rv::kCompactRows-1).y1<=rv::geo::kStart.y0 && rv::geo::kRules.x1<=rv::geo::kMembers.x0,
+          "the compact panels do not overlap");
 }
 }  // namespace
 

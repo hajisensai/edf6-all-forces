@@ -118,6 +118,12 @@ inline void PartsLine(const VehicleLoadout& l,int row,wchar_t* out,std::size_t n
 }
 inline const wchar_t* UnitName(const rm::Unit& u) noexcept { return u.label ? u.label : u.key ? u.key : L"?"; }
 inline bool OwnDefault(const rm::Unit& u) noexcept { return !u.key || !*u.key; }   // the default's own crew row
+// Unit name without the "(edited)" suffix (for UI rows that draw a dedicated badge).
+inline void UnitPlainName(const rm::Unit& u,wchar_t* out,std::size_t n) noexcept {
+    if(rm::IsCrewUnit(u) && u.key && *u.key && _wcsicmp(u.key,kCrewMissionKey)!=0)
+        detail::Put(out,n,hudtext::Tr(Tx::roomUnitCrewOf),UnitName(u));
+    else detail::Put(out,n,L"%ls",UnitName(u));
+}
 // A unit as the units page lists it: its name, "(edited)" / "(ini value invalid)".
 inline void UnitLine(const rm::Unit& u,wchar_t* out,std::size_t n) noexcept {
     wchar_t name[kTextMost];

@@ -340,4 +340,36 @@ void RoomShareTick(bool idle,bool room) noexcept {
     else if(paste)Paste();
 }
 
+bool CopyInviteDirect(bool room,wchar_t* noteOut,std::size_t noteCap) noexcept {
+    if(noteOut && noteCap)noteOut[0]=0;
+    if(!ready)return false;
+    const std::uint64_t lobby=room ? CurrentLobby() : 0;
+    if(!lobby){if(noteOut && noteCap)wcsncpy_s(noteOut,noteCap,Say(kNoRoom),_TRUNCATE);return false;}
+    const std::uint64_t me=MySteamId();
+    if(!me){if(noteOut && noteCap)wcsncpy_s(noteOut,noteCap,Say(kNoSteamId),_TRUNCATE);return false;}
+    wchar_t text[2048],code[32];
+    char direct[kDirectSize];
+    ShareAddresses(direct);
+    const int protocol=static_cast<int>(kAllForcesRoomProtocol);
+    if(!FormatInvite(static_cast<int>(hudtext::InUse()),protocol,lobby,me,direct,text,std::size(text)) ||
+       !FormatCode(protocol,lobby,code,std::size(code)))
+        return false;
+    if(!PutClipboard(text)){if(noteOut && noteCap)wcsncpy_s(noteOut,noteCap,Say(kNoClipboard),_TRUNCATE);return false;}
+    Log("ROOMSHARE copied the invitation of lobby %llu as %ls (direct addresses: %s)",static_cast<unsigned long long>(lobby),
+        code,direct[0] ? direct : "none");
+    if(noteOut && noteCap) {
+        if(direct[0]) {
+            char first[80]{};
+            for(std::size_t i=0;i+1<sizeof(first) && direct[i] && direct[i]!=' ';++i)first[i]=direct[i];
+            std::swprintf(noteOut,noteCap,Say(kCopiedDirect),code,first);
+        } else std::swprintf(noteOut,noteCap,Say(kCopied),code);
+    }
+    return true;
+}
+
+void PasteInviteDirect() noexcept {
+    if(!ready || dialog.object)return;
+    Paste();
+}
+
 }  // namespace crew::roomshare
