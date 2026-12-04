@@ -313,10 +313,10 @@ function renderTimeline() {
   h('div', { class: 'tlCorner' }, h('span', {}, '世界线'), h('span', { class: 'tlAxis' }, '时间 →')),
   cols.map((c, i) => eraHead(c, i)),
   can ? h('div', { class: 'tlHead tlHeadAdd' }, h('button', { type: 'button', class: 'tlAddEra', onclick: addEra, disabled: eras.length >= 30 || busy }, '＋ 时间段')) : null,
-  lanes.map((l) => [
+  lanes.map((l) => h('div', { class: 'tlRow', role: 'row', 'data-lane': l.id },
     laneHead(l, can),
     cols.map((c, i) => cell(l, c, known, i)),
-    can ? h('div', { class: 'tlCell tlPad' }) : null]));
+    can ? h('div', { class: 'tlCell tlPad' }) : null)));
   // Set through the CSSOM: the site's CSP (style-src 'self') drops style="" attributes.
   grid.style.gridTemplateColumns = `176px repeat(${cols.length}, minmax(220px, 1fr))${can ? ' 132px' : ''}`;
   grid.style.width = `max(100%, ${176 + cols.length * 220 + (can ? 132 : 0)}px)`;
@@ -328,8 +328,8 @@ function renderTimeline() {
   wrapBox.replaceChildren(grid);
   if (at) [wrapBox.scrollLeft, wrapBox.scrollTop] = at;
   $('timeInfo').textContent = `${eras.length} 个时间段` + (loose ? ` · ${loose} 步还没定时间` : '');
-  $('timeHelp').textContent = can ? '拖动卡片换时间段或世界线 · 拖动最左一格整行换位置 · 点卡片在右侧编辑 · 格子里的 ＋ 在那里加一步 · 表头直接改时间段名称 · 改完 Ctrl+S 保存'
-    : '横坐标是时间，一行一条世界线；点卡片跳到那一步。';
+  $('timeHelp').textContent = can ? '拖动左侧世界线名称到另一行，两条线交换位置 · 拖动卡片只移动这一步 · 点卡片在右侧编辑 · 格子里的 ＋ 在那里加一步 · 表头直接改时间段名称 · 改完 Ctrl+S 保存'
+    : '当前为只读。使用有编辑权限的账号打开这份大纲后，可以拖动左侧世界线名称交换两行。点卡片跳到对应步骤。';
   if (can) rowDrop(grid);
   tlSizer = new ResizeObserver(() => drawLinks(grid));
   tlSizer.observe(grid);
@@ -362,43 +362,33 @@ function laneHead(l, can) {
   return el;
 }
 
-// While a row is dragged: the row under the pointer is marked, the drop goes above it (pointer in its top half) or
-// below it.
+// A lane can land anywhere on another row, including a step card or an empty period.
 function rowDrop(grid) {
-  const at = (y) => {
-    for (const k of grid.querySelectorAll('.tlLane')) {
-      const r = k.getBoundingClientRect();
-      if (y >= r.top && y < r.bottom) return { k, below: y >= r.top + r.height / 2 };
-    }
-    return null;
-  };
-  const clear = () => { for (const k of grid.querySelectorAll('.rowAbove, .rowBelow')) k.classList.remove('rowAbove', 'rowBelow'); };
+  const clear = () => grid.querySelector('.rowTarget')?.classList.remove('rowTarget');
   grid.addEventListener('dragover', (e) => {
     if (!tlRowDrag) return;
+    const row = e.target.closest('.tlRow');
+    clear();
+    if (!row || row.dataset.lane === tlRowDrag.id) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
-    clear();
-    const t = at(e.clientY);
-    t?.k.classList.add(t.below ? 'rowBelow' : 'rowAbove');
+    row.classList.add('rowTarget');
   });
   grid.addEventListener('dragleave', (e) => { if (!grid.contains(e.relatedTarget)) clear(); });
   grid.addEventListener('drop', (e) => {
     if (!tlRowDrag) return;
     e.preventDefault();
-    const l = tlRowDrag, t = at(e.clientY);
+    const l = tlRowDrag;
+    const on = laneOf(e.target.closest('.tlRow')?.dataset.lane);
     tlEnd();
-    const on = t && laneOf(t.k.dataset.lane);
-    if (!on || on === l) return;
-    let to = data.lanes.indexOf(on) + (t.below ? 1 : 0);
-    if (data.lanes.indexOf(l) < to) to -= 1;
-    moveLane(l, to);
+    if (on) moveLane(l, data.lanes.indexOf(on));
   });
 }
 
 function moveLane(l, to) {
   const from = data.lanes.indexOf(l);
-  if (from < 0 || to < 0 || to >= data.lanes.length || to === from) return;
-  change(() => { data.lanes.splice(from, 1); data.lanes.splice(to, 0, l); });
+  if (!canEdit() || busy || from < 0 || to < 0 || to >= data.lanes.length || to === from) return;
+  change(() => swap(data.lanes, from, to - from));
   const k = document.querySelector(`.tlLane[data-lane="${CSS.escape(l.id)}"]`);
   k?.querySelector('.tlLaneName')?.focus({ preventScroll: true });
   if (k) flash(k);
@@ -482,7 +472,7 @@ function tlEnd() {
   tlDrag = null;
   tlRowDrag = null;
   document.body.classList.remove('tlDragging');
-  for (const k of document.querySelectorAll('.tl .over, .tl .dropBefore, .tl .dragging, .tl .rowAbove, .tl .rowBelow')) k.classList.remove('over', 'dropBefore', 'dragging', 'rowAbove', 'rowBelow');
+  for (const k of document.querySelectorAll('.tl .over, .tl .dropBefore, .tl .dragging, .tl .rowTarget')) k.classList.remove('over', 'dropBefore', 'dragging', 'rowTarget');
 }
 
 // A dragged card dropped in line `to`, period `eraId` ('' = none): in front of `before`, or else after the line's last
