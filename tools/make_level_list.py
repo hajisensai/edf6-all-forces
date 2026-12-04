@@ -4,13 +4,13 @@
 
 EDF4.1's story and two DLC packs (edf41port/**/missions.json), then EDF5's campaign
 (main, DLC1, DLC2 in the order tools/make_edf5_campaign.py appends it; titles from
-edf5campaign/missions.json), then EDF6's offline list (MISSION/MISSIONLIST.OFFLINE.LIST.SGO, 147 rows, its SC/JA
+edf5campaign/missions.json), then EDF6's offline list (MISSION/MISSIONLIST.OFFLINE.LIST.SGO, 147 rows, its SC/JA/EN
 titles): the plan reads the games in story order. In the game's list EDF5 comes after EDF6; `n` keeps that.
 Each entry:
   key     the mission folder, prefixed by game/pack to avoid shared mission ids
   series  EDF4.1 / EDF4.1 DLC1 / EDF4.1 DLC2 / EDF6 / EDF5 / EDF5 DLC1 / EDF5 DLC2
   n       its combined-list row (EDF5 follows EDF6's 147), null for separate packs or unavailable missions
-  sc, ja  the titles (only titles: the briefings stay in the game)
+  sc, ja, en  the titles (only titles: the briefings stay in the game)
   missing why an EDF5 mission is not in the game (its map or objects are not in EDF6), else absent
   pack_n  EDF4.1's position in its separate mission pack (not in the combined EDF6/EDF5 list)
 """
@@ -39,10 +39,11 @@ def title(row: list) -> str:
 def edf6_rows(game: rootcpk.Game) -> list[dict[str, object]]:
     table = dsgo.parse(game.read('MISSION', 'MISSIONLIST.OFFLINE.LIST.SGO')).root.get('table').items
     texts = {lang: list(sgo.read(game.read('MISSION', f'MISSIONLIST.OFFLINE.TXT.{lang}.SGO'))[1]['table'])
-             for lang in ('SC', 'JA')}
+             for lang in ('SC', 'JA', 'EN')}
     if any(len(rows) != len(table) for rows in texts.values()):
         raise SystemExit('任务列表和标题表行数不一致')
-    return [{'key': str(r.items[2]), 'series': 'EDF6', 'n': i + 1, 'sc': title(texts['SC'][i]), 'ja': title(texts['JA'][i])}
+    return [{'key': str(r.items[2]), 'series': 'EDF6', 'n': i + 1,
+             'sc': title(texts['SC'][i]), 'ja': title(texts['JA'][i]), 'en': title(texts['EN'][i])}
             for i, r in enumerate(table)]
 
 
@@ -57,7 +58,7 @@ def edf5_rows(root: str, first: int) -> list[dict[str, object]]:
     for group, series in SERIES.items():
         for m in text[group]:
             row: dict[str, object] = {'key': 'EDF5/' + m['path'], 'series': series, 'n': order.get((group, m['path'])),
-                                      'sc': m['title']['SC'], 'ja': m['title']['JA']}
+                                      'sc': m['title']['SC'], 'ja': m['title']['JA'], 'en': m['title']['EN']}
             if (group, m['path']) in why:
                 row['missing'] = why[(group, m['path'])]
             out.append(row)
@@ -70,7 +71,7 @@ def edf41_rows() -> list[dict[str, object]]:
     for p41, series in zip(edf5.PACKS41, ('EDF4.1', 'EDF4.1 DLC1', 'EDF4.1 DLC2')):
         for i, m in enumerate(edf5.edf41_text(p41.data)['missions']):
             out.append({'key': f'{p41.folder}/{m["id"]}', 'series': series, 'n': None, 'pack_n': i + 1,
-                        'sc': m['title']['SC'], 'ja': m['title']['JA']})
+                        'sc': m['title']['SC'], 'ja': m['title']['JA'], 'en': m['title']['EN']})
     return out
 
 

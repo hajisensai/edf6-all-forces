@@ -312,4 +312,7 @@ test('outline timeline: rows follow the outline\'s own line order, and the name 
   assert.match(src, /const lanes = data\.lanes;/, 'timeline rows must follow data.lanes so a line moved to the top stays there');
   assert.match(src, /class: 'tlLane'[^\n]*draggable: can \? 'true'/, 'the row name cell must be draggable for editors');
   assert.match(src, /function moveLane\(l, to\)[\s\S]*?change\(/, 'moving a row goes through change() (undo, draft, save)');
+  const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
+  assert.match(css, /body\.tlDragging \.tlNew\s*\{\s*visibility:\s*hidden;/,
+    'the add-step buttons must keep their space during a drag so the target row stays under the pointer');
 });

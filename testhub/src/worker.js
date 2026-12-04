@@ -10,6 +10,7 @@ import { HttpError, json, body } from './http.js';
 import { clean, planRoute } from './plan.js';
 import { storyRoute } from './story.js';
 import { outlineRoute } from './outline.js';
+import { withEnglish } from './document-language.js';
 import { designRoute } from './design.js';
 import { reviewRoute } from './review.js';
 import { shareRoute, putSharePart, headSharePart, publishShare } from './share.js';
@@ -40,7 +41,7 @@ export const REPORT_STATUSES = ['open', 'doing', 'verify', 'done', 'closed'];
 // And the external review page (/rate.html, src/review.js): anyone reads and scores the published outlines.
 const PUBLIC_ASSETS = new Set(['/login.html', '/login.js', '/style.css', '/download.html', '/download.js', '/chunked-download.mjs', '/pack-download.mjs',
   '/plan.html', '/plan.js', '/story.html', '/story.js', '/outline.html', '/outline.js', '/groups.js',
-  '/rate.html', '/rate.js', '/ui.js', '/design.html', '/design.js']);
+  '/rate.html', '/rate.js', '/doc-language.js', '/doc-errors.js', '/ui.js', '/design.html', '/design.js']);
 const SESSION_DAYS = 60;
 // Developers only (src/decisions.js, src/devreports.js): anyone else asking for them goes back to the test page.
 const DEV_PAGES = new Map([['/decisions', '/decisions.html'], ['/decisions.html', '/decisions.html'], ['/decisions.js', '/decisions.js'],
@@ -124,14 +125,17 @@ async function route(request, env) {
     if (out) return json(out);
     throw new HttpError(404, 'not found');
   }
-  if (!me) {
-    // No account at all (not wrong credentials, which stay a 401): the plan, the story list and the outline are
-    // readable as a visitor (the script digests are not: they are the game's own files).
-    if (method === 'GET' && !request.headers.get('authorization')) {
-      if (path === '/api/missions') return json({ me: null, missions: MISSIONS });
-      const read = { '/api/plan': planRoute, '/api/story': storyRoute, '/api/outline': outlineRoute, '/api/design': designRoute };
-      if (Object.hasOwn(read, path)) return json(await read[path](request, env, null, MISSIONS, groupsOf(accounts), path, url));
+  // Named document reads use the same visibility rules for visitors and account holders.
+  // Invalid Basic credentials must still get a 401.
+  if (method === 'GET' && (me || !request.headers.get('authorization'))) {
+    if (path === '/api/missions') return json({ me, missions: MISSIONS });
+    const read = { '/api/plan': planRoute, '/api/story': storyRoute, '/api/outline': outlineRoute, '/api/design': designRoute };
+    if (Object.hasOwn(read, path)) {
+      const result = await read[path](request, env, me, MISSIONS, groupsOf(accounts), path, url);
+      return json(withEnglish(path, result, url));
     }
+  }
+  if (!me) {
     if (path === '/' || path.endsWith('.html')) return redirect('/login.html');
     return json({ error: 'login required' }, 401, { 'www-authenticate': 'Basic realm="edf6-testhub"' });
   }
@@ -151,7 +155,6 @@ async function route(request, env) {
   if (path === '/api/dev/reports' && method === 'GET') { need(dev); return json(await listReports(env, url, REPORT_STATUSES)); }
   if (path.startsWith('/api/dev/reports/') && method === 'GET') { need(dev); return json(await reportDetail(env, Number(path.slice(17)))); }
   if (path === '/api/report_note' && method === 'POST') { need(dev); return json(await reportNote(request, env, me)); }
-  if (path === '/api/missions' && method === 'GET') return json({ me, missions: MISSIONS });
   if (path === '/api/story' || path.startsWith('/api/story/')) {
     const out = await storyRoute(request, env, me, MISSIONS, groupsOf(accounts), path, url);
     if (out) return json(out);

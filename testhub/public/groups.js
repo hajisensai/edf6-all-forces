@@ -12,7 +12,7 @@ function groupButtons(el, groups, current, onPick) {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'chip';
-    b.textContent = g || '（未分组）';
+    b.textContent = g || (typeof DocLang !== 'undefined' && DocLang.en ? '(Ungrouped)' : '（未分组）');
     b.setAttribute('aria-pressed', String(g === current));
     b.addEventListener('click', () => { if (g !== current) onPick(g); });
     return b;
