@@ -142,6 +142,17 @@ CREATE TABLE IF NOT EXISTS story_outlines (
   main INTEGER NOT NULL DEFAULT 0,  -- 1 = the main outline: listed first, opened by default; at most one (migrations/0009)
   PRIMARY KEY (grp, book)
 );
+-- Every saved version of an outline (the newest src/outline.js REVISIONS of each), for its version history; migrations/0013.
+CREATE TABLE IF NOT EXISTS outline_revisions (
+  grp TEXT NOT NULL,
+  book INTEGER NOT NULL,
+  version INTEGER NOT NULL,
+  data TEXT NOT NULL,               -- the outline as saved in that version
+  saved_by TEXT,
+  saved_at INTEGER NOT NULL,
+  note TEXT NOT NULL DEFAULT '',    -- what the save changed, as its author put it (may be empty)
+  PRIMARY KEY (grp, book, version)
+);
 
 -- Scores and reviews on the story outline's lines and steps, one per account and item (migrations/0004).
 CREATE TABLE IF NOT EXISTS outline_ratings (

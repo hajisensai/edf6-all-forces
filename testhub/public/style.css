@@ -274,19 +274,27 @@ body.dragActive .stStep { outline: 1px dashed var(--line); outline-offset: 2px; 
 .olActs { flex-wrap: wrap; }
 .olMapBox { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
 .olMapTitle { margin: 0; font-size: 15px; }
-.olMapScroll { overflow-x: auto; padding: 6px 0; }
-.olMap { display: block; max-width: none; font: 14px var(--font); }
-.olEdge { fill: none; stroke: var(--muted); stroke-width: 1.6; }
-.olArrow { fill: var(--muted); }
-.olNode { --tone: var(--ok); cursor: pointer; outline: none; }
-.olNode[data-tone="hazard"] { --tone: var(--warn); } .olNode[data-tone="violet"] { --tone: var(--violet); }
-.olNode rect { fill: var(--panel); stroke: var(--line); stroke-width: 1.2; }
-.olNode .olNodeBar { fill: var(--tone); stroke: none; }
-.olNode:hover rect:first-of-type, .olNode:focus-visible rect:first-of-type { stroke: var(--tone); stroke-width: 2.4; }
-.olNodeName { fill: var(--ink); font-weight: 700; font-size: 15px; }
-.olNodeInfo { fill: var(--muted); font-size: 12.5px; }
-.olWhen { font-size: 11px; padding: 0 6px; border-radius: 4px; color: var(--muted); border: 1px solid var(--line); font-weight: 400; }
-/* The timeline (剧情大纲): a grid of world lines × time periods, cards dragged between cells, a side panel to edit. */
+.olSaveNote { width: 220px; font-size: 13px; padding: 3px 8px; }
+#historyBtn.on { color: var(--accent); border-color: var(--accent); }
+/* Version history (剧情大纲): one entry per save, what it changed, restore. */
+.olHistory { list-style: none; margin: 8px 0 0; padding: 0; max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-lg); }
+.olRev { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.olRev:last-child { border-bottom: 0; }
+.olRev.now { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.olRevNote { margin: 4px 0 0; font-size: 13.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.olDiff { margin-top: 6px; padding: 8px 10px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); font-size: 13px; }
+.olDiffList { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.olDiffList ul { margin: 2px 0 0 22px; padding: 0; list-style: none; color: var(--muted); }
+.olDiffMark { display: inline-block; width: 18px; font-weight: 700; }
+.olDiffList .d-add > .olDiffMark { color: var(--ok); } .olDiffList .d-remove > .olDiffMark { color: var(--bad); }
+.olDiffList .d-change > .olDiffMark { color: var(--warn); } .olDiffList .d-move > .olDiffMark { color: var(--info); }
+.olDiffList .old { color: var(--bad); text-decoration: line-through; overflow-wrap: anywhere; }
+.olDiffList .new { color: var(--ok); overflow-wrap: anywhere; }
+.olDiffText { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
+.olDiffText > div { white-space: pre-wrap; padding: 6px 8px; border-radius: var(--radius); border: 1px solid var(--line); text-decoration: none; }
+@media (max-width: 700px) { .olDiffText { grid-template-columns: 1fr; } }
+.olConflicts { flex-basis: 100%; margin: 0; padding-left: 20px; font-size: 13px; }
+/* The timeline (剧情大纲): its own grid of rows × time periods (apart from the outline), cards dragged between cells, a side panel to edit. */
 .tlWrap { overflow: auto; max-height: 80vh; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--bg); margin-top: 8px;
   box-shadow: var(--shadow-sm); }
 .tl { display: grid; position: relative; }
@@ -321,10 +329,12 @@ input[type=text].tlEraInput:focus { border-color: var(--accent); background: var
 .tlLaneName:hover, .tlLaneName:focus-visible { color: var(--accent); }
 .tlLaneInfo { font-size: 12px; color: var(--muted); }
 .tlRow { display: contents; }
-.tl.can .tlLane, .tl.can .tlLaneName { cursor: grab; }
-.tl.can .tlLane { user-select: none; padding-right: 24px; }
-.tlGrip { position: absolute; top: 10px; right: 8px; color: var(--muted); font-size: 13px; opacity: .55; }
+.tl.can .tlLane { padding-right: 26px; }
+.tl.can .tlLane .tlEraInput { font-size: 14px; }
+.tlGrip { position: absolute; top: 10px; right: 8px; color: var(--muted); font-size: 13px; opacity: .55; cursor: grab; user-select: none; }
 .tl.can .tlLane:hover .tlGrip { opacity: 1; }
+.tlTone { color: var(--tone); }
+.tlAddRowBar { grid-column: 1 / -1; position: sticky; left: 0; padding: 10px 12px; }
 .tlLane.dragging { opacity: .45; }
 .tlRow.rowTarget > * { box-shadow: inset 0 2px var(--accent), inset 0 -2px var(--accent); }
 .tlCell { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 8px; padding: 10px; min-height: 70px;
@@ -366,8 +376,6 @@ body.tlDragging .tlNew { visibility: hidden; }
 .tlDrawerLane { font-weight: 700; font-size: 16px; }
 .tlDrawerNo { font-size: 12.5px; color: var(--muted); }
 .tlDrawer .olFormGrid { grid-template-columns: minmax(0, 1fr); }
-.olPip { fill: none; stroke: var(--tone); stroke-width: 1.4; }
-.olPip.on { fill: var(--tone); }
 .olLane { scroll-margin-top: 12px; }
 .olLane.flash, .olStep.flash { animation: olFlash 1.4s ease-out; }
 @keyframes olFlash { from { background: color-mix(in srgb, var(--accent) 22%, transparent); } to { background: transparent; } }

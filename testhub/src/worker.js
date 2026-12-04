@@ -40,7 +40,7 @@ export const REPORT_STATUSES = ['open', 'doing', 'verify', 'done', 'closed'];
 // So are the plan, story and outline pages: anyone may read them, only a group's members (and developers) write.
 // And the external review page (/rate.html, src/review.js): anyone reads and scores the published outlines.
 const PUBLIC_ASSETS = new Set(['/login.html', '/login.js', '/style.css', '/download.html', '/download.js', '/chunked-download.mjs', '/pack-download.mjs',
-  '/plan.html', '/plan.js', '/story.html', '/story.js', '/outline.html', '/outline.js', '/groups.js',
+  '/plan.html', '/plan.js', '/story.html', '/story.js', '/outline.html', '/outline.js', '/outline-versions.js', '/groups.js',
   '/rate.html', '/rate.js', '/doc-language.js', '/doc-errors.js', '/ui.js', '/design.html', '/design.js']);
 const SESSION_DAYS = 60;
 // Developers only (src/decisions.js, src/devreports.js): anyone else asking for them goes back to the test page.
