@@ -243,7 +243,7 @@ class Api:
 
     def installer_update_check(self) -> dict[str, Any]:
         """Called asynchronously after the page is usable. A missing feed or offline PC keeps the ordinary window."""
-        if not getattr(sys, 'frozen', False):
+        if not getattr(sys, 'frozen', False) or os.environ.get('EDF6_SETUP_MANAGED') == '1':
             return {'available': False}
         try:
             current_dir = Path(sys.executable).resolve().parent
@@ -475,7 +475,7 @@ def _hide_console() -> None:
 def run_window(argv: list[str], build: str = '') -> int | None:
     """The window, until it is closed (0); None when it cannot open (refuse said why): the console menu follows."""
     take_lang_arg(argv)
-    if getattr(sys, 'frozen', False):
+    if getattr(sys, 'frozen', False) and os.environ.get('EDF6_SETUP_MANAGED') != '1':
         try:
             newer = installer_update.installed(build, Path(sys.executable).resolve().parent)
             if newer:

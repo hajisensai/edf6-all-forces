@@ -1,5 +1,5 @@
 // The public download of the share packages (/download): the one place on the site that needs no login.
-// Slots include `installer` (the stable release zip), `main` (the shared main package) and `models` (the model pack, which the
+// Slots include `installer` (the stable full ZIP and its online setup EXE), `main` (the shared main package) and `models` (the model pack, which the
 // main package names by version in models-required.json). A version holds one or more files: the model pack comes in
 // several zips (...-1of2.zip, ...-2of2.zip: a QQ group takes at most 4 GB a file; models-required.json's model_packs
 // lists them), all of which the player downloads and extracts into the same folder. Each file is kept the way fushi.moe
@@ -24,6 +24,7 @@ const PART = /^part-\d{3}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const FILE = /^(0|[1-9]\d?)$/;                // a version's file index, as in the keys and paths
 const MAX_FILES = 20;
+const SETUP = 'EDF6AllForces-Setup.exe';
 
 function safe(seg) {
   return SAFE.test(seg) && seg !== '.' && seg !== '..';
@@ -46,6 +47,13 @@ function hex(buf) {
 export async function shareRoute(request, env, path) {
   const method = request.method;
   if (method !== 'GET' && method !== 'HEAD') return null;
+  if (path === '/download/installer.exe') {
+    const obj = await env.FILES.get('share/installer/latest.json');
+    if (!obj) throw new HttpError(404, 'nothing published yet');
+    const latest = await new Response(obj.body).json();
+    if (latest.files?.[1]?.name !== SETUP) throw new HttpError(404, 'online installer not published for this release');
+    return streamFile(request, env, `share/installer/${latest.version}/1`, latest.files[1]);
+  }
   const seg = path.split('/').filter(Boolean);
   if (seg[0] !== 'share' || !SLOTS.includes(seg[1])) return null;
   const slot = seg[1];
@@ -112,8 +120,12 @@ async function serveWhole(request, env, dir, k) {
   if (!obj) throw new HttpError(404, 'not found');
   const m = (JSON.parse(await new Response(obj.body).text()).files || [])[k];
   if (!m) throw new HttpError(404, 'not found');
+  return streamFile(request, env, `${dir}/${k}`, m);
+}
+
+async function streamFile(request, env, prefix, m) {
   const headers = {
-    'content-type': 'application/zip',
+    'content-type': m.name === SETUP ? 'application/octet-stream' : 'application/zip',
     'content-length': String(m.size_bytes),
     'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(m.name)}`,
     'cache-control': 'no-store',
@@ -123,7 +135,7 @@ async function serveWhole(request, env, dir, k) {
   const { readable, writable } = typeof FixedLengthStream === 'function' ? new FixedLengthStream(m.size_bytes) : new TransformStream();
   (async () => {
     for (const p of m.parts) {
-      const part = await env.FILES.get(`${dir}/${k}/${p.name}`);
+      const part = await env.FILES.get(`${prefix}/${p.name}`);
       if (!part) throw new Error('missing ' + p.name);
       await part.body.pipeTo(writable, { preventClose: true });
     }
@@ -149,8 +161,8 @@ function partParams(url) {
   if (!safe(version) || !FILE.test(file) || Number(file) >= MAX_FILES || !PART.test(name) || !HEX64.test(sha256)) {
     throw new HttpError(400, `version=[A-Za-z0-9._-], file=0..${MAX_FILES - 1}, name=part-NNN and sha256= required`);
   }
-  if (slot === 'installer' && (!RELEASE.test(version) || file !== '0')) {
-    throw new HttpError(400, 'installer requires version=X.Y.Z and file=0');
+  if (slot === 'installer' && (!RELEASE.test(version) || Number(file) > 1)) {
+    throw new HttpError(400, 'installer requires version=X.Y.Z and file=0 (ZIP) or 1 (EXE)');
   }
   return { slot, version, file, name, sha256 };
 }
@@ -204,8 +216,9 @@ export async function publishShare(request, env) {
   if (!Array.isArray(m.files) || !m.files.length || m.files.length > MAX_FILES) {
     throw new HttpError(400, `files (1..${MAX_FILES}) required`);
   }
-  if (slot === 'installer' && (!RELEASE.test(version) || m.files.length !== 1 || m.files[0]?.name !== `EDF6VehicleCrew-${version}.zip`)) {
-    throw new HttpError(400, 'installer requires the release zip EDF6VehicleCrew-X.Y.Z.zip matching version X.Y.Z');
+  if (slot === 'installer' && (!RELEASE.test(version) || m.files.length !== 2 ||
+      m.files[0]?.name !== `EDF6VehicleCrew-${version}.zip` || m.files[1]?.name !== SETUP)) {
+    throw new HttpError(400, `installer requires EDF6VehicleCrew-X.Y.Z.zip and ${SETUP} in that order`);
   }
   // What R2 holds for this version, from one listing (1000 keys a page): a head per part would be one subrequest each,
   // and a model pack in 4 MB parts (over a thousand) runs past the Worker's subrequest limit, so the publish failed.
@@ -219,7 +232,7 @@ export async function publishShare(request, env) {
   const files = [];
   const names = new Set();
   for (const [k, f] of m.files.entries()) {
-    const file = checkFile(held, `${dir}/${version}/${k}`, f, `files[${k}]`);
+    const file = checkFile(held, `${dir}/${version}/${k}`, f, `files[${k}]`, slot === 'installer' && k === 1);
     if (names.has(file.name.toLowerCase())) throw new HttpError(400, `files[${k}]: ${file.name} listed twice`);
     names.add(file.name.toLowerCase());
     files.push({ ...file, part_base_urls: [`/${dir}/${version}/${k}`], url: `/${dir}/${version}/${k}/file` });
@@ -263,7 +276,7 @@ async function publishInstaller(env, dir, manifest) {
         if (!saved) throw new HttpError(409, 'installer release was superseded');
         stable = await new Response(saved.body).json();
         if (JSON.stringify(stable.files) !== JSON.stringify(manifest.files)) {
-          throw new HttpError(409, 'this installer version already has a different release zip');
+          throw new HttpError(409, 'this installer version already has different release files');
         }
       }
     }
@@ -286,10 +299,10 @@ async function publishInstaller(env, dir, manifest) {
 // One file of a publish: its name, size, whole SHA-256 (the uploader's: the Worker's CPU budget cannot hash GBs) and
 // its parts, contiguous from 0 to size_bytes, each held in R2 under `prefix` with that length and hash (`held`: the
 // version's objects by key, from the listing; the hash is compared where R2 reports one, the upload already checked it).
-function checkFile(held, prefix, f, what) {
+function checkFile(held, prefix, f, what, setup) {
   if (!f || typeof f !== 'object') throw new HttpError(400, `${what}: not an object`);
   const name = String(f.name || '').split(/[\\/]/).pop().slice(0, 200);
-  if (!/\.zip$/i.test(name)) throw new HttpError(400, `${what}: name=<file>.zip required`);
+  if (!setup && !/\.zip$/i.test(name)) throw new HttpError(400, `${what}: name=<file>.zip required`);
   const sizeBytes = Number(f.size_bytes);
   const sha256 = String(f.sha256 || '');
   if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0 || !HEX64.test(sha256)) {

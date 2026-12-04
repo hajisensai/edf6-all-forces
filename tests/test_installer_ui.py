@@ -20,12 +20,14 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import http.server
 import io
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import urllib.request
@@ -74,17 +76,26 @@ def multipart_parts(req: urllib.request.Request) -> dict[str, list[tuple[str | N
 class PublicInstallerUpdateTests(unittest.TestCase):
     old_build = 'EDF6VehicleCrew-2.9.8'
 
+    @staticmethod
+    def release_of(version, payload, span=None):
+        span = span or len(payload)
+        parts = tuple(installer_update.Part(at, len(payload[at:at + span]),
+                      hashlib.sha256(payload[at:at + span]).hexdigest()) for at in range(0, len(payload), span))
+        return installer_update.Release(version, len(payload), hashlib.sha256(payload).hexdigest(), parts)
+
     def setUp(self):
         self.files = {installer_update.INSTALLER: b'MZ verified installer', 'README.txt': b'notes',
                       'models/fighter/body.obj': b'new hull', 'models/fighter/paint.png': b'new colour'}
         self.payload = zip_bytes(self.files)
-        self.release = installer_update.Release('2.10.0', len(self.payload), hashlib.sha256(self.payload).hexdigest())
+        self.release = self.release_of('2.10.0', self.payload)
         self.manifest = {'slot': 'installer', 'version': self.release.version, 'files': [{
             'name': self.release.build + '.zip', 'url': self.release.url, 'size_bytes': self.release.size,
-            'sha256': self.release.sha256}]}
+            'sha256': self.release.sha256, 'parts': [{'name': 'part-000', 'offset': 0, 'length': self.release.size,
+                                                     'sha256': self.release.sha256}]},
+            {'name': 'EDF6AllForces-Setup.exe'}]}
 
     def offer(self, current):
-        with patch.object(installer_update, '_get', return_value=io.BytesIO(json.dumps(self.manifest).encode())):
+        with patch.object(installer_update, '_get', side_effect=lambda *a: io.BytesIO(json.dumps(self.manifest).encode())):
             return installer_update.newest(current)
 
     def test_only_newer_stable_version_exact_public_path(self):
@@ -172,14 +183,14 @@ class PublicInstallerUpdateTests(unittest.TestCase):
                 self.assertFalse((exe.parent / 'models/fighter/old-texture.png').exists())
                 self.assertEqual((old_model / 'body.obj').read_bytes(), b'old hull')
                 self.assertEqual(original.read_bytes(), b'old installer')
-                self.assertEqual(exe.parent.parent, original.parent)
-                self.assertEqual(installer_update.root_of(exe.parent), original.parent)
-                self.assertEqual(installer_update.installed(self.old_build, original.parent), exe)
+                self.assertTrue(exe.parent.parent.samefile(original.parent))
+                self.assertTrue(installer_update.root_of(exe.parent).samefile(original.parent))
+                self.assertTrue(installer_update.installed(self.old_build, original.parent).samefile(exe))
                 self.assertIsNone(installer_update.installed(self.release.build, exe.parent))
                 self.assertEqual(launch.call_args.args[0][0], str(exe))
                 self.assertEqual(launch.call_args.kwargs['env']['PYINSTALLER_RESET_ENVIRONMENT'], '1')
                 with patch.object(sys, 'executable', str(exe)):
-                    self.assertEqual(Path(edf41src.beside_installer()), edf41)
+                    self.assertTrue(Path(edf41src.beside_installer()).samefile(edf41))
                 self.assertIn('error', api.installer_update_download())
 
     def test_launch_error_does_not_activate_download(self):
@@ -212,7 +223,7 @@ class PublicInstallerUpdateTests(unittest.TestCase):
                     patch.object(installer_update, '_get', side_effect=AssertionError('offline relaunch fetched a release')), \
                     patch.object(installer_ui, 'webview2_version', side_effect=AssertionError('old window was opened')):
                 self.assertEqual(installer_ui.run_window([], self.old_build), 0)
-                self.assertEqual(launch.call_args.args[0], exe)
+                self.assertTrue(launch.call_args.args[0].samefile(exe))
 
     def test_updating_twice_keeps_version_folders_beside_each_other(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -222,7 +233,7 @@ class PublicInstallerUpdateTests(unittest.TestCase):
             installer_update.activate(first)
             files = {installer_update.INSTALLER: b'MZ next installer', 'models/fighter/body.obj': b'replacement'}
             payload = zip_bytes(files)
-            release = installer_update.Release('2.11.0', len(payload), hashlib.sha256(payload).hexdigest())
+            release = self.release_of('2.11.0', payload)
             with patch.object(installer_update, '_get', return_value=io.BytesIO(payload)):
                 second = installer_update.download(release, first.parent)
             self.assertEqual(first.parent.parent, second.parent.parent)
@@ -244,7 +255,7 @@ class PublicInstallerUpdateTests(unittest.TestCase):
                          'models/NUL', 'readme.TXT'):
                 with self.subTest(name=name):
                     payload = zip_bytes({**self.files, name: b'untrusted'})
-                    release = installer_update.Release('2.10.0', len(payload), hashlib.sha256(payload).hexdigest())
+                    release = self.release_of('2.10.0', payload)
                     with patch.object(installer_update, '_get', return_value=io.BytesIO(payload)), self.assertRaises(ValueError):
                         installer_update.download(release, root)
                     self.assertFalse(Path(folder, 'outside.txt').exists())
@@ -255,11 +266,79 @@ class PublicInstallerUpdateTests(unittest.TestCase):
             target = Path(folder, self.release.build + '.exe')
             target.write_bytes(b'previous')
             for payload in (self.payload[:-1], self.payload + b'.', bytes(len(self.payload))):
-                with patch.object(installer_update, '_get', return_value=io.BytesIO(payload)), self.assertRaises(ValueError):
+                def failed_source(path, timeout, **opts):
+                    if 'byte_range' in opts:
+                        raise OSError('GitHub unavailable')
+                    return io.BytesIO(payload)
+                with patch.object(installer_update, '_get', side_effect=failed_source), self.assertRaises(ValueError):
                     installer_update.download(self.release, Path(folder))
-                self.assertEqual(list(Path(folder).iterdir()), [target])
+                self.assertFalse((Path(folder) / self.release.build).exists())
                 self.assertIsNone(installer_update.installed(self.old_build, Path(folder)))
                 self.assertEqual(target.read_bytes(), b'previous')
+
+    def test_github_manifest_fallback_and_launcher_managed_window(self):
+        with patch.object(installer_update, '_get', side_effect=[OSError('CF unavailable'),
+                          io.BytesIO(json.dumps(self.manifest).encode())]) as get:
+            self.assertEqual(installer_update.newest(self.old_build), self.release)
+            self.assertEqual(get.call_args.args[0], installer_update.GITHUB + installer_update.GITHUB_MANIFEST)
+        with patch.dict(os.environ, {'EDF6_SETUP_MANAGED': '1'}), patch.object(sys, 'frozen', True, create=True), \
+                patch.object(installer_update, '_get', side_effect=AssertionError('duplicate check')), \
+                patch.object(installer_update, 'installed', side_effect=AssertionError('double handoff')), \
+                patch.object(installer_ui, 'webview2_version', return_value=None), patch.object(installer_ui, 'refuse'):
+            self.assertEqual(installer_ui.Api(self.old_build).installer_update_check(), {'available': False})
+            self.assertIsNone(installer_ui.run_window([], self.old_build))
+
+    def test_restart_rechecks_cached_parts_and_retries_one_github_range(self):
+        release = self.release_of('2.10.1', self.payload, 100)
+        calls = []
+        online = False
+
+        payload = self.payload
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == '/github/download/v2.10.1/EDF6VehicleCrew-2.10.1.zip':
+                    lo, hi = map(int, self.headers['Range'][6:].split('-'))
+                    body = payload[lo:hi + 1]
+                    calls.append(('github', lo // 100))
+                    self.send_response(206)
+                    self.send_header('Content-Range', f'bytes {lo}-{hi}/{len(payload)}' if online else 'bytes 0-0/1')
+                elif self.path.startswith('/share/installer/2.10.1/0/part-'):
+                    index = int(self.path.rsplit('-', 1)[1])
+                    calls.append(('cf', index))
+                    body = b'bad' if index == 1 else payload[index * 100:(index + 1) * 100]
+                    self.send_response(200)
+                else:
+                    self.send_error(404)
+                    return
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        with tempfile.TemporaryDirectory() as folder, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Server) as srv, \
+                contextlib.ExitStack() as stack:
+            thread = threading.Thread(target=srv.serve_forever)
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(srv.shutdown)
+            site = f'http://127.0.0.1:{srv.server_port}'
+            stack.enter_context(patch.multiple(installer_update, SITE=site, GITHUB=site + '/github'))
+            root = Path(folder)
+            with self.assertRaisesRegex(ValueError, '2'):
+                installer_update.download(release, root)
+            # Verify contents again on restart, including one surviving part corrupted on disk.
+            (root / '.edf6-downloads' / release.sha256 / 'part-000').write_bytes(b'bad')
+            kept = {i for i in range(2, len(release.parts)) if
+                    (root / '.edf6-downloads' / release.sha256 / f'part-{i:03d}').is_file()}
+            calls.clear()
+            online = True
+            exe = installer_update.download(release, root)
+            self.assertEqual(exe.read_bytes(), self.files[installer_update.INSTALLER])
+            self.assertTrue({('cf', 0), ('cf', 1), ('github', 1)}.issubset(calls))
+            self.assertTrue(kept)
+            self.assertFalse(kept & {index for _, index in calls})
 
 
 class MachineIdTests(unittest.TestCase):

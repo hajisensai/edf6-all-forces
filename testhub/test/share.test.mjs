@@ -84,25 +84,36 @@ async function share(e, zips, version, partSize, name = 'EDF6-AllForces+CoopFix-
 }
 
 const zipOf = (n, seed = 31) => new Uint8Array(n).map((_, i) => (i * seed + (i >> 8)) & 255);
+const setupBytes = zipOf(12, 47);
+const releaseFiles = (v, zip) => [[`EDF6VehicleCrew-${v}.zip`, zip], ['EDF6AllForces-Setup.exe', setupBytes]];
 
 test('stable installer requires a matching release zip, repeats safely and preserves the previous download and staged parts', async () => {
   const e = env(), zip = zipOf(32), hash = await sha256(zip);
   const path = (version) => `/api/share/part?slot=installer&version=${version}&file=0&name=part-000&sha256=${hash}`;
-  const publish = (v) => share(e, zip, v, 64, `EDF6VehicleCrew-${v}.zip`, 'installer');
+  const publish = (v) => share(e, releaseFiles(v, zip), v, 64, '', 'installer');
   const latest = async () => (await call(e, '/share/installer/manifest.json')).json();
+  assert.equal((await call(e, '/download/installer.exe')).status, 404);
   for (const v of ['nightly', 'v1.2.3', '1.02.3', '1.2', '1.2.3-rc.1']) {
     assert.equal((await call(e, path(v), { user: 'dev', method: 'PUT', raw: zip })).status, 400);
   }
-  assert.equal((await call(e, path('1.2.3').replace('file=0', 'file=1'), { user: 'dev', method: 'PUT', raw: zip })).status, 400);
+  assert.equal((await call(e, path('1.2.3').replace('file=0', 'file=2'), { user: 'dev', method: 'PUT', raw: zip })).status, 400);
   assert.equal((await call(e, path('2.2.0'), { user: 'dev', method: 'PUT', raw: zip })).status, 200);
   assert.equal((await share(e, zip, '1.0.0', 64, 'tools.zip', 'installer')).status, 400);
   for (const v of ['1.0.0', '1.2.0', '1.10.0']) assert.equal((await publish(v)).status, 200);
   const m = await latest();
   assert.equal(m.version, '1.10.0');
   assert.equal(m.files[0].sha256, hash);
+  const exe = await call(e, '/download/installer.exe');
+  assert.equal(exe.status, 200);
+  assert.equal(exe.headers.get('content-type'), 'application/octet-stream');
+  assert.match(exe.headers.get('content-disposition'), /EDF6AllForces-Setup\.exe/);
+  assert.deepEqual(new Uint8Array(await exe.arrayBuffer()), setupBytes);
+  const head = await call(e, '/download/installer.exe', { method: 'HEAD' });
+  assert.equal(head.headers.get('content-length'), String(setupBytes.length));
+  assert.equal(await head.text(), '');
   const incomplete = { ...m.files[0], name: 'EDF6VehicleCrew-3.0.0.zip' };
   assert.equal((await call(e, '/api/share/publish', {
-    method: 'POST', user: 'dev', data: { slot: 'installer', version: '3.0.0', files: [incomplete] },
+    method: 'POST', user: 'dev', data: { slot: 'installer', version: '3.0.0', files: [incomplete, m.files[1]] },
   })).status, 409);
   assert.deepEqual(await latest(), m);
   assert.equal((await publish('1.10.0')).status, 200);
@@ -115,7 +126,7 @@ test('stable installer requires a matching release zip, repeats safely and prese
   assert.deepEqual(await (await call(e, path('2.2.0'), { user: 'dev' })).json(), { name: 'part-000', size: 32, existed: true });
   const file = { ...m.files[0], sha256: await sha256(zipOf(33)) };
   assert.equal((await call(e, '/api/share/publish', {
-    method: 'POST', user: 'dev', data: { slot: 'installer', version: m.version, files: [file] },
+    method: 'POST', user: 'dev', data: { slot: 'installer', version: m.version, files: [file, m.files[1]] },
   })).status, 409);
   assert.deepEqual(await latest(), m);
 });
@@ -124,7 +135,7 @@ test('concurrent installer publishers cannot roll back latest, including the fir
   for (const seed of [false, true]) {
     for (const paused of ['1.2.0', '1.10.0']) {
       const e = env();
-      const publish = (v) => share(e, zipOf(16), v, 64, `EDF6VehicleCrew-${v}.zip`, 'installer');
+      const publish = (v) => share(e, releaseFiles(v, zipOf(16)), v, 64, '', 'installer');
       if (seed) assert.equal((await publish('1.0.0')).status, 200);
       const reached = Promise.withResolvers(), gate = Promise.withResolvers();
       const put = e.FILES.put;

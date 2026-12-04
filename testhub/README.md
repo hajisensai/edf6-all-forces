@@ -169,7 +169,9 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 
 公开下载页放最新分享包，链接可以直接发给玩家（https://edf6.fushi.moe/download）。页面上没有反馈表单，只提示「反馈请在安装器里提交」（见下面「玩家反馈」）。
 
-公开稳定安装器使用独立的 `installer` 槽位。从 `/share/installer/manifest.json` 获取版本、ZIP 大小、SHA-256 和下载路径，无需登录。CI 核对 GitHub Release 的文件摘要再传分片，最后匿名读取公开清单、下载响应和文件大小。首次启用时先按上面的部署步骤更新 Worker，再在 GitHub 的 Actions secrets 中配置本站开发者账号 `EDF6_TESTHUB_AUTH`。
+正式版的玩家入口为 `/download/installer.exe`。启动器使用 `/share/installer/manifest.json` 获取版本、资源总长度、各分片偏移与 SHA-256。GitHub 同一版本的 Release 发布 `EDF6AllForces-Setup.exe`、`EDF6AllForces-manifest.json` 和对应 ZIP。ZIP 达到 2 GiB 时，GitHub 保存为 `EDF6VehicleCrew-X.Y.Z.zip.part-NNN`，与 Cloudflare 逐片字节一致。
+
+正式 tag 的 CI 从同一次构建生成这两份资源与清单。镜像工作流从 GitHub 下载、核对每项资产和清单内容，再按 64 MiB 分片传到 R2；全部校验通过后，Worker 切换公开版本。手动重新运行 Mirror stable installer 工作流可续传 GitHub 最新正式版。首次启用时部署 Worker 并配置 GitHub Actions secret `EDF6_TESTHUB_AUTH`（本站开发者账号）。
 
 整合包分两个槽位：
 `main` 主包、`models` 模型包（主包的 `models-required.json` 写明要哪一版模型包）。

@@ -144,6 +144,10 @@ jobs:
         run: |
           python tests/test_mirror_installer.py
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/test_launcher_segments.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tests/test_player_launcher.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tools/selftest.py
 
       - name: Installer package
@@ -229,7 +233,12 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME $env:INSTALLER $env:TOOLS --title $env:GITHUB_REF_NAME --generate-notes --latest
+        run: |
+          $setup = ./tools/build_player_launcher.ps1
+          python tools/mirror_installer.py --prepare $env:GITHUB_REF_NAME $env:INSTALLER $setup build/stable-assets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $assets = @(Get-ChildItem -File -LiteralPath build/stable-assets | ForEach-Object FullName)
+          gh release create $env:GITHUB_REF_NAME @assets $env:TOOLS --verify-tag --title $env:GITHUB_REF_NAME --generate-notes --latest
 
   mirror-stable:
     needs: build

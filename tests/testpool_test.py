@@ -127,7 +127,9 @@ class CTest(unittest.TestCase):
             r = self.run_one(ctest('env', [self.PY, '-c', 'import os; print(os.getcwd(), os.environ["X_T"])'],
                                    WORKING_DIRECTORY=tmp, ENVIRONMENT=['X_T=a=b']))
             self.assertEqual(r.status, testpool.PASSED)
-            self.assertEqual(r.text.split(), [os.path.realpath(tmp), 'a=b'])
+            cwd, value = r.text.strip().rsplit(' ', 1)
+            self.assertTrue(os.path.samefile(cwd, tmp))
+            self.assertEqual(value, 'a=b')
         self.assertEqual(self.run_one(ctest('skip', [self.PY, '-c', 'raise SystemExit(77)'], SKIP_RETURN_CODE=77)).status,
                          testpool.SKIPPED)
         self.assertEqual(self.run_one(ctest('fail', [self.PY, '-c', 'raise SystemExit(77)'])).status, testpool.FAILED)
