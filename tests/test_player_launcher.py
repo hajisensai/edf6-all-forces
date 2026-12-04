@@ -1,0 +1,153 @@
+"""Exercise the packaged .NET executable, including verified offline cache and the installer it starts."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import unittest
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALLER = 'EDF6VehicleCrew安装器.exe'
+
+# Reflection here means these tests exercise the same PE that is distributed, without test-only URL switches.
+DRIVER = r'''
+using System;
+using System.IO;
+using System.Net;
+using System.Reflection;
+class Driver {
+    static int Main(string[] args) {
+        var exe = Assembly.LoadFrom(args[0]);
+        var release = exe.GetType("Release");
+        var store = exe.GetType("InstallerStore");
+        var stat = BindingFlags.Static | BindingFlags.NonPublic;
+        var inst = BindingFlags.Instance | BindingFlags.NonPublic;
+        var cache = Activator.CreateInstance(store, inst, null, new object[]{args[1]}, null);
+        try {
+            if(args[2]=="open") {
+                object saved = store.GetMethod("Current", inst).Invoke(cache,null);
+                if(saved==null) return 2;
+                store.GetMethod("Start",inst).Invoke(cache,new object[]{saved});
+            } else {
+                int requests = 0;
+                Func<string,string> read = delegate(string url) {
+                    ++requests;
+                    if(requests == 1 && url == "https://edf6.fushi.moe/share/installer/manifest.json")
+                        throw new WebException("offline fixture");
+                    if(requests != 2 || !url.EndsWith("/latest/download/EDF6AllForces-manifest.json"))
+                        throw new Exception("unexpected fallback URL");
+                    return File.ReadAllText(args[3]);
+                };
+                var rel = release.GetMethod("Latest",stat).Invoke(null,new object[]{read});
+                var next = store.GetMethod("Install",inst).Invoke(cache,new object[]{rel,null,(Action)delegate{}});
+                store.GetMethod("Start",inst).Invoke(cache,new object[]{next});
+                store.GetMethod("Activate",inst).Invoke(cache,new object[]{next});
+            }
+            return 0;
+        } catch(Exception ex) { Console.Error.WriteLine(ex.GetBaseException()); return 1; }
+    }
+}'''
+
+CHILD = r'''
+using System;
+using System.IO;
+class Child {
+    static void Main() {
+        if (Environment.GetEnvironmentVariable("EDF6_SETUP_MANAGED") != "1") Environment.Exit(5);
+        string model = File.ReadAllText(Path.Combine("models","fighter.txt"));
+        File.WriteAllText(Environment.GetEnvironmentVariable("EDF6_SETUP_TEST_MARK"), model);
+    }
+}'''
+
+
+@unittest.skipUnless(os.name == 'nt', 'the shipping launcher targets Windows')
+class OnlineLauncherTest(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.dir = Path(self.scratch.name)
+        self.exe = self.dir / 'EDF6AllForces-Setup.exe'
+        self.cache = self.dir / 'cache'
+        self.marker = self.dir / 'started'
+        self.env = dict(os.environ, EDF6_SETUP_TEST_MARK=str(self.marker))
+        subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+                        str(ROOT / 'tools/build_player_launcher.ps1'), '-OutputPath', str(self.exe)], check=True)
+        compiler = next((p for p in (Path(os.environ['WINDIR']) / 'Microsoft.NET').glob(
+            'Framework*/v4.0.30319/csc.exe') if p.is_file()), None)
+        self.assertIsNotNone(compiler)
+        for name, source in [('child', CHILD), ('driver', DRIVER)]:
+            cs = self.dir / (name + '.cs')
+            cs.write_text(source, encoding='utf-8-sig')
+            subprocess.run([compiler, '/nologo', '/out:' + str(cs.with_suffix('.exe')), cs], check=True)
+
+    def package(self, version, model, extra=None):
+        bundle = self.dir / 'source.zip'
+        with zipfile.ZipFile(bundle, 'w') as archive:
+            archive.write(self.dir / 'child.exe', INSTALLER)
+            archive.writestr('models/fighter.txt', model)
+            if extra:
+                archive.writestr(extra, b'additional content')
+        raw = bundle.read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        parts_dir = self.cache / 'downloads' / digest
+        parts_dir.mkdir(parents=True)
+        parts = []
+        for offset in range(0, len(raw), 1024):
+            part = raw[offset:offset+1024]
+            name = f'{len(parts):03d}'
+            parts.append(dict(name='part-' + name, offset=offset, length=len(part), sha256=hashlib.sha256(part).hexdigest()))
+            (parts_dir / (name + '.part')).write_bytes(part)
+        manifest = self.dir / 'manifest.json'
+        manifest.write_text(json.dumps(dict(slot='installer', version=version, files=[dict(
+            name='EDF6VehicleCrew-' + version + '.zip', size_bytes=len(raw), sha256=digest, parts=parts)]),
+                            ensure_ascii=True), encoding='ascii')
+        return manifest
+
+    def drive(self, command, *args, result=0):
+        run = subprocess.run([self.dir / 'driver.exe', self.exe, self.cache, command, *args],
+                             capture_output=True, env=self.env)
+        self.assertEqual(run.returncode, result, run.stderr)
+
+    def launched(self, expected):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if self.marker.is_file() and self.marker.read_bytes() == expected:
+                self.marker.unlink()
+                return
+            time.sleep(.05)
+        self.fail('The installer child did not load its packaged model')
+
+    def test_activation_full_package_offline_launch_and_recovery(self):
+        self.drive('install', self.package('1.0.0', b'old', 'models/obsolete.txt'))
+        self.launched(b'old')
+        self.drive('open')
+        self.launched(b'old')
+        self.drive('install', self.package('1.1.0', b'new'))
+        self.launched(b'new')
+        saved = json.loads((self.cache / 'active.json').read_bytes())
+        installed = self.cache / saved['Folder']
+        self.assertFalse((installed / 'models/obsolete.txt').exists())
+        self.drive('install', self.package('1.2.0', b'bad', '../../escape'), result=1)
+        self.assertFalse((self.cache / 'escape').exists())
+        self.drive('open')
+        self.launched(b'new')
+        # The child's marker precedes process teardown, during which Windows still locks its image.
+        image = installed / INSTALLER
+        until = time.monotonic() + 10
+        while True:
+            try:
+                image.write_bytes(b'X' * image.stat().st_size)
+                break
+            except PermissionError:
+                if time.monotonic() >= until:
+                    raise
+                time.sleep(.05)
+        self.drive('open', result=2)
+
+
+if __name__ == '__main__':
+    unittest.main()

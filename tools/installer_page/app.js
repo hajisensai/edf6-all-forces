@@ -6,6 +6,10 @@
 const T = {
   zh: {
     title: 'EDF6 全军出击 安装器', game: '游戏目录：', noGame: '（没有自动找到）', pickGame: '选择游戏目录',
+    updateOffer: '有新版安装器 {0}（{1}）', updateNow: '下载并打开新版', updateLater: '稍后', dismiss: '关闭提示',
+    updateDownloading: '正在下载并校验 {0}（{1}）……', updateOpened: '新版安装器已打开。', updateFailed: '更新失败，可重试。',
+    sharePackages: '下载页的主包 {0} · 模型包 {1}', shareRequires: '本地要求的模型包 {0}',
+    shareAction: '打开整合包下载页', shareOpened: '整合包下载页已打开。', shareFailed: '下载页未能打开，可重试。',
     tabMenu: '安装与工具', tabFeedback: '反馈问题', back: '返回', send: '发送', endInput: '结束输入（取消）',
     answerPh: '安装器提问时在这里输入，回车发送', answerHelp: '和控制台菜单一样：提示「直接回车」时可以发送空行；「结束输入」等于对之后所有提问都直接回车取消。',
     running: '运行中……', done: '已完成', failed: '未完成（退出码 {0}）', busy: '已有任务在运行，等它结束再开新的。',
@@ -31,6 +35,10 @@ const T = {
   },
   en: {
     title: 'EDF6 All Forces installer', game: 'Game folder: ', noGame: '(not found automatically)', pickGame: 'Pick the game folder',
+    updateOffer: 'Installer update available: {0} ({1})', updateNow: 'Download and open update', updateLater: 'Later', dismiss: 'Dismiss',
+    updateDownloading: 'Downloading and verifying {0} ({1})…', updateOpened: 'The new installer is open.', updateFailed: 'Update failed. You can retry.',
+    sharePackages: 'On the download page: main package {0} · model pack {1}', shareRequires: 'This installation requires model pack {0}',
+    shareAction: 'Open package downloads', shareOpened: 'The package downloads page is open.', shareFailed: 'Could not open the downloads page. Try again.',
     tabMenu: 'Install & tools', tabFeedback: 'Report a problem', back: 'Back', send: 'Send', endInput: 'End input (cancel)',
     answerPh: 'Type here when the installer asks; Enter sends', answerHelp: 'As in the console menu: where it says "just Enter" an empty line can be sent; "End input" answers every later question with just Enter (cancel).',
     running: 'Running...', done: 'Done', failed: 'Not finished (exit code {0})', busy: 'A task is running; wait for it to end first.',
@@ -81,6 +89,7 @@ function localize() {
   $('build').textContent = info.build;
   $('game').textContent = info.game || L.noGame;
   renderModes();
+  renderUpdate();
   if (fb) renderFeedback();
 }
 
@@ -98,6 +107,72 @@ function banner(text) {
   show('banner', Boolean(text));
 }
 
+let updateOffer = null;
+let downloadingUpdate = false;
+let updateOpened = false;
+let updateError = '';
+
+function renderUpdate() {
+  show('installer-update', Boolean(updateOffer));
+  if (!updateOffer) return;
+  const shared = updateOffer.channel === 'share';
+  if (shared) {
+    const parts = [fmt(L.sharePackages, updateOffer.build, updateOffer.models)];
+    if (updateOffer.requiredModels) parts.push(fmt(L.shareRequires, updateOffer.requiredModels));
+    if (updateOpened) parts.push(L.shareOpened);
+    $('update-message').textContent = parts.join(' · ');
+  } else {
+    const message = downloadingUpdate ? L.updateDownloading : L.updateOffer;
+    $('update-message').textContent = updateOpened ? L.updateOpened : fmt(message, updateOffer.build, kb(updateOffer.size));
+  }
+  $('update-now').textContent = shared ? L.shareAction : L.updateNow;
+  $('update-now').disabled = running || downloadingUpdate;
+  show('update-now', !updateOpened);
+  $('update-later').disabled = downloadingUpdate;
+  $('update-later').textContent = updateOpened ? L.dismiss : L.updateLater;
+  $('update-error').textContent = updateError;
+  show('update-error', Boolean(updateError));
+}
+
+async function checkInstallerUpdate() {
+  try {
+    const offer = await api().installer_update_check();
+    if (offer && offer.available) {
+      updateOffer = offer;
+      renderUpdate();
+    }
+  } catch {
+    // Opening the installer offline still leaves every local operation available.
+  }
+}
+
+$('update-later').addEventListener('click', () => {
+  if (!downloadingUpdate) {
+    updateOffer = null;
+    renderUpdate();
+  }
+});
+$('update-now').addEventListener('click', async () => {
+  if (!updateOffer || downloadingUpdate || updateOpened || running) return;
+  downloadingUpdate = true;
+  updateError = '';
+  renderUpdate();
+  for (const card of document.querySelectorAll('#modes .card')) card.disabled = true;
+  const shared = updateOffer.channel === 'share';
+  const failure = shared ? L.shareFailed : L.updateFailed;
+  try {
+    const result = await api().installer_update_download();
+    if (result && (shared ? result.openedShare === true : result.path)) updateOpened = true;
+    else updateError = result && result.error || failure;
+  } catch (error) {
+    updateError = error.message || failure;
+  } finally {
+    downloadingUpdate = false;
+    renderUpdate();
+    for (const card of document.querySelectorAll('#modes .card')) card.disabled = running;
+  }
+});
+
 // ---------------------------------------------------------------- the console menu's items
 
 let next = 0;
@@ -112,6 +187,7 @@ function renderModes() {
   for (const mode of info.modes) {
     const [title, desc] = L.modes[mode] || [mode, ''];
     const b = el('button', undefined, 'card');
+    b.disabled = running || downloadingUpdate;
     b.append(el('b', title), el('span', desc));
     b.addEventListener('click', () => startTask(mode));
     box.append(b);
@@ -137,6 +213,7 @@ function feed(text) {
 }
 
 async function startTask(mode) {
+  if (downloadingUpdate) return;
   const r = await api().start_task(mode);
   if (r.error) { banner(r.error); return; }
   banner('');
@@ -158,6 +235,7 @@ function setRunning(on) {
   $('task-back').disabled = on;
   for (const b of document.querySelectorAll('#modes .card')) b.disabled = on;
   $('pick-game').disabled = on;
+  renderUpdate();
 }
 
 async function poll() {
@@ -321,4 +399,5 @@ window.addEventListener('pywebviewready', async () => {
   info = await api().info();
   localize();
   view('menu');
+  void checkInstallerUpdate();
 });

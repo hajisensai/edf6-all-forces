@@ -21,7 +21,7 @@ Developer side:
   python tools/testhub.py case add TITLE [--steps T] [--status S] [--note T] [--sort N]
   python tools/testhub.py case set ID [--title T] [--steps T] [--status S] [--note T] [--sort N]
   python tools/testhub.py publish ZIP [--channel test] [--notes TEXT] [--commit SHA]
-  python tools/testhub.py share ZIP... --slot main|models [--version V] [--notes TEXT] [--part-mb N]
+  python tools/testhub.py share ZIP... --slot main|models|installer [--version V] [--notes TEXT] [--part-mb N]
                                                          a share package to the public page /download (several
                                                          zips: one version of several files, e.g. the model pack's
                                                          parts in order; --version required then; --part-mb: a
@@ -98,6 +98,10 @@ class HubUnreachable(HubError):
     """The connection failed (no HTTP answer): worth sending the same request again."""
 
 
+class HubUnavailable(HubError):
+    """A temporary server-side error on a request that may be retried if it is idempotent."""
+
+
 # ---------------------------------------------------------------- the account
 
 def _load_config() -> dict:
@@ -133,6 +137,8 @@ def _open(req: urllib.request.Request, timeout: float) -> urllib.request.addinfo
         if e.code == 429:
             raise HubError(_tr('提交太频繁（每台电脑、每个网络每小时 20 次），请一小时后再试',
                                'too many reports (20 an hour per computer and per network); try again in an hour')) from None
+        if e.code in (500, 502, 503, 504, 520, 521, 522, 523, 524):
+            raise HubUnavailable(f'{site}: HTTP {e.code} {msg}'.strip()) from None
         raise HubError(_tr(f'测试站返回 {e.code} {msg}', f'the test site answered {e.code} {msg}').strip()) from None
     except urllib.error.URLError as e:
         raise HubUnreachable(_tr(f'连不上测试站 {site}：{e.reason}', f'cannot reach the test site {site}: {e.reason}')) from None
@@ -1187,7 +1193,7 @@ SHARE_PARTS_MAX = 999         # parts per file the Worker takes (testhub/src/sha
 def _share_part(hub: Hub, q: str, data: bytes, tries: int = 30) -> dict:
     """One part: ask, then send if missing. A dropped connection (2026-11-11 through the local proxy: an SSL EOF about
     every two hundred requests) repeats this part only; rerunning the whole upload re-asked every part from the first and
-    never got through a thousand of them in a row. Answers from the site (4xx / 5xx) are not retried."""
+    never got through a thousand of them in a row. Transient gateway/server errors also retry this one part."""
     for attempt in range(1, tries + 1):
         try:
             done = hub.get_json(f'/api/share/part?{q}')
@@ -1196,7 +1202,7 @@ def _share_part(hub: Hub, q: str, data: bytes, tries: int = 30) -> dict:
                                  timeout=900) as r:
                     done = json.loads(r.read().decode('utf-8'))
             return done
-        except (HubUnreachable, OSError, http.client.HTTPException) as e:
+        except (HubUnreachable, HubUnavailable, OSError, http.client.HTTPException) as e:
             if attempt == tries:
                 raise
             print(f'    retry {attempt}: {e}', flush=True)
@@ -1218,7 +1224,7 @@ def _share(hub: Hub, zpaths: list[str], slot: str, version: str, notes: str, par
             raise SystemExit('share: several zips are one version: --version required')
         version = re.sub(r'[^A-Za-z0-9._-]+', '-', names[0][:-4]).strip('-.')[:120]
     # Smaller parts for a slow uplink (2026-11-10: ~90 KB/s, a 64 MB request cut off after ~75 s; the user: 「加小分片选项」).
-    # A rerun with another size replaces the parts already there (their hashes differ). The page downloads any size.
+    # Reruns keep the same part size: published object names are immutable.
     for zpath in zpaths:
         if -(-os.path.getsize(zpath) // part_size) > SHARE_PARTS_MAX:
             raise SystemExit(f'share: {os.path.basename(zpath)} needs over {SHARE_PARTS_MAX} parts of '
@@ -1521,7 +1527,7 @@ def main(argv: list[str]) -> int:
     sub.add_parser('review-results', help='scores and comments from /rate.html')
     p = sub.add_parser('share', help='a share package to the public download page /download')
     p.add_argument('zip', nargs='+', help='the files of this version, in order (the model pack: every part)')
-    p.add_argument('--slot', required=True, choices=('main', 'models'), help='main package or model pack')
+    p.add_argument('--slot', required=True, choices=('main', 'models', 'installer'), help='main package, model pack or stable installer')
     p.add_argument('--version', default='', help='default (one zip only): the zip name ([A-Za-z0-9._-] only)')
     p.add_argument('--notes', default='')
     p.add_argument('--part-mb', type=int, default=SHARE_PART >> 20,

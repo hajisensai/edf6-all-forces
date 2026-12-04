@@ -1,0 +1,95 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Web.Script.Serialization;
+
+internal sealed class Release {
+    internal const string Site = "https://edf6.fushi.moe";
+    internal const string GitHub = "https://github.com/hajisensai/edf6-all-forces/releases";
+    internal const string CloudManifest = Site + "/share/installer/manifest.json";
+    internal const string GitManifest = GitHub + "/latest/download/EDF6AllForces-manifest.json";
+    internal const string Installer = "EDF6VehicleCrew安装器.exe";
+    internal Version Version;
+    internal long Size;
+    internal string Hash;
+    internal List<DownloadPart> Parts;
+    internal string CloudParts { get { return Site + "/share/installer/" + Version + "/0/"; } }
+    internal string GitZip { get { return GitHub + "/download/v" + Version + "/EDF6VehicleCrew-" + Version + ".zip"; } }
+
+    private sealed class FileEntry {
+        public string name { get; set; }
+        public string sha256 { get; set; }
+        public long size_bytes { get; set; }
+        public List<PartEntry> parts { get; set; }
+    }
+    private sealed class PartEntry {
+        public string name { get; set; }
+        public string sha256 { get; set; }
+        public long offset { get; set; }
+        public long length { get; set; }
+    }
+    private sealed class Manifest {
+        public string slot { get; set; }
+        public string version { get; set; }
+        public List<FileEntry> files { get; set; }
+    }
+    internal static bool IsHash(string s) {
+        return s != null && Regex.IsMatch(s, @"\A[0-9a-f]{64}\z", RegexOptions.CultureInvariant);
+    }
+    internal static Version ReadVersion(string s) {
+        Version result;
+        if (s == null || !Version.TryParse(s, out result) || result.Build < 0 || result.Revision >= 0 ||
+                result.ToString() != s) throw new InvalidDataException("Invalid release version.");
+        return result;
+    }
+    internal static Release Parse(string json) {
+        Manifest manifest = new JavaScriptSerializer().Deserialize<Manifest>(json);
+        if (manifest == null || manifest.slot != "installer" || manifest.files == null || manifest.files.Count == 0)
+            throw new InvalidDataException("Invalid installer manifest.");
+        Version version = ReadVersion(manifest.version);
+        FileEntry file = manifest.files[0];
+        if (file == null || file.name != "EDF6VehicleCrew-" + version + ".zip" || !IsHash(file.sha256) ||
+                file.size_bytes <= 0 || file.parts == null || file.parts.Count == 0 || file.parts.Count > 999)
+            throw new InvalidDataException("Invalid installer package.");
+        var parts = new List<DownloadPart>(file.parts.Count);
+        long offset = 0;
+        foreach (PartEntry p in file.parts) {
+            if (p == null || p.name != "part-" + parts.Count.ToString("D3", CultureInfo.InvariantCulture) ||
+                    p.offset != offset || p.length <= 0 || p.length > file.size_bytes - offset || !IsHash(p.sha256))
+                throw new InvalidDataException("Invalid installer package segment.");
+            parts.Add(new DownloadPart { Offset = offset, Length = p.length, Sha256 = p.sha256 });
+            offset += p.length;
+        }
+        if (offset != file.size_bytes) throw new InvalidDataException("Incomplete installer manifest.");
+        return new Release { Version = version, Hash = file.sha256, Size = file.size_bytes, Parts = parts };
+    }
+    internal static Release Latest(Func<string,string> read) {
+        try { return Parse(read(CloudManifest)); }
+        catch (Exception cloudError) {
+            try { return Parse(read(GitManifest)); }
+            catch (Exception gitError) { throw new AggregateException("Cloudflare / GitHub", cloudError, gitError); }
+        }
+    }
+    internal static string ReadManifest(string url) {
+        var request = (HttpWebRequest)WebRequest.Create(url);
+        request.UserAgent = "EDF6AllForces-Setup";
+        request.Timeout = request.ReadWriteTimeout = 6000;
+        using (var response = (HttpWebResponse)request.GetResponse())
+        using (var body = response.GetResponseStream())
+        using (var bytes = new MemoryStream()) {
+            if (response.ResponseUri.Scheme != Uri.UriSchemeHttps || response.StatusCode != HttpStatusCode.OK)
+                throw new InvalidDataException("Unexpected manifest response.");
+            var buffer = new byte[16384];
+            int count;
+            while ((count = body.Read(buffer, 0, buffer.Length)) != 0) {
+                if (bytes.Length + count > 1024 * 1024) throw new InvalidDataException("Manifest too large.");
+                bytes.Write(buffer, 0, count);
+            }
+            return new UTF8Encoding(false, true).GetString(bytes.ToArray());
+        }
+    }
+}

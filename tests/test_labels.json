@@ -578,7 +578,8 @@
   },
   "body_mark_check": {
    "labels": [
-    "plugin-native"
+    "plugin-native",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -1467,7 +1468,8 @@
   },
   "common_host_check": {
    "labels": [
-    "plugin-native"
+    "plugin-native",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -1919,7 +1921,8 @@
     "plugin-net",
     "plugin-ports",
     "plugin-support",
-    "test-data"
+    "test-data",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -2068,6 +2071,7 @@
     "pylib-model",
     "test-data",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -2520,7 +2524,8 @@
     "plugin-ports",
     "plugin-sound",
     "plugin-support",
-    "test-data"
+    "test-data",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -3528,7 +3533,8 @@
     "plugin-ports",
     "plugin-sound",
     "plugin-support",
-    "test-data"
+    "test-data",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -3846,13 +3852,15 @@
     "plugin-native",
     "plugin-net",
     "plugin-ports",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
   "enemy_points_check": {
    "labels": [
-    "plugin-native"
+    "plugin-native",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -4558,7 +4566,8 @@
   },
   "hash_index_check": {
    "labels": [
-    "plugin-native"
+    "plugin-native",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -4634,7 +4643,8 @@
    "labels": [
     "plugin-air",
     "plugin-core",
-    "plugin-native"
+    "plugin-native",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -4852,7 +4862,8 @@
     "plugin-native",
     "plugin-net",
     "plugin-ports",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -5015,7 +5026,8 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -5038,7 +5050,8 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -5050,7 +5063,8 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -5062,7 +5076,8 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -5081,7 +5096,8 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -5114,7 +5130,8 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -5150,7 +5167,8 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -5162,7 +5180,8 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -5174,7 +5193,8 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -5186,7 +5206,8 @@
     "plugin-hud",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -5217,7 +5238,8 @@
   },
   "katyusha_cab_check": {
    "labels": [
-    "plugin-native"
+    "plugin-native",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -6283,7 +6305,8 @@
     "plugin-air",
     "plugin-core",
     "plugin-native",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -7229,7 +7252,8 @@
     "plugin-enemy",
     "plugin-native",
     "plugin-net",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -7480,7 +7504,8 @@
     "plugin-native",
     "plugin-net",
     "plugin-ports",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -9739,7 +9764,8 @@
   },
   "turret_lead_check": {
    "labels": [
-    "plugin-native"
+    "plugin-native",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -10198,7 +10224,8 @@
     "plugin-core",
     "plugin-native",
     "plugin-sound",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -10247,7 +10274,8 @@
     "plugin-hud",
     "plugin-native",
     "plugin-sound",
-    "plugin-support"
+    "plugin-support",
+    "tools-misc"
    ],
    "scripts": []
   },
@@ -11314,7 +11342,8 @@
   },
   "awb_hca_seconds_synthetic": {
    "labels": [
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -11325,7 +11354,8 @@
   },
   "awe_v1_to_v2_synthetic": {
    "labels": [
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -11759,6 +11789,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -11823,7 +11854,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -11992,7 +12024,8 @@
   "cpk_offsets_count_from_the_header_sector": {
    "labels": [
     "misc",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -12007,7 +12040,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -12535,6 +12569,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -12994,6 +13029,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -13956,7 +13992,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -14031,7 +14068,8 @@
    "labels": [
     "edf41",
     "misc",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -14359,6 +14397,7 @@
     "native-codec",
     "pylib-model",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -14573,7 +14612,8 @@
    "labels": [
     "edf41",
     "misc",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -14667,6 +14707,7 @@
     "native-codec",
     "pylib-model",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -14688,6 +14729,7 @@
     "native-codec",
     "pylib-model",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -14702,7 +14744,8 @@
   "edf41_weapon_conversion": {
    "labels": [
     "edf5",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -14742,7 +14785,8 @@
     "edf5",
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -14758,7 +14802,8 @@
    "labels": [
     "edf41",
     "edf5",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -14804,6 +14849,7 @@
     "edf5",
     "installer",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -14824,6 +14870,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -15181,7 +15228,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -15240,6 +15288,7 @@
     "native-codec",
     "pylib-model",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -15266,6 +15315,7 @@
     "native-codec",
     "pylib-model",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -15350,7 +15400,8 @@
   },
   "edf5_found_by_gamedir": {
    "labels": [
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -15365,7 +15416,8 @@
   "edf5_weapon_conversion": {
    "labels": [
     "edf5",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -15944,7 +15996,8 @@
   },
   "fmex_plants_offline": {
    "labels": [
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -16146,7 +16199,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -17369,7 +17423,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -17559,6 +17614,7 @@
     "native-codec",
     "pylib-model",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -17583,6 +17639,7 @@
     "native-codec",
     "pylib-model",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -17607,6 +17664,7 @@
     "native-codec",
     "pylib-model",
     "testrange",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -17631,6 +17689,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -17649,6 +17708,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -17670,6 +17730,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -17764,7 +17825,8 @@
   },
   "mab_add_locators_synthetic": {
    "labels": [
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -17777,7 +17839,8 @@
   },
   "mab_retarget_synthetic": {
    "labels": [
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -17820,7 +17883,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -18015,7 +18079,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -18029,7 +18094,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -18042,7 +18108,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -18397,6 +18464,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -18416,6 +18484,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -18435,6 +18504,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -18454,6 +18524,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -18475,6 +18546,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -18856,7 +18928,8 @@
   "ported_weapons_held_as_edf6": {
    "labels": [
     "edf5",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -18895,7 +18968,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -18945,7 +19019,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -19021,7 +19096,8 @@
    "labels": [
     "misc",
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -19172,7 +19248,8 @@
   },
   "ranger_hold_rifle_like": {
    "labels": [
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -19215,7 +19292,8 @@
   "recoil_call_formats_agree": {
    "labels": [
     "autoturret-tools",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -19411,7 +19489,8 @@
   "rmpa_wire_links_offline": {
    "labels": [
     "misc",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -19570,6 +19649,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -21163,7 +21243,8 @@
   "texture_files_decode_and_slice": {
    "labels": [
     "native-codec",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"
@@ -21181,6 +21262,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "tools-misc",
     "worldmap"
    ],
    "scripts": [
@@ -21389,7 +21471,8 @@
   "utf_table_version_field": {
    "labels": [
     "misc",
-    "pylib-model"
+    "pylib-model",
+    "tools-misc"
    ],
    "scripts": [
     "tools/selftest.py"

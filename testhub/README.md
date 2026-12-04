@@ -8,6 +8,7 @@ Cloudflare Worker + D1（测试版、测试项、反馈的元数据）+ R2（安
 | 谁 | 做什么 | 怎么做 |
 |---|---|---|
 | CI | 推 main → 本站 `nightly`；在任意分支手动运行 Build → `test`（修复合并前先发给测试者） | `.github/workflows/build.yml` 的「Mirror to the test site」，需要仓库 secret `EDF6_TESTHUB_AUTH`（开发者账号 `user:password`） |
+| CI | 正式版 `vX.Y.Z` 的 GitHub Release 上传完成后，自动镜像同一份安装器 ZIP 到 Cloudflare R2。玩家从公开下载页或安装器获取更新 | `.github/workflows/mirror-installer.yml` 复用 `EDF6_TESTHUB_AUTH`。失败后在默认分支手动运行「Mirror stable installer to Cloudflare」，会从 GitHub Latest 补传已有正式包 |
 | 玩家 | 安装器界面的「反馈问题」：自动收集日志、机器 ID、版本，没账号走匿名接口 `/api/exe-feedback` | `tools/installer_ui.py` → `tools/testhub.py post_exe_feedback`（见下面「玩家反馈」） |
 | 测试者 | 安装器 3 = 下载最新测试版（校验 SHA-256，解压到 exe 旁边）；4 = 回传日志（界面里：反馈页登录测试员账号、选测试项） | `tools/installer.py` → `tools/testhub.py`。回传带上 Mods/Plugins 的全部 `.log`（各留最后 12 MB）/`.ini`、ModLoader 日志、安装清单、各 DLL 的 sha256 与 PE 时间戳、三天内最新的 EDF6 崩溃转储。游戏开着也能传（插件日志是共享读打开的）。账号第一次输入后存在 `%APPDATA%\EDF6AllForces\testhub.json` |
 | 开发者 | 看反馈、拉日志、回复、标处理状态、改测试项、手动发包 | `python tools/testhub.py state / pull / reply [--status S] / status ID S / case add|set / publish`（`EDF6_TESTHUB_AUTH=user:password`） |
@@ -172,7 +173,15 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler.toml
 
 公开下载页放最新分享包，链接可以直接发给玩家（https://edf6.fushi.moe/download）。页面上没有反馈表单，只提示「反馈请在安装器里提交」（见下面「玩家反馈」）。
 
-两个槽位各放最新一版：
+正式版的玩家入口为 `/download/installer.exe`。启动器使用 `/share/installer/manifest.json` 获取版本、资源总长度、各分片偏移与 SHA-256。GitHub 同一版本的 Release 发布 `EDF6AllForces-Setup.exe`、`EDF6AllForces-manifest.json` 和对应 ZIP。ZIP 达到 2 GiB 时，GitHub 保存为 `EDF6VehicleCrew-X.Y.Z.zip.part-NNN`，与 Cloudflare 逐片字节一致。
+
+正式 tag 的 CI 从同一次构建生成这两份资源与清单。镜像工作流从 GitHub 下载、核对每项资产和清单内容，再按 64 MiB 分片传到 R2；全部校验通过后，Worker 切换公开版本。手动重新运行 Mirror stable installer 工作流可续传 GitHub 最新正式版。首次启用时部署 Worker 并配置 GitHub Actions secret `EDF6_TESTHUB_AUTH`（本站开发者账号）。
+
+正式构建从 `data/release-model-inputs.json` 固定的内容恢复模型。仓库提供一部分文件，已有公开模型包提供按哈希选取的文件，余下文件从私有 R2 对象 `ci/release-models/<sha256>.zip` 读取。`ci/release-models/pins/<模型包版本>` 标志保留该公开版本的分片供以后重新构建，玩家下载页仍显示最新版本。
+
+将同一个随机只读凭据配置为 Worker secret 和 GitHub Actions secret `EDF6_MODEL_INPUT_TOKEN`。它只允许对 `/api/ci/release-models/<sha256>.zip` 发起 GET 或 HEAD。tag 与默认分支验证通过后，CI 恢复模型并校验每个文件。完整安装器封包后，CI 再从 ZIP 核对清单中的全部模型。
+
+整合包分两个槽位：
 `main` 主包、`models` 模型包（主包的 `models-required.json` 写明要哪一版模型包）。
 一版可以有多个文件：模型包按 QQ 群 4 GB 上限分成 `…-1of2.zip`、`…-2of2.zip` 等（即 `models-required.json` 的 `model_packs`），
 清单 `files` 按顺序列出，页面每个文件一个下载按钮，并提示全部都要下载、解压到同一个文件夹。

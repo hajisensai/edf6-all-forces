@@ -1,0 +1,44 @@
+name: Mirror stable installer to Cloudflare
+
+# Build calls this after both release assets are uploaded. A manual run retries
+# the exact asset already published on GitHub, including after a network outage.
+on:
+  workflow_call:
+    inputs:
+      expected_tag:
+        type: string
+        required: true
+    secrets:
+      EDF6_TESTHUB_AUTH:
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-stable-installer
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.event_name != 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify, upload and check the public installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EDF6_TESTHUB_AUTH: ${{ secrets.EDF6_TESTHUB_AUTH }}
+          EXPECTED_TAG: ${{ inputs.expected_tag }}
+        run: |
+          if [[ -z "$EDF6_TESTHUB_AUTH" ]]; then
+            echo "::error::Set the EDF6_TESTHUB_AUTH repository secret to a testhub developer account (user:password)."
+            exit 1
+          fi
+          python tools/mirror_installer.py --expected-tag "$EXPECTED_TAG"

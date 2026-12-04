@@ -29,9 +29,11 @@ function r2() {
     },
     async put(key, data, options = {}) {
       const bytes = new Uint8Array(typeof data === 'string' ? new TextEncoder().encode(data) : await new Response(data).arrayBuffer());
-      if (options.onlyIf?.get('If-None-Match') === '*' && objects.has(key)) return null;
       const sha = await sha256(bytes);
       if (options.sha256 && options.sha256 !== sha) throw new Error('put: sha256 mismatch');
+      if (options.onlyIf?.get('If-None-Match') === '*' && objects.has(key)) return null;
+      const match = options.onlyIf?.get('If-Match');
+      if (match && (!objects.has(key) || meta(key, objects.get(key)).httpEtag !== match)) return null;
       objects.set(key, { bytes, sha });
       return meta(key, objects.get(key));
     },
@@ -82,6 +84,106 @@ async function share(e, zips, version, partSize, name = 'EDF6-AllForces+CoopFix-
 }
 
 const zipOf = (n, seed = 31) => new Uint8Array(n).map((_, i) => (i * seed + (i >> 8)) & 255);
+const setupBytes = zipOf(12, 47);
+const releaseFiles = (v, zip) => [[`EDF6VehicleCrew-${v}.zip`, zip], ['EDF6AllForces-Setup.exe', setupBytes]];
+
+test('CI-only inputs require their scoped reader token and pin only their immutable public base', async () => {
+  const e = env(), zip = zipOf(16), sha = await sha256(zip);
+  const path = `/api/ci/release-models/${sha}.zip`;
+  await e.FILES.put(`ci/release-models/${sha}.zip`, zip);
+  assert.equal((await call(e, path)).status, 401);
+  assert.equal((await call(e, path, { user: 'alice' })).status, 401);
+  const headers = { authorization: 'Bearer private-fixture' };
+  assert.equal((await call(e, path, { headers })).status, 403);
+  e.EDF6_MODEL_INPUT_TOKEN = 'private-fixture';
+  assert.equal((await call(e, '/api/decisions', { headers })).status, 401);
+  const good = await call(e, path, { headers });
+  assert.equal(good.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(new Uint8Array(await good.arrayBuffer()), zip);
+  assert.equal((await call(e, path, { method: 'HEAD', headers })).headers.get('content-length'), '16');
+  const publish = (v) => share(e, zip, v, 32, 'models.zip', 'models');
+  assert.equal((await publish('pinned')).status, 200);
+  await e.FILES.put('ci/release-models/pins/pinned', 'needed for CI');
+  assert.equal((await publish('old')).status, 200);
+  assert.equal((await publish('new')).status, 200);
+  assert.equal((await call(e, '/share/models/pinned/0/part-000')).status, 200);
+  assert.equal((await call(e, '/share/models/old/0/part-000')).status, 404);
+  assert.equal((await (await call(e, '/share/models/manifest.json')).json()).version, 'new');
+});
+
+test('stable installer requires a matching release zip, repeats safely and preserves the previous download and staged parts', async () => {
+  const e = env(), zip = zipOf(32), hash = await sha256(zip);
+  const path = (version) => `/api/share/part?slot=installer&version=${version}&file=0&name=part-000&sha256=${hash}`;
+  const publish = (v) => share(e, releaseFiles(v, zip), v, 64, '', 'installer');
+  const latest = async () => (await call(e, '/share/installer/manifest.json')).json();
+  assert.equal((await call(e, '/download/installer.exe')).status, 404);
+  for (const v of ['nightly', 'v1.2.3', '1.02.3', '1.2', '1.2.3-rc.1']) {
+    assert.equal((await call(e, path(v), { user: 'dev', method: 'PUT', raw: zip })).status, 400);
+  }
+  assert.equal((await call(e, path('1.2.3').replace('file=0', 'file=2'), { user: 'dev', method: 'PUT', raw: zip })).status, 400);
+  assert.equal((await call(e, path('2.2.0'), { user: 'dev', method: 'PUT', raw: zip })).status, 200);
+  assert.equal((await share(e, zip, '1.0.0', 64, 'tools.zip', 'installer')).status, 400);
+  for (const v of ['1.0.0', '1.2.0', '1.10.0']) assert.equal((await publish(v)).status, 200);
+  const m = await latest();
+  assert.equal(m.version, '1.10.0');
+  assert.equal(m.files[0].sha256, hash);
+  const exe = await call(e, '/download/installer.exe');
+  assert.equal(exe.status, 200);
+  assert.equal(exe.headers.get('content-type'), 'application/octet-stream');
+  assert.match(exe.headers.get('content-disposition'), /EDF6AllForces-Setup\.exe/);
+  assert.deepEqual(new Uint8Array(await exe.arrayBuffer()), setupBytes);
+  const head = await call(e, '/download/installer.exe', { method: 'HEAD' });
+  assert.equal(head.headers.get('content-length'), String(setupBytes.length));
+  assert.equal(await head.text(), '');
+  const incomplete = { ...m.files[0], name: 'EDF6VehicleCrew-3.0.0.zip' };
+  assert.equal((await call(e, '/api/share/publish', {
+    method: 'POST', user: 'dev', data: { slot: 'installer', version: '3.0.0', files: [incomplete, m.files[1]] },
+  })).status, 409);
+  assert.deepEqual(await latest(), m);
+  assert.equal((await publish('1.10.0')).status, 200);
+  assert.deepEqual(await latest(), m);
+  assert.equal((await publish('1.2.0')).status, 409);
+  assert.deepEqual(await latest(), m);
+  assert.equal((await call(e, '/share/installer/1.0.0/0/file')).status, 404);
+  assert.deepEqual(new Uint8Array(await (await call(e, '/share/installer/1.2.0/0/file')).arrayBuffer()), zip);
+  assert.deepEqual(new Uint8Array(await (await call(e, m.files[0].url)).arrayBuffer()), zip);
+  assert.deepEqual(await (await call(e, path('2.2.0'), { user: 'dev' })).json(), { name: 'part-000', size: 32, existed: true });
+  const file = { ...m.files[0], sha256: await sha256(zipOf(33)) };
+  assert.equal((await call(e, '/api/share/publish', {
+    method: 'POST', user: 'dev', data: { slot: 'installer', version: m.version, files: [file, m.files[1]] },
+  })).status, 409);
+  assert.deepEqual(await latest(), m);
+});
+
+test('concurrent installer publishers cannot roll back latest, including the first release', async () => {
+  for (const seed of [false, true]) {
+    for (const paused of ['1.2.0', '1.10.0']) {
+      const e = env();
+      const publish = (v) => share(e, releaseFiles(v, zipOf(16)), v, 64, '', 'installer');
+      if (seed) assert.equal((await publish('1.0.0')).status, 200);
+      const reached = Promise.withResolvers(), gate = Promise.withResolvers();
+      const put = e.FILES.put;
+      e.FILES.put = async (key, data, opts) => {
+        if (key === 'share/installer/latest.json' && JSON.parse(data).version === paused) {
+          reached.resolve();
+          await gate.promise;
+        }
+        return put(key, data, opts);
+      };
+      const pending = publish(paused);
+      await reached.promise;
+      try {
+        assert.equal((await publish(paused === '1.2.0' ? '1.10.0' : '1.2.0')).status, 200);
+      } finally {
+        gate.resolve();
+      }
+      assert.equal((await pending).status, paused === '1.2.0' ? 409 : 200);
+      const latest = await (await call(e, '/share/installer/manifest.json')).json();
+      assert.equal(latest.version, '1.10.0');
+      assert.deepEqual(new Uint8Array(await (await call(e, latest.files[0].url)).arrayBuffer()), zipOf(16));
+    }
+  }
+});
 
 test('range parsing: the forms the page and download managers send', () => {
   assert.equal(parseRange(null, 100), null);

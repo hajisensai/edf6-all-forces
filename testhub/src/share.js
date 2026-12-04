@@ -1,5 +1,5 @@
 // The public download of the share packages (/download): the one place on the site that needs no login.
-// Two slots, each with its newest version: `main` (the main package, ~600 MB) and `models` (the model pack, which the
+// Slots include `installer` (the stable full ZIP and its online setup EXE), `main` (the shared main package) and `models` (the model pack, which the
 // main package names by version in models-required.json). A version holds one or more files: the model pack comes in
 // several zips (...-1of2.zip, ...-2of2.zip: a QQ group takes at most 4 GB a file; models-required.json's model_packs
 // lists them), all of which the player downloads and extracts into the same folder. Each file is kept the way fushi.moe
@@ -13,19 +13,29 @@
 //
 // Public paths: /share/<slot>/manifest.json (rolling, no-store), /share/<slot>/<version>/<k>/part-NNN (Range,
 // immutable) and /share/<slot>/<version>/<k>/file (file k's parts as one stream, for download managers and browsers
-// without the save dialog). A publish deletes every other version of the slot (R2 space): a download of the old one
-// still running fails, and the page offers the new one on reload.
+// without the save dialog). Main and models keep one release. Installer also keeps the preceding published release
+// so that an update offered shortly before a release can still finish downloading.
 import { HttpError, body } from './http.js';
 
-export const SLOTS = ['main', 'models'];
+export const SLOTS = ['main', 'models', 'installer'];
 const SAFE = /^[A-Za-z0-9._-]{1,120}$/;
+const RELEASE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const PART = /^part-\d{3}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const FILE = /^(0|[1-9]\d?)$/;                // a version's file index, as in the keys and paths
 const MAX_FILES = 20;
+const SETUP = 'EDF6AllForces-Setup.exe';
 
 function safe(seg) {
   return SAFE.test(seg) && seg !== '.' && seg !== '..';
+}
+
+function compareRelease(a, b) {
+  const left = a.split('.').map(BigInt), right = b.split('.').map(BigInt);
+  for (let i = 0; i < 3; i++) {
+    if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
+  }
+  return 0;
 }
 
 function hex(buf) {
@@ -37,6 +47,13 @@ function hex(buf) {
 export async function shareRoute(request, env, path) {
   const method = request.method;
   if (method !== 'GET' && method !== 'HEAD') return null;
+  if (path === '/download/installer.exe') {
+    const obj = await env.FILES.get('share/installer/latest.json');
+    if (!obj) throw new HttpError(404, 'nothing published yet');
+    const latest = await new Response(obj.body).json();
+    if (latest.files?.[1]?.name !== SETUP) throw new HttpError(404, 'online installer not published for this release');
+    return streamFile(request, env, `share/installer/${latest.version}/1`, latest.files[1]);
+  }
   const seg = path.split('/').filter(Boolean);
   if (seg[0] !== 'share' || !SLOTS.includes(seg[1])) return null;
   const slot = seg[1];
@@ -103,8 +120,12 @@ async function serveWhole(request, env, dir, k) {
   if (!obj) throw new HttpError(404, 'not found');
   const m = (JSON.parse(await new Response(obj.body).text()).files || [])[k];
   if (!m) throw new HttpError(404, 'not found');
+  return streamFile(request, env, `${dir}/${k}`, m);
+}
+
+async function streamFile(request, env, prefix, m) {
   const headers = {
-    'content-type': 'application/zip',
+    'content-type': m.name === SETUP ? 'application/octet-stream' : 'application/zip',
     'content-length': String(m.size_bytes),
     'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(m.name)}`,
     'cache-control': 'no-store',
@@ -114,7 +135,7 @@ async function serveWhole(request, env, dir, k) {
   const { readable, writable } = typeof FixedLengthStream === 'function' ? new FixedLengthStream(m.size_bytes) : new TransformStream();
   (async () => {
     for (const p of m.parts) {
-      const part = await env.FILES.get(`${dir}/${k}/${p.name}`);
+      const part = await env.FILES.get(`${prefix}/${p.name}`);
       if (!part) throw new Error('missing ' + p.name);
       await part.body.pipeTo(writable, { preventClose: true });
     }
@@ -139,6 +160,9 @@ function partParams(url) {
   const sha256 = (q.get('sha256') || '').toLowerCase();
   if (!safe(version) || !FILE.test(file) || Number(file) >= MAX_FILES || !PART.test(name) || !HEX64.test(sha256)) {
     throw new HttpError(400, `version=[A-Za-z0-9._-], file=0..${MAX_FILES - 1}, name=part-NNN and sha256= required`);
+  }
+  if (slot === 'installer' && (!RELEASE.test(version) || Number(file) > 1)) {
+    throw new HttpError(400, 'installer requires version=X.Y.Z and file=0 (ZIP) or 1 (EXE)');
   }
   return { slot, version, file, name, sha256 };
 }
@@ -192,6 +216,10 @@ export async function publishShare(request, env) {
   if (!Array.isArray(m.files) || !m.files.length || m.files.length > MAX_FILES) {
     throw new HttpError(400, `files (1..${MAX_FILES}) required`);
   }
+  if (slot === 'installer' && (!RELEASE.test(version) || m.files.length !== 2 ||
+      m.files[0]?.name !== `EDF6VehicleCrew-${version}.zip` || m.files[1]?.name !== SETUP)) {
+    throw new HttpError(400, `installer requires EDF6VehicleCrew-X.Y.Z.zip and ${SETUP} in that order`);
+  }
   // What R2 holds for this version, from one listing (1000 keys a page): a head per part would be one subrequest each,
   // and a model pack in 4 MB parts (over a thousand) runs past the Worker's subrequest limit, so the publish failed.
   const held = new Map();
@@ -204,30 +232,77 @@ export async function publishShare(request, env) {
   const files = [];
   const names = new Set();
   for (const [k, f] of m.files.entries()) {
-    const file = checkFile(held, `${dir}/${version}/${k}`, f, `files[${k}]`);
+    const file = checkFile(held, `${dir}/${version}/${k}`, f, `files[${k}]`, slot === 'installer' && k === 1);
     if (names.has(file.name.toLowerCase())) throw new HttpError(400, `files[${k}]: ${file.name} listed twice`);
     names.add(file.name.toLowerCase());
     files.push({ ...file, part_base_urls: [`/${dir}/${version}/${k}`], url: `/${dir}/${version}/${k}/file` });
   }
 
   const manifest = { slot, version, notes: String(m.notes || '').slice(0, 20000), published_at: Date.now(), files };
-  const text = JSON.stringify(manifest);
-  await env.FILES.put(`${dir}/${version}/manifest.json`, text, { httpMetadata: { contentType: 'application/json' } });
-  await env.FILES.put(`${dir}/latest.json`, text, { httpMetadata: { contentType: 'application/json' } });
-  const removed = await pruneShare(env, dir, new Set([version]));
+  let removed;
+  if (slot === 'installer') {
+    removed = await publishInstaller(env, dir, manifest);
+  } else {
+    const text = JSON.stringify(manifest);
+    await env.FILES.put(`${dir}/${version}/manifest.json`, text, { httpMetadata: { contentType: 'application/json' } });
+    await env.FILES.put(`${dir}/latest.json`, text, { httpMetadata: { contentType: 'application/json' } });
+    removed = await pruneShare(env, dir, (v) => v !== version);
+  }
   return {
     slot, version, removed,
     files: files.map((f) => ({ name: f.name, size_bytes: f.size_bytes, sha256: f.sha256, parts: f.parts.length })),
   };
 }
 
+// The versioned download never changes bytes, including on a retry after a lost response. Competing publishers
+// replace the rolling manifest only if its ETag still matches the version they compared against.
+async function publishInstaller(env, dir, manifest) {
+  const latestKey = `${dir}/latest.json`;
+  const versionKey = `${dir}/${manifest.version}/manifest.json`;
+  const httpMetadata = { contentType: 'application/json' };
+  let latest = await env.FILES.get(latestKey);
+  let stable = manifest;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const current = latest && await new Response(latest.body).json();
+    if (current && compareRelease(current.version, manifest.version) > 0) {
+      throw new HttpError(409, `latest installer is already ${current.version}`);
+    }
+    if (attempt === 0) {
+      const created = await env.FILES.put(versionKey, JSON.stringify(manifest), {
+        httpMetadata, onlyIf: new Headers({ 'If-None-Match': '*' }),
+      });
+      if (!created) {
+        const saved = await env.FILES.get(versionKey);
+        if (!saved) throw new HttpError(409, 'installer release was superseded');
+        stable = await new Response(saved.body).json();
+        if (JSON.stringify(stable.files) !== JSON.stringify(manifest.files)) {
+          throw new HttpError(409, 'this installer version already has different release files');
+        }
+      }
+    }
+    const same = current?.version === stable.version;
+    const previous = same ? current.previous_version : current?.version;
+    if (!same) {
+      const onlyIf = new Headers(latest ? { 'If-Match': latest.httpEtag } : { 'If-None-Match': '*' });
+      const saved = await env.FILES.put(latestKey, JSON.stringify({ ...stable, previous_version: previous }), { httpMetadata, onlyIf });
+      if (!saved) {
+        latest = await env.FILES.get(latestKey);
+        continue;
+      }
+    }
+    // The cutoff can only move forward. Even cleanup racing a newer publish cannot remove that release or its parts.
+    return previous ? pruneShare(env, dir, (v) => RELEASE.test(v) && compareRelease(v, previous) < 0) : [];
+  }
+  throw new HttpError(409, 'another installer release was published concurrently; retry');
+}
+
 // One file of a publish: its name, size, whole SHA-256 (the uploader's: the Worker's CPU budget cannot hash GBs) and
 // its parts, contiguous from 0 to size_bytes, each held in R2 under `prefix` with that length and hash (`held`: the
 // version's objects by key, from the listing; the hash is compared where R2 reports one, the upload already checked it).
-function checkFile(held, prefix, f, what) {
+function checkFile(held, prefix, f, what, setup) {
   if (!f || typeof f !== 'object') throw new HttpError(400, `${what}: not an object`);
   const name = String(f.name || '').split(/[\\/]/).pop().slice(0, 200);
-  if (!/\.zip$/i.test(name)) throw new HttpError(400, `${what}: name=<file>.zip required`);
+  if (!setup && !/\.zip$/i.test(name)) throw new HttpError(400, `${what}: name=<file>.zip required`);
   const sizeBytes = Number(f.size_bytes);
   const sha256 = String(f.sha256 || '');
   if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0 || !HEX64.test(sha256)) {
@@ -253,16 +328,21 @@ function checkFile(held, prefix, f, what) {
   return { name, size_bytes: sizeBytes, sha256, parts };
 }
 
-// Every version of the slot but the kept one (the new one) leaves R2, uploads left half way included.
-async function pruneShare(env, dir, keep) {
+async function pruneShare(env, dir, shouldRemove) {
   const removed = [];
+  const retained = new Map();
   let cursor;
   const keys = [];
   do {
     const page = await env.FILES.list({ prefix: dir + '/', cursor });
     for (const o of page.objects) {
       const v = o.key.slice(dir.length + 1).split('/')[0];
-      if (o.key !== `${dir}/latest.json` && !keep.has(v)) {
+      if (o.key !== `${dir}/latest.json` && shouldRemove(v)) {
+        // Stable builds can pin the immutable parts of an earlier public model pack.
+        if (dir === 'share/models') {
+          if (!retained.has(v)) retained.set(v, !!(await env.FILES.head('ci/release-models/pins/' + v)));
+          if (retained.get(v)) continue;
+        }
         keys.push(o.key);
         if (!removed.includes(v)) removed.push(v);
       }
