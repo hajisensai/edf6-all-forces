@@ -34,8 +34,8 @@
 
 namespace crew::armory::nav {
 
-// The drawers the hub's cards open (the order of armory_tabs.h's first four tabs).
-enum Kind : int { kWeapons, kSquads, kVehicles, kLook, kKinds };
+// The drawers / workspaces (the order of armory_tabs.h's first five tabs).
+enum Kind : int { kWeapons, kSquads, kVehicles, kLook, kRoom, kKinds };
 // A kind's cards on the hub: how many for the player's class `cls` (-1 not known), and card `row` as a line.
 class Cards {
 public:
@@ -73,6 +73,12 @@ public:
     virtual bool Hole(skin::Rect* /*out*/) const noexcept { return false; }
     // LT / RT step the player's class (the hub writes it; the view follows DrawerKeys::cls), not passed to Frame.
     virtual bool StepsClass() const noexcept { return false; }
+    // Optional sub-bar request to switch directly to another workspace/view (e.g. kWeapons <-> kLook, kVehicles <-> kSquads).
+    virtual int TakeSwitch() noexcept { return -1; }
+    // Optional sub-bar request to change the player's class directly (e.g. clicking a class chip in [装备]).
+    virtual int TakeClass() noexcept { return -1; }
+    // True when the view holds uncommitted edits (so Ctrl+Z commits then immediately undoes in one keystroke).
+    virtual bool HasPendingEdits() const noexcept { return false; }
 protected:
     ~DrawerView()=default;
 };
@@ -120,6 +126,7 @@ struct Hub {
     DrawerView* views[kKinds]{};   // each kind's drawer (null: its cards open nothing)
     Classes* classes=nullptr;
     bool pvp=false;       // the room: a 对战 card, the room's layout (Room.dc.html: the member column on the right)
+    bool flatShell=false; // unified 4-workspace command shell (房间 / 装备 / 装配 / 地图) across top bar y=0..80
     bool preview=false;   // the 3D preview is on (the hub leaves its hole)
     // The room's guest (阶段 5): ≡ / Space / the top bar's button say 准备 (HubEffects::arm) instead of the sortie, a
     // 「开房者选的关」 card opens the mission select (the host's pick, read-only there).
@@ -153,7 +160,9 @@ struct HubState {
     int section=kWeaponCards;
     int index[kSections]{};
     int first[kSections]{};
-    int drawer=-1;                  // the Kind open as the drawer, -1 the hub
+    int drawer=-1;                  // the Kind open as the drawer / workspace, -1 the hub
+    int lastEquip=kWeapons;         // last sub-mode under [装备]: kWeapons or kLook
+    int lastAssembly=kVehicles;     // last sub-mode under [装配]: kVehicles or kSquads
     Spin spin;
     bool dragging=false;
     float dragX=0,dragY=0;
@@ -193,6 +202,8 @@ struct HubEffects {
     bool pvp=false;             // the 对战 pages asked (the screen closed)
     bool arm=false;             // the room guest toggled its 准备 (the screen stays)
     bool classChanged=false;    // Classes::Use wrote a class this frame
+    bool roomCopy=false;        // Ctrl+Shift+C: copy room invite directly anywhere in terminal
+    bool roomPaste=false;       // Ctrl+Shift+V: paste & join room code directly anywhere in terminal
 };
 
 // ---- layout (design units, 1920 x 1080: Main.dc.html) ------------------------------------------------------------------
@@ -237,7 +248,30 @@ constexpr skin::Rect Arrow(int section,bool next,bool room=false) noexcept {
     const float x=next ? CardsX1(room)-40 : CardsX1(room)-84;
     return skin::Rect{x,kHeadY[section]-2,x+40,kHeadY[section]+32};
 }
+
+// Unified 4-Workspace Top Command Shell Bar (y = 0..80): [房间] [装备] [装配] [地图] | Preset | Undo | Offer | Mission | CTA
+inline constexpr skin::Rect kShellBar{0,0,uichrome::kWidth,80};
+inline constexpr int kShellTabs=4;
+constexpr skin::Rect ShellTab(int i) noexcept {
+    const float x=48.f+static_cast<float>(i)*156.f;
+    return skin::Rect{x,14,x+148.f,66};
+}
+inline constexpr skin::Rect kShellPreset{684,16,1054,64};
+inline constexpr skin::Rect kShellUndo{1062,16,1116,64};
+inline constexpr skin::Rect kShellOffer{1124,16,1252,64};
+inline constexpr skin::Rect kShellMission{1264,8,1616,72};
+inline constexpr skin::Rect kShellCta{1632,14,1872,66};
 }  // namespace geo
+
+// Workspace index (0..3) corresponding to a Drawer Kind (or 1 by default).
+inline int WorkspaceOf(int kind) noexcept {
+    switch(kind){
+    case kRoom: return 0;
+    case kWeapons: case kLook: return 1;
+    case kVehicles: case kSquads: return 2;
+    default: return 1;
+    }
+}
 
 // ---- the cards -------------------------------------------------------------------------------------------------------
 inline int CurrentClass(const Hub& h) noexcept { return h.classes ? h.classes->Current() : -1; }
@@ -434,6 +468,9 @@ inline void HubFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w
         weapons->Search(chars,nchars);
         return;
     }
+    // global room invite copy/paste shortcuts
+    if(Pressed(s,in,kRoomCopy)){e->roomCopy=true;return;}
+    if(Pressed(s,in,kRoomPaste)){e->roomPaste=true;return;}
     // presets
     for(int d=0;d<kPresetMost;++d)
         if(Pressed(s,in,kDigit1+d) && d<ps.count){e->fx.op=Op::switchTo;e->fx.index=d;}
@@ -511,7 +548,33 @@ inline void HubFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w
     if(Pressed(s,in,kCancel)){e->fx.close=true;e->fx.backToTasks=true;Close(s);}
 }
 
-// The open drawer: the shell round its view (the popup, the presets, Ctrl+Z, the sortie, the class, closing).
+// Switch cleanly between drawers in the unified 4-workspace shell (commits outgoing edits first).
+inline bool SwitchDrawer(HubState& h,const Hub& hub,int toKind) noexcept {
+    if(toKind<0 || toKind>=kKinds || !hub.views[toKind])return false;
+    if(toKind==h.drawer)return true;
+    DrawerView* cur=h.drawer>=0 && h.drawer<kKinds ? hub.views[h.drawer] : nullptr;
+    if(cur && !CommitView(h.screen,*cur))return false;
+    if(toKind==kWeapons || toKind==kLook)h.lastEquip=toKind;
+    else if(toKind==kVehicles || toKind==kSquads)h.lastAssembly=toKind;
+    OpenDrawer(h,hub,toKind,0);
+    return true;
+}
+
+inline void SwitchWorkspace(HubState& h,const Hub& hub,int ws,HubEffects* e) noexcept {
+    State& s=h.screen;
+    if(ws==3){
+        DrawerView* cur=h.drawer>=0 && h.drawer<kKinds ? hub.views[h.drawer] : nullptr;
+        if(!cur || CommitView(s,*cur)){h.drawer=-1;e->sortie=true;Close(s);}
+        return;
+    }
+    int target=kWeapons;
+    if(ws==0)target=kRoom;
+    else if(ws==1)target=h.lastEquip;
+    else if(ws==2)target=h.lastAssembly;
+    SwitchDrawer(h,hub,target);
+}
+
+// The open drawer: the shell round its view (the unified top bar, popup, presets, Ctrl+Z, sortie, class, closing).
 inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& w,const HubWords& hw,const Input& in,
                       HubEffects* e) noexcept {
     State& s=h.screen;
@@ -520,7 +583,8 @@ inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& 
     auto done=[&]{
         armory::Latch(s,in);
         wchar_t note[kTextMost]{};
-        if(v.TakeNote(note,kTextMost) && note[0])Note(s,note);
+        if(h.drawer>=0 && h.drawer<kKinds && hub.views[h.drawer] && hub.views[h.drawer]->TakeNote(note,kTextMost) && note[0])
+            Note(s,note);
     };
     if(Pressed(s,in,kToggle) && s.popup!=Popup::rename){
         s.popup=Popup::none;
@@ -535,10 +599,66 @@ inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& 
     for(int i=0;i<kKeyCount;++i)k.press[i]=Pressed(s,in,i);
     k.cls=CurrentClass(hub);
     if(!v.Typing()){
+        if(k.press[kRoomCopy]){e->roomCopy=true;done();return;}
+        if(k.press[kRoomPaste]){e->roomPaste=true;done();return;}
+        // Unified top shell bar mouse interactions (y = 0..80)
+        if(hub.flatShell && in.pointer && in.y<geo::kShellBar.y1 && (k.press[kMouseLeft] || k.press[kMouseRight])){
+            const bool left=k.press[kMouseLeft];
+            if(left){
+                for(int ws=0;ws<geo::kShellTabs;++ws){
+                    if(geo::ShellTab(ws).Contains(in.x,in.y)){
+                        SwitchWorkspace(h,hub,ws,e);
+                        done();
+                        return;
+                    }
+                }
+                if(geo::kShellUndo.Contains(in.x,in.y)){
+                    if((ps.canUndo || v.HasPendingEdits()) && CommitView(s,v))e->fx.op=Op::undo;
+                    done();
+                    return;
+                }
+                if(ps.roomOffer && geo::kShellOffer.Contains(in.x,in.y)){
+                    if(CommitView(s,v))e->fx.op=Op::takeRoom;
+                    done();
+                    return;
+                }
+                if(hub.mission && hub.mission[0] && geo::kShellMission.Contains(in.x,in.y)){
+                    SwitchWorkspace(h,hub,3,e);
+                    done();
+                    return;
+                }
+                if(geo::kShellCta.Contains(in.x,in.y)){
+                    if(hub.guest)e->arm=true;
+                    else if(CommitView(s,v)){h.drawer=-1;e->sortie=true;Close(s);}
+                    done();
+                    return;
+                }
+            }
+            if(geo::kShellPreset.Contains(in.x,in.y) && CommitView(s,v)){
+                s.popup=Popup::actions;
+                s.popupCursor=ps.count>0 ? kActStore : kActNew;
+                s.popupTarget=ps.current;
+                done();
+                return;
+            }
+            done();
+            return;
+        }
+        // Flat Q / E (LB / RB) workspace switching across [房间] <-> [装备] <-> [装配] <-> [地图]
+        if(hub.flatShell && !v.Takes(kTabPrev) && !v.Takes(kTabNext)){
+            const int dws=(k.press[kTabNext] ? 1 : 0)-(k.press[kTabPrev] ? 1 : 0);
+            if(dws){
+                const int curWs=WorkspaceOf(h.drawer);
+                const int nextWs=Wrap(curWs+dws,geo::kShellTabs);
+                SwitchWorkspace(h,hub,nextWs,e);
+                done();
+                return;
+            }
+        }
         for(int d=0;d<kPresetMost;++d)
             if(k.press[kDigit1+d] && d<ps.count && CommitView(s,v)){e->fx.op=Op::switchTo;e->fx.index=d;}
         if(k.press[kStore] && !v.Takes(kStore) && ps.current>=0 && CommitView(s,v)){e->fx.op=Op::store;e->fx.index=ps.current;}
-        if(k.press[kUndo] && ps.canUndo && CommitView(s,v))e->fx.op=Op::undo;
+        if(k.press[kUndo] && (ps.canUndo || v.HasPendingEdits()) && CommitView(s,v))e->fx.op=Op::undo;
         if(k.press[kPresetMenu] && !v.Takes(kPresetMenu) && CommitView(s,v)){
             s.popup=Popup::actions;
             s.popupCursor=ps.count>0 ? kActStore : kActNew;
@@ -552,7 +672,7 @@ inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& 
         wchar_t chars[8]{};
         const int nchars=SearchChars(in,chars);
         if(nchars>0){v.Search(chars,nchars);use.ntyped=0;}
-        // LT / RT: the player's class (the look drawer), written at once; the view follows it in DrawerKeys::cls
+        // LT / RT: the player's class (the look / weapon workspace), written at once; the view follows it in DrawerKeys::cls
         if(v.StepsClass()){
             const int d=(k.press[kSubNext] ? 1 : 0)-(k.press[kSubPrev] ? 1 : 0);
             k.press[kSubNext]=k.press[kSubPrev]=false;
@@ -561,8 +681,23 @@ inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& 
         }
     }
     const bool took=v.Frame(k);
+    const int reqCls=v.TakeClass();
+    if(reqCls>=0)UseClass(h,hub,hw,reqCls,e);
+    const int reqSw=v.TakeSwitch();
+    if(reqSw>=0){
+        if(reqSw==kKinds){SwitchWorkspace(h,hub,3,e);}
+        else SwitchDrawer(h,hub,reqSw);
+        done();
+        return;
+    }
     const bool back=k.press[kCancel] || (k.press[kMouseRight] && in.pointer);
-    if(!took && back && !v.Typing())CloseDrawer(h,hub);
+    if(!took && back && !v.Typing()){
+        if(hub.flatShell){
+            if(CommitView(s,v)){h.drawer=-1;e->fx.close=true;e->fx.backToTasks=true;Close(s);}
+        }else{
+            CloseDrawer(h,hub);
+        }
+    }
     done();
 }
 
@@ -576,7 +711,11 @@ inline void Open(HubState& h,const Input& in,const Hub& hub,int drawer=-1) noexc
     const int cur=CurrentClass(hub);
     h.index[kClassRow]=cur>0 ? cur : 0;
     detail::ClampHub(h,hub);
-    if(drawer>=0 && drawer<kKinds)detail::OpenDrawer(h,hub,drawer,0);
+    if(drawer>=0 && drawer<kKinds){
+        if(drawer==kWeapons || drawer==kLook)h.lastEquip=drawer;
+        else if(drawer==kVehicles || drawer==kSquads)h.lastAssembly=drawer;
+        detail::OpenDrawer(h,hub,drawer,0);
+    }
 }
 
 // One UI frame. Nothing happens while closed.
@@ -676,6 +815,60 @@ inline void DrawCard(Layer& b,const skin::Rect& r,const Line& line,bool focused,
     if(line.chip)b.quads.Box(skin::Rect{r.x1-44,r.y0+12,r.x1-14,r.y0+42},line.chip);
     if(focused)skin::Cursor(&b.quads,r);
 }
+inline void DrawShellBar(Layer& b,const HubState& h,const Hub& hub,const Presets& ps,const HubWords& hw) noexcept {
+    const uiskin::Palette pal=uiskin::PaletteOf(uiskin::Current().set);
+    b.quads.Vertical(geo::kShellBar,pal.barTop,pal.barBottom);
+    b.quads.Box(skin::Rect{0,78,uichrome::kWidth,80},skin::CellEdge());
+    const int activeWs=WorkspaceOf(h.drawer);
+    const wchar_t* const labels[geo::kShellTabs]={hub.pvp ? L"\x623F\x95F4" : L"\x52A0\x5165\x623F\x95F4",
+                                                  L"\x88C5\x5907",L"\x88C5\x914D",L"\x5730\x56FE"};
+    for(int ws=0;ws<geo::kShellTabs;++ws){
+        const skin::Rect r=geo::ShellTab(ws);
+        const bool cur=ws==activeWs;
+        skin::Button(&b.quads,r,cur);
+        if(cur)b.quads.Box(skin::Rect{r.x0+8,r.y1-4,r.x1-8,r.y1},skin::kCursor);
+        b.Say(labels[ws],(r.x0+r.x1)*0.5f,r.y0+12,24,skin::TextOn(cur),Align::centre,true,r.W()-16);
+    }
+    // Compact Preset Capsule
+    skin::Cell(&b.quads,geo::kShellPreset);
+    {
+        wchar_t cap[kTextMost]{};
+        const bool have=ps.current>=0 && ps.current<ps.count;
+        if(have){
+            if(ps.modified)_snwprintf_s(cap,kTextMost,_TRUNCATE,L"\x65B9\x6848 %d \x00B7 %ls [\x5DF2\x6539] \x25BE",ps.current+1,ps.names[ps.current]);
+            else _snwprintf_s(cap,kTextMost,_TRUNCATE,L"\x65B9\x6848 %d \x00B7 %ls \x25BE",ps.current+1,ps.names[ps.current]);
+        }else{
+            CopyText(cap,kTextMost,L"\x65B9\x6848 (\x65E0) \x25BE");
+        }
+        b.Say(cap,geo::kShellPreset.x0+14,geo::kShellPreset.y0+11,20,ps.modified ? 0xFFF5B742u : skin::kText,
+              Align::left,true,geo::kShellPreset.W()-28);
+    }
+    // Undo button
+    skin::Button(&b.quads,geo::kShellUndo,false);
+    b.Say(L"\x21B6",(geo::kShellUndo.x0+geo::kShellUndo.x1)*0.5f,geo::kShellUndo.y0+9,24,
+          ps.canUndo ? skin::kText : skin::kTextDim,Align::centre,true);
+    // Incoming Room Preset Offer badge
+    if(ps.roomOffer){
+        b.quads.Box(geo::kShellOffer,0xE8163A24u);
+        b.quads.Box(skin::Rect{geo::kShellOffer.x0,geo::kShellOffer.y0,geo::kShellOffer.x1,geo::kShellOffer.y0+2},0xFF5CD070u);
+        b.Say(L"\x6536\x5230\x65B9\x6848!",(geo::kShellOffer.x0+geo::kShellOffer.x1)*0.5f,geo::kShellOffer.y0+13,18,
+              0xFF8EF0A4u,Align::centre,true,geo::kShellOffer.W()-10);
+    }
+    // Mission Mini-Card
+    if(hub.mission && hub.mission[0]){
+        wchar_t topLine[kTextMost]{};
+        if(hub.missionDifficulty && hub.missionDifficulty[0])
+            _snwprintf_s(topLine,kTextMost,_TRUNCATE,L"%ls \x00B7 %ls",hub.pvp ? hw.hostPick : hw.next,hub.missionDifficulty);
+        else CopyText(topLine,kTextMost,hub.pvp ? hw.hostPick : hw.next);
+        b.Say(topLine,geo::kShellMission.x1,geo::kShellMission.y0+4,15,pal.barInk,Align::right,false,geo::kShellMission.W());
+        b.Say(hub.mission,geo::kShellMission.x1,geo::kShellMission.y0+26,22,pal.barInk,Align::right,true,geo::kShellMission.W());
+    }
+    // Primary Sortie / Ready CTA
+    skin::Button(&b.quads,geo::kShellCta,hub.guest && hub.armed ? uiskin::State::press : uiskin::State::focus);
+    b.Say(hub.guest ? (hub.armed ? hw.unready : hw.ready) : hw.sortie,
+          (geo::kShellCta.x0+geo::kShellCta.x1)*0.5f,geo::kShellCta.y0+11,24,skin::kText,Align::centre,true,
+          geo::kShellCta.W()-16);
+}
 }  // namespace detail
 
 // The frame's picture: the hub, or the drawer's page as armory_logic.h draws it; the popup over either.
@@ -689,19 +882,16 @@ inline void Build(const HubState& h,const Hub& hub,const Presets& ps,const Words
         out->open=true;
         Layer& b=out->layer[0];
         hub.views[h.drawer]->Build(&b);
+        if(hub.flatShell)detail::DrawShellBar(b,h,hub,ps,hw);
         if(s.popup==Popup::none){
-            // the bottom bar over all the drawer drew; a note at its right end (before the view's own right keys)
+            // the bottom bar over all the drawer drew; long notices float cleanly above it (never truncated in footer)
             Chrome& c=out->chrome;
             c.bottom=true;
             c.at=b.quads.n;
-            if(s.note[0]){
-                uichrome::Key note;
-                note.label=s.note;note.right=true;note.ink=kStatusWarn;note.bold=true;
-                c.Add(note);
-            }
             uichrome::Key keys[uichrome::kMostKeys];
             const int nh=hub.views[h.drawer]->Hints(keys,uichrome::kMostKeys-c.keys);
             for(int i=0;i<nh;++i)c.Add(keys[i]);
+            if(s.note[0])DrawToast(out->layer[1],s.note,s.noteWarn);
         }
         BuildPopup(s,ps,w,&out->layer[1]);
         return;

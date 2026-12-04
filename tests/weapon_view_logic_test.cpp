@@ -234,8 +234,8 @@ void Opening() {
     Check(r.view.At().sub==0 && r.view.At().row==0,"on the player's class, slot 1");
     Check(r.CurName()==L"鹳鸟１" && r.Cur()->equippedHere,"the cursor on the slot's weapon (its series opened)");
     View& v=r.Built();
-    Check(v.open && Said(v,L"换武器") && Said(v,L"突击兵 · 武器 1"),"title and class · slot");
-    Check(Said(v,L"直接打字就搜索"),"the search box's placeholder");
+    Check(v.open && Said(v,L"\x6B66\x5668\x88C5\x5907") && Said(v,L"突击兵 · 武器 1"),"sub-bar mode and class · slot");
+    Check(Said(v,L"/ \x641C\x7D22\x6B66\x5668..."),"the search box's placeholder");
     Check(Said(v,L"对比当前：鹳鸟１"),"the compare panel names the weapon equipped");
     skin::Rect hole{};
     Check(r.view.Hole(&hole) && hole.x0==wview::geo::kPreviewHole.x0 && v.layer[0].hole.W()>0,

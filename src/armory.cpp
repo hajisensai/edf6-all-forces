@@ -26,11 +26,15 @@
 #include "player_slots.h"
 #include "preset_share_room.h"
 #include "room_dialog_logic.h"
+#include "room_native.h"
 #include "room_preview.h"
 #include "room_pvp.h"
+#include "room_share.h"
 #include "room_sync.h"
 #include "room_ui_logic.h"
 #include "room_view_logic.h"
+#include "room_workspace_logic.h"
+#include "mod_room.h"
 #include "support_call.h"
 #include "support_config.h"
 #include "support_edit_logic.h"
@@ -235,8 +239,12 @@ ar::Input ReadInput(bool toggleDown) noexcept {
     h[ar::kStore]=Down('R');h[ar::kPresetMenu]=Down('F');
     h[ar::kAltPrev]=Down('A');h[ar::kAltNext]=Down('D');h[ar::kJumpPrev]=Down(VK_PRIOR);h[ar::kJumpNext]=Down(VK_NEXT);
     h[ar::kSearch]=Down(VK_TAB);
+    h[ar::kDelete]=Down(VK_DELETE);
+    h[ar::kSlash]=Down(VK_OEM_2);
     h[ar::kSortie]=Down(VK_SPACE);h[ar::kKeyW]=Down('W');h[ar::kKeyS]=Down('S');
-    if(Down(VK_CONTROL) && h[ar::kSubPrev]){h[ar::kUndo]=true;h[ar::kSubPrev]=false;}   // Ctrl+Z: undo, not the class
+    if(Down(VK_CONTROL) && Down(VK_SHIFT) && Down('C')){h[ar::kRoomCopy]=true;h[ar::kSubNext]=false;}
+    if(Down(VK_CONTROL) && Down(VK_SHIFT) && Down('V')){h[ar::kRoomPaste]=true;}
+    if(Down(VK_CONTROL) && !Down(VK_SHIFT) && h[ar::kSubPrev]){h[ar::kUndo]=true;h[ar::kSubPrev]=false;}   // Ctrl+Z: undo, not the class
     for(int d=0;d<8;++d)h[ar::kDigit1+d]=Down('1'+d);
     h[ar::kMouseLeft]=Down(VK_LBUTTON);h[ar::kMouseRight]=Down(VK_RBUTTON);
     XINPUT_STATE pad{};
@@ -349,7 +357,7 @@ public:
             ok=armorylook::WriteOutfit(0,o.outfit);
             if(ok)Outfit41Changed(0);
         }
-        if(ok)roompreview::RefreshPlayer();
+        if(ok){written=true;roompreview::RefreshPlayer();}
         Log("ARMORY the player's outfit -> %s%d from the look page: %s",o.edf41 ? "EDF4.1 / " : "",o.outfit,
             ok ? "written" : "not written");
         return ok;
@@ -360,6 +368,7 @@ public:
     bool PickColour(int cls,int outfit,int ch,int idx) noexcept override {
         const bool ok=armorylook::WriteColour(0,cls,outfit,ch,idx);
         if(ok) {
+            written=true;
             Outfit41Changed(0);
             roompreview::RefreshPlayer();
         }
@@ -386,14 +395,17 @@ ar::look::Texts lookTexts;
 ar::look::LookEdit lookEdit;
 ar::lookview::LookView lookView;     // the look drawer over lookEdit
 ar::lookview::LookCards lookCards;   // the hub's look card
+ar::roomws::RoomWorkspaceView roomWsView;
+ar::roomws::Data roomWsData;
+const wchar_t* roomButtonAsked=nullptr;
 // The hub's cards (armory_nav.h Cards) over the edit interfaces.
 ar::wview::WeaponCards weaponCards{&weaponsPage};
 sp::squadview::SquadCards squadCards{&squadEdit};
 sp::hardpointview::VehicleCards vehicleCards{&vehicleEdit};
-// The hub's drawers (armory_nav.h Kind) in the order of armory_tabs.h's pages (AskOpen opens one by its index;
-// tabs::kMission, the mission select, opens the hub bare).
-static_assert(ar::nav::kKinds==4 && ar::nav::kWeapons==ar::tabs::kPlayer && ar::nav::kSquads==ar::tabs::kSquad &&
-              ar::nav::kVehicles==ar::tabs::kVehicle && ar::nav::kLook==ar::tabs::kLook,"a page's index is its drawer");
+// The workspaces (armory_nav.h Kind) in the order of armory_tabs.h's pages.
+static_assert(ar::nav::kKinds==5 && ar::nav::kWeapons==ar::tabs::kPlayer && ar::nav::kSquads==ar::tabs::kSquad &&
+              ar::nav::kVehicles==ar::tabs::kVehicle && ar::nav::kLook==ar::tabs::kLook && ar::nav::kRoom==ar::tabs::kRoom,
+              "a page's index is its drawer");
 
 // The hub's class buttons: the weapons page's classes, written through weapon_equip at once (WeaponsGame::UseClass).
 class HubClasses final : public ar::nav::Classes {
@@ -730,6 +742,8 @@ void FillStatus(ar::StatusLines* out) noexcept {
     for(int i=0;i<nhost;++i)out->Add(sync[i].text,sync[i].warn);
 }
 ar::StatusLines statusLines;
+wchar_t hubMission[ar::kTextMost]{};
+wchar_t hubMissionDifficulty[ar::kTextMost]{};
 
 // The room's panel (room_view_logic.h) and the hub's room flags, every frame in the room: the members as the start gate
 // reads them (room_sync.h RoomMembers: this machine included, by ordinal), the gate's own lines (who is not ready, whose
@@ -737,11 +751,21 @@ ar::StatusLines statusLines;
 // The host is whoever the members say; without Coop's members (none listed) this machine starts as the host would.
 void FillRoom() noexcept {
     namespace rv=ar::roomview;
-    if(!openRoomNow){hubDef.room=nullptr;hubDef.guest=false;hubDef.armed=false;return;}
+    roomWsData=ar::roomws::Data{};
+    roomWsData.online=openRoomNow;
+    roomWsData.protocol=kAllForcesRoomProtocol;
+    if(!openRoomNow){
+        hubDef.room=nullptr;hubDef.guest=false;hubDef.armed=false;
+        roomWsView.SetData(&roomWsData);
+        return;
+    }
     roomsync::SetRoomClass(wequip::CurrentClass(0));
     static_assert(static_cast<int>(rv::Files::old)==static_cast<int>(roomsync::MemberFiles::old)
                   && static_cast<int>(rv::Files::generating)==static_cast<int>(roomsync::MemberFiles::generating),
                   "roomview::Files mirrors roomsync::MemberFiles");
+    static roomnative::NativeRoomState nat{};
+    nat=roomnative::NativeRoomState{};
+    if(openOn)roomnative::ReadNativeRoom(openOn,&nat);
     roomsync::RoomMember got[rv::kRowsMost]{};
     bool go=false;
     const int n=roomsync::RoomMembers(got,rv::kRowsMost,&go);
@@ -750,6 +774,8 @@ void FillRoom() noexcept {
     for(int i=0;i<n;++i){
         m[i].ordinal=got[i].ordinal;m[i].host=got[i].host;m[i].self=got[i].self;m[i].armed=got[i].armed;
         m[i].cls=got[i].cls;m[i].files=static_cast<rv::Files>(got[i].files);m[i].missing=got[i].missing;
+        if(nat.valid && i<nat.memberCount && nat.memberName[i][0])
+            ar::CopyText(m[i].displayName,std::size(m[i].displayName),nat.memberName[i]);
         if(got[i].self)host=got[i].host;
     }
     const wchar_t* names[ar::nav::kClassMost]{};
@@ -763,7 +789,7 @@ void FillRoom() noexcept {
     for(int i=0;i<nl;++i){lines[i]=sync[i].text;warn[i]=sync[i].warn;}
     rv::Compose(m,n,names,classes,lines,warn,nl,go,roomWords,&roomPanel);
     const hostcfg::SupportRules r=SupportRulesInEffect();
-    wchar_t disabled[ar::kTextMost]{};
+    wchar_t disabled[rv::kRulesCap]{};
     for(int i=0;i<support.menu.unitCount && i<rm::kMostUnits;++i){
         const int c=unitCatalog[i];
         const wchar_t* label=support.menu.unit[i].label;
@@ -775,12 +801,32 @@ void FillRoom() noexcept {
     hubDef.room=&roomPanel;
     hubDef.guest=!host;
     hubDef.armed=roomsync::RoomArmed();
+    roomWsData.host=host;
+    if(nat.valid && nat.roomName[0])ar::CopyText(roomWsData.roomName,std::size(roomWsData.roomName),nat.roomName);
+    ar::CopyText(roomWsData.missionTitle,std::size(roomWsData.missionTitle),hubMission);
+    ar::CopyText(roomWsData.missionDifficulty,std::size(roomWsData.missionDifficulty),hubMissionDifficulty);
+    roomWsData.armorLimit=nat.valid && nat.armorLimit;
+    roomWsData.weaponLimit=nat.valid && nat.weaponLimit;
+    roomWsData.hasPassword=nat.valid && nat.hasPassword;
+    roomWsData.panel=&roomPanel;
+    roomWsData.pvp=RoomPvpView();
+    roomWsData.hasRoomOffer=presets.roomOffer;
+    roomWsData.chatCount=0;
+    if(nat.valid){
+        for(int i=0;i<nat.chatCount && i<ar::roomws::kChatRows;++i){
+            ar::CopyText(roomWsData.chat[i].sender,std::size(roomWsData.chat[i].sender),nat.chat[i].sender);
+            ar::CopyText(roomWsData.chat[i].text,std::size(roomWsData.chat[i].text),nat.chat[i].text);
+            ++roomWsData.chatCount;
+        }
+    }
+    roomWsData.chatReady=roomnative::NativeChatReady();
+    roomWsData.leaveReady=roomnative::NativeLeaveReady();
+    roomWsData.kickReady=roomnative::NativeKickReady();
+    roomWsView.SetData(&roomWsData);
 }
 
 // The top bar's mission block (armory_nav.h Hub::mission): what 出击 / the room starts, as the mission select opens on
 // it (worldmapui::NextMission). In the room that is the host's pick as this machine's GameStatus has it.
-wchar_t hubMission[ar::kTextMost]{};
-wchar_t hubMissionDifficulty[ar::kTextMost]{};
 void FillMission() noexcept {
     wchar_t title[ar::kTextMost]{}, place[ar::kTextMost]{};
     int difficulty=-1;
@@ -1007,11 +1053,14 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     hubDef.views[ar::nav::kWeapons]=&weaponView;
     hubDef.views[ar::nav::kSquads]=&squadView;
     hubDef.views[ar::nav::kVehicles]=&hardpointView;
+    hubDef.views[ar::nav::kRoom]=&roomWsView;
     hubDef.classes=&hubClasses;
     hubDef.pvp=room;
+    hubDef.flatShell=true;
     hubDef.preview=previewOn;
     pvpAsked=false;
     mapAsked=false;
+    roomButtonAsked=nullptr;
     openRoom=room;
     handoff=ar::HandoffState{};
     holding.store(false);
@@ -1024,8 +1073,11 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     openOn=self;
     gone.store(nullptr);
     latched=true;
-    // resets the state, its note too: the notes below come after. A page's index (AskOpen): that drawer.
-    ar::nav::Open(hub,ReadInput(true),hubDef,tab>=0 && tab<ar::nav::kKinds ? tab : -1);
+    FillMission();
+    FillRoom();
+    // Default landing in the unified 4-workspace shell: online -> [房间], offline -> [装备] (unless a specific tab was requested).
+    const int startDrawer=(tab>=0 && tab<ar::nav::kKinds) ? tab : (room ? ar::nav::kRoom : ar::nav::kWeapons);
+    ar::nav::Open(hub,ReadInput(true),hubDef,startDrawer);
     if(!presetsOn) {
         wchar_t note[ar::kTextMost];
         _snwprintf_s(note,_TRUNCATE,hudtext::Tr(Tx::armoryPresetsOff),why);
@@ -1101,7 +1153,76 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         else if(cue==ar::Cue::cancel)worldmapui::Sound(worldmapui::Se::cancel);
     }   // the keys held as the select went (the tab's click, Q / E) do nothing here
     const ar::nav::HubEffects he=ar::nav::Step(hub,hubDef,presets,words,hubWords,in);
-    const ar::Effects& fx=he.fx;
+    ar::Effects fx=he.fx;
+    // Global room invite copy/paste shortcuts anywhere inside the terminal
+    if(he.roomCopy){
+        wchar_t msg[ar::kTextMost]{};
+        const bool ok=roomshare::CopyInviteDirect(openRoomNow,msg,std::size(msg));
+        if(msg[0])ar::Note(state,msg,!ok);
+    }
+    if(he.roomPaste){
+        roomshare::PasteInviteDirect();
+        ar::Note(state,L"\x5DF2\x5C1D\x8BD5\x4ECE\x526A\x8D34\x677F\x52A0\x5165\x623F\x95F4",false);
+    }
+    // Native actions emitted from the [房间] workspace
+    ar::roomws::Action ra{};
+    if(roomWsView.TakeAction(&ra)){
+        switch(ra.kind){
+        case ar::roomws::ActionKind::copyInvite:{
+            wchar_t msg[ar::kTextMost]{};
+            const bool ok=roomshare::CopyInviteDirect(openRoomNow,msg,std::size(msg));
+            if(msg[0])ar::Note(state,msg,!ok);
+            break;
+        }
+        case ar::roomws::ActionKind::pasteInvite:
+            roomshare::PasteInviteDirect();
+            ar::Note(state,L"\x5DF2\x5C1D\x8BD5\x4ECE\x526A\x8D34\x677F\x52A0\x5165\x623F\x95F4",false);
+            break;
+        case ar::roomws::ActionKind::gotoMap:
+            CommitEdits("room map");
+            mapAsked=true;
+            ar::Close(state);
+            break;
+        case ar::roomws::ActionKind::openSettings:
+            CommitEdits("room settings");
+            roomButtonAsked=L"Button_Setting";
+            ar::Close(state);
+            break;
+        case ar::roomws::ActionKind::openPack:
+            CommitEdits("room pack");
+            roomButtonAsked=L"Button_DLCSelect";
+            ar::Close(state);
+            break;
+        case ar::roomws::ActionKind::leaveRoom:
+            CommitEdits("leave room");
+            if(roomnative::LeaveNativeRoom(openOn)){
+                ar::Close(state);
+            }else{
+                roomButtonAsked=L"Button_Exit";
+                ar::Close(state);
+            }
+            break;
+        case ar::roomws::ActionKind::kickMember:
+            if(roomnative::KickNativeMember(openOn,ra.memberIndex))
+                ar::Note(state,L"\x5DF2\x53D1\x8D77\x8E22\x51FA\x8BF7\x6C42",false);
+            else ar::Note(state,L"\x65E0\x6CD5\x8E22\x51FA\x8BE5\x6210\x5458",true);
+            break;
+        case ar::roomws::ActionKind::sendChat:
+            if(!roomnative::SendNativeChat(ra.chatText))
+                ar::Note(state,L"\x804A\x5929\x53D1\x9001\x5931\x8D25\xFF08\x8BF7\x786E\x8BA4\x5DF2\x5728\x8054\x673A\x623F\x95F4\x5185\xFF09",true);
+            break;
+        case ar::roomws::ActionKind::pvpChange:
+            RoomPvpChange(ra.pvp);
+            break;
+        case ar::roomws::ActionKind::acceptPreset:
+            if(fx.op==ar::Op::none)fx.op=ar::Op::takeRoom;
+            break;
+        case ar::roomws::ActionKind::sharePreset:
+            if(fx.op==ar::Op::none && presets.current>=0){fx.op=ar::Op::share;fx.index=presets.current;}
+            break;
+        default: break;
+        }
+    }
     // Esc at the hub of HQ's armory returns to the replacement mission map. The room's own lobby remains its parent.
     if(fx.backToTasks && !openRoom)mapAsked=true;
     // the sortie (Space / START / its button): the mission select, on the HQ and in the room alike
@@ -1182,20 +1303,20 @@ bool PreviewWanted(roompreview::PreviewSpec* spec,roompreview::ViewRect* rect,ro
         return true;
     }
     if(hub.drawer==ar::nav::kWeapons) {
-        // the player's own model holding the weapon under the cursor, in the drawer's left panel (front camera)
+        // the player's own model holding the weapon under the cursor, with rotatable 3D camera
         ar::skin::Rect hole{};
         if(state.popup!=ar::Popup::none || !weaponView.Hole(&hole))return false;
         if(rect)*rect=roompreview::ViewRect{hole.x0,hole.y0,hole.x1-hole.x0,hole.y1-hole.y0};
-        if(camera)*camera=roompreview::PresetOf(roompreview::CameraPreset::front);
+        if(camera)*camera=weaponView.Camera();
         if(own)*own=true;
         return true;
     }
     if(hub.drawer==ar::nav::kLook) {
-        // the player's own model (in the outfit and colours written) in the drawer's 3D panel (front camera)
+        // the player's own model (in the outfit and colours written) with rotatable 3D camera
         ar::skin::Rect hole{};
         if(state.popup!=ar::Popup::none || !lookView.Hole(&hole))return false;
         if(rect)*rect=roompreview::ViewRect{hole.x0,hole.y0,hole.x1-hole.x0,hole.y1-hole.y0};
-        if(camera)*camera=roompreview::PresetOf(roompreview::CameraPreset::front);
+        if(camera)*camera=lookView.Camera();
         if(own)*own=true;
         return true;
     }
@@ -1233,6 +1354,11 @@ bool TakeMapRequest() noexcept {
     const bool asked=mapAsked;
     mapAsked=false;
     return asked;
+}
+const wchar_t* TakeRoomButtonRequest() noexcept {
+    const wchar_t* btn=roomButtonAsked;
+    roomButtonAsked=nullptr;
+    return btn;
 }
 void MapPressed(bool pressed) noexcept {
     if(handoff.phase!=ar::Handoff::asked)return;

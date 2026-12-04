@@ -77,7 +77,7 @@ KINDS: tuple[tuple[str, str, str], ...] = (
     # The new classes' support soldiers: make_zw_classes.py's own bodies (EDF6VC_ZW_*[_LEADER].SGO), no looks.
     ('zwvehicler', '载具手', 'EDF6VC_ZW_VEHICLER'), ('zwruneblade', '刻印剑士', 'EDF6VC_ZW_RUNEBLADE'),
     # The Air Raider: make_air_raider_npc.py's own bodies (EDF6VC_AIRRAIDER[_LEADER].SGO, class Engineer), no looks.
-    ('airraider', '空降兵', 'EDF6VC_AIRRAIDER'),
+    ('airraider', '空袭兵', 'EDF6VC_AIRRAIDER'),
 )
 KIND_NAMES = tuple(k[0] for k in KINDS)
 # The kinds' labels in English (an English installer, pylib/i18n.py; shown only).
@@ -239,7 +239,9 @@ LABELS = {'SQUAD': '步兵小队', 'PLATOON': '步兵大队', 'TRANSPORT_CREWED'
 # default SupportCrewColour and SupportCrewColour_MISSION). A crew wears its kind's coloured member template: a ground
 # vehicle's crew SupportVehicleCrewWeapon's, every other crew SupportAircraftCrewWeapon's (src/support_dispatch.cpp Plan),
 # the mission vehicles' support crews the rifle (its first seat a leader: src/mission_crew_support.cpp Build).
-CREWLESS = ('SQUAD', 'PLATOON')                             # kCrewlessKeys
+CREWLESS = ('SQUAD', 'PLATOON',
+            'BARRAGE_ROCKETS', 'BARRAGE_GUIDED', 'BARRAGE_THERMO', 'BARRAGE_CLUSTER', 'BARRAGE_CREEPING',
+            'BARRAGE_MRSI', 'BARRAGE_HEAVY', 'BARRAGE_CRUISE', 'BARRAGE_BALLISTIC', 'ULTIMATE', 'BLACKHOLE')  # kCrewlessKeys
 MISSION = 'MISSION'                                         # kCrewMissionKey
 VEHICLE_CREW_KEYS = ('TANK_CREWED', 'TANK_DELIVERY', 'TRANSPORT_CREWED', 'TRANSPORT_DELIVERY', 'TRUCK_CREWED', 'TRUCK_DELIVERY')
 # The crews the editors list (src/room_menu.h kDefaultUnits' crew entries, in its order; '' the default).

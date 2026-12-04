@@ -19,7 +19,21 @@
 namespace crew {
 extern unsigned char* image;
 void Log(const char* format,...) noexcept;
+std::uint64_t TerrainDestructFingerprint() noexcept;
 namespace {
+constexpr char kTerrainAttr[]="AF_TERRAIN";
+bool ParseTerrainAttr(const char* text,std::uint64_t& out) noexcept {
+    if(!text || std::strlen(text)!=16)return false;
+    std::uint64_t v=0;
+    for(int i=0;i<16;++i) {
+        const char c=text[i];
+        const int d=c>='0' && c<='9' ? c-'0' : c>='A' && c<='F' ? c-'A'+10 : c>='a' && c<='f' ? c-'a'+10 : -1;
+        if(d<0)return false;
+        v=(v<<4)|static_cast<std::uint64_t>(d);
+    }
+    out=v;
+    return true;
+}
 // EOS_Lobby_AttributeData: the value a union (int64 for type 1, a UTF-8 string for type 3).
 struct Data { int version; const char* key; union { std::int64_t value; const char* text; }; int type; };
 constexpr int kInt64=1,kString=3;
@@ -114,6 +128,8 @@ using ShowDependencyProblem=void(*)(const wchar_t*) noexcept;
 ShowDependencyProblem showDependencyProblem=&ShowCoopDependencyProblem;
 using FindPack=const packs::Pack*(*)(std::int64_t) noexcept;
 FindPack findPack=&InstalledMissionPack;
+using GetTerrainFingerprint=std::uint64_t(*)() noexcept;
+GetTerrainFingerprint getTerrainFingerprint=&TerrainDestructFingerprint;
 bool RequireCoop(const char* action,void* client,Callback cb) {
     const wchar_t* problem=CoopDependencyProblem();
     if(!problem)return true;
@@ -169,6 +185,15 @@ int Add(void* h,const Options* o) {
     const Options marker{o->version,&profile,0};
     const int marked=add(h,&marker);
     if(marked)return marked;
+    // Publish the host's terrain destruction data fingerprint alongside AF_PROFILE so mismatched peers are refused
+    // before JoinLobby rather than admitted into the room.
+    char terrainHex[17]{};
+    std::snprintf(terrainHex,sizeof(terrainHex),"%016llX",static_cast<unsigned long long>(getTerrainFingerprint()));
+    Data terrainAttr{o->data->version,kTerrainAttr,{0},kString};
+    terrainAttr.text=terrainHex;
+    const Options terrainOpt{o->version,&terrainAttr,0};
+    const int terrMarked=add(h,&terrainOpt);
+    if(terrMarked)return terrMarked;
     Data d=*o->data;d.value=EncodeAllForcesRoom(d.value);
     Options options=*o;options.data=&d;
     return add(h,&options);
@@ -238,6 +263,37 @@ bool RoomPackAdmitted(void* details,void* client,Callback cb) {
     ExplainPackRefusal(content,unread,a,local,0);   // the player's own join: again at each try, once the last one is closed
     return false;
 }
+void ExplainTerrainRefusal(bool missingOrBad,std::uint64_t host,std::uint64_t mine,std::uint64_t repeatMs) noexcept {
+    wchar_t text[512]{};
+    if(missingOrBad)
+        swprintf_s(text,L"无法读取房间的地形破坏数据指纹（AF_TERRAIN），无法加入房间。\n\n请双方安装同一版本的全军出击安装包后再联机。");
+    else
+        swprintf_s(text,L"本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者不一致（开房者 %016llX，本机 %016llX%ls），无法加入房间。\n\n"
+                        L"请双方安装同一版本的全军出击安装包后再联机。",
+                   static_cast<unsigned long long>(host),static_cast<unsigned long long>(mine),mine==0 ? L"：本机未安装" : L"");
+    char key[96]{};
+    std::snprintf(key,sizeof(key),"room-terrain;%d;%016llX;%016llX",missingOrBad ? 1 : 0,
+                  static_cast<unsigned long long>(host),static_cast<unsigned long long>(mine));
+    if(!notice::Post(key,L"全军出击：无法加入联机房间",text,repeatMs))
+        Log("ROOM join refused: the dialog for %s is already shown (not again)",key);
+}
+bool RoomTerrainAdmitted(void* details,void* client,Callback cb) {
+    Attribute* attr=nullptr;
+    const KeyOptions key{1,kTerrainAttr};
+    const int res=rawCopy(details,&key,&attr);
+    const char* text=res==0 && attr && attr->data && attr->data->type==kString ? attr->data->text : nullptr;
+    std::uint64_t host=0;
+    const bool parsed=ParseTerrainAttr(text,host);
+    if(attr)release(attr);
+    const std::uint64_t mine=getTerrainFingerprint();
+    if(parsed && host==mine)return true;
+    Log("ROOM join refused: reason=%s host=%016llX local=%016llX attr_result=%d",
+        !parsed ? "terrain-fingerprint-missing-or-invalid" : "terrain-fingerprint-mismatch",
+        static_cast<unsigned long long>(host),static_cast<unsigned long long>(mine),res);
+    Refuse(client,cb);
+    ExplainTerrainRefusal(!parsed,host,mine,0);
+    return false;
+}
 void JoinRoom(void* h,const JoinOptions* o,void* client,Callback cb) {
     if(!ready.load(std::memory_order_acquire)) {
         Log("ROOM join refused: reason=namespace-not-ready");
@@ -267,6 +323,7 @@ void JoinRoom(void* h,const JoinOptions* o,void* client,Callback cb) {
     if(attr)release(attr);
     if(allowed) {
         if(!RoomPackAdmitted(o->details,client,cb))return;   // EOS_InvalidParameters, a dialog, no native join
+        if(!RoomTerrainAdmitted(o->details,client,cb))return;
         Log("ROOM join allowed: route=eos SEARCH_TYPE=%#llx",static_cast<unsigned long long>(wireType));
         return join(h,o,client,cb);
     }
@@ -366,6 +423,17 @@ extern "C" __declspec(dllexport) int EDF6AF_RoomPackCompatible(std::int64_t dlc,
         crew::packs::Reason(a.verdict),static_cast<long long>(dlc),a.host.id ? a.host.tag : "-",a.host.id ? a.host.digest : "-",
         a.host.rows,local ? local->tag : "-",local ? local->digest : "-",local ? local->rows : 0,a.missingHere,a.firstMissingHere);
     crew::ExplainPackRefusal(dlc,false,a,local,60000);
+    return 0;
+}
+extern "C" __declspec(dllexport) int EDF6AF_RoomTerrainCompatible(const char* line) noexcept {
+    std::uint64_t host=0;
+    const bool parsed=crew::ParseTerrainAttr(line,host);
+    const std::uint64_t mine=crew::getTerrainFingerprint();
+    if(parsed && host==mine)return 1;
+    crew::Log("ROOM terrain check (EDF6Coop): refused reason=%s host=%016llX local=%016llX",
+              !parsed ? "terrain-fingerprint-missing-or-invalid" : "terrain-fingerprint-mismatch",
+              static_cast<unsigned long long>(host),static_cast<unsigned long long>(mine));
+    crew::ExplainTerrainRefusal(!parsed,host,mine,60000);
     return 0;
 }
 extern "C" __declspec(dllexport) bool EDF6AF_RoomIsolationReady() noexcept {

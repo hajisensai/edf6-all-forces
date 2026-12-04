@@ -264,9 +264,11 @@ void Catalog() {
     const int d=DefaultUnits(specs,roommenu::kMostUnits);
     Expect(d==roommenu::kDefaultUnitCount && Same(specs[0].label,L"Infantry squad") && Same(specs[d-2].label,L"All support crews (default)") &&
            Same(specs[d-1].label,L"Mission vehicles' support crews") && specs[d-1].crew,"the default list relabelled");
-    // The real catalog's size fits the menu (support_dispatch.cpp: 37 entries, 2 crewless squads, 10 vehicles).
-    Expect(37+kPlayerVehicleCount+2<=roommenu::kMostUnits && 8+10+(37-2-10)+kPlayerVehicleCount+2<=roommenu::kMostUnits,
-           "37 entries and the player's own: specs and units fit kMostUnits");
+    // The real catalog's size (48 entries incl. 11 crewless strikes + 2 crewless squads + 6 dual squad/crew) fits kMostUnits with headroom.
+    Expect(48+kPlayerVehicleCount+2<=roommenu::kMostUnits && 48+6+kPlayerVehicleCount+2<=roommenu::kMostUnits,
+           "live catalog (48 entries + 6 dual) and player's own (8) + 2 crews fit kMostUnits without truncating OWN_MECH/OWN_GROUND/OWN_CRAWLER");
+    Expect(!HasCrew(L"BARRAGE_ROCKETS") && !HasCrew(L"ULTIMATE") && !HasCrew(L"BLACKHOLE") && HasCrew(L"STRIKE"),
+           "strikes are crewless while aircraft still carry crews");
 }
 
 // A crew's kind from the crew settings; the preview of a crew (a member in the colours it wears: its own, else the

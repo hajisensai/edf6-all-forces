@@ -46,6 +46,8 @@ bool TakePvpRequest() noexcept;
 // The world map asked (the HQ's 任务 tab chosen, or the 任务 page's world map row): true once per request; room_ui
 // presses the screen's own mission select button (closed already).
 bool TakeMapRequest() noexcept;
+// Native room layout button requested from [房间] (e.g. L"Button_Setting", L"Button_DLCSelect"): once per request.
+const wchar_t* TakeRoomButtonRequest() noexcept;
 // room_ui after it tried the press (true: pressed): 整备, still drawn since it closed for the map, keeps drawn while the
 // select comes (no frame of the screen's own menu between them) or, not pressed, stops.
 void MapPressed(bool pressed) noexcept;

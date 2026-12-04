@@ -121,7 +121,7 @@ void Opening() {
     Check(r.h.drawer==nav::kVehicles,"a vehicle card opens the vehicle drawer");
     Check(r.view.At().row==0 && r.view.Region()==0,"on the card's vehicle, in the list");
     ar::View& v=r.Built();
-    Check(v.open && Said(v,hudtext::Tr(Tx::armoryHpTitle)),"the title");
+    Check(v.open && Said(v,L"\x673A\x7532\x4E0E\x81EA\x5B9A\x4E49\x8F7D\x5177"),"the assembly vehicle sub-bar");
     r.h.drawer=-1;
     r.OpenDrawer(2);
     Check(r.view.At().row==2,"another card: its vehicle");
@@ -150,9 +150,11 @@ void Groups() {
     Check(hv::GroupOf(r.Unit())==hv::kGroupOwn,"RB: the next group's first");
     r.Tap(ar::kTabPrev);
     Check(r.view.At().row==l[1].row,"LB: back to the mech");
-    // down walks the list's order
+    // down walks the list's order (kGroupMech promotes OWN_MECH, OWN_GROUND, OWN_CRAWLER together)
     r.Tap(ar::kDown);
-    Check(r.view.At().row==l[3].row,"down: the next line's vehicle, the header skipped");
+    int nextLine=2;
+    while(nextLine<n && l[nextLine].row<0)++nextLine;
+    Check(nextLine<n && r.view.At().row==l[nextLine].row,"down: the next line's vehicle, headers skipped");
 }
 
 void EditPylons() {
@@ -240,7 +242,8 @@ void GroundBodies() {
         for(int i=0;i<r.page.Rows();++i)if(r.page.UnitOfRow(i)->key && !std::wcscmp(r.page.UnitOfRow(i)->key,key))row=i;
         Check(row>=0,"the body is listed");
         if(row<0)continue;
-        Check(hv::GroupOf(*r.page.UnitOfRow(row))==hv::kGroupOwn && rm::IsGround(*r.page.UnitOfRow(row)),"under 我召唤的, not the mech's group");
+        Check(hv::GroupOf(*r.page.UnitOfRow(row))==hv::kGroupMech && rm::IsGround(*r.page.UnitOfRow(row)),
+              "custom parts ground/crawler promoted alongside mech");
         r.OpenDrawer(row);
         if(!r.Unit().vehicle.On()){
             r.Tap(ar::kRight);

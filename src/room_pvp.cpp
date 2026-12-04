@@ -211,6 +211,14 @@ void RoomPvpChange(const Action& a) noexcept {
     case Change::mode:if(room.host)hostSettings.enabled=a.enabled;break;
     case Change::preset:if(room.host && a.preset>=0 && a.preset<pm::kPresetCount)hostSettings.relations.FromPreset(static_cast<pm::Preset>(a.preset));break;
     case Change::pick:if(pm::PickValid(a.pick))mine=a.pick;break;
+    case Change::relation:
+        if(room.host && pm::FactionValid(a.fA) && pm::FactionValid(a.fB) && a.fA!=a.fB){
+            hostSettings.relations.preset=static_cast<std::uint8_t>(pm::Preset::custom);
+            const std::uint8_t r=static_cast<std::uint8_t>(a.rel&3);
+            hostSettings.relations.rel[a.fA][a.fB]=r;
+            hostSettings.relations.rel[a.fB][a.fA]=r;
+        }
+        break;
     case Change::none:break;
     }
 }

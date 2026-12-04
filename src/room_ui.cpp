@@ -37,6 +37,7 @@
 #include "map.h"
 #include "memory.h"
 #include "online_authority.h"
+#include "room_native.h"
 #include "room_preview.h"
 #include "room_share.h"
 #include "room_coop_capability.h"
@@ -720,20 +721,28 @@ const char* Press(unsigned char* self,Shared& button) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){ return "the press faulted"; }
     return nullptr;
 }
-// 整备 asked for the world map (armory.h TakeMapRequest): the screen's own mission select button pressed the stock way,
-// after the screen's own update (as when the player confirms it). Disabled (a room guest before the host's pick): not.
-bool OpenMissionSelect(unsigned char* self) noexcept {
-    if(!pressOk){Log("ROOMUI 整备 asked for the world map: the button press did not check out at load: not opened");return false;}
-    const wchar_t* const name=st.room ? L"Button_Mission" : L"ButtonGotoSelectMission";
+bool PressNamedButton(unsigned char* self,const wchar_t* name) noexcept {
+    if(!pressOk || !name || !*name)return false;
     Shared button=Find(self,name);
     bool enabled=false;
     __try { enabled=button.object && button.control && static_cast<const unsigned char*>(button.object)[kComponentEnabled]; }
     __except(EXCEPTION_EXECUTE_HANDLER){ enabled=false; }
     const char* why=enabled ? Press(self,button) : "the button is missing or disabled";
     Release(button);
-    if(why)Log("ROOMUI 整备 asked for the world map: %ls not pressed (%s)",name,why);
-    else Log("ROOMUI 整备 asked for the world map: %ls pressed (the stock ButtonApply way)",name);
+    if(why)Log("ROOMUI %ls not pressed (%s)",name,why);
+    else Log("ROOMUI %ls pressed (the stock ButtonApply way)",name);
     return !why;
+}
+// 整备 asked for the world map (armory.h TakeMapRequest): the screen's own mission select button pressed the stock way,
+// after the screen's own update (as when the player confirms it). In HUiRoom try Button_MissionSelect first (the host's
+// mission select), falling back to Button_Mission when disabled/missing.
+bool OpenMissionSelect(unsigned char* self) noexcept {
+    if(!pressOk){Log("ROOMUI 整备 asked for the world map: the button press did not check out at load: not opened");return false;}
+    if(st.room){
+        if(PressNamedButton(self,L"Button_MissionSelect"))return true;
+        return PressNamedButton(self,L"Button_Mission");
+    }
+    return PressNamedButton(self,L"ButtonGotoSelectMission");
 }
 void AutoGone(unsigned char* self) noexcept {
     unsigned char* tried=self;
@@ -831,6 +840,8 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
         result=screen.next(self,copy);
     } else result=screen.next(self,ctx);
     if(mapAsked)armoryui::MapPressed(OpenMissionSelect(self));
+    if(const wchar_t* roomBtn=hasInput && !st.armoryTake ? armoryui::TakeRoomButtonRequest() : nullptr)
+        PressNamedButton(self,roomBtn);
     if(TakeNativeEntry(st.nativeEntry,self==st.self && !followedGone.load() && !st.menu.open && !armoryui::IsOpen())) {
         OpenArmory(self);
         st.gate.latched=true;
@@ -934,6 +945,7 @@ bool InstallRoomUi() noexcept {
     Log("HOOK roomui preview=%d (0: 整备's viewport stays an opaque box)",previewOk);
     Log("HOOK roomui native dialogs=%d (0: the room's 对战 pages are not opened)",nativedialog::InstallNativeDialog());
     roomshare::InstallRoomShare();
+    roomnative::InstallRoomNative();
     if(!armoryui::Install())Log("HOOK roomui 整备 not installed (its draw contract did not check out): the loadout screen is not opened");
     const bool room=Chain(screens[0],reinterpret_cast<void*>(&RoomHook),reinterpret_cast<void*>(&RoomGoneHook));
     const bool hq=Chain(screens[1],reinterpret_cast<void*>(&HqHook),reinterpret_cast<void*>(&HqGoneHook));

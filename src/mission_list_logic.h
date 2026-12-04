@@ -18,10 +18,11 @@ enum class Filter : std::uint8_t { all, open };
 inline constexpr int kFilterCount=2;
 
 // The list's three sections from the stock state (+0x798 entry +8: 0 cleared, 1 open, 2 open branch, 3 shown locked).
-enum class Section : std::uint8_t { cleared, next, locked };
+// Ordered with Next (接下来) FIRST so the player's next playable mission sits immediately at the top.
+enum class Section : std::uint8_t { next, cleared, locked };
 inline constexpr int kSectionCount=3;
 inline Section SectionOf(int state) noexcept {
-    return state==0 ? Section::cleared : state==1 || state==2 ? Section::next : Section::locked;
+    return state==1 || state==2 ? Section::next : state==0 ? Section::cleared : Section::locked;
 }
 
 // One display list entry as the list sees it: its state, title (the stock title; the not-open text for a locked row, no
@@ -207,13 +208,26 @@ struct Box { float x0,y0,x1,y1; };
 inline bool InBox(Box b,float x,float y) noexcept { return x>=b.x0 && x<b.x1 && y>=b.y0 && y<b.y1; }
 // the bars: src/ui_chrome_logic.h (the same on every plugin page)
 inline constexpr Box kTopBar{0.f,0.f,crew::uichrome::kWidth,crew::uichrome::Top(crew::uichrome::TopKind::map).height};
+// Unified 4-Workspace Top Shell Tabs matching Armory: [房间] [装备] [装配] [地图]
+inline constexpr int kShellTabs=4;
+inline constexpr Box ShellTab(int i) noexcept {
+    const float w=112.f, gap=8.f, x=48.f+static_cast<float>(i)*(w+gap);
+    return Box{x,14.f,x+w,66.f};
+}
+inline int ShellTabAt(float x,float y) noexcept {
+    for(int i=0;i<kShellTabs;++i)if(InBox(ShellTab(i),x,y))return i;
+    return -1;
+}
+// Completion % + Class/All-Class medal scope badge (clickable mirror of Y key)
+inline constexpr Box kMedalToggle{540.f,19.f,860.f,61.f};
 inline constexpr Box kListPanel{48.f,112.f,568.f,944.f};
 inline constexpr Box kSidePanel{1552.f,112.f,1872.f,944.f};
 inline constexpr Box kKeyBar{0.f,crew::uichrome::kFootTop,crew::uichrome::kWidth,crew::uichrome::kHeight};
-inline constexpr Box kSearchBox{1592.f,19.f,1872.f,61.f};
-inline constexpr float kChipW=112.f,kChipGap=10.f;
+inline constexpr Box kSearchBox{1562.f,19.f,1830.f,61.f};
+inline constexpr Box kSearchClear{1834.f,19.f,1872.f,61.f};
+inline constexpr float kChipW=106.f,kChipGap=10.f;
 inline constexpr Box FilterChip(int i) noexcept {
-    const float x1=kSearchBox.x0-20.f-static_cast<float>(kFilterCount-1-i)*(kChipW+kChipGap);
+    const float x1=kSearchBox.x0-16.f-static_cast<float>(kFilterCount-1-i)*(kChipW+kChipGap);
     return Box{x1-kChipW,19.f,x1,61.f};
 }
 inline int FilterAt(float x,float y) noexcept {
@@ -281,6 +295,7 @@ inline constexpr Box DifficultyBox(int d) noexcept {
     return Box{x,y,x+w,y+kDiffH};
 }
 inline constexpr float kPresetTop=kDiffTop+2.f*(kDiffH+kDiffGap)+52.f,kPresetH=38.f,kPresetGap=6.f;
+inline constexpr Box kUnbindPreset{kSideX1-88.f,kPresetTop-34.f,kSideX1,kPresetTop-8.f};
 inline constexpr int kPresetRow=3;
 inline constexpr Box PresetBox(int i) noexcept {
     const float w=(kSideX1-kSideX0-2.f*kPresetGap)/static_cast<float>(kPresetRow);

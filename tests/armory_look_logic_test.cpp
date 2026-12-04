@@ -332,7 +332,7 @@ void ViewBuild() {
     b=Layer{};
     r.view.Build(&b);
     Check(b.nt>0 && Said(b,L"外观") && Said(b,L"主色") && Said(b,L"副色"),"title and the three sections");
-    Check(Said(b,L"出击准备 \x203A 外观"),"path");
+    Check(Said(b,L"\x5916\x89C2\x4E0E\x914D\x8272") && Said(b,L"\x6B66\x5668\x88C5\x5907"),"equipment sub-bar modes");
     Check(b.hole.W()>0 && b.holeQuads>0,"3D hole");
     r.game.ready=false;
     r.Frame();

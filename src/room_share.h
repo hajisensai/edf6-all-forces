@@ -5,6 +5,7 @@
 // Steam invitation (GameLobbyJoinRequested, 0x7C5DD0), so it takes the same way in as an invite accepted in Steam,
 // and mod_room.cpp JoinRoom refuses rooms of another protocol / pack / without EDF6Coop as for any other join.
 #pragma once
+#include <cstddef>
 
 namespace crew::roomshare {
 // At load (room_ui.cpp InstallRoomUi): the game's addresses checked; false (logged) leaves the keys doing nothing.
@@ -13,4 +14,8 @@ bool InstallRoomShare() noexcept;
 // ours or the game's is over it, the game in the foreground (the keys and +connect_lobby wait for it); `room` the
 // online room screen. Drives its own dialog every frame whatever `idle`.
 void RoomShareTick(bool idle,bool room) noexcept;
+// Direct invocation from the unified command shell's Room workspace (or global Ctrl+Shift+C/V while Armory is open).
+// CopyInviteDirect returns true on success and writes the full human-readable message into `noteOut` (never truncated).
+bool CopyInviteDirect(bool room,wchar_t* noteOut,std::size_t noteCap) noexcept;
+void PasteInviteDirect() noexcept;
 }  // namespace crew::roomshare

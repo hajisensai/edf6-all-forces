@@ -44,6 +44,9 @@ namespace roomshare {
 bool InstallRoomShare() noexcept {return true;}
 void RoomShareTick(bool,bool) noexcept {}
 }
+namespace roomnative {
+bool InstallRoomNative() noexcept {return true;}
+}
 namespace roompreview {
 bool InstallPreviewHooks() noexcept {UnexpectedRoomDependency();return false;}
 void ShowPreview(const PreviewSpec&) noexcept {UnexpectedRoomDependency();}
@@ -63,6 +66,7 @@ bool Frame(unsigned char*,bool,bool) noexcept {UnexpectedRoomDependency();return
 bool PreviewWanted(roompreview::PreviewSpec*,roompreview::ViewRect*,roompreview::ViewCamera*,bool*,roompreview::SquadSpec*) noexcept {UnexpectedRoomDependency();return false;}
 bool TakePvpRequest() noexcept {UnexpectedRoomDependency();return false;}
 bool TakeMapRequest() noexcept {UnexpectedRoomDependency();return false;}
+const wchar_t* TakeRoomButtonRequest() noexcept {return nullptr;}
 void MapPressed(bool) noexcept {UnexpectedRoomDependency();}
 int TakeOpenAsk() noexcept {UnexpectedRoomDependency();return -1;}
 void Forget() noexcept {}

@@ -32,6 +32,7 @@
 #include "armory.h"
 #include "armory_presets.h"
 #include "armory_tabs.h"
+#include "weapon_equip.h"
 #include "campaign.h"
 #include "mission_list_logic.h"
 #include "edf41net.h"
@@ -192,6 +193,26 @@ constexpr std::size_t kSeManager=0x20B2950;
 const Sig kThemeSigs[]={{kTheme,kThemeSig,sizeof(kThemeSig)}};
 const Sig kLookSigs[]={{kMissionLook,kLookSig,sizeof(kLookSig)},{kMissionBgm,kBgmSig,sizeof(kBgmSig)}};
 const Sig kSoundSigs[]={{kSound,kSoundSig,sizeof(kSoundSig)},{0x83FA09,kSoundCallSig,sizeof(kSoundCallSig)}};
+// Mission completion medals in ModeSave (GS + 0x57AC + cls * 0x200 + row, bit 1u << diff for diff 0..4).
+constexpr std::size_t kClearTable=0x57AC,kClearStride=0x200;
+constexpr int kMaxMedalClasses=10;
+// Offline difficulty dialog skip (verified static RE on EDF.dll 0x678CCB46):
+// cbHQRequestMission (0x8A8120) is called via InvokeHook only in offline HQ; we commit GS+0x48/0x4C directly and fire
+// the exact 0x8A7C00 parent-notify exit sequence so offline sortie launches in 1 click without the redundant popup.
+constexpr unsigned kHqReqMission=0x8A8120,kSetMission=0xDC0B0,kWeakFromThis=0x811FC0,kMakeExitNotify=0x8A2DD0,
+    kMapInsertInt=0x85190,kStartClose=0x7E2EB0,kFreeNotify=0x80DE90,kNotifyWrapVtable=0x17FE0D8;
+constexpr std::size_t kScreenNameWstr=0x6B0,kParentCb=0x558;
+const unsigned char kHqReqSig[]={0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x54,0x41,0x55};
+const unsigned char kWeakFromThisSig[]={0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x4C,0x8B,0x41,0x10};
+const unsigned char kMakeExitNotifySig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x6C,0x24,0x20,0x4C,0x89,0x44,0x24,0x18};
+const unsigned char kMapInsertIntSig[]={0x48,0x89,0x5C,0x24,0x18,0x55,0x56,0x57,0x41,0x54,0x41,0x55};
+const unsigned char kStartCloseSig[]={0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B,0x01,0x48,0x8B,0xD9,0xFF,0x50,0x38};
+const unsigned char kFreeNotifySig[]={0x48,0x89,0x5C,0x24,0x08,0x57,0x48,0x83,0xEC,0x20,0x48,0x8B,0xF9,0x48,0x83,0xC1,0x68};
+const unsigned char kNotifyWrapLeaSig[]={0x48,0x8D,0x05,0x33,0x60,0xF5,0x00};
+const Sig kSkipDiffSigs[]={{kHqReqMission,kHqReqSig,sizeof(kHqReqSig)},{kWeakFromThis,kWeakFromThisSig,sizeof(kWeakFromThisSig)},
+    {kMakeExitNotify,kMakeExitNotifySig,sizeof(kMakeExitNotifySig)},{kMapInsertInt,kMapInsertIntSig,sizeof(kMapInsertIntSig)},
+    {kStartClose,kStartCloseSig,sizeof(kStartCloseSig)},{kFreeNotify,kFreeNotifySig,sizeof(kFreeNotifySig)},
+    {0x8A809E,kNotifyWrapLeaSig,sizeof(kNotifyWrapLeaSig)}};
 const Sig kLaunchSigs[]={{kInvoke,kInvokeSig,sizeof(kInvokeSig)},{0x8A40E9,kInvokeCallSig,sizeof(kInvokeCallSig)}};
 template<std::size_t N> bool AllMatch(const Sig (&sigs)[N]) noexcept {
     for(const Sig& s:sigs)if(!Matches(s.rva,s.bytes,s.size))return false;
@@ -643,15 +664,61 @@ void SetDifficulty(int d) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){ Log("WORLDMAP the difficulty setter faulted"); }
 }
 
+// Real mission completion medals from ModeSave (GS + 0x57AC + cls * 0x200 + row, bits 0..4 = EASY..INFERNO).
+int MedalClassCount() noexcept {
+    const int n=wequip::ClassCount();
+    return n>0 && n<=kMaxMedalClasses ? n : 4;
+}
+std::uint8_t ReadRowMedal(int cls,int row) noexcept {
+    if(cls<0 || cls>=kMaxMedalClasses || row<0 || row>=static_cast<int>(kClearStride))return 0;
+    __try {
+        const unsigned char* const gs=*reinterpret_cast<const unsigned char* const*>(image+kGameStatus);
+        if(!gs)return 0;
+        return gs[kClearTable+static_cast<std::size_t>(cls)*kClearStride+static_cast<std::size_t>(row)]&0x1Fu;
+    } __except(EXCEPTION_EXECUTE_HANDLER){ return 0; }
+}
+// Returns 5-bit medal mask for `row` in current class (or all-classes combined where bit d means every class cleared d).
+std::uint8_t RowMedalMask(int row,bool allClasses,int curCls,int clsCount,int outPerDiff[5]=nullptr) noexcept {
+    if(outPerDiff)for(int d=0;d<5;++d)outPerDiff[d]=0;
+    if(row<0 || row>=static_cast<int>(kClearStride))return 0;
+    if(!allClasses && !outPerDiff)return ReadRowMedal(curCls>=0 ? curCls : 0,row);
+    std::uint8_t allMask=0x1Fu;
+    for(int c=0;c<clsCount;++c){
+        const std::uint8_t m=ReadRowMedal(c,row);
+        allMask&=m;
+        if(outPerDiff)for(int d=0;d<5;++d)if(m&(1u<<d))++outPerDiff[d];
+    }
+    return allClasses ? allMask : ReadRowMedal(curCls>=0 ? curCls : 0,row);
+}
+// Overall completion rate in basis points (0..10000 = 0.00%..100.00%) across loaded rows x clsCount x 5 difficulties.
+int ComputeCompletionBp(int rowCount,int clsCount) noexcept {
+    if(rowCount<=0 || clsCount<=0)return 0;
+    const int maxRows=rowCount<static_cast<int>(kClearStride) ? rowCount : static_cast<int>(kClearStride);
+    int cleared=0;
+    __try {
+        const unsigned char* const gs=*reinterpret_cast<const unsigned char* const*>(image+kGameStatus);
+        if(!gs)return 0;
+        for(int c=0;c<clsCount;++c){
+            const unsigned char* base=gs+kClearTable+static_cast<std::size_t>(c)*kClearStride;
+            for(int r=0;r<maxRows;++r){
+                const std::uint8_t m=base[r]&0x1Fu;
+                for(int d=0;d<5;++d)if(m&(1u<<d))++cleared;
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){ return 0; }
+    const int denom=maxRows*clsCount*5;
+    return denom>0 ? (cleared*10000)/denom : 0;
+}
+
 // --- What the UI thread hands the draw (under shotLock) ---
 constexpr int kShownLines=24;        // the list's lines on screen (kListTop..kListBottom of 34 / 62 px: about 20)
-constexpr int kBriefingMost=400;
+constexpr int kBriefingMost=600;
 constexpr std::size_t kPlaceMost=32;
-struct ShotLine { bool heading; ml::Section section; int state; bool cursor; wchar_t title[kTitleMost]; wchar_t place[kPlaceMost]; };
+struct ShotLine { bool heading; ml::Section section; int state; int missionNum; std::uint8_t medals; bool cursor; wchar_t title[kTitleMost]; wchar_t place[kPlaceMost]; };
 // A marker on screen (Describe, worldmap_logic.h Gather): a gathered group's (count > 1: its count in it, named after
 // its lead's place) or one mission's (its title; spread: one of a group's laid out round its centre); chosen / current:
-// the cursor's / the current mission's in it.
-struct ShotMark { Pixel at; int state; int count; bool chosen,current,spread; wchar_t label[kTitleMost]; };
+// the cursor's / the current mission's in it. `matched`: matches current filter/search (false -> dimmed 25% alpha).
+struct ShotMark { Pixel at; int state; int count; bool chosen,current,spread,matched; wchar_t label[kTitleMost]; };
 constexpr int kShotMarks=192;
 constexpr int kPackName=64;
 struct Shot {
@@ -679,6 +746,10 @@ struct Shot {
     bool menuCurrent[ml::kPackRows]{};
     // The top bar's filter and search; the list: its heading, its lines, more above / below.
     ml::Filter filter=ml::Filter::all;
+    bool openHasAny=true;
+    bool searchFocused=false;
+    bool medalAllClasses=false;
+    int completionBp=0, classCount=4, curClass=0;
     wchar_t search[ml::kSearchMost+1]{};
     wchar_t listHead[96]{};
     int lineCount=0;
@@ -686,7 +757,10 @@ struct Shot {
     bool moreAbove=false,moreBelow=false,listEmpty=false;
     // The right column: the cursor's mission.
     bool any=false;
-    int state=0;
+    int state=0, sideMissionNum=0;
+    std::uint8_t sideMedals=0;
+    int sideClassCleared[5]{};
+    int briefScroll=0;
     wchar_t sideLabel[96]{},sideTitle[kTitleMost]{},briefing[kBriefingMost]{};
     int difficulty=-1,difficulties=3;
     bool difficultyFree=false;   // changed here (else shown only: in a room, the room's settings; the code not as expected)
@@ -803,14 +877,19 @@ struct Ui {
     View view,from,to;
     bool moving=false;
     float moveT=0.f,moveSeconds=1.f;
-    bool dragging=false,lbWas=false,r3Was=false,rKeyWas=false;
-    bool padLbWas=false,padRbWas=false,padXWas=false,qWas=false,eWas=false;
+    bool dragging=false,lbWas=false,rbWas=false,r3Was=false,rKeyWas=false;
+    bool padLbWas=false,padRbWas=false,padXWas=false,padYWas=false,qWas=false,eWas=false,yWas=false;
+    bool slashWas=false,enterWas=false,escWas=false,lbrackWas=false,rbrackWas=false;
     Pixel dragAt{};
     Pixel pointer{-1.f,-1.f};
     bool pointerShown=false;
     // The left list (mission_list_logic.h): the filter, the search typed, the cursor (its chapter and entry), the
     // list's first line on screen; the lines as last built (the mouse's hit test).
     ml::Filter filter=ml::Filter::all;
+    bool searchFocused=false;
+    bool medalAllClasses=false;
+    int briefScroll=0;
+    int leaveTab=-1;   // when leaving via Unified Top Bar tab click: ask Armory to open this tab
     wchar_t search[ml::kSearchMost+1]{};
     ml::Cursor cur{};
     int listFirst=0;
@@ -846,7 +925,7 @@ bool InputPressed(const unsigned char* ctx,unsigned char bit) noexcept;
 bool BackPressed(const unsigned char* ctx) noexcept { return InputPressed(ctx,kBackBit); }
 ml::Line lines[kLineMost];   // UI thread only: the list's lines (ml::Build) as last built
 int lineCount=0;
-bool launchOk=false,difficultyOk=false;   // the confirm callback's slot / the difficulty's code checked at load
+bool launchOk=false,difficultyOk=false,skipDiffOk=false;   // confirm callback / difficulty / offline skip checked at load
 bool themeOk=false,lookOk=false,soundOk=false;   // InstallWorldMap's checks of kThemeSigs / kLookSigs / kSoundSigs
 thread_local bool mapUpdatingStock=false;
 using ListMouseFn=bool(__fastcall*)(void*);
@@ -1060,6 +1139,7 @@ void Choose(unsigned char* self,int entry,const char* why) noexcept {
 }
 // Our cursor set (the list shows its chapter; the stock focus asked when it is not there already).
 void SetCursor(unsigned char* self,ml::Cursor c,const char* why) noexcept {
+    if(c.entry!=ui.cur.entry)ui.briefScroll=0;
     ui.cur=c;
     Rebuild();
     if(c.entry>=0 && c.entry!=CursorIndex(self))Choose(self,c.entry,why);
@@ -1090,14 +1170,40 @@ int RememberedOf(int entry) noexcept {
     const wchar_t* const key=RowKey(rows.row[entry]);
     return key ? armorypresets::MissionPreset(key) : -1;
 }
-// Entry `entry` to start with preset `index` (the book written).
-void Remember(int entry,int index,const char* how) noexcept {
-    if(entry<0 || entry>=rows.n || index<0 || index>=ui.ps.count)return;
+// Entry `entry` to start with preset `index` (the book written); clicking an already-bound preset unbinds it.
+void Remember(unsigned char* self,int entry,int index,const char* how) noexcept {
+    if(!Confirmable(self) || entry<0 || entry>=rows.n || index<0 || index>=ui.ps.count)return;
     const wchar_t* const key=RowKey(rows.row[entry]);
     if(!key)return;
     wchar_t why[160]{};
+    if(RememberedOf(entry)==index){
+        if(!armorypresets::ForgetMission(key,why,std::size(why)))
+            Log("WORLDMAP 本关出动 of %ls not unbound (%s): %ls",key,how,why);
+        else worldmapui::Sound(worldmapui::Se::cancel);
+        return;
+    }
     if(!armorypresets::RememberMission(key,index,why,std::size(why)))
         Log("WORLDMAP 本关出动 of %ls not remembered (%s): %ls",key,how,why);
+    else worldmapui::Sound(worldmapui::Se::confirm);
+}
+void UnbindPreset(unsigned char* self,int entry,const char* how) noexcept {
+    if(!Confirmable(self) || entry<0 || entry>=rows.n)return;
+    const wchar_t* const key=RowKey(rows.row[entry]);
+    if(!key)return;
+    wchar_t why[160]{};
+    if(!armorypresets::ForgetMission(key,why,std::size(why)))
+        Log("WORLDMAP 本关出动 of %ls not unbound (%s): %ls",key,how,why);
+    else worldmapui::Sound(worldmapui::Se::cancel);
+}
+void StepPreset(unsigned char* self,int dir,const char* how) noexcept {
+    if(!Confirmable(self) || ui.cur.entry<0 || ui.cur.entry>=rows.n || ui.ps.count<=0)return;
+    const int rem=RememberedOf(ui.cur.entry);
+    // Cycle: -1 (follow current) -> 0 -> 1 -> ... -> count-1 -> -1
+    int next=rem+dir;
+    if(next<-1)next=ui.ps.count-1;
+    else if(next>=ui.ps.count)next=-1;
+    if(next<0)UnbindPreset(self,ui.cur.entry,how);
+    else Remember(self,ui.cur.entry,next,how);
 }
 // The cursor's mission is being started (the stock confirm callback, or our click's confirm): its remembered preset
 // switched in when it is not the one in force (armory_presets.h Apply: the ini's support keys, the player's weapons).
@@ -1215,15 +1321,22 @@ bool OverMap(Pixel p) noexcept {
     return ml::InBox(ml::kMapArea,p.x,p.y) && !(ui.menuOpen && ml::InBox(ml::PackMenuBox(ui.packCount),p.x,p.y));
 }
 bool OverList(Pixel p) noexcept { return ml::InBox(ml::kListPanel,p.x,p.y); }
+bool OverSide(Pixel p) noexcept { return ml::InBox(ml::kSidePanel,p.x,p.y); }
 
-// A click on the right column: a difficulty, a preset, 出击.
+// A click on the right column: a difficulty, unbind preset, a preset, 出击.
 bool SideClick(unsigned char* self) noexcept {
     const Pixel p=ui.pointer;
     if(!ml::InBox(ml::kSidePanel,p.x,p.y))return false;
     for(int d=0;d<ml::kDifficulties;++d)
         if(ml::InBox(ml::DifficultyBox(d),p.x,p.y)){PickDifficulty(self,d);return true;}
-    for(int i=0;i<ui.ps.count && i<crew::armory::kPresetMost;++i)
-        if(ml::InBox(ml::PresetBox(i),p.x,p.y)){Remember(ui.cur.entry,i,"clicked");return true;}
+    if(Confirmable(self) && ui.cur.entry>=0 && RememberedOf(ui.cur.entry)>=0 && ml::InBox(ml::kUnbindPreset,p.x,p.y)){
+        UnbindPreset(self,ui.cur.entry,"unbind clicked");
+        return true;
+    }
+    if(Confirmable(self)){
+        for(int i=0;i<ui.ps.count && i<crew::armory::kPresetMost;++i)
+            if(ml::InBox(ml::PresetBox(i),p.x,p.y)){Remember(self,ui.cur.entry,i,"clicked");return true;}
+    }
     if(ml::InBox(ml::kLaunchButton,p.x,p.y) && ui.cur.entry>=0 && Confirmable(self))ui.confirm=ui.cur.entry;
     return true;
 }
@@ -1295,8 +1408,9 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     ReadPointer(s);
     const bool overMap=ui.pointerShown && OverMap(ui.pointer);
     const bool overList=ui.pointerShown && OverList(ui.pointer);
+    const bool overSide=ui.pointerShown && OverSide(ui.pointer);
     const unsigned long long hold=input && front ? GetTickCount64()+kWheelHoldMs : 0;
-    wheelToMapUntil.store(input && front && (overMap || overList) ? hold : 0,std::memory_order_relaxed);
+    wheelToMapUntil.store(input && front && (overMap || overList || overSide || ui.menuOpen) ? hold : 0,std::memory_order_relaxed);
     keysToMapUntil.store(hold,std::memory_order_relaxed);
     const int notches=wheel.exchange(0);
     wchar_t chars[kTypedMost];
@@ -1306,17 +1420,20 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     const WORD buttons=havePad ? pad.Gamepad.wButtons : 0;
     const bool r3=(buttons&XINPUT_GAMEPAD_RIGHT_THUMB)!=0,padLb=(buttons&XINPUT_GAMEPAD_LEFT_SHOULDER)!=0,
                padRb=(buttons&XINPUT_GAMEPAD_RIGHT_SHOULDER)!=0,padX=(buttons&XINPUT_GAMEPAD_X)!=0,
-               padBack=(buttons&XINPUT_GAMEPAD_BACK)!=0;
-    const bool rKey=front && Down('R'),qKey=front && Down('Q'),eKey=front && Down('E'),tabKey=front && Down(VK_TAB),
+               padY=(buttons&XINPUT_GAMEPAD_Y)!=0,padBack=(buttons&XINPUT_GAMEPAD_BACK)!=0;
+    const bool rKey=front && Down('R'),qKey=front && Down('Q'),eKey=front && Down('E'),yKey=front && Down('Y'),
+               tabKey=front && Down(VK_TAB),slashKey=front && Down(VK_OEM_2),enterKey=front && Down(VK_RETURN),
+               escKey=front && Down(VK_ESCAPE),lbrackKey=front && Down(VK_OEM_4),rbrackKey=front && Down(VK_OEM_6),
                spaceKey=front && Down(VK_SPACE),padL3=(buttons&XINPUT_GAMEPAD_LEFT_THUMB)!=0;
     const bool lb=front && Down(VK_LBUTTON),rb=front && Down(VK_RBUTTON);
-    struct Edges { bool lb,r3,rKey,padLb,padRb,padX,qKey,eKey,tabKey,padBack,spaceKey,padL3; };
-    const Edges was{ui.lbWas,ui.r3Was,ui.rKeyWas,ui.padLbWas,ui.padRbWas,ui.padXWas,ui.qWas,ui.eWas,ui.tabWas,ui.padBackWas,
-                    ui.spaceWas,ui.padL3Was};
-    ui.lbWas=lb;ui.r3Was=r3;ui.rKeyWas=rKey;ui.padLbWas=padLb;ui.padRbWas=padRb;ui.padXWas=padX;ui.qWas=qKey;ui.eWas=eKey;
-    ui.tabWas=tabKey;ui.padBackWas=padBack;ui.spaceWas=spaceKey;ui.padL3Was=padL3;
+    struct Edges { bool lb,rb,r3,rKey,padLb,padRb,padX,padY,qKey,eKey,yKey,tabKey,padBack,spaceKey,padL3,slashKey,enterKey,escKey,lbrackKey,rbrackKey; };
+    const Edges was{ui.lbWas,ui.rbWas,ui.r3Was,ui.rKeyWas,ui.padLbWas,ui.padRbWas,ui.padXWas,ui.padYWas,ui.qWas,ui.eWas,ui.yWas,
+                    ui.tabWas,ui.padBackWas,ui.spaceWas,ui.padL3Was,ui.slashWas,ui.enterWas,ui.escWas,ui.lbrackWas,ui.rbrackWas};
+    ui.lbWas=lb;ui.rbWas=rb;ui.r3Was=r3;ui.rKeyWas=rKey;ui.padLbWas=padLb;ui.padRbWas=padRb;ui.padXWas=padX;ui.padYWas=padY;
+    ui.qWas=qKey;ui.eWas=eKey;ui.yWas=yKey;ui.tabWas=tabKey;ui.padBackWas=padBack;ui.spaceWas=spaceKey;ui.padL3Was=padL3;
+    ui.slashWas=slashKey;ui.enterWas=enterKey;ui.escWas=escKey;ui.lbrackWas=lbrackKey;ui.rbrackWas=rbrackKey;
     if(!input){ui.dragging=false;return t;}
-    if(ui.leave)return t;   // a pack asked: the select closing (UpdateHook)
+    if(ui.leave)return t;   // a pack or workspace switch asked: the select closing (UpdateHook)
     const bool host=Confirmable(self);   // 0: a room guest, shown the host's choice (nothing chosen here)
     const int stockBefore=CursorIndex(self);
     const int chosenBefore=ui.cur.entry;
@@ -1334,18 +1451,46 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     if(ui.menuOpen && (!host || ui.packCount<=0))OpenPackMenu(false,"no packs to pick");
     if(ui.menuOpen) {
         ui.dragging=false;
-        PackMenuInput(self,ctx,lb && !was.lb && ui.pointerShown && !packKey,notches,t);
+        if(rb && !was.rb){worldmapui::Sound(worldmapui::Se::cancel);OpenPackMenu(false,"right click");}
+        else PackMenuInput(self,ctx,lb && !was.lb && ui.pointerShown && !packKey,notches,t);
         t.used=t.used || lb || rb || notches!=0;
         return t;
     }
-    // Typing: the search (the command letters stay keys while nothing is typed: ml::Classify).
+    // '/' focuses search box explicitly (unlocks WASDQER even before first char is typed)
+    if(host && !ui.searchFocused && slashKey && !was.slashKey){
+        ui.searchFocused=true;
+        worldmapui::Sound(worldmapui::Se::move);
+        t.used=true;
+        return t;
+    }
+    // Enter while focused in search box commits search text and exits typing mode
+    if(ui.searchFocused && enterKey && !was.enterKey){
+        ui.searchFocused=false;
+        worldmapui::Sound(worldmapui::Se::confirm);
+        t.used=true;
+        return t;
+    }
+    // Typing: the search (explicit searchFocused OR non-empty search unlocks WASDQER!).
     bool searchChanged=false;
     for(int i=0;i<charCount && host;++i) {
-        const ml::Typed k=ml::Classify(chars[i],ui.search[0]!=0);
-        if(k==ml::Typed::append || k==ml::Typed::erase)
+        if(!ui.searchFocused && chars[i]==L'/')continue;
+        const ml::Typed k=ml::Classify(chars[i],ui.searchFocused || ui.search[0]!=0);
+        if(k==ml::Typed::append || k==ml::Typed::erase){
+            if(k==ml::Typed::append)ui.searchFocused=true;
             searchChanged=ml::Apply(ui.search,static_cast<int>(std::size(ui.search)),chars[i],k) || searchChanged;
+        }
     }
-    const bool searching=ui.search[0]!=0;
+    const bool searching=ui.searchFocused || ui.search[0]!=0;
+    // Y (gamepad or keyboard when not typing): visibly toggles medal scope between Current Class and All Classes!
+    if((padY && !was.padY) || (!searching && yKey && !was.yKey)){
+        ui.medalAllClasses=!ui.medalAllClasses;
+        worldmapui::Sound(worldmapui::Se::move);
+    }
+    // '[' / ']' (when not typing & host): step mission preset binding cleanly via keyboard
+    if(host && !searching){
+        if(lbrackKey && !was.lbrackKey)StepPreset(self,-1,"[");
+        if(rbrackKey && !was.rbrackKey)StepPreset(self,1,"]");
+    }
     // Up / down (the stock's repeat mask: the d-pad, the stick, the arrows, W / S): the cursor through the list; left /
     // right and X: the difficulty. While typing, W / S / A / D are letters, not steps.
     const unsigned repeat=RepeatMask(ctx);
@@ -1380,8 +1525,26 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     const Pixel p=ui.pointer;
     if(lb && !was.lb && ui.pointerShown) {
         t.used=true;
+        const int shellTab=ml::ShellTabAt(p.x,p.y);
         const int chip=ml::FilterAt(p.x,p.y);
-        if(stackNow.on && ui.stackOpen && InStack(stackNow.box,p.x,p.y)) {
+        if(shellTab>=0 && shellTab<3){
+            // Switch cleanly back to [房间] / [装备] / [装配] via stock Back + AskOpen
+            ui.leaveTab=shellTab==0 ? crew::armory::tabs::kRoom : shellTab==1 ? crew::armory::tabs::kPlayer : crew::armory::tabs::kVehicle;
+            ui.leave=1;
+            worldmapui::Sound(worldmapui::Se::confirm);
+            return t;
+        } else if(ml::InBox(ml::kMedalToggle,p.x,p.y)) {
+            ui.medalAllClasses=!ui.medalAllClasses;
+            worldmapui::Sound(worldmapui::Se::move);
+        } else if(host && (ui.search[0] || ui.searchFocused) && ml::InBox(ml::kSearchClear,p.x,p.y)) {
+            ui.search[0]=0;ui.searchFocused=false;
+            Refilter(self,"search cleared by x");
+            worldmapui::Sound(worldmapui::Se::cancel);
+        } else if(host && ml::InBox(ml::kSearchBox,p.x,p.y)) {
+            ui.searchFocused=true;
+            worldmapui::Sound(worldmapui::Se::move);
+        } else if(stackNow.on && ui.stackOpen && InStack(stackNow.box,p.x,p.y)) {
+            ui.searchFocused=false;
             // A row of the stacked list: chosen (the cursor's again: confirmed).
             const int r=StackRowAt(stackNow.box,stackNow.count,stackNow.first,p.x,p.y);
             const int entry=r>=0 ? stackNow.rows[r] : -1;
@@ -1390,15 +1553,23 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
                 else ChooseEntry(self,entry,"a stacked list row clicked");
             }
         } else if(host && ui.packCount>0 && ml::InBox(ml::kPackChip,p.x,p.y)) {
+            ui.searchFocused=false;
             OpenPackMenu(true,"the chip clicked");
             worldmapui::Sound(worldmapui::Se::move);
             CloseStack("the 任务包 menu",false);
         } else if(chip>=0) {
-            if(host && static_cast<ml::Filter>(chip)!=ui.filter){ui.filter=static_cast<ml::Filter>(chip);Refilter(self,"a filter chip");}
+            ui.searchFocused=false;
+            const ml::Filter f=static_cast<ml::Filter>(chip);
+            if(host && f!=ui.filter && ml::FilterHasAny(rows.items,rows.n,f)){
+                ui.filter=f;Refilter(self,"a filter chip");worldmapui::Sound(worldmapui::Se::move);
+            }
         } else if(overList) {
+            ui.searchFocused=false;
             if(host)ListClick(self);
         } else if(SideClick(self)) {
+            ui.searchFocused=false;
         } else if(overMap) {
+            ui.searchFocused=false;
             // A gathered marker opens its stacked list (clicked again: zoomed in until it splits); a mission's chooses
             // it (the cursor's: confirmed); the map elsewhere closes the list and drags.
             int entry=-1,group=-1;
@@ -1420,7 +1591,13 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
         t.used=true;   // a button held from a click (the stock list's buttons are hidden: none of their presses)
     }
     if(!lb)ui.dragging=false;
-    if(rb)t.used=true;   // (the stock's right click is its 返回 without 出击准备: B / Esc are)
+    if(rb){
+        t.used=true;
+        if(!was.rb){
+            if(ui.stackOpen)CloseStack("right click",true);
+            else if(searching){ui.search[0]=0;ui.searchFocused=false;Refilter(self,"right click clear search");worldmapui::Sound(worldmapui::Se::cancel);}
+        }
+    }
     if(notches && stackNow.on && ui.stackOpen && InStack(stackNow.box,p.x,p.y)) {
         // The wheel over the stacked list: through its rows.
         const int r=StackStep(stackNow.cursor,notches>0 ? -1 : 1,stackNow.count);
@@ -1428,7 +1605,12 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
         t.used=true;
     } else if(notches) {
         if(overMap){ZoomAt(ui.view,s,p,WheelZoom(notches));ui.moving=false;t.used=true;}
-        else if(overList) {
+        else if(overSide){
+            ui.briefScroll-=notches;
+            if(ui.briefScroll<0)ui.briefScroll=0;
+            if(ui.briefScroll>28)ui.briefScroll=28;
+            t.used=true;
+        } else if(overList) {
             if(host)SetCursor(self,ml::Move(rows.items,rows.n,ui.filter,ui.search,ui.cur,notches>0 ? -1 : 1,lines,kLineMost),
                               "the wheel");
             t.used=true;
@@ -1454,7 +1636,7 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     // B / Esc while typing: the search cleared (the 返回 kept from the stock); else 出击准备.
     // B / Esc with the stacked list open: the list closed (the 返回 kept from the stock).
     t.eatBack=searching || ui.stackOpen;
-    if(searching && BackPressed(ctx)){ui.search[0]=0;Refilter(self,"the search cleared");worldmapui::Sound(worldmapui::Se::cancel);}
+    if(searching && (BackPressed(ctx) || (escKey && !was.escKey))){ui.search[0]=0;ui.searchFocused=false;Refilter(self,"the search cleared");worldmapui::Sound(worldmapui::Se::cancel);}
     else if(ui.stackOpen && BackPressed(ctx))CloseStack("B / Esc",true);
     t.chose=ui.cur.entry!=chosenBefore || CursorIndex(self)!=stockBefore || ui.focusing>=0;
     // The stock sounds (0x7B2860): the cursor or the difficulty moved here (the stock list is hidden: it plays none).
@@ -1505,10 +1687,17 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
         out.targets[i]=rows.targets[i];out.targetState[i]=rows.targetState[i];
         out.targetAt[i]=markOf(rows.targetEntry[i],rows.targets[i]);
     }
-    auto add=[&](Pixel at,int lead,int count,bool spread,bool chosen,bool current) {
+    const bool filtering=ui.filter!=ml::Filter::all || ui.search[0]!=0;
+    auto groupMatched=[&](int g) noexcept {
+        if(!filtering)return true;
+        for(int i=0;i<rows.n;++i)
+            if(lay.marks[i].group==g && ml::Matches(rows.items[i],ui.filter,ui.search))return true;
+        return false;
+    };
+    auto add=[&](Pixel at,int lead,int count,bool spread,bool chosen,bool current,bool matched) {
         if(out.markCount>=kShotMarks || !ml::InBox(ml::kMapArea,at.x,at.y))return;
         ShotMark& m=out.marks[out.markCount++];
-        m.at=at;m.state=rows.state[lead];m.count=count;m.spread=spread;m.chosen=chosen;m.current=current;
+        m.at=at;m.state=rows.state[lead];m.count=count;m.spread=spread;m.chosen=chosen;m.current=current;m.matched=matched;
         wcsncpy_s(m.label,count>1 ? PlaceName(rows.place[lead]) : rows.title[lead],_TRUNCATE);
     };
     auto rankOf=[](bool chosen,bool current,int state) {
@@ -1519,13 +1708,14 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
             const Group& gr=lay.groups[g];
             if(gr.spread)continue;
             const bool chosen=g==chosenGroup,current=g==currentGroup;
-            if(rankOf(chosen,current,gr.state)==rank)add(gr.at,gr.lead,gr.count,false,chosen,current);
+            if(rankOf(chosen,current,gr.state)==rank)add(gr.at,gr.lead,gr.count,false,chosen,current,groupMatched(g));
         }
         for(int i=0;i<rows.n;++i) {
             const int g=lay.marks[i].group;
             if(g<0 || !lay.groups[g].spread)continue;
             const bool chosen=i==cursor,current=i==rows.currentEntry;
-            if(rankOf(chosen,current,rows.state[i])==rank)add(lay.marks[i].at,i,1,true,chosen,current);
+            const bool matched=!filtering || ml::Matches(rows.items[i],ui.filter,ui.search);
+            if(rankOf(chosen,current,rows.state[i])==rank)add(lay.marks[i].at,i,1,true,chosen,current,matched);
         }
     }
     // The stacked list.
@@ -1565,6 +1755,13 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
     }
     // The top bar and the list.
     out.filter=ui.filter;
+    out.openHasAny=ml::FilterHasAny(rows.items,rows.n,ml::Filter::open);
+    out.searchFocused=ui.searchFocused;
+    out.medalAllClasses=ui.medalAllClasses;
+    out.classCount=MedalClassCount();
+    out.curClass=wequip::CurrentClass(0);
+    if(out.curClass<0 || out.curClass>=out.classCount)out.curClass=0;
+    out.completionBp=ComputeCompletionBp(RowCount(),out.classCount);
     wcsncpy_s(out.search,ui.search,_TRUNCATE);
     if(ui.search[0]) {
         int matches=0;
@@ -1588,6 +1785,8 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
         if(!l.heading) {
             const int e=lines[i].entry;
             l.state=rows.state[e];
+            l.missionNum=rows.row[e]+1;
+            l.medals=RowMedalMask(rows.row[e],ui.medalAllClasses,out.curClass,out.classCount);
             l.cursor=e==cursor;
             wcsncpy_s(l.title,rows.title[e],_TRUNCATE);
             wcsncpy_s(l.place,PlaceName(rows.place[e]),_TRUNCATE);
@@ -1597,8 +1796,11 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
     if(out.lineCount<lineCount-ui.listFirst)out.moreBelow=true;
     // The right column.
     out.any=cursor>=0 && cursor<rows.n;
+    out.briefScroll=ui.briefScroll;
     if(out.any) {
         out.state=rows.state[cursor];
+        out.sideMissionNum=rows.row[cursor]+1;
+        out.sideMedals=RowMedalMask(rows.row[cursor],ui.medalAllClasses,out.curClass,out.classCount,out.sideClassCleared);
         wcsncpy_s(out.sideLabel,PlaceName(rows.place[cursor]),_TRUNCATE);
         wcsncpy_s(out.sideTitle,rows.title[cursor],_TRUNCATE);
         if(rows.state[cursor]==3)wcsncpy_s(out.briefing,hudtext::Tr(hudtext::Tx::mapLockedHint),_TRUNCATE);
@@ -1772,8 +1974,11 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
     if(!ui.started) {
         result=nextUpdate(self,ctx);   // the stock list still shown (the map not drawn yet): its own input
     } else if(ui.leave==1 && input) {
-        // A pack asked (the 任务包 menu): the stock 返回 pressed in a copy with nothing else in it, no 出击准备 asked (the
-        // HQ under the select gets its input back bare; pack_switch.cpp switches there: docs/pack-switch-re.md).
+        // A pack or unified workspace tab asked: press stock Back (and if leaveTab >= 0, ask Armory to open that workspace).
+        if(ui.leaveTab>=0){
+            crew::armoryui::AskOpen(ui.leaveTab);
+            ui.leaveTab=-1;
+        }
         alignas(8) unsigned char copy[kCtxSize];
         std::memcpy(copy,ctx,kCtxSize);
         if(CopyStripped(ctx,stripped,0xFFFFFFFFu)) {
@@ -1781,11 +1986,11 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
             unsigned char* const in=stripped;
             std::memcpy(copy+kCtxInput,&in,sizeof(in));
             ui.leave=2;
-            Log("WORLDMAP select %p: the stock 返回 pressed for the pack switch",static_cast<void*>(self));
+            Log("WORLDMAP select %p: the stock 返回 pressed for pack/workspace switch",static_cast<void*>(self));
         } else {
             std::memset(copy+kCtxInput,0,sizeof(void*));
             ui.leave=0;
-            Log("WORLDMAP select %p: its input not readable: the stock 返回 not pressed (the pack stays asked of the HQ)",
+            Log("WORLDMAP select %p: its input not readable: the stock 返回 not pressed",
                 static_cast<void*>(self));
         }
         result=nextUpdate(self,copy);
@@ -1796,12 +2001,11 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
         std::memset(copy+kCtxInput,0,sizeof(void*));
         result=nextUpdate(self,copy);
     } else if(input) {
-        // B / Esc (not clearing a search): 出击准备 opens over the select as the stock 返回 closes it (set_exit_code 255:
-        // the HQ / room screen under it opens 出击准备 there, room_ui.cpp; docs/worldmap-select-re.md §11).
+        // B / Esc (not clearing a search): 出击准备 opens over the select as the stock 返回 closes it.
         const bool back=BackPressed(ctx);
         if(back && !t.eatBack) {
-            Log("WORLDMAP select %p: B / Esc: back to 出击准备",static_cast<void*>(self));
-            crew::armoryui::AskOpen(crew::armory::tabs::kMission);   // the hub bare, not a drawer
+            Log("WORLDMAP select %p: B / Esc: back to Armory terminal",static_cast<void*>(self));
+            crew::armoryui::AskOpen(crew::armory::tabs::kMission);
         }
         const unsigned strip=kNavBits|(t.chose ? kConfirmBit : 0u)|(t.eatBack ? kBackBit : 0u);
         if(CopyStripped(ctx,stripped,strip)) {
@@ -1986,32 +2190,36 @@ void DrawMarkers() noexcept {
     ID3D11ShaderResourceView* const disc=labels->Disc(*renderer);
     ID3D11ShaderResourceView* const ring=labels->Ring(*renderer);
     const float now=Seconds();
-    // The markers themselves (the first in order last, on top).
+    auto withAlpha=[](std::uint32_t c,bool dim) noexcept -> std::uint32_t {
+        return dim ? ((c&0x00FFFFFFu)|0x40000000u) : c;
+    };
+    // The markers themselves (the first in order last, on top). Non-matching markers dimmed to 25% alpha during filter/search.
     for(int k=d.markCount-1;k>=0;--k) {
         const ShotMark& m=d.marks[k];
+        const bool dim=!m.matched && !m.chosen;
         const bool next=m.state==1 || m.state==2;
         const float r=MarkRadius(m);
-        if(m.current) {
+        if(m.current && !dim) {
             const float t=Pulse(now);
             const std::uint32_t a=static_cast<std::uint32_t>((1.f-t)*230.f);
             Sprite(ring,m.at,r+12.f+24.f*t,(a<<24)|0x00F07A10u);
         }
         if(m.chosen)Sprite(ring,m.at,r+(m.spread ? 6.f : 10.f),0xFFFFFFFFu);
-        Sprite(disc,m.at,r+3.f,m.state==3 ? 0xFF9A927Cu : next ? 0xFFFFFFFFu : kInk);
-        Sprite(disc,m.at,r,PinFill(m.state));
+        Sprite(disc,m.at,r+3.f,withAlpha(m.state==3 ? 0xFF9A927Cu : next ? 0xFFFFFFFFu : kInk,dim));
+        Sprite(disc,m.at,r,withAlpha(PinFill(m.state),dim));
         if(m.count>1) {
             wchar_t count[12];
             _snwprintf_s(count,_TRUNCATE,L"%d",m.count);
-            Flat(count,m.at.x,m.at.y-12.f,20.f,true,m.state==3 ? kInk : 0xFF1A1408u,uitext::Align::centre,2.f*r);
+            Flat(count,m.at.x,m.at.y-12.f,20.f,true,withAlpha(m.state==3 ? kInk : 0xFF1A1408u,dim),uitext::Align::centre,2.f*r);
         }
     }
-    // The names.
+    // The names (non-matching markers skip floating labels so matching pins pop out cleanly).
     struct Rect4 { float x0,y0,x1,y1; };
     Rect4 placed[kNamedMarks];
     int placedCount=0;
     for(int k=0;k<d.markCount && placedCount<kNamedMarks;++k) {
         const ShotMark& m=d.marks[k];
-        if(!m.label[0])continue;
+        if(!m.label[0] || (!m.matched && !m.chosen))continue;
         const bool next=m.state==1 || m.state==2;
         const float size=m.spread ? (m.chosen ? 20.f : 16.f) : next || m.chosen || m.count>1 ? 22.f : 18.f;
         const float r=MarkRadius(m);
@@ -2113,39 +2321,62 @@ uichrome::Canvas ChromeCanvas() noexcept {
     return c;
 }
 
-// The top bar: the title, where it is (出击准备 › 选关), the 任务包 chip, the filters, the search box.
+// The top bar: Unified 4-Workspace Tabs ([房间] [装备] [装配] [地图]), Completion % + Medal Scope (Y), Pack chip, Filters, Search + ×.
 void DrawTopBar() noexcept {
     const Shot& d=drawn;
-    uichrome::DrawTopBar(ChromeCanvas(),hudtext::Tr(hudtext::Tx::mapSelTitle),hudtext::Tr(hudtext::Tx::mapCrumb),nullptr,
-                         uichrome::TopKind::map);
+    uichrome::DrawTopBar(ChromeCanvas(),nullptr,nullptr,nullptr,uichrome::TopKind::map);
+    const wchar_t* const wsLabels[ml::kShellTabs]={d.online ? L"\x623F\x95F4" : L"\x52A0\x5165\x623F\x95F4",
+                                                   L"\x88C5\x5907",L"\x88C5\x914D",L"\x5730\x56FE"};
+    for(int i=0;i<ml::kShellTabs;++i){
+        const ml::Box tb=ml::ShellTab(i);
+        const bool active=i==3;
+        Button(tb,active ? uiskin::State::focus : uiskin::State::normal);
+        if(active)renderer->Rect(tb.x0+6.f,tb.y1-4.f,tb.x1-6.f,tb.y1,kOrange);
+        Flat(wsLabels[i],(tb.x0+tb.x1)*0.5f,tb.y0+12.f,20.f,active,kInk,uitext::Align::centre,tb.x1-tb.x0-10.f);
+    }
+    // Clickable Completion % + Class/All-Class Medal Scope badge (mirrors Y key)
+    {
+        const ml::Box& mb=ml::kMedalToggle;
+        Button(mb,d.medalAllClasses ? uiskin::State::focus : uiskin::State::normal);
+        wchar_t mtext[96]{};
+        _snwprintf_s(mtext,_TRUNCATE,L"\x8FBE\x6210\x7387 %d.%02d%% \x00B7 %ls (Y)",
+                     d.completionBp/100,d.completionBp%100,
+                     d.medalAllClasses ? L"\x5168\x5175\x79CD" : L"\x5F53\x524D\x5175\x79CD");
+        Flat(mtext,(mb.x0+mb.x1)*0.5f,mb.y0+11.f,16.f,true,kInk,uitext::Align::centre,mb.x1-mb.x0-14.f);
+    }
     if(d.packShown) {
         const ml::Box& b=ml::kPackChip;
         Button(b,d.menuOpen ? uiskin::State::focus : uiskin::State::normal);
         wchar_t text[kPackName+16];
         _snwprintf_s(text,_TRUNCATE,hudtext::Tr(hudtext::Tx::mapPackChip),d.packName);
-        Flat(text,(b.x0+b.x1)*0.5f,b.y0+(b.y1-b.y0-18.f)*0.5f-1.f,18.f,false,kInk,uitext::Align::centre,b.x1-b.x0-16.f);
+        Flat(text,(b.x0+b.x1)*0.5f,b.y0+(b.y1-b.y0-18.f)*0.5f-1.f,17.f,false,kInk,uitext::Align::centre,b.x1-b.x0-14.f);
     }
     static const hudtext::Tx kChip[ml::kFilterCount]={hudtext::Tx::mapFilterAll,hudtext::Tx::mapFilterOpen};
     for(int i=0;i<ml::kFilterCount;++i) {
         const ml::Box b=ml::FilterChip(i);
+        const bool enabled=i==0 || d.openHasAny;
         const bool on=static_cast<int>(d.filter)==i;
-        Button(b,on ? uiskin::State::focus : uiskin::State::normal);
-        Flat(hudtext::Tr(kChip[i]),(b.x0+b.x1)*0.5f,b.y0+(b.y1-b.y0-18.f)*0.5f-1.f,18.f,on,kInk,
-             uitext::Align::centre,b.x1-b.x0-12.f);
+        Button(b,!enabled ? uiskin::State::disable : on ? uiskin::State::focus : uiskin::State::normal);
+        Flat(hudtext::Tr(kChip[i]),(b.x0+b.x1)*0.5f,b.y0+(b.y1-b.y0-18.f)*0.5f-1.f,17.f,on,enabled ? kInk : Dim(kInk),
+             uitext::Align::centre,b.x1-b.x0-10.f);
     }
     const ml::Box& sb=ml::kSearchBox;
-    Skinned(uiskin::Piece::cell,uiskin::State::normal,sb);
-    if(d.search[0]) {
+    Skinned(uiskin::Piece::cell,d.searchFocused ? uiskin::State::focus : uiskin::State::normal,sb);
+    if(d.searchFocused)renderer->Rect(sb.x0,sb.y1-2.f,sb.x1,sb.y1,kOrange);
+    if(d.search[0] || d.searchFocused) {
         wchar_t text[ml::kSearchMost+4];
-        _snwprintf_s(text,_TRUNCATE,L"%ls|",d.search);
-        Flat(text,sb.x0+12.f,sb.y0+10.f,19.f,false,kInk,uitext::Align::left,sb.x1-sb.x0-24.f);
+        _snwprintf_s(text,_TRUNCATE,d.searchFocused ? L"%ls|" : L"%ls",d.search);
+        Flat(text,sb.x0+12.f,sb.y0+10.f,18.f,false,kInk,uitext::Align::left,sb.x1-sb.x0-24.f);
+        const ml::Box& cb=ml::kSearchClear;
+        Button(cb,uiskin::State::normal);
+        Flat(L"\x00D7",(cb.x0+cb.x1)*0.5f,cb.y0+8.f,20.f,true,kInk,uitext::Align::centre);
     } else {
-        Flat(hudtext::Tr(hudtext::Tx::mapSearchHint),sb.x0+12.f,sb.y0+11.f,16.f,false,0xFF9A927Cu,uitext::Align::left,
+        Flat(L"/ \x641C\x7D22\x4EFB\x52A1 / \x5730\x70B9...",sb.x0+12.f,sb.y0+11.f,16.f,false,0xFF9A927Cu,uitext::Align::left,
              sb.x1-sb.x0-24.f);
     }
 }
 
-// The left list: its heading (the chapter, or the search), its sections and rows, the hint under it.
+// The left list: its heading (the chapter, or the search), sections (接下来 first!), M001 mission numbers + 5 mini medal pips.
 void DrawList() noexcept {
     const Shot& d=drawn;
     const ml::Box& p=ml::kListPanel;
@@ -2154,21 +2385,35 @@ void DrawList() noexcept {
     Flat(d.listHead,p.x0+20.f,p.y0+20.f,20.f,true,kInk,uitext::Align::left,d.search[0] ? inner : inner-150.f);
     if(!d.search[0])Flat(hudtext::Tr(hudtext::Tx::mapChapterKeys),p.x1-20.f,p.y0+23.f,16.f,false,kInkSoft,uitext::Align::right,150.f);
     renderer->Rect(p.x0+12.f,ml::kListTop-8.f,p.x1-12.f,ml::kListTop-7.f,Pal().rowEdge);
-    static const hudtext::Tx kSection[ml::kSectionCount]={hudtext::Tx::mapSecCleared,hudtext::Tx::mapSecNext,hudtext::Tx::mapSecLocked};
+    // Matches ml::Section order: next, cleared, locked
+    static const hudtext::Tx kSection[ml::kSectionCount]={hudtext::Tx::mapSecNext,hudtext::Tx::mapSecCleared,hudtext::Tx::mapSecLocked};
+    static constexpr std::uint32_t kMedalCol[5]={0xFF66C870u,0xFF4CA8E8u,0xFFF0B430u,0xFFE86E3Cu,0xFFD060F0u};
     float y=ml::kListTop;
     for(int i=0;i<d.lineCount;++i) {
         const ShotLine& l=d.line[i];
         if(l.heading) {
-            Flat(hudtext::Tr(kSection[static_cast<int>(l.section)]),p.x0+22.f,y+10.f,16.f,true,kInkSoft);
+            Flat(hudtext::Tr(kSection[static_cast<int>(l.section)]),p.x0+22.f,y+10.f,16.f,true,
+                 l.section==ml::Section::next ? kOrange : kInkSoft);
             y+=ml::kHeadingH;
             continue;
         }
         const ml::Box r{p.x0+12.f,y,p.x1-12.f,y+ml::kRowH-ml::kRowGap};
         Row(r,l.cursor);
-        StateMark(l.state,r.x0+26.f,(r.y0+r.y1)*0.5f,20.f);
+        StateMark(l.state,r.x0+24.f,(r.y0+r.y1)*0.5f,18.f);
         const bool locked=l.state==3;
-        Flat(l.title,r.x0+52.f,r.y0+7.f,20.f,l.cursor,locked ? kInkLocked : kInk,uitext::Align::left,r.x1-r.x0-64.f);
-        Flat(l.place,r.x0+52.f,r.y0+32.f,15.f,false,locked ? kInkLocked : kInkSoft,uitext::Align::left,r.x1-r.x0-64.f);
+        wchar_t numTitle[kTitleMost+16]{};
+        _snwprintf_s(numTitle,_TRUNCATE,L"M%03d %ls",l.missionNum,l.title);
+        Flat(numTitle,r.x0+46.f,r.y0+7.f,19.f,l.cursor,locked ? kInkLocked : kInk,uitext::Align::left,r.x1-r.x0-136.f);
+        Flat(l.place,r.x0+46.f,r.y0+32.f,14.f,false,locked ? kInkLocked : kInkSoft,uitext::Align::left,r.x1-r.x0-136.f);
+        // 5 compact difficulty medal pips right-aligned on every row
+        if(!locked){
+            const float px0=r.x1-82.f, py=(r.y0+r.y1)*0.5f-5.f;
+            for(int m=0;m<5;++m){
+                const bool cleared=(l.medals&(1u<<m))!=0;
+                const float mx=px0+static_cast<float>(m)*14.f;
+                renderer->Rect(mx,py,mx+10.f,py+10.f,cleared ? kMedalCol[m] : 0x40A0A0A0u);
+            }
+        }
         y+=ml::kRowH;
     }
     if(d.listEmpty)Flat(hudtext::Tr(hudtext::Tx::mapNoMatch),(p.x0+p.x1)*0.5f,ml::kListTop+40.f,18.f,false,kInkSoft,
@@ -2178,58 +2423,80 @@ void DrawList() noexcept {
     Flat(hudtext::Tr(hudtext::Tx::mapListHint),p.x0+20.f,p.y1-40.f,15.f,false,kInkSoft,uitext::Align::left,inner);
 }
 
-// The right column: the place, the mission, its briefing; the difficulty; the presets; 出击.
+// The right column: M001 + title, scrollable briefing, difficulty + 5-difficulty Medal Wall, explicit 本关专属/跟随当前 + Unbind, 出击.
 void DrawSide() noexcept {
     const Shot& d=drawn;
     const ml::Box& p=ml::kSidePanel;
     Window(p);
     const float x=ml::kSideX0,w=ml::kSideX1-ml::kSideX0;
-    float y=p.y0+20.f;
+    float y=p.y0+18.f;
     if(!d.confirmable) {
-        Flat(hudtext::Tr(hudtext::Tx::mapGuest),x,y,17.f,true,kOrange,uitext::Align::left,w);
-        y+=30.f;
+        Flat(hudtext::Tr(hudtext::Tx::mapGuest),x,y,16.f,true,kOrange,uitext::Align::left,w);
+        y+=26.f;
     }
     if(d.any) {
-        Flat(d.sideLabel,x,y,18.f,false,kInkSoft,uitext::Align::left,w);
-        Flat(d.sideTitle,x,y+28.f,26.f,true,d.state==3 ? kInkLocked : kInk,uitext::Align::left,w);
-        // The briefing, broken into lines (mission_list_logic.h Wrap), down to the difficulty's heading.
-        const float size=17.f,lineH=24.f;
-        const float top=y+72.f,bottom=ml::kDiffTop-44.f;
-        const int most=static_cast<int>((bottom-top)/lineH);
-        int start[16],length[16];
+        wchar_t labelNum[128]{};
+        _snwprintf_s(labelNum,_TRUNCATE,L"M%03d \x00B7 %ls",d.sideMissionNum,d.sideLabel);
+        Flat(labelNum,x,y,17.f,false,kInkSoft,uitext::Align::left,w);
+        Flat(d.sideTitle,x,y+24.f,24.f,true,d.state==3 ? kInkLocked : kInk,uitext::Align::left,w);
+        // Scrollable briefing (up to 32 wrapped lines; wheel over right panel scrolls cleanly!)
+        const float size=16.f,lineH=22.f;
+        const float top=y+64.f,bottom=ml::kDiffTop-44.f;
+        const int vis=static_cast<int>((bottom-top)/lineH);
+        int start[32],length[32];
         bool more=false;
-        const int n=ml::Wrap(d.briefing,w,size,start,length,most<16 ? (most>0 ? most : 0) : 16,&more);
-        for(int i=0;i<n;++i) {
+        const int total=ml::Wrap(d.briefing,w,size,start,length,32,&more);
+        const int maxScroll=total>vis && vis>0 ? total-vis : 0;
+        const int sc=d.briefScroll>maxScroll ? maxScroll : d.briefScroll;
+        for(int i=0;i<vis && sc+i<total;++i) {
             wchar_t line[kBriefingMost];
-            const int len=length[i]<kBriefingMost-2 ? length[i] : kBriefingMost-2;
-            std::wmemcpy(line,d.briefing+start[i],static_cast<std::size_t>(len));
+            const int len=length[sc+i]<kBriefingMost-2 ? length[sc+i] : kBriefingMost-2;
+            std::wmemcpy(line,d.briefing+start[sc+i],static_cast<std::size_t>(len));
             line[len]=0;
-            if(more && i==n-1 && len+1<kBriefingMost-1){line[len]=0x2026;line[len+1]=0;}
             Flat(line,x,top+lineH*static_cast<float>(i),size,false,kInkBrief,uitext::Align::left,w);
         }
+        if(sc>0)Flat(L"\x25B2",ml::kSideX1-4.f,top-16.f,13.f,false,kInkSoft,uitext::Align::right);
+        if(sc<maxScroll || more)Flat(L"\x25BC \x6EDA\x8F6E",ml::kSideX1-4.f,bottom-12.f,12.f,false,kInkSoft,uitext::Align::right);
     }
-    // The difficulty (the stock dialog at 出击 opens on it).
-    Flat(hudtext::Tr(hudtext::Tx::mapDifficulty),x,ml::kDiffTop-32.f,18.f,false,kInkSoft);
+    // Difficulty + 5-Difficulty Medal Wall badges
+    Flat(hudtext::Tr(hudtext::Tx::mapDifficulty),x,ml::kDiffTop-30.f,17.f,false,kInkSoft);
     for(int k=0;k<ml::kDifficulties;++k) {
         const ml::Box b=ml::DifficultyBox(k);
         const bool open=k<d.difficulties,on=k==d.difficulty;
+        const bool medalOn=(d.sideMedals&(1u<<k))!=0;
         std::uint32_t ink=open ? kInk : kInkLocked;
         if(!d.difficultyFree)ink=Dim(ink);
         Button(b,!open || !d.difficultyFree ? (on ? uiskin::State::press : uiskin::State::disable) :
                  on ? uiskin::State::focus : uiskin::State::normal);
-        Flat(ml::DifficultyName(k),(b.x0+b.x1)*0.5f,b.y0+14.f,17.f,on,ink,uitext::Align::centre,b.x1-b.x0-8.f);
+        Flat(ml::DifficultyName(k),(b.x0+b.x1)*0.5f,b.y0+8.f,15.f,on,ink,uitext::Align::centre,b.x1-b.x0-8.f);
+        if(d.any && d.state!=3){
+            wchar_t badge[24]{};
+            if(d.medalAllClasses)_snwprintf_s(badge,_TRUNCATE,L"%ls %d/%d",medalOn ? L"\x2605" : L"\x2606",d.sideClassCleared[k],d.classCount);
+            else wcsncpy_s(badge,medalOn ? L"\x2605 \x5DF2\x901A\x5173" : L"\x2014",_TRUNCATE);
+            Flat(badge,(b.x0+b.x1)*0.5f,b.y0+27.f,12.f,medalOn,medalOn ? 0xFFF5C842u : kInkSoft,uitext::Align::centre,b.x1-b.x0-6.f);
+        }
     }
     if(d.online)Flat(hudtext::Tr(hudtext::Tx::mapDiffRoom),x,ml::DifficultyBox(4).y1+6.f,14.f,false,kInkSoft,uitext::Align::left,w);
-    // The presets (出动方案: the one 出击 starts with lit).
-    Flat(hudtext::Tr(hudtext::Tx::mapPresets),x,ml::kPresetTop-30.f,18.f,false,kInkSoft);
+    // Presets with explicit [📌 本关专属] vs [跟随当前方案] + clickable [取消绑定]
+    {
+        wchar_t pHead[64]{};
+        _snwprintf_s(pHead,_TRUNCATE,L"%ls \x00B7 %ls",hudtext::Tr(hudtext::Tx::mapPresets),
+                     d.remembered ? L"\x672C\x5173\x4E13\x5C5E" : L"\x8DDF\x968F\x5F53\x524D");
+        Flat(pHead,x,ml::kPresetTop-30.f,16.f,d.remembered,d.remembered ? 0xFFF5C842u : kInkSoft,uitext::Align::left,w-92.f);
+        if(d.confirmable && d.remembered){
+            Button(ml::kUnbindPreset,uiskin::State::normal);
+            Flat(L"\x53D6\x6D88\x7ED1\x5B9A",(ml::kUnbindPreset.x0+ml::kUnbindPreset.x1)*0.5f,
+                 ml::kUnbindPreset.y0+5.f,13.f,false,kInk,uitext::Align::centre,ml::kUnbindPreset.x1-ml::kUnbindPreset.x0-6.f);
+        }
+    }
     if(d.presetCount<=0)Flat(hudtext::Tr(hudtext::Tx::mapLaunchNone),x,ml::kPresetTop+4.f,15.f,false,kInkBrief,uitext::Align::left,w);
     for(int i=0;i<d.presetCount && i<crew::armory::kPresetMost;++i) {
         const ml::Box b=ml::PresetBox(i);
         const bool on=i==d.launch;
-        Button(b,on ? uiskin::State::focus : uiskin::State::normal);
+        Button(b,!d.confirmable ? uiskin::State::disable : on ? uiskin::State::focus : uiskin::State::normal);
         wchar_t name[32];
         _snwprintf_s(name,_TRUNCATE,L"%d %ls",i+1,d.presetName[i]);
-        Flat(name,(b.x0+b.x1)*0.5f,b.y0+10.f,16.f,on,kInk,uitext::Align::centre,b.x1-b.x0-8.f);
+        Flat(name,(b.x0+b.x1)*0.5f,b.y0+10.f,15.f,on,d.confirmable ? kInk : Dim(kInk),uitext::Align::centre,b.x1-b.x0-8.f);
     }
     // A start held for the generator / refused: its line over 出击.
     if(d.note[0]) {
@@ -2465,8 +2732,51 @@ void* __fastcall GoneHook(unsigned char* self,unsigned flags) {
     return nextGone(self,flags);
 }
 
+// Direct offline sortie exit (skips redundant HUiSelectDifficulty dialog since difficulty is already selected on [地图]).
+// Mirrors EDF.dll 0x8A7C00 exit sequence verbatim; returns true on clean handoff, false to fall through to stock 0x8A8120.
+bool LaunchOfflineDirect(unsigned char* screen) noexcept {
+    const int cursor=CursorIndex(screen);
+    if(cursor<0 || cursor>=rows.n || !Enterable(rows.state[cursor]))return false;
+    const int row=rows.row[cursor];
+    bool all=false;
+    int d=ReadDifficulty(&all);
+    if(d<0)d=0;
+    const int maxD=all ? 4 : 2;
+    if(d>maxD)d=maxD;
+    __try {
+        unsigned char* const gs=*reinterpret_cast<unsigned char**>(image+kGameStatus);
+        void* const parentCb=*reinterpret_cast<void* const*>(screen+kParentCb);
+        if(!gs || !parentCb)return false;
+        reinterpret_cast<void(__fastcall*)(unsigned char*,int,bool)>(image+kSetMission)(gs,row,true);
+        reinterpret_cast<void(__fastcall*)(unsigned char*,int,bool)>(image+kSetDifficulty)(gs,d,true);
+        Shared weak{};
+        reinterpret_cast<Shared*(__fastcall*)(unsigned char*,Shared*)>(image+kWeakFromThis)(screen,&weak);
+        alignas(16) unsigned char buf[0xA0]{};
+        reinterpret_cast<void(__fastcall*)(void*,int,const Shared*,const void*)>(image+kMakeExitNotify)(
+            buf,4,&weak,screen+kScreenNameWstr);
+        // Release our local weak_ptr ref (0x8A2DD0 already incremented weak.control->weaks for buf's copy).
+        if(weak.control && InterlockedDecrement(&weak.control->weaks)==0)
+            reinterpret_cast<void(__fastcall*)(ControlBlock*)>(weak.control->vtable[1])(weak.control);
+        const WideString kExit=Wide(L"set_exit_code"), kClose=Wide(L"set_close_exit");
+        int zero=0;
+        reinterpret_cast<void(__fastcall*)(void*,const WideString*,const int*)>(image+kMapInsertInt)(buf+0x18,&kExit,&zero);
+        reinterpret_cast<void(__fastcall*)(void*,const WideString*,const int*)>(image+kMapInsertInt)(buf+0x18,&kClose,&zero);
+        struct Wrapper { const void* vt; void* data; } wrapper{image+kNotifyWrapVtable,buf};
+        void** const cbVt=*reinterpret_cast<void***>(parentCb);
+        reinterpret_cast<void(__fastcall*)(void*,Wrapper*)>(cbVt[1])(parentCb,&wrapper);
+        reinterpret_cast<void(__fastcall*)(unsigned char*)>(image+kStartClose)(screen);
+        reinterpret_cast<void(__fastcall*)(void*)>(image+kFreeNotify)(buf);
+        Log("WORLDMAP offline sortie direct launch: row %d diff %d (skipped redundant difficulty dialog)",row,d);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        Log("WORLDMAP offline direct launch faulted: falling back to stock difficulty dialog");
+        return false;
+    }
+}
+
 // The select's confirm callback (Agent_Object<HUiHQMissionSelect>::Invoke, run by its button inside the stock OnUpdate,
-// the HQ's and the room's alike): 本关出动's preset switched in before the stock confirm starts the mission.
+// the HQ's and the room's alike): 本关出动's preset switched in before the stock confirm starts the mission, and on
+// offline HQ cbHQRequestMission (0x8A8120) skips the redundant native difficulty dialog.
 using InvokeFn=std::uint64_t(__fastcall*)(unsigned char*,void*);
 InvokeFn nextInvoke=nullptr;
 std::uint64_t __fastcall InvokeHook(unsigned char* functor,void* result) {
@@ -2480,6 +2790,9 @@ std::uint64_t __fastcall InvokeHook(unsigned char* functor,void* result) {
     // its return value is cbRequestMission's void, nobody reads it); AfterStock starts it when the generator is done.
     if(screen && screen==ui.self && pmf==reinterpret_cast<std::uintptr_t>(image+kConfirm) && gone.load()!=screen &&
        !Launch(screen,"the stock confirm"))return 0;
+    // Offline HQ only: cbHQRequestMission (0x8A8120) -> launch directly with the selected difficulty, skipping popup!
+    if(skipDiffOk && screen && screen==ui.self && pmf==reinterpret_cast<std::uintptr_t>(image+kHqReqMission) &&
+       gone.load()!=screen && LaunchOfflineDirect(screen))return 0;
     return nextInvoke(functor,result);
 }
 
@@ -2568,6 +2881,8 @@ bool InstallWorldMap() noexcept {
     if(!soundOk)Log("HOOK worldmap: the UI sound code is not as expected: the plugin screens are silent");
     launchOk=AllMatch(kLaunchSigs) && Chain(kInvokeSlot,kInvoke,reinterpret_cast<void*>(&InvokeHook),nextInvoke,"confirm callback");
     if(!launchOk)Log("HOOK worldmap: the select's confirm callback is not as expected: 本关出动 is shown, not switched in");
+    skipDiffOk=launchOk && difficultyOk && AllMatch(kSkipDiffSigs);
+    Log("HOOK worldmap offline difficulty skip=%d",skipDiffOk);
     return true;
 }
 

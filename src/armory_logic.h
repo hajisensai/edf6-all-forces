@@ -24,7 +24,7 @@
 
 namespace crew::armory {
 
-inline constexpr std::size_t kTextMost=64;
+inline constexpr std::size_t kTextMost=160;
 inline constexpr int kPresetMost=8, kSuggestMost=8;
 
 inline void CopyText(wchar_t* to,std::size_t cap,const wchar_t* from) noexcept {
@@ -91,6 +91,45 @@ struct Layer {
     void TwoRows(int i,float size2,float y0,float y1) noexcept {
         if(i<0 || i>=nt)return;
         texts[i].size2=size2;texts[i].rowY[0]=y0;texts[i].rowY[1]=y1;
+    }
+    // Multi-line wrapped text (never silently truncated into one narrow line): breaks by estimated CJK/Latin advance
+    // so notices, host rules, chat lines, and weapon descriptions always display completely. Returns rows emitted.
+    int SayWrapped(const wchar_t* s,float x,float y,float size,std::uint32_t argb,float maxW,float lineStep,
+                   int maxLines,bool bold=false) noexcept {
+        if(!s || !*s || !(maxW>0.f) || maxLines<=0)return 0;
+        const float em=size>0.f ? size : 20.f;
+        const auto advance=[em](wchar_t c) noexcept -> float {
+            if(c==L'\n')return 0.f;
+            return c>=0x2E80 ? em : em*0.56f;
+        };
+        int rows=0;
+        const wchar_t* p=s;
+        while(*p && rows<maxLines){
+            while(*p==L' ' && rows>0)++p;
+            if(!*p)break;
+            if(*p==L'\n'){++p;++rows;continue;}
+            float w=0.f;
+            const wchar_t* end=p;
+            const wchar_t* lastSpace=nullptr;
+            while(*end && *end!=L'\n'){
+                const float cw=advance(*end);
+                if(w+cw>maxW && end>p)break;
+                if(*end==L' ' || *end==L'\x3001' || *end==L',' || *end==L'\x00B7')lastSpace=end+1;
+                w+=cw;
+                ++end;
+            }
+            if(*end && *end!=L'\n' && lastSpace && lastSpace>p && rows+1<maxLines)end=lastSpace;
+            wchar_t line[armory::kTextMost]{};
+            std::size_t len=static_cast<std::size_t>(end-p);
+            if(len>=armory::kTextMost)len=armory::kTextMost-1;
+            for(std::size_t i=0;i<len;++i)line[i]=p[i];
+            line[len]=0;
+            Say(line,x,y+lineStep*static_cast<float>(rows),size,argb,Align::left,bold,maxW);
+            ++rows;
+            p=end;
+            if(*p==L'\n')++p;
+        }
+        return rows;
     }
 };
 // A text's horizontal extent as drawn (none: nothing drawn).
@@ -174,7 +213,9 @@ enum Key : int {
     // the hub's (armory_nav.h): Space / pad START the sortie (the mission select), W / S the cursor up / down
     kSortie,kKeyW,kKeyS,
     // Ctrl+Z: undo the last change (src/armory_edit.h); while Ctrl is down Z is not kSubPrev
-    kUndo,kKeyCount
+    kUndo,
+    // Delete (quick remove pylon/soldier), Slash '/' (focus search), Ctrl+Shift+C / V (room invite copy/paste)
+    kDelete,kSlash,kRoomCopy,kRoomPaste,kKeyCount
 };
 static_assert(kKeyCount<=64,"Input::stickKeys holds a bit per key");
 constexpr std::uint64_t KeyBit(int k) noexcept { return std::uint64_t{1}<<k; }
@@ -278,13 +319,15 @@ struct State {
     int suggestCursor=-1;
     bool prev[kKeyCount]{};
     wchar_t note[kTextMost]{};
+    bool noteWarn=true;
     int noteFrames=0;
 };
 
 inline constexpr int kNoteFrames=240;
 
-inline void Note(State& s,const wchar_t* text) noexcept {
+inline void Note(State& s,const wchar_t* text,bool warn=true) noexcept {
     CopyText(s.note,kTextMost,text);
+    s.noteWarn=warn;
     s.noteFrames=kNoteFrames;
 }
 
@@ -346,8 +389,9 @@ inline void PopupStep(State& s,const Input& in,const Presets& ps,const Words& w,
     if(s.popup==Popup::rename){
         for(int i=0;i<in.ntyped && i<8;++i)AppendChar(s.renameText,in.typed[i]);
         if(Pressed(s,in,kBackspace))PopChar(s.renameText);
-        if(w.nsuggest>0 && (Pressed(s,in,kUp) || Pressed(s,in,kDown))){
-            s.suggestCursor=Wrap(s.suggestCursor+(Pressed(s,in,kUp) ? -1 : 1),w.nsuggest);
+        if(w.nsuggest>0 && (Pressed(s,in,kUp) || Pressed(s,in,kDown) || Pressed(s,in,kLeft) || Pressed(s,in,kRight))){
+            const bool prev=Pressed(s,in,kUp) || Pressed(s,in,kLeft);
+            s.suggestCursor=Wrap(s.suggestCursor+(prev ? -1 : 1),w.nsuggest);
             CopyText(s.renameText,kTextMost,w.suggest[s.suggestCursor]);
         }
         if(Pressed(s,in,kCancel)){s.popup=Popup::none;return;}
@@ -417,6 +461,31 @@ inline void PopupStep(State& s,const Input& in,const Presets& ps,const Words& w,
 
 }  // namespace detail
 
+// Floating multi-line toast notification anchored cleanly above the bottom chrome bar (never truncates long messages).
+inline void DrawToast(Layer& layer,const wchar_t* text,bool warn) noexcept {
+    if(!text || !*text)return;
+    constexpr float kW=760.f, kX1=1872.f, kX0=kX1-kW, kPadX=20.f, kPadY=14.f, kSize=20.f, kStep=26.f;
+    // Estimate wrapped line count first to size the panel snugly above y=1004.
+    const float maxW=kW-2.f*kPadX;
+    int lines=1;
+    float curW=0.f;
+    for(const wchar_t* p=text;*p && lines<4;++p){
+        if(*p==L'\n'){++lines;curW=0.f;continue;}
+        const float cw=*p>=0x2E80 ? kSize : kSize*0.56f;
+        if(curW+cw>maxW && curW>0.f){++lines;curW=cw;}
+        else curW+=cw;
+    }
+    const float boxH=kPadY*2.f+kStep*static_cast<float>(lines);
+    const skin::Rect r{kX0,1004.f-boxH,kX1,1004.f};
+    layer.quads.Box(r,warn ? 0xF0281210u : 0xF00E241Au);
+    const std::uint32_t edge=warn ? kStatusWarn : 0xFF5CD070u;
+    layer.quads.Box(skin::Rect{r.x0,r.y0,r.x1,r.y0+2.f},edge);
+    layer.quads.Box(skin::Rect{r.x0,r.y1-2.f,r.x1,r.y1},edge);
+    layer.quads.Box(skin::Rect{r.x0,r.y0,r.x0+4.f,r.y1},edge);
+    layer.quads.Box(skin::Rect{r.x1-2.f,r.y0,r.x1,r.y1},edge);
+    layer.SayWrapped(text,r.x0+kPadX,r.y0+kPadY,kSize,warn ? 0xFFFFD8D0u : 0xFFDFFCE6u,maxW,kStep,4,warn);
+}
+
 // The popup (none: nothing) over the screen, on its own layer: the preset actions (撤销 dim with nothing to undo), the
 // delete question, the name box. The hub (armory_nav.h) draws the same one over its cards.
 inline void BuildPopup(const State& s,const Presets& ps,const Words& w,Layer* layer) noexcept {
@@ -431,11 +500,15 @@ inline void BuildPopup(const State& s,const Presets& ps,const Words& w,Layer* la
     const wchar_t* target=s.popupTarget>=0 && s.popupTarget<ps.count ? ps.names[s.popupTarget] : L"";
     if(s.popup==Popup::actions){
         top.Say(target,(box.x0+box.x1)/2,box.y0+16,28,skin::kText,Align::centre,true,box.W()-40);
+        const bool have=s.popupTarget>=0 && s.popupTarget<ps.count;
+        const bool full=ps.count>=kPresetMost;
         for(int i=0;i<kActCount;++i){
             const skin::Rect r=PopupLine(i);
             const bool at=i==s.popupCursor;
             skin::Button(&top.quads,r,at);
-            const bool dim=(i==kActUndo && !ps.canUndo) || (i==kActTakeRoom && !ps.roomOffer);
+            const bool dim=(i==kActUndo && !ps.canUndo) || (i==kActTakeRoom && (!ps.roomOffer || full))
+                           || ((i==kActStore || i==kActRename || i==kActDelete || i==kActShare) && !have)
+                           || (i==kActCopy && (!have || full)) || ((i==kActNew || i==kActImport) && full);
             top.Say(w.actions[i],(r.x0+r.x1)/2,r.y0+12,26,dim ? skin::kTextDim : skin::TextOn(at),Align::centre,at);
             if(at)skin::Cursor(&top.quads,r);
         }

@@ -94,7 +94,7 @@ inline constexpr UnitSpec kDefaultUnits[]={
 };
 inline constexpr int kDefaultUnitCount=static_cast<int>(sizeof(kDefaultUnits)/sizeof(kDefaultUnits[0]));
 
-inline constexpr int kMostUnits=56;   // the live catalog's 45 units, a player's 6 own summons, room to spare
+inline constexpr int kMostUnits=96;   // the live catalog (with dual squad+crew entries), player's own summons, global crews, room to spare
 enum class UnitKind : std::uint8_t { squad, vehicle, crew };
 struct Unit {
     const wchar_t* key=nullptr;
@@ -589,6 +589,44 @@ inline Act RemovePylon(Menu& m,Unit& u) noexcept {
     --l.count;l.store[l.count]=l.rounds[l.count]=0;
     if(m.rowAt>l.count)m.rowAt=l.count;
     return Act::changed;
+}
+// Duplicate pylon at index `idx` (0-based into l.store) if slot & payload weight allow.
+inline Act DuplicatePylon(Unit& u,int idx) noexcept {
+    if(IsCrewUnit(u) || IsParts(u) || !u.vehicle.On())return Act::refused;
+    VehicleLoadout& l=u.vehicle;
+    if(idx<0 || idx>=l.count || l.count>=MostRows(u))return Act::refused;
+    const std::uint8_t s=l.store[idx], r=l.rounds[idx];
+    if(!PylonFits(u,l.count,s,r))return Act::refused;
+    for(int i=l.count;i>idx+1;--i){l.store[i]=l.store[i-1];l.rounds[i]=l.rounds[i-1];}
+    l.store[idx+1]=s;l.rounds[idx+1]=r;
+    ++l.count;
+    return Act::changed;
+}
+// Swap soldier `idx` to seat 0 of its 4-man squad (making it the squad leader).
+inline Act PromoteSquadLeader(Unit& u,int idx) noexcept {
+    if(!IsSquad(u) || idx<0 || idx>=u.squad.count)return Act::refused;
+    const int leader=(idx/4)*4;
+    if(leader==idx || leader>=u.squad.count)return Act::refused;
+    SupportPreset& p=u.squad;
+    const SupportWeapon k=p.kind[leader];p.kind[leader]=p.kind[idx];p.kind[idx]=k;
+    const SupportLook l=p.look[leader];p.look[leader]=p.look[idx];p.look[idx]=l;
+    const FencerHands h=p.hands[leader];p.hands[leader]=p.hands[idx];p.hands[idx]=h;
+    return Act::changed;
+}
+// Copy soldier `idx`'s primary and secondary colours to every look-capable soldier in its 4-man squad.
+inline Act ApplySquadColour(Unit& u,int idx) noexcept {
+    if(!IsSquad(u) || idx<0 || idx>=u.squad.count || !SupportKindHasLooks(u.squad.kind[idx]))return Act::refused;
+    const int start=(idx/4)*4;
+    const int end=start+4<u.squad.count ? start+4 : u.squad.count;
+    const std::int32_t pri=u.squad.look[idx].primary, sec=u.squad.look[idx].secondary;
+    bool any=false;
+    for(int i=start;i<end;++i){
+        if(i==idx || !SupportKindHasLooks(u.squad.kind[i]))continue;
+        if(u.squad.look[i].primary!=pri || u.squad.look[i].secondary!=sec){
+            u.squad.look[i].primary=pri;u.squad.look[i].secondary=sec;any=true;
+        }
+    }
+    return any ? Act::changed : Act::refused;
 }
 // A new kind keeps the soldier's backpack weapon only when its class may carry it (a Fencer none), its hands (#R:L) only
 // when it is still a Fencer.

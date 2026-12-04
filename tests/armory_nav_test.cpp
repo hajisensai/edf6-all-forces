@@ -163,9 +163,10 @@ struct Rig {
     }
 };
 
-// A text of the screen's layer, or of its bars (View::chrome).
+// A text of the screen's layers (including floating toasts on layer 1), or of its bars (View::chrome).
 bool Said(const View& v,const wchar_t* s) {
-    for(int i=0;i<v.layer[0].nt;++i)if(!std::wcscmp(v.layer[0].texts[i].s,s))return true;
+    for(int l=0;l<2;++l)
+        for(int i=0;i<v.layer[l].nt;++i)if(!std::wcscmp(v.layer[l].texts[i].s,s))return true;
     const Chrome& c=v.chrome;
     if(c.top && (!std::wcscmp(c.title,s) || !std::wcscmp(c.subtitle,s) || !std::wcscmp(c.right,s)))return true;
     for(int i=0;i<c.keys;++i)if(!std::wcscmp(c.key[i].label,s))return true;

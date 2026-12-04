@@ -248,6 +248,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/coop_attr.cpp src/host_settings.cpp s
 target_sources(EDF6VehicleCrew PRIVATE src/edf5online_room.cpp)
 # One-key room sharing: Ctrl+Shift+C / V in the room / HQ, +connect_lobby (src/room_share.h; the pure parts room_share_logic.h).
 target_sources(EDF6VehicleCrew PRIVATE src/room_share.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/room_native.cpp)
 # The room's mission pack switch: the host's list offers only packs every member takes, a guest never follows one it does
 # not (src/room_pack.h; the pure parts room_pack_logic.h).
 target_sources(EDF6VehicleCrew PRIVATE src/room_pack.cpp)
@@ -1252,6 +1253,9 @@ add_test(NAME hardpoint_view_logic COMMAND hardpoint_view_logic_test)
 add_executable(room_view_logic_test tests/room_view_logic_test.cpp)
 target_compile_options(room_view_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME room_view_logic COMMAND room_view_logic_test)
+add_executable(room_workspace_logic_test tests/room_workspace_logic_test.cpp)
+target_compile_options(room_workspace_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME room_workspace_logic COMMAND room_workspace_logic_test)
 # 整备界面的外观页（src/armory_look_logic.h）：GameStatus 偏移、色块换算、选项表、确认键写外观 / 配色、3D 预览洞，
 # 框架里用键盘驱动、假游戏侧。
 add_executable(armory_look_logic_test tests/armory_look_logic_test.cpp)
@@ -1848,7 +1852,7 @@ target_compile_options(map_command_runtime_check PRIVATE /W4 /WX /utf-8 /permiss
 add_dependencies(offline_checks map_command_runtime_check)
 add_dependencies(offline_checks support_dispatch_test)
 add_dependencies(offline_checks lazy_rows_test preload_set_test zw_dispatch_test zw_v4v9_test)
-add_dependencies(offline_checks soldier_type_test soldier_classes_test soldier_save_test worldmap_tiles_test support_loadout_test ground_loadout_test support_config_test support_spawn_test room_menu_test room_preview_test preview_camera_test worldmap_test outfit41_test weapon_records_test room_ui_test room_dialog_test pvp_units_test team_native_test aiworld_capacity_test havok_mt_test havok_props_test pvp_match_test room_pvp_test player_vehicle_test game_dialog_test ini_text_test coop_attr_test loadout_writer_test loadout_preset_test preset_share_test armory_skin_test player_slots_test armory_logic_test armory_nav_test armory_edit_test support_edit_logic_test weapon_list_logic_test weapon_page_logic_test weapon_view_logic_test squad_view_logic_test hardpoint_view_logic_test room_view_logic_test armory_look_logic_test room_coop_capability_test room_sync_test member_config_test ui_chrome_logic_test ui_skin_logic_test)
+add_dependencies(offline_checks soldier_type_test soldier_classes_test soldier_save_test worldmap_tiles_test support_loadout_test ground_loadout_test support_config_test support_spawn_test room_menu_test room_preview_test preview_camera_test worldmap_test outfit41_test weapon_records_test room_ui_test room_dialog_test pvp_units_test team_native_test aiworld_capacity_test havok_mt_test havok_props_test pvp_match_test room_pvp_test player_vehicle_test game_dialog_test ini_text_test coop_attr_test loadout_writer_test loadout_preset_test preset_share_test armory_skin_test player_slots_test armory_logic_test armory_nav_test armory_edit_test support_edit_logic_test weapon_list_logic_test weapon_page_logic_test weapon_view_logic_test squad_view_logic_test hardpoint_view_logic_test room_view_logic_test room_workspace_logic_test armory_look_logic_test room_coop_capability_test room_sync_test member_config_test ui_chrome_logic_test ui_skin_logic_test)
 add_dependencies(offline_checks support_infantry_route_test)
 add_dependencies(offline_checks support_vehicle_route_test)
 add_dependencies(offline_checks support_policy_test)

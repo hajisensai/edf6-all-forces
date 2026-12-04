@@ -29,8 +29,8 @@ struct View {
 };
 
 // What a pick asks room_pvp.cpp to change.
-enum class Change : std::uint8_t { none, mode, preset, pick };
-struct Action { Change change=Change::none; bool enabled=false; int preset=0; pm::Pick pick{}; };
+enum class Change : std::uint8_t { none, mode, preset, pick, relation };
+struct Action { Change change=Change::none; bool enabled=false; int preset=0; pm::Pick pick{}; int fA=0,fB=0,rel=0; };
 enum class Result : std::uint8_t { show, back };   // back: leave the 对战 pages (the loadout menu's units page)
 
 // Button codes (roomdialog::Choice: `what` the code, `arg` its value).

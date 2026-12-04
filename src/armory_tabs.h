@@ -6,11 +6,11 @@
 
 namespace crew::armory::tabs {
 
-enum : int { kPlayer, kSquad, kVehicle, kLook, kMission, kCount };
+enum : int { kPlayer, kSquad, kVehicle, kLook, kRoom, kMission, kCount };
 
 inline constexpr hudtext::Tx kName[kCount]={hudtext::Tx::armoryTabPlayer,hudtext::Tx::armoryTabSquad,
                                             hudtext::Tx::armoryTabVehicle,hudtext::Tx::armoryTabLook,
-                                            hudtext::Tx::armoryTabMission};
+                                            hudtext::Tx::armoryTabRoom,hudtext::Tx::armoryTabMission};
 static_assert(kMission==kCount-1,"任务 is the last tab");
 
 inline const wchar_t* Name(int tab) noexcept { return hudtext::Tr(kName[tab]); }

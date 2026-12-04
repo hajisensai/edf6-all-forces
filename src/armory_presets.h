@@ -34,6 +34,8 @@ int MissionPreset(const wchar_t* key) noexcept;
 // Mission `key` remembered to start with preset `index`, the book written; false, *why set, when refused (the book
 // unread, no such preset, a key the book does not take, the book full) or not written (the book as it was).
 bool RememberMission(const wchar_t* key,int index,wchar_t* why,std::size_t cap) noexcept;
+// Remove mission `key`'s dedicated preset binding so it follows whichever preset is currently active.
+bool ForgetMission(const wchar_t* key,wchar_t* why,std::size_t cap) noexcept;
 // The player's class and every slot's weapon now, by row name. False: no game status or weapon table yet.
 bool ReadPlayer(preset::Player* out) noexcept;
 

@@ -117,7 +117,7 @@ void Opening() {
     Check(r.h.drawer==nav::kSquads,"a squad card opens the squad drawer");
     Check(r.view.At().row==0 && r.view.At().item==0 && r.view.Region()==0,"on the card's unit, its first card");
     ar::View& v=r.Built();
-    Check(v.open && Said(v,hudtext::Tr(Tx::armorySqTitle)),"the title");
+    Check(v.open && Said(v,L"\x652F\x63F4\x5C0F\x961F\x7F16\x6210"),"the assembly squad sub-bar");
     Check(Said(v,hudtext::Tr(Tx::armorySqNote)),"the note: shown at once, saved when the drawer closes");
     wchar_t tab[ar::kTextMost];
     sp::detail::Put(tab,hudtext::Tr(Tx::spSquadTab),1);
@@ -134,7 +134,7 @@ void AddEditRemove() {
     // to ＋添加 and add one
     for(int i=0;i<16;++i)r.Tap(ar::kRight);
     const int s=start>0 ? start : 1;
-    Check(r.view.At().item==(start>0 ? s+1 : s),"right runs to the last card (恢复默认 only with soldiers set)");
+    Check(r.view.At().item==s,"right runs to ＋添加 (never accidentally jumping to 恢复默认)");
     // back onto ＋添加
     r.view.Open(0,0);
     for(int i=0;i<s;++i)r.Tap(ar::kRight);
@@ -233,12 +233,12 @@ void SquadsAndUnits() {
         r.Click(skin::Rect{c.x,c.y+c.h/2,c.x+c.w,c.y+c.h/2+2});
         Check(r.view.At().item==2,"a click on his column picks him");
     }
-    // full: no ＋添加 card, right skips to 恢复默认
+    // full: no ＋添加 card, right stays safely on last soldier; clicking 恢复默认 button resets the unit
     r.view.Open(most,0);
     for(int i=0;i<seats+4;++i)r.Tap(ar::kRight);
-    Check(r.view.At().item==seats+1,"full: right ends on 恢复默认");
-    r.Tap(ar::kConfirm);
-    Check(!rm::UnitChanged(r.Unit()),"恢复默认 resets the unit");
+    Check(r.view.At().item==seats-1,"full: right stops safely on last soldier (never jumping to 恢复默认)");
+    r.Click(sv::geo::kReset);
+    Check(!rm::UnitChanged(r.Unit()),"clicking 恢复默认 resets the unit");
     // another squad call
     Check(r.page.Rows()>1,"more than one squad call");
     r.Tap(ar::kTabNext);

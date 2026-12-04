@@ -74,6 +74,13 @@ inline constexpr CategoryName kCategoryNames[]={
     {332,{L"Tracer",L"追踪无人机",L"追蹤無人機",L"追尾ドローン"}},
     {333,{L"Gun drone",L"射击无人机",L"射擊無人機",L"射撃ドローン"}},
     {334,{L"Counter",L"反击无人机",L"反擊無人機",L"迎撃ドローン"}},
+    // Vehicler (Zero Worldline)
+    {400,{L"Vehicle",L"载具请求",L"載具請求",L"ビークル"}},
+    {401,{L"Pistol",L"手枪",L"手槍",L"ハンドガン"}},
+    // Rune Blade (Zero Worldline)
+    {500,{L"Melee",L"近战兵装",L"近戰兵裝",L"近接兵装"}},
+    {501,{L"Ranged",L"远程兵装",L"遠程兵裝",L"遠隔兵装"}},
+    {502,{L"Support",L"支援刻印",L"支援刻印",L"支援刻印"}},
 };
 
 // nullptr：表里没有（别的 mod 的新类别），调用方显示类别号。

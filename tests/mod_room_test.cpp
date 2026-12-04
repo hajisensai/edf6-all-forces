@@ -10,7 +10,9 @@
 namespace crew { unsigned char* image=nullptr; std::string lastLog; void Log(const char* format,...) noexcept {char text[1024]{};va_list args;va_start(args,format);vsnprintf(text,sizeof(text),format,args);va_end(args);lastLog=text;}
 // This machine's installed packs (src/edf5campaign.cpp in the plugin): the fixture's table.
 packs::Table localPacks{};
-const packs::Pack* InstalledMissionPack(std::int64_t id) noexcept { return localPacks.Find(id); } }
+const packs::Pack* InstalledMissionPack(std::int64_t id) noexcept { return localPacks.Find(id); }
+std::uint64_t localTerrain=0x1234ABCD5678EF00ull;
+std::uint64_t TerrainDestructFingerprint() noexcept { return localTerrain; } }
 namespace {
 int failures=0,joins=0,releases=0,result=-999,dependencyMode=5,notices=0,worldQueries=0,rawResult=0,roomReleases=0,packNotices=0;
 bool rawAttribute=true;
@@ -101,6 +103,10 @@ void RoomContent(std::int64_t dlc){room["DLC"]=crew::Data{1,"DLC",{dlc},1};}
 void RoomPack(const char* line){
     if(!line){room.erase("AF_PACK");return;}
     room["AF_PACK"]=crew::Data{1,"AF_PACK",{0},3};roomText["AF_PACK"]=line;
+}
+void RoomTerrain(const char* hex){
+    if(!hex){room.erase("AF_TERRAIN");return;}
+    room["AF_TERRAIN"]=crew::Data{1,"AF_TERRAIN",{0},3};roomText["AF_TERRAIN"]=hex;
 }
 void RecordCreated(void*,const void*,void*,crew::Callback){++joins;}
 }
@@ -329,6 +335,7 @@ int main(int argc,char** argv){
     using namespace crew;
     resolveCoop=&ResolveDependency;showDependencyProblem=&RecordNotice;crew::notice::show=&RecordPackNotice;crew::notice::nowMs=&FakeNow;create=&RecordCreated;
     RoomContent(0);   // every room the game publishes has its content id: EDF6's story here
+    RoomTerrain("1234ABCD5678EF00");   // matching terrain destruction data fingerprint
     add=&RecordPut;filter=&RecordPut;copy=&RecordCopy;rawCopy=&RecordRaw;release=&RecordRelease;join=&RecordJoined;
     const JoinOptions jo{4,reinterpret_cast<void*>(1),nullptr};
     const IndexOptions index{1,0};
@@ -357,11 +364,12 @@ int main(int argc,char** argv){
         read=reinterpret_cast<crew::Copy>(*Slot(names[2]));enter=reinterpret_cast<crew::Join>(*Slot(names[3]));
     }
     for(const auto type:{0x91,0x92,0x93,0x94,0x12,0x13,0x14,0x15}) {
-        value.value=type;const Options options{2,&value,0};writes.clear();
-        Check(publish(nullptr,&options)==0 && writes.size()==2,"publish marker and native search field");
+        value.value=type;const Options options{2,&value,0};writes.clear();texts.clear();
+        Check(publish(nullptr,&options)==0 && writes.size()==3,"publish profile, terrain fingerprint and native search field");
         const auto wire=writes.back().value;
         Check(wire==kAllForcesRoomPrefix+type && value.value==type,"outgoing type encoded without changing caller memory");
-        Check(writes.front().value==kAllForcesRoomProtocol && !std::strcmp(writes.front().key,"AF_PROFILE"),"persistent profile marker");
+        Check(writes[0].value==kAllForcesRoomProtocol && !std::strcmp(writes[0].key,"AF_PROFILE"),"persistent profile marker");
+        Check(!std::strcmp(writes[1].key,"AF_TERRAIN") && writes[1].type==3 && texts.size()==1 && texts[0]=="1234ABCD5678EF00","persistent terrain fingerprint");
         for(const auto pair:{std::pair<std::int64_t,std::int64_t>{0x91,0x94},{0x12,0x94}}){
             writes.clear();Data lo{1,"SEARCH_TYPE",pair.first,1},hi{1,"SEARCH_TYPE",pair.second,1};
             const Options low{1,&lo,3},high{1,&hi,2};
@@ -450,6 +458,27 @@ int main(int argc,char** argv){
     Check(joins==deniedBefore && result==10,"failed namespace setup blocks invitations");
     Check(lastLog.find("reason=namespace-not-ready")!=std::string::npos,"incomplete namespace setup has its own diagnostic");
     Check(roomReleases>0,"every EOS join read the room's content id, and released it");
+    // Pre-join terrain fingerprint admission (AF_TERRAIN): mismatched or missing refused before JoinLobby
+    ready.store(true);dependencyMode=5;RoomContent(0);value.value=kAllForcesRoomPrefix+0x93;
+    {
+        const int beforeT=joins,notesT=packNotices;result=-999;
+        RoomTerrain("0000000000000001");
+        enter(nullptr,&jo,reinterpret_cast<void*>(9),&RecordCallback);
+        Check(joins==beforeT && result==10 && packNotices==notesT+1 && lastLog.find("terrain-fingerprint-mismatch")!=std::string::npos,
+              "mismatched terrain fingerprint refused before JoinLobby with notice");
+        RoomTerrain(nullptr);result=-999;
+        enter(nullptr,&jo,reinterpret_cast<void*>(9),&RecordCallback);
+        Check(joins==beforeT && result==10 && packNotices==notesT+2 && lastLog.find("terrain-fingerprint-missing-or-invalid")!=std::string::npos,
+              "missing terrain fingerprint refused before JoinLobby with notice");
+        RoomTerrain("1234ABCD5678EF00");result=-999;
+        enter(nullptr,&jo,reinterpret_cast<void*>(9),&RecordCallback);
+        Check(joins==beforeT+1 && result==-999,"matching terrain fingerprint admitted");
+        Check(EDF6AF_RoomTerrainCompatible("1234ABCD5678EF00")==1,"Coop terrain export accepts matching hex");
+        fakeNow+=61000;
+        const int coopNotes=packNotices;
+        Check(EDF6AF_RoomTerrainCompatible("DEADBEEF00000000")==0 && packNotices==coopNotes+1,"Coop terrain export refuses mismatch with notice");
+        Check(EDF6AF_RoomTerrainCompatible("DEADBEEF00000000")==0 && packNotices==coopNotes+1,"Coop terrain export throttles duplicate notice within 1 minute");
+    }
     PackIdentity(publish,enter);
     SaveMigration();
     std::printf("mod room wrappers: %s; real EDF search/invite: %s\n",failures?"FAIL":"PASS",native?"executed":"not supplied");
