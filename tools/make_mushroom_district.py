@@ -1,0 +1,102 @@
+"""Build and own the complete Mushroom District map, mission placement and enemy resources.
+
+The map's weather, navigation and enemy animation templates are read from the player's game.
+The campaign generator publishes the mission row only after installed_signature verifies its dependencies.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import _paths  # noqa: F401
+import edf41_maps
+import ledger
+import map_import
+import obj_model
+from i18n import tr
+from modfiles import sha256, sha256_file
+
+OWNER = 'mushroom_district'
+MODEL_DIR = 'mushroom_district'
+RMPA = 'MISSION/EDF6/AF_MUSHROOM_DISTRICT/MISSION.RMPA'
+MANIFEST = '.edf6vc_mushroom_district.json'
+
+
+def build(root: str) -> dict[str, bytes]:
+    import mushroom_enemy
+    import mushroom_map
+    import mushroom_model
+
+    if obj_model.model_dir(MODEL_DIR) is None:
+        print(tr('缺少巨菇城区模型包，跳过本关。', 'Mushroom District model pack missing; skipping its mission.'))
+        return {}
+
+    with TemporaryDirectory(prefix='edf6-mushroom-map-') as tmp:
+        entry = mushroom_map.build(root, tmp)
+        folder = Path(tmp) / map_import.MODEL_DIR
+        files = map_import.install_files(mushroom_map.NAME, entry, str(folder), edf41_maps.Archives(root).read)
+        files[RMPA] = (folder / entry['mission_rmpa']).read_bytes()
+    for builder in (mushroom_model.build, mushroom_enemy.build):
+        extra = builder(root)
+        overlap = files.keys() & extra.keys()
+        if overlap:
+            raise ValueError(f'duplicate Mushroom District assets: {sorted(overlap)}')
+        files.update(extra)
+    inventory = {ledger.key(rel): sha256(data) for rel, data in files.items()}
+    files[MANIFEST] = json.dumps(inventory, sort_keys=True, separators=(',', ':')).encode()
+    return files
+
+
+def installed_signature(root: str) -> str | None:
+    """The verified gameplay digest, including locally built map and donor-derived assets."""
+    marker = Path(root) / 'Mods' / MANIFEST
+    if not marker.is_file():
+        return None
+    led = ledger.Ledger(root)
+    raw = marker.read_bytes()
+    digest = sha256(raw)
+    if led.files.get(ledger.key(MANIFEST), {}).get('sha') != digest:
+        return None
+    inventory = json.loads(raw)
+    owned = set(led.owned_by(OWNER))
+    if not inventory or set(inventory) | {ledger.key(MANIFEST)} != owned:
+        return None
+    changed = set()
+    for rel, expected in inventory.items():
+        if not isinstance(rel, str) or '\\' in rel or ':' in rel or rel.startswith('/') or '..' in rel.split('/'):
+            return None
+        if sha256_file(led.disk(rel)) != expected:
+            changed.add(rel)
+    if changed:
+        # Terrain underlay can rewrite MADs after the mission is indexed. Accept its
+        # output only if its own memo proves that it was built from these source hashes.
+        import make_map_underlay
+        if not changed <= make_map_underlay.underlaid_files(root, led, inventory):
+            return None
+    return digest
+
+
+def install(root: str, files: dict[str, bytes]) -> list[str]:
+    led = ledger.Ledger(root)
+    blocked = [path for path in files if led.blocked(OWNER, path)]
+    if blocked:
+        raise ValueError(f'巨菇城区路径已被占用：{", ".join(blocked)}')
+    previous = set(led.owned_by(OWNER))
+    written = []
+    # Publish the inventory last. An interrupted install cannot expose a partially built row.
+    for rel in sorted(files, key=lambda rel: (rel == MANIFEST, rel)):
+        if ledger.key(rel) in previous and sha256_file(led.disk(rel)) == sha256(files[rel]):
+            continue
+        written.append(led.put(OWNER, rel, files[rel]))
+    led.release(OWNER, sorted(previous - {ledger.key(rel) for rel in files}))
+    return written
+
+
+def remove(root: str) -> tuple[list[str], list[str]]:
+    led = ledger.Ledger(root)
+    return led.release(OWNER, sorted(led.owned_by(OWNER)), writer=True)
+
+
+if __name__ == '__main__':
+    raise SystemExit('Run python tools/install_mushroom_district.py --help to stage or install the mission.')

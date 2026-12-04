@@ -8175,7 +8175,8 @@ def edf5_campaign_build() -> None:
     # the plugin's EDF6VehicleCrew.packs.ini: a section per pack written, by its fixed id, nothing missing here
     packs_ini = files[e5c.PACKS_FILE].decode('ascii')
     for pack in (*e5c.PACKS, e5c.RANGE):
-        rows = [r for r in p['rows'] if r['group'] == pack.group] or [None] * len(e5c.definition_keys(pack))
+        rows = (dsgo.parse(files[pack.list]).root.get('table').items if pack is e5c.RANGE
+                else [r for r in p['rows'] if r['group'] == pack.group])
         section = packs_ini.split(f'[Pack{e5c.CONTENT[pack.tag]}]\r\n', 1)[1].split('\r\n\r\n', 1)[0].split('\r\n')
         assert section[0] == f'Tag={pack.tag}' and section[2] == f'Rows={len(rows)}', (pack.tag, section)
         assert section[3] == 'Missing=' + '0' * ((len(rows) + 3) // 4), (pack.tag, section)
@@ -8404,7 +8405,8 @@ def pvp_presets_agree() -> None:
     installer's check know every folder; the plugin opens every row of the range's pack."""
     import gen
     assert list(gen.PVP_PLANS) == list(e5c.PVP_MISSIONS) == list(gen.PVP_MISSIONS)
-    assert e5c.definition_keys(e5c.RANGE) == [f'EDF6/{m}' for m in (e5c.RANGE_MISSION, *e5c.PVP_MISSIONS)]
+    assert e5c.definition_keys(e5c.RANGE) == [*(f'EDF6/{m}' for m in (e5c.RANGE_MISSION, *e5c.PVP_MISSIONS)),
+                                             e5c.mushroom_mission.KEY]
     assert e5c.released_layouts(e5c.RANGE.tag)[-1] == e5c.definition_keys(e5c.RANGE)
     sites = {x.source for x in gen.SITES}
     for row, (mission, plan) in zip(e5c.PVP_ROWS, gen.PVP_PLANS.items()):

@@ -742,6 +742,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
     import edf41_maps
     import make_xm_maps
     import map_import
+    import make_mushroom_district
     import worldmap_pack
     import edf41_menu_bg
     import ui_skin
@@ -873,6 +874,11 @@ def install(game: str, campaign_requested: bool = False) -> None:
     # sources read to plan it (make_map_underlay.underlaid_files: written, then put back, every install before)
     import make_map_underlay
     underlaid = make_map_underlay.underlaid_files if make_map_underlay.wanted(planned) else None
+    district = build_asset(cache, make_mushroom_district, tr('巨菇城区', 'Mushroom District'))
+    if district is not None:
+        for path in make_mushroom_district.install(game, district):
+            print(tr('写入', 'Writing'), path)
+        cache.record(make_mushroom_district.OWNER, district)
     campaign = build_packs(game, want_campaign, root41, skip41, underlaid)
     clock.lap('生成任务包', 'Mission packs')
     room = build_room_layouts(game)
@@ -1248,6 +1254,7 @@ def uninstall(game: str) -> None:
     import edf41_maps
     import make_xm_maps
     import map_import
+    import make_mushroom_district
     import make_destruct_data
     import worldmap_pack
     import edf41_menu_bg
@@ -1312,7 +1319,7 @@ def uninstall(game: str) -> None:
         remove_autoturret(game)
         import menu_preview
         import support_loadout
-        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_dolls.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, edf41_maps.remove, make_xm_maps.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
+        for remove in (support_loadout.remove, menu_preview.remove, make_stock_stores.remove, make_stock_holds.remove, make_proteus.remove, make_sazabi.remove, make_dreadnought.remove, make_c130.remove, make_helicarrier.remove, make_dolls.remove, make_sedan.remove, make_aura_vehicles.remove, make_sidecar.remove, make_emp.remove, *(functools.partial(make_tracked_combat.remove, kind=kind) for kind in make_tracked_combat.KINDS), *(functools.partial(make_tracked_combat.remove, kind=u.key) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))), *(functools.partial(make_xmorph.remove, kind=kind) for kind in make_xmorph.CARS), *(buildcache.tool(kind).remove for kind in make_xmorph.OWN), make_emc.remove, make_ultimate.remove, make_barrage.remove, make_drill.remove, make_chute.remove, make_artillery.remove, make_katyusha.remove, edf41_objects.remove, edf41_outfits.remove, make_zw_classes.remove, make_zw_vehicles.remove, make_air_raider_npc.remove, edf41_maps.remove, make_xm_maps.remove, make_mushroom_district.remove, map_import.remove, make_destruct_data.remove, worldmap_pack.remove, edf41_sounds.remove, edf41_menu_bg.remove, ui_skin.remove, edf5_dlc.remove,
                        make_sub.remove, make_jets.remove):
             deleted, kept = remove(game)
             for path in deleted:

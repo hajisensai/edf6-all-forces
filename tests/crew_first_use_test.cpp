@@ -127,6 +127,7 @@ void NpcGunnersInput(unsigned char*) noexcept{}
 // Unrelated production hooks are linked but must never run in this fixture.
 void (*volatile unexpectedHook)()=&std::abort;
 int pvpFrameTicks=0,thermalFrameTicks=0,enemyFrameTicks=0,enemyNetworkTicks=0;
+int sporeTicks=0;
 void NoopGlobalTick() {}
 void __fastcall NoPrompt(void*,void*) {}
 bool BumpSuppressed(void) noexcept{unexpectedHook();return {};}
@@ -135,6 +136,7 @@ void PvpFrame(void) noexcept{unexpectedHook();++pvpFrameTicks;return;}
 void EnemyControlFrame() noexcept{unexpectedHook();++enemyFrameTicks;}
 void EnemyControlNetworkFrame() noexcept{unexpectedHook();++enemyNetworkTicks;}
 namespace thermal { void Tick(bool,unsigned) noexcept{unexpectedHook();++thermalFrameTicks;return;} }
+namespace mushroom { void TickSpores() noexcept { unexpectedHook();++sporeTicks; } }
 namespace gpufx { void Tick() noexcept {} }
 namespace loadtime { void Frame() noexcept {} }   // the load time probe's frame (loadtime.cpp, not linked here)
 void BigWorldProbe(void) noexcept{unexpectedHook();return;}
@@ -393,6 +395,7 @@ int main(){
         std::memset(testVehicle,0,sizeof(testVehicle)); // every former vehicle is gone; the player still supplies native steps
         frameClock.Observe(testHuman,testHuman,2);FrameTick();
         Check(pvpFrameTicks==3 && thermalFrameTicks==3 && enemyFrameTicks==3 && enemyNetworkTicks==3,"destroying the last vehicle does not stop PVP, thermal or enemy-control cleanup");
+        Check(sporeTicks==3,"mushroom spores advance once on each shared scene step without vehicle inputs");
         unexpectedHook=&std::abort;
     }
     {

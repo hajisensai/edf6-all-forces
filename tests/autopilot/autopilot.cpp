@@ -57,6 +57,7 @@
 #include "umbra_probe.h"
 #include "heap_probe.h"
 #include "physics_probe.h"
+#include "mushroom_probe.h"
 
 namespace {
 HMODULE self=nullptr;
@@ -710,6 +711,23 @@ ULONGLONG cycleSince=0;   // the game thread's: when the current mission was fir
 
 void* MissionMgr() noexcept {return *reinterpret_cast<void**>(image+kMissionMgr);}
 
+volatile LONG mushroomRequest=0;
+LONG ReadPackContent(const wchar_t* key) noexcept;
+void MushroomStep() noexcept {
+    if(!mushroomRequest)return;
+    const auto action=static_cast<autopilot::MushroomAction>(InterlockedExchange(&mushroomRequest,0));
+    auto* gs=*reinterpret_cast<unsigned char**>(image+kGlobalState);
+    const LONG content=ReadPackContent(L"TestRangeContent");
+    const int mode=gs ? *reinterpret_cast<int*>(gs+kCurrentMode) : -1;
+    auto* mgr=MissionMgr();
+    if(cyclePhase!=kCycleStaying || !mgr || !reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr) ||
+       content<=0 || mode<0 || *reinterpret_cast<int*>(gs+kMissionRow)!=8 || FindRangeMode(gs,content)!=mode) {
+        Log("MUSHROOM QA refused: requires an active offline range:8 mission with cycle save protection");
+        return;
+    }
+    autopilot::MushroomSample(image,&Log,action);
+}
+
 // On the game thread, once a world step (after the step's own mission update).
 void CycleStep() noexcept {
     const LONG phase=cyclePhase;
@@ -763,6 +781,7 @@ void RunningStep() noexcept {
 void __fastcall WorldStep(void* app) {
     realWorldStep(app);
     RunningStep();
+    MushroomStep();
     CycleStep();
 }
 
@@ -818,6 +837,15 @@ const std::wstring* CycleRoutine(const std::wstring& decl) noexcept {
     const LONG phase=cyclePhase;
     if(phase!=kCycleStaying && phase!=kCycleLeaving && phase!=kCycleEntering)return nullptr;
     if(decl==L"string Result_Offline()" && phase!=kCycleEntering) {
+        // Mission() already returned the completed mission's result, and no new
+        // mission has been entered. Use the same getter as the script (mission-cycle-re.md).
+        constexpr unsigned char resultSig[]={0x48,0x8B,0x51,0x40,0x48,0x85,0xD2,0x74,0x0A,0x48,0x8B,0x02,
+                                            0x48,0x8B,0xCA,0x48,0xFF,0x60,0x38,0x8B,0x41,0x50,0xC3};
+        void* mgr=MissionMgr();
+        if(mgr && edf::Matches(image,0x1F6820,resultSig,sizeof(resultSig))) {
+            const int r=reinterpret_cast<int(__fastcall*)(void*)>(image+0x1F6820)(mgr);
+            Log("CYCLE result=%d %s",r,r==1 ? "CLEAR" : r==2 ? "ABORT" : r==3 ? "RETRY" : "NON_CLEAR");
+        }
         const LONG left=InterlockedIncrement(&cycleLeft);
         Log("CYCLE %ld/%ld left%s: Result_Offline skipped (no result screen, nothing saved) -> %s",left,cycleTotal,
             phase==kCycleStaying ? " (the mission ended on its own)" : "",
@@ -1025,6 +1053,18 @@ void RunCommand(const char* text) noexcept {
             Log("PROBE wdenergy installed=%d",autopilot::InstallWdEnergyProbe(image,&Log));
         else if(named && !std::strcmp(what,"hector"))
             Log("PROBE hector installed=%d",autopilot::InstallHectorProbe(image,&Log));
+        else if(named && !std::strcmp(what,"mushroom")) {
+            char arg[16]{};
+            sscanf_s(text,"%*s %*s %15s",arg,static_cast<unsigned>(sizeof(arg)));
+            using Action=autopilot::MushroomAction;
+            const auto action=!std::strcmp(arg,"aim") ? Action::aim : !std::strcmp(arg,"protect") ? Action::protect :
+                              !std::strcmp(arg,"kill") ? Action::kill : !std::strcmp(arg,"hit") ? Action::hit :
+                              (!arg[0] || !std::strcmp(arg,"status")) ? Action::status : Action::none;
+            if(action==Action::none)Log("MUSHROOM QA expected status, hit, kill, protect or aim");
+            else if(cyclePhase!=kCycleStaying)Log("MUSHROOM QA refused: cycle is not protecting a running mission");
+            else if(InterlockedCompareExchange(&mushroomRequest,static_cast<LONG>(action),0))
+                Log("MUSHROOM QA refused: previous command still pending");
+        }
         else if(named && !std::strcmp(what,"plasma")) {   // "probe plasma [MODE|cycle SECONDS]", again to switch
             const char* args=std::strstr(text,"plasma")+6;
             Log("PROBE plasma installed=%d",autopilot::PlasmaProbeCommand(image,&Log,args));

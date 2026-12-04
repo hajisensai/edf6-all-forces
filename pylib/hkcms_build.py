@@ -576,13 +576,13 @@ def soup_tiles(tris: np.ndarray, values: np.ndarray | None = None, quads: bool =
 
 def build_collision(donor: bytes, terrain_name: str, heights: np.ndarray | None, x0: float, z0: float, step: float,
                     bodies: list[Body] | None = None, tile_cells: int = 10,
-                    values: np.ndarray | None = None) -> bytes:
+                    values: np.ndarray | None = None, *, keep_bodies: bool = False) -> bytes:
     """The collision.hkt of a map whose ground is `heights` (rows, cols): vertex (i, j) at (x0 + j * step, h, z0 + i *
     step), a static body named f'{terrain_name}.{terrain_name}' (a compound of tile_cells x tile_cells tiles of one
     quad per cell, up to 127 quads each), plus `bodies` (static, identity transform). `values` (rows - 1, cols - 1)
     uint8 picks each quad's material of the terrain's palette (0..5, default 0). heights None: no lattice body (a map
     whose ground is meshes: its ground bodies are `bodies` with ground=True, on the terrain's palette). The donor's
-    libraries and physics system are kept, its bodies dropped."""
+    libraries and physics system are kept. keep_bodies appends to its bodies and named variants."""
     if tile_cells * tile_cells > MAX_PRIMS:
         raise ValueError('a tile holds at most %d quads' % MAX_PRIMS)
     tf = hkfile.read(donor)
@@ -616,16 +616,24 @@ def build_collision(donor: bytes, terrain_name: str, heights: np.ndarray | None,
         parts = soup_tiles(np.asarray(body.triangles, dtype=np.float64).reshape(-1, 3, 3))
         if parts:
             add_body(body.name, shapes_of(parts, body.name), don.palette_terrain if body.ground else don.palette_object)
-    cinfos = tf.new(don.cinfos.type, len(made))
-    for k, (name, shape) in enumerate(made):
+    old_count = don.cinfos.count if keep_bodies else 0
+    cinfos = tf.new(don.cinfos.type, old_count + len(made))
+    for k in range(old_count):
+        don.cinfos.copy_element(k, cinfos, k)
+    for k, (name, shape) in enumerate(made, old_count):
         don.cinfos.copy_element(0, cinfos, k)          # the donor's first body (the ground): the template of ours
         cinfos[k]['shape'].set_target(shape)
         cinfos[k]['name'].set_target(tf.string(name))
         cinfos[k]['materialId'].set_int(0)
+        if keep_bodies:
+            cinfos[k]['position'].set_vec((0.0, 0.0, 0.0))
+            cinfos[k]['orientation'].set_vec((0.0, 0.0, 0.0, 1.0))
     don.system.value['bodyCinfos'].set_target(cinfos)
-    variants = tf.new(don.variants.type, 1 + len(entries))
-    don.variants.copy_element(don.scene_variant, variants, 0)
-    for k, (name, palette) in enumerate(entries, 1):
+    original = range(don.variants.count) if keep_bodies else (don.scene_variant,)
+    variants = tf.new(don.variants.type, len(original) + len(entries))
+    for k, j in enumerate(original):
+        don.variants.copy_element(j, variants, k)
+    for k, (name, palette) in enumerate(entries, len(original)):
         variants[k]['name'].set_target(tf.string(name))
         variants[k]['className'].set_target(tf.string('hknpMaterialPalette'))
         variants[k]['variant'].set_target(palette)

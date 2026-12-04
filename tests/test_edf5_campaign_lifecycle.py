@@ -111,6 +111,33 @@ class CampaignLifecycleTests(unittest.TestCase):
         self.assertTrue(campaign.range_installed(self.root))
         self.assertTrue(campaign.check(self.root))
 
+    def test_district_refresh_preserves_other_packs_and_retires_its_script(self) -> None:
+        district = campaign.mushroom_mission
+        prior_rows = [campaign.RANGE_ROW, *campaign.PVP_ROWS]
+        other = b'[Pack65]\r\nTag=EDF5\r\nKey=preserved\r\n'
+        self.files[campaign.PACKS_FILE] = campaign.packs_ini((campaign.RANGE,), {'range': prior_rows}) + other
+        campaign.install(self.root, self.built())
+        archive = Path(self.root, 'Mods', district.SCRIPT)
+        initial = campaign.load_manifest(self.root)
+        new_row = {'key': district.KEY, 'group': 'range'}
+        with (patch.object(campaign.rootcpk, 'Game'),
+              patch.object(campaign, 'range_rows', side_effect=lambda _, row: prior_rows + ([row] if row else [])),
+              patch.object(campaign, 'pack_files', side_effect=lambda *_: {k: self.files[k] for k in campaign.RANGE.files()}),
+              patch.object(district, 'row', return_value=new_row) as select):
+            written = campaign.refresh_range(self.root)
+            self.assertIn(str(archive), written)
+            self.assertEqual(archive.read_bytes(), district.mission_script())
+            self.assertEqual(campaign.refresh_range(self.root), [])
+            current = campaign.load_manifest(self.root)
+            for key in [campaign.CONFIG, *campaign.PACKS[0].files()]:
+                self.assertEqual(initial['files'][key], current['files'][key])
+                self.assertEqual(Path(self.root, 'Mods', key).read_bytes(), self.files[key])
+            self.assertIn(other, Path(self.root, 'Mods', campaign.PACKS_FILE).read_bytes())
+            select.return_value = None
+            campaign.refresh_range(self.root)
+            self.assertFalse(archive.exists())
+            self.assertNotIn(district.SCRIPT, campaign.load_manifest(self.root)['files'])
+
     def test_second_install_writes_no_file_in_place(self) -> None:
         """Files Mods already holds as this install writes them are compared, not rewritten (a second install rewrote
         all ~380 pack files); one changed since is written again."""

@@ -811,6 +811,26 @@
     "tools/test_installer_recovery.py"
    ]
   },
+  "city_overlay": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_city_overlay.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "coax_fire_motion_native": {
    "labels": [
     "test-data"
@@ -6088,6 +6108,29 @@
    "scripts": [
     "tests/module_registry_guard.py"
    ]
+  },
+  "mushroom_rig": {
+   "labels": [
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_mushroom_rig.py"
+   ]
+  },
+  "mushroom_spores": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
   },
   "native_bc7": {
    "labels": [
