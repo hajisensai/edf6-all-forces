@@ -8,9 +8,12 @@
 // (Ctrl+Z outside a text box, or the 撤销 buttons). Players' text only goes into text nodes (ui.js h()).
 
 const $ = (id) => document.getElementById(id);
+const { t, content } = DocLang;
+const countEn = (n, singular, plural = singular + 's') => `${n} ${n === 1 ? singular : plural}`;
+const outlineName = (title, id) => title ? content(title) : t(`大纲 ${id}`, `Outline ${id}`);
 const EMPTY = { title: '', lanes: [] };
-const TONES = { edf: '绿', hazard: '橙', violet: '紫' };
-const STATUS = { planned: '构思中', writing: '制作中', testing: '待测试', done: '已完成' };
+const TONES = { edf: t('绿', 'Green'), hazard: t('橙', 'Orange'), violet: t('紫', 'Purple') };
+const STATUS = { planned: t('构思中', 'Planning'), writing: t('制作中', 'In production'), testing: t('待测试', 'Awaiting testing'), done: t('已完成', 'Complete') };
 const params = new URLSearchParams(location.search);
 let state = null;        // the last /api/outline answer
 let data = structuredClone(EMPTY);   // the outline shown / being edited
@@ -35,7 +38,7 @@ const uid = () => 'x' + Math.random().toString(36).slice(2, 10);
 const laneOf = (id) => data.lanes.find((l) => l.id === id);
 const dirty = () => JSON.stringify(data) !== base;
 const draftKey = () => `edf6.outline.${group ?? ''}.${book || 0}`;
-const when = (ms) => new Date(ms).toLocaleString('zh-CN', { hour12: false });
+const when = (ms) => new Date(ms).toLocaleString(t('zh-CN', 'en-US'), { hour12: false });
 const savedSteps = () => new Set(JSON.parse(base).lanes.flatMap((l) => l.steps.map((s) => s.id)));
 
 function error(text) {
@@ -75,7 +78,7 @@ function edited(id, fn) {
 }
 
 function undo() {
-  if (!past.length) return toast('没有可以撤销的改动');
+  if (!past.length) return toast(t('没有可以撤销的改动', 'Nothing to undo'));
   future.push(JSON.stringify(data));
   data = JSON.parse(past.pop());
   typed = null;
@@ -84,7 +87,7 @@ function undo() {
 }
 
 function redo() {
-  if (!future.length) return toast('没有可以重做的改动');
+  if (!future.length) return toast(t('没有可以重做的改动', 'Nothing to redo'));
   past.push(JSON.stringify(data));
   data = JSON.parse(future.pop());
   typed = null;
@@ -111,6 +114,9 @@ function columns() {
   return out.filter(Boolean);
 }
 
+// The world lines in reading order: the columns of the map, read left to right.
+const flow = () => columns().flat();
+
 function missionsOf(stepId) {
   return book ? missions.filter((m) => m.book === book && m.step === stepId) : [];
 }
@@ -123,8 +129,8 @@ function status() {
   $('undo').disabled = !past.length;
   $('redo').disabled = !future.length;
   $('saved').classList.toggle('bad', d);
-  $('saved').textContent = busy ? '保存中…' : d ? (drafts.ok ? '有改动还没保存 · 草稿已存在本机 · Ctrl+S 保存' : '有改动还没保存 · Ctrl+S 保存')
-    : state?.updated_at ? (state.author ? `创建者：${state.author} · ` : '') + `最后由 ${state.updated_by} 于 ${when(state.updated_at)} 保存` : '';
+  $('saved').textContent = busy ? t('保存中…', 'Saving…') : d ? (drafts.ok ? t('有改动还没保存 · 草稿已存在本机 · Ctrl+S 保存', 'Unsaved changes · Local draft saved · Ctrl+S to save') : t('有改动还没保存 · Ctrl+S 保存', 'Unsaved changes · Ctrl+S to save'))
+    : state?.updated_at ? (state.author ? t(`创建者：${state.author} · `, `Created by ${state.author} · `) : '') + t(`最后由 ${state.updated_by} 于 ${when(state.updated_at)} 保存`, `Last saved by ${state.updated_by} on ${when(state.updated_at)}`) : '';
   $('edit').classList.toggle('hide', !canEdit);
 }
 
@@ -132,18 +138,18 @@ function render() {
   keepFocus(() => {
     const canEdit = !!state?.editable;
     if (!canEdit) editing = false;
-    $('title').textContent = data.title || (book ? `大纲 ${book}` : '新大纲');
+    $('title').textContent = book || data.title ? outlineName(data.title, book) : t('新大纲', 'New outline');
     $('title').classList.toggle('hide', editing);
     $('titleInput').classList.toggle('hide', !editing);
     if (document.activeElement !== $('titleInput')) $('titleInput').value = data.title || '';
     for (const id of ['addLane', 'undo', 'redo']) $(id).classList.toggle('hide', !editing);
     $('removeBook').classList.toggle('hide', !editing || !book || !state?.member);
-    $('badges').replaceChildren(...fill(state?.main ? h('span', { class: 'badge olMain' }, '主大纲') : null,
-      state?.open ? h('span', { class: 'badge', title: '有账号的人都能编辑，不限组' }, '所有账号可编辑') : null));
-    $('who').textContent = state?.open ? '登录的账号都能改' : '同组成员都能改';
+    $('badges').replaceChildren(...fill(state?.main ? h('span', { class: 'badge olMain' }, t('主大纲', 'Main outline')) : null,
+      state?.open ? h('span', { class: 'badge', title: t('有账号的人都能编辑，不限组', 'Anyone signed in can edit, regardless of group') }, t('所有账号可编辑', 'Open to all editors')) : null));
+    $('who').textContent = state?.open ? t('登录的账号都能改', 'Anyone signed in can edit') : t('同组成员都能改', 'Group members can edit');
     $('removeBook').disabled = busy;
     $('newBook').disabled = busy;
-    $('edit').textContent = editing ? '完成编辑' : '编辑';
+    $('edit').textContent = editing ? t('完成编辑', 'Finish editing') : t('编辑', 'Edit');
     $('edit').setAttribute('aria-pressed', String(editing));
     $('edit').disabled = busy;
     $('hint').classList.toggle('hide', !editing);
@@ -153,19 +159,16 @@ function render() {
     renderMap();
     renderTimeline();
     if (!data.lanes.length) {
-      $('board').replaceChildren(h('div', { class: 'stEmpty' }, h('p', { class: 'muted' }, group == null ? '还没有哪个组写了剧情大纲。'
-        : !canEdit ? '这个组还没有剧情大纲。'
-          : editing ? '先在上面填大纲名称，再点「＋ 新世界线」开始。' : '这份大纲还是空的。'),
-      canEdit && !editing ? h('button', { type: 'button', class: 'btn', onclick: () => { editing = true; render(); } }, '开始编辑') : null,
-      editing ? h('button', { type: 'button', class: 'btn', onclick: addLane }, '＋ 新世界线') : null));
+      $('board').replaceChildren(h('div', { class: 'stEmpty' }, h('p', { class: 'muted' }, group == null ? t('还没有哪个组写了剧情大纲。', 'No groups have written an outline yet.')
+        : !canEdit ? t('这个组还没有剧情大纲。', 'This group has no story outlines yet.')
+          : editing ? t('先在上面填大纲名称，再点「＋ 新世界线」开始。', 'Enter an outline title above, then select + World line to begin.') : t('这份大纲还是空的。', 'This outline is empty.')),
+      canEdit && !editing ? h('button', { type: 'button', class: 'btn', onclick: () => { editing = true; render(); } }, t('开始编辑', 'Start editing')) : null,
+      editing ? h('button', { type: 'button', class: 'btn', onclick: addLane }, t('＋ 新世界线', '+ World line')) : null));
       return;
     }
-    const parts = [];
-    columns().forEach((col, i) => {
-      if (i) { const m = mergeBand(col); if (m) parts.push(m); }
-      parts.push(h('div', { class: 'olRow' }, col.map(renderLane)));
-    });
-    $('board').replaceChildren(h('div', { class: 'olBoard' + (editing ? ' editing' : '') }, parts));
+    // One line, top to bottom, in the outline's text order (the order 复制为文字 writes): a world line that follows
+    // others comes after them, and each line's steps run on below its heading.
+    $('board').replaceChildren(h('div', { class: 'olBoard' + (editing ? ' editing' : '') }, flow().map(renderLane)));
   });
 }
 
@@ -176,8 +179,8 @@ function renderOffer() {
   const box = $('draftBar');
   if (!offer || !state?.editable) { box.classList.add('hide'); box.replaceChildren(); return; }
   box.classList.remove('hide');
-  box.replaceChildren(...fill(h('span', {}, `本机有这份大纲没保存的改动（${ago(offer.at)}）。`),
-    offer.version !== version ? h('span', { class: 'bad' }, '之后别人又保存过它，恢复后保存时会先问你怎么处理。') : null,
+  box.replaceChildren(...fill(h('span', {}, t(`本机有这份大纲没保存的改动（${ago(offer.at)}）。`, `An unsaved draft is available on this device (${ago(offer.at)}).`)),
+    offer.version !== version ? h('span', { class: 'bad' }, t('之后别人又保存过它，恢复后保存时会先问你怎么处理。', 'Someone saved a newer version. If you restore this draft, you can resolve the conflict when you save.')) : null,
     h('button', { type: 'button', class: 'btn small', onclick: () => {
       snapshot();
       data = offer.data;
@@ -186,9 +189,9 @@ function renderOffer() {
       editing = true;
       stash();
       render();
-      toast('已恢复草稿，继续编辑');
-    } }, '恢复并继续编辑'),
-    h('button', { type: 'button', class: 'btn ghost small', onclick: () => { drafts.drop(draftKey()); offer = null; render(); toast('已丢弃草稿'); } }, '丢弃')));
+      toast(t('已恢复草稿，继续编辑', 'Draft restored. You can continue editing.'));
+    } }, t('恢复并继续编辑', 'Restore and continue editing')),
+    h('button', { type: 'button', class: 'btn ghost small', onclick: () => { drafts.drop(draftKey()); offer = null; render(); toast(t('已丢弃草稿', 'Draft discarded')); } }, t('丢弃', 'Discard'))));
 }
 
 function renderProblem() {
@@ -198,8 +201,8 @@ function renderProblem() {
   box.className = 'stProblem ' + problem.kind;
   const btn = (text, fn, main = false) => h('button', { type: 'button', class: main ? 'btn small' : 'btn ghost small', onclick: fn }, text);
   box.replaceChildren(...fill(h('span', {}, problem.text),
-    problem.kind === 'conflict' ? [btn('用我的覆盖', overwrite, true), btn('看最新版（丢掉我的）', discardMine), btn('复制我的为文字', copyOutline)] : btn('重试', save, true),
-    h('button', { type: 'button', class: 'toastX', 'aria-label': '关闭', onclick: () => { problem = null; renderProblem(); } }, '×')));
+    problem.kind === 'conflict' ? [btn(t('用我的覆盖', 'Overwrite with my draft'), overwrite, true), btn(t('看最新版（丢掉我的）', 'Discard my draft and load the latest version'), discardMine), btn(t('复制我的为文字', 'Copy my draft as text'), copyOutline)] : btn(t('重试', 'Retry'), save, true),
+    h('button', { type: 'button', class: 'toastX', 'aria-label': t('关闭', 'Close'), onclick: () => { problem = null; renderProblem(); } }, '×')));
 }
 
 // The map: one box per world line, arrows from the lines it follows; each box counts its steps and missions and has a
@@ -216,7 +219,7 @@ function renderMap() {
     return el;
   };
   const cols = columns();
-  const W = 210, H = 74, GX = 64, GY = 14, P = 6;
+  const W = DocLang.en ? 275 : 210, H = 74, GX = 64, GY = 14, P = 6;
   const tall = Math.max(...cols.map((c) => c.length)) * (H + GY) - GY;
   const at = new Map();
   cols.forEach((col, c) => {
@@ -225,7 +228,7 @@ function renderMap() {
   });
   const width = cols.length * (W + GX) - GX + 2 * P;
   const height = tall + 2 * P;
-  const svg = s('svg', { viewBox: `0 0 ${width} ${height}`, width, height, class: 'olMap', role: 'group', 'aria-label': '世界线总图' },
+  const svg = s('svg', { viewBox: `0 0 ${width} ${height}`, width, height, class: 'olMap', role: 'group', 'aria-label': t('世界线总图', 'World line map') },
     s('defs', {}, s('marker', { id: 'arrow', viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' },
       s('path', { d: 'M0 0 L10 5 L0 10 z', class: 'olArrow' }))));
   for (const l of data.lanes) {
@@ -241,17 +244,20 @@ function renderMap() {
     const { x, y } = at.get(l.id);
     const ms = l.steps.flatMap((st) => missionsOf(st.id));
     const done = ms.filter((m) => m.status === 'done').length;
-    const name = [...l.name].length > 12 ? [...l.name].slice(0, 11).join('') + '…' : l.name;
-    const info = `${l.steps.length} 步 · ${ms.length} 关` + (ms.length ? ` · 完成 ${done}` : '');
-    const g = s('g', { class: 'olNode', 'data-tone': l.tone || 'edf', tabindex: 0, role: 'link', 'aria-label': `${l.name}：${info}，跳到这条线` },
-      s('title', {}, `${l.name}\n${info}`),
+    const fullName = content(l.name);
+    const chars = [...fullName], limit = DocLang.en ? 24 : 12;
+    const name = chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : fullName;
+    const info = t(`${l.steps.length} 步 · ${ms.length} 关`, `${countEn(l.steps.length, 'step')} · ${countEn(ms.length, 'mission')}`) +
+      (ms.length ? t(` · 完成 ${done}`, ` · ${done} complete`) : '');
+    const g = s('g', { class: 'olNode', 'data-tone': l.tone || 'edf', tabindex: 0, role: 'link', 'aria-label': t(`${l.name}：${info}，跳到这条线`, `${fullName}: ${info}. Jump to this world line.`) },
+      s('title', {}, `${fullName}\n${info}`),
       s('rect', { x, y, width: W, height: H, rx: 9 }),
       s('rect', { x, y, width: 5, height: H, rx: 2, class: 'olNodeBar' }),
       s('text', { x: x + 16, y: y + 24, class: 'olNodeName' }, name),
       s('text', { x: x + 16, y: y + 44, class: 'olNodeInfo' }, info));
     l.steps.slice(0, 16).forEach((st, k) => {
       const has = missionsOf(st.id).length > 0;
-      g.append(s('circle', { cx: x + 20 + k * 11.5, cy: y + H - 14, r: 4, class: has ? 'olPip on' : 'olPip' }, s('title', {}, `${k + 1}. ${st.title}${has ? '（有关卡）' : ''}`)));
+      g.append(s('circle', { cx: x + 20 + k * 11.5, cy: y + H - 14, r: 4, class: has ? 'olPip on' : 'olPip' }, s('title', {}, `${k + 1}. ${content(st.title)}${has ? t('（有关卡）', ' (linked mission)') : ''}`)));
     });
     const go = () => {
       const el = $(`lane-${l.id}`);
@@ -266,7 +272,9 @@ function renderMap() {
   const done = missions.filter((m) => m.book === book).length;
   const stepsAll = data.lanes.reduce((n, l) => n + l.steps.length, 0);
   const covered = data.lanes.reduce((n, l) => n + l.steps.filter((st) => missionsOf(st.id).length).length, 0);
-  $('mapInfo').textContent = `${data.lanes.length} 条世界线 · ${stepsAll} 步 · ${done} 个关卡` + (stepsAll ? ` · ${covered} / ${stepsAll} 步已有关卡` : '');
+  $('mapInfo').textContent = t(`${data.lanes.length} 条世界线 · ${stepsAll} 步 · ${done} 个关卡`,
+    `${countEn(data.lanes.length, 'world line')} · ${countEn(stepsAll, 'step')} · ${countEn(done, 'mission')}`) +
+    (stepsAll ? t(` · ${covered} / ${stepsAll} 步已有关卡`, ` · Steps with missions: ${covered} of ${stepsAll}`) : '');
   $('map').replaceChildren(svg);
 }
 
@@ -309,14 +317,14 @@ function renderTimeline() {
   const cols = [...eras.map((e) => ({ id: e.id, era: e })), ...(loose || !eras.length ? [{ id: '' }] : [])];
   // Rows in the outline's own order of lines (not the map's columns), so a line dragged to the top stays there.
   const lanes = data.lanes;
-  const grid = h('div', { class: 'tl' + (can ? ' can' : ''), role: 'grid', 'aria-label': '时间线' },
-  h('div', { class: 'tlCorner' }, h('span', {}, '世界线'), h('span', { class: 'tlAxis' }, '时间 →')),
+  const grid = h('div', { class: 'tl' + (can ? ' can' : ''), role: 'grid', 'aria-label': t('时间线', 'Timeline') },
+  h('div', { class: 'tlCorner' }, h('span', {}, t('世界线', 'World line')), h('span', { class: 'tlAxis' }, t('时间 →', 'Time →'))),
   cols.map((c, i) => eraHead(c, i)),
-  can ? h('div', { class: 'tlHead tlHeadAdd' }, h('button', { type: 'button', class: 'tlAddEra', onclick: addEra, disabled: eras.length >= 30 || busy }, '＋ 时间段')) : null,
-  lanes.map((l) => [
+  can ? h('div', { class: 'tlHead tlHeadAdd' }, h('button', { type: 'button', class: 'tlAddEra', onclick: addEra, disabled: eras.length >= 30 || busy }, t('＋ 时间段', '+ Period'))) : null,
+  lanes.map((l) => h('div', { class: 'tlRow', role: 'row', 'data-lane': l.id },
     laneHead(l, can),
     cols.map((c, i) => cell(l, c, known, i)),
-    can ? h('div', { class: 'tlCell tlPad' }) : null]));
+    can ? h('div', { class: 'tlCell tlPad' }) : null)));
   // Set through the CSSOM: the site's CSP (style-src 'self') drops style="" attributes.
   grid.style.gridTemplateColumns = `176px repeat(${cols.length}, minmax(220px, 1fr))${can ? ' 132px' : ''}`;
   grid.style.width = `max(100%, ${176 + cols.length * 220 + (can ? 132 : 0)}px)`;
@@ -327,9 +335,12 @@ function renderTimeline() {
   if (!wrapBox) $('timeline').replaceChildren(wrapBox = h('div', { class: 'tlWrap' }));
   wrapBox.replaceChildren(grid);
   if (at) [wrapBox.scrollLeft, wrapBox.scrollTop] = at;
-  $('timeInfo').textContent = `${eras.length} 个时间段` + (loose ? ` · ${loose} 步还没定时间` : '');
-  $('timeHelp').textContent = can ? '拖动卡片换时间段或世界线 · 拖动最左一格整行换位置 · 点卡片在右侧编辑 · 格子里的 ＋ 在那里加一步 · 表头直接改时间段名称 · 改完 Ctrl+S 保存'
-    : '横坐标是时间，一行一条世界线；点卡片跳到那一步。';
+  $('timeInfo').textContent = t(`${eras.length} 个时间段`, countEn(eras.length, 'period'))
+    + (loose ? t(` · ${loose} 步还没定时间`, ` · ${countEn(loose, 'step')} without a period`) : '');
+  $('timeHelp').textContent = can
+    ? t('拖动左侧世界线名称到另一行，两条线交换位置 · 拖动卡片只移动这一步 · 点卡片在右侧编辑 · 格子里的 ＋ 在那里加一步 · 表头直接改时间段名称 · 改完 Ctrl+S 保存',
+      'Drag a world line name onto another row to swap the two lines. Drag a card to move just that step. Click a card to edit it, + to add a step, or a period heading to rename it. Press Ctrl+S to save.')
+    : t('当前为只读。使用有编辑权限的账号打开这份大纲后，可以拖动左侧世界线名称交换两行。点卡片跳到对应步骤。', 'Read-only. An account with edit access can drag a world line name onto another row to swap them. Click a card to jump to that step.');
   if (can) rowDrop(grid);
   tlSizer = new ResizeObserver(() => drawLinks(grid));
   tlSizer.observe(grid);
@@ -340,10 +351,12 @@ function renderTimeline() {
 // Alt+↑ / Alt+↓ on the name.
 function laneHead(l, can) {
   const li = data.lanes.indexOf(l);
-  const name = h('button', { type: 'button', class: 'tlLaneName', title: can ? '跳到这条线（拖动这一格整行换位置，或 Alt+↑/↓）' : '跳到这条线', onclick: () => goLane(l) }, l.name);
+  const title = can ? t('跳到这条线（拖动这一格整行换位置，或 Alt+↑/↓）', 'Jump to this world line. Drag this cell or use Alt+↑/↓ to move its row.')
+    : t('跳到这条线', 'Jump to this world line');
+  const name = h('button', { type: 'button', class: 'tlLaneName', title, onclick: () => goLane(l) }, content(l.name));
   const el = h('div', { class: 'tlLane', 'data-tone': l.tone || 'edf', 'data-lane': l.id, draggable: can ? 'true' : null },
     can ? h('span', { class: 'tlGrip', 'aria-hidden': 'true' }, '⠿') : null, name,
-    h('span', { class: 'tlLaneInfo' }, `${l.steps.length} 步`));
+    h('span', { class: 'tlLaneInfo' }, t(`${l.steps.length} 步`, countEn(l.steps.length, 'step'))));
   if (!can) return el;
   name.addEventListener('keydown', (e) => {
     const to = { ArrowUp: li - 1, ArrowDown: li + 1 }[e.key];
@@ -362,70 +375,66 @@ function laneHead(l, can) {
   return el;
 }
 
-// While a row is dragged: the row under the pointer is marked, the drop goes above it (pointer in its top half) or
-// below it.
+// A lane can land anywhere on another row, including a step card or an empty period.
 function rowDrop(grid) {
-  const at = (y) => {
-    for (const k of grid.querySelectorAll('.tlLane')) {
-      const r = k.getBoundingClientRect();
-      if (y >= r.top && y < r.bottom) return { k, below: y >= r.top + r.height / 2 };
-    }
-    return null;
-  };
-  const clear = () => { for (const k of grid.querySelectorAll('.rowAbove, .rowBelow')) k.classList.remove('rowAbove', 'rowBelow'); };
+  const clear = () => grid.querySelector('.rowTarget')?.classList.remove('rowTarget');
   grid.addEventListener('dragover', (e) => {
     if (!tlRowDrag) return;
+    const row = e.target.closest('.tlRow');
+    clear();
+    if (!row || row.dataset.lane === tlRowDrag.id) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
-    clear();
-    const t = at(e.clientY);
-    t?.k.classList.add(t.below ? 'rowBelow' : 'rowAbove');
+    row.classList.add('rowTarget');
   });
   grid.addEventListener('dragleave', (e) => { if (!grid.contains(e.relatedTarget)) clear(); });
   grid.addEventListener('drop', (e) => {
     if (!tlRowDrag) return;
     e.preventDefault();
-    const l = tlRowDrag, t = at(e.clientY);
+    const l = tlRowDrag;
+    const on = laneOf(e.target.closest('.tlRow')?.dataset.lane);
     tlEnd();
-    const on = t && laneOf(t.k.dataset.lane);
-    if (!on || on === l) return;
-    let to = data.lanes.indexOf(on) + (t.below ? 1 : 0);
-    if (data.lanes.indexOf(l) < to) to -= 1;
-    moveLane(l, to);
+    if (on) moveLane(l, data.lanes.indexOf(on));
   });
 }
 
 function moveLane(l, to) {
   const from = data.lanes.indexOf(l);
-  if (from < 0 || to < 0 || to >= data.lanes.length || to === from) return;
-  change(() => { data.lanes.splice(from, 1); data.lanes.splice(to, 0, l); });
+  if (!canEdit() || busy || from < 0 || to < 0 || to >= data.lanes.length || to === from) return;
+  change(() => swap(data.lanes, from, to - from));
   const k = document.querySelector(`.tlLane[data-lane="${CSS.escape(l.id)}"]`);
   k?.querySelector('.tlLaneName')?.focus({ preventScroll: true });
   if (k) flash(k);
-  toast(`「${l.name}」移到了第 ${to + 1} 行`, { label: '撤销', fn: undo });
+  toast(t(`「${l.name}」移到了第 ${to + 1} 行`, `Moved “${content(l.name)}” to row ${to + 1}`), { label: t('撤销', 'Undo'), fn: undo });
 }
 
 function eraHead(c, i) {
-  if (!c.era) return h('div', { class: 'tlHead loose' }, h('span', { class: 'tlEraName' }, '未定时间'));
+  if (!c.era) return h('div', { class: 'tlHead loose' }, h('span', { class: 'tlEraName' }, t('未定时间', 'Unscheduled')));
   const e = c.era;
-  if (!canEdit()) return h('div', { class: 'tlHead' }, h('span', { class: 'tlEraNo' }, i + 1), h('span', { class: 'tlEraName' }, e.name));
+  const displayName = content(e.name);
+  if (!canEdit()) return h('div', { class: 'tlHead' }, h('span', { class: 'tlEraNo' }, i + 1), h('span', { class: 'tlEraName', title: displayName }, displayName));
   const n = (data.eras || []).length;
-  const name = h('input', { type: 'text', id: `era-${e.id}`, class: 'tlEraInput', maxlength: 40, value: e.name, autocomplete: 'off', 'aria-label': `第 ${i + 1} 个时间段的名称` });
+  const name = h('input', { type: 'text', id: `era-${e.id}`, class: 'tlEraInput', maxlength: 40, value: e.name, autocomplete: 'off', 'aria-label': t(`第 ${i + 1} 个时间段的名称`, `Name of period ${i + 1}`) });
   name.addEventListener('input', () => edited(name.id, () => { e.name = name.value; }));
   name.addEventListener('change', () => { if (!e.name.trim()) { e.name = '（未命名）'; stash(); } render(); });
   name.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') name.blur(); });
-  return h('div', { class: 'tlHead' }, h('span', { class: 'tlEraNo' }, i + 1), name,
+  // Present the localized heading until the author chooses to edit the source.
+  const heading = displayName === e.name ? name : h('button', { type: 'button', id: name.id, class: 'tlLaneName', title: t('编辑原文', 'Edit original name'),
+    onclick: () => { heading.replaceWith(name); name.focus(); name.select(); } }, displayName);
+  if (heading !== name) name.addEventListener('blur', () => { if (name.isConnected) name.replaceWith(heading); });
+  return h('div', { class: 'tlHead' }, h('span', { class: 'tlEraNo' }, i + 1), heading,
     h('span', { class: 'tlEraTools' },
-      h('button', { type: 'button', class: 'tlIcon', title: '往前移', 'aria-label': `把「${e.name}」往前移`, disabled: i === 0 || busy, onclick: () => change(() => swap(data.eras, i, -1)) }, '‹'),
-      h('button', { type: 'button', class: 'tlIcon', title: '往后移', 'aria-label': `把「${e.name}」往后移`, disabled: i === n - 1 || busy, onclick: () => change(() => swap(data.eras, i, 1)) }, '›'),
-      h('button', { type: 'button', class: 'tlIcon danger', title: '删除这个时间段', 'aria-label': `删除时间段「${e.name}」`, disabled: busy, onclick: () => removeEra(e) }, '×')));
+      h('button', { type: 'button', class: 'tlIcon', title: t('往前移', 'Move earlier'), 'aria-label': t(`把「${e.name}」往前移`, `Move “${displayName}” earlier`), disabled: i === 0 || busy, onclick: () => change(() => swap(data.eras, i, -1)) }, '‹'),
+      h('button', { type: 'button', class: 'tlIcon', title: t('往后移', 'Move later'), 'aria-label': t(`把「${e.name}」往后移`, `Move “${displayName}” later`), disabled: i === n - 1 || busy, onclick: () => change(() => swap(data.eras, i, 1)) }, '›'),
+      h('button', { type: 'button', class: 'tlIcon danger', title: t('删除这个时间段', 'Delete this period'), 'aria-label': t(`删除时间段「${e.name}」`, `Delete period “${displayName}”`), disabled: busy, onclick: () => removeEra(e) }, '×')));
 }
 
 function cell(l, c, known, col) {
   const steps = l.steps.filter((st) => (known.has(st.era) ? st.era : '') === c.id);
   const el = h('div', { class: 'tlCell' + (col % 2 ? ' alt' : ''), role: 'gridcell' }, steps.map((st) => card(l, st)));
   if (!canEdit()) return el;
-  el.append(h('button', { type: 'button', class: 'tlNew', title: '在这里加一步', 'aria-label': `在「${l.name}」的${c.era ? `「${c.era.name}」` : '未定时间'}加一步`,
+  el.append(h('button', { type: 'button', class: 'tlNew', title: t('在这里加一步', 'Add a step here'), 'aria-label': t(`在「${l.name}」的${c.era ? `「${c.era.name}」` : '未定时间'}加一步`,
+    `Add a step to “${content(l.name)}”, ${c.era ? content(c.era.name) : 'Unscheduled'}`),
     disabled: busy, onclick: () => addStepAt(l, c.id) }, '＋'));
   const clear = () => { el.classList.remove('over'); for (const k of el.querySelectorAll('.dropBefore')) k.classList.remove('dropBefore'); };
   // The card the drop goes in front of: the first one whose middle is below the pointer (none = after them all).
@@ -455,11 +464,12 @@ function card(l, st) {
   const n = missionsOf(st.id).length;
   const can = canEdit();
   const el = h('div', { class: 'tlCard' + (tlOpen === st.id ? ' open' : ''), id: `tl-${st.id}`, 'data-tone': st.tone || l.tone || 'edf', tabindex: 0, role: 'button',
-    draggable: can ? 'true' : null, 'aria-label': `${l.name} 第 ${i + 1} 步：${st.title}` + (can ? '，编辑（可拖动）' : '，跳到这一步') },
-  h('div', { class: 'tlCardTop' }, h('span', { class: 'tlNo' }, `#${i + 1}`), st.tag ? h('span', { class: 'tlTag' }, st.tag) : null,
-    n ? h('span', { class: 'tlHas', title: `${n} 个关卡` }, `${n} 关`) : null),
-  h('div', { class: 'tlTitle' }, st.title),
-  st.body ? h('div', { class: 'tlBody' }, st.body) : null);
+    draggable: can ? 'true' : null, 'aria-label': t(`${l.name} 第 ${i + 1} 步：${st.title}` + (can ? '，编辑（可拖动）' : '，跳到这一步'),
+      `${content(l.name)}, step ${i + 1}: ${content(st.title)}. ${can ? 'Click to edit or drag to move.' : 'Jump to this step.'}`) },
+  h('div', { class: 'tlCardTop' }, h('span', { class: 'tlNo' }, `#${i + 1}`), st.tag ? h('span', { class: 'tlTag' }, content(st.tag)) : null,
+    n ? h('span', { class: 'tlHas', title: t(`${n} 个关卡`, countEn(n, 'mission')) }, t(`${n} 关`, countEn(n, 'mission'))) : null),
+  h('div', { class: 'tlTitle' }, content(st.title)),
+  st.body ? h('div', { class: 'tlBody' }, content(st.body)) : null);
   el.addEventListener('click', () => openCard(st.id));
   el.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openCard(st.id); }
@@ -482,7 +492,7 @@ function tlEnd() {
   tlDrag = null;
   tlRowDrag = null;
   document.body.classList.remove('tlDragging');
-  for (const k of document.querySelectorAll('.tl .over, .tl .dropBefore, .tl .dragging, .tl .rowAbove, .tl .rowBelow')) k.classList.remove('over', 'dropBefore', 'dragging', 'rowAbove', 'rowBelow');
+  for (const k of document.querySelectorAll('.tl .over, .tl .dropBefore, .tl .dragging, .tl .rowTarget')) k.classList.remove('over', 'dropBefore', 'dragging', 'rowTarget');
 }
 
 // A dragged card dropped in line `to`, period `eraId` ('' = none): in front of `before`, or else after the line's last
@@ -501,7 +511,9 @@ function placeStep(d, to, eraId, before) {
   });
   $(`tl-${st.id}`)?.focus({ preventScroll: true });
   flash($(`tl-${st.id}`));
-  toast(`「${st.title}」移到了「${to.name}」· ${eraOf(eraId)?.name || '未定时间'}`, { label: '撤销', fn: undo });
+  const periodName = eraOf(eraId)?.name;
+  toast(t(`「${st.title}」移到了「${to.name}」· ${periodName || '未定时间'}`,
+    `Moved “${content(st.title)}” to “${content(to.name)}” · ${periodName ? content(periodName) : 'Unscheduled'}`), { label: t('撤销', 'Undo'), fn: undo });
 }
 
 function addStepAt(l, eraId) {
@@ -538,13 +550,13 @@ function renderDrawer() {
   const st = l.steps.find((x) => x.id === tlOpen);
   const i = l.steps.indexOf(st);
   if (!box) {
-    document.body.append(box = h('aside', { id: 'tlDrawer', class: 'tlDrawer', 'aria-label': '编辑这一步' }));
+    document.body.append(box = h('aside', { id: 'tlDrawer', class: 'tlDrawer', 'aria-label': t('编辑这一步', 'Edit this step') }));
     box.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); closeDrawer(); } });
   }
   box.dataset.tone = st.tone || l.tone || 'edf';
   box.replaceChildren(
-    h('div', { class: 'tlDrawerHead' }, h('div', {}, h('div', { class: 'tlDrawerLane' }, l.name), h('div', { class: 'tlDrawerNo' }, `第 ${i + 1} 步` + (eraOf(st.era) ? ` · ${eraOf(st.era).name}` : ' · 未定时间'))),
-      h('button', { type: 'button', class: 'tlIcon big', 'aria-label': '关闭', title: '关闭（Esc）', onclick: closeDrawer }, '×')),
+    h('div', { class: 'tlDrawerHead' }, h('div', {}, h('div', { class: 'tlDrawerLane' }, content(l.name)), h('div', { class: 'tlDrawerNo' }, t(`第 ${i + 1} 步`, `Step ${i + 1}`) + ' · ' + (eraOf(st.era) ? content(eraOf(st.era).name) : t('未定时间', 'Unscheduled')))),
+      h('button', { type: 'button', class: 'tlIcon big', 'aria-label': t('关闭', 'Close'), title: t('关闭（Esc）', 'Close (Esc)'), onclick: closeDrawer }, '×')),
     stepEditor(l, st, i, closeDrawer));
 }
 
@@ -603,7 +615,9 @@ function drawLinks(grid) {
 function addEra() {
   const e = { id: uid(), name: '新时间段' };
   change(() => { (data.eras ||= []).push(e); });
-  $(`era-${e.id}`)?.select();
+  const field = $(`era-${e.id}`);
+  if (field instanceof HTMLButtonElement) field.click();
+  else field?.select();
 }
 
 function removeEra(e) {
@@ -613,7 +627,8 @@ function removeEra(e) {
     if (!data.eras.length) delete data.eras;
     for (const l of data.lanes) for (const st of l.steps) if (st.era === e.id) delete st.era;
   });
-  toast(`已删除时间段「${e.name}」` + (n ? `（${n} 步改为未定时间）` : ''), { label: '撤销', fn: undo }, n ? 'warn' : '');
+  toast(t(`已删除时间段「${e.name}」` + (n ? `（${n} 步改为未定时间）` : ''),
+    `Deleted period “${content(e.name)}”` + (n ? `. Moved ${countEn(n, 'step')} to Unscheduled.` : '')), { label: t('撤销', 'Undo'), fn: undo }, n ? 'warn' : '');
 }
 
 function flash(el) {
@@ -622,35 +637,17 @@ function flash(el) {
   el.classList.add('flash');
 }
 
-function mergeBand(col) {
-  const from = [...new Set(col.flatMap((l) => l.after || []))].map(laneOf).filter(Boolean);
-  if (!from.length) return null;
-  const NS = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 520 40');
-  svg.setAttribute('aria-hidden', 'true');
-  from.forEach((_, i) => {
-    const x = from.length === 1 ? 260 : 40 + (440 * i) / (from.length - 1);
-    const p = document.createElementNS(NS, 'path');
-    p.setAttribute('d', `M${x} 0 C ${x} 22, 260 14, 260 32`);
-    svg.append(p);
-  });
-  const tip = document.createElementNS(NS, 'polygon');
-  tip.setAttribute('points', '253,30 267,30 260,40');
-  svg.append(tip);
-  return h('div', { class: 'olMerge' }, svg, h('span', {}, from.map((l) => l.name).join(' ＋ ') + ' 汇入'));
-}
-
 const small = (text, fn, opts = {}) => h('button', { type: 'button', class: 'btn ghost small' + (opts.danger ? ' danger' : ''), onclick: fn,
   disabled: opts.disabled || busy, title: opts.title || null, 'aria-label': opts.label || null }, text);
 
 function renderLane(l) {
-  const li = data.lanes.indexOf(l);
   const ms = l.steps.flatMap((st) => missionsOf(st.id));
-  const head = editing ? laneEditor(l, li) : [
-    h('div', { class: 'row' }, h('h3', { class: 'olName' }, l.name), h('span', { class: 'muted' }, `${l.steps.length} 步 · ${ms.length} 关`)),
-    l.note ? h('p', { class: 'muted olNote' }, l.note) : null,
-    (l.after || []).length ? h('p', { class: 'muted small' }, '接在 ', l.after.map((id) => laneOf(id)?.name).filter(Boolean).join('、'), ' 之后') : null];
+  const head = editing ? laneEditor(l) : [
+    h('div', { class: 'row' }, h('h3', { class: 'olName' }, content(l.name)),
+      h('span', { class: 'muted' }, t(`${l.steps.length} 步 · ${ms.length} 关`, `${countEn(l.steps.length, 'step')} · ${countEn(ms.length, 'mission')}`))),
+    l.note ? h('p', { class: 'muted olNote' }, content(l.note)) : null,
+    (l.after || []).length ? h('p', { class: 'muted small' }, t('接在 ', 'Follows '),
+      l.after.map((id) => laneOf(id)?.name).filter(Boolean).map((name) => content(name)).join(t('、', ', ')), t(' 之后', '')) : null];
   const list = h('ol', { class: 'olSteps' }, l.steps.map((st, i) => renderStep(l, st, i)));
   if (editing) {
     // Dropping below the last step (or into an empty line) puts the step at the end.
@@ -664,34 +661,49 @@ function renderLane(l) {
       moveStep(d.lane, d.step, l, l.steps.length - (d.lane === l ? 1 : 0));
     });
   }
-  return h('section', { class: 'olLane', id: `lane-${l.id}`, 'data-tone': l.tone || 'edf', 'aria-label': l.name }, head, list,
-    editing ? small('＋ 在最后加一步', () => addStep(l, l.steps.length)) : null);
+  return h('section', { class: 'olLane', id: `lane-${l.id}`, 'data-tone': l.tone || 'edf', 'aria-label': content(l.name) },
+    h('div', { class: 'olLaneTop' }, h('span', { class: 'olMark', 'aria-hidden': 'true' }, flow().indexOf(l) + 1), h('div', { class: 'olLaneText' }, head)), list,
+    editing ? small(t('＋ 在最后加一步', '+ Add a step at the end'), () => addStep(l, l.steps.length)) : null);
 }
 
-function laneEditor(l, li) {
-  const name = h('input', { type: 'text', id: `ln-${l.id}`, class: 'olNameInput', maxlength: 40, value: l.name, 'aria-label': '世界线名称', placeholder: '世界线名称' });
+// Move a world line up or down the reading order. Only lines at the same depth (following the same number of lines)
+// can trade places: a line never goes above one it follows.
+function laneNeighbour(l, d) {
+  const col = columns().find((c) => c.includes(l));
+  return col?.[col.indexOf(l) + d] || null;
+}
+
+function moveLaneFlow(l, d) {
+  const o = laneNeighbour(l, d);
+  if (!o) return;
+  change(() => { const a = data.lanes.indexOf(l), b = data.lanes.indexOf(o); [data.lanes[a], data.lanes[b]] = [data.lanes[b], data.lanes[a]]; });
+  $(`lane-${l.id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function laneEditor(l) {
+  const name = h('input', { type: 'text', id: `ln-${l.id}`, class: 'olNameInput', maxlength: 40, value: l.name, 'aria-label': t('世界线名称', 'World line name'), placeholder: t('世界线名称', 'World line name') });
   name.addEventListener('input', () => edited(name.id, () => { l.name = name.value; }));
   name.addEventListener('change', () => { if (!l.name.trim()) { l.name = '（未命名）'; name.value = l.name; stash(); } renderMap(); });
-  const note = h('textarea', { id: `lnote-${l.id}`, maxlength: 1000, rows: 2, placeholder: '这条线讲什么（可空）', 'aria-label': '说明' });
+  const note = h('textarea', { id: `lnote-${l.id}`, maxlength: 1000, rows: 2, placeholder: t('这条线讲什么（可空）', 'What happens in this world line? (optional)'), 'aria-label': t('说明', 'Description') });
   note.value = l.note || '';
   note.addEventListener('input', () => { edited(note.id, () => { l.note = note.value; }); grow(note); });
-  const tone = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': '颜色' }, Object.entries(TONES).map(([v, t]) =>
-    h('button', { type: 'button', role: 'radio', class: 'tone-' + v, 'aria-checked': String((l.tone || 'edf') === v), onclick: () => change(() => { l.tone = v; }) }, t)));
+  const tone = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': t('颜色', 'Color') }, Object.entries(TONES).map(([v, label]) =>
+    h('button', { type: 'button', role: 'radio', class: 'tone-' + v, 'aria-checked': String((l.tone || 'edf') === v), onclick: () => change(() => { l.tone = v; }) }, label)));
   const others = data.lanes.filter((o) => o !== l);
   const after = h('div', { class: 'choices' }, others.length ? others.map((o) => {
     const box = h('input', { type: 'checkbox', checked: (l.after || []).includes(o.id) });
     box.addEventListener('change', () => change(() => { l.after = box.checked ? [...new Set([...(l.after || []), o.id])] : (l.after || []).filter((x) => x !== o.id); }));
-    return h('label', {}, box, o.name);
-  }) : h('span', { class: 'muted' }, '（还没有别的世界线）'));
-  const more = h('details', { class: 'olMore', id: `lmore-${l.id}` }, h('summary', {}, '说明、颜色、接在哪些线后面'),
-    h('div', { class: 'stField' }, note), h('div', { class: 'stField' }, h('span', { class: 'lbl' }, '颜色'), tone),
-    h('div', { class: 'stField' }, h('span', { class: 'lbl' }, '接在哪些线后面（几条线汇合就都勾上）'), after));
+    return h('label', {}, box, content(o.name));
+  }) : h('span', { class: 'muted' }, t('（还没有别的世界线）', 'No other world lines yet.')));
+  const more = h('details', { class: 'olMore', id: `lmore-${l.id}` }, h('summary', {}, t('说明、颜色、接在哪些线后面', 'Description, color and preceding world lines')),
+    h('div', { class: 'stField' }, note), h('div', { class: 'stField' }, h('span', { class: 'lbl' }, t('颜色', 'Color')), tone),
+    h('div', { class: 'stField' }, h('span', { class: 'lbl' }, t('接在哪些线后面（几条线汇合就都勾上）', 'Which world lines lead here? Select all that converge here.')), after));
   if (!l.name || l.name === '新世界线') more.open = true;
   queueMicrotask(() => grow(note));
   return [h('div', { class: 'row olLaneHead' }, name,
-    small('←', () => change(() => swap(data.lanes, li, -1)), { disabled: li === 0, label: '往前移这条线', title: '往前移' }),
-    small('→', () => change(() => swap(data.lanes, li, 1)), { disabled: li === data.lanes.length - 1, label: '往后移这条线', title: '往后移' }),
-    small('删除', () => removeLane(l), { danger: true, label: `删除世界线「${l.name}」` })), more];
+    small('↑', () => moveLaneFlow(l, -1), { disabled: !laneNeighbour(l, -1), label: t('把这条线往上移', 'Move this world line up'), title: t('往上移（只和同一层的线换位）', 'Move up (only past lines at the same level)') }),
+    small('↓', () => moveLaneFlow(l, 1), { disabled: !laneNeighbour(l, 1), label: t('把这条线往下移', 'Move this world line down'), title: t('往下移（只和同一层的线换位）', 'Move down (only past lines at the same level)') }),
+    small(t('删除', 'Delete'), () => removeLane(l), { danger: true, label: t(`删除世界线「${l.name}」`, `Delete world line “${content(l.name)}”`) })), more];
 }
 
 function swap(arr, i, d) {
@@ -706,30 +718,31 @@ function renderStep(l, st, i) {
   const item = h('li', { class: 'olStep' + (open ? ' open' : ''), id: `step-${st.id}`, 'data-tone': st.tone || null }, h('span', { class: 'olDot' }, i + 1));
   if (open) item.append(stepEditor(l, st, i));
   else {
-    const cardAttrs = editing ? { class: 'olCard', tabindex: 0, role: 'button', 'aria-label': `编辑第 ${i + 1} 步「${st.title}」`,
+    const cardAttrs = editing ? { class: 'olCard', tabindex: 0, role: 'button', 'aria-label': t(`编辑第 ${i + 1} 步「${st.title}」`, `Edit step ${i + 1}: ${content(st.title)}`),
       onclick: (e) => { if (!e.target.closest('a')) openForm(st.id); },
       onkeydown: (e) => stepKeys(e, l, st, i) } : { class: 'olCard' };
     item.append(h('div', cardAttrs,
-      h('h3', {}, editing ? h('span', { class: 'olGrip', draggable: 'true', title: '拖动到别的位置或别的线（或选中后按 Alt+方向键）', 'aria-hidden': 'true' }, '⠿') : null,
-        st.title, st.tag ? h('span', { class: 'olTag' }, st.tag) : null, eraOf(st.era) ? h('span', { class: 'olWhen' }, eraOf(st.era).name) : null),
-      st.body ? h('p', {}, st.body) : null));
+      h('h3', {}, editing ? h('span', { class: 'olGrip', draggable: 'true', title: t('拖动到别的位置或别的线（或选中后按 Alt+方向键）', 'Drag to another position or world line, or focus the card and press Alt + an arrow key.'), 'aria-hidden': 'true' }, '⠿') : null,
+        content(st.title), st.tag ? h('span', { class: 'olTag' }, content(st.tag)) : null,
+        eraOf(st.era) ? h('span', { class: 'olWhen' }, content(eraOf(st.era).name)) : null),
+      st.body ? h('p', {}, content(st.body)) : null));
   }
   // The missions written for this step, and (for its group) a way to write one more.
   if (ms.length || (state.editable && linkable)) {
-    item.append(h('ul', { class: 'olMissions', 'aria-label': `第 ${i + 1} 步的关卡` },
+    item.append(h('ul', { class: 'olMissions', 'aria-label': t(`第 ${i + 1} 步的关卡`, `Missions for step ${i + 1}`) },
       ms.map((m) => h('li', {}, h('a', { href: `/story.html?group=${encodeURIComponent(group ?? '')}&id=${m.id}` },
-        h('span', { class: 'olMNo' }, `第 ${m.n} 关`), m.title), h('span', { class: 'badge st-' + m.status }, STATUS[m.status] || m.status))),
-      state.editable && linkable ? h('li', {}, h('a', { class: 'olWrite', href: `/story.html?group=${encodeURIComponent(group ?? '')}&new=1&book=${book}&step=${encodeURIComponent(st.id)}` }, '＋ 写关卡')) : null));
+        h('span', { class: 'olMNo' }, t(`第 ${m.n} 关`, `Mission ${m.n}`)), content(m.title)), h('span', { class: 'badge st-' + m.status }, STATUS[m.status] || m.status))),
+      state.editable && linkable ? h('li', {}, h('a', { class: 'olWrite', href: `/story.html?group=${encodeURIComponent(group ?? '')}&new=1&book=${book}&step=${encodeURIComponent(st.id)}` }, t('＋ 写关卡', '+ Write a mission'))) : null));
   } else if (editing && !linkable) {
-    item.append(h('p', { class: 'muted small olMissions' }, '保存大纲后就能给这一步写关卡'));
+    item.append(h('p', { class: 'muted small olMissions' }, t('保存大纲后就能给这一步写关卡', 'Save the outline to write missions for this step.')));
   }
   // The 设定集 entries that appear in this step.
   const ds = book ? designs.filter((d) => d.book === book && d.steps.includes(st.id)) : [];
   if (ds.length || (state.editable && linkable)) {
     const g = encodeURIComponent(group ?? '');
-    item.append(h('p', { class: 'olDesigns small', 'aria-label': `第 ${i + 1} 步的设定` }, ds.length ? h('span', { class: 'muted' }, '设定：') : null,
-      ds.map((d) => h('a', { class: 'tag', href: `/design.html?group=${g}&id=${d.id}` }, d.name)),
-      state.editable && linkable ? h('a', { class: 'olWrite', href: `/design.html?group=${g}&new=1&book=${book}&step=${encodeURIComponent(st.id)}` }, '＋ 设定') : null));
+    item.append(h('p', { class: 'olDesigns small', 'aria-label': t(`第 ${i + 1} 步的设定`, `Design entries for step ${i + 1}`) }, ds.length ? h('span', { class: 'muted' }, t('设定：', 'Design entries: ')) : null,
+      ds.map((d) => h('a', { class: 'tag', href: `/design.html?group=${g}&id=${d.id}` }, content(d.name))),
+      state.editable && linkable ? h('a', { class: 'olWrite', href: `/design.html?group=${g}&new=1&book=${book}&step=${encodeURIComponent(st.id)}` }, t('＋ 设定', '+ Add a design entry')) : null));
   }
   if (editing && !open) {
     const grip = item.querySelector('.olGrip');
@@ -770,14 +783,16 @@ function endDrag() {
   for (const el of document.querySelectorAll('.dragging, .dropBefore, .dropAfter, .dropInto')) el.classList.remove('dragging', 'dropBefore', 'dropAfter', 'dropInto');
 }
 
-// Keys on a step (editing): Enter opens it, Alt+↑/↓ moves it in its line, Alt+←/→ to the same place in the next line,
+// Keys on a step (editing): Enter opens it, Alt+↑/↓ moves it in its line, Alt+←/→ to the same place in the line above /
+// below it on the page,
 // Delete removes it (undoable).
 function stepKeys(e, l, st, i) {
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openForm(st.id); return; }
   if (e.key === 'Delete') { e.preventDefault(); removeStep(l, st); return; }
   if (!e.altKey) return;
-  const li = data.lanes.indexOf(l);
-  const move = { ArrowUp: [l, i - 1], ArrowDown: [l, i + 1], ArrowLeft: [data.lanes[li - 1], i], ArrowRight: [data.lanes[li + 1], i] }[e.key];
+  const order = flow();
+  const li = order.indexOf(l);
+  const move = { ArrowUp: [l, i - 1], ArrowDown: [l, i + 1], ArrowLeft: [order[li - 1], i], ArrowRight: [order[li + 1], i] }[e.key];
   if (!move) return;
   e.preventDefault();
   const [to, at] = move;
@@ -794,7 +809,10 @@ function moveStep(from, st, to, index) {
     to.steps.splice(Math.max(0, Math.min(index, to.steps.length)), 0, st);
   });
   flash($(`step-${st.id}`));
-  if (from !== to) toast(`「${st.title}」移到了「${to.name}」第 ${to.steps.indexOf(st) + 1} 步`, { label: '撤销', fn: undo });
+  if (from !== to) {
+    const position = to.steps.indexOf(st) + 1;
+    toast(t(`「${st.title}」移到了「${to.name}」第 ${position} 步`, `Moved “${content(st.title)}” to step ${position} of “${content(to.name)}”.`), { label: t('撤销', 'Undo'), fn: undo });
+  }
 }
 
 // `done`: what closing the form does (the timeline's side panel passes its own); none = back to the step in its line.
@@ -802,21 +820,21 @@ function stepEditor(l, st, i, done) {
   const field = (key, input, label) => h('div', { class: 'stField' }, h('label', { for: input.id }, label), input);
   const title = h('input', { type: 'text', id: `st-title-${st.id}`, maxlength: 80, value: st.title, autocomplete: 'off' });
   title.addEventListener('input', () => edited(title.id, () => { st.title = title.value; }));
-  const tag = h('input', { type: 'text', id: `st-tag-${st.id}`, maxlength: 20, value: st.tag || '', placeholder: '比如「关卡」「剧情」「DLC」', autocomplete: 'off' });
+  const tag = h('input', { type: 'text', id: `st-tag-${st.id}`, maxlength: 20, value: st.tag || '', placeholder: t('比如「关卡」「剧情」「DLC」', 'For example: Mission, Story, DLC'), autocomplete: 'off' });
   tag.addEventListener('input', () => edited(tag.id, () => { st.tag = tag.value; }));
-  const body = h('textarea', { id: `st-body-${st.id}`, maxlength: 4000, rows: 4, placeholder: '这一步发生什么' });
+  const body = h('textarea', { id: `st-body-${st.id}`, maxlength: 4000, rows: 4, placeholder: t('这一步发生什么', 'What happens in this step?') });
   body.value = st.body || '';
   body.addEventListener('input', () => { edited(body.id, () => { st.body = body.value; }); grow(body); });
   queueMicrotask(() => grow(body));
-  const tone = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': '颜色' },
-    [['', '跟随线'], ...Object.entries(TONES)].map(([v, t]) => h('button', { type: 'button', role: 'radio', class: v ? 'tone-' + v : '', 'aria-checked': String((st.tone || '') === v),
-      onclick: () => change(() => { if (v) st.tone = v; else delete st.tone; }) }, t)));
+  const tone = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': t('颜色', 'Color') },
+    [['', t('跟随线', 'Use world line color')], ...Object.entries(TONES)].map(([v, label]) => h('button', { type: 'button', role: 'radio', class: v ? 'tone-' + v : '', 'aria-checked': String((st.tone || '') === v),
+      onclick: () => change(() => { if (v) st.tone = v; else delete st.tone; }) }, label)));
   const li = data.lanes.indexOf(l);
-  const era = h('select', { id: `st-era-${st.id}` }, h('option', { value: '' }, '未定'),
-    (data.eras || []).map((e) => h('option', { value: e.id, selected: st.era === e.id }, e.name)));
+  const era = h('select', { id: `st-era-${st.id}` }, h('option', { value: '' }, t('未定', 'Unscheduled')),
+    (data.eras || []).map((e) => h('option', { value: e.id, selected: st.era === e.id }, content(e.name))));
   era.addEventListener('change', () => change(() => { if (era.value) st.era = era.value; else delete st.era; }));
-  const where = h('select', { id: `st-lane-${st.id}`, 'aria-label': '移到哪条线' },
-    data.lanes.map((o) => h('option', { value: o.id, selected: o === l }, o.name)));
+  const where = h('select', { id: `st-lane-${st.id}`, 'aria-label': t('移到哪条线', 'Move to world line') },
+    data.lanes.map((o) => h('option', { value: o.id, selected: o === l }, content(o.name))));
   where.addEventListener('change', () => { const to = laneOf(where.value); if (to && to !== l) moveStep(l, st, to, to.steps.length); });
   const close = () => {
     if (!st.title.trim()) { st.title = '（未命名）'; stash(); }
@@ -827,15 +845,15 @@ function stepEditor(l, st, i, done) {
     $(`step-${st.id}`)?.querySelector('.olCard')?.focus();
   };
   return h('div', { class: 'olForm', onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } } },
-    h('div', { class: 'olFormGrid' }, field('title', title, '标题'), field('tag', tag, '标签')),
-    field('body', body, '内容'),
-    (data.eras || []).length ? field('era', era, '发生在哪个时间段（时间线的横坐标）') : null,
-    h('div', { class: 'stField' }, h('span', { class: 'lbl' }, '颜色（区分同一条线里不同来源的步骤）'), tone),
-    h('div', { class: 'row olFormBar' }, h('button', { type: 'button', class: 'btn small', onclick: close, title: 'Esc' }, '完成'),
-      small('↑', () => moveStep(l, st, l, i - 1), { disabled: i === 0, label: '上移', title: '上移（Alt+↑）' }),
-      small('↓', () => moveStep(l, st, l, i + 1), { disabled: i === l.steps.length - 1, label: '下移', title: '下移（Alt+↓）' }),
-      h('span', { class: 'moveTo' }, '移到', where), li >= 0 ? small('＋ 在下面插一步', () => addStep(l, i + 1)) : null,
-      h('span', { class: 'grow' }), small('删除这一步', () => removeStep(l, st), { danger: true })));
+    h('div', { class: 'olFormGrid' }, field('title', title, t('标题', 'Title')), field('tag', tag, t('标签', 'Tag'))),
+    field('body', body, t('内容', 'Description')),
+    (data.eras || []).length ? field('era', era, t('发生在哪个时间段（时间线的横坐标）', 'Period on the timeline')) : null,
+    h('div', { class: 'stField' }, h('span', { class: 'lbl' }, t('颜色（区分同一条线里不同来源的步骤）', 'Color (to distinguish steps from different sources)')), tone),
+    h('div', { class: 'row olFormBar' }, h('button', { type: 'button', class: 'btn small', onclick: close, title: 'Esc' }, t('完成', 'Done')),
+      small('↑', () => moveStep(l, st, l, i - 1), { disabled: i === 0, label: t('上移', 'Move up'), title: t('上移（Alt+↑）', 'Move up (Alt+↑)') }),
+      small('↓', () => moveStep(l, st, l, i + 1), { disabled: i === l.steps.length - 1, label: t('下移', 'Move down'), title: t('下移（Alt+↓）', 'Move down (Alt+↓)') }),
+      h('span', { class: 'moveTo' }, t('移到', 'Move to'), where), li >= 0 ? small(t('＋ 在下面插一步', '+ Insert a step below'), () => addStep(l, i + 1)) : null,
+      h('span', { class: 'grow' }), small(t('删除这一步', 'Delete this step'), () => removeStep(l, st), { danger: true })));
 }
 
 function openForm(id) {
@@ -865,7 +883,9 @@ function addLane() {
 function removeStep(l, st) {
   const n = missionsOf(st.id).length;
   change(() => { l.steps.splice(l.steps.indexOf(st), 1); if (openStep === st.id) openStep = null; });
-  toast(`已删除「${st.title}」` + (n ? `；有 ${n} 个关卡关联着这一步，保存后它们会显示「大纲里已没有这一步」` : ''), { label: '撤销', fn: undo }, n ? 'warn' : '');
+  const notice = t(`已删除「${st.title}」`, `Deleted “${content(st.title)}”.`);
+  const linked = n ? t(`；有 ${n} 个关卡关联着这一步，保存后它们会显示「大纲里已没有这一步」`, ` After saving, ${countEn(n, 'linked mission')} will show that this step was removed.`) : '';
+  toast(notice + linked, { label: t('撤销', 'Undo'), fn: undo }, n ? 'warn' : '');
 }
 
 function removeLane(l) {
@@ -874,19 +894,35 @@ function removeLane(l) {
     data.lanes.splice(data.lanes.indexOf(l), 1);
     for (const o of data.lanes) o.after = (o.after || []).filter((id) => id !== l.id);
   });
-  toast(`已删除世界线「${l.name}」和它的 ${l.steps.length} 步` + (n ? `（${n} 个关卡关联着它们）` : ''), { label: '撤销', fn: undo }, n ? 'warn' : '');
+  const notice = t(`已删除世界线「${l.name}」和它的 ${l.steps.length} 步`, `Deleted world line “${content(l.name)}” and its ${countEn(l.steps.length, 'step')}.`);
+  const linked = n ? t(`（${n} 个关卡关联着它们）`, ` ${countEn(n, 'mission')} linked to these steps.`) : '';
+  toast(notice + linked, { label: t('撤销', 'Undo'), fn: undo }, n ? 'warn' : '');
 }
 
 function asText() {
-  return [data.title ? `# ${data.title}` : null, (data.eras || []).length ? `时间段：${data.eras.map((e) => e.name).join(' → ')}` : null, ...columns().flat().map((l) => [
-    `【${l.name}】` + ((l.after || []).length ? `（接在 ${l.after.map((id) => laneOf(id)?.name).filter(Boolean).join('、')} 之后）` : ''),
-    l.note || null,
-    ...l.steps.map((st, i) => `${i + 1}. ${st.title}${st.tag ? `［${st.tag}］` : ''}${eraOf(st.era) ? `（${eraOf(st.era).name}）` : ''}` + (st.body ? '\n   ' + st.body.replace(/\n/g, '\n   ') : '')),
-  ].filter((x) => x != null).join('\n'))].filter(Boolean).join('\n\n');
+  const sections = [];
+  if (data.title) sections.push('# ' + content(data.title));
+  if (data.eras?.length) sections.push(t('时间段：', 'Periods: ') + data.eras.map((e) => content(e.name)).join(' → '));
+  for (const l of flow()) {
+    const name = content(l.name);
+    const parents = (l.after || []).map(laneOf).filter(Boolean).map((lane) => content(lane.name)).join(t('、', ', '));
+    const heading = t(`【${name}】`, `## ${name}`) + (parents ? t(`（接在 ${parents} 之后）`, ` (follows ${parents})`) : '');
+    const lines = [heading];
+    if (l.note) lines.push(content(l.note));
+    l.steps.forEach((st, i) => {
+      const era = eraOf(st.era);
+      const tag = st.tag ? t(`［${st.tag}］`, ` [${content(st.tag)}]`) : '';
+      const period = era ? t(`（${era.name}）`, ` (${content(era.name)})`) : '';
+      lines.push(`${i + 1}. ${content(st.title)}${tag}${period}`);
+      if (st.body) lines.push('   ' + content(st.body).replace(/\n/g, '\n   '));
+    });
+    sections.push(lines.join('\n'));
+  }
+  return sections.join('\n\n');
 }
 
 async function copyOutline() {
-  toast((await copyText(asText())) ? '已复制为文字' : '复制失败：浏览器不让访问剪贴板');
+  toast((await copyText(asText())) ? t('已复制为文字', 'Outline copied') : t('复制失败：浏览器不让访问剪贴板', 'Copy failed. Your browser blocked clipboard access.'));
 }
 
 // ---- saving ----
@@ -904,10 +940,10 @@ async function save() {
     book = out.book;
     busy = false;
     await load();
-    toast('大纲已保存');
+    toast(t('大纲已保存', 'Outline saved'));
   } catch (e) {
     busy = false;
-    problem = e.status === 409 && book ? { kind: 'conflict', text: '别人刚保存过这份大纲，你的改动还没存上。' } : { kind: 'error', text: '保存失败：' + e.message };
+    problem = e.status === 409 && book ? { kind: 'conflict', text: t('别人刚保存过这份大纲，你的改动还没存上。', 'Someone saved a newer version. Your changes are still unsaved.') } : { kind: 'error', text: t('保存失败：', 'Save failed: ') + e.message };
     render();
   }
 }
@@ -915,7 +951,7 @@ async function save() {
 // Mine wins: take the newest version number and save again (the other person's version is replaced).
 async function overwrite() {
   const fresh = await api(`/api/outline?group=${encodeURIComponent(group ?? '')}&book=${book}`);
-  if (fresh.book !== book) { problem = { kind: 'error', text: '这份大纲已经被删掉了；可以「复制我的为文字」后新建一份。' }; renderProblem(); return; }
+  if (fresh.book !== book) { problem = { kind: 'error', text: t('这份大纲已经被删掉了；可以「复制我的为文字」后新建一份。', 'This outline was deleted. Copy your draft as text and start a new outline.') }; renderProblem(); return; }
   version = fresh.version;
   problem = null;
   await save();
@@ -952,7 +988,7 @@ async function load() {
   offer = d?.data && JSON.stringify(d.data) !== base ? d : null;
   if (d && !offer) drafts.drop(draftKey());
   $('me').textContent = meText(state.me);
-  $('auth').textContent = state.me ? '退出' : '登录';
+  $('auth').textContent = state.me ? t('退出', 'Sign out') : t('登录', 'Sign in');
   $('auth').href = state.me ? '/logout' : '/login.html';
   $('groupBar').classList.toggle('hide', groupButtons($('group'), state.groups, group, switchGroup) < 2);
   renderBooks();
@@ -966,8 +1002,8 @@ async function load() {
 
 // The group's outlines as buttons, the shown one pressed; the address keeps ?book= so a link opens the same one.
 function renderBooks() {
-  const list = state.books.map((b) => ({ book: b.book, label: (b.main ? '★ ' : '') + (b.title || `大纲 ${b.book}`) + (b.lanes ? '' : '（空）') }));
-  if (book === 0 && state.member) list.push({ book: 0, label: '新大纲（还没保存）' });
+  const list = state.books.map((b) => ({ book: b.book, label: (b.main ? '★ ' : '') + outlineName(b.title, b.book) + (b.lanes ? '' : t('（空）', ' (empty)')) }));
+  if (book === 0 && state.member) list.push({ book: 0, label: t('新大纲（还没保存）', 'New outline (unsaved)') });
   $('books').replaceChildren(...list.map((b) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(b.book === book),
     onclick: () => { if (b.book !== book) leave(() => { book = b.book; return b.book ? load() : null; }); } }, b.label)));
   $('newBook').classList.toggle('hide', !state.member || book === 0);
@@ -983,10 +1019,10 @@ let leaveArmed = false;
 function leave(go) {
   if (dirty() && !drafts.ok && !leaveArmed) {
     leaveArmed = true;
-    error('当前大纲有改动还没保存（这个浏览器存不了草稿）：先保存，或再点一次放弃改动');
+    error(t('当前大纲有改动还没保存（这个浏览器存不了草稿）：先保存，或再点一次放弃改动', 'Your changes are unsaved and this browser cannot store a draft. Save first or select again to discard them.'));
     return;
   }
-  if (dirty()) toast('没保存的改动已留作本机草稿，回到这份大纲时可以恢复');
+  if (dirty()) toast(t('没保存的改动已留作本机草稿，回到这份大纲时可以恢复', 'A local draft was kept. Return to this outline to restore it.'));
   leaveArmed = false;
   error('');
   problem = null;
@@ -1020,7 +1056,7 @@ $('save').addEventListener('click', save);
 $('copy').addEventListener('click', copyOutline);
 $('removeBook').addEventListener('click', async () => {
   const btn = $('removeBook');
-  if (btn.dataset.armed !== '1') { btn.dataset.armed = '1'; btn.textContent = `再点一次删除「${data.title || `大纲 ${book}`}」`; return; }
+  if (btn.dataset.armed !== '1') { btn.dataset.armed = '1'; const name = outlineName(data.title, book); btn.textContent = t(`再点一次删除「${name}」`, `Click again to delete “${name}”`); return; }
   busy = true;
   error('');
   render();
@@ -1030,8 +1066,8 @@ $('removeBook').addEventListener('click', async () => {
     book = null;
     editing = false;
     await load();
-    toast('已删除这份大纲');
-  } catch (e) { error('删除失败：' + e.message); } finally { busy = false; btn.dataset.armed = ''; btn.textContent = '删除这份大纲'; render(); }
+    toast(t('已删除这份大纲', 'Outline deleted'));
+  } catch (e) { error(t('删除失败：', 'Delete failed: ') + e.message); } finally { busy = false; btn.dataset.armed = ''; btn.textContent = t('删除这份大纲', 'Delete outline'); render(); }
 });
 document.addEventListener('keydown', (e) => {
   const mod = e.ctrlKey || e.metaKey;
@@ -1043,4 +1079,4 @@ document.addEventListener('keydown', (e) => {
   else if (mod && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) { e.preventDefault(); redo(); }
 });
 window.addEventListener('beforeunload', (e) => { if (dirty() && !drafts.ok) e.preventDefault(); });
-load().catch((e) => { error('加载失败：' + e.message); $('board').textContent = '暂时无法加载大纲，请刷新重试。'; });
+load().catch((e) => { error(t('加载失败：', 'Load failed: ') + e.message); $('board').textContent = t('暂时无法加载大纲，请刷新重试。', 'Unable to load this outline. Refresh to try again.'); });

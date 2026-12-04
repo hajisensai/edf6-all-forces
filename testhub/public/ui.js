@@ -15,17 +15,27 @@ function h(tag, attrs, ...kids) {
 // GET when `data` is undefined, else POST it as JSON. A failure throws an Error carrying the HTTP status (409: someone
 // saved first; 404: it was deleted) and the server's message.
 async function api(path, data) {
-  const res = await fetch(path, data === undefined ? { cache: 'no-store' } : {
+  const docEn = typeof DocLang !== 'undefined' && DocLang.en;
+  const url = new URL(path, location.origin);
+  if (docEn && data === undefined) url.searchParams.set('lang', 'en');
+  const res = await fetch(url, data === undefined ? { cache: 'no-store' } : {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data),
   });
-  if (res.status === 401) { location.href = '/login.html'; throw new Error('请先登录'); }
+  if (res.status === 401) { location.href = '/login.html'; throw new Error(docEn ? 'Please sign in' : '请先登录'); }
   let out = {};
   try { out = await res.json(); } catch { /* an error page without JSON: the status says enough */ }
-  if (!res.ok) throw Object.assign(new Error(out.error || `HTTP ${res.status}`), { status: res.status });
+  if (!res.ok) {
+    const message = out.error || `HTTP ${res.status}`;
+    throw Object.assign(new Error(docEn ? DocErrorEnglish(message, res.status) : message), { status: res.status });
+  }
+  if (docEn && out.translations) DocLang.add(out.translations);
   return out;
 }
 
 function meText(me) {
+  if (typeof DocLang !== 'undefined' && DocLang.en) {
+    return !me ? 'Guest (read only)' : me.user + (me.role === 'dev' ? ' (developer)' : me.group ? ` (group: ${me.group})` : '');
+  }
   return !me ? '未登录（只能查看）' : me.user + (me.role === 'dev' ? '（开发者）' : me.group ? `（${me.group} 组）` : '');
 }
 
@@ -36,7 +46,7 @@ function toast(text, action, kind = '') {
   if (!box) document.body.append(box = h('div', { id: 'toasts', class: 'toasts', role: 'status', 'aria-live': 'polite' }));
   const item = h('div', { class: 'toast ' + kind }, h('span', {}, text));
   if (action) item.append(h('button', { type: 'button', class: 'btn small', onclick: () => { item.remove(); action.fn(); } }, action.label));
-  item.append(h('button', { type: 'button', class: 'toastX', 'aria-label': '关闭提示', onclick: () => item.remove() }, '×'));
+  item.append(h('button', { type: 'button', class: 'toastX', 'aria-label': typeof DocLang !== 'undefined' && DocLang.en ? 'Dismiss notification' : '关闭提示', onclick: () => item.remove() }, '×'));
   box.append(item);
   while (box.children.length > 3) box.firstChild.remove();
   let timer;
@@ -57,10 +67,17 @@ const drafts = {
 
 function ago(at) {
   const s = Math.max(0, (Date.now() - at) / 1000);
+  const en = typeof DocLang !== 'undefined' && DocLang.en;
+  if (en && s < 86400) {
+    if (s < 60) return 'Just now';
+    const unit = s < 3600 ? 'minute' : 'hour';
+    const n = Math.floor(s / (s < 3600 ? 60 : 3600));
+    return `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+  }
   if (s < 60) return '刚刚';
   if (s < 3600) return `${Math.floor(s / 60)} 分钟前`;
   if (s < 86400) return `${Math.floor(s / 3600)} 小时前`;
-  return new Date(at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return new Date(at).toLocaleString(en ? 'en' : 'zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
 // A textarea as tall as its text (CSSOM, which the page's style policy allows).
