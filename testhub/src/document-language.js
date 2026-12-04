@@ -16,7 +16,11 @@ export function withEnglish(path, result, url) {
     for (const book of result.books) fields(book, ['title']);
     const outline = result.outline;
     fields(outline, ['title']);
-    for (const era of outline?.eras || []) fields(era, ['name']);
+    for (const era of outline?.timeline?.eras || []) fields(era, ['name']);
+    for (const row of outline?.timeline?.rows || []) {
+      fields(row, ['name']);
+      for (const card of row.cards) fields(card, ['title', 'tag', 'body']);
+    }
     for (const lane of outline?.lanes || []) {
       fields(lane, ['name', 'note']);
       for (const step of lane.steps) fields(step, ['title', 'tag', 'body']);

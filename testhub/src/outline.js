@@ -10,12 +10,17 @@
 // Every line and step can be scored (1..5) and reviewed by any account, once each (a new score replaces its old one;
 // stored per group as item "<book>/<id>", so equal ids in two outlines stay apart);
 // visitors see only each item's average and how many scored it, not the reviews, who started the outline or who saved it.
+// The timeline (时间线) is the outline's own separate chart: rows, a time axis and cards, tied to no line or step.
+// Version history: every save is kept (outline_revisions, the newest REVISIONS per outline) with who saved it, when,
+// and an optional note; accounts list them, open one, and restore it by saving it again as the newest version.
 import { GROUP } from './auth.js';
 import { Plan, canWrite, clean, pick, readable, scope } from './plan.js';
 import { HttpError, body } from './http.js';
 
 export const TONES = ['edf', 'hazard', 'violet'];
-export const OUTLINE_LIMIT = { books: 20, lanes: 12, steps: 100, title: 60, name: 40, note: 1000, stepTitle: 80, tag: 20, body: 4000, review: 1000, eras: 30, era: 40 };
+export const OUTLINE_LIMIT = { books: 20, lanes: 12, steps: 100, title: 60, name: 40, note: 1000, stepTitle: 80, tag: 20, body: 4000, review: 1000,
+  eras: 30, era: 40, rows: 30, cards: 100, saveNote: 200 };
+export const REVISIONS = 200;
 const ID = /^[A-Za-z0-9_-]{1,24}$/;
 
 // The outline as stored: only known fields, cleaned and bounded; bad shapes are a 400, not silently dropped.
@@ -30,15 +35,6 @@ export function normalize(raw) {
     seen.add(s);
     return s;
   };
-  // The timeline's time axis: ordered periods (left to right); a step names the one it happens in (`era`), or none.
-  const eraList = raw.eras == null ? [] : raw.eras;
-  if (!Array.isArray(eraList)) throw new HttpError(400, '大纲格式不对');
-  if (eraList.length > L.eras) throw new HttpError(400, `时间段最多 ${L.eras} 个`);
-  const eras = eraList.map((e) => {
-    if (!e || typeof e !== 'object') throw new HttpError(400, '大纲格式不对');
-    return { id: id(e.id), name: clean(e.name, L.era) || '（未命名）' };
-  });
-  const eraIds = new Set(eras.map((e) => e.id));
   const lanes = raw.lanes.map((l) => {
     if (!l || typeof l !== 'object' || !Array.isArray(l.steps)) throw new HttpError(400, '大纲格式不对');
     if (l.steps.length > L.steps) throw new HttpError(400, `每条任务线最多 ${L.steps} 步`);
@@ -52,15 +48,46 @@ export function normalize(raw) {
         if (!s || typeof s !== 'object') throw new HttpError(400, '大纲格式不对');
         // A step's own colour (one of TONES) sets it apart inside its line; none = the line's colour.
         const tone = TONES.includes(s.tone) ? { tone: s.tone } : {};
-        // A period that is not on the axis (deleted meanwhile) = none.
-        const era = eraIds.has(String(s.era ?? '')) ? { era: String(s.era) } : {};
-        return { id: id(s.id), title: clean(s.title, L.stepTitle) || '（未命名）', tag: clean(s.tag, L.tag), body: clean(s.body, L.body), ...tone, ...era };
+        return { id: id(s.id), title: clean(s.title, L.stepTitle) || '（未命名）', tag: clean(s.tag, L.tag), body: clean(s.body, L.body), ...tone };
       }),
     };
   });
   const laneIds = new Set(lanes.map((l) => l.id));
   for (const l of lanes) l.after = [...new Set(l.after)].filter((a) => a !== l.id && laneIds.has(a));
-  return { title: clean(raw.title, L.title), lanes, ...(eras.length ? { eras } : {}) };
+  const tl = timeline(raw.timeline, id);
+  return { title: clean(raw.title, L.title), lanes, ...(tl ? { timeline: tl } : {}) };
+}
+
+// The timeline: ordered periods (left to right) and rows (top to bottom), each row's cards in order, a card in one
+// period or none. Its own ids share the outline's id space. Nothing in it = not stored.
+function timeline(raw, id) {
+  const L = OUTLINE_LIMIT;
+  if (raw == null) return null;
+  const bad = () => new HttpError(400, '时间线格式不对');
+  if (typeof raw !== 'object' || !Array.isArray(raw.eras ?? []) || !Array.isArray(raw.rows ?? [])) throw bad();
+  const eraList = raw.eras ?? [], rowList = raw.rows ?? [];
+  if (eraList.length > L.eras) throw new HttpError(400, `时间段最多 ${L.eras} 个`);
+  if (rowList.length > L.rows) throw new HttpError(400, `时间线最多 ${L.rows} 行`);
+  const eras = eraList.map((e) => {
+    if (!e || typeof e !== 'object') throw bad();
+    return { id: id(e.id), name: clean(e.name, L.era) || '（未命名）' };
+  });
+  const eraIds = new Set(eras.map((e) => e.id));
+  const rows = rowList.map((r) => {
+    if (!r || typeof r !== 'object' || !Array.isArray(r.cards ?? [])) throw bad();
+    const cards = r.cards ?? [];
+    if (cards.length > L.cards) throw new HttpError(400, `时间线每行最多 ${L.cards} 张卡片`);
+    return {
+      id: id(r.id), name: clean(r.name, L.name) || '（未命名）', tone: TONES.includes(r.tone) ? r.tone : 'edf',
+      cards: cards.map((c) => {
+        if (!c || typeof c !== 'object') throw bad();
+        // A period that is not on the axis (deleted meanwhile) = none.
+        return { id: id(c.id), title: clean(c.title, L.stepTitle) || '（未命名）', tag: clean(c.tag, L.tag), body: clean(c.body, L.body),
+          ...(TONES.includes(c.tone) ? { tone: c.tone } : {}), ...(eraIds.has(String(c.era ?? '')) ? { era: String(c.era) } : {}) };
+      }),
+    };
+  });
+  return eras.length || rows.length ? { eras, rows } : null;
 }
 
 // Every lane's and step's id in a stored outline.
@@ -94,6 +121,40 @@ function bookOf(value) {
   const n = typeof value === 'string' ? Number(value) : value;
   if (!Number.isSafeInteger(n) || n < 1) throw new HttpError(400, 'bad outline number');
   return n;
+}
+
+// Keep a saved version in the history (its row in story_outlines as it is now), and drop what is past REVISIONS.
+function keep(db, group, book, note) {
+  return [
+    db.prepare(`INSERT INTO outline_revisions (grp, book, version, data, saved_by, saved_at, note)
+      SELECT grp, book, version, data, updated_by, COALESCE(updated_at, 0), ?3 FROM story_outlines WHERE grp = ?1 AND book = ?2
+      ON CONFLICT(grp, book, version) DO NOTHING`).bind(group, book, note),
+    db.prepare(`DELETE FROM outline_revisions WHERE grp = ?1 AND book = ?2
+      AND version <= (SELECT version FROM story_outlines WHERE grp = ?1 AND book = ?2) - ?3`).bind(group, book, REVISIONS),
+  ];
+}
+
+// The history of one outline the reader may open (accounts only): newest first, without the outlines themselves.
+async function history(db, me, groups, url) {
+  const group = url.searchParams.get('group') ?? '';
+  if (!GROUP.test(group)) throw new HttpError(400, 'bad group');
+  const book = bookOf(url.searchParams.get('book'));
+  const shown = await readable(db, me, groups, `SELECT grp FROM story_outlines WHERE ${FILLED}`);
+  const row = book && (shown.includes(group) || canWrite(me, group))
+    ? await db.prepare('SELECT version, data FROM story_outlines WHERE grp = ?1 AND book = ?2').bind(group, book).first() : null;
+  if (!row || (!canWrite(me, group) && !JSON.parse(row.data).lanes.length)) throw new HttpError(404, '没有这份大纲');
+  const v = url.searchParams.get('version');
+  if (v != null) {
+    const r = await db.prepare('SELECT version, data, saved_by, saved_at, note FROM outline_revisions WHERE grp = ?1 AND book = ?2 AND version = ?3')
+      .bind(group, book, Number(v)).first();
+    if (!r) throw new HttpError(404, '这个版本已经不在历史里了');
+    const { data, ...rest } = r;
+    return { group, book, ...rest, outline: JSON.parse(data) };
+  }
+  const rows = (await db.prepare(`SELECT version, saved_by, saved_at, note, json_array_length(data, '$.lanes') AS lanes,
+      (SELECT COALESCE(SUM(json_array_length(value, '$.steps')), 0) FROM json_each(data, '$.lanes')) AS steps
+      FROM outline_revisions WHERE grp = ?1 AND book = ?2 ORDER BY version DESC`).bind(group, book).all()).results;
+  return { group, book, version: row.version, keep: REVISIONS, rows };
 }
 
 const WRITES = new Set(['/api/outline/save', '/api/outline/remove', '/api/outline/rate', '/api/outline/unrate', '/api/outline/settings']);
@@ -131,6 +192,7 @@ const FILLED = "json_array_length(data, '$.lanes') > 0";
 
 export async function outlineRoute(request, env, me, missions, groups, path, url) {
   const db = env.DB;
+  if (path === '/api/outline/history' && request.method === 'GET' && me) return history(db, me, groups, url);
   if (path === '/api/outline' && request.method === 'GET') {
     // me = null: a visitor without an account.
     const main = await db.prepare(`SELECT grp, book FROM story_outlines WHERE main = 1 AND ${FILLED} LIMIT 1`).first();
@@ -212,10 +274,12 @@ export async function outlineRoute(request, env, me, missions, groups, path, url
     const gone = await db.prepare('DELETE FROM story_outlines WHERE grp = ?1 AND book = ?2 AND version = ?3 RETURNING book')
       .bind(group, book, version).first();
     if (!gone) throw new HttpError(409, '这份大纲刚被别人改过或已经删掉了：刷新看看最新版');
-    await db.prepare('DELETE FROM outline_ratings WHERE grp = ?1 AND substr(item, 1, ?2) = ?3').bind(group, prefix.length, prefix).run();
+    await db.batch([db.prepare('DELETE FROM outline_ratings WHERE grp = ?1 AND substr(item, 1, ?2) = ?3').bind(group, prefix.length, prefix),
+      db.prepare('DELETE FROM outline_revisions WHERE grp = ?1 AND book = ?2').bind(group, book)]);
     return { removed: book };
   }
   const outline = normalize(b.outline);
+  const note = clean(b.note, OUTLINE_LIMIT.saveNote);
   await plan.charge();
   const now = Date.now();
   const data = JSON.stringify(outline);
@@ -228,14 +292,16 @@ export async function outlineRoute(request, env, me, missions, groups, path, url
     saved = await db.prepare(`INSERT INTO story_outlines (grp, book, data, version, updated_by, updated_at, author) VALUES (?1, ?2, ?3, 1, ?4, ?5, ?4)
       ON CONFLICT(grp, book) DO NOTHING RETURNING book, version`).bind(group, (n.top || 0) + 1, data, me.user, now).first();
     if (!saved) throw new HttpError(409, '别人刚好也新建了一份大纲：请再点一次保存');
-    // A number freed by deleting the group's last outline may come back: its old scores must not.
-    await db.prepare('DELETE FROM outline_ratings WHERE grp = ?1 AND substr(item, 1, ?2) = ?3')
-      .bind(group, String(saved.book).length + 1, saved.book + '/').run();
+    // A number freed by deleting the group's last outline may come back: its old scores and history must not.
+    await db.batch([db.prepare('DELETE FROM outline_ratings WHERE grp = ?1 AND substr(item, 1, ?2) = ?3')
+      .bind(group, String(saved.book).length + 1, saved.book + '/'),
+    db.prepare('DELETE FROM outline_revisions WHERE grp = ?1 AND book = ?2').bind(group, saved.book), ...keep(db, group, saved.book, note)]);
   } else {
-    // Compare-and-set on the version the editor loaded.
-    saved = await db.prepare(`UPDATE story_outlines SET data = ?3, version = version + 1, updated_by = ?4, updated_at = ?5
-      WHERE grp = ?1 AND book = ?2 AND version = ?6 RETURNING book, version`).bind(group, book, data, me.user, now, version).first();
-    if (!saved) throw new HttpError(409, '别人刚保存过（或删掉了）这份大纲，你的改动没有存上：刷新看看最新版再改');
+    // Compare-and-set on the version the editor loaded, and the new version into the history in the same transaction.
+    const [set] = await db.batch([db.prepare(`UPDATE story_outlines SET data = ?3, version = version + 1, updated_by = ?4, updated_at = ?5
+      WHERE grp = ?1 AND book = ?2 AND version = ?6`).bind(group, book, data, me.user, now, version), ...keep(db, group, book, note)]);
+    if (!set.meta.changes) throw new HttpError(409, '别人刚保存过（或删掉了）这份大纲，你的改动没有存上：刷新看看最新版再改');
+    saved = { book, version: version + 1 };
     // A deleted line or step takes its scores with it.
     await db.prepare('DELETE FROM outline_ratings WHERE grp = ?1 AND substr(item, 1, ?2) = ?3 AND substr(item, ?2 + 1) NOT IN (SELECT value FROM json_each(?4))')
       .bind(group, prefix.length, prefix, JSON.stringify([...items(outline)])).run();

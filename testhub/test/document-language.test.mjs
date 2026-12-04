@@ -35,11 +35,11 @@ function expectTranslations(translations, fields) {
 
 test('English outline includes the selected book and visible book titles, and keeps source fields intact', async () => {
   const e = env();
-  const outline = { title: '门楔作战', eras: [{ id: 'era', name: '各世界线开战' }], lanes: [
+  const outline = { title: '门楔作战', lanes: [
     { id: 'line', name: '沦陷世界线', note: '被抹除之后', steps: [
-      { id: 'first', era: 'era', title: '第二次战争', tag: '背景', body: '巨大昆虫又出现了' },
+      { id: 'first', title: '第二次战争', tag: '背景', body: '巨大昆虫又出现了' },
     ] },
-  ] };
+  ], timeline: { eras: [{ id: 'era', name: '各世界线开战' }], rows: [] } };
   const { book } = await api(e, 'outline/save', { body: { outline, version: 0 } });
   await api(e, 'outline/save', { body: { outline: { title: '时间的游魂', lanes: [
     { id: 'other', name: '时空稳定场', steps: [] },

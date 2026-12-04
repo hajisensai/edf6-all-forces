@@ -278,25 +278,84 @@ test('outline: migration 0009 adds the main / open flags to a database made befo
   assert.ok(cols.includes('open') && cols.includes('main'), cols.join());
 });
 
-test('outline: the timeline keeps its periods in order; a step names one of them or none', async () => {
+test('outline: the timeline is its own chart (rows, periods, cards), tied to no line or step', async () => {
   const e = env();
   const o = sample();
-  o.eras = [{ id: 'e1', name: '1983 冷战' }, { id: 'e2', name: '门楔作战' }];
-  o.lanes[0].steps[0].era = 'e2';
-  o.lanes[0].steps.push({ id: 's2', title: '没定时间', tag: '', body: '', era: 'gone' });
+  o.eras = [{ id: 'e1', name: '旧的时间段' }];   // the old step-period axis is gone
+  o.lanes[0].steps[0].era = 'e1';
+  o.timeline = { eras: [{ id: 'e1', name: '1983 冷战' }, { id: 'e2', name: '门楔作战' }], rows: [
+    { id: 'r1', name: '主世界线', tone: 'hazard', cards: [{ id: 'c1', title: '核大战', tag: '演出', body: '', era: 'e2' }, { id: 'c2', title: '没定时间', era: 'gone' }] },
+  ] };
   await call(e, '/api/outline/save', { outline: o, version: 0 });
   const got = (await get(e)).outline;
-  assert.deepEqual(got.eras, [{ id: 'e1', name: '1983 冷战' }, { id: 'e2', name: '门楔作战' }]);
-  assert.equal(got.lanes[0].steps[0].era, 'e2');
-  assert.equal('era' in got.lanes[0].steps[1], false);   // a period not on the axis is dropped
-  // no periods: nothing stored; an id shared with a line or step is refused like any duplicate id
-  assert.equal('eras' in (await (await call(e, '/api/outline/save', { outline: sample(), version: 0 })).json()).outline, false);
+  assert.equal('eras' in got, false);
+  assert.equal('era' in got.lanes[0].steps[0], false);
+  assert.deepEqual(got.timeline.eras.map((x) => x.id), ['e1', 'e2']);
+  assert.equal(got.timeline.rows[0].cards[0].era, 'e2');
+  assert.equal('era' in got.timeline.rows[0].cards[1], false);   // a period not on the axis is dropped
+  // an empty timeline is not stored; its ids share the outline's id space; it is bounded
+  const none = sample();
+  none.timeline = { eras: [], rows: [] };
+  assert.equal('timeline' in (await (await call(e, '/api/outline/save', { outline: none, version: 0 })).json()).outline, false);
   const clash = sample();
-  clash.eras = [{ id: 'l56', name: 'x' }];
+  clash.timeline = { eras: [{ id: 'l56', name: 'x' }], rows: [] };
   assert.equal((await call(e, '/api/outline/save', { outline: clash, version: 0 })).status, 400);
   const many = sample();
-  many.eras = Array.from({ length: 31 }, (_, i) => ({ id: 'e' + i, name: String(i) }));
+  many.timeline = { eras: Array.from({ length: 31 }, (_, i) => ({ id: 'e' + i, name: String(i) })), rows: [] };
   assert.equal((await call(e, '/api/outline/save', { outline: many, version: 0 })).status, 400);
+  const bad = sample();
+  bad.timeline = { rows: 'x' };
+  assert.equal((await call(e, '/api/outline/save', { outline: bad, version: 0 })).status, 400);
+});
+
+test('outline history: every save is kept with who, when and its note; accounts list and open versions', async () => {
+  const e = env();
+  const hist = async (q, user = 'alice') => call(e, '/api/outline/history?' + new URLSearchParams(q), undefined, user);
+  await call(e, '/api/outline/save', { outline: sample(), version: 0, note: '初稿' });
+  const two = sample();
+  two.lanes[0].steps.push({ id: 's2', title: '第二次轮回', tag: '', body: '' });
+  assert.equal((await call(e, '/api/outline/save', { book: 1, outline: two, version: 1, note: '加一步' }, 'amy')).status, 200);
+  // a refused save (stale version) leaves no trace
+  assert.equal((await call(e, '/api/outline/save', { book: 1, outline: sample(), version: 1, note: '冲突' })).status, 409);
+  const list = await (await hist({ group: 'a', book: 1 }, 'bob')).json();
+  assert.equal(list.version, 2);
+  assert.deepEqual(list.rows.map((r) => [r.version, r.saved_by, r.note, r.lanes, r.steps]), [[2, 'amy', '加一步', 2, 2], [1, 'alice', '初稿', 2, 1]]);
+  const v1 = await (await hist({ group: 'a', book: 1, version: 1 }, 'bob')).json();
+  assert.equal(v1.outline.lanes[0].steps.length, 1);
+  assert.equal(v1.saved_by, 'alice');
+  assert.equal((await hist({ group: 'a', book: 1, version: 7 })).status, 404);
+  assert.equal((await hist({ group: 'a', book: 3 })).status, 404);
+  assert.equal((await worker.fetch(new Request('https://edf6.test/api/outline/history?group=a&book=1'), e)).status, 401);   // visitors: no
+  // restoring = saving the old version again: it becomes version 3, and 1 and 2 stay
+  assert.equal((await call(e, '/api/outline/save', { book: 1, outline: v1.outline, version: 2, note: '恢复到 v1' })).status, 200);
+  assert.deepEqual((await (await hist({ group: 'a', book: 1 })).json()).rows.map((r) => r.version), [3, 2, 1]);
+  // deleting the outline takes its history; a new outline with the same number starts a fresh one
+  await call(e, '/api/outline/remove', { book: 1, version: 3 });
+  await call(e, '/api/outline/save', { outline: sample(), version: 0 });
+  assert.deepEqual((await (await hist({ group: 'a', book: 1 })).json()).rows.map((r) => r.version), [1]);
+});
+
+test('outline history: only the newest REVISIONS versions are kept', async () => {
+  const e = env();
+  const { REVISIONS } = await import('../src/outline.js');
+  e.DB.raw.exec(`INSERT INTO story_outlines (grp, book, data, version, updated_by, updated_at) VALUES ('a', 1, '{"title":"","lanes":[]}', ${REVISIONS + 4}, 'alice', 1)`);
+  const old = e.DB.raw.prepare(`INSERT INTO outline_revisions (grp, book, version, data, saved_at) VALUES ('a', 1, ?, '{"lanes":[]}', 0)`);
+  for (let v = 1; v <= REVISIONS + 4; v++) old.run(v);
+  assert.equal((await call(e, '/api/outline/save', { book: 1, outline: sample(), version: REVISIONS + 4 })).status, 200);
+  const vs = e.DB.raw.prepare(`SELECT version FROM outline_revisions WHERE grp = 'a' AND book = 1 ORDER BY version`).all().map((r) => r.version);
+  assert.equal(vs.length, REVISIONS);
+  assert.equal(vs.at(-1), REVISIONS + 5);
+});
+
+test('outline history: the migration makes each outline\'s current version its first history entry', () => {
+  const e = env();
+  e.DB.raw.exec('DROP TABLE outline_revisions');
+  e.DB.raw.exec(`INSERT INTO story_outlines (grp, book, data, version, updated_by, updated_at) VALUES ('a', 1, '{"lanes":[]}', 11, 'alice', 5)`);
+  const sql = readFileSync(new URL('../migrations/0013-outline-revisions.sql', import.meta.url), 'utf8');
+  e.DB.raw.exec(sql);
+  e.DB.raw.exec(sql);   // a second run adds nothing
+  assert.deepEqual(e.DB.raw.prepare('SELECT grp, book, version, saved_by, saved_at FROM outline_revisions').all().map((r) => ({ ...r })),
+    [{ grp: 'a', book: 1, version: 11, saved_by: 'alice', saved_at: 5 }]);
 });
 
 test('pages set no style="" attributes: the CSP (style-src \'self\') drops them, so layout set that way silently breaks', () => {
@@ -307,12 +366,15 @@ test('pages set no style="" attributes: the CSP (style-src \'self\') drops them,
   }
 });
 
-test('outline timeline: rows follow the outline\'s own line order, and the name cell drags the whole row', () => {
+test('outline timeline: its own rows, edited through change(); the ⠿ drags the whole row', () => {
   const src = readFileSync(new URL('../public/outline.js', import.meta.url), 'utf8');
-  assert.match(src, /const lanes = data\.lanes;/, 'timeline rows must follow data.lanes so a line moved to the top stays there');
-  assert.match(src, /class: 'tlLane'[^\n]*draggable: can \? 'true'/, 'the row name cell must be draggable for editors');
-  assert.match(src, /function moveLane\(l, to\)[\s\S]*?change\(/, 'moving a row goes through change() (undo, draft, save)');
+  const part = src.slice(src.indexOf('// ---- the timeline ----'), src.indexOf('function flash(el)'));
+  assert.ok(part.length > 1000);
+  assert.doesNotMatch(part, /data\.lanes|\.steps\b|missionsOf/, 'the timeline must not read or change the world lines and steps');
+  assert.match(part, /class: 'tlGrip', draggable: 'true'/, 'the row grip must be draggable for editors');
+  assert.match(part, /function moveRow\(r, to\)[\s\S]*?change\(/, 'moving a row goes through change() (undo, draft, save)');
+  assert.doesNotMatch(src, /renderMap|olMap\b/, 'the world line map is gone');
   const css = readFileSync(new URL('../public/style.css', import.meta.url), 'utf8');
   assert.match(css, /body\.tlDragging \.tlNew\s*\{\s*visibility:\s*hidden;/,
-    'the add-step buttons must keep their space during a drag so the target row stays under the pointer');
+    'the add buttons must keep their space during a drag so the target row stays under the pointer');
 });

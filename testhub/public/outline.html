@@ -28,20 +28,21 @@
         <button class="btn ghost small hide" id="undo" type="button" title="Ctrl+Z" aria-label="撤销" data-en-aria-label="Undo" data-en="↶ Undo">↶ 撤销</button>
         <button class="btn ghost small hide" id="redo" type="button" title="Ctrl+Y" aria-label="重做" data-en-aria-label="Redo" data-en="↷ Redo">↷ 重做</button>
         <button class="btn ghost small hide" id="addLane" type="button" data-en="+ World line">＋ 新世界线</button>
+        <button class="btn ghost small hide" id="historyBtn" type="button" aria-expanded="false" aria-controls="historyBox" data-en="Version history">历史版本</button>
         <button class="btn ghost small" id="copy" type="button" data-en="Copy as text">复制为文字</button>
         <button class="btn ghost small hide" id="edit" type="button" aria-pressed="false" data-en="Edit">编辑</button>
+        <input type="text" id="saveNote" class="hide olSaveNote" maxlength="200" placeholder="改动说明（可空）" data-en-placeholder="What changed (optional)" aria-label="改动说明" data-en-aria-label="What changed">
         <button class="btn small hide" id="save" type="button" title="Ctrl+S" data-en="Save">保存</button>
       </span>
     </div>
     <p class="muted small" id="saved" role="status"></p>
     <div id="problem" class="stProblem hide" role="alert"></div>
+    <div id="historyBox" class="olMapBox hide">
+      <div class="row"><h3 class="olMapTitle" data-en="Version history">历史版本</h3><span id="historyInfo" class="muted small"></span></div>
+      <div id="history"></div>
+    </div>
     <p class="muted small hide" id="hint">
       <span data-en="Select a step to edit it. Drag ⠿ or use Alt + arrow keys to move it within or between lines. Delete removes the selected step. Ctrl+Z undoes a change and Ctrl+S saves. A local draft is kept as you type.">点任意一步就地修改 · 拖 ⠿ 或 <kbd>Alt</kbd>+方向键 移到别的位置、别的线 · <kbd>Delete</kbd> 删除选中的一步 · <kbd>Ctrl</kbd>+<kbd>Z</kbd> 撤销 · <kbd>Ctrl</kbd>+<kbd>S</kbd> 保存 · 打字即存本机草稿</span> · <span id="who" data-en="Group members can edit">同组成员都能改</span> <button class="btn ghost small danger hide" id="removeBook" type="button" data-en="Delete outline">删除这份大纲</button></p>
-    <div id="mapBox" class="olMapBox hide">
-      <div class="row"><h3 class="olMapTitle" data-en="World line map">世界线总图</h3><span id="mapInfo" class="muted small"></span></div>
-      <div id="map" class="olMapScroll"></div>
-      <p class="muted small" data-en="Arrows connect world lines. Each dot marks a step. A filled dot has a linked mission. Select a box to jump to that world line.">箭头表示哪条线接到哪条线；圆点是每一步，实心的已经写了关卡。点方框跳到那条线。</p>
-    </div>
     <div id="timeBox" class="olMapBox hide">
       <div class="row"><h3 class="olMapTitle" data-en="Timeline">时间线</h3><span id="timeInfo" class="muted small"></span></div>
       <p id="timeHelp" class="muted small"></p>
@@ -54,6 +55,7 @@
 <script src="/doc-language.js"></script>
 <script src="/ui.js"></script>
 <script src="/groups.js"></script>
+<script src="/outline-versions.js"></script>
 <script src="/outline.js"></script>
 </body>
 </html>

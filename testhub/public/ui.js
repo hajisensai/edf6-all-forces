@@ -80,10 +80,17 @@ function ago(at) {
   return new Date(at).toLocaleString(en ? 'en' : 'zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-// A textarea as tall as its text (CSSOM, which the page's style policy allows).
+// Fit a textarea to its text. Measuring needs height 'auto' for a moment, which shrinks the page and makes the browser
+// clamp the scroll position; put every scrolled box back afterwards, or typing in a tall box throws it out of view.
+// (Heights are set through the CSSOM, which the page's style policy allows.)
 function grow(t) {
+  const kept = [];
+  for (let el = t.parentElement; el; el = el.parentElement) if (el.scrollTop) kept.push([el, el.scrollTop]);
+  const x = window.scrollX, y = window.scrollY;
   t.style.height = 'auto';
   t.style.height = `${t.scrollHeight + 2}px`;
+  for (const [el, top] of kept) el.scrollTop = top;
+  if (window.scrollX !== x || window.scrollY !== y) window.scrollTo(x, y);
 }
 
 async function copyText(text) {
