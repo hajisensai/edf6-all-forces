@@ -1,6 +1,6 @@
 # EDF6VehicleCrew：NPC 开载具 / 开直升机，玩家随时顶替
 
-直接下载并运行 [Windows 在线安装器](https://edf6.fushi.moe/download/installer.exe)。它会从 Cloudflare 或 GitHub 分片下载正式包，校验后启动安装。需要手动下载 ZIP 或联机整合包时，打开[下载页](https://edf6.fushi.moe/download)。
+直接下载并运行 [Windows 在线安装器](https://edf6.fushi.moe/download/installer.exe)（[GitHub 备用直链](https://github.com/hajisensai/edf6-all-forces/releases/latest/download/EDF6AllForces-Setup.exe)）。它会从 Cloudflare 或 GitHub 分片下载正式包，校验后启动安装。需要手动下载 ZIP 或联机整合包时，打开[下载页](https://edf6.fushi.moe/download)。
 
 EDFModLoader 插件，只支持 EDF.dll TimeDateStamp `0x678CCB46`（当前 Steam 版）。版本不符或代码签名对不上时，
 插件只写一行 `REFUSED` 日志后自行退出，不改动游戏的任何内容。
