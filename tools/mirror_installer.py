@@ -114,12 +114,13 @@ def fetch_package(repo: str, release: dict, folder: Path, version: str) -> tuple
 
 
 def verify_public(site: str, expected: dict) -> None:
-    with testhub._open(urllib.request.Request(site + '/share/installer/manifest.json'), 60) as response:
+    headers = {'User-Agent': 'EDF6-release-CI', 'Accept-Encoding': 'identity'}
+    with testhub._open(urllib.request.Request(site + '/share/installer/manifest.json', headers=headers), 60) as response:
         manifest = json.load(response)
     if any(manifest.get(key) != expected[key] for key in ('slot', 'version', 'files')):
         raise ValueError('public installer manifest differs from the GitHub Release')
     for url, file in ((expected['files'][0]['url'], expected['files'][0]), ('/download/installer.exe', expected['files'][1])):
-        with testhub._open(urllib.request.Request(site + url, method='HEAD'), 60) as response:
+        with testhub._open(urllib.request.Request(site + url, headers=headers, method='HEAD'), 60) as response:
             if int(response.headers['Content-Length']) != file['size_bytes']:
                 raise ValueError(f'{url}: public download size differs from the GitHub Release')
 

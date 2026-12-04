@@ -64,6 +64,7 @@ class StableMirrorTest(unittest.TestCase):
 
                 def anonymous(request, timeout):
                     self.assertIsNone(request.get_header('Authorization'))
+                    self.assertEqual(request.get_header('User-agent'), 'EDF6-release-CI')
                     checks.append((request.get_method(), request.full_url))
                     if request.get_method() == 'GET':
                         return io.BytesIO(json.dumps(manifest).encode())
