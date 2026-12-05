@@ -109,6 +109,14 @@ def registry(table: str) -> list[tuple[str, str, str, str]]:
     text = srcscan.code(src('src/module_table.h'))
     start = text.index(f' {table}[]={{')
     body = text[text.index('\n', start):text.index('\n};', start)]
+    # The two macros add the profiling label after the function pointer. Follow the pointer, including its
+    # adapter, so the existing guards can inspect functions called by a registered wrapper.
+    if table in ('kTicks', 'kVehicleSteps'):
+        assert '#define PROFILE_WRAPPED(wrapper,fn) &wrapper<&fn>,#fn' in text
+        assert '#define PROFILE_DIRECT(fn) &fn,#fn' in text
+        body = re.sub(r'PROFILE_WRAPPED\(\s*(\w+)\s*,\s*([\w:]+)\s*\)', r'&\1<&\2>', body)
+        body = re.sub(r'PROFILE_DIRECT\(\s*([\w:]+)\s*\)', r'&\1', body)
+        assert 'PROFILE_' not in body, f'{table}: unrecognized profiling entry'
     entries = []
     for chunk in re.split(r'\n\s*(?=\{(?:IP|RP|TP|VP)::)', body):
         m = re.match(r'\{(?:IP|RP|TP|VP)::(k\w+),Id::(k\w+),(.*)\},?\s*$', chunk.strip(), re.S)

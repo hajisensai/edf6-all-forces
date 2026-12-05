@@ -53,7 +53,7 @@ SENDERS = [
 # The channels that send a target (any object, a player too): no ReadNativeObjectId in them, every object by EncodeNetRef.
 TARGET_SENDERS = [
     'src/qmark.cpp', 'src/gravity_net.cpp', 'src/command_net.cpp', 'src/ultimate.cpp', 'src/barrage.cpp',
-    'src/player_vehicle.cpp', 'src/enemy_control_action_native.cpp', 'src/enemy_control_target.cpp',
+    'src/enemy_control_action_native.cpp', 'src/enemy_control_target.cpp',
 ]
 # Every file that reads a NetId (file: what it names). None is a player: a player is named by EncodeNetRef alone.
 NETID_READERS = {
@@ -151,6 +151,12 @@ def main() -> int:
             fail(f'{rel}: a target read by ReadNativeObjectId: send it by EncodeNetRef (a player is its slot)')
         if 'EncodeNetRef(' not in code:
             fail(f'{rel}: no object sent by EncodeNetRef')
+    # PVEH sends the player's decision and variant, not a target object. Bind it to
+    # the requesting soldier and verify the resolving peer owns that same player.
+    pveh = code_only(read(root, 'src/player_vehicle.cpp'))
+    if ('PlayerRequesterOf(who,p.requester)' not in pveh or 'engine.Decide(p.requester,' not in pveh or
+            'ResolveNetRef(m.requester,NetLife::present,&who) && SenderOwns(who,puid)' not in pveh):
+        fail('src/player_vehicle.cpp: vehicle decision must use the requesting player reference and verify its sender')
     readers = set()
     for folder in ('src', 'autoturret'):
         for name in sorted(os.listdir(os.path.join(root, folder))):

@@ -499,6 +499,35 @@ void SpinProps(unsigned char* v,ULONGLONG ms) noexcept {
     }
 }
 
+bool PoseArsenalWings(unsigned char* v,float folded) noexcept {
+    constexpr const wchar_t* names[]={L"m101_wing_neg",L"m101_wing_pos"};
+    const unsigned char* inst=v+kModelInst506;
+    unsigned char* records[2];float binds[2][16];
+    for(int i=0;i<2;++i) {
+        records[i]=BoneRecord506(inst,names[i]);
+        if(!records[i] || !BoneBind506(inst,records[i],binds[i]))return false;
+    }
+    for(int i=0;i<2;++i) {
+        const float* bind=binds[i];
+        // The open bind stores the measured hinge turn in its x/y axes (salvo_model.py).
+        const float angle=-folded*std::atan2(bind[1],bind[0]),c=std::cos(angle),s=std::sin(angle);
+        float local[16];std::memcpy(local,bind,sizeof(local));
+        for(int k=0;k<4;++k){local[k]=c*bind[k]+s*bind[4+k];local[4+k]=-s*bind[k]+c*bind[4+k];}
+        std::memcpy(records[i]+kBoneLocal506,local,sizeof(local));
+    }
+    return true;
+}
+
+bool PoseArsenalRack(unsigned char* v,float extension) noexcept {
+    const unsigned char* inst=v+kModelInst506;
+    unsigned char* rec=BoneRecord506(inst,L"ab_dock");
+    float local[16];
+    if(!rec || !BoneBind506(inst,rec,local))return false;
+    local[13]-=extension;
+    std::memcpy(rec+kBoneLocal506,local,sizeof(local));
+    return true;
+}
+
 // A unit direction to `goal`.
 void Toward(const float* pos,const float* goal,float* out) noexcept {
     out[0]=goal[0]-pos[0];out[1]=goal[1]-pos[1];out[2]=goal[2]-pos[2];

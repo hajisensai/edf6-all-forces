@@ -493,6 +493,8 @@ struct CarrierState {
     ULONGLONG dock[kCarrierDrones];   // its drones: game ms each is ready (kDroneOut: out)
     struct Slot { std::uint64_t token=0,lastToken=0;bool pending=false,ordered=false;float order[3]{}; } transaction[kCarrierDrones];
     ULONGLONG launchAt;      // its last launch
+    ULONGLONG latchAt=0,latchUntil=0,releaseCueUntil=0;
+    bool latchPosed=false;
     int sorties;             // its launches left (kCarrierSorties)
     float order[3];          // the player flying it sent its drones here (PlayerLaunchDrone): they work round it,
     bool ordered;            // ...within kOrderRange, instead of round the carrier
@@ -502,6 +504,7 @@ struct CarrierState {
 struct DroneState {
     const void* mother;
     bool carried;
+    bool wingsPosed=false,recoveryCue=false;
     int slot;
     ULONGLONG blastAt;       // a charge: game ms it went (0: not yet)
     std::uint64_t token=0; // carrier slot's exact all-peer child transaction
@@ -899,6 +902,10 @@ void Thrusters(Jet& j,const Kind& k,unsigned char* v,float dt,ULONGLONG ms,float
 // The Arsenal Bird's propellers turned to where game time `ms` has them (jet_flight.cpp kPropNames): v any copy of it, run
 // here or on another machine, an NPC's or a player's (crew::JetPropellers, from HeliFrame).
 void SpinProps(unsigned char* v,ULONGLONG ms) noexcept;
+bool PoseArsenalWings(unsigned char* v,float folded) noexcept;
+bool PoseArsenalRack(unsigned char* v,float extension) noexcept;
+void ArsenalPose(Jet& j,ULONGLONG ms) noexcept;
+void ArsenalDockSound(const float* pos,bool capture) noexcept;
 // --- jet_hooks.cpp ---
 // The Arsenal Bird or an M101 (any copy, any machine: crew::JetPropellers): its flight body into the family's collision group.
 void ArsenalFamily(unsigned char* v) noexcept;
