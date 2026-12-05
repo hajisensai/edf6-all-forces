@@ -1,0 +1,44 @@
+"""EDF6 navigation's index file and its agreement with the stock unpartitioned ground attributes."""
+import struct
+import unittest
+
+import gamedir
+import nvmd
+
+
+class NavigationIndex(unittest.TestCase):
+    def test_generated_single_section(self):
+        data = nvmd.one_section()
+        self.assertEqual(len(data), 70)
+        nvmd.validate(data)
+        index = nvmd.read(data)
+        self.assertEqual(index.section_ids, (0,))
+        self.assertEqual(index.face_states[1], (0, 0, 0))
+
+    def test_refuses_invalid_file_and_wrong_section_id(self):
+        for offset, value in ((0, 0), (4, 0x120), (0x18, 0), (0x20, 0xffffffff), (0x28, 2)):
+            with self.subTest(offset=offset):
+                data = bytearray(nvmd.one_section())
+                struct.pack_into('<I', data, offset, value)
+                with self.assertRaises(ValueError):
+                    nvmd.read(data)
+        data = bytearray(nvmd.one_section())
+        struct.pack_into('<I', data, 66, 4)
+        with self.assertRaises(ValueError):
+            nvmd.validate(data)
+
+    @unittest.skipUnless(gamedir.find(), 'EDF6 archives unavailable')
+    def test_ordinary_ground_matches_both_stock_agent_sizes(self):
+        import edf41_maps
+        archives = edf41_maps.Archives(gamedir.find())
+        index = nvmd.read(nvmd.one_section())
+        for variant in ('NAVMESH', 'NAVMESH_H'):
+            with self.subTest(variant=variant):
+                stock = nvmd.read(archives.read(f'IG_TEST_BLUEFLD.{variant}.NVMD'))
+                self.assertEqual((stock.links, stock.last_link, stock.groups, stock.face_states),
+                                 (index.links, index.last_link, index.groups, index.face_states))
+                self.assertEqual(stock.section_ids, (0, 1, 2, 3))
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -57,6 +57,8 @@
 #include "player_slots.h"
 #include "weapon_equip.h"
 #include "weapon_records.h"
+#include "vehicle_request_ownership.h"
+#include "vehicle_request_selection.h"
 #include "soldier_classes.h"
 #include "zw_vehicle_gear.h"
 #include "runeblade_melee.h"
@@ -357,6 +359,67 @@ using UnlockFn=void(__fastcall*)(unsigned char*);
 using RowCountFn=std::uint32_t(__fastcall*)(void*);
 using GetRowFn=void*(__fastcall*)(void*,void*,std::uint32_t);
 
+// DLC entitlements are final at the first class-count query in 0xDC550. Its following slot loop
+// can now retain an equipped alias with a licensed source or discard one whose source was revoked.
+constexpr unsigned kDlcClassCountCall=0xDC7E5,kClassCount=0xE34D0;
+constexpr unsigned kApplyResult=0x2C76D0,kScriptApplyResultCall=0x70D865;
+constexpr unsigned kRequestHasContent=0xD92B0;  // HUiHQWeaponSelect calls this with the source row's content
+bool requestOwnershipInstalled=false;
+void FollowConfiguredRequestSlots(const SupportConfig& config) noexcept;
+void MirrorRequestRecords(unsigned char* gs) {
+    if(!gs || !Readable(gs+kCfg+kTableRef,8) || !At<void*>(gs+kCfg,kTableRef))return;
+    void* const cfg=gs+kCfg;
+    const auto count=reinterpret_cast<RowCountFn>(image+kRowCount)(cfg);
+    if(!count || count>WeaponRecordCapacity())return;
+    unsigned char* first=WeaponRecord(gs,0);
+    if(!first || !Readable(first,std::size_t{count}*kRecord,true))return;
+    alignas(8) unsigned char buffer[0x100]{};
+    const auto& config=SupportCfg();
+    using wlist::RequestKind;
+    const auto* mech=requestownership::Selected(RequestKind::mech,config);
+    const auto* ground=requestownership::Selected(RequestKind::vehicle,config);
+    const auto* crawler=requestownership::Selected(RequestKind::crawler,config);
+    requestownership::Mirror(wlist::kVehicleRequestAliases,count,[&](unsigned i){
+        reinterpret_cast<GetRowFn>(image+kGetRow)(cfg,buffer,i);
+        return requestownership::Row{At<const wchar_t*>(buffer,0),At<int>(buffer,0x28)};
+    },[&](unsigned i){return first+std::size_t{i}*kRecord;},
+    [&](int content){return reinterpret_cast<bool(__fastcall*)(void*,int)>(image+kRequestHasContent)(gs,content);},
+    [&](const auto& pair){return &pair==mech || &pair==ground || &pair==crawler;});
+
+    if(At<unsigned char*>(image,0x20B2890)!=gs)return;  // a reset can initialize a GS before it is published
+    FollowConfiguredRequestSlots(config);
+}
+void FollowConfiguredRequestSlots(const SupportConfig& config) noexcept {
+    // These are the two vehicle slots in SoldierInit. Only a slot holding our alias can follow an edit.
+    // Equip enforces category, ownership, level cap and duplicate rules. An illegal/empty configuration
+    // returns the slot to its normal "no equipment" row, just as the native equipped-row cleanup does.
+    for(int who=0;who<wequip::kPlayers;++who)for(const int cls:{0,2}) {
+        const int slot=cls==0 ? 3 : 4;
+        std::array<int,wlist::kSlotsMost> equipped{};
+        wequip::RowFacts current{};
+        if(!wequip::ReadEquipped(who,cls,&equipped) || !wequip::ReadRow(equipped[slot],&current))continue;
+        if(!requestownership::AliasOf(current.id))continue;
+        const wchar_t* active=requestownership::EffectiveId(current.id,config);
+        const int target=active ? wequip::FindRow(active) : -1;
+        if(target>=0 && wequip::Owned(target)) {
+            if(target==equipped[slot] || wequip::Equip(who,cls,slot,target).written)continue;
+        }
+        wequip::Equip(who,cls,slot,wequip::FindRow(cls==0 ? L"aSupportNone" : L"eVehicleNone"));
+    }
+}
+void RefreshRequestRecords(unsigned char* gs) noexcept {
+    __try { MirrorRequestRecords(gs); }
+    __except(EXCEPTION_EXECUTE_HANDLER){Log("CUSTOMREQ unable to read the weapon records");}
+}
+std::uint32_t __fastcall DlcClassCountHook(unsigned char* cfg) {
+    RefreshRequestRecords(cfg-kCfg);
+    return reinterpret_cast<RowCountFn>(image+kClassCount)(cfg);
+}
+void __fastcall ResultWeaponsHook(void* result) {
+    reinterpret_cast<void(__fastcall*)(void*)>(image+kApplyResult)(result);
+    RefreshRequestRecords(At<unsigned char*>(image,0x20B2890));
+}
+
 // Whether a weapon table row's name is one of ours (kCallRows): exactly, so a retired row (EDF6VC_RETIRED_*,
 // an uninstall's placeholder) or another mod's row is never made owned.
 bool IsCallRow(const wchar_t* name) noexcept {
@@ -428,7 +491,7 @@ int GrantAll(unsigned char* gs) noexcept {
     for(std::uint32_t id=0;id<n;++id) {
         reinterpret_cast<GetRowFn>(image+kGetRow)(table,row,id);
         const auto name=At<const wchar_t*>(row,0);
-        if(!name || !Readable(name,sizeof(wchar_t)*16) || ported::Placeholder(name))continue;
+        if(!name || !Readable(name,sizeof(wchar_t)*16) || ported::Placeholder(name) || requestownership::AliasOf(name))continue;
         ported::OwnMax(WeaponRecord(gs,id));
     }
     reinterpret_cast<UnlockFn>(image+kClampStars)(gs);
@@ -486,6 +549,19 @@ bool InstallOwnership(bool& script) noexcept {
         Log("CALLS ownership: %s at %X",changed ? "half patched" : "not patched",sites[i]);
     }
     return ok;
+}
+
+bool InstallRequestOwnership() noexcept {
+    // The DLC class-count call follows the acquire=3 revocation loop. The script's result call gives
+    // picked-up weapons their owned flags and stars before returning to the rewards/save flow.
+    const unsigned char dlc[]={0x33,0xff,0x48,0x8b,0xce,0xe8,0xe6,0x6c,0x00,0x00,0x85,0xc0};
+    const unsigned char result[]={0x45,0x32,0xff,0xe8,0x66,0x9e,0xbb,0xff,0x84,0xdb};
+    const unsigned char content[]={0x4c,0x8b,0x81,0xe0,0x00,0x00,0x00,0x49,0x8b,0xc8};
+    if(!Matches(kDlcClassCountCall-5,dlc,sizeof(dlc)) || !Matches(kScriptApplyResultCall-3,result,sizeof(result))
+       || !Matches(kRequestHasContent,content,sizeof(content)))return false;
+    bool changed=false;
+    return RedirectCall(image+kDlcClassCountCall,image+kClassCount,reinterpret_cast<void*>(&DlcClassCountHook),changed)
+        && RedirectCall(image+kScriptApplyResultCall,image+kApplyResult,reinterpret_cast<void*>(&ResultWeaponsHook),changed);
 }
 
 }  // namespace
@@ -675,6 +751,8 @@ bool InstallAirstrikes() noexcept {
     __try {
         bool script=false;
         const bool owned=InstallOwnership(script);
+        requestOwnershipInstalled=InstallRequestOwnership();
+        Log("HOOK custom vehicle request ownership=%d",requestOwnershipInstalled);
         SetSoldierClassWeaponsHooked(owned);   // both 0xDC550 entries: the new classes' defaults owned before every pass
         SetMissionPackSaveHook(script);   // a mission pack is owned only while its saves are marked (edf5campaign.cpp Ours)
         // The stock radio calls (bombers, Vesta, Phobos, the satellites) are left wholly native: no support of the plugin's
@@ -689,5 +767,8 @@ bool InstallAirstrikes() noexcept {
 void ResetAirstrikes() noexcept {
     for(auto& b:bombs)b=Bomb{};
     bombCount=0;
+}
+void requestownership::RefreshConfiguredRequests() noexcept {
+    if(requestOwnershipInstalled)RefreshRequestRecords(At<unsigned char*>(image,0x20B2890));
 }
 }  // namespace crew

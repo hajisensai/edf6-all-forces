@@ -15,6 +15,13 @@
 #include <new>
 #include <vector>
 
+namespace crew::scars {
+struct Buffer {
+    Microsoft::WRL::ComPtr<ID3D11Buffer> vertices,indices;
+    ID3D11Device* owner=nullptr; // the vertex buffer keeps its device alive
+};
+}
+
 namespace crew::gpufx {
 namespace {
 
@@ -250,6 +257,47 @@ float SceneDistance(float2 px) {
     return abs((Proj._43 - d * Proj._44) / den);
 }
 
+struct BurnVertex {
+    float4 clip : SV_Position;
+    float3 ground : TEXCOORD0;
+    float cameraZ : TEXCOORD1;
+    nointerpolation uint sampled : TEXCOORD2;
+};
+BurnVertex BurnVs(float4 v : POSITION) {
+    BurnVertex o;
+    float4 eye=mul(float4(v.xyz,1.0),View);
+    o.clip=mul(eye,Proj);
+    o.cameraZ=eye.z;
+    o.sampled=asuint(v.w)>>31;
+    o.ground=float3(v.xz,abs(v.w));
+    return o;
+}
+float BurnHash(float2 p) {
+    uint h=asuint((int)p.x)*73856093u ^ asuint((int)p.y)*19349663u;
+    h^=h>>16;h*=0x7FEB352Du;h^=h>>15;
+    return (float)(h>>8)*(1.0/16777216.0);
+}
+float BurnNoise(float2 p) {
+    float2 f=frac(p);f=f*f*(3.0-2.0*f);
+    float2 i=floor(p);
+    return lerp(lerp(BurnHash(i),BurnHash(i+float2(1,0)),f.x),
+                lerp(BurnHash(i+float2(0,1)),BurnHash(i+1.0),f.x),f.y);
+}
+float4 BurnPs(BurnVertex i) : SV_Target0 {
+    // Require the same surface in the opaque depth buffer. This covers both depth conventions and an
+    // occluding vehicle, bridge or soldier wins the test. Four D24 steps accommodate transform rounding.
+    float scene=Depth.Load(int3(int2(i.clip.xy),0));
+    if(i.sampled!=0u) {
+        // Sampled static collision and visible geometry can differ slightly (grass, rounded model vertices).
+        // Project only in a narrow band round the sampled surface; keep foreground vehicles and empty sky clean.
+        if(abs(SceneDistance(i.clip.xy)-abs(i.cameraZ))>0.20)discard;
+    } else if(abs(scene-i.clip.z)>max(2.4e-7,abs(i.clip.z)*4.8e-7))discard;
+    float coarse=BurnNoise(i.ground.xy*0.8);
+    float fine=lerp(BurnNoise(i.ground.xy*6.0),0.5,saturate(length(fwidth(i.ground.xy))*6.0));
+    float coverage=saturate(i.ground.z*3.2)*(0.35+0.25*coarse+0.18*fine);
+    return float4(0.014*coverage,0.008*coverage,0.004*coverage,coverage);
+}
+
 // The efs PS 0x1D0: texel times colour, its glow floor (Sys[37]) and fog (Sys[36]) from the VS's terms; drawn
 // premultiplied (the stock SRC_ALPHA blends). Its depth test (LESS / LESS_EQUAL against the scene depth, no write)
 // against the depth copy.
@@ -428,6 +476,21 @@ SV ShapeVs(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     float4 cc = mul(float4(cv, 1.0), Proj);
     if (cc.w > 1e-4) o.extra.xy = ViewRect.xy + (cc.xy / cc.w * float2(0.5, -0.5) + 0.5) * ViewRect.zw;
     float3 vp = cv;
+    if (s.type == 8u) {
+        // Bound the sphere by the projections of its view-space box; a sphere crossing the camera plane can
+        // fill the view even when its centre is behind the camera. The pixel shader tests the actual shell.
+        float radius=s.p.x;
+        float2 corner=c;
+        if(cc.w+radius<=0.0)corner=2.0;
+        else if(cc.w>radius+0.01) {
+            float2 bound=radius*(abs(float2(Proj._11,Proj._22))+
+                        abs(float2(Proj._11*cv.x,Proj._22*cv.y))/cc.w)/(cc.w-radius);
+            corner=clamp(cc.xy/cc.w+c*bound,-1.0,1.0);
+        }
+        o.pos=float4(corner,0.5,1.0);
+        o.vpos=cv;
+        return o;
+    }
     if (s.type == 1u || s.type == 5u || s.type == 6u) {
         // In the shape's own plane; the rune's and the arc's glow reach a little past their radius.
         float g = s.type == 5u ? 1.0 : 1.12;
@@ -717,10 +780,33 @@ float4 ShapeCrack(Shape s, SV i) {
     return float4(emit, saturate(burn));
 }
 
+)hlsl"
+R"hlsl(
+float4 ShapeShield(Shape s, SV i) {
+    float2 ndc=(i.pos.xy-ViewRect.xy)/ViewRect.zw*float2(2.0,-2.0)+float2(-1.0,1.0);
+    float z=Proj._34<0.0 ? -1.0 : 1.0;
+    float3 ray=normalize(float3((ndc-z*float2(Proj._31,Proj._32))/float2(Proj._11,Proj._22),z));
+    float3 centre=i.centre.xyz;
+    float along=dot(ray,centre);
+    float3 offset=centre-along*ray;
+    float radius=s.p.x;
+    float chord2=radius*radius-dot(offset,offset);
+    if(chord2<=0.0)return 0;
+    float chord=sqrt(chord2);
+    float hit=along-chord;
+    if(hit<=0.0)hit=along+chord;  // inside the shield: see the exit surface
+    if(hit<=0.0)return 0;
+    float rim=pow(saturate(1.0-chord/radius),2.0);
+    float alpha=(0.085+0.52*rim)*s.fade*ShapeVisible(i.pos.xy,abs(hit*ray.z),s.soft);
+    float3 tint=lerp(float3(0.07,0.45,0.93),float3(0.52,1.1,1.7),rim);
+    return float4(tint*alpha,alpha);
+}
+
 float4 ShapePs(SV i) : SV_Target0 {
     Shape s = Shapes[i.id];
     float aa = length(fwidth(i.local.xy));   // outside the branches (one gradient for all kinds)
     float4 o = 0.0;
+    if(s.type==8u)return ShapeShield(s,i);
     [branch] if (s.type == 0u) o = ShapeGlow(s, i);
     else if (s.type == 1u) o = ShapeRune(s, i, aa);
     else if (s.type == 2u) o = ShapeBeam(s, i);
@@ -861,6 +947,57 @@ struct Renderer::Impl final {
     D3D11_TEXTURE2D_DESC sceneDesc{};
     DXGI_FORMAT sceneFormat=DXGI_FORMAT_UNKNOWN;
     bool failed=false;
+    bool burnTried=false;
+    ComPtr<ID3D11VertexShader> burnVs;
+    ComPtr<ID3D11PixelShader> burnPs;
+    ComPtr<ID3D11InputLayout> burnLayout;
+
+    void DrawScars(ID3D11DeviceContext* ctx,const scars::Visible& patches) {
+        if(!burnTried) {
+            burnTried=true;
+            ComPtr<ID3DBlob> v,p;
+            const D3D11_INPUT_ELEMENT_DESC elem={"POSITION",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0};
+            if(Compile("BurnVs","vs_5_0",v) && Compile("BurnPs","ps_5_0",p) &&
+               SUCCEEDED(device->CreateVertexShader(v->GetBufferPointer(),v->GetBufferSize(),nullptr,&burnVs)) &&
+               SUCCEEDED(device->CreatePixelShader(p->GetBufferPointer(),p->GetBufferSize(),nullptr,&burnPs)))
+                device->CreateInputLayout(&elem,1,v->GetBufferPointer(),v->GetBufferSize(),&burnLayout);
+        }
+        if(!burnLayout)return;
+        ctx->VSSetShader(burnVs.Get(),nullptr,0);
+        ctx->PSSetShader(burnPs.Get(),nullptr,0);
+        ctx->IASetInputLayout(burnLayout.Get());
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->OMSetDepthStencilState(noDepth.Get(),0);
+        static_assert(sizeof(scars::Vertex)==16,"POSITION is float4 (xyz, depth)");
+        constexpr UINT stride=sizeof(scars::Vertex),offset=0;
+        static_assert(sizeof(scars::Patch::Index)==4,"R32_UINT terrain scar indices");
+        for(const auto& p:patches) {
+            if(p->vertices.empty() || p->vertices.size()>UINT_MAX/stride || p->indices.empty() ||
+               p->indices.size()>UINT_MAX/sizeof(scars::Patch::Index))continue;
+            if(!p->gpu || p->gpu->owner!=device.Get()) {
+                auto buffer=std::make_shared<scars::Buffer>();
+                D3D11_BUFFER_DESC d{};
+                d.ByteWidth=static_cast<UINT>(p->vertices.size())*stride;
+                d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+                const D3D11_SUBRESOURCE_DATA data{p->vertices.data(),0,0};
+                if(FAILED(device->CreateBuffer(&d,&data,&buffer->vertices)))continue;
+                d.ByteWidth=static_cast<UINT>(p->indices.size()*sizeof(scars::Patch::Index));d.BindFlags=D3D11_BIND_INDEX_BUFFER;
+                const D3D11_SUBRESOURCE_DATA faces{p->indices.data(),0,0};
+                if(FAILED(device->CreateBuffer(&d,&faces,&buffer->indices)))continue;
+                buffer->owner=device.Get();p->gpu=std::move(buffer);
+            }
+            ID3D11Buffer* vb=p->gpu->vertices.Get();
+            ctx->IASetVertexBuffers(0,1,&vb,&stride,&offset);
+            ctx->IASetIndexBuffer(p->gpu->indices.Get(),DXGI_FORMAT_R32_UINT,0);
+            ctx->DrawIndexed(static_cast<UINT>(p->indices.size()),0,0);
+        }
+        ID3D11Buffer* empty=nullptr;
+        ctx->IASetVertexBuffers(0,1,&empty,&stride,&offset);
+        ctx->IASetIndexBuffer(nullptr,DXGI_FORMAT_UNKNOWN,0);
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        ctx->VSSetShader(vs.Get(),nullptr,0);
+    }
 
     ~Impl() noexcept { if(compilerModule)FreeLibrary(compilerModule); }
 
@@ -1419,6 +1556,7 @@ bool Renderer::Draw(ID3D11DeviceContext* context,ID3D11Texture2D* depth,unsigned
         context->VSSetShaderResources(0,1,&pv);
         ID3D11ShaderResourceView* dv=s.depthView.Get();
         context->PSSetShaderResources(2,1,&dv);
+        if(view.scars && !view.scars->empty())s.DrawScars(context,*view.scars);
         ID3D11SamplerState* sm[]={s.sampler.Get(),s.samplerWrap.Get()};
         context->PSSetSamplers(0,2,sm);
         // The stock lighting, for the lit batches: borrowed buffers and views, bound read-only.

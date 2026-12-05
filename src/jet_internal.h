@@ -511,6 +511,7 @@ struct DroneState {
     dronestrafe::Leg runLeg=dronestrafe::Leg::open;
     float runLead=0.0f;
     int runs=0;
+    dronestrafe::PassObservation observation;
 };
 // The Primer creatures' (primer.cpp). A centipede: the ones ahead of it and behind it in a long one (their
 // entries' control blocks, nullptr: none), the tail it makes for to join, the trail it leaves (kPrimerTrail samples
@@ -914,6 +915,7 @@ struct Arms {
     float gunSpeed,gunGravity,gunRange,missileRange;
     std::int32_t guns,missiles,locked,bombs;
     bool hasGun,hasMissile,hasRocket;   // hasRocket: a rocket store (StoreRole::rocket), spent or not
+    bool gunHeld;   // a gun's native weapon update actually latched its trigger on the last frame
     Store stores[kMostStores];
     int storeCount,pick;     // pick: the missile store PickStore chose (-1: none, or no stores: the stock fire byte)
     int rocket;              // the rocket store with rounds left (StoreRole::rocket), or -1

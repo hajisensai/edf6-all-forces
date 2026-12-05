@@ -107,6 +107,9 @@ struct Bullet {
     // reference of its own, FireMade takes it). Used for a bullet living longer than one frame (edf41_bullet_model_logic.h
     // PlanOf); null: a model-less bullet of such a class leaves the per-frame model list.
     void* model=nullptr;
+    // A live firing weapon, borrowed for this Fire call only. Use its loaded AmmoModel resource to build a fresh
+    // render instance for this projectile. The weapon itself and its displayed pose are never retained.
+    const unsigned char* modelWeapon=nullptr;
     const SgoNode* custom=nullptr;// +0xE8 (tag +0xF8 = 1); must outlive the bullet (Persist)
     // (added for UfoMother301) the hit sound: InitParam +0x100 is a SePreset (the constructor 0x1001D0 inits it with 0x7B3200;
     // a weapon's key 14 fills it by SEPRESET name, 0x6CEF81), played where the bullet hits. 4.1 fills its +0xB0 the same way.

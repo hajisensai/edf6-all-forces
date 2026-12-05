@@ -193,7 +193,7 @@ void Vehicles() {
         for(int r=0;r<kGroundRequestCount;++r)if(GroundFamilyOfRequest(r)==fam && (top<0 || kGroundRequests[r].cents>kGroundRequests[top].cents))top=r;
         g.ground=GroundStock(top);
         Expect(VehicleFileOf(gb,g,false,b,96)>0 && !std::wcsncmp(b,L"OBJECT\\",7) &&
-               !std::wcscmp(b+7,kGroundHulls[GroundHullOf(g.ground)].file),"a loaded ground body: its request's hull file");
+               !std::wcsncmp(b+7,L"EDF6VC_MENU_",12) && !std::wcscmp(b+19,kGroundHulls[GroundHullOf(g.ground)].file),"a loaded ground body: its request's hull file");
         int other=-1;
         for(int h=0;h<kGroundHullCount && other<0;++h)
             if(h!=GroundHullOf(g.ground) && GroundHullAllowed(h,g.ground.request) && std::wcscmp(kGroundHulls[h].file,kGroundHulls[GroundHullOf(g.ground)].file))other=h;
@@ -201,9 +201,9 @@ void Vehicles() {
         Expect(other>=0 || fam==GroundFamily::crawler,"another hull to pick");
         if(other>=0)g.ground=GroundWithHull(g.ground,other);
         const int shown=GroundHullOf(g.ground);
-        Expect(VehicleFileOf(gb,g,true,b,96)>0 && !std::wcsncmp(b,L"app:/object/",12) && !_wcsicmp(b+12,kGroundHulls[shown].file),
+        Expect(VehicleFileOf(gb,g,true,b,96)>0 && !std::wcsncmp(b,L"app:/object/",12) && !std::wcsncmp(b+12,L"edf6vc_menu_",12) && !_wcsicmp(b+24,kGroundHulls[shown].file),
                "the picked hull's file, as the path");
-        Expect(VehicleFileOf(gb,false,b,96)>0 && !std::wcscmp(b+7,VehicleBodyOf(gb)->base) && !VehicleJet(gb),"stock: the body's base, not a jet");
+        Expect(VehicleFileOf(gb,false,b,96)>0 && !std::wcsncmp(b+7,L"EDF6VC_MENU_",12) && !std::wcscmp(b+19,VehicleBodyOf(gb)->base) && !VehicleJet(gb),"stock: the body's base, not a jet");
     }
     Expect(VehicleFileOf(VehicleBody::strike,tank,false,b,96)==0 && b[0]==0,"a loadout of another body: none");
     Expect(VehicleFileOf(VehicleBody::rmultirole,false,b,96)>0 && !std::wcscmp(b,L"OBJECT\\EDF6VC_FLY_MULTIROLE.SGO"),"jet file under Mods");
@@ -216,13 +216,14 @@ void Vehicles() {
         const bool unified=!row.tank && !IsPartsBody(row.body);
         Expect(VehicleUnified(row.body) && VehicleJet(row.body)==unified,"every body unified, the jets on the jet CAS");
         Expect(VehicleFileOf(row.body,false,f,96)>0 && VehicleFileOf(row.body,true,q,96)>0,"every body has a file");
-        Expect(!std::wcscmp(f+7,row.base) && std::wcslen(q+12)==std::wcslen(row.base),"the file and the path name its base");
+        Expect(!std::wcscmp(f+(IsGroundBody(row.body) ? 19 : 7),row.base) && std::wcslen(q+(IsGroundBody(row.body) ? 24 : 12))==std::wcslen(row.base),"the file and the path name its base");
     }
-    const DescOverride o=VehicleOverride();
-    Expect(o.cls==kRangerClass && o.weaponCount==0,"a vehicle: Ranger class, no weapons");
+    const DescOverride o=VehicleOverride(747);
+    Expect(o.cls==kRangerClass && o.weaponCount==1,"a vehicle supplies the native hand model slot");
     unsigned char d[kDescSize];std::memset(d,0xCD,sizeof(d));
     RewriteDesc(d,o);
-    Expect(Int(d,kDescWeaponCount)==0 && Int(d,kDescOutfit)==kSentinelOutfit && d[kDescWeapons]==0xCD,"its Desc: no weapons written");
+    Expect(Int(d,kDescWeaponCount)==1 && Int(d,kDescWeapons)==747 && Int(d,kDescOutfit)==kVehicleOutfit &&
+           kVehicleOutfit!=kSentinelOutfit,"a vehicle overwrites the previous weapon row and tags its loaded model");
     // The planner: a vehicle is its own model (one build), no colour messages; soldier -> vehicle -> soldier rebuilds.
     Plan p;Want w;Shown s;float c0[4]={},c1[4]={};s.colour[0]=c0;s.colour[1]=c1;
     w.on=true;w.kind=SupportWeapon::rifle;

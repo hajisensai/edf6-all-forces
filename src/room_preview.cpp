@@ -18,6 +18,7 @@
 #include "room_preview.h"
 #include "room_preview_logic.h"
 #include "preview_camera.h"
+#include "fp_view.h"
 #include "code_signatures.h"
 #include "scene.h"
 #include "edf/memory.h"
@@ -40,7 +41,7 @@ constexpr std::size_t kWeaponRow=0xE1BA0;        // (GS+0x130, const wchar_t* na
 constexpr std::size_t kPlayerOutfit=0xD8700;     // (GS, player) -> outfit
 constexpr std::size_t kGsTables=0x130,kGsClass=0x6E90,kGsPlayerStride=0x3E60;
 // The view.
-constexpr std::size_t kViewAsync=0xD0,kViewPlayer=0x2AC,kViewShownColour=0x158,kViewShownOutfit=0x178,kViewShownClass=0x180,
+constexpr std::size_t kViewAsync=0xD0,kViewPlayer=0x2AC,kViewHandCount=0x150,kViewShownColour=0x158,kViewShownOutfit=0x178,kViewShownClass=0x180,
     kViewYaw=0x2A4,kViewZoom=0x308,kViewHidden=0x3EC;
 constexpr std::size_t kViewCamera[4]={0x2C0,0x2D0,0x2E0,0x2F0};
 constexpr unsigned kMsgBuild=3,kMsgColour=5,kMsgLock=8,kMsgUnlock=9;
@@ -145,10 +146,32 @@ bool Send(unsigned char* view,unsigned id,void* payload) noexcept {
 
 // --- The placement: the model matrix the update hands SetWorldMatrix (UI thread, inside the view's update) ---
 using WorldMatrixFn=void*(__fastcall*)(void*,const float*);
-ModelFrame FrameOf(VehicleBody body) noexcept {
-    // A soldier ~1.8 m with its feet at the origin; a vehicle framed by the size VehicleScale gives it (L, as there).
-    const float scale=body==VehicleBody::none ? 1.f : VehicleScale(body);
-    return {1.8f*scale,0.9f*scale};
+// 0x1100B90 sets bone zero's world matrix. 0x11005E0 builds the culling box from the
+// instance's bounded bones. Measure these in bone zero's coordinates before replacing
+// its matrix, so the last turntable angle or position does not feed into the framing.
+bool PreviewBounds(const void* instance,VehicleBounds& bounds) noexcept {
+    const auto* skel=static_cast<const unsigned char*>(instance);
+    const auto* bones=At<const unsigned char*>(skel,0x10);
+    const auto count=At<std::int64_t>(skel,0x20);
+    if(!bones || count<=0 || count>65536)return false;
+    constexpr std::size_t stride=0x110,world=0xB0;
+    fpview::M4 root,box;
+    std::memcpy(&root,bones+world,sizeof(root));
+    const auto readBox=[&](int i,fpview::BoneBox& out) {
+        const auto* bone=bones+static_cast<std::size_t>(i)*stride;
+        if(!bone[0x09])return false;
+        std::memcpy(&out.world,bone+world,sizeof(out.world));
+        std::memcpy(out.half,bone+0xF0,sizeof(out.half));
+        std::memcpy(out.centre,bone+0x100,sizeof(out.centre));
+        return true;
+    };
+    if(!fpview::FrameBoundsFrom(root,static_cast<int>(count),readBox,&box))return false;
+    for(int axis=0;axis<3;++axis) {
+        const float extent=box.m[axis*5],centre=box.m[12+axis];
+        bounds.lo[axis]=centre-extent;
+        bounds.hi[axis]=centre+extent;
+    }
+    return true;
 }
 // The squad's columns now (0: no squad, the index-0 view fills the rect).
 int SquadColumns() noexcept {
@@ -167,6 +190,10 @@ void* __fastcall WorldMatrix(void* obj,const float* m) {
     const auto set=reinterpret_cast<WorldMatrixFn>(image+kSetWorldMatrix);
     unsigned char* view=ui.updating;
     const int slot=SlotOf(view);
+    // After native animation setup, before 0x941940 poses the held weapon and 0x93D1D1 reads its grip
+    // bone. A vehicle has no such bone. The draw snapshot copies this count too; the next build replaces it.
+    if(slot==0 && At<std::int32_t>(view,kViewShownOutfit)==kVehicleOutfit)
+        Put<std::int32_t>(view,kViewHandCount,0);
     if(!ui.place.on || slot<0)return set(obj,m);
     Matrix4 placed;
     bool ours=false;
@@ -175,9 +202,18 @@ void* __fastcall WorldMatrix(void* obj,const float* m) {
         ours=scene && obj==At<unsigned char*>(scene,kSceneModel)+kModelMatrix;
         const int columns=SquadColumns();
         if(ours && slot>0 && columns<=slot)ours=false;   // a made view past the squad's columns (killed this frame)
-        if(ours)placed=Place(columns ? SquadRectOf(ui.place.rect,columns,slot) : ui.place.rect,ui.place.camera,
-                             FrameOf(slot==0 && ui.want.on ? ui.want.body : VehicleBody::none),At<float>(view,kViewYaw),
-                             ui.place.aspect);
+        if(ours) {
+            const auto rect=columns ? SquadRectOf(ui.place.rect,columns,slot) : ui.place.rect;
+            const float yaw=At<float>(view,kViewYaw);
+            const auto body=slot==0 && ui.want.on ? ui.want.body : VehicleBody::none;
+            VehicleBounds bounds;
+            if(IsGroundBody(body) && At<std::int32_t>(view,kViewShownOutfit)==kVehicleOutfit && PreviewBounds(obj,bounds))
+                placed=PlaceVehicle(rect,ui.place.camera,bounds,yaw,ui.place.aspect);
+            else {
+                const float scale=body==VehicleBody::none ? 1.f : VehicleScale(body);
+                placed=Place(rect,ui.place.camera,{1.8f*scale,0.9f*scale},yaw,ui.place.aspect);
+            }
+        }
     } __except(EXCEPTION_EXECUTE_HANDLER){ours=false;}
     if(ours && slot==0){placedMatrix=placed;ui.placedAspect=ui.place.aspect;ui.drawnAt=ui.frames;ui.drawn=true;}
     return set(obj,ours ? &placed.m[0][0] : m);
@@ -292,7 +328,9 @@ bool SetOverride(int slot,const PreviewSpec& spec) noexcept {
         if(!spec.load.On() && !Present(file,said[static_cast<int>(spec.body)]))return false;
         if(spec.load.On() && !Generated(file))return false;
         if(VehicleJet(spec.body) && !Present(kJetMenuCas,saidCas))return false;
-        ov=VehicleOverride();
+        const int rifle=WeaponRow(MenuWeaponsOf(SupportWeapon::rifle).name[0]);
+        if(rifle<0)return false;
+        ov=VehicleOverride(rifle);
     } else {
         if(!SoldierFileOf(spec.kind,spec.leader,false,file,std::size(file)) || !SoldierFileOf(spec.kind,spec.leader,true,path,std::size(path)))
             return false;

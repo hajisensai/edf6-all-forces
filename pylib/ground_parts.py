@@ -10,8 +10,8 @@ Two families, never mixed (the player: 车辆是车辆的，蜘蛛车是蜘蛛�
 EMC, the Kepler and the plugin's tracked combat vehicles; not the X-series, not the cars / trucks / emplacements / the
 drill) and 'crawler' (the Depth Crawler). Each request, hull, weapon and engine is one family's.
 
-  request   one of REQUESTS: the stock request this loadout replaces (only a call of that very request gets it); its armour
-            ([0] of its setup) and its level stay the request's
+  request   one of REQUESTS: the template for the separate custom equipment. Its armour (setup[0]) and level
+            determine the vehicle's starting values and the parts available.
   hull      one of HULLS (the model, its class, its weapon rows, its movement block), - the request's own
   slots     four, each the hull's (Hull.slots: which rows, Hull.accepts: which weapon mounts); - the hull's own weapon
             there (Hull.stock; a slot the hull lacks stays -). A plugin hull's weapons are its own (no slot accepts any:

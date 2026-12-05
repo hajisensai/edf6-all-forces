@@ -435,23 +435,43 @@ def split(hkt: bytes, on: dict[str, list[np.ndarray | None]]) -> tuple[hkfile.Ta
         marks = on[name]
         if len(marks) != len(comp.instances):
             raise ValueError(f'{name}: {len(marks)} instance marks for {len(comp.instances)} instances')
-        meshes: list[hkcms_build.Mesh] = []
+        original = body.shape.value['instances']['elements'].target
+        so = b.string_object(_text_of(body, name, k))
+        shapes, domains, bits, sources = [], [], [], []
         cut = 0
-        for c, mark in zip(comp.instances, marks):
-            tri, val = c.triangles(), c.triangle_values()
-            if not len(tri):
-                continue
+        for i, (c, mark) in enumerate(zip(comp.instances, marks)):
             if mark is None:
-                meshes += _meshes(tri, val)
+                sh = original[i]['shape'].target
+                shapes.append(sh)
+                domains.append(c.domain)
+                bits.append(sh.value['numShapeKeyBits'].int())
+                sources.append(i)
                 continue
+            tri, val = c.triangles(), c.triangle_values()
             if len(mark) != len(tri):
                 raise ValueError(f'{name}: {len(mark)} triangle marks for {len(tri)} triangles')
             if not mark.any() or mark.all():
                 raise ValueError(f'{name}: an instance to cut is all on one side')
             cut += 1
-            meshes += _meshes(tri[mark], val[mark]) + _meshes(tri[~mark], val[~mark])
-        body.set_shape(_compound(b, meshes, _text_of(body, name, k)))
-        done.append(Split(name, len(comp.instances), len(meshes), cut))
+            meshes = _meshes(tri[mark], val[mark]) + _meshes(tri[~mark], val[~mark])
+            trees = hkcms_build.section_trees([(m.boxes, m.domain) for m in meshes])
+            for m, tree in zip(meshes, trees):
+                shapes.append(b.mesh(m, so, tree))
+                domains.append(m.domain)
+                bits.append((m.max_key + 1).bit_length())
+                sources.append(i)
+        if not 0 < len(shapes) < MAX_INSTANCES:
+            raise ValueError(f'{name}: {len(shapes)} instances after splitting')
+        compound = b.compound(shapes, domains, bits, so)
+        elements = compound.value['instances']['elements'].target
+        for i, source in enumerate(sources):
+            # Keep the stock instance's tags, enable/filter flags and transform. Its index
+            # in the new compound's acceleration tree belongs to the newly built layout.
+            original.copy_element(source, elements, i)
+            elements[i]['shape'].set_target(shapes[i])
+            elements[i]['leafIndex'].set_int(0xFFFF)
+        body.set_shape(compound)
+        done.append(Split(name, len(comp.instances), len(shapes), cut))
     return tf, done
 
 

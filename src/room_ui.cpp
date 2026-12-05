@@ -282,8 +282,6 @@ struct State {
     roompreview::ViewRect placedRect{};
     roompreview::ViewCamera placedView{};
     Switches switches{};
-    rm::UnitSpec specs[rm::kMostUnits]{};
-    int specCount=0;
     Written written{};
     bool armoryTake=false;         // armory.h Frame this frame: 整备 open, or its closing key still held
     // The 对战 pages (room_pvp_dialog.h, the game's own dialogs, room_dialog.h): the dialog shown, the button picked in
@@ -418,10 +416,9 @@ void DrivePreview() noexcept {
 roomdialog::Dialog page;   // big: not on the stack; the dialog shown now (its buttons' descriptions live here)
 // --- The menu's actions ---
 void Opened() noexcept {
-    st.specCount=SupportCallCount()>0 ?
-        CatalogUnits(SupportCallCount(),&SupportCallKey,&SupportCallSeats,&SupportCallName,st.specs,rm::kMostUnits) :
-        DefaultUnits(st.specs,rm::kMostUnits);
-    rm::Load(st.menu,st.specs,st.specCount,&IniRead,nullptr);
+    const int count=SupportCallCount();
+    const auto specs=count>0 ? CatalogUnits(count,&SupportCallKey,&SupportCallSeats,&SupportCallName) : DefaultUnits();
+    rm::Load(st.menu,specs.data(),static_cast<int>(specs.size()),&IniRead,nullptr);
     st.menu.pageRows=kRows;
     int refused=0;
     for(int i=0;i<st.menu.unitCount;++i)refused+=st.menu.unit[i].refused+st.menu.unit[i].crewRefused;

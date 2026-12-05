@@ -10,7 +10,33 @@
 
 namespace crew {
 unsigned char* image=nullptr;
-namespace wequip { int ClassCount() noexcept { return 4; } }   // weapon_equip.cpp (not linked): the stock classes
+const SupportConfig& SupportCfg() noexcept { static SupportConfig settings; return settings; }
+namespace wequip {
+int ClassCount() noexcept { return 4; }
+std::array<int,wlist::kSlotsMost> fixtureSlots[2][4]{};
+int fixtureCap=-1, fixtureWrites=0;
+bool ReadEquipped(int who,int cls,std::array<int,wlist::kSlotsMost>* out) noexcept {*out=fixtureSlots[who][cls];return true;}
+bool ReadRow(int id,RowFacts* out) noexcept {
+    for(const auto& r:wlist::kWeaponRows)if(r.index==id) {
+        wcscpy_s(out->id,r.id);out->level=r.level;out->category=r.category;return true;
+    }
+    return false;
+}
+bool Owned(int id) noexcept {return id>=0;}
+int FindRow(const wchar_t* id) noexcept {
+    for(const auto& r:wlist::kWeaponRows)if(id && !std::wcscmp(id,r.id))return r.index;
+    return -1;
+}
+EquipResult Equip(int who,int cls,int slot,int id) noexcept {
+    RowFacts facts{};
+    if(!ReadRow(id,&facts))return {};
+    auto& slots=fixtureSlots[who][cls];
+    const auto v=wlist::CheckEquipRow(wlist::kWeaponSlotRules,std::size(wlist::kWeaponSlotRules),cls,slot,id,
+                                      facts.category,facts.level,Owned(id),fixtureCap,slots);
+    if(v!=wlist::Verdict::ok)return {};
+    slots[slot]=id;++fixtureWrites;return {v,true};
+}
+}
 Config config{};
 PlayerFix player{};
 bool supportSky=true,supportGround=true,supportMeasured=true;
@@ -84,10 +110,64 @@ void LocalHuman(unsigned char* human) {
     crew::Put<const void*>(human,crew::kHumanPad,human);
     crew::Put<unsigned char>(human,crew::kHumanPlayer,1);
 }
+
+void CheckRequestOwnership() {
+    using namespace crew;
+    constexpr wlist::VehicleRequestAlias pairs[]={{L"DlcSource",L"CustomDlc",wlist::RequestKind::vehicle,0},
+                                                 {L"PickedUp",L"CustomDrop",wlist::RequestKind::mech,0}};
+    const wchar_t* names[]={L"CustomDrop",L"Unrelated",L"DlcSource",L"CustomDlc",L"PickedUp"};
+    unsigned char records[5][12]={{}, {9}, {}, {15,0,0,0,8}, {3,0,0,0,1,5,2,8,3,7,6,4}};
+    bool hasPack=true, groundSelected=true;
+    auto sync=[&]{
+        requestownership::Mirror(pairs,5,[&](unsigned i){return requestownership::Row{names[i],i==2 ? 2 : 0};},
+                                 [&](unsigned i){return records[i];},[&](int content){return content==2 && hasPack;},
+                                 [&](const auto& pair){return pair.kind==wlist::RequestKind::mech || groundSelected;});
+    };
+    sync();
+    Check(records[0][0]==5 && !std::memcmp(records[0]+4,records[4]+4,8),"owned source supplies all eight alias stars");
+    Check(records[3][0]==2 && records[3][4]==0 && records[2][0]==0,"revoked DLC drops stale ownership and stars");
+    Check(records[1][0]==9 && records[4][0]==3,"source flags and unrelated rows preserved after reorder");
+    records[2][0]=1;records[2][5]=5;records[4][8]=9;
+    sync();
+    Check(records[3][0]==7 && records[3][5]==5 && records[0][8]==9,"DLC acquisition and new source stars reach the alias");
+    groundSelected=false;sync();
+    Check(!(records[3][0]&1) && (records[0][0]&1),"unselected template rows remain hidden despite ownership");
+    groundSelected=true;
+    hasPack=false;sync();
+    Check(!(records[3][0]&1) && records[2][0]==1,"a save from an unavailable mission pack cannot authorize its alias");
+    hasPack=true;names[2]=L"Other";sync();
+    Check(!(records[3][0]&1),"missing source cannot grant a custom request");
+
+    SupportConfig cfg{};
+    auto& g=cfg.playerVehicle[PlayerVehicleOfBody(VehicleBody::ground)];
+    g.body=VehicleBody::ground;
+    const auto* first=requestownership::AliasOf(L"EDF6VC_CUSTOM_EWEAPON418");
+    const auto* next=requestownership::AliasOf(L"EDF6VC_CUSTOM_EWEAPON419");
+    const auto* ranger=requestownership::AliasOf(L"EDF6VC_CUSTOM_AWEAPON347");
+    Check(first && next && ranger,"actual tank templates present");
+    g.ground=GroundStock(next->request);
+    wequip::fixtureSlots[0][2][4]=wequip::FindRow(first->alias);
+    wequip::fixtureSlots[1][2][4]=wequip::FindRow(first->source);
+    FollowConfiguredRequestSlots(cfg);
+    Check(wequip::fixtureSlots[0][2][4]==wequip::FindRow(next->alias) && wequip::fixtureWrites==1 &&
+          wequip::fixtureSlots[1][2][4]==wequip::FindRow(first->source),"changing template follows only the custom request");
+    g.ground=GroundStock(ranger->request);
+    FollowConfiguredRequestSlots(cfg);
+    Check(wequip::fixtureSlots[0][2][4]==wequip::FindRow(L"eVehicleNone"),"a Ranger request cannot migrate into an Air Raider slot");
+    wequip::fixtureSlots[1][0][3]=wequip::FindRow(ranger->alias);
+    g=VehicleLoadout{};
+    FollowConfiguredRequestSlots(cfg);
+    Check(wequip::fixtureSlots[1][0][3]==wequip::FindRow(L"aSupportNone"),"empty configuration clears only the equipped custom slot");
+    g.body=VehicleBody::ground;g.ground=GroundStock(next->request);
+    wequip::fixtureSlots[0][2][4]=wequip::FindRow(first->alias);wequip::fixtureCap=0;
+    FollowConfiguredRequestSlots(cfg);
+    Check(wequip::fixtureSlots[0][2][4]==wequip::FindRow(L"eVehicleNone"),"changing a template cannot equip it above the room cap");
+}
 }
 
 int main() {
     using namespace crew;
+    CheckRequestOwnership();
     alignas(16) unsigned char local[0x400]{},splitScreen[0x400]{},remote[0x400]{},npc[0x400]{},noPad[0x400]{};
     LocalHuman(local);LocalHuman(splitScreen);LocalHuman(remote);
     Put<unsigned char>(remote,edf::kRiderNet+edf::kNetFlags,1);

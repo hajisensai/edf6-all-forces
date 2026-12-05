@@ -195,6 +195,19 @@ def key(rel: str) -> str:
     return rel.replace('\\', '/').strip('/').upper()
 
 
+def _same_bytes(path: str, data: bytes) -> bool:
+    """Compare the actual file, including a pooled RAB whose ledger hash identifies its original."""
+    try:
+        stream = open(path, 'rb')
+    except FileNotFoundError:
+        return False
+    with stream:
+        if os.fstat(stream.fileno()).st_size != len(data):
+            return False
+        chunk = 1 << 20
+        return all(stream.read(chunk) == data[start:start + chunk] for start in range(0, len(data), chunk))
+
+
 def _merge_mapping(base: dict, mine: dict, disk: dict) -> dict:
     """Apply only this object's per-key edits, preserving another writer's metadata."""
     out = _copy(disk)
@@ -505,21 +518,25 @@ class Ledger:
                 deleted.append(self.disk(k))
         return deleted
 
-    def put(self, owner: str, rel: str, data: bytes) -> str:
-        """Writes `data` (atomically) and records `owner` as needing it; returns the path written."""
+    def put(self, owner: str, rel: str, data: bytes, *, written: list[str] | None = None) -> str:
+        """Ensure the file holds `data`, register its writer and return its path. Only replacements/creations
+        go into `written`, even when an existing file required a new writer record."""
         assert owner in OWNERS, owner
         path = self.disk(rel)
-        atomic_write(path, data)
-        self._refresh()
-        entry = self.files.setdefault(key(rel), {'owners': []})
-        if LEGACY in entry['owners']:
-            entry['owners'].remove(LEGACY)
-        if owner not in entry['owners']:
-            entry['owners'].append(owner)
-        entry['sha'] = sha256(data)
-        entry.setdefault('writers', {})[owner] = entry['sha']
-        self._save()
+        changed = not _same_bytes(path, data)
+        if changed:
+            atomic_write(path, data)
+        self._record_writer(owner, rel, sha256(data))
+        if changed and written is not None:
+            written.append(path)
         return path
+
+    def put_files(self, owner: str, files: dict[str, bytes]) -> list[str]:
+        """Install every file for its writer and return the paths physically written this time."""
+        written: list[str] = []
+        for rel, data in files.items():
+            self.put(owner, rel, data, written=written)
+        return written
 
     def record(self, owner: str, rel: str, sha: str) -> None:
         """Records a writer after its own transaction committed the file, without writing it a second time.
@@ -527,9 +544,16 @@ class Ledger:
         assert owner in OWNERS, owner
         if sha256_file(self.disk(rel)) != sha:
             raise ValueError(f'{key(rel)}: not the committed file')
+        self._record_writer(owner, rel, sha)
+
+    def _record_writer(self, owner: str, rel: str, sha: str) -> None:
         self._refresh()
         entry = self.files.setdefault(key(rel), {'owners': []})
-        entry['owners'] = [o for o in entry['owners'] if o != LEGACY]
+        if (owner in entry['owners'] and LEGACY not in entry['owners'] and entry.get('sha') == sha
+                and entry.get('writers', {}).get(owner) == sha):
+            return
+        if LEGACY in entry['owners']:
+            entry['owners'].remove(LEGACY)
         if owner not in entry['owners']:
             entry['owners'].append(owner)
         entry['sha'] = sha

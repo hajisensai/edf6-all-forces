@@ -59,6 +59,7 @@ import jet_hardpoints  # noqa: E402
 import jet_skids  # noqa: E402
 import mdb_jet  # noqa: E402
 from modfiles import sha256_file  # noqa: E402
+from vcobjects import MODEL_ANIMATIONS as ANIMATIONS
 import xm_units  # noqa: E402
 
 Box = tuple[list[float], list[float]]          # (min xyz, max xyz)
@@ -87,9 +88,6 @@ MODELS: dict[str, Recipe] = {
     'EDF6VC_DRONE.MRAB': Recipe('PD607_DRONE_AIRSTRIKE.MRAB', 'pd607_Drone_airstrike.mdb', 3.0, root='mdl', level='body',
                                 skids='pd607'),
 }
-# These models share V506's bone names but not its 1.637 m elevated body bind.
-# A copied absolute CAS default pose would lift the entire skinned aircraft.
-ANIMATIONS = {'EDF6VC_CARRIER.MRAB': 'EDF6VC_CARRIER.CAS', 'EDF6VC_DRONE.MRAB': 'EDF6VC_DRONE.CAS'}
 
 
 def animation(game, file: str) -> bytes:  # noqa: ANN001 - rootcpk.Game
@@ -544,7 +542,7 @@ def _model_of(game, file: str | None) -> Mdb:  # noqa: ANN001 - rootcpk.Game
     its door off it: vcobjects.jet_sgo). Callers only read it."""
     key = (id(game), file)
     if key not in _MODELS_MADE:
-        group = _cache_group(file)
+        group = model_group(file)
         # One build per distinct key: under the tests for the whole machine, in the installer for its reinstalls
         # (pylib/derivedcache.py INSTALL_NAMESPACES).
         _MODELS_MADE[key] = _make_model_of(game, file) if group is None else derivedcache.fetch_group(
@@ -553,9 +551,9 @@ def _model_of(game, file: str | None) -> Mdb:  # noqa: ANN001 - rootcpk.Game
     return _MODELS_MADE[key]
 
 
-def _cache_group(file: str | None) -> str | None:
+def model_group(file: str | None) -> str | None:
     """The build-cache group (pylib/buildcache.py) whose model folder, cockpits and generator `file`'s model is made from
-    (the keys of derivedcache.group_key): None for the stock archives' models and the M101's (no group of theirs)."""
+    (the keys of derivedcache.group_key): None for models made only from stock archives."""
     if file == SAZABI_FILE:
         return 'sazabi'
     if file in DN_FILES:
@@ -564,7 +562,7 @@ def _cache_group(file: str | None) -> str | None:
         return 'c130'
     if file == HELICARRIER_FILE:
         return 'helicarrier'
-    if file == SALVO_FILE:
+    if file in SALVO_MODEL_NAMES:
         return 'jets'
     return XM_FILES.get(file)
 

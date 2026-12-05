@@ -72,7 +72,7 @@ for leader in (False, True):
     out = dsgo.to_py(dsgo.parse(ar.npc_sgo(raider, leader_t if leader else member, member, leader)).root)
     check(out['xgs_scene_object_class'] == 'Engineer' and out['animation_model'] == 'app:/object/raider.mdb' and
           out['ragdoll'] == 'raider' and out['own_key'] == 'kept', 'the Air Raider keeps its class, body and own keys')
-    check(out['soldier_load_weapon'] == [ar.WEAPON], 'it loads the Limpet Detector alone')
+    check(out['soldier_load_weapon'] == [ar.WEAPON, ar.BEACON], 'it loads the Limpet Detector and the stock gunship marker')
     check(out['soldier_weapon_slot'] == [[0, 1]] and out['soldier_sub_weapon_slot'] == 0, 'one weapon set, no backpack')
     check(out['game_object_talk_setting'] == ('npc_leader' if leader else 'npc') and out['soldier_color'] == [7],
           'the template\'s voice, the member\'s colours for both')
@@ -120,6 +120,7 @@ else:
     for rel, data in built.items():
         root = dsgo.to_py(dsgo.parse(data).root)
         check(root['xgs_scene_object_class'] == ar.RAIDER_FACTORY, f'{rel}: an Engineer')
-        check(root['soldier_load_weapon'] == [ar.WEAPON] and root['soldier_weapon_slot'][0][0] == [0, 1], f'{rel}: the Limpet in one set of loads 0, 1')
+        check(root['soldier_load_weapon'] == [ar.WEAPON, ar.BEACON] and root['soldier_weapon_slot'][0][0] == [0, 1],
+              f'{rel}: the Limpet and gunship marker are both selectable in the hand set')
         check(root['human_frame_skip_enable'] == 1, f'{rel}: the AI\'s frame skip')
 print(f'air_raider_npc: {checks} checks passed')

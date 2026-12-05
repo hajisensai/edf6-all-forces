@@ -2,7 +2,8 @@
 in-game run needs must therefore stay outside that list: run the generator's own planning step (loadout_generator
 generate_variants -> support_loadout.missing_names) on the shipped ini with each excluded module made unimportable.
 Regression: support_config was excluded while support_loadout.crew_files imports it, so every sortie in the game said
-'ModuleNotFoundError: No module named support_config' (2026-11-27). Pure Python; no game files."""
+'ModuleNotFoundError: No module named support_config' (2026-11-27). Vehicle variant generation also looks up the menu
+animations, including for ground vehicles. Pure Python; no game files."""
 from __future__ import annotations
 
 import ast
@@ -38,7 +39,12 @@ for name in blocked:
 sys.meta_path.insert(0, Block(blocked))
 
 import loadout_generator  # noqa: E402,F401
+import menu_preview  # noqa: E402
 import support_loadout  # noqa: E402
+
+# unify_vehicle and read_cas_for both enumerate the aircraft animation resources even for a loaded tank.
+# The slim generator must obtain their paths without importing the excluded model builder.
+assert {menu_preview.JET_CAS, 'app:/object/edf6vc_carrier.cas', 'app:/object/edf6vc_drone.cas'} <= set(menu_preview.jet_cas_sources())
 
 raw = open(os.path.join(ROOT, 'EDF6VehicleCrew.ini'), 'rb').read()
 text = (raw[3:] if raw.startswith(b'\xef\xbb\xbf') else raw).decode('utf-8')

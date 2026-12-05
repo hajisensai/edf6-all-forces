@@ -304,25 +304,34 @@ struct BoneBox { M4 world; float half[3],centre[3]; };
 
 // The box round `boxes` along the axes of `root` (rows: half axes along root's right, up, ahead, scaled by root's own
 // axes; row 3 the centre in root's frame, w 1). False: no box, or root singular.
-inline bool FrameBounds(const M4& root,const BoneBox* boxes,int n,M4* out) noexcept {
+template<class ReadBox>
+inline bool FrameBoundsFrom(const M4& root,int n,ReadBox readBox,M4* out) noexcept {
     M4 inv;
     if(n<=0 || !InverseAffine(root,&inv))return false;
     float lo[3]={1e30f,1e30f,1e30f},hi[3]={-1e30f,-1e30f,-1e30f};
+    bool any=false;
     for(int b=0;b<n;++b) {
-        const M4 local=Mul(boxes[b].world,inv);   // the bone in the root's frame
-        float c[3];Point(local,boxes[b].centre,c);
+        BoneBox bone;
+        if(!readBox(b,bone))continue;
+        any=true;
+        const M4 local=Mul(bone.world,inv);   // the bone in the root's frame
+        float c[3];Point(local,bone.centre,c);
         for(int j=0;j<3;++j) {
             float e=0.0f;
-            for(int k=0;k<3;++k)e+=std::fabs(local.m[k*4+j])*std::fmax(boxes[b].half[k],0.001f);
+            for(int k=0;k<3;++k)e+=std::fabs(local.m[k*4+j])*std::fmax(bone.half[k],0.001f);
             lo[j]=std::fmin(lo[j],c[j]-e);hi[j]=std::fmax(hi[j],c[j]+e);
         }
     }
+    if(!any)return false;
     M4 r{};
     for(int j=0;j<3;++j){r.m[j*4+j]=0.5f*(hi[j]-lo[j]);r.m[12+j]=0.5f*(hi[j]+lo[j]);}
     r.m[15]=1.0f;
     if(!Finite(r))return false;
     *out=r;
     return true;
+}
+inline bool FrameBounds(const M4& root,const BoneBox* boxes,int n,M4* out) noexcept {
+    return FrameBoundsFrom(root,n,[&](int i,BoneBox& box){box=boxes[i];return true;},out);
 }
 
 // The game's own box of the same bones (0x11005E0's path for several meshes, H): along the world's axes. Kept for the

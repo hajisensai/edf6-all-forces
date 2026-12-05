@@ -413,9 +413,9 @@ inline constexpr VehicleKey kVehicleKeys[]={
 };
 // The vehicles a player summons with a vehicle request and may load before the battle: the key of its
 // SupportVehicle_<KEY>, its body, the twin the request's container makes (its CreateObject path's file name: tools/calls.py
-// `vehicle`, written by tools/make_jets.py). Not support catalog entries: never in a host's support list. The mech's
-// "twin" stands for its whole family: any mech frame's request (mech_loadout.h IsMechFrameFile, playerveh::TwinOfPath);
-// the ground vehicle's / crawler's for any stock request of its family (ground_loadout.h IsGroundRequestFile).
+// `vehicle`, written by tools/make_jets.py). These entries are independent of the host's support catalog.
+// Jets are identified by their dedicated twin. Parts builds use CustomRequestOfPath for
+// dispatch; their twin here identifies the default vehicle used to build that family.
 struct PlayerVehicle { const wchar_t* key; VehicleBody body; const wchar_t* twin; };
 inline constexpr PlayerVehicle kPlayerVehicles[]={
     {L"OWN_PFIGHTER",VehicleBody::pfighter,L"EDF6VC_PJET_FIGHTER.SGO"},

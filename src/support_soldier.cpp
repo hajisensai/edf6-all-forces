@@ -84,7 +84,7 @@ constexpr const wchar_t* kBodies[kSupportWeaponCount][2]={
     {L"app:/object/EDF6VC_ZW_VEHICLER.sgo",L"app:/object/EDF6VC_ZW_VEHICLER_LEADER.sgo"},
     {L"app:/object/EDF6VC_ZW_RUNEBLADE.sgo",L"app:/object/EDF6VC_ZW_RUNEBLADE_LEADER.sgo"},
     // The Air Raider (support_call.h airRaider): our own bodies, written by tools/make_air_raider_npc.py from the stock
-    // player Air Raider (class Engineer: its model, CAS) with the AI keys of the N601 template and the Limpet Detector.
+    // player Air Raider (class Engineer: its model, CAS) with the N601 AI keys, Limpet Detector and gunship marker.
     {L"app:/object/EDF6VC_AIRRAIDER.sgo",L"app:/object/EDF6VC_AIRRAIDER_LEADER.sgo"},
 };
 const wchar_t* Body(std::uint32_t resource) noexcept {

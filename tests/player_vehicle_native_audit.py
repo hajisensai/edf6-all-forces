@@ -52,6 +52,11 @@ def audit_source() -> None:
     hook = body(pv, 'void ConfigureHook(')
     check(hook.index('reinterpret_cast<ConfigureFn>(image+kConfigure)') < hook.index('TwinOfPath'),
           'the stock configure runs first, whatever follows')
+    check(hook.index('if(twin<0') < min(hook.index('engine.Decide('), hook.index('engine.Count(')),
+          'stock vehicle requests never enter either local or remote custom-equipment sequences')
+    landing = body(pv, 'const wchar_t* PlayerVehicleStepPath(')
+    check(landing.index('if(twin<0)return sgo;') < landing.index('for(auto& p:pending)') < landing.index('engine.Land('),
+          'stock paths bypass pending lookup even if a destroyed container left a matching address')
     check('if(InSession())SendMsg(m);' in hook and 'engine.Decide(' in hook and 'engine.Count(' in hook,
           'only this machine\'s request is decided (and told the room online); another\'s is counted')
     recv = body(pv, 'bool Receive(')

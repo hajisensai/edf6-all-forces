@@ -177,7 +177,7 @@ def install(root: str, say: Callable[[str], None] = print,
         for rel, data in files.items():
             if ledger.key(rel) in mine and (sha256_file(led.disk(rel)) == shas[rel] or rel in over):
                 continue
-            written.append(led.put(OWNER, rel, data))
+            led.put(OWNER, rel, data, written=written)
     led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
     return written, skipped
 

@@ -81,8 +81,10 @@ def install(root: str, files: dict[str, bytes]) -> list[str]:
     comes back). Returns the paths written."""
     led = ledger.Ledger(root)
     before = set(led.owned_by(OWNER))
-    paths = [led.put(OWNER, rel, data) for rel, data in files.items()
-             if not (ledger.key(rel) in before and modfiles.sha256_file(led.disk(rel)) == modfiles.sha256(data))]
+    paths = []
+    for rel, data in files.items():
+        if ledger.key(rel) not in before or modfiles.sha256_file(led.disk(rel)) != modfiles.sha256(data):
+            led.put(OWNER, rel, data, written=paths)
     led.release(OWNER, sorted(before - {ledger.key(rel) for rel in files}))
     return paths
 

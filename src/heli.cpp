@@ -4079,6 +4079,13 @@ bool MapRayReady() noexcept {
     return Readable(world,0x70) && At<const void*>(world,0x68)!=nullptr;
 }
 float MapRay(const float* a,const float* b,float* hit) noexcept { return CastRay(a,b,hit); }
+bool ScorchGroundAt(float x,float topY,float z,float bottomY,float* hitY) noexcept {
+    if(!bodyOk)return false; // the only acceptable surface is one whose motion type can be confirmed
+    return mapfloor::ScorchSurface(x,topY,z,bottomY,hitY,
+        [](const float* a,const float* b,float* p,float* n,std::uint32_t* body) {
+            return CastRay(a,b,p,false,nullptr,kMapLayer,n,body);
+        },BodyKind);
+}
 float MapFixedRay(const float* a,const float* b,float* hit) noexcept {
     return mapfloor::Fixed(a,b,
         [](const float* from,const float* to,float* p,std::uint32_t* body){ return CastRay(from,to,p,false,nullptr,kMapLayer,nullptr,body); },

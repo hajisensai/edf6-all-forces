@@ -2157,12 +2157,16 @@ def _jet_ragdoll(blob: bytes, body: str = JET_BODY_BONE, centre: list[float] | t
 # The SGO member that marks a body built on its ragdoll's mesh compound (src/body506.cpp kAirframeMember).
 AIRFRAME_MEMBER = 'edf6vc_airframe'
 
+# The carrier and drone share V506's bone names but need their own CAS default
+# pose. Both the installer that builds the animations and the in-game loadout
+# generator that looks them up use these resource names.
+MODEL_ANIMATIONS = {'EDF6VC_CARRIER.MRAB': 'EDF6VC_CARRIER.CAS', 'EDF6VC_DRONE.MRAB': 'EDF6VC_DRONE.CAS'}
+
 
 def jet_own_cas(jet: Jet) -> str | None:
     """The CAS a jet flies on when it is not its model's (V506_HELI.CAS): its own (Jet.cas) or its model's retarget
     (pylib/jet_models.py ANIMATIONS); both retargets of the 506's."""
-    import jet_models
-    return jet.cas or ('app:/object/' + jet_models.ANIMATIONS[jet.file].lower() if jet.file in jet_models.ANIMATIONS else None)
+    return jet.cas or ('app:/object/' + MODEL_ANIMATIONS[jet.file].lower() if jet.file in MODEL_ANIMATIONS else None)
 
 
 def jet_sgo(game: Game, name: str, model: list[str] | None = None, body: str = JET_BODY_BONE,

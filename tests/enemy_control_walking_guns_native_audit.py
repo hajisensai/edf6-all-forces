@@ -308,17 +308,23 @@ for row in rows:
         damage = node.get('gun_battery').get('bullet').get('damage')
         if isinstance(damage, dsgo.Node):
             damage = damage.items[0]
-        require(isinstance(damage, dsgo.Blob) and damage.kind == 4 and len(damage.data) == 28,
-                (name, ordinal, 'damage expression'))
-        opcode, coefficient, variable, level, multiply, end = struct.unpack('<IdIIII', damage.data)
-        require((opcode, variable, level, multiply, end) == (1, 3, 11, 7, 0), (name, ordinal, 'coefficient times V11'))
+        require(isinstance(damage, dsgo.Blob) and damage.kind == 4, (name, ordinal, 'damage expression'))
+        if arm == 'L':
+            # The launcher has a level-one damage and a separate per-level step.
+            # Its native expression is lerp(base - step, base, V11), with no saturation.
+            op0, intercept, op1, base, var, level, call, function, end = struct.unpack('<IdIdIIIII', damage.data)
+            require((op0, op1, var, level, call, function, end) == (1, 1, 3, 11, 4, 0x80000006, 0)
+                    and base > intercept, (name, ordinal, 'launcher base and positive level step'))
+        else:
+            opcode, base, variable, level, multiply, end = struct.unpack('<IdIIII', damage.data)
+            require((opcode, variable, level, multiply, end) == (1, 3, 11, 7, 0), (name, ordinal, 'coefficient times V11'))
         if arm == 'S':
-            require(reach == 0 and coefficient == 0 and b['bullet']['factory'] == 'SolidBullet02',
+            require(reach == 0 and base == 0 and b['bullet']['factory'] == 'SolidBullet02',
                     (name, ordinal, 'non-damaging shield placeholder'))
             require(b['fire']['count'] == b['fire']['interval'] == 1, (name, ordinal, 'shield placeholder timing'))
             shield_slots += 1
         else:
-            require(reach > 0 and coefficient > 0, (name, ordinal, 'real damaging arm'))
+            require(reach > 0 and base > 0, (name, ordinal, 'real damaging arm'))
             require(b['fire']['count'] > 0 and b['fire']['interval'] > 0, (name, ordinal, 'real burst'))
     print(name, 'configured gun ordinals 0,1; actual arm kinds', hector_arms[name])
 require(shield_slots == 6, ('shield placeholder slots', shield_slots))

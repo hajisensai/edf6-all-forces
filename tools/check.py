@@ -258,30 +258,32 @@ def plan(argv: list[str]) -> dict:
     """The tests to run: test_domains.select_files's answer for this branch's changes, from the code as it is now
     (every test's dependencies, the build's records of what each C++ target compiled) and the build configured."""
     started = time.perf_counter()
-    files, deleted, why = changed_files()
     if '--full' in argv:
-        why = '--full'
+        return {'full': '--full'}
+    files, deleted, why = changed_files()
+    why = why or test_domains.full_change(files)
+    if why:
+        return {'full': why}
     repo = test_domains.Repo()
     deps = test_domains.test_deps(BUILD, repo)
     cpp = test_domains.cpp_files(BUILD)
     names = None
-    if test_domains.SELFTEST in files and not why:   # which of its tests and helpers the change is in
+    if test_domains.SELFTEST in files:   # which of its tests and helpers the change is in
         code, diff = _git('diff', '-U0', base_of(), '--', test_domains.SELFTEST)
         with open(os.path.join(ROOT, test_domains.SELFTEST), encoding='utf-8') as f:
             names = test_domains.changed_names(f.read(), test_domains.diff_lines(diff)) if not code else None
-    cmake = cmake_change(files, {n.lower() for n in deps['ctest']} | repo.target_names) if not why else (set(), None)
+    cmake = cmake_change(files, {n.lower() for n in deps['ctest']} | repo.target_names)
     sel = test_domains.select_files(files, deps, cpp, deleted, names, cmake)
-    sel['full'] = why or sel['full']
     sel.update(files=files, deleted=deleted, deps=deps, repo=repo, cpp=cpp, cmake=cmake[0],
                seconds=time.perf_counter() - started)
     return sel
 
 
 def say_plan(sel: dict) -> None:
-    every = {part: len(sel['deps'][part]) for part in ('ctest', 'selftest')}
     if sel['full']:
         print(f'check.py: every test ({sel["full"]})', flush=True)
         return
+    every = {part: len(sel['deps'][part]) for part in ('ctest', 'selftest')}
     n = len(sel['files'])
     print(f'check.py: the tests {n} changed file{"s" * (n != 1)} reach (tools/test_domains.py select_files, '
           f'{sel["seconds"]:.0f} s; --full for all):')
@@ -332,12 +334,15 @@ def build(argv: list[str], defines: list[str], jobs: int, log: str, env: dict) -
                         env={**env, 'EDF6_CONFIGURE_ONLY': '1'})
         if code:
             return code, time.perf_counter() - started, None
-        listing = subprocess.run([ninja, '-C', BUILD, '-t', 'targets', 'all'], env=tools, capture_output=True,
-                                 text=True, encoding='utf-8', errors='replace')
-        known = {line.rsplit(': ', 1)[0] for line in listing.stdout.splitlines() if ': ' in line}
         sel = plan(argv)
         say_plan(sel)
-        targets = build_targets(sel, test_domains.ctest_tests(BUILD), testpool.ctest_tests(BUILD), known)
+        if sel['full']:
+            targets = ['all', 'offline_checks']
+        else:
+            listing = subprocess.run([ninja, '-C', BUILD, '-t', 'targets', 'all'], env=tools, capture_output=True,
+                                     text=True, encoding='utf-8', errors='replace')
+            known = {line.rsplit(': ', 1)[0] for line in listing.stdout.splitlines() if ': ' in line}
+            targets = build_targets(sel, test_domains.ctest_tests(BUILD), testpool.ctest_tests(BUILD), known)
         print(f'check.py: building {len(targets)} target{"s" * (len(targets) != 1)} ({", ".join(targets[:4])}'
               f'{" ..." if len(targets) > 4 else ""})', flush=True)
         code = step([cmake, '--build', BUILD, '-j', str(jobs), '--target', *targets], env=tools)
@@ -388,7 +393,9 @@ def gen_checks(log: str, sel: dict) -> tuple[int, float]:
                 failed += 1
         # every test in a domain, the labels current
         out.write('$ tools/test_domains.py --check (in check.py, on the selection\'s dependencies)\n')
-        code, text = test_domains.check_report(BUILD, sel['deps'], sel['repo'])
+        # A full run needs dependencies only for this audit. Let it share the pool
+        # with tests rather than blocking compilation on selecting every test.
+        code, text = test_domains.check_report(BUILD, sel.get('deps'), sel.get('repo'))
         out.write(text + '\n')
         if code:
             out.write('FAIL (1): tools/test_domains.py --check\n')

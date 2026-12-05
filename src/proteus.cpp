@@ -31,6 +31,7 @@
 #include "netprobe.h"
 #include "vhud.h"
 #include "proteus.h"
+#include "vehicle_empty_weapon.h"
 #include "npcai.h"
 #include "support_call.h"
 #include "transport.h"

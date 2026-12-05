@@ -6,6 +6,7 @@ import copy
 import hashlib
 import http.server
 import io
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -15,6 +16,18 @@ from unittest.mock import patch
 import zipfile
 
 import hydrate_release_models as hydrate
+
+
+class ReleaseInventory(unittest.TestCase):
+    def test_pinned_inputs_cover_the_packager_and_checkout(self):
+        import build_release
+        spec = json.loads(hydrate.SPEC.read_bytes())
+        hydrate.validate(spec)
+        self.assertEqual({r['path'].split('/')[1] for r in spec['files']}, set(build_release.RELEASE_MODELS))
+        for row in spec['files']:
+            if row['source'] == 'repo':
+                with self.subTest(path=row['path']), (hydrate.ROOT / row['path']).open('rb') as src:
+                    hydrate.check_file(src, row['size_bytes'], row['sha256'])
 
 
 def archive(rows):

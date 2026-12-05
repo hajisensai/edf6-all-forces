@@ -395,7 +395,7 @@
     bool allWeaponsUnlocked=false;  // every weapon row of the table owned at max stars at the next save load (airstrike.cpp GrantAll); never taken back
     bool terrainShare=true;         // every placement of one terrain piece drawn from one decode (fieldshare.cpp), from the game's start
     bool terrainDestruction=true;   // explosions dig the map's terrain pieces (terrain_destruct.cpp): render and collision sink together, host-ordered online
-    float terrainDestructScale=0.08f; // metres dug at a blast centre per metre of blast radius, at full damage on the softest ground
+    float terrainDestructScale=0.08f; // base excavation strength per metre of blast radius on soft ground at full damage
     float terrainDestructDamageRef=1000.0f; // blast damage that digs the full depth (less digs in proportion)
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
     int terrainDestructHashSeconds=10; // online: seconds between the host's crater checks (each dug piece's hash; a guest that differs gets the host's grid; 0: none)
@@ -418,6 +418,7 @@
     float edf41RoboTransformAfter=0.0f; // development only: transform this many s after it appears, as ObjectAction 0 (0 = when the script says)
     int edf41DevShoot=0;            // development only: the edf41 classes' objects shot by the local player's bullets every n frames each (edf41classes DevShoot; 0 off)
     float edf41DevShootDamage=200.0f; // ...the damage of each
+    bool edf41DevShootModel=false;  // DevShoot: exercise multi-frame grenade poses from the weapon in hand
     float edf41DevShootBlast=0.0f;  // ...> 0: each an explosion of this radius (the area-damage path rockets and missiles take only), 0 a plain hit
     bool edf41Mother401=true;       // EDF4.1's UfoMother401 (the Earth Eater) and its eleven part classes (edf41mother401.cpp)
     int edf41Mother401Dev=0;        // development only (bits): 1 attack always allowed, 2 short attack waits, 4 panels in place at once,
@@ -996,6 +997,7 @@
     n.edf41RoboTransformAfter=ReadFloat(L"Edf41RoboTransformAfter",n.edf41RoboTransformAfter);
     n.edf41DevShoot=ReadInt(L"Edf41DevShoot",static_cast<DWORD>(n.edf41DevShoot));
     n.edf41DevShootDamage=ReadFloat(L"Edf41DevShootDamage",n.edf41DevShootDamage);
+    n.edf41DevShootModel=ReadBool(L"Edf41DevShootModel",n.edf41DevShootModel);
     n.edf41DevShootBlast=ReadFloat(L"Edf41DevShootBlast",n.edf41DevShootBlast);
     n.edf41Mother401=ReadBool(L"Edf41Mother401",n.edf41Mother401);
     n.edf41Mother401Dev=ReadInt(L"Edf41Mother401Dev",static_cast<DWORD>(n.edf41Mother401Dev));

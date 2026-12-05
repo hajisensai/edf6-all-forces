@@ -256,10 +256,38 @@ check(img[tail] == 0xE9 and rel_target(tail, 5) == tconsts['kPoseCopy'], '0x6BA9
 for at, name in ((0x6BA985, 'kAnimBlend'), (0x6BA993, 'kAnimSet'), (0x6BA9A2, 'kRootRecord'), (0x6BA9AE, 'kBounds')):
     check(img[at] == 0xE8 and rel_target(at, 5) == tconsts[name], f'0x6BA950 calls {name} at {at:#x}')
 check(rip(0x6BA976, 8) == tconsts['kBlendValue'], 'kBlendValue is the float 0x6BA950 blends with')
-check(re.search(r'Matches\(kHitPoseCall-\(sizeof\(kHitPoseCallSig\)-5\),kHitPoseCallSig,sizeof\(kHitPoseCallSig\)\) \|\|\s*'
-                r'!Matches\(kHitPose,kHitPoseSig,sizeof\(kHitPoseSig\)\)', tick) and
-      re.search(r'RedirectCall\(image\+kHitPoseCall,image\+kHitPose,reinterpret_cast<void\*>\(&Reposition\)', tick),
-      'Reposition goes in at kHitPoseCall only after both signatures match')
+event_args, event_call = tconsts['kEventArgs'], tconsts['kEventPoseCall']
+args, call_sig = tarrays['kEventArgsSig'], tarrays['kEventPoseCallSig']
+check(img[event_args:event_args + len(args)] == args and args[:3] == bytes.fromhex('488d8b')
+      and struct.unpack_from('<I', args, 3)[0] == tconsts['kEventModel'],
+      'event reposition takes owner + kEventModel and the stack matrix')
+check(img[event_call - (len(call_sig) - 5):event_call + 5] == call_sig and rel_target(event_call, 5) == hit,
+      'event animation call invokes the same pose function')
+check(struct.unpack_from('<I', csig, 3)[0] == tconsts['kBody'], 'soldier reposition takes owner + kBody')
+for site, offset in [('kHitPoseCall', 'kBody'), ('kEventPoseCall', 'kEventModel')]:
+    check(f'Matches({site}-(sizeof({site}Sig)-5),{site}Sig,sizeof({site}Sig))' in tick and
+          f'RedirectCall(image+{site},image+kHitPose,reinterpret_cast<void*>(&Reposition<{offset}>)' in tick,
+          f'{site} checks its own signature and uses the matching owner')
+check('if(!Matches(kHitPose,kHitPoseSig,sizeof(kHitPoseSig)))' in tick and
+      'Matches(kEventArgs,kEventArgsSig,sizeof(kEventArgsSig))' in tick, 'runtime verifies the callee and event arguments')
+
+# MapObject_Trees dispatches damage to per-tree collision entries. Their boolean slot 4 is distinct from the
+# TreeSkinningModel render callback with the same slot index. Broken-tree drawing is built from the queued entry in slot 3.
+check(img[0x14AF7A:0x14AF7D] == bytes.fromhex('ff5068') and vt_slot(0x176BB40, 13) == 0x149840 and
+      img[0x149840:0x149847] == bytes.fromhex('488b0148ff6070') and vt_slot(0x176BB40, 14) == 0x14AB20,
+      'tree-group damage dispatches through slot 13 to slot 14')
+check(all(img[at:at + 5] == bytes.fromhex('ff502084c0') for at in (0x14AC58, 0x14CEFB)),
+      'tree-group slots 14 and 15 query a boolean at entry slot 4')
+check(all(rel_target(at, 5) == target for at, target in ((0x1404A0, 0x145060), (0x140509, 0x145AD0),
+      (0x140557, 0x1481F0), (0x148258, 0x144A90), (0x148267, 0x147B60))) and
+      rip(0x145B5B, 7) == 0x176BA90 and rip(0x145105, 7) == 0x176BAE8,
+      'map entries put Tree or AnyObject into the collision lookup')
+check(vt_slot(0x176BA90, 4) == 0x14AA00 and img[0x14AA00:0x14AA03] == bytes.fromhex('b001c3') and
+      vt_slot(0x176BAE8, 4) == 0x14A9F0 and img[0x14A9F0:0x14A9F5] == bytes.fromhex('0fb64151c3'),
+      'the collision-entry callbacks only return a boolean')
+check(vt_slot(0x176BB40, 3) == 0x14B000 and rel_target(0x14B0AA, 5) == 0x148F70 and
+      vt_slot(0x17900A8, 4) == 0x17A170 and rel_target(0x17A5B4, 5) == 0x176200,
+      'render-side fallen-tree setup and TreeSkinningModel callback are separate from the damage query')
 reposition = re.search(r'void Reposition\([^)]*\) \{(.*?)\n\}', tick, re.S)
 check(reposition and 'kPoseCopy' not in reposition[1], 'Reposition does not copy the pose in the tick (but when its table is full)')
 end = re.search(r'void\* FrameEndHook\([^)]*\) \{(.*?)\n\}', view, re.S)

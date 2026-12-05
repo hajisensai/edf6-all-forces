@@ -17,6 +17,14 @@ namespace crew {
 // SupportPreset_<KEY>, SupportVehicle_<KEY>, SupportCrewColour_<KEY> (an empty KEY: SupportCrewColour, every crew's default).
 enum class LoadoutField : std::uint8_t { preset, vehicle, crew };
 
+// Player requests and the two shared crew settings are menu entries outside the live support-call catalog.
+inline int LoadoutSeats(LoadoutField field,const wchar_t* unit,int (*catalogSeats)(const wchar_t*) noexcept) noexcept {
+    if(!unit)return -1;
+    if(field==LoadoutField::vehicle && PlayerVehicleOfKey(unit)>=0)return 0;
+    if(field==LoadoutField::crew && (!*unit || !_wcsicmp(unit,kCrewMissionKey)))return 0;
+    return catalogSeats(unit);
+}
+
 namespace loadout_ini_detail {
 using namespace initext::detail;   // the ini text's lines, sections and keys (ini_text.h)
 // A text already checked to be ASCII (LoadoutKey, ValidLoadoutValue), as bytes.

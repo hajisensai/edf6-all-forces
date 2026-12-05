@@ -3,9 +3,6 @@ order, carry src/aura_logic.h kMarkers; each is a ground vehicle (pylib/vcobject
 (tools/calls.py, src/calls.inc), a cockpit fit, a placeable range row; its group is the ledger's, the build cache's and
 the installer's (install and uninstall). Where the game is here (Root.cpk), the trucks are built in memory too: each
 model carries its marker under `body` and the driver's eye, its SGO draws it and is unarmed.
-The units with an aura of their own (src/aura_logic.h kUnitAuras: the X-Morph anti-air tank's repair) agree with
-pylib/xm_units.py: its REPAIR_MARKER and each repairing unit's radius (Unit.repair), a hull whose model
-tools/make_tracked_combat.py marks.
 
     python tests/aura_vehicles_guard.py
 """
@@ -23,7 +20,6 @@ import cockpit_fits  # noqa: E402
 import ledger  # noqa: E402
 import make_aura_vehicles as aura  # noqa: E402
 import vcobjects as vc  # noqa: E402
-import xm_units  # noqa: E402
 
 checks = failed = 0
 
@@ -75,32 +71,12 @@ def registries() -> None:
     check("'make_aura_vehicles'" in text('tools/build_release.py'), 'tools/build_release.py does not freeze make_aura_vehicles')
 
 
-def unit_auras() -> None:
-    logic = text('src/aura_logic.h')
-    table = re.search(r'kUnitAuras\[\]=\{(.*?)\};', logic)
-    check(table is not None, 'src/aura_logic.h: kUnitAuras not found')
-    rows = re.findall(r'\{L"([^"]+)",Kind::(\w+),([0-9.]+)f\}', table.group(1)) if table else []
-    repair = [(m, float(r)) for m, k, r in rows if k == 'repair']
-    check([m for m, _ in repair] == [xm_units.REPAIR_MARKER],
-          f'kUnitAuras repair markers {[m for m, _ in repair]} != xm_units.REPAIR_MARKER {xm_units.REPAIR_MARKER}')
-    check(len(xm_units.REPAIR_MARKER) <= 16 and all(xm_units.REPAIR_MARKER[:16] != t.marker[:16] for t in aura.TRUCKS),
-          "REPAIR_MARKER is not told apart from the trucks' within 16 characters")
-    units = [u for u in xm_units.ported() if u.repair > 0]
-    check(units != [], 'no X-Morph unit repairs (the anti-air tank: Unit.repair)')
-    check('xm_medium_tank_aa' in {u.key for u in units}, 'the X-Morph anti-air tank does not repair (its HealthGiverDef)')
-    for u in units:
-        check(u.family in xm_units.HULLS, f'{u.key}: repairs but is no hull (make_tracked_combat marks only hulls)')
-        check(bool(repair) and abs(u.repair - repair[0][1]) < 1e-3,
-              f'{u.key}: Unit.repair {u.repair} != kUnitAuras radius {repair[0][1] if repair else None}')
-    tool = text('tools/make_tracked_combat.py')
-    for needle in ('arc = repair_marked(arc, model.HOST_MDB)', 'repair_marker_in(files['):
-        check(needle in tool, f'tools/make_tracked_combat.py lacks {needle}')
-
-
 def built() -> None:
     import rootcpk
     if os.path.isfile(os.path.join(rootcpk.DEFAULT_GAME, 'Root.cpk')):
         import cockpits
+        import make_tracked_combat as tracked
+        import wt_tracked
         import sgo
         from mdb import bind_world, mdb_read, rab_read
         files = aura.build(rootcpk.DEFAULT_GAME)
@@ -119,13 +95,22 @@ def built() -> None:
             m = sgo.read(files[f'OBJECT/{t.stem}.SGO'])[1]
             check(m['animation_model'][0][:2] == [f'app:/object/{t.stem.lower()}.mrab', t.model], f'{t.stem}: animation_model')
             check(m['vehicle_weapon_setting'] == [], f'{t.stem}: armed')
+        tank = 'xm_medium_tank_aa'
+        if wt_tracked.available(tank):
+            model = tracked.model_module(tank)
+            files = tracked.authored(rootcpk.DEFAULT_GAME, tank)
+            arc = rab_read(files[f'OBJECT/{model.OUT_ARC}'])
+            md = mdb_read(next(f.data for f in arc.files if f.name.lower() == model.HOST_MDB.lower()))
+            for marker in ['edf6vc_xm_repair', *(t.marker for t in aura.TRUCKS)]:
+                check(md.bone_index(marker) < 0, f'{tank}: unexpected aura marker {marker}')
+        else:
+            print(f'aura_vehicles_guard: {tank} model sources unavailable, its generated bones were not checked')
     else:
         print('aura_vehicles_guard: no Root.cpk here, the build is not checked')
 
 
 if __name__ == '__main__':   # the build grafts its cockpits in worker processes (spawn)
     registries()
-    unit_auras()
     built()
     print(f'aura_vehicles_guard: {checks} checks, {failed} failed')
     sys.exit(1 if failed else 0)

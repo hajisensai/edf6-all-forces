@@ -137,4 +137,21 @@ float Fixed(const float* a,const float* b,Ray ray,Kind kind,float* hit,int most=
     return FixedHit(a,b,[&](const float* from,const float* to,float* p,float*,std::uint32_t* body){ return ray(from,to,p,body); },
                     kind,hit,n,most);
 }
+
+// An explosion can leave a permanent mark only on a positively identified fixed body in its own vertical
+// band. Do not descend through a fixed ceiling or a bridge to mark a different storey. One retry lets a
+// moving body above the ground pass, and bounds the number of physics queries per sample under heavy fire.
+template<class Ray,class Kind>
+bool ScorchSurface(float x,float topY,float z,float bottomY,float* hitY,Ray ray,Kind kind) noexcept {
+    if(!hitY || !std::isfinite(x) || !std::isfinite(z) || !std::isfinite(topY) || !std::isfinite(bottomY) ||
+       !(topY>bottomY))return false;
+    const float from[3]={x,topY,z},to[3]={x,bottomY,z};
+    const auto fixed=[&](std::uint32_t id){return kind(id)==Body::fixed ? Body::fixed : Body::moving;};
+    float hit[3]{},normal[3]{};
+    const float metres=FixedHit(from,to,ray,fixed,hit,normal,2);
+    if(!(metres>=0.f && metres<=topY-bottomY && std::isfinite(normal[1]) && normal[1]>kBackDot &&
+         hit[1]>=bottomY && hit[1]<=topY))return false;
+    *hitY=hit[1]; // collector +0x30 contains world XYZ; 'metres' is measured from the start of the ray
+    return true;
+}
 }  // namespace mapfloor

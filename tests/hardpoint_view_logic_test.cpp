@@ -56,9 +56,9 @@ struct Rig {
     ar::Words w;
     nav::HubWords hw;
     ar::Input in;
-    explicit Rig(bool previewOn=true,bool online=false) {
+    explicit Rig(bool previewOn=true,bool online=false,const rm::UnitSpec* specs=rm::kDefaultUnits,int count=rm::kDefaultUnitCount) {
         loaded=rm::Menu{};
-        rm::Load(loaded,rm::kDefaultUnits,rm::kDefaultUnitCount,&NoIni,nullptr);
+        rm::Load(loaded,specs,count,&NoIni,nullptr);
         sp::Bind(model,&loaded);
         model.env=sp::Env{};
         model.env.previewOn=previewOn;model.env.online=online;
@@ -129,8 +129,8 @@ void Opening() {
 
 void Groups() {
     Rig r;
-    hv::HardpointView::ListLine l[rm::kMostUnits+hv::kGroups];
-    const int n=r.view.List(l,rm::kMostUnits+hv::kGroups);
+    const auto& l=r.view.List();
+    const int n=static_cast<int>(l.size());
     Check(n>0 && l[0].row<0 && l[0].group==hv::kGroupMech,"the mech's group first");
     Check(l[1].row>=0 && rm::IsMech(*r.page.UnitOfRow(l[1].row)),"the mech in it");
     Check(std::wcsncmp(r.page.UnitOfRow(l[1].row)->key,L"OWN_",4)==0,"the mech is the own summon's, promoted");
@@ -155,6 +155,31 @@ void Groups() {
     int nextLine=2;
     while(nextLine<n && l[nextLine].row<0)++nextLine;
     Check(nextLine<n && r.view.At().row==l[nextLine].row,"down: the next line's vehicle, headers skipped");
+}
+
+void LargeCatalog() {
+    std::vector<rm::UnitSpec> specs(90,{L"TEST_CREW",L"Crew",0,true});
+    specs.push_back({L"OWN_MECH",L"Mech",0,false});
+    Rig r(true,false,specs.data(),static_cast<int>(specs.size()));
+    Check(r.cards.Count(0)==91,"all 91 cards survive menu and editor binding");
+    const auto& lines=r.view.List();
+    Check(lines.size()==93 && lines[1].row==90 && lines.back().row==89,"late mech is promoted and the final crew is listed");
+    r.OpenDrawer(90);
+    Check(rm::IsMech(r.Unit()),"the card past row 56 opens the mech");
+    r.Tap(ar::kTabNext);
+    Check(r.view.At().row==0,"the next group starts on the first crew");
+    r.view.Open(88,0);
+    r.Tap(ar::kDown);
+    Check(r.view.At().row==89 && r.view.Top()+hv::geo::kLinesShown==93,"the final crew scrolls into view");
+    r.Built();
+    const auto penultimate=hv::geo::Line(hv::geo::kLinesShown-2);
+    r.in.pointer=true;
+    r.in.x=(penultimate.x0+penultimate.x1)*0.5f;
+    r.in.y=(penultimate.y0+penultimate.y1)*0.5f;
+    r.Frame();
+    Check(r.view.At().row==89,"hovering over a late row leaves the selected model in place");
+    r.Click(penultimate);
+    Check(r.view.At().row==88,"a mouse click selects a row past the former limit");
 }
 
 void EditPylons() {
@@ -250,6 +275,12 @@ void GroundBodies() {
             r.Tap(ar::kConfirm);
         }
         Check(r.Unit().vehicle.On() && sp::VehicleEdit::ItemOf(r.Unit(),0).kind==sp::It::mech,"its slots made explicit");
+        const auto previousLang=hudtext::InUse();
+        hudtext::Use(hudtext::Lang::zhCN);
+        const wchar_t* equipment=crew::roomdialog::PartsEquipmentName(r.Unit().body);
+        Check(equipment && std::wcscmp(equipment,r.Unit().body==crew::VehicleBody::ground ?
+              L"自定义·地面载具" : L"自定义·深渊爬行战车")==0,"equipment is named by the loadout category");
+        hudtext::Use(previousLang);
         sp::CalloutSpot s[sp::kCalloutSpotsMost];
         Check(sp::CalloutSpots(model.env,r.Unit(),r.view.Hole(nullptr),s,hv::geo::kHole)==0,"no callouts on the model");
         ar::View& v=r.Built();
@@ -338,6 +369,7 @@ void Fuzz() {
 int main() {
     Opening();
     Groups();
+    LargeCatalog();
     EditPylons();
     RefusedSave();
     Captions();

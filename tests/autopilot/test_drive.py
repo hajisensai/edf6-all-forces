@@ -35,6 +35,15 @@ class QuietWatch:
 
 
 class DriverTest(unittest.TestCase):
+    def test_install_explicit_probe_snapshot(self):
+        snapshot = self.root / 'pinned.dll'
+        snapshot.write_bytes(b'known probe')
+        drive.install(self.game, str(snapshot))
+        installed = self.plugins / (drive.NAME + '.dll')
+        self.assertEqual(installed.read_bytes(), b'known probe')
+        drive.uninstall(self.game)
+        self.assertFalse(installed.exists())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -786,6 +795,10 @@ class DuringRaceTest(DriverTest):
         self.assertEqual(drive.mission_target(self.game, 'edf41mp02:3'), (3, 52))
         self.assertEqual(drive.mission_target(self.game, 'M001'), (1, 0))
         self.assertEqual(drive.mission_target(self.game, 'RM015'), (13, 0))
+        self.assertEqual(drive.mission_target(self.game, 'RM034A'), (62, 0))
+        with patch.object(drive, '_session') as session:
+            self.assertEqual(drive.run(self.game, 'RM034_typo', 3, 0, None), 1)
+            session.assert_not_called()
         self.assertIsNone(drive.entry_mismatch(how[1], 0, 1, 4242))
         self.assertIn('difficulty 1, not 3', drive.entry_mismatch(how[1], 0, 3, 4242))
         self.assertIn('content id 4242, not 0', drive.entry_mismatch(how[1], 0, 1, 0))

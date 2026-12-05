@@ -182,10 +182,6 @@ class Unit:
     # its elevation stop).
     eye_bone: str = 'cannon_main'
     durability: float = 0.0  # vcobjects GroundVehicle.durability
-    # It repairs its friends within this many metres (its entity's HealthGiverDef radius; 0: it does not): a hull's
-    # model carries REPAIR_MARKER (tools/make_tracked_combat.py authored), the plugin's aura for it is src/aura_logic.h
-    # kUnitAuras (that radius; the share a second is the ini's AuraRepairShare, docs/feature-aura-vehicles.md).
-    repair: float = 0.0
     reload: int = 0          # its request (tools/calls.py Call): ReloadTime base
     level: float = 0.0       # ... and the weapon table level
     # The call id its request row comes right after in tools/calls.py CALLS: rows are only ever appended (saves keep
@@ -258,20 +254,18 @@ UNITS: dict[str, Unit] = {u.key: u for u in (
                'third_person_height': 5.0},
        eye=(0.0, 5.5, 1.35), eye_bone='cannon_l', durability=5000.0, reload=14000, level=2.5, after='EDF6VC_CALL_XM_MEDIUM_TANK_REGULAR'),
     # The anti-air tank: twin flak guns either side of its turret (enemy_flak_medium, bursts) and AA missiles (not
-    # ported); light armour; it repairs its friends within 30 m (repair). The Tunguska's 30 mm belt with a flak burst:
-    # fewer, harder-hitting rounds that burst.
+    # ported); light armour. The Tunguska's 30 mm belt with a flak burst: fewer, harder-hitting rounds that burst.
     _u('ground/medium_tank_aa', 'tracked', 'tunguska', 'ported', 'Anti-Air Tank',
        texts={'SC': ('X-Morph 防空坦克', '请求一辆人类军队的防空坦克：炮塔两侧的高射炮为主攻击，每两秒一发、在目标附近大范围爆炸，专打空中目标；副武器为炮塔上的导弹（两发一组，自动追踪地面目标）；'
-                                     '装甲较薄。与原作一样会为 30 米内的友军（士兵与载具）持续修理耐久，有人驾驶或停着时生效。'),
+                                     '装甲较薄。'),
               'CN': ('X-Morph 防空戰車', '請求一輛人類軍隊的防空戰車：砲塔兩側的高射砲為主攻擊，每兩秒一發、在目標附近大範圍爆炸，專打空中目標；副武器為砲塔上的飛彈（兩發一組，自動追蹤地面目標）；'
-                                     '裝甲較薄。與原作一樣會為 30 公尺內的友軍（士兵與載具）持續維修耐久，有人駕駛或停著時生效。'),
+                                     '裝甲較薄。'),
               'JA': ('X-Morph 対空戦車', '人類軍の対空戦車を要請する。砲塔両側の高射砲（2 秒に 1 発、目標付近で広く炸裂）を主攻撃とし、空中目標に強い。副武器は砲塔のミサイル（2 発ずつ、地上目標を追尾）。'
-                                     '装甲は薄い。原作どおり 30 m 内の味方（兵士と車両）の耐久を修理し続ける（誰かが運転中か停車中に有効）。'),
+                                     '装甲は薄い。'),
               'EN': ('X-Morph Anti-Air Tank', "Requests the human army's anti-air tank: the flak guns either side of its "
                                               'turret on the primary attack, a shell every 2 s bursting wide by its '
                                               'target, for air targets; its turret\'s missiles on the secondary (in '
-                                              'pairs, homing on ground targets); light armour. As in the game it keeps repairing '
-                                              'friends (soldiers and vehicles) within 30 m while driven or parked.')},
+                                              'pairs, homing on ground targets); light armour.')},
        gun=('Twin Flak Gun', '双联高射炮', '連装高射砲', '雙聯高射砲'),
        # main_weapon: InstantWeaponDef, fire_rate 2, enemy_flak_medium (BombAmmoDef: bursts 0.75 s on, 25 anti_player,
        # Area 12): a fast shell bursting wide, one every 2 s (the two pods in turn)
@@ -288,9 +282,6 @@ UNITS: dict[str, Unit] = {u.key: u for u in (
        # x +-1.5, y 4.0
        camera={'model_eye': (0., 5.6, -2.4), 'model_look_at': (0., 5.0, 7.), 'third_person_distance': 8.,
                'third_person_height': 5.6},
-       # BehaviourComp HealthGiverDef: radius "30.000", give_time "1.000" (each friend in it given its own
-       # on_health_give_percentage a second: 3..66 by unit, X-Morph's own units; the EDF side takes the aura's one share)
-       repair=30.0,
        eye=(0.0, 6.15, -2.1), durability=1500.0, reload=10000, level=1.8, after='EDF6VC_CALL_XM_MEDIUM_TANK_ADVANCED'),
     # The heavy tank: a twin heavy gun (enemy_bullet_big_anti_core, a pair every 3 s), machine-gun and missile turrets
     # (not ported), seven times the battle tank's armour (1200). The Apocalypse's twin gun, the two barrels in turn.
@@ -973,9 +964,6 @@ V603 = ('tracked', 'wheeled', 'emplacement')
 V512 = ('car',)          # pylib/car_model.py builds them on the V512 (the sedan's chassis)
 # The hulls (pylib/wt_tracked.py builds their model folders on the V603: tools/prep_xmorph.py tracked / wheeled)
 HULLS = ('tracked', 'wheeled')
-# The marker bone a repairing unit's model carries under its root (Unit.repair): src/aura_logic.h kUnitAuras, the game's
-# bone lookup telling it within 16 characters (tests/aura_vehicles_guard.py holds the two to each other).
-REPAIR_MARKER = 'edf6vc_xm_repair'
 WHEELED_FLOOR = 800.0    # a wheeled row's durability at least (its comment)
 
 
@@ -999,7 +987,6 @@ def check(u: Unit) -> None:
         # a request row's (REQUESTED); the infantry is a support soldier kind, no request
         ('reload', u.reload > 0 or u.family not in REQUESTED), ('level', u.level > 0 or u.family not in REQUESTED),
         ('a wheeled durability >= WHEELED_FLOOR', u.family != 'wheeled' or u.durability >= WHEELED_FLOOR),
-        ('repair only on a hull', u.repair == 0.0 or (u.repair > 0.0 and u.family in HULLS)),
         ('after', u.after.startswith('EDF6VC_CALL_') or (u.family not in REQUESTED and not u.after))) if not ok]
     if why:
         raise ValueError(f'{u.key}: a ported unit without {", ".join(why)} (pylib/xm_units.py)')

@@ -123,6 +123,15 @@ void Arms() {
     Arm a[4]={{300.0f,0.0f,100.0f,false,true,false},{400.0f,8.0f,150.0f,false,true,false},
               {500.0f,4.0f,80.0f,true,true,true},{60.0f,0.0f,400.0f,false,true,false}};
     Check(PickArm(a,4,-1,30.0f,TargetKind::light,false)==3,"close: the shotgun",PickArm(a,4,-1,30.0f,TargetKind::light,false));
+    Arm marker{};
+    marker.reach=200.f;marker.ready=true;
+    Check(RaiderArm(marker,100.f,true,false)==1,"Air Raider selects its gunship marker in combat");
+    Check(RaiderArm(marker,100.f,false,false)==0 && RaiderArm(marker,100.f,true,true)==0,
+          "Air Raider keeps its Limpet in a no-support mission or beside friends");
+    Check(RaiderArm(marker,5.f,true,false)==0 && RaiderArm(marker,201.f,true,false)==0,
+          "Air Raider uses the marker only at a safe distance within reach");
+    marker.ready=false;
+    Check(RaiderArm(marker,100.f,true,false)==0,"Air Raider switches back while the gunship marker reloads");
     Check(PickArm(a,4,-1,250.0f,TargetKind::large,false)==1,"far, large: the rocket",PickArm(a,4,-1,250.0f,TargetKind::large,false));
     Check(PickArm(a,4,-1,250.0f,TargetKind::large,true)==0,"far, large, a friend by it: no blast",PickArm(a,4,-1,250.0f,TargetKind::large,true));
     Check(PickArm(a,4,-1,200.0f,TargetKind::air,false)==2,"a flyer: the homing launcher",PickArm(a,4,-1,200.0f,TargetKind::air,false));

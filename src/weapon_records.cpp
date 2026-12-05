@@ -28,6 +28,7 @@
 // The network: nothing to do. Rooms check content numbers (docs/loadout-re.md 8.5), member records carry weapon ids
 // as int32 and the equipped weapons' stars by value (0x78E9A0 reads them from the relocated table: patched).
 #include "weapon_records.h"
+#include "vehicle_request_selection.h"
 #include "weapon_records_logic.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
@@ -324,6 +325,8 @@ void* __cdecl ResultCopyHook(void* dst,const void* src,std::size_t n) {
     return dst;
 }
 void* __cdecl UiSnapHook(void* dst,const void* src,std::size_t n) {
+    // Refresh the current loadout before the native menu snapshots equipped slots and ownership.
+    if(active.load(std::memory_order_acquire) && LiveBlock(src,n))requestownership::RefreshConfiguredRequests();
     std::memcpy(dst,src,n);
     if(!active.load(std::memory_order_acquire) || n!=kBlockSize)return dst;
     unsigned char* const gs=Gs();

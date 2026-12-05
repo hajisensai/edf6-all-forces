@@ -10,10 +10,32 @@
 //   over    past the line's end: one run done; while its mother still circles it opens again for the next
 // So a drone never turns its nose down onto the line from a turn: the strafe always starts straight on it.
 #include "strike_path.h"
+#include <cstdint>
 
 namespace crew {
 namespace dronestrafe {
 enum class Leg : unsigned char { open, in, strafe, over };
+
+// Debug readback for one pass. The native trigger observed on this update was set on the previous one.
+struct PassObservation {
+    bool barrelLogged=false;
+    std::uint64_t start=0,previous=0,streak=0,longest=0;
+    int ammo=0,spent=0;
+    bool active=false;
+
+    void Begin(std::uint64_t now,int remaining) noexcept {
+        *this=PassObservation{};
+        start=previous=now;ammo=remaining;active=true;
+    }
+    void Sample(std::uint64_t now,int remaining,bool held) noexcept {
+        if(!active)return;
+        if(remaining<ammo)spent+=ammo-remaining;
+        ammo=remaining;
+        streak=held && now>=previous ? streak+now-previous : 0;
+        if(streak>longest)longest=streak;
+        previous=now;
+    }
+};
 
 constexpr float kOpenLanes=2.0f;   // turn radii beside the line it opens on: a U turn of one radius brings it onto it
 constexpr float kRunInTurns=2.0f;  // turn radii of straight run-in before its settle: the capture's S onto the line

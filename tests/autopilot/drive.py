@@ -295,10 +295,10 @@ def require_closed() -> None:
         raise RuntimeError('EDF6 is running: never touched')
 
 
-def install(game: str) -> None:
+def install(game: str, binary: str | None = None) -> None:
     require_closed()
     directory = plugins(game)
-    src = os.path.join(ROOT, 'build', 'tools', NAME + '.dll')
+    src = binary or os.path.join(ROOT, 'build', 'tools', NAME + '.dll')
     with open(src, 'rb') as f:
         payload = f.read()
     marker = os.path.join(directory, NAME + '.session.json')
@@ -775,10 +775,14 @@ def rows(game: str) -> list[str]:
 def wait_for(game: str, text: str, seconds: float) -> bool:
     """TEXT in the autopilot's log within SECONDS; False at once when the game exits or shows a message box (its
     text printed: an error the run would otherwise only time out on)."""
-    end = time.time() + seconds
-    while time.time() < end:
-        if any(text in r for r in rows(game)):
-            return True
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        for row in rows(game):
+            if any(reason in row for reason in ENTRY_FAILED):
+                print('mission entry failed:', row.strip())
+                return False
+            if text in row:
+                return True
         pids = game_pids()
         if not pids:
             return False
@@ -798,7 +802,8 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
         extra: tuple[str, ...] = (), loadout: str | None = None, shots: str | None = None,
         keys: tuple[tuple[str, float, int], ...] = (), place: tuple[str, ...] = (), ini: tuple[str, ...] = (),
         hq: bool = False, every: float = 15.0, during: Callable[[], None] | None = None,
-        quit_wait: int = 90, cycle: tuple[int, float, bool] | None = None, gate: Gate | None = None) -> int:
+        quit_wait: int = 90, cycle: tuple[int, float, bool] | None = None, gate: Gate | None = None,
+        probe_dll: str | None = None) -> int:
     """`during`: called on a thread of its own once the mission has started (tools/perfrun.py samples the game there);
     the run quits as soon as it returns, SECONDS then only the longest stay. `gate`: what `during` writes into the game
     folder goes through it (command / key with gate=, the range's files under gate.writing()): the run's `quit` ends it
@@ -808,10 +813,18 @@ def run(game: str, mission: str, difficulty: int, seconds: int, keep: str | None
     CYCLE done, and fails when SECONDS pass first or the cycle failed.
     Everything placed is put back at the end (restore_placed); non-zero too when anything is left (the game still
     running, or restore_placed left a file), which placed_dir on disk then records for `drive.py restore`."""
+    try:
+        row, _ = mission_target(game, mission)
+    except ValueError:
+        print(f'Unknown mission or invalid row: {mission}')
+        return 1
+    if row < 0:
+        print(f'Invalid negative mission row: {mission}')
+        return 1
     put_back = [False]
     rc = _session(game, mission, difficulty, seconds, keep, put_back, extra=extra, loadout=loadout, shots=shots,
                   keys=keys, place=place, ini=ini, hq=hq, every=every, during=during, quit_wait=quit_wait, cycle=cycle,
-                  gate=gate or Gate())
+                  gate=gate or Gate(), probe_dll=probe_dll)
     return rc if put_back[0] else rc or 1
 
 
@@ -819,9 +832,12 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
              extra: tuple[str, ...], loadout: str | None, shots: str | None, keys: tuple[tuple[str, float, int], ...],
              place: tuple[str, ...], ini: tuple[str, ...], hq: bool, every: float,
              during: Callable[[], None] | None, quit_wait: int, cycle: tuple[int, float, bool] | None,
-             gate: Gate) -> int:
+             gate: Gate, probe_dll: str | None = None) -> int:
     """run's launch and stay; put_back[0] set once everything placed is put back (its finally)."""
-    install(game)
+    if probe_dll:
+        install(game, probe_dll)
+    else:
+        install(game)
     watch = DesktopWatch().start()
     try:
         if loadout:
@@ -839,7 +855,7 @@ def _session(game: str, mission: str, difficulty: int, seconds: int, keep: str |
         except gamelaunch.LaunchFailed as e:
             print('the game did not start:', e)
             return 1
-        if not wait_for(game, 'SCRIPT HQMain stays' if hq else 'PlayMission_Offline', 240):
+        if not wait_for(game, ' SCRIPT HQMain stays:' if hq else ' SCRIPT HQMain -> PlayMission_Offline:', 240):
             print('the HQ menu never came (see the log)' if hq else 'the mission never started (see the log)')
             # The game this run started (a message box up, e.g. 7_0 "a file is missing", or stuck loading): closed
             # again, so what was placed is put back below instead of staying behind a game nobody plays.
@@ -998,7 +1014,8 @@ ENTERED = re.compile(r' (?:NEXT (\d+) entered|RUNNING): the mission runs '
 RANGE_MODE = re.compile(r' RANGE mode (-?\d+) \(content id (-?\d+)\) (?:made|already) current')
 # The way in failed: refused, the pack's mode not entered (RANGE ... rows, then this; the menu stays, no mission
 # comes), no game state, the script back at the title.
-ENTRY_FAILED = (' NEXT refused', ' RUNNING refused', ' CYCLE failed', " SCRIPT HQMain: the pack's mode not entered",
+ENTRY_FAILED = (' MISSION refused', ' NEXT refused', ' RUNNING refused', ' CYCLE refused', ' CYCLE failed',
+                " SCRIPT HQMain: the pack's mode not entered",
                 ' SCRIPT HQMain: no game state')
 
 
@@ -1058,7 +1075,8 @@ def mission_target(game: str, mission: str) -> tuple[int, int]:
             return int(mission[len(prefix):]), first + extra if first > 0 else first
     if low.startswith('edf5:'):
         return int(mission[5:]), pack_content(game, 'EDF5CampaignContent')
-    return (13 if low == 'rm015' else 1 if low == 'm001' else int(mission)), 0
+    aliases = {'rm015': 13, 'm001': 1, 'rm034a': 62}
+    return (aliases[low] if low in aliases else int(mission)), 0
 
 
 def entry_mismatch(got: dict, row: int, difficulty: int, content: int) -> str | None:

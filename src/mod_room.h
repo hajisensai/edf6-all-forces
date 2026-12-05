@@ -173,8 +173,10 @@ namespace crew {
 // 42 (2026-12-03): pre-join terrain destruction data admission (mod_room.cpp AF_TERRAIN, EDF6AF_RoomTerrainCompatible):
 //      the host publishes its Mods\MAP\*.DESTRUCT fingerprint beside AF_PROFILE, and guests check it before JoinLobby,
 //      refusing entry immediately if terrain data differs instead of waiting or kicking inside the room.
+// 43: TDIG v5 replicates voxel layers and their partial damage. The building channel replicates detached parts and poses.
+// 44: PVEH v6 counts dedicated equipment requests only. Older builds count stock vehicle containers in the same sequence.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=42;  // + pre-join AF_TERRAIN terrain destruction admission
+constexpr std::int64_t kAllForcesRoomProtocol=44;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

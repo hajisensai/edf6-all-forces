@@ -37,22 +37,23 @@ FIELD_AT, FIELD_STEP = 0.05, 1e-4          # src/terrain_destruct_logic.h kField
 FIELD_MISMATCH = 0.5                       # src/terrain_destruct.cpp kFieldMismatch: a sample further off is not dug
 OVER = 0.01                                # m the field may lie over the lowest render surface (float rounding)
 # The pieces whose field must lie on their render ground (most samples within FIELD_MISMATCH: dug), per map (None: every
-# piece). IG_CRATER601's 127 street blocks (fld_nw_unit50_*_edf6dig*, flat at y 0) stand over the crater's slope: their
-# fields lie under that terrain (3..6.5 m under the street, map_underlay CITY_CLEAR where the block's ground is not the
-# lowest collision) and they are not dug; the crater's own ground and margin are.
+# piece). IG_CRATER601's continuous streets have a surface of their own over the crater slope.
 FIT = {'NW_KOUSOUBLD01': None, 'IG_CAVE01': None, 'IG_HEIGEN507': None,
-       'IG_CRATER601': {'ig_wrecktowncrater', 'fld_ig_crater601margin'}}
+       'IG_CRATER601': None}
 PLACED_AT = 0.05                           # m src/terrain_destruct.cpp AttachHook: an Fmex at an instance's position
 
 
-def _fields(mad: bytes) -> dict[str, list[tuple]]:
+def _fields(mad: bytes, decks: set[str] | None = None) -> dict[str, list[tuple]]:
     """Per model: every underlay field of its bodies (x0, z0, sx, sz, res_x, res_z) in the model's space."""
     out: dict[str, list[tuple]] = {}
     for b in hkfile.Physics(hkfile.read(bigmap.Marc.parse(mad).get('collision.hkt'))).bodies():
         got = map_underlay.field_of(b.shape) if map_underlay.TAG in b.name else None
         if got is not None:
             r = hkheightfield.read(got[0])
-            out.setdefault(b.name.split('.', 1)[0].lower(), []).append((got[1], got[2], r.sx, r.sz, *r.h.shape))
+            model = b.name.split('.', 1)[0].lower()
+            out.setdefault(model, []).append((got[1], got[2], r.sx, r.sz, *r.h.shape))
+            if decks is not None and map_underlay.DECK_TAG in b.name:
+                decks.add(model)
     return out
 
 
@@ -107,17 +108,36 @@ def lowest(tri: np.ndarray, x0: float, z0: float, sx: float, sz: float, rx: int,
     """Per field sample (res_x, res_z): the lowest triangle's height over it (inf: none), terraindig::OnTriangle's
     test (1e-5 of the triangle past its edges)."""
     lo = np.full((rx, rz), np.inf)
+    if not len(tri):
+        return lo
     a, b, c = tri[:, 0], tri[:, 1], tri[:, 2]
     d = (b[:, 0] - a[:, 0]) * (c[:, 2] - a[:, 2]) - (c[:, 0] - a[:, 0]) * (b[:, 2] - a[:, 2])
-    for t in np.nonzero(np.abs(d) > 1e-12)[0]:
-        xs, zs = tri[t, :, 0], tri[t, :, 2]
-        i0, i1 = max(int(np.ceil((xs.min() - x0) / sx - 1e-6)), 0), min(int(np.floor((xs.max() - x0) / sx + 1e-6)), rx - 1)
-        j0, j1 = max(int(np.ceil((zs.min() - z0) / sz - 1e-6)), 0), min(int(np.floor((zs.max() - z0) / sz + 1e-6)), rz - 1)
-        if i1 < i0 or j1 < j0:
-            continue
-        i, j = np.meshgrid(np.arange(i0, i1 + 1), np.arange(j0, j1 + 1), indexing='ij')
+    valid = np.abs(d) > 1e-12
+    tri, d = tri[valid], d[valid]
+    xs, zs = tri[:, :, 0], tri[:, :, 2]
+    if not np.isfinite(xs).all() or not np.isfinite(zs).all():
+        raise ValueError('non-finite triangle bounds')
+    i0 = np.clip(np.ceil((xs.min(axis=1) - x0) / sx - 1e-6), 0, rx).astype(np.int64)
+    i1 = np.clip(np.floor((xs.max(axis=1) - x0) / sx + 1e-6), -1, rx - 1).astype(np.int64)
+    j0 = np.clip(np.ceil((zs.min(axis=1) - z0) / sz - 1e-6), 0, rz).astype(np.int64)
+    j1 = np.clip(np.floor((zs.max(axis=1) - z0) / sz + 1e-6), -1, rz - 1).astype(np.int64)
+
+    # Concatenate the integer bounding rectangles in triangle order. An offset in this
+    # stream identifies its triangle and the very same (i, j) the per-triangle grid visits.
+    # Chunk the stream so even overlapping full-field triangles use bounded working space.
+    widths = np.maximum(0, j1 - j0 + 1)
+    counts = np.maximum(0, i1 - i0 + 1) * widths
+    ends = np.cumsum(counts)
+    starts = ends - counts
+    total = int(counts.sum())
+    batch = 65536
+    for start in range(0, total, batch):
+        index = np.arange(start, min(start + batch, total), dtype=np.int64)
+        t = np.searchsorted(ends, index, side='right')
+        di, dj = np.divmod(index - starts[t], widths[t])
+        i, j = i0[t] + di, j0[t] + dj
         x, z = x0 + i * sx, z0 + j * sz
-        pa, pb, pc = tri[t]
+        pa, pb, pc = tri[t].transpose(1, 2, 0)
         u = ((x - pa[0]) * (pc[2] - pa[2]) - (pc[0] - pa[0]) * (z - pa[2])) / d[t]
         w = ((pb[0] - pa[0]) * (z - pa[2]) - (x - pa[0]) * (pb[2] - pa[2])) / d[t]
         on = (u >= -1e-5) & (w >= -1e-5) & (u + w <= 1 + 1e-5)
@@ -172,20 +192,34 @@ class DugFields(unittest.TestCase):
         the DESTRUCT on it (make_destruct_data.build_all)."""
         if name not in self.found:
             self.skipTest(f'{name} is not installed')
-        mad0, mad, rep = mmu.build_map(self.maps, name)
+        inputs: dict[str, bytes] = {}
+
+        def underlay_input(n: str) -> bytes | None:
+            key = n.upper()
+            if key not in inputs:
+                data = self.maps.read(n)
+                if data is None:
+                    return None
+                inputs[key] = data
+            return inputs[key]
+
+        mad0, mad, rep = mmu.build_map(self.maps, name, read=underlay_input)
         self.assertIsNotNone(mad0, mad)
-        files = {f'{name}.MAD': mad, **{f'{name}.{k}': v for k, v in rep.files.items()}}
         kind, read, info = self.found[name]
-        got: dict[str, bytes] = {}
+        # Publish the underlay's new files over the inputs it read. The DESTRUCT and
+        # ground checks can reuse a map RAB even when the underlay left it untouched.
+        inputs[f'{name}.MAD'] = mad
+        inputs.update({f'{name}.{k}': v for k, v in rep.files.items()})
 
         def read_now(n: str) -> bytes:
             # each file read once: the build and the ground check both read the map's RAB (out of a CPK: minutes)
-            if n.upper() not in got:
-                got[n.upper()] = files.get(n.upper()) or read(n)
-            return got[n.upper()]
+            if n.upper() not in inputs:
+                inputs[n.upper()] = read(n)
+            return inputs[n.upper()]
         data, _ = dd.build(name, read_now, kind, dd.load_overrides(), info)
         d = dd.unpack(data)
-        fields = _fields(mad)
+        decks: set[str] = set()
+        fields = _fields(mad, decks)
         for m, fs in fields.items():
             self.assertEqual(len(fs), 1, f'{name}: {m} has {len(fs)} underlay fields')
         pieces = d['pieces']
@@ -223,6 +257,30 @@ class DugFields(unittest.TestCase):
                 self.assertEqual((c['res_x'], c['res_z']), tuple(want[4:6]),
                                  f'{name}: record {inst["record"]} cover on another field')
         self.assertGreater(seen, 0)
+        if name == 'IG_CRATER601':
+            self.assertGreaterEqual(len(decks), 127, 'the crater slope must retain its street pieces')
+            lookup = map_underlay.MapLookup.from_mac(read_now(f'{name}.MAC'))
+            mmu.basements(name, read_now(f'{name}.MAC'), read_now(f'{name}.RAB'), lookup)
+            footprints = np.array(lookup.basements)
+            protected = open_ground = 0
+            for inst in d['instances']:
+                p = pieces[inst['piece']]
+                if p['name'].lower() not in decks:
+                    continue
+                x, z, step, _, nx, nz = p['field']
+                cells = map_underlay.footprint_mask(map_underlay.Grid(x, z, step, nx-1, nz-1), footprints,
+                                                    inst['pos'], inst['rot'])
+                pins = np.zeros(nx * nz, dtype=bool)
+                if inst['cover']:
+                    for start, run in inst['cover']['runs']:
+                        pins[start:start+len(run)] = np.array(run) == np.finfo(np.float32).min
+                pins = pins.reshape(nz, nx).T
+                held = pins[:-1, :-1] & pins[1:, :-1] & pins[:-1, 1:] & pins[1:, 1:]
+                self.assertFalse((cells & ~held).any(), f'{p["name"]} has an unprotected basement roof')
+                protected += int(cells.sum())
+                open_ground += int((~pins).sum())
+            self.assertGreater(protected, 0)
+            self.assertGreater(open_ground, 0)
         self.ground(name, d, mad, read_now)
         self.identity(name, d, read_now)
 
@@ -249,7 +307,9 @@ class DugFields(unittest.TestCase):
                     rab = {f.name.lower(): f for f in mdb.rab_read(read(f'{name}.RAB')).files}  # members' bytes as needed
                 tri = mdx_triangles(rab[f'{m}.mdb'].data)
             x0, z0, sx, sz, h = heights[m]
-            tri, i0, j0, nx, nz = window(tri, x0, z0, sx, sz, *h.shape)
+            # Check the sparse cave floor in full: changing its spacing changes the area of a fixed-size window.
+            most = max(h.shape) if name == 'IG_CAVE01' else 256
+            tri, i0, j0, nx, nz = window(tri, x0, z0, sx, sz, *h.shape, most=most)
             lo = lowest(tri, x0 + i0 * sx, z0 + j0 * sz, sx, sz, nx, nz)
             on = np.isfinite(lo)
             off = (lo - h[i0:i0 + nx, j0:j0 + nz])[on]
@@ -259,7 +319,8 @@ class DugFields(unittest.TestCase):
             near = float((off <= FIELD_MISMATCH).mean())
             if FIT[name] is not None and m not in FIT[name]:
                 continue
-            self.assertGreaterEqual(near, 0.6, f'{name}: {m} only {near:.0%} of the field within '
+            minimum_fit = 0.90 if name == 'IG_CAVE01' else 0.60
+            self.assertGreaterEqual(near, minimum_fit, f'{name}: {m} only {near:.0%} of the field within '
                                     f'{FIELD_MISMATCH} m of the ground (median {np.median(off):.2f} m)')
 
     def identity(self, name: str, d: dict, read: Callable[[str], bytes]) -> None:

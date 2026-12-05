@@ -33,7 +33,7 @@ inline constexpr int kSupportArmedKindCount=static_cast<int>(SupportWeapon::zwVe
 // Last the Air Raider (docs/air-raider-npc-re.md): Root.cpk has no Air Raider AI template, so its body is the installer's
 // own, EDF6VC_AIRRAIDER[_LEADER].SGO (tools/make_air_raider_npc.py): the stock player Air Raider P508_AIRRADER (class
 // Engineer, its model and EDF6Engineer.cas) with the AI keys the N601 Ranger template has over the player Ranger, and a
-// stock Air Raider weapon of its own (the Limpet Detector: proximity-fused, so no detonation the AI would have to press).
+// stock Limpet Detector and Autocannon B marker in its switchable hand set.
 // It carries no player weapons either (after kSupportArmedKindCount) and has no looks.
 constexpr bool SupportKindIsAirRaider(SupportWeapon w) noexcept { return w==SupportWeapon::airRaider; }
 // A soldier kind's class: 0 Ranger, 1 Wing Diver, 2 Fencer, 3 the new classes, 4 Air Raider (the bar's composition panel

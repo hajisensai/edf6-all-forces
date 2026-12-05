@@ -36,9 +36,10 @@ enum class ShapeType : std::uint32_t {
                   // p.y turn (rad, the inner edge's), p.z half (0 the half farther than the centre, 1 the nearer)
     arc=6,        // blade arc on the plane (|u| = |v| = radius; angle 0 along u, +pi/2 along v): p.x start (rad), p.y
                   // sweep (rad, signed), p.z thickness (fraction of the radius); core.w head (0..1 of the sweep drawn)
-    crack=7       // ground cracks and scorch, projected on the scene within the slab pos + x u + y v +- p.w along the
+    crack=7,      // ground cracks and scorch, projected on the scene within the slab pos + x u + y v +- p.w along the
                   // plane normal: p.x seed, p.y cells across the radius, p.z scorch (0..1 darkening); core.w crack half
                   // width (fraction of a cell)
+    shield=8      // transparent sphere surface, visible from both sides; p.x is its world radius
 };
 struct ShapePrim {
     float pos[3];
@@ -180,6 +181,11 @@ struct Beam {
     std::uint32_t seed=1u;
     float soft=0.5f;
     Envelope env{};
+};
+struct ShieldShell {
+    float center[3]{};
+    float radius=32.0f;
+    Envelope env{kForever,0.12f,0.7f};
 };
 struct GlowSphere {
     float center[3]{};
@@ -436,7 +442,7 @@ inline void EmitCrack(const GroundCrack& d,float age,float fade,std::vector<Shap
 // ---- the live shapes ----
 class ShapeSet {
 public:
-    using Desc=std::variant<RuneDisc,Beam,GlowSphere,DarkCore,Arc,Polyline,Ribbon,GroundCrack>;
+    using Desc=std::variant<RuneDisc,Beam,GlowSphere,DarkCore,Arc,Polyline,Ribbon,GroundCrack,ShieldShell>;
 
     template<class D> Handle Add(const D& d) {
         Shape s;s.id=NextId();s.desc=d;s.env=d.env;
@@ -546,6 +552,7 @@ private:
     static void Set3(float d[3],const float p[3]) noexcept { std::memcpy(d,p,sizeof(float)*3); }
     static void MoveDesc(RuneDisc& d,Shape&,const float p[3]) noexcept { Set3(d.center,p); }
     static void MoveDesc(GlowSphere& d,Shape&,const float p[3]) noexcept { Set3(d.center,p); }
+    static void MoveDesc(ShieldShell& d,Shape&,const float p[3]) noexcept { Set3(d.center,p); }
     static void MoveDesc(DarkCore& d,Shape&,const float p[3]) noexcept { Set3(d.center,p); }
     static void MoveDesc(Arc& d,Shape&,const float p[3]) noexcept { Set3(d.center,p); }
     static void MoveDesc(GroundCrack& d,Shape&,const float p[3]) noexcept { Set3(d.center,p); }
@@ -569,6 +576,12 @@ private:
     static void EmitDesc(const RuneDisc& d,const Shape& s,float f,std::vector<ShapePrim>& o) { EmitRune(d,s.age,f,o); }
     static void EmitDesc(const Beam& d,const Shape& s,float f,std::vector<ShapePrim>& o) { EmitBeam(d,s.age,f,o); }
     static void EmitDesc(const GlowSphere& d,const Shape& s,float f,std::vector<ShapePrim>& o) { EmitGlow(d,s.age,f,o); }
+    static void EmitDesc(const ShieldShell& d,const Shape&,float f,std::vector<ShapePrim>& out) {
+        if(!(d.radius>0.f) || !std::isfinite(d.radius))return;
+        ShapePrim shell=Blank(ShapeType::shield,d.center,0.15f,f);
+        shell.p[0]=d.radius;
+        out.push_back(shell);
+    }
     static void EmitDesc(const DarkCore& d,const Shape& s,float f,std::vector<ShapePrim>& o) { EmitDarkCore(d,s.age,f,o); }
     static void EmitDesc(const Arc& d,const Shape& s,float f,std::vector<ShapePrim>& o) { EmitArc(d,s.age,f,o); }
     static void EmitDesc(const Polyline& d,const Shape& s,float f,std::vector<ShapePrim>& o) { EmitPolyline(d,s.age,f,o); }
@@ -587,6 +600,7 @@ private:
 Handle Spawn(const RuneDisc& d) noexcept;
 Handle Spawn(const Beam& d) noexcept;
 Handle Spawn(const GlowSphere& d) noexcept;
+Handle Spawn(const ShieldShell& d) noexcept;
 Handle Spawn(const DarkCore& d) noexcept;
 Handle Spawn(const Arc& d) noexcept;
 Handle Spawn(const Polyline& d) noexcept;

@@ -175,6 +175,29 @@ int main() {
         Check(Height(0.0f,900.0f,0.0f,400.0f,400.0f,&FixedRay)==900.0f,"height: none in reach, the height asked about");
     }
 
+    {
+        world={{-8,5,false},{3,7,true},{20,9,false}};
+        float y=100;
+        int rays=0;
+        auto ray=[&](const float* a,const float* b,float* p,float* n,std::uint32_t* id) {
+            ++rays;return WorldRay(a,b,p,n,id);
+        };
+        auto probe=[&](float top,float low) {return mapfloor::ScorchSurface(2,top,3,low,&y,ray,KindOf);};
+        Check(probe(25,10) && y==20 && rays==1,"scorch: overhead bridge at its own height");
+        rays=0;
+        Check(probe(10,-12) && y==-8 && rays==2,"scorch: ground under bridge, past moving body, in world coordinates");
+        rays=0;
+        Check(!probe(4,1) && y==-8 && rays<=2,"scorch: no floor in this vertical band");
+        Check(!mapfloor::ScorchSurface(0.f,25.f,0.f,10.f,&y,ray,
+              [](std::uint32_t){return mapfloor::Body::unknown;}),"scorch: no unclassified body is accepted");
+        auto underside=[&](const float* a,const float* b,float* p,float* n,std::uint32_t* id) {
+            const float d=WorldRay(a,b,p,n,id);n[1]=-1.f;return d;
+        };
+        Check(!mapfloor::ScorchSurface(0.f,25.f,0.f,-12.f,&y,underside,KindOf) && y==-8,
+              "scorch: a fixed downward face does not paint the floor on its other side");
+        rays=0;
+        Check(!probe(2,2) && !probe(NAN,0) && !probe(0,2) && rays==0,"scorch: invalid bands never trace");
+    }
     std::printf("ground_snap_check: %d checks, %d failed\n",checks,fails);
     return fails ? 1 : 0;
 }

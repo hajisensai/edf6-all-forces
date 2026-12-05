@@ -10,6 +10,7 @@
 #include "../config.h"
 #include "../plugin_log.h"
 #include "../scene.h"
+#include "../terrain_destruct.h"
 #include "../infantryscope.h"
 #include "../support_call.h"
 #include "../memory.h"
@@ -1300,17 +1301,22 @@ ExplosionFn explosionNext=nullptr;
 ExplosionBigFn explosionBigNext=nullptr;
 
 void QueueBlast(const float* pos,float radius) noexcept {
-    if(!optLayers.load(std::memory_order_relaxed))return;
+    BlastEvent blast{};
+    if(!(radius>0.0f) || !std::isfinite(radius))return;
     __try {
-        if(Readable(pos,12) && std::isfinite(pos[0]) && std::isfinite(pos[1]) && std::isfinite(pos[2]) && std::isfinite(radius) && radius>0.0f) {
-            AcquireSRWLockExclusive(&eventLock);
-            if(blastQueued<kQueueMost) {
-                BlastEvent& e=blastQueue[blastQueued++];
-                std::memcpy(e.pos,pos,sizeof(e.pos));e.radius=radius;
-            } else layerQueueFull.fetch_add(1,std::memory_order_relaxed);
-            ReleaseSRWLockExclusive(&eventLock);
-        }
-    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+        if(!Readable(pos,sizeof(blast.pos)))return;
+        std::memcpy(blast.pos,pos,sizeof(blast.pos));
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return; }
+    if(!std::isfinite(blast.pos[0]) || !std::isfinite(blast.pos[1]) || !std::isfinite(blast.pos[2]))return;
+    blast.radius=radius;
+    // Native visual explosions also run for this peer's replay of remote shots and on non-diggable surfaces.
+    // Only the extra particle layers depend on GpuFx; the native explosion continues through its trampoline.
+    QueueGroundScorch(blast.pos,radius);
+    if(!optLayers.load(std::memory_order_relaxed))return;
+    AcquireSRWLockExclusive(&eventLock);
+    if(blastQueued<kQueueMost)blastQueue[blastQueued++]=blast;
+    else layerQueueFull.fetch_add(1,std::memory_order_relaxed);
+    ReleaseSRWLockExclusive(&eventLock);
 }
 
 void __fastcall ExplosionHook(void* egu,const float* pos,const float* dir,float size,float shake,const float* color,float light) {
@@ -1346,9 +1352,9 @@ void* HeadHook(unsigned rva,const void* hook) noexcept {
     return code;
 }
 
-// Once, at Install, with GpuFxLayers on (the stock blast particles off for the session: turning the layers off needs
-// a restart, the ini says so). Explosion_Big is optional on top: when its bytes differ it stays stock.
-bool InstallLayers() noexcept {
+// Install the observers even when the replacement particle layers are disabled. Their stock-particle patches
+// are applied separately by Tick. A mismatched Explosion_Big stays stock.
+bool InstallBlastHooks() noexcept {
     if(!Matches(kExplosionLoop,kLoopJe,sizeof(kLoopJe)) || !Matches(kExplosionExtra,kExtraJe,sizeof(kExtraJe)))return false;
     void* const code=HeadHook(kExplosion,reinterpret_cast<const void*>(&ExplosionHook));
     if(!code)return false;
@@ -1853,9 +1859,9 @@ bool Install() noexcept {
         const bool core=InstallCoreDraw();
         Log("GPUFX installed: stock particle draw slot=%d (%u other references), core draw EDF+%X=%d",ok,others,kCoreDraw,core);
         const Config& c=Cfg();
-        if(c.enabled && c.gpuFx) {
-            layersInstalled=InstallLayers();
-            if(!layersInstalled)Log("GPUFX layers: Explosion EDF+%X not as expected; the layered emitters stay off",kExplosion);
+        if(c.enabled) {
+            layersInstalled=InstallBlastHooks();
+            if(!layersInstalled)Log("GPUFX Explosion EDF+%X not as expected; ground scorch and layered blast observers unavailable",kExplosion);
         }
         if(c.enabled && c.gpuFx) {
             const bool efs=InstallEfs();
@@ -1986,10 +1992,16 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
     if(probeReset.exchange(false,std::memory_order_acq_rel)){probe=Probe{};efsProbe=EfsProbe{};trailProbe=TrailProbe{};}
     const bool enabled=optEnabled.load(std::memory_order_relaxed);
     const bool wantProbe=optProbe.load(std::memory_order_relaxed);
-    if(!enabled || !context){ClearCollected();return;}
+    if(!context){ClearCollected();return;}
     const double t0=NowMs();
     if(!flipGiven && flipReady.load(std::memory_order_acquire)){renderer.SetFlipbook(flipPixels.data());flipGiven=true;}
     try {
+        ViewParams vp{};
+        ReadMatrices(view,vp);
+        scars::Visible scarsHere;
+        scars::InView(vp.view,vp.proj,scarsHere);
+        vp.scars=&scarsHere;
+        if(!enabled && scarsHere.empty()){ClearCollected();return;}
         AcquireSRWLockShared(&publishLock);
         renderOwn.assign(published.begin(),published.end());
         renderOwnIds.assign(publishedIds.begin(),publishedIds.end());
@@ -2006,8 +2018,10 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
             if(d.ViewDimension==D3D11_DSV_DIMENSION_TEXTURE2D && SUCCEEDED(res.As(&depth))){format=static_cast<unsigned>(d.Format);source="bound";}
         }
         if(!depth && observedDepth){depth=observedDepth;format=observedFormat;source="observed";}
-        ViewParams vp{};
-        ReadMatrices(view,vp);
+        if(!enabled) {
+            if(depth)renderer.Draw(context,depth.Get(),format,vp,nullptr,0,nullptr);
+            ClearCollected();return;
+        }
         ReadLight(vp);
         fade.Read(context);
         vp.fadeMul=fade.mul;vp.fadeAdd=fade.add;
@@ -2089,7 +2103,8 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         Stats st{};
         bool drew=false;
         vp.profile=optProbe.load(std::memory_order_relaxed);
-        if(!batches.empty() && depth)drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
+        if((!batches.empty() || !scarsHere.empty()) && depth)
+            drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
         if(drew){Calibrate(st,vp);lastTargetPixels=static_cast<unsigned>(st.viewport[2]*st.viewport[3]);}
         ClearCollected();litCapture.Reset();
         const double ms=NowMs()-t0;

@@ -10,7 +10,7 @@ NPC voice, frame skip, the cheap ragdoll, the AI's climb, soldier colours of its
 checks that delta is still exactly AI_KEYS + BODY_KEYS, so a game whose templates grew another AI key is refused rather
 than guessed at. The weapon the body loads is the stock Limpet Detector (WEAPON): its rounds go off by themselves when an
 enemy comes near (SecondaryFire_Type 0), so the AI, which never presses a detonator, still uses it as made; build()
-refuses a weapon that needs one.
+refuses a weapon that needs one. The second load is the stock Autocannon B marker, whose primary shot calls the Whale.
 
 Each file is also a unified model file (docs/unified-model-re.md, tools/menu_preview.py): the stock menu Air Raider's
 (SoldierInit[2][5][1][0], MENUOBJECT/P508_AIRRADER) menu CAS, MAB and idle poses on the body's own model, so the room / HQ
@@ -56,6 +56,7 @@ MEMBER_ONLY = ('soldier_color',)
 BODY_KEYS = ('animation_model', 'ragdoll')
 WEAPON = 'app:/weapon/eWeapon134.sgo'   # the Limpet Detector (WEAPONTABLE eWeapon134; room_preview_logic.h MenuWeaponsOf)
 WEAPON_REL = ('WEAPON', 'EWEAPON134.SGO')
+BEACON = 'app:/weapon/eWeapon023.sgo'
 
 
 def npc(leader: bool) -> str:
@@ -105,7 +106,7 @@ def weapon_problems(data: bytes) -> list[str]:
 
 def npc_sgo(raider: bytes, template: bytes, member: bytes, leader: bool) -> bytes:
     """The Air Raider body: `raider` (the player Air Raider) with SET_KEYS from `template` (N601[_LEADER]; soldier_color
-    from `member`, the N601 member), soldier_load_weapon = [WEAPON]. Battle keys only (menu keys: unify)."""
+    from `member`, the N601 member), with the Limpet and gunship marker in hand set [0, 1]."""
     doc = _dsgo(raider, 'the player Air Raider')
     if doc.root.get('xgs_scene_object_class') != RAIDER_FACTORY:
         raise ValueError(f'the player Air Raider is a {doc.root.get("xgs_scene_object_class")}, not an {RAIDER_FACTORY}')
@@ -116,7 +117,7 @@ def npc_sgo(raider: bytes, template: bytes, member: bytes, leader: bool) -> byte
     loads = doc.root.get('soldier_load_weapon')
     if not isinstance(loads, dsgo.Node) or len(loads.items) != 1 or not isinstance(loads.items[0], str):
         raise ValueError(f'{TEMPLATE} does not load exactly one weapon')
-    loads.items[:] = [WEAPON]
+    loads.items[:] = [WEAPON, BEACON]
     return dsgo.compact(doc)
 
 
@@ -148,6 +149,9 @@ def build(root: str) -> dict[str, bytes]:
             raise ValueError(f'{TEMPLATE}{"_LEADER" if leader else ""} differs from the player Ranger in '
                              f'{sorted(delta)}, not exactly {sorted(set(AI_KEYS) | set(BODY_KEYS))}')
     problems = weapon_problems(game.read(*WEAPON_REL))
+    beacon = _dsgo(game.read(*_rel(BEACON)), 'Autocannon B').root
+    if beacon.get('xgs_scene_object_class') != 'Weapon_BasicShoot' or beacon.get('AmmoClass') != 'SmokeCandleBullet02':
+        problems.append('the Autocannon B is missing its gunship marker')
     if problems:
         raise ValueError(f'{WEAPON}: {problems}')
     player_raider = game.read(*_rel(raider[2][0]))
@@ -173,7 +177,7 @@ def install(root: str, files: dict[str, bytes]) -> list[str]:
             if ledger.key(rel) not in before:
                 led.need(OWNER, rel)
             continue
-        paths.append(led.put(OWNER, rel, data))
+        led.put(OWNER, rel, data, written=paths)
     led.release(OWNER, sorted(before - {ledger.key(rel) for rel in files}))
     return paths
 

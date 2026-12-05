@@ -699,7 +699,7 @@ def install(root: str, files: dict[str, bytes]) -> list[str]:
                 data, needs = make_optics.range_vehicle(led, game, data, OWNER)
             dependencies.update(ledger.key(dep) for dep in needs)
         if not changed_object:
-            paths.append(led.put(OWNER, rel, data))
+            led.put(OWNER, rel, data, written=paths)
     keep = {ledger.key(rel) for rel in files} | {ledger.key(f'WEAPON/{f}') for f in jet_store_files()} | dependencies
     obsolete = before - keep
     led.release(OWNER, sorted(obsolete - _held_outputs(root, led, list(obsolete))))

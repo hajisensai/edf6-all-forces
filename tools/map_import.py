@@ -15,7 +15,7 @@ The nodes say what each mesh becomes, by name:
 
 The output, in the model pack's `imported_maps` folder:
   <NAME>.MAC / .MAD / .RAB, <NAME>_GROUND.FMB, <NAME>.MAPINFO.JSON (the hardness table), installed into Mods/MAP with
-  the donor map's weather and navmesh (as tools/make_xm_maps.py does for X-Morph's maps: a new map, no stock slot taken)
+  the donor map's weather and navigation type tables; the walking surfaces and collision obstacles come from this map
   <NAME>.MISSION.RMPA   the SPAWN / ROUTE points, for the user's own missions (not installed)
   imported_maps.json    {'version', 'maps': {NAME: {'donor', 'weathers', 'label', 'files': {file: sha256}, 'bounds',
                         'spawns', 'player_spawn', 'mission_rmpa', 'render_collision': [models]}}}
@@ -109,7 +109,7 @@ def parse_spec(d: dict) -> MapSpec:
         raise ImportError_(f'map.json name「{name}」须是 3-31 个大写字母 / 数字 / 下划线，以字母开头')
     donor = d.get('donor', '')
     if not isinstance(donor, str) or not NAME_RE.match(donor):
-        raise ImportError_('map.json donor 须是一张原版地图名（借它的天气与寻路），如 IG_HEIGEN601')
+        raise ImportError_('map.json donor 须是一张提供天气与 Havok 导航模板的原版地图，如 IG_HEIGEN601')
     weathers = d.get('weathers')
     if not isinstance(weathers, list) or not weathers or not all(isinstance(w, str) and w for w in weathers):
         raise ImportError_('map.json weathers 须是非空列表，如 ["FINE"]（donor 要有 <donor>_<天气>.MAE）')
@@ -209,6 +209,16 @@ class Scene:
     @property
     def edf_name(self) -> str:
         return self.spec.name
+
+    def placed_obstacles(self):
+        """World collision triangles used by navigating agents, including independent COL_ geometry."""
+        for _, tri in self.ground_bodies:
+            if len(tri):
+                yield tri
+        for placement in self.placements:
+            tri = self.models[placement.model].collision
+            if len(tri):
+                yield tri @ yaw_matrix(placement.yaw).T + placement.pos
 
     @property
     def bounds(self) -> tuple[list[float], list[float]]:
@@ -940,7 +950,7 @@ def mac(sc: Scene, template_mac: bytes) -> bytes:
 def mapinfo(sc: Scene) -> bytes:
     """<NAME>.MAPINFO.JSON: what the files cannot say (the FMB has layer weights, no material): per terrain layer
     (= colour array slice) its material and hardness 0-3, per model its hardness (its largest material's)."""
-    d = {'version': 1, 'map': sc.spec.name, 'piece': sc.spec.piece,
+    d = {'version': 1, 'map': sc.spec.name, 'piece': sc.spec.piece, 'navigation': 'generated',
          'layers': [{'slice': k, 'material': layer['material'], 'hardness': layer['hardness']}
                     for k, layer in enumerate(sc.ground.layers)],
          'default_hardness': sc.spec.default_hardness,
@@ -957,17 +967,30 @@ def fmb_file(spec: MapSpec) -> str:
 def build_files(sc: Scene, read: Callable[[str], bytes], say: Callable[[str], None] = say_default) -> dict[str, bytes]:
     """{file: bytes} of the map; `read` reads a stock MAP file (edf41_maps.Archives.read)."""
     import map_build
+    import import_navmesh
     import mdb
+    import nvmd
     import sk_map
     flat = [f for f in mdb.rab_read(read(sk_map.FLAT_NORMAL_RAB)).files if f.name == sk_map.FLAT_NORMAL]
     if len(flat) != 1:
         raise ValueError(f'{sk_map.FLAT_NORMAL} is not in {sk_map.FLAT_NORMAL_RAB}')
     name = sc.spec.name
-    return {f'{name}.MAC': mac(sc, read(map_build.TEMPLATE_MAC)),
+    files = {f'{name}.MAC': mac(sc, read(map_build.TEMPLATE_MAC)),
             f'{name}.MAD': mad(sc, read(map_build.DONOR_MAD)),
             f'{name}.RAB': rab(sc, flat[0].stored, say),
             fmb_file(sc.spec): fmb(sc, read(sk_map.DONOR_FMB)),
             f'{name}.MAPINFO.JSON': mapinfo(sc)}
+    for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
+        template_name = f'{sc.spec.donor}.{suffix}.HKT'
+        try:
+            template = read(template_name)
+        except KeyError:
+            raise ImportError_(f'原版地图没有导航模板 {template_name}') from None
+        mesh = import_navmesh.geometry(sc, large)
+        files[f'{name}.{suffix}.HKT'] = import_navmesh.hkt(template, mesh)
+        files[f'{name}.{suffix}.NVMD'] = nvmd.one_section()
+        say(f'  {suffix}: {len(mesh.faces)} 个可通行面、{len(mesh.centres)} 个寻路分区')
+    return files
 
 
 # ------------------------------------------------------------------------------------------------ check
@@ -988,6 +1011,16 @@ def check(name: str, files: dict[str, bytes], render_collision: list[str]) -> tu
     import terrain_check as ts
     errors: list[str] = []
     notes: list[str] = []
+    if (any(f'{name}.{s}' in files for s in NAVMESH)
+            or json.loads(files.get(f'{name}.MAPINFO.JSON', b'{}')).get('navigation') == 'generated'):
+        import import_navmesh
+        import nvmd
+        for prefix in ('NAVMESH', 'NAVMESH_H'):
+            try:
+                import_navmesh.verify(files[f'{name}.{prefix}.HKT'])
+                nvmd.validate(files[f'{name}.{prefix}.NVMD'])
+            except (KeyError, ValueError, IndexError, struct.error) as exc:
+                errors.append(f'{prefix}: {exc}')
     base = name.lower()
     piece = f'{base}_ground'
     for fn in (f'{name}.MAC', f'{name}.MAD', f'{name}.RAB', f'{piece.upper()}.FMB'):
@@ -1130,12 +1163,11 @@ def build(gltf_path: str, spec_path: str, out: str, game_root: str | None = None
         pass
     else:
         raise ImportError_(f'{spec.name} 是原版地图名：新地图要用新名字（不顶替原版槽位）')
-    for fn in [f'{spec.donor}_{w}.{ext}' for w in spec.weathers for ext in ('MAE', 'RAB')] + \
-              [f'{spec.donor}.{n}' for n in NAVMESH]:
+    for fn in [f'{spec.donor}_{w}.{ext}' for w in spec.weathers for ext in ('MAE', 'RAB')]:
         try:
             e6.read(fn)
         except KeyError:
-            raise ImportError_(f'donor {spec.donor} 没有 {fn}（天气或寻路网格）') from None
+            raise ImportError_(f'donor {spec.donor} 没有天气文件 {fn}') from None
     say(f'{spec.name}: 读 {gltf_path} ...')
     sc = scene_of(gltf_path, spec, say)
     files = build_files(sc, e6.read, say)
@@ -1175,7 +1207,7 @@ def files_of(name: str, entry: dict) -> list[str]:
     """The Mods paths map `name` installs."""
     return ([f'MAP/{fn}' for fn in entry['files']]
             + [f'MAP/{name}_{w}.{ext}' for w in entry['weathers'] for ext in ('MAE', 'RAB')]
-            + [f'MAP/{name}.{n}' for n in NAVMESH])
+            + [f'MAP/{name}.{n}' for n in NAVMESH if f'{name}.{n}' not in entry['files']])
 
 
 def _index(folder: str | None) -> dict:
@@ -1193,8 +1225,12 @@ def install_files(name: str, entry: dict, folder: str, read: Callable[[str], byt
     for w in entry['weathers']:
         for ext in ('MAE', 'RAB'):
             files[f'MAP/{name}_{w}.{ext}'] = read(f'{donor}_{w}.{ext}')
-    for n in NAVMESH:
-        files[f'MAP/{name}.{n}'] = read(f'{donor}.{n}')
+    nav_count = sum(f'{name}.{n}' in entry['files'] for n in NAVMESH)
+    if nav_count == 0:
+        for n in NAVMESH:
+            files[f'MAP/{name}.{n}'] = read(f'{donor}.{n}')
+    elif nav_count != len(NAVMESH):
+        raise ValueError('导入图的导航文件不完整')
     bad = []
     for fn, sha in entry['files'].items():
         path = os.path.join(folder, fn)
@@ -1242,14 +1278,16 @@ def install(root: str, say: Callable[[str], None] = say_default) -> tuple[list[s
         except ValueError as e:
             skipped.append((name, str(e)))
             continue
-        say(tr(f"  导入的地图 {name}（{entry['label']}，借用 EDF6 {donor} 的天气与寻路网格）",
-               f"  Imported map {name} ({entry['label']}, with the weather and path grid of EDF6 {donor})"))
+        nav_note = (tr('自有导航网格', 'map-specific navigation') if f'{name}.{NAVMESH[0]}' in entry['files']
+                    else tr('模板导航网格', 'donor navigation'))
+        say(tr(f"  导入的地图 {name}（{entry['label']}，{donor} 天气，{nav_note}）",
+               f"  Imported map {name} ({entry['label']}, {donor} weather, {nav_note})"))
         wanted.update(ledger.key(rel) for rel in files)
         mine = set(led.owned_by(OWNER))
         for rel, data in files.items():
             if ledger.key(rel) in mine and sha256_file(led.disk(rel)) == sha256(data):
                 continue
-            written.append(led.put(OWNER, rel, data))
+            led.put(OWNER, rel, data, written=written)
     led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
     return written, skipped
 

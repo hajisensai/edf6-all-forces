@@ -70,6 +70,10 @@ SIGNATURES: tuple[tuple[int, int, str], ...] = (
     (0x11A4450, 0x15, 'Kill: flags |= 1, then slot 4; the system releases its ref the next frame'),
     (0x12D85B0, 9, 'operator new (the deleting destructor frees with the sized delete 0x12D85EC)'),
     (0x11A45F0, 0x15, 'the shared_ptr control block of the view _Destroy: object slot 5 (the deleting destructor), 1'),
+    (0x93D1A6, 0x0B, 'update: pose the hands after the body matrix hook'),
+    (0x93D1D1, 0x10, 'update: only place hand models at +0x130 while +0x150 is nonzero'),
+    (0x93D26E, 0x13, 'update: copy the loaded slot +0xE0 to draw slot +0x1A0'),
+    (0x93CCBE, 0x15, 'draw: skip hand models when the copied hand count +0x210 is zero'),
 )
 
 # A view made as HUiHQ3DModel makes one: the lea of createInfo +0 (its type pointer), the call of the constructor.

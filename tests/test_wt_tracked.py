@@ -239,7 +239,7 @@ class WtAssetTests(unittest.TestCase):
                 md, _rab = self.model(kind)
                 spec = wt.load(kind)
                 wt.check_skeleton(md, host, spec)                # names, links, rotations; origins per model.json
-                extra = len(spec.info['visual_bones']) + (1 if self.combat.repairs(kind) else 0)   # + the repair marker
+                extra = len(spec.info['visual_bones'])
                 self.assertEqual(len(md.bones), len(host.bones) + extra)
         if 'vulcan' not in self.files:   # another shard's (shard_kinds)
             return

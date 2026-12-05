@@ -10,6 +10,9 @@
 //   locomotion mode; the main CAS player (+0xBD0 players [+0x60], index +0xFD0, 0x160 each): state +0x104 (its name
 //   from the state table [+0xE0], 0x24-byte entries, 0x116C031), rate +0x100 (0x116DF20), clip clock +0xE8;
 //   the target 0x30C0F0 (when +0x4A0) and its horizontal distance.
+// Each arm also gets one GUN row, from its initialized GunBattery (the 16-byte shared pointers at +0x1AA8,
+// count +0x1AB8, 0x34F913; first pointer of the gun control). 0x6D69EF / 0x6D6C03 / 0x6D70F0 write
+// the parsed speed, damage and explosion_radius. 0x54E8AA divides the object's +0x49C by ten for game_object_level.
 // Rows (every kEvery frames per Hector, plus at once on a main state change and on a jump of the position by more than
 // kJump units in one frame) are collected in the frame and written by the autopilot's loop. Nothing about the game's
 // own run changes.
@@ -31,6 +34,8 @@ constexpr std::size_t kSelfCtrl=0x30,kTree=0xA8,kPos=0x90,kYaw=0x1444,kWantYaw=0
                       kTurnClamp=0x12A4,kMode=0x12DC,kCas=0xBD0,kMainPlayer=0xFD0,kHasTarget=0x4A0,kBattle=0x17A0;
 constexpr std::size_t kPlayers=0x60,kPlayerSize=0x160,kPlayerState=0x104,kPlayerRate=0x100,kPlayerClock=0xE8,
                       kPlayerStates=0xE0,kStateEntry=0x24;
+constexpr std::size_t kLevel=0x49C,kGuns=0x1AA8,kGunCount=0x1AB8,kGunStride=16;
+constexpr std::size_t kSpeed=0x394,kDamage=0x39C,kRadius=0x3B0;
 constexpr unsigned kEvery=4;            // frames between two sample rows of one Hector
 constexpr float kJump=2.0f;             // units in one frame (120 u/s; 4.1 walks 0.1 a frame)
 constexpr std::size_t kMaxRows=400000;  // the run's cap
@@ -54,6 +59,7 @@ struct Seen {
     unsigned frames=0;
     float pos[3]{};
     int state=-2;
+    unsigned gunRows=0;
 };
 std::vector<Seen> seen;               // every address, including runs with more than 64 Hectors
 int nextId=0;
@@ -106,6 +112,32 @@ void MainState(const unsigned char* s,wchar_t* name,std::size_t cap,int& state,f
     name[i]=L'\0';
 }
 
+void QueueRow(const char* line) noexcept {
+    AcquireSRWLockExclusive(&lock);
+    if(rows<kMaxRows) { pending.emplace_back(line); ++rows; }
+    ReleaseSRWLockExclusive(&lock);
+}
+
+void GunRows(const unsigned char* s,Seen& e) noexcept {
+    if(e.gunRows==3 || At<std::uint64_t>(s,kGunCount)!=2)return;
+    const auto guns=At<const unsigned char*>(s,kGuns);
+    if(!guns || !edf::Readable(guns,2*kGunStride))return;
+    for(unsigned arm=0;arm<2;++arm) {
+        if(e.gunRows&(1u<<arm))continue;
+        const auto control=At<const unsigned char*>(guns,arm*kGunStride);
+        if(!control || !edf::Readable(control,sizeof(void*)))continue;
+        const auto battery=At<const unsigned char*>(control,0);
+        if(!battery || !edf::Readable(battery+kSpeed,kRadius+sizeof(float)-kSpeed))continue;
+        char line[200];
+        const float level=At<float>(s,kLevel);
+        std::snprintf(line,sizeof(line),"HEC GUN f=%u id=%d arm=%u level=%.4f s=%.4f damage=%.4f speed=%.5f radius=%.4f",
+                      e.frames,e.id,arm,level,level/10.0f,At<float>(battery,kDamage),At<float>(battery,kSpeed),
+                      At<float>(battery,kRadius));
+        QueueRow(line);
+        e.gunRows|=1u<<arm;
+    }
+}
+
 void Row(const char* kind,int id,unsigned frame,const unsigned char* s,float step) noexcept {
     wchar_t state[40];
     int index=0; float rate=0.0f,clock=0.0f;
@@ -128,9 +160,7 @@ void Row(const char* kind,int id,unsigned frame,const unsigned char* s,float ste
         At<float>(s,kYawStep),At<float>(s,kWalk),At<float>(s,kWalk+4),At<float>(s,kWalk+8),At<float>(s,kVelocity),
         At<float>(s,kVelocity+4),At<float>(s,kVelocity+8),At<float>(s,kTurnClamp),At<int>(s,kMode),
         At<std::uint8_t>(s,kBattle),index,state,rate,clock,dist,tx,tz);
-    AcquireSRWLockExclusive(&lock);
-    if(rows<kMaxRows) { pending.emplace_back(line); ++rows; }
-    ReleaseSRWLockExclusive(&lock);
+    QueueRow(line);
 }
 
 std::uint64_t __fastcall Frame(void* self,void* a,void* b,void* c) noexcept {
@@ -141,6 +171,7 @@ std::uint64_t __fastcall Frame(void* self,void* a,void* b,void* c) noexcept {
         const void* control=At<const void*>(s,kSelfCtrl);
         if(!control)return result;
         Seen& e=SeenOf(self,control);
+        if(e.frames%kEvery==0)GunRows(s,e);
         const int id=e.id;
         const float p[3]={At<float>(s,kPos),At<float>(s,kPos+4),At<float>(s,kPos+8)};
         const float dx=p[0]-e.pos[0],dy=p[1]-e.pos[1],dz=p[2]-e.pos[2];

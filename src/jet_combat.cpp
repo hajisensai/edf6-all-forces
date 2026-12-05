@@ -426,6 +426,7 @@ Arms ReadArms(unsigned char* v) noexcept {
         const float speed=At<float>(w,kWeaponSpeed)*60.0f,reach=At<float>(w,kWeaponSpeed)*static_cast<float>(At<std::int32_t>(w,kWeaponAlive));
         if(i>=kGunWeapons || !std::isfinite(speed) || speed<=1.0f)continue;
         a.guns+=ammo>0 ? ammo : 0;
+        a.gunHeld=a.gunHeld || w[0x13A]!=0;
         if(!a.hasGun || speed>a.gunSpeed) {
             a.hasGun=true;a.gunSpeed=speed;
             const float g=At<float>(w,kWeaponGravity);
@@ -624,7 +625,8 @@ void Fire(Jet& j,unsigned char* v,const float* pos,const float* nose,const float
         const float miss=dist>1.0f ? std::acos(Clamp(Dot(d,nose)/dist,-1.0f,1.0f)) : 0.0f;
         const float wide=dist>1.0f ? std::atan(kHitRadius/dist) : 1.0f;
         const Kind& k=KindOf(j);
-        const float reach=GunReach(k,a);
+        const bool markedDrone=j.drone.runSet && j.sortie.strafing;
+        const float reach=markedDrone ? a.gunRange : GunReach(k,a);
         const float path[3]={pos[0]+nose[0]*a.gunRange,pos[1]+nose[1]*a.gunRange,pos[2]+nose[2]*a.gunRange};
         float flight[3]={j.m.vel[0],j.m.vel[1],j.m.vel[2]};
         // The nose rides aoa above the path (JetSteer): the slip allowed is past that.
@@ -632,6 +634,8 @@ void Fire(Jet& j,unsigned char* v,const float* pos,const float* nose,const float
         const bool friendly=FriendInLine(pos,path,v);
         gun=gunsOk && straight && a.guns>0 && dist<reach && dist>k.gunClose*0.8f && miss<(wide>kGunCone ? wide : kGunCone) && !friendly;
         if(gun && t.target)gun=!HoldFire(v,t.target,pos,a.gunSpeed,a.gunGravity*kGravity);
+        if(gun && j.drone.observation.active && !j.drone.observation.barrelLogged)
+            j.drone.observation.barrelLogged=JetBarrelLog(v,pos);
         if(gunsOk && straight && !t.flyer && a.rocket>=0 && dist<kRocketOpen && dist>k.gunClose*kRocketClose && miss<kRocketCone &&
            !friendly && ms-t.rocketAt>kRocketMs &&
            (!t.target || !HoldFire(v,t.target,pos,At<float>(a.stores[a.rocket].weapon,kWeaponSpeed)*60.0f,

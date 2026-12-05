@@ -70,6 +70,14 @@ Flown Fly(float x,float z,float heading,float half,float seconds) {
 
 int main() {
     using namespace crew;
+    dronestrafe::PassObservation obs;
+    obs.Begin(1000,20);
+    obs.Sample(1150,18,true);obs.Sample(1200,18,false);obs.Sample(1300,16,true);
+    Check(obs.longest==150 && obs.spent==4,"observes the longest uninterrupted trigger hold and native ammo spent");
+    obs.Sample(1400,20,false);obs.Sample(1500,19,true);
+    Check(obs.spent==5,"a reload does not subtract rounds spent");
+    obs.Begin(2000,19);
+    Check(obs.longest==0 && obs.spent==0,"each pass starts a fresh observation");
     // The legs themselves.
     Check(dronestrafe::Begin(-5000.0f,150.0f,320.0f,600.0f,330.0f)==dronestrafe::Leg::in,"far short of the line: in at once");
     Check(dronestrafe::Begin(0.0f,150.0f,320.0f,600.0f,330.0f)==dronestrafe::Leg::open,"over the mark: opens first");

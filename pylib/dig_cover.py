@@ -15,14 +15,14 @@ map and the event everywhere. So it is measured here, once, from the installed M
     .mdx block, dug or not), each placement's collision bodies brought into the piece's model space (the underlay's
     `_placed_around`); never the underlay bodies, nor buildings and props (a building's footprint digs, as hardness 3,
     once it is down; it falls at different moments on each machine);
-  * a sample is covered when other ground lies more than COVER_MIN over the piece's surface there; its ceiling is the
-    lowest such ground. COVER_MIN is the most any ground ever sinks (kMaxDepth, all blasts summed): ground that much
-    over the piece stays over it whatever the room digs, in whatever order, so the cover is a fact of the installed
-    map and the run time needs nothing but it and the event (cover by ground closer than that, the crater FMB a few
-    decimetres over a street block, the street under it may come out once the FMB sinks: both are dug as before).
+  * a sample's ceiling is the lowest other ground guaranteed to stay above it. A diggable piece must start more than
+    MAX_DIG_DEPTH above the sample. A fixed bridge or street cannot sink and keeps its original 1 m separation
+    tolerance. This depends only on installed geometry, including when two local fields are excavated in either order.
 
 The run time (Covered) refuses a covered sample when its ceiling lies under the blast's sphere top (model y: centre +
 radius): the ray from over the blast meets the other ground first. Under a bridge higher than that, the ground is dug.
+The same runs also hold the local supports of fixed model roots and decorative stones: the lowest finite float for
+each interpolation vertex carrying a contact with the underlay. No extra per-blast object queries are needed.
 
   covers(hkt, records, pieces) -> {record: Cover}   the pure entry point (collision.hkt bytes, the map's terrain records)
 """
@@ -34,7 +34,8 @@ import numpy as np
 
 import map_underlay
 
-COVER_MIN = 1.0     # m other ground must lie over a piece's surface to cover it: kMaxDepth (src/terrain_destruct_logic.h)
+MAX_DIG_DEPTH = 8.0      # m: kVoxelLayers * kVoxelHeight in src/terrain_destruct_logic.h
+FIXED_COVER_GAP = 1.0    # m: retain the installed map's tolerance for coincident ground meshes
 CHUNK = 1_000_000   # (triangle, sample) pairs per step
 
 
@@ -96,16 +97,16 @@ def sample_heights(tri: np.ndarray, x0: float, z0: float, sx: float, sz: float, 
 def ceilings(own: list[np.ndarray], others, grid: tuple) -> tuple[np.ndarray, np.ndarray]:  # noqa: ANN001
     """(the piece's surface, the ceiling) per sample of `grid` (x0, z0, sx, sz, res_x, res_z), shape (res_x, res_z):
     the surface the highest of `own`'s triangles (-inf: none), the ceiling the lowest triangle of `others` (an iterable
-    of triangle arrays) more than COVER_MIN over the surface (+inf: none, or no surface)."""
+    of (triangle array, minimum gap) pairs) that stays above the surface (+inf: none, or no surface)."""
     x0, z0, sx, sz, rx, rz = grid
     top = np.full((rx, rz), -np.inf)
     for tri in own:
         for si, sj, y in sample_heights(tri, x0, z0, sx, sz, rx, rz):
             np.maximum.at(top, (si, sj), y)
     ceil = np.full((rx, rz), np.inf)
-    for tri in others:
+    for tri, minimum_gap in others:
         for si, sj, y in sample_heights(tri, x0, z0, sx, sz, rx, rz):
-            ok = y > top[si, sj] + COVER_MIN          # -inf + COVER_MIN: no surface, every y over it; dropped below
+            ok = y > top[si, sj] + minimum_gap
             np.minimum.at(ceil, (si[ok], sj[ok]), y[ok])
     ceil[~np.isfinite(top)] = np.inf
     return top, ceil
@@ -129,7 +130,64 @@ def runs_of(ceil: np.ndarray) -> list[tuple[int, list[float]]]:
 Record = tuple  # (model, mapb record, pos, rot): a terrain record of the map (def type 3, not far-only)
 
 
-def covers(hkt: bytes, records: list[Record], pieces: set[int]) -> dict[int, Cover]:
+@dataclass
+class Supports:
+    # The mapo roots (world xyz) of fixed model plants, and each decorative rock mesh's placed edges.
+    roots: list[np.ndarray] = field(default_factory=list)
+    rocks: list[np.ndarray] = field(default_factory=list)
+    basements: list[tuple] = field(default_factory=list)  # building footprints in world XZ
+
+
+def keep_support(ceil: np.ndarray, heights: np.ndarray, grid: tuple, pos: np.ndarray,
+                 rotation: np.ndarray, supports: Supports) -> None:
+    """Keep the interpolation vertices actually carrying a root or rock. The field lies just beneath the dig surface.
+    A model on an upper storey/bridge must not pin the ground underneath it. Split rock clusters are sampled at their
+    mesh contacts (including edges crossing the ground), so space between stones can still be dug."""
+    x0, z0, sx, sz, nx, nz = grid
+    if nx < 2 or nz < 2:
+        return
+
+    def sample(points):
+        u, v = (points[:, 0] - x0) / sx, (points[:, 2] - z0) / sz
+        # Transforming a root to world and back may leave it a few ulps off its original grid line.
+        u = np.where(np.abs(u - np.rint(u)) < 1e-9, np.rint(u), u)
+        v = np.where(np.abs(v - np.rint(v)) < 1e-9, np.rint(v), v)
+        inside = (u >= 0) & (u <= nx - 1) & (v >= 0) & (v <= nz - 1)
+        i = np.clip(np.floor(u), 0, nx - 2).astype(np.intp)
+        j = np.clip(np.floor(v), 0, nz - 2).astype(np.intp)
+        u, v = u - i, v - j
+        # Same fold as the dug render mesh and collision.
+        w00, w10, w01, w11 = 1 - np.maximum(u, v), np.maximum(u - v, 0), np.maximum(v - u, 0), np.minimum(u, v)
+        corners = ((i, j, w00), (i + 1, j, w10), (i, j + 1, w01), (i + 1, j + 1, w11))
+        surface = sum(w * heights[ii, jj] for ii, jj, w in corners)
+        return corners, np.where(inside, points[:, 1] - surface, np.nan)
+
+    def pin(points):
+        corners, gap = sample(points)
+        close = np.abs(gap) <= 0.5   # kFieldMismatch; the runtime digs only surfaces this close to their underlay
+        for i, j, w in corners:
+            keep = close & (w > 0)
+            ceil[i[keep], j[keep]] = np.finfo(np.float32).min   # below any blast, including one below the stone
+
+    for roots in supports.roots:
+        pin((roots - pos) @ rotation)
+    for edges in supports.rocks:
+        ends = (edges - pos) @ rotation
+        if (ends[:, :, 0].max() < x0 or ends[:, :, 0].min() > x0 + (nx-1)*sx or
+                ends[:, :, 2].max() < z0 or ends[:, :, 2].min() > z0 + (nz-1)*sz):
+            continue
+        pin(ends.reshape(-1, 3))
+        a, b = ends[:, 0], ends[:, 1]
+        _, ya = sample(a)
+        _, yb = sample(b)
+        # The level of the visible surface over its underlay on level ground.
+        ya, yb = ya - map_underlay.CLEAR, yb - map_underlay.CLEAR
+        cross = ((ya < 0) & (yb > 0)) | ((ya > 0) & (yb < 0))
+        t = ya[cross] / (ya[cross] - yb[cross])
+        pin(a[cross] + t[:, None] * (b[cross] - a[cross]))
+
+
+def covers(hkt: bytes, records: list[Record], pieces: set[int], supports: Supports | None = None) -> dict[int, Cover]:
     """Per mapb record in `pieces` (placements to dig, each its model's only one) with an underlay field in the
     collision.hkt `hkt`: its Cover (none when nothing covers it). `records`: every terrain record of the map."""
     import hkfile
@@ -138,11 +196,19 @@ def covers(hkt: bytes, records: list[Record], pieces: set[int]) -> dict[int, Cov
     if tf.find_root_variant('hknpPhysicsSceneData') is None:
         return {}                     # a classic hkp (2014 / 2015) collision: no underlay, nothing dug
     fields: dict[str, tuple] = {}
+    decks = set()
+    supporting_fields = {}
+    models = {model for model, rec, *_ in records if rec in pieces}
     for b in hkfile.Physics(tf).bodies():
-        got = map_underlay.field_of(b.shape) if map_underlay.TAG in b.name else None
+        model = b.name.split('.', 1)[0].lower()
+        got = map_underlay.field_of(b.shape) if model in models and map_underlay.TAG in b.name else None
         if got is not None:
             r = hkheightfield.read(got[0])
-            fields[b.name.split('.', 1)[0].lower()] = (got[1], got[2], r.sx, r.sz, *r.h.shape)
+            fields[model] = (got[1], got[2], r.sx, r.sz, *r.h.shape)
+            if map_underlay.DECK_TAG in b.name:
+                decks.add(model)
+            if supports and (supports.roots or supports.rocks):
+                supporting_fields[model] = r.h
     if not fields:
         return {}
     shapes = map_underlay.Shapes(hkt)
@@ -188,6 +254,7 @@ def covers(hkt: bytes, records: list[Record], pieces: set[int]) -> dict[int, Cov
             cells[k] = map_underlay.Cells.of(tri) if len(tri) >= map_underlay.CELLS_FROM else None
         return cells[k]
     out: dict[int, Cover] = {}
+    basements = np.asarray(supports.basements if supports else [], dtype=np.float64).reshape(-1, 6)
     for model, rec, pos, rot in records:
         if rec not in pieces or model not in fields:
             continue
@@ -210,9 +277,20 @@ def covers(hkt: bytes, records: list[Record], pieces: set[int]) -> dict[int, Cov
                         continue
                     tri = shapes.body(k)[0]
                     if len(tri):
-                        yield from map_underlay._placed_around(tri, box(k), *xforms[m], r_p, pos_p, glo, ghi, skip,
-                                                                   cells_of(k))
+                        minimum_gap = MAX_DIG_DEPTH if m in fields else FIXED_COVER_GAP
+                        for triangles in map_underlay._placed_around(tri, box(k), *xforms[m], r_p, pos_p, glo, ghi,
+                                                                     skip, cells_of(k)):
+                            yield triangles, minimum_gap
         _top, ceil = ceilings(own, others(), grid)
+        if model in decks and len(basements):
+            # A deck's field already follows the existing roof. Preserve that roof above a basement, even when
+            # an explosion in the street next to it reaches some of the same interpolation vertices.
+            quad = map_underlay.footprint_mask(map_underlay.Grid(x0, z0, sx, rx-1, rz-1), basements, pos, rot)
+            for dx in (0, 1):
+                for dz in (0, 1):
+                    ceil[dx:dx+rx-1, dz:dz+rz-1][quad] = np.finfo(np.float32).min
+        if model in supporting_fields:
+            keep_support(ceil, supporting_fields[model], grid, pos_p, r_p, supports)
         runs = runs_of(ceil)
         if runs:
             out[rec] = Cover(rx, rz, runs)

@@ -1,4 +1,5 @@
 #include "real_driver_native.h"
+#include "config.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "memory.h"
@@ -7,6 +8,9 @@
 namespace crew {
 namespace {
 constexpr unsigned kClearCall=0x573A8A,kClearInput=0x62C120;
+constexpr unsigned kRouteWatchCall=0x66155C,kRouteWatch=0x661220;
+constexpr unsigned char kRouteWatchContext[]={
+    0x48,0x8D,0x93,0xC0,4,0,0,0x48,0x8B,0xCB,0xE8,0xBF,0xFC,0xFF,0xFF,0x48,0x8B,0xBB,0x18,0x0E,0,0};
 constexpr unsigned kReadSetup=0x62D6E0,kSetupDtors=0x1765220;
 constexpr unsigned kAnnounceBoard=0x5763E0,kAnnounceExit=0x576310;
 constexpr unsigned char kBoardSig[]={0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x6C,0x24,0x18,0x56,0x57,0x41,0x56,0x48,0x81};
@@ -22,6 +26,27 @@ using SetupFn=void(__fastcall*)(void*,void*);
 ClearFn nextClear=nullptr;
 NpcSeatInputOwnedFn ownsInput=nullptr;
 bool ready=false;
+bool routeWatchHooked=false;
+
+// CarBase's AI calls this separately from steering. After 3,600 ticks without improving the distance
+// to a waypoint, the watchdog sends destruction message 5 and calls 0x6329B0 (eject everyone, zero HP).
+// In RM034A a crewed Titan can still be driving or fighting at that waypoint. A stalled route is
+// not grounds to destroy a vehicle in use. Stock dummy-only and empty vehicles keep their watchdog.
+using RouteWatchFn=void(*)(unsigned char*,const float*);
+void RouteWatch(unsigned char* vehicle,const float* waypoint) noexcept {
+    if(Cfg().enabled) {
+        for(unsigned i=0,count=SeatCount(vehicle);i<count;++i) {
+            const auto* seat=SeatAt(vehicle,i);
+            if(edf::LivingSoldierInSeat(image,seat) || AnyPlayerIn(seat)) {
+                // The original also publishes the waypoint here (0x66140D). The steering code reads
+                // these four components immediately after this call, including when the route changes.
+                std::memcpy(vehicle+0x25E0,waypoint,4*sizeof(float));
+                return;
+            }
+        }
+    }
+    reinterpret_cast<RouteWatchFn>(image+kRouteWatch)(vehicle,waypoint);
+}
 
 void __fastcall RealDriverClearHook(void* input) noexcept {
     // This call belongs only to Human's no-controller branch. Keep its personal
@@ -80,6 +105,15 @@ bool InstallRealDriverNative(NpcSeatInputOwnedFn ownsSeatInput) noexcept {
 }
 
 bool RealDriverNativeReady() noexcept { return ready; }
+
+bool InstallCrewedRouteWatch() noexcept {
+    if(routeWatchHooked)return true;
+    bool changed=false;
+    routeWatchHooked=Matches(kRouteWatchCall-10,kRouteWatchContext,sizeof(kRouteWatchContext)) &&
+        RedirectCall(image+kRouteWatchCall,image+kRouteWatch,reinterpret_cast<void*>(&RouteWatch),changed) && changed;
+    Log("Ground AI route timeout protection for occupied vehicles=%d",routeWatchHooked);
+    return routeWatchHooked;
+}
 
 namespace {
 bool LocalNpc(unsigned char* human) noexcept {

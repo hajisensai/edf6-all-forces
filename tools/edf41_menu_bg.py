@@ -550,7 +550,7 @@ def install(root: str, root41: str | None, say: Callable[[str], None] = print) -
     for rel, data in files.items():
         if ledger.key(rel) in mine and sha256_file(led.disk(rel)) == sha256(data):
             continue
-        written.append(led.put(OWNER, rel, data))
+        led.put(OWNER, rel, data, written=written)
     led.release(OWNER, sorted(mine - {ledger.key(rel) for rel in files}))
     with open(stamp_path, 'w', encoding='utf-8') as f:
         json.dump({'version': VERSION, 'source': source}, f, indent=1)

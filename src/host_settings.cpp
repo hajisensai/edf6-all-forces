@@ -1,5 +1,6 @@
 // The host's settings and the room's builds online: host_settings.h (the logic and the word: host_settings_logic.h).
 #include "host_settings.h"
+#include "building_structure_runtime.h"
 #include "host_settings_logic.h"
 #include "coop_attr.h"
 #include "config.h"
@@ -24,6 +25,7 @@ std::atomic<int> hostRecruit{-1},hostCover{-1};   // the host's values as a gues
 std::atomic<bool> hostSilent{false};              // a guest whose host published no word (an older All Forces)
 std::atomic<bool> bikeGunner{true};               // this mission's 408 gunner seat (Edf41BikeGunnerAllowed)
 std::atomic<bool> commander{false};               // this mission's commander mode (CommanderModeInEffect)
+std::atomic<bool> hostBuildingPhysics{false};
 // The host's ScopeSpread values as a guest (hostScopeSet), under scopeLock: read by every player round (scope_spread.cpp).
 bool hostScopeSet=false;
 scopespread::Params hostScope{};
@@ -50,6 +52,7 @@ Word Mine() noexcept {
     Word w;
     strncpy_s(w.version,EDF6VC_VERSION,_TRUNCATE);
     w.features=kFeatures|(roompack::ChecksRoomTerrain() ? kStateRoomDig : 0u);   // the dig state: room_pack.h
+    if(Cfg().terrainDestruction && BuildingHooksReady())w.features|=kStateBuildingPhysics;
     w.vanillaRecruit=Cfg().vanillaRecruit;
     w.npcFreeSquadCover=Cfg().npcFreeSquadCover;
     w.commander=Cfg().commanderMode;
@@ -95,6 +98,8 @@ void Read(bool mission) noexcept {
     }
     const scopespread::Params mine=LocalScope();
     const Effective e=Decide(room.inRoom!=0,room.isHost!=0,hostWord,host,Cfg().vanillaRecruit,Cfg().npcFreeSquadCover,mine);
+    if(!room.inRoom || room.isHost || hostWord)
+        hostBuildingPhysics.store(room.inRoom && !room.isHost && hostWord && (host.features&kStateBuildingPhysics)!=0);
     {
         const bool set=e.source==Source::host;
         AcquireSRWLockExclusive(&scopeLock);
@@ -186,6 +191,7 @@ void HostSettingsRoomTick() noexcept {
 void HostSettingsMissionSync() noexcept { Read(true); }
 
 void HostSettingsOfflineMission() noexcept {
+    hostBuildingPhysics.store(false);
     preload::DecideOffline();
     const bool command=CommanderAtSync(false,false,Cfg().commanderMode,false,false,false,0,0);
     if(commander.exchange(command)!=command || command)Log("HOSTCFG an offline mission: commander mode %s (this machine's ini)",command ? "on" : "off");
@@ -193,6 +199,7 @@ void HostSettingsOfflineMission() noexcept {
     if(bikeGunner.exchange(open)!=open)Log("HOSTCFG an offline mission: the 408 sidecar gunner seat is this machine's (open)");
 }
 
+bool HostBuildingPhysicsEnabled() noexcept { return hostBuildingPhysics.load(); }
 bool VanillaRecruitInEffect() noexcept {
     const int h=hostRecruit.load(std::memory_order_relaxed);
     return h>=0 ? h!=0 : Cfg().vanillaRecruit;

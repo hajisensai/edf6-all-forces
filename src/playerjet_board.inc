@@ -23,7 +23,7 @@
 //    withdrawal stand: no deletion, no autopilot of its call under the player.
 
 constexpr float kBoardClear=12.0f,kBoardSpeed=8.0f;   // m over the ground, m/s: the most it may be boarded at
-// kHailInbound: the ferry's second leg, from the outer point along the final's line (hail_glide.h FerryGoal).
+// kHailInbound: the downwind turn has intercepted the inbound line (hail_glide.h FerryGoal).
 constexpr int kHailNone=0,kHailPlan=1,kHailFerry=2,kHailFinal=3,kHailRoll=4,kHailRotor=5,kHailWait=6,kHailInbound=7;
 const char* const kHailNames[]={"none","plan","ferry","final","roll","rotor","wait","inbound"};
 constexpr ULONGLONG kHailWaitMs=90000,kHailMostMs=240000;
@@ -424,7 +424,7 @@ void HoverStep(PJet& j,unsigned char* v,const Stick& s,const float* pos,float cl
 // ground every kStripStep within kStripRise of the stop's and kStripStepRise of the last sample's, nothing standing in
 // it kStripHigh and kStripHigher over it, the final approach (kFinal out on a kGlide slope) clear, the player
 // kStripClear off it, the stop no more than kStopRise from the player's feet, and its whole approach inside the map
-// (hail_glide.h PlanPattern: the final and the outer point within the play area's walls, which turn a wing back).
+// (hail_glide.h PlanPattern checks the downwind leg and turn against the walls).
 // Cheapest: nearest, then turning least from the jet's heading (kTurnCost a unit of 1 - cos).
 constexpr float kRings[]={60.0f,120.0f,200.0f,320.0f,500.0f,800.0f};
 constexpr int kRingCount=static_cast<int>(sizeof(kRings)/sizeof(kRings[0])),kAngles=12,kHeads=12,kPlanPerFrame=12;
@@ -529,20 +529,20 @@ void PlanStrip(PJet& j,unsigned char* v,ULONGLONG ms) noexcept {
         if(cost==kCramped)h.cramped=true;
         if(cost<0.0f || (h.best>0.0f && cost>=h.best))continue;
         h.best=cost;std::memcpy(h.bestStop,stop,12);std::memcpy(h.bestDir,dir,12);
-        h.bestRoom=pattern.room;
+        h.bestPattern=pattern;
     }
     const bool ringDone=h.cand%perRing==0 || h.cand>=all;
     if(!ringDone || (h.best<=0.0f && h.cand<all))return;
     if(h.best<=0.0f){HandBack(j,v,h.cramped ? "no room on this map to fly its approach to a strip near the player" :
                                               "no place to land near the player");return;}
     std::memcpy(h.stop,h.bestStop,12);std::memcpy(h.dir,h.bestDir,12);
-    h.room=h.bestRoom;
+    h.pattern=h.bestPattern;
     TouchPoint(*j.kind,h);
     h.phase=kHailFerry;h.at=ms;
     Log("PJET hail v=%p: a strip %.0f m from the player, heading %.0f deg, touchdown at (%.0f,%.0f,%.0f), stop at (%.0f,%.0f,%.0f); "
-        "outer point room %.0f m, turns of %.0f m",v,
+        "inbound leg %.0f m, turns of %.0f m",v,
         vec::Flat(h.stop,player.pos),std::atan2(h.dir[0],h.dir[2])*180.0f/kWatchPi,h.touch[0],h.touch[1],h.touch[2],h.stop[0],h.stop[1],
-        h.stop[2],h.room,radius);
+        h.stop[2],h.pattern.straight,radius);
 }
 
 // A wing flown at `goal` at `want` m/s by the aim's law (Air on the autopilot: the catch's way), its descent within
@@ -598,14 +598,13 @@ void Approach(PJet& j,unsigned char* v,const float* pos,float clear,bool water,f
     const float rel[3]={pos[0]-h.touch[0],0.0f,pos[2]-h.touch[2]};
     const float along=rel[0]*d[0]+rel[2]*d[2],side=std::fabs(rel[0]*d[2]-rel[2]*d[0]);
     if(h.phase==kHailFerry || h.phase==kHailInbound) {
-        // Out behind the entry first, then inbound along the line (hail_glide.h FerryGoal): never at the entry itself,
-        // where it arrived misaligned with no room left but a reversal at the final's height.
+        // Follow the same downwind leg, turn and inbound line that the strip search fitted inside the walls.
         const float out=vec::Flat(pos,entry);
         float goal[3];
         float track[3]={j.vel[0],0.0f,j.vel[2]};
         Normalize(track);
         bool inbound=h.phase==kHailInbound;
-        hail::FerryGoal(pos,track,entry,d,h.room,hail::TurnRadius(Len(j.vel),HailLateral(j)),inbound,goal);
+        hail::FerryGoal(pos,track,entry,d,h.pattern,inbound,goal);
         if(inbound!=(h.phase==kHailInbound)){h.phase=inbound ? kHailInbound : kHailFerry;Log("PJET hail v=%p: %s",v,kHailNames[h.phase]);}
         SteerAt(j,v,pos,goal,FerrySpeed(j),false,clear,water,dt,ms);
         // Onto the final only on its slope and line too (hail_glide.h FinalReady), and at its ferry's speed (within

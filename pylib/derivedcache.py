@@ -10,7 +10,8 @@ folder for the whole machine: every worktree's check.py reads the others' entrie
 installer sets $EDF6_INSTALL_DERIVED instead (tools/installer.py: install-cache/derived, beside pylib/mapcache.py's
 memo): it keeps only INSTALL_NAMESPACES, the small results an unchanged reinstall built again for minutes (2026-12-02:
 the test range's 38 ground SGOs, ~140 s of a reinstall of nothing new; the Sazabi's and the Dreadnought's jet models the
-range's jet SGOs measure, 30 s and ~33 MB), trimmed to INSTALL_CAP_BYTES; the big intermediate builds (tracked_assets:
+range's jet SGOs measure, 30 s and ~33 MB; the range's finished jet SGOs and airframe shapes), trimmed to
+INSTALL_CAP_BYTES; the big intermediate builds (tracked_assets:
 GBs) are never kept on a player's disk. The key is the same in the
 frozen installer: the recipe is coderecipe.recipe's, the release's asset_recipes.json there. The key holds everything an entry depends on, so sharing it
 between worktrees (different generator sources, different inputs) can only miss, never return another tree's value.
@@ -41,7 +42,7 @@ from coderecipe import environment
 ENV = 'EDF6_DERIVED_CACHE'
 CAP_BYTES = 6 << 30
 INSTALL_ENV = 'EDF6_INSTALL_DERIVED'
-INSTALL_NAMESPACES = ('ground_sgo', 'jet_model_of')
+INSTALL_NAMESPACES = ('ground_sgo', 'jet_model_of', 'range_jet')
 INSTALL_CAP_BYTES = 256 << 20
 VERSION = 1
 MAGIC = b'EDF6DC1\n'

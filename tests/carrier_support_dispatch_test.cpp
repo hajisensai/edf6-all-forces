@@ -1,9 +1,5 @@
 // Execute the production dispatcher and authenticated carrier-request adapter with inert native actors.
-#define main LegacyCarrierSupportDispatchFixtureMain
-#include "support_dispatch_test.cpp"
-#undef main
-
-namespace {
+namespace carrier_dispatch_fixture {
 int checks=0;
 void Check(bool value,const char* why) {
     ++checks;if(!value){std::fprintf(stderr,"FAIL carrier dispatch: %s\n",why);std::exit(1);}
@@ -28,7 +24,8 @@ void AssignId(crew::SupportPlan& plan) {
     plan.units[0].netId[0]=0x70;plan.units[0].netId[4]=1;plan.units[0].netId[12]=5;
 }
 }
-int main() {
+int RunCarrierSupportDispatch() {
+    using namespace carrier_dispatch_fixture;
     using namespace crew;
     const float from[3]={90,275,-70},heading[3]={0,0,1},target[3]={300,20,-100};
     for(unsigned kind=0;kind<3;++kind) {

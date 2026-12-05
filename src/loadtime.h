@@ -24,7 +24,7 @@
 #pragma once
 
 namespace crew::loadtime {
-// IP::kBeforeAppInit: the key fix and the workers' load probe, each as its switch says. Logs one HOOK line.
+// IP::kBeforeAppInit: worker tracking for NPC weapon loads, optional timing and the shader key fix. Logs one HOOK line.
 bool Install() noexcept;
 // mission.cpp: the scene group released (ReleaseGroupHook, group 2), the player preload entered (both preload hooks,
 // before the game's own), the plugin's mission start done (the end of MissionStart). Game thread.

@@ -285,11 +285,36 @@ void Clean(const wchar_t* dir) {
 
 DWORD Run(const wchar_t* self,const char* mode,const wchar_t* dir) {
     wchar_t cmd[1024];swprintf_s(cmd,L"\"%ls\" child %hs \"%ls\"",self,mode,dir);
-    STARTUPINFOW si{sizeof(si)};PROCESS_INFORMATION pi{};
-    if(!CreateProcessW(nullptr,cmd,nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi))return 0xFFFFFFFF;
-    if(WaitForSingleObject(pi.hProcess,10000)!=WAIT_OBJECT_0){TerminateProcess(pi.hProcess,1);std::fprintf(stderr,"%s: child hung\n",mode);}
-    DWORD code=0;GetExitCodeProcess(pi.hProcess,&code);
-    CloseHandle(pi.hThread);CloseHandle(pi.hProcess);
+    // The child belongs to the job from creation. If CTest's whole-test watchdog stops this parent,
+    // closing its last job handle also reaps a child stuck in an exception handler.
+    HANDLE job=CreateJobObjectW(nullptr,nullptr);
+    if(!job)return 0xFFFFFFFF;
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    SIZE_T bytes=0;
+    InitializeProcThreadAttributeList(nullptr,1,0,&bytes);
+    std::vector<unsigned char> storage(bytes);
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb=sizeof(si);
+    si.lpAttributeList=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+    DWORD code=0xFFFFFFFF;
+    if(SetInformationJobObject(job,JobObjectExtendedLimitInformation,&limits,sizeof(limits)) &&
+       bytes && InitializeProcThreadAttributeList(si.lpAttributeList,1,0,&bytes)) {
+        PROCESS_INFORMATION pi{};
+        if(UpdateProcThreadAttribute(si.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,&job,sizeof(job),nullptr,nullptr) &&
+           CreateProcessW(nullptr,cmd,nullptr,nullptr,FALSE,EXTENDED_STARTUPINFO_PRESENT,nullptr,nullptr,&si.StartupInfo,&pi)) {
+            CloseHandle(pi.hThread);
+            std::fprintf(stderr,"waiting for child %s (pid %lu)\n",mode,pi.dwProcessId);
+            if(WaitForSingleObject(pi.hProcess,INFINITE)==WAIT_OBJECT_0)GetExitCodeProcess(pi.hProcess,&code);
+            CloseHandle(pi.hProcess);
+        } else {
+            std::fprintf(stderr,"%s: child startup failed (%lu)\n",mode,GetLastError());
+        }
+        DeleteProcThreadAttributeList(si.lpAttributeList);
+    } else {
+        std::fprintf(stderr,"%s: child job setup failed (%lu)\n",mode,GetLastError());
+    }
+    CloseHandle(job);
     return code;
 }
 
@@ -326,7 +351,7 @@ BOOL WINAPI FakeWriter(HANDLE,DWORD,HANDLE file,MINIDUMP_TYPE,PMINIDUMP_EXCEPTIO
         fakeCall[call].code=info && info->ExceptionPointers ? info->ExceptionPointers->ExceptionRecord->ExceptionCode : 0;
         GetFinalPathNameByHandleW(file,fakeCall[call].path,MAX_PATH,0);
     }
-    if(call==0){SetEvent(fakeEntered);WaitForSingleObject(fakeRelease,5000);}
+    if(call==0){SetEvent(fakeEntered);WaitForSingleObject(fakeRelease,INFINITE);}
     --fakeActive;
     return TRUE;
 }
@@ -350,14 +375,17 @@ void CheckSerializedDumps(const wchar_t* dir) {
     swprintf_s(crew::dumpPath,L"%ls\\serial-crash.dmp",dir);
     fakeEntered=CreateEventW(nullptr,TRUE,FALSE,nullptr);fakeRelease=CreateEventW(nullptr,TRUE,FALSE,nullptr);
     const HANDLE hang=CreateThread(nullptr,0,&SubmitHang,file,0,nullptr);
-    Check(WaitForSingleObject(fakeEntered,5000)==WAIT_OBJECT_0,"serialized dumps: hang is inside the writer");
+    const HANDLE enteredOrFailed[]={fakeEntered,hang};
+    Check(WaitForMultipleObjects(2,enteredOrFailed,FALSE,INFINITE)==WAIT_OBJECT_0,"serialized dumps: hang is inside the writer");
     const HANDLE crash=CreateThread(nullptr,0,&SubmitCrash,nullptr,0,nullptr);
     // The worker is blocked inside FakeWriter, so observing/restoring its crash event cannot race its consumption.
-    Check(WaitForSingleObject(crew::go,5000)==WAIT_OBJECT_0,"serialized dumps: crash queued while hang is in flight");
+    const HANDLE queuedOrFailed[]={crew::go,crash};
+    Check(WaitForMultipleObjects(2,queuedOrFailed,FALSE,INFINITE)==WAIT_OBJECT_0,"serialized dumps: crash queued while hang is in flight");
     SetEvent(crew::go);
     Check(fakeCalls==1 && fakeMaximum==1,"serialized dumps: a queued crash never reenters dbghelp");
     SetEvent(fakeRelease);
-    Check(WaitForSingleObject(hang,5000)==WAIT_OBJECT_0 && WaitForSingleObject(crash,5000)==WAIT_OBJECT_0,
+    const HANDLE requesters[]={hang,crash};
+    Check(WaitForMultipleObjects(2,requesters,TRUE,INFINITE)==WAIT_OBJECT_0,
           "serialized dumps: both requesters finish");
     Check(fakeCalls==2 && fakeMaximum==1,"serialized dumps: both dumps written with max in-flight one");
     Check(fakeCall[0].worker==crew::dumperId && fakeCall[1].worker==crew::dumperId,"serialized dumps: one dedicated worker");

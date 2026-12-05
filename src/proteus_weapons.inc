@@ -11,7 +11,7 @@
 //    the weapon and fires nothing for nobody; UserHook answers the borrowing soldier (their +0x120, as the stock does).
 // A soldier in the mount's own seat always keeps the stock behaviour. The launcher's lock-on and missiles are the
 // stock weapon's own (its lock tick runs while it is active and pulled, docs/lockon-re.md §2).
-constexpr unsigned kWeaponPostSlot=kVtBig+5*8,kWeaponEmptyLea=0x6302B0;
+constexpr unsigned kWeaponPostSlot=kVtBig+5*8;
 constexpr unsigned kNativeActive=0x68F8E0,kNativeEmpty=0x690230;
 using WeaponPostFn=void(__fastcall*)(void*,const float*);
 using WeaponEnableFn=void(__fastcall*)(void*);
@@ -183,23 +183,11 @@ bool InstallProteusUser() noexcept {
 
 bool InstallProteusWeapons() noexcept {
     if(weaponPhaseReady)return true;
-    constexpr unsigned char lea[]={0x48,0x8D,0x05,0x79,0xFF,0x05,0x00};   // lea rax,[0x690230]
     constexpr unsigned char post[]={0x48,0x8B,0xC4,0x53,0x57,0x48,0x81,0xEC,0xD8,0,0,0};
-    if(!Matches(kWeaponEmptyLea,lea,sizeof(lea)) || !Matches(0x630250,post,sizeof(post)))return false;
-    auto thunk=static_cast<unsigned char*>(AllocateNearThunk(image+kWeaponEmptyLea,reinterpret_cast<void*>(&ProteusEmptyWeapon)));
-    if(!thunk)return false;
-    unsigned char patched[sizeof(lea)];std::memcpy(patched,lea,sizeof(lea));
-    const auto delta=thunk-(image+kWeaponEmptyLea+sizeof(lea));
-    if(delta<INT32_MIN || delta>INT32_MAX){VirtualFree(thunk,0,MEM_RELEASE);return false;}
-    const auto rel=static_cast<std::int32_t>(delta);std::memcpy(patched+3,&rel,4);
+    if(!Matches(0x630250,post,sizeof(post)) || !emptyweapon::Install())return false;
     nativeEmpty=reinterpret_cast<WeaponEnableFn>(image+kNativeEmpty);
     nativeActive=reinterpret_cast<WeaponEnableFn>(image+kNativeActive);
-    if(!edf::ChainVtableSlot(reinterpret_cast<void**>(image+kWeaponPostSlot),reinterpret_cast<void*>(&ProteusWeaponPost),&nextWeaponPost)) {
-        VirtualFree(thunk,0,MEM_RELEASE);return false;
-    }
-    if(!edf::PatchCode(image+kWeaponEmptyLea,lea,patched,sizeof(lea))) {
-        edf::PatchVtableSlot(reinterpret_cast<void**>(image+kWeaponPostSlot),reinterpret_cast<void*>(&ProteusWeaponPost),nextWeaponPost);
-        VirtualFree(thunk,0,MEM_RELEASE);return false;
-    }
+    if(!edf::ChainVtableSlot(reinterpret_cast<void**>(image+kWeaponPostSlot),reinterpret_cast<void*>(&ProteusWeaponPost),&nextWeaponPost))return false;
+    emptyweapon::otherwise=&ProteusEmptyWeapon;
     weaponPhaseReady=true;return true;
 }

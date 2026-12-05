@@ -56,6 +56,7 @@ import os
 import shutil
 import struct
 import sys
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -63,9 +64,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import gamedir  # noqa: E402
 import calls  # noqa: E402
+import custom_request_assets  # noqa: E402
+import custom_request_names  # noqa: E402
+import custom_requests  # noqa: E402
 import dsgo  # noqa: E402
 import ported_weapons as pw  # noqa: E402
 import ledger  # noqa: E402
+import mapcache  # noqa: E402
 import modfiles  # noqa: E402
 import vcobjects as vc  # noqa: E402
 import xm_units  # noqa: E402
@@ -133,7 +138,32 @@ def our_sgos() -> list[str]:
     """Every weapon file install writes: the live calls' SGOs (not the supports moved to the map) and the earlier games'
     SGOs and assets (tools/ported_weapons.py files), the new classes' weapons (tools/zw_weapons.py)."""
     return ([sgo_file(c) for c in CALLS if not c.on_map] + [rel for p in pw.PORTS for rel in pw.files(p)]
-            + [rel for w in zw.WEAPONS for rel in zw.files(w)])
+            + [rel for w in zw.WEAPONS for rel in zw.files(w)]
+            + [rel for cid, req in custom_requests.BY_ID.items() for rel in _custom_files(cid, req)])
+
+
+def _custom_files(cid, request):
+    return f'WEAPON/{cid}.SGO', f'OBJECT/EDF6VC_OWN_{request.token}.SGO'
+
+
+def _custom_table_row(template: Node, cid: str, retired: bool = False) -> Node:
+    row = copy.deepcopy(template)
+    row.items[0] = custom_requests.retired_id(cid) if retired else cid
+    if not retired:
+        row.items[1] = f'app:/weapon/{cid.lower()}.sgo'
+    row.items[3] = 0.0   # zero native drop weight; the extra row must never replace a stock weapon drop
+    row.items[5] = 2.0   # 0xD81E0 admits only 0 or starred 1; 0xDC170 grants only 1; 0xDC550 manages 3 (DLC).
+    return row
+
+
+def _custom_text_row(template: Node, cid: str, lang: str, retired: bool = False) -> Node:
+    row = copy.deepcopy(template)
+    if retired:
+        row.items[1] = calls.retired_description(lang, str(template.items[0]))
+    else:
+        family = custom_requests.family_of(custom_requests.BY_ID[cid])
+        row.items[0] = custom_request_names.display_name(lang, family)
+    return row
 
 
 def moved_sgos() -> list[str]:
@@ -253,8 +283,11 @@ def _template_index(ids: list[str], template: str = TEMPLATE) -> int:
 
 def check_aligned(game_root: str, n: int) -> None:
     """Every text has a row per table row (`n`), else Misaligned (with what to do)."""
-    bad = [(rel, len(_rows(dsgo.parse(base(game_root, rel)), rel))) for rel in TEXTS]
-    bad = [(rel, k) for rel, k in bad if k != n]
+    _check_counts(game_root, n, {rel: len(_rows(dsgo.parse(base(game_root, rel)), rel)) for rel in TEXTS})
+
+
+def _check_counts(game_root: str, n: int, counts: dict[str, int]) -> None:
+    bad = [(rel, k) for rel, k in counts.items() if k != n]
     if not bad:
         return
     have = os.path.isfile(_manifest_path(game_root))
@@ -271,7 +304,7 @@ def check_aligned(game_root: str, n: int) -> None:
 
 def slot_of(row_id: str) -> str | None:
     """The call or earlier game's weapon (tools/ported_weapons.py) a table row belongs to, its own row or its placeholder."""
-    return calls.slot_of(row_id) or pw.slot_of(row_id) or zw.slot_of(row_id)
+    return calls.slot_of(row_id) or pw.slot_of(row_id) or zw.slot_of(row_id) or custom_requests.slot_of(row_id)
 
 
 @dataclass
@@ -294,7 +327,7 @@ def plan_rows(ids: list[str]) -> Plan:
         if c in at:
             raise ValueError(f'{c} has two rows in the weapon table: {at[c]} and {i}')
         at[c] = i
-    appended = [c for c in IDS + pw.IDS + zw.IDS if c not in at]   # the new classes' rows last (tools/zw_weapons.py)
+    appended = [c for c in IDS + pw.IDS + zw.IDS + custom_requests.IDS if c not in at]
     for k, c in enumerate(appended):
         at[c] = len(ids) + k
     return Plan(at, appended)
@@ -458,13 +491,21 @@ def request_family(call: Call | None) -> tuple[str, ...]:
 
 def request_curve(game_root: str, family: tuple[str, ...] = EROS_REQUESTS) -> list[tuple[float, float, float]]:
     """(level, durability multiplier, damage multiplier) of each stock request of `family` (the Eros's), by level."""
-    rows = {str(r.items[0]).upper(): r for r in _rows(dsgo.parse(stock(game_root, TABLE)), TABLE)}
-    curve = []
-    for w in family:
-        level = float(rows[w.upper()].items[4])
-        mult = dsgo.parse(stock(game_root, f'WEAPON/{w.upper()}.SGO')).root.get('Ammo_CustomParameter').items[4].items[3].items[0]
-        curve.append((level, float(mult.items[0]), float(mult.items[1])))
-    return sorted(curve)
+    return _request_curves([family], lambda rel: stock(game_root, rel))[family]
+
+
+def _request_curves(families: Iterable[tuple[str, ...]], read: Callable[[str], bytes]) -> dict:
+    rows = {str(r.items[0]).upper(): r for r in _rows(dsgo.parse(read(TABLE)), TABLE)}
+    curves = {}
+    for family in sorted(set(families)):
+        curve = []
+        for w in family:
+            level = float(rows[w.upper()].items[4])
+            req = dsgo.parse(read(f'WEAPON/{w.upper()}.SGO')).root.get('Ammo_CustomParameter')
+            mult = req.items[4].items[3].items[0]
+            curve.append((level, float(mult.items[0]), float(mult.items[1])))
+        curves[family] = sorted(curve)
+    return curves
 
 
 def request_tier(curve: list[tuple[float, float, float]], level: float) -> tuple[float, float]:
@@ -577,9 +618,13 @@ def vehicle_sgo(template: bytes, call: Call, tier: tuple[float, float], *, fallb
 
 def vehicle_durability(game_root: str, call: Call) -> float:
     """What the menu shows: the vehicle's durability times the request's HP multiplier (vehicle_sgo: request_tier)."""
+    return _durability(call, request_curve(game_root, request_family(call)))
+
+
+def _durability(call: Call, curve: list[tuple[float, float, float]]) -> float:
     hp = (xm_units.UNITS[call.heli].durability if call.heli else
           vc.GROUND_VEHICLES[call.ground].durability if call.ground else vc.JETS[call.jet].durability)
-    return hp * request_tier(request_curve(game_root, request_family(call)), call.level)[0]
+    return hp * request_tier(curve, call.level)[0]
 
 
 def throw_sgo(template: bytes, call: Call) -> bytes:
@@ -833,6 +878,7 @@ class Shared:
     """The shared table and its texts as they are now (Mods, else stock), parsed."""
     table: dsgo.Document
     texts: dict[str, dsgo.Document]
+    source: dict[str, bytes]
 
     @property
     def rows(self) -> list:
@@ -847,16 +893,15 @@ class Shared:
 
 
 def load_shared(game_root: str) -> Shared:
-    table = dsgo.parse(base(game_root, TABLE))
-    shared = Shared(table, {rel: dsgo.parse(base(game_root, rel)) for rel in TEXTS})
-    check_aligned(game_root, len(shared.rows))
+    source = {rel: base(game_root, rel) for rel in SHARED}
+    shared = Shared(dsgo.parse(source[TABLE]), {rel: dsgo.parse(source[rel]) for rel in TEXTS}, source)
+    _check_counts(game_root, len(shared.rows), {rel: len(shared.text_rows(rel)) for rel in TEXTS})
     return shared
 
 
 def stack(game_root: str) -> dict[str, bytes]:
-    """The SGOs and the shared table + texts with every call in (plan_rows; a support on the map as its placeholder,
-    without an SGO), keyed by path under Mods. Reads only; raises (Misaligned, ValueError) before anything could be
-    written."""
+    """Prepare the SGOs and shared tables without writing to Mods. Keep every existing row at its index and use
+    placeholders for support calls on the map. Only generated data from verified inputs is reused."""
     s = load_shared(game_root)
     before = s.ids
     plan = plan_rows(before)
@@ -866,15 +911,8 @@ def stack(game_root: str) -> dict[str, bytes]:
         reasons = sorted(set(left_out.values()))
         print(f'Ported weapons (EDF5, EDF4.1): {len(ports)} of {len(pw.PORTS)} built, {len(left_out)} wait as placeholders: '
               + '; '.join(reasons[:3]) + (' ...' if len(reasons) > 3 else ''))
-    tpl = {t: _template_index(before, t) for t in templates()}
-    template_sgo = {t: stock(game_root, f'WEAPON/{t.upper()}.SGO') for t in tpl}
     live = [c for c in CALLS if not placeholder(c)]   # a support on the map, an undeployed unit: a placeholder row
-    curves = {request_family(c): request_curve(game_root, request_family(c)) for c in live if c.brings == 'vehicle'}
     fallback = {c.id for c in live if model_missing(c)}
-    out: dict[str, bytes] = {sgo_file(c): weapon_sgo(template_sgo[template_of(c)], c, curves.get(request_family(c)),
-                                                fallback=c.id in fallback)
-                             for c in live}
-    order = sorted(CALLS, key=lambda c: plan.at[c.id])   # appended rows in their order
     # A ported weapon this run cannot build for want of its game keeps the row an earlier install gave it (all its files
     # are still in Mods), else its row is a placeholder until the game is there (pw.pending_*): its index is taken either
     # way. One the conversion refuses (edf5port.Unsupported) is a placeholder even then: the SGO an earlier install
@@ -882,53 +920,98 @@ def stack(game_root: str) -> dict[str, bytes]:
     kept = {p.id for p in pw.PORTS if p.id not in ports and left_out[p.id].startswith(pw.Unavailable.__name__)
             and plan.at[p.id] < len(before) and before[plan.at[p.id]] == p.id
             and all(os.path.isfile(_mods(game_root, rel)) for rel in pw.files(p))}
+    # Port assets are returned directly by their converter. This stage depends only on which ports were built/kept
+    # and their row definitions. Hash the effective registry values (including the order of any named DSGO fields).
+    definitions = [(p.id, p.template, p.category, p.level, p.stars, p.game, p.text) for p in pw.PORTS]
+    ctx = mapcache.context('call_weapons', module='call_weapons', live=[c.id for c in live], fallback=sorted(fallback),
+                           built=sorted(ports), kept=sorted(kept),
+                           ports=modfiles.sha256(json.dumps(definitions, ensure_ascii=False).encode()))
+
+    def read(name: str) -> bytes:
+        kind, rel = name.split('/', 1)
+        return s.source[rel] if kind == 'BASE' else stock(game_root, rel)
+
+    inputs = mapcache.Recorder(read)
+    memo = mapcache.Memo('calls')
+    result = memo.lookup('stack', ctx, inputs)
+    if result is None:
+        # This writer's own rows are idempotent. A foreign writer's different shared table (including AutoTurret)
+        # must be stacked again so its rows survive. All other inputs must still match either way.
+        result = memo.settled('stack', ctx, inputs)
+    if result is None:
+        for rel in SHARED:
+            inputs('BASE/' + rel)
+        result = _stack_rows(s, plan, live, fallback, set(ports), kept,
+                             lambda rel: inputs('STOCK/' + rel))
+        memo.store('stack', ctx, inputs.reads(), result,
+                   outs={'BASE/' + rel: modfiles.sha256(result[rel]) for rel in SHARED})
+    for files in ports.values():
+        result.update(files)
+    return result
+
+
+def _stack_rows(s: Shared, plan: Plan, live: list[Call], fallback: set[str],
+                built: set[str], kept: set[str], read_stock: Callable[[str], bytes]) -> dict[str, bytes]:
+    before = s.ids
+    tpl = {t: _template_index(before, t) for t in templates()}
+    template_sgo = {t: read_stock(f'WEAPON/{t.upper()}.SGO') for t in tpl}
+    curves = _request_curves((request_family(c) for c in live if c.brings == 'vehicle'), read_stock)
+    out = {sgo_file(c): weapon_sgo(template_sgo[template_of(c)], c, curves.get(request_family(c)),
+                                   fallback=c.id in fallback) for c in live}
+    out.update(zw.build(read_stock))
+    live_ids = {c.id for c in live}
+    order = sorted(CALLS, key=lambda c: plan.at[c.id])
     put_ports = [p for p in pw.PORTS if p.id not in kept]
     port_tpl = {p.id: _template_index(before, p.template) for p in put_ports}
-    for p in put_ports:
-        out.update(ports.get(p.id, {}))
-    out.update(zw.build(lambda rel: stock(game_root, rel)))
     zw_tpl = {w.id: _template_index(before, w.template) for w in zw.WEAPONS}
+    custom_tpl = {cid: _template_index(before, req.token) for cid, req in custom_requests.BY_ID.items()}
+    for request in custom_requests.REQUESTS:
+        out.update(custom_request_assets.build(request, read_stock))
     rows = s.rows
     row_template = {c.id: rows[tpl[template_of(c)]] for c in CALLS}
-    port_rows = {p.id: pw.table_row(rows[port_tpl[p.id]], p) if p.id in ports
+    port_rows = {p.id: pw.table_row(rows[port_tpl[p.id]], p) if p.id in built
                  else pw.pending_table_row(rows[port_tpl[p.id]], p) for p in put_ports}
-    puts = sorted([(plan.at[c.id], _retired_table_row(row_template[c.id], c) if placeholder(c)
+    puts = sorted([(plan.at[c.id], _retired_table_row(row_template[c.id], c) if c.id not in live_ids
                     else _table_row(row_template[c.id], c)) for c in order]
                   + [(plan.at[p.id], port_rows[p.id]) for p in put_ports]
-                  + [(plan.at[w.id], zw.table_row(rows[zw_tpl[w.id]], w)) for w in zw.WEAPONS], key=lambda x: x[0])
+                  + [(plan.at[w.id], zw.table_row(rows[zw_tpl[w.id]], w)) for w in zw.WEAPONS]
+                  + [(plan.at[cid], _custom_table_row(rows[idx], cid)) for cid, idx in custom_tpl.items()],
+                  key=lambda x: x[0])
     for at, row in puts:
         _put(rows, at, row)
     out[TABLE] = dsgo.compact(s.table)
-    durability = {c.id: vehicle_durability(game_root, c) if c.brings == 'vehicle' else None for c in live}
+    durability = {c.id: _durability(c, curves[request_family(c)]) if c.brings == 'vehicle' else None for c in live}
     if fallback:
         import sgo
         for c in live:
             if c.id in fallback:
                 # the stock object the fallback writes under the vehicle's name, times its template request's multiplier
                 body = 'OBJECT/V603_FLAK.SGO' if c.ground else 'OBJECT/V506_HELI.SGO'
-                hp = float(sgo.load(data=stock(game_root, body))['game_object_durability'])
+                hp = float(sgo.load(data=read_stock(body))['game_object_durability'])
                 mult = dsgo.parse(template_sgo[template_of(c)]).root.get('Ammo_CustomParameter').items[4].items[3].items[0].items[0]
                 durability[c.id] = hp * float(mult)
     stats = {c.id: gun_stats(template_sgo[template_of(c)]) for c in live if c.brings == 'gun'}
     for lang, rel in zip(LANGS, TEXTS):
         text = s.text_rows(rel)
         text_templates = {c.id: text[tpl[template_of(c)]] for c in CALLS}
-        port_text = {p.id: pw.text_row(p, lang) if p.id in ports
+        port_text = {p.id: pw.text_row(p, lang) if p.id in built
                      else pw.pending_text_row(text[port_tpl[p.id]], p, lang) for p in put_ports}
-        puts = sorted([(plan.at[c.id], _retired_text_row(text_templates[c.id], c, lang) if placeholder(c)
+        puts = sorted([(plan.at[c.id], _retired_text_row(text_templates[c.id], c, lang) if c.id not in live_ids
                         else _text_row(text_templates[c.id], c, lang, durability[c.id], stats.get(c.id)))
                        for c in order] + [(plan.at[p.id], port_text[p.id]) for p in put_ports]
-                      + [(plan.at[w.id], zw.text_row(text[zw_tpl[w.id]], w, lang)) for w in zw.WEAPONS],
+                      + [(plan.at[w.id], zw.text_row(text[zw_tpl[w.id]], w, lang)) for w in zw.WEAPONS]
+                      + [(plan.at[cid], _custom_text_row(text[idx], cid, lang)) for cid, idx in custom_tpl.items()],
                       key=lambda x: x[0])
         for at, row in puts:
             _put(text, at, row)
         out[rel] = dsgo.compact(s.texts[rel])
     # What each row of ours must hold: a live call and a ported weapon built or kept their own id; a support on the map,
     # an undeployed unit and a ported weapon waiting for its game, its placeholder's.
-    want = {c.id: calls.retired_id(c.id) if placeholder(c) else c.id for c in CALLS}
-    want.update({p.id: p.id if p.id in ports or p.id in kept else pw.retired_id(p.id) for p in pw.PORTS})
+    want = {c.id: calls.retired_id(c.id) if c.id not in live_ids else c.id for c in CALLS}
+    want.update({p.id: p.id if p.id in built or p.id in kept else pw.retired_id(p.id) for p in pw.PORTS})
     want.update({w.id: w.id for w in zw.WEAPONS})
-    verify(game_root, out, plan, want)
+    want.update({cid: cid for cid in custom_tpl})
+    _verify_rows(s.source, out, plan, want)
     return out
 
 
@@ -936,8 +1019,11 @@ def verify(game_root: str, out: dict[str, bytes], plan: Plan, want: dict[str, st
     """Before anything is written: every row not ours unchanged at its index, each of ours where plan_rows put
     it and holding the row id stack meant it to (`want`: its own, or a placeholder's), the table grown by exactly the
     rows appended, the texts as long as the table."""
-    before = load_shared(game_root)
-    ids = before.ids
+    _verify_rows(load_shared(game_root).source, out, plan, want)
+
+
+def _verify_rows(source: dict[str, bytes], out: dict[str, bytes], plan: Plan, want: dict[str, str]) -> None:
+    ids = row_ids(source[TABLE])
     after = row_ids(out[TABLE])
     if len(after) != len(ids) + len(plan.appended):
         raise ValueError(f'the table grew by {len(after) - len(ids)} rows, {len(plan.appended)} were appended')
@@ -946,7 +1032,7 @@ def verify(game_root: str, out: dict[str, bytes], plan: Plan, want: dict[str, st
             raise ValueError(f'row {i} is {after[i]}, expected {want[cid]}')
     ours = set(plan.at.values())
     for rel in SHARED:
-        old = [dsgo.to_py(r) for r in (before.rows if rel == TABLE else before.text_rows(rel))]
+        old = [dsgo.to_py(r) for r in _rows(dsgo.parse(source[rel]), rel)]
         new = [dsgo.to_py(r) for r in _rows(dsgo.parse(out[rel]), rel)]
         if len(new) != len(after):
             raise ValueError(f'{rel}: {len(new)} rows, the table has {len(after)}')
@@ -986,9 +1072,12 @@ def retire(game_root: str, delete_rows: bool) -> tuple[dict[str, bytes], list[st
     deleted = sorted((c for c, i in present.items() if i >= cut), key=lambda c: present[c])
     by_id = {c.id: c for c in CALLS}
     tpl = {c: _template_index(ids, template_of(by_id[c]) if c in by_id else
+                              custom_requests.BY_ID[c].token if c in custom_requests.BY_ID else
                               zw.BY_ID[c].template if c in zw.BY_ID else pw.BY_ID[c].template) for c in present}
 
     def retired_row(cid: str, template: Node, lang: str | None) -> Node:
+        if cid in custom_requests.BY_ID:
+            return _custom_table_row(template, cid, True) if lang is None else _custom_text_row(template, cid, lang, True)
         if cid in by_id:
             c = by_id[cid]
             return _retired_table_row(template, c) if lang is None else _retired_text_row(template, c, lang)
@@ -1019,6 +1108,8 @@ def retire(game_root: str, delete_rows: bool) -> tuple[dict[str, bytes], list[st
 
 def retired_id(row: str) -> str:
     """The placeholder id of a call's, a ported weapon's or a new class weapon's row."""
+    if row in custom_requests.BY_ID:
+        return custom_requests.retired_id(row)
     if row in zw.BY_ID:
         return zw.retired_id(row)
     return pw.retired_id(row) if row in pw.BY_ID else calls.retired_id(row)
@@ -1340,6 +1431,15 @@ def check(game_root: str) -> bool:
         if state == 'in' and c.vehicle and any(not os.path.isfile(_mods(game_root, rel)) for rel in vehicle_needs(c, request)):
             print(f'        {vehicle_file(c)} missing (python tools/make_jets.py)')
             ok = False
+    for cid, request in custom_requests.BY_ID.items():
+        at = plan.at[cid]
+        if at >= len(ids) or ids[at] != cid or rows.get(cid) != at:
+            print(f'  {cid}: missing or at an unexpected row')
+            ok = False
+        for rel in _custom_files(cid, request):
+            if not os.path.isfile(_mods(game_root, rel)):
+                print(f'  {rel}: missing')
+                ok = False
     return check_ports(game_root, ids, rows) & check_zw(game_root, ids, rows) and ok
 
 

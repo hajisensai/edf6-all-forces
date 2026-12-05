@@ -473,7 +473,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kKillCounters,&Install<&InstallKillCounters>},   // the battle record's rows: the EDF4.1 port's kill counters after the stock ones (killcount.cpp)
     {IP::kFeatures,Id::kRounds,&Install<&InstallRounds>},          // the stock vehicles' and helis' impact points: the rounds as the game flies them
     {IP::kFeatures,Id::kStockGauges,&Install<&InstallStockGauges>},     // the stock weapon gauge where our HUD lists the weapons, the fuel tanks it showed
-    {IP::kFeatures,Id::kWeaponEquip,&Install<&wequip::InstallWeaponEquip>},   // the 整备 weapons page's equip (weapon_equip.cpp): signatures only, no patch
+    {IP::kFeatures,Id::kWeaponEquip,&Install<&wequip::InstallWeaponEquip>},   // equip access and the room's weapon level cap
     {IP::kFeatures,Id::kPackSwitch,&Install<&InstallPackSwitch>},  // the HQ's Q / E mission pack switch (pack_switch.cpp): before InstallRoomUi, which wraps its HQ hook
     {IP::kFeatures,Id::kRoomUi,&Install<&InstallRoomUi>},          // the support loadout menu in the online room and the offline HQ (chains both OnUpdates)
     {IP::kFeatures,Id::kRoomPack,&Install<&roompack::InstallRoomPack>},   // the room's pack list: packs every member takes; a guest never follows one it lacks (room_pack.cpp)

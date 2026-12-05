@@ -242,8 +242,10 @@ def install(root: str, radius: int = 1, built: tuple[bytes, dict[str, bytes]] | 
     sets BigWorld in the plugin's ini (installed by then)."""
     data, files = built or build(root, radius)
     led = ledger.Ledger(root)
-    paths = [led.put(OWNER, f'MAP/{MAP_FILE}', data)]
-    paths += [led.put(OWNER, f'MAP/{name}', blob) for name, blob in files.items()]
+    paths = []
+    led.put(OWNER, f'MAP/{MAP_FILE}', data, written=paths)
+    for name, blob in files.items():
+        led.put(OWNER, f'MAP/{name}', blob, written=paths)
     paths.append(set_big_world(root, world_half(radius)))
     return paths
 

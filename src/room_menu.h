@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cwchar>
+#include <vector>
 
 namespace crew::roommenu {
 
@@ -94,7 +95,6 @@ inline constexpr UnitSpec kDefaultUnits[]={
 };
 inline constexpr int kDefaultUnitCount=static_cast<int>(sizeof(kDefaultUnits)/sizeof(kDefaultUnits[0]));
 
-inline constexpr int kMostUnits=96;   // the live catalog (with dual squad+crew entries), player's own summons, global crews, room to spare
 enum class UnitKind : std::uint8_t { squad, vehicle, crew };
 struct Unit {
     const wchar_t* key=nullptr;
@@ -277,7 +277,7 @@ struct Menu {
     bool open=false;
     Level level=Level::units;
     int unitCount=0;
-    Unit unit[kMostUnits]{};
+    std::vector<Unit> unit;
     int unitAt=0;        // the unit list's cursor (unitCount: the save row)
     int rowAt=0;         // the unit's row (a vehicle: 0 the gun row, 1.. the pylons)
     int fieldAt=0;
@@ -427,9 +427,8 @@ inline void LoadUnit(Unit& u,IniRead read,void* context) noexcept {
     u.crew=u.crewLoaded;
 }
 inline void AddUnit(Menu& m,const UnitSpec& s,UnitKind kind,VehicleBody body,bool crew) noexcept {
-    if(m.unitCount>=kMostUnits)return;
-    Unit& u=m.unit[m.unitCount++];
-    u=Unit{};u.key=s.key;u.label=s.label;u.kind=kind;u.body=body;u.hasCrew=crew;
+    Unit& u=m.unit.emplace_back();
+    u.key=s.key;u.label=s.label;u.kind=kind;u.body=body;u.hasCrew=crew;
     u.seats=s.seats<kSupportLoadoutMost ? s.seats : kSupportLoadoutMost;
 }
 }  // namespace detail
@@ -437,7 +436,7 @@ inline void AddUnit(Menu& m,const UnitSpec& s,UnitKind kind,VehicleBody body,boo
 // brings a crew; a crew unit for a crew without a vehicle) with the ini's values; the cursor back at the top. `open` is
 // left as it is (call it on Act::opened).
 inline void Load(Menu& m,const UnitSpec* specs,int count,IniRead read,void* context) noexcept {
-    m.unitCount=0;
+    m.unit.clear();
     for(int i=0;specs && i<count;++i) {
         if(!specs[i].key)continue;
         if(specs[i].seats>0)detail::AddUnit(m,specs[i],UnitKind::squad,VehicleBody::none,false);
@@ -445,7 +444,8 @@ inline void Load(Menu& m,const UnitSpec* specs,int count,IniRead read,void* cont
         if(body!=VehicleBody::none)detail::AddUnit(m,specs[i],UnitKind::vehicle,body,specs[i].crew);
         else if(specs[i].crew)detail::AddUnit(m,specs[i],UnitKind::crew,VehicleBody::none,true);
     }
-    for(int i=0;i<m.unitCount;++i)detail::LoadUnit(m.unit[i],read,context);
+    m.unitCount=static_cast<int>(m.unit.size());
+    for(Unit& unit:m.unit)detail::LoadUnit(unit,read,context);
     m.level=Level::units;m.unitAt=m.rowAt=m.fieldAt=m.unitFirst=m.rowFirst=0;
 }
 
@@ -806,7 +806,7 @@ inline Act Step(Menu& m,const Keys& k) noexcept {
 
 // --- Saving ---
 struct SaveLine { wchar_t key[64]; wchar_t value[kValueMost]; };
-struct SaveSet { int count=0; SaveLine line[2*kMostUnits]; };   // a vehicle's pylons and its crew's colours: two
+struct SaveSet { int count=0; std::vector<SaveLine> line; };
 namespace detail {
 // The unit's crew colours, checked by the real parser to read back exactly the working copy.
 inline bool SaveCrew(const Unit& u,SaveLine* out) noexcept {
@@ -834,11 +834,15 @@ inline bool SaveUnit(const Unit& u,SaveLine* out) noexcept {
 inline bool CollectSave(const Menu& m,SaveSet* out) noexcept {
     if(!out)return false;
     out->count=0;
-    for(int i=0;i<m.unitCount;++i) {
-        const Unit& u=m.unit[i];
-        if(PartChanged(u) && !detail::SaveUnit(u,&out->line[out->count++])){out->count=0;return false;}
-        if(CrewChanged(u) && !detail::SaveCrew(u,&out->line[out->count++])){out->count=0;return false;}
+    out->line.clear();
+    for(const Unit& u:m.unit) {
+        if((PartChanged(u) && !detail::SaveUnit(u,&out->line.emplace_back())) ||
+           (CrewChanged(u) && !detail::SaveCrew(u,&out->line.emplace_back()))) {
+            out->line.clear();
+            return false;
+        }
     }
+    out->count=static_cast<int>(out->line.size());
     return true;
 }
 // After the caller wrote the lines: what was edited is now what the ini holds; the menu closes.

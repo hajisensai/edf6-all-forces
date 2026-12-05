@@ -74,6 +74,50 @@ class IncrementalTests(unittest.TestCase):
         cache.record(group, files)
         cache.save()
 
+    def test_ported_weapon_cache_tracks_used_sources_and_registry(self) -> None:
+        from dataclasses import replace
+        from types import SimpleNamespace
+        import legacy_assets
+        import mapcache
+        import ported_weapons as pw
+
+        port = replace(pw.PORTS[0], source='edf6', sgo='CALL.SGO', assets={'OBJECT/M.MRAB': 'OBJECT/M.RAB'})
+        stock = {'WEAPON/CALL.SGO': b'first'}
+        bundled = {}
+        old_files = {'OBJECT/M.RAB': b'donor'}
+        index = [('WEAPON', 'A.SGO'), ('WEAPON', 'B.SGO')]
+        with (patch.dict(os.environ, {mapcache.ENV: str(self.game / 'memo')}),
+              patch.object(pw.rootcpk, 'Game', return_value=SimpleNamespace(cpk=SimpleNamespace(index=index))),
+              patch.object(pw, 'PORTS', (port,)), patch.object(pw, 'game_root', return_value=None) as find_game,
+              patch.object(pw, '_old_file', side_effect=lambda root, rel: old_files[rel]),
+              patch.object(legacy_assets, 'convert', side_effect=lambda rel, data: b'converted:' + data),
+              patch.object(pw, '_bundled_file', side_effect=lambda name: bundled.get(name)),
+              patch.object(pw, 'build_sgo', wraps=pw.build_sgo) as generate):
+            out, why = pw.build(str(self.game), stock.__getitem__)
+            self.assertFalse(out)
+            self.assertIn(port.id, why)
+            self.assertEqual(pw.build(str(self.game), stock.__getitem__), (out, why))
+            self.assertEqual(generate.call_count, 1)
+            bundled['OBJECT/M.MRAB'] = b'model'
+            out, why = pw.build(str(self.game), stock.__getitem__)
+            self.assertFalse(why)
+            self.assertEqual(out[port.id], {pw.sgo_file(port): b'first', 'OBJECT/M.MRAB': b'model'})
+            stock['WEAPON/CALL.SGO'] = b'other'
+            self.assertEqual(pw.build(str(self.game), stock.__getitem__)[0][port.id][pw.sgo_file(port)], b'other')
+            bundled['OBJECT/M.MRAB'] = b'edited'
+            self.assertEqual(pw.build(str(self.game), stock.__getitem__)[0][port.id]['OBJECT/M.MRAB'], b'edited')
+            with patch.object(pw, 'PORTS', (replace(port, id='DIFFERENT'),)):
+                self.assertIn('DIFFERENT', pw.build(str(self.game), stock.__getitem__)[0])
+            self.assertEqual(generate.call_count, 5)
+            bundled.clear()
+            find_game.side_effect = lambda game, root: 'old' if game.key == port.game else None
+            self.assertEqual(pw.build(str(self.game), stock.__getitem__)[0][port.id]['OBJECT/M.MRAB'], b'converted:donor')
+            old_files.clear()
+            self.assertIn(port.id, pw.build(str(self.game), stock.__getitem__)[1])
+            index.reverse()
+            self.assertIn(port.id, pw.build(str(self.game), stock.__getitem__)[1])
+            self.assertEqual(generate.call_count, 8)
+
     def check_default_migration_lifecycle(self, existing: bool) -> None:
         shipped = (ROOT / 'EDF6VehicleCrew.ini').read_bytes()
         path = self.game / 'Mods/Plugins/EDF6VehicleCrew.ini'
@@ -189,8 +233,15 @@ class IncrementalTests(unittest.TestCase):
         import make_bigmap
         import make_stock_stores
         with ExitStack() as stack, redirect_stdout(io.StringIO()):
+            bundle = self.game / 'bundle'
+            bundle.mkdir()
+            (bundle / installer.GENERATOR).write_bytes(b'MZ fixture generator')
             plugins = {name: (b'dll', f'[{section}]\nBigWorld=0\n'.encode()) for name, section in installer.PLUGINS}
-            for name, replacement in {'check_loader': lambda g: None,
+            dll, ini = plugins[installer.PLUGIN]
+            plugins[installer.PLUGIN] = dll, ini + b'SupportVehicle_TANK_CREWED=HE,AP:25\n'
+            for name, replacement in {'bundle_dir': lambda: str(bundle),
+                                      'fresh_source_generator': lambda: None,  # exercise the packaged copy
+                                      'check_loader': lambda g: None,
                                       'find_edf41': lambda g: None,   # a stand-in game: no EDF4.1 next to it
                                       'material_compat_wanted': lambda g: False,  # no native shader archive in this fixture
                                       'plugin_files': lambda: plugins,
@@ -200,6 +251,7 @@ class IncrementalTests(unittest.TestCase):
                                       'install_autoturret': lambda g, files, force: None}.items():
                 stack.enter_context(patch.object(installer, name, replacement))
             stack.enter_context(patch.object(call_weapons, 'recover', lambda g: False))
+            stack.enter_context(patch.object(installer.modfiles, 'game_running', return_value=False))
             # the stand-in builders below are this process's: the groups built here, one after the other (build_assets)
             stack.enter_context(patch.object(installer.model_workers, 'group_workers', lambda: 1))
             import rootcpk   # the installer points it at its game: not this stand-in, for the tests after this one
@@ -253,7 +305,11 @@ class IncrementalTests(unittest.TestCase):
                     stack.enter_context(patch.object(module, 'install_models' if group == 'optics' else 'install', write))
             installer.install(str(self.game))
             paths = list((self.game / 'Mods/OBJECT').glob('*')) + list((self.game / 'Mods/MAP').glob('*'))
+            tank = self.game / 'Mods/OBJECT/EDF6VC_LO_TANK_4000000000000C81.SGO'
+            self.assertIn(tank, paths)   # cleanup must retain the generated loadout named by the installed ini
             paths.append(self.game / 'Mods/WEAPON/FAKE_SHOTGUN.SGO')
+            paths.append(self.game / 'Mods/Plugins' / installer.GENERATOR)
+            self.assertEqual(paths[-1].read_bytes(), b'MZ fixture generator')
             timestamps = {p: p.stat().st_mtime_ns for p in paths}
             installer.install(str(self.game))
             self.assertTrue(all(b.call_count == 1 for b in builders.values()))

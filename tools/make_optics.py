@@ -15,6 +15,7 @@ import sys
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import ledger
+import mapcache
 import model_lod
 import modfiles
 import rootcpk
@@ -182,29 +183,65 @@ def build_models(root: str) -> dict[str, bytes]:
     return {optics.rel(spec): data for spec, data in zip(models, run_jobs(jobs))}
 
 
+def _redirect_folder(game: rootcpk.Game, folder: str, spellings: dict[str, str], ready: list[str],
+                     memo: mapcache.Memo) -> dict[str, bytes]:
+    """Every current SGO is an input, including files which previously had no matching optic."""
+    names = sorted(spellings)
+    ctx = mapcache.context('optics', ready=ready, names=names, folder=folder)
+    directory = Path(game.root, 'Mods', folder)
+
+    def read(name: str) -> bytes:
+        loose = directory / spellings[name]
+        return loose.read_bytes() if loose.is_file() else game.read(folder, spellings[name])
+
+    check = mapcache.Recorder(read, lambda n: modfiles.sha256(read(n)))
+    cached = memo.settled(folder, ctx, check)
+    if cached is None:
+        cached = memo.lookup(folder, ctx, check)
+    if cached is not None:
+        return cached
+
+    # Gold weapons are a handful of the thousands of weapon SGOs. Search their model names before parsing.
+    needles = [pattern for spec in optics.MODELS if spec.folder == folder
+               for pattern in (spec.stem.lower().encode(), spec.stem.lower().encode('utf-16le'))]
+    inputs, outputs, files = {}, {}, {}
+    for name in names:
+        source = read(name)
+        inputs[name] = modfiles.sha256(source)
+        if folder != 'OBJECT':
+            lower = source.lower()
+            if not any(n in lower for n in needles):
+                continue
+        made, needs = redirect(source)
+        if needs:
+            files[folder + '/' + name] = made
+            outputs[name] = modfiles.sha256(made)
+    memo.store(folder, ctx, inputs, files, outputs)
+    return files
+
+
 def build_stock_redirects(root: str) -> dict[str, bytes]:
-    """Cheap current-SGO preparation, deliberately excluded from the model cache."""
+    """Redirect the current writers' SGOs. Only the pure model-path rewrite is memoized."""
     game = rootcpk.Game(root)
     state = _load(root)
     files = {}
+    memo = mapcache.Memo('optic_redirects')
+    ready = [optics.rel(spec) for spec in optics.MODELS if optics.ready(spec)]
+    ai_folder, ai_name = AI_REL.split('/')
     for folder in FOLDERS:
-        # Outside OBJECT only a stock SGO that names one of that folder's models can be redirected (the gold
-        # weapons): the bytes are searched before anything is parsed (thousands of weapon SGOs).
-        needles = None if folder == 'OBJECT' else [
-            n for spec in optics.MODELS if spec.folder == folder
-            for n in (spec.stem.lower().encode(), spec.stem.lower().encode('utf-16le'))]
-        for name in game.names(folder):
-            if not name.upper().endswith('.SGO'):
-                continue
+        spellings = {name.upper(): name for name in game.names(folder) if name.upper().endswith('.SGO')}
+        if folder == ai_folder and ai_name in spellings:
+            # Its ownership, geometry, donor declarations and journal must all be checked against the current install.
+            name = spellings.pop(ai_name)
             loose = Path(root, 'Mods', folder, name)
-            source = loose.read_bytes() if loose.is_file() else game.read(folder, name)
-            if needles is not None and not any(n in source.lower() for n in needles):
-                continue
-            rel = folder + '/' + name.upper()
-            entry = state['files'].get(rel) if loose.is_file() else None
-            made, needs, _added, keep = _prepare_stock(root, rel, source, entry, game)
+            is_loose = loose.is_file()
+            entry = state['files'].get(AI_REL) if is_loose else None
+            source = loose.read_bytes() if is_loose else game.read(folder, name)
+            made, _needs, _added, keep = _prepare_stock(root, AI_REL, source, entry, game)
             if keep:
-                files[rel] = made
+                files[AI_REL] = made
+        if spellings:
+            files.update(_redirect_folder(game, folder, spellings, ready, memo))
     return files
 
 
@@ -283,7 +320,7 @@ def install(root: str, files: dict[str, bytes], scope: str = 'all') -> list[str]
             entry['npc_ai_added'] = added  # checkpoint the field write-set before writing the SGO
         entry['pending'] = modfiles.sha256(data)
         _save(root, state)
-        paths.append(led.put(OWNER, rel, data))
+        led.put(OWNER, rel, data, written=paths)
         accepted.add(rel)
         entry['written'] = entry.pop('pending')
         _save(root, state)

@@ -3,7 +3,7 @@
 // src/enemy_control_pad.h reads two fields of the player's soldier from static disassembly: +0x338, the local pad bound
 // to the player (0x54ED40), and +0xD40, the class's key record (each class constructor writes its own: AssultSoldier 0,
 // PaleWing 1 at 0x57CD80, Engineer 2 at 0x563706, HeavyArmor 3 at 0x5652C8). Slot 5 (the frame) of each class's
-// primary vtable is swapped for a wrapper that remembers the soldier with a controller (+0x340) and calls the original.
+// primary vtable is chained so a soldier with a controller (+0x340) can be sampled alongside other frame hooks.
 // The tick logs, every second, for each class seen: +0x338, +0xD40, the player byte +0x354, and the controller's own
 // pad-path field +0x2D68. Nothing about the game's own run changes.
 //
@@ -14,23 +14,27 @@
 // to after a send, 75DB17).
 #include "players_probe.h"
 #include "edf/memory.h"
+#include "edf/patch.h"
 #include <cstdint>
 #include <cstring>
 
 namespace autopilot {
 namespace {
 using FrameFn=void(__fastcall*)(void*,void*,void*,void*);
-struct Class { const char* name; std::size_t vtable,frame; };
-constexpr Class kClasses[4]={{"AssultSoldier",0x17CDF28,0x550C30},{"PaleWing",0x17D0FF8,0x5808B0},
-                             {"Engineer",0x17CF100,0x563DC0},{"HeavyArmor",0x17CF5B8,0x567780}};
+struct Class { const char* name; std::size_t vtable,frame; unsigned char head[12]; };
+constexpr Class kClasses[4]={
+    {"AssultSoldier",0x17CDF28,0x550C30,{0x40,0x53,0x48,0x81,0xEC,0xE0,0x00,0x00,0x00,0x48,0x8B,0xD9}},
+    {"PaleWing",0x17D0FF8,0x5808B0,{0x48,0x8B,0xC4,0x55,0x53,0x57,0x48,0x8D,0x68,0xB8,0x48,0x81}},
+    {"Engineer",0x17CF100,0x563DC0,{0x40,0x53,0x48,0x81,0xEC,0xF0,0x00,0x00,0x00,0x48,0x8B,0xD9}},
+    {"HeavyArmor",0x17CF5B8,0x567780,{0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48}},
+};
 constexpr std::size_t kFrameSlot=5,kLocalPad=0x338,kPad=0x340,kPlayer=0x354,kClassRecord=0xD40,kPadPath=0x2D68;
 constexpr std::size_t kNet=0x120,kNetFlags=0x128,kNetRecord=0x130,kNetId=0x138,kNetForce=0x150,kNetSkip=0x2E8;
 constexpr std::size_t kNetSlotSend=4;
 using SendFn=bool(__fastcall*)(void*);
 
-unsigned char* image=nullptr;
 LogFn say=nullptr;
-FrameFn real[4]{};
+void* nextFrame[4]{};
 unsigned char* volatile seen[4]{};
 ULONGLONG nextTick=0;
 
@@ -40,30 +44,19 @@ template<class T> T At(const unsigned char* p,std::size_t off) noexcept {
 template<unsigned I> void __fastcall Frame(void* self,void* a,void* b,void* c) noexcept {
     const auto s=static_cast<unsigned char*>(self);
     __try { if(At<void*>(s,kPad) && s[kPlayer])seen[I]=s; } __except(EXCEPTION_EXECUTE_HANDLER) {}
-    real[I](self,a,b,c);
+    reinterpret_cast<FrameFn>(nextFrame[I])(self,a,b,c);
 }
 constexpr FrameFn kWrappers[4]={&Frame<0>,&Frame<1>,&Frame<2>,&Frame<3>};
-
-bool Swap(const Class& c,void* with,void** original) noexcept {
-    auto** const entry=reinterpret_cast<void**>(image+c.vtable+kFrameSlot*8);
-    if(*entry!=image+c.frame)return false;
-    DWORD old=0;
-    if(!VirtualProtect(entry,8,PAGE_READWRITE,&old))return false;
-    *original=*entry;
-    *entry=with;
-    VirtualProtect(entry,8,old,&old);
-    return true;
-}
 }  // namespace
 
 bool InstallPlayersProbe(unsigned char* img,LogFn log) noexcept {
-    image=img;say=log;
-    for(const auto& c:kClasses)if(*reinterpret_cast<void**>(image+c.vtable+kFrameSlot*8)!=image+c.frame)return false;
+    for(const auto& c:kClasses)if(!edf::Matches(img,c.frame,c.head,sizeof(c.head)))return false;
     for(unsigned i=0;i<4;++i) {
-        void* original=nullptr;
-        if(!Swap(kClasses[i],reinterpret_cast<void*>(kWrappers[i]),&original))return false;
-        real[i]=reinterpret_cast<FrameFn>(original);
+        if(nextFrame[i])continue;
+        auto** slot=reinterpret_cast<void**>(img+kClasses[i].vtable)+kFrameSlot;
+        if(!edf::ChainVtableSlot(slot,reinterpret_cast<void*>(kWrappers[i]),&nextFrame[i]))return false;
     }
+    say=log;
     return true;
 }
 

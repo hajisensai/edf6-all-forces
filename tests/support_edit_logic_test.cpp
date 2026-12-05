@@ -10,6 +10,8 @@
 #include <cstring>
 #include <cwchar>
 #include <random>
+#include <string>
+#include <vector>
 
 namespace {
 namespace ar=crew::armory;
@@ -122,6 +124,36 @@ void SquadEdits() {
     Expect(UnitOf(page,row).squad.count==UnitOf(page,row).seats,"adds stop at the seats");
     Expect(LineOf(page,ar::Pos{0,row,page.Items(p)-2,0},1).dim,"the add line is grey when full");
     Expect(rm::CollectSave(model.menu,&model.set),"every squad edit reads back");
+}
+
+void ExpandedCatalogSave() {
+    constexpr int squadsInCatalog=140;
+    std::vector<std::wstring> keys;
+    std::vector<rm::UnitSpec> specs;
+    keys.reserve(squadsInCatalog);
+    for(int i=0;i<squadsInCatalog;++i){
+        keys.push_back(L"SQUAD_"+std::to_wstring(i));
+        specs.push_back({keys.back().c_str(),keys.back().c_str(),4,false});
+    }
+    specs.push_back({L"OWN_MECH",L"Mech",0,false});
+    rm::Load(loaded,specs.data(),static_cast<int>(specs.size()),&NoIni,nullptr);
+    sp::Bind(model,&loaded);
+    model.saver=&FakeSaver;savedMenu=&model.menu;saved=Saved{};
+    sp::SquadEdit squads;sp::VehicleEdit vehicles;
+    squads.Bind(&model);vehicles.Bind(&model);
+    Expect(squads.Rows()==squadsInCatalog && vehicles.UnitIndex(0)==squadsInCatalog,"both drawers include the full catalog");
+    model.env.rule[vehicles.UnitIndex(0)]=sp::HostRule{true,false,120,3000};
+    Expect(vehicles.RuleOfRow(0).price==3000,"the last vehicle has its own call rule");
+    for(int i=0;i<squads.Rows();++i)squads.Activate(ar::Pos{0,i,0,0});
+    vehicles.Activate(ar::Pos{0,0,0,0});
+    wchar_t why[ar::kTextMost]{};
+    saved.fail=true;
+    Expect(!squads.Commit(why,ar::kTextMost) && squads.Pending() && vehicles.Pending(),"failed large save retains both drawers' edits");
+    saved=Saved{};
+    Expect(squads.Commit(why,ar::kTextMost) && saved.calls==1 && saved.items==squadsInCatalog &&
+           saved.squadOnly && !squads.Pending() && vehicles.Pending(),"all 140 squads saved together, leaving the mech pending");
+    saved=Saved{};
+    Expect(vehicles.Commit(why,ar::kTextMost) && saved.items==1 && saved.vehicleOnly && !vehicles.Pending(),"the mech after the last squad saves");
 }
 
 void Saving() {
@@ -582,6 +614,7 @@ int main() {
     Rows();
     SquadEdits();
     Saving();
+    ExpandedCatalogSave();
     Vehicles();
     PreviewSpecs();
     Rules();

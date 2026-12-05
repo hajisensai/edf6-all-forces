@@ -5,6 +5,8 @@
 #include <cstdint>
 
 namespace crew {
+bool TerrainBuildingGround(float x,float y,float z,float& height) noexcept;
+void QueueGroundScorch(const float* world,float radius) noexcept; // native visual blast on this peer; copied by the queue
 bool InstallTerrainDestruct() noexcept;   // after the big world and the terrain share (it chains their hooks)
 void ResetTerrainDestruct() noexcept;     // the mission's start: every crater of the last run put back, the run new
 void TerrainDestructSceneOver() noexcept; // the scene's end (mission.cpp, before group 2's shapes go): the ground put back

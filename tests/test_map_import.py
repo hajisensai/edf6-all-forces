@@ -284,6 +284,57 @@ class Classify(unittest.TestCase):
 
 
 class Ground(SceneCase):
+    def test_large_flat_lattice_uses_a_smaller_nav_mesh(self) -> None:
+        from dataclasses import replace
+        import import_navmesh
+        h = np.zeros((171, 211))
+        scene = replace(self.sc, placements=[], ground_bodies=[],
+                        ground=replace(self.sc.ground, heights=h, x0=0., z0=0., step=1.))
+        mesh = import_navmesh.geometry(scene, False)
+        self.assertLessEqual(2*len(mesh.faces)-1, 65535)
+        self.assertGreaterEqual(mesh.vertices[:, 0].max(), 206.)
+        self.assertGreaterEqual(mesh.vertices[:, 2].max(), 166.)
+        self.assertTrue((mesh.vertices[:, 1] == 0.).all())
+
+    def test_navigation_detours_around_model_collision(self) -> None:
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import breadth_first_order
+        import import_navmesh
+        mesh = import_navmesh.geometry(self.sc, False)
+        p = mesh.vertices[mesh.faces].mean(axis=1)
+        first, last = (np.argmin((p[:, 0]-x)**2+(p[:, 2]-20)**2) for x in (6, 35))
+        interior = np.flatnonzero(mesh.opposite >= 0)
+        graph = coo_matrix((np.ones(len(interior)), (interior//3, mesh.opposite[interior]//3)),
+                           shape=(len(p), len(p)))
+        reached, parents = breadth_first_order(graph, first, directed=False)
+        self.assertIn(last, reached)
+        path = [last]
+        while path[-1] != first:
+            path.append(parents[path[-1]])
+        # BuildingA occupies x=15..25, z=15..25. The connected route goes past one side of it.
+        route = p[path]
+        crossing = route[(route[:, 0] > 15) & (route[:, 0] < 25), 2]
+        self.assertGreater(len(crossing), 0)
+        self.assertTrue(((crossing < 15) | (crossing > 25)).all())
+
+    def test_large_agent_needs_more_headroom(self) -> None:
+        from dataclasses import replace
+        import import_navmesh
+        scene = replace(self.sc, placements=[], ground_bodies=[('bridge', np.array(
+            [[[-10,3.5,-10], [-10,3.5,10], [10,3.5,10]], [[-10,3.5,-10], [10,3.5,10], [10,3.5,-10]]]))])
+        g = scene.ground
+        row, col = int(-g.z0 / g.step), int(-g.x0 / g.step)
+        self.assertTrue(import_navmesh.walkable(scene, False)[row, col])
+        self.assertFalse(import_navmesh.walkable(scene, True)[row, col])
+
+    def test_no_walk_faces_inside_closed_building(self) -> None:
+        from dataclasses import replace
+        import import_navmesh
+        p, _, tri = box((-12, -4, -12), (12, 12, 12))
+        scene = replace(self.sc, placements=[], ground_bodies=[('closed', p[tri])])
+        g = scene.ground
+        row, col = int(-g.z0 / g.step), int(-g.x0 / g.step)
+        self.assertFalse(import_navmesh.walkable(scene, False)[row, col])
     def test_lattice(self) -> None:
         g = self.sc.ground
         rows, cols = g.heights.shape
@@ -456,6 +507,17 @@ class Install(unittest.TestCase):
             self.assertEqual((len(deleted), kept), (len(written), []))
             self.assertFalse(os.path.exists(led.disk('MAP/MI_T01.MAC')))
 
+    def test_pack_navigation_is_installed_as_one_set(self) -> None:
+        with tempfile.TemporaryDirectory() as game:
+            nav = {f'MI_T01.{s}': f'generated {s}'.encode() for s in map_import.NAVMESH}
+            pack = self.pack(game, dict(nav, **{'MI_T01.MAC': b'mac'}))
+            with mock.patch.object(map_import.obj_model, 'model_dir', return_value=pack), \
+                    mock.patch('edf41_maps.Archives', FakeArchives):
+                _, skipped = map_import.install(game, say=quiet)
+            self.assertEqual(skipped, [])
+            for fn, data in nav.items():
+                self.assertEqual((Path(game)/'Mods'/'MAP'/fn).read_bytes(), data)
+
     def test_tampered_file_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as game:
             pack = self.pack(game, {'MI_T01.MAC': b'mac'})
@@ -493,9 +555,9 @@ class EndToEnd(unittest.TestCase):
             index = map_import.build(glb, spec, tmp, say=quiet)
             entry = index['maps']['MI_TESTFIELD']
             folder = os.path.join(tmp, map_import.MODEL_DIR)
-            self.assertEqual(sorted(entry['files']), ['MI_TESTFIELD.MAC', 'MI_TESTFIELD.MAD',
-                                                      'MI_TESTFIELD.MAPINFO.JSON', 'MI_TESTFIELD.RAB',
-                                                      'MI_TESTFIELD_GROUND.FMB'])
+            self.assertEqual(set(entry['files']), {'MI_TESTFIELD.MAC', 'MI_TESTFIELD.MAD', 'MI_TESTFIELD.MAPINFO.JSON',
+                                                   'MI_TESTFIELD.RAB', 'MI_TESTFIELD_GROUND.FMB'} |
+                             {f'MI_TESTFIELD.{s}' for s in map_import.NAVMESH})
             self.assertEqual(entry['render_collision'], ['mi_testfield_m0000'])
             self.assertEqual(entry['player_spawn'], 'player')
             files = {}

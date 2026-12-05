@@ -278,7 +278,7 @@ def build(root):
 def install(root, files):
     led = ledger.Ledger(root)
     before = set(led.owned_by(OWNER))
-    paths = [led.put(OWNER, rel, data) for rel,data in files.items()]
+    paths = led.put_files(OWNER, files)
     led.release(OWNER, sorted(before-{ledger.key(r) for r in files}))
     return paths
 
