@@ -15,7 +15,7 @@ internal sealed class DownloadPart {
 internal static class SegmentTransfer {
     // Keep verified pieces across restarts. The digest names the release, so a newer manifest
     // cannot silently reuse a partial download belonging to another version.
-    private const int Connections = 4;
+    private const int Connections = 12;
     internal const long GitHubSplitAt = 1L << 31;
     private static readonly StringComparison HexComparison = StringComparison.OrdinalIgnoreCase;
 
