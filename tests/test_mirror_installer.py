@@ -108,6 +108,41 @@ class StableMirrorTest(unittest.TestCase):
                 with patch.object(mirror.subprocess, 'run', self.download), self.assertRaisesRegex(ValueError, 'SHA-256'):
                     mirror.fetch_package('owner/repo', release, Path(scratch), self.version)
 
+    def test_prepare_and_publish_debug_channel(self):
+        debug_ver = '2.10.3-build.914b5e4'
+        debug_zip = self.root / f'EDF6VehicleCrew-{debug_ver}.zip'
+        debug_zip.write_bytes(bytes(range(69)))
+        manifest = mirror.prepare_debug(debug_ver, debug_zip, self.exe, self.out)
+        self.assertEqual(manifest['slot'], 'installer-debug')
+        self.assertEqual(manifest['version'], debug_ver)
+        self.assertEqual(manifest['files'][0]['url'], f'/share/installer-debug/{debug_ver}/0/file')
+        self.assertEqual(json.loads((self.out / mirror.SIDECAR).read_bytes()), manifest)
+        for bad in ('2.10.3', 'v2.10.3-build.914b5e4', '2.10.3-build.123', 'nightly'):
+            with self.assertRaises(ValueError):
+                mirror.debug_version_of(bad)
+        checks = []
+
+        def upload(client, paths, slot, version, notes, part_size):
+            self.assertEqual((slot, version, notes, part_size), ('installer-debug', debug_ver, 'push msg', 16))
+            self.assertEqual([Path(p).read_bytes() for p in paths], [debug_zip.read_bytes(), self.exe.read_bytes()])
+
+        def anonymous(request, timeout):
+            checks.append((request.get_method(), request.full_url))
+            if request.get_method() == 'GET':
+                return io.BytesIO(json.dumps(manifest).encode())
+            size = 6 if request.full_url.endswith('installer-debug.exe') else 69
+            response = io.BytesIO()
+            response.headers = {'Content-Length': str(size)}
+            return response
+
+        with (patch.object(mirror.testhub, 'hub_for_dev', return_value=self.hub),
+              patch.object(mirror.testhub, '_share', upload),
+              patch.object(mirror.testhub, '_open', anonymous)):
+            mirror.publish_debug(debug_ver, debug_zip, self.exe, 'push msg')
+        self.assertEqual(checks, [('GET', self.hub.site + '/share/installer-debug/manifest.json'),
+                                  ('HEAD', self.hub.site + manifest['files'][0]['url']),
+                                  ('HEAD', self.hub.site + '/download/installer-debug.exe')])
+
 
 if __name__ == '__main__':
     unittest.main()

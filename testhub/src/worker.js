@@ -113,7 +113,7 @@ async function route(request, env) {
     if (origin) throw new HttpError(403, 'feedback is sent from the installer');
     return json(await exeFeedback(request, env), 201);
   }
-  if (path.startsWith('/share/') || path === '/download/installer.exe') {
+  if (path.startsWith('/share/') || path === '/download/installer.exe' || path === '/download/installer-debug.exe') {
     const out = await shareRoute(request, env, path);
     if (out) return out;
     throw new HttpError(404, 'not found');

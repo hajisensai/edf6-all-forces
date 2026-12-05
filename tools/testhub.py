@@ -21,7 +21,7 @@ Developer side:
   python tools/testhub.py case add TITLE [--steps T] [--status S] [--note T] [--sort N]
   python tools/testhub.py case set ID [--title T] [--steps T] [--status S] [--note T] [--sort N]
   python tools/testhub.py publish ZIP [--channel test] [--notes TEXT] [--commit SHA]
-  python tools/testhub.py share ZIP... --slot main|models|installer [--version V] [--notes TEXT] [--part-mb N]
+  python tools/testhub.py share ZIP... --slot models|installer [--version V] [--notes TEXT] [--part-mb N]
                                                          a share package to the public page /download (several
                                                          zips: one version of several files, e.g. the model pack's
                                                          parts in order; --version required then; --part-mb: a
@@ -1527,7 +1527,7 @@ def main(argv: list[str]) -> int:
     sub.add_parser('review-results', help='scores and comments from /rate.html')
     p = sub.add_parser('share', help='a share package to the public download page /download')
     p.add_argument('zip', nargs='+', help='the files of this version, in order (the model pack: every part)')
-    p.add_argument('--slot', required=True, choices=('main', 'models', 'installer'), help='main package, model pack or stable installer')
+    p.add_argument('--slot', required=True, choices=('models', 'installer'), help='model pack (pinned by release CI) or stable installer')
     p.add_argument('--version', default='', help='default (one zip only): the zip name ([A-Za-z0-9._-] only)')
     p.add_argument('--notes', default='')
     p.add_argument('--part-mb', type=int, default=SHARE_PART >> 20,

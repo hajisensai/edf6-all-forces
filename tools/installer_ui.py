@@ -29,7 +29,6 @@ import sys
 import tempfile
 import threading
 import traceback
-import webbrowser
 from typing import Any
 
 import gamedir
@@ -214,7 +213,6 @@ class Api:
         self._window: Any = None
         self._close_blocked = False
         self._release: installer_update.Release | None = None
-        self._share_offer = False
         self._updating = False
         self._lock = threading.Lock()
 
@@ -232,11 +230,17 @@ class Api:
     def _game_dir(self) -> str | None:
         return self._game or gamedir.find()
 
+    def _channel(self) -> str:
+        ch = (self._env.get('EDF6_SETUP_CHANNEL') or '').strip().lower()
+        if ch in ('stable', 'debug'):
+            return ch
+        return 'debug' if '-build.' in (self._build or '') else 'stable'
+
     # ---- page
 
     def info(self) -> dict[str, Any]:
-        return {'lang': lang(), 'build': self._build, 'game': self._game_dir() or '', 'modes': list(MODES),
-                'site': testhub.SITE}
+        return {'lang': lang(), 'build': self._build, 'channel': self._channel(), 'game': self._game_dir() or '',
+                'modes': list(MODES), 'site': testhub.SITE}
 
     def set_language(self, code: str) -> dict[str, Any]:
         return self._guard(lambda: (set_lang(code), self.info())[1])
@@ -248,11 +252,7 @@ class Api:
         try:
             current_dir = Path(sys.executable).resolve().parent
             if not installer_update.standalone(current_dir):
-                offer = installer_update.share_offer(self._build, current_dir)
-                with self._lock:
-                    self._share_offer = offer['available']
-                    self._release = None
-                return offer
+                return {'available': False}
             release = installer_update.newest(self._build)
         except (OSError, ValueError, HTTPException):
             return {'available': False}
@@ -264,10 +264,6 @@ class Api:
 
     def installer_update_download(self) -> dict[str, Any]:
         def go():
-            if self._share_offer:
-                if not webbrowser.open(installer_update.SITE + '/download'):
-                    raise testhub.HubError(tr('无法打开整合包下载页', 'Could not open the share downloads page'))
-                return {'openedShare': True}
             with self._lock:
                 release = self._release
                 if not release or self._updating or (self._task and self._task.running):

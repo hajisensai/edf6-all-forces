@@ -1,8 +1,7 @@
 // The public download of the share packages (/download): the one place on the site that needs no login.
-// Slots include `installer` (the stable full ZIP and its online setup EXE), `main` (the shared main package) and `models` (the model pack, which the
-// main package names by version in models-required.json). A version holds one or more files: the model pack comes in
-// several zips (...-1of2.zip, ...-2of2.zip: a QQ group takes at most 4 GB a file; models-required.json's model_packs
-// lists them), all of which the player downloads and extracts into the same folder. Each file is kept the way fushi.moe
+// Slots: `installer` (the stable full ZIP and its online setup EXE), `installer-debug` (the same, built on every push to
+// main) and `models` (the old split model pack: no longer on the page, kept only because stable release CI pins its
+// parts, tools/hydrate_release_models.py). A version holds one or more files (the model pack: ...-1of2.zip, ...-2of2.zip). Each file is kept the way fushi.moe
 // keeps its recommended pack: cut into fixed-size parts, each with its SHA-256, listed in the manifest. The page
 // (public/download.js, with fushi.moe's chunked-download.mjs / pack-download.mjs copied as they are) fetches every part
 // over several Range connections, checks it, then writes it into the file the visitor chose. R2 keys:
@@ -13,13 +12,14 @@
 //
 // Public paths: /share/<slot>/manifest.json (rolling, no-store), /share/<slot>/<version>/<k>/part-NNN (Range,
 // immutable) and /share/<slot>/<version>/<k>/file (file k's parts as one stream, for download managers and browsers
-// without the save dialog). Main and models keep one release. Installer also keeps the preceding published release
+// without the save dialog). Models keeps one release. Installer also keeps the preceding published release
 // so that an update offered shortly before a release can still finish downloading.
 import { HttpError, body } from './http.js';
 
-export const SLOTS = ['main', 'models', 'installer'];
+export const SLOTS = ['models', 'installer', 'installer-debug'];
 const SAFE = /^[A-Za-z0-9._-]{1,120}$/;
 const RELEASE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+const DEBUG_RELEASE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-build\.[0-9a-f]{7,40}$/;
 const PART = /^part-\d{3}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const FILE = /^(0|[1-9]\d?)$/;                // a version's file index, as in the keys and paths
@@ -47,12 +47,13 @@ function hex(buf) {
 export async function shareRoute(request, env, path) {
   const method = request.method;
   if (method !== 'GET' && method !== 'HEAD') return null;
-  if (path === '/download/installer.exe') {
-    const obj = await env.FILES.get('share/installer/latest.json');
+  if (path === '/download/installer.exe' || path === '/download/installer-debug.exe') {
+    const slot = path === '/download/installer-debug.exe' ? 'installer-debug' : 'installer';
+    const obj = await env.FILES.get(`share/${slot}/latest.json`);
     if (!obj) throw new HttpError(404, 'nothing published yet');
     const latest = await new Response(obj.body).json();
     if (latest.files?.[1]?.name !== SETUP) throw new HttpError(404, 'online installer not published for this release');
-    return streamFile(request, env, `share/installer/${latest.version}/1`, latest.files[1]);
+    return streamFile(request, env, `share/${slot}/${latest.version}/1`, latest.files[1]);
   }
   const seg = path.split('/').filter(Boolean);
   if (seg[0] !== 'share' || !SLOTS.includes(seg[1])) return null;
@@ -164,6 +165,9 @@ function partParams(url) {
   if (slot === 'installer' && (!RELEASE.test(version) || Number(file) > 1)) {
     throw new HttpError(400, 'installer requires version=X.Y.Z and file=0 (ZIP) or 1 (EXE)');
   }
+  if (slot === 'installer-debug' && (!DEBUG_RELEASE.test(version) || Number(file) > 1)) {
+    throw new HttpError(400, 'installer-debug requires version=X.Y.Z-build.<hex> and file=0 (ZIP) or 1 (EXE)');
+  }
   return { slot, version, file, name, sha256 };
 }
 
@@ -220,6 +224,10 @@ export async function publishShare(request, env) {
       m.files[0]?.name !== `EDF6VehicleCrew-${version}.zip` || m.files[1]?.name !== SETUP)) {
     throw new HttpError(400, `installer requires EDF6VehicleCrew-X.Y.Z.zip and ${SETUP} in that order`);
   }
+  if (slot === 'installer-debug' && (!DEBUG_RELEASE.test(version) || m.files.length !== 2 ||
+      m.files[0]?.name !== `EDF6VehicleCrew-${version}.zip` || m.files[1]?.name !== SETUP)) {
+    throw new HttpError(400, `installer-debug requires EDF6VehicleCrew-X.Y.Z-build.<hex>.zip and ${SETUP} in that order`);
+  }
   // What R2 holds for this version, from one listing (1000 keys a page): a head per part would be one subrequest each,
   // and a model pack in 4 MB parts (over a thousand) runs past the Worker's subrequest limit, so the publish failed.
   const held = new Map();
@@ -232,7 +240,7 @@ export async function publishShare(request, env) {
   const files = [];
   const names = new Set();
   for (const [k, f] of m.files.entries()) {
-    const file = checkFile(held, `${dir}/${version}/${k}`, f, `files[${k}]`, slot === 'installer' && k === 1);
+    const file = checkFile(held, `${dir}/${version}/${k}`, f, `files[${k}]`, (slot === 'installer' || slot === 'installer-debug') && k === 1);
     if (names.has(file.name.toLowerCase())) throw new HttpError(400, `files[${k}]: ${file.name} listed twice`);
     names.add(file.name.toLowerCase());
     files.push({ ...file, part_base_urls: [`/${dir}/${version}/${k}`], url: `/${dir}/${version}/${k}/file` });
@@ -242,6 +250,8 @@ export async function publishShare(request, env) {
   let removed;
   if (slot === 'installer') {
     removed = await publishInstaller(env, dir, manifest);
+  } else if (slot === 'installer-debug') {
+    removed = await publishInstallerDebug(env, dir, manifest);
   } else {
     const text = JSON.stringify(manifest);
     await env.FILES.put(`${dir}/${version}/manifest.json`, text, { httpMetadata: { contentType: 'application/json' } });
@@ -294,6 +304,30 @@ async function publishInstaller(env, dir, manifest) {
     return previous ? pruneShare(env, dir, (v) => RELEASE.test(v) && compareRelease(v, previous) < 0) : [];
   }
   throw new HttpError(409, 'another installer release was published concurrently; retry');
+}
+
+// Rolling debug builds (pushed from main): keep the latest and previous build so an in-flight download finishes.
+async function publishInstallerDebug(env, dir, manifest) {
+  const latestKey = `${dir}/latest.json`;
+  const versionKey = `${dir}/${manifest.version}/manifest.json`;
+  const httpMetadata = { contentType: 'application/json' };
+  const text = JSON.stringify(manifest);
+  await env.FILES.put(versionKey, text, { httpMetadata });
+  let latest = await env.FILES.get(latestKey);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const current = latest && await new Response(latest.body).json();
+    const same = current?.version === manifest.version;
+    const previous = same ? current.previous_version : current?.version;
+    const onlyIf = new Headers(latest ? { 'If-Match': latest.httpEtag } : { 'If-None-Match': '*' });
+    const saved = await env.FILES.put(latestKey, JSON.stringify({ ...manifest, previous_version: previous }), { httpMetadata, onlyIf });
+    if (!saved) {
+      latest = await env.FILES.get(latestKey);
+      continue;
+    }
+    const keep = new Set([manifest.version, previous].filter(Boolean));
+    return pruneShare(env, dir, (v) => DEBUG_RELEASE.test(v) && !keep.has(v));
+  }
+  throw new HttpError(409, 'another debug build was published concurrently; retry');
 }
 
 // One file of a publish: its name, size, whole SHA-256 (the uploader's: the Worker's CPU budget cannot hash GBs) and

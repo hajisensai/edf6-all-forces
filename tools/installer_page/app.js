@@ -5,11 +5,9 @@
 
 const T = {
   zh: {
-    title: 'EDF6 全军出击 安装器', game: '游戏目录：', noGame: '（没有自动找到）', pickGame: '选择游戏目录',
+    title: 'EDF6 全军出击 安装器', brandSub: '地球防卫军 6 · 战术部署终端', channelStable: '正式版', channelDebug: '测试版', game: '游戏目录：', noGame: '（没有自动找到）', pickGame: '选择游戏目录',
     updateOffer: '有新版安装器 {0}（{1}）', updateNow: '下载并打开新版', updateLater: '稍后', dismiss: '关闭提示',
     updateDownloading: '正在下载并校验 {0}（{1}）……', updateOpened: '新版安装器已打开。', updateFailed: '更新失败，可重试。',
-    sharePackages: '下载页的主包 {0} · 模型包 {1}', shareRequires: '本地要求的模型包 {0}',
-    shareAction: '打开整合包下载页', shareOpened: '整合包下载页已打开。', shareFailed: '下载页未能打开，可重试。',
     tabMenu: '安装与工具', tabFeedback: '反馈问题', back: '返回', send: '发送', endInput: '结束输入（取消）',
     answerPh: '安装器提问时在这里输入，回车发送', answerHelp: '和控制台菜单一样：提示「直接回车」时可以发送空行；「结束输入」等于对之后所有提问都直接回车取消。',
     running: '运行中……', done: '已完成', failed: '未完成（退出码 {0}）', busy: '已有任务在运行，等它结束再开新的。',
@@ -34,11 +32,9 @@ const T = {
     fbSend: '发送反馈', fbSending: '发送中……', fbSent: '已发送（#{0}），谢谢！', fbNeedNote: '请写一句说明。', fbAgain: '再反馈一条',
   },
   en: {
-    title: 'EDF6 All Forces installer', game: 'Game folder: ', noGame: '(not found automatically)', pickGame: 'Pick the game folder',
+    title: 'EDF6 All Forces installer', brandSub: 'EARTH DEFENSE FORCE 6 // TACTICAL DEPLOYMENT TERMINAL', channelStable: 'STABLE', channelDebug: 'DEBUG // PUSH', game: 'Game folder: ', noGame: '(not found automatically)', pickGame: 'Pick the game folder',
     updateOffer: 'Installer update available: {0} ({1})', updateNow: 'Download and open update', updateLater: 'Later', dismiss: 'Dismiss',
     updateDownloading: 'Downloading and verifying {0} ({1})…', updateOpened: 'The new installer is open.', updateFailed: 'Update failed. You can retry.',
-    sharePackages: 'On the download page: main package {0} · model pack {1}', shareRequires: 'This installation requires model pack {0}',
-    shareAction: 'Open package downloads', shareOpened: 'The package downloads page is open.', shareFailed: 'Could not open the downloads page. Try again.',
     tabMenu: 'Install & tools', tabFeedback: 'Report a problem', back: 'Back', send: 'Send', endInput: 'End input (cancel)',
     answerPh: 'Type here when the installer asks; Enter sends', answerHelp: 'As in the console menu: where it says "just Enter" an empty line can be sent; "End input" answers every later question with just Enter (cancel).',
     running: 'Running...', done: 'Done', failed: 'Not finished (exit code {0})', busy: 'A task is running; wait for it to end first.',
@@ -83,11 +79,17 @@ function show(id, on) { $(id).hidden = !on; }
 function localize() {
   L = T[info.lang] || T.zh;
   document.documentElement.lang = info.lang;
+  const ch = info.channel || (/-build\./.test(info.build || '') ? 'debug' : 'stable');
+  document.documentElement.dataset.channel = ch;
   for (const e of document.querySelectorAll('[data-t]')) e.textContent = L[e.dataset.t];
   for (const e of document.querySelectorAll('[data-ph]')) e.placeholder = L[e.dataset.ph];
   $('lang').textContent = info.lang === 'zh' ? 'English' : '中文';
   $('build').textContent = info.build;
+  if ($('channel-badge')) {
+    $('channel-badge').textContent = ch === 'debug' ? L.channelDebug : L.channelStable;
+  }
   $('game').textContent = info.game || L.noGame;
+  if ($('game-dot')) $('game-dot').classList.toggle('missing', !info.game);
   renderModes();
   renderUpdate();
   if (fb) renderFeedback();
@@ -115,17 +117,9 @@ let updateError = '';
 function renderUpdate() {
   show('installer-update', Boolean(updateOffer));
   if (!updateOffer) return;
-  const shared = updateOffer.channel === 'share';
-  if (shared) {
-    const parts = [fmt(L.sharePackages, updateOffer.build, updateOffer.models)];
-    if (updateOffer.requiredModels) parts.push(fmt(L.shareRequires, updateOffer.requiredModels));
-    if (updateOpened) parts.push(L.shareOpened);
-    $('update-message').textContent = parts.join(' · ');
-  } else {
-    const message = downloadingUpdate ? L.updateDownloading : L.updateOffer;
-    $('update-message').textContent = updateOpened ? L.updateOpened : fmt(message, updateOffer.build, kb(updateOffer.size));
-  }
-  $('update-now').textContent = shared ? L.shareAction : L.updateNow;
+  const message = downloadingUpdate ? L.updateDownloading : L.updateOffer;
+  $('update-message').textContent = updateOpened ? L.updateOpened : fmt(message, updateOffer.build, kb(updateOffer.size));
+  $('update-now').textContent = L.updateNow;
   $('update-now').disabled = running || downloadingUpdate;
   show('update-now', !updateOpened);
   $('update-later').disabled = downloadingUpdate;
@@ -158,11 +152,10 @@ $('update-now').addEventListener('click', async () => {
   updateError = '';
   renderUpdate();
   for (const card of document.querySelectorAll('#modes .card')) card.disabled = true;
-  const shared = updateOffer.channel === 'share';
-  const failure = shared ? L.shareFailed : L.updateFailed;
+  const failure = L.updateFailed;
   try {
     const result = await api().installer_update_download();
-    if (result && (shared ? result.openedShare === true : result.path)) updateOpened = true;
+    if (result && result.path) updateOpened = true;
     else updateError = result && result.error || failure;
   } catch (error) {
     updateError = error.message || failure;
@@ -184,14 +177,15 @@ let running = false;
 function renderModes() {
   const box = $('modes');
   box.replaceChildren();
-  for (const mode of info.modes) {
+  info.modes.forEach((mode, idx) => {
     const [title, desc] = L.modes[mode] || [mode, ''];
     const b = el('button', undefined, 'card');
+    b.dataset.mode = mode;
     b.disabled = running || downloadingUpdate;
-    b.append(el('b', title), el('span', desc));
+    b.append(el('span', String(idx + 1).padStart(2, '0') + (info.lang === 'zh' ? '' : ' // ' + mode.toUpperCase()), 'card-code'), el('b', title), el('span', desc));
     b.addEventListener('click', () => startTask(mode));
     box.append(b);
-  }
+  });
 }
 
 // The output as a console shows it: a carriage return not followed by a line feed rewrites the line (progress).

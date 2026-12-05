@@ -27,6 +27,12 @@ def version_of(tag: str) -> str:
     return tag[1:]
 
 
+def debug_version_of(version: str) -> str:
+    if not re.fullmatch(r'(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}-build\.[0-9a-f]{7,40}', version, re.ASCII):
+        raise ValueError(f'{version}: expected X.Y.Z-build.<hex>')
+    return version
+
+
 def describe(path: Path, base: str, split_dir: Path | None = None) -> dict:
     """Hash the actual ZIP/EXE. For an oversized ZIP, emit those exact ranges as individual GitHub assets."""
     whole = hashlib.sha256()
@@ -48,8 +54,7 @@ def describe(path: Path, base: str, split_dir: Path | None = None) -> dict:
             'part_base_urls': [base], 'url': base + '/file'}
 
 
-def prepare(tag: str, bundle: Path, setup: Path, folder: Path) -> None:
-    version = version_of(tag)
+def _prepare_slot(slot: str, version: str, bundle: Path, setup: Path, folder: Path) -> dict:
     if bundle.name != f'EDF6VehicleCrew-{version}.zip' or setup.name != SETUP:
         raise ValueError('installer filenames do not match the release tag')
     # A fresh directory is also the complete list of files gh release create may upload.
@@ -59,11 +64,20 @@ def prepare(tag: str, bundle: Path, setup: Path, folder: Path) -> None:
         split = path.stat().st_size >= ASSET_LIMIT
         if split and k:
             raise ValueError('launcher exceeds the GitHub asset limit')
-        files.append(describe(path, f'/share/installer/{version}/{k}', folder if split else None))
+        files.append(describe(path, f'/share/{slot}/{version}/{k}', folder if split else None))
         if not split:
             shutil.copyfile(path, folder / path.name)
-    (folder / SIDECAR).write_text(json.dumps({'slot': 'installer', 'version': version, 'files': files},
-                                             separators=(',', ':')) + '\n', encoding='utf-8')
+    manifest = {'slot': slot, 'version': version, 'files': files}
+    (folder / SIDECAR).write_text(json.dumps(manifest, separators=(',', ':')) + '\n', encoding='utf-8')
+    return manifest
+
+
+def prepare(tag: str, bundle: Path, setup: Path, folder: Path) -> None:
+    _prepare_slot('installer', version_of(tag), bundle, setup, folder)
+
+
+def prepare_debug(version: str, bundle: Path, setup: Path, folder: Path) -> dict:
+    return _prepare_slot('installer-debug', debug_version_of(version), bundle, setup, folder)
 
 
 def latest_release(repo: str) -> dict:
@@ -114,15 +128,37 @@ def fetch_package(repo: str, release: dict, folder: Path, version: str) -> tuple
 
 
 def verify_public(site: str, expected: dict) -> None:
+    slot = expected['slot']
+    exe_path = '/download/installer-debug.exe' if slot == 'installer-debug' else '/download/installer.exe'
     headers = {'User-Agent': 'EDF6-release-CI', 'Accept-Encoding': 'identity'}
-    with testhub._open(urllib.request.Request(site + '/share/installer/manifest.json', headers=headers), 60) as response:
+    with testhub._open(urllib.request.Request(f'{site}/share/{slot}/manifest.json', headers=headers), 60) as response:
         manifest = json.load(response)
     if any(manifest.get(key) != expected[key] for key in ('slot', 'version', 'files')):
         raise ValueError('public installer manifest differs from the GitHub Release')
-    for url, file in ((expected['files'][0]['url'], expected['files'][0]), ('/download/installer.exe', expected['files'][1])):
+    for url, file in ((expected['files'][0]['url'], expected['files'][0]), (exe_path, expected['files'][1])):
         with testhub._open(urllib.request.Request(site + url, headers=headers, method='HEAD'), 60) as response:
             if int(response.headers['Content-Length']) != file['size_bytes']:
                 raise ValueError(f'{url}: public download size differs from the GitHub Release')
+
+
+def publish_debug(version: str, bundle: Path, setup: Path, notes: str = '') -> None:
+    version = debug_version_of(version)
+    if bundle.name != f'EDF6VehicleCrew-{version}.zip' or setup.name != SETUP:
+        raise ValueError('installer filenames do not match the debug build version')
+    files = [describe(path, f'/share/installer-debug/{version}/{k}') for k, path in enumerate((bundle, setup))]
+    manifest = {'slot': 'installer-debug', 'version': version, 'files': files}
+    hub = testhub.hub_for_dev()
+    paths = [str(bundle), str(setup)]
+    for attempt in range(3):
+        try:
+            testhub._share(hub, paths, 'installer-debug', version, notes, testhub.SHARE_PART)
+            verify_public(hub.site, manifest)
+            print(f'Public debug installer verified: {version} ({files[0]["sha256"]}).')
+            return
+        except (testhub.HubUnreachable, testhub.HubUnavailable, OSError, http.client.HTTPException):
+            if attempt == 2:
+                raise
+            time.sleep(2 ** (attempt + 1))
 
 
 def mirror(repo: str, expected_tag: str = '') -> None:
@@ -155,9 +191,18 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--expected-tag', default='')
     ap.add_argument('--prepare', nargs=4, metavar=('TAG', 'ZIP', 'EXE', 'OUT'))
+    ap.add_argument('--prepare-debug', nargs=4, metavar=('VERSION', 'ZIP', 'EXE', 'OUT'))
+    ap.add_argument('--publish-debug', nargs=3, metavar=('VERSION', 'ZIP', 'EXE'))
+    ap.add_argument('--notes', default='')
     args = ap.parse_args()
     if args.prepare:
         tag, bundle, setup, directory = args.prepare
         prepare(tag, Path(bundle), Path(setup), Path(directory))
+    elif args.prepare_debug:
+        version, bundle, setup, directory = args.prepare_debug
+        prepare_debug(version, Path(bundle), Path(setup), Path(directory))
+    elif args.publish_debug:
+        version, bundle, setup = args.publish_debug
+        publish_debug(version, Path(bundle), Path(setup), args.notes)
     else:
         mirror(os.environ['GITHUB_REPOSITORY'], args.expected_tag)

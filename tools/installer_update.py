@@ -124,41 +124,8 @@ def root_of(current_dir: Path) -> Path:
 
 
 def standalone(current_dir: Path) -> bool:
-    # The public main/models share has its own model and EDF4.1 asset manifest and release schedule.
+    # An old split main-pack install (models-required.json beside it) has no update feed: the main/models share is gone.
     return not any((folder / 'models-required.json').is_file() for folder in {current_dir, root_of(current_dir)})
-
-
-def share_offer(current_build: str, current_dir: Path) -> dict:
-    """The split main and model packs have opaque release IDs. Show what the publisher offers without ranking them."""
-    published = {}
-    for slot in ('main', 'models'):
-        with _get(f'/share/{slot}/manifest.json', 4) as response:
-            manifest = json.loads(response.read(1 << 20))
-        if not isinstance(manifest, dict) or manifest.get('slot') != slot:
-            return {'available': False}
-        version = manifest.get('version')
-        if not isinstance(version, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', version):
-            return {'available': False}
-        published[slot] = version
-    folder = current_dir if (current_dir / 'models-required.json').is_file() else root_of(current_dir)
-    required = ''
-    try:
-        req = json.loads((folder / 'models-required.json').read_text(encoding='utf-8-sig'))
-        if isinstance(req, dict) and isinstance(req.get('models_version'), str):
-            required = req['models_version']
-        # make_share.py puts the exact embedded build, full commit, release date and Coop release in the parent
-        # package's metadata. An equal identifier suppresses the prompt; a mismatch never establishes ordering.
-        meta = json.loads((folder.parent / '版本信息.json').read_text(encoding='utf-8-sig'))
-        if (isinstance(meta, dict) and isinstance(meta.get('nightly_artifact'), dict)
-                and meta['nightly_artifact'].get('embedded_build_name') == current_build
-                and isinstance(meta.get('all_forces_commit'), str) and meta.get('split') is True):
-            local = f"{meta.get('date')}-{meta['all_forces_commit'][:7]}-{meta.get('coop_build')}"
-            if local == published['main'] and meta.get('models_version') == required == published['models']:
-                return {'available': False}
-    except (OSError, ValueError):
-        pass  # The download page still has the public pair when this package's own metadata is missing or invalid.
-    return {'available': True, 'channel': 'share', 'build': published['main'], 'models': published['models'],
-            'requiredModels': required}
 
 
 def installed(current_build: str, current_dir: Path) -> Path | None:

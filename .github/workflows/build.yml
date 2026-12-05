@@ -238,16 +238,24 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          PYTHONIOENCODING: utf-8
         run: |
+          $setup = ./tools/build_player_launcher.ps1
+          $debugVersion = $env:INSTALLER_NAME -replace '^EDF6VehicleCrew-', ''
+          python tools/mirror_installer.py --prepare-debug $debugVersion $env:INSTALLER $setup build/debug-assets
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "DEBUG_SETUP=$setup" >> $env:GITHUB_ENV
+          "DEBUG_VERSION=$debugVersion" >> $env:GITHUB_ENV
+          $debugAssets = @(Get-ChildItem -File -LiteralPath build/debug-assets | ForEach-Object FullName)
           gh release delete nightly --cleanup-tag --yes 2>$null
           $global:LASTEXITCODE = 0
-          $notes = "main 最新构建（$($env:GITHUB_SHA.Substring(0,7))），每次推送 main 自动更新。正式版见 v* 版本。玩家下载 EDF6VehicleCrew-*.zip（安装器）。`n`n$(git log -1 --pretty=%s)"
-          gh release create nightly $env:INSTALLER $env:TOOLS --target $env:GITHUB_SHA --prerelease --title "nightly ($($env:GITHUB_SHA.Substring(0,7)))" --notes $notes
+          $notes = "main 最新 Debug 构建（$($env:GITHUB_SHA.Substring(0,7))），每次推送 main 自动更新。正式版见 v* 版本。玩家可用 EDF6AllForces-Setup.exe 切换正式版 / Debug 版，或直接下载 EDF6VehicleCrew-*.zip。`n`n$(git log -1 --pretty=%s)"
+          gh release create nightly @debugAssets $env:TOOLS --target $env:GITHUB_SHA --prerelease --title "nightly ($($env:GITHUB_SHA.Substring(0,7)))" --notes $notes
 
       - name: Mirror to the test site
-        # The installer zip into the test site (testhub/, https://edf6.fushi.moe): every push to main as `nightly`,
-        # a manual run on any branch as `test` (a fix sent to the tester before it is merged). Skipped without the
-        # EDF6_TESTHUB_AUTH secret (user:password of a developer account), e.g. on forks.
+        # The installer zip into the test site (testhub/, https://edf6.fushi.moe): every push to main as `nightly`
+        # (private tester channel) and `installer-debug` (public Debug channel for Setup EXE), a manual run on any
+        # branch as `test` (a fix sent to the tester before it is merged). Skipped without EDF6_TESTHUB_AUTH.
         if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
         shell: pwsh
         env:
@@ -260,6 +268,10 @@ jobs:
           $notes = "$($env:GITHUB_REF_NAME) $($env:GITHUB_SHA.Substring(0,7))`n" + ((git log -1 --pretty=%B) -join "`n")
           python tools/testhub.py publish $env:INSTALLER --channel $channel --commit $env:GITHUB_SHA --notes $notes
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if ($env:GITHUB_REF -eq 'refs/heads/main' -and $env:DEBUG_VERSION -and $env:DEBUG_SETUP) {
+            python tools/mirror_installer.py --publish-debug $env:DEBUG_VERSION $env:INSTALLER $env:DEBUG_SETUP --notes $notes
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
 
       - name: Publish release
         if: github.event_name == 'push' && github.ref_type == 'tag'

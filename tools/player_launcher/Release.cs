@@ -7,18 +7,42 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
+internal enum ReleaseChannel {
+    Stable = 0,
+    Debug = 1
+}
+
 internal sealed class Release {
     internal const string Site = "https://edf6.fushi.moe";
     internal const string GitHub = "https://github.com/hajisensai/edf6-all-forces/releases";
     internal const string CloudManifest = Site + "/share/installer/manifest.json";
     internal const string GitManifest = GitHub + "/latest/download/EDF6AllForces-manifest.json";
+    internal const string DebugCloudManifest = Site + "/share/installer-debug/manifest.json";
+    internal const string DebugGitManifest = GitHub + "/download/nightly/EDF6AllForces-manifest.json";
     internal const string Installer = "EDF6VehicleCrew安装器.exe";
+    private static readonly Regex DebugVersionPattern = new Regex(
+        @"\A((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2})-build\.[0-9a-f]{7,40}\z",
+        RegexOptions.CultureInvariant);
+
+    internal ReleaseChannel Channel;
     internal Version Version;
+    internal string VersionText;
     internal long Size;
     internal string Hash;
     internal List<DownloadPart> Parts;
-    internal string CloudParts { get { return Site + "/share/installer/" + Version + "/0/"; } }
-    internal string GitZip { get { return GitHub + "/download/v" + Version + "/EDF6VehicleCrew-" + Version + ".zip"; } }
+
+    internal string CloudParts {
+        get {
+            string slot = Channel == ReleaseChannel.Debug ? "installer-debug" : "installer";
+            return Site + "/share/" + slot + "/" + VersionText + "/0/";
+        }
+    }
+    internal string GitZip {
+        get {
+            string tag = Channel == ReleaseChannel.Debug ? "nightly" : "v" + VersionText;
+            return GitHub + "/download/" + tag + "/EDF6VehicleCrew-" + VersionText + ".zip";
+        }
+    }
 
     private sealed class FileEntry {
         public string name { get; set; }
@@ -46,13 +70,41 @@ internal sealed class Release {
                 result.ToString() != s) throw new InvalidDataException("Invalid release version.");
         return result;
     }
+    internal static string ReadVersionText(string s, ReleaseChannel channel) {
+        if (channel == ReleaseChannel.Stable) {
+            ReadVersion(s);
+            return s;
+        }
+        if (s == null || !DebugVersionPattern.IsMatch(s))
+            throw new InvalidDataException("Invalid debug release version.");
+        return s;
+    }
+    private static Version BaseVersion(string s, ReleaseChannel channel) {
+        if (channel == ReleaseChannel.Stable) return ReadVersion(s);
+        Match m = DebugVersionPattern.Match(s ?? "");
+        if (!m.Success) throw new InvalidDataException("Invalid debug release version.");
+        return ReadVersion(m.Groups[1].Value);
+    }
+    internal bool IsUpdateFor(Installation current) {
+        if (current == null) return true;
+        if (Channel == ReleaseChannel.Debug) {
+            return !String.Equals(current.PackageHash, Hash, StringComparison.OrdinalIgnoreCase) ||
+                   !String.Equals(current.Version, VersionText, StringComparison.Ordinal);
+        }
+        return Version > ReadVersion(current.Version);
+    }
     internal static Release Parse(string json) {
+        return ParseForChannel(json, ReleaseChannel.Stable);
+    }
+    internal static Release ParseForChannel(string json, ReleaseChannel channel) {
+        string expectedSlot = channel == ReleaseChannel.Debug ? "installer-debug" : "installer";
         Manifest manifest = new JavaScriptSerializer().Deserialize<Manifest>(json);
-        if (manifest == null || manifest.slot != "installer" || manifest.files == null || manifest.files.Count == 0)
+        if (manifest == null || manifest.slot != expectedSlot || manifest.files == null || manifest.files.Count == 0)
             throw new InvalidDataException("Invalid installer manifest.");
-        Version version = ReadVersion(manifest.version);
+        string versionText = ReadVersionText(manifest.version, channel);
+        Version version = BaseVersion(versionText, channel);
         FileEntry file = manifest.files[0];
-        if (file == null || file.name != "EDF6VehicleCrew-" + version + ".zip" || !IsHash(file.sha256) ||
+        if (file == null || file.name != "EDF6VehicleCrew-" + versionText + ".zip" || !IsHash(file.sha256) ||
                 file.size_bytes <= 0 || file.parts == null || file.parts.Count == 0 || file.parts.Count > 999)
             throw new InvalidDataException("Invalid installer package.");
         var parts = new List<DownloadPart>(file.parts.Count);
@@ -65,12 +117,20 @@ internal sealed class Release {
             offset += p.length;
         }
         if (offset != file.size_bytes) throw new InvalidDataException("Incomplete installer manifest.");
-        return new Release { Version = version, Hash = file.sha256, Size = file.size_bytes, Parts = parts };
+        return new Release {
+            Channel = channel, Version = version, VersionText = versionText,
+            Hash = file.sha256, Size = file.size_bytes, Parts = parts
+        };
     }
     internal static Release Latest(Func<string,string> read) {
-        try { return Parse(read(CloudManifest)); }
+        return LatestForChannel(read, ReleaseChannel.Stable);
+    }
+    internal static Release LatestForChannel(Func<string,string> read, ReleaseChannel channel) {
+        string cloud = channel == ReleaseChannel.Debug ? DebugCloudManifest : CloudManifest;
+        string git = channel == ReleaseChannel.Debug ? DebugGitManifest : GitManifest;
+        try { return ParseForChannel(read(cloud), channel); }
         catch (Exception cloudError) {
-            try { return Parse(read(GitManifest)); }
+            try { return ParseForChannel(read(git), channel); }
             catch (Exception gitError) { throw new AggregateException("Cloudflare / GitHub", cloudError, gitError); }
         }
     }
