@@ -30,6 +30,11 @@ Output (build): under new names only, nothing stock replaced:
 CAS, ragdoll (SHKT), MAB locators and every other key are the stock SGO's: they name EDF6's bones, all kept.
 
     build(spec, read41, read6) -> Result      read41 / read6: Mods-style path ('OBJECT/X.SGO') -> bytes
+
+The output is the same bytes on every CPU (selftest edf41_outfits_reproducible): no number that reaches it goes through
+BLAS / LAPACK (numpy's @, dot, linalg.svd / det / inv / 1-D norm), whose OpenBLAS kernels are picked per CPU and round
+differently (Zen 5's SkylakeX against Zen 3's Haswell: last bits of a double, which survive float32 where a turn's entry
+should be 0). The "math" section below does it with + - * / sqrt only, in a fixed order, each correctly rounded.
 """
 from __future__ import annotations
 
@@ -119,39 +124,147 @@ def m4(m: list[float]) -> np.ndarray:
     return np.array(m, dtype=np.float64).reshape(4, 4)
 
 
+def mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """a @ b for a 2-D `b` (a: a row vector, rows, or a matrix), summed in index order (module doc: not BLAS)."""
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    out = a[..., 0, None] * b[0]
+    for k in range(1, b.shape[0]):
+        out = out + a[..., k, None] * b[k]
+    return out
+
+
+def dot(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """sum of a[..., k] * b[..., k] over the last axis, in index order."""
+    a, b = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
+    out = a[..., 0] * b[..., 0]
+    for k in range(1, a.shape[-1]):
+        out = out + a[..., k] * b[..., k]
+    return out
+
+
+def norm(a: np.ndarray) -> np.ndarray:
+    """Length over the last axis (a float for one vector)."""
+    n = np.sqrt(dot(a, a))
+    return float(n) if n.ndim == 0 else n
+
+
+def rows_by(p: np.ndarray, m: np.ndarray) -> np.ndarray:
+    """p[n] @ m[n] for every n (p: (n, k), m: (n, k, j)), in index order."""
+    out = p[:, 0, None] * m[:, 0, :]
+    for k in range(1, m.shape[1]):
+        out = out + p[:, k, None] * m[:, k, :]
+    return out
+
+
+def det3(m: np.ndarray) -> float:
+    m = [[float(x) for x in r] for r in m]
+    return (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
+
+
+def inv3(m: np.ndarray) -> np.ndarray:
+    """The inverse of a 3x3 matrix by its adjugate."""
+    a = [[float(x) for x in r] for r in m]
+    adj = [[a[(j + 1) % 3][(i + 1) % 3] * a[(j + 2) % 3][(i + 2) % 3] - a[(j + 1) % 3][(i + 2) % 3] * a[(j + 2) % 3][(i + 1) % 3]
+            for j in range(3)] for i in range(3)]
+    d = det3(a)
+    if d == 0.0:
+        raise ValueError('a singular 3x3 matrix')
+    return np.array(adj, dtype=np.float64) / d
+
+
+def inv_affine(m: np.ndarray) -> np.ndarray:
+    """The inverse of an affine row-vector 4x4 (last column 0 0 0 1; ValueError otherwise)."""
+    if [float(x) for x in m[:, 3]] != [0.0, 0.0, 0.0, 1.0]:
+        raise ValueError('not an affine bone matrix')
+    out = np.eye(4)
+    out[:3, :3] = inv3(m[:3, :3])
+    out[3, :3] = -mul(m[3, :3], out[:3, :3])
+    return out
+
+
+def sym_eigen(s: np.ndarray) -> tuple[list[float], list[np.ndarray]]:
+    """Eigenvalues (largest first) and unit eigenvectors of a symmetric 3x3: cyclic Jacobi, plain floats."""
+    a = [[float(s[i][j]) for j in range(3)] for i in range(3)]
+    v = [[1.0 if i == j else 0.0 for j in range(3)] for i in range(3)]
+    for _sweep in range(64):
+        off = a[0][1] * a[0][1] + a[0][2] * a[0][2] + a[1][2] * a[1][2]
+        if off == 0.0 or off <= 1e-36 * (a[0][0] * a[0][0] + a[1][1] * a[1][1] + a[2][2] * a[2][2]):
+            break
+        for p, q in ((0, 1), (0, 2), (1, 2)):
+            if a[p][q] == 0.0:
+                continue
+            theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q])
+            t = 1.0 / (abs(theta) + math.sqrt(theta * theta + 1.0)) if abs(theta) < 1e150 else 0.5 / abs(theta)
+            t = t if theta >= 0.0 else -t
+            c = 1.0 / math.sqrt(t * t + 1.0)
+            sn = t * c
+            for k in range(3):                       # a <- a J (columns p, q)
+                akp, akq = a[k][p], a[k][q]
+                a[k][p], a[k][q] = c * akp - sn * akq, sn * akp + c * akq
+            for k in range(3):                       # a <- J^T a (rows p, q)
+                apk, aqk = a[p][k], a[q][k]
+                a[p][k], a[q][k] = c * apk - sn * aqk, sn * apk + c * aqk
+            for k in range(3):
+                vkp, vkq = v[k][p], v[k][q]
+                v[k][p], v[k][q] = c * vkp - sn * vkq, sn * vkp + c * vkq
+    order = sorted(range(3), key=lambda i: (-a[i][i], i))
+    return [a[i][i] for i in order], [np.array([v[0][i], v[1][i], v[2][i]]) for i in order]
+
+
 def turn_angle(q: np.ndarray) -> float:
-    return math.degrees(math.acos(max(-1.0, min(1.0, (float(np.trace(q)) - 1.0) / 2.0))))
+    return math.degrees(math.acos(max(-1.0, min(1.0, (float(q[0, 0]) + float(q[1, 1]) + float(q[2, 2]) - 1.0) / 2.0))))
 
 
 def shortest_turn(u: np.ndarray, v: np.ndarray) -> np.ndarray:
     """The rotation (row vectors: u @ R ~ v) turning direction u onto v by the least angle."""
-    a, b = u / np.linalg.norm(u), v / np.linalg.norm(v)
-    c = float(a @ b)
+    a, b = u / norm(u), v / norm(v)
+    c = float(dot(a, b))
     axis = np.cross(a, b)
-    s = float(np.linalg.norm(axis))
+    s = norm(axis)
     if s < 1e-9:
         if c > 0:
             return np.eye(3)
         p = np.cross(a, [1.0, 0.0, 0.0] if abs(a[0]) < 0.9 else [0.0, 1.0, 0.0])
-        axis, s, c = p / np.linalg.norm(p), 0.0, -1.0
+        axis, s, c = p / norm(p), 0.0, -1.0
         k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
-        return (np.eye(3) + 2 * k @ k).T
+        return (np.eye(3) + 2 * mul(k, k)).T
     k = axis / s
     kx = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
-    col = np.eye(3) + s * kx + (1 - c) * kx @ kx        # column-vector form: R v
+    col = np.eye(3) + s * kx + (1 - c) * mul(kx, kx)        # column-vector form: R v
     return col.T
 
 
 def align(us: list[np.ndarray], vs: list[np.ndarray]) -> np.ndarray:
     """The rotation Q (row vectors) best turning every u onto its v: Kabsch; one vector, or vectors in a line (the
-    forearm's twist bones and hand), the shortest turn of their summed direction."""
-    u, v = np.array(us), np.array(vs)
-    sv = np.linalg.svd(u, compute_uv=False)
-    if len(us) == 1 or sv[1] < 0.08 * sv[0]:
-        return shortest_turn(u.sum(axis=0), v.sum(axis=0))
-    a, _s, bt = np.linalg.svd(u.T @ v)
-    d = np.sign(np.linalg.det(a @ bt))
-    return a @ np.diag([1.0, 1.0, d]) @ bt
+    forearm's twist bones and hand), the shortest turn of their summed direction.
+    Kabsch without an SVD (module doc): H = u^T v = sum of s_i a_i b_i^T, the b_i the eigenvectors of H^T H, a_i = H b_i / s_i;
+    Q = a_1 b_1^T + a_2 b_2^T + (a_1 x a_2)(b_1 x b_2)^T, the proper rotation whatever s_3 (0 for two children)."""
+    u, v = np.array(us, dtype=np.float64), np.array(vs, dtype=np.float64)
+    lam, _vec = sym_eigen(mul(u.T, u))                     # u's singular values squared
+    if len(us) == 1 or max(lam[1], 0.0) < 0.08 * 0.08 * lam[0]:
+        return shortest_turn(sum(u[1:], u[0]), sum(v[1:], v[0]))
+    h = mul(u.T, v)
+    _lam, (b1, b2, _b3) = sym_eigen(mul(h.T, h))
+    a1 = mul(h, b1[:, None])[:, 0]
+    a1 = a1 / norm(a1)
+    a2 = mul(h, b2[:, None])[:, 0]
+    a2 = a2 - dot(a2, a1) * a1
+    a2 = a2 / norm(a2)
+    return np.outer(a1, b1) + np.outer(a2, b2) + np.outer(np.cross(a1, a2), np.cross(b1, b2))
+
+
+def orthonormal(r: np.ndarray) -> np.ndarray:
+    """The orthogonal factor of r's polar decomposition (= U V^T of its SVD, the nearest orthogonal matrix): Newton's
+    X <- (X + X^-T) / 2 from X = r, plain arithmetic (module doc)."""
+    x = np.array(r, dtype=np.float64)
+    for _ in range(64):
+        nx = (x + inv3(x).T) / 2.0
+        done = float(np.abs(nx - x).max()) <= 1e-15
+        x = nx
+        if done:
+            break
+    return x
 
 
 # ---------------------------------------------------------------------------------------------- skeletons
@@ -204,7 +317,7 @@ def pair(md41: mdb.Mdb, base: mdb.Mdb, spec: Spec, used: set[str]) -> Pairing:
         if target.lower() not in n6:
             raise ValueError(f'{spec.key}: {n} pairs with {target}, which {spec.base_sgo} lacks')
         target = n6[target.lower()]
-        d = float(np.linalg.norm(np.array(w41[i][12:15]) - pos6[target]))
+        d = norm(np.array(w41[i][12:15]) - pos6[target])
         if d > PAIR_REACH and n in used:
             raise ValueError(f'{spec.key}: {n} and {target} are {d:.2f} m apart in their bind poses: not one joint')
         to6[n] = target
@@ -269,24 +382,24 @@ def solve_pose(md41: mdb.Mdb, base: mdb.Mdb, pairing: Pairing) -> Pose:
         else:
             pn = n41[b.parent]
             r = rot[pn]
-            at = pos[pn] + (p41 - w41[b.parent][3, :3]) @ r
+            at = pos[pn] + mul(p41 - w41[b.parent][3, :3], r)
         n = n41[b.index]
         if n in pairing.to6 and n not in pairing.folded:
             us, vs, off = [], [], 0.0
             for c in kids.get(b.index, []):
                 cn = n41[c]
                 if md41.bones[c].kind == 3 and cn in pairing.to6 and cn not in pairing.folded:
-                    u = (w41[c][3, :3] - p41) @ r
+                    u = mul(w41[c][3, :3] - p41, r)
                     us.append(u)
                     vs.append(pos6[pairing.to6[cn]] - pos6[pairing.to6[n]])
-                    off = max(off, float(np.linalg.norm(at + u - pos6[pairing.to6[cn]])))
+                    off = max(off, norm(at + u - pos6[pairing.to6[cn]]))
             if us and off >= POSE_REACH:
                 q = align(us, vs)
                 if turn_angle(q) >= MIN_TURN:
-                    r = r @ q
+                    r = mul(r, q)
                     turned[n] = round(turn_angle(q), 1)
         rot[n], pos[n] = r, at
-    err = {n: float(np.linalg.norm(pos[n] - pos6[t])) for n, t in pairing.to6.items()
+    err = {n: norm(pos[n] - pos6[t]) for n, t in pairing.to6.items()
            if md41.bones[n41.index(n)].kind == 3 and n not in pairing.folded}
     return Pose(rot, pos, err, turned)
 
@@ -304,11 +417,11 @@ def skeleton(base: mdb.Mdb, md41: mdb.Mdb, pairing: Pairing, pose: Pose) -> mdb.
         i = n41.index(src)
         at = mdb.insert_bone(md, name, pairing.parent_of[name])
         world = np.eye(4)
-        world[:3, :3] = _orthonormal(w41[i][:3, :3]) @ pose.rot[src]
+        world[:3, :3] = mul(orthonormal(w41[i][:3, :3]), pose.rot[src])
         world[3, :3] = pose.pos[src]
         parent_world = m4(mdb.bind_world(md)[md.bones[at].parent])
         bone = md.bones[at]
-        bone.local = [float(x) for x in (world @ np.linalg.inv(parent_world)).reshape(16)]
+        bone.local = [float(x) for x in mul(world, inv_affine(parent_world)).reshape(16)]
         bone.inv_bind = mdb.inverse_affine([float(x) for x in world.reshape(16)])
         bone.kind = 3
     # names: one entry per bone, in bone order (as stock 0x20 files lay them out)
@@ -316,11 +429,6 @@ def skeleton(base: mdb.Mdb, md41: mdb.Mdb, pairing: Pairing, pose: Pose) -> mdb.
     for i, b in enumerate(md.bones):
         b.name = i
     return md
-
-
-def _orthonormal(r: np.ndarray) -> np.ndarray:
-    u, _s, vt = np.linalg.svd(r)
-    return u @ vt
 
 
 # --------------------------------------------------------------------------------------------------- meshes
@@ -364,20 +472,25 @@ def retarget_mesh(me: mdb.Mesh, md41: mdb.Mdb, n41: list[str], deform: list[tupl
             o = k * me.vsize + e.offset
             v[o:o + size] = b[k * size:(k + 1) * size]
 
-    w = bw / np.where(bw.sum(axis=1, keepdims=True) > 0, bw.sum(axis=1, keepdims=True), 1.0)
-    rot_v = np.einsum('nk,nkij->nij', w, turn[bi])                  # blended turn per vertex
-    off_v = np.einsum('nk,nkj->nj', w, off[bi])
+    tot = (((bw[:, 0] + bw[:, 1]) + bw[:, 2]) + bw[:, 3])[:, None]
+    w = bw / np.where(tot > 0, tot, 1.0)
+    tb, ob = turn[bi], off[bi]
+    rot_v = w[:, 0, None, None] * tb[:, 0]
+    off_v = w[:, 0, None] * ob[:, 0]
+    for k in range(1, 4):                                           # blended turn per vertex, in slot order
+        rot_v = rot_v + w[:, k, None, None] * tb[:, k]
+        off_v = off_v + w[:, k, None] * ob[:, k]
     pe = el['position']
     p = read(pe)
-    p[:, :3] = np.einsum('ni,nij->nj', p[:, :3], rot_v) + off_v
+    p[:, :3] = rows_by(p[:, :3], rot_v) + off_v
     write(pe, p)
     for name in _DIRECTIONS:
         e = el.get(name)
         if e is None:
             continue
         d = read(e)
-        t = np.einsum('ni,nij->nj', d[:, :3], rot_v)
-        ln = np.linalg.norm(t, axis=1, keepdims=True)
+        t = rows_by(d[:, :3], rot_v)
+        ln = norm(t)[:, None]
         d[:, :3] = t / np.where(ln > 0, ln, 1.0)
         write(e, d)
     out_i = np.zeros((n, 4), dtype=np.uint8)
@@ -421,7 +534,7 @@ def bounds(md: mdb.Mdb) -> None:
             b.bounded, b.half, b.centre = 0, [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]
             continue
         q = np.vstack(pts[b.index])
-        loc = np.hstack([q, np.ones((len(q), 1))]) @ m4(b.inv_bind)
+        loc = mul(np.hstack([q, np.ones((len(q), 1))]), m4(b.inv_bind))
         lo, hi = loc[:, :3].min(axis=0), loc[:, :3].max(axis=0)
         b.bounded = 1
         b.half = [float(x) for x in (hi - lo) / 2] + [1.0]
@@ -438,7 +551,7 @@ def build_model(skel: mdb.Mdb, md41: mdb.Mdb, base: mdb.Mdb, pairing: Pairing, p
         if r is None:
             raise ValueError(f'4.1 model bone {n} is not in the body\'s skeleton')
         p41 = w41[i][3, :3]
-        deform.append((r, pose.pos[n] - p41 @ r))
+        deform.append((r, pose.pos[n] - mul(p41, r)))
     sk = names(skel)
     index6 = {n: sk.index(t) for n, t in pairing.to6.items()}
     index6.update({(a[4:] if a.startswith('e41_') else a): sk.index(a) for a in pairing.added})

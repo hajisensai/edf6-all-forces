@@ -8,13 +8,15 @@ src/debug_spawn.h itself.
 Each row carries the Mods files it needs (catalog.files_of, the list catalog.available checks): the plugin makes a Mods
 row only when every one of them is there, the same test the range's own tools make.
 
-The archive count is the distinct model archives (.MRAB / .RAB) the rows' SGOs name, through every SGO they name in turn
-(catalog_archives.json, `--archives`: that needs the game's Root.cpk, so it is a committed record; tools/selftest.py
+The archive count is the distinct model archives (.MRAB / .RAB) the rows' SGOs name, through every SGO they name in turn,
+as a complete install of this version writes them (catalog_archives.json, `--archives`: game_reader makes every file in
+memory from the game's archives, the repository and the model pack, never reading the game's Mods, so every machine
+with the game gets the same record; it needs the game, so it is a committed record; tools/selftest.py
 spawn_catalog_archives_recorded_<i> recomputes it where the game is).
 
   python tools/gen_spawn_catalog.py               write both
   python tools/gen_spawn_catalog.py --check       exit 1 when a committed file is not what this would write (CI)
-  python tools/gen_spawn_catalog.py --archives    recompute testrange/catalog_archives.json from the game, then write
+  python tools/gen_spawn_catalog.py --archives    recompute testrange/catalog_archives.json (the game, the model pack), then write
                                                   (and testrange/catalog_row_seconds.json: what each row took)
 """
 from __future__ import annotations
@@ -167,14 +169,46 @@ def row_archives(row: catalog.Row, read: Callable[[str], bytes | None]) -> list[
     return sorted(found)
 
 
-def game_reader(root: str) -> Callable[[str], bytes | None]:
-    """A Mods path's bytes as the game loads them: EDF4.1's ported files as the installer ships them, the range's own
-    SGOs as its install writes them, the installer's other Mods files from Mods, else Root.cpk / Chunk0x.cpk."""
-    import edf41_objects
+def undeployed_rows() -> set[str]:
+    """The rows this machine cannot measure: an X-Morph unit's whose model folder it has not (pylib/xm_units.py; its
+    files are not made here, so game_reader has no SGO for it: --archives refuses, tools/selftest.py leaves it out)."""
     import gen
+    import make_xmorph
+    gone = {k for k in make_xmorph.KINDS if not make_xmorph.deployable(k)}
+    rows = {r.sgo for r in catalog.rows()}
+    return {name for k in gone for name in (f'{gen.DERIVED_PREFIX}{k}_mission', f'edf6vc_{k}') if name in rows}
+
+
+def game_reader(root: str) -> Callable[[str], bytes | None]:
+    """A Mods path's bytes as a complete install of this version leaves them on `root`'s game with no other mod in Mods,
+    None when that install has no such file: every file is made here, in memory, by the code that writes it, from the
+    game's archives (Root.cpk, Chunk0x.cpk), the repository and the model pack; never read from <root>/Mods, which is
+    one machine's install state (an older version's files, another mod's: the record measured on the developer's Mods
+    was stale on every machine without it, 2026-12-05). Later writers over earlier ones, as tools/installer.py runs them:
+
+      - the range's own SGOs as its install writes them (testrange/gen.py install: on the merged archives, the jets on
+        the elevon bomber make_jets ships), the jets' guns and the Sazabi's weapons it writes beside them;
+      - the generated vehicles' files (each GROUND_VEHICLES kind's tool: the tracked ones' weapons, the walkers', the
+        X-Morph cars', the Katyusha's, the sedan's, ...), EDF4.1's ported objects and EDF5's DLC fortress as the
+        installer ships them, the stock vehicles' stores (tools/make_stock_stores.py);
+      - EDF6AutoTurret's vehicle data (autoturret/tools/build.py, as installer.build_autoturret / install_autoturret
+        make it), then the optics' redirect of every other stock SGO (tools/make_optics.py build_stock_redirects);
+      - else the game's archives.
+
+    A .SGO under our prefix (EDF6VC_ / EDF6TR_) that none of these makes is an error, not a gap: the record would
+    silently lose what it names."""
+    import edf41_objects
+    import edf5_dlc
+    import gen
+    import make_optics
     import rootcpk
     import texshare
+    import vcobjects
     reg = edf41_objects.registry()['files']
+    dlc5 = edf5_dlc.registry()
+    dlc5_rels = list(dlc5.get('files', {}))
+    dlc5_files = edf5_dlc.Files(root, dlc5_rels, dlc5)   # every group (edf5_dlc.build: none another mod's file keeps out)
+    dlc5_rels = set(dlc5_rels)
     archives = [rootcpk.Game(root)] + [rootcpk.Game(root, a) for a in ('Chunk01.cpk', 'Chunk02.cpk')
                                        if os.path.exists(os.path.join(root, a))]
     where: dict[str, object] = {}
@@ -183,10 +217,6 @@ def game_reader(root: str) -> Callable[[str], bytes | None]:
             where[f'{d.upper()}/{n.upper()}'] = g
     range_rows = {r.rel: r.sgo for r in catalog.rows() if r.source == 'range'}
     game = gen.Game(root)
-    # The catalog is generated before installation. Follow the authored tracked
-    # weapons in memory too, so their projectile-model archive dependencies are
-    # recorded without requiring or writing files into the live game directory.
-    import vcobjects
     tracked = {f'WEAPON/{path.rsplit("/", 1)[1].upper()}': kind
                for kind in vcobjects.TRACKED for path in vcobjects.GROUND_VEHICLES[kind].weapons}
     # the walkers' weapons as their builder makes them (pylib/xm_walker.py: on the X-Morph model's muzzles)
@@ -197,18 +227,74 @@ def game_reader(root: str) -> Callable[[str], bytes | None]:
     # there, so its row cannot be measured here (--archives refuses; tools/selftest.py leaves it unchecked).
     import make_xmorph
     undeployed = {k for k in make_xmorph.KINDS if not make_xmorph.deployable(k)}
-    undeployed_rows = {f'OBJECT/{gen.DERIVED_PREFIX.upper()}{k.upper()}_MISSION.SGO' for k in undeployed}
+    undeployed_files = {f'OBJECT/{gen.DERIVED_PREFIX.upper()}{k.upper()}_MISSION.SGO' for k in undeployed}
 
     # An X-Morph car (make_xmorph.CARS: an installer row, as the sedan) is built in memory too (pylib/car_model.py:
-    # no cockpit needed), not read from a Mods it may not be installed in.
+    # no cockpit needed).
     cars = {f'OBJECT/{vcobjects.GROUND_VEHICLES[k].sgo}.{ext}': k for k in make_xmorph.CARS if k not in undeployed
             for ext in ('SGO', 'MRAB', 'SHKT')}
     # an undeployed car's own files cannot be measured either (the same refusal as its mission row above)
-    undeployed_rows |= {f'OBJECT/{vcobjects.GROUND_VEHICLES[k].sgo}.{ext}' for k in make_xmorph.CARS if k in undeployed
+    undeployed_files |= {f'OBJECT/{vcobjects.GROUND_VEHICLES[k].sgo}.{ext}' for k in make_xmorph.CARS if k in undeployed
                         for ext in ('SGO', 'MRAB', 'SHKT')}
+    # The other generated vehicles (the Katyusha and the Andryusha, the howitzer, the drill tank, the sidecar, the
+    # sedan, the aura trucks): their SGO and their weapons by the group that builds them (its tool's build: a few
+    # seconds each, one build per machine under the tests, pylib/derivedcache.py). A weapon the vehicle names that its
+    # tool does not write (the sidecar's stock guns) is the game's, or another writer's below.
+    handled = {*vcobjects.TRACKED, *vcobjects.WALKERS, *make_xmorph.CARS}
+    built_by = {}
+    for kind, v in vcobjects.GROUND_VEHICLES.items():
+        if kind in handled or v.tool == 'make_xmorph':
+            continue
+        for path in (f'app:/object/{v.sgo}.sgo', *v.weapons):
+            if path:
+                built_by[_rel(path)] = v.tool
+    # The range's jets carry the jets' guns and stores, and the Sazabi its weapons and rounds: written by the range's
+    # install beside them (gen.install, the same functions as tools/make_jets.py / make_sazabi.py).
+    beside = {f'WEAPON/{n}': d for n, d in vcobjects.jet_guns(game).items()}
+    if gen.makeable(gen.SAZABI_JET):
+        beside.update({f'WEAPON/{n}': d for n, d in vcobjects.sazabi_weapons(game).items()})
+        beside.update({f'OBJECT/{n}': d for n, d in vcobjects.sazabi_rounds(game).items()})
+    later: dict[str, dict[str, bytes]] = {}
+
+    def group(tool: str) -> dict[str, bytes]:
+        if tool not in authored:
+            import derivedcache
+            import importlib
+            module = importlib.import_module(tool)
+            authored[tool] = derivedcache.fetch_group('spawn_catalog', root, tool.removeprefix('make_'),
+                                                      lambda: module.build(root))
+        return authored[tool]
+
+    def installer_late() -> dict[str, dict[str, bytes]]:
+        """The stock stores and EDF6AutoTurret's files, as installer.install_assets makes them: the stores built on
+        AutoTurret's requests and handed back to it, AutoTurret's (and the stores' own) OBJECT SGOs redirected to the
+        optics (installer.build_autoturret, make_stock_stores.install), its support tank base unified (install_autoturret,
+        tools/menu_preview.py). The stores only when the shipped ini has them on (make_stock_stores.wanted)."""
+        if later:
+            return later
+        import build as at_build
+        import make_stock_stores
+        import menu_preview
+
+        def redirected(rel: str, data: bytes) -> bytes:
+            return make_optics.redirect(data)[0] if rel.upper().startswith('OBJECT/') and rel.upper().endswith('.SGO') else data
+        turret = {rel.upper(): redirected(rel, data) for rel, data in at_build.build_files().items()}
+        stores: dict[str, bytes] = {}
+        with open(os.path.join(HERE, '..', 'EDF6VehicleCrew.ini'), encoding='utf-8') as f:
+            shipped = f.read()
+        if make_stock_stores.wanted(shipped):
+            out, _skipped, handed = make_stock_stores.build(
+                root, overlay={rel: data for rel, data in turret.items() if rel.startswith('WEAPON/')}, alone=True)
+            stores = {rel.upper(): redirected(rel, data) for rel, data in out.items()}
+            turret.update({rel.upper(): data for rel, data in handed.items()})
+        base = menu_preview.TANK_BASE.upper()
+        if base in turret:
+            turret[base] = menu_preview.unify_vehicle(rootcpk.Game(root), base, turret[base])
+        later['stores'], later['turret'] = stores, turret
+        return later
 
     def read(rel: str) -> bytes | None:
-        if rel in undeployed_rows:
+        if rel in undeployed_files:
             return None
         if rel in cars:
             kind = cars[rel]
@@ -234,17 +320,32 @@ def game_reader(root: str) -> Callable[[str], bytes | None]:
         if rel in reg:
             return edf41_objects.read(rel)
         if rel in range_rows:
-            # on the archives this version installs: the generators' merged ones (pylib/texshare.py)
-            return texshare.redirect(gen.vehicle_sgo(game, range_rows[rel]), texshare.SHARED_IN)
-        path = os.path.join(root, 'Mods', *rel.split('/'))
-        if os.path.isfile(path):
-            with open(path, 'rb') as f:
-                return f.read()
-        g = where.get(rel)
-        if g is None:
-            return None
-        folder, name = rel.rsplit('/', 1)
-        return g.read(folder, name)   # type: ignore[attr-defined]
+            # on the archives this version installs: the generators' merged ones (pylib/texshare.py), the jets on the
+            # elevon bomber tools/make_jets.py ships (gen.install: JET_ELEVON_MODEL once it is in Mods)
+            return texshare.redirect(gen.vehicle_sgo(game, range_rows[rel], gen.JET_ELEVON_MODEL), texshare.SHARED_IN)
+        if rel in beside:
+            return beside[rel]
+        late = installer_late()
+        if rel in late['turret']:
+            return late['turret'][rel]   # redirected before AutoTurret's own write: no optics pass over it
+        data = None
+        if rel in built_by:
+            data = group(built_by[rel]).get(rel)
+        if data is None and rel in dlc5_rels:
+            data = dlc5_files[rel]
+        if data is None:
+            data = late['stores'].get(rel)
+        stock = where.get(rel)
+        if data is None and stock is not None:
+            folder, name = rel.rsplit('/', 1)
+            data = stock.read(folder, name)   # type: ignore[attr-defined]
+        folder = rel.split('/', 1)[0]
+        optics_pass = stock is not None and rel.endswith('.SGO') and folder in make_optics.FOLDERS
+        if data is not None and optics_pass and make_optics.may_name_model(folder, data):
+            data = make_optics.redirect(data)[0]   # the optics' pass over every stock SGO, last (build_stock_redirects)
+        if data is None and rel.endswith('.SGO') and rel.split('/')[-1].startswith(('EDF6VC_', 'EDF6TR_')):
+            raise LookupError(f'{rel}: none of the writers tools/gen_spawn_catalog.py game_reader follows makes it')
+        return data
     return read
 
 

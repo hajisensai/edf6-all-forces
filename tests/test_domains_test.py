@@ -766,6 +766,10 @@ class Gentle(unittest.TestCase):
         return masks
 
     def test_the_whole_tree_is_idle_even_a_child_that_raises_itself(self) -> None:
+        # the default share: not the override a machine's check runs under (the build VM's: every core)
+        saved = os.environ.pop('EDF6_GENTLE_CORES', None)
+        if saved is not None:
+            self.addCleanup(os.environ.__setitem__, 'EDF6_GENTLE_CORES', saved)
         _, pids = self.tree(os.path.join(self.tmp, 'no-game'))
         self.assertEqual(len(pids), 3)
         for pid in pids:
