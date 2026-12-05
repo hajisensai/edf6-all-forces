@@ -29,7 +29,6 @@ import sys
 import tempfile
 import threading
 import traceback
-import webbrowser
 from typing import Any
 
 import gamedir
@@ -214,7 +213,6 @@ class Api:
         self._window: Any = None
         self._close_blocked = False
         self._release: installer_update.Release | None = None
-        self._share_offer = False
         self._updating = False
         self._lock = threading.Lock()
 
@@ -254,11 +252,7 @@ class Api:
         try:
             current_dir = Path(sys.executable).resolve().parent
             if not installer_update.standalone(current_dir):
-                offer = installer_update.share_offer(self._build, current_dir)
-                with self._lock:
-                    self._share_offer = offer['available']
-                    self._release = None
-                return offer
+                return {'available': False}
             release = installer_update.newest(self._build)
         except (OSError, ValueError, HTTPException):
             return {'available': False}
@@ -270,10 +264,6 @@ class Api:
 
     def installer_update_download(self) -> dict[str, Any]:
         def go():
-            if self._share_offer:
-                if not webbrowser.open(installer_update.SITE + '/download'):
-                    raise testhub.HubError(tr('无法打开整合包下载页', 'Could not open the share downloads page'))
-                return {'openedShare': True}
             with self._lock:
                 release = self._release
                 if not release or self._updating or (self._task and self._task.running):

@@ -1,8 +1,7 @@
 // The public download of the share packages (/download): the one place on the site that needs no login.
-// Slots include `installer` (the stable full ZIP and its online setup EXE), `main` (the shared main package) and `models` (the model pack, which the
-// main package names by version in models-required.json). A version holds one or more files: the model pack comes in
-// several zips (...-1of2.zip, ...-2of2.zip: a QQ group takes at most 4 GB a file; models-required.json's model_packs
-// lists them), all of which the player downloads and extracts into the same folder. Each file is kept the way fushi.moe
+// Slots: `installer` (the stable full ZIP and its online setup EXE), `installer-debug` (the same, built on every push to
+// main) and `models` (the old split model pack: no longer on the page, kept only because stable release CI pins its
+// parts, tools/hydrate_release_models.py). A version holds one or more files (the model pack: ...-1of2.zip, ...-2of2.zip). Each file is kept the way fushi.moe
 // keeps its recommended pack: cut into fixed-size parts, each with its SHA-256, listed in the manifest. The page
 // (public/download.js, with fushi.moe's chunked-download.mjs / pack-download.mjs copied as they are) fetches every part
 // over several Range connections, checks it, then writes it into the file the visitor chose. R2 keys:
@@ -13,11 +12,11 @@
 //
 // Public paths: /share/<slot>/manifest.json (rolling, no-store), /share/<slot>/<version>/<k>/part-NNN (Range,
 // immutable) and /share/<slot>/<version>/<k>/file (file k's parts as one stream, for download managers and browsers
-// without the save dialog). Main and models keep one release. Installer also keeps the preceding published release
+// without the save dialog). Models keeps one release. Installer also keeps the preceding published release
 // so that an update offered shortly before a release can still finish downloading.
 import { HttpError, body } from './http.js';
 
-export const SLOTS = ['main', 'models', 'installer', 'installer-debug'];
+export const SLOTS = ['models', 'installer', 'installer-debug'];
 const SAFE = /^[A-Za-z0-9._-]{1,120}$/;
 const RELEASE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const DEBUG_RELEASE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-build\.[0-9a-f]{7,40}$/;

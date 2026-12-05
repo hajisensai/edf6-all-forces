@@ -67,7 +67,7 @@ const call = (e, path, { user, method = 'GET', data, raw, headers = {} } = {}) =
 
 // What tools/testhub.py share does: cut each file, upload each part with its hash, then one publish for all of them.
 // `zips`: one Uint8Array, or a list of [name, Uint8Array].
-async function share(e, zips, version, partSize, name = 'EDF6-AllForces+CoopFix-test.zip', slot = 'main') {
+async function share(e, zips, version, partSize, name = 'EDF6-AllForces+CoopFix-test.zip', slot = 'models') {
   const files = [];
   for (const [k, [fname, zip]] of (zips instanceof Uint8Array ? [[name, zips]] : zips).entries()) {
     const parts = [];
@@ -199,18 +199,18 @@ test('the page, its scripts, the manifest and the parts need no login; uploading
   for (const p of ['/download', '/download.html', '/download.js', '/chunked-download.mjs', '/pack-download.mjs']) {
     assert.equal((await call(e, p)).status, 200, p);
   }
-  assert.equal((await call(e, '/share/main/manifest.json')).status, 404);
+  assert.equal((await call(e, '/share/models/manifest.json')).status, 404);
   assert.equal((await call(e, '/share/other/manifest.json')).status, 404);
   assert.equal((await call(e, '/index.html')).status, 303);
   const data = zipOf(10);
-  const q = `/api/share/part?slot=main&version=v1&file=0&name=part-000&sha256=${await sha256(data)}`;
+  const q = `/api/share/part?slot=models&version=v1&file=0&name=part-000&sha256=${await sha256(data)}`;
   assert.equal((await call(e, q, { method: 'PUT', raw: data })).status, 401);
   assert.equal((await call(e, q, { user: 'alice', method: 'PUT', raw: data })).status, 403);
   assert.equal((await call(e, q, { user: 'dev', method: 'PUT', raw: data })).status, 200);
-  assert.equal((await call(e, `/api/share/part?slot=main&version=../x&file=0&name=part-000&sha256=${await sha256(data)}`, { user: 'dev', method: 'PUT', raw: data })).status, 400);
-  assert.equal((await call(e, `/api/share/part?slot=main&version=v1&file=0&name=manifest.json&sha256=${await sha256(data)}`, { user: 'dev', method: 'PUT', raw: data })).status, 400);
+  assert.equal((await call(e, `/api/share/part?slot=models&version=../x&file=0&name=part-000&sha256=${await sha256(data)}`, { user: 'dev', method: 'PUT', raw: data })).status, 400);
+  assert.equal((await call(e, `/api/share/part?slot=models&version=v1&file=0&name=manifest.json&sha256=${await sha256(data)}`, { user: 'dev', method: 'PUT', raw: data })).status, 400);
   for (const file of ['', '01', '-1', '20', '../0', 'x']) {
-    assert.equal((await call(e, `/api/share/part?slot=main&version=v1&file=${file}&name=part-000&sha256=${await sha256(data)}`, { user: 'dev', method: 'PUT', raw: data })).status, 400, file);
+    assert.equal((await call(e, `/api/share/part?slot=models&version=v1&file=${file}&name=part-000&sha256=${await sha256(data)}`, { user: 'dev', method: 'PUT', raw: data })).status, 400, file);
   }
 });
 
@@ -218,20 +218,20 @@ test('a part is accepted again only with the same bytes; the publish refuses gap
   const e = env();
   const data = zipOf(1000);
   const sha = await sha256(data);
-  const put = (bytes, h = sha, file = 0) => call(e, `/api/share/part?slot=main&version=v1&file=${file}&name=part-000&sha256=${h}`, { user: 'dev', method: 'PUT', raw: bytes });
+  const put = (bytes, h = sha, file = 0) => call(e, `/api/share/part?slot=models&version=v1&file=${file}&name=part-000&sha256=${h}`, { user: 'dev', method: 'PUT', raw: bytes });
   assert.equal((await put(data)).status, 200);
   assert.equal((await (await put(data)).json()).existed, true);
   const other = zipOf(1000, 7);
   assert.equal((await put(other, await sha256(other))).status, 409);
   // GET asks without sending: unknown part, held part, another hash, and developers only.
-  const ask = (name, h = sha, user = 'dev') => call(e, `/api/share/part?slot=main&version=v1&file=0&name=${name}&sha256=${h}`, { user });
+  const ask = (name, h = sha, user = 'dev') => call(e, `/api/share/part?slot=models&version=v1&file=0&name=${name}&sha256=${h}`, { user });
   assert.deepEqual(await (await ask('part-009')).json(), { name: 'part-009', existed: false });
   assert.deepEqual(await (await ask('part-000')).json(), { name: 'part-000', existed: true, size: 1000 });
   assert.equal((await ask('part-000', await sha256(other))).status, 409);
   assert.equal((await ask('part-000', sha, null)).status, 401);
   assert.equal((await ask('part-000', sha, 'alice')).status, 403);
   const publish = (parts, size = 1000, more = []) => call(e, '/api/share/publish', {
-    user: 'dev', method: 'POST', data: { slot: 'main', version: 'v1', files: [{ name: 'a.zip', size_bytes: size, sha256: sha, parts }, ...more] },
+    user: 'dev', method: 'POST', data: { slot: 'models', version: 'v1', files: [{ name: 'a.zip', size_bytes: size, sha256: sha, parts }, ...more] },
   });
   const p0 = { name: 'part-000', offset: 0, length: 1000, sha256: sha };
   assert.equal((await publish([p0], 2000)).status, 400);
@@ -241,8 +241,8 @@ test('a part is accepted again only with the same bytes; the publish refuses gap
   // A second file is checked the same way, under its own index: file 1's part 0 is not file 0's.
   const f1 = { name: 'b.zip', size_bytes: 1000, sha256: sha, parts: [p0] };
   assert.equal((await publish([p0], 1000, [f1])).status, 409);
-  assert.equal((await call(e, '/api/share/publish', { user: 'dev', method: 'POST', data: { slot: 'main', version: 'v1', files: [] } })).status, 400);
-  assert.equal((await e.FILES.head('share/main/latest.json')), null);
+  assert.equal((await call(e, '/api/share/publish', { user: 'dev', method: 'POST', data: { slot: 'models', version: 'v1', files: [] } })).status, 400);
+  assert.equal((await e.FILES.head('share/models/latest.json')), null);
   assert.equal((await put(data, sha, 1)).status, 200);
   assert.equal((await publish([p0], 1000, [{ ...f1, name: 'A.zip' }])).status, 400);   // the same name twice
   assert.equal((await publish([p0], 1000, [f1])).status, 200);
@@ -254,30 +254,30 @@ test('published: manifest, Range reads of a part, and the whole file stream', as
   const zip = zipOf(25_000);
   const res = await share(e, zip, 'v1', 10_000);
   assert.equal(res.status, 200, await res.clone().text());
-  const m = await (await call(e, '/share/main/manifest.json')).json();
+  const m = await (await call(e, '/share/models/manifest.json')).json();
   assert.equal(m.version, 'v1');
   assert.equal(m.notes, '说明');
   assert.equal(m.files.length, 1);
   assert.equal(m.files[0].parts.length, 3);
-  assert.deepEqual(m.files[0].part_base_urls, ['/share/main/v1/0']);
-  assert.equal(m.files[0].url, '/share/main/v1/0/file');
+  assert.deepEqual(m.files[0].part_base_urls, ['/share/models/v1/0']);
+  assert.equal(m.files[0].url, '/share/models/v1/0/file');
 
-  const r = await call(e, '/share/main/v1/0/part-001', { headers: { range: 'bytes=100-199' } });
+  const r = await call(e, '/share/models/v1/0/part-001', { headers: { range: 'bytes=100-199' } });
   assert.equal(r.status, 206);
   assert.equal(r.headers.get('content-range'), 'bytes 100-199/10000');
   assert.equal(r.headers.get('content-length'), '100');
   assert.deepEqual(new Uint8Array(await r.arrayBuffer()), zip.slice(10_100, 10_200));
-  assert.equal((await call(e, '/share/main/v1/0/part-002', { headers: { range: 'bytes=5000-' } })).status, 416);
-  const full = await call(e, '/share/main/v1/0/part-002');
+  assert.equal((await call(e, '/share/models/v1/0/part-002', { headers: { range: 'bytes=5000-' } })).status, 416);
+  const full = await call(e, '/share/models/v1/0/part-002');
   assert.equal(full.status, 200);
   assert.equal((await full.arrayBuffer()).byteLength, 5000);
-  assert.equal((await call(e, '/share/main/v1/0/part-009')).status, 404);
-  assert.equal((await call(e, '/share/main/v1/1/part-000')).status, 404);
-  assert.equal((await call(e, '/share/main/v1/1/file')).status, 404);
-  assert.equal((await call(e, '/share/main/v1/part-000')).status, 404);       // parts sit under their file's index
-  assert.equal((await call(e, '/share/main/v1/manifest.json')).status, 404);   // only the rolling one is served
+  assert.equal((await call(e, '/share/models/v1/0/part-009')).status, 404);
+  assert.equal((await call(e, '/share/models/v1/1/part-000')).status, 404);
+  assert.equal((await call(e, '/share/models/v1/1/file')).status, 404);
+  assert.equal((await call(e, '/share/models/v1/part-000')).status, 404);       // parts sit under their file's index
+  assert.equal((await call(e, '/share/models/v1/manifest.json')).status, 404);   // only the rolling one is served
 
-  const whole = await call(e, '/share/main/v1/0/file');
+  const whole = await call(e, '/share/models/v1/0/file');
   assert.equal(whole.status, 200);
   assert.match(whole.headers.get('content-disposition'), /EDF6-AllForces%2BCoopFix-test\.zip/);
   assert.deepEqual(new Uint8Array(await whole.arrayBuffer()), zip);
@@ -310,9 +310,8 @@ test('a new publish deletes the other versions of its slot', async () => {
   assert.equal((await share(e, zipOf(2000), 'm1', 1000, 'models.zip', 'models')).status, 200);
   for (const v of ['v1', 'v2', 'v3']) assert.equal((await share(e, zipOf(3000), v, 1000)).status, 200);
   const versions = new Set([...e.FILES.objects.keys()].map((k) => k.split('/').slice(1, 3).join('/')));
-  assert.deepEqual([...versions].sort(), ['main/latest.json', 'main/v3', 'models/latest.json', 'models/m1']);
-  assert.equal((await (await call(e, '/share/main/manifest.json')).json()).version, 'v3');
-  assert.equal((await (await call(e, '/share/models/manifest.json')).json()).files[0].name, 'models.zip');
+  assert.deepEqual([...versions].sort(), ['models/latest.json', 'models/v3']);
+  assert.equal((await (await call(e, '/share/models/manifest.json')).json()).version, 'v3');
   const data = zipOf(10);
   assert.equal((await call(e, `/api/share/part?slot=other&version=x&file=0&name=part-000&sha256=${await sha256(data)}`, { user: 'dev', method: 'PUT', raw: data })).status, 400);
 });
@@ -350,8 +349,8 @@ test('a publish of over a thousand parts reads R2 by listing, not one head per p
   assert.equal(res.status, 200, await res.clone().text());
   assert.deepEqual((await res.json()).files.map((f) => f.parts), [600, 600]);
   const before = heads;
-  const files = (await (await call(e, '/share/main/manifest.json')).json()).files;
-  const again = await call(e, '/api/share/publish', { user: 'dev', method: 'POST', data: { slot: 'main', version: 'big', files } });
+  const files = (await (await call(e, '/share/models/manifest.json')).json()).files;
+  const again = await call(e, '/api/share/publish', { user: 'dev', method: 'POST', data: { slot: 'models', version: 'big', files } });
   assert.equal(again.status, 200, await again.clone().text());
   assert.equal(heads, before);
   assert.ok(lists >= 2);

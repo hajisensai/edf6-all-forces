@@ -1,5 +1,4 @@
-// The public download page (/download): the newest version of each slot (src/share.js: installer, main, models) with every one
-// of its files (the model pack comes in several zips, all needed, extracted into the same folder), each fetched part
+// The public download page (/download): the newest version of each slot (src/share.js: installer, installer-debug), each fetched part
 // by part the way fushi.moe fetches its recommended pack (pack-download.mjs and chunked-download.mjs are fushi.moe's,
 // copied unchanged): several Range connections per part, each part checked against its SHA-256 before it is written
 // into the visitor's file.
@@ -125,11 +124,6 @@ async function pack(section) {
       : '下载安装器 EXE（含正式版 / Debug 切换） / Download Setup EXE');
     link.href = slot === 'installer-debug' ? '/download/installer-debug.exe' : '/download/installer.exe';
     $('multi').replaceChildren(link);
-    $('multi').hidden = false;
-  } else if (slot !== 'installer' && slot !== 'installer-debug' && raw.files.length > 1) {
-    const n = raw.files.length;
-    $('multi').replaceChildren(el('b', '', `共 ${n} 个文件，${n} 个都要下载，并解压到同一个文件夹。`), el('br'),
-      el('b', '', `${n} files: download all ${n} and extract them into the same folder.`));
     $('multi').hidden = false;
   }
   $('files').replaceChildren(...rows);

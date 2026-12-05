@@ -112,51 +112,15 @@ class PublicInstallerUpdateTests(unittest.TestCase):
             self.assertEqual(api.installer_update_check(), {'available': False})
             self.assertTrue(api._on_closing())
 
-    def test_split_package_offers_its_public_download_page_only(self):
+    def test_split_package_install_gets_no_update_offer(self):
         api = installer_ui.Api(self.old_build)
-        published = {'main': '2026-11-21-abc1234-2.7.2', 'models': '98d245bc72aa'}
-        paths = []
-
-        def get(path, timeout):
-            paths.append(path)
-            slot = path.split('/')[2]
-            return io.BytesIO(json.dumps({'slot': slot, 'version': published[slot]}).encode())
-
         with tempfile.TemporaryDirectory() as folder:
             app = Path(folder, '全军出击')
             app.mkdir()
-            req = app / 'models-required.json'
-            req.write_text('{"models_version":"local-456"}', encoding='utf-8')
+            (app / 'models-required.json').write_text('{"models_version":"local-456"}', encoding='utf-8')
             with patch.object(sys, 'frozen', True, create=True), patch.object(sys, 'executable', str(app / installer_update.INSTALLER)), \
-                    patch.object(installer_update, '_get', side_effect=get), patch.object(installer_ui.webbrowser, 'open') as browser, \
-                    patch.object(installer_update, 'download', side_effect=AssertionError('share page downloaded standalone ZIP')):
-                self.assertEqual(api.installer_update_check(),
-                                 {'available': True, 'channel': 'share', 'build': published['main'],
-                                  'models': published['models'], 'requiredModels': 'local-456'})
-                self.assertEqual(paths, ['/share/main/manifest.json', '/share/models/manifest.json'])
-                browser.return_value = False
-                self.assertIn('error', api.installer_update_download())
-                browser.return_value = True
-                self.assertEqual(api.installer_update_download(), {'openedShare': True})
-                browser.assert_called_with('https://edf6.fushi.moe/download')
-                req.write_text('damaged metadata', encoding='utf-8')
-                self.assertEqual(api.installer_update_check()['requiredModels'], '')
-
-    def test_matched_main_and_models_share_does_not_prompt(self):
-        with tempfile.TemporaryDirectory() as folder:
-            app = Path(folder, '全军出击')
-            app.mkdir()
-            (app / 'models-required.json').write_text('{"models_version":"c012"}', encoding='utf-8')
-            meta = {'nightly_artifact': {'embedded_build_name': self.old_build}, 'all_forces_commit': 'abc1234def5678',
-                    'split': True, 'date': '2026-11-21', 'coop_build': '2.7.2', 'models_version': 'c012'}
-            (app.parent / '版本信息.json').write_text(json.dumps(meta), encoding='utf-8')
-            def get(path, timeout):
-                feed = {'/share/main/manifest.json': ('main', '2026-11-21-abc1234-2.7.2'),
-                        '/share/models/manifest.json': ('models', 'c012')}
-                slot, version = feed[path]
-                return io.BytesIO(json.dumps({'slot': slot, 'version': version}).encode())
-            with patch.object(installer_update, '_get', side_effect=get):
-                self.assertEqual(installer_update.share_offer(self.old_build, app), {'available': False})
+                    patch.object(installer_update, '_get', side_effect=AssertionError('split install fetched a feed')):
+                self.assertEqual(api.installer_update_check(), {'available': False})
 
     def test_download_then_launch_new_frozen_process(self):
         import edf41src
