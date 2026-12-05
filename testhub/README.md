@@ -131,7 +131,7 @@ secret `ACCOUNTS = "user:password:role[:组名],..."`（role `tester` / `dev`；
   问题、建议、好处 / 代价、方案、原文、附件、留言；按钮「做 / 选方案、不做、以后、永远不做、没看懂、要设计图、你定」，
   快捷键 J/K 1-6 X L N E D Y C U，Ctrl+Enter 只发留言。栏：待拍 / 等解释 / 待执行 / 以后 / 永远不做 / 已结 / 全部（带条数）。
   拍板带乐观锁 `base`（页面看到的旧决定），别人先改了回 409 `verdict_conflict`，已结单回 409 `decision_closed`，都附上最新那条让页面换卡；
-  页面可见时每 20 秒按签名（`?sig=`，没变只回 `{same: true}`）同步。附件存 R2 `decisions/<id>/<随机>-<名>`，
+  页面可见时每 18 秒按签名（`?sig=`，没变只回 `{same: true}`）同步，给 20 秒内显示变更留出响应时间。附件存 R2 `decisions/<id>/<随机>-<名>`，
   下载带 `Content-Security-Policy: sandbox …`（html 预览的脚本能跑，但读不到本站 Cookie 与接口）。
   `kind = feedback` 且 id 为 `r<N>`（或 source 写 `#N`）的事项联到第 N 条反馈，卡片显示反馈正文与附件。
 - **反馈处理台 `/dev`**：反馈按处理状态分栏（未结案 / 待处理 / 处理中 / 已修待确认 / 已完成 / 不处理 / 全部，带条数）、搜索（`#编号`、正文、提交人、测试项）、
