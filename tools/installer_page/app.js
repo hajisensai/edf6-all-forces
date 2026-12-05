@@ -5,7 +5,7 @@
 
 const T = {
   zh: {
-    title: 'EDF6 全军出击 安装器', game: '游戏目录：', noGame: '（没有自动找到）', pickGame: '选择游戏目录',
+    title: 'EDF6 全军出击 安装器', brandSub: '地球防卫军 6 · 战术部署终端', channelStable: '正式版', channelDebug: '测试版', game: '游戏目录：', noGame: '（没有自动找到）', pickGame: '选择游戏目录',
     updateOffer: '有新版安装器 {0}（{1}）', updateNow: '下载并打开新版', updateLater: '稍后', dismiss: '关闭提示',
     updateDownloading: '正在下载并校验 {0}（{1}）……', updateOpened: '新版安装器已打开。', updateFailed: '更新失败，可重试。',
     tabMenu: '安装与工具', tabFeedback: '反馈问题', back: '返回', send: '发送', endInput: '结束输入（取消）',
@@ -32,7 +32,7 @@ const T = {
     fbSend: '发送反馈', fbSending: '发送中……', fbSent: '已发送（#{0}），谢谢！', fbNeedNote: '请写一句说明。', fbAgain: '再反馈一条',
   },
   en: {
-    title: 'EDF6 All Forces installer', game: 'Game folder: ', noGame: '(not found automatically)', pickGame: 'Pick the game folder',
+    title: 'EDF6 All Forces installer', brandSub: 'EARTH DEFENSE FORCE 6 // TACTICAL DEPLOYMENT TERMINAL', channelStable: 'STABLE', channelDebug: 'DEBUG // PUSH', game: 'Game folder: ', noGame: '(not found automatically)', pickGame: 'Pick the game folder',
     updateOffer: 'Installer update available: {0} ({1})', updateNow: 'Download and open update', updateLater: 'Later', dismiss: 'Dismiss',
     updateDownloading: 'Downloading and verifying {0} ({1})…', updateOpened: 'The new installer is open.', updateFailed: 'Update failed. You can retry.',
     tabMenu: 'Install & tools', tabFeedback: 'Report a problem', back: 'Back', send: 'Send', endInput: 'End input (cancel)',
@@ -86,9 +86,7 @@ function localize() {
   $('lang').textContent = info.lang === 'zh' ? 'English' : '中文';
   $('build').textContent = info.build;
   if ($('channel-badge')) {
-    $('channel-badge').textContent = ch === 'debug'
-      ? (info.lang === 'zh' ? 'DEBUG // PUSH' : 'DEBUG // PUSH')
-      : (info.lang === 'zh' ? '正式版 // STABLE' : 'STABLE');
+    $('channel-badge').textContent = ch === 'debug' ? L.channelDebug : L.channelStable;
   }
   $('game').textContent = info.game || L.noGame;
   if ($('game-dot')) $('game-dot').classList.toggle('missing', !info.game);
@@ -184,7 +182,7 @@ function renderModes() {
     const b = el('button', undefined, 'card');
     b.dataset.mode = mode;
     b.disabled = running || downloadingUpdate;
-    b.append(el('span', String(idx + 1).padStart(2, '0') + ' // ' + mode.toUpperCase(), 'card-code'), el('b', title), el('span', desc));
+    b.append(el('span', String(idx + 1).padStart(2, '0') + (info.lang === 'zh' ? '' : ' // ' + mode.toUpperCase()), 'card-code'), el('b', title), el('span', desc));
     b.addEventListener('click', () => startTask(mode));
     box.append(b);
   });

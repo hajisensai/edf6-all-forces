@@ -189,11 +189,11 @@ internal sealed class Launcher : Form {
                     return T("启动安装器", "LAUNCH SETUP");
                 case LauncherState.UpdateAvailable:
                     return channel == ReleaseChannel.Debug
-                        ? T("更新并启动 DEBUG", "UPDATE DEBUG")
+                        ? T("更新并启动测试版", "UPDATE DEBUG")
                         : T("更新并启动", "UPDATE & LAUNCH");
                 case LauncherState.ReadyToInstall:
                     return channel == ReleaseChannel.Debug
-                        ? T("下载并启动 DEBUG", "INSTALL DEBUG")
+                        ? T("下载并启动测试版", "INSTALL DEBUG")
                         : T("下载并启动", "DOWNLOAD & LAUNCH");
                 default:
                     return T("重试连接", "RETRY");
@@ -211,7 +211,7 @@ internal sealed class Launcher : Form {
             downloadedBytes = 0;
             totalBytes = 0;
             statusText = targetChannel == ReleaseChannel.Debug
-                ? T("正在检查最新 Debug 构建（随 main push 自动更新）…", "Checking latest Debug build (auto-updated on push)…")
+                ? T("正在检查最新测试版（每次提交代码自动更新）…", "Checking latest Debug build (auto-updated on push)…")
                 : T("正在检查正式版清单…", "Checking stable release manifest…");
             detailText = "";
         }
@@ -236,26 +236,26 @@ internal sealed class Launcher : Form {
                     if (installed == null) {
                         state = LauncherState.ReadyToInstall;
                         statusText = targetChannel == ReleaseChannel.Debug
-                            ? T("Debug 通道就绪，可下载最新 push 构建。", "Debug channel ready. Download the latest push build.")
+                            ? T("测试版就绪，可下载最新构建。", "Debug channel ready. Download the latest push build.")
                             : T("正式版就绪，可下载并打开安装器。", "Stable release ready to download and launch.");
                         detailText = String.Format(T("安装包大小 {0:N1} MiB · 12 线程分片校验下载",
                             "Package {0:N1} MiB · 12-stream SHA-256 verified transfer"), remote.Size / 1048576.0);
                     } else if (remote.IsUpdateFor(installed)) {
                         state = LauncherState.UpdateAvailable;
                         statusText = targetChannel == ReleaseChannel.Debug
-                            ? T("检测到新的 main push 构建，建议立即更新。", "New main push build detected. Update recommended.")
+                            ? T("测试版有新构建，建议立即更新。", "New main push build detected. Update recommended.")
                             : T("发现新的正式版，可一键更新并启动。", "A newer stable release is available.");
                         detailText = String.Format(T("更新包大小 {0:N1} MiB · 也可跳过更新启动本地版",
                             "Update size {0:N1} MiB · Or launch your local version"), remote.Size / 1048576.0);
                     } else {
                         state = LauncherState.ReadyToLaunch;
                         statusText = targetChannel == ReleaseChannel.Debug
-                            ? T("当前 Debug 构建已是最新 push 版本。", "Local Debug build matches the latest main push.")
+                            ? T("当前测试版已是最新构建。", "Local Debug build matches the latest main push.")
                             : T("当前正式版已是最新版本。", "Local stable release is up to date.");
                         detailText = T("所有文件校验完整，点击右侧按钮立即启动。", "All local files verified. Ready to launch.");
                     }
                 } else {
-                    string msg = error != null ? error.GetBaseException().Message : "Unknown network error";
+                    string msg = error != null ? error.GetBaseException().Message : T("未知网络错误", "Unknown network error");
                     if (installed != null) {
                         state = LauncherState.OfflineReady;
                         statusText = T("无法连接更新服务器，可离线启动本地版本。", "Could not reach update server. Local version is ready.");
@@ -481,7 +481,7 @@ internal sealed class Launcher : Form {
         using (var tb = new SolidBrush(InkPrimary))
         using (var sb = new SolidBrush(accent)) {
             g.DrawString(T("EDF6 // 全军出击", "EDF6 // ALL FORCES"), titleFont, tb, S(62), S(12));
-            g.DrawString("EARTH DEFENSE FORCE 6  ·  TACTICAL DEPLOYMENT LAUNCHER", subFont, sb, S(63), S(35));
+            g.DrawString(T("地球防卫军 6  ·  战术部署启动器", "EARTH DEFENSE FORCE 6  ·  TACTICAL DEPLOYMENT LAUNCHER"), subFont, sb, S(63), S(35));
         }
 
         // Header buttons (Lang, Min, Close)
@@ -491,13 +491,13 @@ internal sealed class Launcher : Form {
 
         // 3. Channel Selector Cards
         DrawChannelCard(g, stableCardRect, ReleaseChannel.Stable,
-            "01", T("正式版", "STABLE"), "STABLE",
+            "01", T("正式版", "STABLE"), T("稳定", "STABLE"),
             T("稳定发布版本 · 推荐日常与联机游玩", "Verified release · Recommended for play"),
             StableAccent, StableGreen, hoveredId == "stable");
 
         DrawChannelCard(g, debugCardRect, ReleaseChannel.Debug,
-            "02", T("DEBUG 版", "DEBUG"), "AUTO-PUSH",
-            T("随 main 分支 push 自动更新 · 最新特性", "Auto-updated on main push · Latest build"),
+            "02", T("测试版", "DEBUG"), T("自动更新", "AUTO-PUSH"),
+            T("每次提交代码自动更新 · 最新功能，可能不稳定", "Auto-updated on main push · Latest build"),
             DebugAccent, DebugAccent, hoveredId == "debug");
 
         // 4. Telemetry Status Panel
@@ -637,16 +637,16 @@ internal sealed class Launcher : Form {
 
         int colW = (r.Width - S(32)) / 3;
         int topY = r.Y + S(12);
-        string chanLabel = channel == ReleaseChannel.Debug ? T("DEBUG 版 (PUSH)", "DEBUG (PUSH)") : T("正式版 (STABLE)", "STABLE");
+        string chanLabel = channel == ReleaseChannel.Debug ? T("测试版", "DEBUG (PUSH)") : T("正式版", "STABLE");
         string localVer = snapCurrent != null ? snapCurrent.Version : T("未安装", "NOT INSTALLED");
         string remoteVer = snapRelease != null
             ? snapRelease.VersionText
             : (snapState == LauncherState.Checking ? T("检查中…", "CHECKING…") : T("离线 / 不可用", "OFFLINE"));
 
-        DrawTelemetryCell(g, new Rectangle(r.X + S(16), topY, colW, S(42)), T("当前通道 // CHANNEL", "CHANNEL"), chanLabel, accent);
-        DrawTelemetryCell(g, new Rectangle(r.X + S(16) + colW, topY, colW, S(42)), T("本地版本 // LOCAL", "LOCAL BUILD"),
+        DrawTelemetryCell(g, new Rectangle(r.X + S(16), topY, colW, S(42)), T("当前通道", "CHANNEL"), chanLabel, accent);
+        DrawTelemetryCell(g, new Rectangle(r.X + S(16) + colW, topY, colW, S(42)), T("本地版本", "LOCAL BUILD"),
             localVer, snapCurrent != null ? StableGreen : InkMuted);
-        DrawTelemetryCell(g, new Rectangle(r.X + S(16) + colW * 2, topY, colW, S(42)), T("云端最新 // REMOTE", "REMOTE LATEST"),
+        DrawTelemetryCell(g, new Rectangle(r.X + S(16) + colW * 2, topY, colW, S(42)), T("云端最新", "REMOTE LATEST"),
             remoteVer, snapRelease != null ? InkPrimary : InkMuted);
 
         // Divider line
@@ -701,7 +701,7 @@ internal sealed class Launcher : Form {
         }
 
         // Top telemetry label above bar
-        string leftLabel = T("传输状态 // TELEMETRY", "TRANSFER TELEMETRY");
+        string leftLabel = T("传输状态", "TRANSFER TELEMETRY");
         string rightLabel;
         if (snapState == LauncherState.Downloading && total > 0) {
             rightLabel = String.Format("{0:0.0}%   {1:N1} / {2:N1} MiB",
@@ -711,9 +711,9 @@ internal sealed class Launcher : Form {
         } else if (snapState == LauncherState.Checking) {
             rightLabel = T("同步清单中…", "SYNCING MANIFEST…");
         } else if (snapState == LauncherState.ReadyToLaunch || snapState == LauncherState.OfflineReady) {
-            rightLabel = "READY // 100%";
+            rightLabel = T("就绪 · 100%", "READY // 100%");
         } else {
-            rightLabel = "STANDBY";
+            rightLabel = T("待命", "STANDBY");
         }
 
         using (var f = new Font("Consolas", 8.2f, FontStyle.Bold))
