@@ -18,7 +18,8 @@ mutationSignals is its 1).
 The shape as its constructor 0xDFBF80 (geometry, scale, dispatch type, bounding volume) leaves it:
   type 13, flags 4 | 8, shapeTagCodecInfo 0xFFFFFFFF, intSizeX / Z = resolution - 1, numBitsX / Z = bit length of
   intSize, numShapeKeyBits = numBitsX + numBitsZ + 2, intToFloatScale = |scale| (w 1), floatToIntScale = 1 / scale
-  (w 1), aabb (0, hmin sy, 0) .. (intSizeX sx, hmax sy, intSizeZ sz), w 0.
+  (w 1), aabb (0, hmin sy, 0) .. (intSizeX sx, hmax sy, intSizeZ sz), w 0. The writer reserves the editable
+  floor in the initial box so an enclosing compound also covers later craters below the original minimum height.
   The reflected constructor 0xD814A0 only zeroes and has no finish step, and the tree is built by the constructor only
   when no bounding volume is given (0xE34510): the file carries the bounding volume.
 The geometry (getQuad 0xDFD0F0): height(x, z) = storage[z * resX + x] * heightScale + heightOffset; a quad's shape tag
@@ -362,7 +363,10 @@ def write(tf: hkfile.Tagfile, f: Field) -> hkfile.Block:
     v['includeShapeKeyInSdfContacts'].set_int(0)
     v['floatToIntScale'].set_vec((1.0 / f.sx, 1.0, 1.0 / f.sz, 1.0))
     v['intToFloatScale'].set_vec((f.sx, 1.0, f.sz, 1.0))
-    v['aabb']['min'].set_vec((0.0, float(stored.min()), 0.0, 0.0))
+    # The loader builds enclosing compound BVHs from this initial box. updateRegion
+    # refits the edited height field itself, not the immutable bounds in each parent.
+    # Reserve the editable height range even for a flat map with no pre-existing low samples.
+    v['aabb']['min'].set_vec((0.0, offset, 0.0, 0.0))
     v['aabb']['max'].set_vec((int_x * f.sx, top, int_z * f.sz, 0.0))
     return shape
 

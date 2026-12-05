@@ -461,10 +461,14 @@ StrafeResult StrafeCase(Role role,float half,float cross,float angleDeg) {
 // lap over the mark (jet_sortie.cpp DroneStrafe: her line, no line drawn: dronestrafe::kDefaultHalf), made `over` m up
 // `out` m short of the mark on her line (0: over the mark, out of her bays) heading `headingDeg` off it. It must come
 // down off its height, dive down the line straight and fire, and go round for run after run.
+struct M101Pass {
+    int held=0,longest=0,shots=0,intersections=0;
+};
 struct M101Result {
     float startY=0.0f,firstFireY=-1.0f,lowest=1e9f,fireCross=0.0f,fireAngle=0.0f;
     int gunFrames=0,runs=0;
     bool openedFirst=false,hit=false;
+    std::vector<M101Pass> passes;
 };
 M101Result M101Case(float out,float over,float headingDeg,float seconds) {
     boxes.clear();
@@ -487,6 +491,11 @@ M101Result M101Case(float out,float over,float headingDeg,float seconds) {
     M101Result r;
     r.startY=over;
     bool first=true;
+    // One equipped gun: EDF6VC_JET_GUN_L.SGO (FireInterval 3, FireBurstCount 1). Count center rays
+    // through a stationary game enemy's collision box. Native spread and damage remain in-game checks.
+    constexpr Box targetBox{{-8.0f,0.0f,-8.0f},{8.0f,8.0f,8.0f}};
+    M101Pass pass;
+    int nextShot=0;
     for(int f=0;f<static_cast<int>(seconds*60.0f);++f) {
         nowMs+=16;
         const float* pos=reinterpret_cast<const float*>(v+kPosition);
@@ -499,6 +508,10 @@ M101Result M101Case(float out,float over,float headingDeg,float seconds) {
         float want[3]={nose[0],0.0f,nose[2]},speed=k.cruise;
         bool gunsOk=false,missileOk=false;
         if(!DroneStrafe(j,k,arms,mother,pos,nose,want,&speed,&gunsOk,&missileOk))break;
+        if(j.drone.runs>static_cast<int>(r.passes.size())){
+            r.passes.push_back(pass);
+            pass=M101Pass{};
+        }
         if(first){r.openedFirst=j.drone.runLeg==dronestrafe::Leg::open;first=false;}
         Wing(j,k,v,pos,clear,nose,want,speed,kDt,nowMs);
         HoldOffGround(j,pos,clear,kDt,nowMs);
@@ -511,8 +524,16 @@ M101Result M101Case(float out,float over,float headingDeg,float seconds) {
                 r.fireAngle=std::atan2(j.m.vel[0],j.m.vel[2]);
             }
             ++r.gunFrames;
+            ++pass.held;
+            if(pass.held>pass.longest)pass.longest=pass.held;
+            if(f>=nextShot){
+                ++pass.shots;
+                nextShot=f+3;
+                const float ray[3]={nose[0]*arms.gunRange,nose[1]*arms.gunRange,nose[2]*arms.gunRange};
+                if(RayBox(pos,ray,targetBox)>=0.0f)++pass.intersections;
+            }
             if(pos[1]<r.lowest)r.lowest=pos[1];
-        }
+        }else pass.held=0;
         if(clear<1.0f)r.hit=true;
         Move(j,v);
     }
@@ -851,7 +872,14 @@ int SelfTest(const char* outDir) {
         for(const auto& c:cases) {
             const M101Result m=M101Case(c.out,c.over,c.heading,150.0f);
             const bool straight=std::fabs(m.fireCross)<=strike::kBandCross && std::fabs(m.fireAngle)<=strike::kBandAngle;
-            const bool ok=m.gunFrames>=30 && m.firstFireY>0.0f && m.firstFireY<m.startY && straight && !m.hit &&
+            bool covered=true;
+            for(std::size_t i=0;i<m.passes.size();++i){
+                const M101Pass& p=m.passes[i];
+                std::printf("m101 pass %zu: %.2f s held continuously, %d simulated rounds, %d target intersections\n",
+                            i+1,p.longest/60.0,p.shots,p.intersections);
+                covered=covered && p.longest>=60 && p.intersections>0;
+            }
+            const bool ok=covered && m.firstFireY>0.0f && m.firstFireY<m.startY && straight && !m.hit &&
                           m.lowest>=sortie::kStrafeFloor-flightplan::kFloorDip-15.0f && m.runs>=2 && m.openedFirst==c.opens;
             if(!ok)++bad;
             std::printf("m101 from %4.0f m out at %3.0f m heading %3.0f deg: %s, first shot at %.0f m %.0f m off at %.0f deg, "

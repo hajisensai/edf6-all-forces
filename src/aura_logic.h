@@ -24,31 +24,6 @@ constexpr int kMaxSources=16;            // auras of a mission at once (more: th
 // BoneRecord506) compares 16 characters, and each is told apart within them.
 constexpr const wchar_t* kMarkers[kKinds]={L"edf6vc_aura_cmd",L"edf6vc_aura_rep",L"edf6vc_aura_amo"};
 
-// Units that carry an aura besides being what they are (docs/feature-aura-vehicles.md 「单位自带的光环」): the X-Morph
-// anti-air tank repairs its friends within 30 m (its entity's HealthGiverDef radius "30.000"; pylib/xm_units.py
-// Unit.repair, tools/make_tracked_combat.py puts the marker under its model's root). The bone, the aura's kind and its
-// radius (m: the original's, not the ini's AuraRadius, which is the trucks'); the strength is the kind's ini share.
-// The same rules as a truck's otherwise (Active, Select, one kind never stacking): only the source's radius differs,
-// and the wire carries each source's radius already (AFAU v1 unchanged).
-struct UnitAura { const wchar_t* marker; Kind kind; float radius; };
-constexpr UnitAura kUnitAuras[]={{L"edf6vc_xm_repair",Kind::repair,30.0f}};
-constexpr int kUnitAuraCount=static_cast<int>(sizeof(kUnitAuras)/sizeof(kUnitAuras[0]));
-// What a model's marker makes of it (aura.cpp KindOf): the trucks' kinds 0..kKinds-1 (the ini's radius), then the units'.
-constexpr int kMarkerCount=kKinds+kUnitAuraCount;
-constexpr const wchar_t* MarkerBone(int i) noexcept {
-    return i>=0 && i<kKinds ? kMarkers[i] : i>=kKinds && i<kMarkerCount ? kUnitAuras[i-kKinds].marker : nullptr;
-}
-constexpr Kind MarkerKind(int i) noexcept {
-    return i>=kKinds && i<kMarkerCount ? kUnitAuras[i-kKinds].kind : static_cast<Kind>(i>=0 && i<kKinds ? i : 0);
-}
-// The radius of marker `i`'s aura: a unit's own, a truck's the ini's `iniRadius`.
-constexpr float MarkerRadius(int i,float iniRadius) noexcept {
-    return i>=kKinds && i<kMarkerCount ? kUnitAuras[i-kKinds].radius : iniRadius;
-}
-// The game's bone lookup compares the first 16 characters (body506.cpp BoneRecord506): every marker fits in them and
-// no two agree within them (tests/aura_logic_test.cpp).
-constexpr std::size_t kBoneCompare=16;
-
 // One aura standing: its kind, where, how far, how strong (attack: the bonus, 0.3 = +30%; repair / ammo: the share of
 // max a second), whose side.
 struct Source {

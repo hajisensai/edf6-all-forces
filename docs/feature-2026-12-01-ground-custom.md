@@ -13,12 +13,12 @@
 - **不在范围内**：X 系列、卡车 / 轻车 / 摩托 / 拖车头、钻地车、507 救援车。
 - **新增，不顶替原版**：
   - 两个新的「我召唤的」单位 `OWN_GROUND` 和 `OWN_CRAWLER`（`kPlayerVehicles`）。
-  - 原版请求不改。只有玩家按自己选的「底座请求」呼叫时，才换成自定义车。
+  - 在兵种装备的载具栏选择「自定义·地面载具」或「自定义·深渊爬行战车」，即可呼叫该类别保存的配装。模板决定呼叫费用、等级和适用兵种。使用普通请求时，依旧送来相应的原版车。
 
 ## 2. 配置：和机甲同一条管线
 
 ```
-SupportVehicle_OWN_GROUND=<底座请求>,<车体>,<槽1>,<槽2>,<槽3>,<槽4>,<引擎>
+SupportVehicle_OWN_GROUND=<配装模板>,<车体>,<槽1>,<槽2>,<槽3>,<槽4>,<引擎>
 SupportVehicle_OWN_GROUND=MPACK_A_WEAPON072,TITAN,RAILGUN,MG,SUB_SMOOTHBORE,SIDE_MISSILE,MB873
 SupportVehicle_OWN_CRAWLER=MPACK_B_WEAPON110,-,SNIPER_CANNON,INCINERATOR,FK210,-,QSB67
 ```
@@ -27,7 +27,7 @@ SupportVehicle_OWN_CRAWLER=MPACK_B_WEAPON110,-,SNIPER_CANNON,INCINERATOR,FK210,-
 
 | 字段 | 含义 |
 |---|---|
-| 底座请求 | 要替换的原版请求。护甲（setup[0]）和等级都沿用它。只有这一个请求的呼叫会变 |
+| 配装模板 | 作为数值来源的原版请求。它提供护甲（setup[0]）、等级和零件选择范围 |
 | 车体 | 模型、类、武器行、行走块。`-` = 请求自己的车体 |
 | 4 个槽 | 能装什么由车体决定：`Hull.slots` 是哪几行，`Hull.accepts` 是哪些挂载类型（主炮 / 双联 / 副武器 / 侧发射器 / 臂 / 机炮） |
 | 引擎 | `-` = 车体自己的引擎 |
@@ -39,7 +39,7 @@ SupportVehicle_OWN_CRAWLER=MPACK_B_WEAPON110,-,SNIPER_CANNON,INCINERATOR,FK210,-
 - 插件车体的武器是固定的（炮口、火控、音效都是为它做的），不接受任何挂载。
 - 跨车体换武器时只替换行里的武器路径，行数和形状仍是车体的。
 
-**等级**：车体、武器、引擎的等级都不能高于底座请求。各零件的等级取携带它的原版请求里最低的那一个。
+**等级**：车体、武器、引擎的等级都不能高于配装模板。各零件的等级取携带它的原版请求里最低的那一个。
 
 ### 代码对应
 
@@ -49,8 +49,8 @@ SupportVehicle_OWN_CRAWLER=MPACK_B_WEAPON110,-,SNIPER_CANNON,INCINERATOR,FK210,-
 | 生成 C++ 表 | `tools/gen_ground_parts.py` → `src/ground_parts.inc`（CI 跑 `--check`，也在 `tools/check.py` 里） |
 | 规则 / 变体位 | `src/ground_loadout.h` |
 | 载具体 / ini | `src/support_loadout.h` 的 `VehicleBody::ground`（`GROUND`，基础 `V505_TANK.SGO`）和 `crawler`（`CRAWLER`，`VEHICLE502_GROUNDROBO.SGO`） |
-| 召唤替换 | `src/player_vehicle.cpp`：`IsPartsBody` 时走机甲那条 setup 替换路径，请求按 `GroundRequestOf(path, level)` 认 |
-| 联机 | `src/player_vehicle_logic.h` PVEH `kVersion = 5`（旧版本拒绝），`kValueMost = 160` 装得下八项 |
+| 召唤 | `src/player_vehicle.cpp`：独立自定义装备交付配置的车体及其武器，原版载具请求使用原有配置 |
+| 联机 | `src/player_vehicle_logic.h` PVEH 请求同步与房间版本检查 |
 | 整备界面 | `src/room_menu.h` 等，7 行：请求 / 车体 / 4 武器位 / 引擎。预览显示车体自己的文件 |
 | 安装器 | `tools/support_loadout.py`：生成 `EDF6VC_LO_GROUND_/CRAWLER_<variant>.SGO`，编辑菜单是 `edit_ground` |
 

@@ -75,7 +75,8 @@ void Wire() {
     bytes[4]=2;Check(!Decode(bytes,size,back),"version 2 (the player's tag at bytes 0..3) refused");
     bytes[4]=3;Check(!Decode(bytes,size,back),"version 3 (no mech) refused");
     bytes[4]=4;Check(!Decode(bytes,size,back),"version 4 (no ground vehicle / crawler) refused");
-    bytes[4]=6;Check(!Decode(bytes,size,back),"a newer version refused");
+    bytes[4]=5;Check(!Decode(bytes,size,back),"version 5 counting stock requests refused");
+    bytes[4]=7;Check(!Decode(bytes,size,back),"a newer version refused");
     // The requester: a player's reference (net_object_ref.h), mission player 1.
     Msg d;d.kind=Kind::decide;d.origin=9;d.seq=3;d.variant=m.have[0];crew::netref::MakePlayer(1,d.requester);
     size=Encode(d,bytes,sizeof(bytes));
@@ -103,20 +104,21 @@ void Paths() {
     Check(TwinOfPath(L"app:/object/edf6vc_pjet_fighter.sgo")==0 && TwinOfPath(L"APP:/OBJECT/EDF6VC_FLY_MULTIROLE.SGO")==4 &&
           TwinOfPath(L"app:/object/edf6vc_fly_gunship.sgo")<0 && TwinOfPath(L"app:/object/edf6vc_jet_fighter.sgo")<0 && TwinOfPath(nullptr)<0,
           "the twins a request makes, nothing else");
-    // The mech: any of its frames' requests, whichever its loadout's frame (docs/feature-2026-11-21-mech-custom.md).
-    const int mech=PlayerVehicleOfBody(VehicleBody::mech);
-    Check(mech>=0 && TwinOfPath(L"app:/Object/v612_nix_red.sgo")==mech && TwinOfPath(L"APP:/OBJECT/V504_BEGARUTA_BLUE.SGO")==mech &&
-          TwinOfPath(L"app:/object/v608_oldrobot.sgo")==mech && TwinOfPath(L"app:/object/v614_proteus_mk2_call.sgo")<0,
-          "every mech frame's request is the mech's, the Proteus not");
-    // A ground vehicle / Depth Crawler: any stock request's vehicle of its family (docs/feature-2026-12-01-ground-custom.md).
-    const int ground=PlayerVehicleOfBody(VehicleBody::ground),crawler=PlayerVehicleOfBody(VehicleBody::crawler);
-    Check(ground>=0 && crawler>=0 && ground!=crawler && ground!=mech && crawler!=mech,"both have a player vehicle row");
-    for(int r=0;r<kGroundRequestCount;++r) {
-        const GroundRequest& q=kGroundRequests[r];
-        wchar_t p[96];std::swprintf(p,96,L"app:/object/%ls",q.vehicle);
-        const bool crawls=kGroundHulls[q.hull].family==GroundFamily::crawler;
-        Check(TwinOfPath(p)==(crawls ? crawler : ground),"a stock ground request's vehicle is its family's");
+    const auto checkPartsRequest=[&](const wchar_t* token,const wchar_t* stock,int index,VehicleBody body) {
+        int decoded=99;
+        Check(TwinOfPath(stock,&decoded)<0 && decoded==-1,"the stock request bypasses customization");
+        wchar_t alias[128];
+        std::swprintf(alias,128,L"app:/OBJECT/edf6vc_own_%ls.sgo",token);
+        Check(TwinOfPath(alias,&decoded)==PlayerVehicleOfBody(body) && decoded==index,
+              "the dedicated equipment resolves to its own family and source template");
+    };
+    for(int i=0;i<kMechRequestCount;++i)
+        checkPartsRequest(kMechRequests[i].token,kMechRequests[i].vehicle,i,VehicleBody::mech);
+    for(int i=0;i<kGroundRequestCount;++i) {
+        const auto body=GroundFamilyOfRequest(i)==GroundFamily::crawler ? VehicleBody::crawler : VehicleBody::ground;
+        checkPartsRequest(kGroundRequests[i].token,kGroundRequests[i].vehicle,i,body);
     }
+    Check(TwinOfPath(L"app:/object/EDF6VC_OWN_UNKNOWN.SGO")<0,"an unregistered custom object is ignored");
     const Variant gv=Of(Jet(VehicleBody::ground,L"MPACK_A_WEAPON072,TITAN,RAILGUN,MG,SUB_SMOOTHBORE,SIDE_MISSILE,MB873"));
     Check(Valid(gv) && LoadedPath(gv,path,160) && !std::wcsncmp(path,L"app:/object/edf6vc_lo_ground_",29),"a ground vehicle's lower-case path");
     const Variant mv=Of(Jet(VehicleBody::mech,L"EWEAPON378,NIX_RED,EMLASER,EMLASER,PBEAM,MIRAGE,-"));
@@ -274,16 +276,14 @@ void Machines() {
      for(auto* x:w.m)delete x;}
     // A late joiner: synced to each requester's next number, its counts line up with the room's.
     {// The room's engines keep their counts (mid-mission); the joiner starts its own at 0, then hears A's next number
-     // (A's Joined: Syncs).
-     Msg syncs[kPlayerVehicleCount];
+     // (A's Joined: SyncLocal).
      World w2;w2.m={NewMachine(1,a),NewMachine(2,{})};Begin(w2,{false,false});
      for(int i=0;i<3;++i)Request(w2,0,VehicleBody::pfighter,false);
      Machine* d2=NewMachine(4,{});
      const Variant pre[]={Of(a)};
      d2->engine.Begin(d2->own,kPlayerVehicleCount,pre,1);
      w2.m.push_back(d2);++w2.generation;w2.Room();w2.Haves();
-     const int n=w2.m[0]->engine.Syncs(w2.m[0]->id,w2.m[0]->origin,syncs,kPlayerVehicleCount);
-     for(int i=0;i<n;++i)w2.Send(0,2,syncs[i]);
+     w2.m[0]->engine.SyncLocal(w2.m[0]->origin,[&](const Msg& sync){w2.Send(0,2,sync);});
      w2.Deliver();
      const Outcome o=Request(w2,0,VehicleBody::pfighter,false);
      Check(AllSame(o) && o.bits[0]==LoadoutVariant(a) && o.found[2],"a late joiner synced: its count matches the room's 4th request");
@@ -301,7 +301,7 @@ void Machines() {
      e.Begin(own,kPlayerVehicleCount,nullptr,0);
      const Msg s=e.Decide(id,VehicleBody::pfighter,1,false);
      Check(s.variant.bits==0,"offline without the file: stock");}
-    // The mech: only its base request gets it (eligible), every other mech request is stock but still numbered.
+    // Only dedicated requests enter this sequence. A stale template keeps its own equipment default.
     {Engine e;const VehicleLoadout m=Jet(VehicleBody::mech,L"EWEAPON362,OLDROBOT,HEAVYREVCANNON,-,HOWITZER,HOWITZER,-");
      const Variant mv=Of(m);const int at=PlayerVehicleOfBody(VehicleBody::mech);
      VehicleLoadout own[kPlayerVehicleCount]{};own[at]=m;
@@ -311,7 +311,22 @@ void Machines() {
      const Msg base=e.Decide(id,VehicleBody::mech,1,false,true);
      Check(other.variant.bits==0 && base.variant.bits==mv.bits && base.seq==other.seq+1 &&
            e.Land(id,VehicleBody::mech,base.seq).bits==mv.bits && e.Land(id,VehicleBody::mech,other.seq).found,
-           "a mech: the base request custom, another mech request stock, both numbered");
+           "only the configured dedicated mech template gets its loadout");
+     wchar_t landed[160];
+     Check(LoadedPath(mv,landed,160,m.mech.request) && !LoadedPath(mv,landed,160,(m.mech.request+1)%kMechRequestCount),
+           "a peer decision for another template cannot change this equipment's delivery");
+     unsigned char secondPad[32]{},otherPeer[32]{};
+     crew::netref::MakePlayer(2,secondPad);
+     crew::netref::MakePlayer(3,otherPeer);
+     e.Decide(secondPad,VehicleBody::mech,1,false);
+     e.Count(otherPeer,VehicleBody::mech);
+     unsigned syncs=0;
+     e.SyncLocal(1,[&](const Msg& s){
+         ++syncs;
+         Check((SameId(s.requester,id) && s.seq==2) || (SameId(s.requester,secondPad) && s.seq==1),
+               "late join preserves the distinct sequences of both local pads and never claims a remote player");
+     });
+     Check(syncs==2,"late join syncs both players who actually summoned");
      Msg h;h.kind=Kind::have;h.origin=3;h.count=1;h.have[0]=mv;
      unsigned char bytes[kMostSize];Msg back;
      const std::size_t size=Encode(h,bytes,sizeof(bytes));

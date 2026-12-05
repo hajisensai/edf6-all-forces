@@ -10,6 +10,7 @@ own metal-gold BRDF material instead, in the same pass (transform_models, archiv
 from __future__ import annotations
 
 from collections.abc import Iterable
+from collections import OrderedDict
 import hashlib
 import math
 import os
@@ -244,10 +245,29 @@ def _models(rel: str, data: bytes) -> list[tuple[str, bytes]]:
     return [(f.name, f.data) for f in archive.files if f.name.lower().endswith('.mdb')]
 
 
+_SHADERS: OrderedDict[tuple[str, bytes], frozenset[str]] = OrderedDict()
+
+
+def model_shaders(rel: str, data: bytes) -> frozenset[str]:
+    """Inspect the same model only once across conversion, dependency planning and installed-file checks."""
+    ext = os.path.splitext(rel)[1].upper()
+    if ext not in ('.MDB', '.MRAB', '.RAB'):
+        return frozenset()
+    key = (ext, hashlib.sha256(data).digest())
+    cached = _SHADERS.get(key)
+    if cached is not None:
+        return cached
+    shaders = frozenset(mat.shader for _, raw in _models(rel, data) for mat in mdb.mdb_read(raw).materials)
+    _SHADERS[key] = shaders
+    if len(_SHADERS) > 1024:
+        _SHADERS.popitem(last=False)
+    return shaders
+
+
 def needed_names(files: dict[str, bytes]) -> set[str]:
     """Reviewed source shader names actually referenced by these model files."""
-    return {name for rel, data in files.items() for _, raw in _models(rel, data)
-            for mat in mdb.mdb_read(raw).materials if (name := source_name(mat.shader)) is not None}
+    return {name for rel, data in files.items() for shader in model_shaders(rel, data)
+            if (name := source_name(shader)) is not None}
 
 
 def _transform_mdb(raw: bytes) -> bytes:

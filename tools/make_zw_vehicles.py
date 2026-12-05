@@ -277,7 +277,7 @@ def install(root: str, files: dict[str, bytes]) -> list[str]:
             if ledger.key(rel) not in before:
                 led.need(OWNER, rel)
             continue
-        paths.append(led.put(OWNER, rel, data))
+        led.put(OWNER, rel, data, written=paths)
     led.release(OWNER, sorted(before - {ledger.key(rel) for rel in files}))
     return paths
 

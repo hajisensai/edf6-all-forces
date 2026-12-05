@@ -15,6 +15,7 @@ Needs PyInstaller (python -m pip install pyinstaller).
 Usage: python tools/build_release.py [--suffix=TEXT] [--expect VERSION]
   --suffix   appended to the file name's version (CI: --suffix=-build.<commit>; with = since it starts with -)
   --expect   fail unless CMakeLists.txt's version is this one (CI: the pushed tag vX.Y.Z)
+  --arsenal-blend PATH   import the Arsenal Bird model before packaging; also accepts EDF6VC_ARSENAL_BLEND
 Prints the zip's path last.
 """
 from __future__ import annotations
@@ -28,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from pathlib import Path
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 PLUGINS = os.path.join(ROOT, 'build', 'Mods', 'Plugins')
@@ -355,12 +357,13 @@ def project_paths() -> list[str]:
     return [os.path.normpath(os.path.join(ROOT, p)) for p in buildcache.MODULE_FOLDERS]
 
 
-def generator_cmd() -> list[str]:
+def generator_cmd(work: str | None = None) -> list[str]:
     """The PyInstaller command of the slim generator (tools/loadout_generator.py alone, onefile, console: the plugin starts
     it with CREATE_NO_WINDOW)."""
+    work = work or WORK
     cmd = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--console',
-           '--name', GENERATOR_NAME, '--distpath', os.path.join(WORK, 'gen-dist'),
-           '--workpath', os.path.join(WORK, 'gen-work'), '--specpath', WORK]
+           '--name', GENERATOR_NAME, '--distpath', os.path.join(work, 'gen-dist'),
+           '--workpath', os.path.join(work, 'gen-work'), '--specpath', work]
     for p in project_paths()[:2]:
         cmd += ['--paths', p]
     for mod in GENERATOR_EXCLUDES:
@@ -370,11 +373,12 @@ def generator_cmd() -> list[str]:
     return cmd
 
 
-def build_generator() -> str:
+def build_generator(work: str | None = None) -> str:
     """The slim generator exe (installer.GENERATOR); its path."""
-    os.makedirs(WORK, exist_ok=True)
-    subprocess.run(generator_cmd(), check=True)
-    return os.path.join(WORK, 'gen-dist', installer.GENERATOR)
+    os.makedirs(work or WORK, exist_ok=True)
+    env = {**os.environ, 'PYINSTALLER_CONFIG_DIR': os.path.join(work, 'config')} if work else os.environ
+    subprocess.run(generator_cmd(work), check=True, env=env)
+    return os.path.join(work or WORK, 'gen-dist', installer.GENERATOR)
 
 
 def build_exe(name: str, generator: str | None = None) -> str:
@@ -461,11 +465,16 @@ def build_exe(name: str, generator: str | None = None) -> str:
     return exe
 
 
-def release_models() -> list[tuple[str, str]]:
+def release_models(arsenal_folder: Path | None = None) -> list[tuple[str, str]]:
     """(file on disk, path in the zip) of every RELEASE_MODELS folder found (each one missing is reported)."""
     import obj_model
     out = []
     for name in RELEASE_MODELS:
+        if name == 'arsenal_bird' and arsenal_folder is not None:
+            import salvo_model
+            out.extend((file, f'models/{name}/{Path(file).name}')
+                       for file in salvo_model.model_files(str(arsenal_folder)))
+            continue
         folder = obj_model.model_dir(name)
         if folder is None:
             print(f'note: model {name} not found ({", ".join(obj_model.model_roots())}): the release goes without it')
@@ -484,11 +493,18 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--suffix', default='')
     ap.add_argument('--expect', default='')
+    ap.add_argument('--arsenal-blend', type=Path, default=os.environ.get('EDF6VC_ARSENAL_BLEND'),
+                    help='compile this Blender project into the release model pack')
     ap.add_argument('--generator-to', default='', help='only freeze the slim generator and copy it to this file '
                     '(tools/installer.py fresh_source_generator, run from source)')
     a = ap.parse_args(argv)
     if a.generator_to:
-        shutil.copy2(build_generator(), a.generator_to)
+        parent = os.path.dirname(os.path.abspath(a.generator_to))
+        os.makedirs(parent, exist_ok=True)
+        # Source installs and release packaging may run at the same time. Build and clean
+        # private PyInstaller files, then replace the destination only once the EXE is complete.
+        with tempfile.TemporaryDirectory(prefix='.edf6-generator-', dir=parent) as scratch:
+            os.replace(build_generator(scratch), a.generator_to)
         return 0
     version = cmake_version()
     if a.expect and a.expect.lstrip('v') != version:
@@ -504,13 +520,19 @@ def main(argv: list[str]) -> int:
     exe = build_exe(f'EDF6VehicleCrew-{version}{a.suffix}', generator)
     os.makedirs(OUT, exist_ok=True)
     zpath = os.path.join(OUT, f'EDF6VehicleCrew-{version}{a.suffix}.zip')
-    with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED) as z:
-        z.write(exe, EXE_NAME + '.exe')
-        z.writestr('说明.txt', README.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
-        z.writestr('README.txt', README_EN.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
-        z.writestr('THIRD-PARTY-NOTICES.txt', notices().replace('\n', '\r\n').encode('utf-8'))
-        for src, arc in release_models():
-            z.write(src, arc)
+    with tempfile.TemporaryDirectory(prefix='edf6-release-models-') as temp:
+        arsenal_folder = None
+        if a.arsenal_blend is not None:
+            import arsenal_blend
+            arsenal_folder = Path(temp)
+            arsenal_blend.prepare(a.arsenal_blend, arsenal_folder)
+        with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.write(exe, EXE_NAME + '.exe')
+            z.writestr('说明.txt', README.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
+            z.writestr('README.txt', README_EN.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
+            z.writestr('THIRD-PARTY-NOTICES.txt', notices().replace('\n', '\r\n').encode('utf-8'))
+            for src, arc in release_models(arsenal_folder):
+                z.write(src, arc)
     shutil.copy2(exe, os.path.join(OUT, EXE_NAME + '.exe'))
     print(f'wrote {os.path.getsize(zpath)} bytes')
     print(zpath)

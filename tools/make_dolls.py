@@ -90,7 +90,7 @@ def install(root: str, files: dict[str, bytes]) -> list[str]:
     """Writes `files` (build) as this tool's; what it wrote before and does not now is released."""
     led = ledger.Ledger(root)
     before = set(led.owned_by(OWNER))
-    paths = [led.put(OWNER, rel, data) for rel, data in files.items()]
+    paths = led.put_files(OWNER, files)
     led.release(OWNER, sorted(before - {ledger.key(rel) for rel in files}))
     _drop_empty(root)
     return paths

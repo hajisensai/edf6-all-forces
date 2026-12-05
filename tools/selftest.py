@@ -109,6 +109,14 @@ def registry(table: str) -> list[tuple[str, str, str, str]]:
     text = srcscan.code(src('src/module_table.h'))
     start = text.index(f' {table}[]={{')
     body = text[text.index('\n', start):text.index('\n};', start)]
+    # The two macros add the profiling label after the function pointer. Follow the pointer, including its
+    # adapter, so the existing guards can inspect functions called by a registered wrapper.
+    if table in ('kTicks', 'kVehicleSteps'):
+        assert '#define PROFILE_WRAPPED(wrapper,fn) &wrapper<&fn>,#fn' in text
+        assert '#define PROFILE_DIRECT(fn) &fn,#fn' in text
+        body = re.sub(r'PROFILE_WRAPPED\(\s*(\w+)\s*,\s*([\w:]+)\s*\)', r'&\1<&\2>', body)
+        body = re.sub(r'PROFILE_DIRECT\(\s*([\w:]+)\s*\)', r'&\1', body)
+        assert 'PROFILE_' not in body, f'{table}: unrecognized profiling entry'
     entries = []
     for chunk in re.split(r'\n\s*(?=\{(?:IP|RP|TP|VP)::)', body):
         m = re.match(r'\{(?:IP|RP|TP|VP)::(k\w+),Id::(k\w+),(.*)\},?\s*$', chunk.strip(), re.S)
@@ -1390,7 +1398,11 @@ def supports_on_map_rows_are_placeholders() -> None:
     unchanged; no SGO is built for a support. The placeholders and the live rows stay where they are on a reinstall."""
     import ported_weapons as pw
     import zw_weapons as zw
+    import mapcache
+    from unittest.mock import patch
     templates = sorted({*cw.templates(), *(p.template for p in pw.PORTS), *(w.template for w in zw.WEAPONS)} - set(STOCK))
+    have = {x.upper() for x in STOCK + templates}
+    templates.extend(r.token for r in cw.custom_requests.REQUESTS if r.token not in have)
     base_ids = STOCK + templates
 
     def table(key: str, rows: list[str]) -> bytes:
@@ -1414,13 +1426,16 @@ def supports_on_map_rows_are_placeholders() -> None:
     # An install before 2026-10-26: every call's own row (the ported weapons waiting for their games), another mod's after.
     old_release = base_ids + list(calls.IDS) + [pw.retired_id(x) for x in pw.IDS] + OTHER
     with tempfile.TemporaryDirectory(prefix='edf6vc-onmap-') as game, \
+            patch.dict(os.environ, {mapcache.ENV: os.path.join(game, 'test-cache')}), \
             patched(modfiles, game_running=lambda process=modfiles.PROCESS: False), \
             patched(cw, stock=lambda game_root, rel: table('table', base_ids) if rel == cw.TABLE else
                     table('text_table', base_ids) if rel in cw.TEXTS else b'stock sgo',
                     weapon_sgo=fake_sgo, _text_row=fake_text, gun_stats=lambda t: [],
-                    request_curve=lambda game_root, family=cw.EROS_REQUESTS: [(0.0, 1.0, 1.0)],
-                    vehicle_durability=lambda game_root, c: 1000.0, model_missing=lambda c: False,
+                    _request_curves=lambda families, read: {family: [(0.0, 1.0, 1.0)] for family in families},
+                    model_missing=lambda c: False,
                     record_room=lambda game_root: (cw.SAVE_WEAPONS, None)), \
+            patched(cw.custom_request_assets, build=lambda r, read: {
+                rel: b'custom' for rel in cw._custom_files(cw.custom_request_names.weapon_id(r.token), r)}), \
             patched(pw, build=lambda game_root, stock: ({}, {p.id: 'Unavailable: test' for p in pw.PORTS})), \
             patched(zw, build_sgo=lambda w, template, sub=None: f'sgo {w.id}'.encode(),
                     text_row=lambda template, w, lang: dsgo.Node([w.id, 'zw', dsgo.Node([])])):
@@ -1433,10 +1448,21 @@ def supports_on_map_rows_are_placeholders() -> None:
 
         # A fresh table: every call appended in CALLS order, the supports as placeholders of their templates' rows.
         out = cw.stack(game)
+        with patch.object(cw, '_stack_rows', wraps=cw._stack_rows) as rebuilt:
+            assert cw.stack(game) == out and rebuilt.call_count == 0
+            old_stock = cw.stock
+            def edited(root: str, rel: str) -> bytes:
+                data = old_stock(root, rel)
+                return data + b'changed' if rel == f'WEAPON/{cw.VEHICLE_TEMPLATE.upper()}.SGO' else data
+            with patched(cw, stock=edited):
+                cw.stack(game)
+            assert rebuilt.call_count == 1, 'a changed stock template did not invalidate the calls cache'
         ids = cw.row_ids(out[cw.TABLE])
         at = {c.id: len(base_ids) + k for k, c in enumerate(calls.CALLS)}
         check_rows(ids, at)
         rows = {r.items[0]: r for r in dsgo.parse(out[cw.TABLE]).root.get('table').items}
+        for cid in cw.custom_requests.IDS:
+            assert (rows[cid].items[3], rows[cid].items[5]) == (0.0, 2.0), (cid, 'backing row may enter the drop pool')
         for c in on_map:
             placeholder, tpl = rows[calls.retired_id(c.id)], rows[cw.template_of(c)]
             assert dsgo.to_py(placeholder)[1:] == dsgo.to_py(tpl)[1:], (c.id, 'not its template\'s stock row')
@@ -1467,7 +1493,7 @@ def supports_on_map_rows_are_placeholders() -> None:
                     modfiles.atomic_write(_mods(game, cw.vehicle_file(c)), b'jet')
             cw.install(game)
             ids = _placeholder_game_rows(game)
-            assert len(ids) == len(old_release) + len(zw.IDS), 'the table grew (other than by the zw rows) or shrank'
+            assert len(ids) == len(old_release) + len(zw.IDS + cw.custom_requests.IDS), 'unexpected table growth on upgrade'
             check_rows(ids, old_at)
             assert [x for x in ids if cw.slot_of(x) is None] == base_ids + OTHER, 'another row moved'
             for c in on_map:
@@ -1489,6 +1515,10 @@ def supports_on_map_rows_are_placeholders() -> None:
             retired, deleted = cw.retire(game, False)
             assert deleted == [] and cw.row_ids(retired[cw.TABLE]) == [
                 x if cw.slot_of(x) is None else cw.retired_id(cw.slot_of(x)) for x in ids]
+            retired_rows = {r.items[0]: r for r in dsgo.parse(retired[cw.TABLE]).root.get('table').items}
+            for cid in cw.custom_requests.IDS:
+                r = retired_rows[cw.custom_requests.retired_id(cid)]
+                assert (r.items[3], r.items[5]) == (0.0, 2.0), (cid, 'retired backing row may enter the drop pool')
 
 
 @test
@@ -1711,7 +1741,7 @@ def install_keeps_rows() -> None:
                     assert plan.at[x] == i, f'{name}: {x} moved'
             import ported_weapons as pw   # every EDF5 weapon's row follows the calls' (edf5_weapons_rows)
             import zw_weapons as zw   # then the new classes' (call_weapons.plan_rows)
-            assert plan.appended == [c for c in calls.IDS if c not in table] + list(pw.IDS) + list(zw.IDS), name
+            assert plan.appended == [c for c in calls.IDS if c not in table] + list(pw.IDS + zw.IDS + cw.custom_requests.IDS), name
             assert sorted(plan.at[c] for c in plan.appended) == list(range(len(table), len(table) + len(plan.appended)))
     fresh = cw.plan_rows(STOCK)
     assert [fresh.at[c] for c in calls.IDS] == list(range(len(STOCK), len(STOCK) + len(calls.IDS)))
@@ -4334,7 +4364,7 @@ def vehicle_sound_wired() -> None:
         assert re.search(rf'Fix\("{key}",n\.\w+,0\.0f,4\.0f\)', plugin), f'{key} is not range-checked 0..4'
     clips = re.search(r'enum Clip : int \{([^}]*)\}', audio_h).group(1)
     n_clip = len([c for c in clips.split(',') if c.strip() and 'kClipCount' not in c])
-    names = re.findall(r'L"([a-z_]+)"', audio.split('kClipName[kClipCount]={', 1)[1].split('};', 1)[0])
+    names = re.findall(r'L"([a-z][a-z0-9_]*)"', audio.split('kClipName[kClipCount]={', 1)[1].split('};', 1)[0])
     assert len(names) == n_clip, (names, n_clip)
     for table in ('kClipLoops[kClipCount]={', 'kClipPeak[kClipCount]={'):
         assert len(audio.split(table, 1)[1].split('};', 1)[0].split(',')) == n_clip, table
@@ -5326,6 +5356,9 @@ def _call_files(game: str, table_ids: list[str]) -> dict[str, bytes]:
             for rel in cw.vehicle_needs(c):
                 modfiles.atomic_write(_mods(game, rel), b'jet')
     files = {cw.TABLE: _sgo_table('table', table_ids)}
+    for cid, req in cw.custom_requests.BY_ID.items():
+        if cid in table_ids:
+            files.update({rel: b'custom' for rel in cw._custom_files(cid, req)})
     files.update({rel: _sgo_table('text_table', table_ids) for rel in cw.TEXTS})
     files.update({cw.sgo_file(c): c.id.encode() for c in calls.CALLS if not cw.placeholder(c)})   # a placeholder has none
     import zw_weapons as zw   # the new classes' weapons (their rows when the table holds them)
@@ -5440,7 +5473,7 @@ def sazabi_fallback_install_upgrade() -> None:
             patched(sazabi_model, model_dir=lambda: None), patched(vc, Game=lambda root: Game()):
         import ported_weapons as pw   # every install has a row per EDF5 weapon: here they wait for EDF5
         import zw_weapons as zw
-        files = _call_files(game, STOCK + _call_ids() + [pw.retired_id(x) for x in pw.IDS] + list(zw.IDS))
+        files = _call_files(game, STOCK + _call_ids() + [pw.retired_id(x) for x in pw.IDS] + list(zw.IDS + cw.custom_requests.IDS))
         arms = {f'WEAPON/{w.split("/")[-1].upper()}' for w in vc.SAZABI_WEAPONS}
         for rel in arms:
             os.remove(_mods(game, rel))  # clean CI package: no Sazabi weapons have ever been installed
@@ -5625,6 +5658,7 @@ def installer_removes_what_it_writes() -> None:
 
 def _pack_bundle(folder: str, version: bytes, extra: dict[str, str] | None = None) -> None:
     """A stand-in build/Mods/Plugins: each plugin's DLL (`version` bytes) and its real shipped ini (+ `extra` lines)."""
+    modfiles.atomic_write(os.path.join(folder, installer.GENERATOR), version + b'generator')
     for name, ini in _cmake_plugins().items():
         modfiles.atomic_write(os.path.join(folder, name + '.dll'), version + name.encode())
         with open(ini, 'rb') as f:
@@ -5690,7 +5724,8 @@ def pack_install_upgrade_uninstall() -> None:
                 at_build.install(mods, text=True, force=False)   # the player's earlier build.py install
             enter(patched(at_build, build_files=_at_build_files))
             enter(patched(describe, table_ids=lambda mods: []))
-            enter(patched(installer, bundle_dir=lambda: bundle, check_loader=lambda game: None,
+            enter(patched(installer, bundle_dir=lambda: bundle, fresh_source_generator=lambda: None,
+                          check_loader=lambda game: None,
                           find_edf41=lambda game: None, material_compat_wanted=lambda text: False,
                           stack_weapons=lambda game: {}, retire_weapons=lambda game: True, wt_sound_files=lambda: {},
                           ask=lambda prompt: answers.pop(0)))
@@ -5753,6 +5788,7 @@ def pack_install_upgrade_uninstall() -> None:
                 _pack_bundle(bundle, b'v1 ')
                 answers[:] = ['y']   # AT_C: back up the other mod's file and replace it
                 installer.install(game, campaign_requested=True)
+                assert _read(os.path.join(plugins, installer.GENERATOR)) == b'v1 generator'
                 assert e5c.enabled(game), 'explicit campaign opt-in was not installed'
                 assert not answers, 'install did not ask before replacing the other mod\'s AT_C'
                 for name in _cmake_plugins():
@@ -5775,6 +5811,7 @@ def pack_install_upgrade_uninstall() -> None:
                 # The upgrade: new DLLs, a setting the new ini adds.
                 _pack_bundle(bundle, b'v2 ', {'EDF6AutoTurret': '\r\n; new in v2\r\nNewTurretKey=5\r\n'})
                 installer.install(game)
+                assert _read(os.path.join(plugins, installer.GENERATOR)) == b'v2 generator'
                 assert e5c.enabled(game), 'ordinary update lost the campaign opt-in'
                 assert _read(os.path.join(plugins, 'EDF6AutoTurret.dll')) == b'v2 EDF6AutoTurret'
                 at_text = _read(os.path.join(plugins, 'EDF6AutoTurret.ini')).decode()
@@ -9266,9 +9303,9 @@ def edf5_weapons_rows() -> None:
     import ported_weapons as pw
     import zw_weapons as zw   # the new classes' rows after them (call_weapons.plan_rows)
     fresh = cw.plan_rows(STOCK)
-    assert fresh.appended == list(calls.IDS) + list(pw.IDS) + list(zw.IDS)
+    assert fresh.appended == list(calls.IDS + pw.IDS + zw.IDS + cw.custom_requests.IDS)
     assert [fresh.at[x] for x in fresh.appended] == list(range(len(STOCK), len(STOCK) + len(fresh.appended)))
-    installed = STOCK + list(calls.IDS) + list(pw.IDS) + list(zw.IDS) + OTHER
+    installed = STOCK + list(calls.IDS + pw.IDS + zw.IDS + cw.custom_requests.IDS) + OTHER
     again = cw.plan_rows(installed)
     assert all(again.at[x] == installed.index(x) for x in pw.IDS) and again.appended == []
     pending = STOCK + list(calls.IDS) + [pw.retired_id(x) for x in pw.IDS] + list(zw.IDS) + OTHER
@@ -14984,6 +15021,11 @@ def edf41_hector_alias() -> None:
     # 4.1's plasma colour (EDF41.exe 0x2257EC), not the donor's lerp to [2, 0.5, 5]: the hit's PointLight (EDF+0x25C8B0, radius
     # 10 x blast) takes it, and the donor's turned Heigen02 M119 white (decision pr478-e705337b)
     assert [c['gun_battery']['bullet']['color'] for c in top['gun_control']] == [[0.8, 0.2, 3.0, 1.0]] * 2, top['gun_control']
+    for arm in root.get('gun_control').items:
+        plasma = arm.get('gun_battery').get('bullet')
+        assert plasma.get('size') == 3.15
+        custom = plasma.get('custom_parameter')
+        assert custom.items == [0.0, 180.0] and not custom.names
     # no Berserker look (the planner's report #28: e602_berserker.efarc large_gun_charge / _fire on a 4.1 weapon): the battery
     # draws nothing, the plugin draws 4.1's (HECTOR_FX): the cannons' charge ball and flash, at each gun's muzzle locator
     for c in top['gun_control']:
@@ -15267,8 +15309,8 @@ def edf41_hector_weapons() -> None:
 @test
 def edf41_hector_guns() -> None:
     """Every generated Hector variant (edf41port/objects, read back) fires what 4.1's arms hold: each gun_control
-    entry's bullet is the factory of its HectorWeapon row with the row's speed, lifetime, damage coefficient
-    (`coef * V11`, the form EDF6's own bullets use) and blast, fire.count / interval / accuracy are the row's, the
+    entry's bullet is the factory of its HectorWeapon row. Exercise its speed, damage and blast curves at several
+    levels. Every expression in either bullet refers only to that file's game_object_level. Fire settings are the row's, the
     AI's gun range is the longer of the two guns' hector_weapon_range, the common walking numbers are 4.1's, and
     no variant has melee. Shields fire a 0-damage bullet. With the games installed the table is also checked
     against 4.1's own SGOs (the arms' content, the weapon classes, ranges and custom parameters)."""
@@ -15283,17 +15325,60 @@ def edf41_hector_guns() -> None:
     spread_shape = {'301': [0.5, 1.0, 0.5, 1.0], '401': [0.25, 0.5, 0.25, 1.0]}
     base = os.path.join(ROOT, 'edf41port', 'objects', 'OBJECT')
 
-    def coef(blob: object) -> float:
-        assert isinstance(blob, dsgo.Blob) and len(blob.data) == 28, blob
-        kind, value, var, idx, mul, end = struct.unpack('<IdIIII', blob.data)
-        assert (kind, var, idx, mul, end) == (1, 3, 11, 7, 0)     # coefficient * V11
-        return value
+    def evaluate(value, level):
+        if isinstance(value, float):
+            return value
+        assert isinstance(value, dsgo.Blob) and value.kind == 4, value
+        stack = []
+        pos = 0
+        while pos < len(value.data):
+            op, = struct.unpack_from('<I', value.data, pos)
+            pos += 4
+            if op == 0:
+                assert pos == len(value.data) and len(stack) == 1, value
+                return stack.pop()
+            if op == 1:
+                stack.append(struct.unpack_from('<d', value.data, pos)[0])
+                pos += 8
+            elif op == 3:
+                assert struct.unpack_from('<I', value.data, pos)[0] == 11, (name, letter, value)
+                stack.append(level)
+                pos += 4
+            elif op == 4:
+                func, = struct.unpack_from('<I', value.data, pos)
+                pos += 4
+                if func == 0x80000005:  # EDF.dll 0x6EDF8: saturate
+                    stack.append(min(max(stack.pop(), 0.0), 1.0))
+                else:
+                    assert func == 0x80000006, value  # EDF.dll 0x6EEB6: lerp
+                    t, b, a = stack.pop(), stack.pop(), stack.pop()
+                    stack.append(a + (b - a) * t)
+            elif op in (7, 8):  # EDF.dll 0x6E854: multiply / divide
+                b, a = stack.pop(), stack.pop()
+                stack.append(a * b if op == 7 else a / b)
+            else:
+                raise AssertionError((name, letter, op, value))
+        raise AssertionError(('unterminated expression', value))
+
+    def check_expressions(value):
+        if isinstance(value, dsgo.Node):
+            for child in value.items:
+                check_expressions(child)
+        elif isinstance(value, dsgo.Blob):
+            evaluate(value, 1.0)
 
     # 21: the 20 the story's missions name and HECTOR401SS (shields on both arms; the story's M202 and DLC pack 1's M203)
     assert len(m.HECTOR_VARIANTS) == 21 and all(r in m.ROOTS and r in m.ALIASES for r in m.HECTOR_VARIANTS)
     for name, (gen, left, right, _missions) in m.HECTOR_VARIANTS.items():
         with open(os.path.join(base, name), 'rb') as f:
-            top = dsgo.parse(f.read()).root
+            raw = f.read()
+        top = dsgo.parse(raw).root
+        # V11 indexes this file's node table. Check the root's actual child index to catch a shifted layout.
+        node_table, = struct.unpack_from('<I', raw, 4)
+        root_block = node_table + struct.unpack_from('<Q', raw, node_table)[0]
+        indices = root_block + struct.unpack_from('<I', raw, root_block + 8)[0]
+        member = next(i for i, key in top.names.items() if key == 'game_object_level')
+        assert struct.unpack_from('<I', raw, indices + 4 * member)[0] == 11, name
         entries = top.get('gun_control').items
         assert len(entries) == 2, name
         assert top.get('xgs_scene_object_class') == 'EDF6_Berserker_Large'
@@ -15313,6 +15398,9 @@ def edf41_hector_guns() -> None:
             w = m.HECTOR_WEAPONS[(gen, letter)]
             battery = entry.get('gun_battery')
             bullet, fire = battery.get('bullet'), battery.get('fire')
+            check_expressions(bullet)
+            if w.bullet != 'plasma':
+                assert bullet.get('custom_range') == reach[(gen, letter)], (name, letter)
             # 4.1's charge (EDF41.exe 0x225A7A / 0x227E2E): the 301 cannon 3 s, the 401 cannon open 60 + 5 s, the 401
             # launcher open 120; the rest fire at once
             want = {'Hector301_Cannon': 180.0, 'Hector401_Cannon': 360.0, 'Hector401_Launcher': 120.0}.get(w.cls, 1.0)
@@ -15322,20 +15410,29 @@ def edf41_hector_guns() -> None:
                 # read 150..1000 on a Hector and its plasma trail washed the screen (HECTOR_BULLET_SIZE)
                 assert bullet.get('size') == m.HECTOR_BULLET_SIZE[w.cls], (name, letter, bullet.get('size'))
             if w.bullet == 'none':                                   # a shield: nothing hurts
-                assert bullet.get('factory') == 'SolidBullet02' and coef(bullet.get('damage')) == 0.0, name
+                assert bullet.get('factory') == 'SolidBullet02' and evaluate(bullet.get('damage'), 10.0) == 0.0, name
                 continue
             assert bullet.get('factory') == factory[w.bullet], name
-            assert bullet.get('speed') == w.speed and bullet.get('alive_time') == w.alive, (name, letter)
+            assert bullet.get('alive_time') == w.alive, (name, letter)
             assert fire.get('count') == w.count and fire.get('interval') == w.interval, (name, letter)
-            want = w.damage if w.damage is not None else rocket_damage[letter]
-            got = bullet.get('damage')
-            assert coef(got.items[0] if isinstance(got, dsgo.Node) else got) == want, (name, letter)
+            for level in (1.0, 4.0, 28.0):
+                speed, radius = w.speed, w.radius[0]
+                damage = (2.5 if letter == 'G' else 40.0) * level
+                if letter == 'L':
+                    speed, radius = 0.5 + 0.1 * level, 5.0 + 0.3 * level
+                    damage = 20.0 + (level - 1.0) * (5.0 if gen == '301' else 6.0)
+                elif w.bullet == 'plasma':
+                    speed = 0.8 + 0.0225 * (level + 0.1 - 0.8)
+                    radius = min(8.0 + 0.45 * level, 17.0)
+                for field, expected in (('speed', speed), ('explosion_radius', radius), ('damage', damage)):
+                    assert abs(evaluate(bullet.get(field), level) - expected) < 1e-6, (name, letter, level, field)
             if w.spread:
                 assert fire.get('accuracy') == w.spread, (name, letter)
             if w.bullet == 'solid':
                 assert bullet.get('custom_parameter').items == spread_shape[gen], (name, letter)
+                assert bullet.get('color').items == [0.5, 0.5, 2.0, 1.0], (name, letter)
             if w.bullet == 'rocket':
-                assert bullet.get('explosion_radius') == w.radius[0] and bullet.get('custom_parameter').items[3] == 0.0
+                assert '_base_damage' not in bullet.names.values() and bullet.get('custom_parameter').items[3] == 0.0
                 # 4.1's look (EDF41.exe 0x2279D7 / 0x226D70): the size is not the blast radius, the colour not the donor's
                 size, hit_adjust, color = m.HECTOR_ROCKET_LOOK['cannon' if letter == 'C' else 'launcher']
                 assert abs(bullet.get('size') - size) < 1e-5, (name, letter, bullet.get('size'))
@@ -15343,6 +15440,8 @@ def edf41_hector_guns() -> None:
                 assert hit_adjust is None or abs(bullet.get('hit_size_adjust') - hit_adjust) < 1e-6, (name, letter)
             if w.bullet == 'plasma':
                 assert bullet.get('gravity_factor') == 0.0 and isinstance(bullet.get('explosion_radius'), dsgo.Blob)
+                params = bullet.get('custom_parameter')
+                assert params.items == [0.0, 180.0] and not params.names and bullet.get('size') == 3.15, name
     # 401's weapons are skinned: each in its own archive, its blend indices inside its own bone table
     import edf41_objects
     for letter in 'CGLS':
@@ -15374,6 +15473,8 @@ def edf41_hector_guns() -> None:
             weapon = sgo.load(data=games.read4('OBJECT/' + w.sgo))
             assert weapon['xgs_scene_object_class'] == w.cls
             assert m.num(weapon['hector_weapon_range']) == reach[(gen, letter)], (name, letter)
+            if w.bullet == 'plasma':
+                assert [m.num(x) for x in weapon['bullet_custom_param']] == [0.0, 180.0]
             if w.bullet == 'solid':
                 assert [m.num(x) for x in weapon['bullet_custom_param']] == spread_shape[gen]
             if w.bullet == 'rocket':

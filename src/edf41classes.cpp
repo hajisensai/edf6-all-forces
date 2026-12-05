@@ -393,22 +393,59 @@ void FillRawCue(unsigned char* preset,const wchar_t* cue,const SeParams& p) noex
 // null check (src/edf41_bullet_model_logic.h, docs/plugin-bullet-model-re.md) would write through null the frame the
 // manager's list pass (0x11978D0, list +0x420 = +0x1A bit 0) first calls it, so such a bullet leaves that list here,
 // before the pass can see it. Its damage, motion and explosion are its update (slot 5) and its core, not slot 3.
-// The InitParam's own reference on a model block (+0 and +4 counts, each only while it is not zero: 0x265906's copy).
-bool RetainModel(void* block) noexcept {
-    if(!block || !Rd(block,16,"bullet model block"))return false;
-    auto* const c=static_cast<volatile long*>(block);
-    for(long n=c[1];n!=0;) {
-        const long seen=_InterlockedCompareExchange(&c[1],n+1,n);
-        if(seen==n)break;
-        n=seen;
-        if(n==0)return false;
+constexpr unsigned kPoseCtor=0x2B3800,kPoseBind=0x11002D0,kPoseContext=0x2136FF0,kSizedDelete=0x12D85EC;
+constexpr unsigned kDrawCopy=0x2A0C30,kPoseCopy=0x2A0BA0; // stock shared pair assignments, both counts tested
+using edf41bullet::ModelOwner;
+using edf41bullet::ModelRef;
+using ModelCopyFn=void*(__fastcall*)(void*,const void*);
+const SgoNode kGrenadeCustom[7]={{0,6,12},{1,0,1},{2,0,0},{2,0,0},{2,0,0},{2,0,0},{1,0,0}};
+
+bool ShotModelsReady() noexcept {
+    static const bool supported=[] {
+        constexpr Print sig[]={
+            {kNew,{0x40,0x53,0x48,0x83,0xEC,0x20,0x48,0x8B}},
+            {kSizedDelete,{0xE9,0xB7,0x0B,0x00,0x00,0xCC,0xCC,0xCC}},
+            {kPoseCtor,{0x48,0x89,0x5C,0x24,0x10,0x48,0x89,0x4C}},
+            {kPoseBind,{0x48,0x8B,0xC4,0x55,0x53,0x41,0x55,0x48}},
+            {kDrawCopy+0x10,{0xE8,0x9B,0xEC,0xF8,0xFF,0x48,0x8B,0x0F}},
+            {kPoseCopy+0x10,{0xE8,0xDB,0xEB,0xF8,0xFF,0x48,0x8B,0x0F}},
+            {0x69796F,{0x48,0x8D,0x15,0x7A,0xF6,0xA9,0x01,0x49}},
+        };
+        for(const Print& p:sig)
+            if(!Readable(image+p.rva,8) || std::memcmp(image+p.rva,p.bytes,8)){Fail("bullet AmmoModel signature");return false;}
+        return true;
+    }();
+    return supported;
+}
+
+// EDF's weapon shot (0x696FD0) shares the immutable drawing data at weapon+0x270, but creates a private
+// skeleton per bullet. The owned pair goes straight into the newly constructed InitParam. Its native destructor
+// releases both pairs on failure, as well as after spawn. No owner or live pose survives here.
+bool MakeShotModel(unsigned char* param,const unsigned char* weapon,void* factory) noexcept {
+    if(!ShotModelsReady() || !Readable(weapon,0x800) || At<void*>(weapon,0x7F8)!=factory)return false;
+    void* asset=At<void*>(weapon,0x268);
+    if(!asset || !At<void*>(weapon,0x270) || !At<void*>(weapon,0x278))return false;
+    reinterpret_cast<ModelCopyFn>(image+kDrawCopy)(param+0x180,weapon+0x270);
+    if(!At<void*>(param,0x188))return false;
+    return edf41bullet::MakePose(param+0x190,reinterpret_cast<NewFn>(image+kNew),
+        reinterpret_cast<void(__fastcall*)(void*,std::size_t)>(image+kSizedDelete),
+        reinterpret_cast<void*(__fastcall*)(void*)>(image+kPoseCtor),[asset](void* pose) {
+            reinterpret_cast<void(__fastcall*)(void*,const void*,void*)>(image+kPoseBind)(pose,image+kPoseContext,asset);
+        });
+}
+
+const unsigned char* HeldGrenadeWeapon(const void* soldier) noexcept {
+    if(!Readable(soldier,0x1968))return nullptr;
+    const auto count=At<std::uint64_t>(soldier,0x1960);
+    const auto list=At<const unsigned char* const*>(soldier,0x1950);
+    if(!count || count>8 || !Readable(list,count*sizeof(*list)))return nullptr;
+    for(std::size_t i=0;i<count;++i) {
+        const auto* w=list[i];
+        if(!Readable(w,0x800) || !w[0x13E] || !At<void*>(w,0x268))continue;
+        const auto* factory=At<const unsigned char*>(w,0x7F8);
+        if(Readable(factory,8) && At<const unsigned char*>(factory,0)==image+0x17A1688)return w;
     }
-    for(long n=c[0];;) {
-        if(n==0){_InterlockedDecrement(&c[1]);return false;}
-        const long seen=_InterlockedCompareExchange(&c[0],n+1,n);
-        if(seen==n)return true;
-        n=seen;
-    }
+    return nullptr;
 }
 bool LeaveModelList(void* bullet,std::int32_t life=1) noexcept {
     if(!bullet)return true;   // spawned and deleted at once
@@ -455,8 +492,15 @@ bool FireMade(void* owner,const float* matrix,const Bullet& b,void** made) noexc
     param[0xB7]=1;   // direct hits pass the shooter's friends
     std::memcpy(param+0x90,o+kTeamAt,4);
     reinterpret_cast<WeakAssignFn>(image+kWeakAssign)(param+0x38,o+kWeakSelfAt);
-    if(edf41bullet::GivesModel(b.life,b.model!=nullptr) && RetainModel(b.model))   // its slot 3 poses it every frame
-        std::memcpy(param+0x190,&b.model,8);
+    if(edf41bullet::GivesModel(b.life,b.modelWeapon!=nullptr)) {
+        if(!MakeShotModel(param,b.modelWeapon,factory)) {
+            reinterpret_cast<ParamDtorFn>(image+kParamDtor)(param);
+            return false;
+        }
+    } else if(edf41bullet::GivesModel(b.life,b.model!=nullptr) && ShotModelsReady() && Rd(b.model,16,"bullet model block")) {
+        const ModelRef from{static_cast<ModelOwner*>(b.model),nullptr};
+        reinterpret_cast<ModelCopyFn>(image+kPoseCopy)(param+0x190,&from);
+    }
     if(b.custom) {
         const void* custom=b.custom;
         const std::uint16_t tag=1;
@@ -476,6 +520,14 @@ bool FireMade(void* owner,const float* matrix,const Bullet& b,void** made) noexc
     std::memcpy(m,matrix,sizeof(m));
     void* object=reinterpret_cast<SpawnFn>(image+kSpawn)(mgr,m,factory,param);   // the bullet (null: deleted at once)
     if(made)*made=object;
+    if(b.modelWeapon) {
+        static std::atomic<unsigned> shots{0};
+        if(++shots<=12) {
+            const auto* block=At<ModelOwner*>(param,0x190);
+            if(block)Log("EDF41DEV model shot %p pose %p block %p refs before InitParam release %d/%d",object,
+                         block->pose,static_cast<const void*>(block),block->strong,block->weak);
+        }
+    }
     reinterpret_cast<ParamDtorFn>(image+kParamDtor)(param);
     return LeaveModelList(object,b.life);
 }
@@ -526,6 +578,11 @@ void DevShoot(const void* object,const float* point,unsigned salt,float startBac
     // 2.1; E510's mf_LaserCustomParameter). An SGO array node {0, 1 child, at +12} and its int node {1, -, value 0}.
     alignas(4) static const std::int32_t plain[6]={0,1,12,1,0,0};
     b.custom=reinterpret_cast<const SgoNode*>(plain);
+    if(Cfg().edf41DevShootModel) {
+        if(const auto* weapon=HeldGrenadeWeapon(shooter)) {
+            b.factory=L"GrenadeBullet01";b.modelWeapon=weapon;b.custom=kGrenadeCustom;b.life=60;
+        }
+    }
     const bool ok=Fire(shooter,m,b);
     static std::atomic<unsigned> shots{0};
     const unsigned k=++shots;
@@ -873,7 +930,6 @@ const char* MainPlayer(const void* object) noexcept {
     const char* p=players+static_cast<std::size_t>(index)*kCasPlayerSize;
     return Rd(p,kCasPlayerSize,"CAS player") ? p : nullptr;
 }
-const SgoNode kGrenadeCustom[7]={{0,6,12},{1,0,1},{2,0,0},{2,0,0},{2,0,0},{2,0,0},{1,0,0}};   // [1, 0, 0, 0, 0, 0]
 }  // namespace
 
 int StateIndex(void* object,const wchar_t* state) noexcept {

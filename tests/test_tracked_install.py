@@ -48,6 +48,7 @@ class TrackedInstallTests(unittest.TestCase):
                     self.assertEqual(make.call_count, 1)
                     paths = builder.install(game, files)
                     self.assertEqual(len(paths), 4 + len(vc.GROUND_VEHICLES[builder.OWNER].weapons))   # model, collision, optics, SGO + weapons
+                    self.assertEqual(builder.install(game, files), [])
                     cache.record(builder.OWNER, files)
                     cache.save()
                     current = buildcache.Cache(game)
@@ -58,7 +59,7 @@ class TrackedInstallTests(unittest.TestCase):
                     missing = buildcache.Cache(game)
                     self.assertEqual(installer.build_asset(missing, builder, builder.OWNER), files)
                     self.assertEqual(make.call_count, 2, 'missing ammo is as incomplete as a missing model')
-                    builder.install(game, files)
+                    self.assertEqual(builder.install(game, files), [ledger.Ledger(game).disk(weapon)])
                     for extension in ('.CAS', '.SHKT'):
                         dependency = next(rel for rel in files if rel.endswith(extension))
                         Path(game, 'Mods', dependency).unlink()

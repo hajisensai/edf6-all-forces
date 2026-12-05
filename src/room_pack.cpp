@@ -9,6 +9,7 @@
 #include "plugin_log.h"
 #include "room_ui.h"
 #include "terrain_destruct.h"
+#include "building_structure_runtime.h"
 #include <Windows.h>
 #include <atomic>
 #include <cstdint>
@@ -271,12 +272,19 @@ void DecideTerrain() noexcept {
     hostcfg::Word host;
     if(!got || !v.found || !v.has || !hostcfg::ParseWord(v.text,host))return;
     const std::uint64_t mine=TerrainDestructFingerprint();
-    if(host.terrain==mine) {
+    const bool missingPhysics=(host.features&hostcfg::kStateBuildingPhysics) && !BuildingHooksReady();
+    if(host.terrain==mine && !missingPhysics) {
         terrainVerdict=kTerrainOk;
         Log("ROOMPACK the host's terrain dig data is this machine's (%016llX)",static_cast<unsigned long long>(mine));
         return;
     }
     guest.terrainRefused=true;
+    if(missingPhysics) {
+        terrainVerdict=kTerrainRefused;
+        guest.terrainHost=host.terrain;
+        Log("ROOMPACK guest could not install the building physics required by the host: leaving the room");
+        return;
+    }
     guest.terrainHost=host.terrain;
     terrainVerdict=kTerrainRefused;
     Log("ROOMPACK the host's terrain dig data %016llX is not this machine's %016llX: leaving the room",
@@ -366,6 +374,9 @@ void GuestAfter(unsigned char* room) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){ done=false; }
     Log("ROOMPACK the room left the stock way (OnRequest_Exit's Yes)%s",done ? "" : ": FAULTED");
     if(guest.follow==Follow::refused)Explain(guest.target,guest.admission,InstalledMissionPack(guest.target));
+    else if(guest.terrainHost==TerrainDestructFingerprint() && !BuildingHooksReady())
+        notice::Post("room-building-physics",L"全军出击：已退出联机房间",
+                     L"开房者启用了建筑物理，本机未能加载对应功能。请核对游戏版本和插件后再联机。",0);
     else ExplainTerrain(guest.terrainHost,TerrainDestructFingerprint());
 }
 

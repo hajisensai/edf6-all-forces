@@ -34,7 +34,7 @@ inline constexpr std::uint8_t kVersion=1;
 // The room's member attribute (EDF6Coop: at most 999 bytes, printable ASCII) holds "<serial hex>;<code>": a code at
 // most this long fits it with its serial.
 inline constexpr std::size_t kCodeMost=960;
-inline constexpr std::size_t kSupportMost=192;   // loadout_store.h kLoadoutSaveMost: a switch writes at most this many
+inline constexpr std::size_t kSupportMost=192;   // support entries in the shared preset-code format
 inline constexpr std::size_t kStringMost=kClasses*kSlots+2*kSupportMost;
 
 enum class Error : std::uint8_t { none, notFound, version, malformed, checksum, invalid };

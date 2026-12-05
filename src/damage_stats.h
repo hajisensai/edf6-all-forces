@@ -55,7 +55,8 @@ inline void SetName(Name& n,const wchar_t* text) noexcept { wcsncpy_s(n.text,tex
 // (compared whole, a long weapon name would open a new row with every hit).
 inline bool SameName(const Name& n,const wchar_t* text) noexcept { return std::wcsncmp(n.text,text ? text : L"",kNameLen-1)==0; }
 
-constexpr int kSources=96,kTargets=96;   // each table's last two rows are "other": the friendly side's, the rest's
+constexpr int kNamedRows=94;
+constexpr int kSources=kNamedRows+2,kTargets=kNamedRows+3; // targets also have a neutral "other"
 constexpr int kBuckets=120;              // the timeline's columns
 constexpr std::uint32_t kFirstBucketMs=5000;   // 5 s each to start with (10 min); doubled as often as it fills
 
@@ -126,26 +127,28 @@ inline void Clear(Book& b) noexcept {
     b.time.spanMs=kFirstBucketMs;
 }
 
-// The row of `rows` (`n` in use of `most`) `match` finds, a new one (`fill` names it) while there is room, else one of
-// the last two, "other" (`others` fills both once): the friendly side's (most-2) when `friendly`, the rest's (most-1). One
-// "other" for both sides would put an enemy's overflow into the friendly tabs and a friend's into the enemies'.
+// Once all named rows are occupied, reserve the remaining rows for the distinct groups used by the HUD.
 template<class Row,class Match,class Fill,class Others>
-int Slot(Row* rows,int& n,int most,bool friendly,Match&& match,Fill&& fill,Others&& others) noexcept {
-    for(int i=0;i<n && i<most-2;++i)if(match(rows[i]))return i;
-    if(n<most-2){fill(rows[n]);return n++;}
-    if(n<most){others(rows[most-2],rows[most-1]);n=most;}
-    return friendly ? most-2 : most-1;
+int Slot(Row* rows,int& n,int most,int overflow,Match&& match,Fill&& fill,Others&& others) noexcept {
+    for(int i=0;i<n && i<kNamedRows;++i)if(match(rows[i]))return i;
+    if(n<kNamedRows){fill(rows[n]);return n++;}
+    if(n<most){others(rows+kNamedRows);n=most;}
+    return kNamedRows+overflow;
 }
 inline int SourceOf(Book& b,Side side,const wchar_t* name,const wchar_t* other) noexcept {
-    return Slot(b.source,b.sources,kSources,Friendly(side),[&](const Source& s){return s.side==side && SameName(s.name,name);},
+    return Slot(b.source,b.sources,kSources,Friendly(side) ? 0 : 1,[&](const Source& s){return s.side==side && SameName(s.name,name);},
                 [&](Source& s){SetName(s.name,name);s.side=side;},
-                [&](Source& f,Source& e){SetName(f.name,other);f.side=Side::ally;SetName(e.name,other);e.side=Side::enemy;});
+                [&](Source* tail){SetName(tail[0].name,other);tail[0].side=Side::ally;
+                                  SetName(tail[1].name,other);tail[1].side=Side::enemy;});
 }
 inline int TargetOf(Book& b,Group group,const wchar_t* name,const wchar_t* other) noexcept {
-    // A full table's overflow of neutral targets goes to the friendly "other" row (not the enemies': it is no enemy).
-    return Slot(b.target,b.targets,kTargets,!Enemy(group),[&](const Target& t){return t.group==group && SameName(t.name,name);},
+    const int overflow=Enemy(group) ? 2 : Neutral(group) ? 1 : 0;
+    return Slot(b.target,b.targets,kTargets,overflow,[&](const Target& t){return t.group==group && SameName(t.name,name);},
                 [&](Target& t){SetName(t.name,name);t.group=group;},
-                [&](Target& f,Target& e){SetName(f.name,other);f.group=Group::ally;SetName(e.name,other);e.group=Group::enemy;});
+                [&](Target* tail){
+                    constexpr Group groups[]={Group::ally,Group::neutral,Group::enemy};
+                    for(int i=0;i<3;++i){SetName(tail[i].name,other);tail[i].group=groups[i];}
+                });
 }
 
 // A source's timeline row follows the timeline's span: when it doubles, every row is halved with it.

@@ -25,7 +25,6 @@ bool PvpAttachSupportPlan(const support_net::Plan& plan,const ObjRef* refs,unsig
 }
 void PvpForgetSupportObject(const ObjRef& ref) noexcept {if(ref.obj)++routePvpForgotten;}
 namespace {bool supportSessionActive=true;}
-support::Policy SupportMissionPolicy() noexcept {return {support::Environment::normal,false};}
 int SupportAirCallCount() noexcept{return 21;}
 const wchar_t* SupportAirCallName(int) noexcept{return L"air";}
 const wchar_t* SupportAirCallKey(int) noexcept{return L"AIR";}

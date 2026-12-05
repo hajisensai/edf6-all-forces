@@ -25,7 +25,7 @@ constexpr int MenuClassOf(SupportWeapon k) noexcept {
 // --- The unified model file (docs/unified-model-re.md; pylib/menu_model.py) ---
 // The preview shows a unit from the very file the battle loads: each carries the keys only the menu reads, and the
 // hook on the menu's model load (room_preview.cpp MenuModelLoad) makes the menu read kMenuModelKey where the battle
-// reads animation_model (the one key both read with different values). No menu-only model file exists.
+// reads animation_model (the one key both read with different values). Ground hull descriptors are derived separately since other tools own their battle files.
 inline constexpr const wchar_t* kMenuModelKey=L"menu_animation_model";
 inline constexpr std::uint16_t kDocClassic=0,kDocDsgo=2;   // doc variant tags (+0x10) whose member lookup the hook asks
 // The support soldiers' AI templates (tools/support_loadout.py KINDS; src/support_soldier.cpp kBodies), SupportWeapon
@@ -85,6 +85,10 @@ inline std::size_t VehicleFileOf(VehicleBody body,const VehicleLoadout& load,boo
     const int hull=IsGroundBody(body) && load.On() && GroundValid(load.ground,GroundFamilyOfBody(body)) ? GroundHullOf(load.ground) : -1;
     const wchar_t* name=hull>=0 ? kGroundHulls[hull].file :
         load.On() && VehicleVariantFile(load,variant,sizeof(variant)/sizeof(variant[0])) ? variant : row->base;
+    // Ground hulls may be written by optics/vehicle installers as battle-only descriptors.
+    // The preview worker requires soldier_weapon_slot even for a model with no visible hand.
+    if(IsGroundBody(body))
+        return detail::Join(out,capacity,{path ? L"app:/object/edf6vc_menu_" : L"OBJECT\\EDF6VC_MENU_",name},path);
     return path ? detail::Join(out,capacity,{L"app:/object/",name},true) : detail::Join(out,capacity,{L"OBJECT\\",name},false);
 }
 // The body's base file (no loadout).
@@ -93,7 +97,7 @@ inline std::size_t VehicleFileOf(VehicleBody body,bool path,wchar_t* out,std::si
 }
 
 // The WeaponTable rows (WEAPON/WEAPONTABLE.SGO names, looked up at run time by 0xE1BA0) the menu hangs on the model in
-// place of the AI weapons (docs/room-3d-preview-re.md §5; the leaders' LAZR02 / IZNR02 / TB02 look as the 01s). The
+// place of the AI weapons (docs/room-3d-preview-re.md 搂5; the leaders' LAZR02 / IZNR02 / TB02 look as the 01s). The
 // menu shows the selected pair (Desc +0x50 = 0).
 inline constexpr int kDescWeaponsMost=6;
 struct MenuWeapons { int count; const wchar_t* name[2]; };
@@ -168,20 +172,22 @@ inline constexpr std::size_t kDescPath=0x0,kDescModelType=0x20,kDescColour0=0x24
 // The outfit the soldier's Desc carries: no player outfit, so the HQ's own colour messages (msg 5 for the player's
 // class / outfit) and msg 6's outfit test never take the soldier for the player. It is only compared (0x93C21A).
 inline constexpr std::int32_t kSentinelOutfit=0x56430000;   // 'VC'
+inline constexpr std::int32_t kVehicleOutfit=kSentinelOutfit+1;
 struct DescOverride {
     std::int32_t cls=kRangerClass;
+    std::int32_t outfit=kSentinelOutfit;
     Rgba colour[2]{};
     std::int32_t weaponCount=0;
     std::int32_t weapon[kDescWeaponsMost]{};
 };
 // Every field but the path (the caller assigns that with the game's wstring::assign); weapons past the count untouched.
 inline void RewriteDesc(unsigned char* desc,const DescOverride& o) noexcept {
-    const std::int32_t outfit=kSentinelOutfit,selected=0;
+    const std::int32_t selected=0;
     const std::int32_t count=o.weaponCount<0 ? 0 : o.weaponCount>kDescWeaponsMost ? kDescWeaponsMost : o.weaponCount;
     std::memcpy(desc+kDescModelType,&o.cls,4);
     std::memcpy(desc+kDescColour0,o.colour[0].v,16);
     std::memcpy(desc+kDescColour1,o.colour[1].v,16);
-    std::memcpy(desc+kDescOutfit,&outfit,4);
+    std::memcpy(desc+kDescOutfit,&o.outfit,4);
     std::memcpy(desc+kDescWeaponCount,&count,4);
     std::memcpy(desc+kDescClass,&o.cls,4);
     std::memcpy(desc+kDescSelected,&selected,4);
@@ -199,12 +205,14 @@ template<class Row> DescOverride OverrideOf(SupportWeapon kind,bool leader,const
     return o;
 }
 
-// A vehicle's override: the Ranger class number (the renderer's class only picks the weapons' grip, and there are none),
-// no weapons; its colours are the menu's channels, which a vehicle's materials do not take (they stay as the model has
-// them).
-inline DescOverride VehicleOverride() noexcept {
+// The native build always constructs a hand model for a Ranger and the animation setup reads its document.
+// Seed that slot with a known model. The loaded outfit identifies the vehicle when the view poses and draws it.
+inline DescOverride VehicleOverride(std::int32_t rifleRow) noexcept {
     DescOverride o;
     o.cls=kRangerClass;
+    o.outfit=kVehicleOutfit;
+    o.weaponCount=1;
+    o.weapon[0]=rifleRow;
     o.colour[0]=kRangerStock.c[0];o.colour[1]=kRangerStock.c[1];
     return o;
 }

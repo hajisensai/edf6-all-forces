@@ -223,7 +223,7 @@ class HectorWeapon:
     bullet: str               # BULLET_DONORS key; 'none': a shield, it fires nothing
     speed: float = 0.0        # per frame
     alive: float = 1.0        # frames
-    damage: float | None = None   # coefficient of the level (see hector_damage); None: bullet_custom_param[1]
+    damage: float | None = 0.0   # base damage at s=1; None: the 401 cannon reads bullet_custom_param[1]
     radius: tuple[float, float] = (0.0, 0.0)   # explosion radius at level 1 and at the cap (equal: a constant)
     spread: float = 0.0       # radians, the entry's fire.accuracy
     count: float = 1.0        # bullets per attack (fire.count)
@@ -244,23 +244,21 @@ BULLET_DONORS: dict[str, tuple[str, str]] = {
 # capped at 17, spread 0.1), gatling and launcher; 401: rocket cannon (RocketBullet01, 10/frame, 120 frames, 40s, blast
 # 30), gatling (spread max(0.05, 0.1 - (s-1)/30), at s = 1 0.1) and launcher; the 401 shield fires nothing.
 # Gatling: SolidBullet02 every 3 frames, 2.05/frame, 60 frames, 2.5s; its bullet_custom_param is the spread shape.
-# Launcher: a salvo of RocketBullet01 (300 frames), one every max(4, 31 - floor(s)) frames = 30 at s = 1; its blast
-# (30) and its speed (10) are the cannon rocket's here, NOT 4.1's: EDF41.exe's launcher class (0x226D70..0x226F9D)
-# writes speed 0.5 + 0.1 s = 0.6 (+0x744), blast 0.3 s + 5 = 5.3 (+0x750) and damage (20 + (s - 1) x 5) x difficulty
-# (+0x74C) -- left for a play-balance change of its own (testhub leftover on the PR that found it).
+# Launchers (301: 0x226D70, 401: 0x2297F0) fire for 300 frames, at speed 0.5 + 0.1s with blast 5 + 0.3s.
+# At s=1 each does 20 base damage, gaining 5 per s for the 301 and 6 for the 401. The 401 cannon is a different rocket.
 HECTOR_WEAPONS: dict[tuple[str, str], HectorWeapon] = {
     ('301', 'C'): HectorWeapon('Hector301_Cannon', 'HECTOR301_CANNON.SGO', 'Hector301cannon.mdb', 'plasma',
-                               0.8, 1800.0, 40.0, (8.0, 17.0), 0.1, 1.0, 1.0),
+                               0.8 + 0.0225 * (1.0 + 0.1 - 0.8), 1800.0, 40.0, (8.0, 17.0), 0.1, 1.0, 1.0),
     ('301', 'G'): HectorWeapon('Hector301_Gatling', 'HECTOR301_GATLING.SGO', 'Hector301Gatling.mdb', 'solid',
                                2.05, 60.0, 2.5, (0.0, 0.0), 0.1, 100.0, 3.0),
     ('301', 'L'): HectorWeapon('Hector301_Launcher', 'HECTOR301_LAUNCHER.SGO', 'Hector301Launcher.mdb', 'rocket',
-                               10.0, 300.0, None, (30.0, 30.0), 0.0, 6.0, 30.0),
+                               0.6, 300.0, 20.0, (5.3, 5.3), 0.0, 6.0, 30.0),
     ('401', 'C'): HectorWeapon('Hector401_Cannon', 'HECTOR401_CANNON.SGO', 'Hector401Cannon.mdb', 'rocket',
                                10.0, 120.0, None, (30.0, 30.0), 0.0, 1.0, 1.0),
     ('401', 'G'): HectorWeapon('Hector401_Gatling', 'HECTOR401_GATLING.SGO', 'Hector401Gatling.mdb', 'solid',
                                2.05, 60.0, 2.5, (0.0, 0.0), 0.1, 100.0, 3.0),
     ('401', 'L'): HectorWeapon('Hector401_Launcher', 'HECTOR401_LAUNCHER.SGO', 'Hector401Launcher.mdb', 'rocket',
-                               10.0, 300.0, None, (30.0, 30.0), 0.0, 6.0, 30.0),
+                               0.6, 300.0, 20.0, (5.3, 5.3), 0.0, 6.0, 30.0),
     ('401', 'S'): HectorWeapon('Hector401_Shield', 'HECTOR401_SHIELD.SGO', 'Hector401shield.mdb', 'none'),
 }
 
@@ -3517,15 +3515,19 @@ def level_product(coef: float) -> dsgo.Blob:
 
 
 def level_lerp(lo: float, hi: float, full_at: float) -> dsgo.Blob:
-    """lerp(lo, hi, min(V11 / full_at, 1)): the function 0x80000006 EDF6's bullets use for lerp(a, b, t) (colour,
-    blast radius: constant, constant, variable, call), its t made from V11 with the multiply (7) and min (8) the
-    level clamp `V11 1 max 29 min` uses."""
+    """lerp(lo, hi, saturate(V11 / full_at)). EDF6's table at 0x6F370 supplies saturate (5) and lerp (6)."""
     body = struct.pack('<IdIdIdIII', 1, lo, 1, hi, 1, 1.0 / full_at, 3, 11, 7)
-    body += struct.pack('<IdIIII', 1, 1.0, 8, 4, 0x80000006, 0)
+    body += struct.pack('<IIIII', 4, 0x80000005, 4, 0x80000006, 0)
     return dsgo.Blob(body, 4)
 
 
-def hector_bullet(games: 'Games', w: HectorWeapon, damage: float, custom: list[float], hit_se: str) -> dsgo.Node:
+def level_affine(at_one: float, step: float) -> dsgo.Blob:
+    """4.1's value at s=1, plus step for every additional level. EDF6 lerp itself does not clamp t."""
+    return dsgo.Blob(struct.pack('<IdIdIIIII', 1, at_one - step, 1, at_one, 3, 11, 4, 0x80000006, 0), 4)
+
+
+def hector_bullet(games: 'Games', w: HectorWeapon, hp_ratio: float, custom: list[float],
+                  weapon_range: float, hit_se: str) -> dsgo.Node:
     """The bullet node of one Hector gun: the donor bullet (BULLET_DONORS) with 4.1's speed, lifetime, damage and
     blast. `custom` is the weapon SGO's bullet_custom_param. hit_se is the template's own: the donors' cue names are
     in sound banks the Hector does not load."""
@@ -3534,13 +3536,22 @@ def hector_bullet(games: 'Games', w: HectorWeapon, damage: float, custom: list[f
     bullet.set('speed', w.speed or 1.0)
     bullet.set('alive_time', w.alive)
     bullet.set('hit_se', hit_se)
-    dmg = level_product(damage)
+    damage = w.damage if w.damage is not None else custom[1]
+    dmg = level_product(damage * hp_ratio)
     lo, hi = w.radius
     if w.bullet == 'rocket':
-        bullet.set('_base_damage', dmg)
-        bullet.get('damage').items[0] = dmg      # [1] and [2] are the donor's caps on it
-        bullet.set('explosion_radius', lo)
-        size, hit_adjust, color = HECTOR_ROCKET_LOOK['cannon' if w.cls.endswith('_Cannon') else 'launcher']
+        # Grand Mother's difficulty array references node 116 of its own file. In Hector that slot is TurnSpeed[1].
+        # EDF6 0x548F80 reads scalar damage on every difficulty; the port uses the Hector's own level curve.
+        remove_key(bullet, '_base_damage')
+        launcher = w.cls.endswith('_Launcher')
+        if launcher:
+            dmg = level_affine(damage * hp_ratio, (5.0 if w.cls == 'Hector301_Launcher' else 6.0) * hp_ratio)
+            bullet.set('speed', level_affine(w.speed, 0.1))
+            bullet.set('explosion_radius', level_affine(lo, 0.3))
+        else:
+            bullet.set('explosion_radius', lo)
+        bullet.set('damage', dmg)
+        size, hit_adjust, color = HECTOR_ROCKET_LOOK['launcher' if launcher else 'cannon']
         bullet.set('size', size)
         if hit_adjust is not None:
             bullet.set('hit_size_adjust', hit_adjust)
@@ -3551,13 +3562,21 @@ def hector_bullet(games: 'Games', w: HectorWeapon, damage: float, custom: list[f
         bullet.set('damage', dmg)
         bullet.set('size', HECTOR_BULLET_SIZE[w.cls])
         if w.bullet == 'plasma':
+            bullet.set('speed', level_affine(w.speed, 0.0225))
             bullet.set('explosion_radius', level_lerp(lo, hi, (hi - lo) / 0.45))
             bullet.set('gravity_factor', 0.0)    # 4.1's plasma flies straight
             bullet.set('color', dsgo.Node([float(x) for x in HECTOR_PLASMA_COLOR]))
+            # Both engines read the positional mode and trail lifetime. EDF6's optional density/grain lifetime
+            # default to 0.5 / 16 (0x25B650), matching the fixed 4.1 settings (0x18D001 / 0x18C523).
+            bullet.set('custom_parameter', dsgo.Node(custom))
         else:
             bullet.set('explosion_radius', 0.0)
             if w.bullet == 'solid':
                 bullet.set('custom_parameter', dsgo.Node([float(x) for x in custom]))
+                bullet.set('color', dsgo.Node([0.5, 0.5, 2.0, 1.0]))  # 301 0x2263A7, 401 0x228B62
+    if w.bullet != 'plasma':
+        # Native gun-battery range override (0x6D2100); the MG donor's V278 only has meaning in the donor file.
+        bullet.set('custom_range', weapon_range)
     return bullet
 
 
@@ -3568,9 +3587,9 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
     charge / fire effect; the charge sound only on a cannon): the plugin draws 4.1's look (HECTOR_FX) at the muzzle,
     `muzzles` (each gun's locator z on its arm bone).
     The weapon SGOs (in `files`: the closure holds them until prune) are checked against the table and give
-    hector_weapon_range and bullet_custom_param. Damage: 4.1's coefficient times (this object's HP / 4.1's HP)
-    -- the same HP, durability is a key both have and 4.1's wins -- so the ratio of a hit to the HP is 4.1's;
-    that V11 here is the s of 4.1 (level / 10) is an assumption."""
+    hector_weapon_range and bullet_custom_param. Damage is scaled to this object's HP / 4.1's HP. Node V11 in
+    these files is game_object_level: EDF6 0x54E88F..0x54E8BE stores the adjusted level divided by 10 there,
+    the same unit as s in EDF41.exe's weapon constructors."""
     arms = mine['hector_weapon']
     entries = out.get('gun_control').items
     hit_se = entries[0].get('gun_battery').get('bullet').get('hit_se')
@@ -3586,12 +3605,9 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
         if weapon['xgs_scene_object_class'] != w.cls:
             raise ValueError(f'{w.sgo}: class {weapon["xgs_scene_object_class"]}, not {w.cls}')
         custom = [num(x) for x in weapon.get('bullet_custom_param', [])]
-        if w.bullet == 'none':
-            coef = 0.0       # a shield: its entry is kept (the class needs a muzzle per entry) and hurts nothing
-        else:
-            coef = w.damage if w.damage is not None else custom[1]
+        weapon_range = num(weapon.get('hector_weapon_range', 0.0))
         battery = entry.get('gun_battery')
-        battery.set('bullet', hector_bullet(games, w, coef * hp_ratio, custom, hit_se))
+        battery.set('bullet', hector_bullet(games, w, hp_ratio, custom, weapon_range, hit_se))
         set_path(battery, 'charge/time', HECTOR_CHARGE.get(w.cls, 1.0))
         kind, glow = HECTOR_FX[w.cls]
         remove_key(battery, 'effect_arc')
@@ -3612,8 +3628,8 @@ def hector_fire(games: 'Games', files: dict[str, bytes], mine: dict, out: dsgo.N
         fire.set('interval', w.interval)
         if w.spread:
             fire.set('accuracy', w.spread)
-        ranges.append(num(weapon.get('hector_weapon_range', 0.0)))
-        reach = max(reach, ranges[-1])
+        ranges.append(weapon_range)
+        reach = max(reach, weapon_range)
     set_path(out, 'AiSettings/gun_attack/range', reach)
     # What Berserker's keys cannot say, for the plugin (src/edf41ai.cpp reads this key through the game's SGO accessors;
     # the class never looks it up): each arm's own range (4.1 starts only the arms that reach the target), whether the

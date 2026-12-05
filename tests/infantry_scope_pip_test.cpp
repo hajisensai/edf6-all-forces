@@ -12,7 +12,16 @@
 //    a mis-sized lens view, a lens view with no main view before it: nothing; a partial viewport refuses until the
 //    mission's reset.
 // Not the game: the real frame order, the native post stage and the look are for the game (docs/scope-pip-re.md §7).
+// Keep one logical render frame at one time. A WARP readback may otherwise block
+// long enough for the just-drawn cue to expire before the test inspects it.
+#include <Windows.h>
+namespace {
+ULONGLONG frameTimeMs=10000;
+ULONGLONG FrameTimeMs() noexcept { return frameTimeMs; }
+}
+#define GetTickCount64 FrameTimeMs
 #include "../src/infantryscope.cpp"
+#undef GetTickCount64
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cstdio>
@@ -91,7 +100,7 @@ void CameraChecks() {
     for(unsigned char* c:{camera,otherCamera}){Put<float>(c,kCamZoom,kZoom);Put<float>(c,kCamFov,scopepip::kBaseFov);}
     Put<const void*>(camera,kCamTarget,soldier);Put<const void*>(otherCamera,kCamTarget,stranger);
     config.enabled=true;config.infantryScope=2;lensHooked.store(true);
-    const ULONGLONG now=GetTickCount64();
+    const ULONGLONG now=FrameTimeMs();
 
     Open(now);
     wantedCamera=nullptr;wantedFov=0.0f;
@@ -105,7 +114,7 @@ void CameraChecks() {
     Check(!Lens(),"no lens drew yet: the HUD does not frame one");
 
     // The lens drew: the HUD frames it with the scope's FOV, the camera keeps the frame unmagnified past the probation.
-    lensAt.store(GetTickCount64());lensShown.store(true);lensShownFov.store(kStockFov);
+    lensAt.store(FrameTimeMs());lensShown.store(true);lensShownFov.store(kStockFov);
     float fov=0.0f;
     Check(Lens(&fov) && fov==kStockFov,"the lens drew: the HUD frames it, the reticle at the scope's FOV");
     lensShown.store(false);
@@ -129,7 +138,7 @@ void CameraChecks() {
     }
 
     // The no-target branch writes nothing: this hook's own write is retracted before it.
-    Open(now);lensAt.store(GetTickCount64());
+    Open(now);lensAt.store(FrameTimeMs());
     Check(Step(camera)==scopepip::kBaseFov,"unmagnified again");
     Publish(Published{});stockWrites=false;
     Check(Step(camera)==kStockFov,"scope gone, no-target step: the hook's own pi/4 retracted");
@@ -150,12 +159,12 @@ void CameraChecks() {
     lensRefused.store(true);Check(Step(camera)==kStockFov && !Lens(),"a refused surface: the stock zoom, no lens framed");
     ResetInfantryScope();
     Check(!lensRefused.load() && lensAt.load()==0,"the mission's reset tries the lens again");
-    Open(GetTickCount64());lensAt.store(GetTickCount64());lensShown.store(true);lensShownFov.store(kStockFov);
+    Open(FrameTimeMs());lensAt.store(FrameTimeMs());lensShown.store(true);lensShownFov.store(kStockFov);
     lensViewRefused=true;
     Check(Step(camera)==kStockFov && !Lens(),"a refused lens view (split screen, viewport 3 in use): the stock zoom, no lens framed");
     ResetInfantryScope();
     Check(!lensViewRefused,"the mission's reset tries the lens view again");
-    Open(GetTickCount64());
+    Open(FrameTimeMs());
     Check(Step(camera)==scopepip::kBaseFov,"...and the next scope is unmagnified again");
     config.enabled=false;Check(Step(camera)==kStockFov,"the plugin off: the stock zoom");
     config.enabled=true;
@@ -227,7 +236,7 @@ int WorldEndChecks() {
     project(mainView,scopepip::kBaseFov);project(lensView,lensFov);project(shadowView,scopepip::kBaseFov);
     ResetInfantryScope();
     config.enabled=true;config.infantryScope=2;lensHooked.store(true);
-    Open(GetTickCount64());
+    Open(FrameTimeMs());
     Check(Step(camera)==scopepip::kBaseFov,"the camera left the frame unmagnified");
     Check(!InfantryScopeNow(nullptr),"the PiP warm-up never draws the full-screen eyepiece");
     Check(InfantryScopeLensOwner(lensView)==soldier,"the magnified view omits its scope owner's body");
@@ -302,8 +311,8 @@ int WorldEndChecks() {
     // A stall past the lens's freshness (a pause, a hitch): the camera keeps the frame unmagnified and the next frame
     // draws the lens again.
     {
-        Published p=Read();p.openedAt=GetTickCount64()-10*scopepip::kProbationMs;Publish(p);
-        lensAt.store(GetTickCount64()-10*scopepip::kLensFreshMs);
+        Published p=Read();p.openedAt=FrameTimeMs()-10*scopepip::kProbationMs;Publish(p);
+        lensAt.store(FrameTimeMs()-10*scopepip::kLensFreshMs);
         Check(Step(camera)==scopepip::kBaseFov && !Lens(),"stalled: unmagnified, no lens framed yet");
         frame(mainView,g.lens);
         Check(Lens() && g.Read(g.main)!=g.main.start,"...the next frame draws the lens again, the HUD frames it");
@@ -322,7 +331,7 @@ int WorldEndChecks() {
         InfantryScopeLensCommand(g.context.Get());
     }
     Check(lensRefused.load() && g.Read(g.main)==g.main.start,"a partial viewport: refused, nothing drawn");
-    Open(GetTickCount64());
+    Open(FrameTimeMs());
     Check(Step(camera)==kStockFov && !Lens(),"refused: the stock zoom, the whole-screen eyepiece");
     ResetInfantryScope();
     Check(!lensRefused.load(),"the mission's reset clears the refusal");
@@ -336,15 +345,15 @@ int WorldEndChecks() {
 void StepChecks() {
     config.enabled=true;config.infantryScope=1;
     stepfresh::See(100);
-    Open(GetTickCount64());
-    Sleep(260);   // a slow frame (stress: 204 ms a frame): wall time passes, no step does
+    Open(FrameTimeMs());
+    frameTimeMs+=260;   // a slow frame (stress: 204 ms a frame): wall time passes, no step does
     Check(InfantryScopeNow(nullptr),"a step slower than the old 200 ms window: the cue holds");
     stepfresh::See(100+stepfresh::kEveryStep);
     Check(InfantryScopeNow(nullptr),"the next steps (their frame not run yet): it holds");
     stepfresh::See(101+stepfresh::kEveryStep);
     Check(!InfantryScopeNow(nullptr),"the soldier's frame stopped publishing: gone");
     stepfresh::See(200);
-    Open(GetTickCount64());
+    Open(FrameTimeMs());
     paused=true;
     Check(!InfantryScopeNow(nullptr),"the pause menu (steps stopped, the stamp still current): gone at once");
     paused=false;

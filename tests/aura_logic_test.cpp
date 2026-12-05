@@ -174,46 +174,8 @@ int main() {
     for(int i=0;i<kKinds;++i)for(int j=i+1;j<kKinds;++j)
         Check(std::wcsncmp(kMarkers[i],kMarkers[j],16)!=0,"markers apart within 16 characters");
     for(int i=0;i<kKinds;++i)Check(std::wcslen(kMarkers[i])<=16,"a marker within 16 characters");
-
-    // Units with an aura of their own (kUnitAuras): every marker, the trucks' and the units', within the 16 characters
-    // and apart within them; their kind and radius, the trucks' the ini's.
-    for(int i=0;i<kMarkerCount;++i) {
-        Check(MarkerBone(i)!=nullptr && std::wcslen(MarkerBone(i))<=kBoneCompare,"every marker within 16 characters");
-        for(int j=i+1;j<kMarkerCount;++j)
-            Check(std::wcsncmp(MarkerBone(i),MarkerBone(j),kBoneCompare)!=0,"every marker apart within 16 characters");
-    }
-    Check(MarkerBone(-1)==nullptr && MarkerBone(kMarkerCount)==nullptr,"no marker out of the table");
-    for(int i=0;i<kKinds;++i)
-        Check(MarkerKind(i)==static_cast<Kind>(i) && Near(MarkerRadius(i,60.0f),60.0f) && MarkerBone(i)==kMarkers[i],
-              "a truck's marker: its kind, the ini's radius");
-    {
-        // The X-Morph anti-air tank: repair, its HealthGiverDef's 30 m whatever the ini's AuraRadius.
-        int tank=-1;
-        for(int i=kKinds;i<kMarkerCount;++i)if(std::wcscmp(MarkerBone(i),L"edf6vc_xm_repair")==0)tank=i;
-        Check(tank>=kKinds,"the anti-air tank's marker is a unit's");
-        Check(MarkerKind(tank)==Kind::repair,"the anti-air tank repairs");
-        Check(Near(MarkerRadius(tank,60.0f),30.0f) && Near(MarkerRadius(tank,200.0f),30.0f),"its radius is its own 30 m");
-        // A damaged friend 25 m off is repaired, 35 m off not (a truck of the ini's 60 m would reach both); with a repair
-        // truck over it too the strongest share stands, not the sum.
-        const Source unit=At(MarkerKind(tank),0,0,MarkerRadius(tank,60.0f),0.02f);
-        const float nearPos[3]={25.0f,0.0f,0.0f},farPos[3]={35.0f,0.0f,0.0f};
-        Check(Near(Select(&unit,1,nearPos,1).repair,0.02f),"25 m from the tank: repaired");
-        Check(Select(&unit,1,farPos,1).kinds==0,"35 m from the tank: not");
-        Check(Select(&unit,1,nearPos,2).kinds==0,"another side 25 m off: not");
-        const Source both[]={unit,At(Kind::repair,0,0,60,0.05f)};
-        Check(Near(Select(both,2,nearPos,1).repair,0.05f),"the tank and a repair truck: the strongest, not the sum");
-        // HP back on the friend's own machine: 2%/s of 1000 HP over half a second, within its max.
-        float healed=0.0f;
-        Check(Near(Heal(400.0f,0.0f,1000.0f,0.02f,0.5f,&healed),410.0f) && Near(healed,10.0f),"the tank's share heals");
-        Check(Near(Heal(995.0f,0.0f,1000.0f,0.02f,0.5f,&healed),1000.0f) && Near(healed,5.0f),"never past the max");
-        // On the wire as any source: its 30 m comes back as sent (AFAU v1, no new field).
-        Msg m{};m.count=2;m.sources[0]=unit;m.sources[1]=At(Kind::command,100,0,60,0.3f);
-        unsigned char bytes[kWire];
-        Msg back{};
-        Check(Encode(m,bytes,sizeof(bytes)) && Decode(bytes,sizeof(bytes),back),"the tank's aura goes over the wire");
-        Check(back.count==2 && back.sources[0].kind==Kind::repair && Near(back.sources[0].radius,30.0f) &&
-              Near(back.sources[1].radius,60.0f) && Same(m,back),"each source's own radius comes back");
-    }
+    for(const auto* marker:kMarkers)
+        Check(std::wcsncmp(marker,L"edf6vc_xm_repair",16)!=0,"the old anti-air tank model cannot activate a truck aura");
 
     std::printf("aura_logic: %d checks passed\n",checks);
     return 0;

@@ -127,7 +127,7 @@ def main() -> int:
     steps = table[table.index('constexpr VehicleEntry kVehicleSteps[]={'):]
     steps = steps[:steps.index('\n};')]
     for fn in ('DreadnoughtFrame', 'DreadnoughtInput'):
-        if not re.search(rf'\{{VP::\w+,Id::kDreadnought,&Vehicle<&{fn}>', steps):
+        if not re.search(rf'\{{VP::\w+,Id::kDreadnought,PROFILE_WRAPPED\(Vehicle,{fn}\)', steps):
             fail(f'module_table.h kVehicleSteps: {fn} not under the dreadnought module (its own fault id)')
     if not re.search(r'M\(kDreadnought,"dreadnought",', table):
         fail('module_table.h: no dreadnought module named "dreadnought"')

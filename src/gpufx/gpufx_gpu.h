@@ -6,6 +6,7 @@
 #include "gpufx_shapes.h"
 #include "gpufx_sim.h"
 #include "gpufx_trail.h"
+#include "../terrain_scars.h"
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -95,6 +96,7 @@ struct Batch {
 };
 
 struct ViewParams {
+    const scars::Visible* scars=nullptr;
     float view[16];    // world -> view, row vectors (Commander view+0x20)
     float proj[16];    // view -> clip, row vectors (Commander view+0x60)
     float sunWorld[3]{0.35f,0.8f,0.45f};   // towards the sun (normalised by the renderer)

@@ -2,6 +2,8 @@
 // 槽位与 SoldierInit 规则一致、名字齐全）；小表上的折叠 / 展开、持有 / 上限 / 重复 / 槽位判定、搜索（全半角、大小写）、
 // 来源与收藏筛选、NEW / UP 标记、光标移动与重建后归位、收藏读写、属性格式（同原版 0xD9B80）与对比；以及在整份生成数据上随机筛选后列表的不变式。
 #include "../src/weapon_list_logic.h"
+#include "../src/weapon_drop_band.h"
+#include "../src/mission_armor_floor.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
@@ -17,6 +19,38 @@ void Check(bool ok,const char* why) {
     if(!ok){std::fprintf(stderr,"FAIL %s\n",why);std::exit(1);}
 }
 using namespace crew::wlist;
+
+void PreviousMissionDrops() {
+    using namespace crew::wequip;
+    DropBand band{};
+    const float hard[]={0.1f,2.0f,0.25f};
+    Check(PreviousDropBand(0,147,hard,band) && band.low==0.0f && band.high==hard[0],"first mission uses its own drops");
+    Check(PreviousDropBand(1,147,hard,band) && band.high==hard[0],"second mission uses the first mission");
+    Check(PreviousDropBand(2,3,hard,band) && band.high==0.5f*(2.0f-0.1f)+0.1f &&
+          band.low==band.high-0.25f && band.starBonus==(2.0f-0.1f)*0.05f,"last mission uses the previous midpoint and starred allowance");
+    const float dlc[]={1.05f,1.30f,0.20f};
+    Check(PreviousDropBand(0,1,dlc,band) && band.high==dlc[0] && band.starBonus==0.05f,"single mission and DLC star minimum");
+    Check(!PreviousDropBand(-1,2,dlc,band) && !PreviousDropBand(2,2,dlc,band) &&
+          !PreviousDropBand(0,0,dlc,band),"no previous drops for an invalid mission");
+}
+
+void ArmorFloor() {
+    using crew::missionarmor::EffectivePoints;
+    Check(EffectivePoints(3,-1,200.0f,0.5f)==3,"unlimited rooms retain the player's choice");
+    Check(EffectivePoints(0,100,200.0f,0.5f)==0,"base class HP already reaches this floor");
+    // 200 + 0.5 * 5003 = 2701.5 HP. Displayed maximum 2701, floor 541.
+    Check(EffectivePoints(0,5003,200.0f,0.5f)==682,"low armor reaches one fifth of class HP");
+    Check(EffectivePoints(681,5003,200.0f,0.5f)==682,"previous pickup is half a point short");
+    Check(EffectivePoints(683,5003,200.0f,0.5f)==683,"above the minimum keeps selected HP");
+    Check(EffectivePoints(9000,5003,200.0f,0.5f)==5003,"native maximum still applies");
+    Check(EffectivePoints(0,5003,100.0f,0.5f)==842,"a different class base changes the floor");
+    Check(EffectivePoints(8,0,100.0f,0.5f)==0,"zero pickup cap preserves class base HP");
+    // Stock online story, last Hard mission: 5000 pickups; Ranger and Wing Diver.
+    const unsigned ranger=EffectivePoints(0,5000,200.0f,0.56f);
+    const unsigned wing=EffectivePoints(0,5000,150.0f,0.35f);
+    Check(static_cast<int>(200.0f+0.56f*ranger)==600 && static_cast<int>(150.0f+0.35f*wing)==380,
+          "original class curves give a different displayed HP floor in the same mission");
+}
 
 void Generated() {
     std::set<std::wstring> ids;
@@ -54,6 +88,32 @@ void Generated() {
     Check(idx.size()==std::size(kWeaponRows) && *idx.begin()==0 && *idx.rbegin()==int(std::size(kWeaponRows))-1,
           "table indices are 0..n-1");
     Check(ids.count(L"AssultRifle01") && ids.count(L"aWeapon001"),"stock rows present");
+    std::map<std::wstring_view,const WeaponRowInfo*> byId;
+    for(const auto& row:kWeaponRows)byId.emplace(row.id,&row);
+    std::set<std::wstring_view> customNames;
+    for(const auto& pair:kVehicleRequestAliases) {
+        const auto* alias=byId.at(pair.alias);
+        const auto* source=byId.at(pair.source);
+        customNames.emplace(alias->name[1]);
+        Check(alias->index>=kWeaponSeriesStockRows && source->index<kWeaponSeriesStockRows &&
+              alias->slots==source->slots && alias->cls==source->cls && alias->category==source->category &&
+              alias->level==source->level,"custom request uses the source's class, vehicle slot and level");
+        const wchar_t* prefixes[]={L"Custom ",L"自定义·",L"自訂·",L"カスタム・"};
+        for(int lang=0;lang<kNameLangs;++lang)
+            Check(std::wstring_view(alias->name[lang]).find(prefixes[lang])==0,"custom request has localized prefix");
+    }
+    Check(customNames==std::set<std::wstring_view>{L"自定义·机甲",L"自定义·地面载具",L"自定义·深渊爬行战车"},
+          "backend request rows expose exactly the three equipment names");
+    const auto catalog=Catalog::BuildGenerated([&](const wchar_t* id){return byId.at(id)->index;});
+    const int selected=byId.at(L"EDF6VC_CUSTOM_EWEAPON418")->index;
+    Loadout loadout;loadout.owned=[&](int row){return row==selected;};
+    Filter filter;filter.cls=2;filter.slot=4;filter.showUnowned=true;
+    int shown=0;
+    for(const auto& line:BuildList(catalog,loadout,filter,{})) {
+        if(line.kind!=LineKind::weapon || !(catalog.entries[line.entry].flags&kRowCustomRequest))continue;
+        Check(line.row==selected,"Show Unowned must not expose inactive custom templates");++shown;
+    }
+    Check(shown==1,"the active tank is a single equipment entry");
     // Fencer 主武器槽可重复，其余不可（SoldierInit 第 4 项）。
     Check(rules[{3,0}]->allowDuplicate && !rules[{3,4}]->allowDuplicate && !rules[{0,0}]->allowDuplicate,"dup rules");
 }
@@ -401,6 +461,8 @@ void Fuzz() {
 }  // namespace
 
 int main() {
+    PreviousMissionDrops();
+    ArmorFloor();
     Generated();
     Lists();
     RawRows();

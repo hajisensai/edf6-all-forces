@@ -47,6 +47,7 @@ from typing import Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+from custom_request_names import display_name as custom_request_name  # noqa: E402
 import dsgo  # noqa: E402
 import ledger  # noqa: E402
 import ground_parts  # noqa: E402
@@ -1084,7 +1085,7 @@ def install(root: str, files: dict[str, bytes], keep: list[str] = ()) -> list[st
             if ledger.key(rel) not in before:
                 led.need(OWNER, rel)
             continue
-        paths.append(led.put(OWNER, rel, data))
+        led.put(OWNER, rel, data, written=paths)
     needed = _need_pylons(led, files)
     led.release(OWNER, sorted(before - {ledger.key(rel) for rel in files} - needed))
     return paths
@@ -1297,7 +1298,7 @@ def describe_mech(m: mech_parts.Mech) -> str:
     core = mech_parts.CORE_BY[m.core or req.core]
     slots = [tr(mech_parts.SLOT_LABELS[i][1], mech_parts.SLOT_LABELS[i][0]) + ' '
              + (_mech_label(mech_parts.WEAPON_BY[t]) if t else tr('空', 'empty')) for i, t in enumerate(m.weapons)]
-    return tr('，', ', ').join([tr('底座 ', 'request ') + _mech_label(req), tr('机体 ', 'frame ') + _mech_label(frame), *slots,
+    return tr('，', ', ').join([tr('配装模板 ', 'template ') + _mech_label(req), tr('机体 ', 'frame ') + _mech_label(frame), *slots,
                                tr('核心 ', 'core ') + _mech_label(core)])
 
 
@@ -1310,10 +1311,11 @@ def edit_mech(text: str, key: str, ask: Callable[[str], str]) -> str:
     m = l.mech if l is not None else None
     changed = False
     while True:
-        print(f'  {vehicle_label(key)}: ' + (describe_mech(m) if m else tr('（原版）', '(stock)')))
-        pick = ask(tr('r 换底座请求；f 机体；1-4 武器槽（右臂 / 左臂 / 右肩 / 左肩）；c 核心；s 恢复原版；回车保存并返回：',
-                      'r request; f frame; 1-4 a weapon slot (right arm / left arm / right shoulder / left shoulder); c core; '
-                      's back to stock; Enter to save and go back: ')).strip().lower()
+        name = custom_request_name('SC' if is_zh() else 'EN', 'mech')
+        print(f'  {name}: ' + (describe_mech(m) if m else tr('（未配置）', '(not configured)')))
+        pick = ask(tr('r 换配装模板；f 机体；1-4 武器槽（右臂 / 左臂 / 右肩 / 左肩）；c 核心；s 清除配装；回车保存并返回：',
+                      'r template; f frame; 1-4 a weapon slot (right arm / left arm / right shoulder / left shoulder); c core; '
+                      's clear loadout; Enter to save and go back: ')).strip().lower()
         if not pick:
             if changed and m:
                 text = put(text, 'SupportVehicle_' + key, mech_parts.format_mech(m))
@@ -1324,7 +1326,7 @@ def edit_mech(text: str, key: str, ask: Callable[[str], str]) -> str:
                 return put(text, 'SupportVehicle_' + key, '')
             if pick == 'r':
                 token = _pick(ask, [(r.token, f'{_mech_label(r)}  Lv{r.level:g}') for r in mech_parts.REQUESTS],
-                              tr('哪个请求（编号）：', 'Which request (number): '))
+                              tr('哪个配装模板（编号）：', 'Which loadout template (number): '))
                 req = mech_parts.REQUEST_BY[token]
                 if m is None:
                     m = mech_parts.Mech(token, weapons=tuple('' if s == mech_parts.NONE else s for s in req.slots))
@@ -1338,7 +1340,7 @@ def edit_mech(text: str, key: str, ask: Callable[[str], str]) -> str:
                 changed = True
                 continue
             if m is None:
-                raise Invalid(tr('先选底座请求（r）', 'pick the request first (r)'))
+                raise Invalid(tr('先选配装模板（r）', 'pick the loadout template first (r)'))
             req = mech_parts.REQUEST_BY[m.request]
             if pick == 'f':
                 options = [('', tr('（请求自己的）', '(the request\'s own)'))] + [(f.token, _mech_label(f)) for f in mech_parts.FRAMES]
@@ -1373,7 +1375,7 @@ def describe_ground(g: ground_parts.Ground) -> str:
     slots = [tr(names[i][1], names[i][0]) + ' '
              + (_mech_label(ground_parts.WEAPON_BY[g.weapon_in(i)]) if g.weapon_in(i) else tr('空', 'empty'))
              for i in range(ground_parts.SLOT_COUNT) if h.slots[i]]
-    return tr('，', ', ').join([tr('底座 ', 'request ') + _mech_label(req), tr('车体 ', 'hull ') + _mech_label(h), *slots,
+    return tr('，', ', ').join([tr('配装模板 ', 'template ') + _mech_label(req), tr('车体 ', 'hull ') + _mech_label(h), *slots,
                                tr('引擎 ', 'engine ') + _mech_label(e)])
 
 
@@ -1389,9 +1391,10 @@ def edit_ground(text: str, key: str, ask: Callable[[str], str]) -> str:
     g = l.ground if l is not None else None
     changed = False
     while True:
-        print(f'  {vehicle_label(key)}: ' + (describe_ground(g) if g else tr('（原版）', '(stock)')))
-        pick = ask(tr('r 换底座请求；h 车体；1-4 武器槽；e 引擎；s 恢复原版；回车保存并返回：',
-                      'r request; h hull; 1-4 a weapon slot; e engine; s back to stock; Enter to save and go back: ')).strip().lower()
+        name = custom_request_name('SC' if is_zh() else 'EN', family)
+        print(f'  {name}: ' + (describe_ground(g) if g else tr('（未配置）', '(not configured)')))
+        pick = ask(tr('r 换配装模板；h 车体；1-4 武器槽；e 引擎；s 清除配装；回车保存并返回：',
+                      'r template; h hull; 1-4 a weapon slot; e engine; s clear loadout; Enter to save and go back: ')).strip().lower()
         if not pick:
             if changed and g:
                 text = put(text, 'SupportVehicle_' + key, ground_parts.format_ground(g))
@@ -1403,7 +1406,7 @@ def edit_ground(text: str, key: str, ask: Callable[[str], str]) -> str:
             if pick == 'r':
                 token = _pick(ask, [(r.token, f'{_mech_label(r)}  Lv{r.level:g}') for r in ground_parts.REQUESTS
                                     if ground_parts.family_of(r) == family],
-                              tr('哪个请求（编号）：', 'Which request (number): '))
+                              tr('哪个配装模板（编号）：', 'Which loadout template (number): '))
                 req = ground_parts.REQUEST_BY[token]
                 if g is None:
                     g = ground_parts.stock(req)
@@ -1417,7 +1420,7 @@ def edit_ground(text: str, key: str, ask: Callable[[str], str]) -> str:
                 changed = True
                 continue
             if g is None:
-                raise Invalid(tr('先选底座请求（r）', 'pick the request first (r)'))
+                raise Invalid(tr('先选配装模板（r）', 'pick the loadout template first (r)'))
             req = ground_parts.REQUEST_BY[g.request]
             if pick == 'h':
                 options = [('', tr('（请求自己的）', '(the request\'s own)'))] + [

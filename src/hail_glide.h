@@ -9,18 +9,16 @@
 // Causes: (1) the ferry aimed straight at the entry (its lead shrank to nothing as it closed), so it arrived there
 // misaligned with no room to turn and turned at the final's height; (2) the aim had no descent limit and no ground
 // margin but a 30 m floor clamp of the aim's vertical (kCatchFloor), far too late for 50-110 m/s of sink.
-// So: the ferry first flies to a point kTurnRoom out behind the entry, then inbound along the final's line; every leg
+// The ferry joins a downwind leg and turns onto the runway heading before the final's entry. Every leg
 // descends at most kFerryDescent / kFinalDescent, keeps kFloor over the ground under it while ferrying (sinking no
 // faster than its clearance allows within kReact s), and a sink that would breach that floor within kReact s flies
 // wings level up first (the turn waits).
 #pragma once
 #include "pjet_handling.h"
 #include <cmath>
+#include <initializer_list>
 
 namespace crew::hail {
-constexpr float kTurnRoom=1200.0f;      // m: the outer point behind the final's entry (a 116 m/s turn at 2 g is ~700 m across)
-constexpr float kInboundAlign=0.7f;     // cosine: a track this close to the final's line is inbound already
-constexpr float kInboundLead=450.0f;    // m: the inbound leg aims this far past the entry along the line
 constexpr float kFerryDescent=0.14f;    // the steepest slope the ferry descends (~8 deg)
 constexpr float kFinalDescent=0.12f;    // the steepest on the final (its glide is 0.07)
 constexpr float kFinalSink=0.08f;       // on the final the descent may always be this slope (the glide, landing)
@@ -31,79 +29,71 @@ constexpr float kLevelTurn=0.5f;        // cosine: a goal further off the track 
 
 inline float FlatLen(float x,float z) noexcept { return std::sqrt(x*x+z*z); }
 
-// The ferry leg's goal: the outer point behind the entry until near it or already lined up, then the final's line a lead
-// ahead of its own place along it (pursuit onto the line), both at the entry's height.
-// `d` the strip's unit heading; `radius` its level turn's radius (TurnRadius): the outer point lies OuterRoom behind
-// the entry and the lead is kLeadTurns of it (at least kInboundLead, InboundLead), so the pursuit settles on the line
-// instead of circling it. `inbound` is the leg's state (playerjet_board.inc keeps it as the phase
-// kHailInbound): once inbound it stays so until it has passed the entry (then round to the outer point again); without
-// it a wide turn left the inbound zone and swapped goals for ever.
-// The lead (2026-11-30): the turn about the outer point leaves the wing ~2 radii off the line, and a pursuit a lead L
-// ahead closes that offset by e per L flown, while the final takes it only within an absolute kMissSide / 2 (75 m).
-// At 1.5 radii a B-52 (turns of 1280 m, ~4 radii of inbound leg) still stood ~200 m off at the entry, went round and
-// round until the hail ran out (22% of the sweep). A pursuit's path bends at most 0.385 / L (its heading atan(off / L)),
-// within the wing's 1 / radius from L = 0.385 radii: 0.75 keeps twice that margin.
-// The outer point's room (OuterRoom): the inbound leg that closing needs, kTurnIn radii for the turn onto it plus
-// L x ln(2 radii / kLinedUp), at least kTurnRoom. It stood a fixed 4 radii back until 2026-11-30: with the lead at
-// 0.75 a fighter's leg needs ~2.6 radii (turns of 609 m: 0.5 + 0.75 x ln(16)), and with the outer point's 2 radii
-// from the walls no +-4000 m map held its approach any more. kTurnIn from the map units (tools/hail_glide_check.cpp):
-// at 0.3 a fighter lands 1224 of 1536 hails, at 0 740 of 1792 (the leg too short to line up); at 0.5 every one.
-constexpr float kLeadTurns=0.75f,kNearTurns=1.5f,kTurnedOnto=0.3f;
-constexpr float kLinedUp=75.0f;         // m off the line the final takes (playerjet_board.inc kMissSide / 2, FinalReady)
-constexpr float kTurnIn=0.5f;           // radii of the inbound leg its turn onto the line takes
-inline float InboundLead(float radius) noexcept { return std::fmax(kInboundLead,kLeadTurns*radius); }
-inline float OuterRoom(float radius) noexcept {
-    const float closing=InboundLead(radius)*std::log(std::fmax(2.0f*radius/kLinedUp,1.0f));
-    return std::fmax(kTurnRoom,kTurnIn*radius+closing);
-}
-
-// Whether the approach fits the map (PlanPattern). 2026-10-09 16:53 a gunship hailed on a map whose walls stand at
-// +-1600 m flew for its outer point 1500 m (the final) + 4 turn radii (2.7 km) behind the touchdown, far past the wall:
-// the wall turned it back, it flew at the point again, 4 minutes along the wall at z -1600 until the hail ran out
-// ("一直在降落"). The strip search never asked whether its approach fits the map. Now it must, within `box` (x / z): the
-// final's entry kFinalLength out half a turn radius inside, the outer point (as FerryGoal places it, at the ferry's
-// turn radius `radius`) kOuterMargin radii inside: it flies over it and circles back to it, a turn's diameter on (at
-// 1.5 radii fighters went 72 m, gunships 32 m past a +-4000 m map's wall; at 2 the closest came within 8 m). `room`: the furthest the outer point may stand
-// behind the entry inside the box (FerryGoal never sets it further back, however fast it flies).
+// A downwind leg runs parallel to the final, followed by a half circle and a straight
+// intercept of the glide. The strip search chooses the side with more clearance.
 struct Box { float lo[2],hi[2]; };
-struct Pattern { float room=0.0f; bool ok=false; };
-constexpr float kOuterMargin=2.0f;      // turn radii the outer point stands inside the box: it circles it, overshooting
-constexpr float kFinalLength=1500.0f;   // playerjet_board.inc's final (its glide from 105 m)
-inline bool InBox(const Box& b,float x,float z,float margin) noexcept {
-    return x>=b.lo[0]+margin && x<=b.hi[0]-margin && z>=b.lo[1]+margin && z<=b.hi[1]-margin;
+struct Pattern {
+    float radius=0.0f;     // turn radius flown between the two parallel legs
+    float straight=0.0f;   // from the exit tangent to the final's entry
+    float side=1.0f;       // which side of the inbound track the downwind leg occupies
+    bool ok=false;
+};
+constexpr float kFinalLength=1500.0f;
+inline float BoxRoom(const Box& b,float x,float z) noexcept {
+    return std::fmin(std::fmin(x-b.lo[0],b.hi[0]-x),std::fmin(z-b.lo[1],b.hi[1]-z));
 }
+inline bool InBox(const Box& b,float x,float z,float margin) noexcept { return BoxRoom(b,x,z)>=margin; }
 inline Pattern PlanPattern(const float* touch,const float* d,float radius,const Box& box) noexcept {
-    Pattern p;
-    const float entry[2]={touch[0]-d[0]*kFinalLength,touch[2]-d[2]*kFinalLength};
-    if(!InBox(box,entry[0],entry[1],0.5f*radius))return p;
-    // How far back from the entry along -d the box holds a point `radius` inside it.
-    float most=1e9f;
-    for(int a=0;a<2;++a) {
-        const float back=-(a ? d[2] : d[0]),at=entry[a],lo=box.lo[a]+kOuterMargin*radius,hi=box.hi[a]-kOuterMargin*radius;
-        if(back>1e-4f)most=std::fmin(most,(hi-at)/back);
-        else if(back< -1e-4f)most=std::fmin(most,(lo-at)/back);
+    Pattern best;
+    // Reserve steering authority for cross-track errors while following the arc. Allow one
+    // further turn radius for a wing acquiring the downwind leg with a bank or excess speed.
+    const float r=1.15f*radius;
+    const float straight=std::fmax(800.0f,1.2f*r);
+    const float endX=touch[0]-d[0]*(kFinalLength+straight);
+    const float endZ=touch[2]-d[2]*(kFinalLength+straight);
+    if(!InBox(box,touch[0],touch[2],0.0f))return best;
+    float bestRoom=-1.0f;
+    for(const float side:{1.0f,-1.0f}) {
+        const float dx=side*d[2]*r,dz=-side*d[0]*r;
+        const float circle=BoxRoom(box,endX+dx,endZ+dz)-r;
+        const float downwind=BoxRoom(box,touch[0]+2.0f*dx,touch[2]+2.0f*dz);
+        const float clear=std::fmin(circle,downwind);
+        if(clear>=1.05f*radius && clear>bestRoom) {
+            best={r,straight,side,true};
+            bestRoom=clear;
+        }
     }
-    const float room=OuterRoom(radius);
-    if(most<room)return p;
-    p.room=most;p.ok=true;return p;
+    return best;
 }
-
-// `roomMost`: the pattern's room (PlanPattern): the outer point never stands further back than that.
-inline void FerryGoal(const float* pos,const float* track,const float* entry,const float* d,float roomMost,float radius,
+inline void FerryGoal(const float* pos,const float* track,const float* entry,const float* d,const Pattern& pattern,
                       bool& inbound,float* goal) noexcept {
-    const float room=std::fmin(OuterRoom(radius),roomMost),lead=InboundLead(radius);
-    const float outer[3]={entry[0]-d[0]*room,entry[1],entry[2]-d[2]*room};
-    const float toOuter=FlatLen(pos[0]-outer[0],pos[2]-outer[2]);
-    const float along=(pos[0]-entry[0])*d[0]+(pos[2]-entry[2])*d[2];   // < 0: before the entry
-    const float tl=FlatLen(track[0],track[2]);
-    const float align=tl>1e-3f ? (track[0]*d[0]+track[2]*d[2])/tl : 0.0f;
-    // Inbound once heading along the line, or turned at least partly onto it near the outer point (it gets there
-    // heading away from the strip and turns about it: pursuing the line before that turn crossed it steeply).
-    if(!inbound && along< -radius && (align>kInboundAlign || (toOuter<kNearTurns*radius && align>kTurnedOnto)))inbound=true;
-    else if(inbound && along>0.0f)inbound=false;
-    const float ahead=along+lead;   // past the entry too: the final takes over within kFinalOn of it, lined up
-    if(inbound){goal[0]=entry[0]+d[0]*ahead;goal[1]=entry[1];goal[2]=entry[2]+d[2]*ahead;}
-    else{goal[0]=outer[0];goal[1]=outer[1];goal[2]=outer[2];}
+    const float r=pattern.radius,arm=pattern.straight;
+    const float sx=pattern.side*d[2],sz=-pattern.side*d[0];
+    const float x=pos[0]-entry[0],z=pos[2]-entry[2];
+    const float along=x*d[0]+z*d[2],across=x*sx+z*sz;
+    const float align=track[0]*d[0]+track[2]*d[2];
+    const float lead=std::fmax(450.0f,0.75f*r);
+    if(inbound && along>0.0f)inbound=false;
+    if(along< -0.4f*r && align>0.6f && std::fabs(across)<r)inbound=true;
+    float aimAlong=along+lead,aimAcross=0.0f;
+    if(!inbound && along>=-arm) {
+        aimAlong=along-lead;
+        aimAcross=2.0f*r;
+    } else if(!inbound) {
+        // Follow a point ahead on the semicircle. Beyond its exit tangent, extend the
+        // lookahead along the inbound line so the last part of the turn rolls out smoothly.
+        constexpr float pi=3.14159265f;
+        const float theta=std::atan2(-(along+arm),across-r)+0.75f;
+        if(theta<pi) {
+            aimAlong=-arm-r*std::sin(theta);
+            aimAcross=r*(1.0f+std::cos(theta));
+        } else {
+            aimAlong=-arm+r*(theta-pi);
+        }
+    }
+    goal[0]=entry[0]+aimAlong*d[0]+aimAcross*sx;
+    goal[1]=entry[1];
+    goal[2]=entry[2]+aimAlong*d[2]+aimAcross*sz;
 }
 // Whether a wing at `pos` by the final's entry (its glide point) is well inside the missed approach's bands (`high`
 // over, `low` under the slope, `side` off its line, `d` the strip's heading, `glide` the slope): the final may begin.

@@ -2,8 +2,7 @@
 // 新加的坦克，放空车，排除x系列）全弄成自定义和机甲一样，分成车体，武器/炮塔这样的，按类别来，车辆是车辆的，蜘蛛车是蜘蛛车的"):
 // the parts (src/ground_parts.inc, generated from pylib/ground_parts.py) and the rules. Pure, no game, no Windows.
 // support_loadout.h parses SupportVehicle_OWN_GROUND / OWN_CRAWLER into a GroundLoadout and packs it into the player
-// vehicle's 64-bit variant (GroundVariantBits); player_vehicle.cpp swaps a call of the base request for the generated
-// vehicle, as for the mech.
+// vehicle's 64-bit variant (GroundVariantBits). The dedicated equipment requests this generated vehicle.
 //   SupportVehicle_OWN_GROUND=<request>,<hull>,<slot 1>,<slot 2>,<slot 3>,<slot 4>,<engine>
 //   (- the request's own hull / engine; a - slot: the weapon there as it comes)
 // Two families never mixed: every request, hull, weapon and engine is a vehicle's or a crawler's. A hull, weapon or engine

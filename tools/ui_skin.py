@@ -99,7 +99,9 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
         return [], [f'原版界面贴图读取失败：{type(e).__name__}: {e}']
     if ledger.key(REL) in mine and sha256_file(led.disk(REL)) == sha256(data):
         return [], []
-    return [led.put(OWNER, REL, data)], []
+    written = []
+    led.put(OWNER, REL, data, written=written)
+    return written, []
 
 
 def remove(root: str) -> tuple[list[str], list[str]]:

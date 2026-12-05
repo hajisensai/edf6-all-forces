@@ -4,12 +4,12 @@
 // The host alone turns blasts into dig events; a guest never digs from a blast of its own (each machine would dig its own
 // craters, twice where both heard one), it applies the host's. An event is numbered per placed piece (its DESTRUCT
 // instance): a piece's ground is f(the map's data, its events in their order), and the pieces do not touch each other.
-// Everything rides one channel, magic TDIG version 4 (every message the 24-byte Head first):
+// Everything rides one channel, magic TDIG version 5 (every message the 24-byte Head first):
 //  - event (host -> all): one dig, as terraindig::Event (seq: the piece's running number);
 //  - hashes (host -> all, right after its mission's start and then every ini TerrainDestructHashSeconds; to one guest
 //    that says hello): the run (a round of no row when nothing is dug: a guest still learns the run is new) and each
 //    dug piece's (instance, seq, DepthsHash);
-//  - snapshot (host -> one): a piece's whole depth grid at a seq, in parts of at most kSnapshotRows points;
+//  - snapshot (host -> one): the removed layers and partial fracture of every touched voxel column at a seq;
 //  - request (guest -> host): "my piece `instance` at seq hashes other than yours / lacks events up to yours": the host
 //    answers with a snapshot;
 //  - hello (guest -> host, the guest's mission start; + u32 the run it left, 0: none): the host sends it what a joining
@@ -24,7 +24,7 @@
 // newer one heard while it loaded slower is not it), and from then on that run is refused: a guest that starts before
 // its host would otherwise take the host's still running last run again (its events in flight, a hello answered, a
 // join) and dig its craters back. Only a newer run is taken.
-// The room protocol (mod_room.h kAllForcesRoomProtocol 37) keeps every other build out of the room: no feature bits.
+// The room protocol (mod_room.h) keeps builds with incompatible excavation rules out of the room.
 #pragma once
 #include "terrain_destruct_logic.h"
 #include <cstddef>
@@ -37,7 +37,7 @@
 
 namespace terraindig::net {
 constexpr std::uint32_t kMagic=0x47494454;   // 'TDIG'
-constexpr std::uint32_t kVersion=4;   // 4: hello says the run the guest left
+constexpr std::uint32_t kVersion=5;   // 5: voxel columns, including damage to the next layer
 constexpr std::size_t kMaxPayload=1024;      // plugin_net::kMaxPayload (EDF6COOP_EXTENSION_MAX_PAYLOAD)
 enum class Kind : std::uint32_t { event=1, hashes=2, snapshot=3, request=4, hello=5 };
 constexpr std::size_t kHead=24;              // magic, version, u64 data, u32 run, u32 kind
@@ -45,11 +45,12 @@ constexpr std::size_t kEventMessage=kHead+kEventBytes;
 constexpr std::size_t kHashRow=16;           // u32 instance, u32 seq, u64 hash
 constexpr std::size_t kHashRows=(kMaxPayload-kHead-4)/kHashRow;
 constexpr std::size_t kSnapshotHead=kHead+20;   // + u32 instance, seq, total, first, count
-constexpr std::size_t kSnapshotRow=8;           // u32 Key, f32 depth
+constexpr std::size_t kSnapshotRow=8;           // u32 Key, u16 excavated layers, u16 fracture of next layer
 constexpr std::size_t kSnapshotRows=(kMaxPayload-kSnapshotHead)/kSnapshotRow;
 constexpr std::size_t kRequestMessage=kHead+8;
 constexpr std::size_t kHelloMessage=kHead+4;   // + u32 the run the guest left (0: none)
-constexpr std::uint32_t kMostSnapshotPoints=1u<<20;   // a piece's grid is at most 1024 x 1024 points dug
+// The native height field stores its sample count in a signed 32-bit integer. Only received parts allocate memory.
+constexpr std::uint32_t kMostSnapshotPoints=0x7fffffffu;
 constexpr std::size_t kMinMessage=kHead,kMaxMessage=kMaxPayload;
 static_assert(kEventMessage<=kMaxPayload && kHead+4+kHashRows*kHashRow<=kMaxPayload &&
               kSnapshotHead+kSnapshotRows*kSnapshotRow<=kMaxPayload,"TDIG messages fit one payload");
@@ -60,7 +61,8 @@ inline bool operator==(const RunKey& a,const RunKey& b) noexcept { return a.data
 inline bool operator!=(const RunKey& a,const RunKey& b) noexcept { return !(a==b); }
 
 struct HashRow { std::uint32_t instance=0,seq=0; std::uint64_t hash=0; };
-struct Part { std::uint32_t instance=0,seq=0,total=0,first=0; std::vector<std::pair<std::uint32_t,float>> rows; };
+using SnapshotRow=std::pair<std::uint32_t,VoxelColumn>;
+struct Part { std::uint32_t instance=0,seq=0,total=0,first=0; std::vector<SnapshotRow> rows; };
 struct Message {
     Kind kind=Kind::event;
     RunKey key;
@@ -81,7 +83,10 @@ inline Bytes Head(const RunKey& k,Kind kind,std::size_t size) {
 }
 inline void Put32(Bytes& b,std::size_t at,std::uint32_t v) noexcept { std::memcpy(b.data()+at,&v,4); }
 inline std::uint32_t Get32(const unsigned char* p,std::size_t at) noexcept { std::uint32_t v;std::memcpy(&v,p+at,4);return v; }
-inline bool GoodDepth(float d) noexcept { return d>0.0f && d<=kMaxDepth; }
+inline bool GoodColumn(const VoxelColumn& c) noexcept {
+    return (c.removed || c.fracture) && c.removed<=kVoxelLayers && c.fracture<256 &&
+           (c.removed<kVoxelLayers || !c.fracture);
+}
 }  // namespace detail
 
 inline Bytes EncodeEvent(const RunKey& k,const Event& e) {
@@ -112,7 +117,7 @@ inline std::vector<Bytes> EncodeHashes(const RunKey& k,const std::vector<HashRow
 }
 // A piece's whole grid in Key order (an empty grid is one part of no rows: the piece whole).
 inline std::vector<Bytes> EncodeSnapshot(const RunKey& k,std::uint32_t instance,std::uint32_t seq,const Depths& depths) {
-    std::vector<std::pair<std::uint32_t,float>> v(depths.begin(),depths.end());
+    std::vector<SnapshotRow> v(depths.begin(),depths.end());
     std::sort(v.begin(),v.end(),[](const auto& a,const auto& b){ return a.first<b.first; });
     std::vector<Bytes> out;
     std::size_t at=0;
@@ -123,7 +128,10 @@ inline std::vector<Bytes> EncodeSnapshot(const RunKey& k,std::uint32_t instance,
         detail::Put32(b,kHead+12,static_cast<std::uint32_t>(at));detail::Put32(b,kHead+16,static_cast<std::uint32_t>(n));
         for(std::size_t i=0;i<n;++i) {
             unsigned char* r=b.data()+kSnapshotHead+i*kSnapshotRow;
-            std::memcpy(r,&v[at+i].first,4);std::memcpy(r+4,&v[at+i].second,4);
+            const auto& row=v[at+i];
+            std::memcpy(r,&row.first,4);
+            std::memcpy(r+4,&row.second.removed,2);
+            std::memcpy(r+6,&row.second.fracture,2);
         }
         out.push_back(std::move(b));
         at+=n;
@@ -147,7 +155,7 @@ inline std::size_t SnapshotBytes(std::size_t points) noexcept {
     return parts*kSnapshotHead+points*kSnapshotRow;
 }
 
-// False: not a TDIG v4 message, or one whose sizes / values do not hold (dropped whole).
+// Only complete TDIG v5 messages with valid fields are accepted.
 inline bool Decode(const void* bytes,std::size_t size,Message& m) {
     const auto* p=static_cast<const unsigned char*>(bytes);
     if(!p || size<kHead || size>kMaxPayload || detail::Get32(p,0)!=kMagic || detail::Get32(p,4)!=kVersion)return false;
@@ -179,13 +187,17 @@ inline bool Decode(const void* bytes,std::size_t size,Message& m) {
         t.instance=detail::Get32(p,kHead);t.seq=detail::Get32(p,kHead+4);t.total=detail::Get32(p,kHead+8);
         t.first=detail::Get32(p,kHead+12);
         const std::uint32_t n=detail::Get32(p,kHead+16);
-        if(!t.seq || t.total>kMostSnapshotPoints || n>kSnapshotRows || size!=kSnapshotHead+static_cast<std::size_t>(n)*kSnapshotRow ||
-           static_cast<std::uint64_t>(t.first)+n>t.total || (t.total && !n) || (!t.total && t.first))return false;
+        if(!t.seq || t.total>kMostSnapshotPoints || t.first%kSnapshotRows || t.first>t.total ||
+           (t.total && t.first==t.total) || n!=std::min<std::size_t>(kSnapshotRows,t.total-t.first) ||
+           size!=kSnapshotHead+static_cast<std::size_t>(n)*kSnapshotRow)return false;
         t.rows.resize(n);
         for(std::uint32_t i=0;i<n;++i) {
             const unsigned char* r=p+kSnapshotHead+static_cast<std::size_t>(i)*kSnapshotRow;
-            std::memcpy(&t.rows[i].first,r,4);std::memcpy(&t.rows[i].second,r+4,4);
-            if(!detail::GoodDepth(t.rows[i].second))return false;
+            auto& row=t.rows[i];
+            std::memcpy(&row.first,r,4);
+            std::memcpy(&row.second.removed,r+4,2);
+            std::memcpy(&row.second.fracture,r+6,2);
+            if(!detail::GoodColumn(row.second) || (i && t.rows[i-1].first>=row.first))return false;
         }
         return true;
     }
@@ -240,6 +252,20 @@ public:
         Log& l=logs_[e.instance];
         if(e.seq==l.Head()+1)l.events.push_back(e);
     }
+    // A long firefight on the same ground needs only a sparse checkpoint and subsequent events. Amortize
+    // copying a large field over enough new events; a cold piece keeps its cheaper event history.
+    void Checkpoint(std::uint32_t instance,Applied& a,const Depths& depths) {
+        constexpr std::size_t minEvents=256;
+        if(a.epoch!=epoch_ || a.seq<minEvents)return;
+        auto it=logs_.find(instance);
+        if(it==logs_.end())return;
+        Log& l=it->second;
+        if(a.seq!=l.Head() || l.events.size()<std::max(minEvents,depths.size()/2))return;
+        l.base=depths;
+        l.baseSeq=a.seq;
+        a.gen=l.baseGen=++gens_;
+        std::vector<Event>{}.swap(l.events);
+    }
     // A guest: false for a repeat (already in, or covered by a snapshot).
     bool Take(const Event& e) {
         Log& l=logs_[e.instance];
@@ -271,7 +297,12 @@ public:
         if(it==logs_.end())return;
         const Log& l=it->second;
         if(l.baseGen && a.gen!=l.baseGen){set(l.base);a.gen=l.baseGen;a.seq=l.baseSeq;}
-        for(const Event& e:l.events)if(e.seq>a.seq){apply(e);a.seq=e.seq;}
+        // Called every frame, including after a long firefight. Visit only the unplayed suffix.
+        while(a.seq<l.Head()) {
+            const Event& e=l.events[a.seq-l.baseSeq];
+            apply(e);
+            a.seq=e.seq;
+        }
     }
 private:
     static void Drain(Log& l) {
@@ -292,20 +323,19 @@ public:
     // True with `out` filled when this part completes its piece's snapshot.
     bool Take(const Part& p,Depths& out) {
         Open& o=open_[p.instance];
-        if(o.seq!=p.seq || o.total!=p.total || o.got.size()!=p.total){o=Open{};o.seq=p.seq;o.total=p.total;o.got.assign(p.total,false);}
-        for(std::size_t i=0;i<p.rows.size();++i) {
-            const std::uint32_t at=p.first+static_cast<std::uint32_t>(i);
-            if(o.got[at])continue;
-            o.got[at]=true;++o.have;
-            o.depths[p.rows[i].first]=p.rows[i].second;
+        if(p.seq<o.seq)return false;   // a late fragment must not discard a newer in-flight snapshot
+        if(o.seq!=p.seq){o=Open{};o.seq=p.seq;o.total=p.total;}
+        if(o.total!=p.total || !o.received.insert(p.first).second)return false;
+        for(const SnapshotRow& row:p.rows) {
+            if(!o.depths.emplace(row).second){open_.erase(p.instance);return false;}
         }
-        if(o.have<o.total)return false;
+        if(o.depths.size()!=o.total)return false;
         out=std::move(o.depths);
         open_.erase(p.instance);
         return true;
     }
 private:
-    struct Open { std::uint32_t seq=0,total=0,have=0; std::vector<bool> got; Depths depths; };
+    struct Open { std::uint32_t seq=0,total=0; std::set<std::uint32_t> received; Depths depths; };
     std::map<std::uint32_t,Open> open_;
 };
 
@@ -390,15 +420,21 @@ public:
         if(!env_.Host())return;
         HostKey();
         for(const auto& e:ledger_.Logs()) {
-            const std::size_t n=e.second.events.size();
-            if(!n)continue;
+            const Ledger::Log& log=e.second;
+            if(!log.Head())continue;
+            const std::size_t n=log.events.size();
+            const std::size_t replayBytes=(log.baseSeq ? SnapshotBytes(log.base.size()) : 0)+EventsBytes(n);
             Applied a;Depths d;
-            if(env_.Snapshot(e.first,a,d) && a.epoch==ledger_.Epoch() && a.seq==e.second.Head() &&
-               SnapshotBytes(d.size())<EventsBytes(n)) {
+            if(n && env_.Snapshot(e.first,a,d) && a.epoch==ledger_.Epoch() && a.seq==log.Head() &&
+               SnapshotBytes(d.size())<replayBytes) {
                 for(const Bytes& b:EncodeSnapshot(ledger_.Of(),e.first,a.seq,d))env_.Send(peer,b);
                 ++stats_.joinSnapshots;
             } else {
-                for(const Event& x:e.second.events)env_.Send(peer,EncodeEvent(ledger_.Of(),x));
+                if(log.baseSeq) {
+                    for(const Bytes& b:EncodeSnapshot(ledger_.Of(),e.first,log.baseSeq,log.base))env_.Send(peer,b);
+                    ++stats_.joinSnapshots;
+                }
+                for(const Event& x:log.events)env_.Send(peer,EncodeEvent(ledger_.Of(),x));
                 stats_.joinEvents+=static_cast<std::uint32_t>(n);
             }
         }

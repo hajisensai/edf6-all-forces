@@ -1,7 +1,7 @@
 // Custom mech loadouts (docs/feature-2026-11-21-mech-custom.md; the player, 2026-11-21: "机甲弄成自定义化的 四个武器槽位+
 // 一个机体槽位+加一个核心"): the parts (src/mech_parts.inc, generated from pylib/mech_parts.py) and the rules. Pure, no game,
 // no Windows. support_loadout.h parses SupportVehicle_OWN_MECH into a MechLoadout and packs it into the player vehicle's
-// 64-bit variant (MechVariantBits); player_vehicle.cpp swaps a call of the base request for the generated mech.
+// 64-bit variant (MechVariantBits); player_vehicle.cpp delivers it for the dedicated custom mech equipment.
 //   SupportVehicle_OWN_MECH=<request>,<frame>,<right arm>,<left arm>,<right shoulder>,<left shoulder>,<core>
 //   (- an empty weapon slot; the frame / core: the request's own)
 // A weapon or core is never above the request's level (the lowest level of the stock requests carrying it).

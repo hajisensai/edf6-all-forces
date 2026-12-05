@@ -590,6 +590,22 @@
    ],
    "scripts": []
   },
+  "building_sync": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
+  },
+  "building_voxel_motion": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "bullet_expand_cull": {
    "labels": [
     "plugin-core",
@@ -1556,6 +1572,27 @@
     "plugin-support"
    ],
    "scripts": []
+  },
+  "custom_request_assets": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_custom_request_assets.py",
+    "tools/terrain_check.py"
+   ]
   },
   "damage_stats_check": {
    "labels": [
@@ -4304,6 +4341,7 @@
   },
   "gpufx_gpu": {
    "labels": [
+    "plugin-core",
     "plugin-hud",
     "plugin-native",
     "test-data"
@@ -4410,6 +4448,16 @@
    "scripts": [
     "tests/ground_parts_test.py"
    ]
+  },
+  "ground_scorch": {
+   "labels": [
+    "plugin-air",
+    "plugin-core",
+    "plugin-native",
+    "plugin-net",
+    "plugin-support"
+   ],
+   "scripts": []
   },
   "ground_snap_check": {
    "labels": [
@@ -6534,6 +6582,26 @@
    ],
    "scripts": [
     "tests/npc_vehicle_ai_native_audit.py"
+   ]
+  },
+  "nvmd": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_nvmd.py",
+    "tools/terrain_check.py"
    ]
   },
   "object_net": {
@@ -9356,6 +9424,13 @@
    ],
    "scripts": []
   },
+  "terrain_grass": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "terrain_shader_native": {
    "labels": [
     "autoturret-tools",
@@ -10309,6 +10384,7 @@
     "misc",
     "native-codec",
     "plugin-core",
+    "plugin-hud",
     "plugin-net",
     "pylib-model",
     "test-data",
@@ -12594,6 +12670,7 @@
   },
   "edf41_calls_real": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -12601,6 +12678,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -14770,6 +14848,7 @@
   },
   "edf41_weapons_convert_real": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -15442,6 +15521,7 @@
   },
   "edf5_weapons_match_developers": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -15449,6 +15529,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -18788,6 +18869,7 @@
   },
   "ported_assets_bundled": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -18795,6 +18877,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -18918,6 +19001,7 @@
   },
   "ported_weapon_locators_fit_real": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -18925,6 +19009,7 @@
     "misc",
     "native-codec",
     "pylib-model",
+    "testrange",
     "tools-misc",
     "worldmap"
    ],
@@ -18953,6 +19038,7 @@
   },
   "ported_weapons_registry_current": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",

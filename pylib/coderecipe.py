@@ -117,8 +117,13 @@ def environment() -> dict[str, Any]:
     """What a build's result also depends on beyond its code and inputs: the interpreter, numpy (the fitting's
     numerics) and the native helpers (pylib/edf6native.py) the build calls."""
     import edf6native
-    import numpy
+    try:
+        import numpy
+    except ModuleNotFoundError as error:
+        if error.name != 'numpy':
+            raise
+        numpy = None  # standalone AutoTurret builds its SGOs and five text tables with the standard library
     from modfiles import sha256_file
     dll = edf6native.path()
-    return {'python': sys.version, 'numpy': numpy.__version__,
+    return {'python': sys.version, 'numpy': None if numpy is None else numpy.__version__,
             'native': sha256_file(dll) if os.path.isfile(dll) else None}

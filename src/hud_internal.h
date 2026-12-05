@@ -94,7 +94,8 @@ using TextFreeFn=void(__fastcall*)(void*);
 // constants unless the font's +0x30 has bit 0 (§1.1, §1.2, §5.2). Any of these off: 2D labels only.
 constexpr std::size_t kRendererCore=0x18,kCoreProjection=0x2F0,kCoreView=0x330,kFontOwnFlags=0x30;
 
-inline bool quadOk=false,textOk=false,uiOk=false,worldTextOk=false;
+inline bool quadOk=false,textOk=false,uiOk=false,worldTextOk=false,mapGlyphsOk=false;
+constexpr unsigned kPrimeGlyph=0x1139740;
 
 // --- What the game thread gathers (HudSee) and publishes (HudPublish) ---
 // A vehicle's readout is listed while HudSee saw it in the last steps (step_fresh.h: its input runs every step; one it
@@ -212,6 +213,8 @@ void MeasureAll(Text& t,Line* lines,int n) noexcept;
 // one row: a text that must wrap is laid by its caller as two lines (MapScreen's band). Kept inside, its centre height.
 void FitLine(Text* text,Line& row,float left,float right,bool shrink=true) noexcept;
 void DrawAll(Text& t,const Line* lines,int n) noexcept;
+void WarmMapText(Text& t) noexcept;
+void RememberMapText(Text& t,const Line* lines,int n) noexcept;
 void FreeText(Text& t) noexcept;
 // A world point on the screen as this HUD pass shows it (screen_view.h): through `vp` (the frame's view), moved into the
 // scope's lens when the picture in the picture shows it there (worldLens); false off the screen, behind the camera or

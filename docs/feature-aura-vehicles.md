@@ -15,25 +15,6 @@
 
 这些键都在 `EDF6VehicleCrew.ini` 里，`plugin.cpp` 读取时会钳到合法范围。
 
-## 单位自带的光环（X-Morph 防空坦克的友军修理）
-
-拍板台 pr444-ba94495d（PR #339 / #444 第二波新机制「友军修理」）：X-Morph 防空坦克在原作里给 30 米内的友军修理
-（`entities/units/ground/medium_tank_aa.ent` 的 `BehaviourComp` → `HealthGiverDef`：`radius "30.000"`、`give_time "1.000"`）。
-现在它和维修车走同一套光环：
-
-- **识别**：模型根骨骼下多一根标记骨骼 `edf6vc_xm_repair`（`pylib/xm_units.py` 的 `Unit.repair = 30.0` 与 `REPAIR_MARKER`；
-  `tools/make_tracked_combat.py` 的 `authored()` 用 `repair_marked` 加在最后一根骨骼的位置，原有骨骼序号都不动，`check()` 要求
-  会修理的单位有它、其他单位没有）。插件端 `src/aura_logic.h` 的 `kUnitAuras` 登记「骨骼、种类、半径」，`aura.cpp` 的
-  `MarkerOf` 依次比对卡车的三根和单位的这根。
-- **半径**用原作的 30 米（`aura::MarkerRadius`），不跟 `AuraRadius`；**强度**用维修车同一个 `AuraRepairShare`（默认每秒 2%）。
-  原作是每秒按受修单位各自的 `on_health_give_percentage`（3%~66%，按 X-Morph 自己的单位定）回一次，EDF 的友军不是那些单位，
-  所以统一按光环的比例连续回复。
-- **何时生效、谁受益、叠加**和卡车一样：车没毁且有人驾驶或停着；同阵营士兵 / NPC / 玩家 / 载具；和维修车同时罩住时取较强的一份，不相加。
-- **联机**：仍是房主判定、AFAU 下发。每个源本来就带自己的半径，线格式（v1）不变，所以**房间协议号不变**；
-  回血仍只在拥有者那台机器写 HP，并把回复量加进原生 HP 差值累加器 `+0x5B4`，由 slot 40（`0x54CBE0`）发给其他副本：
-  它在 `0x54CD06` 取整数部分发出、发成功后只减去发出的整数（小数留到下一帧），所以各机数值相差不到 1 点。
-- 总开关同样是 `AuraVehicles`。HUD 的范围圈按源自己的半径画（30 米），「光环」块显示「维修 x%/秒」。
-
 ## 规则（`src/aura_logic.h`，纯逻辑）
 
 - **何时生效**：车没毁，并且满足下面任一条件：
@@ -114,7 +95,6 @@
 ## 测试
 
 - `aura_logic`（`tests/aura_logic_test.cpp`）覆盖以下内容：
-  - 单位标记：全部标记在 16 字符内且互不相同；防空坦克是维修、半径固定 30 米；25 米内回血、35 米外不回；与维修车同时取较强；30 米半径经 AFAU 往返不变；
   - 生效条件（驾驶 / 停车 / 移动中无人驾驶 / 车已毁）；
   - 半径和阵营筛选；
   - 同类取最高、异类共存；
@@ -122,7 +102,6 @@
   - ReloadType 2 不补；
   - AFAU 编解码、越界拒收、发送节奏、静默超时。
 - `aura_vehicles_guard`（`tests/aura_vehicles_guard.py`）：
-  - `kUnitAuras` 的维修标记与 `xm_units.REPAIR_MARKER` 一致，每个会修理的 X-Morph 单位是车体类、半径与 `kUnitAuras` 一致，`make_tracked_combat` 加标记并校验；
   - 检查各登记表一致：标记骨骼与 `aura::Kind` 的顺序、vcobjects、calls / calls.inc / KINDS / notes、驾驶舱座位、测试场行、ledger、buildcache、installer、build_release；
   - 本机有 Root.cpk 时，还会在内存里只读地构建三辆车，检查标记骨骼的位置、驾驶员视点、没带别车的标记骨骼、`animation_model`，以及没有武器。
 - `support_net_runtime_test`、`hud_view`、`crew_first_use_test` 已补上光环的桩函数和通道注册。
@@ -137,5 +116,3 @@
 6. 依次测停车（生效）、有人驾驶（生效）、无人驾驶但在移动（不生效）、车被摧毁（不生效）。
 7. 放两辆指挥车，确认加成只取一份。
 8. 联机：客人看到范围圈和 HUD 块，并且在客人那边上面 3~5 的效果都成立；客人驾驶光环车时，光环同样生效。
-9. X-Morph 防空坦克（同一局里和上面一起测）：停着或有人驾驶时，地面圈半径 30 米；受伤的士兵、NPC、载具在 25 米内回血、35 米外不回；
-   开动无人驾驶时不回；联机时客人身上的回血与房主看到的血量一致（相差 < 1 点）。

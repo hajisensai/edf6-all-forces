@@ -728,9 +728,6 @@ def check(files: dict[str, bytes], kind: str, game: vc.Game | None = None) -> No
     if set(files) != expected:
         raise ValueError(f'{kind}: incomplete generated asset set {sorted(set(files) ^ expected)}')
     model.check(files[f'OBJECT/{model.OUT_ARC}'])
-    if repair_marker_in(files[f'OBJECT/{model.OUT_ARC}'], model.HOST_MDB) != repairs(kind):
-        raise ValueError(f'{kind}: the repair marker {xm_units.REPAIR_MARKER} '
-                         f'{"missing" if repairs(kind) else "on a unit that does not repair"}')
     r = dsgo.parse(files[f'OBJECT/{vehicle.sgo}.SGO']).root
     settings = dsgo.to_py(r.get('vehicle_weapon_setting'))
     weapons = dsgo.to_py(r.get('vehicle_setup'))[-1]
@@ -803,35 +800,6 @@ def check(files: dict[str, bytes], kind: str, game: vc.Game | None = None) -> No
                 raise ValueError(f'{kind}: muzzle left the authored barrel/launcher')
 
 
-def repairs(kind: str) -> bool:
-    """It repairs its friends (pylib/xm_units.py Unit.repair: the X-Morph anti-air tank): its model carries the marker."""
-    u = xm_units.UNITS.get(kind)
-    return u is not None and u.repair > 0.0
-
-
-def repair_marked(arc: bytes, member: str) -> bytes:
-    """`arc` with xm_units.REPAIR_MARKER added under its model member's root bone (transform-only, no geometry: the
-    plugin only asks it exists, src/aura.cpp MarkerOf). It is the last bone (mdb.insert_bone after the root's whole
-    subtree): no stock bone index moves, the V603's bones, the CAS and the ragdoll keep theirs."""
-    import mdb
-    rab = mdb.rab_read(arc)
-    m = next(f for f in rab.files if f.name.lower() == member.lower())
-    md = mdb.mdb_read(m.data)
-    if md.bone_index(xm_units.REPAIR_MARKER) >= 0:
-        raise ValueError(f'{member} 已有标记骨骼 {xm_units.REPAIR_MARKER}')
-    root = next(b for b in md.bones if b.parent < 0)
-    mdb.insert_bone(md, xm_units.REPAIR_MARKER, md.name_of(root.name))
-    m.stored = mdb.cmpl_compress(mdb.mdb_write(md)) if m.stored[:4] == b'CMPL' else mdb.mdb_write(md)
-    return mdb.rab_write(rab)
-
-
-def repair_marker_in(arc: bytes, member: str) -> bool:
-    import mdb
-    rab = mdb.rab_read(arc)
-    m = next((f for f in rab.files if f.name.lower() == member.lower()), None)
-    return m is not None and mdb.mdb_read(m.data).bone_index(xm_units.REPAIR_MARKER) >= 0
-
-
 def authored(root: str, kind: str) -> dict[str, bytes]:
     """Every file build() writes, checked, before its seats' cockpits are grafted into the model: the authored
     geometry's contracts (check) are made on this, and readers of the weapons alone (gen_spawn_catalog) need no
@@ -841,8 +809,6 @@ def authored(root: str, kind: str) -> dict[str, bytes]:
     vehicle = vc.GROUND_VEHICLES[kind]
     points = _points(model, game)
     arc, _md, shkt, _binding, _overrides, _report = _assets(game, kind)
-    if repairs(kind):   # the friends' repair aura (src/aura_logic.h kUnitAuras) tells it by this bone
-        arc = repair_marked(arc, model.HOST_MDB)
     files = {f'OBJECT/{vehicle.sgo}.SGO': vehicle_sgo(game, kind),
              f'OBJECT/{model.OUT_ARC}': arc, collision_path(kind): shkt,
              animation_path(kind): model.animation(game)}
@@ -881,7 +847,7 @@ def build(root: str, kind: str) -> dict[str, bytes]:
 def install(root: str, files: dict[str, bytes], kind: str) -> list[str]:
     led = ledger.Ledger(root)
     before = set(led.owned_by(kind))
-    paths = [led.put(kind, rel, data) for rel, data in files.items()]
+    paths = led.put_files(kind, files)
     led.release(kind, sorted(before - {ledger.key(rel) for rel in files}))
     return paths
 

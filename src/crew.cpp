@@ -44,6 +44,7 @@
 #include "support_call.h"
 #include "transport.h"
 #include "perf_probe.h"
+#include "plugin_work_probe.h"
 #include "perf_census.h"
 #include "perf_hud.h"
 #include "aura.h"
@@ -909,6 +910,7 @@ void PerfTick() noexcept {
             static_cast<double>(r.wsPages)/f,static_cast<double>(r.wsTicks)*tick/f,static_cast<double>(r.vqCalls)/f,
             static_cast<double>(r.vqTicks)*tick/f);
     }
+    modules::ReportWork(fr.frames,fr.steps,1000.0/static_cast<double>(hz.QuadPart));
     perfprobe::Report(fr.frames);
     NpcParallelReport(Cfg().debug ? perf.steps : 0);   // the soldiers' Think split and parallel Decide (PerfProbe>=1)
     perf.at=t;perf.worst=perf.sum=0.0;perf.steps=0;
@@ -918,7 +920,11 @@ void SharedFrameTick() noexcept {
     if(tickFrame==GameFrame())return;
     tickFrame=GameFrame();
     PerfTick();
+    const auto& cfg=Cfg();
+    const bool timed=cfg.debug && cfg.perfProbe;
+    const LONGLONG start=timed ? perfprobe::work::Now() : 0;
     KeyConfigTick();   // the keys follow the game's key config (keyconfig.cpp): seeded once, republished when changed
+    if(timed)perfprobe::work::keyConfig.Add(perfprobe::work::Now()-start);
     modules::RunTicks();   // the modules' ticks (modules.cpp kTicks), each under its module's guard
 }
 

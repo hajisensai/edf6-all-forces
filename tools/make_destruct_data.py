@@ -41,6 +41,7 @@ import argparse
 import json
 import math
 import os
+import re
 import struct
 import sys
 import time
@@ -50,7 +51,7 @@ from typing import Callable
 HERE = os.path.dirname(os.path.abspath(__file__))
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import ledger  # noqa: E402
-from modfiles import sha256, sha256_file  # noqa: E402
+from modfiles import sha256  # noqa: E402
 from i18n import tr  # noqa: E402
 
 OWNER = 'destruct'          # pylib/ledger.py OWNERS
@@ -58,8 +59,7 @@ DATA = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.join(HERE, '..
 OVERRIDES = os.path.join(DATA, 'data', 'terrain_hardness.json')
 
 MAGIC = b'DSTR'
-VERSION = 6                 # 6: the piece's underlay field (5: the covers section; 4: model-block pieces + the meshes
-                            # section; 3: the hash covers the whole file but itself)
+VERSION = 9                 # building part flags include the original MAPO grouping for reversible activation
 KIND_STOCK, KIND_MOD, KIND_IMPORTED = 0, 1, 2
 HEADER = 0x70
 SECTIONS = 9                # pieces, instances, leaves, boxes, hardness, strings, gaps, meshes, covers: (count, offset)
@@ -79,6 +79,7 @@ MDX_HARDNESS = 2                                 # a model block has no colour l
 TOPO_LIST, TOPO_STRIP = 4, 5                      # Mesh topology (D3D primitive topology: list 4, strip 5)
 MAX_MESH_VERTS = 65535                           # u16 indices
 POS_FORMATS = {4: ('<f4', 3), 7: ('<f2', 4)}     # position element formats a dug mesh may have: float3, half4
+ROCK_PROP = re.compile(r'(?:^|_)(?:random)?(?:rocks?|stones?)(?=\d|_|$)')  # e.g. sk_randomrock604a.mdx
 BOX_YAW, BOX_TILTED = 0, 1
 PIECE_FLAG_TILTED = 1
 
@@ -368,6 +369,68 @@ def mapo_models(mo, i: int) -> list[str]:  # noqa: ANN001
     return out
 
 
+def plant_roots(fmb: bytes, mo, record: int, pos: tuple, rot: tuple):  # noqa: ANN001, ANN201
+    """World anchors of kind-1 models from the same occupied cells, jitters and mapo heights that GrowObjects reads.
+    Grass cards consume a height too; they use a separate renderer. Mapo heights are already in world coordinates."""
+    import bigmap
+    import fmex
+    import map_underlay
+    import numpy as np
+    ent = mo.ent_off + record * bigmap.ENT
+    off = struct.unpack_from('<i', mo.raw, ent)[0]
+    if not off:
+        return
+    pair = ent + off
+    count, rel = struct.unpack_from('<Ii', mo.raw, pair)
+    if not count:
+        return
+    h = np.frombuffer(mo.raw, '<f4', count=count, offset=pair+rel)
+    groups = fmex.read_table2(fmb)
+    if sum(np.count_nonzero(g.kind != 255) for g in groups) != count:
+        return   # a placement without matching plant heights has no verified model anchors
+    jit_at = struct.unpack_from('<I', fmb, 0x18)[0]
+    jit = np.frombuffer(fmb, '<f4', count=4*fmex.JITTERS, offset=jit_at).reshape(-1, 4)
+    r = map_underlay._rotation(rot)
+    start = 0
+    for g in groups:
+        row, col = np.nonzero(g.kind != 255)
+        y = h[start:start + len(row)]
+        start += len(row)
+        model = np.isin(g.kind[row, col], [i for i, t in enumerate(g.types) if t.kind == 1])
+        if not model.any():
+            continue
+        row, col = row[model], col[model]
+        jitter = jit[g.jitter[row, col]]
+        x = (col + jitter[:, 1]) * g.cell + g.origin[0]
+        z = (row + jitter[:, 2]) * g.cell + g.origin[1]
+        yield np.column_stack((r[0, 0]*x + r[0, 2]*z + pos[0], y[model], r[2, 0]*x + r[2, 2]*z + pos[2]))
+
+
+def rock_edges(blob: bytes):  # noqa: ANN201
+    """Unique edges of a placed decorative rock model, including its disconnected stones."""
+    import numpy as np
+    import mdb
+    model = mdb.mdb_read(blob)
+    world = mdb.bind_world(model)
+    for obj in model.objects:
+        for mesh in obj.meshes:
+            e = next((e for e in mesh.elems if e.name.lower() == 'position' and e.channel == 0), None)
+            if not e or e.fmt not in (1, 4, 7) or not mesh.nverts:
+                continue
+            p = np.array(mdb.read_elem(mesh, e.name), dtype=np.float64)[:, :3]
+            if not mesh.flags[1] and 0 <= obj.bone < len(world):
+                m = np.asarray(world[obj.bone]).reshape(4, 4)
+                p = p @ m[:3, :3] + m[3, :3]
+            idx = np.frombuffer(mesh.indices, '<u2')
+            if len(idx) < 3:
+                continue
+            tri = np.lib.stride_tricks.sliding_window_view(idx, 3) if mesh.flags[0] else idx[:len(idx)//3*3].reshape(-1, 3)
+            tri = tri[(tri < len(p)).all(axis=1)]
+            edge = np.concatenate((tri[:, :2], tri[:, 1:], tri[:, [2, 0]]))
+            if len(edge):
+                yield p[np.unique(np.sort(edge, axis=1), axis=0)]
+
+
 # ------------------------------------------------------------------------------------------------ one map
 
 @dataclass
@@ -464,6 +527,8 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
     """The <NAME>.DESTRUCT bytes of map `name` (its MAP files through `read`) and what went into it."""
     import bigmap
     import block_visibility
+    import dig_cover
+    import map_underlay
     import mdb
     rep = Report(name, kind)
     mac_raw = read(f'{name}.MAC')
@@ -476,6 +541,8 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
     insts: list[tuple[str, int, tuple, tuple]] = []
     terrain: list[tuple[str, int, tuple, tuple]] = []   # every terrain record (def type 3, not far-only): dig_cover
     others: list[int] = []
+    supports = dig_cover.Supports()
+    rock_recs = []
     mdx_recs: list[tuple[str, int, tuple, tuple]] = []
     for i in range(mb.rec_n):
         at = mb.rec_off + i * bigmap.REC
@@ -487,18 +554,29 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
         if mb.def_type(k) == 3:
             terrain.append((stem, i, mb.pos(i), struct.unpack_from('<3f', mb.raw, at + 0x10)))
         if ext == 'fmep' and mb.def_type(k) == 3:
+            blob = None
             if stem not in pieces:
-                data = read(stem.upper() + '.FMB')
-                if data is None:
+                blob = read(stem.upper() + '.FMB')
+                if blob is None:
                     raise ValueError(f'{stem.upper()}.FMB is missing')
-                pieces[stem] = fmb_piece(stem, data)
+                pieces[stem] = fmb_piece(stem, blob)
             insts.append((stem, i, mb.pos(i), struct.unpack_from('<3f', mb.raw, at + 0x10)))
+            ent = mo.ent_off + i * bigmap.ENT
+            off = struct.unpack_from('<i', mo.raw, ent)[0]
+            if off and struct.unpack_from('<I', mo.raw, ent + off)[0]:
+                if blob is None:
+                    blob = read(stem.upper() + '.FMB')
+                supports.roots.extend(plant_roots(blob, mo, i, *insts[-1][2:]))
         elif ext == 'mdx' and mb.def_type(k) == 3:
             mdx_recs.append((stem, i, mb.pos(i), struct.unpack_from('<3f', mb.raw, at + 0x10)))
         elif ext != 'efs' and mb.def_type(k) not in PROPS:
             others.append(i)
+            if mb.def_type(k) == 1 and ext == 'mdx' and ROCK_PROP.search(stem):
+                rock_recs.append((stem, i, mb.pos(i), struct.unpack_from('<3f', mb.raw, at + 0x10)))
     rab = None
-    if pieces or mdx_recs:
+    buildings = any(mb.def_type(mb.def_index(i)) in (1, 11)
+                    and mb.def_name(mb.def_index(i)).lower().endswith('.mosb') for i in others)
+    if pieces or mdx_recs or buildings:
         rab_raw = read(f'{name}.RAB')
         if rab_raw is None:
             raise ValueError(f'{name}.RAB is missing')
@@ -577,7 +655,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
     else:
         rect = [0.0, 0.0, 0.0, 0.0]
     # ground gaps (the installed MAD: Mods/MAP's, underlaid at install time, wins over the archive's)
-    mad = read(f'{name}.MAD') if pieces else None
+    mad = read(f'{name}.MAD') if pieces or buildings else None
     if mad is not None:
         for stem, lists in ground_gaps(mad, set(pieces)).items():
             pieces[stem].gaps = lists
@@ -589,17 +667,22 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
     # what lies over each placement's ground (a street block over the FMB of IG_CRATER601): not dug there
     covers: dict = {}
     if mad is not None and insts:
-        placed: dict[str, int] = {}
-        for stem, *_ in insts:
-            placed[stem] = placed.get(stem, 0) + 1
-        covers = ground_covers(mad, terrain, {i for stem, i, *_ in insts if placed[stem] == 1})
-        rep.covered = len(covers)
-        rep.covered_samples = sum(c.samples for c in covers.values())
+        if rock_recs:
+            members = {f.name.lower(): f for f in rab.files}
+            edge_cache = {}
+            for stem, rec, pos, rot in rock_recs:
+                for model in sorted(set(mapo_models(mo, rec) or [stem + '.mdb'])):
+                    if model not in members:
+                        continue
+                    if model not in edge_cache:
+                        edge_cache[model] = list(rock_edges(members[model].data))
+                    supports.rocks.extend(e @ map_underlay._rotation(rot).T + pos for e in edge_cache[model])
     # hard footprints
     boxes = []
     if winst and rect[2] > rect[0]:
         rab_by = {f.name.lower(): f for f in rab.files}
         cache: dict[str, tuple | None] = {}
+        has_decks = any(p.kind == PIECE_MDX for p in pieces.values()) and any(p.kind == PIECE_FMB for p in pieces.values())
 
         def aabb_of(model: str):  # noqa: ANN202
             if model not in cache:
@@ -608,17 +691,22 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
             return cache[model]
         for i in others:
             pos = mb.pos(i)
-            if not (rect[0] - NEAR <= pos[0] <= rect[2] + NEAR and rect[1] - NEAR <= pos[2] <= rect[3] + NEAR):
+            near = rect[0] - NEAR <= pos[0] <= rect[2] + NEAR and rect[1] - NEAR <= pos[2] <= rect[3] + NEAR
+            if not (near or has_decks):
                 continue
             k = mb.def_index(i)
             rot = struct.unpack_from('<3f', mb.raw, mb.rec_off + i * bigmap.REC + 0x10)
             models = mapo_models(mo, i) or [mb.def_name(k).lower().rpartition('.')[0] + '.mdb']
             got = [b for b in (aabb_of(m) for m in models) if b is not None]
             if not got:
-                rep.unresolved += 1
+                rep.unresolved += int(near)
                 continue
             lo = tuple(min(b[0][a] for b in got) for a in range(3))
             hi = tuple(max(b[1][a] for b in got) for a in range(3))
+            if has_decks and lo[1] < -map_underlay.BASEMENT_DEPTH:
+                supports.basements.append(footprint(lo, hi, pos, rot, 0.0)[:6])
+            if not near:
+                continue
             height = hi[1] - lo[1]
             area = (hi[0] - lo[0]) * (hi[2] - lo[2])
             if height < MIN_HEIGHT or (area < SMALL_AREA and height < SMALL_HEIGHT):
@@ -629,7 +717,17 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
                 continue
             if box_hits_rect(box, rect):
                 boxes.append((*box[:6], i, mb.def_type(k), box[6]))
-    data = pack(kind, rect, pieces, winst, boxes, covers)
+    if mad is not None and insts:
+        placed: dict[str, int] = {}
+        for stem, *_ in insts:
+            placed[stem] = placed.get(stem, 0) + 1
+        diggable = {i for stem, i, _, rot in insts if placed[stem] == 1 and not tilted(rot)}
+        covers = ground_covers(mad, terrain, diggable, supports)
+        rep.covered = len(covers)
+        rep.covered_samples = sum(c.samples for c in covers.values())
+    import building_geometry
+    topology = building_geometry.encode(mb, mo, rab, mad_body_models(mad)) if buildings else b''
+    data = pack(kind, rect, pieces, winst, boxes, covers, topology)
     rep.pieces, rep.instances, rep.boxes, rep.size = len(pieces), len(winst), len(boxes), len(data)
     rep.leaves = sum(len(p.leaves) for p in pieces.values())
     rep.mdx_blocks = sum(1 for p in pieces.values() if p.kind == PIECE_MDX)
@@ -651,7 +749,7 @@ def file_hash(data: bytes) -> int:
 
 
 def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, boxes: list,
-         covers: dict | None = None) -> bytes:
+         covers: dict | None = None, topology: bytes = b'') -> bytes:
     """`covers`: mapb record -> pylib/dig_cover.Cover of the placements with covered field samples."""
     order = sorted(pieces)
     index = {s: n for n, s in enumerate(order)}
@@ -711,11 +809,12 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
         body += blob
         body += b'\0' * (-len(body) % 4)
     counts = (len(order), len(winst), nleaf, len(boxes), nhard, len(strings), len(gaps) // 4, nmesh, len(cover) // 4)
-    head = struct.pack('<4sIIIQ4f', MAGIC, VERSION, kind, 0, 0, *rect)
+    building_at = HEADER + len(body) if topology else 0
+    head = struct.pack('<4sIIIQ4f', MAGIC, VERSION, kind, building_at, 0, *rect)
     for n, o in zip(counts, offs):
         head += struct.pack('<2I', n, o)
     head += b'\0' * (HEADER - len(head))
-    out = bytearray(head + bytes(body))
+    out = bytearray(head + bytes(body) + topology)
     struct.pack_into('<Q', out, HASH_AT, file_hash(bytes(out)))
     return bytes(out)
 
@@ -792,12 +891,12 @@ def hard_footprint(d: dict, x: float, z: float) -> bool:
 
 # ------------------------------------------------------------------------------------------------ ground gaps
 
-def ground_covers(mad: bytes, terrain: list, pieces: set[int]) -> dict:
+def ground_covers(mad: bytes, terrain: list, pieces: set[int], supports=None) -> dict:
     """Per placement (mapb record) in `pieces` of an underlaid MAD: what other ground lies over its field (pylib/dig_cover);
     `terrain` every terrain record of the map (model, record, pos, rot)."""
     import bigmap
     import dig_cover
-    return dig_cover.covers(bigmap.Marc.parse(mad).get('collision.hkt'), terrain, pieces)
+    return dig_cover.covers(bigmap.Marc.parse(mad).get('collision.hkt'), terrain, pieces, supports)
 
 
 def underlay_fields(mad: bytes) -> dict[str, tuple]:
@@ -872,30 +971,74 @@ def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
 
 # ------------------------------------------------------------------------------------------------ every map
 
-_ARCHIVES: dict[str, object] = {}   # game -> its edf41_maps.Archives (the archives' tables: read once a process)
+_ARCHIVES: dict[str, tuple] = {}   # game -> (archive identities, indexed MAP members)
 
 
-def maps_of(game: str) -> tuple[list[tuple[str, int, Reader, dict | None]], list[tuple[str, str]]]:
-    """(name, kind, reader, mapinfo) of every map: the archives' MACs and Mods/MAP's (which win). Mods/MAP is listed
-    now: a reader sees the files there at this call (the underlay's, written as its maps finish: `job`)."""
-    import edf41_maps
-    import maptexpool
-    mods = os.path.join(game, 'Mods', 'MAP')
-    local = {n.upper(): os.path.join(mods, n) for n in (os.listdir(mods) if os.path.isdir(mods) else [])}
-    ar = _ARCHIVES.get(game) or _ARCHIVES.setdefault(game, edf41_maps.Archives(game))
+class MapInputs:
+    """One view of the MAP folder. Read and digest resolve a member through the same case-insensitive inventory."""
 
-    def read(name: str) -> bytes | None:
-        p = local.get(name.upper())
-        if p is not None:
-            if name.upper().endswith('.RAB'):     # the archive as its writer made it (its textures: block_visibility)
-                return maptexpool.read_original(game, p)
-            with open(p, 'rb') as f:
-                return f.read()
+    def __init__(self, game: str) -> None:
+        import edf41_maps
+        self.game = game
+        self.mods = os.path.join(game, 'Mods')
+        directory = os.path.join(self.mods, 'MAP')
+        self.local = {item.upper(): os.path.join(directory, item)
+                      for item in (os.listdir(directory) if os.path.isdir(directory) else [])}
+        # A caller may change or add an archive before asking for the next job in this process (repair/update).
+        stamps = []
+        for name in edf41_maps.ARCHIVES:
+            try:
+                st = os.stat(os.path.join(game, name))
+                stamps.append((name, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino))
+            except FileNotFoundError:
+                pass
+        cached = _ARCHIVES.get(game)
+        if cached is None or cached[0] != stamps:
+            cached = _ARCHIVES[game] = stamps, edf41_maps.Archives(game)
+        self.archives = cached[1]
+
+    def __call__(self, name: str) -> bytes | None:
+        import maptexpool
+        key = name.upper()
+        path = self.local.get(key)
+        if path is not None:
+            if key.endswith('.RAB'):
+                return maptexpool.read_original(self.game, path)
+            with open(path, 'rb') as source:
+                return source.read()
         try:
-            return ar.read(name)
+            return self.archives.read(key)
         except KeyError:
             return None
-    names = sorted({n[:-4] for n in (*ar.at, *local) if n.endswith('.MAC')})
+
+    def digest(self, name: str, measured: str | None = None) -> object:
+        import mapcache
+        key = name.upper()
+        path = self.local.get(key)
+        if path is not None:
+            # Includes the pool manifest in the stamp: for a pooled RAB the hash identifies its restored bytes.
+            return ledger.disk_sha(self.mods, path)
+        if self.archives.pack is not None or self.archives.why:
+            return mapcache.UNKNOWN
+        source = self.archives.at.get(key)
+        if source is None:
+            return None
+        archive = source.cpk
+        entry = archive.index[source._key('MAP', key)]
+        where = [archive.base + int(entry['FileOffset']), int(entry['FileSize']), int(entry['ExtractSize'])]
+        return mapcache.stock_sha(archive.path, f'MAP/{key}', where, lambda: self.archives.read(key), measured)
+
+
+def maps_of(game: str, only: str | None = None) -> tuple[list[tuple[str, int, MapInputs, dict | None]], list[tuple[str, str]]]:
+    """(name, kind, reader, mapinfo) of every map: the archives' MACs and Mods/MAP's (which win). Mods/MAP is listed
+    now: a reader sees the files there at this call (the underlay's, written as its maps finish: `job`)."""
+    read = MapInputs(game)
+    local = read.local
+    if only is None:
+        names = sorted({n[:-4] for n in (*read.archives.at, *local) if n.endswith('.MAC')})
+    else:
+        mac = f'{only}.MAC'
+        names = [only] if mac in local or mac in read.archives.at else []
     out, bad = [], []
     for n in names:
         info = None
@@ -927,35 +1070,30 @@ def _build_one(n: str, read: Reader, kind: int, overrides: dict[str, int], info:
         raise RuntimeError(f'{n}: DESTRUCT data cannot be built: {type(e).__name__}: {e}') from e
 
 
-def _digest(game: str, name: str) -> object:
-    """The SHA-256 of what maps_of's reader gives for `name` when it is known without the bytes (a Mods model
-    archive's original: modfiles.sha256_file answers it from the texture pool's manifest, no restore), else
-    mapcache.UNKNOWN."""
-    import mapcache
-    path = os.path.join(game, 'Mods', 'MAP', name)
-    if name.upper().endswith('.RAB') and os.path.isfile(path):
-        return sha256_file(path)
-    return mapcache.UNKNOWN
-
-
 def job(game: str, name: str) -> tuple[bytes, bool]:
     """(map `name`'s DESTRUCT, whether it came from the installer's memo): built from the files as they are now, or
     the memo's value for the very same files read (pylib/mapcache.py: each file the build reads, by its bytes, the
     map's kind and mapinfo, the hardness overrides and this tool's code)."""
     import mapcache
-    got = next(((kind, read, info) for n, kind, read, info in maps_of(game)[0] if n == name), None)
+    got = next(((kind, read, info) for n, kind, read, info in maps_of(game, only=name)[0] if n == name), None)
     if got is None:
         raise RuntimeError(f'{name}: no MAC any more (DESTRUCT)')
     kind, read, info = got
     overrides = load_overrides()
-    recorder = mapcache.Recorder(read, lambda n: _digest(game, n))
+    recorder = mapcache.Recorder(read, read.digest)
     ctx = mapcache.context('destruct_data', kind=kind, info=info, overrides=overrides)
     memo = mapcache.Memo('destruct')
     hit = memo.lookup(name, ctx, recorder)
     if isinstance(hit, bytes):
         return hit, True
     data = _build_one(name, recorder, kind, overrides, info)
-    memo.store(name, ctx, recorder.reads(), data)
+    reads = recorder.reads()
+    # Remember stock hashes computed by this build now. Otherwise the very first warm install decompresses each FMB
+    # a second time just to populate the stock-hash cache.
+    for member in recorder.data:
+        if member not in read.local and reads[member] is not None:
+            read.digest(member, reads[member])
+    memo.store(name, ctx, reads, data)
     return data, False
 
 
@@ -996,9 +1134,9 @@ def commit(game: str, files: dict[str, bytes], skipped: list[tuple[str, str]]) -
             skipped.append((rel, tr('Mods 里已有别的工具的同名文件', 'another tool\'s file is already there')))
             continue
         wanted.add(ledger.key(rel))
-        if ledger.key(rel) in mine and sha256_file(led.disk(rel)) == sha256(data):
+        if ledger.key(rel) in mine and ledger.disk_sha(led.mods, led.disk(rel)) == sha256(data):
             continue
-        written.append(led.put(OWNER, rel, data))
+        led.put(OWNER, rel, data, written=written)
     led.release(OWNER, sorted(mine - wanted))
     return written, skipped
 

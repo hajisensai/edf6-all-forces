@@ -11,6 +11,7 @@
 #include "stores.h"
 #include "support_soldier.h"
 #include "weapon_records.h"
+#include "weapon_load_activity.h"
 #include "memory.h"
 #include <cstring>
 #include <cwchar>
@@ -47,6 +48,8 @@ constexpr std::size_t kNodeLeft=0,kNodeParent=8,kNodeRight=0x10,kNodeNil=0x19,kM
 constexpr std::size_t kKeySize=0x10,kKeyCapacity=0x18,kKeyHash=0x20;
 struct ResSig { unsigned rva; unsigned char bytes[16]; std::size_t n; };
 const ResSig kResSigs[]={
+    // 0x7A23FF: null handler result skips both publishing the map node and erasing the in-progress key.
+    {0x7A23FF,{0x48,0x83,0x7D,0xA8,0x00,0x0F,0x84,0x16,0x06,0x00,0x00},11},
     // 0x7A1E35: mov rdx,[r13+40h] (the WorkThread's manager); add rdx,0C0h (its lock)
     {0x7A1E35,{0x49,0x8B,0x55,0x40,0x48,0x81,0xC2,0xC0,0x00,0x00,0x00},11},
     // 0x7A1EFC: mov rsi,[r13+40h]; mov r14,[rsi+110h] (the map's head); mov rbx,[r14+8] (its root)
@@ -132,7 +135,7 @@ const unsigned char* NextNode(const unsigned char* n) {
     while(!Nil(p) && n==Link(p,kNodeRight)){n=p;p=Link(p,kNodeParent);}
     return p;
 }
-enum class FileLoad { loaded,loading,faulted };
+enum class FileLoad { loaded,loading,failed,faulted };
 // Under the manager's lock: the map, the in-progress list, the WorkThreads.
 FileLoad ReadFileLoad(const unsigned char* mgr,const ResKey& key) noexcept {
     __try {
@@ -143,16 +146,26 @@ FileLoad ReadFileLoad(const unsigned char* mgr,const ResKey& key) noexcept {
         else while(!Nil(Link(n,kNodeLeft)))n=Link(n,kNodeLeft);
         bool mapped=false;
         for(std::size_t i=0;n!=head && i<count && !mapped;++i,n=NextNode(n))mapped=KeyIs(n+kMapNodeKey,key);
-        if(!mapped)return FileLoad::loading;
         const auto* list=At<const unsigned char*>(image,kLoadingList);
-        std::size_t guard=0;
-        for(const auto* e=Link(list,0);e!=list && guard<4096;e=Link(e,0),++guard)
-            if(KeyIs(e+kListNodeKey,key))return FileLoad::loading;
+        bool listed=false;
+        std::size_t remaining=At<std::size_t>(image,kLoadingList+sizeof(void*));
+        for(const auto* e=Link(list,0);e!=list;e=Link(e,0)) {
+            if(!remaining--)return FileLoad::faulted;
+            if(KeyIs(e+kListNodeKey,key)){listed=true;break;}
+        }
+        if(!mapped && !listed)return FileLoad::loading;   // queued; no worker owns it yet
+        const bool tracked=weaponload::allSites.load();
+        if(tracked && weaponload::Active::Contains(key.text,key.size))return FileLoad::loading;
         for(int t=0;t<kResThreadCount;++t) {
             const unsigned char* const w=mgr+kResThreads+t*kResThreadStride;
-            if(At<std::uint8_t>(w,kResThreadBusy) && KeyIs(w+kResThreadPath,key))return FileLoad::loading;
+            // A mismatched/partial instrumentation profile cannot identify nested loads. A primary worker
+            // joins every dependency worker before clearing busy, so in this fallback wait for all four.
+            if(At<std::uint8_t>(w,kResThreadBusy) && (!tracked || KeyIs(w+kResThreadPath,key)))return FileLoad::loading;
         }
-        return FileLoad::loaded;
+        // 7A1DE0 only maps the resource and erases its in-progress node on a non-null loader result.
+        // A retained node without a map entry after every invocation for this path returned is a failed load.
+        if(!mapped)return FileLoad::failed;
+        return listed ? FileLoad::loading : FileLoad::loaded;
     } __except(EXCEPTION_EXECUTE_HANDLER){return FileLoad::faulted;}
 }
 FileLoad QueryFileLoad(const wchar_t* path) noexcept {
@@ -274,7 +287,19 @@ Load Ask(std::uint64_t word,SupportWeapon kind,bool hand) noexcept {
         }
         Log("SUPPORT arms: %ls not loaded this mission: its load queued",path);
     }
-    return Load::waiting;
+    const FileLoad result=QueryFileLoad(path);
+    if(result==FileLoad::loading)return Load::waiting;
+    if(result!=FileLoad::loaded){
+        Log("SUPPORT arms: %ls %s: refused",path,result==FileLoad::failed ? "load failed" : "state unreadable");
+        return Load::refused;
+    }
+    loaded.Add(path);
+    for(int i=0;i<asked.count;++i)if(!_wcsicmp(asked.path[i],path)){
+        --asked.count;
+        if(i<asked.count)wcscpy_s(asked.path[i],asked.path[asked.count]);
+        break;
+    }
+    return Load::ready;
 }
 }  // namespace
 
@@ -352,7 +377,7 @@ void PreloadNpcArms() noexcept {
     const auto arms=npctier::PickArms(kind,inv);
     wchar_t path[96];
     if(arms.on && npctier::ArmsPath(kind,arms,path,std::size(path)) && Queue(path)) {
-        loaded.Add(path);   // the game's WaitPreload completes this before the mission begins
+        asked.Add(path);   // verify the mission preload succeeded when a plan first uses the rifle
         Log("SUPPORT arms: default rifle %ls queued with the mission's preload",path);
     }
 }
@@ -374,19 +399,6 @@ support_net::PlanResult NpcArmsLoaded(const support_net::Plan& plan) noexcept {
             waiting=waiting || l==Load::waiting;
         }
     }
-    if(!waiting)return PlanResult::ready;
-    // Each file this asked for on its own: another mission or debug load still going on holds none of them.
-    bool pending=false;
-    for(int i=0;i<asked.count;) {
-        const FileLoad l=QueryFileLoad(asked.path[i]);
-        if(l==FileLoad::faulted){Log("SUPPORT arms: the load state of %ls could not be read: refused",asked.path[i]);return PlanResult::refused;}
-        if(l==FileLoad::loading){pending=true;++i;continue;}
-        loaded.Add(asked.path[i]);
-        Log("SUPPORT arms: %ls loaded",asked.path[i]);
-        --asked.count;
-        if(i<asked.count)wcscpy_s(asked.path[i],asked.path[asked.count]);
-    }
-    if(pending)return PlanResult::pending;
-    return PlanResult::ready;
+    return waiting ? PlanResult::pending : PlanResult::ready;
 }
 }  // namespace crew

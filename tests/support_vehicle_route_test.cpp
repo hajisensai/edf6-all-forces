@@ -25,7 +25,6 @@ Sea SeaAt(float,float,float*) noexcept {return Sea::land;}
 void MechJumpNpcDrive(unsigned char*,const float*,float) noexcept {}   // the route fixture drives no walking mech
 }
 #include "../src/npcpost.cpp"
-#include "../src/ground_navigation.cpp"
 
 int main() {
     using namespace crew;

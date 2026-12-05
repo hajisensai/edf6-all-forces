@@ -209,10 +209,11 @@ void CountStats(std::uint64_t now,std::uint32_t n) noexcept {
                 o.rootRefused[4],o.rootRefused[5],o.refused[1],o.refused[2],o.refused[3],o.refused[4],o.refused[5]);
     }
     if(viewOn) {
-        unsigned deferred=0,copied=0,gone=0;
-        tickpose::TakeCounts(deferred,copied,gone);
+        unsigned deferred=0,copied=0,gone=0,events=0;
+        tickpose::TakeCounts(deferred,copied,gone,events);
         if(deferred || gone)
-            Log("FRAMERATE R1 hit poses deferred to the fence %u, copied there %u, gone by then %u",deferred,copied,gone);
+            Log("FRAMERATE R1 hit poses deferred to the fence %u, copied there %u, gone by then %u (event objects deferred %u)",
+                deferred,copied,gone,events);
     }
     const PresentStats p=SwapFlipPresentStats();
     if(p.valid)Log("PRESENT calls %.1f/s, shown %.1f/s, display refreshes %.1f/s; failed %u, occluded %u",

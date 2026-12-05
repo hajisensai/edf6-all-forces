@@ -8,6 +8,7 @@ this machine from the player's own Root.cpk and never distributed.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -15,11 +16,14 @@ import re
 import shutil
 import sys
 from dataclasses import dataclass, field, replace
+from functools import partial
+from typing import Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 import jet_models  # noqa: E402
 import dsgo  # noqa: E402
 import ledger  # noqa: E402
+import modfiles  # noqa: E402
 import make_edf5_campaign as packs  # noqa: E402
 import catalog  # noqa: E402
 import recoil  # noqa: E402
@@ -1173,18 +1177,61 @@ def _with_player_heli_motion(game: Game, sgo_name: str, data: bytes) -> bytes:
     return sgo.write_depth_first(version, members)
 
 
-# vehicle_sgo's results of the install running now (install: its checks and its writes make the same SGOs).
-_VEHICLE_SGOS: dict[tuple, bytes] | None = None
+class RangeBuilds:
+    """The range's generated jet SGOs and collision shapes, keyed by their generator and source bytes.
+
+    The game reader belongs to one range installation. Its immutable stock archive is streamed once per file
+    identity, including its member directory; the SHA also covers stock reads made by nested model/geometry caches.
+    Each external model group's input hashes are shared across all the jets using it in this installation.
+    """
+
+    def __init__(self, root: str) -> None:
+        self.root = root
+        self.archive = os.path.join(root, 'Root.cpk')
+        self.groups: dict[str, dict] = {}
+        self.vehicles: dict[tuple, bytes] = {}
+
+    def source(self, group: str) -> dict:
+        import derivedcache
+        if group not in self.groups:
+            key = derivedcache.group_key(self.root, group)
+            identity = key['inputs']['archive']
+
+            def stock_sha() -> str:
+                with open(self.archive, 'rb') as source:
+                    return hashlib.file_digest(source, 'sha256').hexdigest()
+
+            key['stock_sha'] = derivedcache.fetch('range_jet', lambda: {'stock_identity': identity}, stock_sha)
+            self.groups[group] = key
+        return self.groups[group]
+
+    def fetch(self, file: str | None, artifact: str, build: Callable[[], bytes], **settings) -> bytes:
+        import derivedcache
+
+        def key() -> dict:
+            group = jet_models.model_group(file)
+            return {'range': self.source('range_jet'), 'model': self.source(group) if group else None,
+                    'file': file, 'artifact': artifact, 'settings': settings}
+
+        return derivedcache.fetch('range_jet', key, build)
+
+
+_BUILDS: RangeBuilds | None = None   # only during install; checks and writes share the same game reader
 
 
 def vehicle_sgo(game: Game, sgo_name: str, jet_model: list[str] | None = None) -> bytes:
     """The SGO bytes the mission will load for this vehicle (generated ones are made here)."""
-    if _VEHICLE_SGOS is None:
+    if _BUILDS is None:
         return _vehicle_sgo(game, sgo_name, jet_model)
     key = (id(game), sgo_name, tuple(jet_model) if jet_model is not None else None)
-    if key not in _VEHICLE_SGOS:
-        _VEHICLE_SGOS[key] = _vehicle_sgo(game, sgo_name, jet_model)
-    return _VEHICLE_SGOS[key]
+    if key not in _BUILDS.vehicles:
+        build = partial(_vehicle_sgo, game, sgo_name, jet_model)
+        if sgo_name in JETS:
+            jet = JETS[sgo_name]
+            _BUILDS.vehicles[key] = _BUILDS.fetch(jet.file or jet.box_model, sgo_name, build, model=jet_model)
+        else:
+            _BUILDS.vehicles[key] = build()
+    return _BUILDS.vehicles[key]
 
 
 def _vehicle_sgo(game: Game, sgo_name: str, jet_model: list[str] | None = None) -> bytes:
@@ -1373,7 +1420,10 @@ def _write_derived(game_root: str, game: Game, wanted: set[str], uses: tuple[str
             rel = f'OBJECT/{aircraft_collision.file_of(key)}'
             # Rebuild from the same Root.cpk/model recipe, never reuse a stale
             # loose shape with a different mesh or a previous collision version.
-            led.put(OWNER, rel, aircraft_collision.build(game, key))
+            build = partial(aircraft_collision.build, game, key)
+            shape = build() if _BUILDS is None else _BUILDS.fetch(key, rel, build, mode=aircraft_collision.MODE,
+                                                                  grid=aircraft_collision.grid_of(key))
+            led.put(OWNER, rel, shape)
             held.add(ledger.key(rel))
     built = {**TRACKED_MISSION, **WALKER_MISSION}
     built_by: dict[str, dict[str, bytes]] = {}   # a tool building several of these rows (make_emp): built once
@@ -1547,13 +1597,12 @@ def spawned(plan: Plan) -> set[str]:
 
 
 def install(game_root: str, plan: Plan) -> list[str]:
-    global _VEHICLE_SGOS
-    _VEHICLE_SGOS = {}
+    global _BUILDS
     try:
         return _install(game_root, plan)
     finally:
         _GROUND_SGOS.clear()
-        _VEHICLE_SGOS = None
+        _BUILDS = None
 
 
 def _install(game_root: str, plan: Plan) -> list[str]:
@@ -1565,7 +1614,9 @@ def _install(game_root: str, plan: Plan) -> list[str]:
         out = mission_dir(game_root, mission)
         if os.path.isdir(out) and os.listdir(out) and not ours(game_root, mission):
             raise RuntimeError(f'{out} 已有别的 mod 的文件，不覆盖。请先手动处理。')
+    global _BUILDS
     game = Game(game_root)
+    _BUILDS = RangeBuilds(game.root)
     plan, skipped = without_missing(game_root, plan)
     presets = {mission: without_missing(game_root, p)[0] for mission, p in PVP_PLANS.items()}
     every = (plan, *presets.values())
@@ -1742,15 +1793,18 @@ def _write_mission(game_root: str, game: Game, mission: str, site: str, text: st
     """A stock mission folder's three files: the script, the site's points, and the site's MISSION.JSON (no EDF.dll
     string names it; a new folder has no stock one under it, as RM015's had); and the MARKER that makes it ours."""
     out = mission_dir(game_root, mission)
-    os.makedirs(out, exist_ok=True)
-    with open(os.path.join(out, 'MISSION.JSON'), 'wb') as f:
-        f.write(game.read(f'MISSION/EDF6/{site}', 'MISSION.JSON'))
-    with open(os.path.join(out, 'MISSION.AC'), 'wb') as f:
-        f.write(b'\xef\xbb\xbf' + text.encode('utf-8'))
-    with open(os.path.join(out, 'MISSION.RMPA'), 'wb') as f:
-        f.write(points)
-    with open(os.path.join(out, MARKER), 'w', encoding='utf-8') as f:
-        f.write('EDF6 测试场（EDF6VehicleCrew/testrange）：「测试场」任务包的关卡。删除本目录即删除测试场关卡。\n')
+    marker = 'EDF6 测试场（EDF6VehicleCrew/testrange）：「测试场」任务包的关卡。删除本目录即删除测试场关卡。'
+    # Claim an empty folder first so a retry after an interrupted install recognizes its own files.
+    files = {
+        MARKER: (marker + os.linesep).encode('utf-8'),
+        'MISSION.JSON': game.read(f'MISSION/EDF6/{site}', 'MISSION.JSON'),
+        'MISSION.AC': b'\xef\xbb\xbf' + text.encode('utf-8'),
+        'MISSION.RMPA': points,
+    }
+    for name, data in files.items():
+        path = os.path.join(out, name)
+        if modfiles.read(path) != data:
+            modfiles.atomic_write(path, data)
 
 
 def without_missing(game_root: str, plan: Plan) -> tuple[Plan, list[str]]:

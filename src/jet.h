@@ -30,6 +30,8 @@ void NoteAirTraffic(const unsigned char* vehicle,bool npcHeli) noexcept;
 void JetPropellers(unsigned char* vehicle) noexcept; // from HeliFrame, every jet whoever runs or flies it: its propellers turn (jet_internal.h Pose::props); the Arsenal Bird's family into one collision group (jet_hooks.cpp ArsenalFamily)
 void JetReap(const void* self) noexcept;           // deletes withdrawn jets; call from another object's update
 bool InstallJets() noexcept;
+// Debug provenance recorded at round creation. Zero outside an observed M101 gun pass.
+std::uint64_t M101PassOfGun(const unsigned char* weapon,const void** vehicle) noexcept;
 // jet_hooks.cpp: the bullets' candidate hook (a jet's rounds through its wingmen, a passenger's through their own
 // bike), on its own signatures: before InstallJets and InstallSidecar, whichever profiles they have.
 bool InstallBulletPass() noexcept;

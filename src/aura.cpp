@@ -15,8 +15,6 @@
 //    Weapon state is each machine's own: written on every copy.
 // Online the host decides which auras stand and sends them (AFAU, state stream auraVehicles, every second and at a
 // change); every machine applies them. All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
-// Units with an aura of their own (aura::kUnitAuras: the X-Morph anti-air tank's repair, 30 m) are told by their own
-// marker bone and stand by the same rules; only their radius is theirs (aura::MarkerRadius), not AuraRadius.
 #include "aura.h"
 #include "soldier_factory.h"
 #include "edf_layout.h"
@@ -37,6 +35,7 @@
 #include "command_net.h"
 #include "lazy_rows.h"
 #include "vehicle_shield_logic.h"
+#include "gpufx/gpufx_shapes.h"
 #include "object_net_transport.h"
 #include "stores.h"
 #include <cmath>
@@ -76,7 +75,6 @@ static_assert(kAuraRing<=64,"a ring's rays every kRingMs");
 struct Truck {
     ObjRef ref;
     int kind=-2;             // -2: its model not looked at yet; -1: no aura truck
-    int marker=-1;           // which marker (aura::MarkerBone): a truck's (0..kKinds-1) or a unit's own
     float pos[3]{};
     float at[3]{};           // where it was at `atMs` (its speed)
     ULONGLONG atMs=0,seen=0;
@@ -86,6 +84,7 @@ struct Truck {
     int dome=-1;             // the vshield::kSpecs row of a Tortuga (its dome over the friends round it), -1 none
     bool domeUp=false;       // its dome stands now: whole, driven or parked, some pool left
     vshield::Dome pool;      // the dome's durability: this machine's hits and every peer's running total
+    gpufx::shapes::Handle shell=0;
 };
 LazyRows<Truck,kTrucks> trucks;   // heap from the first use (plugin_image_size_guard: no image table)
 bool ok=false,netReady=false;
@@ -119,13 +118,12 @@ bool Soldier(const void* o) noexcept {
     return soldier::IsZwVtable(vt);   // classes 4 / 5 (their own vtables, src/soldier_factory.h)
 }
 
-// The marker of `v`'s model (aura::MarkerBone: a truck's or a unit's own), -1 for none; -2 while its bones are not
-// there yet.
-int MarkerOf(const unsigned char* v) noexcept {
+// The aura truck kind of `v`'s model, -1 for none; -2 while its bones are not ready.
+int KindOf(const unsigned char* v) noexcept {
     if(!Readable(v,kModelInst506+kInstBoneCount+4))return -2;
     const unsigned char* const inst=v+kModelInst506;
     if(!At<const void*>(inst,kInstBones506) || At<std::int32_t>(inst,kInstBoneCount)<=0)return -2;
-    for(int k=0;k<aura::kMarkerCount;++k)if(BoneRecord506(inst,aura::MarkerBone(k)))return k;
+    for(int k=0;k<aura::kKinds;++k)if(BoneRecord506(inst,aura::kMarkers[k]))return k;
     return -1;
 }
 
@@ -136,6 +134,7 @@ Truck* TruckOf(const unsigned char* v,ULONGLONG ms) noexcept {
         if(!free && (!t.ref || ms-t.seen>kGoneMs))free=&t;
     }
     if(!free)return nullptr;
+    if(free->shell)gpufx::shapes::Kill(free->shell);
     *free=Truck{};free->ref=ObjRef::Of(v);
     return free;
 }
@@ -211,7 +210,7 @@ aura::Msg Standing(ULONGLONG ms) noexcept {
         aura::Source s{};
         s.kind=static_cast<aura::Kind>(t.kind);
         std::memcpy(s.pos,t.pos,12);
-        s.radius=aura::MarkerRadius(t.marker,c.auraRadius);s.strength=Strength(s.kind,c);s.team=player.team;
+        s.radius=c.auraRadius;s.strength=Strength(s.kind,c);s.team=player.team;
         if(s.radius>0.0f && s.strength>0.0f && aura::SourceOk(s))m.sources[m.count++]=s;
     }
     return m;
@@ -465,10 +464,8 @@ void AuraVehicleFrame(unsigned char* v) noexcept {
     if(!t)return;
     t->seen=ms;
     if(t->kind==-2) {
-        const int m=MarkerOf(v);
-        t->marker=m;
-        t->kind=m<0 ? m : static_cast<int>(aura::MarkerKind(m));
-        if(m==-1) {   // not an aura truck: the Tortuga (its body's SGO is in the shield table with a dome)?
+        t->kind=KindOf(v);
+        if(t->kind==-1) {   // not an aura truck: the Tortuga (its body's SGO is in the shield table with a dome)?
             std::size_t n=0;
             const wchar_t* const file=WeaponFile(v,&n);   // any scene object's resource key at +0x08
             const int row=vshield::SpecOf(file,n);
@@ -525,19 +522,46 @@ void LogStates(ULONGLONG ms) noexcept {
         const bool dead=v[kDead]!=0;
         const bool active=aura::Active(dead,t.driven,t.speed,c.auraParkSpeed);
         aura::Source s{};
-        const float radius=aura::MarkerRadius(t.marker,c.auraRadius);
+        const float radius=c.auraRadius;
         std::memcpy(s.pos,t.pos,12);s.radius=radius;
         const bool inside=have && aura::Inside(s,Pos(human));
         if(!aura::StateLogDue(t.mark,active,inside,ms,stateLines))continue;
         ++stateLines;
         t.mark=aura::StateMark{true,active,inside,ms};
         const float d=have ? std::sqrt(aura::Dist2(t.pos,Pos(human))) : -1.0f;
-        Log("AURA %s %p %s: active=%d (dead=%d driven=%d speed=%.2f m/s, park %.2f) at (%.1f,%.1f,%.1f), player %.1f m "
-            "(radius %.0f, inside=%d)",t.marker>=aura::kKinds ? "unit" : "truck",t.ref.obj,kNames[t.kind],active ? 1 : 0,dead ? 1 : 0,t.driven ? 1 : 0,
+        Log("AURA truck %p %s: active=%d (dead=%d driven=%d speed=%.2f m/s, park %.2f) at (%.1f,%.1f,%.1f), player %.1f m "
+            "(radius %.0f, inside=%d)",t.ref.obj,kNames[t.kind],active ? 1 : 0,dead ? 1 : 0,t.driven ? 1 : 0,
             static_cast<double>(t.speed),static_cast<double>(c.auraParkSpeed),static_cast<double>(t.pos[0]),
             static_cast<double>(t.pos[1]),static_cast<double>(t.pos[2]),static_cast<double>(d),
             static_cast<double>(radius),inside ? 1 : 0);
     }
+}
+
+namespace {
+// Every peer draws its own copy from the same standing flag and replicated pool that protect its units.
+// Never retain a native vehicle pointer on the render thread.
+void UpdateShells(ULONGLONG ms,bool enabled) noexcept {
+    for(Truck& t:trucks) {
+        if(t.dome<0)continue;
+        const bool present=enabled && ms>=t.seen && ms-t.seen<=kGoneMs && objref::Alive(t.ref);
+        AcquireSRWLockShared(&domeLock);
+        const auto& spec=vshield::kSpecs[t.dome];
+        const bool broken=vshield::DomeLeft(t.pool,spec.domePool)<=0.f;
+        const bool up=present && t.domeUp && !broken;
+        ReleaseSRWLockShared(&domeLock);
+        if(up) {
+            if(t.shell && gpufx::shapes::Move(t.shell,t.pos))continue;
+            gpufx::shapes::ShieldShell d{};
+            std::memcpy(d.center,t.pos,sizeof(d.center));
+            d.radius=spec.domeRadius;
+            t.shell=gpufx::shapes::Spawn(d);
+        } else if(t.shell) {
+            if(present && broken)gpufx::shapes::Release(t.shell);
+            else gpufx::shapes::Kill(t.shell);
+            t.shell=0;
+        }
+    }
+}
 }
 
 void AuraTick() noexcept {
@@ -548,7 +572,9 @@ void AuraTick() noexcept {
     float dt=lastMs && ms>lastMs ? static_cast<float>(ms-lastMs)/1000.0f : 0.0f;
     lastMs=ms;
     if(dt>0.1f)dt=0.1f;   // a hitch (a load, a pause) is no 10 s of repair
-    if(!ok || !Cfg().enabled || !Cfg().auraVehicles){ClearView();return;}
+    const bool enabled=ok && Cfg().enabled && Cfg().auraVehicles;
+    UpdateShells(ms,enabled && Cfg().gpuFx);
+    if(!enabled){ClearView();return;}
     aura::Msg m{};
     if(!InSession() || plugin_net::Host()) {
         m=Standing(ms);
@@ -560,7 +586,10 @@ void AuraTick() noexcept {
 }
 
 void ResetAura() noexcept {
-    for(Truck& t:trucks)t=Truck{};
+    for(Truck& t:trucks){
+        if(t.shell)gpufx::shapes::Kill(t.shell);
+        t=Truck{};
+    }
     for(Carry& c:carries)c=Carry{};
     sent=false;sentMsg=aura::Msg{};sentAt=0;heard=aura::Msg{};heardAt=0;lastMs=0;
     domeSeenMs=0;domeLogs=0;

@@ -87,6 +87,7 @@
 #include "patches.h"
 #include "scope_spread.h"
 #include "edf/enemy_points.h"
+#include "plugin_work_probe.h"
 #include "edf/world_tables.h"
 #include "npc_logic.h"
 #include "fp_view.h"
@@ -706,9 +707,12 @@ template<class F> bool ForEachEnemyOf(std::int32_t team,const void* v,F&& f) noe
     const unsigned char* head=nullptr;
     const std::int32_t* relation=nullptr;
     std::uint64_t nodes=0;
-    if(!EnemyRegistry(team,head,relation,nodes))return false;
-    enemypoints::Walk(head,relation,v,static_cast<F&&>(f),nodes);
-    return true;
+    const auto& cfg=Cfg();
+    return perfprobe::work::MeasureWalk(cfg.debug && cfg.perfProbe,[&]() noexcept {
+        if(!EnemyRegistry(team,head,relation,nodes))return false;
+        enemypoints::Walk(head,relation,v,static_cast<F&&>(f),nodes);
+        return true;
+    });
 }
 template<class F> bool ForEachEnemy(const unsigned char* v,F&& f) noexcept {
     return ForEachEnemyOf(At<std::int32_t>(v,kTeam),v,static_cast<F&&>(f));
@@ -4079,6 +4083,13 @@ bool MapRayReady() noexcept {
     return Readable(world,0x70) && At<const void*>(world,0x68)!=nullptr;
 }
 float MapRay(const float* a,const float* b,float* hit) noexcept { return CastRay(a,b,hit); }
+bool ScorchGroundAt(float x,float topY,float z,float bottomY,float* hitY) noexcept {
+    if(!bodyOk)return false; // the only acceptable surface is one whose motion type can be confirmed
+    return mapfloor::ScorchSurface(x,topY,z,bottomY,hitY,
+        [](const float* a,const float* b,float* p,float* n,std::uint32_t* body) {
+            return CastRay(a,b,p,false,nullptr,kMapLayer,n,body);
+        },BodyKind);
+}
 float MapFixedRay(const float* a,const float* b,float* hit) noexcept {
     return mapfloor::Fixed(a,b,
         [](const float* from,const float* to,float* p,std::uint32_t* body){ return CastRay(from,to,p,false,nullptr,kMapLayer,nullptr,body); },

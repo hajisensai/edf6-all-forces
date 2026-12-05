@@ -146,7 +146,11 @@ const unsigned char kLockDoneSig[]={0x48,0x8D,0x8B,0x40,0x0D,0x00,0x00};
 // own (a voice gone bad, the engine under them), and then nothing of theirs may be called again (Recover).
 bool inAudio=false;
 int VoicesFree() noexcept { inAudio=true;const int n=audio::LoopsFree();inAudio=false;return n; }
-int OpenVoice(int group) noexcept { inAudio=true;const int l=audio::OpenWtLoop(group);inAudio=false;return l; }
+int OpenVoice(int group) noexcept {
+    inAudio=true;
+    const int l=group<0 ? audio::OpenLoop(-group-1) : audio::OpenWtLoop(group);
+    inAudio=false;return l;
+}
 void SetVoice(int loop,const audio::Heard& h) noexcept { inAudio=true;audio::SetLoop(loop,h);inAudio=false; }
 void CloseVoice(int loop) noexcept { inAudio=true;audio::CloseLoop(loop);inAudio=false; }
 void ShotVoice(int group,int variant,const audio::Heard& h) noexcept { inAudio=true;audio::PlayWt(group,variant,h);inAudio=false; }
@@ -378,6 +382,16 @@ jetmix::Params MixParams() noexcept {
     return m;
 }
 
+constexpr engine::Event ArsenalEngine(int clip,float minDistance,float maxDistance,float gainDb) noexcept {
+    engine::Event e{};
+    e.groups=1;e.g[0].n=1;
+    e.g[0].layer[0]={-clip-1,engine::kRpm,{0.0f,0.0f,3500.0f,4000.0f},0.0f,0.0f,{2000.0f,0.66f},800.0f};
+    e.db=gainDb;e.minD=minDistance;e.maxD=maxDistance;e.doppler=0.8f;
+    return e;
+}
+constexpr auto kArsenalProps=ArsenalEngine(audio::kClipArsenalProps,90.0f,1800.0f,-1.5f);
+constexpr auto kM101Fan=ArsenalEngine(audio::kClipM101Fan,22.0f,650.0f,-6.0f);
+
 // The jet's frame: its engine, its velocity and its sample pushed on its trail. What is heard of it is Mix's.
 void Step(unsigned char* v) noexcept {
     const ULONGLONG ms=GameMs(),frame=GameFrame();
@@ -441,11 +455,13 @@ void Step(unsigned char* v) noexcept {
     if(s->gone && Cfg().debug)Log("SOUND jet v=%p heard from again",v);
     s->gone=s->dead=s->caught=false;
     s->own=flown && Own(v);
-    const engine::Event& e=s->own ? engine::kJetPlayer : engine::kJetAi;
+    const float mark=BodyMark(v);
+    const engine::Event& e=mark==jet::Row(jet::Body::arsenalCarrier).mark ? kArsenalProps :
+        mark==jet::Row(jet::Body::m101Drone).mark ? kM101Fan : s->own ? engine::kJetPlayer : engine::kJetAi;
     if(s->event!=&e){CloseVoices(*s);s->event=&e;s->hasHeard=false;}   // got in / out: the other event's voices
     // JetSoundVolume here, not on the master voice: the cockpit's warnings share that at their own WarnVolume.
     s->level=Cfg().jetSoundVolume*engine.gain;
-    engine::Step(s->spool,engine.power,burner,dt);
+    engine::Step(s->spool,engine.power,burner && &e!=&kArsenalProps && &e!=&kM101Fan,dt);
     engine::Sample x{};
     std::memcpy(x.pos,pos,12);std::memcpy(x.vel,s->vel,12);std::memcpy(x.nose,v+kMatrix+32,12);
     const float kmh=s->speed*3.6f;
@@ -599,6 +615,23 @@ float GameEffectVolume() noexcept {
 
 bool SoundAt(const float* pos,const float* vel,SoundPlace* out) noexcept { return sigOk && !broken && Place(pos,vel,out); }
 bool SoundListening() noexcept { return sigOk && !broken && hasListener; }
+void jet::ArsenalDockSound(const float* pos,bool capture) noexcept {
+    if(!Cfg().enabled || !Cfg().jetSound || !SoundListening())return;
+    __try {
+        constexpr float still[3]{};
+        // The carrier normally circles 600 m around the player, at 300 m altitude.
+        constexpr float fullDistance=50.0f,maxDistance=1400.0f;
+        SoundPlace p{};
+        if(!Place(pos,still,&p) || p.distance>=maxDistance)return;
+        const float reach=1.0f-jetsound::Unit((p.distance-fullDistance)/(maxDistance-fullDistance));
+        const float gain=Cfg().jetSoundVolume*0.86f*reach*reach;
+        const audio::Heard h{gain,p.side,p.front,0.12f,1.0f,audio::AirCutoff(p.distance/maxDistance),false};
+        inAudio=true;
+        audio::PlayOnce(capture ? audio::kClipArsenalCapture : audio::kClipArsenalRelease,h);
+        inAudio=false;
+        if(Cfg().debug)Log("SOUND Arsenal Bird %s at %.0f m (gain %.3f)",capture ? "capture" : "release",p.distance,gain);
+    } __except(Fault(GetExceptionInformation())){crew::Recover();}
+}
 bool ListenerState(float* pos,float* vel) noexcept {
     std::memcpy(pos,listener,sizeof(listener));std::memcpy(vel,listenerVel,sizeof(listenerVel));
     return sigOk && !broken && hasListener;

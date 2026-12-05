@@ -30,6 +30,13 @@ def check(ok: bool, what: str) -> None:
 def audit_source() -> None:
     """weapon_equip.cpp's constants are the ones the signatures pin."""
     import weapon_equip_sigs as sigs
+    import custom_request_names
+    with open(os.path.join(ROOT, 'src', 'hudtext.inc'), encoding='utf-8') as f:
+        hud = f.read()
+    for family, label in (('mech', 'roomCustomMechEquipment'), ('vehicle', 'roomCustomGroundEquipment'),
+                          ('crawler', 'roomCustomCrawlerEquipment')):
+        names = ','.join(f'L"{custom_request_names.display_name(lang, family)}"' for lang in ('EN', 'SC', 'CN', 'JA'))
+        check(f'HUDTEXT({label},{names})' in hud, f'{family} has the same four names in the vehicle and equipment menus')
     with open(os.path.join(ROOT, 'src', 'weapon_equip.cpp'), encoding='utf-8') as f:
         text = f.read()
     rvas = {rva for rva, _, _ in sigs.SIGNATURES}
@@ -40,6 +47,13 @@ def audit_source() -> None:
     for const in ('kGsCapOn=0x14FC8', 'kGsEquipped=0x6E98', 'kGsPlayerStride=0x3E60', 'kGsClassStride=0x18',
                   'kGsClass=0x6E90', 'kRowLevel=0x20', 'kGsText=0xD0', 'kCfgClasses=0x20'):
         check(const in text, f'weapon_equip.cpp {const}')
+    with open(os.path.join(ROOT, 'src', 'mission_armor_floor.cpp'), encoding='utf-8') as f:
+        armor = f.read()
+    check('kArmorWriteSite=0x77387D' in armor and 'kWriteInteger=0x12B5580' in armor,
+          'the armor floor runs at the shared integer field writer')
+    redirected_sites = {int(site, 16) for site in re.findall(r'\{0x([0-9a-fA-F]+),\w+,reinterpret_cast<void\*>', armor)}
+    check(redirected_sites and redirected_sites.isdisjoint({0x78EE4F, 0x78D6FA}),
+          'the standalone sender and the Coop packet-fit relay retain ownership of their call sites')
 
 
 def audit_code(img: bytes) -> None:
@@ -51,6 +65,28 @@ def audit_code(img: bytes) -> None:
 
     def rel(at: int, size: int) -> int:   # the target of a call / jmp rel32 (size: the instruction's length)
         return at + size + struct.unpack_from('<i', img, at + size - 4)[0]
+    check(rel(0xD887B, 5) == 0xE2710 and rel(0xD96C1, 5) == 0xD81E0,
+          'stock level cap tail and drop generator use the hooked cap and native candidate filter')
+    check(struct.unpack_from('<f', img, rel(0xD9671, 8)) == struct.unpack('<f', bytes.fromhex('CDCC4C3D')),
+          'the native starred-drop allowance is five percent of the curve span, at least 0.05')
+    for site in (0x78EE4F, 0x78D6FA):
+        check(rel(site, 5) == 0x773840, f'sortie sender or relay at {site:#x} serializes the armor record')
+    check(img[0x77385A:0x773860] == bytes.fromhex('4c8bf2418bd9') and
+          img[0x77386D:0x77387D] == bytes.fromhex('418b562485db78053bda0f4cd3488bcf') and
+          rel(0x77387D, 5) == 0x12B5580,
+          'shared serializer holds the record in R14, cap in EBX, and writes the upper-clamped armor in EDX')
+    for site in (0x5A40CB, 0x883D1E, 0x88437D, 0x884820):
+        check(rel(site, 5) == 0xDE250, f'player creation or equipment status at {site:#x} uses class HP')
+    check(rel(0x7480AC, 5) == 0xD7BD0, 'room member publishes the current player slot and class HP')
+    check(img[0xDC7E0:0xDC7EC] == bytes.fromhex('33ff488bcee8e66c000085c0') and
+          rel(0xDC7E5, 5) == 0xE34D0 and img[0xDC7C9:0xDC7CE] == bytes.fromhex('41832484fe') and
+          img[0xDC839:0xDC840] == bytes.fromhex('418b86686e0000'),
+          'request permissions run after DLC ownership revocation and before native slot validation')
+    check(img[0x70D862:0x70D86C] == bytes.fromhex('4532ffe8669ebbff84db') and rel(0x70D865, 5) == 0x2C76D0
+          and rel(0x2C77CB, 5) == 0x2CA580, 'script result hook returns after the source weapons gain their stars')
+    check(rel(0x8B5181, 7) == 0x20B2890 and rel(0x8B5188, 5) == 0xD92B0
+          and img[0xD92B0:0xD92BA] == bytes.fromhex('4c8b81e0000000498bc8'),
+          'custom mission-pack requests use the native equipment menu content entitlement predicate')
     check(rel(0x8BB9EC, 5) == 0x119D1B0 and img[0x8BB9E4:0x8BB9E9] == b'\xBA\x04\x00\x00\x00',
           'msg 4 sender: 0x119D1B0(system, 4, payload)')
     check(rel(0x8BB972, 7) == 0x20B2960, 'msg 4 sender: the UI system pointer at EDF+0x20B2960')

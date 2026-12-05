@@ -61,6 +61,12 @@ void Native() {
     const auto patchedEmpty=reinterpret_cast<WeaponEnableFn>(image+0x6302B7+At<std::int32_t>(image,0x6302B3));
     config.enabled=false;cannonR[0x13E]=1;patchedEmpty(cannonR);
     Check(!cannonR[0x13E],"the real patched callback delegates the stock deactivation when the plugin is off");
+    emptyweapon::droneOperator=[](const void* weapon) noexcept -> const void* {return weapon==cannonL ? human : nullptr;};
+    cannonL[0x13E]=0;patchedEmpty(cannonL);
+    Check(cannonL[0x13E],"the shared callback activates a remotely operated gun through the native weapon path");
+    cannonR[0x13E]=1;patchedEmpty(cannonR);
+    Check(!cannonR[0x13E],"another empty gun remains inactive when both features share the callback");
+    emptyweapon::droneOperator=nullptr;
     config.enabled=true;Put<float>(seats,kSeatFire,1);cannonR[kPull]=0;patchedEmpty(cannonR);
     Check(cannonR[0x13E] && cannonR[kPull],"the real patched callback activates and pulls a borrowed cannon");
     Put<float>(seats,kSeatFire,0);

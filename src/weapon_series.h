@@ -11,7 +11,7 @@ inline constexpr int kNameLangs=4;   // hudtext::Lang 顺序：en, zhCN, zhTW, j
 enum Source : std::uint8_t { kSourceEdf6=0, kSourceEdf5=1, kSourceEdf41=2, kSourceOther=3 };
 inline constexpr int kSources=4;
 
-enum RowFlag : std::uint8_t { kRowCall=1, kRowInitial=2, kRowDlc=4 };
+enum RowFlag : std::uint8_t { kRowCall=1, kRowInitial=2, kRowDlc=4, kRowCustomRequest=8 };
 
 struct WeaponRowInfo {
     const wchar_t* id;            // WEAPONTABLE 名（FindRow 0xE1BA0 的键，区分大小写）
@@ -34,6 +34,9 @@ struct WeaponSeriesInfo {
     std::uint16_t count;
     const wchar_t* label[kNameLangs];
 };
+
+enum class RequestKind { mech,vehicle,crawler };
+struct VehicleRequestAlias { const wchar_t* source; const wchar_t* alias; RequestKind kind; int request; };
 
 inline constexpr int kSlotCategoriesMost=8;
 struct WeaponSlotRule {

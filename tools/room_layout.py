@@ -150,7 +150,7 @@ def install(root: str, files: dict[str, bytes]) -> tuple[list[str], list[str], l
         if os.path.exists(led.disk(rel)) and not _ours(led, rel):
             skipped.append(led.disk(rel))
             continue
-        written.append(led.put(OWNER, rel, data))
+        led.put(OWNER, rel, data, written=written)
     # Only what the ledger records as ours: a file of that name nobody recorded, or another owner's, stays.
     deleted, kept = led.release(OWNER, list(RETIRED), writer=False)
     return written, skipped, deleted, kept

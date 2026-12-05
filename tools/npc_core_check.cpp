@@ -17,7 +17,9 @@ DWORD Process(HWND,LPDWORD pid) noexcept { *pid=GetCurrentProcessId();return 1; 
 #include <random>
 
 namespace crew {
+support::Policy SupportMissionPolicy() noexcept { return {support::Environment::normal,false}; }
 bool InstallRealDriverNative(NpcSeatInputOwnedFn) noexcept { return true; }
+bool InstallCrewedRouteWatch() noexcept { return true; }
 bool InstallVehicleTargetSearch() noexcept { return true; }   // vehicle_target.cpp: a vtable hook, nothing to stand in
 tactical::GunLay SeatLays(const unsigned char*,unsigned,const float*) noexcept { return tactical::GunLay::ok; }   // vehicle_target.cpp: every gun lays
 // npc_backpack.cpp stand-ins: one sub slot (packSlot) when packReady; its uses and reloads recorded, the use going on
@@ -60,6 +62,8 @@ bool ReadNativeObjectId(const unsigned char* object,unsigned char* id) noexcept 
 #endif
 unsigned char* image=nullptr;
 PlayerFix player{};
+// The weapon buffers in this fixture have gameplay fields but no SGO resource node.
+const wchar_t* WeaponFile(const unsigned char*,std::size_t* length) noexcept { *length=0;return nullptr; }
 const void* heldSupportActor=nullptr;
 bool SupportSoldierHeld(const void* h) noexcept {return h && h==heldSupportActor;}
 // transport.cpp stand-ins: npcai.cpp's hooks recorded; TransportOrder takes a point order when transportTakes is set.

@@ -44,5 +44,12 @@ LightningBullet01 的 `+0x1168` / `+0x1170` 是 dword / float 字段，不是模
 - `FireMade` 生成对象之后统一调 `LeaveModelList`：读对象 vtable 槽 3 的 RVA，查第 2 节的表；命中了、且对象的模型字段为空，就调 `0x118A3E0` 清 bit 0。之前只有 `Blast` / `QuietBlast`（GrenadeBullet01）单独做这一步（PR #451），现在挪进 FireMade，所有调用方都覆盖到，包括 edf41mother / edf41robo 从 SGO 读出的任意类名。
 - 判定按「槽 3 + 模型字段为空」来做，不按类名写特例：同一个槽 3 的子类（GrenadeBullet01_MapNoDamage）自然一并覆盖；游戏自己发的、带模型的同类子弹不会经过 FireMade，也不受影响。
 - 代价（M）：表里的类整个槽 3 都不跑了。GrenadeBullet01 的伤害、移动和爆炸在槽 5（`0x264AB0`）和子弹核心里，不受影响；1 帧寿命的 Blast 子弹本来就看不到槽 3 的效果。如果将来插件用 FireMade 发表里的类、而且子弹寿命不止 1 帧，它在槽 3 里的姿态和随帧特效会缺失。这类子弹本来就没有模型，正确做法是给它补上模型（填 InitParam `+0x190`），不是让它留在列表上。
-- 多帧寿命的补法：`Bullet::model`（模型引用块，计数在 `+0` / `+4`，模型在 `+8`，和 `0x265906` 复制 `+0x190` 的方式一致：先 `+4` 后 `+0`，各自非 0 才加）。`FireMade` 在 `life>1` 且调用方给了模型时写进 InitParam `+0x190`（InitParam 析构 `0x100C90` 会放它，所以 FireMade 先加一份引用）；对象拿到模型后 `MustLeaveModelList` 自然为假，槽 3 照常跑。`life<=1`（Blast）不给。多帧寿命却没有模型的表内类仍会离开列表，并记一行日志（每进程最多 8 行）。判定在 `edf41_bullet_model_logic.h` 的 `GivesModel` / `LosesSlot3` / `Retain`，`tests/edf41_bullet_model_test.cpp` 覆盖。目前没有调用方给出模型：游戏里模型实例要靠武器 SGO 的 `animation_model` 加载，插件还没有按名取模型的入口（待有第一个多帧表内类的调用方时接）。
+- 多帧调用方由 `FireMade` 建立两份原生引用。武器的 `AmmoModel` 经 `0x68C5B0`、`0x68C6FE` 解析，资源在武器 `+0x268`。射击入口 `0x69703E` 将武器 `+0x270` 的绘制数据复制到 InitParam `+0x180/+0x188`。每发再分配 0xC0 字节的独立姿态及 16 字节的控制块。插件沿用 IFC 的原生姿态构造 `0x2B3800`，按武器侧 `0x697968..0x69797E` 绑定该弹体资源。新控制块的两项计数均为 1，初始引用交给 InitParam `+0x190/+0x198`。武器 SGO 的另一个字段 `animation_model` 在 `0x68DAD5` 写到 `+0x9B0`，传给 InitParam `+0x1B0`；护盾类使用这一项。
+- `GrenadeBullet01` 在 `0x2658E2..0x26591F` 增加新姿态的引用，将控制块及姿态写进子弹 `+0x1168/+0x1170`。`FireMade` 随即用原生 InitParam 析构 `0x100C90` 释放临时引用，绑定失败也走该析构。子弹删除析构 `0x265B26` 调 `0x22F790` 释放自己的姿态引用。无模型的表内子弹仍走原有离开列表路径。调用方直接提供旧 `Bullet::model` 时改用原生复制函数 `0x2A0BA0`，同时写入控制块指针和姿态指针。
+
+### 多帧实机验收
+
+打开 `Edf41DevShoot` 和 `Edf41DevShootModel=1`，在会触发开发射击的 4.1 母舰或巨型机器人任务中，手持带有 `AmmoModel` 的 `GrenadeBullet01` 武器。该路径的子弹寿命为 60 帧，命中可提前结束。普通开发射击仍使用激光。日志前 12 行 `EDF41DEV model shot` 给出子弹、姿态、控制块和 InitParam 析构前的强、弱计数。检查两发同时在场时姿态与控制块各自独立，弹体跟随各自轨迹。对日志中的控制块在 `0x22F790` 和最终的释放处设条件断点，可确认子弹析构后的最终归还。允许先结束的两发重用同一分配地址。
+
+`edf41_bullet_model_test` 检验连续两发分配、独立姿态与失败清理，`edf41_bullet_model_native_audit.py` 在受支持的原版 EDF.dll 上核对构造、资源和释放路径。实机模型随动及最终归还仍待验收。
 - 联机：清位只改本机这个子弹对象的列表标志，不改变子弹在各端怎么生成、由谁生成，不涉及联机消息，也不用升协议。

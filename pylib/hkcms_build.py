@@ -395,7 +395,10 @@ class Builder:
             if translations is not None:
                 e['translation'].set_vec(translations[k])
             e['leafIndex'].set_int(0xFFFF)
-            e['flags'].set_int(0x40)
+            # EDF.dll 0xDCBF89: the contact collector only applies an unrotated instance's
+            # translation when bit 1 is set. Its AABB query uses the vector regardless.
+            translated = translations is not None and any(translations[k])
+            e['flags'].set_int(0x42 if translated else 0x40)
             e['scale'].set_vec((1.0, 1.0, 1.0))
             e['shapeTag'].set_int(0xFFFF)
             e['destructionTag'].set_int(0xFFFF)

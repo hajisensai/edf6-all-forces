@@ -7,6 +7,7 @@ from __future__ import annotations
 import math
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 import tempfile
@@ -123,6 +124,41 @@ def map_files() -> dict[str, bytes]:
 
 
 class DestructData(unittest.TestCase):
+    def test_model_support_uses_only_touching_triangle(self) -> None:
+        import dig_cover
+        import map_underlay
+        grid = (0., 0., 1., 1., 9, 9)
+        heights = np.zeros((9, 9))
+        ceil = np.full_like(heights, np.inf)
+        ceil[7, 0] = 4.0  # existing bridge ceiling
+        pos = np.array([120., 20., -40.])
+        rot = map_underlay._rotation((0, 90, 0))
+        # A tree over the first triangle, a second on a bridge, a root exactly on a sample.
+        roots = np.array([[1.75, .05, 2.25], [3.3, 6., 1.6], [8., .05, 8.]])
+        # Both endpoints of the first rock's edge are far from ground, but the edge intersects it.
+        edges = np.array([[[5.6, -1, 3.2], [5.6, 2, 3.2]], [[6.1, 4, 0.2], [6.3, 4.1, 0.5]]])
+        supports = dig_cover.Supports([roots @ rot.T + pos], [edges @ rot.T + pos])
+        dig_cover.keep_support(ceil, heights, grid, pos, rot, supports)
+        self.assertEqual(set(map(tuple, np.argwhere(ceil < -100))), {(1, 2), (2, 2), (2, 3),
+                                                                     (5, 3), (6, 3), (6, 4), (8, 8)})
+        self.assertEqual(ceil[7, 0], 4.)
+
+    def test_grown_model_uses_its_jitter_and_world_height_after_cards(self) -> None:
+        import fmex
+        raw = bytearray(mapo(1))
+        ent = bigmap.MapO(bytes(raw)).ent_off
+        struct.pack_into('<i', raw, ent, len(raw) - ent)
+        raw += struct.pack('<IIff', 2, 8, 11., 42.)
+        ty = lambda k: fmex.PlantType(k, 'unused', '', (0.,)*4, (1.,)*3, (1.,)*3)
+        group = fmex.Group('', 2., (3., 5.), [ty(0), ty(1)], np.array([[0, 255, 1]], np.uint8),
+                           np.array([[0, 0, 2]], np.uint8))
+        blob = bytearray(0x30 + 0x1000)
+        struct.pack_into('<I', blob, 0x18, 0x30)
+        struct.pack_into('<4f', blob, 0x50, 0., .25, .75, 1.)
+        with mock.patch.object(fmex, 'read_table2', return_value=[group]):
+            (roots,) = dd.plant_roots(blob, bigmap.MapO(bytes(raw)), 0, (10., 20., 30.), (0., 90., 0.))
+        np.testing.assert_allclose(roots, [[16.5, 42., 22.5]])
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.files = map_files()
@@ -195,7 +231,7 @@ class DestructData(unittest.TestCase):
         with mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
                 mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'tp_ground': lists}), \
                 mock.patch.object(dd, 'ground_fields', lambda mad, terrain: {}), \
-                mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces: {}):
+                mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces, supports: {}):
             data, rep = dd.build(NAME, lambda n: files.get(n.upper()), dd.KIND_MOD, {})
         got = dd.unpack(data)['pieces'][0]['gaps']
         self.assertEqual(rep.gap_lists, 2)
@@ -212,7 +248,7 @@ class DestructData(unittest.TestCase):
         rec = self.d['instances'][0]['record']
         asked = []
 
-        def covers(mad, terrain, pieces):  # noqa: ANN001, ANN202
+        def covers(mad, terrain, pieces, supports):  # noqa: ANN001, ANN202
             asked.append((mad, sorted(pieces), sorted(r[1] for r in terrain)))
             return {rec: dig_cover.Cover(4, 3, [(1, [5.7, 5.75]), (9, [30.0])])}
         field = {'tp_ground': (-1.5, -1.0, 1.0, 1.0, 4, 3)}
@@ -283,6 +319,33 @@ class DestructData(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, NAME + r'.*MAC is missing'):
                 dd.build_all('game')
 
+    def test_destruct_memo_uses_worker_hash_and_changed_mod_bytes(self) -> None:
+        import ledger
+        import mapcache
+        import make_map_underlay
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {mapcache.ENV: tmp + '/memo'}):
+            directory = Path(tmp, 'Mods/MAP')
+            directory.mkdir(parents=True)
+            mac = directory / 'Sample.mac'
+            mac.write_bytes(b'map one')
+            # An unrelated broken map does not make this single-map worker parse every MAPINFO again.
+            (directory / 'OTHER.MAC').write_bytes(b'other')
+            (directory / 'OTHER.MAPINFO.JSON').write_bytes(b'invalid')
+            def build_one(_name, read, *_args):  # noqa: ANN001,ANN202
+                return read('SAMPLE.MAC') + (read('EXTRA.FMB') or b'')
+            with mock.patch.object(dd, '_build_one', side_effect=build_one) as build:
+                self.assertEqual(dd.job(tmp, 'SAMPLE'), (b'map one', False))
+                mods = str(directory.parent)
+                ledger.disk_sha(mods, str(mac))
+                known = ledger.measured(mods, [str(mac)])
+                with mock.patch.object(ledger, '_DISK_SHA', {}), mock.patch.object(ledger, 'sha256_file', side_effect=AssertionError):
+                    self.assertEqual(make_map_underlay._destruct_job(tmp, 'SAMPLE', known)[2:], (b'map one', True))
+                mac.write_bytes(b'changed content')
+                self.assertEqual(dd.job(tmp, 'SAMPLE'), (b'changed content', False))
+                (directory / 'EXTRA.FMB').write_bytes(b'new')
+                self.assertEqual(dd.job(tmp, 'SAMPLE'), (b'changed contentnew', False))
+                self.assertEqual(build.call_count, 3)
+
     def test_instance_gap(self) -> None:
         import numpy as np
         import map_underlay
@@ -316,17 +379,17 @@ class DestructData(unittest.TestCase):
             with self.assertRaises(ValueError, msg=hex(at)):
                 dd.unpack(bytes(bad))
         old = bytearray(self.data)   # an older file is refused whole (no reading it the old way)
-        struct.pack_into('<I', old, 4, 4)
-        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v6'):
+        struct.pack_into('<I', old, 4, 6)
+        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v9'):
             dd.unpack(bytes(old))
 
-    def test_v6_layout_of_an_fmb_map(self) -> None:
-        """v6: header 0x70 (9 sections, the covers last), piece 0x50 with kind / flags and its underlay field, mesh 0x60,
+    def test_v9_layout_of_an_fmb_map(self) -> None:
+        """v9: header 0x70 (9 terrain sections, +0x0C building-tail pointer), piece 0x50, mesh 0x60,
         instance 0x40 ending in its cover word; an FMB-only map has no meshes, a map without MAD no covers and no field."""
         self.assertEqual((dd.VERSION, dd.HEADER, dd.PIECE.size, dd.MESH.size, dd.LEAF.size, dd.INST.size),
-                         (6, 0x70, 0x50, 0x60, 0x20, 0x40))
+                         (9, 0x70, 0x50, 0x60, 0x20, 0x40))
         self.assertEqual(0x28 + 8 * dd.SECTIONS, dd.HEADER)
-        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 6)
+        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 9)
         self.assertIsNone(self.d['pieces'][0]['field'])
         secs = [struct.unpack_from('<2I', self.data, 0x28 + 8 * j) for j in range(dd.SECTIONS)]
         self.assertEqual((secs[7][0], secs[8][0]), (0, 0))
@@ -470,7 +533,7 @@ class MdxBlocks(unittest.TestCase):
                 mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
                 mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'blk': [lists]} if 'blk' in terrain else {}), \
                 mock.patch.object(dd, 'ground_fields', lambda mad, terrain: {}), \
-                mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces: {}):
+                mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces, supports: {}):
             data, rep = dd.build('CITY', read, dd.KIND_STOCK, {})
             again = dd.build('CITY', read, dd.KIND_STOCK, {})[0]
         self.assertEqual(data, again)
@@ -595,8 +658,7 @@ class MdxBlocks(unittest.TestCase):
 
 
 class DigCover(unittest.TestCase):
-    """pylib/dig_cover on hand-made ground: a street 5.7 m over the dug piece covers it, ground within COVER_MIN of it
-    does not (it may come out once the piece sinks), a sample with no surface of the piece is never covered."""
+    """Cover from fixed streets and diggable terrain, on hand-made geometry."""
 
     @staticmethod
     def quad(x0: float, x1: float, z0: float, z1: float, y: float) -> np.ndarray:
@@ -608,10 +670,12 @@ class DigCover(unittest.TestCase):
         grid = (0.0, 0.0, 1.0, 1.0, 6, 3)                   # x 0..5, z 0..2
         own = [self.quad(0, 4, 0, 2, 0.0)]                  # the piece: x 0..4 at y 0 (x 5: none)
         street = self.quad(1, 2, 0, 2, 5.7)                 # 5.7 m over: covers x 1..2
-        near_ = self.quad(3, 3.5, 0, 2, 0.6)                # 0.6 m over (< COVER_MIN): not cover
+        near_ = self.quad(3, 3.5, 0, 2, 0.6)                # within the 1 m fixed-ground tolerance
         over5 = self.quad(4.5, 5.5, 0, 2, 9.0)              # over x 5, where the piece has no surface
         bridge = self.quad(1.5, 2.5, 0, 0.5, 30.0)          # higher than the street: the lowest ground counts
-        top, ceil = dig_cover.ceilings(own, [street, near_, over5, bridge], grid)
+        fixed = dig_cover.FIXED_COVER_GAP
+        movable = dig_cover.MAX_DIG_DEPTH
+        top, ceil = dig_cover.ceilings(own, [(street, fixed), (near_, fixed), (over5, fixed), (bridge, movable)], grid)
         self.assertTrue(np.isneginf(top[5, 0]) and np.isinf(ceil[5, 0]))
         self.assertAlmostEqual(ceil[1, 0], 5.7)
         self.assertAlmostEqual(ceil[2, 1], 5.7)
@@ -628,11 +692,32 @@ class DigCover(unittest.TestCase):
         self.assertFalse(dig_cover.covered(c, 9, 0, 8.0))  # outside the grid
         self.assertFalse(dig_cover.covered(None, 1, 0, 8.0))
 
-    def test_cover_min_is_the_deepest_dig(self) -> None:
-        """COVER_MIN is kMaxDepth: ground that much over the piece stays over it whatever the room digs."""
+    def test_diggable_cover_can_reach_the_lower_ground(self) -> None:
         import dig_cover
+        limit = dig_cover.MAX_DIG_DEPTH
+        grid = (0., 0., 1., 1., 4, 2)
+        own = [self.quad(0, 3, 0, 1, 0.)]
+        middle = self.quad(0, 1, 0, 1, 5.7)
+        at_limit = self.quad(2, 2.5, 0, 1, limit)
+        high = self.quad(0, 3, 0, 1, limit + 0.5)
+        _, ceil = dig_cover.ceilings(own, [(middle, limit), (at_limit, limit), (high, limit)], grid)
+        np.testing.assert_array_equal(ceil, np.full((4, 2), limit + 0.5))
+
+    def test_underlay_encodes_the_full_voxel_range(self) -> None:
+        import dig_cover
+        import hkheightfield
+        import map_underlay
         src = (ROOT / 'src' / 'terrain_destruct_logic.h').read_text(encoding='utf-8')
-        self.assertIn(f'constexpr float kMaxDepth={dig_cover.COVER_MIN}f;', src)
+        layers = int(re.search(r'kVoxelLayers\s*=\s*(\d+)', src)[1])
+        height = float(re.search(r'kVoxelHeight\s*=\s*([.\d]+)', src)[1])
+        self.assertEqual(layers * height, dig_cover.MAX_DIG_DEPTH)
+        self.assertIn(f'kVersion={dd.VERSION};', src)
+        heights = np.array([[-7., 3.], [21., 5.]])
+        field = map_underlay.settle(heights, np.ones((1, 1), dtype=bool), 1.0)
+        field.h = field.h - layers * height
+        storage, scale, _ = hkheightfield.quantise(field)
+        self.assertTrue((storage > 0).all(), 'the deepest voxel must fit above the collision floor')
+        np.testing.assert_allclose(hkheightfield.stored(field), heights - layers * height, atol=1.1 * scale, rtol=0)
 
 
 import gamedir  # noqa: E402
@@ -642,6 +727,118 @@ GAME = gamedir.find()
 
 @unittest.skipUnless(GAME, "needs the game's Root.cpk / Chunk02.cpk (only read)")
 class StockMaps(unittest.TestCase):
+    def test_single_warehouse_becomes_native_parts(self) -> None:
+        import building_geometry
+        import building_split
+        import map_underlay
+        archives = dd.MapInputs(GAME).archives
+        original = [archives.read('NW_RINKAI01.' + ext) for ext in ('MAC', 'RAB', 'MAD')]
+        new = building_split.convert(*original)
+        def views(mac):
+            marc = bigmap.Marc.parse(mac)
+            return bigmap.MapB(marc.get('map.mapb')), bigmap.MapO(marc.get('map.mapo'))
+        mb, mo = views(new[0])
+        old, old_mo = views(original[0])
+        self.assertEqual(mb.rec_n, old.rec_n)
+        records = building_split.candidates(old)['nw_sou_soukos1']
+        self.assertEqual(len(records), 19)
+        self.assertIn(1775, records)
+        files = {f.name.lower():f for f in mdb.rab_read(new[1]).files}
+        parts = building_geometry.descriptors(mo, records[0])
+        self.assertEqual(len(parts), 106)
+        for i in records:
+            self.assertEqual(mb.pos(i), old.pos(i))
+            self.assertEqual(mb.def_name(mb.def_index(i)), 'nw_sou_soukos1_edfparts.mosb')
+            self.assertEqual(building_geometry.descriptors(mo,i), parts)
+        for i in range(mb.rec_n):
+            if i not in records:
+                self.assertEqual(mb.def_name(mb.def_index(i)), old.def_name(old.def_index(i)))
+                self.assertEqual(dd.mapo_models(mo,i), dd.mapo_models(old_mo,i))
+                self.assertEqual(building_geometry.descriptors(mo,i), building_geometry.descriptors(old_mo,i))
+        fragments = [mdb.mdb_read(files[name].data) for name,_,_ in parts]
+        intact = mdb.mdb_read(files['nw_sou_soukos1.mdb'].data)
+        broken = mdb.mdb_read(files['nw_sou_soukos1_hk.mdb'].data)
+        triangles = lambda mesh: len(building_split._indices(mesh))
+        broken_parts = [mdb.mdb_read(files[name[:-4]+'_hk.mdb'].data) for name,_,_ in parts]
+        self.assertEqual(sum(triangles(mesh) for md in broken_parts for o in md.objects for mesh in o.meshes),
+                         sum(triangles(mesh) for o in broken.objects for mesh in o.meshes))
+        scene = map_underlay.Shapes(bigmap.Marc.parse(new[2]).get('collision.hkt'))
+        body = {n.lower():i for i,(n,*_) in enumerate(scene.bodies)}
+        def surface_area(tri):
+            return np.linalg.norm(np.cross(tri[:,1]-tri[:,0],tri[:,2]-tri[:,0]),axis=1).sum()*.5
+        def areas(md, pos, rot):
+            result=np.zeros(len(md.materials))
+            for o in md.objects:
+                for mesh in o.meshes:
+                    elem=next(e for e in mesh.elems if e.name.lower()=='position')
+                    xyz=building_geometry.placed(np.asarray(mdb.read_elem(mesh,elem.name))[:,:3],pos,rot)
+                    result[mesh.material]+=surface_area(xyz[building_split._indices(mesh)])
+            return result
+        original_area=areas(intact,(0,0,0),(0,0,0,1))
+        actual_area=sum(areas(md,pos,rot) for md,(_,pos,rot) in zip(fragments,parts))
+        np.testing.assert_allclose(actual_area,original_area,rtol=.001,atol=.03)
+        static_area=0.
+        for (file,pos,q),md in zip(parts,fragments):
+            self.assertEqual(len(md.bones),1)
+            node=md.name_of(md.bones[0].name).lower()
+            stem=file[:-4]
+            expect=scene.body(body['nw_sou_soukos1_hk.'+node])[0]
+            actual=scene.body(body[stem+'_hk.'+node])[0]
+            xyz=building_geometry.placed(actual.reshape(-1,3),pos,q)
+            np.testing.assert_allclose(xyz,expect.reshape(-1,3),atol=1e-4,rtol=0)
+            if stem+'.'+node in body:
+                actual=scene.body(body[stem+'.'+node])[0]
+                xyz=building_geometry.placed(actual.reshape(-1,3),pos,q)
+                static_area+=surface_area(xyz.reshape(-1,3,3))
+        self.assertAlmostEqual(static_area/surface_area(scene.body(body['nw_sou_soukos1.polymsh'])[0]),1.,places=3)
+
+    def test_stock_apartment_bindings(self) -> None:
+        """Keep the two copies of the same floor mesh separate and leave the separate rubble root out of the graph."""
+        import building_geometry
+        archives = dd.MapInputs(GAME).archives
+        original = archives.read('NW_DANTI01.MAC')
+        mad = archives.read('NW_DANTI01.MAD')
+        mac = bigmap.Marc.parse(original)
+        mb, mo = bigmap.MapB(mac.get('map.mapb')), bigmap.MapO(mac.get('map.mapo'))
+        # The vanilla store block at record 13 has six native parts and two identical floor MDBs.
+        key = building_geometry.descriptors(mo, 13)
+        self.assertEqual([k[0] for k in key[3:5]], ['sk_bd1010_c01.mdb'] * 2)
+        self.assertAlmostEqual(key[4][1][1] - key[3][1][1], 3.998, places=3)
+        available = dd.mad_body_models(mad)
+        modes = building_geometry.native_modes(mb, mo, available)
+        self.assertEqual(modes[13], (1, 0, 2, 0, 0, 0))
+        self.assertEqual(modes[66], (1, 0, 2, 0, 0))
+        absent = building_geometry.native_modes(mb, mo, available - {'sk_bd1010_c01'})
+        self.assertEqual([i for i, mode in enumerate(absent[13]) if mode >= 0x10000], [3, 4])
+        self.assertTrue(any(mode >= 0x10000 for mode in modes[2947]))  # high-rise with bodyless balcony fittings
+        mb.rec_n = mo.ent_n = 14
+        graph = building_geometry.encode(mb, mo, mdb.rab_read(archives.read('NW_DANTI01.RAB')), available)
+        nr, nm = struct.unpack_from('<II', graph)
+        offset = 8 + nr * 32
+        records = {r[0]:r[1:] for r in struct.iter_unpack('<II6f',graph[8:offset])}
+        index = records[13][0]
+        np.testing.assert_allclose(records[13][1:4],mb.pos(13))
+        for j in range(nm):
+            nparts, nlinks, npoints, nanchors = struct.unpack_from('<IIII', graph, offset)
+            part_at = offset + 16
+            offset += 16 + nparts * 44
+            if j == records[7][0]:
+                mass, flags = struct.unpack_from('<fI', graph, part_at + 14*44 + 36)
+                self.assertEqual((mass, flags & 3), (0., 2))  # ornament 14 is visual-only, unanchored
+                edges = [struct.unpack_from('<II', graph, offset + 28*i) for i in range(nlinks)]
+                contacts = {b if a == 14 else a for a, b in edges if 14 in (a, b)}
+                self.assertEqual(contacts, {0, 34})
+            if j == index:
+                self.assertEqual(nparts, len(key))
+                edges = set(struct.unpack_from('<II', graph, offset + 28*i) for i in range(nlinks))
+                self.assertTrue({(1, 3), (3, 4), (4, 5)} <= edges)
+                self.assertNotIn((0, 5), edges)
+                anchor_at=offset+nlinks*28+npoints*8
+                anchors=list(struct.iter_unpack('<I3f',graph[anchor_at:anchor_at+nanchors*16]))
+                self.assertEqual({p[0] for p in anchors},{0,1,2})
+            offset += nlinks * 28 + npoints * 8 + nanchors * 16
+        self.assertEqual(offset, len(graph))
+
     def test_2015_hkp_maps_build(self) -> None:
         """IG_DESERT508 and NG_DLC_EDFROOM03 (EDF5 Mission Pack 1's maps, Havok 2015.1 collision converted by
         tools/edf5_dlc.py) build a DESTRUCT file. Their MAP files are put together here as the installer does

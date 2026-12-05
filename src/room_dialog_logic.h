@@ -106,6 +106,12 @@ inline const wchar_t* PartsRowName(VehicleBody body,int row) noexcept {
                                             Tx::roomMechRightShoulder,Tx::roomMechLeftShoulder,Tx::roomMechCore};
     return hudtext::Tr(kRows[row]);
 }
+inline const wchar_t* PartsEquipmentName(VehicleBody body) noexcept {
+    if(body==VehicleBody::mech)return hudtext::Tr(Tx::roomCustomMechEquipment);
+    if(body==VehicleBody::ground)return hudtext::Tr(Tx::roomCustomGroundEquipment);
+    if(body==VehicleBody::crawler)return hudtext::Tr(Tx::roomCustomCrawlerEquipment);
+    return nullptr;
+}
 inline const wchar_t* PartsValueName(const VehicleLoadout& l,int row) noexcept {
     const int v=rm::PartsShownValue(l,row);
     if(const wchar_t* label=rm::PartsValueLabel(l.body,row,v,static_cast<int>(hudtext::InUse())))return label;

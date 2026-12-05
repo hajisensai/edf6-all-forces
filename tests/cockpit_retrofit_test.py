@@ -123,8 +123,7 @@ assert rt.placed_fields((S,A,C),cells)==[(i,f,c,d) for (i,c,d),f in zip(cells,(S
 import math
 import cockpit_kits as ck
 HALF_UP=22.5;HALF_ASIDE=math.degrees(math.atan(math.tan(math.radians(HALF_UP))*16/9))
-for name in ('jet_f16','jet_f16_narrow'):
-    kit=ck.KITS[name]({s:3.0 for s in ('left','right','up','down','ahead','back')})
+def check_attitude(name,kit):
     seen=[]
     for c in kit.controls:
         if not c.control.startswith('g_'):continue
@@ -136,16 +135,31 @@ for name in ('jet_f16','jet_f16_narrow'):
         if down+spread<=HALF_UP and aside+spread<=HALF_ASIDE:break
     else:
         raise AssertionError(f'{name}: no attitude indicator in the first-person view (down, aside): {seen}')
-print('attitude indicator in every fighter view passed')
+
+
+def check_f16_dials(kit):
+    # In a full room each surveyed dial gets its own aperture.
+    for block in rt.F16:
+        if not block.dials:continue
+        for i in range(len(block.fields)):
+            assert any(c.part.startswith(f'retrofit_{block.name}_{i}_') and not c.control.startswith('u_')
+                       for c in kit.controls), f'{block.name}: surveyed dial {i} not placed'
+    assert sum(len(block.dials) for block in rt.F16)==14
 
 # Every pilot's station (a kit with a flight display) has a head-up glass on its line of sight, where the plugin draws
 # the conformal horizon, the ladder and the flight readouts (hud.cpp HeadUpGlass): the F-16's combiner, the Apache's
 # and the UH-60M's helmet display, the C-130J's HUD (docs/feedback-2026-10-21-attitude-indicator.md). The rule is the
 # kits' data, checked here for every kit, not per aircraft.
 pilots=0
+fighters={'jet_f16','jet_f16_narrow'}
+assert fighters<=ck.KITS.keys(),fighters-ck.KITS.keys()
 for name,make in sorted(ck.KITS.items()):
     try:kit=make({s:3.0 for s in ('left','right','up','down','ahead','back')})
-    except Exception:continue   # a kit for another room (a hold, a door): no pilot's station in it
+    except Exception:
+        if name in fighters:raise
+        continue   # a kit for another room (a hold, a door): no pilot's station in it
+    if name in fighters:check_attitude(name,kit)
+    if name=='jet_f16':check_f16_dials(kit)
     kinds=[s.kind for s in kit.screens]
     if 'flight' not in kinds:continue
     pilots+=1
@@ -156,15 +170,6 @@ for name,make in sorted(ck.KITS.items()):
         assert off<=5.0 and c[2]>0,f'{name}: its head-up glass is {off:.1f} degrees off the line of sight'
         assert abs(np.dot(np.asarray(s.facing),c/np.linalg.norm(c))+1)<0.05,f'{name}: the glass does not face the eye'
 assert pilots>=7,pilots
+print('attitude indicator in every fighter view passed')
 print(f'a head-up glass on the line of sight in every pilot station ({pilots}) passed')
-
-# The F-16's dials each sit in their own surveyed aperture (feedback 2026-10-17: the grid missed the holes): in a full
-# room every surveyed field gets its dial, centred on its hole.
-kit=ck.KITS['jet_f16']({s:3.0 for s in ('left','right','up','down','ahead','back')})
-for b in rt.F16:
-    if not b.dials:continue
-    for i in range(len(b.fields)):
-        assert any(c.part.startswith(f'retrofit_{b.name}_{i}_') and not c.control.startswith('u_') for c in kit.controls), \
-            f'{b.name}: surveyed dial {i} not placed'
-assert sum(len(b.dials) for b in rt.F16)==14
 print('F-16 surveyed dial apertures passed')

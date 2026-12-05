@@ -12,13 +12,31 @@
 //   gunshipLap   the gunship's own circle round the mark and its shells, one lap counted (sortie::Lap), then away
 // Every pass that finds nothing to strike gives up after kSearchMs, or once past the mark on its line.
 #include "jet_internal.h"
+#include "config.h"
 #include "sortie_plan.h"
 #include "flight_plan.h"
+#include "tactical.h"
 #include "plugin_log.h"
 
 namespace crew {
 namespace jet {
 namespace {
+void EndDroneObservation(Jet& j,int run,bool complete) noexcept {
+    auto& o=j.drone.observation;
+    if(!o.active)return;
+    // NoteTactical records real hostile HP loss by attacking vehicle. A missile fired earlier can also
+    // account for this timestamp. Ammo spent and hostile damage are deliberately logged separately.
+    std::uint64_t hitAt=0;
+    if(tactical::teamRows.Allocated()){
+        tactical::Lock lock(false);
+        const auto* hit=tactic::FindAttacker(tactical::teamRows[0].dealt,j.Vehicle());
+        if(hit && hit->at>o.start && hit->at<=o.previous)hitAt=hit->at;
+    }
+    Log("JET v=%p M101 pass %d complete=%d longestGunTriggerMs=%llu gunAmmoSpent=%d vehicleEnemyHpLossAtMs=%llu (all weapons) passStart=%llu",
+        j.Vehicle(),run,complete,static_cast<unsigned long long>(o.longest),o.spent,static_cast<unsigned long long>(hitAt),
+        static_cast<unsigned long long>(o.start));
+    o.active=false;
+}
 void Done(Jet& j,const char* why,ULONGLONG ms) noexcept {
     j.sortie.done=true;
     Withdraw(j,why,ms);
@@ -295,7 +313,9 @@ bool DroneStrafe(Jet& j,const Kind& kind,const Arms& arms,const Jet& mother,cons
     const bool on=d.slot>=0 && mother.role==Role::arsenal && !EscortsMother(j,mother) && kind.weapon==Weapon::guns &&
                   kind.flight==FlightModel::wing && lap.pass==SortiePass::gunshipLap && !lap.done &&
                   mother.phase!=jetphase::Phase::withdraw;
+    if(d.observation.active)d.observation.Sample(j.seen,arms.guns,arms.gunHeld);
     if(!on) {
+        EndDroneObservation(j,d.runs+1,false);
         if(d.runSet)Log("JET v=%p drone strafe over: %d run(s) down its mother's line",j.Vehicle(),d.runs);
         d.runSet=false;
         return false;
@@ -309,7 +329,9 @@ bool DroneStrafe(Jet& j,const Kind& kind,const Arms& arms,const Jet& mother,cons
     const float half=lap.runHalf>0.0f ? lap.runHalf : dronestrafe::kDefaultHalf;
     const float mark=l.at[1];
     const float settle=kind.attack*sortie::kStrafeSettleS,run=half+settle*0.5f;
-    const float least=kind.gunClose*2.6f,reach=GunReach(kind,arms);
+    // This body carries the EDF jet gatling. Use its equipped range for the marked run;
+    // the ordinary gun drone's attack profile otherwise plans against a different gun.
+    const float least=kind.gunClose*2.6f,reach=arms.gunRange;
     const float preferred=std::fmax(least,reach*0.9f);
     const float inHeight=mark+mapcmd::JetOver(sortie::StrafeHeight(run,preferred),j.high)+layer;
     const float mass=j.burden.mass>1.0f ? j.burden.mass : 1.0f,hard=kind.maxG/mass;
@@ -334,6 +356,8 @@ bool DroneStrafe(Jet& j,const Kind& kind,const Arms& arms,const Jet& mother,cons
     d.runLeg=dronestrafe::Next(d.runLeg,along,half,settle,d.runLead,kind.gunClose*1.5f,sharp);
     if(d.runLeg!=was) {
         if(d.runLeg==Leg::over)++d.runs;
+        if(d.runLeg==Leg::strafe && Cfg().debug)d.observation.Begin(j.seen,arms.guns);
+        if(d.runLeg==Leg::over)EndDroneObservation(j,d.runs,true);
         if(d.runLeg==Leg::strafe || d.runLeg==Leg::over || was==Leg::over)
             Log("JET v=%p drone strafe: %s (run %d), %.0f m along, %.0f m off at %.0f deg, lead %.0f m",j.Vehicle(),
                 d.runLeg==Leg::strafe ? "strafing" : d.runLeg==Leg::over ? "run made" : "opening for the next run",

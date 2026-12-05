@@ -81,6 +81,7 @@ public:
             Spot& p=e.second;
             if(!p.placed)continue;
             node_.Bring(e.first,p.applied,[&p](const Depths& d){ p.depths=d; },[&p](const Event& x){ Dig1(p,x); });
+            node_.Book().Checkpoint(e.first,p.applied,p.depths);
         }
     }
     std::uint64_t Hash(std::uint32_t instance) { return DepthsHash(pieces[instance].depths); }
@@ -120,6 +121,7 @@ static void TestWire() {
     CHECK(!Decode(b.data(),b.size()-1,m));
     {Bytes c=b;c[4]=2;CHECK(!Decode(c.data(),c.size(),m));}            // TDIG v2
     {Bytes c=b;c[4]=3;CHECK(!Decode(c.data(),c.size(),m));}            // TDIG v3 (its hello had no run left)
+    {Bytes c=b;c[4]=4;CHECK(!Decode(c.data(),c.size(),m));}            // TDIG v4 exchanged continuous depths
     {Bytes c=b;std::memset(c.data()+16,0,4);CHECK(!Decode(c.data(),c.size(),m));}   // no run
     {Bytes c=b;c[20]=9;CHECK(!Decode(c.data(),c.size(),m));}           // no such kind
     // hashes: split at kHashRows
@@ -137,13 +139,38 @@ static void TestWire() {
     CHECK(hello.size()==kHelloMessage && Decode(hello.data(),hello.size(),m) && m.kind==Kind::hello && m.left==0x4545u);
     {Bytes c=hello;c.push_back(0);CHECK(!Decode(c.data(),c.size(),m));}
     {Bytes c=hello;c.resize(kHead);CHECK(!Decode(c.data(),c.size(),m));}   // a v3 hello's size
-    // a snapshot: parts, a bad depth refused, an empty grid one part
+    // A sparse snapshot retains damage to the first layer, deep excavations and damage to their next layer.
     Depths d;
-    for(std::uint32_t i=0;i<300;++i)d[Key(static_cast<std::int32_t>(i%50),static_cast<std::int32_t>(i/50))]=0.01f*static_cast<float>(i%90+1);
+    for(std::uint32_t i=0;i<300;++i)
+        d[i]={static_cast<std::uint16_t>(i%kVoxelLayers),static_cast<std::uint16_t>(i%255+1)};
+    d[299]={kVoxelLayers,0};
     const std::vector<Bytes> parts=EncodeSnapshot(k,4,9,d);
     CHECK(parts.size()==(300+kSnapshotRows-1)/kSnapshotRows);
     CHECK(Decode(parts[0].data(),parts[0].size(),m) && m.kind==Kind::snapshot && m.part.total==300 && m.part.rows.size()==kSnapshotRows);
-    {Bytes c=parts[0];const float bad=2.0f;std::memcpy(c.data()+kSnapshotHead+4,&bad,4);CHECK(!Decode(c.data(),c.size(),m));}
+    for(const VoxelColumn bad:std::vector<VoxelColumn>{{0,0},{kVoxelLayers+1,0},{kVoxelLayers,1},{0,256}}) {
+        Bytes c=parts[0];
+        std::memcpy(c.data()+kSnapshotHead+4,&bad.removed,2);
+        std::memcpy(c.data()+kSnapshotHead+6,&bad.fracture,2);
+        CHECK(!Decode(c.data(),c.size(),m));
+    }
+    Assembler assembly;
+    Depths restored;
+    for(auto it=parts.rbegin();it!=parts.rend();++it) {
+        CHECK(it->size()<=kMaxPayload && Decode(it->data(),it->size(),m));
+        const bool last=std::next(it)==parts.rend();
+        CHECK(assembly.Take(m.part,restored)==last);
+        if(!last) {
+            CHECK(!assembly.Take(m.part,restored));   // duplicate and stale fragments can arrive between current parts
+            --m.part.seq;
+            CHECK(!assembly.Take(m.part,restored));
+        }
+    }
+    CHECK(restored==d);
+    // Large native fields can exceed 1024 x 1024 columns. One part costs only the received rows.
+    Bytes large=parts.front();
+    terraindig::net::detail::Put32(large,kHead+8,(1u<<20)+1);
+    CHECK(Decode(large.data(),large.size(),m) && !assembly.Take(m.part,restored));
+    assembly.Clear();
     const std::vector<Bytes> none=EncodeSnapshot(k,4,9,Depths{});
     CHECK(none.size()==1 && Decode(none[0].data(),none[0].size(),m) && m.part.total==0 && m.part.rows.empty());
     Bytes r=EncodeRequest(k,4,9);
@@ -162,7 +189,7 @@ static void TestLedger() {
     CHECK(!l.Take(e1) && !l.Take(e3));
     CHECK(l.Take(e2) && l.Head(0)==3);
     // a snapshot inside the events: the ones after it kept
-    Depths s;s[Key(10,10)]=0.5f;
+    Depths s;s[Key(10,10)]={2,13};
     CHECK(l.TakeSnapshot(0,2,Depths(s)) && l.Head(0)==3 && l.Logs().at(0).events.size()==1 && l.Logs().at(0).events[0].seq==3);
     CHECK(!l.TakeSnapshot(0,1,Depths{}));   // older than the one held
     // Bring: set the snapshot, then event 3
@@ -173,7 +200,7 @@ static void TestLedger() {
     CHECK(sets==1 && applies==1);
     // another run: the piece whole first
     l.Start(RunKey{kData,2});
-    Depths got{{1,1.0f}};
+    Depths got{{1,{4,0}}};
     l.Bring(0,a,[&](const Depths& d){ got=d; },[&](const Event&){ ++applies; });
     CHECK(got.empty() && a.seq==0 && a.epoch==l.Epoch());
 }
@@ -205,6 +232,22 @@ static void TestBroadcast() {
     wires.push_back({a.id_,b.id_,EncodeEvent(host.node_.Book().Of(),Event{5,0,{60,0,60},5,1000,0.4f})});
     Pump();
     CHECK(b.node_.Counts().dropped==dropped+1 && b.Hash(0)==host.Hash(0));
+}
+
+static void TestIncrementalDigest() {
+    Depths columns;
+    std::uint64_t cached=0;
+    const auto ground=[](float,float,float* y){*y=0.0f;return true;};
+    const auto keep=[](float,float){return false;};
+    for(int k=0;k<320;++k) {
+        const float x=20.0f+static_cast<float>(k%5);
+        const Blast blast{{x,-DepthOf(columns,static_cast<int>(x),28),28},8,1000};
+        const Changed change=Dig(columns,kGrid,blast,0.12f,ground,keep);
+        cached^=change.digestDelta;
+        CHECK(cached==DepthsHash(columns));
+    }
+    const Depths a{{1,{2,3}},{6,{3,4}}},b{{6,{2,3}},{1,{3,4}}};
+    CHECK(DepthsHash(a)!=DepthsHash(b));
 }
 
 static void TestJoin() {
@@ -248,8 +291,10 @@ static void TestRepair() {
     CHECK(host.pieces[2].depths.size()>kSnapshotRows);
     CHECK(a.Hash(2)==host.Hash(2));
     // a's grid goes astray (a refused rebuild, a missed write: anything)
-    a.pieces[2].depths.begin()->second*=0.5f;
-    a.pieces[2].depths.erase(std::next(a.pieces[2].depths.begin()));
+    // Even if the visible surface is identical, a disagreement in the next layer's fracture needs repair.
+    auto& damaged=a.pieces[2].depths[Key(10,30)];
+    CHECK(damaged.removed<kVoxelLayers);
+    damaged.fracture^=1;
     CHECK(a.Hash(2)!=host.Hash(2));
     CHECK(host.node_.HashRound()==1);
     // the snapshot's parts reach a out of order
@@ -274,6 +319,31 @@ static void TestRepair() {
     CHECK(host.Boom(2,15,35,6,0.4f));
     Pump();
     CHECK(a.Hash(2)==host.Hash(2) && a.pieces[2].applied.seq==7);
+}
+
+static void TestCheckpoints() {
+    Machine host(1,true),a(2,false),joiner(3,false);
+    Setup({&host,&a});
+    Pump();
+    // Work at ten patches repeatedly; the number of touched columns stays small even after 256 successful hits.
+    for(int k=0;k<256;++k)CHECK(host.Boom(0,8.0f+6.0f*(k%10),20,2,0.02f));
+    Pump();
+    const auto& hostLog=host.node_.Book().Logs().at(0);
+    CHECK(hostLog.baseSeq==256 && hostLog.events.empty() && hostLog.base==host.pieces[0].depths);
+    CHECK(a.node_.Book().Logs().at(0).baseSeq==256 && a.Hash(0)==host.Hash(0));
+    CHECK(host.Boom(0,75,20,2,0.05f));
+    Pump();
+    CHECK(hostLog.events.size()==1 && host.node_.NextSeq(0)==258);
+    const auto expected=a.Hash(0);
+    host.pieces[0]=Spot{};host.pieces[0].placed=false;
+    joiner.pieces[0];room.push_back(&joiner);host.peers.push_back(3);
+    host.node_.Joined(3);  // host piece streamed out: send the retained checkpoint plus suffix, even out of order
+    std::reverse(wires.begin(),wires.end());
+    Pump();
+    CHECK(joiner.Hash(0)==expected && joiner.pieces[0].applied.seq==257);
+    host.pieces[0].placed=true;
+    Pump();
+    CHECK(host.Hash(0)==expected && host.pieces[0].applied.seq==257);
 }
 
 static void TestNewRun() {
@@ -395,8 +465,10 @@ int main() {
     std::puts("wire");TestWire();
     std::puts("ledger");TestLedger();
     std::puts("broadcast");TestBroadcast();
+    std::puts("incremental digest");TestIncrementalDigest();
     std::puts("join");TestJoin();
     std::puts("repair");TestRepair();
+    std::puts("checkpoints");TestCheckpoints();
     std::puts("new run");TestNewRun();
     std::puts("restart same map");TestRestartSameMap();
     if(g_fail){std::printf("%d failed\n",g_fail);return 1;}

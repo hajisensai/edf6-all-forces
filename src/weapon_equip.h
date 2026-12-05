@@ -4,14 +4,14 @@
 // roompreview::ShowPlayerWeapon 发（调用方写成功后自己叫它），这里不发。
 //
 // 线程：除 InstallWeaponEquip 外都只在游戏的 UI 更新里调（菜单 OnUpdate 链，即原版选择界面运行的那个线程）。
-// 不打补丁、不挂钩：只调用签名核过的原生函数（weapon_equip_signatures.inc，tools/weapon_equip_sigs.py）。
+// 有上限的房间使用上一关的掉落上限；原版和整备菜单均由 0xD8850 读取。
 #pragma once
 #include "weapon_list_logic.h"
 #include <array>
 
 namespace crew::wequip {
 
-// 核对签名（不改游戏）。不符时记 "WEQUIP REFUSED ..."，之后所有调用返回失败 / -1。
+// 核对签名并安装房间武器上限规则。不符时记 "WEQUIP REFUSED ..."，之后所有调用返回失败 / -1。
 bool InstallWeaponEquip() noexcept;
 bool Ready() noexcept;
 

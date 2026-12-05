@@ -219,7 +219,27 @@ void ProteusFrame(unsigned char *) noexcept{unexpectedHook();return;}
 float GroundClearance(float const *) noexcept{unexpectedHook();return {};}
 void WarnTick(void) noexcept{unexpectedHook();return;}
 }
+namespace {
+void CheckWalkProbe() {
+    using namespace crew;
+    int visited=0;
+    const auto visit=[&]() noexcept { ++visited;return true; };
+    perfprobe::work::gameThread=true;
+    Check(perfprobe::work::MeasureWalk(false,visit) && perfprobe::work::gameWalks.calls==0,"disabled walk probes forward without counting");
+    Check(perfprobe::work::MeasureWalk(true,[&]() noexcept { return perfprobe::work::MeasureWalk(true,visit); }) &&
+          perfprobe::work::gameWalks.calls==1 && visited==2,"nested visitors are timed once and invoked in place");
+    __try {
+        perfprobe::work::MeasureWalk(true,[]() noexcept { RaiseException(0xE0000001,0,0,nullptr);return false; });
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+    Check(!perfprobe::work::insideWalk && perfprobe::work::gameWalks.calls==2,"faulting visitors release the timing scope");
+    perfprobe::work::gameThread=false;
+    Check(!perfprobe::work::MeasureWalk(true,[]() noexcept { return false; }) && perfprobe::work::TakeWorkerWalks().calls==1 &&
+          perfprobe::work::TakeWorkerWalks().calls==0,"worker walks retain their return and drain separately");
+    perfprobe::work::gameWalks={};
+}
+}  // namespace
 int main(){
+    CheckWalkProbe();
     using namespace crew;
     image=static_cast<unsigned char*>(VirtualAlloc(nullptr,0x2200000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     if(!image)return 2;

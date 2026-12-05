@@ -4,8 +4,8 @@
   SupportVehicle_OWN_MECH=<request>,<frame>,<right arm>,<left arm>,<right shoulder>,<left shoulder>,<core>
   SupportVehicle_OWN_MECH=EWEAPON378,NIX_RED,EMLASER,EMLASER,PBEAM,MIRAGE,-
 
-  request   one of REQUESTS: the stock player mech request this loadout replaces (only a call of that very request gets
-            it); its armour, movement, aim, tail and level stay the request's
+  request   one of REQUESTS: the template for the separate custom mech equipment. It provides armour,
+            movement, aim, tail and level.
   frame     one of FRAMES (the model), - the request's own
   weapons   four slots, - empty (at least one weapon): the right / left arm a hand-held (row 0 / 1) or forearm weapon
             (row 2 / 3), the right / left shoulder row 4 / 5 (every stock request uses exactly these six rows, one arm

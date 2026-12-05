@@ -1,9 +1,5 @@
 // Production dispatcher submarine branches; native creation/transport are the existing inert fixtures.
-#define main LegacySupportDispatchFixtureMain
-#include "support_dispatch_test.cpp"
-#undef main
-
-namespace {
+namespace sub_dispatch_fixture {
 int checks=0;
 void Check(bool value,const char* why) {
     ++checks;if(!value){std::fprintf(stderr,"FAIL sub dispatch: %s\n",why);std::exit(1);}
@@ -27,7 +23,8 @@ crew::SupportPlan Planned() {
     return plan;
 }
 }
-int main() {
+int RunSubSupportDispatch() {
+    using namespace sub_dispatch_fixture;
     using namespace crew;
     ResetCase();auto plan=Planned();
     Check(plan.count==2 && plan.units[1].resourceId==kSupportRangerResource && plan.units[1].role==1,"plan carries one actual Ranger pilot");

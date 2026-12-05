@@ -54,6 +54,21 @@ SIGNATURES: tuple[tuple[int, int, str], ...] = (
     (0x0E3680, 0x21, 'slot count (cfg, class): the element count of SoldierInit[class][4], no bounds check'),
     (0x959170, 0x2C, 'class display name (class): 0xE3580 (GS+0x130) the name key SoldierInit[class][1], jmp 0x7A3500 '
                      'the text lookup; no bounds check'),
+    (0x0E2710, 0x20, 'stock cap (cfg, difficulty, progress); negative preserves unlimited modes'),
+    (0x0E0650, 0x10, 'mission count of the active list (cfg)'),
+    (0x0E26C0, 0x49, 'read the mode difficulty drop curve (cfg, float[3], difficulty)'),
+    (0x0D81E0, 0x16, 'native weapon drop candidates (GS, out, min, max, star allowance, class)'),
+    (0x0417B0, 0x1F, 'release native vector of four-byte weapon indices'),
+    (0x0D9671, 0x55, 'drop generator computes the starred allowance and calls the candidate filter'),
+    (0x786A4E, 0x16, 'room switch plus stock cap > 0 sets the room equip flag'),
+    (0x0D8130, 0x30, 'active difficulty and mission progress yield the room armor cap in pickup counts'),
+    (0x0E3470, 0x30, 'class initial HP (cfg, class)'),
+    (0x0E34A0, 0x30, 'class HP per armor pickup (cfg, class)'),
+    (0x0DE250, 0x5A, 'convert armor pickups to HP using initial HP and class gain'),
+    (0x0D7BD0, 0x58, 'selected HP for a local slot and class, from the saved number of pickups'),
+    (0x77386D, 0x15, 'serialize selected armor pickups from record +0x24 after the room cap'),
+    (0x78EB20, 0x14, 'initial sortie record +4 is the player class'),
+    (0x5A40CB, 0x39, 'player construction converts armor and sets maximum HP and initial HP'),
 )
 
 

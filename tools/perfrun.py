@@ -550,10 +550,21 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
     cycle = opts.get('cycle')
     wait_for_wave = not cycle and needs_population(plan, opts)
     gate = drive.Gate()
+    mission = 'range' if plan else scenario
 
     def during() -> None:
+        began = time.monotonic()
+        why = wait_next(game, 0, 0, opts['leg_timeout'], mission, opts['difficulty'], gate)
+        if why:
+            marks['error'] = why
+            return
+        marks['entered'] = time.time()
+        if opts.get('keys'):
+            threading.Thread(target=hold_leg_keys, args=(game, opts['keys'], marks['entered'], marks, gate),
+                             daemon=True).start()
         if wait_for_wave:
-            why = wait_population(game, log, opts['leg_timeout'], gate, population_want(plan))
+            remaining = opts['leg_timeout'] - (time.monotonic() - began)
+            why = wait_population(game, log, remaining, gate, population_want(plan))
             if why:
                 marks['error'] = why
                 return
@@ -569,13 +580,14 @@ def one_run(game: str, scenario: str, out: str, dll: str | None, opts: dict, var
         stay = opts.get('cycle_stay', 20.0)
         # a load run: each entry its stay and a load (two minutes at most, a big map cold), then CYCLE done
         longest = int(cycle * (stay + 120) + 60) if cycle else int(warm + opts['cpu'] + opts['stacks'] + 90)
-        if wait_for_wave:
+        if not cycle:
             longest += math.ceil(opts['leg_timeout'])
         # Debug=1 is the shipped default (EDF6VehicleCrew.ini): the PERF rows, and what players run; PerfProbe=1 the
         # frame split, the render thread and the channels (src/perf_probe.h)
-        rc = drive.run(game, 'range' if plan else scenario, opts['difficulty'], longest,
+        rc = drive.run(game, mission, opts['difficulty'], longest,
                        os.path.join(out, 'autopilot.log'), place=place, ini=('Debug=1', 'PerfProbe=1', *opts['ini']),
-                       shots=os.path.join(out, 'shots') if opts['shots'] else None, keys=tuple(opts.get('keys', ())),
+                       shots=os.path.join(out, 'shots') if opts['shots'] else None,
+                       extra=() if cycle else ('running',), keys=tuple(opts.get('keys', ())) if cycle else (),
                        during=None if cycle else during, gate=gate,
                        quit_wait=600,   # stress:100 at 8 fps was still leaving the mission after drive's 90 s
                        cycle=(cycle, stay, False) if cycle else None)

@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cwchar>
 #include <set>
+#include <string>
 
 namespace {
 using namespace crew;
@@ -235,8 +236,8 @@ const wchar_t* NameAt(int) noexcept { return L"名字"; }
 
 void Catalog() {
     hudtext::Use(hudtext::Lang::zhCN);
-    roommenu::UnitSpec specs[roommenu::kMostUnits];
-    const int n=CatalogUnits(10,KeyAt,SeatsAt,NameAt,specs,roommenu::kMostUnits);
+    auto specs=CatalogUnits(10,KeyAt,SeatsAt,NameAt);
+    const int n=static_cast<int>(specs.size());
     const int own=kPlayerVehicleCount;   // a player's own summons (support_loadout.h kPlayerVehicles), after the catalog's
     Expect(n==12+own,"every entry with seats, a vehicle or a crew (10), the player's own summons, then the default and the mission crews");
     for(int i=0;i<own;++i)
@@ -250,9 +251,8 @@ void Catalog() {
     Expect(n==12+own && Same(specs[7].key,L"TRANSPORT_CREWED") && specs[7].seats==4 && specs[7].crew,"crewed APC: riders and a crew");
     Expect(n==12+own && Same(specs[10+own].key,L"") && specs[10+own].crew && Same(specs[10+own].label,hudtext::Tr(Tx::roomUnitCrewDefault)),"the default crew");
     Expect(n==12+own && Same(specs[11+own].key,kCrewMissionKey) && specs[11+own].crew && Same(specs[11+own].label,hudtext::Tr(Tx::roomUnitCrewMission)),"the mission crews");
-    Expect(CatalogUnits(10,KeyAt,SeatsAt,NameAt,specs,3)==3,"capacity kept");
     roommenu::Menu m;
-    roommenu::Load(m,specs,n,nullptr,nullptr);
+    roommenu::Load(m,specs.data(),n,nullptr,nullptr);
     Expect(m.unitCount==13+own,"units: 2 jets, gunship crew, 2 squads, 2 tanks, APC riders + APC crew, 2 crews, the player's 6, default, mission");
     int crews=0,vehiclesWithCrew=0;
     for(int i=0;i<m.unitCount;++i){crews+=roommenu::IsCrewUnit(m.unit[i]);vehiclesWithCrew+=m.unit[i].kind==roommenu::UnitKind::vehicle && m.unit[i].hasCrew;}
@@ -261,12 +261,32 @@ void Catalog() {
     Expect(crews==6 && vehiclesWithCrew==4 && playerVehicles==own,"6 crew units; every support vehicle has its crew row, the player's own none");
     // Without a live catalog: room_menu.h's list, labelled in the HUD's language.
     hudtext::Use(hudtext::Lang::en);
-    const int d=DefaultUnits(specs,roommenu::kMostUnits);
+    specs=DefaultUnits();
+    const int d=static_cast<int>(specs.size());
     Expect(d==roommenu::kDefaultUnitCount && Same(specs[0].label,L"Infantry squad") && Same(specs[d-2].label,L"All support crews (default)") &&
            Same(specs[d-1].label,L"Mission vehicles' support crews") && specs[d-1].crew,"the default list relabelled");
-    // The real catalog's size (48 entries incl. 11 crewless strikes + 2 crewless squads + 6 dual squad/crew) fits kMostUnits with headroom.
-    Expect(48+kPlayerVehicleCount+2<=roommenu::kMostUnits && 48+6+kPlayerVehicleCount+2<=roommenu::kMostUnits,
-           "live catalog (48 entries + 6 dual) and player's own (8) + 2 crews fit kMostUnits without truncating OWN_MECH/OWN_GROUND/OWN_CRAWLER");
+    // Both the catalog and its expanded squad/crew rows can outgrow the former 56-unit buffer.
+    static std::wstring keys[72];
+    for(int i=0;i<72;++i)keys[i]=L"TRANSPORT_"+std::to_wstring(i);
+    specs=CatalogUnits(72,[](int i) noexcept {return keys[i].c_str();},[](int) noexcept {return 4;},nullptr);
+    roommenu::Load(m,specs.data(),static_cast<int>(specs.size()),nullptr,nullptr);
+    Expect(m.unitCount==144+own+2 && Same(m.unit.back().key,kCrewMissionKey),"every transport has riders and a crew; the last mission crew survives");
+    for(const auto& vehicle:kPlayerVehicles) {
+        bool found=false;
+        for(const auto& unit:m.unit)if(Same(unit.key,vehicle.key) && unit.body==vehicle.body)found=true;
+        Expect(found,"every own vehicle, including the mech, follows the expanded live catalog");
+        const auto catalogSeats=[](const wchar_t*) noexcept {return -1;};
+        Expect(LoadoutSeats(LoadoutField::vehicle,vehicle.key,catalogSeats)==0 &&
+               LoadoutSeats(LoadoutField::crew,vehicle.key,catalogSeats)<0,
+               "a player request outside the support catalog accepts its vehicle loadout only");
+    }
+    for(auto& unit:m.unit) {
+        if(roommenu::IsSquad(unit))unit.squad.count=1;
+        if(unit.hasCrew)unit.crew=CrewColour{true,SupportLook{}};
+    }
+    roommenu::SaveSet set;
+    Expect(roommenu::CollectSave(m,&set) && set.count==146 &&
+           Same(set.line.back().key,L"SupportCrewColour_MISSION"),"saving the whole expanded catalog includes its last edit");
     Expect(!HasCrew(L"BARRAGE_ROCKETS") && !HasCrew(L"ULTIMATE") && !HasCrew(L"BLACKHOLE") && HasCrew(L"STRIKE"),
            "strikes are crewless while aircraft still carry crews");
 }
@@ -332,16 +352,16 @@ void Save() {
     m.unit[tank].vehicle.body=VehicleBody::tank;m.unit[tank].vehicle.apGun=true;
     roommenu::SaveSet set;
     Expect(roommenu::CollectSave(m,&set) && set.count==2,"two changed");
-    SaveItem items[roommenu::kMostUnits];
-    const int n=SaveItems(m,set,items,roommenu::kMostUnits);
+    SaveItem items[2];
+    const int n=SaveItems(m,set,items,2);
     Expect(n==2,"paired");
     Expect(n==2 && items[0].field==LoadoutField::preset && Same(items[0].unit,L"SQUAD") && Same(items[0].value,L"rifle,sniper"),"squad item");
     Expect(n==2 && items[1].field==LoadoutField::vehicle && Same(items[1].unit,L"TANK_CREWED") && Same(items[1].value,L"AP"),"tank item");
     set.count=1;
-    Expect(SaveItems(m,set,items,roommenu::kMostUnits)==-1,"a short set does not pair");
+    Expect(SaveItems(m,set,items,2)==-1,"a short set does not pair");
     roommenu::CollectSave(m,&set);
     wcscpy_s(set.line[0].key,L"SupportPreset_PLATOON");
-    Expect(SaveItems(m,set,items,roommenu::kMostUnits)==-1,"another unit's key does not pair");
+    Expect(SaveItems(m,set,items,2)==-1,"another unit's key does not pair");
 
     // One unit, two lines: the tank's loadout and its crew's colours; then a crew alone, the default and the mission crews.
     roommenu::Load(m,roommenu::kDefaultUnits,roommenu::kDefaultUnitCount,nullptr,nullptr);
@@ -359,8 +379,8 @@ void Save() {
     m.unit[def].crew=CrewColour{true,SupportLook{0xC0272D,kStockColour}};
     m.unit[mission].crew=CrewColour{true,SupportLook{kStockColour,0x101010}};
     Expect(roommenu::CollectSave(m,&set) && set.count==5,"five lines: the heli crew, the tank twice, the default, the mission crews");
-    SaveItem many[2*roommenu::kMostUnits];
-    const int k=SaveItems(m,set,many,2*roommenu::kMostUnits);
+    SaveItem many[5];
+    const int k=SaveItems(m,set,many,5);
     Expect(k==5,"paired");
     Expect(k==5 && many[0].field==LoadoutField::crew && Same(many[0].unit,L"SQUAD_HELI") && Same(many[0].value,L"X") &&
            many[0].unitIndex==heliCrew,"the heli crew (units in menu order): X");
@@ -385,10 +405,10 @@ void Save() {
     Expect(!roommenu::Dirty(m),"all written: nothing left to save");
     // A crew alone (its vehicle unchanged) is one crew line; the crew's key for its unit only.
     m.unit[tank].crew=CrewColour{};
-    Expect(roommenu::CollectSave(m,&set) && set.count==1 && SaveItems(m,set,many,2*roommenu::kMostUnits)==1 &&
+    Expect(roommenu::CollectSave(m,&set) && set.count==1 && SaveItems(m,set,many,5)==1 &&
            many[0].field==LoadoutField::crew && Same(many[0].value,L""),"a crew put back to the default: one empty crew line");
     wcscpy_s(set.line[0].key,L"SupportVehicle_TANK_CREWED");
-    Expect(SaveItems(m,set,many,2*roommenu::kMostUnits)==-1,"a crew line under the vehicle's key does not pair");
+    Expect(SaveItems(m,set,many,5)==-1,"a crew line under the vehicle's key does not pair");
 }
 }  // namespace
 

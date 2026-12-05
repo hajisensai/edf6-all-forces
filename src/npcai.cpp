@@ -69,6 +69,8 @@
 #include "seat_turret.h"
 #include "seat_events.h"
 #include "support_soldier.h"
+#include "support_policy.h"
+#include "stores.h"
 #include "transport.h"
 #include "commander.h"
 #include "ride_along.h"
@@ -195,6 +197,7 @@ constexpr float kEnemyCell=16.0f,kFriendCell=4.0f;
 // game itself goes on reading. So ArmsOf asks again only when one of them changes (a weapon picked up, a new soldier).
 struct ArmsSeen {
     bool known;
+    bool raiderBeacon;
     const void* list;
     std::uint64_t count;
     const unsigned char* sets;
@@ -810,6 +813,14 @@ bool AskArms(ArmsSeen& seen,const unsigned char* const* list,std::uint64_t count
         seen.weapon[i]=list[i];
         if(Readable(list[i],kWeaponAmmo+4))seen.readable|=1u<<i;
     }
+    if(count==2 && seen.readable==3) {
+        const auto named=[](const unsigned char* w,const wchar_t* name) noexcept {
+            std::size_t length=0;
+            const wchar_t* file=WeaponFile(w,&length);
+            return file && length==std::wcslen(name) && !_wcsnicmp(file,name,length);
+        };
+        seen.raiderBeacon=named(list[1],L"EWEAPON023.SGO") && named(list[0],L"EWEAPON134.SGO");
+    }
     for(int k=0;k<kHands;++k)if(setCount>static_cast<std::uint64_t>(k)) {
         const auto set=sets+k*kSetStride;
         if(!Readable(set,kSetWeapon+8))continue;
@@ -1354,7 +1365,9 @@ int ChooseArm(Soldier& s,unsigned char* h,const Arms& a,const Enemy* t,const flo
     const float dist=npc::Dist(eye,t->aim);
     const auto kind=KindOf(*t,pos);
     const bool friendNear=FriendNear(h,t->object,t->aim,kFriendNearTarget);
-    const int pick=npc::PickArm(a.arm,a.n<3 ? a.n : 3,a.held[0],dist,kind,friendNear);
+    const int pick=s.arms.raiderBeacon ?
+        npc::RaiderArm(a.arm[1],dist,support::Allowed(SupportMissionPolicy(),support::Capability::air),friendNear) :
+        npc::PickArm(a.arm,a.n<3 ? a.n : 3,a.held[0],dist,kind,friendNear);
     // Only d82..d84 exist. An inaccessible fourth weapon must not hide a usable second one, but an already held
     // fourth weapon can still win the same hysteresis comparison and be fired without selecting it again.
     if(a.held[0]>=3 && a.held[0]<a.n) {
@@ -1369,7 +1382,9 @@ int ChooseArm(Soldier& s,unsigned char* h,const Arms& a,const Enemy* t,const flo
             s.wantArm=-1;
         }
     }
-    if(pick<0 || pick==a.held[0] || pick>=3 || s.noSwitch || !Cfg().npcWeaponSwitch)return a.held[0];
+    if(s.noSwitch || !Cfg().npcWeaponSwitch)
+        return s.arms.raiderBeacon && a.held[0]==1 && pick!=1 ? -1 : a.held[0];
+    if(pick<0 || pick==a.held[0] || pick>=3)return a.held[0];
     h[kPickWeapon+pick]=1;
     if(s.wantArm!=pick){s.wantArm=pick;s.armMiss=0;}
     return -1;   // switching: no shot this frame
@@ -3691,6 +3706,7 @@ bool InstallNpcAi() noexcept {
     }
     if(!followOk)Log("NPCAI SetFollow not as read: squads are not reorganized when a leader dies");
     InstallRealDriverNative(&OwnsNpcSeatInput);
+    InstallCrewedRouteWatch();
     InstallNpcBackpack();
     InstallBargaControlKind();
     InstallBoxes();

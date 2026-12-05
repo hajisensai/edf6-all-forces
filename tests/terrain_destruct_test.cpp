@@ -1,6 +1,7 @@
 // Offline checks of src/terrain_destruct_logic.h: the DESTRUCT parser, no-dig / hardness, the crater (falloff, the
 // 1 m cap, determinism, order), height field quantisation, the leaf rebuild (subdivision, sinking, normals).
 #include "terrain_destruct_logic.h"
+#include "building_ground_index.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -163,6 +164,19 @@ static void TestDominantLayer() {
     CHECK(DominantLayer(rec,map,2)==4);   // an unused slot never wins
 }
 
+static void TestDemolitionStrength() {
+    Params p;
+    Blast blast{{0,0,0},5.0f,400.0f,0x22};  // explosive and ignores teams, but no building damage
+    CHECK(CentreDepth(blast,p,1)==0.0f);
+    blast.demolitionFlags|=kBreakBuilding;
+    const float ordinary=CentreDepth(blast,p,1);
+    CHECK(ordinary>0.0f);
+    blast.demolitionFlags=0x22|kForceBreakBuilding;
+    CHECK(Near(CentreDepth(blast,p,1),2.0f*ordinary));
+    blast.demolitionFlags|=kBreakBuilding;
+    CHECK(Near(CentreDepth(blast,p,1),2.0f*ordinary)); // the ordinary flag adds no third tier
+}
+
 static void TestCrater() {
     Params p;
     Blast b{{0,0,0},10.0f,1000.0f};
@@ -180,12 +194,12 @@ static void TestCrater() {
     Depths d;
     Changed c=Dig(d,g,b,CentreDepth(b,p,0),flat,none);
     CHECK(c.points>0);
-    CHECK(Near(DepthOf(d,20,20),0.8f));
+    CHECK(DepthOf(d,20,20)>=0.5f && DepthOf(d,20,20)<=0.75f);
     CHECK(DepthOf(d,20,20)>DepthOf(d,25,20) && DepthOf(d,25,20)>0.0f);
     CHECK(DepthOf(d,30,20)==0.0f && DepthOf(d,31,20)==0.0f);   // radius 10: the rim and beyond stay
-    CHECK(Near(DepthOf(d,25,20),DepthOf(d,20,25)) && Near(DepthOf(d,15,20),DepthOf(d,25,20)));   // symmetric
-    // the points with ground it left are counted: past its radius, or already kMaxDepth deep
-    CHECK(c.beyond>0 && c.full==0 && c.points+c.beyond==21*21);
+    CHECK(c.beyond>0 && c.full==0 && c.points==static_cast<int>(c.keys.size()));
+    CHECK(c.keys.size()==d.size() && !c.surfaceKeys.empty() && c.surfaceKeys.size()<c.keys.size());
+    for(const auto key:c.surfaceKeys)CHECK(d.at(key).removed>0);
     // a blast 18 m over the ground (IG_CRATER601 live 2026-12-02: an 8 m blast at y 19 over ground at 0.75): every
     // sample past its radius, none dug
     {
@@ -194,15 +208,20 @@ static void TestCrater() {
         const Changed h=Dig(high,g,up,CentreDepth(up,p,0),flat,none);
         CHECK(h.points==0 && h.beyond==17*17 && h.full==0 && high.empty());
     }
-    // the cap: many blasts, never deeper than 1 m
-    for(int k=0;k<10;++k)Dig(d,g,b,CentreDepth(b,p,0),flat,none);
-    {
-        Depths capped=d;
-        const Changed f=Dig(capped,g,b,CentreDepth(b,p,0),flat,none);
-        CHECK(f.full>0 && f.full+f.points+f.beyond==21*21);
+    // Overlapping blasts at the bottom produce a deep crater with a continuous exit, including after an offset hit.
+    Blast deep=b;
+    deep.radius=18.0f;
+    for(int k=0;k<90;++k) {
+        const int i=20+k%3,j=20+(k/3)%2;
+        deep.centre[0]=g.x0+i*g.sx;deep.centre[2]=g.z0+j*g.sz;deep.centre[1]=-DepthOf(d,i,j);
+        Dig(d,g,deep,CentreDepth(deep,p,0),flat,none);
     }
-    float deepest=0;for(auto& e:d)deepest=std::max(deepest,e.second);
-    CHECK(deepest<=kMaxDepth && Near(deepest,kMaxDepth));
+    CHECK(DepthOf(d,20,20)==kMaxDepth);
+    CHECK(Dig(d,g,deep,CentreDepth(deep,p,0),flat,none).full>0);
+    for(int j=0;j<g.nz;++j)for(int i=0;i+1<g.nx;++i) {
+        const float current=DepthOf(d,i,j),east=DepthOf(d,i+1,j);
+        CHECK(current<=kMaxDepth && current-east<=g.sx*kExitGrade+1e-5f);
+    }
     // no-dig points never move
     Depths n;
     auto left=[](float x,float){return x<0.0f;};
@@ -218,6 +237,41 @@ static void TestCrater() {
     CHECK(DepthOf(hi,20,20)<0.8f*Falloff(0.49f) && DepthOf(hi,20,20)>0.0f);
 }
 
+static void TestVoxelWork() {
+    const auto key=Key(20,20);
+    VoxelColumn top{};
+    auto partial=Excavate(top,key,0.05f,kVoxelLayers);
+    CHECK(partial.removed==0 && partial.fracture>0 && partial.Depth()==0.0f);
+    CHECK(DepthsHash(Depths{{key,partial}})!=DepthsHash(Depths{}));
+    int shallowHits=0;
+    while(!top.removed && shallowHits<100){top=Excavate(top,key,0.05f,kVoxelLayers);++shallowHits;}
+    VoxelColumn deep{20,0};
+    int deepHits=0;
+    while(deep.removed==20 && deepHits<100){deep=Excavate(deep,key,0.05f,kVoxelLayers);++deepHits;}
+    CHECK(shallowHits>1 && deepHits>shallowHits && deep.removed==21 && top.removed==1);
+    CHECK(VoxelCost(Key(0,0),0)!=VoxelCost(Key(20,20),0));  // patch resistance breaks radial symmetry
+    // Different ground heights must participate in the exit grade: the forward neighbour starts uphill.
+    Grid g{-12,-12,1,1,25,25};
+    Depths d;
+    auto incline=[](float x,float,float* y){*y=0.18f*x;return true;};
+    auto wall=[](float x,float){return x>=6.0f;};
+    Blast b{{0,0,0},10,1000};
+    for(int k=0;k<35;++k) {
+        b.centre[1]=-DepthOf(d,12,12);Dig(d,g,b,3.0f,incline,wall);
+    }
+    CHECK(DepthOf(d,12,12)>1 && DepthOf(d,18,12)==0);
+    for(int i=12;i<18;++i)
+        CHECK(0.18f*g.sx+DepthOf(d,i,12)-DepthOf(d,i+1,12)<=kExitGrade*g.sx+1e-5f);
+    // Adjacent pieces may have different grid origins/orientations or receive only one side of a blast.
+    // Their boundary (including the high end's partly covered quad) stays at the common original height.
+    Depths edge;
+    b.radius=40.0f;
+    Dig(edge,g,b,4.0f,incline,[](float,float){return false;});
+    CHECK(!edge.empty());
+    for(int j=0;j<g.nz;++j)for(int i=0;i<g.nx;++i)
+        if(!i || !j || i>=g.nx-2 || j>=g.nz-2)CHECK(edge.find(Key(i,j))==edge.end());
+}
+
 static void TestDeterminism() {
     Params p;
     Grid g{0,0,1,1,64,64};
@@ -231,7 +285,7 @@ static void TestDeterminism() {
     // the order is part of the input: the room applies the host's order
     Depths r;
     for(int k=3;k>=0;--k)Dig(r,g,list[k],CentreDepth(list[k],p,1),ground,none);
-    CHECK(a.size()==r.size());
+    CHECK(a!=r);
     // the event wire (the ledger and its order: terrain_destruct_net_test.cpp)
     Event e{5,3,{1,2,3},4,5,0.5f};
     unsigned char buf[kEventBytes];PutEvent(e,buf);
@@ -283,20 +337,23 @@ static void TestRebuild() {
     CHECK(SurfaceOn(ov,om[0],10,10,&y) && Near(y,1.0f-DepthOf(d,10,10),1e-3f));
     CHECK(SurfaceOn(ov,om[0],12,9,&y) && Near(y,1.2f-DepthOf(d,12,9),1e-3f));
     CHECK(SurfaceOn(ov,om[0],2,2,&y) && Near(y,0.2f,1e-4f));
-    CHECK(SurfaceOn(ov,om[0],10.5f,10.25f,&y) && y<1.05f-0.3f);
+    CHECK(SurfaceOn(ov,om[0],10.5f,10.25f,&y) && y<1.05f);
     // normals: unit, upward, tilted toward the centre on the crater's side
     for(std::size_t k=4;k<ov.size();++k){const float* n=ov[k].n;CHECK(Near(n[0]*n[0]+n[1]*n[1]+n[2]*n[2],1.0f,1e-3f));CHECK(n[1]>0.0f);}
     for(std::size_t k=4;k<ov.size();++k)
-        if(Near(ov[k].p[0],13.0f,1e-3f) && Near(ov[k].p[2],10.0f,1e-3f))CHECK(ov[k].n[0]<-0.1f);
+        if(Near(ov[k].p[0],13.0f,1e-3f) && Near(ov[k].p[2],10.0f,1e-3f))CHECK(ov[k].n[0]<0.0f);
     // the original vertices are kept as they were
     for(std::size_t k=0;k<4;++k)CHECK(ov[k].p[1]==v[k].p[1]);
     // rebuilding again from the original with the same depths gives the same mesh
     std::vector<Vertex> ov2;std::vector<std::vector<std::uint16_t>> om2;
     CHECK(Rebuild(v,m,g,d,ov2,om2) && ov2.size()==ov.size() && om2==om);
-    // too many vertices: refused
+    // A densely excavated leaf exceeds the stock 16-bit index range.
     Grid fine{0,0,0.05f,0.05f,401,401};
-    Depths all;for(std::int32_t j=0;j<401;++j)for(std::int32_t i=0;i<401;++i)all[Key(i,j)]=0.1f;
+    Depths all;for(std::int32_t j=0;j<401;++j)for(std::int32_t i=0;i<401;++i)all[Key(i,j)]={1,0};
     CHECK(!Rebuild(v,m,fine,all,ov,om));
+    std::vector<std::vector<std::uint32_t>> wide;
+    CHECK(Rebuild(v,m,fine,all,ov,wide));
+    CHECK(ov.size()>kMaxVertices && *std::max_element(wide[0].begin(),wide[0].end())==ov.size()-1);
 }
 
 
@@ -370,6 +427,34 @@ static void TestSurfaceIndex() {
     SurfaceIndex none;none.Build({},{});
     float y=0;
     CHECK(!none.At(v,m,1,1,&y));
+}
+
+static void TestLeafQueries() {
+    std::vector<LeafBounds> boxes{{-20,-20,180,180},{5,0,5,200}};
+    for(int z=0;z<12;++z)for(int x=0;x<12;++x) {
+        const float a=x*10.f,b=z*10.f;
+        boxes.push_back({a-0.001f,b-0.001f,a+10.001f,b+10.001f});
+    }
+    LeafBoundsIndex index(boxes);
+    for(int z=-25;z<205;z+=5)for(int x=-25;x<205;x+=5) {
+        std::vector<std::size_t> actual,expected;
+        float px=static_cast<float>(x),pz=static_cast<float>(z);
+        index.At(px,pz,[&](std::size_t k){actual.push_back(k);});
+        for(std::size_t k=0;k<boxes.size();++k)if(boxes[k].Contains(px,pz))expected.push_back(k);
+        std::sort(actual.begin(),actual.end());
+        CHECK(actual==expected);
+    }
+    // Tiles contain only original model heights. Repeated misses stay misses too, and an evicted tile or a new
+    // field never hands the next query an old height.
+    GridSurfaceCache cache;cache.Reset({0,0,1,1,1024,128});
+    int calls=0;
+    const auto one=[&]{++calls;return 1.0f;};
+    const auto two=[&]{++calls;return 2.0f;};
+    CHECK(cache.At(0,0,one)==1 && cache.At(0,0,two)==1 && calls==1);
+    CHECK(cache.At(1,0,[&]{++calls;return INFINITY;})==INFINITY && cache.At(1,0,two)==INFINITY && calls==2);
+    CHECK(cache.At(512,0,two)==2 && cache.At(0,0,one)==1 && calls==4);
+    cache.Reset({0,0,1,1,9,9});
+    CHECK(cache.At(0,0,two)==2 && cache.At(8,8,one)==1 && calls==6);
 }
 
 // A cave: a floor (y 0) and a ceiling (y 10) over the same 20 x 20 m, the field under the floor. The ground is the
@@ -487,7 +572,7 @@ static void TestShapeTree() {
     for(int k=0;k<3;++k)SetInst(Inst(ground,k),mesh[k],0,0,0,qi,hk::kInstanceEnabled);
     unsigned char* merged=MakeCompound(a,2,2);
     SetInst(Inst(merged,0),ground,0,0,0,qi,hk::kInstanceEnabled);
-    SetInst(Inst(merged,1),field,-1000.0f,0.0f,-1000.0f,qi,hk::kInstanceEnabled);
+    SetInst(Inst(merged,1),field,-1000.0f,0.0f,-1000.0f,qi,hk::kInstanceEnabled|hk::kInstanceTranslated);
     const auto inArena=[&](const void* p,std::size_t n) {
         const auto* b=static_cast<const unsigned char*>(p);
         return b>=a.m.data() && b+n<=a.m.data()+a.m.size();
@@ -504,6 +589,12 @@ static void TestShapeTree() {
     CHECK(fields==1 && meshes==3);
     CHECK(Near(at.t[0],-1000.0f) && Near(at.t[1],-0.2f) && Near(at.t[2],-1000.0f) && !at.scaled);
     CHECK(Near(at.r[0],1.0f) && Near(at.r[5],1.0f) && Near(at.r[10],1.0f));
+    // The old underlay had translation bytes but no translated bit. Its solver triangles stay
+    // at the body origin. Do not hand the original terrain over to a field at the wrong site.
+    SetInst(Inst(merged,1),field,-1000,0,-1000,qi,hk::kInstanceEnabled);
+    const auto stale=hk::Compose(body,Inst(merged,1));
+    CHECK(Near(stale.t[0],0) && Near(stale.t[1],-0.2f) && Near(stale.t[2],0));
+    SetInst(Inst(merged,1),field,-1000,0,-1000,qi,hk::kInstanceEnabled|hk::kInstanceTranslated);
     // A field that is a body's own shape: the top itself.
     fields=0;
     hk::FindLeaves(field,body,inArena,[&](const unsigned char* s,const hk::Pose&){ fields+=s==field; });
@@ -528,7 +619,7 @@ static void TestShapeTree() {
     fields=0;
     hk::FindLeaves(merged,body,inArena,[&](const unsigned char* s,const hk::Pose&){ fields+=s==field; });
     CHECK(fields==0);
-    SetInst(Inst(merged,1),field,-1000.0f,0.0f,-1000.0f,qi,hk::kInstanceEnabled);
+    SetInst(Inst(merged,1),field,-1000.0f,0.0f,-1000.0f,qi,hk::kInstanceEnabled|hk::kInstanceTranslated);
     // Not a compound unless type 11 and dispatch 3 (a field of the old dispatch 4 is a leaf, not walked as a compound).
     unsigned char* odd=MakeCompound(a,1,1);
     odd[hk::kShapeDispatch]=4;
@@ -704,7 +795,7 @@ static void TestRebuildMdb() {
     CHECK(RebuildMdb(src,model,t,g,none,out));
     CHECK(out.tris==src.tris && out.bytes==src.bytes);
     Depths d;
-    d[Key(12,18)]=0.5f;
+    d[Key(12,18)]={2,0};
     CHECK(RebuildMdb(src,model,t,g,d,out));
     CHECK(out.tris.size()>=src.tris.size() && out.tris.size()%3==0 && out.Verts()>4);
     CHECK(std::memcmp(out.bytes.data(),src.bytes.data(),src.bytes.size())==0);   // the source's vertices first, as they were
@@ -739,6 +830,14 @@ static void TestRebuildMdb() {
     // a layout it cannot cut, a singular matrix: refused
     {mdb::Mesh bad=src;bad.elems[2].format=99;CHECK(!RebuildMdb(bad,model,t,g,d,out));}
     {const float s[12]={};CHECK(!RebuildMdb(src,model,s,g,d,out));}
+    // New grid vertices are appended after the stock MDB vertices. A full stock buffer must still deform.
+    mdb::Mesh full=src;
+    full.bytes.resize(kMaxVertices*full.stride);
+    auto fullModel=model;
+    fullModel.resize(kMaxVertices);
+    mdb::RenderMesh wide;
+    CHECK(RebuildMdb(full,fullModel,t,g,d,wide));
+    CHECK(wide.Verts()>kMaxVertices && *std::max_element(wide.tris.begin(),wide.tris.end())==wide.Verts()-1);
 }
 
 // The debug keys: every press read once, taken or said why not; the blast point: the crosshair's ground, else under the eye.
@@ -776,17 +875,148 @@ void TestDebugKeys() {
      CHECK(terraindig::DebugAim(eye,dir,ray,hit)==terraindig::AimFrom::None);}
 }
 
+static void TestBuildings() {
+    using namespace buildingdata;
+    Model model;
+    // Two piers holding a wide roof; a small independent balcony sits over the right pier.
+    model.parts={{{-3,0,-1},{-1,4,1},{-2,2,0},8,1},
+                 {{1,0,-1},{3,4,1},{2,2,0},8,1},
+                 {{-3,4,-1},{3,5,1},{0,4.5f,0},12,0},
+                 {{1,4,1},{3,5,2},{2,4.5f,1.5f},2,0}};
+    model.links={{0,2,{-2,4,0},0,4},{1,2,{2,4,0},4,4},{1,3,{2,4,1.5f},8,4}};
+    model.supports={{-3,-1},{-1,-1},{-1,1},{-3,1},{1,-1},{3,-1},{3,1},{1,1},{1,1},{3,1},{3,2},{1,2}};
+    std::vector<std::uint8_t> active(4,1);
+    CHECK(Fracture(model,active,3).empty());
+    auto falls=Fracture(model,active,0);
+    CHECK(falls.size()==1 && falls[0].parts==std::vector<std::uint32_t>{2} &&
+          falls[0].tips && falls[0].pivot[0]==1);
+    // A railing touches both the remaining pier and roof, but cannot brace the roof or change its mass centre.
+    Model railing=model;
+    railing.visualOnly={0,0,0,1};
+    railing.parts[3].mass=0;
+    railing.links.push_back({2,3,{0,4,0},0,4});
+    auto loose=Fracture(railing,active,0);
+    CHECK(loose.size()==1 && loose[0].parts==std::vector<std::uint32_t>{2} && loose[0].tips &&
+          Near(loose[0].centre[0],falls[0].centre[0]) && Near(loose[0].pivot[0],falls[0].pivot[0]));
+    CHECK(Fracture(railing,active,3).empty());
+    active[0]=0;active[2]=0;
+    falls=Fracture(model,active,1);
+    CHECK(falls.size()==1 && !falls[0].tips && falls[0].parts==std::vector<std::uint32_t>{3});
+    // Losing the off-diagonal pier leaves two diagonal pads. The corner (0,3) is inside their enclosing
+    // rectangle but outside the load-bearing polygon. The pivot lies on its sloping edge.
+    Model diagonal=model;
+    diagonal.parts.push_back(model.parts[2]);
+    diagonal.parts[4].centre[0]=0;diagonal.parts[4].centre[2]=3;
+    diagonal.parts[2].anchored=1;
+    diagonal.parts[2].centre[1]=1;
+    diagonal.links={{0,4,{0,4,3},0,4},{1,4,{0,4,0},4,4},{2,4,{3,4,3},8,4}};
+    diagonal.supports={{0,3},{1,3},{1,4},{0,4},{0,0},{1,0},{1,1},{0,1},{3,3},{4,3},{4,4},{3,4}};
+    falls=Fracture(diagonal,std::vector<std::uint8_t>(5,1),0);
+    CHECK(falls.size()==1 && falls[0].tips && Near(falls[0].pivot[0],1) && Near(falls[0].pivot[2],2));
+
+    model.anchors={{0,{-3,0,-1}},{0,{-3,0,1}},{1,{3,0,-1}},{1,{3,0,1}}};
+    std::vector<std::uint8_t> all(4,1), east{0,0,1,1}, unsupported(4,0);
+    CHECK(AnchorFractures(model,all,all,all).empty());
+    auto groundFall=AnchorFractures(model,all,all,east);
+    CHECK(groundFall.size()==1 && groundFall[0].tips && groundFall[0].parts.size()==4 && Near(groundFall[0].pivot[0],3));
+    groundFall=AnchorFractures(model,all,east,unsupported);
+    CHECK(groundFall.size()==1 && !groundFall[0].tips && groundFall[0].parts.size()==4);
+    CHECK(AnchorFractures(model,all,unsupported,unsupported).empty());
+
+    std::vector<unsigned char> bytes;
+    auto word=[&](std::uint32_t n){const auto at=bytes.size();bytes.resize(at+4);std::memcpy(bytes.data()+at,&n,4);};
+    auto records=[&](const auto& v){const auto at=bytes.size();const auto size=v.size()*sizeof(v[0]);
+        bytes.resize(at+size);std::memcpy(bytes.data()+at,v.data(),size);};
+    word(2);word(1);
+    records(std::vector<Placement>{{13,0,{1,2,3},{0,90,0}},{51,0,{4,5,6},{0,45,0}}});
+    word(4);word(3);word(12);word(4);
+    auto wireParts=model.parts;
+    wireParts[1].anchored|=2u<<8;       // stock 2/0 decorative piece, originally in the shared body
+    wireParts[2].anchored|=0x102u<<8;   // already independently breakable in the source
+    wireParts[3].anchored=2;wireParts[3].mass=0;  // an actual mesh with no native collision body
+    records(wireParts);records(model.links);records(model.supports);records(model.anchors);
+    Catalog catalog;
+    CHECK(buildingdata::Parse(bytes.data(),bytes.size(),catalog));
+    CHECK(catalog.Find(13) && catalog.Find(13)==catalog.Find(51) && !catalog.Find(12));
+    const auto& decoded=*catalog.Find(13);
+    CHECK(decoded.parts[1].anchored==model.parts[1].anchored && decoded.sourceModes[1]==2);
+    CHECK(BodyMode(decoded.sourceModes[1],true)==0x102 && BodyMode(decoded.sourceModes[1],false)==2);
+    CHECK(Independent(decoded.sourceModes[2]) && BodyMode(decoded.sourceModes[2],false)==0x102);
+    CHECK(decoded.VisualOnly(3) && !decoded.VisualOnly(2) && decoded.parts[3].mass==0);
+    CHECK(!buildingdata::Parse(bytes.data(),bytes.size()-1,catalog));
+    bytes[40]=12;
+    CHECK(!buildingdata::Parse(bytes.data(),bytes.size(),catalog));
+}
+
+static void TestBuildingGroundIndex() {
+    // The root of a stock building may extend several metres below its placement's grade.
+    using buildingground::Support;
+    CHECK(Support(-4.f,0.f,{-3.f,-3.75f},0.5f)==1);
+    CHECK(Support(-4.f,0.f,{-3.f,-4.10f},0.5f)==1);
+    CHECK(Support(-4.f,0.f,{-3.f,-4.25f},0.5f)==0);
+    CHECK(Support(-4.f,0.f,{-7.f,-8.f},0.5f)==-1);  // another floor below the building
+    CHECK(Support(-4.f,-3.f,{0.f,-5.f},0.5f)==-1);  // digging above an underground placement
+    CHECK(Support(2.f,0.f,{0.f,-5.f},0.5f)==-1);    // an overhang with no original contact
+    // NW_DANTI01 record 2948: actual seat at world Y=5, grade=6, rendered ground=6.
+    // The MAD field is slightly lower. Four voxel layers leave contact, five remove it.
+    constexpr float stockHeight=5.949646f;
+    CHECK(Support(5.f,6.f,{stockHeight,stockHeight-1.f},0.5f)==1);
+    CHECK(Support(5.f,6.f,{stockHeight,stockHeight-1.25f},0.5f)==0);
+    const Grid grid{0,0,1,1,2,2};
+    const auto sample=[](int i,int j) {
+        constexpr float h[2][2]={{0,4},{2,8}};
+        return buildingground::Heights{h[j][i],h[j][i]-(i==1 && !j ? 4.f : 0.f)};
+    };
+    buildingground::Heights heights{};
+    CHECK(buildingground::FieldHeights(grid,.75f,.25f,sample,heights) && Near(heights.original,4.f) && Near(heights.current,2.f));
+    CHECK(buildingground::FieldHeights(grid,.25f,.75f,sample,heights) && Near(heights.original,3.f) && Near(heights.current,3.f));
+    CHECK(!buildingground::FieldHeights(grid,-.1f,0.f,sample,heights));
+    Destruct d;
+    buildingdata::Model m;
+    m.anchors={{0,{1,0,0}},{0,{2,0,0}}};
+    d.buildings.models.push_back(m);
+    d.buildings.placements={{13,0,{2,3,4},{0,90,0}},{15,0,{1000,0,0},{0,0,0}}};
+    Instance terrain{};terrain.wlo[0]=terrain.wlo[2]=-5;terrain.whi[0]=terrain.whi[2]=8;
+    d.instances.push_back(terrain);
+    buildingground::Index index(d);
+    index.Mark(0,1,5,5);
+    int points=0,delivered=0;
+    auto probe=[&](buildingmotion::Vec3 a,float grade,const auto& surfaces) {
+        ++points;CHECK(Near(a.x,2) && Near(a.y,3) && Near(grade,3));CHECK(surfaces==std::vector<unsigned>{0});
+        return a.z>2.5f ? 0 : 1;
+    };
+    CHECK(index.Sample(probe));index.Mark(1,1,4,4); // another change while the first pass is in flight
+    while(index.Sample(probe)){}
+    CHECK(points==4);
+    auto check=[&](unsigned record,const auto& was,const auto& now) {
+        ++delivered;CHECK(record==13 && was==std::vector<std::uint8_t>({1,1}) && now==std::vector<std::uint8_t>({0,1}));
+        return delivered>=2; // building loaded a frame later
+    };
+    index.Deliver(4,check);index.Deliver(4,check);index.Deliver(4,check);
+    CHECK(delivered==2);
+    index.Mark(1000,0,1002,1);
+    while(index.Sample([](auto,float,const auto& list){CHECK(list.empty());return -1;})){}
+    index.Deliver(4,check);CHECK(delivered==2); // unknown ground leaves the other building alone
+    index.Reset();index.Mark(1,1,4,4);
+    while(index.Sample(probe)){}
+    index.Deliver(4,check);CHECK(delivered==3);
+}
 int main() {
+    TestBuildingGroundIndex();
+    TestBuildings();
     TestParse();
     TestCover();
     TestFieldIs();
     TestDebugKeys();
     TestDominantLayer();
+    TestDemolitionStrength();
     TestCrater();
+    TestVoxelWork();
     TestDeterminism();
     TestQuantize();
     TestRebuild();
     TestSurfaceIndex();
+    TestLeafQueries();
     TestLayers();
     TestFmbIsPiece();
     TestShapeTree();

@@ -58,6 +58,8 @@ float MapFixedRay(const float* a,const float* b,float* hit) noexcept;
 // FixedHit) do not take a ragdoll or another moving body on the map layers for ground (ground_snap.h).
 float MapFloorRay(const float* a,const float* b,float* hit) noexcept;
 float MapGroundRay(const float* a,const float* b,float* hit) noexcept;
+// Static surface for a ground scorch, within a blast-local vertical band. Game thread, at most two native rays.
+bool ScorchGroundAt(float x,float topY,float z,float bottomY,float* hitY) noexcept;
 bool MapGroundNear(float x,float z,float y,float* h,bool standable=false) noexcept;
 void LearnMapNormals(const float* standing) noexcept;
 // emc.cpp: the same against the buildings alone (layer 27: no terrain, no units), metres to the nearest or -1.

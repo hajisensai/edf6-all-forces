@@ -11,6 +11,8 @@
 // MissileBullet01 checks its model first (0x269661): those stay on the list as the game puts them.
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <new>
 
 namespace crew::edf41bullet {
 
@@ -50,6 +52,35 @@ constexpr bool MustLeaveModelList(std::uint32_t slot3,std::uintptr_t model) noex
 // per-frame effects need it), or put nothing there (a 1-frame bullet, as Blast makes: nothing of slot 3 is seen).
 // Whether the bullet then leaves the list is MustLeaveModelList's, by the model the object really holds.
 constexpr bool GivesModel(std::int32_t life,bool hasModel) noexcept { return hasModel && life>1; }
+
+struct ModelOwner { std::int32_t strong,weak; void* pose; };
+struct ModelRef { ModelOwner* owner; void* pose; };
+static_assert(sizeof(ModelRef)==16 && sizeof(ModelOwner)==16,"EDF projectile reference layout");
+// The InitParam takes the initial strong and weak counts. Once the pair is in the InitParam, its destructor
+// owns cleanup even when binding the mesh fails. Until then neither allocation belongs to the engine.
+template<class Alloc,class Free,class Construct,class Bind>
+bool MakePose(unsigned char* slot,Alloc alloc,Free free,Construct construct,Bind bind) {
+    constexpr std::size_t size=0xC0;
+    void* pose=nullptr;
+    ModelOwner* block=nullptr;
+    try {
+        pose=alloc(size);
+        if(!pose)return false;
+        block=static_cast<ModelOwner*>(alloc(sizeof(ModelOwner)));
+    } catch(const std::bad_alloc&) {}
+    if(!block) {
+        if(pose)free(pose,size);
+        return false;
+    }
+    std::memset(pose,0,size);
+    construct(pose);
+    new(block) ModelOwner{1,1,pose};
+    const ModelRef pair{block,pose};
+    std::memcpy(slot,&pair,sizeof pair);
+    try { bind(pose); }
+    catch(const std::bad_alloc&) {return false;}
+    return true;
+}
 // A poser-class bullet that leaves the list although it lives longer than one frame: its slot 3 (pose and per-frame
 // effects) is lost for want of a model; the log says so once.
 constexpr bool LosesSlot3(std::int32_t life,std::uint32_t slot3,std::uintptr_t model) noexcept {

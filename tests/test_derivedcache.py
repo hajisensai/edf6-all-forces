@@ -99,7 +99,7 @@ class StoreTests(unittest.TestCase):
                                    self.build())
             self.assertEqual(self.builds, 3)
             self.assertEqual([p.parent.name for p in Path(store).rglob('*.pickle')], ['ground_sgo'])
-            self.assertEqual(derivedcache.INSTALL_NAMESPACES, ('ground_sgo', 'jet_model_of'))
+            self.assertEqual(derivedcache.INSTALL_NAMESPACES, ('ground_sgo', 'jet_model_of', 'range_jet'))
             with mock.patch.dict(os.environ, {derivedcache.ENV: self.tmp.name}):
                 self.assertEqual(derivedcache.folder('ground_sgo'), Path(self.tmp.name))
 

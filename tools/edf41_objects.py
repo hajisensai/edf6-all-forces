@@ -196,11 +196,15 @@ def unavailable(root: str) -> list[tuple[str, str]]:
     stock: _Stock | None = None
     out: list[tuple[str, str]] = []
     variants = _LegacyVariants(root, led, reg)
+    foreign_paths: dict[str, bool] = {}
     for obj in entries(reg):
         why: list[str] = []
 
         legacy_variant = partial(variants.matches, stock_members(obj))
-        foreign = [rel for rel in obj['files'] if _not_ours(led, rel, reg['files'][rel], legacy_variant)]
+        for rel in obj['files']:
+            if rel not in foreign_paths:
+                foreign_paths[rel] = _not_ours(led, rel, reg['files'][rel], legacy_variant)
+        foreign = [rel for rel in obj['files'] if foreign_paths[rel]]
         if foreign:
             why.append(f"another mod's file in Mods: {', '.join(foreign)}")
         sourced = {sha: src for srcs in stock_members(obj).values() for sha, src in srcs.items()}
@@ -280,14 +284,9 @@ def _installed_references(rel: str, data: bytes) -> set[str]:
         return {ledger.key(text[5:]) for text in _strings(sgo.load(data=data))
                 if text.lower().startswith('app:/')}
     import edf41materials
-    out = set()
-    for _name, raw in edf41materials._models(rel, data):
-        for material in mdb.mdb_read(raw).materials:
-            if material.shader.upper().startswith(edf41materials.PREFIX):
-                name = edf41materials.source_name(material.shader)
-                if name is not None:
-                    out.add(edf41materials.shader_path(name))
-    return out
+    return {edf41materials.shader_path(name) for shader in edf41materials.model_shaders(rel, data)
+            if shader.upper().startswith(edf41materials.PREFIX)
+            and (name := edf41materials.source_name(shader)) is not None}
 
 
 def _actual_closure(led: ledger.Ledger, root: str, cache: dict[str, set[str] | None]) -> tuple[set[str], bool]:
@@ -393,7 +392,7 @@ def _write_files(led: ledger.Ledger, files: dict[str, bytes], before: set[str]) 
             if not led.written_by(OWNER, rel):
                 led.record(OWNER, rel, sha256(data))
         else:
-            paths.append(led.put(OWNER, rel, data))
+            led.put(OWNER, rel, data, written=paths)
     return paths
 
 

@@ -4,6 +4,7 @@
 // steers it. Wherever it is launched (over the mark, past the line, beside it, any heading) it never strafes from a
 // turn: every strafe starts straight on the line; a short run in opens first; it goes round for run after run.
 #include "../src/drone_strafe_logic.h"
+#include "../src/arsenal_anim.h"
 #include <cmath>
 #include <cstdio>
 
@@ -12,6 +13,16 @@ int failures=0;
 void Check(bool ok,const char* what) {
     if(!ok){std::printf("FAIL %s\n",what);++failures;}
 }
+static_assert(crew::jet::arsenalanim::LaunchFold(0)==1.0f);
+static_assert(crew::jet::arsenalanim::LaunchFold(640)==0.5f);
+static_assert(crew::jet::arsenalanim::LaunchFold(960)==0.0f);
+static_assert(crew::jet::arsenalanim::RecoverFold(25.0f)==1.0f);
+static_assert(crew::jet::arsenalanim::RecoverFold(60.0f)==0.5f);
+static_assert(crew::jet::arsenalanim::RecoverFold(90.0f)==0.0f);
+static_assert(crew::jet::arsenalanim::Rack(120,0,470)==0.5f);
+static_assert(crew::jet::arsenalanim::Rack(470,0,470)==1.0f);
+static_assert(crew::jet::arsenalanim::Rack(670,0,470)==0.5f);
+static_assert(crew::jet::arsenalanim::Rack(870,0,470)==0.0f);
 constexpr float kPi=3.14159265f;
 float Wrap(float a) noexcept {
     while(a>kPi)a-=2.0f*kPi;
@@ -70,6 +81,14 @@ Flown Fly(float x,float z,float heading,float half,float seconds) {
 
 int main() {
     using namespace crew;
+    dronestrafe::PassObservation obs;
+    obs.Begin(1000,20);
+    obs.Sample(1150,18,true);obs.Sample(1200,18,false);obs.Sample(1300,16,true);
+    Check(obs.longest==150 && obs.spent==4,"observes the longest uninterrupted trigger hold and native ammo spent");
+    obs.Sample(1400,20,false);obs.Sample(1500,19,true);
+    Check(obs.spent==5,"a reload does not subtract rounds spent");
+    obs.Begin(2000,19);
+    Check(obs.longest==0 && obs.spent==0,"each pass starts a fresh observation");
     // The legs themselves.
     Check(dronestrafe::Begin(-5000.0f,150.0f,320.0f,600.0f,330.0f)==dronestrafe::Leg::in,"far short of the line: in at once");
     Check(dronestrafe::Begin(0.0f,150.0f,320.0f,600.0f,330.0f)==dronestrafe::Leg::open,"over the mark: opens first");

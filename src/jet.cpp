@@ -1072,8 +1072,13 @@ bool IsJet(const void* vehicle) noexcept {
 void JetPropellers(unsigned char* vehicle) noexcept {
     Role role{};
     if(!IsJetVehicle(vehicle,&role,nullptr))return;
-    if(KindOf(role).pose==Pose::props)SpinProps(vehicle,GameMs());
-    if(role==Role::arsenal || BodyMark(vehicle)==Row(Body::m101Drone).mark)ArsenalFamily(vehicle);   // jet_hooks.cpp
+    const bool carrier=KindOf(role).pose==Pose::props;
+    if(carrier || BodyMark(vehicle)==Row(Body::m101Drone).mark) {
+        const ULONGLONG ms=GameMs();
+        if(carrier)SpinProps(vehicle,ms);
+        if(Jet* j=FindJet(vehicle))ArsenalPose(*j,ms);
+        ArsenalFamily(vehicle);   // jet_hooks.cpp
+    }
 }
 
 bool IsPrimerVehicle(const void* vehicle) noexcept {

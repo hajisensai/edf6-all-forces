@@ -1,11 +1,14 @@
 // 整备界面武器页的游戏侧：weapon_equip.h（逆向：docs/weapon-select-re.md）。
 #include "weapon_equip.h"
+#include "weapon_drop_band.h"
+#include "mission_armor_floor.h"
 #include "code_signatures.h"
 #include "memory.h"
 #include "weapon_records.h"
 #include <cstdint>
 #include <cwchar>
 #include <memory>
+#include <tuple>
 #include <vector>
 
 namespace crew::wequip {
@@ -165,6 +168,77 @@ int ClassCountRaw() noexcept {
         return n>0 && n<=kClassesMost ? n : -1;
     } __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
 }
+
+constexpr unsigned kCapTail=0xD887B,kStockCap=0xE2710,kMissionRows=0xE0650,kDropCurve=0xE26C0;
+constexpr unsigned kDropCandidates=0xD81E0,kFreeCandidates=0x417B0,kCapPositiveBranch=0x786A59;
+using StockCapFn=int(__fastcall*)(void*,int,float);
+struct CandidateRows { void* reserved; const unsigned* rows; std::size_t capacity,count; };
+static_assert(sizeof(CandidateRows)==0x20);
+
+// Use the game's drop filter for every class. It applies the live slot categories,
+// weapon flags, star allowance and DLC id. Reading candidates consumes no loot RNG.
+int BestDrop(unsigned char* gs,void* cfg,int classes,const DropBand& band) noexcept {
+    using Filter=void(__fastcall*)(void*,CandidateRows*,float,float,float,int);
+    using Release=void(__fastcall*)(CandidateRows*);
+    int best=-1;
+    for(int cls=0;cls<classes;++cls) {
+        CandidateRows candidates{};
+        __try {
+            reinterpret_cast<Filter>(image+kDropCandidates)(gs,&candidates,band.low,band.high,band.starBonus,cls);
+            for(std::size_t i=0;i<candidates.count;++i) {
+                alignas(16) unsigned char row[0x100]{};
+                reinterpret_cast<GetRowFn>(image+kGetRow)(cfg,row,candidates.rows[i]);
+                if(At<float>(row,0x14)>0.0f)  // 0xD95C0 selects by this row's drop weight
+                    best=(std::max)(best,At<int>(row,kRowLevel));
+            }
+        } __finally { reinterpret_cast<Release>(image+kFreeCandidates)(&candidates); }
+    }
+    return best;
+}
+
+int MissionDropCap(unsigned char* cfg,int difficulty,int stock) {
+    auto* gs=Gs();
+    if(!gs || cfg!=gs+kGsTable || !Table(gs) || difficulty<0 || difficulty>=5)return stock;
+    const int classes=ClassCountRaw();
+    if(classes<=0)return stock;
+    const int count=static_cast<int>(reinterpret_cast<RowCountFn>(image+kMissionRows)(cfg));
+    const int row=At<int>(gs,0x48);
+    auto key=std::make_tuple(cfg,At<void*>(cfg,0x18),At<void*>(cfg,0xF0),At<void*>(cfg,kTableRows),
+                             At<void*>(cfg,kCfgClasses),classes,count,row,difficulty);
+    // The room, status view and equip screen can ask once per weapon per frame.
+    // Only a mission/difficulty or a different loaded table requires a new scan.
+    static thread_local decltype(key) previousKey{};
+    static thread_local int previousCap=-1;
+    if(key==previousKey)return previousCap;
+    float curve[3]{};
+    using ReadCurve=float*(__fastcall*)(void*,float*,int);
+    reinterpret_cast<ReadCurve>(image+kDropCurve)(cfg,curve,difficulty);
+    DropBand band{};
+    if(!PreviousDropBand(row,count,curve,band))return stock;
+    const int cap=BestDrop(gs,cfg,classes,band);
+    if(cap<0)return stock;
+    previousKey=key;
+    previousCap=cap;
+    return cap;
+}
+
+int __fastcall PreviousDropCap(unsigned char* cfg,int difficulty,float progress) noexcept {
+    const int stock=reinterpret_cast<StockCapFn>(image+kStockCap)(cfg,difficulty,progress);
+    if(stock<0)return stock;  // uncapped offline modes, the test range and uncapped DLC difficulties
+    __try { return MissionDropCap(cfg,difficulty,stock); }
+    __except(EXCEPTION_EXECUTE_HANDLER) { return stock; }
+}
+
+bool InstallDropCap() noexcept {
+    // Native room switch: off always wins. With it on, zero is a valid cap;
+    // only a negative cap means unlimited (the stock unsigned equip comparison).
+    const unsigned char positive[]={0x7E,0x1E},nonnegative[]={0x7C,0x1E};
+    if(!edf::PatchCode(image+kCapPositiveBranch,positive,nonnegative,sizeof(positive)))return false;
+    bool changed=false;
+    if(RedirectCall(image+kCapTail,image+kStockCap,reinterpret_cast<void*>(&PreviousDropCap),changed) || changed)return true;
+    edf::PatchCode(image+kCapPositiveBranch,nonnegative,positive,sizeof(positive));
+    return false;
+}
 int* EquippedCell(int who,int cls,int slot) noexcept {
     unsigned char* gs=Gs();
     if(!gs || who<0 || who>=kPlayers || cls<0 || cls>=ClassCountRaw() || slot<0 || slot>=wlist::kSlotsMost)return nullptr;
@@ -176,7 +250,9 @@ int* EquippedCell(int who,int cls,int slot) noexcept {
 
 bool InstallWeaponEquip() noexcept {
     ready=CheckSignatures(kSignatures,"WEQUIP");
-    Log("WEQUIP ready=%d",ready);
+    const bool cap=ready && InstallDropCap();
+    const bool floor=ready && missionarmor::Install();
+    Log("WEQUIP ready=%d previous mission drop cap=%d mission armor floor=%d",ready,cap,floor);
     return ready;
 }
 bool Ready() noexcept { return ready; }

@@ -36,6 +36,7 @@ constexpr const ViewCamera& PresetOf(CameraPreset p) noexcept { return kCameraPr
 
 // The model: its size (soldier ~1.8 m; a vehicle its length) and its centre's height above the model origin (the feet).
 struct ModelFrame { float size=1.8f,centreY=0.9f; };
+struct VehicleBounds { float lo[3]{},hi[3]{}; };
 
 // 16-byte aligned: SetWorldMatrix copies it with movaps (0x1100B90, H).
 struct alignas(16) Matrix4 { float m[4][4]{}; };
@@ -128,6 +129,41 @@ inline Matrix4 Place(const ViewRect& r,const ViewCamera& c,const ModelFrame& f,f
     for(int j=0;j<3;++j)out.m[3][j]=centre[j]-pivotY*out.m[1][j];
     out.m[3][3]=1.f;
     return out;
+}
+
+// Fit an oriented model box to both sides of the actual viewport. Each corner is at a
+// different depth; for an off-centre viewport that also changes its apparent X/Y offset.
+inline Matrix4 PlaceVehicle(const ViewRect& r,const ViewCamera& c,const VehicleBounds& box,float standYaw,float aspect,
+                            float fov=kViewFov) noexcept {
+    Matrix4 m=Place(r,c,ModelFrame{},standYaw,aspect,fov);   // same yaw and pitch as the stand
+    const float tanY=std::tan(fov*0.5f),tanX=tanY*aspect;
+    const float halfWidth=tanX*r.w/kDesignW,halfHeight=tanY*r.h/kDesignH;
+    if(!(halfWidth>0 && halfHeight>0))return m;
+    const Ndc centre=NdcOf(r);
+    const float rayX=centre.x*tanX,rayY=centre.y*tanY;
+    float pivot[3],extent[3];
+    for(int a=0;a<3;++a) {
+        pivot[a]=0.5f*(box.hi[a]+box.lo[a]);
+        extent[a]=0.5f*(box.hi[a]-box.lo[a]);
+        if(!(extent[a]>=0) || !std::isfinite(pivot[a]) || !std::isfinite(extent[a]))return m;
+    }
+    float fit=0.0f,front=0.0f;
+    for(int corner=0;corner<8;++corner) {
+        float q[3]{};
+        for(int a=0;a<3;++a) {
+            const float v=(corner&(1<<a)) ? extent[a] : -extent[a];
+            for(int j=0;j<3;++j)q[j]+=v*m.m[a][j];
+        }
+        fit=std::fmax(fit,q[2]+std::fmax(std::fabs(q[0]+rayX*q[2])/halfWidth,
+                                          std::fabs(q[1]+rayY*q[2])/halfHeight));
+        front=std::fmax(front,q[2]);
+    }
+    const float lift=c.lift*2.f*extent[1];
+    pivot[1]+=lift;
+    const float distance=std::fmax(fit*c.distance,front-lift*m.m[1][2]+0.1f);
+    const float target[3]={rayX*distance,rayY*distance,-distance};
+    for(int j=0;j<3;++j)m.m[3][j]=target[j]-(pivot[0]*m.m[0][j]+pivot[1]*m.m[1][j]+pivot[2]*m.m[2][j]);
+    return m;
 }
 
 // Where a model-space point lands on screen in design units (the squad ring / labels; the inverse of NdcOf).

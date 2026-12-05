@@ -10,6 +10,7 @@
 #include "player_slots.h"
 #include "room_preview.h"
 #include "weapon_equip.h"
+#include "vehicle_request_selection.h"
 #include <Windows.h>
 #include <cstdint>
 #include <algorithm>
@@ -80,7 +81,7 @@ playerslots::RowInfo Lookup(const std::string& name) {
     playerslots::RowInfo info;
     const std::wstring w=Wide(name);
     if(w.empty())return info;
-    const int row=wequip::FindRow(w.c_str());
+    const int row=wequip::FindRow(requestownership::EffectiveId(w.c_str(),SupportCfg()));
     wequip::RowFacts f;
     if(row<0 || !wequip::ReadRow(row,&f))return info;
     info.row=row;
@@ -127,7 +128,6 @@ bool WritePlayer(const preset::Player& p) {
 // The support key edits (SwitchEdits) written through SaveSupportLoadouts: all or none.
 bool WriteSupport(const std::vector<preset::Entry>& edits,int index,wchar_t* why,std::size_t cap) {
     if(edits.empty())return true;
-    if(static_cast<int>(edits.size())>kLoadoutSaveMost){Say(why,cap,L"too many support keys in one switch");return false;}
     std::vector<std::wstring> units(edits.size()),values(edits.size());
     std::vector<LoadoutSave> lines(edits.size());
     for(std::size_t i=0;i<edits.size();++i) {
@@ -161,7 +161,6 @@ bool WriteState(const std::vector<preset::Entry>& support,const preset::Player& 
         preset::SupportKey key;
         if(!preset::ParseSupportKey(e.key,&key)){Say(why,cap,L"a support key the preset holds is malformed");return false;}
     }
-    if(static_cast<int>(edits.size())>kLoadoutSaveMost){Say(why,cap,L"too many support keys in one switch");return false;}
     preset::Player was;
     if(to.cls>=0 && !ReadPlayer(&was)) {
         Say(why,cap,L"the player's loadout cannot be read or written yet (no weapon table): nothing switched");
@@ -212,7 +211,8 @@ preset::Player Applicable(const preset::Player& p) {
     const playerslots::Plan plan=playerslots::PlanWrites(p,[](const std::string& n){ return Lookup(n); });
     for(int i=0;i<plan.n;++i) {
         const playerslots::Write& w=plan.write[i];
-        out.weapon[w.cls][w.slot]=p.weapon[w.cls][w.slot];
+        wequip::RowFacts facts{};
+        if(wequip::ReadRow(w.row,&facts))out.weapon[w.cls][w.slot]=Utf8(facts.id);
     }
     return out;
 }

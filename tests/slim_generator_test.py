@@ -163,4 +163,33 @@ check(ran[3] == [os.path.join(build_release.WORK, 'dist', build_release.EXE_NAME
 check(f'{gen}{os.pathsep}plugin' in ran[1], 'the installer bundles it beside the plugin files (installer.bundle_dir)')
 main_src = open(os.path.join(ROOT, 'tools', 'build_release.py'), encoding='utf-8').read().split('def main(', 1)[1]
 check(main_src.index('build_generator()') < main_src.index('build_exe('), 'main builds the generator before the installer')
+with tempfile.TemporaryDirectory() as folder:
+    dest = os.path.join(folder, lg.GENERATOR)
+    with open(dest, 'wb') as f:
+        f.write(b'original')
+    real_build = build_release.build_generator
+    workspaces = []
+    def isolated(work):
+        workspaces.append(work)
+        args = build_release.generator_cmd(work)
+        for flag in ('--workpath', '--distpath', '--specpath'):
+            check(os.path.commonpath([work, args[args.index(flag) + 1]]) == work, flag + ' is private')
+        built = os.path.join(work, lg.GENERATOR)
+        with open(built, 'wb') as f:
+            f.write(b'new generator')
+        if len(workspaces) == 1:
+            raise RuntimeError('freezer did not finish')
+        return built
+    build_release.build_generator = isolated
+    try:
+        try:
+            build_release.main(['--generator-to', dest])
+        except RuntimeError as e:
+            check(str(e) == 'freezer did not finish', 'build failure reported')
+        check(open(dest, 'rb').read() == b'original', 'failed build preserves the installed generator')
+        check(build_release.main(['--generator-to', dest]) == 0, 'fresh generator built')
+        check(open(dest, 'rb').read() == b'new generator', 'successful build replaces the installed generator')
+        check(len(set(workspaces)) == 2 and not any(map(os.path.exists, workspaces)), 'builds use separate scratch folders')
+    finally:
+        build_release.build_generator = real_build
 print(f'slim_generator_test: {checks} checks passed')

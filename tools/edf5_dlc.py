@@ -406,7 +406,7 @@ def install(root: str, files: Files, underlaid: Underlaid | None = None) -> list
     for rel in files:
         if ledger.key(rel) in before and (_installed_sha(led.disk(rel)) == files.sha(rel) or rel in over):
             continue
-        paths.append(led.put(OWNER, rel, files[rel]))
+        led.put(OWNER, rel, files[rel], written=paths)
     led.release(OWNER, sorted(before - {ledger.key(rel) for rel in files}))
     return paths
 

@@ -31,6 +31,17 @@ def model(shader: str = 'snd_Mech') -> bytes:
 
 
 class ModelContract(unittest.TestCase):
+    def test_shader_lookup_tracks_model_bytes(self) -> None:
+        before = model('first_shader')
+        after = model('replacement_shader')
+        with patch.object(materials, '_SHADERS', materials.OrderedDict()), \
+                patch.object(materials.mdb, 'mdb_read', wraps=mdb.mdb_read) as parse:
+            self.assertEqual(materials.model_shaders('A.MDB', before), {'first_shader'})
+            self.assertEqual(materials.model_shaders('COPY.MDB', before), {'first_shader'})
+            self.assertEqual(materials.model_shaders('A.MDB', after), {'replacement_shader'})
+            self.assertEqual(materials.model_shaders('A.SGO', after), set())
+            self.assertEqual(parse.call_count, 2)
+
     def test_only_reviewed_material_shader_changes(self) -> None:
         data = model()
         result = materials.transform_models('OBJECT/PRIVATE.MDB', data)

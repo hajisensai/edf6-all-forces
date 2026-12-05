@@ -3,7 +3,7 @@
 //   - 切栏：本地按 stage / never 过滤，地址栏写 ?stage=，不请求服务端；
 //   - 拍板 / 留言：POST /api/decisions/:id {v, text, base}，只换回来的那一张卡；离开当前栏的卡淡出，焦点移到下一条；
 //     底部提示可撤销（恢复为上一个决定）；别人先拍了（409）换上最新的卡，留言留在框里；
-//   - 同步：页面可见时每 20 秒、切回页面时立即，带签名请求列表，有变化才换卡；正在写的留言与焦点换卡后原样恢复；
+//   - 同步：页面可见时定期按签名请求列表，切回页面时立即同步；有变化才换卡，正在写的留言与焦点换卡后原样恢复；
 //     没发出去的留言存在本浏览器（drafts），刷新也在；
 //   - 附件：拖到卡上、在留言框里粘贴截图、或点「上传附件」，逐个上传，传完换卡；
 //   - 键盘：J/K 移动，1…6 做 / 方案，X 不做，L 以后，N 永远不做，E 没看懂，D 要设计图，Y 你定，C 写留言，U 撤销，
@@ -28,7 +28,7 @@ const ERRORS = {
 const UPLOAD_EXT = /\.(html?|md|markdown|txt|png|jpe?g|webp|gif|svg)$/i;
 const UPLOAD_ACCEPT = '.html,.htm,.md,.markdown,.txt,.png,.jpg,.jpeg,.webp,.gif,.svg';
 const UPLOAD_MAX = 10 * 1024 * 1024;
-const SYNC_MS = 20000;
+const SYNC_MS = 18000; // Allow the response and rendering to fit within the 20-second refresh target.
 const REPO = 'https://github.com/hajisensai/edf6-all-forces';
 
 const list = document.getElementById('dlist');
@@ -487,7 +487,7 @@ async function sync(first) {
   }
 }
 
-setInterval(() => { if (Date.now() - lastSync >= SYNC_MS) sync(); }, 5000);
+setInterval(() => sync(), SYNC_MS);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') sync(); });
 window.addEventListener('focus', () => { if (Date.now() - lastSync > 3000) sync(); });
 api('/api/missions').then((d) => { document.getElementById('me').textContent = meText(d.me); }).catch(() => {});

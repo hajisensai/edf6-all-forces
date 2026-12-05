@@ -3,6 +3,7 @@ from pathlib import Path
 import copy
 from dataclasses import replace
 import math
+import os
 import struct
 import sys
 import tempfile
@@ -12,6 +13,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import ledger
+import mapcache
 import dsgo
 import make_optics
 import rootcpk
@@ -96,6 +98,38 @@ class Transactions(unittest.TestCase):
             self.assertEqual(optics.model_path(made['OBJECT/'+name]), f'app:/object/edf6vc_optic_{stem.lower()}.mrab')
             self.assertEqual(sgo.read(made['OBJECT/'+name])[1]['custom_setting'], 987)
 
+    def test_redirect_cache_follows_source_bytes_ready_set_and_live_v607(self):
+        stock = {'V505_TANK.SGO': source_sgo(), 'V607_ROBOTRUCK.SGO': b'live AI fixture'}
+        class Source:
+            def __init__(self, root): self.root = root
+            def names(self, folder): return list(stock) if folder == 'OBJECT' else []
+            def read(self, folder, name): return stock[name]
+        def live(root, rel, source, entry, game):
+            self.assertEqual(rel, make_optics.AI_REL)
+            return source, (), None, False
+        with patch.dict(os.environ, {mapcache.ENV: self.root + '/cache'}), patch.object(make_optics.rootcpk, 'Game', Source), \
+                patch.object(make_optics, '_prepare_stock', side_effect=live) as ai, \
+                patch.object(make_optics, 'redirect', wraps=optics.redirect) as rewritten:
+            def build():
+                return make_optics.build_stock_redirects(self.root)
+            first = build()
+            self.assertEqual(first, build())
+            self.assertEqual(rewritten.call_count, 1)
+            self.sgo.write_bytes(first[self.rel])  # written by install, now the actual loose input
+            self.assertEqual(first, build())
+            self.assertEqual(rewritten.call_count, 1)
+            self.sgo.write_bytes(source_sgo(456))
+            self.assertEqual(sgo.read(build()[self.rel])[1]['custom_setting'], 456)
+            self.assertEqual(rewritten.call_count, 2)
+            self.sgo.unlink()
+            stock['V505_TANK.SGO'] = source_sgo(678)
+            self.assertEqual(sgo.read(build()[self.rel])[1]['custom_setting'], 678)
+            self.assertEqual(rewritten.call_count, 3)
+            with patch.object(optics, 'ready', return_value=False):
+                self.assertEqual(build(), {})
+            self.assertEqual(rewritten.call_count, 4)
+            self.assertEqual(ai.call_count, 6)
+
     def test_every_lens_names_its_eyepiece(self):
         # docs/feedback-2026-10-30-sights.md: the unmanned stations see a gun camera's monitor (cockpit_fits
         # remote_display, the Grape's remote turret), the manned main guns a biocular eyepiece until the user says
@@ -156,8 +190,8 @@ class Transactions(unittest.TestCase):
         original = source_sgo(789)
         self.sgo.write_bytes(original)
         real_put = ledger.Ledger.put
-        def after_write(led, owner, rel, data):
-            result = real_put(led, owner, rel, data)
+        def after_write(led, owner, rel, data, *, written=None):
+            result = real_put(led, owner, rel, data, written=written)
             if rel == self.rel:
                 raise OSError('simulated interruption after target write')
             return result

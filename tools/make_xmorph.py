@@ -91,7 +91,7 @@ def install(root: str, files: dict[str, bytes], kind: str) -> list[str]:
     if kind in OWN:   # the unit's files, the ledger's (owner: its key); what an earlier install wrote and this not, released
         led = ledger.Ledger(root)
         before = set(led.owned_by(kind))
-        paths = [led.put(kind, rel, data) for rel, data in files.items()]
+        paths = led.put_files(kind, files)
         led.release(kind, sorted(before - {ledger.key(rel) for rel in files}))
         return paths
     return tracked.install(root, files, kind)

@@ -35,7 +35,7 @@ class WorkerLedger(unittest.TestCase):
         self.calls: list[tuple[str, object]] = []
         self.in_job = False
 
-        def build_map(maps, name, stats=False, clone=None, read=None):  # noqa: ANN001, ANN202
+        def build_map(maps, name, stats=False, clone=None, read=None, stock=None):  # noqa: ANN001, ANN202
             self.calls.append((name, clone))
             return None, 'stub', None
 

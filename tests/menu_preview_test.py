@@ -56,7 +56,9 @@ def check_names() -> None:
     import support_loadout
     names = mp.template_names()
     check(len(names) == 28 and len(set(names)) == 28, f'14 templates and their _LEADER: {len(names)}')
-    check(mp.rels() == [f'OBJECT/{n}.SGO' for n in names] + ['OBJECT/V504_BEGARUTA.SGO', 'MENUOBJECT/EDF6VC_MENU_V506_HELI.CAS'], 'the Mods paths')
+    import ground_parts
+    check(mp.rels() == [f'OBJECT/{n}.SGO' for n in names] + [mp.MECH_BASE, mp.jet_cas_rel()]
+          + [mp.hull_rel(h.file) for h in ground_parts.HULLS if not h.plugin], 'mandatory menu files include every stock ground hull')
     check(mp.OWNER in ledger.OWNERS, 'a ledger owner')
     hdr = read(os.path.join(ROOT, 'src', 'room_preview_logic.h')).decode('utf-8')
     table = hdr.split('kSoldierTemplates[kSupportWeaponCount]={', 1)[1].split('};', 1)[0]
@@ -223,7 +225,15 @@ def check_real(game: object, game_dir: str) -> None:
     import support_loadout
     import vcobjects
     files = mp.build(game)
-    check(list(files) == mp.rels() and files == mp.build(game), 'every file built, the same bytes every time')
+    check(set(files) == set(mp.rels()) and files == mp.build(game), 'every file built, the same bytes every time')
+    import ground_parts
+    for hull in ground_parts.HULLS:
+        if hull.plugin:
+            continue
+        model = mm.members_of(files[mp.hull_rel(hull.file)])
+        source_model = mm.members_of(game.read('OBJECT', hull.file))[mm.BATTLE_MODEL]
+        check(model[mm.MENU_MODEL][0] == source_model[0][:2] and model['soldier_weapon_slot'],
+              f'{hull.file}: original mesh and native menu weapon slots')
     jet_cas = files[mp.jet_cas_rel()]
     heli = game.read('OBJECT', 'V506_HELI.CAS')
     check([n for _, n in mp.anmgroups(heli)] == ['Roter', 'Main'], "the jets' CAS as the game ships it (no `main`: #50)")
@@ -270,7 +280,7 @@ def check_real(game: object, game_dir: str) -> None:
           f"the Ranger menu's slot `weapon`, not in the jet menu CAS {ranger_slot}")
     head = {f'N601_COMMON_RANGER_{k}_LEADER' for k in ('FL', 'RL', 'SG', 'SN')}
     for rel, data in files.items():
-        if not rel.startswith('OBJECT/') or rel == mp.MECH_BASE:
+        if not rel.startswith('OBJECT/') or rel == mp.MECH_BASE or rel.startswith('OBJECT/EDF6VC_MENU_'):
             continue
         name = rel[len('OBJECT/'):-len('.SGO')]
         battle = game.read('OBJECT', name + '.SGO')

@@ -53,7 +53,7 @@ def build(root: str) -> dict[str, bytes]:
 def install(root: str, files: dict[str, bytes]) -> list[str]:
     led = ledger.Ledger(root)
     before = set(led.owned_by(OWNER))
-    paths = [led.put(OWNER, rel, data) for rel, data in files.items()]
+    paths = led.put_files(OWNER, files)
     led.release(OWNER, sorted(before - {ledger.key(rel) for rel in files}))
     return paths
 

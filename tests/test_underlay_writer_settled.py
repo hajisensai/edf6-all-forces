@@ -56,7 +56,7 @@ class WriterSettled(unittest.TestCase):
         self.saved = {n: getattr(mmu, n) for n in ('build_map', 'workers', 'Maps')}
         self.builds: list[str] = []
 
-        def build_map(maps, name, stats=False, clone=None, read=None):  # noqa: ANN001, ANN202
+        def build_map(maps, name, stats=False, clone=None, read=None, stock=None):  # noqa: ANN001, ANN202
             self.builds.append(name)
             mad = read(f'{name}.MAD')
             read(f'{name}.MAC')

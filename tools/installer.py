@@ -1013,8 +1013,8 @@ def install(game: str, campaign_requested: bool = False) -> None:
     for name, why in skipped_xm:
         print(tr('  跳过', '  Skipped'), name, why)
     clock.lap('X-Morph 地图', 'X-Morph maps')
-    print(tr('安装自制导入的地图（模型包的 imported_maps，tools/map_import.py 从 glTF 生成；借用 EDF6 地图的天气与寻路网格）……',
-             'Installing the imported maps (the model pack\'s imported_maps, built from glTF by tools/map_import.py; with EDF6 maps\' weather and path grids)...'))
+    print(tr('安装自制导入地图、天气和导航网格……',
+             'Installing imported maps, weather and navigation meshes...'))
     written_im, skipped_im = map_import.install(game)
     for path in written_im:
         print(tr('写入', 'Writing'), path)

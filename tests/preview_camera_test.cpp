@@ -145,7 +145,25 @@ static void FreeLooks() {
     Check(z.moved && Near(z.yaw,0.5f) && Near(z.distance,kCameraPresets[0].distance*kLookZoomStep),"zoom first: from the stand too");
 }
 
+static void GroundHullPanel() {
+    const ViewRect rect{592,176,744,680};
+    const VehicleBounds hull{{-13.f,-1.f,-20.f},{9.f,6.f,17.f}};
+    for(const float aspect:{4.f/3.f,16.f/9.f,21.f/9.f}){
+        for(int preset=0;preset<4;++preset){
+            const auto placement=PlaceVehicle(rect,kCameraPresets[preset],hull,0.78f,aspect);
+            for(int corner=0;corner<8;++corner){
+                float point[3],screen[2];
+                for(int axis=0;axis<3;++axis)point[axis]=(corner&(1<<axis)) ? hull.hi[axis] : hull.lo[axis];
+                ScreenOf(placement,point,aspect,screen);
+                Check(screen[0]>=rect.x && screen[0]<=rect.x+rect.w &&
+                      screen[1]>=rect.y && screen[1]<=rect.y+rect.h,"ground hull fits the preview panel");
+            }
+        }
+    }
+}
+
 int main() {
+    GroundHullPanel();
     FreeLooks();
     Ndcs();
     StockProjection();
