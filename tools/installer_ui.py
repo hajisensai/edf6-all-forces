@@ -232,11 +232,17 @@ class Api:
     def _game_dir(self) -> str | None:
         return self._game or gamedir.find()
 
+    def _channel(self) -> str:
+        ch = (self._env.get('EDF6_SETUP_CHANNEL') or '').strip().lower()
+        if ch in ('stable', 'debug'):
+            return ch
+        return 'debug' if '-build.' in (self._build or '') else 'stable'
+
     # ---- page
 
     def info(self) -> dict[str, Any]:
-        return {'lang': lang(), 'build': self._build, 'game': self._game_dir() or '', 'modes': list(MODES),
-                'site': testhub.SITE}
+        return {'lang': lang(), 'build': self._build, 'channel': self._channel(), 'game': self._game_dir() or '',
+                'modes': list(MODES), 'site': testhub.SITE}
 
     def set_language(self, code: str) -> dict[str, Any]:
         return self._guard(lambda: (set_lang(code), self.info())[1])

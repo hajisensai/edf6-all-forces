@@ -32,6 +32,31 @@ class Driver {
                 object saved = store.GetMethod("Current", inst).Invoke(cache,null);
                 if(saved==null) return 2;
                 store.GetMethod("Start",inst).Invoke(cache,new object[]{saved});
+            } else if(args[2]=="install-debug" || args[2]=="open-debug") {
+                var channelType = exe.GetType("ReleaseChannel");
+                object debugCh = Enum.Parse(channelType, "Debug");
+                if(args[2]=="open-debug") {
+                    object saved = store.GetMethod("CurrentForChannel", inst).Invoke(cache, new object[]{debugCh});
+                    if(saved==null) return 2;
+                    store.GetMethod("StartForChannel", inst).Invoke(cache, new object[]{saved, debugCh});
+                } else {
+                    int requests = 0;
+                    Func<string,string> read = delegate(string url) {
+                        ++requests;
+                        if(requests == 1 && url == "https://edf6.fushi.moe/share/installer-debug/manifest.json")
+                            throw new WebException("offline debug fixture");
+                        if(requests != 2 || !url.EndsWith("/download/nightly/EDF6AllForces-manifest.json"))
+                            throw new Exception("unexpected debug fallback URL: " + url);
+                        return File.ReadAllText(args[3]);
+                    };
+                    var rel = release.GetMethod("LatestForChannel", stat).Invoke(null, new object[]{read, debugCh});
+                    var cur = store.GetMethod("CurrentForChannel", inst).Invoke(cache, new object[]{debugCh});
+                    bool shouldUpdate = (bool)release.GetMethod("IsUpdateFor", inst).Invoke(rel, new object[]{cur});
+                    if(!shouldUpdate) return 3;
+                    var next = store.GetMethod("Install", inst).Invoke(cache, new object[]{rel, null, (Action)delegate{}});
+                    store.GetMethod("StartForChannel", inst).Invoke(cache, new object[]{next, debugCh});
+                    store.GetMethod("ActivateForChannel", inst).Invoke(cache, new object[]{next, debugCh});
+                }
             } else {
                 int requests = 0;
                 Func<string,string> read = delegate(string url) {
@@ -84,7 +109,7 @@ class OnlineLauncherTest(unittest.TestCase):
             cs.write_text(source, encoding='utf-8-sig')
             subprocess.run([compiler, '/nologo', '/out:' + str(cs.with_suffix('.exe')), cs], check=True)
 
-    def package(self, version, model, extra=None):
+    def package(self, version, model, extra=None, slot='installer'):
         bundle = self.dir / 'source.zip'
         with zipfile.ZipFile(bundle, 'w') as archive:
             archive.write(self.dir / 'child.exe', INSTALLER)
@@ -94,7 +119,7 @@ class OnlineLauncherTest(unittest.TestCase):
         raw = bundle.read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
         parts_dir = self.cache / 'downloads' / digest
-        parts_dir.mkdir(parents=True)
+        parts_dir.mkdir(parents=True, exist_ok=True)
         parts = []
         for offset in range(0, len(raw), 1024):
             part = raw[offset:offset+1024]
@@ -102,7 +127,7 @@ class OnlineLauncherTest(unittest.TestCase):
             parts.append(dict(name='part-' + name, offset=offset, length=len(part), sha256=hashlib.sha256(part).hexdigest()))
             (parts_dir / (name + '.part')).write_bytes(part)
         manifest = self.dir / 'manifest.json'
-        manifest.write_text(json.dumps(dict(slot='installer', version=version, files=[dict(
+        manifest.write_text(json.dumps(dict(slot=slot, version=version, files=[dict(
             name='EDF6VehicleCrew-' + version + '.zip', size_bytes=len(raw), sha256=digest, parts=parts)]),
                             ensure_ascii=True), encoding='ascii')
         return manifest
@@ -147,6 +172,25 @@ class OnlineLauncherTest(unittest.TestCase):
                     raise
                 time.sleep(.05)
         self.drive('open', result=2)
+
+    def test_debug_channel_isolated_and_updates_on_new_push(self):
+        self.drive('install', self.package('1.0.0', b'stable-v1'))
+        self.launched(b'stable-v1')
+        m1 = self.package('1.0.0-build.aaaa111', b'debug-push1', slot='installer-debug')
+        self.drive('install-debug', m1)
+        self.launched(b'debug-push1')
+        self.assertTrue((self.cache / 'active-debug.json').is_file())
+        # Same push commit + hash is already up to date (exit code 3 from driver)
+        self.drive('install-debug', m1, result=3)
+        # New push commit triggers update even with the same base semver
+        m2 = self.package('1.0.0-build.bbbb222', b'debug-push2', slot='installer-debug')
+        self.drive('install-debug', m2)
+        self.launched(b'debug-push2')
+        self.drive('open-debug')
+        self.launched(b'debug-push2')
+        # Stable channel remains untouched
+        self.drive('open')
+        self.launched(b'stable-v1')
 
 
 if __name__ == '__main__':

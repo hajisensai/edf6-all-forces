@@ -356,3 +356,27 @@ test('a publish of over a thousand parts reads R2 by listing, not one head per p
   assert.equal(heads, before);
   assert.ok(lists >= 2);
 });
+
+test('debug installer slot accepts X.Y.Z-build.<hex>, serves /download/installer-debug.exe and keeps previous build', async () => {
+  const e = env(), zip = zipOf(32), hash = await sha256(zip);
+  const putPart = (v) => call(e, `/api/share/part?slot=installer-debug&version=${v}&file=0&name=part-000&sha256=${hash}`, {
+    user: 'dev', method: 'PUT', raw: zip,
+  });
+  const publish = (v) => share(e, releaseFiles(v, zip), v, 64, '', 'installer-debug');
+  assert.equal((await call(e, '/download/installer-debug.exe')).status, 404);
+  for (const bad of ['1.0.0', 'nightly', '1.0.0-build.123', '1.0.0-build.GGGGGGG']) {
+    assert.equal((await putPart(bad)).status, 400);
+  }
+  const v1 = '0.9.0-build.aaaa111', v2 = '0.9.0-build.bbbb222', v3 = '0.9.0-build.cccc333';
+  for (const v of [v1, v2, v3]) assert.equal((await publish(v)).status, 200);
+  const m = await (await call(e, '/share/installer-debug/manifest.json')).json();
+  assert.equal(m.slot, 'installer-debug');
+  assert.equal(m.version, v3);
+  assert.equal(m.previous_version, v2);
+  const exe = await call(e, '/download/installer-debug.exe');
+  assert.equal(exe.status, 200);
+  assert.deepEqual(new Uint8Array(await exe.arrayBuffer()), setupBytes);
+  assert.equal((await call(e, `/share/installer-debug/${v1}/0/file`)).status, 404);
+  assert.equal((await call(e, `/share/installer-debug/${v2}/0/file`)).status, 200);
+  assert.equal((await call(e, `/share/installer-debug/${v3}/0/file`)).status, 200);
+});

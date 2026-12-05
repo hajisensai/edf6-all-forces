@@ -83,11 +83,19 @@ function show(id, on) { $(id).hidden = !on; }
 function localize() {
   L = T[info.lang] || T.zh;
   document.documentElement.lang = info.lang;
+  const ch = info.channel || (/-build\./.test(info.build || '') ? 'debug' : 'stable');
+  document.documentElement.dataset.channel = ch;
   for (const e of document.querySelectorAll('[data-t]')) e.textContent = L[e.dataset.t];
   for (const e of document.querySelectorAll('[data-ph]')) e.placeholder = L[e.dataset.ph];
   $('lang').textContent = info.lang === 'zh' ? 'English' : '中文';
   $('build').textContent = info.build;
+  if ($('channel-badge')) {
+    $('channel-badge').textContent = ch === 'debug'
+      ? (info.lang === 'zh' ? 'DEBUG // PUSH' : 'DEBUG // PUSH')
+      : (info.lang === 'zh' ? '正式版 // STABLE' : 'STABLE');
+  }
   $('game').textContent = info.game || L.noGame;
+  if ($('game-dot')) $('game-dot').classList.toggle('missing', !info.game);
   renderModes();
   renderUpdate();
   if (fb) renderFeedback();
@@ -184,14 +192,15 @@ let running = false;
 function renderModes() {
   const box = $('modes');
   box.replaceChildren();
-  for (const mode of info.modes) {
+  info.modes.forEach((mode, idx) => {
     const [title, desc] = L.modes[mode] || [mode, ''];
     const b = el('button', undefined, 'card');
+    b.dataset.mode = mode;
     b.disabled = running || downloadingUpdate;
-    b.append(el('b', title), el('span', desc));
+    b.append(el('span', String(idx + 1).padStart(2, '0') + ' // ' + mode.toUpperCase(), 'card-code'), el('b', title), el('span', desc));
     b.addEventListener('click', () => startTask(mode));
     box.append(b);
-  }
+  });
 }
 
 // The output as a console shows it: a carriage return not followed by a line feed rewrites the line (progress).
