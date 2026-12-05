@@ -183,6 +183,18 @@ def build_models(root: str) -> dict[str, bytes]:
     return {optics.rel(spec): data for spec, data in zip(models, run_jobs(jobs))}
 
 
+def _needles(folder: str) -> list[bytes]:
+    return [n for spec in optics.MODELS if spec.folder == folder
+            for n in (spec.stem.lower().encode(), spec.stem.lower().encode('utf-16le'))]
+
+
+def may_name_model(folder: str, source: bytes) -> bool:
+    """Whether the stock SGO `source` under `folder` is one build_stock_redirects redirects when it names a model: every
+    one under OBJECT; outside it only one whose bytes name one of that folder's models (the gold weapons: a handful of
+    the thousands of weapon SGOs, searched before anything is parsed). tools/gen_spawn_catalog.py follows the same pass."""
+    return folder == 'OBJECT' or any(n in source.lower() for n in _needles(folder))
+
+
 def _redirect_folder(game: rootcpk.Game, folder: str, spellings: dict[str, str], ready: list[str],
                      memo: mapcache.Memo) -> dict[str, bytes]:
     """Every current SGO is an input, including files which previously had no matching optic."""
@@ -201,17 +213,12 @@ def _redirect_folder(game: rootcpk.Game, folder: str, spellings: dict[str, str],
     if cached is not None:
         return cached
 
-    # Gold weapons are a handful of the thousands of weapon SGOs. Search their model names before parsing.
-    needles = [pattern for spec in optics.MODELS if spec.folder == folder
-               for pattern in (spec.stem.lower().encode(), spec.stem.lower().encode('utf-16le'))]
     inputs, outputs, files = {}, {}, {}
     for name in names:
         source = read(name)
         inputs[name] = modfiles.sha256(source)
-        if folder != 'OBJECT':
-            lower = source.lower()
-            if not any(n in lower for n in needles):
-                continue
+        if not may_name_model(folder, source):
+            continue
         made, needs = redirect(source)
         if needs:
             files[folder + '/' + name] = made

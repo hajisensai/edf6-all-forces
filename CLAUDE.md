@@ -22,7 +22,7 @@
 - `common/`：两个插件共用的静态库 `edf6common`。`third_party/EDFModLoader/`：`PluginAPI.h`。
 - `native/cmpl.cpp`：安装器用的 CMPL 压缩 DLL `edf6cmpl`（`MODULE` 目标，`SHARED` 只给游戏插件用），由 `pylib/mdb.py` 经 ctypes 加载。
 - `pylib/`：tools 与 testrange 共用的 Python 库（cpk / sgo / mdb / 归属登记）。
-- `tools/`：安装链（`installer.py`、`build_release.py`）、生成器（`gen_calls.py` 等）、`*_check.cpp` 离线检查、`selftest.py`、`gamequeue.py`、`testhub.py`、`check.py`。
+- `tools/`：安装链（`installer.py`、`build_release.py`）、生成器（`gen_calls.py` 等）、`*_check.cpp` 离线检查、`selftest.py`、`gamequeue.py`、`testhub.py`、`check.py`、`remote_check.py`（在 PVE 构建机上跑 check.py）。
 - `testrange/`：测试场启动器与 `run_test.py`。`tests/`：ctest 用例、`*_guard.py` 源码守卫、`tests/autopilot/`（测试专用插件 EDF6Autopilot，后台驱动游戏）。
 - `edf5port/`、`edf41port/`：EDF5 / EDF4.1 移植武器的登记表与资源。`edf5campaign/`：EDF5 战役任务文本。
 - `docs/`：逆向笔记（`*-re.md`）、`feedback-*`（用户原话）、`plan-*` / `feature-*`、`reviews/`。草稿放 `tmp/`（不入库），写完再挪进 `docs/`。
@@ -42,8 +42,8 @@
 
 ## 验证
 
-- 推送、开 PR 前不跑测试，**合并前**跑 **`python tools/check.py`**：本地只跑本分支改动影响到的用例（开头打印选中 / 跳过的域），build 只编插件、工具和选中用例要跑的 exe（编译经 sccache，各 worktree 共用缓存，见细则），生成文件检查总是跑；改了共享底座会自动全跑，`--full` 强制全跑。低优先级运行，全机同一时间只跑一套，其他会话排队；同一 worktree 重复调用直接 exit 3，等前一套的结果。不要手动并行起 `ctest -j` + `selftest`。快速看单个用例、分片规则、CI 流程见细则。
-- 合并不等 CI：审查通过、本地相关检查绿就合，不为等 CI 挂着轮询。CI 只在最后合并发版时看一次，红了那时再修。新增 / 改名测试、或改了测试的 import / 读的文件 / 新目录后跑 `python tools/test_domains.py --write`（细则有步骤），否则 CI 的标签守卫会红。
+- 推送、开 PR 前不跑测试，**合并前**跑 **`python tools/remote_check.py`**（参数同 check.py）：把本 worktree 的快照（含未提交、未跟踪文件）推到 PVE 上的 Windows 构建机（VM104）跑 `check.py`，本机不编译不跑测试；构建机平时关机，Fushi 的 VM103 空闲时才休眠它开 VM104，排队时打 `[heartbeat]`。本机配置在 `%APPDATA%\EDF6AllForces\remote-check.json`，没有这份配置的机器才在本机跑 `python tools/check.py`。check.py 本身：本地只跑本分支改动影响到的用例（开头打印选中 / 跳过的域），build 只编插件、工具和选中用例要跑的 exe（编译经 sccache，各 worktree 共用缓存，见细则），生成文件检查总是跑；改了共享底座会自动全跑，`--full` 强制全跑。低优先级运行，全机同一时间只跑一套，其他会话排队；同一 worktree 重复调用直接 exit 3，等前一套的结果。不要手动并行起 `ctest -j` + `selftest`。快速看单个用例、分片规则、CI 流程见细则。
+- 合并不等 CI：审查通过、本地相关检查绿就合，不为等 CI 挂着轮询。CI 只在最后合并发版时看一次，红了那时再修。新增 / 改名测试、或改了测试的 import / 读的文件 / 新目录后跑 `python tools/remote_check.py --write-labels`（没有远端配置的机器跑 `python tools/test_domains.py --write`，细则有步骤），否则 CI 的标签守卫会红。
 - 新测试别写固定的共享路径，也别按墙钟判断时效；单个用例超过约 3 分钟就拆分片。
 
 ## 实机测试（铁律）

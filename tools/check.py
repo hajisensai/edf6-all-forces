@@ -378,13 +378,16 @@ def gen_checks(log: str, sel: dict) -> tuple[int, float]:
         chosen = generators(sel)
         out.write(f'generators: {len(chosen)} of {len(GENERATED)} ({", ".join(a[0] for a, _ in chosen) or "none"}); '
                   f'skipped: {", ".join(a[0] for a, _ in GENERATED if (a, _) not in chosen) or "none"}\n')
-        steps = [([sys.executable, '-m', 'py_compile', *py], None)]
-        steps += [([sys.executable, *args], files) for args, files in chosen]
-        steps += [([sys.executable, 'tools/doc_links_check.py'], None)]   # docs <-> code paths (eng-12)
-        for cmd, files in steps:
+        # py_compile writes its .pyc under a cache of its own: in the tree's __pycache__ it raced the tests importing the
+        # same modules beside it (2026-12-05, a fresh checkout on the build VM: WinError 5 renaming maptexpool's .pyc)
+        compiled = {**os.environ, 'PYTHONPYCACHEPREFIX': os.path.join(BUILD, 'py_compile-cache')}
+        steps = [([sys.executable, '-m', 'py_compile', *py], None, compiled)]
+        steps += [([sys.executable, *args], files, None) for args, files in chosen]
+        steps += [([sys.executable, 'tools/doc_links_check.py'], None, None)]   # docs <-> code paths (eng-12)
+        for cmd, files, env in steps:
             out.write(f'$ {" ".join(cmd[:4])}\n')
             out.flush()
-            code = subprocess.call(cmd, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT)
+            code = subprocess.call(cmd, cwd=ROOT, stdout=out, stderr=subprocess.STDOUT, env=env)
             if code == 0 and files:
                 code = subprocess.call(['git', 'diff', '--exit-code', '--', *files], cwd=ROOT, stdout=out,
                                        stderr=subprocess.STDOUT)

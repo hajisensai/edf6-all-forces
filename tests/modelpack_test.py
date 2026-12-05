@@ -13,6 +13,8 @@ def write(path, data):
         f.write(data)
 
 
+# The pack next to the installer in `app`: not the models folder this machine's environment names (the build VM's).
+os.environ.pop('EDF6VC_MODELS', None)
 with tempfile.TemporaryDirectory() as app:
     assert modelpack.problem(app) is None            # no models-required.json: a nightly zip, not checked
     models = os.path.join(app, 'models')
