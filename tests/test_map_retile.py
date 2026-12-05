@@ -290,6 +290,35 @@ class CityQuads(unittest.TestCase):
 class CityBlock(unittest.TestCase):
     """A city ground block through map_underlay.build: retiled, CLEAR under the ground, CITY_CLEAR under a basement."""
 
+    def test_fmb_mixed_ground_and_ledge(self) -> None:
+        """A distant raised part of one FMB collision mesh must not keep its flat, diggable part solid."""
+        import make_destruct_data as dd
+        tf = hkfile.read(bigmap.Marc.parse(city_mad()).get('collision.hkt'))
+        flat = field(4, 4.)
+        ledge = field(1, 4., 8., 8., lambda x, z: 2.)
+        tris = np.concatenate([flat, ledge])
+        materials = np.repeat([2, 5], [len(flat), len(ledge)])
+        make_body(tf, 0, 'tile.ground', tris, materials, compound=True)
+        original = hkfile.Physics(tf).bodies()[0].shape.value['instances']['elements'].target
+        self.assertEqual(original.count, 1)
+        original[0]['destructionTag'].set_int(81)
+        mad = hkcms_build.write_mad(tf.write())
+        lookup = mu.MapLookup(['tile'], {'tile': [((0., 0., 0.), (0., 0., 0.))]})
+        result, rep = mu.build(mad, lookup)
+        self.assertEqual(rep.pieces[0].split, 1)
+        gaps, = dd.ground_gaps(result, {'tile'})['tile']
+        self.assertEqual(len(gaps), 2)
+        self.assertLessEqual(gaps[0], mu.GAP_MOST)
+        self.assertGreater(gaps[1], 2.)
+        hkt = bigmap.Marc.parse(result).get('collision.hkt')
+        shape = hkfile.Physics(hkfile.read(hkt)).body('tile.ground').shape
+        self.assertEqual([e['destructionTag'].int() for e in shape.value['instances']['elements'].target], [81, 81])
+        new_tris, new_materials = read_body(hkt, 'tile.ground')
+        np.testing.assert_allclose(new_tris[new_materials == 2, :, 1], 0., atol=1e-5)
+        np.testing.assert_allclose(new_tris[new_materials == 5, :, 1], 2., atol=1e-5)
+        self.assertEqual(len(new_tris), len(tris))
+        self.assertEqual(mu.build(result, lookup)[0], result)
+
     def test_build_retiles_and_underlays(self) -> None:
         mad = city_mad()
         lookup = lookup_of(1, [(30.0, 30.0, 6.0, 6.0, 1.0, 0.0)])

@@ -68,6 +68,34 @@ inline Wave NoiseTable(int n,std::uint32_t seed) {
     for(auto& v:x)v=r.Next();
     return x;
 }
+
+// Multiple low blade-pass rates for the carrier, faster harmonics and less low end for the drone's fan.
+inline Wave ArsenalEngine(bool carrier) {
+    auto in=NoiseTable(kRate*2,carrier ? 0x8159u : 0x7072u);
+    const float hz=carrier ? 52.0f : 215.0f;
+    for(std::size_t i=0;i<in.size();++i) {
+        const float w=kTau*static_cast<float>(i)/kRate;
+        const float upper=std::sin(w*hz*2.0f)*0.18f+std::sin(w*(hz+6.0f)*3.0f)*0.10f;
+        in[i]=in[i]*(carrier ? 0.23f : 0.15f)+0.33f*std::sin(w*hz)+0.22f*std::sin(w*(hz+6.0f))+upper;
+    }
+    return Normalized(Steady(in,[low=Lp(carrier ? 680.0f : 2200.0f)](float x) mutable {return low.Run(x);}),1.0f);
+}
+
+inline Wave ArsenalLatch(bool capture) {
+    Wave samples(static_cast<std::size_t>(Samples(0.52f)),0.0f);
+    auto metal=Bp(capture ? 410.0f : 690.0f,1.3f);
+    auto air=Lp(capture ? 450.0f : 1450.0f);
+    Rng noise(capture ? 0xC1A4u : 0xBA72u);
+    for(std::size_t i=0;i<samples.size();++i) {
+        const float t=static_cast<float>(i)/kRate;
+        const float click=(1.0f-std::exp(-520.0f*t))*std::exp(-28.0f*t);
+        const float piston=(1.0f-std::exp(-25.0f*t))*std::exp(-12.0f*t);
+        const float end=1.0f-std::exp(-26.0f*(0.52f-t));
+        const float x=noise.Next();
+        samples[i]=end*(click*(metal.Run(x)+0.4f*std::sin(kTau*105.0f*t))+0.58f*piston*air.Run(x));
+    }
+    return Normalized(samples,1.0f);
+}
 // Adds `shape(t)` (t seconds after the event) for `len` s at sample `at`, wrapped round a loop of x.size().
 template<class Shape> void AddWrapped(Wave& x,int at,float len,Shape shape) {
     const int n=static_cast<int>(x.size()),m=Samples(len);

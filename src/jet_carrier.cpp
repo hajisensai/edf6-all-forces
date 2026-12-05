@@ -13,6 +13,7 @@
 #include "netprobe.h"
 #include "doll_logic.h"
 #include "doll_voice.h"
+#include "arsenal_anim.h"
 
 namespace crew {
 namespace jet {
@@ -186,6 +187,21 @@ void BayAt(const CarrierSpec& spec,int i,const float* pos,const float* nose,floa
     from[0]=pos[0]+side[0]*out;from[1]=pos[1]-spec.below;from[2]=pos[2]+side[2]*out;
 }
 
+void HoldArsenalRack(Jet& carrier,ULONGLONG ms,ULONGLONG duration) noexcept {
+    auto& s=carrier.carrier;
+    if(!s.latchUntil || (ms>=s.latchUntil && ms-s.latchUntil>=arsenalanim::kRackCloseMs))s.latchAt=ms;
+    if(ms+duration>s.latchUntil)s.latchUntil=ms+duration;
+}
+
+void ArsenalReleased(Jet& carrier,const float* from,ULONGLONG ms) noexcept {
+    if(carrier.role!=Role::arsenal)return;
+    HoldArsenalRack(carrier,ms,arsenalanim::kRackReleaseMs);
+    if(ms>=carrier.carrier.releaseCueUntil) {
+        carrier.carrier.releaseCueUntil=ms+120;
+        ArsenalDockSound(from,false);
+    }
+}
+
 // One drone launched from a ready place (the first from `first` on, of the CarrierSpec::places its kind uses) at
 // `aim` (`target`: what it is sent at, for the log): from its bay (BayAt) along its heading, faster than it, in its
 // flight. The place, or -1: no place ready, the table full (FreeSlot says so in the log, at most every few seconds),
@@ -226,6 +242,7 @@ int LaunchOne(Jet& c,const float* pos,const float* nose,const float* aim,const v
     d->drone.mother=c.ref.ctrl;d->drone.carried=true;d->drone.slot=i;
     JoinFlight(*d,c.flight);
     cs.dock[i]=kDroneOut;--cs.sorties;
+    ArsenalReleased(c,from,ms);
     if(KindOf(*d).doll)DollMake(IndexOf(*d),d->Vehicle(),Cfg().jetFuelSec);
     Log("JET v=%p carrier %p launched %s %d%s at %p",d->Vehicle(),c.Vehicle(),KindOf(*d).name,i,
         EscortsMother(*d,c) ? " (its escort)" : "",target);
@@ -294,6 +311,12 @@ bool ConfirmCarrierSupportDroneImpl(const ObjRef& parent,unsigned slot,std::uint
     if(!held.pending)return true;
     if(c->carrier.sorties<=0 && !(InSession() && !OnlineHostOnly()))return false;
     held.pending=false;c->carrier.dock[slot]=kDroneOut;
+    if(c->role==Role::arsenal) {
+        const unsigned char* v=c->Vehicle();
+        float from[3];BayAt(CarrierOf(c->role),static_cast<int>(slot),reinterpret_cast<const float*>(v+kPosition),
+                            reinterpret_cast<const float*>(v+kMatrix)+8,from);
+        ArsenalReleased(*c,from,GameMs());
+    }
     if(c->carrier.sorties>0)--c->carrier.sorties;
     if(held.ordered) {
         std::memcpy(c->carrier.order,held.order,12);c->carrier.ordered=true;
@@ -322,14 +345,62 @@ Jet* MotherOf(const Jet& d) noexcept {
     return nullptr;
 }
 
+void DockPoint(const Jet& d,const Jet& mother,float lead,float* dock) noexcept {
+    const auto& spec=CarrierOf(mother.role);
+    const unsigned char* v=mother.Vehicle();
+    const float* pos=reinterpret_cast<const float*>(v+kPosition);
+    std::memcpy(dock,pos,12);
+    if(mother.role==Role::arsenal && d.drone.slot>=0)
+        BayAt(spec,d.drone.slot,pos,reinterpret_cast<const float*>(v+kMatrix)+8,dock);
+    dock[1]=pos[1]-spec.dockBelow;
+    for(int i=0;i<3;++i)dock[i]+=mother.m.vel[i]*lead;
+}
+
+void ArsenalPose(Jet& j,ULONGLONG ms) noexcept {
+    if(j.Vehicle()[kDead])return;
+    if(j.role==Role::arsenal) {
+        auto& s=j.carrier;
+        const float extension=arsenalanim::Rack(ms,s.latchAt,s.latchUntil);
+        if((extension>0.0f || s.latchPosed) && PoseArsenalRack(j.Vehicle(),extension*arsenalanim::kRackTravel)) {
+            if(Cfg().debug && s.latchPosed!=(extension>0.0f))
+                Log("JET Arsenal Bird v=%p clamps %s",j.Vehicle(),extension>0.0f ? "extending" : "stowed");
+            s.latchPosed=extension>0.0f;
+        }
+        return;
+    }
+    auto& s=j.drone;
+    const ULONGLONG age=j.supportPending || ms<j.bornAt ? 0 : ms-j.bornAt;
+    float folded=s.carried ? arsenalanim::LaunchFold(age) : 0.0f;
+    if(s.carried && age>=arsenalanim::kReleaseHoldMs+arsenalanim::kOpenMs) {
+        if(Jet* mother=MotherOf(j)) {
+            float dock[3];DockPoint(j,*mother,0.5f,dock);
+            const float* at=reinterpret_cast<const float*>(j.Vehicle()+kPosition);
+            const float delta[3]={dock[0]-at[0],dock[1]-at[1],dock[2]-at[2]};
+            const float distance=Len(delta);
+            // Replica wing poses follow the same approach corridor from the native positions.
+            const float* nose=reinterpret_cast<const float*>(j.Vehicle()+kMatrix)+8;
+            const float* motherNose=reinterpret_cast<const float*>(mother->Vehicle()+kMatrix)+8;
+            const bool replicaApproach=j.supportDrone && !OnlineRunsHere(j.Vehicle()) && age>4000 &&
+                delta[1]>-12.0f && delta[1]<30.0f && Dot(nose,motherNose)>0.7f && (s.recoveryCue || Dot(delta,nose)>0.0f);
+            folded=(j.phase==jetphase::Phase::recover || replicaApproach) ? arsenalanim::RecoverFold(distance) : 0.0f;
+            s.recoveryCue=folded>0.0f;
+            if(folded>0.05f)HoldArsenalRack(*mother,ms,arsenalanim::kRackRecoveryMs);
+        }
+    }
+    if((folded>0.0f || s.wingsPosed) && PoseArsenalWings(j.Vehicle(),folded)) {
+        if(Cfg().debug && s.wingsPosed!=(folded>0.0f))
+            Log("JET M101 v=%p wings %s",j.Vehicle(),folded==0.0f ? "open" : s.recoveryCue ? "folding for capture" : "stowed at release");
+        s.wingsPosed=folded>0.0f;
+    }
+}
+
 // A drone's way back (jetphase::Phase::recover): at the point CarrierSpec::dockBelow under its carrier where the carrier
 // will be half a second on, at the carrier's speed plus what the distance adds; true once within CarrierSpec::dock.
 bool Recover(const Jet& d,const Jet& mother,const float* pos,float* want,float* speed) noexcept {
     const CarrierSpec& spec=CarrierOf(mother.role);
     const float dockDist=spec.dock;
-    const float* mp=reinterpret_cast<const float*>(mother.Vehicle()+kPosition);
     const float* mv=mother.m.vel;
-    const float dock[3]={mp[0]+mv[0]*0.5f,mp[1]-spec.dockBelow+mv[1]*0.5f,mp[2]+mv[2]*0.5f};
+    float dock[3];DockPoint(d,mother,0.5f,dock);
     const float to[3]={dock[0]-pos[0],dock[1]-pos[1],dock[2]-pos[2]};
     const float dist=Len(to),own=Len(mv);
     if(dist<dockDist)return true;
@@ -344,6 +415,10 @@ bool Recover(const Jet& d,const Jet& mother,const float* pos,float* want,float* 
 
 // Docked: the drone is deleted (JetReap) and its place on the carrier ready kRearmMs on.
 void Dock(Jet& d,Jet& mother,ULONGLONG ms) noexcept {
+    if(mother.role==Role::arsenal) {
+        HoldArsenalRack(mother,ms,arsenalanim::kRackRecoveryMs);
+        ArsenalDockSound(reinterpret_cast<const float*>(d.Vehicle()+kPosition),true);
+    }
     if(d.drone.slot>=0 && d.drone.slot<kCarrierDrones &&
        (!d.drone.token || mother.carrier.transaction[d.drone.slot].token==d.drone.token))
         mother.carrier.dock[d.drone.slot]=ms+kRearmMs;

@@ -19,6 +19,7 @@
 // the render thread's), so the simulation sees the same state; nothing is sent (the pose is not networked).
 #include "frame_rate_tick_pose.h"
 #include "edf_layout.h"
+#include "objref.h"
 #include "plugin_log.h"
 #include "memory.h"
 #include <cstdint>
@@ -27,6 +28,11 @@ namespace crew {
 namespace {
 // HumanBase vslot_18 0x5717D0: lea rcx,[rbx+860h]; lea r8,[rbx+60h]; mov edx,[rbx+1420h]; call 0x6BA950
 constexpr unsigned kHitPoseCall=0x571E40,kHitPose=0x6BA950;
+// FarEventObject / EventHelicopter: the embedded model is at a different offset.
+constexpr unsigned kEventArgs=0x5C5125,kEventPoseCall=0x5C51B6;
+const unsigned char kEventArgsSig[]={0x48,0x8D,0x8B,0xC0,0x05,0x00,0x00,0x8B,0xD7,0x0F,0x10,0x83,0x90,0x00,0x00,0x00,
+                                     0x4C,0x8D,0x44,0x24,0x30};
+const unsigned char kEventPoseCallSig[]={0x0F,0x29,0x4C,0x24,0x50,0xE8,0x95,0x57,0x0F,0x00};
 const unsigned char kHitPoseCallSig[]={0x48,0x8D,0x8B,0x60,0x08,0x00,0x00,0x4C,0x8D,0x43,0x60,0x8B,0x93,0x20,0x14,0x00,0x00,
                                        0xE8,0x0B,0x8B,0x14,0x00};
 // 0x6BA950 whole (to its jmp 0x1100F10): Reposition does the same up to the jump.
@@ -41,7 +47,7 @@ const unsigned char kHitPoseSig[]={
 // record, the bounds, the pose copy.
 constexpr unsigned kAnimBlend=0x116DFB0,kAnimSet=0x1165A90,kRootRecord=0x1100B90,kBounds=0x11005E0,kPoseCopy=0x1100F10,
                    kBlendValue=0x1C36994;
-constexpr std::size_t kAnim=0x330,kAnimPtr=0x340,kInst=0xA0,kBody=0x860;
+constexpr std::size_t kAnim=0x330,kAnimPtr=0x340,kInst=0xA0,kBody=0x860,kEventModel=0x5C0;
 constexpr int kMostBodies=64;   // bodies hit in one frame's ticks (each once)
 
 using BlendFn=void(*)(void*,float);
@@ -49,17 +55,16 @@ using SetFn=void(*)(void*,int);
 using RecordFn=void(*)(void*,const void*);
 using InstFn=void(*)(void*);
 
-struct Body { unsigned char* model; const void* ctrl; };
+struct Body { unsigned char* model; WeakRef owner; };
 Body bodies[kMostBodies];
 int bodyCount=0;
-bool on=false;
-unsigned deferred=0,copied=0,gone=0;
-
-const void* CtrlOf(const unsigned char* model) noexcept { return At<const void*>(model-kBody,kSelfCtrl); }
+bool hitOn=false,eventOn=false;
+unsigned deferred=0,copied=0,gone=0,eventDeferred=0;
 
 void Copy(unsigned char* model) noexcept { reinterpret_cast<InstFn>(image+kPoseCopy)(model+kInst); }
 
-// 0x571E40: 0x6BA950(model, animation, matrix) without its pose copy, the body kept for Flush.
+// Both callers apply the same pose. Hold the enclosing scene object's identity until the fence.
+template<std::size_t ModelOffset>
 void Reposition(unsigned char* model,int animation,const void* matrix) {
     if(At<const void*>(model,kAnimPtr)) {
         reinterpret_cast<BlendFn>(image+kAnimBlend)(model+kAnim,*reinterpret_cast<const float*>(image+kBlendValue));
@@ -67,55 +72,56 @@ void Reposition(unsigned char* model,int animation,const void* matrix) {
     }
     reinterpret_cast<RecordFn>(image+kRootRecord)(model+kInst,matrix);
     reinterpret_cast<InstFn>(image+kBounds)(model+kInst);
-    for(int i=0;i<bodyCount;++i)if(bodies[i].model==model)return;
-    if(bodyCount>=kMostBodies) {
-        Copy(model);   // no room: the game's own order
+    const ObjRef owner=ObjRef::Of(model-ModelOffset);
+    for(int i=0;i<bodyCount;++i)
+        if(bodies[i].model==model && bodies[i].owner.Ref().ctrl==owner.ctrl)return;
+    if(!owner.ctrl || bodyCount>=kMostBodies) {
+        Copy(model);   // unowned during construction or no room: the game's own order
         return;
     }
-    bodies[bodyCount++]=Body{model,CtrlOf(model)};
+    bodies[bodyCount].model=model;
+    bodies[bodyCount++].owner=owner;
     ++deferred;
+    if constexpr(ModelOffset==kEventModel)++eventDeferred;
 }
 }  // namespace
 
 namespace tickpose {
 bool Install() noexcept {
-    if(on)return true;
-    if(!Matches(kHitPoseCall-(sizeof(kHitPoseCallSig)-5),kHitPoseCallSig,sizeof(kHitPoseCallSig)) ||
-       !Matches(kHitPose,kHitPoseSig,sizeof(kHitPoseSig))) {
-        Log("FRAMERATE the hit reaction's pose call (0x%X -> 0x%X) is not where docs/unlimited-fps-re.md has it: "
-            "R1 left as the game has it",kHitPoseCall,kHitPose);
+    if(hitOn && eventOn)return true;
+    if(!Matches(kHitPose,kHitPoseSig,sizeof(kHitPoseSig))) {
+        Log("FRAMERATE pose function 0x%X differs: R1 left as the game has it",kHitPose);
         return false;
     }
     bool changed=false;
-    if(!RedirectCall(image+kHitPoseCall,image+kHitPose,reinterpret_cast<void*>(&Reposition),changed)) {
-        Log("FRAMERATE the hit reaction's pose call (0x%X) could not be redirected: R1 left as the game has it",kHitPoseCall);
-        return false;
-    }
-    on=true;
-    return true;
+    if(!hitOn && Matches(kHitPoseCall-(sizeof(kHitPoseCallSig)-5),kHitPoseCallSig,sizeof(kHitPoseCallSig)))
+        hitOn=RedirectCall(image+kHitPoseCall,image+kHitPose,reinterpret_cast<void*>(&Reposition<kBody>),changed);
+    if(!eventOn && Matches(kEventArgs,kEventArgsSig,sizeof(kEventArgsSig)) &&
+       Matches(kEventPoseCall-(sizeof(kEventPoseCallSig)-5),kEventPoseCallSig,sizeof(kEventPoseCallSig)))
+        eventOn=RedirectCall(image+kEventPoseCall,image+kHitPose,reinterpret_cast<void*>(&Reposition<kEventModel>),changed);
+    if(!hitOn || !eventOn)Log("FRAMERATE R1 pose sites installed: soldier=%d event object=%d",hitOn,eventOn);
+    return hitOn && eventOn;
 }
 
 void Flush() noexcept {
     for(int i=0;i<bodyCount;++i) {
-        unsigned char* const model=bodies[i].model;
         __try {
-            // The same object still (its control block): freed and reused memory is not posed.
-            if(!Readable(model-kBody,kSelfCtrl+8) || CtrlOf(model)!=bodies[i].ctrl) {
-                ++gone;
-                continue;
+            if(objref::ExistsHeld(bodies[i].owner.Ref())) {
+                Copy(bodies[i].model);
+                ++copied;
             }
-            Copy(model);
-            ++copied;
+            else ++gone;
         } __except(EXCEPTION_EXECUTE_HANDLER) {
             ++gone;
         }
+        bodies[i].owner.Reset();
     }
     bodyCount=0;
 }
 
-void TakeCounts(unsigned& deferredOut,unsigned& copiedOut,unsigned& goneOut) noexcept {
-    deferredOut=deferred;copiedOut=copied;goneOut=gone;
-    deferred=copied=gone=0;
+void TakeCounts(unsigned& deferredOut,unsigned& copiedOut,unsigned& goneOut,unsigned& eventOut) noexcept {
+    deferredOut=deferred;copiedOut=copied;goneOut=gone;eventOut=eventDeferred;
+    deferred=copied=gone=eventDeferred=0;
 }
 }  // namespace tickpose
 }  // namespace crew

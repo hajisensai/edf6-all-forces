@@ -1,5 +1,6 @@
 // Execute production support-drone prepare/activate/delete and common Launch, with native services as fixtures.
 #include "../src/jet_spawn.cpp"
+#include "../src/arsenal_anim.h"
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -27,6 +28,8 @@ unsigned nextControl=0,dollCreates=0,submits=0;
 jet::Role parentDrones=jet::Role::drone;
 bool host=true,carrierClass=true,dollCreateOk=true,dollInheritOk=true;
 bool nativeAuthority=false,npcDriver=false,playerHeld=false;
+unsigned releaseCues=0,captureCues=0;
+float wingFold=-1.0f,rackTravel=-1.0f;
 unsigned endpoint=0;wchar_t dollPaths[3][260]{};
 // The registered ID's first byte (ReadNativeObjectId): 1 picks Ayame, 4 the Nailong, 6 a penguin (src/doll_logic.h PickOf).
 unsigned char idFirst=1;
@@ -65,6 +68,7 @@ void Reset() {
     creates=deletes=attaches=forgets=publishes=releases=terrain=serial=lastForget=firstForget=lastDelete=lastAttach=lastPublish=0;
     seenParent=nullptr;seenChild={};dollCreates=submits=0;nextControl=0;
     nativeAuthority=npcDriver=playerHeld=false;parentDrones=jet::Role::drone;   // a gun-drone carrier unless a case says
+    releaseCues=captureCues=0;wingFold=rackTravel=-1.0f;
     config.enabled=true;config.jetPilot=true;config.jetFuelSec=90;idFirst=1;
     jet::spawnOk=true;jet::levelOk=jet::bodyPartOk=false;jet::preloaded[static_cast<int>(jet::Body::drone)]=true;
     std::memset(parent,0,sizeof(parent));std::memset(parentCtrl,0,sizeof(parentCtrl));
@@ -123,6 +127,17 @@ void PvpForgetSupportObject(const ObjRef&) noexcept {++fixture::forgets;fixture:
 void PreloadUltimate(void*) noexcept {}   // jet_spawn.cpp's PreloadJets loads the ultimate's circles (ultimate.cpp, not linked here)
 namespace jet {
 Jet jets[kMaxJets]{};
+bool PoseArsenalWings(unsigned char* v,float folded) noexcept {
+    if(v!=fixture::vehicle)return false;
+    fixture::wingFold=folded;return true;
+}
+bool PoseArsenalRack(unsigned char* v,float extension) noexcept {
+    if(v!=fixture::parent)return false;
+    fixture::rackTravel=extension;return true;
+}
+void ArsenalDockSound(const float*,bool capture) noexcept {
+    if(capture)++fixture::captureCues;else ++fixture::releaseCues;
+}
 void SortieBegin(Jet&,SortiePass,const float*,const float*,const float*,ULONGLONG,const sortie::RunSpec&,const spread::Place&) noexcept {}
 float FerryTurn(const Kind&) noexcept {return 0;}
 bool Alive(const ObjRef& ref) noexcept {
@@ -203,6 +218,30 @@ int main() {
     Put<void*>(image,jet::kObjectMgr,vehicle);
     float matrix[16]{};matrix[0]=matrix[5]=matrix[10]=matrix[15]=1;matrix[12]=101;matrix[13]=-22;matrix[14]=303;
     const float anchor[]={31,32,33};
+    // A confirmed Arsenal launch drives the carrier's rack and sound once; the carried aircraft owns its wing pose.
+    {
+        Reset();const auto owner=ObjRef::Of(parent);
+        auto* v=PrepareCarrierSupportDrone(matrix,anchor,owner,SupportDroneKind::gun,0,9876,false);
+        Check(v!=nullptr,"Arsenal fixture prepares a carrier child");
+        if(!v)return 1;
+        auto* carrier=jet::FindJet(parent);
+        auto* child=jet::FindJet(v);
+        carrier->role=jet::Role::arsenal;
+        Check(ActivateSupportDrone(ObjRef::Of(v)) && ConfirmCarrierSupportDrone(owner,0,9876),
+              "Arsenal carrier confirms a prepared launch");
+        Check(ConfirmCarrierSupportDrone(owner,0,9876) && releaseCues==1 && captureCues==0,
+              "duplicate confirmation does not replay the release sound");
+        jet::ArsenalPose(*child,GameMs());
+        Check(wingFold==1.0f,"the released drone starts with folded wings");
+        jet::ArsenalPose(*carrier,GameMs()+jet::arsenalanim::kRackExtendMs);
+        Check(rackTravel==jet::arsenalanim::kRackTravel,"launch opens the carrier rack");
+        jet::ArsenalPose(*carrier,GameMs()+jet::arsenalanim::kRackReleaseMs+jet::arsenalanim::kRackCloseMs);
+        Check(rackTravel==0.0f,"rack returns to its stowed pose after release");
+        jet::Dock(*child,*carrier,2000);
+        jet::ArsenalPose(*carrier,2000+jet::arsenalanim::kRackExtendMs);
+        Check(captureCues==1 && releaseCues==1 && rackTravel==jet::arsenalanim::kRackTravel && child->reap,
+              "recovery opens the carrier rack and plays the capture sound");
+    }
     // Three endpoint simulations each execute the production slot/prepare/activate/doll/delete implementation.
     // Each doll in turn: Ayame (her SGO's own voice), the Nailong and a penguin (the plugin's voice, stopped with the doll).
     for(const unsigned char first:{static_cast<unsigned char>(1),static_cast<unsigned char>(4),static_cast<unsigned char>(6)})

@@ -346,6 +346,7 @@ python autoturret\tools\build.py uninstall    （按安装清单恢复，别的 
    - **保留原版的**：激光、光束（Proteus / Nix 的激光步枪）、火焰、酸液、追踪激光；Barga 的巨炮（循环射击声）。直升机旋翼声保留原版（原版旋翼循环是实录、随旋翼转速变化，不算弱）；插件喷气机本来就是插件自己的引擎声。Depth Crawler 的音效表里只有受损 / 爆炸 / 上下车，没有行走声可以替换；机甲的脚步声不在音效表里（没有逆向到出处），插件不另加脚步声，免得和原版叠成两份；Balam、Barga、机器人卡车、皮卡、救援车不在插件每帧处理的车类里，保留原版（这些车上的武器也一样）；Proteus 现在由插件每帧处理（见「普罗透斯」），它的原版炮和导弹发射架换成插件的射击声，行走 / 伺服声保留原版；
    - **音量**：`VehicleEngineVolume`（引擎和履带 / 轮子）、`VehicleTurretVolume`（炮塔和机甲武装转动）、`VehicleReloadVolume`、`VehicleGunVolume`（主炮）、`VehicleMgVolume`（机枪、机炮、弹壳）、`VehicleMissileVolume`（导弹、火箭）各管一组（0~4，乘在游戏音量上）；某一组填 0 就保留这一组的原版声音。`VehicleSound=0` 全部回到原版。原版声音是在每台载具 / 每把主炮自己的音效预设里清掉的（不改游戏文件），关掉时马上还回去。
    - **自定义录音**：在 DLL 旁边放 `EDF6VehicleCrew_veh_<名字>.wav`（16 位 PCM，单声道或立体声，任意采样率）就用它代替对应的合成音，名字：`turret`（炮塔转动，最快转速时，循环）、`turret_stop`、`gun_near`、`gun_far`、`reload_eject`、`reload_load`、`reload_close`、`mg_burst`（机枪连射，每秒 12 发，循环）、`gatling_burst`（加特林连射，每秒 20 发，循环）、`burst_tail`、`autocannon`、`brass`（弹壳落地，循环）、`case_small`、`missile_launch`；按口径的：`gun_medium_near` / `gun_medium_far`（75～105 mm）、`howitzer_near` / `howitzer_far`（155 mm）、`gun_heavy_near` / `gun_heavy_far`（超重型）、`railgun_shot` / `railgun_far` / `railgun_charge`（电容充电，1.5 秒，结束时就绪）/ `railgun_ready`、`grenade_shot`、`rocket_rail_launch` / `rocket_rail_load`、`case_medium` / `case_stub` / `case_grenade`（弹壳落地）、`reload_breech_open` / `reload_shell_ram` / `reload_charge` / `reload_primer`（分装式装填：开闩、推弹丸、推装药、装底火）。`reload_eject` 现在只是开闩抽壳（弹壳落地是各口径的 `case_*`）。引擎和履带不再能用单个 wav 替换（2026-11-26 起是战雷录音）。
+   - 武库鸟的螺旋桨循环声对应 `arsenal_props`，MQ-101 的风扇循环声对应 `m101_fan`。机腹夹具放飞和回收时分别播放 `arsenal_release` 和 `arsenal_capture`，同样可以用上述 WAV 命名方式替换。
    - **录音包**（2026-10-12 用户：「音效太烂了。可以使用 00_win32_audio.zip 这个」）：`python tools/sound_pack.py build <zip> <输出目录>` 从用户自己的素材包裁剪、变速、叠层出 33 段录音（各口径炮声、机枪 / 加特林循环、电磁炮、导弹、沙扎比的光束 / 脚步等），响度对齐到被替换的合成音，再 `install <输出目录> <游戏目录>` 放到 DLL 旁（游戏运行时拒绝；`remove <游戏目录>` 全部撤回，删掉单个 wav 只撤回那一段）。素材是别的游戏的音效、本仓库公开，所以仓库只有配方不含声音。替换清单和每条的理由见 `docs/feedback-2026-10-12-sound.md`。
    - **试听**：`cmake --build build --target vsound_check && build\vsound_check.exe` 把所有合成音和三段场景混音（坦克：转炮塔、开炮、装填、远处另一辆开炮；小口径武器：加特林连射 2 秒、机枪短点射、机炮四发、发射导弹；大炮：电磁炮充电开炮、榴弹炮齐射和分装装填、喀秋莎 40 发连射和重新装填、坦克炮和底座落地、Titan 主炮）写到 `%TEMP%\edf6_vsound_check`，同时检查电平（不削波、无直流偏移、循环无缝）。
    - **待游戏内确认**：各口径的听感（只做了离线合成和检查，没有在游戏里试听）；各组的音量平衡；原版声音确实都被清掉（引擎的怠速 / 行驶 / 转向循环、炮塔的转动 / 停止声、机甲的武装转动声、各武器的射击声，见 `docs/sound-re.md` §9 的可信度）；`Debug=1` 时日志 `HOOK vehicle sound` 一行是签名检查的结果。
@@ -528,7 +529,7 @@ EDF6AutoTurret 时，键仍按 ini。
 - **四个页签**（`Q` / `E`，手柄 `LB` / `RB`）：
   - **武器**：给自己配武器。可以按兵种、类别、来源（EDF6 / EDF5 / EDF4.1）筛选，也可以搜索和收藏；系列默认折叠；右上角 3D 预览玩家本人拿着所选的武器。确认即装备，规则同原版武器选择。
   - **小队**：配支援小队，包括每名士兵的兵种、颜色、背包武器和人数。
-  - **载具**：配载具挂载、弹数、机炮和机组颜色，「我召唤的」战机，以及自定义机甲。
+  - **载具**：可调整挂载、弹数、机炮和机组颜色。在「我召唤的」保存配装后，到兵种装备的**载具栏**选择 **自定义·机甲**、**自定义·地面载具** 或 **自定义·深渊爬行战车**。例如用霸里亚斯作模板、选泰坦车体，带「自定义·地面载具」就会送来配好的泰坦；带普通霸里亚斯仍会送来原车。
   - **任务**：打开世界地图选关。房间里还能打开对战设置。
 - **方案**：把整套配置（全部支援配置，加上玩家的兵种和 4 个兵种的武器）存成最多 8 个方案。
   - `1`～`8` 切换；`R`（手柄 `X`）把当前状态存入方案；`F`（手柄 `Y`）新建 / 复制 / 改名 / 删除。

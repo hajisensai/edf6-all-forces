@@ -52,7 +52,7 @@ bool PresetHandArms(int right,int left,std::uint64_t* arms,std::uint64_t* offhan
 void PreloadNpcArms() noexcept;
 // Whether every weapon `plan`'s soldiers carry is loaded here: ready; pending while a file this asked for (the resource
 // manager's 0x7A3780, as debug_spawn.cpp's on-demand rows) is not yet loaded, each file read from the manager on its own
-// (its map, its in-progress list and WorkThreads: npc_arms.cpp), so another load still going on holds none of them;
-// refused when a unit's arms are not its kind's, the loads cannot be asked for or the manager cannot be read.
+// (its map, in-progress list, recursive loads and WorkThreads: npc_arms.cpp); refused when the resource loader failed,
+// a unit's arms are not its kind's, the loads cannot be asked for or the manager cannot be read.
 support_net::PlanResult NpcArmsLoaded(const support_net::Plan& plan) noexcept;
 }  // namespace crew

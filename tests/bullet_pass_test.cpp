@@ -50,6 +50,7 @@ bool InstallBoosters() noexcept { MissingDependency();return false; }
 bool InstallShields() noexcept { MissingDependency();return false; }
 float ShieldBlock(const unsigned char*,float*) noexcept { MissingDependency();return 0.0f; }
 bool JetMotionProps(void*) noexcept { MissingDependency();return false; }
+float BodyMark(const void*) noexcept { MissingDependency();return 0.0f; }
 namespace jet {
 Jet jets[kMaxJets]{};
 bool Alive(const ObjRef& ref) noexcept {
@@ -60,6 +61,7 @@ bool Alive(const ObjRef& ref) noexcept {
 }
 
 Jet* FindJet(const unsigned char*) noexcept { MissingDependency();return nullptr; }
+Jet* MotherOf(const Jet&) noexcept { MissingDependency();return nullptr; }
 bool InstallSpawn() noexcept { MissingDependency();return false; }
 bool InstallBay(bool) noexcept { MissingDependency();return false; }
 bool InstallDolls() noexcept { MissingDependency();return false; }

@@ -33,6 +33,7 @@ const packs::Pack* InstalledMissionPack(std::int64_t) noexcept { return nullptr;
 bool RoomSlotCoopStillToLoad() noexcept { return false; }
 constexpr std::uint64_t kMyTerrain=0x1234ABCD5678EF00ull;
 std::uint64_t TerrainDestructFingerprint() noexcept { return kMyTerrain; }
+bool BuildingHooksReady() noexcept { return true; }
 namespace coopattr {
 // The host's word: null, not out (a guest keeps waiting); otherwise the host member publishes it.
 const char* hostWord=nullptr;

@@ -23,6 +23,7 @@
 // container is in the air. Both are logged where they happen (Engine::Land: "late" / "unknown").
 #pragma once
 #include "support_loadout.h"
+#include "custom_request_path.h"
 #include "wire.h"
 #include <cstdint>
 #include <cstdio>
@@ -111,7 +112,7 @@ inline bool ParseValue(const char* value,Variant* out,int* count) noexcept {
 // Version 4 (2026-11-21): the mech (body 11, support_loadout.h VehicleBody::mech; docs/feature-2026-11-21-mech-custom.md).
 // Version 5 (2026-12-01): the ground vehicle and the crawler (bodies 12 / 13; docs/feature-2026-12-01-ground-custom.md).
 inline constexpr std::uint32_t kMagic=0x48455650u;   // "PVEH"
-inline constexpr std::uint32_t kVersion=5;
+inline constexpr std::uint32_t kVersion=6;             // stock parts requests no longer advance the shared sequence
 inline constexpr std::size_t kHead=16;                // magic, version, kind @8, origin @12
 inline constexpr std::size_t kDecideSize=kHead+8+4+4+wire::kIdBytes;   // body @16, seq @20, bits @24, requester @32
 inline constexpr std::size_t kSyncSize=kHead+8+wire::kIdBytes;          // body @16, next seq @20, requester @24
@@ -234,12 +235,13 @@ public:
     }
     // This machine's player requested `body`: the decision (bits 0 = the stock twin) and the message telling the room.
     // `id`: the requester's native ID. Online: the loaded jet only when every peer said it has it.
-    // `eligible` false: this request is not the one the loadout is for (a mech's base request: player_vehicle.cpp), the
-    // stock one (still numbered, so every machine's count stays in step).
+    // A stale or unconfigured dedicated item keeps its template's vehicle and still advances the family sequence.
+    // Native requests never enter this function.
     Msg Decide(const unsigned char* id,VehicleBody body,std::uint32_t origin,bool online,bool eligible=true) noexcept {
         Msg m;m.kind=Kind::decide;m.origin=origin;m.variant.body=body;
         std::memcpy(m.requester,id,wire::kIdBytes);
         Counter& c=CounterOf(id,body);
+        c.local=true;
         m.seq=c.next++;
         const int at=PlayerVehicleOfBody(body);
         Variant want=at>=0 ? own_[at] : Variant{};
@@ -253,15 +255,14 @@ public:
     // The room's number of another machine's player's next request of `body` (each configure here counts one).
     std::uint32_t Count(const unsigned char* id,VehicleBody body) noexcept { return CounterOf(id,body).next++; }
     // A newly joined machine: each local player's next number per body, so its counts line up.
-    int Syncs(const unsigned char* id,std::uint32_t origin,Msg* out,int capacity) noexcept {
-        int n=0;
-        for(int i=0;i<kPlayerVehicleCount && n<capacity;++i) {
-            Counter& c=CounterOf(id,kPlayerVehicles[i].body);
-            Msg m;m.kind=Kind::sync;m.origin=origin;m.variant.body=kPlayerVehicles[i].body;m.seq=c.next;
-            std::memcpy(m.requester,id,wire::kIdBytes);
-            out[n++]=m;
+    template<class Send>
+    void SyncLocal(std::uint32_t origin,Send send) const noexcept {
+        for(const Counter& c:counter_) {
+            if(!c.used || !c.local)continue;
+            Msg m;m.kind=Kind::sync;m.origin=origin;m.variant.body=c.body;m.seq=c.next;
+            std::memcpy(m.requester,c.id,wire::kIdBytes);
+            send(m);
         }
-        return n;
     }
     // A decide / sync another machine sent for its own player (the sender check is the caller's: SenderIsPlayer).
     void Received(const Msg& m) noexcept {
@@ -291,12 +292,12 @@ public:
         for(auto& v:own_)v=Variant{};
         preloadedCount_=0;generation_=0;peers_=0;
         for(auto& p:peer_){p.heard=false;p.count=0;}
-        for(auto& c:counter_){c.used=false;c.next=0;}
+        for(auto& c:counter_)c=Counter{};
         decisions_=0;next_=0;
     }
 private:
     struct Peer { bool heard=false; int count=0; Variant have[kHaveMost]{}; };
-    struct Counter { unsigned char id[wire::kIdBytes]{}; VehicleBody body=VehicleBody::none; std::uint32_t next=0; bool used=false; };
+    struct Counter { unsigned char id[wire::kIdBytes]{}; VehicleBody body=VehicleBody::none; std::uint32_t next=0; bool used=false,local=false; };
     struct Decision { unsigned char id[wire::kIdBytes]{}; VehicleBody body=VehicleBody::none; std::uint32_t seq=0; std::uint64_t bits=0; };
     static bool PeerHas(const Peer& p,const Variant& v) noexcept {
         for(int i=0;i<p.count;++i)if(Same(p.have[i],v))return true;
@@ -325,9 +326,11 @@ private:
 
 // The CreateObject path of a loaded jet (app:/object/edf6vc_lo_<body>_<variant>.sgo, the lower case the game's paths
 // use) into `out`; false when it is none.
-inline bool LoadedPath(const Variant& v,wchar_t* out,std::size_t capacity) noexcept {
+inline bool LoadedPath(const Variant& v,wchar_t* out,std::size_t capacity,int equippedRequest=-1) noexcept {
     VehicleLoadout l;
     if(!Valid(v) || !LoadoutOfVariant(v.bits,v.body,&l))return false;
+    if(equippedRequest>=0 && (!IsPartsBody(v.body) ||
+            equippedRequest!=(v.body==VehicleBody::mech ? l.mech.request : l.ground.request)))return false;
     wchar_t file[96];
     if(!VehicleVariantFile(l,file,96))return false;
     const int n=std::swprintf(out,capacity,L"app:/object/%ls",file);
@@ -335,16 +338,16 @@ inline bool LoadedPath(const Variant& v,wchar_t* out,std::size_t capacity) noexc
     for(wchar_t* c=out;*c;++c)if(*c>=L'A' && *c<=L'Z')*c=static_cast<wchar_t>(*c-L'A'+L'a');
     return true;
 }
-// Which player vehicle a container's configured path makes (its file name, any case, against kPlayerVehicles' twins; any
-// mech frame: the mech); -1 none.
-inline int TwinOfPath(const wchar_t* path) noexcept {
+// Only a dedicated parts request or a player-jet request participates in the variant sequence.
+inline int TwinOfPath(const wchar_t* path,int* request=nullptr) noexcept {
+    if(request)*request=-1;
     if(!path)return -1;
-    if(IsMechFrameFile(path))return PlayerVehicleOfBody(VehicleBody::mech);
-    if(IsGroundRequestFile(path,GroundFamily::vehicle))return PlayerVehicleOfBody(VehicleBody::ground);
-    if(IsGroundRequestFile(path,GroundFamily::crawler))return PlayerVehicleOfBody(VehicleBody::crawler);
+    VehicleBody body=VehicleBody::none;
+    if(CustomRequestOfPath(path,&body,request))return PlayerVehicleOfBody(body);
     const wchar_t* name=path;
     for(const wchar_t* c=path;*c;++c)if(*c==L'/' || *c==L'\\')name=c+1;
-    for(int i=0;i<kPlayerVehicleCount;++i)if(!_wcsicmp(name,kPlayerVehicles[i].twin))return i;
+    for(int i=0;i<kPlayerVehicleCount;++i)
+        if(!IsPartsBody(kPlayerVehicles[i].body) && !_wcsicmp(name,kPlayerVehicles[i].twin))return i;
     return -1;
 }
 

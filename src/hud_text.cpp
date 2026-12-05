@@ -183,6 +183,103 @@ void EndOwed(Text& t) noexcept {
     __try { reinterpret_cast<TextEndFn>(image+kTextEnd)(t.renderer,t.ctx); }
     __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
+
+// The map's first draw used to rasterize every cold character on the render thread at once.
+// Keep only one viewport's common map characters warm. All cells still belong to the game's
+// cache and expire normally when the HUD stops requesting them (including while paused).
+namespace {
+struct WarmGlyph { float scale; wchar_t ch; };
+struct MapAlphabet {
+    WarmGlyph glyph[384]{};
+    int count=0,cursor=0,area=0;
+    float viewportScale=0;
+    hudtext::Lang language{};
+    ULONGLONG next=0;
+    bool showing=false;
+
+    void Add(float scale,const wchar_t* value) noexcept {
+        scale=TextScale(scale);
+        // The stock font's 32px em, with the atlas cell's border. Keep at most half
+        // of one 1024px page even at high DPI. Stock drawing can use the rest on demand.
+        const int side=static_cast<int>(std::ceil(32.0f*scale))+2;
+        const int cell=side*side;
+        for(;*value && count<static_cast<int>(_countof(glyph));++value) {
+            if(*value<=L' ')continue;
+            bool known=false;
+            for(int i=0;i<count;++i)if(glyph[i].scale==scale && glyph[i].ch==*value){known=true;break;}
+            if(!known && area+cell<=512*1024){glyph[count++]={scale,*value};area+=cell;}
+        }
+    }
+} mapAlphabet;
+LONGLONG GlyphBudget() noexcept {
+    static const LONGLONG budget=[](){LARGE_INTEGER hz;QueryPerformanceFrequency(&hz);return hz.QuadPart/1000;}();
+    return budget;
+}
+
+void SeedMapAlphabet(float s) noexcept {
+    auto& a=mapAlphabet;
+    a.count=a.cursor=a.area=0;a.next=0;a.showing=false;
+    a.language=hudtext::InUse();a.viewportScale=s;
+    // Labels shared by the map's default panels, before its first actual layout is available.
+    struct LabelSeed { float scale; Tx text; };
+    static constexpr LabelSeed labels[]={
+        {kTitleScale,Tx::mapTitle},{kTitleScale,Tx::orderFollow},
+        {kLineScale*.8f,Tx::mapMouseKeys},{kLineScale*.8f,Tx::mapPadKeys},{kLineScale*.8f,Tx::compassN},
+        {kLineScale*.75f,Tx::cmdHintSelect},{kLineScale*.75f,Tx::npcNone},{kLineScale*.75f,Tx::supportTitle},
+        {kLineScale*.7f,Tx::legendTitle},{kLineScale*.7f,Tx::statsMapTab},{kLineScale*.7f,Tx::pvpTitleState},
+        {kLineScale*.7f,Tx::pvpOff},{kLineScale*.7f,Tx::pvpFactionEdf},
+        {kLineScale*.68f,Tx::enemyControlTitle},{kLineScale*.5f,Tx::enemyControlFoldClosed},
+        {kLineScale*.55f,Tx::pvpExpand},{kLineScale*.58f,Tx::placeOpenMouse},{kLineScale*.78f,Tx::placeTitle},
+        {kLineScale*.66f,Tx::squadTitleKeys},{kLineScale*.66f,Tx::rosterScripted},
+        {kLineScale*.6f,Tx::supportPt},{kLineScale*.6f,Tx::supportTabSortie},
+        {kLineScale*.6f,Tx::supportTabStrike},{kLineScale*.6f,Tx::supportTabGround}
+    };
+    for(const auto& l:labels)a.Add(l.scale*s,Tr(l.text));
+    for(const float scale:{kTitleScale,kLineScale*.7f,kLineScale*.75f})
+        a.Add(scale*s,L"0123456789.- km N S E W");
+}
+}
+
+void RememberMapText(Text& t,const Line* lines,int n) noexcept {
+    if(!mapGlyphsOk)return;
+    auto& a=mapAlphabet;
+    if(a.showing && a.viewportScale==t.s && a.language==hudtext::InUse())return;
+    a.viewportScale=t.s;a.language=hudtext::InUse();a.showing=true;a.count=a.cursor=a.area=0;a.next=0;
+    for(int i=0;i<n;++i)a.Add(FontOf(t,lines[i]),lines[i].text);
+}
+
+void WarmMapText(Text& t) noexcept {
+    auto& a=mapAlphabet;
+    const float s=hudscale::FitMap(t.s,t.width,t.height);
+    if(a.viewportScale!=s || a.language!=hudtext::InUse())SeedMapAlphabet(s);
+    a.showing=false;
+    const ULONGLONG now=GetTickCount64();
+    if(!a.count || now<a.next || (!t.made && !MakeText(t)))return;
+    using PrimeFn=void(__fastcall*)(void*,void*,wchar_t,bool*,bool*);
+    const LONGLONG budget=GlyphBudget();
+    LARGE_INTEGER start;QueryPerformanceCounter(&start);
+    __try {
+        auto* core=At<unsigned char*>(t.renderer,0x18);
+        float current=-1;
+        for(int done=0;done<32;++done) {
+            const auto g=a.glyph[a.cursor];
+            if(current!=g.scale) {
+                if(t.begun){t.begun=false;reinterpret_cast<TextEndFn>(image+kTextEnd)(t.renderer,t.ctx);}
+                Font(t,g.scale);
+                reinterpret_cast<TextBeginFn>(image+kTextBegin)(t.renderer,t.ctx,t.font);
+                t.begun=true;current=g.scale;
+            }
+            bool missing=false,empty=false;
+            reinterpret_cast<PrimeFn>(image+kPrimeGlyph)(core,nullptr,g.ch,&missing,&empty);
+            if(++a.cursor==a.count){a.cursor=0;a.next=now+250;}
+            if(missing){a.next=now+2000;break;}  // Atlas full: let the native sweep reclaim idle cells.
+            if(!a.cursor)break;
+            LARGE_INTEGER tick;QueryPerformanceCounter(&tick);
+            if(tick.QuadPart-start.QuadPart>=budget)break;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){mapGlyphsOk=false;}
+    EndOwed(t);
+}
 void MeasureAll(Text& t,Line* lines,int n) noexcept {
     if(n<=0 || !textOk || !t.mgr)return;
     if(!t.made && !MakeText(t))return;

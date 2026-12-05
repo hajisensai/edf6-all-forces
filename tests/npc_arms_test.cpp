@@ -98,6 +98,7 @@ void Busy(int t,const wchar_t* path) {
 // The in-progress list holds `path` alone (nullptr: empty).
 alignas(16) unsigned char listNode[0x60]{};
 void Loading(const wchar_t* path) {
+    Put<std::size_t>(image,kLoadingList+8,path ? 1 : 0);
     if(!path){Put<unsigned char*>(listHead,0,listHead);Put<unsigned char*>(listHead,8,listHead);return;}
     Check(used<kNodes,"test nodes");SetKey(listNode+0x10,texts[used++],path,2,-1);
     Put<unsigned char*>(listHead,0,listNode);Put<unsigned char*>(listHead,8,listNode);
@@ -130,7 +131,7 @@ int main() {
     InitializeCriticalSection(reinterpret_cast<CRITICAL_SECTION*>(preloadMgr+0xC0));
     Put<unsigned char*>(preloadMgr,0x110,mapHead);ClearMap();
     Put<unsigned char*>(image,kLoadingList,listHead);Loading(nullptr);
-    profileState=1;preloadFn=&FakePreload;
+    profileState=1;preloadFn=&FakePreload;weaponload::allSites=true;
     const auto plan=RiflePlan(26);
     Check(NpcArmsLoaded(plan)==PlanResult::pending && queued==1,"a weapon not loaded this mission: its load queued, pending");
     Check(NpcArmsLoaded(plan)==PlanResult::pending && queued==1,"still loading: not queued again");
@@ -202,6 +203,8 @@ int main() {
      Busy(2,nullptr);Loading(mine);
      Check(NpcArmsLoaded(plan5)==PlanResult::pending,"in the in-progress list: pending");
      Loading(L"app:/object/another_load_going_on.sgo");
+     {weaponload::Active nested(mine,std::wcslen(mine));
+      Check(NpcArmsLoaded(plan5)==PlanResult::pending,"mapped only as a nested load: wait until its dependencies finish");}
      Check(NpcArmsLoaded(plan5)==PlanResult::ready && LockFree(),
            "this file loaded while another load is still going on: ready (the global query would have waited)");
      Busy(1,nullptr);Loading(nullptr);
@@ -210,6 +213,15 @@ int main() {
      Check(NpcArmsLoaded(plan5)==PlanResult::pending,"the next mission: queued again");
      queuedCount=0;MapFile(mine,0,0);
      Check(NpcArmsLoaded(plan5)==PlanResult::ready,"the file mapped under other load flags: ready");
+     PreloadNpcArms();ClearMap();Loading(mine);
+     {weaponload::Active nested(mine,std::wcslen(mine));
+      Check(NpcArmsLoaded(plan5)==PlanResult::pending,"a listed non-mapped file can still be in its loader");}
+     Check(NpcArmsLoaded(plan5)==PlanResult::refused && LockFree(),"null loader result left an unmapped orphan: refuse immediately");
+     const auto valid=RiflePlan(3);
+     Check(NpcArmsLoaded(valid)==PlanResult::pending,"another plan is independent of the failed path");
+     MapFile(queuedPaths[queuedCount-1]);queuedCount=0;
+     Check(NpcArmsLoaded(valid)==PlanResult::ready,"the unrelated valid plan can spawn");
+     Loading(nullptr);
      // The key as the manager makes it: a-z upper, '/' as '\', the units' sum; a short key's units inline.
      ResKey k;Check(MakeResKey(L"a/b",k) && k.size==3 && !wcscmp(k.text,L"A\\B") && k.sum==L'A'+L'\\'+L'B',"the key text and sum");
      alignas(16) unsigned char inl[0x30]{};wchar_t t[96];SetKey(inl,t,L"a/b",2,-1);
@@ -251,8 +263,9 @@ int main() {
      Check(arms.kind[0] && !arms.offhand[0],"a Ranger kind: no second hand");
      const int before=queued;
      ClearMap();PreloadNpcArms();
-     Check(queued==before+1 && NpcArmsLoaded(RiflePlan(static_cast<int>(arms.kind[0]&0xFFFFu)))==PlanResult::ready,
-           "the default rifle is the only eager support weapon");
+     const auto eager=RiflePlan(static_cast<int>(arms.kind[0]&0xFFFFu));
+     Check(queued==before+1 && NpcArmsLoaded(eager)==PlanResult::pending,"the eager rifle is verified without queueing it again");
+     Finish();Check(NpcArmsLoaded(eager)==PlanResult::ready,"the mission preload published the eager rifle");
      support_net::Plan call{};
      call.count=1;call.units[0].resourceId=SupportSoldierResource(SupportWeapon::fencerPileBanker,false);
      call.units[0].arms=arms.kind[pile];call.units[0].offhand=arms.offhand[pile];

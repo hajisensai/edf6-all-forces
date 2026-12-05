@@ -357,12 +357,13 @@ def project_paths() -> list[str]:
     return [os.path.normpath(os.path.join(ROOT, p)) for p in buildcache.MODULE_FOLDERS]
 
 
-def generator_cmd() -> list[str]:
+def generator_cmd(work: str | None = None) -> list[str]:
     """The PyInstaller command of the slim generator (tools/loadout_generator.py alone, onefile, console: the plugin starts
     it with CREATE_NO_WINDOW)."""
+    work = work or WORK
     cmd = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--onefile', '--console',
-           '--name', GENERATOR_NAME, '--distpath', os.path.join(WORK, 'gen-dist'),
-           '--workpath', os.path.join(WORK, 'gen-work'), '--specpath', WORK]
+           '--name', GENERATOR_NAME, '--distpath', os.path.join(work, 'gen-dist'),
+           '--workpath', os.path.join(work, 'gen-work'), '--specpath', work]
     for p in project_paths()[:2]:
         cmd += ['--paths', p]
     for mod in GENERATOR_EXCLUDES:
@@ -372,11 +373,12 @@ def generator_cmd() -> list[str]:
     return cmd
 
 
-def build_generator() -> str:
+def build_generator(work: str | None = None) -> str:
     """The slim generator exe (installer.GENERATOR); its path."""
-    os.makedirs(WORK, exist_ok=True)
-    subprocess.run(generator_cmd(), check=True)
-    return os.path.join(WORK, 'gen-dist', installer.GENERATOR)
+    os.makedirs(work or WORK, exist_ok=True)
+    env = {**os.environ, 'PYINSTALLER_CONFIG_DIR': os.path.join(work, 'config')} if work else os.environ
+    subprocess.run(generator_cmd(work), check=True, env=env)
+    return os.path.join(work or WORK, 'gen-dist', installer.GENERATOR)
 
 
 def build_exe(name: str, generator: str | None = None) -> str:
@@ -497,7 +499,12 @@ def main(argv: list[str]) -> int:
                     '(tools/installer.py fresh_source_generator, run from source)')
     a = ap.parse_args(argv)
     if a.generator_to:
-        shutil.copy2(build_generator(), a.generator_to)
+        parent = os.path.dirname(os.path.abspath(a.generator_to))
+        os.makedirs(parent, exist_ok=True)
+        # Source installs and release packaging may run at the same time. Build and clean
+        # private PyInstaller files, then replace the destination only once the EXE is complete.
+        with tempfile.TemporaryDirectory(prefix='.edf6-generator-', dir=parent) as scratch:
+            os.replace(build_generator(scratch), a.generator_to)
         return 0
     version = cmake_version()
     if a.expect and a.expect.lstrip('v') != version:

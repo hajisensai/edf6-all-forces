@@ -3,6 +3,7 @@
 // 数据与规则全在 support_edit_logic.h 的 VehicleEdit。
 #include "armory_nav.h"
 #include "support_edit_logic.h"
+#include <vector>
 
 namespace crew::supportpages::hardpointview {
 namespace nav=crew::armory::nav;
@@ -59,7 +60,8 @@ class HardpointView final : public nav::DrawerView {
 public:
     void Attach(VehicleEdit* edit,bool preview=true) noexcept {
         page_=edit;preview_=preview;
-        vp_.area=geo::kHole;
+        BuildList();
+        vp_.area=geo::kHole;   // the view's Look and the runtime's placement use this drawer's 3D panel
     }
     const Viewport& View() const noexcept { return vp_; }
     const ar::Pos& At() const noexcept { return pos_; }
@@ -67,21 +69,7 @@ public:
     int Region() const noexcept { return region_; }   // 0 the list, 1 the unit's items, 2 the item's fields
     int Top() const noexcept { return top_; }
     struct ListLine { int group=0; int row=-1; };
-    int List(ListLine* out,int most) const noexcept {
-        int n=0;
-        if(!page_)return 0;
-        for(int g=0;g<kGroups;++g){
-            bool header=false;
-            for(int r=0;r<page_->Rows();++r){
-                const rm::Unit* u=page_->UnitOfRow(r);
-                if(!u || GroupOf(*u)!=g)continue;
-                if(!header){if(n<most)out[n]=ListLine{g,-1};++n;header=true;}
-                if(n<most)out[n]=ListLine{g,r};
-                ++n;
-            }
-        }
-        return n;
-    }
+    const std::vector<ListLine>& List() const noexcept { return lines_; }
 
     void Open(int row,int) noexcept override {
         pos_=ar::Pos{0,row,0,0};
@@ -202,6 +190,7 @@ public:
 
 private:
     VehicleEdit* page_=nullptr;
+    std::vector<ListLine> lines_;
     Viewport vp_{};
     bool preview_=true;
     ar::Pos pos_{};
@@ -211,35 +200,45 @@ private:
     int hoverListRow_=-1;
     int reqSwitch_=-1;
 
+    // The catalog stays in the same order while attached. Loadout edits only change row content.
+    void BuildList() {
+        lines_.clear();
+        if(!page_)return;
+        const int rows=page_->Rows();
+        lines_.reserve(static_cast<std::size_t>(rows)+kGroups);
+        for(int g=0;g<kGroups;++g){
+            bool header=false;
+            for(int r=0;r<rows;++r){
+                const rm::Unit* u=page_->UnitOfRow(r);
+                if(!u || GroupOf(*u)!=g)continue;
+                if(!header){lines_.push_back({g,-1});header=true;}
+                lines_.push_back({g,r});
+            }
+        }
+    }
+
     const rm::Unit* Unit() const noexcept { return page_ ? page_->UnitOfRow(pos_.row) : nullptr; }
     int Items() const noexcept { return page_ ? page_->Items(pos_) : 0; }
     int Fields() const noexcept { return page_ ? page_->Fields(pos_) : 0; }
     int LineOf(int row) const noexcept {
-        ListLine l[rm::kMostUnits+kGroups];
-        const int n=List(l,rm::kMostUnits+kGroups);
-        for(int i=0;i<n;++i)if(l[i].row==row)return i;
+        for(int i=0;i<static_cast<int>(lines_.size());++i)if(lines_[i].row==row)return i;
         return -1;
     }
     void StepUnit(int d) noexcept {
-        ListLine l[rm::kMostUnits+kGroups];
-        const int n=List(l,rm::kMostUnits+kGroups);
-        for(int i=LineOf(pos_.row)+d;i>=0 && i<n;i+=d)
-            if(l[i].row>=0){SetUnit(l[i].row);return;}
+        for(int i=LineOf(pos_.row)+d;i>=0 && i<static_cast<int>(lines_.size());i+=d)
+            if(lines_[i].row>=0){SetUnit(lines_[i].row);return;}
     }
     void JumpToGroup(int g) noexcept {
-        ListLine l[rm::kMostUnits+kGroups];
-        const int n=List(l,rm::kMostUnits+kGroups);
-        for(int i=0;i<n;++i)if(l[i].group==g && l[i].row>=0){SetUnit(l[i].row);return;}
+        for(const auto& line:lines_)if(line.group==g && line.row>=0){SetUnit(line.row);return;}
     }
     void JumpGroup(int d) noexcept {
-        ListLine l[rm::kMostUnits+kGroups];
-        const int n=List(l,rm::kMostUnits+kGroups);
+        const int n=static_cast<int>(lines_.size());
         const int at=LineOf(pos_.row);
         if(n<=0 || at<0)return;
         int heads[kGroups]{},k=0,mine=0;
-        for(int i=0;i<n;++i)if(l[i].row<0){if(i<=at)mine=k;heads[k++]=i;}
+        for(int i=0;i<n;++i)if(lines_[i].row<0){if(i<=at)mine=k;heads[k++]=i;}
         const int to=heads[ar::detail::Wrap(mine+d,k)];
-        if(to+1<n)SetUnit(l[to+1].row);
+        if(to+1<n)SetUnit(lines_[to+1].row);
     }
     void SetUnit(int row) noexcept {
         if(row==pos_.row)return;
@@ -259,10 +258,10 @@ private:
         }
         if(region_<2)pos_.field=0;
         if(region_==0)pos_.item=0;
-        ListLine l[rm::kMostUnits+kGroups];
-        const int n=List(l,rm::kMostUnits+kGroups);
+        // the list scrolled to the cursor
+        const int n=static_cast<int>(lines_.size());
         const int at=LineOf(pos_.row);
-        if(at>=0 && at<top_+1)top_=at>0 && l[at-1].row<0 ? at-1 : at;
+        if(at>=0 && at<top_+1)top_=at>0 && lines_[at-1].row<0 ? at-1 : at;   // its group's header shown with the first
         if(at>=top_+geo::kLinesShown)top_=at-geo::kLinesShown+1;
         top_=ar::detail::Clamp(top_,0,n>geo::kLinesShown ? n-geo::kLinesShown : 0);
     }
@@ -276,11 +275,10 @@ private:
     // Hover NEVER steals selected unit from left list (only highlights visually); clicking selects unit!
     void Hover(float x,float y) noexcept {
         hoverListRow_=-1;
-        ListLine l[rm::kMostUnits+kGroups];
-        const int n=List(l,rm::kMostUnits+kGroups);
-        for(int v=0;v<geo::kLinesShown && top_+v<n;++v){
-            if(geo::Line(v).Contains(x,y) && l[top_+v].row>=0){
-                hoverListRow_=l[top_+v].row;
+        for(int v=0;v<geo::kLinesShown && top_+v<static_cast<int>(lines_.size());++v){
+            const int row=lines_[top_+v].row;
+            if(geo::Line(v).Contains(x,y) && row>=0){
+                hoverListRow_=row;
                 return;
             }
         }
@@ -323,11 +321,10 @@ private:
             }
         }
         {
-            ListLine l[rm::kMostUnits+kGroups];
-            const int n=List(l,rm::kMostUnits+kGroups);
-            for(int v=0;v<geo::kLinesShown && top_+v<n;++v){
-                if(geo::Line(v).Contains(x,y) && l[top_+v].row>=0){
-                    SetUnit(l[top_+v].row);
+            for(int v=0;v<geo::kLinesShown && top_+v<static_cast<int>(lines_.size());++v){
+                const int row=lines_[top_+v].row;
+                if(geo::Line(v).Contains(x,y) && row>=0){
+                    SetUnit(row);
                     region_=0;
                     return true;
                 }
@@ -369,10 +366,9 @@ private:
     }
     void DrawList(ar::Layer& b) const noexcept {
         skin::Panel(&b.quads,geo::kList);
-        ListLine l[rm::kMostUnits+kGroups];
-        const int n=List(l,rm::kMostUnits+kGroups);
+        const int n=static_cast<int>(lines_.size());
         for(int v=0;v<geo::kLinesShown && top_+v<n;++v){
-            const ListLine& ln=l[top_+v];
+            const ListLine& ln=lines_[top_+v];
             const skin::Rect r=geo::Line(v);
             if(ln.row<0){
                 b.Say(hudtext::Tr(GroupName(ln.group)),r.x0+4,r.y0+10,19,skin::kCursor,ar::Align::left,true,r.W()-8);
@@ -516,7 +512,9 @@ private:
         skin::Panel(&b.quads,d);
         const float x=d.x0+16,w=d.W()-32;
         wchar_t headName[ar::kTextMost]{};
-        roomdialog::UnitPlainName(u,headName,ar::kTextMost);
+        if(const wchar_t* equipment=roomdialog::PartsEquipmentName(u.body))
+            ar::CopyText(headName,ar::kTextMost,equipment);
+        else roomdialog::UnitPlainName(u,headName,ar::kTextMost);
         b.Say(headName,x,d.y0+16,24,skin::kText,ar::Align::left,true,w);
         Tags(b,u,pos_.row,d.x1-16,d.y0+50);
         const Env& e=*page_->EnvOf();

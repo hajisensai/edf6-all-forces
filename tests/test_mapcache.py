@@ -227,6 +227,12 @@ class StockSha(unittest.TestCase):
         self.assertEqual(mapcache.stock_sha(self.archive, 'MAP/X.MAD', [0, 0, 0], self.read(b'x')), sha256(b'x'))
         self.assertEqual(self.reads, 2)
 
+    def test_hash_from_cold_destruct_build_warms_first_reinstall(self) -> None:
+        data = sha256(b'cold FMB')
+        self.assertEqual(mapcache.stock_sha(self.archive, 'MAP/A.FMB', [16, 8, 8], self.read(None), data), data)
+        self.assertEqual(mapcache.stock_sha(self.archive, 'MAP/A.FMB', [16, 8, 8], self.read(None)), data)
+        self.assertEqual(self.reads, 0)
+
     def test_torn_entry_is_a_miss(self) -> None:
         mapcache.stock_sha(self.archive, 'MAP/M.MAD', [16, 3, 3], self.read(b'mad'))
         for f in Path(os.environ[mapcache.ENV], 'stock').glob('*.json'):

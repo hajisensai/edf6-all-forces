@@ -125,7 +125,7 @@ Result Hail(const pjet::Perf& k,Jet j,const float* touch,float head,Law law,cons
     if(law==Law::production) {
         pattern=hail::PlanPattern(touch,d,FerryRadius(k),box);
         if(!pattern.ok){r.end=End::refused;return r;}
-    } else pattern.room=1e9f;
+    }
     const float entry[3]={touch[0]-d[0]*kFinal,touch[1]+kStripHigh+kFinal*kGlide,touch[2]-d[2]*kFinal};
     bool final=false,inbound=false;int tries=0;
     for(float t=0;t<kMostSeconds;t+=kDt) {
@@ -141,7 +141,7 @@ Result Hail(const pjet::Perf& k,Jet j,const float* touch,float head,Law law,cons
             const float glide=touch[1]+kStripHigh-along*kGlide;
             if(along>kMissPast || (along<-kFinalLead && side>kMissSide) || j.pos[1]>glide+kMissHigh || j.pos[1]<glide-kMissLow) {
                 if(++tries>=kTries){r.seconds=t;return r;}
-                final=false;inbound=false;   // Approach: back to kHailFerry, the outer point
+                final=false;inbound=false;   // Approach: back to the downwind leg
             } else {
                 const float ahead=along+kFinalLead;
                 goal[0]=touch[0]+d[0]*ahead;goal[1]=touch[1]+kStripHigh-ahead*kGlide;goal[2]=touch[2]+d[2]*ahead;
@@ -153,8 +153,7 @@ Result Hail(const pjet::Perf& k,Jet j,const float* touch,float head,Law law,cons
             if(law==Law::legacy){const float lead=Clamp(out*0.5f,0.0f,2000.0f);
                 goal[0]=entry[0]-d[0]*lead;goal[1]=entry[1];goal[2]=entry[2]-d[2]*lead;}
             else {
-                const float wing=j.speed<k.corner ? (j.speed/k.corner)*(j.speed/k.corner) : 1.0f;
-                hail::FerryGoal(j.pos,track,entry,d,pattern.room,hail::TurnRadius(j.speed,hail::LevelTurnLateral(k.maxG*kG*wing)),inbound,goal);
+                hail::FerryGoal(j.pos,track,entry,d,pattern,inbound,goal);
             }
             if(out<kFinalOn && Dot(track,d)>kFinalAlign && (law==Law::legacy || (j.speed<=FerrySpeed(k)+kAirbrakeOver && hail::FinalReady(j.pos,entry,d,kGlide,kMissHigh,kMissLow,kMissSide)))) {   // the final's goal from the next frame, as Approach
                 final=true;
@@ -272,7 +271,7 @@ int Sweep(const pjet::Perf& k){
                 k.name,s.pos[0],s.pos[1],s.pos[2],sp,climb,bank,head*90.0f+20.0f,r.sink,r.speed,r.phase ? "final" : "ferry");
         }
     }
-    const bool lands=landed*10>=flown*9;
+    const bool lands=landed==flown;
     std::printf("%s %-12s sweep: %d crashes, %d of %d landed (%d more past its airframe's pull-out)\n",kindFails || !lands ? "FAIL" : "ok  ",
                 k.name,kindFails,landed,flown,beyond);
     return kindFails+!lands;
@@ -290,7 +289,7 @@ int Walls(){
     int fails=0;
     {
         const float touch16[3]={347,24,129},head16=-30.0f,d16[2]={std::sin(head16*kPi/180.0f),std::cos(head16*kPi/180.0f)};
-        const float room=std::fmax(hail::kTurnRoom,4.0f*FerryRadius(*gunship));   // then: 4 turn radii back
+        const float room=std::fmax(1200.0f,4.0f*FerryRadius(*gunship));   // the historical outer point
         const float oldOuter[2]={touch16[0]-d16[0]*(kFinal+room),touch16[2]-d16[1]*(kFinal+room)};
         const bool outside=!hail::InBox(kWalls,oldOuter[0],oldOuter[1],0.0f);
         std::printf("%s negative control: the 16:53 gunship's old outer point (%.0f,%.0f) lies %s the walls\n",outside ? "ok  " : "FAIL",
@@ -301,12 +300,12 @@ int Walls(){
         std::printf("%s the 16:53 gunship hail now: %s (never flown at the wall: refused at once, or landed inside it)\n",honest ? "ok  " : "FAIL",Name(r.end));
         fails+=!honest;
     }
-    {   // The entry fits, the outer point (OuterRoom further back) does not: refused, not flown at the wall.
+    {   // The entry fits but the downwind turn does not.
         const hail::Box mid{{-2500.0f,-2500.0f},{2500.0f,2500.0f}};
         const float t0[3]={0,0,0},north[3]={0,0,1},R=FerryRadius(*fighter);
         const bool entryIn=hail::InBox(mid,0.0f,-hail::kFinalLength,0.5f*R);
         const bool refused=!hail::PlanPattern(t0,north,R,mid).ok;
-        std::printf("%s a strip whose final fits but whose outer point does not is refused (entry inside %d)\n",entryIn && refused ? "ok  " : "FAIL",entryIn);
+        std::printf("%s a strip whose final fits but whose turn does not is refused (entry inside %d)\n",entryIn && refused ? "ok  " : "FAIL",entryIn);
         fails+=!(entryIn && refused);
     }
     return fails;
@@ -333,7 +332,17 @@ int OnMap(const pjet::Perf& k,const hail::Box& box){
                 r.beyond,r.beyondAt[0],r.beyondAt[2],r.beyondSpeed,r.beyondPhase,tx,tx*0.5f,head,bearing,y,bank,hd*90.0f+20.0f);
         }
     }
-    const bool ok=!crashed && !out && (!cases || down*10>=cases*8);
+    // map4000's 36 candidate strips: the measured baseline for each family, including
+    // both drone variants' full coverage and a viable approach for each B-52 variant.
+    int minimum=0;
+    if(box.hi[0]==kBig.hi[0]) {
+        minimum=24;   // interceptors, multiroles and the transport
+        if(k.air==&aero::kXQ58)minimum=36;
+        if(k.air==&aero::kA10)minimum=34;
+        if(k.air==&aero::kAC130 || k.air==&aero::kF16)minimum=18;
+        if(k.air==&aero::kB52)minimum=1;
+    }
+    const bool ok=planned>=minimum && !crashed && !out && down==cases;
     std::printf("%s %-12s (turns of %.0f m at %.0f m/s) on a +-%.0f map: %d of 36 strips fit, %d of %d hails landed, %d crashed, %d went past a wall (furthest %.0f m)\n",
                 ok ? "ok  " : "FAIL",k.name,FerryRadius(k),FerrySpeed(k),box.hi[0],planned,down,cases,crashed,out,worst);
     return !ok;

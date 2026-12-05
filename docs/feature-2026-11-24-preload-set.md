@@ -85,3 +85,9 @@ support_soldier / airdrop / ultimate）每个任务都把装了的插件内容�
   （最多 8 次），写 `MISSION phase <名> stack after <n> s (...): EDF+0x... ntdll+0x...`。下次实机用同一任务 `--cycle` 多次进，
   Debug=1、SyncLoadProbe=1，收 MISSION 阶段 ms 与 stack 行、MEMORY 行、SYNC LOAD / SYNC WAIT 行、PRELOAD 行，按栈里的
   EDF RVA 查原版代码索引定位。
+
+### 2026-12-05 RM015 重进结果
+
+同一进程完成 12 次撤退重进，共 13 组 `MISSION phases done`。各组内最慢的单一阶段是 `support soldiers`，4922 ms。所有阶段都低于 5 秒，未触发长阶段采栈。历史的 80.7 秒阶段在本轮没有出现，原始根因仍未确定。
+
+从组释放到玩家第一帧的完整加载时长另有 12 条记录。首次为 12.468 秒，后续为 9.145–11.294 秒；最后一次重进后驱动即退出。完整加载包含多个阶段，所以这里仍有超过 10 秒的整次加载。同行程的二进制哈希、探针与原始日志位置见[内存循环实测](memloop-re.md)。

@@ -183,7 +183,7 @@ def install(root: str, files: dict[str, bytes]) -> list[str]:
             state['files'][rel] = entry
         entry['pending'] = modfiles.sha256(data)
         _save(root, state)  # durable before Ledger.put touches the target
-        paths.append(led.put(OWNER, rel, data))
+        led.put(OWNER, rel, data, written=paths)
         entry['written'] = entry.pop('pending')
         _save(root, state)
     _remove(root, led, state, set(state['files']) - set(outputs))

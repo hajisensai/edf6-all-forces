@@ -2,7 +2,8 @@
 _LEADER) written into Mods as the same file with the keys only the room / HQ 3D preview's menu renderer reads added
 (pylib/menu_model.py, docs/unified-model-re.md). The plugin's preview (src/room_preview.cpp) shows a soldier from the very
 file the battle loads (app:/object/<template>.sgo), and the plugin's hook makes the menu read menu_animation_model where
-the battle reads animation_model. No menu-only model file exists.
+the battle reads animation_model. Selectable ground hulls use their own menu descriptors derived from the installed
+vehicle; their battle SGOs belong to the native game and the vehicle/optics installers.
 
   menu_animation_model   the template's own body (animation_model[0]: archive, model) with its class's stock menu CAS
                          and MAB (MENUOBJECT/P505_RANGER / P606_WINGDIVER / P607_FENCER.SGO: the menu poses, `main`)
@@ -71,9 +72,30 @@ def jet_cas_sources() -> list[str]:
     return [JET_CAS] + [c for c in own if c != JET_CAS]
 
 
+def hull_rel(name: str) -> str:
+    return f'OBJECT/EDF6VC_MENU_{name.upper()}'
+
+
+def ground_hull_files(game: rootcpk.Game, root: str | None) -> dict[str, bytes]:
+    """Keep a menu-safe descriptor for each hull without changing its gameplay SGO or its owner."""
+    import ground_parts
+    import support_loadout
+    files = {}
+    for hull in ground_parts.HULLS:
+        data = support_loadout._source(root, game, 'OBJECT', hull.file)
+        if data is None:
+            if hull.plugin:  # optional plugin vehicles may not have been installed
+                continue
+            raise ValueError(f'{hull.file} is missing from Root.cpk')
+        files[hull_rel(hull.file)] = unify_vehicle(game, hull.file, data, root)
+    return files
+
+
 def rels() -> list[str]:
     """Every file this tool writes (always made; loadout-generate remakes them when missing)."""
-    return [f'OBJECT/{n}.SGO' for n in template_names()] + [MECH_BASE, jet_cas_rel()]
+    import ground_parts
+    return ([f'OBJECT/{n}.SGO' for n in template_names()] + [MECH_BASE, jet_cas_rel()]
+            + [hull_rel(h.file) for h in ground_parts.HULLS if not h.plugin])
 
 
 def base_problems(game: rootcpk.Game, root: str) -> list[str]:
@@ -81,7 +103,9 @@ def base_problems(game: rootcpk.Game, root: str) -> list[str]:
     ([] every one is): the preview shows that body only from such a file."""
     import support_loadout
     out = []
-    for name, _, _ in support_loadout.BODIES.values():
+    for body, (name, _, _) in support_loadout.BODIES.items():
+        if body in support_loadout.GROUND_FAMILY:
+            name = hull_rel(name).split('/')[1]
         data = support_loadout._source(root, game, 'OBJECT', name)
         if data is None:
             out.append(f'{name}: 不存在')
@@ -229,7 +253,12 @@ def unify_vehicle(game: rootcpk.Game, name: str, data: bytes, root: str | None =
     model = battle[menu_model.BATTLE_MODEL]
     cas = model[1]
     jets = {c.lower() for c in jet_cas_sources()}
-    menu_cas_ = menu_model.menu_cas_path(cas) if cas.lower() in jets else cas
+    # Several stock hulls (including Titan) use numeric zero here: their gameplay mesh has no
+    # animation controller. The menu requires a named main group even for a stationary vehicle.
+    if not isinstance(cas, str) and cas == 0:
+        menu_cas_ = 'app:/object/v505_tank.cas'
+    else:
+        menu_cas_ = menu_model.menu_cas_path(cas) if cas.lower() in jets else cas
     _, stock = sgo.read(game.read(menu_model.MENU_FOLDER, menu_model.VEHICLE_STOCK))
     keys = menu_model.vehicle_menu_keys(stock, [list(menu) if menu else model[0], cas, model[2]], menu_cas_)
     have = menu_model.members_of(data)
@@ -287,6 +316,7 @@ def build(game: rootcpk.Game, root: str | None = None) -> dict[str, bytes]:
     if mech is None:
         raise ValueError(f'{MECH_BASE} 不在 Root.cpk')
     files[MECH_BASE] = unify_vehicle(game, MECH_BASE, mech, root)
+    files.update(ground_hull_files(game, root))
     for cas in jet_cas_sources():
         made = jet_menu_cas(game, cas, root)
         if made is not None:
@@ -295,9 +325,13 @@ def build(game: rootcpk.Game, root: str | None = None) -> dict[str, bytes]:
 
 
 def missing(root: str) -> list[str]:
-    """The Mods paths of rels() not on disk."""
+    """Missing mandatory descriptors and previews of installed optional hulls."""
+    import ground_parts
     led = ledger.Ledger(root)
-    return [rel for rel in rels() if not os.path.isfile(led.disk(rel))]
+    wanted = rels()
+    wanted.extend(hull_rel(h.file) for h in ground_parts.HULLS
+                  if h.plugin and os.path.isfile(led.disk(f'OBJECT/{h.file}')))
+    return [rel for rel in wanted if not os.path.isfile(led.disk(rel))]
 
 
 def install(root: str, files: dict[str, bytes]) -> list[str]:
@@ -305,8 +339,10 @@ def install(root: str, files: dict[str, bytes]) -> list[str]:
     now (the old menu SGOs EDF6VC_MENU_*.SGO among them) is released. The game must not be running (install_new when it
     may be). Returns the paths written."""
     led = ledger.Ledger(root)
-    paths = [led.put(OWNER, rel, data) for rel, data in files.items()
-             if not (sha256_file(led.disk(rel)) == sha256(data) and OWNER in led.owners(rel))]
+    paths = []
+    for rel, data in files.items():
+        if OWNER not in led.owners(rel) or sha256_file(led.disk(rel)) != sha256(data):
+            led.put(OWNER, rel, data, written=paths)
     led.release(OWNER, sorted(set(led.owned_by(OWNER)) - {ledger.key(rel) for rel in files}))
     return paths
 

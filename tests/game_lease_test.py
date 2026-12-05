@@ -7,33 +7,26 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 import gamelease  # noqa: E402
 
 QUEUE = os.path.join(ROOT, 'tools', 'gamequeue.py')
-# A holder: takes the lease on argv[1] with label argv[2], appends the label to argv[3], keeps it until argv[4] exists.
+# stdout announces queue transitions. Closing stdin releases the acquired lease, including if the parent dies.
 HOLDER = r'''
-import os, sys, time
+import sys
 import gamelease
-game, label, order, until = sys.argv[1:5]
-with gamelease.lease(game, label, say=lambda s: None):
+game, label, order = sys.argv[1:4]
+def notify(message):
+    if message.startswith('[game queue] waiting:'):
+        print('waiting', flush=True)
+with gamelease.lease(game, label, say=notify):
     with open(order, 'a') as f:
         f.write(label + '\n')
-    while not os.path.exists(until):
-        time.sleep(0.05)
+    print('acquired', flush=True)
+    sys.stdin.readline()
 '''
-
-
-def wait_until(check, seconds: float = 15) -> bool:  # noqa: ANN001 - a no-argument predicate
-    end = time.time() + seconds
-    while time.time() < end:
-        if check():
-            return True
-        time.sleep(0.05)
-    return False
 
 
 class GameLeaseTest(unittest.TestCase):
@@ -55,6 +48,8 @@ class GameLeaseTest(unittest.TestCase):
             p.wait()
             if p.stdout:
                 p.stdout.close()
+            if p.stdin:
+                p.stdin.close()
         for k, v in self.old.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -62,11 +57,23 @@ class GameLeaseTest(unittest.TestCase):
                 os.environ[k] = v
         self.tmp.cleanup()
 
-    def holder(self, label: str, game: str | None = None) -> tuple[subprocess.Popen, str]:
-        until = os.path.join(self.tmp.name, 'done-' + label)
-        p = subprocess.Popen([sys.executable, '-c', HOLDER, game or self.game, label, self.order, until], env=self.env)
+    def holder(self, label: str, *, waiting: bool = False) -> subprocess.Popen:
+        p = subprocess.Popen([sys.executable, '-c', HOLDER, self.game, label, self.order], env=self.env,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.procs.append(p)
-        return p, until
+        self.expect_state(p, 'waiting' if waiting else 'acquired')
+        return p
+
+    def expect_state(self, p: subprocess.Popen, state: str) -> None:
+        for line in p.stdout:
+            if line.rstrip() == state:
+                return
+            self.assertEqual(line.rstrip(), 'waiting')  # queue position/holder can change before acquisition
+        self.fail(f'queue child {p.pid} exited with {p.wait()} before {state}')
+
+    def release(self, p: subprocess.Popen) -> None:
+        p.stdin.close()
+        self.assertEqual(p.wait(), 0)
 
     def order_seen(self) -> list[str]:
         try:
@@ -80,45 +87,45 @@ class GameLeaseTest(unittest.TestCase):
 
     def test_one_holder_and_a_wait_limit(self) -> None:
         self.assertIsNone(gamelease.holder(self.game))
-        _, until = self.holder('a')
-        self.assertTrue(wait_until(lambda: self.holding('a')))
+        a = self.holder('a')
+        self.assertTrue(self.holding('a'))
         r = subprocess.run([sys.executable, QUEUE, 'run', '--game', self.game, '--wait-max-min', '0.02', '--',
                             sys.executable, '-c', 'raise SystemExit(3)'], env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, gamelease.WAIT_EXPIRED, r.stdout + r.stderr)
         self.assertIn('nothing run', r.stdout)
-        open(until, 'w').close()
-        self.assertTrue(wait_until(lambda: gamelease.holder(self.game) is None))
+        self.release(a)
+        self.assertIsNone(gamelease.holder(self.game))
         r = subprocess.run([sys.executable, QUEUE, 'run', '--game', self.game, '--', sys.executable, '-c',
                             'raise SystemExit(3)'], env=self.env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)   # the command's own exit code
 
     def test_a_dead_holder_frees_the_game_at_once(self) -> None:
-        p, _ = self.holder('a')
-        self.assertTrue(wait_until(lambda: self.holding('a')))
+        p = self.holder('a')
+        self.assertTrue(self.holding('a'))
         p.kill()
         p.wait()
         self.assertIsNone(gamelease.holder(self.game))
-        _, until = self.holder('b')
-        self.assertTrue(wait_until(lambda: self.holding('b')))
-        open(until, 'w').close()
+        b = self.holder('b')
+        self.assertTrue(self.holding('b'))
+        self.release(b)
 
     def test_first_come_first_served_and_dead_waiters_leave_the_line(self) -> None:
-        _, until_a = self.holder('a')
-        self.assertTrue(wait_until(lambda: self.holding('a')))
-        dead, _ = self.holder('dead')
-        self.assertTrue(wait_until(lambda: len(gamelease.waiters(self.game)) == 1))
-        _, until_b = self.holder('b')
-        self.assertTrue(wait_until(lambda: len(gamelease.waiters(self.game)) == 2))
-        _, until_c = self.holder('c')
-        self.assertTrue(wait_until(lambda: [w['label'] for w in gamelease.waiters(self.game)] == ['dead', 'b', 'c']))
+        a = self.holder('a')
+        self.assertTrue(self.holding('a'))
+        dead = self.holder('dead', waiting=True)
+        self.assertEqual(len(gamelease.waiters(self.game)), 1)
+        b = self.holder('b', waiting=True)
+        self.assertEqual(len(gamelease.waiters(self.game)), 2)
+        c = self.holder('c', waiting=True)
+        self.assertEqual([w['label'] for w in gamelease.waiters(self.game)], ['dead', 'b', 'c'])
         dead.kill()
         dead.wait()
-        self.assertTrue(wait_until(lambda: [w['label'] for w in gamelease.waiters(self.game)] == ['b', 'c']))
-        for until, nxt in ((until_a, 'b'), (until_b, 'c'), (until_c, None)):
-            open(until, 'w').close()
-            if nxt:
-                self.assertTrue(wait_until(lambda: self.holding(nxt)), nxt)
-        self.assertTrue(wait_until(lambda: len(self.order_seen()) == 3))
+        self.assertEqual([w['label'] for w in gamelease.waiters(self.game)], ['b', 'c'])
+        for previous, next_child, label in ((a, b, 'b'), (b, c, 'c')):
+            self.release(previous)
+            self.expect_state(next_child, 'acquired')
+            self.assertTrue(self.holding(label))
+        self.release(c)
         self.assertEqual(self.order_seen(), ['a', 'b', 'c'])
 
     def test_a_free_game_goes_to_the_first_in_line_only(self) -> None:
@@ -151,12 +158,12 @@ class GameLeaseTest(unittest.TestCase):
         self.assertIsNone(gamelease.holder(self.game))
 
     def test_other_game_folders_do_not_wait(self) -> None:
-        _, until = self.holder('a')
-        self.assertTrue(wait_until(lambda: self.holding('a')))
+        a = self.holder('a')
+        self.assertTrue(self.holding('a'))
         other = os.path.join(self.tmp.name, 'scratch-copy')
         with gamelease.lease(other, 'b', wait_max=0, say=lambda s: None):
             self.assertTrue(self.holding('b', other))
-        open(until, 'w').close()
+        self.release(a)
 
     def test_hold_and_release(self) -> None:
         p = subprocess.Popen([sys.executable, QUEUE, 'hold', '--game', self.game, '--label', 'session'],
@@ -175,7 +182,7 @@ class GameLeaseTest(unittest.TestCase):
         r = subprocess.run([sys.executable, QUEUE, 'release', '--game', self.game, token], env=self.env,
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(p.wait(15), 0)
+        self.assertEqual(p.wait(), 0)
         self.assertIsNone(gamelease.holder(self.game))
 
 

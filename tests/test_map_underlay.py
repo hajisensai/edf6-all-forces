@@ -195,6 +195,19 @@ class Portable(unittest.TestCase):
         return sum(hf.memory_of(int(np.ceil(sx / d - 1e-9)) + 1, int(np.ceil(sz / d - 1e-9)) + 1)
                    for (sx, sz, _), d in zip(pieces, ds))
 
+    def test_multilevel_floor_resolution(self) -> None:
+        floor = quad(0, 80, 0, 80, 0.0)
+        roof = quad(0, 80, 0, 80, 8.0)
+        ramp = floor.copy()
+        ramp[:, :, 1] = ramp[:, :, 0] / 10
+        self.assertFalse(mu._multilevel([ramp], ramp.min((0, 1)), ramp.max((0, 1))))
+        self.assertTrue(mu._multilevel([floor, roof], floor.min((0, 1)), roof.max((0, 1))))
+        sizes = [(727.0, 815.0, 110000), (80., 80., 100)]
+        steps = mu._spacing(sizes, frozenset({0}))
+        self.assertLess(steps[0], mu.SPACING_MIN)
+        self.assertEqual(steps[1], mu.SPACING_MAX)
+        self.assertLessEqual(self.plan_memory(sizes, steps), mu.MEMORY_LIMIT)
+
     def test_spacing_budget(self) -> None:
         pieces = [(4000.0, 3000.0, 2_000_000), (4000.0, 500.0, 3000), (200.0, 200.0, 50_000)]
         ds = mu._spacing(pieces)
@@ -277,6 +290,19 @@ class Portable(unittest.TestCase):
         mad = bigmap.Marc.parse(self.sample_mad())
         mad.put('collision.hkt', tf.write())
         self.assertTrue(any('dispatch type 4' in p for p in mu.verify(mad.build())[0]))
+
+    def test_street_grid_stays_on_a_continuous_deck(self) -> None:
+        tri = grid(10, 5., lambda x, z: -0.003*x)
+        pts = tri.reshape(-1, 3)
+        lo, hi = pts.min(0), pts.max(0)
+        g = mu.street_grid(tri, lo, hi, 2.875)
+        self.assertIsNotNone(g)
+        self.assertGreater(g.x0, lo[0])
+        self.assertLess(g.x0 + g.d*g.nx, hi[0])
+        open_deck = tri[(tri.mean(axis=1)[:, 0] < 20.) | (tri.mean(axis=1)[:, 0] > 30.)]
+        self.assertIsNone(mu.street_grid(open_deck, lo, hi, 2.875), 'open passage')
+        layers = np.concatenate([tri, tri + [0., 4., 0.]])
+        self.assertIsNone(mu.street_grid(layers, lo, layers.max(axis=(0, 1)), 2.875), 'two-storey block')
 
     def test_city_clear(self) -> None:
         """A city map's field lies CITY_CLEAR under the lowest collision (the basements of buildings placed outside the
@@ -553,6 +579,22 @@ STOCK_MAP = 'IG_MOUNTAINVILLAGE'    # a stock map with an FMB ground and a city 
 
 @unittest.skipUnless(GAME, 'needs the game (Chunk02.cpk)')
 class Stock(unittest.TestCase):
+    def test_underlay_instance_moves_contact_triangles(self) -> None:
+        import bigmap
+        tf = hkfile.read(bigmap.Marc.parse(mmu.Maps(GAME).read_stock(f'{STOCK_MAP}.MAD')).get('collision.hkt'))
+        field = hf.write(tf, hf.Field(np.zeros((3, 3)), 2.5, 2.5, -20, 2))
+        for x, z in ((0, 0), (-1000, -1000), (0, -12.5)):
+            wrapper = mu.wrap(tf, field, x, z, 'ground')
+            self.assertLessEqual(wrapper.value['aabb']['min'].vec(3)[1], -20.0)
+            instance = wrapper.value['instances']['elements'].target[0]
+            # The unrotated narrowphase contact collector skips translation without bit 1.
+            origin = instance['translation'].vec(3) if instance['flags'].int() & 2 else (0, 0, 0)
+            self.assertEqual(tuple(origin), (x, 0, z))
+            self.assertIsNotNone(mu.field_of(wrapper))
+            if x or z:
+                instance['flags'].set_int(0x40)
+                self.assertIsNone(mu.field_of(wrapper))
+
     def test_stock_map(self) -> None:
         maps = mmu.Maps(GAME)
         mad = maps.read_stock(f'{STOCK_MAP}.MAD')

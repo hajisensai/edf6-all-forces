@@ -308,7 +308,8 @@ def _idle(clones: dict[str, int], lookup: map_underlay.MapLookup | dict[str, str
 
 
 def build_map(maps: Maps, name: str, stats: bool = False, clone: bool | None = None,
-              read: Callable[[str], bytes | None] | None = None)         -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
+              read: Callable[[str], bytes | None] | None = None, stock: tuple[str, ...] | None = None
+              ) -> tuple[bytes, bytes, map_underlay.Report] | tuple[None, str, None]:
     """(MAD before the underlay, underlaid MAD, report), or (None, why not, None). `clone` (None: `clonable` by the
     game's ledger): first make each city ground block placed several times one model per placement (pylib/map_clone.py;
     the MAC / RAB it changed in `report.files`, the MAD it changed is the first of the three). `read`: how the map's
@@ -322,9 +323,24 @@ def build_map(maps: Maps, name: str, stats: bool = False, clone: bool | None = N
         return None, tr('碰撞是旧版 Havok 格式（插件载入时转换）', 'its collision is an older Havok format (the plugin migrates it at load)'), None
     if clone is None:
         clone = clonable(ledger.Ledger(maps.root), name)
+    # The stock-only conversion writes all three map files together under this installer owner,
+    # so uninstall restores the native building and its archives together.
+    import building_split
+    split = bool(clone and building_split.candidates(bigmap.MapB(bigmap.Marc.parse(mac).get('map.mapb'))))
+    if split:
+        basis = stock if stock is not None else stock_basis(ledger.Ledger(maps.root), name)
+        split = set(basis) == {'MAC', 'MAD', 'RAB'}
+    needs_rab = split or map_underlay.MapLookup.from_mac(mac).blocks
+    archive = read(f'{name}.RAB') if needs_rab else None
+    original = mac
+    if split and archive is not None:
+        mac, archive, mad = building_split.convert(mac, archive, mad)
     with map_underlay.decoded():
-        return _build_map(name, mad, mac, read(f'{name}.RAB') if map_underlay.MapLookup.from_mac(mac).blocks
-                          else None, stats, clone)
+        baseline, output, report = _build_map(name, mad, mac, archive, stats, clone)
+    if baseline is not None and original != mac:
+        report.files.setdefault('MAC', mac)
+        report.files.setdefault('RAB', archive)
+    return baseline, output, report
 
 
 def _build_map(name: str, mad: bytes, mac: bytes, rab: bytes | None, stats: bool,
@@ -472,7 +488,7 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
     read = mapcache.Recorder(lambda n: maps.read(n, n.rsplit('.', 1)[-1].upper() in spec.stock),
                              lambda n: maps.digest(n, n.rsplit('.', 1)[-1].upper() in spec.stock))
     if check:
-        mad, out, rep = build_map(maps, name, stats=True, clone=spec.clone, read=read)
+        mad, out, rep = build_map(maps, name, stats=True, clone=spec.clone, read=read, stock=spec.stock)
         if mad is None:
             return name, time.perf_counter() - started, out, None, None, False
         problems, stats = map_underlay.verify(out)
@@ -488,7 +504,7 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
         cached = value is not None and value.get('why') is None
         writes = {ext: None for ext in value['outs']} if cached else None
     if not cached:
-        mad, out, rep = build_map(maps, name, clone=spec.clone, read=read)
+        mad, out, rep = build_map(maps, name, clone=spec.clone, read=read, stock=spec.stock)
         if mad is None:
             value = {'why': out}
         else:
@@ -565,10 +581,11 @@ def underlaid_files(root: str, led: ledger.Ledger, shas: dict[str, str]) -> set[
     return out
 
 
-def _destruct_job(root: str, name: str) -> tuple[str, float, bytes, bool]:
+def _destruct_job(root: str, name: str, known: tuple = ()) -> tuple[str, float, bytes, bool]:
     """One map's DESTRUCT in a worker (tools/make_destruct_data.job): (name, seconds, its bytes, from the memo)."""
     import make_destruct_data
     started = time.perf_counter()
+    ledger.seed(known)
     data, cached = make_destruct_data.job(root, name)
     return name, time.perf_counter() - started, data, cached
 
@@ -656,13 +673,12 @@ def _each(root: str, specs: dict[str, Spec], check: bool) -> Iterator[tuple[str,
             yield got
 
 
-def _put(led: ledger.Ledger, cache: Any, owner: str, rel: str, data: bytes) -> str:
+def _put(led: ledger.Ledger, cache: Any, owner: str, rel: str, data: bytes, *, written: list[str] | None = None) -> None:
     """led.put, and a build-cache group's recorded output (the big map's MAD) amended to the bytes left: its next
     install sees its outputs current instead of generating them all again."""
-    path = led.put(owner, rel, data)
+    led.put(owner, rel, data, written=written)
     if cache is not None and cache.amend(owner, rel, data):
         cache.save()
-    return path
 
 
 def install(root: str, say: Callable[[str], None] = print, cache: Any = None) -> tuple[list[str], list[tuple[str, str]]]:
@@ -711,7 +727,7 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
             pool.submit(_job, root, name, specs[name], False)
         for name in dd_names:
             if name not in specs:
-                pool.submit(_destruct_job, root, name)
+                pool.submit(_destruct_job, root, name, ledger.measured(led.mods, _mods_files(root, name)))
         for fn, got in pool.results():
             done += 1
             if fn is _destruct_job:
@@ -730,7 +746,7 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
             else:
                 _commit(led, cache, name, owner_of[name], rep, writes, wanted, written, say)
             if name in dd_names:
-                pool.submit(_destruct_job, root, name)
+                pool.submit(_destruct_job, root, name, ledger.measured(led.mods, _mods_files(root, name)))
     say(tr(f"  托底 {built['underlay'][0]} 张来自缓存、{built['underlay'][1]} 张重算；地形破坏数据 "
            f"{built['destruct'][0]} 张来自缓存、{built['destruct'][1]} 张重算",
            f"  Underlay: {built['underlay'][0]} maps from the memo, {built['underlay'][1]} built; destruction data: "
@@ -792,7 +808,7 @@ def _commit(led: ledger.Ledger, cache: Any, name: str, owner: str, rep: map_unde
         rel = f'MAP/{name}.{ext}'
         data = writes[ext]
         if data is not None:
-            written.append(_put(led, cache, owner, rel, data))
+            _put(led, cache, owner, rel, data, written=written)
         if owner == OWNER:
             wanted.add(ledger.key(rel))
 

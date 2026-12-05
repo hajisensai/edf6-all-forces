@@ -48,7 +48,7 @@ class RegistryTests(unittest.TestCase):
         steps = table[table.index(' kVehicleSteps[]={'):]
         steps = re.findall(r'\{VP::(k\w+),Id::k\w+,([^\n]*?)\},?\s*\n', steps[:steps.index('\n};')])
         before = [run for phase, run in steps if phase in ('kBeforeGears', 'kBeforeStockInput')]
-        self.assertTrue(before and before[-1].startswith('&Vehicle<&EmplacementInput>'), before)
+        self.assertTrue(before and before[-1].startswith('PROFILE_WRAPPED(Vehicle,EmplacementInput)'), before)
         hook = (ROOT / 'src' / 'crew.cpp').read_text(encoding='utf-8')
         body = hook[hook.index('void __fastcall InputHook'):]
         body = body[:body.index('nextInput[I](vehicle,hasInput,a3,a4);')]

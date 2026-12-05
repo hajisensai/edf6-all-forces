@@ -41,6 +41,7 @@ template<class D> Handle SpawnAny(const D& d) noexcept {
 Handle Spawn(const RuneDisc& d) noexcept { return SpawnAny(d); }
 Handle Spawn(const Beam& d) noexcept { return SpawnAny(d); }
 Handle Spawn(const GlowSphere& d) noexcept { return SpawnAny(d); }
+Handle Spawn(const ShieldShell& d) noexcept { return SpawnAny(d); }
 Handle Spawn(const DarkCore& d) noexcept { return SpawnAny(d); }
 Handle Spawn(const Arc& d) noexcept { return SpawnAny(d); }
 Handle Spawn(const Polyline& d) noexcept { return SpawnAny(d); }

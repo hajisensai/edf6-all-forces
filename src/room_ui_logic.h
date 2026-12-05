@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
+#include <vector>
 
 namespace crew::roomui {
 
@@ -277,33 +278,29 @@ using NameOf=const wchar_t*(*)(int index) noexcept;
 // Every catalog entry with seats (a squad: SupportPreset_<key>), a vehicle key (SupportVehicle_<key>) or a crew
 // (support_loadout.h HasCrew: SupportCrewColour_<key>), in catalog order, labelled in the HUD's language; then the
 // default every crew wears (key "") and the mission vehicles' support crews (kCrewMissionKey), as room_menu.h
-// kDefaultUnits ends. Returns how many (at most `capacity`).
-inline int CatalogUnits(int count,KeyOf keyOf,SeatsOf seatsOf,NameOf nameOf,roommenu::UnitSpec* out,int capacity) noexcept {
-    int n=0;
-    for(int i=0;keyOf && i<count && n<capacity;++i) {
+// kDefaultUnits ends.
+inline std::vector<roommenu::UnitSpec> CatalogUnits(int count,KeyOf keyOf,SeatsOf seatsOf,NameOf nameOf) {
+    std::vector<roommenu::UnitSpec> specs;
+    for(int i=0;keyOf && i<count;++i) {
         const wchar_t* key=keyOf(i);
         if(!key || !*key)continue;
         const int seats=seatsOf ? seatsOf(i) : 0;
         const bool crew=HasCrew(key);
         if(seats<=0 && VehicleBodyOfKey(key)==VehicleBody::none && !crew)continue;
-        out[n++]=roommenu::UnitSpec{key,UnitLabel(key,nameOf ? nameOf(i) : key),seats>0 ? seats : 0,crew};
+        specs.push_back({key,UnitLabel(key,nameOf ? nameOf(i) : key),seats>0 ? seats : 0,crew});
     }
     // The vehicles this player summons with a vehicle request (support_loadout.h kPlayerVehicles): not catalog entries.
     for(const auto& v:kPlayerVehicles)
-        if(n<capacity)out[n++]=roommenu::UnitSpec{v.key,UnitLabel(v.key,v.key),0,false};
+        specs.push_back({v.key,UnitLabel(v.key,v.key),0,false});
     for(const wchar_t* key:{L"",kCrewMissionKey})
-        if(n<capacity)out[n++]=roommenu::UnitSpec{key,UnitLabel(key,key),0,true};
-    return n;
+        specs.push_back({key,UnitLabel(key,key),0,true});
+    return specs;
 }
-// room_menu.h kDefaultUnits (the menu without a live catalog) labelled in the HUD's language. Returns how many.
-inline int DefaultUnits(roommenu::UnitSpec* out,int capacity) noexcept {
-    int n=0;
-    for(int i=0;i<roommenu::kDefaultUnitCount && n<capacity;++i) {
-        out[n]=roommenu::kDefaultUnits[i];
-        out[n].label=UnitLabel(out[n].key,out[n].label);
-        ++n;
-    }
-    return n;
+// room_menu.h kDefaultUnits (the menu without a live catalog) labelled in the HUD's language.
+inline std::vector<roommenu::UnitSpec> DefaultUnits() {
+    std::vector<roommenu::UnitSpec> specs(roommenu::kDefaultUnits,roommenu::kDefaultUnits+roommenu::kDefaultUnitCount);
+    for(auto& spec:specs)spec.label=UnitLabel(spec.key,spec.label);
+    return specs;
 }
 
 // --- Crews: the soldier a crew row stands for and the colours it wears ---
@@ -342,6 +339,8 @@ struct SaveItem { LoadoutField field; const wchar_t* unit; const wchar_t* value;
 // `set`: CollectSave's (true) for `m`; one item per line, in the same order (each changed unit's preset / loadout, then
 // its crew's colours). -1 when they do not pair (a line's key is not the unit's key for that field).
 inline int SaveItems(const roommenu::Menu& m,const roommenu::SaveSet& set,SaveItem* out,int capacity) noexcept {
+    if(set.count<0 || static_cast<std::size_t>(set.count)!=set.line.size() ||
+       set.count>capacity || (set.count && !out))return -1;
     int n=0;
     const auto add=[&](LoadoutField field,const roommenu::Unit& u,int index) noexcept {
         if(n>=set.count || n>=capacity || LoadoutKey(field,u.key)!=set.line[n].key)return false;

@@ -55,6 +55,10 @@ import call_weapons as cw  # noqa: E402
 import calls  # noqa: E402
 import ported_weapons as pw  # noqa: E402
 import zw_weapons as zw  # noqa: E402
+import mech_parts  # noqa: E402
+import ground_parts  # noqa: E402
+import custom_request_names  # noqa: E402
+import custom_requests  # noqa: E402
 
 CSV = os.path.join(ROOT, 'docs', 'weapons.csv')
 ZH = os.path.join(ROOT, 'docs', 'weapon-names-zh.csv')
@@ -216,12 +220,25 @@ def zw_rows(stock: list[dict]) -> list[dict]:
             for w in zw.WEAPONS]
 
 
+def vehicle_request_aliases(stock: list[dict]) -> list[dict]:
+    by_token = {r['id'].upper(): r for r in stock}
+    aliases = []
+    for alias, req in custom_requests.BY_ID.items():
+        kind = custom_requests.family_of(req)
+        request = (mech_parts.REQUESTS if kind == 'mech' else ground_parts.REQUESTS).index(req)
+        source = by_token[req.token]
+        names = tuple(custom_request_names.display_name(lang, kind) for lang in LANGS)
+        aliases.append({**source, 'id': alias, 'source_id': source['id'],
+                        'kind': kind, 'request': request, 'flags': source['flags'] | 8, 'names': names})
+    return aliases
+
+
 def rows() -> list[dict]:
-    """Every row in installed-table order (EDF6's, then call_weapons.plan_rows' appended order: calls, ports, then the
-    new classes' weapons)."""
+    """Every row in the installer's fresh-table order, including the dedicated vehicle request backing rows."""
     stock = stock_rows()
-    out = stock + call_rows(stock) + port_rows() + zw_rows(stock)
-    if [r['id'] for r in out[STOCK_ROWS:]] != list(calls.IDS + pw.IDS + zw.IDS):
+    aliases = vehicle_request_aliases(stock)
+    out = stock + call_rows(stock) + port_rows() + zw_rows(stock) + aliases
+    if [r['id'] for r in out[STOCK_ROWS:]] != cw.plan_rows([r['id'] for r in stock]).appended:
         raise ValueError('the appended rows are not in call_weapons.plan_rows order')
     for i, r in enumerate(out):
         r['index'] = i
@@ -285,6 +302,10 @@ def render() -> str:
         for i, (name, cats, dup) in enumerate(slots):
             cat = ','.join(str(c) for c in cats) + ',-1' * (8 - len(cats))
             out.append(f'    {{{cls},{i},{str(dup).lower()},{{{cat}}}}},   // {name}')
+    out.append('};')
+    out.append('inline constexpr VehicleRequestAlias kVehicleRequestAliases[]={')
+    for r in vehicle_request_aliases(stock_rows()):
+        out.append(f'    {{{_s(r["source_id"])},{_s(r["id"])},RequestKind::{r["kind"]},{r["request"]}}},')
     out.append('};')
     return '\n'.join(out) + '\n'
 

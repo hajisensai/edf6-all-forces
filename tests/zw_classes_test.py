@@ -11,6 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 import calls  # noqa: E402
 import call_weapons as cw  # noqa: E402
+import custom_requests  # noqa: E402
 import gamedir  # noqa: E402
 import ported_weapons as pw  # noqa: E402
 import make_runeblade_fx as rune_fx  # noqa: E402
@@ -47,7 +48,8 @@ check(not (set(zw.IDS) | {zw.retired_id(x) for x in zw.IDS}) & others, 'zw rows 
 check(all(zw.retired_id(x).startswith(calls.RETIRED_PREFIX) and zw.retired_id(x) != x for x in zw.IDS),
       'placeholders carry the retired prefix')
 plan = cw.plan_rows([f'stock{i}' for i in range(10)])
-check(plan.appended == list(calls.IDS) + list(pw.IDS) + list(zw.IDS), 'zw rows after every other registry')
+check(plan.appended == list(calls.IDS) + list(pw.IDS) + list(zw.IDS) + list(custom_requests.IDS),
+      'released ZW rows keep their indices, followed by the custom vehicle rows')
 
 # categories: each row's class and slot, the slot rule table the plugin reads (generated src/weapon_series.inc)
 for w in zw.WEAPONS:

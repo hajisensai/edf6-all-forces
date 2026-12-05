@@ -83,7 +83,8 @@ class RealRoot(unittest.TestCase):
         def texts(files: dict, mods: str, *, proteus: bool = False) -> describe.Texts:
             return describe.build_texts([], files, mods, proteus=proteus)
 
-        with tempfile.TemporaryDirectory(prefix='proteus-text-') as mods:
+        with tempfile.TemporaryDirectory(prefix='proteus-text-') as mods, \
+                patch.dict(os.environ, {'EDF6_INSTALL_CACHE': os.path.join(mods, 'cache')}):
             original = texts({}, mods)
             self.assertTrue(all(not x for x in original.rows.values()))
             rel = 'WEAPON/WEAPONTEXT.EN.SGO'
@@ -96,10 +97,16 @@ class RealRoot(unittest.TestCase):
             with patch.object(build, 'build_texts', side_effect=texts):
                 build.install(mods, text=True, force=False, files={}, proteus=True)
                 first = path.read_bytes()
-                build.install(mods, text=True, force=False, files={}, proteus=True)
+                with patch.object(pd, 'apply', side_effect=AssertionError('unchanged tables were rebuilt')):
+                    settled = texts({}, mods, proteus=True)
+                    for before, after in settled.rows[rel].values():
+                        self.assertEqual(dsgo.dump(before), dsgo.dump(after))
+                    build.install(mods, text=True, force=False, files={}, proteus=True)
                 self.assertEqual(path.read_bytes(), first)
             manifest = build._load_manifest(mods)
             self.assertEqual(set(manifest['texts'][rel]['rows']), set(pd.IDS))
+            for saved in manifest['texts'][rel]['rows'].values():
+                self.assertNotEqual(saved['original'], saved['ours'])
             build.uninstall(mods, force=False)
             restored = dsgo.parse(path.read_bytes()).root.get('text_table').items
             self.assertEqual(restored[0].items[1], foreign)

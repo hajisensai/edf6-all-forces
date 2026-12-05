@@ -22,12 +22,14 @@
 #include "room_preview.h"
 #include "room_preview_logic.h"
 #include "room_ui_logic.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cwchar>
+#include <vector>
 
 namespace crew::supportpages {
 namespace ar=crew::armory;
@@ -83,7 +85,7 @@ struct Env {
     bool (*placed)(rp::Matrix4* matrix,float* aspect) noexcept=nullptr;
     bool (*callouts)(const wchar_t* modsFile,crew::menucallouts::Callouts* out) noexcept=nullptr;
     roomui::CrewKinds kinds{};
-    HostRule rule[rm::kMostUnits]{};   // by the menu's unit index
+    std::vector<HostRule> rule;   // by the menu's unit index
     bool rulesKnown=true;              // a guest: the host's rules have arrived (host_settings.h SupportRulesInEffect)
     // The fire keys a pylon's store is on (docs/multi-weapon-keys.md): the runtime fills them from the stores' own
     // StoreSpec::fireKey (stores.inc) and this machine's bindings. On the support tank (payload.cpp ControlOfSpec, a
@@ -104,8 +106,6 @@ struct Model {
     Saver saver=nullptr;
     void* saverContext=nullptr;
     rm::SaveSet set;
-    roomui::SaveItem items[2*rm::kMostUnits]{};
-    roomui::SaveItem mine[2*rm::kMostUnits]{};
 };
 // Takes `units` (room_ui's menu as loaded) as the working copy.
 inline void Bind(Model& m,const rm::Menu* units) noexcept {
@@ -224,7 +224,7 @@ inline bool VehicleModelOf(const Env& e,const rm::Unit& u,rp::PreviewSpec* out,b
 // unit list (the menu's units filtered), the hub's cards count them.
 class Units {
 public:
-    int Rows() const noexcept { return n; }
+    int Rows() const noexcept { return static_cast<int>(index.size()); }
     // Row `row` as the hub's card / the drawer's list says it: dim when the host refuses the call (online).
     void RowLine(int row,ar::Line* out) const noexcept {
         const rm::Unit* u=UnitOfRow(row);
@@ -236,7 +236,7 @@ public:
     // These units changed and not yet written (the drawer's edits: Commit writes them as one batch).
     bool Pending() const noexcept {
         if(!model)return false;
-        for(int i=0;i<n;++i)if(rm::UnitChanged(model->menu.unit[index[i]]))return true;
+        for(int i:index)if(rm::UnitChanged(model->menu.unit[i]))return true;
         return false;
     }
     // These units' changes written as one atomic batch (the drawer closing, a preset operation, the screen taken away:
@@ -247,27 +247,30 @@ public:
         wchar_t own[160]{};
         if(!why || !cap){why=own;cap=sizeof(own)/sizeof(own[0]);}
         why[0]=0;
-        const int all=rm::CollectSave(model->menu,&model->set) ?
-            roomui::SaveItems(model->menu,model->set,model->items,2*rm::kMostUnits) : -1;
-        if(all<0){ar::CopyText(why,cap,hudtext::Tr(Tx::roomSaveRefused));return false;}
-        int k=0;
-        for(int i=0;i<all;++i)if(Owns(model->items[i].unitIndex))model->mine[k++]=model->items[i];
-        if(k==0)return true;
+        if(!rm::CollectSave(model->menu,&model->set)){ar::CopyText(why,cap,hudtext::Tr(Tx::roomSaveRefused));return false;}
+        std::vector<roomui::SaveItem> items(model->set.line.size());
+        if(roomui::SaveItems(model->menu,model->set,items.data(),model->set.count)<0){
+            ar::CopyText(why,cap,hudtext::Tr(Tx::roomSaveRefused));return false;
+        }
+        items.erase(std::remove_if(items.begin(),items.end(),[this](const roomui::SaveItem& item){
+            return !std::binary_search(index.begin(),index.end(),item.unitIndex);
+        }),items.end());
+        if(items.empty())return true;
         if(!model->saver){ar::CopyText(why,cap,hudtext::Tr(Tx::roomSaveRefused));return false;}
         wchar_t said[ar::kTextMost]{};
-        if(!model->saver(model->saverContext,model->mine,k,said,ar::kTextMost)){
+        if(!model->saver(model->saverContext,items.data(),static_cast<int>(items.size()),said,ar::kTextMost)){
             _snwprintf_s(why,cap,_TRUNCATE,hudtext::Tr(Tx::roomSaveFailed),said);
             return false;
         }
-        for(int i=0;i<k;++i)roomui::MarkItemSaved(model->menu,model->mine[i]);
+        for(const auto& item:items)roomui::MarkItemSaved(model->menu,item);
         return true;
     }
     // The menu unit index of row `row` (-1 none).
-    int UnitIndex(int row) const noexcept { return model && row>=0 && row<n ? index[row] : -1; }
-    const rm::Unit* UnitOfRow(int row) const noexcept { return model && row>=0 && row<n ? &model->menu.unit[index[row]] : nullptr; }
+    int UnitIndex(int row) const noexcept { return model && row>=0 && row<Rows() ? index[row] : -1; }
+    const rm::Unit* UnitOfRow(int row) const noexcept { return model && row>=0 && row<Rows() ? &model->menu.unit[index[row]] : nullptr; }
     const HostRule& RuleOfRow(int row) const noexcept {
         static const HostRule kNone{};
-        return model && row>=0 && row<n ? model->env.rule[index[row]] : kNone;
+        return model && row>=0 && row<Rows() ? model->env.rule[index[row]] : kNone;
     }
     const Env* EnvOf() const noexcept { return model ? &model->env : nullptr; }
     const rm::Menu* MenuOf() const noexcept { return model ? &model->menu : nullptr; }
@@ -280,15 +283,12 @@ public:
 protected:
     ~Units()=default;
     template<class Mine> void BindIf(Model* m,Mine mine) noexcept {
-        model=m;n=0;
+        model=m;index.clear();
         if(!m)return;
-        for(int i=0;i<m->menu.unitCount && n<rm::kMostUnits;++i)if(mine(m->menu.unit[i]))index[n++]=i;
+        m->env.rule.resize(m->menu.unit.size());
+        for(int i=0;i<m->menu.unitCount;++i)if(mine(m->menu.unit[i]))index.push_back(i);
     }
-    bool Owns(int unitIndex) const noexcept {
-        for(int i=0;i<n;++i)if(index[i]==unitIndex)return true;
-        return false;
-    }
-    rm::Unit* UnitAt(int row) noexcept { return model && row>=0 && row<n ? &model->menu.unit[index[row]] : nullptr; }
+    rm::Unit* UnitAt(int row) noexcept { return model && row>=0 && row<Rows() ? &model->menu.unit[index[row]] : nullptr; }
     const rm::Unit* UnitAt(int row) const noexcept { return UnitOfRow(row); }
     // The menu's cursor on unit row `row`, row `r`, field `f`: room_menu.h's editors read them.
     rm::Unit* Aim(int row,int r,int f) noexcept {
@@ -299,8 +299,7 @@ protected:
         return u;
     }
     Model* model=nullptr;
-    int index[rm::kMostUnits]{};
-    int n=0;
+    std::vector<int> index;
 };
 
 // ---- 支援小队: the squads ----------------------------------------------------------------------------------------------

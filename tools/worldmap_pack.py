@@ -97,7 +97,7 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
     for rel, blob in data.items():
         if ledger.key(rel) in mine and sha256_file(led.disk(rel)) == sha256(blob):
             continue
-        written.append(led.put(OWNER, rel, blob))
+        led.put(OWNER, rel, blob, written=written)
     led.release(OWNER, sorted(mine - {ledger.key(rel) for rel in data}))
     if data:
         say(tr(f'  {label()}（NASA Blue Marble，全球 {worldmap.tile_count()} 块 JPEG 瓦片）',

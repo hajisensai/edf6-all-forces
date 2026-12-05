@@ -194,6 +194,11 @@ enum class TargetKind : std::uint8_t { light, large, air };   // (not "small": a
 // (ammo in the magazine and not reloading), its damage a second (any consistent measure), whether it is fit to hit
 // flyers, and its own minimum range (a blast weapon: the blast must not reach the shooter).
 struct Arm { float reach,blast,dps; bool homing,ready,antiAir; };
+// The generated Air Raider carries the Limpet in slot 0 and the stock gunship marker in slot 1.
+// The marker's hit calls fire down onto it. Keep it away from the squad and inside the marker's own reach.
+constexpr int RaiderArm(const Arm& marker,float distance,bool airAllowed,bool friendNearby) noexcept {
+    return airAllowed && marker.ready && !friendNearby && distance>=20.0f && distance<=marker.reach ? 1 : 0;
+}
 inline float MinRange(const Arm& a) noexcept { return a.blast>0.0f ? a.blast*1.5f+2.0f : 0.0f; }
 // How good arm `a` is against a target `dist` m off of `kind`; below 0: unusable now. A friend near the target rules out
 // a blast weapon.

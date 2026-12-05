@@ -126,7 +126,8 @@ void ConfigureHook(unsigned char* box,const airdrop::SharedRef* requester,const 
     reinterpret_cast<ConfigureFn>(image+kConfigure)(box,requester,sgo,setup,level);
     if(!landing)return;
     __try {
-        const int twin=playerveh::TwinOfPath(sgo);
+        int request=-1;
+        const int twin=playerveh::TwinOfPath(sgo,&request);
         const unsigned char* who=requester ? static_cast<const unsigned char*>(requester->object) : nullptr;
         if(twin<0 || !box || !who)return;
         Pending p;
@@ -138,14 +139,12 @@ void ConfigureHook(unsigned char* box,const airdrop::SharedRef* requester,const 
         p.box=box;p.path=ConfiguredPath(box);p.body=kPlayerVehicles[twin].body;
         p.local=LocalPlayerSoldier(who);   // any of this machine's players (split screen's second pad too)
         if(p.local) {
-            // A mech / ground vehicle / crawler: only a call of the loadout's base request (its vehicle file and level:
-            // mech_loadout.h MechRequestOf, ground_loadout.h GroundRequestOf), and only while the setup swap is possible.
+            // A dedicated equipment row carries its template in the object path. The owning player's
+            // saved parts must still match that row (e.g. a request in flight during a loadout change).
             bool eligible=true;
-            int request=-1;
             const bool mech=p.body==VehicleBody::mech;
             if(IsPartsBody(p.body)) {
                 const VehicleLoadout& own=SupportCfg().playerVehicle[twin];
-                request=mech ? MechRequestOf(sgo,level) : GroundRequestOf(sgo,level);
                 eligible=mechSetup && own.On() && request>=0 && request==(mech ? own.mech.request : own.ground.request);
             }
             const playerveh::Msg m=engine.Decide(p.requester,p.body,origin ? origin : 1,InSession(),eligible);
@@ -153,15 +152,18 @@ void ConfigureHook(unsigned char* box,const airdrop::SharedRef* requester,const 
             if(InSession())SendMsg(m);
             if(IsPartsBody(p.body))
                 Log("PLAYERVEH this player's %ls request #%u (%ls, level %.3f: %ls): %s",kPlayerVehicles[twin].key,m.seq,sgo,level,
-                    request<0 ? L"no stock request" : mech ? kMechRequests[request].token : kGroundRequests[request].token,
+                    request<0 ? L"no custom template" : mech ? kMechRequests[request].token : kGroundRequests[request].token,
                     m.variant.bits ? "the custom vehicle (every machine has it)" :
-                    !eligible ? (mechSetup ? "stock (not the loadout's base request)" : "stock (the setup swap is off)") :
+                    !eligible ? (mechSetup ? "template default (no matching saved loadout)" : "template default (setup swap off)") :
                     "stock (not preloaded, or a machine lacks it)");
             else Log("PLAYERVEH this player's %ls request #%u: %s",kPlayerVehicles[twin].twin,m.seq,
                      m.variant.bits ? "the loaded jet (every machine has it)" : "the stock twin (no loadout, not preloaded, or a machine lacks it)");
         } else p.seq=engine.Count(p.requester,p.body);
         Pending* slot=nullptr;
-        for(auto& q:pending)if(!q.box){slot=&q;break;}
+        for(auto& q:pending) {
+            if(q.box==p.box || q.path==p.path){slot=&q;break;}
+            if(!q.box && !slot)slot=&q;
+        }
         if(!slot){slot=&pending[0];Log("PLAYERVEH more than %d containers in the air: the oldest forgotten (stock)",kPendingMost);}
         *slot=p;
     } __except(EXCEPTION_EXECUTE_HANDLER){Log("PLAYERVEH configure watch fault");}
@@ -198,13 +200,7 @@ void Reset() noexcept { haveSent=false; }
 void Joined(std::uint32_t peer) noexcept {
     if(!landing || !origin)return;
     SendHave(peer);
-    unsigned char id[wire::kIdBytes];
-    bool ok=false;
-    __try { const unsigned char* me=PlayerHuman();ok=me && EncodeNetRef(me,id) && netref::IsPlayer(id); } __except(EXCEPTION_EXECUTE_HANDLER){ok=false;}
-    if(!ok)return;
-    playerveh::Msg syncs[kPlayerVehicleCount];
-    const int n=engine.Syncs(id,origin,syncs,kPlayerVehicleCount);
-    for(int i=0;i<n;++i)SendMsg(syncs[i],peer);
+    engine.SyncLocal(origin,[peer](const playerveh::Msg& sync){SendMsg(sync,peer);});
 }
 }  // namespace
 
@@ -261,17 +257,22 @@ void PreloadPlayerVehicles() noexcept {
 const wchar_t* PlayerVehicleStepPath(const wchar_t* sgo) noexcept {
     mechBox=nullptr;
     if(!landing || !sgo)return sgo;
+    // A stock container can reuse a previously discarded container's allocation. Classify
+    // the current path before looking at any pending entry or network decision.
+    int request=-1;
+    const int twin=playerveh::TwinOfPath(sgo,&request);
+    if(twin<0)return sgo;
     for(auto& p:pending) {
         if(!p.box || p.path!=sgo)continue;
         const Pending q=p;p=Pending{};
+        if(kPlayerVehicles[twin].body!=q.body)return sgo;
         const playerveh::Engine::Landing l=engine.Land(q.requester,q.body,q.seq);
         if(IsPartsBody(q.body) && !mechSetup)return sgo;
-        const int twin=PlayerVehicleOfBody(q.body);
         if(!l.found)Log("PLAYERVEH %s request #%u of %ls landed with no decision heard: the stock twin",q.local ? "this player's" : "a member's",
-                        q.seq,twin>=0 ? kPlayerVehicles[twin].twin : L"?");
+                        q.seq,sgo);
         else if(l.missing)Log("PLAYERVEH request #%u: decided loaded, but this machine has not preloaded the file: the stock twin (MISMATCH)",q.seq);
         if(!l.bits)return sgo;
-        if(!playerveh::LoadedPath(playerveh::Variant{q.body,l.bits},swapped,std::size(swapped)))return sgo;
+        if(!playerveh::LoadedPath(playerveh::Variant{q.body,l.bits},swapped,std::size(swapped),request))return sgo;
         Log("PLAYERVEH request #%u lands as %ls",q.seq,swapped);
         if(IsPartsBody(q.body))mechBox=q.box;
         return swapped;

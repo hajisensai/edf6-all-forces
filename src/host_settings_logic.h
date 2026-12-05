@@ -86,6 +86,7 @@ inline constexpr std::uint32_t kFeatures=kFeatHostSettings|kFeatCreditReload41|k
 // (room_pack.h TerrainDestructRefusal), so a host digging then would leave that guest's ground whole where the host's is
 // dug: the host's gate (TerrainMemberRefusal) closes terrain destruction for the whole room instead (room protocol 38).
 inline constexpr std::uint32_t kStateRoomDig=0x80000000u;
+inline constexpr std::uint32_t kStateBuildingPhysics=0x40000000u;
 static_assert((kFeatures&kStateRoomDig)==0,"the dig state is no build feature");
 inline constexpr std::size_t kVersionMost=24;
 

@@ -37,7 +37,9 @@ import dsgo  # noqa: E402
 import edf5port  # noqa: E402
 import gamedir  # noqa: E402
 import mab_legacy  # noqa: E402
+import mapcache  # noqa: E402
 import mdb  # noqa: E402
+import modfiles  # noqa: E402
 import ranger_hold  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
@@ -310,7 +312,12 @@ class Models:
         return self._shotgun_hold
 
 
-def build_sgo(p: Port, stock, root: str | None, models: Models | None = None) -> bytes:  # noqa: ANN001 - stock(rel) -> bytes, the EDF6 file
+def _old_file(root: str, rel: str) -> bytes:
+    return _archive(root).read(*rel.split('/', 1))
+
+
+def build_sgo(p: Port, stock, root: str | None, models: Models | None = None, *,  # noqa: ANN001 - stock(rel) -> bytes
+              read_old: Callable[[str, str], bytes] = _old_file) -> bytes:
     """The installed SGO of `p`: EDF6's own copy, or its game's converted (edf5port) from that game's install at
     `root`, its MAB locators on bones of its EDF6 model (`models`: Models(stock) when not given, the root then the only
     bone a missing node moves to). Unavailable: the game is not there or lacks the file; edf5port.Unsupported:
@@ -324,7 +331,7 @@ def build_sgo(p: Port, stock, root: str | None, models: Models | None = None) ->
         if root is None:
             raise Unavailable(f'{name} not found')
         try:
-            data = _archive(root).read('WEAPON', p.sgo)
+            data = read_old(root, f'WEAPON/{p.sgo}')
         except KeyError as e:
             raise Unavailable(f"{name}'s Root.cpk has no WEAPON/{p.sgo}") from e
         doc = BY_GAME[p.game].convert(sgo.read(data)[1], _names(p))
@@ -355,22 +362,26 @@ def bundled(rel: str) -> str:
     return os.path.join(DATA, 'edf5port', 'assets', *rel.split('/'))
 
 
-def build_assets(p: Port, root: str | None) -> dict[str, bytes]:
+def _bundled_file(rel: str) -> bytes | None:
+    return modfiles.read(bundled(rel))
+
+
+def build_assets(p: Port, root: str | None, *, read_old: Callable[[str, str], bytes] = _old_file,
+                 read_bundle: Callable[[str], bytes | None] = _bundled_file) -> dict[str, bytes]:
     """{Mods path: bytes} of the files `p` needs that EDF6 lacks: the converted copy shipped with the tools
     (bundled), else converted from its game at `root`."""
     import legacy_assets
     out: dict[str, bytes] = {}
     name = BY_GAME[p.game].name
     for rel, source in p.assets.items():
-        if os.path.isfile(bundled(rel)):
-            with open(bundled(rel), 'rb') as f:
-                out[rel] = f.read()
+        ready = read_bundle(rel)
+        if ready is not None:
+            out[rel] = ready
             continue
         if root is None:
             raise Unavailable(f'{name} not found')
-        folder, file = source.split('/', 1)
         try:
-            data = _archive(root).read(folder, file)
+            data = read_old(root, source)
         except KeyError as e:
             raise Unavailable(f'Root.cpk of {name} has no {source}') from e
         try:
@@ -380,9 +391,12 @@ def build_assets(p: Port, root: str | None) -> dict[str, bytes]:
     return out
 
 
-def build_port(p: Port, stock, root: str | None, models: Models | None = None) -> dict[str, bytes]:  # noqa: ANN001 - see build_sgo
+def build_port(p: Port, stock, root: str | None, models: Models | None = None, *,  # noqa: ANN001 - see build_sgo
+               read_old: Callable[[str, str], bytes] = _old_file,
+               read_bundle: Callable[[str], bytes | None] = _bundled_file) -> dict[str, bytes]:
     """{Mods path: bytes} of every file `p` writes (files(p))."""
-    return {sgo_file(p): build_sgo(p, stock, root, models), **build_assets(p, root)}
+    return {sgo_file(p): build_sgo(p, stock, root, models, read_old=read_old),
+            **build_assets(p, root, read_old=read_old, read_bundle=read_bundle)}
 
 
 def build(edf6_root: str, stock) -> tuple[dict[str, dict[str, bytes]], dict[str, str]]:  # noqa: ANN001 - see build_sgo
@@ -392,15 +406,64 @@ def build(edf6_root: str, stock) -> tuple[dict[str, dict[str, bytes]], dict[str,
         weapons = tuple(n for d, n in rootcpk.Game(edf6_root).cpk.index if d.upper() == 'WEAPON' and n.upper().endswith('.SGO'))
     except (OSError, ValueError, KeyError):   # a stand-in game without a Root.cpk: the root only
         weapons = ()
-    models = Models(stock, weapons)
+    # Models._index reads the stock SGOs *in archive order*: that order can break ties between locator votes.
+    # Keep registry field order as well (damage_attribute is emitted in insertion order).
+    registry = json.dumps([vars(p) for p in PORTS], ensure_ascii=False, separators=(',', ':')).encode()
+    ctx = mapcache.context('ported_weapons', 'ported_weapons', registry=modfiles.sha256(registry),
+                           weapons=weapons, installed=[g for g in roots if roots[g] is not None])
+    memo = mapcache.Memo('ported_weapons')
+    old_by_root = {r: g.upper() for g, r in roots.items() if r is not None}
+
+    def read(name: str) -> bytes | None:
+        source, rel = name.split('/', 1)
+        if source == 'BUNDLE':
+            return _bundled_file(rel)
+        try:
+            return stock(rel) if source == 'EDF6' else _old_file(roots[source.lower()], rel)
+        except KeyError:
+            return None
+
+    def digest(name: str) -> str | None:
+        data = read(name)
+        return None if data is None else modfiles.sha256(data)
+
+    # Hash one archive member at a time: retaining every read for this build would keep >270 MiB of models/SGOs.
+    cached = memo.lookup('all', ctx, mapcache.Recorder(read, digest))
+    if cached is not None:
+        return cached
+    reads: dict[str, str | None] = {}
+
+    def recorded(name: str) -> bytes | None:
+        data = read(name)
+        reads[name.upper()] = None if data is None else modfiles.sha256(data)
+        return data
+
+    def required(source: str, rel: str) -> bytes:
+        data = recorded(f'{source}/{rel}')
+        if data is None:
+            raise KeyError(rel)
+        return data
+
+    def original(rel: str) -> bytes:
+        return required('EDF6', rel)
+
+    def old(root: str, rel: str) -> bytes:
+        return required(old_by_root[root], rel)
+
+    def local(rel: str) -> bytes | None:
+        return recorded(f'BUNDLE/{rel}')
+
+    models = Models(original, weapons)
     out: dict[str, dict[str, bytes]] = {}
     why: dict[str, str] = {}
     for p in PORTS:
         try:
-            out[p.id] = build_port(p, stock, roots[p.game], models)
+            out[p.id] = build_port(p, original, roots[p.game], models, read_old=old, read_bundle=local)
         except (Unavailable, edf5port.Unsupported) as e:
             why[p.id] = f'{type(e).__name__}: {e}'
-    return out, why
+    result = out, why
+    memo.store('all', ctx, reads, result)
+    return result
 
 
 def table_row(template: Node, p: Port) -> Node:

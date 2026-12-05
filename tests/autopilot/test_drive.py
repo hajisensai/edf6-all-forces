@@ -35,6 +35,15 @@ class QuietWatch:
 
 
 class DriverTest(unittest.TestCase):
+    def test_install_explicit_probe_snapshot(self):
+        snapshot = self.root / 'pinned.dll'
+        snapshot.write_bytes(b'known probe')
+        drive.install(self.game, str(snapshot))
+        installed = self.plugins / (drive.NAME + '.dll')
+        self.assertEqual(installed.read_bytes(), b'known probe')
+        drive.uninstall(self.game)
+        self.assertFalse(installed.exists())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -595,6 +604,17 @@ class DriverTest(unittest.TestCase):
         nap.assert_not_called()
         self.assertIn('data files missing', out.getvalue())
 
+    def test_failed_mode_switch_ends_a_cycle_before_its_first_mission(self):
+        refused = "[2.0 s] SCRIPT HQMain: the pack's mode not entered, the menu as is"
+        armed = '[1.0 s] CYCLE armed: leave and enter again 12 times, back in by PlayMission_Offline'
+        with patch.object(drive, 'launch'), patch.object(drive, 'rows', return_value=[armed, refused]), \
+             patch.object(drive.time, 'sleep') as nap, redirect_stdout(io.StringIO()) as output:
+            rc = drive.run(self.game, 'range', 1, 45, None, cycle=(12, 20, False))
+        nap.assert_not_called()
+        self.assertEqual(rc, 1)
+        self.assertIn(refused, output.getvalue())
+        self.assertFalse(drive.anything_left(self.game))
+
     def test_help_prints_the_usage_and_touches_nothing(self):
         for argv in (['run', '--help'], ['run', 'RM015', '-h'], ['--help'], ['help'], ['launch', '--help']):
             out = io.StringIO()
@@ -786,6 +806,10 @@ class DuringRaceTest(DriverTest):
         self.assertEqual(drive.mission_target(self.game, 'edf41mp02:3'), (3, 52))
         self.assertEqual(drive.mission_target(self.game, 'M001'), (1, 0))
         self.assertEqual(drive.mission_target(self.game, 'RM015'), (13, 0))
+        self.assertEqual(drive.mission_target(self.game, 'RM034A'), (62, 0))
+        with patch.object(drive, '_session') as session:
+            self.assertEqual(drive.run(self.game, 'RM034_typo', 3, 0, None), 1)
+            session.assert_not_called()
         self.assertIsNone(drive.entry_mismatch(how[1], 0, 1, 4242))
         self.assertIn('difficulty 1, not 3', drive.entry_mismatch(how[1], 0, 3, 4242))
         self.assertIn('content id 4242, not 0', drive.entry_mismatch(how[1], 0, 1, 0))

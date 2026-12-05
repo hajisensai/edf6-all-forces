@@ -22,6 +22,12 @@ else:
         fails.append('FireMade must give a multi-frame bullet its model (edf41bullet::GivesModel)')
     if fire.count('image+kSpawn') != 1:
         fails.append('FireMade must spawn exactly once')
+    if 'MakeShotModel(param,b.modelWeapon,factory)' not in fire:
+        fails.append('FireMade must prepare an independent pose for a live weapon')
+dev = re.search(r'\nvoid DevShoot\(.*?\n\}', src, re.S)
+if not dev or not all(s in dev.group(0) for s in
+                      ('Cfg().edf41DevShootModel', 'HeldGrenadeWeapon(shooter)', 'b.modelWeapon=weapon', 'Fire(shooter,m,b)')):
+    fails.append('the equipped grenade weapon must reach the multi-frame model path from DevShoot')
 leave = re.search(r'\nbool LeaveModelList\(void\* bullet,std::int32_t life=1\) noexcept \{.*?\n\}', src, re.S)
 if not leave:
     fails.append('LeaveModelList not found')

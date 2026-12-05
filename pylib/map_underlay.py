@@ -19,7 +19,8 @@ The field of a terrain piece (mapb def type 3, .fmep, record +0x44 far-only flag
   * A grid of samples over the XZ bounds of the piece's own mesh bodies (its ground). One spacing for the whole map
     (the smallest on a 1/8 m step whose fields' run-time bytes, every piece's fixed cost and tree with its samples, fit
     MEMORY_LIMIT, no closer than SPACING_MIN, no wider than SPACING_MAX); a piece with few ground triangles for its area (far scenery) is sampled
-    at its own triangle size instead.
+    at its own triangle size instead. For enclosed multilevel blocks, fit half-metre samples into that same budget
+    on a 1/16 m step: one quad at a cave wall otherwise lowers a wide strip of walkable floor with it.
   * Every collision triangle there limits the samples: the piece's own bodies, and every other placed body of the map
     (each placement of its model) brought into the piece's model space for each placement of the piece. A sample
     starts CLEAR under the lowest surface over it (the ground, and under it a tunnel's floor, a basement, a lower
@@ -57,6 +58,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import contextlib
+import hashlib
 import math
 import os
 import struct
@@ -84,14 +86,15 @@ BASEMENT_DEPTH = 2.5    # m a building's model reaches under its placement origi
 PROP_TYPES = frozenset({2, 4, 5, 6, 8})   # mapb def categories of destructible props (trees, signs; make_destruct_data.PROPS):
                                           # never a basement, however deep they reach (a 180 m tree group 4.9 m under its origin)
 AREA_MIN = 2000.0       # m^2 of XZ extent a city ground block needs to get a field of its own (a 50 x 50 m tile does)
-SPACING_MIN = 1.0        # m between samples, at least
+SPACING_MIN = 1.0        # m between samples on ordinary terrain, at least
+CAVE_SPACING = 0.5       # m target on a multilevel block, whose narrow floor runs between steep walls
 SPACING_MAX = 2.5        # m between samples the plan allows (a map needing more is reported)
 MEMORY_LIMIT = 5 << 20   # run-time bytes the underlay of one map may take (hkheightfield.memory of all its fields: the
                          # spacing is chosen on it, every field's fixed cost included: IG_2000MCITY's 1893 cloned 50 m
                          # blocks cost 2.5 MB of it before a sample, which a sample count alone missed: 6.2 MB)
-STEEP = 2.0              # |dy / dx| + |dy / dz| over which a triangle limits a quad by its lowest point there
 FILTER_INFO = 0x11       # layer 17 (bits 0-4), group / subsystem / don't-collide 0 (0xD929F0)
 TAG = '_edf6underlay'    # in the node part of every underlay body's name
+DECK_TAG = TAG + 'Deck'  # field follows continuous street collision; DESTRUCT pins its basement footprints
 DISPATCH_DISTANCE_FIELD = 4  # hknpCollisionDispatchType DISTANCE_FIELD: never written to a map (dispatch_problems)
 FAR_ONLY = 0x44          # mapb record: the far-only flag
 CHUNK = 1_000_000        # points / (triangle, sample) pairs per step (memory)
@@ -127,7 +130,7 @@ class MapLookup:
     terrain: list[str]
     placements: dict[str, list[Placement]]
     blocks: list[str] = field(default_factory=list)    # a map without FMB ground: its other terrain defs (type 3)
-    block_places: dict[str, int] = field(default_factory=dict)   # block -> its records that are not far-only
+    block_places: dict[str, int] = field(default_factory=dict)   # FMB or model block -> its terrain records that are not far-only
     basements: list[tuple[float, float, float, float, float, float]] = field(default_factory=list)
     # world XZ footprints (cx, cz, hx, hz, cos, sin; test: u = dx cos - dz sin, v = dx sin + dz cos, |u| <= hx, |v| <= hz)
     # of the buildings with a basement (tools/make_map_underlay.py computes them: pylib reads no models)
@@ -163,7 +166,7 @@ class MapLookup:
                 if stem not in group:
                     group.append(stem)
         blocks = [b for b in blocks if b not in terrain]
-        return cls(terrain, placements, blocks, {b: places[b] for b in blocks})
+        return cls(terrain, placements, blocks, places)
 
 
 # ------------------------------------------------------------------------------------------------ geometry
@@ -980,7 +983,8 @@ def _cuts(shapes: Shapes, grounds: list[int], fld: tuple) -> dict[str, list[np.n
     t = shapes.tag
     for k in grounds:
         name, item, pos, rot = shapes.bodies[k]
-        if not item or t.item(item)[0] != 'hknpCompoundShape':
+        if (not item or t.item(item)[0] != 'hknpCompoundShape'
+                or hkcms.compound_unsupported(t, shapes.buf, item) is not None):
             continue
         moved = any(abs(v) > 1e-6 for v in pos) or abs(abs(rot[3]) - 1) > 1e-6
         marks: list[np.ndarray | None] = []
@@ -1115,7 +1119,10 @@ def field_of(shape: hkfile.Block | None) -> tuple[hkfile.Block, float, float] | 
     if child is None or child.type.full_name != hkheightfield.SHAPE:
         return None
     rot, scale, t = e['rotation'].vec(4), e['scale'].vec(3), e['translation'].vec(3)
-    if any(abs(a - w) > 1e-6 for a, w in zip(rot, (0.0, 0.0, 0.0, 1.0))) or any(abs(a - 1.0) > 1e-6 for a in scale)             or abs(t[1]) > 1e-6:
+    expected_flags = 0x42 if any(t) else 0x40
+    if (e['flags'].int() != expected_flags or abs(t[1]) > 1e-6 or
+            any(abs(a - w) > 1e-6 for a, w in zip(rot, (0.0, 0.0, 0.0, 1.0))) or
+            any(abs(a - 1.0) > 1e-6 for a in scale)):
         return None
     return child, t[0], t[2]
 
@@ -1127,27 +1134,50 @@ def _cinfos(tf: hkfile.Tagfile) -> tuple[hkfile.Block, hkfile.Block]:
     return system, system.value['bodyCinfos'].target
 
 
-def _spacing(pieces: list[tuple[float, float, int]]) -> list[float]:
-    """Each piece's sample spacing (pieces: XZ size, triangles of its ground): one map-wide step D, the least on a 1/8 m
-    step at which the fields' run-time bytes (hkheightfield.memory_of: 2 per sample, the tree, the fixed cost of a
+def _multilevel(grounds: list[np.ndarray], lo: np.ndarray, hi: np.ndarray) -> bool:
+    """Whether a majority of the ground's occupied XZ samples have a second surface at least 2 m overhead.
+    A sparse cave mesh fills little of its bounding rectangle: area / triangle count overestimates its floor spacing."""
+    if hi[1] - lo[1] < 2.0:
+        return False
+    probe = Grid.over(lo, hi, max(1.0, max(hi[0] - lo[0], hi[2] - lo[2]) / 32))
+    bottom = np.full((probe.nx + 1, probe.nz + 1), np.inf)
+    negative_top = bottom.copy()
+    for tri in grounds:
+        _surface(tri, probe, bottom)
+        inverted = tri.copy()
+        inverted[:, :, 1] *= -1
+        _surface(inverted, probe, negative_top)
+    occupied = np.isfinite(bottom)
+    separated = (-negative_top[occupied] - bottom[occupied]) >= 2.0
+    return bool(separated.size and 2 * np.count_nonzero(separated) > separated.size)
+
+
+def _spacing(pieces: list[tuple[float, float, int]], multilevel: frozenset[int] = frozenset()) -> list[float]:
+    """Each piece's sample spacing (pieces: XZ size, triangles of its ground): one map-wide minimum step at which
+    the fields' run-time bytes (hkheightfield.memory_of: 2 per sample, the tree, the fixed cost of a
     field and its body) fit MEMORY_LIMIT, at least SPACING_MIN; a piece whose ground has fewer triangles than samples at
     D (far scenery: a few big triangles) as coarse as its triangles (area / triangles per sample), but never coarser
     than SPACING_MAX for that (only the budget makes D itself coarser): a grid much coarser than the relief cannot
-    follow it, however few triangles describe it."""
+    follow it, however few triangles describe it. Multilevel blocks target CAVE_SPACING with 1/16 m budget increments."""
+    preferred = [CAVE_SPACING if i in multilevel else
+                 max(SPACING_MIN, min(SPACING_MAX, math.ceil(math.sqrt(sx * sz / max(n, 1)) * 8) / 8))
+                 for i, (sx, sz, n) in enumerate(pieces)]
+
     def each(base: float) -> list[float]:
-        return [max(base, min(SPACING_MAX, math.ceil(math.sqrt(sx * sz / max(n, 1)) * 8) / 8)) for sx, sz, n in pieces]
+        return [max(base, step) for step in preferred]
 
     def cost(ds: list[float]) -> int:
         return sum(hkheightfield.memory_of(math.ceil(sx / dd - 1e-9) + 1, math.ceil(sz / dd - 1e-9) + 1)
                    for (sx, sz, _), dd in zip(pieces, ds))
-    lo, hi = 8, 8 * 64                                                 # D in 1/8 m
+    steps = 16 if multilevel else 8
+    lo, hi = int((CAVE_SPACING if multilevel else SPACING_MIN) * steps), steps * 64
     while lo < hi:
         mid = (lo + hi) // 2
-        if cost(each(mid / 8)) <= MEMORY_LIMIT:
+        if cost(each(mid / steps)) <= MEMORY_LIMIT:
             hi = mid
         else:
             lo = mid + 1
-    return each(lo / 8)
+    return each(lo / steps)
 
 
 def _bodies_of(model_of: list[str]) -> dict[str, list[int]]:
@@ -1174,6 +1204,28 @@ def _ground_of(model: str, model_of: list[str], body,  # noqa: ANN001 - k -> Sha
 def _big_block(lo: np.ndarray, hi: np.ndarray) -> bool:
     """A city block's ground of this extent gets a field of its own (AREA_MIN)."""
     return (hi[0] - lo[0]) * (hi[2] - lo[2]) >= AREA_MIN
+
+
+def street_grid(tri: np.ndarray, lo: np.ndarray, hi: np.ndarray, d: float) -> Grid | None:
+    """An entire rectangular grid inside a continuous, shallow street mesh. A COMPOSITE field collides only on
+    its triangles, so this second surface may follow that street even where another piece supplies a lower floor.
+    It must never span an opening or stick out past the deck (the ordinary grid rounds its bounds outwards)."""
+    if hi[1] - lo[1] > 2 * GAP_MOST:
+        return None
+    import shapely
+    span = hi[[0, 2]] - lo[[0, 2]]
+    # Stay inside the mesh by at least 1 cm even when the bounds are a multiple of the spacing.
+    nx, nz = np.floor((span - 0.02) / d).astype(int)
+    if nx < 1 or nz < 1:
+        return None
+    x, z = lo[[0, 2]] + (span - np.array([nx, nz]) * d) / 2
+    deck = shapely.polygons(tri[:, :, [0, 2]])
+    polygons = deck[shapely.area(deck) > 1e-12]
+    # Independently compressed collision meshes can leave millimetre seams along shared edges.
+    projected = shapely.union_all(polygons, grid_size=0.001)
+    if not projected.buffer(0.002).covers(shapely.box(x, z, x + nx*d, z + nz*d)):
+        return None
+    return Grid(float(x), float(z), d, int(nx), int(nz))
 
 
 def ground_blocks(mad: bytes, lookup: MapLookup) -> list[str]:
@@ -1279,8 +1331,13 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
             scenes.append(Scene(bodies, model_of, xforms))
         return scenes[0]
 
+    # Retiling partitions the same triangles; the floor/ceiling test is needed just once per original model.
+    multilevel = {model for model, _, grounds, lo, hi, _ in plan if model in digs
+                  and _multilevel([bodies[k][0] for k in grounds], lo, hi)}
+
     def spacings() -> list[float]:
-        return _spacing([(hi[0] - lo[0], hi[2] - lo[2], n) for _, _, _, lo, hi, n in plan])
+        return _spacing([(hi[0] - lo[0], hi[2] - lo[2], n) for _, _, _, lo, hi, n in plan],
+                        frozenset(i for i, p in enumerate(plan) if p[0] in multilevel))
 
     def gather(model: str, own: list[int], g: Grid) -> np.ndarray:
         """The triangles limiting a piece's field (grid g): its own bodies in their model space, every placed body
@@ -1294,6 +1351,16 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     footprints = np.array(lookup.basements, dtype=np.float64).reshape(-1, 6)
 
     masks: dict[tuple, np.ndarray] = {}
+    street_grids: dict[tuple, Grid | None] = {}
+
+    def deck_of(model: str, ground: np.ndarray, lo: np.ndarray, hi: np.ndarray, d: float) -> Grid | None:
+        if not terrain or model not in digs:
+            return None
+        # Clones often share identical ground, while a retile may move vertices without changing the bounds.
+        key = hashlib.blake2b(np.ascontiguousarray(ground), digest_size=16).digest(), d
+        if key not in street_grids:
+            street_grids[key] = street_grid(ground, lo, hi, d)
+        return street_grids[key]
 
     def forced_of(model: str, g: Grid) -> np.ndarray | None:
         places = lookup.placements.get(model, [])
@@ -1313,6 +1380,10 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         def clear(model: str, own: list[int], grounds: list[int], lo: np.ndarray, hi: np.ndarray, d: float) -> int:
             g = Grid.over(lo, hi, d)
             ground = np.concatenate([bodies[k][0] for k in grounds])
+            deck = deck_of(model, ground, lo, hi, d)
+            if deck is not None:
+                protected = forced_of(model, deck)
+                return deck.nx * deck.nz - (int(protected.sum()) if protected is not None else 0)
             return clear_quads(gather(model, own, g), g, ground, forced_of(model, g))
         dug = items(digs.__contains__, spacings())
         if dug:
@@ -1343,10 +1414,18 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     def piece_field(model: str, own: list[int], grounds: list[int], lo: np.ndarray, hi: np.ndarray, d: float):  # noqa: ANN202
         """(grid, the triangles limiting the field, samples, quads with collision, surface, solve's info) of one piece."""
         g = Grid.over(lo, hi, d)
-        tri = gather(model, own, g)
         info: dict = {}
         if model in digs:
             ground = np.concatenate([bodies[k][0] for k in grounds])
+            deck = deck_of(model, ground, lo, hi, d)
+            if deck is not None:
+                h, touched, surf = solve(ground, deck, CLEAR)
+                protected = forced_of(model, deck)
+                count = int(protected.sum()) if protected is not None else 0
+                info.update(deck=True, clear_quads=int(touched.sum()) - count, basement_quads=count)
+                return deck, ground, h, touched, surf, info
+        tri = gather(model, own, g)
+        if model in digs:
             h, touched, surf = solve(tri, g, CITY_CLEAR, ground, forced_of(model, g), info)
         else:
             h, touched, surf = solve(tri, g, CLEAR if model in terrain else CITY_CLEAR)
@@ -1377,8 +1456,11 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     # mesh codec's step). A ground cut already (an earlier install) is left as it is (`_cuts`' margin): the same bytes.
     solved: dict[str, tuple] = {}
     cuts: dict[str, list[np.ndarray | None]] = {}
-    dug = items(digs.__contains__, spacing)
-    for (model, _own, grounds, _lo, _hi, d), got in zip(dug, fields(dug)):
+    # FMB tiles can also mix walkable ground and a raised rim in one native mesh. A single
+    # distant triangle used to keep the whole tile's collision above the crater.
+    cuttable = digs | {m for m in terrain if lookup.block_places.get(m, len(lookup.placements.get(m, ()))) == 1}
+    candidates = items(cuttable.__contains__, spacing)
+    for (model, _own, grounds, _lo, _hi, d), got in zip(candidates, fields(candidates)):
         g, _n, h, touched, _stats, _info = got
         mine = _cuts(shapes, grounds, (g.x0, g.z0, d, d, hkheightfield.stored(settle(h, touched, d)))) \
             if touched.any() else {}
@@ -1450,7 +1532,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
             pr.gaps, pr.above = got_stats
         node = names[tmpl].split('.', 1)[1] if '.' in names[tmpl] else model
         prefix = names[tmpl].split('.', 1)[0]
-        name = f'{prefix}.{node}{TAG}0'
+        name = f'{prefix}.{node}{DECK_TAG if info.get("deck") else TAG}0'
         added.append((tmpl, name, wrap(tf, shape, g.x0, g.z0, name)))
     if not added and not done:
         return mad, rep
@@ -1551,6 +1633,10 @@ def verify(mad: bytes) -> tuple[list[str], dict]:
             problems.append(f'{b.name}: not a height field in a compound of one translated instance (wrap)')
             continue
         sh = got[0]
+        floor = sh.value['geometry'].target.value['heightOffset'].f32()
+        if (b.shape.value['aabb']['min'].vec(3)[1] > floor + 1e-4 or
+                sh.value['aabb']['min'].vec(3)[1] > floor + 1e-4):
+            problems.append(f'{b.name}: initial bounds exclude the editable floor {floor}')
         for msg in hkheightfield.problems(sh):
             problems.append(f'{b.name}: {msg}')
         r = hkheightfield.read(sh)

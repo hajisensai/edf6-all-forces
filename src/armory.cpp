@@ -40,6 +40,7 @@
 #include "support_edit_logic.h"
 #include "support_points_logic.h"
 #include "weapon_equip.h"
+#include "vehicle_request_selection.h"
 #include "weapon_page_logic.h"
 #include "squad_view_logic.h"
 #include "hardpoint_view_logic.h"
@@ -66,10 +67,12 @@
 #include <cstring>
 #include <cwchar>
 #include <iterator>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <set>
 #include <string>
+#include <vector>
 
 namespace crew::armoryui {
 namespace {
@@ -449,12 +452,12 @@ ar::edit::Session session;
 // The pages' saver: the lines written as one batch through the loadout store (all or none), the variants then generated
 // (the same path as a preset switch, armory_presets.cpp Switch).
 bool SaveSupport(void*,const crew::roomui::SaveItem* items,int n,wchar_t* why,std::size_t cap) noexcept {
-    static LoadoutSave lines[kLoadoutSaveMost];
     if(n<=0)return true;
-    if(n>kLoadoutSaveMost){if(why && cap)wcsncpy_s(why,cap,L"too many lines in one save",_TRUNCATE);return false;}
+    const std::unique_ptr<LoadoutSave[]> lines(new(std::nothrow) LoadoutSave[n]);
+    if(!lines){if(why && cap)wcsncpy_s(why,cap,L"内存不足",_TRUNCATE);return false;}
     for(int i=0;i<n;++i)lines[i]=LoadoutSave{items[i].field,items[i].unit,items[i].value};
     int failed=-1;
-    if(!SaveSupportLoadouts(lines,n,&failed,why,cap)) {
+    if(!SaveSupportLoadouts(lines.get(),n,&failed,why,cap)) {
         Log("ARMORY support save refused at %d (%ls): %ls (nothing written)",failed,
             failed>=0 && failed<n && items[failed].unit ? items[failed].unit : L"-",why ? why : L"");
         _snwprintf_s(saveNote,_TRUNCATE,hudtext::Tr(Tx::roomSaveFailed),why && *why ? why : L"-");
@@ -472,6 +475,7 @@ bool SaveSupport(void*,const crew::roomui::SaveItem* items,int n,wchar_t* why,st
     }
     genPolled=0;   // the generator just started: its line now, not half a second late
     written=true;
+    weaponsPage.Refresh(); // a vehicle template change also changed its active equipment row
     Log("ARMORY support saved: %d lines",n);
     return true;
 }
@@ -501,7 +505,7 @@ void FillFireKeys(sp::Env& e) noexcept {
 }
 
 // Each menu unit's catalog entry (SupportCallKey matched by its key; -1: not in the catalog), found at Open.
-int unitCatalog[rm::kMostUnits]{};
+std::vector<int> unitCatalog;
 // Each unit's call rule (sp::Env::rule) as the room plays by it (host_settings.h SupportRulesInEffect): offline and as
 // the host this machine's SupportDisabled / SupportPtScale, as a guest the host's (its room word v4; until it arrived the
 // panel says it waits). Every frame: the host's word may arrive or change while the page is open.
@@ -510,7 +514,7 @@ void FillRules() noexcept {
     const hostcfg::SupportRules r=SupportRulesInEffect();
     e.host=OnlineHostOnly();
     e.rulesKnown=r.known;
-    for(int i=0;i<support.menu.unitCount && i<rm::kMostUnits;++i) {
+    for(int i=0;i<support.menu.unitCount;++i) {
         const int c=unitCatalog[i];
         if(c<0){e.rule[i]=sp::HostRule{};continue;}
         const std::uint32_t pt=SupportCallPt(c);
@@ -527,9 +531,10 @@ void FillEnv(bool room,bool previewOn) noexcept {
     e.placed=roompreview::PreviewPlacement;
     e.callouts=roompreview::PreviewCallouts;
     e.kinds=crew::roomui::CrewKinds{SupportCfg().vehicleCrew,SupportCfg().aircraftCrew};
-    for(int i=0;i<rm::kMostUnits;++i) {
-        unitCatalog[i]=-1;
-        const wchar_t* key=i<support.menu.unitCount ? support.menu.unit[i].key : nullptr;
+    unitCatalog.assign(support.menu.unit.size(),-1);
+    e.rule.resize(support.menu.unit.size());
+    for(int i=0;i<support.menu.unitCount;++i) {
+        const wchar_t* key=support.menu.unit[i].key;
         if(!key || !*key)continue;
         for(int c=0;c<SupportCallCount();++c)
             if(const wchar_t* k=SupportCallKey(c);k && _wcsicmp(k,key)==0){unitCatalog[i]=c;break;}
@@ -790,7 +795,7 @@ void FillRoom() noexcept {
     rv::Compose(m,n,names,classes,lines,warn,nl,go,roomWords,&roomPanel);
     const hostcfg::SupportRules r=SupportRulesInEffect();
     wchar_t disabled[rv::kRulesCap]{};
-    for(int i=0;i<support.menu.unitCount && i<rm::kMostUnits;++i){
+    for(int i=0;i<support.menu.unitCount;++i){
         const int c=unitCatalog[i];
         const wchar_t* label=support.menu.unit[i].label;
         if(c<0 || hostcfg::SupportCallable(r,c) || !label || !*label)continue;
@@ -1037,6 +1042,7 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
         weaponsGame.built=wequip::BuildCatalog(&weaponCatalog);
     } catch(...) { weaponsGame.built=false; }
     if(!weaponsGame.built)Log("ARMORY the weapons page: the weapon table is not loaded (or weapon_equip is off)");
+    requestownership::RefreshConfiguredRequests();
     weaponsPage.Attach(&weaponsGame,&weaponCatalog,&weaponTexts);
     weaponsPage.SetFavourites(ReadWeaponFavourites());
     weaponView.Attach(&weaponsPage,&weaponViewWords,previewOn);

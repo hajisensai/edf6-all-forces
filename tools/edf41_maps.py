@@ -361,7 +361,7 @@ def install(root: str, root41: str | None, say: Callable[[str], None] = print, *
         for rel, data in files.items():
             if ledger.key(rel) in set(led.owned_by(OWNER)) and sha256_file(led.disk(rel)) == sha256(data):
                 continue
-            written.append(led.put(OWNER, rel, data))
+            led.put(OWNER, rel, data, written=written)
         del files
         stamp[name] = {'version': VERSION, 'source': source, 'material_compat': material_compat,
                        'material_shaders': material_shaders}

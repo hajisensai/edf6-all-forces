@@ -14,6 +14,7 @@
 #include "config.h"
 #include "edf_layout.h"
 #include "loadtime_logic.h"
+#include "weapon_load_activity.h"
 #include "memory.h"
 #include "plugin_log.h"
 #include "worldmap.h"
@@ -111,6 +112,8 @@ PathView ViewPath(const void* str) noexcept {
 }
 
 template<std::size_t I> std::uintptr_t __fastcall Load(void* thread,const void* path,int kind,int group) {
+    const PathView v=ViewPath(path);
+    const weaponload::Active active(v.s,v.n);
     if(!probing.load(std::memory_order_relaxed))return nextLoad[I](thread,path,kind,group);
     const LONGLONG outer=childTicks;
     childTicks=0;
@@ -119,7 +122,6 @@ template<std::size_t I> std::uintptr_t __fastcall Load(void* thread,const void* 
     const LONGLONG whole=Qpc()-start;
     const LONGLONG own=whole>childTicks ? whole-childTicks : 0;
     childTicks=outer+whole;
-    const PathView v=ViewPath(path);
     char ext[kExtChars];
     ExtensionOf(v.s ? v.s : L"",v.n,ext);
     AcquireSRWLockExclusive(&workLock);
@@ -172,8 +174,10 @@ bool InstallProbe() noexcept {
     if(!read){Log("LOADTIME the resource workers' load not as read: no per-kind times");return false;}
     const int done=Redirect(kLoadCalls,kLoad,kLoadHooks,nextLoad);
     // a site left stock only loses its loads from the totals; a half patch is logged above
-    probing.store(done==static_cast<int>(std::size(kLoadCalls)),std::memory_order_relaxed);
-    return probing.load(std::memory_order_relaxed);
+    const bool all=done==static_cast<int>(std::size(kLoadCalls));
+    weaponload::allSites.store(all);
+    probing.store(all && Cfg().loadTimeProbe,std::memory_order_relaxed);
+    return all;
 }
 
 // ---- the caches line ----
@@ -299,10 +303,11 @@ bool Install() noexcept {
     const auto& c=Cfg();
     if(!c.enabled){Log("HOOK loadtime off (Enabled=0)");return false;}
     const bool fix=c.shaderCacheKeyFix && InstallKeyFix();
-    const bool probe=c.loadTimeProbe && InstallProbe();
+    const bool workers=InstallProbe();  // NPC arms need the recursive load scopes even with timings off.
+    const bool probe=workers && c.loadTimeProbe;
     Log("HOOK loadtime key fix=%d/4%s probe=%d%s",keyFix,c.shaderCacheKeyFix ? "" : " (ShaderCacheKeyFix=0)",probe ? 1 : 0,
         c.loadTimeProbe ? "" : " (LoadTimeProbe=0)");
-    return fix || probe;
+    return fix || workers;
 }
 
 void SceneReleased() noexcept {

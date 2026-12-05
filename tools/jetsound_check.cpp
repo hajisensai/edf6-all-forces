@@ -19,6 +19,8 @@ ULONGLONG nowMs=1000,nowFrame=60;
 crew::Config config{};
 crew::jetsound::State flight{};
 bool playerState=false,npcState=false,occupied=false,leverHeard=false;
+float vehicleMark=0.0f;
+int lastCue=-1;
 crew::jetsound::Lever heardLever{};
 crew::jet::Jet npc{};
 // The voices open (by loop index) and what each was last set to: the engine's level is their sum.
@@ -48,6 +50,7 @@ ULONGLONG GameMs() noexcept {return nowMs;}
 ULONGLONG GameFrame() noexcept {return nowFrame;}
 void Log(const char*,...) noexcept {}
 PluginBody BodyOf(const void*) noexcept {return PluginBody::jet;}
+float BodyMark(const void*) noexcept {return vehicleMark;}
 bool IsStoreWeapon(const unsigned char*) noexcept {return false;}
 namespace jetsound {
 bool PlayerState(const unsigned char*,State* out) noexcept {*out=flight;return playerState;}
@@ -58,6 +61,7 @@ Jet* FindJet(const unsigned char*) noexcept {if(jetFaults)RaiseFault();return np
 }
 namespace audio {
 bool Start() noexcept {return true;}
+void PlayOnce(int clip,const Heard&) noexcept {++shots;lastCue=clip;}
 int OpenWtLoop(int group) noexcept {
     if(::Open()>=pool)return -1;
     for(int i=0;i<256;++i)if(!used[i]){used[i]=true;groupOf[i]=group;lastSet[i]=Heard{};++opens;return i;}
@@ -68,6 +72,7 @@ int OpenWtOnce(int group,int) noexcept {
     if(i>=0){++onces;if(group>=0 && group<crew::wt::kCount)++oncesOf[group];}
     return i;
 }
+int OpenLoop(int clip) noexcept {return OpenWtLoop(-clip-1);}
 float WtSeconds(int,int) noexcept {return 2.0f;}
 void CloseLoop(int i) noexcept {if(i<0 || !used[i])return;used[i]=false;++closes;if(faultPending)++closesBeforeUnwind;}
 void SetLoop(int i,const Heard& h) noexcept {if(setFaults)RaiseFault();++sets;if(i>=0)lastSet[i]=h;}
@@ -376,6 +381,22 @@ int main() {
     const auto fast=jetsound::For({true,true,false,false,1.0f,150.0f});
     const auto taxi=jetsound::For({true,true,false,false,0.1f,3.0f});
     Check(fast.power>taxi.power && fast.power==1.0f,"engine load still follows throttle and flight speed");
+    ResetJetSound();playerState=true;occupied=true;flight={false,true,false,false,0.9f,50.0f};
+    vehicleMark=jet::Row(jet::Body::arsenalCarrier).mark;
+    for(int i=0;i<120;++i)frameOn();
+    Check(OpenOf(-audio::kClipArsenalProps-1)==1 && rows[0]->s.spool.wep==0.0f,"Arsenal Bird uses its propellers");
+    vehicleMark=jet::Row(jet::Body::m101Drone).mark;
+    for(int i=0;i<120;++i)frameOn();
+    Check(OpenOf(-audio::kClipM101Fan-1)==1 && OpenOf(-audio::kClipArsenalProps-1)==0,"MQ-101 uses its fan");
+    const float docking[3]{};
+    jet::ArsenalDockSound(docking,false);
+    Check(lastCue==audio::kClipArsenalRelease,"the bay release plays its cue");
+    jet::ArsenalDockSound(docking,true);
+    Check(lastCue==audio::kClipArsenalCapture,"capture plays the locking cue");
+    const float orbit[3]={600.0f,300.0f,0.0f};
+    jet::ArsenalDockSound(orbit,false);
+    Check(lastCue==audio::kClipArsenalRelease,"release is audible from the middle of the carrier's patrol orbit");
+    vehicleMark=0.0f;
     // A fault: the filter only decides, the voices are dealt with after the stack unwinds (never inside the call that
     // faulted). One in the game's memory: the sound voices are closed.
     ResetJetSound();broken=false;npcState=false;playerState=true;occupied=true;flight={false,true,false,false,0.5f,100.0f};

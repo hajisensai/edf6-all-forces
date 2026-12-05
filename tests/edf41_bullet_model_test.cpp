@@ -56,6 +56,30 @@ int main() {
     Counts dead{0,2},weak{1,0};
     Check(!Retain(dead) && dead.at0==0 && dead.at4==2,"a dead block is not retained, untouched");
     Check(!Retain(weak) && weak.at0==1 && weak.at4==0,"a block with no weak count is not retained");
+    // Two simultaneous projectiles using one resource receive separate mutable poses and reference blocks.
+    int created=0,freed=0;
+    auto alloc=[&](std::size_t size) {++created;return ::operator new(size);};
+    auto release=[&](void* p,std::size_t) {++freed;::operator delete(p);};
+    const int asset=42;
+    auto ctor=[](void* pose){Check(*static_cast<unsigned char*>(pose)==0,"new pose is zeroed before construction");};
+    auto bind=[&](void* pose){*static_cast<const int**>(pose)=&asset;};
+    auto prepare=[&](ModelRef& ref){return MakePose(reinterpret_cast<unsigned char*>(&ref),alloc,release,ctor,bind);};
+    ModelRef first{},second{};
+    Check(prepare(first) && prepare(second),"both pose requests succeed");
+    Check(first.owner!=second.owner && first.pose!=second.pose && first.owner->pose==first.pose &&
+          second.owner->pose==second.pose,"each shot owns its pose");
+    Check(first.owner->strong==1 && first.owner->weak==1 && *static_cast<const int**>(first.pose)==&asset,
+          "the initial owner is the InitParam, bound to the shared resource");
+    auto drop=[&](ModelRef& ref){release(ref.pose,0xC0);release(ref.owner,sizeof(ModelOwner));ref={};};
+    drop(first);drop(second);
+    ModelRef failed{};
+    auto failControl=[&](std::size_t size)->void* {if(size==sizeof(ModelOwner))throw std::bad_alloc();return alloc(size);};
+    Check(!MakePose(reinterpret_cast<unsigned char*>(&failed),failControl,release,ctor,bind) && !failed.owner &&
+          created==freed,"failed control allocation frees the unconstructed pose");
+    Check(!MakePose(reinterpret_cast<unsigned char*>(&failed),alloc,release,ctor,[](void*){throw std::bad_alloc();}) &&
+          failed.owner && failed.owner->pose==failed.pose,"bind failure leaves the pair owned by the InitParam");
+    drop(failed);
+    Check(created==freed,"all fixture allocations released");
     std::printf("edf41_bullet_model_test: %d checks passed\n",checks);
     return 0;
 }

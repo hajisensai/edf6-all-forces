@@ -61,8 +61,12 @@ def context(generator: str, module: str | None = None, **extra: Any) -> dict[str
     module when not tools/make_<generator>.py, buildcache.RECIPE_MODULES') runs, and `extra`."""
     if generator not in _CONTEXT:
         import coderecipe   # not buildcache: it names every generator (see coderecipe)
+        env = coderecipe.environment()
+        if generator == 'map_underlay':
+            import shapely
+            env = {**env, 'shapely': shapely.__version__, 'geos': shapely.geos_version_string}
         _CONTEXT[generator] = {'recipe': coderecipe.recipe(generator, module or 'make_' + generator),
-                               'environment': coderecipe.environment()}
+                               'environment': env}
     return {'version': VERSION, 'generator': generator, **_CONTEXT[generator], **extra}
 
 
@@ -181,13 +185,15 @@ class Memo:
             trim(self.dir.parent, CAP_BYTES)
 
 
-def stock_sha(archive: str, rel: str, where: list[int], read: Callable[[], bytes | None]) -> str | None:
+def stock_sha(archive: str, rel: str, where: list[int], read: Callable[[], bytes | None],
+              measured: str | None = None) -> str | None:
     """The sha256 of stock file `rel` ('MAP/<name>') of `archive` (what `read()` gives; `where`: its offset and sizes
     there), remembered under the archive's identity as pylib/buildcache.inputs names it (its path, size, mtime and
     ctime: what decides a build cache group's stock input) and that place: a lookup of the memo asks the hash of every
     stock file a build read, and reading and decompressing them out of the archive was a third of a reinstall's
     underlay step (2026-12-02). Another archive (a game update) is a miss: read and hashed again. One small file a key,
-    never rewritten (the first writer wins: two processes store the same hash)."""
+    never rewritten (the first writer wins: two processes store the same hash). `measured` is the digest of this
+    member already read by a cold build, so recording it needs no second read."""
     st = os.stat(archive)
     key = {'archive': [os.path.normcase(os.path.abspath(archive)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, *where],
            'file': rel.upper()}
@@ -196,10 +202,12 @@ def stock_sha(archive: str, rel: str, where: list[int], read: Callable[[], bytes
         got = json.loads(path.read_text(encoding='utf-8'))
         if got.get('key') == key and isinstance(got.get('sha'), str):
             return got['sha']
-    data = read()
-    if data is None:
-        return None
-    sha = sha256(data)
+    sha = measured
+    if sha is None:
+        data = read()
+        if data is None:
+            return None
+        sha = sha256(data)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=path.name + '.', suffix='.tmp', dir=path.parent)
     try:

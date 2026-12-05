@@ -310,6 +310,7 @@ inline std::vector<Line> BuildList(const Catalog& c,const Loadout& l,const Filte
         for(const std::uint32_t ei:ser.entries){
             const Entry& e=c.entries[ei];
             const bool own=l.owned && l.owned(e.row);
+            if(!own && (e.flags&kRowCustomRequest))continue;  // inactive backing rows never appear, including Show Unowned
             const bool fav=l.favourites.count(std::wstring(e.Id()))!=0;
             if(!own && !f.showUnowned && e.row!=here)continue;
             if(f.favouritesOnly && !fav)continue;

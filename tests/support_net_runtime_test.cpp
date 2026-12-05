@@ -191,6 +191,10 @@ plugin_net::Channel ZwRingGunNetChannel() noexcept {
 }
 // The terrain destruction's craters (terrain_destruct.cpp): TDIG messages, not under test here.
 bool ReceiveTerrainDestruct(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel BuildingNetChannel() noexcept {
+    plugin_net::Channel c;c.name="building structure";c.magic=0x444c5542;c.version=1;
+    c.minSize=32;c.maxSize=1024;c.receive=&ReceiveTerrainDestruct;return c;
+}
 plugin_net::Channel TerrainDestructNetChannel() noexcept {
     plugin_net::Channel c;c.name="terrain destruct";c.magic=0x47494454u;c.version=2;
     c.minSize=24;c.maxSize=1024;c.receive=&ReceiveTerrainDestruct;return c;

@@ -195,6 +195,13 @@ def is_full(path: str) -> bool:
     return path not in GENERATED_LABELS and any(_match(p, path) for p in FULL)
 
 
+def full_change(changed: list[str]) -> str | None:
+    full = [name for name in changed if is_full(name)]
+    if not full:
+        return None
+    return f'{full[0]} changed' + (f' (and {len(full) - 1} more)' if len(full) > 1 else '')
+
+
 def owner(path: str) -> str:
     for name, _, patterns in DOMAINS:
         if any(_match(p, path) for p in patterns):
@@ -464,6 +471,10 @@ class Repo:
         inc = re.compile(r'#\s*include\s*"([^"]+)"')
         seen: set[str] = set()
         todo = list(own)
+        # A tiny executable entry may link a fixture as an OBJECT library. Inspect that fixture's
+        # test sources for data paths too, just as when it was compiled directly into the executable.
+        todo.extend(f for f in self.compiles.get(target.lower(), ())
+                    if f.startswith(('tests/', 'tools/')) and f.endswith('.cpp'))
         while todo:
             f = todo.pop()
             if f in seen or f not in self.fileset:
@@ -1456,8 +1467,7 @@ def select_files(changed: list[str], deps: dict, cpp: tuple[dict, dict] = ({}, {
     change falls in (changed_names): a selftest test runs when it uses one; None: every test depending on selftest.py.
     {'full': why or None, 'domains': {domain: [files]}, 'ctest': [names], 'selftest': [names]}."""
     files, links = cpp
-    full = [f for f in changed if is_full(f)]
-    why = f'{full[0]} changed' + (f' (and {len(full) - 1} more)' if len(full) > 1 else '') if full else cmake[1]
+    why = full_change(changed) or cmake[1]
     hit: dict[str, list[str]] = {}
     for f in changed:
         if not is_full(f):

@@ -120,9 +120,11 @@ void Overflow() {
     Check(b->sources==kSources && b->targets==kTargets,"the tables full",b->sources,b->targets);
     Check(SameName(b->source[kSources-2].name,L"other") && SameName(b->target[kTargets-1].name,L"other"),"their last rows: other");
     Check(b->source[kSources-2].side==Side::ally && b->source[kSources-1].side==Side::enemy,"a friendly other and an enemy other source");
-    Check(b->target[kTargets-2].group==Group::ally && b->target[kTargets-1].group==Group::enemy,"a friendly other and an enemy other target");
+    Check(b->target[kTargets-3].group==Group::ally && b->target[kTargets-2].group==Group::neutral &&
+          b->target[kTargets-1].group==Group::enemy,"distinct overflow rows for friendly, neutral and enemy targets");
     Check(b->source[kSources-2].hits>0 && b->source[kSources-1].hits==0,"my overflow in the friendly other only");
-    Check(b->target[kTargets-1].hits>0 && b->target[kTargets-2].hits==0,"enemies' overflow in the enemy other only");
+    Check(b->target[kTargets-1].hits>0 && b->target[kTargets-2].hits==0 && b->target[kTargets-3].hits==0,
+          "enemies' overflow in the enemy other only");
     float sum=0.0f,targets=0.0f,cells=0.0f;
     for(int s=0;s<b->sources;++s){sum+=b->source[s].damage;for(int t=0;t<b->targets;++t)cells+=b->cell[s][t].damage;}
     for(int t=0;t<b->targets;++t)targets+=b->target[t].damage;
@@ -330,16 +332,23 @@ void Neutrals() {
     float ff=0.0f,dealt=0.0f;
     for(int c=0;c<b->time.used;++c){for(const float v:b->time.friendlyFire[c])ff+=v;for(const float v:b->time.dealt[c])dealt+=v;}
     Check(Near(ff,50.0f) && Near(dealt,300.0f),"the timeline's totals leave it out",ff,dealt);
-    // a full target table: the neutral overflow goes to the friendly "other" row, not the enemies'
+    // Hit all three kinds once the target table is full; the weapon's HUD breakdown must agree with the totals.
     Clear(*b);
-    for(int i=0;i<kTargets;++i) {
+    for(int i=0;i<kNamedRows;++i) {
         wchar_t name[16];
         swprintf_s(name,L"n%d",i);
-        Add(*b,Shot(Side::me,L"Rifle",Group::neutral,name,1.0f,false,100),L"other");
+        Add(*b,Shot(Side::me,L"Pistol",Group::neutral,name,1.0f,false,100),L"other");
     }
-    Check(b->target[kTargets-2].group==Group::ally && b->target[kTargets-1].group==Group::enemy && Near(b->target[kTargets-2].damage,2.0f) &&
-          Near(b->target[kTargets-1].damage,0.0f),"neutral overflow in the friendly other row");
-    Check(Near(b->dealt[static_cast<int>(Side::me)],0.0f) && Near(b->friendlyFire[static_cast<int>(Side::me)],0.0f),"...and in no total");
+    Add(*b,Shot(Side::me,L"Rifle",Group::neutral,L"Unknown",7.0f,false,110),L"other");
+    Add(*b,Shot(Side::me,L"Rifle",Group::vehicle,L"Tank",3.0f,false,120),L"other");
+    Add(*b,Shot(Side::me,L"Rifle",Group::enemy,L"Ant",11.0f,false,130),L"other");
+    Add(*b,Shot(Side::me,L"Rifle",Group::neutral,L"Civilian",6.0f,false,140),L"other");
+    Check(b->targets==kTargets && b->target[kTargets-2].group==Group::neutral &&
+          Near(b->target[kTargets-2].damage,13.0f),"neutral targets share their own overflow row");
+    Check(Near(RowSum(*b,1,Neutral).damage,13.0f) && Near(RowSum(*b,1,Enemy).damage,11.0f) &&
+          Near(RowSum(*b,1,[](Group g){return Friendly(g);}).damage,3.0f),"weapon breakdown splits mixed overflow");
+    Check(Near(b->dealt[static_cast<int>(Side::me)],11.0f) && Near(b->friendlyFire[static_cast<int>(Side::me)],3.0f),
+          "neutral overflow in neither global total");
 }
 
 int main() {

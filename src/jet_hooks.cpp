@@ -13,10 +13,57 @@
 #include "netprobe.h"
 #include "shield.h"
 #include "sidecar.h"
+#include "vehicle_empty_weapon.h"
 
 namespace crew {
 namespace jet {
 namespace {
+// An M101 has no soldier in its seat. VehicleBase switches that seat's guns off, and
+// Weapon_VehicleShoot also refuses a shot when the 506's operator lookup returns null.
+// Its carrier's current pilot operates its two nose guns. Keep the native 506 trigger,
+// ammunition, muzzle, team and replication paths intact.
+using WeaponUserFn=const void*(__fastcall*)(void*,const void*);
+WeaponUserFn stockDroneUser=nullptr;
+bool M101Gun(const unsigned char* v,const void* weapon) noexcept {
+    if(!Cfg().enabled || !Cfg().jetPilot || !v || BodyMark(v)!=Row(Body::m101Drone).mark ||
+       v[kDead] || !SeatCount(v))return false;
+    const auto seat=SeatAt(const_cast<unsigned char*>(v),0);
+    if(SeatRider(seat)!=Rider::none)return false;
+    const auto holders=At<unsigned char* const*>(seat,0xC8);
+    const auto n=At<std::uint64_t>(seat,0xD8);
+    if(n<2 || !Readable(holders,2*sizeof(*holders)))return false;
+    for(unsigned i=0;i<2;++i)
+        if(Readable(holders[i],0x18) && At<const void*>(holders[i],0x10)==weapon)return true;
+    return false;
+}
+const void* CarrierPilot(const unsigned char* v) noexcept {
+    const Jet* drone=FindJet(v);
+    if(!drone || !drone->launched || drone->supportPending || drone->reap)return nullptr;
+    const Jet* carrier=MotherOf(*drone);
+    if(!carrier || carrier->role!=Role::arsenal || !SeatCount(carrier->Vehicle()))return nullptr;
+    const auto seat=SeatAt(carrier->Vehicle(),0);
+    return edf::LivingSoldierInSeat(image,seat) ? At<const unsigned char*>(seat,kSeatRider)+0x120 : nullptr;
+}
+const void* RemoteGunOperator(const void* weapon) noexcept {
+    if(!weapon)return nullptr;
+    const auto v=At<const unsigned char*>(weapon,0x120);
+    return M101Gun(v,weapon) ? CarrierPilot(v) : nullptr;
+}
+const void* __fastcall DroneWeaponUser(void* iface,const void* weapon) {
+    const auto v=static_cast<const unsigned char*>(iface)-0x120;
+    if(M101Gun(v,weapon))return CarrierPilot(v);
+    return stockDroneUser(iface,weapon);
+}
+bool InstallDroneGuns() noexcept {
+    constexpr unsigned char fireGate[]={0xff,0x50,0x58,0x48,0x85,0xc0,0x0f,0x84,0x92,0,0,0};
+    auto slot=reinterpret_cast<void**>(image+0x17DB498);   // 506 interface +0x120, slot 11
+    if(*slot!=image+0x62D950 || !Matches(0x690C0E,fireGate,sizeof(fireGate)) || !emptyweapon::Install())return false;
+    void* previous=nullptr;
+    if(!edf::ChainVtableSlot(slot,reinterpret_cast<void*>(&DroneWeaponUser),&previous))return false;
+    stockDroneUser=reinterpret_cast<WeaponUserFn>(previous);
+    emptyweapon::droneOperator=&RemoteGunOperator;
+    return true;
+}
 // Flights (docs/bullet-pass-re.md): the jets a mission places are one flight; launched jets from one
 // source (an Air Raider's call, a mission's strike) within a short time of the last are one (jet_spawn.cpp
 // FlightFor), a carrier's drones are its. A jet's rounds pass through the other jets of its flight: the
@@ -279,6 +326,15 @@ bool HooksOk() noexcept { return hooksOk; }
 
 using namespace jet;
 
+std::uint64_t M101PassOfGun(const unsigned char* weapon,const void** vehicle) noexcept {
+    const auto v=At<const unsigned char*>(weapon,0x120);
+    if(!M101Gun(v,weapon))return 0;
+    const Jet* drone=FindJet(v);
+    if(!drone || !drone->drone.observation.active)return 0;
+    *vehicle=v;
+    return drone->drone.observation.start;
+}
+
 bool SidecarBulletHooked() noexcept { return jet::PassThrough(); }
 
 void HullBodies(int slot,const unsigned char* v) noexcept {
@@ -348,6 +404,7 @@ bool InstallJets() noexcept {
         const bool bay=InstallBay(spawn);
         const bool dolls=spawn && InstallDolls();
         const bool farOn=InstallFarRender();
+        Log("HOOK M101 carrier-operated guns=%d",InstallDroneGuns());
         Log("HOOK jets physics=%d spawn=%d bay=%d wingmenPass=%d dolls=%d farRender=%d",hooksOk,spawn,bay,passOk,dolls,farOn);
         return hooksOk;
     } __except(FaultLog("JET install",GetExceptionInformation())){return false;}

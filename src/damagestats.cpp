@@ -20,6 +20,7 @@
 #include "seats.h"
 #include "playarea.h"
 #include "damagestats.h"
+#include "jet.h"
 #include "dmgnum.h"
 #include "edf/host.h"
 #include "edf/patch.h"
@@ -168,7 +169,8 @@ dmgstat::Group GroupOf(unsigned char* o,std::int32_t team,wchar_t* name,std::siz
 
 // --- The rounds' tags (the game thread's; under tagLock all the same, should a fire run elsewhere) ---
 struct Tag { const unsigned char* round; const void* vtable; const void* owner; std::uint64_t seq; dmgstat::Side side;
-             wchar_t name[dmgstat::kNameLen]; const unsigned char* weapon; };
+             wchar_t name[dmgstat::kNameLen]; const unsigned char* weapon;
+             const void* drone; std::uint64_t dronePass; };
 constexpr int kTags=4096;   // two ways per hash: a round lives a few seconds at most, a few hundred in flight
 LazyRows<Tag,kTags> tags;   // heap from the first tagged round (plugin_image_size_guard: no image table)
 std::uint64_t tagSeq=0;   // the fires so far: a pair's older tag is the one replaced
@@ -188,7 +190,8 @@ const unsigned char* WeaponOfParam(const unsigned char* param) noexcept {
 void TagRound(unsigned char* round,const unsigned char* param) noexcept {
     const unsigned char* w=WeaponOfParam(param);
     if(!w || !Readable(round,kRoundOwnerCtrl+8))return;
-    Tag t{round,At<const void*>(round,0),At<const void*>(round,kRoundOwner),0,dmgstat::Side::ally,{},w};
+    Tag t{round,At<const void*>(round,0),At<const void*>(round,kRoundOwner),0,dmgstat::Side::ally,{},w,nullptr,0};
+    if(Cfg().debug)t.dronePass=M101PassOfGun(w,&t.drone);
     const auto owner=At<unsigned char*>(round,kRoundOwner);
     if(owner && Readable(owner,kTeam+4))t.side=EnemyTeam(At<std::int32_t>(owner,kTeam)) ? dmgstat::Side::enemy : SideOf(owner,w);
     WeaponName(w,t.name,dmgstat::kNameLen);
@@ -284,7 +287,12 @@ void Record(unsigned char* obj,const unsigned char* gdi,float hpBefore,bool dead
         Tag tag;
         int named=0;   // 0 tag, 1 a friendly attacker, 2 an enemy, 3 the world
         const unsigned char* settling=Source();
-        if(settling && TagOf(settling,attacker,&tag)){side=tag.side;wcscpy_s(source,tag.name);}
+        if(settling && TagOf(settling,attacker,&tag)){
+            side=tag.side;wcscpy_s(source,tag.name);
+            if(tag.dronePass && change>0 && !deadBefore && EnemyTeam(At<std::int32_t>(obj,kTeam)))
+                Log("JET v=%p M101 gun hit passStart=%llu target=%p before=%.1f after=%.1f attacker=%p",
+                    tag.drone,static_cast<unsigned long long>(tag.dronePass),obj,hpBefore,hp,attacker);
+        }
         else if(!attacker && (team<0 || team>=kMostTeams)) {   // nobody's and no side's: a mission script's blast, the world
             named=3;
             side=dmgstat::Side::world;

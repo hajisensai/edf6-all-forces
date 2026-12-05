@@ -525,7 +525,7 @@ static void TestIniPath(wchar_t (&path)[MAX_PATH],const wchar_t* stem) {
     wchar_t dir[MAX_PATH];GetTempPathW(MAX_PATH,dir);
     swprintf_s(path,L"%ls%ls_%lu.ini",dir,stem,static_cast<unsigned long>(GetCurrentProcessId()));
 }
-int main() {
+int RunSupportDispatch() {
     using namespace crew;
     int checks=0;const auto check=[&](bool condition,const char* why){++checks;if(!condition){std::fprintf(stderr,"FAIL %s\n",why);std::exit(1);}};
     float target[3]={0,0,0};wchar_t note[128];

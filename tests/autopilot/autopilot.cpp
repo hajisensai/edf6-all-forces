@@ -37,6 +37,7 @@
 #include <psapi.h>
 #include <intrin.h>
 #include <cstdio>
+#include <charconv>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdlib>
@@ -50,6 +51,7 @@
 #include "edf/memory.h"
 #include "edf/patch.h"
 #include "airdrop_probe.h"
+#include "building_probe.h"
 #include "wdenergy_probe.h"
 #include "hector_probe.h"
 #include "plasma_probe.h"
@@ -641,15 +643,16 @@ int FindRangeMode(const unsigned char* gs,int content) noexcept {
 }
 
 // Mode `index`'s content id (-1: none, or unreadable): for the NEXT row, which pack the leg really runs in.
-LONG ModeContent(const unsigned char* gs,int index) noexcept {
+LONG ModeField(const unsigned char* gs,int index,std::size_t field) noexcept {
     __try {
         if(index<0 || static_cast<unsigned>(index)>=*reinterpret_cast<const unsigned*>(gs+kModeCount))return -1;
         const auto modes=*reinterpret_cast<unsigned char* const* const*>(gs+kModeArray);
         if(!modes[index])return -1;
         const auto cfg=*reinterpret_cast<const unsigned char* const*>(modes[index]+kModeCfg);
-        return *reinterpret_cast<const int*>(cfg+*reinterpret_cast<const int*>(cfg+8)+kItemContent);
+        return *reinterpret_cast<const int*>(cfg+*reinterpret_cast<const int*>(cfg+8)+field);
     } __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
 }
+LONG ModeContent(const unsigned char* gs,int index) noexcept { return ModeField(gs,index,kItemContent); }
 
 // "mission range" / "mission edf41:ROW": that pack's offline mode made current, as SetMode(int) does; false leaves the menu as
 // is.
@@ -783,6 +786,14 @@ void __fastcall WorldStep(void* app) {
     RunningStep();
     MushroomStep();
     CycleStep();
+    if(autopilot::BuildingShotPending()) {
+        auto* gs=*reinterpret_cast<unsigned char**>(image+kGlobalState);
+        void* mgr=MissionMgr();
+        const int mode=gs ? *reinterpret_cast<int*>(gs+kCurrentMode) : -1;
+        const bool offline=gs && mgr && reinterpret_cast<MissionRunningFn>(image+kMissionRunning)(mgr) &&
+            ModeContent(gs,mode)==0 && ModeField(gs,mode,kItemOnline)==0;
+        autopilot::BuildingShotStep(offline ? *reinterpret_cast<int*>(gs+kMissionRow) : -1,&Log);
+    }
 }
 
 // The cycle's hook (Application::OnWorldStepBegin's slot), once; false (and "<who> refused" logged) when EDF.dll's
@@ -961,11 +972,10 @@ LONG ReadPackContent(const wchar_t* key) noexcept {
 // row 0, "range:ROW" its row ROW (1.. the PvP presets: tools/make_edf5_campaign.py PVP_ROWS); "edf41:ROW" row ROW of the EDF4.1 story pack (EDF41Content), "edf41mp01:ROW" / "edf41mp02:ROW" of its
 // Mission Pack 1 / 2 (EDF41Content + 1 / + 2: the plugin's run of the three 4.1 packs); "edf5:ROW" row ROW of the EDF5
 // campaign's main pack (EDF5CampaignContent: its last mission M099 is row 109).
-void AskMission(const char* text) noexcept {
+bool AskMission(const char* text) noexcept {
     char name[32]{},mode[8]{};int difficulty=1;
     if(sscanf_s(text,"%*s %31s %d %7s",name,static_cast<unsigned>(sizeof(name)),&difficulty,mode,
-                static_cast<unsigned>(sizeof(mode)))<1)return;
-    stayInHq=!_stricmp(mode,"hq") ? 1 : 0;
+                static_cast<unsigned>(sizeof(mode)))<1)return false;
     const bool rangeRow=!_strnicmp(name,"range:",6);
     const bool range=rangeRow || !_stricmp(name,"range");
     // which of the 4.1 packs: -1 none, 0 the story, 1 / 2 its mission packs
@@ -973,9 +983,20 @@ void AskMission(const char* text) noexcept {
                     : !_strnicmp(name,"edf41mp02:",10) ? 2 : -1;
     const bool edf41=pack41>=0;
     const bool edf5=!_strnicmp(name,"edf5:",5);
-    const char* rowText=edf5 ? name+5 : pack41==0 ? name+6 : name+10;
-    const int row=rangeRow ? std::atoi(name+6) : range ? 0 : edf41 || edf5 ? std::atoi(rowText) : !_stricmp(name,"RM015") ? 13 : !_stricmp(name,"M001") ? 1
-                                                                                                    : std::atoi(name);
+    int row=0;
+    if(!_stricmp(name,"RM015"))row=13;
+    else if(!_stricmp(name,"M001"))row=1;
+    else if(!_stricmp(name,"RM034A"))row=62;
+    else if(!range || rangeRow) {
+        const char* start=rangeRow || edf41 || edf5 ? std::strchr(name,':')+1 : name;
+        const char* end=start+std::strlen(start);
+        const auto parsed=std::from_chars(start,end,row);
+        if(parsed.ec!=std::errc{} || parsed.ptr!=end || row<0) {
+            Log("MISSION refused: unknown mission or invalid row '%s'",name);
+            return false;
+        }
+    }
+    stayInHq=!_stricmp(mode,"hq") ? 1 : 0;
     missionDifficulty=difficulty<0 || difficulty>4 ? 1 : difficulty;
     const long first41=edf41 ? ReadPackContent(L"EDF41Content") : -1;
     rangeContent=range ? ReadPackContent(L"TestRangeContent") : edf41 ? (first41>0 ? first41+pack41 : first41)
@@ -986,6 +1007,7 @@ void AskMission(const char* text) noexcept {
         : pack41==1 ? "the EDF4.1 Mission Pack 1's" : pack41==2 ? "the EDF4.1 Mission Pack 2's" : "offline",row,missionDifficulty);
     if(range || edf41 || edf5)Log("MISSION the pack's content id %ld (EDF6VehicleCrew.ini %s)",rangeContent,
                                   range ? "TestRangeContent" : edf5 ? "EDF5CampaignContent" : "EDF41Content");
+    return true;
 }
 
 // "next <row|RM015|M001|range|edf41:ROW|...> [difficulty] [reboot]" (in a mission): leave it at once (the cycle's
@@ -1005,7 +1027,7 @@ void AskNext(const char* text) noexcept {
     if(!HookWorldStep("NEXT"))return;
     char ask[64]{};
     sprintf_s(ask,"mission %s %d",name,difficulty);
-    AskMission(ask);
+    if(!AskMission(ask))return;
     if(rangeContent==-1)rangeContent=kStockContent;   // a stock mission: the stock list's mode again
     cycleNext=1;
     cycleTotal=1;cycleLeft=0;cycleStayMs=0;cycleReboot=got>=3;cycleRebooting=0;
@@ -1049,6 +1071,12 @@ void RunCommand(const char* text) noexcept {
         const bool named=sscanf_s(text,"%*s %31s",what,static_cast<unsigned>(sizeof(what)))==1;
         if(named && !std::strcmp(what,"airdrop"))
             Log("PROBE airdrop installed=%d",autopilot::InstallAirdropProbe(image,&Log,&HoldKey));
+        else if(named && !std::strcmp(what,"building")) {
+            char stage[12]{};
+            bool ok=sscanf_s(text,"%*s %*s %11s",stage,static_cast<unsigned>(sizeof(stage)))==1 &&
+                    HookWorldStep("BUILDTEST") && autopilot::ArmBuildingShot(stage);
+            Log("BUILDTEST arm %s %d",stage,ok);
+        }
         else if(named && !std::strcmp(what,"wdenergy"))
             Log("PROBE wdenergy installed=%d",autopilot::InstallWdEnergyProbe(image,&Log));
         else if(named && !std::strcmp(what,"hector"))

@@ -186,6 +186,9 @@ bool InstallHud() noexcept {
         bool lang=CallsTo(0x963724,kLangGet) && CallsTo(0x96372E,kFontLoad);
         for(const auto& l:kLangSigs)lang=lang && Matches(l.rva,l.bytes,l.size);
         quadOk=quad;textOk=quad && text;uiOk=ui;langOk=lang;
+        // The stock text preparer's renderer-core +0x98, UTF-16 character and draw=true lookup.
+        static constexpr unsigned char primeArgs[]={0x41,0x0F,0xB7,0xD0,0x48,0x81,0xC1,0x98,0,0,0,0x41,0xB0,1};
+        mapGlyphsOk=textOk && Matches(kPrimeGlyph+0xF,primeArgs,sizeof(primeArgs));
         unsigned worldOff=0;
         for(const auto& w:kWorldTextSigs)if(!worldOff && !Matches(w.rva,w.bytes,w.size))worldOff=w.rva;
         worldTextOk=textOk && !worldOff;
@@ -676,7 +679,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         Line lines[kMaxLines]{};   // zeroed: no line is a world one unless WorldLabel made it so
         int at=0,shown=0;
         if(MapScreen(drawer,ctx,t,viewProj,width,height,s,lines,&at)) {   // the map view: its marks alone
-            if(t && textOk)DrawAll(*t,lines,at);
+            if(t && textOk){RememberMapText(*t,lines,at);DrawAll(*t,lines,at);}
             FreeText(text);
             return;
         }
@@ -684,6 +687,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         // still the map's, so the world marks (the impact rings, the turret's box, the vehicle HUD) would land on a
         // view they were not made for. Nothing, like the stock HUD (its switch held until the camera is back).
         if(MapOwnsView() && MapHidesStockHud(passCamera)){FreeText(text);return;}
+        if(t && mapGlyphsOk && Cfg().map)WarmMapText(*t);
         EnemyControlHud(drawer,ctx,t,width,height,s,lines,&at);
         const ULONGLONG now=GetTickCount64();
         const sightzoom::Kind sightKind=SightZoomView();

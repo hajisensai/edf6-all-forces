@@ -125,6 +125,44 @@ int main() {
     }
     // 2. Scene 5 m ahead (in front of the card): nothing drawn.
     const float z5=DepthFromViewZ(vp.proj,-5.0f);
+    // A scar reuses the same immutable ground triangles across views. Its exact scene depth burns, while
+    // a foreground surface or empty space at those pixels keeps its original colour.
+    {
+        using namespace crew::scars;
+        auto patch=std::make_shared<Patch>();
+        // A deeply subdivided leaf can put a visible triangle beyond the 16-bit index range.
+        patch->vertices.resize(65536);
+        patch->Add({{-3,-3,-10},0.6f});patch->Add({{3,-3,-10},0.6f});patch->Add({{0,3,-10},0.6f});
+        patch->indices={65536,65537,65538};
+        CHECK(Frustum(vp.view,vp.proj).Contains(*patch));
+        Patch away;away.Add({{200,0,-10},0.4f});
+        CHECK(!Frustum(vp.view,vp.proj).Contains(away));
+        Visible visible={patch};
+        vp.scars=&visible;
+        const float background[4]={1,1,1,0.25f};
+        const float z10=DepthFromViewZ(vp.proj,-10.f);
+        auto render=[&](float scene){
+            rig.context->ClearRenderTargetView(rig.rtv.Get(),background);
+            rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,scene,0);
+            bindNative();
+            CHECK(r.Draw(rig.context.Get(),rig.depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,vp,nullptr,0,&st));
+            return rig.Read();
+        };
+        px=render(z10);
+        CHECK(centre(px)[0]>0.2f && centre(px)[0]<0.7f && centre(px)[3]==0.25f && px[0]==1.f);
+        const auto first=patch->gpu;
+        CHECK(first);
+        CHECK(centre(render(z5))[0]==1.f && centre(render(1.f))[0]==1.f);
+        CHECK(render(z10)==px && first==patch->gpu);
+        auto sampled=std::make_shared<Patch>();
+        sampled->Add({{-3,-3,-10},-0.6f});sampled->Add({{3,-3,-10},-0.6f});sampled->Add({{0,3,-10},-0.6f});
+        sampled->indices={0,1,2};visible[0]=sampled;
+        // A slightly offset map collision surface still projects, while a vehicle in front wins.
+        CHECK(centre(render(DepthFromViewZ(vp.proj,-9.9f)))[0]<0.7f);
+        CHECK(centre(render(DepthFromViewZ(vp.proj,-9.0f)))[0]==1.f);
+        CHECK(centre(render(1.0f))[0]==1.f);
+        vp.scars=nullptr;
+    }
     rig.context->ClearRenderTargetView(rig.rtv.Get(),clear);
     rig.context->ClearDepthStencilView(rig.dsv.Get(),D3D11_CLEAR_DEPTH,z5,0);
     bindNative();
@@ -599,6 +637,43 @@ float4 ps(VO i):SV_Target{float4 c=tex.Sample(smp,i.uv.xy)*g_color*i.color;retur
             // Behind the scene (a wall 5 m ahead): hidden by the soft depth fade.
             px=drawShapes(set,clear,DepthFromViewZ(vp.proj,-5.0f));
             CHECK(centre(px)[0]<0.01f);
+        }
+        // The Tortuga shell is translucent at its front and stronger at grazing angles. From inside the
+        // dome a ray can still reach the far wall. An object in front of either intersection hides it.
+        {
+            ShapeSet set;
+            ShieldShell dome{};
+            dome.center[2]=-12.0f;dome.radius=4.0f;dome.env={kForever,0.0f,0.7f};
+            const auto shell=set.Add(dome);
+            set.Step(0.0f);
+            auto blue=[](const std::vector<float>& frame,int dx) {
+                return frame[((kSize/2-3)*kSize+kSize/2+dx)*4+2];
+            };
+            px=drawShapes(set,clear,1.0f);
+            const float face=blue(px,0),rim=blue(px,15);
+            const float grey[4]{0.5f,0.5f,0.5f,0.25f};
+            px=drawShapes(set,grey,1.0f);
+            const float transmitted=(blue(px,0)-face)/0.5f;
+            std::printf("shield face %.3f rim %.3f transmittance %.3f\n",face,rim,transmitted);
+            CHECK(face>0.001f && rim>face && transmitted>0.1f && transmitted<0.999f);
+            CHECK(blue(px,25)==0.5f && std::fabs(centre(px)[3]-0.25f)<1e-3f);
+            px=drawShapes(set,clear,DepthFromViewZ(vp.proj,-5.0f));
+            CHECK(blue(px,0)==0.0f && blue(px,15)==0.0f);
+
+            const float eye[3]{};
+            CHECK(set.Move(shell,eye));
+            px=drawShapes(set,clear,1.0f);
+            const float inside=blue(px,0);
+            CHECK(inside>0.001f);
+            px=drawShapes(set,clear,DepthFromViewZ(vp.proj,-2.0f));
+            CHECK(blue(px,0)==0.0f);
+
+            CHECK(set.Release(shell));set.Step(0.35f);
+            px=drawShapes(set,clear,1.0f);
+            CHECK(blue(px,0)>0.001f && blue(px,0)<inside*0.9f);
+            set.Step(0.36f);
+            std::vector<ShapePrim> expired;set.Build(expired);
+            CHECK(expired.empty());
         }
         // A beam across the view 10 m ahead: lit on its line, its core whiter than its edge.
         {

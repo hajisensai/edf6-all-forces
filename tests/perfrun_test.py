@@ -391,6 +391,30 @@ def pacing_note() -> None:
         check('Pacing: sync interval 1' in perf_report.report(d), 'report.md carries the pacing note under Frames')
 
 
+def plugin_work_rows() -> None:
+    with tempfile.TemporaryDirectory() as folder:
+        log = os.path.join(folder, 'vehiclecrew.log')
+        start = time.mktime((2026, 11, 7, 13, 0, 0, 0, 0, -1))
+        window = (start, start + 20)
+        fmt = c_format('src/modules.cpp', 'PERF PLUGIN')
+        with open(log, 'w', encoding='utf-8') as file:
+            for second, fields in [(1, ('walk', 'game', 99, 100., 1, 1)),
+                                   (6, ('walk', 'game', 5, 6., 2, 4)),
+                                   (16, ('walk', 'game', 0, 0., 8, 1)),
+                                   (16, ('walk', 'workers', 1, 1., 8, 1)),
+                                   (16, ('tick', 'JetSoundTick', 1, 2., 8, 1)),
+                                   (16, ('vehicle', 'JetSoundTick', 4, 7., 8, 1))]:
+                file.write(f'[13:00:{second:02d}.000] {fmt % fields}\n')
+        work = perf_report.read_plugin_work(log, window)
+        check(work == {('walk', 'game'): (5, 6., 10, 5), ('walk', 'workers'): (1, 1., 8, 1),
+                       ('tick', 'JetSoundTick'): (1, 2., 8, 1), ('vehicle', 'JetSoundTick'): (4, 7., 8, 1)},
+              'direct costs retain inactive frames, both entry passes and worker walks')
+        with open(os.path.join(folder, 'run.json'), 'w', encoding='utf-8') as file:
+            json.dump({'scenario': 'M001', 'warm': 30, 'windows': {'cpu': window}}, file)
+        check('| walk | game | 5 | 0.6000 | 1.2000 |' in perf_report.report(folder),
+              'perfrun reports weighted time per drawn frame and simulation step')
+
+
 def probe_parsing() -> None:
     """The measurement probes' rows (src/perf_probe.cpp, crew.cpp PerfTick) and their parsers (cpu-1, hitch-1, hitch-5,
     gpu-2, latency-2, net-1, cpu-11), the rows made from the plugin's own format strings."""
@@ -748,6 +772,40 @@ def drive_during() -> None:
           "drive.run's stay ends when `during` returns")
 
 
+def one_run_mission_ready() -> None:
+    import drive
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as d:
+        game = os.path.join(d, 'game')
+        os.makedirs(drive.plugins(game))
+        _, opts = perfrun.options(['M001', '--dll', 'installed'])
+        events = []
+
+        def launch(*args, **kwargs):
+            check(kwargs['extra'] == ('running',), 'one_run requests the actual mission entry')
+            kwargs['during']()
+            return 0
+
+        def ready(*args):
+            events.append('mission running')
+
+        def sampled(out, warm, cpu, stacks, interval, marks, pm):
+            events.append('warm-up')
+            marks['windows'] = {'cpu': [1, 2]}
+
+        with patch.object(drive, 'game_pids', return_value=[]), patch.object(drive, 'run', launch), \
+             patch.object(perfrun, 'wait_next', side_effect=ready) as wait, patch.object(perfrun, 'sample', sampled):
+            rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out'), None, opts)
+            check(rc == 0 and events == ['mission running', 'warm-up'], 'one_run warm-up follows mission entry')
+            wait.side_effect = None
+            wait.return_value = 'the mission failed to enter'
+            rc = perfrun.one_run(game, 'M001', os.path.join(d, 'failed'), None, opts)
+            with open(os.path.join(d, 'failed', 'run.json'), encoding='utf-8') as f:
+                record = json.load(f)
+            check(rc != 0 and 'windows' not in record and record['error'] == wait.return_value,
+                  'one_run records a failed entry without a sample')
+
+
 def ini_option() -> None:
     _, o = perfrun.options(['stress:1', '--ini', 'HavokMultithread=1', '--ini', 'Debug=0', '--dll', 'installed'])
     check(o['ini'] == ['HavokMultithread=1', 'Debug=0'], '--ini repeats, in order')
@@ -864,7 +922,7 @@ def outlived_runs() -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out'), None,
-                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False))
+                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False, leg_timeout=2))
         check(rc != 0 and 'perfrun.py --restore' in out.getvalue() and 'placed plugins' in out.getvalue(),
               'a stock mission the game outlived: not put back, said so, with the one command that does')
         with open(os.path.join(d, 'out', 'run.json'), encoding='utf-8') as f:
@@ -893,7 +951,7 @@ def outlived_runs() -> None:
         drive.run = late_exit
         with contextlib.redirect_stdout(io.StringIO()):
             rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out2'), None,
-                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False))
+                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False, leg_timeout=2))
         check(rc == 1 and calls == [('placed', game)], 'the game gone after drive.run: one_run puts back what is left')
         calls.clear()
         drive.restore_placed = lambda g: calls.append(('placed', g)) and False
@@ -901,7 +959,7 @@ def outlived_runs() -> None:
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc = perfrun.one_run(game, 'M001', os.path.join(d, 'out3'), None,
-                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False))
+                                 dict(warm=1.0, cpu=1, stacks=0, interval=2, difficulty=1, ini=[], shots=False, leg_timeout=2))
         check(rc == 1 and calls == [('placed', game)] and 'perfrun.py --restore' in out.getvalue(),
               'a placed file left over: the run fails, with the command that puts it back')
     finally:
@@ -1550,6 +1608,7 @@ outlived_runs()
 ini_option()
 scenarios()
 report_parsing()
+plugin_work_rows()
 probe_parsing()
 pacing_note()
 hitch_rows()
@@ -1558,6 +1617,7 @@ census_scaling()
 perfrun_probe_options()
 vanilla_names()
 drive_during()
+one_run_mission_ready()
 rewrite_files()
 legs_options()
 legs_logs()

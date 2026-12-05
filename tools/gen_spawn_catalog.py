@@ -139,8 +139,6 @@ def row_archives(row: catalog.Row, read: Callable[[str], bytes | None]) -> list[
     """The model archives `row`'s SGO names, through every SGO it names in turn (`read`: a Mods path's bytes as the
     game loads them, None when there is none). Raises when the row's own SGO cannot be read."""
     import sgo
-    if read(row.rel) is None:
-        raise FileNotFoundError(f'{row.sgo}: {row.rel} cannot be read (install the range / the installer\'s objects first)')
     seen: set[str] = set()
     found: set[str] = set()
     todo = [row.rel]
@@ -151,6 +149,8 @@ def row_archives(row: catalog.Row, read: Callable[[str], bytes | None]) -> list[
         seen.add(rel)
         data = read(rel)
         if data is None:
+            if rel == row.rel:
+                raise FileNotFoundError(f'{row.sgo}: {row.rel} cannot be read (install the range / the installer\'s objects first)')
             continue
         try:
             members = sgo.load(data=data)

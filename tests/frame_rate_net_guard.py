@@ -157,13 +157,18 @@ PLUGIN_SENDERS = {'barrage.cpp', 'floatgun.cpp', 'gravity_net.cpp', 'player_vehi
                   'blackhole.cpp',   # as ultimate.cpp: start / end once a show, a keep every kKeepMs (GetTickCount64)
                   'terrain_destruct.cpp',   # TerrainDestructTick (module tick kAfterHudPublish): an event a host blast
                                             # dug, the hash round every TerrainDestructHashSeconds (GetTickCount64)
+                  'building_sync.cpp',      # Guest polls from TerrainDestructTick at nextPoll; host replies only in Receive.
                   'zw_ringgun.cpp'}  # ZwRingGunTick from ZwVehicleGearTick (module tick kAfterHudPublish, SharedFrameTick:
                                      # once a logic frame); a shot a zwring::Fire clock step (kInterval logic frames) held
 senders = {n for n, t in src.items() if re.search(r'plugin_net::(Send|Broadcast|SendHost)\(', t)} - {'plugin_net.cpp'}
 check(senders == PLUGIN_SENDERS, f'plugin_net senders are the reviewed ones (new: check its driver; gone: drop it): '
       f'new {sorted(senders - PLUGIN_SENDERS)}, gone {sorted(PLUGIN_SENDERS - senders)}')
+building_ticks = sorted(n for n, t in src.items() if 'buildingnet::Tick(' in t)
+check(building_ticks == ['terrain_destruct.cpp'] and
+      'buildingnet::Tick(' in body(src['terrain_destruct.cpp'], r'\bTerrainDestructTick\s*\('),
+      f'building state polling is driven only by the terrain logic tick: {building_ticks}')
 ring = sorted(n for n, t in src.items() if re.search(r'(?<![\w:])ZwRingGunTick\(\);', t))
-check(ring == ['zw_vehicle_gear.cpp'] and re.search(r'\{TP::kAfterHudPublish,Id::kZwVehicleGear,&Call<&ZwVehicleGearTick>\}', src['module_table.h']),
+check(ring == ['zw_vehicle_gear.cpp'] and re.search(r'\{TP::kAfterHudPublish,Id::kZwVehicleGear,PROFILE_WRAPPED\(Call,ZwVehicleGearTick\)\}', src['module_table.h']),
       f'the V9 ring gun sends from the module tick only (ZwVehicleGearTick, SharedFrameTick): {ring}')
 PUMPERS = {'command_net.cpp', 'support_dispatch.cpp', 'support_net.cpp'}
 pumpers = {n for n, t in src.items() if re.search(r'(?<![\w:])SupportNetTick\(\);', t)}

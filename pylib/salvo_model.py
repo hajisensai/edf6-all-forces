@@ -31,6 +31,7 @@ Materials: the V505's hull material with the folder's maps, as the C-130's.
 from __future__ import annotations
 
 import json
+import math
 import os
 import struct
 from dataclasses import dataclass, replace
@@ -39,7 +40,7 @@ import c130_model
 import obj_model as om
 import texfile
 import texfile_accel
-from mdb import Mdb, Object, Rab, RabFile, bind_world, cmpl_compress, insert_member, mdb_read, mdb_write, mmul, rab_read, \
+from mdb import Mdb, Object, Rab, RabFile, bind_world, cmpl_compress, insert_member, inverse_affine, mdb_read, mdb_write, mmul, rab_read, \
     rab_write
 
 MODEL_SUBDIR = 'arsenal_bird'
@@ -81,6 +82,9 @@ PROP_BONES = tuple(f'ab_prop{k:02d}' for k in range(PROP_ENGINES * PROP_SETS))
 PROP_THIN = 1.7
 PROP_REACH = (2.5, 9.5)
 PROP_LINK = 7.5
+DOCK_BONE = 'ab_dock'
+DOCK_MATERIAL = 'ab_latches'
+M101_WINGS = ('m101_wing_neg', 'm101_wing_pos')
 # The M101's wings (the user, 2026-11-29: 「无人机甚至没展开」): the mod's mesh is AC7's stowed one, its outer wing panels
 # folded down and in under the body about hinges along z at its sides, the whole of it rolled a few degrees about z.
 # unfold_m101 rolls it back (its two hinges level) and swings each panel, with the pieces lying on it, about its hinge
@@ -142,7 +146,8 @@ def skeleton(name: str) -> list[tuple[str, str | None]]:
     """(bone, parent) in preorder: the V506's frame, then the hull (hardpoints: added after)."""
     hull = MODELS[name].hull
     out = [('mdl', None), (name, 'mdl'), ('globalSRT', 'mdl'), ('body', 'globalSRT'), (hull, 'body')]
-    return out + [(VLS_BONE, hull)] + [(b, hull) for b in PROP_BONES] if name == 'arsenal_bird' else out
+    moving = (VLS_BONE, *PROP_BONES, DOCK_BONE) if name == 'arsenal_bird' else M101_WINGS
+    return out + [(b, hull) for b in moving]
 
 
 def _blade(part: om.Part) -> tuple[float, float, float] | None:
@@ -200,7 +205,6 @@ def split_props(parts: list[om.Part]) -> tuple[list[om.Part], list[tuple[om.Part
 
 def _turned(part: om.Part, about: tuple[float, float], angle: float) -> om.Part:
     """`part` turned `angle` radians about the z axis through (x, y) `about`, positions and normals."""
-    import math
     c, s = math.cos(angle), math.sin(angle)
 
     def pos(p):  # noqa: ANN001, ANN202
@@ -212,11 +216,10 @@ def _turned(part: om.Part, about: tuple[float, float], angle: float) -> om.Part:
     return replace(part, verts=[replace(v, pos=pos(v.pos), normal=nrm(v.normal)) for v in part.verts])
 
 
-def unfold_m101(parts: list[om.Part]) -> list[om.Part]:
+def unfold_m101(parts: list[om.Part]) -> tuple[list[om.Part], dict[str, tuple[float, float, float, float]]]:
     """The M101's `parts` (the model folder's, in its space) with its wings out (M101_*): rolled level by its two
     hinges, each folded panel and the pieces on it turned about its hinge until it reaches straight out to its side.
     A model without exactly two folded panels, one each side, is not tools/prep_arsenal_bird.py's."""
-    import math
     import numpy as np
     pieces = [(c, k) for k, part in enumerate(parts) for c in om.components(part)]
 
@@ -239,9 +242,14 @@ def unfold_m101(parts: list[om.Part]) -> list[om.Part]:
     (lx, ly), (rx, ry) = panels[0][3], panels[1][3]
     roll = -math.atan2(ry - ly, rx - lx)
     _req(abs(math.degrees(roll)) < M101_ROLL, f'm101: its hinges {math.degrees(roll):.1f} degrees off level')
-    owner: dict[int, int] = {}
-    for j, (k, ctr, n, hinge) in enumerate(panels):
-        owner[k] = j
+    owner = {panel[0]: j for j, panel in enumerate(panels)}
+    hinges = {}
+    cr, sr = math.cos(roll), math.sin(roll)
+    for j, (_, ctr, n, hinge) in enumerate(panels):
+        x, y = hinge
+        opened = (0.0 if x > 0.0 else math.pi) - roll
+        angle = math.remainder(opened - math.atan2(ctr[1] - y, ctr[0] - x), math.tau)
+        hinges[M101_WINGS[j]] = (cr*x - sr*y, sr*x + cr*y, 0.0, angle)
         for i, (c, _n) in enumerate(pieces):
             if i in owner:
                 continue
@@ -249,14 +257,36 @@ def unfold_m101(parts: list[om.Part]) -> list[om.Part]:
             mid = P.mean(0)
             if np.abs((P - ctr) @ n).max() < M101_ON and math.hypot(mid[0] - hinge[0], mid[1] - hinge[1]) > M101_ROOT:
                 owner[i] = j
-    out: dict[int, list[om.Part]] = {}
+    out: dict[tuple[int, str], list[om.Part]] = {}
     for i, (c, at) in enumerate(pieces):
-        if i in owner:     # out to its side (+x or -x as it is once rolled level): the hinge -> panel's centre direction
-            _k, ctr, _nn, hinge = panels[owner[i]]
-            out_angle = (0.0 if hinge[0] > 0.0 else math.pi) - roll
-            c = _turned(c, hinge, out_angle - math.atan2(ctr[1] - hinge[1], ctr[0] - hinge[0]))
-        out.setdefault(at, []).append(_turned(c, (0.0, 0.0), roll))
-    return [om.merge(v, parts[k].name) for k, v in sorted(out.items())]
+        bone = 'm101'
+        if i in owner:
+            side = owner[i]
+            bone = M101_WINGS[side]
+            c = _turned(c, panels[side][3], hinges[bone][3])
+        out.setdefault((at, bone), []).append(_turned(c, (0.0, 0.0), roll))
+    return [om.merge(v, bone) for (_at, bone), v in sorted(out.items())], hinges
+
+
+def _dock_latches(parts: list[om.Part]) -> om.Part:
+    """Retractable clamps under each of the six port/starboard launch pairs, set against the local wing underside."""
+    import procmesh
+    rack = procmesh.Part(0)
+    points = [v.pos for p in parts for v in p.verts]
+    for x in (-90., -75., -60., -45., -30., -15., 15., 30., 45., 60., 75., 90.):
+        span = [p for p in points if abs(p[0]-x) < 2.5]
+        anchor = min(span, key=lambda p: abs(p[2]))
+        local = [p[1] for p in span if abs(p[2]-anchor[2]) < 3.0]
+        y, z = max(0.7, min(local) + 0.2), anchor[2]
+        procmesh.hard_box(rack, (x, y+0.15, z), (1.65, 0.32, 2.1), [])
+        for jaw in (-1.2, 1.2):
+            procmesh.hard_box(rack, (x+jaw, y-0.27, z), (0.29, 0.38, 1.7), [])
+    normals = [(0., 0., 0.)] * len(rack.pos)
+    for a, b, c in rack.tris:
+        n = om.norm(om.cross(tuple(rack.pos[b]-rack.pos[a]), tuple(rack.pos[c]-rack.pos[a])))
+        normals[a] = normals[b] = normals[c] = n
+    verts = [om.Vertex(tuple(p), n, u) for p, n, u in zip(rack.pos, normals, rack.uv)]
+    return om.Part(DOCK_BONE, DOCK_MATERIAL, verts, rack.tris)
 
 
 def skeleton_bones(name: str) -> int:
@@ -271,6 +301,13 @@ def _textures(folder: str, name: str, material: str, made: bool = True) -> tuple
     names = [f'{stem}_df.dds', f'{stem}_nm.dds', f'{stem}_rm.dds']
     if not made:
         return dict.fromkeys(names, b''), dict(zip(c130_model.BODY_SLOTS, names))
+    if material == DOCK_MATERIAL:
+        def solid(rgba):
+            return texfile.Image(4, 4, bytes(rgba) * 16)
+        layers = (texfile_accel.bc7_dds(solid((89, 96, 102, 255))),
+                  texfile_accel.bc5_normal_dds(solid((128, 128, 255, 255))),
+                  texfile_accel.dxt1_dds(solid((132, 98, 255, 255))))
+        return dict(zip(names, layers)), dict(zip(c130_model.BODY_SLOTS, names))
     rml = texfile.load_image(os.path.join(folder, f'{material}_rml.png'))
     px = bytearray(rml.rgba)
     px[2::4] = b'\xff' * (len(px) // 4)
@@ -297,11 +334,23 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
     names = [n for n, _ in bones]
     obj = om.read_obj(os.path.join(folder, f'{name}.obj'))
     parts = om.obj_parts(obj, om.Conversion(flip_v=True))
+    hinges = entry.get('wing_pivots', {}) if blender else {}
     if blender:
         count = sum(len(p.tris) for p in parts)
         _req(count == entry['polygons'], f'{name}: read {count} source triangles, expected {entry["polygons"]}')
     if spec.folded and not blender:
-        parts = unfold_m101(parts)
+        parts, hinges = unfold_m101(parts)
+    elif name == 'm101' and not hinges:
+        # The first Blender exports stored an open pose without the names of its wing groups.
+        hinges = {b: (x, 0.51, 0.0, math.copysign(math.radians(115.0), x))
+                  for b, x in zip(M101_WINGS, (-1.55, 1.55))}
+        def owner(points):
+            if max(p[0] for p in points) <= -1.45:
+                return M101_WINGS[0]
+            if min(p[0] for p in points) >= 1.45:
+                return M101_WINGS[1]
+            return name
+        parts = [replace(group, name=bone) for p in parts for bone, group in om.split_part(p, owner).items()]
     lo = min(v.pos[1] for p in parts for v in p.verts)
     xs = [v.pos[0] for p in parts for v in p.verts]
     zs = [v.pos[2] for p in parts for v in p.verts]
@@ -311,7 +360,11 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
     def moved(p):  # noqa: ANN001, ANN202 - om.Part
         return replace(p, verts=[replace(v, pos=tuple((v.pos[k] + shift[k]) * k_ for k in range(3))) for v in p.verts])
     prop_pivots = entry.get('prop_pivots', {}) if blender else {}
-    _req({p.name for p in parts} == {name, *prop_pivots}, f'{name}.obj: unexpected objects')
+    has_module = name == 'arsenal_bird' and bool(entry.get('moving_dock'))
+    expected = {name, *prop_pivots, *hinges}
+    if has_module:
+        expected.add(DOCK_BONE)
+    _req({p.name for p in parts} == expected, f'{name}.obj: unexpected objects')
     hull = names.index(spec.hull)
     pivots = {'mdl': (0.0, 0.0, 0.0), name: (0.0, 0.0, 0.0), 'globalSRT': (0.0, 0.0, 0.0), 'body': c130_model.BODY_AT,
               spec.hull: (0.0, 0.0, 0.0)}
@@ -327,30 +380,49 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
             pieces.append((p, names.index(bone)))
             pivots[bone] = hub
     else:
-        pieces = [(p, hull) for p in moved_parts]
+        pieces = [(p, hull if p.name == name else names.index(p.name)) for p in moved_parts]
+        for bone, pivot in hinges.items():
+            pivots[bone] = tuple((pivot[k] + shift[k]) * k_ for k in range(3))
+    materials = list(entry['materials'])
     if VLS_BONE in names:
         span, _h, length = [v * k_ for v in entry['size']] if blender else spec.size
         top = [v.pos[1] for p, _b in pieces for v in p.verts
                if abs(v.pos[0]) < span * VLS_REACH[0] and abs(v.pos[2]) < length * VLS_REACH[1]]
         _req(bool(top), f'{name}: no hull over its centre for the VLS')
         pivots[VLS_BONE] = (0.0, max(top), 0.0)
+        pivots[DOCK_BONE] = (0.0, 0.0, 0.0)
+        pieces.append((_dock_latches([p for p, b in pieces if b == hull]), names.index(DOCK_BONE)))
+        materials.append(DOCK_MATERIAL)
     joints = [(n, names.index(p) if p else -1, pivots[n]) for n, p in bones]
     host_md, host_mesh = c130_model._host(game)
     md = Mdb(host_md.version, names, [], [], [], [])
     tex: dict[str, bytes] = {}
     meshes = []
     extent = om.reach(p for p, _b in pieces)     # the whole model's: its materials store positions alike
-    for material in entry['materials']:
+    for material in materials:
         group = [(p, b) for p, b in pieces if p.material == material]
         _req(bool(group), f'{name}.obj: no faces in material {material}')
         files, slots = _textures(folder, name, material, textures)
         tex.update(files)
         md, mi = om.add_material(md, host_md, c130_model.BODY_HOST[2], f'{name}_{material}', slots)
         meshes += om.build_meshes(host_mesh, [(p, om.rigid(p, b)) for p, b in group], mi, extent=extent)
-    _req({p.material for p, _b in pieces} <= set(entry['materials']), f'{name}.obj: a material not in {MANIFEST}')
+    _req({p.material for p, _b in pieces} <= set(materials), f'{name}.obj: a material not in {MANIFEST}')
     meshes = [replace(me, mesh_index=k) for k, me in enumerate(meshes)]
     posed = [(np.array(p.positions()), [list(s) for s in om.rigid(p, b)]) for p, b in pieces]
     skel = procmesh.bones(joints, name, posed, 1.0)
+    for bone, (*_, angle) in hinges.items():
+        # An open bind with the opening turn in its axes lets the runtime recover the folded endpoint.
+        index = names.index(bone)
+        b = skel[index]
+        c, s = math.cos(angle), math.sin(angle)
+        b.local[:8] = [c, s, 0.0, 0.0, -s, c, 0.0, 0.0]
+        b.inv_bind = inverse_affine(b.local[:12] + [*pivots[bone], 1.0])
+        rotation = np.reshape(b.inv_bind, (4, 4))[:3, :3]
+        owned = np.vstack([p for (p, _), (_, i) in zip(posed, pieces) if i == index])
+        local = (owned - pivots[bone]) @ rotation
+        lower, upper = local.min(axis=0), local.max(axis=0)
+        b.centre = [*((lower+upper)*0.5), 1.0]
+        b.half = [*((upper-lower)*0.5), 1.0]
     all_names = list(md.names) + [name] if name not in md.names else list(md.names)
     md = replace(md, names=all_names, bones=skel, objects=[Object(all_names.index(name), names.index(name), meshes)])
     md = jet_hardpoints.with_hardpoints(md, jet_models.hardpoints_for(game, md, spec.archive))
@@ -405,15 +477,15 @@ def check_archive(arc: bytes, name: str = 'arsenal_bird') -> None:
     _req(len([n for n in names if not cockpits.grafted_bone(n)]) == skeleton_bones(name), f'{len(names)} bones {names}')
     _req(not any(n.startswith(jet_models.NOZZLE_BONE) for n in names), f'{name}: nozzle bones {names}')
     hull = names.index(spec.hull)
-    extra = [n for n, _p in skeleton(name)[5:] if n not in PROP_BONES]
+    extra = [VLS_BONE] if name == 'arsenal_bird' else []
     for b in (*jet_hardpoints.HARDPOINT_BONES, *extra):
         _req(b in names and md.bones[names.index(b)].parent == hull and md.bones[names.index(b)].kind == 0,
              f'{b}: not a transform-only bone on {spec.hull}')
-    props = [n for n, _p in skeleton(name) if n in PROP_BONES]
-    for b in props:
+    moving = (*PROP_BONES, DOCK_BONE) if name == 'arsenal_bird' else M101_WINGS
+    for b in moving:
         _req(b in names and md.bones[names.index(b)].parent == hull and md.bones[names.index(b)].kind == 3,
              f'{b}: not a skinned bone on {spec.hull}')
-    skinned = {hull: 0, **{names.index(b): 0 for b in props}}
+    skinned = {hull: 0, **{names.index(b): 0 for b in moving}}
     bad = om.texture_problems(rab, md, spec.mdb)
     _req(not bad, 'textures: ' + '; '.join(bad))
     _req(len(md.objects) == 1 and md.bones[md.objects[0].bone].kind == 2, 'not one object on a kind-2 bone')

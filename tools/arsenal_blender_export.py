@@ -45,8 +45,8 @@ def propeller_parts(objects):
         yield obj, entries
 
 
-def model(out, name, parts, propellers=()):
-    meshes = [(obj, {}) for obj in parts] + list(propellers)
+def model(out, name, parts, articulated=()):
+    meshes = [(obj, {}) for obj in parts] + list(articulated)
     world = [[game_axes(obj.matrix_world @ v.co) for v in obj.data.vertices] for obj, _ in meshes]
     low = [min(v[i] for vertices in world for v in vertices) for i in range(3)]
     high = [max(v[i] for vertices in world for v in vertices) for i in range(3)]
@@ -84,12 +84,12 @@ def model(out, name, parts, propellers=()):
                 material = mesh.materials[tr.material_index].name
                 target, image_stem = MATERIALS[material]
                 materials[target] = image_stem
-                bone = name
+                bone = 'ab_dock' if obj.name == 'Docking module' else name
                 if vertex_bones:
-                    owners = {vertex_bones[i] for i in tr.vertices}
-                    if len(owners) != 1:
+                    owners = [vertex_bones[i] for i in tr.vertices]
+                    if name == 'arsenal_bird' and len(set(owners)) != 1:
                         raise ValueError(f'{obj.name}: a triangle crosses two propeller groups')
-                    bone = owners.pop()
+                    bone = max(owners, key=owners.count)
                 sections.setdefault((bone, target), []).append(tr)
             for (bone, material), faces in sections.items():
                 print(f'o {bone}\nusemtl {material}', file=output)
@@ -116,8 +116,13 @@ def model(out, name, parts, propellers=()):
             if image is None or image.packed_file is None:
                 raise ValueError(f'{name}: missing packed image {stem}_{channel}')
             (out / f'{material}_{channel}.raw').write_bytes(image.packed_file.data)
-    return {'bones': {name: {'parent': None, 'pivot': [0, 0, 0]}}, 'materials': sorted(materials),
-            'size': [x * scale for x in size], 'polygons': triangles, 'prop_pivots': entries}
+    record = {'bones': {name: {'parent': None, 'pivot': [0, 0, 0]}}, 'materials': sorted(materials),
+              'size': [x * scale for x in size], 'polygons': triangles}
+    if name == 'arsenal_bird':
+        record.update(prop_pivots=entries, moving_dock=True)
+    else:
+        record['wing_pivots'] = {bone: (*p, math.copysign(math.radians(115), p[0])) for bone, p in entries.items()}
+    return record
 
 
 def main(source, output):
@@ -133,7 +138,13 @@ def main(source, output):
     carrier_entry = model(output, 'arsenal_bird', hull, propeller_parts(props))
     bpy.context.window.scene = drone
     drone.frame_set(drone.frame_start)
-    drone_entry = model(output, 'm101', [require_mesh(drone, 'MQ-101 - gameplay')])
+    aircraft = require_mesh(drone, 'MQ-101 - gameplay')
+    rig = next(m.object for m in aircraft.modifiers if m.type == 'ARMATURE')
+    wings = {}
+    for side, main, trim in (('neg', 'Wing_Fold_02', 'Wing_Fold_04'), ('pos', 'Wing_Fold_01', 'Wing_Fold_03')):
+        pivot = game_axes(rig.matrix_world @ rig.data.bones[main].head_local)
+        wings[main] = wings[trim] = (f'm101_wing_{side}', pivot)
+    drone_entry = model(output, 'm101', [], [(aircraft, wings)])
     manifest = {'source': source.name, 'format': 'blender', 'models': {'arsenal_bird': carrier_entry, 'm101': drone_entry}}
     (output / 'arsenal_bird.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
 

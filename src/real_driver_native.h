@@ -5,6 +5,7 @@ namespace crew {
 using NpcSeatInputOwnedFn=bool(*)(unsigned char* seat) noexcept;
 bool InstallRealDriverNative(NpcSeatInputOwnedFn ownsSeatInput) noexcept;
 bool RealDriverNativeReady() noexcept;
+bool InstallCrewedRouteWatch() noexcept;
 // The non-spawning portion of RideAi: optionally apply mission_setup, set NPC
 // weapon flags and enable its existing path component. Does not create a rider,
 // reparent a soldier, or set the snapshot mode that recreates a Dummy rider.
