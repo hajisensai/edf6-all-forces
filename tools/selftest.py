@@ -4361,7 +4361,7 @@ def vehicle_sound_wired() -> None:
         assert re.search(rf'Fix\("{key}",n\.\w+,0\.0f,4\.0f\)', plugin), f'{key} is not range-checked 0..4'
     clips = re.search(r'enum Clip : int \{([^}]*)\}', audio_h).group(1)
     n_clip = len([c for c in clips.split(',') if c.strip() and 'kClipCount' not in c])
-    names = re.findall(r'L"([a-z_]+)"', audio.split('kClipName[kClipCount]={', 1)[1].split('};', 1)[0])
+    names = re.findall(r'L"([a-z][a-z0-9_]*)"', audio.split('kClipName[kClipCount]={', 1)[1].split('};', 1)[0])
     assert len(names) == n_clip, (names, n_clip)
     for table in ('kClipLoops[kClipCount]={', 'kClipPeak[kClipCount]={'):
         assert len(audio.split(table, 1)[1].split('};', 1)[0].split(',')) == n_clip, table
