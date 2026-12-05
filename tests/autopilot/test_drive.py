@@ -604,6 +604,17 @@ class DriverTest(unittest.TestCase):
         nap.assert_not_called()
         self.assertIn('data files missing', out.getvalue())
 
+    def test_failed_mode_switch_ends_a_cycle_before_its_first_mission(self):
+        refused = "[2.0 s] SCRIPT HQMain: the pack's mode not entered, the menu as is"
+        armed = '[1.0 s] CYCLE armed: leave and enter again 12 times, back in by PlayMission_Offline'
+        with patch.object(drive, 'launch'), patch.object(drive, 'rows', return_value=[armed, refused]), \
+             patch.object(drive.time, 'sleep') as nap, redirect_stdout(io.StringIO()) as output:
+            rc = drive.run(self.game, 'range', 1, 45, None, cycle=(12, 20, False))
+        nap.assert_not_called()
+        self.assertEqual(rc, 1)
+        self.assertIn(refused, output.getvalue())
+        self.assertFalse(drive.anything_left(self.game))
+
     def test_help_prints_the_usage_and_touches_nothing(self):
         for argv in (['run', '--help'], ['run', 'RM015', '-h'], ['--help'], ['help'], ['launch', '--help']):
             out = io.StringIO()

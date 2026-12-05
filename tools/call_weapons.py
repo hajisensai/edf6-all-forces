@@ -158,11 +158,19 @@ def _custom_table_row(template: Node, cid: str, retired: bool = False) -> Node:
 
 def _custom_text_row(template: Node, cid: str, lang: str, retired: bool = False) -> Node:
     row = copy.deepcopy(template)
+    family = custom_requests.family_of(custom_requests.BY_ID[cid])
+    row.items[0] = custom_request_names.display_name(lang, family)
     if retired:
+        row.items[0] += calls.RETIRED_NOTE[calls._lang(lang)][0]
         row.items[1] = calls.retired_description(lang, str(template.items[0]))
     else:
-        family = custom_requests.family_of(custom_requests.BY_ID[cid])
-        row.items[0] = custom_request_names.display_name(lang, family)
+        row.items[1] = {
+            'EN': 'Delivers the custom loadout saved in Assembly using the {} request.',
+            'SC': '以「{}」为基础，呼叫在装配界面保存的自定义载具。',
+            'CN': '以「{}」為基礎，呼叫在裝配介面儲存的自訂載具。',
+            'JA': '「{}」をベースに、装備編集で保存したカスタムビークルを要請する。',
+            'KR': '{} 요청을 기반으로 편성 화면에 저장한 커스텀 탑승물을 요청합니다.',
+        }[lang].format(template.items[0])
     return row
 
 

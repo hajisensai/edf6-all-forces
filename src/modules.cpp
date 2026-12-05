@@ -1,6 +1,7 @@
 // The module registry's frame passes (module.h): the ticks and the vehicle steps of module_table.h, each under its
 // module's fault guard, and the fault policy (module_logic.h FaultStreak; docs/module-registry.md).
 #include "module_table.h"
+#include "plugin_work_probe.h"
 #include "hudtext.h"
 #include <cstring>
 #include <cwchar>
@@ -18,6 +19,7 @@ constexpr std::size_t kStepCount=sizeof(kVehicleSteps)/sizeof(kVehicleSteps[0]);
 // The last fault's code and where (an EDF.dll RVA when `inGame`): the module's off line names it, the logged one or not.
 struct Faults { unsigned count; ULONGLONG loggedAt; DWORD code; bool inGame; std::uintptr_t at; } faults[kModuleCount]{};
 FaultStreak tickStreaks[kTickCount]{},stepStreaks[kStepCount]{};
+perfprobe::work::Cost tickCosts[kTickCount]{},vehicleCosts[kStepCount]{};
 bool off[kModuleCount]{};   // taken off this mission (the game thread's: the passes and the mission's start run there)
 
 // The HUD's notice of a module taken off (ModuleNotice; hud.cpp ModuleBanner reads it on the draw thread).
@@ -75,22 +77,46 @@ void Disable(std::size_t m,const char* pass,std::size_t entry) noexcept {
 
 void RunTicks() noexcept {
     const ULONGLONG frame=GameFrame();
+    const auto& cfg=Cfg();
+    const bool timed=cfg.debug && cfg.perfProbe;
     for(std::size_t i=0;i<kTickCount;++i) {
         const auto& e=kTicks[i];
         const auto m=static_cast<std::size_t>(e.id);
         if(off[m])continue;
+        const LONGLONG start=timed ? perfprobe::work::Now() : 0;
         if(tickStreaks[i].Run(frame,GuardedTick(e)))Disable(m,"kTicks",i);
+        if(timed)tickCosts[i].Add(perfprobe::work::Now()-start);
     }
 }
 
 void RunVehicle(VehiclePhase phase,unsigned char* v,int cls,bool enabled) noexcept {
     const ULONGLONG frame=GameFrame();
+    const auto& cfg=Cfg();
+    const bool timed=cfg.debug && cfg.perfProbe;
     for(std::size_t i=0;i<kStepCount;++i) {
         const auto& e=kVehicleSteps[i];
         const auto m=static_cast<std::size_t>(e.id);
         if(e.phase!=phase || !(enabled || (e.flags & kRunsWhenDisabled)) || off[m])continue;
+        const LONGLONG start=timed ? perfprobe::work::Now() : 0;
         if(stepStreaks[i].Run(frame,GuardedVehicle(e,v,cls)))Disable(m,"kVehicleSteps",i);
+        if(timed)vehicleCosts[i].Add(perfprobe::work::Now()-start);
     }
+}
+
+void ReportWork(unsigned frames,unsigned steps,double tickMs) noexcept {
+    const auto& cfg=Cfg();
+    const bool emit=cfg.debug && cfg.perfProbe && frames;
+    const auto report=[&](const char* pass,const char* function,perfprobe::work::Cost& cost) noexcept {
+        if(emit)Log("PERF PLUGIN %s %s: %u calls %.4f ms total, %u frames %u steps",
+                    pass,function,cost.calls,static_cast<double>(cost.ticks)*tickMs,frames,steps);
+        cost={};
+    };
+    report("tick","KeyConfigTick",perfprobe::work::keyConfig);
+    for(std::size_t i=0;i<kTickCount;++i)report("tick",kTicks[i].function,tickCosts[i]);
+    for(std::size_t i=0;i<kStepCount;++i)report("vehicle",kVehicleSteps[i].function,vehicleCosts[i]);
+    report("walk","game",perfprobe::work::gameWalks);
+    auto others=perfprobe::work::TakeWorkerWalks();
+    report("walk","workers",others);
 }
 
 void ClearFaults() noexcept {

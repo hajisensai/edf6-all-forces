@@ -168,7 +168,7 @@ check(building_ticks == ['terrain_destruct.cpp'] and
       'buildingnet::Tick(' in body(src['terrain_destruct.cpp'], r'\bTerrainDestructTick\s*\('),
       f'building state polling is driven only by the terrain logic tick: {building_ticks}')
 ring = sorted(n for n, t in src.items() if re.search(r'(?<![\w:])ZwRingGunTick\(\);', t))
-check(ring == ['zw_vehicle_gear.cpp'] and re.search(r'\{TP::kAfterHudPublish,Id::kZwVehicleGear,&Call<&ZwVehicleGearTick>\}', src['module_table.h']),
+check(ring == ['zw_vehicle_gear.cpp'] and re.search(r'\{TP::kAfterHudPublish,Id::kZwVehicleGear,PROFILE_WRAPPED\(Call,ZwVehicleGearTick\)\}', src['module_table.h']),
       f'the V9 ring gun sends from the module tick only (ZwVehicleGearTick, SharedFrameTick): {ring}')
 PUMPERS = {'command_net.cpp', 'support_dispatch.cpp', 'support_net.cpp'}
 pumpers = {n for n, t in src.items() if re.search(r'(?<![\w:])SupportNetTick\(\);', t)}

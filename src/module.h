@@ -23,8 +23,8 @@ struct Module { Id id; const char* name; const char* stateless; };
 // The passes' entries, each in its pass's table in run order.
 struct InstallEntry { InstallPhase phase; Id id; void (*run)(const LoadContext&) noexcept; };
 struct ResetEntry { ResetPhase phase; Id id; void (*run)() noexcept; };
-struct TickEntry { TickPhase phase; Id id; void (*run)() noexcept; };
-struct VehicleEntry { VehiclePhase phase; Id id; void (*run)(unsigned char* v,int cls) noexcept; std::uint8_t flags; };
+struct TickEntry { TickPhase phase; Id id; void (*run)() noexcept; const char* function; };
+struct VehicleEntry { VehiclePhase phase; Id id; void (*run)(unsigned char* v,int cls) noexcept; const char* function; std::uint8_t flags; };
 
 void InstallAll(const LoadContext& context) noexcept;   // plugin.cpp EML6_Load, after the profile checks
 void ResetAll() noexcept;                                // mission.cpp MissionStart, before the mission's preloads (then ClearFaults)
@@ -35,6 +35,7 @@ ResetRun ResetModule(Id id) noexcept;
 void ClearFaults() noexcept;   // every module on again, no fault counted (ResetAll, the mission's start)
 // The HUD's notice of a module taken off this mission, shown a moment (hud.cpp ModuleBanner, the draw thread).
 bool ModuleNotice(wchar_t* out,std::size_t capacity) noexcept;
+void ReportWork(unsigned frames,unsigned steps,double tickMs) noexcept;
 void RunTicks() noexcept;                                // crew.cpp SharedFrameTick, once a game frame
 // crew.cpp InputHook, at the hook's seam `phase`: the phase's entries for vehicle `v` of class `cls`; with `enabled`
 // false (ini Enabled=0) only those marked kRunsWhenDisabled.

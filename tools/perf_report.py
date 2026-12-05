@@ -424,6 +424,20 @@ def read_frame_split(log: str, window: tuple[float, float]) -> dict[str, float]:
     return out
 
 
+PLUGIN_WORK = re.compile(r'\[(\d+):(\d+):(\d+(?:\.\d+)?)\] PERF PLUGIN (tick|vehicle|walk) (\S+): '
+                         r'(\d+) calls ([\d.]+) ms total, (\d+) frames (\d+) steps')
+
+
+def read_plugin_work(log: str, window: tuple[float, float]) -> dict:
+    """Each entry's inclusive time over all its frames/steps, including periods with no calls."""
+    totals = {}
+    for row in _rows(log, PLUGIN_WORK, window):
+        key = (row[4], row[5])
+        calls, elapsed, frames, steps = totals.get(key, (0, 0., 0, 0))
+        totals[key] = calls + int(row[6]), elapsed + float(row[7]), frames + int(row[8]), steps + int(row[9])
+    return totals
+
+
 HAVOK_TIME = re.compile(r'\[(\d+):(\d+):(\d+(?:\.\d+)?)\] PERF HAVOK (?:(before|after) )?'
                         r'build (\d+) calls ([\d.]+) ms total max ([\d.]+) ms, '
                         r'finish (\d+) calls ([\d.]+) ms total max ([\d.]+) ms')
@@ -1257,6 +1271,15 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
                 f'there): {split["without steps"]:.2f} ms: the floor of a frame that steps nothing, n = 0 (cpu-11), '
                 f'at most {1000 / split["without steps"]:.0f} frames a second on this thread alone.'
                 if split['without steps'] else '']
+    work = read_plugin_work(log, cw)
+    if work:
+        out += ['', '## Plugin entry timings (inclusive)', '',
+                'Enemy walks include visitor work and may overlap registry entries. Worker time sums across threads.',
+                '', '| pass | function | calls | ms/frame | ms/step |', '|---|---|---:|---:|---:|']
+        for (kind, name), (calls, ms, frames, steps) in sorted(work.items(), key=lambda item: -item[1][1]):
+            per_frame = f'{ms / frames:.4f}' if frames else '—'
+            per_step = f'{ms / steps:.4f}' if steps else '—'
+            out.append(f'| {kind} | {name} | {calls} | {per_frame} | {per_step} |')
     havok = read_havok(log, cw)
     if havok:
         out += ['', '## Havok task graphs (direct timing, including waits)', '']

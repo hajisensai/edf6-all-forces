@@ -1,5 +1,6 @@
 // The measurement probes (perf_probe.h; docs/plan-2026-11-24-optimization.md section 3 A).
 #include "perf_probe.h"
+#include "plugin_work_probe.h"
 
 #include <dxgi.h>
 
@@ -785,6 +786,7 @@ void CapFrameRate(int cap) noexcept {
 void __fastcall InputHook(void* input) {
     CapFrameRate(Cfg().debug ? Cfg().devFrameCap : 0);   // the anchor is in for the panel too: the cap stays Debug's
     const LONGLONG now=Qpc();
+    perfprobe::work::gameThread=true;
     gameThread.store(GetCurrentThreadId(),std::memory_order_relaxed);
     perfhud::FrameMarked(now);
     if(cur.open)CloseFrame(now);

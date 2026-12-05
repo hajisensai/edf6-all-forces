@@ -650,42 +650,44 @@ inline void GravityTick() noexcept { gravity::Frame(); GravityGunTick(); gravity
 
 // Once a game frame, from the first vehicle input of the frame or the player's own frame: what is no one vehicle's
 // (the sea rescue, which needs no heli to exist yet; the HUD's publish of what it gathered last frame).
+#define PROFILE_WRAPPED(wrapper,fn) &wrapper<&fn>,#fn
+#define PROFILE_DIRECT(fn) &fn,#fn
 constexpr TickEntry kTicks[]={
-    {TP::kWorld,Id::kLoadTime,&Call<&loadtime::Frame>},   // first: the load ends at the mission's first frame (loadtime.h)
-    {TP::kWorld,Id::kUnderground,&Call<&frame::UnderPlayerTick>},
-    {TP::kWorld,Id::kExitGround,&Call<&frame::ExitGroundWatchTick>},   // off a vehicle: on the floor, not in it (ground_snap.h Correct)
-    {TP::kWorld,Id::kRescue,&Call<&RescueTick>},
-    {TP::kBeforeHudPublish,Id::kWarn,&Call<&WarnTick>},   // the HUD's publish carries what this decides
-    {TP::kBeforeHudPublish,Id::kThermal,&Call<&ThermalTick>},
-    {TP::kBeforeHudPublish,Id::kGpuFx,&Call<&GpuFxTick>},
-    {TP::kBeforeHudPublish,Id::kPvp,&Call<&PvpFrame>},
-    {TP::kBeforeHudPublish,Id::kEnemyControl,&Call<&EnemyControlFrame>},
-    {TP::kBeforeHudPublish,Id::kEnemyControlNetwork,&Call<&EnemyControlNetworkFrame>},
-    {TP::kHudPublish,Id::kHud,&Call<&HudPublish>},
-    {TP::kAfterHudPublish,Id::kBigWorld,&Call<&BigWorldProbe>},
-    {TP::kAfterHudPublish,Id::kPlayArea,&Call<&PlayAreaTick>},   // the walls where the map's ground ends (playarea.cpp)
-    {TP::kAfterHudPublish,Id::kSupportDispatch,&Call<&SupportDispatchTick>},
-    {TP::kAfterHudPublish,Id::kZwVehicleGear,&Call<&ZwVehicleGearTick>},   // after the dispatch's: its hulls activated
-    {TP::kAfterHudPublish,Id::kVehiclerStart,&Call<&VehiclerStartTick>},   // after the dispatch's: its made hulls activated first
-    {TP::kAfterHudPublish,Id::kPlayerJet,&Call<&PlayerEjectTick>},
-    {TP::kAfterHudPublish,Id::kView,&Call<&ViewDiagTick>},   // the grey-map diagnosis (viewdiag.cpp)
-    {TP::kAfterHudPublish,Id::kBoarding,&Call<&BoardingTick>},
-    {TP::kAfterHudPublish,Id::kDebugSpawn,&Call<&DebugSpawnTick>},   // riding: the player's own frame may not come (off by default)
-    {TP::kAfterHudPublish,Id::kUltimate,&Call<&UltimateTick>},       // the ultimate strike's show (ultimate.cpp), on with the plugin off too
-    {TP::kAfterHudPublish,Id::kBlackhole,&Call<&BlackholeTick>},     // the black hole call's show (blackhole.cpp)
-    {TP::kAfterHudPublish,Id::kBarrage,&Call<&BarrageTick>},         // the long-range barrages' rounds (barrage.cpp)
-    {TP::kAfterHudPublish,Id::kAndryusha,&Call<&AndryushaTick>},     // the Andryusha's airburst fuses and bomblets (andryusha.cpp)
-    {TP::kAfterHudPublish,Id::kSupportPoints,&Call<&SupportPointsTick>},   // the map's support pt from the team score (support_points.cpp)
-    {TP::kAfterHudPublish,Id::kSupportWarnings,&Call<&SupportWarningTick>},   // the supports' warnings on the ground (support_warning.cpp)
-    {TP::kAfterHudPublish,Id::kMushroomDistrict,&Call<&mushroom::TickSpores>},
-    {TP::kAfterHudPublish,Id::kGravity,&Call<&GravityTick>},         // what is thrown: its impacts and contacts (gravity.cpp)
+    {TP::kWorld,Id::kLoadTime,PROFILE_WRAPPED(Call,loadtime::Frame)},   // first: the load ends at the mission's first frame (loadtime.h)
+    {TP::kWorld,Id::kUnderground,PROFILE_WRAPPED(Call,frame::UnderPlayerTick)},
+    {TP::kWorld,Id::kExitGround,PROFILE_WRAPPED(Call,frame::ExitGroundWatchTick)},   // off a vehicle: on the floor, not in it (ground_snap.h Correct)
+    {TP::kWorld,Id::kRescue,PROFILE_WRAPPED(Call,RescueTick)},
+    {TP::kBeforeHudPublish,Id::kWarn,PROFILE_WRAPPED(Call,WarnTick)},   // the HUD's publish carries what this decides
+    {TP::kBeforeHudPublish,Id::kThermal,PROFILE_WRAPPED(Call,ThermalTick)},
+    {TP::kBeforeHudPublish,Id::kGpuFx,PROFILE_WRAPPED(Call,GpuFxTick)},
+    {TP::kBeforeHudPublish,Id::kPvp,PROFILE_WRAPPED(Call,PvpFrame)},
+    {TP::kBeforeHudPublish,Id::kEnemyControl,PROFILE_WRAPPED(Call,EnemyControlFrame)},
+    {TP::kBeforeHudPublish,Id::kEnemyControlNetwork,PROFILE_WRAPPED(Call,EnemyControlNetworkFrame)},
+    {TP::kHudPublish,Id::kHud,PROFILE_WRAPPED(Call,HudPublish)},
+    {TP::kAfterHudPublish,Id::kBigWorld,PROFILE_WRAPPED(Call,BigWorldProbe)},
+    {TP::kAfterHudPublish,Id::kPlayArea,PROFILE_WRAPPED(Call,PlayAreaTick)},   // the walls where the map's ground ends (playarea.cpp)
+    {TP::kAfterHudPublish,Id::kSupportDispatch,PROFILE_WRAPPED(Call,SupportDispatchTick)},
+    {TP::kAfterHudPublish,Id::kZwVehicleGear,PROFILE_WRAPPED(Call,ZwVehicleGearTick)},   // after the dispatch's: its hulls activated
+    {TP::kAfterHudPublish,Id::kVehiclerStart,PROFILE_WRAPPED(Call,VehiclerStartTick)},   // after the dispatch's: its made hulls activated first
+    {TP::kAfterHudPublish,Id::kPlayerJet,PROFILE_WRAPPED(Call,PlayerEjectTick)},
+    {TP::kAfterHudPublish,Id::kView,PROFILE_WRAPPED(Call,ViewDiagTick)},   // the grey-map diagnosis (viewdiag.cpp)
+    {TP::kAfterHudPublish,Id::kBoarding,PROFILE_WRAPPED(Call,BoardingTick)},
+    {TP::kAfterHudPublish,Id::kDebugSpawn,PROFILE_WRAPPED(Call,DebugSpawnTick)},   // riding: the player's own frame may not come (off by default)
+    {TP::kAfterHudPublish,Id::kUltimate,PROFILE_WRAPPED(Call,UltimateTick)},       // the ultimate strike's show (ultimate.cpp), on with the plugin off too
+    {TP::kAfterHudPublish,Id::kBlackhole,PROFILE_WRAPPED(Call,BlackholeTick)},     // the black hole call's show (blackhole.cpp)
+    {TP::kAfterHudPublish,Id::kBarrage,PROFILE_WRAPPED(Call,BarrageTick)},         // the long-range barrages' rounds (barrage.cpp)
+    {TP::kAfterHudPublish,Id::kAndryusha,PROFILE_WRAPPED(Call,AndryushaTick)},     // the Andryusha's airburst fuses and bomblets (andryusha.cpp)
+    {TP::kAfterHudPublish,Id::kSupportPoints,PROFILE_WRAPPED(Call,SupportPointsTick)},   // the map's support pt from the team score (support_points.cpp)
+    {TP::kAfterHudPublish,Id::kSupportWarnings,PROFILE_WRAPPED(Call,SupportWarningTick)},   // the supports' warnings on the ground (support_warning.cpp)
+    {TP::kAfterHudPublish,Id::kMushroomDistrict,PROFILE_WRAPPED(Call,mushroom::TickSpores)},
+    {TP::kAfterHudPublish,Id::kGravity,PROFILE_WRAPPED(Call,GravityTick)},         // what is thrown: its impacts and contacts (gravity.cpp)
     // The listener (once a frame: a vehicle's input may have placed it already), then the explosions heard from it: on
     // foot with no vehicle about too (blastsound.cpp).
-    {TP::kAfterHudPublish,Id::kJetSound,&Call<&JetSoundTick>},
-    {TP::kAfterHudPublish,Id::kBlastSound,&Call<&BlastSoundTick>},
-    {TP::kAfterHudPublish,Id::kMapQueue,&Call<&MapCommandQueueTick>},   // the Shift-queued points of this machine's units (mapcmd.cpp)
-    {TP::kAfterHudPublish,Id::kTerrainDestruct,&Call<&TerrainDestructTick>},   // the blasts heard dig, the host's events applied (terrain_destruct.cpp)
-    {TP::kAfterHudPublish,Id::kAura,&Call<&AuraTick>},               // the aura trucks' auras applied (aura.cpp)
+    {TP::kAfterHudPublish,Id::kJetSound,PROFILE_WRAPPED(Call,JetSoundTick)},
+    {TP::kAfterHudPublish,Id::kBlastSound,PROFILE_WRAPPED(Call,BlastSoundTick)},
+    {TP::kAfterHudPublish,Id::kMapQueue,PROFILE_WRAPPED(Call,MapCommandQueueTick)},   // the Shift-queued points of this machine's units (mapcmd.cpp)
+    {TP::kAfterHudPublish,Id::kTerrainDestruct,PROFILE_WRAPPED(Call,TerrainDestructTick)},   // the blasts heard dig, the host's events applied (terrain_destruct.cpp)
+    {TP::kAfterHudPublish,Id::kAura,PROFILE_WRAPPED(Call,AuraTick)},               // the aura trucks' auras applied (aura.cpp)
 };
 
 // The vehicles' sounds and their recording at one "now" (SoundNow).
@@ -698,66 +700,69 @@ constexpr std::uint8_t kOff=kRunsWhenDisabled;
 constexpr VehicleEntry kVehicleSteps[]={
     // the drill tank's trigger is its drill's: taken off the seat before the stock input reads it (drill.cpp)
     // the ground vehicles' real speed: the gear row / walker setting for this frame (ground_drive.cpp)
-    {VP::kBeforeGears,Id::kGroundDrive,&Vehicle<&GroundDriveInput>,kNone},
-    {VP::kBeforeGears,Id::kDrill,&Vehicle<&DrillInput>,kNone},
-    {VP::kBeforeGears,Id::kEmc,&Vehicle<&EmcInput>,kNone},   // the EMC's trigger is its charge's (emc.cpp): the same, the stock burst never starts
+    {VP::kBeforeGears,Id::kGroundDrive,PROFILE_WRAPPED(Vehicle,GroundDriveInput),kNone},
+    {VP::kBeforeGears,Id::kDrill,PROFILE_WRAPPED(Vehicle,DrillInput),kNone},
+    {VP::kBeforeGears,Id::kEmc,PROFILE_WRAPPED(Vehicle,EmcInput),kNone},   // the EMC's trigger is its charge's (emc.cpp): the same, the stock burst never starts
     // an NPC tank pushed off its post drives back: seat 0's stick written before the stock input reads it (npcpost.cpp)
-    {VP::kBeforeGears,Id::kNpcPost,&Vehicle<&NpcPostInput>,kNone},
+    {VP::kBeforeGears,Id::kNpcPost,PROFILE_WRAPPED(Vehicle,NpcPostInput),kNone},
     // the NPC soldiers in its gunner seats aim and fire, before the stock input reads the seats (npcai.cpp); with the
     // plugin off too: it releases our last inputs then
-    {VP::kBeforeGears,Id::kNpcGunners,&Vehicle<&NpcGunnersInput>,kOff},
+    {VP::kBeforeGears,Id::kNpcGunners,PROFILE_WRAPPED(Vehicle,NpcGunnersInput),kOff},
     // a Dreadnought's local rider's aim stick as the observation reads it, before the stock input (dreadnought_turrets.inc)
-    {VP::kBeforeGears,Id::kDreadnought,&Vehicle<&DreadnoughtInput>,kNone},
-    {VP::kBeforeGears,Id::kSeatTurrets,&Vehicle<&SeatTurretsInput>,kNone},   // a gunner seat's own turret: its local rider's aim stick the same way (seat_turret.cpp)
+    {VP::kBeforeGears,Id::kDreadnought,PROFILE_WRAPPED(Vehicle,DreadnoughtInput),kNone},
+    {VP::kBeforeGears,Id::kSeatTurrets,PROFILE_WRAPPED(Vehicle,SeatTurretsInput),kNone},   // a gunner seat's own turret: its local rider's aim stick the same way (seat_turret.cpp)
     // a fixed emplacement never drives: its drive stick cleared last, over every writer before (emplacement.cpp)
-    {VP::kBeforeStockInput,Id::kEmplacement,&Vehicle<&EmplacementInput>,kNone},
-    {VP::kAfterStockInput,Id::kJetSound,&TickInVehicle<&JetSoundTick>,kOff},   // once a frame, the plugin off too: it stops the sounds then
-    {VP::kAfterStockInput,Id::kTurretCam,&Vehicle<&TurretCamFrame>,kOff},   // the plugin off too: it lets the camera go then
-    {VP::kAfterStockInput,Id::kMechJump,&Vehicle<&MechJumpFrame>,kNone},    // the walking mechs' presses to their copies (mech_jump.cpp)
-    {VP::kAfterStockInput,Id::kProteus,&Vehicle<&ProteusFrame>,kOff},       // the plugin off too: a reworked Proteus gets its stock numbers back
-    {VP::kAfterStockInput,Id::kHighCam,&Vehicle<&HighCamFrame>,kOff},       // the plugin off too: the high view goes then
-    {VP::kSound,Id::kVehicleSound,&TraceSoundStep,kOff},
-    {VP::kSound,Id::kVehicleSound,&SoundStep,kOff},   // the plugin off too: the stock sounds are given back then
-    {VP::kAfterSound,Id::kEmc,&Vehicle<&EmcFrame>,kOff},   // the plugin off too: a charge going is let go then (its loop, its glow)
-    {VP::kAfterSound,Id::kEmc,&TickInVehicle<&EmcTick>,kOff},   // the plugin off too: an EMC gone mid-charge has its loop stopped
-    {VP::kAfterSound,Id::kSazabiSound,&TickInVehicle<&SazabiSoundTick>,kOff},   // the plugin off too: the Sazabi's loops stop then (once a frame)
-    {VP::kFrame,Id::kCrew,&frame::CrewVehicle,kNone},
-    {VP::kFrame,Id::kSeatSwitch,&Vehicle<&SeatSwitchFrame>,kNone},   // before the steps that read who sits where this frame
-    {VP::kFrame,Id::kStabilizer,&Vehicle<&StabFrame>,kNone},         // its seats' aims, for the stabilizer in the aim step after this input
-    {VP::kFrame,Id::kAimLines,&Vehicle<&frame::AimLinesVehicle>,kOff},   // the plugin off too: only our saved native lines given back, empty / NPC seats too
-    {VP::kFrame,Id::kSightZoom,&Vehicle<&SightZoomStock>,kOff},      // the player's seat's sight magnification (sightzoom.cpp); the plugin off too
-    {VP::kFrame,Id::kJets,&Vehicle<&frame::JetReapVehicle>,kNone},
-    {VP::kFrame,Id::kHeliReap,&Vehicle<&frame::HeliReapVehicle>,kNone},
-    {VP::kFrame,Id::kPlayerJet,&Vehicle<&PlayerJetFrame>,kNone},
-    {VP::kFrame,Id::kSazabi,&Vehicle<&SazabiFrame>,kNone},
-    {VP::kFrame,Id::kDreadnought,&Vehicle<&DreadnoughtFrame>,kNone},
+    {VP::kBeforeStockInput,Id::kEmplacement,PROFILE_WRAPPED(Vehicle,EmplacementInput),kNone},
+    {VP::kAfterStockInput,Id::kJetSound,PROFILE_WRAPPED(TickInVehicle,JetSoundTick),kOff},   // once a frame, the plugin off too: it stops the sounds then
+    {VP::kAfterStockInput,Id::kTurretCam,PROFILE_WRAPPED(Vehicle,TurretCamFrame),kOff},   // the plugin off too: it lets the camera go then
+    {VP::kAfterStockInput,Id::kMechJump,PROFILE_WRAPPED(Vehicle,MechJumpFrame),kNone},    // the walking mechs' presses to their copies (mech_jump.cpp)
+    {VP::kAfterStockInput,Id::kProteus,PROFILE_WRAPPED(Vehicle,ProteusFrame),kOff},       // the plugin off too: a reworked Proteus gets its stock numbers back
+    {VP::kAfterStockInput,Id::kHighCam,PROFILE_WRAPPED(Vehicle,HighCamFrame),kOff},       // the plugin off too: the high view goes then
+    {VP::kSound,Id::kVehicleSound,PROFILE_DIRECT(TraceSoundStep),kOff},
+    {VP::kSound,Id::kVehicleSound,PROFILE_DIRECT(SoundStep),kOff},   // the plugin off too: the stock sounds are given back then
+    {VP::kAfterSound,Id::kEmc,PROFILE_WRAPPED(Vehicle,EmcFrame),kOff},   // the plugin off too: a charge going is let go then (its loop, its glow)
+    {VP::kAfterSound,Id::kEmc,PROFILE_WRAPPED(TickInVehicle,EmcTick),kOff},   // the plugin off too: an EMC gone mid-charge has its loop stopped
+    {VP::kAfterSound,Id::kSazabiSound,PROFILE_WRAPPED(TickInVehicle,SazabiSoundTick),kOff},   // the plugin off too: the Sazabi's loops stop then (once a frame)
+    {VP::kFrame,Id::kCrew,PROFILE_DIRECT(frame::CrewVehicle),kNone},
+    {VP::kFrame,Id::kSeatSwitch,PROFILE_WRAPPED(Vehicle,SeatSwitchFrame),kNone},   // before the steps that read who sits where this frame
+    {VP::kFrame,Id::kStabilizer,PROFILE_WRAPPED(Vehicle,StabFrame),kNone},         // its seats' aims, for the stabilizer in the aim step after this input
+    {VP::kFrame,Id::kAimLines,PROFILE_WRAPPED(Vehicle,frame::AimLinesVehicle),kOff},   // the plugin off too: only our saved native lines given back, empty / NPC seats too
+    {VP::kFrame,Id::kSightZoom,PROFILE_WRAPPED(Vehicle,SightZoomStock),kOff},      // the player's seat's sight magnification (sightzoom.cpp); the plugin off too
+    {VP::kFrame,Id::kJets,PROFILE_WRAPPED(Vehicle,frame::JetReapVehicle),kNone},
+    {VP::kFrame,Id::kHeliReap,PROFILE_WRAPPED(Vehicle,frame::HeliReapVehicle),kNone},
+    {VP::kFrame,Id::kPlayerJet,PROFILE_WRAPPED(Vehicle,PlayerJetFrame),kNone},
+    {VP::kFrame,Id::kSazabi,PROFILE_WRAPPED(Vehicle,SazabiFrame),kNone},
+    {VP::kFrame,Id::kDreadnought,PROFILE_WRAPPED(Vehicle,DreadnoughtFrame),kNone},
     // the submarine carrier is the plugin's own (subcarrier.cpp's registry), driven whoever sits in it: not from
     // HeliFrame, which wants an NPC pilot in seat 0 and the heli profile
-    {VP::kFrame,Id::kCarrier,&Vehicle<&frame::SubVehicle>,kNone},
-    {VP::kFrame,Id::kHeli,&Vehicle<&frame::HeliVehicle>,kNone},
-    {VP::kFrame,Id::kHeli,&Vehicle<&HeliCueStep>,kNone},
-    {VP::kFrame,Id::kGround,&Vehicle<&frame::GroundVehicle>,kNone},
-    {VP::kFrame,Id::kDrill,&Vehicle<&DrillFrame>,kNone},
-    {VP::kFrame,Id::kSidecar,&Vehicle<&SidecarFrame>,kNone},
-    {VP::kFrame,Id::kAura,&Vehicle<&AuraVehicleFrame>,kNone},   // an aura truck seen: where, how fast, driven (aura.cpp)
-    {VP::kFrame,Id::kVehicleShield,&Vehicle<&VehicleShieldFrame>,kNone},   // before the HUD reads it: the shield regenerated, the owner's count sent
-    {VP::kFrame,Id::kRam,&Vehicle<&VehicleRamFrame>,kNone},     // after the drill and the sidecar: what the parts drove into this frame
-    {VP::kFrame,Id::kHud,&Vehicle<&HudSee>,kNone},
-    {VP::kFrame,Id::kLauncher,&Vehicle<&LauncherFrame>,kNone},
-    {VP::kFrame,Id::kAndryusha,&Vehicle<&AndryushaFrame>,kNone},   // after the fuse switch (LauncherFrame): the fuse to the copies
-    {VP::kFrame,Id::kPayload,&Vehicle<&PayloadFrame>,kNone},       // before the sight: it marks the store the secondary fires
-    {VP::kFrame,Id::kSeatTurrets,&Vehicle<&SeatTurretsFrame>,kNone},   // the gunner seats' own turrets: trained, the unmanned ones fired
-    {VP::kFrame,Id::kTwinBarrel,&Vehicle<&TwinBarrelFrame>,kNone},     // after every pull of this frame (stock, store, NPC): twin barrels in turn
-    {VP::kFrame,Id::kHeliSight,&Vehicle<&HeliSightFrame>,kNone},   // after AimLines: the sight reads which lines are hidden
-    {VP::kFrame,Id::kStockHud,&Vehicle<&StockHudFrame>,kNone},
-    {VP::kFrame,Id::kBargaAim,&Vehicle<&BargaAimFrame>,kNone},     // the player's Balam: its reach, hit spheres, cannon landing
-    {VP::kFrame,Id::kJetSound,&Vehicle<&JetSound>,kNone},
-    {VP::kFrame,Id::kJetLever,&Vehicle<&JetLeverFrame>,kNone},     // after its engine sound: online, a registered jet's lever sent / burnt here
-    {VP::kFrame,Id::kLockSound,&Vehicle<&LockSound>,kNone},
-    {VP::kFrame,Id::kUnderground,&Vehicle<&frame::UnderVehicleStep>,kNone},
-    {VP::kFrame,Id::kShield,&Vehicle<&ShieldVehicle>,kNone},
-    {VP::kFrame,Id::kNetProbe,&Vehicle<&NetProbe>,kNone},
+    {VP::kFrame,Id::kCarrier,PROFILE_WRAPPED(Vehicle,frame::SubVehicle),kNone},
+    {VP::kFrame,Id::kHeli,PROFILE_WRAPPED(Vehicle,frame::HeliVehicle),kNone},
+    {VP::kFrame,Id::kHeli,PROFILE_WRAPPED(Vehicle,HeliCueStep),kNone},
+    {VP::kFrame,Id::kGround,PROFILE_WRAPPED(Vehicle,frame::GroundVehicle),kNone},
+    {VP::kFrame,Id::kDrill,PROFILE_WRAPPED(Vehicle,DrillFrame),kNone},
+    {VP::kFrame,Id::kSidecar,PROFILE_WRAPPED(Vehicle,SidecarFrame),kNone},
+    {VP::kFrame,Id::kAura,PROFILE_WRAPPED(Vehicle,AuraVehicleFrame),kNone},   // an aura truck seen: where, how fast, driven (aura.cpp)
+    {VP::kFrame,Id::kVehicleShield,PROFILE_WRAPPED(Vehicle,VehicleShieldFrame),kNone},   // before the HUD reads it: the shield regenerated, the owner's count sent
+    {VP::kFrame,Id::kRam,PROFILE_WRAPPED(Vehicle,VehicleRamFrame),kNone},     // after the drill and the sidecar: what the parts drove into this frame
+    {VP::kFrame,Id::kHud,PROFILE_WRAPPED(Vehicle,HudSee),kNone},
+    {VP::kFrame,Id::kLauncher,PROFILE_WRAPPED(Vehicle,LauncherFrame),kNone},
+    {VP::kFrame,Id::kAndryusha,PROFILE_WRAPPED(Vehicle,AndryushaFrame),kNone},   // after the fuse switch (LauncherFrame): the fuse to the copies
+    {VP::kFrame,Id::kPayload,PROFILE_WRAPPED(Vehicle,PayloadFrame),kNone},       // before the sight: it marks the store the secondary fires
+    {VP::kFrame,Id::kSeatTurrets,PROFILE_WRAPPED(Vehicle,SeatTurretsFrame),kNone},   // the gunner seats' own turrets: trained, the unmanned ones fired
+    {VP::kFrame,Id::kTwinBarrel,PROFILE_WRAPPED(Vehicle,TwinBarrelFrame),kNone},     // after every pull of this frame (stock, store, NPC): twin barrels in turn
+    {VP::kFrame,Id::kHeliSight,PROFILE_WRAPPED(Vehicle,HeliSightFrame),kNone},   // after AimLines: the sight reads which lines are hidden
+    {VP::kFrame,Id::kStockHud,PROFILE_WRAPPED(Vehicle,StockHudFrame),kNone},
+    {VP::kFrame,Id::kBargaAim,PROFILE_WRAPPED(Vehicle,BargaAimFrame),kNone},     // the player's Balam: its reach, hit spheres, cannon landing
+    {VP::kFrame,Id::kJetSound,PROFILE_WRAPPED(Vehicle,JetSound),kNone},
+    {VP::kFrame,Id::kJetLever,PROFILE_WRAPPED(Vehicle,JetLeverFrame),kNone},     // after its engine sound: online, a registered jet's lever sent / burnt here
+    {VP::kFrame,Id::kLockSound,PROFILE_WRAPPED(Vehicle,LockSound),kNone},
+    {VP::kFrame,Id::kUnderground,PROFILE_WRAPPED(Vehicle,frame::UnderVehicleStep),kNone},
+    {VP::kFrame,Id::kShield,PROFILE_WRAPPED(Vehicle,ShieldVehicle),kNone},
+    {VP::kFrame,Id::kNetProbe,PROFILE_WRAPPED(Vehicle,NetProbe),kNone},
 };
+
+#undef PROFILE_DIRECT
+#undef PROFILE_WRAPPED
 
 static_assert(PhasesInOrder(kInstalls) && PhasesInOrder(kResets) && PhasesInOrder(kTicks) && PhasesInOrder(kVehicleSteps),
               "each pass's table in its phases' order");
