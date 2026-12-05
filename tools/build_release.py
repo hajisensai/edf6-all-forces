@@ -15,6 +15,7 @@ Needs PyInstaller (python -m pip install pyinstaller).
 Usage: python tools/build_release.py [--suffix=TEXT] [--expect VERSION]
   --suffix   appended to the file name's version (CI: --suffix=-build.<commit>; with = since it starts with -)
   --expect   fail unless CMakeLists.txt's version is this one (CI: the pushed tag vX.Y.Z)
+  --arsenal-blend PATH   import the Arsenal Bird model before packaging; also accepts EDF6VC_ARSENAL_BLEND
 Prints the zip's path last.
 """
 from __future__ import annotations
@@ -28,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from pathlib import Path
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 PLUGINS = os.path.join(ROOT, 'build', 'Mods', 'Plugins')
@@ -461,11 +463,16 @@ def build_exe(name: str, generator: str | None = None) -> str:
     return exe
 
 
-def release_models() -> list[tuple[str, str]]:
+def release_models(arsenal_folder: Path | None = None) -> list[tuple[str, str]]:
     """(file on disk, path in the zip) of every RELEASE_MODELS folder found (each one missing is reported)."""
     import obj_model
     out = []
     for name in RELEASE_MODELS:
+        if name == 'arsenal_bird' and arsenal_folder is not None:
+            import salvo_model
+            out.extend((file, f'models/{name}/{Path(file).name}')
+                       for file in salvo_model.model_files(str(arsenal_folder)))
+            continue
         folder = obj_model.model_dir(name)
         if folder is None:
             print(f'note: model {name} not found ({", ".join(obj_model.model_roots())}): the release goes without it')
@@ -484,6 +491,8 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--suffix', default='')
     ap.add_argument('--expect', default='')
+    ap.add_argument('--arsenal-blend', type=Path, default=os.environ.get('EDF6VC_ARSENAL_BLEND'),
+                    help='compile this Blender project into the release model pack')
     ap.add_argument('--generator-to', default='', help='only freeze the slim generator and copy it to this file '
                     '(tools/installer.py fresh_source_generator, run from source)')
     a = ap.parse_args(argv)
@@ -504,13 +513,19 @@ def main(argv: list[str]) -> int:
     exe = build_exe(f'EDF6VehicleCrew-{version}{a.suffix}', generator)
     os.makedirs(OUT, exist_ok=True)
     zpath = os.path.join(OUT, f'EDF6VehicleCrew-{version}{a.suffix}.zip')
-    with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED) as z:
-        z.write(exe, EXE_NAME + '.exe')
-        z.writestr('说明.txt', README.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
-        z.writestr('README.txt', README_EN.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
-        z.writestr('THIRD-PARTY-NOTICES.txt', notices().replace('\n', '\r\n').encode('utf-8'))
-        for src, arc in release_models():
-            z.write(src, arc)
+    with tempfile.TemporaryDirectory(prefix='edf6-release-models-') as temp:
+        arsenal_folder = None
+        if a.arsenal_blend is not None:
+            import arsenal_blend
+            arsenal_folder = Path(temp)
+            arsenal_blend.prepare(a.arsenal_blend, arsenal_folder)
+        with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.write(exe, EXE_NAME + '.exe')
+            z.writestr('说明.txt', README.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
+            z.writestr('README.txt', README_EN.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
+            z.writestr('THIRD-PARTY-NOTICES.txt', notices().replace('\n', '\r\n').encode('utf-8'))
+            for src, arc in release_models(arsenal_folder):
+                z.write(src, arc)
     shutil.copy2(exe, os.path.join(OUT, EXE_NAME + '.exe'))
     print(f'wrote {os.path.getsize(zpath)} bytes')
     print(zpath)

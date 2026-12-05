@@ -119,16 +119,22 @@ def read_manifest(folder: str) -> dict:
         _req(entry is not None, f'{MANIFEST}: no model {name}')
         _req(set(entry['bones']) == {name} and not entry.get('nozzles') and entry.get('materials'),
              f'{MANIFEST}: {name}: bones {sorted(entry["bones"])}, nozzles {entry.get("nozzles")}')
+    if m.get('format') == 'blender':
+        props = m['models']['arsenal_bird'].get('prop_pivots', {})
+        _req(set(props) == set(PROP_BONES), f'{MANIFEST}: Blender project must have all sixteen propeller pivots')
     return m
 
 
 def model_files(folder: str) -> list[str]:
     """Every file of the folder the archives are made from (the installer's cache hashes them)."""
-    models = read_manifest(folder)['models']
+    manifest = read_manifest(folder)
+    models = manifest['models']
     names = [MANIFEST]
     for name in MODELS:
-        names += [f'{name}.obj', f'{name}.mtl'] + [f'{m}_{x}.png' for m in models[name]['materials']
-                                                   for x in ('df', 'nm', 'rml')]
+        names.append(f'{name}.obj')
+        if manifest.get('format') != 'blender':
+            names.append(f'{name}.mtl')
+        names += [f'{m}_{x}.png' for m in models[name]['materials'] for x in ('df', 'nm', 'rml')]
     return [os.path.join(folder, n) for n in names]
 
 
@@ -284,12 +290,17 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
     import jet_models
     import procmesh
     spec = MODELS[name]
-    entry = read_manifest(folder)['models'][name]
+    manifest = read_manifest(folder)
+    entry = manifest['models'][name]
+    blender = manifest.get('format') == 'blender'
     bones = skeleton(name)
     names = [n for n, _ in bones]
     obj = om.read_obj(os.path.join(folder, f'{name}.obj'))
     parts = om.obj_parts(obj, om.Conversion(flip_v=True))
-    if spec.folded:
+    if blender:
+        count = sum(len(p.tris) for p in parts)
+        _req(count == entry['polygons'], f'{name}: read {count} source triangles, expected {entry["polygons"]}')
+    if spec.folded and not blender:
         parts = unfold_m101(parts)
     lo = min(v.pos[1] for p in parts for v in p.verts)
     xs = [v.pos[0] for p in parts for v in p.verts]
@@ -299,12 +310,17 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
 
     def moved(p):  # noqa: ANN001, ANN202 - om.Part
         return replace(p, verts=[replace(v, pos=tuple((v.pos[k] + shift[k]) * k_ for k in range(3))) for v in p.verts])
-    _req(all(p.name == name for p in parts), f'{name}.obj: objects {sorted({p.name for p in parts})}, not one {name}')
+    prop_pivots = entry.get('prop_pivots', {}) if blender else {}
+    _req({p.name for p in parts} == {name, *prop_pivots}, f'{name}.obj: unexpected objects')
     hull = names.index(spec.hull)
     pivots = {'mdl': (0.0, 0.0, 0.0), name: (0.0, 0.0, 0.0), 'globalSRT': (0.0, 0.0, 0.0), 'body': c130_model.BODY_AT,
               spec.hull: (0.0, 0.0, 0.0)}
     moved_parts = [moved(p) for p in parts]
-    if PROP_BONES[0] in names:
+    if prop_pivots:
+        pieces = [(p, hull if p.name == name else names.index(p.name)) for p in moved_parts]
+        for bone, hub in prop_pivots.items():
+            pivots[bone] = tuple((hub[k] + shift[k]) * k_ for k in range(3))
+    elif PROP_BONES[0] in names:
         moved_parts, sets = split_props(moved_parts)
         pieces = [(p, hull) for p in moved_parts]
         for bone, (p, hub) in zip(PROP_BONES, sets):
@@ -313,7 +329,7 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
     else:
         pieces = [(p, hull) for p in moved_parts]
     if VLS_BONE in names:
-        span, _h, length = spec.size
+        span, _h, length = [v * k_ for v in entry['size']] if blender else spec.size
         top = [v.pos[1] for p, _b in pieces for v in p.verts
                if abs(v.pos[0]) < span * VLS_REACH[0] and abs(v.pos[2]) < length * VLS_REACH[1]]
         _req(bool(top), f'{name}: no hull over its centre for the VLS')
@@ -339,10 +355,11 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
     md = replace(md, names=all_names, bones=skel, objects=[Object(all_names.index(name), names.index(name), meshes)])
     md = jet_hardpoints.with_hardpoints(md, jet_models.hardpoints_for(game, md, spec.archive))
     tris = sum(len(me.indices) // 6 for me in meshes)
-    _req(tris >= spec.min_triangles, f'{name}: {tris} triangles: the model folder is not tools/prep_arsenal_bird.py\'s')
+    _req(tris > 0 if blender else tris >= spec.min_triangles, f'{name}: unexpected packed triangle count {tris}')
     size = np.ptp(np.vstack([q for q, _ in posed]), axis=0)
-    _req(all(abs(size[k] - spec.size[k]) < SIZE_SLACK * max(1.0, spec.size[k] / 10.0) for k in range(3)),
-         f'{name}: {[round(float(x), 2) for x in size]} m, not {spec.size}')
+    want = [v * k_ for v in entry['size']] if blender else spec.size
+    _req(all(abs(size[k] - want[k]) < SIZE_SLACK * max(1.0, want[k] / 10.0) for k in range(3)),
+         f'{name}: {[round(float(x), 2) for x in size]} m, expected {want}')
     info = {'triangles': tris, 'meshes': len(meshes), 'materials': len(md.materials), 'bones': len(md.bones),
             'size': [round(float(x), 2) for x in size], 'shift': list(shift)}
     return md, tex, info
