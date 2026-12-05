@@ -147,6 +147,12 @@
 
 ### 6.6 武库鸟：ACE COMBAT 7 的 Arsenal Bird 与 M101（2026-11-28，取代 2026-11-26 的 TU-1600 天顶截击机）
 
+发布端可用 `python tools/build_release.py --arsenal-blend "工程路径.blend"` 导入 `Arsenal Bird and MQ-101.blend`。
+构建环境也可以通过 `EDF6VC_ARSENAL_BLEND` 指定源工程，通过 `EDF6VC_BLENDER` 指定便携版 Blender 5.x 的 `blender.exe`。
+打包时后台读取 `Arsenal Bird` 和 `MQ-101 - gameplay` 场景，将机体、机腹挂架、桨叶转轴、UV 和内嵌贴图转换到 `models/arsenal_bird/`。
+玩家照常点安装，安装器读取随包的模型数据生成 EDF 模型和碰撞。
+母机翼展为 200 m，无人机长 5.7 m。EDF 驱动桨叶，其他模型部件使用静态姿态。演示时间线、镜头、音轨和受损变体留在 Blender 工程中。
+
 用户原话与设计决定见 `docs/feedback-2026-11-28-arsenal-bird.md`，与 AC7 的对照见 `docs/plan-2026-11-28-arsenal-bird-ac7.md`。
 2026-11-28 起只有**一架机**（「合并，删出击…照原版实现」），支援栏一行「武库鸟 · 守点 / 跟随」：
 
