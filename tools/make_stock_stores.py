@@ -621,13 +621,19 @@ def requests(game: vc.Game) -> list[str]:
     return out
 
 
-def build(root: str, overlay: dict[str, bytes] | None = None
+def build(root: str, overlay: dict[str, bytes] | None = None, *, alone: bool = False
           ) -> tuple[dict[str, bytes], list[str], dict[str, bytes]]:
     """({path under Mods: bytes} to write, the requests left alone because another mod put its own into Mods/WEAPON,
     {path: bytes} of `overlay`'s requests with the stores added). `overlay`: Mods files another tool of this installer
-    writes after this one (EDF6AutoTurret's): its requests are built on from its bytes and handed back, not written here."""
+    writes after this one (EDF6AutoTurret's): its requests are built on from its bytes and handed back, not written here.
+    `alone`: as on a game whose Mods holds no other mod's file (tools/gen_spawn_catalog.py: what a complete install
+    writes, whatever this machine's Mods holds)."""
     game = vc.Game(root)
     led = ledger.Ledger(root)
+
+    def theirs(rel: str) -> bool:   # another mod's file there: never written over
+        return not alone and os.path.isfile(led.disk(rel)) and OWNER not in led.owners(rel)
+
     overlay = {k.upper(): v for k, v in (overlay or {}).items()}
     out: dict[str, bytes] = {}
     handed: dict[str, bytes] = {}
@@ -643,7 +649,7 @@ def build(root: str, overlay: dict[str, bytes] | None = None
                 handed[rel], stem = made
                 stems.add(stem)
             continue
-        if os.path.isfile(led.disk(rel)) and OWNER not in led.owners(rel):
+        if theirs(rel):
             skipped.append(rel)
             continue
         made = request_sgo(game.read('WEAPON', name), name, rows, kind_of)
@@ -655,20 +661,20 @@ def build(root: str, overlay: dict[str, bytes] | None = None
         out[f'OBJECT/{derived_name(stem)}'] = derived_vehicle(game, stem)
     for f in sorted(vc.MUZZLE_VELOCITY):   # the stock guns at their real speed (never over another's file)
         rel = f'WEAPON/{f}'
-        if os.path.isfile(led.disk(rel)) and OWNER not in led.owners(rel):
+        if theirs(rel):
             skipped.append(rel)
             continue
         out[rel] = vc.stock_gun_sgo(game, f)
     for f in own_store_files():   # the rounds no jet carries: this tool's (never over another's file)
         rel = f'WEAPON/{f}'
-        if os.path.isfile(led.disk(rel)) and OWNER not in led.owners(rel):
+        if theirs(rel):
             skipped.append(rel)
             continue
         out[rel] = vc.store_sgo(game, f)
         shell = vc.STORES[vc.store_of(_path('weapon', f))[0]].weapon
         if isinstance(shell, vc.Shell) and shell.model is not None and shell.muzzle is not None:   # the coax's own gun
             model = f'WEAPON/{shell.model}'
-            if os.path.isfile(led.disk(model)) and OWNER not in led.owners(model):
+            if theirs(model):
                 skipped.append(model)
             else:
                 out[model] = vc.coax_model(game, shell.model)

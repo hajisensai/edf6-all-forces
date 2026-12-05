@@ -3536,7 +3536,8 @@ def spawn_catalog_archives(shard: int) -> None:
     """src/fsbudget.cpp adds one CriFsLoader per model archive the catalog's whole preload can hold open
     (src/spawn_catalog_archives.h, from testrange/catalog_archives.json; docs/cri-fs-loaders-re.md): the header is the
     record's count (spawn_catalog_archives_counted), the record has every row and no other, and (with the game) the
-    record is what the rows' SGOs name now, through every SGO they name. The rows are measured in SPAWN_CATALOG_SHARDS tests side by side (2026-11-10:
+    record is what the rows' SGOs name now, through every SGO they name, as a complete install of this version writes
+    them (the same on every machine with the game and the model pack, whatever its Mods holds). The rows are measured in SPAWN_CATALOG_SHARDS tests side by side (2026-11-10:
     one test building every generated vehicle took ~490 s, the selftest's whole wall time, its other workers idle):
     packed by their measured seconds (testrange/catalog_row_seconds.json, pylib/testshard.py: dealt round they
     took 357/348/175/119 s, 2026-11-24), each row in one shard, so no kind is built in two."""
@@ -3546,14 +3547,16 @@ def spawn_catalog_archives(shard: int) -> None:
     import rootcpk
     if not os.path.exists(os.path.join(rootcpk.DEFAULT_GAME, 'Root.cpk')):
         return
+    # every row as a complete install leaves it, made from the game's archives, the repository and the model pack
+    # (gen_spawn_catalog.game_reader: never this machine's Mods), but an X-Morph unit whose model folder is not here
     read = g.game_reader(rootcpk.DEFAULT_GAME)
+    undeployed = g.undeployed_rows()
     stale = []
     rows = sorted(catalog.rows(), key=lambda r: r.sgo)
     for r in g.shards(rows, SPAWN_CATALOG_SHARDS)[shard]:
-        try:
-            now = g.row_archives(r, read)
-        except (FileNotFoundError, KeyError):
-            continue   # not installed here (the installer's sedan, EDF5's DLC fortress): not checked
+        if r.sgo in undeployed:
+            continue
+        now = g.row_archives(r, read)
         if now != rec[r.sgo]:
             stale.append(r.sgo)
     assert not stale, f'testrange/catalog_archives.json is stale for {stale[:5]}: python tools/gen_spawn_catalog.py --archives'

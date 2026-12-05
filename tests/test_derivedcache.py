@@ -234,7 +234,10 @@ class GroupBuildTests(unittest.TestCase):
     def test_a_stored_build_is_the_fresh_build_and_the_second_call_does_not_build(self) -> None:
         import make_xmorph
         import rootcpk
-        with mock.patch.dict(os.environ, {}, clear=True):
+        # no cache at all (nor the install's), but the same model folder as the calls below (obj_model.model_roots:
+        # $EDF6VC_MODELS where the pack is not the developer's folder, the build VM's)
+        keep = {k: os.environ[k] for k in ('EDF6VC_MODELS',) if k in os.environ}
+        with mock.patch.dict(os.environ, keep, clear=True):
             fresh = make_xmorph.build(rootcpk.DEFAULT_GAME, self.KIND)
         stored = make_xmorph.build(rootcpk.DEFAULT_GAME, self.KIND)   # built and stored
         with mock.patch.object(make_xmorph, '_build', side_effect=AssertionError('built again')):

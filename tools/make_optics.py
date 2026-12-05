@@ -182,23 +182,30 @@ def build_models(root: str) -> dict[str, bytes]:
     return {optics.rel(spec): data for spec, data in zip(models, run_jobs(jobs))}
 
 
+def _needles(folder: str) -> list[bytes]:
+    return [n for spec in optics.MODELS if spec.folder == folder
+            for n in (spec.stem.lower().encode(), spec.stem.lower().encode('utf-16le'))]
+
+
+def may_name_model(folder: str, source: bytes) -> bool:
+    """Whether the stock SGO `source` under `folder` is one build_stock_redirects redirects when it names a model: every
+    one under OBJECT; outside it only one whose bytes name one of that folder's models (the gold weapons: searched before
+    anything is parsed, thousands of weapon SGOs). tools/gen_spawn_catalog.py follows the same pass."""
+    return folder == 'OBJECT' or any(n in source.lower() for n in _needles(folder))
+
+
 def build_stock_redirects(root: str) -> dict[str, bytes]:
     """Cheap current-SGO preparation, deliberately excluded from the model cache."""
     game = rootcpk.Game(root)
     state = _load(root)
     files = {}
     for folder in FOLDERS:
-        # Outside OBJECT only a stock SGO that names one of that folder's models can be redirected (the gold
-        # weapons): the bytes are searched before anything is parsed (thousands of weapon SGOs).
-        needles = None if folder == 'OBJECT' else [
-            n for spec in optics.MODELS if spec.folder == folder
-            for n in (spec.stem.lower().encode(), spec.stem.lower().encode('utf-16le'))]
         for name in game.names(folder):
             if not name.upper().endswith('.SGO'):
                 continue
             loose = Path(root, 'Mods', folder, name)
             source = loose.read_bytes() if loose.is_file() else game.read(folder, name)
-            if needles is not None and not any(n in source.lower() for n in needles):
+            if not may_name_model(folder, source):
                 continue
             rel = folder + '/' + name.upper()
             entry = state['files'].get(rel) if loose.is_file() else None

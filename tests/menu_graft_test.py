@@ -5,9 +5,10 @@ callouts text round-trips; pylon_xs' layout; graft_pure.texture_members takes te
 archive names its model and its texture alike); support_loadout.menu_files names the merged files of a mech / jet, none
 of a tank.
 
-With the game installed (Root.cpk only read; nothing written to the game), every generated variant kind: each of the
-eight mech frames carrying a full set, every mech weapon in every slot it fits, an empty slot, each jet body with five
-pylons and every jet store on some pylon, an even pylon count, a tank. For each one:
+With the game installed (Root.cpk only read; nothing written to the game; the install's files the generator reads,
+the jets' bases and models, built into a temporary Mods by their own builders: installed_inputs), every generated
+variant kind: each of the eight mech frames carrying a full set, every mech weapon in every slot it fits, an empty
+slot, each jet body with five pylons and every jet store on some pylon, an even pylon count, a tank. For each one:
   - battle keys byte for byte: the unified file with the menu keys taken out is the battle file (the generator's, with
     the menu keys a jet's base already has taken out the same way), and the battle model key is the stock body's;
   - only the menu key names the merged archive (OBJECT/<stem>.MRAB, menu_model_ref), its CAS / MAB the battle's;
@@ -178,18 +179,41 @@ def check_variant(root: str, game: object, l: sl.Loadout, captured: dict[str, by
         check(sorted(points) == [f'pylon{i}' for i in range(n)], f'{f}: jet callouts {sorted(points)}')
 
 
+def installed_inputs(game_root: str, out: str) -> str:
+    """A root (`out`) whose Mods holds what support_loadout reads from an install: the jets' bases and the archives they
+    fly (tools/make_jets.py: EDF6VC_PJET_* / EDF6VC_FLY_* and EDF6VC_AIRCRAFT.MRAB; tools/make_dreadnought.py:
+    EDF6VC_DN_SUPPORT_* and the EDF6VC_DN_* models), built now from the game's Root.cpk (only read) and the model pack
+    by the very builders the installer runs. Never this machine's own <game>/Mods: that is whatever was installed there
+    last (any version, other mods), so the test would check that instead of this source. The tank's base is the stock
+    V505_TANK_MISSION then (AutoTurret's recoil / the optics' redirect are other tools' tests)."""
+    import make_dreadnought
+    import make_jets
+    files = {**make_jets.build(game_root), **make_dreadnought.build(game_root)}
+    bases = [base for _b, (base, _most, tank) in sl.BODIES.items() if not tank and base.startswith('EDF6VC_')]
+    lost = [base for base in bases if 'OBJECT/' + base not in files]
+    check(not lost, f'the builders made no {lost} (the model pack, $EDF6VC_MODELS, is part of the install)')
+    for rel, data in files.items():
+        path = os.path.join(out, 'Mods', *rel.split('/'))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'wb') as f:
+            f.write(data)
+    return out
+
+
 def main() -> int:
     check_offline()
     try:
         import gamedir
         import rootcpk
-        root = gamedir.find_or_dev()
-        game = rootcpk.Game(root)
+        game_root = gamedir.find_or_dev()
+        game = rootcpk.Game(game_root)
     except Exception as e:   # no game on this machine (CI)
         print(f'menu_graft_test: no game ({e}); the real variants not built')
         game = None
     if game is not None:
-        check_real(root, game)
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix='menu_graft_') as tmp:
+            check_real(installed_inputs(game_root, tmp), game)
     print(f'menu_graft_test: {checks} checks passed')
     return 0
 

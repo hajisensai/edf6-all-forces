@@ -640,14 +640,38 @@ import gamedir  # noqa: E402
 GAME = gamedir.find()
 
 
-@unittest.skipUnless(GAME, 'needs the game (Root.cpk / Chunk02.cpk, only read)')
+@unittest.skipUnless(GAME, "needs the game's Root.cpk / Chunk02.cpk (only read)")
 class StockMaps(unittest.TestCase):
     def test_2015_hkp_maps_build(self) -> None:
-        """IG_DESERT508 and NG_DLC_EDFROOM03 (Havok 2015.1 collision) build a DESTRUCT file; none is skipped."""
-        files, reps, skipped = dd.build_all(GAME, ['IG_DESERT508', 'NG_DLC_EDFROOM03'], say=lambda s: None)
+        """IG_DESERT508 and NG_DLC_EDFROOM03 (EDF5 Mission Pack 1's maps, Havok 2015.1 collision converted by
+        tools/edf5_dlc.py) build a DESTRUCT file. Their MAP files are put together here as the installer does
+        (edf5_dlc.assemble: the repository's edf5port/dlc/ over the game's Root.cpk / Chunk02.cpk), not read from the
+        game's Mods (an install's state: another machine has none, or another version of them)."""
+        import edf41_maps
+        import edf5_dlc
+        groups = ('IG_DESERT508', 'NG_DLC_EDFROOM03')
+        reg = edf5_dlc.registry()
+        ours = {rel.upper(): rel for g in groups for rel in reg['groups'][g]['files']}
+        e6 = edf5_dlc.Edf6(GAME)
+        ar = edf41_maps.Archives(GAME)
+        made: dict[str, bytes] = {}
+
+        def read(name: str) -> bytes | None:   # maps_of's reader over these files in Mods/MAP
+            rel = ours.get(f'MAP/{name.upper()}')
+            if rel is not None:
+                if rel not in made:
+                    made[rel] = edf5_dlc.assemble(rel, reg['files'][rel], e6, reg['blobs'])
+                return made[rel]
+            try:
+                return ar.read(name)
+            except KeyError:
+                return None
+        maps = [(g, dd.KIND_MOD, read, None) for g in groups]
+        with mock.patch.object(dd, 'maps_of', lambda game: (maps, [])):
+            files, reps, skipped = dd.build_all(GAME, list(groups), say=lambda s: None)
         self.assertEqual(skipped, [])
-        self.assertIn('MAP/IG_DESERT508.DESTRUCT', files)
-        self.assertEqual({r.name for r in reps}, {'IG_DESERT508', 'NG_DLC_EDFROOM03'})
+        self.assertEqual(sorted(files), [f'MAP/{g}.DESTRUCT' for g in groups])
+        self.assertEqual({r.name for r in reps}, set(groups))
 
 
 if __name__ == '__main__':

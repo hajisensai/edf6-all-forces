@@ -21,12 +21,11 @@ import tempfile
 def compiler_environment() -> dict[str, str]:
     if shutil.which('cl'):
         return dict(os.environ)
-    scripts = sorted(Path('C:/Program Files/Microsoft Visual Studio').glob(
-        '*/Community/Common7/Tools/VsDevCmd.bat'))
-    if not scripts:
-        raise RuntimeError('Run from an x64 MSVC developer shell')
-    result = subprocess.run(f'cmd /d /s /c ""{scripts[-1]}" -arch=x64 >nul && set"',
-                            check=True, capture_output=True, text=True)
+    # The same vswhere lookup build.cmd uses: any edition (Community, Build Tools on the build VM), not one folder.
+    script = Path(__file__).resolve().parent / 'msvc-x64-env.cmd'
+    result = subprocess.run(f'cmd /d /s /c ""{script}" >nul && set"', capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError(f'no x64 MSVC environment: {result.stderr.strip()}')
     return dict(line.split('=', 1) for line in result.stdout.splitlines()
                 if '=' in line and not line.startswith('='))
 
