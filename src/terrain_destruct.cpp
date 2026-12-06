@@ -1473,7 +1473,7 @@ bool PublishBlock(Placed& p,std::size_t leaf,const terraindig::mdb::RenderMesh& 
 // the field is left (one crater would take it whole).
 // The flag is read by the queries' and the narrow phase's walk of the compound each time; no cache of the instance is
 // rebuilt (the write interface's body rebuild, vtable 0x18BC740 slot 47, is not called: its arguments are unverified).
-void DisableGroundOver(Placed& p,const unsigned char* world,float x,float surface,float z,float dug) noexcept {
+bool DisableGroundOver(Placed& p,const unsigned char* world,float x,float surface,float z,float dug) noexcept {
     float from[3]={x,surface+2.0f,z},to[3]={x,dug-1.0f,z},a[3],b[3];
     ToWorld(p.m,from,a);ToWorld(p.m,to,b);
     const auto g=At<unsigned char*>(image,kHavokGlobal);
@@ -1482,28 +1482,28 @@ void DisableGroundOver(Placed& p,const unsigned char* world,float x,float surfac
     *reinterpret_cast<const void**>(col.raw)=image+kGroundVtbl;
     reinterpret_cast<void(*)(void*)>(image+kHitReset)(&col);
     reinterpret_cast<void(*)(void*,void*,const RayInput*)>(image+kCastRay)(g+0x10,&col,&in);
-    if(*reinterpret_cast<const std::int32_t*>(col.raw+0x0C)==0)return;
+    if(*reinterpret_cast<const std::int32_t*>(col.raw+0x0C)==0)return false;
     float hit[3],local[3];
     std::memcpy(hit,col.raw+0x30,12);
     ToModel(p.m,hit,local);
-    if(local[1]<dug+0.05f)return;   // already the dug surface (the field)
+    if(local[1]<dug+0.02f)return false;   // already the dug surface (the field)
     const std::uint32_t id=Rd<std::uint32_t>(col.raw,0x78),key=Rd<std::uint32_t>(col.raw,0x7C);
     const unsigned char* body=Body(world,id);
-    if(!body)return;
+    if(!body)return false;
     auto* top=At<unsigned char*>(body,kBodyShape);
-    if(!top)return;
+    if(!top)return false;
     // Only this piece's own ground: the body that holds its field (the game merges a model's bodies into one compound,
     // terraindig::hk), the only body the installer measured the gaps of (make_destruct_data.ground_gaps: the field's
     // model's bodies). Another model's body (a map's models all sit at the map's origin, so a body at the placement is
     // no sign of the piece's) is no ground of this piece.
-    if(top!=p.undo.field.top)return;
+    if(top!=p.undo.field.top)return false;
     terraindig::hk::KeyHit kh;
     if(!terraindig::hk::KeyToInstance(top,key,p.undo.field.shape,[](const void* q,std::size_t n){ return Readable(q,n); },&kh))
-        return;
+        return false;
     unsigned char* inst=kh.inst;
-    if(!Readable(inst,terraindig::hk::kInstanceSize,true))return;
+    if(!Readable(inst,terraindig::hk::kInstanceSize,true))return false;
     auto& flags=*reinterpret_cast<std::uint16_t*>(inst+kInstanceFlags);
-    if(!(flags&kInstanceEnabled) || p.undo.instances.count(inst))return;
+    if(!(flags&kInstanceEnabled) || p.undo.instances.count(inst))return false;
     const std::uint32_t count=kh.count,index=kh.index;
     float gap=0.0f;
     if(!terraindig::GroundGap(*p.d,p.piece,count,index,&gap)) {
@@ -1511,7 +1511,7 @@ void DisableGroundOver(Placed& p,const unsigned char* world,float x,float surfac
         if(p.offGround.insert(index).second && logs++<kMostLogs)
             Log("TERRAINDIG instance %u: ground mesh instance %u of %u: the dig data has no gap of it (no ground compound "
                 "of %u instances measured): left on (not dug through)",p.instance,index,count,count);
-        return;
+        return false;
     }
     if(!(gap<=terraindig::kGapMost)) {
         if(p.offGround.insert(index).second && logs++<kMostLogs) {
@@ -1522,12 +1522,13 @@ void DisableGroundOver(Placed& p,const unsigned char* world,float x,float surfac
                 Log("TERRAINDIG instance %u: ground mesh instance %u of %u reaches past the field's edge (no field under "
                     "part of it): left on (not dug through)",p.instance,index,count);
         }
-        return;
+        return false;
     }
     p.undo.instances.emplace(inst,flags);
     flags=static_cast<std::uint16_t>(flags&~kInstanceEnabled);
     if(logs++<kMostLogs)Log("TERRAINDIG instance %u: ground mesh instance %u of %u (key %08x, gap %.2f m) off over the crater (it stood %.2f m above)",
                             p.instance,index,count,key,static_cast<double>(gap),static_cast<double>(local[1]-dug));
+    return true;
 }
 
 // The piece now has its new voxel state. Only columns whose surface moved need collision or redraw work. The
@@ -1672,7 +1673,15 @@ void CastRays() noexcept {
             if(!p.usable || !(d>0.0f))continue;
             const float x=p.grid.x0+static_cast<float>(i)*p.grid.sx,z=p.grid.z0+static_cast<float>(j)*p.grid.sz;
             const float y=GridSurface(p,i,j,x,z);
-            if(std::isfinite(y))DisableGroundOver(p,world,x,y,z,y-d);
+            if(std::isfinite(y)) {
+                if(DisableGroundOver(p,world,x,y,z,y-d))
+                    DisableGroundOver(p,world,x,y,z,y-d);   // peel a second overlapping ground instance if present
+                // Also probe the adjacent cell centre so a tile edge between grid vertices does not leave an air wall.
+                if(i+1<p.grid.nx && j+1<p.grid.nz) {
+                    const float cx=x+0.5f*p.grid.sx,cz=z+0.5f*p.grid.sz;
+                    DisableGroundOver(p,world,cx,y,cz,y-d);
+                }
+            }
         }
     }
 }

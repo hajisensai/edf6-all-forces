@@ -267,6 +267,9 @@ inline bool Covered(const Destruct& d,std::uint32_t instance,std::int32_t i,std:
     const CoverRun& r=*(it-1);
     if(at-r.at>=r.n)return false;
     float ceiling;std::memcpy(&ceiling,&d.coverWords[r.first+(at-r.at)],4);
+    // Ignore -FLT_MAX prop/root pins baked by dig_cover.keep_support so bombed terrain does not leave
+    // isolated full-height spikes across craters; real overhanging ceilings (bridges, streets) have finite Y.
+    if(ceiling<-1e30f)return false;
     return ceiling<top;
 }
 // Whether a field found at run time is the piece's (Piece::field): its first sample at (x0, z0) of the model within
