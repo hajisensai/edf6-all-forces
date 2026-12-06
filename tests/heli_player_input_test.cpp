@@ -352,9 +352,12 @@ int main() {
         Check(std::fabs(PlayerTop(inputVehicle)-65.0f)<0.01f,"the stock player helicopter reaches the configured top speed");
         inputConfig.heliSpeed=0.0f;
         PlayerAssist(inputVehicle,true);
-        PlayerMouseTune(inputVehicle,true);
+        PlayerMouseTune(inputVehicle,true,true);
+        Check(At<float>(inputVehicle,kRotorUp)==0.001f && At<float>(inputVehicle,kRotorDown)==0.0007f &&
+              At<float>(inputVehicle,kTiltSmooth)==kPlayerTiltSmooth,"grounded mouse flight keeps stock rotor spin-up rates");
+        PlayerMouseTune(inputVehicle,true,false);
         Check(At<float>(inputVehicle,kRotorUp)==aim::kPlayerRotorRate && At<float>(inputVehicle,kRotorDown)==aim::kPlayerRotorRate &&
-              At<float>(inputVehicle,kTiltSmooth)==kPlayerTiltSmooth,"mouse flight quickens the rotor and the tilt");
+              At<float>(inputVehicle,kTiltSmooth)==kPlayerTiltSmooth,"airborne mouse flight quickens the rotor and the tilt");
         Check(std::fabs(PlayerTop(inputVehicle)-top)<0.01f,"player assist preserves the request's actual top speed");
         // The mouse flight: the stock blend kept, the gain raised so a stick of at most 1 flies the model's step.
         PlayerAssist(inputVehicle,true,true);

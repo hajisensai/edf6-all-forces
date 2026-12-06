@@ -377,7 +377,7 @@
     float proteusFieldPower=25.0f;  // ...an Air Raider's calls charge this many points a second more
     float proteusPriority=0.3f;     // ...walking with the shield up: the allies weigh enemies near it or after it this share of their distance (1: off)
     float proteusPriorityRadius=100.0f; // ...within this of it (m)
-    int mechJumpKey=0x20;           // the walking mechs' jump (mech_jump.cpp, docs/mech-jump-re.md): its key (Space; a Windows virtual-key code, 0: none)
+    int mechJumpKey=0x04;           // the walking mechs' jump (mech_jump.cpp, docs/mech-jump-re.md): its key (Middle Mouse as stock; a Windows virtual-key code, 0: none)
     int mechJumpButton=0x01;        // ...and pad button (the seat's button bits: 0x01 A; 0 none)
     bool npcMechJump=true;          // ...NPC drivers jump a ledge, a drop or an obstacle they are held up by (mech_jump_logic.h NpcStep)
     float viewDistance=-1.0f;       // the near camera's far clip, m (view.cpp; stock 1000; 0: as the mission has it; -1: unlimited)

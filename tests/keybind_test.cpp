@@ -326,7 +326,7 @@ void Store() {
     // The default steps (kCrewSteps): the marker keeps the steps taken beside the end; one written before them has none.
     Check(kb::MarkerEnd(kb::MarkerOf(0x80,1))==0x80 && kb::MarkerSteps(kb::MarkerOf(0x80,1))==1 &&
           kb::MarkerSteps(kb::MarkerOf(0x80))==0 && kb::MarkerSteps(0)==0,"the marker: the end and the steps apart");
-    Check(kb::StepsOf(kb::Owner::crew)==2 && kb::StepsOf(kb::Owner::turret)==0,"the crew's two default steps, none of the turret's");
+    Check(kb::StepsOf(kb::Owner::crew)==3 && kb::StepsOf(kb::Owner::turret)==0,"the crew's three default steps, none of the turret's");
     Check(kb::SeededSteps(store.data(),kb::Owner::crew)==kb::StepsOf(kb::Owner::crew),
           "a store seeded now takes no step (its ini has the new defaults): marked as taken");
     const auto seededBefore=[](int freeLook,int highCam) {

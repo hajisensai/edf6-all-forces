@@ -173,8 +173,8 @@ inline constexpr Slot kSlots[]={
     {0x80,13,5,Owner::crew,L"HeliHoverKey",0x48},
     // page 11 again: the Vehicler's resupply (src/vehicler_logistics.cpp: tap the next vehicle, hold to call it)
     {0x81,11,9,Owner::crew,L"VehiclerLogisticsKey",0x4F},
-    // page 12 again: the walking mechs' jump (src/mech_jump.cpp: read in a walker's seat 0)
-    {0x82,12,11,Owner::crew,L"MechJumpKey",0x20},
+    // page 12 again: the walking mechs' jump (src/mech_jump.cpp: read in a walker's seat 0; default middle mouse as stock)
+    {0x82,12,11,Owner::crew,L"MechJumpKey",0x04},
 };
 inline constexpr int kSlotCount=static_cast<int>(sizeof(kSlots)/sizeof(kSlots[0]));
 inline constexpr int kFirstAction=0x4F;
@@ -207,7 +207,8 @@ struct Step { const Move* moves; int count; };
 // stock row that sounds the Grape's horn (docs/keyconfig-re.md §8), onto C; the high view off C onto L.
 inline constexpr Move kMoves1110[]={{0x59,0x43,0x4C},{0x58,0x04,0x43}};
 inline constexpr Move kMoves1126[]={{0x80,0x24,0x48}};
-inline constexpr Step kCrewSteps[]={{kMoves1110,2},{kMoves1126,1}};
+inline constexpr Move kMoves1206[]={{0x82,0x20,0x04}};
+inline constexpr Step kCrewSteps[]={{kMoves1110,2},{kMoves1126,1},{kMoves1206,1}};
 constexpr int StepsOf(Owner owner) noexcept {
     return owner==Owner::crew ? static_cast<int>(sizeof(kCrewSteps)/sizeof(kCrewSteps[0])) : 0;
 }

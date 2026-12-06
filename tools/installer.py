@@ -157,6 +157,10 @@ NEW_DEFAULTS_1127: dict[str, dict[str, tuple[str, str]]] = {
 }
 DEFAULTS_MARK_1127 = ('; edf6vc-defaults-2026-11-27：安装器已把仍是旧出厂值 0 的 FrameRateCap 改成 170（最多 170 帧；'
                       '想要原版 60 帧就改回 0，之后安装不会再改）')
+NEW_DEFAULTS_1206: dict[str, dict[str, tuple[str, str]]] = {
+    SECTION: {'MechJumpKey': ('0x20', '0x04')},
+}
+DEFAULTS_MARK_1206 = '; edf6vc-defaults-2026-12-06：步行机甲跳跃键仍为旧出厂值 0x20（空格）时恢复为 0x04（鼠标中键，与原版一致），之后安装保留玩家选择'
 # Every step in order: (its mark, its flips). A step whose mark the ini has is done.
 DEFAULTS_STEPS: tuple[tuple[str, dict[str, dict[str, tuple[str, str]]]], ...] = (
     (DEFAULTS_MARK, NEW_DEFAULTS),
@@ -167,6 +171,7 @@ DEFAULTS_STEPS: tuple[tuple[str, dict[str, dict[str, tuple[str, str]]]], ...] = 
     (DEFAULTS_MARK_1124, NEW_DEFAULTS_1124),
     (DEFAULTS_MARK_1126, NEW_DEFAULTS_1126),
     (DEFAULTS_MARK_1127, NEW_DEFAULTS_1127),
+    (DEFAULTS_MARK_1206, NEW_DEFAULTS_1206),
 )
 
 

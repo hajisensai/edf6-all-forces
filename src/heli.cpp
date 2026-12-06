@@ -2714,7 +2714,10 @@ Assist* AssistOf(unsigned char* v) noexcept {
 //    0.005 a frame lagged the nose 3 s behind the mouse. heli_wt.h eases its disk tilt (the force) at the same rate.
 constexpr float kPlayerTiltSmooth=0.05f;
 float AtLeast(float stock,float want) noexcept { return std::isfinite(stock) && stock>want ? stock : want; }
-void PlayerMouseTune(unsigned char* v,bool mouse) noexcept {
+using HeliPhysicsFn=void(__fastcall*)(unsigned char*);
+HeliPhysicsFn heliPhysicsNext=nullptr;
+
+void PlayerMouseTune(unsigned char* v,bool mouse,bool grounded=false) noexcept {
     Assist* const a=AssistOf(v);
     if(!a)return;
     const float yaw=a->yaw,smooth=a->smooth,want=Cfg().heliYawRate*kPi/180.0f;
@@ -2724,7 +2727,18 @@ void PlayerMouseTune(unsigned char* v,bool mouse) noexcept {
         Put<float>(v,kRotorUp,a->rotorUp);Put<float>(v,kRotorDown,a->rotorDown);Put<float>(v,kTiltSmooth,a->tilt);
         return;
     }
-    Put<float>(v,kRotorUp,AtLeast(a->rotorUp,aim::kPlayerRotorRate));Put<float>(v,kRotorDown,AtLeast(a->rotorDown,aim::kPlayerRotorRate));
+    // On the ground keep the craft's own stock rotor spin-up/down rates so boarding and liftoff spool up naturally
+    // (no instant idle RPM or instant takeoff). In flight, War Thunder constant-RPM governor smoothly holds kOperatingRotor
+    // while collective pitch modulates kLiftPerRotor in HeliPhysicsHook.
+    if(grounded) {
+        Put<float>(v,kRotorUp,a->rotorUp);Put<float>(v,kRotorDown,a->rotorDown);
+    } else if(heliPhysicsNext) {
+        Put<float>(v,kRotorUp,AtLeast(a->rotorUp,aim::kGovernorRotorRate));
+        Put<float>(v,kRotorDown,AtLeast(a->rotorDown,aim::kGovernorRotorRate));
+    } else {
+        Put<float>(v,kRotorUp,AtLeast(a->rotorUp,aim::kPlayerRotorRate));
+        Put<float>(v,kRotorDown,AtLeast(a->rotorDown,aim::kPlayerRotorRate));
+    }
     Put<float>(v,kTiltSmooth,AtLeast(a->tilt,kPlayerTiltSmooth));
     if(!(want>std::fabs(yaw))){Put<float>(v,kMaxYaw,yaw);Put<float>(v,kYawSmooth,smooth);return;}
     Put<float>(v,kMaxYaw,want*aim::YawSign(yaw));Put<float>(v,kYawSmooth,smooth<kTunedYawSmooth ? kTunedYawSmooth : smooth);
@@ -2802,6 +2816,8 @@ struct Pilot {
     float prevHeading,yawRate;
     float pitchIn,rollIn;              // the attitude the controller asks this frame (PlayerAttitudeHook's pitch / roll input)
     heliwt::Tilt tilt;                 // the rotor disk's tilt (heli_wt.h: eased toward the one wanted as the nose is)
+    float collective,liftScale;        // War Thunder collective (0..1) and per-frame kLiftPerRotor scale while airborne
+    bool collectiveActive;
     bool flying;                       // the mouse-aim flight wrote its input last frame (logged as it changes)
 };
 Pilot pilots[4];
@@ -2891,10 +2907,22 @@ bool InstallPlayerAttitude() noexcept {
 // operand): mov rax,rsp; mov [rax+10h],rbx; mov [rax+18h],rsi; mov [rax+20h],rdi.
 constexpr std::size_t kHeliPhysics=0x6519A0,kHeliPhysicsCopied=15;
 const unsigned char kHeliPhysicsSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x10,0x48,0x89,0x70,0x18,0x48,0x89,0x78,0x20};
-using HeliPhysicsFn=void(__fastcall*)(unsigned char*);
-HeliPhysicsFn heliPhysicsNext=nullptr;
 constexpr int kWeighedSaid=8;
 std::atomic<int> weighedSaid{0};
+
+bool PlayerCollectiveScale(const unsigned char* v,float* scale) noexcept {
+    if(!Cfg().enabled || !Cfg().heliMouseAim || !scale)return false;
+    for(const auto& p:pilots) {
+        if(!p.ref.Is(v) || !p.flying || !p.collectiveActive || p.lastMs!=GameMs() || v[kDead])continue;
+        if(!SeatCount(v))return false;
+        const auto seat=SeatAt(const_cast<unsigned char*>(v),0);
+        if(SeatRider(seat)!=Rider::player || At<unsigned char>(seat,kSeatPad)!=0)return false;
+        if(edf::RemoteRider(At<const unsigned char*>(seat,kSeatRider)))return false;
+        *scale=p.liftScale;
+        return true;
+    }
+    return false;
+}
 
 void __fastcall HeliPhysicsHook(unsigned char* v) {
     burden::HeliFlight own{0.0f,0.0f};
@@ -2902,12 +2930,15 @@ void __fastcall HeliPhysicsHook(unsigned char* v) {
     __try {
         if(Cfg().enabled) {
             const float mass=HeliMass(v);
+            float collScale=1.0f;
+            const bool hasColl=PlayerCollectiveScale(v,&collScale);
             own=burden::HeliFlight{At<float>(v,kLiftPerRotor),At<float>(v,kBlend)};
-            if(mass>1.0f && std::isfinite(mass+own.lift+own.blend)) {
-                const burden::HeliFlight use=burden::Weighed(own,mass);
+            if((mass>1.0f || hasColl) && std::isfinite(mass+own.lift+own.blend+collScale)) {
+                burden::HeliFlight use=mass>1.0f ? burden::Weighed(own,mass) : own;
+                if(hasColl)use.lift*=collScale;
                 Put<float>(v,kLiftPerRotor,use.lift);Put<float>(v,kBlend,use.blend);
                 weighed=true;
-                if(weighedSaid.fetch_add(1)<kWeighedSaid)
+                if(mass>1.0f && weighedSaid.fetch_add(1)<kWeighedSaid)
                     Log("HELI v=%p its stores weigh it x%.3f: lift %.4f -> %.4f a rotor, blend %.5f -> %.5f",v,mass,own.lift,
                         use.lift,own.blend,use.blend);
             }
@@ -3033,16 +3064,37 @@ void AimFly(Pilot& p,unsigned char* v,const unsigned char* seat,const float* pos
     const float along=p.vel[0]*fwd[0]+p.vel[2]*fwd[2];
     p.hold.speed=level ? 0.0f : fore!=0.0f ? heliwt::Heading(craft,mass,want) : ask.stopSec>0.0f ? 0.0f : along;
     Put<float>(v,kInLateral,lateral);Put<float>(v,kInForward,forward);Put<float>(v,kInW,1.0f);Put<float>(v,kInYaw,yaw);
-    // 3. The collective. Space spins up the rotor on the ground; W/S never add lift.
+    // 3. The collective (War Thunder style): on the ground Space spools the rotor naturally at stock rate; once
+    // airborne, the governor holds steady kOperatingRotor (avoiding V506 wagon-wheel aliasing and V602 idle-pitched
+    // rotor audio) while collective pitch scales kLiftPerRotor in HeliPhysicsHook.
     if(!grounded) {
         const bool learn=p.hold.holding && std::fabs(p.hold.y-pos[1])<6.0f;
-        const aim::Rotor rotor{FlightNow(v).lift,At<float>(v,kVertDamp),At<float>(v,kRotorIdle),At<float>(v,kRotorUp),
-                               At<float>(v,kRotorDown)};
         const float actual=At<float>(v,kRotor);
-        const float throttle=p.mode.on ? aim::CollectiveThrottle(w.climb,p.vel[1],actual,&p.hover,learn,dt,rotor) :
-                                        aim::ManualCollectiveThrottle(vert,p.hover,actual,rotor);
-        Put<float>(v,kInThrottle,throttle);
-    } else if(vert>0.0f)Put<float>(v,kInThrottle,1.0f);
+        if(heliPhysicsNext) {
+            const aim::Rotor rotor{FlightNow(v).lift,At<float>(v,kVertDamp),At<float>(v,kRotorIdle),1.0f,1.0f};
+            const float refColl=p.collectiveActive ? p.collective : p.hover;
+            const float wantColl=p.mode.on ? aim::CollectiveThrottle(w.climb,p.vel[1],refColl,&p.hover,learn,dt,rotor) :
+                                             aim::ManualCollectiveThrottle(vert,p.hover,refColl,rotor);
+            p.collective=wantColl;
+            if(actual>rotor.idle+0.02f) {
+                p.liftScale=Clamp(wantColl/actual,0.05f,1.0f/std::fmax(actual,0.2f));
+                p.collectiveActive=true;
+            } else {
+                p.liftScale=1.0f;p.collectiveActive=false;
+            }
+            Put<float>(v,kInThrottle,aim::kOperatingRotor);
+        } else {
+            const aim::Rotor rotor{FlightNow(v).lift,At<float>(v,kVertDamp),At<float>(v,kRotorIdle),At<float>(v,kRotorUp),
+                                   At<float>(v,kRotorDown)};
+            const float throttle=p.mode.on ? aim::CollectiveThrottle(w.climb,p.vel[1],actual,&p.hover,learn,dt,rotor) :
+                                            aim::ManualCollectiveThrottle(vert,p.hover,actual,rotor);
+            p.collective=throttle;p.collectiveActive=false;p.liftScale=1.0f;
+            Put<float>(v,kInThrottle,throttle);
+        }
+    } else {
+        p.collectiveActive=false;p.liftScale=1.0f;p.collective=At<float>(v,kRotor);
+        if(vert>0.0f)Put<float>(v,kInThrottle,1.0f);
+    }
     if(!p.flying)Log("HELI v=%p the mouse-aim flight (instructor, War Thunder model) as %s: top %.1f m/s (x%.3f stores), hover "
                      "rotor %.3f, max tilt %.0f deg",v,craft.type,ModelTop(v),mass,p.hover,maxTilt*180.0f/kPi);
     if(Cfg().debug && ms-p.inputLogAt>=1000) {
@@ -3070,7 +3122,7 @@ void PublishHud(const Pilot& p,unsigned char* v,const float* pos,bool grounded,f
     f.hp=At<float>(v,kHp);f.hpMax=At<float>(v,kHpMax);
     f.keys=keys;f.aiming=p.flying;f.collective=p.flying;f.holding=p.hold.holding;f.landed=grounded;f.hoverMode=p.mode.on;
     f.setSpeed=p.hold.speed;f.top=p.flying ? ModelTop(v) : PlayerTop(v);
-    const float engine=At<float>(v,kRotor);   // its rotor is its engine: the collective's throttle drives it (CollectiveThrottle)
+    const float engine=(!grounded && p.flying && p.collectiveActive) ? p.collective : At<float>(v,kRotor);
     f.power=std::isfinite(engine) ? Clamp(engine,0.0f,1.0f) : -1.0f;
     // The ground-proximity warning (warn.cpp), off the ground: sinking faster than the descent key's kPlayerClimb (plus
     // kGpwsSlack) onto the ground, or the path into something standing higher than it.
@@ -3160,11 +3212,11 @@ void PlayerHeli(unsigned char* v) noexcept {
     // locked the sidestep for kLiftOffMs.
     const float clear=GroundClearance(pos);
     const bool grounded=OnGround((v[kContact]&kContactGround)!=0,rayOk,clear==kNoGround ? -1.0f : clear);
-    PlayerMouseTune(v,mouse);
+    PlayerMouseTune(v,mouse,grounded);
     if(mouse)AimFly(*p,v,seat,pos,fwd,right,grounded,clear==kNoGround ? -1.0f : clear,dt,ms);
     else {
         if(p->flying)Log("HELI v=%p the mouse-aim flight off: the stock input flies it",v);
-        p->flying=false;PublishPilotView({});std::memcpy(p->aim,fwd,12);
+        p->flying=false;p->collectiveActive=false;p->liftScale=1.0f;PublishPilotView({});std::memcpy(p->aim,fwd,12);
         if(p->mode.on && !grounded) {
             const float vert=At<float>(seat,kSeatAscend)>0.5f ? 1.0f : keys && KeyDown(Cfg().playerJetBrakeKey) ? -1.0f : 0.0f;
             const float climb=aim::Collective(p->hold,pos,p->vel,vert,kPlayerClimb,false,clear==kNoGround ? -1.0f : clear);

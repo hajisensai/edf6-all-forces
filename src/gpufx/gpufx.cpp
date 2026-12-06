@@ -1280,25 +1280,51 @@ constexpr std::size_t kWeaponOwner=0x120,kWeaponMuzzleEffect=0x480,kWeaponBlast=
     kWeaponMuzzleCount=0x1E0,kMuzzleStride=0xF0,kMuzzleForward=0x70,kMuzzlePosition=0x80,kWeaponSpeed=0x894,
     kWeaponDamage=0x89C;
 
-// EffectGenUtil::Explosion 0x2E5ED0: its head hook (the 15-byte prologue, no relative instructions) and the two
-// "nothing to spawn" branches made unconditional so its own particles are ours: 0x2E68BC (the three ParticleObjects'
-// loop, to its tail 0x2E6C74) and 0x2E6F75 (the extra particle 0x2DFEF0, to 0x2E70D0). The shake, the decal and the
-// point light stay stock.
+// EffectGenUtil::Explosion 0x2E5ED0: its head hook (the 15-byte prologue, no relative instructions). Stock fireball
+// ParticleObjects are kept (and rendered on GPU via GpuFxNative when enabled), with their InitParam@ParticleObject
+// lifetime (+0x38/+0x3C frames) clamped to ~4 s (240 frames) at the two creation sites 0x2E690F (ParticleObject ctor
+// 0x301110) and 0x2E6F94 (ParticleObject spawn 0x844C0).
 constexpr unsigned kExplosion=0x2E5ED0;
 constexpr unsigned char kExplosionSig[]={0x48,0x8B,0xC4,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x55,0x41,0x56,0x41,0x57};
 constexpr unsigned kExplosionLoop=0x2E68BC,kExplosionExtra=0x2E6F75;
-constexpr unsigned char kLoopJe[]={0x0F,0x84,0xB2,0x03,0x00,0x00},kLoopJmp[]={0xE9,0xB3,0x03,0x00,0x00,0x90};
-constexpr unsigned char kExtraJe[]={0x0F,0x84,0x55,0x01,0x00,0x00},kExtraJmp[]={0xE9,0x56,0x01,0x00,0x00,0x90};
-// EffectGenUtil::Explosion_Big 0x2E7A30 (egu, pos, dir, size, shake, flag): the same prologue; its particles are two
-// calls, 0x2E7A81 -> 0x2E4D90 (the smoke card) and 0x2E7BD4 -> 0x2E0B70 (Blazing, the 15 puffs' loop), both void, made
-// NOPs. The shake 0x104C00, the decal 0x2E7290 and the light 0x2E50C0 stay stock.
+constexpr unsigned char kLoopJe[]={0x0F,0x84,0xB2,0x03,0x00,0x00};
+constexpr unsigned char kExtraJe[]={0x0F,0x84,0x55,0x01,0x00,0x00};
+constexpr unsigned kExplosionCtorSite=0x2E690F,kParticleCtor=0x301110;
+constexpr unsigned kExplosionSpawnSite=0x2E6F94,kParticleSpawn=0x844C0;
+constexpr int kStockFireballMaxFrames=240;   // ~4.0 s at 60 Hz
+// EffectGenUtil::Explosion_Big 0x2E7A30 (egu, pos, dir, size, shake, flag): the same prologue; its smoke card
+// 0x2E7A81 -> 0x2E4D90 is NOPed while GpuFxLayers is on (replaced by War Thunder smoke), while Blazing (0x2E7BD4 ->
+// 0x2E0B70) fireballs stay stock (on GPU via GpuFxNative).
 constexpr unsigned kExplosionBig=0x2E7A30,kBigSmoke=0x2E7A81,kBigPuffs=0x2E7BD4;
 constexpr unsigned char kBigSmokeCall[]={0xE8,0x0A,0xD3,0xFF,0xFF},kBigPuffsCall[]={0xE8,0x97,0x8F,0xFF,0xFF};
 constexpr unsigned char kNop5[]={0x90,0x90,0x90,0x90,0x90};
 using ExplosionFn=void(__fastcall*)(void*,const float*,const float*,float,float,const float*,float);
 using ExplosionBigFn=void(__fastcall*)(void*,const float*,const float*,float,float,unsigned char);
+using ParticleCtorFn=void*(__fastcall*)(void*,unsigned char*);
+using ParticleSpawnFn=void*(__fastcall*)(void*,void*,const void*,unsigned char*);
 ExplosionFn explosionNext=nullptr;
 ExplosionBigFn explosionBigNext=nullptr;
+
+void ClampFireballParam(unsigned char* param) noexcept {
+    if(!optLayers.load(std::memory_order_relaxed) || !param)return;
+    __try {
+        if(!Readable(param+0x38,8,true))return;
+        auto* const lifeMin=reinterpret_cast<std::int32_t*>(param+0x38);
+        auto* const lifeMax=reinterpret_cast<std::int32_t*>(param+0x3C);
+        if(*lifeMin>kStockFireballMaxFrames)*lifeMin=kStockFireballMaxFrames;
+        if(*lifeMax>kStockFireballMaxFrames)*lifeMax=kStockFireballMaxFrames;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+void* __fastcall ExplosionParticleCtorHook(void* self,unsigned char* param) {
+    ClampFireballParam(param);
+    return reinterpret_cast<ParticleCtorFn>(image+kParticleCtor)(self,param);
+}
+
+void* __fastcall ExplosionParticleSpawnHook(void* mgr,void* out,const void* mat,unsigned char* param) {
+    ClampFireballParam(param);
+    return reinterpret_cast<ParticleSpawnFn>(image+kParticleSpawn)(mgr,out,mat,param);
+}
 
 void QueueBlast(const float* pos,float radius) noexcept {
     BlastEvent blast{};
@@ -1359,7 +1385,10 @@ bool InstallBlastHooks() noexcept {
     void* const code=HeadHook(kExplosion,reinterpret_cast<const void*>(&ExplosionHook));
     if(!code)return false;
     explosionNext=reinterpret_cast<ExplosionFn>(code);
-    Log("GPUFX layers: Explosion hook EDF+%X",kExplosion);
+    bool changed=false;
+    const bool clampCtor=edf::RedirectCall(image+kExplosionCtorSite,image+kParticleCtor,reinterpret_cast<void*>(&ExplosionParticleCtorHook),changed);
+    const bool clampSpawn=edf::RedirectCall(image+kExplosionSpawnSite,image+kParticleSpawn,reinterpret_cast<void*>(&ExplosionParticleSpawnHook),changed);
+    Log("GPUFX layers: Explosion hook EDF+%X (stock fireball clamped <=%d frames: ctor=%d spawn=%d)",kExplosion,kStockFireballMaxFrames,clampCtor,clampSpawn);
     if(Matches(kBigSmoke,kBigSmokeCall,sizeof(kBigSmokeCall)) && Matches(kBigPuffs,kBigPuffsCall,sizeof(kBigPuffsCall))) {
         if(void* const big=HeadHook(kExplosionBig,reinterpret_cast<const void*>(&ExplosionBigHook))) {
             explosionBigNext=reinterpret_cast<ExplosionBigFn>(big);
@@ -1370,21 +1399,17 @@ bool InstallBlastHooks() noexcept {
     return true;
 }
 
-// The stock blasts' own particles off while the layers are on, back on with them off (GpuFxLayers is read again on
-// an ini reload, and the bench switches it): the Explosion loop and extra jumps, Explosion_Big's two calls. Game
-// thread (Tick), the only one that runs those functions.
+// Stock explosion fireballs stay on (clamped to ~4 s, rendered on GPU via GpuFxNative); only Explosion_Big's old smoke
+// card is patched out while GpuFxLayers provides the 8-9 s War Thunder smoke.
 bool layersPatched=false;
 void ApplyLayerPatches(bool on) noexcept {
     if(!explosionNext || on==layersPatched)return;
-    const bool loop=on ? edf::PatchCode(image+kExplosionLoop,kLoopJe,kLoopJmp,sizeof(kLoopJe)) : edf::PatchCode(image+kExplosionLoop,kLoopJmp,kLoopJe,sizeof(kLoopJe));
-    const bool extra=on ? edf::PatchCode(image+kExplosionExtra,kExtraJe,kExtraJmp,sizeof(kExtraJe)) : edf::PatchCode(image+kExplosionExtra,kExtraJmp,kExtraJe,sizeof(kExtraJe));
-    bool smoke=true,puffs=true;
+    bool smoke=true;
     if(explosionBigNext) {
         smoke=on ? edf::PatchCode(image+kBigSmoke,kBigSmokeCall,kNop5,sizeof(kNop5)) : edf::PatchCode(image+kBigSmoke,kNop5,kBigSmokeCall,sizeof(kNop5));
-        puffs=on ? edf::PatchCode(image+kBigPuffs,kBigPuffsCall,kNop5,sizeof(kNop5)) : edf::PatchCode(image+kBigPuffs,kNop5,kBigPuffsCall,sizeof(kNop5));
     }
     layersPatched=on;
-    Log("GPUFX layers %s: the stock blast particles %s (loop %d, extra %d, big smoke %d, big puffs %d)",on ? "on" : "off",on ? "off" : "back",loop,extra,smoke,puffs);
+    Log("GPUFX layers %s: stock fireballs kept (<=%df), big smoke card %s (%d)",on ? "on" : "off",kStockFireballMaxFrames,on ? "off" : "back",smoke);
 }
 
 // The camera's stand-in for the lod (the game thread has no camera): the player.

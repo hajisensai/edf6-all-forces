@@ -15,7 +15,8 @@ bool InstallRoomShare() noexcept;
 // online room screen. Drives its own dialog every frame whatever `idle`.
 void RoomShareTick(bool idle,bool room) noexcept;
 // Direct invocation from the unified command shell's Room workspace (or global Ctrl+Shift+C/V while Armory is open).
-// CopyInviteDirect returns true on success and writes the full human-readable message into `noteOut` (never truncated).
+// CopyInviteDirect / PasteInviteDirect return true on success and write the full human-readable message into `noteOut`
+// without opening a native modal dialog (which would steal input from HUiHQMain and dismiss the custom UI).
 bool CopyInviteDirect(bool room,wchar_t* noteOut,std::size_t noteCap) noexcept;
-void PasteInviteDirect() noexcept;
+bool PasteInviteDirect(wchar_t* noteOut,std::size_t noteCap) noexcept;
 }  // namespace crew::roomshare

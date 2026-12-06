@@ -92,10 +92,19 @@ const Sig kSigs[]={{kGetInput,kGetInputSig,sizeof(kGetInputSig)},{kHqUpdate,kHqU
     {kActiveContext,kActiveContextSig,sizeof(kActiveContextSig)},{kCompileFunction,kCompileSig,sizeof(kCompileSig)},
     {0x123369B,kCompileFlagsSig,sizeof(kCompileFlagsSig)},{kTextLookup,kTextLookupSig,sizeof(kTextLookupSig)}};
 
+// ABI-safe layout matching EDF.dll's MSVC x64 Release std::wstring (32 bytes, SSO cap 7 wchars).
+struct NativeWString {
+    union { wchar_t buf[8]; const wchar_t* ptr; } u;
+    std::size_t len;
+    std::size_t cap;
+    const wchar_t* Data() const noexcept { return cap>=8 ? u.ptr : u.buf; }
+};
+static_assert(sizeof(NativeWString)==32,"EDF.dll MSVC x64 std::wstring size");
+
 using UpdateFn=std::uint64_t(__fastcall*)(unsigned char*,void*);
 using GetInputFn=void*(__fastcall*)(unsigned char*,void*);
 using CloseExitFn=void(__fastcall*)(int);
-using CoRoutineFn=void*(__fastcall*)(void*,const std::wstring*);
+using CoRoutineFn=void*(__fastcall*)(void*,const NativeWString*);
 using ActiveContextFn=void*(*)();
 using GetFunctionFn=void*(__fastcall*)(void*,unsigned);
 using GetModuleFn=void*(__fastcall*)(void*);
@@ -244,38 +253,63 @@ std::uint64_t __fastcall HqUpdate(unsigned char* self,void* ctx) {
 
 // The routine for `mode` in the module createCoRoutine looks routines up in, compiled there the first time.
 bool EnsureRoutine(int mode,const char* decl) noexcept {
-    void* const ctx=reinterpret_cast<ActiveContextFn>(image+kActiveContext)();
-    if(!ctx || !Readable(ctx,8))return false;
-    void** const ctxTable=*static_cast<void***>(ctx);
-    if(!Readable(ctxTable,kCtxGetFunction+8))return false;
-    void* const fn=reinterpret_cast<GetFunctionFn>(ctxTable[kCtxGetFunction/8])(ctx,0);
-    if(!fn || !Readable(fn,8))return false;
-    void** const fnTable=*static_cast<void***>(fn);
-    if(!Readable(fnTable,kFuncGetModule+8))return false;
-    void* const module=reinterpret_cast<GetModuleFn>(fnTable[kFuncGetModule/8])(fn);
-    if(!module || !Readable(module,8) || *static_cast<void**>(module)!=image+kModuleVtable) {
-        Log("PACKSWITCH the script's module is not an asCModule (%p): not compiled",module);
+    __try {
+        void* const ctx=reinterpret_cast<ActiveContextFn>(image+kActiveContext)();
+        if(!ctx || !Readable(ctx,8))return false;
+        void** const ctxTable=*static_cast<void***>(ctx);
+        if(!Readable(ctxTable,kCtxGetFunction+8))return false;
+        void* const fn=reinterpret_cast<GetFunctionFn>(ctxTable[kCtxGetFunction/8])(ctx,0);
+        if(!fn || !Readable(fn,8))return false;
+        void** const fnTable=*static_cast<void***>(fn);
+        if(!Readable(fnTable,kFuncGetModule+8))return false;
+        void* const module=reinterpret_cast<GetModuleFn>(fnTable[kFuncGetModule/8])(fn);
+        if(!module || !Readable(module,8) || *static_cast<void**>(module)!=image+kModuleVtable) {
+            Log("PACKSWITCH the script's module is not an asCModule (%p): not compiled",module);
+            return false;
+        }
+        void** const modTable=*static_cast<void***>(module);
+        if(!Readable(modTable,(kModCompile+1)*8))return false;
+        const auto byDecl=reinterpret_cast<ByDeclFn>(modTable[kModByDecl]);
+        if(byDecl(module,decl))return true;
+        char code[256];
+        if(!Code(mode,code,sizeof(code)))return false;
+        const int r=reinterpret_cast<CompileFn>(modTable[kModCompile])(module,"AllForcesPackSwitch",code,0,kAddToModule,nullptr);
+        const bool ok=r>=0 && byDecl(module,decl);
+        Log("PACKSWITCH %s compiled into the main script: %d (%s)",decl,r,ok ? "found" : "NOT found");
+        return ok;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        Log("PACKSWITCH EnsureRoutine faulted for mode %d",mode);
         return false;
     }
-    void** const modTable=*static_cast<void***>(module);
-    const auto byDecl=reinterpret_cast<ByDeclFn>(modTable[kModByDecl]);
-    if(byDecl(module,decl))return true;
-    char code[256];
-    if(!Code(mode,code,sizeof(code)))return false;
-    const int r=reinterpret_cast<CompileFn>(modTable[kModCompile])(module,"AllForcesPackSwitch",code,0,kAddToModule,nullptr);
-    const bool ok=r>=0 && byDecl(module,decl);
-    Log("PACKSWITCH %s compiled into the main script: %d (%s)",decl,r,ok ? "found" : "NOT found");
-    return ok;
 }
 
-void* __fastcall CoRoutineHook(void* out,const std::wstring* decl) {
+bool ReadDecl(const NativeWString* decl,wchar_t* out,std::size_t cap) noexcept {
+    if(!decl || !out || !cap)return false;
+    out[0]=0;
+    __try {
+        if(!Readable(decl,sizeof(NativeWString)))return false;
+        const std::size_t len=decl->len;
+        const wchar_t* const p=decl->Data();
+        if(!p || len>=cap || !Readable(p,(len+1)*sizeof(wchar_t)))return false;
+        std::wmemcpy(out,p,len);
+        out[len]=0;
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) {
+        out[0]=0;
+        return false;
+    }
+}
+
+void* __fastcall CoRoutineHook(void* out,const NativeWString* decl) {
+    wchar_t got[128]{};
+    const bool haveDecl=ReadDecl(decl,got,std::size(got));
     const int dropped=mapAsk.exchange(-1);
     if(dropped>=0)Log("PACKSWITCH the world map's pack %d dropped: the HQ went on to a routine (%ls) first",dropped,
-                      decl ? decl->c_str() : L"-");
+                      haveDecl ? got : L"-");
     const int mode=Take(pending);
-    if(mode<0 || !decl)return nextCoRoutine(out,decl);
-    if(*decl!=L"string StartToTitle()") {
-        Log("PACKSWITCH the HQ went to another routine (%ls): mode %d not switched to",decl->c_str(),mode);
+    if(mode<0 || !haveDecl)return nextCoRoutine(out,decl);
+    if(std::wcscmp(got,L"string StartToTitle()")!=0) {
+        Log("PACKSWITCH the HQ went to another routine (%ls): mode %d not switched to",got,mode);
         return nextCoRoutine(out,decl);
     }
     wchar_t wide[64];
@@ -284,7 +318,11 @@ void* __fastcall CoRoutineHook(void* out,const std::wstring* decl) {
         Log("PACKSWITCH mode %d: no routine, back to the title as the stock HQ",mode);
         return nextCoRoutine(out,decl);
     }
-    const std::wstring routine(wide);
+    NativeWString routine{};
+    const std::size_t n=std::wcslen(wide);
+    routine.u.ptr=wide;
+    routine.len=n;
+    routine.cap=n>=8 ? n : 8;   // heap-mode (cap >= 8) so EDF.dll reads u.ptr directly without modifying it
     Log("PACKSWITCH StartToTitle -> %s",narrow);
     return nextCoRoutine(out,&routine);
 }

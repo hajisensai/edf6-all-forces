@@ -303,7 +303,8 @@ inline float StockThrottle(float climb,float vy,float rotor,float* hover,bool le
 // own easing, not the hover's, and learning it wound the hover off by a fifth and crept the height for seconds; a wrong
 // hover instead holds it still a little off the height, the hold's climb then the error to learn) and the throttle is
 // not clamped (a saturated rotor is no measure of the hover).
-constexpr float kPlayerRotorRate=0.05f,kVerticalShare=1.0f/12.0f,kPlayerHoverLearn=0.1f,kLearnBand=1.0f;
+constexpr float kPlayerRotorRate=0.05f,kGovernorRotorRate=0.008f,kOperatingRotor=0.90f,
+                kVerticalShare=1.0f/12.0f,kPlayerHoverLearn=0.1f,kLearnBand=1.0f;
 struct Rotor { float lift,vdamp,idle,up,down; };   // veh+0x1610, +0x1618, +0x1BD4 (heli_roter[3]), +0x1BCC, +0x1BD0
 inline bool RotorKnown(const Rotor& r,float hover) noexcept {
     return std::isfinite(r.lift+r.vdamp+r.idle+hover) && r.lift>1e-3f && r.vdamp>0.0f && r.vdamp<=1.0f && r.idle>=0.0f &&

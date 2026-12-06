@@ -310,10 +310,13 @@ float4 EfsPs(V i) {
         if (i.vpos.w > 1.5 ? !(z <= scene) : !(z < scene)) discard;
     }
     float3 fz = saturate(i.misc);
-    float fog = exp2(log2(fz.x) * Sys[34].z) * Sys[36].w;
-    float3 rgb = max(exp2(log2(fz.z) * Sys[35].y) * Sys[37].w * Sys[37].rgb, t.rgb);
-    rgb += fog * (Sys[36].rgb - rgb);
     float a = fz.y * saturate(t.a);
+    if (!(a > 0.0)) discard;
+    float fogTerm = fz.x > 1e-6 ? exp2(log2(fz.x) * Sys[34].z) : (Sys[34].z > 0.0 ? 0.0 : 1.0);
+    float glowTerm = fz.z > 1e-6 ? exp2(log2(fz.z) * Sys[35].y) : (Sys[35].y > 0.0 ? 0.0 : 1.0);
+    float fog = fogTerm * Sys[36].w;
+    float3 rgb = max(glowTerm * Sys[37].w * Sys[37].rgb, t.rgb);
+    rgb += fog * (Sys[36].rgb - rgb);
     return float4(rgb * a, a);
 }
 

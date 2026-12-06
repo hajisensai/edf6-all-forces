@@ -261,7 +261,7 @@ static void Layers() {
     BlastEvent grenade{{0.0f,0.0f,0.0f},5.0f},shell{{0.0f,0.0f,0.0f},20.0f};
     const BlastCounts gc=CountBlast(grenade,1.0f),sc=CountBlast(shell,1.0f),sf=CountBlast(shell,0.2f);
     CHECK(gc.bigDust==0 && sc.bigDust>=3 && sc.black>gc.black);
-    CHECK(sf.black>=2 && sf.black<sc.black && sf.bigDust>=3 && sf.fireball>=1);
+    CHECK(sf.black>=2 && sf.black<sc.black && sf.bigDust>=3 && sf.fireball==0);
     CHECK(CountBlast(BlastEvent{{0.0f,0.0f,0.0f},0.0f},1.0f).black==0);   // radius 0
     const int blast=SpawnBlast(pool,l,rng,shell,1.0f);
     CHECK(blast==sc.fireball+sc.dirt+sc.black+sc.debris+sc.residual+sc.bigDust && pool.Live()==blast);
@@ -271,9 +271,9 @@ static void Layers() {
     float top=-1e9f;
     for(int i=0;i<n;++i)top=(std::max)(top,out[static_cast<std::size_t>(i)].pos[1]);
     CHECK(top>10.0f);   // the black column rises
-    pool.Step(16.0f);   // past 19 s: the black column is gone, the dust cloud (20-30 s) is not
-    CHECK(pool.Live()>=sc.bigDust && pool.Live()<=sc.residual+sc.bigDust);
-    pool.Step(12.0f);
+    pool.Step(4.5f);   // at 7.5 s: all 8-9.5 s smoke layers still alive
+    CHECK(pool.Live()==sc.black+sc.residual+sc.bigDust);
+    pool.Step(3.0f);   // past 10.5 s: all 8-9.5 s smoke layers gone
     CHECK(pool.Live()==0);
     pool.Clear();
 
