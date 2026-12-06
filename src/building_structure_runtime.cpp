@@ -259,14 +259,17 @@ void __fastcall PartHit(Byte* object,Hit* hit,Byte* part,bool cascade,bool final
             if(firing->model->VisualOnly(k))return;
             const unsigned flags=At<unsigned short>(hit->damage,0x60);
             const float amount=At<float>(hit->damage,0x50);
+            const bool indep=buildingdata::Independent(firing->model->sourceModes[k]);
             if((flags&5u) && amount>0 && std::isfinite(amount)) {
+                // Non-independent shell parts (e.g. hollow building roofs) require either kForceBreakBuilding (bit 2)
+                // or passing the building's native durability decision, preventing weak hits from punching open a roof cap.
+                if(!indep && !(flags&4u) && !reinterpret_cast<Decision>(image+kDecision)(object,hit->damage))return;
                 if(firing->present[k])firing->Lose(k,*hit);
                 return;
             }
             // Splitting the fixed shapes must not confer the standalone ornament's
             // ordinary-bullet break behaviour on a wall that belonged to the root.
-            if(!buildingdata::Independent(firing->model->sourceModes[k]) &&
-               !reinterpret_cast<Decision>(image+kDecision)(object,hit->damage))return;
+            if(!indep && !reinterpret_cast<Decision>(image+kDecision)(object,hit->damage))return;
         }
     }
     reinterpret_cast<Release>(image+kRelease)(object,hit,part,cascade,final);

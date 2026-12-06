@@ -360,16 +360,25 @@ void UpdateBuildingVisualParts(Byte* object,const buildingdata::Model& model,con
     });
     std::vector<std::size_t> changed;
     for(unsigned id=0;id<model.parts.size();++id) {
-        if(!model.VisualOnly(id) || !present[id] || !supports[id].contacts)continue;
+        if(!model.VisualOnly(id) || !present[id])continue;
         const auto& target=supports[id];
         const int old=owner[id];
         // Once a fixture has completely fallen away, later contacts do not re-weld it.
         if(old>=0 && islands[old].visualFall)continue;
+        if(!target.contacts) {
+            // If every solid part this visual fixture was linked to has been destroyed, drop it instead of leaving it floating.
+            bool hadSolidLink=false;
+            for(const auto& l:model.links) {
+                if((l.a==id && !model.VisualOnly(l.b)) || (l.b==id && !model.VisualOnly(l.a))){hadSolidLink=true;break;}
+            }
+            if(!hadSolidLink)continue;
+        }
+        const int destIsland=target.contacts ? target.island : -2;
         if(Cfg().debug)
             Log("BUILDING VISUAL record=%u part=%u support=%s anchor=%d contacts=%u",record,id,
-                target.island==-1 ? "standing" : target.island==-2 ? "fall" : "group",
-                target.island==-2 ? -1 : static_cast<int>(target.ordinal),target.contacts);
-        if(target.island==old)continue;
+                destIsland==-1 ? "standing" : destIsland==-2 ? "fall" : "group",
+                destIsland==-2 ? -1 : static_cast<int>(target.ordinal),target.contacts);
+        if(destIsland==old)continue;
         Part p;
         if(!CapturePart(p,preload,native[id],id,true))continue;
         SetGeometry(p,model.parts[id]);
@@ -380,10 +389,10 @@ void UpdateBuildingVisualParts(Byte* object,const buildingdata::Model& model,con
                 [&](const Part& member){return member.ordinal==id;}),attachments.end());
             changed.push_back(static_cast<std::size_t>(old));
         }
-        if(target.island>=0) {
-            islands[target.island].attachments.push_back(std::move(p));
-            changed.push_back(static_cast<std::size_t>(target.island));
-        } else if(target.island==-1) {
+        if(destIsland>=0) {
+            islands[destIsland].attachments.push_back(std::move(p));
+            changed.push_back(static_cast<std::size_t>(destIsland));
+        } else if(destIsland==-1) {
             RemoveVisual(p);
             buildingnet::Group rest{};
             rest.record=record;rest.parts={id};rest.yaw=yaw.y;rest.angles=yaw;rest.sleeping=true;
@@ -555,10 +564,12 @@ void BuildingMotionTick() noexcept {
         if(step.impact.speed>2.f && (step.impact.object&movingObject)) {
             const size_t bodyHit=step.impact.object&~movingObject;
             auto& other=islands[bodyHit];
+            const float clampedSpeed=(std::min)(step.impact.speed,12.f);
             const float share=group.mass/(group.mass+other.mass);
-            const Vec3 impulse=step.impact.normal*(-step.impact.speed*1.16f*share);
+            // Step() already reflected `group` (`index`) along +normal; only transfer momentum to `bodyHit` along -normal.
+            // Adding the same -normal impulse to `index` drove it back into `bodyHit`, launching debris like ragdolls.
+            const Vec3 impulse=step.impact.normal*(-clampedSpeed*1.05f*share);
             momentum[bodyHit]=momentum[bodyHit]+impulse;
-            momentum[index]=momentum[index]+impulse;
         }
         // A hard contact with a supporting game piece can fracture it in turn. Ground/terrain
         // contacts settle the island normally. Dispatch after the pass; a hit can grow the island list.

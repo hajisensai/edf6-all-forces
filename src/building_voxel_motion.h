@@ -172,8 +172,8 @@ bool Move(Body& b,Vec3 dest,Vec3 sweepHalf,Vec3 finalHalf,Sweep& sweep,StepResul
         if(speed>2.f && speed>result.impact.speed)
             result.impact={b.centre-n*Support(finalHalf,n),n,speed,c.object};
         const bool floor=n.y>0.55f;
-        const float bounce=speed>3.f ? speed*0.16f : 0.f;
-        b.velocity=c.velocity+(relative-n*vn)*(floor ? 0.88f : 0.80f)+n*bounce;
+        const float bounce=speed>3.f ? speed*0.06f : 0.f;
+        b.velocity=c.velocity+(relative-n*vn)*(floor ? 0.85f : 0.78f)+n*bounce;
         b.spin=b.spin*(floor ? 0.88f : 0.82f);
         if(floor && bounce==0)b.supported=true;
     }

@@ -218,10 +218,18 @@ inline std::vector<Fragment> Fracture(const Model& model,const std::vector<std::
     std::vector<std::uint8_t> assigned(n),visited(n);
     std::vector<Fragment> out;
     const float cut=model.parts[removed].centre[1];
-    for(int pass=0;pass<2;++pass) {
+    // pass 0: completely unanchored disconnected components;
+    // pass 1: unanchored overhanging upper components above `cut` (anchored parts such as tall staircases act as
+    //         lower support contacts rather than aborting the tipping check);
+    // pass 2: any remaining unanchored component whose COM lies outside its remaining anchored supports (prevents
+    //         a single staircase or narrow column from holding up an entire building).
+    for(int pass=0;pass<3;++pass) {
         std::fill(visited.begin(),visited.end(),std::uint8_t{0});
         const auto eligible=[&](std::uint32_t i) {
-            return i!=removed && active[i] && !assigned[i] && !model.VisualOnly(i) && (!pass || model.parts[i].centre[1]>cut);
+            if(i==removed || !active[i] || assigned[i] || model.VisualOnly(i))return false;
+            if(pass==0)return true;
+            if(model.parts[i].anchored!=0)return false;
+            return pass==2 || model.parts[i].centre[1]>cut;
         };
         for(std::uint32_t start=0;start<n;++start) {
             if(!eligible(start) || visited[start])continue;
