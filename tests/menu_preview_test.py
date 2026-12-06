@@ -57,8 +57,15 @@ def check_names() -> None:
     names = mp.template_names()
     check(len(names) == 28 and len(set(names)) == 28, f'14 templates and their _LEADER: {len(names)}')
     import ground_parts
+    import turret_extract
+    turrets = [p for k, _, _ in turret_extract.TURRET_SOURCES
+               for p in (turret_extract.turret_mrab_rel(k), turret_extract.turret_sgo_rel(k))]
+    crawler_parts = [f'OBJECT/EDF6VC_PART_{w.token}{s}.SGO'
+                     for w in ground_parts.WEAPONS if w.family == 'crawler'
+                     for s in (('',) if w.single else ('_L', '_R'))]
     check(mp.rels() == [f'OBJECT/{n}.SGO' for n in names] + [mp.MECH_BASE, mp.jet_cas_rel()]
-          + [mp.hull_rel(h.file) for h in ground_parts.HULLS if not h.plugin], 'mandatory menu files include every stock ground hull')
+          + [mp.hull_rel(h.file) for h in ground_parts.HULLS if not h.plugin]
+          + turrets + crawler_parts, 'mandatory menu files include every stock ground hull, turret and crawler part')
     check(mp.OWNER in ledger.OWNERS, 'a ledger owner')
     hdr = read(os.path.join(ROOT, 'src', 'room_preview_logic.h')).decode('utf-8')
     table = hdr.split('kSoldierTemplates[kSupportWeaponCount]={', 1)[1].split('};', 1)[0]
@@ -280,6 +287,11 @@ def check_real(game: object, game_dir: str) -> None:
           f"the Ranger menu's slot `weapon`, not in the jet menu CAS {ranger_slot}")
     head = {f'N601_COMMON_RANGER_{k}_LEADER' for k in ('FL', 'RL', 'SG', 'SN')}
     for rel, data in files.items():
+        if rel.startswith('OBJECT/EDF6VC_TURRET_') or rel.startswith('OBJECT/EDF6VC_PART_'):
+            if rel.endswith('.SGO'):
+                problems = mm.menu_problems(data, read_cas)
+                check(problems == [], f'{rel}: composite part SGO menu-safe ({problems})')
+            continue
         if not rel.startswith('OBJECT/') or rel == mp.MECH_BASE or rel.startswith('OBJECT/EDF6VC_MENU_'):
             continue
         name = rel[len('OBJECT/'):-len('.SGO')]

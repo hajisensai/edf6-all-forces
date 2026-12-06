@@ -91,11 +91,43 @@ def ground_hull_files(game: rootcpk.Game, root: str | None) -> dict[str, bytes]:
     return files
 
 
+def turret_and_part_files(game: rootcpk.Game, root: str | None) -> dict[str, bytes]:
+    """Static install-time turret MRAB/SGOs for stock tanks and menu-safe part SGOs for crawler weapons."""
+    import ground_parts
+    import support_loadout
+    import turret_extract
+    cas_app = menu_model.menu_cas_path(JET_CAS)
+    stock_menu = menu_model.members_of(game.read(menu_model.MENU_FOLDER, menu_model.VEHICLE_STOCK))
+    read = lambda f, n: support_loadout._source(root, game, f, n)
+    files = turret_extract.build_all(read, cas_app, stock_menu)
+    for w in ground_parts.WEAPONS:
+        if w.family != 'crawler':
+            continue
+        sides = (('', f'{w.stem}.SGO'),) if w.single else (('_L', f'{w.stem}_l.SGO'), ('_R', f'{w.stem}_r.SGO'))
+        for suffix, sgo_name in sides:
+            raw = read('WEAPON', sgo_name.upper())
+            if raw is None:
+                continue
+            arc_app, mdb_name = turret_extract._anim_model(raw)
+            files[f'OBJECT/EDF6VC_PART_{w.token}{suffix}.SGO'] = turret_extract.build_part_sgo(
+                arc_app, mdb_name, cas_app, stock_menu)
+    return files
+
+
 def rels() -> list[str]:
     """Every file this tool writes (always made; loadout-generate remakes them when missing)."""
     import ground_parts
+    import turret_extract
+    turrets = [p for k, _, _ in turret_extract.TURRET_SOURCES
+               for p in (turret_extract.turret_mrab_rel(k), turret_extract.turret_sgo_rel(k))]
+    crawler_parts = [
+        f'OBJECT/EDF6VC_PART_{w.token}{s}.SGO'
+        for w in ground_parts.WEAPONS if w.family == 'crawler'
+        for s in (('',) if w.single else ('_L', '_R'))
+    ]
     return ([f'OBJECT/{n}.SGO' for n in template_names()] + [MECH_BASE, jet_cas_rel()]
-            + [hull_rel(h.file) for h in ground_parts.HULLS if not h.plugin])
+            + [hull_rel(h.file) for h in ground_parts.HULLS if not h.plugin]
+            + turrets + crawler_parts)
 
 
 def base_problems(game: rootcpk.Game, root: str) -> list[str]:
@@ -317,6 +349,7 @@ def build(game: rootcpk.Game, root: str | None = None) -> dict[str, bytes]:
         raise ValueError(f'{MECH_BASE} 不在 Root.cpk')
     files[MECH_BASE] = unify_vehicle(game, MECH_BASE, mech, root)
     files.update(ground_hull_files(game, root))
+    files.update(turret_and_part_files(game, root))
     for cas in jet_cas_sources():
         made = jet_menu_cas(game, cas, root)
         if made is not None:

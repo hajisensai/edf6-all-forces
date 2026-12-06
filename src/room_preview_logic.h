@@ -96,6 +96,107 @@ inline std::size_t VehicleFileOf(VehicleBody body,bool path,wchar_t* out,std::si
     return VehicleFileOf(body,VehicleLoadout{},path,out,capacity);
 }
 
+// --- Runtime composite vehicle preview (hull + static install-time part / turret attachments) ---
+inline constexpr int kAttachMost=6;
+inline constexpr int kExtraMost=1+kAttachMost;   // slot 0 = hull/main, 1..6 = squad soldiers (1..3) or vehicle parts (1..6)
+static_assert(kExtraMost>=kSquadMost,"extra view pool holds both squad and vehicle parts");
+
+struct AttachSpec {
+    wchar_t file[96]{};   // Mods-relative: e.g. OBJECT\EDF6VC_TURRET_EPSILON.SGO
+    wchar_t path[96]{};   // app:/ path:    e.g. app:/object/edf6vc_turret_epsilon.sgo
+    wchar_t bone[32]{};   // hull bone name to follow, e.g. cannon_main / Rocketcannon_base / weapon_joint_r
+};
+struct CompositeSpec {
+    wchar_t hideBone[32]{};   // non-empty: zero-scale this hull bone subtree (hides stock baked tank turret)
+    int count=0;
+    AttachSpec part[kAttachMost]{};
+};
+
+inline bool StartsWithI(const wchar_t* s,const wchar_t* prefix) noexcept {
+    if(!s || !prefix)return false;
+    while(*prefix) {
+        wchar_t a=*s++,b=*prefix++;
+        if(a>=L'A' && a<=L'Z')a=static_cast<wchar_t>(a-L'A'+L'a');
+        if(b>=L'A' && b<=L'Z')b=static_cast<wchar_t>(b-L'A'+L'a');
+        if(a!=b)return false;
+    }
+    return true;
+}
+
+inline const wchar_t* TurretKeyOfHull(int hull) noexcept {
+    if(hull<0 || hull>=kGroundHullCount)return nullptr;
+    const wchar_t* tok=kGroundHulls[hull].token;
+    if(StartsWithI(tok,L"BLACKER"))return L"BLACKER";
+    if(StartsWithI(tok,L"VARIUS"))return L"VARIUS";
+    if(StartsWithI(tok,L"EPSILON"))return L"EPSILON";
+    if(StartsWithI(tok,L"TITAN"))return L"TITAN";
+    if(StartsWithI(tok,L"NAEGLING"))return L"NAEGLING";
+    if(StartsWithI(tok,L"EMC"))return L"EMC";
+    if(StartsWithI(tok,L"KEPLER"))return L"KEPLER";
+    return nullptr;
+}
+
+inline const wchar_t* HullTurretBone(int hull) noexcept {
+    if(hull<0 || hull>=kGroundHullCount)return L"cannon_main";
+    return StartsWithI(kGroundHulls[hull].token,L"NAEGLING") ? L"Rocketcannon_base" : L"cannon_main";
+}
+
+inline const wchar_t* TurretKeyOfWeapon(int weapon) noexcept {
+    if(weapon<0 || weapon>=kGroundWeaponCount)return nullptr;
+    const wchar_t* tok=kGroundWeapons[weapon].token;
+    if(StartsWithI(tok,L"FLAK"))return L"KEPLER";
+    if(StartsWithI(tok,L"HP1"))return L"VARIUS";
+    if(StartsWithI(tok,L"RAILGUN") || StartsWithI(tok,L"MENACE") || StartsWithI(tok,L"EPSILON") || StartsWithI(tok,L"NU_EPSILON"))
+        return L"EPSILON";
+    if(StartsWithI(tok,L"REQUIEM") || StartsWithI(tok,L"XE_REQUIEM"))return L"TITAN";
+    if(StartsWithI(tok,L"MISSILE_CANNON") || StartsWithI(tok,L"CONVERGENCE") || StartsWithI(tok,L"PBEAM_GUIDED"))
+        return L"NAEGLING";
+    if(StartsWithI(tok,L"ATOMIC_RAY"))return L"EMC";
+    if(StartsWithI(tok,L"H1") || StartsWithI(tok,L"LH1") || StartsWithI(tok,L"SB") ||
+       StartsWithI(tok,L"DISPERSAL") || StartsWithI(tok,L"MELTGUN"))
+        return L"BLACKER";
+    return nullptr;
+}
+
+// Computes the static child parts (swapped tank turret, crawler arms/gatling) to composite onto the hull view.
+inline void VehicleCompositeOf(VehicleBody body,const VehicleLoadout& load,CompositeSpec* out) noexcept {
+    if(!out)return;
+    *out=CompositeSpec{};
+    if(!IsGroundBody(body) || !load.On() || load.body!=body)return;
+    const GroundFamily fam=GroundFamilyOfBody(body);
+    if(!GroundValid(load.ground,fam))return;
+    const int hull=GroundHullOf(load.ground);
+    if(hull<0 || hull>=kGroundHullCount)return;
+    if(fam==GroundFamily::vehicle) {
+        const int w0=GroundWeaponIn(load.ground,0);
+        const wchar_t* hullKey=TurretKeyOfHull(hull);
+        const wchar_t* wantKey=TurretKeyOfWeapon(w0);
+        if(hullKey && wantKey && !StartsWithI(hullKey,wantKey)) {
+            const wchar_t* bone=HullTurretBone(hull);
+            detail::Join(out->hideBone,sizeof(out->hideBone)/sizeof(out->hideBone[0]),{bone},false);
+            AttachSpec& a=out->part[out->count++];
+            detail::Join(a.file,sizeof(a.file)/sizeof(a.file[0]),{L"OBJECT\\EDF6VC_TURRET_",wantKey,L".SGO"},false);
+            detail::Join(a.path,sizeof(a.path)/sizeof(a.path[0]),{L"app:/object/edf6vc_turret_",wantKey,L".sgo"},true);
+            detail::Join(a.bone,sizeof(a.bone)/sizeof(a.bone[0]),{bone},false);
+        }
+        return;
+    }
+    if(fam==GroundFamily::crawler) {
+        static constexpr const wchar_t* kBones[3]={L"weapon_joint_r",L"weapon_joint_l",L"gatling_joint"};
+        static constexpr const wchar_t* kSuffix[3]={L"_R",L"_L",L""};
+        for(int s=0;s<3 && out->count<kAttachMost;++s) {
+            const int w=GroundWeaponIn(load.ground,s);
+            if(w<0 || w>=kGroundWeaponCount)continue;
+            const wchar_t* tok=kGroundWeapons[w].token;
+            const wchar_t* suf=kGroundWeapons[w].mount==GroundMount::gatling ? L"" : kSuffix[s];
+            AttachSpec& a=out->part[out->count++];
+            detail::Join(a.file,sizeof(a.file)/sizeof(a.file[0]),{L"OBJECT\\EDF6VC_PART_",tok,suf,L".SGO"},false);
+            detail::Join(a.path,sizeof(a.path)/sizeof(a.path[0]),{L"app:/object/edf6vc_part_",tok,suf,L".sgo"},true);
+            detail::Join(a.bone,sizeof(a.bone)/sizeof(a.bone[0]),{kBones[s]},false);
+        }
+    }
+}
+
 // The WeaponTable rows (WEAPON/WEAPONTABLE.SGO names, looked up at run time by 0xE1BA0) the menu hangs on the model in
 // place of the AI weapons (docs/room-3d-preview-re.md 搂5; the leaders' LAZR02 / IZNR02 / TB02 look as the 01s). The
 // menu shows the selected pair (Desc +0x50 = 0).

@@ -645,11 +645,13 @@ public:
         return true;
     }
     // True when an edited vehicle loadout's variant .SGO is not yet generated while its base 3D model is available.
+    // Ground vehicles / crawlers composite their hull + turret/weapons at runtime from static install-time parts,
+    // so editing them never waits for offline model generation.
     bool ModelPending(const ar::Pos& p) const noexcept {
         const rm::Unit* u=UnitAt(p.row);
         if(!u)return false;
         const ItemRef it=ItemOf(*u,p.item);
-        if(it.kind==It::crew)return false;
+        if(it.kind==It::crew || IsGroundBody(u->body))return false;
         bool there=false;
         return VehicleModelOf(model->env,*u,nullptr,&there) && !there && u->vehicle.On();
     }
