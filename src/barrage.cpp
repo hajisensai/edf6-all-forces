@@ -160,11 +160,15 @@ void Fire(int i,int r) noexcept {
         return;
     }
     // Its first stretch: from its launcher toward where it is a few frames on (its first frame before the plugin flies it).
+    // Guard against purely vertical vectors (e.g. Kind::ether) collinear with world up (0,1,0), which can yield a
+    // degenerate look-to orientation matrix inside DemoIndirectFire::FireUnit_Update.
     float ahead[3];barrage::PathAt(round,4.0f,ahead);
-    const float dir[3]={ahead[0]-round.from[0],ahead[1]-round.from[1],ahead[2]-round.from[2]};
+    float dir[3]={ahead[0]-round.from[0],ahead[1]-round.from[1],ahead[2]-round.from[2]};
+    const float horiz=std::hypot(dir[0],dir[2]);
+    if(horiz<1e-2f*std::fabs(dir[1]))dir[2]+=std::fmax(0.05f,0.01f*std::fabs(dir[1]));
     const float len=std::sqrt(dir[0]*dir[0]+dir[1]*dir[1]+dir[2]*dir[2]);
     const float aim[3]={round.from[0]+(len>1e-3f ? dir[0]/len : 0.0f)*500.0f,round.from[1]+(len>1e-3f ? dir[1]/len : 1.0f)*500.0f,
-                        round.from[2]+(len>1e-3f ? dir[2]/len : 0.0f)*500.0f};
+                        round.from[2]+(len>1e-3f ? dir[2]/len : 0.01f)*500.0f};
     std::uint32_t bits=kMarkBase|static_cast<std::uint32_t>(slot);
     float mark;std::memcpy(&mark,&bits,4);
     if(!BarrageFire(s.by,round.from,aim,s.damage*round.share,round.size,round.blast,mark,MissileKind(s.kind))) {

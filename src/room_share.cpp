@@ -367,9 +367,39 @@ bool CopyInviteDirect(bool room,wchar_t* noteOut,std::size_t noteCap) noexcept {
     return true;
 }
 
-void PasteInviteDirect() noexcept {
-    if(!ready || dialog.object)return;
-    Paste();
+bool PasteInviteDirect(wchar_t* noteOut,std::size_t noteCap) noexcept {
+    if(noteOut && noteCap)noteOut[0]=0;
+    auto say=[&](const wchar_t* s) noexcept {
+        if(noteOut && noteCap && s)wcsncpy_s(noteOut,noteCap,s,_TRUNCATE);
+    };
+    if(!ready){say(Say(kNotReady));return false;}
+    wchar_t text[2048];
+    ReadClipboard(text,std::size(text));
+    const int ours=static_cast<int>(kAllForcesRoomProtocol);
+    const Parsed p=ParseInvite(text,ours);
+    Log("ROOMSHARE paste (direct): found %d (lobby %llu, protocol %d, direct addresses: %s)",static_cast<int>(p.found),
+        static_cast<unsigned long long>(p.lobby),p.protocol,p.direct[0] ? p.direct : "none");
+    wchar_t title[320];
+    switch(p.found) {
+    case Found::otherProtocol: std::swprintf(title,std::size(title),Say(kOtherProtocol),p.protocol,ours);say(title);return false;
+    case Found::otherApp: say(Say(kOtherApp));return false;
+    case Found::badCheck: say(Say(kBadCheck));return false;
+    case Found::addressOnly: say(Say(kAddressOnly));return false;
+    case Found::none: say(Say(kNothing));return false;
+    default: break;
+    }
+    if(p.lobby==CurrentLobby()){say(Say(kSameRoom));return false;}
+    if(!Join(p.lobby,"pasted",p.direct)){say(Say(kNotReady));return false;}
+    wchar_t name[32];
+    if(FormatCode(ours,p.lobby,name,std::size(name))) {
+        if(p.direct[0]) {
+            char first[80]{};
+            for(std::size_t i=0;i+1<sizeof(first) && p.direct[i] && p.direct[i]!=' ';++i)first[i]=p.direct[i];
+            std::swprintf(title,std::size(title),Say(kAskJoinDirect),name,first);
+        } else std::swprintf(title,std::size(title),Say(kAskJoin),name);
+        say(title);
+    }
+    return true;
 }
 
 }  // namespace crew::roomshare

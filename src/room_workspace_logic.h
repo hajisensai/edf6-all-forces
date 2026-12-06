@@ -198,8 +198,8 @@ public:
         const int maxMemTop=totalMem>kMembersShown ? totalMem-kMembersShown : 0;
         if(in.wheel && in.pointer && geo::kLeftPanel.Contains(in.x,in.y))
             memTop_=detail::Clamp(memTop_-in.wheel,0,maxMemTop);
-        if(press[kUp])memTop_=detail::Clamp(memTop_-1,0,maxMemTop);
-        if(press[kDown])memTop_=detail::Clamp(memTop_+1,0,maxMemTop);
+        if(press[kUp] || press[kKeyW])memTop_=detail::Clamp(memTop_-1,0,maxMemTop);
+        if(press[kDown] || press[kKeyS])memTop_=detail::Clamp(memTop_+1,0,maxMemTop);
 
         const int maxChatTop=d.chatCount>kChatShown ? d.chatCount-kChatShown : 0;
         if(in.wheel && in.pointer && geo::kChatCard.Contains(in.x,in.y))

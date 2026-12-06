@@ -469,14 +469,23 @@ bool DriveGuarded(unsigned char* s) noexcept {
 // soldier's fire key +0xD70+set is down (0x59ADE9); the player's input map 0x570757 (Think, before this slot) writes the
 // key afresh each frame (docs/npc-mobility-re.md §1). So for the local RuneBlade with R3 in hand the key is hidden from
 // the stock frame and put back after it: the weapon never fires (nothing to replay on a peer either), Drive still reads it.
+void EnsureLocal(unsigned char* s) noexcept {
+    if(s!=me.soldier){me=Local{};me.soldier=s;rb::Reset(me.m);}
+}
+
 unsigned char* HideR3Trigger(void* self,unsigned char& was) noexcept {
     const void* vt=soldier::zwVtables[1];
     if(!vt || !self || *static_cast<const void* const*>(self)!=vt)return nullptr;
     auto* s=static_cast<unsigned char*>(self);
-    if(s!=me.soldier || s!=PlayerHuman() || !Cfg().enabled)return nullptr;
+    if(s!=PlayerHuman() || !Cfg().enabled)return nullptr;
+    const bool fresh=s!=me.soldier;
+    if(fresh)EnsureLocal(s);
     __try {
+        if(fresh){ReadSlots();me.equipIn=kEquipEvery;}
         const int hand=SlotInHand(s);
-        if(hand<0 || hand>=3 || me.slot[hand]!=rb::Arm::septenary)return nullptr;
+        if(hand<0 || hand>=3)return nullptr;
+        if(me.slot[hand]==rb::Arm::none && me.equipIn<kEquipEvery)ReadSlots();
+        if(me.slot[hand]!=rb::Arm::septenary)return nullptr;
         was=s[kTrigger];
         s[kTrigger]=0;
         return s+kTrigger;

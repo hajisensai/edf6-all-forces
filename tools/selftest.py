@@ -6600,7 +6600,8 @@ def edf41_mother_parts_default_migrates() -> None:
     assert [m for m, _ in installer.DEFAULTS_STEPS] == [installer.DEFAULTS_MARK, installer.DEFAULTS_MARK_1017,
                                                          installer.DEFAULTS_MARK_1024, installer.DEFAULTS_MARK_1108,
                                                          installer.DEFAULTS_MARK_1110, installer.DEFAULTS_MARK_1124,
-                                                         installer.DEFAULTS_MARK_1126, installer.DEFAULTS_MARK_1127]
+                                                         installer.DEFAULTS_MARK_1126, installer.DEFAULTS_MARK_1127,
+                                                         installer.DEFAULTS_MARK_1206]
     assert installer.DEFAULTS_MARK.split('：', 1)[0] != installer.DEFAULTS_MARK_1017.split('：', 1)[0]
     old = f'[VehicleCrew]\n{installer.DEFAULTS_MARK}\nEnabled=1\nHeliLandMs=0\nEdf41MotherParts=15\n'
     text, flipped = installer.apply_new_defaults(old)

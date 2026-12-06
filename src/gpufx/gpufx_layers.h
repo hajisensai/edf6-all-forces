@@ -93,8 +93,8 @@ LayerDescs RegisterLayers(Pool<N>& pool) noexcept {
         d.drag=0.35f;d.buoyancy=-9.0f;d.windFollow=0.3f;d.spin=0.6f;d.soft=1.0f;
         l.dirt=pool.Register(d);
     }
-    {   // the black smoke column: rising, spreading 10-18 s
-        Desc d{};d.lifeMin=10.0f;d.lifeMax=18.0f;d.sizeMin=0.35f;d.sizeMax=0.5f;
+    {   // the black smoke column: rising, spreading 8-9 s
+        Desc d{};d.lifeMin=8.0f;d.lifeMax=9.0f;d.sizeMin=0.35f;d.sizeMax=0.5f;
         d.size=Keys({{0.0f,0.6f},{0.15f,1.6f},{1.0f,4.5f}});d.alpha=Keys({{0.0f,0.0f},{0.03f,0.9f},{0.4f,0.65f},{1.0f,0.0f}});
         Rgb(d.color0,0.07f,0.066f,0.062f);Rgb(d.color1,0.3f,0.29f,0.28f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
         d.drag=0.75f;d.buoyancy=1.2f;d.windFollow=1.0f;d.spin=0.35f;d.soft=2.0f;
@@ -107,15 +107,15 @@ LayerDescs RegisterLayers(Pool<N>& pool) noexcept {
         d.drag=0.08f;d.buoyancy=-9.8f;d.windFollow=0.0f;d.spin=6.0f;d.soft=0.2f;
         l.debris=pool.Register(d);
     }
-    {   // residual smoke: low, grey-brown, lingering 15-25 s
-        Desc d{};d.lifeMin=15.0f;d.lifeMax=25.0f;d.sizeMin=0.5f;d.sizeMax=0.7f;
+    {   // residual smoke: low, grey-brown, lingering 8-9.5 s
+        Desc d{};d.lifeMin=8.0f;d.lifeMax=9.5f;d.sizeMin=0.5f;d.sizeMax=0.7f;
         d.size=Keys({{0.0f,0.8f},{0.2f,1.8f},{1.0f,3.5f}});d.alpha=Keys({{0.0f,0.0f},{0.1f,0.45f},{0.6f,0.28f},{1.0f,0.0f}});
         Rgb(d.color0,0.4f,0.37f,0.33f);Rgb(d.color1,0.58f,0.56f,0.53f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
         d.drag=0.9f;d.buoyancy=0.12f;d.windFollow=1.0f;d.spin=0.2f;d.soft=2.5f;
         l.residual=pool.Register(d);
     }
-    {   // the heavy blast's wide dust cloud: 20-30 s
-        Desc d{};d.lifeMin=20.0f;d.lifeMax=30.0f;d.sizeMin=0.8f;d.sizeMax=1.1f;
+    {   // the heavy blast's wide dust cloud: 8-9.5 s
+        Desc d{};d.lifeMin=8.0f;d.lifeMax=9.5f;d.sizeMin=0.8f;d.sizeMax=1.1f;
         d.size=Keys({{0.0f,0.8f},{0.1f,2.0f},{1.0f,4.0f}});d.alpha=Keys({{0.0f,0.0f},{0.04f,0.5f},{0.6f,0.28f},{1.0f,0.0f}});
         Rgb(d.color0,0.45f,0.39f,0.31f);Rgb(d.color1,0.6f,0.56f,0.5f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
         d.drag=0.8f;d.buoyancy=0.2f;d.windFollow=1.0f;d.spin=0.15f;d.soft=3.0f;
@@ -177,7 +177,8 @@ inline BlastCounts CountBlast(const BlastEvent& e,float lod) noexcept {
     if(!(r>0.2f) || !(lod>0.0f))return c;
     const float k=std::clamp(std::sqrt(r/6.0f),0.35f,2.0f)*std::clamp(lod,0.0f,1.0f);
     auto n=[](float v,int least){return (std::max)(least,static_cast<int>(v+0.5f));};
-    c.fireball=n(4.0f*k,1);c.dirt=n(14.0f*k,2);c.black=n(10.0f*k,2);c.debris=n(16.0f*k,0);c.residual=n(6.0f*k,1);
+    // Stock fireball is restored (clamped to ~4 s in gpufx.cpp, rendered on GPU via GpuFxNative), so synthetic fireball=0.
+    c.fireball=0;c.dirt=n(14.0f*k,2);c.black=n(10.0f*k,2);c.debris=n(16.0f*k,0);c.residual=n(6.0f*k,1);
     c.bigDust=r>=kHeavyBlast ? n(12.0f*k,3) : 0;
     return c;
 }

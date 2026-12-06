@@ -318,6 +318,8 @@ struct State {
     wchar_t renameText[kTextMost]{};
     int suggestCursor=-1;
     bool prev[kKeyCount]{};
+    float holdTime[kKeyCount]{};
+    bool repeatFire[kKeyCount]{};
     wchar_t note[kTextMost]{};
     bool noteWarn=true;
     int noteFrames=0;
@@ -343,9 +345,17 @@ inline void Close(State& s) noexcept {
 }
 
 namespace detail {
+inline constexpr float kRepeatDelay=0.32f;
+inline constexpr float kRepeatRate=0.055f;
+inline constexpr bool Repeatable(int k) noexcept {
+    return k==kUp || k==kDown || k==kLeft || k==kRight || k==kKeyW || k==kKeyS
+        || k==kAltPrev || k==kAltNext || k==kJumpPrev || k==kJumpNext || k==kBackspace;
+}
 inline int Clamp(int v,int lo,int hi) noexcept { return v<lo ? lo : v>hi ? hi : v; }
 inline int Wrap(int v,int n) noexcept { return n<=0 ? 0 : ((v%n)+n)%n; }
-inline bool Pressed(const State& s,const Input& in,int k) noexcept { return in.held[k] && !s.prev[k]; }
+inline bool Pressed(const State& s,const Input& in,int k) noexcept {
+    return in.held[k] && (!s.prev[k] || s.repeatFire[k]);
+}
 
 // The popup's box and its lines.
 inline skin::Rect PopupBox() noexcept { return skin::Rect{660,300,1260,300+60+kActCount*60.0f+44}; }
@@ -414,8 +424,8 @@ inline void PopupStep(State& s,const Input& in,const Presets& ps,const Words& w,
     }
     // actions
     int pick=-1;
-    if(Pressed(s,in,kUp))s.popupCursor=Wrap(s.popupCursor-1,kActCount);
-    if(Pressed(s,in,kDown))s.popupCursor=Wrap(s.popupCursor+1,kActCount);
+    if(Pressed(s,in,kUp) || Pressed(s,in,kKeyW))s.popupCursor=Wrap(s.popupCursor-1,kActCount);
+    if(Pressed(s,in,kDown) || Pressed(s,in,kKeyS))s.popupCursor=Wrap(s.popupCursor+1,kActCount);
     if(in.wheel)s.popupCursor=Wrap(s.popupCursor-in.wheel,kActCount);
     if(Pressed(s,in,kConfirm))pick=s.popupCursor;
     if(Pressed(s,in,kMouseLeft) && in.pointer){
@@ -571,7 +581,24 @@ inline ArrivalStep ArrivalFrame(Arrival& a,bool hasInput) noexcept {
     return ArrivalStep::arrived;
 }
 inline void Latch(State& s,const Input& in) noexcept {
-    for(int k=0;k<kKeyCount;++k)s.prev[k]=in.held[k];
+    const float dt=in.dt>0.f ? (in.dt<0.25f ? in.dt : 0.25f) : 0.f;
+    for(int k=0;k<kKeyCount;++k){
+        const bool was=s.prev[k];
+        const bool now=in.held[k];
+        s.prev[k]=now;
+        if(now && was && detail::Repeatable(k)){
+            s.holdTime[k]+=dt;
+            if(s.holdTime[k]>=detail::kRepeatDelay){
+                s.holdTime[k]-=detail::kRepeatRate;
+                s.repeatFire[k]=true;
+            }else{
+                s.repeatFire[k]=false;
+            }
+        }else{
+            s.holdTime[k]=0.f;
+            s.repeatFire[k]=false;
+        }
+    }
 }
 
 }  // namespace crew::armory

@@ -1167,8 +1167,9 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
         if(msg[0])ar::Note(state,msg,!ok);
     }
     if(he.roomPaste){
-        roomshare::PasteInviteDirect();
-        ar::Note(state,L"\x5DF2\x5C1D\x8BD5\x4ECE\x526A\x8D34\x677F\x52A0\x5165\x623F\x95F4",false);
+        wchar_t msg[ar::kTextMost]{};
+        const bool ok=roomshare::PasteInviteDirect(msg,std::size(msg));
+        if(msg[0])ar::Note(state,msg,!ok);
     }
     // Native actions emitted from the [房间] workspace
     ar::roomws::Action ra{};
@@ -1180,10 +1181,12 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
             if(msg[0])ar::Note(state,msg,!ok);
             break;
         }
-        case ar::roomws::ActionKind::pasteInvite:
-            roomshare::PasteInviteDirect();
-            ar::Note(state,L"\x5DF2\x5C1D\x8BD5\x4ECE\x526A\x8D34\x677F\x52A0\x5165\x623F\x95F4",false);
+        case ar::roomws::ActionKind::pasteInvite:{
+            wchar_t msg[ar::kTextMost]{};
+            const bool ok=roomshare::PasteInviteDirect(msg,std::size(msg));
+            if(msg[0])ar::Note(state,msg,!ok);
             break;
+        }
         case ar::roomws::ActionKind::gotoMap:
             CommitEdits("room map");
             mapAsked=true;
