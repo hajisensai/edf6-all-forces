@@ -48,6 +48,7 @@ plugin (GENERATOR) hidden, and that makes only the variant files not there yet, 
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import os
 import re
@@ -2029,6 +2030,22 @@ def run() -> int:
         if e.code not in (None, 0):
             print(tr(f'\n未完成：{e.code}', f'\nNot finished: {e.code}'))
         code = 0 if e.code in (None, 0) else 1
+    except OSError as e:
+        if e.errno == errno.ENOSPC or getattr(e, 'winerror', None) == 112:
+            print(tr('\n未完成：目标磁盘空间不足，无法继续写入文件。请清理游戏所在磁盘的可用空间后重新运行安装器'
+                     '（武器表与已写入的文件要么保持原样要么完整，不会损坏）。',
+                     '\nNot finished: not enough free disk space on the target drive. Free up space on the game drive '
+                     'and run the installer again (the weapon table and files are either intact or unchanged).'))
+            code = 1
+        else:
+            traceback.print_exc()
+            print(tr('\n出错了，上面是错误信息。武器表和武器说明要么全部写入、要么已恢复原样；'
+                     '生成的模型每个文件要么是新的要么是旧的。问题解决后重新运行安装即可。',
+                     '\nSomething went wrong; the error is above. The weapon table and its texts are either all written or back '
+                     'as they were; each generated model file is either the new one or the old one. Once the problem is solved, '
+                     'run the install again.'))
+            offer_error_report(traceback.format_exc())
+            code = 1
     except Exception:
         traceback.print_exc()
         print(tr('\n出错了，上面是错误信息。武器表和武器说明要么全部写入、要么已恢复原样；'

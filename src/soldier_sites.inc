@@ -42,3 +42,9 @@ SOLDIER_PRINT(0x81F85A,"498bc6 410f1106","damage colour: the colour stored to [r
 // ---- the script boundary: GetPlayerSoldierType 0x1B5030 and the old BVM native 1005 0x222740 ----
 SOLDIER_PRINT(0x1B5092,"488b01 ff9098020000 8bf0","GetPlayerSoldierType: esi = soldier slot 83")
 SOLDIER_PRINT(0x222810,"488b01 ff9098020000 8bf0","BVM native 1005: esi = soldier slot 83")
+
+// ---- the mission result screen 0x8D62B0 (stack arrays of 4 class names at rbp+0x150 and 4 colours at rbp+0x3D0) ----
+SOLDIER_PRINT(0x8D6806,"e8f5ccecff 48898568010000","result screen: 4th stock class name lookup 0x7A3500, stored to [rbp+0x168]")
+SOLDIER_PRINT(0x8D6917,"488b94c550010000","result screen: weapon class name rdx = [rbp + rax*8 + 0x150]")
+SOLDIER_PRINT(0x8D6960,"0f1084c5d0030000","result screen: weapon class colour xmm0 = [rbp + rax*8 + 0x3D0] (rax = class*2)")
+SOLDIER_PRINT(0x8D72B3,"488b94c550010000","result screen: armor class name rdx = [rbp + rax*8 + 0x150]")

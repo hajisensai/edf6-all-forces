@@ -90,6 +90,52 @@ void DamageStub() {
     Check(code[st::kDamageStubSize]==0xCC,"nothing written past the stub");
 }
 
+void ResultScreenStubs() {
+    constexpr st::ResultColours c=st::MakeResultColours();
+    for(int k=0;k<2;++k)
+        Check(c.rgba[k][0]==st::kPlates[k].r && c.rgba[k][1]==st::kPlates[k].g && c.rgba[k][2]==st::kPlates[k].b
+              && c.rgba[k][3]==1.0f,"result screen colour matches plate, opaque");
+    unsigned char stock[st::kMostSiteBytes];
+    for(const std::size_t site:{st::kResultWeaponNameSite,st::kResultArmorNameSite}) {
+        const st::Site* s=st::FindPrint(site);
+        Check(s && st::Decode(s->hex,stock,sizeof(stock))==st::kResultSiteSize,"result name site is 8 bytes");
+        unsigned char code[128];
+        std::memset(code,0xCC,sizeof(code));
+        const std::uint64_t n4=0x1111222233334444ull,n5=0x5555666677778888ull,back=0x0102030405060708ull;
+        Check(st::BuildResultNameStub(code,st::kResultNameStubSize-1,stock,n4,n5,back)==0,"short name stub buffer rejected");
+        const std::size_t n=st::BuildResultNameStub(code,sizeof(code),stock,n4,n5,back);
+        Check(n==st::kResultNameStubSize,"result name stub exact size");
+        Check(code[3]==0x72 && static_cast<std::size_t>(5+code[4])==st::kResultNameStockAt,"jb lands on stock mov rdx");
+        Check(code[5]==0x74 && static_cast<std::size_t>(7+code[6])==st::kResultNameC4At,"je lands on class 4 path");
+        Check(code[10]==0x75 && static_cast<std::size_t>(12+code[11])==st::kResultNameFbAt,"jne lands on fallback");
+        std::uint64_t got;
+        std::memcpy(&got,code+st::kResultNameHead+2,8);
+        Check(got==n5,"class 5 name pointer address");
+        std::memcpy(&got,code+st::kResultNameC4At+2,8);
+        Check(got==n4,"class 4 name pointer address");
+        Check(std::memcmp(code+st::kResultNameStockAt,stock,st::kResultSiteSize)==0,"stock bytes preserved in name stub");
+        Check(code[st::kResultNameStubSize]==0xCC,"nothing written past result name stub");
+    }
+    const st::Site* cs=st::FindPrint(st::kResultColourSite);
+    Check(cs && st::Decode(cs->hex,stock,sizeof(stock))==st::kResultSiteSize,"result colour site is 8 bytes");
+    unsigned char colCode[128];
+    std::memset(colCode,0xCC,sizeof(colCode));
+    const std::uint64_t c4=0x1122334455667788ull,c5=0x8877665544332211ull,back=0x0102030405060708ull;
+    Check(st::BuildResultColourStub(colCode,st::kResultColStubSize-1,stock,c4,c5,back)==0,"short colour stub buffer rejected");
+    const std::size_t cn=st::BuildResultColourStub(colCode,sizeof(colCode),stock,c4,c5,back);
+    Check(cn==st::kResultColStubSize,"result colour stub exact size");
+    Check(colCode[4]==0x72 && static_cast<std::size_t>(6+colCode[5])==st::kResultColStockAt,"jb lands on stock movups");
+    Check(colCode[6]==0x74 && static_cast<std::size_t>(8+colCode[7])==st::kResultColC4At,"je lands on class 4 colour");
+    Check(colCode[12]==0x75 && static_cast<std::size_t>(14+colCode[13])==st::kResultColFbAt,"jne lands on colour fallback");
+    std::uint64_t got;
+    std::memcpy(&got,colCode+st::kResultColHead+2,8);
+    Check(got==c5,"class 5 colour address");
+    std::memcpy(&got,colCode+st::kResultColC4At+2,8);
+    Check(got==c4,"class 4 colour address");
+    Check(std::memcmp(colCode+st::kResultColStockAt,stock,st::kResultSiteSize)==0,"stock bytes preserved in colour stub");
+    Check(colCode[st::kResultColStubSize]==0xCC,"nothing written past result colour stub");
+}
+
 void Sites() {
     for(const st::Site& s:st::kPrints) {
         unsigned char b[st::kMostSiteBytes];
@@ -103,7 +149,7 @@ void Sites() {
     Check(st::FindPrint(0x550A20) && !st::FindPrint(0x1234),"FindPrint finds the listed only");
     // Each print the code relies on is there.
     for(std::size_t rva:{0x54FE50,0x54FF10,0x54FF39,0x5505B0,0x550654,0x550414,0x550420,0x550A20,0x12D85EC,0x804875,0x806FE0,
-                         0x8073A4,0x3D450,0x81F837,0x81F844,0x81F85A,0x1B5092,0x222810})
+                         0x8073A4,0x3D450,0x81F837,0x81F844,0x81F85A,0x1B5092,0x222810,0x8D6806,0x8D6917,0x8D6960,0x8D72B3})
         Check(st::FindPrint(rva)!=nullptr,"a print the code checks is listed");
     // The script sites are the slot 83 call inside their prints (3 bytes in: after mov rax,[rcx]).
     for(std::size_t i=0;i<2;++i) {
@@ -122,6 +168,7 @@ int main() {
     Plates();
     DamageRows();
     DamageStub();
+    ResultScreenStubs();
     Sites();
     std::printf("soldier_type_test: %d/%d checks passed\n",checks-failed,checks);
     return failed ? 1 : 0;

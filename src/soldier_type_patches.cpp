@@ -2,6 +2,7 @@
 // src/soldier_sites.inc (tests/soldier_native_audit.py checks them against EDF.dll).
 #include "soldier_type_patches.h"
 #include "soldier_type_logic.h"
+#include "soldier_classes.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "memory.h"
@@ -126,15 +127,70 @@ bool InstallScriptType() noexcept {
     }
     return done==2;
 }
+
+// ---- the mission result screen (0x8D62B0) ----
+using TextLookupFn=const wchar_t*(__fastcall*)(void*,const wchar_t*);
+const wchar_t* resultNames[2]={L"V",L"S"};
+alignas(16) constexpr st::ResultColours kResultColours=st::MakeResultColours();
+
+const wchar_t* __fastcall ResultNameLookupHook(void* table,const wchar_t* key) noexcept {
+    const auto lookup=reinterpret_cast<TextLookupFn>(image+st::kResultTextLookup);
+    const wchar_t* const stock=lookup(table,key);
+    for(int k=0;k<2;++k) {
+        const wchar_t* const nameKey=SoldierClassNameKey(st::kVehicler+k);
+        if(!nameKey)continue;
+        const wchar_t* const text=lookup(table,nameKey);
+        if(text && Readable(text,2) && *text)resultNames[k]=text;
+    }
+    return stock;
+}
+
+bool InstallResultScreen() noexcept {
+    constexpr const char* tag="the mission result screen for types 4 / 5";
+    if(!Print(st::kResultNameCall,tag) || !Print(st::kResultWeaponNameSite,tag)
+       || !Print(st::kResultColourSite,tag) || !Print(st::kResultArmorNameSite,tag))return false;
+    bool changed=false;
+    if(!RedirectCall(image+st::kResultNameCall,image+st::kResultTextLookup,reinterpret_cast<void*>(&ResultNameLookupHook),changed)) {
+        Log("ZWTYPE the result screen class name lookup at EDF.dll+0x%zX was not redirected: %s off",st::kResultNameCall,tag);
+        return false;
+    }
+    unsigned char stock[st::kMostSiteBytes];
+    for(const std::size_t site:{st::kResultWeaponNameSite,st::kResultArmorNameSite}) {
+        if(st::Decode(st::FindPrint(site)->hex,stock,sizeof(stock))!=st::kResultSiteSize)return false;
+        unsigned char code[st::kResultNameStubSize];
+        const std::size_t n=st::BuildResultNameStub(code,sizeof(code),stock,
+                                                    reinterpret_cast<std::uint64_t>(&resultNames[0]),
+                                                    reinterpret_cast<std::uint64_t>(&resultNames[1]),
+                                                    reinterpret_cast<std::uint64_t>(image+site+st::kResultSiteSize));
+        if(n!=st::kResultNameStubSize)return false;
+        if(!edf::RedirectToCode(image+site,stock,st::kResultSiteSize,code,n,edf::Branch::kJump)) {
+            Log("ZWTYPE the result screen name site at EDF.dll+0x%zX was not redirected: %s off",site,tag);
+            return false;
+        }
+    }
+    if(st::Decode(st::FindPrint(st::kResultColourSite)->hex,stock,sizeof(stock))!=st::kResultSiteSize)return false;
+    unsigned char colCode[st::kResultColStubSize];
+    const std::size_t cn=st::BuildResultColourStub(colCode,sizeof(colCode),stock,
+                                                   reinterpret_cast<std::uint64_t>(kResultColours.rgba[0]),
+                                                   reinterpret_cast<std::uint64_t>(kResultColours.rgba[1]),
+                                                   reinterpret_cast<std::uint64_t>(image+st::kResultColourSite+st::kResultSiteSize));
+    if(cn!=st::kResultColStubSize)return false;
+    if(!edf::RedirectToCode(image+st::kResultColourSite,stock,st::kResultSiteSize,colCode,cn,edf::Branch::kJump)) {
+        Log("ZWTYPE the result screen colour site at EDF.dll+0x%zX was not redirected: %s off",st::kResultColourSite,tag);
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 bool InstallSoldierTypePatches() noexcept {
     const bool plates=InstallPlates();
     const bool damage=InstallDamageColour();
     const bool script=InstallScriptType();
-    Log("ZWTYPE nameplates=%d damage colour=%d script type=%d",plates,damage,script);
-    typePatches.store(plates && damage && script,std::memory_order_release);
-    return plates && damage && script;
+    const bool result=InstallResultScreen();
+    Log("ZWTYPE nameplates=%d damage colour=%d script type=%d result screen=%d",plates,damage,script,result);
+    typePatches.store(plates && damage && script && result,std::memory_order_release);
+    return plates && damage && script && result;
 }
 
 bool SoldierTypePatchesActive() noexcept { return typePatches.load(std::memory_order_acquire); }
