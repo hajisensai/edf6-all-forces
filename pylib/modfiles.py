@@ -102,11 +102,19 @@ def atomic_write(path: str, data: bytes) -> None:
     leaves either the old file or the new one, never a truncated one."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + '.tmp-edf6'
-    with open(tmp, 'wb') as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(tmp, path)
+    try:
+        with open(tmp, 'wb') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def load_json(path: str, default: dict) -> dict:

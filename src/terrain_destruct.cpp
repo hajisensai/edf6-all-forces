@@ -97,9 +97,11 @@ constexpr std::size_t kChunkSize=0x190,kChunkSelf=0xF8,kChunkVb=0x140,kChunkMesh
                       kChunkMeshCount=0x180,kMeshSize=0xA0,kMeshIb=8;
 // Havok (heli.cpp CastRay / BodyKind, docs/raycast-re.md, pylib/hkheightfield.py for the field's native layout).
 constexpr std::size_t kHavokGlobal=0x20B2958,kCastRay=0x11A7EE0,kHitReset=0xFDF00,kGroundVtbl=0x179CBE8,kGroundAdd=0x208850;
+constexpr std::size_t kWorldWriteVtbl=0x18BC740,kRebuildBody=0xE4F1D0;   // hknpWorld write interface (+0x18) slot 47
 const unsigned char kCastRaySig[]={0x40,0x53,0x56,0x57,0x48,0x81,0xEC,0xA0,0x00,0x00,0x00,0x48,0x8B,0x05,0x66,0x71};
 const unsigned char kHitResetSig[]={0x33,0xD2,0xB8,0xFF,0xFF,0x00,0x00,0x89,0x51,0x0C,0x0F,0x28,0x05,0x1F,0x4B,0xE8};
 const unsigned char kGroundAddSig[]={0xF6,0x42,0x6C,0x02,0x0F,0x85,0x26,0xB1,0xB8,0x00,0xC3};
+const unsigned char kRebuildBodySig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x55,0x48,0x8D,0xAC,0x24,0x60,0xF8,0xFF,0xFF};
 constexpr std::size_t kWorldVtbl=0x18BC9C0,kWorldBodies=0x18,kWorldBodyCount=0x20,kBodySize=0xB0,kBodyPos=0x30,
                       kBodyId=0x50,kBodyShape=0x78;
 constexpr std::size_t kFieldGeomVtbl=0x18BBB00,kShapeGeom=0x48,kShapeIntSizeX=0x58,kShapeIntToFloat=0x80,
@@ -241,6 +243,7 @@ struct Undo {
     std::unordered_map<std::uint32_t,std::uint16_t> samples;   // field sample index -> its original
     std::int32_t si0=INT_MAX,sj0=INT_MAX,si1=-1,sj1=-1;         // the samples written
     std::map<unsigned char*,std::uint16_t> instances;          // ground mesh instance -> its original flags
+    std::set<std::uint32_t> instanceBodies;                    // bodies whose compound instance flags were toggled
     bool Empty() const noexcept { return samples.empty() && instances.empty(); }
 };
 std::atomic<std::uint64_t> epochs{0};
@@ -935,6 +938,18 @@ void ReleaseChunks(Placed& p) noexcept {
     for(auto& e:p.published)Unpublish(e.first,e.second);
     p.published.clear();
 }
+const unsigned char* HavokWorld() noexcept;
+const unsigned char* Body(const unsigned char* world,std::uint32_t id) noexcept;
+// Destroys cached collision pairs / contact manifolds on `bodyId` and wakes sleeping bodies in its region (hknpWorld write
+// interface slot 47 = 0xE4F1D0(world+0x18, bodyId, 0) -> 0xDAC370 -> collisionCacheManager::destroyCollisionCachesForBodies).
+// Required whenever a compound instance's kInstanceEnabled bit changes, else narrowphase (0xED5C5C) dereferences null m_shape
+// returned for a cached disabled shape key.
+void RebuildBody(const unsigned char* world,std::uint32_t bodyId) noexcept {
+    if(!world || !Body(world,bodyId))return;
+    unsigned char* const write=const_cast<unsigned char*>(world)-8;   // HavokWorld() returns holder+0x20; write interface is +0x18
+    if(!Readable(write,8) || At<const unsigned char*>(write,0)!=image+kWorldWriteVtbl)return;
+    reinterpret_cast<void(__fastcall*)(void*,std::uint32_t,int)>(image+kRebuildBody)(write,bodyId,0);
+}
 // Havok as it was (placeLock held; the game thread, outside the physics step): the field's samples and the ground mesh
 // instances' flags.
 void PutBack(Undo& u) noexcept {
@@ -942,8 +957,12 @@ void PutBack(Undo& u) noexcept {
         for(const auto& s:u.samples)u.field.storage[s.first]=s.second;
         reinterpret_cast<UpdateRegionFn>(image+kUpdateRegion)(u.field.shape,u.si0,u.sj0,u.si1,u.sj1);
     }
-    for(const auto& s:u.instances)*reinterpret_cast<std::uint16_t*>(s.first+kInstanceFlags)=s.second;
-    u.samples.clear();u.instances.clear();u.si0=u.sj0=INT_MAX;u.si1=u.sj1=-1;
+    if(!u.instances.empty()) {
+        for(const auto& s:u.instances)*reinterpret_cast<std::uint16_t*>(s.first+kInstanceFlags)=s.second;
+        if(const unsigned char* world=HavokWorld())
+            for(const std::uint32_t id:u.instanceBodies)RebuildBody(world,id);
+    }
+    u.samples.clear();u.instances.clear();u.instanceBodies.clear();u.si0=u.sj0=INT_MAX;u.si1=u.sj1=-1;
 }
 // The piece whole again here (placeLock held; the game thread): chunks, field, instances, its grid and what it applied.
 void Restore(Placed& p) noexcept {
@@ -1472,8 +1491,10 @@ bool PublishBlock(Placed& p,std::size_t leaf,const terraindig::mdb::RenderMesh& 
 // installer measured it lying on the field (its ground gap at most kGapMost): a bridge, a slab or a ramp standing off
 // the field is left (one crater would take it whole).
 // The flag is read by the queries' and the narrow phase's walk of the compound each time; no cache of the instance is
-// rebuilt (the write interface's body rebuild, vtable 0x18BC740 slot 47, is not called: its arguments are unverified).
-bool DisableGroundOver(Placed& p,const unsigned char* world,float x,float surface,float z,float dug) noexcept {
+// After disabling any ground mesh instance, the caller must call RebuildBody(world, bodyId) (0xE4F1D0) before the next
+// physics step so Havok drops cached collision pairs referencing the disabled shape key.
+bool DisableGroundOver(Placed& p,const unsigned char* world,float x,float surface,float z,float dug,
+                       std::set<std::uint32_t>* dirtyBodies=nullptr) noexcept {
     float from[3]={x,surface+2.0f,z},to[3]={x,dug-1.0f,z},a[3],b[3];
     ToWorld(p.m,from,a);ToWorld(p.m,to,b);
     const auto g=At<unsigned char*>(image,kHavokGlobal);
@@ -1525,6 +1546,8 @@ bool DisableGroundOver(Placed& p,const unsigned char* world,float x,float surfac
         return false;
     }
     p.undo.instances.emplace(inst,flags);
+    p.undo.instanceBodies.insert(id);
+    if(dirtyBodies)dirtyBodies->insert(id);
     flags=static_cast<std::uint16_t>(flags&~kInstanceEnabled);
     if(logs++<kMostLogs)Log("TERRAINDIG instance %u: ground mesh instance %u of %u (key %08x, gap %.2f m) off over the crater (it stood %.2f m above)",
                             p.instance,index,count,key,static_cast<double>(gap),static_cast<double>(local[1]-dug));
@@ -1582,8 +1605,13 @@ std::size_t Commit(Placed& p,const std::vector<std::uint32_t>& surfaceKeys,Commi
         undo.si1=std::max(undo.si1,ri1);undo.sj1=std::max(undo.sj1,rj1);
     }
     if(undo.samples.empty()) {
-        for(const auto& s:undo.instances)*reinterpret_cast<std::uint16_t*>(s.first+kInstanceFlags)=s.second;
-        undo.instances.clear();p.rays.clear();p.rayed.clear();
+        if(!undo.instances.empty()) {
+            for(const auto& s:undo.instances)*reinterpret_cast<std::uint16_t*>(s.first+kInstanceFlags)=s.second;
+            if(const unsigned char* world=HavokWorld())
+                for(const std::uint32_t id:undo.instanceBodies)RebuildBody(world,id);
+            undo.instances.clear();undo.instanceBodies.clear();
+        }
+        p.rays.clear();p.rayed.clear();
     }
     const double physicsDone=times ? NowMs() : 0;
     const float x0=p.grid.x0+static_cast<float>(i0-1)*p.grid.sx,x1=p.grid.x0+static_cast<float>(i1+1)*p.grid.sx;
@@ -1659,12 +1687,15 @@ void PublishRedrawn() noexcept {
 // spent, each for a point still dug.
 void CastRays() noexcept {
     const unsigned char* world=nullptr;
+    std::set<std::uint32_t> dirtyBodies;
     const double t0=NowMs();
+    bool overBudget=false;
     for(auto& e:placed) {
+        if(overBudget)break;
         Placed& p=e.second;
         while(!p.rays.empty()) {
-            if(NowMs()-t0>=kRayBudgetMs)return;
-            if(!world && !(world=HavokWorld()))return;
+            if(NowMs()-t0>=kRayBudgetMs){overBudget=true;break;}
+            if(!world && !(world=HavokWorld()))break;
             const std::uint32_t key=p.rays.front();
             p.rays.pop_front();
             p.rayed.erase(key);
@@ -1674,16 +1705,18 @@ void CastRays() noexcept {
             const float x=p.grid.x0+static_cast<float>(i)*p.grid.sx,z=p.grid.z0+static_cast<float>(j)*p.grid.sz;
             const float y=GridSurface(p,i,j,x,z);
             if(std::isfinite(y)) {
-                if(DisableGroundOver(p,world,x,y,z,y-d))
-                    DisableGroundOver(p,world,x,y,z,y-d);   // peel a second overlapping ground instance if present
+                if(DisableGroundOver(p,world,x,y,z,y-d,&dirtyBodies))
+                    DisableGroundOver(p,world,x,y,z,y-d,&dirtyBodies);   // peel a second overlapping ground instance if present
                 // Also probe the adjacent cell centre so a tile edge between grid vertices does not leave an air wall.
                 if(i+1<p.grid.nx && j+1<p.grid.nz) {
                     const float cx=x+0.5f*p.grid.sx,cz=z+0.5f*p.grid.sz;
-                    DisableGroundOver(p,world,cx,y,cz,y-d);
+                    DisableGroundOver(p,world,cx,y,cz,y-d,&dirtyBodies);
                 }
             }
         }
+        if(!world)break;
     }
+    if(world)for(const std::uint32_t id:dirtyBodies)RebuildBody(world,id);
 }
 
 // One event on its placement (placeLock held). The same on every machine: f(the installed map, the event).
@@ -2081,7 +2114,8 @@ bool InstallTerrainDestruct() noexcept {
                     Matches(kWrapperFree,kWrapperFreeSig,sizeof kWrapperFreeSig) &&
                     Matches(kUpdateRegion,kUpdateRegionSig,sizeof kUpdateRegionSig) &&
                     Matches(kCastRay,kCastRaySig,sizeof kCastRaySig) && Matches(kHitReset,kHitResetSig,sizeof kHitResetSig) &&
-                    Matches(kGroundAdd,kGroundAddSig,sizeof kGroundAddSig) && Matches(kArea,kAreaSigBytes,kAreaSig);
+                    Matches(kGroundAdd,kGroundAddSig,sizeof kGroundAddSig) && Matches(kRebuildBody,kRebuildBodySig,sizeof kRebuildBodySig) &&
+                    Matches(kArea,kAreaSigBytes,kAreaSig);
     if(!sigs){Log("HOOK terrain destruct NOT installed: unexpected EDF.dll code");return false;}
     if(!StartRedrawWorker()){Log("HOOK terrain destruct NOT installed: no redraw worker");return false;}
     void** vt=reinterpret_cast<void**>(image+kFmexVtbl);

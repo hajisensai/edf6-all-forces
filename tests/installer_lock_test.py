@@ -238,4 +238,37 @@ with tempfile.TemporaryDirectory(prefix='edf6vc-stale-') as temp:
     wl = src.split('def write_loadout_files(', 1)[1].split('\ndef ', 1)[0]
     check(wl.index('cleanup_variants(game)') < wl.index('clear_pending'), 'install cleans before the pending list is cleared')
 
+# ---------------------------------------------------------------- full disk: atomic_write cleans .tmp-edf6 and installer does not auto-report ENOSPC
+with tempfile.TemporaryDirectory(prefix='edf6vc-enospc-') as temp:
+    import errno
+    target = os.path.join(temp, 'out.bin')
+    orig_fsync = os.fsync
+    def fail_enospc(_fd):
+        raise OSError(errno.ENOSPC, 'No space left on device')
+    os.fsync = fail_enospc
+    try:
+        try:
+            modfiles.atomic_write(target, b'hello')
+            check(False, 'atomic_write re-raises ENOSPC')
+        except OSError as e:
+            check(e.errno == errno.ENOSPC, 'atomic_write re-raises ENOSPC')
+    finally:
+        os.fsync = orig_fsync
+    check(not os.path.exists(target + '.tmp-edf6'), 'atomic_write removes partial .tmp-edf6 on failure')
+    check(not os.path.exists(target), 'atomic_write does not create target on failure')
+
+    reported: list[str] = []
+    real_main, real_offer = installer.main, installer.offer_error_report
+    old_argv = sys.argv
+    try:
+        installer.main = lambda _a: (_ for _ in ()).throw(OSError(errno.ENOSPC, 'No space left on device'))
+        installer.offer_error_report = lambda text: reported.append(text)
+        sys.argv = ['installer.py', '--console', 'install']
+        with quiet() as out:
+            rc = installer.run()
+    finally:
+        installer.main, installer.offer_error_report, sys.argv = real_main, real_offer, old_argv
+    check(rc == 1 and not reported and '磁盘空间不足' in out.getvalue(),
+          'installer handles ENOSPC with a clear disk-full message and skips error reporting')
+
 print(f'installer_lock_test: {checks} checks passed')

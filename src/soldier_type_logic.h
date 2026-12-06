@@ -78,6 +78,105 @@ inline std::size_t BuildDamageStub(unsigned char* out,std::size_t cap,const unsi
     return n;
 }
 
+// ---- the mission result screen (0x8D62B0) ----
+// Stock keeps two 4-entry stack arrays: class names at [rbp+0x150] (8 bytes each) and colours at [rbp+0x3D0] (16 bytes each).
+// Loot for class 4 / 5 reads past those arrays (weapon name 0x8D6917, weapon colour 0x8D6960, armor name 0x8D72B3) and faults
+// in wcslen (0x8D72E3 / 0x8D6943). The stubs serve types 4 / 5 from plugin tables without clobbering live registers.
+constexpr std::size_t kResultNameCall=0x8D6806,kResultTextLookup=0x7A3500;
+constexpr std::size_t kResultWeaponNameSite=0x8D6917,kResultArmorNameSite=0x8D72B3,kResultColourSite=0x8D6960;
+constexpr std::size_t kResultSiteSize=8;
+struct ResultColours { float rgba[2][4]; };
+constexpr ResultColours MakeResultColours() noexcept {
+    ResultColours c{};
+    for(int k=0;k<2;++k) {
+        c.rgba[k][0]=kPlates[k].r;
+        c.rgba[k][1]=kPlates[k].g;
+        c.rgba[k][2]=kPlates[k].b;
+        c.rgba[k][3]=1.0f;
+    }
+    return c;
+}
+// Name stub (eax = class, rbp = frame; writes rdx only):
+//   cmp eax,4 / jb stock / je c4 / cmp eax,5 / jne fallback
+//   mov rdx,name5Ptr / mov rdx,[rdx] / jmp [rip] back
+// c4:
+//   mov rdx,name4Ptr / mov rdx,[rdx] / jmp [rip] back
+// fallback:
+//   mov rdx,[rbp+0x150] / jmp [rip] back
+// stock:
+//   <8-byte stock mov rdx,[rbp+rax*8+0x150]> / jmp [rip] back
+constexpr std::size_t kResultNamePath=10+3+kDamageAbsJump;       // mov rdx imm64 + mov rdx,[rdx] + jmp back = 27
+constexpr std::size_t kResultNameFallback=7+kDamageAbsJump;      // mov rdx,[rbp+0x150] + jmp back = 21
+constexpr std::size_t kResultNameHead=3+2+2+3+2;                 // cmp 4, jb, je, cmp 5, jne = 12
+constexpr std::size_t kResultNameC4At=kResultNameHead+kResultNamePath;
+constexpr std::size_t kResultNameFbAt=kResultNameC4At+kResultNamePath;
+constexpr std::size_t kResultNameStockAt=kResultNameFbAt+kResultNameFallback;
+constexpr std::size_t kResultNameStubSize=kResultNameStockAt+kResultSiteSize+kDamageAbsJump;
+static_assert(kResultNameStockAt-5<0x80,"rel8 branches in result name stub");
+inline std::size_t BuildResultNameStub(unsigned char* out,std::size_t cap,const unsigned char* stock,std::uint64_t name4Ptr,
+                                       std::uint64_t name5Ptr,std::uint64_t back) noexcept {
+    if(cap<kResultNameStubSize)return 0;
+    std::size_t n=0;
+    auto put=[&](std::initializer_list<unsigned char> bytes) { for(unsigned char b:bytes)out[n++]=b; };
+    auto put64=[&](std::uint64_t v) { std::memcpy(out+n,&v,8); n+=8; };
+    put({0x83,0xF8,0x04});                                                       // cmp eax,4
+    put({0x72,static_cast<unsigned char>(kResultNameStockAt-5)});                // jb stock
+    put({0x74,static_cast<unsigned char>(kResultNameC4At-7)});                   // je c4
+    put({0x83,0xF8,0x05});                                                       // cmp eax,5
+    put({0x75,static_cast<unsigned char>(kResultNameFbAt-12)});                  // jne fallback
+    put({0x48,0xBA}); put64(name5Ptr);                                           // mov rdx,&resultNames[1]
+    put({0x48,0x8B,0x12});                                                       // mov rdx,[rdx]
+    put({0xFF,0x25,0,0,0,0}); put64(back);
+    put({0x48,0xBA}); put64(name4Ptr);                                           // mov rdx,&resultNames[0]
+    put({0x48,0x8B,0x12});                                                       // mov rdx,[rdx]
+    put({0xFF,0x25,0,0,0,0}); put64(back);
+    put({0x48,0x8B,0x95,0x50,0x01,0x00,0x00});                                   // mov rdx,[rbp+0x150]
+    put({0xFF,0x25,0,0,0,0}); put64(back);
+    std::memcpy(out+n,stock,kResultSiteSize); n+=kResultSiteSize;
+    put({0xFF,0x25,0,0,0,0}); put64(back);
+    return n;
+}
+// Colour stub at 0x8D6960 (rax = class*2, rbp = frame; rax is dead after 0x8D6960; writes xmm0):
+//   cmp rax,8 / jb stock / je c4 / cmp rax,10 / jne fallback
+//   mov rax,col5Ptr / movups xmm0,[rax] / jmp [rip] back
+// c4:
+//   mov rax,col4Ptr / movups xmm0,[rax] / jmp [rip] back
+// fallback:
+//   movups xmm0,[rbp+0x3D0] / jmp [rip] back
+// stock:
+//   <8-byte stock movups xmm0,[rbp+rax*8+0x3D0]> / jmp [rip] back
+constexpr std::size_t kResultColPath=10+3+kDamageAbsJump;        // mov rax imm64 + movups xmm0,[rax] + jmp back = 27
+constexpr std::size_t kResultColFallback=7+kDamageAbsJump;       // movups xmm0,[rbp+0x3D0] + jmp back = 21
+constexpr std::size_t kResultColHead=4+2+2+4+2;                  // cmp rax 8, jb, je, cmp rax 10, jne = 14
+constexpr std::size_t kResultColC4At=kResultColHead+kResultColPath;
+constexpr std::size_t kResultColFbAt=kResultColC4At+kResultColPath;
+constexpr std::size_t kResultColStockAt=kResultColFbAt+kResultColFallback;
+constexpr std::size_t kResultColStubSize=kResultColStockAt+kResultSiteSize+kDamageAbsJump;
+static_assert(kResultColStockAt-6<0x80,"rel8 branches in result colour stub");
+inline std::size_t BuildResultColourStub(unsigned char* out,std::size_t cap,const unsigned char* stock,std::uint64_t col4Ptr,
+                                         std::uint64_t col5Ptr,std::uint64_t back) noexcept {
+    if(cap<kResultColStubSize)return 0;
+    std::size_t n=0;
+    auto put=[&](std::initializer_list<unsigned char> bytes) { for(unsigned char b:bytes)out[n++]=b; };
+    auto put64=[&](std::uint64_t v) { std::memcpy(out+n,&v,8); n+=8; };
+    put({0x48,0x83,0xF8,0x08});                                                  // cmp rax,8
+    put({0x72,static_cast<unsigned char>(kResultColStockAt-6)});                 // jb stock
+    put({0x74,static_cast<unsigned char>(kResultColC4At-8)});                    // je c4
+    put({0x48,0x83,0xF8,0x0A});                                                  // cmp rax,10
+    put({0x75,static_cast<unsigned char>(kResultColFbAt-14)});                   // jne fallback
+    put({0x48,0xB8}); put64(col5Ptr);                                            // mov rax,&resultColours.rgba[1]
+    put({0x0F,0x10,0x00});                                                       // movups xmm0,[rax]
+    put({0xFF,0x25,0,0,0,0}); put64(back);
+    put({0x48,0xB8}); put64(col4Ptr);                                            // mov rax,&resultColours.rgba[0]
+    put({0x0F,0x10,0x00});                                                       // movups xmm0,[rax]
+    put({0xFF,0x25,0,0,0,0}); put64(back);
+    put({0x0F,0x10,0x85,0xD0,0x03,0x00,0x00});                                   // movups xmm0,[rbp+0x3D0]
+    put({0xFF,0x25,0,0,0,0}); put64(back);
+    std::memcpy(out+n,stock,kResultSiteSize); n+=kResultSiteSize;
+    put({0xFF,0x25,0,0,0,0}); put64(back);
+    return n;
+}
+
 // ---- the script boundary sites (6 bytes: call [rax+0x298], then `mov esi,eax`) ----
 constexpr std::size_t kScriptSites[2]={0x1B5095,0x222813};   // GetPlayerSoldierType 0x1B5030, BVM native 1005 0x222740
 constexpr std::size_t kScriptSiteSize=6;
