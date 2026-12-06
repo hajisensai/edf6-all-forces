@@ -99,7 +99,8 @@ inline float LegSetting(const Machine& m,float v) noexcept {
 // --- Which machine an object is (its SGO file name, any case, a path or not) ---
 // A hull file (or a mission / AI / stores copy): the hull with its own engine. EDF6VC_LO_GROUND_ / _CRAWLER_<16 hex>.SGO
 // (support_loadout.h VehicleVariantFile): the loadout's hull and engine. False: none of these.
-inline bool IdentityOfFile(const wchar_t* path,std::size_t length,int* hull,int* engine) noexcept {
+inline bool IdentityOfFile(const wchar_t* path,std::size_t length,int* hull,int* engine,int* weapon0=nullptr) noexcept {
+    if(weapon0)*weapon0=-1;
     if(!path)return false;
     wchar_t name[96];
     std::size_t start=0;
@@ -126,6 +127,7 @@ inline bool IdentityOfFile(const wchar_t* path,std::size_t length,int* hull,int*
         VehicleLoadout l;
         if(!LoadoutOfVariant(bits,body,&l))return false;
         *hull=GroundHullOf(l.ground);*engine=GroundEngineOf(l.ground);
+        if(weapon0)*weapon0=GroundWeaponIn(l.ground,0);
         return *hull>=0 && *engine>=0;
     }
     return false;

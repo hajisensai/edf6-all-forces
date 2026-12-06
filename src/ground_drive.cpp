@@ -11,15 +11,20 @@
 // Every machine computes the same from the object's file: nothing to send.
 #include "ground_drive.h"
 #include "ground_drive_logic.h"
+#include "edf41classes.h"
 #include "edf_layout.h"
+#include "exhaust_nozzles.h"
 #include "memory.h"
 #include "objref.h"
 #include "plugin_log.h"
+#include "room_preview_logic.h"
 #include "scene.h"
 #include "stores.h"
 #include "vhud.h"
+#include "weapon_mount.h"
 #include <cmath>
 #include <cstring>
+#include <cwchar>
 
 namespace crew {
 namespace {
@@ -38,6 +43,11 @@ struct Seen {
     Machine m;
     float top=0.0f;
     ULONGLONG frame=~0ULL;
+    // Runtime composite turret (Hector EAO pattern): spawned when slot 0 weapon belongs to another stock tank turret.
+    const wchar_t* turretBone=nullptr;
+    wchar_t turretPath[96]{};
+    ObjRef turret;
+    bool turretTried=false;
 };
 constexpr int kSeenMost=96;
 Seen seen[kSeenMost];
@@ -86,8 +96,8 @@ Seen* Take(unsigned char* v) noexcept {
     const Kind kind=KindOf(v);
     std::size_t n=0;
     const wchar_t* file=kind==Kind::none ? nullptr : WeaponFile(v,&n);
-    int hull=-1,engine=-1;
-    if(!file || !grounddrive::IdentityOfFile(file,n,&hull,&engine))return free;   // kind none: not ours
+    int hull=-1,engine=-1,weapon0=-1;
+    if(!file || !grounddrive::IdentityOfFile(file,n,&hull,&engine,&weapon0))return free;   // kind none: not ours
     const Machine m=grounddrive::MachineOf(hull,engine);
     if(!grounddrive::Usable(m) || m.legged!=(kind==Kind::legged)) {
         Log("GROUNDDRIVE v=%p %.*ls: hull %ls on a %s class: left to its stock drive",static_cast<void*>(v),static_cast<int>(n),file,
@@ -102,11 +112,63 @@ Seen* Take(unsigned char* v) noexcept {
                 static_cast<int>(n),file,kGearRows);
             return free;
         }
+        const wchar_t* const hullKey=roompreview::TurretKeyOfHull(hull);
+        const wchar_t* const wantKey=roompreview::TurretKeyOfWeapon(weapon0);
+        if(hullKey && wantKey && !roompreview::StartsWithI(hullKey,wantKey)) {
+            free->turretBone=roompreview::HullTurretBone(hull);
+            roompreview::detail::Join(free->turretPath,std::size(free->turretPath),
+                                      {L"app:/object/edf6vc_turret_",wantKey,L".sgo"},true);
+            Log("GROUNDDRIVE v=%p %ls: runtime composite turret %ls on bone %ls",static_cast<void*>(v),
+                kGroundHulls[hull].token,wantKey,free->turretBone);
+        }
     } else free->top=grounddrive::LegTop(m);
     free->kind=kind;
     Log("GROUNDDRIVE v=%p %.*ls: %ls + %ls, %.1f t, %.0f kW: top %.1f m/s (%.0f km/h)",static_cast<void*>(v),static_cast<int>(n),
         file,kGroundHulls[hull].token,kGroundEngines[engine].token,m.massKg*0.001f,m.powerW*0.001f,free->top,free->top*3.6f);
     return free;
+}
+
+void ReleaseTurret(Seen& s) noexcept {
+    if(objref::Exists(s.turret)) {
+        edf41c::DeleteObject(const_cast<void*>(s.turret.obj));
+    }
+    s.turret=ObjRef{};
+}
+
+void UpdateTurret(unsigned char* v,Seen& s) noexcept {
+    if(!s.turretBone || !s.turretPath[0])return;
+    const auto* const skel=v+weaponmount::kVehicleModel;
+    if(!Readable(skel,0x28))return;
+    auto* const bones=At<unsigned char*>(skel,0x10);
+    const auto count64=At<std::int64_t>(skel,0x20);
+    if(!bones || count64<=0 || count64>4096)return;
+    const int count=static_cast<int>(count64);
+    const auto nameOk=[](const wchar_t* nm) noexcept { return nm && Readable(nm,32); };
+    const int bi=exhaust::BoneIndex(bones,count,s.turretBone,nameOk);
+    if(bi<0)return;
+    float m[16];
+    std::memcpy(m,bones+static_cast<std::size_t>(bi)*exhaust::kRecStride+exhaust::kRecWorld,sizeof(m));
+    for(float f:m)if(!std::isfinite(f))return;
+    if(!s.turretTried) {
+        s.turretTried=true;
+        if(void* obj=edf41c::CreateFromPath(m,s.turretPath))s.turret=ObjRef::Of(obj);
+    }
+    if(!objref::Exists(s.turret))return;
+    char* const obj=static_cast<char*>(const_cast<void*>(s.turret.obj));
+    edf41c::DisableRagdoll(obj+edf41c::kEaoRagdoll);
+    std::memcpy(obj+edf41c::kMatrixAt,m,sizeof(m));
+    edf41c::ModelMatrix(obj,m);
+    // Hide the hull's original baked turret subtree now that the replacement turret is posed on its ring.
+    static constexpr float kZero[12]{};
+    for(int b=0;b<count;++b) {
+        int cur=b;
+        bool inSub=false;
+        for(int depth=0;cur>=0 && cur<count && depth<64;++depth) {
+            if(cur==bi){inSub=true;break;}
+            cur=At<std::int32_t>(bones+static_cast<std::size_t>(cur)*exhaust::kRecStride,exhaust::kRecParent);
+        }
+        if(inSub)std::memcpy(bones+static_cast<std::size_t>(b)*exhaust::kRecStride+exhaust::kRecWorld,kZero,sizeof(kZero));
+    }
 }
 
 void Tracked(unsigned char* v,const Seen& s) noexcept {
@@ -139,16 +201,20 @@ void Legged(unsigned char* v,const Seen& s) noexcept {
 
 void GroundDriveInput(unsigned char* v) noexcept {
     __try {
-        if(!v || v[kDead])return;
+        if(!v)return;
+        if(v[kDead]) {
+            for(auto& s:seen)if(s.ref.Is(v)){ReleaseTurret(s);break;}
+            return;
+        }
         Seen* s=Take(v);
         if(!s || s->kind==Kind::none || s->frame==GameFrame())return;
         s->frame=GameFrame();
-        if(s->kind==Kind::tracked)Tracked(v,*s);
+        if(s->kind==Kind::tracked){Tracked(v,*s);UpdateTurret(v,*s);}
         else Legged(v,*s);
     } __except(EXCEPTION_EXECUTE_HANDLER){}
 }
 
 void ResetGroundDrive() noexcept {
-    for(auto& s:seen)s=Seen{};
+    for(auto& s:seen){ReleaseTurret(s);s=Seen{};}
 }
 }  // namespace crew

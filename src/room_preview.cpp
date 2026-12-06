@@ -17,6 +17,7 @@
 // orphan count) or the index-0 view goes.
 #include "room_preview.h"
 #include "room_preview_logic.h"
+#include "exhaust_nozzles.h"
 #include "preview_camera.h"
 #include "fp_view.h"
 #include "code_signatures.h"
@@ -83,7 +84,7 @@ struct Armed {
 };
 struct Shared {
     SRWLOCK lock=SRWLOCK_INIT;
-    Armed slot[kSquadMost];
+    Armed slot[kExtraMost];
 } shared;
 
 // The UI thread's.
@@ -114,21 +115,28 @@ struct Ui {
     unsigned frames=0,drawnAt=0;
     bool drawn=false;
     float placedAspect=16.f/9.f;
-    // The squad: ShowSquad's soldiers; extra[1..3] the views made here (extra[0] unused: soldier 0 is the index-0 view's).
+    // Extra views (1..kExtraMost-1): either squad soldiers (1..3) or vehicle composite part attachments (turret, crawler arms).
     struct Extra {
         unsigned char* view=nullptr;
-        Want want;               // on: the soldier's file is there (SetOverride), so the view is wanted
+        Want want;               // on: the soldier or part file is there (SetOverride), so the view is wanted
         SquadPlan plan;
         unsigned posted=0;       // builds asked for (shared.slot[i].applied catches up)
         float yaw=0;             // the stand's yaw held while it lives (the view reads the turn input as well)
         bool yawKept=false;
-    } extra[kSquadMost];
+        bool isAttach=false;     // true: vehicle composite part attached to hull bone `attachBone`
+        wchar_t attachPath[96]{};
+        wchar_t attachBone[32]{};
+        bool attachReady=false;
+    } extra[kExtraMost];
+    CompositeSpec composite;
+    wchar_t hullPath[96]{};      // last armed slot-0 path: changing hulls triggers an immediate rebuild
     bool squadOn=false;
     int squadCount=0;
     bool squadBroken=false;      // a fault while making / running a made view: no more made this session
     unsigned char* updating=nullptr;   // the view whose update runs now (WorldMatrix is called inside it)
 } ui;
 Matrix4 placedMatrix;   // Ui's, apart: its 16-byte alignment would pad Ui
+Matrix4 attachWorlds[kExtraMost];   // unscaled hull bone world matrices captured each frame for child parts
 bool installed=false;
 
 using Signature=CodeSignature;
@@ -177,24 +185,71 @@ bool PreviewBounds(const void* instance,VehicleBounds& bounds) noexcept {
 int SquadColumns() noexcept {
     return ui.squadOn && ui.place.on && ui.squadCount>=2 ? (ui.squadCount>kSquadMost ? kSquadMost : ui.squadCount) : 0;
 }
-// Which view `v` is: 0 the index-0 view, 1..3 a squad view made here, -1 neither.
+// Which view `v` is: 0 the index-0 view, 1..kExtraMost-1 an extra view made here, -1 neither.
 int SlotOf(const unsigned char* v) noexcept {
     if(!v)return -1;
     if(v==ui.view)return 0;
-    for(int i=1;i<kSquadMost;++i)if(ui.extra[i].view==v)return i;
+    for(int i=1;i<kExtraMost;++i)if(ui.extra[i].view==v)return i;
     return -1;
 }
-// The update hook names the view whose update runs (ui.updating): its model matrix placed in its column. Only the
-// index-0 view's placed matrix is kept for PreviewPlacement (the callouts are a vehicle's, never a made squad view's).
+// Captures unscaled attachment bone world matrices from the hull skeleton, then zero-scales `hideBone`'s subtree
+// (if set) so the stock baked tank turret collapses invisibly while the replacement turret sits on its ring.
+void UpdateCompositeBones(void* obj) noexcept {
+    __try {
+        auto* const skel=static_cast<unsigned char*>(obj);
+        auto* const bones=At<unsigned char*>(skel,0x10);
+        const auto count64=At<std::int64_t>(skel,0x20);
+        if(!bones || count64<=0 || count64>4096)return;
+        const int count=static_cast<int>(count64);
+        const auto nameOk=[](const wchar_t* n) noexcept { return n && edf::Readable(n,32); };
+        for(int i=1;i<kExtraMost;++i) {
+            Ui::Extra& e=ui.extra[i];
+            if(!e.isAttach || !e.want.on || !e.attachBone[0]){e.attachReady=false;continue;}
+            const int bi=exhaust::BoneIndex(bones,count,e.attachBone,nameOk);
+            if(bi<0){e.attachReady=false;continue;}
+            std::memcpy(&attachWorlds[i].m[0][0],bones+static_cast<std::size_t>(bi)*exhaust::kRecStride+exhaust::kRecWorld,64);
+            e.attachReady=true;
+        }
+        if(ui.composite.hideBone[0]) {
+            const int hi=exhaust::BoneIndex(bones,count,ui.composite.hideBone,nameOk);
+            if(hi>=0) {
+                static constexpr float kZero[12]{};
+                for(int b=0;b<count;++b) {
+                    int cur=b;
+                    bool inSub=false;
+                    for(int depth=0;cur>=0 && cur<count && depth<64;++depth) {
+                        if(cur==hi){inSub=true;break;}
+                        cur=At<std::int32_t>(bones+static_cast<std::size_t>(cur)*exhaust::kRecStride,exhaust::kRecParent);
+                    }
+                    if(inSub) {
+                        std::memcpy(bones+static_cast<std::size_t>(b)*exhaust::kRecStride+exhaust::kRecWorld,kZero,sizeof(kZero));
+                    }
+                }
+            }
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+// The update hook names the view whose update runs (ui.updating): its model matrix placed in its column, or attached
+// to a hull bone when slot > 0 is a vehicle composite part.
 void* __fastcall WorldMatrix(void* obj,const float* m) {
     const auto set=reinterpret_cast<WorldMatrixFn>(image+kSetWorldMatrix);
     unsigned char* view=ui.updating;
     const int slot=SlotOf(view);
     // After native animation setup, before 0x941940 poses the held weapon and 0x93D1D1 reads its grip
-    // bone. A vehicle has no such bone. The draw snapshot copies this count too; the next build replaces it.
-    if(slot==0 && At<std::int32_t>(view,kViewShownOutfit)==kVehicleOutfit)
+    // bone. A vehicle (or attached vehicle part) has no such bone.
+    if((slot==0 || (slot>0 && ui.extra[slot].isAttach)) && At<std::int32_t>(view,kViewShownOutfit)==kVehicleOutfit)
         Put<std::int32_t>(view,kViewHandCount,0);
     if(!ui.place.on || slot<0)return set(obj,m);
+    // Child vehicle part attachment: pose directly on the hull's captured bone world matrix.
+    if(slot>0 && ui.extra[slot].isAttach) {
+        if(!ui.extra[slot].attachReady)return set(obj,m);
+        bool ours=false;
+        __try {
+            unsigned char* scene=At<unsigned char*>(view,kViewScene);
+            ours=scene && obj==At<unsigned char*>(scene,kSceneModel)+kModelMatrix;
+        } __except(EXCEPTION_EXECUTE_HANDLER){ours=false;}
+        return set(obj,ours ? &attachWorlds[slot].m[0][0] : m);
+    }
     Matrix4 placed;
     bool ours=false;
     __try {
@@ -216,7 +271,11 @@ void* __fastcall WorldMatrix(void* obj,const float* m) {
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){ours=false;}
     if(ours && slot==0){placedMatrix=placed;ui.placedAspect=ui.place.aspect;ui.drawnAt=ui.frames;ui.drawn=true;}
-    return set(obj,ours ? &placed.m[0][0] : m);
+    void* const res=set(obj,ours ? &placed.m[0][0] : m);
+    if(ours && slot==0 && ui.want.on && ui.want.body!=VehicleBody::none &&
+       (ui.composite.count>0 || ui.composite.hideBone[0]))
+        UpdateCompositeBones(obj);
+    return res;
 }
 // The screen's aspect: the process's visible top-level window (the swap chain fills its client area; M).
 BOOL CALLBACK FindGameWindow(HWND w,LPARAM out) {
@@ -492,28 +551,31 @@ void KillView(unsigned char* view) noexcept {
 void Drop(int i) noexcept {
     Ui::Extra& e=ui.extra[i];
     Arm(i,nullptr);
-    e.view=nullptr;e.plan=SquadPlan{};e.posted=0;e.yawKept=false;
+    e.view=nullptr;e.plan=SquadPlan{};e.posted=0;e.yawKept=false;e.attachReady=false;
 }
 void KillExtra(int i) noexcept {
     unsigned char* view=ui.extra[i].view;
     if(!view)return;
-    Log("ROOM preview: squad view %d %p killed",i,static_cast<void*>(view));
+    Log("ROOM preview: extra view %d %p killed",i,static_cast<void*>(view));
     Drop(i);
     KillView(view);
 }
-void KillExtras() noexcept { for(int i=1;i<kSquadMost;++i)KillExtra(i); }
-// From the index-0 view's frame: the made views as the squad asks.
+void KillExtras() noexcept { for(int i=1;i<kExtraMost;++i)KillExtra(i); }
+// From the index-0 view's frame: maintain child views for either vehicle composite parts or squad soldiers.
 void Squad(unsigned char* main) noexcept {
+    const bool vehicleMode=ui.want.on && ui.want.body!=VehicleBody::none && ui.place.on && ui.composite.count>0;
     const int wanted=ui.squadBroken ? 0 :
+        vehicleMode ? ui.composite.count :
         ExtraViewsWanted(ui.squadOn && ui.menuOpen,ui.squadCount,ui.place.on,ui.want.on && ui.want.body==VehicleBody::none);
-    for(int i=1;i<kSquadMost;++i) {
+    for(int i=1;i<kExtraMost;++i) {
         Ui::Extra& e=ui.extra[i];
-        if(i>wanted || !e.want.on){KillExtra(i);continue;}
+        const bool active=i<=wanted && e.want.on && (vehicleMode ? e.isAttach : !e.isAttach);
+        if(!active){KillExtra(i);continue;}
         if(e.view)continue;
         unsigned char* view=MakeView(main);
         if(!view) {
             ui.squadBroken=true;
-            Log("ROOM preview: making a squad view failed; the squad shows its first soldier only");
+            Log("ROOM preview: making an extra view failed; falling back to single view");
             KillExtras();
             return;
         }
@@ -521,12 +583,33 @@ void Squad(unsigned char* main) noexcept {
         e.view=view;
         const unsigned char* async=At<const unsigned char*>(view,kViewAsync);
         Arm(i,async);
-        Log("ROOM preview: squad view %d %p made (async %p)",i,static_cast<void*>(view),static_cast<const void*>(async));
+        if(e.isAttach) {
+            const int rifle=WeaponRow(MenuWeaponsOf(SupportWeapon::rifle).name[0]);
+            if(rifle>=0) {
+                AcquireSRWLockExclusive(&shared.lock);
+                shared.slot[i].on=true;
+                shared.slot[i].ov=VehicleOverride(rifle);
+                wcscpy_s(shared.slot[i].path,e.attachPath);
+                ReleaseSRWLockExclusive(&shared.lock);
+            }
+        }
+        Log("ROOM preview: extra view %d %p made (attach=%d, async %p)",i,static_cast<void*>(view),e.isAttach ? 1 : 0,
+            static_cast<const void*>(async));
     }
 }
-// A made view's frame (its own update): its soldier built, recoloured, drawn once shown.
+// A made view's frame (its own update): its soldier or vehicle part built, recoloured, drawn once shown.
 void ExtraFrame(unsigned char* view,int i) noexcept {
     Ui::Extra& e=ui.extra[i];
+    if(e.isAttach) {
+        const Shown s=ReadShown(view,i,e.posted);
+        const bool needBuild=e.plan.posted!=1 || (!s.pending && s.outfit!=kVehicleOutfit && ++e.plan.waited>=kSquadRebuildFrames);
+        if(needBuild){BuildMsg m{0,kRangerClass,0};++e.posted;e.plan.posted=1;e.plan.waited=0;Send(view,kMsgBuild,&m);}
+        const bool shown=!s.pending && s.outfit==kVehicleOutfit && e.attachReady;
+        if(shown)e.plan.waited=0;
+        Put<std::int32_t>(view,kViewHidden,shown ? kHiddenDrawn : kHiddenSkipped);
+        if(At<std::int32_t>(view,kViewSelect)==kSelectOther)Put<std::int32_t>(view,kViewSelect,kSelectNone);
+        return;
+    }
     const SquadActions a=SquadStep(e.plan,e.want,ReadShown(view,i,e.posted));
     if(a.build){BuildMsg m{0,ShownClassOf(e.want),0};++e.posted;Send(view,kMsgBuild,&m);}
     for(int ch=0;ch<2;++ch)if(a.recolour[ch])Recolour(view,e.want,0,ch);
@@ -553,7 +636,7 @@ void Forget() noexcept {
     KillExtras();   // the index-0 view gone (HUiHQ3DModel closed) or faulted: the made views with it
     Arm(0,nullptr);
     ui.view=nullptr;ui.plan=Plan{};ui.camera=CameraShift{};ui.turntable=Turntable{};ui.posted=0;
-    ui.place.forced=false;ui.drawn=false;
+    ui.place.forced=false;ui.drawn=false;ui.hullPath[0]=0;ui.composite=CompositeSpec{};
     for(auto& w:ui.weapon)w.pending=false;
     ui.refresh=false;
 }
@@ -640,11 +723,70 @@ bool InstallPreviewHooks() noexcept {
 }
 void ShowPreview(const PreviewSpec& spec) noexcept {
     if(!installed || static_cast<int>(spec.kind)<0 || static_cast<int>(spec.kind)>=kSupportWeaponCount)return;
-    if(!SetOverride(0,spec)){ui.want.on=false;return;}
+    if(!SetOverride(0,spec)){ui.want.on=false;ui.composite=CompositeSpec{};return;}
+    // If the armed slot-0 path changed (e.g. switched vehicle hull within OWN_GROUND), force an immediate rebuild.
+    wchar_t newPath[96]{};
+    AcquireSRWLockShared(&shared.lock);
+    wcscpy_s(newPath,shared.slot[0].path);
+    ReleaseSRWLockShared(&shared.lock);
+    if(_wcsicmp(ui.hullPath,newPath)!=0) {
+        wcscpy_s(ui.hullPath,newPath);
+        ui.plan.posted=kNone;
+    }
     WantOf(spec,ui.want);
     ui.sinceTick=0;
+    // Update runtime composite child attachments (swapped tank turret, crawler weapons).
+    ui.composite=CompositeSpec{};
+    if(spec.body!=VehicleBody::none) {
+        VehicleCompositeOf(spec.body,spec.load,&ui.composite);
+        const int rifle=WeaponRow(MenuWeaponsOf(SupportWeapon::rifle).name[0]);
+        for(int i=1;i<kExtraMost;++i) {
+            Ui::Extra& e=ui.extra[i];
+            const int k=i-1;
+            if(k<ui.composite.count && rifle>=0 && Generated(ui.composite.part[k].file)) {
+                const AttachSpec& a=ui.composite.part[k];
+                const bool changed=!e.isAttach || _wcsicmp(e.attachPath,a.path)!=0;
+                e.isAttach=true;
+                e.want.on=true;
+                e.want.body=spec.body;
+                wcscpy_s(e.attachPath,a.path);
+                wcscpy_s(e.attachBone,a.bone);
+                if(changed) {
+                    e.plan.posted=kNone;
+                    e.attachReady=false;
+                    AcquireSRWLockExclusive(&shared.lock);
+                    shared.slot[i].on=true;
+                    shared.slot[i].ov=VehicleOverride(rifle);
+                    wcscpy_s(shared.slot[i].path,a.path);
+                    ReleaseSRWLockExclusive(&shared.lock);
+                }
+            } else if(e.isAttach) {
+                e.isAttach=false;
+                e.want.on=false;
+                e.attachPath[0]=0;
+                e.attachBone[0]=0;
+                e.attachReady=false;
+                ClearOverride(i);
+            }
+        }
+    } else {
+        for(int i=1;i<kExtraMost;++i) {
+            if(ui.extra[i].isAttach) {
+                ui.extra[i].isAttach=false;
+                ui.extra[i].want.on=false;
+                ui.extra[i].attachPath[0]=0;
+                ui.extra[i].attachBone[0]=0;
+                ui.extra[i].attachReady=false;
+                ClearOverride(i);
+            }
+        }
+    }
 }
-void HidePreview() noexcept { ui.want.on=false;HideSquad(); }
+void HidePreview() noexcept {
+    ui.want.on=false;ui.composite=CompositeSpec{};ui.hullPath[0]=0;
+    for(int i=1;i<kExtraMost;++i)if(ui.extra[i].isAttach){ui.extra[i].isAttach=false;ui.extra[i].want.on=false;ClearOverride(i);}
+    HideSquad();
+}
 void RefreshPlayer() noexcept { if(installed)ui.refresh=true; }
 void ShowSquad(const SquadSpec& squad) noexcept {
     if(!installed)return;
