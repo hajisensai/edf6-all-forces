@@ -52,6 +52,14 @@ does is left as it is, nothing is written. Until 2026-12-02 a run was skipped on
 in full otherwise: the map writers that write the same bytes again at every install (the EDF5 and X-Morph maps, then
 their underlay) made every install restore, analyse and pool all 112 archives again (1483 s).
 
+A cold run (nothing remembered) spends its time re-encoding the models it rewrites (CMPL) and checking every pooled
+archive restores to its original. The work is on WORKERS threads (the CMPL DLL, hashlib, numpy and file reads let the
+GIL go): archives are analysed, containers scanned and archives pooled in parallel, results taken in order. A model is
+rewritten on its bytes (ModelStrings: only its wide-string pool changes), not parsed whole; Codec encodes each distinct
+model once and, where the original's own stream is what the encoder gives, takes it instead of encoding again. The
+manifest goes out compact, once per batch of BATCH bytes of archives, written on a thread of its own while the next
+batch is pooled (2026-12-07: 1138 s to ~2 min; the old one-manifest-per-archive pretty print alone cost ~390 s).
+
 Commands (read only, nothing written but --out):
   python pylib/maptexpool.py check GAME          every model's every material slot resolves (its archive or the pool)
   python pylib/maptexpool.py estimate GAME [--out REPORT.json]   Mods/MAP's size now and pooled (all in memory)
@@ -568,16 +576,27 @@ def restore(pooled: bytes, recipe: dict, pool: Mapping[str, bytes], codec: Codec
     for i, name, folder, flag, u0, u1, member in sorted(recipe['removed']):
         _req(member in pool, f'{member}: not in the pool')
         files.insert(i, RabFile(name, folder, flag, pool[member], (u0, u1)))
-    expect = rab_read(original).files if original is not None else None
+    expect = _stored_at(original, [i for i, _changes in recipe['models']]) if original is not None else {}
     pending = []
     for i, changes in recipe['models']:
         f = files[i]
         raw = ModelStrings(cmpl_decompress(f.stored)).rewrite(dict(changes))
-        hint = expect[i].stored if expect is not None and i < len(expect) else None
+        hint = expect.get(i)
         pending.append((i, _encoded(codec or _Inline, f, raw, hint)))
     for i, f in pending:
         files[i] = f.result()
     return rab_write(Rab(rab.version, rab.folders, files))
+
+
+def _stored_at(data: bytes, indices: list[int]) -> dict[int, bytes]:
+    """Members `indices`' stored bytes of the archive `data` (rab_read's, without copying every member)."""
+    count, tab = struct.unpack_from('<II', data, 20)
+    out = {}
+    for i in indices:
+        if 0 <= i < count:
+            size, off = struct.unpack_from('<4xI16xQ', data, tab + i * 0x20)
+            out[i] = data[off:off + size]
+    return out
 
 
 def slot_problems(name: str, data: bytes, pool_keys: set[str]) -> list[str]:
@@ -792,10 +811,10 @@ def load_manifest(path: str) -> dict:
 BATCH = 512 << 20                   # archive bytes a run writes after one manifest write (run, remove)
 
 
-def _save_manifest(path: str, man: dict) -> None:
-    """The manifest between a run's batches, compact (json's C encoder; modfiles.save_json's indented one takes
-    seconds over its tens of MB): the run's last write is save_json's."""
-    modfiles.atomic_write(path, json.dumps(man, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+def _manifest_bytes(man: dict) -> bytes:
+    """The manifest between a run's (and remove's) batches, compact (json's C encoder; modfiles.save_json's indented
+    one takes seconds over its tens of MB): the run's last write is save_json's."""
+    return json.dumps(man, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
 
 
 def read_pool(mapdir: str) -> dict[str, RabFile]:
@@ -1168,37 +1187,51 @@ def _run(root: str, write: bool, led: ledger.Ledger, loaded: str, man: dict, sam
         fn, units, entry = job
         name = fn.upper()
         data, real, state = _original(os.path.join(mapdir, fn), entry, lookup, codec)
-        out = {'fn': fn, 'name': name, 'data': data, 'real': real, 'state': state, 'sha': modfiles.sha256(data)}
+        # its original's SHA: what is on disk, or what its pooled state restored to (checked in _original)
+        out = {'fn': fn, 'name': name, 'data': data, 'real': real, 'state': state,
+               'sha': real if state is None else entry['sha']}
         if not units:
             return out
         pooled, recipe = transform(data, units, codec)
-        _req(modfiles.sha256(restore(pooled, recipe, lookup, codec, data)) == out['sha'],
+        _req(restore(pooled, recipe, lookup, codec, data) == data,
              f'{name}: the pooled archive would not restore to its original')
         reachable = set().union(*(keys_of_group[k] for k in uses[name]))
         problems = slot_problems(name, pooled, reachable) + \
             [f'{name}: {k} answers with {pk}, which the pool lacks' for k, pk in sorted(aliases.get(name, ()))
              if pk not in reachable]
         _req(not problems, '; '.join(problems[:5]))
-        out.update(size=len(data), data=None, pooled=pooled, recipe=recipe, units=len(units))
+        out.update(size=len(data), data=None, pooled=pooled, psha=modfiles.sha256(pooled), recipe=recipe, units=len(units))
         return out
 
-    # Written in batches: the manifest first, with both states of every archive of the batch (a crash before an
-    # archive's write leaves its old state recognised), then the batch's archives (an original back: its entry goes at
-    # the next manifest write; until then its SHA is no state's).
+    # Written in batches, on a thread of their own while the next archives are worked: the manifest first, with both
+    # states of every archive of the batch (a crash before an archive's write leaves its old state recognised), then
+    # the batch's archives (an original back: its entry goes at the next manifest write; until then its SHA is no
+    # state's). One batch is written at a time, in order: a batch's manifest names the batch before in its new state.
+    from concurrent.futures import ThreadPoolExecutor
     batch: list[dict] = []
-    compact = [False]                               # the manifest on disk is _save_manifest's
+    compact = [False]                               # the manifest on disk is _manifest_bytes'
+    writing = None                                  # the batch being written (a future)
+
+    def write_batch(manifest: bytes | None, files: list[tuple[str, bytes]]) -> None:
+        if manifest is not None:
+            modfiles.atomic_write(man_path, manifest)
+        for path, data in files:
+            modfiles.atomic_write(path, data)
 
     def flush() -> None:
-        nonlocal wrote
+        nonlocal wrote, writing
         if not batch:
             return
         writes = [r for r in batch if r.get('pooled') is None or r['real'] != r['psha']]
+        manifest = None
         if any(r.get('pooled') is not None for r in writes):
-            _save_manifest(man_path, man)
+            manifest = _manifest_bytes(man)
             compact[0] = True
-        for r in writes:
-            modfiles.atomic_write(os.path.join(mapdir, r['fn']), r['data'] if r.get('pooled') is None else r['pooled'])
-            wrote = True
+        files = [(os.path.join(mapdir, r['fn']), r['data'] if r.get('pooled') is None else r['pooled']) for r in writes]
+        if writing is not None:
+            writing.result()
+        writing = writer.submit(write_batch, manifest, files)
+        wrote |= bool(files)
         for r in batch:
             if r.get('pooled') is None:
                 del man['archives'][r['name']]
@@ -1206,24 +1239,26 @@ def _run(root: str, write: bool, led: ledger.Ledger, loaded: str, man: dict, sam
                 man['archives'][r['name']]['pooled'] = [r['mine']]
         batch.clear()
 
-    for r in _ordered(pool_one, todo):
-        name = r['name']
-        if r.get('pooled') is None:                 # pooled before, nothing to pool now: back to its original
-            if write:
-                batch.append(r)
-        else:
-            r['psha'] = modfiles.sha256(r['pooled'])
-            pooled_size += len(r['pooled'])
-            pooled_count += 1
-            report_archives[name] = [r['size'], len(r['pooled']), r['units']]
-            if write:
-                r['mine'] = {'sha': r['psha'], 'recipe': r['recipe']}
-                man['archives'][name] = {'sha': r['sha'], 'pooled': ([r['state']] if r['state'] and r['real'] != r['psha']
-                                                                     else []) + [r['mine']]}
-                batch.append(r)
-        if sum(len(x['pooled'] if x.get('pooled') is not None else x['data']) for x in batch) >= BATCH:
-            flush()
-    flush()
+    with ThreadPoolExecutor(1) as writer:
+        for r in _ordered(pool_one, todo):
+            name = r['name']
+            if r.get('pooled') is None:             # pooled before, nothing to pool now: back to its original
+                if write:
+                    batch.append(r)
+            else:
+                pooled_size += len(r['pooled'])
+                pooled_count += 1
+                report_archives[name] = [r['size'], len(r['pooled']), r['units']]
+                if write:
+                    r['mine'] = {'sha': r['psha'], 'recipe': r['recipe']}
+                    man['archives'][name] = {'sha': r['sha'], 'pooled': ([r['state']] if r['state'] and r['real'] != r['psha']
+                                                                         else []) + [r['mine']]}
+                    batch.append(r)
+            if sum(len(x['pooled'] if x.get('pooled') is not None else x['data']) for x in batch) >= BATCH:
+                flush()
+        flush()
+        if writing is not None:
+            writing.result()
     for name in [n for n in man['archives'] if n not in present]:
         del man['archives'][name]                   # its writer removed it since
     if write:
@@ -1297,7 +1332,7 @@ def remove(root: str) -> list[str]:
             if size >= BATCH or k == len(names):
                 for n in done:
                     del man['archives'][n]
-                _save_manifest(man_path, man)
+                modfiles.atomic_write(man_path, _manifest_bytes(man))
                 done, size = [], 0
     deleted, _kept = ledger.Ledger(root).release(OWNER, [pool_rel(k) for k in groups_in(mapdir)] + [INDEX_REL])
     out += deleted
