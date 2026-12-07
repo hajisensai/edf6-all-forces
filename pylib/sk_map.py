@@ -395,14 +395,15 @@ def object_bodies(hkt41: bytes, rab: bytes) -> tuple[list[hkcms_build.Body], lis
 
 # ------------------------------------------------------------------------------------------------ collision
 
-DONOR_MAD = 'IG_HEIGEN601.MAD'   # EDF6's own ground collision: the type tables, libraries and physics system the writer keeps
+DONOR_MAD = 'NW_SUIDEN.MAD'      # EDF6's own collision donor holding convex, sphere and mesh types (hkp_legacy.DONOR_MAD)
 
 
 def collision(t: Terrain, hkt41: bytes, e6: Reader) -> tuple[bytes, list[str]]:
-    """The map's MAD: the terrain lattice as the ground body and the 4.1 map's object bodies rebuilt from the RAB's
-    models (object_bodies), written by pylib/hkcms_build.py on EDF6's own collision file as the donor. Returns the
-    MAD and the models whose bodies were left out."""
+    """The map's MAD: the 4.1 map's real object collision bodies converted from `hkt41` via `hkp_legacy.convert` with
+    each body's pose baked into its leaf geometry (preserving offsets such as `sk_valleybridge1`'s +0.3 m Z shift and
+    all destructible `_hk` pieces), plus the terrain lattice as the ground body. Returns the MAD and an empty missing list."""
+    import hkp_legacy
     donor = bigmap.Marc.parse(e6.read(DONOR_MAD)).get('collision.hkt')
-    bodies, missing = object_bodies(hkt41, t.rab)
-    hkt = hkcms_build.build_collision(donor, t.piece, t.heights, t.x0, t.z0, t.step, bodies)
-    return hkcms_build.write_mad(hkt), missing
+    obj_hkt, _rep = hkp_legacy.convert(hkt41, donor, bake_pose=True)
+    hkt = hkcms_build.build_collision(obj_hkt, t.piece, t.heights, t.x0, t.z0, t.step, keep_bodies=True)
+    return hkcms_build.write_mad(hkt), []

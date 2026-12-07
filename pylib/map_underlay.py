@@ -1000,6 +1000,35 @@ def _cuts(shapes: Shapes, grounds: list[int], fld: tuple) -> dict[str, list[np.n
     return out
 
 
+def _has_closeable(shapes: Shapes, grounds: list[int], fld: tuple) -> bool:
+    """True when at least one ground mesh triangle lies within GAP_MOST of the field `fld` (so at least one instance
+    can be closed over a crater at run time). An elevated bridge whose deck sits metres above its field has none."""
+    t = shapes.tag
+    for k in grounds:
+        _name, item, pos, rot = shapes.bodies[k]
+        if not item:
+            continue
+        moved = any(abs(v) > 1e-6 for v in pos) or abs(abs(rot[3]) - 1) > 1e-6
+        kind = t.item(item)[0]
+        if kind == 'hknpCompoundShape':
+            if hkcms.compound_unsupported(t, shapes.buf, item) is not None:
+                continue
+            meshes = hkcms.Compound(t, shapes.buf, item).instances
+        elif kind == 'hknpCompressedMeshShape':
+            meshes = [hkcms.Cms(t, shapes.buf, item)]
+        else:
+            continue
+        for c in meshes:
+            tri = c.triangles()
+            if not len(tri):
+                continue
+            if moved:
+                tri = tri @ _quat_mat(rot).T + np.array(pos)
+            if (triangle_gaps(tri, *fld) <= GAP_MOST).any():
+                return True
+    return False
+
+
 def above(tri: np.ndarray, g: Grid, h: np.ndarray) -> int:
     """Points of `_points` (in quads with collision) where the field `h` (either fold) is over a triangle: the check
     of `solve`, independent of how it got there (must be 0)."""
@@ -1484,7 +1513,17 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     dug = items(lambda m: m in digs and m not in solved, spacing)
     solved.update(zip([it[0] for it in dug], fields(dug)))
     cut = {r.name.split('.', 1)[0].lower() for r in done}
-    no_clear = [m for m, *_ in plan if m in digs and not solved[m][5].get('clear_quads', 0) > 0]
+    uncloseable: set[str] = set()
+    for (m, _own, grounds, _lo, _hi, _n), d in zip(plan, spacing):
+        if m not in digs:
+            continue
+        g, _nt, h, touched, _stats, info = solved[m]
+        if not info.get('clear_quads', 0) > 0:
+            continue
+        if not touched.any() or not _has_closeable(
+                shapes, grounds, (g.x0, g.z0, d, d, hkheightfield.stored(settle(h, touched, d)))):
+            uncloseable.add(m)
+    no_clear = [m for m, *_ in plan if m in digs and (not solved[m][5].get('clear_quads', 0) > 0 or m in uncloseable)]
     if any(m in cut for m in no_clear):
         lookup.refused.update(dict.fromkeys(no_clear, NO_CLEAR))
         out, again = _build(mad, lookup, stats, stop)

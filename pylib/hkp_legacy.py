@@ -573,10 +573,26 @@ def _body_shape(tf: hkfile.Tagfile, b: hkcms_build.Builder, body: Body, rep: Rep
     return comp
 
 
-def convert(hkt: bytes, donor: bytes) -> tuple[bytes, Report]:
+def _bake_pose(body: Body) -> Body:
+    """`body` with any non-identity position / rotation baked into its leaf geometry and its own pose reset to identity
+    (EDF6's map loader 0x142C40 drops per-body transforms when merging a model's bodies into one compound)."""
+    if body.leaves is None:
+        return body
+    pos = body.position
+    rot = body.rotation
+    if np.allclose(pos, 0.0, atol=1e-7) and np.allclose(rot, np.eye(3), atol=1e-7):
+        return body
+    convex = [Convex(c.points @ rot.T + pos, c.radius) for c in body.leaves.convex]
+    tris = [t @ rot.T + pos for t in body.leaves.triangles]
+    return Body(body.name, body.filter_info, body.hkp_motion, body.mass,
+                np.eye(3, dtype=np.float64), np.zeros(3, dtype=np.float64), Leaves(convex, tris))
+
+
+def convert(hkt: bytes, donor: bytes, *, bake_pose: bool = False) -> tuple[bytes, Report]:
     """The legacy collision `hkt` as the Havok 2020 collision.hkt (on `donor`, a stock map's: its type tables,
     material / motion libraries and physics system kept, its bodies, constraints and palettes dropped). ValueError for
-    anything the conversion has no rule for (a constraint, a shape type, a flat leaf with thickness or of a moving body)."""
+    anything the conversion has no rule for (a constraint, a shape type, a flat leaf with thickness or of a moving body).
+    `bake_pose=True` folds each body's position / rotation into its leaf vertices and writes identity body poses."""
     r = read(hkt)
     if r.constraints:
         raise ValueError(f'{r.constraints} constraints: no conversion for them')
@@ -589,6 +605,8 @@ def convert(hkt: bytes, donor: bytes) -> tuple[bytes, Report]:
         if body.leaves is None:
             rep.skipped += 1
             continue
+        if bake_pose:
+            body = _bake_pose(body)
         made.append((body, _body_shape(tf, b, body, rep)))
     rep.bodies = len(made)
     cinfos = tf.new(don.cinfos.type, len(made))
@@ -772,6 +790,9 @@ def _leaf_problems(src: Leaves, got: _Out, motion: int) -> list[str]:
         if abs(vol_out - vol_in) > 2 * slack:
             bad.append(f'convex volume {vol_out:.6g} (leaves {vol_in:.6g})')
     t_in = np.concatenate(tris)
+    if len(t_in):
+        r = np.round(t_in, 6)
+        t_in = t_in[~((r[:, 0] == r[:, 1]).all(1) | (r[:, 1] == r[:, 2]).all(1) | (r[:, 2] == r[:, 0]).all(1))]
     t_out = np.concatenate(got.triangles) if got.triangles else np.zeros((0, 3, 3))
     if len(t_in) != len(t_out):
         bad.append(f'{len(t_out)} triangles ({len(t_in)} in)')
