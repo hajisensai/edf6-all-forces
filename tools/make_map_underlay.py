@@ -658,12 +658,12 @@ def threads(count: int) -> int:
     return max(1, min(map_underlay.THREADS_MAX, _cores() // max(1, count)))
 
 
-def _worker_start(threads_each: int = 1, down: Any = None) -> None:
+def _worker_start(threads_each: int = 1, down: Any = None, uploading: Any = None) -> None:
     procpriority.below_normal()   # idle class: the user's programs (a game) first, the maps on what they leave
     map_underlay.THREADS = threads_each
     if down is not None:   # the pool's one flag of the test site out of reach (pylib/prebuilt.py share_down)
         import prebuilt
-        prebuilt.share_down(down)
+        prebuilt.share_down(down, uploading)
 
 
 class _Pool:
@@ -682,12 +682,13 @@ class _Pool:
             import prebuilt
             spawn = multiprocessing.get_context('spawn')
             down = spawn.Event()   # the site out of reach: one timeout for the whole pool, not one a process
-            prebuilt.share_down(down)
+            uploading = spawn.Lock()   # a seed's uploads one at a time (prebuilt.share_down)
+            prebuilt.share_down(down, uploading)
             self.stack.callback(prebuilt.share_down, None)
             self.stack.enter_context(model_workers._one_blas_thread())   # set before the workers spawn
             self.pool = self.stack.enter_context(ProcessPoolExecutor(
                 max_workers=self.count, mp_context=spawn, initializer=_worker_start,
-                initargs=(threads(self.count), down)))
+                initargs=(threads(self.count), down, uploading)))
         else:
             map_underlay.THREADS = threads(1)
         return self

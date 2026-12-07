@@ -22,6 +22,7 @@ miss, never a half-written group).
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import json
@@ -195,12 +196,18 @@ _DOWN: list[str] = []   # the first network failure of this process: no further 
 _SHARED: list[Any] = []   # a multiprocessing Event the map workers share (share_down): one failure stops them all
 
 
-def share_down(event: Any) -> None:
+_UPLOADING: list[Any] = []   # a multiprocessing Lock the map workers share (share_down): one upload at a time
+
+
+def share_down(event: Any, uploading: Any = None) -> None:
     """`event` (a multiprocessing Event of the pool that runs the map jobs: tools/make_map_underlay.py _Pool) set
     once any process of the pool, or the installer before it, found the site out of reach; then no process asks.
-    None: the pool is done (what it found stays in this process's _DOWN)."""
+    `uploading`: the pool's Lock a seed's upload_map holds (a dozen processes uploading at once had the site drop most
+    of their requests, 2026-12-07; one at a time, the builds still in parallel). None: the pool is done (what it
+    found stays in this process's _DOWN)."""
     _down()
     _SHARED[:] = [] if event is None else [event]
+    _UPLOADING[:] = [] if uploading is None else [uploading]
     if _DOWN and event is not None:
         event.set()
 
@@ -472,6 +479,12 @@ def fetch_map(namespace: str, name: str, ctx: dict[str, Any], read: Any) -> tupl
 
 def upload_map(namespace: str, name: str, ctx: dict[str, Any], reads: dict[str, str | None],
                files: dict[str, bytes], value: dict[str, Any]) -> bool:
+    with _UPLOADING[0] if _UPLOADING else contextlib.nullcontext():
+        return _upload_map(namespace, name, ctx, reads, files, value)
+
+
+def _upload_map(namespace: str, name: str, ctx: dict[str, Any], reads: dict[str, str | None],
+                files: dict[str, bytes], value: dict[str, Any]) -> bool:
     """`fetch_map`'s records of a build here (`reads`: Recorder.used_reads, the files it read; `files`: the result's,
     {MAP/<MAP>.<ext>: bytes}; `value`: the rest of it, JSON): the result, then the names (last: a lookup that finds
     them finds the result). True when the site holds both (the names record may be another seed's: module note) or
