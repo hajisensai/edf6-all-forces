@@ -240,19 +240,20 @@ public:
     void Build(Layer* base) const noexcept override {
         Layer& b=*base;
         const wpage::Texts& t=*page_->Words();
+        auto hovered=[&](const skin::Rect& r) noexcept { return hoverKnown_ && r.Contains(hoverX_,hoverY_); };
         // Sub-bar: 6 Class buttons + [武器装备] / [外观与配色] toggle
         const int classes=page_->Subs();
         for(int i=0;i<classes && i<wpage::kClasses;++i){
             const skin::Rect r=geo::ClassBtn(i,classes);
             const bool cur=i==pos_.sub;
-            skin::Button(&b.quads,r,cur);
-            b.Say(page_->SubName(i),(r.x0+r.x1)*0.5f,r.y0+8,20,skin::TextOn(cur),Align::centre,cur,r.W()-10);
+            skin::Pill(&b.quads,r,cur,cur,hovered(r));
+            b.Say(page_->SubName(i),(r.x0+r.x1)*0.5f,r.y0+9,19,skin::TextOn(cur),Align::centre,cur,r.W()-10);
         }
-        skin::Button(&b.quads,geo::kModeWeapons,true);
-        b.Say(L"\x6B66\x5668\x88C5\x5907",(geo::kModeWeapons.x0+geo::kModeWeapons.x1)*0.5f,geo::kModeWeapons.y0+8,20,
+        skin::Pill(&b.quads,geo::kModeWeapons,true,true,hovered(geo::kModeWeapons));
+        b.Say(L"\x6B66\x5668\x88C5\x5907",(geo::kModeWeapons.x0+geo::kModeWeapons.x1)*0.5f,geo::kModeWeapons.y0+9,19,
               skin::TextOn(true),Align::centre,true,geo::kModeWeapons.W()-10);
-        skin::Button(&b.quads,geo::kModeLook,false);
-        b.Say(L"\x5916\x89C2\x4E0E\x914D\x8272",(geo::kModeLook.x0+geo::kModeLook.x1)*0.5f,geo::kModeLook.y0+8,20,
+        skin::Pill(&b.quads,geo::kModeLook,false,false,hovered(geo::kModeLook));
+        b.Say(L"\x5916\x89C2\x4E0E\x914D\x8272",(geo::kModeLook.x0+geo::kModeLook.x1)*0.5f,geo::kModeLook.y0+9,19,
               skin::TextOn(false),Align::centre,false,geo::kModeLook.W()-10);
 
         // Left: rotatable 3D preview panel
@@ -263,7 +264,7 @@ public:
             b.hole=hole;
             b.holeQuads=b.quads.n;
         }else{
-            skin::Panel(&b.quads,geo::kPreviewPanel);
+            skin::PanelSolid(&b.quads,geo::kPreviewPanel);
             if(preview_)b.Say(t.previewOther,(geo::kPreviewPanel.x0+geo::kPreviewPanel.x1)*0.5f,
                   (geo::kPreviewPanel.y0+geo::kPreviewPanel.y1)*0.5f-14,22,skin::kTextDim,Align::centre,false,
                   geo::kPreviewPanel.W()-40);
@@ -273,8 +274,8 @@ public:
             SlotName(pos_.row,slotName);
             std::swprintf(head,kTextMost,words_->subtitle,pos_.sub>=0 && pos_.sub<wpage::kClasses ? t.cls[pos_.sub] : L"",
                           slotName);
-            b.Say(head,geo::kPreviewPanel.x0+16,geo::kPreviewPanel.y0+10,20,skin::kText,Align::left,true,
-                  geo::kPreviewPanel.W()-32);
+            b.Say(head,geo::kPreviewPanel.x0+38,geo::kPreviewPanel.y0+10,20,skin::kText,Align::left,true,
+                  geo::kPreviewPanel.W()-56);
         }
         if(shown){
             static constexpr const wchar_t* kCamNames[rp::kCameraPresetCount]={
@@ -282,27 +283,28 @@ public:
             for(int c=0;c<rp::kCameraPresetCount;++c){
                 const skin::Rect r=geo::CamBtn(c);
                 const bool on=c==camPreset_;
-                skin::Chip(&b.quads,r,on,false);
-                b.Say(kCamNames[c],(r.x0+r.x1)*0.5f,r.y0+6,16,skin::TextOn(on),Align::centre,on,r.W()-8);
+                skin::Pill(&b.quads,r,on,on,hovered(r));
+                b.Say(kCamNames[c],(r.x0+r.x1)*0.5f,r.y0+7,16,skin::TextOn(on),Align::centre,on,r.W()-8);
             }
         }
 
         // Left bottom: all 2..6 weapon slot cards visible simultaneously
-        skin::Panel(&b.quads,geo::kSlotPanel);
+        skin::PanelSolid(&b.quads,geo::kSlotPanel);
         const int slots=Slots();
         for(int i=0;i<slots && i<6;++i){
             const skin::Rect r=geo::Slot(i);
             const bool at=i==pos_.row;
             skin::Cell(&b.quads,r);
-            if(at)skin::Cursor(&b.quads,r);
+            if(at)skin::RowHighlight(&b.quads,r);
+            else if(hovered(r))skin::RowHighlight(&b.quads,r,true);
             Line sl;
             page_->RowLine(pos_.sub,i,&sl);
-            b.Say(sl.label,r.x0+12,r.y0+10,16,at ? skin::kCursor : skin::kTextDim,Align::left,at,r.W()-24);
-            b.Say(sl.value,r.x0+12,r.y0+40,21,skin::kText,Align::left,true,r.W()-24);
+            b.Say(sl.label,r.x0+16,r.y0+10,16,at ? skin::kCursor : skin::kTextDim,Align::left,at,r.W()-28);
+            b.Say(sl.value,r.x0+16,r.y0+40,21,skin::kText,Align::left,true,r.W()-28);
         }
 
         // Right drawer panel
-        skin::Panel(&b.quads,geo::kDrawer);
+        skin::PanelSolid(&b.quads,geo::kDrawer);
         if(slots<=0){
             b.Say(page_->Loaded() ? t.noWeapons : t.notReady,720,170,24,skin::kTextDim,Align::left,false,1100);
             return;
@@ -313,24 +315,23 @@ public:
             const skin::Rect r=geo::Category(i);
             const int c=cats[static_cast<std::size_t>(i)];
             const bool at=c==page_->Category();
-            skin::Tab(&b.quads,r,at);
+            skin::Pill(&b.quads,r,at,at,hovered(r));
             wchar_t name[kTextMost]{};
             const wchar_t* known=c<0 ? t.all : wlist::CategoryShortName(c,t.lang);
             if(known)CopyText(name,kTextMost,known);
             else std::swprintf(name,kTextMost,L"#%d",c);
-            b.Say(name,(r.x0+r.x1)*0.5f,r.y0+9,18,skin::TextOn(at),Align::centre,at,r.W()-6);
+            b.Say(name,(r.x0+r.x1)*0.5f,r.y0+9,17,skin::TextOn(at),Align::centre,at,r.W()-8);
         }
-        skin::Cell(&b.quads,geo::kSearch);
-        if(page_->Typing())skin::Cursor(&b.quads,geo::kSearch);
+        skin::Pill(&b.quads,geo::kSearch,page_->Typing() ? uiskin::State::focus : uiskin::State::normal,page_->Typing(),hovered(geo::kSearch));
         {
             const std::wstring& q=page_->Search();
             wchar_t shownQ[kTextMost]{};
             const bool empty=q.empty() && !page_->Typing();
             CopyText(shownQ,kTextMost,empty ? L"/ \x641C\x7D22\x6B66\x5668..." : (q+(page_->Typing() ? L"_" : L"")).c_str());
-            b.Say(shownQ,geo::kSearch.x0+12,geo::kSearch.y0+8,20,empty ? skin::kTextDim : skin::kText,Align::left,false,
+            b.Say(shownQ,geo::kSearch.x0+12,geo::kSearch.y0+8,19,empty ? skin::kTextDim : skin::kText,Align::left,false,
                   geo::kSearch.W()-24);
             if(!q.empty()){
-                skin::Button(&b.quads,geo::kSearchClear,false);
+                skin::Pill(&b.quads,geo::kSearchClear,uiskin::State::normal,false,hovered(geo::kSearchClear));
                 b.Say(L"\x00D7",(geo::kSearchClear.x0+geo::kSearchClear.x1)*0.5f,geo::kSearchClear.y0+6,22,
                       skin::kText,Align::centre,true);
             }
@@ -340,12 +341,11 @@ public:
         for(int i=0;i<geo::kFilters;++i){
             const skin::Rect r=geo::Filter(i);
             const bool on=FilterOn(i);
-            skin::Chip(&b.quads,r,on,filter_==i);
+            skin::Pill(&b.quads,r,on,filter_==i,hovered(r));
             wchar_t fav[kTextMost]{};
             std::swprintf(fav,kTextMost,L"\x2605 %ls",words_->favourites);
             const wchar_t* label=i<3 ? wpage::kSourceNames[i] : i==3 ? words_->ownedOnly : fav;
-            b.Say(label,(r.x0+r.x1)*0.5f,r.y0+7,18,skin::TextOn(on),Align::centre,on,r.W()-8);
-            if(filter_==i)skin::Cursor(&b.quads,r);
+            b.Say(label,(r.x0+r.x1)*0.5f,r.y0+7,17,skin::TextOn(on),Align::centre,on,r.W()-10);
         }
         // Weapon List
         const std::vector<wlist::Line> lines=page_->Lines(pos_);
@@ -482,12 +482,13 @@ private:
         b.Say(label,r.x0+16+indent,r.y0+13,22,col,Align::left,series || ln.equippedHere,r.W()-290-indent);
         b.Say(value,r.x1-14,r.y0+15,18,Refused(ln) ? kStatusWarn : skin::kTextDim,Align::right,false,200);
         Badge(b,r.x1-278,r.y0+13,ln.badge);
-        if(focused)skin::Cursor(&b.quads,r);
+        if(focused)skin::RowHighlight(&b.quads,r);
+        else if(hoverKnown_ && r.Contains(hoverX_,hoverY_))skin::RowHighlight(&b.quads,r,true);
     }
     void DrawCompare(Layer& b,const std::vector<wlist::Line>& lines) const {
         const wpage::Texts& t=*page_->Words();
         const skin::Rect& p=geo::kCompare;
-        skin::Panel(&b.quads,p);
+        skin::PanelSolid(&b.quads,p);
         const wlist::Line* ln=pos_.item>=0 && pos_.item<static_cast<int>(lines.size())
             ? &lines[static_cast<std::size_t>(pos_.item)] : nullptr;
         if(!ln)return;
@@ -544,7 +545,7 @@ private:
         const bool series=ln->kind==wlist::LineKind::series;
         const bool same=!series && ln->verdict==wlist::Verdict::same;
         const bool can=series || ln->verdict==wlist::Verdict::ok;
-        skin::Button(&b.quads,geo::kEquip,can ? uiskin::State::focus : uiskin::State::disable);
+        skin::Pill(&b.quads,geo::kEquip,can ? uiskin::State::focus : uiskin::State::disable,can,can && hoverKnown_ && geo::kEquip.Contains(hoverX_,hoverY_));
         if(series)CopyText(text,kTextMost,ln->expanded ? t.collapse : t.expand);
         else if(same)CopyText(text,kTextMost,words_->equipped);
         else std::swprintf(text,kTextMost,words_->equipTo,slotName);

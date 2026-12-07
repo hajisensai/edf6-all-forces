@@ -168,7 +168,7 @@ public:
         for(int i=0;i<geo::kSubTabs;++i){
             const skin::Rect r=geo::SubTab(i);
             const bool on=i==activeSub;
-            skin::Button(&b.quads,r,on);
+            skin::Pill(&b.quads,r,on,on,hoverKnown_ && r.Contains(hoverX_,hoverY_));
             b.Say(kSubNames[i],(r.x0+r.x1)*0.5f,r.y0+9,19,skin::TextOn(on),ar::Align::centre,on,r.W()-12);
         }
 
@@ -179,7 +179,7 @@ public:
             b.hole=hole;
             b.holeQuads=b.quads.n;
         }else{
-            skin::Panel(&b.quads,geo::kView3D);
+            skin::PanelSolid(&b.quads,geo::kView3D);
         }
         DrawList(b);
         if(!curU)return;
@@ -365,7 +365,7 @@ private:
         }
     }
     void DrawList(ar::Layer& b) const noexcept {
-        skin::Panel(&b.quads,geo::kList);
+        skin::PanelSolid(&b.quads,geo::kList);
         const int n=static_cast<int>(lines_.size());
         for(int v=0;v<geo::kLinesShown && top_+v<n;++v){
             const ListLine& ln=lines_[top_+v];
@@ -379,7 +379,7 @@ private:
             const bool at=ln.row==pos_.row;
             const bool hovered=ln.row==hoverListRow_ && !at;
             skin::Cell(&b.quads,r);
-            if(hovered)detail::Frame(&b.quads,r,0x80EDE6D2u,1.5f);
+            if(hovered)skin::RowHighlight(&b.quads,r,true);
             wchar_t name[ar::kTextMost]{};
             roomdialog::UnitPlainName(*u,name,ar::kTextMost);
             const HostRule& hr=page_->RuleOfRow(ln.row);
@@ -387,7 +387,7 @@ private:
             const bool dim=e.online && e.rulesKnown && hr.listed && !hr.enabled;
             b.Say(name,r.x0+14,r.y0+9,20,dim ? skin::kTextDim : skin::kText,ar::Align::left,at,r.W()-190);
             Tags(b,*u,ln.row,r.x1-10,r.y0+9);
-            if(at && region_==0)skin::Cursor(&b.quads,r);
+            if(at && region_==0)skin::RowHighlight(&b.quads,r);
             else if(at)detail::Frame(&b.quads,r,skin::kCursor);
         }
         if(top_>0)b.Say(L"\x25B2",(geo::kLineX0+geo::kLineX1)*0.5f,geo::kList.y0-2,16,skin::kTextDim,ar::Align::centre);
@@ -397,7 +397,7 @@ private:
     void DrawView(ar::Layer& b,const rm::Unit& u,bool shown) const noexcept {
         const Env& e=*page_->EnvOf();
         const skin::Rect& v=geo::kView3D;
-        const float x=v.x0+16,w=v.W()-32;
+        const float x=v.x0+42,w=v.W()-60;
         CalloutSpot s[kCalloutSpotsMost];
         const int spots=Spots(u,s);
         bool anchored=spots>0;
@@ -430,8 +430,8 @@ private:
             for(int c=0;c<rp::kCameraPresetCount;++c){
                 const skin::Rect r=CamButton(c,geo::kHole);
                 const bool at=c==vp_.CameraIndex();
-                skin::Tab(&b.quads,r,at);
-                b.Say(hudtext::Tr(kCams[c]),(r.x0+r.x1)*0.5f,r.y0+6,19,skin::TextOn(at),ar::Align::centre,false,r.W()-8);
+                skin::Pill(&b.quads,r,at,at,hoverKnown_ && r.Contains(hoverX_,hoverY_));
+                b.Say(hudtext::Tr(kCams[c]),(r.x0+r.x1)*0.5f,r.y0+6,17,skin::TextOn(at),ar::Align::centre,at,r.W()-8);
             }
         }
         if(shown && crewShown)return;
@@ -466,7 +466,7 @@ private:
         const int budget=rm::UnitBudgetKg(u),mass=rm::UnitMassKg(u);
         if(rm::IsCrewUnit(u) || rm::IsParts(u) || budget<=0)return;
         const skin::Rect& p=geo::kWeight;
-        skin::Panel(&b.quads,p);
+        skin::PanelSolid(&b.quads,p);
         wchar_t t[ar::kTextMost];
         const int remain=budget-mass;
         detail::Put(t,L"%ls  (\x5269\x4F59 %d kg)",hudtext::Tr(Tx::armoryHpLoad),remain>0 ? remain : 0);
@@ -509,8 +509,8 @@ private:
     ItemRef ItemAt(const rm::Unit& u) const noexcept { return VehicleEdit::ItemOf(u,pos_.item); }
     void DrawDetails(ar::Layer& b,const rm::Unit& u) const noexcept {
         const skin::Rect& d=geo::kDetails;
-        skin::Panel(&b.quads,d);
-        const float x=d.x0+16,w=d.W()-32;
+        skin::PanelSolid(&b.quads,d);
+        const float x=d.x0+24,w=d.W()-44;
         wchar_t headName[ar::kTextMost]{};
         if(const wchar_t* equipment=roomdialog::PartsEquipmentName(u.body))
             ar::CopyText(headName,ar::kTextMost,equipment);
@@ -544,17 +544,17 @@ private:
             b.Say(label,r.x0+12,r.y0+9,19,l.dim ? skin::kTextDim : skin::kText,ar::Align::left,at,r.W()-140);
             if(l.chip)b.quads.Box(skin::Rect{r.x1-136,r.y0+8,r.x1-110,r.y0+32},l.chip);
             if(l.value[0])b.Say(l.value,r.x1-12,r.y0+10,19,skin::kTextDim,ar::Align::right,false,100);
-            if(at && region_==1)skin::Cursor(&b.quads,r);
+            if(at && region_==1)skin::RowHighlight(&b.quads,r);
             else if(at)detail::Frame(&b.quads,r,skin::kCursor);
         }
         if(region_<1)return;
         // Quick Pylon Duplicate / Delete bar when on a pylon item
         if(ItemAt(u).kind==It::pylon){
             const bool canDup=rm::CanAddPylon(u);
-            skin::Button(&b.quads,geo::kBtnDupPylon,canDup ? uiskin::State::normal : uiskin::State::disable);
+            skin::Pill(&b.quads,geo::kBtnDupPylon,canDup ? uiskin::State::normal : uiskin::State::disable,false,canDup && hoverKnown_ && geo::kBtnDupPylon.Contains(hoverX_,hoverY_));
             b.Say(L"\x590D\x5236\x6302\x67B6",(geo::kBtnDupPylon.x0+geo::kBtnDupPylon.x1)*0.5f,geo::kBtnDupPylon.y0+7,18,
                   canDup ? skin::kText : skin::kTextDim,ar::Align::centre,true);
-            skin::Button(&b.quads,geo::kBtnDelPylon,false);
+            skin::Pill(&b.quads,geo::kBtnDelPylon,uiskin::State::normal,false,hoverKnown_ && geo::kBtnDelPylon.Contains(hoverX_,hoverY_));
             b.Say(L"\x79FB\x9664\x6302\x67B6 (Del)",(geo::kBtnDelPylon.x0+geo::kBtnDelPylon.x1)*0.5f,geo::kBtnDelPylon.y0+7,18,
                   ar::kStatusWarn,ar::Align::centre,true);
         }
@@ -577,7 +577,7 @@ private:
                 if(l.chip)b.quads.Box(skin::Rect{r.x0+160,r.y0+10,r.x0+186,r.y0+36},l.chip);
                 b.Say(value,r.x1-12,r.y0+12,19,skin::kText,ar::Align::right,at,r.W()-210);
             }
-            if(at)skin::Cursor(&b.quads,r);
+            if(at)skin::RowHighlight(&b.quads,r);
         }
     }
 };

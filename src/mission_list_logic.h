@@ -211,7 +211,7 @@ inline constexpr Box kTopBar{0.f,0.f,crew::uichrome::kWidth,crew::uichrome::Top(
 // Unified 4-Workspace Top Shell Tabs matching Armory: [房间] [装备] [装配] [地图]
 inline constexpr int kShellTabs=4;
 inline constexpr Box ShellTab(int i) noexcept {
-    const float w=112.f, gap=8.f, x=48.f+static_cast<float>(i)*(w+gap);
+    const float w=120.f, gap=8.f, x=48.f+static_cast<float>(i)*(w+gap);
     return Box{x,14.f,x+w,66.f};
 }
 inline int ShellTabAt(float x,float y) noexcept {
@@ -219,8 +219,10 @@ inline int ShellTabAt(float x,float y) noexcept {
     return -1;
 }
 // Completion % + Class/All-Class medal scope badge (clickable mirror of Y key)
-inline constexpr Box kMedalToggle{540.f,19.f,860.f,61.f};
+inline constexpr Box kMedalToggle{576.f,19.f,896.f,61.f};
 inline constexpr Box kListPanel{48.f,112.f,568.f,944.f};
+inline constexpr Box kChapterPrev{kListPanel.x1-92.f,kListPanel.y0+16.f,kListPanel.x1-56.f,kListPanel.y0+48.f};
+inline constexpr Box kChapterNext{kListPanel.x1-50.f,kListPanel.y0+16.f,kListPanel.x1-14.f,kListPanel.y0+48.f};
 inline constexpr Box kSidePanel{1552.f,112.f,1872.f,944.f};
 inline constexpr Box kKeyBar{0.f,crew::uichrome::kFootTop,crew::uichrome::kWidth,crew::uichrome::kHeight};
 inline constexpr Box kSearchBox{1562.f,19.f,1830.f,61.f};

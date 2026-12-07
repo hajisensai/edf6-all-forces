@@ -718,7 +718,7 @@ struct ShotLine { bool heading; ml::Section section; int state; int missionNum; 
 // A marker on screen (Describe, worldmap_logic.h Gather): a gathered group's (count > 1: its count in it, named after
 // its lead's place) or one mission's (its title; spread: one of a group's laid out round its centre); chosen / current:
 // the cursor's / the current mission's in it. `matched`: matches current filter/search (false -> dimmed 25% alpha).
-struct ShotMark { Pixel at; int state; int count; bool chosen,current,spread,matched; wchar_t label[kTitleMost]; };
+struct ShotMark { Pixel at; int state; int count; bool chosen,current,spread,matched,hovered; wchar_t label[kTitleMost]; };
 constexpr int kShotMarks=192;
 constexpr int kPackName=64;
 struct Shot {
@@ -754,6 +754,7 @@ struct Shot {
     wchar_t listHead[96]{};
     int lineCount=0;
     ShotLine line[kShownLines]{};
+    int hoverLine=-1;
     bool moreAbove=false,moreBelow=false,listEmpty=false;
     // The right column: the cursor's mission.
     bool any=false;
@@ -879,7 +880,9 @@ struct Ui {
     float moveT=0.f,moveSeconds=1.f;
     bool dragging=false,lbWas=false,rbWas=false,r3Was=false,rKeyWas=false;
     bool padLbWas=false,padRbWas=false,padXWas=false,padYWas=false,qWas=false,eWas=false,yWas=false;
-    bool slashWas=false,enterWas=false,escWas=false,lbrackWas=false,rbrackWas=false;
+    bool slashWas=false,enterWas=false,escWas=false,lbrackWas=false,rbrackWas=false,pgUpWas=false,pgDnWas=false;
+    int lastClickEntry=-1;
+    ULONGLONG lastClickMs=0;
     Pixel dragAt{};
     Pixel pointer{-1.f,-1.f};
     bool pointerShown=false;
@@ -1028,11 +1031,32 @@ void ReadPointer(const Screen& s) noexcept {
 // The markers as last laid out (UI thread: Describe each frame, at the view the shot is drawn at; a click's hit test).
 struct Layout { Marker marks[kMaxEntries]; Group groups[kMaxEntries]; int count=0; bool spread=false; };
 Layout lay;
+float PinRadiusOf(int count,int state,bool spread) noexcept {
+    const bool next=state==1 || state==2;
+    if(count>=100)return 22.f;
+    if(count>=10)return 19.f;
+    if(count>1)return 16.f;
+    if(spread)return next ? kSpreadPin-3.f : kSpreadPin-4.f;
+    return next ? 11.f : 9.f;
+}
+int DistinctPlaces(int g) noexcept {
+    if(g<0 || g>=lay.count)return 0;
+    int places[64];
+    int n=0;
+    for(int i=0;i<rows.n && n<64;++i) {
+        if(lay.marks[i].group!=g)continue;
+        int k=0;
+        while(k<n && places[k]!=rows.place[i])++k;
+        if(k==n)places[n++]=rows.place[i];
+    }
+    return n;
+}
 void Lay(const View& v,const Screen& s) noexcept {
     static Pixel at[kMaxEntries];   // UI thread only
     static int used[kMaxEntries];
     for(int i=0;i<rows.n;++i)at[i]=rows.place[i]>=0 ? ToScreen(v,s,PlacePoint(rows.place[i])) : Pixel{-1.f,-1.f};
-    lay.spread=v.zoom>=ExpandZoom(s)*0.999f;
+    // Keep same-place missions cleanly grouped at their real location (never explode 100+ Tokyo missions into a spiral).
+    lay.spread=false;
     lay.count=Gather(rows.place,rows.state,at,rows.n,lay.spread,lay.marks,lay.groups,kMaxEntries,used);
 }
 // The marker under `p` (the nearest): its group; *entry its mission (a lone or spread one's), -1 a gathered group's.
@@ -1043,7 +1067,7 @@ bool MarkerAt(Pixel p,int* entry,int* group) noexcept {
         const int g=lay.marks[i].group;
         if(g<0 || g>=lay.count)continue;
         const Group& gr=lay.groups[g];
-        const float r=gr.spread ? kSpreadPin : gr.count>1 ? kGroupRadius : kPinRadius;
+        const float r=PinRadiusOf(gr.count,gr.state,gr.spread)+4.f;
         const float dx=lay.marks[i].at.x-p.x,dy=lay.marks[i].at.y-p.y,d=dx*dx+dy*dy;
         if(d>r*r || (*group>=0 && d>=best))continue;
         best=d;
@@ -1340,12 +1364,24 @@ bool SideClick(unsigned char* self) noexcept {
     if(ml::InBox(ml::kLaunchButton,p.x,p.y) && ui.cur.entry>=0 && Confirmable(self))ui.confirm=ui.cur.entry;
     return true;
 }
-// A click on the list: a row (the cursor's again: confirmed).
+// A click on the list: single click selects; double click within 450ms launches (prevents accidental instant launch).
 void ListClick(unsigned char* self) noexcept {
     const int line=ml::RowAt(lines,lineCount,ui.listFirst,ui.pointer.x,ui.pointer.y);
     if(line<0)return;
     const int entry=lines[line].entry;
-    if(entry==ui.cur.entry){if(Confirmable(self) && entry==CursorIndex(self))ui.confirm=entry;return;}
+    const ULONGLONG now=GetTickCount64();
+    if(entry==ui.cur.entry){
+        if(ui.lastClickEntry==entry && (now-ui.lastClickMs)<=450ull && Confirmable(self) && entry==CursorIndex(self)){
+            ui.confirm=entry;
+            ui.lastClickEntry=-1;
+        }else{
+            ui.lastClickEntry=entry;
+            ui.lastClickMs=now;
+        }
+        return;
+    }
+    ui.lastClickEntry=entry;
+    ui.lastClickMs=now;
     SetCursor(self,ml::Cursor{ui.cur.chapter,entry},"a list row clicked");
 }
 
@@ -1424,14 +1460,15 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     const bool rKey=front && Down('R'),qKey=front && Down('Q'),eKey=front && Down('E'),yKey=front && Down('Y'),
                tabKey=front && Down(VK_TAB),slashKey=front && Down(VK_OEM_2),enterKey=front && Down(VK_RETURN),
                escKey=front && Down(VK_ESCAPE),lbrackKey=front && Down(VK_OEM_4),rbrackKey=front && Down(VK_OEM_6),
+               pgUpKey=front && Down(VK_PRIOR),pgDnKey=front && Down(VK_NEXT),
                spaceKey=front && Down(VK_SPACE),padL3=(buttons&XINPUT_GAMEPAD_LEFT_THUMB)!=0;
     const bool lb=front && Down(VK_LBUTTON),rb=front && Down(VK_RBUTTON);
-    struct Edges { bool lb,rb,r3,rKey,padLb,padRb,padX,padY,qKey,eKey,yKey,tabKey,padBack,spaceKey,padL3,slashKey,enterKey,escKey,lbrackKey,rbrackKey; };
+    struct Edges { bool lb,rb,r3,rKey,padLb,padRb,padX,padY,qKey,eKey,yKey,tabKey,padBack,spaceKey,padL3,slashKey,enterKey,escKey,lbrackKey,rbrackKey,pgUpKey,pgDnKey; };
     const Edges was{ui.lbWas,ui.rbWas,ui.r3Was,ui.rKeyWas,ui.padLbWas,ui.padRbWas,ui.padXWas,ui.padYWas,ui.qWas,ui.eWas,ui.yWas,
-                    ui.tabWas,ui.padBackWas,ui.spaceWas,ui.padL3Was,ui.slashWas,ui.enterWas,ui.escWas,ui.lbrackWas,ui.rbrackWas};
+                    ui.tabWas,ui.padBackWas,ui.spaceWas,ui.padL3Was,ui.slashWas,ui.enterWas,ui.escWas,ui.lbrackWas,ui.rbrackWas,ui.pgUpWas,ui.pgDnWas};
     ui.lbWas=lb;ui.rbWas=rb;ui.r3Was=r3;ui.rKeyWas=rKey;ui.padLbWas=padLb;ui.padRbWas=padRb;ui.padXWas=padX;ui.padYWas=padY;
     ui.qWas=qKey;ui.eWas=eKey;ui.yWas=yKey;ui.tabWas=tabKey;ui.padBackWas=padBack;ui.spaceWas=spaceKey;ui.padL3Was=padL3;
-    ui.slashWas=slashKey;ui.enterWas=enterKey;ui.escWas=escKey;ui.lbrackWas=lbrackKey;ui.rbrackWas=rbrackKey;
+    ui.slashWas=slashKey;ui.enterWas=enterKey;ui.escWas=escKey;ui.lbrackWas=lbrackKey;ui.rbrackWas=rbrackKey;ui.pgUpWas=pgUpKey;ui.pgDnWas=pgDnKey;
     if(!input){ui.dragging=false;return t;}
     if(ui.leave)return t;   // a pack or workspace switch asked: the select closing (UpdateHook)
     const bool host=Confirmable(self);   // 0: a room guest, shown the host's choice (nothing chosen here)
@@ -1515,11 +1552,22 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
                              step<0 ? "up" : "down");
         if(side!=0)StepDifficultyBy(self,side,false,side<0 ? "left" : "right");
         if(padX && !was.padX)StepDifficultyBy(self,1,true,"X");
-        // LB / RB, Q / E (Q / E only while nothing is typed): the chapter.
-        const int chapter=(padLb && !was.padLb ? -1 : 0)+(padRb && !was.padRb ? 1 : 0)+
-                          (!searching ? (qKey && !was.qKey ? -1 : 0)+(eKey && !was.eKey ? 1 : 0) : 0);
-        if(chapter!=0 && !searching)
+        // PgUp / PgDn: step chapters (Q/E and LB/RB switch top workspaces consistently with Armory!).
+        const int chapter=!searching ? ((pgUpKey && !was.pgUpKey ? -1 : 0)+(pgDnKey && !was.pgDnKey ? 1 : 0)) : 0;
+        if(chapter!=0)
             SetCursor(self,ml::Chapter(rows.items,rows.n,ui.filter,ui.cur,chapter<0 ? -1 : 1,lines,kLineMost),"a chapter step");
+    }
+    // Unified Q / E (LB / RB) workspace switching: Q/LB -> [装配], E/RB -> [房间/加入房间]
+    if(!searching){
+        const int wsStep=(padLb && !was.padLb ? -1 : 0)+(padRb && !was.padRb ? 1 : 0)+
+                         (qKey && !was.qKey ? -1 : 0)+(eKey && !was.eKey ? 1 : 0);
+        if(wsStep!=0){
+            ui.leaveTab=wsStep<0 ? crew::armory::tabs::kVehicle : crew::armory::tabs::kRoom;
+            ui.leave=1;
+            worldmapui::Sound(worldmapui::Se::confirm);
+            t.used=true;
+            return t;
+        }
     }
     // The mouse.
     const Pixel p=ui.pointer;
@@ -1563,6 +1611,12 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
             if(host && f!=ui.filter && ml::FilterHasAny(rows.items,rows.n,f)){
                 ui.filter=f;Refilter(self,"a filter chip");worldmapui::Sound(worldmapui::Se::move);
             }
+        } else if(host && !ui.search[0] && ml::InBox(ml::kChapterPrev,p.x,p.y)) {
+            ui.searchFocused=false;
+            SetCursor(self,ml::Chapter(rows.items,rows.n,ui.filter,ui.cur,-1,lines,kLineMost),"chapter prev clicked");
+        } else if(host && !ui.search[0] && ml::InBox(ml::kChapterNext,p.x,p.y)) {
+            ui.searchFocused=false;
+            SetCursor(self,ml::Chapter(rows.items,rows.n,ui.filter,ui.cur,1,lines,kLineMost),"chapter next clicked");
         } else if(overList) {
             ui.searchFocused=false;
             if(host)ListClick(self);
@@ -1570,18 +1624,33 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
             ui.searchFocused=false;
         } else if(overMap) {
             ui.searchFocused=false;
-            // A gathered marker opens its stacked list (clicked again: zoomed in until it splits); a mission's chooses
-            // it (the cursor's: confirmed); the map elsewhere closes the list and drags.
+            // Multi-place cluster: zoom in to split places; single-place cluster: toggle stacked list; single pin: select (double-click launches).
             int entry=-1,group=-1;
             if(!MarkerAt(p,&entry,&group)) {
                 CloseStack("a click on the map",true);
                 ui.dragging=true;ui.dragAt=p;
             } else if(entry<0) {
-                if(ui.stackOpen && stackNow.on && stackNow.group==group){CloseStack("its marker clicked again: zoomed in",false);ZoomInto(group,s);}
-                else OpenStack(group,"its marker clicked");
+                const int places=DistinctPlaces(group);
+                if(places>1 && ui.view.zoom<MostZoom(s)*0.92f){
+                    CloseStack("multi-place cluster clicked: zooming in",false);
+                    ZoomInto(group,s);
+                }else if(ui.stackOpen && stackNow.on && stackNow.group==group){
+                    CloseStack("same marker clicked again",true);
+                }else{
+                    OpenStack(group,"place marker clicked");
+                }
             } else if(host) {
-                if(entry==ui.cur.entry && Confirmable(self))ui.confirm=entry;
-                else ChooseEntry(self,entry,"a marker clicked");
+                const ULONGLONG now=GetTickCount64();
+                if(entry==ui.cur.entry){
+                    if(ui.lastClickEntry==entry && (now-ui.lastClickMs)<=450ull && Confirmable(self)){
+                        ui.confirm=entry;ui.lastClickEntry=-1;
+                    }else{
+                        ui.lastClickEntry=entry;ui.lastClickMs=now;
+                    }
+                }else{
+                    ui.lastClickEntry=entry;ui.lastClickMs=now;
+                    ChooseEntry(self,entry,"a marker clicked");
+                }
             }
         }
     } else if(lb && ui.dragging) {
@@ -1694,28 +1763,30 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
             if(lay.marks[i].group==g && ml::Matches(rows.items[i],ui.filter,ui.search))return true;
         return false;
     };
-    auto add=[&](Pixel at,int lead,int count,bool spread,bool chosen,bool current,bool matched) {
+    int hoverEntry=-1, hoverGroup=-1;
+    if(ui.pointerShown && OverMap(ui.pointer))MarkerAt(ui.pointer,&hoverEntry,&hoverGroup);
+    auto add=[&](Pixel at,int lead,int count,bool spread,bool chosen,bool current,bool matched,bool hovered) {
         if(out.markCount>=kShotMarks || !ml::InBox(ml::kMapArea,at.x,at.y))return;
         ShotMark& m=out.marks[out.markCount++];
-        m.at=at;m.state=rows.state[lead];m.count=count;m.spread=spread;m.chosen=chosen;m.current=current;m.matched=matched;
+        m.at=at;m.state=rows.state[lead];m.count=count;m.spread=spread;m.chosen=chosen;m.current=current;m.matched=matched;m.hovered=hovered;
         wcsncpy_s(m.label,count>1 ? PlaceName(rows.place[lead]) : rows.title[lead],_TRUNCATE);
     };
-    auto rankOf=[](bool chosen,bool current,int state) {
-        return chosen ? 0 : current ? 1 : state==1 || state==2 ? 2 : state==0 ? 3 : 4;
+    auto rankOf=[](bool hovered,bool chosen,bool current,int state) {
+        return hovered ? 0 : chosen ? 1 : current ? 2 : state==1 || state==2 ? 3 : state==0 ? 4 : 5;
     };
-    for(int rank=0;rank<5;++rank) {
+    for(int rank=0;rank<6;++rank) {
         for(int g=0;g<lay.count;++g) {
             const Group& gr=lay.groups[g];
             if(gr.spread)continue;
-            const bool chosen=g==chosenGroup,current=g==currentGroup;
-            if(rankOf(chosen,current,gr.state)==rank)add(gr.at,gr.lead,gr.count,false,chosen,current,groupMatched(g));
+            const bool chosen=g==chosenGroup,current=g==currentGroup,hovered=g==hoverGroup;
+            if(rankOf(hovered,chosen,current,gr.state)==rank)add(gr.at,gr.lead,gr.count,false,chosen,current,groupMatched(g),hovered);
         }
         for(int i=0;i<rows.n;++i) {
             const int g=lay.marks[i].group;
             if(g<0 || !lay.groups[g].spread)continue;
-            const bool chosen=i==cursor,current=i==rows.currentEntry;
+            const bool chosen=i==cursor,current=i==rows.currentEntry,hovered=i==hoverEntry;
             const bool matched=!filtering || ml::Matches(rows.items[i],ui.filter,ui.search);
-            if(rankOf(chosen,current,rows.state[i])==rank)add(lay.marks[i].at,i,1,true,chosen,current,matched);
+            if(rankOf(hovered,chosen,current,rows.state[i])==rank)add(lay.marks[i].at,i,1,true,chosen,current,matched,hovered);
         }
     }
     // The stacked list.
@@ -1775,10 +1846,13 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
     }
     out.listEmpty=lineCount==0;
     out.moreAbove=ui.listFirst>0;
+    out.hoverLine=-1;
+    const int hoverRowIdx=ui.pointerShown && OverList(ui.pointer) ? ml::RowAt(lines,lineCount,ui.listFirst,ui.pointer.x,ui.pointer.y) : -1;
     float y=ml::kListTop;
     for(int i=ui.listFirst;i<lineCount && out.lineCount<kShownLines;++i) {
         const float h=ml::LineHeight(lines[i]);
         if(y+h>ml::kListBottom+0.5f){out.moreBelow=true;break;}
+        if(i==hoverRowIdx)out.hoverLine=out.lineCount;
         ShotLine& l=out.line[out.lineCount++];
         l.heading=lines[i].heading;
         l.section=lines[i].section;
@@ -2108,12 +2182,51 @@ void Skinned(uiskin::Piece p,uiskin::State st,ml::Box b) noexcept {
     const int n=uiskin::Slices(p,drawn.theme.set,st,uiskin::Rect{b.x0,b.y0,b.x1,b.y1},sl);
     for(int i=0;i<n;++i)renderer->Image(t,sl[i].x0,sl[i].y0,sl[i].x1,sl[i].y1,sl[i].u0,sl[i].v0,sl[i].u1,sl[i].v1,0xFFFFFFFFu);
 }
-void Window(ml::Box b) noexcept { Skinned(uiskin::Piece::window,uiskin::State::normal,b); }
-void Button(ml::Box b,uiskin::State st) noexcept { Skinned(uiskin::Piece::button,st,b); }
-// A list row: the cell, the cursor's bar over it when it is the cursor's.
-void Row(ml::Box b,bool cursor) noexcept {
+void Window(ml::Box b) noexcept {
+    const std::uint32_t base=(uiskin::ScreenBase(drawn.theme.bg)&0x00FFFFFFu)|0xE6000000u;
+    renderer->Rect(b.x0+4.f,b.y0+4.f,b.x1-4.f,b.y1-4.f,base);
+    Skinned(uiskin::Piece::window,uiskin::State::normal,b);
+}
+bool PtrIn(ml::Box b) noexcept { return drawn.pointerShown && ml::InBox(b,drawn.pointer.x,drawn.pointer.y); }
+void Pill(ml::Box b,uiskin::State st,bool accentBar=false,bool hover=false) noexcept {
+    const uiskin::Palette pal=Pal();
+    const std::uint32_t baseRgb=uiskin::ScreenBase(drawn.theme.bg)&0x00FFFFFFu;
+    std::uint32_t fill=0, edge=pal.rowEdge;
+    switch(st) {
+    case uiskin::State::focus:
+        fill=(pal.accent&0x00FFFFFFu)|0xD4000000u;
+        edge=uiskin::kCursorBar;
+        break;
+    case uiskin::State::press:
+        fill=(pal.accent&0x00FFFFFFu)|0xEC000000u;
+        edge=pal.panelEdge;
+        break;
+    case uiskin::State::disable:
+        fill=baseRgb|0x94000000u;
+        edge=(pal.rowEdge&0x00FFFFFFu)|0x60000000u;
+        break;
+    default:
+        fill=hover ? ((pal.button&0x00FFFFFFu)|0xB0000000u) : (baseRgb|0xD4000000u);
+        edge=hover ? pal.panelEdge : pal.rowEdge;
+        break;
+    }
+    Frame(b,fill,edge,1.f);
+    if(accentBar)renderer->Rect(b.x0+2.f,b.y1-3.f,b.x1-2.f,b.y1,uiskin::kCursorBar);
+}
+void Button(ml::Box b,uiskin::State st) noexcept { Pill(b,st,st==uiskin::State::focus,st==uiskin::State::normal && PtrIn(b)); }
+// A list row: the cell, plus clean highlight bar (no right-end dark notch covering medal pips).
+void Row(ml::Box b,bool cursor,bool hover=false) noexcept {
     Skinned(uiskin::Piece::cell,uiskin::State::normal,b);
-    if(cursor)Skinned(uiskin::Piece::cursor,uiskin::State::normal,b);
+    if(cursor) {
+        const uiskin::Palette pal=Pal();
+        const std::uint32_t fill=(pal.accent&0x00FFFFFFu)|0x78000000u;
+        renderer->Rect(b.x0,b.y0,b.x1,b.y1,fill);
+        renderer->Rect(b.x0,b.y0,b.x0+4.f,b.y1,uiskin::kCursorBar);
+        renderer->Rect(b.x0,b.y0,b.x1,b.y0+1.f,(uiskin::kCursorBar&0x00FFFFFFu)|0x90000000u);
+        renderer->Rect(b.x0,b.y1-1.f,b.x1,b.y1,(uiskin::kCursorBar&0x00FFFFFFu)|0x90000000u);
+    } else if(hover) {
+        renderer->Rect(b.x0,b.y0,b.x1,b.y1,0x28FFFFFFu);
+    }
 }
 
 // The routes: dashed great circles from the current mission's place to its successors' (under the markers, clear of
@@ -2178,12 +2291,9 @@ void DrawRoutes(const View& v,const Screen& s) noexcept {
 // The markers (Describe: worldmap_logic.h Gather), in the shot's order (the chosen, the current, the next ones first):
 // a gathered group a disc with its count in it, named after its place; a mission its pin (a spread one smaller), named
 // after it. The names where they do not run into one already placed (beside, above or below; none left: no name).
-constexpr int kNamedMarks=48;
+constexpr int kNamedMarks=18;
 float MarkRadius(const ShotMark& m) noexcept {
-    const bool next=m.state==1 || m.state==2;
-    if(m.count>1)return kGroupRadius-3.f;
-    if(m.spread)return next ? kSpreadPin-3.f : kSpreadPin-4.f;
-    return next ? kPinRadius : 9.f;
+    return PinRadiusOf(m.count,m.state,m.spread);
 }
 void DrawMarkers() noexcept {
     const Shot& d=drawn;
@@ -2193,53 +2303,79 @@ void DrawMarkers() noexcept {
     auto withAlpha=[](std::uint32_t c,bool dim) noexcept -> std::uint32_t {
         return dim ? ((c&0x00FFFFFFu)|0x40000000u) : c;
     };
-    // The markers themselves (the first in order last, on top). Non-matching markers dimmed to 25% alpha during filter/search.
+    // Tactical command markers (highest priority drawn last, on top).
     for(int k=d.markCount-1;k>=0;--k) {
         const ShotMark& m=d.marks[k];
-        const bool dim=!m.matched && !m.chosen;
+        const bool dim=!m.matched && !m.chosen && !m.hovered;
         const bool next=m.state==1 || m.state==2;
         const float r=MarkRadius(m);
+        const std::uint32_t statusCol=PinFill(m.state);
         if(m.current && !dim) {
             const float t=Pulse(now);
-            const std::uint32_t a=static_cast<std::uint32_t>((1.f-t)*230.f);
-            Sprite(ring,m.at,r+12.f+24.f*t,(a<<24)|0x00F07A10u);
+            const std::uint32_t a=static_cast<std::uint32_t>((1.f-t)*210.f);
+            Sprite(ring,m.at,r+8.f+20.f*t,(a<<24)|0x00FF8C1Au);
         }
-        if(m.chosen)Sprite(ring,m.at,r+(m.spread ? 6.f : 10.f),0xFFFFFFFFu);
-        Sprite(disc,m.at,r+3.f,withAlpha(m.state==3 ? 0xFF9A927Cu : next ? 0xFFFFFFFFu : kInk,dim));
-        Sprite(disc,m.at,r,withAlpha(PinFill(m.state),dim));
+        if(m.hovered && !m.chosen)Sprite(ring,m.at,r+6.f,0xD0FFFFFFu);
+        if(m.chosen) {
+            Sprite(ring,m.at,r+8.f,0xFFFFA828u);
+            Sprite(ring,m.at,r+5.f,0xFFFFFFFFu);
+        }
+        // Subtle dark drop shadow halo for contrast against bright terrain
+        Sprite(disc,m.at,r+3.5f,withAlpha(0xB8080C10u,dim));
+        // Colored status rim + dark tactical core
+        Sprite(disc,m.at,r+1.5f,withAlpha(m.chosen ? 0xFFFFB038u : statusCol,dim));
         if(m.count>1) {
+            Sprite(disc,m.at,r-1.5f,withAlpha(0xF00E141Au,dim));
             wchar_t count[12];
             _snwprintf_s(count,_TRUNCATE,L"%d",m.count);
-            Flat(count,m.at.x,m.at.y-12.f,20.f,true,withAlpha(m.state==3 ? kInk : 0xFF1A1408u,dim),uitext::Align::centre,2.f*r);
+            const float fontSize=m.count>=100 ? 15.f : m.count>=10 ? 17.f : 18.f;
+            Flat(count,m.at.x,m.at.y-fontSize*0.56f,fontSize,true,withAlpha(kInk,dim),uitext::Align::centre,2.f*r-4.f);
+        } else {
+            Sprite(disc,m.at,r-1.5f,withAlpha(0xEB0E141Au,dim));
+            Sprite(disc,m.at,next ? 4.8f : 4.0f,withAlpha(statusCol,dim));
         }
     }
-    // The names (non-matching markers skip floating labels so matching pins pop out cleanly).
+    // Tactical dark-backed label pills: never overlap each other AND never cover another marker disc!
     struct Rect4 { float x0,y0,x1,y1; };
     Rect4 placed[kNamedMarks];
     int placedCount=0;
+    const uiskin::Palette pal=Pal();
     for(int k=0;k<d.markCount && placedCount<kNamedMarks;++k) {
         const ShotMark& m=d.marks[k];
-        if(!m.label[0] || (!m.matched && !m.chosen))continue;
-        const bool next=m.state==1 || m.state==2;
-        const float size=m.spread ? (m.chosen ? 20.f : 16.f) : next || m.chosen || m.count>1 ? 22.f : 18.f;
+        if(!m.label[0] || (!m.matched && !m.chosen && !m.hovered))continue;
+        const bool hi=m.hovered || m.chosen;
+        const float size=hi ? 18.f : 15.f;
         const float r=MarkRadius(m);
-        const uitext::Label l=labels->Get(*renderer,m.label,size,true,d.lang,frame);
+        const uitext::Label l=labels->Get(*renderer,m.label,size,hi,d.lang,frame);
         if(!l.view)continue;
-        const float w=l.w>300.f ? 300.f : l.w,h=l.h;
+        const float padX=8.f, padY=3.f;
+        const float tw=l.w>240.f ? 240.f : l.w, th=l.h;
+        const float bw=tw+2.f*padX, bh=th+2.f*padY;
         const Pixel at=m.at;
-        const Rect4 tries[4]={{at.x+r+8.f,at.y-h*0.5f,at.x+r+8.f+w,at.y+h*0.5f},
-                              {at.x-r-8.f-w,at.y-h*0.5f,at.x-r-8.f,at.y+h*0.5f},
-                              {at.x-w*0.5f,at.y-r-8.f-h,at.x+w*0.5f,at.y-r-8.f},
-                              {at.x-w*0.5f,at.y+r+8.f,at.x+w*0.5f,at.y+r+8.f+h}};
+        const Rect4 tries[4]={{at.x+r+9.f,at.y-bh*0.5f,at.x+r+9.f+bw,at.y+bh*0.5f},
+                              {at.x-r-9.f-bw,at.y-bh*0.5f,at.x-r-9.f,at.y+bh*0.5f},
+                              {at.x-bw*0.5f,at.y-r-9.f-bh,at.x+bw*0.5f,at.y-r-9.f},
+                              {at.x-bw*0.5f,at.y+r+9.f,at.x+bw*0.5f,at.y+r+9.f+bh}};
         for(const Rect4& t:tries) {
-            if(t.x0<ml::kMapArea.x0 || t.x1>ml::kMapArea.x1 || t.y0<ml::kMapArea.y0 || t.y1>ml::kMapArea.y1)continue;
+            if(t.x0<ml::kMapArea.x0+6.f || t.x1>ml::kMapArea.x1-6.f || t.y0<ml::kMapArea.y0+6.f || t.y1>ml::kMapArea.y1-6.f)continue;
             bool clash=false;
             for(int q=0;q<placedCount && !clash;++q)
-                clash=t.x0<placed[q].x1 && placed[q].x0<t.x1 && t.y0<placed[q].y1 && placed[q].y0<t.y1;
+                clash=t.x0<placed[q].x1+4.f && placed[q].x0-4.f<t.x1 && t.y0<placed[q].y1+4.f && placed[q].y0-4.f<t.y1;
+            // Also keep labels clear of every other marker disc so dots are never hidden under text!
+            for(int j=0;j<d.markCount && !clash;++j) {
+                if(j==k)continue;
+                const float jr=MarkRadius(d.marks[j])+5.f;
+                const float cx=d.marks[j].at.x, cy=d.marks[j].at.y;
+                const float nx=cx<t.x0 ? t.x0 : cx>t.x1 ? t.x1 : cx;
+                const float ny=cy<t.y0 ? t.y0 : cy>t.y1 ? t.y1 : cy;
+                const float dx=cx-nx, dy=cy-ny;
+                if(dx*dx+dy*dy<jr*jr)clash=true;
+            }
             if(clash)continue;
             placed[placedCount++]=t;
-            labels->Draw(*renderer,m.label,t.x0,t.y0,size,m.state==3 ? 0xFFB0A890u : kInk,uitext::Align::left,true,d.lang,frame,
-                         300.f,true);
+            Frame(ml::Box{t.x0,t.y0,t.x1,t.y1},hi ? 0xE8141A22u : 0xCC0C1016u,hi ? uiskin::kCursorBar : pal.rowEdge,1.f);
+            labels->Draw(*renderer,m.label,t.x0+padX,t.y0+padY,size,m.state==3 ? 0xFFB0A890u : kInk,uitext::Align::left,hi,d.lang,frame,
+                         240.f,false);
             break;
         }
     }
@@ -2330,9 +2466,8 @@ void DrawTopBar() noexcept {
     for(int i=0;i<ml::kShellTabs;++i){
         const ml::Box tb=ml::ShellTab(i);
         const bool active=i==3;
-        Button(tb,active ? uiskin::State::focus : uiskin::State::normal);
-        if(active)renderer->Rect(tb.x0+6.f,tb.y1-4.f,tb.x1-6.f,tb.y1,kOrange);
-        Flat(wsLabels[i],(tb.x0+tb.x1)*0.5f,tb.y0+12.f,20.f,active,kInk,uitext::Align::centre,tb.x1-tb.x0-10.f);
+        Pill(tb,active ? uiskin::State::focus : uiskin::State::normal,active,!active && PtrIn(tb));
+        Flat(wsLabels[i],(tb.x0+tb.x1)*0.5f,tb.y0+13.f,20.f,active,kInk,uitext::Align::centre,tb.x1-tb.x0-12.f);
     }
     // Clickable Completion % + Class/All-Class Medal Scope badge (mirrors Y key)
     {
@@ -2361,8 +2496,7 @@ void DrawTopBar() noexcept {
              uitext::Align::centre,b.x1-b.x0-10.f);
     }
     const ml::Box& sb=ml::kSearchBox;
-    Skinned(uiskin::Piece::cell,d.searchFocused ? uiskin::State::focus : uiskin::State::normal,sb);
-    if(d.searchFocused)renderer->Rect(sb.x0,sb.y1-2.f,sb.x1,sb.y1,kOrange);
+    Pill(sb,d.searchFocused ? uiskin::State::focus : uiskin::State::normal,d.searchFocused,PtrIn(sb));
     if(d.search[0] || d.searchFocused) {
         wchar_t text[ml::kSearchMost+4];
         _snwprintf_s(text,_TRUNCATE,d.searchFocused ? L"%ls|" : L"%ls",d.search);
@@ -2382,8 +2516,13 @@ void DrawList() noexcept {
     const ml::Box& p=ml::kListPanel;
     Window(p);
     const float inner=p.x1-p.x0-40.f;
-    Flat(d.listHead,p.x0+20.f,p.y0+20.f,20.f,true,kInk,uitext::Align::left,d.search[0] ? inner : inner-150.f);
-    if(!d.search[0])Flat(hudtext::Tr(hudtext::Tx::mapChapterKeys),p.x1-20.f,p.y0+23.f,16.f,false,kInkSoft,uitext::Align::right,150.f);
+    Flat(d.listHead,p.x0+24.f,p.y0+20.f,20.f,true,kInk,uitext::Align::left,d.search[0] ? inner : inner-104.f);
+    if(!d.search[0]) {
+        Pill(ml::kChapterPrev,uiskin::State::normal,false,PtrIn(ml::kChapterPrev));
+        Flat(L"\x25C0",(ml::kChapterPrev.x0+ml::kChapterPrev.x1)*0.5f,ml::kChapterPrev.y0+7.f,15.f,true,kInk,uitext::Align::centre);
+        Pill(ml::kChapterNext,uiskin::State::normal,false,PtrIn(ml::kChapterNext));
+        Flat(L"\x25B6",(ml::kChapterNext.x0+ml::kChapterNext.x1)*0.5f,ml::kChapterNext.y0+7.f,15.f,true,kInk,uitext::Align::centre);
+    }
     renderer->Rect(p.x0+12.f,ml::kListTop-8.f,p.x1-12.f,ml::kListTop-7.f,Pal().rowEdge);
     // Matches ml::Section order: next, cleared, locked
     static const hudtext::Tx kSection[ml::kSectionCount]={hudtext::Tx::mapSecNext,hudtext::Tx::mapSecCleared,hudtext::Tx::mapSecLocked};
@@ -2398,7 +2537,7 @@ void DrawList() noexcept {
             continue;
         }
         const ml::Box r{p.x0+12.f,y,p.x1-12.f,y+ml::kRowH-ml::kRowGap};
-        Row(r,l.cursor);
+        Row(r,l.cursor,i==d.hoverLine);
         StateMark(l.state,r.x0+24.f,(r.y0+r.y1)*0.5f,18.f);
         const bool locked=l.state==3;
         wchar_t numTitle[kTitleMost+16]{};
@@ -2531,7 +2670,7 @@ void DrawKeyBar() noexcept {
         keys[n++]=Caps(Tr(Tx::mapKeyPick),L"\x271A",nullptr,L"\x2191\x2193",nullptr);
         keys[n++]=Caps(Tr(Tx::mapKeyGo),L"A",nullptr,L"Enter",nullptr);
         keys[n++]=Caps(Tr(Tx::mapKeyDiff),L"X",nullptr,L"\x2190\x2192",nullptr);
-        keys[n++]=Caps(Tr(Tx::mapKeyChapter),L"LB",L"RB",L"Q",L"E");
+        keys[n++]=Caps(L"\x5207\x6362\x5DE5\x4F5C\x53F0",L"LB",L"RB",L"Q",L"E");
         if(drawn.packShown)keys[n++]=Caps(Tr(Tx::mapKeyPack),L"BACK",nullptr,L"Tab",nullptr);
     }
     // (the stacked list's key in the mouse's place while it does something: kMostKeys at most)
@@ -2643,13 +2782,13 @@ bool DrawOver(unsigned char* ctx) noexcept {
     DrawSide();
     DrawKeyBar();
     DrawPackMenu();
-    // The pointer: a small cross (the select draws no cursor of its own over the map).
-    if(drawn.pointerShown) {
+    // Subtle tactical crosshair only when hovering over the map canvas itself (not over panels/buttons).
+    if(drawn.pointerShown && ml::InBox(ml::kMapArea,drawn.pointer.x,drawn.pointer.y)) {
         const float x=drawn.pointer.x,y=drawn.pointer.y;
-        renderer->Line(x-11.f,y,x+11.f,y,4.f,0xC0000000u);
-        renderer->Line(x,y-11.f,x,y+11.f,4.f,0xC0000000u);
-        renderer->Line(x-10.f,y,x+10.f,y,2.f,0xFFFFFFFFu);
-        renderer->Line(x,y-10.f,x,y+10.f,2.f,0xFFFFFFFFu);
+        renderer->Line(x-9.f,y,x-3.f,y,2.f,0xD0EDE6D2u);
+        renderer->Line(x+3.f,y,x+9.f,y,2.f,0xD0EDE6D2u);
+        renderer->Line(x,y-9.f,x,y-3.f,2.f,0xD0EDE6D2u);
+        renderer->Line(x,y+3.f,x,y+9.f,2.f,0xD0EDE6D2u);
     }
     return true;
 }

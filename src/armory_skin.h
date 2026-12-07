@@ -161,19 +161,83 @@ inline void PieceIn(Quads* out,uiskin::Piece p,uiskin::State st,const Rect& r,co
 // A window (the stock Window9_Common, 9-slice): its translucent body lets HUiBG's layer through.
 inline void Panel(Quads* out,const Rect& r) { StockPiece(out,uiskin::Piece::window,uiskin::State::normal,r); }
 
+// High-opacity dark backing behind a window so underlying stock HQ panels / 3D models never bleed through.
+inline void PanelSolid(Quads* out,const Rect& r) {
+    const std::uint32_t base=(uiskin::ScreenBase(uiskin::Current().bg)&0x00FFFFFFu)|0xEB000000u;
+    out->Box(Rect{r.x0+4.f,r.y0+4.f,r.x1-4.f,r.y1-4.f},base);
+    Panel(out,r);
+}
+
 // A window with the 3D view's hole in it: the window cut to the four bands round the hole (never over the view), the
 // hole framed by the window's edge line.
 inline void PanelAround(Quads* out,const Rect& r,const Rect& hole) {
     if(!Overlap(r,hole)){Panel(out,r);return;}
     Rect band[4];
     Around(r,hole,band);
-    for(const Rect& b:band)PieceIn(out,uiskin::Piece::window,uiskin::State::normal,r,b);
+    const std::uint32_t base=(uiskin::ScreenBase(uiskin::Current().bg)&0x00FFFFFFu)|0xD8000000u;
+    for(const Rect& b:band){
+        if(b.x1>b.x0 && b.y1>b.y0)out->Box(b,base);
+        PieceIn(out,uiskin::Piece::window,uiskin::State::normal,r,b);
+    }
     const std::uint32_t e=uiskin::PaletteOf(uiskin::Current().set).panelEdge;
     const Rect f{hole.x0-2,hole.y0-2,hole.x1+2,hole.y1+2};
     out->Box(Rect{f.x0,f.y0,f.x1,hole.y0},e);
     out->Box(Rect{f.x0,hole.y1,f.x1,f.y1},e);
     out->Box(Rect{f.x0,hole.y0,hole.x0,hole.y1},e);
     out->Box(Rect{hole.x1,hole.y0,f.x1,hole.y1},e);
+}
+
+// Crisp EDF6-palette tactical button/chip (avoids 3-slice diagonal cap collision on compact buttons/tabs).
+inline void Pill(Quads* out,const Rect& r,uiskin::State st,bool accentBar=false,bool hover=false) {
+    const uiskin::Palette pal=uiskin::PaletteOf(uiskin::Current().set);
+    const std::uint32_t baseRgb=uiskin::ScreenBase(uiskin::Current().bg)&0x00FFFFFFu;
+    std::uint32_t top=0, bot=0, edge=pal.rowEdge;
+    switch(st){
+    case uiskin::State::focus:
+        top=(pal.accent&0x00FFFFFFu)|0xD8000000u;
+        bot=(pal.accent&0x00FFFFFFu)|0xA8000000u;
+        edge=kCursor;
+        break;
+    case uiskin::State::press:
+        top=(pal.accent&0x00FFFFFFu)|0xF0000000u;
+        bot=(pal.accent&0x00FFFFFFu)|0xCC000000u;
+        edge=pal.panelEdge;
+        break;
+    case uiskin::State::disable:
+        top=baseRgb|0x98000000u;
+        bot=baseRgb|0x88000000u;
+        edge=(pal.rowEdge&0x00FFFFFFu)|0x60000000u;
+        break;
+    default:
+        top=hover ? ((pal.button&0x00FFFFFFu)|0xB0000000u) : (baseRgb|0xD4000000u);
+        bot=hover ? ((pal.button&0x00FFFFFFu)|0x88000000u) : (baseRgb|0xBC000000u);
+        edge=hover ? pal.panelEdge : pal.rowEdge;
+        break;
+    }
+    out->Vertical(r,top,bot);
+    out->Box(Rect{r.x0,r.y0,r.x1,r.y0+1.f},edge);
+    out->Box(Rect{r.x0,r.y1-1.f,r.x1,r.y1},edge);
+    out->Box(Rect{r.x0,r.y0,r.x0+1.f,r.y1},edge);
+    out->Box(Rect{r.x1-1.f,r.y0,r.x1,r.y1},edge);
+    if(accentBar)out->Box(Rect{r.x0+2.f,r.y1-3.f,r.x1-2.f,r.y1},kCursor);
+}
+inline void Pill(Quads* out,const Rect& r,bool selected,bool accentBar=false,bool hover=false) {
+    Pill(out,r,selected ? uiskin::State::focus : uiskin::State::normal,accentBar,hover);
+}
+
+// Clean row selection/hover highlight (no right-end dark notch from Cursor01.b.DDS covering right-aligned labels).
+inline void RowHighlight(Quads* out,const Rect& r,bool hover=false) {
+    if(hover){
+        out->Box(r,0x28FFFFFFu);
+        return;
+    }
+    const uiskin::Palette pal=uiskin::PaletteOf(uiskin::Current().set);
+    const std::uint32_t leftCol=(pal.accent&0x00FFFFFFu)|0xB8000000u;
+    const std::uint32_t rightCol=(pal.accent&0x00FFFFFFu)|0x38000000u;
+    out->Add(r.x0,r.y0,r.x1,r.y0,r.x0,r.y1,r.x1,r.y1,leftCol,rightCol,leftCol,rightCol);
+    out->Box(Rect{r.x0,r.y0,r.x0+4.f,r.y1},kCursor);
+    out->Box(Rect{r.x0,r.y0,r.x1,r.y0+1.f},(kCursor&0x00FFFFFFu)|0x90000000u);
+    out->Box(Rect{r.x0,r.y1-1.f,r.x1,r.y1},(kCursor&0x00FFFFFFu)|0x90000000u);
 }
 
 // A stock button (button02_main of the set, 3-slice) in a state; selected: the focus row.

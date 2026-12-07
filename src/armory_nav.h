@@ -253,13 +253,13 @@ constexpr skin::Rect Arrow(int section,bool next,bool room=false) noexcept {
 inline constexpr skin::Rect kShellBar{0,0,uichrome::kWidth,80};
 inline constexpr int kShellTabs=4;
 constexpr skin::Rect ShellTab(int i) noexcept {
-    const float x=48.f+static_cast<float>(i)*156.f;
-    return skin::Rect{x,14,x+148.f,66};
+    const float w=120.f, gap=8.f, x=48.f+static_cast<float>(i)*(w+gap);
+    return skin::Rect{x,14,x+w,66};
 }
-inline constexpr skin::Rect kShellPreset{684,16,1054,64};
-inline constexpr skin::Rect kShellUndo{1062,16,1116,64};
-inline constexpr skin::Rect kShellOffer{1124,16,1252,64};
-inline constexpr skin::Rect kShellMission{1264,8,1616,72};
+inline constexpr skin::Rect kShellPreset{576,16,964,64};
+inline constexpr skin::Rect kShellUndo{974,16,1064,64};
+inline constexpr skin::Rect kShellOffer{1074,16,1218,64};
+inline constexpr skin::Rect kShellMission{1234,8,1616,72};
 inline constexpr skin::Rect kShellCta{1632,14,1872,66};
 }  // namespace geo
 
@@ -819,18 +819,18 @@ inline void DrawShellBar(Layer& b,const HubState& h,const Hub& hub,const Presets
     const uiskin::Palette pal=uiskin::PaletteOf(uiskin::Current().set);
     b.quads.Vertical(geo::kShellBar,pal.barTop,pal.barBottom);
     b.quads.Box(skin::Rect{0,78,uichrome::kWidth,80},skin::CellEdge());
+    auto hovered=[&](const skin::Rect& r) noexcept { return h.pointerKnown && r.Contains(h.pointerX,h.pointerY); };
     const int activeWs=WorkspaceOf(h.drawer);
     const wchar_t* const labels[geo::kShellTabs]={hub.pvp ? L"\x623F\x95F4" : L"\x52A0\x5165\x623F\x95F4",
                                                   L"\x88C5\x5907",L"\x88C5\x914D",L"\x5730\x56FE"};
     for(int ws=0;ws<geo::kShellTabs;++ws){
         const skin::Rect r=geo::ShellTab(ws);
         const bool cur=ws==activeWs;
-        skin::Button(&b.quads,r,cur);
-        if(cur)b.quads.Box(skin::Rect{r.x0+8,r.y1-4,r.x1-8,r.y1},skin::kCursor);
-        b.Say(labels[ws],(r.x0+r.x1)*0.5f,r.y0+12,24,skin::TextOn(cur),Align::centre,true,r.W()-16);
+        skin::Pill(&b.quads,r,cur,cur,hovered(r));
+        b.Say(labels[ws],(r.x0+r.x1)*0.5f,r.y0+13,20,skin::TextOn(cur),Align::centre,cur,r.W()-12);
     }
     // Compact Preset Capsule
-    skin::Cell(&b.quads,geo::kShellPreset);
+    skin::Pill(&b.quads,geo::kShellPreset,uiskin::State::normal,false,hovered(geo::kShellPreset));
     {
         wchar_t cap[kTextMost]{};
         const bool have=ps.current>=0 && ps.current<ps.count;
@@ -840,13 +840,13 @@ inline void DrawShellBar(Layer& b,const HubState& h,const Hub& hub,const Presets
         }else{
             CopyText(cap,kTextMost,L"\x65B9\x6848 (\x65E0) \x25BE");
         }
-        b.Say(cap,geo::kShellPreset.x0+14,geo::kShellPreset.y0+11,20,ps.modified ? 0xFFF5B742u : skin::kText,
+        b.Say(cap,geo::kShellPreset.x0+14,geo::kShellPreset.y0+12,19,ps.modified ? 0xFFF5B742u : skin::kText,
               Align::left,true,geo::kShellPreset.W()-28);
     }
     // Undo button
-    skin::Button(&b.quads,geo::kShellUndo,false);
-    b.Say(L"\x21B6",(geo::kShellUndo.x0+geo::kShellUndo.x1)*0.5f,geo::kShellUndo.y0+9,24,
-          ps.canUndo ? skin::kText : skin::kTextDim,Align::centre,true);
+    skin::Pill(&b.quads,geo::kShellUndo,ps.canUndo ? uiskin::State::normal : uiskin::State::disable,false,ps.canUndo && hovered(geo::kShellUndo));
+    b.Say(L"\x64A4\x56DE",(geo::kShellUndo.x0+geo::kShellUndo.x1)*0.5f,geo::kShellUndo.y0+12,18,
+          ps.canUndo ? skin::kText : skin::kTextDim,Align::centre,ps.canUndo,geo::kShellUndo.W()-10);
     // Incoming Room Preset Offer badge
     if(ps.roomOffer){
         b.quads.Box(geo::kShellOffer,0xE8163A24u);
@@ -860,13 +860,13 @@ inline void DrawShellBar(Layer& b,const HubState& h,const Hub& hub,const Presets
         if(hub.missionDifficulty && hub.missionDifficulty[0])
             _snwprintf_s(topLine,kTextMost,_TRUNCATE,L"%ls \x00B7 %ls",hub.pvp ? hw.hostPick : hw.next,hub.missionDifficulty);
         else CopyText(topLine,kTextMost,hub.pvp ? hw.hostPick : hw.next);
-        b.Say(topLine,geo::kShellMission.x1,geo::kShellMission.y0+4,15,pal.barInk,Align::right,false,geo::kShellMission.W());
+        b.Say(topLine,geo::kShellMission.x1,geo::kShellMission.y0+4,15,skin::kTextDim,Align::right,false,geo::kShellMission.W());
         b.Say(hub.mission,geo::kShellMission.x1,geo::kShellMission.y0+26,22,pal.barInk,Align::right,true,geo::kShellMission.W());
     }
     // Primary Sortie / Ready CTA
-    skin::Button(&b.quads,geo::kShellCta,hub.guest && hub.armed ? uiskin::State::press : uiskin::State::focus);
+    skin::Pill(&b.quads,geo::kShellCta,hub.guest && hub.armed ? uiskin::State::press : uiskin::State::focus,true,hovered(geo::kShellCta));
     b.Say(hub.guest ? (hub.armed ? hw.unready : hw.ready) : hw.sortie,
-          (geo::kShellCta.x0+geo::kShellCta.x1)*0.5f,geo::kShellCta.y0+11,24,skin::kText,Align::centre,true,
+          (geo::kShellCta.x0+geo::kShellCta.x1)*0.5f,geo::kShellCta.y0+12,22,skin::kText,Align::centre,true,
           geo::kShellCta.W()-16);
 }
 }  // namespace detail
