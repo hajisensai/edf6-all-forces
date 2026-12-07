@@ -279,8 +279,43 @@ test('published: manifest, Range reads of a part, and the whole file stream', as
 
   const whole = await call(e, '/share/models/v1/0/file');
   assert.equal(whole.status, 200);
+  assert.equal(whole.headers.get('accept-ranges'), 'bytes');
+  assert.equal(whole.headers.get('etag'), `"${m.files[0].sha256}"`);
   assert.match(whole.headers.get('content-disposition'), /EDF6-AllForces%2BCoopFix-test\.zip/);
   assert.deepEqual(new Uint8Array(await whole.arrayBuffer()), zip);
+
+  // Plain download (/file) supports HEAD and Range across part boundaries for IDM / multi-threaded downloads.
+  const head = await call(e, '/share/models/v1/0/file', { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('accept-ranges'), 'bytes');
+  assert.equal(head.headers.get('content-length'), String(zip.length));
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+
+  const singlePart = await call(e, '/share/models/v1/0/file', { headers: { range: 'bytes=100-299' } });
+  assert.equal(singlePart.status, 206);
+  assert.equal(singlePart.headers.get('content-range'), `bytes 100-299/${zip.length}`);
+  assert.equal(singlePart.headers.get('content-length'), '200');
+  assert.deepEqual(new Uint8Array(await singlePart.arrayBuffer()), zip.slice(100, 300));
+
+  const crossParts = await call(e, '/share/models/v1/0/file', { headers: { range: 'bytes=9500-20499' } });
+  assert.equal(crossParts.status, 206);
+  assert.equal(crossParts.headers.get('content-range'), `bytes 9500-20499/${zip.length}`);
+  assert.equal(crossParts.headers.get('content-length'), '11000');
+  assert.deepEqual(new Uint8Array(await crossParts.arrayBuffer()), zip.slice(9500, 20500));
+
+  const suffix = await call(e, '/share/models/v1/0/file', { headers: { range: 'bytes=-6000', 'if-range': `"${m.files[0].sha256}"` } });
+  assert.equal(suffix.status, 206);
+  assert.equal(suffix.headers.get('content-range'), `bytes 19000-24999/${zip.length}`);
+  assert.deepEqual(new Uint8Array(await suffix.arrayBuffer()), zip.slice(19000));
+
+  const stale = await call(e, '/share/models/v1/0/file', { headers: { range: 'bytes=0-99', 'if-range': '"other"' } });
+  assert.equal(stale.status, 200);
+  assert.equal(stale.headers.get('content-length'), String(zip.length));
+  assert.deepEqual(new Uint8Array(await stale.arrayBuffer()), zip);
+
+  const badRange = await call(e, '/share/models/v1/0/file', { headers: { range: 'bytes=25000-' } });
+  assert.equal(badRange.status, 416);
+  assert.equal(badRange.headers.get('content-range'), `bytes */${zip.length}`);
 });
 
 test('a version of several files (the model pack\'s 1of2 / 2of2): one manifest lists them in order, each read on its own', async () => {
