@@ -34,6 +34,8 @@ from typing import Any
 VERSION = 1
 SITE = os.environ.get('EDF6_TESTHUB_URL', 'https://edf6.fushi.moe').rstrip('/')
 ENV_OFF = 'EDF6_PREBUILT'          # '0': never download (the tests; a developer measuring generation)
+ENV_SEED = 'EDF6_PREBUILT_SEED'    # '1': an install run by `installer.py seed` (a scratch copy of the game, its own
+                                   # mapcache folder): downloads, and uploads each map result it builds (map section)
 TIMEOUT = 20.0
 BLOB_MAX = 90 * 1024 * 1024   # one upload (the site's PREBUILT_MAX, under the Workers' 100 MB request body)
 # What a group's files may be: under a folder of Mods the game reads assets from, never a plugin, script or setting
@@ -46,9 +48,14 @@ _MACHINE_KEYS = ('archive', 'city_archive', 'map_archives')
 
 def enabled() -> bool:
     """Whether an install downloads: not when turned off, nor under the tests' own install cache (mapcache.ENV: the
-    tests generate what they check, and never reach the site)."""
+    tests generate what they check, and never reach the site) unless it is a seed's (`seeding`)."""
     import mapcache
-    return os.environ.get(ENV_OFF, '1') != '0' and not os.environ.get(mapcache.ENV)
+    return os.environ.get(ENV_OFF, '1') != '0' and (not os.environ.get(mapcache.ENV) or seeding())
+
+
+def seeding() -> bool:
+    """Whether this install is `installer.py seed`'s scratch install: the map results it builds are uploaded."""
+    return os.environ.get(ENV_SEED) == '1'
 
 
 def environment(native: str) -> dict[str, Any]:
@@ -126,8 +133,9 @@ class Bad(Exception):
     pass
 
 
-def check_index(group: str, value: Any) -> list[tuple[str, str, int]]:
-    """An index's file list; Bad unless it is `group`'s and every entry is a safe relative path, a sha256, a size."""
+def check_index(group: str, value: Any, empty: bool = False) -> list[tuple[str, str, int]]:
+    """An index's file list; Bad unless it is `group`'s and every entry is a safe relative path, a sha256, a size
+    (`empty`: none is a list too: a map result that changes no file)."""
     if not isinstance(value, dict) or value.get('version') != VERSION or value.get('group') != group:
         raise Bad(f'not the index of {group}')
     out = []
@@ -141,7 +149,7 @@ def check_index(group: str, value: Any) -> list[tuple[str, str, int]]:
                 or parts[0].upper() in DENIED_FOLDERS or rel.upper().endswith(DENIED_SUFFIXES)):
             raise Bad(f'bad path {rel!r}')
         out.append((rel, item[1], item[2]))
-    if not out:
+    if not out and not empty:
         raise Bad('empty')
     return out
 
@@ -162,11 +170,31 @@ class Offline(Exception):
 
 _DOWN: list[str] = []   # the first network failure of this process: no further request is made (a site out of reach
                         # costs one timeout, not one per group and file)
+_SHARED: list[Any] = []   # a multiprocessing Event the map workers share (share_down): one failure stops them all
+
+
+def share_down(event: Any) -> None:
+    """`event` (a multiprocessing Event of the pool that runs the map jobs: tools/make_map_underlay.py _Pool) set
+    once any process of the pool, or the installer before it, found the site out of reach; then no process asks.
+    None: the pool is done (what it found stays in this process's _DOWN)."""
+    _down()
+    _SHARED[:] = [] if event is None else [event]
+    if _DOWN and event is not None:
+        event.set()
+
+
+def _down() -> str | None:
+    if _DOWN:
+        return _DOWN[0]
+    if _SHARED and _SHARED[0].is_set():
+        _DOWN.append('the site did not answer another process')
+        return _DOWN[0]
+    return None
 
 
 def _get(url: str) -> bytes | None:
     """The body, None on 404; Offline once the site failed to answer (this request or an earlier one)."""
-    if _DOWN:
+    if _down():
         raise Offline(_DOWN[0])
     req = urllib.request.Request(url, headers={'User-Agent': 'edf6-installer'})
     try:
@@ -178,6 +206,8 @@ def _get(url: str) -> bytes | None:
         _DOWN.append(f'HTTP {e.code}')
     except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         _DOWN.append(str(getattr(e, 'reason', e)) or type(e).__name__)
+    for event in _SHARED:
+        event.set()
     raise Offline(_DOWN[0])
 
 
@@ -223,13 +253,15 @@ def present(k: str) -> bool:
         raise
 
 
-def upload(group: str, k: str, files: dict[str, bytes]) -> bool:
+def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | None = None,
+           empty: bool = False) -> bool:
     """Put the group's files under `k` (a developer account: testhub.hub_for_dev): each file the site lacks, then
-    the index (last: a key is there only once all its files are). True when the site holds them."""
+    the index (last: a key is there only once all its files are; `extra`: more of the index's fields). True when the
+    site holds them. `empty`: an index without files is uploaded too (a map result that changes no file)."""
     import testhub
     hub = testhub.hub_for_dev()
-    value = index(group, files)
-    if not files:
+    value = {**index(group, files), **(extra or {})}
+    if not files and not empty:
         print(f'  [prebuilt] {group}: no files, nothing uploaded', flush=True)
         return True
     sent = 0
@@ -257,4 +289,127 @@ def upload(group: str, k: str, files: dict[str, bytes]) -> bool:
         print(f'  [prebuilt] {group}: upload failed: {e}', flush=True)
         return False
     print(f'  [prebuilt] {group}: uploaded {sent / 1e6:.1f} MB as {k[:12]}', flush=True)
+    return True
+
+
+# ---------------------------------------------------------------- the maps' results: underlay and DESTRUCT
+#
+# The installer's last generators run per map (tools/make_map_underlay.py: the underlay, make_destruct_data.py: the
+# DESTRUCT; 74 maps, 11 minutes of a cold install, 2026-12-07) over Mods/MAP as every other step left it: their
+# inputs are not known before the install has written its maps. Each map's result is a pure function of the files its
+# build reads and of its context (pylib/mapcache.py: the generator's recipe, the environment, the switches it takes),
+# all named by content: the same on every machine but for the native helpers' DLL (replaced here by their sources'
+# digest, as the groups' environment) and Python's build string (its version here).
+#
+# Which files a build reads is decided by its code from the bytes it reads (the map's MAC names its models), so a
+# lookup needs them before it has a key. Two records then, both write-once:
+#   prebuilt/<names key>.json  {"version", "group": "map-reads/<namespace>/<MAP>", "reads": [file name, ...]}
+#       names key: the namespace, the map, the context and the sha256 of the map's MAC (every build reads it first);
+#       the names of the files a build with that MAC read (Recorder.used_reads).
+#   prebuilt/<result key>.json {"version", "group": "map/<namespace>/<MAP>", "files": [[rel, sha256, size], ...],
+#                               "value": {...}}
+#       result key: the namespace, the map, the context and every one of those files' sha256: the result's files
+#       (blobs, as a group's) and what else the installer takes of it, in JSON (never a pickle: the local memo's
+#       values are pickled; nothing read from the network is ever unpickled).
+# A hit is sound whatever the names record says: the result key holds the hash of every file the seed's build read,
+# and the same code given the same bytes reads the same files and gives the same result. A names record that does not
+# fit this machine (another build read other files with the same MAC: the first seed's record stays) is only a miss.
+
+MAP_NAMESPACES = ('underlay', 'destruct')
+_NAME = re.compile(r'[A-Z0-9_\-][A-Z0-9_\-.#@$~()+=!&]{0,127}')   # a Mods/MAP or archive MAP file name, upper case
+
+
+def map_context(ctx: dict[str, Any]) -> dict[str, Any]:
+    """mapcache.context's `ctx` as the same on every machine running this code: the native helpers by their sources
+    (buildcache.native_recipe), Python by its version."""
+    import sys
+    import buildcache
+    env = dict(ctx.get('environment') or {})
+    env['python'] = list(sys.version_info[:3])
+    env['native'] = buildcache.native_recipe()
+    return {**ctx, 'environment': env}
+
+
+def _map_key(kind: str, namespace: str, name: str, ctx: dict[str, Any], what: Any) -> str:
+    text = json.dumps({'version': VERSION, 'kind': kind, 'namespace': namespace, 'map': name.upper(), 'context': ctx,
+                       'what': what}, sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def names_key(namespace: str, name: str, ctx: dict[str, Any], mac: str | None) -> str:
+    return _map_key('map-reads', namespace, name, ctx, mac)
+
+
+def result_key(namespace: str, name: str, ctx: dict[str, Any], reads: dict[str, str | None]) -> str:
+    return _map_key('map', namespace, name, ctx, dict(sorted(reads.items())))
+
+
+def _check_names(namespace: str, name: str, value: Any) -> list[str]:
+    if (not isinstance(value, dict) or value.get('version') != VERSION
+            or value.get('group') != f'map-reads/{namespace}/{name.upper()}'):
+        raise Bad(f'not the file list of {namespace} {name}')
+    names = value.get('reads')
+    if not isinstance(names, list) or not names or not all(
+            isinstance(n, str) and _NAME.fullmatch(n) and '..' not in n for n in names):
+        raise Bad(f'{namespace} {name}: bad file list')
+    return names
+
+
+def _check_result(namespace: str, name: str, value: Any) -> list[tuple[str, str, int]]:
+    entries = check_index(f'map/{namespace}/{name.upper()}', value, empty=True)
+    exts = {'underlay': ('MAD', 'MAC', 'RAB'), 'destruct': ('DESTRUCT',)}[namespace]
+    allowed = {f'MAP/{name.upper()}.{ext}' for ext in exts}
+    if any(rel not in allowed for rel, _, _ in entries) or not isinstance(value.get('value'), dict):
+        raise Bad(f'{namespace} {name}: not its files')
+    return entries
+
+
+def fetch_map(namespace: str, name: str, ctx: dict[str, Any], read: Any) -> tuple[dict[str, bytes], dict] | None:
+    """The site's result of map `name`'s build in `namespace` under mapcache context `ctx` over the files `read` (a
+    mapcache.Recorder: only hashes are asked) gives now: (its files {rel: bytes}, its JSON value); None when the site
+    has none for these bytes or cannot be read (the map is built here). Its files one after another: the maps' pool
+    runs several maps at once (as many as it has processes), each asking for its own."""
+    if not enabled():
+        return None
+    try:
+        pctx = map_context(ctx)
+        raw = _get(index_url(names_key(namespace, name, pctx, read.sha(f'{name}.MAC'))))
+        if raw is None:
+            return None
+        names = _check_names(namespace, name, json.loads(raw.decode('utf-8')))
+        raw = _get(index_url(result_key(namespace, name, pctx, {n: read.sha(n) for n in names})))
+        if raw is None:
+            return None
+        value = json.loads(raw.decode('utf-8'))
+        entries = _check_result(namespace, name, value)
+        return {rel: blob(digest, size) for rel, digest, size in entries}, value['value']
+    except (Bad, ValueError) as e:
+        print(f'  [prebuilt] {namespace} {name}: {e}', flush=True)
+        return None
+    except Offline:
+        return None
+
+
+def upload_map(namespace: str, name: str, ctx: dict[str, Any], reads: dict[str, str | None],
+               files: dict[str, bytes], value: dict[str, Any]) -> bool:
+    """`fetch_map`'s records of a build here (`reads`: Recorder.used_reads, the files it read; `files`: the result's,
+    {MAP/<MAP>.<ext>: bytes}; `value`: the rest of it, JSON): the result, then the names (last: a lookup that finds
+    them finds the result). True when the site holds both (the names record may be another seed's: module note)."""
+    import testhub
+    pctx = map_context(ctx)
+    entry = {'version': VERSION, 'group': f'map-reads/{namespace}/{name.upper()}', 'reads': sorted(reads)}
+    _check_names(namespace, name, entry)
+    k = result_key(namespace, name, pctx, reads)
+    _check_result(namespace, name, {**index(f'map/{namespace}/{name.upper()}', files), 'value': value})
+    if not present(k) and not upload(f'map/{namespace}/{name.upper()}', k, files, {'value': value}, empty=True):
+        return False
+    try:
+        with testhub.hub_for_dev().request(
+                'PUT', f'/api/prebuilt/{names_key(namespace, name, pctx, reads.get(f"{name.upper()}.MAC"))}.json',
+                json.dumps(entry, ensure_ascii=False).encode('utf-8'), {'Content-Type': 'application/json'},
+                timeout=120) as r:
+            r.read()
+    except testhub.HubError as e:
+        print(f'  [prebuilt] {namespace} {name}: upload failed: {e}', flush=True)
+        return False
     return True

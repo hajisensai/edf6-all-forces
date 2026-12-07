@@ -475,10 +475,43 @@ def _writes(root: str, name: str, outs: dict[str, tuple[str, Any]]) -> dict[str,
     return got
 
 
-def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any, Any, Any, bool]:
+SITE = 'site'   # _job's / _destruct_job's source of a result downloaded from the test site (pylib/prebuilt.py)
+
+
+def report_json(rep: map_underlay.Report) -> dict[str, Any]:
+    """What the install takes of a map's report (_commit's lines), in JSON: the test site's copy of it
+    (pylib/prebuilt.py's map results are never pickles)."""
+    return {'bodies_before': rep.bodies_before, 'bodies_after': rep.bodies_after, 'clones': dict(rep.clones),
+            'clone_bytes': rep.clone_bytes, 'pieces': [[p.model, p.note, p.samples, p.memory] for p in rep.pieces]}
+
+
+def report_from_json(value: Any) -> map_underlay.Report | None:
+    """report_json undone (a Report holding only those fields); None when `value` is not one."""
+    def count(v: Any) -> bool:
+        return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+    try:
+        got = value['rep']
+        pieces = got['pieces']
+        if not (count(got['bodies_before']) and count(got['bodies_after']) and count(got['clone_bytes'])
+                and isinstance(got['clones'], dict) and isinstance(pieces, list)
+                and all(isinstance(k, str) and count(v) for k, v in got['clones'].items())
+                and all(isinstance(p, list) and len(p) == 4 and isinstance(p[0], str) and isinstance(p[1], str)
+                        and count(p[2]) and count(p[3]) for p in pieces)):
+            return None
+    except (KeyError, TypeError):
+        return None
+    return map_underlay.Report(
+        pieces=[map_underlay.PieceReport(model, samples=samples, memory=memory, note=note)
+                for model, note, samples, memory in pieces],
+        bodies_before=got['bodies_before'], bodies_after=got['bodies_after'], clones=dict(got['clones']),
+        clone_bytes=got['clone_bytes'])
+
+
+def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any, Any, Any, bool | str]:
     """One map in a worker: (name, seconds, why not | None, the report, what is to be written (install: extension ->
     the bytes, None where Mods holds them already; the MAD's entry only when the underlay changed it) or (problems,
-    stats) (check), whether the installer's memo had it). A worker never opens Mods/.edf6vc_files.json (`spec` is
+    stats) (check), where it came from: True the installer's memo, SITE the test site (pylib/prebuilt.py: after a miss
+    of the memo; stored into it), False built here (`installer.py seed`: and uploaded). A worker never opens Mods/.edf6vc_files.json (`spec` is
     decided by the caller from the ledger it holds): install saves it (atomic_write: os.replace) while the workers run,
     and a replace over a file another process has open fails with WinError 5 (2026-12-01, a first install's ledger
     save)."""
@@ -504,13 +537,26 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
         cached = value is not None and value.get('why') is None
         writes = {ext: None for ext in value['outs']} if cached else None
     if not cached:
-        mad, out, rep = build_map(maps, name, clone=spec.clone, read=read, stock=spec.stock)
+        import prebuilt
+        got = prebuilt.fetch_map('underlay', name, ctx, read)
+        rep = None if got is None else report_from_json(got[1])
+        if rep is not None:   # the test site's: a build of this code over these very bytes (pylib/prebuilt.py)
+            cached = SITE
+            outs = {rel.rsplit('.', 1)[1].upper(): data for rel, data in got[0].items()}
+            mad = b''
+        else:
+            mad, out, rep = build_map(maps, name, clone=spec.clone, read=read, stock=spec.stock)
         if mad is None:
             value = {'why': out}
         else:
-            outs = {**({'MAD': out} if out != mad or rep.files else {}), **rep.files}
+            if cached is not SITE:
+                outs = {**({'MAD': out} if out != mad or rep.files else {}), **rep.files}
+                rep.files = {}
+                if prebuilt.seeding() and not prebuilt.upload_map(
+                        'underlay', name, ctx, read.used_reads(),
+                        {f'MAP/{name.upper()}.{ext}': data for ext, data in outs.items()}, {'rep': report_json(rep)}):
+                    raise RuntimeError(f'{name}: the underlay was not uploaded to the test site')
             writes = _writes(root, name, {ext: ('data', data) for ext, data in outs.items()})
-            rep.files = {}
             value = {'rep': rep, 'outs': {ext: ('data', data) if spec.keep else ('sha', sha256(data))
                                           for ext, data in outs.items()}}
         memo.store(name, ctx, read.reads(), value,
@@ -581,8 +627,9 @@ def underlaid_files(root: str, led: ledger.Ledger, shas: dict[str, str]) -> set[
     return out
 
 
-def _destruct_job(root: str, name: str, known: tuple = ()) -> tuple[str, float, bytes, bool]:
-    """One map's DESTRUCT in a worker (tools/make_destruct_data.job): (name, seconds, its bytes, from the memo)."""
+def _destruct_job(root: str, name: str, known: tuple = ()) -> tuple[str, float, bytes, bool | str]:
+    """One map's DESTRUCT in a worker (tools/make_destruct_data.job): (name, seconds, its bytes, where it came from:
+    True the memo, SITE the test site, False built here)."""
     import make_destruct_data
     started = time.perf_counter()
     ledger.seed(known)
@@ -611,9 +658,12 @@ def threads(count: int) -> int:
     return max(1, min(map_underlay.THREADS_MAX, _cores() // max(1, count)))
 
 
-def _worker_start(threads_each: int = 1) -> None:
+def _worker_start(threads_each: int = 1, down: Any = None) -> None:
     procpriority.below_normal()   # idle class: the user's programs (a game) first, the maps on what they leave
     map_underlay.THREADS = threads_each
+    if down is not None:   # the pool's one flag of the test site out of reach (pylib/prebuilt.py share_down)
+        import prebuilt
+        prebuilt.share_down(down)
 
 
 class _Pool:
@@ -629,10 +679,15 @@ class _Pool:
 
     def __enter__(self) -> _Pool:
         if self.count > 1:
+            import prebuilt
+            spawn = multiprocessing.get_context('spawn')
+            down = spawn.Event()   # the site out of reach: one timeout for the whole pool, not one a process
+            prebuilt.share_down(down)
+            self.stack.callback(prebuilt.share_down, None)
             self.stack.enter_context(model_workers._one_blas_thread())   # set before the workers spawn
             self.pool = self.stack.enter_context(ProcessPoolExecutor(
-                max_workers=self.count, mp_context=multiprocessing.get_context('spawn'), initializer=_worker_start,
-                initargs=(threads(self.count),)))
+                max_workers=self.count, mp_context=spawn, initializer=_worker_start,
+                initargs=(threads(self.count), down)))
         else:
             map_underlay.THREADS = threads(1)
         return self
@@ -721,7 +776,14 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
            f'  The underlay of {len(order)} maps' + (f', the destruction data of {len(dd_names)}' if destruct else '')
            + f', {count} processes'))
     done = 0
-    built = {'underlay': [0, 0], 'destruct': [0, 0]}   # [from the memo, built]
+    built = {'underlay': [0, 0, 0], 'destruct': [0, 0, 0]}   # [from the memo, from the test site, built]
+
+    def source(cached: bool | str) -> int:
+        return 1 if cached == SITE else 0 if cached else 2
+
+    def said(cached: bool | str, seconds: float) -> tuple[str, str]:
+        return (('（测试站）', '(test site)') if cached == SITE else ('（缓存）', '(cached)') if cached
+                else (f'{seconds:.1f} 秒', f'{seconds:.1f} s'))
     with _Pool(count) as pool:
         for name in order:
             pool.submit(_job, root, name, specs[name], False)
@@ -733,24 +795,25 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
             if fn is _destruct_job:
                 name, seconds, data, cached = got
                 dd_files[f'MAP/{name}.DESTRUCT'] = data
-                built['destruct'][0 if cached else 1] += 1
-                say(tr(f'  [{done}/{total}] {name} 地形破坏数据 ' + ('（缓存）' if cached else f'{seconds:.1f} 秒'),
-                       f'  [{done}/{total}] {name} destruction data ' + ('(cached)' if cached else f'{seconds:.1f} s')))
+                built['destruct'][source(cached)] += 1
+                zh, en = said(cached, seconds)
+                say(tr(f'  [{done}/{total}] {name} 地形破坏数据 {zh}', f'  [{done}/{total}] {name} destruction data {en}'))
                 continue
             name, seconds, why, rep, writes, cached = got
-            built['underlay'][0 if cached else 1] += 1
-            say(tr(f'  [{done}/{total}] {name} 托底 ' + ('（缓存）' if cached else f'{seconds:.1f} 秒'),
-                   f'  [{done}/{total}] {name} underlay ' + ('(cached)' if cached else f'{seconds:.1f} s')))
+            built['underlay'][source(cached)] += 1
+            zh, en = said(cached, seconds)
+            say(tr(f'  [{done}/{total}] {name} 托底 {zh}', f'  [{done}/{total}] {name} underlay {en}'))
             if why is not None:
                 skipped.append((name, why))
             else:
                 _commit(led, cache, name, owner_of[name], rep, writes, wanted, written, say)
             if name in dd_names:
                 pool.submit(_destruct_job, root, name, ledger.measured(led.mods, _mods_files(root, name)))
-    say(tr(f"  托底 {built['underlay'][0]} 张来自缓存、{built['underlay'][1]} 张重算；地形破坏数据 "
-           f"{built['destruct'][0]} 张来自缓存、{built['destruct'][1]} 张重算",
-           f"  Underlay: {built['underlay'][0]} maps from the memo, {built['underlay'][1]} built; destruction data: "
-           f"{built['destruct'][0]} from the memo, {built['destruct'][1]} built"))
+    u, d = built['underlay'], built['destruct']
+    say(tr(f'  托底 {u[0]} 张来自缓存、{u[1]} 张从测试站下载、{u[2]} 张重算；'
+           f'地形破坏数据 {d[0]} 张来自缓存、{d[1]} 张从测试站下载、{d[2]} 张重算',
+           f'  Underlay: {u[0]} maps from the memo, {u[1]} from the test site, {u[2]} built; '
+           f'destruction data: {d[0]} from the memo, {d[1]} from the test site, {d[2]} built'))
     if underlay:
         led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
     dd = make_destruct_data.commit(root, dd_files, dd_skipped) if destruct else None

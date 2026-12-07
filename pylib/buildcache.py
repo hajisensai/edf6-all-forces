@@ -106,6 +106,13 @@ def recipes() -> dict[str, str]:
     return source_recipes(str(Path(__file__).resolve().parent.parent))
 
 
+def native_recipe() -> str:
+    """recipes()[NATIVE] alone (the frozen installer's shipped one; from source, native_digest of the checkout)."""
+    if getattr(sys, 'frozen', False):
+        return recipes()[NATIVE]
+    return native_digest(str(Path(__file__).resolve().parent.parent))
+
+
 def build_group(game: str, group: str, args: tuple = ()) -> Any:
     """`group`'s generated files (its generator's build(game, *args); the optics' build_models), as the installer builds
     them: in a process of its own when several groups are built at once (installer.build_assets, model_workers.run_jobs),

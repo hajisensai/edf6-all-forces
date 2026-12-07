@@ -729,7 +729,51 @@ def seed(game: str) -> int:
         for (group, *_), built in zip(batch, results):
             if not prebuilt.upload(group, keys[group], prebuilt.to_files(group, built)):
                 failed += 1
-    return 1 if failed else 0
+    return seed_maps(game) or (1 if failed else 0)
+
+
+SEED_SCRATCH = 'EDF6 prebuilt seed (scratch)'   # beside the game folder: its hard links are on the same volume
+SEED_LINKED = ('EDF.DLL', 'EDF6.EXE')           # and every *.cpk: what an install reads of the game folder
+
+
+def seed_maps(game: str) -> int:
+    """The maps' results of the store (pylib/prebuilt.py: the underlay and DESTRUCT of every map) for this installer
+    build. Their inputs are Mods/MAP as an install leaves it before that step (the EDF5, EDF4.1 and X-Morph maps, the
+    big map, ...), so they are made by a whole install, of the shipped ini, into a scratch copy of the game: the game
+    folder's archives, EDF.dll and EDF6.exe hard-linked (no copy of tens of GB; an install never writes them: it
+    writes Mods and new files only), an empty Mods, a map memo of its own (mapcache.ENV: every map not on the site is
+    built, none taken from this machine's memo) and prebuilt.ENV_SEED: each map result the install builds is uploaded
+    (make_map_underlay._job, make_destruct_data.job); the asset groups it downloads (uploaded just before). The
+    scratch folder is removed after, the game folder itself is only read."""
+    import shutil
+    import mapcache
+    import prebuilt
+    scratch = os.path.join(os.path.dirname(os.path.abspath(game)), SEED_SCRATCH)
+    if os.path.lexists(scratch):
+        shutil.rmtree(scratch)   # an earlier seed's that did not finish
+    copy = os.path.join(scratch, 'game')
+    os.makedirs(os.path.join(copy, 'Mods'))
+    saved = dict(os.environ)
+    try:
+        for name in sorted(os.listdir(game)):
+            src = os.path.join(game, name)
+            if os.path.isfile(src) and (name.upper().endswith('.CPK') or name.upper() in SEED_LINKED):
+                os.link(src, os.path.join(copy, name))
+        for other in (gamedir.EDF41, gamedir.EDF5):   # the other games the real folder's install finds next to it
+            found = gamedir.find_other(other, near=game)
+            if found:
+                os.environ.setdefault(other[2], found)
+        os.environ[mapcache.ENV] = os.path.join(scratch, 'install-cache')
+        os.environ[prebuilt.ENV_SEED] = '1'
+        print(tr(f'在临时副本 {copy} 里完整安装一次，上传测试站没有的地图托底与地形破坏数据……',
+                 f'A whole install into the scratch copy {copy}, uploading the map underlays and destruction data the '
+                 'test site lacks...'), flush=True)
+        install(copy)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+        shutil.rmtree(scratch)
+    return 0
 
 
 def asset_groups(planned: str) -> list[Asset]:
