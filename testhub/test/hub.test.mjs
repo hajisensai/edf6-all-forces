@@ -55,10 +55,6 @@ function r2() {
       const body = r ? v.slice(r.offset, r.offset + r.length) : v;
       return { body, size: v.length, httpMetadata: {}, httpEtag: `"etag-${key}-${v.length}"` };
     },
-    async head(key) {
-      const v = objects.get(key);
-      return v ? { size: v.length, httpMetadata: {} } : null;
-    },
     async delete(key) { objects.delete(key); },
     async createMultipartUpload(key) {
       const id = 'u' + (++next);
