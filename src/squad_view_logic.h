@@ -186,7 +186,7 @@ public:
         for(int i=0;i<geo::kSubTabs;++i){
             const skin::Rect r=geo::SubTab(i);
             const bool on=i==2;
-            skin::Button(&b.quads,r,on);
+            skin::Pill(&b.quads,r,on,on,hoverKnown_ && r.Contains(hoverX_,hoverY_));
             b.Say(kSubNames[i],(r.x0+r.x1)*0.5f,r.y0+9,19,skin::TextOn(on),ar::Align::centre,on,r.W()-12);
         }
 
@@ -197,7 +197,7 @@ public:
             b.hole=hole;
             b.holeQuads=b.quads.n;
         }else{
-            skin::Panel(&b.quads,geo::kView3D);
+            skin::PanelSolid(&b.quads,geo::kView3D);
         }
         const rm::Unit* u=Unit();
         if(!u){
@@ -384,8 +384,8 @@ private:
         roomdialog::UnitPlainName(u,name,ar::kTextMost);
         const int units=page_->Rows();
         if(units>1){
-            skin::Button(&b.quads,geo::kUnitPrev,false);
-            skin::Button(&b.quads,geo::kUnitNext,false);
+            skin::Pill(&b.quads,geo::kUnitPrev,uiskin::State::normal,false,hoverKnown_ && geo::kUnitPrev.Contains(hoverX_,hoverY_));
+            skin::Pill(&b.quads,geo::kUnitNext,uiskin::State::normal,false,hoverKnown_ && geo::kUnitNext.Contains(hoverX_,hoverY_));
             b.Say(L"\x25C0",(geo::kUnitPrev.x0+geo::kUnitPrev.x1)*0.5f,geo::kUnitPrev.y0+6,22,skin::kText,ar::Align::centre);
             b.Say(L"\x25B6",(geo::kUnitNext.x0+geo::kUnitNext.x1)*0.5f,geo::kUnitNext.y0+6,22,skin::kText,ar::Align::centre);
         }
@@ -401,14 +401,14 @@ private:
         if(e.online && e.rulesKnown && r.listed && !r.enabled)
             b.Say(hudtext::Tr(Tx::armoryUnitDisabled),x,145,20,kRuleOffColour,ar::Align::left,true,geo::kReset.x0-x-16);
         if(CanReset()){
-            skin::Button(&b.quads,geo::kReset,false);
+            skin::Pill(&b.quads,geo::kReset,uiskin::State::normal,false,hoverKnown_ && geo::kReset.Contains(hoverX_,hoverY_));
             b.Say(hudtext::Tr(Tx::spReset),(geo::kReset.x0+geo::kReset.x1)*0.5f,geo::kReset.y0+8,20,skin::kText,
                   ar::Align::centre,true,geo::kReset.W()-12);
         }
     }
     void DrawSquad(ar::Layer& b,const rm::Unit& u,int k) const noexcept {
         const skin::Rect s=geo::Squad(k);
-        skin::Panel(&b.quads,s);
+        skin::PanelSolid(&b.quads,s);
         wchar_t title[ar::kTextMost]{};
         detail::Put(title,hudtext::Tr(Tx::spSquadTab),k+1);
         const bool here=PreviewAt().item/rp::kSquadMost==k;
@@ -464,8 +464,8 @@ private:
         for(int c=0;c<rp::kCameraPresetCount;++c){
             const skin::Rect r=CamButton(c,geo::kHole);
             const bool at=c==vp_.CameraIndex();
-            skin::Tab(&b.quads,r,at);
-            b.Say(hudtext::Tr(kCams[c]),(r.x0+r.x1)*0.5f,r.y0+6,19,skin::TextOn(at),ar::Align::centre,false,r.W()-8);
+            skin::Pill(&b.quads,r,at,at,hoverKnown_ && r.Contains(hoverX_,hoverY_));
+            b.Say(hudtext::Tr(kCams[c]),(r.x0+r.x1)*0.5f,r.y0+6,17,skin::TextOn(at),ar::Align::centre,at,r.W()-8);
         }
         const rp::ViewCamera cam=vp_.Camera();
         const ar::Pos p=PreviewAt();
@@ -485,7 +485,7 @@ private:
     }
     void DrawDetails(ar::Layer& b,const rm::Unit& u) const noexcept {
         const skin::Rect& d=geo::kDetails;
-        skin::Panel(&b.quads,d);
+        skin::PanelSolid(&b.quads,d);
         const float x=d.x0+24,w=d.W()-48;
         if(!OnSoldier()){
             b.Say(hudtext::Tr(Tx::armorySqPick),x,d.y0+24,22,skin::kTextDim,ar::Align::left,false,w);
@@ -495,11 +495,11 @@ private:
             b.Say(who,x,d.y0+16,26,skin::kText,ar::Align::left,true,w);
             // Quick [设为队长] & [全队同色] buttons
             const bool canPromote=(pos_.item%4)!=0;
-            skin::Button(&b.quads,geo::kBtnPromote,canPromote ? uiskin::State::normal : uiskin::State::disable);
+            skin::Pill(&b.quads,geo::kBtnPromote,canPromote ? uiskin::State::normal : uiskin::State::disable,false,canPromote && hoverKnown_ && geo::kBtnPromote.Contains(hoverX_,hoverY_));
             b.Say(L"\x2605 \x8BBE\x4E3A\x961F\x957F",(geo::kBtnPromote.x0+geo::kBtnPromote.x1)*0.5f,
                   geo::kBtnPromote.y0+7,18,canPromote ? skin::kText : skin::kTextDim,ar::Align::centre,true);
             const bool canSync=u.squad.count>1;
-            skin::Button(&b.quads,geo::kBtnSyncColor,canSync ? uiskin::State::normal : uiskin::State::disable);
+            skin::Pill(&b.quads,geo::kBtnSyncColor,canSync ? uiskin::State::normal : uiskin::State::disable,false,canSync && hoverKnown_ && geo::kBtnSyncColor.Contains(hoverX_,hoverY_));
             b.Say(L"\x5168\x961F\x5E94\x7528\x6B64\x914D\x8272",(geo::kBtnSyncColor.x0+geo::kBtnSyncColor.x1)*0.5f,
                   geo::kBtnSyncColor.y0+7,18,canSync ? skin::kText : skin::kTextDim,ar::Align::centre,true);
 

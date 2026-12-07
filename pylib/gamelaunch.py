@@ -83,7 +83,13 @@ def pending_steam_launch(log: str, app: int = APP_ID) -> str | None:
         m = ACTION.search(line)
         if m and int(m[1]) == app:
             actions.setdefault(m[2], []).append(line.strip())
-    for action, lines in actions.items():
+    items = list(actions.items())
+    # A later Completed action for the same app proves any earlier incomplete action was already cleared by Steam.
+    last_completed = -1
+    for idx, (_, lines) in enumerate(items):
+        if any('changed task to Completed' in line for line in lines):
+            last_completed = idx
+    for action, lines in items[last_completed + 1:]:
         if any(done in line for line in lines for done in ACTION_DONE):
             continue
         last = lines[-1]

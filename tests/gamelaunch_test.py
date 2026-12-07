@@ -78,6 +78,10 @@ class SteamLogTest(unittest.TestCase):
         other = [action(9, 'LaunchApp waiting for user response to SynchronizingCloud "syncfailed"', app=570)]
         self.assertIsNone(gamelaunch.pending_steam_launch('\n'.join(other)))
         self.assertIsNone(gamelaunch.pending_steam_launch('\n'.join(HUNG + [SESSION] + COMPLETED)))
+
+    def test_incomplete_action_superseded_by_later_completed_action_does_not_block(self):
+        stale = [action(2, 'LaunchApp changed task to CheckShaderDepotManifest with ""')]
+        self.assertIsNone(gamelaunch.pending_steam_launch('\n'.join(stale + COMPLETED)))
         self.assertIsNotNone(gamelaunch.pending_steam_launch('\n'.join([SESSION] + HUNG)))
 
 

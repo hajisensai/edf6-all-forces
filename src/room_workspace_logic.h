@@ -308,7 +308,7 @@ public:
             Caps(L"切换工作台",L"LB",L"RB",L"Q",L"E"),
             Caps(offline ? L"粘贴房间码加入" : L"操作 / 聊天",L"A",nullptr,L"Enter",nullptr),
             Caps(L"方案管理",L"Y",nullptr,L"F",nullptr),
-            Caps(L"复制 / 粘贴房间码",nullptr,nullptr,L"Ctrl+Shift+C/V",nullptr),
+            Caps(L"复制 / 粘贴房间码",nullptr,nullptr,L"Ctrl+Shift+C",L"V"),
             Caps(L"关闭终端",L"B",nullptr,L"Esc",nullptr,true),
         };
         int n=0;
@@ -319,27 +319,27 @@ public:
     void Build(Layer* base) const noexcept override {
         Layer& b=*base;
         if(!data_ || !data_->online){
-            skin::Panel(&b.quads,geo::kOfflineCard);
+            skin::PanelSolid(&b.quads,geo::kOfflineCard);
             b.Say(L"离线总部 · 快速加入联机房间",960,300,32,skin::kText,Align::centre,true,780);
             b.SayWrapped(L"无需退出整备，直接粘贴房间邀请码（AF42-...）、直连码（AFD42-...）或 Steam 邀请链接即可一键进房。"
                          L"版本、任务包与地形破坏数据将在进房前自动校验。",
                          600,360,22,skin::kTextDim,720,30,3);
-            skin::Button(&b.quads,geo::kOfflinePaste,uiskin::State::focus);
+            skin::Pill(&b.quads,geo::kOfflinePaste,uiskin::State::focus,true);
             b.Say(L"粘贴房间码 / 直连码加入 (Ctrl+Shift+V)",960,468,26,skin::kText,Align::centre,true,450);
             return;
         }
         const Data& d=*data_;
         // ---- Left column: Room header + Share/Join + Scrollable 64-member list ----
-        skin::Panel(&b.quads,geo::kLeftPanel);
+        skin::PanelSolid(&b.quads,geo::kLeftPanel);
         const wchar_t* rname=d.roomName[0] ? d.roomName : L"联机作战房间";
         b.Say(rname,64,122,26,skin::kText,Align::left,true,460);
         wchar_t meta[kTextMost]{};
         _snwprintf_s(meta,_TRUNCATE,L"协议 AF v%d · %ls%ls",d.protocol,d.packName[0] ? d.packName : L"EDF6",
                      d.hasPassword ? L" · 有密码" : L"");
         b.Say(meta,64,158,19,skin::kTextDim,Align::left,false,460);
-        skin::Button(&b.quads,geo::kBtnCopy,uiskin::State::focus);
+        skin::Pill(&b.quads,geo::kBtnCopy,uiskin::State::focus,true);
         b.Say(L"复制邀请/直连码",(geo::kBtnCopy.x0+geo::kBtnCopy.x1)/2,geo::kBtnCopy.y0+8,19,skin::kText,Align::centre,true,210);
-        skin::Button(&b.quads,geo::kBtnPaste,uiskin::State::normal);
+        skin::Pill(&b.quads,geo::kBtnPaste,uiskin::State::normal);
         b.Say(L"粘贴码进其他房",(geo::kBtnPaste.x0+geo::kBtnPaste.x1)/2,geo::kBtnPaste.y0+8,19,skin::kText,Align::centre,false,210);
         if(d.panel){
             b.Say(d.panel->membersHead,64,246,22,skin::kText,Align::left,true,460);
@@ -359,7 +359,7 @@ public:
                 b.Say(r.detail,rc.x0+38,rc.y0+38,18,r.dot==rv::Dot::warn ? kStatusWarn : skin::kTextDim,Align::left,false,textW);
                 if(d.host && d.kickReady && !r.self){
                     const skin::Rect kb=geo::KickBtn(v);
-                    skin::Button(&b.quads,kb,uiskin::State::normal);
+                    skin::Pill(&b.quads,kb,uiskin::State::normal);
                     b.Say(L"踢出",(kb.x0+kb.x1)/2,kb.y0+7,18,kStatusWarn,Align::centre,true,64);
                 }
             }
@@ -368,27 +368,27 @@ public:
         }
 
         // ---- Center column: Mission card + Inline PvP + Full Wrapped Host Rules ----
-        skin::Panel(&b.quads,geo::kMissionCard);
+        skin::PanelSolid(&b.quads,geo::kMissionCard);
         b.Say(L"当前任务",580,120,18,skin::kTextDim,Align::left,false,420);
         b.Say(d.missionTitle[0] ? d.missionTitle : L"（未选择任务）",580,144,26,skin::kText,Align::left,true,460);
         wchar_t mSub[kTextMost]{};
         _snwprintf_s(mSub,_TRUNCATE,L"%ls%ls%ls",d.missionDifficulty,
                      d.armorLimit ? L" · 护甲限制" : L"",d.weaponLimit ? L" · 武器限制" : L"");
         b.Say(mSub,580,180,18,skin::kTextDim,Align::left,false,320);
-        skin::Button(&b.quads,geo::kBtnMap,uiskin::State::focus);
+        skin::Pill(&b.quads,geo::kBtnMap,uiskin::State::focus,true);
         b.Say(d.host ? L"去地图换关 \x25B6" : L"在地图查看 \x25B6",(geo::kBtnMap.x0+geo::kBtnMap.x1)/2,geo::kBtnMap.y0+8,20,skin::kText,Align::centre,true,190);
         if(d.host){
-            skin::Button(&b.quads,geo::kBtnSettings,uiskin::State::normal);
+            skin::Pill(&b.quads,geo::kBtnSettings,uiskin::State::normal);
             b.Say(L"房间设置",(geo::kBtnSettings.x0+geo::kBtnSettings.x1)/2,geo::kBtnSettings.y0+7,18,skin::kText,Align::centre,false,150);
-            skin::Button(&b.quads,geo::kBtnPack,uiskin::State::normal);
+            skin::Pill(&b.quads,geo::kBtnPack,uiskin::State::normal);
             b.Say(L"切换任务包",(geo::kBtnPack.x0+geo::kBtnPack.x1)/2,geo::kBtnPack.y0+7,18,skin::kText,Align::centre,false,150);
         }
 
         // Inline PvP Panel
-        skin::Panel(&b.quads,geo::kPvpCard);
+        skin::PanelSolid(&b.quads,geo::kPvpCard);
         b.Say(L"对战模式 (PvP)",580,256,24,skin::kText,Align::left,true,300);
         if(d.host){
-            skin::Button(&b.quads,geo::kBtnPvpToggle,d.pvp.settings.enabled ? uiskin::State::press : uiskin::State::normal);
+            skin::Pill(&b.quads,geo::kBtnPvpToggle,d.pvp.settings.enabled ? uiskin::State::press : uiskin::State::normal,d.pvp.settings.enabled);
             b.Say(d.pvp.settings.enabled ? L"对战：已开启" : L"对战：已关闭",
                   (geo::kBtnPvpToggle.x0+geo::kBtnPvpToggle.x1)/2,geo::kBtnPvpToggle.y0+8,19,skin::kText,Align::centre,true,160);
         }else{
@@ -398,14 +398,14 @@ public:
             for(int i=0;i<pm::kPresetCount;++i){
                 const skin::Rect pr=geo::PvpPresetBtn(i);
                 const bool on=d.pvp.settings.relations.preset==static_cast<std::uint8_t>(i);
-                skin::Button(&b.quads,pr,on ? uiskin::State::focus : uiskin::State::normal);
+                skin::Pill(&b.quads,pr,on ? uiskin::State::focus : uiskin::State::normal,on);
                 b.Say(hudtext::Tr(roompvp::PresetText(i)),(pr.x0+pr.x1)/2,pr.y0+7,17,skin::TextOn(on),Align::centre,on,pr.W()-8);
             }
             b.Say(L"我的阵营",580,354,18,skin::kTextDim,Align::left,false,200);
             for(int f=0;f<pm::kFactionCount;++f){
                 const skin::Rect fr=geo::PvpFactionBtn(f);
                 const bool on=d.pvp.mine.faction==static_cast<std::uint8_t>(f);
-                skin::Button(&b.quads,fr,on ? uiskin::State::focus : uiskin::State::normal);
+                skin::Pill(&b.quads,fr,on ? uiskin::State::focus : uiskin::State::normal,on);
                 b.quads.Box(skin::Rect{fr.x0+2,fr.y0+2,fr.x0+7,fr.y1-2},pm::kFactions[f].color);
                 b.Say(hudtext::Tr(roompvp::FactionText(f)),(fr.x0+fr.x1)/2+2,fr.y0+7,16,skin::TextOn(on),Align::centre,on,fr.W()-10);
             }
@@ -414,11 +414,11 @@ public:
                 const skin::Rect rr=geo::PvpRoleBtn(r);
                 const bool ok=pm::RoleAllowed(d.pvp.mine.faction,r);
                 const bool on=d.pvp.mine.role==static_cast<std::uint8_t>(r);
-                skin::Button(&b.quads,rr,!ok ? uiskin::State::disable : on ? uiskin::State::focus : uiskin::State::normal);
+                skin::Pill(&b.quads,rr,!ok ? uiskin::State::disable : on ? uiskin::State::focus : uiskin::State::normal,on);
                 b.Say(hudtext::Tr(roompvp::RoleText(r)),(rr.x0+rr.x1)/2,rr.y0+7,18,ok ? skin::TextOn(on) : skin::kTextDim,Align::centre,on,rr.W()-8);
             }
             if(d.pvp.mine.role==static_cast<std::uint8_t>(pm::Role::unit)){
-                skin::Button(&b.quads,geo::kBtnPvpUnit,uiskin::State::focus);
+                skin::Pill(&b.quads,geo::kBtnPvpUnit,uiskin::State::focus,true);
                 b.Say(roompvp::UnitText(d.pvp.mine),(geo::kBtnPvpUnit.x0+geo::kBtnPvpUnit.x1)/2,geo::kBtnPvpUnit.y0+7,18,skin::kText,Align::centre,true,geo::kBtnPvpUnit.W()-12);
             }
             if(d.pvp.settings.relations.preset==static_cast<std::uint8_t>(pm::Preset::custom)){
@@ -449,7 +449,7 @@ public:
         }
 
         // Full Wrapped Host Rules Panel (never truncated at 64 chars!)
-        skin::Panel(&b.quads,geo::kRulesCard);
+        skin::PanelSolid(&b.quads,geo::kRulesCard);
         if(d.panel){
             b.Say(d.panel->rulesHead,580,770,22,skin::kText,Align::left,true,680);
             b.SayWrapped(d.panel->rules,580,804,19,skin::kText,680,25,5);
@@ -457,7 +457,7 @@ public:
         }
 
         // ---- Right column: Start Gate + Room Preset Share + Native Chat & Leave ----
-        skin::Panel(&b.quads,geo::kStartCard);
+        skin::PanelSolid(&b.quads,geo::kStartCard);
         if(d.panel){
             b.Say(d.panel->startHead,1320,122,22,skin::kText,Align::left,true,530);
             b.SayWrapped(d.panel->startRule,1320,152,17,skin::kTextDim,530,22,2);
@@ -469,25 +469,25 @@ public:
             }
         }
 
-        skin::Panel(&b.quads,geo::kShareCard);
+        skin::PanelSolid(&b.quads,geo::kShareCard);
         b.Say(L"房间方案互传",1320,388,22,skin::kText,Align::left,true,530);
         if(d.hasRoomOffer){
             wchar_t offerLine[kTextMost]{};
             _snwprintf_s(offerLine,_TRUNCATE,L"队友分享了方案：%ls",d.roomOfferName[0] ? d.roomOfferName : L"（未命名）");
             b.Say(offerLine,1320,418,18,rv::kDotReady,Align::left,true,530);
-            skin::Button(&b.quads,geo::kBtnAcceptOffer,uiskin::State::focus);
+            skin::Pill(&b.quads,geo::kBtnAcceptOffer,uiskin::State::focus,true);
             b.Say(L"收下并新增到我的方案",(geo::kBtnAcceptOffer.x0+geo::kBtnAcceptOffer.x1)/2,geo::kBtnAcceptOffer.y0+7,18,skin::kText,Align::centre,true,500);
         }else{
             b.Say(L"暂无队友分享新方案",1320,432,18,skin::kTextDim,Align::left,false,530);
         }
-        skin::Button(&b.quads,geo::kBtnSharePreset,uiskin::State::normal);
+        skin::Pill(&b.quads,geo::kBtnSharePreset,uiskin::State::normal);
         b.Say(L"分享当前方案给全房队友",(geo::kBtnSharePreset.x0+geo::kBtnSharePreset.x1)/2,geo::kBtnSharePreset.y0+6,18,skin::kText,Align::centre,false,500);
 
         // Native Room Chat + Leave Room
-        skin::Panel(&b.quads,geo::kChatCard);
+        skin::PanelSolid(&b.quads,geo::kChatCard);
         b.Say(L"房间聊天（原生同步）",1320,564,22,skin::kText,Align::left,true,380);
         if(d.leaveReady){
-            skin::Button(&b.quads,geo::kBtnLeave,uiskin::State::normal);
+            skin::Pill(&b.quads,geo::kBtnLeave,uiskin::State::normal);
             b.Say(L"退出房间",(geo::kBtnLeave.x0+geo::kBtnLeave.x1)/2,geo::kBtnLeave.y0+5,18,kStatusWarn,Align::centre,true,110);
         }
         float cy=604;
@@ -515,7 +515,7 @@ public:
             b.Say(d.chatReady ? L"点击输入聊天内容，回车直接发送…" : L"聊天接口未就绪",
                   geo::kChatInput.x0+12,geo::kChatInput.y0+10,18,skin::kTextDim,Align::left,false,geo::kChatInput.W()-24);
         }
-        skin::Button(&b.quads,geo::kBtnSendChat,typingChat_ ? uiskin::State::focus : uiskin::State::normal);
+        skin::Pill(&b.quads,geo::kBtnSendChat,typingChat_ ? uiskin::State::focus : uiskin::State::normal,typingChat_);
         b.Say(L"发送",(geo::kBtnSendChat.x0+geo::kBtnSendChat.x1)/2,geo::kBtnSendChat.y0+9,19,skin::kText,Align::centre,true,76);
     }
 
