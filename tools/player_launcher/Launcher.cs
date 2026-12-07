@@ -13,6 +13,9 @@ internal sealed class Launcher : Form {
     [DllImport("user32.dll")]
     private static extern bool SetProcessDPIAware();
 
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
     // EDF 6 Tactical HUD palette
     private static readonly Color BgCanvas = Color.FromArgb(9, 14, 21);
     private static readonly Color BgHeader = Color.FromArgb(13, 21, 32);
@@ -62,8 +65,9 @@ internal sealed class Launcher : Form {
     // Interactive regions in client coordinates
     private Rectangle headerRect;
     private Rectangle langBtnRect;
-    private Rectangle minBtnRect;
-    private Rectangle closeBtnRect;
+    private Rectangle langMenuRect;
+    private Rectangle langItemZhRect;
+    private Rectangle langItemEnRect;
     private Rectangle stableCardRect;
     private Rectangle debugCardRect;
     private Rectangle storageBarRect;
@@ -77,8 +81,7 @@ internal sealed class Launcher : Form {
     private Rectangle primaryBtnRect;
 
     private string hoveredId = "";
-    private bool dragging;
-    private Point dragOrigin;
+    private bool langMenuOpen;
 
     private string T(string chinese, string english) { return zh ? chinese : english; }
 
@@ -104,8 +107,10 @@ internal sealed class Launcher : Form {
         }
         channel = store.SavedChannel();
 
-        Text = T("EDF6 全军出击 · 启动器", "EDF6 All Forces · Launcher");
-        FormBorderStyle = FormBorderStyle.None;
+        Text = T("EDF6 全军出击", "EDF6 All Forces");
+        FormBorderStyle = FormBorderStyle.Sizable;
+        MaximizeBox = true;
+        MinimizeBox = true;
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = BgCanvas;
         DoubleBuffered = true;
@@ -114,8 +119,21 @@ internal sealed class Launcher : Form {
         using (Graphics g = CreateGraphics()) {
             dpiScale = Math.Max(1f, g.DpiX / 96f);
         }
-        ClientSize = new Size(S(660), S(492));
+        MinimumSize = new Size(S(740), S(540));
+        ClientSize = new Size(S(960), S(620));
         ComputeLayout();
+
+        Resize += delegate {
+            langMenuOpen = false;
+            ComputeLayout();
+            Invalidate();
+        };
+        Deactivate += delegate {
+            if (langMenuOpen) {
+                langMenuOpen = false;
+                Invalidate();
+            }
+        };
 
         animTimer.Interval = 60;
         animTimer.Tick += delegate {
@@ -130,44 +148,66 @@ internal sealed class Launcher : Form {
         FormClosed += delegate { animTimer.Dispose(); };
     }
 
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        try {
+            int dark = 1;
+            if (DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)) != 0) {
+                DwmSetWindowAttribute(Handle, 19, ref dark, sizeof(int));
+            }
+        } catch (Exception) { }
+    }
+
     private int S(int px) { return (int)Math.Round(px * dpiScale); }
 
     private void ComputeLayout() {
         int w = ClientSize.Width;
         int h = ClientSize.Height;
-        int pad = S(22);
+        int pad = S(24);
+        int contentW = Math.Min(w - pad * 2, S(1040));
+        int left = (w - contentW) / 2;
+        int right = left + contentW;
 
-        headerRect = new Rectangle(0, 0, w, S(58));
-        closeBtnRect = new Rectangle(w - S(42), S(12), S(32), S(32));
-        minBtnRect = new Rectangle(w - S(78), S(12), S(32), S(32));
-        langBtnRect = new Rectangle(w - S(142), S(15), S(56), S(26));
+        headerRect = new Rectangle(0, 0, w, S(64));
+        int langW = S(108);
+        int langH = S(30);
+        langBtnRect = new Rectangle(right - langW, S(17), langW, langH);
+        int itemH = S(30);
+        langMenuRect = new Rectangle(langBtnRect.X, langBtnRect.Bottom + S(4), langBtnRect.Width, itemH * 2 + S(4));
+        langItemZhRect = new Rectangle(langMenuRect.X + S(2), langMenuRect.Y + S(2), langMenuRect.Width - S(4), itemH);
+        langItemEnRect = new Rectangle(langMenuRect.X + S(2), langItemZhRect.Bottom, langMenuRect.Width - S(4), itemH);
 
-        int cardTop = S(76);
-        int cardGap = S(14);
-        int cardW = (w - pad * 2 - cardGap) / 2;
-        int cardH = S(84);
-        stableCardRect = new Rectangle(pad, cardTop, cardW, cardH);
-        debugCardRect = new Rectangle(pad + cardW + cardGap, cardTop, cardW, cardH);
+        int cardTop = headerRect.Bottom + S(20);
+        int cardGap = S(16);
+        int cardW = (contentW - cardGap) / 2;
+        int cardH = S(92);
+        stableCardRect = new Rectangle(left, cardTop, cardW, cardH);
+        debugCardRect = new Rectangle(left + cardW + cardGap, cardTop, cardW, cardH);
 
-        storageBarRect = new Rectangle(pad, cardTop + cardH + S(14), w - pad * 2, S(52));
-        int dirBtnH = S(28);
+        storageBarRect = new Rectangle(left, cardTop + cardH + S(16), contentW, S(56));
+        int dirBtnH = S(30);
         int dirBtnY = storageBarRect.Y + (storageBarRect.Height - dirBtnH) / 2;
-        int changeW = S(86);
-        int openW = S(56);
-        changeDirBtnRect = new Rectangle(storageBarRect.Right - S(12) - changeW, dirBtnY, changeW, dirBtnH);
+        int changeW = S(92);
+        int openW = S(62);
+        changeDirBtnRect = new Rectangle(storageBarRect.Right - S(14) - changeW, dirBtnY, changeW, dirBtnH);
         openDirBtnRect = new Rectangle(changeDirBtnRect.Left - S(8) - openW, dirBtnY, openW, dirBtnH);
 
-        telemetryRect = new Rectangle(pad, storageBarRect.Bottom + S(14), w - pad * 2, S(118));
-        progressRect = new Rectangle(pad, telemetryRect.Bottom + S(14), w - pad * 2, S(42));
+        int footH = S(64);
+        int footY = Math.Max(storageBarRect.Bottom + S(200), h - footH);
+        int progressH = S(44);
+        int progressY = footY - S(18) - progressH;
+        int teleTop = storageBarRect.Bottom + S(16);
+        int teleH = Math.Max(S(118), progressY - S(16) - teleTop);
+        telemetryRect = new Rectangle(left, teleTop, contentW, teleH);
+        progressRect = new Rectangle(left, progressY, contentW, progressH);
 
-        int footY = h - S(58);
-        manualLinkRect = new Rectangle(pad, footY + S(10), S(104), S(28));
-        refreshLinkRect = new Rectangle(pad + S(112), footY + S(10), S(86), S(28));
+        manualLinkRect = new Rectangle(left, footY + S(10), S(116), S(28));
+        refreshLinkRect = new Rectangle(left + S(124), footY + S(10), S(96), S(28));
 
-        int primaryW = S(184);
-        int secondaryW = S(144);
-        primaryBtnRect = new Rectangle(w - pad - primaryW, footY + S(2), primaryW, S(40));
-        secondaryBtnRect = new Rectangle(primaryBtnRect.Left - S(10) - secondaryW, footY + S(2), secondaryW, S(40));
+        int primaryW = S(196);
+        int secondaryW = S(150);
+        primaryBtnRect = new Rectangle(right - primaryW, footY + S(2), primaryW, S(42));
+        secondaryBtnRect = new Rectangle(primaryBtnRect.Left - S(12) - secondaryW, footY + S(2), secondaryW, S(42));
     }
 
     private bool ShowSecondaryButton() {
@@ -232,7 +272,7 @@ internal sealed class Launcher : Form {
         }
         store.SaveChannel(targetChannel);
         InstallerStore activeStore = store;
-        Text = T("EDF6 全军出击 · 启动器", "EDF6 All Forces · Launcher");
+        Text = T("EDF6 全军出击", "EDF6 All Forces");
         Invalidate();
 
         ThreadPool.QueueUserWorkItem(delegate {
@@ -317,6 +357,7 @@ internal sealed class Launcher : Form {
     private void LaunchLocal(Installation target, ReleaseChannel targetChannel) {
         if (target == null) return;
         try {
+            Environment.SetEnvironmentVariable("EDF6_SETUP_LANG", zh ? "zh" : "en");
             store.StartForChannel(target, targetChannel);
             Close();
         } catch (Exception ex) {
@@ -353,6 +394,7 @@ internal sealed class Launcher : Form {
                         statusText = T("校验通过，正在解压安装器与模型资产…", "Verified. Extracting installer and assets…");
                     }
                 });
+                Environment.SetEnvironmentVariable("EDF6_SETUP_LANG", zh ? "zh" : "en");
                 activeStore.StartForChannel(next, targetChannel);
                 try { activeStore.ActivateForChannel(next, targetChannel); }
                 catch (IOException) { }
@@ -424,8 +466,12 @@ internal sealed class Launcher : Form {
     // ------------------------------------------------------------------ Input
 
     private string HitTest(Point p) {
-        if (closeBtnRect.Contains(p)) return "close";
-        if (minBtnRect.Contains(p)) return "min";
+        if (langMenuOpen) {
+            if (langItemZhRect.Contains(p)) return "lang_zh";
+            if (langItemEnRect.Contains(p)) return "lang_en";
+            if (langBtnRect.Contains(p)) return "lang";
+            return "";
+        }
         if (langBtnRect.Contains(p)) return "lang";
         if (!IsBusy && stableCardRect.Contains(p)) return "stable";
         if (!IsBusy && debugCardRect.Contains(p)) return "debug";
@@ -440,11 +486,6 @@ internal sealed class Launcher : Form {
 
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
-        if (dragging) {
-            Point cur = PointToScreen(e.Location);
-            Location = new Point(cur.X - dragOrigin.X, cur.Y - dragOrigin.Y);
-            return;
-        }
         string hit = HitTest(e.Location);
         if (hit != hoveredId) {
             hoveredId = hit;
@@ -462,24 +503,32 @@ internal sealed class Launcher : Form {
         }
     }
 
+    private void SelectLanguage(bool chinese) {
+        langMenuOpen = false;
+        if (zh == chinese) {
+            Invalidate();
+            return;
+        }
+        zh = chinese;
+        Text = T("EDF6 全军出击", "EDF6 All Forces");
+        if (!IsBusy) BeginCheck(channel);
+        else Invalidate();
+    }
+
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
         if (e.Button != MouseButtons.Left) return;
         string hit = HitTest(e.Location);
-        if (hit.Length == 0 && headerRect.Contains(e.Location)) {
-            dragging = true;
-            dragOrigin = e.Location;
+        if (langMenuOpen) {
+            if (hit == "lang_zh") { SelectLanguage(true); return; }
+            if (hit == "lang_en") { SelectLanguage(false); return; }
+            langMenuOpen = false;
+            Invalidate();
             return;
         }
-        if (hit == "close") {
-            if (!IsBusy) Close();
-        } else if (hit == "min") {
-            WindowState = FormWindowState.Minimized;
-        } else if (hit == "lang") {
-            zh = !zh;
-            Text = T("EDF6 全军出击 · 启动器", "EDF6 All Forces · Launcher");
-            if (!IsBusy) BeginCheck(channel);
-            else Invalidate();
+        if (hit == "lang") {
+            langMenuOpen = true;
+            Invalidate();
         } else if (hit == "stable" && channel != ReleaseChannel.Stable) {
             BeginCheck(ReleaseChannel.Stable);
         } else if (hit == "debug" && channel != ReleaseChannel.Debug) {
@@ -502,15 +551,13 @@ internal sealed class Launcher : Form {
         }
     }
 
-    protected override void OnMouseUp(MouseEventArgs e) {
-        base.OnMouseUp(e);
-        dragging = false;
-    }
-
     protected override void OnKeyDown(KeyEventArgs e) {
         base.OnKeyDown(e);
-        if (e.KeyCode == Keys.Escape && !IsBusy) Close();
-        else if (e.KeyCode == Keys.Enter && PrimaryEnabled()) BeginPrimaryAction();
+        if (e.KeyCode == Keys.Escape) {
+            if (langMenuOpen) { langMenuOpen = false; Invalidate(); }
+        } else if (e.KeyCode == Keys.Enter && !langMenuOpen && PrimaryEnabled()) {
+            BeginPrimaryAction();
+        }
     }
 
     // ------------------------------------------------------------------ Rendering (EDF 6 Tactical HUD)
@@ -534,24 +581,39 @@ internal sealed class Launcher : Form {
             for (int y = headerRect.Bottom + step; y < h; y += step) g.DrawLine(gridPen, 0, y, w, y);
         }
 
-        // 2. Top header bar
+        // 2. Top header bar (unified with installer_page)
         using (var hb = new SolidBrush(BgHeader)) g.FillRectangle(hb, headerRect);
-        using (var stripe = new SolidBrush(accent)) g.FillRectangle(stripe, 0, 0, w, S(3));
+        using (var stripe = new LinearGradientBrush(new Rectangle(0, 0, Math.Max(1, w), S(3)), accent, StableGreen, 0f)) {
+            g.FillRectangle(stripe, 0, 0, w, S(3));
+        }
         using (var hLine = new Pen(BorderDim, 1f)) g.DrawLine(hLine, 0, headerRect.Bottom, w, headerRect.Bottom);
 
-        DrawEdfEmblem(g, new Rectangle(S(20), S(13), S(32), S(32)), accent);
+        int brandLeft = stableCardRect.Left;
+        DrawEdfEmblem(g, new Rectangle(brandLeft, S(15), S(34), S(34)), accent);
         using (var titleFont = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Bold))
-        using (var subFont = new Font("Consolas", 7.8f, FontStyle.Regular))
+        using (var badgeFont = new Font("Consolas", 8f, FontStyle.Bold))
+        using (var subFont = new Font("Consolas", 8f, FontStyle.Regular))
         using (var tb = new SolidBrush(InkPrimary))
         using (var sb = new SolidBrush(accent)) {
-            g.DrawString(T("EDF6 // 全军出击", "EDF6 // ALL FORCES"), titleFont, tb, S(62), S(12));
-            g.DrawString(T("地球防卫军 6  ·  战术部署启动器", "EARTH DEFENSE FORCE 6  ·  TACTICAL DEPLOYMENT LAUNCHER"), subFont, sb, S(63), S(35));
+            string title = T("EDF6 全军出击", "EDF6 All Forces");
+            int tx = brandLeft + S(44);
+            g.DrawString(title, titleFont, tb, tx, S(13));
+            SizeF titleSz = g.MeasureString(title, titleFont);
+            string chanBadge = channel == ReleaseChannel.Debug ? T("测试版", "DEBUG") : T("正式版", "STABLE");
+            SizeF badgeSz = g.MeasureString(chanBadge, badgeFont);
+            var badgeRect = new RectangleF(tx + titleSz.Width + S(6), S(15), badgeSz.Width + S(12), S(20));
+            using (var bb = new SolidBrush(Color.FromArgb(38, accent)))
+            using (var bp = new Pen(accent, 1f))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
+                g.FillRectangle(bb, badgeRect);
+                g.DrawRectangle(bp, badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height);
+                g.DrawString(chanBadge, badgeFont, sb, badgeRect, sf);
+            }
+            g.DrawString(T("地球防卫军 6  ·  战术部署中心", "EARTH DEFENSE FORCE 6  ·  TACTICAL DEPLOYMENT CENTER"), subFont, sb, tx + S(1), S(39));
         }
 
-        // Header buttons (Lang, Min, Close)
-        DrawHeaderButton(g, langBtnRect, zh ? "EN" : "中文", hoveredId == "lang", false, true);
-        DrawHeaderButton(g, minBtnRect, "—", hoveredId == "min", false, false);
-        DrawHeaderButton(g, closeBtnRect, "×", hoveredId == "close", true, false);
+        // Top-right language dropdown trigger
+        DrawLangDropdown(g, langBtnRect, zh ? "简体中文" : "English", hoveredId == "lang" || langMenuOpen, accent);
 
         // 3. Channel Selector Cards
         DrawChannelCard(g, stableCardRect, ReleaseChannel.Stable,
@@ -584,11 +646,10 @@ internal sealed class Launcher : Form {
         DrawTacticalButton(g, primaryBtnRect, PrimaryLabel(),
             true, hoveredId == "primary", PrimaryEnabled(), accent);
 
-        // 7. Outer tactical frame & corner brackets
-        using (var framePen = new Pen(BorderDim, 1f)) {
-            g.DrawRectangle(framePen, 0, 0, w - 1, h - 1);
+        // 7. Language dropdown popup overlay (drawn last so it sits above cards)
+        if (langMenuOpen) {
+            DrawLangMenu(g, accent);
         }
-        DrawCornerBrackets(g, new Rectangle(2, 2, w - 5, h - 5), S(10), accent);
     }
 
     private void DrawEdfEmblem(Graphics g, Rectangle r, Color accent) {
@@ -620,18 +681,47 @@ internal sealed class Launcher : Form {
         }
     }
 
-    private void DrawHeaderButton(Graphics g, Rectangle r, string text, bool hover, bool danger, bool small) {
-        Color bg = hover ? (danger ? Color.FromArgb(180, 48, 48) : Color.FromArgb(30, 46, 68)) : Color.Transparent;
-        if (hover) {
-            using (var b = new SolidBrush(bg)) g.FillRectangle(b, r);
+    private void DrawLangDropdown(Graphics g, Rectangle r, string text, bool active, Color accent) {
+        using (var bg = new SolidBrush(active ? BgPanelHover : BgWell)) g.FillRectangle(bg, r);
+        using (var pen = new Pen(active ? accent : BorderMid, 1f)) g.DrawRectangle(pen, r);
+        using (var f = new Font("Microsoft YaHei UI", 8.6f, FontStyle.Regular))
+        using (var br = new SolidBrush(active ? InkPrimary : InkMuted))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center }) {
+            g.DrawString(text, f, br, new Rectangle(r.X + S(10), r.Y, r.Width - S(26), r.Height), sf);
         }
-        if (small) {
-            using (var p = new Pen(hover ? Accent : BorderDim, 1f)) g.DrawRectangle(p, r);
+        // Down caret
+        int cx = r.Right - S(13);
+        int cy = r.Y + r.Height / 2;
+        PointF[] arrow = langMenuOpen
+            ? new PointF[] { new PointF(cx - S(4), cy + S(2)), new PointF(cx + S(4), cy + S(2)), new PointF(cx, cy - S(3)) }
+            : new PointF[] { new PointF(cx - S(4), cy - S(2)), new PointF(cx + S(4), cy - S(2)), new PointF(cx, cy + S(3)) };
+        using (var ab = new SolidBrush(active ? accent : InkMuted)) g.FillPolygon(ab, arrow);
+    }
+
+    private void DrawLangMenu(Graphics g, Color accent) {
+        using (var shadow = new SolidBrush(Color.FromArgb(140, 0, 0, 0))) {
+            g.FillRectangle(shadow, langMenuRect.X + S(3), langMenuRect.Y + S(3), langMenuRect.Width, langMenuRect.Height);
         }
-        using (var f = new Font(small ? "Microsoft YaHei UI" : "Segoe UI", small ? 8.5f : 11f, FontStyle.Bold))
-        using (var br = new SolidBrush(hover ? Color.White : InkMuted))
-        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
-            g.DrawString(text, f, br, r, sf);
+        using (var bg = new SolidBrush(BgHeader)) g.FillRectangle(bg, langMenuRect);
+        using (var pen = new Pen(accent, 1f)) g.DrawRectangle(pen, langMenuRect);
+
+        DrawLangMenuItem(g, langItemZhRect, "简体中文", zh, hoveredId == "lang_zh", accent);
+        DrawLangMenuItem(g, langItemEnRect, "English", !zh, hoveredId == "lang_en", accent);
+    }
+
+    private void DrawLangMenuItem(Graphics g, Rectangle r, string text, bool selected, bool hover, Color accent) {
+        if (hover || selected) {
+            using (var bg = new SolidBrush(hover ? BgPanelHover : Color.FromArgb(24, accent))) {
+                g.FillRectangle(bg, r);
+            }
+        }
+        if (selected) {
+            using (var bar = new SolidBrush(accent)) g.FillRectangle(bar, r.X, r.Y + S(4), S(3), r.Height - S(8));
+        }
+        using (var f = new Font("Microsoft YaHei UI", 8.6f, selected ? FontStyle.Bold : FontStyle.Regular))
+        using (var br = new SolidBrush(selected ? accent : (hover ? InkPrimary : InkMuted)))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center }) {
+            g.DrawString(text, f, br, new Rectangle(r.X + S(10), r.Y, r.Width - S(14), r.Height), sf);
         }
     }
 

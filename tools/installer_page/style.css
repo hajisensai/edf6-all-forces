@@ -25,6 +25,7 @@
   --accent-glow: rgba(245, 166, 35, 0.34);
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body {
   font: 14px/1.5 "Microsoft YaHei UI", "Segoe UI", "Microsoft YaHei", sans-serif;
@@ -102,7 +103,17 @@ header {
   font-size: 12.5px;
 }
 .game-label { color: var(--muted); }
-.lang-btn { min-width: 66px; text-align: center; }
+.lang-select {
+  min-width: 108px;
+  padding: 6px 10px;
+  background: var(--well);
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
+  font-size: 13px;
+  cursor: pointer;
+}
+.lang-select:hover { border-color: var(--accent); }
+.lang-select option { background: var(--bg-header); color: var(--ink); }
 
 nav {
   display: flex;

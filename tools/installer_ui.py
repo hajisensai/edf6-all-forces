@@ -468,9 +468,31 @@ def _hide_console() -> None:
         pass
 
 
+def _apply_dark_titlebar() -> None:
+    """Use Windows 10/11 dark title bar on the pywebview window so its chrome matches the launcher."""
+    try:
+        from webview.platforms import winforms
+        instances = getattr(winforms.BrowserView, 'instances', None)
+        forms = instances.values() if isinstance(instances, dict) else (instances or ())
+        dwmapi = ctypes.windll.dwmapi
+        dark = ctypes.c_int(1)
+        for form in forms:
+            hwnd = int(form.Handle.ToInt64()) if hasattr(form, 'Handle') else 0
+            if hwnd:
+                if dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark)) != 0:
+                    dwmapi.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(dark), ctypes.sizeof(dark))
+    except Exception:
+        pass
+
+
 def run_window(argv: list[str], build: str = '') -> int | None:
     """The window, until it is closed (0); None when it cannot open (refuse said why): the console menu follows."""
+    had_lang_arg = any(a == '--lang' or a.startswith('--lang=') for a in argv)
     take_lang_arg(argv)
+    if not had_lang_arg:
+        env_lang = os.environ.get('EDF6_SETUP_LANG', '').strip().lower()
+        if env_lang in ('zh', 'en'):
+            set_lang(env_lang)
     if getattr(sys, 'frozen', False) and os.environ.get('EDF6_SETUP_MANAGED') != '1':
         try:
             newer = installer_update.installed(build, Path(sys.executable).resolve().parent)
@@ -494,11 +516,12 @@ def run_window(argv: list[str], build: str = '') -> int | None:
                   f'pywebview did not pick WebView2 ({getattr(winforms, "renderer", "?")})'))
         return None
     api = Api(build)
-    title = tr('EDF6 全军出击 安装器', 'EDF6 All Forces installer') + (f' {build}' if build else '')
+    title = tr('EDF6 全军出击', 'EDF6 All Forces') + (f' {build}' if build else '')
     window = webview.create_window(title, html=page_html(), js_api=api, width=1100, height=760, min_size=(820, 560))
     api._window = window
     window.events.closing += api._on_closing
     window.events.shown += _hide_console
+    window.events.shown += _apply_dark_titlebar
     webview.start(gui='edgechromium', private_mode=True)
     return 0
 
