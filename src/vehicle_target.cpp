@@ -309,15 +309,30 @@ void* TacticalPick(unsigned char* v) noexcept {
     return const_cast<unsigned char*>(pick);
 }
 
+struct SeatGunsCache {
+    const unsigned char* v=nullptr;
+    unsigned seat=0;
+    ULONGLONG frame=~0ull;
+    Guns guns{};
+};
+SeatGunsCache seatGunsCache{};
 }  // namespace
 
 // A gunner seat's say on a point (npcai.cpp NpcGunnersInput, the same rule as seat 0's here).
+// Caches ReadGuns per (vehicle, seat, GameFrame) so scanning N candidate enemies reads the seat's guns once per step.
 tactical::GunLay SeatLays(const unsigned char* v,unsigned seat,const float* p) noexcept {
+    const ULONGLONG now=GameFrame();
     __try {
-        Guns guns;ReadGuns(v,seat,guns);
-        const Verdict verdict=Judge(v,guns,p);
+        if(seatGunsCache.frame!=now || seatGunsCache.v!=v || seatGunsCache.seat!=seat) {
+            seatGunsCache.guns=Guns{};
+            ReadGuns(v,seat,seatGunsCache.guns);
+            seatGunsCache.v=v;
+            seatGunsCache.seat=seat;
+            seatGunsCache.frame=now;
+        }
+        const Verdict verdict=Judge(v,seatGunsCache.guns,p);
         return verdict.ok ? tactical::GunLay::ok : verdict.mountBlocked ? tactical::GunLay::mounts : tactical::GunLay::friends;
-    } __except(EXCEPTION_EXECUTE_HANDLER){return tactical::GunLay::ok;}
+    } __except(EXCEPTION_EXECUTE_HANDLER){seatGunsCache.frame=~0ull;return tactical::GunLay::ok;}
 }
 
 namespace {

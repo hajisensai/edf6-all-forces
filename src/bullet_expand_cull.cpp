@@ -110,7 +110,7 @@ struct Totals {
         lookups{0},misses{0},unbounded{0},walkTicks{0},boxTicks{0},outside{0},filtered{0},sampled{0},shadowed{0},mismatches{0},
         unreadDiffs{0},unarmed{0},rechecked{0},stale{0},settleSampled{0},settleShadowed{0},settleMismatches{0},spanShadowed{0},
         spanMismatches{0},rayShadowed{0},rayMismatches{0},unmatched{0},settleCalls{0},settles{0},flatHits{0},flatBuilds{0},
-        flatChanged{0},flatChecked{0},flatMismatches{0};
+        flatChanged{0},flatGroupCulled{0},flatChecked{0},flatMismatches{0};
     std::atomic<unsigned> unreadMask{0};
 } totals;
 std::atomic<unsigned> loggedMismatches{0},loggedUnread{0},loggedStale{0},loggedFlat{0};
@@ -128,7 +128,7 @@ void Flush(Stats& s) noexcept {
     add(totals.spanShadowed,s.spanShadowed);add(totals.spanMismatches,s.spanMismatches);
     add(totals.rayShadowed,s.rayShadowed);add(totals.rayMismatches,s.rayMismatches);add(totals.unmatched,s.unmatched);
     add(totals.flatHits,s.flatHits);add(totals.flatBuilds,s.flatBuilds);add(totals.flatChanged,s.flatChanged);
-    add(totals.flatChecked,s.flatChecked);add(totals.flatMismatches,s.flatMismatches);
+    add(totals.flatGroupCulled,s.flatGroupCulled);add(totals.flatChecked,s.flatChecked);add(totals.flatMismatches,s.flatMismatches);
     if(s.unreadMask)totals.unreadMask.fetch_or(s.unreadMask,std::memory_order_relaxed);
     s=Stats{};
 }
@@ -249,24 +249,27 @@ const FlatGroup* FlatOf(Thread& t,const Bodies& b,const unsigned char* group,uns
     ++s.flatBuilds;
     f.group=nullptr;
     try {
-        f.nodes.clear();f.bodies.clear();f.on.clear();f.ids.clear();
+        thread_local std::vector<FlatNode> recs;
+        thread_local std::vector<unsigned> ids;
         thread_local std::vector<float> boxes;
-        boxes.clear();
+        recs.clear();ids.clear();boxes.clear();
         for(const auto* node=Rd<const unsigned char*>(head,0);node!=head;node=Rd<const unsigned char*>(node,0)) {
             const auto* const body=Rd<const unsigned char*>(node,kNodeBody);
             const unsigned char on=node[kNodeOn];
-            f.nodes.push_back(node);f.bodies.push_back(body);f.on.push_back(on);
-            if(!on)continue;
-            const unsigned id=Rd<unsigned>(body,kBodyId);
-            const BoxEntry& e=BoxOf(t,b,id,gen);
-            f.ids.push_back(id);
-            boxes.insert(boxes.end(),{e.lo[0],e.lo[1],e.lo[2],e.hi[0],e.hi[1],e.hi[2]});
+            unsigned id=0;
+            if(on) {
+                id=Rd<unsigned>(body,kBodyId);
+                const BoxEntry& e=BoxOf(t,b,id,gen);
+                ids.push_back(id);
+                boxes.insert(boxes.end(),{e.lo[0],e.lo[1],e.lo[2],e.hi[0],e.hi[1],e.hi[2]});
+            }
+            recs.push_back({node,body,id,on,{}});
         }
-        f.Pack(boxes);
+        if(!f.Build(recs,ids,boxes))return nullptr;
     } catch(const std::bad_alloc&) {
         return nullptr;
     }
-    s.lookups+=f.ids.size();
+    s.lookups+=f.active;
     f.group=group;f.head=head;f.gen=gen;
     return &f;
 }
@@ -347,7 +350,9 @@ void __fastcall Expand(unsigned char* collector,const unsigned char* group,unsig
     if(const FlatGroup* const f=FlatOf(*t,c->bodies,group,gen)) {
         parts=f->active;
         if(parts)first=f->ids[0];
-        kept=f->Cut(c->sweep,out);
+        bool groupRejected=false;
+        kept=f->Cut(c->sweep,out,&groupRejected);
+        if(groupRejected)++s.flatGroupCulled;
     } else {
         Walk(group,[&](unsigned v) {
             if(!parts++)first=v;
@@ -793,7 +798,8 @@ void ReportBulletExpandCull(unsigned frames) noexcept {
         spanShadowed=take(totals.spanShadowed),spanMismatches=take(totals.spanMismatches),rayShadowed=take(totals.rayShadowed),
         rayMismatches=take(totals.rayMismatches),unmatched=take(totals.unmatched),settleCalls=take(totals.settleCalls),
         settles=take(totals.settles),flatHits=take(totals.flatHits),flatBuilds=take(totals.flatBuilds),
-        flatChanged=take(totals.flatChanged),flatChecked=take(totals.flatChecked),flatMismatches=take(totals.flatMismatches);
+        flatChanged=take(totals.flatChanged),flatGroupCulled=take(totals.flatGroupCulled),flatChecked=take(totals.flatChecked),
+        flatMismatches=take(totals.flatMismatches);
     const unsigned mask=totals.unreadMask.exchange(0,std::memory_order_relaxed);
     if(!counting || !Cfg().perfProbe || !(casts+outside+filtered))return;
     // TSC ticks to ms: the counter's rate since the install.
@@ -811,13 +817,13 @@ void ReportBulletExpandCull(unsigned frames) noexcept {
         "%llu filtered; shadow step 3 %llu checked (%llu with a settle since the cast: %llu mismatched), ray %llu checked "
         "(%llu mismatched), after a settle %llu checked (%llu mismatched), %llu mismatched in all, %llu lists not the record's, "
         "%llu with unread dwords differing (mask %08X); flat copies %.1f%% hits (%llu hits, %llu made, %llu of them the list "
-        "changed in the generation), %llu checked against the walk (%llu mismatched)",
+        "changed in the generation, %llu rejected by group box), %llu checked against the walk (%llu mismatched)",
         frames,casts,culling,blast,off,unarmed,sampled,settleSampled,walks,parts,kept,culled,
         parts ? 100.0*static_cast<double>(culled)/static_cast<double>(parts) : 0.0,keptOne,walkMs,walkMs/n,
         parts ? walkMs*1e6/static_cast<double>(parts) : 0.0,boxMs,lookups-(std::min)(lookups,misses),misses,unbounded,
         settleCalls,settles,rechecked,stale,outside,filtered,shadowed,spanShadowed,spanMismatches,rayShadowed,rayMismatches,
         settleShadowed,settleMismatches,mismatches,unmatched,unreadDiffs,mask,
         flatHits+flatBuilds ? 100.0*static_cast<double>(flatHits)/static_cast<double>(flatHits+flatBuilds) : 0.0,flatHits,
-        flatBuilds,flatChanged,flatChecked,flatMismatches);
+        flatBuilds,flatChanged,flatGroupCulled,flatChecked,flatMismatches);
 }
 }  // namespace crew

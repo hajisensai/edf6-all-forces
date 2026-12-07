@@ -222,9 +222,26 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
     const Path path=Judge(t,corners,n,ms);
     const int k=n>=2 ? NextCorner(corners,n,pos) : 0;
     const float left=n>=2 ? PathLeft(corners,n,pos,k) : flat;
+    // Track per-step navmesh walker count so high-load scenes can stagger HullClear object rays.
+    static ULONGLONG walkStep=~0ull;
+    static unsigned walksThisStep=0,prevWalks=0;
+    const ULONGLONG curStep=GameFrame();
+    if(curStep!=walkStep) {
+        prevWalks=walksThisStep;
+        walksThisStep=0;
+        walkStep=curStep;
+    }
+    ++walksThisStep;
+    ULONGLONG hullInterval=kHullEveryMs;
+    if(Cfg().npcAiStagger && prevWalks>32 && GridUntil(t)<=ms) {
+        // Scale from 100 ms up to 350 ms under heavy soldier counts, with per-soldier phase jitter to avoid bursts.
+        const ULONGLONG extra=prevWalks>256 ? 250ull : static_cast<ULONGLONG>(prevWalks-32)*250ull/224ull;
+        const ULONGLONG phase=(reinterpret_cast<std::uintptr_t>(h)>>5)&31ull;
+        hullInterval=kHullEveryMs+extra+phase;
+    }
     // The vehicles' bodies are not in the navmesh: the path ahead checked (every kHullEveryMs, while walking it or round
     // a vehicle; a stall's spell is the grid router's alone). Blocked, the grid router walks round until it is clear.
-    if(hull.clear && n>=2 && ms>=t.gridUntil && ms-t.hullAt>=kHullEveryMs) {
+    if(hull.clear && n>=2 && ms>=t.gridUntil && ms-t.hullAt>=hullInterval) {
         t.hullAt=ms;
         const int blocked=BlockedCorner(corners,n,pos,k,[&hull](const float* a,const float* b) noexcept {
             return hull.clear(hull.object,a,b);

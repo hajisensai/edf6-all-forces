@@ -90,6 +90,9 @@
     bool havokMultithread=true;     // the game's Havok worker pool processes the physics task queue (havok_mt.cpp); read at start only; on since the game tests (docs/havok-mt-re.md §13)
     int objectUpdateMT=1;           // slot5's bones-to-collision-proxy sync (0x6ED800) computed on worker threads, committed in registration order (object_update_mt.cpp); read at start only (docs/object-update-mt-re.md)
     bool expandCull=true;           // the bullets' broadphase group expansion (addBody 0x109DA0's walk) appends only the parts whose world box the sweep touches (bullet_expand_cull.cpp); read every cast (docs/bullet-expand-cull-re.md)
+    bool particleThrottle=true;     // high-load decimation and emitter cap for stock pure visual particles (ParticleObject / LineParticleObject; particle_throttle.cpp); read live
+    int particleSoftCap=600;        // visual particle objects per step above which updates decimate (2x/3x/4x stride); 0 disables decimation
+    int particleHardCap=1800;       // visual particle objects per step above which excess emitters stop emitting new particles; 0 disables hard cap
     int frameRateCap=170;           // ini FrameRateCap (frame_rate_logic.h FixCap): 170 shipped (the maintainer, 2026-11-27), 0 the game's 59.94 Hz, 1 the display's refresh rate, -1 no cap, 61..1000; read at start only (frame_rate.cpp, docs/unlimited-fps-re.md)
     bool frameRateFlip=false;       // ini FrameRateFlip (developer, not in the shipped ini): the flip swap chain, tearing, the waitable object (swap_flip.cpp); untested on the real game
     int maxFrameLatency=0;          // ini MaxFrameLatency: IDXGIDevice1::SetMaximumFrameLatency after the device init (frame_pacing.cpp); 0 leaves DXGI's 3; read at start only
@@ -475,6 +478,7 @@
     float npcFlankDeg=45.0f;        // ...their combat spot this many degrees off the player's own line to the target
     bool npcWeaponSwitch=true;      // ...they switch weapons for the target's range and kind
     int npcParallelThink=1;         // ...the soldiers' combat queries (target pick, line of sight, friends in the shot) worked out on worker threads, applied on the game thread (npcai.cpp, docs/npc-ai-design.md)
+    bool npcAiStagger=true;         // ...staggered gunner target re-pick and high-load hull-clear pacing to cut per-step AI and ray overhead (npcai.cpp); read live
     bool npcBackpack=true;          // ...a support soldier made with a backpack weapon uses it (npc_backpack.h, docs/npc-backpack-re.md)
     float npcEngageShare=0.85f;     // ...they fight at this share of their longest weapon's true reach (the stock: half, at least 25 m)
     bool npcEvade=true;             // ...crowded, they back off, side-step and roll
@@ -718,6 +722,9 @@
     n.havokMultithread=ReadBool(L"HavokMultithread",n.havokMultithread);
     n.objectUpdateMT=ReadInt(L"ObjectUpdateMT",static_cast<DWORD>(n.objectUpdateMT));
     n.expandCull=ReadBool(L"ExpandCull",n.expandCull);
+    n.particleThrottle=ReadBool(L"ParticleThrottle",n.particleThrottle);
+    n.particleSoftCap=ReadInt(L"ParticleSoftCap",static_cast<DWORD>(n.particleSoftCap));
+    n.particleHardCap=ReadInt(L"ParticleHardCap",static_cast<DWORD>(n.particleHardCap));
     n.frameRateFlip=ReadBool(L"FrameRateFlip",n.frameRateFlip);
     n.maxFrameLatency=ReadInt(L"MaxFrameLatency",static_cast<DWORD>(n.maxFrameLatency));
     n.splitMissileSurface=ReadBool(L"SplitMissileSurface",n.splitMissileSurface);
@@ -1048,6 +1055,7 @@
     n.npcFlankDeg=ReadFloat(L"NpcFlankDeg",n.npcFlankDeg);
     n.npcWeaponSwitch=ReadBool(L"NpcWeaponSwitch",n.npcWeaponSwitch);
     n.npcParallelThink=ReadInt(L"NpcParallelThink",static_cast<DWORD>(n.npcParallelThink));
+    n.npcAiStagger=ReadBool(L"NpcAiStagger",n.npcAiStagger);
     n.npcBackpack=ReadBool(L"NpcBackpack",n.npcBackpack);
     n.npcEngageShare=ReadFloat(L"NpcEngageShare",n.npcEngageShare);
     n.npcEvade=ReadBool(L"NpcEvade",n.npcEvade);
@@ -1225,6 +1233,8 @@
     n.ragdollQuality=static_cast<int>(FixInt("RagdollQuality",n.ragdollQuality,1,13));
     n.chassisQuality=static_cast<int>(FixInt("ChassisQuality",n.chassisQuality,1,13));
     n.objectUpdateMT=static_cast<int>(FixInt("ObjectUpdateMT",n.objectUpdateMT,0,1));
+    n.particleSoftCap=static_cast<int>(FixInt("ParticleSoftCap",n.particleSoftCap,0,20000));
+    n.particleHardCap=static_cast<int>(FixInt("ParticleHardCap",n.particleHardCap,0,50000));
     n.maxFrameLatency=static_cast<int>(FixInt("MaxFrameLatency",n.maxFrameLatency,0,3));
     Reset("StockMissileNav",n.stockMissileNav,2.0f,6.0f,3.0f);
     n.playerJetBoostKey=static_cast<int>(FixInt("PlayerJetBoostKey",n.playerJetBoostKey,0,254));

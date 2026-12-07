@@ -25,6 +25,15 @@ inline const void* zwVtables[2]={nullptr,nullptr};
 // Whether `vptr` is a new-class clone's main vtable: the plugin's soldier checks that compare an object's vptr with the four stock
 // soldier vtables (0x17CDF28 ...) must accept these too (an object's vptr is *(void**)object).
 inline bool IsZwVtable(const void* vptr) noexcept { return vptr && (vptr==zwVtables[0] || vptr==zwVtables[1]); }
+// Fast path for a known-live object (e.g. the game's own ThinkHook target): skips edf::Readable.
+inline int ZwTypeSelf(const void* object) noexcept {
+    if(!object)return -1;
+    const void* const vptr=*static_cast<const void* const*>(object);
+    if(!vptr)return -1;
+    if(vptr==zwVtables[0])return 4;
+    if(vptr==zwVtables[1])return 5;
+    return -1;
+}
 // The plugin's own state of a new-class object: one pointer the class's behaviour owns, released by `release` when the object is
 // destroyed (or replaced by another SetExtension). False when `object` is no new-class object.
 using ReleaseFn=void(*)(void*) noexcept;
