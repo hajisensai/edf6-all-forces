@@ -38,7 +38,9 @@ body {
   color: var(--ink);
   display: flex;
   flex-direction: column;
+  border: 1px solid var(--line);
 }
+body.maximized { border: 0; }
 .top-accent {
   height: 3px;
   background: linear-gradient(90deg, var(--accent), var(--ok) 65%, transparent);
@@ -114,6 +116,35 @@ header {
 }
 .lang-select:hover { border-color: var(--accent); }
 .lang-select option { background: var(--bg-header); color: var(--ink); }
+
+.win-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  margin-left: 4px;
+}
+.win-btn {
+  width: 36px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+}
+.win-btn svg { stroke: currentColor; stroke-width: 1.5; }
+.win-btn:hover:not(:disabled) {
+  background: var(--card-hover);
+  color: var(--ink);
+  filter: none;
+}
+.win-btn.close:hover:not(:disabled) {
+  background: #cd3434;
+  color: #ffffff;
+}
 
 nav {
   display: flex;

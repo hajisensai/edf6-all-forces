@@ -211,6 +211,7 @@ class Api:
         self._game: str | None = None
         self._feedback: testhub.Feedback | None = None
         self._window: Any = None
+        self._maximized = False
         self._close_blocked = False
         self._release: installer_update.Release | None = None
         self._updating = False
@@ -244,6 +245,29 @@ class Api:
 
     def set_language(self, code: str) -> dict[str, Any]:
         return self._guard(lambda: (set_lang(code), self.info())[1])
+
+    def window_minimize(self) -> dict[str, Any]:
+        if self._window is not None:
+            self._window.minimize()
+        return {'ok': True}
+
+    def window_toggle_maximize(self) -> dict[str, Any]:
+        if self._window is not None:
+            if self._maximized:
+                self._window.restore()
+                self._maximized = False
+            else:
+                self._window.maximize()
+                self._maximized = True
+        return {'maximized': self._maximized}
+
+    def window_close(self) -> dict[str, Any]:
+        if self._window is None:
+            return {'ok': True}
+        if self._on_closing() is False:
+            return {'blocked': True}
+        self._window.destroy()
+        return {'ok': True}
 
     def installer_update_check(self) -> dict[str, Any]:
         """Called asynchronously after the page is usable. A missing feed or offline PC keeps the ordinary window."""
@@ -468,23 +492,6 @@ def _hide_console() -> None:
         pass
 
 
-def _apply_dark_titlebar() -> None:
-    """Use Windows 10/11 dark title bar on the pywebview window so its chrome matches the launcher."""
-    try:
-        from webview.platforms import winforms
-        instances = getattr(winforms.BrowserView, 'instances', None)
-        forms = instances.values() if isinstance(instances, dict) else (instances or ())
-        dwmapi = ctypes.windll.dwmapi
-        dark = ctypes.c_int(1)
-        for form in forms:
-            hwnd = int(form.Handle.ToInt64()) if hasattr(form, 'Handle') else 0
-            if hwnd:
-                if dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark)) != 0:
-                    dwmapi.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(dark), ctypes.sizeof(dark))
-    except Exception:
-        pass
-
-
 def run_window(argv: list[str], build: str = '') -> int | None:
     """The window, until it is closed (0); None when it cannot open (refuse said why): the console menu follows."""
     had_lang_arg = any(a == '--lang' or a.startswith('--lang=') for a in argv)
@@ -517,11 +524,13 @@ def run_window(argv: list[str], build: str = '') -> int | None:
         return None
     api = Api(build)
     title = tr('EDF6 全军出击', 'EDF6 All Forces') + (f' {build}' if build else '')
-    window = webview.create_window(title, html=page_html(), js_api=api, width=1100, height=760, min_size=(820, 560))
+    window = webview.create_window(
+        title, html=page_html(), js_api=api, width=1100, height=760, min_size=(820, 560),
+        frameless=True, easy_drag=False, resizable=True, background_color='#090e15',
+    )
     api._window = window
     window.events.closing += api._on_closing
     window.events.shown += _hide_console
-    window.events.shown += _apply_dark_titlebar
     webview.start(gui='edgechromium', private_mode=True)
     return 0
 

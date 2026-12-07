@@ -380,6 +380,20 @@ $('lang').addEventListener('change', async () => {
   const r = await api().set_language($('lang').value);
   if (!r.error) { info = r; localize(); }
 });
+$('win-min').addEventListener('click', () => api().window_minimize());
+$('win-max').addEventListener('click', async () => {
+  const r = await api().window_toggle_maximize();
+  if (r) document.body.classList.toggle('maximized', Boolean(r.maximized));
+});
+$('win-close').addEventListener('click', async () => {
+  const r = await api().window_close();
+  if (r && r.blocked) banner(L.closeBlocked);
+});
+$('titlebar').addEventListener('dblclick', async (ev) => {
+  if (ev.target.closest('button, select, input, .game-box')) return;
+  const r = await api().window_toggle_maximize();
+  if (r) document.body.classList.toggle('maximized', Boolean(r.maximized));
+});
 $('pick-game').addEventListener('click', async () => {
   const r = await api().pick_game();
   if (r.error) { banner(r.error); return; }

@@ -11,7 +11,7 @@
 </head>
 <body>
 <div class="top-accent"></div>
-<header>
+<header id="titlebar" class="pywebview-drag-region">
   <div class="brand-wrap">
     <svg class="emblem" viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
       <polygon class="emblem-hex" points="18,2 32,10 32,26 18,34 4,26 4,10"/>
@@ -36,6 +36,17 @@
     <option value="zh">简体中文</option>
     <option value="en">English</option>
   </select>
+  <div class="win-controls">
+    <button id="win-min" type="button" class="win-btn" aria-label="Minimize" title="Minimize">
+      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><line x1="1" y1="6" x2="11" y2="6"/></svg>
+    </button>
+    <button id="win-max" type="button" class="win-btn" aria-label="Maximize" title="Maximize">
+      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" fill="none"/></svg>
+    </button>
+    <button id="win-close" type="button" class="win-btn close" aria-label="Close" title="Close">
+      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><line x1="1.5" y1="1.5" x2="10.5" y2="10.5"/><line x1="10.5" y1="1.5" x2="1.5" y2="10.5"/></svg>
+    </button>
+  </div>
 </header>
 <nav>
   <button data-view="menu" class="tab" data-t="tabMenu"></button>

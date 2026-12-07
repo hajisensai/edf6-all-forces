@@ -13,8 +13,23 @@ internal sealed class Launcher : Form {
     [DllImport("user32.dll")]
     private static extern bool SetProcessDPIAware();
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
+
+    private const int WM_NCLBUTTONDOWN = 0xA1;
+    private const int HTCAPTION = 0x2;
+    private const int WM_NCHITTEST = 0x84;
+    private const int HTLEFT = 10;
+    private const int HTRIGHT = 11;
+    private const int HTTOP = 12;
+    private const int HTTOPLEFT = 13;
+    private const int HTTOPRIGHT = 14;
+    private const int HTBOTTOM = 15;
+    private const int HTBOTTOMLEFT = 16;
+    private const int HTBOTTOMRIGHT = 17;
 
     // EDF 6 Tactical HUD palette
     private static readonly Color BgCanvas = Color.FromArgb(9, 14, 21);
@@ -64,6 +79,9 @@ internal sealed class Launcher : Form {
 
     // Interactive regions in client coordinates
     private Rectangle headerRect;
+    private Rectangle minBtnRect;
+    private Rectangle maxBtnRect;
+    private Rectangle closeBtnRect;
     private Rectangle langBtnRect;
     private Rectangle langMenuRect;
     private Rectangle langItemZhRect;
@@ -108,7 +126,7 @@ internal sealed class Launcher : Form {
         channel = store.SavedChannel();
 
         Text = T("EDF6 全军出击", "EDF6 All Forces");
-        FormBorderStyle = FormBorderStyle.Sizable;
+        FormBorderStyle = FormBorderStyle.None;
         MaximizeBox = true;
         MinimizeBox = true;
         StartPosition = FormStartPosition.CenterScreen;
@@ -148,14 +166,48 @@ internal sealed class Launcher : Form {
         FormClosed += delegate { animTimer.Dispose(); };
     }
 
-    protected override void OnHandleCreated(EventArgs e) {
-        base.OnHandleCreated(e);
-        try {
-            int dark = 1;
-            if (DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)) != 0) {
-                DwmSetWindowAttribute(Handle, 19, ref dark, sizeof(int));
+    protected override CreateParams CreateParams {
+        get {
+            CreateParams cp = base.CreateParams;
+            cp.Style |= 0x20000 | 0x10000; // WS_MINIMIZEBOX | WS_MAXIMIZEBOX for taskbar & snap
+            return cp;
+        }
+    }
+
+    private void ToggleMaximize() {
+        if (WindowState == FormWindowState.Maximized) {
+            WindowState = FormWindowState.Normal;
+        } else {
+            Rectangle wa = Screen.FromHandle(Handle).WorkingArea;
+            MaximizedBounds = new Rectangle(0, 0, wa.Width, wa.Height);
+            WindowState = FormWindowState.Maximized;
+        }
+        ComputeLayout();
+        Invalidate();
+    }
+
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == WM_NCHITTEST && WindowState == FormWindowState.Normal) {
+            base.WndProc(ref m);
+            if ((int)m.Result == 1) { // HTCLIENT
+                Point p = PointToClient(new Point(m.LParam.ToInt32()));
+                int grip = S(7);
+                bool leftEdge = p.X <= grip;
+                bool rightEdge = p.X >= ClientSize.Width - grip;
+                bool topEdge = p.Y <= grip;
+                bool bottomEdge = p.Y >= ClientSize.Height - grip;
+                if (topEdge && leftEdge) { m.Result = (IntPtr)HTTOPLEFT; return; }
+                if (topEdge && rightEdge) { m.Result = (IntPtr)HTTOPRIGHT; return; }
+                if (bottomEdge && leftEdge) { m.Result = (IntPtr)HTBOTTOMLEFT; return; }
+                if (bottomEdge && rightEdge) { m.Result = (IntPtr)HTBOTTOMRIGHT; return; }
+                if (leftEdge) { m.Result = (IntPtr)HTLEFT; return; }
+                if (rightEdge) { m.Result = (IntPtr)HTRIGHT; return; }
+                if (topEdge) { m.Result = (IntPtr)HTTOP; return; }
+                if (bottomEdge) { m.Result = (IntPtr)HTBOTTOM; return; }
             }
-        } catch (Exception) { }
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     private int S(int px) { return (int)Math.Round(px * dpiScale); }
@@ -169,9 +221,16 @@ internal sealed class Launcher : Form {
         int right = left + contentW;
 
         headerRect = new Rectangle(0, 0, w, S(64));
+        int winBtnW = S(38);
+        int winBtnH = S(32);
+        int winBtnY = S(16);
+        closeBtnRect = new Rectangle(w - S(12) - winBtnW, winBtnY, winBtnW, winBtnH);
+        maxBtnRect = new Rectangle(closeBtnRect.Left - S(2) - winBtnW, winBtnY, winBtnW, winBtnH);
+        minBtnRect = new Rectangle(maxBtnRect.Left - S(2) - winBtnW, winBtnY, winBtnW, winBtnH);
+
         int langW = S(108);
         int langH = S(30);
-        langBtnRect = new Rectangle(right - langW, S(17), langW, langH);
+        langBtnRect = new Rectangle(minBtnRect.Left - S(14) - langW, S(17), langW, langH);
         int itemH = S(30);
         langMenuRect = new Rectangle(langBtnRect.X, langBtnRect.Bottom + S(4), langBtnRect.Width, itemH * 2 + S(4));
         langItemZhRect = new Rectangle(langMenuRect.X + S(2), langMenuRect.Y + S(2), langMenuRect.Width - S(4), itemH);
@@ -472,6 +531,9 @@ internal sealed class Launcher : Form {
             if (langBtnRect.Contains(p)) return "lang";
             return "";
         }
+        if (closeBtnRect.Contains(p)) return "close";
+        if (maxBtnRect.Contains(p)) return "max";
+        if (minBtnRect.Contains(p)) return "min";
         if (langBtnRect.Contains(p)) return "lang";
         if (!IsBusy && stableCardRect.Contains(p)) return "stable";
         if (!IsBusy && debugCardRect.Contains(p)) return "debug";
@@ -526,7 +588,18 @@ internal sealed class Launcher : Form {
             Invalidate();
             return;
         }
-        if (hit == "lang") {
+        if (hit.Length == 0 && headerRect.Contains(e.Location)) {
+            ReleaseCapture();
+            SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+            return;
+        }
+        if (hit == "close") {
+            if (!IsBusy) Close();
+        } else if (hit == "max") {
+            ToggleMaximize();
+        } else if (hit == "min") {
+            WindowState = FormWindowState.Minimized;
+        } else if (hit == "lang") {
             langMenuOpen = true;
             Invalidate();
         } else if (hit == "stable" && channel != ReleaseChannel.Stable) {
@@ -548,6 +621,13 @@ internal sealed class Launcher : Form {
             ReleaseChannel ch;
             lock (stateLock) { snap = currentInstall; ch = channel; }
             LaunchLocal(snap, ch);
+        }
+    }
+
+    protected override void OnMouseDoubleClick(MouseEventArgs e) {
+        base.OnMouseDoubleClick(e);
+        if (e.Button == MouseButtons.Left && !langMenuOpen && headerRect.Contains(e.Location) && HitTest(e.Location).Length == 0) {
+            ToggleMaximize();
         }
     }
 
@@ -612,8 +692,11 @@ internal sealed class Launcher : Form {
             g.DrawString(T("地球防卫军 6  ·  战术部署中心", "EARTH DEFENSE FORCE 6  ·  TACTICAL DEPLOYMENT CENTER"), subFont, sb, tx + S(1), S(39));
         }
 
-        // Top-right language dropdown trigger
+        // Top-right language dropdown + custom window controls (Min, Max/Restore, Close)
         DrawLangDropdown(g, langBtnRect, zh ? "简体中文" : "English", hoveredId == "lang" || langMenuOpen, accent);
+        DrawWindowControl(g, minBtnRect, "min", hoveredId == "min", false);
+        DrawWindowControl(g, maxBtnRect, WindowState == FormWindowState.Maximized ? "restore" : "max", hoveredId == "max", false);
+        DrawWindowControl(g, closeBtnRect, "close", hoveredId == "close", true);
 
         // 3. Channel Selector Cards
         DrawChannelCard(g, stableCardRect, ReleaseChannel.Stable,
@@ -650,6 +733,13 @@ internal sealed class Launcher : Form {
         if (langMenuOpen) {
             DrawLangMenu(g, accent);
         }
+
+        // 8. Outer tactical frame (when not maximized)
+        if (WindowState == FormWindowState.Normal) {
+            using (var framePen = new Pen(BorderDim, 1f)) {
+                g.DrawRectangle(framePen, 0, 0, w - 1, h - 1);
+            }
+        }
     }
 
     private void DrawEdfEmblem(Graphics g, Rectangle r, Color accent) {
@@ -678,6 +768,30 @@ internal sealed class Launcher : Form {
         using (var cb = new SolidBrush(accent)) g.FillPolygon(cb, chevron);
         using (var bar = new SolidBrush(InkPrimary)) {
             g.FillRectangle(bar, cx - rad * 0.34f, cy + rad * 0.28f, rad * 0.68f, S(2));
+        }
+    }
+
+    private void DrawWindowControl(Graphics g, Rectangle r, string kind, bool hover, bool danger) {
+        if (hover) {
+            Color bg = danger ? Color.FromArgb(205, 52, 52) : BgPanelHover;
+            using (var b = new SolidBrush(bg)) g.FillRectangle(b, r);
+        }
+        Color ink = hover ? Color.White : InkMuted;
+        int cx = r.X + r.Width / 2;
+        int cy = r.Y + r.Height / 2;
+        using (var p = new Pen(ink, 1.4f)) {
+            if (kind == "min") {
+                g.DrawLine(p, cx - S(5), cy, cx + S(5), cy);
+            } else if (kind == "max") {
+                g.DrawRectangle(p, cx - S(5), cy - S(5), S(10), S(10));
+            } else if (kind == "restore") {
+                g.DrawRectangle(p, cx - S(5), cy - S(3), S(8), S(8));
+                g.DrawLine(p, cx - S(3), cy - S(5), cx + S(5), cy - S(5));
+                g.DrawLine(p, cx + S(5), cy - S(5), cx + S(5), cy + S(3));
+            } else if (kind == "close") {
+                g.DrawLine(p, cx - S(5), cy - S(5), cx + S(5), cy + S(5));
+                g.DrawLine(p, cx + S(5), cy - S(5), cx - S(5), cy + S(5));
+            }
         }
     }
 
