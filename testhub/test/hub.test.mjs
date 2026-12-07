@@ -44,9 +44,16 @@ function r2() {
       objects.set(key, bytes);
       return { key, size: bytes.length };
     },
-    async get(key) {
+    async head(key) {
       const v = objects.get(key);
-      return v ? { body: v, size: v.length, httpMetadata: {} } : null;
+      return v ? { key, size: v.length, httpMetadata: {}, httpEtag: `"etag-${key}-${v.length}"` } : null;
+    },
+    async get(key, opts = {}) {
+      const v = objects.get(key);
+      if (!v) return null;
+      const r = opts.range;
+      const body = r ? v.slice(r.offset, r.offset + r.length) : v;
+      return { body, size: v.length, httpMetadata: {}, httpEtag: `"etag-${key}-${v.length}"` };
     },
     async delete(key) { objects.delete(key); },
     async createMultipartUpload(key) {
@@ -325,7 +332,37 @@ test('builds in parts: start, parts, finish record the uploader\'s size and hash
   assert.equal(latest.sha256, sha);
   assert.equal(latest.notes, 'main abc1234\n说明');
   const dl = await call(e, '/dl/' + name, { user: 'alice' });
+  assert.equal(dl.headers.get('accept-ranges'), 'bytes');
+  assert.ok(dl.headers.get('etag'));
   assert.equal(await sha256(new Uint8Array(await dl.arrayBuffer())), sha);
+
+  // HEAD and Range requests (multi-threaded download managers like IDM).
+  const head = await call(e, '/dl/' + name, { user: 'alice', method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('accept-ranges'), 'bytes');
+  assert.equal(head.headers.get('content-length'), String(zip.length));
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
+  const etag = head.headers.get('etag');
+
+  const part1 = await call(e, '/dl/' + name, { user: 'alice', headers: { range: 'bytes=0-99' } });
+  assert.equal(part1.status, 206);
+  assert.equal(part1.headers.get('content-range'), `bytes 0-99/${zip.length}`);
+  assert.equal(part1.headers.get('content-length'), '100');
+  assert.deepEqual(new Uint8Array(await part1.arrayBuffer()), zip.slice(0, 100));
+
+  const tail = await call(e, '/dl/' + name, { user: 'alice', headers: { range: 'bytes=-50', 'if-range': etag } });
+  assert.equal(tail.status, 206);
+  assert.equal(tail.headers.get('content-range'), `bytes ${zip.length - 50}-${zip.length - 1}/${zip.length}`);
+  assert.deepEqual(new Uint8Array(await tail.arrayBuffer()), zip.slice(zip.length - 50));
+
+  const stale = await call(e, '/dl/' + name, { user: 'alice', headers: { range: 'bytes=0-9', 'if-range': '"wrong"' } });
+  assert.equal(stale.status, 200);
+  assert.equal(stale.headers.get('content-length'), String(zip.length));
+  assert.deepEqual(new Uint8Array(await stale.arrayBuffer()), zip);
+
+  const oob = await call(e, '/dl/' + name, { user: 'alice', headers: { range: `bytes=${zip.length}-` } });
+  assert.equal(oob.status, 416);
+  assert.equal(oob.headers.get('content-range'), `bytes */${zip.length}`);
 });
 
 test('builds in parts: a size that does not add up is discarded; bad requests are refused', async () => {

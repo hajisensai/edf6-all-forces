@@ -13,7 +13,7 @@ import { outlineRoute } from './outline.js';
 import { withEnglish } from './document-language.js';
 import { designRoute } from './design.js';
 import { reviewRoute } from './review.js';
-import { shareRoute, putSharePart, headSharePart, publishShare } from './share.js';
+import { shareRoute, putSharePart, headSharePart, publishShare, parseRange } from './share.js';
 import { decisionsRoute } from './decisions.js';
 import { listReports, reportDetail, reportNote, logMessage } from './devreports.js';
 import MISSIONS from './missions.json' with { type: 'json' };
@@ -183,8 +183,8 @@ async function route(request, env) {
   }
   if (path === '/api/state' && method === 'GET') return json(await state(env, me));
   if (path === '/api/latest' && method === 'GET') return json(await latest(env, url.searchParams.get('channel')));
-  if (path.startsWith('/dl/') && method === 'GET') return download(env, 'builds/' + decodeURIComponent(path.slice(4)));
-  if (path.startsWith('/file/') && method === 'GET') return attachment(env, Number(path.slice(6)), dev);
+  if (path.startsWith('/dl/') && (method === 'GET' || method === 'HEAD')) return download(request, env, 'builds/' + decodeURIComponent(path.slice(4)));
+  if (path.startsWith('/file/') && (method === 'GET' || method === 'HEAD')) return attachment(request, env, Number(path.slice(6)), dev);
   if (path === '/api/report' && method === 'POST') return json(await report(request, env, me));
   if (path === '/api/report/mine' && method === 'GET') return json(await myReports(env, me, url.searchParams.get('ids')));
   if (path === '/api/report/append' && method === 'POST') return json(await appendReport(request, env, me));
@@ -261,26 +261,41 @@ async function latest(env, channel) {
   return row;
 }
 
-async function download(env, key) {
-  const obj = await env.FILES.get(key);
-  if (!obj) throw new HttpError(404, 'not found');
+async function download(request, env, key) {
+  const hasRange = request.headers.has('range');
+  const isHead = request.method === 'HEAD';
+  const meta = isHead || hasRange ? await env.FILES.head(key) : await env.FILES.get(key);
+  if (!meta) throw new HttpError(404, 'not found');
   const name = key.split('/').pop();
-  return new Response(obj.body, {
-    headers: {
-      'content-type': obj.httpMetadata?.contentType || 'application/octet-stream',
-      'content-length': String(obj.size),
-      'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
-      'cache-control': 'private, no-store',
-    },
-  });
+  const etag = meta.httpEtag || '';
+  const headers = {
+    'content-type': meta.httpMetadata?.contentType || 'application/octet-stream',
+    'accept-ranges': 'bytes',
+    'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}`,
+    'cache-control': 'private, no-store',
+    ...(etag ? { etag } : {}),
+  };
+  const ifRange = request.headers.get('if-range');
+  const rangeAllowed = !ifRange || (etag && ifRange.trim() === etag);
+  const range = rangeAllowed ? parseRange(request.headers.get('range'), meta.size) : null;
+  if (range === 'bad') {
+    return new Response(null, { status: 416, headers: { ...headers, 'content-range': `bytes */${meta.size}` } });
+  }
+  const { offset, length } = range || { offset: 0, length: meta.size };
+  headers['content-length'] = String(length);
+  if (range) headers['content-range'] = `bytes ${offset}-${offset + length - 1}/${meta.size}`;
+  if (isHead) return new Response(null, { status: range ? 206 : 200, headers });
+  const obj = hasRange ? await env.FILES.get(key, range ? { range: { offset, length } } : {}) : meta;
+  if (!obj) throw new HttpError(404, 'not found');
+  return new Response(obj.body, { status: range ? 206 : 200, headers });
 }
 
-async function attachment(env, id, dev) {
+async function attachment(request, env, id, dev) {
   const row = await env.DB.prepare(`SELECT files.r2_key, reports.author FROM files
     JOIN reports ON reports.id = files.report_id WHERE files.id = ?1`).bind(id).first();
   if (row?.author === PLAYER_REPORTER && !dev) throw new HttpError(404, 'no such file');
   if (!row) throw new HttpError(404, 'not found');
-  return download(env, row.r2_key);
+  return download(request, env, row.r2_key);
 }
 
 // ---------------------------------------------------------------- writes

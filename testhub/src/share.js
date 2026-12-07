@@ -131,7 +131,7 @@ export function parseRange(header, size) {
   return { offset: start, length: end - start + 1 };
 }
 
-// File k's parts in order as one download (no Range: a download manager restarts it, the page never uses it).
+// File k's parts in order as one download (Range-capable for download managers and resume; the page fetches parts directly).
 async function serveWhole(request, env, dir, k) {
   const obj = await env.FILES.get(`${dir}/manifest.json`);
   if (!obj) throw new HttpError(404, 'not found');
@@ -141,24 +141,58 @@ async function serveWhole(request, env, dir, k) {
 }
 
 async function streamFile(request, env, prefix, m) {
+  const size = m.size_bytes;
+  const etag = m.sha256 ? '"' + m.sha256 + '"' : '';
   const headers = {
     'content-type': m.name === SETUP ? 'application/octet-stream' : 'application/zip',
-    'content-length': String(m.size_bytes),
+    'accept-ranges': 'bytes',
     'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(m.name)}`,
     'cache-control': 'no-store',
+    ...(etag ? { etag } : {}),
   };
-  if (request.method === 'HEAD') return new Response(null, { headers });
+  const ifRange = request.headers.get('if-range');
+  const rangeAllowed = !ifRange || (etag && ifRange.trim() === etag);
+  const range = rangeAllowed ? parseRange(request.headers.get('range'), size) : null;
+  if (range === 'bad') {
+    return new Response(null, { status: 416, headers: { ...headers, 'content-range': `bytes */${size}` } });
+  }
+  const { offset, length } = range || { offset: 0, length: size };
+  const end = offset + length;
+  const status = range ? 206 : 200;
+  headers['content-length'] = String(length);
+  if (range) headers['content-range'] = `bytes ${offset}-${end - 1}/${size}`;
+  if (request.method === 'HEAD') return new Response(null, { status, headers });
+
+  const slices = [];
+  for (const p of m.parts) {
+    const pStart = p.offset;
+    const pEnd = pStart + p.length;
+    if (pEnd <= offset || pStart >= end) continue;
+    const lo = Math.max(offset, pStart);
+    const hi = Math.min(end, pEnd);
+    const partOffset = lo - pStart;
+    const partLength = hi - lo;
+    const partial = partOffset !== 0 || partLength !== p.length;
+    slices.push({ key: `${prefix}/${p.name}`, range: partial ? { offset: partOffset, length: partLength } : null });
+  }
+  if (!slices.length) return new Response(new Uint8Array(0), { status, headers });
+  if (slices.length === 1) {
+    const s = slices[0];
+    const part = await env.FILES.get(s.key, s.range ? { range: s.range } : {});
+    if (!part) throw new HttpError(404, 'not found');
+    return new Response(part.body, { status, headers });
+  }
   // FixedLengthStream (Workers) keeps the Content-Length on the streamed response, so the browser shows progress.
-  const { readable, writable } = typeof FixedLengthStream === 'function' ? new FixedLengthStream(m.size_bytes) : new TransformStream();
+  const { readable, writable } = typeof FixedLengthStream === 'function' ? new FixedLengthStream(length) : new TransformStream();
   (async () => {
-    for (const p of m.parts) {
-      const part = await env.FILES.get(`${prefix}/${p.name}`);
-      if (!part) throw new Error('missing ' + p.name);
+    for (const s of slices) {
+      const part = await env.FILES.get(s.key, s.range ? { range: s.range } : {});
+      if (!part) throw new Error('missing ' + s.key);
       await part.body.pipeTo(writable, { preventClose: true });
     }
     await writable.close();
   })().catch((e) => writable.abort(e).catch(() => {}));
-  return new Response(readable, { headers });
+  return new Response(readable, { status, headers });
 }
 
 // ---------------------------------------------------------------- developer writes (behind the login)
