@@ -39,10 +39,15 @@ ENV_OFF = 'EDF6_PREBUILT'          # '0': never download (the tests; a developer
 ENV_SEED = 'EDF6_PREBUILT_SEED'    # '1': an install run by `installer.py seed` (a scratch copy of the game, its own
                                    # mapcache folder): downloads, and uploads each map result it builds (map section)
 TIMEOUT = 20.0
-BLOB_MAX = 90 * 1024 * 1024   # one upload (the site's PREBUILT_MAX, under the Workers' 100 MB request body)
-BODY_MAX = 96 * 1024 * 1024   # what a download reads at most (a blob: the site's PREBUILT_MAX, 95 MB)
+BODY_MAX = 96 * 1024 * 1024   # what a download of one blob reads at most (the site's PREBUILT_MAX, 95 MB)
 INDEX_MAX = 8 * 1024 * 1024   # an index's / a file list's body
 FILE_MAX = 1 << 30            # a file's size an index may give (its blob is inflated to that and no further)
+# A file's zlib stream over PART bytes is stored as parts of PART bytes, each a blob of its own under its own sha256
+# (the index entry's fourth item lists them in order): a developer's connection uploads a few hundred KB/s and the
+# site's edge cuts a request body still arriving after about two minutes (a 38 MB blob, every time; 30 MB went up,
+# 2026-12-07). PARTS_MAX: the parts an entry may list (FILE_MAX's stream at most).
+PART = 8 * 1024 * 1024
+PARTS_MAX = FILE_MAX // PART + 2
 # What a group's files may be: under a folder of Mods the game reads assets from, never a plugin, script or setting
 # (they are written into Mods by the group's install: a file there named by the site must not be one EDFModLoader runs).
 DENIED_FOLDERS = ('PLUGINS', 'PATCHES')
@@ -138,23 +143,33 @@ class Bad(Exception):
     pass
 
 
-def check_index(group: str, value: Any, empty: bool = False) -> list[tuple[str, str, int]]:
+Entry = tuple  # (rel, sha256, size, parts: the sha256 of each part of its zlib stream, () when it is one blob)
+
+
+def _sha(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch('[0-9a-f]{64}', value) is not None
+
+
+def check_index(group: str, value: Any, empty: bool = False) -> list[Entry]:
     """An index's file list; Bad unless it is `group`'s and every entry is a safe relative path, a sha256, a size
-    (`empty`: none is a list too: a map result that changes no file)."""
+    and, when its stream is in parts (PART), their sha256s (`empty`: none is a list too: a map result that changes no
+    file)."""
     if not isinstance(value, dict) or value.get('version') != VERSION or value.get('group') != group:
         raise Bad(f'not the index of {group}')
     out = []
     for item in value.get('files') or ():
-        if not (isinstance(item, list) and len(item) == 3 and isinstance(item[0], str)
+        if not (isinstance(item, list) and len(item) in (3, 4) and isinstance(item[0], str)
                 and isinstance(item[2], int) and not isinstance(item[2], bool) and 0 <= item[2] <= FILE_MAX
-                and isinstance(item[1], str) and re.fullmatch('[0-9a-f]{64}', item[1])):
-            raise Bad(f'bad entry {item!r}')
+                and _sha(item[1])
+                and (len(item) == 3 or (isinstance(item[3], list) and 2 <= len(item[3]) <= PARTS_MAX
+                                        and all(_sha(part) for part in item[3])))):
+            raise Bad(f'bad entry {item!r}'[:200])
         rel = item[0]
         parts = rel.replace('\\', '/').split('/')
         if (rel.startswith(('/', '\\')) or ':' in rel or '..' in parts or len(parts) < 2
                 or parts[0].upper() in DENIED_FOLDERS or rel.upper().endswith(DENIED_SUFFIXES)):
             raise Bad(f'bad path {rel!r}')
-        out.append((rel, item[1], item[2]))
+        out.append((rel, item[1], item[2], tuple(item[3]) if len(item) == 4 else ()))
     if not out and not empty:
         raise Bad('empty')
     return out
@@ -234,12 +249,20 @@ def _get(url: str, limit: int = INDEX_MAX, method: str = 'GET') -> bytes | None:
     raise Offline(_DOWN[0])
 
 
-def blob(digest: str, size: int) -> bytes:
-    """One file: zlib on the site, checked against its sha256 and size here (inflated to `size` + 1 bytes at most: a
-    blob that inflates further is refused, not held in memory)."""
+def _part(digest: str) -> bytes:
+    body = _get(blob_url(digest), PART)
+    if body is None or hashlib.sha256(body).hexdigest() != digest:
+        raise Bad(f'part {digest[:12]} missing or not its bytes')
+    return body
+
+
+def blob(digest: str, size: int, parts: tuple = ()) -> bytes:
+    """One file: zlib on the site (one blob, or `parts` of it in order, each checked against its own sha256),
+    checked against its sha256 and size here (inflated to `size` + 1 bytes at most: a blob that inflates further is
+    refused, not held in memory)."""
     if not 0 <= size <= FILE_MAX:
         raise Bad(f'blob {digest[:12]}: size {size}')
-    body = _get(blob_url(digest), BODY_MAX)
+    body = b''.join(_part(p) for p in parts) if parts else _get(blob_url(digest), BODY_MAX)
     if body is None:
         raise Bad(f'blob {digest[:12]} missing')
     try:
@@ -260,8 +283,8 @@ def fetch(group: str, k: str, pool: Any = None) -> dict[str, bytes] | None:
         if raw is None:
             return None
         entries = check_index(group, json.loads(raw.decode('utf-8')))
-        bodies = (pool.map if pool is not None else map)(lambda e: blob(e[1], e[2]), entries)
-        return {rel: data for (rel, _, _), data in zip(entries, bodies)}
+        bodies = (pool.map if pool is not None else map)(lambda e: blob(*e[1:]), entries)
+        return {e[0]: data for e, data in zip(entries, bodies)}
     except (Bad, ValueError, zlib.error, MemoryError) as e:   # a broken or hostile record: a miss, never a crash
         print(f'  [prebuilt] {group}: {type(e).__name__}: {e}', flush=True)
         return None
@@ -299,7 +322,7 @@ def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | 
            empty: bool = False) -> bool | None:
     """Put the group's files under `k` (a developer account: testhub.hub_for_dev): each file the site lacks, then
     the index (last: a key is there only once all its files are; `extra`: more of the index's fields). True when the
-    site holds them, None when they are not stored by design (no files, a file over BLOB_MAX: the players generate
+    site holds them, None when they are not stored by design (no files, a file over FILE_MAX compressed: the players generate
     them), False when the upload failed. `empty`: an index without files is uploaded too (a map result that changes
     no file)."""
     import testhub
@@ -309,22 +332,33 @@ def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | 
         print(f'  [prebuilt] {group}: no files, nothing uploaded', flush=True)
         return None
     sent = 0
+
+    def put(digest: str, body: bytes) -> int:
+        """`body` up under `digest` unless the site has it: the bytes sent."""
+        try:
+            _send(hub, 'HEAD', f'/prebuilt/blob/{digest}')
+            return 0
+        except testhub.HubError as e:
+            if '404' not in str(e):
+                raise
+        _send(hub, 'PUT', f'/api/prebuilt/blob/{digest}', body, {'Content-Type': 'application/octet-stream'},
+              timeout=900)
+        return len(body)
+
     try:
-        for (rel, digest, _), data in zip(value['files'], files.values()):
-            try:
-                _send(hub, 'HEAD', f'/prebuilt/blob/{digest}')
-                continue
-            except testhub.HubError as e:
-                if '404' not in str(e):
-                    raise
+        for entry, data in zip(value['files'], files.values()):
             body = zlib.compress(data, 6)
-            if len(body) > BLOB_MAX:   # left to be generated by the players: not an error of the seed
-                print(f'  [prebuilt] {group}: {rel} is {len(body) / 1e6:.0f} MB compressed, over the site limit: '
+            if len(body) > FILE_MAX:   # left to be generated by the players: not an error of the seed
+                print(f'  [prebuilt] {group}: {entry[0]} is {len(body) / 1e6:.0f} MB compressed: '
                       'the group is not stored', flush=True)
                 return None
-            _send(hub, 'PUT', f'/api/prebuilt/blob/{digest}', body, {'Content-Type': 'application/octet-stream'},
-                  timeout=900)
-            sent += len(body)
+            if len(body) <= PART:
+                sent += put(entry[1], body)
+                continue
+            pieces = [body[i:i + PART] for i in range(0, len(body), PART)]
+            entry.append([hashlib.sha256(piece).hexdigest() for piece in pieces])
+            for digest, piece in zip(entry[3], pieces):
+                sent += put(digest, piece)
         _send(hub, 'PUT', f'/api/prebuilt/{k}.json', json.dumps(value, ensure_ascii=False).encode('utf-8'),
               {'Content-Type': 'application/json'})
     except testhub.HubError as e:
@@ -398,11 +432,11 @@ def _check_names(namespace: str, name: str, value: Any) -> list[str]:
     return names
 
 
-def _check_result(namespace: str, name: str, value: Any) -> list[tuple[str, str, int]]:
+def _check_result(namespace: str, name: str, value: Any) -> list[Entry]:
     entries = check_index(f'map/{namespace}/{name.upper()}', value, empty=True)
     exts = {'underlay': ('MAD', 'MAC', 'RAB'), 'destruct': ('DESTRUCT',)}[namespace]
     allowed = {f'MAP/{name.upper()}.{ext}' for ext in exts}
-    if any(rel not in allowed for rel, _, _ in entries) or not isinstance(value.get('value'), dict):
+    if any(e[0] not in allowed for e in entries) or not isinstance(value.get('value'), dict):
         raise Bad(f'{namespace} {name}: not its files')
     return entries
 
@@ -425,7 +459,7 @@ def fetch_map(namespace: str, name: str, ctx: dict[str, Any], read: Any) -> tupl
             return None
         value = json.loads(raw.decode('utf-8'))
         entries = _check_result(namespace, name, value)
-        return {rel: blob(digest, size) for rel, digest, size in entries}, value['value']
+        return {e[0]: blob(*e[1:]) for e in entries}, value['value']
     except (Bad, ValueError, zlib.error, MemoryError) as e:   # a broken or hostile record: a miss, never a crash
         print(f'  [prebuilt] {namespace} {name}: {type(e).__name__}: {e}', flush=True)
         return None

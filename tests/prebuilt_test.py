@@ -121,6 +121,18 @@ class Store(unittest.TestCase):
             self.assertEqual(sum(p.startswith('/prebuilt/blob/') for p in Site.store), 2)   # A and C: one blob
             self.assertIsNone(prebuilt.fetch('sub', k))   # another group's key: refused
 
+    def test_big_file_goes_in_parts(self):
+        import os
+        big = {'OBJECT/BIG.MRAB': os.urandom(2500)}
+        with site(), patch.object(prebuilt, 'PART', 1000):
+            self.assertTrue(prebuilt.upload('jets', '7' * 64, big))
+            record = json.loads(Site.store[f'/prebuilt/{"7" * 64}.json'])
+            self.assertEqual(len(record['files'][0][3]), 3)
+            self.assertEqual(prebuilt.fetch('jets', '7' * 64), big)
+            part = f'/prebuilt/blob/{record["files"][0][3][1]}'
+            Site.store[part] = b'x' * 10      # a torn part: a miss
+            self.assertIsNone(prebuilt.fetch('jets', '7' * 64))
+
     def test_dropped_connection_is_asked_again(self):
         import ssl
         import urllib.error
@@ -359,7 +371,7 @@ class MapResults(unittest.TestCase):
                 self.assertIs(self.job()[5], False)
 
     def test_result_not_stored_writes_no_names(self):
-        with site(), patch.object(prebuilt, 'BLOB_MAX', 1):   # every file over the limit: nothing stored by design
+        with site(), patch.object(prebuilt, 'FILE_MAX', 1):   # every file over the limit: nothing stored by design
             self.assertIs(self.job(seed=True)[5], False)
             self.assertEqual(Site.store, {})
 
