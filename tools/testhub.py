@@ -207,10 +207,10 @@ def _progress(done: int, total: int) -> None:
         print(f'\r  {done / total * 100:5.1f}%  {done >> 20} / {total >> 20} MB', end='', flush=True)
 
 
-def download_latest(hub: Hub, into: str, current: str = '') -> str | None:
+def download_latest(hub: Hub, into: str, current: str = '', channel: str = '') -> str | None:
     """The newest build, unpacked into <into>/<zip name>/. Returns the installer exe's path, or None when the
     newest is the one running (current: this installer's build name)."""
-    b = hub.get_json('/api/latest')
+    b = hub.get_json('/api/latest' + (f'?channel={urllib.parse.quote(channel)}' if channel else ''))
     name = b['name']
     stem = name[:-4] if name.lower().endswith('.zip') else name
     at = time.strftime("%Y-%m-%d %H:%M", time.localtime(b["at"] / 1000))

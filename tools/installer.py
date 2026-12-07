@@ -633,6 +633,7 @@ def build_assets(cache: Any, assets: list[Asset]) -> dict[str, Any]:
             out[group] = None
         else:
             todo.append((group, label, args, settings))
+    todo = download_assets(cache, todo, out)
     workers = model_workers.group_workers()
     if workers <= 1 or len(todo) <= 1:
         for group, label, args, _ in todo:
@@ -655,6 +656,135 @@ def build_assets(cache: Any, assets: list[Asset]) -> dict[str, Any]:
     print(tr(f'{len(todo)} 组资源生成完成（{time.perf_counter() - started:.1f} 秒）',
              f'{len(todo)} asset groups generated ({time.perf_counter() - started:.1f} s)'), flush=True)
     return out
+
+
+def prebuilt_keys(cache: Any, assets: list[Asset]) -> dict[str, str]:
+    """Each group's key in the test site's store (pylib/prebuilt.py), from the signature cache.current recorded."""
+    import prebuilt
+    environment = prebuilt.environment()
+    identity = prebuilt.game_identity(cache.game)
+    return {group: prebuilt.key(cache.game, group, cache.recipes[group], cache.signatures[group]['inputs'], settings,
+                                environment, identity)
+            for group, _, _, settings in assets}
+
+
+def download_assets(cache: Any, todo: list[Asset], out: dict[str, Any]) -> list[Asset]:
+    """The groups of `todo` the test site holds, downloaded into `out` (pylib/prebuilt.py: the very files an installer
+    of this build generated from the same inputs); the rest returned, to generate."""
+    import prebuilt
+    if not todo or not prebuilt.enabled():
+        return todo
+    from concurrent.futures import ThreadPoolExecutor
+    started = time.perf_counter()
+    keys = prebuilt_keys(cache, todo)
+    print(tr(f'从测试站下载 {len(todo)} 组预生成资源（与本机生成的完全相同；没有的再在本机生成）……',
+             f'Downloading {len(todo)} pre-generated asset groups from the test site (the same files this machine '
+             'would generate; the ones not there are generated here)...'), flush=True)
+    # groups 3 at a time, their files 8 at a time (two pools: a group's task waits on its files')
+    with ThreadPoolExecutor(max_workers=8) as files, ThreadPoolExecutor(max_workers=3) as groups:
+        got = list(groups.map(lambda asset: prebuilt.fetch(asset[0], keys[asset[0]], files), todo))
+    left = []
+    size = 0
+    for asset, files in zip(todo, got):
+        if files is None:
+            left.append(asset)
+            continue
+        out[asset[0]] = prebuilt.from_files(asset[0], files)
+        size += sum(len(data) for data in files.values())
+    print(tr(f'下载了 {len(todo) - len(left)} 组（{size / 1e6:.0f} MB，{time.perf_counter() - started:.1f} 秒），'
+             f'{len(left)} 组在本机生成',
+             f'Downloaded {len(todo) - len(left)} groups ({size / 1e6:.0f} MB, {time.perf_counter() - started:.1f} s), '
+             f'{len(left)} to generate here'), flush=True)
+    return left
+
+
+def seed(game: str) -> int:
+    """Fill the test site's store (pylib/prebuilt.py) for this installer build: every asset group of the shipped ini's
+    settings the site does not hold yet, generated (nothing written to the game) and uploaded. Run by the released
+    installer itself (its recipes and environment are the players'), with a developer account (testhub.hub_for_dev)."""
+    import buildcache
+    import prebuilt
+    import rootcpk
+    rootcpk.use(game)
+    plugins = plugin_files()
+    assets = asset_groups(plugins[PLUGIN][1].decode('utf-8-sig'))
+    cache = buildcache.Cache(game)
+    for group, _, _, settings in assets:
+        cache.current(group, settings)   # its signature: the inputs prebuilt_keys reads
+    keys = prebuilt_keys(cache, assets)
+    missing = []
+    for asset in assets:
+        if prebuilt.present(keys[asset[0]]):
+            print(tr('已有', 'Present'), asset[0], keys[asset[0]][:12], flush=True)
+        else:
+            missing.append(asset)
+    print(tr(f'{len(missing)} 组要生成并上传', f'{len(missing)} groups to generate and upload'), flush=True)
+    failed = 0
+    workers = model_workers.group_workers()
+    for start in range(0, len(missing), max(1, workers)):
+        batch = missing[start:start + max(1, workers)]
+        results = model_workers.run_jobs([(buildcache.build_group, (game, group, args), label)
+                                          for group, label, args, _ in batch], workers)
+        for (group, *_), built in zip(batch, results):
+            if not prebuilt.upload(group, keys[group], prebuilt.to_files(group, built)):
+                failed += 1
+    return 1 if failed else 0
+
+
+def asset_groups(planned: str) -> list[Asset]:
+    """Every generated asset group of an install whose ini is `planned` (build_assets), in order."""
+    import make_dreadnought
+    import make_emp
+    import make_tracked_combat
+    import make_xmorph
+    import xm_units
+    # its hangar modules: the ini's (DreadnoughtHangarLeftFore .. RightAft), built into its model and collision
+    hangars = make_dreadnought.dm.hangars_wanted(planned)
+    # Every generated asset group (build_assets), each by its generator (tools/make_<group>.py; an X-Morph unit's,
+    # make_xmorph's builder: buildcache.tool): the vehicles and emplacements on the V603 (make_tracked_combat.LABELS) and
+    # the X-Morph aircraft (the helicopters: the stock V506 in their own models, pylib/xm_heli.py; the jets: the plugin's
+    # aircraft in their own models, pylib/xm_jet.py), the X-Morph cars on the V512 (make_xmorph.CARS: pylib/car_model.py)
+    # and its walkers and infantry (make_xmorph's own: pylib/xm_walker.py, xm_infantry.py).
+    # The Dreadnought's three emplacements are one group (tools/make_emp.py: one archive for the three).
+    return [
+        ('optics', tr('载具实体瞄具模型', 'Vehicle sight models'), (), None),
+        ('jets', tr('战机、直升机、无人机', 'Jets, helicopters, drones'), (), None),
+        ('sub', tr('潜水母舰', 'Submarine carrier'), (), None),
+        ('katyusha', tr('喀秋莎火箭炮车', 'Katyusha rocket truck'), (), None),
+        ('artillery', tr('自行榴弹炮', 'Self-propelled howitzer'), (), None),
+        ('chute', tr('降落伞', 'Parachute'), (), None),
+        ('drill', tr('钻头战车', 'Drill tank'), (), None),
+        ('emc', tr('EMC 蓄力光束', 'EMC charged beam'), (), None),
+        ('ultimate', tr('终极支援「天罚」特效', 'Ultimate support "Judgement" effects'), (), None),
+        ('barrage', tr('远程炮击弹药', 'Long-range barrage shells'), (), None),
+        *((kind, label, (), None) for kind, label in make_tracked_combat.LABELS.items() if kind not in make_emp.KINDS),
+        ('emp', tr('无畏舰副炮炮台（中型、短管、长管；三者共用一个模型包）',
+                   'Dreadnought secondary-turret emplacements (mid, short, long; one model archive for the three)'), (), None),
+        *((u.key, xm_units.label(u), (), None) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))),
+        *((kind, label, (), None) for kind, label in make_xmorph.CARS.items()),
+        *((kind, make_xmorph.LABELS[kind], (), None) for kind in make_xmorph.LABELS if kind in make_xmorph.OWN),
+        ('sidecar', tr('边三轮摩托', 'Sidecar motorcycle'), (), None),
+        ('sedan', tr('民用轿车', 'Civilian sedan'), (), None),
+        ('aura_vehicles', tr('光环载具（指挥车、维修车、弹药车）', 'Aura trucks (command, repair, ammo)'), (), None),
+        ('sazabi', tr('沙扎比（模型生成约 1.5 分钟）', 'Sazabi (about 1.5 minutes to generate)'), (), None),
+        ('dreadnought', tr(f'无畏舰与舰载机（机库模块：{make_dreadnought.fitting_text(hangars)}；模型生成约 3 分钟）',
+                           f'Dreadnought and its aircraft (hangar modules: {make_dreadnought.fitting_text(hangars)}; '
+                           'about 3 minutes to generate)'),
+         (hangars,), {'hangars': make_dreadnought.dm.hangars_text(hangars)}),
+        ('c130', tr('炮舰机与伞兵运输机（模型包的 C-130；模型与座舱生成约 4 分钟）',
+                    'Gunship and paratrooper transport (the model pack\'s C-130; about 4 minutes for the model and cockpit)'), (), None),
+        ('helicarrier', tr('空中航母与无人机母舰（模型包的 Helicarrier；模型与座舱生成约 1 分钟）',
+                           'Air carrier and drone carriers (the model pack\'s Helicarrier; about 1 minute for the model and cockpit)'), (), None),
+        ('dolls', tr('人偶无人机的新人偶（模型包的奶龙与企鹅）', 'The doll drone\'s new dolls (the model pack\'s Nailong and penguins)'), (), None),
+        ('proteus', tr('普罗透斯护盾（原版空袭兵电磁碉堡墙；同时撤销旧版生成的模型）',
+                       'Proteus shield (the stock Air Raider\'s EM bunker wall; also undoes the model older versions made)'), (), None),
+        ('bigmap', tr('大地图（3 x 3 无缝平原，只读 Chunk02.cpk）', 'Big map (a seamless 3 x 3 plain; reading Chunk02.cpk only)'), (), None),
+        # the new classes, the Air Raider support soldier and the Vehicler's vehicles: built here with the others (only
+        # Root.cpk and the vehicles' model folders read), written after the call weapons (their rows name them)
+        ('zwclass', tr('新兵种（载具手、刻印剑士）的战斗与菜单 SGO、配色', "The new classes' (Vehicler, Rune Blade) battle and menu SGOs, colour sets"), (), None),
+        ('airraider', tr('空降兵支援兵本体', "The Air Raider support soldier's bodies"), (), None),
+        ('zwvehicle', tr('载具手的载具（HSTV-L、M247、MBT-70）', "The Vehicler's vehicles (HSTV-L, M247, MBT-70)"), (), None),
+    ]
 
 
 def find_edf41(game: str) -> str | None:
@@ -794,56 +924,10 @@ def install(game: str, campaign_requested: bool = False) -> None:
         return
     clock.lap('生成 AutoTurret 车辆数据', 'AutoTurret vehicle data')
     cache = buildcache.Cache(game)
-    # its hangar modules: the ini's (DreadnoughtHangarLeftFore .. RightAft), built into its model and collision
-    hangars = make_dreadnought.dm.hangars_wanted(planned)
-    # Every generated asset group (build_assets), each by its generator (tools/make_<group>.py; an X-Morph unit's,
-    # make_xmorph's builder: buildcache.tool): the vehicles and emplacements on the V603 (make_tracked_combat.LABELS) and
-    # the X-Morph aircraft (the helicopters: the stock V506 in their own models, pylib/xm_heli.py; the jets: the plugin's
-    # aircraft in their own models, pylib/xm_jet.py), the X-Morph cars on the V512 (make_xmorph.CARS: pylib/car_model.py)
-    # and its walkers and infantry (make_xmorph's own: pylib/xm_walker.py, xm_infantry.py).
-    # The Dreadnought's three emplacements are one group (tools/make_emp.py: one archive for the three).
     tracked_kinds = [*(k for k in make_tracked_combat.LABELS if k not in make_emp.KINDS),
                      *(u.key for u in (*xm_units.ported('heli'), *xm_units.ported('jet')))]
     xmorph_kinds = [kind for kind in make_xmorph.LABELS if kind in make_xmorph.OWN]
-    assets: list[Asset] = [
-        ('optics', tr('载具实体瞄具模型', 'Vehicle sight models'), (), None),
-        ('jets', tr('战机、直升机、无人机', 'Jets, helicopters, drones'), (), None),
-        ('sub', tr('潜水母舰', 'Submarine carrier'), (), None),
-        ('katyusha', tr('喀秋莎火箭炮车', 'Katyusha rocket truck'), (), None),
-        ('artillery', tr('自行榴弹炮', 'Self-propelled howitzer'), (), None),
-        ('chute', tr('降落伞', 'Parachute'), (), None),
-        ('drill', tr('钻头战车', 'Drill tank'), (), None),
-        ('emc', tr('EMC 蓄力光束', 'EMC charged beam'), (), None),
-        ('ultimate', tr('终极支援「天罚」特效', 'Ultimate support "Judgement" effects'), (), None),
-        ('barrage', tr('远程炮击弹药', 'Long-range barrage shells'), (), None),
-        *((kind, label, (), None) for kind, label in make_tracked_combat.LABELS.items() if kind not in make_emp.KINDS),
-        ('emp', tr('无畏舰副炮炮台（中型、短管、长管；三者共用一个模型包）',
-                   'Dreadnought secondary-turret emplacements (mid, short, long; one model archive for the three)'), (), None),
-        *((u.key, xm_units.label(u), (), None) for u in (*xm_units.ported('heli'), *xm_units.ported('jet'))),
-        *((kind, label, (), None) for kind, label in make_xmorph.CARS.items()),
-        *((kind, make_xmorph.LABELS[kind], (), None) for kind in xmorph_kinds),
-        ('sidecar', tr('边三轮摩托', 'Sidecar motorcycle'), (), None),
-        ('sedan', tr('民用轿车', 'Civilian sedan'), (), None),
-        ('aura_vehicles', tr('光环载具（指挥车、维修车、弹药车）', 'Aura trucks (command, repair, ammo)'), (), None),
-        ('sazabi', tr('沙扎比（模型生成约 1.5 分钟）', 'Sazabi (about 1.5 minutes to generate)'), (), None),
-        ('dreadnought', tr(f'无畏舰与舰载机（机库模块：{make_dreadnought.fitting_text(hangars)}；模型生成约 3 分钟）',
-                           f'Dreadnought and its aircraft (hangar modules: {make_dreadnought.fitting_text(hangars)}; '
-                           'about 3 minutes to generate)'),
-         (hangars,), {'hangars': make_dreadnought.dm.hangars_text(hangars)}),
-        ('c130', tr('炮舰机与伞兵运输机（模型包的 C-130；模型与座舱生成约 4 分钟）',
-                    'Gunship and paratrooper transport (the model pack\'s C-130; about 4 minutes for the model and cockpit)'), (), None),
-        ('helicarrier', tr('空中航母与无人机母舰（模型包的 Helicarrier；模型与座舱生成约 1 分钟）',
-                           'Air carrier and drone carriers (the model pack\'s Helicarrier; about 1 minute for the model and cockpit)'), (), None),
-        ('dolls', tr('人偶无人机的新人偶（模型包的奶龙与企鹅）', 'The doll drone\'s new dolls (the model pack\'s Nailong and penguins)'), (), None),
-        ('proteus', tr('普罗透斯护盾（原版空袭兵电磁碉堡墙；同时撤销旧版生成的模型）',
-                       'Proteus shield (the stock Air Raider\'s EM bunker wall; also undoes the model older versions made)'), (), None),
-        ('bigmap', tr('大地图（3 x 3 无缝平原，只读 Chunk02.cpk）', 'Big map (a seamless 3 x 3 plain; reading Chunk02.cpk only)'), (), None),
-        # the new classes, the Air Raider support soldier and the Vehicler's vehicles: built here with the others (only
-        # Root.cpk and the vehicles' model folders read), written after the call weapons (their rows name them)
-        ('zwclass', tr('新兵种（载具手、刻印剑士）的战斗与菜单 SGO、配色', "The new classes' (Vehicler, Rune Blade) battle and menu SGOs, colour sets"), (), None),
-        ('airraider', tr('空降兵支援兵本体', "The Air Raider support soldier's bodies"), (), None),
-        ('zwvehicle', tr('载具手的载具（HSTV-L、M247、MBT-70）', "The Vehicler's vehicles (HSTV-L, M247, MBT-70)"), (), None),
-    ]
+    assets = asset_groups(planned)
     built = build_assets(cache, assets)
     clock.lap('资产组（模型、挂载、载具）', 'Asset groups (models, stores, vehicles)')
     optics, jets, sub, katyusha, artillery, chute, drill, emc, ult, barrage = (
@@ -1831,7 +1915,7 @@ def main(argv: list[str]) -> int:
     argv = take_lang_arg(argv)
     print(tr(f'== {PLUGIN} 安装程序 {build_name()} ==\n', f'== {PLUGIN} installer {build_name()} ==\n'))
     mode = argv[0] if argv else ''
-    if mode not in ('install', 'uninstall', 'update', 'logs', 'check', 'campaign', 'support', 'loadout'):
+    if mode not in ('install', 'uninstall', 'update', 'logs', 'check', 'campaign', 'support', 'loadout', 'seed'):
         pick = ask(tr('输入 1 安装 / 更新，2 卸载，3 下载最新测试版，4 反馈问题（日志自动附上），5 检查安装状态，6 管理 EDF5 实验战役，'
                       '7 配置地图支援（可呼叫单位 / 兵员武器 / 架数），8 战前配置（小队编组 / 每人兵种与颜色 / 坦克与战机挂载），'
                       '回车退出：',
@@ -1843,6 +1927,9 @@ def main(argv: list[str]) -> int:
                 '8': 'loadout'}.get(pick, '')
         if not mode:
             return 0
+    if mode == 'seed':   # reads the game only, writes the test site's store (pylib/prebuilt.py)
+        game = pick_game()
+        return 1 if not game else seed(game)
     if mode == 'check':   # reads only: the game may be running
         game = pick_game()
         return 1 if not game else 0 if check(game) else 1
