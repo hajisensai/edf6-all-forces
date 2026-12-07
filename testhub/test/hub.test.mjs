@@ -442,4 +442,7 @@ test('the installer store: anyone reads, a developer writes once', async () => {
   assert.equal((await call(e, '/api/' + blob.slice(1), { method: 'PUT', raw: new Uint8Array([1, 2, 3]), headers: { 'content-length': '3' } })).status, 200);
   assert.equal((await anon(blob, { method: 'HEAD' })).status, 200);
   assert.notEqual((await anon('/prebuilt/not-a-key.json')).status, 200);
+  assert.equal((await call(e, `/api/prebuilt/${k}.json`, { user: 'alice', method: 'DELETE' })).status, 403);
+  assert.equal((await call(e, `/api/prebuilt/${k}.json`, { method: 'DELETE' })).status, 200);
+  assert.equal((await anon(`/prebuilt/${k}.json`)).status, 404);
 });

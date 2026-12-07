@@ -208,6 +208,8 @@ async function route(request, env) {
   if (path === '/api/case' && method === 'POST') { need(dev); return json(await saveCase(request, env)); }
   const put = /^\/api\/prebuilt\/(?:([0-9a-f]{64})\.json|blob\/([0-9a-f]{64}))$/.exec(path);
   if (put && method === 'PUT') { need(dev); return json(await putPrebuilt(request, env, put[1] ? 'prebuilt/' + put[1] + '.json' : 'prebuilt/blob/' + put[2])); }
+  // a wrong index (a key filled with what its inputs do not make) has no other way out: a developer removes it, the next seed fills it again
+  if (put && put[1] && method === 'DELETE') { need(dev); await env.FILES.delete('prebuilt/' + put[1] + '.json'); return json({ deleted: true }); }
   if (path === '/api/build' && method === 'PUT') { need(dev); return json(await putBuild(request, env, url)); }
   if (path === '/api/build/start' && method === 'POST') { need(dev); return json(await startBuild(env, url)); }
   if (path === '/api/build/part' && method === 'PUT') { need(dev); return json(await putBuildPart(request, env, url)); }

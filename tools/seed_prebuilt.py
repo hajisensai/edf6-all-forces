@@ -71,7 +71,9 @@ def main(argv: list[str]) -> int:
         if exe is None:
             continue
         code = run_seed(exe, args.game)
-        if code == 0:
+        # the build downloaded is the newest at download time: one published meanwhile is not the one seeded
+        stem = latest['name'][:-4] if latest['name'].lower().endswith('.zip') else latest['name']
+        if code == 0 and os.path.basename(os.path.dirname(exe)) == stem:
             done.add(latest['name'])
             seeded_file().write_text('\n'.join(sorted(done)) + '\n', encoding='utf-8')
         status = status or code

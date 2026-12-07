@@ -678,8 +678,8 @@ def download_assets(cache: Any, todo: list[Asset], out: dict[str, Any]) -> list[
     from concurrent.futures import ThreadPoolExecutor
     started = time.perf_counter()
     keys = prebuilt_keys(cache, todo)
-    print(tr(f'从测试站下载 {len(todo)} 组预生成资源（与本机生成的完全相同；没有的再在本机生成）……',
-             f'Downloading {len(todo)} pre-generated asset groups from the test site (the same files this machine '
+    print(tr(f'从测试站下载 {len(todo)} 组预生成资源（同一版本生成器对同样输入的结果；没有的再在本机生成）……',
+             f'Downloading {len(todo)} pre-generated asset groups from the test site (the same generator and inputs as here; '
              'would generate; the ones not there are generated here)...'), flush=True)
     # groups 3 at a time, their files 8 at a time (two pools: a group's task waits on its files')
     with ThreadPoolExecutor(max_workers=8) as files, ThreadPoolExecutor(max_workers=3) as groups:
