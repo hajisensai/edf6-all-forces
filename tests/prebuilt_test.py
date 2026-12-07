@@ -99,7 +99,7 @@ def site():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f'http://127.0.0.1:{server.server_address[1]}'
     try:
-        with patch.object(prebuilt, 'SITE', url), \
+        with patch.object(prebuilt, 'SITE', url), patch.object(prebuilt, 'PAUSE', 0), \
                 patch.object(testhub, 'hub_for_dev', lambda: testhub.Hub('u', 'p', site=url)):
             yield
     finally:

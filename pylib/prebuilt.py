@@ -28,6 +28,7 @@ import json
 import os
 import re
 import ssl
+import time
 import urllib.error
 import urllib.request
 import zlib
@@ -43,10 +44,10 @@ BODY_MAX = 96 * 1024 * 1024   # what a download of one blob reads at most (the s
 INDEX_MAX = 8 * 1024 * 1024   # an index's / a file list's body
 FILE_MAX = 1 << 30            # a file's size an index may give (its blob is inflated to that and no further)
 # A file's zlib stream over PART bytes is stored as parts of PART bytes, each a blob of its own under its own sha256
-# (the index entry's fourth item lists them in order): a developer's connection uploads a few hundred KB/s and the
-# site's edge cuts a request body still arriving after about two minutes (a 38 MB blob, every time; 30 MB went up,
-# 2026-12-07). PARTS_MAX: the parts an entry may list (FILE_MAX's stream at most).
-PART = 8 * 1024 * 1024
+# (the index entry's fourth item lists them in order): a developer's link to the site stalls and drops now and then
+# (an 8 MB body up in 2 s one time, 2 MB in 29 s the next; a 38 MB body never got through, 2026-12-07), and a drop
+# costs the one request it hits: a small part sent again, not the whole file. PARTS_MAX: the parts an entry may list.
+PART = 4 * 1024 * 1024
 PARTS_MAX = FILE_MAX // PART + 2
 # What a group's files may be: under a folder of Mods the game reads assets from, never a plugin, script or setting
 # (they are written into Mods by the group's install: a file there named by the site must not be one EDFModLoader runs).
@@ -297,7 +298,8 @@ def present(k: str) -> bool:
     return _get(index_url(k), method='HEAD') is not None
 
 
-PUT_TRIES = 4
+PAUSE = 1.0     # seconds a step of the pause (the tests: 0)
+PUT_TRIES = 8   # with a pause growing to 30 s between them: the link stalls for tens of seconds at times
 
 
 def _send(hub: Any, method: str, path: str, body: bytes | None = None, headers: dict | None = None,
@@ -315,6 +317,7 @@ def _send(hub: Any, method: str, path: str, body: bytes | None = None, headers: 
             if attempt == PUT_TRIES - 1:
                 raise
             print(f'  [prebuilt] {method} {path.rsplit("/", 1)[-1][:16]}: {e}; asking again', flush=True)
+            time.sleep(min(30, 2 ** attempt) * PAUSE)
     raise AssertionError('unreachable')
 
 
