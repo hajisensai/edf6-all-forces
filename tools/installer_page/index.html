@@ -21,7 +21,10 @@
     <div class="brand-text">
       <div class="brand">
         <b data-t="title"></b>
-        <span id="channel-badge" class="channel-badge"></span>
+        <select id="channel-select" class="channel-select" aria-label="Channel">
+          <option value="stable" data-t="channelStable"></option>
+          <option value="debug" data-t="channelDebug"></option>
+        </select>
       </div>
       <div class="brand-sub" data-t="brandSub"></div>
     </div>
@@ -50,7 +53,11 @@
     <button data-view="menu" class="tab" data-t="tabMenu"></button>
     <button data-view="feedback" class="tab" data-t="tabFeedback"></button>
   </div>
-  <span id="build" class="build-tag"></span>
+  <div class="nav-right">
+    <span id="update-status" class="update-status"></span>
+    <button id="check-update" type="button" class="ghost nav-btn" data-t="checkUpdate"></button>
+    <span id="build" class="build-tag"></span>
+  </div>
 </nav>
 
 <div id="banner" class="banner" hidden></div>

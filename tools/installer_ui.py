@@ -192,11 +192,13 @@ class Task:
         return self.code
 
 
-def _launch_update(exe: Path, env: dict[str, str], game: str | None = None) -> None:
+def _launch_update(exe: Path, env: dict[str, str], game: str | None = None, channel: str | None = None) -> None:
     # A new console is the normal double-click entry point, and a fresh bootloader extracts the new build.
-    child_env = {**env, 'PYINSTALLER_RESET_ENVIRONMENT': '1'}
+    child_env = {**env, 'PYINSTALLER_RESET_ENVIRONMENT': '1', 'EDF6_SETUP_LANG': lang()}
     if game:
         child_env['EDF6_DIR'] = game
+    if channel in ('stable', 'debug'):
+        child_env['EDF6_SETUP_CHANNEL'] = channel
     subprocess.Popen([str(exe), '--lang', lang()], cwd=exe.parent, env=child_env, creationflags=subprocess.CREATE_NEW_CONSOLE)
 
 
@@ -269,22 +271,25 @@ class Api:
         self._window.destroy()
         return {'ok': True}
 
-    def installer_update_check(self) -> dict[str, Any]:
-        """Called asynchronously after the page is usable. A missing feed or offline PC keeps the ordinary window."""
-        if not getattr(sys, 'frozen', False) or os.environ.get('EDF6_SETUP_MANAGED') == '1':
+    def installer_update_check(self, channel: str | None = None) -> dict[str, Any]:
+        """Called asynchronously on startup or when switching channels. Offline PCs keep the ordinary window."""
+        target_ch = channel if channel in ('stable', 'debug') else self._channel()
+        if not getattr(sys, 'frozen', False):
             return {'available': False}
         try:
             current_dir = Path(sys.executable).resolve().parent
-            if not installer_update.standalone(current_dir):
+            launcher_root_env = (self._env.get('EDF6_SETUP_ROOT') or '').strip()
+            if not launcher_root_env and not installer_update.standalone(current_dir):
                 return {'available': False}
-            release = installer_update.newest(self._build)
+            allow_switch = target_ch != self._channel()
+            release = installer_update.newest(self._build, channel=target_ch, allow_channel_switch=allow_switch)
         except (OSError, ValueError, HTTPException):
             return {'available': False}
         if release is None:
             return {'available': False}
         with self._lock:
             self._release = release
-        return {'available': True, 'build': release.build, 'size': release.size}
+        return {'available': True, 'build': release.build, 'size': release.size, 'channel': release.channel}
 
     def installer_update_download(self) -> dict[str, Any]:
         def go():
@@ -295,15 +300,25 @@ class Api:
                 self._updating = True
             try:
                 beside = Path(sys.executable).resolve().parent
-                exe = installer_update.download(release, beside)
+                launcher_root_env = (self._env.get('EDF6_SETUP_ROOT') or '').strip()
+                launcher_root = Path(launcher_root_env) if launcher_root_env else None
+                exe = (installer_update.download(release, beside, launcher_root=launcher_root)
+                       if launcher_root is not None
+                       else installer_update.download(release, beside))
                 try:
-                    _launch_update(exe, self._env, self._game)
+                    _launch_update(exe, self._env, self._game, release.channel)
                 except OSError:
-                    installer_update.discard(exe, beside)
+                    if launcher_root is None:
+                        installer_update.discard(exe, beside)
                     raise
-                installer_update.activate(exe)
+                if launcher_root is not None:
+                    installer_update.activate_launcher_store(launcher_root, release, exe)
+                else:
+                    installer_update.activate(exe)
                 with self._lock:
                     self._release = None
+                if self._window is not None:
+                    threading.Timer(0.4, self._window.destroy).start()
                 return {'path': str(exe)}
             finally:
                 with self._lock:
