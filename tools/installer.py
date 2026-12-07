@@ -706,6 +706,10 @@ def seed(game: str) -> int:
     import buildcache
     import prebuilt
     import rootcpk
+    if modfiles.game_running():   # the call weapons' stack refuses then (call_weapons): every group built for nothing
+        print(tr(f'{PROCESS} 正在运行，seed 不做（完整安装要求游戏关着）；下次再试。',
+                 f'{PROCESS} is running: no seed now (its install needs the game closed); try again later.'), flush=True)
+        return 1
     rootcpk.use(game)
     plugins = plugin_files()
     assets = asset_groups(plugins[PLUGIN][1].decode('utf-8-sig'))
@@ -714,11 +718,16 @@ def seed(game: str) -> int:
         cache.current(group, settings)   # its signature: the inputs prebuilt_keys reads
     keys = prebuilt_keys(cache, assets)
     missing = []
-    for asset in assets:
-        if prebuilt.present(keys[asset[0]]):
-            print(tr('已有', 'Present'), asset[0], keys[asset[0]][:12], flush=True)
-        else:
-            missing.append(asset)
+    try:
+        for asset in assets:
+            if prebuilt.present(keys[asset[0]]):
+                print(tr('已有', 'Present'), asset[0], keys[asset[0]][:12], flush=True)
+            else:
+                missing.append(asset)
+    except prebuilt.Offline as e:
+        print(tr(f'测试站没有响应（{e}），seed 不做；下次再试。', f'The test site did not answer ({e}): no seed now.'),
+              flush=True)
+        return 1
     print(tr(f'{len(missing)} 组要生成并上传', f'{len(missing)} groups to generate and upload'), flush=True)
     failed = 0
     workers = model_workers.group_workers()
@@ -727,21 +736,36 @@ def seed(game: str) -> int:
         results = model_workers.run_jobs([(buildcache.build_group, (game, group, args), label)
                                           for group, label, args, _ in batch], workers)
         for (group, *_), built in zip(batch, results):
-            if not prebuilt.upload(group, keys[group], prebuilt.to_files(group, built)):
+            if prebuilt.upload(group, keys[group], prebuilt.to_files(group, built)) is False:
                 failed += 1
     return seed_maps(game) or (1 if failed else 0)
 
 
 SEED_SCRATCH = 'EDF6 prebuilt seed (scratch)'   # beside the game folder: its hard links are on the same volume
-SEED_LINKED = ('EDF.DLL', 'EDF6.EXE')           # and every *.cpk: what an install reads of the game folder
+
+
+def link_tree(game: str, copy: str) -> int:
+    """Every file of the game folder but Mods hard-linked into `copy` (its folders made level by level): what an
+    install reads there is the archives, EDF.dll, EDF6.exe and loose files too (SOUND/PC: make_edf41_objects's,
+    make_edf5_dlc's, pylib/acb.py's cue lists). An install writes Mods, and beside EDF6.exe only by replacing
+    (modfiles.atomic_write: os.replace), never into a linked file. The files linked."""
+    count = 0
+    for folder, dirs, files in os.walk(game):
+        rel = os.path.relpath(folder, game)
+        if rel == '.':
+            dirs[:] = [d for d in dirs if d.upper() != 'MODS']
+        os.makedirs(os.path.join(copy, rel), exist_ok=True)
+        for name in files:
+            os.link(os.path.join(folder, name), os.path.join(copy, rel, name))
+            count += 1
+    return count
 
 
 def seed_maps(game: str) -> int:
     """The maps' results of the store (pylib/prebuilt.py: the underlay and DESTRUCT of every map) for this installer
     build. Their inputs are Mods/MAP as an install leaves it before that step (the EDF5, EDF4.1 and X-Morph maps, the
-    big map, ...), so they are made by a whole install, of the shipped ini, into a scratch copy of the game: the game
-    folder's archives, EDF.dll and EDF6.exe hard-linked (no copy of tens of GB; an install never writes them: it
-    writes Mods and new files only), an empty Mods, a map memo of its own (mapcache.ENV: every map not on the site is
+    big map, ...), so they are made by a whole install, of the shipped ini, into a scratch copy of the game: every
+    file of the game folder but Mods hard-linked (link_tree: no copy of tens of GB), an empty Mods, a map memo of its own (mapcache.ENV: every map not on the site is
     built, none taken from this machine's memo) and prebuilt.ENV_SEED: each map result the install builds is uploaded
     (make_map_underlay._job, make_destruct_data.job); the asset groups it downloads (uploaded just before). The
     scratch folder is removed after, the game folder itself is only read."""
@@ -752,13 +776,11 @@ def seed_maps(game: str) -> int:
     if os.path.lexists(scratch):
         shutil.rmtree(scratch)   # an earlier seed's that did not finish
     copy = os.path.join(scratch, 'game')
-    os.makedirs(os.path.join(copy, 'Mods'))
     saved = dict(os.environ)
     try:
-        for name in sorted(os.listdir(game)):
-            src = os.path.join(game, name)
-            if os.path.isfile(src) and (name.upper().endswith('.CPK') or name.upper() in SEED_LINKED):
-                os.link(src, os.path.join(copy, name))
+        linked = link_tree(game, copy)
+        os.makedirs(os.path.join(copy, 'Mods'))
+        print(tr(f'硬链接了 {linked} 个游戏文件', f'{linked} game files hard-linked'), flush=True)
         for other in (gamedir.EDF41, gamedir.EDF5):   # the other games the real folder's install finds next to it
             found = gamedir.find_other(other, near=game)
             if found:
@@ -772,7 +794,11 @@ def seed_maps(game: str) -> int:
     finally:
         os.environ.clear()
         os.environ.update(saved)
-        shutil.rmtree(scratch)
+        try:   # never in place of the install's own error
+            shutil.rmtree(scratch)
+        except OSError as e:
+            print(tr(f'！ 没能删除临时副本 {scratch}（{e}），下次 seed 开头会再删', f'! Could not remove {scratch} ({e}); '
+                     'the next seed removes it first'), flush=True)
     return 0
 
 
