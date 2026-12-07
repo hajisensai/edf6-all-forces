@@ -15,11 +15,7 @@ const T = {
     modes: {
       install: ['安装 / 更新', '写入插件、呼叫武器、载具与地图（游戏需关闭）'],
       uninstall: ['卸载', '移除插件，可选移除呼叫武器与生成的模型（游戏需关闭）'],
-      update: ['下载最新测试版', '从测试站下载最新测试包（需要测试员账号）'],
       check: ['检查安装状态', '只读检查，游戏开着也可以'],
-      campaign: ['EDF5 实验战役', '安装或移除 EDF5 战役任务包（游戏需关闭）'],
-      support: ['地图支援', '可呼叫单位、兵员武器、架数'],
-      loadout: ['战前配置', '小队编组、每人兵种与颜色、坦克与战机挂载'],
     },
     fbIntro: '反馈会自动带上日志和下面列出的信息，只有开发者能看到。发送前请看清会上传哪些内容。',
     fbCollecting: '正在收集日志……', fbWhat: '会附带的信息', fbVersion: '安装器版本', fbSystem: '系统与游戏',
@@ -42,11 +38,7 @@ const T = {
     modes: {
       install: ['Install / update', 'Write the plugins, call weapons, vehicles and maps (game closed)'],
       uninstall: ['Uninstall', 'Remove the plugins, optionally the call weapons and generated models (game closed)'],
-      update: ['Download the newest test build', 'From the test site (needs a tester account)'],
       check: ['Check the install', 'Reads only; the game may be running'],
-      campaign: ['EDF5 experimental campaign', 'Install or remove the EDF5 campaign pack (game closed)'],
-      support: ['Map support', 'Callable units, crew weapons, aircraft counts'],
-      loadout: ['Pre-battle loadouts', 'Squads, each soldier\'s class and colour, tank and jet stores'],
     },
     fbIntro: 'Feedback carries the logs and the information below; only the developers see it. Check what goes up before sending.',
     fbCollecting: 'Collecting the logs...', fbWhat: 'Sent along', fbVersion: 'Installer version', fbSystem: 'System and game',

@@ -494,19 +494,21 @@ class WindowPieceTests(unittest.TestCase):
         self.assertEqual(os.path.normcase(cmd[1]), os.path.normcase(str(ROOT / 'tools' / 'installer.py')))
         self.assertEqual(cmd[2:], ['--ui-child', '--lang', 'en', 'install'])
         with patch.object(sys, 'frozen', True, create=True):
-            self.assertEqual(installer_ui.child_command('loadout', 'zh'),
-                             [sys.executable, '--ui-child', '--lang', 'zh', 'loadout'])
+            self.assertEqual(installer_ui.child_command('check', 'zh'),
+                             [sys.executable, '--ui-child', '--lang', 'zh', 'check'])
+        with self.assertRaises(ValueError):
+            installer_ui.child_command('loadout', 'zh')
         with self.assertRaises(ValueError):
             installer_ui.child_command('loadout-generate', 'zh')
 
-    def test_modes_are_the_console_menu(self) -> None:
+    def test_modes_are_subset_of_console_menu(self) -> None:
         import re
         src = (ROOT / 'tools' / 'installer.py').read_text(encoding='utf-8')
         menu = re.search(r"if mode not in \(([^)]*)\):", src)
         self.assertTrue(menu, 'installer.main: its modes')
         console = set(re.findall(r"'([a-z]+)'", menu.group(1)))
-        # logs (menu 4) is the window's feedback page; every other menu item is a card
-        self.assertEqual(set(installer_ui.MODES), console - {'logs'})
+        self.assertEqual(installer_ui.MODES, ('install', 'uninstall', 'check'))
+        self.assertTrue(set(installer_ui.MODES).issubset(console))
 
 
 CHILD = r'''
@@ -576,8 +578,8 @@ class ApiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as game:
             api._game = game
             with patch.object(installer_ui, 'child_command', return_value=[sys.executable, '-c', CHILD]) as cc:
-                self.assertEqual(api.start_task('update'), {'mode': 'update', 'next': 0})
-                cc.assert_called_once_with('update', installer_ui.lang())
+                self.assertEqual(api.start_task('check'), {'mode': 'check', 'next': 0})
+                cc.assert_called_once_with('check', installer_ui.lang())
                 self.assertIn('error', api.start_task('install'))           # one at a time
             self.assertFalse(api._on_closing())                             # the window stays while it runs
             self.assertTrue(api.task_output(0)['close_blocked'])
@@ -598,7 +600,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(public, {'info', 'set_language', 'pick_game', 'start_task', 'task_output', 'task_input',
                                   'task_end_input', 'feedback_prepare', 'feedback_add_screenshots',
                               'feedback_check_screenshots', 'feedback_show_logs', 'feedback_send', 'account_login',
-                              'installer_update_check', 'installer_update_download'})
+                              'installer_update_check', 'installer_update_download',
+                              'window_minimize', 'window_toggle_maximize', 'window_close'})
         api = installer_ui.Api(env={})
         self.assertFalse([n for n in vars(api) if not n.startswith('_')], 'state stays out of the page')
 

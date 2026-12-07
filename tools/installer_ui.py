@@ -39,8 +39,8 @@ from i18n import lang, set_lang, take_lang_arg, tr
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE_DIR = 'installer_page'            # tools/installer_page; build_release.py bundles it under this name
 PAGE_FILES = ('index.html', 'style.css', 'app.js')
-# The console menu's modes (installer.py main), each a button of the window; feedback is the window's own page.
-MODES = ('install', 'uninstall', 'update', 'check', 'campaign', 'support', 'loadout')
+# The installer window's main action cards; feedback is the window's own tab.
+MODES = ('install', 'uninstall', 'check')
 OUTPUT_KEEP = 4 << 20                  # characters of a task's output kept for the page (an install prints far less)
 # WebView2 (Evergreen runtime, beta, dev, canary): pywebview's own test (webview/platforms/winforms.py _is_chromium),
 # done first so its fallback to MSHTML is never reached.
