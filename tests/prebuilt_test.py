@@ -121,6 +121,21 @@ class Store(unittest.TestCase):
             self.assertEqual(sum(p.startswith('/prebuilt/blob/') for p in Site.store), 2)   # A and C: one blob
             self.assertIsNone(prebuilt.fetch('sub', k))   # another group's key: refused
 
+    def test_dropped_upload_is_sent_again(self):
+        with site():
+            real = testhub.Hub.request
+            drops = []
+
+            def flaky(hub, method, path, *a, **k):
+                if method == 'PUT' and '/blob/' in path and not drops:
+                    drops.append(path)
+                    raise testhub.HubUnreachable('dropped')
+                return real(hub, method, path, *a, **k)
+            with patch.object(testhub.Hub, 'request', flaky):
+                self.assertTrue(prebuilt.upload('jets', '5' * 64, self.FILES))
+            self.assertEqual(len(drops), 1)
+            self.assertEqual(prebuilt.fetch('jets', '5' * 64), self.FILES)
+
     def test_torn_blob_is_a_miss(self):
         with site():
             k = '2' * 64

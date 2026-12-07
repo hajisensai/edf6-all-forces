@@ -142,6 +142,8 @@ def _open(req: urllib.request.Request, timeout: float) -> urllib.request.addinfo
         raise HubError(_tr(f'测试站返回 {e.code} {msg}', f'the test site answered {e.code} {msg}').strip()) from None
     except urllib.error.URLError as e:
         raise HubUnreachable(_tr(f'连不上测试站 {site}：{e.reason}', f'cannot reach the test site {site}: {e.reason}')) from None
+    except (http.client.HTTPException, OSError) as e:   # the connection dropped mid-request (RemoteDisconnected, TLS EOF)
+        raise HubUnreachable(_tr(f'和测试站 {site} 的连接断了：{e}', f'the connection to the test site {site} dropped: {e}')) from None
 
 
 class Hub:

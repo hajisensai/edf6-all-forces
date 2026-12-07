@@ -260,6 +260,26 @@ def present(k: str) -> bool:
     return _get(index_url(k), method='HEAD') is not None
 
 
+PUT_TRIES = 4
+
+
+def _put_blob(hub: Any, digest: str, body: bytes) -> None:
+    """One blob up. A developer's upload is slow (tens of MB at a few hundred KB/s, 2026-12-07) and its connection
+    drops now and then mid-body (RemoteDisconnected, TLS EOF): the blob is sent again, a few times, before the group
+    counts as failed. The site keeps the first complete one under its sha256 (write-once), so a repeat is harmless."""
+    import testhub
+    for attempt in range(PUT_TRIES):
+        try:
+            with hub.request('PUT', f'/api/prebuilt/blob/{digest}', body,
+                             {'Content-Type': 'application/octet-stream'}, timeout=900) as r:
+                r.read()
+            return
+        except (testhub.HubUnreachable, testhub.HubUnavailable) as e:
+            if attempt == PUT_TRIES - 1:
+                raise
+            print(f'  [prebuilt] blob {digest[:12]}: {e}; sending it again', flush=True)
+
+
 def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | None = None,
            empty: bool = False) -> bool | None:
     """Put the group's files under `k` (a developer account: testhub.hub_for_dev): each file the site lacks, then
@@ -287,9 +307,7 @@ def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | 
                 print(f'  [prebuilt] {group}: {rel} is {len(body) / 1e6:.0f} MB compressed, over the site limit: '
                       'the group is not stored', flush=True)
                 return None
-            with hub.request('PUT', f'/api/prebuilt/blob/{digest}', body,
-                             {'Content-Type': 'application/octet-stream'}, timeout=600) as r:
-                r.read()
+            _put_blob(hub, digest, body)
             sent += len(body)
         with hub.request('PUT', f'/api/prebuilt/{k}.json', json.dumps(value, ensure_ascii=False).encode('utf-8'),
                          {'Content-Type': 'application/json'}, timeout=120) as r:

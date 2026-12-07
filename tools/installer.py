@@ -729,15 +729,27 @@ def seed(game: str) -> int:
               flush=True)
         return 1
     print(tr(f'{len(missing)} 组要生成并上传', f'{len(missing)} groups to generate and upload'), flush=True)
-    failed = 0
     workers = model_workers.group_workers()
-    for start in range(0, len(missing), max(1, workers)):
-        batch = missing[start:start + max(1, workers)]
-        results = model_workers.run_jobs([(buildcache.build_group, (game, group, args), label)
-                                          for group, label, args, _ in batch], workers)
-        for (group, *_), built in zip(batch, results):
-            if prebuilt.upload(group, keys[group], prebuilt.to_files(group, built)) is False:
-                failed += 1
+
+    def send(batch: list, results: list) -> int:
+        return sum(prebuilt.upload(group, keys[group], prebuilt.to_files(group, built)) is False
+                   for (group, *_), built in zip(batch, results))
+
+    # A batch goes up while the next one builds (a developer's upload is the slower of the two: tens of MB at a few
+    # hundred KB/s), one batch held at most: the next is sent once the one before it is.
+    from concurrent.futures import ThreadPoolExecutor
+    failed = 0
+    with ThreadPoolExecutor(1) as uploader:
+        pending = None
+        for start in range(0, len(missing), max(1, workers)):
+            batch = missing[start:start + max(1, workers)]
+            results = model_workers.run_jobs([(buildcache.build_group, (game, group, args), label)
+                                              for group, label, args, _ in batch], workers)
+            if pending is not None:
+                failed += pending.result()
+            pending = uploader.submit(send, batch, results)
+        if pending is not None:
+            failed += pending.result()
     return seed_maps(game) or (1 if failed else 0)
 
 
