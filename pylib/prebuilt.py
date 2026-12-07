@@ -10,7 +10,8 @@ the same on every machine (buildcache.inputs' archive identity is its path and t
 stamp and the archives' sizes; the model folders are hashed by content either way) plus the interpreter and numpy
 (environment()). A key is only ever filled by an installer of the
 same code and environment with that group's own build (tools/installer.py seed, run on a machine with the game: the
-released exe itself), so a hit is exactly the bytes the player's machine would have generated. Anything different (a
+released exe itself), so a hit is a valid result of the same code over the same inputs (not always the very bytes
+the player's machine would generate: numpy / BLAS may differ in the last bits between CPUs). Anything different (a
 setting, a model, another build) is another key: not there, generated as before. The store is write-once (the site
 refuses other bytes under a key).
 
@@ -38,6 +39,9 @@ ENV_SEED = 'EDF6_PREBUILT_SEED'    # '1': an install run by `installer.py seed` 
                                    # mapcache folder): downloads, and uploads each map result it builds (map section)
 TIMEOUT = 20.0
 BLOB_MAX = 90 * 1024 * 1024   # one upload (the site's PREBUILT_MAX, under the Workers' 100 MB request body)
+BODY_MAX = 96 * 1024 * 1024   # what a download reads at most (a blob: the site's PREBUILT_MAX, 95 MB)
+INDEX_MAX = 8 * 1024 * 1024   # an index's / a file list's body
+FILE_MAX = 1 << 30            # a file's size an index may give (its blob is inflated to that and no further)
 # What a group's files may be: under a folder of Mods the game reads assets from, never a plugin, script or setting
 # (they are written into Mods by the group's install: a file there named by the site must not be one EDFModLoader runs).
 DENIED_FOLDERS = ('PLUGINS', 'PATCHES')
@@ -140,7 +144,8 @@ def check_index(group: str, value: Any, empty: bool = False) -> list[tuple[str, 
         raise Bad(f'not the index of {group}')
     out = []
     for item in value.get('files') or ():
-        if not (isinstance(item, list) and len(item) == 3 and isinstance(item[0], str) and isinstance(item[2], int)
+        if not (isinstance(item, list) and len(item) == 3 and isinstance(item[0], str)
+                and isinstance(item[2], int) and not isinstance(item[2], bool) and 0 <= item[2] <= FILE_MAX
                 and isinstance(item[1], str) and re.fullmatch('[0-9a-f]{64}', item[1])):
             raise Bad(f'bad entry {item!r}')
         rel = item[0]
@@ -192,14 +197,18 @@ def _down() -> str | None:
     return None
 
 
-def _get(url: str) -> bytes | None:
-    """The body, None on 404; Offline once the site failed to answer (this request or an earlier one)."""
+def _get(url: str, limit: int = INDEX_MAX, method: str = 'GET') -> bytes | None:
+    """The body (Bad when it is over `limit` bytes; HEAD: b''), None on 404; Offline once the site failed to answer
+    (this request or an earlier one, of this process or of the pool sharing share_down's flag)."""
     if _down():
         raise Offline(_DOWN[0])
-    req = urllib.request.Request(url, headers={'User-Agent': 'edf6-installer'})
+    req = urllib.request.Request(url, method=method, headers={'User-Agent': 'edf6-installer'})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            return r.read()
+            body = r.read(limit + 1) if method == 'GET' else b''
+        if len(body) > limit:
+            raise Bad(f'{url.rsplit("/", 1)[-1][:16]}: over {limit} bytes')
+        return body
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None
@@ -212,15 +221,19 @@ def _get(url: str) -> bytes | None:
 
 
 def blob(digest: str, size: int) -> bytes:
-    """One file: zlib on the site, checked against its sha256 and size here."""
-    body = _get(blob_url(digest))
+    """One file: zlib on the site, checked against its sha256 and size here (inflated to `size` + 1 bytes at most: a
+    blob that inflates further is refused, not held in memory)."""
+    if not 0 <= size <= FILE_MAX:
+        raise Bad(f'blob {digest[:12]}: size {size}')
+    body = _get(blob_url(digest), BODY_MAX)
     if body is None:
         raise Bad(f'blob {digest[:12]} missing')
     try:
-        data = zlib.decompress(body)
+        inflate = zlib.decompressobj()
+        data = inflate.decompress(body, size + 1)
     except zlib.error as e:
         raise Bad(f'blob {digest[:12]}: {e}') from None
-    if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+    if len(data) != size or not inflate.eof or hashlib.sha256(data).hexdigest() != digest:
         raise Bad(f'blob {digest[:12]}: bytes do not match')
     return data
 
@@ -235,35 +248,31 @@ def fetch(group: str, k: str, pool: Any = None) -> dict[str, bytes] | None:
         entries = check_index(group, json.loads(raw.decode('utf-8')))
         bodies = (pool.map if pool is not None else map)(lambda e: blob(e[1], e[2]), entries)
         return {rel: data for (rel, _, _), data in zip(entries, bodies)}
-    except (Bad, ValueError) as e:
-        print(f'  [prebuilt] {group}: {e}', flush=True)
+    except (Bad, ValueError, zlib.error, MemoryError) as e:   # a broken or hostile record: a miss, never a crash
+        print(f'  [prebuilt] {group}: {type(e).__name__}: {e}', flush=True)
         return None
     except Offline:
         return None
 
 
 def present(k: str) -> bool:
-    req = urllib.request.Request(index_url(k), method='HEAD', headers={'User-Agent': 'edf6-installer'})
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT):
-            return True
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return False
-        raise
+    """Whether the site holds key `k`; Offline as _get (one failure of the site is the last request)."""
+    return _get(index_url(k), method='HEAD') is not None
 
 
 def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | None = None,
-           empty: bool = False) -> bool:
+           empty: bool = False) -> bool | None:
     """Put the group's files under `k` (a developer account: testhub.hub_for_dev): each file the site lacks, then
     the index (last: a key is there only once all its files are; `extra`: more of the index's fields). True when the
-    site holds them. `empty`: an index without files is uploaded too (a map result that changes no file)."""
+    site holds them, None when they are not stored by design (no files, a file over BLOB_MAX: the players generate
+    them), False when the upload failed. `empty`: an index without files is uploaded too (a map result that changes
+    no file)."""
     import testhub
     hub = testhub.hub_for_dev()
     value = {**index(group, files), **(extra or {})}
     if not files and not empty:
         print(f'  [prebuilt] {group}: no files, nothing uploaded', flush=True)
-        return True
+        return None
     sent = 0
     try:
         for (rel, digest, _), data in zip(value['files'], files.values()):
@@ -277,7 +286,7 @@ def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | 
             if len(body) > BLOB_MAX:   # left to be generated by the players: not an error of the seed
                 print(f'  [prebuilt] {group}: {rel} is {len(body) / 1e6:.0f} MB compressed, over the site limit: '
                       'the group is not stored', flush=True)
-                return True
+                return None
             with hub.request('PUT', f'/api/prebuilt/blob/{digest}', body,
                              {'Content-Type': 'application/octet-stream'}, timeout=600) as r:
                 r.read()
@@ -312,7 +321,8 @@ def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | 
 #       (blobs, as a group's) and what else the installer takes of it, in JSON (never a pickle: the local memo's
 #       values are pickled; nothing read from the network is ever unpickled).
 # A hit is sound whatever the names record says: the result key holds the hash of every file the seed's build read,
-# and the same code given the same bytes reads the same files and gives the same result. A names record that does not
+# and the same code given the same bytes reads the same files: the result is a valid one of the same code over the
+# same inputs (numpy / BLAS may differ in the last bits between CPUs, as for the groups). A names record that does not
 # fit this machine (another build read other files with the same MAC: the first seed's record stays) is only a miss.
 
 MAP_NAMESPACES = ('underlay', 'destruct')
@@ -383,8 +393,8 @@ def fetch_map(namespace: str, name: str, ctx: dict[str, Any], read: Any) -> tupl
         value = json.loads(raw.decode('utf-8'))
         entries = _check_result(namespace, name, value)
         return {rel: blob(digest, size) for rel, digest, size in entries}, value['value']
-    except (Bad, ValueError) as e:
-        print(f'  [prebuilt] {namespace} {name}: {e}', flush=True)
+    except (Bad, ValueError, zlib.error, MemoryError) as e:   # a broken or hostile record: a miss, never a crash
+        print(f'  [prebuilt] {namespace} {name}: {type(e).__name__}: {e}', flush=True)
         return None
     except Offline:
         return None
@@ -394,7 +404,8 @@ def upload_map(namespace: str, name: str, ctx: dict[str, Any], reads: dict[str, 
                files: dict[str, bytes], value: dict[str, Any]) -> bool:
     """`fetch_map`'s records of a build here (`reads`: Recorder.used_reads, the files it read; `files`: the result's,
     {MAP/<MAP>.<ext>: bytes}; `value`: the rest of it, JSON): the result, then the names (last: a lookup that finds
-    them finds the result). True when the site holds both (the names record may be another seed's: module note)."""
+    them finds the result). True when the site holds both (the names record may be another seed's: module note) or
+    the result is not stored by design (then neither is written); False when the upload failed."""
     import testhub
     pctx = map_context(ctx)
     entry = {'version': VERSION, 'group': f'map-reads/{namespace}/{name.upper()}', 'reads': sorted(reads)}
@@ -405,8 +416,15 @@ def upload_map(namespace: str, name: str, ctx: dict[str, Any], reads: dict[str, 
         print(f'  [prebuilt] {namespace} {name}: not stored: {e}', flush=True)
         return True
     k = result_key(namespace, name, pctx, reads)
-    if not present(k) and not upload(f'map/{namespace}/{name.upper()}', k, files, {'value': value}, empty=True):
+    try:
+        there = present(k)
+    except Offline as e:
+        print(f'  [prebuilt] {namespace} {name}: the site did not answer: {e}', flush=True)
         return False
+    if not there:
+        stored = upload(f'map/{namespace}/{name.upper()}', k, files, {'value': value}, empty=True)
+        if stored is not True:   # no names record without its result: a lookup that finds one finds the other
+            return stored is None
     try:
         with testhub.hub_for_dev().request(
                 'PUT', f'/api/prebuilt/{names_key(namespace, name, pctx, reads.get(f"{name.upper()}.MAC"))}.json',

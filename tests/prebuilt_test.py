@@ -139,6 +139,87 @@ class Store(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         prebuilt._DOWN.clear()
 
+    def test_hostile_blobs_and_bodies_are_misses(self):
+        data = b'x' * 1000
+        digest = prebuilt.hashlib.sha256(data).hexdigest()
+        with site():
+            k = '7' * 64
+            prebuilt.upload('jets', k, {'OBJECT/A.MRAB': data})
+            # a decompression bomb: 64 MB of zeros under a 1000-byte entry, inflated no further than 1001 bytes
+            Site.store[f'/prebuilt/blob/{digest}'] = zlib.compress(bytes(64 << 20), 9)
+            with patch.object(zlib, 'decompress', side_effect=AssertionError('inflated whole')):
+                self.assertIsNone(prebuilt.fetch('jets', k))
+            index = json.loads(Site.store[f'/prebuilt/{k}.json'])
+            for size in (-1, prebuilt.FILE_MAX + 1, True):
+                index['files'][0][2] = size
+                Site.store[f'/prebuilt/{k}.json'] = json.dumps(index).encode()
+                self.assertIsNone(prebuilt.fetch('jets', k))
+            Site.store[f'/prebuilt/{k}.json'] = b' ' * (prebuilt.INDEX_MAX + 1)   # an index over its limit
+            self.assertIsNone(prebuilt.fetch('jets', k))
+            with patch.object(prebuilt, 'blob', side_effect=MemoryError):
+                Site.store[f'/prebuilt/{k}.json'] = json.dumps({**index, 'files': [['OBJECT/A.MRAB', digest, 1000]]}).encode()
+                self.assertIsNone(prebuilt.fetch('jets', k))
+
+    def test_present_offline_is_offline(self):
+        prebuilt._DOWN.clear()
+        with patch.object(prebuilt, 'SITE', 'http://127.0.0.1:9'):
+            with self.assertRaises(prebuilt.Offline):
+                prebuilt.present('8' * 64)
+            with patch.object(prebuilt.urllib.request, 'urlopen', side_effect=AssertionError('asked')),                     self.assertRaises(prebuilt.Offline):
+                prebuilt.present('9' * 64)
+        prebuilt._DOWN.clear()
+
+
+class Seed(unittest.TestCase):
+    """installer.seed_maps: a whole install into a scratch copy of the game folder (every file but Mods hard-linked:
+    the install reads SOUND/PC too), removed after; installer.seed refuses while the game runs."""
+
+    def test_scratch_copy_links_every_file_but_mods(self):
+        import installer
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp, 'game')
+            for rel, data in (('Root.cpk', b'r'), ('EDF.dll', b'd'), ('SOUND/PC/a.acb', b's'), ('Mods/x.sgo', b'm')):
+                (game / rel).parent.mkdir(parents=True, exist_ok=True)
+                (game / rel).write_bytes(data)
+            seen = {}
+
+            def install(copy):
+                seen['files'] = sorted(p.relative_to(copy).as_posix() for p in Path(copy).rglob('*') if p.is_file())
+                seen['linked'] = os.stat(Path(copy, 'SOUND/PC/a.acb')).st_nlink
+                seen['seed'] = os.environ.get(prebuilt.ENV_SEED)
+                raise RuntimeError('the install failed')
+            with patch.object(installer, 'install', install), self.assertRaisesRegex(RuntimeError, 'the install failed'):
+                installer.seed_maps(str(game))
+            self.assertEqual(seen['files'], ['EDF.dll', 'Root.cpk', 'SOUND/PC/a.acb'])
+            self.assertEqual(seen['linked'], 2)
+            self.assertEqual(seen['seed'], '1')
+            self.assertIsNone(os.environ.get(prebuilt.ENV_SEED))
+            self.assertFalse(Path(tmp, installer.SEED_SCRATCH).exists())
+            self.assertEqual((game / 'SOUND/PC/a.acb').read_bytes(), b's')
+
+    def test_scratch_left_does_not_hide_the_error(self):
+        import installer
+        import shutil
+        with tempfile.TemporaryDirectory() as tmp:
+            game = Path(tmp, 'game')
+            game.mkdir()
+            (game / 'Root.cpk').write_bytes(b'r')
+            real = shutil.rmtree
+            calls = []
+
+            def rmtree(path, *a, **k):
+                calls.append(path)
+                if Path(path).exists():
+                    raise PermissionError('in use')
+                return real(path, *a, **k)
+            with patch.object(installer, 'install', side_effect=RuntimeError('the install failed')),                     patch.object(shutil, 'rmtree', rmtree), self.assertRaisesRegex(RuntimeError, 'the install failed'):
+                installer.seed_maps(str(game))
+
+    def test_seed_refused_while_the_game_runs(self):
+        import installer
+        with patch.object(installer.modfiles, 'game_running', lambda: True),                 patch.object(installer, 'seed_maps', side_effect=AssertionError('seeded')):
+            self.assertEqual(installer.seed('G'), 1)
+
 
 class SharedDown(unittest.TestCase):
     def test_one_process_down_stops_the_others(self):
@@ -244,6 +325,11 @@ class MapResults(unittest.TestCase):
             self.memos += 1
             with patch.object(pickle, 'loads', side_effect=AssertionError('unpickled')):
                 self.assertIs(self.job()[5], False)
+
+    def test_result_not_stored_writes_no_names(self):
+        with site(), patch.object(prebuilt, 'BLOB_MAX', 1):   # every file over the limit: nothing stored by design
+            self.assertIs(self.job(seed=True)[5], False)
+            self.assertEqual(Site.store, {})
 
     def test_bad_report_is_a_miss(self):
         for bad in ({}, {'rep': {'bodies_before': -1}}, {'rep': {**self.mmu.report_json(self.mu.Report()),
