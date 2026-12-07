@@ -121,6 +121,23 @@ class Store(unittest.TestCase):
             self.assertEqual(sum(p.startswith('/prebuilt/blob/') for p in Site.store), 2)   # A and C: one blob
             self.assertIsNone(prebuilt.fetch('sub', k))   # another group's key: refused
 
+    def test_dropped_connection_is_asked_again(self):
+        import ssl
+        import urllib.error
+        with site():
+            prebuilt.upload('jets', '6' * 64, self.FILES)
+            real = prebuilt.urllib.request.urlopen
+            calls = []
+
+            def flaky(*a, **k):
+                calls.append(1)
+                if len(calls) == 1:
+                    raise urllib.error.URLError(ssl.SSLEOFError(8, 'EOF occurred in violation of protocol'))
+                return real(*a, **k)
+            with patch.object(prebuilt.urllib.request, 'urlopen', flaky):
+                self.assertEqual(prebuilt.fetch('jets', '6' * 64), self.FILES)
+            self.assertFalse(prebuilt._DOWN)
+
     def test_dropped_upload_is_sent_again(self):
         with site():
             real = testhub.Hub.request

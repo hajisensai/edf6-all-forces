@@ -27,6 +27,7 @@ import http.client
 import json
 import os
 import re
+import ssl
 import urllib.error
 import urllib.request
 import zlib
@@ -197,24 +198,37 @@ def _down() -> str | None:
     return None
 
 
+# A connection the site's edge dropped mid-request (a TLS EOF, a reset, no status line): seen about once in a few
+# hundred requests here (2026-12-07); one such drop made the whole install generate everything (_DOWN). The request
+# is made again, a couple of times; a site out of reach (no route, refused, a timeout) is not retried.
+DROPPED = (ssl.SSLEOFError, ssl.SSLZeroReturnError, ConnectionResetError, ConnectionAbortedError,
+           http.client.RemoteDisconnected, http.client.IncompleteRead)
+DROP_TRIES = 3
+
+
 def _get(url: str, limit: int = INDEX_MAX, method: str = 'GET') -> bytes | None:
     """The body (Bad when it is over `limit` bytes; HEAD: b''), None on 404; Offline once the site failed to answer
     (this request or an earlier one, of this process or of the pool sharing share_down's flag)."""
     if _down():
         raise Offline(_DOWN[0])
     req = urllib.request.Request(url, method=method, headers={'User-Agent': 'edf6-installer'})
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            body = r.read(limit + 1) if method == 'GET' else b''
-        if len(body) > limit:
-            raise Bad(f'{url.rsplit("/", 1)[-1][:16]}: over {limit} bytes')
-        return body
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return None
-        _DOWN.append(f'HTTP {e.code}')
-    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
-        _DOWN.append(str(getattr(e, 'reason', e)) or type(e).__name__)
+    for attempt in range(DROP_TRIES):
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                body = r.read(limit + 1) if method == 'GET' else b''
+            if len(body) > limit:
+                raise Bad(f'{url.rsplit("/", 1)[-1][:16]}: over {limit} bytes')
+            return body
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            _DOWN.append(f'HTTP {e.code}')
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            reason = getattr(e, 'reason', e)
+            if isinstance(reason, DROPPED) and attempt < DROP_TRIES - 1:
+                continue
+            _DOWN.append(str(reason) or type(e).__name__)
+        break
     for event in _SHARED:
         event.set()
     raise Offline(_DOWN[0])
