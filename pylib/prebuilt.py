@@ -398,9 +398,13 @@ def upload_map(namespace: str, name: str, ctx: dict[str, Any], reads: dict[str, 
     import testhub
     pctx = map_context(ctx)
     entry = {'version': VERSION, 'group': f'map-reads/{namespace}/{name.upper()}', 'reads': sorted(reads)}
-    _check_names(namespace, name, entry)
+    try:   # what fetch_map would refuse is not stored (the players build it)
+        _check_names(namespace, name, entry)
+        _check_result(namespace, name, {**index(f'map/{namespace}/{name.upper()}', files), 'value': value})
+    except Bad as e:
+        print(f'  [prebuilt] {namespace} {name}: not stored: {e}', flush=True)
+        return True
     k = result_key(namespace, name, pctx, reads)
-    _check_result(namespace, name, {**index(f'map/{namespace}/{name.upper()}', files), 'value': value})
     if not present(k) and not upload(f'map/{namespace}/{name.upper()}', k, files, {'value': value}, empty=True):
         return False
     try:
