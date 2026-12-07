@@ -5,46 +5,60 @@
 
 const T = {
   zh: {
-    title: 'EDF6 全军出击', brandSub: '地球防卫军 6 · 战术部署中心', channelStable: '正式版', channelDebug: '测试版', game: '游戏目录：', noGame: '（没有自动找到）', pickGame: '选择游戏目录',
+    title: 'EDF6 全军出击', brandSub: '地球防卫军 6 · 战术部署中心', channelStable: '正式版', channelDebug: '测试版',
+    game: '游戏目录', gameFound: '已定位', gameMissing: '未自动找到，请手动选择', noGame: '尚未选择 EDF6 游戏根目录', pickGame: '更改游戏目录',
     updateOffer: '有新版安装器 {0}（{1}）', updateNow: '下载并打开新版', updateLater: '稍后', dismiss: '关闭提示',
     updateDownloading: '正在下载并校验 {0}（{1}）……', updateOpened: '新版安装器已打开。', updateFailed: '更新失败，可重试。',
-    tabMenu: '安装与工具', tabFeedback: '反馈问题', back: '返回', send: '发送', endInput: '结束输入（取消）',
-    answerPh: '安装器提问时在这里输入，回车发送', answerHelp: '和控制台菜单一样：提示「直接回车」时可以发送空行；「结束输入」等于对之后所有提问都直接回车取消。',
+    tabMenu: '安装管理', tabFeedback: '反馈问题', back: '返回主页', send: '发送', endInput: '结束输入（取消）',
+    answerPh: '安装器提问时在这里输入，回车发送', answerHelp: '提示「直接回车」时可直接发送空行；「结束输入」等于对之后所有提问直接取消。',
     running: '运行中……', done: '已完成', failed: '未完成（退出码 {0}）', busy: '已有任务在运行，等它结束再开新的。',
     closeBlocked: '任务还在运行，结束后才能关闭窗口（安装中途关闭会留下一半写入）。',
-    modes: {
-      install: ['安装 / 更新', '写入插件、呼叫武器、载具与地图（游戏需关闭）'],
-      uninstall: ['卸载', '移除插件，可选移除呼叫武器与生成的模型（游戏需关闭）'],
-      check: ['检查安装状态', '只读检查，游戏开着也可以'],
-    },
-    fbIntro: '反馈会自动带上日志和下面列出的信息，只有开发者能看到。发送前请看清会上传哪些内容。',
-    fbCollecting: '正在收集日志……', fbWhat: '会附带的信息', fbVersion: '安装器版本', fbSystem: '系统与游戏',
-    fbMachine: '机器 ID', fbMachineHelp: 'Windows MachineGuid 加盐后的 SHA-256，不上传原值；只用来限制提交频率（每台电脑每小时 20 次）。',
-    fbFiles: '会上传的文件', fbOpen: '打开查看', fbRefresh: '重新收集', fbInside: '压缩包里的文件', fbAddShot: '添加截图',
-    fbShotLimit: '最多 {0} 张，合计不超过 {1} MB', fbRemove: '移除', fbNote: '说明', fbNotePh: '遇到了什么问题？怎么复现？（一句话也行）',
+    heroKicker: 'MOD 部署', heroTitle: '安装 / 更新全军出击',
+    heroDesc: '将当前版本的插件、呼叫武器、载具与地图资产一键写入游戏目录，覆盖更新不会丢失个人存档。',
+    heroItem1: '自动校验游戏目录与已有文件，增量写入更安全',
+    heroItem2: '完整包含全部插件与模型资产，无需额外下载',
+    heroItem3: '执行前请确保地球防卫军 6 游戏已完全关闭',
+    heroCta: '立即安装 / 更新', heroHint: '推荐首次安装或版本更新时使用',
+    checkTitle: '检查安装状态', checkDesc: '只读核对插件与文件完整性，游戏运行中也可随时检查。', checkBtn: '运行检查',
+    fbCardTitle: '反馈问题 / 上传日志', fbCardDesc: '遇到崩溃或异常？自动打包运行日志并可附带截图提交。', fbCardBtn: '前往反馈',
+    uninstallTitle: '卸载全军出击', uninstallDesc: '移除已安装的插件，并可选清理呼叫武器与生成的模型。', uninstallBtn: '卸载…',
+    modes: { install: '安装 / 更新', uninstall: '卸载全军出击', check: '检查安装状态' },
+    fbIntro: '反馈会自动带上日志和右侧列出的信息，只有开发者能看到。发送前请确认附带内容。',
+    fbCollecting: '正在收集日志……', fbWhat: '附带的环境信息', fbVersion: '安装器版本', fbSystem: '系统与游戏',
+    fbMachine: '机器 ID', fbMachineHelp: 'Windows MachineGuid 加盐后的 SHA-256，不上传原值；仅用于防刷限频（每小时 20 次）。',
+    fbFiles: '附带的日志文件', fbOpen: '打开查看', fbRefresh: '重新收集', fbInside: '压缩包里的文件',
+    fbShotsTitle: '附带截图（可选）', fbAddShot: '添加截图',
+    fbShotLimit: '最多 {0} 张，合计不超过 {1} MB', fbRemove: '移除', fbNote: '问题描述', fbNotePh: '遇到了什么问题？怎么复现？（一句话也行）',
     fbAsTester: '以测试员 {0} 的身份发送（可选测试用例）', fbCase: '测试用例', fbOther: '其它 / 新问题', fbResult: '结果',
     results: { new: '发现新问题', fail: '还有问题', pass: '修好了', info: '只是补充信息' },
     fbLogin: '测试员登录（没有账号不用管，匿名发送即可）', fbUser: '账号', fbPassword: '密码', fbLoginBtn: '登录',
     fbSend: '发送反馈', fbSending: '发送中……', fbSent: '已发送（#{0}），谢谢！', fbNeedNote: '请写一句说明。', fbAgain: '再反馈一条',
   },
   en: {
-    title: 'EDF6 All Forces', brandSub: 'EARTH DEFENSE FORCE 6 · TACTICAL DEPLOYMENT CENTER', channelStable: 'STABLE', channelDebug: 'DEBUG // PUSH', game: 'Game folder: ', noGame: '(not found automatically)', pickGame: 'Pick the game folder',
+    title: 'EDF6 All Forces', brandSub: 'EARTH DEFENSE FORCE 6 · TACTICAL DEPLOYMENT CENTER', channelStable: 'STABLE', channelDebug: 'DEBUG',
+    game: 'Game folder', gameFound: 'Ready', gameMissing: 'Not detected automatically', noGame: 'Select your EDF6 installation folder', pickGame: 'Change folder',
     updateOffer: 'Installer update available: {0} ({1})', updateNow: 'Download and open update', updateLater: 'Later', dismiss: 'Dismiss',
     updateDownloading: 'Downloading and verifying {0} ({1})…', updateOpened: 'The new installer is open.', updateFailed: 'Update failed. You can retry.',
-    tabMenu: 'Install & tools', tabFeedback: 'Report a problem', back: 'Back', send: 'Send', endInput: 'End input (cancel)',
-    answerPh: 'Type here when the installer asks; Enter sends', answerHelp: 'As in the console menu: where it says "just Enter" an empty line can be sent; "End input" answers every later question with just Enter (cancel).',
-    running: 'Running...', done: 'Done', failed: 'Not finished (exit code {0})', busy: 'A task is running; wait for it to end first.',
+    tabMenu: 'Deployment', tabFeedback: 'Report a problem', back: 'Back to home', send: 'Send', endInput: 'End input (cancel)',
+    answerPh: 'Type here when the installer asks; Enter sends', answerHelp: 'Where it says "just Enter" send an empty line; "End input" cancels all later prompts.',
+    running: 'Running...', done: 'Completed', failed: 'Not finished (exit code {0})', busy: 'A task is running; wait for it to end first.',
     closeBlocked: 'A task is still running; the window closes once it ends (closing mid-install would leave it half written).',
-    modes: {
-      install: ['Install / update', 'Write the plugins, call weapons, vehicles and maps (game closed)'],
-      uninstall: ['Uninstall', 'Remove the plugins, optionally the call weapons and generated models (game closed)'],
-      check: ['Check the install', 'Reads only; the game may be running'],
-    },
-    fbIntro: 'Feedback carries the logs and the information below; only the developers see it. Check what goes up before sending.',
-    fbCollecting: 'Collecting the logs...', fbWhat: 'Sent along', fbVersion: 'Installer version', fbSystem: 'System and game',
-    fbMachine: 'Machine id', fbMachineHelp: 'A salted SHA-256 of Windows\' MachineGuid, never the GUID itself; it only limits how often a computer can send (20 an hour).',
-    fbFiles: 'Files that go up', fbOpen: 'Open to look', fbRefresh: 'Collect again', fbInside: 'Files in the zip', fbAddShot: 'Add screenshots',
-    fbShotLimit: 'At most {0}, {1} MB together', fbRemove: 'Remove', fbNote: 'Note', fbNotePh: 'What went wrong? How to make it happen? (a sentence will do)',
+    heroKicker: 'MOD DEPLOYMENT', heroTitle: 'Install / Update All Forces',
+    heroDesc: 'Deploy plugins, call weapons, vehicles and maps into your EDF6 directory. Updating preserves your save files.',
+    heroItem1: 'Verifies target files and applies incremental updates safely',
+    heroItem2: 'Includes all plugins and model assets — no extra downloads needed',
+    heroItem3: 'Please make sure Earth Defense Force 6 is closed before running',
+    heroCta: 'Install / Update Now', heroHint: 'Recommended for first-time setup and updates',
+    checkTitle: 'Check installation', checkDesc: 'Read-only integrity check of plugins and assets. Safe while the game is running.', checkBtn: 'Run check',
+    fbCardTitle: 'Report a problem', fbCardDesc: 'Hit a crash or bug? Automatically bundles logs and optional screenshots.', fbCardBtn: 'Open feedback',
+    uninstallTitle: 'Uninstall mod', uninstallDesc: 'Remove installed plugins and optionally clean up call weapons and generated models.', uninstallBtn: 'Uninstall…',
+    modes: { install: 'Install / update', uninstall: 'Uninstall mod', check: 'Check installation' },
+    fbIntro: 'Feedback carries the logs and environment info on the right; only developers can see it.',
+    fbCollecting: 'Collecting logs...', fbWhat: 'Attached environment', fbVersion: 'Installer build', fbSystem: 'System and game',
+    fbMachine: 'Machine id', fbMachineHelp: 'A salted SHA-256 of Windows\' MachineGuid, never the GUID itself; used only for rate limiting (20/hour).',
+    fbFiles: 'Attached log archive', fbOpen: 'Open folder', fbRefresh: 'Recollect', fbInside: 'Files in the archive',
+    fbShotsTitle: 'Screenshots (optional)', fbAddShot: 'Add screenshots',
+    fbShotLimit: 'At most {0}, {1} MB together', fbRemove: 'Remove', fbNote: 'Description', fbNotePh: 'What went wrong? How to reproduce it? (a sentence will do)',
     fbAsTester: 'Send as tester {0} (pick a test case)', fbCase: 'Test case', fbOther: 'Something else / new problem', fbResult: 'Result',
     results: { new: 'Found a new problem', fail: 'Still broken', pass: 'Fixed', info: 'Just more information' },
     fbLogin: 'Tester login (no account? never mind, it goes anonymously)', fbUser: 'Account', fbPassword: 'Password', fbLoginBtn: 'Log in',
@@ -68,21 +82,29 @@ function el(tag, text, cls) {
 
 function show(id, on) { $(id).hidden = !on; }
 
+function syncGameBar() {
+  const hasGame = Boolean(info.game);
+  $('game').textContent = info.game || L.noGame;
+  $('game-dot').classList.toggle('missing', !hasGame);
+  $('game-state').textContent = hasGame ? L.gameFound : L.gameMissing;
+  $('game-state').classList.toggle('missing', !hasGame);
+}
+
 function localize() {
   L = T[info.lang] || T.zh;
   document.documentElement.lang = info.lang;
   const ch = info.channel || (/-build\./.test(info.build || '') ? 'debug' : 'stable');
   document.documentElement.dataset.channel = ch;
-  for (const e of document.querySelectorAll('[data-t]')) e.textContent = L[e.dataset.t];
-  for (const e of document.querySelectorAll('[data-ph]')) e.placeholder = L[e.dataset.ph];
+  for (const e of document.querySelectorAll('[data-t]')) {
+    if (L[e.dataset.t] !== undefined) e.textContent = L[e.dataset.t];
+  }
+  for (const e of document.querySelectorAll('[data-ph]')) {
+    if (L[e.dataset.ph] !== undefined) e.placeholder = L[e.dataset.ph];
+  }
   $('lang').value = info.lang === 'en' ? 'en' : 'zh';
   $('build').textContent = info.build;
-  if ($('channel-badge')) {
-    $('channel-badge').textContent = ch === 'debug' ? L.channelDebug : L.channelStable;
-  }
-  $('game').textContent = info.game || L.noGame;
-  if ($('game-dot')) $('game-dot').classList.toggle('missing', !info.game);
-  renderModes();
+  $('channel-badge').textContent = ch === 'debug' ? L.channelDebug : L.channelStable;
+  syncGameBar();
   renderUpdate();
   if (fb) renderFeedback();
 }
@@ -105,6 +127,10 @@ let updateOffer = null;
 let downloadingUpdate = false;
 let updateOpened = false;
 let updateError = '';
+
+function setActionButtonsDisabled(disabled) {
+  for (const b of document.querySelectorAll('[data-mode]')) b.disabled = disabled;
+}
 
 function renderUpdate() {
   show('installer-update', Boolean(updateOffer));
@@ -143,7 +169,7 @@ $('update-now').addEventListener('click', async () => {
   downloadingUpdate = true;
   updateError = '';
   renderUpdate();
-  for (const card of document.querySelectorAll('#modes .card')) card.disabled = true;
+  setActionButtonsDisabled(true);
   const failure = L.updateFailed;
   try {
     const result = await api().installer_update_download();
@@ -154,11 +180,11 @@ $('update-now').addEventListener('click', async () => {
   } finally {
     downloadingUpdate = false;
     renderUpdate();
-    for (const card of document.querySelectorAll('#modes .card')) card.disabled = running;
+    setActionButtonsDisabled(running);
   }
 });
 
-// ---------------------------------------------------------------- the console menu's items
+// ---------------------------------------------------------------- task console
 
 let next = 0;
 let outText = '';
@@ -166,21 +192,6 @@ let pendingCR = false;
 let polling = null;
 let running = false;
 
-function renderModes() {
-  const box = $('modes');
-  box.replaceChildren();
-  info.modes.forEach((mode, idx) => {
-    const [title, desc] = L.modes[mode] || [mode, ''];
-    const b = el('button', undefined, 'card');
-    b.dataset.mode = mode;
-    b.disabled = running || downloadingUpdate;
-    b.append(el('span', String(idx + 1).padStart(2, '0') + (info.lang === 'zh' ? '' : ' // ' + mode.toUpperCase()), 'card-code'), el('b', title), el('span', desc));
-    b.addEventListener('click', () => startTask(mode));
-    box.append(b);
-  });
-}
-
-// The output as a console shows it: a carriage return not followed by a line feed rewrites the line (progress).
 function feed(text) {
   let s = (pendingCR ? '\r' : '') + text;
   pendingCR = s.endsWith('\r');
@@ -205,8 +216,9 @@ async function startTask(mode) {
   banner('');
   next = 0; outText = ''; pendingCR = false;
   $('out').textContent = '';
-  $('task-title').textContent = (L.modes[mode] || [mode])[0];
-  show('modes', false);
+  $('task-title').textContent = (L.modes && L.modes[mode]) || mode;
+  $('task-led').className = 'task-led';
+  show('home', false);
   show('task', true);
   setRunning(true);
   $('answer-text').focus();
@@ -219,7 +231,7 @@ function setRunning(on) {
   for (const id of ['answer-text', 'end-input']) $(id).disabled = !on;
   $('answer').querySelector('button[type=submit]').disabled = !on;
   $('task-back').disabled = on;
-  for (const b of document.querySelectorAll('#modes .card')) b.disabled = on;
+  setActionButtonsDisabled(on);
   $('pick-game').disabled = on;
   renderUpdate();
 }
@@ -234,13 +246,19 @@ async function poll() {
   setRunning(false);
   banner('');
   $('task-state').textContent = r.code === 0 ? L.done : fmt(L.failed, r.code);
+  $('task-led').className = r.code === 0 ? 'task-led done' : 'task-led err';
   refreshInfo();
 }
 
 async function refreshInfo() {
   info = { ...info, ...(await api().info()) };
-  $('game').textContent = info.game || L.noGame;
+  syncGameBar();
 }
+
+for (const btn of document.querySelectorAll('[data-mode]')) {
+  btn.addEventListener('click', () => startTask(btn.dataset.mode));
+}
+$('act-feedback').addEventListener('click', () => view('feedback'));
 
 $('answer').addEventListener('submit', async (ev) => {
   ev.preventDefault();
@@ -251,7 +269,7 @@ $('answer').addEventListener('submit', async (ev) => {
   input.type = 'text';
 });
 $('end-input').addEventListener('click', () => api().task_end_input());
-$('task-back').addEventListener('click', () => { show('task', false); show('modes', true); });
+$('task-back').addEventListener('click', () => { show('task', false); show('home', true); });
 
 // ---------------------------------------------------------------- feedback
 
@@ -382,7 +400,7 @@ $('win-close').addEventListener('click', async () => {
   if (r && r.blocked) banner(L.closeBlocked);
 });
 $('titlebar').addEventListener('dblclick', async (ev) => {
-  if (ev.target.closest('button, select, input, .game-box')) return;
+  if (ev.target.closest('button, select, input')) return;
   const r = await api().window_toggle_maximize();
   if (r) document.body.classList.toggle('maximized', Boolean(r.maximized));
 });
@@ -391,7 +409,7 @@ $('pick-game').addEventListener('click', async () => {
   if (r.error) { banner(r.error); return; }
   banner('');
   info.game = r.game;
-  $('game').textContent = info.game || L.noGame;
+  syncGameBar();
   fb = null;
 });
 

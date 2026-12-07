@@ -22,36 +22,37 @@
       <div class="brand">
         <b data-t="title"></b>
         <span id="channel-badge" class="channel-badge"></span>
-        <span id="build" class="build-tag"></span>
       </div>
       <div class="brand-sub" data-t="brandSub"></div>
     </div>
   </div>
-  <div class="game-box">
-    <span class="game-dot" id="game-dot"></span>
-    <div class="game"><span class="game-label" data-t="game"></span> <code id="game"></code></div>
-    <button id="pick-game" class="ghost" data-t="pickGame"></button>
-  </div>
-  <select id="lang" class="lang-select" aria-label="Language">
-    <option value="zh">简体中文</option>
-    <option value="en">English</option>
-  </select>
-  <div class="win-controls">
-    <button id="win-min" type="button" class="win-btn" aria-label="Minimize" title="Minimize">
-      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><line x1="1" y1="6" x2="11" y2="6"/></svg>
-    </button>
-    <button id="win-max" type="button" class="win-btn" aria-label="Maximize" title="Maximize">
-      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" fill="none"/></svg>
-    </button>
-    <button id="win-close" type="button" class="win-btn close" aria-label="Close" title="Close">
-      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><line x1="1.5" y1="1.5" x2="10.5" y2="10.5"/><line x1="10.5" y1="1.5" x2="1.5" y2="10.5"/></svg>
-    </button>
+  <div class="header-right">
+    <select id="lang" class="lang-select" aria-label="Language">
+      <option value="zh">简体中文</option>
+      <option value="en">English</option>
+    </select>
+    <div class="win-controls">
+      <button id="win-min" type="button" class="win-btn" aria-label="Minimize" title="Minimize">
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><line x1="1" y1="6" x2="11" y2="6"/></svg>
+      </button>
+      <button id="win-max" type="button" class="win-btn" aria-label="Maximize" title="Maximize">
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" fill="none"/></svg>
+      </button>
+      <button id="win-close" type="button" class="win-btn close" aria-label="Close" title="Close">
+        <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><line x1="1.5" y1="1.5" x2="10.5" y2="10.5"/><line x1="10.5" y1="1.5" x2="1.5" y2="10.5"/></svg>
+      </button>
+    </div>
   </div>
 </header>
+
 <nav>
-  <button data-view="menu" class="tab" data-t="tabMenu"></button>
-  <button data-view="feedback" class="tab" data-t="tabFeedback"></button>
+  <div class="nav-tabs">
+    <button data-view="menu" class="tab" data-t="tabMenu"></button>
+    <button data-view="feedback" class="tab" data-t="tabFeedback"></button>
+  </div>
+  <span id="build" class="build-tag"></span>
 </nav>
+
 <div id="banner" class="banner" hidden></div>
 <div id="installer-update" class="installer-update" hidden>
   <span id="update-message" role="status"></span>
@@ -61,10 +62,66 @@
 </div>
 
 <main id="view-menu">
-  <section id="modes" class="cards"></section>
+  <div id="home" class="home-shell">
+    <section class="game-bar">
+      <div class="game-bar-left">
+        <div class="game-bar-head">
+          <span class="game-dot" id="game-dot"></span>
+          <span class="game-label" data-t="game"></span>
+          <span id="game-state" class="game-state"></span>
+        </div>
+        <code id="game" class="game-path"></code>
+      </div>
+      <button id="pick-game" class="ghost" data-t="pickGame"></button>
+    </section>
+
+    <div class="deploy-grid">
+      <section class="hero-panel">
+        <div class="hero-kicker" data-t="heroKicker"></div>
+        <h1 class="hero-title" data-t="heroTitle"></h1>
+        <p class="hero-desc" data-t="heroDesc"></p>
+        <ul class="hero-list">
+          <li data-t="heroItem1"></li>
+          <li data-t="heroItem2"></li>
+          <li data-t="heroItem3"></li>
+        </ul>
+        <div class="hero-actions">
+          <button id="act-install" type="button" class="primary hero-cta" data-mode="install" data-t="heroCta"></button>
+          <span class="hero-hint" data-t="heroHint"></span>
+        </div>
+      </section>
+
+      <aside class="side-stack">
+        <div class="tool-card">
+          <div class="tool-info">
+            <b data-t="checkTitle"></b>
+            <p data-t="checkDesc"></p>
+          </div>
+          <button id="act-check" type="button" class="ghost" data-mode="check" data-t="checkBtn"></button>
+        </div>
+
+        <div class="tool-card">
+          <div class="tool-info">
+            <b data-t="fbCardTitle"></b>
+            <p data-t="fbCardDesc"></p>
+          </div>
+          <button id="act-feedback" type="button" class="ghost" data-t="fbCardBtn"></button>
+        </div>
+
+        <div class="tool-card danger-card">
+          <div class="tool-info">
+            <b data-t="uninstallTitle"></b>
+            <p data-t="uninstallDesc"></p>
+          </div>
+          <button id="act-uninstall" type="button" class="ghost danger-btn" data-mode="uninstall" data-t="uninstallBtn"></button>
+        </div>
+      </aside>
+    </div>
+  </div>
+
   <section id="task" class="task" hidden>
     <div class="task-head">
-      <span class="task-led"></span>
+      <span class="task-led" id="task-led"></span>
       <b id="task-title"></b>
       <span id="task-state" class="task-state"></span>
       <button id="task-back" class="ghost" data-t="back"></button>
@@ -81,46 +138,62 @@
 
 <main id="view-feedback" hidden>
   <div class="fb-shell">
-    <p class="muted" data-t="fbIntro"></p>
+    <p class="muted fb-intro" data-t="fbIntro"></p>
     <div id="fb-busy" class="muted" hidden data-t="fbCollecting"></div>
     <div id="fb-error" class="error" hidden></div>
-    <div id="fb-done" hidden><span id="fb-sent" class="ok"></span> <button id="fb-again" class="ghost" data-t="fbAgain"></button></div>
-    <section id="fb" hidden>
-      <h3 data-t="fbWhat"></h3>
-      <table class="kv">
-        <tr><th data-t="fbVersion"></th><td id="fb-version"></td></tr>
-        <tr><th data-t="fbSystem"></th><td id="fb-client"></td></tr>
-        <tr><th data-t="fbMachine"></th><td><code id="fb-machine"></code><div class="muted small" data-t="fbMachineHelp"></div></td></tr>
-      </table>
-      <h3 data-t="fbFiles"></h3>
-      <div class="file"><b id="fb-logs"></b> <span id="fb-logs-size" class="muted"></span>
-        <button id="fb-open" class="ghost" data-t="fbOpen"></button> <button id="fb-refresh" class="ghost" data-t="fbRefresh"></button></div>
-      <details><summary data-t="fbInside"></summary><table id="fb-entries" class="entries"></table></details>
-      <ul id="fb-shots" class="shots"></ul>
-      <button id="fb-add-shot" class="ghost" data-t="fbAddShot"></button> <span id="fb-shot-limit" class="muted small"></span>
+    <div id="fb-done" class="fb-done" hidden><span id="fb-sent" class="ok"></span> <button id="fb-again" class="ghost" data-t="fbAgain"></button></div>
+    <section id="fb" class="fb-grid" hidden>
+      <div class="fb-col">
+        <h3 data-t="fbNote"></h3>
+        <textarea id="fb-note" rows="7" maxlength="20000" data-ph="fbNotePh"></textarea>
 
-      <h3 data-t="fbNote"></h3>
-      <textarea id="fb-note" rows="5" maxlength="20000" data-ph="fbNotePh"></textarea>
-
-      <div id="fb-tester" class="tester" hidden>
-        <label><input type="checkbox" id="fb-as-tester"> <span id="fb-as-tester-label"></span></label>
-        <div id="fb-tester-fields">
-          <label><span data-t="fbCase"></span> <select id="fb-case"></select></label>
-          <label><span data-t="fbResult"></span> <select id="fb-result"></select></label>
+        <h3 data-t="fbShotsTitle"></h3>
+        <ul id="fb-shots" class="shots"></ul>
+        <div class="shot-row">
+          <button id="fb-add-shot" class="ghost" data-t="fbAddShot"></button>
+          <span id="fb-shot-limit" class="muted small"></span>
         </div>
-        <div id="fb-account-error" class="error small" hidden></div>
-      </div>
-      <details id="fb-login" class="login">
-        <summary data-t="fbLogin"></summary>
-        <form id="fb-login-form">
-          <input id="fb-user" autocomplete="username" data-ph="fbUser">
-          <input id="fb-password" type="password" autocomplete="current-password" data-ph="fbPassword">
-          <button type="submit" data-t="fbLoginBtn"></button>
-        </form>
-      </details>
 
-      <div class="send-row">
-        <button id="fb-send" class="primary" data-t="fbSend"></button>
+        <div id="fb-tester" class="tester" hidden>
+          <label><input type="checkbox" id="fb-as-tester"> <span id="fb-as-tester-label"></span></label>
+          <div id="fb-tester-fields">
+            <label><span data-t="fbCase"></span> <select id="fb-case"></select></label>
+            <label><span data-t="fbResult"></span> <select id="fb-result"></select></label>
+          </div>
+          <div id="fb-account-error" class="error small" hidden></div>
+        </div>
+        <details id="fb-login" class="login">
+          <summary data-t="fbLogin"></summary>
+          <form id="fb-login-form">
+            <input id="fb-user" autocomplete="username" data-ph="fbUser">
+            <input id="fb-password" type="password" autocomplete="current-password" data-ph="fbPassword">
+            <button type="submit" data-t="fbLoginBtn"></button>
+          </form>
+        </details>
+
+        <div class="send-row">
+          <button id="fb-send" class="primary" data-t="fbSend"></button>
+        </div>
+      </div>
+
+      <div class="fb-col">
+        <h3 data-t="fbWhat"></h3>
+        <table class="kv">
+          <tr><th data-t="fbVersion"></th><td id="fb-version"></td></tr>
+          <tr><th data-t="fbSystem"></th><td id="fb-client"></td></tr>
+          <tr><th data-t="fbMachine"></th><td><code id="fb-machine"></code><div class="muted small" data-t="fbMachineHelp"></div></td></tr>
+        </table>
+
+        <h3 data-t="fbFiles"></h3>
+        <div class="file">
+          <b id="fb-logs"></b>
+          <span id="fb-logs-size" class="muted"></span>
+          <div class="file-btns">
+            <button id="fb-open" class="ghost" data-t="fbOpen"></button>
+            <button id="fb-refresh" class="ghost" data-t="fbRefresh"></button>
+          </div>
+        </div>
+        <details><summary data-t="fbInside"></summary><table id="fb-entries" class="entries"></table></details>
       </div>
     </section>
   </div>
