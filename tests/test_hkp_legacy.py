@@ -72,6 +72,40 @@ class Portable(unittest.TestCase):
         with self.assertRaises(ValueError):
             hl.flat_triangles(np.array([[0.0, 0, 0], [1, 0, 0], [2, 0, 0]]))
 
+    def test_no_convex_piece_sentinel_primitives(self) -> None:
+        import hkcms_build
+        # Back-to-back triangles (a, b, 4) and (a, 4, b) must never pair into (a, b, 4, b)
+        # (Havok 0x15B29D0 treats prim[1]==prim[3] && prim[2]==4 as a convex piece -> NULL m_shape -> 0xED5C5C).
+        t = np.array([[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1], [0, 1, 4]], dtype=np.int64)
+        prims, _ = hkcms_build.pair_triangles(t, np.zeros(len(t), dtype=np.uint16))
+        self.assertFalse((prims[:, 1] == prims[:, 3]).any())
+        # Sliver triangles collapsing two vertices on rounding must be dropped rather than emitting (a, 4, 4, 4).
+        tris = np.array([
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+            [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 0.0, 1.0 + 1e-9]],
+        ])
+        tiles = hkcms_build.soup_tiles(tris, quads=True)
+        self.assertEqual(len(tiles), 1)
+        verts, p, v = tiles[0]
+        self.assertEqual(len(p), 1)
+        m = hkcms_build.make_mesh(verts, p, v)
+        self.assertEqual(m.num_triangles, 1)
+        with self.assertRaises(ValueError):
+            hkcms_build.make_mesh(np.zeros((5, 3)), np.array([[0, 1, 4, 1]], dtype=np.int64))
+
+    def test_bake_pose_transforms_leaves_and_resets_body(self) -> None:
+        rot = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])
+        pos = np.array([1.0, 2.0, 0.3])
+        c = hl.Convex(np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]]), 0.05)
+        t = np.array([[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]])
+        body = hl.Body('sk_valleybridge1.col', 0, 5, 0.0, rot, pos, hl.Leaves([c], [t]))
+        baked = hl._bake_pose(body)
+        np.testing.assert_allclose(baked.position, np.zeros(3))
+        np.testing.assert_allclose(baked.rotation, np.eye(3))
+        assert baked.leaves is not None
+        np.testing.assert_allclose(baked.leaves.convex[0].points, c.points @ rot.T + pos)
+        np.testing.assert_allclose(baked.leaves.triangles[0], t @ rot.T + pos)
+
 
 GAME = gamedir.find()
 ROOM = 'MAP/NG_DLC_EDFROOM03.MAD'

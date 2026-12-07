@@ -70,6 +70,8 @@ def make_mesh(verts: np.ndarray, prims: np.ndarray, values: np.ndarray | None = 
     sv = q[:, 0] | (q[:, 1] << np.uint64(21)) | (q[:, 2] << np.uint64(42))
     pos = dom[0] + q.astype(np.float64) * ext / QMAX
     idx = np.asarray(prims, dtype=np.int64)
+    if ((idx[:, 0] == idx[:, 1]) | (idx[:, 1] == idx[:, 2]) | (idx[:, 2] == idx[:, 0]) | (idx[:, 1] == idx[:, 3])).any():
+        raise ValueError('degenerate or folded primitive (prim[1] == prim[3] collides with Havok convex-piece sentinel)')
     pts = pos[idx]                                   # (m, 4, 3)
     boxes = np.stack([pts.min(1), pts.max(1)], 1)
     quads = int((idx[:, 2] != idx[:, 3]).sum())
@@ -529,7 +531,7 @@ def pair_triangles(t: np.ndarray, values: np.ndarray) -> tuple[np.ndarray, np.nd
         done = False
         for a, b, c in ((a0, b0, c0), (b0, c0, a0), (c0, a0, b0)):
             hit = start.get((a, c))                  # a triangle (a, c, d) whose edge a -> c is the shared one
-            if hit is not None and not used[hit[0]] and values[hit[0]] == values[i]:
+            if hit is not None and not used[hit[0]] and values[hit[0]] == values[i] and hit[1] != b:
                 used[hit[0]] = True
                 prims.append((a, b, c, hit[1]))
                 done = True
@@ -556,10 +558,20 @@ def soup_tiles(tris: np.ndarray, values: np.ndarray | None = None, quads: bool =
         pts = tris[ids].reshape(-1, 3)
         uniq, inv = np.unique(np.round(pts, 6), axis=0, return_inverse=True)
         t = inv.reshape(-1, 3)
-        if quads:
-            prims, pv = pair_triangles(t, vals[ids])
+        live = (t[:, 0] != t[:, 1]) & (t[:, 1] != t[:, 2]) & (t[:, 2] != t[:, 0])
+        if not live.all():
+            t, tv = t[live], vals[ids][live]
+            if not len(t):
+                return
+            used_v, inv2 = np.unique(t, return_inverse=True)
+            uniq = uniq[used_v]
+            t = inv2.reshape(-1, 3)
         else:
-            prims, pv = np.concatenate([t, t[:, 2:3]], 1), vals[ids]
+            tv = vals[ids]
+        if quads:
+            prims, pv = pair_triangles(t, tv)
+        else:
+            prims, pv = np.concatenate([t, t[:, 2:3]], 1), tv
         if len(prims) <= MAX_PRIMS and len(uniq) <= MAX_VERTS or len(ids) == 1:
             out.append((uniq, prims, pv))
             return

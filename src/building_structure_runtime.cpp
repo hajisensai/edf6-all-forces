@@ -33,42 +33,52 @@ using Release=void(__fastcall*)(Byte*,Hit*,Byte*,bool,bool);
 using FindHit=void(__fastcall*)(Hit*,Byte*,Byte*);
 BuildingMap currentMap=nullptr;
 std::atomic<bool> ready{false};
-// Called before Preload_Structure counts, allocates and populates MAPO body records.
-// A stock MOSB commonly draws six meshes but combines all six shapes into record 0.
-// 0x158D40 places the same originals in separate body records for MAPO mode 2/1.
-// Do this only on the loaded placement data. The file and an unmodded game retain
-// the authored modes, and a reload with destruction off selects them again.
-Byte* __fastcall PreloadBodyModes(Byte* preload,Byte* output) {
+// Called before Preload_Structure counts, allocates and populates MAPO body records, and
+// restored right after 0x156E40 finishes partitioning records (before 0x157B70 assigns
+// Havok collision layers). A stock MOSB commonly draws six meshes but combines all six
+// shapes into record 0; 0x158D40 places the same originals in separate body records for
+// MAPO mode 2/1. Restoring the authored modes before 0x157B70 keeps non-independent
+// walls/floors on their authored collision layer (Layer 15/17) instead of Layer 20
+// (destructible props, which insects' Cling layers 2 and 21 do not collide with).
+void ApplyPreloadModes(Byte* preload,bool separate) noexcept {
     const auto map=currentMap ? currentMap() : nullptr;
     const auto record=At<std::uint32_t>(preload,0x3c);
     const auto* model=map ? map->buildings.Find(record) : nullptr;
-    if(ready.load() && model) {
-        auto* entry=At<Byte*>(preload,0x18);
-        const auto count=model->sourceModes.size();
-        bool ok=Readable(entry,12) && At<std::uint32_t>(entry,8)==count;
-        auto* slots=ok ? entry+At<std::int32_t>(entry,4) : nullptr;
-        ok=ok && Readable(slots,count*4);
-        const bool enable=BuildingModeInEffect();
-        std::vector<std::pair<Byte*,std::uint16_t>> pending;
-        for(std::size_t i=0;ok && i<count;++i) {
-            auto* slot=slots+4*i;
-            auto* desc=slot+At<std::int32_t>(slot,0);
-            const auto original=model->sourceModes[i],separate=buildingdata::BodyMode(original,true);
-            ok=!(reinterpret_cast<std::uintptr_t>(desc)&1u) && Readable(desc,2);
-            if(!ok)break;
-            const auto value=At<std::uint16_t>(desc,0);
-            ok=value==original || value==separate;
-            const auto want=enable ? separate : original;
-            if(ok && value!=want) {
-                ok=Readable(desc,2,true);
-                if(ok)pending.emplace_back(desc,want);
-            }
+    if(!ready.load() || !model)return;
+    auto* entry=At<Byte*>(preload,0x18);
+    const auto count=model->sourceModes.size();
+    bool ok=Readable(entry,12) && At<std::uint32_t>(entry,8)==count;
+    auto* slots=ok ? entry+At<std::int32_t>(entry,4) : nullptr;
+    ok=ok && Readable(slots,count*4);
+    std::vector<std::pair<Byte*,std::uint16_t>> pending;
+    for(std::size_t i=0;ok && i<count;++i) {
+        auto* slot=slots+4*i;
+        auto* desc=slot+At<std::int32_t>(slot,0);
+        const auto original=model->sourceModes[i],split=buildingdata::BodyMode(original,true);
+        ok=!(reinterpret_cast<std::uintptr_t>(desc)&1u) && Readable(desc,2);
+        if(!ok)break;
+        const auto value=At<std::uint16_t>(desc,0);
+        ok=value==original || value==split;
+        const auto want=separate ? split : original;
+        if(ok && value!=want) {
+            ok=Readable(desc,2,true);
+            if(ok)pending.emplace_back(desc,want);
         }
-        if(ok)for(const auto& change:pending)
-            InterlockedExchange16(reinterpret_cast<volatile SHORT*>(change.first),static_cast<SHORT>(change.second));
-        if(!ok && Cfg().debug)Log("BUILDING preload record=%u: MAPO grouping mismatch, stock registration",record);
     }
+    if(ok)for(const auto& change:pending)
+        InterlockedExchange16(reinterpret_cast<volatile SHORT*>(change.first),static_cast<SHORT>(change.second));
+    if(!ok && Cfg().debug)Log("BUILDING preload record=%u: MAPO grouping mismatch, stock registration",record);
+}
+Byte* __fastcall PreloadBodyModes(Byte* preload,Byte* output) {
+    ApplyPreloadModes(preload,BuildingModeInEffect());
     return reinterpret_cast<Byte*(__fastcall*)(Byte*,Byte*)>(image+0x151460)(preload,output);
+}
+void __fastcall PreloadBuildRecords(Byte* entry,Byte* ctx) {
+    reinterpret_cast<void(__fastcall*)(Byte*,Byte*)>(image+0x156e40)(entry,ctx);
+    if(Readable(ctx,8)) {
+        auto* preload=At<Byte*>(ctx,0);
+        if(Readable(preload,0x40))ApplyPreloadModes(preload,false);
+    }
 }
 struct ImpactBuffer {
     alignas(16) Byte gdi[0x90]{};
@@ -432,7 +442,10 @@ bool ReplayBuildingBreak(const buildingnet::Break& b) noexcept {
         // The host passed the root decision. Slot 15 is the native forced-destruction
         // path used by 0x11E880: it runs the MAP's linked objects and final fanout.
         Put<unsigned short>(impact.gdi,0x60,static_cast<unsigned short>(b.flags|4));
+        Byte* outer=finishing;
+        finishing=ref.object;
         reinterpret_cast<void(__fastcall*)(Byte*,int,Byte*)>(image+0x125a30)(ref.object,0,impact.gdi);
+        finishing=outer;
         Put<float>(ref.object,0x19c,0);
         reinterpret_cast<void(__fastcall*)(Byte*,int,bool)>(image+0xec160)(At<Byte*>(image,0x20b2ab8),
             At<int>(ref.object,0x1a8),true);
@@ -482,6 +495,7 @@ bool InstallBuildingStructure(BuildingMap map) noexcept {
     if(!InstallBuildingMotion())return false;
     bool changed=false;
     if(!edf::RedirectCall(image+0x157686,image+0x151460,reinterpret_cast<void*>(&PreloadBodyModes),changed) ||
+       !edf::RedirectCall(image+0x15797A,image+0x156e40,reinterpret_cast<void*>(&PreloadBuildRecords),changed) ||
        !edf::RedirectCall(image+0x141007,image+0x1422c0,reinterpret_cast<void*>(&AddWreckPiece),changed) ||
        !edf::RedirectCall(image+0x126922,image+kDecision,reinterpret_cast<void*>(&RootDecision),changed) ||
        !edf::RedirectCall(image+0x14353e,image+kDecision,reinterpret_cast<void*>(&FanoutDecision),changed) ||
