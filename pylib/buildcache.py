@@ -25,6 +25,8 @@ MODEL_INPUTS = {'artillery': 'twin_tank', 'drill': 'drill_tank', 'sazabi': 'saza
                 'pzh2000': 'wt_pzh2000', 'sturmtiger': 'wt_sturmtiger',
                 'emp': 'dreadnought', 'ciws_phalanx': 'emp_phalanx', 'flak88': 'emp_flak88', 'apocalypse': 'wt_apocalypse', 'tos1': 'wt_tos1',
                 'gdf005': 'emp_gdf005', 'laser': 'emp_laser', 'railgun': 'emp_railgun', 'patriot': 'emp_patriot'}
+# The groups whose model folders the jets' build also reads (inputs).
+JETS_READ = ('sazabi', 'dreadnought', 'c130', 'helicarrier', *(u.key for u in xm_units.ported('jet')))
 # The groups whose models carry first-person cockpits (pylib/cockpits.py): the cockpits' asset folder is an input.
 COCKPIT_GROUPS = ('jets', 'sub', 'katyusha', 'artillery', 'drill', 'sidecar', 'sedan', 'vulcan', 'bmpt', 'quadvulcan', 'emp', 'tunguska', 'pzh2000', 'sturmtiger', 'ciws_phalanx', 'flak88', 'apocalypse', 'gdf005', 'laser', 'railgun', 'tos1', 'patriot', 'sazabi', 'optics', 'c130', 'helicarrier', 'aura_vehicles')
 # Every X-Morph unit is a group of its own (its ledger owner, its model folder; pylib/xm_units.py), all built by the one
@@ -71,9 +73,24 @@ def _recipes(root: str, groups: tuple[str, ...]) -> dict[str, str]:
     return digests(root, {group: generator(group) for group in groups})
 
 
+NATIVE = 'native'   # source_recipes' entry for the native helpers' sources (native/: pylib/edf6native.py's DLL)
+
+
+def native_digest(root: str) -> str:
+    """sha256 of native/'s sources: the frozen installer has no sources, so it is shipped in asset_recipes.json
+    (pylib/prebuilt.py keys by it: a fix of a native helper alone changes no Python recipe)."""
+    import hashlib
+    h = hashlib.sha256()
+    folder = Path(root, 'native')
+    for path in sorted(folder.glob('*')) if folder.is_dir() else ():
+        if path.suffix.lower() in ('.cpp', '.h', '.hpp', '.inc') and path.is_file():
+            h.update(path.name.encode() + b'\0' + path.read_bytes() + b'\0')
+    return h.hexdigest()
+
+
 def source_recipes(root: str) -> dict[str, str]:
-    """Fingerprint each generator's dependency closure, without importing or executing it."""
-    return _recipes(root, GROUPS + RECIPE_ONLY)
+    """Fingerprint each generator's dependency closure, without importing or executing it (and NATIVE: native_digest)."""
+    return {**_recipes(root, GROUPS + RECIPE_ONLY), NATIVE: native_digest(root)}
 
 
 def source_recipe(root: str, group: str) -> str:
@@ -147,6 +164,11 @@ def inputs(game: str, group: str, memo: dict | None = None) -> dict[str, Any]:
         result['cockpits'] = None if folder is None else {
             str(p.relative_to(folder)).replace('\\', '/'): _file_sha(p, memo)
             for p in sorted(Path(folder).rglob('*')) if p.is_file()}
+    if group == 'jets':
+        # its SGOs are measured on the models of the aircraft other groups build (jet_models._make_model_of: the
+        # Sazabi, the Dreadnought's, the C-130's, the Helicarrier, the X-Morph jets'): their folders are its inputs too
+        for other in JETS_READ:
+            result['reads:' + other] = _model_inputs(other, memo)
     if group in MODEL_INPUTS:
         import obj_model
         want = MODEL_INPUTS[group]
@@ -159,6 +181,19 @@ def inputs(game: str, group: str, memo: dict | None = None) -> dict[str, Any]:
             if folder is not None:
                 result['external' + key] = model_external_inputs(folder)
     return result
+
+
+def _model_inputs(group: str, memo: dict | None) -> dict[str, Any]:
+    """`group`'s model folders (MODEL_INPUTS) by content, as inputs records its own."""
+    import obj_model
+    want = MODEL_INPUTS[group]
+    out: dict[str, Any] = {}
+    for name in (want,) if isinstance(want, str) else want:
+        folder = obj_model.model_dir(name)
+        out[name] = None if folder is None else {
+            str(p.relative_to(folder)).replace('\\', '/'): _file_sha(p, memo)
+            for p in sorted(Path(folder).rglob('*')) if p.is_file()}
+    return out
 
 
 def model_external_inputs(folder: str) -> dict[str, str | None]:

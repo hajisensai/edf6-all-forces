@@ -22,6 +22,7 @@ miss, never a half-written group).
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -33,8 +34,12 @@ from typing import Any
 VERSION = 1
 SITE = os.environ.get('EDF6_TESTHUB_URL', 'https://edf6.fushi.moe').rstrip('/')
 ENV_OFF = 'EDF6_PREBUILT'          # '0': never download (the tests; a developer measuring generation)
-ENV_UPLOAD = 'EDF6_PREBUILT_UPLOAD'  # '1': upload what this install generated (tools/installer.py seed sets it)
-TIMEOUT = 60.0
+TIMEOUT = 20.0
+BLOB_MAX = 90 * 1024 * 1024   # one upload (the site's PREBUILT_MAX, under the Workers' 100 MB request body)
+# What a group's files may be: under a folder of Mods the game reads assets from, never a plugin, script or setting
+# (they are written into Mods by the group's install: a file there named by the site must not be one EDFModLoader runs).
+DENIED_FOLDERS = ('PLUGINS', 'PATCHES')
+DENIED_SUFFIXES = ('.DLL', '.EXE', '.ASI', '.BAT', '.CMD', '.PS1', '.VBS', '.JS', '.PY', '.INI', '.LNK')
 # the stat-based identities buildcache.inputs keys a machine's own cache by: replaced here by what is the same everywhere
 _MACHINE_KEYS = ('archive', 'city_archive', 'map_archives')
 
@@ -46,22 +51,18 @@ def enabled() -> bool:
     return os.environ.get(ENV_OFF, '1') != '0' and not os.environ.get(mapcache.ENV)
 
 
-def uploading() -> bool:
-    return os.environ.get(ENV_UPLOAD, '') == '1'
-
-
-def environment() -> dict[str, Any]:
-    """What else the files depend on: the interpreter and numpy (the fittings' numerics). Not the native helpers'
-    binary (coderecipe.environment's sha256 of edf6cmpl.dll): each build links it anew, and each of its functions gives
-    the bytes of its Python reference (pylib/edf6native.py; tests/test_native_*.py), which the recipe covers; keyed
-    by the DLL, a release build of the same code would miss every group a nightly build of it put there."""
+def environment(native: str) -> dict[str, Any]:
+    """What else the files depend on: the interpreter, numpy (the fittings' numerics) and the native helpers'
+    sources (`native`: buildcache.native_digest, shipped in the frozen installer's recipes). Their sources, not the
+    DLL's bytes (coderecipe.environment's): each build links it anew, so keyed by the DLL a release build of the same
+    code would miss every group a nightly build of it put there."""
     import sys
     try:
         import numpy
         numpy_version = numpy.__version__
     except ModuleNotFoundError:
         numpy_version = None
-    return {'python': list(sys.version_info[:3]), 'numpy': numpy_version}
+    return {'python': list(sys.version_info[:3]), 'numpy': numpy_version, 'native': native}
 
 
 def game_identity(game: str) -> dict[str, Any]:
@@ -135,7 +136,9 @@ def check_index(group: str, value: Any) -> list[tuple[str, str, int]]:
                 and isinstance(item[1], str) and re.fullmatch('[0-9a-f]{64}', item[1])):
             raise Bad(f'bad entry {item!r}')
         rel = item[0]
-        if rel.startswith(('/', '\\')) or ':' in rel or '..' in rel.replace('\\', '/').split('/'):
+        parts = rel.replace('\\', '/').split('/')
+        if (rel.startswith(('/', '\\')) or ':' in rel or '..' in parts or len(parts) < 2
+                or parts[0].upper() in DENIED_FOLDERS or rel.upper().endswith(DENIED_SUFFIXES)):
             raise Bad(f'bad path {rel!r}')
         out.append((rel, item[1], item[2]))
     if not out:
@@ -153,8 +156,18 @@ def blob_url(digest: str) -> str:
     return f'{SITE}/prebuilt/blob/{digest}'
 
 
+class Offline(Exception):
+    pass
+
+
+_DOWN: list[str] = []   # the first network failure of this process: no further request is made (a site out of reach
+                        # costs one timeout, not one per group and file)
+
+
 def _get(url: str) -> bytes | None:
-    """The body, None on 404; other failures raise."""
+    """The body, None on 404; Offline once the site failed to answer (this request or an earlier one)."""
+    if _DOWN:
+        raise Offline(_DOWN[0])
     req = urllib.request.Request(url, headers={'User-Agent': 'edf6-installer'})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
@@ -162,7 +175,10 @@ def _get(url: str) -> bytes | None:
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None
-        raise
+        _DOWN.append(f'HTTP {e.code}')
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        _DOWN.append(str(getattr(e, 'reason', e)) or type(e).__name__)
+    raise Offline(_DOWN[0])
 
 
 def blob(digest: str, size: int) -> bytes:
@@ -189,8 +205,10 @@ def fetch(group: str, k: str, pool: Any = None) -> dict[str, bytes] | None:
         entries = check_index(group, json.loads(raw.decode('utf-8')))
         bodies = (pool.map if pool is not None else map)(lambda e: blob(e[1], e[2]), entries)
         return {rel: data for (rel, _, _), data in zip(entries, bodies)}
-    except (Bad, ValueError, urllib.error.URLError, OSError) as e:
-        print(f'  [prebuilt] {group}: {getattr(e, "reason", e)}', flush=True)
+    except (Bad, ValueError) as e:
+        print(f'  [prebuilt] {group}: {e}', flush=True)
+        return None
+    except Offline:
         return None
 
 
@@ -211,6 +229,9 @@ def upload(group: str, k: str, files: dict[str, bytes]) -> bool:
     import testhub
     hub = testhub.hub_for_dev()
     value = index(group, files)
+    if not files:
+        print(f'  [prebuilt] {group}: no files, nothing uploaded', flush=True)
+        return True
     sent = 0
     try:
         for (rel, digest, _), data in zip(value['files'], files.values()):
@@ -221,6 +242,10 @@ def upload(group: str, k: str, files: dict[str, bytes]) -> bool:
                 if '404' not in str(e):
                     raise
             body = zlib.compress(data, 6)
+            if len(body) > BLOB_MAX:   # left to be generated by the players: not an error of the seed
+                print(f'  [prebuilt] {group}: {rel} is {len(body) / 1e6:.0f} MB compressed, over the site limit: '
+                      'the group is not stored', flush=True)
+                return True
             with hub.request('PUT', f'/api/prebuilt/blob/{digest}', body,
                              {'Content-Type': 'application/octet-stream'}, timeout=600) as r:
                 r.read()

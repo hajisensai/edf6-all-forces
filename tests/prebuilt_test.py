@@ -13,7 +13,7 @@ import prebuilt
 import testhub
 
 IDENTITY = {'edf_stamp': 0x678CCB46, 'Root.cpk': 1, 'Chunk01.cpk': 2, 'Chunk02.cpk': 3}
-ENV = {'python': '3.12', 'numpy': '2', 'native': 'ab'}
+ENV = {'python': [3, 12, 0], 'numpy': '2', 'native': 'ab'}
 
 
 def key(inputs, settings=None, recipe='r', env=ENV):
@@ -48,7 +48,7 @@ class Files(unittest.TestCase):
         self.assertEqual(prebuilt.from_files('bigmap', files), built)
 
     def test_index_refuses_unsafe_paths(self):
-        for rel in ('../x', '/x', 'C:/x', 'a\\..\\b'):
+        for rel in ('../x', '/x', 'C:/x', 'a\\..\\b', 'Plugins/x.dll', 'OBJECT/x.DLL', 'WEAPON/a.ini', 'loose.SGO'):
             with self.subTest(rel=rel), self.assertRaises(prebuilt.Bad):
                 prebuilt.check_index('g', {'version': 1, 'group': 'g', 'files': [[rel, '0' * 64, 1]]})
         with self.assertRaises(prebuilt.Bad):
@@ -87,6 +87,7 @@ class Site(http.server.BaseHTTPRequestHandler):
 @contextlib.contextmanager
 def site():
     Site.store = {}
+    prebuilt._DOWN.clear()
     server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Site)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f'http://127.0.0.1:{server.server_address[1]}'
@@ -121,9 +122,15 @@ class Store(unittest.TestCase):
             Site.store[blob] = zlib.compress(b'other bytes')
             self.assertIsNone(prebuilt.fetch('jets', k))
 
-    def test_unreachable_site_is_a_miss(self):
-        with patch.object(prebuilt, 'SITE', 'http://127.0.0.1:9'):
+    def test_unreachable_site_is_a_miss_and_asked_once(self):
+        prebuilt._DOWN.clear()
+        calls = []
+        real = prebuilt.urllib.request.urlopen
+        with patch.object(prebuilt, 'SITE', 'http://127.0.0.1:9'),                 patch.object(prebuilt.urllib.request, 'urlopen', lambda *a, **k: calls.append(1) or real(*a, **k)):
             self.assertIsNone(prebuilt.fetch('jets', '3' * 64))
+            self.assertIsNone(prebuilt.fetch('sub', '4' * 64))
+        self.assertEqual(len(calls), 1)
+        prebuilt._DOWN.clear()
 
 
 if __name__ == '__main__':

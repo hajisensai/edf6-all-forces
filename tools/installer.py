@@ -661,7 +661,8 @@ def build_assets(cache: Any, assets: list[Asset]) -> dict[str, Any]:
 def prebuilt_keys(cache: Any, assets: list[Asset]) -> dict[str, str]:
     """Each group's key in the test site's store (pylib/prebuilt.py), from the signature cache.current recorded."""
     import prebuilt
-    environment = prebuilt.environment()
+    import buildcache
+    environment = prebuilt.environment(cache.recipes[buildcache.NATIVE])
     identity = prebuilt.game_identity(cache.game)
     return {group: prebuilt.key(cache.game, group, cache.recipes[group], cache.signatures[group]['inputs'], settings,
                                 environment, identity)
