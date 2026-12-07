@@ -1096,7 +1096,7 @@ def job(game: str, name: str) -> tuple[bytes, bool | str]:
         return got[0][rel], 'site'
     data = _build_one(name, recorder, kind, overrides, info)
     if prebuilt.seeding() and not prebuilt.upload_map('destruct', name, ctx, recorder.used_reads(), {rel: data}, {}):
-        raise RuntimeError(f'{name}: the DESTRUCT was not uploaded to the test site')
+        prebuilt.seed_failed('destruct', name)
     reads = recorder.reads()
     # Remember stock hashes computed by this build now. Otherwise the very first warm install decompresses each FMB
     # a second time just to populate the stock-hash cache.

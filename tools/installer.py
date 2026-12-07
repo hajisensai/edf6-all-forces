@@ -799,10 +799,20 @@ def seed_maps(game: str) -> int:
                 os.environ.setdefault(other[2], found)
         os.environ[mapcache.ENV] = os.path.join(scratch, 'install-cache')
         os.environ[prebuilt.ENV_SEED] = '1'
+        failed_list = os.path.join(scratch, 'not-uploaded.txt')
+        os.environ[prebuilt.ENV_SEED_FAILED] = failed_list
         print(tr(f'在临时副本 {copy} 里完整安装一次，上传测试站没有的地图托底与地形破坏数据……',
                  f'A whole install into the scratch copy {copy}, uploading the map underlays and destruction data the '
                  'test site lacks...'), flush=True)
         install(copy)
+        try:
+            with open(failed_list, encoding='utf-8') as f:
+                failed = f.read().split('\n')[:-1]
+        except FileNotFoundError:
+            failed = []
+        if failed:
+            print(tr(f'！ {len(failed)} 份地图结果没传上测试站（再跑一次 seed 补上）：', f'! {len(failed)} map results not '
+                     'uploaded (run the seed again for them):'), ', '.join(failed), flush=True)
     finally:
         os.environ.clear()
         os.environ.update(saved)
@@ -811,7 +821,7 @@ def seed_maps(game: str) -> int:
         except OSError as e:
             print(tr(f'！ 没能删除临时副本 {scratch}（{e}），下次 seed 开头会再删', f'! Could not remove {scratch} ({e}); '
                      'the next seed removes it first'), flush=True)
-    return 0
+    return 1 if failed else 0
 
 
 def asset_groups(planned: str) -> list[Asset]:

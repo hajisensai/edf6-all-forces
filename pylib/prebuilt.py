@@ -65,6 +65,19 @@ def enabled() -> bool:
     return os.environ.get(ENV_OFF, '1') != '0' and (not os.environ.get(mapcache.ENV) or seeding())
 
 
+ENV_SEED_FAILED = 'EDF6_PREBUILT_SEED_FAILED'   # a file a seed's install lists the maps it failed to upload in
+
+
+def seed_failed(namespace: str, name: str) -> None:
+    """A seed's map result not uploaded (the site dropped it every time): listed for installer.seed_maps, which
+    fails the seed once the install is done; the install goes on (one map's upload is not worth the rest's: a later
+    seed builds and uploads only what the site still lacks)."""
+    path = os.environ.get(ENV_SEED_FAILED)
+    if path:
+        with open(path, 'a', encoding='utf-8') as f:
+            f.write(f'{namespace} {name.upper()}\n')
+
+
 def seeding() -> bool:
     """Whether this install is `installer.py seed`'s scratch install: the map results it builds are uploaded."""
     return os.environ.get(ENV_SEED) == '1'

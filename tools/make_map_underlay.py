@@ -555,7 +555,7 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
                 if prebuilt.seeding() and not prebuilt.upload_map(
                         'underlay', name, ctx, read.used_reads(),
                         {f'MAP/{name.upper()}.{ext}': data for ext, data in outs.items()}, {'rep': report_json(rep)}):
-                    raise RuntimeError(f'{name}: the underlay was not uploaded to the test site')
+                    prebuilt.seed_failed('underlay', name)
             writes = _writes(root, name, {ext: ('data', data) for ext, data in outs.items()})
             value = {'rep': rep, 'outs': {ext: ('data', data) if spec.keep else ('sha', sha256(data))
                                           for ext, data in outs.items()}}
