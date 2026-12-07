@@ -4,6 +4,7 @@
 #pragma once
 #include <emmintrin.h>
 #include <intrin.h>
+#include <malloc.h>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -196,63 +197,148 @@ struct Stats {
     unsigned long long rayShadowed=0,rayMismatches=0,unmatched=0;   // the ray list's check; a list not the record's
     // The flat copies: cut walks off a copy made earlier this generation; copies made (a group's first walk this
     // generation, or its slot another's); copies made again because the live list was not the copy's (a node, its
-    // body or its on byte changed in the generation); debug: sampled walks checked against the copy's cut, differing.
-    unsigned long long flatHits=0,flatBuilds=0,flatChanged=0,flatChecked=0,flatMismatches=0;
+    // body or its on byte changed in the generation); walks skipped wholesale by the group's union box; debug:
+    // sampled walks checked against the copy's cut, differing.
+    unsigned long long flatHits=0,flatBuilds=0,flatChanged=0,flatGroupCulled=0,flatChecked=0,flatMismatches=0;
 };
+
+// One node of a group's live list as Same() checks it, packed in a single sequential stream.
+struct FlatNode {
+    const unsigned char* node;
+    const unsigned char* body;
+    unsigned id;          // body id when `on` != 0, else 0
+    unsigned char on;
+    unsigned char pad[3];
+};
+static_assert(sizeof(FlatNode)==24);
 
 // A group's list flattened for one generation on one thread: its nodes in list order with the fields stock's walk
 // reads (the next link, the body, the on byte), and the active ones' ids and boxes (the cache's, this generation) in
 // rows of `stride` floats (lo x, lo y, lo z, hi x, hi y, hi z; the active count rounded up to 4, the pad lanes lo +inf,
-// hi -inf: no sweep touches them). A walk uses it only while the live list is the copy's node for node (Same).
+// hi -inf: no sweep touches them), plus the union box of all active parts inline in the slot for a one-check group
+// reject. All variable-sized arrays live in a single contiguous 16-byte-aligned buffer to minimize cache misses.
 struct FlatGroup {
     const unsigned char* group=nullptr;
     const unsigned char* head=nullptr;
-    unsigned gen=0,active=0,stride=0;
-    std::vector<const unsigned char*> nodes,bodies;
-    std::vector<unsigned char> on;
-    std::vector<unsigned> ids;
-    std::vector<float> box;
+    unsigned gen=0,nodeCount=0,active=0,stride=0;
+    float groupLo[3]{},groupHi[3]{};   // union AABB of all active parts (inline in the slot header)
+    FlatNode* recs=nullptr;            // nodeCount entries (live-list verification stream)
+    unsigned* ids=nullptr;             // active entries (active part body ids)
+    float* box=nullptr;                // 6 * stride floats, 16-byte aligned (SoA boxes)
+    unsigned char* buf=nullptr;        // single contiguous owning allocation backing recs, ids, box
+    std::size_t bufCap=0;
+
+    FlatGroup() noexcept=default;
+    ~FlatGroup() { _aligned_free(buf); }
+    FlatGroup(const FlatGroup&)=delete;
+    FlatGroup& operator=(const FlatGroup&)=delete;
+    FlatGroup(FlatGroup&& o) noexcept
+        : group(o.group),head(o.head),gen(o.gen),nodeCount(o.nodeCount),active(o.active),stride(o.stride),
+          recs(o.recs),ids(o.ids),box(o.box),buf(o.buf),bufCap(o.bufCap) {
+        std::memcpy(groupLo,o.groupLo,sizeof(groupLo));
+        std::memcpy(groupHi,o.groupHi,sizeof(groupHi));
+        o.group=o.head=nullptr;o.gen=o.nodeCount=o.active=o.stride=0;
+        o.recs=nullptr;o.ids=nullptr;o.box=nullptr;o.buf=nullptr;o.bufCap=0;
+    }
+    FlatGroup& operator=(FlatGroup&& o) noexcept {
+        if(this==&o)return *this;
+        _aligned_free(buf);
+        group=o.group;head=o.head;gen=o.gen;nodeCount=o.nodeCount;active=o.active;stride=o.stride;
+        std::memcpy(groupLo,o.groupLo,sizeof(groupLo));
+        std::memcpy(groupHi,o.groupHi,sizeof(groupHi));
+        recs=o.recs;ids=o.ids;box=o.box;buf=o.buf;bufCap=o.bufCap;
+        o.group=o.head=nullptr;o.gen=o.nodeCount=o.active=o.stride=0;
+        o.recs=nullptr;o.ids=nullptr;o.box=nullptr;o.buf=nullptr;o.bufCap=0;
+        return *this;
+    }
+
     // Whether the live list from `liveHead` is the copy's: the head, and each node's next link, body and on byte, and each
     // active node's body's id (the fields stock's walk reads, all of them). A node is read only after the link before it
     // named it (the live list reaches it), a body only after its node named it and its on byte is set (as stock reads
     // it); the loads do not wait on each other (the addresses are the copy's), unlike the walk's chase.
     bool Same(const unsigned char* liveHead) const noexcept {
         if(liveHead!=head)return false;
-        const std::size_t n=nodes.size();
-        if(Rd<const unsigned char*>(head,0)!=(n ? nodes[0] : head))return false;
-        unsigned j=0;
+        const std::size_t n=nodeCount;
+        if(Rd<const unsigned char*>(head,0)!=(n ? recs[0].node : head))return false;
         for(std::size_t i=0;i<n;++i) {
-            const unsigned char* const node=nodes[i];
-            if(Rd<const unsigned char*>(node,0)!=(i+1<n ? nodes[i+1] : head))return false;
-            if((Rd<const unsigned char*>(node,kNodeBody)!=bodies[i]) | (node[kNodeOn]!=on[i]))return false;
-            if(on[i] && Rd<unsigned>(bodies[i],kBodyId)!=ids[j++])return false;
+            const FlatNode& r=recs[i];
+            const unsigned char* const node=r.node;
+            if(Rd<const unsigned char*>(node,0)!=(i+1<n ? recs[i+1].node : head))return false;
+            if((Rd<const unsigned char*>(node,kNodeBody)!=r.body) | (node[kNodeOn]!=r.on))return false;
+            if(r.on && Rd<unsigned>(r.body,kBodyId)!=r.id)return false;
         }
         return true;
     }
-    // The box rows from `boxes` (the active parts' lo xyz, hi xyz in order, as `ids`).
-    void Pack(const std::vector<float>& boxes) {
-        active=static_cast<unsigned>(ids.size());
-        stride=(active+3u)&~3u;
+
+    // Reserve single contiguous 16-byte-aligned storage and populate recs, ids, SoA boxes, and inline union AABB.
+    // Returns false on allocation failure.
+    bool Build(const std::vector<FlatNode>& inRecs,const std::vector<unsigned>& inIds,const std::vector<float>& boxes) noexcept {
+        const std::size_t n=inRecs.size();
+        const std::size_t act=inIds.size();
+        const std::size_t st=(act+3u)&~std::size_t{3};
+        const std::size_t recsBytes=n*sizeof(FlatNode);
+        const std::size_t idsOff=(recsBytes+3u)&~std::size_t{3};
+        const std::size_t idsBytes=act*sizeof(unsigned);
+        const std::size_t boxOff=(idsOff+idsBytes+15u)&~std::size_t{15};
+        const std::size_t total=boxOff+st*6*sizeof(float);
+        if(total>bufCap) {
+            const std::size_t alloc=total<256 ? 256 : total;
+            auto* const mem=static_cast<unsigned char*>(_aligned_malloc(alloc,16));
+            if(!mem)return false;
+            _aligned_free(buf);
+            buf=mem;
+            bufCap=alloc;
+        }
+        nodeCount=static_cast<unsigned>(n);
+        active=static_cast<unsigned>(act);
+        stride=static_cast<unsigned>(st);
+        recs=n ? reinterpret_cast<FlatNode*>(buf) : nullptr;
+        ids=act ? reinterpret_cast<unsigned*>(buf+idsOff) : nullptr;
+        box=st ? reinterpret_cast<float*>(buf+boxOff) : nullptr;
+        if(n)std::memcpy(recs,inRecs.data(),recsBytes);
+        if(act)std::memcpy(ids,inIds.data(),idsBytes);
         const float inf=std::numeric_limits<float>::infinity();
-        box.resize(static_cast<std::size_t>(stride)*6);
+        groupLo[0]=groupLo[1]=groupLo[2]=inf;
+        groupHi[0]=groupHi[1]=groupHi[2]=-inf;
+        for(unsigned i=0;i<active;++i) {
+            const float* const p=boxes.data()+static_cast<std::size_t>(i)*6;
+            for(int k=0;k<3;++k) {
+                if(p[k]<groupLo[k])groupLo[k]=p[k];
+                if(p[3+k]>groupHi[k])groupHi[k]=p[3+k];
+            }
+        }
         for(unsigned r=0;r<6;++r) {
-            float* const row=box.data()+static_cast<std::size_t>(r)*stride;
+            float* const row=box+static_cast<std::size_t>(r)*stride;
             for(unsigned i=0;i<active;++i)row[i]=boxes[static_cast<std::size_t>(i)*6+r];
             for(unsigned i=active;i<stride;++i)row[i]=r<3 ? inf : -inf;
         }
+        return true;
     }
+
+    // Coarse union-box test inline in the slot header (never rejects a group with an overlapping or unbounded part).
+    bool GroupTouches(const Sweep& sw) const noexcept {
+        return active!=0 &&
+               ((groupLo[0]<=sw.fhi[0]) & (groupHi[0]>=sw.flo[0]) &
+                (groupLo[1]<=sw.fhi[1]) & (groupHi[1]>=sw.flo[1]) &
+                (groupLo[2]<=sw.fhi[2]) & (groupHi[2]>=sw.flo[2]));
+    }
+
     // The active parts the sweep touches, in order, each to `out(id)`; the count kept. Touches' first test (the float
     // overlap, the same comparisons) 4 boxes at a time, then Touches itself on each box that passes it: the same parts.
-    template<class Out> unsigned Cut(const Sweep& sw,Out&& out) const {
-        const float* const b=box.data();
+    template<class Out> unsigned Cut(const Sweep& sw,Out&& out,bool* groupRejected=nullptr) const {
+        if(!GroupTouches(sw)) {
+            if(groupRejected && active)*groupRejected=true;
+            return 0;
+        }
+        const float* const b=box;
         const std::size_t st=stride;
         const __m128 flo0=_mm_set1_ps(sw.flo[0]),flo1=_mm_set1_ps(sw.flo[1]),flo2=_mm_set1_ps(sw.flo[2]);
         const __m128 fhi0=_mm_set1_ps(sw.fhi[0]),fhi1=_mm_set1_ps(sw.fhi[1]),fhi2=_mm_set1_ps(sw.fhi[2]);
         unsigned kept=0;
         for(unsigned at=0;at<stride;at+=4) {
-            __m128 m=_mm_and_ps(_mm_cmple_ps(_mm_loadu_ps(b+at),fhi0),_mm_cmple_ps(flo0,_mm_loadu_ps(b+3*st+at)));
-            m=_mm_and_ps(m,_mm_and_ps(_mm_cmple_ps(_mm_loadu_ps(b+st+at),fhi1),_mm_cmple_ps(flo1,_mm_loadu_ps(b+4*st+at))));
-            m=_mm_and_ps(m,_mm_and_ps(_mm_cmple_ps(_mm_loadu_ps(b+2*st+at),fhi2),_mm_cmple_ps(flo2,_mm_loadu_ps(b+5*st+at))));
+            __m128 m=_mm_and_ps(_mm_cmple_ps(_mm_load_ps(b+at),fhi0),_mm_cmple_ps(flo0,_mm_load_ps(b+3*st+at)));
+            m=_mm_and_ps(m,_mm_and_ps(_mm_cmple_ps(_mm_load_ps(b+st+at),fhi1),_mm_cmple_ps(flo1,_mm_load_ps(b+4*st+at))));
+            m=_mm_and_ps(m,_mm_and_ps(_mm_cmple_ps(_mm_load_ps(b+2*st+at),fhi2),_mm_cmple_ps(flo2,_mm_load_ps(b+5*st+at))));
             for(unsigned long bits=static_cast<unsigned long>(_mm_movemask_ps(m));bits;bits&=bits-1) {
                 unsigned long k=0;
                 _BitScanForward(&k,bits);
