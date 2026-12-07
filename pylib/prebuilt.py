@@ -277,21 +277,22 @@ def present(k: str) -> bool:
 PUT_TRIES = 4
 
 
-def _put_blob(hub: Any, digest: str, body: bytes) -> None:
-    """One blob up. A developer's upload is slow (tens of MB at a few hundred KB/s, 2026-12-07) and its connection
-    drops now and then mid-body (RemoteDisconnected, TLS EOF): the blob is sent again, a few times, before the group
-    counts as failed. The site keeps the first complete one under its sha256 (write-once), so a repeat is harmless."""
+def _send(hub: Any, method: str, path: str, body: bytes | None = None, headers: dict | None = None,
+          timeout: float = 120) -> bytes:
+    """One request of an upload, its answer's body. A developer's upload is slow (tens of MB at a few hundred KB/s,
+    2026-12-07) and its connection drops now and then (RemoteDisconnected, TLS EOF), on the small requests too: the
+    request is made again, a few times, before the group counts as failed. Every one of them is idempotent (a HEAD;
+    a PUT the site keeps the first complete one of: write-once)."""
     import testhub
     for attempt in range(PUT_TRIES):
         try:
-            with hub.request('PUT', f'/api/prebuilt/blob/{digest}', body,
-                             {'Content-Type': 'application/octet-stream'}, timeout=900) as r:
-                r.read()
-            return
+            with hub.request(method, path, body, headers, timeout=timeout) as r:
+                return r.read()
         except (testhub.HubUnreachable, testhub.HubUnavailable) as e:
             if attempt == PUT_TRIES - 1:
                 raise
-            print(f'  [prebuilt] blob {digest[:12]}: {e}; sending it again', flush=True)
+            print(f'  [prebuilt] {method} {path.rsplit("/", 1)[-1][:16]}: {e}; asking again', flush=True)
+    raise AssertionError('unreachable')
 
 
 def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | None = None,
@@ -311,8 +312,8 @@ def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | 
     try:
         for (rel, digest, _), data in zip(value['files'], files.values()):
             try:
-                with hub.request('HEAD', f'/prebuilt/blob/{digest}'):
-                    continue
+                _send(hub, 'HEAD', f'/prebuilt/blob/{digest}')
+                continue
             except testhub.HubError as e:
                 if '404' not in str(e):
                     raise
@@ -321,11 +322,11 @@ def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | 
                 print(f'  [prebuilt] {group}: {rel} is {len(body) / 1e6:.0f} MB compressed, over the site limit: '
                       'the group is not stored', flush=True)
                 return None
-            _put_blob(hub, digest, body)
+            _send(hub, 'PUT', f'/api/prebuilt/blob/{digest}', body, {'Content-Type': 'application/octet-stream'},
+                  timeout=900)
             sent += len(body)
-        with hub.request('PUT', f'/api/prebuilt/{k}.json', json.dumps(value, ensure_ascii=False).encode('utf-8'),
-                         {'Content-Type': 'application/json'}, timeout=120) as r:
-            r.read()
+        _send(hub, 'PUT', f'/api/prebuilt/{k}.json', json.dumps(value, ensure_ascii=False).encode('utf-8'),
+              {'Content-Type': 'application/json'})
     except testhub.HubError as e:
         print(f'  [prebuilt] {group}: upload failed: {e}', flush=True)
         return False
@@ -458,11 +459,9 @@ def upload_map(namespace: str, name: str, ctx: dict[str, Any], reads: dict[str, 
         if stored is not True:   # no names record without its result: a lookup that finds one finds the other
             return stored is None
     try:
-        with testhub.hub_for_dev().request(
-                'PUT', f'/api/prebuilt/{names_key(namespace, name, pctx, reads.get(f"{name.upper()}.MAC"))}.json',
-                json.dumps(entry, ensure_ascii=False).encode('utf-8'), {'Content-Type': 'application/json'},
-                timeout=120) as r:
-            r.read()
+        _send(testhub.hub_for_dev(),
+              'PUT', f'/api/prebuilt/{names_key(namespace, name, pctx, reads.get(f"{name.upper()}.MAC"))}.json',
+              json.dumps(entry, ensure_ascii=False).encode('utf-8'), {'Content-Type': 'application/json'})
     except testhub.HubError as e:
         print(f'  [prebuilt] {namespace} {name}: upload failed: {e}', flush=True)
         return False

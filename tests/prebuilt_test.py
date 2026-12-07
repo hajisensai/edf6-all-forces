@@ -144,7 +144,7 @@ class Store(unittest.TestCase):
             drops = []
 
             def flaky(hub, method, path, *a, **k):
-                if method == 'PUT' and '/blob/' in path and not drops:
+                if not drops:
                     drops.append(path)
                     raise testhub.HubUnreachable('dropped')
                 return real(hub, method, path, *a, **k)
