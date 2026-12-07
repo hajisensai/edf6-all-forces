@@ -44,16 +44,32 @@ function hex(buf) {
 
 // ---------------------------------------------------------------- public reads
 
+async function readLatestSetup(env, slot) {
+  const obj = await env.FILES.get(`share/${slot}/latest.json`);
+  if (!obj) return null;
+  const latest = await new Response(obj.body).json();
+  if (latest.files?.[1]?.name !== SETUP) return null;
+  return { slot, latest };
+}
+
 export async function shareRoute(request, env, path) {
   const method = request.method;
   if (method !== 'GET' && method !== 'HEAD') return null;
-  if (path === '/download/installer.exe' || path === '/download/installer-debug.exe') {
-    const slot = path === '/download/installer-debug.exe' ? 'installer-debug' : 'installer';
-    const obj = await env.FILES.get(`share/${slot}/latest.json`);
-    if (!obj) throw new HttpError(404, 'nothing published yet');
-    const latest = await new Response(obj.body).json();
-    if (latest.files?.[1]?.name !== SETUP) throw new HttpError(404, 'online installer not published for this release');
-    return streamFile(request, env, `share/${slot}/${latest.version}/1`, latest.files[1]);
+  if (path === '/download/launcher.exe' || path === '/download/installer.exe') {
+    // The launcher EXE is channel-agnostic (it lets the user pick Stable or Debug inside the launcher),
+    // so both unified launcher URLs always serve the newest published launcher across stable and debug slots.
+    const [stable, debug] = await Promise.all([readLatestSetup(env, 'installer'), readLatestSetup(env, 'installer-debug')]);
+    let picked = stable;
+    if (debug && (!picked || (Number(debug.latest.published_at) || 0) >= (Number(picked.latest.published_at) || 0))) {
+      picked = debug;
+    }
+    if (!picked) throw new HttpError(404, 'online installer not published for this release');
+    return streamFile(request, env, `share/${picked.slot}/${picked.latest.version}/1`, picked.latest.files[1]);
+  }
+  if (path === '/download/installer-debug.exe') {
+    const picked = await readLatestSetup(env, 'installer-debug');
+    if (!picked) throw new HttpError(404, 'nothing published yet');
+    return streamFile(request, env, `share/${picked.slot}/${picked.latest.version}/1`, picked.latest.files[1]);
   }
   const seg = path.split('/').filter(Boolean);
   if (seg[0] !== 'share' || !SLOTS.includes(seg[1])) return null;

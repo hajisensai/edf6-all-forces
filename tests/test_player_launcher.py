@@ -28,6 +28,22 @@ class Driver {
         var inst = BindingFlags.Instance | BindingFlags.NonPublic;
         var cache = Activator.CreateInstance(store, inst, null, new object[]{args[1]}, null);
         try {
+            if(args[2]=="config-roundtrip") {
+                var cfg = exe.GetType("LauncherConfig");
+                string cfgDir = args[1];
+                string customDir = args[3];
+                string defRoot = (string)cfg.GetMethod("LoadRoot", stat).Invoke(null, new object[]{cfgDir});
+                if(!defRoot.EndsWith("Launcher")) return 10;
+                object[] canArgs = new object[]{customDir, null};
+                bool ok = (bool)store.GetMethod("CanUseDirectory", stat).Invoke(null, canArgs);
+                if(!ok) return 11;
+                cfg.GetMethod("SaveRoot", stat).Invoke(null, new object[]{cfgDir, customDir});
+                string loaded = (string)cfg.GetMethod("LoadRoot", stat).Invoke(null, new object[]{cfgDir});
+                if(!String.Equals(loaded, Path.GetFullPath(customDir), StringComparison.OrdinalIgnoreCase)) return 12;
+                long freeSpace = (long)store.GetMethod("AvailableFreeSpace", stat).Invoke(null, new object[]{customDir});
+                if(freeSpace <= 0) return 13;
+                return 0;
+            }
             if(args[2]=="open") {
                 object saved = store.GetMethod("Current", inst).Invoke(cache,null);
                 if(saved==null) return 2;
@@ -191,6 +207,15 @@ class OnlineLauncherTest(unittest.TestCase):
         # Stable channel remains untouched
         self.drive('open')
         self.launched(b'stable-v1')
+
+    def test_custom_storage_directory_persisted_and_validated(self):
+        cfg_dir = self.dir / 'cfg'
+        custom_dir = self.dir / 'custom-storage'
+        run = subprocess.run([self.dir / 'driver.exe', self.exe, cfg_dir, 'config-roundtrip', custom_dir],
+                             capture_output=True, env=self.env)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        saved = json.loads((cfg_dir / 'launcher-settings.json').read_text(encoding='utf-8'))
+        self.assertEqual(Path(saved['InstallRoot']).resolve(), custom_dir.resolve())
 
 
 if __name__ == '__main__':

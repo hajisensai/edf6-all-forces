@@ -379,3 +379,17 @@ test('debug installer slot accepts X.Y.Z-build.<hex>, serves /download/installer
   assert.equal((await call(e, `/share/installer-debug/${v2}/0/file`)).status, 200);
   assert.equal((await call(e, `/share/installer-debug/${v3}/0/file`)).status, 200);
 });
+
+test('unified /download/launcher.exe and /download/installer.exe always serve the newest setup EXE across slots', async () => {
+  const e = env(), zip = zipOf(32);
+  const oldSetup = zipOf(12, 11);
+  const newSetup = zipOf(16, 73);
+  assert.equal((await call(e, '/download/launcher.exe')).status, 404);
+  assert.equal((await share(e, [[`EDF6VehicleCrew-0.9.0.zip`, zip], ['EDF6AllForces-Setup.exe', oldSetup]], '0.9.0', 64, '', 'installer')).status, 200);
+  assert.deepEqual(new Uint8Array(await (await call(e, '/download/launcher.exe')).arrayBuffer()), oldSetup);
+  // Publish a newer launcher in installer-debug (simulating launcher improvements pushed to main before the next stable tag)
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal((await share(e, [[`EDF6VehicleCrew-0.9.0-build.deadbeef.zip`, zip], ['EDF6AllForces-Setup.exe', newSetup]], '0.9.0-build.deadbeef', 64, '', 'installer-debug')).status, 200);
+  assert.deepEqual(new Uint8Array(await (await call(e, '/download/launcher.exe')).arrayBuffer()), newSetup);
+  assert.deepEqual(new Uint8Array(await (await call(e, '/download/installer.exe')).arrayBuffer()), newSetup);
+});

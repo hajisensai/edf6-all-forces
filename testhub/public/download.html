@@ -14,18 +14,30 @@
     <nav><a href="#feedback">反馈 / Feedback</a></nav>
   </header>
 
+  <section id="launcher">
+    <h2>启动器（推荐） / Launcher (Recommended)</h2>
+    <p class="muted">
+      下载轻量启动器后打开，即可<strong>自选下载与存放目录</strong>，并在启动器内自由切换下载或更新<strong>正式版</strong> / <strong>Debug 测试版</strong>（12 线程分片加速、SHA-256 校验、支持断点续传）。
+    </p>
+    <p class="muted">
+      Download the lightweight launcher to choose your download/storage folder and install or switch between <strong>Stable</strong> and <strong>Debug</strong> builds with verified 12-stream resumable downloads.
+    </p>
+    <div class="row">
+      <a id="launcher-link" class="btn" href="/download/launcher.exe">下载启动器 (EDF6AllForces-Setup.exe) / Download Launcher</a>
+      <span id="launcher-meta" class="muted"></span>
+    </div>
+  </section>
+
   <section class="pack" id="installer" data-slot="installer">
-    <h2>正式版安装器 / Stable installer</h2>
+    <h2>手动下载 · 正式版完整包 (ZIP) / Manual · Stable full ZIP</h2>
     <div class="info muted">加载中…… / Loading...</div>
-    <div class="multi" hidden></div>
     <div class="files"></div>
     <details class="notesBox" hidden><summary class="muted">更新说明 / Release notes</summary><pre class="notes"></pre></details>
   </section>
 
   <section class="pack" id="installer-debug" data-slot="installer-debug">
-    <h2>Debug 版安装器（随 push 自动更新） / Debug installer (auto-updated on push)</h2>
+    <h2>手动下载 · Debug 测试版完整包 (ZIP，随 push 自动更新) / Manual · Debug ZIP (auto-updated on push)</h2>
     <div class="info muted">加载中…… / Loading...</div>
-    <div class="multi" hidden></div>
     <div class="files"></div>
     <details class="notesBox" hidden><summary class="muted">提交说明 / Build notes</summary><pre class="notes"></pre></details>
   </section>

@@ -119,18 +119,24 @@ async function pack(section) {
   const when = new Date(raw.published_at).toLocaleString('zh-CN', { hour12: false });
   $('info').replaceChildren('版本 / version ', el('b', '', raw.version), ` · 发布于 / published ${when}`);
   if ((slot === 'installer' || slot === 'installer-debug') && raw.files[1]?.name === 'EDF6AllForces-Setup.exe') {
-    const link = el('a', '', slot === 'installer-debug'
-      ? '下载安装器 EXE（含正式版 / Debug 切换） / Download Debug Setup EXE'
-      : '下载安装器 EXE（含正式版 / Debug 切换） / Download Setup EXE');
-    link.href = slot === 'installer-debug' ? '/download/installer-debug.exe' : '/download/installer.exe';
-    $('multi').replaceChildren(link);
-    $('multi').hidden = false;
+    updateLauncherMeta(raw, raw.files[1]);
   }
   $('files').replaceChildren(...rows);
   if (raw.notes) {
     $('notes').textContent = raw.notes;
     $('notesBox').hidden = false;
   }
+}
+
+let newestLauncherAt = -1;
+function updateLauncherMeta(raw, setupFile) {
+  const published = Number(raw.published_at) || 0;
+  if (published < newestLauncherAt) return;
+  newestLauncherAt = published;
+  const meta = document.getElementById('launcher-meta');
+  if (!meta) return;
+  const sizeKb = Math.max(1, Math.round((Number(setupFile.size_bytes) || 0) / 1024));
+  meta.textContent = `${sizeKb} KB · ${raw.version}`;
 }
 
 document.querySelectorAll('section.pack').forEach(pack);

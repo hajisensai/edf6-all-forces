@@ -41,7 +41,8 @@ internal sealed class Launcher : Form {
         ActionError
     }
 
-    private readonly InstallerStore store;
+    private readonly string configDir;
+    private InstallerStore store;
     private readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer();
     private readonly object stateLock = new object();
 
@@ -65,6 +66,9 @@ internal sealed class Launcher : Form {
     private Rectangle closeBtnRect;
     private Rectangle stableCardRect;
     private Rectangle debugCardRect;
+    private Rectangle storageBarRect;
+    private Rectangle openDirBtnRect;
+    private Rectangle changeDirBtnRect;
     private Rectangle telemetryRect;
     private Rectangle progressRect;
     private Rectangle manualLinkRect;
@@ -91,10 +95,13 @@ internal sealed class Launcher : Form {
     }
 
     internal Launcher() {
-        string root = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "EDF6AllForces", "Launcher");
-        store = new InstallerStore(root);
+        configDir = LauncherConfig.DefaultConfigDir();
+        string root = LauncherConfig.LoadRoot(configDir);
+        try {
+            store = new InstallerStore(root);
+        } catch (Exception) {
+            store = new InstallerStore(LauncherConfig.DefaultRoot(configDir));
+        }
         channel = store.SavedChannel();
 
         Text = T("EDF6 全军出击 · 启动器", "EDF6 All Forces · Launcher");
@@ -107,7 +114,7 @@ internal sealed class Launcher : Form {
         using (Graphics g = CreateGraphics()) {
             dpiScale = Math.Max(1f, g.DpiX / 96f);
         }
-        ClientSize = new Size(S(660), S(432));
+        ClientSize = new Size(S(660), S(492));
         ComputeLayout();
 
         animTimer.Interval = 60;
@@ -135,15 +142,23 @@ internal sealed class Launcher : Form {
         minBtnRect = new Rectangle(w - S(78), S(12), S(32), S(32));
         langBtnRect = new Rectangle(w - S(142), S(15), S(56), S(26));
 
-        int cardTop = S(78);
+        int cardTop = S(76);
         int cardGap = S(14);
         int cardW = (w - pad * 2 - cardGap) / 2;
-        int cardH = S(86);
+        int cardH = S(84);
         stableCardRect = new Rectangle(pad, cardTop, cardW, cardH);
         debugCardRect = new Rectangle(pad + cardW + cardGap, cardTop, cardW, cardH);
 
-        telemetryRect = new Rectangle(pad, cardTop + cardH + S(16), w - pad * 2, S(120));
-        progressRect = new Rectangle(pad, telemetryRect.Bottom + S(16), w - pad * 2, S(42));
+        storageBarRect = new Rectangle(pad, cardTop + cardH + S(14), w - pad * 2, S(52));
+        int dirBtnH = S(28);
+        int dirBtnY = storageBarRect.Y + (storageBarRect.Height - dirBtnH) / 2;
+        int changeW = S(86);
+        int openW = S(56);
+        changeDirBtnRect = new Rectangle(storageBarRect.Right - S(12) - changeW, dirBtnY, changeW, dirBtnH);
+        openDirBtnRect = new Rectangle(changeDirBtnRect.Left - S(8) - openW, dirBtnY, openW, dirBtnH);
+
+        telemetryRect = new Rectangle(pad, storageBarRect.Bottom + S(14), w - pad * 2, S(118));
+        progressRect = new Rectangle(pad, telemetryRect.Bottom + S(14), w - pad * 2, S(42));
 
         int footY = h - S(58);
         manualLinkRect = new Rectangle(pad, footY + S(10), S(104), S(28));
@@ -216,11 +231,12 @@ internal sealed class Launcher : Form {
             detailText = "";
         }
         store.SaveChannel(targetChannel);
+        InstallerStore activeStore = store;
         Text = T("EDF6 全军出击 · 启动器", "EDF6 All Forces · Launcher");
         Invalidate();
 
         ThreadPool.QueueUserWorkItem(delegate {
-            Installation installed = store.CurrentForChannel(targetChannel);
+            Installation installed = activeStore.CurrentForChannel(targetChannel);
             Release remote = null;
             Exception error = null;
             try {
@@ -314,6 +330,7 @@ internal sealed class Launcher : Form {
     }
 
     private void BeginDownloadAndLaunch(Release release, ReleaseChannel targetChannel) {
+        InstallerStore activeStore = store;
         lock (stateLock) {
             state = LauncherState.Downloading;
             downloadedBytes = 0;
@@ -325,7 +342,7 @@ internal sealed class Launcher : Form {
 
         ThreadPool.QueueUserWorkItem(delegate {
             try {
-                Installation next = store.Install(release, delegate(long done, long total) {
+                Installation next = activeStore.Install(release, delegate(long done, long total) {
                     lock (stateLock) {
                         downloadedBytes = Math.Max(done, downloadedBytes);
                         totalBytes = total;
@@ -336,8 +353,8 @@ internal sealed class Launcher : Form {
                         statusText = T("校验通过，正在解压安装器与模型资产…", "Verified. Extracting installer and assets…");
                     }
                 });
-                store.StartForChannel(next, targetChannel);
-                try { store.ActivateForChannel(next, targetChannel); }
+                activeStore.StartForChannel(next, targetChannel);
+                try { activeStore.ActivateForChannel(next, targetChannel); }
                 catch (IOException) { }
                 SafeClose();
             } catch (Exception ex) {
@@ -349,6 +366,47 @@ internal sealed class Launcher : Form {
                 SafeInvalidate();
             }
         });
+    }
+
+    private void ChooseInstallDirectory() {
+        if (IsBusy) return;
+        using (var dialog = new FolderBrowserDialog()) {
+            dialog.Description = T("选择 EDF6 全军出击安装包的下载与存放目录",
+                "Choose where EDF6 All Forces downloads and stores packages");
+            dialog.ShowNewFolderButton = true;
+            if (Directory.Exists(store.Root)) dialog.SelectedPath = store.Root;
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            string picked = Path.GetFullPath(dialog.SelectedPath.Trim());
+            string driveRoot = Path.GetPathRoot(picked);
+            if (!String.IsNullOrEmpty(driveRoot) &&
+                String.Equals(picked.TrimEnd('\\'), driveRoot.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) {
+                picked = Path.Combine(driveRoot, "EDF6AllForces");
+            }
+            string err;
+            if (!InstallerStore.CanUseDirectory(picked, out err)) {
+                MessageBox.Show(this,
+                    T("无法写入所选目录：", "Cannot write to the selected folder: ") + err,
+                    T("目录不可用", "Folder unavailable"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            try {
+                LauncherConfig.SaveRoot(configDir, picked);
+                store = new InstallerStore(picked);
+                BeginCheck(channel);
+            } catch (Exception ex) {
+                MessageBox.Show(this, ex.GetBaseException().Message,
+                    T("更改目录失败", "Could not change folder"),
+                    MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+    }
+
+    private void OpenInstallDirectory() {
+        try {
+            Directory.CreateDirectory(store.Root);
+            Process.Start("explorer.exe", store.Root);
+        } catch (Exception) { }
     }
 
     private void SafeInvalidate() {
@@ -371,6 +429,8 @@ internal sealed class Launcher : Form {
         if (langBtnRect.Contains(p)) return "lang";
         if (!IsBusy && stableCardRect.Contains(p)) return "stable";
         if (!IsBusy && debugCardRect.Contains(p)) return "debug";
+        if (openDirBtnRect.Contains(p)) return "open_dir";
+        if (!IsBusy && changeDirBtnRect.Contains(p)) return "change_dir";
         if (manualLinkRect.Contains(p)) return "manual";
         if (!IsBusy && refreshLinkRect.Contains(p)) return "refresh";
         if (PrimaryEnabled() && primaryBtnRect.Contains(p)) return "primary";
@@ -424,6 +484,10 @@ internal sealed class Launcher : Form {
             BeginCheck(ReleaseChannel.Stable);
         } else if (hit == "debug" && channel != ReleaseChannel.Debug) {
             BeginCheck(ReleaseChannel.Debug);
+        } else if (hit == "open_dir") {
+            OpenInstallDirectory();
+        } else if (hit == "change_dir") {
+            ChooseInstallDirectory();
         } else if (hit == "manual") {
             try { Process.Start(Release.Site + "/download"); } catch (Exception) { }
         } else if (hit == "refresh") {
@@ -499,6 +563,9 @@ internal sealed class Launcher : Form {
             "02", T("测试版", "DEBUG"), T("自动更新", "AUTO-PUSH"),
             T("每次提交代码自动更新 · 最新功能，可能不稳定", "Auto-updated on main push · Latest build"),
             DebugAccent, DebugAccent, hoveredId == "debug");
+
+        // 3b. Storage Location Bar
+        DrawStorageBar(g, storageBarRect, accent);
 
         // 4. Telemetry Status Panel
         DrawTelemetryPanel(g, telemetryRect, accent);
@@ -614,6 +681,58 @@ internal sealed class Launcher : Form {
 
             var descRect = new RectangleF(r.X + S(16), r.Y + S(44), r.Width - S(28), S(34));
             g.DrawString(desc, descFont, db, descRect);
+        }
+    }
+
+    private void DrawStorageBar(Graphics g, Rectangle r, Color accent) {
+        using (var bg = new SolidBrush(BgPanel)) g.FillRectangle(bg, r);
+        using (var pen = new Pen(BorderDim, 1f)) g.DrawRectangle(pen, r);
+
+        string rootPath = store != null ? store.Root : "";
+        long freeBytes = InstallerStore.AvailableFreeSpace(rootPath);
+        string freeText = "";
+        Color freeColor = StableGreen;
+        if (freeBytes >= 0) {
+            double freeGb = freeBytes / 1073741824.0;
+            freeText = String.Format(T("可用 {0:0.0} GB", "{0:0.0} GB free"), freeGb);
+            if (freeGb < 3.0) freeColor = DangerColor;
+            else if (freeGb < 6.0) freeColor = DebugAccent;
+        }
+
+        int textMaxW = Math.Max(S(80), openDirBtnRect.Left - r.X - S(24));
+        using (var labelFont = new Font("Microsoft YaHei UI", 7.8f, FontStyle.Bold))
+        using (var freeFont = new Font("Consolas", 7.8f, FontStyle.Bold))
+        using (var pathFont = new Font("Consolas", 8.6f, FontStyle.Regular))
+        using (var lb = new SolidBrush(InkDim))
+        using (var fb = new SolidBrush(freeColor))
+        using (var pb = new SolidBrush(InkPrimary))
+        using (var sfPath = new StringFormat { Trimming = StringTrimming.EllipsisPath, FormatFlags = StringFormatFlags.NoWrap }) {
+            string label = T("下载与存放目录", "DOWNLOAD & STORAGE FOLDER");
+            g.DrawString(label, labelFont, lb, r.X + S(14), r.Y + S(8));
+            if (freeText.Length > 0) {
+                SizeF labelSz = g.MeasureString(label, labelFont);
+                g.DrawString("·  " + freeText, freeFont, fb, r.X + S(18) + labelSz.Width, r.Y + S(9));
+            }
+            g.DrawString(rootPath, pathFont, pb, new RectangleF(r.X + S(14), r.Y + S(27), textMaxW, S(18)), sfPath);
+        }
+
+        DrawCompactButton(g, openDirBtnRect, T("打开", "OPEN"), hoveredId == "open_dir", true, accent);
+        DrawCompactButton(g, changeDirBtnRect, T("更改目录", "CHANGE"), hoveredId == "change_dir", !IsBusy, accent);
+    }
+
+    private void DrawCompactButton(Graphics g, Rectangle r, string text, bool hover, bool enabled, Color accent) {
+        Color fill = !enabled ? Color.FromArgb(18, 26, 38) : (hover ? BgPanelHover : BgWell);
+        Color border = !enabled ? BorderDim : (hover ? accent : BorderMid);
+        Color ink = !enabled ? InkDim : (hover ? InkPrimary : InkMuted);
+        using (var br = new SolidBrush(fill))
+        using (var pen = new Pen(border, 1f)) {
+            g.FillRectangle(br, r);
+            g.DrawRectangle(pen, r);
+        }
+        using (var f = new Font("Microsoft YaHei UI", 8.3f, FontStyle.Bold))
+        using (var tb = new SolidBrush(ink))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
+            g.DrawString(text, f, tb, r, sf);
         }
     }
 

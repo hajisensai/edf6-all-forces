@@ -15,15 +15,87 @@ internal sealed class Installation {
     public Dictionary<string,long> Files { get; set; }
 }
 
+internal sealed class LauncherSettingsData {
+    public string InstallRoot { get; set; }
+}
+
+internal static class LauncherConfig {
+    internal static string DefaultConfigDir() {
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "EDF6AllForces");
+    }
+    internal static string DefaultRoot(string configDir) {
+        return Path.Combine(configDir, "Launcher");
+    }
+    private static string SettingsPath(string configDir) {
+        return Path.Combine(configDir, "launcher-settings.json");
+    }
+    internal static string LoadRoot(string configDir) {
+        string fallback = DefaultRoot(configDir);
+        string path = SettingsPath(configDir);
+        if (!File.Exists(path)) return fallback;
+        try {
+            var data = new JavaScriptSerializer().Deserialize<LauncherSettingsData>(File.ReadAllText(path));
+            if (data == null || String.IsNullOrWhiteSpace(data.InstallRoot)) return fallback;
+            string full = Path.GetFullPath(data.InstallRoot.Trim());
+            return Path.IsPathRooted(full) ? full : fallback;
+        } catch (Exception) {
+            return fallback;
+        }
+    }
+    internal static void SaveRoot(string configDir, string installRoot) {
+        Directory.CreateDirectory(configDir);
+        string full = Path.GetFullPath(installRoot.Trim());
+        string path = SettingsPath(configDir);
+        string next = path + ".new";
+        File.WriteAllText(next, new JavaScriptSerializer().Serialize(new LauncherSettingsData { InstallRoot = full }));
+        if (File.Exists(path)) File.Replace(next, path, null);
+        else File.Move(next, path);
+    }
+}
+
 internal sealed class InstallerStore {
     private readonly string root;
+    internal string Root { get { return root; } }
     private string ChannelFile { get { return Path.Combine(root, "channel.txt"); } }
     private static readonly Regex Device = new Regex(
         @"\A(?:CON|NUL|PRN|AUX|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9¹²³])(?:\.|\z)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     internal InstallerStore(string folder) {
-        root = folder;
+        root = Path.GetFullPath(folder);
         Directory.CreateDirectory(root);
+    }
+    internal static long AvailableFreeSpace(string folder) {
+        try {
+            string rootPath = Path.GetPathRoot(Path.GetFullPath(folder));
+            if (String.IsNullOrEmpty(rootPath)) return -1;
+            return new DriveInfo(rootPath).AvailableFreeSpace;
+        } catch (Exception) {
+            return -1;
+        }
+    }
+    internal static bool CanUseDirectory(string folder, out string error) {
+        error = "";
+        try {
+            if (String.IsNullOrWhiteSpace(folder)) {
+                error = "Directory path is empty.";
+                return false;
+            }
+            string full = Path.GetFullPath(folder.Trim());
+            if (!Path.IsPathRooted(full)) {
+                error = "Directory path must be absolute.";
+                return false;
+            }
+            Directory.CreateDirectory(full);
+            string probe = Path.Combine(full, ".edf6-write-test-" + Guid.NewGuid().ToString("N"));
+            File.WriteAllText(probe, "ok");
+            File.Delete(probe);
+            return true;
+        } catch (Exception ex) {
+            error = ex.GetBaseException().Message;
+            return false;
+        }
     }
     private string ActivePath(ReleaseChannel channel) {
         return Path.Combine(root, channel == ReleaseChannel.Debug ? "active-debug.json" : "active.json");
