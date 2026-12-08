@@ -417,5 +417,36 @@ class MapResults(unittest.TestCase):
         self.assertEqual(self.builds, ['A', 'A'])
 
 
+class RangeGroundSgo(unittest.TestCase):
+    """testrange/gen.py _site_or_build: a seed's ground SGO uploaded, a player's install downloads it instead of the
+    whole tracked build, and builds when the site has nothing or downloads are off."""
+
+    def run_one(self, seed=False, on=True):
+        import derivedcache
+        import gen
+        built = []
+
+        def build():
+            built.append(1)
+            return b'SGO bytes'
+        game = gen.Game.__new__(gen.Game)
+        game.root = 'G'
+        with patch.object(prebuilt, 'enabled', lambda: on), patch.object(prebuilt, 'seeding', lambda: seed),                 patch.object(prebuilt, 'game_identity', lambda _g: IDENTITY),                 patch.object(derivedcache, 'group_key', lambda _r, g: {'recipe': 'r', 'inputs': {'model': 'm'}}):
+            data = gen._site_or_build(game, 'edf6tr_bmpt_mission', 'bmpt', {'sgo': 'edf6tr_bmpt_mission'}, build)
+        return data, len(built)
+
+    def test_seeded_then_downloaded(self):
+        with site():
+            self.assertEqual(self.run_one(seed=True), (b'SGO bytes', 1))
+            self.assertEqual(sum(p.endswith('.json') for p in Site.store), 1)
+            self.assertEqual(self.run_one(), (b'SGO bytes', 0))   # another machine: no tracked build
+            Site.store.clear()
+            self.assertEqual(self.run_one(), (b'SGO bytes', 1))   # the site has nothing: built
+
+    def test_off_builds_and_never_asks(self):
+        with patch.object(prebuilt, '_get', side_effect=AssertionError('asked the site')):
+            self.assertEqual(self.run_one(on=False), (b'SGO bytes', 1))
+
+
 if __name__ == '__main__':
     unittest.main()
