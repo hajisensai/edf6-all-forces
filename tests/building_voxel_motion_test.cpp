@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <vector>
 
 namespace {
 using namespace buildingmotion;
@@ -18,8 +19,25 @@ bool Near(float a,float b,float tolerance=1e-4f) {return std::fabs(a-b)<=toleran
 bool Near(Vec3 a,Vec3 b,float tolerance=1e-4f) {
     return Near(a.x,b.x,tolerance) && Near(a.y,b.y,tolerance) && Near(a.z,b.z,tolerance);
 }
-bool Air(Vec3,Vec3,Vec3,Contact&) {return false;}
-bool Floor(Vec3 from,Vec3 to,Vec3 half,Contact& hit) {return SweepFloor(0,from,to,half,hit);}
+bool Air(const Query&,Contact&) {return false;}
+bool Floor(const Query& q,Contact& hit) {return SweepFloor(0,q,hit);}
+// Lowest point of the body's oriented collision box.
+float Bottom(const Body& b) {return BoxCentre(b).y-Extent(b.half,b.angles).y;}
+template<class Sweep>
+int Settle(Body& b,Sweep&& sweep,int frames=1800) {
+    int frame=0;
+    for(;frame<frames && !b.sleeping;++frame) {
+        int budget=2;
+        Step(b,1.0f/60,budget,sweep);
+    }
+    return frame;
+}
+// Keeps `out` as the earliest of the contacts offered so far.
+bool Earliest(bool found,Contact& out,bool hit,const Contact& c,std::uint32_t object) {
+    if(!hit || (found && c.fraction>=out.fraction))return found;
+    out=c;out.object=object;
+    return true;
+}
 
 void RotationBounds() {
     const Vec3 half{0.4f,2.0f,1.3f};
@@ -100,10 +118,10 @@ void Landing() {
         }
     }
     Check(strongest>2 && body.sleeping,"a falling, rolling piece reports its landing and goes to sleep");
-    Check(Near(body.centre.y,Extent(body.half,body.angles).y,0.05f),"the sleeping box rests on the floor");
+    Check(Near(Bottom(body),0,0.01f),"the sleeping box rests on the floor");
     const Vec3 settled=body.centre;
     int budget=4,calls=0;
-    const auto rest=Step(body,0.1f,budget,[&](Vec3 a,Vec3 b,Vec3 h,Contact& c){++calls;return Floor(a,b,h,c);});
+    const auto rest=Step(body,0.1f,budget,[&](const Query& q,Contact& c){++calls;return Floor(q,c);});
     Check(!rest.steps && !calls && budget==4 && Near(settled,body.centre) && rest.impact.speed==0,
           "sleeping debris consumes no step, sweep or impact feedback");
 }
@@ -112,9 +130,9 @@ void SideWall() {
     constexpr float wall=2.0f;
     Body body=Detach({0,8,0},{0.2f,0.5f,1.0f},{180,0,0},1.5707963f,4);
     body.spin={};
-    auto wallSweep=[wall](Vec3 from,Vec3 to,Vec3 half,Contact& hit) {
-        const float free=wall-from.x-half.x;
-        const float travel=to.x-from.x;
+    auto wallSweep=[wall](const Query& q,Contact& hit) {
+        const float free=wall-q.from.x-q.Half().x;
+        const float travel=q.to.x-q.from.x;
         if(travel<=0 || travel<free)return false;
         hit.fraction=std::max(0.0f,free/travel);
         hit.normal={-1,0,0};
@@ -134,6 +152,130 @@ void SideWall() {
     }
     Check(strongest>2 && body.centre.x+Extent(body.half,body.angles).x<=wall+0.01f && body.velocity.x<=0.01f,
           "a fast yawed piece cannot pass through a thin wall");
+}
+
+// The mass of a storey with a heavy slab sits far below the middle of its bounds. The box must still be the
+// real bounds: a box centred on the mass would reach below the true bottom and float the part above the floor.
+void LowMassCentre() {
+    Body fall=Detach({0,6,0},{1,2,1},{},0.2f,91,{},{0,1.5f,0});
+    Settle(fall,Floor);
+    Check(fall.sleeping && Near(Bottom(fall),0,0.01f),"a group whose mass sits low lands with its real bottom on the floor");
+
+    Body standing=Detach({0,0.5f,0},{1,2,1},{},0,5,{},{0,1.5f,0});
+    standing.spin={};
+    Check(Near(Bottom(standing),0),"the test group starts with its real bottom on the floor");
+    for(int frame=0;frame<60;++frame) {
+        int budget=2;
+        Step(standing,1.0f/60,budget,Floor);
+        Check(Near(Bottom(standing),0,0.01f),"a group released on the ground is not pushed up");
+    }
+    Check(standing.sleeping,"a group released on the ground settles where it is");
+
+    // A wall it was joined to overlaps its bounds by 0.2 m. That joint must not shove the group sideways.
+    Body joined=Detach({0,0.5f,0},{1,2,1},{},0,5,{},{0,1.5f,0});
+    joined.spin={};
+    auto room=[](const Query& q,Contact& out) {
+        Contact c{};
+        bool found=Floor(q,out);
+        return Earliest(found,out,SweepBox({1.6f,2,0},{0.8f,2,1},q,c,0,{},false),c,9);
+    };
+    for(int frame=0;frame<30;++frame) {
+        int budget=2;
+        Step(joined,1.0f/60,budget,room);
+    }
+    Check(Near(BoxCentre(joined).x,0,0.01f) && Near(Bottom(joined),0,0.01f),
+          "a part joined to the group at release does not push it out by the shortest way");
+    // The same overlap against a solid obstacle (one the body was never joined to) is resolved outwards.
+    Contact start{};
+    const Vec3 at=BoxCentre(joined);
+    Check(SweepBox({1.6f,2,0},{0.8f,2,1},{at,at,joined.half,joined.angles,joined.angles},start) &&
+          Near(start.penetration,0.2f,0.001f) && start.normal.x< -0.99f &&
+          !SweepBox({1.6f,2,0},{0.8f,2,1},{at,at,joined.half,joined.angles,joined.angles},start,0,{},false),
+          "only a solid obstacle reports the overlap a body starts in");
+}
+
+// Obstacles are exact boxes in the building's own frame, not world bounds inflated by its yaw.
+void YawedColumn() {
+    constexpr float yaw=0.7853982f;
+    auto world=[](const Query& q,Contact& out) {
+        Contact c{};
+        bool found=Floor(q,out);
+        return Earliest(found,out,SweepBox({0,2,0},{0.5f,2,0.5f},q,c,yaw,{}),c,4);
+    };
+    Body plate=Detach({0,8,0},{0.45f,0.2f,0.45f},{},yaw,3);
+    plate.spin={};
+    Settle(plate,world);
+    Check(plate.sleeping && Near(Bottom(plate),4,0.05f) && plate.restingOn==4,
+          "a plate of a 45 degree building lands on the column top");
+    // Clear of the column itself, but inside the column's world box inflated by the yaw.
+    Body beside=Detach(Rotate({0.85f,8,0},{0,yaw,0}),{0.3f,0.2f,0.3f},{},yaw,3);
+    beside.spin={};
+    Settle(beside,world);
+    Check(beside.sleeping && Near(Bottom(beside),0,0.01f),"a plate beside the column falls past it to the floor");
+}
+
+// A rests on B, C rests on A. When B goes, both wake and A reaches the floor promptly.
+void RestingWake() {
+    bool columnStands=true;
+    Body a=Detach({0,4,0},{0.5f,0.5f,0.5f},{},0,11),c=Detach({0,7,0},{0.3f,0.3f,0.3f},{},0,12);
+    a.spin={};c.spin={};
+    Body ground=Detach({5,0.5f,0},{0.5f,0.5f,0.5f},{},0,13);
+    ground.sleeping=true;
+    auto sweepA=[&](const Query& q,Contact& out) {
+        Contact hit{};
+        bool found=Floor(q,out);
+        return columnStands ? Earliest(found,out,SweepBox({0,0.5f,0},{1,0.5f,1},q,hit),hit,7) : found;
+    };
+    auto sweepC=[&](const Query& q,Contact& out) {
+        Contact hit{};
+        bool found=Floor(q,out);
+        found=Earliest(found,out,SweepBox(BoxCentre(a),Extent(a.half,a.angles),q,hit),hit,100);
+        if(found && out.object==100)out.velocity=a.velocity;
+        return found;
+    };
+    Settle(a,sweepA);
+    Check(a.sleeping && a.restingOn==7 && Near(Bottom(a),1,0.01f),"A sleeps on the column and records it");
+    Settle(c,sweepC);
+    Check(c.sleeping && c.restingOn==100,"C sleeps on A and records it");
+
+    struct Item { Body* body;std::uint32_t key; };
+    std::vector<Item> items{{&a,100},{&c,101},{&ground,102}};
+    const auto body=[](Item& i) -> Body& {return *i.body;};
+    const auto key=[](const Item& i){return i.key;};
+    Check(WakeResting(items,8,body,key)==0 && a.sleeping,"an unrelated support leaves the pile asleep");
+    columnStands=false;
+    const std::size_t woken=WakeResting(items,7,body,key);
+    Check(woken==2 && !a.sleeping && !c.sleeping && ground.sleeping,
+          "removing the column wakes A, then C on A, and nothing on the ground");
+    bool landed=false;
+    for(int frame=0;frame<30 && !landed;++frame) {
+        int budget=2;
+        Step(a,1.0f/60,budget,sweepA);
+        landed=Bottom(a)<=0.01f;
+    }
+    Check(landed,"A reaches the floor within 0.5 s of its support going");
+}
+
+// A slab that came down tilted sleeps at its own angle, on the floor and against a wall.
+void SlantedRest() {
+    Body slab=Detach({0,1.2f,0},{1.5f,0.1f,0.8f},{},0,21);
+    slab.spin={};slab.angles.z=0.5f;
+    Settle(slab,Floor);
+    Check(slab.sleeping && Near(slab.angles.z,0.5f,0.02f) && Near(Bottom(slab),0,0.01f),
+          "a slanted slab falls asleep at its own angle on the floor");
+    Check(std::fabs(std::remainder(slab.angles.z,kQuarterTurn))>0.3f,"the sleeping angle is not a quarter turn");
+
+    Body leaning=Detach({0.1f,1.2f,0},{1.5f,0.1f,0.8f},{0.5f,0,0},0,22);
+    leaning.spin={};leaning.angles.z=0.5f;
+    auto room=[](const Query& q,Contact& out) {
+        Contact c{};
+        bool found=Floor(q,out);
+        return Earliest(found,out,SweepBox({2,2,0},{0.5f,2,2},q,c),c,5);
+    };
+    const int frames=Settle(leaning,room);
+    Check(leaning.sleeping && frames<600 && Near(leaning.angles.z,0.5f,0.02f) &&
+          BoxCentre(leaning).x+Extent(leaning.half,leaning.angles).x<=1.51f,
+          "a slab leaning against a wall falls asleep without snapping flat");
 }
 
 void VisualContacts() {
@@ -175,13 +317,43 @@ void VisualContacts() {
 void Budget() {
     Body a=Detach({0,20,0},{1,1,1},{},0,1),b=a;
     int calls=0,budget=2;
-    auto air=[&](Vec3,Vec3,Vec3,Contact&){++calls;return false;};
+    auto air=[&](const Query&,Contact&){++calls;return false;};
     const auto first=Step(a,1000,budget,air);
     Check(first.steps==2 && budget==0 && calls>0 && calls<=2*first.steps,"a hitch consumes only the supplied step budget");
     const int before=calls;
     const Vec3 old=b.centre;
     const auto second=Step(b,1.0f/60,budget,air);
     Check(second.steps==0 && calls==before && Near(b.centre,old),"objects share a frame budget without extra sweeps");
+}
+
+// 200 falling pieces, every fourth far from the camera: a frame never spends more than the shared budget,
+// the round robin reaches everyone within a few frames, and distant pieces cover two intervals per step.
+void FrameBudget() {
+    constexpr std::size_t count=200;
+    std::vector<Body> crowd(count,Detach({0,500,0},{1,1,1},{},0,1));
+    std::vector<float> distance2(count,25.f);
+    for(std::size_t k=0;k<count;k+=4)distance2[k]=kFarDistance*kFarDistance*4;
+    std::vector<int> stepped(count);
+    std::size_t cursor=0;
+    bool withinBudget=true,strideRight=true;
+    for(int frame=0;frame<30;++frame) {
+        int budget=kFrameStepBudget,spent=0;
+        cursor=StepFrame(distance2,cursor,budget,[&](std::size_t i,int stride,int& left) {
+            strideRight=strideRight && stride==(i%4==0 ? 2 : 1);
+            const double owed=std::min(0.25,crowd[i].pending+static_cast<double>(1.0f/60));
+            const int had=left;
+            const auto result=Step(crowd[i],1.0f/60,left,Air,stride);
+            spent+=had-left;
+            stepped[i]+=result.steps;
+            // The backlog lost stride fixed intervals per step taken.
+            strideRight=strideRight && std::fabs(owed-crowd[i].pending-result.steps*stride*kStepSeconds)<1e-9;
+        });
+        withinBudget=withinBudget && spent<=kFrameStepBudget && budget>=0;
+    }
+    Check(withinBudget,"one frame never steps more than the shared budget");
+    Check(strideRight,"distant pieces step at half rate, two fixed intervals per step");
+    Check(std::all_of(stepped.begin(),stepped.end(),[](int n){return n>0;}),
+          "an overloaded frame rotates so every piece is stepped within a few frames");
 }
 } // namespace
 
@@ -191,7 +363,12 @@ int main() {
     FrameRates();
     Landing();
     SideWall();
+    LowMassCentre();
+    YawedColumn();
+    RestingWake();
+    SlantedRest();
     VisualContacts();
     Budget();
+    FrameBudget();
     return failures ? 1 : 0;
 }

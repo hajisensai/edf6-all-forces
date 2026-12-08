@@ -8,6 +8,7 @@
 #include "edf_layout.h"
 #include "config.h"
 #include "heli.h"
+#include "hud.h"
 #include "memory.h"
 #include "objref.h"
 #include "plugin_log.h"
@@ -43,9 +44,13 @@ struct Part {
     Vec3 lo{},hi{},centre{};
     float mass=0;
 };
-struct Box { Vec3 centre,half;unsigned ordinal;float mass; };
+// An intact part of the same building, exact in that building's frame (placement, yaw). `passive` marks a
+// part the island touched or overlapped when it came loose: that overlap is the joint that just broke, so it
+// never pushes the island out; only a later entry from outside is a contact.
+struct Box { Vec3 centre,half;unsigned ordinal;float mass;bool passive; };
 struct Island {
     WeakRef owner;
+    std::uint32_t id=0;            // others record kMovingObject|id as the support they rest on
     Byte* preload=nullptr;
     unsigned record=0;
     std::vector<Part> parts;
@@ -65,6 +70,35 @@ std::mutex drawLock;
 std::unordered_map<const Byte*,Delta> draws;
 std::atomic<bool> hasDraws{false};
 bool installed=false;
+std::uint32_t lastIslandId=0;
+std::size_t stepCursor=0;
+constexpr std::uint32_t kMovingObject=0x80000000u;
+
+std::uint32_t NewIslandId() {
+    lastIslandId=(lastIslandId+1)&~kMovingObject;
+    if(!lastIslandId)lastIslandId=1;
+    return lastIslandId;
+}
+std::uint32_t Key(const Island& g) {return g.remote || g.visualFall ? 0u : kMovingObject|g.id;}
+// Everything asleep on `support` (and on those, in turn) starts moving again.
+void WakeDependents(std::uint32_t support) {
+    WakeResting(islands,support,[](Island& g) -> Body& {return g.motion;},[](const Island& g){return Key(g);});
+}
+void WakeIsland(Island& g) {
+    if(!g.motion.sleeping)return;
+    Wake(g.motion);
+    WakeDependents(Key(g));
+}
+Vec3 Low(Vec3 a,Vec3 b) {return {(std::min)(a.x,b.x),(std::min)(a.y,b.y),(std::min)(a.z,b.z)};}
+bool Overlap(Vec3 lo,Vec3 hi,Vec3 otherLo,Vec3 otherHi) {
+    return lo.x<otherHi.x && otherLo.x<hi.x && lo.y<otherHi.y && otherLo.y<hi.y && lo.z<otherHi.z && otherLo.z<hi.z;
+}
+// The pivot of a tipping island (in the building frame) rests on this box's top face.
+bool CarriesPivot(const Box& b,Vec3 pivot) {
+    const auto d=pivot-b.centre;
+    return std::fabs(d.x)<=b.half.x+0.25f && std::fabs(d.z)<=b.half.z+0.25f && std::fabs(d.y-b.half.y)<=0.5f;
+}
+Vec3 BuildingFrame(const Island& g,Vec3 world) {return Rotate(world-g.placement,{0,-g.yaw,0});}
 
 // This is the exact instance-data writer used by both the opaque pass and the other LOD passes
 // (MapRenderer::ModelRenderer::RenderObject::Unit, slot 1). Leave the shared orientation palette alone.
@@ -187,25 +221,26 @@ void SetGeometry(Part& out,const buildingdata::Part& p) {
 }
 // A second impact may remove the only connection inside an already falling assembly. Keep
 // each survivor at its current world transform and transfer the velocity at its new centre.
+// The collision box is the parts' real bounds; the mass centre only places the turning point.
 void Recenter(Island& island,const Delta& current) {
     Vec3 local{};island.mass=0;
-    for(const auto& part:island.parts){island.mass+=part.mass;local=local+part.centre*part.mass;}
-    local=local*(1.f/island.mass);
-    Vec3 half{};
-    for(const auto& p:island.parts) {
-        half.x=(std::max)({half.x,p.hi.x-local.x,local.x-p.lo.x});
-        half.y=(std::max)({half.y,p.hi.y-local.y,local.y-p.lo.y});
-        half.z=(std::max)({half.z,p.hi.z-local.z,local.z-p.lo.z});
+    Vec3 lo=island.parts.front().lo,hi=island.parts.front().hi;
+    for(const auto& part:island.parts) {
+        island.mass+=part.mass;local=local+part.centre*part.mass;
+        lo=Low(lo,part.lo);hi=Largest(hi,part.hi);
     }
+    local=local*(1.f/island.mass);
     island.origin=island.placement+Rotate(local,{0,island.yaw,0});
     const Vec3 next=current.Point(island.origin);
     island.motion.velocity=island.motion.velocity+Cross(Rotate(island.motion.spin,{0,island.yaw,0}),next-island.motion.centre);
-    island.motion.centre=next;island.motion.half=half;island.motion.sleeping=false;
-    island.motion.pinned=false;
+    island.motion.centre=next;island.motion.half=(hi-lo)*0.5f;island.motion.offset=(hi+lo)*0.5f-local;
+    island.motion.sleeping=false;island.motion.pinned=false;
     island.motion.quiet=0;island.stepsSinceSync=6;
 }
 void SplitRemaining(Island& group,std::vector<Island>& extra) {
     if(group.remote || group.visualFall || group.parts.empty())return;
+    // The pieces take new ids; whatever slept on the old assembly has lost its support.
+    WakeDependents(Key(group));
     const Delta previous{group.origin,group.motion.centre,RelativeAttitude(group.motion.angles,group.yaw)};
     std::unordered_map<unsigned,std::size_t> indices;
     for(std::size_t k=0;k<group.parts.size();++k)indices[group.parts[k].ordinal]=k;
@@ -224,7 +259,7 @@ void SplitRemaining(Island& group,std::vector<Island>& extra) {
             if(!seen[j]){members.push_back(j);seen[j]=true;}
         std::sort(members.begin(),members.end());
         Island piece;
-        piece.owner=group.owner;piece.preload=group.preload;piece.record=group.record;piece.bonds=group.bonds;
+        piece.id=NewIslandId();piece.owner=group.owner;piece.preload=group.preload;piece.record=group.record;piece.bonds=group.bonds;
         piece.obstacles=group.obstacles;piece.placement=group.placement;piece.yaw=group.yaw;piece.floor=group.floor;
         piece.motion=group.motion;piece.lastStepMs=group.lastStepMs;
         for(auto j:members)piece.parts.push_back(std::move(group.parts[j]));
@@ -270,16 +305,14 @@ void ForgetBuildingPart(const unsigned char* object,std::uint32_t ordinal) noexc
             RemoveVisual(*it);island.parts.erase(it);removed=true;break;
         }
         auto& boxes=island.obstacles;
-        if(island.motion.pinned)for(const auto& b:boxes)if(b.ordinal==ordinal) {
-            const auto d=island.motion.pivotWorld-b.centre;
-            if(std::fabs(d.x)<=b.half.x+0.25f && std::fabs(d.z)<=b.half.z+0.25f &&
-               std::fabs(d.y-b.half.y)<=0.5f)island.motion.pinned=false;
-        }
+        if(island.motion.pinned)for(const auto& b:boxes)
+            if(b.ordinal==ordinal && CarriesPivot(b,BuildingFrame(island,island.motion.pivotWorld)))island.motion.pinned=false;
         boxes.erase(std::remove_if(boxes.begin(),boxes.end(),[&](const Box& b){return b.ordinal==ordinal;}),boxes.end());
-        if(island.motion.sleeping)island.lastStepMs=GameMs();
-        island.motion.sleeping=false;island.motion.quiet=0;
         if(removed)SplitRemaining(island,parts);
     }
+    // Only what actually rested on the part wakes; other rubble of this building stays asleep.
+    for(auto& island:islands)
+        if(island.owner.Is(object) && island.motion.sleeping && island.motion.restingOn==ordinal+1)WakeIsland(island);
     for(auto& island:parts)islands.push_back(std::move(island));
 }
 bool DetachBuildingGroup(Byte* object,const buildingdata::Model& model,const buildingdata::Fragment& fragment,
@@ -294,7 +327,7 @@ bool DetachBuildingGroup(Byte* object,const buildingdata::Model& model,const bui
     island.preload=At<Byte*>(object,0x190);island.record=At<unsigned>(island.preload,0x3c);
     island.yaw=rot.y*0.01745329252f;island.placement=position;
     const Vec3 yaw{0,island.yaw,0},centre=V(fragment.centre);
-    Vec3 half{};
+    Vec3 lo{INFINITY,INFINITY,INFINITY},hi{-INFINITY,-INFINITY,-INFINITY};
     std::vector<bool> members(model.parts.size());
     for(unsigned k:fragment.parts) {
         if(k>=native.size() || !present[k] || model.VisualOnly(k) || BuildingPartMoving(object,k))return false;
@@ -306,22 +339,26 @@ bool DetachBuildingGroup(Byte* object,const buildingdata::Model& model,const bui
         }
         SetGeometry(p,model.parts[k]);
         island.parts.push_back(std::move(p));
-        const auto& part=model.parts[k];
-        island.mass+=part.mass;
-        half.x=(std::max)({half.x,part.hi[0]-centre.x,centre.x-part.lo[0]});
-        half.y=(std::max)({half.y,part.hi[1]-centre.y,centre.y-part.lo[1]});
-        half.z=(std::max)({half.z,part.hi[2]-centre.z,centre.z-part.lo[2]});
+        island.mass+=model.parts[k].mass;
+        lo=Low(lo,V(model.parts[k].lo));hi=Largest(hi,V(model.parts[k].hi));
     }
     island.origin=position+Rotate(centre,yaw);
-    for(const auto& link:model.links)if(members[link.a] && members[link.b])island.bonds.emplace_back(link.a,link.b);
+    std::vector<bool> joined(model.parts.size());
+    for(const auto& link:model.links) {
+        if(members[link.a] && members[link.b])island.bonds.emplace_back(link.a,link.b);
+        else if(members[link.a] || members[link.b])joined[members[link.a] ? link.b : link.a]=true;
+    }
     island.lastStepMs=GameMs();
-    island.motion=Detach(island.origin,half,{},island.yaw,island.record+fragment.parts.front(),
-                         fragment.tips ? V(fragment.pivot)-centre : Vec3{});
+    // Collide with the group's real bounds; the mass centre (fragment.centre) is only the turning point.
+    island.motion=Detach(island.origin,(hi-lo)*0.5f,{},island.yaw,island.record+fragment.parts.front(),
+                         fragment.tips ? V(fragment.pivot)-centre : Vec3{},(hi+lo)*0.5f-centre);
     if(island.motion.sleeping)return false;
     for(unsigned k=0;k<model.parts.size();++k)if(present[k] && !members[k] && !model.VisualOnly(k)) {
-        const auto& p=model.parts[k];const auto lo=V(p.lo),hi=V(p.hi);
-        island.obstacles.push_back({position+Rotate((hi+lo)*0.5f,yaw),Extent((hi-lo)*0.5f,yaw),k,p.mass});
+        const auto& p=model.parts[k];const auto partLo=V(p.lo),partHi=V(p.hi);
+        island.obstacles.push_back({(partHi+partLo)*0.5f,(partHi-partLo)*0.5f,k,p.mass,
+                                    joined[k] || Overlap(lo,hi,partLo,partHi)});
     }
+    island.id=NewIslandId();
     island.floor=position.y;
     if(Cfg().debug)Log("BUILDING MOVE record=%u parts=%zu centre=(%.2f,%.2f,%.2f) tips=%d",island.record,
                        island.parts.size(),island.origin.x,island.origin.y,island.origin.z,fragment.tips);
@@ -403,8 +440,9 @@ void UpdateBuildingVisualParts(Byte* object,const buildingdata::Model& model,con
             fall.origin=pos+Rotate(p.centre,yaw);fall.floor=pos.y;
             // A visual-only fall uses the same motion integrator, but is absent from
             // Havok, the moving-body broadphase and every structural damage calculation.
+            fall.id=NewIslandId();
             fall.motion.centre=prior.Point(fall.origin);
-            fall.motion.half=(p.hi-p.lo)*0.5f;
+            fall.motion.half=(p.hi-p.lo)*0.5f;fall.motion.offset=(p.hi+p.lo)*0.5f-p.centre;
             fall.motion.angles=old<0 ? yaw : islands[old].motion.angles;
             if(old>=0) {
                 const auto& body=islands[old].motion;
@@ -413,7 +451,14 @@ void UpdateBuildingVisualParts(Byte* object,const buildingdata::Model& model,con
             }
             for(unsigned k=0;k<model.parts.size();++k)if(present[k] && owner[k]<0 && !model.VisualOnly(k)) {
                 const auto lo=V(model.parts[k].lo),hi=V(model.parts[k].hi);
-                fall.obstacles.push_back({pos+Rotate((lo+hi)*0.5f,yaw),Extent((hi-lo)*0.5f,yaw),k,model.parts[k].mass});
+                // A fixture overlaps the solids it was mounted on (measured at its pose now, which follows a
+                // moving support); only falling into one later is a contact.
+                const Box box{(lo+hi)*0.5f,(hi-lo)*0.5f,k,model.parts[k].mass,false};
+                const Vec3 at=BoxCentre(fall.motion);
+                Contact start{};
+                const bool inside=SweepBox(box.centre,box.half,{at,at,fall.motion.half,fall.motion.angles,fall.motion.angles},
+                                           start,yaw.y,pos) && start.penetration>0;
+                fall.obstacles.push_back(box);fall.obstacles.back().passive=inside;
             }
             fall.visualFall=true;fall.lastStepMs=GameMs();fall.parts.push_back(std::move(p));
             changed.push_back(islands.size());islands.push_back(std::move(fall));
@@ -478,10 +523,26 @@ bool ApplyBuildingPose(const buildingnet::Group& state,Byte* object,const buildi
 void WakeBuildingFloor(float x0,float z0,float x1,float z1) noexcept {
     std::lock_guard<std::recursive_mutex> lock(stateLock);
     for(auto& group:islands)if(!group.remote && group.motion.sleeping) {
-        const auto half=Extent(group.motion.half,group.motion.angles),p=group.motion.centre;
+        const auto half=Extent(group.motion.half,group.motion.angles),p=BoxCentre(group.motion);
         if(p.x+half.x<x0 || p.x-half.x>x1 || p.z+half.z<z0 || p.z-half.z>z1)continue;
-        group.motion.sleeping=false;group.motion.quiet=0;group.lastStepMs=GameMs();
+        WakeIsland(group);
     }
+}
+namespace {
+// A moving island whose object still exists but lost some fixed bodies (removed without ForgetBuildingPart)
+// keeps every other part exactly where it is now and goes on falling. Writing the original transform back
+// would put a falling block in the air again as a standing part that no later check ever releases.
+void DropLostParts(Island& island,std::vector<Island>& extra) {
+    bool lost=false;
+    for(auto p=island.parts.begin();p!=island.parts.end();) {
+        const bool gone=std::any_of(p->bodies.begin(),p->bodies.end(),[](const Binding& b){return !Raw(b);});
+        if(!gone){++p;continue;}
+        if(Cfg().debug)Log("BUILDING record=%u part=%u lost its body while moving; the rest keep their pose",
+                           island.record,p->ordinal);
+        RemoveVisual(*p);p=island.parts.erase(p);lost=true;
+    }
+    if(lost && !island.parts.empty())SplitRemaining(island,extra);
+}
 }
 void BuildingMotionTick() noexcept {
     struct Strike { WeakRef target;unsigned ordinal;Vec3 point,normal; };
@@ -489,24 +550,29 @@ void BuildingMotionTick() noexcept {
     std::unique_lock<std::recursive_mutex> lock(stateLock);
     if(islands.empty())return;
     const auto now=GameMs();
+    std::vector<Island> extra;
     for(auto i=islands.begin();i!=islands.end();) {
-        const bool moving=!i->remote && !i->motion.sleeping;
-        if(i->parts.empty() || !objref::ExistsHeld(i->owner.Ref()) || (moving && !Valid(*i))) {
-            if(objref::ExistsHeld(i->owner.Ref()))
-                for(const auto& p:i->parts)for(const auto& b:p.bodies)if(Raw(b))WriteBody(b,Delta{});
+        const bool alive=objref::ExistsHeld(i->owner.Ref()) && At<Byte*>(i->owner.Obj(),0x190)==i->preload;
+        if(alive && !i->remote && !i->motion.sleeping)DropLostParts(*i,extra);
+        if(!alive || i->parts.empty()) {
+            // Never written back: a destroyed or reused object has no bodies of ours left to restore.
+            WakeDependents(Key(*i));
             for(const auto& p:i->parts)RemoveVisual(p);
             for(const auto& p:i->attachments)RemoveVisual(p);
             i=islands.erase(i);
         } else ++i;
     }
+    for(auto& piece:extra)islands.push_back(std::move(piece));
     if(std::none_of(islands.begin(),islands.end(),[](const Island& g){return !g.remote && !g.motion.sleeping;}))return;
+    std::unordered_map<std::uint32_t,size_t> byKey;
+    for(size_t k=0;k<islands.size();++k)if(const auto key=Key(islands[k]))byKey[key]=k;
     // Broadphase once for this step. The rotation-safe extent includes the distance that
     // can be travelled during the capped catch-up interval. Sleeping rubble remains solid.
     struct Range { size_t index;Vec3 p;float radius; };
     std::vector<Range> ranges;
     for(size_t k=0;k<islands.size();++k)if(!islands[k].remote && !islands[k].visualFall) {
         const auto& body=islands[k].motion;
-        ranges.push_back({k,body.centre,std::sqrt(Dot(body.half,body.half))+0.25f*std::sqrt(Dot(body.velocity,body.velocity))+0.5f});
+        ranges.push_back({k,BoxCentre(body),std::sqrt(Dot(body.half,body.half))+0.25f*std::sqrt(Dot(body.velocity,body.velocity))+0.5f});
     }
     std::sort(ranges.begin(),ranges.end(),[](const Range& a,const Range& b){return a.p.x-a.radius<b.p.x-b.radius;});
     std::vector<std::vector<size_t>> nearby(islands.size());
@@ -518,64 +584,77 @@ void BuildingMotionTick() noexcept {
         if(!islands[x.index].motion.sleeping)nearby[x.index].push_back(y.index);
         if(!islands[y.index].motion.sleeping)nearby[y.index].push_back(x.index);
     }
+    // One step budget for all islands this frame, shared round-robin; distant ones step at half rate.
+    float eye[3]{},look[3]{};
+    const bool camera=CameraRay(eye,look);
+    std::vector<size_t> awake;
+    std::vector<float> distance2;
+    for(size_t k=0;k<islands.size();++k) {
+        auto& group=islands[k];
+        if(group.remote || group.motion.sleeping || now<=group.lastStepMs){group.lastStepMs=now;continue;}
+        awake.push_back(k);
+        const Vec3 gap=BoxCentre(group.motion)-Vec3{eye[0],eye[1],eye[2]};
+        distance2.push_back(camera ? Dot(gap,gap) : 0.f);
+    }
     std::vector<Vec3> momentum(islands.size());
-    for(auto i=islands.begin();i!=islands.end();) {
-        auto& group=*i;
-        const size_t index=static_cast<size_t>(i-islands.begin());
-        const bool stepping=!group.remote && !group.motion.sleeping;
-        ++i;
-        if(!stepping || now<=group.lastStepMs){group.lastStepMs=now;continue;}
+    int budget=kFrameStepBudget;
+    stepCursor=StepFrame(distance2,stepCursor,budget,[&](size_t slot,int stride,int& left) {
+        const size_t index=awake[slot];
+        auto& group=islands[index];
         const float elapsed=static_cast<float>((std::min)(now-group.lastStepMs,ULONGLONG{250}))*0.001f;
         group.lastStepMs=now;
-        const float a[]={group.motion.centre.x,group.placement.y+0.2f,group.motion.centre.z};
+        const Vec3 at=BoxCentre(group.motion);
+        const float a[]={at.x,group.placement.y+0.2f,at.z};
         if(!TerrainBuildingGround(a[0],group.placement.y,a[2],group.floor)) {
             const float rayEnd[]={a[0],a[1]-20.f,a[2]};float hit[3]{};
             if(MapRay(a,rayEnd,hit)>=0 && std::isfinite(hit[1]))group.floor=hit[1];
         }
-        constexpr std::uint32_t movingObject=0x80000000u;
-        auto sweep=[&](Vec3 from,Vec3 to,Vec3 half,Contact& out) {
-            bool found=SweepFloor(group.floor,from,to,half,out);
+        const float span=static_cast<float>(kStepSeconds)*static_cast<float>(stride);
+        auto sweep=[&](const Query& q,Contact& out) {
+            bool found=SweepFloor(group.floor,q,out);
+            const Vec3 pivot=BuildingFrame(group,group.motion.pivotWorld);
             for(const Box& box:group.obstacles) {
-                // A swept axis-aligned enclosure includes the empty corner below the rotating floor.
+                // A swept enclosure includes the empty corner below the rotating floor.
                 // The pivot constraint already resolves this one supporting face.
-                const auto pivot=group.motion.pivotWorld-box.centre;
-                if(group.motion.pinned && std::fabs(pivot.x)<=box.half.x+0.25f &&
-                   std::fabs(pivot.z)<=box.half.z+0.25f && std::fabs(pivot.y-box.half.y)<=0.5f)continue;
+                if(group.motion.pinned && CarriesPivot(box,pivot))continue;
                 Contact c{};
-                if(SweepBox(box.centre,box.half,from,to,half,c) && (!found || c.fraction<out.fraction)) {
+                if(SweepBox(box.centre,box.half,q,c,group.yaw,group.placement,!box.passive) &&
+                   (!found || c.fraction<out.fraction)) {
                     c.object=box.ordinal+1;found=true;out=c;
                 }
             }
             const float v2=Dot(group.motion.velocity,group.motion.velocity);
-            const float dt=v2>1.e-8f ? std::clamp(Dot(to-from,group.motion.velocity)/v2,0.f,static_cast<float>(kStepSeconds)) : 0;
+            const float dt=v2>1.e-8f ? std::clamp(Dot(q.to-q.from,group.motion.velocity)/v2,0.f,span) : 0;
             for(size_t other:nearby[index]) {
                 const auto& body=islands[other].motion;
+                Query relative=q;relative.to=q.to-body.velocity*dt;
                 Contact c{};
-                if(SweepBox(body.centre,Extent(body.half,body.angles),from,to-body.velocity*dt,half,c) &&
+                if(SweepBox(BoxCentre(body),Extent(body.half,body.angles),relative,c) &&
                    (!found || c.fraction<out.fraction)) {
-                    c.object=movingObject|static_cast<std::uint32_t>(other);c.velocity=body.velocity;found=true;out=c;
+                    c.object=Key(islands[other]);c.velocity=body.velocity;found=true;out=c;
                 }
             }
             return found;
         };
-        int budget=kMaxStepsPerBody;
-        const auto step=Step(group.motion,elapsed,budget,sweep);
-        if(!step.steps)continue;
+        const auto step=Step(group.motion,elapsed,left,sweep,stride);
+        if(!step.steps)return;
         ++group.steps;
         Show(group);
-        if(step.impact.speed>2.f && (step.impact.object&movingObject)) {
-            const size_t bodyHit=step.impact.object&~movingObject;
-            auto& other=islands[bodyHit];
-            const float clampedSpeed=(std::min)(step.impact.speed,12.f);
-            const float share=group.mass/(group.mass+other.mass);
-            // Step() already reflected `group` (`index`) along +normal; only transfer momentum to `bodyHit` along -normal.
-            // Adding the same -normal impulse to `index` drove it back into `bodyHit`, launching debris like ragdolls.
-            const Vec3 impulse=step.impact.normal*(-clampedSpeed*1.05f*share);
-            momentum[bodyHit]=momentum[bodyHit]+impulse;
+        if(step.impact.speed>2.f && (step.impact.object&kMovingObject)) {
+            const auto hit=byKey.find(step.impact.object);
+            if(hit!=byKey.end()) {
+                auto& other=islands[hit->second];
+                const float clampedSpeed=(std::min)(step.impact.speed,12.f);
+                const float share=group.mass/(group.mass+other.mass);
+                // Step() already reflected `group` along +normal; only transfer momentum to `other` along -normal.
+                // Adding the same -normal impulse to `group` drove it back into `other`, launching debris like ragdolls.
+                const Vec3 impulse=step.impact.normal*(-clampedSpeed*1.05f*share);
+                momentum[hit->second]=momentum[hit->second]+impulse;
+            }
         }
         // A hard contact with a supporting game piece can fracture it in turn. Ground/terrain
         // contacts settle the island normally. Dispatch after the pass; a hit can grow the island list.
-        if(!group.visualFall && step.impact.speed>4.f && step.impact.object && !(step.impact.object&movingObject))
+        if(!group.visualFall && step.impact.speed>4.f && step.impact.object && !(step.impact.object&kMovingObject))
             for(const Box& b:group.obstacles) {
             if(step.impact.object!=b.ordinal+1)continue;
             const float response=step.impact.speed*group.mass/(group.mass+b.mass);
@@ -587,13 +666,18 @@ void BuildingMotionTick() noexcept {
             group.stepsSinceSync=0;
         }
         if(Cfg().debug && (step.impact.speed>3.f || group.motion.sleeping))
-            Log("BUILDING CONTACT record=%u parts=%zu speed=%.2f height=%.2f roll=%.2f pitch=%.2f asleep=%d",
+            Log("BUILDING CONTACT record=%u parts=%zu speed=%.2f height=%.2f roll=%.2f pitch=%.2f asleep=%d on=%08x stride=%d",
                 group.record,group.parts.size(),step.impact.speed,group.motion.centre.y,group.motion.angles.z,
-                group.motion.angles.x,group.motion.sleeping);
-    }
+                group.motion.angles.x,group.motion.sleeping,group.motion.restingOn,stride);
+    });
     for(size_t k=0;k<islands.size();++k)if(Dot(momentum[k],momentum[k])>0.0001f) {
         islands[k].motion.velocity=islands[k].motion.velocity+momentum[k];
-        islands[k].motion.sleeping=false;islands[k].motion.quiet=0;
+        islands[k].motion.quiet=0;WakeIsland(islands[k]);
+    }
+    static ULONGLONG budgetLogMs=0;
+    if(Cfg().debug && budget<=0 && now-budgetLogMs>=1000) {
+        budgetLogMs=now;
+        Log("BUILDING STEP budget=%d spent awake=%zu next=%zu",kFrameStepBudget,awake.size(),stepCursor);
     }
     lock.unlock();
     for(const auto& hit:strikes)if(objref::ExistsHeld(hit.target.Ref()))

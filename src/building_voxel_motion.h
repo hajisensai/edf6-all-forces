@@ -3,7 +3,9 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace buildingmotion {
 
@@ -50,6 +52,19 @@ inline Vec3 Extent(Vec3 half,Vec3 angles) noexcept {
             std::fabs(m.x.y)*half.x+std::fabs(m.y.y)*half.y+std::fabs(m.z.y)*half.z,
             std::fabs(m.x.z)*half.x+std::fabs(m.y.z)*half.y+std::fabs(m.z.z)*half.z};
 }
+inline Vec3 Largest(Vec3 a,Vec3 b) noexcept { return {(std::max)(a.x,b.x),(std::max)(a.y,b.y),(std::max)(a.z,b.z)}; }
+inline float Support(Vec3 h,Vec3 n) noexcept {
+    return h.x*std::fabs(n.x)+h.y*std::fabs(n.y)+h.z*std::fabs(n.z);
+}
+
+// One fixed-step sweep of a body's oriented box. `from` and `to` are the world centres of the box (not of the
+// mass); `start` and `end` its orientation at either end. Obstacles of one building are exact boxes in that
+// building's frame, so a query is measured in the frame turned by the building yaw instead of world axes.
+struct Query {
+    Vec3 from{},to{},size{},start{},end{};
+    Vec3 FinalHalf(float yaw=0) const noexcept { return Extent(size,end-Vec3{0,yaw,0}); }
+    Vec3 Half(float yaw=0) const noexcept { return Largest(Extent(size,start-Vec3{0,yaw,0}),FinalHalf(yaw)); }
+};
 
 struct Contact {
     float fraction=1;        // first contact along the sweep, 0..1
@@ -57,19 +72,28 @@ struct Contact {
     float penetration=0;    // correction if already overlapping at the start
     std::uint32_t object=0; // supplied by the world; follows the winning contact through multiple substeps
     Vec3 velocity{};        // velocity of the contacted island, zero for terrain and attached building parts
+    float slack=0;          // swept bounds minus final bounds along the normal (the body may close this gap)
 };
-inline bool SweepFloor(float floorY,Vec3 from,Vec3 to,Vec3 half,Contact& out) noexcept {
-    const float gap=from.y-half.y-floorY;
-    if(gap<0) { out={0,{0,1,0},-gap};return true; }
-    const float drop=from.y-to.y;
+inline bool SweepFloor(float floorY,const Query& q,Contact& out) noexcept {
+    const Vec3 half=q.Half();
+    const float slack=half.y-q.FinalHalf().y;
+    const float gap=q.from.y-half.y-floorY;
+    if(gap<0) { out={0,{0,1,0},-gap};out.slack=slack;return true; }
+    const float drop=q.from.y-q.to.y;
     if(!(drop>0 && drop>=gap))return false;
-    out={gap/drop,{0,1,0},0};
+    out={gap/drop,{0,1,0},0};out.slack=slack;
     return true;
 }
 
-// Swept AABB against an intact part of the building or another piece's world box. Touching a face while
-// moving parallel to it remains free. A body spawned inside an obstacle takes the shortest way out.
-inline bool SweepBox(Vec3 obstacleCentre,Vec3 obstacleHalf,Vec3 from,Vec3 to,Vec3 half,Contact& out) noexcept {
+// Swept box against an exact box in a frame turned by `yaw` about world Y around `origin` (an intact part
+// in its building's frame) or in world axes (another piece's world bounds). Touching a face while moving
+// parallel to it remains free. A body that starts inside a solid obstacle takes the shortest way out; with
+// solidAtStart=false the start overlap is ignored and only a later entry from outside is a contact.
+inline bool SweepBox(Vec3 obstacleCentre,Vec3 obstacleHalf,const Query& q,Contact& out,float yaw=0,
+                     Vec3 origin={},bool solidAtStart=true) noexcept {
+    const Vec3 back{0,-yaw,0},turn{0,yaw,0};
+    const Vec3 from=Rotate(q.from-origin,back),to=Rotate(q.to-origin,back);
+    const Vec3 half=q.Half(yaw),last=q.FinalHalf(yaw);
     const Vec3 relative=from-obstacleCentre,delta=to-from,expanded=obstacleHalf+half;
     const float p[]={relative.x,relative.y,relative.z},v[]={delta.x,delta.y,delta.z};
     const float h[]={expanded.x,expanded.y,expanded.z};
@@ -94,31 +118,44 @@ inline bool SweepBox(Vec3 obstacleCentre,Vec3 obstacleHalf,Vec3 from,Vec3 to,Vec
         }
         firstExit=(std::min)(firstExit,(std::max)(a,b));
     }
-    if(leastPenetration>0) { out={0,nearestNormal,leastPenetration};return true; }
+    if(leastPenetration>0) {
+        if(!solidAtStart)return false;
+        out={0,Rotate(nearestNormal,turn),leastPenetration};
+        out.slack=Support(half,nearestNormal)-Support(last,nearestNormal);
+        return true;
+    }
     if(nextEntry<0 || nextEntry>1 || firstExit<=nextEntry)return false;
-    out={nextEntry,entryNormal,0};
+    out={nextEntry,Rotate(entryNormal,turn),0};
+    out.slack=Support(half,entryNormal)-Support(last,entryNormal);
     return true;
 }
 
+// `centre` is the centre of mass, the point the body turns about and the one the caller's delta moves.
+// The collision box has half extents `half` around centre+Rotate(offset,angles); the mass centre of an
+// uneven assembly is not the middle of its bounds.
 struct Body {
-    Vec3 centre{},half{},velocity{},angles{},spin{};
+    Vec3 centre{},half{},offset{},velocity{},angles{},spin{};
     bool sleeping=false,supported=false,pinned=false;
     double pending=0;
     float quiet=0,tipRemaining=0;
     Vec3 tipAxis{},pivotWorld{},pivotArm{};
+    std::uint32_t restingOn=0;  // Contact::object of the last supporting floor contact (0: terrain)
 };
+inline Vec3 BoxCentre(const Body& b) noexcept { return b.centre+Rotate(b.offset,b.angles); }
 constexpr float kQuarterTurn=1.570796327f;
 
-// localSupportOffset points FROM the component centre TO its former support. An off-centre piece starts
-// tipping towards its overhang; a centred piece receives a smaller, reproducible tumble.
-inline Body Detach(Vec3 centre,Vec3 half,Vec3 velocity,float yaw,std::uint32_t seed,Vec3 localSupportOffset={}) noexcept {
+// localSupportOffset points FROM the mass centre TO its former support; boxOffset FROM the mass centre TO
+// the middle of the collision box, both in the building frame. An off-centre piece starts tipping towards its
+// overhang; a centred piece receives a smaller, reproducible tumble.
+inline Body Detach(Vec3 centre,Vec3 half,Vec3 velocity,float yaw,std::uint32_t seed,Vec3 localSupportOffset={},
+                   Vec3 boxOffset={}) noexcept {
     Body b{};
-    if(!Finite(centre) || !Finite(half) || !Finite(velocity) || !Finite(localSupportOffset) ||
+    if(!Finite(centre) || !Finite(half) || !Finite(velocity) || !Finite(localSupportOffset) || !Finite(boxOffset) ||
        !std::isfinite(yaw) || !(half.x>0 && half.y>0 && half.z>0)) {
         b.sleeping=true;
         return b;
     }
-    b.centre=centre;b.half=half;b.velocity=velocity;b.angles.y=yaw;
+    b.centre=centre;b.half=half;b.offset=boxOffset;b.velocity=velocity;b.angles.y=yaw;
     const float x=localSupportOffset.x/half.x,z=localSupportOffset.z/half.z;
     const float lever=(std::max)(std::fabs(x),std::fabs(z));
     // Principal axis of the eccentric load. It still points along the correct side after applying the building yaw.
@@ -140,21 +177,15 @@ struct Impact { Vec3 point{},normal{};float speed=0;std::uint32_t object=0; };
 struct StepResult { int steps=0;Impact impact{}; };
 constexpr double kStepSeconds=1.0/60.0;
 constexpr int kMaxStepsPerBody=8;
+constexpr float kSettleSeconds=0.3f;    // supported and nearly still for this long: asleep at any angle
 
 namespace detail {
-inline float SettleAngle(float angle,float step) noexcept {
-    const float target=std::round(angle/kQuarterTurn)*kQuarterTurn;
-    return angle+std::clamp(target-angle,-step,step);
-}
-inline float Support(Vec3 h,Vec3 n) noexcept {
-    return h.x*std::fabs(n.x)+h.y*std::fabs(n.y)+h.z*std::fabs(n.z);
-}
-
 template<class Sweep>
-bool Move(Body& b,Vec3 dest,Vec3 sweepHalf,Vec3 finalHalf,Sweep& sweep,StepResult& result,float& used) {
+bool Move(Body& b,Vec3 dest,Vec3 startAngles,Sweep& sweep,StepResult& result,float& used) {
+    const Query q{b.centre+Rotate(b.offset,startAngles),dest+Rotate(b.offset,b.angles),b.half,startAngles,b.angles};
     Contact c{};
-    if(!sweep(b.centre,dest,sweepHalf,c) || !std::isfinite(c.fraction) || c.fraction<0 || c.fraction>1 ||
-       !std::isfinite(c.penetration) || c.penetration<0 || !Finite(c.normal)) {
+    if(!sweep(q,c) || !std::isfinite(c.fraction) || c.fraction<0 || c.fraction>1 ||
+       !std::isfinite(c.penetration) || c.penetration<0 || !std::isfinite(c.slack) || !Finite(c.normal)) {
         b.centre=dest;
         return false;
     }
@@ -162,29 +193,28 @@ bool Move(Body& b,Vec3 dest,Vec3 sweepHalf,Vec3 finalHalf,Sweep& sweep,StepResul
     if(!(n2>1.e-8f) || !std::isfinite(n2)){b.centre=dest;return false;}
     const Vec3 n=c.normal*(1.f/std::sqrt(n2));
     used=c.fraction;
-    b.centre=b.centre+(dest-b.centre)*c.fraction;
-    // Correct the target pose to the contacted plane: the conservative swept bounds can exceed its final size.
-    b.centre=b.centre+n*(c.penetration+Support(finalHalf,n)-Support(sweepHalf,n));
+    // Place the box on the contacted plane (the conservative swept bounds can exceed its final size), then
+    // derive the mass centre from the box.
+    const Vec3 box=q.from+(q.to-q.from)*c.fraction+n*(c.penetration-c.slack);
+    b.centre=box-Rotate(b.offset,b.angles);
     const Vec3 relative=b.velocity-c.velocity;
     const float vn=Dot(relative,n);
     if(vn<0) {
         const float speed=-vn;
         if(speed>2.f && speed>result.impact.speed)
-            result.impact={b.centre-n*Support(finalHalf,n),n,speed,c.object};
+            result.impact={box-n*Support(q.FinalHalf(),n),n,speed,c.object};
         const bool floor=n.y>0.55f;
         const float bounce=speed>3.f ? speed*0.06f : 0.f;
         b.velocity=c.velocity+(relative-n*vn)*(floor ? 0.85f : 0.78f)+n*bounce;
         b.spin=b.spin*(floor ? 0.88f : 0.82f);
-        if(floor && bounce==0)b.supported=true;
+        if(floor && bounce==0){b.supported=true;b.restingOn=c.object;}
     }
     return true;
 }
 
 template<class Sweep>
-void Tick(Body& b,Sweep& sweep,StepResult& result) {
-    constexpr float dt=static_cast<float>(kStepSeconds);
-    const Vec3 oldHalf=Extent(b.half,b.angles);
-    const bool wasSupported=b.supported;
+void Tick(Body& b,Sweep& sweep,StepResult& result,float dt) {
+    const Vec3 start=b.angles;
     b.supported=false;
     if(b.pinned) {
         const Vec3 offset=Rotate(b.pivotArm,b.angles)*(-1.f);
@@ -197,13 +227,6 @@ void Tick(Body& b,Sweep& sweep,StepResult& result) {
         b.tipRemaining=(std::max)(0.f,b.tipRemaining-(std::max)(0.f,Dot(b.spin,b.tipAxis))*dt);
     }
     b.angles=b.angles+b.spin*dt;
-    const bool aligning=wasSupported && b.tipRemaining<=0 && Dot(b.velocity,b.velocity)<0.25f && Dot(b.spin,b.spin)<1.f;
-    if(aligning) {
-        b.angles.x=SettleAngle(b.angles.x,1.4f*dt);
-        b.angles.z=SettleAngle(b.angles.z,1.4f*dt);
-    }
-    const Vec3 finalHalf=Extent(b.half,b.angles);
-    const Vec3 sweepHalf={(std::max)(oldHalf.x,finalHalf.x),(std::max)(oldHalf.y,finalHalf.y),(std::max)(oldHalf.z,finalHalf.z)};
     // While a ledge still carries one edge, rotate about that edge. Release with the actual
     // tangential velocity if the contact ends or the component rolls off the ledge.
     Vec3 dest;
@@ -215,36 +238,87 @@ void Tick(Body& b,Sweep& sweep,StepResult& result) {
         dest=b.centre+b.velocity*dt;
     }
     float used=1;
-    const bool collided=Move(b,dest,sweepHalf,finalHalf,sweep,result,used);
+    const bool collided=Move(b,dest,start,sweep,result,used);
     if(collided || b.tipRemaining<=0){b.pinned=false;b.tipRemaining=0;}
     if(collided && used<1) {
         // A second sweep lets a landed piece slide along the surface and strike a wall during the same step.
         const Vec3 rest=b.velocity*(dt*(1.f-used));
-        if(Dot(rest,rest)>1.e-12f)Move(b,b.centre+rest,finalHalf,finalHalf,sweep,result,used);
+        if(Dot(rest,rest)>1.e-12f)Move(b,b.centre+rest,b.angles,sweep,result,used);
     }
-    const bool flat=std::fabs(std::remainder(b.angles.x,kQuarterTurn))<1.e-4f &&
-                    std::fabs(std::remainder(b.angles.z,kQuarterTurn))<1.e-4f;
-    if(b.supported && aligning && flat && Dot(b.velocity,b.velocity)<0.04f && Dot(b.spin,b.spin)<0.04f)
+    // Debris comes to rest at whatever angle it landed; nothing snaps it to the building's axes.
+    if(b.supported && !b.pinned && Dot(b.velocity,b.velocity)<0.04f && Dot(b.spin,b.spin)<0.04f)
         b.quiet+=dt;
     else b.quiet=0;
-    if(b.quiet>=0.2f) {
+    if(b.quiet>=kSettleSeconds) {
         b.sleeping=true;b.velocity={};b.spin={};b.pending=0;
     }
 }
 } // namespace detail
 
-// Share stepBudget across bodies in a frame (resume the caller's list at its previous cursor). Each unit buys
-// one fixed step, at most two swept-box queries. Only a short backlog is retained across stalls.
+// Share stepBudget across bodies in a frame (see StepFrame). Each unit buys one step of stride fixed
+// intervals, at most two swept-box queries; a distant body takes stride 2, half the queries for the same
+// simulated time. Only a short backlog is retained across stalls.
 template<class Sweep>
-StepResult Step(Body& b,float dt,int& stepBudget,Sweep&& sweep) {
+StepResult Step(Body& b,float dt,int& stepBudget,Sweep&& sweep,int stride=1) {
     StepResult result{};
     if(b.sleeping || !std::isfinite(dt) || dt<0)return result;
+    stride=std::clamp(stride,1,kMaxStepsPerBody);
+    const double span=kStepSeconds*stride;
     b.pending=(std::min)(0.25,b.pending+static_cast<double>(dt));
-    while(!b.sleeping && stepBudget>0 && result.steps<kMaxStepsPerBody && b.pending>=kStepSeconds) {
-        b.pending-=kStepSeconds;
+    while(!b.sleeping && stepBudget>0 && result.steps<kMaxStepsPerBody/stride && b.pending>=span) {
+        b.pending-=span;
         --stepBudget;++result.steps;
-        detail::Tick(b,sweep,result);
+        detail::Tick(b,sweep,result,static_cast<float>(span));
     }
     return result;
+}
+
+inline void Wake(Body& b) noexcept { b.sleeping=false;b.quiet=0; }
+
+// A sleeping body records the Contact::object it rests on. When that support moves, splits or disappears,
+// wake every sleeping body resting on it, then everything resting on those (key(item): the object id the
+// item itself reports to others, 0 if it has none). Returns how many were woken.
+template<class Items,class BodyOf,class KeyOf>
+std::size_t WakeResting(Items& items,std::uint32_t support,BodyOf&& body,KeyOf&& key) {
+    if(!support)return 0;
+    std::vector<std::uint32_t> queue{support};
+    std::size_t woken=0;
+    for(std::size_t q=0;q<queue.size();++q)for(auto& item:items) {
+        Body& b=body(item);
+        if(!b.sleeping || b.restingOn!=queue[q])continue;
+        Wake(b);++woken;
+        if(const std::uint32_t k=key(item))queue.push_back(k);
+    }
+    return woken;
+}
+
+// Frame budget for every awake body together, and the distance beyond which a body steps at half rate.
+constexpr int kFrameStepBudget=96;
+constexpr float kFarDistance=150.f;
+struct Slot { std::size_t index=0;int stride=1; };
+inline std::vector<Slot> Schedule(const std::vector<float>& distance2,std::size_t cursor) {
+    std::vector<Slot> order;
+    const std::size_t n=distance2.size();
+    order.reserve(n);
+    for(std::size_t k=0;k<n;++k) {
+        const std::size_t i=(cursor+k)%n;
+        order.push_back({i,distance2[i]>kFarDistance*kFarDistance ? 2 : 1});
+    }
+    return order;
+}
+// Calls stepOne(index,stride,budget) once for every body (each must accrue its pending time even when the
+// budget is spent) in round-robin order from `cursor`. Returns the cursor for the next frame: the first
+// body that the budget did not reach, so an overloaded frame rotates who waits.
+template<class StepOne>
+std::size_t StepFrame(const std::vector<float>& distance2,std::size_t cursor,int& budget,StepOne&& stepOne) {
+    const std::size_t n=distance2.size();
+    if(!n)return 0;
+    std::size_t next=cursor%n;
+    bool spent=false;
+    for(const Slot& slot:Schedule(distance2,cursor)) {
+        if(!spent && budget<=0){next=slot.index;spent=true;}
+        stepOne(slot.index,slot.stride,budget);
+    }
+    return next;
 }
 } // namespace buildingmotion
