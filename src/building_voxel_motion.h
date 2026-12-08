@@ -50,25 +50,25 @@ inline Quaternion AxisAngle(Vec3 unitAxis,float angle) noexcept {
     const float s=std::sin(angle*0.5f);
     return {unitAxis.x*s,unitAxis.y*s,unitAxis.z*s,std::cos(angle*0.5f)};
 }
-// The angles (Orientation's convention) of the axes m, of the two equivalent triples the one nearest `near`, each
+// The angles (Orientation's convention) of the axes m, of the two equivalent triples the one nearest `hint`, each
 // component taken a whole number of turns from it, so a turned body keeps continuous angles and angular rates.
-inline Vec3 AnglesOf(const Axes& m,Vec3 near) noexcept {
+inline Vec3 AnglesOf(const Axes& m,Vec3 hint) noexcept {
     constexpr float pi=3.14159265f,turn=6.28318531f;
     const auto close=[&](Vec3 a) {
-        a.x+=turn*std::round((near.x-a.x)/turn);a.y+=turn*std::round((near.y-a.y)/turn);
-        a.z+=turn*std::round((near.z-a.z)/turn);
+        a.x+=turn*std::round((hint.x-a.x)/turn);a.y+=turn*std::round((hint.y-a.y)/turn);
+        a.z+=turn*std::round((hint.z-a.z)/turn);
         return a;
     };
     const float z=std::asin(std::clamp(m.x.y,-1.f,1.f));
     if(std::cos(z)<1.e-4f) {
         // The x axis points straight up or down: only yaw+pitch (or yaw-pitch) is defined. Keep the pitch.
-        const float x=near.x;
+        const float x=hint.x;
         const float y=m.x.y>0 ? std::atan2(m.y.z,-m.y.x)-x : std::atan2(-m.y.z,m.y.x)+x;
         return close({x,y,m.x.y>0 ? pi*0.5f : -pi*0.5f});
     }
     const Vec3 a=close({std::atan2(-m.z.y,m.y.y),std::atan2(-m.x.z,m.x.x),z});
     const Vec3 b=close({a.x+pi,a.y+pi,pi-z});
-    return Dot(a-near,a-near)<=Dot(b-near,b-near) ? a : b;
+    return Dot(a-hint,a-hint)<=Dot(b-hint,b-hint) ? a : b;
 }
 // Angles turned by q in world space.
 inline Vec3 Turned(Vec3 angles,Quaternion q) noexcept {
