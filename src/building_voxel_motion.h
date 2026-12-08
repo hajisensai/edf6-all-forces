@@ -46,6 +46,21 @@ inline Vec3 Turn(Quaternion q,Vec3 v) noexcept {
 inline Quaternion RelativeAttitude(Vec3 angles,float originalYaw) noexcept {
     return Product(Attitude(angles),Attitude({0,-originalYaw,0}));
 }
+// A rigid move of a building's piece: a point p goes to to+Turn(rotation,p-from).
+struct RigidMove {
+    Vec3 from{},to{};Quaternion rotation{};
+    Vec3 Point(Vec3 p) const noexcept {return to+Turn(rotation,p-from);}
+};
+// A world matrix as the game stores it (obj+0x60: rows x, y, z axes with w 0, then the position with w 1) moved by m.
+// Every point the matrix places moves the same way: the moved matrix places local q at m.Point(matrix(q)).
+inline void MoveMatrix(const float (&in)[16],const RigidMove& m,float (&out)[16]) noexcept {
+    for(int r=0;r<3;++r) {
+        const Vec3 v=Turn(m.rotation,{in[4*r],in[4*r+1],in[4*r+2]});
+        out[4*r]=v.x;out[4*r+1]=v.y;out[4*r+2]=v.z;out[4*r+3]=in[4*r+3];
+    }
+    const Vec3 p=m.Point({in[12],in[13],in[14]});
+    out[12]=p.x;out[13]=p.y;out[14]=p.z;out[15]=in[15];
+}
 inline Vec3 Extent(Vec3 half,Vec3 angles) noexcept {
     const Axes m=Orientation(angles);
     return {std::fabs(m.x.x)*half.x+std::fabs(m.y.x)*half.y+std::fabs(m.z.x)*half.z,

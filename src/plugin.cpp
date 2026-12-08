@@ -136,6 +136,16 @@ int ReadLanguage(int fallback) noexcept {
     Log("CONFIG HudLanguage=%ls unknown (auto / en / zh-CN / zh-TW / ja): auto used",text);
     return static_cast<int>(hudtext::Setting::automatic);
 }
+// BuildingCollapseMode: shatter (0) / rigid (1); anything else is logged and shatter used.
+int ReadCollapseMode(int fallback) noexcept {
+    wchar_t text[32]{};
+    GetPrivateProfileStringW(L"VehicleCrew",L"BuildingCollapseMode",L"",text,32,iniPath);
+    if(!text[0])return fallback;
+    if(!_wcsicmp(text,L"shatter"))return 0;
+    if(!_wcsicmp(text,L"rigid"))return 1;
+    Log("CONFIG BuildingCollapseMode=%ls unknown (shatter / rigid): shatter used",text);
+    return 0;
+}
 bool ReadBool(const wchar_t* key,bool fallback) noexcept {
     return GetPrivateProfileIntW(L"VehicleCrew",key,fallback ? 1 : 0,iniPath)!=0;
 }
@@ -283,6 +293,7 @@ void LoadConfig() noexcept {
         if(n.frameRateCap!=raw)Log("CONFIG FrameRateCap=%d: %d used (1 the display's refresh rate, 0 the game's own 59.94, -1 no cap, 61..1000)",raw,n.frameRateCap);
     }
     n.hudLanguage=ReadLanguage(n.hudLanguage);
+    n.buildingCollapseMode=ReadCollapseMode(n.buildingCollapseMode);
     {   // its hangar modules (dreadnought_deck.h module m): the installer builds the model by these same keys
         static const wchar_t* const kHangarKeys[]={L"DreadnoughtHangarLeftFore",L"DreadnoughtHangarLeftAft",L"DreadnoughtHangarRightFore",
                                                    L"DreadnoughtHangarRightAft"};
