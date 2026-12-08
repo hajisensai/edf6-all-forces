@@ -142,6 +142,8 @@ def _open(req: urllib.request.Request, timeout: float) -> urllib.request.addinfo
         raise HubError(_tr(f'测试站返回 {e.code} {msg}', f'the test site answered {e.code} {msg}').strip()) from None
     except urllib.error.URLError as e:
         raise HubUnreachable(_tr(f'连不上测试站 {site}：{e.reason}', f'cannot reach the test site {site}: {e.reason}')) from None
+    except (http.client.HTTPException, OSError) as e:   # the connection dropped mid-request (RemoteDisconnected, TLS EOF)
+        raise HubUnreachable(_tr(f'和测试站 {site} 的连接断了：{e}', f'the connection to the test site {site} dropped: {e}')) from None
 
 
 class Hub:
@@ -207,10 +209,10 @@ def _progress(done: int, total: int) -> None:
         print(f'\r  {done / total * 100:5.1f}%  {done >> 20} / {total >> 20} MB', end='', flush=True)
 
 
-def download_latest(hub: Hub, into: str, current: str = '') -> str | None:
+def download_latest(hub: Hub, into: str, current: str = '', channel: str = '') -> str | None:
     """The newest build, unpacked into <into>/<zip name>/. Returns the installer exe's path, or None when the
     newest is the one running (current: this installer's build name)."""
-    b = hub.get_json('/api/latest')
+    b = hub.get_json('/api/latest' + (f'?channel={urllib.parse.quote(channel)}' if channel else ''))
     name = b['name']
     stem = name[:-4] if name.lower().endswith('.zip') else name
     at = time.strftime("%Y-%m-%d %H:%M", time.localtime(b["at"] / 1000))

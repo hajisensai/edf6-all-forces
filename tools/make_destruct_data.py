@@ -1070,11 +1070,14 @@ def _build_one(n: str, read: Reader, kind: int, overrides: dict[str, int], info:
         raise RuntimeError(f'{n}: DESTRUCT data cannot be built: {type(e).__name__}: {e}') from e
 
 
-def job(game: str, name: str) -> tuple[bytes, bool]:
-    """(map `name`'s DESTRUCT, whether it came from the installer's memo): built from the files as they are now, or
-    the memo's value for the very same files read (pylib/mapcache.py: each file the build reads, by its bytes, the
-    map's kind and mapinfo, the hardness overrides and this tool's code)."""
+def job(game: str, name: str) -> tuple[bytes, bool | str]:
+    """(map `name`'s DESTRUCT, where it came from: True the installer's memo, 'site' the test site, False built here):
+    built from the files as they are now, or the memo's value for the very same files read (pylib/mapcache.py: each
+    file the build reads, by its bytes, the map's kind and mapinfo, the hardness overrides and this tool's code), else
+    the test site's (pylib/prebuilt.py: a build of this code over the same bytes; then kept in the memo too). Built
+    under `installer.py seed`, it is uploaded there."""
     import mapcache
+    import prebuilt
     got = next(((kind, read, info) for n, kind, read, info in maps_of(game, only=name)[0] if n == name), None)
     if got is None:
         raise RuntimeError(f'{name}: no MAC any more (DESTRUCT)')
@@ -1086,7 +1089,14 @@ def job(game: str, name: str) -> tuple[bytes, bool]:
     hit = memo.lookup(name, ctx, recorder)
     if isinstance(hit, bytes):
         return hit, True
+    rel = f'MAP/{name.upper()}.DESTRUCT'
+    got = prebuilt.fetch_map('destruct', name, ctx, recorder)
+    if got is not None and list(got[0]) == [rel]:
+        memo.store(name, ctx, recorder.reads(), got[0][rel])
+        return got[0][rel], 'site'
     data = _build_one(name, recorder, kind, overrides, info)
+    if prebuilt.seeding() and not prebuilt.upload_map('destruct', name, ctx, recorder.used_reads(), {rel: data}, {}):
+        prebuilt.seed_failed('destruct', name)
     reads = recorder.reads()
     # Remember stock hashes computed by this build now. Otherwise the very first warm install decompresses each FMB
     # a second time just to populate the stock-hash cache.

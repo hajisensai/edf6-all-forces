@@ -452,3 +452,30 @@ test('migration 0001 adds the handling status to a database made before it, keep
   fresh.exec(schema);
   assert.deepEqual(cols(db), cols(fresh));
 });
+
+test('the installer store: anyone reads, a developer writes once', async () => {
+  const e = env();
+  const k = 'ab'.repeat(32);
+  const blob = `/prebuilt/blob/${'cd'.repeat(32)}`;
+  const anon = (path, init = {}) => worker.fetch(new Request('https://edf6.test' + path, init), e);
+  assert.equal((await anon(`/prebuilt/${k}.json`)).status, 404);
+  const body = new TextEncoder().encode('{"version":1}');
+  const len = (b) => ({ 'content-length': String(b.length) });
+  assert.equal((await call(e, `/api/prebuilt/${k}.json`, { user: 'alice', method: 'PUT', raw: body, headers: len(body) })).status, 403);
+  assert.equal((await anon(`/api/prebuilt/${k}.json`, { method: 'PUT', body, headers: len(body) })).status, 401);
+  assert.equal((await call(e, `/api/prebuilt/${k}.json`, { method: 'PUT', raw: body, headers: len(body) })).status, 200);
+  const got = await anon(`/prebuilt/${k}.json`);
+  assert.equal(got.status, 200);
+  assert.equal(await got.text(), '{"version":1}');
+  assert.match(got.headers.get('cache-control'), /immutable/);
+  // write-once: other bytes under the same key change nothing
+  const again = await call(e, `/api/prebuilt/${k}.json`, { method: 'PUT', raw: new TextEncoder().encode('{"other":1}'), headers: { 'content-length': '11' } });
+  assert.equal((await again.json()).existed, true);
+  assert.equal(await (await anon(`/prebuilt/${k}.json`)).text(), '{"version":1}');
+  assert.equal((await call(e, '/api/' + blob.slice(1), { method: 'PUT', raw: new Uint8Array([1, 2, 3]), headers: { 'content-length': '3' } })).status, 200);
+  assert.equal((await anon(blob, { method: 'HEAD' })).status, 200);
+  assert.notEqual((await anon('/prebuilt/not-a-key.json')).status, 200);
+  assert.equal((await call(e, `/api/prebuilt/${k}.json`, { user: 'alice', method: 'DELETE' })).status, 403);
+  assert.equal((await call(e, `/api/prebuilt/${k}.json`, { method: 'DELETE' })).status, 200);
+  assert.equal((await anon(`/prebuilt/${k}.json`)).status, 404);
+});

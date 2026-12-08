@@ -1279,9 +1279,36 @@ def ground_sgo(game: Game, sgo_name: str) -> bytes:
     # (pylib/derivedcache.py INSTALL_NAMESPACES). The variant (GROUND_VARIANTS, this module's) is in the key: the
     # recipe is the generator's code alone.
     variants = GROUND_VARIANTS.get(sgo_name, ())
+    extra = {'sgo': sgo_name, 'wt': wt_tracked.ENABLED, 'variants': repr(variants)}
     return derivedcache.fetch_group('ground_sgo', game.root, group,
-                                    lambda: ground_tool(sgo_name).vehicle_sgo(game, *variants),
-                                    sgo=sgo_name, wt=wt_tracked.ENABLED, variants=repr(variants))
+                                    lambda: _site_or_build(game, sgo_name, group, extra,
+                                                           lambda: ground_tool(sgo_name).vehicle_sgo(game, *variants)),
+                                    **extra)
+
+
+def _site_or_build(game: Game, sgo_name: str, group: str, extra: dict, build: Callable[[], bytes]) -> bytes:
+    """`build()`, or the test site's copy of it (pylib/prebuilt.py, the asset groups' store; `installer.py seed`
+    uploads what it builds): each SGO carries its vehicle's fitted collision, which is the whole tracked build (model,
+    textures, fitting: 18 s a vehicle, 38 of them 581 of a cold install's 656 s range step, 2026-12-08), while the SGO
+    itself is a few hundred KB. Keyed as the group: the generator's recipe, its portable inputs, `extra`, the build
+    environment and the game build."""
+    import prebuilt
+    if not prebuilt.enabled():
+        return build()
+    import buildcache
+    import derivedcache
+    key = derivedcache.group_key(game.root, group)
+    name = f'ground_sgo/{sgo_name.upper()}'
+    rel = f'OBJECT/{sgo_name.upper()}.SGO'
+    k = prebuilt.key(game.root, name, key['recipe'], key['inputs'], extra,
+                     prebuilt.environment(buildcache.native_recipe()))
+    got = prebuilt.fetch(name, k)
+    if got is not None and set(got) == {rel}:
+        return got[rel]
+    data = build()
+    if prebuilt.seeding() and prebuilt.upload(name, k, {rel: data}) is False:
+        prebuilt.seed_failed('ground_sgo', sgo_name)
+    return data
 
 def _ground_sgo_job(cpk_root: str, sgo_name: str) -> bytes:
     """ground_sgo in a process of its own (model_workers.run_jobs): its game the same Root.cpk, read only."""

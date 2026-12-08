@@ -119,6 +119,19 @@ async function route(request, env) {
     throw new HttpError(404, 'not found');
   }
 
+  // The installer's store of generated asset groups (pylib/prebuilt.py): an index per key, a blob per file (by its
+  // sha256). Public reads (the installer has no account: a first install downloads instead of generating), write-once.
+  const pre = /^\/prebuilt\/(?:([0-9a-f]{64})\.json|blob\/([0-9a-f]{64}))$/.exec(path);
+  if (pre && (method === 'GET' || method === 'HEAD')) {
+    const key = pre[1] ? 'prebuilt/' + pre[1] + '.json' : 'prebuilt/blob/' + pre[2];
+    const obj = method === 'HEAD' ? await env.FILES.head(key) : await env.FILES.get(key);
+    if (!obj) throw new HttpError(404, 'not found');
+    return new Response(method === 'HEAD' ? null : obj.body, { headers: {
+      'content-type': pre[1] ? 'application/json' : 'application/octet-stream', 'content-length': String(obj.size),
+      'cache-control': 'public, max-age=31536000, immutable',
+    } });
+  }
+
   const input = /^\/api\/ci\/release-models\/([0-9a-f]{64})\.zip$/.exec(path);
   if (input && (method === 'GET' || method === 'HEAD')) {
     const auth = request.headers.get('authorization');
@@ -193,6 +206,10 @@ async function route(request, env) {
   if (path === '/api/reply' && method === 'POST') { need(dev); return json(await reply(request, env, me)); }
   if (path === '/api/report_status' && method === 'POST') { need(dev); return json(await reportStatus(request, env, me)); }
   if (path === '/api/case' && method === 'POST') { need(dev); return json(await saveCase(request, env)); }
+  const put = /^\/api\/prebuilt\/(?:([0-9a-f]{64})\.json|blob\/([0-9a-f]{64}))$/.exec(path);
+  if (put && method === 'PUT') { need(dev); return json(await putPrebuilt(request, env, put[1] ? 'prebuilt/' + put[1] + '.json' : 'prebuilt/blob/' + put[2])); }
+  // a wrong index (a key filled with what its inputs do not make) has no other way out: a developer removes it, the next seed fills it again
+  if (put && put[1] && method === 'DELETE') { need(dev); await env.FILES.delete('prebuilt/' + put[1] + '.json'); return json({ deleted: true }); }
   if (path === '/api/build' && method === 'PUT') { need(dev); return json(await putBuild(request, env, url)); }
   if (path === '/api/build/start' && method === 'POST') { need(dev); return json(await startBuild(env, url)); }
   if (path === '/api/build/part' && method === 'PUT') { need(dev); return json(await putBuildPart(request, env, url)); }
@@ -645,4 +662,19 @@ async function pruneBuilds(env, keep) {
     await env.FILES.delete('builds/' + b.name);
     await env.DB.prepare('DELETE FROM builds WHERE id = ?1').bind(b.id).run();
   }
+}
+
+// PUT /api/prebuilt/<key>.json | /api/prebuilt/blob/<sha256>: one object of the installer's store, never replaced (a
+// key names its inputs, a blob its bytes: the same upload again is a no-op; the client checks every blob it reads).
+const PREBUILT_MAX = 95 * 1024 * 1024;
+async function putPrebuilt(request, env, key) {
+  const length = Number(request.headers.get('content-length') || 0);
+  if (!length) throw new HttpError(400, 'content-length required');
+  if (length > PREBUILT_MAX) throw new HttpError(413, 'too large');
+  if (await env.FILES.head(key)) { await request.body?.cancel(); return { key, existed: true }; }
+  const obj = await env.FILES.put(key, request.body, { onlyIf: new Headers({ 'If-None-Match': '*' }),
+    httpMetadata: { contentType: key.endsWith('.json') ? 'application/json' : 'application/octet-stream' } });
+  if (!obj) return { key, existed: true };
+  if (obj.size !== length) { await env.FILES.delete(key); throw new HttpError(400, `got ${obj.size} bytes, not ${length}`); }
+  return { key, size: obj.size };
 }

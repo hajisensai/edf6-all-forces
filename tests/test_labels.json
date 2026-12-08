@@ -7291,6 +7291,27 @@
    ],
    "scripts": []
   },
+  "prebuilt": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/prebuilt_test.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "preload_set": {
    "labels": [
     "plugin-core",

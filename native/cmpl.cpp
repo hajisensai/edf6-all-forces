@@ -1,90 +1,101 @@
 // CMPL (Okumura LZSS, N=4096, F=18, THRESHOLD=2) for the installer's generators, loaded by pylib/mdb.py via ctypes.
-// A line-for-line port of mdb.cmpl_compress / mdb.cmpl_decompress: the same binary-search-tree encoder, so the same
-// bytes (tests/test_native_cmpl.py compares both on every input it builds). The pure Python versions stay the
-// reference and the fallback when this DLL is not built (a dev checkout without build.cmd).
+// A port of mdb.cmpl_compress / mdb.cmpl_decompress: the same binary-search-tree encoder (its tree in int16 nodes,
+// its key compare a word at a time), so the same bytes (tests/test_native_cmpl.py compares both on every input it
+// builds). The pure Python versions stay the reference and the fallback when this DLL is not built (a dev checkout
+// without build.cmd).
 #include <cstddef>
 #include <cstdint>
-#include <vector>
+#include <cstring>
+#include <intrin.h>
 
 namespace {
 
 constexpr int N = 4096, F = 18, TH = 2, NIL = N;
 
+// The first i in 1..F-1 where a[i] != b[i], F when 1..F-1 all match: the reference's compare loop, 8 bytes at a time.
+// Bytes are compared as little-endian words: the lowest set bit of the XOR is the first byte that differs.
+inline int first_diff(const uint8_t* a, const uint8_t* b) {
+    uint64_t x, y;
+    unsigned long bit;
+    std::memcpy(&x, a + 1, 8); std::memcpy(&y, b + 1, 8);
+    if (_BitScanForward64(&bit, x ^ y)) return 1 + int(bit >> 3);
+    std::memcpy(&x, a + 9, 8); std::memcpy(&y, b + 9, 8);
+    if (_BitScanForward64(&bit, x ^ y)) return 9 + int(bit >> 3);
+    return a[17] != b[17] ? 17 : F;
+}
+
 struct Encoder {
     uint8_t text[N + F - 1] = {};
-    std::vector<int> lson = std::vector<int>(N + 257, NIL);
-    std::vector<int> rson = std::vector<int>(N + 257, NIL);
-    std::vector<int> dad = std::vector<int>(N + 257, NIL);
+    struct Node { int16_t l, r, d, pad; };          // the tree as the reference's lson / rson / dad: 0..N+256 fit int16
+    Node t[N + 257];
     int mpos = 0, mlen = 0;
+    Encoder() { for (auto& x : t) x = Node{int16_t(NIL), int16_t(NIL), int16_t(NIL), 0}; }
 
     void insert(int r) {
         int cmp = 1;
         const int key = r;
         int p = N + 1 + text[key];
-        rson[r] = lson[r] = NIL;
+        t[r].r = t[r].l = int16_t(NIL);
         mlen = 0;
         for (;;) {
             if (cmp >= 0) {
-                if (rson[p] != NIL) {
-                    p = rson[p];
+                if (t[p].r != NIL) {
+                    p = t[p].r;
                 } else {
-                    rson[p] = r;
-                    dad[r] = p;
+                    t[p].r = int16_t(r);
+                    t[r].d = int16_t(p);
                     return;
                 }
             } else {
-                if (lson[p] != NIL) {
-                    p = lson[p];
+                if (t[p].l != NIL) {
+                    p = t[p].l;
                 } else {
-                    lson[p] = r;
-                    dad[r] = p;
+                    t[p].l = int16_t(r);
+                    t[r].d = int16_t(p);
                     return;
                 }
             }
-            int i = 1;
-            for (; i < F; ++i) {
-                cmp = int(text[key + i]) - int(text[p + i]);
-                if (cmp != 0) break;
-            }
+            int i = first_diff(text + key, text + p);
+            cmp = i < F ? int(text[key + i]) - int(text[p + i]) : 0;
             if (i > mlen) {
                 mpos = p;
                 mlen = i;
                 if (mlen >= F) break;
             }
         }
-        dad[r] = dad[p];
-        lson[r] = lson[p];
-        rson[r] = rson[p];
-        dad[lson[p]] = r;
-        dad[rson[p]] = r;
-        if (rson[dad[p]] == p) rson[dad[p]] = r;
-        else lson[dad[p]] = r;
-        dad[p] = NIL;
+        t[r].d = t[p].d;
+        t[r].l = t[p].l;
+        t[r].r = t[p].r;
+        t[t[p].l].d = int16_t(r);
+        t[t[p].r].d = int16_t(r);
+        if (t[t[p].d].r == p) t[t[p].d].r = int16_t(r);
+        else t[t[p].d].l = int16_t(r);
+        t[p].d = int16_t(NIL);
     }
 
     void remove(int p) {
-        if (dad[p] == NIL) return;
+        if (t[p].d == NIL) return;
         int q;
-        if (rson[p] == NIL) {
-            q = lson[p];
-        } else if (lson[p] == NIL) {
-            q = rson[p];
+        if (t[p].r == NIL) {
+            q = t[p].l;
+        } else if (t[p].l == NIL) {
+            q = t[p].r;
         } else {
-            q = lson[p];
-            if (rson[q] != NIL) {
-                while (rson[q] != NIL) q = rson[q];
-                rson[dad[q]] = lson[q];
-                dad[lson[q]] = dad[q];
-                lson[q] = lson[p];
-                dad[lson[p]] = q;
+            q = t[p].l;
+            if (t[q].r != NIL) {
+                while (t[q].r != NIL) q = t[q].r;
+                t[t[q].d].r = t[q].l;
+                t[t[q].l].d = t[q].d;
+                t[q].l = t[p].l;
+                t[t[p].l].d = int16_t(q);
             }
-            rson[q] = rson[p];
-            dad[rson[p]] = q;
+            t[q].r = t[p].r;
+            t[t[p].r].d = int16_t(q);
         }
-        dad[q] = dad[p];
-        if (rson[dad[p]] == p) rson[dad[p]] = q;
-        else lson[dad[p]] = q;
-        dad[p] = NIL;
+        t[q].d = t[p].d;
+        if (t[t[p].d].r == p) t[t[p].d].r = int16_t(q);
+        else t[t[p].d].l = int16_t(q);
+        t[p].d = int16_t(NIL);
     }
 };
 
