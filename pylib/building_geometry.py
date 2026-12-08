@@ -404,7 +404,8 @@ def encode(mb, mo, rab, available, rejected=None):
                 if hit is not None:
                     spot, hull, j_under_i, i_under_j, side = hit
                     kind = bearing_kind(j_under_i, i_under_j, low[j,1], low[i,1], width)
-                    area = side if kind == SIDE else max(j_under_i, i_under_j) * width**2
+                    # A bearing contact's area: the carried part's column bottoms resting on the other.
+                    area = side if kind == SIDE else (j_under_i if kind == A_CARRIES_B else i_under_j) * width**2
                     links.append((j, i, *spot, len(points), len(hull), kind, area))
                     points.extend(hull)
         for v, s in attachments(low, high, solid, links, width):
