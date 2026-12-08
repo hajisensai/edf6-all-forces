@@ -315,11 +315,14 @@ class Counting:
     NAMES = ('restore', 'transform', 'candidates', 'container_matches')
 
     def __enter__(self) -> dict[str, int]:
+        import threading
+        lock = threading.Lock()                     # a run works its archives and containers on threads
         self.calls = dict.fromkeys(self.NAMES, 0)
         self.saved = {n: getattr(mp, n) for n in self.NAMES}
         for n, f in self.saved.items():
             def wrap(*a, _n=n, _f=f, **k):  # noqa: ANN202
-                self.calls[_n] += 1
+                with lock:
+                    self.calls[_n] += 1
                 return _f(*a, **k)
             setattr(mp, n, wrap)
         return self.calls

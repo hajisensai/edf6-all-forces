@@ -81,8 +81,13 @@ class Recorder:
         self._digest = digest
         self.data: dict[str, bytes | None] = {}
         self.shas: dict[str, str | None] = {}
+        self.used: set[str] = set()   # the files the build itself read (a lookup's hashes are not): `used_reads`
 
     def __call__(self, name: str) -> bytes | None:
+        self.used.add(name.upper())
+        return self._load(name)
+
+    def _load(self, name: str) -> bytes | None:
         key = name.upper()
         if key not in self.data:
             self.data[key] = self._read(name)
@@ -93,13 +98,18 @@ class Recorder:
         if key not in self.shas:
             got = UNKNOWN if self._digest is None or key in self.data else self._digest(name)
             if got is UNKNOWN:
-                data = self(name)
+                data = self._load(name)
                 got = None if data is None else sha256(data)
             self.shas[key] = got
         return self.shas[key]
 
     def reads(self) -> dict[str, str | None]:
         return {n: self.sha(n) for n in sorted({*self.data, *self.shas})}
+
+    def used_reads(self) -> dict[str, str | None]:
+        """The files the build read, by hash: exactly its inputs (`reads` also names the files the memo's lookups asked
+        about; pylib/prebuilt.py keys the test site's copy of a map's result by these alone)."""
+        return {n: self.sha(n) for n in sorted(self.used)}
 
 
 def _digest(text: str) -> str:

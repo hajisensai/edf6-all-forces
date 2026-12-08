@@ -52,6 +52,14 @@ does is left as it is, nothing is written. Until 2026-12-02 a run was skipped on
 in full otherwise: the map writers that write the same bytes again at every install (the EDF5 and X-Morph maps, then
 their underlay) made every install restore, analyse and pool all 112 archives again (1483 s).
 
+A cold run (nothing remembered) spends its time re-encoding the models it rewrites (CMPL) and checking every pooled
+archive restores to its original. The work is on WORKERS threads (the CMPL DLL, hashlib, numpy and file reads let the
+GIL go): archives are analysed, containers scanned and archives pooled in parallel, results taken in order. A model is
+rewritten on its bytes (ModelStrings: only its wide-string pool changes), not parsed whole; Codec encodes each distinct
+model once and, where the original's own stream is what the encoder gives, takes it instead of encoding again. The
+manifest goes out compact, once per batch of BATCH bytes of archives, written on a thread of its own while the next
+batch is pooled (2026-12-07: 1138 s to ~2 min; the old one-manifest-per-archive pretty print alone cost ~390 s).
+
 Commands (read only, nothing written but --out):
   python pylib/maptexpool.py check GAME          every model's every material slot resolves (its archive or the pool)
   python pylib/maptexpool.py estimate GAME [--out REPORT.json]   Mods/MAP's size now and pooled (all in memory)
@@ -63,13 +71,14 @@ import hashlib
 import json
 import os
 import re
+import struct
 import sys
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping
 
 import ledger
 import modfiles
-from mdb import Rab, RabFile, cmpl_compress, folder_order_ok, mdb_read, mdb_write, rab_read, rab_write
+from mdb import Rab, RabFile, cmpl_compress, cmpl_decompress, folder_order_ok, native_cmpl, rab_read, rab_write
 
 PREFIX = '_POOL_'
 MAX_GROUPS = 64                     # the plugin's texpool::kMaxGroups
@@ -234,11 +243,203 @@ class Archive:
     weather: bool = False     # a weather archive (textures, no models): its lookups go through the index's aliases
 
 
-def _models(rab: Rab) -> list[tuple[int, object]]:
+# ------------------------------------------------------------------------------------------------ models, CMPL
+
+
+def _wstr(b: bytes, p: int) -> str:
+    """The NUL-ended UTF-16 string at `p` (mdb._wstr, by bytes.find)."""
+    e = p
+    while True:
+        e = b.find(b'\0\0', e)
+        _req(e >= 0, f'UTF-16 string at {p:#x} runs past the end')
+        if (e - p) % 2 == 0:
+            return b[p:e].decode('utf-16le')
+        e += 1
+
+
+class ModelStrings:
+    """A model's (MDB, raw) UTF-16 strings, each where a field names it: the names table, each texture's name and
+    filename, each material's shader. All the pool reads and changes of a model is its textures' filenames, so it does
+    not parse and write the whole model (mdb.mdb_read / mdb_write, the definition): mdb_write lays these strings out
+    last, one sorted de-duplicated pool, each field the offset of its string from the field's record. `rewrite` is
+    what mdb_write gives of mdb_read's model with other filenames, for a model mdb_write gives back byte for byte (the
+    only kind a pooled archive's restore check lets through); it checks the pool and the fields are laid out so."""
+
+    def __init__(self, raw: bytes) -> None:
+        _req(raw[:4] == b'MDB0', 'not an MDB model')
+        (_ver, nn, nt, _nb, _bt, _no, _ot, nm, mt, ntx, tt) = struct.unpack_from('<11I', raw, 4)
+        self.raw = raw
+        fields: list[tuple[int, int]] = []          # (the field's position, the position its offset counts from)
+        fields += [(nt + i * 4, nt + i * 4) for i, o in enumerate(struct.unpack_from(f'<{nn}i', raw, nt)) if o]
+        self.slots: list[int] = []                  # texture k's filename: fields[slots[k]]
+        for k in range(ntx):
+            p = tt + k * 0x10
+            fields.append((p + 4, p))
+            self.slots.append(len(fields))
+            fields.append((p + 8, p))
+        fields += [(mt + k * 0x20 + 8, mt + k * 0x20) for k in range(nm)]
+        self.fields = fields
+        self.offsets = [struct.unpack_from('<i', raw, at)[0] for at, _base in fields]
+        self.values = [_wstr(raw, base + o) for (_at, base), o in zip(fields, self.offsets)]
+
+    @property
+    def filenames(self) -> list[str]:
+        return [self.values[i] for i in self.slots]
+
+    @staticmethod
+    def _pool(values: list[str]) -> tuple[bytes, dict[str, int]]:
+        pos: dict[str, int] = {}
+        out = bytearray()
+        for s in sorted(set(values)):
+            pos[s] = len(out)
+            out += s.encode('utf-16le') + b'\0\0'
+        return bytes(out), pos
+
+    def rewrite(self, filenames: Mapping[int, str]) -> bytes:
+        """The model with texture `k`'s filename `filenames[k]`."""
+        raw = self.raw
+        old, old_pos = self._pool(self.values)
+        at = len(raw) - len(old)
+        _req(at > 0 and raw[at:] == old and all(o == at + old_pos[v] - base for (_f, base), o, v
+                                                in zip(self.fields, self.offsets, self.values)),
+             'a model whose strings are not one sorted pool at its end (not as mdb_write lays it out)')
+        values = list(self.values)
+        for k, name in filenames.items():
+            values[self.slots[k]] = name
+        pool, pos = self._pool(values)
+        out = bytearray(raw[:at])
+        for (f, base), v in zip(self.fields, values):
+            struct.pack_into('<i', out, f, at + pos[v] - base)
+        out += pool
+        return bytes(out)
+
+
+def _model_indices(rab: Rab) -> list[int]:
     if MODEL not in rab.folders:
         return []
     mi = rab.folders.index(MODEL)
-    return [(i, mdb_read(f.stored)) for i, f in enumerate(rab.files) if f.folder == mi]
+    return [i for i, f in enumerate(rab.files) if f.folder == mi]
+
+
+def _models(rab: Rab) -> list[tuple[int, ModelStrings]]:
+    return [(i, ModelStrings(cmpl_decompress(rab.files[i].stored))) for i in _model_indices(rab)]
+
+
+WORKERS = min(8, os.cpu_count() or 1)   # threads compressing models, and archives worked at once (run)
+
+
+class Codec:
+    """A run's CMPL encoding, on WORKERS threads (the native encoder, mdb.cmpl_compress, lets go of the GIL; ~15 MB/s
+    a thread, the run's bulk: every model that names a pooled texture is encoded anew, and once more restored for the
+    check). One texture's models repeat across archives (a map's variants), so what it encoded lately is kept by the
+    raw bytes' SHA-256 (KEEP bytes). `expect`: the encoding is known to be those bytes if it is (the restore check's
+    original model): their raw is compared, the encoding is checked once per those bytes' SHA-256 (they are what
+    cmpl_compress gives of their raw, or not), and the answer is the encoding either way."""
+    KEEP = 256 << 20
+
+    def __init__(self, workers: int | None = None) -> None:
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        native_cmpl()                               # loaded once, before the threads
+        self.ex = ThreadPoolExecutor(workers or WORKERS)
+        self.lock = threading.Lock()
+        self.kept: collections.OrderedDict[bytes, object] = collections.OrderedDict()   # SHA -> Future[bytes]
+        self.sizes: dict[bytes, int] = {}           # SHA -> its encoding's length, once encoded
+        self.kept_bytes = 0
+        self.canonical: dict[bytes, object] = {}   # SHA of an encoding -> Future[bool]: cmpl_compress gives it
+
+    def close(self) -> None:
+        self.ex.shutdown(wait=True, cancel_futures=True)
+
+    def __enter__(self) -> Codec:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def _encode(self, sha: bytes, raw: bytes) -> bytes:
+        out = cmpl_compress(raw)
+        with self.lock:
+            if sha in self.kept:
+                self.sizes[sha] = len(out)
+                self.kept_bytes += len(out)
+            while self.kept_bytes > self.KEEP and self.kept:
+                self.kept_bytes -= self.sizes.pop(self.kept.popitem(last=False)[0], 0)
+        return out
+
+    def compress(self, raw: bytes, expect: bytes | None = None):  # noqa: ANN201 (Future[bytes])
+        if expect is not None and expect[:4] == b'CMPL' and cmpl_decompress(expect) == raw:
+            sha = hashlib.sha256(expect).digest()
+            with self.lock:
+                check = self.canonical.get(sha)
+                if check is None:
+                    check = self.canonical[sha] = self.ex.submit(lambda: cmpl_compress(raw) == expect)
+            return _Then(check, lambda same: expect if same else cmpl_compress(raw))
+        sha = hashlib.sha256(raw).digest()
+        with self.lock:
+            f = self.kept.get(sha)
+            if f is not None:
+                self.kept.move_to_end(sha)
+                return f
+            f = self.kept[sha] = self.ex.submit(self._encode, sha, raw)
+        return f
+
+
+_END = object()
+
+
+def _ordered(fn: Callable, items: list, ahead: int | None = None) -> Iterable:
+    """fn(item) for each of `items`, in order, WORKERS threads at once and at most `ahead` (WORKERS) ahead of the
+    consumer (what is done waits for it: an archive's bytes, not all of Mods/MAP's at once)."""
+    from concurrent.futures import ThreadPoolExecutor
+    if not items:
+        return
+    ahead = ahead or WORKERS
+    with ThreadPoolExecutor(min(WORKERS, len(items))) as ex:
+        pending = collections.deque(ex.submit(fn, x) for x in items[:ahead])
+        rest = iter(items[ahead:])
+        try:
+            while pending:
+                done = pending.popleft().result()
+                nxt = next(rest, _END)
+                if nxt is not _END:
+                    pending.append(ex.submit(fn, nxt))
+                yield done
+        finally:
+            for f in pending:
+                f.cancel()
+
+
+def _parallel(fn: Callable, items: list) -> list:
+    """[fn(item) for item in items] on WORKERS threads (fn's bulk letting go of the GIL: file reads, hashlib, numpy,
+    the native codec)."""
+    return list(_ordered(fn, items, len(items)))
+
+
+class _Then:
+    """A future's result through `then` (in the caller's thread)."""
+
+    def __init__(self, future, then) -> None:  # noqa: ANN001
+        self.future, self.then = future, then
+
+    def result(self) -> bytes:
+        return self.then(self.future.result())
+
+
+class _Done:
+    def __init__(self, value: bytes) -> None:
+        self.value = value
+
+    def result(self) -> bytes:
+        return self.value
+
+
+class _Inline:
+    """Codec's interface, encoding in the caller's thread (no Codec given)."""
+
+    @staticmethod
+    def compress(raw: bytes, expect: bytes | None = None) -> _Done:  # noqa: ARG004
+        return _Done(cmpl_compress(raw))
 
 
 def excluded(key: str, tokens: set[str]) -> bool:
@@ -280,10 +481,10 @@ def candidates(name: str, data: bytes) -> tuple[Rab, bool, list[list]]:
     hi = rab.folders.index(HD) if HD in rab.folders else -1
     refs: set[str] = set()
     empty = False
-    for _, md in _models(rab):
-        for t in md.textures:
-            if t.filename:
-                refs.add(t.filename.upper())
+    for _, ms in _models(rab):
+        for filename in ms.filenames:
+            if filename:
+                refs.add(filename.upper())
             else:
                 empty = True
     by_name = {f.name: i for i, f in enumerate(rab.files)}
@@ -322,10 +523,17 @@ def member_digest(kind: str, ext: str, rab: Rab, members: list[int]) -> str:
     return unit_digest(kind, ext, [(rab.folders[g.folder], g.flag, g.unk, g.stored) for g in files])
 
 
-def transform(data: bytes, units: list[Unit]) -> tuple[bytes, dict]:
+def _encoded(codec: Codec | _Inline, f: RabFile, raw: bytes, expect: bytes | None = None):  # noqa: ANN202
+    """The member `f` with model bytes `raw`, stored as `f` is (CMPL or raw): a future of its RabFile."""
+    if f.stored[:4] != b'CMPL':
+        return _Done(RabFile(f.name, f.folder, f.flag, raw, f.unk))
+    return _Then(codec.compress(raw, expect), lambda stored: RabFile(f.name, f.folder, f.flag, stored, f.unk))
+
+
+def transform(data: bytes, units: list[Unit], codec: Codec | None = None) -> tuple[bytes, dict]:
     """The archive (original bytes `data`) with `units` taken out and its models naming them in the pool, and the
     recipe back: {'removed': [[index, name, folder, flag, unk0, unk1, pool member]], 'models': [[index, [[slot,
-    original filename]]]]} (indices of the original)."""
+    original filename]]]]} (indices of the original). `codec`: the models' encoding on its threads."""
     rab = rab_read(data)
     removed: dict[int, str] = {}
     rename: dict[str, str] = {}
@@ -335,18 +543,20 @@ def transform(data: bytes, units: list[Unit]) -> tuple[bytes, dict]:
             rename[e.key] = u.filename
     files = list(rab.files)
     models = []
-    for i, md in _models(rab):
+    pending = []
+    for i, ms in _models(rab):
         changes = []
-        for slot, t in enumerate(md.textures):
-            new = rename.get(t.filename.upper()) if t.filename else None
+        new_names = {}
+        for slot, filename in enumerate(ms.filenames):
+            new = rename.get(filename.upper()) if filename else None
             if new is not None:
-                changes.append([slot, t.filename])
-                t.filename = new
+                changes.append([slot, filename])
+                new_names[slot] = new
         if changes:
-            f = files[i]
-            raw = mdb_write(md)
-            files[i] = RabFile(f.name, f.folder, f.flag, cmpl_compress(raw) if f.stored[:4] == b'CMPL' else raw, f.unk)
+            pending.append((i, _encoded(codec or _Inline, files[i], ms.rewrite(new_names))))
             models.append([i, changes])
+    for i, f in pending:
+        files[i] = f.result()
     out = Rab(rab.version, rab.folders, [f for i, f in enumerate(files) if i not in removed])
     _req(folder_order_ok(out) or not folder_order_ok(rab), 'the members left out of folder order')
     rows = [[i, f.name, f.folder, f.flag, f.unk[0], f.unk[1], removed[i]] for i, f in enumerate(rab.files) if i in removed]
@@ -356,22 +566,37 @@ def transform(data: bytes, units: list[Unit]) -> tuple[bytes, dict]:
     return rab_write(out), recipe
 
 
-def restore(pooled: bytes, recipe: dict, pool: Mapping[str, bytes]) -> bytes:
+def restore(pooled: bytes, recipe: dict, pool: Mapping[str, bytes], codec: Codec | None = None,
+            original: bytes | None = None) -> bytes:
     """The original of a pooled archive: its members back from `pool` (stored bytes by pool member name) where they
-    were, its models' filenames back."""
+    were, its models' filenames back. `codec`: the models' encoding on its threads; `original`: the archive this is
+    expected to give (the run's check), whose models' encodings are checked rather than made again (Codec)."""
     rab = rab_read(pooled)
     files = list(rab.files)
     for i, name, folder, flag, u0, u1, member in sorted(recipe['removed']):
         _req(member in pool, f'{member}: not in the pool')
         files.insert(i, RabFile(name, folder, flag, pool[member], (u0, u1)))
+    expect = _stored_at(original, [i for i, _changes in recipe['models']]) if original is not None else {}
+    pending = []
     for i, changes in recipe['models']:
         f = files[i]
-        md = mdb_read(f.stored)
-        for slot, filename in changes:
-            md.textures[slot].filename = filename
-        raw = mdb_write(md)
-        files[i] = RabFile(f.name, f.folder, f.flag, cmpl_compress(raw) if f.stored[:4] == b'CMPL' else raw, f.unk)
+        raw = ModelStrings(cmpl_decompress(f.stored)).rewrite(dict(changes))
+        hint = expect.get(i)
+        pending.append((i, _encoded(codec or _Inline, f, raw, hint)))
+    for i, f in pending:
+        files[i] = f.result()
     return rab_write(Rab(rab.version, rab.folders, files))
+
+
+def _stored_at(data: bytes, indices: list[int]) -> dict[int, bytes]:
+    """Members `indices`' stored bytes of the archive `data` (rab_read's, without copying every member)."""
+    count, tab = struct.unpack_from('<II', data, 20)
+    out = {}
+    for i in indices:
+        if 0 <= i < count:
+            size, off = struct.unpack_from('<4xI16xQ', data, tab + i * 0x20)
+            out[i] = data[off:off + size]
+    return out
 
 
 def slot_problems(name: str, data: bytes, pool_keys: set[str]) -> list[str]:
@@ -381,13 +606,13 @@ def slot_problems(name: str, data: bytes, pool_keys: set[str]) -> list[str]:
     ti = rab.folders.index(TEXTURE) if TEXTURE in rab.folders else -1
     local = {key_of(f.name) for f in rab.files if f.folder == ti}
     out = []
-    for i, md in _models(rab):
-        for slot, t in enumerate(md.textures):
-            k = t.filename.upper()
+    for i, ms in _models(rab):
+        for slot, filename in enumerate(ms.filenames):
+            k = filename.upper()
             if (k in local if k else bool(local)) or (k.startswith(PREFIX) and k in pool_keys):
                 continue
             where = 'the pool' if k.startswith(PREFIX) else 'its archive'
-            out.append(f'{name}: {rab.files[i].name} slot {slot} ({t.filename!r}) is not in {where}')
+            out.append(f'{name}: {rab.files[i].name} slot {slot} ({filename!r}) is not in {where}')
     return out
 
 
@@ -415,21 +640,60 @@ def container_matches(data: bytes, queries: Iterable[str]) -> set[str]:
     'Ctree'), so a name is any tail of a run, as long as SHORTEST at least; the tails share the run's last SHORTEST
     characters, so only the queries ending in those are tried."""
     import bigmap
-    from mdb import cmpl_decompress
     by_end: dict[str, list[str]] = collections.defaultdict(list)
     for q in set(queries):
-        if len(q) >= SHORTEST:
+        if len(q) >= SHORTEST and _RUN_CHARS.issuperset(q.encode('utf-8')):   # any other can tail no run
             by_end[q[-SHORTEST:]].append(q)
     blobs = [data]
     if data[:4] == b'MARC':
         blobs += [cmpl_decompress(d) if d[:4] == b'CMPL' else d for _, d in bigmap.Marc.parse(data).files]
+    asked = {q for qs in by_end.values() for q in qs}
     found: set[str] = set()
     for b in blobs:
-        for pattern, encoding in RUNS:
-            for s in set(pattern.findall(b)):
-                run_ = s.decode(encoding).lower()
-                found.update(q for q in by_end.get(run_[-SHORTEST:], ()) if run_.endswith(q))
+        for run_ in _run_tails(b, by_end):
+            found.update(t for t in (run_[i:] for i in range(len(run_) - SHORTEST + 1)) if t in asked)
     return found
+
+
+_RUN_CHARS = frozenset(b'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-')   # RUNS' class
+
+
+def _run_tails(b: bytes, ends: Mapping[str, object]) -> set[str]:
+    """RUNS' runs of `b` (lower case, decoded) whose last SHORTEST characters are a key of `ends`: the runs are
+    the maximal stretches of RUNS' characters (ASCII) and of those characters each followed by a NUL byte (UTF-16, at
+    either byte parity: a NUL is no run character, so a UTF-16 run's pairs cannot overlap another parity's), what the
+    patterns' findall gives. With numpy, a byte (or a pair) at a time over the whole blob: the regular expressions
+    spent minutes of every first install on the containers' gigabytes."""
+    import numpy as np
+    if len(b) < SHORTEST or not ends:
+        return set()
+    lut = np.zeros(256, np.bool_)
+    lut[list(_RUN_CHARS)] = True
+    lower = np.arange(256, dtype=np.uint32)
+    lower[ord('A'):ord('Z') + 1] += 32
+    want = np.array(sorted({int.from_bytes(k.encode('ascii'), 'little') for k in ends}), np.uint32)
+    arr = np.frombuffer(b, np.uint8)
+    run = lut[arr]
+    out: set[str] = set()
+
+    def take(mask: np.ndarray, first: int, step: int) -> None:
+        """mask[k]: byte first + step * k starts a run character; the runs of SHORTEST or more whose tail is wanted."""
+        edge = np.diff(mask.view(np.int8), prepend=np.int8(0), append=np.int8(0))
+        starts, stops = np.flatnonzero(edge == 1), np.flatnonzero(edge == -1)
+        keep = stops - starts >= SHORTEST
+        starts, stops = first + step * starts[keep], first + step * stops[keep]   # byte positions, stop exclusive
+        tail = np.zeros(len(stops), np.uint32)
+        for k in range(SHORTEST):
+            tail |= lower[arr[stops - step * (SHORTEST - k)]] << np.uint32(8 * k)
+        hit = np.isin(tail, want)
+        for s, e in zip(starts[hit].tolist(), stops[hit].tolist()):
+            out.add(b[s:e:step].decode('ascii').lower())
+
+    take(run, 0, 1)
+    pair = run[:-1] & (arr[1:] == 0)                # a run character, then NUL
+    for parity in (0, 1):
+        take(pair[parity::2], parity, 2)
+    return out
 
 
 HASH_WORKERS = 4                    # files hashed at once (hashlib lets go of the GIL over a big buffer)
@@ -479,13 +743,17 @@ class Memo:
         if not queries <= self.queries:
             self.queries |= queries
             self.found = {}
+        todo = {shas[p]: p for p in reversed(paths) if shas[p] not in self.found}   # one path per SHA (the first)
+        asked = self.queries
+
+        def scan(path: str) -> set[str]:
+            with open(path, 'rb') as f:
+                return container_matches(f.read(), asked)
+        for sha, got in zip(todo, _parallel(scan, list(todo.values()))):
+            self.found[sha] = got
         out: set[str] = set()
         for path in paths:
-            sha = shas[path]
-            if sha not in self.found:
-                with open(path, 'rb') as f:
-                    self.found[sha] = container_matches(f.read(), self.queries)
-            out |= self.found[sha]
+            out |= self.found[shas[path]]
         return out & queries
 
     def save(self, archives: set[str], containers: set[str]) -> None:
@@ -538,6 +806,15 @@ def load_manifest(path: str) -> dict:
     man.setdefault('version', VERSION)
     man.setdefault('archives', {})
     return man
+
+
+BATCH = 512 << 20                   # archive bytes a run writes after one manifest write (run, remove)
+
+
+def _manifest_bytes(man: dict) -> bytes:
+    """The manifest between a run's (and remove's) batches, compact (json's C encoder; modfiles.save_json's indented
+    one takes seconds over its tens of MB): the run's last write is save_json's."""
+    return json.dumps(man, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
 
 
 def read_pool(mapdir: str) -> dict[str, RabFile]:
@@ -658,7 +935,8 @@ def _state(entry: dict | None, sha: str) -> dict | None:
     return next((p for p in entry['pooled'] if p['sha'] == sha), None) if entry else None
 
 
-def _original(path: str, entry: dict | None, pool: Mapping[str, bytes]) -> tuple[bytes, str, dict | None]:
+def _original(path: str, entry: dict | None, pool: Mapping[str, bytes],
+              codec: Codec | None = None) -> tuple[bytes, str, dict | None]:
     """(the archive's original bytes, the SHA of what is on disk, the pooled state it is in or None)."""
     with open(path, 'rb') as f:
         data = f.read()
@@ -666,7 +944,7 @@ def _original(path: str, entry: dict | None, pool: Mapping[str, bytes]) -> tuple
     state = _state(entry, real)
     if state is None:
         return data, real, None
-    orig = restore(data, state['recipe'], pool)
+    orig = restore(data, state['recipe'], pool, codec)
     _req(modfiles.sha256(orig) == entry['sha'], f'{os.path.basename(path)}: the pooled archive does not restore to its original')
     return orig, real, state
 
@@ -770,16 +1048,26 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
         log(f'{foreign[0]}: another tool\'s file; the map texture pool is not built')
         return {'before': before, 'after': before, 'archives': 0, 'skipped': True, 'current': 0}
     names = archives_in(mapdir)
-    present = {n.upper() for n in names}
     containers = sorted(os.path.join(mapdir, fn) for fn in os.listdir(mapdir)
                         if fn.upper().endswith(CONTAINERS)) if os.path.isdir(mapdir) else []
     shas = file_shas([os.path.join(mapdir, fn) for fn in names] + containers)
     memo = Memo(os.path.join(mods, MEMO))
     old = read_pool(mapdir)
+    with Codec() as codec:
+        return _run(root, write, led, loaded, man, same_version, before, names, containers, shas, memo, old, codec)
+
+
+def _run(root: str, write: bool, led: ledger.Ledger, loaded: str, man: dict, same_version: bool, before: int,
+         names: list[str], containers: list[str], shas: dict[str, str], memo: Memo, old: dict[str, RabFile],
+         codec: Codec) -> dict:
+    """run(), from the files' SHAs and the pool on disk on, the models encoded on `codec`'s threads."""
+    mods, mapdir, index_path, man_path = _paths(root)
+    present = {n.upper() for n in names}
     old_bare = {bare(n): n for n in old}
     old_stored = _Stored(old)
     states: dict[str, dict | None] = {}
     infos: dict[str, tuple[str, dict]] = {}         # archive -> (its original's SHA, Memo.analysis's value)
+    analyse_now: dict[str, tuple[str, str, dict | None]] = {}   # original SHA -> (archive, path, manifest entry)
     for fn in names:
         name = fn.upper()
         rel = f'MAP/{name}'
@@ -796,12 +1084,17 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
                 or not any(f'{stem}{c}' in present or os.path.isfile(os.path.join(mapdir, stem + c)) for c in CONTAINERS):
             continue                                # not ours as we wrote it, or no container to read its names from
         if orig not in memo.analysis:
-            data, _real, _state_now = _original(path, entry, old_stored)
-            _req(modfiles.sha256(data) == orig, f'{name}: changed while the pool was read')
-            rab, weather, cands = candidates(name, data)
-            memo.analysis[orig] = {'version': rab.version, 'weather': weather, 'size': len(data), 'cands': cands}
-            del data, rab
-        infos[name] = (orig, memo.analysis[orig])
+            analyse_now.setdefault(orig, (name, path, entry))
+        infos[name] = (orig, {})
+
+    def analyse_one(orig: str) -> dict:
+        name, path, entry = analyse_now[orig]
+        data, _real, _state_now = _original(path, entry, old_stored, codec)
+        _req(modfiles.sha256(data) == orig, f'{name}: changed while the pool was read')
+        rab, weather, cands = candidates(name, data)
+        return {'version': rab.version, 'weather': weather, 'size': len(data), 'cands': cands}
+    memo.analysis.update(zip(analyse_now, _parallel(analyse_one, list(analyse_now))))
+    infos = {name: (orig, memo.analysis[orig]) for name, (orig, _none) in infos.items()}
     queries = token_queries(c[0] for _o, info in infos.values() if not info['weather'] for c in info['cands'])
     tokens = memo.tokens(containers, shas, queries)
     archives = {name: build_archive(name, orig, info['version'], info['weather'], info['cands'], tokens)
@@ -831,17 +1124,20 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
                 new[n] = RabFile(n, f.folder, f.flag, f.stored, f.unk)
         else:
             fetch[first[d]].append(d)
-    for name in sorted(fetch):
-        data, _real, _st = _original(os.path.join(mapdir, name), man['archives'].get(name), old_stored)
+    def fetch_one(name: str) -> dict[str, RabFile]:
+        data, _real, _st = _original(os.path.join(mapdir, name), man['archives'].get(name), old_stored, codec)
         rab = rab_read(data)
+        out: dict[str, RabFile] = {}
         for d in fetch[name]:
             u = archives[name].units[d]
             e = u.entries[0]
             _req(member_digest(u.kind, u.ext, rab, e.members) == d, f'{name}: its members {e.members} are not unit {d[:16]}')
             for k, (n, m) in enumerate(zip(e.names, e.members)):   # a pair's HD in HD-TEXTURE, the rest in TEXTURE
                 f = rab.files[m]
-                new[n] = RabFile(n, 1 if k == 1 else 0, f.flag, f.stored, f.unk)
-        del data, rab
+                out[n] = RabFile(n, 1 if k == 1 else 0, f.flag, f.stored, f.unk)
+        return out
+    for got in _parallel(fetch_one, sorted(fetch)):
+        new.update(got)
     keys_of_group = {k: pool_keys(m) for k, m in split(new).items()}
     size_of_group = {k: sum(len(f.stored) for f in m.values()) for k, m in split(new).items()}
     uses = {n: {groups[d] for d in a.units if d in chosen} for n, a in archives.items()}
@@ -865,6 +1161,7 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
         wrote |= _put_index(led, index_path, {n: g for n, g in both.items() if g},
                             {n: a for n, a in both_aliases.items() if a})
     lookup = _Stored(superset)
+    todo: list[tuple[str, list[Unit], dict | None]] = []   # (file name, units, manifest entry) to pool or restore
     for fn in names:
         name = fn.upper()
         units = [u for d, u in archives[name].units.items() if d in chosen] if name in archives else []
@@ -883,42 +1180,91 @@ def run(root: str, write: bool = True, log: Callable[[str], None] = print) -> di
             report_archives[name] = [infos[name][1]['size'], size, len(units)]
             man['archives'][name] = {'sha': entry['sha'], 'pooled': [state]}
             continue
-        data, real, state = _original(path, entry, lookup)
-        if not units:                               # pooled before, nothing to pool now: back to its original
-            if write:
-                modfiles.atomic_write(path, data)
-                del man['archives'][name]
-                modfiles.save_json(man_path, man)
-                wrote = True
-            continue
-        pooled, recipe = transform(data, units)
-        _req(modfiles.sha256(restore(pooled, recipe, lookup)) == modfiles.sha256(data),
+        todo.append((fn, units, entry))
+
+    def pool_one(job: tuple[str, list[Unit], dict | None]) -> dict:
+        """One archive, on a thread: its original, and its pooled bytes checked (none: back to its original)."""
+        fn, units, entry = job
+        name = fn.upper()
+        data, real, state = _original(os.path.join(mapdir, fn), entry, lookup, codec)
+        # its original's SHA: what is on disk, or what its pooled state restored to (checked in _original)
+        out = {'fn': fn, 'name': name, 'data': data, 'real': real, 'state': state,
+               'sha': real if state is None else entry['sha']}
+        if not units:
+            return out
+        pooled, recipe = transform(data, units, codec)
+        _req(restore(pooled, recipe, lookup, codec, data) == data,
              f'{name}: the pooled archive would not restore to its original')
         reachable = set().union(*(keys_of_group[k] for k in uses[name]))
         problems = slot_problems(name, pooled, reachable) + \
             [f'{name}: {k} answers with {pk}, which the pool lacks' for k, pk in sorted(aliases.get(name, ()))
              if pk not in reachable]
         _req(not problems, '; '.join(problems[:5]))
-        psha = modfiles.sha256(pooled)
-        pooled_size += len(pooled)
-        pooled_count += 1
-        report_archives[name] = [len(data), len(pooled), len(units)]
-        if not write:
-            continue
-        mine = {'sha': psha, 'recipe': recipe}
-        if real != psha:
-            # The manifest first, with both states: a crash before the write leaves the old one recognised.
-            man['archives'][name] = {'sha': modfiles.sha256(data), 'pooled': ([state] if state else []) + [mine]}
-            modfiles.save_json(man_path, man)
-            modfiles.atomic_write(path, pooled)
-            wrote = True
-        man['archives'][name] = {'sha': modfiles.sha256(data), 'pooled': [mine]}
+        out.update(size=len(data), data=None, pooled=pooled, psha=modfiles.sha256(pooled), recipe=recipe, units=len(units))
+        return out
+
+    # Written in batches, on a thread of their own while the next archives are worked: the manifest first, with both
+    # states of every archive of the batch (a crash before an archive's write leaves its old state recognised), then
+    # the batch's archives (an original back: its entry goes at the next manifest write; until then its SHA is no
+    # state's). One batch is written at a time, in order: a batch's manifest names the batch before in its new state.
+    from concurrent.futures import ThreadPoolExecutor
+    batch: list[dict] = []
+    compact = [False]                               # the manifest on disk is _manifest_bytes'
+    writing = None                                  # the batch being written (a future)
+
+    def write_batch(manifest: bytes | None, files: list[tuple[str, bytes]]) -> None:
+        if manifest is not None:
+            modfiles.atomic_write(man_path, manifest)
+        for path, data in files:
+            modfiles.atomic_write(path, data)
+
+    def flush() -> None:
+        nonlocal wrote, writing
+        if not batch:
+            return
+        writes = [r for r in batch if r.get('pooled') is None or r['real'] != r['psha']]
+        manifest = None
+        if any(r.get('pooled') is not None for r in writes):
+            manifest = _manifest_bytes(man)
+            compact[0] = True
+        files = [(os.path.join(mapdir, r['fn']), r['data'] if r.get('pooled') is None else r['pooled']) for r in writes]
+        if writing is not None:
+            writing.result()
+        writing = writer.submit(write_batch, manifest, files)
+        wrote |= bool(files)
+        for r in batch:
+            if r.get('pooled') is None:
+                del man['archives'][r['name']]
+            else:
+                man['archives'][r['name']]['pooled'] = [r['mine']]
+        batch.clear()
+
+    with ThreadPoolExecutor(1) as writer:
+        for r in _ordered(pool_one, todo):
+            name = r['name']
+            if r.get('pooled') is None:             # pooled before, nothing to pool now: back to its original
+                if write:
+                    batch.append(r)
+            else:
+                pooled_size += len(r['pooled'])
+                pooled_count += 1
+                report_archives[name] = [r['size'], len(r['pooled']), r['units']]
+                if write:
+                    r['mine'] = {'sha': r['psha'], 'recipe': r['recipe']}
+                    man['archives'][name] = {'sha': r['sha'], 'pooled': ([r['state']] if r['state'] and r['real'] != r['psha']
+                                                                         else []) + [r['mine']]}
+                    batch.append(r)
+            if sum(len(x['pooled'] if x.get('pooled') is not None else x['data']) for x in batch) >= BATCH:
+                flush()
+        flush()
+        if writing is not None:
+            writing.result()
     for name in [n for n in man['archives'] if n not in present]:
         del man['archives'][name]                   # its writer removed it since
     if write:
         # The manifest (every archive in its final state) before the pool loses what only the old states needed.
         if man['archives']:
-            if json.dumps(man, sort_keys=True) != loaded or not os.path.isfile(man_path):
+            if json.dumps(man, sort_keys=True) != loaded or not os.path.isfile(man_path) or compact[0]:
                 modfiles.save_json(man_path, man)
                 wrote = True
         elif os.path.isfile(man_path):
@@ -965,15 +1311,29 @@ def remove(root: str) -> list[str]:
     man = load_manifest(man_path)
     pool = _Stored(read_pool(mapdir)) if man['archives'] else {}
     out = []
-    for name in sorted(man['archives']):
-        path = os.path.join(mapdir, name)
-        if os.path.isfile(path):
-            data, real, state = _original(path, man['archives'][name], pool)
-            if state is not None:
+    names = sorted(man['archives'])
+    entries = {name: man['archives'][name] for name in names}
+    with Codec() as codec:
+        def original(name: str) -> tuple[str, bytes | None]:
+            path = os.path.join(mapdir, name)
+            if not os.path.isfile(path):
+                return name, None
+            data, _real, state = _original(path, entries[name], pool, codec)
+            return name, data if state is not None else None
+        # each archive back, then its entry gone (a batch of them at a time): until then its SHA is no state's
+        done, size = [], 0
+        for k, (name, data) in enumerate(_ordered(original, names), 1):
+            if data is not None:
+                path = os.path.join(mapdir, name)
                 modfiles.atomic_write(path, data)
                 out.append(path)
-        del man['archives'][name]
-        modfiles.save_json(man_path, man)
+                size += len(data)
+            done.append(name)
+            if size >= BATCH or k == len(names):
+                for n in done:
+                    del man['archives'][n]
+                modfiles.atomic_write(man_path, _manifest_bytes(man))
+                done, size = [], 0
     deleted, _kept = ledger.Ledger(root).release(OWNER, [pool_rel(k) for k in groups_in(mapdir)] + [INDEX_REL])
     out += deleted
     if os.path.isfile(man_path):
