@@ -21,12 +21,15 @@ from i18n import tr
 
 SITE = 'https://edf6.fushi.moe'
 MANIFEST = '/share/installer/manifest.json'
+DEBUG_MANIFEST = '/share/installer-debug/manifest.json'
 GITHUB = 'https://github.com/hajisensai/edf6-all-forces/releases'
 GITHUB_MANIFEST = '/latest/download/EDF6AllForces-manifest.json'
+DEBUG_GITHUB_MANIFEST = '/download/nightly/EDF6AllForces-manifest.json'
 INSTALLER = 'EDF6VehicleCrew安装器.exe'
 VERSION = r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)'
+DEBUG_VERSION = rf'{VERSION}-build\.[0-9a-f]{{7,40}}'
 BUILD = re.compile(rf'EDF6VehicleCrew-({VERSION})(?:-build\.[0-9a-f]+)?', re.ASCII)
-UPDATE_DIR = re.compile(rf'EDF6VehicleCrew-({VERSION})\.updated-[0-9a-f]{{32}}', re.ASCII)
+UPDATE_DIR = re.compile(rf'EDF6VehicleCrew-({VERSION}(?:-build\.[0-9a-f]+)?)\.updated-[0-9a-f]{{32}}', re.ASCII)
 RECEIPT = '.edf6-update-receipt'
 ACTIVE = '.edf6-update-active'
 
@@ -44,6 +47,11 @@ class Release:
     size: int
     sha256: str
     parts: tuple[Part, ...]
+    channel: str = 'stable'
+
+    @property
+    def slot(self) -> str:
+        return 'installer-debug' if self.channel == 'debug' else 'installer'
 
     @property
     def build(self) -> str:
@@ -51,7 +59,7 @@ class Release:
 
     @property
     def url(self) -> str:
-        return f'/share/installer/{self.version}/0/file'
+        return f'/share/{self.slot}/{self.version}/0/file'
 
 
 def _get(path: str, timeout: int, *, byte_range: str | None = None):
@@ -69,11 +77,13 @@ def _get(path: str, timeout: int, *, byte_range: str | None = None):
     return response
 
 
-def _release(data: dict) -> Release | None:
+def _release(data: dict, channel: str = 'stable') -> Release | None:
     if not isinstance(data, dict):
         return None
+    expected_slot = 'installer-debug' if channel == 'debug' else 'installer'
+    version_pat = DEBUG_VERSION if channel == 'debug' else VERSION
     version = data.get('version', '')
-    if data.get('slot') != 'installer' or not isinstance(version, str) or not re.fullmatch(VERSION, version, re.ASCII):
+    if data.get('slot') != expected_slot or not isinstance(version, str) or not re.fullmatch(version_pat, version, re.ASCII):
         return None
     files = data.get('files')
     if not isinstance(files, list) or not files or not isinstance(files[0], dict):
@@ -98,21 +108,27 @@ def _release(data: dict) -> Release | None:
         at += length
     if at != size:
         return None
-    release = Release(version, size, digest, tuple(parts))
+    release = Release(version, size, digest, tuple(parts), channel=channel)
     return release if f.get('name') == release.build + '.zip' and f.get('url') == release.url else None
 
 
-def newest(current: str) -> Release | None:
+def newest(current: str, channel: str = 'stable', *, allow_channel_switch: bool = False) -> Release | None:
     installed = BUILD.fullmatch(current)
     if not installed:
         return None
-    for path in (MANIFEST, GITHUB + GITHUB_MANIFEST):
+    ch = 'debug' if channel == 'debug' else 'stable'
+    feeds = (DEBUG_MANIFEST, GITHUB + DEBUG_GITHUB_MANIFEST) if ch == 'debug' else (MANIFEST, GITHUB + GITHUB_MANIFEST)
+    for path in feeds:
         try:
             with _get(path, 4) as response:
-                release = _release(json.loads(response.read(1 << 20)))
+                release = _release(json.loads(response.read(1 << 20)), channel=ch)
         except (OSError, ValueError, HTTPException):
             continue
         if release:
+            if ch == 'debug':
+                return release if release.build != current else None
+            if allow_channel_switch and '-build.' in current:
+                return release
             return release if tuple(map(int, release.version.split('.'))) > tuple(map(int, installed[1].split('.'))) else None
     return None
 
@@ -203,8 +219,9 @@ def _fetch_part(release: Release, cache: Path, index: int) -> Path:
                 return saved
     staging = cache / (name + '.partial')
     interval = f'{part.offset}-{part.offset + part.size - 1}'
-    cf = f'/share/installer/{release.version}/0/{name}'
-    github = f'{GITHUB}/download/v{release.version}/{release.build}.zip'
+    cf = f'/share/{release.slot}/{release.version}/0/{name}'
+    tag = 'nightly' if release.channel == 'debug' else 'v' + release.version
+    github = f'{GITHUB}/download/{tag}/{release.build}.zip'
     use_range = release.size < 2 << 30  # mirror_installer.prepare publishes larger ZIPs as separate part assets
     if not use_range:
         github += '.' + name
@@ -251,13 +268,42 @@ def _lock_cache(f) -> None:
         raise ValueError(tr('另一个安装器正在下载更新', 'Another installer is downloading the update')) from exc
 
 
-def download(release: Release, beside: Path) -> Path:
+def activate_launcher_store(launcher_root: Path, release: Release, exe: Path) -> None:
+    """Update InstallerStore's active.json / active-debug.json + channel.txt so EDF6AllForces-Setup.exe opens the new build."""
+    folder = exe.parent
+    files: dict[str, int] = {}
+    for p in folder.rglob('*'):
+        if p.is_file():
+            rel = p.relative_to(folder).as_posix()
+            if rel not in (RECEIPT, ACTIVE):
+                files[rel] = p.stat().st_size
+    with exe.open('rb') as f:
+        exe_hash = hashlib.file_digest(f, 'sha256').hexdigest()
+    payload = {
+        'Version': release.version,
+        'PackageHash': release.sha256,
+        'Folder': folder.name,
+        'ExeHash': exe_hash,
+        'Files': files,
+    }
+    active_name = 'active-debug.json' if release.channel == 'debug' else 'active.json'
+    active_path = launcher_root / active_name
+    tmp_path = launcher_root / (active_name + '.new')
+    tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+    tmp_path.replace(active_path)
+    (launcher_root / 'channel.txt').write_text('debug' if release.channel == 'debug' else 'stable', encoding='utf-8')
+
+
+def download(release: Release, beside: Path, *, launcher_root: Path | None = None) -> Path:
     """Verify, extract into an empty directory, and publish every member together."""
-    if not standalone(beside):
+    if launcher_root is None and not standalone(beside):
         raise ValueError(tr('请从整合包下载页更新这套安装器和模型包', 'Update this installer and model pack from the share downloads page'))
-    origin = root_of(beside)
-    target = origin / (release.build + '.updated-' + uuid.uuid4().hex)
-    downloads = origin / '.edf6-downloads'
+    origin = launcher_root if launcher_root is not None else root_of(beside)
+    origin.mkdir(parents=True, exist_ok=True)
+    target = (origin / f'{release.version}-{uuid.uuid4().hex}'
+              if launcher_root is not None
+              else origin / (release.build + '.updated-' + uuid.uuid4().hex))
+    downloads = origin / ('downloads' if launcher_root is not None else '.edf6-downloads')
     downloads.mkdir(exist_ok=True)
     with (downloads / 'lock').open('a+b') as lock, tempfile.TemporaryDirectory(prefix='.edf6-update-', dir=origin) as scratch:
         _lock_cache(lock)
@@ -265,7 +311,7 @@ def download(release: Release, beside: Path) -> Path:
         cache.mkdir(exist_ok=True)
         bundle = Path(scratch, 'installer.zip')
         digest = hashlib.sha256()
-        with ThreadPoolExecutor(max_workers=4) as pool, bundle.open('wb') as dst:
+        with ThreadPoolExecutor(max_workers=12) as pool, bundle.open('wb') as dst:
             for saved in pool.map(lambda i: _fetch_part(release, cache, i), range(len(release.parts))):
                 with saved.open('rb') as src:
                     while block := src.read(1 << 20):

@@ -212,8 +212,9 @@ class NativeSectionTreeTests(unittest.TestCase):
         for _ in range(30):
             verts = np.round(rng.uniform(0, 40, (60, 3)), 1)
             verts[:, 1] = np.where(rng.random(60) < 0.5, 2.0, verts[:, 1])
-            prims = rng.integers(0, 60, (rng.integers(1, 128), 4))
-            prims[:, 3] = np.where(rng.random(len(prims)) < 0.5, prims[:, 2], prims[:, 3])
+            m = int(rng.integers(1, 128))
+            prims = np.array([rng.choice(60, 4, replace=False) for _ in range(m)], dtype=np.int64)
+            prims[:, 3] = np.where(rng.random(m) < 0.5, prims[:, 2], prims[:, 3])
             mesh = hkcms_build.make_mesh(verts, prims)
             self.assertTrue(native_tree(mesh.boxes, mesh.domain))
             self.assertEqual(hkcms_build._section_tree(mesh.boxes, mesh.domain),

@@ -98,8 +98,8 @@
     "path": "MAP/NW_SUIDEN.MAD",
     "sha": "f4fb0cf4e4d1713ae74188baf6c3112a6f300f33637fc0f8ace2241492f01522"
    },
-   "sha": "d961bb1d4625560915e3e70f0e7c43e5ca1a69fd8d84711179f28e27bb8f00df",
-   "size": 92815736
+   "sha": "bd43b701654545ea281b414acec9ba589fe1004413d6c7005d2dd80fec9a12b8",
+   "size": 92816648
   },
   "MAP/IG_DESERT508.NAVMESH.HKT": {
    "kind": "edf6",
@@ -172,8 +172,8 @@
     "path": "MAP/NW_SUIDEN.MAD",
     "sha": "f4fb0cf4e4d1713ae74188baf6c3112a6f300f33637fc0f8ace2241492f01522"
    },
-   "sha": "0e0e965b03d6da2637ad5e59336326f7a1420f197db0ccfa65a89c36165f5a14",
-   "size": 14109432
+   "sha": "a04cdaf1360433d88add630336c74bb0699cebdcc07bdada48c86a2916eb26d2",
+   "size": 14109896
   },
   "MAP/NG_DLC_EDFROOM03.NAVMESH.HKT": {
    "kind": "edf6",

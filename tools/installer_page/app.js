@@ -7,8 +7,9 @@ const T = {
   zh: {
     title: 'EDF6 全军出击', brandSub: '地球防卫军 6 · 战术部署中心', channelStable: '正式版', channelDebug: '测试版',
     game: '游戏目录', gameFound: '已定位', gameMissing: '未自动找到，请手动选择', noGame: '尚未选择 EDF6 游戏根目录', pickGame: '更改游戏目录',
-    updateOffer: '有新版安装器 {0}（{1}）', updateNow: '下载并打开新版', updateLater: '稍后', dismiss: '关闭提示',
-    updateDownloading: '正在下载并校验 {0}（{1}）……', updateOpened: '新版安装器已打开。', updateFailed: '更新失败，可重试。',
+    updateOffer: '发现新版（{2}）：{0}（{1}）', updateNow: '立即更新并重启', updateLater: '稍后', dismiss: '关闭提示',
+    updateDownloading: '正在 12 线程分片下载并校验 {0}（{1}）……', updateOpened: '新版已启动。', updateFailed: '更新失败，可重试。',
+    checkUpdate: '检查更新', checkingUpdate: '检查中……', upToDate: '已是最新',
     tabMenu: '安装管理', tabFeedback: '反馈问题', back: '返回主页', send: '发送', endInput: '结束输入（取消）',
     answerPh: '安装器提问时在这里输入，回车发送', answerHelp: '提示「直接回车」时可直接发送空行；「结束输入」等于对之后所有提问直接取消。',
     running: '运行中……', done: '已完成', failed: '未完成（退出码 {0}）', busy: '已有任务在运行，等它结束再开新的。',
@@ -37,8 +38,9 @@ const T = {
   en: {
     title: 'EDF6 All Forces', brandSub: 'EARTH DEFENSE FORCE 6 · TACTICAL DEPLOYMENT CENTER', channelStable: 'STABLE', channelDebug: 'DEBUG',
     game: 'Game folder', gameFound: 'Ready', gameMissing: 'Not detected automatically', noGame: 'Select your EDF6 installation folder', pickGame: 'Change folder',
-    updateOffer: 'Installer update available: {0} ({1})', updateNow: 'Download and open update', updateLater: 'Later', dismiss: 'Dismiss',
-    updateDownloading: 'Downloading and verifying {0} ({1})…', updateOpened: 'The new installer is open.', updateFailed: 'Update failed. You can retry.',
+    updateOffer: 'Update available ({2}): {0} ({1})', updateNow: 'Update & Restart', updateLater: 'Later', dismiss: 'Dismiss',
+    updateDownloading: 'Downloading & verifying {0} ({1})…', updateOpened: 'The new version is open.', updateFailed: 'Update failed. You can retry.',
+    checkUpdate: 'Check updates', checkingUpdate: 'Checking…', upToDate: 'Up to date',
     tabMenu: 'Deployment', tabFeedback: 'Report a problem', back: 'Back to home', send: 'Send', endInput: 'End input (cancel)',
     answerPh: 'Type here when the installer asks; Enter sends', answerHelp: 'Where it says "just Enter" send an empty line; "End input" cancels all later prompts.',
     running: 'Running...', done: 'Completed', failed: 'Not finished (exit code {0})', busy: 'A task is running; wait for it to end first.',
@@ -103,7 +105,7 @@ function localize() {
   }
   $('lang').value = info.lang === 'en' ? 'en' : 'zh';
   $('build').textContent = info.build;
-  $('channel-badge').textContent = ch === 'debug' ? L.channelDebug : L.channelStable;
+  $('channel-select').value = ch;
   syncGameBar();
   renderUpdate();
   if (fb) renderFeedback();
@@ -136,7 +138,8 @@ function renderUpdate() {
   show('installer-update', Boolean(updateOffer));
   if (!updateOffer) return;
   const message = downloadingUpdate ? L.updateDownloading : L.updateOffer;
-  $('update-message').textContent = updateOpened ? L.updateOpened : fmt(message, updateOffer.build, kb(updateOffer.size));
+  const chLabel = updateOffer.channel === 'debug' ? L.channelDebug : L.channelStable;
+  $('update-message').textContent = updateOpened ? L.updateOpened : fmt(message, updateOffer.build, kb(updateOffer.size), chLabel);
   $('update-now').textContent = L.updateNow;
   $('update-now').disabled = running || downloadingUpdate;
   show('update-now', !updateOpened);
@@ -146,15 +149,28 @@ function renderUpdate() {
   show('update-error', Boolean(updateError));
 }
 
-async function checkInstallerUpdate() {
+async function checkInstallerUpdate(channelOverride, showUpToDate) {
+  const statusEl = $('update-status');
+  const btn = $('check-update');
+  if (showUpToDate) {
+    statusEl.textContent = L.checkingUpdate;
+    btn.disabled = true;
+  }
   try {
-    const offer = await api().installer_update_check();
+    const offer = await api().installer_update_check(channelOverride || '');
     if (offer && offer.available) {
       updateOffer = offer;
+      updateOpened = false;
+      updateError = '';
+      statusEl.textContent = '';
       renderUpdate();
+    } else if (showUpToDate) {
+      statusEl.textContent = L.upToDate;
     }
   } catch {
-    // Opening the installer offline still leaves every local operation available.
+    if (showUpToDate) statusEl.textContent = '';
+  } finally {
+    btn.disabled = running || downloadingUpdate;
   }
 }
 
@@ -389,6 +405,16 @@ for (const b of document.querySelectorAll('.tab')) b.addEventListener('click', (
 $('lang').addEventListener('change', async () => {
   const r = await api().set_language($('lang').value);
   if (!r.error) { info = r; localize(); }
+});
+$('channel-select').addEventListener('change', () => {
+  if (running || downloadingUpdate) return;
+  const target = $('channel-select').value;
+  document.documentElement.dataset.channel = target;
+  void checkInstallerUpdate(target, true);
+});
+$('check-update').addEventListener('click', () => {
+  if (running || downloadingUpdate) return;
+  void checkInstallerUpdate($('channel-select').value, true);
 });
 $('win-min').addEventListener('click', () => api().window_minimize());
 $('win-max').addEventListener('click', async () => {

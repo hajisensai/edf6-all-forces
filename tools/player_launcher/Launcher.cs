@@ -1142,7 +1142,7 @@ internal sealed class Launcher : Form {
     }
 
     [STAThread]
-    private static void Main() {
+    private static void Main(string[] args) {
         try { SetProcessDPIAware(); } catch (Exception) { }
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         Application.EnableVisualStyles();
@@ -1156,7 +1156,27 @@ internal sealed class Launcher : Form {
                     ? "EDF6 全军出击安装器已经在运行。" : "EDF6 All Forces Setup is already running.", "EDF6 All Forces");
                 return;
             }
-            try { Application.Run(new Launcher()); }
+            try {
+                bool forceLauncher = false;
+                if (args != null) {
+                    foreach (string a in args) {
+                        if (String.Equals(a, "--launcher", StringComparison.OrdinalIgnoreCase)) forceLauncher = true;
+                    }
+                }
+                if (!forceLauncher) {
+                    try {
+                        string cfgDir = LauncherConfig.DefaultConfigDir();
+                        var existingStore = new InstallerStore(LauncherConfig.LoadRoot(cfgDir));
+                        ReleaseChannel savedCh = existingStore.SavedChannel();
+                        Installation installed = existingStore.CurrentForChannel(savedCh);
+                        if (installed != null) {
+                            existingStore.StartForChannel(installed, savedCh);
+                            return;
+                        }
+                    } catch (Exception) { }
+                }
+                Application.Run(new Launcher());
+            }
             finally { mutex.ReleaseMutex(); }
         }
     }

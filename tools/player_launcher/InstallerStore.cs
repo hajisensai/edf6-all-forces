@@ -218,6 +218,7 @@ internal sealed class InstallerStore {
         };
         start.EnvironmentVariables["EDF6_SETUP_MANAGED"] = "1";
         start.EnvironmentVariables["EDF6_SETUP_CHANNEL"] = channel == ReleaseChannel.Debug ? "debug" : "stable";
+        start.EnvironmentVariables["EDF6_SETUP_ROOT"] = root;
         string edf41 = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "edf41");
         if (String.IsNullOrEmpty(start.EnvironmentVariables["EDF41_ASSETS"]) && File.Exists(Path.Combine(edf41, "EDF41ASSETS.json")))
             start.EnvironmentVariables["EDF41_ASSETS"] = edf41;

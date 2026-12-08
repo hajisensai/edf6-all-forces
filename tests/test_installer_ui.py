@@ -245,11 +245,14 @@ class PublicInstallerUpdateTests(unittest.TestCase):
                           io.BytesIO(json.dumps(self.manifest).encode())]) as get:
             self.assertEqual(installer_update.newest(self.old_build), self.release)
             self.assertEqual(get.call_args.args[0], installer_update.GITHUB + installer_update.GITHUB_MANIFEST)
+        # Launcher-managed windows skip startup handoff (Setup EXE already chose the active build)
+        # while still allowing in-app update checks on both stable and debug channels.
         with patch.dict(os.environ, {'EDF6_SETUP_MANAGED': '1'}), patch.object(sys, 'frozen', True, create=True), \
-                patch.object(installer_update, '_get', side_effect=AssertionError('duplicate check')), \
+                patch.object(installer_update, '_get', side_effect=lambda *a: io.BytesIO(json.dumps(self.manifest).encode())), \
                 patch.object(installer_update, 'installed', side_effect=AssertionError('double handoff')), \
                 patch.object(installer_ui, 'webview2_version', return_value=None), patch.object(installer_ui, 'refuse'):
-            self.assertEqual(installer_ui.Api(self.old_build).installer_update_check(), {'available': False})
+            offer = installer_ui.Api(self.old_build).installer_update_check()
+            self.assertEqual(offer, {'available': True, 'build': self.release.build, 'size': self.release.size, 'channel': 'stable'})
             self.assertIsNone(installer_ui.run_window([], self.old_build))
 
     def test_restart_rechecks_cached_parts_and_retries_one_github_range(self):

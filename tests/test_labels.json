@@ -6857,6 +6857,13 @@
     "tests/pack_switch_native_audit.py"
    ]
   },
+  "particle_throttle": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "pause_clock_check": {
    "labels": [
     "plugin-core",

@@ -1810,6 +1810,7 @@ bool HullClear(const void*,const float* a,const float* b) noexcept {
         if(ObjectRay(from,b,at,&body)<0.0f || !std::isfinite(at[0]+at[1]+at[2]))return true;
         const void* owner=nullptr;
         __try { owner=reinterpret_cast<BodyObjectFn>(image+kBodyObject)(body); } __except(EXCEPTION_EXECUTE_HANDLER){owner=nullptr;}
+        if(owner && FindSoldier(owner))owner=nullptr;
         if(owner && VehicleClassOf(owner)>=0)return false;
         for(int k=0;k<3;++k)from[k]=at[k]+unit[k]*kHullPast;
         if((b[0]-from[0])*unit[0]+(b[1]-from[1])*unit[1]+(b[2]-from[2])*unit[2]<=0.0f)return true;
@@ -2483,7 +2484,7 @@ void RuneHop(Soldier& s,unsigned char* h,const float* pos,const Plan& p,ULONGLON
 // rollers roll their walk (SprintRoll).
 void Mobility(Soldier& s,unsigned char* h,const SoldierClass& c,const float* pos,const Plan& p,ULONGLONG ms,bool sprinting) noexcept {
     const float restShare=sprinting ? mapcmd::kSprintRestShare : 1.0f;
-    if(soldier::ZwType(h)==zwclass::kRuneBlade){RuneHop(s,h,pos,p,ms);return;}
+    if(soldier::ZwTypeSelf(h)==zwclass::kRuneBlade){RuneHop(s,h,pos,p,ms);return;}
     if(c.agility==Agility::wingDash)WingDash(s,h,pos,p,ms,restShare);
     else if(c.agility==Agility::fencer)FencerMove(s,h,pos,p,ms,restShare);
     else if(c.agility==Agility::roll)SprintRoll(s,h,pos,p,ms,sprinting);
@@ -4777,7 +4778,8 @@ int NpcBoardRoom(const void* leader,const void* vehicle) noexcept {
     if(!NpcBoardingOn() || !leader)return 0;
     __try {
         auto* top=static_cast<unsigned char*>(const_cast<void*>(leader));
-        if(!Readable(top,kDead+1) || !Readable(top,kPosition+12) || top[kDead])return 0;
+        constexpr std::size_t kTopNeed=(kDead+1)>(kPosition+12) ? (kDead+1) : (kPosition+12);
+        if(!Readable(top,kTopNeed) || top[kDead])return 0;
         unsigned char* members[kMaxSquad];const int count=Members(top,members,kMaxSquad);
         const ULONGLONG ms=GameMs();
         if(vehicle)return OpenSeats(static_cast<unsigned char*>(const_cast<void*>(vehicle)),members,count,ms);
@@ -4795,7 +4797,8 @@ int NpcAutoCarriers(const void* leader,const void* own,NpcCarrier* out,int most)
     if(!NpcBoardingOn() || !leader || !out || most<=0)return 0;
     __try {
         auto* top=static_cast<unsigned char*>(const_cast<void*>(leader));
-        if(!Readable(top,kDead+1) || !Readable(top,kPosition+12) || top[kDead])return 0;
+        constexpr std::size_t kTopNeed=(kDead+1)>(kPosition+12) ? (kDead+1) : (kPosition+12);
+        if(!Readable(top,kTopNeed) || top[kDead])return 0;
         unsigned char* members[kMaxSquad];const int count=Members(top,members,kMaxSquad);
         int going=0;
         for(int i=0;i<count;++i)
@@ -5305,7 +5308,26 @@ namespace {
 struct GunnerWrite { ObjRef vehicle,rider; unsigned seat; float values[4]; };
 std::vector<GunnerWrite> gunnerWrites;
 constexpr std::size_t kGunnerInputs[4]={0x2D0,0x2D4,0x2E4,0x2E0};
-void ResetGunnerInputs() noexcept { gunnerWrites.clear(); }
+// Per-(vehicle, seat) staggered target cache: avoids full enemy grid scans every step when the previous target
+// is still alive, in reach, and usable. Immediate full re-pick whenever the target dies, moves out of reach, or blocks.
+constexpr std::size_t kGunnerCacheSlots=256;
+constexpr ULONGLONG kGunnerRepickSteps=3;
+struct GunnerPickSlot {
+    const void* vehicle=nullptr;
+    unsigned seat=0;
+    ObjRef target{};
+    ULONGLONG step=0;
+};
+GunnerPickSlot gunnerPickCache[kGunnerCacheSlots]{};
+GunnerPickSlot& GunnerSlotFor(const void* v,unsigned seat) noexcept {
+    const std::size_t h=(static_cast<std::size_t>(reinterpret_cast<std::uintptr_t>(v)>>4)*11400714819323198485ull)
+                        ^(static_cast<std::size_t>(seat)*2654435761ull);
+    return gunnerPickCache[h&(kGunnerCacheSlots-1)];
+}
+void ResetGunnerInputs() noexcept {
+    gunnerWrites.clear();
+    for(auto& slot:gunnerPickCache)slot=GunnerPickSlot{};
+}
 // An entry whose vehicle is gone (or its address another object's) is dropped with nothing cleared.
 template<class Write> bool StaleWrite(const Write& w) noexcept {
     return !stepobj::Reads(w.vehicle.obj,kSelfCtrl+8) || !w.vehicle.Is(w.vehicle.obj);
@@ -5572,7 +5594,30 @@ void NpcGunnersInput(unsigned char* v) noexcept {
                                                      GameMs()).covered<tactic::kHelpCover;
         if(m && npc::Dist(Pos(v),m->aim)<=reach && !WastedFire(v,m->object)){p.best=m->object;p.bestD=npc::Dist(Pos(v),m->aim);}
         else if(helpOpen && npc::Dist(Pos(v),hp->aim)<=reach && GunnerUsable(&gs,hp->object)){p.best=hp->object;p.bestD=npc::Dist(Pos(v),hp->aim);}
-        else NearestEnemyThisStep(v,p.from,reach,&GunnerUsable,&gs,p.best,p.bestD);   // the side's points of this frame (enemy_points.h)
+        else {
+            const ULONGLONG curStep=GameFrame();
+            GunnerPickSlot& slot=GunnerSlotFor(v,i);
+            const ULONGLONG phase=((reinterpret_cast<std::uintptr_t>(v)>>4)+i)%kGunnerRepickSteps;
+            bool reused=false;
+            if(Cfg().npcAiStagger && listed && slot.vehicle==v && slot.seat==i && slot.target.obj &&
+               (curStep%kGunnerRepickSteps)!=phase && curStep>slot.step && (curStep-slot.step)<kGunnerRepickSteps) {
+                const auto* const cached=static_cast<const unsigned char*>(slot.target.obj);
+                if(world.enemyIndex.Find(cached)>=0 && stepobj::Reads(cached,kSelfCtrl+8) &&
+                   stepobj::Reads(cached,kDead+1) && slot.target.Is(cached) && !cached[kDead]) {
+                    const float d=npc::Dist(p.from,AimOf(cached));
+                    if(d<=reach && GunnerUsable(&gs,cached)) {
+                        p.best=cached;p.bestD=d;reused=true;
+                    }
+                }
+            }
+            if(!reused) {
+                NearestEnemyThisStep(v,p.from,reach,&GunnerUsable,&gs,p.best,p.bestD);   // the side's points of this frame (enemy_points.h)
+                slot.vehicle=v;
+                slot.seat=i;
+                slot.target=p.best ? ObjRef::Of(p.best) : ObjRef{};
+                slot.step=curStep;
+            }
+        }
         if(p.best && HoldFire(v,p.best)){p.best=nullptr;step=GunnerStep::holdFire;}   // no round would hurt it now (HoldFire): the seat idles
         if(p.best && UnitHoldsFire(v)){p.best=nullptr;step=GunnerStep::holdFire;}     // the map's HOLD FIRE on its vehicle
         tactical::StakeFire(seat,nullptr,p.best,GameMs());   // the seat's claim (its hits are booked under the vehicle)

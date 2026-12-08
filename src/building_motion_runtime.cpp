@@ -492,6 +492,8 @@ void BuildingMotionTick() noexcept {
     for(auto i=islands.begin();i!=islands.end();) {
         const bool moving=!i->remote && !i->motion.sleeping;
         if(i->parts.empty() || !objref::ExistsHeld(i->owner.Ref()) || (moving && !Valid(*i))) {
+            if(objref::ExistsHeld(i->owner.Ref()))
+                for(const auto& p:i->parts)for(const auto& b:p.bodies)if(Raw(b))WriteBody(b,Delta{});
             for(const auto& p:i->parts)RemoveVisual(p);
             for(const auto& p:i->attachments)RemoveVisual(p);
             i=islands.erase(i);
