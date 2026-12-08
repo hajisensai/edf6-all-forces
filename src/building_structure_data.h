@@ -11,7 +11,11 @@
 namespace buildingdata {
 struct Part { float lo[3],hi[3],centre[3],mass; std::uint32_t anchored; };
 struct Point { float x,z; };
-struct Contact { std::uint32_t a,b; float spot[3]; std::uint32_t first,count; };
+// DSTR v10 contact kinds (docs/destruct-format.md). A bearing contact carries the upper part's weight down to the
+// lower one; a side contact only touches. An attachment hangs a visual part without a solid contact on the nearest
+// solid part not above it: no support polygon (first=count=0) and no area.
+enum ContactKind : std::uint32_t { kSideContact=0,kACarriesB=1,kBCarriesA=2,kAttached=3 };
+struct Contact { std::uint32_t a,b; float spot[3]; std::uint32_t first,count,kind; float area; };
 struct Anchor { std::uint32_t part; float spot[3]; };
 struct Model {
     std::vector<Part> parts;
@@ -30,7 +34,7 @@ inline std::uint16_t BodyMode(std::uint16_t authored,bool enabled) noexcept {
     return enabled && !Independent(authored) ? std::uint16_t{0x0102} : authored;
 }
 struct Placement { std::uint32_t record,model; float pos[3],rot[3]; }; // MAPB world position and Euler degrees
-static_assert(sizeof(Part)==44 && sizeof(Contact)==28 && sizeof(Point)==8 && sizeof(Anchor)==16 &&
+static_assert(sizeof(Part)==44 && sizeof(Contact)==36 && sizeof(Point)==8 && sizeof(Anchor)==16 &&
               sizeof(Placement)==32,"DSTR building layout");
 
 struct Catalog {
@@ -98,9 +102,11 @@ inline bool Parse(const unsigned char* data,std::size_t bytes,Catalog& out) {
                    p.centre[k]<p.lo[k] || p.centre[k]>p.hi[k])return false;
         }
         for(const auto& l:m.links) {
-            if(l.a>=l.b || l.b>=np)return false;
+            if(l.a>=l.b || l.b>=np || l.kind>kAttached || !std::isfinite(l.area))return false;
             for(float v:l.spot)if(!std::isfinite(v))return false;
-            if(l.count<3 || l.first>ns || l.count>ns-l.first)return false;
+            if(l.kind==kAttached) {
+                if(l.first || l.count || l.area!=0 || m.visualOnly[l.a]==m.visualOnly[l.b])return false;
+            } else if(l.count<3 || l.first>ns || l.count>ns-l.first || !(l.area>=0))return false;
         }
         for(const Point p:m.supports)if(!std::isfinite(p.x) || !std::isfinite(p.z))return false;
         std::uint32_t lastAnchorPart=0;
