@@ -411,6 +411,41 @@ static void Collapse() {
         CHECK(na>0 && nb>=1 && nb<=na);
         CHECK(b[0].size>a[0].size);
     }
+    // the dust is a low curtain spreading along the ground, not a column or a mushroom: its highest puff stays within the
+    // footprint's height scale, its mean height never climbs, and its horizontal spread keeps growing
+    {
+        static Pool<4096> cloud;
+        const LayerDescs cl=RegisterLayers(cloud);
+        Rng rcl(99);
+        CollapseEvent e=ev(CollapseKind::impact,40000.0f,12.0f);
+        e.footprint[0]=e.footprint[1]=24.0f;
+        const float cap=0.5f*std::sqrt(e.footprint[0]*e.footprint[1]);   // 12 m
+        SpawnCollapse(cloud,cl,rcl,e,1.0f);
+        static Instance inst[4096];
+        float maxY[4]{},meanY[4]{},radius[4]{};
+        const float at[4]{3.0f,5.0f,8.0f,11.0f};   // chips (under 2.6 s) are gone by the first
+        float t=0.0f;
+        for(int k=0;k<4;++k) {
+            while(t<at[k]-1e-4f){cloud.Step(0.05f);t+=0.05f;}
+            const int n=cloud.Build(inst,4096,1);
+            int cnt=0;
+            for(int i=0;i<n;++i) {
+                if(inst[i].size<0.4f)continue;
+                ++cnt;
+                maxY[k]=(std::max)(maxY[k],inst[i].pos[1]);
+                meanY[k]+=inst[i].pos[1];
+                radius[k]+=std::sqrt(inst[i].pos[0]*inst[i].pos[0]+inst[i].pos[2]*inst[i].pos[2]);
+            }
+            CHECK(cnt>0);
+            if(cnt>0){meanY[k]/=static_cast<float>(cnt);radius[k]/=static_cast<float>(cnt);}
+            CHECK(maxY[k]<=cap);
+        }
+        for(int k=1;k<4;++k) {
+            CHECK(meanY[k]<=meanY[k-1]+0.02f);
+            CHECK(radius[k]>radius[k-1]);
+        }
+        CHECK(meanY[0]<cap*0.25f);
+    }
     // a full pool drops, never overruns
     {
         static Pool<16> small;

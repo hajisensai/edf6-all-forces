@@ -125,16 +125,17 @@ LayerDescs RegisterLayers(Pool<N>& pool) noexcept {
     }
     {   // collapse dust: pale concrete grey-beige, rolling along the ground, 12-20 s
         Desc d{};d.lifeMin=12.0f;d.lifeMax=20.0f;d.sizeMin=0.8f;d.sizeMax=1.2f;
-        d.size=Keys({{0.0f,0.7f},{0.15f,1.8f},{1.0f,3.2f}});d.alpha=Keys({{0.0f,0.0f},{0.03f,0.6f},{0.4f,0.4f},{1.0f,0.0f}});
+        d.size=Keys({{0.0f,0.8f},{0.2f,2.0f},{1.0f,3.8f}});d.alpha=Keys({{0.0f,0.0f},{0.03f,0.55f},{0.35f,0.4f},{1.0f,0.0f}});
         Rgb(d.color0,0.52f,0.5f,0.46f);Rgb(d.color1,0.7f,0.69f,0.66f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
-        d.drag=0.85f;d.buoyancy=0.05f;d.windFollow=1.0f;d.spin=0.2f;d.soft=3.0f;
+        d.drag=0.65f;d.buoyancy=-0.06f;d.windFollow=1.0f;d.spin=0.2f;d.soft=3.0f;
         l.collapseDust=pool.Register(d);
     }
-    {   // the plume the falling mass sweeps up: a rising powder column
+    {   // the powder the falling mass sweeps up: a low haze over the whole footprint, spreading sideways and settling
+        // (never a rising column: it grows with age and fades, and stays within about the footprint's height)
         Desc d{};d.lifeMin=8.0f;d.lifeMax=14.0f;d.sizeMin=0.7f;d.sizeMax=1.0f;
-        d.size=Keys({{0.0f,0.6f},{0.2f,1.6f},{1.0f,3.4f}});d.alpha=Keys({{0.0f,0.0f},{0.04f,0.55f},{0.5f,0.35f},{1.0f,0.0f}});
+        d.size=Keys({{0.0f,0.7f},{0.25f,1.9f},{1.0f,3.8f}});d.alpha=Keys({{0.0f,0.0f},{0.04f,0.5f},{0.4f,0.35f},{1.0f,0.0f}});
         Rgb(d.color0,0.5f,0.48f,0.44f);Rgb(d.color1,0.68f,0.67f,0.64f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
-        d.drag=0.8f;d.buoyancy=0.3f;d.windFollow=1.0f;d.spin=0.25f;d.soft=3.0f;
+        d.drag=0.7f;d.buoyancy=-0.03f;d.windFollow=1.0f;d.spin=0.25f;d.soft=3.0f;
         l.collapsePlume=pool.Register(d);
     }
     {   // concrete chips: light grey bits on ballistic arcs
@@ -388,14 +389,21 @@ int SpawnCollapse(Pool<N>& pool,const LayerDescs& l,Rng& rng,const CollapseEvent
         made+=pool.Spawn(l.crackPuff,p,v,rng,g*0.6f*s)>=0;
     }
     for(int i=0;i<c.dust;++i) {
-        at(1.0f,0.2f*s,p);
-        const float t=rng.Range(0.0f,6.2831853f),out=rng.Range(1.0f,4.0f)*sp*0.6f*(0.5f+0.5f*(std::min)(s,6.0f)/6.0f);
-        const float v[3]{std::cos(t)*out,rng.Range(0.2f,1.2f),std::sin(t)*out};
+        at(1.0f,0.15f*s,p);   // the whole footprint at ground level, rushing outward from its centre along the ground
+        const float dx=p[0]-e.pos[0],dz=p[2]-e.pos[2],len=std::sqrt(dx*dx+dz*dz);
+        const float t=rng.Range(0.0f,6.2831853f);
+        const float ux=len>0.05f ? dx/len : std::cos(t),uz=len>0.05f ? dz/len : std::sin(t);
+        const float out=rng.Range(2.0f,6.0f)*sp*0.6f*(0.5f+0.5f*(std::min)(s,6.0f)/6.0f);
+        const float v[3]{ux*out,rng.Range(0.0f,0.4f),uz*out};
         made+=pool.Spawn(l.collapseDust,p,v,rng,g*s)>=0;
     }
     for(int i=0;i<c.plume;++i) {
-        at(0.8f,0.3f*s,p);
-        const float v[3]{rng.Range(-1.0f,1.0f),rng.Range(2.0f,5.0f)*sp*0.7f,rng.Range(-1.0f,1.0f)};
+        at(1.0f,0.2f*s,p);   // over the whole footprint too, drifting outward and barely up
+        const float dx=p[0]-e.pos[0],dz=p[2]-e.pos[2],len=std::sqrt(dx*dx+dz*dz);
+        const float t=rng.Range(0.0f,6.2831853f);
+        const float ux=len>0.05f ? dx/len : std::cos(t),uz=len>0.05f ? dz/len : std::sin(t);
+        const float out=rng.Range(1.0f,3.5f)*sp*0.6f;
+        const float v[3]{ux*out,rng.Range(0.1f,0.8f),uz*out};
         made+=pool.Spawn(l.collapsePlume,p,v,rng,g*s*0.8f)>=0;
     }
     for(int i=0;i<c.chips;++i) {
