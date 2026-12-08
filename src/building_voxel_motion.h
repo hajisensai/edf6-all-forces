@@ -46,6 +46,35 @@ inline Vec3 Turn(Quaternion q,Vec3 v) noexcept {
 inline Quaternion RelativeAttitude(Vec3 angles,float originalYaw) noexcept {
     return Product(Attitude(angles),Attitude({0,-originalYaw,0}));
 }
+inline Quaternion AxisAngle(Vec3 unitAxis,float angle) noexcept {
+    const float s=std::sin(angle*0.5f);
+    return {unitAxis.x*s,unitAxis.y*s,unitAxis.z*s,std::cos(angle*0.5f)};
+}
+// The angles (Orientation's convention) of the axes m, of the two equivalent triples the one nearest `near`, each
+// component taken a whole number of turns from it, so a turned body keeps continuous angles and angular rates.
+inline Vec3 AnglesOf(const Axes& m,Vec3 near) noexcept {
+    constexpr float pi=3.14159265f,turn=6.28318531f;
+    const auto close=[&](Vec3 a) {
+        a.x+=turn*std::round((near.x-a.x)/turn);a.y+=turn*std::round((near.y-a.y)/turn);
+        a.z+=turn*std::round((near.z-a.z)/turn);
+        return a;
+    };
+    const float z=std::asin(std::clamp(m.x.y,-1.f,1.f));
+    if(std::cos(z)<1.e-4f) {
+        // The x axis points straight up or down: only yaw+pitch (or yaw-pitch) is defined. Keep the pitch.
+        const float x=near.x;
+        const float y=m.x.y>0 ? std::atan2(m.y.z,-m.y.x)-x : std::atan2(-m.y.z,m.y.x)+x;
+        return close({x,y,m.x.y>0 ? pi*0.5f : -pi*0.5f});
+    }
+    const Vec3 a=close({std::atan2(-m.z.y,m.y.y),std::atan2(-m.x.z,m.x.x),z});
+    const Vec3 b=close({a.x+pi,a.y+pi,pi-z});
+    return Dot(a-near,a-near)<=Dot(b-near,b-near) ? a : b;
+}
+// Angles turned by q in world space.
+inline Vec3 Turned(Vec3 angles,Quaternion q) noexcept {
+    const Axes m=Orientation(angles);
+    return AnglesOf({Turn(q,m.x),Turn(q,m.y),Turn(q,m.z)},angles);
+}
 // A rigid move of a building's piece: a point p goes to to+Turn(rotation,p-from).
 struct RigidMove {
     Vec3 from{},to{};Quaternion rotation{};
@@ -75,11 +104,37 @@ inline float Support(Vec3 h,Vec3 n) noexcept {
 // One fixed-step sweep of a body's oriented box. `from` and `to` are the world centres of the box (not of the
 // mass); `start` and `end` its orientation at either end. Obstacles of one building are exact boxes in that
 // building's frame, so a query is measured in the frame turned by the building yaw instead of world axes.
+// `overlap`: no sweep, only whether the oriented box itself (at `to`, turned `end`) cuts into an obstacle by more
+// than kTouch; a box turning about an edge it rests on touches that support all the way and must not stop on it.
 struct Query {
     Vec3 from{},to{},size{},start{},end{};
+    bool overlap=false;
     Vec3 FinalHalf(float yaw=0) const noexcept { return Extent(size,end-Vec3{0,yaw,0}); }
     Vec3 Half(float yaw=0) const noexcept { return Largest(Extent(size,start-Vec3{0,yaw,0}),FinalHalf(yaw)); }
 };
+constexpr float kTouch=0.02f;   // resting contact, not overlap (m)
+
+// How deep an oriented box (centre, axes, half) cuts into an axis-aligned one, by separating axes: the least
+// overlap over the 15 axes, <= 0 when they are apart. `normal` points from the axis-aligned box to the other.
+inline float OverlapDepth(Vec3 centre,const Axes& m,Vec3 half,Vec3 boxCentre,Vec3 boxHalf,Vec3& normal) noexcept {
+    const Vec3 a[]={m.x,m.y,m.z},e[]={{1,0,0},{0,1,0},{0,0,1}};
+    const float h[]={half.x,half.y,half.z},g[]={boxHalf.x,boxHalf.y,boxHalf.z};
+    const Vec3 d=centre-boxCentre;
+    float least=INFINITY;
+    const auto test=[&](Vec3 axis) {
+        const float n2=Dot(axis,axis);
+        if(n2<1.e-6f)return;   // parallel edges: covered by the face axes
+        axis=axis*(1.f/std::sqrt(n2));
+        float reach=0;
+        for(int i=0;i<3;++i)reach+=std::fabs(Dot(a[i],axis))*h[i]+std::fabs(Dot(e[i],axis))*g[i];
+        const float along=Dot(d,axis),depth=reach-std::fabs(along);
+        if(depth<least){least=depth;normal=along<0 ? axis*-1.f : axis;}
+    };
+    for(const Vec3& x:e)test(x);
+    for(const Vec3& x:a)test(x);
+    for(const Vec3& x:e)for(const Vec3& y:a)test(Cross(x,y));
+    return least;
+}
 
 struct Contact {
     float fraction=1;        // first contact along the sweep, 0..1
@@ -90,6 +145,12 @@ struct Contact {
     float slack=0;          // swept bounds minus final bounds along the normal (the body may close this gap)
 };
 inline bool SweepFloor(float floorY,const Query& q,Contact& out) noexcept {
+    if(q.overlap) {
+        const float low=q.to.y-q.FinalHalf().y;
+        if(!(low<floorY-kTouch))return false;
+        out={0,{0,1,0},floorY-low};
+        return true;
+    }
     const Vec3 half=q.Half();
     const float slack=half.y-q.FinalHalf().y;
     const float gap=q.from.y-half.y-floorY;
@@ -107,6 +168,15 @@ inline bool SweepFloor(float floorY,const Query& q,Contact& out) noexcept {
 inline bool SweepBox(Vec3 obstacleCentre,Vec3 obstacleHalf,const Query& q,Contact& out,float yaw=0,
                      Vec3 origin={},bool solidAtStart=true) noexcept {
     const Vec3 back{0,-yaw,0},turn{0,yaw,0};
+    if(q.overlap) {
+        if(!solidAtStart)return false;
+        Vec3 normal{};
+        const float depth=OverlapDepth(Rotate(q.to-origin,back),Orientation(q.end-turn),q.size,obstacleCentre,
+                                       obstacleHalf,normal);
+        if(!(depth>kTouch))return false;
+        out={0,Rotate(normal,turn),depth};
+        return true;
+    }
     const Vec3 from=Rotate(q.from-origin,back),to=Rotate(q.to-origin,back);
     const Vec3 half=q.Half(yaw),last=q.FinalHalf(yaw);
     const Vec3 relative=from-obstacleCentre,delta=to-from,expanded=obstacleHalf+half;
@@ -155,6 +225,12 @@ struct Body {
     float quiet=0,tipRemaining=0;
     Vec3 tipAxis{},pivotWorld{},pivotArm{};
     std::uint32_t restingOn=0;  // Contact::object of the last supporting floor contact (0: terrain)
+    // Turning under its own weight about the edge or corner it rests on (Topple): a world horizontal axis through
+    // turnPivot, the angular speed about it, how far it may still turn and how far it has. `propped`: the last turn
+    // was stopped almost at once, so this pose leans on something and may sleep.
+    bool turning=false,propped=false;
+    Vec3 turnAxis{},turnPivot{};
+    float turnRate=0,turnLeft=0,turnDone=0;
 };
 inline Vec3 BoxCentre(const Body& b) noexcept { return b.centre+Rotate(b.offset,b.angles); }
 constexpr float kQuarterTurn=1.570796327f;
@@ -227,8 +303,138 @@ bool Move(Body& b,Vec3 dest,Vec3 startAngles,Sweep& sweep,StepResult& result,flo
     return true;
 }
 
+// Angular acceleration of the body turning about `axis` (world, unit) through `pivot` under its own weight; positive
+// when that turn lowers its mass centre. The box's inertia about the axis is taken for a uniform box.
+inline float TurnAcceleration(const Body& b,Vec3 axis,Vec3 pivot) noexcept {
+    const Axes m=Orientation(b.angles);
+    const Vec3 ax[]={m.x,m.y,m.z},r=b.centre-pivot;
+    const float h2[]={b.half.x*b.half.x,b.half.y*b.half.y,b.half.z*b.half.z};
+    float inertia=0;
+    for(int i=0;i<3;++i) {
+        const float c=Dot(ax[i],axis);
+        inertia+=c*c*(h2[(i+1)%3]+h2[(i+2)%3])/3.f;
+    }
+    const float along=Dot(r,axis);
+    inertia+=Dot(r,r)-along*along;
+    return Dot(Cross(r,{0,-14.7f,0}),axis)/(std::max)(0.01f,inertia);
+}
+inline void BeginTurn(Body& b,Vec3 pivot,Vec3 axis,float limit) noexcept {
+    b.turning=true;b.turnPivot=pivot;b.turnAxis=axis;b.turnRate=0;b.turnLeft=limit;b.turnDone=0;
+    b.velocity={};b.spin={};b.quiet=0;
+}
+// Whether something lies right under a point of the support plane.
+template<class Sweep>
+bool Held(Sweep& sweep,Vec3 p) {
+    const Query q{p+Vec3{0,0.05f,0},p-Vec3{0,0.25f,0},{0.01f,0.01f,0.01f},{},{}};
+    Contact c{};
+    return sweep(q,c) && c.normal.y>0.55f;
+}
+constexpr float kFlat=0.05f;   // a face within this of level lies flat (radians)
+
+// A body that has come to rest on its supports stays only if its weight is carried: lying flat with its mass centre
+// over something. Resting on an edge or a corner, it turns about that edge until a face lies flat (or, its weight
+// beyond the edge, falls over it); lying flat with its weight past the rim of what holds it, it turns over the rim.
+// Returns whether it began such a turn. The supports are found through the caller's own sweep: the same building
+// boxes, terrain and other pieces the motion collides with.
+template<class Sweep>
+bool Topple(Body& b,Sweep& sweep) {
+    const Axes m=Orientation(b.angles);
+    const Vec3 ax[]={m.x,m.y,m.z},box=BoxCentre(b);
+    const float h[]={b.half.x,b.half.y,b.half.z};
+    int down=0;
+    for(int i=1;i<3;++i)if(std::fabs(ax[i].y)>std::fabs(ax[down].y))down=i;
+    const Vec3 n=ax[down]*(ax[down].y>0 ? -1.f : 1.f);   // the face turned most nearly downwards, outward normal
+    const Vec3 u=ax[(down+1)%3]*h[(down+1)%3],v=ax[(down+2)%3]*h[(down+2)%3];
+    const Vec3 face=box+n*h[down];
+    const Vec3 corner[]={face-u-v,face-u+v,face+u-v,face+u+v};
+    float low=INFINITY;
+    for(const Vec3& c:corner)low=(std::min)(low,c.y);
+    const float tilt=std::acos(std::clamp(-n.y,-1.f,1.f));
+    if(tilt>kFlat) {
+        Vec3 pivot{};float count=0;
+        for(const Vec3& c:corner)if(c.y<=low+kTouch){pivot=pivot+c;++count;}
+        pivot=pivot*(1.f/count);
+        Vec3 axis=Cross(n,{0,-1,0});   // turning by `tilt` about this lays the face flat
+        axis=axis*(1.f/std::sqrt(Dot(axis,axis)));
+        if(TurnAcceleration(b,axis,pivot)>=0)BeginTurn(b,pivot,axis,tilt);
+        else BeginTurn(b,pivot,axis*-1.f,kQuarterTurn);   // its weight is past that edge: it falls over it
+        return true;
+    }
+    const Vec3 foot{b.centre.x,low,b.centre.z};
+    if(Held(sweep,foot))return false;
+    // Its weight hangs over nothing. Find what does hold it among the face's corners (drawn in a little).
+    Vec3 held{};float count=0,nearest=INFINITY;
+    Vec3 closest{};
+    for(const Vec3& c:corner) {
+        Vec3 p=c+(Vec3{face.x,c.y,face.z}-c)*0.05f;p.y=low;
+        if(!Held(sweep,p))continue;
+        held=held+p;++count;
+        const Vec3 d=p-foot;
+        if(Dot(d,d)<nearest){nearest=Dot(d,d);closest=p;}
+    }
+    if(!count)return false;   // carried somewhere neither under its weight nor at a corner: leave it as it is
+    Vec3 in=held*(1.f/count);in.y=low;
+    if(!Held(sweep,in))in=closest;
+    // The rim lies between the held point and the mass centre; the pivot is taken just past it, over nothing.
+    Vec3 out=foot;
+    for(int i=0;i<12;++i) {
+        const Vec3 mid=(in+out)*0.5f;
+        (Held(sweep,mid) ? in : out)=mid;
+    }
+    const Vec3 d=foot-in;
+    const float reach=std::sqrt(d.x*d.x+d.z*d.z);
+    if(reach<0.05f)return false;
+    Vec3 axis=Vec3{d.z,0,-d.x}*(1.f/reach);   // horizontal, along the rim
+    if(TurnAcceleration(b,axis,out)<0)axis=axis*-1.f;
+    BeginTurn(b,out,axis,kQuarterTurn);
+    return true;
+}
+// One step of a turn. The pose only changes where the turned box cuts into nothing (an overlap query: it touches its
+// support all along); stopped by something, it keeps the last free pose and goes on as a free body with the velocity
+// of the turn, so the contact that stopped it is met (and reported) by the ordinary sweep.
+template<class Sweep>
+void TurnStep(Body& b,Sweep& sweep,float dt) {
+    b.supported=true;b.quiet=0;
+    b.turnRate+=TurnAcceleration(b,b.turnAxis,b.turnPivot)*dt;
+    const auto stop=[&](bool propped) {
+        b.turning=false;b.propped=propped;
+        b.velocity=propped ? Vec3{} : Cross(b.turnAxis*b.turnRate,b.centre-b.turnPivot);
+        b.spin={};
+    };
+    if(!(b.turnRate>0)){stop(true);return;}   // balanced: nothing turns it further
+    const auto free=[&](float angle,Vec3& centre,Vec3& angles) {
+        const Quaternion q=AxisAngle(b.turnAxis,angle);
+        centre=b.turnPivot+Turn(q,b.centre-b.turnPivot);angles=Turned(b.angles,q);
+        const Vec3 at=centre+Rotate(b.offset,angles);
+        Query query{at,at,b.half,angles,angles};query.overlap=true;
+        Contact c{};
+        return !sweep(query,c);
+    };
+    const float want=(std::min)(b.turnRate*dt,b.turnLeft);
+    Vec3 centre,angles;
+    float done=want;
+    if(!free(want,centre,angles)) {
+        float lo=0,hi=want;
+        for(int i=0;i<8;++i) {
+            const float mid=(lo+hi)*0.5f;
+            Vec3 c,a;
+            if(free(mid,c,a))lo=mid;else hi=mid;
+        }
+        done=lo;
+        free(done,centre,angles);
+    }
+    const Vec3 before=b.angles;
+    b.centre=centre;b.angles=angles;
+    b.turnLeft-=done;b.turnDone+=done;
+    if(done<want){stop(b.turnDone<kFlat);return;}
+    if(b.turnLeft<=1.e-5f){stop(false);return;}
+    b.velocity=Cross(b.turnAxis*b.turnRate,b.centre-b.turnPivot);
+    b.spin=(b.angles-before)*(1.f/dt);
+}
+
 template<class Sweep>
 void Tick(Body& b,Sweep& sweep,StepResult& result,float dt) {
+    if(b.turning){TurnStep(b,sweep,dt);return;}
     const Vec3 start=b.angles;
     b.supported=false;
     if(b.pinned) {
@@ -260,10 +466,13 @@ void Tick(Body& b,Sweep& sweep,StepResult& result,float dt) {
         const Vec3 rest=b.velocity*(dt*(1.f-used));
         if(Dot(rest,rest)>1.e-12f)Move(b,b.centre+rest,b.angles,sweep,result,used);
     }
-    // Debris comes to rest at whatever angle it landed; nothing snaps it to the building's axes.
-    if(b.supported && !b.pinned && Dot(b.velocity,b.velocity)<0.04f && Dot(b.spin,b.spin)<0.04f)
+    // Debris comes to rest at whatever angle its supports hold it; nothing snaps it to the building's axes. Once,
+    // as it comes to rest, its weight is checked against what carries it (Topple): an edge alone does not.
+    if(!(b.supported && !b.pinned && Dot(b.velocity,b.velocity)<0.04f && Dot(b.spin,b.spin)<0.04f)) {
+        b.quiet=0;b.propped=false;
+    } else if(b.quiet>0 || b.propped || !Topple(b,sweep)) {
         b.quiet+=dt;
-    else b.quiet=0;
+    }
     if(b.quiet>=kSettleSeconds) {
         b.sleeping=true;b.velocity={};b.spin={};b.pending=0;
     }
@@ -288,7 +497,9 @@ StepResult Step(Body& b,float dt,int& stepBudget,Sweep&& sweep,int stride=1) {
     return result;
 }
 
-inline void Wake(Body& b) noexcept { b.sleeping=false;b.quiet=0; }
+inline void Wake(Body& b) noexcept { b.sleeping=false;b.quiet=0;b.propped=false; }
+// Its supports changed under it (a split, a push, a removed pivot): any turn about them ends here.
+inline void Unpin(Body& b) noexcept { b.pinned=false;b.tipRemaining=0;b.turning=false;b.propped=false; }
 
 // A sleeping body records the Contact::object it rests on. When that support moves, splits or disappears,
 // wake every sleeping body resting on it, then everything resting on those (key(item): the object id the

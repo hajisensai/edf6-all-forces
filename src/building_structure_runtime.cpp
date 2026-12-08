@@ -536,8 +536,10 @@ void __fastcall PartHit(Byte* object,Hit* hit,Byte* part,bool cascade,bool final
             if(!indep && !(weapon && (flags&4u))) {
                 firing->Charge();
                 if(!reinterpret_cast<Decision>(image+kDecision)(object,hit->damage)) {
-                    if(Cfg().debug)Log("BUILDING HOLD record=%u part=%zu damage=%.0f hp=%.0f/%.0f",firing->Record(),k,amount,
-                                       At<float>(object,0x19c),At<float>(object,0x198));
+                    // Contacts without damage (bodies brushing the wall, zero-damage hits) are held silently.
+                    if(Cfg().debug && amount>0)
+                        Log("BUILDING HOLD record=%u part=%zu damage=%.0f hp=%.0f/%.0f",firing->Record(),k,amount,
+                            At<float>(object,0x19c),At<float>(object,0x198));
                     return;
                 }
             }

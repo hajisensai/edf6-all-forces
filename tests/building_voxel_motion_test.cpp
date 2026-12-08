@@ -256,14 +256,19 @@ void RestingWake() {
     Check(landed,"A reaches the floor within 0.5 s of its support going");
 }
 
-// A slab that came down tilted sleeps at its own angle, on the floor and against a wall.
+// A slab that comes down on one edge does not stay balanced on it: it turns about that edge until a face lies flat,
+// at its own yaw (nothing snaps it to the building's axes). Leaning on a wall it stays leaning.
 void SlantedRest() {
-    Body slab=Detach({0,1.2f,0},{1.5f,0.1f,0.8f},{},0,21);
+    Body slab=Detach({0,1.2f,0},{1.5f,0.1f,0.8f},{},0.3f,21);
     slab.spin={};slab.angles.z=0.5f;
+    const Vec3 lowEdge=BoxCentre(slab)+Rotate({-1.5f,-0.1f,0},slab.angles);
     Settle(slab,Floor);
-    Check(slab.sleeping && Near(slab.angles.z,0.5f,0.02f) && Near(Bottom(slab),0,0.01f),
-          "a slanted slab falls asleep at its own angle on the floor");
-    Check(std::fabs(std::remainder(slab.angles.z,kQuarterTurn))>0.3f,"the sleeping angle is not a quarter turn");
+    const Vec3 edgeNow=BoxCentre(slab)+Rotate({-1.5f,-0.1f,0},slab.angles);
+    Check(slab.sleeping && Near(slab.angles.z,0,0.01f) && Near(slab.angles.x,0,0.01f) && Near(Bottom(slab),0,0.01f),
+          "a slab landing on its edge turns down flat onto its face");
+    Check(Near(slab.angles.y,0.3f,0.01f),"turning flat keeps the slab's own yaw");
+    Check(std::fabs(edgeNow.x-lowEdge.x)<0.3f && std::fabs(edgeNow.z-lowEdge.z)<0.3f,
+          "the slab turns about the edge it landed on, not about its middle");
 
     Body leaning=Detach({0.1f,1.2f,0},{1.5f,0.1f,0.8f},{0.5f,0,0},0,22);
     leaning.spin={};leaning.angles.z=0.5f;
@@ -273,9 +278,84 @@ void SlantedRest() {
         return Earliest(found,out,SweepBox({2,2,0},{0.5f,2,2},q,c),c,5);
     };
     const int frames=Settle(leaning,room);
-    Check(leaning.sleeping && frames<600 && Near(leaning.angles.z,0.5f,0.02f) &&
-          BoxCentre(leaning).x+Extent(leaning.half,leaning.angles).x<=1.51f,
-          "a slab leaning against a wall falls asleep without snapping flat");
+    Check(leaning.sleeping && frames<600 && leaning.angles.z>0.4f &&
+          BoxCentre(leaning).x+Extent(leaning.half,leaning.angles).x<=1.5f+kTouch+0.001f,
+          "a slab leaning against a wall falls asleep leaning, not flat and not in the wall");
+}
+
+// NW_DANTI01 record 13 (run3 of the live collapse test, BuildingCollapseMode=rigid): with the middle storey (part 3)
+// shot away, the top storey and roof (parts 4 and 5) fell, tumbled 0.55 rad and slept on one bottom edge on the
+// ground-floor block (part 1, top at 8.10), the other edge 5.4 m above it: "BUILDING CONTACT record=13 parts=2
+// speed=0.00 height=13.33 pitch=0.55 asleep=1 on=00000002". The DSTR boxes, placement and seed are the real ones.
+void HangingStorey() {
+    const float yaw=1.5707963f;
+    const Vec3 place{437.179f,0,183.010f};
+    struct Part { Vec3 lo,hi; };
+    const Part standing[]={{{-5.5f,-4,-5.5f},{5.5f,0.12f,8.69f}},{{-5.25f,0.1f,-5.25f},{5.19f,8.1f,5.25f}},
+                           {{-4.12f,0.1f,1.38f},{2.12f,3.1f,3.88f}}};
+    const Vec3 lo{-5.25f,12.09f,-5.19f},hi{5.25f,16.72f,5.19f},mass{0.126f,15.18f,0.198f};
+    auto world=[&](const Query& q,Contact& out) {
+        bool found=SweepFloor(0,q,out);
+        for(std::uint32_t k=0;k<3;++k) {
+            Contact c{};
+            const auto& p=standing[k];
+            found=Earliest(found,out,SweepBox((p.lo+p.hi)*0.5f,(p.hi-p.lo)*0.5f,q,c,yaw,place),c,k+1);
+        }
+        return found;
+    };
+    Body top=Detach(place+Rotate(mass,{0,yaw,0}),(hi-lo)*0.5f,{},yaw,13+4,{},(hi+lo)*0.5f-mass);
+    Check(Near(top.spin.x,0.8f,0.01f),"the test group tumbles as the live one did");
+    Settle(top,world);
+    const Axes m=Orientation(top.angles);
+    Check(top.sleeping && top.restingOn==2 && std::fabs(m.y.y)>0.999f,
+          "the fallen top storey lies flat on the ground-floor block");
+    Check(Near(Bottom(top),8.1f,0.03f),"its bottom rests on the block's top, not on one edge above it");
+}
+
+// A slab landing flat with its weight past the rim of what it hit turns over the rim and comes down beside it.
+void OverTheRim() {
+    auto world=[](const Query& q,Contact& out) {
+        Contact c{};
+        bool found=Floor(q,out);
+        return Earliest(found,out,SweepBox({0,1,0},{2,1,2},q,c),c,6);
+    };
+    Body slab=Detach({2.6f,2.5f,0},{1.5f,0.2f,1},{},0,5);
+    slab.spin={};
+    Settle(slab,world);
+    Check(slab.sleeping && Near(Bottom(slab),0,0.05f),"a slab hanging over a ledge tips off it to the floor");
+    Check(!(slab.restingOn==6 && slab.centre.y>2.f),"it is not left lying on the ledge with its weight over nothing");
+    Body held=Detach({1.f,2.5f,0},{1.5f,0.2f,1},{},0,5);
+    held.spin={};
+    Settle(held,world);
+    Check(held.sleeping && Near(Bottom(held),2,0.01f) && held.restingOn==6 && Near(held.centre.x,1.f,0.01f),
+          "a slab with its weight over the ledge stays where it landed");
+}
+
+// The turned box's angles: back to the same axes, nearest the old angles, also straight up and down.
+void TurnedAngles() {
+    const Vec3 cases[]={{0.3f,1.2f,-0.4f},{2.9f,-3.f,1.4f},{0.f,7.f,1.5707963f},{0.4f,-1.f,-1.5707963f},{-0.2f,0.5f,2.5f}};
+    bool same=true,near=true;
+    for(const Vec3& a:cases) {
+        const Axes m=Orientation(a),back=Orientation(AnglesOf(m,a));
+        same=same && Near(m.x,back.x,1e-3f) && Near(m.y,back.y,1e-3f) && Near(m.z,back.z,1e-3f);
+        const Vec3 b=AnglesOf(m,a);
+        near=near && Dot(b-a,b-a)<0.01f;
+    }
+    Check(same,"angles taken back from turned axes give the same axes");
+    Check(near,"angles taken back stay continuous with the body's old angles");
+    const Vec3 a{0.1f,0.4f,0.2f};
+    const Quaternion q=AxisAngle({0,0,1},0.3f);
+    const Axes turned=Orientation(Turned(a,q)),m=Orientation(a);
+    Check(Near(turned.y,Turn(q,m.y),1e-4f),"a turn about a world axis turns every body axis");
+    Vec3 normal{};
+    Check(OverlapDepth({0,1.01f,0},Orientation({}),{1,1,1},{0,-1,0},{2,1,2},normal)<0,"boxes apart do not overlap");
+    Check(OverlapDepth({1.4f,1.2f,0},Orientation({0,0,0.7f}),{1,1,1},{0,-1,0},{2,1,2},normal)>0.1f && normal.y>0.5f,
+          "a turned box cut into another overlaps it, pushed out upwards");
+    // Its world bounds reach under the top edge at (2,0); its slanted face passes above it.
+    const Vec3 beside{3.2f,0.3f,0},quarter{0,0,0.7853982f};
+    Check(beside.x-Extent({1,1,1},quarter).x<2 && beside.y-Extent({1,1,1},quarter).y<0 &&
+          OverlapDepth(beside,Orientation(quarter),{1,1,1},{0,-1,0},{2,1,2},normal)<0,
+          "a turned box beside a box's top edge does not overlap it, though its bounds do");
 }
 
 void VisualContacts() {
@@ -367,6 +447,9 @@ int main() {
     YawedColumn();
     RestingWake();
     SlantedRest();
+    HangingStorey();
+    OverTheRim();
+    TurnedAngles();
     VisualContacts();
     Budget();
     FrameBudget();

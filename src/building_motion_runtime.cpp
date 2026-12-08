@@ -258,7 +258,7 @@ void Recenter(Island& island,const Delta& current) {
     const Vec3 next=current.Point(island.origin);
     island.motion.velocity=island.motion.velocity+Cross(Rotate(island.motion.spin,{0,island.yaw,0}),next-island.motion.centre);
     island.motion.centre=next;island.motion.half=(hi-lo)*0.5f;island.motion.offset=(hi+lo)*0.5f-local;
-    island.motion.sleeping=false;island.motion.pinned=false;
+    island.motion.sleeping=false;Unpin(island.motion);
     island.motion.quiet=0;island.stepsSinceSync=6;
 }
 void SplitRemaining(Island& group,std::vector<Island>& extra) {
@@ -350,8 +350,12 @@ void ForgetBuildingPart(const unsigned char* object,std::uint32_t ordinal) noexc
             RetireVisual(*it);island.parts.erase(it);removed=true;break;
         }
         auto& boxes=island.obstacles;
-        if(island.motion.pinned)for(const auto& b:boxes)
-            if(b.ordinal==ordinal && CarriesPivot(b,BuildingFrame(island,island.motion.pivotWorld)))island.motion.pinned=false;
+        // A ledge or edge the island is turning about is gone: it falls free from here.
+        const auto& m=island.motion;
+        if(m.pinned || m.turning)for(const auto& b:boxes)
+            if(b.ordinal==ordinal && CarriesPivot(b,BuildingFrame(island,m.pinned ? m.pivotWorld : m.turnPivot))) {
+                Unpin(island.motion);break;
+            }
         boxes.erase(std::remove_if(boxes.begin(),boxes.end(),[&](const Box& b){return b.ordinal==ordinal;}),boxes.end());
         if(removed)SplitRemaining(island,parts);
     }
@@ -800,7 +804,7 @@ void BuildingMotionTick() noexcept {
     });
     for(size_t k=0;k<islands.size();++k)if(Dot(momentum[k],momentum[k])>0.0001f) {
         islands[k].motion.velocity=islands[k].motion.velocity+momentum[k];
-        islands[k].motion.quiet=0;WakeIsland(islands[k]);
+        islands[k].motion.quiet=0;islands[k].motion.turning=false;WakeIsland(islands[k]);
     }
     static ULONGLONG budgetLogMs=0;
     if(Cfg().debug && budget<=0 && now-budgetLogMs>=1000) {
