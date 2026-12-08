@@ -2756,12 +2756,14 @@ set_target_properties(crash_flush_peer PROPERTIES OUTPUT_NAME EDF6AutoTurret
                       ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/crash_flush_peer")
 add_executable(crash_dump_test tests/crash_dump_test.cpp)
 target_include_directories(crash_dump_test PRIVATE common)
-target_compile_definitions(crash_dump_test PRIVATE "CRASH_PEER_DLL=L\"$<TARGET_FILE:crash_flush_peer>\"")
 add_dependencies(crash_dump_test crash_flush_peer)
 target_compile_options(crash_dump_test PRIVATE /W4 /WX /utf-8 /permissive-)
 target_link_libraries(crash_dump_test PRIVATE dbghelp edf6common)   # crash_dump.cpp's redirect: edf::PatchCode
 add_test(NAME crash_dump COMMAND crash_dump_test)
 set_tests_properties(crash_dump game_lease PROPERTIES TIMEOUT 1500)
+# The peer's path comes in at run time, not as a define: sccache hashes paths under the worktree relative to it
+# (tools/cc_launcher.py), so a define holding this worktree's absolute path would replay another worktree's object.
+set_tests_properties(crash_dump PROPERTIES ENVIRONMENT "EDF6_CRASH_PEER_DLL=$<TARGET_FILE:crash_flush_peer>")
 # It crashes in the exe's own CRT too: the static one, the plugins' (cmake/toolcrt.cmake).
 set_target_properties(crash_dump_test PROPERTIES EDF6_STATIC_CRT ON)
 add_dependencies(offline_checks crash_dump_test)

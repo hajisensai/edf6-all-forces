@@ -135,7 +135,7 @@ DWORD WINAPI Handled(void*) {
     __try { *reinterpret_cast<volatile int*>(static_cast<std::uintptr_t>(0x10))=1; } __except(EXCEPTION_EXECUTE_HANDLER) {}
     return 0;
 }
-// The stand-in EDF6AutoTurret.dll (CRASH_PEER_DLL, CMakeLists.txt): lines buffered there just before the crash.
+// The stand-in EDF6AutoTurret.dll (EDF6_CRASH_PEER_DLL, CMakeLists.txt): lines buffered there just before the crash.
 using PeerLineFn=void(__cdecl*)(const char*);
 using PeerStartFn=void(__cdecl*)(const wchar_t*);
 using PeerLockFn=void(__cdecl*)();
@@ -143,7 +143,10 @@ PeerLineFn peerLine=nullptr;
 PeerLockFn peerLock=nullptr;
 bool peerLocked=false;
 bool LoadPeer(const wchar_t* dir) noexcept {
-    const HMODULE peer=LoadLibraryW(CRASH_PEER_DLL);
+    wchar_t peerPath[MAX_PATH];   // EDF6_CRASH_PEER_DLL: set by ctest (CMakeLists.txt), inherited by every child
+    const DWORD n=GetEnvironmentVariableW(L"EDF6_CRASH_PEER_DLL",peerPath,MAX_PATH);
+    if(!n || n>=MAX_PATH)return false;
+    const HMODULE peer=LoadLibraryW(peerPath);
     if(!peer)return false;
     peerLine=reinterpret_cast<PeerLineFn>(GetProcAddress(peer,"PeerLine"));
     peerLock=reinterpret_cast<PeerLockFn>(GetProcAddress(peer,"PeerLock"));
