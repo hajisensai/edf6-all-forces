@@ -133,6 +133,21 @@ class Store(unittest.TestCase):
             Site.store[part] = b'x' * 10      # a torn part: a miss
             self.assertIsNone(prebuilt.fetch('jets', '7' * 64))
 
+    def test_parts_seeded_bigger_still_read(self):
+        import os
+        big = {'OBJECT/BIG.MRAB': os.urandom(5000)}
+        with site():
+            with patch.object(prebuilt, 'PART', 2000):   # seeded when parts were bigger
+                self.assertTrue(prebuilt.upload('jets', '6' * 64, big))
+            with patch.object(prebuilt, 'PART', 1000):
+                self.assertEqual(prebuilt.fetch('jets', '6' * 64), big)
+
+    def test_what_players_refuse_is_not_uploaded(self):
+        with site():
+            files = {'Plugins/EDF6VehicleCrew_doll/a.wav': b'w', 'OBJECT/A.MRAB': b'a'}
+            self.assertIsNone(prebuilt.upload('dolls', '5' * 64, files))
+            self.assertEqual(Site.store, {})
+
     def test_dropped_connection_is_asked_again(self):
         import ssl
         import urllib.error

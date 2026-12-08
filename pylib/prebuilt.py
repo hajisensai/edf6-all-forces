@@ -271,7 +271,7 @@ def _get(url: str, limit: int = INDEX_MAX, method: str = 'GET') -> bytes | None:
 
 
 def _part(digest: str) -> bytes:
-    body = _get(blob_url(digest), PART)
+    body = _get(blob_url(digest), BODY_MAX)   # the uploader picks the part size (PART now, more when it was seeded)
     if body is None or hashlib.sha256(body).hexdigest() != digest:
         raise Bad(f'part {digest[:12]} missing or not its bytes')
     return body
@@ -283,7 +283,17 @@ def blob(digest: str, size: int, parts: tuple = ()) -> bytes:
     refused, not held in memory)."""
     if not 0 <= size <= FILE_MAX:
         raise Bad(f'blob {digest[:12]}: size {size}')
-    body = b''.join(_part(p) for p in parts) if parts else _get(blob_url(digest), BODY_MAX)
+    if parts:
+        pieces: list[bytes] = []
+        total = 0
+        for p in parts:
+            pieces.append(_part(p))
+            total += len(pieces[-1])
+            if total > FILE_MAX:
+                raise Bad(f'blob {digest[:12]}: parts over {FILE_MAX} bytes')
+        body = b''.join(pieces)
+    else:
+        body = _get(blob_url(digest), BODY_MAX)
     if body is None:
         raise Bad(f'blob {digest[:12]} missing')
     try:
@@ -346,13 +356,18 @@ def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | 
     """Put the group's files under `k` (a developer account: testhub.hub_for_dev): each file the site lacks, then
     the index (last: a key is there only once all its files are; `extra`: more of the index's fields). True when the
     site holds them, None when they are not stored by design (no files, a file over FILE_MAX compressed: the players generate
-    them), False when the upload failed. `empty`: an index without files is uploaded too (a map result that changes
+    them, a path the players refuse), False when the upload failed. `empty`: an index without files is uploaded too (a map result that changes
     no file)."""
     import testhub
     hub = testhub.hub_for_dev()
     value = {**index(group, files), **(extra or {})}
     if not files and not empty:
         print(f'  [prebuilt] {group}: no files, nothing uploaded', flush=True)
+        return None
+    try:   # what the players would refuse (a path they do not write) is left to them to generate
+        check_index(group, value, empty)
+    except Bad as e:
+        print(f'  [prebuilt] {group}: {e}: the group is not stored', flush=True)
         return None
     sent = 0
 
