@@ -224,7 +224,7 @@ struct Event {
     std::vector<std::uint8_t> present;
     std::shared_ptr<const terraindig::Destruct> map;
     Vec3 velocity{};   // what an impact gives the groups it releases
-    bool initialized=false,partial=false,changed=false,dirty=false;
+    bool initialized=false,partial=false,changed=false,dirty=false,charged=false;
 
     // localWeapon: only a hit the plugin itself breaks parts for (a weapon's or a forced building break).
     // The binding itself does not depend on the hit: a managed building's parts are ours for every damage.
@@ -429,6 +429,30 @@ struct Event {
             if(present[k] && !model->VisualOnly(k) && !BuildingPartMoving(object,k))return true;
         return false;
     }
+    // 0x1267A0's charge, once per hit: HP (+0x19C) less the damage, within [0, +0x198], for a hit with flag 0x01 or a
+    // structure type (+0x1C8) in the native's mask 0x74; other hits leave it.
+    void Charge() {
+        if(charged)return;
+        charged=true;
+        const auto* type=At<const unsigned*>(object,0x1c8);
+        const unsigned flags=At<unsigned short>(gdi,0x60);
+        if(!(flags&1u) && !(Readable(type,4) && ((1u<<(*type&31u))&0x74u)))return;
+        const float hp=At<float>(object,0x19c),amount=At<float>(gdi,0x50);
+        if(!std::isfinite(amount))return;
+        Put<float>(object,0x19c,(std::min)((std::max)(hp-amount,0.f),At<float>(object,0x198)));
+    }
+    // 0x127710 refuses every later hit at zero HP. A building the hit left standing keeps the durability of its
+    // surviving mass, so the next hit is weighed again.
+    void KeepDurability() {
+        if(!model || At<Byte>(object,0x188) || At<float>(object,0x19c)>0 || !Standing())return;
+        float whole=0,left=0;
+        for(unsigned k=0;k<present.size();++k){
+            if(model->VisualOnly(k))continue;
+            whole+=model->parts[k].mass;
+            if(present[k] && !BuildingPartMoving(object,k))left+=model->parts[k].mass;
+        }
+        if(whole>0)Put<float>(object,0x19c,(std::max)(0.001f,At<float>(object,0x198)*left/whole));
+    }
 };
 thread_local Event* firing=nullptr;
 thread_local Byte* finishing=nullptr;
@@ -483,7 +507,10 @@ void __fastcall DamageHook(Byte* object,Byte* damage) {
     Event* outer=firing;
     firing=&e;
     reinterpret_cast<Damage>(image+kDamage)(object,damage);
-    if(e.initialized)FinishEvent(e);
+    if(e.initialized) {
+        FinishEvent(e);
+        e.KeepDurability();
+    }
     firing=outer;
 }
 
@@ -503,7 +530,17 @@ void __fastcall PartHit(Byte* object,Hit* hit,Byte* part,bool cascade,bool final
             // or passing the building's native durability decision, preventing weak hits from punching open a roof cap.
             // Splitting the fixed shapes must not confer the standalone ornament's ordinary-bullet break behaviour on a
             // wall that belonged to the root either.
-            if(!indep && !(weapon && (flags&4u)) && !reinterpret_cast<Decision>(image+kDecision)(object,hit->damage))return;
+            // The durability is the native one: this loop (0x142E70 with slot 16 true) runs instead of 0x1267A0, which
+            // charges the damage to the HP before it asks 0x126EF0; a split building's hits never touch the root
+            // record, so without the charge here the HP never falls and no ordinary weapon breaks a wall or a floor.
+            if(!indep && !(weapon && (flags&4u))) {
+                firing->Charge();
+                if(!reinterpret_cast<Decision>(image+kDecision)(object,hit->damage)) {
+                    if(Cfg().debug)Log("BUILDING HOLD record=%u part=%zu damage=%.0f hp=%.0f/%.0f",firing->Record(),k,amount,
+                                       At<float>(object,0x19c),At<float>(object,0x198));
+                    return;
+                }
+            }
             firing->Remove(k,*hit);
             return;
         }
@@ -549,17 +586,7 @@ bool __fastcall RootDecision(Byte* object,Byte* gdi) {
     for(auto k:struck)e.Remove(k,hit);
     e.Settle();
     const bool standing=e.Standing();
-    if(standing && At<float>(object,0x19c)<=0) {
-        // 0x127710 rejects the next hit at zero HP. Retain the durability of the
-        // surviving mass while a partial root hit leaves the structure in play.
-        float whole=0,left=0;
-        for(unsigned k=0;k<e.present.size();++k){
-            if(e.model->VisualOnly(k))continue;
-            whole+=e.model->parts[k].mass;
-            if(e.present[k] && !BuildingPartMoving(object,k))left+=e.model->parts[k].mass;
-        }
-        Put<float>(object,0x19c,(std::max)(0.001f,At<float>(object,0x198)*left/whole));
-    }
+    e.KeepDurability();
     e.partial=true;  // The original slot 14's all-mesh job has already been resolved above.
     if(!standing){RootOnly(object,gdi);e.Publish(buildingnet::kFoundation,hit);}
     return !standing;

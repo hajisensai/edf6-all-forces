@@ -110,6 +110,19 @@ assert data(LOOKUP, 0x3C) == bytes.fromhex(
     'rec+0x110 null: +0xC0; byte 1: +0x240; 3: +0x180; else +0xC0'
 assert data(0x142F11, 5)[0] == 0xE8 and call_at(0x142F11) == 0x170B50, 'the body hit reads the slot (0x170B62)'
 
+# --- The durability of a split building (the gate in PartHit): 0x142E70 asks slot 16 (0x1432A0: the hit misses the
+# root record preload+0x300) and then walks the part records instead of jumping to 0x1267A0, the only place the hit is
+# charged to the HP before 0x126EF0 weighs it. A split building's hits do not reach the root, so the plugin charges it.
+VT = 0x176B818
+assert struct.unpack_from('<Q', pe.get_memory_mapped_image(), VT + 8 * 16)[0] - pe.OPTIONAL_HEADER.ImageBase == 0x1432A0
+assert data(0x142E8A, 8) == bytes.fromhex('ff9080000000' '84c0') and data(0x142E92, 2) == bytes.fromhex('0f84')
+assert data(0x142F7C, 1) == b'\xe9' and 0x142F7C + 5 + struct.unpack('<i', data(0x142F7D, 4))[0] == 0x1267A0
+assert data(0x1268C1, 4) == bytes.fromhex('f6456001'), 'flag 0x01 charges'
+assert data(0x1268D1, 21) == bytes.fromhex('488b87c8010000' '8b08' 'b801000000' 'd3e0' '83e074' '84c0'), 'or type mask 0x74'
+assert data(0x1268F5, 39) == bytes.fromhex('f30f10bf9c010000' '0f57c0' '0f28f7' 'f30f5c7550' 'f30f5ff0' 'f30f5db798010000'
+                                           'f30f11b79c010000'), 'HP = min(max(HP - damage, 0), +0x198)'
+assert call_at(0x126922) == 0x126EF0, 'then the decision'
+
 # --- The plugin
 rt = (ROOT / 'src' / 'building_structure_runtime.cpp').read_text(encoding='utf-8')
 for at, target, hook in ((0x157686, 0x151460, 'PreloadBodyModes'), (0x15797A, 0x156e40, 'PreloadBuildRecords'),
@@ -120,6 +133,10 @@ for hook, phase in (('PreloadBodyModes', 'kRecords'), ('PreloadBuildRecords', 'k
                     ('PreloadRegisterGroups', 'kBuilt')):
     body = re.search(rf'__fastcall {hook}\(.*?\n\}}', rt, re.S).group(0)
     assert f'PreloadPhase::{phase}' in body, hook
+hit = re.search(r'void __fastcall PartHit\(.*?\n\}', rt, re.S).group(0)
+assert hit.index('firing->Charge();') < hit.index('image+kDecision'), 'PartHit charges the HP before it asks 0x126EF0'
+charge = re.search(r'void Charge\(\) \{(.*?)\n    \}', rt, re.S).group(1)
+assert '0x74u' in charge and 'flags&1u' in charge and '0x19c' in charge and '0x198' in charge, charge
 data_h = (ROOT / 'src' / 'building_structure_data.h').read_text(encoding='utf-8')
 assert re.search(r'return phase==PreloadPhase::kLayers \? authored : BodyMode\(authored,separate\);', data_h)
 print('building preload audit: records filed by the byte at 0x158D40 (1 +0x240, 3 +0x180, else +0xC0), layers read '
