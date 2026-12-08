@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <initializer_list>
 
 namespace crew::gpufx {
@@ -37,7 +38,8 @@ inline float ShotPower(float blast,float damage,float speed,bool vehicle,bool& l
 struct LayerDescs {
     int flash=-1,ring=-1,groundDust=-1,muzzleSmoke=-1;
     int fireball=-1,dirt=-1,black=-1,debris=-1,residual=-1,bigDust=-1;
-    bool Ready() const noexcept { return flash>=0 && bigDust>=0; }
+    int collapseDust=-1,collapsePlume=-1,chips=-1,crackPuff=-1;   // a building's collapse (CollapseEvent)
+    bool Ready() const noexcept { return flash>=0 && bigDust>=0 && collapseDust>=0 && collapsePlume>=0 && chips>=0 && crackPuff>=0; }
 };
 
 namespace layers_detail {
@@ -121,6 +123,34 @@ LayerDescs RegisterLayers(Pool<N>& pool) noexcept {
         d.drag=0.8f;d.buoyancy=0.2f;d.windFollow=1.0f;d.spin=0.15f;d.soft=3.0f;
         l.bigDust=pool.Register(d);
     }
+    {   // collapse dust: pale concrete grey-beige, rolling along the ground, 12-20 s
+        Desc d{};d.lifeMin=12.0f;d.lifeMax=20.0f;d.sizeMin=0.8f;d.sizeMax=1.2f;
+        d.size=Keys({{0.0f,0.7f},{0.15f,1.8f},{1.0f,3.2f}});d.alpha=Keys({{0.0f,0.0f},{0.03f,0.6f},{0.4f,0.4f},{1.0f,0.0f}});
+        Rgb(d.color0,0.52f,0.5f,0.46f);Rgb(d.color1,0.7f,0.69f,0.66f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
+        d.drag=0.85f;d.buoyancy=0.05f;d.windFollow=1.0f;d.spin=0.2f;d.soft=3.0f;
+        l.collapseDust=pool.Register(d);
+    }
+    {   // the plume the falling mass sweeps up: a rising powder column
+        Desc d{};d.lifeMin=8.0f;d.lifeMax=14.0f;d.sizeMin=0.7f;d.sizeMax=1.0f;
+        d.size=Keys({{0.0f,0.6f},{0.2f,1.6f},{1.0f,3.4f}});d.alpha=Keys({{0.0f,0.0f},{0.04f,0.55f},{0.5f,0.35f},{1.0f,0.0f}});
+        Rgb(d.color0,0.5f,0.48f,0.44f);Rgb(d.color1,0.68f,0.67f,0.64f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
+        d.drag=0.8f;d.buoyancy=0.3f;d.windFollow=1.0f;d.spin=0.25f;d.soft=3.0f;
+        l.collapsePlume=pool.Register(d);
+    }
+    {   // concrete chips: light grey bits on ballistic arcs
+        Desc d{};d.lifeMin=1.2f;d.lifeMax=2.6f;d.sizeMin=0.1f;d.sizeMax=0.22f;
+        d.alpha=Keys({{0.0f,1.0f},{0.8f,1.0f},{1.0f,0.0f}});
+        Rgb(d.color0,0.62f,0.61f,0.58f);Rgb(d.color1,0.62f,0.61f,0.58f);
+        d.drag=0.08f;d.buoyancy=-9.8f;d.windFollow=0.0f;d.spin=6.0f;d.soft=0.2f;
+        l.chips=pool.Register(d);
+    }
+    {   // a crack's quick puff: small, fast, gone in 0.6-1.2 s
+        Desc d{};d.lifeMin=0.6f;d.lifeMax=1.2f;d.sizeMin=0.5f;d.sizeMax=0.8f;
+        d.size=Keys({{0.0f,0.6f},{1.0f,1.8f}});d.alpha=Keys({{0.0f,0.0f},{0.1f,0.6f},{1.0f,0.0f}});
+        Rgb(d.color0,0.6f,0.58f,0.54f);Rgb(d.color1,0.72f,0.7f,0.67f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
+        d.drag=0.9f;d.buoyancy=0.1f;d.windFollow=0.5f;d.spin=0.5f;d.soft=1.0f;
+        l.crackPuff=pool.Register(d);
+    }
     return l;
 }
 
@@ -135,6 +165,17 @@ struct ShotEvent {
 struct BlastEvent {
     float pos[3];
     float radius=5.0f;   // m (ExplosionRadius / ExplosionBigRadius from the stock call's size)
+};
+
+// A building's collapse, one event per stage of a part (the caller limits the rate per building).
+enum class CollapseKind : int { crack=0, release=1, impact=2, settle=3 };
+struct CollapseEvent {
+    float pos[3];                  // the part's centre (impact / settle: where it meets the ground)
+    CollapseKind kind=CollapseKind::release;
+    float mass=1000.0f;            // kg
+    float footprint[2]{4.0f,4.0f}; // m, the part's width and depth
+    float speed=0.0f;              // m/s: the fall speed (impact: the speed it lands at)
+    float yaw=0.0f;                // rad about +Y
 };
 
 // The two stock blast calls' size units differ, so a hook turns its size back into the radius first:
@@ -180,6 +221,26 @@ inline BlastCounts CountBlast(const BlastEvent& e,float lod) noexcept {
     // Stock fireball is restored (clamped to ~4 s in gpufx.cpp, rendered on GPU via GpuFxNative), so synthetic fireball=0.
     c.fireball=0;c.dirt=n(14.0f*k,2);c.black=n(10.0f*k,2);c.debris=n(16.0f*k,0);c.residual=n(6.0f*k,1);
     c.bigDust=r>=kHeavyBlast ? n(12.0f*k,3) : 0;
+    return c;
+}
+
+struct CollapseCounts { int dust,plume,chips,crack; };
+// Counts ~ sqrt(mass/1000) * sqrt(speed) * lod. Mass and speed are clamped, so a huge slab is a big burst, not a flood.
+// A far or crowded event gets fewer, bigger puffs (LodGrow), never none while lod > 0.
+inline CollapseCounts CountCollapse(const CollapseEvent& e,float lod) noexcept {
+    CollapseCounts c{0,0,0,0};
+    if(!(e.mass>0.0f) || !std::isfinite(e.mass) || !(lod>0.0f))return c;
+    const float sp=std::isfinite(e.speed) ? (std::max)(e.speed,0.0f) : 0.0f;
+    const float m=std::clamp(std::sqrt(e.mass/1000.0f),0.3f,4.0f);
+    const float v=std::clamp(std::sqrt(sp),0.6f,3.0f);
+    const float k=m*v*std::clamp(lod,0.0f,1.0f);
+    auto n=[](float x,int least){return (std::max)(least,static_cast<int>(x+0.5f));};
+    switch(e.kind) {
+    case CollapseKind::crack:   c.crack=n(5.0f*k,1);c.chips=n(1.5f*k,0);break;
+    case CollapseKind::release: c.dust=n(3.0f*k,1);c.plume=n(2.0f*k,1);c.chips=n(3.0f*k,0);c.crack=n(2.0f*k,0);break;
+    case CollapseKind::impact:  c.dust=n(8.0f*k,2);c.plume=n(5.0f*k,1);c.chips=n(8.0f*k,1);break;
+    case CollapseKind::settle:  c.dust=n(2.0f*k,1);break;
+    }
     return c;
 }
 
@@ -301,6 +362,59 @@ int SpawnBlast(Pool<N>& pool,const LayerDescs& l,Rng& rng,const BlastEvent& e,fl
     }
     return made;
 }
+
+// A collapse event's layers into the pool; returns the particles spawned. Puffs are sized by the footprint's square
+// root (BlastScale), so a wide slab is a wide low cloud, not a wall.
+template<int N>
+int SpawnCollapse(Pool<N>& pool,const LayerDescs& l,Rng& rng,const CollapseEvent& e,float lod) noexcept {
+    const CollapseCounts c=CountCollapse(e,lod);
+    const float g=LodGrow(lod);
+    const float fx=std::clamp(std::isfinite(e.footprint[0]) ? e.footprint[0] : 4.0f,0.5f,200.0f);
+    const float fz=std::clamp(std::isfinite(e.footprint[1]) ? e.footprint[1] : 4.0f,0.5f,200.0f);
+    const float s=BlastScale(std::clamp(0.35f*std::sqrt(fx*fz),1.0f,40.0f));
+    const float sp=std::clamp(std::sqrt(std::isfinite(e.speed) ? (std::max)(e.speed,0.0f) : 0.0f),0.6f,3.0f);
+    const float yaw=std::isfinite(e.yaw) ? e.yaw : 0.0f;
+    const float cy=std::cos(yaw),sy=std::sin(yaw);
+    int made=0;
+    // A point inside the footprint (yaw-rotated), lifted by `lift`; `edge` scales how far toward the rim.
+    auto at=[&](float edge,float lift,float* p){
+        const float u=rng.Range(-0.5f,0.5f)*fx*edge,w=rng.Range(-0.5f,0.5f)*fz*edge;
+        p[0]=e.pos[0]+u*cy+w*sy;p[1]=e.pos[1]+lift;p[2]=e.pos[2]-u*sy+w*cy;
+    };
+    float p[3];
+    for(int i=0;i<c.crack;++i) {
+        at(1.0f,rng.Range(0.0f,0.4f)*s,p);
+        const float v[3]{rng.Range(-2.0f,2.0f),rng.Range(0.5f,2.5f),rng.Range(-2.0f,2.0f)};
+        made+=pool.Spawn(l.crackPuff,p,v,rng,g*0.6f*s)>=0;
+    }
+    for(int i=0;i<c.dust;++i) {
+        at(1.0f,0.2f*s,p);
+        const float t=rng.Range(0.0f,6.2831853f),out=rng.Range(1.0f,4.0f)*sp*0.6f*(0.5f+0.5f*(std::min)(s,6.0f)/6.0f);
+        const float v[3]{std::cos(t)*out,rng.Range(0.2f,1.2f),std::sin(t)*out};
+        made+=pool.Spawn(l.collapseDust,p,v,rng,g*s)>=0;
+    }
+    for(int i=0;i<c.plume;++i) {
+        at(0.8f,0.3f*s,p);
+        const float v[3]{rng.Range(-1.0f,1.0f),rng.Range(2.0f,5.0f)*sp*0.7f,rng.Range(-1.0f,1.0f)};
+        made+=pool.Spawn(l.collapsePlume,p,v,rng,g*s*0.8f)>=0;
+    }
+    for(int i=0;i<c.chips;++i) {
+        at(0.9f,0.3f,p);
+        const float t=rng.Range(0.0f,6.2831853f),out=rng.Range(0.3f,0.9f),speed=rng.Range(5.0f,14.0f)*sp*0.7f;
+        const float v[3]{std::cos(t)*out*speed,speed*std::sqrt(1.0f-out*out),std::sin(t)*out*speed};
+        made+=pool.Spawn(l.chips,p,v,rng,1.0f)>=0;
+    }
+    return made;
+}
+
+// The collapse events' bounded queue (the caller locks): Push returns false when full (the event is dropped, counted by
+// the caller), Take copies out and empties. Never writes past N.
+template<std::size_t N>
+struct CollapseQueue {
+    CollapseEvent ev[N];std::size_t count=0;
+    bool Push(const CollapseEvent& e) noexcept { if(count>=N)return false;ev[count++]=e;return true; }
+    std::size_t Take(CollapseEvent* out) noexcept { const std::size_t n=count;for(std::size_t i=0;i<n;++i)out[i]=ev[i];count=0;return n; }
+};
 
 // The caller's lod: full within 60 m, falling with the distance (a puff far away covers as many pixels as several
 // near ones) down to a fifth; halved again while the pool is more than three quarters full.
