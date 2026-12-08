@@ -707,6 +707,10 @@ bool ShatterBuildingParts(Byte* object,const std::vector<std::uint32_t>& parts,f
     if(!Readable(world,64))return false;
     float matrix[16];
     std::memcpy(matrix,world,sizeof matrix);
+    // The guests break the same group at the pose it has here now (ReplayBuildingShatter).
+    buildingnet::Group pose;
+    const bool online=buildingnet::Authoritative() && !parts.empty() && BuildingGroupState(object,parts.front(),pose);
+    const auto seed=At<unsigned>(object,0x1f0);
     Vec3 low{0,(std::numeric_limits<float>::max)(),0},sum{};
     std::size_t done=0;
     for(auto k:parts) {
@@ -722,6 +726,7 @@ bool ShatterBuildingParts(Byte* object,const std::vector<std::uint32_t>& parts,f
         if(centre.y<low.y)low=centre;
     }
     if(!done)return false;
+    if(online)buildingnet::Shattered(pose,seed);
     Vec3 pos{};float yaw=0;
     Placement(object,pos,yaw);
     const Vec3 at=sum*(1.f/static_cast<float>(done));
@@ -730,9 +735,28 @@ bool ShatterBuildingParts(Byte* object,const std::vector<std::uint32_t>& parts,f
     FinishEvent(e);
     return true;
 }
-bool ReplayBuildingShatter(std::uint32_t record,const std::vector<std::uint32_t>& parts) noexcept {
+bool ReplayBuildingShatter(const buildingnet::Group& pose,std::uint32_t seed,std::vector<std::uint32_t>& removed) noexcept {
+    removed.clear();
     Strong ref;
-    return LockBuilding(record,ref) && ShatterBuildingParts(ref.object,parts,0.f,0.f);
+    if(!LockBuilding(pose.record,ref) || At<Byte>(ref.object,0x188))return false;
+    const auto map=currentMap ? currentMap() : nullptr;
+    const auto* model=map ? map->buildings.Find(pose.record) : nullptr;
+    if(!model || !ApplyBuildingPose(pose,ref.object,*model,true))return false;
+    buildingnet::Break b;b.flags=1;b.direction={0,-1,0};
+    ImpactBuffer impact(b);
+    Event e{};e.object=ref.object;e.gdi=impact.gdi;
+    if(!e.Bind(false))return false;
+    Put<unsigned>(ref.object,0x1f0,seed);
+    for(auto k:pose.parts) {
+        buildingmotion::RigidMove move;
+        if(k>=e.present.size() || !e.present[k] || e.model->VisualOnly(k) || !BuildingPartPose(ref.object,k,move))continue;
+        // As the host's: the pieces scatter about the part's centre now; Remove places them by the part's move.
+        const Vec3 centre=move.Point(e.World(e.model->parts[k].centre));
+        std::memcpy(impact.gdi+0x30,&centre,12);std::memcpy(impact.contact,&centre,12);
+        if(e.Remove(k,impact.hit))removed.push_back(k);
+    }
+    if(Cfg().debug)Log("BUILDING SHATTER replay record=%u parts=%zu/%zu",pose.record,removed.size(),pose.parts.size());
+    return !removed.empty();
 }
 
 bool BuildingDebrisRoom(std::size_t parts) noexcept {
@@ -752,13 +776,14 @@ bool BuildingDebrisRoom(std::size_t parts) noexcept {
     return true;
 }
 
-void BuildingCollapseFx(std::uint32_t record,int kind,Vec3 pos,float weight,float footX,float footZ,float speed,
-                        float yaw) noexcept {
-    if(kind<0 || kind>3 || !buildingmotion::Finite(pos))return;
+namespace {
+// False: rate-limited (or not an effect), nothing played.
+bool PlayCollapseFx(std::uint32_t record,int kind,Vec3 pos,float weight,float footX,float footZ,float speed,float yaw) {
+    if(kind<0 || kind>3 || !buildingmotion::Finite(pos))return false;
     auto& state=collapses[record];
     const auto now=GameMs();
     // At most one effect of a kind per building every 120 ms: a storey of parts is one dust cloud, not twenty.
-    if(state.fxMs[kind] && now-state.fxMs[kind]<120)return;
+    if(state.fxMs[kind] && now-state.fxMs[kind]<120)return false;
     state.fxMs[kind]=now;
     gpufx::CollapseEvent fx{};
     fx.pos[0]=pos.x;fx.pos[1]=pos.y;fx.pos[2]=pos.z;
@@ -772,6 +797,20 @@ void BuildingCollapseFx(std::uint32_t record,int kind,Vec3 pos,float weight,floa
         state.quakeMs=now;
         Quake(pos,weight,speed);
     }
+    return true;
+}
+}
+void BuildingCollapseFx(std::uint32_t record,int kind,Vec3 pos,float weight,float footX,float footZ,float speed,
+                        float yaw) noexcept {
+    if(InSession() && !buildingnet::Authoritative())return;   // a guest plays the host's (ReplayBuildingCollapseFx)
+    if(!PlayCollapseFx(record,kind,pos,weight,footX,footZ,speed,yaw))return;
+    buildingnet::Fx fx;
+    fx.record=record;fx.kind=static_cast<std::uint32_t>(kind);fx.pos=pos;fx.weight=weight;
+    fx.footX=footX;fx.footZ=footZ;fx.speed=speed;fx.yaw=yaw;
+    buildingnet::Effect(fx);
+}
+void ReplayBuildingCollapseFx(const buildingnet::Fx& f) noexcept {
+    PlayCollapseFx(f.record,static_cast<int>(f.kind),f.pos,f.weight,f.footX,f.footZ,f.speed,f.yaw);
 }
 
 void BuildingCollapseTick() noexcept {
@@ -803,6 +842,42 @@ void ResetBuildingCollapse() noexcept {
     collapses.clear();
 }
 
+namespace {
+// The native forced destruction of the whole building (the host passed its root decision, or a guest gives up on it).
+// Slot 15 is the native forced-destruction path used by 0x11E880: it runs the MAP's linked objects and final fanout.
+void DestroyWhole(Byte* object,ImpactBuffer& impact,unsigned flags) {
+    Put<unsigned short>(impact.gdi,0x60,static_cast<unsigned short>(flags|4));
+    Byte* outer=finishing;
+    finishing=object;
+    reinterpret_cast<void(__fastcall*)(Byte*,int,Byte*)>(image+0x125a30)(object,0,impact.gdi);
+    finishing=outer;
+    Put<float>(object,0x19c,0);
+    reinterpret_cast<void(__fastcall*)(Byte*,int,bool)>(image+0xec160)(At<Byte*>(image,0x20b2ab8),At<int>(object,0x1a8),true);
+}
+}
+buildingnet::Replay BuildingReplayStatus(std::uint32_t record) noexcept {
+    Strong ref;
+    if(!LockBuilding(record,ref))return buildingnet::Replay::waiting;
+    if(At<Byte>(ref.object,0x188))return buildingnet::Replay::finished;
+    buildingnet::Break b;
+    ImpactBuffer impact(b);
+    Event e{};e.object=ref.object;e.gdi=impact.gdi;
+    return e.Bind(false) ? buildingnet::Replay::live : buildingnet::Replay::unmanaged;
+}
+void AbandonBuildingReplay(std::uint32_t record) noexcept {
+    Strong ref;
+    if(!LockBuilding(record,ref) || At<Byte>(ref.object,0x188))return;
+    // Nothing of it stays ours: the parts shown moving go back to their bodies' own state and the native takes all.
+    if(auto* entry=At<Byte*>(ref.object,0x1b8);Readable(entry,12)) {
+        const auto count=At<unsigned>(entry,8);
+        for(unsigned k=0;k<count && k<buildingnet::kMaxParts;++k)ForgetBuildingPart(ref.object,k);
+    }
+    buildingnet::Break b;b.flags=1;b.direction={0,-1,0};
+    Vec3 pos{};float yaw=0;
+    if(Placement(ref.object,pos,yaw))b.centre=b.contact=pos;
+    ImpactBuffer impact(b);
+    DestroyWhole(ref.object,impact,b.flags);
+}
 bool ReplayBuildingBreak(const buildingnet::Break& b) noexcept {
     Strong ref;
     if(!LockBuilding(b.record,ref))return false;
@@ -811,16 +886,8 @@ bool ReplayBuildingBreak(const buildingnet::Break& b) noexcept {
     if(!e.Bind(false))return false;
     if(b.part==buildingnet::kFoundation) {
         if(At<Byte>(ref.object,0x188))return true;
-        // The host passed the root decision. Slot 15 is the native forced-destruction
-        // path used by 0x11E880: it runs the MAP's linked objects and final fanout.
-        Put<unsigned short>(impact.gdi,0x60,static_cast<unsigned short>(b.flags|4));
-        Byte* outer=finishing;
-        finishing=ref.object;
-        reinterpret_cast<void(__fastcall*)(Byte*,int,Byte*)>(image+0x125a30)(ref.object,0,impact.gdi);
-        finishing=outer;
-        Put<float>(ref.object,0x19c,0);
-        reinterpret_cast<void(__fastcall*)(Byte*,int,bool)>(image+0xec160)(At<Byte*>(image,0x20b2ab8),
-            At<int>(ref.object,0x1a8),true);
+        // The host passed the root decision.
+        DestroyWhole(ref.object,impact,b.flags);
     } else {
         if(b.part>=e.native.size())return false;
         Put<unsigned>(ref.object,0x1f0,b.seed);

@@ -24,5 +24,9 @@ void ForgetBuildingPart(const unsigned char* object,std::uint32_t part) noexcept
 void BuildingMotionTick() noexcept;
 void WakeBuildingFloor(float x0,float z0,float x1,float z1) noexcept;
 void ResetBuildingMotion(bool restore) noexcept;
-bool ApplyBuildingPose(const buildingnet::Group&,unsigned char* object,const buildingdata::Model&) noexcept;
+// Guest: the host's sample of a group. The guest eases from what it shows into the sample's extrapolation
+// (building_sync_logic.h Follow) each BuildingMotionTick; snap: show the sample as it is (a shatter's pose).
+bool ApplyBuildingPose(const buildingnet::Group&,unsigned char* object,const buildingdata::Model&,bool snap=false) noexcept;
+// Host: the published state of the moving group `part` belongs to (as Moved sends it). False: it is not moving.
+bool BuildingGroupState(const unsigned char* object,std::uint32_t part,buildingnet::Group& out) noexcept;
 }

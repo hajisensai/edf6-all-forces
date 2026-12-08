@@ -2,7 +2,7 @@
 #include "building_structure_runtime.h"
 #include "terrain_destruct.h"
 #include "building_structure_data.h"
-#include "building_sync.h"
+#include "building_sync_logic.h"
 #include "building_voxel_motion.h"
 #include "building_visual_contacts.h"
 #include "edf_layout.h"
@@ -68,6 +68,10 @@ struct Island {
     ULONGLONG releaseMs=0;
     unsigned stepsSinceSync=0,steps=0;
     ULONGLONG lastStepMs=0;
+    // A guest's copy of the host's group (remote): the last sample and how it is followed (building_sync_logic.h).
+    buildingnet::Track net;
+    ULONGLONG netMs=0;
+    bool tracked=false,still=false;
 };
 std::recursive_mutex stateLock;
 std::vector<Island> islands;
@@ -291,14 +295,35 @@ void SplitRemaining(Island& group,std::vector<Island>& extra) {
     group=std::move(pieces.front());
     for(std::size_t i=1;i<pieces.size();++i)extra.push_back(std::move(pieces[i]));
 }
-void PublishGroup(const Island& group) {
+buildingnet::Group StateOf(const Island& group) {
     buildingnet::Group state{};
-    state.record=group.record;state.origin=group.origin;state.centre=group.motion.centre;
-    state.angles=group.motion.angles;state.yaw=group.yaw;state.sleeping=group.motion.sleeping;
+    const auto& body=group.motion;
+    state.record=group.record;state.origin=group.origin;state.centre=body.centre;
+    state.angles=body.angles;state.yaw=group.yaw;state.sleeping=body.sleeping;
     for(const auto& part:group.parts)state.parts.push_back(part.ordinal);
     for(const auto& part:group.attachments)state.parts.push_back(part.ordinal);
     std::sort(state.parts.begin(),state.parts.end());
-    buildingnet::Moved(state);
+    if(!body.sleeping) {
+        state.velocity=body.velocity;state.spin=body.spin;
+        // Free fall is the only acceleration the integrator applies on its own (Tick: gravity unless pinned / resting).
+        const bool falling=!body.supported && !body.pinned;
+        if(falling)state.accel={0,-14.7f,0};
+        const float bottom=BoxCentre(body).y-Extent(body.half,body.angles).y;
+        state.clearance=falling && std::isfinite(bottom) ? (std::max)(0.f,bottom-group.floor) : 0.f;
+    }
+    return state;
+}
+void PublishGroup(const Island& group) { buildingnet::Moved(StateOf(group)); }
+// A guest's groups follow their last samples between them.
+void FollowRemote(ULONGLONG now) {
+    for(auto& g:islands) {
+        if(!g.remote || !g.tracked || g.still)continue;
+        const float age=static_cast<float>(now-(std::min)(now,g.netMs))*0.001f;
+        const auto pose=buildingnet::Follow(g.net,age);
+        g.motion.centre=pose.centre;g.motion.angles=pose.angles;
+        g.still=buildingnet::Settled(g.net,age);
+        Show(g);
+    }
 }
 }
 
@@ -503,7 +528,13 @@ void UpdateBuildingVisualParts(Byte* object,const buildingdata::Model& model,con
         Show(islands[i]);PublishGroup(islands[i]);
     }
 }
-bool ApplyBuildingPose(const buildingnet::Group& state,Byte* object,const buildingdata::Model& model) noexcept {
+bool BuildingGroupState(const unsigned char* object,std::uint32_t ordinal,buildingnet::Group& out) noexcept {
+    std::lock_guard<std::recursive_mutex> lock(stateLock);
+    for(const auto& island:islands)if(island.owner.Is(object) && !island.remote)
+        for(const auto& p:island.parts)if(p.ordinal==ordinal){out=StateOf(island);return true;}
+    return false;
+}
+bool ApplyBuildingPose(const buildingnet::Group& state,Byte* object,const buildingdata::Model& model,bool snap) noexcept {
     if(!installed || state.parts.empty() || !Readable(object,0x1c8))return false;
     std::lock_guard<std::recursive_mutex> lock(stateLock);
     auto* preload=At<Byte*>(object,0x190);
@@ -512,6 +543,18 @@ bool ApplyBuildingPose(const buildingnet::Group& state,Byte* object,const buildi
         return g.owner.Is(object) && g.remote && g.parts.size()==state.parts.size() &&
                std::equal(g.parts.begin(),g.parts.end(),state.parts.begin(),[](const Part& p,unsigned id){return p.ordinal==id;});
     });
+    // What this machine shows of the sample's group now (its parts' current island moved to the sample's origin): the
+    // sample is eased in from there.
+    buildingnet::Pose shown{};
+    bool showing=false;
+    const auto showOf=[&](const Island& g) {
+        shown={Current(g).Point(state.origin),g.motion.angles};showing=g.tracked;
+    };
+    if(group!=islands.end())showOf(*group);
+    else for(const auto& previous:islands)if(previous.remote && previous.owner.Is(object) &&
+        std::any_of(previous.parts.begin(),previous.parts.end(),[&](const Part& p){return p.ordinal==state.parts.front();})) {
+        showOf(previous);break;
+    }
     if(group==islands.end()) {
         auto* entry=At<Byte*>(object,0x1b8);
         if(!Readable(entry,12) || At<unsigned>(entry,8)!=model.parts.size())return false;
@@ -550,7 +593,10 @@ bool ApplyBuildingPose(const buildingnet::Group& state,Byte* object,const buildi
     }
     if(!Valid(*group) || group->parts.size()!=state.parts.size())return false;
     group->origin=state.origin;group->yaw=state.yaw;
-    group->motion.centre=state.centre;group->motion.angles=state.angles;group->motion.sleeping=state.sleeping;
+    group->net=buildingnet::Arrive(state,snap || !showing ? nullptr : &shown);
+    group->netMs=GameMs();group->tracked=true;group->still=false;
+    const auto pose=buildingnet::Follow(group->net,0);
+    group->motion.centre=pose.centre;group->motion.angles=pose.angles;group->motion.sleeping=state.sleeping;
     Show(*group);return true;
 }
 void WakeBuildingFloor(float x0,float z0,float x1,float z1) noexcept {
@@ -629,6 +675,7 @@ void BuildingMotionTick() noexcept {
         } else ++i;
     }
     for(auto& piece:extra)islands.push_back(std::move(piece));
+    FollowRemote(now);
     DueShatters(now,after);
     if(std::none_of(islands.begin(),islands.end(),[](const Island& g){return !g.remote && !g.motion.sleeping;})) {
         lock.unlock();
