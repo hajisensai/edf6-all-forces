@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstddef>
 #include <initializer_list>
+#include <limits>
 
 namespace crew::gpufx {
 
@@ -171,7 +172,12 @@ struct BlastEvent {
 // A building's collapse, one event per stage of a part (the caller limits the rate per building).
 enum class CollapseKind : int { crack=0, release=1, impact=2, settle=3 };
 struct CollapseEvent {
-    float pos[3];                  // the part's centre (impact / settle: where it meets the ground)
+    // Where it happens: crack / release, where the group parts from what carried it; impact, the contact point; settle,
+    // the face it comes to rest on. The crack puffs and the chips start here.
+    float pos[3];
+    // The height of the ground (or the lowest support) under pos: the dust and the plume spread there, never in the air
+    // at the height of a group that cracks or comes loose high up. Not finite, or above pos: pos[1].
+    float ground=std::numeric_limits<float>::quiet_NaN();
     CollapseKind kind=CollapseKind::release;
     float mass=1000.0f;            // kg
     float footprint[2]{4.0f,4.0f}; // m, the part's width and depth
@@ -377,19 +383,20 @@ int SpawnCollapse(Pool<N>& pool,const LayerDescs& l,Rng& rng,const CollapseEvent
     const float yaw=std::isfinite(e.yaw) ? e.yaw : 0.0f;
     const float cy=std::cos(yaw),sy=std::sin(yaw);
     int made=0;
-    // A point inside the footprint (yaw-rotated), lifted by `lift`; `edge` scales how far toward the rim.
-    auto at=[&](float edge,float lift,float* p){
+    const float base=std::isfinite(e.ground) ? (std::min)(e.ground,e.pos[1]) : e.pos[1];
+    // A point inside the footprint (yaw-rotated) at height y + `lift`; `edge` scales how far toward the rim.
+    auto at=[&](float edge,float y,float lift,float* p){
         const float u=rng.Range(-0.5f,0.5f)*fx*edge,w=rng.Range(-0.5f,0.5f)*fz*edge;
-        p[0]=e.pos[0]+u*cy+w*sy;p[1]=e.pos[1]+lift;p[2]=e.pos[2]-u*sy+w*cy;
+        p[0]=e.pos[0]+u*cy+w*sy;p[1]=y+lift;p[2]=e.pos[2]-u*sy+w*cy;
     };
     float p[3];
     for(int i=0;i<c.crack;++i) {
-        at(1.0f,rng.Range(0.0f,0.4f)*s,p);
+        at(1.0f,e.pos[1],rng.Range(0.0f,0.4f)*s,p);   // at the crack
         const float v[3]{rng.Range(-2.0f,2.0f),rng.Range(0.5f,2.5f),rng.Range(-2.0f,2.0f)};
         made+=pool.Spawn(l.crackPuff,p,v,rng,g*0.6f*s)>=0;
     }
     for(int i=0;i<c.dust;++i) {
-        at(1.0f,0.15f*s,p);   // the whole footprint at ground level, rushing outward from its centre along the ground
+        at(1.0f,base,0.15f*s,p);   // the whole footprint at ground level, rushing outward from its centre along the ground
         const float dx=p[0]-e.pos[0],dz=p[2]-e.pos[2],len=std::sqrt(dx*dx+dz*dz);
         const float t=rng.Range(0.0f,6.2831853f);
         const float ux=len>0.05f ? dx/len : std::cos(t),uz=len>0.05f ? dz/len : std::sin(t);
@@ -398,7 +405,7 @@ int SpawnCollapse(Pool<N>& pool,const LayerDescs& l,Rng& rng,const CollapseEvent
         made+=pool.Spawn(l.collapseDust,p,v,rng,g*s)>=0;
     }
     for(int i=0;i<c.plume;++i) {
-        at(1.0f,0.2f*s,p);   // over the whole footprint too, drifting outward and barely up
+        at(1.0f,base,0.2f*s,p);   // over the whole footprint on the ground too, drifting outward and barely up
         const float dx=p[0]-e.pos[0],dz=p[2]-e.pos[2],len=std::sqrt(dx*dx+dz*dz);
         const float t=rng.Range(0.0f,6.2831853f);
         const float ux=len>0.05f ? dx/len : std::cos(t),uz=len>0.05f ? dz/len : std::sin(t);
@@ -407,7 +414,7 @@ int SpawnCollapse(Pool<N>& pool,const LayerDescs& l,Rng& rng,const CollapseEvent
         made+=pool.Spawn(l.collapsePlume,p,v,rng,g*s*0.8f)>=0;
     }
     for(int i=0;i<c.chips;++i) {
-        at(0.9f,0.3f,p);
+        at(0.9f,e.pos[1],0.3f,p);
         const float t=rng.Range(0.0f,6.2831853f),out=rng.Range(0.3f,0.9f),speed=rng.Range(5.0f,14.0f)*sp*0.7f;
         const float v[3]{std::cos(t)*out*speed,speed*std::sqrt(1.0f-out*out),std::sin(t)*out*speed};
         made+=pool.Spawn(l.chips,p,v,rng,1.0f)>=0;

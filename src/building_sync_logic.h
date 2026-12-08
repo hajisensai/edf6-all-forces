@@ -11,7 +11,7 @@ namespace crew::buildingnet {
 // v2 (room protocol 45): a group's motion (velocity, spin, acceleration, clearance), the pushed effect and shatter
 // messages. An older build is kept out of the room by the room protocol; this one refuses its v1 messages.
 constexpr std::uint32_t kMagic=0x444c5542u,kVersion=2; // BULD
-constexpr std::size_t kHeader=32,kGroupBody=92,kShatterBody=kGroupBody+4,kEffectBody=40;
+constexpr std::size_t kHeader=32,kGroupBody=92,kShatterBody=kGroupBody+4,kEffectBody=44;
 // request / broken / group: the host's journal (a guest pulls it after its last sequence). effect / shatter: pushed by
 // the host as they happen, sequence 0, never in the journal (a guest that joins later does not replay them).
 enum class Kind : std::uint32_t { request=1, broken, group, effect, shatter };
@@ -142,7 +142,7 @@ inline Bytes Encode(Run run,std::uint64_t seq,const Change& c) {
         for(auto id:c.motion.parts)out[mask+id/8]|=static_cast<unsigned char>(1u<<(id%8));
     } else if(c.kind==Kind::effect) {
         const auto& f=c.effect;
-        w.U32(f.record).U32(f.kind);Put(w,f.pos);w.F(f.weight).F(f.footX).F(f.footZ).F(f.speed).F(f.yaw);
+        w.U32(f.record).U32(f.kind);Put(w,f.pos);w.F(f.ground).F(f.weight).F(f.footX).F(f.footZ).F(f.speed).F(f.yaw);
     }
     return out;
 }
@@ -161,9 +161,9 @@ inline bool Decode(const void* p,std::size_t n,Run& run,std::uint64_t& seq,Chang
     }
     if(c.kind==Kind::effect) {
         auto& f=c.effect;f.record=r.U32();f.kind=r.U32();f.pos=Get(r);
-        f.weight=r.F();f.footX=r.F();f.footZ=r.F();f.speed=r.F();f.yaw=r.F();
+        f.ground=r.F();f.weight=r.F();f.footX=r.F();f.footZ=r.F();f.speed=r.F();f.yaw=r.F();
         return r.Ok() && r.Used()==n && f.kind<=3 && buildingmotion::Finite(f.pos) && f.weight>=0 && f.footX>=0 &&
-               f.footZ>=0 && f.speed>=0 && std::isfinite(f.weight+f.footX+f.footZ+f.speed+f.yaw);
+               f.footZ>=0 && f.speed>=0 && std::isfinite(f.ground+f.weight+f.footX+f.footZ+f.speed+f.yaw);
     }
     if(c.kind!=Kind::group && c.kind!=Kind::shatter)return false;
     if(c.kind==Kind::shatter)c.seed=r.U32();

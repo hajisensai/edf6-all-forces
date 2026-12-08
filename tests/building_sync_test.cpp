@@ -171,11 +171,14 @@ int main(){
         auto broken=bytes;const float nan=std::nanf("");std::memcpy(broken.data()+kHeader+56,&nan,4);
         CHECK(!Decode(broken.data(),broken.size(),r,seq,back));
         Change e;e.kind=Kind::effect;
-        e.effect={78,2,{10,20,30},12.5f,6,8,9.5f,0.7f};
+        e.effect={78,2,{10,20,30},3.5f,12.5f,6,8,9.5f,0.7f};
         const auto fx=Encode(run,0,e);
         CHECK(!fx.empty() && Decode(fx.data(),fx.size(),r,seq,back) && back.kind==Kind::effect && back.effect.kind==2 &&
-              Same(back.effect.pos,e.effect.pos) && Near(back.effect.weight,12.5f) && Near(back.effect.footZ,8) &&
-              Near(back.effect.speed,9.5f) && Near(back.effect.yaw,0.7f));
+              Same(back.effect.pos,e.effect.pos) && Near(back.effect.ground,3.5f) && Near(back.effect.weight,12.5f) &&
+              Near(back.effect.footZ,8) && Near(back.effect.speed,9.5f) && Near(back.effect.yaw,0.7f));
+        // The ground the dust spreads on travels with it, finite only.
+        auto noGround=fx;const float nanGround=std::nanf("");std::memcpy(noGround.data()+kHeader+20,&nanGround,4);
+        CHECK(!Decode(noGround.data(),noGround.size(),r,seq,back));
         e.effect.kind=4;
         const auto wrong=Encode(run,0,e);
         CHECK(!Decode(wrong.data(),wrong.size(),r,seq,back));

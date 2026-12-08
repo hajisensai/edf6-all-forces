@@ -547,4 +547,25 @@ std::size_t StepFrame(const std::vector<float>& distance2,std::size_t cursor,int
     }
     return next;
 }
+
+// Shatter mode: when a falling group goes to the native pieces (building_motion_runtime.cpp DueShatters). It is due
+// `seconds` after it came loose, or at once on a landing harder than `hard`; it waits while there is no room for its
+// debris (it is never dropped) and is queued once. Until it has been handed over it still belongs to its building: the
+// building is not finished while one of its groups is pending (BuildingKept), or the native's whole destruction (+0x188)
+// would close the building before its last groups are broken.
+struct ShatterClock {
+    bool armed=false,queued=false;
+    std::uint64_t dueMs=0;
+    void Arm(std::uint64_t now,float seconds) noexcept {
+        armed=seconds>=0 && std::isfinite(seconds);queued=false;
+        dueMs=armed ? now+static_cast<std::uint64_t>(seconds*1000.f) : 0;
+    }
+    void Landed(std::uint64_t now,float speed,float hard) noexcept { if(armed && speed>hard && now<dueMs)dueMs=now; }
+    bool Due(std::uint64_t now) const noexcept { return armed && !queued && now>=dueMs; }
+    void Queue() noexcept { queued=true; }
+    void Handed() noexcept { armed=queued=false; }
+    bool Pending() const noexcept { return armed; }
+};
+// A building stays (is not destroyed whole) while a part of it stands or one of its groups still waits to shatter.
+inline bool BuildingKept(bool standing,bool shatterPending) noexcept { return standing || shatterPending; }
 } // namespace buildingmotion

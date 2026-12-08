@@ -25,11 +25,11 @@ struct Break {
     float radius=0;
 };
 // One stage of a collapse for the effects (building_structure_runtime.h BuildingCollapseFx): kind 0 crack, 1 release,
-// 2 impact, 3 settle.
+// 2 impact, 3 settle; ground: the height its dust spreads on.
 struct Fx {
     std::uint32_t record=0,kind=0;
     Vec3 pos{};
-    float weight=0,footX=0,footZ=0,speed=0,yaw=0;
+    float ground=0,weight=0,footX=0,footZ=0,speed=0,yaw=0;
 };
 // A guest's view of a building it could not replay a row on (BuildingReplayStatus).
 enum class Replay : std::uint32_t {

@@ -24,7 +24,10 @@ bool BuildingStruck(unsigned char* object,std::uint32_t ordinal,buildingmotion::
                     float weight,float speed) noexcept;
 // Host (and offline): moving parts of a building handed to the native CrashModel where they are now (their island's
 // pose). Online the host pushes the group's pose with them (buildingnet::Shattered).
-bool ShatterBuildingParts(unsigned char* object,const std::vector<std::uint32_t>& parts,float weight,float speed) noexcept;
+// ground: the floor under the group (its dust spreads there). False: nothing went (the group goes on rigid); either way
+// the building is finished if nothing of it stands and none of its groups is still to shatter.
+bool ShatterBuildingParts(unsigned char* object,const std::vector<std::uint32_t>& parts,float weight,float speed,
+                          float ground) noexcept;
 // Guest: the host's shatter. The group is put at the host's pose first (no easing), then its parts go to the native
 // CrashModel there (seed: the host's +0x1f0); `removed`: the parts that went. False: nothing went (not there yet).
 bool ReplayBuildingShatter(const buildingnet::Group& pose,std::uint32_t seed,std::vector<std::uint32_t>& removed) noexcept;
@@ -33,11 +36,13 @@ bool BuildingDebrisRoom(std::size_t parts) noexcept;
 // ini BuildingCollapseMode: shatter (the native pre-broken pieces) or rigid (whole parts fall).
 bool BuildingShatterMode() noexcept;
 // One stage of a collapse for the effects (gpufx collapse layers, the screen shake): kind 0 crack, 1 release,
-// 2 impact, 3 settle; world position, DSTR weight, footprint (m), speed (m/s), building yaw (rad). Rate-limited per building.
+// 2 impact, 3 settle; world position (crack / release: where the group parts; impact: the contact; settle: the face it
+// rests on), the height of the ground or support its dust and plume spread on (gpufx CollapseEvent::ground), DSTR weight,
+// footprint (m), speed (m/s), building yaw (rad). Rate-limited per building.
 // The host pushes each one it plays to its guests (buildingnet::Effect); a guest plays only those (its own collapse
 // never runs), through the same rate limit.
-void BuildingCollapseFx(std::uint32_t record,int kind,buildingmotion::Vec3 pos,float weight,float footX,float footZ,
-                        float speed,float yaw) noexcept;
+void BuildingCollapseFx(std::uint32_t record,int kind,buildingmotion::Vec3 pos,float ground,float weight,float footX,
+                        float footZ,float speed,float yaw) noexcept;
 void ReplayBuildingCollapseFx(const buildingnet::Fx& fx) noexcept;
 // Host: the collapse queue (crack -> sag -> release), once a frame before the motion step.
 void BuildingCollapseTick() noexcept;

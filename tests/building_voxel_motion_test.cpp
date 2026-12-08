@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <vector>
 
 namespace {
@@ -435,6 +436,38 @@ void FrameBudget() {
     Check(std::all_of(stepped.begin(),stepped.end(),[](int n){return n>0;}),
           "an overloaded frame rotates so every piece is stepped within a few frames");
 }
+// Shatter mode, a tall block falling storey by storey (NW_DANTI01 record 17, 2026-12-08): its three bands come loose
+// 150 ms apart and the last release leaves nothing of the building standing. Every band must still go to the native
+// pieces, the lowest first, and the building is finished (its whole destruction, +0x188) only after the last of them;
+// finished at the last release, no band was ever broken.
+void ShatterBands() {
+    ShatterClock bands[3];
+    for(int b=0;b<3;++b)bands[b].Arm(1000+150*static_cast<std::uint64_t>(b),0.35f);
+    auto pending=[&]{return std::any_of(std::begin(bands),std::end(bands),[](const ShatterClock& c){return c.Pending();});};
+    // After the last release nothing stands, but the bands are pending: the building is kept.
+    Check(!BuildingKept(false,false) && BuildingKept(true,false),"a building with nothing standing and nothing pending is finished");
+    Check(BuildingKept(false,pending()),"the released bands keep the building until they are broken");
+    Check(!bands[0].Due(1349) && bands[0].Due(1350) && !bands[1].Due(1350),"each band is due its own time after it came loose");
+    // No room for the debris this frame: it stays due and pending, never dropped.
+    Check(bands[0].Due(1400) && bands[0].Pending(),"a band without room waits, still pending");
+    // Queued once: the second look in the same frame does not queue it again.
+    bands[0].Queue();
+    Check(!bands[0].Due(1400) && bands[0].Pending(),"a queued band is not queued twice and still keeps the building");
+    bands[0].Handed();
+    Check(!bands[0].Pending() && BuildingKept(false,pending()),"the first band broken, the others still keep the building");
+    // The middle band lands hard on the broken first one before its time: due at once.
+    bands[1].Landed(1420,9.f,6.f);
+    Check(bands[1].Due(1420) && !bands[2].Due(1420),"a hard landing makes the band due at once");
+    bands[2].Landed(1420,3.f,6.f);
+    Check(!bands[2].Due(1420) && bands[2].Due(1650),"a soft landing keeps the band's own time");
+    bands[1].Queue();bands[1].Handed();
+    Check(BuildingKept(false,pending()),"the top band still keeps the building");
+    bands[2].Queue();bands[2].Handed();
+    Check(!BuildingKept(false,pending()),"the last band broken: the building is finished");
+    // Rigid mode never arms.
+    ShatterClock rigid;rigid.Arm(1000,-1.f);rigid.Landed(1100,50.f,6.f);
+    Check(!rigid.Pending() && !rigid.Due(1000000),"a rigid group never shatters and never keeps its building");
+}
 } // namespace
 
 int main() {
@@ -453,5 +486,6 @@ int main() {
     VisualContacts();
     Budget();
     FrameBudget();
+    ShatterBands();
     return failures ? 1 : 0;
 }

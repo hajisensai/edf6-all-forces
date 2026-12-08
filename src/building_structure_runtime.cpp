@@ -345,17 +345,21 @@ struct Event {
         Placement(object,pos,yaw);
         return pos+buildingmotion::Rotate(V(local),{0,yaw,0});
     }
+    // A group's crack (0) or its release (1). The effect is at the crack: the group's lowest face under its mass centre
+    // (a tipping group's: the edge it turns about), where it parts from what carried it. Its dust and plume spread on
+    // the ground the building stands on (its placement's height), not in the air at the group's height.
     void Fx(int kind,const buildingdata::Fragment& f,float speed) const {
-        float lo[2]={(std::numeric_limits<float>::max)(),(std::numeric_limits<float>::max)()},hi[2]={-lo[0],-lo[1]};
+        const float big=(std::numeric_limits<float>::max)();
+        float lo[3]={big,big,big},hi[3]={-big,-big,-big};
         float weight=0;
         for(auto k:f.parts) {
             const auto& p=model->parts[k];weight+=p.mass;
-            lo[0]=(std::min)(lo[0],p.lo[0]);lo[1]=(std::min)(lo[1],p.lo[2]);
-            hi[0]=(std::max)(hi[0],p.hi[0]);hi[1]=(std::max)(hi[1],p.hi[2]);
+            for(int d=0;d<3;++d){lo[d]=(std::min)(lo[d],p.lo[d]);hi[d]=(std::max)(hi[d],p.hi[d]);}
         }
         Vec3 pos{};float yaw=0;
         if(f.parts.empty() || !Placement(object,pos,yaw))return;
-        BuildingCollapseFx(Record(),kind,World(f.centre),weight,hi[0]-lo[0],hi[1]-lo[1],speed,yaw);
+        const float crack[3]={f.tips ? f.pivot[0] : f.centre[0],f.tips ? f.pivot[1] : lo[1],f.tips ? f.pivot[2] : f.centre[2]};
+        BuildingCollapseFx(Record(),kind,World(crack),pos.y,weight,hi[0]-lo[0],hi[2]-lo[2],speed,yaw);
     }
     // A group lost its support: it cracks now and comes loose when due (BuildingCollapseTick). In shatter mode a
     // block that falls straight down goes storey by storey, the lowest first.
@@ -492,10 +496,25 @@ void FinishEvent(Event& e) {
     if(!e.changed || !e.model || At<Byte>(e.object,0x188))return;
     e.Settle();
     UpdateBuildingVisualParts(e.object,*e.model,e.native,e.present);
-    // Parts waiting in the collapse queue still stand: the building is finished once they have gone too.
-    if(e.Standing())return;
+    // Parts waiting in the collapse queue still stand: the building is finished once they have gone too, and once its
+    // groups that came loose to shatter have been broken (ShatterBuildingParts finishes it after the last one): the
+    // native whole destruction sets +0x188, after which no part of it can go to the native pieces any more.
+    if(buildingmotion::BuildingKept(e.Standing(),BuildingShatterPending(e.object)))return;
     FinishMovingBuilding(e.object,e.gdi);
     e.Publish(buildingnet::kFoundation,Hit{-1,0,e.gdi});
+}
+
+// The held hits of one building since its last HOLD line (debug log only).
+struct Held { ULONGLONG ms=0;unsigned hits=0;float sum=0,most=0; };
+std::unordered_map<unsigned,Held> holds;
+void LogHold(unsigned record,std::size_t part,float amount,unsigned flags,float hp,float full) {
+    auto& h=holds[record];
+    ++h.hits;h.sum+=amount;h.most=(std::max)(h.most,amount);
+    const auto now=GameMs();
+    if(h.ms && now-h.ms<1000)return;
+    Log("BUILDING HOLD record=%u part=%zu damage=%.2f flags=0x%x hp=%.0f/%.0f (%u hit(s) held since the last line, "
+        "%.2f in all, the most %.2f)",record,part,amount,flags,hp,full,h.hits,h.sum,h.most);
+    h=Held{};h.ms=now;
 }
 
 void __fastcall DamageHook(Byte* object,Byte* damage) {
@@ -536,10 +555,11 @@ void __fastcall PartHit(Byte* object,Hit* hit,Byte* part,bool cascade,bool final
             if(!indep && !(weapon && (flags&4u))) {
                 firing->Charge();
                 if(!reinterpret_cast<Decision>(image+kDecision)(object,hit->damage)) {
-                    // Contacts without damage (bodies brushing the wall, zero-damage hits) are held silently.
+                    // Contacts without damage (bodies brushing the wall, zero-damage hits) are held silently. Beam
+                    // weapons hit every frame for a fraction of a point each (the NPCs' laser rifles, about 0.3): one
+                    // line a building a second, with what was held since the last one.
                     if(Cfg().debug && amount>0)
-                        Log("BUILDING HOLD record=%u part=%zu damage=%.0f hp=%.0f/%.0f",firing->Record(),k,amount,
-                            At<float>(object,0x19c),At<float>(object,0x198));
+                        LogHold(firing->Record(),k,amount,flags,At<float>(object,0x19c),At<float>(object,0x198));
                     return;
                 }
             }
@@ -587,7 +607,7 @@ bool __fastcall RootDecision(Byte* object,Byte* gdi) {
     // A direct foundation hit may leave all upper pieces intact.
     for(auto k:struck)e.Remove(k,hit);
     e.Settle();
-    const bool standing=e.Standing();
+    const bool standing=buildingmotion::BuildingKept(e.Standing(),BuildingShatterPending(object));
     e.KeepDurability();
     e.partial=true;  // The original slot 14's all-mesh job has already been resolved above.
     if(!standing){RootOnly(object,gdi);e.Publish(buildingnet::kFoundation,hit);}
@@ -744,7 +764,7 @@ bool BuildingStruck(Byte* object,std::uint32_t ordinal,Vec3 point,Vec3 direction
     return true;
 }
 
-bool ShatterBuildingParts(Byte* object,const std::vector<std::uint32_t>& parts,float weight,float speed) noexcept {
+bool ShatterBuildingParts(Byte* object,const std::vector<std::uint32_t>& parts,float weight,float speed,float ground) noexcept {
     buildingnet::Break b;b.flags=1;b.direction={0,-1,0};
     ImpactBuffer impact(b);
     Event e{};e.object=object;e.gdi=impact.gdi;
@@ -771,12 +791,20 @@ bool ShatterBuildingParts(Byte* object,const std::vector<std::uint32_t>& parts,f
         ++done;sum=sum+centre;
         if(centre.y<low.y)low=centre;
     }
-    if(!done)return false;
+    if(!done) {
+        // Nothing went (the group goes on rigid): it no longer keeps the building, which may be finished now.
+        if(Cfg().debug)Log("BUILDING SHATTER record=%u parts=0/%zu: none could go, it falls on rigid",e.Record(),parts.size());
+        e.changed=true;
+        FinishEvent(e);
+        return false;
+    }
     if(online)buildingnet::Shattered(pose,seed);
     Vec3 pos{};float yaw=0;
     Placement(object,pos,yaw);
     const Vec3 at=sum*(1.f/static_cast<float>(done));
-    BuildingCollapseFx(e.Record(),1,{at.x,low.y,at.z},weight,4.f,4.f,speed,yaw);
+    // The pieces burst from the group's lowest part; the dust spreads on the floor under the island (`ground`).
+    const float floor=std::isfinite(ground) ? (std::min)(ground,low.y) : pos.y;
+    BuildingCollapseFx(e.Record(),1,{at.x,low.y,at.z},floor,weight,4.f,4.f,speed,yaw);
     if(Cfg().debug)Log("BUILDING SHATTER record=%u parts=%zu/%zu speed=%.1f",e.Record(),done,parts.size(),speed);
     FinishEvent(e);
     return true;
@@ -824,15 +852,16 @@ bool BuildingDebrisRoom(std::size_t parts) noexcept {
 
 namespace {
 // False: rate-limited (or not an effect), nothing played.
-bool PlayCollapseFx(std::uint32_t record,int kind,Vec3 pos,float weight,float footX,float footZ,float speed,float yaw) {
-    if(kind<0 || kind>3 || !buildingmotion::Finite(pos))return false;
+bool PlayCollapseFx(std::uint32_t record,int kind,Vec3 pos,float ground,float weight,float footX,float footZ,float speed,
+                    float yaw) {
+    if(kind<0 || kind>3 || !buildingmotion::Finite(pos) || !std::isfinite(ground))return false;
     auto& state=collapses[record];
     const auto now=GameMs();
     // At most one effect of a kind per building every 120 ms: a storey of parts is one dust cloud, not twenty.
     if(state.fxMs[kind] && now-state.fxMs[kind]<120)return false;
     state.fxMs[kind]=now;
     gpufx::CollapseEvent fx{};
-    fx.pos[0]=pos.x;fx.pos[1]=pos.y;fx.pos[2]=pos.z;
+    fx.pos[0]=pos.x;fx.pos[1]=pos.y;fx.pos[2]=pos.z;fx.ground=ground;
     fx.kind=static_cast<gpufx::CollapseKind>(kind);
     fx.mass=(std::max)(1.f,weight*kWeightKg);
     fx.footprint[0]=footX;fx.footprint[1]=footZ;
@@ -846,17 +875,17 @@ bool PlayCollapseFx(std::uint32_t record,int kind,Vec3 pos,float weight,float fo
     return true;
 }
 }
-void BuildingCollapseFx(std::uint32_t record,int kind,Vec3 pos,float weight,float footX,float footZ,float speed,
-                        float yaw) noexcept {
+void BuildingCollapseFx(std::uint32_t record,int kind,Vec3 pos,float ground,float weight,float footX,float footZ,
+                        float speed,float yaw) noexcept {
     if(InSession() && !buildingnet::Authoritative())return;   // a guest plays the host's (ReplayBuildingCollapseFx)
-    if(!PlayCollapseFx(record,kind,pos,weight,footX,footZ,speed,yaw))return;
+    if(!PlayCollapseFx(record,kind,pos,ground,weight,footX,footZ,speed,yaw))return;
     buildingnet::Fx fx;
-    fx.record=record;fx.kind=static_cast<std::uint32_t>(kind);fx.pos=pos;fx.weight=weight;
+    fx.record=record;fx.kind=static_cast<std::uint32_t>(kind);fx.pos=pos;fx.ground=ground;fx.weight=weight;
     fx.footX=footX;fx.footZ=footZ;fx.speed=speed;fx.yaw=yaw;
     buildingnet::Effect(fx);
 }
 void ReplayBuildingCollapseFx(const buildingnet::Fx& f) noexcept {
-    PlayCollapseFx(f.record,static_cast<int>(f.kind),f.pos,f.weight,f.footX,f.footZ,f.speed,f.yaw);
+    PlayCollapseFx(f.record,static_cast<int>(f.kind),f.pos,f.ground,f.weight,f.footX,f.footZ,f.speed,f.yaw);
 }
 
 void BuildingCollapseTick() noexcept {
@@ -886,6 +915,7 @@ void BuildingCollapseTick() noexcept {
 void ResetBuildingCollapse() noexcept {
     pending.clear();
     collapses.clear();
+    holds.clear();
 }
 
 namespace {

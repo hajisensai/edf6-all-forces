@@ -446,6 +446,31 @@ static void Collapse() {
         }
         CHECK(meanY[0]<cap*0.25f);
     }
+    // A group that comes loose high up (run5: a white band hung ~20 m over the rubble): its dust and plume spread on the
+    // ground under it, only the crack puffs and the chips start at the break.
+    {
+        static Pool<4096> high;
+        const LayerDescs hl=RegisterLayers(high);
+        Rng rh(5);
+        CollapseEvent e=ev(CollapseKind::release,8000.0f,5.0f);
+        e.pos[1]=20.0f;e.ground=0.0f;
+        const CollapseCounts hc=CountCollapse(e,1.0f);
+        const int spawned=SpawnCollapse(high,hl,rh,e,1.0f);
+        static Instance inst[4096];
+        const int n=high.Build(inst,4096,1);
+        int low=0,up=0;
+        for(int i=0;i<n;++i)(inst[i].pos[1]<10.0f ? low : up)++;
+        CHECK(spawned==n && low==hc.dust+hc.plume && up==hc.crack+hc.chips);
+        high.Clear();
+        // Without a ground (or one above the event) the event's own height is the ground, as before.
+        e.ground=std::numeric_limits<float>::quiet_NaN();
+        SpawnCollapse(high,hl,rh,e,1.0f);
+        const int m=high.Build(inst,4096,1);
+        int below=0;
+        for(int i=0;i<m;++i)below+=inst[i].pos[1]<10.0f;
+        CHECK(m>0 && below==0);
+        high.Clear();
+    }
     // a full pool drops, never overruns
     {
         static Pool<16> small;

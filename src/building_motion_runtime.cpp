@@ -62,10 +62,10 @@ struct Island {
     float yaw=0,floor=0,mass=0;
     Body motion;
     bool remote=false,visualFall=false;
-    // Shatter mode: at releaseMs, or at once on a landing harder than ini BuildingShatterSpeed, the island's parts go
-    // to the native CrashModel where they are (ShatterBuildingParts). Once: an island that could not goes on rigid.
-    bool shatter=false;
-    ULONGLONG releaseMs=0;
+    // Shatter mode: when due (buildingmotion::ShatterClock: a while after it came loose, or at once on a landing
+    // harder than ini BuildingShatterSpeed) the island's parts go to the native CrashModel where they are
+    // (ShatterBuildingParts). Once: an island that could not goes on rigid.
+    ShatterClock shatter;
     unsigned stepsSinceSync=0,steps=0;
     ULONGLONG lastStepMs=0;
     // A guest's copy of the host's group (remote): the last sample and how it is followed (building_sync_logic.h).
@@ -285,7 +285,7 @@ void SplitRemaining(Island& group,std::vector<Island>& extra) {
         Island piece;
         piece.id=NewIslandId();piece.owner=group.owner;piece.preload=group.preload;piece.record=group.record;piece.bonds=group.bonds;
         piece.obstacles=group.obstacles;piece.placement=group.placement;piece.yaw=group.yaw;piece.floor=group.floor;
-        piece.motion=group.motion;piece.lastStepMs=group.lastStepMs;piece.shatter=group.shatter;piece.releaseMs=group.releaseMs;
+        piece.motion=group.motion;piece.lastStepMs=group.lastStepMs;piece.shatter=group.shatter;
         for(auto j:members)piece.parts.push_back(std::move(group.parts[j]));
         Recenter(piece,previous);pieces.push_back(std::move(piece));
     }
@@ -364,6 +364,11 @@ void ForgetBuildingPart(const unsigned char* object,std::uint32_t ordinal) noexc
         if(island.owner.Is(object) && island.motion.sleeping && island.motion.restingOn==ordinal+1)WakeIsland(island);
     for(auto& island:parts)islands.push_back(std::move(island));
 }
+bool BuildingShatterPending(const unsigned char* object) noexcept {
+    std::lock_guard<std::recursive_mutex> lock(stateLock);
+    return std::any_of(islands.begin(),islands.end(),[&](const Island& g){
+        return g.owner.Is(object) && !g.remote && !g.visualFall && !g.parts.empty() && g.shatter.Pending();});
+}
 bool BuildingPartPose(const unsigned char* object,std::uint32_t ordinal,RigidMove& out) noexcept {
     std::lock_guard<std::recursive_mutex> lock(stateLock);
     for(const auto& island:islands)if(island.owner.Is(object))
@@ -420,8 +425,7 @@ bool DetachBuildingGroup(Byte* object,const buildingdata::Model& model,const bui
     }
     island.id=NewIslandId();
     island.floor=position.y;
-    island.shatter=options.shatterSeconds>=0;
-    if(island.shatter)island.releaseMs=island.lastStepMs+static_cast<ULONGLONG>(options.shatterSeconds*1000.f);
+    island.shatter.Arm(island.lastStepMs,options.shatterSeconds);
     if(Cfg().debug)Log("BUILDING MOVE record=%u parts=%zu centre=(%.2f,%.2f,%.2f) tips=%d",island.record,
                        island.parts.size(),island.origin.x,island.origin.y,island.origin.z,fragment.tips);
     for(unsigned k:fragment.parts)ForgetBuildingPart(object,k);
@@ -613,8 +617,8 @@ void WakeBuildingFloor(float x0,float z0,float x1,float z1) noexcept {
 }
 namespace {
 struct Strike { WeakRef target;unsigned ordinal;Vec3 point,normal;float weight,speed; };
-struct Shatter { WeakRef target;std::vector<std::uint32_t> parts;float weight,speed; };
-struct Fx { unsigned record;int kind;Vec3 pos;float weight,footX,footZ,speed,yaw; };
+struct Shatter { WeakRef target;std::vector<std::uint32_t> parts;float weight,speed,ground; };
+struct Fx { unsigned record;int kind;Vec3 pos;float ground,weight,footX,footZ,speed,yaw; };
 // What a step leaves to do after the motion lock is released: each may re-enter the structure (a support check, the
 // collapse queue, the native release).
 struct After {
@@ -622,27 +626,41 @@ struct After {
     std::vector<Shatter> shatters;
     std::vector<Fx> fx;
 };
+// An effect where the island meets something (impact: the contact point; settle: the face it rests on), which is also
+// the surface its dust spreads on.
 Fx Effect(const Island& g,int kind,Vec3 pos,float speed) {
     const auto half=Extent(g.motion.half,g.motion.angles);
-    return {g.record,kind,pos,g.mass,half.x*2.f,half.z*2.f,speed,g.yaw};
+    return {g.record,kind,pos,pos.y,g.mass,half.x*2.f,half.z*2.f,speed,g.yaw};
 }
-// Shatter islands that are due and have room for their debris; one try each (failing that they fall on rigid).
+// Shatter islands that are due and have room for their debris, queued once each (failing that they fall on rigid).
+// Each stays pending (BuildingShatterPending) until Dispatch hands it over.
 void DueShatters(ULONGLONG now,After& after) {
     for(auto& g:islands) {
-        if(!g.shatter || g.remote || g.visualFall || g.parts.empty() || now<g.releaseMs)continue;
+        if(g.remote || g.visualFall || g.parts.empty() || !g.shatter.Due(now))continue;
         if(!BuildingDebrisRoom(g.parts.size()))continue;   // over budget: the next frame, never dropped
-        g.shatter=false;
-        Shatter job{g.owner,{},g.mass,std::sqrt(Dot(g.motion.velocity,g.motion.velocity))};
+        g.shatter.Queue();
+        Shatter job{g.owner,{},g.mass,std::sqrt(Dot(g.motion.velocity,g.motion.velocity)),g.floor};
         for(const auto& p:g.parts)job.parts.push_back(p.ordinal);
         after.shatters.push_back(std::move(job));
     }
 }
+// The island the queued job came from is no longer pending: called just before its parts go, so the building's last
+// shatter (and only that one) finds nothing pending and finishes the building.
+void HandOver(const Shatter& job) {
+    std::lock_guard<std::recursive_mutex> lock(stateLock);
+    for(auto& g:islands)if(g.owner.Is(job.target.Obj()) && g.shatter.queued &&
+                           std::any_of(g.parts.begin(),g.parts.end(),[&](const Part& p){return p.ordinal==job.parts.front();}))
+        g.shatter.Handed();
+}
 void Dispatch(const After& after) {
     for(const auto& hit:after.strikes)if(objref::ExistsHeld(hit.target.Ref()))
         BuildingStruck(hit.target.Obj(),hit.ordinal,hit.point,hit.normal,hit.weight,hit.speed);
-    for(const auto& job:after.shatters)if(objref::ExistsHeld(job.target.Ref()))
-        ShatterBuildingParts(job.target.Obj(),job.parts,job.weight,job.speed);
-    for(const auto& f:after.fx)BuildingCollapseFx(f.record,f.kind,f.pos,f.weight,f.footX,f.footZ,f.speed,f.yaw);
+    for(const auto& job:after.shatters)if(objref::ExistsHeld(job.target.Ref())) {
+        HandOver(job);
+        ShatterBuildingParts(job.target.Obj(),job.parts,job.weight,job.speed,job.ground);
+    }
+    for(const auto& f:after.fx)
+        BuildingCollapseFx(f.record,f.kind,f.pos,f.ground,f.weight,f.footX,f.footZ,f.speed,f.yaw);
 }
 // A moving island whose object still exists but lost some fixed bodies (removed without ForgetBuildingPart)
 // keeps every other part exactly where it is now and goes on falling. Writing the original transform back
@@ -770,7 +788,7 @@ void BuildingMotionTick() noexcept {
                 after.fx.push_back(Effect(group,3,BoxCentre(group.motion)-Vec3{0,half.y,0},0));
             }
             // A hard landing breaks a shatter island at once (DueShatters below).
-            if(group.shatter && step.impact.speed>Cfg().buildingShatterSpeed)group.releaseMs=now;
+            group.shatter.Landed(now,step.impact.speed,Cfg().buildingShatterSpeed);
         }
         if(step.impact.speed>2.f && (step.impact.object&kMovingObject)) {
             const auto hit=byKey.find(step.impact.object);
