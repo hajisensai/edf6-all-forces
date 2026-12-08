@@ -59,7 +59,7 @@ DATA = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.join(HERE, '..
 OVERRIDES = os.path.join(DATA, 'data', 'terrain_hardness.json')
 
 MAGIC = b'DSTR'
-VERSION = 9                 # building part flags include the original MAPO grouping for reversible activation
+VERSION = 10                # building contacts carry their kind (bearing / side / attachment) and area
 KIND_STOCK, KIND_MOD, KIND_IMPORTED = 0, 1, 2
 HEADER = 0x70
 SECTIONS = 9                # pieces, instances, leaves, boxes, hardness, strings, gaps, meshes, covers: (count, offset)
@@ -455,6 +455,7 @@ class Report:
     covered_samples: int = 0
     size: int = 0
     notes: list[str] = field(default_factory=list)
+    native_buildings: list[str] = field(default_factory=list)   # building_geometry.encode: models left out, one line each
 
 
 def _colour_array(name: str, rab) -> bytes:  # noqa: ANN001
@@ -726,7 +727,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
         rep.covered = len(covers)
         rep.covered_samples = sum(c.samples for c in covers.values())
     import building_geometry
-    topology = building_geometry.encode(mb, mo, rab, mad_body_models(mad)) if buildings else b''
+    topology = building_geometry.encode(mb, mo, rab, mad_body_models(mad), rep.native_buildings) if buildings else b''
     data = pack(kind, rect, pieces, winst, boxes, covers, topology)
     rep.pieces, rep.instances, rep.boxes, rep.size = len(pieces), len(winst), len(boxes), len(data)
     rep.leaves = sum(len(p.leaves) for p in pieces.values())
@@ -1063,11 +1064,14 @@ def plan(game: str) -> tuple[list[str], list[tuple[str, str]]]:
 
 def _build_one(n: str, read: Reader, kind: int, overrides: dict[str, int], info: dict | None) -> bytes:
     try:
-        return build(n, read, kind, overrides, info)[0]
+        data, rep = build(n, read, kind, overrides, info)
     except (ValueError, KeyError, struct.error, AssertionError, IndexError) as e:
         # A map this tool cannot read is a bug in the tool (or a broken install), not something to skip: a map
         # without its DESTRUCT file has no terrain destruction at run time, silently.
         raise RuntimeError(f'{n}: DESTRUCT data cannot be built: {type(e).__name__}: {e}') from e
+    for line in rep.native_buildings:
+        say_default(f'{n}: {line}')
+    return data
 
 
 def job(game: str, name: str) -> tuple[bytes, bool | str]:
@@ -1120,6 +1124,8 @@ def build_all(game: str, names: list[str] | None = None,
             data, rep = build(n, read, kind, overrides, info)
         except (ValueError, KeyError, struct.error, AssertionError, IndexError) as e:
             raise RuntimeError(f'{n}: DESTRUCT data cannot be built: {type(e).__name__}: {e}') from e
+        for line in rep.native_buildings:
+            say(f'{n}: {line}')
         files[f'MAP/{n}.DESTRUCT'] = data
         reps.append(rep)
     return files, reps, skipped

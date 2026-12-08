@@ -3,6 +3,7 @@
 #pragma once
 namespace autopilot {
 bool ArmBuildingShot(const char* stage) noexcept;
+bool ArmBuildingPoint(bool blast,float x,float y,float z,float radius) noexcept;
 bool BuildingShotPending() noexcept;
 void BuildingShotStep(int offlineStoryRow,void(*log)(const char*,...) noexcept) noexcept;
 }

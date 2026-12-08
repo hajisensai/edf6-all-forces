@@ -1074,7 +1074,12 @@ void RunCommand(const char* text) noexcept {
         else if(named && !std::strcmp(what,"building")) {
             char stage[12]{};
             bool ok=sscanf_s(text,"%*s %*s %11s",stage,static_cast<unsigned>(sizeof(stage)))==1 &&
-                    HookWorldStep("BUILDTEST") && autopilot::ArmBuildingShot(stage);
+                    HookWorldStep("BUILDTEST");
+            float xyzr[4]{};
+            if(ok && (!std::strcmp(stage,"at") || !std::strcmp(stage,"ndc")))
+                ok=sscanf_s(text,"%*s %*s %*s %f %f %f %f",&xyzr[0],&xyzr[1],&xyzr[2],&xyzr[3])>=3 &&
+                   autopilot::ArmBuildingPoint(!std::strcmp(stage,"at"),xyzr[0],xyzr[1],xyzr[2],xyzr[3]>0.f ? xyzr[3] : 3.f);
+            else ok=ok && autopilot::ArmBuildingShot(stage);
             Log("BUILDTEST arm %s %d",stage,ok);
         }
         else if(named && !std::strcmp(what,"wdenergy"))

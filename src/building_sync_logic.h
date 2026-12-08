@@ -2,14 +2,20 @@
 #include "building_sync.h"
 #include "wire.h"
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <tuple>
 
 namespace crew::buildingnet {
-constexpr std::uint32_t kMagic=0x444c5542u,kVersion=1; // BULD
-constexpr std::size_t kHeader=32;
-enum class Kind : std::uint32_t { request=1, broken, group };
+// v2 (room protocol 45): a group's motion (velocity, spin, acceleration, clearance), the pushed effect and shatter
+// messages. An older build is kept out of the room by the room protocol; this one refuses its v1 messages.
+constexpr std::uint32_t kMagic=0x444c5542u,kVersion=2; // BULD
+constexpr std::size_t kHeader=32,kGroupBody=92,kShatterBody=kGroupBody+4,kEffectBody=44;
+// request / broken / group: the host's journal (a guest pulls it after its last sequence). effect / shatter: pushed by
+// the host as they happen, sequence 0, never in the journal (a guest that joins later does not replay them).
+enum class Kind : std::uint32_t { request=1, broken, group, effect, shatter };
+constexpr bool Pushed(Kind k) { return k==Kind::effect || k==Kind::shatter; }
 struct Run {
     std::uint64_t data=0;
     std::uint32_t serial=0;
@@ -18,7 +24,9 @@ struct Run {
 struct Change {
     Kind kind=Kind::request;
     Break hit{};
-    Group motion{};
+    Group motion{};      // group, shatter
+    Fx effect{};
+    std::uint32_t seed=0; // shatter
 };
 using Bytes=std::vector<unsigned char>;
 using Key=std::tuple<Kind,std::uint32_t,std::uint32_t>;
@@ -39,6 +47,7 @@ class Journal {
     }
 public:
     void Put(Change c) {
+        if(c.kind!=Kind::broken && c.kind!=Kind::group)return;   // effects and shatters are pushed, never kept
         if(c.kind==Kind::group) {
             auto& ids=c.motion.parts;
             ids.erase(std::remove_if(ids.begin(),ids.end(),[&](auto id){
@@ -94,16 +103,31 @@ inline void Put(wire::Writer& w,Vec3 v) { w.F(v.x).F(v.y).F(v.z); }
 inline Vec3 Get(wire::Reader& r) { return {r.F(),r.F(),r.F()}; }
 inline void Put64(wire::Writer& w,std::uint64_t v) { w.U32(static_cast<std::uint32_t>(v)).U32(static_cast<std::uint32_t>(v>>32)); }
 inline std::uint64_t Get64(wire::Reader& r) { const auto lo=r.U32();return lo|(static_cast<std::uint64_t>(r.U32())<<32); }
+inline void PutGroup(wire::Writer& w,const Group& g,std::uint32_t count) {
+    w.U32(g.record).U32(g.sleeping ? 1 : 0);
+    Put(w,g.origin);Put(w,g.centre);Put(w,g.angles);w.F(g.yaw);
+    Put(w,g.velocity);Put(w,g.spin);Put(w,g.accel);w.F(g.clearance).U32(count);
+}
 inline Bytes Encode(Run run,std::uint64_t seq,const Change& c) {
-    if(!run.data || !run.serial)return {};
+    if(!run.data || !run.serial || Pushed(c.kind)!=(seq==0 && c.kind!=Kind::request))return {};
     std::uint32_t count=0;
-    if(c.kind==Kind::group) {
+    const bool posed=c.kind==Kind::group || c.kind==Kind::shatter;
+    if(posed) {
         if(c.motion.parts.empty())return {};
         auto top=*std::max_element(c.motion.parts.begin(),c.motion.parts.end());
         if(top>=kMaxParts)return {};
         count=1+top/8;
     }
-    Bytes out(kHeader+(c.kind==Kind::request ? 0 : c.kind==Kind::broken ? 60 : 52+count));
+    std::size_t body=0;
+    switch(c.kind) {
+    case Kind::request: break;
+    case Kind::broken: body=60; break;
+    case Kind::group: body=kGroupBody+count; break;
+    case Kind::shatter: body=kShatterBody+count; break;
+    case Kind::effect: body=kEffectBody; break;
+    default: return {};
+    }
+    Bytes out(kHeader+body);
     wire::Writer w(out.data(),out.size());
     w.U32(kMagic).U32(kVersion).U32(static_cast<std::uint32_t>(c.kind)).U32(run.serial);
     Put64(w,run.data);Put64(w,seq);
@@ -111,10 +135,14 @@ inline Bytes Encode(Run run,std::uint64_t seq,const Change& c) {
         const auto& b=c.hit;
         w.U32(b.record).U32(b.part).U32(b.type).U32(b.flags).U32(b.seed);
         Put(w,b.centre);Put(w,b.direction);Put(w,b.contact);w.F(b.radius);
-    } else if(c.kind==Kind::group) {
-        const auto& g=c.motion;w.U32(g.record).U32(g.sleeping ? 1 : 0);
-        Put(w,g.origin);Put(w,g.centre);Put(w,g.angles);w.F(g.yaw).U32(count);
-        for(auto id:g.parts)out[kHeader+52+id/8]|=static_cast<unsigned char>(1u<<(id%8));
+    } else if(posed) {
+        if(c.kind==Kind::shatter)w.U32(c.seed);
+        PutGroup(w,c.motion,count);
+        const std::size_t mask=kHeader+(c.kind==Kind::shatter ? kShatterBody : kGroupBody);
+        for(auto id:c.motion.parts)out[mask+id/8]|=static_cast<unsigned char>(1u<<(id%8));
+    } else if(c.kind==Kind::effect) {
+        const auto& f=c.effect;
+        w.U32(f.record).U32(f.kind);Put(w,f.pos);w.F(f.ground).F(f.weight).F(f.footX).F(f.footZ).F(f.speed).F(f.yaw);
     }
     return out;
 }
@@ -125,21 +153,79 @@ inline bool Decode(const void* p,std::size_t n,Run& run,std::uint64_t& seq,Chang
     c=Change{};c.kind=static_cast<Kind>(r.U32());run.serial=r.U32();run.data=Get64(r);seq=Get64(r);
     if(!run.data || !run.serial)return false;
     if(c.kind==Kind::request)return n==kHeader;
-    if(!seq)return false;
+    if(Pushed(c.kind)!=(seq==0))return false;   // the journal's rows are numbered, the pushed messages are not
     if(c.kind==Kind::broken) {
         auto& b=c.hit;b.record=r.U32();b.part=r.U32();b.type=r.U32();b.flags=r.U32();b.seed=r.U32();
         b.centre=Get(r);b.direction=Get(r);b.contact=Get(r);b.radius=r.F();
         return b.part<=kFoundation && b.flags<=0xffff && b.radius>=0 && r.Ok() && r.Used()==n;
     }
-    if(c.kind!=Kind::group)return false;
+    if(c.kind==Kind::effect) {
+        auto& f=c.effect;f.record=r.U32();f.kind=r.U32();f.pos=Get(r);
+        f.ground=r.F();f.weight=r.F();f.footX=r.F();f.footZ=r.F();f.speed=r.F();f.yaw=r.F();
+        return r.Ok() && r.Used()==n && f.kind<=3 && buildingmotion::Finite(f.pos) && f.weight>=0 && f.footX>=0 &&
+               f.footZ>=0 && f.speed>=0 && std::isfinite(f.ground+f.weight+f.footX+f.footZ+f.speed+f.yaw);
+    }
+    if(c.kind!=Kind::group && c.kind!=Kind::shatter)return false;
+    if(c.kind==Kind::shatter)c.seed=r.U32();
     auto& g=c.motion;g.record=r.U32();
     const auto sleeping=r.U32();g.sleeping=sleeping!=0;
     g.origin=Get(r);g.centre=Get(r);g.angles=Get(r);g.yaw=r.F();
+    g.velocity=Get(r);g.spin=Get(r);g.accel=Get(r);g.clearance=r.F();
     const auto count=r.U32();
     if(!r.Ok() || sleeping>1 || !count || count>kMaxParts/8 || r.Used()+count!=n)return false;
+    using buildingmotion::Finite;
+    if(!Finite(g.origin) || !Finite(g.centre) || !Finite(g.angles) || !std::isfinite(g.yaw) || !Finite(g.velocity) ||
+       !Finite(g.spin) || !Finite(g.accel) || !std::isfinite(g.clearance) || g.clearance<0)return false;
     const auto* mask=static_cast<const unsigned char*>(p)+r.Used();
     if(!mask[count-1])return false;
     for(std::uint32_t bit=0;bit<count*8;++bit)if(mask[bit/8]&(1u<<(bit%8)))g.parts.push_back(bit);
     return true;
 }
+
+// ---- A guest's pose of a group between the host's samples (pulled about every 6 of its steps) ----
+// Each sample is extrapolated from when it arrived (at most kExtrapolate s: past that the group waits where its
+// motion took it; never below the floor the host measured under it), and the pose the guest showed when it arrived
+// eases into it over kBlend s instead of jumping.
+constexpr float kExtrapolate=0.15f,kBlend=0.12f,kSnapDistance=8.f;
+struct Pose { Vec3 centre{},angles{}; };
+inline Pose Predict(const Group& s,float age) {
+    Pose out{s.centre,s.angles};
+    if(s.sleeping || !(age>0))return out;
+    const float t=(std::min)(age,kExtrapolate);
+    out.centre=s.centre+s.velocity*t+s.accel*(0.5f*t*t);
+    out.angles=s.angles+s.spin*t;
+    // A falling group stops at the floor (its lowest point dropping `clearance` reaches it); it never sinks into it.
+    out.centre.y=(std::max)(out.centre.y,s.centre.y-s.clearance);
+    if(!buildingmotion::Finite(out.centre) || !buildingmotion::Finite(out.angles))return {s.centre,s.angles};
+    return out;
+}
+inline float AngleGap(float a,float b) {
+    constexpr float kTau=6.283185307f;
+    const float d=std::remainder(a-b,kTau);
+    return std::isfinite(d) ? d : 0.f;
+}
+inline Vec3 AngleGap(Vec3 a,Vec3 b) { return {AngleGap(a.x,b.x),AngleGap(a.y,b.y),AngleGap(a.z,b.z)}; }
+// What the guest showed when the sample arrived, as an offset from the sample (zero: start at the sample).
+struct Track {
+    Group sample;
+    Vec3 errCentre{},errAngles{};
+};
+inline Track Arrive(const Group& sample,const Pose* shown) {
+    Track t{sample,{},{}};
+    if(!shown)return t;
+    const Vec3 d=shown->centre-sample.centre;
+    if(!buildingmotion::Finite(d) || buildingmotion::Dot(d,d)>kSnapDistance*kSnapDistance)return t;
+    t.errCentre=d;t.errAngles=AngleGap(shown->angles,sample.angles);
+    return t;
+}
+inline Pose Follow(const Track& t,float age) {
+    Pose p=Predict(t.sample,age);
+    const float keep=age>0 ? (std::max)(0.f,1.f-age/kBlend) : 1.f;
+    p.centre=p.centre+t.errCentre*keep;
+    p.angles=p.angles+t.errAngles*keep;
+    // The eased offset never takes the group below its floor either.
+    p.centre.y=(std::max)(p.centre.y,t.sample.centre.y-t.sample.clearance);
+    return p;
+}
+inline bool Settled(const Track& t,float age) { return t.sample.sleeping && age>=kBlend; }
 } // namespace crew::buildingnet

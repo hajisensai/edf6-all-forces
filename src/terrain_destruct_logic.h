@@ -42,7 +42,7 @@ constexpr std::uint32_t kMaxVertices=65535;   // maximum count accepted from a s
 
 // ---------------------------------------------------------------------------------------------------- DESTRUCT
 constexpr char kMagic[4]={'D','S','T','R'};
-constexpr std::uint32_t kVersion=9;   // 9: retain each building part's authored body grouping
+constexpr std::uint32_t kVersion=10;  // 10: building contacts carry their kind (bearing / side / attachment) and area
 constexpr std::size_t kHeader=0x70;
 constexpr std::size_t kHashAt=0x10;   // u64, the FNV-1a 64 of [0, 0x10) then [0x18, end)
 // Piece::field: the model's underlay field as the installer wrote it (tools/make_destruct_data.py ground_fields): its

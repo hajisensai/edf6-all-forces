@@ -380,16 +380,16 @@ class DestructData(unittest.TestCase):
                 dd.unpack(bytes(bad))
         old = bytearray(self.data)   # an older file is refused whole (no reading it the old way)
         struct.pack_into('<I', old, 4, 6)
-        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v9'):
+        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v10'):
             dd.unpack(bytes(old))
 
-    def test_v9_layout_of_an_fmb_map(self) -> None:
-        """v9: header 0x70 (9 terrain sections, +0x0C building-tail pointer), piece 0x50, mesh 0x60,
+    def test_v10_layout_of_an_fmb_map(self) -> None:
+        """v10: header 0x70 (9 terrain sections, +0x0C building-tail pointer), piece 0x50, mesh 0x60,
         instance 0x40 ending in its cover word; an FMB-only map has no meshes, a map without MAD no covers and no field."""
         self.assertEqual((dd.VERSION, dd.HEADER, dd.PIECE.size, dd.MESH.size, dd.LEAF.size, dd.INST.size),
-                         (9, 0x70, 0x50, 0x60, 0x20, 0x40))
+                         (10, 0x70, 0x50, 0x60, 0x20, 0x40))
         self.assertEqual(0x28 + 8 * dd.SECTIONS, dd.HEADER)
-        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 9)
+        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 10)
         self.assertIsNone(self.d['pieces'][0]['field'])
         secs = [struct.unpack_from('<2I', self.data, 0x28 + 8 * j) for j in range(dd.SECTIONS)]
         self.assertEqual((secs[7][0], secs[8][0]), (0, 0))
@@ -720,6 +720,112 @@ class DigCover(unittest.TestCase):
         np.testing.assert_allclose(hkheightfield.stored(field), heights - layers * height, atol=1.1 * scale, rtol=0)
 
 
+def building_models(graph: bytes) -> tuple[list[tuple], list[tuple[list[tuple], list[tuple]]]]:
+    """A DSTR building tail read back: its (record, template) pairs and each template's parts and contacts."""
+    nr, nm = struct.unpack_from('<II', graph)
+    offset = 8 + nr * 32
+    records = [r[:2] for r in struct.iter_unpack('<II6f', graph[8:offset])]
+    models = []
+    for _ in range(nm):
+        nparts, nlinks, npoints, nanchors = struct.unpack_from('<IIII', graph, offset)
+        offset += 16
+        parts = [struct.unpack_from('<10fI', graph, offset + 44 * k) for k in range(nparts)]
+        offset += 44 * nparts
+        links = [struct.unpack_from('<II3fIIIf', graph, offset + 36 * k) for k in range(nlinks)]
+        offset += 36 * nlinks + 8 * npoints + 16 * nanchors
+        models.append((parts, links))
+    if offset != len(graph):
+        raise ValueError('a building tail with bytes left over')
+    return records, models
+
+
+class BuildingContacts(unittest.TestCase):
+    """pylib/building_geometry.py's DSTR v10 contact kinds, on voxels and surface samples made here."""
+
+    @staticmethod
+    def keys(cells: list[tuple[int, int, int]]) -> np.ndarray:
+        import building_geometry
+        return np.sort(building_geometry._keys(np.asarray(cells)))
+
+    def test_column_bottoms_bear_on_the_part_below(self) -> None:
+        import building_geometry as bg
+        wall = self.keys([(0, y, z) for y in range(4) for z in range(3)])
+        slab = [(x, 4, z) for x in range(-2, 3) for z in range(3)]          # one layer: every voxel a column bottom
+        self.assertEqual(bg.bears(wall, self.keys(slab)), 3)               # the three columns over the wall
+        self.assertEqual(bg.bears(wall, self.keys([(x, 3, z) for x in range(-2, 3) for z in range(3)])), 3)
+        self.assertEqual(bg.bears(self.keys(slab), self.keys([(0, 0, z) for z in range(3)])), 0)
+        # A door sunk 13 cm into a balcony deck whose top lies just above a voxel boundary begins one voxel under it.
+        door = self.keys([(0, 3, 1)])                                       # its column bottom
+        self.assertEqual(bg.bears(self.keys([(x, 4, z) for x in range(-2, 3) for z in range(3)]), door), 1)
+        self.assertEqual(bg.bears(self.keys([(x, 5, z) for x in range(-2, 3) for z in range(3)]), door), 0)
+        self.assertEqual(bg.bearing_kind(3, 0, 0., 4., 1.), bg.A_CARRIES_B)
+        self.assertEqual(bg.bearing_kind(0, 3, 4., 0., 1.), bg.B_CARRIES_A)
+        # A part beginning higher never carries one beginning lower: touching it from below (a column bottom of the
+        # lower part resting on it), it hangs under the lower part, as an insulator under a pole's arm.
+        self.assertEqual(bg.bearing_kind(3, 0, 4., 0., 1.), bg.B_CARRIES_A)
+        self.assertEqual(bg.bearing_kind(0, 3, 0., 4., 1.), bg.A_CARRIES_B)
+        self.assertEqual(bg.bearing_kind(0, 0, 0., 4., 1.), bg.SIDE)
+
+    def test_parts_beginning_at_one_level_compare_their_surfaces(self) -> None:
+        """A tank sunk 6 cm into a roof deck begins lower than the roof, yet the roof carries it."""
+        import building_geometry as bg
+        grid = np.arange(0, 4, .25)
+        roof = np.array([(x, .06, z) for x in grid for z in grid])
+        tank = np.array([(x, y, z) for x in grid[4:8] for z in grid[4:8] for y in (0., .5, 1.)])
+        self.assertEqual((bg.stacked(roof, tank, 1., 2.), bg.stacked(tank, roof, 1., 2.)), (1, 0))
+        self.assertEqual(bg.bearing_kind(1, 0, .06, 0., 1.), bg.A_CARRIES_B)
+        # Two walls side by side in one column: neither surface lies on the other.
+        wall = np.array([(.9, y, z) for y in np.arange(0, 3, .25) for z in (0., .5)])
+        other = wall + (.05, 0., 0.)
+        self.assertEqual((bg.stacked(wall, other, 1., 2.), bg.stacked(other, wall, 1., 2.)), (0, 0))
+        self.assertEqual(bg.bearing_kind(0, 0, 0., 0., 1.), bg.SIDE)
+        # A deck whose girders begin 15 cm under a panel laid between them on their bottom flanges, its slab 60 cm
+        # over the panel: the panel rests on the flanges, and the slab far over it does not rest on the panel.
+        girders = [(x, y, z) for x in (0., 3.) for z in grid for y in np.arange(0, 1.01, .125)]
+        slab = [(x, 1.6, z) for x in np.arange(0, 3.01, .25) for z in grid]
+        deck = np.array(girders + slab)
+        panel = np.array([(x, y, z) for x in np.arange(.1, 2.91, .2) for z in grid for y in (.15, .4)])
+        self.assertEqual((bg.stacked(deck, panel, 1., 2.), bg.stacked(panel, deck, 1., 2.)), (4, 0))  # x = 0 girder
+
+    def test_a_part_enclosed_in_another_rides_on_it(self) -> None:
+        """A dummy floating in a house's attic touches nothing; the house around it carries it."""
+        import building_geometry as bg
+        grid = np.arange(0, 6.01, .25)
+        shell = np.array([(x, y, z) for x in grid for z in grid for y in (0., 6.)]
+                         + [(x, y, z) for y in grid for t in grid for x, z in ((0., t), (6., t), (t, 0.), (t, 6.))])
+        dummy = np.array([(x, y, z) for x in (2.8, 3.2) for y in (3.1, 3.5) for z in (2.8, 3.2)])
+        porch = shell + (7., 0., 0.)
+        clouds = [shell, porch, dummy]
+        low = np.array([c.min(axis=0) for c in clouds])
+        high = np.array([c.max(axis=0) for c in clouds])
+        self.assertEqual(bg.enclosures(low, high, [True, True, True], {0, 1}, clouds, 1.), [(2, 0)])
+        self.assertEqual(bg.enclosures(low, high, [True, True, True], {0, 1, 2}, clouds, 1.), [])
+        self.assertEqual(bg.enclosures(low, high, [False, True, True], {1}, clouds, 1.), [])
+
+    def test_every_solid_part_needs_a_bearing_path(self) -> None:
+        import building_geometry as bg
+        solid, grounded = [True, True, True, False], [True, False, False, False]
+        def links(middle: int) -> list[tuple]:
+            return [(0, 1, 0., 0., 0., 0, 4, bg.A_CARRIES_B, 4.), (1, 2, 0., 0., 0., 4, 4, middle, 4.),
+                    (2, 3, 0., 0., 0., 8, 4, bg.A_CARRIES_B, 1.)]
+        self.assertEqual(bg.unsupported(4, solid, grounded, links(bg.SIDE)), [2])
+        self.assertEqual(bg.unsupported(4, solid, grounded, links(bg.B_CARRIES_A)), [2])   # 2 carries 1, not 1 2
+        self.assertEqual(bg.unsupported(4, solid, grounded, links(bg.A_CARRIES_B)), [])
+        self.assertEqual(bg.unsupported(4, solid, [False] * 4, links(bg.A_CARRIES_B)), [0, 1, 2])
+
+    def test_visual_parts_hang_on_the_nearest_solid_part_not_above(self) -> None:
+        import building_geometry as bg
+        # Three solid floors, a sign 1 m out from floor 1, a lamp only touching the sign, a railing on floor 2 and
+        # a step lower than every floor.
+        low = np.array([[0, 0, 0], [0, 4, 0], [0, 8, 0], [5, 4.5, 0], [5, 9, 0], [0, 12, 0], [0, -2, 0]], float)
+        high = low + 4
+        high[6] = (4, -1, 4)
+        solid = [True, True, True, False, False, False, False]
+        links = [(0, 1, 0., 0., 0., 0, 4, bg.A_CARRIES_B, 16.), (1, 2, 0., 0., 0., 4, 4, bg.A_CARRIES_B, 16.),
+                 (3, 4, 0., 0., 0., 8, 4, bg.SIDE, 1.), (2, 5, 0., 0., 0., 12, 4, bg.A_CARRIES_B, 2.)]
+        self.assertEqual(bg.attachments(low, high, solid, links, 1.), [(3, 1), (4, 2), (6, None)])
+
+
 import gamedir  # noqa: E402
 
 GAME = gamedir.find()
@@ -825,19 +931,71 @@ class StockMaps(unittest.TestCase):
             if j == records[7][0]:
                 mass, flags = struct.unpack_from('<fI', graph, part_at + 14*44 + 36)
                 self.assertEqual((mass, flags & 3), (0., 2))  # ornament 14 is visual-only, unanchored
-                edges = [struct.unpack_from('<II', graph, offset + 28*i) for i in range(nlinks)]
+                edges = [struct.unpack_from('<II', graph, offset + 36*i) for i in range(nlinks)]
                 contacts = {b if a == 14 else a for a, b in edges if 14 in (a, b)}
                 self.assertEqual(contacts, {0, 34})
             if j == index:
                 self.assertEqual(nparts, len(key))
-                edges = set(struct.unpack_from('<II', graph, offset + 28*i) for i in range(nlinks))
-                self.assertTrue({(1, 3), (3, 4), (4, 5)} <= edges)
-                self.assertNotIn((0, 5), edges)
-                anchor_at=offset+nlinks*28+npoints*8
+                kinds = {(a, b): kind for a, b, *_, kind, _area in
+                         (struct.unpack_from('<II3fIIIf', graph, offset + 36*i) for i in range(nlinks))}
+                # Each floor bears on the one below it.
+                self.assertEqual([kinds.get(e) for e in ((1, 3), (3, 4), (4, 5))],
+                                 [building_geometry.A_CARRIES_B] * 3)
+                self.assertNotIn((0, 5), kinds)
+                anchor_at=offset+nlinks*36+npoints*8
                 anchors=list(struct.iter_unpack('<I3f',graph[anchor_at:anchor_at+nanchors*16]))
                 self.assertEqual({p[0] for p in anchors},{0,1,2})
-            offset += nlinks * 28 + npoints * 8 + nanchors * 16
+            offset += nlinks * 36 + npoints * 8 + nanchors * 16
         self.assertEqual(offset, len(graph))
+
+    def test_stock_cities_bear_every_part(self) -> None:
+        """DSTR v10 on two whole stock cities: every solid part of each building written bears, contact by contact,
+        on a grounded part; every visual part touches or hangs on a solid part. Only the known buildings with a part
+        held from the side alone are left native: the building site whose facade panels (nw_hct_koujibldchip1) hang
+        beside the slab edges. Houses with a balcony door sunk into the 1F deck or a hidden dummy in the attic
+        (nw_sat_dummyroof1), shopping arcades whose insulators hang under the catenary poles' arms and highways whose
+        underside panels lie on the girders' bottom flanges bear on the ground."""
+        import building_geometry as bg
+        native = {'NW_DANTI01': ({'nw_hct_kensetu4030_01.mosb'}, 1000),
+                  'NW_KOUSOUBLD601': (set(), 450)}
+        archives = dd.MapInputs(GAME).archives
+        for name, (left, written) in native.items():
+            with self.subTest(name):
+                mac = bigmap.Marc.parse(archives.read(name + '.MAC'))
+                mb, mo = bigmap.MapB(mac.get('map.mapb')), bigmap.MapO(mac.get('map.mapo'))
+                rejected: list[str] = []
+                graph = bg.encode(mb, mo, mdb.rab_read(archives.read(name + '.RAB')),
+                                  dd.mad_body_models(archives.read(name + '.MAD')), rejected)
+                self.assertEqual({re.search(r'\(([^)]+)\) left native', line).group(1) for line in rejected}, left)
+                records, models = building_models(graph)
+                self.assertGreater(len(records), written)
+                for parts, links in models:
+                    solid = [not part[10] & 2 for part in parts]
+                    grounded = [bool(part[10] & 1) for part in parts]
+                    ground = max(min(part[1] for part, s in zip(parts, solid) if s), 0.)
+                    self.assertTrue(all(part[1] <= ground + bg.GROUND for part, g in zip(parts, grounded) if g))
+                    carries = [[] for _ in parts]
+                    owned = list(solid)
+                    for a, b, _x, _y, _z, first, count, kind, area in links:
+                        self.assertIn(kind, (bg.SIDE, bg.A_CARRIES_B, bg.B_CARRIES_A, bg.ATTACHED))
+                        if kind == bg.ATTACHED:
+                            self.assertEqual((first, count, area, solid[a] != solid[b]), (0, 0, 0., True))
+                        else:
+                            self.assertTrue(count >= 3 and area > 0)
+                        if solid[a] != solid[b]:
+                            owned[b if solid[a] else a] = True
+                        if solid[a] and solid[b] and kind in (bg.A_CARRIES_B, bg.B_CARRIES_A):
+                            lower, upper = (a, b) if kind == bg.A_CARRIES_B else (b, a)
+                            carries[lower].append(upper)
+                    reached = list(grounded)
+                    stack = [i for i, g in enumerate(grounded) if g]
+                    while stack:
+                        for j in carries[stack.pop()]:
+                            if not reached[j]:
+                                reached[j] = True
+                                stack.append(j)
+                    self.assertEqual([i for i, s in enumerate(solid) if s and not reached[i]], [])
+                    self.assertTrue(all(owned))
 
     def test_2015_hkp_maps_build(self) -> None:
         """IG_DESERT508 and NG_DLC_EDFROOM03 (EDF5 Mission Pack 1's maps, Havok 2015.1 collision converted by

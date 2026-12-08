@@ -71,9 +71,9 @@ class CrewLog:
         return [s.decode('utf-8', 'replace') for s in lines]
 
 
-def prepare(game, out, plugin, linkmap, dstr, offset, warehouse=False, ground=False):
-    if dstr.read_bytes()[:8] not in (b'DSTR' + struct.pack('<I', 8), b'DSTR' + struct.pack('<I', 9)):
-        raise ValueError('A building-enabled v8/v9 DSTR matching the DLL is required')
+def prepare(game, out, plugin, linkmap, dstr, offset, warehouse=False, ground=False, spawn_at=None):
+    if dstr.read_bytes()[:8] != b'DSTR' + struct.pack('<I', 10):
+        raise ValueError('A building-enabled v10 DSTR matching the DLL is required')
     pe = plugin.read_bytes()
     stamp = struct.unpack_from('<I', pe, struct.unpack_from('<I', pe, 0x3c)[0]+8)[0]
     with linkmap.open(encoding='utf-8', errors='replace') as f:
@@ -89,7 +89,7 @@ def prepare(game, out, plugin, linkmap, dstr, offset, warehouse=False, ground=Fa
         raise ValueError('Unexpected stock map')
     player = re.search(r'\bCreatePlayer\(\s*"([^"]+)"', script).group(1)
     # Clear street southeast of the placement; at least 13 m from every mapped building footprint.
-    watch = (((-612.5, 1.3, 460.57), (-602.3, 0.15, 460.57)) if ground else
+    watch = spawn_at or (((-612.5, 1.3, 460.57), (-602.3, 0.15, 460.57)) if ground else
              ((944.64, 2, 135.2), (1007.45, 9.52, 60.35)) if warehouse else
              ((637.49, 2, 518.13), (655.78, 6.05, 549.82)) if offset else
              ((391.12, 2, 183.01), (438.77, 8.36, 183.01)))

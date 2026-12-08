@@ -207,7 +207,7 @@ static void StockCard() {
 static void Layers() {
     static Pool<4096> pool;
     const LayerDescs l=RegisterLayers(pool);
-    CHECK(l.Ready() && l.flash==0 && l.bigDust==9);
+    CHECK(l.Ready() && l.flash==0 && l.bigDust==9 && l.collapseDust==10);
     Rng rng(11);
     ShotEvent rifle{{0.0f,1.5f,0.0f},{0.0f,0.0f,1.0f},0.0f,0.0f,false};
     CHECK(SpawnShot(pool,l,rng,rifle,1.0f)==0 && pool.Live()==0);   // a small arm makes nothing
@@ -332,6 +332,162 @@ static void Layers() {
     CHECK(pool.Live()<=4096 && pool.Dropped()>0);
     CHECK(Near(LayerLod(30.0f,0,4096),1.0f) && Near(LayerLod(120.0f,0,4096),0.5f) && Near(LayerLod(1000.0f,0,4096),0.2f));
     CHECK(Near(LayerLod(30.0f,4000,4096),0.5f));
+}
+
+// A building's collapse: counts rise with mass and speed and fall with lod (never to nothing), each stage makes its
+// own layers, a far event's puffs are bigger, the bounded queue never writes past its end.
+static void Collapse() {
+    static Pool<8192> pool;
+    const LayerDescs l=RegisterLayers(pool);
+    CHECK(l.Ready() && l.collapseDust>=0 && l.collapsePlume>=0 && l.chips>=0 && l.crackPuff>=0);
+    auto ev=[](CollapseKind k,float mass,float speed){
+        CollapseEvent e{};e.pos[0]=e.pos[1]=e.pos[2]=0.0f;e.kind=k;e.mass=mass;e.speed=speed;e.footprint[0]=e.footprint[1]=12.0f;return e;
+    };
+    auto total=[](const CollapseCounts& c){return c.dust+c.plume+c.chips+c.crack;};
+    const CollapseKind kinds[]{CollapseKind::crack,CollapseKind::release,CollapseKind::impact,CollapseKind::settle};
+    for(CollapseKind k:kinds) {
+        int prev=0;
+        for(float m:{500.0f,2000.0f,8000.0f,32000.0f,200000.0f}) {   // monotone in mass
+            const int t=total(CountCollapse(ev(k,m,10.0f),1.0f));
+            CHECK(t>=prev);prev=t;
+        }
+        prev=0;
+        for(float v:{1.0f,4.0f,9.0f,25.0f}) {
+            const int t=total(CountCollapse(ev(k,8000.0f,v),1.0f));
+            CHECK(t>=prev);prev=t;
+        }
+        prev=1<<30;
+        for(float lod:{1.0f,0.6f,0.3f,0.2f}) {   // monotone down in lod, but never nothing
+            const int t=total(CountCollapse(ev(k,8000.0f,10.0f),lod));
+            CHECK(t<=prev && t>=1);prev=t;
+        }
+        CHECK(total(CountCollapse(ev(k,8000.0f,10.0f),0.0f))==0);
+    }
+    CHECK(total(CountCollapse(ev(CollapseKind::impact,0.0f,10.0f),1.0f))==0);   // no mass
+    CHECK(total(CountCollapse(ev(CollapseKind::impact,8000.0f,10.0f),1.0f))>total(CountCollapse(ev(CollapseKind::impact,500.0f,10.0f),1.0f)));
+    CHECK(total(CountCollapse(ev(CollapseKind::impact,8000.0f,10.0f),0.2f))<total(CountCollapse(ev(CollapseKind::impact,8000.0f,10.0f),1.0f)));
+    // a huge slab is capped, not a flood
+    // Saturates at the clamp edge (mass 16000 -> m 4, speed 9 -> v 3, k 12: dust 96 + plume 60 + chips 96 = 252), never grows past it.
+    const int capped=total(CountCollapse(ev(CollapseKind::impact,16000.0f,9.0f),1.0f));
+    CHECK(total(CountCollapse(ev(CollapseKind::impact,1e9f,100.0f),1.0f))==capped);
+    CHECK(capped<=260);
+    // each stage's own layers
+    const CollapseCounts cc=CountCollapse(ev(CollapseKind::crack,8000.0f,5.0f),1.0f);
+    CHECK(cc.crack>0 && cc.dust==0 && cc.plume==0);
+    const CollapseCounts rc=CountCollapse(ev(CollapseKind::release,8000.0f,5.0f),1.0f);
+    CHECK(rc.dust>0 && rc.plume>0 && rc.chips>0);
+    const CollapseCounts ic=CountCollapse(ev(CollapseKind::impact,8000.0f,15.0f),1.0f);
+    CHECK(ic.dust>0 && ic.plume>0 && ic.chips>0 && ic.crack==0);
+    const CollapseCounts sc=CountCollapse(ev(CollapseKind::settle,8000.0f,0.0f),1.0f);
+    CHECK(sc.dust>0 && sc.plume==0 && sc.chips==0 && sc.crack==0);
+
+    Rng rng(41);
+    const CollapseEvent crack=ev(CollapseKind::crack,8000.0f,5.0f);
+    int made=SpawnCollapse(pool,l,rng,crack,1.0f);
+    CHECK(made==cc.crack+cc.chips && pool.Live()==made);
+    pool.Step(1.5f);   // the puffs live 0.6-1.2 s, the chips 1.2-2.6
+    CHECK(pool.Live()<=cc.chips);
+    pool.Step(3.0f);
+    CHECK(pool.Live()==0);
+    pool.Clear();
+    made=SpawnCollapse(pool,l,rng,ev(CollapseKind::impact,8000.0f,15.0f),1.0f);
+    CHECK(made==ic.dust+ic.plume+ic.chips && pool.Live()==made);
+    pool.Step(3.0f);   // chips gone
+    CHECK(pool.Live()==ic.dust+ic.plume);
+    pool.Step(12.0f);   // plume (8-14 s) gone, dust lives 12-20 s: at 15 s some dust remains
+    CHECK(pool.Live()<=ic.dust && pool.Live()>0);
+    pool.Step(6.0f);
+    CHECK(pool.Live()==0);
+    pool.Clear();
+    // a far event: fewer, bigger puffs
+    {
+        std::vector<Instance> a(256),b(256);
+        Rng ra(7),rb(7);
+        const CollapseEvent e=ev(CollapseKind::settle,8000.0f,5.0f);
+        SpawnCollapse(pool,l,ra,e,1.0f);
+        const int na=pool.Build(a.data(),256,1);pool.Clear();
+        SpawnCollapse(pool,l,rb,e,0.2f);
+        const int nb=pool.Build(b.data(),256,1);pool.Clear();
+        CHECK(na>0 && nb>=1 && nb<=na);
+        CHECK(b[0].size>a[0].size);
+    }
+    // the dust is a low curtain spreading along the ground, not a column or a mushroom: its highest puff stays within the
+    // footprint's height scale, its mean height never climbs, and its horizontal spread keeps growing
+    {
+        static Pool<4096> cloud;
+        const LayerDescs cl=RegisterLayers(cloud);
+        Rng rcl(99);
+        CollapseEvent e=ev(CollapseKind::impact,40000.0f,12.0f);
+        e.footprint[0]=e.footprint[1]=24.0f;
+        const float cap=0.5f*std::sqrt(e.footprint[0]*e.footprint[1]);   // 12 m
+        SpawnCollapse(cloud,cl,rcl,e,1.0f);
+        static Instance inst[4096];
+        float maxY[4]{},meanY[4]{},radius[4]{};
+        const float at[4]{3.0f,5.0f,8.0f,11.0f};   // chips (under 2.6 s) are gone by the first
+        float t=0.0f;
+        for(int k=0;k<4;++k) {
+            while(t<at[k]-1e-4f){cloud.Step(0.05f);t+=0.05f;}
+            const int n=cloud.Build(inst,4096,1);
+            int cnt=0;
+            for(int i=0;i<n;++i) {
+                if(inst[i].size<0.4f)continue;
+                ++cnt;
+                maxY[k]=(std::max)(maxY[k],inst[i].pos[1]);
+                meanY[k]+=inst[i].pos[1];
+                radius[k]+=std::sqrt(inst[i].pos[0]*inst[i].pos[0]+inst[i].pos[2]*inst[i].pos[2]);
+            }
+            CHECK(cnt>0);
+            if(cnt>0){meanY[k]/=static_cast<float>(cnt);radius[k]/=static_cast<float>(cnt);}
+            CHECK(maxY[k]<=cap);
+        }
+        for(int k=1;k<4;++k) {
+            CHECK(meanY[k]<=meanY[k-1]+0.02f);
+            CHECK(radius[k]>radius[k-1]);
+        }
+        CHECK(meanY[0]<cap*0.25f);
+    }
+    // A group that comes loose high up (run5: a white band hung ~20 m over the rubble): its dust and plume spread on the
+    // ground under it, only the crack puffs and the chips start at the break.
+    {
+        static Pool<4096> high;
+        const LayerDescs hl=RegisterLayers(high);
+        Rng rh(5);
+        CollapseEvent e=ev(CollapseKind::release,8000.0f,5.0f);
+        e.pos[1]=20.0f;e.ground=0.0f;
+        const CollapseCounts hc=CountCollapse(e,1.0f);
+        const int spawned=SpawnCollapse(high,hl,rh,e,1.0f);
+        static Instance inst[4096];
+        const int n=high.Build(inst,4096,1);
+        int low=0,up=0;
+        for(int i=0;i<n;++i)(inst[i].pos[1]<10.0f ? low : up)++;
+        CHECK(spawned==n && low==hc.dust+hc.plume && up==hc.crack+hc.chips);
+        high.Clear();
+        // Without a ground (or one above the event) the event's own height is the ground, as before.
+        e.ground=std::numeric_limits<float>::quiet_NaN();
+        SpawnCollapse(high,hl,rh,e,1.0f);
+        const int m=high.Build(inst,4096,1);
+        int below=0;
+        for(int i=0;i<m;++i)below+=inst[i].pos[1]<10.0f;
+        CHECK(m>0 && below==0);
+        high.Clear();
+    }
+    // a full pool drops, never overruns
+    {
+        static Pool<16> small;
+        const LayerDescs sl=RegisterLayers(small);
+        Rng rs(3);
+        SpawnCollapse(small,sl,rs,ev(CollapseKind::impact,1e6f,30.0f),1.0f);
+        CHECK(small.Live()<=16);
+    }
+    // the bounded queue
+    {
+        CollapseQueue<4> q;
+        for(int i=0;i<4;++i)CHECK(q.Push(ev(CollapseKind::release,1000.0f*static_cast<float>(i+1),1.0f)));
+        CHECK(!q.Push(ev(CollapseKind::release,1.0f,1.0f)) && q.count==4);
+        CollapseEvent out[4];
+        CHECK(q.Take(out)==4 && q.count==0 && Near(out[3].mass,4000.0f) && Near(out[0].mass,1000.0f));
+        CHECK(q.Push(ev(CollapseKind::settle,5.0f,1.0f)) && q.Take(out)==1);
+    }
 }
 
 // The efs quad (gpufx_efs.h) against the stock VS 0x2130 transcribed step by step from its asm (corner rotation by
@@ -636,7 +792,7 @@ static void Trails() {
 }
 
 int main() {
-    Curves();Budget();Physics();Ordering();Depth();Flipbook();Determinism();StockCard();Layers();Efs();CoalesceRuns();CoalescePayloads();Trails();FillBudget();
+    Curves();Budget();Physics();Ordering();Depth();Flipbook();Determinism();StockCard();Layers();Collapse();Efs();CoalesceRuns();CoalescePayloads();Trails();FillBudget();
     if(failures){std::printf("gpufx_sim: %d failure(s)\n",failures);return 1;}
     std::printf("gpufx_sim: ok\n");
     return 0;

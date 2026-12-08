@@ -16,6 +16,8 @@ struct ID3D11DeviceContext;
 
 namespace crew::gpufx {
 
+struct CollapseEvent;   // gpufx_layers.h: a caller of QueueCollapse includes that header
+
 // Plugin setup, once: the stock particle draw slot (fingerprinted) and the flipbook's generation (a worker thread).
 bool Install() noexcept;
 // Game thread, once a frame (crew.cpp SharedFrameTick): the pool's step, the test emitter, the publish to the renderer.
@@ -30,6 +32,10 @@ void Reset() noexcept;
 bool ExplosionHooked() noexcept;
 // The same for EffectGenUtil::Explosion_Big 0x2E7A30.
 bool ExplosionBigHooked() noexcept;
+// Game thread (a building's collapse scheduler): one stage of a part's collapse (gpufx_layers.h CollapseEvent), queued
+// on its own bounded queue and spawned with the shot and blast layers; dropped when the queue is full or GpuFx is off.
+// The per-building rate limit is the caller's.
+void QueueCollapse(const CollapseEvent& e) noexcept;
 void* ShotBegin(unsigned char* weapon) noexcept;
 void ShotEnd(unsigned char* weapon,unsigned muzzle,void* muzzleEffect) noexcept;
 

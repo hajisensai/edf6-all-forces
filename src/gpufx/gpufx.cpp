@@ -1264,6 +1264,8 @@ SRWLOCK eventLock=SRWLOCK_INIT;
 constexpr std::size_t kQueueMost=256;
 ShotEvent shotQueue[kQueueMost];std::size_t shotQueued=0;
 BlastEvent blastQueue[kQueueMost];std::size_t blastQueued=0;
+constexpr std::size_t kCollapseQueueMost=64;
+CollapseQueue<kCollapseQueueMost> collapseQueue;   // a building's collapse stages (QueueCollapse)
 LayerDescs layerDescs{};
 Rng layerRng{0x5EED7A11u};
 std::atomic<unsigned> layerShots{0},layerBlasts{0},layerParticles{0},layerQueueFull{0};
@@ -1423,13 +1425,14 @@ bool ListenerPosition(float* out) noexcept {
 void SpawnLayers() noexcept {
     if(!layerDescs.Ready())layerDescs=RegisterLayers(*pool);
     if(!layerDescs.Ready())return;
-    ShotEvent shots[kQueueMost];BlastEvent blasts[kQueueMost];
+    ShotEvent shots[kQueueMost];BlastEvent blasts[kQueueMost];CollapseEvent collapses[kCollapseQueueMost];
     AcquireSRWLockExclusive(&eventLock);
     const std::size_t ns=shotQueued,nb=blastQueued;
     std::memcpy(shots,shotQueue,ns*sizeof(ShotEvent));std::memcpy(blasts,blastQueue,nb*sizeof(BlastEvent));
     shotQueued=blastQueued=0;
+    const std::size_t nc=collapseQueue.Take(collapses);
     ReleaseSRWLockExclusive(&eventLock);
-    if(ns==0 && nb==0)return;
+    if(ns==0 && nb==0 && nc==0)return;
     float eye[3]{};
     const bool haveEye=ListenerPosition(eye);
     auto lodAt=[&](const float* p){
@@ -1444,6 +1447,12 @@ void SpawnLayers() noexcept {
         float lod=lodAt(blasts[i].pos);
         if(i>=24)lod*=0.35f;
         made+=static_cast<unsigned>(SpawnBlast(*pool,layerDescs,layerRng,blasts[i],lod));
+    }
+    // Collapse stages: the queue's cap bounds a frame; past the first 16 each one thinner, like a barrage of blasts.
+    for(std::size_t i=0;i<nc;++i) {
+        float lod=lodAt(collapses[i].pos);
+        if(i>=16)lod*=0.5f;
+        made+=static_cast<unsigned>(SpawnCollapse(*pool,layerDescs,layerRng,collapses[i],lod));
     }
     for(std::size_t i=0;i<ns;++i)made+=static_cast<unsigned>(SpawnShot(*pool,layerDescs,layerRng,shots[i],lodAt(shots[i].pos)));
     layerShots.fetch_add(static_cast<unsigned>(ns),std::memory_order_relaxed);
@@ -1968,9 +1977,18 @@ void ShotEnd(unsigned char* weapon,unsigned muzzle,void* muzzleEffect) noexcept 
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 
+void QueueCollapse(const CollapseEvent& e) noexcept {
+    if(!optLayers.load(std::memory_order_relaxed))return;
+    if(!std::isfinite(e.pos[0]) || !std::isfinite(e.pos[1]) || !std::isfinite(e.pos[2]))return;
+    AcquireSRWLockExclusive(&eventLock);
+    const bool kept=collapseQueue.Push(e);
+    ReleaseSRWLockExclusive(&eventLock);
+    if(!kept)layerQueueFull.fetch_add(1,std::memory_order_relaxed);
+}
+
 void Reset() noexcept {
     AcquireSRWLockExclusive(&eventLock);
-    shotQueued=blastQueued=0;
+    shotQueued=blastQueued=0;collapseQueue.count=0;
     ReleaseSRWLockExclusive(&eventLock);
     for(auto& r:recentShots)r=RecentShot{};
     if(pool)pool->Clear();

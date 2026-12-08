@@ -2,6 +2,7 @@
 // 1 m cap, determinism, order), height field quantisation, the leaf rebuild (subdivision, sinking, normals).
 #include "terrain_destruct_logic.h"
 #include "building_ground_index.h"
+#include "building_voxel_motion.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -883,25 +884,33 @@ static void TestBuildings() {
                  {{1,0,-1},{3,4,1},{2,2,0},8,1},
                  {{-3,4,-1},{3,5,1},{0,4.5f,0},12,0},
                  {{1,4,1},{3,5,2},{2,4.5f,1.5f},2,0}};
-    model.links={{0,2,{-2,4,0},0,4},{1,2,{2,4,0},4,4},{1,3,{2,4,1.5f},8,4}};
+    // Each pier carries the roof (or the balcony) on its own top face: bearing contacts, carrier first.
+    model.links={{0,2,{-2,4,0},0,4,kACarriesB,4},{1,2,{2,4,0},4,4,kACarriesB,4},{1,3,{2,4,1.5f},8,4,kACarriesB,2}};
     model.supports={{-3,-1},{-1,-1},{-1,1},{-3,1},{1,-1},{3,-1},{3,1},{1,1},{1,1},{3,1},{3,2},{1,2}};
+    const SupportRules rules;
     std::vector<std::uint8_t> active(4,1);
-    CHECK(Fracture(model,active,3).empty());
-    auto falls=Fracture(model,active,0);
-    CHECK(falls.size()==1 && falls[0].parts==std::vector<std::uint32_t>{2} &&
-          falls[0].tips && falls[0].pivot[0]==1);
+    CHECK(Unsupported(model,active,rules).empty());
+    // The left pier gone: the roof still bears on the right one, but its mass centre is off that pier: it tips
+    // over the pier's inner edge. The balcony stays on its pier.
+    active[0]=0;
+    auto falls=Unsupported(model,active,rules);
+    CHECK(falls.size()==1 && falls[0].parts==std::vector<std::uint32_t>{2} && falls[0].tips && Near(falls[0].pivot[0],1) &&
+          Near(falls[0].pivot[1],4));
     // A railing touches both the remaining pier and roof, but cannot brace the roof or change its mass centre.
     Model railing=model;
     railing.visualOnly={0,0,0,1};
     railing.parts[3].mass=0;
-    railing.links.push_back({2,3,{0,4,0},0,4});
-    auto loose=Fracture(railing,active,0);
+    railing.links.push_back({2,3,{0,4,0},0,0,kAttached,0});
+    auto loose=Unsupported(railing,active,rules);
     CHECK(loose.size()==1 && loose[0].parts==std::vector<std::uint32_t>{2} && loose[0].tips &&
           Near(loose[0].centre[0],falls[0].centre[0]) && Near(loose[0].pivot[0],falls[0].pivot[0]));
-    CHECK(Fracture(railing,active,3).empty());
-    active[0]=0;active[2]=0;
-    falls=Fracture(model,active,1);
-    CHECK(falls.size()==1 && !falls[0].tips && falls[0].parts==std::vector<std::uint32_t>{3});
+    // The right pier gone instead: the roof tips the other way, and the balcony, carried by nothing, drops.
+    active={1,0,1,1};
+    falls=Unsupported(model,active,rules);
+    CHECK(falls.size()==2 && falls[0].parts==std::vector<std::uint32_t>{3} && !falls[0].tips &&
+          falls[1].parts==std::vector<std::uint32_t>{2} && falls[1].tips && Near(falls[1].pivot[0],-1));
+    // A part already moving (or waiting in the collapse queue) is not active: it carries nothing.
+    CHECK(Unsupported(model,{1,1,0,1},rules).empty());
     // Losing the off-diagonal pier leaves two diagonal pads. The corner (0,3) is inside their enclosing
     // rectangle but outside the load-bearing polygon. The pivot lies on its sloping edge.
     Model diagonal=model;
@@ -909,9 +918,10 @@ static void TestBuildings() {
     diagonal.parts[4].centre[0]=0;diagonal.parts[4].centre[2]=3;
     diagonal.parts[2].anchored=1;
     diagonal.parts[2].centre[1]=1;
-    diagonal.links={{0,4,{0,4,3},0,4},{1,4,{0,4,0},4,4},{2,4,{3,4,3},8,4}};
-    diagonal.supports={{0,3},{1,3},{1,4},{0,4},{0,0},{1,0},{1,1},{0,1},{3,3},{4,3},{4,4},{3,4}};
-    falls=Fracture(diagonal,std::vector<std::uint8_t>(5,1),0);
+    diagonal.links={{0,4,{0,4,3},0,4,kACarriesB,1},{1,4,{0,4,0},4,4,kACarriesB,1},{2,4,{3,4,3},8,4,kACarriesB,1}};
+    diagonal.supports={{-1,2.5f},{.5f,2.5f},{.5f,4},{-1,4},{0,0},{1,0},{1,1},{0,1},{3,3},{4,3},{4,4},{3,4}};
+    CHECK(Unsupported(diagonal,{1,1,1,0,1},rules).empty());
+    falls=Unsupported(diagonal,{0,1,1,0,1},rules);
     CHECK(falls.size()==1 && falls[0].tips && Near(falls[0].pivot[0],1) && Near(falls[0].pivot[2],2));
 
     model.anchors={{0,{-3,0,-1}},{0,{-3,0,1}},{1,{3,0,-1}},{1,{3,0,1}}};
@@ -943,9 +953,185 @@ static void TestBuildings() {
     CHECK(BodyMode(decoded.sourceModes[1],true)==0x102 && BodyMode(decoded.sourceModes[1],false)==2);
     CHECK(Independent(decoded.sourceModes[2]) && BodyMode(decoded.sourceModes[2],false)==0x102);
     CHECK(decoded.VisualOnly(3) && !decoded.VisualOnly(2) && decoded.parts[3].mass==0);
+    // Preload phases (#114-#116): the descriptor after the ctor must name the draw group the records were filed in,
+    // and show the authored mode only to the collision layers. The old order (authored from 0x15797A on) parts them
+    // for an authored type 1 body: filed in +0xC0 (0x0102), looked up in +0x240.
+    {
+        using buildingdata::DrawGroup;using buildingdata::DrawGroupOf;using buildingdata::PreloadMode;
+        using buildingdata::PreloadPhase;
+        CHECK(DrawGroupOf(1)==DrawGroup::kType1 && DrawGroupOf(0x0103)==DrawGroup::kType3);
+        CHECK(DrawGroupOf(0x0102)==DrawGroup::kRest && DrawGroupOf(0)==DrawGroup::kRest);
+        CHECK(DrawGroupOf(BodyMode(1,true))!=DrawGroupOf(1));
+        for(const std::uint16_t authored:{std::uint16_t{0},std::uint16_t{1},std::uint16_t{2},std::uint16_t{3},
+                                          std::uint16_t{0x0101},std::uint16_t{0x0102},std::uint16_t{0x0103},
+                                          std::uint16_t{0x0201}})
+            for(const bool separate:{false,true}) {
+                const auto filed=PreloadMode(authored,separate,PreloadPhase::kRecords);
+                CHECK(PreloadMode(authored,separate,PreloadPhase::kBuilt)==filed);
+                CHECK(DrawGroupOf(PreloadMode(authored,separate,PreloadPhase::kBuilt))==DrawGroupOf(filed));
+                CHECK(PreloadMode(authored,separate,PreloadPhase::kLayers)==authored);
+                CHECK(filed==BodyMode(authored,separate));
+            }
+    }
     CHECK(!buildingdata::Parse(bytes.data(),bytes.size()-1,catalog));
     bytes[40]=12;
     CHECK(!buildingdata::Parse(bytes.data(),bytes.size(),catalog));
+    // v10 contact kinds: an attachment hangs a visual part on a solid one, without a support polygon or an area.
+    const auto encoded=[&](const std::vector<buildingdata::Contact>& links){
+        bytes.clear();word(1);word(1);
+        records(std::vector<Placement>{{13,0,{1,2,3},{0,90,0}}});
+        word(4);word(static_cast<std::uint32_t>(links.size()));word(12);word(4);
+        records(wireParts);records(links);records(model.supports);records(model.anchors);
+        return buildingdata::Parse(bytes.data(),bytes.size(),catalog);
+    };
+    auto links=model.links;
+    links[0].kind=buildingdata::kACarriesB;links[0].area=4;links[1].kind=buildingdata::kBCarriesA;
+    CHECK(encoded(links) && catalog.models[0].links[1].kind==buildingdata::kBCarriesA &&
+          catalog.models[0].links[0].area==4);
+    auto hung=links;hung.push_back({2,3,{0,4,0},0,0,buildingdata::kAttached,0});
+    CHECK(encoded(hung));
+    hung.back().count=4;CHECK(!encoded(hung));                                        // no support polygon
+    hung.back()={0,2,{0,4,0},0,0,buildingdata::kAttached,0};CHECK(!encoded(hung));   // only a visual part hangs
+    links[0].kind=4;CHECK(!encoded(links));
+    links[0].kind=buildingdata::kSideContact;links[0].area=-1;CHECK(!encoded(links));
+}
+
+// A five storey tower: one column a storey, each carrying the next. Breaking the ground floor column leaves the four
+// above it with nothing reaching the ground; they go as one group, which shatter mode releases storey by storey.
+static void TestBuildingTower() {
+    using namespace buildingdata;
+    Model tower;
+    for(int k=0;k<5;++k) {
+        const float y=4.f*static_cast<float>(k);
+        tower.parts.push_back({{0,y,0},{2,y+4,2},{1,y+2,1},8,k==0 ? 1u : 0u});
+        if(k) {
+            const auto first=static_cast<std::uint32_t>(tower.supports.size());
+            tower.supports.insert(tower.supports.end(),{{0,0},{2,0},{2,2},{0,2}});
+            tower.links.push_back({static_cast<std::uint32_t>(k-1),static_cast<std::uint32_t>(k),{1,y,1},first,4,kACarriesB,4});
+        }
+    }
+    const SupportRules rules;
+    std::vector<std::uint8_t> active(5,1);
+    CHECK(Unsupported(tower,active,rules).empty());
+    active[0]=0;
+    const auto falls=Unsupported(tower,active,rules);
+    CHECK(falls.size()==1 && falls[0].parts==(std::vector<std::uint32_t>{1,2,3,4}) && !falls[0].tips &&
+          Near(falls[0].centre[1],12));
+    const auto storeys=SplitByHeight(tower,falls[0],4.f);
+    CHECK(storeys.size()==4);
+    for(std::size_t k=0;k<storeys.size() && k<4;++k)
+        CHECK(storeys[k].parts==std::vector<std::uint32_t>{static_cast<std::uint32_t>(k+1)} &&
+              Near(storeys[k].centre[1],6.f+4.f*static_cast<float>(k)));
+    // The middle storey taken by the native alone (no support check then), then a part far from it: the check after
+    // the second removal still releases everything above the first, the whole building being checked every time.
+    active.assign(5,1);
+    active[2]=0;
+    active[4]=0;
+    CHECK(Unsupported(tower,active,rules).size()==1 && Unsupported(tower,active,rules)[0].parts==std::vector<std::uint32_t>{3});
+    // The anchored column itself falls once its ground is dug out from under it (`ground`, per anchor).
+    tower.anchors={{0,{0,0,0}},{0,{2,0,2}}};
+    active.assign(5,1);
+    CHECK(Unsupported(tower,active,rules,{},{1,0}).empty());
+    const auto dug=Unsupported(tower,active,rules,{},{0,0});
+    CHECK(dug.size()==1 && dug[0].parts.size()==5);
+
+    // Load: every column carries the storeys above it; an impact on a storey's column crushes the contact under it
+    // (pancake) once it exceeds what that contact bears, and the column itself only far beyond that.
+    active.assign(5,1);
+    const auto carried=CarriedWeight(tower,active);
+    CHECK(carried.size()==5 && Near(static_cast<float>(carried[0]),40) && Near(static_cast<float>(carried[2]),24) &&
+          Near(static_cast<float>(carried[4]),8));
+    // Strength 10 per m^2 on a 4 m^2 contact: 40. Storey 2 carries 24.
+    auto load=ImpactLoad(tower,active,{},{},2,10,10.f,4.f);
+    CHECK(load.broken.empty() && !load.crush);
+    load=ImpactLoad(tower,active,{},{},2,30,10.f,4.f);
+    CHECK(load.broken==std::vector<std::uint32_t>{1} && !load.crush);
+    std::vector<std::uint8_t> broken(tower.links.size());
+    broken[1]=1;
+    const auto pancake=Unsupported(tower,active,rules,broken);
+    CHECK(pancake.size()==1 && pancake[0].parts==(std::vector<std::uint32_t>{2,3,4}));
+    load=ImpactLoad(tower,active,{},{},2,200,10.f,4.f);
+    CHECK(load.broken==std::vector<std::uint32_t>{1} && load.crush);
+    // The ground column is held by the ground: never its contacts, only a crushing impact (footprint 4 m^2 x 10 x 4).
+    CHECK(ImpactLoad(tower,active,{},{},0,150,10.f,4.f).broken.empty() && !ImpactLoad(tower,active,{},{},0,150,10.f,4.f).crush);
+    CHECK(ImpactLoad(tower,active,{},{},0,170,10.f,4.f).crush);
+    // A part already gone, or a visual one, takes no load.
+    active[2]=0;
+    CHECK(ImpactLoad(tower,active,{},{},2,1000,10.f,4.f).broken.empty() && !ImpactLoad(tower,active,{},{},2,1000,10.f,4.f).crush);
+}
+
+// Side contacts hold a limited bending moment; an authored cantilever stands; a facade hung over the full height goes
+// with the storeys it hangs on.
+static void TestBuildingSideContacts() {
+    using namespace buildingdata;
+    Model m;
+    m.parts={{{0,0,0},{2,4,2},{1,2,1},8,1},                 // 0: a column on the ground
+             {{0,4,0},{6,5,2},{3,4.5f,1},6,0},              // 1: a slab on it, reaching 4 m past its edge
+             {{2,1,0},{3,3,2},{2.5f,2,1},2,0}};             // 2: a sign hung on the column's side
+    m.supports={{0,0},{2,0},{2,2},{0,2}};
+    m.links={{0,1,{1,4,1},0,4,kACarriesB,4},{0,2,{2,2,1},0,0,kSideContact,1}};
+    SupportRules rules;
+    const std::vector<std::uint8_t> all(3,1);
+    // The slab's mass centre was off its column in the intact building: an authored overhang, not a lost support.
+    // The sign: 2 x (0.5 m lever + 1) = 3 <= 8 x 1 m^2.
+    CHECK(Unsupported(m,all,rules).empty());
+    rules.sideStrength=2.f;
+    auto falls=Unsupported(m,all,rules);
+    CHECK(falls.size()==1 && falls[0].parts==std::vector<std::uint32_t>{2} && !falls[0].tips);
+    rules.sideStrength=0.f;
+    CHECK(Unsupported(m,all,rules).size()==1);
+    rules=SupportRules{};
+    m.parts[2].mass=10;     // 10 x 1.5 > 8
+    CHECK(Unsupported(m,all,rules).size()==1);
+    m.parts[2].mass=2;
+    // The column gone: the slab and the sign go, each on its own (they do not touch).
+    falls=Unsupported(m,{0,1,1},rules);
+    CHECK(falls.size()==2 && falls[0].parts==std::vector<std::uint32_t>{1} && falls[1].parts==std::vector<std::uint32_t>{2});
+
+    // A facade over the full height: on the ground but not anchored, hung on two storeys by side contacts. It stands
+    // with them and goes with them as one group when their column goes.
+    Model f;
+    f.parts={{{0,0,0},{2,4,2},{1,2,1},8,1},
+             {{0,4,0},{2,8,2},{1,6,1},8,0},
+             {{0,8,0},{2,12,2},{1,10,1},8,0},
+             {{2,0,0},{2.3f,12,2},{2.15f,6,1},6,0}};
+    f.supports={{0,0},{2,0},{2,2},{0,2}};
+    f.links={{0,1,{1,4,1},0,4,kACarriesB,4},{1,2,{1,8,1},0,4,kACarriesB,4},
+             {1,3,{2,6,1},0,0,kSideContact,3},{2,3,{2,10,1},0,0,kSideContact,3}};
+    CHECK(Unsupported(f,{1,1,1,1},rules).empty());
+    falls=Unsupported(f,{0,1,1,1},rules);
+    CHECK(falls.size()==1 && falls[0].parts==(std::vector<std::uint32_t>{1,2,3}));
+    CHECK(Unsupported(f,{1,0,0,1},rules).size()==1);   // the facade alone, nothing standing next to it
+    // One storey left to hang on: 6 x (0.15 m + 1) = 6.9 <= 8 x 3 m^2 still holds it.
+    CHECK(Unsupported(f,{1,1,0,1},rules).empty());
+}
+
+// The CrashModel request matrix of a moving part: the building's world matrix moved rigidly with the part's island.
+// The input (the object's own matrix) is never written.
+static void TestBuildingMoveMatrix() {
+    using namespace buildingmotion;
+    const float yaw=0.6f;
+    float placed[16]={std::cos(yaw),0,-std::sin(yaw),0, 0,1,0,0, std::sin(yaw),0,std::cos(yaw),0, 10,2,-4,1};
+    float copy[16];
+    std::memcpy(copy,placed,sizeof copy);
+    RigidMove move;
+    move.from={11,3,-4};move.to={12,1,-3};move.rotation=Attitude({0.3f,0.2f,-0.4f});
+    float moved[16];
+    MoveMatrix(placed,move,moved);
+    CHECK(std::memcmp(copy,placed,sizeof copy)==0);
+    // Any local point: placed into the world by the moved matrix == moved after being placed (row vectors, w last).
+    const auto apply=[](const float (&m)[16],Vec3 p) {
+        return Vec3{p.x*m[0]+p.y*m[4]+p.z*m[8]+m[12],p.x*m[1]+p.y*m[5]+p.z*m[9]+m[13],p.x*m[2]+p.y*m[6]+p.z*m[10]+m[14]};
+    };
+    for(const Vec3 p:{Vec3{0,0,0},Vec3{1,2,3},Vec3{-4,0.5f,2}}) {
+        const auto a=apply(moved,p),b=move.Point(apply(placed,p));
+        CHECK(Near(a.x,b.x,1e-3f) && Near(a.y,b.y,1e-3f) && Near(a.z,b.z,1e-3f));
+    }
+    CHECK(moved[3]==0 && moved[7]==0 && moved[11]==0 && moved[15]==1);
+    // No move (an island at rest where it was placed): the matrix itself.
+    RigidMove still;still.from=still.to={10,2,-4};
+    MoveMatrix(placed,still,moved);
+    for(int k=0;k<16;++k)CHECK(Near(moved[k],placed[k]));
 }
 
 static void TestBuildingGroundIndex() {
@@ -1004,6 +1190,9 @@ static void TestBuildingGroundIndex() {
 int main() {
     TestBuildingGroundIndex();
     TestBuildings();
+    TestBuildingTower();
+    TestBuildingSideContacts();
+    TestBuildingMoveMatrix();
     TestParse();
     TestCover();
     TestFieldIs();

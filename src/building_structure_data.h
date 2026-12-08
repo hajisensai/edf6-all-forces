@@ -11,7 +11,11 @@
 namespace buildingdata {
 struct Part { float lo[3],hi[3],centre[3],mass; std::uint32_t anchored; };
 struct Point { float x,z; };
-struct Contact { std::uint32_t a,b; float spot[3]; std::uint32_t first,count; };
+// DSTR v10 contact kinds (docs/destruct-format.md). A bearing contact carries the upper part's weight down to the
+// lower one; a side contact only touches. An attachment hangs a visual part without a solid contact on the nearest
+// solid part not above it: no support polygon (first=count=0) and no area.
+enum ContactKind : std::uint32_t { kSideContact=0,kACarriesB=1,kBCarriesA=2,kAttached=3 };
+struct Contact { std::uint32_t a,b; float spot[3]; std::uint32_t first,count,kind; float area; };
 struct Anchor { std::uint32_t part; float spot[3]; };
 struct Model {
     std::vector<Part> parts;
@@ -29,8 +33,29 @@ inline bool Independent(std::uint16_t mode) noexcept {
 inline std::uint16_t BodyMode(std::uint16_t authored,bool enabled) noexcept {
     return enabled && !Independent(authored) ? std::uint16_t{0x0102} : authored;
 }
+// Preload_Structure (ctor 0x157580) keeps three draw groups: +0x240 for MAPO type 1, +0x180 for type 3, +0xC0 for the
+// rest. 0x158D40 files each record's mesh in the group its descriptor's byte 0 names while 0x156E40 builds the records
+// (the record keeps only an index into that group, rec+0x118), and every later lookup, 0x1594E0 (the body hit 0x142E70,
+// the release 0x1432E0, the wreck pieces 0x1422C0, CrashModel 0x141AB0), picks the group from the byte as it reads
+// then. docs/building-collapse-re.md §1.1.
+enum class DrawGroup { kRest, kType3, kType1 };
+inline DrawGroup DrawGroupOf(std::uint16_t mode) noexcept {
+    const unsigned type=mode&255u;
+    return type==1 ? DrawGroup::kType1 : type==3 ? DrawGroup::kType3 : DrawGroup::kRest;
+}
+// What the shared MAPO descriptor holds while one placement's Preload_Structure is built, and after:
+//  kRecords  0x157686..0x15797A: the records are partitioned (and their draw slots filed) in the body mode;
+//  kLayers   0x15797A..0x158797: 0x157B70 picks each body's collision layer from the byte (type 2/3: layer 20,
+//            which insects' Cling layers do not touch, #113), so the authored mode;
+//  kBuilt    from 0x158797 on (the groups are registered): the body mode again, the one the records were filed under,
+//            for every lookup for the rest of the placement's life. A record filed in +0xC0 but looked up in +0x240
+//            reads an empty group: EDF.dll+0x170B62 (rec+0x118 into a null group+0x78).
+enum class PreloadPhase { kRecords, kLayers, kBuilt };
+inline std::uint16_t PreloadMode(std::uint16_t authored,bool separate,PreloadPhase phase) noexcept {
+    return phase==PreloadPhase::kLayers ? authored : BodyMode(authored,separate);
+}
 struct Placement { std::uint32_t record,model; float pos[3],rot[3]; }; // MAPB world position and Euler degrees
-static_assert(sizeof(Part)==44 && sizeof(Contact)==28 && sizeof(Point)==8 && sizeof(Anchor)==16 &&
+static_assert(sizeof(Part)==44 && sizeof(Contact)==36 && sizeof(Point)==8 && sizeof(Anchor)==16 &&
               sizeof(Placement)==32,"DSTR building layout");
 
 struct Catalog {
@@ -98,9 +123,11 @@ inline bool Parse(const unsigned char* data,std::size_t bytes,Catalog& out) {
                    p.centre[k]<p.lo[k] || p.centre[k]>p.hi[k])return false;
         }
         for(const auto& l:m.links) {
-            if(l.a>=l.b || l.b>=np)return false;
+            if(l.a>=l.b || l.b>=np || l.kind>kAttached || !std::isfinite(l.area))return false;
             for(float v:l.spot)if(!std::isfinite(v))return false;
-            if(l.count<3 || l.first>ns || l.count>ns-l.first)return false;
+            if(l.kind==kAttached) {
+                if(l.first || l.count || l.area!=0 || m.visualOnly[l.a]==m.visualOnly[l.b])return false;
+            } else if(l.count<3 || l.first>ns || l.count>ns-l.first || !(l.area>=0))return false;
         }
         for(const Point p:m.supports)if(!std::isfinite(p.x) || !std::isfinite(p.z))return false;
         std::uint32_t lastAnchorPart=0;
@@ -141,7 +168,7 @@ inline bool OutsideSupport(std::vector<Point>& points,Point centre,Point& pivot)
     for(auto it=std::next(points.rbegin());it!=points.rend();++it)append(*it,boundary);
     if(hull.size()>1)hull.pop_back();
     bool inside=hull.size()>=3;
-    double nearest=std::numeric_limits<double>::max();
+    double nearest=(std::numeric_limits<double>::max)();
     for(std::size_t i=0;i<hull.size();++i) {
         const Point a=hull[i],b=hull[(i+1)%hull.size()];
         inside=inside && Turn(a,b,centre)>=-1e-6;
@@ -172,7 +199,7 @@ inline std::vector<Fragment> AnchorFractures(const Model& model,const std::vecto
         Fragment group;group.parts.push_back(start);visited[start]=1;
         std::vector<Point> before,after;
         bool lost=false;
-        float mass=0,groundY=-std::numeric_limits<float>::max();
+        float mass=0,groundY=-(std::numeric_limits<float>::max)();
         for(std::size_t at=0;at<group.parts.size();++at){
             const auto id=group.parts[at];const auto& part=model.parts[id];
             mass+=part.mass;
@@ -201,73 +228,272 @@ inline std::vector<Fragment> AnchorFractures(const Model& model,const std::vecto
     return released;
 }
 
-// An intact decorative group can be suspended above the occupied grid. Only a group
-// which has just lost contact with the damaged part or its released load is detached.
-// Lower pieces remain in place while an overhanging upper group pivots off them.
-inline std::vector<Fragment> Fracture(const Model& model,const std::vector<std::uint8_t>& active,
-                                      std::uint32_t removed) {
+// ---- Global support (DSTR v10 contact kinds) ----
+// Whether a building still stands is decided for the whole building at once, never only next to the part just
+// removed: every removal path ends in one call of Unsupported, so a missed check cannot leave a floating storey.
+//  - A part stands when it is reached from a part on the ground along bearing contacts, carrier to carried.
+//  - A component that is not reached may hang on standing parts by side contacts: they resist a bending moment of
+//    weight x (horizontal lever + 1 m) up to sideStrength per m^2 of their area (the +1 m is the shear the contact
+//    carries when the lever is nil). Weights are the DSTR part weights (occupied voxel volume, m^3).
+//  - A reached cluster that is carried only by ground parts (everything standing above the ground floor) tips when
+//    its mass centre leaves the polygon of the bearing contacts it still has, unless the intact building already
+//    had it there (an authored overhang) or its side contacts hold the moment.
+//  - A part on the ground stands on it while any of its ground samples is still there (`ground`, per model anchor;
+//    empty: all of them); a dug out part with nothing carrying it falls like any other.
+//  - `broken` (per model link, empty: none) are bearing contacts crushed by an impact (ImpactLoad).
+// Visual parts follow their solid supports elsewhere (building_visual_contacts.h); they never carry or hold.
+struct SupportRules { float sideStrength=8.f; };
+
+inline bool Bearing(const Contact& l) noexcept { return l.kind==kACarriesB || l.kind==kBCarriesA; }
+inline std::uint32_t Carrier(const Contact& l) noexcept { return l.kind==kACarriesB ? l.a : l.b; }
+inline std::uint32_t Carried(const Contact& l) noexcept { return l.kind==kACarriesB ? l.b : l.a; }
+
+// Solid parts that rest on the ground now.
+inline std::vector<std::uint8_t> Grounded(const Model& model,const std::vector<std::uint8_t>& ground) {
     const auto n=model.parts.size();
-    if(removed>=n || active.size()!=n || model.VisualOnly(removed))return {};
-    std::vector<std::vector<std::size_t>> edges(n);
-    for(std::size_t k=0;k<model.links.size();++k){
-        const auto& link=model.links[k];
-        if(!model.VisualOnly(link.a) && !model.VisualOnly(link.b)){
-            edges[link.a].push_back(k);edges[link.b].push_back(k);
+    std::vector<std::uint8_t> out(n);
+    for(std::size_t i=0;i<n;++i)out[i]=static_cast<std::uint8_t>(model.parts[i].anchored!=0 && !model.VisualOnly(i));
+    if(ground.size()!=model.anchors.size())return out;
+    std::vector<std::uint8_t> listed(n),kept(n);
+    for(std::size_t j=0;j<model.anchors.size();++j) {
+        listed[model.anchors[j].part]=1;
+        if(ground[j])kept[model.anchors[j].part]=1;
+    }
+    for(std::size_t i=0;i<n;++i)if(listed[i] && !kept[i])out[i]=0;
+    return out;
+}
+
+namespace detail {
+struct SolidGraph {
+    std::vector<std::vector<std::uint32_t>> edges;   // link indices between two solid parts, per part
+    std::vector<std::uint8_t> solid;                 // active and not visual
+    SolidGraph(const Model& model,const std::vector<std::uint8_t>& active,const std::vector<std::uint8_t>& broken)
+        : edges(model.parts.size()),solid(model.parts.size()) {
+        for(std::size_t i=0;i<solid.size();++i)solid[i]=static_cast<std::uint8_t>(active[i] && !model.VisualOnly(i));
+        const bool cut=broken.size()==model.links.size();
+        for(std::uint32_t k=0;k<model.links.size();++k) {
+            const auto& l=model.links[k];
+            if(l.kind==kAttached || model.VisualOnly(l.a) || model.VisualOnly(l.b) || (cut && broken[k]))continue;
+            edges[l.a].push_back(k);edges[l.b].push_back(k);
         }
     }
-    std::vector<std::uint8_t> assigned(n),visited(n);
+};
+inline void AddPatch(const Model& model,const Contact& l,std::vector<Point>& out) {
+    if(l.first<=model.supports.size() && l.count<=model.supports.size()-l.first)
+        out.insert(out.end(),model.supports.begin()+l.first,model.supports.begin()+l.first+l.count);
+}
+// Side contacts between a component and standing parts: total area and its area-weighted centre.
+struct SideHold {
+    double area=0,x=0,z=0;
+    void Add(const Contact& l) {
+        const double a=(std::max)(0.f,l.area);
+        area+=a;x+=a*l.spot[0];z+=a*l.spot[2];
+    }
+    bool Holds(double weight,const float (&centre)[3],float strength) const {
+        if(!(area>0) || !(strength>0))return false;
+        const double dx=x/area-centre[0],dz=z/area-centre[2];
+        return weight*(std::sqrt(dx*dx+dz*dz)+1.0)<=static_cast<double>(strength)*area;
+    }
+};
+} // namespace detail
+
+inline std::vector<Fragment> Unsupported(const Model& model,const std::vector<std::uint8_t>& active,const SupportRules& rules,
+                                         const std::vector<std::uint8_t>& broken={},
+                                         const std::vector<std::uint8_t>& ground={}) {
+    const auto n=model.parts.size();
+    if(active.size()!=n)return {};
+    const detail::SolidGraph g(model,active,broken);
+    const auto grounded=Grounded(model,ground);
+    std::vector<std::uint8_t> standing(n);
+    std::vector<std::uint32_t> queue;
+    for(std::uint32_t i=0;i<n;++i)if(g.solid[i] && grounded[i]){standing[i]=1;queue.push_back(i);}
+    for(std::size_t q=0;q<queue.size();++q) {
+        const auto i=queue[q];
+        for(auto k:g.edges[i]) {
+            const auto& l=model.links[k];
+            if(!Bearing(l) || Carrier(l)!=i)continue;
+            const auto j=Carried(l);
+            if(g.solid[j] && !standing[j]){standing[j]=1;queue.push_back(j);}
+        }
+    }
     std::vector<Fragment> out;
-    const float cut=model.parts[removed].centre[1];
-    // pass 0: completely unanchored disconnected components;
-    // pass 1: unanchored overhanging upper components above `cut` (anchored parts such as tall staircases act as
-    //         lower support contacts rather than aborting the tipping check);
-    // pass 2: any remaining unanchored component whose COM lies outside its remaining anchored supports (prevents
-    //         a single staircase or narrow column from holding up an entire building).
-    for(int pass=0;pass<3;++pass) {
-        std::fill(visited.begin(),visited.end(),std::uint8_t{0});
-        const auto eligible=[&](std::uint32_t i) {
-            if(i==removed || !active[i] || assigned[i] || model.VisualOnly(i))return false;
-            if(pass==0)return true;
-            if(model.parts[i].anchored!=0)return false;
-            return pass==2 || model.parts[i].centre[1]>cut;
-        };
-        for(std::uint32_t start=0;start<n;++start) {
-            if(!eligible(start) || visited[start])continue;
-            Fragment group;group.parts.push_back(start);visited[start]=1;
-            bool anchored=false,affected=false,contact=false;
-            float mass=0,pivotY=0;
-            std::vector<Point> supports;
-            for(std::size_t at=0;at<group.parts.size();++at) {
-                const auto i=group.parts[at];const auto& p=model.parts[i];
-                anchored=anchored || p.anchored!=0;mass+=p.mass;
-                for(int d=0;d<3;++d)group.centre[d]+=p.mass*p.centre[d];
-                for(auto k:edges[i]) {
-                    const auto& l=model.links[k];const auto j=l.a==i ? l.b : l.a;
-                    if(j==removed || assigned[j]){affected=true;continue;}
-                    if(!active[j])continue;
-                    if(eligible(j)) {
-                        if(!visited[j]){visited[j]=1;group.parts.push_back(j);}
-                    } else if(pass) {
-                        pivotY=contact ? (std::max)(pivotY,l.spot[1]) : l.spot[1];
-                        contact=true;
-                        supports.insert(supports.end(),model.supports.begin()+l.first,
-                                        model.supports.begin()+l.first+l.count);
-                    }
-                }
+    // Components nothing carries: held by side contacts or released.
+    std::vector<std::uint8_t> seen(n);
+    for(std::uint32_t start=0;start<n;++start) {
+        if(!g.solid[start] || standing[start] || seen[start])continue;
+        Fragment group;group.parts.push_back(start);seen[start]=1;
+        double weight=0;
+        detail::SideHold hold;
+        std::vector<Point> contacts;
+        float contactY=-(std::numeric_limits<float>::max)();
+        for(std::size_t at=0;at<group.parts.size();++at) {
+            const auto i=group.parts[at];const auto& p=model.parts[i];
+            weight+=p.mass;
+            for(int d=0;d<3;++d)group.centre[d]+=p.mass*p.centre[d];
+            for(auto k:g.edges[i]) {
+                const auto& l=model.links[k];const auto j=l.a==i ? l.b : l.a;
+                if(!g.solid[j])continue;
+                if(!standing[j]){if(!seen[j]){seen[j]=1;group.parts.push_back(j);}continue;}
+                if(Bearing(l))continue;   // a standing part resting on this component does not hold it up
+                hold.Add(l);
+                detail::AddPatch(model,l,contacts);
+                contactY=(std::max)(contactY,l.spot[1]);
             }
-            if(anchored || !affected)continue;
-            for(int d=0;d<3;++d)group.centre[d]/=mass;
-            std::copy_n(group.centre,3,group.pivot);
-            if(contact){
-                Point pivot{};
-                group.tips=OutsideSupport(supports,{group.centre[0],group.centre[2]},pivot);
-                if(!group.tips)continue;
-                group.pivot[0]=pivot.x;group.pivot[1]=pivotY;group.pivot[2]=pivot.z;
+        }
+        for(float& v:group.centre)v=static_cast<float>(v/weight);
+        if(hold.Holds(weight,group.centre,rules.sideStrength))continue;
+        std::copy_n(group.centre,3,group.pivot);
+        Point pivot{};
+        if(!contacts.empty() && OutsideSupport(contacts,{group.centre[0],group.centre[2]},pivot)) {
+            group.tips=true;group.pivot[0]=pivot.x;group.pivot[1]=contactY;group.pivot[2]=pivot.z;
+        }
+        std::sort(group.parts.begin(),group.parts.end());
+        out.push_back(std::move(group));
+    }
+    // Clusters carried by the ground parts alone: their balance on what still carries them.
+    std::fill(seen.begin(),seen.end(),std::uint8_t{0});
+    const auto intactGround=Grounded(model,{});
+    for(std::uint32_t start=0;start<n;++start) {
+        if(!standing[start] || grounded[start] || seen[start])continue;
+        Fragment group;group.parts.push_back(start);seen[start]=1;
+        double weight=0;
+        detail::SideHold hold;
+        std::vector<Point> now,intact;
+        float contactY=-(std::numeric_limits<float>::max)();
+        for(std::size_t at=0;at<group.parts.size();++at) {
+            const auto i=group.parts[at];const auto& p=model.parts[i];
+            weight+=p.mass;
+            for(int d=0;d<3;++d)group.centre[d]+=p.mass*p.centre[d];
+            for(auto k:g.edges[i]) {
+                const auto& l=model.links[k];const auto j=l.a==i ? l.b : l.a;
+                if(!g.solid[j] || !standing[j])continue;
+                if(!grounded[j]){if(!seen[j]){seen[j]=1;group.parts.push_back(j);}continue;}
+                if(!Bearing(l)){hold.Add(l);continue;}
+                if(Carrier(l)!=j)continue;
+                detail::AddPatch(model,l,now);
+                contactY=(std::max)(contactY,l.spot[1]);
             }
-            for(auto i:group.parts)assigned[i]=1;
-            out.push_back(std::move(group));
+        }
+        for(float& v:group.centre)v=static_cast<float>(v/weight);
+        const Point centre{group.centre[0],group.centre[2]};
+        Point pivot{};
+        if(now.empty() || !OutsideSupport(now,centre,pivot))continue;
+        // The same parts in the intact building: an authored overhang is not a lost support.
+        std::vector<std::uint8_t> member(n);
+        for(auto i:group.parts)member[i]=1;
+        for(const auto& l:model.links)
+            if(Bearing(l) && member[Carried(l)] && !member[Carrier(l)] && intactGround[Carrier(l)])detail::AddPatch(model,l,intact);
+        Point unused{};
+        if(intact.empty() || OutsideSupport(intact,centre,unused))continue;
+        if(hold.Holds(weight,group.centre,rules.sideStrength))continue;
+        group.tips=true;group.pivot[0]=pivot.x;group.pivot[1]=contactY;group.pivot[2]=pivot.z;
+        std::sort(group.parts.begin(),group.parts.end());
+        out.push_back(std::move(group));
+    }
+    return out;
+}
+
+// A falling fragment in storeys (bands of `band` metres by part centre height), lowest first: each goes on its own
+// after the one below, so a collapsing block comes down floor by floor instead of in one piece.
+inline std::vector<Fragment> SplitByHeight(const Model& model,const Fragment& fragment,float band) {
+    if(fragment.parts.empty() || !(band>0))return {fragment};
+    float low=(std::numeric_limits<float>::max)();
+    for(auto i:fragment.parts)if(i<model.parts.size())low=(std::min)(low,model.parts[i].centre[1]);
+    std::vector<std::pair<long,std::uint32_t>> order;
+    for(auto i:fragment.parts)if(i<model.parts.size())
+        order.emplace_back(static_cast<long>(std::floor((model.parts[i].centre[1]-low)/band)),i);
+    std::sort(order.begin(),order.end());
+    std::vector<Fragment> out;
+    for(std::size_t at=0;at<order.size();) {
+        Fragment f;double weight=0;
+        const long level=order[at].first;
+        for(;at<order.size() && order[at].first==level;++at) {
+            const auto i=order[at].second;const auto& p=model.parts[i];
+            f.parts.push_back(i);weight+=p.mass;
+            for(int d=0;d<3;++d)f.centre[d]+=p.mass*p.centre[d];
+        }
+        if(weight>0)for(float& v:f.centre)v=static_cast<float>(v/weight);
+        std::copy_n(f.centre,3,f.pivot);
+        std::sort(f.parts.begin(),f.parts.end());
+        out.push_back(std::move(f));
+    }
+    return out;
+}
+
+// ---- Impact load ----
+// The weight each standing solid part carries (its own and what rests on it), passed down the bearing contacts in
+// proportion to their area; a part on the ground hands its load to the ground.
+inline std::vector<double> CarriedWeight(const Model& model,const std::vector<std::uint8_t>& active,
+                                         const std::vector<std::uint8_t>& broken={},const std::vector<std::uint8_t>& ground={}) {
+    const auto n=model.parts.size();
+    std::vector<double> load(n);
+    if(active.size()!=n)return load;
+    const detail::SolidGraph g(model,active,broken);
+    const auto grounded=Grounded(model,ground);
+    std::vector<unsigned> above(n);   // bearing contacts with a part resting on it, not yet passed down
+    for(std::uint32_t i=0;i<n;++i)if(g.solid[i]) {
+        load[i]=model.parts[i].mass;
+        for(auto k:g.edges[i]){const auto& l=model.links[k];if(Bearing(l) && Carrier(l)==i && g.solid[Carried(l)])++above[i];}
+    }
+    std::vector<std::uint8_t> done(n);
+    std::vector<std::uint32_t> ready;
+    for(std::uint32_t i=0;i<n;++i)if(g.solid[i] && !above[i])ready.push_back(i);
+    std::size_t finished=0;
+    const auto total=static_cast<std::size_t>(std::count(g.solid.begin(),g.solid.end(),std::uint8_t{1}));
+    while(finished<total) {
+        if(ready.empty()) {   // a cycle in inconsistent data: continue from the highest part left
+            std::uint32_t best=0;bool found=false;
+            for(std::uint32_t i=0;i<n;++i)if(g.solid[i] && !done[i] && (!found || model.parts[i].centre[1]>model.parts[best].centre[1])){best=i;found=true;}
+            ready.push_back(best);
+        }
+        const auto i=ready.back();ready.pop_back();
+        if(done[i])continue;
+        done[i]=1;++finished;
+        if(grounded[i])continue;
+        double area=0;unsigned count=0;
+        for(auto k:g.edges[i]){const auto& l=model.links[k];if(Bearing(l) && Carried(l)==i && g.solid[Carrier(l)]){area+=(std::max)(0.f,l.area);++count;}}
+        for(auto k:g.edges[i]) {
+            const auto& l=model.links[k];
+            if(!Bearing(l) || Carried(l)!=i || !g.solid[Carrier(l)])continue;
+            const auto j=Carrier(l);
+            load[j]+=load[i]*(area>0 ? (std::max)(0.f,l.area)/area : 1.0/count);
+            if(above[j] && --above[j]==0 && !done[j])ready.push_back(j);
         }
     }
+    return load;
+}
+
+// A falling group strikes a standing part: the impact adds impactWeight (m*g + J/tau, as a weight) to what the struck
+// part already carries. When that exceeds bearingStrength per m^2 of the bearing contacts carrying it, those
+// contacts break (Unsupported then releases the part and whatever it carried). A part on the ground is held by the
+// ground; only an impact beyond crushRatio times its capacity crushes the struck part itself.
+struct Overload { std::vector<std::uint32_t> broken;bool crush=false; };
+inline Overload ImpactLoad(const Model& model,const std::vector<std::uint8_t>& active,const std::vector<std::uint8_t>& broken,
+                           const std::vector<std::uint8_t>& ground,std::uint32_t struck,double impactWeight,
+                           float bearingStrength,float crushRatio) {
+    Overload out;
+    const auto n=model.parts.size();
+    if(struck>=n || active.size()!=n || !active[struck] || model.VisualOnly(struck) || !(impactWeight>0) ||
+       !(bearingStrength>0))return out;
+    const auto& p=model.parts[struck];
+    if(Grounded(model,ground)[struck]) {
+        const double footprint=(std::max)(1.0,static_cast<double>(p.hi[0]-p.lo[0])*(p.hi[2]-p.lo[2]));
+        out.crush=impactWeight>crushRatio*bearingStrength*footprint;
+        return out;
+    }
+    const detail::SolidGraph g(model,active,broken);
+    double area=0;
+    for(auto k:g.edges[struck]) {
+        const auto& l=model.links[k];
+        if(!Bearing(l) || Carried(l)!=struck || !g.solid[Carrier(l)])continue;
+        area+=(std::max)(0.f,l.area);
+        out.broken.push_back(k);
+    }
+    if(out.broken.empty())return out;   // nothing carries it: Unsupported already released it
+    const double capacity=bearingStrength*(std::max)(area,0.25);
+    const double carried=CarriedWeight(model,active,broken,ground)[struck];
+    out.crush=impactWeight>crushRatio*capacity;
+    if(carried+impactWeight<=capacity)out.broken.clear();
     return out;
 }
 } // namespace buildingdata

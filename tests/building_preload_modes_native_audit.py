@@ -1,0 +1,144 @@
+"""Read-only audit: which draw group a building body's record is filed in, and which group every later lookup reads,
+against the MAPO mode phases the plugin writes through Preload_Structure's ctor (src/building_structure_runtime.cpp
+ApplyPreloadModes / PreloadBodyModes / PreloadBuildRecords / PreloadRegisterGroups, src/building_structure_data.h
+PreloadMode).
+
+The crash (2026-12-07, #114-#116; RM015 NW_DANTI01 placement 13): EDF.dll+0x170B62 reading 0x24 on the first hit of a
+building, right after 「BUILDING record=13/221: a part has no draw slot」. Pinned:
+  - the ctor 0x157580 builds the records at 0x15797A (0x156E40 -> 0x158D40), and 0x158D40 files each body's mesh in the
+    pending list its MAPO descriptor's byte 0 names (1: ctx[2], 3: ctx[3], else ctx[4]); the ctor turns ctx[4] into the
+    +0xC0 group, ctx[2] into +0x240, ctx[3] into +0x180 (0x16E0B0 x3);
+  - 0x157B70 (0x157B99) picks each body's collision layer from the same byte (#113: authored, not the split mode);
+  - 0x1594E0, the lookup of the body hit 0x142E70 and the releases, reads the byte again when it runs: 1 +0x240,
+    3 +0x180, else +0xC0, and nothing in the ctor calls it;
+  - every exit of the ctor registers the groups at 0x158797 (0x10A830, rdx = preload+0xC0), after 0x157B99.
+So the byte must equal the records' mode again from 0x158797 on: left authored, an authored type 1 body filed in +0xC0
+is looked up in the empty +0x240 group (a null +0x78 draw array) on the first hit.
+
+No game process, no game writes: EDF.dll is only read as a file. Usage: python tests/building_preload_modes_native_audit.py
+[EDF.dll]. Without an argument the game is looked up (pylib/gamedir.py); no supported EDF.dll: SKIP (77).
+"""
+from pathlib import Path
+import re
+import struct
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+if not __debug__:
+    raise RuntimeError('Run without -O: contract assertions must execute')
+
+import gamedir  # noqa: E402
+
+dll = Path(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1] else None
+if dll is None or not dll.is_file():
+    game = gamedir.find()
+    dll = Path(game) / 'EDF.dll' if game else None
+if dll is None or not dll.is_file():
+    print('SKIP: no EDF.dll')
+    raise SystemExit(77)
+import pefile  # noqa: E402
+
+pe = pefile.PE(str(dll), fast_load=True)
+if pe.FILE_HEADER.TimeDateStamp != 0x678CCB46:
+    print('SKIP: not the supported EDF.dll')
+    raise SystemExit(77)
+pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_EXCEPTION']])
+FUNCS = {e.struct.BeginAddress: e.struct.EndAddress for e in pe.DIRECTORY_ENTRY_EXCEPTION}
+
+
+def data(at: int, n: int) -> bytes:
+    return pe.get_data(at, n)
+
+
+def call_at(at: int) -> int:
+    code = data(at, 5)
+    assert code[0] == 0xE8, hex(at)
+    return at + 5 + struct.unpack_from('<i', code, 1)[0]
+
+
+def calls(begin: int, end: int) -> dict[int, int]:
+    """Every rel32 call site in [begin, end) and its target (a byte scan: only targets that start a function count)."""
+    code = data(begin, end - begin)
+    out = {}
+    for i in range(len(code) - 4):
+        if code[i] == 0xE8:
+            t = begin + i + 5 + struct.unpack_from('<i', code, i + 1)[0]
+            if t in FUNCS:
+                out[begin + i] = t
+    return out
+
+
+CTOR, LOOKUP, PARTITION, RECORDS = 0x157580, 0x1594E0, 0x158D40, 0x156E40
+assert FUNCS.get(CTOR) == 0x1589E3, 'Preload_Structure ctor range'
+
+# --- The ctor: the plugin's three call sites, in this order
+assert call_at(0x157686) == 0x151460, 'kRecords: before the records are counted'
+assert call_at(0x15797A) == RECORDS, 'kLayers: right after the records are built'
+assert data(0x157B99, 6) == bytes.fromhex('0fb611' '83ea02'), '0x157B70 reads the byte for the collision layer'
+assert data(0x157B9F, 9) == bytes.fromhex('7405' '83fa01' '7502' 'b301'), 'type 2 or 3: layer 20 (bl=1)'
+assert call_at(0x158797) == 0x10A830, 'kBuilt: the +0xC0 group registered'
+assert data(0x158779, 30) == bytes.fromhex('488b0d10a2f501' '4881c1e8010000' '0fb65c2441' '440fb6c3' '498d95c0000000'), \
+    'rcx = [0x20B2990]+0x1E8, rdx = preload+0xC0 (PreloadRegisterGroups recovers the preload from it)'
+assert 0x157686 < 0x15797A < 0x157B99 < 0x158797
+# the exits: the length_error stubs end at 0x158726; the fall-through to 0x158797 frees one string and nothing else
+assert data(0x158726, 10) == bytes.fromhex('4d8dbd80010000' '4533f6'), 'the common exit 0x158726'
+tail = calls(0x158726, 0x158797)
+assert set(tail.values()) <= {0x12D85EC}, {hex(k): hex(v) for k, v in tail.items()}
+ctor_calls = calls(CTOR, FUNCS[CTOR])
+assert LOOKUP not in ctor_calls.values(), 'the ctor looks no body up: kLayers is invisible to 0x1594E0'
+
+# --- The records: 0x156E40 -> 0x158D40 files the mesh by the byte
+assert PARTITION in calls(RECORDS, FUNCS[RECORDS]).values(), '0x156E40 partitions through 0x158D40'
+assert data(0x158F0A, 0x21) == bytes.fromhex('0fb60f' '83e901' '488b5608' '7411' '83f902' '7406' '488b4e20' 'eb0a'
+                                             '488b4e18' 'eb04' '488b4e10'), '1: ctx[2], 3: ctx[3], else ctx[4]'
+assert call_at(0x158F2B) == 0x170040, 'into the pending list'
+# the ctx the ctor hands 0x156E40 at [rbp+0xE0]: ctx[2] [rbp+0x60], ctx[3] [rbp+0x48], ctx[4] [rbp+0x30]
+assert data(0x157943, 33) == bytes.fromhex('488d4560' '488985f0000000' '488d4548' '488985f8000000' '488d4530'
+                                           '48898500010000')
+assert data(0x15796F, 7) == bytes.fromhex('488d95e0000000')
+# the lists become the groups: [rbp+0x30] -> +0xC0, [rbp+0x60] -> +0x240, [rbp+0x48] -> r15 (+0x180)
+assert data(0x1579FA, 11) == bytes.fromhex('4c8d4530' '498d95c0000000') and call_at(0x157A0C) == 0x16E0B0
+assert data(0x157A30, 11) == bytes.fromhex('4c8d4560' '498d9540020000') and call_at(0x157A42) == 0x16E0B0
+assert data(0x157A9E, 7) == bytes.fromhex('4c8d4548' '498bd7') and call_at(0x157AAC) == 0x16E0B0
+r15 = [m.start() for m in re.finditer(re.escape(bytes.fromhex('4d8dbd80010000')), data(CTOR, 0x157A9E - CTOR))]
+assert r15, 'r15 = preload+0x180 before 0x157A9E'
+
+# --- The lookup: the byte as it reads now
+assert data(LOOKUP, 0x3C) == bytes.fromhex(
+    '488b8210010000' '4c8bc1' '4885c0' '7508' '488d81c0000000' 'c3'
+    '0fb608' '83e901' '7415' '83f902' '7408' '498d80c0000000' 'c3' '498d8080010000' 'c3' '498d8040020000' 'c3'), \
+    'rec+0x110 null: +0xC0; byte 1: +0x240; 3: +0x180; else +0xC0'
+assert data(0x142F11, 5)[0] == 0xE8 and call_at(0x142F11) == 0x170B50, 'the body hit reads the slot (0x170B62)'
+
+# --- The durability of a split building (the gate in PartHit): 0x142E70 asks slot 16 (0x1432A0: the hit misses the
+# root record preload+0x300) and then walks the part records instead of jumping to 0x1267A0, the only place the hit is
+# charged to the HP before 0x126EF0 weighs it. A split building's hits do not reach the root, so the plugin charges it.
+VT = 0x176B818
+assert struct.unpack_from('<Q', pe.get_memory_mapped_image(), VT + 8 * 16)[0] - pe.OPTIONAL_HEADER.ImageBase == 0x1432A0
+assert data(0x142E8A, 8) == bytes.fromhex('ff9080000000' '84c0') and data(0x142E92, 2) == bytes.fromhex('0f84')
+assert data(0x142F7C, 1) == b'\xe9' and 0x142F7C + 5 + struct.unpack('<i', data(0x142F7D, 4))[0] == 0x1267A0
+assert data(0x1268C1, 4) == bytes.fromhex('f6456001'), 'flag 0x01 charges'
+assert data(0x1268D1, 21) == bytes.fromhex('488b87c8010000' '8b08' 'b801000000' 'd3e0' '83e074' '84c0'), 'or type mask 0x74'
+assert data(0x1268F5, 39) == bytes.fromhex('f30f10bf9c010000' '0f57c0' '0f28f7' 'f30f5c7550' 'f30f5ff0' 'f30f5db798010000'
+                                           'f30f11b79c010000'), 'HP = min(max(HP - damage, 0), +0x198)'
+assert call_at(0x126922) == 0x126EF0, 'then the decision'
+
+# --- The plugin
+rt = (ROOT / 'src' / 'building_structure_runtime.cpp').read_text(encoding='utf-8')
+for at, target, hook in ((0x157686, 0x151460, 'PreloadBodyModes'), (0x15797A, 0x156e40, 'PreloadBuildRecords'),
+                         (0x158797, 0x10a830, 'PreloadRegisterGroups')):
+    assert re.search(rf'RedirectCall\(image\+{at:#x},image\+{target:#x},reinterpret_cast<void\*>\(&{hook}\)',
+                     rt, re.I), hook
+for hook, phase in (('PreloadBodyModes', 'kRecords'), ('PreloadBuildRecords', 'kLayers'),
+                    ('PreloadRegisterGroups', 'kBuilt')):
+    body = re.search(rf'__fastcall {hook}\(.*?\n\}}', rt, re.S).group(0)
+    assert f'PreloadPhase::{phase}' in body, hook
+hit = re.search(r'void __fastcall PartHit\(.*?\n\}', rt, re.S).group(0)
+assert hit.index('firing->Charge();') < hit.index('image+kDecision'), 'PartHit charges the HP before it asks 0x126EF0'
+charge = re.search(r'void Charge\(\) \{(.*?)\n    \}', rt, re.S).group(1)
+assert '0x74u' in charge and 'flags&1u' in charge and '0x19c' in charge and '0x198' in charge, charge
+data_h = (ROOT / 'src' / 'building_structure_data.h').read_text(encoding='utf-8')
+assert re.search(r'return phase==PreloadPhase::kLayers \? authored : BodyMode\(authored,separate\);', data_h)
+print('building preload audit: records filed by the byte at 0x158D40 (1 +0x240, 3 +0x180, else +0xC0), layers read '
+      'it at 0x157B99, every exit registers at 0x158797, lookups 0x1594E0 read it live; plugin restores the body mode '
+      'at 0x158797: OK')

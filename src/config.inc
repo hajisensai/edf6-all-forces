@@ -403,6 +403,13 @@
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
     int terrainDestructHashSeconds=10; // online: seconds between the host's crater checks (each dug piece's hash; a guest that differs gets the host's grid; 0: none)
     int terrainDestructDesyncKey=0; // development, a guest's: every dug piece put back whole on this machine alone, for the host's next check to repair (virtual-key code, 0: none)
+    int buildingCollapseMode=0;     // how a building's unsupported groups come down (building_structure_runtime.cpp): 0 shatter (the native pre-broken pieces where the group is), 1 rigid (whole parts fall)
+    float buildingSideStrength=8.0f; // how much a side contact holds of a part nothing carries from below (DSTR weight per m^2 of contact, the lever counted; building_structure_data.h SupportRules)
+    float buildingBearingStrength=250.0f; // what a bearing contact carries per m^2 before a falling group's impact breaks it (building_structure_data.h ImpactLoad)
+    float buildingCrushRatio=4.0f;  // an impact this many times what the struck part's contacts bear crushes the part itself
+    float buildingShatterSpeed=6.0f; // shatter mode: a falling group landing faster than this (m/s) breaks into the native pieces at once
+    int buildingDebrisBudget=2500;  // the native debris pieces alive at which building parts wait a frame before shattering (0: no limit; the native caps itself at 4000)
+    float buildingQuake=1.0f;       // strength of the screen shake when a big building group lands (0: none)
     bool edf41Sound=true;           // EDF4.1's weapon sound effects and voices added to EDF6's banks (edf41sound.cpp), from the game's start
     bool edf41VoiceProbe=false;     // development only: log each voice key the game looks up in each bank and each caption it finds (edf41sound.cpp)
     bool edf41Ai=true;              // EDF4.1 Hector's weapon gating and back-off cycle on the converted Hectors (edf41ai.cpp)
@@ -988,6 +995,12 @@
     n.terrainDestructDebugKey=ReadInt(L"TerrainDestructDebugKey",static_cast<DWORD>(n.terrainDestructDebugKey));
     n.terrainDestructHashSeconds=ReadInt(L"TerrainDestructHashSeconds",static_cast<DWORD>(n.terrainDestructHashSeconds));
     n.terrainDestructDesyncKey=ReadInt(L"TerrainDestructDesyncKey",static_cast<DWORD>(n.terrainDestructDesyncKey));
+    n.buildingSideStrength=ReadFloat(L"BuildingSideStrength",n.buildingSideStrength);
+    n.buildingBearingStrength=ReadFloat(L"BuildingBearingStrength",n.buildingBearingStrength);
+    n.buildingCrushRatio=ReadFloat(L"BuildingCrushRatio",n.buildingCrushRatio);
+    n.buildingShatterSpeed=ReadFloat(L"BuildingShatterSpeed",n.buildingShatterSpeed);
+    n.buildingDebrisBudget=ReadInt(L"BuildingDebrisBudget",static_cast<DWORD>(n.buildingDebrisBudget));
+    n.buildingQuake=ReadFloat(L"BuildingQuake",n.buildingQuake);
     n.edf41Sound=ReadBool(L"Edf41Sound",n.edf41Sound);
     n.edf41VoiceProbe=ReadBool(L"Edf41VoiceProbe",n.edf41VoiceProbe);
     n.edf41Ai=ReadBool(L"Edf41Ai",n.edf41Ai);
@@ -1419,6 +1432,12 @@
     n.terrainDestructDebugKey=static_cast<int>(FixInt("TerrainDestructDebugKey",n.terrainDestructDebugKey,0,254));
     n.terrainDestructHashSeconds=static_cast<int>(FixInt("TerrainDestructHashSeconds",n.terrainDestructHashSeconds,0,600));
     n.terrainDestructDesyncKey=static_cast<int>(FixInt("TerrainDestructDesyncKey",n.terrainDestructDesyncKey,0,254));
+    Fix("BuildingSideStrength",n.buildingSideStrength,0.0f,1000.0f);
+    Fix("BuildingBearingStrength",n.buildingBearingStrength,1.0f,100000.0f);
+    Fix("BuildingCrushRatio",n.buildingCrushRatio,1.0f,1000.0f);
+    Fix("BuildingShatterSpeed",n.buildingShatterSpeed,0.0f,100.0f);
+    n.buildingDebrisBudget=static_cast<int>(FixInt("BuildingDebrisBudget",n.buildingDebrisBudget,0,3900));
+    Fix("BuildingQuake",n.buildingQuake,0.0f,4.0f);
     n.edf41HectorFxDev=static_cast<int>(FixInt("Edf41HectorFxDev",n.edf41HectorFxDev,0,31));
     n.edf41MotherParts=static_cast<int>(FixInt("Edf41MotherParts",n.edf41MotherParts,0,31));
     n.edf41MotherForce=static_cast<int>(FixInt("Edf41MotherForce",n.edf41MotherForce,0,4095));

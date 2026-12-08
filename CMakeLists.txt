@@ -2756,12 +2756,14 @@ set_target_properties(crash_flush_peer PROPERTIES OUTPUT_NAME EDF6AutoTurret
                       ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/crash_flush_peer")
 add_executable(crash_dump_test tests/crash_dump_test.cpp)
 target_include_directories(crash_dump_test PRIVATE common)
-target_compile_definitions(crash_dump_test PRIVATE "CRASH_PEER_DLL=L\"$<TARGET_FILE:crash_flush_peer>\"")
 add_dependencies(crash_dump_test crash_flush_peer)
 target_compile_options(crash_dump_test PRIVATE /W4 /WX /utf-8 /permissive-)
 target_link_libraries(crash_dump_test PRIVATE dbghelp edf6common)   # crash_dump.cpp's redirect: edf::PatchCode
 add_test(NAME crash_dump COMMAND crash_dump_test)
 set_tests_properties(crash_dump game_lease PROPERTIES TIMEOUT 1500)
+# The peer's path comes in at run time, not as a define: sccache hashes paths under the worktree relative to it
+# (tools/cc_launcher.py), so a define holding this worktree's absolute path would replay another worktree's object.
+set_tests_properties(crash_dump PROPERTIES ENVIRONMENT "EDF6_CRASH_PEER_DLL=$<TARGET_FILE:crash_flush_peer>")
 # It crashes in the exe's own CRT too: the static one, the plugins' (cmake/toolcrt.cmake).
 set_target_properties(crash_dump_test PROPERTIES EDF6_STATIC_CRT ON)
 add_dependencies(offline_checks crash_dump_test)
@@ -3105,6 +3107,10 @@ set_tests_properties(scope_spread_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONM
 # (docs/stock-payload-re.md §2.1): read-only, the game's EDF.dll found like drive_gear_native.
 add_test(NAME car_input_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/car_input_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(car_input_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
+# Which draw group a building body is filed in (0x158D40) and looked up in (0x1594E0), against the MAPO mode phases
+# the plugin writes through Preload_Structure (#114-#116, EDF.dll+0x170B62): read-only, like car_input_native.
+add_test(NAME building_preload_modes_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/building_preload_modes_native_audit.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(building_preload_modes_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_executable(map_pvp_input_test EXCLUDE_FROM_ALL tests/map_pvp_input_test.cpp)
 target_include_directories(map_pvp_input_test PRIVATE src common)
 target_compile_options(map_pvp_input_test PRIVATE /W4 /WX /utf-8 /permissive-)

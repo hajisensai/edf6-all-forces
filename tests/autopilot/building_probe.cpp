@@ -11,7 +11,8 @@
 
 namespace autopilot {
 namespace {
-enum Shot { idle, roof, middle, offsetSupport, warehouse, weakRoof, strongRoof, inspect13, inspect66, inspect1775, inspectGround };
+enum Shot { idle, roof, middle, offsetSupport, warehouse, weakRoof, strongRoof, inspect13, inspect66, inspect1775, inspectGround, pointBlast, pointFrame };
+std::atomic<float> pointXyzR[4]{};
 std::atomic<Shot> pending{idle};
 using Player=unsigned char*(*)();
 using Blast=bool(*)(void*,const float*,float,float);
@@ -147,6 +148,12 @@ bool ArmBuildingShot(const char* stage) noexcept {
     Shot empty=idle;
     return s!=idle && pending.compare_exchange_strong(empty,s);
 }
+bool ArmBuildingPoint(bool blast,float x,float y,float z,float radius) noexcept {
+    Shot empty=idle;
+    if(pending.load()!=idle)return false;
+    pointXyzR[0]=x;pointXyzR[1]=y;pointXyzR[2]=z;pointXyzR[3]=radius;
+    return pending.compare_exchange_strong(empty,blast ? pointBlast : pointFrame);
+}
 bool BuildingShotPending() noexcept { return pending.load()!=idle; }
 
 void BuildingShotStep(int offlineStoryRow,void(*log)(const char*,...) noexcept) noexcept {
@@ -155,6 +162,27 @@ void BuildingShotStep(int offlineStoryRow,void(*log)(const char*,...) noexcept) 
     const bool harbour=s==warehouse || s==inspect1775;
     if(offlineStoryRow!=(harbour ? 109 : 14)){log("BUILDTEST refused outside selected offline test map");return;}
     static const Api api=Resolve(log);
+    if(s==pointFrame) {
+        // Test-only: where a world point lands in the current view, so a driver can aim at any record.
+        float vp[16]{};
+        if(api.camera && api.camera(vp)) {
+            const float c[]={pointXyzR[0],pointXyzR[1],pointXyzR[2]};
+            const auto clip=[&](unsigned k){return c[0]*vp[k]+c[1]*vp[4+k]+c[2]*vp[8+k]+vp[12+k];};
+            const float w=clip(3);
+            if(w>0.01f)log("BUILDTEST framing record=0 ndc=(%.3f,%.3f)",clip(0)/w,clip(1)/w);
+            else log("BUILDTEST framing record=0 behind the camera");
+        }
+        return;
+    }
+    if(s==pointBlast) {
+        if(!api.blast){log("BUILDTEST refused: no matching linker map");return;}
+        auto* player=api.player();
+        if(!player){log("BUILDTEST refused: no live local soldier");return;}
+        const float p[]={pointXyzR[0],pointXyzR[1],pointXyzR[2]};
+        const bool fired=api.blast(player,p,pointXyzR[3],1000.f);
+        log("BUILDTEST stage=point real GrenadeBullet01 spawned=%d centre=(%.3f,%.3f,%.3f)",fired,p[0],p[1],p[2]);
+        return;
+    }
     if(s==inspect13 || s==inspect66 || s==inspect1775 || s==inspectGround) {
         const unsigned record=harbour ? 1775u : s==inspect13 ? 13u : s==inspectGround ? 10992u : 66u;
         if(api.ray && record==13) {

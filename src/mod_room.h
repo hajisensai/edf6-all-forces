@@ -175,8 +175,13 @@ namespace crew {
 //      refusing entry immediately if terrain data differs instead of waiting or kicking inside the room.
 // 43: TDIG v5 replicates voxel layers and their partial damage. The building channel replicates detached parts and poses.
 // 44: PVEH v6 counts dedicated equipment requests only. Older builds count stock vehicle containers in the same sequence.
+// 45 (2026-12-08): the building channel BULD v2 (building_sync_logic.h): a group sample carries the host's motion
+//      (velocity, spin, acceleration, clearance to the floor) that its guests extrapolate and ease between samples, and
+//      the host pushes its collapse effects (dust, screen shake) and its shatters (a falling group handed to the native
+//      CrashModel at the host's pose) as they happen. A build of 44 sends BULD v1 (refused here) and would neither shake
+//      nor raise the dust its host's collapses do; its guests would break the falling groups wherever their last pose was.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=44;
+constexpr std::int64_t kAllForcesRoomProtocol=45;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {
