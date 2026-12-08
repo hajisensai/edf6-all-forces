@@ -754,10 +754,16 @@ class BuildingContacts(unittest.TestCase):
         self.assertEqual(bg.bears(wall, self.keys(slab)), 3)               # the three columns over the wall
         self.assertEqual(bg.bears(wall, self.keys([(x, 3, z) for x in range(-2, 3) for z in range(3)])), 3)
         self.assertEqual(bg.bears(self.keys(slab), self.keys([(0, 0, z) for z in range(3)])), 0)
+        # A door sunk 13 cm into a balcony deck whose top lies just above a voxel boundary begins one voxel under it.
+        door = self.keys([(0, 3, 1)])                                       # its column bottom
+        self.assertEqual(bg.bears(self.keys([(x, 4, z) for x in range(-2, 3) for z in range(3)]), door), 1)
+        self.assertEqual(bg.bears(self.keys([(x, 5, z) for x in range(-2, 3) for z in range(3)]), door), 0)
         self.assertEqual(bg.bearing_kind(3, 0, 0., 4., 1.), bg.A_CARRIES_B)
         self.assertEqual(bg.bearing_kind(0, 3, 4., 0., 1.), bg.B_CARRIES_A)
-        # A part beginning higher does not carry one beginning lower, however they touch.
-        self.assertEqual(bg.bearing_kind(3, 0, 4., 0., 1.), bg.SIDE)
+        # A part beginning higher never carries one beginning lower: touching it from below (a column bottom of the
+        # lower part resting on it), it hangs under the lower part, as an insulator under a pole's arm.
+        self.assertEqual(bg.bearing_kind(3, 0, 4., 0., 1.), bg.B_CARRIES_A)
+        self.assertEqual(bg.bearing_kind(0, 3, 0., 4., 1.), bg.A_CARRIES_B)
         self.assertEqual(bg.bearing_kind(0, 0, 0., 4., 1.), bg.SIDE)
 
     def test_parts_beginning_at_one_level_compare_their_surfaces(self) -> None:
@@ -773,6 +779,28 @@ class BuildingContacts(unittest.TestCase):
         other = wall + (.05, 0., 0.)
         self.assertEqual((bg.stacked(wall, other, 1., 2.), bg.stacked(other, wall, 1., 2.)), (0, 0))
         self.assertEqual(bg.bearing_kind(0, 0, 0., 0., 1.), bg.SIDE)
+        # A deck whose girders begin 15 cm under a panel laid between them on their bottom flanges, its slab 60 cm
+        # over the panel: the panel rests on the flanges, and the slab far over it does not rest on the panel.
+        girders = [(x, y, z) for x in (0., 3.) for z in grid for y in np.arange(0, 1.01, .125)]
+        slab = [(x, 1.6, z) for x in np.arange(0, 3.01, .25) for z in grid]
+        deck = np.array(girders + slab)
+        panel = np.array([(x, y, z) for x in np.arange(.1, 2.91, .2) for z in grid for y in (.15, .4)])
+        self.assertEqual((bg.stacked(deck, panel, 1., 2.), bg.stacked(panel, deck, 1., 2.)), (4, 0))  # x = 0 girder
+
+    def test_a_part_enclosed_in_another_rides_on_it(self) -> None:
+        """A dummy floating in a house's attic touches nothing; the house around it carries it."""
+        import building_geometry as bg
+        grid = np.arange(0, 6.01, .25)
+        shell = np.array([(x, y, z) for x in grid for z in grid for y in (0., 6.)]
+                         + [(x, y, z) for y in grid for t in grid for x, z in ((0., t), (6., t), (t, 0.), (t, 6.))])
+        dummy = np.array([(x, y, z) for x in (2.8, 3.2) for y in (3.1, 3.5) for z in (2.8, 3.2)])
+        porch = shell + (7., 0., 0.)
+        clouds = [shell, porch, dummy]
+        low = np.array([c.min(axis=0) for c in clouds])
+        high = np.array([c.max(axis=0) for c in clouds])
+        self.assertEqual(bg.enclosures(low, high, [True, True, True], {0, 1}, clouds, 1.), [(2, 0)])
+        self.assertEqual(bg.enclosures(low, high, [True, True, True], {0, 1, 2}, clouds, 1.), [])
+        self.assertEqual(bg.enclosures(low, high, [False, True, True], {1}, clouds, 1.), [])
 
     def test_every_solid_part_needs_a_bearing_path(self) -> None:
         import building_geometry as bg
@@ -923,11 +951,13 @@ class StockMaps(unittest.TestCase):
     def test_stock_cities_bear_every_part(self) -> None:
         """DSTR v10 on two whole stock cities: every solid part of each building written bears, contact by contact,
         on a grounded part; every visual part touches or hangs on a solid part. Only the known buildings with a part
-        held from the side alone are left native."""
+        held from the side alone are left native: the building site whose facade panels (nw_hct_koujibldchip1) hang
+        beside the slab edges. Houses with a balcony door sunk into the 1F deck or a hidden dummy in the attic
+        (nw_sat_dummyroof1), shopping arcades whose insulators hang under the catenary poles' arms and highways whose
+        underside panels lie on the girders' bottom flanges bear on the ground."""
         import building_geometry as bg
         native = {'NW_DANTI01': ({'nw_hct_kensetu4030_01.mosb'}, 1000),
-                  'NW_KOUSOUBLD601': ({'ksm_nw_highwayst3.mosb', 'nw_trc_highwayst1.mosb',
-                                       'nw_trc_highwayst2.mosb'}, 450)}
+                  'NW_KOUSOUBLD601': (set(), 450)}
         archives = dd.MapInputs(GAME).archives
         for name, (left, written) in native.items():
             with self.subTest(name):

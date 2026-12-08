@@ -367,7 +367,10 @@ static void Collapse() {
     CHECK(total(CountCollapse(ev(CollapseKind::impact,8000.0f,10.0f),1.0f))>total(CountCollapse(ev(CollapseKind::impact,500.0f,10.0f),1.0f)));
     CHECK(total(CountCollapse(ev(CollapseKind::impact,8000.0f,10.0f),0.2f))<total(CountCollapse(ev(CollapseKind::impact,8000.0f,10.0f),1.0f)));
     // a huge slab is capped, not a flood
-    CHECK(total(CountCollapse(ev(CollapseKind::impact,1e9f,100.0f),1.0f))<=120);
+    // Saturates at the clamp edge (mass 16000 -> m 4, speed 9 -> v 3, k 12: dust 96 + plume 60 + chips 96 = 252), never grows past it.
+    const int capped=total(CountCollapse(ev(CollapseKind::impact,16000.0f,9.0f),1.0f));
+    CHECK(total(CountCollapse(ev(CollapseKind::impact,1e9f,100.0f),1.0f))==capped);
+    CHECK(capped<=260);
     // each stage's own layers
     const CollapseCounts cc=CountCollapse(ev(CollapseKind::crack,8000.0f,5.0f),1.0f);
     CHECK(cc.crack>0 && cc.dust==0 && cc.plume==0);

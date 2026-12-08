@@ -217,9 +217,11 @@ def native_modes(mb, mo, available):
 
 
 # Contact kinds (DSTR v10; src/building_structure_data.h ContactKind). A bearing contact carries one part's weight down
-# to the other: the supported part's downward-facing surface (a horizontal interface: the bottoms of its voxel columns)
-# lies on the supporting part, which begins lower. Every other contact is a side contact. An attachment hangs a visual
-# part which touches no solid part on the nearest solid part not above it.
+# to the other, which begins lower: the supported part's downward-facing surface (a horizontal interface: the bottoms
+# of its voxel columns) lies on it, or the supported part hangs under one of its downward-facing surfaces (an
+# insulator under a pole's arm). A part enclosed in another without touching it (a hidden dummy inside a house) rides
+# on the part around it. Every other contact is a side contact. An attachment hangs a visual part which touches no
+# solid part on the nearest solid part not above it.
 SIDE, A_CARRIES_B, B_CARRIES_A, ATTACHED = 0, 1, 2, 3
 GROUND = 0.25               # m: a part rests on the ground when its actual lowest surface is this close to it
 STACKED = 0.125             # m: a surface sample this far into the part below still rests on it (samples are 1/16 m)
@@ -241,8 +243,16 @@ def _within(keys, sorted_keys):
 
 def bears(lower, upper_bottoms):
     """How many column bottoms of the upper part (its voxels with none of its own just below) rest on `lower`, which
-    fills that voxel or the one below it. A slab framed into a wall that reaches lower rests on it too."""
-    return int(np.count_nonzero(_within(upper_bottoms - _UP, lower) | _within(upper_bottoms, lower)))
+    fills that voxel, the one below it or the one above it: the interface is a voxel either way, and a part sunk a few
+    centimetres into a deck whose surface lies just above a voxel boundary begins one voxel under it. A slab framed
+    into a wall that reaches lower rests on it too."""
+    return int(np.count_nonzero(_within(upper_bottoms - _UP, lower) | _within(upper_bottoms, lower)
+                                | _within(upper_bottoms + _UP, lower)))
+
+
+def _column_keys(points, width):
+    cell = np.floor(points[:, (0, 2)] / width + 1e-5).astype(np.int64) + _BIAS
+    return cell[:, 0] << 21 | cell[:, 1]
 
 
 def _columns(points, width, top):
@@ -250,8 +260,7 @@ def _columns(points, width, top):
     points = points[points[:, 1] <= top]
     if not len(points):
         return np.zeros(0, dtype=np.int64), np.zeros(0), np.zeros(0)
-    cell = np.floor(points[:, (0, 2)] / width + 1e-5).astype(np.int64) + _BIAS
-    keys = cell[:, 0] << 21 | cell[:, 1]
+    keys = _column_keys(points, width)
     order = np.argsort(keys, kind='stable')
     keys, y = keys[order], points[order, 1]
     start = np.flatnonzero(np.r_[True, keys[1:] != keys[:-1]])
@@ -259,20 +268,32 @@ def _columns(points, width, top):
 
 
 def stacked(lower, upper, width, top):
-    """How many shared columns, near the level where two parts both begin (up to `top`), hold the upper part's
-    surface entirely on or above the lower part's: a voxel is too coarse for two parts beginning in the same one."""
-    lk, _, lhigh = _columns(lower, width, top)
+    """How many shared columns, near the level where two parts both begin (up to `top`), hold the upper part's lowest
+    surface on the lower part: on its top surface there (a tank on a roof deck), or on a ledge of a lower part that
+    begins further down and reaches higher there (a panel laid between two girders on their bottom flanges). A voxel
+    is too coarse for two parts beginning in the same one."""
+    lk, llow, lhigh = _columns(lower, width, top)
     uk, ulow, _ = _columns(upper, width, top)
-    _, li, ui = np.intersect1d(lk, uk, assume_unique=True, return_indices=True)
-    return int(np.count_nonzero(ulow[ui] >= lhigh[li] - STACKED))
+    shared, li, ui = np.intersect1d(lk, uk, assume_unique=True, return_indices=True)
+    held = np.abs(ulow[ui] - lhigh[li]) <= STACKED
+    points = lower[lower[:, 1] <= top]
+    if len(shared) and len(points):
+        at = np.minimum(np.searchsorted(shared, _column_keys(points, width)), len(shared) - 1)
+        near = (shared[at] == _column_keys(points, width)) & (np.abs(points[:, 1] - ulow[ui][at]) <= STACKED)
+        ledge = np.zeros(len(shared), dtype=bool)
+        ledge[at[near]] = True
+        held |= ledge & (llow[li] < ulow[ui] - STACKED)
+    return int(np.count_nonzero(held))
 
 
 def bearing_kind(a_under_b, b_under_a, low_a, low_b, width):
     """The kind of the contact from part a to part b. Of two parts beginning at least half a voxel apart, the lower
-    one carries the other when any column bottom of the other rests on it; of two beginning at the same level, the one
-    under more shared columns of the other (`stacked`)."""
+    one carries the other when any column bottom of the other rests on it, or when the other hangs under it (a column
+    bottom of the lower one rests on the other); of two beginning at the same level, the one under more shared columns
+    of the other (`stacked`)."""
     if abs(low_a - low_b) >= width / 2:
-        return (A_CARRIES_B if a_under_b else SIDE) if low_a < low_b else (B_CARRIES_A if b_under_a else SIDE)
+        touching = bool(a_under_b or b_under_a)
+        return (A_CARRIES_B if touching else SIDE) if low_a < low_b else (B_CARRIES_A if touching else SIDE)
     if a_under_b != b_under_a:
         return A_CARRIES_B if a_under_b > b_under_a else B_CARRIES_A
     return SIDE
@@ -295,6 +316,29 @@ def unsupported(n, solid, anchored, links):
                 reached[j] = True
                 stack.append(j)
     return [i for i in range(n) if solid[i] and not reached[i]]
+
+
+def enclosures(low, high, solid, touched, clouds, width):
+    """(part, carrier) for each solid part touching no other part that lies inside another solid part: the innermost
+    one whose surface passes both under and over every column of it."""
+    out = []
+    for i in range(len(solid)):
+        if not solid[i] or i in touched:
+            continue
+        inner, _, _ = _columns(clouds[i], width, high[i,1])
+        best = None
+        for j in range(len(solid)):
+            if j == i or not solid[j] or np.any(low[j] > low[i]) or np.any(high[j] < high[i]):
+                continue
+            pts = clouds[j]
+            keys = _column_keys(pts, width)
+            below, above = keys[pts[:,1] <= low[i,1]], keys[pts[:,1] >= high[i,1]]
+            if np.all(np.isin(inner, below)) and np.all(np.isin(inner, above)):
+                volume = float(np.prod(high[j] - low[j]))
+                best = (volume, j) if best is None or volume < best[0] else best
+        if best is not None:
+            out.append((i, best[1]))
+    return out
 
 
 def attachments(low, high, solid, links, width):
@@ -404,10 +448,20 @@ def encode(mb, mo, rab, available, rejected=None):
                 if hit is not None:
                     spot, hull, j_under_i, i_under_j, side = hit
                     kind = bearing_kind(j_under_i, i_under_j, low[j,1], low[i,1], width)
-                    # A bearing contact's area: the carried part's column bottoms resting on the other.
-                    area = side if kind == SIDE else (j_under_i if kind == A_CARRIES_B else i_under_j) * width**2
+                    # A bearing contact's area: the carried part's column bottoms resting on the other, or for a
+                    # part hanging under the carrier, the carrier's column bottoms resting on it.
+                    on, under = (j_under_i, i_under_j) if kind == A_CARRIES_B else (i_under_j, j_under_i)
+                    area = side if kind == SIDE else (on or under) * width**2
                     links.append((j, i, *spot, len(points), len(hull), kind, area))
                     points.extend(hull)
+        touched = {x for a, b, *_ in links for x in (a, b)}
+        for i, j in enclosures(low, high, solid, touched, [d[0] for d in data], width):
+            cells = bottoms(keys[i], width)
+            hull = footprint([((k >> 42) - _BIAS, 0, (k & (_UP - 1)) - _BIAS) for k in cells.tolist()], width)
+            spot = ((low[i,0]+high[i,0])*.5, low[i,1], (low[i,2]+high[i,2])*.5)
+            kind = A_CARRIES_B if j < i else B_CARRIES_A
+            links.append((min(i, j), max(i, j), *spot, len(points), len(hull), kind, len(cells) * width**2))
+            points.extend(hull)
         for v, s in attachments(low, high, solid, links, width):
             if s is None:
                 return None, f'visual part {v} ({keys[v][0]}) has no solid part beside or below it'

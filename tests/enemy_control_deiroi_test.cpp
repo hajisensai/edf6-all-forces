@@ -212,11 +212,11 @@ int main(){
     ResetFrame(matrix);Weapon(parts[1].b+kHolder,matrix,44);CHECK(std::memcmp(matrix,locator,sizeof(matrix))==0); // restored auto: native matrix unchanged
     Put<void*>(parts[1].b,kMachine+0x18,image+kIdle);parts[1].b[0x639]=1;CHECK(!ExecuteDeiroiAbility(lease,1,false,4,126));parts[1].b[0x639]=0;
     CHECK(ExecuteDeiroiAbility(lease,1,false,5,127));Put<void*>(parts[1].b,kMachine+0x18,image+kFire);
-    DWORD protection=0;CHECK(VirtualProtect(parts[1].b,0x3000,PAGE_READONLY,&protection)!=0);
+    DWORD protection=0;CHECK(VirtualProtect(parts[1].b,0x3000,PAGE_READONLY,&protection)!=0);MemoryTick();
     CHECK(!RestoreDeiroiControl(lease));
     CHECK(At<const void*>(parts[1].b,kMachine+0x18)==image+kFire&&At<LONG>(owner.control,12)==2&&At<LONG>(parts[1].control,12)==2);
     bool retained=false;for(const auto& g:Owner(lease,false)->guns)if(g.key==1)retained=g.owned&&g.manual;CHECK(retained);
-    DWORD ignored=0;CHECK(VirtualProtect(parts[1].b,0x3000,protection,&ignored)!=0);
+    DWORD ignored=0;CHECK(VirtualProtect(parts[1].b,0x3000,protection,&ignored)!=0);MemoryTick();
     CHECK(RestoreDeiroiControl(lease));CHECK(At<LONG>(owner.control,12)==1&&At<LONG>(parts[1].control,12)==1);
     ResetFrame(matrix);Weapon(parts[1].b+kHolder,matrix,45);CHECK(std::memcmp(matrix,locator,sizeof(matrix))==0);
     fixtureCoreActive=true;fixtureCanonical=false;
@@ -269,9 +269,9 @@ int main(){
     CHECK(RestoreDeiroiControl(lease)&&At<LONG>(owner.control,12)==1&&At<LONG>(parts[2].control,12)==1);
     CHECK(At<const void*>(parts[2].b,kMachine+0x18)==image+kIdle);
     owner.b[0x2E8]=0;CHECK(UpdateDeiroiAim(lease,0,0));
-    CHECK(VirtualProtect(owner.control,0x1000,PAGE_READONLY,&protection)!=0);
+    CHECK(VirtualProtect(owner.control,0x1000,PAGE_READONLY,&protection)!=0);MemoryTick();
     CHECK(!RestoreDeiroiControl(lease)&&At<LONG>(owner.control,12)==2);
-    CHECK(VirtualProtect(owner.control,0x1000,protection,&ignored)!=0);
+    CHECK(VirtualProtect(owner.control,0x1000,protection,&ignored)!=0);MemoryTick();
     CHECK(RestoreDeiroiControl(lease)&&At<LONG>(owner.control,12)==1);
     CHECK(UpdateDeiroiAim(lease,0,0)&&RestoreDeiroiControl(lease));
     CHECK(UpdateDeiroiAim(lease,0,0));Put<void*>(parts[2].b,kMachine+0x18,image+kIdle);
