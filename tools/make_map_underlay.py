@@ -475,43 +475,14 @@ def _writes(root: str, name: str, outs: dict[str, tuple[str, Any]]) -> dict[str,
     return got
 
 
-SITE = 'site'   # _job's / _destruct_job's source of a result downloaded from the test site (pylib/prebuilt.py)
+SITE = 'site'   # _destruct_job's source of a result downloaded from the test site (pylib/prebuilt.py)
 
 
-def report_json(rep: map_underlay.Report) -> dict[str, Any]:
-    """What the install takes of a map's report (_commit's lines), in JSON: the test site's copy of it
-    (pylib/prebuilt.py's map results are never pickles)."""
-    return {'bodies_before': rep.bodies_before, 'bodies_after': rep.bodies_after, 'clones': dict(rep.clones),
-            'clone_bytes': rep.clone_bytes, 'pieces': [[p.model, p.note, p.samples, p.memory] for p in rep.pieces]}
-
-
-def report_from_json(value: Any) -> map_underlay.Report | None:
-    """report_json undone (a Report holding only those fields); None when `value` is not one."""
-    def count(v: Any) -> bool:
-        return isinstance(v, int) and not isinstance(v, bool) and v >= 0
-    try:
-        got = value['rep']
-        pieces = got['pieces']
-        if not (count(got['bodies_before']) and count(got['bodies_after']) and count(got['clone_bytes'])
-                and isinstance(got['clones'], dict) and isinstance(pieces, list)
-                and all(isinstance(k, str) and count(v) for k, v in got['clones'].items())
-                and all(isinstance(p, list) and len(p) == 4 and isinstance(p[0], str) and isinstance(p[1], str)
-                        and count(p[2]) and count(p[3]) for p in pieces)):
-            return None
-    except (KeyError, TypeError):
-        return None
-    return map_underlay.Report(
-        pieces=[map_underlay.PieceReport(model, samples=samples, memory=memory, note=note)
-                for model, note, samples, memory in pieces],
-        bodies_before=got['bodies_before'], bodies_after=got['bodies_after'], clones=dict(got['clones']),
-        clone_bytes=got['clone_bytes'])
-
-
-def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any, Any, Any, bool | str]:
+def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any, Any, Any, bool]:
     """One map in a worker: (name, seconds, why not | None, the report, what is to be written (install: extension ->
     the bytes, None where Mods holds them already; the MAD's entry only when the underlay changed it) or (problems,
-    stats) (check), where it came from: True the installer's memo, SITE the test site (pylib/prebuilt.py: after a miss
-    of the memo; stored into it), False built here (`installer.py seed`: and uploaded). A worker never opens Mods/.edf6vc_files.json (`spec` is
+    stats) (check), whether the installer's memo had it (never the test site: a map's underlaid files are GBs over
+    every map, built here faster than downloaded, 2026-12-08). A worker never opens Mods/.edf6vc_files.json (`spec` is
     decided by the caller from the ledger it holds): install saves it (atomic_write: os.replace) while the workers run,
     and a replace over a file another process has open fails with WinError 5 (2026-12-01, a first install's ledger
     save)."""
@@ -537,26 +508,13 @@ def _job(root: str, name: str, spec: Spec, check: bool) -> tuple[str, float, Any
         cached = value is not None and value.get('why') is None
         writes = {ext: None for ext in value['outs']} if cached else None
     if not cached:
-        import prebuilt
-        got = prebuilt.fetch_map('underlay', name, ctx, read)
-        rep = None if got is None else report_from_json(got[1])
-        if rep is not None:   # the test site's: a build of this code over these very bytes (pylib/prebuilt.py)
-            cached = SITE
-            outs = {rel.rsplit('.', 1)[1].upper(): data for rel, data in got[0].items()}
-            mad = b''
-        else:
-            mad, out, rep = build_map(maps, name, clone=spec.clone, read=read, stock=spec.stock)
+        mad, out, rep = build_map(maps, name, clone=spec.clone, read=read, stock=spec.stock)
         if mad is None:
             value = {'why': out}
         else:
-            if cached is not SITE:
-                outs = {**({'MAD': out} if out != mad or rep.files else {}), **rep.files}
-                rep.files = {}
-                if prebuilt.seeding() and not prebuilt.upload_map(
-                        'underlay', name, ctx, read.used_reads(),
-                        {f'MAP/{name.upper()}.{ext}': data for ext, data in outs.items()}, {'rep': report_json(rep)}):
-                    prebuilt.seed_failed('underlay', name)
+            outs = {**({'MAD': out} if out != mad or rep.files else {}), **rep.files}
             writes = _writes(root, name, {ext: ('data', data) for ext, data in outs.items()})
+            rep.files = {}
             value = {'rep': rep, 'outs': {ext: ('data', data) if spec.keep else ('sha', sha256(data))
                                           for ext, data in outs.items()}}
         memo.store(name, ctx, read.reads(), value,
@@ -811,9 +769,9 @@ def _install(root: str, say: Callable[[str], None], cache: Any, underlay: bool, 
             if name in dd_names:
                 pool.submit(_destruct_job, root, name, ledger.measured(led.mods, _mods_files(root, name)))
     u, d = built['underlay'], built['destruct']
-    say(tr(f'  托底 {u[0]} 张来自缓存、{u[1]} 张从测试站下载、{u[2]} 张重算；'
+    say(tr(f'  托底 {u[0]} 张来自缓存、{u[2]} 张重算；'
            f'地形破坏数据 {d[0]} 张来自缓存、{d[1]} 张从测试站下载、{d[2]} 张重算',
-           f'  Underlay: {u[0]} maps from the memo, {u[1]} from the test site, {u[2]} built; '
+           f'  Underlay: {u[0]} maps from the memo, {u[2]} built; '
            f'destruction data: {d[0]} from the memo, {d[1]} from the test site, {d[2]} built'))
     if underlay:
         led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))

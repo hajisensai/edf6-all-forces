@@ -406,7 +406,7 @@ def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | 
     return True
 
 
-# ---------------------------------------------------------------- the maps' results: underlay and DESTRUCT
+# ---------------------------------------------------------------- the maps' results: DESTRUCT
 #
 # The installer's last generators run per map (tools/make_map_underlay.py: the underlay, make_destruct_data.py: the
 # DESTRUCT; 74 maps, 11 minutes of a cold install, 2026-12-07) over Mods/MAP as every other step left it: their
@@ -430,7 +430,10 @@ def upload(group: str, k: str, files: dict[str, bytes], extra: dict[str, Any] | 
 # same inputs (numpy / BLAS may differ in the last bits between CPUs, as for the groups). A names record that does not
 # fit this machine (another build read other files with the same MAC: the first seed's record stays) is only a miss.
 
-MAP_NAMESPACES = ('underlay', 'destruct')
+# Only the DESTRUCT is stored (74 maps: 22 MB compressed, 57 % of the stage's work). The underlay is built here: its
+# result is each map's whole MAD / MAC / RAB rewritten, 9.4 GB compressed over the 74 maps, an hour to download where
+# building it takes minutes (2026-12-08).
+MAP_NAMESPACES = ('destruct',)
 _NAME = re.compile(r'[A-Z0-9_\-][A-Z0-9_\-.#@$~()+=!&]{0,127}')   # a Mods/MAP or archive MAP file name, upper case
 
 
@@ -472,7 +475,7 @@ def _check_names(namespace: str, name: str, value: Any) -> list[str]:
 
 def _check_result(namespace: str, name: str, value: Any) -> list[Entry]:
     entries = check_index(f'map/{namespace}/{name.upper()}', value, empty=True)
-    exts = {'underlay': ('MAD', 'MAC', 'RAB'), 'destruct': ('DESTRUCT',)}[namespace]
+    exts = {'destruct': ('DESTRUCT',)}[namespace]
     allowed = {f'MAP/{name.upper()}.{ext}' for ext in exts}
     if any(e[0] not in allowed for e in entries) or not isinstance(value.get('value'), dict):
         raise Bad(f'{namespace} {name}: not its files')

@@ -343,99 +343,78 @@ class MapResults(unittest.TestCase):
                 patch.object(prebuilt, 'seeding', lambda: seed), patch.object(self.mmu, 'build_map', stub):
             return self.mmu._job(self.root, 'A', self.mmu.Spec(True, keep=True), False)   # another step's map: its memo keeps the bytes
 
-    def test_underlay_round_trip(self):
+    def test_underlay_never_asks_the_site(self):
         with site():
-            name, _, why, rep, writes, cached = self.job(seed=True)
+            name, _, why, _, writes, cached = self.job(seed=True)
             self.assertEqual((name, why, cached), ('A', None, False))
             self.assertEqual(writes, {'MAD': self.MAD + b' underlaid', 'MAC': self.MAC + b' cloned'})
-            self.assertEqual(sum(p.startswith('/prebuilt/blob/') for p in Site.store), 2)
-            self.assertEqual(sum(p.endswith('.json') for p in Site.store), 2)   # its file names and its result
+            self.assertEqual(Site.store, {})   # GBs over the maps: never uploaded, never downloaded
             self.memos += 1
-            _, _, why, got, writes2, cached = self.job(build=False)   # another machine: downloaded
-            self.assertEqual((why, cached), (None, self.mmu.SITE))
-            self.assertEqual(writes2, writes)
-            self.assertEqual(self.mmu.report_json(got), self.mmu.report_json(rep))
-            self.assertEqual((got.samples, got.memory, got.clones, got.already), (8, 4104, {'blk': 2}, False))
+            self.assertIs(self.job()[5], False)
+        self.assertEqual(self.builds, ['A', 'A'])
+
+    def dd_job(self, memo, seed=False):
+        """One install's make_destruct_data.job of map A (its build stubbed: A.MAC and EXTRA.FMB when there)."""
+        import make_destruct_data as dd
+
+        def build_one(name, read, *_args):
+            self.builds.append(name)
+            return read(f'{name}.MAC') + (read('EXTRA.FMB') or b'')
+        with patch.dict(os.environ, {'EDF6_INSTALL_CACHE': os.path.join(self.root, memo)}),                 patch.object(prebuilt, 'enabled', lambda: True), patch.object(prebuilt, 'seeding', lambda: seed),                 patch.object(dd, '_build_one', side_effect=build_one):
+            return dd.job(self.root, 'A')
+
+    def test_destruct_round_trip(self):
+        with site():
+            self.assertEqual(self.dd_job('m1', seed=True), (self.MAC, False))
+            self.assertEqual(sum(p.endswith('.json') for p in Site.store), 2)   # its file names and its result
+            self.assertEqual(self.dd_job('m2'), (self.MAC, 'site'))
             Site.store.clear()
-            _, _, _, again, _, cached = self.job(build=False)   # its memo kept it: no site needed
-            self.assertIs(cached, True)
-            self.assertEqual(self.mmu.report_json(again), self.mmu.report_json(rep))
+            self.assertEqual(self.dd_job('m2'), (self.MAC, True))   # kept in its memo
+            self.assertEqual(self.dd_job('m3'), (self.MAC, False))   # the site has nothing: built
+        self.assertEqual(self.builds, ['A', 'A'])
 
     def test_site_changed_input_is_a_miss(self):
         with site():
-            self.job(seed=True)
-            Path(self.root, 'Mods', 'MAP', 'A.MAD').write_bytes(b'MARC another mad')
-            self.memos += 1
-            _, _, _, _, writes, cached = self.job()
-            self.assertIs(cached, False)
-            self.assertEqual(writes['MAD'], b'MARC another mad underlaid')
-            self.assertEqual(self.builds, ['A', 'A'])
+            self.dd_job('m1', seed=True)
+            Path(self.root, 'Mods', 'MAP', 'A.MAC').write_bytes(b'MARC another mac')
+            self.assertEqual(self.dd_job('m2'), (b'MARC another mac', False))
+        self.assertEqual(self.builds, ['A', 'A'])
 
     def test_no_pickle_is_read_from_the_site(self):
         with site():
-            self.job(seed=True)
-            self.memos += 1
-            with patch.object(pickle, 'loads', side_effect=AssertionError('unpickled')), \
-                    patch.object(pickle, 'load', side_effect=AssertionError('unpickled')):
-                self.assertEqual(self.job(build=False)[5], self.mmu.SITE)
+            self.dd_job('m1', seed=True)
+            with patch.object(pickle, 'loads', side_effect=AssertionError('unpickled')),                     patch.object(pickle, 'load', side_effect=AssertionError('unpickled')):
+                self.assertEqual(self.dd_job('m2')[1], 'site')
             # a record that is a pickle (not JSON): a miss, never loaded
             for path in [p for p in Site.store if p.endswith('.json')]:
                 Site.store[path] = pickle.dumps({'version': 1})
-            self.memos += 1
             with patch.object(pickle, 'loads', side_effect=AssertionError('unpickled')):
-                self.assertIs(self.job()[5], False)
+                self.assertIs(self.dd_job('m3')[1], False)
 
     def test_result_not_stored_writes_no_names(self):
         with site(), patch.object(prebuilt, 'FILE_MAX', 1):   # every file over the limit: nothing stored by design
-            self.assertIs(self.job(seed=True)[5], False)
+            self.assertIs(self.dd_job('m1', seed=True)[1], False)
             self.assertEqual(Site.store, {})
 
-    def test_bad_report_is_a_miss(self):
-        for bad in ({}, {'rep': {'bodies_before': -1}}, {'rep': {**self.mmu.report_json(self.mu.Report()),
-                                                                 'pieces': [['m', 'n', 1]]}}):
-            self.assertIsNone(self.mmu.report_from_json(bad))
+    def test_bad_record_is_a_miss(self):
         with site():
-            self.job(seed=True)
+            self.dd_job('m1', seed=True)
             path = next(p for p in Site.store if p.endswith('.json') and b'"files"' in Site.store[p])
             record = json.loads(Site.store[path])
-            record['value'] = {'rep': {'bodies_before': 'x'}}
+            record['files'][0][0] = 'MAP/B.DESTRUCT'   # another map's file
             Site.store[path] = json.dumps(record).encode()
-            self.memos += 1
-            self.assertIs(self.job()[5], False)
+            self.assertIs(self.dd_job('m2')[1], False)
 
     def test_miss_and_offline_build(self):
         with site():
-            self.assertIs(self.job()[5], False)   # nothing there, not seeding: built, nothing uploaded
+            self.assertIs(self.dd_job('m1')[1], False)   # nothing there, not seeding: built, nothing uploaded
             self.assertEqual(Site.store, {})
         prebuilt._DOWN.clear()
-        self.memos += 1
         with patch.object(prebuilt, 'SITE', 'http://127.0.0.1:9'):
-            self.assertIs(self.job()[5], False)
+            self.assertIs(self.dd_job('m2')[1], False)
         self.assertTrue(prebuilt._DOWN)
         prebuilt._DOWN.clear()
         self.assertEqual(self.builds, ['A', 'A'])
-
-    def test_destruct_round_trip(self):
-        import make_destruct_data as dd
-        Path(self.root, 'Mods', 'MAP', 'A.MAC').write_bytes(b'map one')
-        built = []
-
-        def build_one(name, read, *_args):
-            built.append(name)
-            return read(f'{name}.MAC') + (read('EXTRA.FMB') or b'')
-
-        def job(memo, seed=False):
-            with patch.dict(os.environ, {'EDF6_INSTALL_CACHE': os.path.join(self.root, memo)}), \
-                    patch.object(prebuilt, 'enabled', lambda: True), patch.object(prebuilt, 'seeding', lambda: seed), \
-                    patch.object(dd, '_build_one', side_effect=build_one):
-                return dd.job(self.root, 'A')
-        with site():
-            self.assertEqual(job('m1', seed=True), (b'map one', False))
-            self.assertEqual(job('m2'), (b'map one', 'site'))
-            Site.store.clear()
-            self.assertEqual(job('m2'), (b'map one', True))   # kept in its memo
-            self.assertEqual(job('m3'), (b'map one', False))   # the site has nothing: built
-        self.assertEqual(built, ['A', 'A'])
 
 
 if __name__ == '__main__':
