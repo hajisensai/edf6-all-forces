@@ -3103,6 +3103,10 @@ set_tests_properties(scope_spread_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONM
 # (docs/stock-payload-re.md §2.1): read-only, the game's EDF.dll found like drive_gear_native.
 add_test(NAME car_input_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/car_input_native_audit.py" "${EDF6_NATIVE_DLL}")
 set_tests_properties(car_input_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
+# Which draw group a building body is filed in (0x158D40) and looked up in (0x1594E0), against the MAPO mode phases
+# the plugin writes through Preload_Structure (#114-#116, EDF.dll+0x170B62): read-only, like car_input_native.
+add_test(NAME building_preload_modes_native COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/building_preload_modes_native_audit.py" "${EDF6_NATIVE_DLL}")
+set_tests_properties(building_preload_modes_native PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_executable(map_pvp_input_test EXCLUDE_FROM_ALL tests/map_pvp_input_test.cpp)
 target_include_directories(map_pvp_input_test PRIVATE src common)
 target_compile_options(map_pvp_input_test PRIVATE /W4 /WX /utf-8 /permissive-)

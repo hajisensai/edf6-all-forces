@@ -91,18 +91,20 @@ void Reject(const std::shared_ptr<const terraindig::Destruct>& map,const buildin
     Log("BUILDING record=%u: %s; this model is left to the native from its next load",record,why);
 }
 
-// Called before Preload_Structure counts, allocates and populates MAPO body records, and
-// restored right after 0x156E40 finishes partitioning records (before 0x157B70 assigns
-// Havok collision layers). A stock MOSB commonly draws six meshes but combines all six
-// shapes into record 0; 0x158D40 places the same originals in separate body records for
-// MAPO mode 2/1. Restoring the authored modes before 0x157B70 keeps non-independent
-// walls/floors on their authored collision layer (Layer 15/17) instead of Layer 20
-// (destructible props, which insects' Cling layers 2 and 21 do not collide with).
-void ApplyPreloadModes(Byte* preload,bool separate) noexcept {
+// The shared MAPO descriptors of one placement's model through its Preload_Structure ctor (0x157580), see
+// buildingdata::PreloadPhase: the body mode (0x0102 for every non-independent body) from 0x157686 so 0x156E40/0x158D40
+// partition the records and file their draw slots in it; the authored mode from 0x15797A so 0x157B70 keeps
+// non-independent walls/floors on their authored collision layer (15/17) instead of layer 20, which insects' Cling
+// layers 2 and 21 do not collide with (#113); the body mode again from 0x158797 (every exit of the ctor runs it, the
+// records are done) for the rest of the map, because every later lookup (0x1594E0) picks the draw group from the byte
+// as it reads then. Left authored, an authored type 1 body filed in +0xC0 is looked up in the empty +0x240 group:
+// EDF.dll+0x170B62 reading 0x24 on the first hit (#114-#116). Returns the split decision it applied (a rejected model
+// is not split), which the later phases of the same ctor must reuse.
+bool ApplyPreloadModes(Byte* preload,bool separate,buildingdata::PreloadPhase phase) noexcept {
     const auto map=currentMap ? currentMap() : nullptr;
     const auto record=At<std::uint32_t>(preload,0x3c);
     const auto* model=map ? map->buildings.Find(record) : nullptr;
-    if(!ready.load() || !model)return;
+    if(!ready.load() || !model)return false;
     if(separate && Rejected(map,model))separate=false;
     auto* entry=At<Byte*>(preload,0x18);
     const auto count=model->sourceModes.size();
@@ -118,7 +120,7 @@ void ApplyPreloadModes(Byte* preload,bool separate) noexcept {
         if(!ok)break;
         const auto value=At<std::uint16_t>(desc,0);
         ok=value==original || value==split;
-        const auto want=separate ? split : original;
+        const auto want=buildingdata::PreloadMode(original,separate,phase);
         if(ok && value!=want) {
             ok=Readable(desc,2,true);
             if(ok)pending.emplace_back(desc,want);
@@ -127,17 +129,32 @@ void ApplyPreloadModes(Byte* preload,bool separate) noexcept {
     if(ok)for(const auto& change:pending)
         InterlockedExchange16(reinterpret_cast<volatile SHORT*>(change.first),static_cast<SHORT>(change.second));
     if(!ok && Cfg().debug)Log("BUILDING preload record=%u: MAPO grouping mismatch, stock registration",record);
+    return separate;
 }
+// The decision 0x157686 made for the ctor running on this thread; 0x158797 must restore the same body mode, or the
+// records' groups and the lookups' groups part again.
+struct PreloadBuild { Byte* preload=nullptr; bool separate=false; };
+thread_local PreloadBuild preloadBuild;
 Byte* __fastcall PreloadBodyModes(Byte* preload,Byte* output) {
-    ApplyPreloadModes(preload,BuildingModeInEffect());
+    preloadBuild={preload,ApplyPreloadModes(preload,BuildingModeInEffect(),buildingdata::PreloadPhase::kRecords)};
     return reinterpret_cast<Byte*(__fastcall*)(Byte*,Byte*)>(image+0x151460)(preload,output);
 }
 void __fastcall PreloadBuildRecords(Byte* entry,Byte* ctx) {
     reinterpret_cast<void(__fastcall*)(Byte*,Byte*)>(image+0x156e40)(entry,ctx);
     if(Readable(ctx,8)) {
         auto* preload=At<Byte*>(ctx,0);
-        if(Readable(preload,0x40))ApplyPreloadModes(preload,false);
+        if(Readable(preload,0x40) && preload==preloadBuild.preload)
+            ApplyPreloadModes(preload,preloadBuild.separate,buildingdata::PreloadPhase::kLayers);
     }
+}
+// 0x158797: the ctor registers its +0xC0 group (rdx=preload+0xC0) after 0x157B70 is done with the descriptors.
+void __fastcall PreloadRegisterGroups(Byte* manager,Byte* group,unsigned char flag) {
+    auto* preload=group-0xC0;
+    if(preload==preloadBuild.preload) {
+        ApplyPreloadModes(preload,preloadBuild.separate,buildingdata::PreloadPhase::kBuilt);
+        preloadBuild={};
+    }
+    reinterpret_cast<void(__fastcall*)(Byte*,Byte*,unsigned char)>(image+0x10a830)(manager,group,flag);
 }
 struct ImpactBuffer {
     alignas(16) Byte gdi[0x90]{};
@@ -934,6 +951,7 @@ bool InstallBuildingStructure(BuildingMap map) noexcept {
     bool changed=false;
     if(!edf::RedirectCall(image+0x157686,image+0x151460,reinterpret_cast<void*>(&PreloadBodyModes),changed) ||
        !edf::RedirectCall(image+0x15797A,image+0x156e40,reinterpret_cast<void*>(&PreloadBuildRecords),changed) ||
+       !edf::RedirectCall(image+0x158797,image+0x10a830,reinterpret_cast<void*>(&PreloadRegisterGroups),changed) ||
        !edf::RedirectCall(image+0x141007,image+0x1422c0,reinterpret_cast<void*>(&AddWreckPiece),changed) ||
        !edf::RedirectCall(image+0x126922,image+kDecision,reinterpret_cast<void*>(&RootDecision),changed) ||
        !edf::RedirectCall(image+0x14353e,image+kDecision,reinterpret_cast<void*>(&FanoutDecision),changed) ||

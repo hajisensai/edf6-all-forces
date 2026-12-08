@@ -590,6 +590,16 @@
    ],
    "scripts": []
   },
+  "building_preload_modes_native": {
+   "labels": [
+    "plugin-core",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/building_preload_modes_native_audit.py"
+   ]
+  },
   "building_sync": {
    "labels": [
     "plugin-core",

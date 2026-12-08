@@ -953,6 +953,26 @@ static void TestBuildings() {
     CHECK(BodyMode(decoded.sourceModes[1],true)==0x102 && BodyMode(decoded.sourceModes[1],false)==2);
     CHECK(Independent(decoded.sourceModes[2]) && BodyMode(decoded.sourceModes[2],false)==0x102);
     CHECK(decoded.VisualOnly(3) && !decoded.VisualOnly(2) && decoded.parts[3].mass==0);
+    // Preload phases (#114-#116): the descriptor after the ctor must name the draw group the records were filed in,
+    // and show the authored mode only to the collision layers. The old order (authored from 0x15797A on) parts them
+    // for an authored type 1 body: filed in +0xC0 (0x0102), looked up in +0x240.
+    {
+        using buildingdata::DrawGroup;using buildingdata::DrawGroupOf;using buildingdata::PreloadMode;
+        using buildingdata::PreloadPhase;
+        CHECK(DrawGroupOf(1)==DrawGroup::kType1 && DrawGroupOf(0x0103)==DrawGroup::kType3);
+        CHECK(DrawGroupOf(0x0102)==DrawGroup::kRest && DrawGroupOf(0)==DrawGroup::kRest);
+        CHECK(DrawGroupOf(BodyMode(1,true))!=DrawGroupOf(1));
+        for(const std::uint16_t authored:{std::uint16_t{0},std::uint16_t{1},std::uint16_t{2},std::uint16_t{3},
+                                          std::uint16_t{0x0101},std::uint16_t{0x0102},std::uint16_t{0x0103},
+                                          std::uint16_t{0x0201}})
+            for(const bool separate:{false,true}) {
+                const auto filed=PreloadMode(authored,separate,PreloadPhase::kRecords);
+                CHECK(PreloadMode(authored,separate,PreloadPhase::kBuilt)==filed);
+                CHECK(DrawGroupOf(PreloadMode(authored,separate,PreloadPhase::kBuilt))==DrawGroupOf(filed));
+                CHECK(PreloadMode(authored,separate,PreloadPhase::kLayers)==authored);
+                CHECK(filed==BodyMode(authored,separate));
+            }
+    }
     CHECK(!buildingdata::Parse(bytes.data(),bytes.size()-1,catalog));
     bytes[40]=12;
     CHECK(!buildingdata::Parse(bytes.data(),bytes.size(),catalog));
