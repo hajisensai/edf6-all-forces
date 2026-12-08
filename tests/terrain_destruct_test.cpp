@@ -946,6 +946,24 @@ static void TestBuildings() {
     CHECK(!buildingdata::Parse(bytes.data(),bytes.size()-1,catalog));
     bytes[40]=12;
     CHECK(!buildingdata::Parse(bytes.data(),bytes.size(),catalog));
+    // v10 contact kinds: an attachment hangs a visual part on a solid one, without a support polygon or an area.
+    const auto encoded=[&](const std::vector<buildingdata::Contact>& links){
+        bytes.clear();word(1);word(1);
+        records(std::vector<Placement>{{13,0,{1,2,3},{0,90,0}}});
+        word(4);word(static_cast<std::uint32_t>(links.size()));word(12);word(4);
+        records(wireParts);records(links);records(model.supports);records(model.anchors);
+        return buildingdata::Parse(bytes.data(),bytes.size(),catalog);
+    };
+    auto links=model.links;
+    links[0].kind=buildingdata::kACarriesB;links[0].area=4;links[1].kind=buildingdata::kBCarriesA;
+    CHECK(encoded(links) && catalog.models[0].links[1].kind==buildingdata::kBCarriesA &&
+          catalog.models[0].links[0].area==4);
+    auto hung=links;hung.push_back({2,3,{0,4,0},0,0,buildingdata::kAttached,0});
+    CHECK(encoded(hung));
+    hung.back().count=4;CHECK(!encoded(hung));                                        // no support polygon
+    hung.back()={0,2,{0,4,0},0,0,buildingdata::kAttached,0};CHECK(!encoded(hung));   // only a visual part hangs
+    links[0].kind=4;CHECK(!encoded(links));
+    links[0].kind=buildingdata::kSideContact;links[0].area=-1;CHECK(!encoded(links));
 }
 
 static void TestBuildingGroundIndex() {
