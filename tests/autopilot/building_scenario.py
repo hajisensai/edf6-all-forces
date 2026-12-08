@@ -72,8 +72,8 @@ class CrewLog:
 
 
 def prepare(game, out, plugin, linkmap, dstr, offset, warehouse=False, ground=False):
-    if dstr.read_bytes()[:8] not in (b'DSTR' + struct.pack('<I', 8), b'DSTR' + struct.pack('<I', 9)):
-        raise ValueError('A building-enabled v8/v9 DSTR matching the DLL is required')
+    if dstr.read_bytes()[:8] != b'DSTR' + struct.pack('<I', 10):
+        raise ValueError('A building-enabled v10 DSTR matching the DLL is required')
     pe = plugin.read_bytes()
     stamp = struct.unpack_from('<I', pe, struct.unpack_from('<I', pe, 0x3c)[0]+8)[0]
     with linkmap.open(encoding='utf-8', errors='replace') as f:
