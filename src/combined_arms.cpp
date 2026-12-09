@@ -7,6 +7,7 @@
 #include "combined_arms.h"
 #include "edf_layout.h"
 #include "edf/input_source.h"
+#include "map.h"             // MapHoldsKeys
 #include "layout.h"
 #include "memory.h"
 #include "plugin_log.h"
@@ -326,7 +327,7 @@ bool ReadHudCursor(float* outX, float* outY) noexcept {
 }
 
 bool KeyPressedEdge(int idx, int vk) noexcept {
-    const bool down = (edf::AsyncKey(vk) & 0x8000) != 0;
+    const bool down = !MapHoldsKeys() && (edf::AsyncKey(vk) & 0x8000) != 0;   // the map view holds the keys (map.cpp)
     const bool edge = down && !prevKeys[idx];
     prevKeys[idx] = down;
     return edge;
@@ -356,7 +357,7 @@ void StepPreDeployInput(unsigned char* human, float* cursorX, float* cursorY) no
     }
     const bool confirmKey = KeyPressedEdge(6, VK_RETURN) || KeyPressedEdge(7, VK_SPACE);
 
-    const bool lDown = (edf::AsyncKey(VK_LBUTTON) & 0x8000) != 0;
+    const bool lDown = !MapHoldsKeys() && (edf::AsyncKey(VK_LBUTTON) & 0x8000) != 0;
     const bool lClick = lDown && !prevLButton;
     prevLButton = lDown;
 
