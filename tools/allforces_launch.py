@@ -77,6 +77,24 @@ def is_installed(game: str) -> bool:
             or os.path.isfile(os.path.join(mods, PLUGIN_REL)))
 
 
+def installed_plugin(game: str, dll: str) -> bytes | None:
+    """The installed All Forces' Plugins/<dll> (Mods-AllForces, else the legacy / mounted Mods, as is_installed)."""
+    if not game or not os.path.isdir(game):
+        return None
+    mods, af, _, _, _ = _paths(game)
+    for base in (af, mods):
+        data = modfiles.read(os.path.join(base, 'Plugins', dll))
+        if data is not None:
+            return data
+    return None
+
+
+def stale_plugins(game: str, shipped: dict[str, bytes]) -> list[str]:
+    """The DLLs of `shipped` (file name -> this installer's bytes) the installed All Forces lacks or holds another
+    build of: a launch would run that other build's plugins and mission files, not this installer's."""
+    return [name for name, data in shipped.items() if installed_plugin(game, name) != data]
+
+
 def plugins_dir(game: str) -> str:
     """Best Plugins directory for reading All Forces logs/configs (even while unmounted)."""
     mods, af, _, _, _ = _paths(game)
@@ -254,8 +272,11 @@ def launch_and_wait(
     running_fn: Callable[[], bool] = edf6_running,
     start_timeout: float = START_TIMEOUT,
     poll_interval: float = POLL_INTERVAL,
+    shipped: dict[str, bytes],
 ) -> None:
-    """Mount All Forces, launch EDF6 through Steam, wait until EDF6.exe exits, and restore vanilla Mods."""
+    """Mount All Forces, launch EDF6 through Steam, wait until EDF6.exe exits, and restore vanilla Mods.
+    Refused when the installed plugins are not `shipped` (this installer's): the player updated the installer but
+    never installed it, and would play the old build thinking it is the new one."""
     def report(state: str) -> None:
         if on_state is not None:
             on_state(state)
@@ -266,6 +287,11 @@ def launch_and_wait(
     if not is_installed(game):
         raise RuntimeError(tr('尚未安装全军出击，请先点击「安装 / 更新」。',
                               'All Forces is not installed yet. Click Install / Update first.'))
+    stale = stale_plugins(game, shipped)
+    if stale:
+        raise RuntimeError(tr(f'游戏里装的全军出击不是本安装器这一版（{", ".join(stale)} 不同）：先点「更新 / 修复安装」。',
+                              f'The installed All Forces is not this installer\'s build ({", ".join(stale)} differ): '
+                              'click Update / Repair first.'))
 
     report('mounting')
     with mounted(game, for_game=True):

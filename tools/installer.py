@@ -198,6 +198,11 @@ def plugin_files() -> dict[str, tuple[bytes, bytes]]:
     return out
 
 
+def shipped_dlls() -> dict[str, bytes]:
+    """Each plugin's DLL by its file name, as shipped: the installer window's launch runs only an install of these."""
+    return {name + '.dll': dll for name, (dll, _) in plugin_files().items()}
+
+
 def wt_sound_files() -> dict[str, bytes]:
     """The War Thunder gun sounds (tools/wt_sound.py, assets/sound/wt) as shipped: build/Mods/Plugins/WT_DIR/<name>_<i>.wav,
     every one of them (a missing one is a broken package)."""
@@ -2286,7 +2291,7 @@ def run() -> int:
     args = [a for a in args if a != '--console']
     if not child and not console and wants_window(args):
         import installer_ui
-        shown = installer_ui.run_window(args, build_name())
+        shown = installer_ui.run_window(args, build_name(), shipped_dlls)
         if shown is not None:   # the window was closed: the process ends with it
             return shown
     try:

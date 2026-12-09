@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from collections import deque
 import os
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -81,6 +83,79 @@ class NvmdMultiSectionTest(unittest.TestCase):
             nvmd.sections(0)
 
 
+# The installer bakes the big map's navmesh (make_bigmap.build_navmesh) and bundles no scipy (build_release.py
+# GENERATOR_EXCLUDES): the bake must not import it (2026-12-10: the 9836fbd installer failed "No module named 'scipy'").
+NO_SCIPY = {'scipy': None, 'scipy.sparse': None, 'scipy.sparse.csgraph': None, 'scipy.ndimage': None}
+
+
+class ComponentsTest(unittest.TestCase):
+    def test_labels_by_lowest_node(self) -> None:
+        n, label = import_navmesh.components(7, np.array([5, 1, 3, 6]), np.array([1, 2, 4, 6]))
+        self.assertEqual(n, 4)
+        self.assertEqual(label.tolist(), [0, 1, 1, 2, 2, 1, 3])
+        n, label = import_navmesh.components(3, np.zeros(0, np.int64), np.zeros(0, np.int64))
+        self.assertEqual((n, label.tolist()), (3, [0, 1, 2]))
+
+    def test_matches_scipy(self) -> None:
+        try:
+            from scipy.sparse import coo_matrix
+            from scipy.sparse.csgraph import connected_components
+        except ImportError:
+            self.skipTest('needs scipy to compare with')
+        rng = np.random.default_rng(1210)
+        for n, m in ((1, 0), (50, 20), (400, 300), (3000, 2900), (3000, 6000)):
+            a, b = rng.integers(0, n, m), rng.integers(0, n, m)
+            want = connected_components(coo_matrix((np.ones(m, np.uint8), (a, b)), shape=(n, n)), directed=False)
+            got = import_navmesh.components(n, a, b)
+            self.assertEqual(got[0], want[0])
+            self.assertEqual(got[1].tolist(), want[1].tolist())
+
+
+def _tile(tx: int, tz: int, quads: list[list[tuple[float, float]]]) -> dict:
+    """A baker tile (import_navmesh._parse_nvbk's dict) of flat quads at y = 0, each a loop of (x, z) corners."""
+    verts: list[tuple[float, float, float]] = []
+    polys = []
+    for quad in quads:
+        loop = []
+        for x, z in quad:
+            if (x, 0.0, z) not in verts:
+                verts.append((x, 0.0, z))
+            loop.append(verts.index((x, 0.0, z)))
+        polys.append(loop)
+    return {'tx': tx, 'tz': tz, 'verts': np.asarray(verts, '<f4'), 'polys': polys,
+            'bmin': np.asarray([tx * 10.0, 0.0, tz * 10.0], '<f4'), 'bmax': np.asarray([tx * 10.0 + 10, 0.0, tz * 10.0 + 10], '<f4')}
+
+
+def _connection_mismatches(nav) -> list[tuple[int, int, int]]:
+    """The streamingSet connections whose two edges are not the same segment reversed (import_navmesh.verify's check)."""
+    bad = []
+    for (a, b), conns in nav.mesh_connections.items():
+        sa, sb = nav.sections[a], nav.sections[b]
+        for k, (_, ae, _, be) in enumerate(conns):
+            pa0, pa1 = sa.vertices[sa.edge_a[ae]], sa.vertices[sa.edge_b[ae]]
+            pb0, pb1 = sb.vertices[sb.edge_a[be]], sb.vertices[sb.edge_b[be]]
+            if np.linalg.norm(pa0 - pb1) > 1e-2 or np.linalg.norm(pa1 - pb0) > 1e-2:
+                bad.append((a, b, k))
+    return bad
+
+
+class TileStitchTest(unittest.TestCase):
+    def test_corner_face_split_by_a_later_neighbour(self) -> None:
+        """Tile (0,0)'s one quad borders both (1,0) and (0,1); (0,1) is split at x = 5, so stitching it inserts a
+        T-junction into that quad ahead of the edge already matched with (1,0). Matching each pair as it was split
+        left that match pointing at the wrong edge (2026-12-10: the mushroom district's install failed verify with
+        "streamingSet (2,3) connection 0 vertices mismatch")."""
+        tiles = [
+            _tile(0, 0, [[(0, 0), (0, 10), (10, 10), (10, 0)]]),
+            _tile(1, 0, [[(10, 0), (10, 10), (20, 10), (20, 0)]]),
+            _tile(0, 1, [[(0, 10), (0, 20), (5, 20), (5, 10)], [(5, 10), (5, 20), (10, 20), (10, 10)]]),
+        ]
+        nav = import_navmesh.assemble_tiles(tiles, import_navmesh.BakeConfig(large=False).resolved())
+        self.assertEqual(sorted(nav.mesh_connections), [(0, 1), (0, 2)])
+        self.assertEqual([len(nav.mesh_connections[k]) for k in ((0, 1), (0, 2))], [1, 2])
+        self.assertEqual(_connection_mismatches(nav), [])
+
+
 @unittest.skipIf(edf6native.lib() is None, 'edf6cmpl.dll not built')
 class NavMesh3DBakeTest(unittest.TestCase):
     def test_multi_story_stairs_and_bridge_connectivity(self) -> None:
@@ -117,6 +192,16 @@ class NavMesh3DBakeTest(unittest.TestCase):
         self.assertNotEqual(start[0], upper_far[0])  # different sections!
         self.assertTrue(_reachable(adj, start, upper_far), 'expected 3D path up stairs and across tile borders')
         self.assertTrue(_reachable(adj, start, under_bridge), 'expected walkable ground under the bridge')
+
+    def test_bake_without_scipy(self) -> None:
+        tris = [_quad([0, 0, 0], [0, 0, 80], [80, 0, 80], [80, 0, 0]),
+                _quad([20, 4, 20], [20, 4, 60], [60, 4, 60], [60, 4, 20])]
+        verts, idx = _tris_to_indexed(tris)
+        cfg = import_navmesh.BakeConfig(large=False, cell_size=0.35, cell_height=0.2, tile_size_m=40.0)
+        with patch.dict(sys.modules, NO_SCIPY):
+            nav = import_navmesh.bake_triangles(verts, idx, config=cfg)
+        self.assertEqual(len(nav.sections), 4)
+        self.assertGreater(nav.total_faces, 0)
 
     def test_bridge_headroom_distinguishes_small_and_large_agents(self) -> None:
         """A bridge at y=3.5 lets small agents (2m) walk underneath, blocks large agents (5m) underneath,

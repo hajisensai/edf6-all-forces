@@ -8164,7 +8164,7 @@ def edf5_campaign_build() -> None:
     # the successor chains, which skip a placeholder and would only say the chain is off
     assert not [x for x in p['skipped'] if x[0] in {pk.group for pk in e5c.PACKS}], p['skipped']
     assert not set(files) & set(e5c.LEGACY), 'EDF6\'s own offline list written'
-    assert set(files) == set(e5c.FILES)
+    assert set(files) == {*e5c.FILES, e5c.combined_arms_mission.SCRIPT, e5c.combined_arms_mission.POINTS}
     stock = sgo.plain(sgo.read(rootcpk.default().read('DEFAULTPACKAGE', 'CONFIG.SGO'))[1]['ModeList'])
     modes = sgo.plain(sgo.read(files[e5c.CONFIG])[1]['ModeList'])
     assert modes[:len(stock)] == stock and len(modes) == len(stock) + 3 * 2 + 2, 'the stock modes changed'
@@ -8414,7 +8414,7 @@ def edf5_campaign_install_remove() -> None:
         assert not {e5c.rel_path(root, rel) for rel in again[0]} & set(written), 'files already in place written again'
         assert stamps == {rel: os.stat(e5c.rel_path(root, rel)).st_mtime_ns for rel in again[0]}, 'rewritten in place'
         done, kept = e5c.remove(root)
-        assert not kept and len(done) == len(e5c.FILES)
+        assert not kept and len(done) == len(e5c.FILES) + 2   # + the combined-arms row's script and points
         assert modfiles.read(e5c.rel_path(root, e5c.CONFIG)) == other, "the other mod's mode table not put back"
         assert all(modfiles.read(e5c.rel_path(root, rel)) is None for rel in e5c.FILES if rel != e5c.CONFIG)
         assert 'EDF5CampaignContent=0' in open(ini, encoding='utf-8').read()

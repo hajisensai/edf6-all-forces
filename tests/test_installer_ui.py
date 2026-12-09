@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 import urllib.request
@@ -868,9 +869,18 @@ class ApiTests(unittest.TestCase):
                 self.assertIn('LoadPlugins=True', ini)
                 self.assertIn('Redirect=True', ini)
 
+            # an installer whose plugins are another build: refused before anything is mounted or started
+            with self.assertRaisesRegex(RuntimeError, 'EDF6VehicleCrew.dll'):
+                allforces_launch.launch_and_wait(
+                    game, on_state=states.append, start_fn=self.fail, running_fn=lambda: False,
+                    shipped={'EDF6VehicleCrew.dll': b'MZnew'},
+                )
+            self.assertEqual(states, [])
+            self.assertFalse(allforces_launch.is_mounted(game))
+
             allforces_launch.launch_and_wait(
                 game, on_state=states.append, start_fn=fake_start, running_fn=fake_running,
-                start_timeout=5.0, poll_interval=0.001,
+                start_timeout=5.0, poll_interval=0.001, shipped={'EDF6VehicleCrew.dll': b'MZaf'},
             )
             self.assertEqual(states, ['mounting', 'starting', 'running', 'restoring'])
             self.assertEqual((g / 'Mods' / 'OtherMod' / 'custom.txt').read_text(encoding='utf-8'), 'vanilla-mod')
@@ -884,6 +894,37 @@ class ApiTests(unittest.TestCase):
             self.assertFalse(allforces_launch.is_mounted(game))
             self.assertEqual((g / 'Mods' / 'OtherMod' / 'custom.txt').read_text(encoding='utf-8'), 'vanilla-mod')
             self.assertIn('LoadPlugins=False', (g / 'ModLoader.ini').read_text(encoding='utf-8'))
+
+    def test_launch_refuses_an_install_of_another_build(self) -> None:
+        """The launcher downloaded a new installer but nobody installed it: the window says so (af_stale) and its
+        launch is refused, instead of mounting the old build as if it were this one (2026-12-10)."""
+        import allforces_launch
+        with tempfile.TemporaryDirectory() as game:
+            g = Path(game)
+            (g / 'Mods-AllForces' / 'Plugins').mkdir(parents=True)
+            (g / 'Mods-AllForces' / 'Plugins' / 'EDF6VehicleCrew.dll').write_bytes(b'MZold')
+            (g / 'Mods-AllForces' / 'Plugins' / 'EDF6AutoTurret.dll').write_bytes(b'MZturret')
+            shipped = {'EDF6VehicleCrew.dll': b'MZnew', 'EDF6AutoTurret.dll': b'MZturret'}
+            self.assertEqual(allforces_launch.stale_plugins(game, shipped), ['EDF6VehicleCrew.dll'])
+            api = installer_ui.Api('v2', env={}, shipped=lambda: shipped)
+            api._game = game
+            with patch.object(allforces_launch, 'recover', return_value=False):
+                self.assertTrue(api.info()['af_stale'])
+                with patch.object(allforces_launch, 'launch_and_wait') as launch:
+                    r = api.launch_allforces()
+                    for _ in range(200):
+                        if api.launch_status()['state'] == 'idle':
+                            break
+                        time.sleep(0.01)
+                self.assertEqual(launch.call_args.kwargs['shipped'], shipped)
+                self.assertEqual(r, {'state': 'mounting'})
+                # the installed copy brought up to this build: no longer stale
+                (g / 'Mods-AllForces' / 'Plugins' / 'EDF6VehicleCrew.dll').write_bytes(b'MZnew')
+                self.assertFalse(api.info()['af_stale'])
+            # nothing installed: not "stale" (the page offers the first install instead)
+            with tempfile.TemporaryDirectory() as empty:
+                api._game = empty
+                self.assertFalse(api.info()['af_stale'])
 
     def test_feedback_prepare_and_send(self) -> None:
         fb = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs.zip', b'PK..', [('a.log', 10), ('versions.txt', 3)])
@@ -943,7 +984,7 @@ class RunTests(unittest.TestCase):
         with patch.object(sys, 'argv', ['installer.py'] + argv), patch.object(sys, 'stdin', Stdin()), \
                 patch.object(installer, 'main', side_effect=lambda a: calls.append(('main', a)) or 0), \
                 patch.object(installer, 'child_streams', side_effect=lambda: calls.append(('child',))), \
-                patch.object(installer_ui, 'run_window', side_effect=lambda a, b: calls.append(('window', a)) or 0):
+                patch.object(installer_ui, 'run_window', side_effect=lambda a, b, shipped: calls.append(('window', a)) or 0):
             self.assertEqual(installer.run(), 0)
         return calls
 

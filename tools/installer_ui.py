@@ -29,7 +29,7 @@ import sys
 import tempfile
 import threading
 import traceback
-from typing import Any
+from typing import Any, Callable
 
 import allforces_launch
 import gamedir
@@ -226,8 +226,11 @@ class Api:
     """What the page calls (window.pywebview.api.<name>): public methods only; the state stays in _ names (pywebview
     exposes an object's public attributes to the page too). Each returns plain JSON; a failure is {'error': text}."""
 
-    def __init__(self, build: str = '', env: dict[str, str] | None = None) -> None:
+    def __init__(self, build: str = '', env: dict[str, str] | None = None,
+                 shipped: Callable[[], dict[str, bytes]] | None = None) -> None:
         self._build = build
+        self._shipped_fn = shipped   # this installer's plugin DLLs (installer.shipped_dlls): what a launch must find
+        self._shipped: dict[str, bytes] | None = None
         self._env = env if env is not None else os.environ
         self._task: Task | None = None
         self._game: str | None = None
@@ -262,6 +265,27 @@ class Api:
             return ch
         return 'debug' if '-build.' in (self._build or '') else 'stable'
 
+    def _shipped_dlls(self) -> dict[str, bytes]:
+        if self._shipped is None:
+            if self._shipped_fn is None:
+                raise testhub.HubError(tr('这个安装器不知道自己带的插件：不能核对已装版本。',
+                                          'This installer does not know its own plugins: cannot check the installed build.'))
+            try:
+                self._shipped = self._shipped_fn()
+            except SystemExit as e:   # installer.plugin_files: the shipped DLLs missing (a source run before build.cmd)
+                raise testhub.HubError(str(e)) from None
+        return self._shipped
+
+    def _stale(self, game: str) -> bool:
+        """The installed All Forces is another build than this installer's (a launch would run that one). Its own
+        plugins unreadable counts as stale too: the launch is refused then, the page offers the install that says why."""
+        if not game or not allforces_launch.is_installed(game):
+            return False
+        try:
+            return bool(allforces_launch.stale_plugins(game, self._shipped_dlls()))
+        except testhub.HubError:
+            return True
+
     def _shot_dir(self) -> str:
         if not self._shot_tmp:
             self._shot_tmp = tempfile.mkdtemp(prefix='edf6-shots-')
@@ -280,7 +304,8 @@ class Api:
             lstate = self._launch_state
         return {'lang': lang(), 'build': self._build, 'channel': self._channel(), 'game': game,
                 'modes': list(MODES), 'site': testhub.SITE, 'recent_crash': testhub.recent_crash(game),
-                'af_installed': allforces_launch.is_installed(game), 'launch_state': lstate}
+                'af_installed': allforces_launch.is_installed(game), 'af_stale': self._stale(game),
+                'launch_state': lstate}
 
     def launch_status(self) -> dict[str, Any]:
         with self._lock:
@@ -291,6 +316,7 @@ class Api:
             game = self._game_dir()
             if not game:
                 raise testhub.HubError(tr('没有找到游戏目录：先点「更改游戏目录」', 'Game folder not found: pick it first.'))
+            shipped = self._shipped_dlls()
             with self._lock:
                 if self._launch_state != 'idle':
                     raise testhub.HubError(tr('全军出击已在启动或运行中。', 'All Forces is already launching or running.'))
@@ -304,7 +330,7 @@ class Api:
                     def on_state(s: str) -> None:
                         with self._lock:
                             self._launch_state = s
-                    allforces_launch.launch_and_wait(game, on_state=on_state)
+                    allforces_launch.launch_and_wait(game, on_state=on_state, shipped=shipped)
                 except Exception as e:
                     with self._lock:
                         self._launch_error = str(e)
@@ -597,7 +623,7 @@ def _hide_console() -> None:
         pass
 
 
-def run_window(argv: list[str], build: str = '') -> int | None:
+def run_window(argv: list[str], build: str = '', shipped: Callable[[], dict[str, bytes]] | None = None) -> int | None:
     """The window, until it is closed (0); None when it cannot open (refuse said why): the console menu follows."""
     had_lang_arg = any(a == '--lang' or a.startswith('--lang=') for a in argv)
     take_lang_arg(argv)
@@ -627,7 +653,7 @@ def run_window(argv: list[str], build: str = '') -> int | None:
         refuse(tr(f'pywebview 没有选用 WebView2（{getattr(winforms, "renderer", "?")}）',
                   f'pywebview did not pick WebView2 ({getattr(winforms, "renderer", "?")})'))
         return None
-    api = Api(build)
+    api = Api(build, shipped=shipped)
     title = tr('EDF6 全军出击启动器', 'EDF6 All Forces Launcher') + (f' {build}' if build else '')
     window = webview.create_window(
         title, html=page_html(), js_api=api, width=1100, height=760, min_size=(820, 560),
