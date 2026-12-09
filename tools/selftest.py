@@ -16420,6 +16420,11 @@ def _run_one(index: int) -> tuple[int, bool, float, str]:
     if _START_GAME is None:
         _START_GAME = rootcpk.DEFAULT_GAME
     fn = TESTS[index]
+    # The installer's EDF6Coop.dll sync (installer.sync_edf6_coop) downloads from GitHub: never in a test, which would leave
+    # the downloaded DLL behind in its fake game folder. Set per test (main's loop and check.py's testpool workers both come
+    # here), not at import: tools/test_domains.py imports this module into check.py, whose ctest run must not see it
+    # (tests/test_installer_ui.py checks the sync with a fake fetch).
+    os.environ['EDF6_SKIP_COOP_SYNC'] = '1'
     out = io.StringIO()
     ok = True
     started = time.perf_counter()
@@ -16625,10 +16630,6 @@ def main(argv: list[str] | None = None) -> int:
     (pylib/checklock.py core, pylib/testpool.py: with a check or another selftest running, they share the cores test
     by test). The tests share no file outside their own temporary folders. Took ~21 min in one process (2026-10-25)."""
     argv = sys.argv[1:] if argv is None else argv
-    # The installer's EDF6Coop.dll sync (installer.sync_edf6_coop) downloads from GitHub: never in a test, which would leave
-    # the downloaded DLL behind in its fake game folder; the -j workers inherit it. Set here, not at import: tools/test_domains.py
-    # imports this module into check.py, whose ctest run (tests/test_installer_ui.py checks the sync with a fake fetch) must not see it.
-    os.environ['EDF6_SKIP_COOP_SYNC'] = '1'
     import checklock   # idle priority and off the game's cores (gentle), the machine's core slots (pylib/checklock.py)
     import heartbeat   # a line every few minutes for whoever watches the run (pylib/heartbeat.py): a test can be silent for long
     checklock.gentle()   # started by a check: its job holds this process already
