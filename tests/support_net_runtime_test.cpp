@@ -139,6 +139,12 @@ plugin_net::Channel BlackholeNetChannel() noexcept {
     plugin_net::Channel c;c.name="black hole";c.magic=0x4C4F4842u;c.version=1;
     c.minSize=c.maxSize=96;c.receive=&ReceiveBlackhole;return c;
 }
+// The combined arms mission's (combined_arms.cpp): AFCA, not under test here.
+bool ReceiveCombinedArms(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
+plugin_net::Channel CombinedArmsNetChannel() noexcept {
+    plugin_net::Channel c;c.name="combined_arms";c.magic=0x41434641u;c.version=1;
+    c.minSize=11;c.maxSize=1024;c.receive=&ReceiveCombinedArms;return c;
+}
 // The barrages' (barrage.cpp): BRGS, not under test here.
 bool ReceiveBarrage(std::uint32_t,const char*,const void*,std::size_t,std::uint64_t) noexcept {return true;}
 plugin_net::Channel BarrageNetChannel() noexcept {
