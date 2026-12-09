@@ -441,10 +441,15 @@ internal sealed class InstallerStore {
         }
     }
 
+    // Cleanup runs after the new installer is already started and active: a log line that cannot be written has
+    // nowhere else to go, and must not turn that success into an error screen (tools/installer_update.py _log alike).
     private void Log(string subject, Exception error) {
-        File.AppendAllText(Path.Combine(root, "launcher.log"), String.Format(CultureInfo.InvariantCulture,
-            "{0:yyyy-MM-dd HH:mm:ss} prune {1}: {2}{3}", DateTime.Now, subject, error.GetBaseException().Message,
-            Environment.NewLine));
+        try {
+            File.AppendAllText(Path.Combine(root, "launcher.log"), String.Format(CultureInfo.InvariantCulture,
+                "{0:yyyy-MM-dd HH:mm:ss} prune {1}: {2}{3}", DateTime.Now, subject, error.GetBaseException().Message,
+                Environment.NewLine));
+        } catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     // An installer still running from the folder keeps its EXE / DLLs open; renaming the folder would not notice.
