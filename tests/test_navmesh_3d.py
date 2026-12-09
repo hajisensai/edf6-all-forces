@@ -111,6 +111,51 @@ class ComponentsTest(unittest.TestCase):
             self.assertEqual(got[1].tolist(), want[1].tolist())
 
 
+def _tile(tx: int, tz: int, quads: list[list[tuple[float, float]]]) -> dict:
+    """A baker tile (import_navmesh._parse_nvbk's dict) of flat quads at y = 0, each a loop of (x, z) corners."""
+    verts: list[tuple[float, float, float]] = []
+    polys = []
+    for quad in quads:
+        loop = []
+        for x, z in quad:
+            if (x, 0.0, z) not in verts:
+                verts.append((x, 0.0, z))
+            loop.append(verts.index((x, 0.0, z)))
+        polys.append(loop)
+    return {'tx': tx, 'tz': tz, 'verts': np.asarray(verts, '<f4'), 'polys': polys,
+            'bmin': np.asarray([tx * 10.0, 0.0, tz * 10.0], '<f4'), 'bmax': np.asarray([tx * 10.0 + 10, 0.0, tz * 10.0 + 10], '<f4')}
+
+
+def _connection_mismatches(nav) -> list[tuple[int, int, int]]:
+    """The streamingSet connections whose two edges are not the same segment reversed (import_navmesh.verify's check)."""
+    bad = []
+    for (a, b), conns in nav.mesh_connections.items():
+        sa, sb = nav.sections[a], nav.sections[b]
+        for k, (_, ae, _, be) in enumerate(conns):
+            pa0, pa1 = sa.vertices[sa.edge_a[ae]], sa.vertices[sa.edge_b[ae]]
+            pb0, pb1 = sb.vertices[sb.edge_a[be]], sb.vertices[sb.edge_b[be]]
+            if np.linalg.norm(pa0 - pb1) > 1e-2 or np.linalg.norm(pa1 - pb0) > 1e-2:
+                bad.append((a, b, k))
+    return bad
+
+
+class TileStitchTest(unittest.TestCase):
+    def test_corner_face_split_by_a_later_neighbour(self) -> None:
+        """Tile (0,0)'s one quad borders both (1,0) and (0,1); (0,1) is split at x = 5, so stitching it inserts a
+        T-junction into that quad ahead of the edge already matched with (1,0). Matching each pair as it was split
+        left that match pointing at the wrong edge (2026-12-10: the mushroom district's install failed verify with
+        "streamingSet (2,3) connection 0 vertices mismatch")."""
+        tiles = [
+            _tile(0, 0, [[(0, 0), (0, 10), (10, 10), (10, 0)]]),
+            _tile(1, 0, [[(10, 0), (10, 10), (20, 10), (20, 0)]]),
+            _tile(0, 1, [[(0, 10), (0, 20), (5, 20), (5, 10)], [(5, 10), (5, 20), (10, 20), (10, 10)]]),
+        ]
+        nav = import_navmesh.assemble_tiles(tiles, import_navmesh.BakeConfig(large=False).resolved())
+        self.assertEqual(sorted(nav.mesh_connections), [(0, 1), (0, 2)])
+        self.assertEqual([len(nav.mesh_connections[k]) for k in ((0, 1), (0, 2))], [1, 2])
+        self.assertEqual(_connection_mismatches(nav), [])
+
+
 @unittest.skipIf(edf6native.lib() is None, 'edf6cmpl.dll not built')
 class NavMesh3DBakeTest(unittest.TestCase):
     def test_multi_story_stairs_and_bridge_connectivity(self) -> None:

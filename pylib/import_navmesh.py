@@ -378,52 +378,49 @@ def _build_section_edges(polys: list[list[int]], nverts: int) -> tuple[np.ndarra
     return starts, nverts_arr, edge_a, edge_b, edge_face, opposite
 
 
-def _stitch_tile_pair(
-    tile_a: dict,
-    tile_b: dict,
-    axis: int,
-    plane_val: float,
-    plane_tol: float,
-    climb_tol: float,
-) -> list[tuple[int, int, int, int]]:
-    """Find and split matching cross-tile boundary edges on shared plane `coord[axis] == plane_val`.
-
-    Modifies `tile_a['verts']`, `tile_a['polys']`, `tile_b['verts']`, `tile_b['polys']` in place if
-    T-junction vertices need to be inserted on collinear boundary edges, and snaps matched endpoints
-    to identical coordinates so Havok streamingSet connections have exact reciprocal vertices.
-    Returns matched `(a_face, a_edge_local_pos, b_face, b_edge_local_pos)` pairs.
-    """
+def _boundary_edges(tile: dict, axis: int, plane_val: float,
+                    plane_tol: float) -> list[tuple[int, int, int, int, float, float, float, float]]:
+    """`tile`'s open edges lying on the plane `coord[axis] == plane_val`:
+    (face, local edge position, u, v, tangent at u, tangent at v, y at u, y at v)."""
     tan = 2 if axis == 0 else 0  # tangent axis: Z for X-border, X for Z-border
+    verts = tile['verts']
+    polys = tile['polys']
+    # Build quick interior-edge set so we only inspect open boundary edges.
+    directed = set()
+    for loop in polys:
+        k = len(loop)
+        for j in range(k):
+            directed.add((loop[j], loop[(j + 1) % k]))
+    out = []
+    for fi, loop in enumerate(polys):
+        k = len(loop)
+        for j in range(k):
+            u, v = loop[j], loop[(j + 1) % k]
+            if (v, u) in directed:
+                continue
+            pu, pv = verts[u], verts[v]
+            if abs(float(pu[axis]) - plane_val) <= plane_tol and abs(float(pv[axis]) - plane_val) <= plane_tol:
+                t0, t1 = float(pu[tan]), float(pv[tan])
+                if abs(t1 - t0) > 1e-4:
+                    out.append((fi, j, u, v, t0, t1, float(pu[1]), float(pv[1])))
+    return out
 
-    def boundary_edges(tile: dict) -> list[tuple[int, int, int, int, float, float, float, float]]:
-        verts = tile['verts']
-        polys = tile['polys']
-        # Build quick interior-edge set so we only inspect open boundary edges.
-        directed = set()
-        for loop in polys:
-            k = len(loop)
-            for j in range(k):
-                directed.add((loop[j], loop[(j + 1) % k]))
-        out = []
-        for fi, loop in enumerate(polys):
-            k = len(loop)
-            for j in range(k):
-                u, v = loop[j], loop[(j + 1) % k]
-                if (v, u) in directed:
-                    continue
-                pu, pv = verts[u], verts[v]
-                if abs(float(pu[axis]) - plane_val) <= plane_tol and abs(float(pv[axis]) - plane_val) <= plane_tol:
-                    t0, t1 = float(pu[tan]), float(pv[tan])
-                    if abs(t1 - t0) > 1e-4:
-                        out.append((fi, j, u, v, t0, t1, float(pu[1]), float(pv[1])))
-        return out
 
-    # Step 1: Insert T-junction vertices on both sides so overlapping boundary edges share endpoints.
+def _split_tile_pair(tile_a: dict, tile_b: dict, axis: int, plane_val: float, plane_tol: float,
+                     climb_tol: float) -> None:
+    """Insert T-junction vertices on both tiles' boundary edges on the shared plane `coord[axis] == plane_val`, so
+    overlapping edges share endpoints. Changes the tiles' verts and polys (a face's edge positions shift): every pair
+    is split before any is matched (_match_tile_pair), or a later split would move an earlier match's edge."""
+    tan = 2 if axis == 0 else 0
+
+    def boundary_edges(tile: dict):
+        return _boundary_edges(tile, axis, plane_val, plane_tol)
+
     for _pass in range(2):
         ea = boundary_edges(tile_a)
         eb = boundary_edges(tile_b)
         if not ea or not eb:
-            return []
+            return
         splits_a: dict[tuple[int, int, int], list[tuple[float, np.ndarray]]] = {}
         splits_b: dict[tuple[int, int, int], list[tuple[float, np.ndarray]]] = {}
         va, vb = tile_a['verts'], tile_b['verts']
@@ -498,12 +495,17 @@ def _stitch_tile_pair(
         if not ca and not cb:
             break
 
-    # Step 2: Match exact opposite edges and snap shared endpoints.
-    ea = boundary_edges(tile_a)
-    eb = boundary_edges(tile_b)
-    va, vb = tile_a['verts'], tile_b['verts']
+
+def _match_tile_pair(tile_a: dict, tile_b: dict, axis: int, plane_val: float, plane_tol: float,
+                     climb_tol: float) -> tuple[list[tuple[int, int, int, int]], list[tuple[int, int]]]:
+    """The opposite boundary edges of two split tiles on the plane `coord[axis] == plane_val`: their
+    `(a_face, a_edge_local_pos, b_face, b_edge_local_pos)` pairs and the `(a_vertex, b_vertex)` endpoints each match
+    makes one point (_snap_matched aligns them once every pair is matched: a corner vertex is in two pairs)."""
+    ea = _boundary_edges(tile_a, axis, plane_val, plane_tol)
+    eb = _boundary_edges(tile_b, axis, plane_val, plane_tol)
     used_b: set[int] = set()
     matches: list[tuple[int, int, int, int]] = []
+    joined: list[tuple[int, int]] = []
     for fa, ja, ua, va_idx, ta0, ta1, ya0, ya1 in ea:
         best_idx = -1
         best_err = 1e9
@@ -525,17 +527,33 @@ def _stitch_tile_pair(
         if best_idx >= 0:
             used_b.add(best_idx)
             fb, jb, ub, vb_idx, *_ = eb[best_idx]
-            # Snap opposite endpoints to exact midpoint on plane_val.
-            m0 = 0.5 * (va[ua] + vb[vb_idx])
-            m0[axis] = plane_val
-            m1 = 0.5 * (va[va_idx] + vb[ub])
-            m1[axis] = plane_val
-            va[ua] = m0
-            vb[vb_idx] = m0
-            va[va_idx] = m1
-            vb[ub] = m1
             matches.append((fa, ja, fb, jb))
-    return matches
+            joined += [(ua, vb_idx), (va_idx, ub)]   # opposite winding: a's start is b's end
+    return matches, joined
+
+
+def _snap_matched(tiles: list[dict], joined: list[tuple[int, int, int, int, int, float]]) -> None:
+    """Move every group of matched vertices (`(tile_a, vertex_a, tile_b, vertex_b, axis, plane_val)` links, chained
+    through corners shared by several tile pairs) to one point: their mean, on each plane one of its links lies on.
+    Havok's streamingSet connections need both sides' edge endpoints equal."""
+    if not joined:
+        return
+    base = np.cumsum([0] + [len(t['verts']) for t in tiles])
+    link = np.asarray([(base[ta] + a, base[tb] + b) for ta, a, tb, b, _, _ in joined], dtype=np.int64)
+    _, group = components(int(base[-1]), link[:, 0], link[:, 1])
+    nodes = np.unique(link)
+    tile_of = np.searchsorted(base, nodes, side='right') - 1
+    pos = np.stack([tiles[t]['verts'][n - base[t]].astype(np.float64) for t, n in zip(tile_of, nodes)])
+    g = group[nodes]
+    _, gi = np.unique(g, return_inverse=True)
+    mean = np.zeros((gi.max() + 1, 3))
+    np.add.at(mean, gi, pos)
+    mean /= np.bincount(gi)[:, None]
+    where = {int(n): k for k, n in enumerate(nodes)}
+    for ta, a, _, _, axis, plane_val in joined:
+        mean[gi[where[int(base[ta] + a)]], axis] = plane_val
+    for k, (t, n) in enumerate(zip(tile_of, nodes)):
+        tiles[t]['verts'][n - base[t]] = mean[gi[k]].astype('<f4')
 
 
 def components(n: int, a: np.ndarray, b: np.ndarray) -> tuple[int, np.ndarray]:
@@ -681,14 +699,20 @@ def bake_triangles(
     tiles = _parse_nvbk(raw)
     if not tiles:
         raise ValueError('input 3D mesh has no walkable surfaces for the requested agent size')
+    return assemble_tiles(tiles, cfg)
 
+
+def assemble_tiles(tiles: list[dict], cfg: BakeConfig) -> TiledNavMesh:
+    """The baker's tiles (_parse_nvbk: verts, polys, tx, tz, bmin, bmax) stitched across their shared borders into
+    sections and their streamingSet connections."""
     # Map (tx, tz) -> section index for neighbor lookup.
     by_coord = {(tile['tx'], tile['tz']): idx for idx, tile in enumerate(tiles)}
     plane_tol = float(cfg.cell_size) * 0.5 + 0.02
     climb_tol = float(cfg.agent_max_climb) + float(cfg.cell_height) + 0.05
 
-    # Stitch adjacent tile pairs (X+ and Z+) before finalizing flat edge indices.
-    raw_matches: dict[tuple[int, int], list[tuple[int, int, int, int]]] = {}
+    # Stitch adjacent tile pairs (X+ and Z+) before finalizing flat edge indices: every pair split, then every pair
+    # matched, then the matched vertices snapped (each step changes what the next one's edges and vertices are).
+    pairs: list[tuple[int, int, int, float]] = []
     for idx_a, tile_a in enumerate(tiles):
         tx, tz = tile_a['tx'], tile_a['tz']
         for dtx, dtz, axis in ((1, 0, 0), (0, 1, 2)):
@@ -697,14 +721,17 @@ def bake_triangles(
                 continue
             plane_val = float(tile_a['bmax'][axis])
             # Always orient key as (min_idx, max_idx) to match Havok convention.
-            if idx_a < idx_b:
-                m = _stitch_tile_pair(tile_a, tiles[idx_b], axis, plane_val, plane_tol, climb_tol)
-                if m:
-                    raw_matches[(idx_a, idx_b)] = m
-            else:
-                m = _stitch_tile_pair(tiles[idx_b], tile_a, axis, plane_val, plane_tol, climb_tol)
-                if m:
-                    raw_matches[(idx_b, idx_a)] = m
+            pairs.append((min(idx_a, idx_b), max(idx_a, idx_b), axis, plane_val))
+    for a, b, axis, plane_val in pairs:
+        _split_tile_pair(tiles[a], tiles[b], axis, plane_val, plane_tol, climb_tol)
+    raw_matches: dict[tuple[int, int], list[tuple[int, int, int, int]]] = {}
+    joined: list[tuple[int, int, int, int, int, float]] = []
+    for a, b, axis, plane_val in pairs:
+        m, ends = _match_tile_pair(tiles[a], tiles[b], axis, plane_val, plane_tol, climb_tol)
+        if m:
+            raw_matches[(a, b)] = m
+            joined += [(a, u, b, v, axis, plane_val) for u, v in ends]
+    _snap_matched(tiles, joined)
 
     sections = [_finalize_section(tile) for tile in tiles]
 
