@@ -24,6 +24,7 @@ import http.server
 import io
 import json
 import os
+import random
 from pathlib import Path
 import re
 import shutil
@@ -147,7 +148,10 @@ class PublicInstallerUpdateTests(unittest.TestCase):
     def setUp(self):
         self.files = {installer_update.INSTALLER: b'MZ verified installer', 'README.txt': b'notes',
                       'models/fighter/body.obj': b'new hull', 'models/fighter/paint.png': b'new colour',
-                      'models/big.bin': os.urandom(3 << 20)}
+                      # Fixed seed: random bytes sometimes hold no CDC cut in 3 MiB and become one chunk.
+                      'models/big.bin': random.Random(1).randbytes(3 << 20)}
+        big = self.files['models/big.bin']
+        self.assertGreater(len(release_index.chunk_lengths(io.BytesIO(big), len(big))), 1)
         self.feed = Feed()
         self.release = self.feed.publish('2.10.0', self.files)
         self.manifest = self.feed.manifest
