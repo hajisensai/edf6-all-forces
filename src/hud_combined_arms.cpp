@@ -23,8 +23,8 @@ alignas(16) const float kCardHover[4] = {0.10f, 0.22f, 0.32f, 0.92f};
 alignas(16) const float kCardSelected[4] = {0.14f, 0.34f, 0.48f, 0.96f};
 alignas(16) const float kReadyOff[4] = {0.12f, 0.42f, 0.26f, 0.94f};
 alignas(16) const float kReadyOn[4] = {0.20f, 0.68f, 0.38f, 0.98f};
-alignas(16) const float kWhite[4] = {0.95f, 0.98f, 1.0f, 1.0f};
-alignas(16) const float kMuted[4] = {0.65f, 0.78f, 0.86f, 0.90f};
+alignas(16) const float kCaWhite[4] = {0.95f, 0.98f, 1.0f, 1.0f};
+alignas(16) const float kCaMuted[4] = {0.65f, 0.78f, 0.86f, 0.90f};
 
 const wchar_t* RoleTitle(Role r) noexcept {
     switch (r) {
@@ -67,7 +67,7 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
 
     Label(text, lines, at, L.panel.x0 + 20.0f * s, L.panel.y0 + 14.0f * s, 0, kTitleScale, kTitle,
           L"空地联合：平原激战 — 开局战术部署小地图");
-    Label(text, lines, at, L.panel.x1 - 20.0f * s, L.panel.y0 + 18.0f * s, 2, kLineScale * 0.92f, kMuted,
+    Label(text, lines, at, L.panel.x1 - 20.0f * s, L.panel.y0 + 18.0f * s, 2, kLineScale * 0.92f, kCaMuted,
           st.online ? L"点击地图节点或右侧卡片选择编队（1-6 键），全员确认后出击"
                     : L"点击地图节点或右侧卡片选择编队（1-6 键），按 Enter / 点击确认出击");
 
@@ -109,7 +109,7 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
     WorldToMap(L.map, kRunwayHalfLen, kRunwayCenterZ + kRunwayHalfWid, &rx0, &ry0);
     WorldToMap(L.map, -kRunwayHalfLen, kRunwayCenterZ - kRunwayHalfWid, &rx1, &ry1);
     Rect(drawer, ctx, rx0, ry0, rx1, ry1, kRunwayFill);
-    Seg(drawer, ctx, rx0 + 8.0f * s, (ry0 + ry1) * 0.5f, rx1 - 8.0f * s, (ry0 + ry1) * 0.5f, 1.5f * s, kWhite);
+    Seg(drawer, ctx, rx0 + 8.0f * s, (ry0 + ry1) * 0.5f, rx1 - 8.0f * s, (ry0 + ry1) * 0.5f, 1.5f * s, kCaWhite);
     Label(text, lines, at, (ax0 + ax1) * 0.5f, ay1 + 6.0f * s, 1, kLineScale * 0.88f, kCyan, L"后方野战机场（跑道起降 / 降落维修装填 / 搜救直升机）");
 
     // Count players per role for live badges on map pins & cards
@@ -151,7 +151,7 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
         FrameBox(drawer, ctx, L.roleBtn[i], picked ? 2.0f * s : 1.0f * s,
                  picked ? kAmber : (IsAirRole(r) ? kCyan : kGreen));
         Label(text, lines, at, L.roleBtn[i].x0 + 10.0f * s, L.roleBtn[i].y0 + 8.0f * s, 0, kLineScale * 0.88f,
-              picked ? kAmber : kWhite, L"%s", RoleTitle(r));
+              picked ? kAmber : kCaWhite, L"%s", RoleTitle(r));
         if (roleCounts[i] > 0) {
             Label(text, lines, at, L.roleBtn[i].x1 - 10.0f * s, L.roleBtn[i].y0 + 28.0f * s, 2, kLineScale * 0.80f,
                   kGreen, L"%d 人已选", roleCounts[i]);
@@ -170,9 +170,9 @@ void DrawDeployMinimap(void* drawer, void* ctx, Text* text, float width, float h
     const bool hoverReady = InRect(L.readyBtn, st.cursorX, st.cursorY);
     Rect(drawer, ctx, L.readyBtn.x0, L.readyBtn.y0, L.readyBtn.x1, L.readyBtn.y1,
          st.localReady ? kReadyOn : (hoverReady ? kReadyOn : kReadyOff));
-    FrameBox(drawer, ctx, L.readyBtn, 2.0f * s, kWhite);
+    FrameBox(drawer, ctx, L.readyBtn, 2.0f * s, kCaWhite);
     Label(text, lines, at, (L.readyBtn.x0 + L.readyBtn.x1) * 0.5f, L.readyBtn.y0 + 13.0f * s, 1, kTitleScale * 0.92f,
-          kWhite, st.online ? (st.localReady ? L"已就绪（点击取消）" : L"确认就绪") : L"确认出击 [Enter]");
+          kCaWhite, st.online ? (st.localReady ? L"已就绪（点击取消）" : L"确认就绪") : L"确认出击 [Enter]");
 }
 
 void DrawWorldWaypoint(void* drawer, void* ctx, Text* text, const float* vp, float width, float height, float s,
