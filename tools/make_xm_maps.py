@@ -88,6 +88,20 @@ def build(out: str, names: list[str], say: Callable[[str], None] = print) -> dic
         rep = terrain_check.check_map(name, terrain_check.dict_reader(files), decor=xm_map.is_overlay)
         if not rep.ok:   # not shipped: holes, step seams or ground without collision
             raise ValueError(f'{name}: terrain check failed: ' + '; '.join(rep.problems()))
+        import edf6native
+        import import_navmesh
+        import nvmd
+        if edf6native.lib() is not None:
+            for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
+                tpl = e6.read(f'{xm.donor}.{suffix}.HKT')
+                nav = import_navmesh.bake_map(files[f'{name}.MAC'], files[f'{name}.MAD'], large=large)
+                hkt_blob = import_navmesh.hkt(tpl, nav)
+                nvmd_blob = nvmd.sections(len(nav.sections))
+                import_navmesh.verify(hkt_blob)
+                nvmd.validate(nvmd_blob, expected_sections=len(nav.sections))
+                files[f'{name}.{suffix}.HKT'] = hkt_blob
+                files[f'{name}.{suffix}.NVMD'] = nvmd_blob
+                say(f'  {suffix}: {len(nav.sections)} 个区块、{nav.total_faces} 个可通行面')
         for fn, data in files.items():
             with open(os.path.join(folder, fn), 'wb') as f:
                 f.write(data)
@@ -149,7 +163,8 @@ def install(root: str, say: Callable[[str], None] = print,
                 for ext in ('MAE', 'RAB'):
                     files[f'MAP/{name}_{w}.{ext}'] = e6.read(f'{donor}_{w}.{ext}')
             for n in NAVMESH:
-                files[f'MAP/{name}.{n}'] = e6.read(f'{donor}.{n}')
+                if f'{name}.{n}' not in entry['files']:
+                    files[f'MAP/{name}.{n}'] = e6.read(f'{donor}.{n}')
         except KeyError as e:
             skipped.append((name, f'EDF6 里没有借用的天气 / 寻路文件 {e}'))
             continue

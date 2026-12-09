@@ -1,7 +1,15 @@
-"""EDF6 navigation for imported height lattices. Face winding and opposite-edge keys match hkaiNavMesh."""
+"""EDF6 navigation mesh generation and Havok hkaiNavMesh (.HKT) serialization.
+
+Supports both:
+- Legacy single-section height-lattice generation (`walkable`, `geometry`) as a pure-Python fallback.
+- Full 3D tiled Recast baking (`bake_triangles`, `bake_scene`, `bake_map`) for arbitrary 3D collision
+  geometry (multi-story interiors, stairs, walkable bridges, scaled/large maps) serialized into
+  single- or multi-section Havok hkaiNavMesh + Graph + hkaiStreamingSet .HKT files.
+"""
 from __future__ import annotations
 
-from dataclasses import dataclass
+import ctypes
+from dataclasses import dataclass, field
 import struct
 
 import numpy as np
@@ -14,8 +22,113 @@ class Mesh:
     opposite: np.ndarray     # flat edge index in the section, -1 at its boundary
     cluster: np.ndarray
     centres: np.ndarray
-    links: np.ndarray       # sorted (cluster, neighbouring cluster)
+    links: np.ndarray        # sorted (cluster, neighbouring cluster)
 
+
+@dataclass
+class Section:
+    """One Havok NavMeshK / GraphK section supporting arbitrary convex polygons (n >= 3)."""
+    tx: int
+    tz: int
+    vertices: np.ndarray     # (V, 3) float32
+    poly_starts: np.ndarray  # (F,) int32
+    poly_nverts: np.ndarray  # (F,) int16
+    edge_a: np.ndarray       # (E,) int32
+    edge_b: np.ndarray       # (E,) int32
+    edge_face: np.ndarray    # (E,) int32
+    opposite: np.ndarray     # (E,) int32, -1 at section boundary / cross-section
+    cluster: np.ndarray      # (F,) int16
+    centres: np.ndarray      # (C, 3) float32
+    links: np.ndarray        # (L, 2) int32, sorted within-section cluster pairs
+    bmin: np.ndarray         # (3,) float32
+    bmax: np.ndarray         # (3,) float32
+
+    @property
+    def nfaces(self) -> int:
+        return len(self.poly_nverts)
+
+
+@dataclass
+class TiledNavMesh:
+    """One or more Havok sections plus cross-section streamingSet connections."""
+    sections: list[Section]
+    # (a_sec, b_sec) with a_sec < b_sec -> list of (a_face, a_edge, b_face, b_edge)
+    mesh_connections: dict[tuple[int, int], list[tuple[int, int, int, int]]] = field(default_factory=dict)
+    # (a_sec, b_sec) with a_sec < b_sec -> list of (a_node, b_node, cost)
+    graph_connections: dict[tuple[int, int], list[tuple[int, int, float]]] = field(default_factory=dict)
+
+    @property
+    def total_faces(self) -> int:
+        return sum(s.nfaces for s in self.sections)
+
+    @property
+    def total_clusters(self) -> int:
+        return sum(len(s.centres) for s in self.sections)
+
+
+@dataclass(frozen=True)
+class BakeConfig:
+    large: bool = False
+    cell_size: float | None = None
+    cell_height: float = 0.2
+    agent_height: float | None = None
+    agent_radius: float | None = None
+    agent_max_climb: float | None = None
+    agent_max_slope: float = 45.0
+    tile_size_m: float = 128.0
+    max_verts_per_poly: int = 6
+    region_min_area: int = 8
+    region_merge_area: int = 20
+    edge_max_len: float = 16.0
+    edge_max_error: float = 1.3
+    max_threads: int = 0
+
+    def resolved(self, world_span_xz: float = 0.0) -> 'BakeConfig':
+        cs = self.cell_size
+        if cs is None:
+            cs = 0.6 if self.large else 0.35
+            if world_span_xz > 3000.0:
+                cs = max(cs, 0.8 if self.large else 0.5)
+        tile_m = self.tile_size_m
+        if world_span_xz > 3000.0:
+            tile_m = max(tile_m, 256.0)
+        return BakeConfig(
+            large=self.large,
+            cell_size=cs,
+            cell_height=self.cell_height,
+            agent_height=(5.0 if self.large else 2.0) if self.agent_height is None else self.agent_height,
+            agent_radius=(2.5 if self.large else 0.5) if self.agent_radius is None else self.agent_radius,
+            agent_max_climb=(1.0 if self.large else 0.6) if self.agent_max_climb is None else self.agent_max_climb,
+            agent_max_slope=self.agent_max_slope,
+            tile_size_m=tile_m,
+            max_verts_per_poly=self.max_verts_per_poly,
+            region_min_area=self.region_min_area,
+            region_merge_area=self.region_merge_area,
+            edge_max_len=self.edge_max_len,
+            edge_max_error=self.edge_max_error,
+            max_threads=self.max_threads,
+        )
+
+
+class _CNavBakeParams(ctypes.Structure):
+    _fields_ = [
+        ('cell_size', ctypes.c_float),
+        ('cell_height', ctypes.c_float),
+        ('agent_height', ctypes.c_float),
+        ('agent_radius', ctypes.c_float),
+        ('agent_max_climb', ctypes.c_float),
+        ('agent_max_slope', ctypes.c_float),
+        ('tile_size_m', ctypes.c_float),
+        ('max_verts_per_poly', ctypes.c_int32),
+        ('region_min_area', ctypes.c_int32),
+        ('region_merge_area', ctypes.c_int32),
+        ('edge_max_len', ctypes.c_float),
+        ('edge_max_error', ctypes.c_float),
+        ('max_threads', ctypes.c_int32),
+    ]
+
+
+# ----------------------------------------------------------------------------- Legacy 2D height-lattice generator
 
 def closed_shell(tri: np.ndarray) -> bool:
     """Only closed triangle shells define an inside; an authored single plane is just a surface."""
@@ -164,6 +277,541 @@ def geometry(scene, large: bool) -> Mesh:
     return Mesh(vertices, faces, opposite, cluster, centres, links)
 
 
+def _mesh_to_tiled(mesh: Mesh) -> TiledNavMesh:
+    nf = len(mesh.faces)
+    edge_a = mesh.faces.ravel().astype('<i4')
+    edge_b = np.roll(mesh.faces, -1, axis=1).ravel().astype('<i4')
+    edge_face = np.repeat(np.arange(nf, dtype='<i4'), 3)
+    sec = Section(
+        tx=0, tz=0,
+        vertices=np.asarray(mesh.vertices, '<f4'),
+        poly_starts=(np.arange(nf, dtype='<i4') * 3),
+        poly_nverts=np.full(nf, 3, dtype='<i2'),
+        edge_a=edge_a,
+        edge_b=edge_b,
+        edge_face=edge_face,
+        opposite=np.asarray(mesh.opposite, '<i4'),
+        cluster=np.asarray(mesh.cluster, '<i2'),
+        centres=np.asarray(mesh.centres, '<f4'),
+        links=np.asarray(mesh.links, '<i4').reshape(-1, 2),
+        bmin=mesh.vertices.min(axis=0).astype('<f4'),
+        bmax=mesh.vertices.max(axis=0).astype('<f4'),
+    )
+    return TiledNavMesh(sections=[sec])
+
+
+# ----------------------------------------------------------------------------- 3D Tiled Recast Baker
+
+def _parse_nvbk(raw: bytes) -> list[dict]:
+    off = 0
+    magic, ntiles = struct.unpack_from('<2I', raw, off)
+    off += 8
+    if magic != 0x4B42564E:
+        raise ValueError(f'bad NVBK magic: {magic:#x}')
+    off += 24  # global bmin/bmax
+    tiles = []
+    for _ in range(ntiles):
+        tx, tz = struct.unpack_from('<2i', raw, off)
+        off += 8
+        bmin = np.array(struct.unpack_from('<3f', raw, off), dtype='<f4')
+        off += 12
+        bmax = np.array(struct.unpack_from('<3f', raw, off), dtype='<f4')
+        off += 12
+        nv, npolys, total_pv = struct.unpack_from('<3I', raw, off)
+        off += 12
+        vbytes = nv * 12
+        verts = np.frombuffer(raw, '<f4', count=nv * 3, offset=off).reshape(nv, 3).copy()
+        off += vbytes
+        pnv = np.frombuffer(raw, '<u2', count=npolys, offset=off).copy()
+        off += npolys * 2
+        pv = np.frombuffer(raw, '<u4', count=total_pv, offset=off).copy()
+        off += total_pv * 4
+        polys: list[list[int]] = []
+        cursor = 0
+        for k in pnv:
+            polys.append(pv[cursor:cursor + int(k)].tolist())
+            cursor += int(k)
+        tiles.append({'tx': tx, 'tz': tz, 'bmin': bmin, 'bmax': bmax, 'verts': verts, 'polys': polys})
+    return tiles
+
+
+def _build_section_edges(polys: list[list[int]], nverts: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    starts = np.empty(len(polys), dtype='<i4')
+    nverts_arr = np.empty(len(polys), dtype='<i2')
+    ea_list: list[int] = []
+    eb_list: list[int] = []
+    ef_list: list[int] = []
+    cur = 0
+    for fi, loop in enumerate(polys):
+        k = len(loop)
+        starts[fi] = cur
+        nverts_arr[fi] = k
+        for j in range(k):
+            ea_list.append(loop[j])
+            eb_list.append(loop[(j + 1) % k])
+            ef_list.append(fi)
+        cur += k
+    edge_a = np.asarray(ea_list, dtype='<i4')
+    edge_b = np.asarray(eb_list, dtype='<i4')
+    edge_face = np.asarray(ef_list, dtype='<i4')
+    opposite = np.full(len(edge_a), -1, dtype='<i4')
+    if len(edge_a):
+        # Directed half-edge matching: opposite of (u -> v) is (v -> u).
+        stride = np.int64(max(nverts, 1))
+        fwd = edge_a.astype(np.int64) * stride + edge_b.astype(np.int64)
+        rev = edge_b.astype(np.int64) * stride + edge_a.astype(np.int64)
+        # Map unique directed edges -> edge index (first occurrence if duplicate).
+        order = np.argsort(fwd, kind='stable')
+        sorted_fwd = fwd[order]
+        pos = np.searchsorted(sorted_fwd, rev)
+        in_range = pos < len(sorted_fwd)
+        matched = np.zeros(len(edge_a), dtype=bool)
+        matched[in_range] = sorted_fwd[pos[in_range]] == rev[in_range]
+        cand = np.where(matched, order[np.minimum(pos, len(order) - 1)], -1)
+        # Only accept symmetric pairs (and never self-edges).
+        valid = matched & (cand != np.arange(len(edge_a)))
+        if valid.any():
+            idx = np.flatnonzero(valid)
+            partner = cand[idx]
+            sym = cand[partner] == idx
+            opposite[idx[sym]] = partner[sym]
+    return starts, nverts_arr, edge_a, edge_b, edge_face, opposite
+
+
+def _stitch_tile_pair(
+    tile_a: dict,
+    tile_b: dict,
+    axis: int,
+    plane_val: float,
+    plane_tol: float,
+    climb_tol: float,
+) -> list[tuple[int, int, int, int]]:
+    """Find and split matching cross-tile boundary edges on shared plane `coord[axis] == plane_val`.
+
+    Modifies `tile_a['verts']`, `tile_a['polys']`, `tile_b['verts']`, `tile_b['polys']` in place if
+    T-junction vertices need to be inserted on collinear boundary edges, and snaps matched endpoints
+    to identical coordinates so Havok streamingSet connections have exact reciprocal vertices.
+    Returns matched `(a_face, a_edge_local_pos, b_face, b_edge_local_pos)` pairs.
+    """
+    tan = 2 if axis == 0 else 0  # tangent axis: Z for X-border, X for Z-border
+
+    def boundary_edges(tile: dict) -> list[tuple[int, int, int, int, float, float, float, float]]:
+        verts = tile['verts']
+        polys = tile['polys']
+        # Build quick interior-edge set so we only inspect open boundary edges.
+        directed = set()
+        for loop in polys:
+            k = len(loop)
+            for j in range(k):
+                directed.add((loop[j], loop[(j + 1) % k]))
+        out = []
+        for fi, loop in enumerate(polys):
+            k = len(loop)
+            for j in range(k):
+                u, v = loop[j], loop[(j + 1) % k]
+                if (v, u) in directed:
+                    continue
+                pu, pv = verts[u], verts[v]
+                if abs(float(pu[axis]) - plane_val) <= plane_tol and abs(float(pv[axis]) - plane_val) <= plane_tol:
+                    t0, t1 = float(pu[tan]), float(pv[tan])
+                    if abs(t1 - t0) > 1e-4:
+                        out.append((fi, j, u, v, t0, t1, float(pu[1]), float(pv[1])))
+        return out
+
+    # Step 1: Insert T-junction vertices on both sides so overlapping boundary edges share endpoints.
+    for _pass in range(2):
+        ea = boundary_edges(tile_a)
+        eb = boundary_edges(tile_b)
+        if not ea or not eb:
+            return []
+        splits_a: dict[tuple[int, int, int], list[tuple[float, np.ndarray]]] = {}
+        splits_b: dict[tuple[int, int, int], list[tuple[float, np.ndarray]]] = {}
+        va, vb = tile_a['verts'], tile_b['verts']
+        for fa, ja, ua, va_idx, ta0, ta1, ya0, ya1 in ea:
+            alo, ahi = (ta0, ta1) if ta0 < ta1 else (ta1, ta0)
+            for fb, jb, ub, vb_idx, tb0, tb1, yb0, yb1 in eb:
+                # Opposite winding on shared plane: (ta1 - ta0) and (tb1 - tb0) have opposite signs.
+                if (ta1 - ta0) * (tb1 - tb0) >= 0:
+                    continue
+                blo, bhi = (tb0, tb1) if tb0 < tb1 else (tb1, tb0)
+                ov_lo, ov_hi = max(alo, blo), min(ahi, bhi)
+                if ov_hi - ov_lo < 0.05:
+                    continue
+                # Check vertical overlap at overlap midpoint.
+                mid = 0.5 * (ov_lo + ov_hi)
+                ym_a = ya0 + (ya1 - ya0) * ((mid - ta0) / (ta1 - ta0))
+                ym_b = yb0 + (yb1 - yb0) * ((mid - tb0) / (tb1 - tb0))
+                if abs(ym_a - ym_b) > climb_tol:
+                    continue
+                # Insert B's interior endpoints into A's edge if strictly inside (alo, ahi).
+                for pt_t, pt_v in ((tb0, vb[ub]), (tb1, vb[vb_idx])):
+                    if alo + 0.02 < pt_t < ahi - 0.02:
+                        s = (pt_t - ta0) / (ta1 - ta0)
+                        p = va[ua] * (1.0 - s) + va[va_idx] * s
+                        p[axis] = plane_val
+                        p[tan] = pt_t
+                        splits_a.setdefault((fa, ua, va_idx), []).append((s, p))
+                # Insert A's interior endpoints into B's edge if strictly inside (blo, bhi).
+                for pt_t, pt_v in ((ta0, va[ua]), (ta1, va[va_idx])):
+                    if blo + 0.02 < pt_t < bhi - 0.02:
+                        s = (pt_t - tb0) / (tb1 - tb0)
+                        p = vb[ub] * (1.0 - s) + vb[vb_idx] * s
+                        p[axis] = plane_val
+                        p[tan] = pt_t
+                        splits_b.setdefault((fb, ub, vb_idx), []).append((s, p))
+
+        def apply_splits(tile: dict, splits: dict[tuple[int, int, int], list[tuple[float, np.ndarray]]]) -> bool:
+            if not splits:
+                return False
+            new_verts = list(tile['verts'])
+            changed = False
+            for (fi, u, v), pts in splits.items():
+                loop = tile['polys'][fi]
+                # Locate edge (u -> v) in loop.
+                k = len(loop)
+                pos = None
+                for j in range(k):
+                    if loop[j] == u and loop[(j + 1) % k] == v:
+                        pos = j
+                        break
+                if pos is None:
+                    continue
+                pts.sort(key=lambda item: item[0])
+                dedup: list[int] = []
+                last_s = 0.0
+                for s, coord in pts:
+                    if s - last_s < 1e-3 or 1.0 - s < 1e-3:
+                        continue
+                    last_s = s
+                    vid = len(new_verts)
+                    new_verts.append(coord.astype('<f4'))
+                    dedup.append(vid)
+                if dedup:
+                    loop[pos + 1:pos + 1] = dedup
+                    changed = True
+            if changed:
+                tile['verts'] = np.asarray(new_verts, dtype='<f4')
+            return changed
+
+        ca = apply_splits(tile_a, splits_a)
+        cb = apply_splits(tile_b, splits_b)
+        if not ca and not cb:
+            break
+
+    # Step 2: Match exact opposite edges and snap shared endpoints.
+    ea = boundary_edges(tile_a)
+    eb = boundary_edges(tile_b)
+    va, vb = tile_a['verts'], tile_b['verts']
+    used_b: set[int] = set()
+    matches: list[tuple[int, int, int, int]] = []
+    for fa, ja, ua, va_idx, ta0, ta1, ya0, ya1 in ea:
+        best_idx = -1
+        best_err = 1e9
+        for bi, (fb, jb, ub, vb_idx, tb0, tb1, yb0, yb1) in enumerate(eb):
+            if bi in used_b:
+                continue
+            if (ta1 - ta0) * (tb1 - tb0) >= 0:
+                continue
+            # Opposite vertices: ua <-> vb_idx and va_idx <-> ub.
+            dt0 = abs(ta0 - tb1)
+            dt1 = abs(ta1 - tb0)
+            dy0 = abs(ya0 - yb1)
+            dy1 = abs(ya1 - yb0)
+            if dt0 <= 0.05 and dt1 <= 0.05 and dy0 <= climb_tol and dy1 <= climb_tol:
+                err = dt0 + dt1 + dy0 + dy1
+                if err < best_err:
+                    best_err = err
+                    best_idx = bi
+        if best_idx >= 0:
+            used_b.add(best_idx)
+            fb, jb, ub, vb_idx, *_ = eb[best_idx]
+            # Snap opposite endpoints to exact midpoint on plane_val.
+            m0 = 0.5 * (va[ua] + vb[vb_idx])
+            m0[axis] = plane_val
+            m1 = 0.5 * (va[va_idx] + vb[ub])
+            m1[axis] = plane_val
+            va[ua] = m0
+            vb[vb_idx] = m0
+            va[va_idx] = m1
+            vb[ub] = m1
+            matches.append((fa, ja, fb, jb))
+    return matches
+
+
+def _finalize_section(tile: dict, cluster_xy: float = 16.0, cluster_y: float = 8.0) -> Section:
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    verts = tile['verts']
+    polys = tile['polys']
+    starts, nverts_arr, edge_a, edge_b, edge_face, opposite = _build_section_edges(polys, len(verts))
+    nf = len(polys)
+    if 2 * nf - 1 > 65535:
+        raise ValueError(f'tile ({tile["tx"]}, {tile["tz"]}) has {nf} faces, exceeding Havok u16 BVH limit (32768); reduce tile_size_m or increase cell_size')
+
+    # Face centroids for 3D spatial clustering (keeps multi-story floors in distinct clusters).
+    fcentres = np.empty((nf, 3), dtype='<f4')
+    for fi, loop in enumerate(polys):
+        fcentres[fi] = verts[loop].mean(axis=0)
+
+    bx = np.floor((fcentres[:, 0] - tile['bmin'][0]) / cluster_xy).astype(np.int64)
+    by = np.floor((fcentres[:, 1] - tile['bmin'][1]) / cluster_y).astype(np.int64)
+    bz = np.floor((fcentres[:, 2] - tile['bmin'][2]) / cluster_xy).astype(np.int64)
+    bucket = (by * 100003 + bz) * 100003 + bx
+
+    interior = np.flatnonzero(opposite >= 0)
+    if len(interior):
+        lf = edge_face[interior]
+        rf = edge_face[opposite[interior]]
+        same_bucket = bucket[lf] == bucket[rf]
+        graph = coo_matrix((np.ones(int(same_bucket.sum()), np.uint8), (lf[same_bucket], rf[same_bucket])), shape=(nf, nf))
+        nclust, cluster = connected_components(graph, directed=False)
+    else:
+        nclust = nf
+        cluster = np.arange(nf, dtype=np.int32)
+
+    if nclust > 32768:
+        raise ValueError(f'tile ({tile["tx"]}, {tile["tz"]}) has {nclust} clusters, exceeding Havok limit')
+
+    centres = np.zeros((nclust, 3), dtype='<f4')
+    np.add.at(centres, cluster, fcentres)
+    centres /= np.bincount(cluster, minlength=nclust)[:, None].astype('<f4')
+
+    if len(interior):
+        lf = edge_face[interior]
+        rf = edge_face[opposite[interior]]
+        ca, cb = cluster[lf], cluster[rf]
+        diff = ca != cb
+        if diff.any():
+            pairs = np.column_stack((ca[diff], cb[diff]))
+            links = np.unique(np.vstack((pairs, pairs[:, ::-1])), axis=0).astype('<i4')
+        else:
+            links = np.zeros((0, 2), dtype='<i4')
+    else:
+        links = np.zeros((0, 2), dtype='<i4')
+
+    return Section(
+        tx=tile['tx'],
+        tz=tile['tz'],
+        vertices=verts.astype('<f4'),
+        poly_starts=starts,
+        poly_nverts=nverts_arr,
+        edge_a=edge_a,
+        edge_b=edge_b,
+        edge_face=edge_face,
+        opposite=opposite,
+        cluster=cluster.astype('<i2'),
+        centres=centres,
+        links=links,
+        bmin=verts.min(axis=0).astype('<f4'),
+        bmax=verts.max(axis=0).astype('<f4'),
+    )
+
+
+def bake_triangles(
+    verts: np.ndarray,
+    tris: np.ndarray,
+    *,
+    large: bool = False,
+    config: BakeConfig | None = None,
+) -> TiledNavMesh:
+    """Bake an arbitrary 3D triangle mesh (multi-story interiors, stairs, bridges, scaled maps)
+    into a tiled multi-section Havok NavMesh using the native Recast baker."""
+    import edf6native
+
+    lib = edf6native.lib()
+    if lib is None:
+        raise RuntimeError('edf6cmpl.dll is not built; run build.cmd to enable 3D Recast NavMesh baking')
+
+    v = np.ascontiguousarray(verts, dtype=np.float32).reshape(-1, 3)
+    t = np.ascontiguousarray(tris, dtype=np.int32).reshape(-1, 3)
+    if len(v) < 3 or len(t) < 1:
+        raise ValueError('input mesh has no triangles')
+
+    span_xz = float(max(v[:, 0].max() - v[:, 0].min(), v[:, 2].max() - v[:, 2].min()))
+    cfg = (config or BakeConfig(large=large)).resolved(span_xz)
+    cparams = _CNavBakeParams(
+        cell_size=float(cfg.cell_size),
+        cell_height=float(cfg.cell_height),
+        agent_height=float(cfg.agent_height),
+        agent_radius=float(cfg.agent_radius),
+        agent_max_climb=float(cfg.agent_max_climb),
+        agent_max_slope=float(cfg.agent_max_slope),
+        tile_size_m=float(cfg.tile_size_m),
+        max_verts_per_poly=int(cfg.max_verts_per_poly),
+        region_min_area=int(cfg.region_min_area),
+        region_merge_area=int(cfg.region_merge_area),
+        edge_max_len=float(cfg.edge_max_len),
+        edge_max_error=float(cfg.edge_max_error),
+        max_threads=int(cfg.max_threads),
+    )
+
+    out_size = ctypes.c_size_t(0)
+    ptr = lib.edf6_navbake_tiles(
+        v.ctypes.data, ctypes.c_int32(len(v)),
+        t.ctypes.data, ctypes.c_int32(len(t)),
+        ctypes.byref(cparams), ctypes.byref(out_size),
+    )
+    if not ptr or out_size.value == 0:
+        raise ValueError('3D NavMesh baker produced no output')
+    try:
+        raw = ctypes.string_at(ptr, out_size.value)
+    finally:
+        lib.edf6_navbake_free(ptr)
+
+    tiles = _parse_nvbk(raw)
+    if not tiles:
+        raise ValueError('input 3D mesh has no walkable surfaces for the requested agent size')
+
+    # Map (tx, tz) -> section index for neighbor lookup.
+    by_coord = {(tile['tx'], tile['tz']): idx for idx, tile in enumerate(tiles)}
+    plane_tol = float(cfg.cell_size) * 0.5 + 0.02
+    climb_tol = float(cfg.agent_max_climb) + float(cfg.cell_height) + 0.05
+
+    # Stitch adjacent tile pairs (X+ and Z+) before finalizing flat edge indices.
+    raw_matches: dict[tuple[int, int], list[tuple[int, int, int, int]]] = {}
+    for idx_a, tile_a in enumerate(tiles):
+        tx, tz = tile_a['tx'], tile_a['tz']
+        for dtx, dtz, axis in ((1, 0, 0), (0, 1, 2)):
+            idx_b = by_coord.get((tx + dtx, tz + dtz))
+            if idx_b is None:
+                continue
+            plane_val = float(tile_a['bmax'][axis])
+            # Always orient key as (min_idx, max_idx) to match Havok convention.
+            if idx_a < idx_b:
+                m = _stitch_tile_pair(tile_a, tiles[idx_b], axis, plane_val, plane_tol, climb_tol)
+                if m:
+                    raw_matches[(idx_a, idx_b)] = m
+            else:
+                m = _stitch_tile_pair(tiles[idx_b], tile_a, axis, plane_val, plane_tol, climb_tol)
+                if m:
+                    raw_matches[(idx_b, idx_a)] = m
+
+    sections = [_finalize_section(tile) for tile in tiles]
+
+    # Convert local edge positions to flat edge indices and build cross-section graph links.
+    mesh_connections: dict[tuple[int, int], list[tuple[int, int, int, int]]] = {}
+    graph_connections: dict[tuple[int, int], list[tuple[int, int, float]]] = {}
+    for (a_sec, b_sec), pairs in sorted(raw_matches.items()):
+        sa, sb = sections[a_sec], sections[b_sec]
+        mconns: list[tuple[int, int, int, int]] = []
+        gset: set[tuple[int, int]] = set()
+        for fa, ja, fb, jb in pairs:
+            ae = int(sa.poly_starts[fa]) + ja
+            be = int(sb.poly_starts[fb]) + jb
+            # Only connect open boundary edges (not already paired internally).
+            if sa.opposite[ae] == -1 and sb.opposite[be] == -1:
+                mconns.append((fa, ae, fb, be))
+                gset.add((int(sa.cluster[fa]), int(sb.cluster[fb])))
+        if mconns:
+            mesh_connections[(a_sec, b_sec)] = mconns
+            gconns = []
+            for ca, cb in sorted(gset):
+                dist = float(np.linalg.norm(sa.centres[ca] - sb.centres[cb]))
+                gconns.append((ca, cb, dist))
+            graph_connections[(a_sec, b_sec)] = gconns
+
+    return TiledNavMesh(sections=sections, mesh_connections=mesh_connections, graph_connections=graph_connections)
+
+
+def scene_triangles(scene) -> tuple[np.ndarray, np.ndarray]:
+    """Gather all world-space collision triangles from a map_import.Scene (ground + obstacles)."""
+    parts_v: list[np.ndarray] = []
+    parts_t: list[np.ndarray] = []
+    v_offset = 0
+
+    if scene.ground is not None:
+        g = scene.ground
+        h = np.asarray(g.heights, dtype=np.float32)
+        rows, cols = h.shape
+        xs = g.x0 + np.arange(cols, dtype=np.float32) * g.step
+        zs = g.z0 + np.arange(rows, dtype=np.float32) * g.step
+        gx, gz = np.meshgrid(xs, zs)
+        gv = np.column_stack((gx.ravel(), h.ravel(), gz.ravel())).astype(np.float32)
+        rr, cc = np.meshgrid(np.arange(rows - 1, dtype=np.int32), np.arange(cols - 1, dtype=np.int32), indexing='ij')
+        a = (rr * cols + cc).ravel()
+        gt = np.stack([a, a + cols, a + cols + 1, a, a + cols + 1, a + 1], axis=1).reshape(-1, 3)
+        parts_v.append(gv)
+        parts_t.append(gt)
+        v_offset += len(gv)
+
+    for tri in scene.placed_obstacles():
+        t_arr = np.asarray(tri, dtype=np.float32).reshape(-1, 3, 3)
+        if not len(t_arr):
+            continue
+        nv = len(t_arr) * 3
+        parts_v.append(t_arr.reshape(nv, 3))
+        parts_t.append(np.arange(v_offset, v_offset + nv, dtype=np.int32).reshape(-1, 3))
+        v_offset += nv
+
+    if not parts_v:
+        raise ValueError('scene has no geometry to bake')
+    return np.concatenate(parts_v, axis=0), np.concatenate(parts_t, axis=0)
+
+
+def bake_scene(scene, large: bool = False, config: BakeConfig | None = None) -> TiledNavMesh:
+    """Bake a full 3D multi-section NavMesh from a map_import.Scene."""
+    verts, tris = scene_triangles(scene)
+    return bake_triangles(verts, tris, large=large, config=config)
+
+
+def map_triangles(mac_bytes: bytes, mad_bytes: bytes) -> tuple[np.ndarray, np.ndarray]:
+    """Extract all placed world-space collision triangles from an EDF6 .MAC + .MAD pair."""
+    import bigmap
+    import map_underlay
+
+    lookup = map_underlay.MapLookup.from_mac(mac_bytes)
+    mad = bigmap.Marc.parse(mad_bytes)
+    shapes = map_underlay.Shapes(mad.get('collision.hkt'))
+
+    parts: list[np.ndarray] = []
+    for k, (bname, *_rest) in enumerate(shapes.bodies):
+        model = bname.split('.', 1)[0].lower()
+        placed = lookup.placements.get(model)
+        if not placed:
+            continue
+        tri, _ = shapes.body(k)
+        if not len(tri):
+            continue
+        tri32 = np.asarray(tri, dtype=np.float32)
+        for pos, rot in placed:
+            rmat = map_underlay._rotation(rot).astype(np.float32)
+            pvec = np.asarray(pos, dtype=np.float32)
+            parts.append(tri32 @ rmat.T + pvec)
+
+    if not parts:
+        raise ValueError('no placed collision bodies found in MAC/MAD')
+    all_tris = np.concatenate(parts, axis=0)
+    verts = all_tris.reshape(-1, 3)
+    tris = np.arange(len(verts), dtype=np.int32).reshape(-1, 3)
+    return verts, tris
+
+
+def bake_map(mac_bytes: bytes, mad_bytes: bytes, *, large: bool = False, config: BakeConfig | None = None) -> TiledNavMesh:
+    """Rebake a full 3D multi-section NavMesh directly from an EDF6 .MAC + .MAD pair."""
+    verts, tris = map_triangles(mac_bytes, mad_bytes)
+    return bake_triangles(verts, tris, large=large, config=config)
+
+
+def export_obj(nav: TiledNavMesh | Mesh, path: str) -> None:
+    """Export a NavMesh to Wavefront OBJ for visual inspection in Blender or any 3D viewer."""
+    tiled = _mesh_to_tiled(nav) if isinstance(nav, Mesh) else nav
+    with open(path, 'w', encoding='utf-8') as f:
+        v_base = 1
+        for si, sec in enumerate(tiled.sections):
+            f.write(f'g section_{si}_t{sec.tx}_{sec.tz}\n')
+            for vx, vy, vz in sec.vertices:
+                f.write(f'v {vx:.4f} {vy:.4f} {vz:.4f}\n')
+            for fi in range(sec.nfaces):
+                st = int(sec.poly_starts[fi])
+                k = int(sec.poly_nverts[fi])
+                idxs = ' '.join(str(int(sec.edge_a[st + j]) + v_base) for j in range(k))
+                f.write(f'f {idxs}\n')
+            v_base += len(sec.vertices)
+
+
+# ----------------------------------------------------------------------------- Havok BVH & HKT Serializer
+
 def tree6(boxes):
     """Aabb6BytesCodec BVH of the faces. Branch payload = offset of right child / 2, leaves carry face indices."""
     import hkshape
@@ -187,139 +835,376 @@ def tree6(boxes):
     return domain, bytes(data)
 
 
-def hkt(template: bytes, mesh: Mesh) -> bytes:
-    """Write one named NavMesh0 / Graph0 pair in the donor's actual Havok type table, with no links to donor tiles."""
-    import hkfile
-    tf = hkfile.read(template)
-    variants = tf.root.value['namedVariants']
-    original = variants.target
-    if original is None or original.count < 3 or [original[i]['name'].target.text() for i in range(3)] != [
-            'NavMesh0', 'Graph0', 'Mediator0']:
-        raise ValueError('unsupported Havok navigation template')
-    keep = original.resized(3)
-    variants.set_target(keep)
-    nav, graph = (keep[i]['variant'].target.value for i in (0, 1))
-    if keep[2]['variant'].target is not None:
-        raise ValueError('unsupported Havok template with an external query mediator')
+def _float_to_half16(val: float) -> int:
+    return int(np.array([val], dtype='<f4').view('<u4')[0] >> 16)
 
+
+def _populate_section(tf, nav, graph, sec: Section, old_margin: tuple[np.ndarray, np.ndarray, float, float]) -> None:
     def array(owner, member, type_name, values):
         b = values if isinstance(values, bytes) else values.tobytes()
         ty = tf.types.get(type_name)
         owner[member].set_target(tf.new(ty, len(b)//ty.eff_size, b) if b else None)
 
     def vectors(values):
-        return np.column_stack((values, np.zeros(len(values)))).astype('<f4')
+        return np.column_stack((values, np.zeros(len(values), dtype='<f4'))).astype('<f4')
 
-    nf = len(mesh.faces)
-    # Face: first edge, no user edges, three edges, cluster. Edge: a/b, opposite edge/face, traversable flags.
-    face = np.zeros(nf, dtype=[('start','<i4'), ('user','<i4'), ('n','<i2'), ('nu','<i2'), ('c','<i2'), ('pad','<u2')])
-    face['start'], face['user'], face['n'], face['c'] = np.arange(nf)*3, -1, 3, mesh.cluster
-    edge = np.column_stack((mesh.faces.ravel(), np.roll(mesh.faces, -1, axis=1).ravel(), mesh.opposite,
-                            mesh.opposite//3, np.full(nf*3, 4))).astype('<i4')
+    nf = sec.nfaces
+    ne = len(sec.edge_a)
+    face = np.zeros(nf, dtype=[('start', '<i4'), ('user', '<i4'), ('n', '<i2'), ('nu', '<i2'), ('c', '<i2'), ('pad', '<u2')])
+    face['start'] = sec.poly_starts
+    face['user'] = -1
+    face['n'] = sec.poly_nverts
+    face['c'] = sec.cluster
+    opp_face = np.where(sec.opposite >= 0, sec.edge_face[np.maximum(sec.opposite, 0)], -1).astype('<i4')
+    edge = np.column_stack((sec.edge_a, sec.edge_b, sec.opposite, opp_face, np.full(ne, 4, dtype='<i4'))).astype('<i4')
+
     array(nav, 'faces', 'hkaiNavMesh::Face', face)
     array(nav, 'edges', 'hkaiNavMesh::Edge', edge)
-    array(nav, 'vertices', 'hkVector4', vectors(mesh.vertices))
+    array(nav, 'vertices', 'hkVector4', vectors(sec.vertices))
     nav['faceDataStriding'].set_int(1)
     nav['edgeDataStriding'].set_int(1)
     array(nav, 'faceData', 'hkInt32', np.ones(nf, dtype='<i4'))
-    array(nav, 'edgeData', 'hkInt32', np.zeros(nf*3, dtype='<i4'))
+    array(nav, 'edgeData', 'hkInt32', np.zeros(ne, dtype='<i4'))
     nav['streamingSets'].set_target(None)
     graph['streamingSets'].set_target(None)
 
-    array(graph, 'positions', 'hkVector4', vectors(mesh.centres))
-    counts = np.bincount(mesh.links[:, 0], minlength=len(mesh.centres))
-    array(graph, 'nodes', 'hkaiDirectedGraphExplicitCost::Node', np.column_stack((counts.cumsum()-counts, counts)).astype('<i4'))
-    lengths = np.linalg.norm(mesh.centres[mesh.links[:, 0]] - mesh.centres[mesh.links[:, 1]], axis=1).astype('<f4')
-    gedge = np.zeros(len(lengths), dtype=[('cost','<u2'), ('flags','<u2'), ('target','<i4')])
-    # hkHalf16 takes the upper 16 bits of float32 (hkfile.Value.set_f32).
-    gedge['cost'] = lengths.view('<u4') >> 16
-    gedge['target'] = mesh.links[:, 1]
+    nc = len(sec.centres)
+    array(graph, 'positions', 'hkVector4', vectors(sec.centres))
+    if len(sec.links):
+        counts = np.bincount(sec.links[:, 0], minlength=nc)
+        lengths = np.linalg.norm(sec.centres[sec.links[:, 0]] - sec.centres[sec.links[:, 1]], axis=1).astype('<f4')
+        gedge = np.zeros(len(lengths), dtype=[('cost', '<u2'), ('flags', '<u2'), ('target', '<i4')])
+        gedge['cost'] = lengths.view('<u4') >> 16
+        gedge['target'] = sec.links[:, 1]
+    else:
+        counts = np.zeros(nc, dtype=np.int64)
+        gedge = np.zeros(0, dtype=[('cost', '<u2'), ('flags', '<u2'), ('target', '<i4')])
+    array(graph, 'nodes', 'hkaiDirectedGraphExplicitCost::Node',
+          np.column_stack((counts.cumsum() - counts, counts)).astype('<i4'))
     array(graph, 'edges', 'hkaiDirectedGraphExplicitCost::Edge', gedge)
-    for field in ('nodeData', 'edgeData'):
-        graph[field].set_target(None)
-        graph[field+'Striding'].set_int(0)
+    for field_name in ('nodeData', 'edgeData'):
+        graph[field_name].set_target(None)
+        graph[field_name + 'Striding'].set_int(0)
 
-    triangles = mesh.vertices[mesh.faces]
-    domain, nodes = tree6(np.stack((triangles.min(axis=1), triangles.max(axis=1)), axis=1))
+    # Per-face AABBs for arbitrary convex polygons.
+    boxes = np.empty((nf, 2, 3), dtype='<f4')
+    for fi in range(nf):
+        st = int(sec.poly_starts[fi])
+        k = int(sec.poly_nverts[fi])
+        pts = sec.vertices[sec.edge_a[st:st + k]]
+        boxes[fi, 0] = pts.min(axis=0)
+        boxes[fi, 1] = pts.max(axis=0)
+    domain, nodes = tree6(boxes)
     tree = nav['cachedFaceIterator'].target.value['tree'].target.value['treePtr'].target.value['tree']
     array(tree, 'nodes', 'hkcdCompressedAabbCodecs::Aabb6BytesCodec', nodes)
-    # EDF.dll 0xB871F0 / 0xB87330 initializes a cache for each registered agent profile from this mesh
-    # (0xBD9C40); only a non-null seed overlays precomputed clearances (0xBD1EB0).
     nav['clearanceCacheSeedingDataSet'].set_target(None)
-    # The mesh AABB includes the donor profile's margin; the tree encloses the actual vertices.
-    for side, name in enumerate(('min', 'max')):
-        old_edge = nav['aabb'][name].vec()
-        old_surface = tree['domain'][name].vec()
-        margin = np.maximum(0, (np.asarray(old_edge[:3])-old_surface[:3])*(2*side-1))
-        nav['aabb'][name].set_vec([*(domain[side] + margin*(2*side-1)), old_edge[3]])
-        tree['domain'][name].set_vec([*domain[side], 0.])
+
+    margin_min, margin_max, w_min, w_max = old_margin
+    nav['aabb']['min'].set_vec([*(domain[0] - margin_min), w_min])
+    nav['aabb']['max'].set_vec([*(domain[1] + margin_max), w_max])
+    tree['domain']['min'].set_vec([*domain[0], 0.0])
+    tree['domain']['max'].set_vec([*domain[1], 0.0])
+
+
+def hkt(template: bytes, mesh: Mesh | TiledNavMesh) -> bytes:
+    """Write one or more named NavMeshK / GraphK pairs with streamingSets in the donor's Havok type table."""
+    import hkfile
+
+    tiled = _mesh_to_tiled(mesh) if isinstance(mesh, Mesh) else mesh
+    n_sec = len(tiled.sections)
+    if n_sec < 1:
+        raise ValueError('cannot write an empty navigation mesh')
+
+    tf = hkfile.read(template)
+    variants = tf.root.value['namedVariants']
+    original = variants.target
+    if original is None or original.count < 3 or [original[i]['name'].target.text() for i in range(3)] != [
+            'NavMesh0', 'Graph0', 'Mediator0']:
+        raise ValueError('unsupported Havok navigation template')
+    if original[2]['variant'].target is not None:
+        raise ValueError('unsupported Havok template with an external query mediator')
+
+    proto_nav_blk = original[0]['variant'].target
+    proto_graph_blk = original[1]['variant'].target
+    proto_nav = proto_nav_blk.value
+    proto_tree = proto_nav['cachedFaceIterator'].target.value['tree'].target.value['treePtr'].target.value['tree']
+    old_min = proto_nav['aabb']['min'].vec()
+    old_max = proto_nav['aabb']['max'].vec()
+    old_smin = proto_tree['domain']['min'].vec()
+    old_smax = proto_tree['domain']['max'].vec()
+    old_margin = (
+        np.maximum(0.0, np.asarray(old_smin[:3]) - np.asarray(old_min[:3])),
+        np.maximum(0.0, np.asarray(old_max[:3]) - np.asarray(old_smax[:3])),
+        float(old_min[3]),
+        float(old_max[3]),
+    )
+
+    # Clear donor streamingSets on the prototypes before cloning so clones stay lightweight.
+    proto_nav['streamingSets'].set_target(None)
+    proto_graph_blk.value['streamingSets'].set_target(None)
+
+    nav_class = original[0]['className'].target
+    graph_class = original[1]['className'].target
+    med_class = original[2]['className'].target
+
+    keep = original.resized(3 * n_sec)
+    variants.set_target(keep)
+
+    nav_objs = []
+    graph_objs = []
+    for k, sec in enumerate(tiled.sections):
+        nav_blk = proto_nav_blk if k == 0 else hkfile.clone(proto_nav_blk)
+        graph_blk = proto_graph_blk if k == 0 else hkfile.clone(proto_graph_blk)
+        base = 3 * k
+        keep[base + 0]['name'].set_target(tf.string(f'NavMesh{k}'))
+        keep[base + 0]['className'].set_target(nav_class)
+        keep[base + 0]['variant'].set_target(nav_blk)
+        keep[base + 1]['name'].set_target(tf.string(f'Graph{k}'))
+        keep[base + 1]['className'].set_target(graph_class)
+        keep[base + 1]['variant'].set_target(graph_blk)
+        keep[base + 2]['name'].set_target(tf.string(f'Mediator{k}'))
+        keep[base + 2]['className'].set_target(med_class)
+        keep[base + 2]['variant'].set_target(None)
+        _populate_section(tf, nav_blk.value, graph_blk.value, sec, old_margin)
+        nav_objs.append(nav_blk.value)
+        graph_objs.append(graph_blk.value)
+
+    # Wire cross-section hkaiStreamingSet objects (shared between section A side=0 and section B side=1).
+    nav_ann: list[list[tuple[int, object]]] = [[] for _ in range(n_sec)]
+    graph_ann: list[list[tuple[int, object]]] = [[] for _ in range(n_sec)]
+
+    for (a_sec, b_sec), conns in sorted(tiled.mesh_connections.items()):
+        if not conns:
+            continue
+        sa, sb = tiled.sections[a_sec], tiled.sections[b_sec]
+        ss_blk = tf.new('hkaiStreamingSet', 1)
+        ss = ss_blk.value
+        ss['aSectionUid'].set_int(a_sec)
+        ss['bSectionUid'].set_int(b_sec)
+
+        mc_arr = np.zeros(len(conns), dtype=[('af', '<u4'), ('ae', '<u4'), ('bf', '<u4'), ('be', '<u4')])
+        aa_arr = np.zeros((len(conns), 8), dtype='<f4')
+        ba_arr = np.zeros((len(conns), 8), dtype='<f4')
+        for idx, (af, ae, bf, be) in enumerate(conns):
+            mc_arr[idx] = (af, ae, bf, be)
+            pa0, pa1 = sa.vertices[sa.edge_a[ae]], sa.vertices[sa.edge_b[ae]]
+            pb0, pb1 = sb.vertices[sb.edge_a[be]], sb.vertices[sb.edge_b[be]]
+            aa_arr[idx, :3] = np.minimum(pa0, pa1)
+            aa_arr[idx, 4:7] = np.maximum(pa0, pa1)
+            ba_arr[idx, :3] = np.minimum(pb0, pb1)
+            ba_arr[idx, 4:7] = np.maximum(pb0, pb1)
+
+        ss['meshConnections'].set_target(tf.new('hkaiStreamingSet::NavMeshConnection', len(conns), mc_arr.tobytes()))
+        ss['aConnectionAabbs'].set_target(tf.new('hkAabb', len(conns), aa_arr.tobytes()))
+        ss['bConnectionAabbs'].set_target(tf.new('hkAabb', len(conns), ba_arr.tobytes()))
+        nav_ann[a_sec].append((0, ss_blk))
+        nav_ann[b_sec].append((1, ss_blk))
+
+    for (a_sec, b_sec), gconns in sorted(tiled.graph_connections.items()):
+        if not gconns:
+            continue
+        gss_blk = tf.new('hkaiStreamingSet', 1)
+        gss = gss_blk.value
+        gss['aSectionUid'].set_int(a_sec)
+        gss['bSectionUid'].set_int(b_sec)
+
+        gc_arr = np.zeros(len(gconns), dtype=[
+            ('an', '<i4'), ('bn', '<i4'), ('ad', '<u4'), ('bd', '<u4'), ('ac', '<u2'), ('bc', '<u2'),
+        ])
+        for idx, (an, bn, dist) in enumerate(gconns):
+            h16 = _float_to_half16(dist)
+            gc_arr[idx] = (an, bn, 0, 0, h16, h16)
+        gss['graphConnections'].set_target(tf.new('hkaiStreamingSet::GraphConnection', len(gconns), gc_arr.tobytes()))
+        graph_ann[a_sec].append((0, gss_blk))
+        graph_ann[b_sec].append((1, gss_blk))
+
+    for k in range(n_sec):
+        if nav_ann[k]:
+            ann_blk = tf.new('hkaiAnnotatedStreamingSet', len(nav_ann[k]))
+            for j, (side, ss_blk) in enumerate(nav_ann[k]):
+                ann_blk[j]['side'].set_int(side)
+                ann_blk[j]['streamingSet'].set_target(ss_blk)
+            nav_objs[k]['streamingSets'].set_target(ann_blk)
+        if graph_ann[k]:
+            gann_blk = tf.new('hkaiAnnotatedStreamingSet', len(graph_ann[k]))
+            for j, (side, gss_blk) in enumerate(graph_ann[k]):
+                gann_blk[j]['side'].set_int(side)
+                gann_blk[j]['streamingSet'].set_target(gss_blk)
+            graph_objs[k]['streamingSets'].set_target(gann_blk)
+
     return tf.write()
 
 
 def verify(blob: bytes) -> int:
-    """Read the serialized geometry and cluster graph back, including the face bounding volumes."""
+    """Read serialized single- or multi-section geometry, cluster graphs, BVHs, and streamingSets back."""
     import hkfile
     import hkshape
+
     tf = hkfile.read(blob)
     variants = tf.root.value['namedVariants'].target
-    if variants is None or variants.count != 3:
-        raise ValueError('navigation file must contain one section')
-    nav, graph = (variants[i]['variant'].target.value for i in (0, 1))
-    if nav['clearanceCacheSeedingDataSet'].target or nav['streamingSets'].count or graph['streamingSets'].count:
-        raise ValueError('generated single-section navigation retains donor clearance or streaming data')
-    vs = np.frombuffer(nav['vertices'].target.data, '<f4').reshape(-1, 4)[:, :3]
-    f = np.frombuffer(nav['faces'].target.data, '<i4').reshape(-1, 4)
-    es = np.frombuffer(nav['edges'].target.data, '<i4').reshape(-1, 5)
-    n = len(f)
-    if not n or len(es) != 3*n or not np.array_equal(f[:, 0], np.arange(n)*3) or not np.all(f[:, 2] == 3):
-        raise ValueError('invalid navigation face ranges')
-    ends = es[:, :2].reshape(-1, 3, 2)
-    if np.any((ends < 0) | (ends >= len(vs))) or not np.array_equal(ends[:, :, 1], np.roll(ends[:, :, 0], -1, axis=1)):
-        raise ValueError('navigation face loop is open')
-    op = es[:, 2]
-    interior = np.flatnonzero(op != -1)
-    if (np.any(op[interior] < 0) or np.any(op[interior] >= len(es)) or not np.array_equal(es[:, 3], op//3)
-            or not np.array_equal(op[op[interior]], interior)
-            or not np.array_equal(es[interior, :2], es[op[interior], :2][:, ::-1])):
-        raise ValueError('navigation edges are not reciprocal')
-    cluster = f[:, 3] & 0xffff
-    graph_nodes = np.frombuffer(graph['nodes'].target.data, '<i4').reshape(-1, 2)
-    if np.any(cluster >= len(graph_nodes)) or graph['positions'].count != len(graph_nodes):
-        raise ValueError('invalid navigation cluster')
-    edges = graph['edges'].target
-    targets = np.frombuffer(edges.data, '<i4').reshape(-1, 2)[:, 1] if edges else []
-    if (np.any(graph_nodes[:, 1] < 0) or not np.array_equal(graph_nodes[:, 0], graph_nodes[:, 1].cumsum()-graph_nodes[:, 1])
-            or graph_nodes[:, 1].sum() != len(targets)):
-        raise ValueError('invalid navigation graph edge ranges')
-    across = set(zip(cluster[interior//3], cluster[op[interior]//3]))
-    if {(a,b) for a,b in across if a != b} != set(zip(np.repeat(np.arange(len(graph_nodes)),graph_nodes[:,1]),targets)):
-        raise ValueError('navigation cluster links disagree with face adjacency')
-    tree = nav['cachedFaceIterator'].target.value['tree'].target.value['treePtr'].target.value['tree']
-    nodes = tree['nodes'].target
-    if not nodes or nodes.count != 2*n-1:
-        raise ValueError('wrong navigation BVH size')
-    dom = np.array([tree['domain'][k].vec(3) for k in ('min','max')])
-    seen = set()
-    pending = [(0, dom)]
-    while pending:
-        i, parent = pending.pop()
-        if i >= nodes.count:
-            raise ValueError('invalid BVH child')
-        off = 6*i
-        box = hkshape.decode_box(parent, nodes.data[off:off+3])
-        hi, lo = struct.unpack_from('<BH', nodes.data, off+3)
-        payload = ((hi & 127) << 16) | lo
-        if hi & 128:
-            if payload == 0:
-                raise ValueError('invalid BVH branch')
-            pending.extend([(i+1,box), (i+2*payload,box)])
-        else:
-            if payload >= n or payload in seen:
-                raise ValueError('invalid BVH face')
-            seen.add(payload)
-            tri = vs[ends[payload, :, 0]]
-            if np.any(tri < box[0]-1e-4) or np.any(tri > box[1]+1e-4):
-                raise ValueError('navigation BVH misses its face')
-    if len(seen) != n:
-        raise ValueError('missing navigation BVH faces')
-    return n
+    if variants is None or variants.count < 3 or variants.count % 3 != 0:
+        raise ValueError('navigation file must contain 3*N named variants (NavMesh/Graph/Mediator)')
+    n_sec = variants.count // 3
+
+    sec_verts: list[np.ndarray] = []
+    sec_edges: list[np.ndarray] = []
+    sec_faces: list[np.ndarray] = []
+    sec_nnodes: list[int] = []
+    total_faces = 0
+
+    for k in range(n_sec):
+        names = [variants[3 * k + j]['name'].target.text() for j in range(3)]
+        if names != [f'NavMesh{k}', f'Graph{k}', f'Mediator{k}']:
+            raise ValueError(f'unexpected section {k} variant names: {names}')
+        nav = variants[3 * k + 0]['variant'].target.value
+        graph = variants[3 * k + 1]['variant'].target.value
+        if variants[3 * k + 2]['variant'].target is not None:
+            raise ValueError(f'section {k} has unexpected external mediator')
+        if nav['clearanceCacheSeedingDataSet'].target:
+            raise ValueError(f'section {k} retains donor clearance cache')
+
+        vs = np.frombuffer(nav['vertices'].target.data, '<f4').reshape(-1, 4)[:, :3]
+        f = np.frombuffer(nav['faces'].target.data, '<i4').reshape(-1, 4)
+        es = np.frombuffer(nav['edges'].target.data, '<i4').reshape(-1, 5)
+        n = len(f)
+        if not n:
+            raise ValueError(f'section {k} has no faces')
+        starts = f[:, 0]
+        counts = f[:, 2] & 0xffff
+        if np.any(counts < 3) or int(counts.sum()) != len(es):
+            raise ValueError(f'section {k} invalid navigation face ranges')
+        expected_starts = np.cumsum(counts) - counts
+        if not np.array_equal(starts, expected_starts):
+            raise ValueError(f'section {k} non-contiguous face edge starts')
+
+        edge_face = np.repeat(np.arange(n, dtype='<i4'), counts)
+        if np.any(es[:, :2] < 0) or np.any(es[:, :2] >= len(vs)):
+            raise ValueError(f'section {k} vertex index out of range')
+        # Every face's edge loop must close: edge[j].b == edge[(j+1)%k].a.
+        for fi in range(n):
+            st = int(starts[fi])
+            cnt = int(counts[fi])
+            sub = es[st:st + cnt, :2]
+            if not np.array_equal(sub[:, 1], np.roll(sub[:, 0], -1)):
+                raise ValueError(f'section {k} face {fi} loop is open')
+
+        op = es[:, 2]
+        interior = np.flatnonzero(op != -1)
+        if len(interior):
+            if (np.any(op[interior] < 0) or np.any(op[interior] >= len(es))
+                    or not np.array_equal(es[interior, 3], edge_face[op[interior]])
+                    or not np.array_equal(op[op[interior]], interior)
+                    or not np.array_equal(es[interior, :2], es[op[interior], :2][:, ::-1])):
+                raise ValueError(f'section {k} navigation edges are not reciprocal')
+        if np.any(es[op == -1, 3] != -1):
+            raise ValueError(f'section {k} boundary edge has non -1 opposite face')
+
+        cluster = f[:, 3] & 0xffff
+        graph_nodes = np.frombuffer(graph['nodes'].target.data, '<i4').reshape(-1, 2)
+        if np.any(cluster >= len(graph_nodes)) or graph['positions'].count != len(graph_nodes):
+            raise ValueError(f'section {k} invalid navigation cluster')
+        edges_blk = graph['edges'].target
+        targets = np.frombuffer(edges_blk.data, '<i4').reshape(-1, 2)[:, 1] if edges_blk else np.zeros(0, dtype='<i4')
+        if (np.any(graph_nodes[:, 1] < 0)
+                or not np.array_equal(graph_nodes[:, 0], graph_nodes[:, 1].cumsum() - graph_nodes[:, 1])
+                or int(graph_nodes[:, 1].sum()) != len(targets)):
+            raise ValueError(f'section {k} invalid navigation graph edge ranges')
+        across = set(zip(cluster[edge_face[interior]], cluster[edge_face[op[interior]]]))
+        expected_links = {(a, b) for a, b in across if a != b}
+        actual_links = set(zip(np.repeat(np.arange(len(graph_nodes)), graph_nodes[:, 1]), targets))
+        if expected_links != actual_links:
+            raise ValueError(f'section {k} cluster links disagree with face adjacency')
+
+        tree = nav['cachedFaceIterator'].target.value['tree'].target.value['treePtr'].target.value['tree']
+        nodes = tree['nodes'].target
+        if not nodes or nodes.count != 2 * n - 1:
+            raise ValueError(f'section {k} wrong navigation BVH size')
+        dom = np.array([tree['domain'][key].vec(3) for key in ('min', 'max')])
+        seen: set[int] = set()
+        pending = [(0, dom)]
+        while pending:
+            i, parent = pending.pop()
+            if i >= nodes.count:
+                raise ValueError(f'section {k} invalid BVH child')
+            off = 6 * i
+            box = hkshape.decode_box(parent, nodes.data[off:off + 3])
+            hi, lo = struct.unpack_from('<BH', nodes.data, off + 3)
+            payload = ((hi & 127) << 16) | lo
+            if hi & 128:
+                if payload == 0:
+                    raise ValueError(f'section {k} invalid BVH branch')
+                pending.extend([(i + 1, box), (i + 2 * payload, box)])
+            else:
+                if payload >= n or payload in seen:
+                    raise ValueError(f'section {k} invalid BVH face')
+                seen.add(payload)
+                st = int(starts[payload])
+                cnt = int(counts[payload])
+                poly_pts = vs[es[st:st + cnt, 0]]
+                if np.any(poly_pts < box[0] - 1e-4) or np.any(poly_pts > box[1] + 1e-4):
+                    raise ValueError(f'section {k} navigation BVH misses its face {payload}')
+        if len(seen) != n:
+            raise ValueError(f'section {k} missing navigation BVH faces')
+
+        sec_verts.append(vs)
+        sec_edges.append(es)
+        sec_faces.append(f)
+        sec_nnodes.append(len(graph_nodes))
+        total_faces += n
+
+    # Verify streamingSets on multi-section files (and ensure 1-section files have none).
+    for k in range(n_sec):
+        nav = variants[3 * k + 0]['variant'].target.value
+        graph = variants[3 * k + 1]['variant'].target.value
+        ss_arr = nav['streamingSets'].target
+        if n_sec == 1 and ss_arr and ss_arr.count:
+            raise ValueError('single-section navigation retains streamingSets')
+        if ss_arr:
+            for j in range(ss_arr.count):
+                side = ss_arr[j]['side'].int()
+                s = ss_arr[j]['streamingSet'].target.value
+                au, bu = s['aSectionUid'].int(), s['bSectionUid'].int()
+                if not (0 <= au < n_sec and 0 <= bu < n_sec and au != bu):
+                    raise ValueError(f'section {k} streamingSet invalid UIDs ({au}, {bu})')
+                if (side == 0 and au != k) or (side == 1 and bu != k) or side not in (0, 1):
+                    raise ValueError(f'section {k} streamingSet side mismatch')
+                if side == 0:
+                    mc = s['meshConnections'].target
+                    aa = s['aConnectionAabbs'].target
+                    ba = s['bConnectionAabbs'].target
+                    if not mc or not aa or not ba or not (mc.count == aa.count == ba.count):
+                        raise ValueError(f'section {k} streamingSet missing meshConnections or AABBs')
+                    for ci in range(mc.count):
+                        af = mc[ci]['aFaceEdgeIndex']['faceIndex'].int()
+                        ae = mc[ci]['aFaceEdgeIndex']['edgeIndex'].int()
+                        bf = mc[ci]['bFaceEdgeIndex']['faceIndex'].int()
+                        be = mc[ci]['bFaceEdgeIndex']['edgeIndex'].int()
+                        if af >= len(sec_faces[au]) or ae >= len(sec_edges[au]):
+                            raise ValueError(f'streamingSet ({au},{bu}) A index out of range')
+                        if bf >= len(sec_faces[bu]) or be >= len(sec_edges[bu]):
+                            raise ValueError(f'streamingSet ({au},{bu}) B index out of range')
+                        pa0, pa1 = sec_verts[au][sec_edges[au][ae, 0]], sec_verts[au][sec_edges[au][ae, 1]]
+                        pb0, pb1 = sec_verts[bu][sec_edges[bu][be, 0]], sec_verts[bu][sec_edges[bu][be, 1]]
+                        if np.linalg.norm(pa0 - pb1) > 1e-2 or np.linalg.norm(pa1 - pb0) > 1e-2:
+                            raise ValueError(f'streamingSet ({au},{bu}) connection {ci} vertices mismatch')
+        gss_arr = graph['streamingSets'].target
+        if n_sec == 1 and gss_arr and gss_arr.count:
+            raise ValueError('single-section graph retains streamingSets')
+        if gss_arr:
+            for j in range(gss_arr.count):
+                side = gss_arr[j]['side'].int()
+                s = gss_arr[j]['streamingSet'].target.value
+                au, bu = s['aSectionUid'].int(), s['bSectionUid'].int()
+                if (side == 0 and au != k) or (side == 1 and bu != k) or side not in (0, 1):
+                    raise ValueError(f'section {k} graph streamingSet side mismatch')
+                if side == 0:
+                    gc = s['graphConnections'].target
+                    if not gc:
+                        raise ValueError(f'section {k} graph streamingSet empty')
+                    for ci in range(gc.count):
+                        an = gc[ci]['aNodeIndex'].int()
+                        bn = gc[ci]['bNodeIndex'].int()
+                        if not (0 <= an < sec_nnodes[au] and 0 <= bn < sec_nnodes[bu]):
+                            raise ValueError(f'graph streamingSet ({au},{bu}) node index out of range')
+
+    return total_faces

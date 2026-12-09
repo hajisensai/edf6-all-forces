@@ -40,15 +40,27 @@ def read(data: bytes) -> Index:
     return Index(tuple(v for v, in spans[0]), last, tuple(spans[1]), tuple(spans[2]), tuple(v for v, in spans[3]))
 
 
+def sections(count: int) -> bytes:
+    """`count` NavMesh/Graph sections (IDs 0..count-1) with ordinary static ground at face state 1."""
+    if count < 1:
+        raise ValueError('NVMD requires at least one section')
+    return (HEADER.pack(b'DMVN', 0x130, 1, 0, 44, 1, 46, 2, 54, 66, count) +
+            struct.pack('<h2I6H', -1, 0, 0, 0xffff, 0xffff, 0xffff, 0, 0, 0) +
+            struct.pack(f'<{count}I', *range(count)))
+
+
 def one_section() -> bytes:
     """One NavMesh0/Graph0 and ordinary ground (faceData=1). Both IG_TEST_BLUEFLD variants use
     these first three tables verbatim. They have four section IDs where our import has one."""
-    return (HEADER.pack(b'DMVN', 0x130, 1, 0, 44, 1, 46, 2, 54, 66, 1) +
-            struct.pack('<h2I6HI', -1, 0, 0, 0xffff, 0xffff, 0xffff, 0, 0, 0, 0))
+    return sections(1)
 
 
-def validate(data: bytes) -> None:
-    """Validate the generated import's single-section, static walkable-face contract."""
+def validate(data: bytes, expected_sections: int | None = None) -> int:
+    """Validate the generated import's static walkable-face contract. Returns the section count."""
     index = read(data)
-    if index != Index((-1,), 0, ((0, 0),), ((0xffff, 0xffff, 0xffff), (0, 0, 0)), (0,)):
-        raise ValueError('expected a single NVMD section with ordinary ground at face state 1')
+    count = len(index.section_ids)
+    if count < 1 or (expected_sections is not None and count != expected_sections):
+        raise ValueError(f'unexpected NVMD section count: {count}')
+    if index != Index((-1,), 0, ((0, 0),), ((0xffff, 0xffff, 0xffff), (0, 0, 0)), tuple(range(count))):
+        raise ValueError('expected NVMD sections 0..N-1 with ordinary ground at face state 1')
+    return count

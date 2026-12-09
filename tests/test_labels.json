@@ -6906,6 +6906,12 @@
     "tests/test_native_helpers.py"
    ]
   },
+  "navmesh_3d": {
+   "labels": [
+    "test-data"
+   ],
+   "scripts": []
+  },
   "net_ground_probe_native": {
    "labels": [
     "plugin-net",
