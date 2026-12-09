@@ -442,27 +442,31 @@ internal sealed class Launcher : Form {
 
         ThreadPool.QueueUserWorkItem(delegate {
             try {
-                Installation next = activeStore.Install(release, delegate(long done, long total) {
-                    lock (stateLock) {
-                        downloadedBytes = Math.Max(done, downloadedBytes);
-                        totalBytes = total;
-                        detailText = String.Format(T("{0} · 需下载 {1:N1} MiB（完整包 {2:N1} MiB）",
-                            "{0} · {1:N1} MiB to download (full package {2:N1} MiB)"),
-                            release.VersionText, total / 1048576.0, release.Size / 1048576.0);
-                    }
-                }, delegate {
-                    lock (stateLock) {
-                        state = LauncherState.Extracting;
-                        statusText = T("下载完成，正在组装并逐个校验本地文件…", "Downloaded. Assembling and verifying local files…");
-                    }
-                });
-                Environment.SetEnvironmentVariable("EDF6_SETUP_LANG", zh ? "zh" : "en");
-                activeStore.StartForChannel(next, targetChannel);
-                bool activated = false;
-                try { activeStore.ActivateForChannel(next, targetChannel); activated = true; }
-                catch (IOException) { }
-                // Old version folders go once the new one is active; one still in use stays for next time.
-                if (activated) activeStore.Prune();
+                // One hold of the download lock from install to cleanup: no other updater's cleanup may run while
+                // the new folder exists but is not yet active.
+                using (activeStore.LockDownloads()) {
+                    Installation next = activeStore.Install(release, delegate(long done, long total) {
+                        lock (stateLock) {
+                            downloadedBytes = Math.Max(done, downloadedBytes);
+                            totalBytes = total;
+                            detailText = String.Format(T("{0} · 需下载 {1:N1} MiB（完整包 {2:N1} MiB）",
+                                "{0} · {1:N1} MiB to download (full package {2:N1} MiB)"),
+                                release.VersionText, total / 1048576.0, release.Size / 1048576.0);
+                        }
+                    }, delegate {
+                        lock (stateLock) {
+                            state = LauncherState.Extracting;
+                            statusText = T("下载完成，正在组装并逐个校验本地文件…", "Downloaded. Assembling and verifying local files…");
+                        }
+                    });
+                    Environment.SetEnvironmentVariable("EDF6_SETUP_LANG", zh ? "zh" : "en");
+                    activeStore.StartForChannel(next, targetChannel);
+                    bool activated = false;
+                    try { activeStore.ActivateForChannel(next, targetChannel); activated = true; }
+                    catch (IOException) { }
+                    // Old version folders go once the new one is active; one still in use stays for next time.
+                    if (activated) activeStore.Prune();
+                }
                 SafeClose();
             } catch (Exception ex) {
                 lock (stateLock) {

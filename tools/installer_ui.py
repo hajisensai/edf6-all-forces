@@ -376,19 +376,21 @@ class Api:
                 beside = Path(sys.executable).resolve().parent
                 launcher_root_env = (self._env.get('EDF6_SETUP_ROOT') or '').strip()
                 launcher_root = Path(launcher_root_env) if launcher_root_env else None
-                exe = (installer_update.download(release, beside, launcher_root=launcher_root)
-                       if launcher_root is not None
-                       else installer_update.download(release, beside))
-                try:
-                    _launch_update(exe, self._env, self._game, release.channel)
-                except OSError:
-                    if launcher_root is None:
-                        installer_update.discard(exe, beside)
-                    raise
-                if launcher_root is not None:
-                    installer_update.activate_launcher_store(launcher_root, release, exe)
-                else:
-                    installer_update.activate(exe)
+                # One hold of the download lock until the new folder is active and the old ones are cleaned up.
+                with installer_update.holding(installer_update.downloads_of(beside, launcher_root)):
+                    exe = (installer_update.download(release, beside, launcher_root=launcher_root)
+                           if launcher_root is not None
+                           else installer_update.download(release, beside))
+                    try:
+                        _launch_update(exe, self._env, self._game, release.channel)
+                    except OSError:
+                        if launcher_root is None:
+                            installer_update.discard(exe, beside)
+                        raise
+                    if launcher_root is not None:
+                        installer_update.activate_launcher_store(launcher_root, release, exe)
+                    else:
+                        installer_update.activate(exe)
                 with self._lock:
                     self._release = None
                 if self._window is not None:

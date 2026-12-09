@@ -218,19 +218,42 @@ internal sealed class InstallerStore {
     private static extern bool CreateHardLink(string fileName, string existingFileName, IntPtr securityAttributes);
 
     // Byte 0 of downloads/lock, exclusively: the same lock tools/installer_update.py takes with msvcrt.locking.
-    private FileStream TryLock() {
-        Directory.CreateDirectory(Downloads);
-        var file = new FileStream(Path.Combine(Downloads, "lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
-        try {
-            file.Lock(0, 1);
-            return file;
-        } catch (IOException) {
-            file.Dispose();
-            return null;
+    // Re-entrant within this store, so the launcher holds it from install through start and activation to cleanup:
+    // released in between, another updater's cleanup would see the new, not yet active folder as unused.
+    private FileStream heldLock;
+    private int holdDepth;
+    private readonly object holdGate = new object();
+    private sealed class Hold : IDisposable {
+        private InstallerStore store;
+        internal Hold(InstallerStore owner) { store = owner; }
+        public void Dispose() { if (store != null) { store.Leave(); store = null; } }
+    }
+    private void Leave() {
+        lock (holdGate) {
+            if (--holdDepth == 0) { heldLock.Dispose(); heldLock = null; }
         }
     }
+    private IDisposable TryLock() {
+        lock (holdGate) {
+            if (holdDepth == 0) {
+                Directory.CreateDirectory(Downloads);
+                var file = new FileStream(Path.Combine(Downloads, "lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+                try { file.Lock(0, 1); }
+                catch (IOException) { file.Dispose(); return null; }
+                heldLock = file;
+            }
+            ++holdDepth;
+            return new Hold(this);
+        }
+    }
+    internal IDisposable LockDownloads() {
+        IDisposable held = TryLock();
+        if (held == null) throw new IOException("另一个安装器正在下载更新 / Another installer is downloading an update.");
+        return held;
+    }
 
-    // The Folder of active.json / active-debug.json when it names a version folder of this root.
+    // The Folder of active.json / active-debug.json when it names a version folder of this root; null when an active
+    // file exists but cannot be read (cleanup then waits: it cannot tell which folder that channel still uses).
     private HashSet<string> ActiveFolders() {
         var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string name in new[] { "active.json", "active-debug.json" }) {
@@ -238,11 +261,12 @@ internal sealed class InstallerStore {
             try {
                 if (!File.Exists(path)) continue;
                 var info = new JavaScriptSerializer().Deserialize<Installation>(File.ReadAllText(path));
-                if (info != null && info.Folder != null && VersionFolder.IsMatch(info.Folder)) folders.Add(info.Folder);
-            } catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            catch (ArgumentException) { }
-            catch (InvalidOperationException) { }
+                if (info == null || info.Folder == null) return null;
+                if (VersionFolder.IsMatch(info.Folder)) folders.Add(info.Folder);
+            } catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (ArgumentException) { return null; }
+            catch (InvalidOperationException) { return null; }
         }
         return folders;
     }
@@ -319,7 +343,7 @@ internal sealed class InstallerStore {
 
     private LocalSources FindLocalSources() {
         var sources = new LocalSources();
-        foreach (string name in ActiveFolders()) {
+        foreach (string name in ActiveFolders() ?? new HashSet<string>()) {
             string folder = Path.Combine(root, name);
             string indexPath = Path.Combine(folder, PackageIndex.FileName);
             PackageIndex index;
@@ -379,8 +403,7 @@ internal sealed class InstallerStore {
     // folder holds. progress(done, total) counts the bytes that must be downloaded. Throws unless every file matches
     // the index; the caller activates the returned receipt.
     internal Installation InstallFrom(Release release, string cloudUrl, string gitUrl, Action<long,long> progress, Action assembling) {
-        using (FileStream held = TryLock()) {
-            if (held == null) throw new IOException("另一个安装器正在下载更新 / Another installer is downloading an update.");
+        using (LockDownloads()) {
             string cache = ChunkCache;
             Directory.CreateDirectory(cache);
             byte[] raw = SegmentTransfer.ReadCached(cache, release.Index);
@@ -474,9 +497,10 @@ internal sealed class InstallerStore {
     // Removes version folders neither active file names, plus the download cache and staging. A folder in use is
     // left for a later call; so is anything that fails to delete (one line in launcher.log each).
     internal void Prune() {
-        using (FileStream held = TryLock()) {
+        using (IDisposable held = TryLock()) {
             if (held == null) return;
             HashSet<string> keep = ActiveFolders();
+            if (keep == null) { Log("active.json / active-debug.json", new InvalidDataException("unreadable, cleanup skipped")); return; }
             foreach (string dir in Directory.GetDirectories(root)) {
                 string name = Path.GetFileName(dir);
                 if (name.EndsWith(".delete", StringComparison.Ordinal) &&

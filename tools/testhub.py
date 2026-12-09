@@ -1647,7 +1647,8 @@ def main(argv: list[str]) -> int:
     sub.add_parser('review-results', help='scores and comments from /rate.html')
     p = sub.add_parser('share', help='a share package to the public download page /download')
     p.add_argument('zip', nargs='+', help='the files of this version, in order (the model pack: every part)')
-    p.add_argument('--slot', required=True, choices=('models', 'installer'), help='model pack (pinned by release CI) or stable installer')
+    # The installer slots need the ZIP's file index (pylib/release_index.py): tools/mirror_installer.py publishes them.
+    p.add_argument('--slot', required=True, choices=('models',), help='model pack (pinned by release CI)')
     p.add_argument('--version', default='', help='default (one zip only): the zip name ([A-Za-z0-9._-] only)')
     p.add_argument('--notes', default='')
     p.add_argument('--part-mb', type=int, default=SHARE_PART >> 20,

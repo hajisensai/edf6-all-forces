@@ -381,6 +381,55 @@ class PublicInstallerUpdateTests(unittest.TestCase):
             self.assertFalse(first.parent.exists())
             self.assertEqual((second.parent / 'models/big.bin').read_bytes(), self.files['models/big.bin'])
 
+    def test_players_folder_is_copied_not_linked_and_its_staging_survives(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            payload = self.feed.zips['2.10.0']
+            with tempfile.TemporaryDirectory() as unzip:
+                Path(unzip, 'z.zip').write_bytes(payload)
+                with zipfile.ZipFile(Path(unzip, 'z.zip')) as z:
+                    z.extractall(root)  # the player unzipped the release here
+            (root / 'staging').mkdir()
+            (root / 'staging' / 'mine.txt').write_bytes(b'player data')
+            release = self.feed.publish('2.11.0', {**self.files, installer_update.INSTALLER: b'MZ next'})
+            self.feed.fetched = 0
+            with patch.object(installer_update.os, 'link', side_effect=AssertionError('linked a player file')):
+                exe = installer_update.download(release, root)
+            self.assertLess(self.feed.fetched, 64 << 10)
+            self.assertEqual((exe.parent / 'models/big.bin').read_bytes(), self.files['models/big.bin'])
+            self.assertFalse((exe.parent / 'models/big.bin').samefile(root / 'models/big.bin'))
+            installer_update.activate(exe)
+            self.assertEqual((root / 'staging' / 'mine.txt').read_bytes(), b'player data')
+
+    def test_copy_fallback_and_lock_held_elsewhere(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = Path(folder, 'Launcher')
+            first_release = self.feed.publish('0.9.0-build.aaaa111', self.files, channel='debug')
+            first = installer_update.download(first_release, Path(folder), launcher_root=store)
+            installer_update.activate_launcher_store(store, first_release, first)
+            second_release = self.feed.publish('0.9.0-build.bbbb222', {**self.files, 'README.txt': b'v2'}, channel='debug')
+            # A volume without hard links: unchanged files are copied, still checked.
+            with patch.object(installer_update.os, 'link', side_effect=OSError('no hard links')):
+                second = installer_update.download(second_release, first.parent, launcher_root=store)
+            self.assertEqual((second.parent / 'models/big.bin').read_bytes(), self.files['models/big.bin'])
+            self.assertFalse((second.parent / 'models/big.bin').samefile(first.parent / 'models/big.bin'))
+            # Another updater (here: another handle, as another process would) holds downloads/lock: this one neither
+            # downloads nor cleans up, so the other's new, not yet active folder is safe.
+            with (store / 'downloads' / 'lock').open('a+b') as other:
+                installer_update._lock_cache(other)
+                with self.assertRaisesRegex(ValueError, installer_update.tr('另一个安装器', 'Another installer')):
+                    installer_update.download(second_release, first.parent, launcher_root=store)
+                installer_update.activate_launcher_store(store, second_release, second)
+                self.assertTrue(first.parent.is_dir())
+            # An active file that cannot be read: no folder is known to be unused, so nothing is deleted.
+            (store / 'active.json').write_text('{broken', encoding='utf-8')
+            installer_update.activate_launcher_store(store, second_release, second)
+            self.assertTrue(first.parent.is_dir())
+            self.assertIn('unreadable', (store / installer_update.LOG).read_text(encoding='utf-8'))
+            (store / 'active.json').unlink()
+            installer_update.activate_launcher_store(store, second_release, second)
+            self.assertFalse(first.parent.exists())
+
     def test_restart_rechecks_cached_chunks_and_retries_one_github_range(self):
         release = self.feed.publish('2.10.1', self.files)
         payload = self.feed.zips['2.10.1']

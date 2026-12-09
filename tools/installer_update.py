@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import hashlib
 from http.client import HTTPException
 import json
@@ -194,7 +195,7 @@ def activate(exe: Path) -> None:
     # Only a successfully launched update becomes the target for the old application shortcut.
     (exe.parent / ACTIVE).touch(exist_ok=True)
     root = exe.parent.parent
-    prune(root, {exe.parent.name}, UPDATE_DIR, root / '.edf6-downloads')
+    prune(root, {exe.parent.name}, UPDATE_DIR, root / '.edf6-downloads', launcher=False)
 
 
 def discard(exe: Path, beside: Path) -> None:
@@ -234,15 +235,19 @@ def _remove(path: Path, root: Path) -> None:
         _log(root, f'could not delete {path.name}, retrying next update: {exc}')
 
 
-def prune(root: Path, keep: set[str], pattern: re.Pattern, downloads: Path) -> None:
+def prune(root: Path, keep: set[str] | None, pattern: re.Pattern, downloads: Path, *, launcher: bool) -> None:
     """Delete the version folders `keep` does not name and every leftover download. A folder whose installer still
-    runs, or that Windows will not delete, gets one log line and goes on the next update."""
-    downloads.mkdir(parents=True, exist_ok=True)
-    with (downloads / 'lock').open('a+b') as lock:
-        try:
-            _lock_cache(lock)
-        except ValueError:
-            return  # another installer or the launcher is downloading right now
+    runs, or that Windows will not delete, gets one log line and goes on the next update. keep None: a channel's
+    active file cannot be read, so nothing is known to be unused."""
+    if keep is None:
+        _log(root, 'active.json / active-debug.json unreadable, cleanup skipped')
+        return
+    held = contextlib.ExitStack()
+    try:
+        held.enter_context(holding(downloads))
+    except ValueError:
+        return  # another installer or the launcher is downloading right now
+    with held:
         for folder in sorted(root.iterdir()):
             name = folder.name
             if not folder.is_dir():
@@ -260,23 +265,27 @@ def prune(root: Path, keep: set[str], pattern: re.Pattern, downloads: Path) -> N
                     _log(root, f'could not delete {name}, retrying next update: {exc}')
                     continue
                 _remove(trash, root)
-            elif name == 'staging' or name.startswith('.edf6-update-'):
-                _remove(folder, root)
+            elif (launcher and name == 'staging') or name.startswith('.edf6-update-'):
+                _remove(folder, root)  # EDF6AllForces-Setup.exe's / our own scratch (a player's folder may have a staging)
         for item in downloads.iterdir():
             if item.name != 'lock':
                 _remove(item, root)
 
 
-def _active_folders(launcher_root: Path) -> set[str]:
-    """The version folders EDF6AllForces-Setup.exe's channels (active.json, active-debug.json) point at."""
+def _active_folders(launcher_root: Path) -> set[str] | None:
+    """The version folders EDF6AllForces-Setup.exe's channels (active.json, active-debug.json) point at; None when
+    one of them exists but cannot be read."""
     names = set()
     for active in ('active.json', 'active-debug.json'):
+        if not (launcher_root / active).exists():
+            continue
         try:
             folder = json.loads((launcher_root / active).read_text(encoding='utf-8'))['Folder']
         except (OSError, ValueError, KeyError, TypeError):
-            continue
-        if isinstance(folder, str):
-            names.add(folder)
+            return None
+        if not isinstance(folder, str):
+            return None
+        names.add(folder)
     return names
 
 
@@ -462,20 +471,23 @@ def _spans(need: dict) -> list[tuple[int, list[tuple[int, str]]]]:
     return spans
 
 
-def _assemble(members, links: dict, local: dict, cache: Path, staged: Path) -> None:
+def _assemble(members, links: dict, linkable: set, local: dict, cache: Path, staged: Path) -> None:
     for m in members:
         dest = staged.joinpath(*m.name.split('/'))
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if m.name in links:
+        if m.name in linkable:
             try:
                 os.link(links[m.name], dest)
+                continue  # the same bytes _plan hashed
             except OSError:
-                shutil.copyfile(links[m.name], dest)
-            continue
+                pass
         digest = hashlib.sha256()
         with dest.open('xb') as dst:
             for n, h in m.chunks:
-                data = _read_verified(*local[h], h) if h in local else _cached(cache, n, h)
+                if m.name in links:  # not linked (a player's folder, or no hard links here): copied and checked
+                    data = _read_verified(links[m.name], dst.tell(), n, h)
+                else:
+                    data = _read_verified(*local[h], h) if h in local else _cached(cache, n, h)
                 if data is None:
                     raise ValueError(tr('本地文件在更新期间被改动，请重试', 'A local file changed during the update. Try again.'))
                 digest.update(data)
@@ -498,6 +510,41 @@ def _lock_cache(f) -> None:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as exc:
         raise ValueError(tr('另一个安装器正在下载更新', 'Another installer is downloading the update')) from exc
+
+
+_held: dict[str, tuple] = {}  # lock path -> (open lock file, depth): this process's holds of a downloads/lock
+
+
+@contextlib.contextmanager
+def holding(downloads: Path):
+    """Hold downloads/lock (re-entrant in this process). The update holds it from download through launch and
+    activation to cleanup, so no other updater's cleanup sees the new folder before it is active."""
+    downloads.mkdir(parents=True, exist_ok=True)
+    key = os.path.normcase(str((downloads / 'lock').resolve()))
+    if key in _held:
+        f, depth = _held[key]
+        _held[key] = (f, depth + 1)
+    else:
+        f = (downloads / 'lock').open('a+b')
+        try:
+            _lock_cache(f)
+        except ValueError:
+            f.close()
+            raise
+        _held[key] = (f, 1)
+    try:
+        yield
+    finally:
+        f, depth = _held[key]
+        if depth > 1:
+            _held[key] = (f, depth - 1)
+        else:
+            del _held[key]
+            f.close()
+
+
+def downloads_of(beside: Path, launcher_root: Path | None) -> Path:
+    return launcher_root / 'downloads' if launcher_root is not None else root_of(beside) / '.edf6-downloads'
 
 
 def activate_launcher_store(launcher_root: Path, release: Release, exe: Path) -> None:
@@ -525,7 +572,7 @@ def activate_launcher_store(launcher_root: Path, release: Release, exe: Path) ->
     tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
     tmp_path.replace(active_path)
     (launcher_root / 'channel.txt').write_text('debug' if release.channel == 'debug' else 'stable', encoding='utf-8')
-    prune(launcher_root, _active_folders(launcher_root), LAUNCHER_DIR, launcher_root / 'downloads')
+    prune(launcher_root, _active_folders(launcher_root), LAUNCHER_DIR, launcher_root / 'downloads', launcher=True)
 
 
 def download(release: Release, beside: Path, *, launcher_root: Path | None = None) -> Path:
@@ -538,10 +585,8 @@ def download(release: Release, beside: Path, *, launcher_root: Path | None = Non
     target = (origin / f'{release.version}-{uuid.uuid4().hex}'
               if launcher_root is not None
               else origin / (release.build + '.updated-' + uuid.uuid4().hex))
-    downloads = origin / ('downloads' if launcher_root is not None else '.edf6-downloads')
-    downloads.mkdir(exist_ok=True)
-    with (downloads / 'lock').open('a+b') as lock, tempfile.TemporaryDirectory(prefix='.edf6-update-', dir=origin) as scratch:
-        _lock_cache(lock)
+    downloads = downloads_of(beside, launcher_root)
+    with holding(downloads), tempfile.TemporaryDirectory(prefix='.edf6-update-', dir=origin) as scratch:
         cache = downloads / 'chunks'
         cache.mkdir(exist_ok=True)
         index = release.index
@@ -554,11 +599,14 @@ def download(release: Release, beside: Path, *, launcher_root: Path | None = Non
         folders.update(p.resolve() for p in origin.iterdir()
                        if p.is_dir() and (UPDATE_DIR.fullmatch(p.name) or LAUNCHER_DIR.fullmatch(p.name)))
         links, local, need = _plan(members, sorted(folders), cache)
+        # Only our own version folders are linked; a player's unzip folder may later be overwritten in place.
+        linkable = {name for name, path in links.items()
+                    if any(UPDATE_DIR.fullmatch(d.name) or LAUNCHER_DIR.fullmatch(d.name) for d in path.parents)}
         with ThreadPoolExecutor(max_workers=12) as pool:
             list(pool.map(lambda span: _fetch_span(release, span[0], span[1], cache), _spans(need)))
         staged = Path(scratch, 'release')
         staged.mkdir()
-        _assemble(members, links, local, cache, staged)
+        _assemble(members, links, linkable, local, cache, staged)
         (staged / INDEX).write_bytes(raw)
         with (staged / INSTALLER).open('rb') as f:
             (staged / RECEIPT).write_text(hashlib.file_digest(f, 'sha256').hexdigest(), encoding='ascii')
