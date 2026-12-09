@@ -45,6 +45,7 @@ ROOT = os.path.normpath(os.path.join(HERE, '..'))
 # The installer's messages in Chinese whatever this machine's display language (pylib/i18n.py; CI's windows-latest is
 # English): the tests below compare its Chinese words. installer_speaks_english checks the English side.
 os.environ['EDF6_LANG'] = 'zh'
+os.environ.setdefault('EDF6_SKIP_COOP_SYNC', '1')
 # The tests' one store of the game-derived builds (pylib/derivedcache.py), the machine-wide folder ctest gives its tests: the workers
 # (fresh interpreters) built the same tracked vehicles from Root.cpk again, test after test. The installer never sets it.
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
@@ -7153,7 +7154,7 @@ def map_wired() -> None:
     assert sorted(readers) == sorted(['heli.cpp', 'highcam.cpp', 'payload.cpp', 'playerjet.cpp', 'seatswitch.cpp', 'turretcam.cpp',
                                       'map.cpp', 'mapcmd.cpp', 'proteus.cpp', 'npcai.cpp', 'drill.cpp', 'sazabi.cpp', 'dreadnought.cpp', 'sightzoom.cpp',
                                       'debug_spawn.cpp', 'firstperson.cpp', 'room_ui.cpp', 'vehicle_look.cpp', 'thermal.cpp', 'enemy_control.cpp',
-                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp']), f'a new key reader: make it give way to the map ({readers})'
+                                      'drivegear.cpp', 'andryusha.cpp', 'worldmap.cpp', 'armory.cpp', 'pack_switch.cpp', 'vehicler_logistics.cpp', 'room_share.cpp', 'terrain_destruct.cpp', 'camcorder.cpp', 'mech_jump.cpp', 'combined_arms.cpp']), f'a new key reader: make it give way to the map ({readers})'
     assert 'InFront() && !MapHoldsKeys()' in src('src/worldmap.cpp'), "the world map select's keys give way to the map"
     assert 'if(!InFront() || MapHoldsKeys()){in.ntyped=0;return in;}' in src('src/armory.cpp'), "整备's keys give way to the map"
     assert 'InFront() && !MapHoldsKeys()' in src('src/debug_spawn.cpp'), 'the debug spawn keys give way to the map'
@@ -7423,7 +7424,7 @@ def npc_pickup_wired() -> None:
     readme, doc, cmake = src('README.md'), src('docs/npc-ai-design.md'), src('CMakeLists.txt')
     drive = code.split('Plan Drive(Soldier& s,', 1)[1].split('\n}\n', 1)[0]
     run = drive.index('PickUp(s,h,pos,ms)')
-    assert drive.index('npc::LaneEscape(') < run < drive.index('Spot(s,pos,t.e->aim')
+    assert drive.index('npc::LaneEscape(') < run < drive.index('Spot(s,t.e->object,eye,pos,targetAim')
     pick = code.split('bool PickUp(Soldier& s,unsigned char* h,const float* pos,ULONGLONG ms) noexcept {', 1)[1].split('\n}\n', 1)[0]
     assert 'reinterpret_cast<NotifyBoxFn>' in pick and 'reinterpret_cast<ApplyBoxFn>' in pick
     assert pick.index('image+kNotifyBox') < pick.index('image+kApplyBox')
@@ -8438,7 +8439,6 @@ def edf5_campaign_install_remove() -> None:
 
 
 @test
-@test
 def pvp_presets_agree() -> None:
     """The PvP presets (2026-10-25): the range pack's rows after the range (make_edf5_campaign PVP_ROWS) are the folders
     testrange/gen.py writes (PVP_PLANS), in the order of the last released layout (pack_layouts.json); each row's
@@ -8447,7 +8447,7 @@ def pvp_presets_agree() -> None:
     import gen
     assert list(gen.PVP_PLANS) == list(e5c.PVP_MISSIONS) == list(gen.PVP_MISSIONS)
     assert e5c.definition_keys(e5c.RANGE) == [*(f'EDF6/{m}' for m in (e5c.RANGE_MISSION, *e5c.PVP_MISSIONS)),
-                                             e5c.mushroom_mission.KEY]
+                                             'EDF6/EDF6TR_COMBINED_ARMS', e5c.mushroom_mission.KEY]
     assert e5c.released_layouts(e5c.RANGE.tag)[-1] == e5c.definition_keys(e5c.RANGE)
     sites = {x.source for x in gen.SITES}
     for row, (mission, plan) in zip(e5c.PVP_ROWS, gen.PVP_PLANS.items()):

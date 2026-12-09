@@ -13,6 +13,7 @@
 #include "scene.h"
 #include "campaign.h"
 #include "worldmap.h"
+#include "map.h"
 #include "mission_packs.h"
 #include "heli.h"
 #include "body506.h"
@@ -333,6 +334,7 @@ bool KeyPressedEdge(int idx, int vk) noexcept {
 }
 
 void StepPreDeployInput(unsigned char* human, float* cursorX, float* cursorY) noexcept {
+    if (MapHoldsKeys()) return;
     const bool online = plugin_net::Ready();
     const bool host = !online || plugin_net::Host();
     const float hw = hudScreenW.load(std::memory_order_relaxed);
