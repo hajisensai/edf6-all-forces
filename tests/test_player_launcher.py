@@ -77,10 +77,10 @@ class Driver {
                 int requests = 0;
                 Func<string,string> read = delegate(string url) {
                     ++requests;
-                    if(requests == 1 && url == "https://edf6.fushi.moe/share/installer/manifest.json")
+                    if(requests == 1 && url == "https://edf6.fushi.moe/share/installer-debug/manifest.json")
                         throw new WebException("offline fixture");
-                    if(requests != 2 || !url.EndsWith("/latest/download/EDF6AllForces-manifest.json"))
-                        throw new Exception("unexpected fallback URL");
+                    if(requests != 2 || !url.EndsWith("/download/nightly/EDF6AllForces-manifest.json"))
+                        throw new Exception("unexpected fallback URL: " + url);
                     return File.ReadAllText(args[3]);
                 };
                 var rel = release.GetMethod("Latest",stat).Invoke(null,new object[]{read});
@@ -163,16 +163,16 @@ class OnlineLauncherTest(unittest.TestCase):
         self.fail('The installer child did not load its packaged model')
 
     def test_activation_full_package_offline_launch_and_recovery(self):
-        self.drive('install', self.package('1.0.0', b'old', 'models/obsolete.txt'))
+        self.drive('install', self.package('1.0.0-build.aaaa111', b'old', 'models/obsolete.txt', slot='installer-debug'))
         self.launched(b'old')
         self.drive('open')
         self.launched(b'old')
-        self.drive('install', self.package('1.1.0', b'new'))
+        self.drive('install', self.package('1.1.0-build.bbbb222', b'new', slot='installer-debug'))
         self.launched(b'new')
-        saved = json.loads((self.cache / 'active.json').read_bytes())
+        saved = json.loads((self.cache / 'active-debug.json').read_bytes())
         installed = self.cache / saved['Folder']
         self.assertFalse((installed / 'models/obsolete.txt').exists())
-        self.drive('install', self.package('1.2.0', b'bad', '../../escape'), result=1)
+        self.drive('install', self.package('1.2.0-build.cccc333', b'bad', '../../escape', slot='installer-debug'), result=1)
         self.assertFalse((self.cache / 'escape').exists())
         self.drive('open')
         self.launched(b'new')
@@ -189,24 +189,24 @@ class OnlineLauncherTest(unittest.TestCase):
                 time.sleep(.05)
         self.drive('open', result=2)
 
-    def test_debug_channel_isolated_and_updates_on_new_push(self):
-        self.drive('install', self.package('1.0.0', b'stable-v1'))
-        self.launched(b'stable-v1')
+    def test_stable_and_debug_unified_and_update_on_new_push(self):
         m1 = self.package('1.0.0-build.aaaa111', b'debug-push1', slot='installer-debug')
-        self.drive('install-debug', m1)
+        self.drive('install', m1)
         self.launched(b'debug-push1')
         self.assertTrue((self.cache / 'active-debug.json').is_file())
-        # Same push commit + hash is already up to date (exit code 3 from driver)
+        # Debug channel sees the same installed build without redownloading (exit code 3 = already up to date)
         self.drive('install-debug', m1, result=3)
+        self.drive('open-debug')
+        self.launched(b'debug-push1')
         # New push commit triggers update even with the same base semver
         m2 = self.package('1.0.0-build.bbbb222', b'debug-push2', slot='installer-debug')
         self.drive('install-debug', m2)
         self.launched(b'debug-push2')
         self.drive('open-debug')
         self.launched(b'debug-push2')
-        # Stable channel remains untouched
+        # Stable channel shares the updated build
         self.drive('open')
-        self.launched(b'stable-v1')
+        self.launched(b'debug-push2')
 
     def test_custom_storage_directory_persisted_and_validated(self):
         cfg_dir = self.dir / 'cfg'

@@ -20,6 +20,12 @@ internal sealed class Release {
     internal const string DebugCloudManifest = Site + "/share/installer-debug/manifest.json";
     internal const string DebugGitManifest = GitHub + "/download/nightly/EDF6AllForces-manifest.json";
     internal const string Installer = "EDF6VehicleCrew安装器.exe";
+    // Temporarily unify Stable and Debug channels to the same latest Debug build.
+    // Flip to false when separating Stable and Debug releases again.
+    internal static readonly bool UnifyStableToDebug = true;
+    internal static ReleaseChannel EffectiveChannel(ReleaseChannel channel) {
+        return UnifyStableToDebug ? ReleaseChannel.Debug : channel;
+    }
     private static readonly Regex DebugVersionPattern = new Regex(
         @"\A((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2})-build\.[0-9a-f]{7,40}\z",
         RegexOptions.CultureInvariant);
@@ -71,6 +77,7 @@ internal sealed class Release {
         return result;
     }
     internal static string ReadVersionText(string s, ReleaseChannel channel) {
+        channel = EffectiveChannel(channel);
         if (channel == ReleaseChannel.Stable) {
             ReadVersion(s);
             return s;
@@ -80,6 +87,7 @@ internal sealed class Release {
         return s;
     }
     private static Version BaseVersion(string s, ReleaseChannel channel) {
+        channel = EffectiveChannel(channel);
         if (channel == ReleaseChannel.Stable) return ReadVersion(s);
         Match m = DebugVersionPattern.Match(s ?? "");
         if (!m.Success) throw new InvalidDataException("Invalid debug release version.");
@@ -97,6 +105,7 @@ internal sealed class Release {
         return ParseForChannel(json, ReleaseChannel.Stable);
     }
     internal static Release ParseForChannel(string json, ReleaseChannel channel) {
+        channel = EffectiveChannel(channel);
         string expectedSlot = channel == ReleaseChannel.Debug ? "installer-debug" : "installer";
         Manifest manifest = new JavaScriptSerializer().Deserialize<Manifest>(json);
         if (manifest == null || manifest.slot != expectedSlot || manifest.files == null || manifest.files.Count == 0)
@@ -126,6 +135,7 @@ internal sealed class Release {
         return LatestForChannel(read, ReleaseChannel.Stable);
     }
     internal static Release LatestForChannel(Func<string,string> read, ReleaseChannel channel) {
+        channel = EffectiveChannel(channel);
         string cloud = channel == ReleaseChannel.Debug ? DebugCloudManifest : CloudManifest;
         string git = channel == ReleaseChannel.Debug ? DebugGitManifest : GitManifest;
         try { return ParseForChannel(read(cloud), channel); }

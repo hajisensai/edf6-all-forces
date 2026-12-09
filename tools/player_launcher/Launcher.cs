@@ -700,8 +700,11 @@ internal sealed class Launcher : Form {
 
         // 3. Channel Selector Cards
         DrawChannelCard(g, stableCardRect, ReleaseChannel.Stable,
-            "01", T("正式版", "STABLE"), T("稳定", "STABLE"),
-            T("稳定发布版本 · 推荐日常与联机游玩", "Verified release · Recommended for play"),
+            "01", T("正式版", "STABLE"),
+            Release.UnifyStableToDebug ? T("暂同测试版", "SYNCED") : T("稳定", "STABLE"),
+            Release.UnifyStableToDebug
+                ? T("当前暂与测试版为同一版本 · 随 push 自动更新", "Temporarily synced with Debug · Auto-updated on push")
+                : T("稳定发布版本 · 推荐日常与联机游玩", "Verified release · Recommended for play"),
             StableAccent, StableGreen, hoveredId == "stable");
 
         DrawChannelCard(g, debugCardRect, ReleaseChannel.Debug,
@@ -1170,8 +1173,15 @@ internal sealed class Launcher : Form {
                         ReleaseChannel savedCh = existingStore.SavedChannel();
                         Installation installed = existingStore.CurrentForChannel(savedCh);
                         if (installed != null) {
-                            existingStore.StartForChannel(installed, savedCh);
-                            return;
+                            bool hasUpdate = false;
+                            try {
+                                Release remote = Release.LatestForChannel(Release.ReadManifest, savedCh);
+                                if (remote != null && remote.IsUpdateFor(installed)) hasUpdate = true;
+                            } catch (Exception) { }
+                            if (!hasUpdate) {
+                                existingStore.StartForChannel(installed, savedCh);
+                                return;
+                            }
                         }
                     } catch (Exception) { }
                 }

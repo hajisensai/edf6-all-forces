@@ -98,7 +98,7 @@ internal sealed class InstallerStore {
         }
     }
     private string ActivePath(ReleaseChannel channel) {
-        return Path.Combine(root, channel == ReleaseChannel.Debug ? "active-debug.json" : "active.json");
+        return Path.Combine(root, Release.EffectiveChannel(channel) == ReleaseChannel.Debug ? "active-debug.json" : "active.json");
     }
     internal ReleaseChannel SavedChannel() {
         try {
@@ -217,7 +217,7 @@ internal sealed class InstallerStore {
             UseShellExecute = false, WorkingDirectory = folder
         };
         start.EnvironmentVariables["EDF6_SETUP_MANAGED"] = "1";
-        start.EnvironmentVariables["EDF6_SETUP_CHANNEL"] = channel == ReleaseChannel.Debug ? "debug" : "stable";
+        start.EnvironmentVariables["EDF6_SETUP_CHANNEL"] = Release.EffectiveChannel(channel) == ReleaseChannel.Debug ? "debug" : "stable";
         start.EnvironmentVariables["EDF6_SETUP_ROOT"] = root;
         string edf41 = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "edf41");
         if (String.IsNullOrEmpty(start.EnvironmentVariables["EDF41_ASSETS"]) && File.Exists(Path.Combine(edf41, "EDF41ASSETS.json")))
