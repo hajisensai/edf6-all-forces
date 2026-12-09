@@ -187,6 +187,7 @@ void GravityGunTick() noexcept{}
 void MapCommandQueueTick() noexcept{}   // crew.cpp's SharedFrameTick advances the map's queues (mapcmd.cpp, not linked here)
 void AuraTick() noexcept{}   // crew.cpp's SharedFrameTick applies the aura trucks (aura.cpp, not linked here)
 void FloatGunTick() noexcept{}
+void CombinedArmsTick() noexcept{}
 void KeyConfigTick() noexcept{}   // crew.cpp's FrameTick follows the game's key config (keyconfig.cpp, not linked here)
 void const * BoardingOnly(void) noexcept{unexpectedHook();return {};}
 void PlayerJetFrame(unsigned char *) noexcept{unexpectedHook();return;}
