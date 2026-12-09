@@ -372,13 +372,13 @@ internal sealed class InstallerStore {
     }
 
     internal Installation Install(Release release, Action<long,long> progress, Action assembling) {
-        return Install(release, release.CloudFile, release.GitZip, progress, assembling);
+        return InstallFrom(release, release.CloudFile, release.GitZip, progress, assembling);
     }
 
     // Builds the release in a new version folder, downloading only the chunks neither the cache nor an installed
     // folder holds. progress(done, total) counts the bytes that must be downloaded. Throws unless every file matches
     // the index; the caller activates the returned receipt.
-    internal Installation Install(Release release, string cloudUrl, string gitUrl, Action<long,long> progress, Action assembling) {
+    internal Installation InstallFrom(Release release, string cloudUrl, string gitUrl, Action<long,long> progress, Action assembling) {
         using (FileStream held = TryLock()) {
             if (held == null) throw new IOException("另一个安装器正在下载更新 / Another installer is downloading an update.");
             string cache = ChunkCache;
