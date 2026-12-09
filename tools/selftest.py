@@ -45,9 +45,6 @@ ROOT = os.path.normpath(os.path.join(HERE, '..'))
 # The installer's messages in Chinese whatever this machine's display language (pylib/i18n.py; CI's windows-latest is
 # English): the tests below compare its Chinese words. installer_speaks_english checks the English side.
 os.environ['EDF6_LANG'] = 'zh'
-# The installer's EDF6Coop.dll sync (installer.sync_edf6_coop) downloads from GitHub: never in a test, which would leave the
-# downloaded DLL behind in its fake game folder. tests/test_installer_ui.py checks the sync with a fake fetch.
-os.environ['EDF6_SKIP_COOP_SYNC'] = '1'
 # The tests' one store of the game-derived builds (pylib/derivedcache.py), the machine-wide folder ctest gives its tests: the workers
 # (fresh interpreters) built the same tracked vehicles from Root.cpk again, test after test. The installer never sets it.
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
@@ -16628,6 +16625,10 @@ def main(argv: list[str] | None = None) -> int:
     (pylib/checklock.py core, pylib/testpool.py: with a check or another selftest running, they share the cores test
     by test). The tests share no file outside their own temporary folders. Took ~21 min in one process (2026-10-25)."""
     argv = sys.argv[1:] if argv is None else argv
+    # The installer's EDF6Coop.dll sync (installer.sync_edf6_coop) downloads from GitHub: never in a test, which would leave
+    # the downloaded DLL behind in its fake game folder; the -j workers inherit it. Set here, not at import: tools/test_domains.py
+    # imports this module into check.py, whose ctest run (tests/test_installer_ui.py checks the sync with a fake fetch) must not see it.
+    os.environ['EDF6_SKIP_COOP_SYNC'] = '1'
     import checklock   # idle priority and off the game's cores (gentle), the machine's core slots (pylib/checklock.py)
     import heartbeat   # a line every few minutes for whoever watches the run (pylib/heartbeat.py): a test can be silent for long
     checklock.gentle()   # started by a check: its job holds this process already
