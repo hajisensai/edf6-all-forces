@@ -1350,6 +1350,8 @@ def check(root: str) -> bool:
     current = {CONFIG, PACKS_FILE, *TEXTS.values(), ACHIEVEMENT, *(f for p in PACKS if enabled(root) for f in p.files()),
                *(RANGE.files() if range_installed(root) else ()),
                *(f for f in files if manifest.get('edf41') and managed(f) and f not in FILES and f != mushroom_mission.SCRIPT)}
+    if range_installed(root):   # the combined-arms row is the range's own (range_rows): its files come with it
+        current |= {combined_arms_mission.SCRIPT, combined_arms_mission.POINTS}
     if range_installed(root) and mushroom_mission.KEY in (installed_keys(root, RANGE.list, manifest) or []):
         current.add(mushroom_mission.SCRIPT)
 

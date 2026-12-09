@@ -30,6 +30,9 @@ const T = {
     heroCta: '立即安装全军出击', heroUpdateCta: '更新 / 修复安装',
     heroHintInstalled: 'Steam 直接启动 = 原版 / 原有 Mod；点左侧绿色按钮 = 启动全军出击。',
     heroHintNew: '安装前请先关闭游戏；安装完成后即可直接从此处启动全军出击。',
+    launchUpdateCta: '更新并启动全军出击',
+    heroHintStale: '游戏里装的还是旧版本：本安装器的新内容还没装进游戏。点左侧绿色按钮会先安装这一版，装好后自动启动。',
+    staleAfterInstall: '安装结束了，但游戏里的插件仍不是本安装器这一版，没有启动游戏：看上面的输出。',
     launchCloseBlocked: '全军出击正在运行中，请先退出游戏（退出后启动器会自动还原原版目录，再关闭窗口）。',
     checkTitle: '检查安装状态', checkDesc: '只读核对插件与文件完整性，游戏运行中也可随时检查。', checkBtn: '运行检查',
     fbCardTitle: '反馈问题 / 上传日志', fbCardDesc: '遇到崩溃或异常？自动打包运行日志并可附带截图提交。', fbCardBtn: '前往反馈',
@@ -72,6 +75,9 @@ const T = {
     heroCta: 'Install All Forces', heroUpdateCta: 'Update / Repair',
     heroHintInstalled: 'Steam launch = Vanilla / your other mods; green button = Launch All Forces.',
     heroHintNew: 'Close EDF6 before installing; once installed you can launch All Forces right from here.',
+    launchUpdateCta: 'Update & Launch All Forces',
+    heroHintStale: "The game still has an older build installed: this installer's content is not in the game yet. The green button installs this build first, then launches.",
+    staleAfterInstall: "The install ended, but the game's plugins are still not this installer's build, so the game was not launched: see the output above.",
     launchCloseBlocked: 'All Forces is currently running. Exit the game first so your original Mods folder is restored cleanly.',
     checkTitle: 'Check installation', checkDesc: 'Read-only integrity check of plugins and assets. Safe while the game is running.', checkBtn: 'Run check',
     fbCardTitle: 'Report a problem', fbCardDesc: 'Hit a crash or bug? Automatically bundles logs and optional screenshots.', fbCardBtn: 'Open feedback',
@@ -162,6 +168,7 @@ let launchPollTimer = null;
 
 function syncHeroActions() {
   const installed = Boolean(info.af_installed);
+  const stale = installed && Boolean(info.af_stale);
   const busy = running || downloadingUpdate || launchState !== 'idle';
   show('act-launch', installed);
   const launchBtn = $('act-launch');
@@ -173,11 +180,12 @@ function syncHeroActions() {
     running: L.launchRunning,
     restoring: L.launchRestoring,
   };
-  launchBtn.textContent = labels[launchState] || L.launchCta;
+  if (stale) labels.idle = L.launchUpdateCta;
+  launchBtn.textContent = labels[launchState] || labels.idle;
   launchBtn.disabled = busy || !info.game;
   installBtn.textContent = installed ? L.heroUpdateCta : L.heroCta;
   installBtn.className = installed ? 'ghost hero-cta' : 'primary hero-cta';
-  $('hero-hint').textContent = installed ? L.heroHintInstalled : L.heroHintNew;
+  $('hero-hint').textContent = stale ? L.heroHintStale : installed ? L.heroHintInstalled : L.heroHintNew;
   setActionButtonsDisabled(busy);
   $('pick-game').disabled = busy;
 }
@@ -414,7 +422,13 @@ async function poll() {
   setRunning(false);
   banner('');
   $('task-led').className = r.code === 0 ? 'task-led done' : 'task-led err';
-  refreshInfo();
+  const thenLaunch = launchAfterInstall;
+  launchAfterInstall = false;
+  await refreshInfo();
+  if (thenLaunch && r.code === 0) {
+    if (info.af_stale) banner(L.staleAfterInstall);
+    else { show('task', false); show('home', true); await launchAllForces(); }
+  }
 }
 
 async function refreshInfo() {
@@ -439,15 +453,29 @@ async function pollLaunch() {
   }
 }
 
+// The installed build is not this installer's (the launcher downloaded a new one, nobody installed it): install
+// first, then launch once the backend sees this build in the game (poll).
+let launchAfterInstall = false;
+
 $('act-launch').addEventListener('click', async () => {
   if (running || downloadingUpdate || launchState !== 'idle') return;
+  if (info.af_stale) {
+    launchAfterInstall = true;
+    await startTask('install');
+    if (!running) launchAfterInstall = false;
+    return;
+  }
+  await launchAllForces();
+});
+
+async function launchAllForces() {
   banner('');
   const r = await api().launch_allforces();
   if (r && r.error) { banner(r.error); return; }
   launchState = (r && r.state) || 'mounting';
   syncHeroActions();
   pollLaunch();
-});
+}
 
 for (const btn of document.querySelectorAll('[data-mode]')) {
   btn.addEventListener('click', () => startTask(btn.dataset.mode));
