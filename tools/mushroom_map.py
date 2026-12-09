@@ -116,9 +116,24 @@ def build(game, model_root):
         files[file] = hashlib.sha256(data).hexdigest()
 
     tmpl = bigmap.Marc.parse(read(map_build.TEMPLATE_MAC)).get('map.mapb')
-    save('MAC', city_overlay.mac(read(f'{donor}.MAC'), sc, map_import._template_sgo(bigmap.MapB(tmpl))))
-    save('MAD', city_overlay.mad(read(f'{donor}.MAD'), sc))
+    mac_bytes = city_overlay.mac(read(f'{donor}.MAC'), sc, map_import._template_sgo(bigmap.MapB(tmpl)))
+    mad_bytes = city_overlay.mad(read(f'{donor}.MAD'), sc)
+    save('MAC', mac_bytes)
+    save('MAD', mad_bytes)
     save('RAB', city_overlay.rab(read(f'{donor}.RAB'), scenery_rab(sc)))
+    import edf6native
+    import import_navmesh
+    import nvmd
+    if edf6native.lib() is not None:
+        for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
+            tpl = read(f'{donor}.{suffix}.HKT')
+            nav = import_navmesh.bake_map(mac_bytes, mad_bytes, large=large)
+            hkt_blob = import_navmesh.hkt(tpl, nav)
+            nvmd_blob = nvmd.sections(len(nav.sections))
+            import_navmesh.verify(hkt_blob)
+            nvmd.validate(nvmd_blob, expected_sections=len(nav.sections))
+            save(f'{suffix}.HKT', hkt_blob)
+            save(f'{suffix}.NVMD', nvmd_blob)
     points = f'{NAME}.MISSION.RMPA'
     (out / points).write_bytes(map_import.mission_rmpa(sc))
     entry = {'donor': donor, 'weathers': sc.spec.weathers, 'label': sc.spec.label,

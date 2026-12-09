@@ -980,16 +980,27 @@ def build_files(sc: Scene, read: Callable[[str], bytes], say: Callable[[str], No
             f'{name}.RAB': rab(sc, flat[0].stored, say),
             fmb_file(sc.spec): fmb(sc, read(sk_map.DONOR_FMB)),
             f'{name}.MAPINFO.JSON': mapinfo(sc)}
+    import edf6native
+    use_3d = edf6native.lib() is not None
     for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
         template_name = f'{sc.spec.donor}.{suffix}.HKT'
         try:
             template = read(template_name)
         except KeyError:
             raise ImportError_(f'原版地图没有导航模板 {template_name}') from None
-        mesh = import_navmesh.geometry(sc, large)
+        if use_3d:
+            mesh = import_navmesh.bake_scene(sc, large)
+            n_sec = len(mesh.sections)
+            n_faces = mesh.total_faces
+            n_clusters = mesh.total_clusters
+        else:
+            mesh = import_navmesh.geometry(sc, large)
+            n_sec = 1
+            n_faces = len(mesh.faces)
+            n_clusters = len(mesh.centres)
         files[f'{name}.{suffix}.HKT'] = import_navmesh.hkt(template, mesh)
-        files[f'{name}.{suffix}.NVMD'] = nvmd.one_section()
-        say(f'  {suffix}: {len(mesh.faces)} 个可通行面、{len(mesh.centres)} 个寻路分区')
+        files[f'{name}.{suffix}.NVMD'] = nvmd.sections(n_sec)
+        say(f'  {suffix}: {n_sec} 个区块、{n_faces} 个可通行面、{n_clusters} 个寻路分区')
     return files
 
 

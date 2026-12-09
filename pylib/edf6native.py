@@ -47,6 +47,8 @@ _PROTOTYPES = {
                                               ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int64, ctypes.c_double, ctypes.c_double,
                                               ctypes.c_double, ctypes.c_double, ctypes.c_void_p, ctypes.c_int64)),
     'edf6_png_unfilter': (ctypes.c_int, (ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p)),
+    'edf6_navbake_tiles': (ctypes.c_void_p, (ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p, ctypes.c_int32, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t))),
+    'edf6_navbake_free': (None, (ctypes.c_void_p,)),
 }
 
 

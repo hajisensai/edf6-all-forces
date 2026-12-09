@@ -155,7 +155,12 @@ CreatePlayer("player");                 // SPAWN_player
 - `COL_` 子节点的碰撞跟着所属节点一起算指纹：副本的碰撞形状一样才合并。
 - `<name>.MAPINFO.JSON` 的 `models` 每项多一个 `instances`（摆件数）。
 
-普通和大体型原版敌人通过各自的导航文件选路。生成器在地形格上检查坡度（最大 45°）、障碍物碰撞和边界，分别预留 0.5 米/2.5 米水平余量与 2 米/5 米净空。它处理带旋转的摆件和独立 `COL_` 碰撞，桥下有足够净空时可通行。导航当前覆盖地形格的单层可行走表面，建筑屋顶和多层平台需要另行建模。插件控制的士兵继续使用碰撞射线寻路。
+普通和大体型原版敌人通过各自的导航文件选路。构建地图时（`map_import.py`、`make_xm_maps.py`、`mushroom_map.py`、`make_bigmap.py`）会自动调用内置的 3D Recast 分块烘焙器（`native/navbake.cpp` → `edf6cmpl.dll`），直接从世界空间完整碰撞三角网格生成多区块 Havok NavMesh：
 
-HKT 使用一个 `NavMesh0/Graph0` 分区，每个面的反向边、聚类连接和 AABB 树在构建后读回核对。大图会在通行区域内合并地形格，合并面与原高度的容差为 0.25 米。间隙缓存由引擎按当前地图和角色体型计算（EDF.dll `0xB872A9` 初始化，`0xB872C9` 检查预计算缓存）。NVMD 使用 EDF6 的 DMVN 0x130 面状态表和分区编号 0。
+- 自动支持**多层室内、楼梯、可通行桥面、桥下通行**以及**整体放大 / 超大尺寸地图**。
+- 按角色真实世界尺寸分别预留 0.5 米 / 2.5 米半径、2 米 / 5 米净空、0.6 米 / 1.0 米最大爬阶高度与最大 45° 坡度。
+- HKT 按 Tile 输出多组 `NavMeshK/GraphK` 凸多边形区块，自动劈分跨块 T-junction 并写入共享 `hkaiStreamingSet`（`meshConnections` + `a/bConnectionAabbs` + `graphConnections`），彻底解除单区 32,768 面限制；NVMD 同步写入对应的多区 `section_ids`（`0..N-1`）。
+- 每个区块的闭环边、互逆内边、聚类图、6 字节压缩 BVH 与跨区连接在构建后都会经 `import_navmesh.verify()` 和 `nvmd.validate()` 读回校验。
+- 需要独立重烘焙已有 `.MAC/.MAD` 或任意 `.OBJ`（含缩放参数 `--scale` 和 `--export-obj` 预览）时，可直接运行 `python tools/bake_navmesh.py`。
+- 未编译 `edf6cmpl.dll` 的纯 Python 环境下，`map_import.py` 回退到旧版单区高度场生成器。
 

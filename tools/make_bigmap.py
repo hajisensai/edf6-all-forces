@@ -232,15 +232,40 @@ def set_big_world(root: str, value: float) -> str:
     return path
 
 
-def build(root: str, radius: int = 1) -> tuple[bytes, dict[str, bytes]]:
-    """Everything the map is, in memory (nothing written): the MAC and the seamless pieces."""
-    return build_map(root, radius), build_seams(root)[0]
+def build_navmesh(root: str, mac_bytes: bytes, mad_bytes: bytes) -> dict[str, bytes]:
+    """Bake multi-section 3D Havok NavMesh (.HKT + .NVMD) covering the expanded bigmap."""
+    import import_navmesh
+    import nvmd
+
+    out: dict[str, bytes] = {}
+    for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
+        tpl = stock_file(root, f'IG_HEIGEN601.{suffix}.HKT')
+        nav = import_navmesh.bake_map(mac_bytes, mad_bytes, large=large)
+        hkt_blob = import_navmesh.hkt(tpl, nav)
+        nvmd_blob = nvmd.sections(len(nav.sections))
+        import_navmesh.verify(hkt_blob)
+        nvmd.validate(nvmd_blob, expected_sections=len(nav.sections))
+        out[f'IG_HEIGEN601.{suffix}.HKT'] = hkt_blob
+        out[f'IG_HEIGEN601.{suffix}.NVMD'] = nvmd_blob
+        print(f'  大地图 {suffix}: {len(nav.sections)} 个区块、{nav.total_faces} 个可通行面', flush=True)
+    return out
 
 
-def install(root: str, radius: int = 1, built: tuple[bytes, dict[str, bytes]] | None = None) -> list[str]:
+def build(root: str, radius: int = 1, *, with_navmesh: bool = True) -> tuple[bytes, dict[str, bytes]]:
+    """Everything the map is, in memory (nothing written): the MAC, seamless pieces, and baked navmesh."""
+    import edf6native
+    mac_bytes = build_map(root, radius)
+    files = build_seams(root)[0]
+    if with_navmesh and edf6native.lib() is not None:
+        files.update(build_navmesh(root, mac_bytes, files[COLLISION_FILE]))
+    return mac_bytes, files
+
+
+def install(root: str, radius: int = 1, built: tuple[bytes, dict[str, bytes]] | None = None,
+            *, with_navmesh: bool = True) -> list[str]:
     """Writes the map (`built`: made earlier by build, so the installer writes only once all it makes is made) and
     sets BigWorld in the plugin's ini (installed by then)."""
-    data, files = built or build(root, radius)
+    data, files = built or build(root, radius, with_navmesh=with_navmesh)
     led = ledger.Ledger(root)
     paths = []
     led.put(OWNER, f'MAP/{MAP_FILE}', data, written=paths)
@@ -278,7 +303,8 @@ def main(argv: list[str]) -> int:
             print('保留（已被别人改过）', path)
         print('BigWorld=0')
         return 0
-    for path in install(root, radius):
+    with_navmesh = '--no-navmesh' not in argv
+    for path in install(root, radius, with_navmesh=with_navmesh):
         print('写入', path)
     print(f'{2 * radius + 1} x {2 * radius + 1} 块，物理世界 ±{world_half(radius):.0f} m（BigWorld）')
     return 0

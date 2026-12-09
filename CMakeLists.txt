@@ -291,12 +291,32 @@ foreach(_wav ${_wt_wavs})
   configure_file("${_wav}" "${CMAKE_BINARY_DIR}/Mods/Plugins/EDF6VehicleCrew_wt/${_wav_name}" COPYONLY)
 endforeach()
 
+# Recast (third_party/recastnavigation/Recast): 3D voxelization & polygonization for tiled Havok NavMesh baking.
+add_library(recast STATIC
+  third_party/recastnavigation/Recast/Source/Recast.cpp
+  third_party/recastnavigation/Recast/Source/RecastAlloc.cpp
+  third_party/recastnavigation/Recast/Source/RecastArea.cpp
+  third_party/recastnavigation/Recast/Source/RecastAssert.cpp
+  third_party/recastnavigation/Recast/Source/RecastContour.cpp
+  third_party/recastnavigation/Recast/Source/RecastFilter.cpp
+  third_party/recastnavigation/Recast/Source/RecastLayers.cpp
+  third_party/recastnavigation/Recast/Source/RecastMesh.cpp
+  third_party/recastnavigation/Recast/Source/RecastMeshDetail.cpp
+  third_party/recastnavigation/Recast/Source/RecastRasterization.cpp
+  third_party/recastnavigation/Recast/Source/RecastRegion.cpp
+)
+target_include_directories(recast PUBLIC third_party/recastnavigation/Recast/Include)
+if(MSVC)
+  target_compile_options(recast PRIVATE /W0 /utf-8)
+endif()
+
 # The installer's native helpers (native/*.cpp: the CMPL codec, CRILAYLA, the SK maps' greedy LZSS and collision trees,
-# the texture encoders, PNG's scanline filters):
+# the texture encoders, PNG's scanline filters, 3D Recast NavMesh baker):
 # pylib/edf6native.py loads them with ctypes, tools/build_release.py bundles the DLL. Each is a port of a Python
 # reference that stays the fallback (tests/test_native_*.py: the same bytes).
 # MODULE, not SHARED: nothing links it, and SHARED libraries are the game's plugins (selftest pack_ships_every_plugin).
-add_library(edf6cmpl MODULE native/cmpl.cpp native/crilayla.cpp native/lzss_greedy.cpp native/aabb_tree.cpp native/dxt1.cpp native/bc7.cpp native/png.cpp native/underlay.cpp)
+add_library(edf6cmpl MODULE native/cmpl.cpp native/crilayla.cpp native/lzss_greedy.cpp native/aabb_tree.cpp native/dxt1.cpp native/bc7.cpp native/png.cpp native/underlay.cpp native/navbake.cpp)
+target_link_libraries(edf6cmpl PRIVATE recast)
 target_compile_options(edf6cmpl PRIVATE /W4 /WX /utf-8 /permissive-)
 set_target_properties(edf6cmpl PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pylib")
 
@@ -3329,6 +3349,7 @@ add_test(NAME terrain_check COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}
 # glTF + map.json -> a new map (tools/map_import.py, docs/map-import.md): a glTF made in the test, the whole build with the game.
 add_test(NAME map_import COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_map_import.py")
 add_test(NAME nvmd COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_nvmd.py")
+add_test(NAME navmesh_3d COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_navmesh_3d.py")
 add_test(NAME city_overlay COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_city_overlay.py")
 add_test(NAME mushroom_rig COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_mushroom_rig.py")
 # Every map's terrain destruction data (tools/make_destruct_data.py, docs/destruct-format.md): a synthetic map.
