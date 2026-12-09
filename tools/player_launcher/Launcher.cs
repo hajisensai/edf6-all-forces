@@ -297,7 +297,7 @@ internal sealed class Launcher : Form {
                 case LauncherState.Downloading:
                     return T("正在下载…", "DOWNLOADING…");
                 case LauncherState.Extracting:
-                    return T("正在解压…", "EXTRACTING…");
+                    return T("正在组装…", "ASSEMBLING…");
                 case LauncherState.ReadyToLaunch:
                 case LauncherState.OfflineReady:
                     return T("启动安装器", "LAUNCH SETUP");
@@ -353,15 +353,15 @@ internal sealed class Launcher : Form {
                         statusText = targetChannel == ReleaseChannel.Debug
                             ? T("测试版就绪，可下载最新构建。", "Debug channel ready. Download the latest push build.")
                             : T("正式版就绪，可下载并打开安装器。", "Stable release ready to download and launch.");
-                        detailText = String.Format(T("安装包大小 {0:N1} MiB · 12 线程分片校验下载",
-                            "Package {0:N1} MiB · 12-stream SHA-256 verified transfer"), remote.Size / 1048576.0);
+                        detailText = String.Format(T("完整包 {0:N1} MiB · 12 线程分块下载，逐块 SHA-256 校验",
+                            "Full package {0:N1} MiB · 12-stream chunked transfer, SHA-256 per chunk"), remote.Size / 1048576.0);
                     } else if (remote.IsUpdateFor(installed)) {
                         state = LauncherState.UpdateAvailable;
                         statusText = targetChannel == ReleaseChannel.Debug
                             ? T("测试版有新构建，建议立即更新。", "New main push build detected. Update recommended.")
                             : T("发现新的正式版，可一键更新并启动。", "A newer stable release is available.");
-                        detailText = String.Format(T("更新包大小 {0:N1} MiB · 也可跳过更新启动本地版",
-                            "Update size {0:N1} MiB · Or launch your local version"), remote.Size / 1048576.0);
+                        detailText = T("只下载与本地版本不同的部分 · 也可跳过更新启动本地版",
+                            "Downloads only what changed since your local version · Or launch it as is");
                     } else {
                         state = LauncherState.ReadyToLaunch;
                         statusText = targetChannel == ReleaseChannel.Debug
@@ -434,34 +434,44 @@ internal sealed class Launcher : Form {
         lock (stateLock) {
             state = LauncherState.Downloading;
             downloadedBytes = 0;
-            totalBytes = release.Size;
-            statusText = T("正在 12 线程分片下载并校验 SHA-256…", "Downloading verified segments (12 streams)…");
-            detailText = String.Format("{0} ({1:N1} MiB)", release.VersionText, release.Size / 1048576.0);
+            totalBytes = 0;
+            statusText = T("正在比对本地文件，只下载变化的部分…", "Comparing local files; downloading only what changed…");
+            detailText = release.VersionText;
         }
         Invalidate();
 
         ThreadPool.QueueUserWorkItem(delegate {
             try {
-                Installation next = activeStore.Install(release, delegate(long done, long total) {
-                    lock (stateLock) {
-                        downloadedBytes = Math.Max(done, downloadedBytes);
-                        totalBytes = total;
-                    }
-                }, delegate {
-                    lock (stateLock) {
-                        state = LauncherState.Extracting;
-                        statusText = T("校验通过，正在解压安装器与模型资产…", "Verified. Extracting installer and assets…");
-                    }
-                });
-                Environment.SetEnvironmentVariable("EDF6_SETUP_LANG", zh ? "zh" : "en");
-                activeStore.StartForChannel(next, targetChannel);
-                try { activeStore.ActivateForChannel(next, targetChannel); }
-                catch (IOException) { }
+                // One hold of the download lock from install to cleanup: no other updater's cleanup may run while
+                // the new folder exists but is not yet active.
+                using (activeStore.LockDownloads()) {
+                    Installation next = activeStore.Install(release, delegate(long done, long total) {
+                        lock (stateLock) {
+                            downloadedBytes = Math.Max(done, downloadedBytes);
+                            totalBytes = total;
+                            detailText = String.Format(T("{0} · 需下载 {1:N1} MiB（完整包 {2:N1} MiB）",
+                                "{0} · {1:N1} MiB to download (full package {2:N1} MiB)"),
+                                release.VersionText, total / 1048576.0, release.Size / 1048576.0);
+                        }
+                    }, delegate {
+                        lock (stateLock) {
+                            state = LauncherState.Extracting;
+                            statusText = T("下载完成，正在组装并逐个校验本地文件…", "Downloaded. Assembling and verifying local files…");
+                        }
+                    });
+                    Environment.SetEnvironmentVariable("EDF6_SETUP_LANG", zh ? "zh" : "en");
+                    activeStore.StartForChannel(next, targetChannel);
+                    bool activated = false;
+                    try { activeStore.ActivateForChannel(next, targetChannel); activated = true; }
+                    catch (IOException) { }
+                    // Old version folders go once the new one is active; one still in use stays for next time.
+                    if (activated) activeStore.Prune();
+                }
                 SafeClose();
             } catch (Exception ex) {
                 lock (stateLock) {
                     state = LauncherState.ActionError;
-                    statusText = T("下载或解压失败，重新点击可断点续传。", "Transfer failed. Retry will resume verified segments.");
+                    statusText = T("下载或校验失败，重新点击可断点续传。", "Transfer failed. Retry will resume verified chunks.");
                     detailText = ex.GetBaseException().Message;
                 }
                 SafeInvalidate();
@@ -1018,7 +1028,8 @@ internal sealed class Launcher : Form {
         using (var bg = new SolidBrush(BgWell)) g.FillRectangle(bg, barRect);
         using (var bp = new Pen(BorderDim, 1f)) g.DrawRectangle(bp, barRect);
 
-        bool indeterminate = (snapState == LauncherState.Checking || snapState == LauncherState.Extracting);
+        bool indeterminate = (snapState == LauncherState.Checking || snapState == LauncherState.Extracting ||
+                              (snapState == LauncherState.Downloading && total <= 0));
         double ratio = 0.0;
         if (snapState == LauncherState.Downloading && total > 0) {
             ratio = Math.Max(0.0, Math.Min(1.0, (double)done / total));
@@ -1033,7 +1044,9 @@ internal sealed class Launcher : Form {
             rightLabel = String.Format("{0:0.0}%   {1:N1} / {2:N1} MiB",
                 ratio * 100.0, done / 1048576.0, total / 1048576.0);
         } else if (snapState == LauncherState.Extracting) {
-            rightLabel = T("解压校验中…", "EXTRACTING…");
+            rightLabel = T("组装校验中…", "ASSEMBLING…");
+        } else if (snapState == LauncherState.Downloading) {
+            rightLabel = T("比对本地文件…", "COMPARING LOCAL FILES…");
         } else if (snapState == LauncherState.Checking) {
             rightLabel = T("同步清单中…", "SYNCING MANIFEST…");
         } else if (snapState == LauncherState.ReadyToLaunch || snapState == LauncherState.OfflineReady) {

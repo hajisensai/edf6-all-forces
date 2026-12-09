@@ -259,6 +259,7 @@ export async function putSharePart(request, env, url) {
 }
 
 // POST /api/share/publish {slot, version, notes, files: [{name, size_bytes, sha256, parts: [{name, offset, length, sha256}]}]}:
+// (installer slots also index: {offset, size, sha256}, the file index inside files[0], copied into the manifest)
 // checks each file's parts end to end and against what R2 holds (files[k] under <version>/<k>/), then switches the
 // slot's latest.json to the version, all its files at once.
 export async function publishShare(request, env) {
@@ -296,7 +297,9 @@ export async function publishShare(request, env) {
     files.push({ ...file, part_base_urls: [`/${dir}/${version}/${k}`], url: `/${dir}/${version}/${k}/file` });
   }
 
-  const manifest = { slot, version, notes: String(m.notes || '').slice(0, 20000), published_at: Date.now(), files };
+  const installer = slot === 'installer' || slot === 'installer-debug';
+  const index = installer ? checkIndex(m.index, files[0].size_bytes) : undefined;
+  const manifest = { slot, version, notes: String(m.notes || '').slice(0, 20000), published_at: Date.now(), ...(index ? { index } : {}), files };
   let removed;
   if (slot === 'installer') {
     removed = await publishInstaller(env, dir, manifest);
@@ -335,7 +338,8 @@ async function publishInstaller(env, dir, manifest) {
         const saved = await env.FILES.get(versionKey);
         if (!saved) throw new HttpError(409, 'installer release was superseded');
         stable = await new Response(saved.body).json();
-        if (JSON.stringify(stable.files) !== JSON.stringify(manifest.files)) {
+        if (JSON.stringify(stable.files) !== JSON.stringify(manifest.files) ||
+            JSON.stringify(stable.index) !== JSON.stringify(manifest.index)) {
           throw new HttpError(409, 'this installer version already has different release files');
         }
       }
@@ -378,6 +382,18 @@ async function publishInstallerDebug(env, dir, manifest) {
     return pruneShare(env, dir, (v) => DEBUG_RELEASE.test(v) && !keep.has(v));
   }
   throw new HttpError(409, 'another debug build was published concurrently; retry');
+}
+
+// The installer ZIP's file index (pylib/release_index.py): where its last, stored member `.edf6-index.json` lies in
+// files[0]. Launchers fetch it as a byte range first and then download only the chunks they do not already hold.
+const INDEX_MAX = 4 << 20;
+function checkIndex(index, zipSize) {
+  const { offset, size, sha256 } = index && typeof index === 'object' ? index : {};
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(size) || size <= 0 || size > INDEX_MAX ||
+      offset + size > zipSize || !HEX64.test(String(sha256))) {
+    throw new HttpError(400, 'installer publish requires index {offset, size, sha256} inside files[0]');
+  }
+  return { offset, size, sha256 };
 }
 
 // One file of a publish: its name, size, whole SHA-256 (the uploader's: the Worker's CPU budget cannot hash GBs) and

@@ -1326,7 +1326,8 @@ def _share_part(hub: Hub, q: str, data: bytes, tries: int = 30) -> dict:
     raise AssertionError('unreachable')
 
 
-def _share(hub: Hub, zpaths: list[str], slot: str, version: str, notes: str, part_size: int = SHARE_PART) -> dict:
+def _share(hub: Hub, zpaths: list[str], slot: str, version: str, notes: str, part_size: int = SHARE_PART,
+           index: dict | None = None) -> dict:
     """A share package to its slot (main: the main package, models: the model pack) on the public page /download, as one
     version of one or more files in the given order (the model pack's ...-1of2.zip, ...-2of2.zip: models-required.json's
     model_packs; the page tells players to download them all and extract them into the same folder). Each file is cut
@@ -1365,7 +1366,10 @@ def _share(hub: Hub, zpaths: list[str], slot: str, version: str, notes: str, par
                 print(f"  {part['name']}: {(at + len(data)) >> 20}/{size >> 20} MB"
                       f"{' (already there)' if done.get('existed') else ''}", flush=True)
         files.append({'name': name, 'size_bytes': size, 'sha256': whole.hexdigest(), 'parts': parts})
-    out = hub.post_json('/api/share/publish', {'slot': slot, 'version': version, 'notes': notes, 'files': files})
+    publish = {'slot': slot, 'version': version, 'notes': notes, 'files': files}
+    if index is not None:  # the installer slots: the ZIP's file index (pylib/release_index.locate)
+        publish['index'] = index
+    out = hub.post_json('/api/share/publish', publish)
     print(json.dumps(out, ensure_ascii=False))
     print(f'下载页：{hub.site}/download')
     return out
@@ -1643,7 +1647,8 @@ def main(argv: list[str]) -> int:
     sub.add_parser('review-results', help='scores and comments from /rate.html')
     p = sub.add_parser('share', help='a share package to the public download page /download')
     p.add_argument('zip', nargs='+', help='the files of this version, in order (the model pack: every part)')
-    p.add_argument('--slot', required=True, choices=('models', 'installer'), help='model pack (pinned by release CI) or stable installer')
+    # The installer slots need the ZIP's file index (pylib/release_index.py): tools/mirror_installer.py publishes them.
+    p.add_argument('--slot', required=True, choices=('models',), help='model pack (pinned by release CI)')
     p.add_argument('--version', default='', help='default (one zip only): the zip name ([A-Za-z0-9._-] only)')
     p.add_argument('--notes', default='')
     p.add_argument('--part-mb', type=int, default=SHARE_PART >> 20,

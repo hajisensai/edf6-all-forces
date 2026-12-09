@@ -8,8 +8,19 @@ import tempfile
 import types
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import mirror_installer as mirror
+import release_index
+
+
+def release_zip(path: Path) -> int:
+    """A stored release ZIP with its file index as the last member, as tools/build_release.py writes it."""
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_STORED) as z:
+        z.writestr('EDF6VehicleCrew安装器.exe', bytes(range(256)) * 3)
+        z.writestr('models/a.txt', b'model')
+    release_index.append(path)
+    return path.stat().st_size
 
 
 class StableMirrorTest(unittest.TestCase):
@@ -22,11 +33,11 @@ class StableMirrorTest(unittest.TestCase):
         self.root = Path(scratch.name)
         self.zip = self.root / 'EDF6VehicleCrew-2.10.3.zip'
         self.exe = self.root / mirror.SETUP
-        self.zip.write_bytes(bytes(range(69)))
+        self.size = release_zip(self.zip)
         self.exe.write_bytes(b'MZ exe')
         self.out = self.root / 'assets'
         self.hub = types.SimpleNamespace(site='https://edf6.test')
-        self.enterContext(patch.object(mirror.testhub, 'SHARE_PART', 16))
+        self.enterContext(patch.object(mirror.testhub, 'SHARE_PART', 256))
 
     def prepare(self):
         mirror.prepare(self.tag, self.zip, self.exe, self.out)
@@ -40,23 +51,24 @@ class StableMirrorTest(unittest.TestCase):
         shutil.copyfile(self.out / args[7], Path(args[-1], args[7]))
 
     def test_sidecar_and_mirror_for_small_and_multipart_github_assets(self):
-        for limit in (1000, 69):
+        for limit in (1 << 20, self.size):
             with self.subTest(limit=limit), patch.object(mirror, 'ASSET_LIMIT', limit):
                 release = self.prepare()
                 manifest = json.loads((self.out / mirror.SIDECAR).read_bytes())
                 parts = manifest['files'][0]['parts']
-                self.assertEqual([p['offset'] for p in parts], [0, 16, 32, 48, 64])
+                self.assertEqual([p['offset'] for p in parts], list(range(0, self.size, 256)))
+                self.assertEqual(manifest['index'], release_index.locate(self.zip))
                 for p in parts:
                     data = self.zip.read_bytes()[p['offset']:p['offset'] + p['length']]
                     self.assertEqual(p['sha256'], hashlib.sha256(data).hexdigest())
-                    if limit == 69:
+                    if limit == self.size:
                         self.assertEqual((self.out / f"{self.zip.name}.{p['name']}").read_bytes(), data)
-                self.assertEqual((self.out / self.zip.name).exists(), limit > 69)
+                self.assertEqual((self.out / self.zip.name).exists(), limit > self.size)
                 uploads, checks = [], []
 
-                def upload(client, paths, slot, version, notes, part_size):
+                def upload(client, paths, slot, version, notes, part_size, index):
                     self.assertIs(client, self.hub)
-                    self.assertEqual((slot, version, part_size), ('installer', self.version, 16))
+                    self.assertEqual((slot, version, part_size, index), ('installer', self.version, 256, manifest['index']))
                     self.assertEqual([Path(p).read_bytes() for p in paths], [self.zip.read_bytes(), self.exe.read_bytes()])
                     uploads.append(version)
                     if len(uploads) == 1:
@@ -68,7 +80,7 @@ class StableMirrorTest(unittest.TestCase):
                     checks.append((request.get_method(), request.full_url))
                     if request.get_method() == 'GET':
                         return io.BytesIO(json.dumps(manifest).encode())
-                    size = 6 if request.full_url.endswith('installer.exe') else 69
+                    size = 6 if request.full_url.endswith('installer.exe') else self.size
                     response = io.BytesIO()
                     response.headers = {'Content-Length': str(size)}
                     return response
@@ -111,26 +123,28 @@ class StableMirrorTest(unittest.TestCase):
     def test_prepare_and_publish_debug_channel(self):
         debug_ver = '2.10.3-build.914b5e4'
         debug_zip = self.root / f'EDF6VehicleCrew-{debug_ver}.zip'
-        debug_zip.write_bytes(bytes(range(69)))
+        release_zip(debug_zip)
         manifest = mirror.prepare_debug(debug_ver, debug_zip, self.exe, self.out)
         self.assertEqual(manifest['slot'], 'installer-debug')
         self.assertEqual(manifest['version'], debug_ver)
         self.assertEqual(manifest['files'][0]['url'], f'/share/installer-debug/{debug_ver}/0/file')
+        self.assertEqual(manifest['index'], release_index.locate(debug_zip))
         self.assertEqual(json.loads((self.out / mirror.SIDECAR).read_bytes()), manifest)
         for bad in ('2.10.3', 'v2.10.3-build.914b5e4', '2.10.3-build.123', 'nightly'):
             with self.assertRaises(ValueError):
                 mirror.debug_version_of(bad)
         checks = []
 
-        def upload(client, paths, slot, version, notes, part_size):
-            self.assertEqual((slot, version, notes, part_size), ('installer-debug', debug_ver, 'push msg', 16))
+        def upload(client, paths, slot, version, notes, part_size, index):
+            self.assertEqual((slot, version, notes, part_size, index),
+                             ('installer-debug', debug_ver, 'push msg', 256, manifest['index']))
             self.assertEqual([Path(p).read_bytes() for p in paths], [debug_zip.read_bytes(), self.exe.read_bytes()])
 
         def anonymous(request, timeout):
             checks.append((request.get_method(), request.full_url))
             if request.get_method() == 'GET':
                 return io.BytesIO(json.dumps(manifest).encode())
-            size = 6 if request.full_url.endswith('installer-debug.exe') else 69
+            size = 6 if request.full_url.endswith('installer-debug.exe') else self.size
             response = io.BytesIO()
             response.headers = {'Content-Length': str(size)}
             return response
@@ -142,6 +156,37 @@ class StableMirrorTest(unittest.TestCase):
         self.assertEqual(checks, [('GET', self.hub.site + '/share/installer-debug/manifest.json'),
                                   ('HEAD', self.hub.site + manifest['files'][0]['url']),
                                   ('HEAD', self.hub.site + '/download/installer-debug.exe')])
+
+
+class ReleaseIndexTest(unittest.TestCase):
+    def test_chunks_follow_content_and_index_points_at_stored_member(self):
+        import os
+        with tempfile.TemporaryDirectory() as scratch:
+            body = os.urandom(6 << 20)
+            old, new = Path(scratch, 'old.zip'), Path(scratch, 'new.zip')
+            for path, data in ((old, body), (new, os.urandom(1000) + body[:3 << 20] + b'patched' + body[3 << 20:])):
+                with zipfile.ZipFile(path, 'w', zipfile.ZIP_STORED) as z:
+                    z.writestr('big.bin', data)
+                    z.writestr('empty.txt', b'')
+                pointer = release_index.append(path)
+                raw = path.read_bytes()
+                index = json.loads(raw[pointer['offset']:pointer['offset'] + pointer['size']])
+                self.assertEqual(hashlib.sha256(raw[pointer['offset']:pointer['offset'] + pointer['size']]).hexdigest(),
+                                 pointer['sha256'])
+                big, empty = index['members']
+                self.assertEqual((empty['size'], empty['chunks']), (0, []))
+                self.assertEqual(raw[big['offset']:big['offset'] + big['size']], data)
+                self.assertEqual(sum(c['length'] for c in big['chunks']), big['size'])
+                self.assertTrue(all(c['length'] <= release_index.MAX_CHUNK for c in big['chunks']))
+                if path == old:
+                    before = {c['sha256'] for c in big['chunks']}
+            # An insertion at the front and an edit in the middle leave most chunks byte-identical.
+            changed = sum(c['length'] for c in big['chunks'] if c['sha256'] not in before)
+            self.assertLess(changed, 3 * release_index.MAX_CHUNK)
+            with zipfile.ZipFile(new, 'w', zipfile.ZIP_DEFLATED) as z:
+                z.writestr('big.bin', body)
+            with self.assertRaisesRegex(ValueError, 'uncompressed'):
+                release_index.append(new)
 
 
 if __name__ == '__main__':
