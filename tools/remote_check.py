@@ -16,6 +16,7 @@ What it does, in order:
      named after this one (its build/ stays: incremental builds and the compile cache), and runs check.py there with
      the configured environment (the game folders). Its output streams here; its exit code is this one's.
   4. Copies the remote build/check-*.log into build/remote/ here.
+  5. Runs tools/clean_local.py --apply here: the build/ of worktrees idle 3 days, and merged clean idle worktrees, go.
 
 --write-labels runs, in step 3, the configure check.py runs (build.cmd with EDF6_CONFIGURE_ONLY=1 and the game's -D),
 tools/test_domains.py --write and the configure again, and copies tests/test_labels.json and cmake/test_labels.cmake
@@ -160,5 +161,14 @@ def main(argv: list[str]) -> int:
         ssh(host, f'{cfg["lease_cmd"]} release {shlex.quote(lease)}')
 
 
+def clean_local() -> None:
+    """tools/clean_local.py --apply after every run (2026-12-09: idle build/ folders and merged worktrees had filled
+    140 GB here). Its exit code does not change this one's: the check's result is what the caller waits for."""
+    print('remote_check: tools/clean_local.py --apply', flush=True)
+    subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'clean_local.py'), '--apply'], cwd=ROOT)
+
+
 if __name__ == '__main__':
-    sys.exit(main(sys.argv[1:]))
+    code = main(sys.argv[1:])
+    clean_local()
+    sys.exit(code)
