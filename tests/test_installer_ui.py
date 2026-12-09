@@ -804,7 +804,7 @@ class RunTests(unittest.TestCase):
         with patch.object(sys, 'argv', ['installer.py'] + argv), patch.object(sys, 'stdin', Stdin()), \
                 patch.object(installer, 'main', side_effect=lambda a: calls.append(('main', a)) or 0), \
                 patch.object(installer, 'child_streams', side_effect=lambda: calls.append(('child',))), \
-                patch.object(installer_ui, 'run_window', side_effect=lambda a, b: calls.append(('window', a)) or 0):
+                patch.object(installer_ui, 'run_window', side_effect=lambda a, b, shipped: calls.append(('window', a)) or 0):
             self.assertEqual(installer.run(), 0)
         return calls
 
