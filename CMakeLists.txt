@@ -97,6 +97,12 @@ target_sources(EDF6VehicleCrew PRIVATE src/transport.cpp)
 # The container airdrops (src/airdrop.cpp, the stock container's data and the carrier's decisions in src/airdrop_logic.h;
 # tools/airdrop_check.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/airdrop.cpp)
+# Combined Arms Plain Assault mission (EDF6/EDF6TR_COMBINED_ARMS: pre-deploy minimap, airfield rearm, FARP, CSAR).
+target_sources(EDF6VehicleCrew PRIVATE src/combined_arms.cpp src/hud_combined_arms.cpp)
+add_executable(combined_arms_test EXCLUDE_FROM_ALL tests/combined_arms_test.cpp)
+target_include_directories(combined_arms_test PRIVATE src)
+target_compile_options(combined_arms_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_test(NAME combined_arms COMMAND combined_arms_test)
 # The X-Morph APC's troops let off at its rear door (src/apc_troops.cpp; where they stand in src/apc_troops_logic.h,
 # tests/apc_troops_logic_test.cpp; docs/feature-apc-troops.md).
 target_sources(EDF6VehicleCrew PRIVATE src/apc_troops.cpp)

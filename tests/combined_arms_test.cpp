@@ -1,0 +1,181 @@
+// Offline unit tests for src/combined_arms_logic.h (pre-deploy minimap layout & hit-testing,
+// multiplayer roster & wire protocol 'AFCA', airfield / FARP rearm rules, CSAR rescue helicopter,
+// and Forward FARP shuttle transfer).
+#include "combined_arms_logic.h"
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+using namespace crew::combined_arms;
+
+static void CheckImpl(bool cond, const char* file, int line, const char* expr) {
+    if (!cond) {
+        std::fprintf(stderr, "FAIL %s:%d: %s\n", file, line, expr);
+        std::exit(1);
+    }
+}
+#define CHECK(cond) CheckImpl((cond), __FILE__, __LINE__, #cond)
+
+namespace {
+
+void TestGeometryAndDeployPoints() {
+    // Rear airfield & FARP are well separated on the plain.
+    CHECK(InAirfield(kRunwayCenterX, kRunwayCenterZ));
+    CHECK(InAirfield(kCsarPadX, kCsarPadZ));
+    CHECK(!InFarp(kRunwayCenterX, kRunwayCenterZ));
+
+    CHECK(InFarp(kFarpCenterX, kFarpCenterZ));
+    CHECK(!InAirfield(kFarpCenterX, kFarpCenterZ));
+
+    // Air roles deploy inside Rear Airfield apron; ground & heli roles deploy near Forward Staging / FARP.
+    for (int i = 0; i < static_cast<int>(Role::count); ++i) {
+        const Role r = static_cast<Role>(i);
+        const SpawnPoint sp = DeployPoint(r, 0);
+        if (IsAirRole(r)) {
+            CHECK(InAirfield(sp.x, sp.z));
+        } else {
+            CHECK(!InAirfield(sp.x, sp.z));
+        }
+    }
+    const SpawnPoint heli0 = DeployPoint(Role::heli, 0);
+    CHECK(InFarp(heli0.x, heli0.z));
+
+    // Different slots for same role do not overlap.
+    const SpawnPoint f0 = DeployPoint(Role::fighter, 0);
+    const SpawnPoint f1 = DeployPoint(Role::fighter, 1);
+    CHECK(Dist2D(f0.x, f0.z, f1.x, f1.z) >= 5.0f);
+}
+
+void TestMinimapHitTesting() {
+    const MinimapLayout L = ComputeLayout(1920.0f, 1080.0f, 1.0f);
+    for (int i = 0; i < static_cast<int>(Role::count); ++i) {
+        // Clicking each side role card hits that exact role.
+        const float cx = (L.roleBtn[i].x0 + L.roleBtn[i].x1) * 0.5f;
+        const float cy = (L.roleBtn[i].y0 + L.roleBtn[i].y1) * 0.5f;
+        CHECK(HitRole(L, cx, cy) == i);
+        // Clicking each minimap pin hits a valid role (pin itself or close neighbor).
+        const int pinHit = HitRole(L, L.pinX[i], L.pinY[i]);
+        CHECK(pinHit >= 0 && pinHit < static_cast<int>(Role::count));
+    }
+    CHECK(HitRole(L, 0.0f, 0.0f) == -1);
+    CHECK(InRect(L.readyBtn, (L.readyBtn.x0 + L.readyBtn.x1) * 0.5f, (L.readyBtn.y0 + L.readyBtn.y1) * 0.5f));
+}
+
+void TestRearmRules() {
+    // Fixed-wing jet CANNOT rearm at Forward FARP; MUST land on Rear Airfield.
+    RearmState jet{};
+    CHECK(StepRearm(jet, kFarpCenterX, kFarpCenterZ, false, true, 0.0f, true, 2.0f) == RearmStatus::idle);
+    CHECK(jet.progress == 0.0f);
+
+    // Fixed-wing jet flying over Rear Airfield (not grounded) cannot rearm.
+    CHECK(StepRearm(jet, kRunwayCenterX, kRunwayCenterZ, false, false, 120.0f, true, 2.0f) == RearmStatus::idle);
+    // Rolling too fast on runway (> 10 m/s) cannot rearm yet.
+    CHECK(StepRearm(jet, kRunwayCenterX, kRunwayCenterZ, false, true, 25.0f, true, 2.0f) == RearmStatus::idle);
+
+    // Landed & slowed down on Rear Airfield runway -> completes in kAirfieldRearmSec (7s).
+    for (int i = 0; i < 13; ++i) {
+        CHECK(StepRearm(jet, kRunwayCenterX, kRunwayCenterZ, false, true, 2.0f, true, 0.5f) == RearmStatus::working);
+    }
+    CHECK(StepRearm(jet, kRunwayCenterX, kRunwayCenterZ, false, true, 2.0f, true, 0.6f) == RearmStatus::completed);
+    CHECK(jet.cooldown > 0.0f);
+    CHECK(StepRearm(jet, kRunwayCenterX, kRunwayCenterZ, false, true, 0.0f, true, 0.5f) == RearmStatus::cooldown);
+
+    // Helicopter CAN rearm at Forward FARP in kFarpRearmSec (5s).
+    RearmState heli{};
+    for (int i = 0; i < 9; ++i) {
+        CHECK(StepRearm(heli, kFarpCenterX, kFarpCenterZ, true, true, 1.0f, true, 0.5f) == RearmStatus::working);
+        CHECK(heli.atFarp);
+    }
+    CHECK(StepRearm(heli, kFarpCenterX, kFarpCenterZ, true, true, 1.0f, true, 0.6f) == RearmStatus::completed);
+}
+
+void TestCsarStateMachine() {
+    CsarState st{};
+    // Already at Rear Airfield -> no rescue needed.
+    CHECK(!RequestCsar(st, kRunwayCenterX, 10.0f, kRunwayCenterZ, "P1"));
+    CHECK(st.phase == CsarPhase::idle);
+
+    // Stranded on central plain -> rescue heli takes off.
+    CHECK(RequestCsar(st, 50.0f, 10.0f, 200.0f, "P1"));
+    CHECK(st.phase == CsarPhase::inbound);
+    CHECK(!RequestCsar(st, 80.0f, 10.0f, 220.0f, "P2"));   // busy
+
+    // Heli flies in and lands near pilot -> waiting for boarding.
+    StepCsar(st, true, 60.0f, 180.0f, true, false, 0.5f);
+    CHECK(st.phase == CsarPhase::waiting);
+
+    // Pilot boards -> heli flies back to Rear Airfield pad.
+    StepCsar(st, true, 60.0f, 180.0f, true, true, 0.5f);
+    CHECK(st.phase == CsarPhase::returning);
+
+    // Heli lands at Rear Airfield pad -> arrived; pilot exits -> idle.
+    StepCsar(st, true, kCsarPadX, kCsarPadZ, true, true, 0.5f);
+    CHECK(st.phase == CsarPhase::arrived);
+    StepCsar(st, true, kCsarPadX, kCsarPadZ, true, false, 0.5f);
+    CHECK(st.phase == CsarPhase::idle);
+}
+
+void TestFarpTransferAndNoDownedRespawn() {
+    FarpTransfer ft{};
+    ft.active = true;
+    // Downed player CANNOT transfer (strictly no auto-respawn).
+    CHECK(!StepFarpTransfer(ft, false, true, kFarpCenterX, kFarpCenterZ, 1.0f));
+    CHECK(!ft.active);
+
+    // Alive player on foot inside FARP completes in 5s.
+    ft.active = true;
+    for (int i = 0; i < 9; ++i) {
+        CHECK(!StepFarpTransfer(ft, true, true, kFarpCenterX, kFarpCenterZ, 0.5f));
+        CHECK(ft.active);
+    }
+    CHECK(StepFarpTransfer(ft, true, true, kFarpCenterX, kFarpCenterZ, 0.6f));
+    CHECK(!ft.active);
+}
+
+void TestWireProtocol() {
+    unsigned char buf[1024]{};
+    // Pick round-trip
+    const std::size_t np = EncodePick(Role::gunshipGunner, true, buf, sizeof(buf));
+    CHECK(np > 0 && OwnedPacket(buf, np));
+    Role r = Role::ground;
+    bool ready = false;
+    CHECK(DecodePick(buf, np, &r, &ready));
+    CHECK(r == Role::gunshipGunner && ready);
+
+    // CSAR request round-trip
+    const std::size_t nc = EncodeCsarRequest(123.5f, 12.0f, 456.25f, buf, sizeof(buf));
+    CHECK(nc > 0 && OwnedPacket(buf, nc));
+    float x = 0, y = 0, z = 0;
+    CHECK(DecodeCsarRequest(buf, nc, &x, &y, &z));
+    CHECK(std::fabs(x - 123.5f) < 1e-4f && std::fabs(z - 456.25f) < 1e-4f);
+
+    // Roster state round-trip
+    Roster src{};
+    src.deployed = true;
+    src.csarPhase = CsarPhase::inbound;
+    src.csarTarget[0] = 10.0f; src.csarTarget[1] = 20.0f; src.csarTarget[2] = 30.0f;
+    CHECK(UpsertMember(src, "PUID_HOST", Role::fighter, true));
+    CHECK(UpsertMember(src, "PUID_GUEST", Role::ground, true));
+    CHECK(AllReady(src));
+    const std::size_t ns = EncodeState(src, buf, sizeof(buf));
+    CHECK(ns > 0 && OwnedPacket(buf, ns));
+    Roster dst{};
+    CHECK(DecodeState(buf, ns, &dst));
+    CHECK(dst.deployed == src.deployed && dst.csarPhase == src.csarPhase && dst.count == 2);
+    CHECK(std::strcmp(dst.members[0].puid, "PUID_HOST") == 0 && dst.members[0].role == Role::fighter);
+    CHECK(std::strcmp(dst.members[1].puid, "PUID_GUEST") == 0 && dst.members[1].role == Role::ground);
+}
+
+}  // namespace
+
+int main() {
+    TestGeometryAndDeployPoints();
+    TestMinimapHitTesting();
+    TestRearmRules();
+    TestCsarStateMachine();
+    TestFarpTransferAndNoDownedRespawn();
+    TestWireProtocol();
+    std::printf("combined_arms_test OK\n");
+    return 0;
+}

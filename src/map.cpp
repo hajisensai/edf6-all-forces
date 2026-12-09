@@ -62,6 +62,7 @@
 #include "turretaim.h"
 #include "tvguide.h"
 #include "camcorder.h"
+#include "combined_arms.h"
 #include "vecmath.h"
 #include <Xinput.h>
 #include <algorithm>
@@ -1080,13 +1081,13 @@ bool PlayerMap(MapReadout* out) noexcept {
     return fresh;
 }
 
-bool MapHoldsKeys() noexcept { return holds.load(std::memory_order_relaxed) || TvHoldsKeys() || CamcorderHoldsKeys(); }
+bool MapHoldsKeys() noexcept { return holds.load(std::memory_order_relaxed) || TvHoldsKeys() || CamcorderHoldsKeys() || CombinedArmsHoldsKeys(); }
 bool MapHoldsHumanKeys(const unsigned char* human) noexcept {
     if(!human)return false;
     AcquireSRWLockShared(&lock);
     const ObjRef owner=inputOwner;const bool held=holds.load(std::memory_order_relaxed);
     ReleaseSRWLockShared(&lock);
-    __try {return (held && owner.Is(human)) || TvHoldsHumanKeys(human) || CamcorderHoldsHumanKeys(human);}
+    __try {return (held && owner.Is(human)) || TvHoldsHumanKeys(human) || CamcorderHoldsHumanKeys(human) || CombinedArmsHoldsKeys();}
     __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 bool MapOwnsView() noexcept { return cameraSession.Owns(); }

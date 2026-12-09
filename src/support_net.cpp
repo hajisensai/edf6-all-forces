@@ -44,6 +44,7 @@
 #include "terrain_destruct.h"
 #include "building_structure_runtime.h"
 #include "airdrop.h"
+#include "combined_arms.h"
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
@@ -232,6 +233,7 @@ void RegisterPluginChannels() noexcept {
     plugin_net::RegisterChannel(TerrainDestructNetChannel());
     plugin_net::RegisterChannel(BuildingNetChannel());
     plugin_net::RegisterChannel(AirdropNetChannel());
+    plugin_net::RegisterChannel(CombinedArmsNetChannel());
 }
 // A message no channel and not the support protocol owns (a newer build's channel this one does not have): dropped,
 // said once a magic (a few magics), never once a message.

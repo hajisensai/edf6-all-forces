@@ -851,6 +851,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         ModuleBanner(t,width,height,s,lines,&at);
         NpcPingHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
         AuraHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
+        CombinedArmsHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
         VehiclerHud(drawer,ctx,t,width,height,s,lines,&at);
         RuneBladeHud(drawer,ctx,t,width,height,s,lines,&at);
         DebugSpawnHud(drawer,ctx,t,width,height,s,lines,&at);

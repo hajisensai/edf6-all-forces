@@ -90,6 +90,7 @@
 #include "outfit41.h"
 #include "weapon_records.h"
 #include "camcorder.h"
+#include "combined_arms.h"
 #include "soldier_save.h"
 #include "soldier_classes.h"
 #include "vehicler_foot.h"
@@ -342,7 +343,8 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kAimLines,"aim lines","its hidden lines are in the crews' vehicle states: the crews' reset (ResetCrew) drops them") \
     M(kLockSound,"lock sound","jetsound.cpp's: the jet sound's reset (ResetJetSound) drops it") \
     M(kTwinBarrel,"twin barrel","payload.cpp's: the payload's reset (ResetPayload) drops it") \
-    M(kCamcorder,"camcorder",nullptr)
+    M(kCamcorder,"camcorder",nullptr) \
+    M(kCombinedArms,"combined arms",nullptr)
 
 }  // namespace
 
@@ -534,6 +536,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kTerrainDestruct,&Install<&InstallTerrainDestruct>},   // after the terrain share: blasts dig the FMB ground (terrain_destruct.cpp)
     // before any mission: the online code that names players knows All Forces' classes 4 / 5 (soldier_identity.h)
     {IP::kFeatures,Id::kSoldierIdentity,&Install<&InstallSoldierIdentity>},
+    {IP::kFeatures,Id::kCombinedArms,&Install<&InstallCombinedArms>},
     {IP::kMission,Id::kMission,&Install<&InstallMission>},         // the mission's start (ResetAll, the preloads) and a trigger of the per-frame hooks
     // after the mission's: its scene-end hook lets the groups go (refused without it)
     {IP::kMission,Id::kTexturePool,&Install<&InstallTexturePool>},   // _POOL_<KK>_ textures from the per-map pool groups Mods/MAP/_SHARED_<KK>.RAB (ini TexturePool; texture_pool.cpp)
@@ -635,6 +638,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kProteus,&Call<&ResetProteus>},
     {RP::kMissionState,Id::kMechJump,&Call<&ResetMechJump>},
     {RP::kMissionState,Id::kAura,&Call<&ResetAura>},
+    {RP::kMissionState,Id::kCombinedArms,&Call<&ResetCombinedArms>},
     {RP::kMissionState,Id::kVehicleShield,&Call<&ResetVehicleShield>},
     {RP::kMissionState,Id::kBigWorld,&Call<&ResetBigWorld>},
     {RP::kMissionState,Id::kTerrainShare,&Call<&ResetTerrainShare>},
@@ -691,6 +695,7 @@ constexpr TickEntry kTicks[]={
     {TP::kAfterHudPublish,Id::kMapQueue,PROFILE_WRAPPED(Call,MapCommandQueueTick)},   // the Shift-queued points of this machine's units (mapcmd.cpp)
     {TP::kAfterHudPublish,Id::kTerrainDestruct,PROFILE_WRAPPED(Call,TerrainDestructTick)},   // the blasts heard dig, the host's events applied (terrain_destruct.cpp)
     {TP::kAfterHudPublish,Id::kAura,PROFILE_WRAPPED(Call,AuraTick)},               // the aura trucks' auras applied (aura.cpp)
+    {TP::kAfterHudPublish,Id::kCombinedArms,PROFILE_WRAPPED(Call,CombinedArmsTick)},   // combined-arms plain mission (combined_arms.cpp)
 };
 
 // The vehicles' sounds and their recording at one "now" (SoundNow).

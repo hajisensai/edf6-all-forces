@@ -1726,6 +1726,14 @@
    ],
    "scripts": []
   },
+  "combined_arms": {
+   "labels": [
+    "plugin-core",
+    "plugin-native",
+    "plugin-net"
+   ],
+   "scripts": []
+  },
   "command_identity": {
    "labels": [
     "plugin-air",
