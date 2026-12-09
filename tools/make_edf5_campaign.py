@@ -73,6 +73,7 @@ import edf41kills  # noqa: E402
 import make_zw_classes  # noqa: E402
 import mdb  # noqa: E402
 import modfiles  # noqa: E402
+import combined_arms_mission  # noqa: E402
 import mushroom_mission  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
@@ -372,7 +373,7 @@ class Contents(NamedTuple):
 def managed(rel: str) -> bool:
     """A file this tool writes: FILES, or one of the EDF4.1 story's (only with EDF4.1: its pack's lists and texts,
     its missions' scripts)."""
-    return (rel in FILES or rel == mushroom_mission.SCRIPT
+    return (rel in FILES or rel in (mushroom_mission.SCRIPT, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS)
             or any(rel in p.pack.files() or rel.upper().startswith(f'MISSION/{p.folder}/') for p in PACKS41))
 
 
@@ -728,9 +729,10 @@ def range_rows(game: rootcpk.Game, district: dict | None = None) -> list[dict]:
     if like is None:
         raise Refused(f'原版离线任务列表里没有 {RANGE_LIKE}：不知道测试场这一关按什么取参数。')
     # stable: every install since the range had a pack (2026-10-09) has had this one row
+    combined = combined_arms_mission.row()
     return [{**row, 'ui': like.items[7], 'bgm': like.items[8], 'progress': like.items[9], 'flags': like.items[10],
-             'stable': row is not district}
-            for row in (RANGE_ROW, *PVP_ROWS, *((district,) if district else ()))]
+             'stable': row not in (combined, district)}
+            for row in (RANGE_ROW, *PVP_ROWS, combined, *((district,) if district else ()))]
 
 
 def pack_files(game: rootcpk.Game, pack: Pack, rows: list[dict]) -> dict[str, bytes]:
@@ -889,6 +891,9 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
         for r in by_pack[p41.pack.group]:
             for name in r['files'] if available(r) else ():   # a placeholder's mission is not installed
                 out[f'MISSION/{p41.folder}/{r["path"]}/{name}'] = edf41_script(r['path'], name, p41.data)
+    if test_range:
+        out[combined_arms_mission.SCRIPT] = combined_arms_mission.mission_script()
+        out[combined_arms_mission.POINTS] = combined_arms_mission.mission_rmpa()
     if district:
         out[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
     p['legacy'] = legacy_layouts(root, manifest, packs, by_pack)
@@ -946,7 +951,7 @@ def definition_keys(pack: Pack) -> list[str]:
     """`pack`'s rows' mission keys from its committed definition alone (no game: every machine's rows, placeholders
     included, are these)."""
     if pack is RANGE:
-        return [r['key'] for r in (RANGE_ROW, *PVP_ROWS)] + [mushroom_mission.KEY]
+        return [r['key'] for r in (RANGE_ROW, *PVP_ROWS)] + [combined_arms_mission.KEY, mushroom_mission.KEY]
     for p41 in PACKS41:
         if p41.pack is pack:
             return [f'{p41.folder}/{m["id"]}' for m in edf41_text(p41.data)['missions']]
@@ -1212,10 +1217,14 @@ def refresh_range(root: str) -> list[str]:
         raise Refused(f'{PACKS_FILE} 缺少唯一的测试场任务包段。')
     files = pack_files(game, RANGE, rows)
     files[PACKS_FILE] = section.sub(lambda _: match.group().rstrip() + b'\r\n\r\n', old_ini)
+    files[combined_arms_mission.SCRIPT] = combined_arms_mission.mission_script()
+    files[combined_arms_mission.POINTS] = combined_arms_mission.mission_rmpa()
     if district:
         files[mushroom_mission.SCRIPT] = mushroom_mission.mission_script()
     content = Contents(manifest.get('content', 0), manifest['range'], manifest.get('edf41', 0))
-    return install(root, (files, content, {'legacy': legacy}), scope={*RANGE.files(), PACKS_FILE, mushroom_mission.SCRIPT})
+    return install(root, (files, content, {'legacy': legacy}),
+                   scope={*RANGE.files(), PACKS_FILE, combined_arms_mission.SCRIPT, combined_arms_mission.POINTS,
+                          mushroom_mission.SCRIPT})
 
 
 def remove(root: str, *, remember_disabled: bool = False) -> tuple[list[str], list[str]]:
