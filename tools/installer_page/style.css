@@ -390,17 +390,24 @@ code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5px; col
   margin-top: auto;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 12px;
   flex-wrap: wrap;
 }
-.hero-cta {
-  min-width: 186px;
-  padding: 12px 28px;
+.hero-cta, .launch-cta {
+  min-width: 180px;
+  padding: 12px 26px;
   font-size: 14.5px;
 }
+button.launch-cta {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #05140c;
+}
 .hero-hint {
+  margin-top: 12px;
   font-size: 12px;
-  color: var(--dim);
+  color: var(--muted);
+  line-height: 1.5;
 }
 
 .side-stack {

@@ -604,6 +604,7 @@ class ApiTests(unittest.TestCase):
                                   'task_end_input', 'task_cancel', 'feedback_prepare', 'feedback_add_screenshots',
                               'feedback_check_screenshots', 'feedback_show_logs', 'feedback_send', 'account_login',
                               'installer_update_check', 'installer_update_download', 'dismiss_crash',
+                              'launch_allforces', 'launch_status',
                               'window_minimize', 'window_toggle_maximize', 'window_close'})
         api = installer_ui.Api(env={})
         self.assertFalse([n for n in vars(api) if not n.startswith('_')], 'state stays out of the page')
@@ -654,6 +655,55 @@ class ApiTests(unittest.TestCase):
             with patch.object(installer, '_coop_fetch', side_effect=[f'{"a"*64}  EDF6Coop.dll\n'.encode(), b'MZbad']):
                 self.assertFalse(installer.sync_edf6_coop(game))
                 self.assertEqual(dst.read_bytes(), dll)
+
+    def test_allforces_isolated_mount_launch_and_recovery(self) -> None:
+        import allforces_launch
+        with tempfile.TemporaryDirectory() as game:
+            g = Path(game)
+            # 1. Player has their own vanilla/other mod in Mods/ and a custom ModLoader.ini
+            (g / 'Mods' / 'OtherMod').mkdir(parents=True)
+            (g / 'Mods' / 'OtherMod' / 'custom.txt').write_text('vanilla-mod', encoding='utf-8')
+            (g / 'ModLoader.ini').write_text('[ModLoader]\nLoadPlugins=False\nRedirect=False\n', encoding='utf-8')
+            self.assertFalse(allforces_launch.is_installed(game))
+
+            # 2. Isolated install mounts Mods/, writes All Forces, then unmounts into Mods-AllForces/
+            with allforces_launch.mounted(game):
+                (g / 'Mods' / 'Plugins').mkdir(parents=True, exist_ok=True)
+                (g / 'Mods' / 'Plugins' / 'EDF6VehicleCrew.dll').write_bytes(b'MZaf')
+                self.assertFalse((g / 'Mods' / 'OtherMod').exists())
+            self.assertTrue(allforces_launch.is_installed(game))
+            self.assertTrue((g / 'Mods-AllForces' / 'Plugins' / 'EDF6VehicleCrew.dll').is_file())
+            self.assertEqual((g / 'Mods' / 'OtherMod' / 'custom.txt').read_text(encoding='utf-8'), 'vanilla-mod')
+
+            # 3. launch_and_wait mounts All Forces + enables ModLoader.ini during gameplay, then restores both on exit
+            states: list[str] = []
+            checks = iter([False, True, True, False])
+
+            def fake_running() -> bool:
+                return next(checks, False)
+
+            def fake_start() -> None:
+                self.assertTrue((g / 'Mods' / 'Plugins' / 'EDF6VehicleCrew.dll').is_file())
+                ini = (g / 'ModLoader.ini').read_text(encoding='utf-8')
+                self.assertIn('LoadPlugins=True', ini)
+                self.assertIn('Redirect=True', ini)
+
+            allforces_launch.launch_and_wait(
+                game, on_state=states.append, start_fn=fake_start, running_fn=fake_running,
+                start_timeout=5.0, poll_interval=0.001,
+            )
+            self.assertEqual(states, ['mounting', 'starting', 'running', 'restoring'])
+            self.assertEqual((g / 'Mods' / 'OtherMod' / 'custom.txt').read_text(encoding='utf-8'), 'vanilla-mod')
+            self.assertIn('LoadPlugins=False', (g / 'ModLoader.ini').read_text(encoding='utf-8'))
+
+            # 4. Crash recovery: if process dies while mounted, recover() restores vanilla Mods & ModLoader.ini
+            allforces_launch.mount(game, for_game=True)
+            self.assertTrue(allforces_launch.is_mounted(game))
+            with patch.object(allforces_launch, 'edf6_running', return_value=False):
+                self.assertTrue(allforces_launch.recover(game))
+            self.assertFalse(allforces_launch.is_mounted(game))
+            self.assertEqual((g / 'Mods' / 'OtherMod' / 'custom.txt').read_text(encoding='utf-8'), 'vanilla-mod')
+            self.assertIn('LoadPlugins=False', (g / 'ModLoader.ini').read_text(encoding='utf-8'))
 
     def test_feedback_prepare_and_send(self) -> None:
         fb = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs.zip', b'PK..', [('a.log', 10), ('versions.txt', 3)])

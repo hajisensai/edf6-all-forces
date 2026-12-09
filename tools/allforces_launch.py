@@ -1,0 +1,289 @@
+"""Isolated All Forces profile management and launcher (方案 A):
+
+At rest (when All Forces is not running):
+  - <game>/Mods/               stays the player's vanilla or other-mod Mods folder (untouched by Steam launches).
+  - <game>/ModLoader.ini       stays the player's original ModLoader.ini.
+  - <game>/Mods-AllForces/     holds All Forces' complete Mods tree (plugins, models, maps, EDF6Coop.dll, ledgers).
+
+When launching All Forces from the launcher (or running install/uninstall/check from the launcher):
+  1. Recover any stale state left by a previous crash / power loss (if EDF6.exe is not running).
+  2. Write <game>/.edf6-allforces-active.json BEFORE renaming anything so recovery is always deterministic.
+  3. Stash <game>/Mods -> <game>/Mods-VanillaBackup (if it exists) and rename <game>/Mods-AllForces -> <game>/Mods.
+  4. When launching the game, ensure ModLoader.ini enables LoadPlugins/LoadASI/Redirect, start Steam
+     (steam://rungameid/2291060), wait for EDF6.exe to appear and exit, then restore everything in finally.
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from typing import Callable, Iterator
+
+import modfiles
+from i18n import tr
+
+AF_DIR = 'Mods-AllForces'
+BACKUP_DIR = 'Mods-VanillaBackup'
+STATE_FILE = '.edf6-allforces-active.json'
+INI_FILE = 'ModLoader.ini'
+PLUGIN_REL = os.path.join('Plugins', 'EDF6VehicleCrew.dll')
+STEAM_URL = 'steam://rungameid/2291060'
+START_TIMEOUT = 120.0
+POLL_INTERVAL = 1.5
+CREATE_NO_WINDOW = 0x08000000
+
+
+def _paths(game: str) -> tuple[str, str, str, str, str]:
+    return (
+        os.path.join(game, 'Mods'),
+        os.path.join(game, AF_DIR),
+        os.path.join(game, BACKUP_DIR),
+        os.path.join(game, STATE_FILE),
+        os.path.join(game, INI_FILE),
+    )
+
+
+def edf6_running() -> bool:
+    """True when EDF6.exe is currently running on Windows."""
+    if os.name != 'nt':
+        return False
+    try:
+        out = subprocess.check_output(
+            ['tasklist', '/FI', 'IMAGENAME eq EDF6.exe', '/NH'],
+            stderr=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW,
+            timeout=5,
+        ).decode('utf-8', 'replace')
+        return 'edf6.exe' in out.lower()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def is_mounted(game: str) -> bool:
+    return bool(game) and os.path.isfile(os.path.join(game, STATE_FILE))
+
+
+def is_installed(game: str) -> bool:
+    """True when All Forces is installed in Mods-AllForces (or legacy/mounted in Mods)."""
+    if not game or not os.path.isdir(game):
+        return False
+    mods, af, _, _, _ = _paths(game)
+    return (os.path.isfile(os.path.join(af, PLUGIN_REL))
+            or os.path.isfile(os.path.join(mods, PLUGIN_REL)))
+
+
+def plugins_dir(game: str) -> str:
+    """Best Plugins directory for reading All Forces logs/configs (even while unmounted)."""
+    mods, af, _, _, _ = _paths(game)
+    af_plugins = os.path.join(af, 'Plugins')
+    mods_plugins = os.path.join(mods, 'Plugins')
+    if os.path.isfile(os.path.join(mods_plugins, 'EDF6VehicleCrew.dll')):
+        return mods_plugins
+    if os.path.isdir(af_plugins):
+        return af_plugins
+    return mods_plugins
+
+
+def _enable_modloader_ini(text: str) -> str:
+    """Ensure [ModLoader] has LoadPlugins=True, LoadASI=True, Redirect=True while preserving other keys."""
+    nl = '\r\n' if '\r\n' in text or not text else '\n'
+    keys = ('LoadPlugins', 'LoadASI', 'Redirect')
+    lines = text.splitlines(keepends=True)
+    section = None
+    start = end = None
+    seen: set[str] = set()
+    for i, line in enumerate(lines):
+        m = re.match(r'\s*\[([^\]]+)\]', line)
+        if m:
+            section = m.group(1).strip()
+            if section.lower() == 'modloader' and start is None:
+                start = i
+            continue
+        if start is not None and section is not None and section.lower() == 'modloader':
+            end = i + 1
+            k = re.match(r'\s*([A-Za-z0-9_]+)\s*=', line)
+            if k and k.group(1) in keys:
+                seen.add(k.group(1))
+                eol = line[len(line.rstrip('\r\n')):] or nl
+                lines[i] = f'{k.group(1)}=True{eol}'
+    missing = [f'{k}=True{nl}' for k in keys if k not in seen]
+    if start is None:
+        if lines and not lines[-1].endswith(('\n', '\r')):
+            lines[-1] += nl
+        return ''.join(lines) + f'[ModLoader]{nl}' + ''.join(missing)
+    at = end if end is not None else start + 1
+    if missing and not lines[at - 1].endswith(('\n', '\r')):
+        lines[at - 1] += nl
+    lines[at:at] = missing
+    return ''.join(lines)
+
+
+def _has_any_file(folder: str) -> bool:
+    if not os.path.isdir(folder):
+        return False
+    for _, _, files in os.walk(folder):
+        if files:
+            return True
+    return False
+
+
+def _read_state(state_path: str) -> dict | None:
+    try:
+        with open(state_path, encoding='utf-8') as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _restore_ini(ini_path: str, state: dict) -> None:
+    if state.get('ini_existed'):
+        raw_b64 = state.get('ini_raw_b64')
+        if isinstance(raw_b64, str):
+            modfiles.atomic_write(ini_path, base64.b64decode(raw_b64.encode('ascii')))
+    else:
+        if os.path.isfile(ini_path):
+            try:
+                os.remove(ini_path)
+            except OSError:
+                pass
+
+
+def unmount(game: str) -> bool:
+    """Restore Mods-AllForces and the player's original Mods + ModLoader.ini. Returns True if unmounted."""
+    if not game or not os.path.isdir(game):
+        return False
+    mods, af, backup, state_path, ini_path = _paths(game)
+    state = _read_state(state_path)
+    if state is None:
+        return False
+    if os.path.exists(mods):
+        if not os.path.exists(af):
+            if _has_any_file(mods):
+                os.rename(mods, af)
+            else:
+                shutil.rmtree(mods, ignore_errors=True)
+    if os.path.exists(backup) and not os.path.exists(mods):
+        os.rename(backup, mods)
+    if state.get('ini_touched'):
+        _restore_ini(ini_path, state)
+    try:
+        os.remove(state_path)
+    except OSError:
+        pass
+    return True
+
+
+def recover(game: str) -> bool:
+    """Recover a stale mount if a previous run died unexpectedly and EDF6.exe is no longer running."""
+    if not is_mounted(game):
+        return False
+    if edf6_running():
+        return False
+    return unmount(game)
+
+
+def mount(game: str, *, for_game: bool = False) -> None:
+    """Mount Mods-AllForces into <game>/Mods while safely stashing any existing vanilla/other-mod Mods folder."""
+    if not game or not os.path.isdir(game):
+        raise RuntimeError(tr('游戏目录不存在', 'Game directory does not exist'))
+    recover(game)
+    mods, af, backup, state_path, ini_path = _paths(game)
+    if os.path.exists(state_path):
+        raise RuntimeError(tr('全军出击正在运行或正在切换目录，请先关闭游戏再试。',
+                              'All Forces is currently active or running. Close EDF6 first.'))
+    if os.path.exists(backup):
+        raise RuntimeError(tr(f'发现未恢复的备份目录 {BACKUP_DIR}，请检查游戏目录后再试。',
+                              f'Found unrecovered {BACKUP_DIR} in game folder. Please inspect before retrying.'))
+
+    # Legacy migration: if Mods-AllForces does not exist yet but Mods/ already holds All Forces,
+    # treat current Mods/ as All Forces directly so unmount will move it into Mods-AllForces/.
+    legacy_af = (not os.path.exists(af)) and os.path.isfile(os.path.join(mods, PLUGIN_REL))
+    had_vanilla_mods = (not legacy_af) and os.path.exists(mods)
+    ini_existed = os.path.isfile(ini_path)
+    ini_raw = b''
+    if ini_existed:
+        with open(ini_path, 'rb') as f:
+            ini_raw = f.read()
+
+    state = {
+        'had_vanilla_mods': had_vanilla_mods,
+        'legacy_af': legacy_af,
+        'ini_touched': bool(for_game),
+        'ini_existed': ini_existed,
+        'ini_raw_b64': base64.b64encode(ini_raw).decode('ascii') if ini_existed else '',
+        'pid': os.getpid(),
+    }
+    modfiles.atomic_write(state_path, json.dumps(state, ensure_ascii=False).encode('utf-8'))
+
+    try:
+        if not legacy_af:
+            if had_vanilla_mods:
+                os.rename(mods, backup)
+            if os.path.exists(af):
+                os.rename(af, mods)
+            else:
+                os.makedirs(mods, exist_ok=True)
+        if for_game:
+            text = ini_raw.decode('utf-8', 'replace') if ini_existed else ''
+            modfiles.atomic_write(ini_path, _enable_modloader_ini(text).encode('utf-8'))
+    except Exception:
+        unmount(game)
+        raise
+
+
+@contextlib.contextmanager
+def mounted(game: str, *, for_game: bool = False) -> Iterator[None]:
+    mount(game, for_game=for_game)
+    try:
+        yield
+    finally:
+        unmount(game)
+
+
+def launch_and_wait(
+    game: str,
+    on_state: Callable[[str], None] | None = None,
+    *,
+    start_fn: Callable[[], None] | None = None,
+    running_fn: Callable[[], bool] = edf6_running,
+    start_timeout: float = START_TIMEOUT,
+    poll_interval: float = POLL_INTERVAL,
+) -> None:
+    """Mount All Forces, launch EDF6 through Steam, wait until EDF6.exe exits, and restore vanilla Mods."""
+    def report(state: str) -> None:
+        if on_state is not None:
+            on_state(state)
+
+    if running_fn():
+        raise RuntimeError(tr('EDF6 已经在运行，请先关闭游戏再从启动器启动全军出击。',
+                              'EDF6 is already running. Close the game before launching All Forces.'))
+    if not is_installed(game):
+        raise RuntimeError(tr('尚未安装全军出击，请先点击「安装 / 更新」。',
+                              'All Forces is not installed yet. Click Install / Update first.'))
+
+    report('mounting')
+    with mounted(game, for_game=True):
+        report('starting')
+        if start_fn is not None:
+            start_fn()
+        else:
+            os.startfile(STEAM_URL)  # type: ignore[attr-defined]
+        deadline = time.monotonic() + start_timeout
+        appeared = False
+        while time.monotonic() < deadline:
+            if running_fn():
+                appeared = True
+                break
+            time.sleep(poll_interval)
+        if not appeared:
+            return
+        report('running')
+        while running_fn():
+            time.sleep(poll_interval)
+        report('restoring')

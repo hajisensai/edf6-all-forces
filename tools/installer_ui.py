@@ -31,6 +31,7 @@ import threading
 import traceback
 from typing import Any
 
+import allforces_launch
 import gamedir
 import installer_update
 import testhub
@@ -236,6 +237,8 @@ class Api:
         self._close_blocked = False
         self._release: installer_update.Release | None = None
         self._updating = False
+        self._launch_state = 'idle'
+        self._launch_error = ''
         self._shot_tmp: str | None = None
         self._lock = threading.Lock()
 
@@ -268,8 +271,50 @@ class Api:
 
     def info(self) -> dict[str, Any]:
         game = self._game_dir() or ''
+        if game:
+            try:
+                allforces_launch.recover(game)
+            except OSError:
+                pass
+        with self._lock:
+            lstate = self._launch_state
         return {'lang': lang(), 'build': self._build, 'channel': self._channel(), 'game': game,
-                'modes': list(MODES), 'site': testhub.SITE, 'recent_crash': testhub.recent_crash(game)}
+                'modes': list(MODES), 'site': testhub.SITE, 'recent_crash': testhub.recent_crash(game),
+                'af_installed': allforces_launch.is_installed(game), 'launch_state': lstate}
+
+    def launch_status(self) -> dict[str, Any]:
+        with self._lock:
+            return {'state': self._launch_state, 'error': self._launch_error}
+
+    def launch_allforces(self) -> dict[str, Any]:
+        def go():
+            game = self._game_dir()
+            if not game:
+                raise testhub.HubError(tr('没有找到游戏目录：先点「更改游戏目录」', 'Game folder not found: pick it first.'))
+            with self._lock:
+                if self._launch_state != 'idle':
+                    raise testhub.HubError(tr('全军出击已在启动或运行中。', 'All Forces is already launching or running.'))
+                if self._updating or (self._task is not None and self._task.running):
+                    raise testhub.HubError(tr('已有任务在运行，请等它结束后再启动游戏。', 'Wait for the current task to finish first.'))
+                self._launch_state = 'mounting'
+                self._launch_error = ''
+
+            def worker() -> None:
+                try:
+                    def on_state(s: str) -> None:
+                        with self._lock:
+                            self._launch_state = s
+                    allforces_launch.launch_and_wait(game, on_state=on_state)
+                except Exception as e:
+                    with self._lock:
+                        self._launch_error = str(e)
+                finally:
+                    with self._lock:
+                        self._launch_state = 'idle'
+
+            threading.Thread(target=worker, daemon=True).start()
+            return {'state': 'mounting'}
+        return self._guard(go)
 
     def dismiss_crash(self, key: str = '') -> dict[str, Any]:
         return self._guard(lambda: (testhub.acknowledge_crash(str(key or '')), {'ok': True})[1])
@@ -374,9 +419,12 @@ class Api:
     def start_task(self, mode: str) -> dict[str, Any]:
         def go():
             with self._lock:
+                if self._launch_state != 'idle':
+                    raise testhub.HubError(tr('全军出击正在运行，请先退出游戏', 'All Forces is running; close the game first'))
                 if self._updating or (self._task is not None and self._task.running):
                     raise testhub.HubError(tr('已有任务在运行，等它结束', 'a task is already running; wait for it to end'))
                 env = dict(self._env)
+                env['EDF6_ISOLATED_PROFILE'] = '1'
                 if self._game:
                     env['EDF6_DIR'] = self._game   # gamedir.candidates(): the folder picked in the window first
                 self._task = Task(mode, child_command(mode, lang()), env)
@@ -504,9 +552,9 @@ class Api:
     # ---- the window
 
     def _on_closing(self) -> bool:
-        """The window's close: refused while a task runs (the page says why), else the process ends with it."""
+        """The window's close: refused while a task or All Forces session runs (so vanilla Mods restores cleanly)."""
         with self._lock:
-            if self._updating or (self._task is not None and self._task.running):
+            if self._launch_state != 'idle' or self._updating or (self._task is not None and self._task.running):
                 self._close_blocked = True
                 return False
             return True

@@ -690,6 +690,17 @@ def wer_report(game: str, start: float | None) -> tuple[str | None, str]:
                   f'于 {wer.get("Sig[3].Value", "?")}+0x{wer.get("Sig[7].Value", "?").lstrip("0") or "0"}')
 
 
+def _plugins_dir(game: str) -> str:
+    """Resolve the Plugins folder holding All Forces (supports isolated Mods-AllForces when unmounted)."""
+    mods_plugins = os.path.join(game, 'Mods', 'Plugins')
+    af_plugins = os.path.join(game, 'Mods-AllForces', 'Plugins')
+    if os.path.isfile(os.path.join(mods_plugins, 'EDF6VehicleCrew.dll')):
+        return mods_plugins
+    if os.path.isdir(af_plugins):
+        return af_plugins
+    return mods_plugins
+
+
 def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[bytes, list[str]]:
     """The logs zipped: Mods/Plugins' logs (tails), ini files and DLL versions, the mod loader's log, the
     install ledgers (Mods/.edf6*.json), and the newest EDF6 crash dumps of the last three days written by this install
@@ -701,7 +712,7 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
     holds. upload_max bounds the dumps it takes (the anonymous feedback's share of the site's 25 MiB: FEEDBACK_LOGS)."""
     mem = io.BytesIO()
     names: list[str] = []
-    plugins = os.path.join(game, 'Mods', 'Plugins')
+    plugins = _plugins_dir(game)
     with zipfile.ZipFile(mem, 'w', zipfile.ZIP_DEFLATED) as z:
         def add(path: str, arc: str, data: bytes | None = None) -> None:
             z.writestr(arc, data if data is not None else _tail(path, LOG_TAIL))
@@ -909,7 +920,7 @@ def system_summary(game: str, build: str) -> str:
     else:
         parts.append('EDF.dll not found')
     for name in ('EDF6VehicleCrew.dll', 'EDF6AutoTurret.dll'):
-        path = os.path.join(game, 'Mods', 'Plugins', name) if game else ''
+        path = os.path.join(_plugins_dir(game), name) if game else ''
         parts.append(f'{name[:-4]} {_pe_stamp(path) if path and os.path.isfile(path) else "not installed"}')
     return '; '.join(parts)
 
@@ -928,7 +939,7 @@ def recent_crash(game: str) -> dict[str, Any] | None:
     candidates: list[str] = []
     if os.path.isdir(dumps_dir):
         candidates.extend(glob.glob(os.path.join(dumps_dir, 'EDF6.exe*.dmp')))
-    plugins = os.path.join(game, 'Mods', 'Plugins')
+    plugins = _plugins_dir(game)
     if os.path.isdir(plugins):
         candidates.extend(glob.glob(os.path.join(plugins, '*.hang.dmp')))
     now = time.time()

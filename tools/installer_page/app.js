@@ -21,11 +21,16 @@ const T = {
     running: '运行中……', done: '已完成', failed: '未完成（退出码 {0}）', busy: '已有任务在运行，等它结束再开新的。',
     closeBlocked: '任务还在运行，结束后才能关闭窗口（安装中途关闭会留下一半写入）。',
     heroKicker: 'MOD 部署', heroTitle: '安装 / 更新全军出击',
-    heroDesc: '将当前版本的插件、呼叫武器、载具与地图资产一键写入游戏目录，覆盖更新不会丢失个人存档。',
-    heroItem1: '自动校验游戏目录与已有文件，增量写入更安全',
-    heroItem2: '完整包含全部插件与模型资产，无需额外下载',
-    heroItem3: '执行前请确保地球防卫军 6 游戏已完全关闭',
-    heroCta: '立即安装 / 更新', heroHint: '推荐首次安装或版本更新时使用',
+    heroDesc: '独立目录隔离安装：平时从 Steam 直接启动仍保持原版或你原有的其他 Mod；点本启动器才会挂载并启动全军出击。',
+    heroItem1: '全军出击独立存放在 Mods-AllForces，不覆盖原版 Mods',
+    heroItem2: '完整包含插件、模型、地图资产并自动同步最新版 EDF6Coop',
+    heroItem3: '从本启动器启动全军出击，退出游戏后自动还原原版目录',
+    launchCta: '启动全军出击', launchMounting: '正在挂载全军出击……', launchStarting: '正在通过 Steam 启动……',
+    launchRunning: '全军出击运行中（退出后自动还原）', launchRestoring: '正在还原原版目录……',
+    heroCta: '立即安装全军出击', heroUpdateCta: '更新 / 修复安装',
+    heroHintInstalled: 'Steam 直接启动 = 原版 / 原有 Mod；点左侧绿色按钮 = 启动全军出击。',
+    heroHintNew: '安装前请先关闭游戏；安装完成后即可直接从此处启动全军出击。',
+    launchCloseBlocked: '全军出击正在运行中，请先退出游戏（退出后启动器会自动还原原版目录，再关闭窗口）。',
     checkTitle: '检查安装状态', checkDesc: '只读核对插件与文件完整性，游戏运行中也可随时检查。', checkBtn: '运行检查',
     fbCardTitle: '反馈问题 / 上传日志', fbCardDesc: '遇到崩溃或异常？自动打包运行日志并可附带截图提交。', fbCardBtn: '前往反馈',
     uninstallTitle: '卸载全军出击', uninstallDesc: '移除已安装的插件，并可选清理呼叫武器与生成的模型。', uninstallBtn: '卸载…',
@@ -57,12 +62,17 @@ const T = {
     answerPh: 'Type here when the installer asks; Enter sends', answerHelp: 'Where it says "just Enter" send an empty line; "End input" cancels all later prompts.',
     running: 'Running...', done: 'Completed', failed: 'Not finished (exit code {0})', busy: 'A task is running; wait for it to end first.',
     closeBlocked: 'A task is still running; the window closes once it ends (closing mid-install would leave it half written).',
-    heroKicker: 'MOD DEPLOYMENT', heroTitle: 'Install / Update All Forces',
-    heroDesc: 'Deploy plugins, call weapons, vehicles and maps into your EDF6 directory. Updating preserves your save files.',
-    heroItem1: 'Verifies target files and applies incremental updates safely',
-    heroItem2: 'Includes all plugins and model assets — no extra downloads needed',
-    heroItem3: 'Please make sure Earth Defense Force 6 is closed before running',
-    heroCta: 'Install / Update Now', heroHint: 'Recommended for first-time setup and updates',
+    heroKicker: 'MOD DEPLOYMENT', heroTitle: 'Install / Launch All Forces',
+    heroDesc: 'Isolated profile installation: launching from Steam keeps vanilla or your other mods intact; launch All Forces here whenever you want to play it.',
+    heroItem1: 'Stored in Mods-AllForces without overwriting your original Mods folder',
+    heroItem2: 'Includes all plugins, models, maps and auto-syncs latest EDF6Coop',
+    heroItem3: 'Automatically restores your original Mods folder when the game exits',
+    launchCta: 'Launch All Forces', launchMounting: 'Mounting All Forces…', launchStarting: 'Launching via Steam…',
+    launchRunning: 'All Forces running (auto-restores on exit)', launchRestoring: 'Restoring vanilla folder…',
+    heroCta: 'Install All Forces', heroUpdateCta: 'Update / Repair',
+    heroHintInstalled: 'Steam launch = Vanilla / your other mods; green button = Launch All Forces.',
+    heroHintNew: 'Close EDF6 before installing; once installed you can launch All Forces right from here.',
+    launchCloseBlocked: 'All Forces is currently running. Exit the game first so your original Mods folder is restored cleanly.',
     checkTitle: 'Check installation', checkDesc: 'Read-only integrity check of plugins and assets. Safe while the game is running.', checkBtn: 'Run check',
     fbCardTitle: 'Report a problem', fbCardDesc: 'Hit a crash or bug? Automatically bundles logs and optional screenshots.', fbCardBtn: 'Open feedback',
     uninstallTitle: 'Uninstall mod', uninstallDesc: 'Remove installed plugins and optionally clean up call weapons and generated models.', uninstallBtn: 'Uninstall…',
@@ -147,6 +157,31 @@ function renderTaskHeader() {
   renderTaskProgress();
 }
 
+let launchState = 'idle';
+let launchPollTimer = null;
+
+function syncHeroActions() {
+  const installed = Boolean(info.af_installed);
+  const busy = running || downloadingUpdate || launchState !== 'idle';
+  show('act-launch', installed);
+  const launchBtn = $('act-launch');
+  const installBtn = $('act-install');
+  const labels = {
+    idle: L.launchCta,
+    mounting: L.launchMounting,
+    starting: L.launchStarting,
+    running: L.launchRunning,
+    restoring: L.launchRestoring,
+  };
+  launchBtn.textContent = labels[launchState] || L.launchCta;
+  launchBtn.disabled = busy || !info.game;
+  installBtn.textContent = installed ? L.heroUpdateCta : L.heroCta;
+  installBtn.className = installed ? 'ghost hero-cta' : 'primary hero-cta';
+  $('hero-hint').textContent = installed ? L.heroHintInstalled : L.heroHintNew;
+  setActionButtonsDisabled(busy);
+  $('pick-game').disabled = busy;
+}
+
 function renderCrashBanner() {
   const c = info.recent_crash;
   show('crash-banner', Boolean(c));
@@ -173,6 +208,7 @@ function localize() {
   if (closeBlockedShown) banner(L.closeBlocked);
   syncWindowButtons();
   syncGameBar();
+  syncHeroActions();
   renderCrashBanner();
   renderTaskHeader();
   renderUpdate();
@@ -383,8 +419,35 @@ async function poll() {
 
 async function refreshInfo() {
   info = { ...info, ...(await api().info()) };
+  launchState = info.launch_state || 'idle';
   syncGameBar();
+  syncHeroActions();
+  renderCrashBanner();
 }
+
+async function pollLaunch() {
+  clearTimeout(launchPollTimer);
+  const r = await api().launch_status();
+  launchState = (r && r.state) || 'idle';
+  if (r && r.error) banner(r.error);
+  syncHeroActions();
+  if (launchState !== 'idle') {
+    launchPollTimer = setTimeout(pollLaunch, 800);
+  } else {
+    closeBlockedShown = false;
+    await refreshInfo();
+  }
+}
+
+$('act-launch').addEventListener('click', async () => {
+  if (running || downloadingUpdate || launchState !== 'idle') return;
+  banner('');
+  const r = await api().launch_allforces();
+  if (r && r.error) { banner(r.error); return; }
+  launchState = (r && r.state) || 'mounting';
+  syncHeroActions();
+  pollLaunch();
+});
 
 for (const btn of document.querySelectorAll('[data-mode]')) {
   btn.addEventListener('click', () => startTask(btn.dataset.mode));
@@ -575,7 +638,7 @@ $('win-close').addEventListener('click', async () => {
   const r = await api().window_close();
   if (r && r.blocked) {
     closeBlockedShown = true;
-    banner(L.closeBlocked);
+    banner(launchState !== 'idle' ? L.launchCloseBlocked : L.closeBlocked);
   }
 });
 $('titlebar').addEventListener('dblclick', async (ev) => {
@@ -590,14 +653,15 @@ $('pick-game').addEventListener('click', async () => {
   const r = await api().pick_game();
   if (r.error) { banner(r.error); return; }
   banner('');
-  info.game = r.game;
-  syncGameBar();
   fb = null;
+  await refreshInfo();
 });
 
 window.addEventListener('pywebviewready', async () => {
   info = await api().info();
+  launchState = info.launch_state || 'idle';
   localize();
   view('menu');
+  if (launchState !== 'idle') pollLaunch();
   void checkInstallerUpdate();
 });

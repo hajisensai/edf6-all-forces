@@ -2093,7 +2093,17 @@ def main(argv: list[str]) -> int:
         return 1 if not game else seed(game)
     if mode == 'check':   # reads only: the game may be running
         game = pick_game()
-        return 1 if not game else 0 if check(game) else 1
+        if not game:
+            return 1
+        if os.environ.get('EDF6_ISOLATED_PROFILE') == '1':
+            import allforces_launch
+            if not allforces_launch.is_mounted(game) and not modfiles.game_running():
+                if not allforces_launch.is_installed(game):
+                    print(tr('尚未安装全军出击（Mods-AllForces 未找到）。', 'All Forces is not installed yet (Mods-AllForces not found).'))
+                    return 1
+                with allforces_launch.mounted(game):
+                    return 0 if check(game) else 1
+        return 0 if check(game) else 1
     if mode in ('support', 'loadout'):   # edits one ini the plugin rereads on save: the game may be running
         game = pick_game()
         return 1 if not game else manage_support(game, loadout_only=mode == 'loadout')
@@ -2133,18 +2143,25 @@ def write_game(mode: str, game: str) -> int:
             return 1
         for said in vanilla_launch.restore_all(game):
             print(said)
-    with wait_generate_lock(game) as held:
-        if not held:
-            return 1
-        if mode == 'campaign':
-            return manage_campaign(game)
-        (install if mode == 'install' else uninstall)(game)
-    if mode == 'uninstall':   # its lock file, now nobody holds it
-        lock = os.path.join(game, 'Mods', 'Plugins', GENERATE_LOCK)
-        with contextlib.suppress(OSError):
-            if os.path.isfile(lock) and not os.path.isfile(os.path.join(game, 'Mods', 'Plugins', PLUGIN + '.dll')):
-                os.remove(lock)
-                print(tr('删除', 'Deleting'), lock)
+    isolated = os.environ.get('EDF6_ISOLATED_PROFILE') == '1'
+    if isolated:
+        import allforces_launch
+        ctx = allforces_launch.mounted(game)
+    else:
+        ctx = contextlib.nullcontext()
+    with ctx:
+        with wait_generate_lock(game) as held:
+            if not held:
+                return 1
+            if mode == 'campaign':
+                return manage_campaign(game)
+            (install if mode == 'install' else uninstall)(game)
+        if mode == 'uninstall':   # its lock file, now nobody holds it
+            lock = os.path.join(game, 'Mods', 'Plugins', GENERATE_LOCK)
+            with contextlib.suppress(OSError):
+                if os.path.isfile(lock) and not os.path.isfile(os.path.join(game, 'Mods', 'Plugins', PLUGIN + '.dll')):
+                    os.remove(lock)
+                    print(tr('删除', 'Deleting'), lock)
     return 0
 
 
