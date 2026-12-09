@@ -217,6 +217,7 @@ class Api:
         self._close_blocked = False
         self._release: installer_update.Release | None = None
         self._updating = False
+        self._shot_tmp: str | None = None
         self._lock = threading.Lock()
 
     # ---- helpers (not exposed: leading underscore)
@@ -239,11 +240,20 @@ class Api:
             return ch
         return 'debug' if '-build.' in (self._build or '') else 'stable'
 
+    def _shot_dir(self) -> str:
+        if not self._shot_tmp:
+            self._shot_tmp = tempfile.mkdtemp(prefix='edf6-shots-')
+        return self._shot_tmp
+
     # ---- page
 
     def info(self) -> dict[str, Any]:
-        return {'lang': lang(), 'build': self._build, 'channel': self._channel(), 'game': self._game_dir() or '',
-                'modes': list(MODES), 'site': testhub.SITE}
+        game = self._game_dir() or ''
+        return {'lang': lang(), 'build': self._build, 'channel': self._channel(), 'game': game,
+                'modes': list(MODES), 'site': testhub.SITE, 'recent_crash': testhub.recent_crash(game)}
+
+    def dismiss_crash(self, key: str = '') -> dict[str, Any]:
+        return self._guard(lambda: (testhub.acknowledge_crash(str(key or '')), {'ok': True})[1])
 
     def set_language(self, code: str) -> dict[str, Any]:
         return self._guard(lambda: (set_lang(code), self.info())[1])
@@ -422,7 +432,8 @@ class Api:
             p = os.path.normpath(str(p))
             if p not in seen:
                 seen.append(p)
-        return {'shots': [{'path': p, 'name': os.path.basename(p), 'size': s} for p, s in testhub.check_screenshots(seen)]}
+        checked = testhub.compress_screenshots(seen, self._shot_dir())
+        return {'shots': [{'path': p, 'name': os.path.basename(p), 'size': s} for p, s in checked]}
 
     def feedback_show_logs(self) -> dict[str, Any]:
         """The logs zip written to a temporary folder and that folder opened: the player can look inside first."""
@@ -449,6 +460,9 @@ class Api:
             res = result if result in {v[0] for v in testhub.RESULTS.values()} else 'new'
             cid = int(case_id) if str(case_id or '').isdigit() else None
             rid = testhub.send_feedback(fb, str(note or ''), [str(p) for p in (shots or [])], hub, cid, res)
+            crash = testhub.recent_crash(self._game_dir() or '')
+            if crash:
+                testhub.acknowledge_crash(crash['key'])
             self._feedback = None   # sent: the next feedback gathers fresh logs
             return {'id': rid}
         return self._guard(go)
@@ -538,7 +552,7 @@ def run_window(argv: list[str], build: str = '') -> int | None:
                   f'pywebview did not pick WebView2 ({getattr(winforms, "renderer", "?")})'))
         return None
     api = Api(build)
-    title = tr('EDF6 全军出击', 'EDF6 All Forces') + (f' {build}' if build else '')
+    title = tr('EDF6 全军出击启动器', 'EDF6 All Forces Launcher') + (f' {build}' if build else '')
     window = webview.create_window(
         title, html=page_html(), js_api=api, width=1100, height=760, min_size=(820, 560),
         frameless=True, easy_drag=False, resizable=True, background_color='#090e15',

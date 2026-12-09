@@ -603,10 +603,28 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(public, {'info', 'set_language', 'pick_game', 'start_task', 'task_output', 'task_input',
                                   'task_end_input', 'feedback_prepare', 'feedback_add_screenshots',
                               'feedback_check_screenshots', 'feedback_show_logs', 'feedback_send', 'account_login',
-                              'installer_update_check', 'installer_update_download',
+                              'installer_update_check', 'installer_update_download', 'dismiss_crash',
                               'window_minimize', 'window_toggle_maximize', 'window_close'})
         api = installer_ui.Api(env={})
         self.assertFalse([n for n in vars(api) if not n.startswith('_')], 'state stays out of the page')
+
+    def test_compress_screenshots_shrinks_oversized_png(self) -> None:
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as d:
+            big = Path(d) / 'lossless4k.png'
+            out_dir = Path(d) / 'out'
+            # Generate a high-entropy PNG larger than a small budget to verify local compression
+            raw = os.urandom(900 * 600 * 3)
+            Image.frombytes('RGB', (900, 600), raw).save(big, format='PNG', compress_level=0)
+            orig_size = big.stat().st_size
+            self.assertGreater(orig_size, 512 << 10)
+            with patch.object(testhub, 'FEEDBACK_SHOTS', 512 << 10):
+                compressed = testhub.compress_screenshots([str(big)], str(out_dir))
+            self.assertEqual(len(compressed), 1)
+            dest, new_size = compressed[0]
+            self.assertTrue(dest.endswith('.jpg'))
+            self.assertLessEqual(new_size, 512 << 10)
+            self.assertLess(new_size, orig_size)
 
     def test_feedback_prepare_and_send(self) -> None:
         fb = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs.zip', b'PK..', [('a.log', 10), ('versions.txt', 3)])

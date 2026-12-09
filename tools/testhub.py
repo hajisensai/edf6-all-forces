@@ -920,6 +920,109 @@ def _part_name(name: str) -> str:
     return re.sub(r'["\r\n]', '_', base) or 'file'
 
 
+def recent_crash(game: str) -> dict[str, Any] | None:
+    """Return the newest unreported EDF6 crash/hang dump for `game` within DUMP_AGE, or None."""
+    if not game:
+        return None
+    dumps_dir = os.path.join(os.environ.get('LOCALAPPDATA', ''), 'CrashDumps')
+    candidates: list[str] = []
+    if os.path.isdir(dumps_dir):
+        candidates.extend(glob.glob(os.path.join(dumps_dir, 'EDF6.exe*.dmp')))
+    plugins = os.path.join(game, 'Mods', 'Plugins')
+    if os.path.isdir(plugins):
+        candidates.extend(glob.glob(os.path.join(plugins, '*.hang.dmp')))
+    now = time.time()
+    seen = str(_load_config().get('ack_crash', ''))
+    best: tuple[float, str] | None = None
+    for path in candidates:
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
+        if now - mtime >= DUMP_AGE:
+            continue
+        if dump_matches(path, game):
+            continue
+        if best is None or mtime > best[0]:
+            best = (mtime, path)
+    if best is None:
+        return None
+    mtime, path = best
+    key = f'{os.path.basename(path)}:{int(mtime)}'
+    if key == seen:
+        return None
+    return {
+        'key': key,
+        'file': os.path.basename(path),
+        'time': time.strftime('%Y-%m-%d %H:%M', time.localtime(mtime)),
+        'summary': dump_exception(path),
+    }
+
+
+def acknowledge_crash(key: str) -> None:
+    """Remember that the player dismissed or reported this crash dump so we do not prompt again."""
+    if not key:
+        return
+    cfg = _load_config()
+    cfg['ack_crash'] = str(key)
+    try:
+        _save_config(cfg)
+    except OSError:
+        pass
+
+
+def compress_screenshots(paths: list[str], out_dir: str) -> list[tuple[str, int]]:
+    """Keep screenshots as-is when total <= FEEDBACK_SHOTS; otherwise re-encode oversized ones locally with Pillow."""
+    if len(paths) > FEEDBACK_FILES - 1:
+        raise HubError(_tr(f'截图最多 {FEEDBACK_FILES - 1} 张', f'at most {FEEDBACK_FILES - 1} screenshots'))
+    raw: list[tuple[str, int]] = []
+    for path in paths:
+        if not path.lower().endswith(SCREENSHOT_EXT):
+            raise HubError(_tr(f'{os.path.basename(path)} 不是图片（只收 png / jpg / webp / bmp / gif）',
+                               f'{os.path.basename(path)} is not a picture (png / jpg / webp / bmp / gif only)'))
+        try:
+            raw.append((path, os.path.getsize(path)))
+        except OSError as e:
+            raise HubError(_tr(f'读不到 {path}：{e}', f'cannot read {path}: {e}')) from None
+    if sum(size for _, size in raw) <= FEEDBACK_SHOTS:
+        return raw
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return check_screenshots(paths)
+    os.makedirs(out_dir, exist_ok=True)
+    budget = max(256 << 10, (FEEDBACK_SHOTS - (256 << 10)) // max(1, len(raw)))
+    result: list[tuple[str, int]] = []
+    for idx, (path, size) in enumerate(raw):
+        if size <= budget:
+            result.append((path, size))
+            continue
+        stem = os.path.splitext(os.path.basename(path))[0]
+        dest = os.path.join(out_dir, f'{idx}_{stem}.jpg')
+        try:
+            with Image.open(path) as im:
+                im = ImageOps.exif_transpose(im)
+                if im.mode not in ('RGB', 'L'):
+                    im = im.convert('RGB')
+                saved_size = size
+                for max_dim in (None, 2560, 1920, 1280):
+                    work = im
+                    if max_dim and max(work.size) > max_dim:
+                        work = work.copy()
+                        work.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+                    for quality in (88, 80, 72, 60):
+                        work.save(dest, format='JPEG', quality=quality, optimize=True)
+                        saved_size = os.path.getsize(dest)
+                        if saved_size <= budget:
+                            break
+                    if saved_size <= budget:
+                        break
+            result.append((dest, saved_size))
+        except Exception:
+            result.append((path, size))
+    return check_screenshots([p for p, _ in result])
+
+
 def check_screenshots(paths: list[str]) -> list[tuple[str, int]]:
     """The screenshots the player picked, with their sizes; HubError when they cannot all go (kind, count, size)."""
     if len(paths) > FEEDBACK_FILES - 1:

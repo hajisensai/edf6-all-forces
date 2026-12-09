@@ -125,7 +125,7 @@ internal sealed class Launcher : Form {
         }
         channel = store.SavedChannel();
 
-        Text = T("EDF6 全军出击", "EDF6 All Forces");
+        Text = T("EDF6 全军出击启动器", "EDF6 All Forces Launcher");
         FormBorderStyle = FormBorderStyle.None;
         MaximizeBox = true;
         MinimizeBox = true;
@@ -331,7 +331,7 @@ internal sealed class Launcher : Form {
         }
         store.SaveChannel(targetChannel);
         InstallerStore activeStore = store;
-        Text = T("EDF6 全军出击", "EDF6 All Forces");
+        Text = T("EDF6 全军出击启动器", "EDF6 All Forces Launcher");
         Invalidate();
 
         ThreadPool.QueueUserWorkItem(delegate {
@@ -572,7 +572,7 @@ internal sealed class Launcher : Form {
             return;
         }
         zh = chinese;
-        Text = T("EDF6 全军出击", "EDF6 All Forces");
+        Text = T("EDF6 全军出击启动器", "EDF6 All Forces Launcher");
         if (!IsBusy) BeginCheck(channel);
         else Invalidate();
     }
@@ -675,7 +675,7 @@ internal sealed class Launcher : Form {
         using (var subFont = new Font("Consolas", 8f, FontStyle.Regular))
         using (var tb = new SolidBrush(InkPrimary))
         using (var sb = new SolidBrush(accent)) {
-            string title = T("EDF6 全军出击", "EDF6 All Forces");
+            string title = T("EDF6 全军出击启动器", "EDF6 All Forces Launcher");
             int tx = brandLeft + S(44);
             g.DrawString(title, titleFont, tb, tx, S(13));
             SizeF titleSz = g.MeasureString(title, titleFont);

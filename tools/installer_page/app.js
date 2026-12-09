@@ -5,11 +5,13 @@
 
 const T = {
   zh: {
-    title: 'EDF6 全军出击', brandSub: '地球防卫军 6 · 战术部署中心', channelStable: '正式版', channelDebug: '测试版',
+    title: 'EDF6 全军出击启动器', brandSub: '地球防卫军 6 · 战术部署中心', channelStable: '正式版', channelDebug: '测试版',
     game: '游戏目录', gameFound: '已定位', gameMissing: '未自动找到，请手动选择', noGame: '尚未选择 EDF6 游戏根目录', pickGame: '更改游戏目录',
     updateOffer: '发现新版（{2}）：{0}（{1}）', updateNow: '立即更新并重启', updateLater: '稍后', dismiss: '关闭提示',
     updateDownloading: '正在 12 线程分片下载并校验 {0}（{1}）……', updateOpened: '新版已启动。', updateFailed: '更新失败，可重试。',
     checkUpdate: '检查更新', checkingUpdate: '检查中……', upToDate: '已是最新',
+    crashPrompt: '检测到近期游戏崩溃（{0} · {1}），建议上传崩溃报告帮助我们定位修复。',
+    crashReport: '一键上传崩溃报告', crashDismiss: '忽略', crashNotePrefix: '游戏崩溃报告（{0}）：',
     tabMenu: '安装管理', tabFeedback: '反馈问题', back: '返回主页', send: '发送', endInput: '结束输入（取消）',
     winMin: '最小化', winMax: '最大化', winRestore: '还原', winClose: '关闭',
     answerPh: '安装器提问时在这里输入，回车发送', answerHelp: '提示「直接回车」时可直接发送空行；「结束输入」等于对之后所有提问直接取消。',
@@ -30,18 +32,20 @@ const T = {
     fbMachine: '机器 ID', fbMachineHelp: 'Windows MachineGuid 加盐后的 SHA-256，不上传原值；仅用于防刷限频（每小时 20 次）。',
     fbFiles: '附带的日志文件', fbOpen: '打开查看', fbRefresh: '重新收集', fbInside: '压缩包里的文件',
     fbShotsTitle: '附带截图（可选）', fbAddShot: '添加截图',
-    fbShotLimit: '最多 {0} 张，合计不超过 {1} MB', fbRemove: '移除', fbNote: '问题描述', fbNotePh: '遇到了什么问题？怎么复现？（一句话也行）',
+    fbShotLimit: '最多 {0} 张，超出 {1} MB 将自动本地压缩', fbRemove: '移除', fbNote: '问题描述', fbNotePh: '遇到了什么问题？怎么复现？（一句话也行）',
     fbAsTester: '以测试员 {0} 的身份发送（可选测试用例）', fbCase: '测试用例', fbOther: '其它 / 新问题', fbResult: '结果',
     results: { new: '发现新问题', fail: '还有问题', pass: '修好了', info: '只是补充信息' },
-    fbLogin: '测试员登录（没有账号不用管，匿名发送即可）', fbUser: '账号', fbPassword: '密码', fbLoginBtn: '登录',
+    fbLogin: '测试员登录（可选）', fbUser: '账号', fbPassword: '密码', fbLoginBtn: '登录',
     fbSend: '发送反馈', fbSending: '发送中……', fbSent: '已发送（#{0}），谢谢！', fbNeedNote: '请写一句说明。', fbAgain: '再反馈一条',
   },
   en: {
-    title: 'EDF6 All Forces', brandSub: 'EARTH DEFENSE FORCE 6 · TACTICAL DEPLOYMENT CENTER', channelStable: 'STABLE', channelDebug: 'DEBUG',
+    title: 'EDF6 All Forces Launcher', brandSub: 'EARTH DEFENSE FORCE 6 · TACTICAL DEPLOYMENT CENTER', channelStable: 'STABLE', channelDebug: 'DEBUG',
     game: 'Game folder', gameFound: 'Ready', gameMissing: 'Not detected automatically', noGame: 'Select your EDF6 installation folder', pickGame: 'Change folder',
     updateOffer: 'Update available ({2}): {0} ({1})', updateNow: 'Update & Restart', updateLater: 'Later', dismiss: 'Dismiss',
     updateDownloading: 'Downloading & verifying {0} ({1})…', updateOpened: 'The new version is open.', updateFailed: 'Update failed. You can retry.',
     checkUpdate: 'Check updates', checkingUpdate: 'Checking…', upToDate: 'Up to date',
+    crashPrompt: 'Recent game crash detected ({0} · {1}). Please send a crash report to help us fix it.',
+    crashReport: 'Send crash report', crashDismiss: 'Dismiss', crashNotePrefix: 'Game crash report ({0}): ',
     tabMenu: 'Deployment', tabFeedback: 'Report a problem', back: 'Back to home', send: 'Send', endInput: 'End input (cancel)',
     winMin: 'Minimize', winMax: 'Maximize', winRestore: 'Restore', winClose: 'Close',
     answerPh: 'Type here when the installer asks; Enter sends', answerHelp: 'Where it says "just Enter" send an empty line; "End input" cancels all later prompts.',
@@ -62,10 +66,10 @@ const T = {
     fbMachine: 'Machine id', fbMachineHelp: 'A salted SHA-256 of Windows\' MachineGuid, never the GUID itself; used only for rate limiting (20/hour).',
     fbFiles: 'Attached log archive', fbOpen: 'Open folder', fbRefresh: 'Recollect', fbInside: 'Files in the archive',
     fbShotsTitle: 'Screenshots (optional)', fbAddShot: 'Add screenshots',
-    fbShotLimit: 'At most {0}, {1} MB together', fbRemove: 'Remove', fbNote: 'Description', fbNotePh: 'What went wrong? How to reproduce it? (a sentence will do)',
+    fbShotLimit: 'Up to {0} images, auto-compressed locally if over {1} MB', fbRemove: 'Remove', fbNote: 'Description', fbNotePh: 'What went wrong? How to reproduce it? (a sentence will do)',
     fbAsTester: 'Send as tester {0} (pick a test case)', fbCase: 'Test case', fbOther: 'Something else / new problem', fbResult: 'Result',
     results: { new: 'Found a new problem', fail: 'Still broken', pass: 'Fixed', info: 'Just more information' },
-    fbLogin: 'Tester login (no account? never mind, it goes anonymously)', fbUser: 'Account', fbPassword: 'Password', fbLoginBtn: 'Log in',
+    fbLogin: 'Tester login (optional)', fbUser: 'Account', fbPassword: 'Password', fbLoginBtn: 'Log in',
     fbSend: 'Send feedback', fbSending: 'Sending...', fbSent: 'Sent (#{0}). Thank you!', fbNeedNote: 'Please write a sentence about it.', fbAgain: 'Report another',
   },
 };
@@ -109,6 +113,13 @@ function renderTaskHeader() {
   else $('task-state').textContent = '';
 }
 
+function renderCrashBanner() {
+  const c = info.recent_crash;
+  show('crash-banner', Boolean(c));
+  if (!c) return;
+  $('crash-message').textContent = fmt(L.crashPrompt, c.time, c.file);
+}
+
 function localize() {
   L = T[info.lang] || T.zh;
   document.documentElement.lang = info.lang;
@@ -128,6 +139,7 @@ function localize() {
   if (closeBlockedShown) banner(L.closeBlocked);
   syncWindowButtons();
   syncGameBar();
+  renderCrashBanner();
   renderTaskHeader();
   renderUpdate();
   if (fb) renderFeedback();
@@ -314,6 +326,19 @@ for (const btn of document.querySelectorAll('[data-mode]')) {
   btn.addEventListener('click', () => startTask(btn.dataset.mode));
 }
 $('act-feedback').addEventListener('click', () => view('feedback'));
+$('crash-report').addEventListener('click', () => {
+  const c = info.recent_crash;
+  if (c && !$('fb-note').value.trim()) {
+    $('fb-note').value = fmt(L.crashNotePrefix, c.time);
+  }
+  view('feedback');
+});
+$('crash-dismiss').addEventListener('click', async () => {
+  const c = info.recent_crash;
+  info.recent_crash = null;
+  renderCrashBanner();
+  if (c && c.key) await api().dismiss_crash(c.key);
+});
 
 $('answer').addEventListener('submit', async (ev) => {
   ev.preventDefault();
@@ -435,6 +460,8 @@ $('fb-send').addEventListener('click', async () => {
   $('fb-note').value = '';
   shots = [];
   fb = null;   // sent: the next one gathers the logs again
+  info.recent_crash = null;
+  renderCrashBanner();
   show('fb', false);
 });
 
