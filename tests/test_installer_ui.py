@@ -626,6 +626,35 @@ class ApiTests(unittest.TestCase):
             self.assertLessEqual(new_size, 512 << 10)
             self.assertLess(new_size, orig_size)
 
+    def test_sync_edf6_coop_downloads_verifies_and_skips_when_current(self) -> None:
+        dll = b'MZ' + b'\x00' * 128 + b'EDF6Coop-test'
+        digest = hashlib.sha256(dll).hexdigest()
+        sha_body = f'{digest}  EDF6Coop.dll\n'.encode('utf-8')
+        calls: list[str] = []
+
+        def fake_fetch(url: str, timeout: int, max_bytes: int) -> bytes:
+            calls.append(url)
+            if url.endswith('.sha256'):
+                return sha_body
+            return dll
+
+        with tempfile.TemporaryDirectory() as game:
+            with patch.object(installer, '_coop_fetch', side_effect=fake_fetch):
+                self.assertTrue(installer.sync_edf6_coop(game))
+                dst = Path(game, 'Mods', 'Plugins', 'EDF6Coop.dll')
+                self.assertEqual(dst.read_bytes(), dll)
+                self.assertEqual(len(calls), 2)
+                # Second call sees matching SHA-256 and skips downloading the DLL
+                self.assertTrue(installer.sync_edf6_coop(game))
+                self.assertEqual(len(calls), 3)
+            # Offline / error returns False gracefully without raising
+            with patch.object(installer, '_coop_fetch', side_effect=OSError('offline')):
+                self.assertFalse(installer.sync_edf6_coop(game))
+            # Corrupted DLL fails SHA-256 check and does not overwrite existing good DLL
+            with patch.object(installer, '_coop_fetch', side_effect=[f'{"a"*64}  EDF6Coop.dll\n'.encode(), b'MZbad']):
+                self.assertFalse(installer.sync_edf6_coop(game))
+                self.assertEqual(dst.read_bytes(), dll)
+
     def test_feedback_prepare_and_send(self) -> None:
         fb = testhub.Feedback(MACHINE, 'v2', 'sys', 'logs.zip', b'PK..', [('a.log', 10), ('versions.txt', 3)])
 

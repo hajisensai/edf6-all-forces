@@ -429,6 +429,61 @@ def remove_wt_sounds(game: str) -> None:
     print(tr('删除', 'Deleting'), dst)
 
 
+COOP_RELEASE_BASE = 'https://github.com/hajisensai/edf-coop-stable/releases/latest/download'
+COOP_ALLOWED_HOSTS = ('github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com')
+COOP_DLL = 'EDF6Coop.dll'
+
+
+def _coop_fetch(url: str, timeout: int, max_bytes: int) -> bytes:
+    from http.client import HTTPException  # noqa: F401
+    import urllib.request
+    from urllib.parse import urlsplit
+    req = urllib.request.Request(url, headers={'User-Agent': 'edf6-installer', 'Accept-Encoding': 'identity'})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        final = urlsplit(resp.geturl())
+        if final.scheme != 'https' or final.hostname not in COOP_ALLOWED_HOSTS:
+            raise ValueError(f'Unexpected EDF6Coop download host: {final.hostname}')
+        data = resp.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError('EDF6Coop download exceeds size limit')
+        return data
+
+
+def sync_edf6_coop(game: str) -> bool:
+    """Download and verify the latest EDF6Coop.dll into Mods/Plugins/ so online play stays in sync.
+    Returns True when EDF6Coop.dll is verified up to date, False if skipped or network failed."""
+    if os.environ.get('EDF6_SKIP_COOP_SYNC') == '1':
+        return False
+    import hashlib
+    from http.client import HTTPException
+    dst = os.path.join(game, 'Mods', 'Plugins', COOP_DLL)
+    print(tr('正在检查并同步最新版 EDF6Coop……', 'Checking and syncing latest EDF6Coop...'), flush=True)
+    try:
+        sha_text = _coop_fetch(f'{COOP_RELEASE_BASE}/{COOP_DLL}.sha256', timeout=8, max_bytes=4096).decode('utf-8', 'replace')
+        match = re.search(r'\b([0-9a-fA-F]{64})\b', sha_text)
+        if not match:
+            raise ValueError('Invalid EDF6Coop.dll.sha256')
+        expected = match.group(1).lower()
+        if os.path.isfile(dst):
+            with open(dst, 'rb') as f:
+                if hashlib.file_digest(f, 'sha256').hexdigest() == expected:
+                    print(tr('EDF6Coop 已是最新版，无需重新下载。', 'EDF6Coop is already up to date.'), flush=True)
+                    return True
+        print(tr('正在下载最新版 EDF6Coop.dll……', 'Downloading latest EDF6Coop.dll...'), flush=True)
+        raw = _coop_fetch(f'{COOP_RELEASE_BASE}/{COOP_DLL}', timeout=45, max_bytes=32 << 20)
+        if not raw.startswith(b'MZ'):
+            raise ValueError('Downloaded EDF6Coop.dll is not a valid PE executable')
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise ValueError('EDF6Coop.dll SHA-256 mismatch')
+        modfiles.atomic_write(dst, raw)
+        print(tr(f'已同步更新 EDF6Coop：{dst}', f'Updated EDF6Coop: {dst}'), flush=True)
+        return True
+    except (OSError, HTTPException, ValueError) as exc:
+        print(tr(f'！ 无法自动同步 EDF6Coop（{exc}）；如需联机请手动更新 EDF Coop。',
+                 f'! Could not auto-sync EDF6Coop ({exc}); for online play please update EDF Coop manually.'), flush=True)
+        return False
+
+
 def remove_plugin(game: str) -> None:
     """Every plugin of the pack (PLUGINS), its ini and the logs it wrote beside itself."""
     for name, _ in PLUGINS:
@@ -919,7 +974,7 @@ class StageClock:
     """The install's time by stage: one line as each stage ends (`lap`), all of them at the end, longest first
     (`summary`). 2026-12-02: a reinstall of nothing new took 842 s and its log told where only a third of it went."""
 
-    def __init__(self, total: int = 27) -> None:
+    def __init__(self, total: int = 28) -> None:
         self.start = self.last = time.perf_counter()
         self.total = max(1, total)
         self.laps: list[tuple[str, str, float]] = []
@@ -1326,11 +1381,17 @@ def install(game: str, campaign_requested: bool = False) -> None:
     for line in maptexpool.install(game, maptexpool.wanted(planned)):
         print(line, flush=True)
     clock.lap('地图贴图池', 'Map texture pool')
+    coop_synced = sync_edf6_coop(game)
+    clock.lap('同步 EDF6Coop', 'Sync EDF6Coop')
     finish_ledger(game)
     clock.summary()
     print(tr('\n安装完成。启动游戏即可。', '\nInstall complete. Start the game.'))
-    print(tr('联机请同时更新配套 EDF Coop：全军出击房间仅对兼容的 MOD 玩家开放。',
-             'For online play also update the matching EDF Coop: All Forces rooms are open only to players with compatible mods.'))
+    if coop_synced:
+        print(tr('配套 EDF Coop 已同步为最新版，可直接联机（全军出击房间仅对兼容的 MOD 玩家开放）。',
+                 'Matching EDF Coop is synced to the latest version and ready for online play.'))
+    else:
+        print(tr('联机请同时更新配套 EDF Coop：全军出击房间仅对兼容的 MOD 玩家开放。',
+                 'For online play also update the matching EDF Coop: All Forces rooms are open only to players with compatible mods.'))
     print(tr('本次模型、挂载、实体瞄具和测试场资源已校验并安装；更新时请运行安装器，不要只替换 DLL。',
              'The models, stores, sights and test range were verified and installed; to update, run the installer, do not '
              'replace only the DLLs.'))
