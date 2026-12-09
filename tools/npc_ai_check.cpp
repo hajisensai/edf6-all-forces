@@ -441,6 +441,67 @@ void Boards() {
     Check(!BoardWalking(jitter,19.5f,20100,20000,1.0f),"jitter under the step does not renew it");
 }
 
+// LOS-aware combat movement (PlanCombatMove): advancing round corners when occluded, peeking past pillars,
+// respecting leash and blast minRange, and holding clear positions instead of retreating behind cover.
+void CombatLos() {
+    using namespace npc;
+    const float pos[3]={0.0f,0.0f,0.0f},anchor[3]={0.0f,0.0f,0.0f};
+    const float enemyCorner[3]={20.0f,2.0f,20.0f};
+    auto noSight=[](const float*) noexcept { return false; };
+    auto allSight=[](const float*) noexcept { return true; };
+    auto allClear=[](const float*) noexcept { return true; };
+    auto noClear=[](const float*) noexcept { return false; };
+
+    // 1. Street/corridor corner: occluded now, peek and CombatSpot occluded -> advance toward enemy (not back to 80 m).
+    CombatMove m=PlanCombatMove(pos,enemyCorner,anchor,nullptr,80.0f,120.0f,0.0f,40.0f,0.5f,3.0f,false,noSight,allClear);
+    Check(m.advance && !m.holdHere && Near(m.goal[0],20.0f,1e-3f) && Near(m.goal[1],2.0f,1e-3f) && Near(m.goal[2],20.0f,1e-3f) &&
+          Near(m.stop,kAdvanceStopMin,1e-3f),"corner occluded: advance toward enemy preserving y",m.goal[0],m.stop);
+
+    // 2. Occluded enemy past leash: advance clamped to leash, preserving target y for 3D navmesh.
+    const float farEnemy[3]={80.0f,6.0f,0.0f};
+    m=PlanCombatMove(pos,farEnemy,anchor,nullptr,80.0f,120.0f,0.0f,40.0f,0.5f,3.0f,false,noSight,allClear);
+    Check(m.advance && Near(m.goal[0],40.0f,1e-3f) && Near(m.goal[1],6.0f,1e-3f) && Near(m.goal[2],0.0f,1e-3f),
+          "occluded past leash: clamped to leash",m.goal[0],m.goal[1]);
+
+    // 3. Blast weapon minRange respected when advancing.
+    m=PlanCombatMove(pos,enemyCorner,anchor,nullptr,80.0f,120.0f,12.0f,40.0f,0.5f,3.0f,false,noSight,allClear);
+    Check(m.advance && Near(m.stop,12.0f,1e-3f),"blast weapon: advance stop respects minRange",m.stop);
+
+    // 4. Pillar peek: right side-step is clear and sees target -> peek sideways instead of charging straight in.
+    const float ahead[3]={0.0f,0.0f,30.0f};
+    auto rightSees=[](const float* p) noexcept { return p[0]>2.0f; };
+    m=PlanCombatMove(pos,ahead,anchor,nullptr,80.0f,120.0f,0.0f,40.0f,0.5f,3.0f,false,rightSees,allClear);
+    Check(m.advance && Near(m.goal[0],kPeekStep,1e-3f) && Near(m.goal[2],0.0f,1e-3f) && Near(m.stop,kPeekStop,1e-3f),
+          "pillar peek: step out to clear side",m.goal[0],m.stop);
+
+    // 5. Narrow corridor: side-step blocked by wall (stepClear false) -> do not peek through wall, advance along route.
+    m=PlanCombatMove(pos,ahead,anchor,nullptr,80.0f,120.0f,0.0f,40.0f,0.5f,3.0f,false,rightSees,noClear);
+    Check(m.advance && Near(m.goal[0],0.0f,1e-3f) && Near(m.goal[2],30.0f,1e-3f) && Near(m.stop,kAdvanceStopMin,1e-3f),
+          "narrow corridor: blocked side-step ignored, advances to enemy",m.goal[0],m.goal[2]);
+
+    // 6. Just stepped round corner (hasLos true) within reach, but CombatSpot is behind the corner -> hold here (no ping-pong).
+    m=PlanCombatMove(pos,enemyCorner,anchor,nullptr,80.0f,120.0f,0.0f,40.0f,0.5f,3.0f,true,noSight,allClear);
+    Check(!m.advance && m.holdHere && Near(m.goal[0],0.0f,1e-3f) && Near(m.goal[2],0.0f,1e-3f),
+          "clear LOS with occluded CombatSpot: hold here, no retreat behind corner",m.goal[0],m.goal[2]);
+
+    // 7. Clear LOS with player: primary flank occluded, opposite flank clear -> pick opposite flank.
+    const float playerAt[3]={0.0f,0.0f,-5.0f};
+    const float soldierRight[3]={3.0f,0.0f,0.0f};
+    auto leftFlankSees=[](const float* p) noexcept { return p[0]<-5.0f; };
+    m=PlanCombatMove(soldierRight,ahead,anchor,playerAt,25.0f,120.0f,0.0f,60.0f,0.6f,3.0f,true,leftFlankSees,allClear);
+    Check(!m.advance && !m.holdHere && m.goal[0]<-5.0f,"clear LOS: switches to opposite clear flank",m.goal[0]);
+
+    // 8. Clear LOS but out of reach, CombatSpot occluded -> advance to close into reach.
+    const float distant[3]={0.0f,0.0f,150.0f};
+    m=PlanCombatMove(pos,distant,anchor,nullptr,80.0f,100.0f,0.0f,200.0f,0.5f,3.0f,true,noSight,allClear);
+    Check(m.advance && Near(m.goal[2],150.0f,1e-3f),"clear LOS but out of reach: closes in",m.goal[2]);
+
+    // 9. Clear LOS and clear CombatSpot -> normal CombatSpot behavior preserved.
+    m=PlanCombatMove(pos,ahead,anchor,nullptr,20.0f,120.0f,0.0f,60.0f,0.5f,3.0f,true,allSight,allClear);
+    Check(!m.advance && !m.holdHere && Near(m.goal[2],10.0f,1e-3f) && Near(m.stop,3.0f,1e-3f),
+          "clear LOS and clear CombatSpot: normal combat spot",m.goal[2]);
+}
+
 int main() {
     Boards();
     Intent();
@@ -449,6 +510,7 @@ int main() {
     Arms();
     Crowds();
     Spots();
+    CombatLos();
     Squads();
     Marks();
     Posts();
