@@ -11,6 +11,7 @@ const T = {
     updateDownloading: '正在 12 线程分片下载并校验 {0}（{1}）……', updateOpened: '新版已启动。', updateFailed: '更新失败，可重试。',
     checkUpdate: '检查更新', checkingUpdate: '检查中……', upToDate: '已是最新',
     tabMenu: '安装管理', tabFeedback: '反馈问题', back: '返回主页', send: '发送', endInput: '结束输入（取消）',
+    winMin: '最小化', winMax: '最大化', winRestore: '还原', winClose: '关闭',
     answerPh: '安装器提问时在这里输入，回车发送', answerHelp: '提示「直接回车」时可直接发送空行；「结束输入」等于对之后所有提问直接取消。',
     running: '运行中……', done: '已完成', failed: '未完成（退出码 {0}）', busy: '已有任务在运行，等它结束再开新的。',
     closeBlocked: '任务还在运行，结束后才能关闭窗口（安装中途关闭会留下一半写入）。',
@@ -42,6 +43,7 @@ const T = {
     updateDownloading: 'Downloading & verifying {0} ({1})…', updateOpened: 'The new version is open.', updateFailed: 'Update failed. You can retry.',
     checkUpdate: 'Check updates', checkingUpdate: 'Checking…', upToDate: 'Up to date',
     tabMenu: 'Deployment', tabFeedback: 'Report a problem', back: 'Back to home', send: 'Send', endInput: 'End input (cancel)',
+    winMin: 'Minimize', winMax: 'Maximize', winRestore: 'Restore', winClose: 'Close',
     answerPh: 'Type here when the installer asks; Enter sends', answerHelp: 'Where it says "just Enter" send an empty line; "End input" cancels all later prompts.',
     running: 'Running...', done: 'Completed', failed: 'Not finished (exit code {0})', busy: 'A task is running; wait for it to end first.',
     closeBlocked: 'A task is still running; the window closes once it ends (closing mid-install would leave it half written).',
@@ -92,9 +94,25 @@ function syncGameBar() {
   $('game-state').classList.toggle('missing', !hasGame);
 }
 
+function syncWindowButtons() {
+  const isMax = document.body.classList.contains('maximized');
+  $('win-min').title = $('win-min').ariaLabel = L.winMin;
+  $('win-max').title = $('win-max').ariaLabel = isMax ? L.winRestore : L.winMax;
+  $('win-close').title = $('win-close').ariaLabel = L.winClose;
+}
+
+function renderTaskHeader() {
+  if (!currentTaskMode) return;
+  $('task-title').textContent = (L.modes && L.modes[currentTaskMode]) || currentTaskMode;
+  if (running) $('task-state').textContent = L.running;
+  else if (lastTaskCode !== null) $('task-state').textContent = lastTaskCode === 0 ? L.done : fmt(L.failed, lastTaskCode);
+  else $('task-state').textContent = '';
+}
+
 function localize() {
   L = T[info.lang] || T.zh;
   document.documentElement.lang = info.lang;
+  document.title = L.title;
   const ch = info.channel || (/-build\./.test(info.build || '') ? 'debug' : 'stable');
   document.documentElement.dataset.channel = ch;
   for (const e of document.querySelectorAll('[data-t]')) {
@@ -106,7 +124,11 @@ function localize() {
   $('lang').value = info.lang === 'en' ? 'en' : 'zh';
   $('build').textContent = info.build;
   $('channel-select').value = ch;
+  $('update-status').textContent = updateStatusKey ? (L[updateStatusKey] || '') : '';
+  if (closeBlockedShown) banner(L.closeBlocked);
+  syncWindowButtons();
   syncGameBar();
+  renderTaskHeader();
   renderUpdate();
   if (fb) renderFeedback();
 }
@@ -129,6 +151,8 @@ let updateOffer = null;
 let downloadingUpdate = false;
 let updateOpened = false;
 let updateError = '';
+let updateStatusKey = '';
+let closeBlockedShown = false;
 
 function setActionButtonsDisabled(disabled) {
   for (const b of document.querySelectorAll('[data-mode]')) b.disabled = disabled;
@@ -153,6 +177,7 @@ async function checkInstallerUpdate(channelOverride, showUpToDate) {
   const statusEl = $('update-status');
   const btn = $('check-update');
   if (showUpToDate) {
+    updateStatusKey = 'checkingUpdate';
     statusEl.textContent = L.checkingUpdate;
     btn.disabled = true;
   }
@@ -162,13 +187,18 @@ async function checkInstallerUpdate(channelOverride, showUpToDate) {
       updateOffer = offer;
       updateOpened = false;
       updateError = '';
+      updateStatusKey = '';
       statusEl.textContent = '';
       renderUpdate();
     } else if (showUpToDate) {
+      updateStatusKey = 'upToDate';
       statusEl.textContent = L.upToDate;
     }
   } catch {
-    if (showUpToDate) statusEl.textContent = '';
+    if (showUpToDate) {
+      updateStatusKey = '';
+      statusEl.textContent = '';
+    }
   } finally {
     btn.disabled = running || downloadingUpdate;
   }
@@ -207,6 +237,8 @@ let outText = '';
 let pendingCR = false;
 let polling = null;
 let running = false;
+let currentTaskMode = '';
+let lastTaskCode = null;
 
 function feed(text) {
   let s = (pendingCR ? '\r' : '') + text;
@@ -230,20 +262,23 @@ async function startTask(mode) {
   const r = await api().start_task(mode);
   if (r.error) { banner(r.error); return; }
   banner('');
+  closeBlockedShown = false;
   next = 0; outText = ''; pendingCR = false;
+  currentTaskMode = mode;
+  lastTaskCode = null;
   $('out').textContent = '';
-  $('task-title').textContent = (L.modes && L.modes[mode]) || mode;
   $('task-led').className = 'task-led';
   show('home', false);
   show('task', true);
   setRunning(true);
+  renderTaskHeader();
   $('answer-text').focus();
   poll();
 }
 
 function setRunning(on) {
   running = on;
-  $('task-state').textContent = on ? L.running : '';
+  renderTaskHeader();
   for (const id of ['answer-text', 'end-input']) $(id).disabled = !on;
   $('answer').querySelector('button[type=submit]').disabled = !on;
   $('task-back').disabled = on;
@@ -257,11 +292,15 @@ async function poll() {
   const r = await api().task_output(next);
   if (r.text) feed(r.text);
   next = r.next;
-  if (r.close_blocked && r.running) banner(L.closeBlocked);
+  if (r.close_blocked && r.running) {
+    closeBlockedShown = true;
+    banner(L.closeBlocked);
+  }
   if (r.running) { polling = setTimeout(poll, 200); return; }
+  lastTaskCode = r.code;
+  closeBlockedShown = false;
   setRunning(false);
   banner('');
-  $('task-state').textContent = r.code === 0 ? L.done : fmt(L.failed, r.code);
   $('task-led').className = r.code === 0 ? 'task-led done' : 'task-led err';
   refreshInfo();
 }
@@ -419,16 +458,25 @@ $('check-update').addEventListener('click', () => {
 $('win-min').addEventListener('click', () => api().window_minimize());
 $('win-max').addEventListener('click', async () => {
   const r = await api().window_toggle_maximize();
-  if (r) document.body.classList.toggle('maximized', Boolean(r.maximized));
+  if (r) {
+    document.body.classList.toggle('maximized', Boolean(r.maximized));
+    syncWindowButtons();
+  }
 });
 $('win-close').addEventListener('click', async () => {
   const r = await api().window_close();
-  if (r && r.blocked) banner(L.closeBlocked);
+  if (r && r.blocked) {
+    closeBlockedShown = true;
+    banner(L.closeBlocked);
+  }
 });
 $('titlebar').addEventListener('dblclick', async (ev) => {
   if (ev.target.closest('button, select, input')) return;
   const r = await api().window_toggle_maximize();
-  if (r) document.body.classList.toggle('maximized', Boolean(r.maximized));
+  if (r) {
+    document.body.classList.toggle('maximized', Boolean(r.maximized));
+    syncWindowButtons();
+  }
 });
 $('pick-game').addEventListener('click', async () => {
   const r = await api().pick_game();
