@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from collections import deque
 import os
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -81,6 +83,34 @@ class NvmdMultiSectionTest(unittest.TestCase):
             nvmd.sections(0)
 
 
+# The installer bakes the big map's navmesh (make_bigmap.build_navmesh) and bundles no scipy (build_release.py
+# GENERATOR_EXCLUDES): the bake must not import it (2026-12-10: the 9836fbd installer failed "No module named 'scipy'").
+NO_SCIPY = {'scipy': None, 'scipy.sparse': None, 'scipy.sparse.csgraph': None, 'scipy.ndimage': None}
+
+
+class ComponentsTest(unittest.TestCase):
+    def test_labels_by_lowest_node(self) -> None:
+        n, label = import_navmesh.components(7, np.array([5, 1, 3, 6]), np.array([1, 2, 4, 6]))
+        self.assertEqual(n, 4)
+        self.assertEqual(label.tolist(), [0, 1, 1, 2, 2, 1, 3])
+        n, label = import_navmesh.components(3, np.zeros(0, np.int64), np.zeros(0, np.int64))
+        self.assertEqual((n, label.tolist()), (3, [0, 1, 2]))
+
+    def test_matches_scipy(self) -> None:
+        try:
+            from scipy.sparse import coo_matrix
+            from scipy.sparse.csgraph import connected_components
+        except ImportError:
+            self.skipTest('needs scipy to compare with')
+        rng = np.random.default_rng(1210)
+        for n, m in ((1, 0), (50, 20), (400, 300), (3000, 2900), (3000, 6000)):
+            a, b = rng.integers(0, n, m), rng.integers(0, n, m)
+            want = connected_components(coo_matrix((np.ones(m, np.uint8), (a, b)), shape=(n, n)), directed=False)
+            got = import_navmesh.components(n, a, b)
+            self.assertEqual(got[0], want[0])
+            self.assertEqual(got[1].tolist(), want[1].tolist())
+
+
 @unittest.skipIf(edf6native.lib() is None, 'edf6cmpl.dll not built')
 class NavMesh3DBakeTest(unittest.TestCase):
     def test_multi_story_stairs_and_bridge_connectivity(self) -> None:
@@ -117,6 +147,16 @@ class NavMesh3DBakeTest(unittest.TestCase):
         self.assertNotEqual(start[0], upper_far[0])  # different sections!
         self.assertTrue(_reachable(adj, start, upper_far), 'expected 3D path up stairs and across tile borders')
         self.assertTrue(_reachable(adj, start, under_bridge), 'expected walkable ground under the bridge')
+
+    def test_bake_without_scipy(self) -> None:
+        tris = [_quad([0, 0, 0], [0, 0, 80], [80, 0, 80], [80, 0, 0]),
+                _quad([20, 4, 20], [20, 4, 60], [60, 4, 60], [60, 4, 20])]
+        verts, idx = _tris_to_indexed(tris)
+        cfg = import_navmesh.BakeConfig(large=False, cell_size=0.35, cell_height=0.2, tile_size_m=40.0)
+        with patch.dict(sys.modules, NO_SCIPY):
+            nav = import_navmesh.bake_triangles(verts, idx, config=cfg)
+        self.assertEqual(len(nav.sections), 4)
+        self.assertGreater(nav.total_faces, 0)
 
     def test_bridge_headroom_distinguishes_small_and_large_agents(self) -> None:
         """A bridge at y=3.5 lets small agents (2m) walk underneath, blocks large agents (5m) underneath,

@@ -538,10 +538,30 @@ def _stitch_tile_pair(
     return matches
 
 
-def _finalize_section(tile: dict, cluster_xy: float = 16.0, cluster_y: float = 8.0) -> Section:
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
+def components(n: int, a: np.ndarray, b: np.ndarray) -> tuple[int, np.ndarray]:
+    """The connected components of n nodes joined by the undirected edges a[i] - b[i]: (count, each node's label), the
+    labels numbered by each component's lowest node as scipy.sparse.csgraph.connected_components numbers them. numpy
+    only: the installer bakes the big map's navmesh (make_bigmap.build_navmesh) and bundles no scipy."""
+    parent = np.arange(n, dtype=np.int64)
+    a = np.asarray(a, dtype=np.int64)
+    b = np.asarray(b, dtype=np.int64)
+    while True:
+        # each edge hooks its ends' larger root under the smaller: parent[i] <= i always, so a component's one root
+        # left at the end is its lowest node
+        ra, rb = parent[a], parent[b]
+        np.minimum.at(parent, np.maximum(ra, rb), np.minimum(ra, rb))
+        while True:   # pointer jumping: every node straight to its root
+            up = parent[parent]
+            if np.array_equal(up, parent):
+                break
+            parent = up
+        if np.array_equal(parent[a], parent[b]):
+            break
+    roots, label = np.unique(parent, return_inverse=True)
+    return len(roots), label.astype(np.int32)
 
+
+def _finalize_section(tile: dict, cluster_xy: float = 16.0, cluster_y: float = 8.0) -> Section:
     verts = tile['verts']
     polys = tile['polys']
     starts, nverts_arr, edge_a, edge_b, edge_face, opposite = _build_section_edges(polys, len(verts))
@@ -564,8 +584,7 @@ def _finalize_section(tile: dict, cluster_xy: float = 16.0, cluster_y: float = 8
         lf = edge_face[interior]
         rf = edge_face[opposite[interior]]
         same_bucket = bucket[lf] == bucket[rf]
-        graph = coo_matrix((np.ones(int(same_bucket.sum()), np.uint8), (lf[same_bucket], rf[same_bucket])), shape=(nf, nf))
-        nclust, cluster = connected_components(graph, directed=False)
+        nclust, cluster = components(nf, lf[same_bucket], rf[same_bucket])
     else:
         nclust = nf
         cluster = np.arange(nf, dtype=np.int32)
