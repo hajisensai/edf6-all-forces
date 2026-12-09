@@ -36,6 +36,7 @@
 #include "../src/hud_air.cpp"
 #include "../src/hud_map.cpp"
 #include "../src/hud_scope.cpp"
+#include "../src/hud_combined_arms.cpp"
 #include "../src/player_name.h"
 #include "../src/map_cam.h"
 #include <array>
@@ -62,6 +63,8 @@
 #include "../src/infantryscope.h"
 
 namespace crew {
+namespace combined_arms { void PublishHudGeometry(float, float, float) noexcept {} }
+bool CombinedArmsHudState(CombinedArmsHudSnapshot*) noexcept { return false; }
 bool VehicleLookHint(bool*) noexcept { return false; }
 unsigned char* image=nullptr;
 PlayerFix player{};
