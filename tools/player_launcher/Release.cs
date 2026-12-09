@@ -36,11 +36,15 @@ internal sealed class Release {
     internal long Size;
     internal string Hash;
     internal List<DownloadPart> Parts;
+    // Where the ZIP's .edf6-index.json member sits (pylib/release_index.py): the file list with per-chunk SHA-256s.
+    internal DownloadPart Index;
+    internal const long MaxIndexSize = 4L << 20;
 
-    internal string CloudParts {
+    // The whole release ZIP on Cloudflare; it answers byte ranges across its stored pieces.
+    internal string CloudFile {
         get {
             string slot = Channel == ReleaseChannel.Debug ? "installer-debug" : "installer";
-            return Site + "/share/" + slot + "/" + VersionText + "/0/";
+            return Site + "/share/" + slot + "/" + VersionText + "/0/file";
         }
     }
     internal string GitZip {
@@ -62,8 +66,14 @@ internal sealed class Release {
         public long offset { get; set; }
         public long length { get; set; }
     }
+    private sealed class IndexEntry {
+        public long offset { get; set; }
+        public long size { get; set; }
+        public string sha256 { get; set; }
+    }
     private sealed class Manifest {
         public string slot { get; set; }
+        public IndexEntry index { get; set; }
         public string version { get; set; }
         public List<FileEntry> files { get; set; }
     }
@@ -126,9 +136,14 @@ internal sealed class Release {
             offset += p.length;
         }
         if (offset != file.size_bytes) throw new InvalidDataException("Incomplete installer manifest.");
+        IndexEntry index = manifest.index;
+        if (index == null || !IsHash(index.sha256) || index.offset < 0 || index.size <= 0 ||
+                index.size > MaxIndexSize || index.size > file.size_bytes - index.offset)
+            throw new InvalidDataException("Invalid installer package index.");
         return new Release {
             Channel = channel, Version = version, VersionText = versionText,
-            Hash = file.sha256, Size = file.size_bytes, Parts = parts
+            Hash = file.sha256, Size = file.size_bytes, Parts = parts,
+            Index = new DownloadPart { Offset = index.offset, Length = index.size, Sha256 = index.sha256 }
         };
     }
     internal static Release Latest(Func<string,string> read) {

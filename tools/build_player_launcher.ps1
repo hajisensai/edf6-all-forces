@@ -20,7 +20,7 @@ if (-not (Test-Path -LiteralPath $compiler) -or -not $sources.Count) {
 [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($OutputPath)) | Out-Null
 $references = @(
     'System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll',
-    'System.Web.Extensions.dll', 'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll'
+    'System.Web.Extensions.dll'
 ) | ForEach-Object { '/reference:' + (Join-Path $framework $_) }
 & $compiler /nologo /target:winexe /platform:anycpu /optimize+ /langversion:5 /codepage:65001 /warnaserror+ "/out:$OutputPath" @references @sources
 if ($LASTEXITCODE -ne 0) {

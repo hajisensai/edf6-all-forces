@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
-using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
@@ -52,6 +54,58 @@ internal static class LauncherConfig {
         File.WriteAllText(next, new JavaScriptSerializer().Serialize(new LauncherSettingsData { InstallRoot = full }));
         if (File.Exists(path)) File.Replace(next, path, null);
         else File.Move(next, path);
+    }
+}
+
+// The release ZIP's .edf6-index.json (pylib/release_index.py): every file with its SHA-256, data offset in the ZIP
+// and content-defined chunks. Each installed version folder keeps the copy it was built from.
+internal sealed class IndexChunk {
+    public long length { get; set; }
+    public string sha256 { get; set; }
+}
+
+internal sealed class IndexMember {
+    public string name { get; set; }
+    public long size { get; set; }
+    public string sha256 { get; set; }
+    public long offset { get; set; }
+    public List<IndexChunk> chunks { get; set; }
+}
+
+internal sealed class PackageIndex {
+    internal const string FileName = ".edf6-index.json";
+    public List<IndexMember> members { get; set; }
+
+    // Checked against the ZIP of zipSize bytes: names install below a folder, no duplicates, chunks add up.
+    internal static PackageIndex Parse(byte[] raw, long zipSize) {
+        PackageIndex index;
+        try {
+            string text = new UTF8Encoding(false, true).GetString(raw);
+            var json = new JavaScriptSerializer { MaxJsonLength = (int)Release.MaxIndexSize * 2 };
+            index = json.Deserialize<PackageIndex>(text);
+        } catch (ArgumentException e) { throw new InvalidDataException("Invalid package index.", e); }
+        catch (InvalidOperationException e) { throw new InvalidDataException("Invalid package index.", e); }
+        if (index == null || index.members == null || index.members.Count == 0)
+            throw new InvalidDataException("Invalid package index.");
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (IndexMember m in index.members) {
+            if (m == null || m.name == null || m.chunks == null || !Release.IsHash(m.sha256) || m.size < 0 ||
+                    m.offset < 0 || m.size > zipSize - m.offset)
+                throw new InvalidDataException("Invalid package index member.");
+            InstallerStore.Member(@"C:\index", m.name);
+            if (String.Equals(m.name, FileName, StringComparison.OrdinalIgnoreCase) || !names.Add(m.name))
+                throw new InvalidDataException("Duplicate package index member: " + m.name);
+            long sum = 0;
+            foreach (IndexChunk c in m.chunks) {
+                if (c == null || c.length <= 0 || c.length > SegmentTransfer.MaxChunk || !Release.IsHash(c.sha256))
+                    throw new InvalidDataException("Invalid chunk in " + m.name);
+                sum += c.length;
+            }
+            if (sum != m.size) throw new InvalidDataException("Chunks do not cover " + m.name);
+        }
+        if (!index.members.Exists(delegate(IndexMember m) { return m.name == Release.Installer; }))
+            throw new InvalidDataException("Installer executable missing.");
+        return index;
     }
 }
 
@@ -153,50 +207,301 @@ internal sealed class InstallerStore {
         catch (InvalidOperationException) { return null; }
         catch (InvalidDataException) { return null; }
     }
-    internal static Dictionary<string,long> Extract(string archive, string folder) {
-        var files = new Dictionary<string,long>(StringComparer.OrdinalIgnoreCase);
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        using (var zip = ZipFile.OpenRead(archive)) {
-            foreach (var entry in zip.Entries) {
-                bool directory = entry.FullName.EndsWith("/", StringComparison.Ordinal);
-                string name = directory ? entry.FullName.Substring(0, entry.FullName.Length - 1) : entry.FullName;
-                string path = Member(folder, name);
-                if (!names.Add(name)) throw new InvalidDataException("Duplicate installer ZIP member: " + name);
-                if (directory) { Directory.CreateDirectory(path); continue; }
-                Directory.CreateDirectory(Path.GetDirectoryName(path));
-                using (var src = entry.Open())
-                using (var dst = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
-                    src.CopyTo(dst);
-                    if (dst.Length != entry.Length) throw new InvalidDataException("Truncated installer ZIP member: " + name);
+    private string Downloads { get { return Path.Combine(root, "downloads"); } }
+    private string ChunkCache { get { return Path.Combine(Downloads, "chunks"); } }
+    private string Staging { get { return Path.Combine(root, "staging"); } }
+    private static readonly Regex VersionFolder = new Regex(
+        @"\A\d+\.\d+\.\d+(?:-build\.[0-9a-f]{7,40})?-[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLink(string fileName, string existingFileName, IntPtr securityAttributes);
+
+    // Byte 0 of downloads/lock, exclusively: the same lock tools/installer_update.py takes with msvcrt.locking.
+    private FileStream TryLock() {
+        Directory.CreateDirectory(Downloads);
+        var file = new FileStream(Path.Combine(Downloads, "lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite);
+        try {
+            file.Lock(0, 1);
+            return file;
+        } catch (IOException) {
+            file.Dispose();
+            return null;
+        }
+    }
+
+    // The Folder of active.json / active-debug.json when it names a version folder of this root.
+    private HashSet<string> ActiveFolders() {
+        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in new[] { "active.json", "active-debug.json" }) {
+            string path = Path.Combine(root, name);
+            try {
+                if (!File.Exists(path)) continue;
+                var info = new JavaScriptSerializer().Deserialize<Installation>(File.ReadAllText(path));
+                if (info != null && info.Folder != null && VersionFolder.IsMatch(info.Folder)) folders.Add(info.Folder);
+            } catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+        }
+        return folders;
+    }
+
+    private sealed class LocalChunk {
+        internal string Path;
+        internal long Offset;
+    }
+
+    // What the installed folders hold, by SHA-256, according to their own .edf6-index.json.
+    // Nothing here is trusted: every use reads the bytes and checks them first.
+    private sealed class LocalSources {
+        internal readonly Dictionary<string,List<string>> Files = new Dictionary<string,List<string>>(StringComparer.Ordinal);
+        internal readonly Dictionary<string,List<LocalChunk>> Chunks = new Dictionary<string,List<LocalChunk>>(StringComparer.Ordinal);
+        private readonly Dictionary<string,string> fileHashes = new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+
+        internal void Add(string folder, PackageIndex index) {
+            foreach (IndexMember m in index.members) {
+                string path = Member(folder, m.name);
+                List<string> paths;
+                if (!Files.TryGetValue(m.sha256, out paths)) Files.Add(m.sha256, paths = new List<string>());
+                paths.Add(path);
+                long at = 0;
+                foreach (IndexChunk c in m.chunks) {
+                    List<LocalChunk> list;
+                    if (!Chunks.TryGetValue(c.sha256, out list)) Chunks.Add(c.sha256, list = new List<LocalChunk>());
+                    list.Add(new LocalChunk { Path = path, Offset = at });
+                    at += c.length;
                 }
-                files.Add(name, entry.Length);
             }
         }
-        if (!files.ContainsKey(Release.Installer)) throw new InvalidDataException("Installer executable missing.");
-        return files;
+
+        // A local file whose whole content currently has this SHA-256 and size.
+        internal string WholeFile(IndexMember m) {
+            List<string> paths;
+            if (!Files.TryGetValue(m.sha256, out paths)) return null;
+            foreach (string path in paths) {
+                try {
+                    var info = new FileInfo(path);
+                    if (!info.Exists || info.Length != m.size) continue;
+                    string hash;
+                    if (!fileHashes.TryGetValue(path, out hash)) fileHashes.Add(path, hash = FileHash(path));
+                    if (hash == m.sha256) return path;
+                } catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return null;
+        }
+
+        // The chunk's bytes from a local file, checked; null when no local copy matches.
+        internal byte[] Read(DownloadPart chunk) {
+            List<LocalChunk> list;
+            if (!Chunks.TryGetValue(chunk.Sha256, out list)) return null;
+            var data = new byte[chunk.Length];
+            foreach (LocalChunk at in list) {
+                try {
+                    using (var file = new FileStream(at.Path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                        if (file.Length < at.Offset + chunk.Length) continue;
+                        file.Position = at.Offset;
+                        int got = 0;
+                        while (got < data.Length) {
+                            int n = file.Read(data, got, data.Length - got);
+                            if (n == 0) break;
+                            got += n;
+                        }
+                        if (got == data.Length && SegmentTransfer.Digest(data, data.Length) == chunk.Sha256) return data;
+                    }
+                } catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            return null;
+        }
     }
-    internal Installation Install(Release release, Action<long,long> progress, Action extracting) {
-        string segments = Path.Combine(root, "downloads");
-        string scratch = Path.Combine(root, "staging");
-        // The per-user launcher mutex guarantees exclusive access. A closed download keeps its verified segments.
-        if (Directory.Exists(scratch)) Directory.Delete(scratch, true);
-        Directory.CreateDirectory(scratch);
-        string bundle = Path.Combine(scratch, "package.zip");
-        string work = Directory.CreateDirectory(Path.Combine(scratch, "unpacked")).FullName;
-        try {
-            SegmentTransfer.Fetch(release.CloudParts, release.GitZip, release.Size, release.Hash, release.Parts,
-                                  segments, bundle, progress);
-            extracting();
-            string ver = release.VersionText ?? release.Version.ToString();
-            var receipt = new Installation { Version = ver, PackageHash = release.Hash,
-                Folder = ver + "-" + Guid.NewGuid().ToString("N"), Files = Extract(bundle, work),
-                ExeHash = FileHash(Path.Combine(work, Release.Installer)) };
-            Directory.Move(work, Path.Combine(root, receipt.Folder));
-            // Contract with SegmentTransfer: a hash-named folder contains only this package's temporary downloads.
-            string verified = Path.Combine(segments, release.Hash);
-            if (Directory.Exists(verified)) Directory.Delete(verified, true);
-            return receipt;
-        } finally { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+
+    private LocalSources FindLocalSources() {
+        var sources = new LocalSources();
+        foreach (string name in ActiveFolders()) {
+            string folder = Path.Combine(root, name);
+            string indexPath = Path.Combine(folder, PackageIndex.FileName);
+            PackageIndex index;
+            try {
+                if (!File.Exists(indexPath)) continue;
+                byte[] raw = File.ReadAllBytes(indexPath);
+                if (raw.LongLength > Release.MaxIndexSize) continue;
+                index = PackageIndex.Parse(raw, long.MaxValue);
+            } catch (IOException) { continue; }
+            catch (UnauthorizedAccessException) { continue; }
+            catch (InvalidDataException) { continue; }
+            sources.Add(folder, index);
+        }
+        return sources;
+    }
+
+    private static void WriteChunk(Stream dst, ICryptoTransform whole, byte[] data, int count) {
+        whole.TransformBlock(data, 0, count, null, 0);
+        dst.Write(data, 0, count);
+    }
+
+    // A file of the new version, from the chunk cache or a checked local chunk, hashed as it is written.
+    private void Assemble(IndexMember m, List<DownloadPart> chunks, string path, LocalSources local) {
+        using (var dst = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        using (SHA256 sha = SHA256.Create()) {
+            foreach (DownloadPart c in chunks) {
+                byte[] data = SegmentTransfer.ReadCached(ChunkCache, c) ?? local.Read(c);
+                if (data == null) throw new InvalidDataException("Chunk " + c.Sha256 + " of " + m.name + " is unavailable.");
+                WriteChunk(dst, sha, data, (int)c.Length);
+            }
+            sha.TransformFinalBlock(new byte[0], 0, 0);
+            if (dst.Length != m.size || SegmentTransfer.Hex(sha.Hash) != m.sha256)
+                throw new InvalidDataException("SHA-256 mismatch: " + m.name);
+        }
+    }
+
+    // A local file already verified to hold this member: a hard link, or a checked copy when linking fails.
+    private static void Reuse(IndexMember m, string source, string path) {
+        if (CreateHardLink(path, source, IntPtr.Zero)) return;
+        using (var src = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+        using (var dst = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        using (SHA256 sha = SHA256.Create()) {
+            byte[] buffer = new byte[1 << 20];
+            int n;
+            while ((n = src.Read(buffer, 0, buffer.Length)) != 0) WriteChunk(dst, sha, buffer, n);
+            sha.TransformFinalBlock(new byte[0], 0, 0);
+            if (dst.Length != m.size || SegmentTransfer.Hex(sha.Hash) != m.sha256)
+                throw new InvalidDataException("SHA-256 mismatch: " + m.name);
+        }
+    }
+
+    internal Installation Install(Release release, Action<long,long> progress, Action assembling) {
+        return Install(release, release.CloudFile, release.GitZip, progress, assembling);
+    }
+
+    // Builds the release in a new version folder, downloading only the chunks neither the cache nor an installed
+    // folder holds. progress(done, total) counts the bytes that must be downloaded. Throws unless every file matches
+    // the index; the caller activates the returned receipt.
+    internal Installation Install(Release release, string cloudUrl, string gitUrl, Action<long,long> progress, Action assembling) {
+        using (FileStream held = TryLock()) {
+            if (held == null) throw new IOException("另一个安装器正在下载更新 / Another installer is downloading an update.");
+            string cache = ChunkCache;
+            Directory.CreateDirectory(cache);
+            byte[] raw = SegmentTransfer.ReadCached(cache, release.Index);
+            if (raw == null) {
+                SegmentTransfer.Fetch(cloudUrl, gitUrl, release.Size, release.Parts, new[] { release.Index }, cache, null);
+                raw = SegmentTransfer.ReadCached(cache, release.Index);
+                if (raw == null) throw new InvalidDataException("Package index unavailable.");
+            }
+            PackageIndex index = PackageIndex.Parse(raw, release.Size);
+
+            LocalSources local = FindLocalSources();
+            var reuse = new Dictionary<string,string>(StringComparer.Ordinal);
+            var fileChunks = new Dictionary<string,List<DownloadPart>>(StringComparer.Ordinal);
+            var missing = new Dictionary<string,DownloadPart>(StringComparer.Ordinal);
+            var available = new HashSet<string>(StringComparer.Ordinal);
+            foreach (IndexMember m in index.members) {
+                string whole = local.WholeFile(m);
+                if (whole != null) { reuse.Add(m.name, whole); continue; }
+                var chunks = new List<DownloadPart>(m.chunks.Count);
+                long at = m.offset;
+                foreach (IndexChunk c in m.chunks) {
+                    var part = new DownloadPart { Offset = at, Length = c.length, Sha256 = c.sha256 };
+                    at += c.length;
+                    chunks.Add(part);
+                    if (available.Contains(c.sha256) || missing.ContainsKey(c.sha256)) continue;
+                    if (SegmentTransfer.ReadCached(cache, part) != null || local.Read(part) != null) available.Add(c.sha256);
+                    else missing.Add(c.sha256, part);
+                }
+                fileChunks.Add(m.name, chunks);
+            }
+            SegmentTransfer.Fetch(cloudUrl, gitUrl, release.Size, release.Parts, new List<DownloadPart>(missing.Values),
+                                  cache, progress);
+            if (assembling != null) assembling();
+
+            string scratch = Staging;
+            if (Directory.Exists(scratch)) Directory.Delete(scratch, true);
+            string work = Directory.CreateDirectory(Path.Combine(scratch, "unpacked")).FullName;
+            try {
+                var files = new Dictionary<string,long>(StringComparer.OrdinalIgnoreCase);
+                string exeHash = null;
+                foreach (IndexMember m in index.members) {
+                    string path = Member(work, m.name);
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    string source;
+                    if (reuse.TryGetValue(m.name, out source)) Reuse(m, source, path);
+                    else Assemble(m, fileChunks[m.name], path, local);
+                    files.Add(m.name, m.size);
+                    if (m.name == Release.Installer) exeHash = m.sha256;
+                }
+                File.WriteAllBytes(Path.Combine(work, PackageIndex.FileName), raw);
+                files.Add(PackageIndex.FileName, raw.LongLength);
+                string ver = release.VersionText ?? release.Version.ToString();
+                var receipt = new Installation { Version = ver, PackageHash = release.Hash,
+                    Folder = ver + "-" + Guid.NewGuid().ToString("N"), Files = files, ExeHash = exeHash };
+                Directory.Move(work, Path.Combine(root, receipt.Folder));
+                return receipt;
+            } finally { if (Directory.Exists(scratch)) Directory.Delete(scratch, true); }
+        }
+    }
+
+    private void Log(string subject, Exception error) {
+        File.AppendAllText(Path.Combine(root, "launcher.log"), String.Format(CultureInfo.InvariantCulture,
+            "{0:yyyy-MM-dd HH:mm:ss} prune {1}: {2}{3}", DateTime.Now, subject, error.GetBaseException().Message,
+            Environment.NewLine));
+    }
+
+    // An installer still running from the folder keeps its EXE / DLLs open; renaming the folder would not notice.
+    private static Exception InUse(string folder) {
+        foreach (string pattern in new[] { "*.exe", "*.dll" }) {
+            foreach (string path in Directory.EnumerateFiles(folder, pattern, SearchOption.AllDirectories)) {
+                try {
+                    using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+                } catch (IOException e) { return e; }
+                catch (UnauthorizedAccessException e) { return e; }
+            }
+        }
+        return null;
+    }
+
+    private void Delete(string path) {
+        try { Directory.Delete(path, true); }
+        catch (IOException e) { Log(path, e); }
+        catch (UnauthorizedAccessException e) { Log(path, e); }
+    }
+
+    // Removes version folders neither active file names, plus the download cache and staging. A folder in use is
+    // left for a later call; so is anything that fails to delete (one line in launcher.log each).
+    internal void Prune() {
+        using (FileStream held = TryLock()) {
+            if (held == null) return;
+            HashSet<string> keep = ActiveFolders();
+            foreach (string dir in Directory.GetDirectories(root)) {
+                string name = Path.GetFileName(dir);
+                if (name.EndsWith(".delete", StringComparison.Ordinal) &&
+                        VersionFolder.IsMatch(name.Substring(0, name.Length - ".delete".Length))) {
+                    Delete(dir);
+                    continue;
+                }
+                if (!VersionFolder.IsMatch(name) || keep.Contains(name)) continue;
+                Exception busy;
+                try { busy = InUse(dir); }
+                catch (IOException e) { busy = e; }
+                catch (UnauthorizedAccessException e) { busy = e; }
+                if (busy != null) { Log(dir, busy); continue; }
+                string doomed = dir + ".delete";
+                try {
+                    if (Directory.Exists(doomed)) Directory.Delete(doomed, true);
+                    Directory.Move(dir, doomed);
+                } catch (IOException e) { Log(dir, e); continue; }
+                catch (UnauthorizedAccessException e) { Log(dir, e); continue; }
+                Delete(doomed);
+            }
+            foreach (string dir in Directory.GetDirectories(Downloads)) Delete(dir);
+            foreach (string file in Directory.GetFiles(Downloads)) {
+                if (String.Equals(Path.GetFileName(file), "lock", StringComparison.OrdinalIgnoreCase)) continue;
+                try { File.Delete(file); }
+                catch (IOException e) { Log(file, e); }
+                catch (UnauthorizedAccessException e) { Log(file, e); }
+            }
+            if (Directory.Exists(Staging)) Delete(Staging);
+        }
     }
     internal void Activate(Installation info) {
         ActivateForChannel(info, ReleaseChannel.Stable);
