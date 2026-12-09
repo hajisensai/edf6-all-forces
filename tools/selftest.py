@@ -45,7 +45,6 @@ ROOT = os.path.normpath(os.path.join(HERE, '..'))
 # The installer's messages in Chinese whatever this machine's display language (pylib/i18n.py; CI's windows-latest is
 # English): the tests below compare its Chinese words. installer_speaks_english checks the English side.
 os.environ['EDF6_LANG'] = 'zh'
-os.environ.setdefault('EDF6_SKIP_COOP_SYNC', '1')
 # The tests' one store of the game-derived builds (pylib/derivedcache.py), the machine-wide folder ctest gives its tests: the workers
 # (fresh interpreters) built the same tracked vehicles from Root.cpk again, test after test. The installer never sets it.
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
@@ -16420,6 +16419,11 @@ def _run_one(index: int) -> tuple[int, bool, float, str]:
     if _START_GAME is None:
         _START_GAME = rootcpk.DEFAULT_GAME
     fn = TESTS[index]
+    # The installer's EDF6Coop.dll sync (installer.sync_edf6_coop) downloads from GitHub: never in a test, which would leave
+    # the downloaded DLL behind in its fake game folder. Set per test (main's loop and check.py's testpool workers both come
+    # here), not at import: tools/test_domains.py imports this module into check.py, whose ctest run must not see it
+    # (tests/test_installer_ui.py checks the sync with a fake fetch).
+    os.environ['EDF6_SKIP_COOP_SYNC'] = '1'
     out = io.StringIO()
     ok = True
     started = time.perf_counter()
