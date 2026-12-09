@@ -400,6 +400,10 @@ class Repo:
             # stage, which always runs, compares the two
             out = {d for d in out if not d.startswith(GEN_OUT)}
             self._direct[path] = out
+        if path == 'tools/testhub.py':
+            # testhub.py collects a player's Mods/Plugins/*.dll names/stamps; it never loads the built plugin binaries
+            out -= {CPP + 'edf6vehiclecrew', CPP + 'edf6autoturret'}
+            self._direct[path] = out
         out.discard(path)
         out.discard(TEXT + path)
         return out
