@@ -99,7 +99,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/transport.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/airdrop.cpp)
 # Combined Arms Plain Assault mission (EDF6/EDF6TR_COMBINED_ARMS: pre-deploy minimap, airfield rearm, FARP, CSAR).
 target_sources(EDF6VehicleCrew PRIVATE src/combined_arms.cpp src/hud_combined_arms.cpp)
-add_executable(combined_arms_test EXCLUDE_FROM_ALL tests/combined_arms_test.cpp)
+add_executable(combined_arms_test tests/combined_arms_test.cpp)
 target_include_directories(combined_arms_test PRIVATE src)
 target_compile_options(combined_arms_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_test(NAME combined_arms COMMAND combined_arms_test)

@@ -273,7 +273,8 @@ class Repo:
             tl = t.lower()
             if low == tl or tl + '.exe' in low or tl + '.dll' in low:
                 out.add(CPP + tl)
-        if low.endswith('.exe') and not low.startswith('edf'):
+        exe_base = os.path.basename(low.replace('\\', '/'))
+        if exe_base.endswith('.exe') and exe_base not in ('.exe', '*.exe') and not exe_base.startswith('edf'):
             out.update('@' + d for d in NATIVE)
         p = s.replace('\\', '/')
         if os.path.isabs(p):
