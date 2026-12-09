@@ -10,12 +10,11 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
-import stat
 import tempfile
+import time
 import urllib.request
 from urllib.parse import urlsplit
 import uuid
-import zipfile
 
 from i18n import tr
 
@@ -30,8 +29,13 @@ VERSION = r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)'
 DEBUG_VERSION = rf'{VERSION}-build\.[0-9a-f]{{7,40}}'
 BUILD = re.compile(rf'EDF6VehicleCrew-({VERSION})(?:-build\.[0-9a-f]+)?', re.ASCII)
 UPDATE_DIR = re.compile(rf'EDF6VehicleCrew-({VERSION}(?:-build\.[0-9a-f]+)?)\.updated-[0-9a-f]{{32}}', re.ASCII)
+LAUNCHER_DIR = re.compile(rf'{VERSION}(?:-build\.[0-9a-f]{{7,40}})?-[0-9a-f]{{32}}', re.ASCII)
 RECEIPT = '.edf6-update-receipt'
 ACTIVE = '.edf6-update-active'
+INDEX = '.edf6-index.json'  # pylib/release_index.INDEX_NAME: the ZIP's last member, every file's chunks
+LOG = 'launcher.log'
+SPAN = 16 << 20             # merged byte ranges per request
+HEX = re.compile('[0-9a-f]{64}', re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -42,11 +46,21 @@ class Part:
 
 
 @dataclass(frozen=True)
+class Member:
+    name: str
+    size: int
+    sha256: str
+    offset: int                          # data offset in the stored release ZIP
+    chunks: tuple[tuple[int, str], ...]  # (length, sha256), in file order
+
+
+@dataclass(frozen=True)
 class Release:
     version: str
     size: int
     sha256: str
     parts: tuple[Part, ...]
+    index: Part                          # the ZIP's INDEX member
     channel: str = 'stable'
 
     @property
@@ -108,7 +122,14 @@ def _release(data: dict, channel: str = 'stable') -> Release | None:
         at += length
     if at != size:
         return None
-    release = Release(version, size, digest, tuple(parts), channel=channel)
+    index = data.get('index')
+    if not isinstance(index, dict):
+        return None
+    offset, length, sha = index.get('offset'), index.get('size'), index.get('sha256')
+    if (type(offset) is not int or type(length) is not int or not 0 <= offset or not 0 < length <= 4 << 20
+            or offset + length > size or not isinstance(sha, str) or not HEX.fullmatch(sha)):
+        return None
+    release = Release(version, size, digest, tuple(parts), Part(offset, length, sha), channel=channel)
     return release if f.get('name') == release.build + '.zip' and f.get('url') == release.url else None
 
 
@@ -172,6 +193,8 @@ def installed(current_build: str, current_dir: Path) -> Path | None:
 def activate(exe: Path) -> None:
     # Only a successfully launched update becomes the target for the old application shortcut.
     (exe.parent / ACTIVE).touch(exist_ok=True)
+    root = exe.parent.parent
+    prune(root, {exe.parent.name}, UPDATE_DIR, root / '.edf6-downloads')
 
 
 def discard(exe: Path, beside: Path) -> None:
@@ -182,80 +205,289 @@ def discard(exe: Path, beside: Path) -> None:
         shutil.rmtree(folder)
 
 
-def _unpack(bundle: Path, staged: Path) -> None:
-    seen = set()
-    with zipfile.ZipFile(bundle) as archive:
-        for item in archive.infolist():
-            name = item.filename.rstrip('/') if item.is_dir() else item.filename
-            parts = name.split('/')
-            key = name.casefold()
-            if (item.orig_filename != item.filename or stat.S_ISLNK(item.external_attr >> 16) or key in seen
-                    or parts[0].casefold() in (RECEIPT, ACTIVE)
-                    or re.search(r'[\\:<>"|?*\x00-\x1f]', name)
-                    or any(p in ('', '.', '..') or p.endswith((' ', '.')) or PureWindowsPath(p).is_reserved() for p in parts)):
-                raise ValueError(tr('安装包包含无效的路径', 'Invalid path in installer ZIP'))
-            seen.add(key)
-            dest = staged.joinpath(*parts)
-            if item.is_dir():
-                dest.mkdir(parents=True, exist_ok=True)
-                continue
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(item) as src, dest.open('xb') as dst:
-                shutil.copyfileobj(src, dst, 1 << 20)
-    exe = staged / INSTALLER
-    if not exe.is_file():
-        raise ValueError(tr('安装包里缺少安装器 EXE', 'Installer executable missing from ZIP'))
-    with exe.open('rb') as f:
-        (staged / RECEIPT).write_text(hashlib.file_digest(f, 'sha256').hexdigest(), encoding='ascii')
+def _log(root: Path, message: str) -> None:
+    try:
+        with (root / LOG).open('a', encoding='utf-8') as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {message}\n")
+    except OSError:
+        pass
 
 
-def _fetch_part(release: Release, cache: Path, index: int) -> Path:
-    part = release.parts[index]
-    name = f'part-{index:03d}'
-    saved = cache / name
-    if saved.is_file() and saved.stat().st_size == part.size:
-        with saved.open('rb') as f:
-            if hashlib.file_digest(f, 'sha256').hexdigest() == part.sha256:
-                return saved
-    staging = cache / (name + '.partial')
-    interval = f'{part.offset}-{part.offset + part.size - 1}'
-    cf = f'/share/{release.slot}/{release.version}/0/{name}'
-    tag = 'nightly' if release.channel == 'debug' else 'v' + release.version
-    github = f'{GITHUB}/download/{tag}/{release.build}.zip'
-    use_range = release.size < 2 << 30  # mirror_installer.prepare publishes larger ZIPs as separate part assets
-    if not use_range:
-        github += '.' + name
-    last = None
-    for source in (cf, github, cf, github):
+def _in_use(folder: Path) -> bool:
+    # Windows renames a folder around a running EXE without complaint, but no one opens a running image for writing.
+    for path in folder.rglob('*'):
+        if path.suffix.lower() in ('.exe', '.dll') and path.is_file():
+            try:
+                path.open('r+b').close()
+            except OSError:
+                return True
+    return False
+
+
+def _remove(path: Path, root: Path) -> None:
+    try:
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    except OSError as exc:
+        _log(root, f'could not delete {path.name}, retrying next update: {exc}')
+
+
+def prune(root: Path, keep: set[str], pattern: re.Pattern, downloads: Path) -> None:
+    """Delete the version folders `keep` does not name and every leftover download. A folder whose installer still
+    runs, or that Windows will not delete, gets one log line and goes on the next update."""
+    downloads.mkdir(parents=True, exist_ok=True)
+    with (downloads / 'lock').open('a+b') as lock:
         try:
-            options = {'byte_range': 'bytes=' + interval} if source == github and use_range else {}
-            with _get(source, 45, **options) as response:
-                if source == github and use_range and (response.status != 206 or
-                        response.headers.get('Content-Range') != f'bytes {interval}/{release.size}'):
-                    raise ValueError('Invalid ZIP byte range')
-                sha = hashlib.sha256()
-                left = part.size
-                with staging.open('wb') as dst:
+            _lock_cache(lock)
+        except ValueError:
+            return  # another installer or the launcher is downloading right now
+        for folder in sorted(root.iterdir()):
+            name = folder.name
+            if not folder.is_dir():
+                continue
+            if name.endswith('.delete') and pattern.fullmatch(name[:-len('.delete')]):
+                _remove(folder, root)
+            elif pattern.fullmatch(name) and name not in keep:
+                if _in_use(folder):
+                    _log(root, f'{name} is in use, deleting it next update')
+                    continue
+                trash = folder.with_name(name + '.delete')
+                try:
+                    folder.rename(trash)
+                except OSError as exc:
+                    _log(root, f'could not delete {name}, retrying next update: {exc}')
+                    continue
+                _remove(trash, root)
+            elif name == 'staging' or name.startswith('.edf6-update-'):
+                _remove(folder, root)
+        for item in downloads.iterdir():
+            if item.name != 'lock':
+                _remove(item, root)
+
+
+def _active_folders(launcher_root: Path) -> set[str]:
+    """The version folders EDF6AllForces-Setup.exe's channels (active.json, active-debug.json) point at."""
+    names = set()
+    for active in ('active.json', 'active-debug.json'):
+        try:
+            folder = json.loads((launcher_root / active).read_text(encoding='utf-8'))['Folder']
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if isinstance(folder, str):
+            names.add(folder)
+    return names
+
+
+def _safe_name(name: str) -> bool:
+    parts = name.split('/')
+    return not (parts[0].casefold() in (RECEIPT, ACTIVE, INDEX)
+                or re.search(r'[\\:<>"|?*\x00-\x1f]', name)
+                or any(p in ('', '.', '..') or p.endswith((' ', '.')) or PureWindowsPath(p).is_reserved() for p in parts))
+
+
+def _members(raw: bytes, zip_size: int | None) -> tuple[Member, ...]:
+    """The ZIP's file index (pylib/release_index.py), checked: safe distinct names, chunks that add up to each file."""
+    bad = ValueError(tr('安装包的文件索引无效', 'Invalid installer file index'))
+    try:
+        data = json.loads(raw.decode('utf-8'))
+    except (UnicodeError, ValueError) as exc:
+        raise bad from exc
+    rows = data.get('members') if isinstance(data, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise bad
+    seen = set()
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise bad
+        name, size, sha, offset, chunks = (row.get(k) for k in ('name', 'size', 'sha256', 'offset', 'chunks'))
+        if (not isinstance(name, str) or not _safe_name(name) or name.casefold() in seen or type(size) is not int
+                or size < 0 or not isinstance(sha, str) or not HEX.fullmatch(sha) or type(offset) is not int
+                or offset < 0 or (zip_size is not None and offset + size > zip_size) or not isinstance(chunks, list)):
+            raise bad
+        parsed = []
+        for c in chunks:
+            n, h = (c.get('length'), c.get('sha256')) if isinstance(c, dict) else (None, None)
+            if type(n) is not int or not 0 < n <= 4 << 20 or not isinstance(h, str) or not HEX.fullmatch(h):
+                raise bad
+            parsed.append((n, h))
+        if sum(n for n, _ in parsed) != size:
+            raise bad
+        seen.add(name.casefold())
+        out.append(Member(name, size, sha, offset, tuple(parsed)))
+    if INSTALLER.casefold() not in seen:
+        raise ValueError(tr('安装包里缺少安装器 EXE', 'Installer executable missing from ZIP'))
+    return tuple(out)
+
+
+def _read_verified(path: Path, offset: int, size: int, sha256: str) -> bytes | None:
+    try:
+        with path.open('rb') as f:
+            f.seek(offset)
+            data = f.read(size)
+    except OSError:
+        return None
+    return data if len(data) == size and hashlib.sha256(data).hexdigest() == sha256 else None
+
+
+def _store(cache: Path, sha256: str, data: bytes) -> None:
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise ValueError('Invalid chunk SHA-256')
+    staging = cache / f'{sha256}.{uuid.uuid4().hex}.partial'
+    staging.write_bytes(data)
+    staging.replace(cache / sha256)
+
+
+def _pieces(release: Release, start: int, length: int, github: bool) -> list[tuple[str, int, int, int]]:
+    """(URL, offset, length, size of what the URL serves) covering ZIP bytes start..start+length."""
+    if not github:
+        return [(release.url, start, length, release.size)]
+    tag = 'nightly' if release.channel == 'debug' else 'v' + release.version
+    base = f'{GITHUB}/download/{tag}/{release.build}.zip'
+    if release.size < 2 << 30:
+        return [(base, start, length, release.size)]
+    out = []  # mirror_installer.prepare publishes larger ZIPs as the manifest's parts, separate GitHub assets
+    for i, p in enumerate(release.parts):
+        lo, hi = max(start, p.offset), min(start + length, p.offset + p.size)
+        if lo < hi:
+            out.append((f'{base}.part-{i:03d}', lo - p.offset, hi - lo, p.size))
+    return out
+
+
+def _fetch_span(release: Release, start: int, chunks: list[tuple[int, str]], cache: Path) -> None:
+    """Download contiguous chunks as one byte range; each is checked and kept in the cache as soon as it arrives,
+    so a retry (or the next run) asks only for the rest."""
+    last = None
+    for github in (False, True, False, True):
+        try:
+            pending = list(chunks)
+            buf = bytearray()
+            for url, at, n, total in _pieces(release, start, sum(k for k, _ in chunks), github):
+                interval = f'{at}-{at + n - 1}'
+                with _get(url, 45, byte_range='bytes=' + interval) as response:
+                    if response.status != 206 or response.headers.get('Content-Range') != f'bytes {interval}/{total}':
+                        raise ValueError('Invalid ZIP byte range')
+                    left = n
                     while left:
-                        buf = response.read(min(left, 1 << 20))
-                        if not buf:
-                            raise ValueError('Truncated ZIP segment')
-                        dst.write(buf)
-                        sha.update(buf)
-                        left -= len(buf)
-                    if response.read(1) or sha.hexdigest() != part.sha256:
-                        raise ValueError('Invalid ZIP segment SHA-256 or size')
-            staging.replace(saved)
-            return saved
+                        block = response.read(min(left, 1 << 20))
+                        if not block:
+                            raise ValueError('Truncated ZIP range')
+                        left -= len(block)
+                        buf += block
+                        while pending and len(buf) >= pending[0][0]:
+                            k, h = pending[0]
+                            _store(cache, h, bytes(buf[:k]))
+                            del buf[:k]
+                            pending.pop(0)
+                            start += k
+                            chunks = pending[:]
+                    if response.read(1):
+                        raise ValueError('Oversized ZIP range')
+            return
         except (OSError, HTTPException, ValueError) as exc:
             last = exc
-    raise ValueError(tr(f'分片 {index + 1} 下载失败，重试会保留已校验的分片',
-                        f'Segment {index + 1} failed; verified segments will resume on retry')) from last
+    raise ValueError(tr('更新文件下载失败，重试会保留已校验的部分',
+                        'Update download failed; verified chunks will resume on retry')) from last
+
+
+def _cached(cache: Path, size: int, sha256: str) -> bytes | None:
+    data = _read_verified(cache / sha256, 0, size, sha256)
+    if data is None and (cache / sha256).exists():
+        (cache / sha256).unlink()
+    return data
+
+
+def _local_chunks(folders: list[Path]) -> tuple[dict, dict]:
+    """What installed folders hold, by their own copy of the index: whole files by (SHA-256, size), chunks by SHA-256."""
+    files, chunks = {}, {}
+    for folder in folders:
+        try:
+            members = _members((folder / INDEX).read_bytes(), None)
+        except (OSError, ValueError):
+            continue
+        for m in members:
+            path = folder.joinpath(*m.name.split('/'))
+            files.setdefault((m.sha256, m.size), []).append(path)
+            at = 0
+            for n, h in m.chunks:
+                chunks.setdefault(h, []).append((path, at, n))
+                at += n
+    return files, chunks
+
+
+def _plan(members, folders: list[Path], cache: Path):
+    """Which files to link whole, where each other chunk comes from, and the chunks to download (by ZIP offset)."""
+    files, chunks = _local_chunks(folders)
+    digests = {}
+
+    def whole(path: Path, size: int) -> str | None:
+        if path not in digests:
+            try:
+                with path.open('rb') as f:
+                    digests[path] = hashlib.file_digest(f, 'sha256').hexdigest() if path.stat().st_size == size else None
+            except OSError:
+                digests[path] = None
+        return digests[path]
+
+    links, local, need, cached = {}, {}, {}, set()
+    for m in members:
+        same = next((p for p in files.get((m.sha256, m.size), ()) if whole(p, m.size) == m.sha256), None)
+        if same is not None:
+            links[m.name] = same
+            continue
+        at = m.offset
+        for n, h in m.chunks:
+            if h not in local and h not in need and h not in cached:
+                if _cached(cache, n, h) is not None:
+                    cached.add(h)
+                else:
+                    found = next((loc for loc in chunks.get(h, ()) if _read_verified(*loc, h) is not None), None)
+                    if found is not None:
+                        local[h] = found
+                    else:
+                        need[h] = (at, n)
+            at += n
+    return links, local, need
+
+
+def _spans(need: dict) -> list[tuple[int, list[tuple[int, str]]]]:
+    spans = []
+    for h, (at, n) in sorted(need.items(), key=lambda kv: kv[1][0]):
+        if spans and spans[-1][0] + sum(k for k, _ in spans[-1][1]) == at and sum(k for k, _ in spans[-1][1]) + n <= SPAN:
+            spans[-1][1].append((n, h))
+        else:
+            spans.append((at, [(n, h)]))
+    return spans
+
+
+def _assemble(members, links: dict, local: dict, cache: Path, staged: Path) -> None:
+    for m in members:
+        dest = staged.joinpath(*m.name.split('/'))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if m.name in links:
+            try:
+                os.link(links[m.name], dest)
+            except OSError:
+                shutil.copyfile(links[m.name], dest)
+            continue
+        digest = hashlib.sha256()
+        with dest.open('xb') as dst:
+            for n, h in m.chunks:
+                data = _read_verified(*local[h], h) if h in local else _cached(cache, n, h)
+                if data is None:
+                    raise ValueError(tr('本地文件在更新期间被改动，请重试', 'A local file changed during the update. Try again.'))
+                digest.update(data)
+                dst.write(data)
+        if digest.hexdigest() != m.sha256:
+            raise ValueError(tr('更新后的文件 SHA-256 校验失败，请重试', 'Updated file failed its SHA-256 check. Try again.'))
 
 
 def _lock_cache(f) -> None:
     # Opening the same old installer twice must not race a partial write or cache cleanup.
     # The OS releases the lock when the process exits, including after interruption.
+    # EDF6AllForces-Setup.exe locks the same byte of the launcher's downloads/lock (FileStream.Lock).
     try:
         if os.name == 'nt':
             import msvcrt
@@ -269,7 +501,8 @@ def _lock_cache(f) -> None:
 
 
 def activate_launcher_store(launcher_root: Path, release: Release, exe: Path) -> None:
-    """Update InstallerStore's active.json / active-debug.json + channel.txt so EDF6AllForces-Setup.exe opens the new build."""
+    """Update InstallerStore's active.json / active-debug.json + channel.txt so EDF6AllForces-Setup.exe opens the new
+    build, then delete the version folders neither channel uses any more."""
     folder = exe.parent
     files: dict[str, int] = {}
     for p in folder.rglob('*'):
@@ -292,10 +525,12 @@ def activate_launcher_store(launcher_root: Path, release: Release, exe: Path) ->
     tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
     tmp_path.replace(active_path)
     (launcher_root / 'channel.txt').write_text('debug' if release.channel == 'debug' else 'stable', encoding='utf-8')
+    prune(launcher_root, _active_folders(launcher_root), LAUNCHER_DIR, launcher_root / 'downloads')
 
 
 def download(release: Release, beside: Path, *, launcher_root: Path | None = None) -> Path:
-    """Verify, extract into an empty directory, and publish every member together."""
+    """Build the new release in an empty directory from verified local files and downloaded changed chunks only,
+    then publish every member together."""
     if launcher_root is None and not standalone(beside):
         raise ValueError(tr('请从整合包下载页更新这套安装器和模型包', 'Update this installer and model pack from the share downloads page'))
     origin = launcher_root if launcher_root is not None else root_of(beside)
@@ -307,21 +542,25 @@ def download(release: Release, beside: Path, *, launcher_root: Path | None = Non
     downloads.mkdir(exist_ok=True)
     with (downloads / 'lock').open('a+b') as lock, tempfile.TemporaryDirectory(prefix='.edf6-update-', dir=origin) as scratch:
         _lock_cache(lock)
-        cache = downloads / release.sha256
+        cache = downloads / 'chunks'
         cache.mkdir(exist_ok=True)
-        bundle = Path(scratch, 'installer.zip')
-        digest = hashlib.sha256()
-        with ThreadPoolExecutor(max_workers=12) as pool, bundle.open('wb') as dst:
-            for saved in pool.map(lambda i: _fetch_part(release, cache, i), range(len(release.parts))):
-                with saved.open('rb') as src:
-                    while block := src.read(1 << 20):
-                        digest.update(block)
-                        dst.write(block)
-        if bundle.stat().st_size != release.size or digest.hexdigest() != release.sha256:
-            raise ValueError(tr('安装包的大小或 SHA-256 校验失败，请重试', 'Installer ZIP size or SHA-256 check failed. Try again.'))
+        index = release.index
+        if _cached(cache, index.size, index.sha256) is None:
+            _fetch_span(release, index.offset, [(index.size, index.sha256)], cache)
+        raw = _cached(cache, index.size, index.sha256)
+        members = _members(raw, release.size)
+        # Every reuse is checked against the index's SHA-256, so any installed folder may serve as a source.
+        folders = {beside.resolve(), origin.resolve()}
+        folders.update(p.resolve() for p in origin.iterdir()
+                       if p.is_dir() and (UPDATE_DIR.fullmatch(p.name) or LAUNCHER_DIR.fullmatch(p.name)))
+        links, local, need = _plan(members, sorted(folders), cache)
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            list(pool.map(lambda span: _fetch_span(release, span[0], span[1], cache), _spans(need)))
         staged = Path(scratch, 'release')
         staged.mkdir()
-        _unpack(bundle, staged)
+        _assemble(members, links, local, cache, staged)
+        (staged / INDEX).write_bytes(raw)
+        with (staged / INSTALLER).open('rb') as f:
+            (staged / RECEIPT).write_text(hashlib.file_digest(f, 'sha256').hexdigest(), encoding='ascii')
         staged.rename(target)
-        shutil.rmtree(cache, ignore_errors=True)
     return target / INSTALLER

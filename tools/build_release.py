@@ -37,6 +37,7 @@ EXE_NAME = 'EDF6VehicleCrew安装器'
 OUT = os.path.join(ROOT, 'release')
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
 import installer  # noqa: E402
+import release_index  # noqa: E402
 import wt_sound  # noqa: E402  (PLUGINS: what the exe ships and installs)
 import xm_units  # noqa: E402
 WORK = os.path.join(ROOT, 'build', 'pyinstaller')
@@ -526,13 +527,16 @@ def main(argv: list[str]) -> int:
             import arsenal_blend
             arsenal_folder = Path(temp)
             arsenal_blend.prepare(a.arsenal_blend, arsenal_folder)
-        with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_DEFLATED) as z:
+        # Stored, not deflated: each file's bytes lie contiguously in the ZIP, so the launchers download only the changed
+        # chunks of an update as byte ranges (pylib/release_index.py; the EXE and models are compressed already).
+        with zipfile.ZipFile(zpath, 'w', zipfile.ZIP_STORED) as z:
             z.write(exe, EXE_NAME + '.exe')
             z.writestr('说明.txt', README.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
             z.writestr('README.txt', README_EN.format(version=version).replace('\n', '\r\n').encode('utf-8-sig'))
             z.writestr('THIRD-PARTY-NOTICES.txt', notices().replace('\n', '\r\n').encode('utf-8'))
             for src, arc in release_models(arsenal_folder):
                 z.write(src, arc)
+    release_index.append(Path(zpath))
     shutil.copy2(exe, os.path.join(OUT, EXE_NAME + '.exe'))
     print(f'wrote {os.path.getsize(zpath)} bytes')
     print(zpath)

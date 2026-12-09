@@ -69,7 +69,8 @@ const call = (e, path, { user, method = 'GET', data, raw, headers = {} } = {}) =
 // `zips`: one Uint8Array, or a list of [name, Uint8Array].
 async function share(e, zips, version, partSize, name = 'EDF6-AllForces+CoopFix-test.zip', slot = 'models') {
   const files = [];
-  for (const [k, [fname, zip]] of (zips instanceof Uint8Array ? [[name, zips]] : zips).entries()) {
+  const list = zips instanceof Uint8Array ? [[name, zips]] : zips;
+  for (const [k, [fname, zip]] of list.entries()) {
     const parts = [];
     for (let n = 0, at = 0; at < zip.length; n++, at += partSize) {
       const data = zip.slice(at, at + partSize);
@@ -80,8 +81,13 @@ async function share(e, zips, version, partSize, name = 'EDF6-AllForces+CoopFix-
     }
     files.push({ name: fname, size_bytes: zip.length, sha256: await sha256(zip), parts });
   }
-  return call(e, '/api/share/publish', { user: 'dev', method: 'POST', data: { slot, version, notes: '说明', files } });
+  const data = { slot, version, notes: '说明', files };
+  if (slot === 'installer' || slot === 'installer-debug') data.index = await indexOf(list[0][1]);
+  return call(e, '/api/share/publish', { user: 'dev', method: 'POST', data });
 }
+
+// The installer ZIP's file index pointer (pylib/release_index.py): here simply its first bytes.
+const indexOf = async (zip) => ({ offset: 0, size: Math.min(4, zip.length), sha256: await sha256(zip.slice(0, 4)) });
 
 const zipOf = (n, seed = 31) => new Uint8Array(n).map((_, i) => (i * seed + (i >> 8)) & 255);
 const setupBytes = zipOf(12, 47);
@@ -137,7 +143,7 @@ test('stable installer requires a matching release zip, repeats safely and prese
   assert.equal(await head.text(), '');
   const incomplete = { ...m.files[0], name: 'EDF6VehicleCrew-3.0.0.zip' };
   assert.equal((await call(e, '/api/share/publish', {
-    method: 'POST', user: 'dev', data: { slot: 'installer', version: '3.0.0', files: [incomplete, m.files[1]] },
+    method: 'POST', user: 'dev', data: { slot: 'installer', version: '3.0.0', index: m.index, files: [incomplete, m.files[1]] },
   })).status, 409);
   assert.deepEqual(await latest(), m);
   assert.equal((await publish('1.10.0')).status, 200);
@@ -150,7 +156,7 @@ test('stable installer requires a matching release zip, repeats safely and prese
   assert.deepEqual(await (await call(e, path('2.2.0'), { user: 'dev' })).json(), { name: 'part-000', size: 32, existed: true });
   const file = { ...m.files[0], sha256: await sha256(zipOf(33)) };
   assert.equal((await call(e, '/api/share/publish', {
-    method: 'POST', user: 'dev', data: { slot: 'installer', version: m.version, files: [file, m.files[1]] },
+    method: 'POST', user: 'dev', data: { slot: 'installer', version: m.version, index: m.index, files: [file, m.files[1]] },
   })).status, 409);
   assert.deepEqual(await latest(), m);
 });
@@ -407,6 +413,15 @@ test('debug installer slot accepts X.Y.Z-build.<hex>, serves /download/installer
   assert.equal(m.slot, 'installer-debug');
   assert.equal(m.version, v3);
   assert.equal(m.previous_version, v2);
+  assert.deepEqual(m.index, await indexOf(zip));
+  // Launchers need the file index to download only changed chunks: a publish without it, or pointing past the ZIP, fails.
+  const v4 = '0.9.0-build.dddd444';
+  const raw = async (index) => call(e, '/api/share/publish', {
+    method: 'POST', user: 'dev', data: { slot: 'installer-debug', version: v4, index, files: m.files },
+  });
+  assert.equal((await raw(undefined)).status, 400);
+  assert.equal((await raw({ ...m.index, offset: zip.length })).status, 400);
+  assert.equal((await raw({ ...m.index, sha256: 'x' })).status, 400);
   const exe = await call(e, '/download/installer-debug.exe');
   assert.equal(exe.status, 200);
   assert.deepEqual(new Uint8Array(await exe.arrayBuffer()), setupBytes);

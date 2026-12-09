@@ -14,6 +14,7 @@ import tempfile
 import time
 import urllib.request
 
+import release_index
 import testhub
 
 SETUP = 'EDF6AllForces-Setup.exe'
@@ -67,7 +68,7 @@ def _prepare_slot(slot: str, version: str, bundle: Path, setup: Path, folder: Pa
         files.append(describe(path, f'/share/{slot}/{version}/{k}', folder if split else None))
         if not split:
             shutil.copyfile(path, folder / path.name)
-    manifest = {'slot': slot, 'version': version, 'files': files}
+    manifest = {'slot': slot, 'version': version, 'index': release_index.locate(bundle), 'files': files}
     (folder / SIDECAR).write_text(json.dumps(manifest, separators=(',', ':')) + '\n', encoding='utf-8')
     return manifest
 
@@ -101,7 +102,7 @@ def get_asset(repo: str, release: dict, folder: Path, name: str) -> Path:
 
 def fetch_package(repo: str, release: dict, folder: Path, version: str) -> tuple[dict, list[str]]:
     sidecar = json.loads(get_asset(repo, release, folder, SIDECAR).read_bytes())
-    if sidecar.get('slot') != 'installer' or sidecar.get('version') != version or len(sidecar['files']) != 2:
+    if sidecar.get('slot') != 'installer' or sidecar.get('version') != version or len(sidecar['files']) != 2             or not isinstance(sidecar.get('index'), dict):
         raise ValueError('release manifest differs from the GitHub tag')
     paths = []
     for k, name in enumerate((f'EDF6VehicleCrew-{version}.zip', SETUP)):
@@ -124,6 +125,8 @@ def fetch_package(repo: str, release: dict, folder: Path, version: str) -> tuple
         if describe(path, f'/share/installer/{version}/{k}') != file:
             raise ValueError(f'{name}: release manifest size, offsets or SHA-256 differ from asset bytes')
         paths.append(str(path))
+    if release_index.locate(Path(paths[0])) != sidecar['index']:
+        raise ValueError('release manifest index differs from the ZIP')
     return sidecar, paths
 
 
@@ -133,7 +136,7 @@ def verify_public(site: str, expected: dict) -> None:
     headers = {'User-Agent': 'EDF6-release-CI', 'Accept-Encoding': 'identity'}
     with testhub._open(urllib.request.Request(f'{site}/share/{slot}/manifest.json', headers=headers), 60) as response:
         manifest = json.load(response)
-    if any(manifest.get(key) != expected[key] for key in ('slot', 'version', 'files')):
+    if any(manifest.get(key) != expected[key] for key in ('slot', 'version', 'index', 'files')):
         raise ValueError('public installer manifest differs from the GitHub Release')
     for url, file in ((expected['files'][0]['url'], expected['files'][0]), (exe_path, expected['files'][1])):
         with testhub._open(urllib.request.Request(site + url, headers=headers, method='HEAD'), 60) as response:
@@ -146,12 +149,12 @@ def publish_debug(version: str, bundle: Path, setup: Path, notes: str = '') -> N
     if bundle.name != f'EDF6VehicleCrew-{version}.zip' or setup.name != SETUP:
         raise ValueError('installer filenames do not match the debug build version')
     files = [describe(path, f'/share/installer-debug/{version}/{k}') for k, path in enumerate((bundle, setup))]
-    manifest = {'slot': 'installer-debug', 'version': version, 'files': files}
+    manifest = {'slot': 'installer-debug', 'version': version, 'index': release_index.locate(bundle), 'files': files}
     hub = testhub.hub_for_dev()
     paths = [str(bundle), str(setup)]
     for attempt in range(3):
         try:
-            testhub._share(hub, paths, 'installer-debug', version, notes, testhub.SHARE_PART)
+            testhub._share(hub, paths, 'installer-debug', version, notes, testhub.SHARE_PART, manifest['index'])
             verify_public(hub.site, manifest)
             print(f'Public debug installer verified: {version} ({files[0]["sha256"]}).')
             return
@@ -177,7 +180,8 @@ def mirror(repo: str, expected_tag: str = '') -> None:
                 print(f"Skipping {release['tag_name']}; GitHub Latest changed during the mirror.")
                 return
             try:
-                testhub._share(hub, paths, 'installer', version, release.get('body') or '', testhub.SHARE_PART)
+                testhub._share(hub, paths, 'installer', version, release.get('body') or '', testhub.SHARE_PART,
+                               manifest['index'])
                 verify_public(hub.site, manifest)
                 print(f'Public installer verified: {version} ({manifest["files"][0]["sha256"]}).')
                 return
