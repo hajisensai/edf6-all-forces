@@ -13,6 +13,9 @@ const T = {
     crashPrompt: '检测到近期游戏崩溃（{0} · {1}），建议上传崩溃报告帮助我们定位修复。',
     crashReport: '一键上传崩溃报告', crashDismiss: '忽略', crashNotePrefix: '游戏崩溃报告（{0}）：',
     tabMenu: '安装管理', tabFeedback: '反馈问题', back: '返回主页', send: '发送', endInput: '结束输入（取消）',
+    abortTask: '中止任务', abortConfirm: '再次点击确认中止',
+    progressStage: '整体进度 · 已完成 {0} / {1} 阶段（{2}）', progressRunning: '整体进度 · 正在执行……',
+    progressDone: '整体进度 · 全部完成', progressFailed: '整体进度 · 已停止',
     winMin: '最小化', winMax: '最大化', winRestore: '还原', winClose: '关闭',
     answerPh: '安装器提问时在这里输入，回车发送', answerHelp: '提示「直接回车」时可直接发送空行；「结束输入」等于对之后所有提问直接取消。',
     running: '运行中……', done: '已完成', failed: '未完成（退出码 {0}）', busy: '已有任务在运行，等它结束再开新的。',
@@ -47,6 +50,9 @@ const T = {
     crashPrompt: 'Recent game crash detected ({0} · {1}). Please send a crash report to help us fix it.',
     crashReport: 'Send crash report', crashDismiss: 'Dismiss', crashNotePrefix: 'Game crash report ({0}): ',
     tabMenu: 'Deployment', tabFeedback: 'Report a problem', back: 'Back to home', send: 'Send', endInput: 'End input (cancel)',
+    abortTask: 'Abort', abortConfirm: 'Click again to abort',
+    progressStage: 'Overall progress · {0} / {1} stages ({2})', progressRunning: 'Overall progress · Running…',
+    progressDone: 'Overall progress · Complete', progressFailed: 'Overall progress · Stopped',
     winMin: 'Minimize', winMax: 'Maximize', winRestore: 'Restore', winClose: 'Close',
     answerPh: 'Type here when the installer asks; Enter sends', answerHelp: 'Where it says "just Enter" send an empty line; "End input" cancels all later prompts.',
     running: 'Running...', done: 'Completed', failed: 'Not finished (exit code {0})', busy: 'A task is running; wait for it to end first.',
@@ -105,12 +111,40 @@ function syncWindowButtons() {
   $('win-close').title = $('win-close').ariaLabel = L.winClose;
 }
 
+function renderTaskProgress() {
+  const fill = $('task-progress-fill');
+  const label = $('task-progress-label');
+  const pct = $('task-progress-pct');
+  if (!running && lastTaskCode !== null) {
+    fill.className = lastTaskCode === 0 ? 'task-progress-fill done' : 'task-progress-fill err';
+    const ratio = lastTaskCode === 0 ? 100 : (taskStageTotal > 0 ? Math.min(99, Math.round((taskStageDone / taskStageTotal) * 100)) : 0);
+    fill.style.width = ratio + '%';
+    label.textContent = lastTaskCode === 0 ? L.progressDone : L.progressFailed;
+    pct.textContent = ratio + '%';
+    return;
+  }
+  if (taskStageTotal > 0 && taskStageDone > 0) {
+    const ratio = Math.min(99, Math.round((taskStageDone / taskStageTotal) * 100));
+    fill.className = 'task-progress-fill';
+    fill.style.width = ratio + '%';
+    label.textContent = fmt(L.progressStage, taskStageDone, taskStageTotal, taskStageName);
+    pct.textContent = ratio + '%';
+  } else {
+    fill.className = 'task-progress-fill indeterminate';
+    fill.style.width = '';
+    label.textContent = L.progressRunning;
+    pct.textContent = running ? '…' : '0%';
+  }
+}
+
 function renderTaskHeader() {
   if (!currentTaskMode) return;
   $('task-title').textContent = (L.modes && L.modes[currentTaskMode]) || currentTaskMode;
   if (running) $('task-state').textContent = L.running;
   else if (lastTaskCode !== null) $('task-state').textContent = lastTaskCode === 0 ? L.done : fmt(L.failed, lastTaskCode);
   else $('task-state').textContent = '';
+  $('task-cancel').textContent = abortArmed ? L.abortConfirm : L.abortTask;
+  renderTaskProgress();
 }
 
 function renderCrashBanner() {
@@ -251,8 +285,27 @@ let polling = null;
 let running = false;
 let currentTaskMode = '';
 let lastTaskCode = null;
+let taskStageDone = 0;
+let taskStageTotal = 0;
+let taskStageName = '';
+let abortArmed = false;
+let abortTimer = null;
+
+function parseStageProgress(chunk) {
+  const re = /\[(?:耗时|time)\s+(\d+)\/(\d+)\]\s*([^：:\r\n]+)/g;
+  let m;
+  let updated = false;
+  while ((m = re.exec(chunk)) !== null) {
+    taskStageDone = Number(m[1]);
+    taskStageTotal = Number(m[2]);
+    taskStageName = m[3].trim();
+    updated = true;
+  }
+  if (updated) renderTaskProgress();
+}
 
 function feed(text) {
+  parseStageProgress(text);
   let s = (pendingCR ? '\r' : '') + text;
   pendingCR = s.endsWith('\r');
   if (pendingCR) s = s.slice(0, -1);
@@ -278,6 +331,11 @@ async function startTask(mode) {
   next = 0; outText = ''; pendingCR = false;
   currentTaskMode = mode;
   lastTaskCode = null;
+  taskStageDone = 0;
+  taskStageTotal = 0;
+  taskStageName = '';
+  abortArmed = false;
+  clearTimeout(abortTimer);
   $('out').textContent = '';
   $('task-led').className = 'task-led';
   show('home', false);
@@ -290,6 +348,12 @@ async function startTask(mode) {
 
 function setRunning(on) {
   running = on;
+  if (!on) {
+    abortArmed = false;
+    clearTimeout(abortTimer);
+  }
+  show('task-cancel', on);
+  $('task-cancel').disabled = !on;
   renderTaskHeader();
   for (const id of ['answer-text', 'end-input']) $(id).disabled = !on;
   $('answer').querySelector('button[type=submit]').disabled = !on;
@@ -349,6 +413,23 @@ $('answer').addEventListener('submit', async (ev) => {
   input.type = 'text';
 });
 $('end-input').addEventListener('click', () => api().task_end_input());
+$('task-cancel').addEventListener('click', async () => {
+  if (!running) return;
+  if (!abortArmed) {
+    abortArmed = true;
+    $('task-cancel').textContent = L.abortConfirm;
+    clearTimeout(abortTimer);
+    abortTimer = setTimeout(() => {
+      abortArmed = false;
+      $('task-cancel').textContent = L.abortTask;
+    }, 4500);
+    return;
+  }
+  abortArmed = false;
+  clearTimeout(abortTimer);
+  $('task-cancel').disabled = true;
+  await api().task_cancel();
+});
 $('task-back').addEventListener('click', () => { show('task', false); show('home', true); });
 
 // ---------------------------------------------------------------- feedback

@@ -187,6 +187,25 @@ class Task:
         if stdin is not None and not stdin.closed:
             stdin.close()
 
+    def cancel(self) -> None:
+        """Force-stop the running child process tree (including multiprocessing workers on Windows)."""
+        if not self.running:
+            return
+        self._append('\n' + tr('[已手动中止任务]', '[Task aborted by user]') + '\n')
+        pid = self._proc.pid
+        if os.name == 'nt' and pid:
+            try:
+                subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               creationflags=CREATE_NO_WINDOW, timeout=5)
+                return
+            except (OSError, subprocess.SubprocessError):
+                pass
+        try:
+            self._proc.terminate()
+        except OSError:
+            pass
+
     def wait(self, timeout: float | None = None) -> int | None:
         self._reader.join(timeout)
         return self.code
@@ -385,6 +404,13 @@ class Api:
         def go():
             if self._task is not None:
                 self._task.end_input()
+            return {'ok': True}
+        return self._guard(go)
+
+    def task_cancel(self) -> dict[str, Any]:
+        def go():
+            if self._task is not None:
+                self._task.cancel()
             return {'ok': True}
         return self._guard(go)
 

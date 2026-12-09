@@ -601,7 +601,7 @@ class ApiTests(unittest.TestCase):
     def test_exposed_names(self) -> None:
         public = {n for n in dir(installer_ui.Api) if not n.startswith('_')}
         self.assertEqual(public, {'info', 'set_language', 'pick_game', 'start_task', 'task_output', 'task_input',
-                                  'task_end_input', 'feedback_prepare', 'feedback_add_screenshots',
+                                  'task_end_input', 'task_cancel', 'feedback_prepare', 'feedback_add_screenshots',
                               'feedback_check_screenshots', 'feedback_show_logs', 'feedback_send', 'account_login',
                               'installer_update_check', 'installer_update_download', 'dismiss_crash',
                               'window_minimize', 'window_toggle_maximize', 'window_close'})

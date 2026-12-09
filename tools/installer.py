@@ -919,15 +919,18 @@ class StageClock:
     """The install's time by stage: one line as each stage ends (`lap`), all of them at the end, longest first
     (`summary`). 2026-12-02: a reinstall of nothing new took 842 s and its log told where only a third of it went."""
 
-    def __init__(self) -> None:
+    def __init__(self, total: int = 27) -> None:
         self.start = self.last = time.perf_counter()
+        self.total = max(1, total)
         self.laps: list[tuple[str, str, float]] = []
 
     def lap(self, zh: str, en: str) -> None:
         now = time.perf_counter()
         seconds, self.last = now - self.last, now
         self.laps.append((zh, en, seconds))
-        print(tr(f'  [耗时] {zh}：{seconds:.1f} 秒', f'  [time] {en}: {seconds:.1f} s'))
+        done = len(self.laps)
+        print(tr(f'  [耗时 {done}/{self.total}] {zh}：{seconds:.1f} 秒',
+                 f'  [time {done}/{self.total}] {en}: {seconds:.1f} s'), flush=True)
 
     def summary(self) -> None:
         total = time.perf_counter() - self.start
@@ -1312,12 +1315,16 @@ def install(game: str, campaign_requested: bool = False) -> None:
     # texture pool.
     clock.lap('新兵种文本', 'New class texts')
     sweep_ledger(game)   # before the underlay: an earlier product of ours left over is not taken for a map to keep
+    print(tr('正在生成地图托底与地形破坏数据（首次或地图变动时耗时较长，请稍候）……',
+             'Building map underlays and destruction data (may take a while on first run)...'), flush=True)
     make_map_underlay.run(game, make_map_underlay.wanted(planned), cache, destruct=True)
     clock.lap('地图托底与地形破坏数据', 'Map underlay and destruction data')
     # The map texture pool (pylib/maptexpool.py, MapTexturePool): last, over every map archive the writers above left.
+    print(tr('正在生成地图贴图池（最后一步，请稍候）……',
+             'Building map texture pool (final step, please wait)...'), flush=True)
     import maptexpool
     for line in maptexpool.install(game, maptexpool.wanted(planned)):
-        print(line)
+        print(line, flush=True)
     clock.lap('地图贴图池', 'Map texture pool')
     finish_ledger(game)
     clock.summary()
