@@ -170,7 +170,7 @@ constexpr float kFireConeMin=0.05f,kHitRadius=1.5f;
 constexpr float kLookMost=0.35f;        // rad a frame
 constexpr float kSpotStop=3.0f;         // m from its combat spot it stops
 constexpr float kBehindPlayer=8.0f;     // m behind the player a hurt soldier falls back to
-constexpr ULONGLONG kSpotMs=4000,kLosFrames=6,kStaleMs=2000,kLogMs=2000,kPlayerFixMs=2000;
+constexpr ULONGLONG kSpotMs=4000,kBlockedSpotMs=500,kLosFrames=6,kStaleMs=2000,kLogMs=2000,kPlayerFixMs=2000;
 // A soldier's pick ends once this many targets nearer than any it took were ones its fire is wasted on (npc_grid.h
 // PickTarget's mostRejects; the targets wasted on every shooter are not among them: World::pickRow). Its own held fire
 // (wasted_fire.h: its hits on a target all hurting nothing) or a plan's verdict (a ship's shut hatch from where it
@@ -211,12 +211,13 @@ struct Soldier {
     ArmsSeen arms;           // ArmsOf's asks, kept while its weapons stand as they were
     ULONGLONG seen,loggedAt,rollAt,spotAt,losFrame;
     npc::Control control;
-    bool controlSet,homeSet,spotSet,los,noSwitch;
+    bool controlSet,homeSet,spotSet,spotAdvance,los,noSwitch;
     bool unarmedSaid;        // "weapons unreadable" logged for this stretch (once, not every kLogMs: it does not change)
-    float home[3],spot[3];
+    float home[3],spot[3],spotStop;
     int arm,wantArm,armMiss;
     ObjRef target;
     const void* losObject;   // what the cached map ray was cast at
+    const void* spotTarget;  // what the cached combat spot was planned against
     ObjRef boardV;           // a board order (§7): the vehicle, the seat it was given, when it last got nearer
     int boardSeat;
     ULONGLONG boardAt;
@@ -1390,6 +1391,17 @@ int ChooseArm(Soldier& s,unsigned char* h,const Arms& a,const Enemy* t,const flo
     return -1;   // switching: no shot this frame
 }
 
+// Line of sight from `eye` to `aim` on `targetObj`, cached for kLosFrames (shared by ShotOk and combat movement).
+bool TargetLos(Soldier& s,const void* h,const float* eye,const void* targetObj,const float* aim) noexcept {
+    if(GameFrame()-s.losFrame>=kLosFrames || s.losObject!=targetObj) {
+        const float dist=npc::Dist(eye,aim);
+        float hit[3];
+        const float wall=MapRayQ(h,targetObj,eye,aim,hit);
+        s.los=wall<0.0f || wall>dist-2.0f;s.losFrame=GameFrame();s.losObject=targetObj;
+    }
+    return s.los;
+}
+
 // The trigger for target `t` with arm `i`: ready, in its true reach, the look on it, the map open, the round's line and
 // blast clear of friends.
 bool ShotOk(Soldier& s,unsigned char* h,const Arms& a,int i,const Enemy& t,const float* eye) noexcept {
@@ -1399,12 +1411,7 @@ bool ShotOk(Soldier& s,unsigned char* h,const Arms& a,int i,const Enemy& t,const
     const float dir[3]={t.aim[0]-eye[0],t.aim[1]-eye[1],t.aim[2]-eye[2]};
     const float cone=std::atan(kHitRadius/(dist>1.0f ? dist : 1.0f));
     if(npc::AimError(At<float>(h,kViewPitch),At<float>(h,kViewYaw),dir)>(cone>kFireConeMin ? cone : kFireConeMin))return false;
-    if(GameFrame()-s.losFrame>=kLosFrames || s.losObject!=t.object) {
-        float hit[3];
-        const float wall=MapRayQ(h,t.object,eye,t.aim,hit);
-        s.los=wall<0.0f || wall>dist-2.0f;s.losFrame=GameFrame();s.losObject=t.object;
-    }
-    if(!s.los)return false;
+    if(!TargetLos(s,h,eye,t.object,t.aim))return false;
     return ShotClearOf(h,t.object,eye,t.aim,a.arm[i].blast);
 }
 
@@ -1471,18 +1478,34 @@ Served ServedBy(npc::Control control,const unsigned char* root,const unsigned ch
     return Served{world.playerAt,world.lookOk ? world.look : nullptr};
 }
 
-// Where it fights from: the combat spot (re-picked every kSpotMs) no farther than the leash from its anchor, flanking
-// the target off the line from the player it fights for.
-void Spot(Soldier& s,const float* pos,const float* aim,const float* anchor,const float* servedAt,float engage,float leash,
-          ULONGLONG ms) noexcept {
-    if(s.spotSet && ms-s.spotAt<kSpotMs)return;
-    npc::CombatSpot(pos,aim,servedAt,engage,Cfg().npcFlankDeg*npc::kPi/180.0f,s.spot);
-    const float off=npc::Horiz(anchor,s.spot);
-    if(off>leash) {
-        const float k=leash/off;
-        s.spot[0]=anchor[0]+(s.spot[0]-anchor[0])*k;s.spot[2]=anchor[2]+(s.spot[2]-anchor[2])*k;
-    }
-    s.spotSet=true;s.spotAt=ms;
+// Where it fights from: LOS-aware combat spot (npc_logic.h PlanCombatMove). When LOS to `aim` is blocked (e.g. a wall
+// or street corner), steps out of local cover or advances toward `aim` (within `leash`) so navmesh/grid routing walks
+// round the corner until LOS opens. When LOS is clear, refuses to retreat into an occluded CombatSpot.
+void Spot(Soldier& s,const void* targetObj,const float* eye,const float* pos,const float* aim,const float* anchor,
+          const float* servedAt,float engage,float reach,float minRange,float leash,bool hasLos,ULONGLONG ms) noexcept {
+    const ULONGLONG period=s.spotAdvance ? kBlockedSpotMs : kSpotMs;
+    const bool losFlipped=(!hasLos && !s.spotAdvance) || (hasLos && s.spotAdvance);
+    if(s.spotSet && s.spotTarget==targetObj && !losFlipped && ms-s.spotAt<period)return;
+    const auto hasSight=[aim](const float* cand) noexcept {
+        const float from[3]={cand[0],cand[1]+kEye,cand[2]};
+        const float d=npc::Dist(from,aim);
+        float hit[3];
+        const float wall=MapRay(from,aim,hit);
+        return wall<0.0f || wall>d-2.0f;
+    };
+    const auto stepClear=[eye](const float* cand) noexcept {
+        const float to[3]={cand[0],cand[1]+kEye,cand[2]};
+        float hit[3];
+        return MapRay(eye,to,hit)<0.0f;
+    };
+    const npc::CombatMove m=npc::PlanCombatMove(pos,aim,anchor,servedAt,engage,reach,minRange,leash,
+                                                Cfg().npcFlankDeg*npc::kPi/180.0f,kSpotStop,hasLos,hasSight,stepClear);
+    std::memcpy(s.spot,m.goal,12);
+    s.spotStop=m.stop;
+    s.spotAdvance=m.advance;
+    s.spotTarget=targetObj;
+    s.spotSet=true;
+    s.spotAt=ms;
 }
 
 // The threats pressing on `pos`: the enemies within `reach` of it over the ground, the first kMaxThreats in the list's
@@ -2595,8 +2618,15 @@ void Decide(void* ctx,int index) noexcept {
         CloseQ& c=in.close[in.closes++];
         c.target=t.object;std::memcpy(c.at,t.aim,12);c.r=kFriendNearTarget;c.yes=FriendNearNow(in.h,t.aim,kFriendNearTarget);
     }
-    // ShotOk with the held weapon at the point HoldFire aims it at, unless HoldFire holds it.
+    // Target LOS ray is needed both by ShotOk and by combat movement (advancing round corners when occluded).
     const float* aim=hold && hold->aimSet ? hold->aim : t.aim;
+    if((frame-s.losFrame>=kLosFrames || s.losObject!=t.object) && in.rays<kRays) {
+        RayQ& q=in.ray[in.rays];
+        q.target=t.object;std::memcpy(q.a,eye,12);std::memcpy(q.b,aim,12);
+        q.dist=MapRay(eye,aim,q.hit);
+        ++in.rays;
+    }
+    // ShotOk with the held weapon at the point HoldFire aims it at, unless HoldFire holds it.
     if(armed && (!hold || hold->hold<=0) && a.arm[w0].ready) {
         const float dist=npc::Dist(eye,aim);
         const float dir[3]={aim[0]-eye[0],aim[1]-eye[1],aim[2]-eye[2]};
@@ -2605,15 +2635,8 @@ void Decide(void* ctx,int index) noexcept {
         // the look) is the same at Drive; the margin is the angle a kept answer's drift (kNear) makes at the target.
         const bool onIt=npc::AimError(At<float>(in.h,kViewPitch),At<float>(in.h,kViewYaw),dir)<=
                         (cone>kFireConeMin ? cone : kFireConeMin)+std::atan(kNear/(dist>1.0f ? dist : 1.0f));
-        if(onIt && dist<=a.arm[w0].reach && dist>=npc::MinRange(a.arm[w0])) {
-            if((frame-s.losFrame>=kLosFrames || s.losObject!=t.object) && in.rays<kRays) {
-                RayQ& q=in.ray[in.rays];
-                q.target=t.object;std::memcpy(q.a,eye,12);std::memcpy(q.b,aim,12);
-                q.dist=MapRay(eye,aim,q.hit);
-                ++in.rays;
-            }
+        if(onIt && dist<=a.arm[w0].reach && dist>=npc::MinRange(a.arm[w0]))
             AddClear(in,t.object,eye,aim,a.arm[w0].blast);
-        }
     }
     VetoAsks(in,t,eye,a,in.hands&~1u);   // Veto from hand 1, at the target itself
     in.done=true;   // last: a fault before it leaves every ask to the game thread
@@ -2732,6 +2755,8 @@ Plan Drive(Soldier& s,unsigned char* h,const SoldierClass& c,const Arms& a,const
     s.target=t.e ? ObjRef::Of(t.e->object) : ObjRef{};
     tactical::StakeFire(h,h,t.e ? t.e->object : nullptr,ms);
     const unsigned mask=At<std::uint32_t>(h,kControlMask);
+    float targetAim[3]{};
+    if(t.e)std::memcpy(targetAim,t.e->aim,12);
     if(a.held[0]<0) {
         // The held weapon not known (§3.5's M claim does not hold for this soldier): its look and trigger stay the stock
         // AI's, vetoed against friends (an unknown hand with its largest blast); the plugin only moves it.
@@ -2744,6 +2769,7 @@ Plan Drive(Soldier& s,unsigned char* h,const SoldierClass& c,const Arms& a,const
         Enemy at=*t.e;
         const bool armed=p.arm>=0 && p.arm<a.n;
         const bool hold=HoldFireQ(h,t.e->object,eye,armed ? a.speed[p.arm] : 0.0f,armed ? a.gravity[p.arm] : 0.0f,at.aim);
+        std::memcpy(targetAim,at.aim,12);
         const float dir[3]={at.aim[0]-eye[0],at.aim[1]-eye[1],at.aim[2]-eye[2]};
         if(mask&kMaskLook)Look(h,dir);
         p.fire=!hold && ShotOk(s,h,a,p.arm,at,eye) && (mask&kMaskTrigger);
@@ -2752,7 +2778,7 @@ Plan Drive(Soldier& s,unsigned char* h,const SoldierClass& c,const Arms& a,const
         // directly at the target's current position and needs its own check.
         Veto(h,t.e,eye,a,1);
     } else {
-        s.spotSet=false;
+        s.spotSet=false;s.spotAdvance=false;s.spotTarget=nullptr;
         h[kTrigger]=0;
         Veto(h,StockTarget(h),eye,a);
     }
@@ -2781,9 +2807,13 @@ Plan Drive(Soldier& s,unsigned char* h,const SoldierClass& c,const Arms& a,const
     }
     if(!t.e && FormationMove(s,h,pos,q,root,ms,&p.move))return p;
     if(t.e) {
-        Spot(s,pos,t.e->aim,anchor,served.at,engage,o.leash,ms);
-        MoveTo(h,pos,s.spot,kSpotStop,ms);
-        p.move="combat spot";
+        const bool hasLos=TargetLos(s,h,eye,t.e->object,targetAim);
+        const int activeArm=p.arm>=0 && p.arm<a.n ? p.arm : (a.held[0]>=0 && a.held[0]<a.n ? a.held[0] : -1);
+        const float armReach=activeArm>=0 ? a.arm[activeArm].reach : LongestReach(a);
+        const float armMin=activeArm>=0 ? npc::MinRange(a.arm[activeArm]) : 0.0f;
+        Spot(s,t.e->object,eye,pos,targetAim,anchor,served.at,engage,armReach,armMin,o.leash,hasLos,ms);
+        MoveTo(h,pos,s.spot,s.spotStop,ms);
+        p.move=s.spotAdvance ? "advance for los" : "combat spot";
     } else if(o.hold) {   // within its post's radius it stands (the stock follow of a recruited squad would pull it away)
         MoveTo(h,pos,anchor,npc::Horiz(pos,anchor)>o.leash ? o.leash*0.5f : 1e9f,ms);
         p.move="at its post";

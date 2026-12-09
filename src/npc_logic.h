@@ -310,6 +310,22 @@ inline Evade CrowdResponse(const float* pos,const Threat* threats,int n,float da
 }
 
 // --- The combat spot (B1, B7) ---
+// Clamp `target` horizontally to within `leash` m of `anchor` (preserving target's y for 3D navmesh).
+inline void ClampToLeash(const float* anchor,const float* target,float leash,float* out) noexcept {
+    out[0]=target[0];out[1]=target[1];out[2]=target[2];
+    if(!(leash>0.0f))return;
+    const float off=Horiz(anchor,target);
+    if(off>leash) {
+        const float k=leash/off;
+        out[0]=anchor[0]+(target[0]-anchor[0])*k;
+        out[2]=anchor[2]+(target[2]-anchor[2])*k;
+    }
+}
+// Minimum stop distance when advancing toward an occluded target to gain line of sight.
+constexpr float kAdvanceStopMin=4.0f,kPeekStep=5.0f,kPeekStop=1.5f;
+inline float AdvanceStop(float minRange) noexcept {
+    return minRange>kAdvanceStopMin ? minRange : kAdvanceStopMin;
+}
 // Where to fight `target` from: on the ring `range` m round it, at the bearing nearer `pos` of the two `flank` rad either
 // side of the player's own bearing from the target (beside the player, never between them and it); with no player,
 // straight back from the target towards `pos`.
@@ -325,6 +341,92 @@ inline void CombatSpot(const float* pos,const float* target,const float* playerA
         a=std::fabs(Wrap(me-l))<=std::fabs(Wrap(me-r)) ? l : r;
     }
     out[0]=target[0]+std::sin(a)*range;out[1]=pos[1];out[2]=target[2]+std::cos(a)*range;
+}
+// The opposite flank of CombatSpot when `playerAt` is set (the other of +-flank round the player's bearing).
+inline bool CombatSpotAlt(const float* pos,const float* target,const float* playerAt,float range,float flank,float* out) noexcept {
+    if(!playerAt || !(flank>1e-3f))return false;
+    float base[3];
+    if(!HorizDir(target,playerAt,base)){base[0]=1.0f;base[2]=0.0f;}
+    const float a0=std::atan2(base[0],base[2]);
+    float mine[3];
+    const float me=HorizDir(target,pos,mine) ? std::atan2(mine[0],mine[2]) : a0;
+    const float l=a0-flank,r=a0+flank;
+    const float a=std::fabs(Wrap(me-l))<=std::fabs(Wrap(me-r)) ? r : l;
+    out[0]=target[0]+std::sin(a)*range;out[1]=pos[1];out[2]=target[2]+std::cos(a)*range;
+    return true;
+}
+
+// LOS-aware combat movement decision:
+//  - When current LOS is blocked (!hasLos): try a short unobstructed side-step (pillar/cover peek) inside `leash`,
+//    then check if the preferred CombatSpot itself has LOS; if all are occluded (a street/corridor corner), advance
+//    toward `aim` (clamped to `leash`) so navmesh / grid routing walks round the corner until LOS opens.
+//  - When current LOS is clear (hasLos): prefer CombatSpot (or its opposite flank) only if it also has LOS; never
+//    walk back behind cover into an occluded CombatSpot (preventing corner ping-pong). If already in [minRange, reach],
+//    hold here and fire; if out of reach, close toward `aim` inside `leash`; if closer than `minRange`, back out to spot.
+struct CombatMove {
+    bool advance;
+    bool holdHere;
+    float goal[3];
+    float stop;
+};
+template<class HasSight,class StepClear>
+inline CombatMove PlanCombatMove(const float* pos,const float* aim,const float* anchor,const float* playerAt,
+                                 float engage,float reach,float minRange,float leash,float flank,float spotStop,
+                                 bool hasLos,HasSight hasSight,StepClear stepClear) noexcept {
+    CombatMove m{false,false,{pos[0],pos[1],pos[2]},spotStop};
+    float spot[3];
+    CombatSpot(pos,aim,playerAt,engage,flank,spot);
+    ClampToLeash(anchor,spot,leash,spot);
+    if(!hasLos) {
+        float toTarget[3];
+        if(HorizDir(pos,aim,toTarget)) {
+            const float right[3]={toTarget[2],0.0f,-toTarget[0]};
+            // Try stepping out right or left of local cover (e.g. pillar) if directly walkable and clear to target.
+            for(int k=0;k<2;++k) {
+                const float side=k==0 ? 1.0f : -1.0f;
+                float cand[3]={pos[0]+right[0]*(side*kPeekStep),pos[1],pos[2]+right[2]*(side*kPeekStep)};
+                ClampToLeash(anchor,cand,leash,cand);
+                if(Horiz(pos,cand)>=1.0f && stepClear(cand) && hasSight(cand)) {
+                    m.advance=true;m.stop=kPeekStop;
+                    m.goal[0]=cand[0];m.goal[1]=cand[1];m.goal[2]=cand[2];
+                    return m;
+                }
+            }
+        }
+        if(hasSight(spot)) {
+            m.goal[0]=spot[0];m.goal[1]=spot[1];m.goal[2]=spot[2];
+            return m;
+        }
+        ClampToLeash(anchor,aim,leash,m.goal);
+        m.advance=true;
+        m.stop=AdvanceStop(minRange);
+        return m;
+    }
+    if(hasSight(spot)) {
+        m.goal[0]=spot[0];m.goal[1]=spot[1];m.goal[2]=spot[2];
+        return m;
+    }
+    float alt[3];
+    if(CombatSpotAlt(pos,aim,playerAt,engage,flank,alt)) {
+        ClampToLeash(anchor,alt,leash,alt);
+        if(hasSight(alt)) {
+            m.goal[0]=alt[0];m.goal[1]=alt[1];m.goal[2]=alt[2];
+            return m;
+        }
+    }
+    const float dist=Dist(pos,aim);
+    if(dist<minRange) {
+        m.goal[0]=spot[0];m.goal[1]=spot[1];m.goal[2]=spot[2];
+        return m;
+    }
+    if(reach>0.0f && dist>reach) {
+        ClampToLeash(anchor,aim,leash,m.goal);
+        m.advance=true;
+        m.stop=AdvanceStop(minRange);
+        return m;
+    }
+    m.holdHere=true;
+    return m;
 }
 
 // --- Squads (B8, C) ---
