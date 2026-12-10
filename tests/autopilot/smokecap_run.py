@@ -3,11 +3,14 @@ own: tools/allforces_launch.py), puts this build's EDF6VehicleCrew.dll in for th
 to fight (default range:1, the jet duel preset: the plain M045, a few parked empty fighters, no enemy, no target) in the
 background (tests/autopilot/drive.py run), and lets the plugin do the rest: with SmokeProbe and SmokeProbeCapture it fires
 its own barrage round (EDF6VC_BARRAGE_ROUND.SGO, the stock DEMOINDIRECTFIREE50 round) across the view of the player, who
-does not move, for SmokeProbeHide 0, 4 and 1 in turn, and takes the pictures around each of those rounds' death only
-(no other round on the field). Once it logs SMOKECAP all steps done the game is quit its own way, everything put back,
-and tests/autopilot/smokecap_analyze.py prints its verdict for each step.
+does not move, for each step of SmokeProbeHide / TrailShrinkScale (0/1, 0/4, 4/1, 4/4: the stock flame against the
+stretched one, with the smoke drawn and hidden) in turn, and takes the pictures around each of those rounds' death only
+(no other round on the field). Once it logs SMOKECAP all pictures written (every step done and every picture on the
+disk: quitting at "all steps done" lost the pictures still queued) the game is quit its own way, everything put back,
+and tests/autopilot/smokecap_analyze.py prints each step's table, the beam's length per picture and the steps side by
+side.
 
-  python tests/autopilot/smokecap_run.py [MISSION] [--seconds N] [--crops]
+  python tests/autopilot/smokecap_run.py [MISSION] [--seconds N] [--crops] [--profile]
 
 Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
 build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
@@ -29,25 +32,25 @@ import gamelease  # noqa: E402
 import smokecap_analyze  # noqa: E402
 
 DEFAULT_MISSION = 'range:1'
-DONE = ' SMOKECAP all steps done'
+DONE = ' SMOKECAP all pictures written'
 STOPPED = ('cannot be hooked', ': no pictures')   # SMOKECAP lines of a capture that will not happen
 INI = ('SmokeProbe=1', 'SmokeProbeCapture=1', 'SmokeProbeHide=0', 'SmokeProbeKey=0')
 
 
-def options(argv: list[str]) -> tuple[str, int, bool]:
-    mission, seconds, crops = DEFAULT_MISSION, 240, False
+def options(argv: list[str]) -> tuple[str, int, list[str]]:
+    mission, seconds, extra = DEFAULT_MISSION, 480, []
     rest = list(argv)
     while rest:
         a = rest.pop(0)
         if a == '--seconds':
             seconds = int(rest.pop(0))
-        elif a == '--crops':
-            crops = True
+        elif a in ('--crops', '--profile'):
+            extra.append(a)
         elif a.startswith('-'):
             raise SystemExit(f'unknown option {a}\n{__doc__}')
         else:
             mission = a
-    return mission, seconds, crops
+    return mission, seconds, extra
 
 
 def smokecap_rows(game: str) -> list[str]:
@@ -80,7 +83,7 @@ def main(argv: list[str]) -> int:
     if any(a in ('-h', '--help') for a in argv):
         print(__doc__)
         return 0
-    mission, seconds, crops = options(argv)
+    mission, seconds, extra = options(argv)
     crew = os.path.join(drive.ROOT, 'build', 'Mods', 'Plugins', 'EDF6VehicleCrew.dll')
     pilot = os.path.join(drive.ROOT, 'build', 'tools', drive.NAME + '.dll')
     for path, how in ((crew, 'build.cmd'), (pilot, 'cmake --build build --target EDF6Autopilot')):
@@ -117,7 +120,7 @@ def main(argv: list[str]) -> int:
         print('no Captures/smokeprobe_* folder was made (see the lines above)')
         return 1
     print('\npictures:', new[-1], '\nplugin log kept at', log)
-    status = smokecap_analyze.main([new[-1], *(['--crops'] if crops else [])])
+    status = smokecap_analyze.main([new[-1], *extra])
     failed = [r for r in rows if 'FAILED' in r]
     return 0 if rc == 0 and result['done'] and not failed and status == 0 else 1
 

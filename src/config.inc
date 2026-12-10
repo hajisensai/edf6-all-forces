@@ -245,6 +245,7 @@
     bool fpVehicle=true;            // ...in a vehicle as well: each seat's eye at its station (fp_vehicle.cpp)
     bool fpHideStockHud=true;       // ...and the stock HUD off there (its information on the cockpit's panels)
     int firstPersonKey=0x56;        // ...its key ('V', on its release; on foot, and in every vehicle seat with fpVehicle; 0 none)
+    int trailShrinkScale=4;         // a dead rocket's / missile's / grenade's flame shrinks from its tail this many times slower than stock (1: stock, about 0.4 s for a rocket; trail_shrink.cpp; hot-reloaded)
     bool gpuFx=true;                // GPU particle effects (src/gpufx): the module (world-end draw)
     int gpuFxTest=0;                // ...test cards and a puff column 25 m ahead of the player at mission start (2: and the
                                     // stress: the ultimate strike 60 m ahead, three of them 6 s apart, with no pt asked;
@@ -421,7 +422,7 @@
                                     // (at most 4 rounds at once)
     int smokeProbeKey=0;            // development: one barrage round (EDF6VC_BARRAGE_ROUND) fired at the ground 300 m ahead of the player (virtual-key code, 0: none)
     int smokeProbeHide=0;           // development: RocketBullet01 draw calls skipped, bits (src/barrage.cpp InstallProbeHide): 1 flame strip, 2 head sprite (Particle3_k.dds), 4 smoke strip, 8 point light (0: all drawn)
-    bool smokeProbeCapture=false;   // development (with SmokeProbe): fires its own barrage round across the view for SmokeProbeHide 0, 4, 1 in turn and takes pictures
+    bool smokeProbeCapture=false;   // development (with SmokeProbe): fires its own barrage round across the view for SmokeProbeHide / TrailShrinkScale 0/1, 0/4, 4/1, 4/4 in turn and takes pictures
                                     // around its death (src/smokecap.cpp) into the game's Captures/smokeprobe_<time>/ with meta.txt
                                     // (tests/autopilot/smokecap_run.py, smokecap_analyze.py); read at load
     bool edf41Mother=true;          // EDF4.1's UfoMother301 and its part classes (edf41mother.cpp)
@@ -874,6 +875,7 @@
     n.fpVehicle=ReadBool(L"FirstPersonVehicle",n.fpVehicle);
     n.fpHideStockHud=ReadBool(L"FirstPersonHideStockHud",n.fpHideStockHud);
     n.firstPersonKey=ReadInt(L"FirstPersonKey",static_cast<DWORD>(n.firstPersonKey));
+    n.trailShrinkScale=ReadInt(L"TrailShrinkScale",static_cast<DWORD>(n.trailShrinkScale));
     n.gpuFx=ReadBool(L"GpuFx",n.gpuFx);
     n.gpuFxTest=ReadInt(L"GpuFxTest",static_cast<DWORD>(n.gpuFxTest));
     n.gpuFxNative=ReadInt(L"GpuFxNative",static_cast<DWORD>(n.gpuFxNative));
@@ -1353,6 +1355,7 @@
     Fix("ScopeHipSpread",n.scopeHipSpread,scopespread::kHipRange.lo,scopespread::kHipRange.hi);
     Fix("ScopeAimSpread",n.scopeAimSpread,scopespread::kAimRange.lo,scopespread::kAimRange.hi);
     n.firstPersonKey=static_cast<int>(FixInt("FirstPersonKey",n.firstPersonKey,0,254));
+    n.trailShrinkScale=static_cast<int>(FixInt("TrailShrinkScale",n.trailShrinkScale,1,16));
     n.gpuFxTest=static_cast<int>(FixInt("GpuFxTest",n.gpuFxTest,0,5));
     n.gpuFxNative=static_cast<int>(FixInt("GpuFxNative",n.gpuFxNative,0,2));
     n.devFrameCap=static_cast<int>(FixInt("DevFrameCap",n.devFrameCap,0,240));

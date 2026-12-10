@@ -28,6 +28,11 @@ struct LauncherReadout {
 // `frames` frames: the first ground a map ray finds along it (`hit`) and the frames it took. launcher.cpp.
 bool RoundImpact(const float* pos,const float* vel,const float* drop,int frames,float* hit,float* took) noexcept;
 void LauncherFrame(unsigned char* vehicle) noexcept;
+// trail_shrink.cpp: a dead round's flame (RocketBullet01 / _LowLight, MissileBullet01 / 02, GrenadeBullet01 /
+// _MapNoDamage) shrinks from its tail TrailShrinkScale times slower than stock (trail_shrink.h). InstallTrailShrink
+// chains the six updates; ResetTrailShrink at each mission.
+bool InstallTrailShrink() noexcept;
+void ResetTrailShrink() noexcept;
 // andryusha.cpp: the Andryusha's incendiary cluster rockets (docs/andryusha-re.md, src/andryusha.h). InstallAndryusha wraps
 // GrenadeBullet01's update (chained with EDF6AutoTurret's); AndryushaTick (SharedFrameTick) runs the airburst fuses' ground
 // probes and splits the carriers that burst into bomblets (AndryushaBomblet); AndryushaSeat (LauncherFrame, the player

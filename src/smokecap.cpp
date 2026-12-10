@@ -3,9 +3,10 @@
 //    sampled to kPts points (position and alpha); its first dead submit, once the hide step has settled and the strip
 //    lies on the screen, picks it (one round a step).
 //  - Present (swap_flip.cpp SwapFlipProbePresent, render thread): while a round is followed, each back buffer copied into
-//    a staging texture; the last kPre held, the rest released. From the picked round's first dead Present on, kPost more,
-//    each read kLag Presents after its copy and handed to the writer thread (WIC PNG), and one meta.txt line a picture:
-//    its Present, the game frame, the smoke points projected with the HUD's view-projection of that Present.
+//    a staging texture; the last kPre held, the rest released. From the picked round's first dead Present on, kPost
+//    more (the first kDense each, then every kSparse-th), each read kLag Presents after its copy, cropped to the strip's
+//    box at its death and handed to the writer thread (WIC PNG), and one meta.txt line a picture: its Present, the game
+//    frame, the crop offset, the smoke points projected with the HUD's view-projection of that Present.
 // One lock for both sides (the submit and the Present need not run on one thread: both log their thread once).
 #include "smokecap.h"
 #include "config.h"
@@ -27,9 +28,15 @@
 
 namespace crew::smokecap {
 namespace {
-constexpr int kHideSteps[]={0,4,1};
-constexpr int kSteps=3;
-constexpr int kPre=5,kPost=30;
+// The steps, in order: SmokeProbeHide's bits and TrailShrinkScale for the probe's round of each. With the smoke drawn
+// and hidden (4), the stock flame (scale 1) against the stretched one (4).
+struct Step { int hide,scale; };
+constexpr Step kSteps[]={{0,1},{0,4},{4,1},{4,4}};
+constexpr int kStepCount=static_cast<int>(sizeof(kSteps)/sizeof(kSteps[0]));
+constexpr float kCropMargin=160.0f;     // px kept around the strip's screen box at its death
+// Presents before the first dead one, and from it: 2 s, the flame at TrailShrinkScale 4 (about 20 frames stock) and the
+// smoke's end; after the first kDense of them every kSparse-th only (the writer keeps up, the curve keeps its shape).
+constexpr int kPre=5,kPost=120,kDense=30,kSparse=3;
 constexpr int kPool=kPre+8;            // staging textures: the held ones and those waiting to be read
 constexpr unsigned kLag=2;             // Presents between a copy and its read
 constexpr unsigned kSettle=20;         // Presents after a hide switch before a death counts
@@ -69,7 +76,7 @@ struct Slot {
     bool held=false,pending=false;
     unsigned present=0;
     unsigned long long gameFrame=0;
-    int hide=0,rel=0;
+    int step=0,rel=0;
     float vp[16]={};
     bool hasVp=false;
 };
@@ -83,7 +90,11 @@ int step=0;
 unsigned presents=0,switchAt=0,deathPresent=0;
 int chosen=-1;
 UINT screenW=0,screenH=0;
-std::atomic<int> hideOverride{-1};
+std::atomic<int> hideOverride{-1},scaleOverride{-1};
+long cropX0=0,cropY0=0,cropX1=0,cropY1=0;   // the step's picture box (CropAt), empty: the whole frame
+std::atomic<long> queued{0};                 // pictures handed to the writer and not yet written
+std::atomic<bool> allTaken{false},writtenSaid{false};
+std::atomic<int> pictures{0};
 wchar_t outDir[MAX_PATH]={};
 std::FILE* meta=nullptr;
 bool submitLogged=false,presentLogged=false,refusedLogged=false;
@@ -133,6 +144,14 @@ bool WritePng(const Item& it) noexcept {
     return SUCCEEDED(hr);
 }
 
+// Once every step is done and the writer has nothing left: the line tests/autopilot/smokecap_run.py quits the game on
+// (a game quit at "all steps done" lost the pictures still queued, and cut the one being written short).
+void SayWritten() noexcept {
+    if(allTaken.load(std::memory_order_acquire) && queued.load(std::memory_order_acquire)==0 &&
+       !writtenSaid.exchange(true,std::memory_order_acq_rel))
+        Log("SMOKECAP all pictures written: %d in %ls",pictures.load(std::memory_order_relaxed),outDir);
+}
+
 DWORD WINAPI Writer(void*) noexcept {
     const HRESULT com=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     for(;;) {
@@ -145,10 +164,13 @@ DWORD WINAPI Writer(void*) noexcept {
         if(SUCCEEDED(com))WritePng(*it);
         delete[] it->pixels;
         delete it;
+        if(queued.fetch_sub(1,std::memory_order_acq_rel)==1)SayWritten();
     }
 }
 
 void Push(Item* it) noexcept {
+    queued.fetch_add(1,std::memory_order_acq_rel);
+    pictures.fetch_add(1,std::memory_order_relaxed);
     AcquireSRWLockExclusive(&queueLock);
     if(queueTail)queueTail->next=it;
     else queueHead=it;
@@ -226,6 +248,21 @@ void OnScreen(const Hist& h,const float* vp,UINT w,UINT hgt,int* inside,float* s
     *span=in ? std::fmax(x1-x0,y1-y0) : 0.0f;
 }
 
+// The step's picture box: the strip's points on the screen at its death (the smoke lies along the whole flight, the
+// flame on its newest part) with kCropMargin around them, inside the screen.
+void CropAt(const Hist& h,const float* vp,UINT w,UINT hgt) noexcept {
+    float x0=1e9f,y0=1e9f,x1=-1e9f,y1=-1e9f;
+    for(int i=0;i<h.n;++i) {
+        float sx,sy;
+        if(!sight::ToScreen(vp,h.p[i],1.0f,static_cast<float>(w),static_cast<float>(hgt),&sx,&sy))continue;
+        x0=sx<x0?sx:x0;y0=sy<y0?sy:y0;x1=sx>x1?sx:x1;y1=sy>y1?sy:y1;
+    }
+    const auto clampTo=[](float v,UINT most) noexcept { return static_cast<long>(v<0.0f ? 0.0f : v>static_cast<float>(most) ? static_cast<float>(most) : v); };
+    cropX0=clampTo(x0-kCropMargin,w);cropY0=clampTo(y0-kCropMargin,hgt);
+    cropX1=clampTo(x1+kCropMargin,w);cropY1=clampTo(y1+kCropMargin,hgt);
+    if(cropX1<=cropX0 || cropY1<=cropY0)cropX0=cropY0=cropX1=cropY1=0;
+}
+
 void StartRun() noexcept {
     wchar_t dir[MAX_PATH];
     const DWORD n=GetModuleFileNameW(nullptr,dir,MAX_PATH);
@@ -245,16 +282,17 @@ void StartRun() noexcept {
     std::swprintf(path,MAX_PATH,L"%ls\\meta.txt",outDir);
     if(_wfopen_s(&meta,path,L"w")!=0)meta=nullptr;
     if(!meta){Log("SMOKECAP %ls cannot be written: no pictures",path);state=State::done;return;}
-    std::fprintf(meta,"# smokecap: hide steps 0 4 1, %d Presents before the first dead one and %d from it\n",kPre,kPost);
-    std::fprintf(meta,"# shot <file> hide <H> rel <Presents from the first dead one> present <P> gameframe <at the Present> "
-                      "subframe <the strip's submit frame> fresh <submitted for this Present> dead <0|1> verts <n> screen <w> <h> "
+    std::fprintf(meta,"# smokecap: steps (SmokeProbeHide/TrailShrinkScale) 0/1 0/4 4/1 4/4, %d Presents before the first dead one and %d from it\n",kPre,kPost);
+    std::fprintf(meta,"# shot <file> step <S> hide <H> scale <TrailShrinkScale> rel <Presents from the first dead one> present <P> gameframe <at the Present> "
+                      "subframe <the strip's submit frame> fresh <submitted for this Present> dead <0|1> verts <n> cropx <picture x in the frame> cropy <y> screen <frame w> <h> "
                       "pts <x,y,alpha;... the smoke vertices in array order, nan off the screen / behind the eye>\n");
     step=0;switchAt=presents;state=State::armed;
-    hideOverride.store(kHideSteps[0],std::memory_order_release);
-    Log("SMOKECAP capturing into %ls: SmokeProbeHide %d now (steps 0, 4, 1)",outDir,kHideSteps[0]);
+    hideOverride.store(kSteps[0].hide,std::memory_order_release);
+    scaleOverride.store(kSteps[0].scale,std::memory_order_release);
+    Log("SMOKECAP capturing into %ls: %d steps (SmokeProbeHide / TrailShrinkScale 0/1, 0/4, 4/1, 4/4); step 0 now",outDir,kStepCount);
 }
 
-void WriteMeta(const Slot& s,const wchar_t* file) noexcept {
+void WriteMeta(const Slot& s,const wchar_t* file,UINT x0,UINT y0) noexcept {
     if(!meta || chosen<0)return;
     const Rocket& r=rockets[chosen];
     const Hist* h=HistAt(r,s.present);
@@ -262,9 +300,10 @@ void WriteMeta(const Slot& s,const wchar_t* file) noexcept {
     if(!h) {   // not submitted for this Present: the newest before it
         for(const Hist& c:r.h)if(c.n>0 && c.present<s.present && (!h || c.present>h->present))h=&c;
     }
-    std::fprintf(meta,"shot %ls hide %d rel %d present %u gameframe %llu subframe %llu fresh %d dead %d verts %llu screen %u %u pts ",
-                 file,s.hide,s.rel,s.present,s.gameFrame,h ? h->frame : 0ULL,fresh ? 1 : 0,h && h->dead ? 1 : 0,h ? h->total : 0ULL,
-                 s.w,s.h);
+    std::fprintf(meta,"shot %ls step %d hide %d scale %d rel %d present %u gameframe %llu subframe %llu fresh %d dead %d verts %llu "
+                      "cropx %u cropy %u screen %u %u pts ",
+                 file,s.step,kSteps[s.step].hide,kSteps[s.step].scale,s.rel,s.present,s.gameFrame,h ? h->frame : 0ULL,fresh ? 1 : 0,
+                 h && h->dead ? 1 : 0,h ? h->total : 0ULL,x0,y0,s.w,s.h);
     if(h && s.hasVp) {
         for(int i=0;i<h->n;++i) {
             float sx,sy;
@@ -321,20 +360,26 @@ void Drain(ID3D11DeviceContext* ctx,bool all) noexcept {
         s.pending=false;
         D3D11_MAPPED_SUBRESOURCE m{};
         if(FAILED(ctx->Map(s.tex,0,D3D11_MAP_READ,0,&m))){Log("SMOKECAP a staging read failed: picture lost (rel %d)",s.rel);continue;}
-        const std::size_t rowBytes=static_cast<std::size_t>(s.w)*4;
+        // Only the step's box (CropAt): a whole 4K frame is 33 MB to queue and a third of a second to encode.
+        const bool crop=cropX1>cropX0 && cropY1>cropY0 && static_cast<UINT>(cropX1)<=s.w && static_cast<UINT>(cropY1)<=s.h;
+        const UINT x0=crop ? static_cast<UINT>(cropX0) : 0,y0=crop ? static_cast<UINT>(cropY0) : 0;
+        const UINT w=crop ? static_cast<UINT>(cropX1-cropX0) : s.w,hgt=crop ? static_cast<UINT>(cropY1-cropY0) : s.h;
+        const std::size_t rowBytes=static_cast<std::size_t>(w)*4;
         auto* const it=new(std::nothrow) Item;
-        unsigned char* const px=it ? new(std::nothrow) unsigned char[rowBytes*s.h] : nullptr;
+        unsigned char* const px=it ? new(std::nothrow) unsigned char[rowBytes*hgt] : nullptr;
         if(px) {
-            for(UINT y=0;y<s.h;++y)std::memcpy(px+rowBytes*y,static_cast<const unsigned char*>(m.pData)+static_cast<std::size_t>(m.RowPitch)*y,rowBytes);
+            for(UINT y=0;y<hgt;++y)
+                std::memcpy(px+rowBytes*y,static_cast<const unsigned char*>(m.pData)+static_cast<std::size_t>(m.RowPitch)*(y0+y)+
+                            static_cast<std::size_t>(x0)*4,rowBytes);
         }
         ctx->Unmap(s.tex,0);
         if(!px){delete it;Log("SMOKECAP out of memory: picture lost (rel %d)",s.rel);continue;}
-        ToBgra(px,static_cast<std::size_t>(s.w)*s.h,LayoutOf(s.format));
-        it->w=s.w;it->h=s.h;it->pixels=px;
+        ToBgra(px,static_cast<std::size_t>(w)*hgt,LayoutOf(s.format));
+        it->w=w;it->h=hgt;it->pixels=px;
         wchar_t file[64];
-        std::swprintf(file,64,L"hide%d_%+03d.png",s.hide,s.rel);
+        std::swprintf(file,64,L"step%d_hide%d_scale%d_%+03d.png",s.step,kSteps[s.step].hide,kSteps[s.step].scale,s.rel);
         std::swprintf(it->path,MAX_PATH,L"%ls\\%ls",outDir,file);
-        WriteMeta(s,file);
+        WriteMeta(s,file,x0,y0);
         Push(it);
     }
 }
@@ -343,7 +388,7 @@ void Copy(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,Slot& s) noexcept {
     ctx->CopyResource(s.tex,source);
     s.present=presents;
     s.gameFrame=GameFrame();
-    s.hide=kHideSteps[step];
+    s.step=step;
     s.hasVp=LastViewProj(s.vp);
 }
 
@@ -354,23 +399,30 @@ bool AnyRecent() noexcept {
 
 void NextStep() noexcept {
     if(meta)std::fflush(meta);
-    if(chosen>=0)Log("SMOKECAP SmokeProbeHide %d done (round %p, its first dead Present %u)",kHideSteps[step],
-                     static_cast<const void*>(rockets[chosen].b),deathPresent);
-    else Log("SMOKECAP SmokeProbeHide %d FAILED: none of its %d shots' rounds died on the screen",kHideSteps[step],shots);
+    if(chosen>=0)Log("SMOKECAP step %d (SmokeProbeHide %d, TrailShrinkScale %d) done (round %p, its first dead Present %u)",step,
+                     kSteps[step].hide,kSteps[step].scale,static_cast<const void*>(rockets[chosen].b),deathPresent);
+    else Log("SMOKECAP step %d (SmokeProbeHide %d, TrailShrinkScale %d) FAILED: none of its %d shots' rounds died on the screen",
+             step,kSteps[step].hide,kSteps[step].scale,shots);
+    cropX0=cropY0=cropX1=cropY1=0;
     chosen=-1;
     shotOpen=false;shots=0;
     for(Slot& s:pool)s.held=false;
-    if(++step>=kSteps) {
+    if(++step>=kStepCount) {
         state=State::done;
         hideOverride.store(-1,std::memory_order_release);
+        scaleOverride.store(-1,std::memory_order_release);
         if(meta){std::fclose(meta);meta=nullptr;}
-        Log("SMOKECAP all steps done: %ls (SmokeProbeHide back to the ini's)",outDir);
+        Log("SMOKECAP all steps done: %ls (SmokeProbeHide and TrailShrinkScale back to the ini's); %ld pictures still to write",
+            outDir,queued.load(std::memory_order_acquire));
+        allTaken.store(true,std::memory_order_release);
+        SayWritten();
         return;
     }
-    hideOverride.store(kHideSteps[step],std::memory_order_release);
+    hideOverride.store(kSteps[step].hide,std::memory_order_release);
+    scaleOverride.store(kSteps[step].scale,std::memory_order_release);
     switchAt=presents;
     state=State::armed;
-    Log("SMOKECAP SmokeProbeHide %d now",kHideSteps[step]);
+    Log("SMOKECAP step %d (SmokeProbeHide %d, TrailShrinkScale %d) now",step,kSteps[step].hide,kSteps[step].scale);
 }
 
 void PresentLocked(IDXGISwapChain* chain) noexcept {
@@ -395,6 +447,7 @@ void PresentLocked(IDXGISwapChain* chain) noexcept {
     if(FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back))) || !back) {
         if(!refusedLogged)Log("SMOKECAP the back buffer is not a Direct3D 11 texture: no pictures");
         refusedLogged=true;state=State::done;hideOverride.store(-1,std::memory_order_release);
+        scaleOverride.store(-1,std::memory_order_release);
         return;
     }
     ID3D11Device* device=nullptr;
@@ -408,11 +461,13 @@ void PresentLocked(IDXGISwapChain* chain) noexcept {
     ID3D11Texture2D* source=back;
     if(LayoutOf(desc.Format)==Layout::none) {
         if(!refusedLogged)Log("SMOKECAP the back buffer's format %u is not read: no pictures",static_cast<unsigned>(desc.Format));
-        refusedLogged=true;state=State::done;hideOverride.store(-1,std::memory_order_release);source=nullptr;
+        refusedLogged=true;state=State::done;hideOverride.store(-1,std::memory_order_release);
+        scaleOverride.store(-1,std::memory_order_release);source=nullptr;
     } else if(desc.SampleDesc.Count>1) {
         source=Resolve(device,ctx,back,desc);
         if(!source && !refusedLogged)Log("SMOKECAP the multisampled back buffer cannot be resolved: no pictures");
-        if(!source){refusedLogged=true;state=State::done;hideOverride.store(-1,std::memory_order_release);}
+        if(!source){refusedLogged=true;state=State::done;hideOverride.store(-1,std::memory_order_release);
+                    scaleOverride.store(-1,std::memory_order_release);}
     }
     if(source && state==State::armed && hold) {
         int held=0;Slot* oldest=nullptr;
@@ -423,10 +478,13 @@ void PresentLocked(IDXGISwapChain* chain) noexcept {
         if(presents==deathPresent) {   // the held ones are the Presents before it
             for(Slot& s:pool)if(s.held){s.held=false;s.pending=true;s.rel=static_cast<int>(s.present)-static_cast<int>(deathPresent);}
         }
-        if(Slot* s=FreeSlot(device,desc.Width,desc.Height,desc.Format)) {
-            Copy(ctx,source,*s);
-            s->pending=true;s->rel=static_cast<int>(presents-deathPresent);
-        } else Log("SMOKECAP no free staging texture: rel %u lost",presents-deathPresent);
+        const int rel=static_cast<int>(presents-deathPresent);
+        if(rel<kDense || rel%kSparse==0) {
+            if(Slot* s=FreeSlot(device,desc.Width,desc.Height,desc.Format)) {
+                Copy(ctx,source,*s);
+                s->pending=true;s->rel=rel;
+            } else Log("SMOKECAP no free staging texture: rel %d lost",rel);
+        }
         if(presents-deathPresent+1>=static_cast<unsigned>(kPost)) {
             Drain(ctx,true);
             NextStep();
@@ -497,13 +555,14 @@ void StripLocked(const unsigned char* b,const Sample& sample,unsigned long long 
             inside,h.n,span);
         return;
     }
+    CropAt(h,vp,screenW,screenH);
     int held=0;
     for(const Slot& s:pool)held+=s.held ? 1 : 0;
     chosen=static_cast<int>(r-rockets);
     deathPresent=at;
     state=State::post;
-    Log("SMOKECAP SmokeProbeHide %d: round %p died at game frame %llu (Present %u), %d smoke points on the screen over %.0f px, %d held before it",
-        kHideSteps[step],static_cast<const void*>(b),h.frame,at,inside,span,held);
+    Log("SMOKECAP step %d: round %p died at game frame %llu (Present %u), %d smoke points on the screen over %.0f px, %d held before it; "
+        "pictures cropped to (%ld %ld)-(%ld %ld)",step,static_cast<const void*>(b),h.frame,at,inside,span,held,cropX0,cropY0,cropX1,cropY1);
 }
 }  // namespace
 
@@ -512,7 +571,7 @@ bool Install() noexcept {
     const HANDLE t=CreateThread(nullptr,0,&Writer,nullptr,0,nullptr);
     if(!t){Log("SMOKECAP the writer thread cannot start: no pictures");return false;}
     CloseHandle(t);
-    Log("SMOKECAP installed: pictures around a RocketBullet01's death for SmokeProbeHide 0, 4, 1 when SmokeProbe and SmokeProbeCapture are on");
+    Log("SMOKECAP installed: pictures around the probe's own RocketBullet01's death for %d steps of SmokeProbeHide / TrailShrinkScale when SmokeProbe and SmokeProbeCapture are on",kStepCount);
     return true;
 }
 
@@ -553,6 +612,11 @@ void Fired(bool fired,const float* from) noexcept {
     shotPresent=presents;shotOpen=fired;shotClaimed=false;
     if(fired)std::memcpy(shotFrom,from,sizeof(shotFrom));
     ReleaseSRWLockExclusive(&capLock);
+}
+
+int ShrinkScale(int configured) noexcept {
+    const int o=scaleOverride.load(std::memory_order_acquire);
+    return o>=0 ? o : configured;
 }
 
 int Hide(int configured) noexcept {

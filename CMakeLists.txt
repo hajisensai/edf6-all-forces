@@ -133,6 +133,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/barrage.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/runeblade_beacon.cpp)
 # The Andryusha's incendiary cluster rockets (src/andryusha.cpp, src/andryusha.h; docs/andryusha-re.md).
 target_sources(EDF6VehicleCrew PRIVATE src/andryusha.cpp)
+# A dead round's flame shrinks from its tail TrailShrinkScale times slower (src/trail_shrink.cpp, src/trail_shrink.h).
+target_sources(EDF6VehicleCrew PRIVATE src/trail_shrink.cpp)
 # The sorties: one pass at the mark, then away (src/jet_sortie.cpp, src/heli.cpp HeliSortie, src/sortie_plan.h).
 target_sources(EDF6VehicleCrew PRIVATE src/jet_sortie.cpp)
 # A registered jet's engine lever online (src/jet_lever_net.cpp; the wire src/jet_lever_protocol.h, tests/jet_lever_net_test.cpp).
@@ -3072,6 +3074,13 @@ target_compile_options(gpufx_glow_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gpufx_glow_test)
 add_test(NAME gpufx_glow COMMAND gpufx_glow_test)
 set_tests_properties(gpufx_glow PROPERTIES TIMEOUT 60)
+# A dead round's flame stretched once and aged the stock way (src/trail_shrink.h).
+add_executable(trail_shrink_test EXCLUDE_FROM_ALL tests/trail_shrink_test.cpp)
+target_include_directories(trail_shrink_test PRIVATE src)
+target_compile_options(trail_shrink_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks trail_shrink_test)
+add_test(NAME trail_shrink COMMAND trail_shrink_test)
+set_tests_properties(trail_shrink PROPERTIES TIMEOUT 60)
 add_executable(gpufx_gpu_test EXCLUDE_FROM_ALL tests/gpufx_gpu_test.cpp src/gpufx/gpufx_gpu.cpp)
 target_include_directories(gpufx_gpu_test PRIVATE src)
 target_link_libraries(gpufx_gpu_test PRIVATE d3d11)

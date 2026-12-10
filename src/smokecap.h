@@ -1,9 +1,13 @@
-// Development probe (SmokeProbe=1 with SmokeProbeCapture=1, src/smokecap.cpp): whole-frame pictures around a
-// RocketBullet01's death, to measure on them whether its smoke strip goes out in one frame or ages away.
-// For each of SmokeProbeHide 0, 4, 1 (switched by the probe itself, in that order) the probe fires its own barrage round
-// (barrage.cpp ProbeAuto) and takes the first of those that dies with its smoke strip on the screen: the 5 Presents before its first dead frame and the 30 from it, as PNGs in the game's
-// Captures\smokeprobe_<date>_<time>\hide<H>_<rel>.png, and meta.txt with each picture's Present, game frame and the
-// smoke strip's points on the screen (tests/autopilot/smokecap_analyze.py reads them).
+// Development probe (SmokeProbe=1 with SmokeProbeCapture=1, src/smokecap.cpp): pictures around a RocketBullet01's
+// death, to measure on them how its flame and smoke strips go out.
+// For each step of (SmokeProbeHide, TrailShrinkScale) -- (0,1) (0,4) (4,1) (4,4), switched by the probe itself in that
+// order -- the probe fires its own barrage round (barrage.cpp ProbeAuto) and takes the first of those that dies with its
+// smoke strip on the screen: the 5 Presents before its first dead frame and 120 from
+// it (the first 30 each, then every third), cropped to the strip's box at
+// its death, as PNGs in the game's Captures\smokeprobe_<date>_<time>\step<S>_hide<H>_scale<T>_<rel>.png, and meta.txt
+// with each picture's Present, game frame, crop offset and the smoke strip's points on the screen
+// (tests/autopilot/smokecap_analyze.py reads them). Once every step is done and the writer has written them all it logs
+// "SMOKECAP all pictures written" (tests/autopilot/smokecap_run.py quits the game on it).
 #pragma once
 
 namespace crew::smokecap {
@@ -21,4 +25,6 @@ bool ShotDue() noexcept;
 void Fired(bool fired,const float* from) noexcept;
 // The SmokeProbeHide bits in force: the probe's own step while it captures, else `configured`.
 int Hide(int configured) noexcept;
+// The TrailShrinkScale in force (trail_shrink.cpp): the probe's own step while it captures, else `configured`.
+int ShrinkScale(int configured) noexcept;
 }  // namespace crew::smokecap
