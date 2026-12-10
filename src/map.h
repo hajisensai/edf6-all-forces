@@ -39,6 +39,8 @@ struct MapReadout {
 };
 bool InstallMap() noexcept;    // at load: the input hold, the camera hook, the objective markers' hooks
 void ResetMap() noexcept;      // mission.cpp MissionStart: the map closed
+// mission.cpp ReleaseGroupHook (the scene's end): every key hold of the mission's views (MapHoldsKeys) let go with it.
+void MapSceneOver() noexcept;
 // The map is open now (wall clock fresh): `out` its readout. The draw thread's.
 bool PlayerMap(MapReadout* out) noexcept;
 // A PvP commander (pvp.cpp, the committed match): the M map is their view; it opens by itself and the map key / Esc do

@@ -1718,6 +1718,8 @@ add_test(NAME debug_spawn_resources COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOU
 set_tests_properties(debug_spawn_resources PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT PYTHONIOENCODING=utf-8)
 # The queued list cleared where group 2 is released, not at MissionStart (tests/vehicle_weapons_scene_guard.py).
 add_test(NAME vehicle_weapons_scene_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/vehicle_weapons_scene_guard.py")
+# The mission's key holds (map, TV, camera, combined arms) let go where group 2 is released (tests/map_scene_keys_guard.py).
+add_test(NAME map_scene_keys_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/map_scene_keys_guard.py")
 # The vehicles' weapon SGOs (tests/vehicle_weapons_test.cpp): the stock table covers every stock vehicle the plugin
 # preloads; it is Root.cpk's; the plugin's scan of every vehicle row's real SGO queues the hitch2 SYNC LOAD list (77: no game).
 add_test(NAME vehicle_weapons_covers COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/gen_vehicle_weapons.py" --covers)

@@ -34,6 +34,7 @@
 #include "host_settings.h"
 #include "preload_set.h"
 #include "vehicle_weapons.h"
+#include "map.h"
 #include "room_ui.h"
 #include "sazabi_sound.h"
 #include "support_spawn.h"
@@ -132,6 +133,7 @@ std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t
         stepobj::Close();            // nothing of the scene's object lists trusted until the next frame's release
         VehicleWeaponsSceneOver();   // the vehicle weapons queued in the group freed with it: queued again next scene (vehicle_weapons.h)
         TerrainDestructSceneOver();  // the dug ground put back before the map's shapes are freed with the group (terrain_destruct.h)
+        MapSceneOver();              // the map / TV / camera / combined arms let the player's keys go (map.h): the HQ reads them next
     }
     const std::uintptr_t result=reinterpret_cast<ReleaseGroupFn>(image+kReleaseGroup)(manager,group);
     // After the scene's own resources (its map archives among them): the texture pool's groups, held for every map RAB
