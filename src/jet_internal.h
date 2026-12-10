@@ -624,6 +624,10 @@ struct Sortie {
     // formation nor a building's aside turn moves it (planned clear) -- the ground's hard floor still holds.
     bool planned=false,level=false,locked=false;
     float floorOver=sortie::kStrafeFloor,levelOver=0.0f,layer=0.0f;
+    // An air sweep's (airSweep: jet_sortie.cpp): the mark it was called on (its line's point is its lane's, beside it), the
+    // flyers about which it fights (jet_combat.cpp VisitTarget: sortie_plan.h SweepTakes), and how far it is (SweepStep).
+    float mark[3]{};
+    sortie::Sweep sweep{};
 };
 struct Jet {
     ObjRef ref;              // the vehicle: address and weak-this control block, on which a weak reference is

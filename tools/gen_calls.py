@@ -150,7 +150,46 @@ def render_barrage() -> str:
         ''])
 
 
+# The jet sorties a call's airframe stock stores decide (2026-12-10, the user: 「DN 战斗机 这种没对地挂载的改成对空攻击模式不就好了，
+# 不让他对地」): a pass at the ground (a gun run, a missile pass) wants stores for the ground (air-to-ground missiles,
+# bombs, rockets) on its airframe (pylib/vcobjects.py SUPPORT_JETS: the kind's JETS arms), an all air-to-air load the
+# air sweep (src/jet_sortie.cpp airSweep: its flyers alone), never the name of the airframe.
+JET_GROUND_PASSES = ('gunRun', 'missilePass')
+GROUND_ROLES = ('ground', 'bomb', 'rocket')
+
+
+def ground_rounds(role: str) -> int | None:
+    """The rounds for the ground the stock stores of support jet `role` carry (None: no SUPPORT_JETS airframe)."""
+    import vcobjects
+    if role not in vcobjects.SUPPORT_JETS:
+        return None
+    kind = vcobjects.SUPPORT_JETS[role][3]
+    stores = [s for s in map(vcobjects.store_of, vcobjects.JETS[kind].weapons) if s]
+    return sum(n for k, n in stores if vcobjects.STORES[k].role in GROUND_ROLES)
+
+
+def sortie_errors() -> list[str]:
+    """Every jet sortie whose pass its airframe's stores do not fly (JET_GROUND_PASSES / airSweep)."""
+    out = []
+    for c in calls.FLOWN:
+        if c.brings != 'jets' or c.sortie not in (*JET_GROUND_PASSES, 'airSweep'):
+            continue
+        rounds = ground_rounds(c.role)
+        if rounds is None:
+            out.append(f'{c.id}: sortie {c.sortie} on role {c.role!r}, no pylib/vcobjects.py SUPPORT_JETS airframe')
+        elif c.sortie == 'airSweep' and rounds:
+            out.append(f'{c.id}: airSweep, but its airframe carries {rounds} rounds for the ground: fly a ground pass')
+        elif c.sortie != 'airSweep' and not rounds:
+            out.append(f'{c.id}: {c.sortie} at the ground, but its airframe carries nothing for the ground: airSweep')
+    return out
+
+
 def main(argv: list[str]) -> int:
+    errors = sortie_errors()
+    for e in errors:
+        print(f'calls.py: {e}')
+    if errors:
+        return 1
     stale = False
     for out, text in ((OUT, render()), (SORTIE_OUT, render_sortie()), (BARRAGE_OUT, render_barrage())):
         current = None

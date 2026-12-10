@@ -5,6 +5,7 @@
 //  - a gun run's line: two ground points or a heading make the request, and the bomb gap spreads a load over the line;
 //  - the lap: a circle counted either way round across the angle's wrap, done after one full turn, not before;
 //  - the circle's velocity: round the centre at its speed on the radius, back onto it from inside and outside;
+//  - the air sweep: its flyers within its radius of the mark alone, and what ends it (clear, empty, spent, its time up);
 //
 //   cmake --build build --target sortie_check && build\sortie_check.exe        exit code 0: every check passed
 #include "../src/sortie_plan.h"
@@ -283,7 +284,42 @@ void Drag() {
     Check(heading.half==0.0f && none[0]==0.0f,"a heading-only way is no line");
 }
 
+// The air sweep (airSweep, src/jet_sortie.cpp): only flyers within kSweepRadius of the mark (flat) taken; it ends once
+// the sky there is clear, its air rounds are spent, none came after it got over the mark, or its time is up.
+void Sweeps() {
+    const float mark[3]={1000,50,-400};
+    const float high[3]={1000+kSweepRadius-10,900,-400},out[3]={1000,300,-400+kSweepRadius+10},under[3]={1010,50,-390};
+    Check(SweepTakes(mark,high,true),"a flyer high over the sweep's circle: taken (flat distance)");
+    Check(!SweepTakes(mark,out,true),"a flyer past kSweepRadius of the mark: not taken");
+    Check(!SweepTakes(mark,under,false),"a walker under the mark: never taken (no ground)");
+    Check(SweepWithin(mark,under,kSweepOver) && !SweepWithin(mark,high,kSweepOver),"over the mark: within kSweepOver");
+    const unsigned long long t0=10000;
+    {   // in, a flyer fought, the sky clear kSweepClearMs after the last one
+        Sweep s;
+        Check(SweepStep(s,false,false,true,t0,t0+20000)==SweepEnd::none,"on its way in, nothing yet: on");
+        Check(SweepStep(s,true,true,true,t0,t0+25000)==SweepEnd::none && s.engaged && s.over,"over the mark, a flyer: fighting");
+        Check(SweepStep(s,true,false,true,t0,t0+25000+kSweepClearMs-1)==SweepEnd::none,"its flyer just gone: still looking");
+        Check(SweepStep(s,true,false,true,t0,t0+25000+kSweepClearMs)==SweepEnd::cleared,"none for kSweepClearMs: cleared");
+    }
+    {   // over the mark and none comes: gives up kSweepEmptyMs after it got over, sooner than kSearchMs
+        Sweep s;
+        Check(SweepStep(s,false,false,true,t0,t0+30000)==SweepEnd::none,"never over yet: no give-up on the way in");
+        Check(SweepStep(s,true,false,true,t0,t0+31000)==SweepEnd::none,"just over the mark: looking");
+        Check(SweepStep(s,true,false,true,t0,t0+31000+kSweepEmptyMs-1)==SweepEnd::none,"short of kSweepEmptyMs: looking");
+        Check(SweepStep(s,false,false,true,t0,t0+31000+kSweepEmptyMs)==SweepEnd::empty,"kSweepEmptyMs over it, none: empty");
+        Check(kSweepEmptyMs<kSearchMs,"an empty sky given up sooner than a ground pass's search");
+    }
+    {   // out of air rounds mid-fight, and the cap
+        Sweep s;
+        Check(SweepStep(s,true,true,false,t0,t0+5000)==SweepEnd::spent,"no air rounds left: spent, flyer or not");
+        Sweep f;
+        Check(SweepStep(f,true,true,true,t0,t0+kSweepMostMs-1)==SweepEnd::none,"fighting short of kSweepMostMs: on");
+        Check(SweepStep(f,true,true,true,t0,t0+kSweepMostMs)==SweepEnd::expired,"kSweepMostMs after its call: away, fighting or not");
+    }
+}
+
 int main() {
+    Sweeps();
     Lines();
     Strafe();
     Closing();

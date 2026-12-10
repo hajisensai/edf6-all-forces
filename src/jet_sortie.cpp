@@ -11,7 +11,11 @@
 //   missilePass  level kMissilePassAlt over the mark along its line at its attack speed, the nose put on each target
 //                ahead in turn for its air-to-ground missiles (each at another target: SortieStruck), on past the mark
 //   gunshipLap   the gunship's own circle round the mark and its shells, one lap counted (sortie::Lap), then away
-// Every pass that finds nothing to strike gives up after kSearchMs, or once past the mark on its line.
+//   airSweep     in from off the map to over the mark at its attack speed, the flyers about the mark fought as any jet's
+//                dogfight (jet.cpp Guide: Attack, its Chase and Missile; a circle round the mark while it looks), nothing
+//                on the ground taken (jet_combat.cpp VisitTarget: sortie_plan.h SweepTakes); away once the sky there is
+//                clear, its air rounds spent, none came or its time is up (sortie_plan.h SweepStep)
+// Every other pass that finds nothing to strike gives up after kSearchMs, or once past the mark on its line.
 #include "jet_internal.h"
 #include "config.h"
 #include "sortie_plan.h"
@@ -68,7 +72,26 @@ void CountMissile(Jet& j) noexcept {
     j.t.lockAt=0;
     Log("JET v=%p sortie: missile %d away",j.Vehicle(),s.fired);
 }
-const char* const kPassNames[]={"none","gun run","missile pass","gunship lap","heli strafe","heli circle"};
+const char* const kPassNames[]={"none","gun run","missile pass","gunship lap","heli strafe","heli circle","air sweep"};
+static_assert(sizeof(kPassNames)/sizeof(kPassNames[0])==static_cast<std::size_t>(SortiePass::airSweep)+1,"a name per pass");
+// Its rounds for a flyer: its guns' and its air-to-air missiles' (every homing round where no store is known).
+int AirRounds(const Arms& a) noexcept {
+    int n=a.guns>0 ? a.guns : 0;
+    if(a.storeCount==0)return n+(a.missiles>0 ? a.missiles : 0);
+    for(int i=0;i<a.storeCount;++i)
+        if(a.stores[i].spec->role==StoreRole::air && a.stores[i].ammo>0)n+=a.stores[i].ammo;
+    return n;
+}
+const char* SweepEndWhy(sortie::SweepEnd e) noexcept {
+    switch(e) {
+    case sortie::SweepEnd::cleared: return "sortie: the sky over the mark cleared";
+    case sortie::SweepEnd::empty: return "sortie: no flyer over the mark";
+    case sortie::SweepEnd::spent: return "sortie: its air rounds spent";
+    case sortie::SweepEnd::expired: return "sortie: its sweep's time up";
+    case sortie::SweepEnd::none: break;
+    }
+    return "sortie";
+}
 // The strafe's nose on `aim`: the guns and rockets fire along the nose, which rides the angle of attack above the path,
 // so the path is aimed under the line to it by the nose's offset (as jet_combat.cpp GunToward); no steeper than
 // kNoseDown, and up off it below `floorY` (its planned floor less flight_plan.h kFloorDip).
@@ -217,6 +240,7 @@ void SortieBegin(Jet& j,SortiePass pass,const float* mark,const float* pos,const
     Sortie& s=j.sortie;
     s=Sortie{};
     s.pass=pass;s.begun=ms;s.phaseAt=ms;s.place=place;
+    std::memcpy(s.mark,mark,12);
     const float explicitHeading[3]={run.x,0.0f,run.z};
     // Its own lane beside its flight's (flight_spread.h): where it came in abreast only orders them, never decides how
     // far apart (LineThrough's kMaxOffset clamp put the 70 m formation's outer two 10 m apart).
@@ -301,6 +325,33 @@ bool SortieGuide(Jet& j,const Kind& kind,const Arms& arms,const float* pos,const
         Done(j,flown ? "sortie: its lap flown" : s.lap.set ? "sortie: its lap stalled" : "sortie: never came onto its lap",ms);
         std::memcpy(want,nose,12);*speed=kind.attack;
         return true;
+    }
+    case SortiePass::airSweep: {
+        // Its flyers are the dogfight's (Guide: Attack) and it circles the mark while it looks (Guide: Circle); here only
+        // its way in and its end. A jet that cannot tell what it has (no seat read: no gun, no missile, no store) is not
+        // taken as spent.
+        const float toMark[3]={s.mark[0]-pos[0],0.0f,s.mark[2]-pos[2]};
+        const bool over=sortie::SweepWithin(s.mark,pos,sortie::kSweepOver);
+        const bool flyer=j.t.target && j.t.flyer;
+        const bool known=arms.hasGun || arms.hasMissile || arms.storeCount>0;
+        const bool wasOver=s.sweep.over,wasEngaged=s.sweep.engaged;
+        const sortie::SweepEnd end=sortie::SweepStep(s.sweep,over,flyer,!known || AirRounds(arms)>0,s.begun,ms);
+        if(s.sweep.over && !wasOver)Log("JET v=%p sortie: over the mark, %.1f s from its call",j.Vehicle(),
+                                         static_cast<float>(ms-s.begun)*0.001f);
+        if(s.sweep.engaged && !wasEngaged)Log("JET v=%p sortie: air sweep engaging %p, %.0f m off",j.Vehicle(),j.t.target,
+                                               Len(toMark));
+        if(end!=sortie::SweepEnd::none) {
+            Done(j,SweepEndWhy(end),ms);
+            std::memcpy(want,nose,12);*speed=kind.attack;
+            return true;
+        }
+        if(flyer)return false;   // the dogfight (Guide: Attack)
+        if(!s.sweep.over) {   // on its way in: straight at the mark at its attack speed
+            Level(pos,toMark,height,want);
+            *speed=kind.attack;
+            return true;
+        }
+        return false;   // over the mark, looking (Guide: Circle round it)
     }
     default:
         return false;
