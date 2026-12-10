@@ -34,6 +34,7 @@
 #include "terrain_grass.h"
 #include "terrain_destruct_net.h"
 #include "terrain_scars.h"
+#include "terrain_props.h"
 #include "building_structure_runtime.h"
 #include "building_ground_index.h"
 #include "building_sync.h"
@@ -288,6 +289,12 @@ std::map<std::uint32_t,Placed> placed;          // by DESTRUCT instance
 std::unordered_map<unsigned char*,std::uint32_t> byFmex;
 std::vector<std::unique_ptr<Published>> retired;
 std::vector<Undo> pending;   // a destroyed / replaced placement's Havok undo, put back by the game thread
+// The props of the run (DESTRUCT props, terraindig::Taken; terrain_props.h removes them): which of propsOf's are done
+// (removed, found gone or not found: each looked at until then), and the placements whose depths changed since the
+// tick last looked (Commit: every change of a placement's depths goes through it).
+std::shared_ptr<const terraindig::Destruct> propsOf;
+std::vector<std::uint8_t> propsDone;
+std::set<std::uint32_t> propsDirty;
 
 // MapGrassMgr::GrassBlock submits the already visibility-tested card ID to either the
 // near or the far draw queue. Its CPU record (0x168D60) starts with the original mapo
@@ -1619,6 +1626,7 @@ void CloseGround(Placed& p,const std::vector<std::uint32_t>& dug,std::vector<std
 struct CommitTimes { double grass=0,samples=0,physics=0,redraw=0; };
 std::size_t Commit(Placed& p,const std::vector<std::uint32_t>& surfaceKeys,CommitTimes* times=nullptr) noexcept {
     if(surfaceKeys.empty())return 0;
+    if(p.d && !p.d->props.empty())propsDirty.insert(p.instance);
     const double start=times ? NowMs() : 0;
     UpdateGrass(p,surfaceKeys);
     const double grassDone=times ? NowMs() : 0;
@@ -2172,6 +2180,7 @@ bool InstallTerrainDestruct() noexcept {
     const bool area=preload && InstallArea();   // last: nothing is heard before the rest is in
     installed=area;
     if(area)Log("HOOK building structures=%d",InstallBuildingStructure(&CurrentDestruct));
+    if(area)terrainprops::Install();   // the props a crater takes; without it they stay (logged)
     grassHook=area && Matches(kGrassSubmitSite-sizeof kGrassArgs,kGrassArgs,sizeof kGrassArgs) &&
         edf::RedirectCall(image+kGrassSubmitSite,image+kGrassSubmit,reinterpret_cast<void*>(&GrassSubmitHook),changed);
     if(area && !grassHook)Log("TERRAINDIG grass visibility hook unavailable on this build");
@@ -2234,6 +2243,89 @@ std::size_t RestoreAll(const char* why) noexcept {
         Log("TERRAINDIG %s: %zu of %zu placed pieces put back whole, %zu leaving pieces' ground put back",why,dug,live,left);
     return live;
 }
+
+// The props the run's craters took since the tick last looked, removed (the game thread, outside the physics step).
+// A prop goes as soon as a field sample it stands on is dug (terraindig::Taken), once: what is removed is f(map,
+// events), the same on every machine; a placement whose depths later shrink (the room's repair) keeps its props gone.
+const char* OutcomeName(terrainprops::Outcome o) noexcept {
+    switch(o){case terrainprops::Outcome::removed:return "removed";case terrainprops::Outcome::gone:return "already gone";
+              case terrainprops::Outcome::later:return "later";case terrainprops::Outcome::missing:return "NOT FOUND";
+              case terrainprops::Outcome::refused:return "NOT REMOVED";}
+    return "?";
+}
+void ForgetProps() noexcept {
+    AcquireSRWLockExclusive(&placeLock);
+    propsOf.reset();propsDone.clear();propsDirty.clear();
+    ReleaseSRWLockExclusive(&placeLock);
+}
+void TakeProps() noexcept {
+    if(!terrainprops::Ready())return;
+    const auto d=CurrentDestruct();
+    std::vector<terrainprops::Request> asks;
+    std::vector<std::uint32_t> which;   // asks[k]'s prop
+    AcquireSRWLockExclusive(&placeLock);
+    if(d!=propsOf){propsOf=d;propsDone.assign(d ? d->props.size() : 0,0);}
+    if(d)for(const std::uint32_t instance:propsDirty) {
+        const auto it=placed.find(instance);
+        if(it==placed.end() || it->second.d!=d)continue;
+        const Placed& p=it->second;
+        const auto first=std::lower_bound(d->props.begin(),d->props.end(),instance,
+                                          [](const terraindig::Prop& q,std::uint32_t i){ return q.instance<i; });
+        for(auto q=first;q!=d->props.end() && q->instance==instance;++q) {
+            const auto index=static_cast<std::uint32_t>(q-d->props.begin());
+            if(propsDone[index] || !terraindig::Taken(*d,*q,p.depths))continue;
+            terrainprops::Request r;
+            r.kind=q->kind;r.record=q->record;
+            std::memcpy(r.anchor,q->anchor,sizeof r.anchor);
+            // the crater's side of it: the deepest dug sample under it (the same on every machine)
+            float deepest=0.0f;
+            std::memcpy(r.centre,q->anchor,sizeof r.centre);
+            for(std::uint32_t k=0;k<q->keyCount;++k) {
+                const std::uint32_t key=d->propKeys[q->firstKey+k];
+                const auto i=static_cast<std::int32_t>(key&0xFFFFu),j=static_cast<std::int32_t>(key>>16);
+                const float depth=terraindig::DepthOf(p.depths,i,j);
+                if(!(depth>deepest))continue;
+                deepest=depth;
+                const float local[3]={p.grid.x0+static_cast<float>(i)*p.grid.sx,0.0f,p.grid.z0+static_cast<float>(j)*p.grid.sz};
+                float world[3];
+                ToWorld(p.m,local,world);
+                r.centre[0]=world[0];r.centre[2]=world[2];
+            }
+            if(std::hypot(r.centre[0]-r.anchor[0],r.centre[2]-r.anchor[2])<0.5f)r.centre[0]=r.anchor[0]-1.0f;
+            asks.push_back(r);
+            which.push_back(index);
+        }
+    }
+    propsDirty.clear();
+    ReleaseSRWLockExclusive(&placeLock);
+    if(asks.empty())return;
+    std::vector<terrainprops::Result> results;
+    terrainprops::Remove(asks,results);
+    std::size_t removed=0,later=0;
+    AcquireSRWLockExclusive(&placeLock);
+    const bool same=propsOf==d;
+    for(std::size_t k=0;k<asks.size();++k) {
+        const terraindig::Prop& q=d->props[which[k]];
+        const terrainprops::Result& res=results[k];
+        if(res.outcome==terrainprops::Outcome::later) {
+            if(same)propsDirty.insert(q.instance);
+            ++later;
+            continue;
+        }
+        if(same)propsDone[which[k]]=1;
+        removed+=res.outcome==terrainprops::Outcome::removed ? 1 : 0;
+        const bool bad=res.outcome==terrainprops::Outcome::missing || res.outcome==terrainprops::Outcome::refused;
+        if(logs++<kMostLogs || (Cfg().debug && !bad))
+            Log("TERRAINDIG prop %u (%s, record %u, ordinal %u, instance %u) at %.1f %.1f %.1f taken by the crater: %s (%s%s%.2f m)",
+                which[k],q.kind==terraindig::kPropRock ? "rock" : "grown",q.record,q.ordinal,q.instance,
+                static_cast<double>(q.anchor[0]),static_cast<double>(q.anchor[1]),static_cast<double>(q.anchor[2]),
+                OutcomeName(res.outcome),res.what,res.nearest>=0.0f ? ", nearest " : "",
+                static_cast<double>(res.nearest>=0.0f ? res.nearest : 0.0f));
+    }
+    ReleaseSRWLockExclusive(&placeLock);
+    if(Cfg().debug && (removed || later))
+        Log("TERRAINDIG props: %zu removed, %zu waiting for the map's objects",removed,later);
+}
 }  // namespace
 
 void TerrainDestructSceneOver() noexcept {
@@ -2244,6 +2336,7 @@ void TerrainDestructSceneOver() noexcept {
     scorch::Scene(false);
     if(!installed)return;
     RestoreAll("scene over");
+    ForgetProps();
     // The scene's pieces leave with group 2's shapes: nothing of theirs is touched again.
     AcquireSRWLockExclusive(&placeLock);
     placed.clear();byFmex.clear();
@@ -2262,6 +2355,8 @@ void ResetTerrainDestruct() noexcept {
     ReleaseSRWLockExclusive(&heardLock);
     // A retry keeps the map's shapes and pieces: every crater of the last run put back here, host and guest alike.
     if(installed)RestoreAll("mission start");
+    // The run's Map() makes the map's objects anew (rocks, the grown models: docs/terrain-props-re.md): none is gone.
+    ForgetProps();
     // The host's next run: its events numbered from 1 again under it, announced at once (TerrainDestructTick); a guest
     // drops the last run's ledger and asks its host for the run.
     node.Mission(plugin_net::NewOrigin());
@@ -2311,6 +2406,7 @@ void TerrainDestructTick() noexcept {
             if(!foundation->index.Sample([&](auto a,float grade,const auto& candidates){return FoundationAt(*foundation->map,a,grade,candidates);}))break;
     }
     ReleaseSRWLockExclusive(&placeLock);
+    TakeProps();
     for(const auto& r:changedFloors)WakeBuildingFloor(r.x0,r.z0,r.x1,r.z1);
     changedFloors.clear();
     if(hostGround)foundation->index.Deliver(4,&ApplyBuildingGroundChange);
