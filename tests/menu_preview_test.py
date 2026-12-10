@@ -59,7 +59,8 @@ def check_names() -> None:
     import ground_parts
     import turret_extract
     turrets = [p for k, _, _ in turret_extract.TURRET_SOURCES
-               for p in (turret_extract.turret_mrab_rel(k), turret_extract.turret_sgo_rel(k))]
+               for p in (turret_extract.turret_mrab_rel(k), turret_extract.turret_shkt_rel(k),
+                         turret_extract.turret_sgo_rel(k))]
     crawler_parts = [f'OBJECT/EDF6VC_PART_{w.token}{s}.SGO'
                      for w in ground_parts.WEAPONS if w.family == 'crawler'
                      for s in (('',) if w.single else ('_L', '_R'))]
@@ -229,6 +230,8 @@ def check_weapon_slot_offline(version: int, stock: dict) -> None:
 
 def check_real(game: object, game_dir: str) -> None:
     import dsgo
+    import mdb
+    import ragdoll_fit
     import support_loadout
     import vcobjects
     files = mp.build(game)
@@ -291,6 +294,18 @@ def check_real(game: object, game_dir: str) -> None:
             if rel.endswith('.SGO'):
                 problems = mm.menu_problems(data, read_cas)
                 check(problems == [], f'{rel}: composite part SGO menu-safe ({problems})')
+            if rel.startswith('OBJECT/EDF6VC_TURRET_') and rel.endswith('.SGO'):
+                # spawned in battle (src/ground_drive.cpp): what GameObjectBase / EventAnimationObject read unguarded
+                part = sgo.read(data)[1]
+                rag = part.get('ragdoll')
+                shkt_rel = rel[:-len('.SGO')] + '.SHKT'
+                check('game_object_camera_setting' in part and rag is not None
+                      and rag[0] == 'app:/' + shkt_rel.lower() and shkt_rel in files,
+                      f'{rel}: camera setting and its own ragdoll {shkt_rel} ({sorted(part)})')
+                rab = mdb.rab_read(files[rel[:-len('.SGO')] + '.MRAB'])
+                model = mdb.mdb_read(next(f for f in rab.files if f.name.lower().endswith('.mdb')).data)
+                bad = ragdoll_fit.problems(model, files[shkt_rel], rag[1])
+                check(bad == [], f'{rel}: its ragdoll on the turret model ({bad})')
             continue
         if not rel.startswith('OBJECT/') or rel == mp.MECH_BASE or rel.startswith('OBJECT/EDF6VC_MENU_'):
             continue

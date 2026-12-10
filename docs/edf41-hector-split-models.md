@@ -28,7 +28,7 @@ EDF.dll 地址是 Steam 版（TimeDateStamp `0x678CCB46`）的 RVA；EDF41.exe �
 |---|---|---|---|
 | EventAnimationObject（EAO）构造 | ctor 0x5B5FB0，size 0xC90，vtable 0x17D4D20 | 武器对象的类；模型 +0x5C0，骨架 +0x660，ragdoll +0xAA0；构造时播 CAS `main` / `default` | H（`docs/edf41-classes.md`） |
 | EAO Update | 0x5B6D20 → GOB::Update → ragdoll 0x6EDCA0 → 骨架 0x1100B90(obj+0x660, obj+0x60) → CAS step | 骨架只按 +0x60 矩阵和各骨 local 重算世界矩阵，local 不被覆盖，所以插件写的 local 会保留到下一帧 | H |
-| EAO 构造读 `ragdoll` | 经变体访问器取路径，0x6EB4C0 → 0x6EB760 → 0x6E8560 | 原版 5 个 EAO SGO 和移植的所有 EAO SGO 都有 ragdoll；缺 ragdoll 的行为未知，所以每把武器都带 4.1 自己的武器 ragdoll | H（有 ragdoll 的路径）/ U（缺失时） |
+| EAO 构造读 `ragdoll` | 经变体访问器取路径，0x6EB4C0 → 0x6EB760 → 0x6E8560 | 原版 5 个 EAO SGO 和移植的所有 EAO SGO 都有 ragdoll；缺 ragdoll 时查找返回 -1，0x5B61ED `je 0x5B647E` 抛 ut::sgs::InvalidVariantException（2026-12-10 坦克炮塔 EDF6VC_TURRET_* 崩溃的第二个缺项，第一个是 GameObjectBase 0x54DEF1 的 `game_object_camera_setting`），所以每把武器都带 4.1 自己的武器 ragdoll | H（汇编） |
 | Ragdoll::Disable | 0x6E97C0（指纹 `48 89 5C 24 08 57 48 83 EC 20 48 8B 59 78 48 8B`） | 遍历刚体（数据 +0x78，数量 +0x88，步长 0xC0），启用字节 +0xA4 为真的调用 0x6ED480(body, 0) 移出物理世界。原版唯一调用点 0x38B321（函数 0x38B2F0） | 函数本身 H；用在 EAO 上 **M**（没有实机验证） |
 | SGO `resource` | 原版 Humanoid_Basic、EDF6_Berserker_TypeBommer 等 | 通用的预载列表（列 SGO、mrab、cas、shkt），本体出现前把武器对象的文件读进来 | H（数据）/ M（预载时机） |
 | MaterialAnims | ctor 0x6DBE90，绑在 EAO +0x720 | 种类（kind）与播放模式 0 一次 / 1 停在末尾 / 2 循环；模板 Berserker 四槽的 kind 是 0, 0, 2, 2（发光 0，死亡 2） | H |

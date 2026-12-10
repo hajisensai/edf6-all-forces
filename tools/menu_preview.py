@@ -92,7 +92,7 @@ def ground_hull_files(game: rootcpk.Game, root: str | None) -> dict[str, bytes]:
 
 
 def turret_and_part_files(game: rootcpk.Game, root: str | None) -> dict[str, bytes]:
-    """Static install-time turret MRAB/SGOs for stock tanks and menu-safe part SGOs for crawler weapons."""
+    """Static install-time turret MRAB/SHKT/SGOs for stock tanks and menu-safe part SGOs for crawler weapons."""
     import ground_parts
     import support_loadout
     import turret_extract
@@ -119,7 +119,8 @@ def rels() -> list[str]:
     import ground_parts
     import turret_extract
     turrets = [p for k, _, _ in turret_extract.TURRET_SOURCES
-               for p in (turret_extract.turret_mrab_rel(k), turret_extract.turret_sgo_rel(k))]
+               for p in (turret_extract.turret_mrab_rel(k), turret_extract.turret_shkt_rel(k),
+                         turret_extract.turret_sgo_rel(k))]
     crawler_parts = [
         f'OBJECT/EDF6VC_PART_{w.token}{s}.SGO'
         for w in ground_parts.WEAPONS if w.family == 'crawler'
