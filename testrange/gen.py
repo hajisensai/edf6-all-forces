@@ -204,6 +204,12 @@ def makeable(sgo_name: str) -> bool:
     if GROUND_MISSION.get(sgo_name) == 'make_xmorph':
         import make_xmorph
         return make_xmorph.deployable(sgo_name.removeprefix(DERIVED_PREFIX).removesuffix('_mission'))
+    # An emplacement (make_emp's Dreadnought secondary turrets, the real guns): its model folder (test site #119: a
+    # package without models/dreadnought stopped the install in emplacement_model._stamp).
+    import emplacement_model
+    kind = sgo_name.removeprefix(DERIVED_PREFIX).removesuffix('_mission')
+    if kind in emplacement_model.KINDS:
+        return emplacement_model.source_folder(kind) is not None
     return True
 
 

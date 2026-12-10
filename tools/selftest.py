@@ -5378,6 +5378,7 @@ def emplacement_fallback_without_the_dreadnought() -> None:
     SGO (call_weapons.MODEL_GROUND): the installer no longer stops at them. The emplacements with folders of their own
     are not affected."""
     from unittest.mock import patch
+    import gen
     import make_tracked_combat as mtc
     import obj_model
     with tempfile.TemporaryDirectory() as empty, patch.object(obj_model, 'model_roots', lambda: [empty]):
@@ -5388,6 +5389,11 @@ def emplacement_fallback_without_the_dreadnought() -> None:
                 assert cw.vehicle_needs(c, request) == [cw.vehicle_file(c)], (c.id, cw.vehicle_needs(c, request))
                 r = dsgo.parse(request).root
                 assert r.get('Ammo_CustomParameter').items[4].items[2] == f'app:/object/{c.vehicle.lower()}.sgo'
+        # The range leaves them out (said so), as it does the Sazabi and the Dreadnought: test site #119, a package
+        # without models/dreadnought stopped the install building edf6tr_emp_*_mission.
+        emp = {f'{gen.DERIVED_PREFIX}{k}_mission' for k in cw.MODEL_GROUND}
+        assert emp <= set(gen.PLACEABLE_DERIVED) and not any(gen.makeable(s) for s in emp), emp
+        assert not emp & gen.placeable_derived()
     import emplacement_model
     assert {k for k, e in emplacement_model.KINDS.items() if not e.folder} == set(cw.MODEL_GROUND), cw.MODEL_GROUND
     try:
