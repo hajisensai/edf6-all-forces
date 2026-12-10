@@ -144,7 +144,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/aura.cpp)
 # The vehicle shields (src/vehicle_shield.cpp; the rules src/vehicle_shield_logic.h; docs/feature-vehicle-shield.md).
 target_sources(EDF6VehicleCrew PRIVATE src/vehicle_shield.cpp)
 # Terrain destruction (src/terrain_destruct.cpp; the pure part src/terrain_destruct_logic.h, tests/terrain_destruct_test.cpp).
-target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/building_structure_runtime.cpp src/building_motion_runtime.cpp src/building_sync.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/terrain_props.cpp src/building_structure_runtime.cpp src/building_motion_runtime.cpp src/building_sync.cpp)
 # The Proteus rework (its own line too).
 target_sources(EDF6VehicleCrew PRIVATE src/proteus.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/proteus_net.cpp)

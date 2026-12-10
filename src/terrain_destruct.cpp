@@ -34,6 +34,7 @@
 #include "terrain_grass.h"
 #include "terrain_destruct_net.h"
 #include "terrain_scars.h"
+#include "terrain_props.h"
 #include "building_structure_runtime.h"
 #include "building_ground_index.h"
 #include "building_sync.h"
@@ -97,6 +98,10 @@ const unsigned char kUpdateRegionSig[]={0x48,0x8B,0xC4,0x48,0x81,0xEC,0x08,0x01,
 constexpr std::size_t kFmexVtbl=0x176BF88,kAttachSlot=0,kDtorSlot=2,kFmexMatrix=0x1200,kFieldRender=0x10D8;
 constexpr std::size_t kChunkSize=0x190,kChunkSelf=0xF8,kChunkVb=0x140,kChunkMeshes=0x168,kChunkMeshBegin=0x170,
                       kChunkMeshCount=0x180,kMeshSize=0xA0,kMeshIb=8;
+// The chunk's culling (fieldshare.cpp CopyChunk writes the same fields): model-space box, its umbra render object, the
+// OBB handed to umbra, the world matrix; 0x11B30C0 places a render object's umbra object by such an OBB.
+constexpr std::size_t kChunkBox=0x10,kChunkRender=0x30,kChunkObb=0xB0,kChunkWorld=0x100,kUmbraPlace=0x11B30C0;
+const unsigned char kUmbraPlaceSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x55,0x48,0x8D,0x68,0xA1,0x48,0x81,0xEC,0x90,0x00,0x00,0x00};
 // Havok (docs/raycast-re.md, pylib/hkheightfield.py for the field's native layout).
 constexpr std::size_t kHavokGlobal=0x20B2958;
 constexpr std::size_t kWorldWriteVtbl=0x18BC740,kRebuildBody=0xE4F1D0;   // hknpWorld write interface (+0x18) slot 47
@@ -284,6 +289,12 @@ std::map<std::uint32_t,Placed> placed;          // by DESTRUCT instance
 std::unordered_map<unsigned char*,std::uint32_t> byFmex;
 std::vector<std::unique_ptr<Published>> retired;
 std::vector<Undo> pending;   // a destroyed / replaced placement's Havok undo, put back by the game thread
+// The props of the run (DESTRUCT props, terraindig::Taken; terrain_props.h removes them): which of propsOf's are done
+// (removed, found gone or not found: each looked at until then), and the placements whose depths changed since the
+// tick last looked (Commit: every change of a placement's depths goes through it).
+std::shared_ptr<const terraindig::Destruct> propsOf;
+std::vector<std::uint8_t> propsDone;
+std::set<std::uint32_t> propsDirty;
 
 // MapGrassMgr::GrassBlock submits the already visibility-tested card ID to either the
 // near or the far draw queue. Its CPU record (0x168D60) starts with the original mapo
@@ -1433,6 +1444,47 @@ int HardnessAt(const Placed& p,float x,float z) noexcept {
     return 3;
 }
 
+// The leaf's culling box grown over its dug geometry. L's model-space box (+0x10 centre, +0x20 half extents) and the
+// umbra object's OBB (+0xB0, rows: half x / y / z times the world matrix's rows +0x100, then the centre placed) are
+// the stock build's, tight on the original vertices (docs/map-redesign-re-fmbrt.md 1.5): a crater below them (8 m
+// deep and more) is culled whenever only the crater is in view, the ground under the player not drawn at all while
+// its collision holds him (live 2026-12-10). The render object L+0x30 passes the OBB to umbra through 0x11B30C0
+// (Object::setObjectToCellMatrix, and the object's bounding sphere +0x50..+0x64), the call the game makes for every
+// moving object, on the game thread. The box only grows: a leaf put back whole keeps the larger box (culled later).
+void GrowCullBox(unsigned char* chunk,const std::vector<Vertex>& verts,std::uint32_t instance,std::size_t leaf) noexcept {
+    if(verts.empty() || !Readable(chunk,0x140,true))return;
+    float* centre=reinterpret_cast<float*>(chunk+kChunkBox);
+    float* half=reinterpret_cast<float*>(chunk+kChunkBox+0x10);
+    float lo[3],hi[3];
+    for(int k=0;k<3;++k){lo[k]=centre[k]-half[k];hi[k]=centre[k]+half[k];}
+    bool grew=false;
+    for(const Vertex& v:verts)
+        for(int k=0;k<3;++k) {
+            if(v.p[k]<lo[k]){lo[k]=v.p[k];grew=true;}
+            if(v.p[k]>hi[k]){hi[k]=v.p[k];grew=true;}
+        }
+    if(!grew)return;
+    const float* w=reinterpret_cast<const float*>(chunk+kChunkWorld);
+    float* obb=reinterpret_cast<float*>(chunk+kChunkObb);
+    // The OBB is the stock layout over this world matrix (rows k = half k * world row k), or this is not read right.
+    for(int k=0;k<3;++k)for(int i=0;i<3;++i)
+        if(!(std::fabs(obb[4*k+i]-half[k]*w[4*k+i])<=1e-3f*(1.0f+std::fabs(obb[4*k+i])))) {
+            static std::atomic<int> warned{0};
+            if(!warned++)Log("TERRAINDIG instance %u leaf %zu: its umbra OBB is not its box over its world matrix: culling box left",
+                             instance,leaf);
+            return;
+        }
+    float row3[4];
+    for(int i=0;i<4;++i)row3[i]=obb[12+i];
+    for(int k=0;k<3;++k) {
+        const float c=(lo[k]+hi[k])*0.5f,h=(hi[k]-lo[k])*0.5f;
+        for(int i=0;i<4;++i){row3[i]+=(c-centre[k])*w[4*k+i];obb[4*k+i]=h*w[4*k+i];}
+        centre[k]=c;half[k]=h;
+    }
+    for(int i=0;i<4;++i)obb[12+i]=row3[i];
+    reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kUmbraPlace)(chunk+kChunkRender,obb);
+}
+
 // One leaf's dug geometry drawn: G, a copy of the chunk with buffers of its own, then L+0xF8 -> G.
 bool Publish(Placed& p,std::size_t leaf,const std::vector<Vertex>& verts,const std::vector<DrawIndices>& indices) noexcept {
     unsigned char* chunk=p.chunks[leaf];
@@ -1464,6 +1516,7 @@ bool Publish(Placed& p,std::size_t leaf,const std::vector<Vertex>& verts,const s
         auto& q=*reinterpret_cast<std::uintptr_t*>(pub->image+off);
         if(q>=lo && q<=hi)q=q-lo+reinterpret_cast<std::uintptr_t>(pub->meshes);
     }
+    GrowCullBox(chunk,verts,p.instance,leaf);
     InterlockedExchangePointer(reinterpret_cast<void* volatile*>(chunk+kChunkSelf),pub->image);
     auto& slot=p.published[chunk];
     if(slot){slot->retiredAt=GameFrame();retired.push_back(std::move(slot));}
@@ -1573,6 +1626,7 @@ void CloseGround(Placed& p,const std::vector<std::uint32_t>& dug,std::vector<std
 struct CommitTimes { double grass=0,samples=0,physics=0,redraw=0; };
 std::size_t Commit(Placed& p,const std::vector<std::uint32_t>& surfaceKeys,CommitTimes* times=nullptr) noexcept {
     if(surfaceKeys.empty())return 0;
+    if(p.d && !p.d->props.empty())propsDirty.insert(p.instance);
     const double start=times ? NowMs() : 0;
     UpdateGrass(p,surfaceKeys);
     const double grassDone=times ? NowMs() : 0;
@@ -2100,6 +2154,7 @@ bool InstallTerrainDestruct() noexcept {
                     Matches(kWrapperFree,kWrapperFreeSig,sizeof kWrapperFreeSig) &&
                     Matches(kUpdateRegion,kUpdateRegionSig,sizeof kUpdateRegionSig) &&
                     Matches(kRebuildBody,kRebuildBodySig,sizeof kRebuildBodySig) &&
+                    Matches(kUmbraPlace,kUmbraPlaceSig,sizeof kUmbraPlaceSig) &&
                     Matches(kArea,kAreaSigBytes,kAreaSig);
     if(!sigs){Log("HOOK terrain destruct NOT installed: unexpected EDF.dll code");return false;}
     if(!StartRedrawWorker()){Log("HOOK terrain destruct NOT installed: no redraw worker");return false;}
@@ -2125,6 +2180,7 @@ bool InstallTerrainDestruct() noexcept {
     const bool area=preload && InstallArea();   // last: nothing is heard before the rest is in
     installed=area;
     if(area)Log("HOOK building structures=%d",InstallBuildingStructure(&CurrentDestruct));
+    if(area)terrainprops::Install();   // the props a crater takes; without it they stay (logged)
     grassHook=area && Matches(kGrassSubmitSite-sizeof kGrassArgs,kGrassArgs,sizeof kGrassArgs) &&
         edf::RedirectCall(image+kGrassSubmitSite,image+kGrassSubmit,reinterpret_cast<void*>(&GrassSubmitHook),changed);
     if(area && !grassHook)Log("TERRAINDIG grass visibility hook unavailable on this build");
@@ -2187,6 +2243,89 @@ std::size_t RestoreAll(const char* why) noexcept {
         Log("TERRAINDIG %s: %zu of %zu placed pieces put back whole, %zu leaving pieces' ground put back",why,dug,live,left);
     return live;
 }
+
+// The props the run's craters took since the tick last looked, removed (the game thread, outside the physics step).
+// A prop goes as soon as a field sample it stands on is dug (terraindig::Taken), once: what is removed is f(map,
+// events), the same on every machine; a placement whose depths later shrink (the room's repair) keeps its props gone.
+const char* OutcomeName(terrainprops::Outcome o) noexcept {
+    switch(o){case terrainprops::Outcome::removed:return "removed";case terrainprops::Outcome::gone:return "already gone";
+              case terrainprops::Outcome::later:return "later";case terrainprops::Outcome::missing:return "NOT FOUND";
+              case terrainprops::Outcome::refused:return "NOT REMOVED";}
+    return "?";
+}
+void ForgetProps() noexcept {
+    AcquireSRWLockExclusive(&placeLock);
+    propsOf.reset();propsDone.clear();propsDirty.clear();
+    ReleaseSRWLockExclusive(&placeLock);
+}
+void TakeProps() noexcept {
+    if(!terrainprops::Ready())return;
+    const auto d=CurrentDestruct();
+    std::vector<terrainprops::Request> asks;
+    std::vector<std::uint32_t> which;   // asks[k]'s prop
+    AcquireSRWLockExclusive(&placeLock);
+    if(d!=propsOf){propsOf=d;propsDone.assign(d ? d->props.size() : 0,0);}
+    if(d)for(const std::uint32_t instance:propsDirty) {
+        const auto it=placed.find(instance);
+        if(it==placed.end() || it->second.d!=d)continue;
+        const Placed& p=it->second;
+        const auto first=std::lower_bound(d->props.begin(),d->props.end(),instance,
+                                          [](const terraindig::Prop& q,std::uint32_t i){ return q.instance<i; });
+        for(auto q=first;q!=d->props.end() && q->instance==instance;++q) {
+            const auto index=static_cast<std::uint32_t>(q-d->props.begin());
+            if(propsDone[index] || !terraindig::Taken(*d,*q,p.depths))continue;
+            terrainprops::Request r;
+            r.kind=q->kind;r.record=q->record;
+            std::memcpy(r.anchor,q->anchor,sizeof r.anchor);
+            // the crater's side of it: the deepest dug sample under it (the same on every machine)
+            float deepest=0.0f;
+            std::memcpy(r.centre,q->anchor,sizeof r.centre);
+            for(std::uint32_t k=0;k<q->keyCount;++k) {
+                const std::uint32_t key=d->propKeys[q->firstKey+k];
+                const auto i=static_cast<std::int32_t>(key&0xFFFFu),j=static_cast<std::int32_t>(key>>16);
+                const float depth=terraindig::DepthOf(p.depths,i,j);
+                if(!(depth>deepest))continue;
+                deepest=depth;
+                const float local[3]={p.grid.x0+static_cast<float>(i)*p.grid.sx,0.0f,p.grid.z0+static_cast<float>(j)*p.grid.sz};
+                float world[3];
+                ToWorld(p.m,local,world);
+                r.centre[0]=world[0];r.centre[2]=world[2];
+            }
+            if(std::hypot(r.centre[0]-r.anchor[0],r.centre[2]-r.anchor[2])<0.5f)r.centre[0]=r.anchor[0]-1.0f;
+            asks.push_back(r);
+            which.push_back(index);
+        }
+    }
+    propsDirty.clear();
+    ReleaseSRWLockExclusive(&placeLock);
+    if(asks.empty())return;
+    std::vector<terrainprops::Result> results;
+    terrainprops::Remove(asks,results);
+    std::size_t removed=0,later=0;
+    AcquireSRWLockExclusive(&placeLock);
+    const bool same=propsOf==d;
+    for(std::size_t k=0;k<asks.size();++k) {
+        const terraindig::Prop& q=d->props[which[k]];
+        const terrainprops::Result& res=results[k];
+        if(res.outcome==terrainprops::Outcome::later) {
+            if(same)propsDirty.insert(q.instance);
+            ++later;
+            continue;
+        }
+        if(same)propsDone[which[k]]=1;
+        removed+=res.outcome==terrainprops::Outcome::removed ? 1 : 0;
+        const bool bad=res.outcome==terrainprops::Outcome::missing || res.outcome==terrainprops::Outcome::refused;
+        if(logs++<kMostLogs || (Cfg().debug && !bad))
+            Log("TERRAINDIG prop %u (%s, record %u, ordinal %u, instance %u) at %.1f %.1f %.1f taken by the crater: %s (%s%s%.2f m)",
+                which[k],q.kind==terraindig::kPropRock ? "rock" : "grown",q.record,q.ordinal,q.instance,
+                static_cast<double>(q.anchor[0]),static_cast<double>(q.anchor[1]),static_cast<double>(q.anchor[2]),
+                OutcomeName(res.outcome),res.what,res.nearest>=0.0f ? ", nearest " : "",
+                static_cast<double>(res.nearest>=0.0f ? res.nearest : 0.0f));
+    }
+    ReleaseSRWLockExclusive(&placeLock);
+    if(Cfg().debug && (removed || later))
+        Log("TERRAINDIG props: %zu removed, %zu waiting for the map's objects",removed,later);
+}
 }  // namespace
 
 void TerrainDestructSceneOver() noexcept {
@@ -2197,6 +2336,7 @@ void TerrainDestructSceneOver() noexcept {
     scorch::Scene(false);
     if(!installed)return;
     RestoreAll("scene over");
+    ForgetProps();
     // The scene's pieces leave with group 2's shapes: nothing of theirs is touched again.
     AcquireSRWLockExclusive(&placeLock);
     placed.clear();byFmex.clear();
@@ -2215,6 +2355,8 @@ void ResetTerrainDestruct() noexcept {
     ReleaseSRWLockExclusive(&heardLock);
     // A retry keeps the map's shapes and pieces: every crater of the last run put back here, host and guest alike.
     if(installed)RestoreAll("mission start");
+    // The run's Map() makes the map's objects anew (rocks, the grown models: docs/terrain-props-re.md): none is gone.
+    ForgetProps();
     // The host's next run: its events numbered from 1 again under it, announced at once (TerrainDestructTick); a guest
     // drops the last run's ledger and asks its host for the run.
     node.Mission(plugin_net::NewOrigin());
@@ -2264,6 +2406,7 @@ void TerrainDestructTick() noexcept {
             if(!foundation->index.Sample([&](auto a,float grade,const auto& candidates){return FoundationAt(*foundation->map,a,grade,candidates);}))break;
     }
     ReleaseSRWLockExclusive(&placeLock);
+    TakeProps();
     for(const auto& r:changedFloors)WakeBuildingFloor(r.x0,r.z0,r.x1,r.z1);
     changedFloors.clear();
     if(hostGround)foundation->index.Deliver(4,&ApplyBuildingGroundChange);

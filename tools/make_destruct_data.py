@@ -61,10 +61,12 @@ DATA = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.join(HERE, '..
 OVERRIDES = os.path.join(DATA, 'data', 'terrain_hardness.json')
 
 MAGIC = b'DSTR'
-VERSION = 11                # each ground gap list carries its instances' XZ boxes after their gaps
+VERSION = 12                # the props a crater takes (rocks, grown models) and the field samples they stand on (v11: each
+                            # ground gap list carries its instances' XZ boxes after their gaps)
 KIND_STOCK, KIND_MOD, KIND_IMPORTED = 0, 1, 2
-HEADER = 0x70
-SECTIONS = 9                # pieces, instances, leaves, boxes, hardness, strings, gaps, meshes, covers: (count, offset)
+HEADER = 0x80
+SECTIONS = 11               # pieces, instances, leaves, boxes, hardness, strings, gaps, meshes, covers, props, prop keys:
+                            # (count, offset)
 HASH_AT = 0x10              # u64: FNV-1a 64 of [0, 0x10) + [0x18, end)
 PIECE = struct.Struct('<6I6f2I4f2I')             # 0x50: ..., kind, flags, field x0 z0 sx sz, res_x res_z (0: none)
 MESH = struct.Struct('<6I6f12f')                 # 0x60
@@ -72,6 +74,7 @@ INST = struct.Struct('<2I12f2I')                 # 0x40
 LEAF = struct.Struct('<2I6f')                    # 0x20
 BOX = struct.Struct('<6fIHH')                    # 0x20
 HARD = struct.Struct('<HBB')                     # 4
+PROP = struct.Struct('<4I3f3I')                  # 0x28: instance, kind, record, ordinal, anchor xyz, first key, keys, flags
 NO_GAPS = 0xFFFFFFFF                             # Piece +0x14: no ground gap list
 NO_COVER = 0xFFFFFFFF                            # Instance +0x3C: nothing lies over the placement's ground (pylib/dig_cover)
 GAP_MOST = 2.0                                   # m: the runtime's limit (src/terrain_destruct_logic.h kGapMost, map_underlay.GAP_MOST)
@@ -82,7 +85,6 @@ MDX_HARDNESS = 2                                 # a model block has no colour l
 TOPO_LIST, TOPO_STRIP = 4, 5                      # Mesh topology (D3D primitive topology: list 4, strip 5)
 MAX_MESH_VERTS = 65535                           # u16 indices
 POS_FORMATS = {4: ('<f4', 3), 7: ('<f2', 4)}     # position element formats a dug mesh may have: float3, half4
-ROCK_PROP = re.compile(r'(?:^|_)(?:random)?(?:rocks?|stones?)(?=\d|_|$)')  # e.g. sk_randomrock604a.mdx
 BOX_YAW, BOX_TILTED = 0, 1
 PIECE_FLAG_TILTED = 1
 
@@ -456,6 +458,7 @@ class Report:
     mdx_why_models: dict = field(default_factory=dict)   # the same, reason -> the blocks
     covered: int = 0                     # placements with covered field samples (pylib/dig_cover)
     covered_samples: int = 0
+    props: int = 0                       # rocks and grown models a crater takes (DESTRUCT props)
     size: int = 0
     notes: list[str] = field(default_factory=list)
     native_buildings: list[str] = field(default_factory=list)   # building_geometry.encode: models left out, one line each
@@ -570,12 +573,15 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
             if off and struct.unpack_from('<I', mo.raw, ent + off)[0]:
                 if blob is None:
                     blob = read(stem.upper() + '.FMB')
-                supports.roots.extend(plant_roots(blob, mo, i, *insts[-1][2:]))
+                first = 0
+                for roots in plant_roots(blob, mo, i, *insts[-1][2:]):
+                    supports.roots.append((i, first, roots))
+                    first += len(roots)
         elif ext == 'mdx' and mb.def_type(k) == 3:
             mdx_recs.append((stem, i, mb.pos(i), struct.unpack_from('<3f', mb.raw, at + 0x10)))
         elif ext != 'efs' and mb.def_type(k) not in PROPS:
             others.append(i)
-            if mb.def_type(k) == 1 and ext == 'mdx' and ROCK_PROP.search(stem):
+            if mb.def_type(k) == 1 and ext == 'mdx' and map_underlay.ROCK_PROP.search(stem):
                 rock_recs.append((stem, i, mb.pos(i), struct.unpack_from('<3f', mb.raw, at + 0x10)))
     rab = None
     buildings = any(mb.def_type(mb.def_index(i)) in (1, 11)
@@ -670,6 +676,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
         rep.notes.append(f'{name}.MAD is missing: no ground gaps (nothing is dug on this map at run time)')
     # what lies over each placement's ground (a street block over the FMB of IG_CRATER601): not dug there
     covers: dict = {}
+    props: dict = {}                # mapb record of a dug placement -> dig_cover.Prop standing on its field
     if mad is not None and insts:
         if rock_recs:
             members = {f.name.lower(): f for f in rab.files}
@@ -680,7 +687,7 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
                         continue
                     if model not in edge_cache:
                         edge_cache[model] = list(rock_edges(members[model].data))
-                    supports.rocks.extend(e @ map_underlay._rotation(rot).T + pos for e in edge_cache[model])
+                    supports.rocks.extend((rec, pos, e @ map_underlay._rotation(rot).T + pos) for e in edge_cache[model])
     # hard footprints
     boxes = []
     if winst and rect[2] > rect[0]:
@@ -726,12 +733,13 @@ def build(name: str, read: Reader, kind: int, overrides: dict[str, int],
         for stem, *_ in insts:
             placed[stem] = placed.get(stem, 0) + 1
         diggable = {i for stem, i, _, rot in insts if placed[stem] == 1 and not tilted(rot)}
-        covers = ground_covers(mad, terrain, diggable, supports)
+        covers = ground_covers(mad, terrain, diggable, supports, props)
         rep.covered = len(covers)
+        rep.props = sum(len(v) for v in props.values())
         rep.covered_samples = sum(c.samples for c in covers.values())
     import building_geometry
     topology = building_geometry.encode(mb, mo, rab, mad_body_models(mad), rep.native_buildings) if buildings else b''
-    data = pack(kind, rect, pieces, winst, boxes, covers, topology)
+    data = pack(kind, rect, pieces, winst, boxes, covers, topology, props)
     rep.pieces, rep.instances, rep.boxes, rep.size = len(pieces), len(winst), len(boxes), len(data)
     rep.leaves = sum(len(p.leaves) for p in pieces.values())
     rep.mdx_blocks = sum(1 for p in pieces.values() if p.kind == PIECE_MDX)
@@ -753,8 +761,9 @@ def file_hash(data: bytes) -> int:
 
 
 def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, boxes: list,
-         covers: dict | None = None, topology: bytes = b'') -> bytes:
-    """`covers`: mapb record -> pylib/dig_cover.Cover of the placements with covered field samples."""
+         covers: dict | None = None, topology: bytes = b'', props: dict | None = None) -> bytes:
+    """`covers`: mapb record -> pylib/dig_cover.Cover of the placements with covered field samples; `props`: mapb
+    record -> the pylib/dig_cover.Prop standing on its field."""
     order = sorted(pieces)
     index = {s: n for n, s in enumerate(order)}
     strings = bytearray()
@@ -805,16 +814,22 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
             for start, ceil in c.runs:
                 cover += struct.pack('<2I%df' % len(ceil), start, len(ceil), *ceil)
         inst += INST.pack(index[stem], i, *pos, *rot, *lo, *hi, PIECE_FLAG_TILTED if tilted(rot) else 0, at)
+    prop, prop_keys = bytearray(), bytearray()
+    for n, (stem, i, *_rest) in enumerate(winst):
+        for q in (props or {}).get(i, ()):
+            prop += PROP.pack(n, q.kind, q.record, q.ordinal, *q.anchor, len(prop_keys) // 4, len(q.keys), 0)
+            prop_keys += struct.pack('<%dI' % len(q.keys), *q.keys)
     box = bytearray()
     for cx, cz, hx, hz, c, s, rec, cat, bk in boxes:
         box += BOX.pack(cx, cz, hx, hz, c, s, rec, cat, bk)
     body = bytearray()
     offs = []
-    for blob in (prec, inst, leaves, box, hard, strings, gaps, meshes, cover):
+    for blob in (prec, inst, leaves, box, hard, strings, gaps, meshes, cover, prop, prop_keys):
         offs.append(HEADER + len(body))
         body += blob
         body += b'\0' * (-len(body) % 4)
-    counts = (len(order), len(winst), nleaf, len(boxes), nhard, len(strings), len(gaps) // 4, nmesh, len(cover) // 4)
+    counts = (len(order), len(winst), nleaf, len(boxes), nhard, len(strings), len(gaps) // 4, nmesh, len(cover) // 4,
+              len(prop) // PROP.size, len(prop_keys) // 4)
     building_at = HEADER + len(body) if topology else 0
     head = struct.pack('<4sIIIQ4f', MAGIC, VERSION, kind, building_at, 0, *rect)
     for n, o in zip(counts, offs):
@@ -880,7 +895,10 @@ def unpack(data: bytes) -> dict:
                        'kind': r[8]} for r in rows(3, BOX)],
             'hardness': [{'slice': r[0], 'hardness': r[1], 'source': r[2]} for r in rows(4, HARD)],
             'meshes': [{'object': r[0], 'mesh': r[1], 'verts': r[2], 'indices': r[3], 'stride': r[4], 'topology': r[5],
-                        'lo': r[6:9], 'hi': r[9:12], 'm': r[12:24]} for r in rows(7, MESH)]}
+                        'lo': r[6:9], 'hi': r[9:12], 'm': r[12:24]} for r in rows(7, MESH)],
+            'props': [{'instance': r[0], 'kind': r[1], 'record': r[2], 'ordinal': r[3], 'anchor': r[4:7],
+                       'keys': list(struct.unpack_from('<%dI' % r[8], data, secs[10][1] + 4 * r[7])), 'flags': r[9]}
+                      for r in rows(9, PROP)]}
 
 
 def no_dig(d: dict, x: float, z: float) -> bool:
@@ -901,12 +919,12 @@ def hard_footprint(d: dict, x: float, z: float) -> bool:
 
 # ------------------------------------------------------------------------------------------------ ground gaps
 
-def ground_covers(mad: bytes, terrain: list, pieces: set[int], supports=None) -> dict:
+def ground_covers(mad: bytes, terrain: list, pieces: set[int], supports=None, props: dict | None = None) -> dict:
     """Per placement (mapb record) in `pieces` of an underlaid MAD: what other ground lies over its field (pylib/dig_cover);
     `terrain` every terrain record of the map (model, record, pos, rot)."""
     import bigmap
     import dig_cover
-    return dig_cover.covers(bigmap.Marc.parse(mad).get('collision.hkt'), terrain, pieces, supports)
+    return dig_cover.covers(bigmap.Marc.parse(mad).get('collision.hkt'), terrain, pieces, supports, props)
 
 
 def underlay_fields(mad: bytes) -> dict[str, tuple]:

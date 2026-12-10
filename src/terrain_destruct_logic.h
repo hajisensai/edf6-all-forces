@@ -46,8 +46,8 @@ constexpr std::uint32_t kMaxVertices=65535;   // maximum count accepted from a s
 
 // ---------------------------------------------------------------------------------------------------- DESTRUCT
 constexpr char kMagic[4]={'D','S','T','R'};
-constexpr std::uint32_t kVersion=11;  // 11: a ground gap list carries each instance's xz box too; 10: building contacts carry their kind (bearing / side / attachment) and area
-constexpr std::size_t kHeader=0x70;
+constexpr std::uint32_t kVersion=12;  // 12: the props a crater takes (rocks, the FMB's grown models) and the field samples they stand on; 11: a ground gap list carries each instance's xz box too; 10: building contacts carry their kind (bearing / side / attachment) and area
+constexpr std::size_t kHeader=0x80;
 constexpr std::size_t kHashAt=0x10;   // u64, the FNV-1a 64 of [0, 0x10) then [0x18, end)
 // Piece::field: the model's underlay field as the installer wrote it (tools/make_destruct_data.py ground_fields): its
 // first sample's x / z and its steps in the model's space, its samples (resX 0: the piece has none and is not dug).
@@ -73,6 +73,14 @@ constexpr std::uint32_t kNoCover=0xFFFFFFFFu;   // Instance::cover: nothing lies
 // from sample index `at` (= j * resX + i0, all in one row), their ceilings (model y of the lowest other ground over
 // the piece's surface) the covers words from `first` on; ascending, apart.
 struct CoverRun { std::uint32_t at,n,first; };
+// A prop standing on a dug placement's ground (docs/destruct-format.md props): a decorative rock placed by the map
+// (kPropRock: its mapb record) or a model the FMB grows on the placement (kPropGrown: the placement's mapb record and
+// the model's ordinal among the kind-1 models GrowObjects places for it, in its order). `anchor`: where it stands
+// (world; a rock's mapb position, a grown model's root). It goes (Taken) as soon as a field sample it stands on is dug:
+// keys [firstKey, firstKey + keyCount) of Destruct::propKeys, Key(i, j) on the instance's field.
+struct Prop { std::uint32_t instance,kind,record,ordinal; float anchor[3]; std::uint32_t firstKey,keyCount,flags; };
+static_assert(sizeof(Prop)==0x28,"DESTRUCT prop");
+constexpr std::uint32_t kPropRock=0,kPropGrown=1;
 struct Cover { std::uint32_t resX=0,resZ=0; std::vector<CoverRun> runs; };
 
 struct Destruct {
@@ -90,6 +98,8 @@ struct Destruct {
     std::vector<std::uint32_t> gaps;   // per piece at firstGap: lists; list: count n, n f32 gaps, 4n f32 boxes (min x, min z, max x, max z)
     std::vector<std::uint32_t> coverWords;   // per covered instance at cover: resX, resZ, runs; run: at, n, n f32 bit patterns
     std::vector<Cover> covers;   // per instance (Parse): its runs read out of coverWords (resX 0: none)
+    std::vector<Prop> props;     // by instance, then kind, record, ordinal
+    std::vector<std::uint32_t> propKeys;   // Key(i, j) of the field samples the props stand on
 };
 enum class Load : std::uint8_t { ok, size, magic, version, range, hash };
 inline const char* LoadName(Load l) noexcept {
@@ -131,8 +141,12 @@ inline Load Parse(const unsigned char* p,std::size_t n,Destruct& out) {
     std::memcpy(out.dig,p+0x18,16);
     if(!Section(p,n,0x28,out.pieces) || !Section(p,n,0x30,out.instances) || !Section(p,n,0x38,out.leaves) ||
        !Section(p,n,0x40,out.boxes) || !Section(p,n,0x48,out.hard) || !Section(p,n,0x50,out.strings) ||
-       !Section(p,n,0x58,out.gaps) || !Section(p,n,0x60,out.meshes) || !Section(p,n,0x68,out.coverWords))
+       !Section(p,n,0x58,out.gaps) || !Section(p,n,0x60,out.meshes) || !Section(p,n,0x68,out.coverWords) ||
+       !Section(p,n,0x70,out.props) || !Section(p,n,0x78,out.propKeys))
         return Load::range;
+    for(const Prop& q:out.props)
+        if(q.instance>=out.instances.size() || q.kind>kPropGrown || !q.keyCount ||
+           static_cast<std::uint64_t>(q.firstKey)+q.keyCount>out.propKeys.size())return Load::range;
     for(const Piece& c:out.pieces) {
         const std::size_t leaves=c.kind==kPieceFmb ? out.leaves.size() : c.kind==kPieceBlock ? out.meshes.size() : 0;
         if(c.kind>kPieceBlock || c.nameOff>=out.strings.size() || static_cast<std::uint64_t>(c.firstLeaf)+c.leafCount>leaves ||
@@ -402,6 +416,16 @@ struct VoxelColumn {
     bool operator!=(const VoxelColumn& other) const noexcept { return !(*this==other); }
 };
 using Depths=std::unordered_map<std::uint32_t,VoxelColumn>;
+inline float DepthOf(const Depths& d,std::int32_t i,std::int32_t j) noexcept;
+// Whether a crater took prop q: one of the field samples it stands on is dug (the same depths on every machine of a
+// room: the same props go everywhere, in the same event).
+inline bool Taken(const Destruct& d,const Prop& q,const Depths& depths) noexcept {
+    for(std::uint32_t k=0;k<q.keyCount;++k) {
+        const std::uint32_t key=d.propKeys[q.firstKey+k];
+        if(DepthOf(depths,static_cast<std::int32_t>(key&0xFFFF),static_cast<std::int32_t>(key>>16))>0.0f)return true;
+    }
+    return false;
+}
 inline float DepthOf(const Depths& d,std::int32_t i,std::int32_t j) noexcept {
     const auto it=d.find(Key(i,j));
     return it==d.end() ? 0.0f : it->second.Depth();

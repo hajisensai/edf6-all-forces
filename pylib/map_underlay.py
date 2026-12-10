@@ -61,6 +61,7 @@ import contextlib
 import hashlib
 import math
 import os
+import re
 import struct
 import threading
 from dataclasses import dataclass, field
@@ -77,6 +78,10 @@ import hkshape
 import hktag
 import map_retile
 
+# A map's decorative rock model (mapb def type 1, .mdx; e.g. sk_randomrock604a, sk_rock505a_set): a crater under it
+# takes it (tools/make_destruct_data.py lists it in DESTRUCT props, the run time removes it), so it never holds a dug
+# piece's field down (Scene.around).
+ROCK_PROP = re.compile(r'(?:^|_)(?:random)?(?:rocks?|stones?)(?=\d|_|$)')
 CLEAR = 0.05             # m the field lies under the lowest collision of its quad
 DIG = 20.0               # m under the lowest sample the field's floor lies (room for craters at run time)
 RAISE = 2.0              # m over the highest sample its ceiling lies
@@ -339,23 +344,31 @@ class Scene:
         self.pc = np.concatenate(cs) if cs else np.zeros((0, 3))
         self.pr = np.concatenate(rad) if rad else np.zeros(0)
         self.pmodel = np.array([model_of[k] for k in self.pk.tolist()], dtype=object)
+        # the decorative rocks (ROCK_PROP): a crater takes them (DESTRUCT props), so a dug piece's field is not held under
+        # their buried bases (2026-12-10 IG_HEIGEN507: 2.4..4.35 m under the ground around six rock sets, which then
+        # stood over the craters undug, the ground under them with them)
+        self.removable = np.array([bool(ROCK_PROP.search(str(m))) for m in self.pmodel], dtype=bool)
         self.ptrs = np.array([t.ctypes.data for t in self.tris] + [0], dtype=np.int64)
         self.optrs = np.array([o.ctypes.data if o is not None else 0 for o in self.orders] + [0], dtype=np.int64)
         self._local = threading.local()     # each thread's gather buffer (`_each`: pieces gather on threads)
 
     def around(self, places: list[tuple[np.ndarray, np.ndarray, int]], glo: np.ndarray, ghi: np.ndarray,
-               own: list[int] = (), model: str | None = None, meshes_only: bool = False) -> np.ndarray:
+               own: list[int] = (), model: str | None = None, meshes_only: bool = False,
+               no_rocks: bool = False) -> np.ndarray:
         """The triangles (n, 3, 3) reaching the XZ rectangle glo..ghi of a piece's model space: those of the bodies `own`
         as they are (in that model space already), and for every placement (rotation r_p, position pos_p, number q) of
         the piece those of every placed body (local = R_p^T (R_q t + pos_q - pos_p)) whose placement's sphere comes
         within NEAR_PAD of the rectangle, but placement q of `model` (the piece's own there: its bodies are `own`) and,
-        `meshes_only`, the bodies that are no mesh (convex volumes: water)."""
+        `meshes_only`, the bodies that are no mesh (convex volumes: water) and, `no_rocks` (a piece placed once: dug),
+        the decorative rocks (ROCK_PROP: a crater takes them)."""
         own = list(own)
         pk = [np.array(own, dtype=np.int64)]
         pm = [np.repeat(np.eye(3)[None], len(own), 0)]
         ps = [np.zeros((len(own), 3))]
         mine = self.pmodel == model if model is not None else np.zeros(len(self.pk), dtype=bool)
         drop = ~self.mesh[self.pk] if meshes_only else np.zeros(len(self.pk), dtype=bool)
+        if no_rocks:
+            drop = drop | self.removable
         for r_p, pos_p, q in places:
             lc = (self.pc - pos_p) @ r_p
             rs = self.pr
@@ -1381,7 +1394,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         places = lookup.placements.get(model, [])
         return scene().around([(_rotation(rot), np.array(pos), q) for q, (pos, rot) in enumerate(places)],
                               np.array([g.x0, g.z0]), np.array([g.x0 + g.nx * g.d, g.z0 + g.nz * g.d]), own, model,
-                              model in digs)
+                              model in digs, len(places) == 1)
 
     footprints = np.array(lookup.basements, dtype=np.float64).reshape(-1, 6)
 

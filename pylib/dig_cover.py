@@ -21,8 +21,9 @@ map and the event everywhere. So it is measured here, once, from the installed M
 
 The run time (Covered) refuses a covered sample when its ceiling lies under the blast's sphere top (model y: centre +
 radius): the ray from over the blast meets the other ground first. Under a bridge higher than that, the ground is dug.
-The same runs also hold the local supports of fixed model roots and decorative stones: the lowest finite float for
-each interpolation vertex carrying a contact with the underlay. No extra per-blast object queries are needed.
+The models a placement grows and the decorative rocks standing on a field are listed apart (prop_contacts, DESTRUCT
+props): a crater digging a sample one stands on takes it, and the ground under it digs as any other (2026-12-10: they
+used to pin those samples, and stood with their ground over the craters around them).
 
   covers(hkt, records, pieces) -> {record: Cover}   the pure entry point (collision.hkt bytes, the map's terrain records)
 """
@@ -132,20 +133,38 @@ Record = tuple  # (model, mapb record, pos, rot): a terrain record of the map (d
 
 @dataclass
 class Supports:
-    # The mapo roots (world xyz) of fixed model plants, and each decorative rock mesh's placed edges.
-    roots: list[np.ndarray] = field(default_factory=list)
-    rocks: list[np.ndarray] = field(default_factory=list)
+    # What a crater takes with the ground under it (DESTRUCT props): the models an FMB placement grows (each
+    # (placement's mapb record, the first one's ordinal among its kind-1 models, their roots (n, 3) world xyz)) and the
+    # decorative rocks (each (its mapb record, its mapb position, one mesh's placed edges (m, 2, 3) world xyz)).
+    roots: list[tuple] = field(default_factory=list)
+    rocks: list[tuple] = field(default_factory=list)
     basements: list[tuple] = field(default_factory=list)  # building footprints in world XZ
 
 
-def keep_support(ceil: np.ndarray, heights: np.ndarray, grid: tuple, pos: np.ndarray,
-                 rotation: np.ndarray, supports: Supports) -> None:
-    """Keep the interpolation vertices actually carrying a root or rock. The field lies just beneath the dig surface.
-    A model on an upper storey/bridge must not pin the ground underneath it. Split rock clusters are sampled at their
-    mesh contacts (including edges crossing the ground), so space between stones can still be dug."""
+KIND_ROCK, KIND_GROWN = 0, 1   # DESTRUCT prop kinds (src/terrain_destruct_logic.h kPropRock / kPropGrown)
+
+
+@dataclass
+class Prop:
+    kind: int
+    record: int                 # a rock's own mapb record; a grown model's placement's
+    ordinal: int                # a grown model's among its placement's kind-1 models; a rock: 0
+    anchor: tuple               # world xyz: the rock's mapb position, the model's root
+    keys: list[int]             # field samples it stands on: j << 16 | i (the placement's field)
+
+
+def prop_contacts(heights: np.ndarray, grid: tuple, pos: np.ndarray, rotation: np.ndarray,
+                  supports: Supports) -> list[Prop]:
+    """The props standing on this placement's field (`heights` (nx, nz) as installed, `grid` its x0, z0, sx, sz, nx, nz,
+    the placement at `pos` / `rotation`): a grown model whose root, a rock one of whose mesh contacts (its vertices, and
+    the points where an edge crosses the visible ground) lies within 0.5 m (kFieldMismatch: the run time digs only
+    surfaces this close to their field) of the field, each with the samples carrying those contacts (the interpolation
+    vertices of the same fold the dug render and collision use). A crater digging any of them takes the prop (the run
+    time's terraindig::Taken); the ground under it digs as any other. A model on an upper storey or a bridge stands on
+    nothing here."""
     x0, z0, sx, sz, nx, nz = grid
     if nx < 2 or nz < 2:
-        return
+        return []
 
     def sample(points):
         u, v = (points[:, 0] - x0) / sx, (points[:, 2] - z0) / sz
@@ -162,21 +181,33 @@ def keep_support(ceil: np.ndarray, heights: np.ndarray, grid: tuple, pos: np.nda
         surface = sum(w * heights[ii, jj] for ii, jj, w in corners)
         return corners, np.where(inside, points[:, 1] - surface, np.nan)
 
-    def pin(points):
+    def keys(points, each: bool = False):
         corners, gap = sample(points)
-        close = np.abs(gap) <= 0.5   # kFieldMismatch; the runtime digs only surfaces this close to their underlay
+        close = np.abs(gap) <= 0.5
+        if each:
+            out = [set() for _ in range(len(points))]
+            for i, j, w in corners:
+                for n in np.flatnonzero(close & (w > 0)):
+                    out[n].add(int(j[n]) << 16 | int(i[n]))
+            return out
+        got = set()
         for i, j, w in corners:
             keep = close & (w > 0)
-            ceil[i[keep], j[keep]] = np.finfo(np.float32).min   # below any blast, including one below the stone
+            got.update((j[keep].astype(np.int64) << 16 | i[keep].astype(np.int64)).tolist())
+        return got
 
-    for roots in supports.roots:
-        pin((roots - pos) @ rotation)
-    for edges in supports.rocks:
-        ends = (edges - pos) @ rotation
+    out: list[Prop] = []
+    for record, first, roots in supports.roots:
+        for n, k in enumerate(keys((np.asarray(roots) - pos) @ rotation, each=True)):
+            if k:
+                out.append(Prop(KIND_GROWN, record, first + n, tuple(map(float, roots[n])), sorted(k)))
+    rocks: dict[int, tuple] = {}
+    for record, anchor, edges in supports.rocks:
+        ends = (np.asarray(edges) - pos) @ rotation
         if (ends[:, :, 0].max() < x0 or ends[:, :, 0].min() > x0 + (nx-1)*sx or
                 ends[:, :, 2].max() < z0 or ends[:, :, 2].min() > z0 + (nz-1)*sz):
             continue
-        pin(ends.reshape(-1, 3))
+        got = keys(ends.reshape(-1, 3))
         a, b = ends[:, 0], ends[:, 1]
         _, ya = sample(a)
         _, yb = sample(b)
@@ -184,12 +215,20 @@ def keep_support(ceil: np.ndarray, heights: np.ndarray, grid: tuple, pos: np.nda
         ya, yb = ya - map_underlay.CLEAR, yb - map_underlay.CLEAR
         cross = ((ya < 0) & (yb > 0)) | ((ya > 0) & (yb < 0))
         t = ya[cross] / (ya[cross] - yb[cross])
-        pin(a[cross] + t[:, None] * (b[cross] - a[cross]))
+        got |= keys(a[cross] + t[:, None] * (b[cross] - a[cross]))
+        if got:
+            rocks.setdefault(record, (anchor, set()))[1].update(got)
+    for record, (anchor, k) in rocks.items():
+        out.append(Prop(KIND_ROCK, record, 0, tuple(map(float, anchor)), sorted(k)))
+    out.sort(key=lambda q: (q.kind, q.record, q.ordinal))
+    return out
 
 
-def covers(hkt: bytes, records: list[Record], pieces: set[int], supports: Supports | None = None) -> dict[int, Cover]:
+def covers(hkt: bytes, records: list[Record], pieces: set[int], supports: Supports | None = None,
+           props: dict[int, list[Prop]] | None = None) -> dict[int, Cover]:
     """Per mapb record in `pieces` (placements to dig, each its model's only one) with an underlay field in the
-    collision.hkt `hkt`: its Cover (none when nothing covers it). `records`: every terrain record of the map."""
+    collision.hkt `hkt`: its Cover (none when nothing covers it). `records`: every terrain record of the map. `props`
+    gets, per such record, the props standing on its field (prop_contacts)."""
     import hkfile
     import hkheightfield
     tf = hkfile.read(hkt)
@@ -289,8 +328,10 @@ def covers(hkt: bytes, records: list[Record], pieces: set[int], supports: Suppor
             for dx in (0, 1):
                 for dz in (0, 1):
                     ceil[dx:dx+rx-1, dz:dz+rz-1][quad] = np.finfo(np.float32).min
-        if model in supporting_fields:
-            keep_support(ceil, supporting_fields[model], grid, pos_p, r_p, supports)
+        if model in supporting_fields and props is not None:
+            mine = prop_contacts(supporting_fields[model], grid, pos_p, r_p, supports)
+            if mine:
+                props[rec] = mine
         runs = runs_of(ceil)
         if runs:
             out[rec] = Cover(rx, rz, runs)
