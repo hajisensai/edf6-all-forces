@@ -5808,6 +5808,17 @@
    ],
    "scripts": []
   },
+  "map_scene_keys_guard": {
+   "labels": [
+    "plugin-core",
+    "plugin-support",
+    "pylib-model",
+    "test-data"
+   ],
+   "scripts": [
+    "tests/map_scene_keys_guard.py"
+   ]
+  },
   "map_signal": {
    "labels": [
     "plugin-native",
