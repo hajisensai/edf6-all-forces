@@ -256,7 +256,7 @@ void __fastcall SetMissileMotion(unsigned char* core,const float* native) noexce
 // node (the ring's head / tail), its box.
 constexpr std::size_t kProbeDead=0xC34,kProbeAt=0xCC0,kProbeUmbraBits=0xE90+0x20;
 constexpr std::size_t kStripOn=0x40,kStripRing=0x128,kStripCapacity=0x138,kStripNodes=0x140,kStripHead=0x148,kStripVerts=0x168,
-                      kStripBox=0x1C0,kNodeBytes=0x70,kNodeLife=0x60;
+                      kStripBox=0x1C0,kNodeBytes=0x70,kNodeLife=0x60,kNodeColour=0x10,kNodeWidth=0x24;
 struct ProbeClass { const char* name;std::size_t strips[2];std::size_t drawFlag; };   // strip 0: none; drawFlag 0: always
 constexpr ProbeClass kProbeRocket{"RocketBullet01",{0xF60,0x1150},0};
 constexpr ProbeClass kProbeGrenade{"GrenadeBullet01",{0xF50,0},0x1178};   // +0x1178: its strip made (draw 0x264CB0 too)
@@ -304,20 +304,32 @@ void ProbeStrip(const unsigned char* b,std::size_t strip,char* out,std::size_t r
     const unsigned long long cap=At<unsigned long long>(s,kStripCapacity),head=At<unsigned long long>(s,kStripHead);
     const unsigned char* ring=At<const unsigned char*>(s,kStripRing);
     int oldest=0,newest=0;
+    // Oldest / middle / newest node's colour (+0x10, rgba, 0x2F5AC0 copies it to the vertex as it is) and width (+0x24).
+    float look[3][5]{};
     if(n>0 && ring && cap && head<cap && static_cast<unsigned long long>(n)<=cap) {
         oldest=At<int>(ring,(head%cap)*kNodeBytes+kNodeLife);
         newest=At<int>(ring,((head+static_cast<unsigned long long>(n)-1)%cap)*kNodeBytes+kNodeLife);
+        const unsigned long long pick[3]={0,static_cast<unsigned long long>(n)/2,static_cast<unsigned long long>(n)-1};
+        for(int j=0;j<3;++j) {
+            const unsigned char* node=ring+((head+pick[j])%cap)*kNodeBytes;
+            for(int c=0;c<4;++c)look[j][c]=At<float>(node,kNodeColour+4*c);
+            look[j][4]=At<float>(node,kNodeWidth);
+        }
     }
+    char looks[200];
+    std::snprintf(looks,sizeof looks," rgbaw %.2g,%.2g,%.2g,%.2g,%.2g|%.2g,%.2g,%.2g,%.2g,%.2g|%.2g,%.2g,%.2g,%.2g,%.2g",
+                  look[0][0],look[0][1],look[0][2],look[0][3],look[0][4],look[1][0],look[1][1],look[1][2],look[1][3],look[1][4],
+                  look[2][0],look[2][1],look[2][2],look[2][3],look[2][4]);
     const float* box=reinterpret_cast<const float*>(s+kStripBox);
-    std::snprintf(out,room,"[+0x%zX on=%u nodes %lld verts %lld life %d..%d box c(%.1f %.1f %.1f) h(%.1f %.1f %.1f)%s]",strip,
-                  At<unsigned char>(s,kStripOn),n,At<long long>(s,kStripVerts),oldest,newest,static_cast<double>(box[0]),
+    std::snprintf(out,room,"[+0x%zX on=%u nodes %lld verts %lld life %d..%d%s box c(%.1f %.1f %.1f) h(%.1f %.1f %.1f)%s]",strip,
+                  At<unsigned char>(s,kStripOn),n,At<long long>(s,kStripVerts),oldest,newest,looks,static_cast<double>(box[0]),
                   static_cast<double>(box[1]),static_cast<double>(box[2]),static_cast<double>(box[4]),static_cast<double>(box[5]),
                   static_cast<double>(box[6]),ProbeFinite(box,8) ? "" : " NOT FINITE");
 }
 
 void ProbeLine(const ProbeRound& p,const unsigned char* b,ULONGLONG now,const char* what) noexcept {
     const float* at=reinterpret_cast<const float*>(b+kProbeAt);
-    char strips[2][192]{};
+    char strips[2][448]{};
     for(int i=0;i<2;++i)if(p.k->strips[i])ProbeStrip(b,p.k->strips[i],strips[i],sizeof strips[i]);
     char draws[200]="";
     if(p.k==&kProbeRocket) {
