@@ -682,16 +682,15 @@ internal sealed class Launcher : Form {
         DrawEdfEmblem(g, new Rectangle(brandLeft, S(15), S(34), S(34)), accent);
         using (var titleFont = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Bold))
         using (var badgeFont = new Font("Consolas", 8f, FontStyle.Bold))
-        using (var subFont = new Font("Consolas", 8f, FontStyle.Regular))
         using (var tb = new SolidBrush(InkPrimary))
         using (var sb = new SolidBrush(accent)) {
             string title = T("EDF6 全军出击启动器", "EDF6 All Forces Launcher");
             int tx = brandLeft + S(44);
-            g.DrawString(title, titleFont, tb, tx, S(13));
+            g.DrawString(title, titleFont, tb, tx, S(20));  // centred on the emblem now that the subtitle is gone
             SizeF titleSz = g.MeasureString(title, titleFont);
             string chanBadge = channel == ReleaseChannel.Debug ? T("测试版", "DEBUG") : T("正式版", "STABLE");
             SizeF badgeSz = g.MeasureString(chanBadge, badgeFont);
-            var badgeRect = new RectangleF(tx + titleSz.Width + S(6), S(15), badgeSz.Width + S(12), S(20));
+            var badgeRect = new RectangleF(tx + titleSz.Width + S(6), S(22), badgeSz.Width + S(12), S(20));
             using (var bb = new SolidBrush(Color.FromArgb(38, accent)))
             using (var bp = new Pen(accent, 1f))
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
@@ -699,7 +698,6 @@ internal sealed class Launcher : Form {
                 g.DrawRectangle(bp, badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height);
                 g.DrawString(chanBadge, badgeFont, sb, badgeRect, sf);
             }
-            g.DrawString(T("地球防卫军 6  ·  战术部署中心", "EARTH DEFENSE FORCE 6  ·  TACTICAL DEPLOYMENT CENTER"), subFont, sb, tx + S(1), S(39));
         }
 
         // Top-right language dropdown + custom window controls (Min, Max/Restore, Close)
