@@ -168,8 +168,11 @@ jobs:
           $relation = gh api "repos/$env:GITHUB_REPOSITORY/compare/$commit...$env:DEFAULT_BRANCH" --jq '.status'
           if ($LASTEXITCODE -or $relation -notin @('ahead', 'identical')) { throw 'Release commit must be on the default branch.' }
 
-      - name: Restore pinned stable model inputs
-        if: github.event_name == 'push' && github.ref_type == 'tag'
+      # Every package that is published (the stable tag, main's nightly mirrored to the test site, a manual run) carries
+      # the pinned models: a nightly without them crashed the testers' install (test site #119: models/dreadnought).
+      # Pull requests build the package without them (no secrets there) and publish nothing.
+      - name: Restore pinned model inputs
+        if: github.event_name != 'pull_request'
         shell: pwsh
         env:
           EDF6_MODEL_INPUT_TOKEN: ${{ secrets.EDF6_MODEL_INPUT_TOKEN }}
@@ -193,7 +196,7 @@ jobs:
           $out = python tools/build_release.py @opts
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $zip = ($out | Select-Object -Last 1).Trim()
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+          if ($env:GITHUB_EVENT_NAME -ne 'pull_request') {
             python tools/hydrate_release_models.py --check-zip $zip
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
