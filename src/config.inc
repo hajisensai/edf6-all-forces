@@ -245,7 +245,6 @@
     bool fpVehicle=true;            // ...in a vehicle as well: each seat's eye at its station (fp_vehicle.cpp)
     bool fpHideStockHud=true;       // ...and the stock HUD off there (its information on the cockpit's panels)
     int firstPersonKey=0x56;        // ...its key ('V', on its release; on foot, and in every vehicle seat with fpVehicle; 0 none)
-    bool flameFadeOut=true;         // a dead rocket's / missile's flame fades as one over 0.6 s instead of shrinking from its tail (flame_fade.cpp; hot-reloaded)
     bool gpuFx=true;                // GPU particle effects (src/gpufx): the module (world-end draw)
     int gpuFxTest=0;                // ...test cards and a puff column 25 m ahead of the player at mission start (2: and the
                                     // stress: the ultimate strike 60 m ahead, three of them 6 s apart, with no pt asked;
@@ -870,7 +869,6 @@
     n.fpVehicle=ReadBool(L"FirstPersonVehicle",n.fpVehicle);
     n.fpHideStockHud=ReadBool(L"FirstPersonHideStockHud",n.fpHideStockHud);
     n.firstPersonKey=ReadInt(L"FirstPersonKey",static_cast<DWORD>(n.firstPersonKey));
-    n.flameFadeOut=ReadBool(L"FlameFadeOut",n.flameFadeOut);
     n.gpuFx=ReadBool(L"GpuFx",n.gpuFx);
     n.gpuFxTest=ReadInt(L"GpuFxTest",static_cast<DWORD>(n.gpuFxTest));
     n.gpuFxNative=ReadInt(L"GpuFxNative",static_cast<DWORD>(n.gpuFxNative));
