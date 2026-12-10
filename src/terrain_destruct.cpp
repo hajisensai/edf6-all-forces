@@ -97,6 +97,10 @@ const unsigned char kUpdateRegionSig[]={0x48,0x8B,0xC4,0x48,0x81,0xEC,0x08,0x01,
 constexpr std::size_t kFmexVtbl=0x176BF88,kAttachSlot=0,kDtorSlot=2,kFmexMatrix=0x1200,kFieldRender=0x10D8;
 constexpr std::size_t kChunkSize=0x190,kChunkSelf=0xF8,kChunkVb=0x140,kChunkMeshes=0x168,kChunkMeshBegin=0x170,
                       kChunkMeshCount=0x180,kMeshSize=0xA0,kMeshIb=8;
+// The chunk's culling (fieldshare.cpp CopyChunk writes the same fields): model-space box, its umbra render object, the
+// OBB handed to umbra, the world matrix; 0x11B30C0 places a render object's umbra object by such an OBB.
+constexpr std::size_t kChunkBox=0x10,kChunkRender=0x30,kChunkObb=0xB0,kChunkWorld=0x100,kUmbraPlace=0x11B30C0;
+const unsigned char kUmbraPlaceSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x08,0x55,0x48,0x8D,0x68,0xA1,0x48,0x81,0xEC,0x90,0x00,0x00,0x00};
 // Havok (docs/raycast-re.md, pylib/hkheightfield.py for the field's native layout).
 constexpr std::size_t kHavokGlobal=0x20B2958;
 constexpr std::size_t kWorldWriteVtbl=0x18BC740,kRebuildBody=0xE4F1D0;   // hknpWorld write interface (+0x18) slot 47
@@ -1433,6 +1437,47 @@ int HardnessAt(const Placed& p,float x,float z) noexcept {
     return 3;
 }
 
+// The leaf's culling box grown over its dug geometry. L's model-space box (+0x10 centre, +0x20 half extents) and the
+// umbra object's OBB (+0xB0, rows: half x / y / z times the world matrix's rows +0x100, then the centre placed) are
+// the stock build's, tight on the original vertices (docs/map-redesign-re-fmbrt.md 1.5): a crater below them (8 m
+// deep and more) is culled whenever only the crater is in view, the ground under the player not drawn at all while
+// its collision holds him (live 2026-12-10). The render object L+0x30 passes the OBB to umbra through 0x11B30C0
+// (Object::setObjectToCellMatrix, and the object's bounding sphere +0x50..+0x64), the call the game makes for every
+// moving object, on the game thread. The box only grows: a leaf put back whole keeps the larger box (culled later).
+void GrowCullBox(unsigned char* chunk,const std::vector<Vertex>& verts,std::uint32_t instance,std::size_t leaf) noexcept {
+    if(verts.empty() || !Readable(chunk,0x140,true))return;
+    float* centre=reinterpret_cast<float*>(chunk+kChunkBox);
+    float* half=reinterpret_cast<float*>(chunk+kChunkBox+0x10);
+    float lo[3],hi[3];
+    for(int k=0;k<3;++k){lo[k]=centre[k]-half[k];hi[k]=centre[k]+half[k];}
+    bool grew=false;
+    for(const Vertex& v:verts)
+        for(int k=0;k<3;++k) {
+            if(v.p[k]<lo[k]){lo[k]=v.p[k];grew=true;}
+            if(v.p[k]>hi[k]){hi[k]=v.p[k];grew=true;}
+        }
+    if(!grew)return;
+    const float* w=reinterpret_cast<const float*>(chunk+kChunkWorld);
+    float* obb=reinterpret_cast<float*>(chunk+kChunkObb);
+    // The OBB is the stock layout over this world matrix (rows k = half k * world row k), or this is not read right.
+    for(int k=0;k<3;++k)for(int i=0;i<3;++i)
+        if(!(std::fabs(obb[4*k+i]-half[k]*w[4*k+i])<=1e-3f*(1.0f+std::fabs(obb[4*k+i])))) {
+            static std::atomic<int> warned{0};
+            if(!warned++)Log("TERRAINDIG instance %u leaf %zu: its umbra OBB is not its box over its world matrix: culling box left",
+                             instance,leaf);
+            return;
+        }
+    float row3[4];
+    for(int i=0;i<4;++i)row3[i]=obb[12+i];
+    for(int k=0;k<3;++k) {
+        const float c=(lo[k]+hi[k])*0.5f,h=(hi[k]-lo[k])*0.5f;
+        for(int i=0;i<4;++i){row3[i]+=(c-centre[k])*w[4*k+i];obb[4*k+i]=h*w[4*k+i];}
+        centre[k]=c;half[k]=h;
+    }
+    for(int i=0;i<4;++i)obb[12+i]=row3[i];
+    reinterpret_cast<void(__fastcall*)(void*,const float*)>(image+kUmbraPlace)(chunk+kChunkRender,obb);
+}
+
 // One leaf's dug geometry drawn: G, a copy of the chunk with buffers of its own, then L+0xF8 -> G.
 bool Publish(Placed& p,std::size_t leaf,const std::vector<Vertex>& verts,const std::vector<DrawIndices>& indices) noexcept {
     unsigned char* chunk=p.chunks[leaf];
@@ -1464,6 +1509,7 @@ bool Publish(Placed& p,std::size_t leaf,const std::vector<Vertex>& verts,const s
         auto& q=*reinterpret_cast<std::uintptr_t*>(pub->image+off);
         if(q>=lo && q<=hi)q=q-lo+reinterpret_cast<std::uintptr_t>(pub->meshes);
     }
+    GrowCullBox(chunk,verts,p.instance,leaf);
     InterlockedExchangePointer(reinterpret_cast<void* volatile*>(chunk+kChunkSelf),pub->image);
     auto& slot=p.published[chunk];
     if(slot){slot->retiredAt=GameFrame();retired.push_back(std::move(slot));}
@@ -2100,6 +2146,7 @@ bool InstallTerrainDestruct() noexcept {
                     Matches(kWrapperFree,kWrapperFreeSig,sizeof kWrapperFreeSig) &&
                     Matches(kUpdateRegion,kUpdateRegionSig,sizeof kUpdateRegionSig) &&
                     Matches(kRebuildBody,kRebuildBodySig,sizeof kRebuildBodySig) &&
+                    Matches(kUmbraPlace,kUmbraPlaceSig,sizeof kUmbraPlaceSig) &&
                     Matches(kArea,kAreaSigBytes,kAreaSig);
     if(!sigs){Log("HOOK terrain destruct NOT installed: unexpected EDF.dll code");return false;}
     if(!StartRedrawWorker()){Log("HOOK terrain destruct NOT installed: no redraw worker");return false;}
