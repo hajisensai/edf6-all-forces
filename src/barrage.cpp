@@ -427,6 +427,41 @@ void ProbeKey() noexcept {
         static_cast<double>(aim[2]));
 }
 
+// The capture's own shots (SmokeProbe with SmokeProbeCapture, src/smokecap.cpp ShotDue): the same barrage round as the
+// key's, but across the view instead of along it, so the whole flight, the impact and the smoke after it are on the
+// screen of a player who does not move (tests/autopilot/smokecap_run.py: nobody touches the game): onto the ground 170 m
+// ahead of the player, from 80 m to the right of that and 60 m above it (the key's descent, about 37 degrees).
+void ProbeAuto() noexcept {
+    if(!Cfg().smokeProbe || !Cfg().smokeProbeCapture)return;
+    const unsigned char* me=PlayerHuman();
+    float from[3]{},aim[3]{};
+    bool ok=false;
+    __try {
+        if(me && !me[kDead]) {
+            const float* pos=reinterpret_cast<const float*>(me+kPosition);
+            const float* fwd=reinterpret_cast<const float*>(me+kMatrix+0x20);
+            float fx=fwd[0],fz=fwd[2];
+            const float len=std::hypot(fx,fz);
+            if(!(len>1e-3f)){fx=0.0f;fz=1.0f;} else {fx/=len;fz/=len;}
+            aim[0]=pos[0]+fx*170.0f;aim[2]=pos[2]+fz*170.0f;aim[1]=Top(aim[0],aim[2],pos[1]);
+            from[0]=aim[0]+fz*80.0f;from[2]=aim[2]-fx*80.0f;from[1]=aim[1]+60.0f;
+            ok=true;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){ok=false;}
+    if(!ok)return;   // no live player yet (the mission still starting) or now: no shot, not counted
+    // The first shot 5 s after this player is first seen: the mission's start (its fade, the camera coming round) over.
+    static const unsigned char* shooter=nullptr;
+    static ULONGLONG shooterSince=0;
+    if(me!=shooter){shooter=me;shooterSince=GameFrame();}
+    if(GameFrame()-shooterSince<300 || !smokecap::ShotDue())return;
+    const bool fired=BarrageFire(me,from,aim,0.0f,6.0f,12.0f,1.0f,false);
+    smokecap::Fired(fired,from);
+    Log("SMOKECAP shot: barrage round %s from (%.0f %.0f %.0f) to the ground at (%.0f %.0f %.0f), game frame %llu",
+             fired ? "fired" : "NOT fired (its SGO not preloaded this mission or the IFC refused)",static_cast<double>(from[0]),
+             static_cast<double>(from[1]),static_cast<double>(from[2]),static_cast<double>(aim[0]),static_cast<double>(aim[1]),
+             static_cast<double>(aim[2]),static_cast<unsigned long long>(GameFrame()));
+}
+
 // The probe's hide switch (ini SmokeProbeHide, hot-reloaded, bits): what RocketBullet01's draw (drawable vtable
 // 0x17A3990 slot 1, 0x287B70) leaves out, so the user can tell in one run which of its parts is the light he sees go.
 // Its pass 1 draws, while the round lives (+0xC34 bit 0 clear), a point light (0x112C860: radius +0xF08 x +0xF04,
@@ -852,6 +887,7 @@ void BarrageTick() noexcept {
     }
     ProbeTick();
     ProbeKey();
+    ProbeAuto();
     RuneBeaconTick();
 }
 

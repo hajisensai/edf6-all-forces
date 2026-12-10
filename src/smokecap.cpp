@@ -38,6 +38,10 @@ constexpr int kRockets=48,kHist=12,kPts=64;
 constexpr std::size_t kVertexBytes=0x30;
 constexpr int kMinOnScreen=8;          // points of the strip inside the screen for a round to be picked
 constexpr float kMinSpan=80.0f;        // and their extent in pixels
+constexpr unsigned kClaim=120;         // Presents after a shot in which its round's first smoke submit is looked for
+constexpr float kClaimReach=30.0f;     // m from the shot's start a point of that strip lies within
+constexpr unsigned kShotWait=900;      // Presents a shot whose round was neither taken nor seen to die is waited for
+constexpr int kMaxShots=4;             // shots a hide step fires before it is given up
 
 struct Hist {
     unsigned present=0;                // the Present this submit belongs to (presents + 1 at the submit)
@@ -51,6 +55,7 @@ struct Rocket {
     const unsigned char* b=nullptr;
     unsigned seen=0;                   // its last submit's Present
     bool dead=false;
+    bool probe=false;                  // the round of the probe's own shot (Fired), the only kind taken
     int head=-1;                       // its newest Hist
     Hist h[kHist];
 };
@@ -82,6 +87,11 @@ std::atomic<int> hideOverride{-1};
 wchar_t outDir[MAX_PATH]={};
 std::FILE* meta=nullptr;
 bool submitLogged=false,presentLogged=false,refusedLogged=false;
+// The probe's own shot (barrage.cpp ProbeAuto: ShotDue, Fired): its Present, where it leaves from, its round found.
+unsigned shotPresent=0;
+float shotFrom[3]={};
+bool shotOpen=false,shotClaimed=false;
+int shots=0;
 
 // --- The writer thread ---
 struct Item {
@@ -338,15 +348,18 @@ void Copy(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,Slot& s) noexcept {
 }
 
 bool AnyRecent() noexcept {
-    for(const Rocket& r:rockets)if(r.b && !r.dead && r.seen+kRecent>=presents)return true;
+    for(const Rocket& r:rockets)if(r.b && r.probe && !r.dead && r.seen+kRecent>=presents)return true;
     return false;
 }
 
 void NextStep() noexcept {
     if(meta)std::fflush(meta);
-    Log("SMOKECAP SmokeProbeHide %d done (round %p, its first dead Present %u)",kHideSteps[step],
-        chosen>=0 ? static_cast<const void*>(rockets[chosen].b) : nullptr,deathPresent);
+    if(chosen>=0)Log("SMOKECAP SmokeProbeHide %d done (round %p, its first dead Present %u)",kHideSteps[step],
+                     static_cast<const void*>(rockets[chosen].b),deathPresent);
+    else Log("SMOKECAP SmokeProbeHide %d FAILED: none of its %d shots' rounds died on the screen",kHideSteps[step],shots);
     chosen=-1;
+    shotOpen=false;shots=0;
+    for(Slot& s:pool)s.held=false;
     if(++step>=kSteps) {
         state=State::done;
         hideOverride.store(-1,std::memory_order_release);
@@ -451,6 +464,18 @@ void StripLocked(const unsigned char* b,const Sample& sample,unsigned long long 
     Rocket* r=RocketOf(b,dead);
     if(!r)return;
     const unsigned at=presents+1;
+    if(r->head<0 && shotOpen && !shotClaimed && at<=shotPresent+kClaim) {   // its first submit: the shot's round?
+        float nearest=1e9f;
+        for(int i=0;i<sample.n;++i) {
+            const float dx=sample.p[i][0]-shotFrom[0],dy=sample.p[i][1]-shotFrom[1],dz=sample.p[i][2]-shotFrom[2];
+            nearest=std::fmin(nearest,std::sqrt(dx*dx+dy*dy+dz*dz));
+        }
+        if(nearest<=kClaimReach) {
+            r->probe=true;shotClaimed=true;
+            Log("SMOKECAP shot %d's round is %p (first smoke submit %u Presents after the shot, %.1f m from its start)",shots,
+                static_cast<const void*>(b),at-shotPresent,static_cast<double>(nearest));
+        }
+    }
     const bool firstDead=dead && !r->dead;
     r->seen=at;
     r->dead=r->dead || dead;
@@ -461,7 +486,8 @@ void StripLocked(const unsigned char* b,const Sample& sample,unsigned long long 
     h.present=at;h.frame=GameFrame();h.total=n;h.dead=dead;
     std::memcpy(h.p,sample.p,sizeof(h.p));
     h.n=sample.n;
-    if(!firstDead || state!=State::armed)return;
+    if(!firstDead || !r->probe || state!=State::armed)return;
+    shotOpen=false;   // this shot is settled, taken or not: the next one may go
     if(at<switchAt+kSettle){Log("SMOKECAP round %p died %u Presents after the switch: not taken",static_cast<const void*>(b),at-switchAt);return;}
     float vp[16];
     int inside=0;float span=0.0f;
@@ -496,6 +522,36 @@ void Strip(const unsigned char* rocket,int strip,const void* verts,unsigned long
     if(!SampleVerts(verts,n,&sample))return;
     AcquireSRWLockExclusive(&capLock);
     StripLocked(rocket,sample,n,dead);
+    ReleaseSRWLockExclusive(&capLock);
+}
+
+bool ShotDue() noexcept {
+    AcquireSRWLockExclusive(&capLock);
+    bool due=false;
+    if(state==State::armed && presents>=switchAt+kSettle) {
+        if(shotOpen && presents>shotPresent+kShotWait) {
+            Log("SMOKECAP shot %d: its round %s in %u Presents: given up",shots,shotClaimed ? "did not die" : "was never seen",kShotWait);
+            shotOpen=false;
+        }
+        // The earlier shots' rounds gone first (no submit for kRecent Presents): their smoke is not in this step's pictures.
+        bool lingers=false;
+        for(const Rocket& r:rockets)lingers=lingers || (r.b && r.probe && r.seen+kRecent>=presents);
+        if(lingers && presents<=switchAt+kShotWait)due=false;
+        else if(!shotOpen) {
+            if(lingers)Log("SMOKECAP an earlier probe round still draws %u Presents after the switch: shot anyway",presents-switchAt);
+            if(shots>=kMaxShots)NextStep();
+            else due=true;
+        }
+    }
+    ReleaseSRWLockExclusive(&capLock);
+    return due;
+}
+
+void Fired(bool fired,const float* from) noexcept {
+    AcquireSRWLockExclusive(&capLock);
+    ++shots;
+    shotPresent=presents;shotOpen=fired;shotClaimed=false;
+    if(fired)std::memcpy(shotFrom,from,sizeof(shotFrom));
     ReleaseSRWLockExclusive(&capLock);
 }
 

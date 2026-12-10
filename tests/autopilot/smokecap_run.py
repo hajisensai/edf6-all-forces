@@ -1,0 +1,122 @@
+"""One command for the smoke strip capture (src/smokecap.cpp): mounts All Forces (an isolated profile has no Mods of its
+own: tools/allforces_launch.py), puts this build's EDF6VehicleCrew.dll in for the run, enters a range row with nothing
+to fight (default range:1, the jet duel preset: the plain M045, a few parked empty fighters, no enemy, no target) in the
+background (tests/autopilot/drive.py run), and lets the plugin do the rest: with SmokeProbe and SmokeProbeCapture it fires
+its own barrage round (EDF6VC_BARRAGE_ROUND.SGO, the stock DEMOINDIRECTFIREE50 round) across the view of the player, who
+does not move, for SmokeProbeHide 0, 4 and 1 in turn, and takes the pictures around each of those rounds' death only
+(no other round on the field). Once it logs SMOKECAP all steps done the game is quit its own way, everything put back,
+and tests/autopilot/smokecap_analyze.py prints its verdict for each step.
+
+  python tests/autopilot/smokecap_run.py [MISSION] [--seconds N] [--crops]
+
+Needs build.cmd's build/Mods/Plugins/EDF6VehicleCrew.dll and `cmake --build build --target EDF6Autopilot`'s
+build/tools/EDF6Autopilot.dll. Waits for the game queue (pylib/gamelease.py; already held under EDF6_GAME_LEASE: no
+wait). The game must be closed. Exit code: 0 when every step was captured and analysed, else 1.
+"""
+from __future__ import annotations
+
+import _paths_autopilot  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import glob
+import os
+import shutil
+import sys
+import time
+
+import allforces_launch  # noqa: E402
+import drive  # noqa: E402
+import gamedir  # noqa: E402
+import gamelease  # noqa: E402
+import smokecap_analyze  # noqa: E402
+
+DEFAULT_MISSION = 'range:1'
+DONE = ' SMOKECAP all steps done'
+STOPPED = ('cannot be hooked', ': no pictures')   # SMOKECAP lines of a capture that will not happen
+INI = ('SmokeProbe=1', 'SmokeProbeCapture=1', 'SmokeProbeHide=0', 'SmokeProbeKey=0')
+
+
+def options(argv: list[str]) -> tuple[str, int, bool]:
+    mission, seconds, crops = DEFAULT_MISSION, 240, False
+    rest = list(argv)
+    while rest:
+        a = rest.pop(0)
+        if a == '--seconds':
+            seconds = int(rest.pop(0))
+        elif a == '--crops':
+            crops = True
+        elif a.startswith('-'):
+            raise SystemExit(f'unknown option {a}\n{__doc__}')
+        else:
+            mission = a
+    return mission, seconds, crops
+
+
+def smokecap_rows(game: str) -> list[str]:
+    return [r for r in drive.crew_rows(game) if 'SMOKECAP' in r]
+
+
+def until_done(game: str, result: dict):
+    """drive.run's `during`: returns (so the run quits) once the plugin says the capture ended, either way."""
+    def watch() -> None:
+        while True:
+            rows = smokecap_rows(game)
+            if any(DONE in r for r in rows):
+                result['done'] = True
+                return
+            if any(part in r for r in rows for part in STOPPED):
+                return
+            time.sleep(1)
+    return watch
+
+
+def captures(game: str) -> set[str]:
+    return set(glob.glob(os.path.join(game, 'Captures', 'smokeprobe_*')))
+
+
+def main(argv: list[str]) -> int:
+    if any(a in ('-h', '--help') for a in argv):
+        print(__doc__)
+        return 0
+    mission, seconds, crops = options(argv)
+    crew = os.path.join(drive.ROOT, 'build', 'Mods', 'Plugins', 'EDF6VehicleCrew.dll')
+    pilot = os.path.join(drive.ROOT, 'build', 'tools', drive.NAME + '.dll')
+    for path, how in ((crew, 'build.cmd'), (pilot, 'cmake --build build --target EDF6Autopilot')):
+        if not os.path.isfile(path):
+            print(f'{path} is missing: {how} first')
+            return 1
+    game = gamedir.find_or_dev()
+    if drive.game_pids():
+        print('the game is running: close it first (this run never touches a running game)')
+        return 1
+    with gamelease.lease(game, 'smokecap_run.py ' + ' '.join(argv)):
+        before = captures(game)
+        result: dict = {'done': False}
+        allforces_launch.mount(game, for_game=True)
+        log = None
+        try:
+            rc = drive.run(game, mission, 1, seconds, None, place=(f'{crew}=Plugins/EDF6VehicleCrew.dll',), ini=INI,
+                           during=until_done(game, result))
+            rows = smokecap_rows(game)
+            new = sorted(captures(game) - before)
+            if new:
+                log = os.path.join(new[-1], 'EDF6VehicleCrew.log')
+                src = os.path.join(drive.plugins(game), 'EDF6VehicleCrew.log')
+                if os.path.isfile(src):
+                    shutil.copyfile(src, log)
+        finally:
+            if drive.game_pids():
+                print('!!! the game is still running: All Forces stays mounted (the next mount, e.g. this script '
+                      'again once the game is closed, recovers it: allforces_launch.recover)')
+            else:
+                allforces_launch.unmount(game)
+    print('\n'.join(['', 'SMOKECAP lines of EDF6VehicleCrew.log:', *rows]))
+    if not new:
+        print('no Captures/smokeprobe_* folder was made (see the lines above)')
+        return 1
+    print('\npictures:', new[-1], '\nplugin log kept at', log)
+    status = smokecap_analyze.main([new[-1], *(['--crops'] if crops else [])])
+    failed = [r for r in rows if 'FAILED' in r]
+    return 0 if rc == 0 and result['done'] and not failed and status == 0 else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))
