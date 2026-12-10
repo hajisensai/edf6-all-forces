@@ -1483,6 +1483,28 @@
    ],
    "scripts": []
   },
+  "combined_arms_mission": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_combined_arms_mission.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "command_identity": {
    "labels": [
     "plugin-air",
