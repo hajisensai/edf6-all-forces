@@ -1,9 +1,11 @@
 """Offline checks for tools/combined_arms_mission.py and its RANGE mission pack registration."""
 from __future__ import annotations
 
+import re
 import unittest
 
 import combined_arms_mission as ca
+import gen
 import make_edf5_campaign as packs
 import rmpa_legacy
 
@@ -27,6 +29,24 @@ class CombinedArmsMissionTest(unittest.TestCase):
         for pt in ('air_fighter_1', 'air_strike_1', 'air_gunship_1', 'air_csar_heli',
                    'gnd_tank_1', 'farp_heli_1', 'w4_boss'):
             self.assertIn(f'"{pt}"', script)
+
+    def test_enemy_groups_use_the_stock_signature(self) -> None:
+        # EDF.dll registers ::ObjectGroup CreateEnemyGroup_Area(const string &in point, const string &in sgo, int count,
+        # float level, bool): five arguments. A sixth (the old radius) fails the script's compile and the mission never
+        # leaves the loading screen (2026-12-10).
+        script = ca.mission_script().decode('utf-8-sig')
+        calls = re.findall(r'CreateEnemyGroup_Area\(([^;]*)\);', script)
+        self.assertTrue(calls)
+        for args in calls:
+            self.assertEqual(len(args.split(',')), 5, args)
+
+    def test_generated_vehicles_are_installed_with_every_range(self) -> None:
+        # The range writes only the generated vehicles something it installs creates: the combined-arms battle's must
+        # be among them whatever the launcher's plan is, or the mission names an SGO the game cannot find.
+        ours = {name for name in ca.spawned() if name.startswith(gen.DERIVED_PREFIX)}
+        self.assertIn('edf6tr_jet_enemy_fighter_mission', ours)
+        self.assertLessEqual(ours, gen.DERIVED.keys())
+        self.assertEqual(gen.always_spawned(), ours)
 
     def test_range_pack_row_index_matches_cpp(self) -> None:
         keys = packs.definition_keys(packs.RANGE)

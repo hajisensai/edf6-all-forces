@@ -177,6 +177,15 @@ ENEMY_ERGINUS = 'app:/object/monster501.sgo'
 ENEMY_JET = 'app:/object/edf6tr_jet_enemy_fighter_mission.sgo'
 
 
+def spawned() -> set[str]:
+    """Every object SGO name (no app:/object/, no .sgo) the script creates that is not a stock enemy or soldier: the
+    vehicles and the enemy jet. The edf6tr_ ones are the test range's generated vehicles, which testrange/gen.py only
+    writes when something it installs creates them (gen.always_spawned): a script that creates an SGO the game cannot
+    find never gets past the loading screen."""
+    return {sgo.removeprefix('app:/object/').removesuffix('.sgo') for _, sgo, _ in FRIENDLY_VEHICLES} | \
+        {ENEMY_JET.removeprefix('app:/object/').removesuffix('.sgo')}
+
+
 def _vec(p: tuple[float, float, float]) -> tuple[bytes, bytes, bytes, bytes]:
     return (
         struct.pack('>f', float(p[0])),
@@ -249,9 +258,9 @@ def mission_script() -> bytes:
 
     script = f'''#include "app:/Mission/AsCommon.h"
 
-void SpawnGroup(const string& in pt, const string& in sgo, int count, float radius, float lv)
+void SpawnGroup(const string& in pt, const string& in sgo, int count, float lv)
 {{
-    CreateEnemyGroup_Area(pt, radius, sgo, count, lv, false);
+    CreateEnemyGroup_Area(pt, sgo, count, lv, false);
 }}
 
 void WaitEnemiesAtMost(int n)
@@ -294,26 +303,26 @@ void Main()
     Wait(8.0);
 
     // === Wave 1: Vanguard Clash & Air Superiority ===
-    SpawnGroup("w1_gnd_1", "{ENEMY_ANT}", 12, 45.0, 1.0);
-    SpawnGroup("w1_gnd_2", "{ENEMY_SPIDER}", 8, 45.0, 1.0);
-    SpawnGroup("w1_gnd_3", "{ENEMY_FROG}", 5, 40.0, 1.0);
-    SpawnGroup("w1_gnd_4", "{ENEMY_ANT}", 12, 45.0, 1.0);
-    SpawnGroup("w1_air_1", "{ENEMY_BEE}", 8, 55.0, 1.0);
-    SpawnGroup("w1_air_2", "{ENEMY_UFO}", 10, 60.0, 1.0);
+    SpawnGroup("w1_gnd_1", "{ENEMY_ANT}", 12, 1.0);
+    SpawnGroup("w1_gnd_2", "{ENEMY_SPIDER}", 8, 1.0);
+    SpawnGroup("w1_gnd_3", "{ENEMY_FROG}", 5, 1.0);
+    SpawnGroup("w1_gnd_4", "{ENEMY_ANT}", 12, 1.0);
+    SpawnGroup("w1_air_1", "{ENEMY_BEE}", 8, 1.0);
+    SpawnGroup("w1_air_2", "{ENEMY_UFO}", 10, 1.0);
     CreateFriend("w1_jet_1", "{ENEMY_JET}", 1.0, false);
     CreateFriend("w1_jet_2", "{ENEMY_JET}", 1.0, false);
     WaitEnemiesAtMost(8);
 
     // === Wave 2: Armored Assault & Air Defense ===
     Wait(3.0);
-    SpawnGroup("w2_heavy_1", "{ENEMY_ARMOR_FROG}", 5, 45.0, 1.0);
-    SpawnGroup("w2_heavy_2", "{ENEMY_MARTIAN}", 4, 45.0, 1.0);
+    SpawnGroup("w2_heavy_1", "{ENEMY_ARMOR_FROG}", 5, 1.0);
+    SpawnGroup("w2_heavy_2", "{ENEMY_MARTIAN}", 4, 1.0);
     CreateEnemy("w2_heavy_2", "{ENEMY_SHIELD}", 1.0, false);
-    SpawnGroup("w2_heavy_3", "{ENEMY_FROG_LC}", 5, 45.0, 1.0);
+    SpawnGroup("w2_heavy_3", "{ENEMY_FROG_LC}", 5, 1.0);
     CreateEnemy("w2_heavy_3", "{ENEMY_SHIELD}", 1.0, false);
-    SpawnGroup("w2_heavy_4", "{ENEMY_RED_ANT}", 12, 50.0, 1.0);
-    SpawnGroup("w2_air_1", "{ENEMY_UFO}", 12, 65.0, 1.0);
-    SpawnGroup("w2_air_2", "{ENEMY_BEE}", 10, 65.0, 1.0);
+    SpawnGroup("w2_heavy_4", "{ENEMY_RED_ANT}", 12, 1.0);
+    SpawnGroup("w2_air_1", "{ENEMY_UFO}", 12, 1.0);
+    SpawnGroup("w2_air_2", "{ENEMY_BEE}", 10, 1.0);
     CreateFriend("w1_jet_1", "{ENEMY_JET}", 1.0, false);
     CreateFriend("w1_jet_2", "{ENEMY_JET}", 1.0, false);
     WaitEnemiesAtMost(8);
@@ -323,9 +332,9 @@ void Main()
     CreateEnemy("w3_ship_1", "{ENEMY_CARRIER}", 1.0, false).SetEnemyGenerator(0, "{ENEMY_ANT}", 8, 1.0, 12.0, 18.0, true);
     CreateEnemy("w3_ship_2", "{ENEMY_CARRIER}", 1.0, false).SetEnemyGenerator(0, "{ENEMY_SPIDER}", 6, 1.0, 14.0, 20.0, true);
     CreateEnemy("w3_ship_3", "{ENEMY_CARRIER}", 1.0, false).SetEnemyGenerator(0, "{ENEMY_FROG}", 4, 1.0, 16.0, 22.0, true);
-    SpawnGroup("w3_gnd_1", "{ENEMY_ARMOR_FROG}", 6, 55.0, 1.0);
-    SpawnGroup("w3_gnd_2", "{ENEMY_MARTIAN}", 5, 55.0, 1.0);
-    SpawnGroup("w2_air_1", "{ENEMY_UFO}", 10, 70.0, 1.0);
+    SpawnGroup("w3_gnd_1", "{ENEMY_ARMOR_FROG}", 6, 1.0);
+    SpawnGroup("w3_gnd_2", "{ENEMY_MARTIAN}", 5, 1.0);
+    SpawnGroup("w2_air_1", "{ENEMY_UFO}", 10, 1.0);
     CreateFriend("w1_jet_1", "{ENEMY_JET}", 1.0, false);
     CreateFriend("w1_jet_2", "{ENEMY_JET}", 1.0, false);
     WaitEnemiesAtMost(6);
@@ -333,10 +342,10 @@ void Main()
     // === Wave 4: Climax — Giant Erginus & Elite Escort ===
     Wait(4.0);
     CreateEnemy("w4_boss", "{ENEMY_ERGINUS}", 1.0, false);
-    SpawnGroup("w4_escort_1", "{ENEMY_MARTIAN}", 5, 55.0, 1.0);
-    SpawnGroup("w4_escort_2", "{ENEMY_ARMOR_FROG}", 6, 55.0, 1.0);
-    SpawnGroup("w4_air_1", "{ENEMY_UFO}", 12, 70.0, 1.0);
-    SpawnGroup("w4_air_2", "{ENEMY_BEE}", 10, 70.0, 1.0);
+    SpawnGroup("w4_escort_1", "{ENEMY_MARTIAN}", 5, 1.0);
+    SpawnGroup("w4_escort_2", "{ENEMY_ARMOR_FROG}", 6, 1.0);
+    SpawnGroup("w4_air_1", "{ENEMY_UFO}", 12, 1.0);
+    SpawnGroup("w4_air_2", "{ENEMY_BEE}", 10, 1.0);
     CreateFriend("w1_jet_1", "{ENEMY_JET}", 1.0, false);
     CreateFriend("w1_jet_2", "{ENEMY_JET}", 1.0, false);
     WaitEnemiesAtMost(0);
