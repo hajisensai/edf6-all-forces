@@ -6932,7 +6932,8 @@ def map_commands_wired() -> None:
     assert 'MapCommandEats' not in mapc and 'MapCommandEats' not in code
     assert 'Down(VK_MBUTTON) && !MapCommandPointerCaptured()' in mapc
     assert 'MapCommandView(vp,width,height);' in hud_src()
-    assert 'ResetMapCommands();' in mapc.split('void ResetMap()', 1)[1].split('\n}', 1)[0]
+    assert 'ResetMapCommands();' in mapc.split('void ResetMapFor(const char* why) noexcept {', 1)[1].split('\n}', 1)[0]
+    assert 'void ResetMap() noexcept { ResetMapFor(' in mapc
     assert 'const bool allowed=Cfg().enabled;' in code, 'online requests must reach per-unit authority checks, not a global offline veto'
     assert 'src/mapcmd.cpp' in cmake and 'EXCLUDE_FROM_ALL tools/map_cmd_check.cpp' in cmake
     assert re.search(r'EDF6_OFFLINE_CHECKS[^)]*\bmap_cmd_check\b', cmake), 'map_cmd_check is not run by CTest'
@@ -7271,7 +7272,8 @@ def map_hides_stock_hud() -> None:
     assert 'else if(*shown && !r.lent)r.want=true;' in h, 'a lent 1 is never taken for the game\'s wish'
     assert 'maphud::GameSet(hudRecord,cam,cameraSession.Generation(),show)' in code
     assert 'if(write)reinterpret_cast<HudShowFn>(image+kHudShow)(cam,show);' in code
-    assert 'cameraSession.Reset();' in code.split('void ResetMap() noexcept {', 1)[1].split('\n}\n', 1)[0]
+    assert 'cameraSession.Reset();' in code.split('void ResetMapFor(const char* why) noexcept {', 1)[1].split('\n}\n', 1)[0]
+    assert 'void ResetMap() noexcept { ResetMapFor(' in code
     assert 'maphud::Hides(hudRecord,camera,cameraSession.Generation())' in code
     assert 'MapHidesStockHud(At<const void*>(hud,0x18))' in sub
     assert 'if(!hide)draw(hud,viewProj,owner,r9,fifth);' in sub

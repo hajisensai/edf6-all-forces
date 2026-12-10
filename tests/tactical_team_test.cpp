@@ -241,7 +241,13 @@ int main() {
     for(int i=0;i<100;++i)Rebuild(big,now+static_cast<std::uint64_t>(i));
     const double per=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count()/100.0;
     std::printf("rebuild of 1500 claims: %.3f ms\n",per);
-    Check(big.shooters==1500,"all claims live");
+    // The keys are the arrays' addresses (ASLR moves them every run): now and then a probe window holds more than
+    // kClaimProbe of them and its stalest is pushed out by design (about 1 run in 80). So: Rebuild counts every claim
+    // the table holds, and the table holds all but a handful.
+    int held=0;
+    for(int i=0;i<1500;++i)held+=ClaimOf(big,&bigS[i],now+99)!=nullptr;
+    Check(big.shooters==held,"all claims live");
+    Check(held>=1490,"the table keeps (nearly) every claim");
     Check(per<2.0f,"a rebuild well under a frame");
 
     if(failures){std::printf("tactical_team_test: %d failure(s)\n",failures);return 1;}
