@@ -42,6 +42,9 @@
 #include "support_soldier.h"    // ReadNativeObjectId
 #include "support_warning.h"    // WarnBarrage
 #include "runeblade_beacon.h"    // the ether barrage's light
+#include "config.h"
+#include "map.h"                 // MapHoldsKeys (the smoke probe's key)
+#include "edf/input_source.h"
 #include <cmath>
 #include <cstring>
 
@@ -236,7 +239,122 @@ void __fastcall SetMissileMotion(unsigned char* core,const float* native) noexce
     original(core,native);
 }
 
+// ---- the smoke probe (WIP, ini SmokeProbe / SmokeProbeKey; the user: a spawned round's white smoke gone the moment it
+// bursts) ----
+// Every RocketBullet01's update comes through UpdateHook. By the stock update (0x287E40) a dead round (+0xC34 bit 0) shuts
+// its two emitters (+0xFA0, +0x1190) and is deleted (0x118A1B0) only on the update that finds both rings empty (+0x10A0
+// the flame's live nodes, +0x1290 the smoke's); until then its rings age (0x2F6110) and its sync render (0x288210) lays
+// their vertices (+0x10C8 / +0x12B8, the draw 0x2F5940 wants more than 1) and hands Umbra (0x11B30C0, the drawable
+// +0xE90) the box of its position (+0xCC0, radius +0xF04) and the strips' boxes (+0x1120, +0x1310: centre, half size).
+// A round is followed from the first update that finds it dead: that frame, each of the next 10, then every 15th, a line
+// each; the update that will delete it (dead, both rings empty) and a round that stops coming without it are said too.
+constexpr std::size_t kProbeDead=0xC34,kProbeFlameOn=0xFA0,kProbeSmokeOn=0x1190,kProbeFlameNodes=0x10A0,kProbeSmokeNodes=0x1290,
+                      kProbeFlameVerts=0x10C8,kProbeSmokeVerts=0x12B8,kProbeAt=0xCC0,kProbeRadius=0xF04,kProbeFlameBox=0x1120,
+                      kProbeSmokeBox=0x1310,kProbeUmbraBits=0xE90+0x20;
+constexpr int kProbeRounds=4,kProbeMostFrames=400,kProbeEvery=15,kProbeFirst=10;
+struct ProbeRound { const unsigned char* b=nullptr; ULONGLONG died=0,last=0; int seq=0; bool deleting=false; };
+ProbeRound probes[kProbeRounds];
+int probeSeq=0;
+unsigned probeDropped=0;
+
+bool ProbeFinite(const float* v,int n) noexcept {
+    for(int k=0;k<n;++k)if(!std::isfinite(v[k]))return false;
+    return true;
+}
+
+void ProbeLine(const ProbeRound& p,const unsigned char* b,ULONGLONG now,const char* what) noexcept {
+    const float* at=reinterpret_cast<const float*>(b+kProbeAt);
+    const float* fb=reinterpret_cast<const float*>(b+kProbeFlameBox);
+    const float* sb=reinterpret_cast<const float*>(b+kProbeSmokeBox);
+    Log("SMOKEPROBE #%d %p %s frame %llu (+%llu dead): dead=%u on=%u/%u nodes flame %lld smoke %lld verts flame %lld smoke %lld "
+        "at (%.1f %.1f %.1f)%s r %.2f smokebox c(%.1f %.1f %.1f) h(%.1f %.1f %.1f)%s flamebox h(%.1f %.1f %.1f) umbra 0x%08X",
+        p.seq,static_cast<const void*>(b),what,now,now-p.died,At<std::uint32_t>(b,kProbeDead)&1u,At<unsigned char>(b,kProbeFlameOn),
+        At<unsigned char>(b,kProbeSmokeOn),At<long long>(b,kProbeFlameNodes),At<long long>(b,kProbeSmokeNodes),
+        At<long long>(b,kProbeFlameVerts),At<long long>(b,kProbeSmokeVerts),static_cast<double>(at[0]),static_cast<double>(at[1]),
+        static_cast<double>(at[2]),ProbeFinite(at,3) ? "" : " NOT FINITE",static_cast<double>(At<float>(b,kProbeRadius)),
+        static_cast<double>(sb[0]),static_cast<double>(sb[1]),static_cast<double>(sb[2]),static_cast<double>(sb[4]),
+        static_cast<double>(sb[5]),static_cast<double>(sb[6]),ProbeFinite(sb,8) ? "" : " NOT FINITE",static_cast<double>(fb[4]),
+        static_cast<double>(fb[5]),static_cast<double>(fb[6]),At<std::uint32_t>(b,kProbeUmbraBits));
+}
+
+// Round `b`'s update, before the stock one runs (it may delete the round: nothing read after it).
+void ProbeUpdate(const unsigned char* b) noexcept {
+    if(!Cfg().smokeProbe)return;
+    const ULONGLONG now=GameFrame();
+    __try {
+        if(!(At<std::uint32_t>(b,kProbeDead)&1u))return;
+        ProbeRound* p=nullptr;
+        for(auto& q:probes)if(q.b==b){p=&q;break;}
+        const bool empty=At<long long>(b,kProbeFlameNodes)==0 && At<long long>(b,kProbeSmokeNodes)==0;
+        if(!p) {
+            for(auto& q:probes)if(!q.b){p=&q;break;}
+            if(!p){++probeDropped;return;}
+            *p=ProbeRound{b,now,now,++probeSeq,false};
+            ProbeLine(*p,b,now,"DIED");
+        } else {
+            if(p->deleting)return;
+            const ULONGLONG since=now-p->died;
+            p->last=now;
+            if(since<=kProbeFirst || since%kProbeEvery==0)ProbeLine(*p,b,now,"dead");
+            if(since>=kProbeMostFrames && !empty){Log("SMOKEPROBE #%d: %d frames dead, rings not empty: no longer followed",p->seq,kProbeMostFrames);*p=ProbeRound{};return;}
+        }
+        if(empty) {
+            ProbeLine(*p,b,now,"DELETE (both rings empty: the stock update deletes it now, 0x118A1B0)");
+            p->deleting=true;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+// Once a game frame (BarrageTick): the rounds followed that did not come this frame.
+void ProbeTick() noexcept {
+    const ULONGLONG now=GameFrame();
+    for(auto& p:probes) {
+        if(!p.b || p.last+1>=now)continue;
+        if(!p.deleting)Log("SMOKEPROBE #%d %p GONE: last update frame %llu (+%llu dead), not the stock delete (its rings were not empty)",
+                            p.seq,static_cast<const void*>(p.b),p.last,p.last-p.died);
+        else Log("SMOKEPROBE #%d: deleted by its own update, %llu frames after it died",p.seq,p.last-p.died);
+        p=ProbeRound{};
+    }
+    if(probeDropped) {
+        Log("SMOKEPROBE: %u dead-round updates not followed (all %d probe slots busy)",probeDropped,kProbeRounds);
+        probeDropped=0;
+    }
+}
+
+// The probe's key: one barrage round (EDF6VC_BARRAGE_ROUND.SGO, its stock DEMOINDIRECTFIREE50 round's smoke unchanged)
+// from 120 m up, 150 m ahead of the player, straight down onto the ground 300 m ahead (an unmarked round: not steered).
+bool probeKeyDown=false;
+void ProbeKey() noexcept {
+    const int vk=Cfg().smokeProbeKey;
+    if(vk<=0 || vk>=255)return;
+    const bool down=(edf::AsyncKey(vk)&0x8000)!=0;
+    const bool pressed=down && !probeKeyDown;
+    probeKeyDown=down;
+    if(!pressed)return;
+    DWORD pid=0;
+    GetWindowThreadProcessId(edf::ForegroundWindow(),&pid);
+    if(pid!=GetCurrentProcessId() || MapHoldsKeys())return;
+    const unsigned char* me=PlayerHuman();
+    float from[3],aim[3];
+    __try {
+        if(!me || me[kDead]){Log("SMOKEPROBE key: no live player: nothing fired");return;}
+        const float* pos=reinterpret_cast<const float*>(me+kPosition);
+        const float* fwd=reinterpret_cast<const float*>(me+kMatrix+0x20);
+        float fx=fwd[0],fz=fwd[2];
+        const float len=std::hypot(fx,fz);
+        if(!(len>1e-3f)){fx=0.0f;fz=1.0f;} else {fx/=len;fz/=len;}
+        aim[0]=pos[0]+fx*300.0f;aim[2]=pos[2]+fz*300.0f;aim[1]=Top(aim[0],aim[2],pos[1]);
+        from[0]=pos[0]+fx*150.0f;from[2]=pos[2]+fz*150.0f;from[1]=aim[1]+120.0f;
+    } __except(EXCEPTION_EXECUTE_HANDLER){Log("SMOKEPROBE key: the player could not be read: nothing fired");return;}
+    const bool fired=BarrageFire(me,from,aim,0.0f,6.0f,12.0f,1.0f,false);
+    Log("SMOKEPROBE key: barrage round %s from (%.0f %.0f %.0f) to the ground at (%.0f %.0f %.0f)",
+        fired ? "fired" : "NOT fired (its SGO not preloaded this mission or the IFC refused)",static_cast<double>(from[0]),
+        static_cast<double>(from[1]),static_cast<double>(from[2]),static_cast<double>(aim[0]),static_cast<double>(aim[1]),
+        static_cast<double>(aim[2]));
+}
+
 void __fastcall UpdateHook(void* b,void* a2,void* a3,void* a4) noexcept {
+    ProbeUpdate(static_cast<const unsigned char*>(b));
     __try { Steer(static_cast<unsigned char*>(b)); } __except(EXCEPTION_EXECUTE_HANDLER){}
     nextUpdate(b,a2,a3,a4);
 }
@@ -358,6 +476,8 @@ void BarrageTick() noexcept {
         while(s.next<s.n && s.rounds[s.next].launch<=frame)Fire(i,s.next++);   // in launch order (BarrageStart)
         if(frame>=s.end)Finish(i,"its time");
     }
+    ProbeTick();
+    ProbeKey();
     RuneBeaconTick();
 }
 

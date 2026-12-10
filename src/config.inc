@@ -416,6 +416,9 @@
     int edf41HectorFxDev=0;         // development only (bits, hot-reloaded): the Hector weapons' look the plugin draws (edf41ai.cpp Effects) left out:
                                     // 1 the cannon charge ball, 2 the muzzle flash particle, 4 the cannon light flash, 8 the launcher light flash;
                                     // 16 logs every effect made (part, place, size, the camera and its distance)
+    bool smokeProbe=true;           // development (WIP): SMOKEPROBE lines, a RocketBullet01's smoke trail after its death (barrage.cpp UpdateHook): its
+                                    // rings, drawn vertices, position and boxes each frame until it leaves the update (at most 4 rounds at once)
+    int smokeProbeKey=0;            // development: one barrage round (EDF6VC_BARRAGE_ROUND) fired at the ground 300 m ahead of the player (virtual-key code, 0: none)
     bool edf41Mother=true;          // EDF4.1's UfoMother301 and its part classes (edf41mother.cpp)
     float edf41MotherPlace=0.0f;    // development only: the mothership held this many m in front of the camera each frame (0 = its route), to see it
     int edf41MotherParts=31;        // which part groups the mothership builds as real objects (bit 1 hatches, 2 covers, 4 cannons, 8 main cannon, 16 panels); 0 = none
@@ -1005,6 +1008,8 @@
     n.edf41VoiceProbe=ReadBool(L"Edf41VoiceProbe",n.edf41VoiceProbe);
     n.edf41Ai=ReadBool(L"Edf41Ai",n.edf41Ai);
     n.edf41HectorFxDev=ReadInt(L"Edf41HectorFxDev",static_cast<DWORD>(n.edf41HectorFxDev));
+    n.smokeProbe=ReadBool(L"SmokeProbe",n.smokeProbe);
+    n.smokeProbeKey=ReadInt(L"SmokeProbeKey",static_cast<DWORD>(n.smokeProbeKey));
     n.edf41Mother=ReadBool(L"Edf41Mother",n.edf41Mother);
     n.edf41MotherPlace=ReadFloat(L"Edf41MotherPlace",n.edf41MotherPlace);
     n.edf41MotherParts=ReadInt(L"Edf41MotherParts",static_cast<DWORD>(n.edf41MotherParts));
@@ -1439,6 +1444,7 @@
     n.buildingDebrisBudget=static_cast<int>(FixInt("BuildingDebrisBudget",n.buildingDebrisBudget,0,3900));
     Fix("BuildingQuake",n.buildingQuake,0.0f,4.0f);
     n.edf41HectorFxDev=static_cast<int>(FixInt("Edf41HectorFxDev",n.edf41HectorFxDev,0,31));
+    n.smokeProbeKey=static_cast<int>(FixInt("SmokeProbeKey",n.smokeProbeKey,0,254));
     n.edf41MotherParts=static_cast<int>(FixInt("Edf41MotherParts",n.edf41MotherParts,0,31));
     n.edf41MotherForce=static_cast<int>(FixInt("Edf41MotherForce",n.edf41MotherForce,0,4095));
     n.edf41RoboGunEvery=static_cast<int>(FixInt("Edf41RoboGunEvery",n.edf41RoboGunEvery,0,100000));
