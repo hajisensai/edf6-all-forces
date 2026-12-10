@@ -377,6 +377,50 @@ void ProbeKey() noexcept {
         static_cast<double>(aim[2]));
 }
 
+// The probe's hide switch (ini SmokeProbeHide, hot-reloaded, bits): what RocketBullet01's draw (drawable vtable
+// 0x17A3990 slot 1, 0x287B70) leaves out, so the user can tell in one run which of its parts is the light he sees go.
+// Its pass 1 draws, while the round lives (+0xC34 bit 0 clear), a point light (0x112C860: radius +0xF08 x +0xF04,
+// colour +0xB80); its pass 2 draws the smoke strip (+0x1150) and the flame strip (+0xF60) through 0x2F5940, then,
+// while it lives, one camera-facing sprite (0x1155810: four corners of one point, the round's position +0x1340 under an
+// identity matrix, size +0xF04, rotation 0, colour +0xB80; texture +0xF18 "Particle3_k.dds", material +0xF48, blend 2;
+// nothing in it reads the velocity, so it is not stretched). Each bit skips one of those calls at its own call site:
+// 1 the flame strip, 2 the head sprite, 4 the smoke strip, 8 the point light.
+constexpr std::size_t kDrawSmokeCall=0x287C4E,kDrawFlameCall=0x287C64,kDrawSpriteCall=0x287DA9,kDrawLightCall=0x287C2C;
+constexpr std::size_t kStripDraw=0x2F5940,kSpriteDraw=0x1155810,kLightDraw=0x112C860;
+using StripDrawFn=void(__fastcall*)(void*,void*,void*);
+using SpriteDrawFn=void(__fastcall*)(void*,void*,void*,void*,unsigned,unsigned);
+using LightDrawFn=void(__fastcall*)(void*,float,void*,float,void*,float,float);
+void __fastcall HideSmokeStrip(void* strip,void* ctx,void* pass) noexcept {
+    if(Cfg().smokeProbeHide&4)return;
+    reinterpret_cast<StripDrawFn>(image+kStripDraw)(strip,ctx,pass);
+}
+void __fastcall HideFlameStrip(void* strip,void* ctx,void* pass) noexcept {
+    if(Cfg().smokeProbeHide&1)return;
+    reinterpret_cast<StripDrawFn>(image+kStripDraw)(strip,ctx,pass);
+}
+void __fastcall HideHeadSprite(void* draw,void* ctx,void* matrix,void* sprite,unsigned count,unsigned flags) noexcept {
+    if(Cfg().smokeProbeHide&2)return;
+    reinterpret_cast<SpriteDrawFn>(image+kSpriteDraw)(draw,ctx,matrix,sprite,count,flags);
+}
+void __fastcall HidePointLight(void* lights,float a,void* at,float radius,void* colour,float b,float c) noexcept {
+    if(Cfg().smokeProbeHide&8)return;
+    reinterpret_cast<LightDrawFn>(image+kLightDraw)(lights,a,at,radius,colour,b,c);
+}
+int InstallProbeHide() noexcept {
+    struct Site { std::size_t at,target; void* hook; };
+    const Site sites[]={{kDrawFlameCall,kStripDraw,reinterpret_cast<void*>(&HideFlameStrip)},
+                        {kDrawSpriteCall,kSpriteDraw,reinterpret_cast<void*>(&HideHeadSprite)},
+                        {kDrawSmokeCall,kStripDraw,reinterpret_cast<void*>(&HideSmokeStrip)},
+                        {kDrawLightCall,kLightDraw,reinterpret_cast<void*>(&HidePointLight)}};
+    int done=0;
+    for(const Site& s:sites) {
+        bool changed=false;
+        if(RedirectCall(image+s.at,image+s.target,s.hook,changed) || changed)++done;
+        else Log("SMOKEPROBE hide: the call at EDF.dll+0x%zX was not redirected",s.at);
+    }
+    return done;
+}
+
 void __fastcall UpdateHook(void* b,void* a2,void* a3,void* a4) noexcept {
     ProbeUpdate(static_cast<const unsigned char*>(b),kProbeRocket);
     __try { Steer(static_cast<unsigned char*>(b)); } __except(EXCEPTION_EXECUTE_HANDLER){}
@@ -597,6 +641,7 @@ bool InstallBarrages() noexcept {
                             edf::ChainVtableSlot(reinterpret_cast<void**>(image+kGrenadeVtables[1])+kSlotUpdate,
                                                  reinterpret_cast<void*>(&GrenadeProbeHook<1>),&nextGrenade[1]);
         Log("HOOK barrage smoke probe grenades=%d (SMOKEPROBE on GrenadeBullet01's update, off unless SmokeProbe=1)",grenades);
+        Log("HOOK barrage smoke probe hide=%d/4 (RocketBullet01 draw calls skipped by SmokeProbeHide bits, none unless set)",InstallProbeHide());
         if(hooked)InstallRuneBeacon();   // the Rune Blade's beacon starts the kind ether (runeblade_beacon.h)
         return hooked;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}

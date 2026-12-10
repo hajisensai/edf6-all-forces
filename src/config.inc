@@ -420,6 +420,7 @@
                                     // ProbeUpdate): each strip's nodes, vertices, node lives and box, its position, each frame until it leaves the update
                                     // (at most 4 rounds at once)
     int smokeProbeKey=0;            // development: one barrage round (EDF6VC_BARRAGE_ROUND) fired at the ground 300 m ahead of the player (virtual-key code, 0: none)
+    int smokeProbeHide=0;           // development: RocketBullet01 draw calls skipped, bits (src/barrage.cpp InstallProbeHide): 1 flame strip, 2 head sprite (Particle3_k.dds), 4 smoke strip, 8 point light (0: all drawn)
     bool edf41Mother=true;          // EDF4.1's UfoMother301 and its part classes (edf41mother.cpp)
     float edf41MotherPlace=0.0f;    // development only: the mothership held this many m in front of the camera each frame (0 = its route), to see it
     int edf41MotherParts=31;        // which part groups the mothership builds as real objects (bit 1 hatches, 2 covers, 4 cannons, 8 main cannon, 16 panels); 0 = none
@@ -1011,6 +1012,7 @@
     n.edf41HectorFxDev=ReadInt(L"Edf41HectorFxDev",static_cast<DWORD>(n.edf41HectorFxDev));
     n.smokeProbe=ReadBool(L"SmokeProbe",n.smokeProbe);
     n.smokeProbeKey=ReadInt(L"SmokeProbeKey",static_cast<DWORD>(n.smokeProbeKey));
+    n.smokeProbeHide=ReadInt(L"SmokeProbeHide",static_cast<DWORD>(n.smokeProbeHide));
     n.edf41Mother=ReadBool(L"Edf41Mother",n.edf41Mother);
     n.edf41MotherPlace=ReadFloat(L"Edf41MotherPlace",n.edf41MotherPlace);
     n.edf41MotherParts=ReadInt(L"Edf41MotherParts",static_cast<DWORD>(n.edf41MotherParts));
@@ -1446,6 +1448,7 @@
     Fix("BuildingQuake",n.buildingQuake,0.0f,4.0f);
     n.edf41HectorFxDev=static_cast<int>(FixInt("Edf41HectorFxDev",n.edf41HectorFxDev,0,31));
     n.smokeProbeKey=static_cast<int>(FixInt("SmokeProbeKey",n.smokeProbeKey,0,254));
+    n.smokeProbeHide=static_cast<int>(FixInt("SmokeProbeHide",n.smokeProbeHide,0,15));
     n.edf41MotherParts=static_cast<int>(FixInt("Edf41MotherParts",n.edf41MotherParts,0,31));
     n.edf41MotherForce=static_cast<int>(FixInt("Edf41MotherForce",n.edf41MotherForce,0,4095));
     n.edf41RoboGunEvery=static_cast<int>(FixInt("Edf41RoboGunEvery",n.edf41RoboGunEvery,0,100000));
