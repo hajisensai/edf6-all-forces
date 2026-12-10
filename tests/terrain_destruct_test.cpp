@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <unordered_set>
 #include <vector>
 
 using namespace terraindig;
@@ -40,11 +41,15 @@ static std::vector<unsigned char> MakeFile(const std::vector<std::uint32_t>& cov
     const std::uint32_t oHard=static_cast<std::uint32_t>(f.size());put(&h0,sizeof h0);put(&h1,sizeof h1);
     const std::uint32_t oStr=static_cast<std::uint32_t>(f.size());put(names,sizeof names);
     while(f.size()%4)f.push_back(0);
-    const float g2[2]={0.05f,0.4f},g3[3]={0.0f,0.1f,INFINITY};
+    const float g2[2]={0.05f,2.5f},g3[3]={0.0f,0.1f,INFINITY};
+    const float b2[8]={0,0,1,1, 2,2,3,3},b3[12]={0,0,1,1, -1,-1,4,4, INFINITY,INFINITY,-INFINITY,-INFINITY};
     std::vector<std::uint32_t> gw{2u,2u};
-    for(float g:g2){std::uint32_t w;std::memcpy(&w,&g,4);gw.push_back(w);}
+    auto word=[&](float g){std::uint32_t w;std::memcpy(&w,&g,4);gw.push_back(w);};
+    for(float g:g2)word(g);
+    for(float g:b2)word(g);
     gw.push_back(3u);
-    for(float g:g3){std::uint32_t w;std::memcpy(&w,&g,4);gw.push_back(w);}
+    for(float g:g3)word(g);
+    for(float g:b3)word(g);
     const std::uint32_t oGap=static_cast<std::uint32_t>(f.size());put(gw.data(),gw.size()*4);
     const std::uint32_t oCover=static_cast<std::uint32_t>(f.size());if(!cover.empty())put(cover.data(),cover.size()*4);
     std::memcpy(&f[0],kMagic,4);
@@ -75,7 +80,12 @@ static void TestParse() {
     {
         float g=-1.0f;
         CHECK(GroundGap(d,0,2,0,&g) && Near(g,0.05f) && g<=kGapMost);
-        CHECK(GroundGap(d,0,2,1,&g) && Near(g,0.4f) && !(g<=kGapMost));
+        CHECK(GroundGap(d,0,2,1,&g) && Near(g,2.5f) && !(g<=kGapMost));
+        float box[4]={};
+        CHECK(GroundBox(d,0,2,1,box) && box[0]==2.0f && box[1]==2.0f && box[2]==3.0f && box[3]==3.0f);
+        CHECK(GroundBox(d,0,3,1,box) && box[0]==-1.0f && box[3]==4.0f);
+        CHECK(GroundBox(d,0,3,2,box) && box[0]>box[2]);   // an empty instance
+        CHECK(!GroundBox(d,0,3,3,box) && !GroundBox(d,0,4,0,box) && !GroundBox(d,1,2,0,box));
         CHECK(GroundGap(d,0,3,1,&g) && Near(g,0.1f));
         CHECK(GroundGap(d,0,3,2,&g) && std::isinf(g));   // measured: partly off the field (map_underlay.instance_gap)
         g=-1.0f;
@@ -892,6 +902,87 @@ static void TestRebuildMdb() {
     mdb::RenderMesh wide;
     CHECK(RebuildMdb(full,fullModel,t,g,d,wide));
     CHECK(wide.Verts()>kMaxVertices && *std::max_element(wide.tris.begin(),wide.tris.end())==wide.Verts()-1);
+    // over an installed field 0.3 m under the mesh: the dug point on the field minus its depth, its neighbours on
+    // the field, two points off the mesh where it was
+    FieldHeights f;f.nx=g.nx;f.nz=g.nz;f.h.assign(static_cast<std::size_t>(g.nx)*static_cast<std::size_t>(g.nz),0.7f);
+    const Carve mc{&f,nullptr};
+    CHECK(RebuildMdb(src,model,t,g,d,out,EveryTriangle{},&mc));
+    const std::vector<Vertex> carved=mdb::ModelVertices(out,t);
+    bool pit=false,rim=false,away=true;
+    for(const Vertex& v:carved) {
+        if(Near(v.p[0],12.0f) && Near(v.p[2],18.0f))pit=Near(v.p[1],0.2f);
+        if(Near(v.p[0],13.0f) && Near(v.p[2],18.0f))rim=Near(v.p[1],0.7f);
+        if((Near(v.p[0],10.0f) || Near(v.p[0],14.0f)) && !Near(v.p[1],1.0f))away=false;
+    }
+    CHECK(pit && rim && away);
+}
+
+// The render over a crater is the collision's surface there: the field the installer laid (FieldHeights) minus the
+// depths, on the collision's own triangles (FoldLerp); it fades back to the mesh within one quad of the dug points.
+// Ground standing more than kGapMost off the field keeps its shape (its instance stays on); a layer over the ground
+// near a dug point goes (its instance is turned off).
+static void TestCarve() {
+    // a 20 x 20 m slope y = 0.1 x, the field 0.4 m under it with a 0.3 m wave (rocks, kerbs: closable relief)
+    std::vector<Vertex> v={{{0,0,0},{0,1,0}},{{0,0,20},{0,1,0}},{{20,2,20},{0,1,0}},{{20,2,0},{0,1,0}}};
+    std::vector<std::vector<std::uint16_t>> m={{0,1,2,0,2,3}};
+    Grid g{0,0,1,1,21,21};
+    FieldHeights f;f.nx=21;f.nz=21;
+    for(std::int32_t j=0;j<21;++j)for(std::int32_t i=0;i<21;++i)
+        f.h.push_back(0.1f*static_cast<float>(i)-0.4f-0.3f*static_cast<float>((i+j)%2));
+    Depths d;Params p;Blast b{{10,1,10},5,1000};
+    DigGrid(d,g,b,CentreDepth(b,p,0),[&](std::int32_t i,std::int32_t j,float,float,float* y){return f.At(i,j,y);},
+        [](float,float){return false;});
+    CHECK(DepthOf(d,10,10)>0.0f && DepthOf(d,2,2)==0.0f);
+    std::vector<Vertex> ov;std::vector<std::vector<std::uint16_t>> om;
+    const Carve c{&f,nullptr};
+    CHECK(Rebuild(v,m,g,d,ov,om,EveryTriangle{},&c));
+    std::uint32_t rng=12345u;
+    auto rnd=[&]{rng=rng*1664525u+1013904223u;return static_cast<float>(rng>>8)/16777216.0f;};
+    int checked=0;
+    for(int k=0;k<400;++k) {
+        const float x=1.0f+18.0f*rnd(),z=1.0f+18.0f*rnd();
+        const std::int32_t i=static_cast<std::int32_t>(std::floor(x)),j=static_cast<std::int32_t>(std::floor(z));
+        float y=0.0f;
+        CHECK(SurfaceOn(ov,om[0],x,z,&y));
+        bool near=true,far=true;
+        for(std::int32_t b2=j;b2<=j+1;++b2)for(std::int32_t a=i;a<=i+1;++a){near=near && NearDug(d,a,b2);far=far && !NearDug(d,a,b2);}
+        const float u=x-static_cast<float>(i),w=z-static_cast<float>(j);
+        if(near) {   // every corner near a dug point: exactly the collision
+            float fy=0.0f;
+            CHECK(FieldSurface(f,g,x,z,&fy));
+            const float dy=FoldLerp(u,w,DepthOf(d,i,j),DepthOf(d,i+1,j),DepthOf(d,i,j+1),DepthOf(d,i+1,j+1));
+            CHECK(Near(y,fy-dy,2e-3f));
+            ++checked;
+        } else if(far) {
+            CHECK(Near(y,0.1f*x,2e-3f));   // the mesh as it was
+        } else {
+            float fy=0.0f;
+            CHECK(FieldSurface(f,g,x,z,&fy) && y<=0.1f*x+2e-3f && y>=fy-2e-3f);   // between the two
+        }
+    }
+    CHECK(checked>20);
+    // standing 3 m off the field: the instance stays on, the mesh keeps its shape
+    FieldHeights low=f;
+    for(float& h:low.h)h-=3.0f;
+    const Carve cl{&low,nullptr};
+    CHECK(Rebuild(v,m,g,d,ov,om,EveryTriangle{},&cl) && ov.size()==v.size() && om[0]==m[0]);
+    // a ledge over the ground (not IsGround) near the crater goes with its instance; with no field it is kept as before
+    std::vector<Vertex> v2=v;
+    for(const Vertex& q:v){Vertex r=q;r.p[1]+=1.0f;v2.push_back(r);}
+    const std::vector<std::vector<std::uint16_t>> m2={{0,1,2,0,2,3},{4,5,6,4,6,7}};
+    auto ground=[&](const float* a,const float*,const float*){ return a[1]<0.1f*a[0]+0.5f; };
+    CHECK(Rebuild(v2,m2,g,d,ov,om,ground,&c) && om[1].empty() && !om[0].empty());
+    CHECK(Rebuild(v2,m2,g,d,ov,om,ground) && om[1]==m2[1]);
+    // a turned-off instance's box far from the crater (MarkBox): the render on the field there too, the depth 0
+    std::unordered_set<std::uint32_t> closed;
+    const float box[4]={1.5f,14.0f,4.0f,18.5f};   // grid points x 2..4, z 14..18
+    MarkBox(g,box,closed);
+    CHECK(closed.size()==15 && closed.count(Key(2,14)) && closed.count(Key(4,18)) && !closed.count(Key(1,14)) && !closed.count(Key(2,19)));
+    const Carve cb{&f,&closed};
+    CHECK(Rebuild(v,m,g,d,ov,om,EveryTriangle{},&cb));
+    float y=0.0f,fy=0.0f;
+    CHECK(SurfaceOn(ov,om[0],3.3f,16.6f,&y) && FieldSurface(f,g,3.3f,16.6f,&fy) && Near(y,fy,2e-3f));
+    CHECK(SurfaceOn(ov,om[0],0.5f,16.6f,&y) && Near(y,0.05f,2e-3f));   // past the box's fade
 }
 
 // The debug keys: every press read once, taken or said why not; the blast point: the crosshair's ground, else under the eye.
@@ -1258,6 +1349,7 @@ int main() {
     TestDeterminism();
     TestQuantize();
     TestRebuild();
+    TestCarve();
     TestSurfaceIndex();
     TestLeafQueries();
     TestLayers();
