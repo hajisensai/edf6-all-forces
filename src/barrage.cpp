@@ -50,6 +50,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace crew {
@@ -487,6 +488,7 @@ struct VertSnap {
 struct VertTrack {
     const unsigned char* b=nullptr; ULONGLONG last=0,died=0; VertSnap alive[2][2]; ULONGLONG written[2]{};
     bool dumping=false; int round=0;
+    std::string notes[2]; ULONGLONG noteFrame[2]{},drawableFrame=0;   // the last two frames alive: draw / submit lines
 };
 VertTrack vertTracks[kDumpTracks];
 int vertRounds=0;
@@ -535,42 +537,72 @@ bool OpenVertFile() noexcept {
     return vertFile!=nullptr;
 }
 
-// From the submit hook, for a RocketBullet01 strip (drawingRocket / drawingStrip set by its call site's hook).
-void ProbeVerts(const unsigned char* b,int strip,const void* verts,unsigned long long n) noexcept {
-    if(vertRounds>=kDumpRounds && !vertFile)return;
-    const ULONGLONG frame=GameFrame();
-    const unsigned char* s=b+(strip ? kRocketFlame : kRocketSmoke);
-    const bool dead=(At<std::uint32_t>(b,kProbeDead)&1u)!=0;
+// The track of RocketBullet01 `b` this frame (nullptr: not to be written): made while it is alive (the least recently
+// seen not dumping one replaced when all are taken); on its first dead frame, while fewer than two rounds were dumped,
+// the file opened and its last two frames alive (notes, then vertices) written; past its third dead frame, nullptr
+// (and the file closed once the second round is through).
+VertTrack* VertTrackOf(const unsigned char* b,ULONGLONG frame,bool dead) noexcept {
+    if(vertRounds>=kDumpRounds && !vertFile)return nullptr;
     VertTrack* t=nullptr;
     for(auto& q:vertTracks)if(q.b==b){t=&q;break;}
     if(!t) {
-        if(dead)return;   // never seen alive: nothing to compare
+        if(dead)return nullptr;   // never seen alive: nothing to compare
         t=&vertTracks[0];
         for(auto& q:vertTracks){if(!q.b){t=&q;break;} if(q.last<t->last && !q.dumping)t=&q;}
-        if(t->dumping)return;
+        if(t->dumping)return nullptr;
         *t=VertTrack{};
         t->b=b;
     }
     t->last=frame;
-    if(!dead) {
-        VertSnap* a=t->alive[strip];
-        if(!(a[1].have && a[1].frame==frame)){a[0]=std::move(a[1]);a[1]=VertSnap{};}
-        TakeVerts(a[1],s,verts,n,frame,false);
-        return;
-    }
+    if(!dead)return t;
     if(!t->dumping) {
-        if(vertRounds>=kDumpRounds || !OpenVertFile())return;
+        if(vertRounds>=kDumpRounds || !OpenVertFile())return nullptr;
         t->dumping=true;t->died=frame;t->round=++vertRounds;
+        for(int j=0;j<2;++j)if(!t->notes[j].empty())std::fputs(t->notes[j].c_str(),vertFile);
         for(int k=0;k<2;++k)for(int j=0;j<2;++j)WriteVerts(*t,k,t->alive[k][j]);
         Log("SMOKEPROBE verts: round #%d %p dumped to smokeprobe_verts.txt (its last frames alive, then %d dead)",t->round,
             static_cast<const void*>(b),kDumpDeadFrames);
     }
     if(frame-t->died>=static_cast<ULONGLONG>(kDumpDeadFrames)) {
-        if(vertRounds>=kDumpRounds && frame-t->died>=static_cast<ULONGLONG>(kDumpDeadFrames)+1) {
+        if(vertRounds>=kDumpRounds) {
             bool busy=false;
             for(auto& q:vertTracks)if(q.dumping && frame-q.died<static_cast<ULONGLONG>(kDumpDeadFrames))busy=true;
             if(!busy && vertFile){std::fclose(vertFile);vertFile=nullptr;}
         }
+        return nullptr;
+    }
+    return t;
+}
+// One line for `t`: kept with its frame while alive (the last two frames'), written at once when dead.
+void VertNote(VertTrack& t,ULONGLONG frame,bool dead,const char* line) noexcept {
+    if(dead){if(vertFile){std::fputs(line,vertFile);std::fflush(vertFile);} return;}
+    try {
+        if(t.noteFrame[1]!=frame){t.notes[0]=std::move(t.notes[1]);t.noteFrame[0]=t.noteFrame[1];t.notes[1].clear();t.noteFrame[1]=frame;}
+        t.notes[1]+=line;
+    } catch(...) {}
+}
+
+// From the submit hook, for a RocketBullet01 strip (drawingRocket / drawingStrip set by its call site's hook): the
+// renderer's state going in (+0x20 the target kind it last saw, *(+8)+0xFF8 the current one, +0xFD4 the variant
+// +0x20 picks, +0xFA8 the dirty bits; ctx+0x18 -2: 11541C0 skipped when nothing is dirty), then the vertices.
+void ProbeVerts(void* r,void* ctx,const void* matrix,const unsigned char* b,int strip,const void* verts,unsigned long long n,
+                unsigned long long flag) noexcept {
+    const ULONGLONG frame=GameFrame();
+    const unsigned char* s=b+(strip ? kRocketFlame : kRocketSmoke);
+    const bool dead=(At<std::uint32_t>(b,kProbeDead)&1u)!=0;
+    VertTrack* t=VertTrackOf(b,frame,dead);
+    if(!t)return;
+    const auto* R=static_cast<const unsigned char*>(r);
+    char line[320];
+    std::snprintf(line,sizeof line,"#%d %p submit frame %llu %s %s ctx %p matrix %p R+20 %d now %d fd4 %d fa8 0x%X fb4 %d fd0 %d ctx+18 %d mode+0xC %d +0x118 %llu n %llu\n",
+                  t->round,static_cast<const void*>(b),frame,dead ? "DEAD" : "alive",strip ? "flame" : "smoke",ctx,matrix,
+                  At<int>(R,0x20),At<int>(At<const unsigned char*>(R,8),0xFF8),At<int>(R,0xFD4),At<unsigned>(R,0xFA8),
+                  At<int>(R,0xFB4),At<int>(R,0xFD0),At<int>(ctx,0x18),At<int>(s,0xC),flag&0xFF,n);
+    VertNote(*t,frame,dead,line);
+    if(!dead) {
+        VertSnap* a=t->alive[strip];
+        if(!(a[1].have && a[1].frame==frame)){a[0]=std::move(a[1]);a[1]=VertSnap{};}
+        TakeVerts(a[1],s,verts,n,frame,false);
         return;
     }
     if(t->written[strip]==frame+1)return;   // one dump a frame (a second view's submit the same)
@@ -579,7 +611,41 @@ void ProbeVerts(const unsigned char* b,int strip,const void* verts,unsigned long
     TakeVerts(v,s,verts,n,frame,true);
     WriteVerts(*t,strip,v);
 }
-void ProbeVertsGuarded(const unsigned char* b,int strip,const void* verts,unsigned long long n) noexcept { ProbeVerts(b,strip,verts,n); }
+// From RocketBullet01's draw (drawable slot 1): who called it (EDF.dll offsets of the five frames above), with which
+// ctx and pass, and once a frame the drawable's first 0x100 bytes (+0x10 the Umbra object, +0x20 its bits, +0x50 the
+// box centre, +0x64 its radius 0x11B30C0 wrote).
+void ProbeDrawCaller(const unsigned char* drawable,void* ctx,unsigned long long pass) noexcept {
+    const unsigned char* b=drawable-kRocketDrawable;
+    const ULONGLONG frame=GameFrame();
+    const bool dead=(At<std::uint32_t>(b,kProbeDead)&1u)!=0;
+    VertTrack* t=VertTrackOf(b,frame,dead);
+    if(!t)return;
+    void* frames[6]{};
+    const USHORT got=RtlCaptureStackBackTrace(2,6,frames,nullptr);
+    char line[512];
+    int at=std::snprintf(line,sizeof line,"#%d %p draw frame %llu %s pass %llu ctx %p callers",t->round,static_cast<const void*>(b),
+                         frame,dead ? "DEAD" : "alive",pass,ctx);
+    for(USHORT i=0;i<got && at>0 && at<static_cast<int>(sizeof line)-40;++i) {
+        const auto* f=static_cast<const unsigned char*>(frames[i]);
+        at+=f>=image && f<image+0x4000000 ? std::snprintf(line+at,sizeof line-at," +0x%zX",static_cast<std::size_t>(f-image))
+                                          : std::snprintf(line+at,sizeof line-at," %p",frames[i]);
+    }
+    if(at>0 && at<static_cast<int>(sizeof line)-2){line[at]='\n';line[at+1]=0;}
+    VertNote(*t,frame,dead,line);
+    if(t->drawableFrame==frame+1)return;
+    t->drawableFrame=frame+1;
+    for(int row=0;row<8;++row) {
+        at=std::snprintf(line,sizeof line,"#%d %p drawable frame %llu %s +%02X:",t->round,static_cast<const void*>(b),frame,
+                         dead ? "DEAD" : "alive",row*0x20);
+        for(int k=0;k<8 && at>0 && at<static_cast<int>(sizeof line)-12;++k)
+            at+=std::snprintf(line+at,sizeof line-at," %08X",At<std::uint32_t>(drawable,static_cast<std::size_t>(row*0x20+k*4)));
+        if(at>0 && at<static_cast<int>(sizeof line)-2){line[at]='\n';line[at+1]=0;}
+        VertNote(*t,frame,dead,line);
+    }
+}
+void ProbeVertsGuarded(void* r,void* ctx,const void* matrix,const unsigned char* b,int strip,const void* verts,
+                       unsigned long long n,unsigned long long flag) noexcept { ProbeVerts(r,ctx,matrix,b,strip,verts,n,flag); }
+void ProbeDrawCallerGuarded(const unsigned char* drawable,void* ctx,unsigned long long pass) noexcept { ProbeDrawCaller(drawable,ctx,pass); }
 // 0x2F5940's submit (0x2F5AA1: 0x11544F0(renderer, ctx, matrix, strip+0x158 vertices, strip+0x168 count, strip+0x118,
 // 0, 0)), every strip's: a followed round's strip is told by its vertex array.
 constexpr std::size_t kStripSubmitCall=0x2F5AA1,kStripSubmit=0x11544F0;
@@ -598,7 +664,7 @@ void __fastcall ProbeSubmit(void* r,void* ctx,void* matrix,void* verts,unsigned 
         }
     }
     if(drawingRocket && verts) {
-        __try { ProbeVertsGuarded(drawingRocket,drawingStrip,verts,n); } __except(EXCEPTION_EXECUTE_HANDLER) {}
+        __try { ProbeVertsGuarded(r,ctx,matrix,drawingRocket,drawingStrip,verts,n,a); } __except(EXCEPTION_EXECUTE_HANDLER) {}
     }
     reinterpret_cast<SubmitFn>(image+kStripSubmit)(r,ctx,matrix,verts,n,a,c,e);
 }
@@ -612,6 +678,7 @@ void __fastcall ProbeRocketDraw(void* drawable,void* ctx,unsigned long long pass
             const unsigned p=static_cast<unsigned>(pass);
             if(p==1 || p==2)++d->pass[p-1];
         }
+        __try { ProbeDrawCallerGuarded(static_cast<const unsigned char*>(drawable),ctx,pass); } __except(EXCEPTION_EXECUTE_HANDLER) {}
     }
     reinterpret_cast<DrawFn>(nextRocketDraw)(drawable,ctx,pass);
 }
