@@ -87,6 +87,8 @@ Flown Fly(const Kind& k,float cross,float heading,float half,float t,float lead,
 }
 }  // namespace
 
+bool Near(float a,float b,float tol=1e-3f) { return std::fabs(a-b)<=tol; }
+
 int main(int argc,char**) {
     dump=argc>1;
     // The pure parts.
@@ -102,6 +104,26 @@ int main(int argc,char**) {
           NextLeg(Leg::in,400.0f,300.0f,430.0f,0.0f,180.0f)==Leg::over,"the legs: in, strafe from its room, over past the end",0,0,0,0,0);
     Check(OnBand(-500.0f,600.0f,300.0f,10.0f,0.1f) && !OnBand(-1000.0f,600.0f,300.0f,10.0f,0.1f) &&
           !OnBand(-500.0f,600.0f,300.0f,80.0f,0.1f) && !OnBand(-500.0f,600.0f,300.0f,10.0f,0.5f),"the band",0,0,0,0,0);
+    // The closing strafe (2026-12-10): the point held on the line's start until the window opens (its lead short of it),
+    // then down the line to its end as the lead closes to `closing`; at closing = lead the point walks at its speed.
+    Check(Near(CloseLead(682.0f,180.0f),341.0f) && Near(CloseLead(300.0f,180.0f),180.0f) && Near(CloseLead(150.0f,180.0f),150.0f),
+          "the lead it closes to: half its opening, no nearer than the close-out, never past the opening",0,0,0,0,0);
+    Check(Near(StrafePoint(-2000.0f,130.0f,682.0f,341.0f),-130.0f) && Near(StrafePoint(-812.0f,130.0f,682.0f,341.0f),-130.0f) &&
+          Near(StrafePoint(-812.0f+601.0f*0.5f,130.0f,682.0f,341.0f),0.0f,0.5f) && Near(StrafePoint(-211.0f,130.0f,682.0f,341.0f),130.0f,0.5f) &&
+          Near(StrafePoint(500.0f,130.0f,682.0f,341.0f),130.0f),"the point: the line's start, walked down it over 2 half + lead - closing, held at its end",0,0,0,0,0);
+    {
+        bool even=true;float last=-1e9f;
+        for(float a=-1500.0f;a<=400.0f;a+=5.0f){const float p=StrafePoint(a,130.0f,682.0f,341.0f);even=even && p>=last-1e-3f;last=p;}
+        for(float a=-812.0f;a<=-211.0f;a+=5.0f)even=even && Near(a+682.0f-(682.0f-341.0f)*(a+812.0f)/601.0f,StrafePoint(a,130.0f,682.0f,341.0f),0.5f);
+        Check(even,"...never back along the line, its lead closing evenly from the opening to the closing",0,0,0,0,0);
+    }
+    Check(Near(StrafePoint(-650.0f,130.0f,600.0f,600.0f),-50.0f,0.5f) && Near(StrafePoint(-300.0f,130.0f,600.0f,600.0f),130.0f),
+          "a lead held (closing = lead): the point its lead on, at the jet's speed, held at the line's end",0,0,0,0,0);
+    Check(NextLeg(Leg::strafe,-212.0f,130.0f,470.0f,682.0f,341.0f)==Leg::strafe &&
+          NextLeg(Leg::strafe,-210.0f,130.0f,470.0f,682.0f,341.0f)==Leg::over,"over as the point reaches the line's end",0,0,0,0,0);
+    // The way out: a steady climb off the pass, never told to come down to a height under it (no push over).
+    Check(Near(EgressHeight(300.0f,1150.0f),300.0f+kEgressClimb*kLevelGain) && Near(EgressHeight(1140.0f,1150.0f),1150.0f) &&
+          EgressHeight(1300.0f,1150.0f)==1150.0f,"the way out: a steady climb, levelled under the ceiling",0,0,0,0,0);
     float v[3];const float dir[3]={0.0f,0.0f,1.0f},side[3]={1.0f,0.0f,0.0f};
     CourseVector(dir,side,0.5f,v);
     Check(std::fabs(v[0]-std::sin(0.5f))<1e-6f && std::fabs(v[2]-std::cos(0.5f))<1e-6f,"a course as a direction",0,0,0,0,0);
