@@ -8,6 +8,7 @@
 //
 //   cmake --build build --target sortie_check && build\sortie_check.exe        exit code 0: every check passed
 #include "../src/sortie_plan.h"
+#include "../src/strike_path.h"
 #include "../src/salvo_volley.h"
 #include "../src/airbound.h"
 #include <cmath>
@@ -176,6 +177,51 @@ void Strafe() {
     Check(CaptureDistance(200.0f,-0.3f,r)<CaptureDistance(200.0f,0.3f,r),"closing on it takes less than drifting off it");
 }
 
+// The closing strafe (sortie_plan.h ClosingShare..ClosingSeconds, src/strike_path.h StrafePoint; the user, 2026-12-10:
+// 「他完全不像一个正常的飞机支援」: a DN fighter's 260 m line under fire 1.1 s at 235 m/s). Flown point by point (its
+// nose on the point, its height falling as the slope to it), the run ends on its floor from the height planned; its
+// window lasts (2 half + lead - closing) / speed, longer than the old 2 half / speed; the leads chosen keep it over it.
+// Its dive is steepest as the window opens (over its opening lead) and shallows as its lead closes: it comes onto its
+// floor at floor / closing, the slope PlanRun takes its pull-out at.
+void Closing() {
+    bool ends=true,longer=true,chosen=true,steeper=true;
+    const float speeds[]={215.0f,235.0f,245.0f},halves[]={50.0f,130.0f,300.0f,600.0f},floors[]={kStrafeFloor,90.0f,160.0f};
+    const float leads[]={312.0f,682.0f,900.0f};
+    for(float v:speeds)for(float half:halves)for(float f:floors)for(float lead:leads) {
+        const float settle=v*kStrafeSettleS,closing=crew::strike::CloseLead(lead,180.0f);
+        const float over=ClosingHeight(half,settle,lead,closing,f);
+        // Flown: the settle a straight dive at the line's start, then the point walked down the line.
+        float h=over*lead/(lead+settle);
+        const float open=-half-lead,span=2.0f*half+lead-closing;
+        float last=1e9f,d=lead;bool shallowing=true;
+        for(int i=0;i<20000;++i) {
+            const float a=open+span*(static_cast<float>(i)+0.5f)/20000.0f;
+            d=crew::strike::StrafePoint(a,half,lead,closing)-a;   // the lead now
+            shallowing=shallowing && h/d<=last*1.0001f;last=h/d;
+            h-=h/d*span/20000.0f;
+        }
+        const bool clamped=over<=kStrafeLow*1.0001f || over>=kStrafeTop*0.9999f || over<=f*1.25f*1.0001f;
+        ends=ends && (clamped ? h>=f*0.99f || over>=kStrafeTop*0.9999f : Near(h,f,f*0.01f));
+        ends=ends && Near(h,over*ClosingShare(half,settle,lead,closing),over*0.01f);
+        steeper=steeper && shallowing && Near(last,h/closing,h/closing*0.02f);
+        longer=longer && ClosingSeconds(half,lead,closing,v)>=StrafeSeconds(half,v) &&
+               Near(ClosingSeconds(half,lead,closing,v),(2.0f*half+lead-closing)/v,1e-3f);
+        // The leads it takes from a height: its preferred opening when that lasts, the nearest closing that does.
+        const float l=ClosingLead(half,settle,over,lead,kStrafeLeadMost,f);
+        const float c=ClosingFor(half,settle,l,over,crew::strike::CloseLead(l,180.0f),f);
+        chosen=chosen && l>=lead-0.01f && c<=l+0.01f && c>=crew::strike::CloseLead(l,180.0f)-0.01f &&
+               (over*ClosingShare(half,settle,l,c)>=f*0.999f || l>=kStrafeLeadMost-0.01f);
+        if(!clamped)chosen=chosen && Near(l,lead,0.01f) && Near(c,closing,closing*0.002f);
+    }
+    Check(ends,"the closing run planned from its height ends on its floor (flown point by point)");
+    Check(steeper,"...its dive shallowing as it closes, at its floor floor / closing (PlanRun's DiveFloor pull-out slope)");
+    Check(longer,"its window (2 half + lead - closing) / speed, never shorter than the old 2 half / speed");
+    Check(chosen,"the leads from a height: the preferred opening, the nearest closing whose run stays over its floor");
+    // The log's run: a 260 m line, lead 682 m at 235 m/s: 1.1 s held, 2.5 s closing.
+    Check(Near(StrafeSeconds(130.0f,235.0f),1.106f,0.01f) && ClosingSeconds(130.0f,682.0f,341.0f,235.0f)>=2.5f,
+          "the 2026-12-10 run: 1.1 s of fire before, 2.5 s closing");
+}
+
 // The straight run in (StraightRunIn; the user, 2026-11-27: 「还是会进场先转圈」): from an entry that far out on its line a
 // marked strafe (jet_sortie.cpp MarkedRun, src/strike_path.h) comes onto its lane with room, whatever height it
 // comes down from and whatever its lead; it still has a settle on the line before its nose goes down. The jets' kinds'
@@ -240,6 +286,7 @@ void Drag() {
 int main() {
     Lines();
     Strafe();
+    Closing();
     RunLine();
     Laps();
     Circle();
