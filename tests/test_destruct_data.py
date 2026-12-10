@@ -238,7 +238,7 @@ class DestructData(unittest.TestCase):
         with mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
                 mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'tp_ground': lists}), \
                 mock.patch.object(dd, 'ground_fields', lambda mad, terrain: {}), \
-                mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces, supports: {}):
+                mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces, supports, props: {}):
             data, rep = dd.build(NAME, lambda n: files.get(n.upper()), dd.KIND_MOD, {})
         piece = dd.unpack(data)['pieces'][0]
         got = piece['gaps']
@@ -258,7 +258,7 @@ class DestructData(unittest.TestCase):
         with mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
                 mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'tp_ground': bad}), \
                 mock.patch.object(dd, 'ground_fields', lambda mad, terrain: {}), \
-                mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces, supports: {}), \
+                mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces, supports, props: {}), \
                 self.assertRaisesRegex(ValueError, '2 ground gaps, 1 boxes'):
             dd.build(NAME, lambda n: files.get(n.upper()), dd.KIND_MOD, {})
 
@@ -283,7 +283,7 @@ class DestructData(unittest.TestCase):
         rec = self.d['instances'][0]['record']
         asked = []
 
-        def covers(mad, terrain, pieces, supports):  # noqa: ANN001, ANN202
+        def covers(mad, terrain, pieces, supports, props):  # noqa: ANN001, ANN202
             asked.append((mad, sorted(pieces), sorted(r[1] for r in terrain)))
             return {rec: dig_cover.Cover(4, 3, [(1, [5.7, 5.75]), (9, [30.0])])}
         field = {'tp_ground': (-1.5, -1.0, 1.0, 1.0, 4, 3)}
@@ -410,27 +410,27 @@ class DestructData(unittest.TestCase):
             dd.unpack(bytes(bad))
         # the header is covered too: kind, flags, the dig rectangle, the section table (all but the hash)
         self.assertEqual(dd.file_hash(self.data), struct.unpack_from('<Q', self.data, dd.HASH_AT)[0])
-        for at in (0x08, 0x0C, 0x18, 0x24, 0x28, 0x5C, 0x5F, 0x60, 0x67, 0x68, 0x6F):
+        for at in (0x08, 0x0C, 0x18, 0x24, 0x28, 0x5C, 0x5F, 0x60, 0x67, 0x68, 0x6F, 0x70, 0x77, 0x78, 0x7F):
             bad = bytearray(self.data)
             bad[at] ^= 1
             with self.assertRaises(ValueError, msg=hex(at)):
                 dd.unpack(bytes(bad))
         old = bytearray(self.data)   # an older file is refused whole (no reading it the old way)
         struct.pack_into('<I', old, 4, 6)
-        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v11'):
+        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v12'):
             dd.unpack(bytes(old))
 
-    def test_v11_layout_of_an_fmb_map(self) -> None:
-        """v11: header 0x70 (9 terrain sections, +0x0C building-tail pointer), piece 0x50, mesh 0x60,
-        instance 0x40 ending in its cover word; an FMB-only map has no meshes, a map without MAD no covers and no field."""
+    def test_v12_layout_of_an_fmb_map(self) -> None:
+        """v12: header 0x80 (11 terrain sections incl. props and prop keys, +0x0C building-tail pointer), piece 0x50, mesh 0x60,
+        instance 0x40 ending in its cover word; an FMB-only map has no meshes, a map without MAD no covers, props and no field."""
         self.assertEqual((dd.VERSION, dd.HEADER, dd.PIECE.size, dd.MESH.size, dd.LEAF.size, dd.INST.size),
-                         (11, 0x70, 0x50, 0x60, 0x20, 0x40))
+                         (12, 0x80, 0x50, 0x60, 0x20, 0x40))
         self.assertEqual(0x28 + 8 * dd.SECTIONS, dd.HEADER)
-        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 11)
+        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 12)
         self.assertIsNone(self.d['pieces'][0]['field'])
         secs = [struct.unpack_from('<2I', self.data, 0x28 + 8 * j) for j in range(dd.SECTIONS)]
-        self.assertEqual((secs[7][0], secs[8][0]), (0, 0))
-        self.assertTrue(all(o >= 0x70 for _n, o in secs))
+        self.assertEqual((secs[7][0], secs[8][0], secs[9][0], secs[10][0]), (0, 0, 0, 0))
+        self.assertTrue(all(o >= 0x80 for _n, o in secs))
         self.assertTrue(all(i['cover'] is None for i in self.d['instances']))
         p = self.d['pieces'][0]
         self.assertEqual((p['kind'], p['flags']), (dd.PIECE_FMB, 0))
@@ -571,7 +571,7 @@ class MdxBlocks(unittest.TestCase):
                 mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
                 mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'blk': [(lists, boxes)]} if 'blk' in terrain else {}), \
                 mock.patch.object(dd, 'ground_fields', lambda mad, terrain: {}), \
-                mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces, supports: {}):
+                mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces, supports, props: {}):
             data, rep = dd.build('CITY', read, dd.KIND_STOCK, {})
             again = dd.build('CITY', read, dd.KIND_STOCK, {})[0]
         self.assertEqual(data, again)
