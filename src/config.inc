@@ -416,8 +416,9 @@
     int edf41HectorFxDev=0;         // development only (bits, hot-reloaded): the Hector weapons' look the plugin draws (edf41ai.cpp Effects) left out:
                                     // 1 the cannon charge ball, 2 the muzzle flash particle, 4 the cannon light flash, 8 the launcher light flash;
                                     // 16 logs every effect made (part, place, size, the camera and its distance)
-    bool smokeProbe=false;          // development (WIP): SMOKEPROBE lines, a RocketBullet01's smoke trail after its death (barrage.cpp UpdateHook): its
-                                    // rings, drawn vertices, position and boxes each frame until it leaves the update (at most 4 rounds at once)
+    bool smokeProbe=false;          // development (WIP): SMOKEPROBE lines, a RocketBullet01's or GrenadeBullet01's trails after its death (barrage.cpp
+                                    // ProbeUpdate): each strip's nodes, vertices, node lives and box, its position, each frame until it leaves the update
+                                    // (at most 4 rounds at once)
     int smokeProbeKey=0;            // development: one barrage round (EDF6VC_BARRAGE_ROUND) fired at the ground 300 m ahead of the player (virtual-key code, 0: none)
     bool edf41Mother=true;          // EDF4.1's UfoMother301 and its part classes (edf41mother.cpp)
     float edf41MotherPlace=0.0f;    // development only: the mothership held this many m in front of the camera each frame (0 = its route), to see it
