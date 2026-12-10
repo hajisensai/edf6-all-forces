@@ -44,6 +44,7 @@
 #include "runeblade_beacon.h"    // the ether barrage's light
 #include "config.h"
 #include "smokecap.h"            // SmokeProbeCapture's pictures and hide steps
+#include "hud.h"                 // CameraRay (the capture's shots straight ahead of the camera)
 #include "map.h"                 // MapHoldsKeys (the smoke probe's key)
 #include "edf/input_source.h"
 #include "edf/patch.h"
@@ -70,7 +71,8 @@ constexpr unsigned kMissileMotionCall=0x26AB6E,kMissileMotion=0x235540;
 constexpr std::size_t kMissileOwn=0x13D0,kMissileInherited=0x13E0;
 const unsigned char kMissileMotionCode[]={0x48,0x8D,0x55,0x97,0x48,0x8B,0xCF,0xE8,0xCD,0xA9,0xFC,0xFF};
 const unsigned char kUpdateSig[]={0x48,0x89,0x5C,0x24,0x18,0x48,0x89,0x74,0x24,0x20,0x57,0x48,0x81,0xEC,0xE0,0x00,0x00,0x00};
-// 0x287F4A: mov rdx,rsi; mov rcx,rdi (the core, +0x140); call 0x235D50 (the core's step).
+// 0x287F4A: mov rdx,rsi; mov rcx,rdi (the core, +0x140); call 0x235D50 (the core's step). Checked at install, before
+// trail_shrink.cpp redirects that call (module_table.h: barrage installs first), so its rel32 is still the stock one.
 const unsigned char kCoreStepSig[]={0x48,0x8B,0xD6,0x48,0x8B,0xCF,0xE8,0xFB,0xDD,0xFA,0xFF};
 const unsigned char kBirthHitSig[]={0xF3,0x0F,0x10,0x83,0x34,0x0A,0x00,0x00,0xF3,0x0F,0x59,0x83,0x30,0x0A,0x00,0x00};
 constexpr std::size_t kCore=0x140;
@@ -428,37 +430,51 @@ void ProbeKey() noexcept {
 }
 
 // The capture's own shots (SmokeProbe with SmokeProbeCapture, src/smokecap.cpp ShotDue): the stock round the user saw,
-// RM034A's opening artillery: the stock DemoIndirectFireE50 (jet_bay.cpp StockStrike) made on the ground 170 m ahead of
-// a player who does not move (tests/autopilot/smokecap_run.py: nobody touches the game), as the mission's
-// PointAirStrike makes it there: its own wait, sky start, speed, gravity, size and flame (its SGO's IFC), so the fall,
-// the impact and the flame and smoke after it are the mission's, on the screen.
+// RM034A's opening artillery: the stock DemoIndirectFireE50 (jet_bay.cpp StockStrike) made on the ground straight ahead
+// of the camera of a player who does not move (tests/autopilot/smokecap_run.py: nobody touches the game), as the
+// mission's PointAirStrike makes it: its own wait, sky start, speed, gravity, size and flame (its SGO's IFC), so the
+// fall, the impact and the flame and smoke after it are the mission's. The round comes down from a sky point hundreds
+// of m off the point it is made on (0x2B43A0: the IFC's angles, not the object's matrix), so the first shot goes
+// kFirstShot m ahead and the later ones, its start offset learnt (smokecap::SkyOffset), at the nearest distance from
+// kShotNear to kShotFar whose whole flight is on the screen (smokecap::ShotFits).
+constexpr float kFirstShot=500.0f,kShotNear=400.0f,kShotFar=2400.0f,kShotStep=50.0f;
 void ProbeAuto() noexcept {
     if(!Cfg().smokeProbe || !Cfg().smokeProbeCapture)return;
     const unsigned char* me=PlayerHuman();
-    float aim[3]{};
-    bool ok=false;
-    __try {
-        if(me && !me[kDead]) {
-            const float* pos=reinterpret_cast<const float*>(me+kPosition);
-            const float* fwd=reinterpret_cast<const float*>(me+kMatrix+0x20);
-            float fx=fwd[0],fz=fwd[2];
-            const float len=std::hypot(fx,fz);
-            if(!(len>1e-3f)){fx=0.0f;fz=1.0f;} else {fx/=len;fz/=len;}
-            aim[0]=pos[0]+fx*170.0f;aim[2]=pos[2]+fz*170.0f;aim[1]=Top(aim[0],aim[2],pos[1]);
-            ok=true;
-        }
-    } __except(EXCEPTION_EXECUTE_HANDLER){ok=false;}
-    if(!ok)return;   // no live player yet (the mission still starting) or now: no shot, not counted
+    bool alive=false;
+    __try { alive=me && !me[kDead]; } __except(EXCEPTION_EXECUTE_HANDLER){alive=false;}
+    float eye[3],dir[3];
+    if(!alive || !CameraRay(eye,dir))return;   // no live player or no view yet (the mission still starting): no shot
+    float fx=dir[0],fz=dir[2];
+    const float len=std::hypot(fx,fz);
+    if(!(len>1e-3f))return;                     // the camera straight up or down: no forward on the ground
+    fx/=len;fz/=len;
     // The first shot 5 s after this player is first seen: the mission's start (its fade, the camera coming round) over.
     static const unsigned char* shooter=nullptr;
     static ULONGLONG shooterSince=0;
     if(me!=shooter){shooter=me;shooterSince=GameFrame();}
     if(GameFrame()-shooterSince<300 || !smokecap::ShotDue())return;
+    const auto at=[&](float d,float* p) noexcept { p[0]=eye[0]+fx*d;p[2]=eye[2]+fz*d;p[1]=Top(p[0],p[2],eye[1]); };
+    float aim[3],offset[3];
+    float d=kFirstShot;
+    const bool known=smokecap::SkyOffset(offset);
+    bool fits=false;
+    if(known) {
+        for(float t=kShotNear;t<=kShotFar && !fits;t+=kShotStep){at(t,aim);fits=smokecap::ShotFits(aim,offset);if(fits)d=t;}
+        if(!fits)Log("SMOKECAP no distance from %.0f to %.0f m ahead keeps the stock round's flight (start offset %.0f %.0f %.0f) on "
+                     "the screen: made %.0f m ahead",static_cast<double>(kShotNear),static_cast<double>(kShotFar),
+                     static_cast<double>(offset[0]),static_cast<double>(offset[1]),static_cast<double>(offset[2]),
+                     static_cast<double>(kFirstShot));
+    }
+    at(d,aim);
     const bool fired=StockStrike(aim);
-    smokecap::Fired(fired,nullptr);
-    Log("SMOKECAP shot: stock DemoIndirectFireE50 %s on the ground at (%.0f %.0f %.0f), game frame %llu",
-             fired ? "made" : "NOT made (not preloaded this mission or not a DemoIndirectFire)",static_cast<double>(aim[0]),
-             static_cast<double>(aim[1]),static_cast<double>(aim[2]),static_cast<unsigned long long>(GameFrame()));
+    smokecap::Fired(fired,nullptr,aim);
+    Log("SMOKECAP shot: stock DemoIndirectFireE50 %s on the ground at (%.0f %.0f %.0f), %.0f m ahead of the eye (%.0f %.0f %.0f)%s, "
+        "game frame %llu",fired ? "made" : "NOT made (not preloaded this mission or not a DemoIndirectFire)",
+        static_cast<double>(aim[0]),static_cast<double>(aim[1]),static_cast<double>(aim[2]),static_cast<double>(d),
+        static_cast<double>(eye[0]),static_cast<double>(eye[1]),static_cast<double>(eye[2]),
+        !known ? " (its sky start not known yet)" : fits ? " (its whole flight on the screen)" : "",
+        static_cast<unsigned long long>(GameFrame()));
 }
 
 // The probe's hide switch (ini SmokeProbeHide, hot-reloaded, bits): what RocketBullet01's draw (drawable vtable

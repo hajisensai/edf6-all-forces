@@ -30,9 +30,14 @@ bool RoundImpact(const float* pos,const float* vel,const float* drop,int frames,
 void LauncherFrame(unsigned char* vehicle) noexcept;
 // trail_shrink.cpp: a dead round's flame (RocketBullet01 / _LowLight, MissileBullet01 / 02, GrenadeBullet01 /
 // _MapNoDamage) shrinks from its tail TrailShrinkScale times slower than stock (trail_shrink.h). InstallTrailShrink
-// chains the six updates; ResetTrailShrink at each mission.
+// chains the six updates and redirects RocketBullet01's core step call; ResetTrailShrink at each mission.
 bool InstallTrailShrink() noexcept;
 void ResetTrailShrink() noexcept;
+// SmokeProbe (smokecap.cpp): RocketWatch follows one RocketBullet01 (null: none) -- which way into its update saw it
+// (the vtable's slot 5, the core step call 0x287F50), alive and dead, and whether its death bit was set inside the core
+// step; RocketWatchSay logs that as a TRAILSHRINK watch line, `when` naming the moment.
+void RocketWatch(const void* round) noexcept;
+void RocketWatchSay(const char* when) noexcept;
 // andryusha.cpp: the Andryusha's incendiary cluster rockets (docs/andryusha-re.md, src/andryusha.h). InstallAndryusha wraps
 // GrenadeBullet01's update (chained with EDF6AutoTurret's); AndryushaTick (SharedFrameTick) runs the airburst fuses' ground
 // probes and splits the carriers that burst into bomblets (AndryushaBomblet); AndryushaSeat (LauncherFrame, the player

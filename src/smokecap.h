@@ -24,8 +24,14 @@ bool ShotDue() noexcept;
 // The shot ShotDue asked for: `fired` whether the round was made, leaving from `from`. Only the round whose first smoke
 // strip starts there is taken for the pictures, no other round on the field. `from` null: a round whose start is its
 // own (the stock DemoIndirectFireE50's sky point, after its wait): the first round whose smoke starts within
-// kClaimAnywhere Presents of the shot is taken, wherever it is.
-void Fired(bool fired,const float* from) noexcept;
+// kClaimAnywhere game frames of the shot is taken, wherever it is; `aim` (may be null) the point it was made on, its
+// start less that kept for SkyOffset.
+void Fired(bool fired,const float* from,const float* aim) noexcept;
+// The stock round's sky start less the point it was made on, learnt from the first shot claimed; false: none yet.
+bool SkyOffset(float* out) noexcept;
+// Whether a round made at `aim` and starting at aim + `offset` (null: `aim` alone) flies inside the last view's screen,
+// a margin clear around it (the straight line between its ends sampled); false with no view or screen size yet.
+bool ShotFits(const float* aim,const float* offset) noexcept;
 // The SmokeProbeHide bits in force: the probe's own step while it captures, else `configured`.
 int Hide(int configured) noexcept;
 // The TrailShrinkScale in force (trail_shrink.cpp): the probe's own step while it captures, else `configured`.

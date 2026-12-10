@@ -11,6 +11,7 @@
 #include "smokecap.h"
 #include "config.h"
 #include "hud.h"
+#include "launchers.h"   // RocketWatch / RocketWatchSay (trail_shrink.cpp)
 #include "plugin_log.h"
 #include "scene.h"
 #include "sight.h"
@@ -45,13 +46,17 @@ constexpr int kRockets=48,kHist=12,kPts=64;
 constexpr std::size_t kVertexBytes=0x30;
 constexpr int kMinOnScreen=8;          // points of the strip inside the screen for a round to be picked
 constexpr float kMinSpan=80.0f;        // and their extent in pixels
-constexpr unsigned kClaim=120;         // Presents after a shot in which its round's first smoke submit is looked for
+// The shot's windows count game frames (GameFrame, 60 a second), not Presents: the rounds live by the game's frames,
+// and the Presents run 2.5 times as fast and unevenly (the 2026-12-10 21:30 capture gave up on rounds still in flight).
+constexpr unsigned long long kClaim=45;   // after a shot from a known start: its round's first smoke submit looked for
 // The same for a shot with no start known (Fired with no `from`: the stock DemoIndirectFireE50, jet_bay.cpp StockStrike):
-// its own wait (180 game frames, its SGO's IFC #15) and its fall from the sky point first; its round is the first
-// RocketBullet01 whose smoke starts in that time, anywhere (the empty test range fires no other).
-constexpr unsigned kClaimAnywhere=600;
+// its own wait (180 game frames, its SGO's IFC #15) first; its round is the first RocketBullet01 whose smoke starts in
+// that time, anywhere (the empty test range fires no other). The 21:30 capture's rounds started about 180 frames after
+// the shot and died 320 to 380 frames after it.
+constexpr unsigned long long kClaimAnywhere=600;
 constexpr float kClaimReach=30.0f;     // m from the shot's start a point of that strip lies within
-constexpr unsigned kShotWait=900;      // Presents a shot whose round was neither taken nor seen to die is waited for
+constexpr unsigned long long kShotWait=1200;   // game frames a shot whose round was neither taken nor seen to die is waited for
+constexpr float kFitMargin=0.08f;      // of the screen's width / height kept clear around a shot's flight (ShotFits)
 constexpr int kMaxShots=4;             // shots a hide step fires before it is given up
 
 struct Hist {
@@ -102,11 +107,14 @@ std::atomic<int> pictures{0};
 wchar_t outDir[MAX_PATH]={};
 std::FILE* meta=nullptr;
 bool submitLogged=false,presentLogged=false,refusedLogged=false;
-// The probe's own shot (barrage.cpp ProbeAuto: ShotDue, Fired): its Present, where it leaves from, its round found.
-unsigned shotPresent=0;
-float shotFrom[3]={};
-bool shotOpen=false,shotClaimed=false,shotAnywhere=false;
+// The probe's own shot (barrage.cpp ProbeAuto: ShotDue, Fired): its game frame, where it leaves from / was made, its round found.
+unsigned long long shotFrame=0,switchFrame=0;   // GameFrame at the shot and at the step's switch
+float shotFrom[3]={},shotAim[3]={};
+bool shotOpen=false,shotClaimed=false,shotAnywhere=false,shotAimed=false;
 int shots=0;
+// The stock round's sky start less the point it was made on (learnt from the first one claimed, SkyOffset).
+float skyOffset[3]={};
+bool skyKnown=false;
 
 // --- The writer thread ---
 struct Item {
@@ -290,7 +298,7 @@ void StartRun() noexcept {
     std::fprintf(meta,"# shot <file> step <S> hide <H> scale <TrailShrinkScale> rel <Presents from the first dead one> present <P> gameframe <at the Present> "
                       "subframe <the strip's submit frame> fresh <submitted for this Present> dead <0|1> verts <n> cropx <picture x in the frame> cropy <y> screen <frame w> <h> "
                       "pts <x,y,alpha;... the smoke vertices in array order, nan off the screen / behind the eye>\n");
-    step=0;switchAt=presents;state=State::armed;
+    step=0;switchAt=presents;switchFrame=GameFrame();state=State::armed;
     hideOverride.store(kSteps[0].hide,std::memory_order_release);
     scaleOverride.store(kSteps[0].scale,std::memory_order_release);
     Log("SMOKECAP capturing into %ls: %d steps (SmokeProbeHide / TrailShrinkScale 0/1, 0/4, 4/1, 4/4); step 0 now",outDir,kStepCount);
@@ -425,6 +433,7 @@ void NextStep() noexcept {
     hideOverride.store(kSteps[step].hide,std::memory_order_release);
     scaleOverride.store(kSteps[step].scale,std::memory_order_release);
     switchAt=presents;
+    switchFrame=GameFrame();
     state=State::armed;
     Log("SMOKECAP step %d (SmokeProbeHide %d, TrailShrinkScale %d) now",step,kSteps[step].hide,kSteps[step].scale);
 }
@@ -526,7 +535,7 @@ void StripLocked(const unsigned char* b,const Sample& sample,unsigned long long 
     Rocket* r=RocketOf(b,dead);
     if(!r)return;
     const unsigned at=presents+1;
-    if(r->head<0 && shotOpen && !shotClaimed && at<=shotPresent+(shotAnywhere ? kClaimAnywhere : kClaim)) {   // its first submit: the shot's round?
+    if(r->head<0 && shotOpen && !shotClaimed && GameFrame()<=shotFrame+(shotAnywhere ? kClaimAnywhere : kClaim)) {   // its first submit: the shot's round?
         float nearest=1e9f;
         for(int i=0;i<sample.n && !shotAnywhere;++i) {
             const float dx=sample.p[i][0]-shotFrom[0],dy=sample.p[i][1]-shotFrom[1],dz=sample.p[i][2]-shotFrom[2];
@@ -534,13 +543,23 @@ void StripLocked(const unsigned char* b,const Sample& sample,unsigned long long 
         }
         if(shotAnywhere && sample.n>0) {
             r->probe=true;shotClaimed=true;
-            Log("SMOKECAP shot %d's round is %p (first smoke submit %u Presents after the shot, at (%.0f %.0f %.0f): its own start)",
-                shots,static_cast<const void*>(b),at-shotPresent,static_cast<double>(sample.p[0][0]),
+            Log("SMOKECAP shot %d's round is %p (first smoke submit %llu game frames after the shot, at (%.0f %.0f %.0f): its own start)",
+                shots,static_cast<const void*>(b),GameFrame()-shotFrame,static_cast<double>(sample.p[0][0]),
                 static_cast<double>(sample.p[0][1]),static_cast<double>(sample.p[0][2]));
+            if(shotAimed) {
+                for(int k=0;k<3;++k)skyOffset[k]=sample.p[0][k]-shotAim[k];
+                skyKnown=true;
+                Log("SMOKECAP the stock round starts (%.0f %.0f %.0f) m from where it was made: the next shots placed to keep that flight on the screen",
+                    static_cast<double>(skyOffset[0]),static_cast<double>(skyOffset[1]),static_cast<double>(skyOffset[2]));
+            }
+            RocketWatch(b);
+            RocketWatchSay("claimed");
         } else if(!shotAnywhere && nearest<=kClaimReach) {
             r->probe=true;shotClaimed=true;
-            Log("SMOKECAP shot %d's round is %p (first smoke submit %u Presents after the shot, %.1f m from its start)",shots,
-                static_cast<const void*>(b),at-shotPresent,static_cast<double>(nearest));
+            Log("SMOKECAP shot %d's round is %p (first smoke submit %llu game frames after the shot, %.1f m from its start)",shots,
+                static_cast<const void*>(b),GameFrame()-shotFrame,static_cast<double>(nearest));
+            RocketWatch(b);
+            RocketWatchSay("claimed");
         }
     }
     const bool firstDead=dead && !r->dead;
@@ -553,6 +572,7 @@ void StripLocked(const unsigned char* b,const Sample& sample,unsigned long long 
     h.present=at;h.frame=GameFrame();h.total=n;h.dead=dead;
     std::memcpy(h.p,sample.p,sizeof(h.p));
     h.n=sample.n;
+    if(firstDead && r->probe)RocketWatchSay("first drawn dead");
     if(!firstDead || !r->probe || state!=State::armed)return;
     shotOpen=false;   // this shot is settled, taken or not: the next one may go
     if(at<switchAt+kSettle){Log("SMOKECAP round %p died %u Presents after the switch: not taken",static_cast<const void*>(b),at-switchAt);return;}
@@ -597,16 +617,17 @@ bool ShotDue() noexcept {
     AcquireSRWLockExclusive(&capLock);
     bool due=false;
     if(state==State::armed && presents>=switchAt+kSettle) {
-        if(shotOpen && presents>shotPresent+kShotWait) {
-            Log("SMOKECAP shot %d: its round %s in %u Presents: given up",shots,shotClaimed ? "did not die" : "was never seen",kShotWait);
+        if(shotOpen && GameFrame()>shotFrame+kShotWait) {
+            Log("SMOKECAP shot %d: its round %s in %llu game frames: given up",shots,shotClaimed ? "did not die" : "was never seen",kShotWait);
+            if(shotClaimed)RocketWatchSay("given up");
             shotOpen=false;
         }
         // The earlier shots' rounds gone first (no submit for kRecent Presents): their smoke is not in this step's pictures.
         bool lingers=false;
         for(const Rocket& r:rockets)lingers=lingers || (r.b && r.probe && r.seen+kRecent>=presents);
-        if(lingers && presents<=switchAt+kShotWait)due=false;
+        if(lingers && GameFrame()<=switchFrame+kShotWait)due=false;
         else if(!shotOpen) {
-            if(lingers)Log("SMOKECAP an earlier probe round still draws %u Presents after the switch: shot anyway",presents-switchAt);
+            if(lingers)Log("SMOKECAP an earlier probe round still draws %llu game frames after the switch: shot anyway",GameFrame()-switchFrame);
             if(shots>=kMaxShots)NextStep();
             else due=true;
         }
@@ -615,12 +636,40 @@ bool ShotDue() noexcept {
     return due;
 }
 
-void Fired(bool fired,const float* from) noexcept {
+void Fired(bool fired,const float* from,const float* aim) noexcept {
     AcquireSRWLockExclusive(&capLock);
     ++shots;
-    shotPresent=presents;shotOpen=fired;shotClaimed=false;shotAnywhere=fired && !from;
+    shotFrame=GameFrame();shotOpen=fired;shotClaimed=false;shotAnywhere=fired && !from;
+    shotAimed=fired && aim;
     if(fired && from)std::memcpy(shotFrom,from,sizeof(shotFrom));
+    if(shotAimed)std::memcpy(shotAim,aim,sizeof(shotAim));
     ReleaseSRWLockExclusive(&capLock);
+}
+
+bool SkyOffset(float* out) noexcept {
+    AcquireSRWLockExclusive(&capLock);
+    const bool known=skyKnown;
+    if(known)std::memcpy(out,skyOffset,sizeof(skyOffset));
+    ReleaseSRWLockExclusive(&capLock);
+    return known;
+}
+
+bool ShotFits(const float* aim,const float* offset) noexcept {
+    float vp[16];
+    AcquireSRWLockExclusive(&capLock);
+    const float w=static_cast<float>(screenW),h=static_cast<float>(screenH);
+    ReleaseSRWLockExclusive(&capLock);
+    if(!(w>0.0f && h>0.0f) || !LastViewProj(vp))return false;
+    const float mx=w*kFitMargin,my=h*kFitMargin;
+    constexpr int kAlong=8;   // the flight's straight line sampled: its ends and the points between
+    for(int i=0;i<=(offset ? kAlong : 0);++i) {
+        const float t=static_cast<float>(i)/static_cast<float>(kAlong);
+        float p[3]={aim[0],aim[1],aim[2]};
+        if(offset)for(int k=0;k<3;++k)p[k]+=offset[k]*t;
+        float sx,sy;
+        if(!sight::ToScreen(vp,p,1.0f,w,h,&sx,&sy) || sx<mx || sy<my || sx>w-mx || sy>h-my)return false;
+    }
+    return true;
 }
 
 int ShrinkScale(int configured) noexcept {
