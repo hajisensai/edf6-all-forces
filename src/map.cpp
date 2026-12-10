@@ -1061,8 +1061,8 @@ bool InstallMap() noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
-void ResetMap() noexcept {
-    Close("a new mission");
+void ResetMapFor(const char* why) noexcept {
+    Close(why);
     ResetMapCommands();
     game.human=ObjRef{};game.count=0;game.dots=0;
     for(auto& c:cells)c=Cell{};
@@ -1071,6 +1071,23 @@ void ResetMap() noexcept {
     cameraSession.Reset();   // the camera hook drops its old matrix on its own thread, before restoring it
     pose=Pose{};inputOwner=ObjRef{};readoutAt=0;pauseClose.Reset();
     ReleaseSRWLockExclusive(&lock);
+}
+
+void ResetMap() noexcept { ResetMapFor("a new mission"); }
+
+// The scene's end (mission.cpp ReleaseGroupHook, group 2: clear, withdraw, failure, back to the title). Every view that
+// holds the player's keys (MapHoldsKeys: the map, the TV, the camera, combined arms' deployment) is the mission's and is
+// only ever let go by its own mission frames or the next MissionStart; between the two the HQ / room run with no mission
+// frame, and their key readers (armory.cpp, room_ui.cpp, EDF6AutoTurret through InputHeldV1) give way to a hold no one
+// can let go any more (2026-12-10: the map open at the clear, 整备 and the stock HQ got no key). So the holds end with
+// the scene, all of them, here.
+void MapSceneOver() noexcept {
+    const bool held=MapHoldsKeys();
+    ResetMapFor("the scene's end");
+    ResetTv();
+    ResetCamcorder();
+    ResetCombinedArms();
+    if(held)Log("MAP the scene's end: the mission's key holds let go");
 }
 
 bool PlayerMap(MapReadout* out) noexcept {
