@@ -1,9 +1,9 @@
 """One command for the smoke strip capture (src/smokecap.cpp): mounts All Forces (an isolated profile has no Mods of its
 own: tools/allforces_launch.py), puts this build's EDF6VehicleCrew.dll in for the run, enters a range row with nothing
 to fight (default range:1, the jet duel preset: the plain M045, a few parked empty fighters, no enemy, no target) in the
-background (tests/autopilot/drive.py run), and lets the plugin do the rest: with SmokeProbe and SmokeProbeCapture it fires
-its own barrage round (EDF6VC_BARRAGE_ROUND.SGO, the stock DEMOINDIRECTFIREE50 round) across the view of the player, who
-does not move, for each step of SmokeProbeHide / TrailShrinkScale (0/1, 0/4, 4/1, 4/4: the stock flame against the
+background (tests/autopilot/drive.py run), and lets the plugin do the rest: with SmokeProbe and SmokeProbeCapture it makes
+the stock DEMOINDIRECTFIREE50 (RM034A's opening artillery, its own SGO's wait, sky start, speed, gravity and flame) on the
+ground 170 m ahead of the player, who does not move, for each step of SmokeProbeHide / TrailShrinkScale (0/1, 0/4, 4/1, 4/4: the stock flame against the
 stretched one, with the smoke drawn and hidden) in turn, and takes the pictures around each of those rounds' death only
 (no other round on the field). Once it logs SMOKECAP all pictures written (every step done and every picture on the
 disk: quitting at "all steps done" lost the pictures still queued) the game is quit its own way, everything put back,

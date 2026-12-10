@@ -12,6 +12,7 @@
 #include "edf/patch.h"
 #include <Windows.h>
 #include <atomic>
+#include <cstring>
 
 namespace crew {
 namespace {
@@ -44,19 +45,57 @@ using UpdateFn=void(__fastcall*)(void*,void*,void*,void*);
 void* next[kClassCount]{};
 bool hooked[kClassCount]{};
 SRWLOCK lock=SRWLOCK_INIT;
-ts::Stretched<512> stretched;   // far more rounds than ever die within one flame's life
-std::atomic<bool> faultSaid{false},refusedSaid{false};
+constexpr std::size_t kHeld=512;
+ts::Stretched<kHeld> stretched;   // far more rounds than ever die within one flame's life
+std::atomic<bool> faultSaid{false},refusedSaid{false},fullSaid{false};
 
 std::uint64_t Live(const unsigned char* strip) noexcept { return *reinterpret_cast<const std::uint64_t*>(strip+ts::kCount); }
+
+// The probe's line (SmokeProbe on): each stretched round's flame and smoke as they were at its death, so a capture (or a
+// mission played with the probe on) shows which rounds were stretched and what their flame then held.
+void Ring(const unsigned char* strip,std::uint64_t* count,int* lo,int* hi) noexcept {
+    const unsigned char* ring;
+    std::uint64_t capacity,head;
+    std::memcpy(&ring,strip+ts::kRing,sizeof ring);
+    std::memcpy(&capacity,strip+ts::kCapacity,sizeof capacity);
+    std::memcpy(count,strip+ts::kCount,sizeof *count);
+    std::memcpy(&head,strip+ts::kHead,sizeof head);
+    *lo=0;*hi=0;
+    if(!ring || capacity==0 || capacity>ts::kMostNodes || *count>capacity || head>=capacity)return;
+    for(std::uint64_t i=0;i<*count;++i) {
+        int life;
+        std::memcpy(&life,ring+((head+i)%capacity)*ts::kNodeBytes+ts::kLife,sizeof life);
+        if(i==0 || life<*lo)*lo=life;
+        if(i==0 || life>*hi)*hi=life;
+    }
+}
+void Said(const unsigned char* round,const Class& c,int scale,std::size_t held) noexcept {
+    std::uint64_t flame=0,smoke=0;
+    int flameLo,flameHi,smokeLo=0,smokeHi=0;
+    Ring(round+c.flame,&flame,&flameLo,&flameHi);
+    if(c.smoke)Ring(round+c.smoke,&smoke,&smokeLo,&smokeHi);
+    Log("TRAILSHRINK %s %p dead: flame %llu nodes (frames left %d..%d) stretched x%d; smoke %llu nodes (%d..%d) as is; %zu rounds held",
+        c.name,static_cast<const void*>(round),static_cast<unsigned long long>(flame),flameLo,flameHi,scale,
+        static_cast<unsigned long long>(smoke),smokeLo,smokeHi,held);
+}
 
 void Stretch(unsigned char* round,const Class& c) noexcept {
     const bool dead=(round[kDead]&1)!=0;
     const bool empty=Live(round+c.flame)==0 && (c.smoke==0 || Live(round+c.smoke)==0);
     AcquireSRWLockExclusive(&lock);
     const bool due=stretched.Due(reinterpret_cast<std::uintptr_t>(round),dead,empty);   // kept at scale 1 too
+    const std::size_t held=stretched.held;
     ReleaseSRWLockExclusive(&lock);
-    if(!due)return;
+    if(!due) {
+        // A dead round left stock because every entry is taken (rounds deleted by something other than their own update
+        // never cleared theirs): said once a mission.
+        if(dead && !empty && held==kHeld && !fullSaid.exchange(true))
+            Log("TRAILSHRINK %s %p dead: all %zu entries held, its flame left stock (logged once a mission)",c.name,
+                static_cast<void*>(round),kHeld);
+        return;
+    }
     const int scale=smokecap::ShrinkScale(Cfg().trailShrinkScale);
+    if(Cfg().smokeProbe)Said(round,c,scale,held);
     if(!ts::StretchStrip(round+c.flame,scale) && !refusedSaid.exchange(true))
         Log("TRAILSHRINK %s %p: its flame's ring is not a strip's (left stock; logged once)",c.name,static_cast<void*>(round));
 }
@@ -94,5 +133,6 @@ void ResetTrailShrink() noexcept {
     AcquireSRWLockExclusive(&lock);
     stretched.Reset();
     ReleaseSRWLockExclusive(&lock);
+    fullSaid.store(false);
 }
 }  // namespace crew

@@ -46,6 +46,10 @@ constexpr std::size_t kVertexBytes=0x30;
 constexpr int kMinOnScreen=8;          // points of the strip inside the screen for a round to be picked
 constexpr float kMinSpan=80.0f;        // and their extent in pixels
 constexpr unsigned kClaim=120;         // Presents after a shot in which its round's first smoke submit is looked for
+// The same for a shot with no start known (Fired with no `from`: the stock DemoIndirectFireE50, jet_bay.cpp StockStrike):
+// its own wait (180 game frames, its SGO's IFC #15) and its fall from the sky point first; its round is the first
+// RocketBullet01 whose smoke starts in that time, anywhere (the empty test range fires no other).
+constexpr unsigned kClaimAnywhere=600;
 constexpr float kClaimReach=30.0f;     // m from the shot's start a point of that strip lies within
 constexpr unsigned kShotWait=900;      // Presents a shot whose round was neither taken nor seen to die is waited for
 constexpr int kMaxShots=4;             // shots a hide step fires before it is given up
@@ -101,7 +105,7 @@ bool submitLogged=false,presentLogged=false,refusedLogged=false;
 // The probe's own shot (barrage.cpp ProbeAuto: ShotDue, Fired): its Present, where it leaves from, its round found.
 unsigned shotPresent=0;
 float shotFrom[3]={};
-bool shotOpen=false,shotClaimed=false;
+bool shotOpen=false,shotClaimed=false,shotAnywhere=false;
 int shots=0;
 
 // --- The writer thread ---
@@ -522,13 +526,18 @@ void StripLocked(const unsigned char* b,const Sample& sample,unsigned long long 
     Rocket* r=RocketOf(b,dead);
     if(!r)return;
     const unsigned at=presents+1;
-    if(r->head<0 && shotOpen && !shotClaimed && at<=shotPresent+kClaim) {   // its first submit: the shot's round?
+    if(r->head<0 && shotOpen && !shotClaimed && at<=shotPresent+(shotAnywhere ? kClaimAnywhere : kClaim)) {   // its first submit: the shot's round?
         float nearest=1e9f;
-        for(int i=0;i<sample.n;++i) {
+        for(int i=0;i<sample.n && !shotAnywhere;++i) {
             const float dx=sample.p[i][0]-shotFrom[0],dy=sample.p[i][1]-shotFrom[1],dz=sample.p[i][2]-shotFrom[2];
             nearest=std::fmin(nearest,std::sqrt(dx*dx+dy*dy+dz*dz));
         }
-        if(nearest<=kClaimReach) {
+        if(shotAnywhere && sample.n>0) {
+            r->probe=true;shotClaimed=true;
+            Log("SMOKECAP shot %d's round is %p (first smoke submit %u Presents after the shot, at (%.0f %.0f %.0f): its own start)",
+                shots,static_cast<const void*>(b),at-shotPresent,static_cast<double>(sample.p[0][0]),
+                static_cast<double>(sample.p[0][1]),static_cast<double>(sample.p[0][2]));
+        } else if(!shotAnywhere && nearest<=kClaimReach) {
             r->probe=true;shotClaimed=true;
             Log("SMOKECAP shot %d's round is %p (first smoke submit %u Presents after the shot, %.1f m from its start)",shots,
                 static_cast<const void*>(b),at-shotPresent,static_cast<double>(nearest));
@@ -609,8 +618,8 @@ bool ShotDue() noexcept {
 void Fired(bool fired,const float* from) noexcept {
     AcquireSRWLockExclusive(&capLock);
     ++shots;
-    shotPresent=presents;shotOpen=fired;shotClaimed=false;
-    if(fired)std::memcpy(shotFrom,from,sizeof(shotFrom));
+    shotPresent=presents;shotOpen=fired;shotClaimed=false;shotAnywhere=fired && !from;
+    if(fired && from)std::memcpy(shotFrom,from,sizeof(shotFrom));
     ReleaseSRWLockExclusive(&capLock);
 }
 

@@ -422,7 +422,7 @@
                                     // (at most 4 rounds at once)
     int smokeProbeKey=0;            // development: one barrage round (EDF6VC_BARRAGE_ROUND) fired at the ground 300 m ahead of the player (virtual-key code, 0: none)
     int smokeProbeHide=0;           // development: RocketBullet01 draw calls skipped, bits (src/barrage.cpp InstallProbeHide): 1 flame strip, 2 head sprite (Particle3_k.dds), 4 smoke strip, 8 point light (0: all drawn)
-    bool smokeProbeCapture=false;   // development (with SmokeProbe): fires its own barrage round across the view for SmokeProbeHide / TrailShrinkScale 0/1, 0/4, 4/1, 4/4 in turn and takes pictures
+    bool smokeProbeCapture=false;   // development (with SmokeProbe): makes the stock DemoIndirectFireE50 (RM034A's opening artillery) on the ground 170 m ahead for SmokeProbeHide / TrailShrinkScale 0/1, 0/4, 4/1, 4/4 in turn and takes pictures
                                     // around its death (src/smokecap.cpp) into the game's Captures/smokeprobe_<time>/ with meta.txt
                                     // (tests/autopilot/smokecap_run.py, smokecap_analyze.py); read at load
     bool edf41Mother=true;          // EDF4.1's UfoMother301 and its part classes (edf41mother.cpp)

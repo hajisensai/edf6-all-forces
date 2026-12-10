@@ -427,14 +427,15 @@ void ProbeKey() noexcept {
         static_cast<double>(aim[2]));
 }
 
-// The capture's own shots (SmokeProbe with SmokeProbeCapture, src/smokecap.cpp ShotDue): the same barrage round as the
-// key's, but across the view instead of along it, so the whole flight, the impact and the smoke after it are on the
-// screen of a player who does not move (tests/autopilot/smokecap_run.py: nobody touches the game): onto the ground 170 m
-// ahead of the player, from 80 m to the right of that and 60 m above it (the key's descent, about 37 degrees).
+// The capture's own shots (SmokeProbe with SmokeProbeCapture, src/smokecap.cpp ShotDue): the stock round the user saw,
+// RM034A's opening artillery: the stock DemoIndirectFireE50 (jet_bay.cpp StockStrike) made on the ground 170 m ahead of
+// a player who does not move (tests/autopilot/smokecap_run.py: nobody touches the game), as the mission's
+// PointAirStrike makes it there: its own wait, sky start, speed, gravity, size and flame (its SGO's IFC), so the fall,
+// the impact and the flame and smoke after it are the mission's, on the screen.
 void ProbeAuto() noexcept {
     if(!Cfg().smokeProbe || !Cfg().smokeProbeCapture)return;
     const unsigned char* me=PlayerHuman();
-    float from[3]{},aim[3]{};
+    float aim[3]{};
     bool ok=false;
     __try {
         if(me && !me[kDead]) {
@@ -444,7 +445,6 @@ void ProbeAuto() noexcept {
             const float len=std::hypot(fx,fz);
             if(!(len>1e-3f)){fx=0.0f;fz=1.0f;} else {fx/=len;fz/=len;}
             aim[0]=pos[0]+fx*170.0f;aim[2]=pos[2]+fz*170.0f;aim[1]=Top(aim[0],aim[2],pos[1]);
-            from[0]=aim[0]+fz*80.0f;from[2]=aim[2]-fx*80.0f;from[1]=aim[1]+60.0f;
             ok=true;
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){ok=false;}
@@ -454,12 +454,11 @@ void ProbeAuto() noexcept {
     static ULONGLONG shooterSince=0;
     if(me!=shooter){shooter=me;shooterSince=GameFrame();}
     if(GameFrame()-shooterSince<300 || !smokecap::ShotDue())return;
-    const bool fired=BarrageFire(me,from,aim,0.0f,6.0f,12.0f,1.0f,false);
-    smokecap::Fired(fired,from);
-    Log("SMOKECAP shot: barrage round %s from (%.0f %.0f %.0f) to the ground at (%.0f %.0f %.0f), game frame %llu",
-             fired ? "fired" : "NOT fired (its SGO not preloaded this mission or the IFC refused)",static_cast<double>(from[0]),
-             static_cast<double>(from[1]),static_cast<double>(from[2]),static_cast<double>(aim[0]),static_cast<double>(aim[1]),
-             static_cast<double>(aim[2]),static_cast<unsigned long long>(GameFrame()));
+    const bool fired=StockStrike(aim);
+    smokecap::Fired(fired,nullptr);
+    Log("SMOKECAP shot: stock DemoIndirectFireE50 %s on the ground at (%.0f %.0f %.0f), game frame %llu",
+             fired ? "made" : "NOT made (not preloaded this mission or not a DemoIndirectFire)",static_cast<double>(aim[0]),
+             static_cast<double>(aim[1]),static_cast<double>(aim[2]),static_cast<unsigned long long>(GameFrame()));
 }
 
 // The probe's hide switch (ini SmokeProbeHide, hot-reloaded, bits): what RocketBullet01's draw (drawable vtable
