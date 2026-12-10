@@ -3,8 +3,9 @@
 //    sampled to kPts points (position and alpha); its first dead submit, once the hide step has settled and the strip
 //    lies on the screen, picks it (one round a step).
 //  - Present (swap_flip.cpp SwapFlipProbePresent, render thread): while a round is followed, each back buffer copied into
-//    a staging texture; the last kPre held, the rest released. From the picked round's first dead Present on, kPost
-//    more (the first kDense each, then every kSparse-th), each read kLag Presents after its copy, cropped to the strip's
+//    a staging texture; the last kPre held, the rest released. From the picked round's first dead Present on, for
+//    kPostFrames game frames: every Present through its first kDenseFrames game frames, then the first Present of every
+//    kSparseFrames-th game frame; each read kLag Presents after its copy, cropped to the strip's
 //    box at its death and handed to the writer thread (WIC PNG), and one meta.txt line a picture: its Present, the game
 //    frame, the crop offset, the smoke points projected with the HUD's view-projection of that Present.
 // One lock for both sides (the submit and the Present need not run on one thread: both log their thread once).
@@ -35,9 +36,12 @@ struct Step { int hide,scale; };
 constexpr Step kSteps[]={{0,1},{0,4},{4,1},{4,4}};
 constexpr int kStepCount=static_cast<int>(sizeof(kSteps)/sizeof(kSteps[0]));
 constexpr float kCropMargin=160.0f;     // px kept around the strip's screen box at its death
-// Presents before the first dead one, and from it: 2 s, the flame at TrailShrinkScale 4 (about 20 frames stock) and the
-// smoke's end; after the first kDense of them every kSparse-th only (the writer keeps up, the curve keeps its shape).
-constexpr int kPre=5,kPost=120,kDense=30,kSparse=3;
+// Presents before the first dead one; from it, game frames (Presents run at ~160/s, game frames at 60/s): kPostFrames
+// (3 s) covers the flame at TrailShrinkScale 4 (about 40 frames stock, so 160) and most of the smoke. Every Present of
+// the first kDenseFrames game frames after the death (the frames the stock DemoIndirectFireE50 round used to vanish in),
+// then one a kSparseFrames-th game frame (the writer keeps up, the curve keeps its shape).
+constexpr int kPre=5;
+constexpr unsigned long long kPostFrames=180,kDenseFrames=10,kSparseFrames=3;
 constexpr int kPool=kPre+8;            // staging textures: the held ones and those waiting to be read
 constexpr unsigned kLag=2;             // Presents between a copy and its read
 constexpr unsigned kSettle=20;         // Presents after a hide switch before a death counts
@@ -97,6 +101,7 @@ SRWLOCK capLock=SRWLOCK_INIT;
 State state=State::off;
 int step=0;
 unsigned presents=0,switchAt=0,deathPresent=0;
+unsigned long long deathFrame=0,lastSparse=~0ULL;   // the round's first dead game frame; the sparse frame last taken
 int chosen=-1;
 UINT screenW=0,screenH=0;
 std::atomic<int> hideOverride{-1},scaleOverride{-1};
@@ -294,7 +299,7 @@ void StartRun() noexcept {
     std::swprintf(path,MAX_PATH,L"%ls\\meta.txt",outDir);
     if(_wfopen_s(&meta,path,L"w")!=0)meta=nullptr;
     if(!meta){Log("SMOKECAP %ls cannot be written: no pictures",path);state=State::done;return;}
-    std::fprintf(meta,"# smokecap: steps (SmokeProbeHide/TrailShrinkScale) 0/1 0/4 4/1 4/4, %d Presents before the first dead one and %d from it\n",kPre,kPost);
+    std::fprintf(meta,"# smokecap: steps (SmokeProbeHide/TrailShrinkScale) 0/1 0/4 4/1 4/4, %d Presents before the first dead one, then %llu game frames from it (every Present of the first %llu)\n",kPre,kPostFrames,kDenseFrames);
     std::fprintf(meta,"# shot <file> step <S> hide <H> scale <TrailShrinkScale> rel <Presents from the first dead one> present <P> gameframe <at the Present> "
                       "subframe <the strip's submit frame> fresh <submitted for this Present> dead <0|1> verts <n> cropx <picture x in the frame> cropy <y> screen <frame w> <h> "
                       "pts <x,y,alpha;... the smoke vertices in array order, nan off the screen / behind the eye>\n");
@@ -492,13 +497,16 @@ void PresentLocked(IDXGISwapChain* chain) noexcept {
             for(Slot& s:pool)if(s.held){s.held=false;s.pending=true;s.rel=static_cast<int>(s.present)-static_cast<int>(deathPresent);}
         }
         const int rel=static_cast<int>(presents-deathPresent);
-        if(rel<kDense || rel%kSparse==0) {
+        const unsigned long long now=GameFrame(),since=now>deathFrame ? now-deathFrame : 0;
+        bool take=since<=kDenseFrames;
+        if(!take && since%kSparseFrames==0 && since!=lastSparse){take=true;lastSparse=since;}
+        if(take) {
             if(Slot* s=FreeSlot(device,desc.Width,desc.Height,desc.Format)) {
                 Copy(ctx,source,*s);
                 s->pending=true;s->rel=rel;
             } else Log("SMOKECAP no free staging texture: rel %d lost",rel);
         }
-        if(presents-deathPresent+1>=static_cast<unsigned>(kPost)) {
+        if(since>=kPostFrames) {
             Drain(ctx,true);
             NextStep();
         }
@@ -588,7 +596,7 @@ void StripLocked(const unsigned char* b,const Sample& sample,unsigned long long 
     int held=0;
     for(const Slot& s:pool)held+=s.held ? 1 : 0;
     chosen=static_cast<int>(r-rockets);
-    deathPresent=at;
+    deathPresent=at;deathFrame=h.frame;lastSparse=~0ULL;
     state=State::post;
     Log("SMOKECAP step %d: round %p died at game frame %llu (Present %u), %d smoke points on the screen over %.0f px, %d held before it; "
         "pictures cropped to (%ld %ld)-(%ld %ld)",step,static_cast<const void*>(b),h.frame,at,inside,span,held,cropX0,cropY0,cropX1,cropY1);

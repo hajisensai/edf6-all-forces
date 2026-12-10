@@ -11,6 +11,21 @@
 //    hook on vtable 0x17A38E8 never once saw them dead (the 2026-12-10 21:30 capture: no TRAILSHRINK / SMOKEPROBE dead
 //    line, though the draw read +0xC34 bit 0 set): the code that ages them is 0x287E40, so the stretch sits in it.
 //    The slot-5 hooks stay on both vtables for SmokeProbe's count only (RocketWatch: which path saw the probe's round).
+//  - A DemoIndirectFire's rounds outlive it (DemoDone). A round's ctor (bullet base 0x22E9C0, at 0x22EB10) queues its
+//    InitParam's owner (+0x38/+0x40; the IFC's +0x40 InitParam, so the IFC's owner +0x78/+0x80 that 0x2B8390 sets) as its
+//    parent: 0x118ADF0(owner, round) -> 0x1193340 -> the manager's pending pairs +0x4A0, linked by 0x1195F20 (0x1195FF6)
+//    with 0x118AF20(owner, round): round+0x38 = owner, the round in the owner's children (+0x48, count +0x58). Delete
+//    0x118A1B0 deletes an object's children with it. A mission's DemoIndirectFire (ctor 0x5B55F0) owns its IFC itself,
+//    so its rounds are its children; its update (0x5B5C50) deletes it (0x5B5D7A) as soon as the IFC is done (0x2B7B90:
+//    no shot left, every round's +0xC34 bit 0 set), the frame its last round dies, and the round goes with it: no update
+//    after its death, drawn 3 more frames (the 2026-12-10 21:58 capture), its flame and smoke gone at once. The plugin's
+//    barrages (jet_bay.cpp ShellMake) own their IFC by the caller, so their rounds are the caller's children and age out
+//    through their own update (0x287E40 deletes a dead round once its rings are empty) for 36..106 frames. DemoDone, at
+//    the delete call 0x5B5D7A: each of the IFC's rounds (its list +0x460, nodes {next, prev, round, ctrl}) still in the
+//    DemoIndirectFire's children is detached from it with the engine's own unlink (0x118AEA0(parent, child): out of the
+//    children, +0x38 cleared), then the stock delete. The round then lives as a barrage's does (the manager's list holds
+//    it) and its update ages and deletes it. Every round class deletes itself that way: the player's rounds, whose owner
+//    lives all mission, never wait for a parent.
 #include "trail_shrink.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
@@ -20,6 +35,7 @@
 #include "edf/patch.h"
 #include "memory.h"
 #include "scene.h"
+#include "objref.h"
 #include <Windows.h>
 #include <atomic>
 #include <cstring>
@@ -60,7 +76,15 @@ constexpr unsigned kCoreStepCall=0x287F50,kCoreStep=0x235D50;
 constexpr unsigned char kCoreStepCode[]={0x48,0x8B,0xD6,0x48,0x8B,0xCF,0xE8,0xFB,0xDD,0xFA,0xFF,0x0F,0x10,0x83,0x90,0x0C,
     0x00,0x00};   // 0x287F4A..0x287F5B: mov rdx,rsi; mov rcx,rdi; call 0x235D50; movups xmm0,[rbx+0xC90]
 
+// DemoIndirectFire's update 0x5B5C50: 0x5B5D6E call 0x2B7B90 (its IFC +0x170 done); test al,al; je; mov rcx,rsi;
+// 0x5B5D7A call 0x118A1B0 (delete itself).
+constexpr unsigned kDemoDone=0x5B5D6E,kDemoDelete=0x5B5D7A,kDelete=0x118A1B0,kUnlink=0x118AEA0;
+constexpr unsigned char kDemoDoneCode[]={0xE8,0x1D,0x1E,0xD0,0xFF,0x84,0xC0,0x74,0x08,0x48,0x8B,0xCE,0xE8,0x31,0x44,0xBD,0x00};
+constexpr std::size_t kDemoIfc=0x170,kIfcRounds=0x460,kParent=0x38;
+
 using UpdateFn=void(__fastcall*)(void*,void*,void*,void*);
+using DeleteFn=void(__fastcall*)(void*);
+using UnlinkFn=bool(__fastcall*)(void*,void*);
 using CoreStepFn=void(__fastcall*)(void*,void*);
 void* next[kClassCount]{};
 bool hooked[kClassCount]{};
@@ -190,7 +214,32 @@ void __fastcall RocketCoreStep(void* core,void* ctx) {
     reinterpret_cast<CoreStepFn>(image+kCoreStep)(core,ctx);
     RocketAfterStep(round,deadBefore);
 }
-bool coreHooked=false;
+// The IFC's rounds still the DemoIndirectFire's children, detached; how many (-1: a fault, the rest left as they were).
+int LetGo(unsigned char* demo) noexcept {
+    int n=0;
+    __try {
+        unsigned char* const head=*reinterpret_cast<unsigned char**>(demo+kDemoIfc+kIfcRounds);
+        for(unsigned char* node=*reinterpret_cast<unsigned char**>(head);node!=head;node=*reinterpret_cast<unsigned char**>(node)) {
+            const auto ref=reinterpret_cast<void* const*>(node);
+            const ObjRef round{ref[2],ref[3]};
+            if(objref::Identity(round)!=objref::Life::present)continue;
+            auto* const r=static_cast<unsigned char*>(const_cast<void*>(round.obj));
+            if(*reinterpret_cast<unsigned char**>(r+kParent)!=demo)continue;
+            if(reinterpret_cast<UnlinkFn>(image+kUnlink)(demo,r))++n;
+        }
+    } __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
+    return n;
+}
+// The redirected delete at 0x5B5D7A (the DemoIndirectFire done): its rounds let go, then the stock delete. Not noexcept:
+// the delete's own exceptions go up as before.
+void __fastcall DemoDone(void* demo) {
+    const int n=LetGo(static_cast<unsigned char*>(demo));
+    if(n<0 && !faultSaid.exchange(true))Log("TRAILSHRINK DemoIndirectFire %p: a fault reading its rounds (deleted with it; logged once)",demo);
+    else if(n>0 && Cfg().smokeProbe)
+        Log("TRAILSHRINK DemoIndirectFire %p done (game frame %llu): %d of its rounds let go to age out on their own",demo,GameFrame(),n);
+    reinterpret_cast<DeleteFn>(image+kDelete)(demo);
+}
+bool coreHooked=false,demoHooked=false;
 void* const kHooks[]={reinterpret_cast<void*>(&UpdateHook<0>),reinterpret_cast<void*>(&UpdateHook<1>),
                       reinterpret_cast<void*>(&UpdateHook<2>),reinterpret_cast<void*>(&UpdateHook<3>),
                       reinterpret_cast<void*>(&UpdateHook<4>),reinterpret_cast<void*>(&UpdateHook<5>)};
@@ -201,6 +250,7 @@ bool InstallTrailShrink() noexcept {
     __try {
         if(!Matches(kAgeDrop,kAgeDropCode,sizeof(kAgeDropCode))){Log("HOOK trailshrink=0 (unexpected EDF.dll code: the strip's age step)");return false;}
         if(!Matches(kCoreStepCall-6,kCoreStepCode,sizeof(kCoreStepCode))){Log("HOOK trailshrink=0 (unexpected EDF.dll code: RocketBullet01's core step call)");return false;}
+        if(!Matches(kDemoDone,kDemoDoneCode,sizeof(kDemoDoneCode))){Log("HOOK trailshrink=0 (unexpected EDF.dll code: DemoIndirectFire's done delete)");return false;}
         int count=0;
         for(std::size_t i=0;i<kClassCount;++i){
             const auto slot=reinterpret_cast<void**>(image+kClasses[i].vtable)+kSlotUpdate;
@@ -211,10 +261,14 @@ bool InstallTrailShrink() noexcept {
         bool changed=false;
         coreHooked=RedirectCall(image+kCoreStepCall,image+kCoreStep,reinterpret_cast<void*>(&RocketCoreStep),changed) || changed;
         count+=coreHooked;
+        changed=false;
+        demoHooked=RedirectCall(image+kDemoDelete,image+kDelete,reinterpret_cast<void*>(&DemoDone),changed) || changed;
+        count+=demoHooked;
         Log("HOOK trailshrink=%d/%u (a dead round's flame shrinks from its tail TrailShrinkScale=%d times slower; the six "
-            "updates chained, RocketBullet01's stretch at its core step EDF.dll+0x%X: %d)",count,
-            static_cast<unsigned>(kClassCount+1),Cfg().trailShrinkScale,kCoreStepCall,coreHooked ? 1 : 0);
-        return count==static_cast<int>(kClassCount+1);
+            "updates chained, RocketBullet01's stretch at its core step EDF.dll+0x%X: %d; a DemoIndirectFire's rounds "
+            "outlive it, EDF.dll+0x%X: %d)",count,static_cast<unsigned>(kClassCount+2),Cfg().trailShrinkScale,kCoreStepCall,
+            coreHooked ? 1 : 0,kDemoDelete,demoHooked ? 1 : 0);
+        return count==static_cast<int>(kClassCount+2);
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
