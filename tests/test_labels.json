@@ -4032,6 +4032,13 @@
    ],
    "scripts": []
   },
+  "flame_fade": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "flight_plan": {
    "labels": [
     "plugin-air",

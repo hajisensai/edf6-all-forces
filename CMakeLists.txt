@@ -133,6 +133,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/barrage.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/runeblade_beacon.cpp)
 # The Andryusha's incendiary cluster rockets (src/andryusha.cpp, src/andryusha.h; docs/andryusha-re.md).
 target_sources(EDF6VehicleCrew PRIVATE src/andryusha.cpp)
+# A dead round's flame fades as one (src/flame_fade.cpp, src/flame_fade.h).
+target_sources(EDF6VehicleCrew PRIVATE src/flame_fade.cpp)
 # The sorties: one pass at the mark, then away (src/jet_sortie.cpp, src/heli.cpp HeliSortie, src/sortie_plan.h).
 target_sources(EDF6VehicleCrew PRIVATE src/jet_sortie.cpp)
 # A registered jet's engine lever online (src/jet_lever_net.cpp; the wire src/jet_lever_protocol.h, tests/jet_lever_net_test.cpp).
@@ -3071,6 +3073,12 @@ target_compile_options(gpufx_glow_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks gpufx_glow_test)
 add_test(NAME gpufx_glow COMMAND gpufx_glow_test)
 set_tests_properties(gpufx_glow PROPERTIES TIMEOUT 60)
+add_executable(flame_fade_test EXCLUDE_FROM_ALL tests/flame_fade_test.cpp)
+target_include_directories(flame_fade_test PRIVATE src)
+target_compile_options(flame_fade_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks flame_fade_test)
+add_test(NAME flame_fade COMMAND flame_fade_test)
+set_tests_properties(flame_fade PROPERTIES TIMEOUT 60)
 add_executable(gpufx_gpu_test EXCLUDE_FROM_ALL tests/gpufx_gpu_test.cpp src/gpufx/gpufx_gpu.cpp)
 target_include_directories(gpufx_gpu_test PRIVATE src)
 target_link_libraries(gpufx_gpu_test PRIVATE d3d11)

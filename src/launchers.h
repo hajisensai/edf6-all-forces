@@ -34,6 +34,10 @@ void LauncherFrame(unsigned char* vehicle) noexcept;
 // on seat 0 of a lofted launcher whose weapon is `weapon`) turns the fuse on VehicleSecondarySwitchKey / -Button and
 // returns it (andryusha::Fuse: 0 not the Andryusha's weapon, 1 impact, 2 airburst).
 bool InstallAndryusha() noexcept;
+// flame_fade.cpp: a dead round's flame (RocketBullet01 / _LowLight, MissileBullet01 / 02) fades as one over 0.6 s instead
+// of shrinking from its tail (flame_fade.h). InstallFlameFade chains the four updates; ResetFlameFade at each mission.
+bool InstallFlameFade() noexcept;
+void ResetFlameFade() noexcept;
 void AndryushaTick() noexcept;
 int AndryushaSeat(const unsigned char* vehicle,const unsigned char* seat,unsigned char* weapon) noexcept;
 // Each vehicle's frame (crew.cpp, after LauncherFrame): an Andryusha's fuse sent to its copies by the machine that speaks
