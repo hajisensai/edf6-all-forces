@@ -227,18 +227,48 @@ class DestructData(unittest.TestCase):
         self.assertEqual(self.d['pieces'][0]['gaps'], [])
         self.assertTrue(any('MAD is missing' in n for n in self.rep.notes))
         files = dict(self.files, **{f'{NAME}.MAD': b'mad'})
-        lists = [[0.05, 0.5], [0.0, 0.1, math.inf]]
+        boxes = [[(1.0, 2.0, 3.0, 4.0), (-5.5, -6.5, 7.5, 8.5)],
+                 [(0.0, 0.0, 1.0, 1.0), (2.0, 2.0, 3.0, 3.0), dd.EMPTY_BOX]]
+        lists = [([0.05, 0.5], boxes[0]), ([0.0, 0.1, math.inf], boxes[1])]
         with mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
                 mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'tp_ground': lists}), \
                 mock.patch.object(dd, 'ground_fields', lambda mad, terrain: {}), \
                 mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces, supports: {}):
             data, rep = dd.build(NAME, lambda n: files.get(n.upper()), dd.KIND_MOD, {})
-        got = dd.unpack(data)['pieces'][0]['gaps']
+        piece = dd.unpack(data)['pieces'][0]
+        got = piece['gaps']
         self.assertEqual(rep.gap_lists, 2)
         self.assertEqual([len(g) for g in got], [2, 3])
         self.assertAlmostEqual(got[0][0], 0.05, places=6)
         self.assertTrue(math.isinf(got[1][2]))
+        self.assertEqual(piece['gap_boxes'], boxes)            # v11: per instance its XZ box, after the list's gaps
+        # the bytes: u32 lists; per list u32 n, n f32 gaps, 4n f32 boxes (min x, min z, max x, max z)
+        secs = [struct.unpack_from('<2I', data, 0x28 + 8 * j) for j in range(dd.SECTIONS)]
+        gn, go = secs[6]
+        self.assertEqual(gn, 1 + (1 + 5 * 2) + (1 + 5 * 3))
+        self.assertEqual(struct.unpack_from('<2I', data, go), (2, 2))
+        self.assertEqual(struct.unpack_from('<2f4f', data, go + 8)[2:], (1.0, 2.0, 3.0, 4.0))
         self.assertNotEqual(data[0x10:0x18], self.data[0x10:0x18])   # the hash covers them
+        bad = [([0.05, 0.5], boxes[0][:1])]
+        with mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
+                mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'tp_ground': bad}), \
+                mock.patch.object(dd, 'ground_fields', lambda mad, terrain: {}), \
+                mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces, supports: {}), \
+                self.assertRaisesRegex(ValueError, '2 ground gaps, 1 boxes'):
+            dd.build(NAME, lambda n: files.get(n.upper()), dd.KIND_MOD, {})
+
+    def test_xz_box(self) -> None:
+        """An instance's XZ box holds every vertex as f32 (rounded outwards); none for an empty instance; merged
+        compounds of one count take the union."""
+        tri = np.array([[[0.1, 9.0, -0.3], [2.0, -4.0, 0.7], [1.0, 0.0, 5.0 / 3.0]]])
+        lo_x, lo_z, hi_x, hi_z = dd.xz_box(tri)
+        self.assertTrue(lo_x <= 0.1 and lo_z <= -0.3 and hi_x >= 2.0 and hi_z >= 5.0 / 3.0)
+        for v in (lo_x, lo_z, hi_x, hi_z):
+            self.assertEqual(float(np.float32(v)), v)          # exact as f32
+        self.assertLess(hi_z - 5.0 / 3.0, 1e-6)
+        self.assertEqual(dd.xz_box(np.zeros((0, 3, 3))), dd.EMPTY_BOX)
+        self.assertEqual(dd.box_union(dd.EMPTY_BOX, (1.0, 2.0, 3.0, 4.0)), (1.0, 2.0, 3.0, 4.0))
+        self.assertEqual(dd.box_union((0.0, 3.0, 2.0, 4.0), (1.0, 2.0, 3.0, 3.5)), (0.0, 2.0, 3.0, 4.0))
 
     def test_covers_written(self) -> None:
         """What lies over a placement's ground (pylib/dig_cover) is written per instance, read back by unpack, and in the
@@ -350,6 +380,8 @@ class DestructData(unittest.TestCase):
         import numpy as np
         import map_underlay
         self.assertEqual(dd.GAP_MOST, map_underlay.GAP_MOST)      # one limit: the runtime's kGapMost
+        src = (ROOT / 'src' / 'terrain_destruct_logic.h').read_text(encoding='utf-8')
+        self.assertEqual(float(re.search(r'kGapMost\s*=\s*([.\d]+)f', src)[1]), dd.GAP_MOST)
         self.assertEqual(dd.PROPS, map_underlay.PROP_TYPES)
         h = np.zeros((5, 5))          # field at 0 over x, z in [0, 4] (spacing 1, origin 0)
         h[2, 2] = -0.5                # one low sample: the quads around it dip to it (the lower fold)
@@ -380,16 +412,16 @@ class DestructData(unittest.TestCase):
                 dd.unpack(bytes(bad))
         old = bytearray(self.data)   # an older file is refused whole (no reading it the old way)
         struct.pack_into('<I', old, 4, 6)
-        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v10'):
+        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v11'):
             dd.unpack(bytes(old))
 
-    def test_v10_layout_of_an_fmb_map(self) -> None:
-        """v10: header 0x70 (9 terrain sections, +0x0C building-tail pointer), piece 0x50, mesh 0x60,
+    def test_v11_layout_of_an_fmb_map(self) -> None:
+        """v11: header 0x70 (9 terrain sections, +0x0C building-tail pointer), piece 0x50, mesh 0x60,
         instance 0x40 ending in its cover word; an FMB-only map has no meshes, a map without MAD no covers and no field."""
         self.assertEqual((dd.VERSION, dd.HEADER, dd.PIECE.size, dd.MESH.size, dd.LEAF.size, dd.INST.size),
-                         (10, 0x70, 0x50, 0x60, 0x20, 0x40))
+                         (11, 0x70, 0x50, 0x60, 0x20, 0x40))
         self.assertEqual(0x28 + 8 * dd.SECTIONS, dd.HEADER)
-        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 10)
+        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 11)
         self.assertIsNone(self.d['pieces'][0]['field'])
         secs = [struct.unpack_from('<2I', self.data, 0x28 + 8 * j) for j in range(dd.SECTIONS)]
         self.assertEqual((secs[7][0], secs[8][0]), (0, 0))
@@ -528,10 +560,11 @@ class MdxBlocks(unittest.TestCase):
         files = self._map()
         read = lambda n: files.get(n.upper())  # noqa: E731
         lists = [0.02, 0.10, 0.4]
+        boxes = [(0.0, 0.0, 1.0, 1.0), (1.0, 0.0, 2.0, 1.0), (0.0, 1.0, 2.0, 2.5)]
         ok = {'blk': '', 'tile': '', 'tiny': ''}
         with mock.patch.object(dd, 'mad_dig_models', lambda mad, models: {m: v for m, v in ok.items() if m in models}), \
                 mock.patch.object(dd, 'mdb_aabb', fake_aabb), \
-                mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'blk': [lists]} if 'blk' in terrain else {}), \
+                mock.patch.object(dd, 'ground_gaps', lambda mad, terrain: {'blk': [(lists, boxes)]} if 'blk' in terrain else {}), \
                 mock.patch.object(dd, 'ground_fields', lambda mad, terrain: {}), \
                 mock.patch.object(dd, 'ground_covers', lambda mad, terrain, pieces, supports: {}):
             data, rep = dd.build('CITY', read, dd.KIND_STOCK, {})
@@ -557,6 +590,7 @@ class MdxBlocks(unittest.TestCase):
         self.assertEqual(d['hardness'], [{'slice': 0xFFFF, 'hardness': 2, 'source': dd.SRC_MODEL}] * 2)
         # gaps: the compound's instance gaps ride along as for an FMB piece
         self.assertEqual([[round(g, 5) for g in lst] for lst in blk['gaps']], [lists])
+        self.assertEqual(blk['gap_boxes'], [boxes])
         self.assertEqual(tile['gaps'], [])
         # the dig rectangle is the model blocks' world AABBs less the ring
         w = [(i['min'], i['max']) for i in d['instances']]

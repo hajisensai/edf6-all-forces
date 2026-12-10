@@ -109,12 +109,18 @@ CELL_TRIS = 512          # triangles per `Cells` cell on average
 CELL_PAD = 1e-3          # m a cell's box is grown by: rounding of its transformed corners never culls a triangle the exact
                          # test keeps
 NEAR_PAD = 0.01          # m `_build`'s `near` grows a grid's rectangle by: more than the rounding of a placed box corner
-GAP_MOST = 0.15          # m a dug block's ground mesh instance may lie over its field for the run time to close it over a
-                         # crater (src/terrain_destruct.cpp kGapMost; make_destruct_data writes each instance's gap)
+GAP_MOST = 2.0           # m a dug block's ground mesh instance may lie over its field for the run time to close it over a
+                         # crater, its triangles pressed flat onto the field in the render (src/terrain_destruct_logic.h
+                         # kGapMost; make_destruct_data writes each instance's gap and XZ box): a hump or a rock on the
+                         # ground goes with the crater; more (a big rock, a cliff, a bridge deck, a basement roof
+                         # CITY_CLEAR over its field) stays
+STREET_RELIEF = 0.3      # m a street mesh may rise and fall over its extent and still get a street grid (street_grid)
 SPLIT_MARGIN = 0.02      # m: a ground cell is cut at GAP_MOST minus this, and only when it holds ground within GAP_MOST minus
                          # twice this; the field solved again on the cut ground moves by the mesh codec's step (micrometres)
                          # and the u16 storage's (millimetres), far less: the cut ground is never cut again (`_cuts`)
 SPLIT_AT = GAP_MOST - SPLIT_MARGIN
+CUT_PASSES = 8           # `_build` cuts the ground against its field and solves the field on the cut ground again until
+                         # nothing is cut; still cutting after this many passes is a bug
 
 Vec3 = tuple[float, float, float]
 Placement = tuple[Vec3, Vec3]          # record position, rotation in degrees (x, y, z)
@@ -1239,7 +1245,7 @@ def street_grid(tri: np.ndarray, lo: np.ndarray, hi: np.ndarray, d: float) -> Gr
     """An entire rectangular grid inside a continuous, shallow street mesh. A COMPOSITE field collides only on
     its triangles, so this second surface may follow that street even where another piece supplies a lower floor.
     It must never span an opening or stick out past the deck (the ordinary grid rounds its bounds outwards)."""
-    if hi[1] - lo[1] > 2 * GAP_MOST:
+    if hi[1] - lo[1] > STREET_RELIEF:
         return None
     import shapely
     span = hi[[0, 2]] - lo[[0, 2]]
@@ -1480,25 +1486,31 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     spacing = spacings()
     # A dug block's ground cells hold ground lying CLEAR on the field and ground standing off it (a kerb, a basement's
     # roof, a hole's edge: the quads that keep CITY_CLEAR): the run time closes a cell's instance only when all of it
-    # lies on the field (GAP_MOST), so such a cell is cut in two (map_retile.split) against the field the ground would
+    # lies within GAP_MOST of the field, so such a cell is cut in two (map_retile.split) against the field the ground would
     # get, and the field is solved again on the cut ground (the same surface: the cut moves no vertex by more than the
-    # mesh codec's step). A ground cut already (an earlier install) is left as it is (`_cuts`' margin): the same bytes.
+    # mesh codec's step). The cut ground's plan (bounds, spacing) and so its field are not quite the uncut ground's: an
+    # instance standing about GAP_MOST over a slope may lie on the one field and off the other, so the cut is made again
+    # against the cut ground's field until nothing is cut (CUT_PASSES). A ground cut already (an earlier install) then
+    # finds nothing to cut: the same bytes.
     solved: dict[str, tuple] = {}
-    cuts: dict[str, list[np.ndarray | None]] = {}
     # FMB tiles can also mix walkable ground and a raised rim in one native mesh. A single
     # distant triangle used to keep the whole tile's collision above the crater.
     cuttable = digs | {m for m in terrain if lookup.block_places.get(m, len(lookup.placements.get(m, ()))) == 1}
-    candidates = items(cuttable.__contains__, spacing)
-    for (model, _own, grounds, _lo, _hi, d), got in zip(candidates, fields(candidates)):
-        g, _n, h, touched, _stats, _info = got
-        mine = _cuts(shapes, grounds, (g.x0, g.z0, d, d, hkheightfield.stored(settle(h, touched, d)))) \
-            if touched.any() else {}
-        if mine:
-            cuts.update(mine)
-        else:
-            solved[model] = got
-    if cuts:
-        split_tf, rep.split = map_retile.split(hkt, cuts)
+    for _pass in range(CUT_PASSES):
+        cuts: dict[str, list[np.ndarray | None]] = {}
+        candidates = items(cuttable.__contains__, spacing)
+        for (model, _own, grounds, _lo, _hi, d), got in zip(candidates, fields(candidates)):
+            g, _n, h, touched, _stats, _info = got
+            mine = _cuts(shapes, grounds, (g.x0, g.z0, d, d, hkheightfield.stored(settle(h, touched, d)))) \
+                if touched.any() else {}
+            if mine:
+                cuts.update(mine)
+            else:
+                solved[model] = got
+        if not cuts:
+            break
+        split_tf, made = map_retile.split(hkt, cuts)
+        rep.split += made
         hkt = split_tf.write()
         shapes, bodies = _read(hkt, (shapes, bodies), set(cuts))
         rep.unknown_shapes = dict(shapes.unknown)
@@ -1506,6 +1518,8 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
         plan = make_plan(False)
         spacing = spacings()
         solved.clear()               # the plan's bounds and the spacing come from the cut ground now
+    else:
+        raise RuntimeError(f'the ground still cuts against its field after {CUT_PASSES} passes: {sorted(cuts)}')
     rep.spacing = min(spacing)
 
     # the dug pieces' fields first: a retiled block found to have no CLEAR quad means building again from the MAD as

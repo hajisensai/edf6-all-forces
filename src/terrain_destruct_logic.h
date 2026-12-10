@@ -14,9 +14,12 @@
 //    The tops of the surviving columns feed both the collision field and the visible mesh.
 //  - The dig grid is the ground underlay's height field grid (A3v2, pylib/map_underlay.py: model x = x0 + i sx,
 //    z = z0 + j sz), so the collision's samples and the render's subdivision use the same points: Rebuild cuts every
-//    render triangle that touches a dug grid point by the grid's lines and one diagonal per quad (kFold), sinks each
-//    new vertex by the depth interpolated on that grid triangle, and recomputes the normals of the new vertices. A
-//    triangle away from every dug point keeps its indices and vertices as they were.
+//    render triangle that touches a dug grid point by the grid's lines and the collision's diagonal per quad (kFold), sinks each
+//    new vertex by the depth interpolated on that grid triangle, and recomputes the normals of the new vertices. Given
+//    the installed field (FieldHeights), it also pulls the ground near a dug point onto the field (CarvedY: the
+//    collision once its instances are off), drops a layer over the ground there, and leaves a triangle standing more
+//    than kGapMost off the field (its instance stays on) as it was. A triangle away from every dug point keeps its
+//    indices and vertices as they were.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -28,6 +31,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -37,12 +41,12 @@ namespace terraindig {
 constexpr float kVoxelHeight=0.25f;
 constexpr std::uint16_t kVoxelLayers=32;
 constexpr float kMaxDepth=kVoxelLayers*kVoxelHeight;
-constexpr float kExitGrade=0.70f;  // rise/run in the exit direction, about 35 degrees
+constexpr float kExitGrade=0.70f;  // rise/run a crater wall may add to the ground's own slope, about 35 degrees
 constexpr std::uint32_t kMaxVertices=65535;   // maximum count accepted from a stock u16 leaf
 
 // ---------------------------------------------------------------------------------------------------- DESTRUCT
 constexpr char kMagic[4]={'D','S','T','R'};
-constexpr std::uint32_t kVersion=10;  // 10: building contacts carry their kind (bearing / side / attachment) and area
+constexpr std::uint32_t kVersion=11;  // 11: a ground gap list carries each instance's xz box too; 10: building contacts carry their kind (bearing / side / attachment) and area
 constexpr std::size_t kHeader=0x70;
 constexpr std::size_t kHashAt=0x10;   // u64, the FNV-1a 64 of [0, 0x10) then [0x18, end)
 // Piece::field: the model's underlay field as the installer wrote it (tools/make_destruct_data.py ground_fields): its
@@ -63,7 +67,7 @@ constexpr std::uint32_t kPieceFmb=0,kPieceBlock=1;   // Piece::kind: an FMB grou
 constexpr std::uint32_t kTopologyList=4,kTopologyStrip=5;   // MeshLeaf::topology (the mesh record's +0x60)
 constexpr std::uint32_t kInstanceTilted=1;   // Instance::flags bit 0: x / z tilt (its world box is a bounding sphere's)
 constexpr std::uint32_t kNoGaps=0xFFFFFFFFu;  // Piece::firstGap: the piece has no ground gap list
-constexpr float kGapMost=0.15f;   // m an instance of the ground compound may lie over the field and still be turned off
+constexpr float kGapMost=2.0f;   // m an instance of the ground compound may lie over the field and still be turned off (pylib/map_underlay.GAP_MOST: rocks, kerbs, low relief; the render is flattened with it, Carve)
 constexpr std::uint32_t kNoCover=0xFFFFFFFFu;   // Instance::cover: nothing lies over the placement's ground
 // A placement's covered field samples (Instance::cover, docs/destruct-format.md covers): runs along x, each `n` samples
 // from sample index `at` (= j * resX + i0, all in one row), their ceilings (model y of the lowest other ground over
@@ -83,7 +87,7 @@ struct Destruct {
     std::vector<Box> boxes;
     std::vector<Hard> hard;
     std::vector<char> strings;
-    std::vector<std::uint32_t> gaps;   // per piece at firstGap: lists; list: count, then count f32 bit patterns
+    std::vector<std::uint32_t> gaps;   // per piece at firstGap: lists; list: count n, n f32 gaps, 4n f32 boxes (min x, min z, max x, max z)
     std::vector<std::uint32_t> coverWords;   // per covered instance at cover: resX, resZ, runs; run: at, n, n f32 bit patterns
     std::vector<Cover> covers;   // per instance (Parse): its runs read out of coverWords (resX 0: none)
 };
@@ -138,7 +142,7 @@ inline Load Parse(const unsigned char* p,std::size_t n,Destruct& out) {
         std::uint64_t at=static_cast<std::uint64_t>(c.firstGap)+1;
         for(std::uint32_t k=0;k<out.gaps[c.firstGap];++k) {
             if(at>=out.gaps.size())return Load::range;
-            at+=1+static_cast<std::uint64_t>(out.gaps[at]);
+            at+=1+5*static_cast<std::uint64_t>(out.gaps[at]);
             if(at>out.gaps.size())return Load::range;
         }
     }
@@ -250,7 +254,24 @@ inline bool GroundGap(const Destruct& d,std::uint32_t piece,std::uint32_t count,
             std::memcpy(gap,&d.gaps[at+1+index],4);
             return true;
         }
-        at+=1+static_cast<std::size_t>(n);
+        at+=1+5*static_cast<std::size_t>(n);
+    }
+    return false;
+}
+// The instance's xz box in the piece's model space as the installer measured it (min x, min z, max x, max z; an
+// empty instance: min > max), false as GroundGap. The runtime turns off the instances whose box meets a dug quad.
+inline bool GroundBox(const Destruct& d,std::uint32_t piece,std::uint32_t count,std::uint32_t index,float* box) noexcept {
+    if(piece>=d.pieces.size() || d.pieces[piece].firstGap==kNoGaps)return false;
+    std::size_t at=d.pieces[piece].firstGap;
+    const std::uint32_t lists=d.gaps[at++];
+    for(std::uint32_t k=0;k<lists;++k) {
+        const std::uint32_t n=d.gaps[at];
+        if(n==count) {
+            if(index>=n)return false;
+            std::memcpy(box,&d.gaps[at+1+n+4*static_cast<std::size_t>(index)],16);
+            return true;
+        }
+        at+=1+5*static_cast<std::size_t>(n);
     }
     return false;
 }
@@ -386,6 +407,96 @@ inline float DepthOf(const Depths& d,std::int32_t i,std::int32_t j) noexcept {
     return it==d.end() ? 0.0f : it->second.Depth();
 }
 
+// Which diagonal each quad of the grid is cut by. The underlay's height field folds every quad by its geometry's one
+// `fold` word (+0x38, getQuad 0xDFD0F0; pylib/hkheightfield.py writes 0): 0 cuts (i + 1, j) - (i, j + 1), triangles
+// (00, 10, 01) and (11, 01, 10) (the triangle builders 0xE365DA, 0xE37D15, 0xE39D99). The render cuts the same way
+// (false); true would be (i, j) - (i + 1, j + 1), which the collision never uses.
+constexpr bool kFold=false;
+// A value on the grid quad's corners v00 (i, j), v10 (i + 1, j), v01 (i, j + 1), v11 (i + 1, j + 1) at fractions
+// (u, w) in [0, 1] of it, linear on the triangle of the fold holding the point (the collision's surface).
+inline float FoldLerp(float u,float w,float v00,float v10,float v01,float v11) noexcept {
+    if(kFold) {
+        return u>=w ? v00+u*(v10-v00)+w*(v11-v10) : v00+w*(v01-v00)+u*(v11-v01);
+    }
+    return u+w<=1.0f ? v00+u*(v10-v00)+w*(v01-v00) : v11+(1.0f-u)*(v01-v11)+(1.0f-w)*(v10-v11);
+}
+
+// The underlay field as installed (before any dig) at the grid's points, h[j nx + i] (the grid's nx, nz), in the
+// piece's model space: where the runtime turned the ground compound's instances off over a crater, the collision is
+// this field minus the depths. The render is flattened onto it there (Carve), so what is seen is what is stood on.
+struct FieldHeights {
+    std::int32_t nx=0,nz=0;
+    std::vector<float> h;
+    bool At(std::int32_t i,std::int32_t j,float* y) const noexcept {
+        if(i<0 || j<0 || i>=nx || j>=nz || h.size()!=static_cast<std::size_t>(nx)*static_cast<std::size_t>(nz))return false;
+        *y=h[static_cast<std::size_t>(j)*static_cast<std::size_t>(nx)+static_cast<std::size_t>(i)];
+        return std::isfinite(*y);
+    }
+};
+// Whether a dug point is among a grid point's 3 x 3.
+inline bool NearDug(const Depths& d,std::int32_t i,std::int32_t j) noexcept {
+    for(std::int32_t b=j-1;b<=j+1;++b)for(std::int32_t a=i-1;a<=i+1;++a)if(DepthOf(d,a,b)>0.0f)return true;
+    return false;
+}
+// What the render is flattened onto: the installed field, and the grid points under a ground mesh instance the run
+// time turned off (its xz box, MarkBox): there the collision is the field minus the depths, and so is the render.
+// A point flat (Flat): under a turned-off instance or next to a dug point; its render follows the field fully there,
+// the mesh elsewhere, linear between (over one quad).
+struct Carve {
+    const FieldHeights* field=nullptr;
+    const std::unordered_set<std::uint32_t>* closed=nullptr;   // Key(i, j)
+    bool Closed(std::int32_t i,std::int32_t j) const noexcept { return closed && i>=0 && j>=0 && closed->count(Key(i,j)); }
+    bool Flat(const Depths& d,std::int32_t i,std::int32_t j) const noexcept { return field && (Closed(i,j) || NearDug(d,i,j)); }
+    // a layer over the ground here goes with its instance
+    bool Gone(const Depths& d,std::int32_t i,std::int32_t j) const noexcept { return field && (Closed(i,j) || DepthOf(d,i,j)>0.0f); }
+};
+// The grid points inside box (min x, min z, max x, max z, model space) added to `out` (Carve::closed).
+inline void MarkBox(const Grid& g,const float* box,std::unordered_set<std::uint32_t>& out) {
+    if(!(box[0]<=box[2] && box[1]<=box[3]) || !(g.sx>0.0f) || !(g.sz>0.0f))return;
+    const std::int32_t i0=std::max(0,static_cast<std::int32_t>(std::ceil((box[0]-g.x0)/g.sx-1e-4f)));
+    const std::int32_t i1=std::min(g.nx-1,static_cast<std::int32_t>(std::floor((box[2]-g.x0)/g.sx+1e-4f)));
+    const std::int32_t j0=std::max(0,static_cast<std::int32_t>(std::ceil((box[1]-g.z0)/g.sz-1e-4f)));
+    const std::int32_t j1=std::min(g.nz-1,static_cast<std::int32_t>(std::floor((box[3]-g.z0)/g.sz+1e-4f)));
+    for(std::int32_t j=j0;j<=j1;++j)for(std::int32_t i=i0;i<=i1;++i)out.insert(Key(i,j));
+}
+// The field's surface at model (x, z) (FoldLerp on its quad, the collision's own triangles), false off it.
+inline bool FieldSurface(const FieldHeights& f,const Grid& g,float x,float z,float* y) noexcept {
+    const float fx=(x-g.x0)/g.sx,fz=(z-g.z0)/g.sz;
+    if(!std::isfinite(fx) || !std::isfinite(fz))return false;
+    std::int32_t i=static_cast<std::int32_t>(std::floor(fx)),j=static_cast<std::int32_t>(std::floor(fz));
+    if(i==f.nx-1)--i;   // on the last line: its quad is the one before
+    if(j==f.nz-1)--j;
+    float v00,v10,v01,v11;
+    if(!f.At(i,j,&v00) || !f.At(i+1,j,&v10) || !f.At(i,j+1,&v01) || !f.At(i+1,j+1,&v11))return false;
+    *y=FoldLerp(std::clamp(fx-static_cast<float>(i),0.0f,1.0f),std::clamp(fz-static_cast<float>(j),0.0f,1.0f),v00,v10,v01,v11);
+    return true;
+}
+// How far triangle a b c lies over the field at its corners and centroid, the most (infinity: partly off it).
+inline float TriangleGap(const FieldHeights& f,const Grid& g,const float* a,const float* b,const float* c) noexcept {
+    const float m[3]={(a[0]+b[0]+c[0])/3.0f,(a[1]+b[1]+c[1])/3.0f,(a[2]+b[2]+c[2])/3.0f};
+    float most=-INFINITY;
+    for(const float* p:{a,b,c,static_cast<const float*>(m)}) {
+        float y=0.0f;
+        if(!FieldSurface(f,g,p[0],p[2],&y))return INFINITY;
+        most=std::max(most,p[1]-y);
+    }
+    return most;
+}
+// A render point's height after the dig. `planeY`: the source triangle's height there; the point lies on the grid
+// triangle with corners (i[k], j[k]) at barycentric weights l[k]. Sunk by the depth interpolated there, and pulled
+// onto the field by the weight of its flat corners: y = planeY - depth - sum l_k flat_k (planeY - F_k), which where
+// every corner is flat is the field minus the depth, the collision exactly. No carve: sunk by the depth only.
+inline float CarvedY(const Depths& d,const Carve* c,const std::int32_t* i,const std::int32_t* j,const float* l,
+                     float planeY) noexcept {
+    float y=planeY;
+    for(int k=0;k<3;++k) {
+        y-=l[k]*DepthOf(d,i[k],j[k]);
+        float fy=0.0f;
+        if(c && c->Flat(d,i[k],j[k]) && c->field->At(i[k],j[k],&fy))y-=l[k]*(planeY-fy);
+    }
+    return y;
+}
+
 struct Changed {
     std::int32_t i0=0,j0=0,i1=-1,j1=-1;
     int points=0,beyond=0,full=0;
@@ -429,59 +540,118 @@ inline VoxelColumn Excavate(VoxelColumn column,std::uint32_t key,float work,std:
     return column;
 }
 
-// Process each row from the exit side (+model X) inwards. The next surface has already been evaluated, including
-// earlier overlapping blasts. Clip excavation so the rise to that surface remains walkable; leave an existing cliff
-// alone until its high side has been lowered. The final column before a gap or the field edge stays as a rim.
+// The crater's walls stand at most kExitGrade (rise / run) steeper than the ground had them, between every pair of
+// neighbouring columns (the 4 sides and both diagonals): a crater can always be walked out of, whichever side. A blast
+// first spends its work on the exposed voxels inside its radius; then a wall left too steep slumps (its high side
+// loses whole voxels, no work spent) out to kSlumpReach past the radius, so a crater deepens by widening. A column
+// that cannot move (outside the dig rectangle, a field edge, past the slump reach) bounds how deep its neighbours may
+// go instead, and a cliff the ground already had (a rise over kExitGrade) is kept: only the dug part is graded.
+// In voxel counts: the pair c, n holds when D_n <= D_c + Allowance(c -> n), a whole number of voxels >= 0, so the
+// untouched ground (every D 0) always holds and every machine gets the same columns.
+constexpr float kSlumpReach=kMaxDepth/kExitGrade;   // m past a blast's radius its crater's wall may slump
+inline std::int32_t Allowance(float yFrom,float yTo,float run) noexcept {
+    const float rise=std::max(kExitGrade*run,std::fabs(yFrom-yTo));
+    return static_cast<std::int32_t>(std::floor((rise-(yFrom-yTo))/kVoxelHeight+1e-3f));
+}
 template<class Ground,class NoDigFn>
 Changed DigGrid(Depths& depths,const Grid& g,const Blast& b,float centreDepth,Ground ground,NoDigFn noDig) {
     Changed c{};
     if(!(centreDepth>0.0f) || !(b.radius>0.0f) || !InGrid(g,0,0) || !(g.sx>0) || !(g.sz>0) ||
        !std::isfinite(b.centre[0]+b.centre[1]+b.centre[2]+b.radius+g.x0+g.z0+g.sx+g.sz))return c;
-    const auto first=[&](float centre,float origin,float step,int count) {
-        return static_cast<int>(std::clamp(std::ceil((centre-b.radius-origin)/step),0.0f,static_cast<float>(count)));
+    const auto first=[&](float centre,float reach,float origin,float step,int count) {
+        return static_cast<int>(std::clamp(std::ceil((centre-reach-origin)/step),0.0f,static_cast<float>(count)));
     };
-    const auto last=[&](float centre,float origin,float step,int count) {
-        return static_cast<int>(std::clamp(std::floor((centre+b.radius-origin)/step),-1.0f,static_cast<float>(count-1)));
+    const auto last=[&](float centre,float reach,float origin,float step,int count) {
+        return static_cast<int>(std::clamp(std::floor((centre+reach-origin)/step),-1.0f,static_cast<float>(count-1)));
     };
-    const int i0=first(b.centre[0],g.x0,g.sx,g.nx),i1=last(b.centre[0],g.x0,g.sx,g.nx);
-    const int j0=first(b.centre[2],g.z0,g.sz,g.nz),j1=last(b.centre[2],g.z0,g.sz,g.nz);
-    if(i1<i0 || j1<j0)return c;
-    for(int j=j0;j<=j1;++j) {
-        const float z=g.z0+j*g.sz;
-        float next=0.0f;
-        bool hasNext=i1+1<g.nx && ground(i1+1,j,g.x0+(i1+1)*g.sx,z,&next) && std::isfinite(next);
-        if(hasNext)next-=DepthOf(depths,i1+1,j);
-        for(int i=i1;i>=i0;--i) {
-            const float x=g.x0+i*g.sx;
-            float y=0.0f;
-            if(!ground(i,j,x,z,&y) || !std::isfinite(y)){hasNext=false;continue;}
-            const std::uint32_t key=Key(i,j);
-            const auto found=depths.find(key);
-            const VoxelColumn before=found==depths.end() ? VoxelColumn{} : found->second;
-            const float depthLimit=hasNext ? std::clamp(y-next+kExitGrade*g.sx,0.0f,kMaxDepth) : 0.0f;
-            next=y-before.Depth();
-            hasNext=true;
-            // Neighbouring placements have independent collision fields and exit directions. Their shared rim
-            // must meet even if only one placement received the blast (the grid's high end rounds outwards).
-            if(noDig(x,z) || i==0 || j==0 || i>=g.nx-2 || j>=g.nz-2)continue;
-            const float dx=x-b.centre[0],dy=next-b.centre[1],dz=z-b.centre[2];
-            const float distanceSq=dx*dx+dy*dy+dz*dz;
-            c.nearestSq=std::min(c.nearestSq,distanceSq);
-            const float add=centreDepth*Falloff(std::sqrt(distanceSq)/b.radius);
-            if(!(add>0.0f)){++c.beyond;continue;}
-            if(before.removed>=kVoxelLayers){++c.full;continue;}
-            const VoxelColumn after=Excavate(before,key,add,static_cast<std::uint16_t>(depthLimit/kVoxelHeight));
-            if(after==before)continue;
-            depths[key]=after;
-            c.digestDelta^=ColumnHash(key,before)^ColumnHash(key,after);
-            next=y-after.Depth();
-            c.keys.push_back(key);
-            if(after.removed!=before.removed)c.surfaceKeys.push_back(key);
-            if(c.points==0){c.i0=c.i1=i;c.j0=c.j1=j;}
-            c.i0=std::min(c.i0,i);c.i1=std::max(c.i1,i);c.j0=std::min(c.j0,j);c.j1=std::max(c.j1,j);
-            ++c.points;
-            c.deepest=std::max(c.deepest,after.Depth());
+    // the blast's box, and the window: the slump reach and one ring more (columns that only bound)
+    const int bi0=first(b.centre[0],b.radius,g.x0,g.sx,g.nx),bi1=last(b.centre[0],b.radius,g.x0,g.sx,g.nx);
+    const int bj0=first(b.centre[2],b.radius,g.z0,g.sz,g.nz),bj1=last(b.centre[2],b.radius,g.z0,g.sz,g.nz);
+    if(bi1<bi0 || bj1<bj0)return c;
+    const float reach=b.radius+kSlumpReach;
+    const int i0=std::max(0,first(b.centre[0],reach,g.x0,g.sx,g.nx)-1),i1=std::min(g.nx-1,last(b.centre[0],reach,g.x0,g.sx,g.nx)+1);
+    const int j0=std::max(0,first(b.centre[2],reach,g.z0,g.sz,g.nz)-1),j1=std::min(g.nz-1,last(b.centre[2],reach,g.z0,g.sz,g.nz)+1);
+    const int w=i1-i0+1,h=j1-j0+1;
+    struct Cell { float y=0.0f; VoxelColumn before{},after{}; std::int32_t cap=0,low=0; bool ground=false,dig=false; };
+    std::vector<Cell> cells(static_cast<std::size_t>(w)*static_cast<std::size_t>(h));
+    const auto at=[&](int i,int j)->Cell&{ return cells[static_cast<std::size_t>(j-j0)*static_cast<std::size_t>(w)+static_cast<std::size_t>(i-i0)]; };
+    for(int j=j0;j<=j1;++j)for(int i=i0;i<=i1;++i) {
+        Cell& e=at(i,j);
+        const float x=g.x0+i*g.sx,z=g.z0+j*g.sz;
+        float y=0.0f;
+        if(!ground(i,j,x,z,&y) || !std::isfinite(y))continue;
+        e.ground=true;e.y=y;
+        const auto found=depths.find(Key(i,j));
+        if(found!=depths.end())e.before=found->second;
+        e.after=e.before;
+        // Neighbouring placements have independent collision fields; their shared rim must meet even if only one
+        // placement received the blast (the grid's high end rounds outwards): the outer two rings never move.
+        const float dx=x-b.centre[0],dz=z-b.centre[2];
+        e.dig=!(i==0 || j==0 || i>=g.nx-2 || j>=g.nz-2) && dx*dx+dz*dz<=reach*reach && !noDig(x,z);
+        e.cap=e.dig ? std::max<std::int32_t>(kVoxelLayers,e.before.removed) : e.before.removed;
+    }
+    static constexpr int kNear[8][2]={{1,0},{-1,0},{0,1},{0,-1},{1,1},{-1,-1},{1,-1},{-1,1}};
+    const float diagonal=std::sqrt(g.sx*g.sx+g.sz*g.sz);
+    const auto run=[&](int k){ return k<2 ? g.sx : k<4 ? g.sz : diagonal; };
+    // Relax `value` over the window in a fixed order until it holds (the same steps on every machine). Each sweep
+    // takes min (or max) over the neighbours; a cell's bound comes from the cells that cannot move, never from outside.
+    const auto relax=[&](bool upper) {
+        for(int pass=0;pass<w+h+8;++pass) {
+            bool moved=false;
+            for(int dir=0;dir<2;++dir)
+                for(int jj=0;jj<h;++jj)for(int ii=0;ii<w;++ii) {
+                    const int i=dir ? i1-ii : i0+ii,j=dir ? j1-jj : j0+jj;
+                    Cell& e=at(i,j);
+                    if(!e.ground || !e.dig)continue;
+                    for(int k=0;k<8;++k) {
+                        const int ni=i+kNear[k][0],nj=j+kNear[k][1];
+                        if(ni<i0 || nj<j0 || ni>i1 || nj>j1)continue;
+                        const Cell& n=at(ni,nj);
+                        if(!n.ground)continue;
+                        if(upper) {   // D_e <= D_n + Allowance(n -> e)
+                            const std::int32_t bound=n.cap+Allowance(n.y,e.y,run(k));
+                            const std::int32_t next=std::max<std::int32_t>(bound,e.before.removed);
+                            if(next<e.cap){e.cap=next;moved=true;}
+                        } else {      // D_e >= D_n - Allowance(e -> n)
+                            const std::int32_t bound=std::min(e.cap,n.low-Allowance(e.y,n.y,run(k)));
+                            if(bound>e.low){e.low=bound;moved=true;}
+                        }
+                    }
+                }
+            if(!moved)break;
         }
+    };
+    relax(true);
+    // the blast's work on the exposed voxels inside its radius, each column within the bound its neighbours set
+    for(int j=bj0;j<=bj1;++j)for(int i=bi0;i<=bi1;++i) {
+        Cell& e=at(i,j);
+        if(!e.ground || !e.dig)continue;
+        const float x=g.x0+i*g.sx,z=g.z0+j*g.sz;
+        const float dx=x-b.centre[0],dy=e.y-e.before.Depth()-b.centre[1],dz=z-b.centre[2];
+        const float distanceSq=dx*dx+dy*dy+dz*dz;
+        c.nearestSq=std::min(c.nearestSq,distanceSq);
+        const float add=centreDepth*Falloff(std::sqrt(distanceSq)/b.radius);
+        if(!(add>0.0f)){++c.beyond;continue;}
+        if(e.before.removed>=kVoxelLayers){++c.full;continue;}
+        e.after=Excavate(e.before,Key(i,j),add,static_cast<std::uint16_t>(std::clamp<std::int32_t>(e.cap,0,kVoxelLayers)));
+    }
+    // the walls left too steep slump
+    for(Cell& e:cells)e.low=e.after.removed;
+    relax(false);
+    for(int j=j0;j<=j1;++j)for(int i=i0;i<=i1;++i) {
+        Cell& e=at(i,j);
+        if(!e.ground || !e.dig)continue;
+        if(e.low>e.after.removed)e.after=VoxelColumn{static_cast<std::uint16_t>(e.low),0};
+        if(e.after==e.before)continue;
+        const std::uint32_t key=Key(i,j);
+        depths[key]=e.after;
+        c.digestDelta^=ColumnHash(key,e.before)^ColumnHash(key,e.after);
+        c.keys.push_back(key);
+        if(e.after.removed!=e.before.removed)c.surfaceKeys.push_back(key);
+        if(c.points==0){c.i0=c.i1=i;c.j0=c.j1=j;}
+        c.i0=std::min(c.i0,i);c.i1=std::max(c.i1,i);c.j0=std::min(c.j0,j);c.j1=std::max(c.j1,j);
+        ++c.points;
+        c.deepest=std::max(c.deepest,e.after.Depth());
     }
     return c;
 }
@@ -513,9 +683,6 @@ inline std::uint16_t Quantize(float h,float scale,float offset) noexcept {
 // ---------------------------------------------------------------------------------------------------- the render mesh
 struct Vertex { float p[3],n[3]; };
 static_assert(sizeof(Vertex)==0x18,"FMB vertex stride");
-
-// Which diagonal each quad of the grid is cut by: (i, j) - (i + 1, j + 1). Collision and render use the same one.
-constexpr bool kFold=true;
 
 // The height at (x, z) of triangle a b c seen from above, false off it (a vertical one: off).
 inline bool OnTriangle(const float* a,const float* b,const float* c,float x,float z,float* h) noexcept {
@@ -754,7 +921,7 @@ inline void Clip(std::vector<P2>& poly,const P2* win,int nwin) {
 template<class Index,class OnGround>
 bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vector<std::uint16_t>>& meshes,const Grid& g,
              const Depths& depths,std::vector<Vertex>& outVerts,std::vector<std::vector<Index>>& outMeshes,
-             OnGround ground) {
+             OnGround ground,const Carve* carve=nullptr) {
     using detail::P2;
     outVerts=verts;
     outMeshes.assign(meshes.size(),{});
@@ -771,8 +938,16 @@ bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vector<std:
         weld.emplace(k,at);
         return at;
     };
-    auto dugNear=[&](std::int32_t i0,std::int32_t i1,std::int32_t j0,std::int32_t j1) {
-        for(std::int32_t j=j0;j<=j1;++j)for(std::int32_t i=i0;i<=i1;++i)if(DepthOf(depths,i,j)>0.0f)return true;
+    const FieldHeights* field=carve ? carve->field : nullptr;
+    // the points of [i0, i1] x [j0, j1]: any dug (no field) / flat (Carve::Flat); any a layer goes at (Carve::Gone)
+    auto touched=[&](std::int32_t i0,std::int32_t i1,std::int32_t j0,std::int32_t j1) {
+        for(std::int32_t j=j0;j<=j1;++j)
+            for(std::int32_t i=i0;i<=i1;++i)
+                if(field ? carve->Flat(depths,i,j) : DepthOf(depths,i,j)>0.0f)return true;
+        return false;
+    };
+    auto gone=[&](std::int32_t i0,std::int32_t i1,std::int32_t j0,std::int32_t j1) {
+        for(std::int32_t j=j0;j<=j1;++j)for(std::int32_t i=i0;i<=i1;++i)if(carve->Gone(depths,i,j))return true;
         return false;
     };
     for(std::size_t m=0;m<meshes.size();++m) {
@@ -787,7 +962,12 @@ bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vector<std:
             const std::int32_t ci0=static_cast<std::int32_t>(std::floor((minx-g.x0)/g.sx)),ci1=static_cast<std::int32_t>(std::floor((maxx-g.x0)/g.sx));
             const std::int32_t cj0=static_cast<std::int32_t>(std::floor((minz-g.z0)/g.sz)),cj1=static_cast<std::int32_t>(std::floor((maxz-g.z0)/g.sz));
             const float det=(B[0]-A[0])*(C[2]-A[2])-(C[0]-A[0])*(B[2]-A[2]);
-            if(std::fabs(det)<1e-9f || !dugNear(ci0,ci1+1,cj0,cj1+1) || !ground(A,B,C)){out.insert(out.end(),{ia,ib,ic});continue;}
+            if(std::fabs(det)<1e-9f || !touched(ci0,ci1+1,cj0,cj1+1) ||
+               (field && !(TriangleGap(*field,g,A,B,C)<=kGapMost))){out.insert(out.end(),{ia,ib,ic});continue;}
+            if(!ground(A,B,C)) {   // a layer over the ground: its instance is turned off over a crater, so it goes with it
+                if(!field || !gone(ci0,ci1+1,cj0,cj1+1))out.insert(out.end(),{ia,ib,ic});
+                continue;
+            }
             auto planeY=[&](float x,float z) {
                 const float u=((x-A[0])*(C[2]-A[2])-(C[0]-A[0])*(z-A[2]))/det;
                 const float w=((B[0]-A[0])*(z-A[2])-(x-A[0])*(B[2]-A[2]))/det;
@@ -798,10 +978,10 @@ bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vector<std:
                     const float x0=g.x0+static_cast<float>(ci)*g.sx,z0=g.z0+static_cast<float>(cj)*g.sz;
                     const float x1=x0+g.sx,z1=z0+g.sz;
                     // the quad's two triangles; corners (i, j) offsets with their depths
-                    const float d00=DepthOf(depths,ci,cj),d10=DepthOf(depths,ci+1,cj),d01=DepthOf(depths,ci,cj+1),d11=DepthOf(depths,ci+1,cj+1);
-                    struct Tri { P2 p[3]; float d[3]; };
-                    const Tri tris[2]={kFold ? Tri{{{x0,z0},{x1,z0},{x1,z1}},{d00,d10,d11}} : Tri{{{x0,z0},{x1,z0},{x0,z1}},{d00,d10,d01}},
-                                       kFold ? Tri{{{x0,z0},{x1,z1},{x0,z1}},{d00,d11,d01}} : Tri{{{x1,z0},{x1,z1},{x0,z1}},{d10,d11,d01}}};
+                    struct Tri { P2 p[3]; std::int32_t i[3],j[3]; };
+                    const std::int32_t i1=ci+1,j1=cj+1;
+                    const Tri tris[2]={kFold ? Tri{{{x0,z0},{x1,z0},{x1,z1}},{ci,i1,i1},{cj,cj,j1}} : Tri{{{x0,z0},{x1,z0},{x0,z1}},{ci,i1,ci},{cj,cj,j1}},
+                                       kFold ? Tri{{{x0,z0},{x1,z1},{x0,z1}},{ci,i1,ci},{cj,j1,j1}} : Tri{{{x1,z0},{x1,z1},{x0,z1}},{i1,i1,ci},{cj,j1,j1}}};
                     for(const Tri& w:tris) {
                         std::vector<P2> poly={{A[0],A[2]},{B[0],B[2]},{C[0],C[2]}};
                         detail::Clip(poly,w.p,3);
@@ -814,9 +994,8 @@ bool Rebuild(const std::vector<Vertex>& verts,const std::vector<std::vector<std:
                         for(const P2& q:poly) {
                             const float l1=detail::Cross(w.p[0],q,w.p[2])/wd;         // weight of p[1]
                             const float l2=detail::Cross(w.p[0],w.p[1],q)/wd;         // weight of p[2]
-                            const float l0=1.0f-l1-l2;
-                            const float depth=l0*w.d[0]+l1*w.d[1]+l2*w.d[2];
-                            const std::int64_t id=vertexAt(q.x,q.z,planeY(q.x,q.z)-depth);
+                            const float l[3]={1.0f-l1-l2,l1,l2};
+                            const std::int64_t id=vertexAt(q.x,q.z,CarvedY(depths,carve,w.i,w.j,l,planeY(q.x,q.z)));
                             if(id<0)return false;
                             if(ids.empty() || ids.back()!=id)ids.push_back(id);
                         }
@@ -1024,7 +1203,7 @@ inline float Area(const std::vector<P2>& poly) noexcept {
 // mdb::Cuttable refuses, or a singular `t`.
 template<class Index,class OnGround>
 bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,const float* t,const Grid& g,
-                const Depths& depths,mdb::IndexedMesh<Index>& out,OnGround ground) {
+                const Depths& depths,mdb::IndexedMesh<Index>& out,OnGround ground,const Carve* carve=nullptr) {
     using detail::P2;
     float inv[9];
     if(!mdb::Cuttable(src) || model.size()!=src.Verts() || !mdb::Invert(t,inv))return false;
@@ -1039,8 +1218,16 @@ bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,const floa
     auto keyOf=[](float x,float z){ return Key2{std::llround(static_cast<double>(x)*1000.0),std::llround(static_cast<double>(z)*1000.0)}; };
     std::vector<std::uint32_t> sunkVerts;
     std::map<Key2,std::array<float,3>> normals;   // model xz -> the sunk triangles' summed normal
-    auto dugNear=[&](std::int32_t i0,std::int32_t i1,std::int32_t j0,std::int32_t j1) {
-        for(std::int32_t j=j0;j<=j1;++j)for(std::int32_t i=i0;i<=i1;++i)if(DepthOf(depths,i,j)>0.0f)return true;
+    const FieldHeights* field=carve ? carve->field : nullptr;
+    // the points of [i0, i1] x [j0, j1]: any dug (no field) / flat (Carve::Flat); any a layer goes at (Carve::Gone)
+    auto touched=[&](std::int32_t i0,std::int32_t i1,std::int32_t j0,std::int32_t j1) {
+        for(std::int32_t j=j0;j<=j1;++j)
+            for(std::int32_t i=i0;i<=i1;++i)
+                if(field ? carve->Flat(depths,i,j) : DepthOf(depths,i,j)>0.0f)return true;
+        return false;
+    };
+    auto gone=[&](std::int32_t i0,std::int32_t i1,std::int32_t j0,std::int32_t j1) {
+        for(std::int32_t j=j0;j<=j1;++j)for(std::int32_t i=i0;i<=i1;++i)if(carve->Gone(depths,i,j))return true;
         return false;
     };
     for(std::size_t tri=0;tri<src.tris.size();tri+=3) {
@@ -1053,21 +1240,30 @@ bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,const floa
         const std::int32_t ci0=static_cast<std::int32_t>(std::floor((minx-g.x0)/g.sx)),ci1=static_cast<std::int32_t>(std::floor((maxx-g.x0)/g.sx));
         const std::int32_t cj0=static_cast<std::int32_t>(std::floor((minz-g.z0)/g.sz)),cj1=static_cast<std::int32_t>(std::floor((maxz-g.z0)/g.sz));
         const float det=(B[0]-A[0])*(C[2]-A[2])-(C[0]-A[0])*(B[2]-A[2]);
-        if(std::fabs(det)<1e-9f || !dugNear(ci0,ci1+1,cj0,cj1+1) || !ground(A,B,C)) {   // a wall (no xz extent), away from the dug points, or over the ground
+        if(std::fabs(det)<1e-9f || !touched(ci0,ci1+1,cj0,cj1+1) ||
+           (field && !(TriangleGap(*field,g,A,B,C)<=kGapMost))) {   // a wall (no xz extent), away from the dug points, or high over the field
             out.tris.insert(out.tris.end(),{ia,ib,ic});
+            continue;
+        }
+        if(!ground(A,B,C)) {   // a layer over the ground: its instance is turned off over a crater, so it goes with it
+            if(!field || !gone(ci0,ci1+1,cj0,cj1+1))out.tris.insert(out.tris.end(),{ia,ib,ic});
             continue;
         }
         std::int32_t di0=ci1,di1=ci0,dj0=cj1,dj1=cj0;
         for(std::int32_t cj=cj0;cj<=cj1;++cj)
             for(std::int32_t ci=ci0;ci<=ci1;++ci)
-                if(dugNear(ci,ci+1,cj,cj+1)){di0=std::min(di0,ci);di1=std::max(di1,ci);dj0=std::min(dj0,cj);dj1=std::max(dj1,cj);}
+                if(touched(ci,ci+1,cj,cj+1)){di0=std::min(di0,ci);di1=std::max(di1,ci);dj0=std::min(dj0,cj);dj1=std::max(dj1,cj);}
         const float rx0=g.x0+static_cast<float>(di0)*g.sx,rx1=g.x0+static_cast<float>(di1+1)*g.sx;
         const float rz0=g.z0+static_cast<float>(dj0)*g.sz,rz1=g.z0+static_cast<float>(dj1+1)*g.sz;
         const unsigned char* va=src.bytes.data()+ia*stride;
         const unsigned char* vb=src.bytes.data()+ib*stride;
         const unsigned char* vc=src.bytes.data()+ic*stride;
         std::map<Key2,std::uint32_t> weld;
-        auto vertexAt=[&](float x,float z,float depth,bool sunk)->std::int64_t {
+        auto planeY=[&](float x,float z) {
+            const float u=((x-A[0])*(C[2]-A[2])-(C[0]-A[0])*(z-A[2]))/det,w=((B[0]-A[0])*(z-A[2])-(x-A[0])*(B[2]-A[2]))/det;
+            return A[1]+u*(B[1]-A[1])+w*(C[1]-A[1]);
+        };
+        auto vertexAt=[&](float x,float z,float y,bool sunk)->std::int64_t {
             const Key2 k=keyOf(x,z);
             if(auto it=weld.find(k);it!=weld.end())return it->second;
             const std::size_t at=out.bytes.size()/stride;
@@ -1085,7 +1281,7 @@ bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,const floa
                 mdb::Read(vc,e,c);
                 for(int q=0;q<4;++q)r[q]=l*a[q]+u*b[q]+w*c[q];
                 if(&e==pos) {
-                    const float d[3]={x-t[9],A[1]+u*(B[1]-A[1])+w*(C[1]-A[1])-depth-t[10],z-t[11]};
+                    const float d[3]={x-t[9],y-t[10],z-t[11]};
                     for(int q=0;q<3;++q)r[q]=inv[q*3]*d[0]+inv[q*3+1]*d[1]+inv[q*3+2]*d[2];
                 }
                 mdb::Write(v,e,r);
@@ -1095,15 +1291,18 @@ bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,const floa
             return static_cast<std::int64_t>(at);
         };
         // the polygon's vertices (false: outside the chosen index range), consecutive repeats dropped
-        auto idsOf=[&](const std::vector<P2>& poly,const float* d,const P2* win,float wd,bool sunk,std::vector<std::int64_t>& ids) {
+        // `ci` / `cj`: the grid triangle's corners (null: outside R, left where it was)
+        auto idsOf=[&](const std::vector<P2>& poly,const std::int32_t* ci,const std::int32_t* cj,const P2* win,float wd,bool sunk,
+                       std::vector<std::int64_t>& ids) {
             ids.clear();
             for(const P2& q:poly) {
-                float depth=0.0f;
-                if(d) {
+                float y=planeY(q.x,q.z);
+                if(ci) {
                     const float l1=detail::Cross(win[0],q,win[2])/wd,l2=detail::Cross(win[0],win[1],q)/wd;
-                    depth=(1.0f-l1-l2)*d[0]+l1*d[1]+l2*d[2];
+                    const float l[3]={1.0f-l1-l2,l1,l2};
+                    y=CarvedY(depths,carve,ci,cj,l,y);
                 }
-                const std::int64_t id=vertexAt(q.x,q.z,depth,sunk);
+                const std::int64_t id=vertexAt(q.x,q.z,y,sunk);
                 if(id<0)return false;
                 if(ids.empty() || ids.back()!=id)ids.push_back(id);
             }
@@ -1144,7 +1343,7 @@ bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,const floa
             if(k.z0>-kInf)detail::ClipHalf(poly,0.0f,-1.0f,-k.z0);
             if(k.z1<kInf)detail::ClipHalf(poly,0.0f,1.0f,k.z1);
             if(poly.size()<3 || std::fabs(detail::Area(poly))<1e-6f)continue;
-            if(!idsOf(poly,nullptr,nullptr,1.0f,false,ids))return false;
+            if(!idsOf(poly,nullptr,nullptr,nullptr,1.0f,false,ids))return false;
             fan(false);
         }
         // inside R: the grid triangles of every cell
@@ -1152,15 +1351,15 @@ bool RebuildMdb(const mdb::Mesh& src,const std::vector<Vertex>& model,const floa
             for(std::int32_t ci=di0;ci<=di1;++ci) {
                 const float x0=g.x0+static_cast<float>(ci)*g.sx,z0=g.z0+static_cast<float>(cj)*g.sz;
                 const float x1=x0+g.sx,z1=z0+g.sz;
-                const float d00=DepthOf(depths,ci,cj),d10=DepthOf(depths,ci+1,cj),d01=DepthOf(depths,ci,cj+1),d11=DepthOf(depths,ci+1,cj+1);
-                struct Tri { P2 p[3]; float d[3]; };
-                const Tri cell[2]={kFold ? Tri{{{x0,z0},{x1,z0},{x1,z1}},{d00,d10,d11}} : Tri{{{x0,z0},{x1,z0},{x0,z1}},{d00,d10,d01}},
-                                   kFold ? Tri{{{x0,z0},{x1,z1},{x0,z1}},{d00,d11,d01}} : Tri{{{x1,z0},{x1,z1},{x0,z1}},{d10,d11,d01}}};
+                struct Tri { P2 p[3]; std::int32_t i[3],j[3]; };
+                const std::int32_t i1=ci+1,j1=cj+1;
+                const Tri cell[2]={kFold ? Tri{{{x0,z0},{x1,z0},{x1,z1}},{ci,i1,i1},{cj,cj,j1}} : Tri{{{x0,z0},{x1,z0},{x0,z1}},{ci,i1,ci},{cj,cj,j1}},
+                                   kFold ? Tri{{{x0,z0},{x1,z1},{x0,z1}},{ci,i1,ci},{cj,j1,j1}} : Tri{{{x1,z0},{x1,z1},{x0,z1}},{i1,i1,ci},{cj,j1,j1}}};
                 for(const Tri& w:cell) {
                     std::vector<P2> poly={{A[0],A[2]},{B[0],B[2]},{C[0],C[2]}};
                     detail::Clip(poly,w.p,3);
                     if(poly.size()<3 || std::fabs(detail::Area(poly))<1e-6f)continue;
-                    if(!idsOf(poly,w.d,w.p,detail::Cross(w.p[0],w.p[1],w.p[2]),true,ids))return false;
+                    if(!idsOf(poly,w.i,w.j,w.p,detail::Cross(w.p[0],w.p[1],w.p[2]),true,ids))return false;
                     fan(true);
                 }
             }
@@ -1350,6 +1549,29 @@ template<class R> bool KeyToInstance(unsigned char* top,std::uint32_t key,const 
         return true;
     }
     return false;
+}
+// f(inst, count, index) for every ground mesh instance under `top` (KeyToInstance's ends: an instance whose child is
+// no compound and not `field`, in a compound reached through enabled instances), turned off or not.
+template<class R,class F> void GroundInstances(unsigned char* top,const unsigned char* field,R&& readable,F&& f,int depth=0) {
+    const unsigned char* first=nullptr;
+    std::int32_t n=0;
+    unsigned bits=0;
+    if(depth>=kMostDepth || top==field || !Instances(top,readable,&first,&n,&bits))return;
+    for(std::int32_t k=0;k<n;++k) {
+        unsigned char* inst=const_cast<unsigned char*>(first)+static_cast<std::size_t>(k)*kInstanceSize;
+        const std::uint16_t flags=Rd<std::uint16_t>(inst,kInstanceFlags);
+        if(flags&kInstanceFree)continue;
+        const unsigned char* child=Child(inst);
+        if(!child || child==field)continue;
+        const unsigned char* f2=nullptr;
+        std::int32_t n2=0;
+        unsigned b2=0;
+        if(Instances(child,readable,&f2,&n2,&b2)) {
+            if(flags&kInstanceEnabled)GroundInstances(const_cast<unsigned char*>(child),field,readable,f,depth+1);
+            continue;
+        }
+        f(inst,static_cast<std::uint32_t>(n),static_cast<std::uint32_t>(k));
+    }
 }
 }  // namespace hk
 
