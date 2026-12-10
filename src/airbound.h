@@ -295,5 +295,28 @@ inline bool LimitOut(const Box& soft,const float* pos,float brake,float react,fl
     }
     return cut;
 }
+// A jet held by a wall (jet_flight.cpp Sense; `n` the wall's level normal toward the jet, unit): the way on along it.
+// Its climb or dive kept as it was (dir[1]) and its level part turned along the wall: into it nearly head on, along
+// the wall's face to the side it leant (no side: either). Its whole velocity less the part into the wall, renormalized,
+// turned a head-on climb into near vertical (2026-12-10 log: "blocked (-5 of 138 m/s): turned along it at 110",
+// then vy 110 and the jet on its back, bank 154-179 deg, as its nose went past the vertical).
+inline void WallSlide(const float* dir,const float* n,float* out) noexcept {
+    float y=dir[1];
+    if(y>0.95f)y=0.95f;
+    if(y< -0.95f)y=-0.95f;
+    float hx=dir[0],hz=dir[2];
+    const float into=hx*n[0]+hz*n[2];
+    if(into<0.0f){hx-=n[0]*into;hz-=n[2]*into;}   // only the part into the wall
+    float l=std::sqrt(hx*hx+hz*hz);
+    const float h=std::sqrt(dir[0]*dir[0]+dir[2]*dir[2]);
+    if(l<0.25f*(h>1e-3f ? h : 1.0f)) {   // nearly head on (or no level part): along the face, the side it leant
+        const float tx=n[2],tz=-n[0];
+        const float side=dir[0]*tx+dir[2]*tz;
+        hx=side<0.0f ? -tx : tx;hz=side<0.0f ? -tz : tz;
+        l=1.0f;
+    }
+    const float level=std::sqrt(1.0f-y*y);
+    out[0]=hx/l*level;out[1]=y;out[2]=hz/l*level;
+}
 }  // namespace airbound
 }  // namespace crew

@@ -1629,6 +1629,15 @@ def spawned(plan: Plan) -> set[str]:
     return names
 
 
+def always_spawned() -> set[str]:
+    """The generated vehicles the range pack's fixed missions create whatever the plan is: the combined-arms battle's
+    (tools/combined_arms_mission.py, a row of the same pack). Written and checked with every install, like the PvP
+    presets' (2026-12-10: its enemy jet and 403 tank were only there when the launcher's plan happened to place them,
+    and the mission never got past the loading screen)."""
+    import combined_arms_mission
+    return {name for name in combined_arms_mission.spawned() if name.startswith(DERIVED_PREFIX)}
+
+
 def install(game_root: str, plan: Plan) -> list[str]:
     global _BUILDS
     try:
@@ -1657,7 +1666,7 @@ def _install(game_root: str, plan: Plan) -> list[str]:
     if wave and not catalog.available(game_root, wave):
         raise RuntimeError(f'敌人「{wave.label}」的文件不在 Mods 里（{wave.rel}）：先运行 EDF6VehicleCrew 安装器选「安装」，'
                            '或换一种敌人')
-    own = placeable_derived()
+    own = placeable_derived() | always_spawned()
     checked = {sgo_name for p in every
                for sgo_name in (spawned(p) & (DERIVED.keys() | JETS.keys() | {mission_vehicle(x) for x, _ in placements(p)})) | own}
     _GROUND_SGOS.update(_make_ground_sgos(game, sorted(checked & GROUND_MISSION.keys())))

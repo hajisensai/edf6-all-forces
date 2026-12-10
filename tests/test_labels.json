@@ -1483,6 +1483,28 @@
    ],
    "scripts": []
   },
+  "combined_arms_mission": {
+   "labels": [
+    "autoturret-tools",
+    "cockpit",
+    "edf41",
+    "edf5",
+    "installer",
+    "misc",
+    "native-codec",
+    "plugin-native",
+    "pylib-model",
+    "test-data",
+    "testhub",
+    "testrange",
+    "tools-misc",
+    "worldmap"
+   ],
+   "scripts": [
+    "tests/test_combined_arms_mission.py",
+    "tools/terrain_check.py"
+   ]
+  },
   "command_identity": {
    "labels": [
     "plugin-air",
@@ -11991,6 +12013,7 @@
   },
   "calls_inc_current": {
    "labels": [
+    "autoturret-tools",
     "cockpit",
     "edf41",
     "edf5",
@@ -12002,12 +12025,14 @@
     "plugin-support",
     "pylib-model",
     "test-data",
+    "testhub",
     "testrange",
     "tools-misc",
     "worldmap"
    ],
    "scripts": [
-    "tools/selftest.py"
+    "tools/selftest.py",
+    "tools/terrain_check.py"
    ],
    "uses": [
     "ROOT",
@@ -20530,6 +20555,7 @@
     "_wrapper_body",
     "calls",
     "dsgo",
+    "gen_calls",
     "os",
     "re",
     "registry",

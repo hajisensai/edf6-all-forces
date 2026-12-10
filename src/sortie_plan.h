@@ -19,6 +19,33 @@ constexpr float kMissilePassAlt=320.0f;   // m over the mark: the missile pass
 constexpr float kBombLeastAlt=66.0f;      // m over the mark: lower, a bomb's own blast reaches the jet (none let go)
 constexpr unsigned long long kLockMs=700,kMissileGapMs=700;   // a sortie's missiles: the nose held, then one a gap
 constexpr unsigned long long kSearchMs=45000;   // a pass that found nothing to strike this long after it came gives up
+// The air sweep (airSweep: src/jet_sortie.cpp; tools/calls.py, a jet airframe whose stores hold nothing for the ground; the
+// user, 2026-12-10: 「DN 战斗机 这种没对地挂载的改成对空攻击模式不就好了，不让他对地」): in from off the map at its attack
+// speed to over the mark, the flyers within kSweepRadius of the mark (flat) fought as any jet's dogfight, nothing on the
+// ground taken; away once the sky there is clear (kSweepClearMs after its last flyer), its air rounds are spent, no flyer
+// came kSweepEmptyMs after it got over the mark (kSweepOver), or kSweepMostMs after its call whatever.
+constexpr float kSweepRadius=1500.0f,kSweepOver=600.0f;
+constexpr unsigned long long kSweepClearMs=5000,kSweepEmptyMs=12000,kSweepMostMs=120000;
+enum class SweepEnd : unsigned char { none, cleared, empty, spent, expired };
+struct Sweep { bool over=false,engaged=false; unsigned long long overAt=0,seenAt=0; };
+// Whether `p` lies within `radius` of the mark (flat: a flyer high over it is over it).
+inline bool SweepWithin(const float* mark,const float* p,float radius=kSweepRadius) noexcept {
+    const float x=p[0]-mark[0],z=p[2]-mark[2];
+    return x*x+z*z<=radius*radius;
+}
+// The targets a sweep takes: a flyer within kSweepRadius of the mark, never one on the ground.
+inline bool SweepTakes(const float* mark,const float* p,bool flyer) noexcept { return flyer && SweepWithin(mark,p); }
+// One frame of the sweep at `ms` (its call at `begun`): `over` it is within kSweepOver of the mark, `target` it has a flyer
+// to fight, `armed` air rounds left (guns or air-to-air missiles). What ends it, or none.
+inline SweepEnd SweepStep(Sweep& s,bool over,bool target,bool armed,unsigned long long begun,unsigned long long ms) noexcept {
+    if(over && !s.over){s.over=true;s.overAt=ms;}
+    if(target){s.engaged=true;s.seenAt=ms;}
+    if(!armed)return SweepEnd::spent;
+    if(ms-begun>=kSweepMostMs)return SweepEnd::expired;
+    if(target)return SweepEnd::none;
+    if(s.engaged)return ms-s.seenAt>=kSweepClearMs ? SweepEnd::cleared : SweepEnd::none;
+    return s.over && ms-s.overAt>=kSweepEmptyMs ? SweepEnd::empty : SweepEnd::none;
+}
 constexpr float kRunMin=100.0f,kRunMax=2400.0f;
 // A call's way in (the user, 2026-11-26: 「叫支援的时候应该可以调整入场方向」): (x, z) the unit heading it flies in on, or
 // none (0, 0: from the requester toward the target); `half` > 0 only with a gun run's line on the map (its
@@ -133,6 +160,71 @@ inline bool StrafeOver(float along,float lead,float half) noexcept { return alon
 inline float StrafeDescent(float over,float lead,float flown) noexcept { return over*std::exp(-flown/lead); }
 // s the strafe lasts at `speed` m/s.
 inline float StrafeSeconds(float half,float speed) noexcept { return speed>1.0f ? 2.0f*half/speed : 0.0f; }
+
+// The marked gun run's closing strafe (src/strike_path.h StrafePoint; the user, 2026-12-10: 「他完全不像一个正常的飞机
+// 支援」: a 260 m line under fire 1.1 s at 235 m/s). Its nose on the line's start through its settle (a straight dive at
+// that point: the height falls as the distance to it, lead / (lead + settle)), then on the point walking the line while
+// its lead closes evenly from `lead` to `closing` over 2 half + lead - closing m (pursuit: dh / h = -dx / lead(x), the
+// height falling by (closing / lead) ^ (2 half / (lead - closing) + 1); at closing = lead, exp(-2 half / lead)).
+// The share of its height at its settle's start it still has at the line's end:
+inline float ClosingShare(float half,float settle,float lead,float closing) noexcept {
+    const float l=lead>1.0f ? lead : 1.0f;
+    const float c=closing<1.0f ? 1.0f : closing>l ? l : closing;
+    float share=l/(l+(settle>0.0f ? settle : 0.0f));
+    const float twice=2.0f*(half>0.0f ? half : 0.0f);
+    share*=l-c<1e-3f*l ? std::exp(-twice/l) : std::pow(c/l,twice/(l-c)+1.0f);
+    return share;
+}
+// m over the mark it comes in at so that run ends on `floorOver` (kStrafeLow..kStrafeTop, as StrafeHeight).
+inline float ClosingHeight(float half,float settle,float lead,float closing,float floorOver=kStrafeFloor) noexcept {
+    const float f=floorOver>1.0f ? floorOver : kStrafeFloor;
+    const float share=ClosingShare(half,settle,lead,closing);
+    const float h=share>1e-4f ? f/share : kStrafeTop;
+    const float low=kStrafeLow>f*1.25f ? kStrafeLow : f*1.25f,top=kStrafeTop>low ? kStrafeTop : low;
+    return h<low ? low : h>top ? top : h;
+}
+// The steepest dive (tan) a planned closing strafe opens in: its settle a straight dive at the line's start from level
+// at that slope, as steep as the old held lead's settle began on a strike jet's 500 m line (11 deg). Steeper, a strike
+// jet (1.4 rad/s) was still pitching down as its window opened and fired on the line's last half only (the strafe
+// cases of tools/jet_obstacle_sim --selftest).
+constexpr float kStrafeOpenSlope=0.19f;
+// The nearest lead a run planned onto `floorOver` closes to from its opening `lead` with its window no steeper than
+// kStrafeOpenSlope: from `least` (strike::CloseLead) out to `lead` (a long line: the lead held all of it).
+inline float ClosingLeast(float half,float lead,float least,float floorOver=kStrafeFloor) noexcept {
+    const float f=floorOver>1.0f ? floorOver : kStrafeFloor,most=kStrafeOpenSlope*lead/f;   // the opening's share of f
+    if(least>lead)least=lead;
+    if(ClosingShare(half,0.0f,lead,least)*most>=1.0f)return least;
+    float lo=least,hi=lead;
+    for(int i=0;i<40;++i){const float m=(lo+hi)*0.5f;if(ClosingShare(half,0.0f,lead,m)*most>=1.0f)hi=m;else lo=m;}
+    return hi;
+}
+// The opening lead it flies from `over` m: its `preferred` (its guns' reach), longer only when even a lead held all the
+// line (closing = lead) would come under `floorOver` from that height (a run low for its plan), up to `most`.
+inline float ClosingLead(float half,float settle,float over,float preferred,float most,float floorOver=kStrafeFloor) noexcept {
+    const float f=floorOver>1.0f ? floorOver : kStrafeFloor;
+    if(most<preferred)most=preferred;
+    if(over*ClosingShare(half,settle,preferred,preferred)>=f)return preferred;
+    if(over*ClosingShare(half,settle,most,most)<f)return most;
+    float lo=preferred,hi=most;
+    for(int i=0;i<40;++i){const float m=(lo+hi)*0.5f;if(over*ClosingShare(half,settle,m,m)>=f)hi=m;else lo=m;}
+    return hi;
+}
+// The lead it closes to from `over` m on `lead`: the nearest from `least` (strike::CloseLead: its longest window) to `lead`
+// whose run still ends on or over `floorOver` (the share grows as the closing does: a higher run closes further).
+inline float ClosingFor(float half,float settle,float lead,float over,float least,float floorOver=kStrafeFloor) noexcept {
+    const float f=floorOver>1.0f ? floorOver : kStrafeFloor;
+    if(least>lead)least=lead;
+    if(over*ClosingShare(half,settle,lead,least)>=f)return least;
+    if(over*ClosingShare(half,settle,lead,lead)<f)return lead;
+    float lo=least,hi=lead;
+    for(int i=0;i<40;++i){const float m=(lo+hi)*0.5f;if(over*ClosingShare(half,settle,lead,m)>=f)hi=m;else lo=m;}
+    return hi;
+}
+// s the closing strafe's window lasts at `speed` m/s: from its lead reaching the line's start to the point at its end.
+inline float ClosingSeconds(float half,float lead,float closing,float speed) noexcept {
+    const float span=2.0f*half+lead-closing;
+    return speed>1.0f ? (span>2.0f*half ? span : 2.0f*half)/speed : 0.0f;
+}
 
 // m along its line a jet `cross` m beside it (signed along the line's side) heading `angle` rad off it (signed: toward
 // +side) needs, turning at `radius`, to be on it and along it: turned straight first (its sideways drift with it), then
