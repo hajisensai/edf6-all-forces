@@ -62,6 +62,40 @@ static std::vector<unsigned char> MakeFile(const std::vector<std::uint32_t>& cov
     return f;
 }
 
+// v12 props: a grown model standing on samples (1, 1) and (2, 1) of instance 0's field goes once one of them is dug.
+static void TestProps() {
+    std::vector<unsigned char> f=MakeFile();
+    auto pair=[&](std::size_t at,std::uint32_t count,std::uint32_t off){ std::memcpy(&f[at],&count,4); std::memcpy(&f[at+4],&off,4); };
+    auto build=[&](Prop q,std::uint32_t keys){
+        std::vector<unsigned char> g=f;
+        const std::uint32_t oProp=static_cast<std::uint32_t>(g.size());
+        g.insert(g.end(),reinterpret_cast<const unsigned char*>(&q),reinterpret_cast<const unsigned char*>(&q)+sizeof q);
+        const std::uint32_t oKeys=static_cast<std::uint32_t>(g.size());
+        const std::uint32_t k[2]={Key(1,1),Key(2,1)};
+        g.insert(g.end(),reinterpret_cast<const unsigned char*>(k),reinterpret_cast<const unsigned char*>(k)+sizeof k);
+        std::swap(f,g);pair(0x70,1,oProp);pair(0x78,keys,oKeys);Rehash(f);std::swap(f,g);
+        return g;
+    };
+    const Prop grown{0,kPropGrown,7,3,{1,2,3},0,2,0};
+    Destruct d;
+    std::vector<unsigned char> g=build(grown,2);
+    CHECK(Parse(g.data(),g.size(),d)==Load::ok);
+    CHECK(d.props.size()==1 && d.props[0].record==7 && d.props[0].ordinal==3 && d.propKeys.size()==2);
+    Depths depths;
+    CHECK(!Taken(d,d.props[0],depths));
+    depths[Key(1,2)]=VoxelColumn{1,0};
+    CHECK(!Taken(d,d.props[0],depths));   // a sample it does not stand on
+    depths[Key(2,1)]=VoxelColumn{0,128};
+    CHECK(!Taken(d,d.props[0],depths));   // cracked, nothing removed yet
+    depths[Key(2,1)]=VoxelColumn{1,0};
+    CHECK(Taken(d,d.props[0],depths));
+    // refused: no such instance, a kind the run time does not know, keys past the list, a prop on no sample
+    {Prop q=grown;q.instance=1;g=build(q,2);CHECK(Parse(g.data(),g.size(),d)==Load::range);}
+    {Prop q=grown;q.kind=2;g=build(q,2);CHECK(Parse(g.data(),g.size(),d)==Load::range);}
+    {g=build(grown,1);CHECK(Parse(g.data(),g.size(),d)==Load::range);}
+    {Prop q=grown;q.keyCount=0;g=build(q,2);CHECK(Parse(g.data(),g.size(),d)==Load::range);}
+}
+
 static void TestParse() {
     std::vector<unsigned char> f=MakeFile();
     Destruct d;
@@ -1338,6 +1372,7 @@ int main() {
     TestBuildingSideContacts();
     TestBuildingMoveMatrix();
     TestParse();
+    TestProps();
     TestCover();
     TestFieldIs();
     TestDebugKeys();

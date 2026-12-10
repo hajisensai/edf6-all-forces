@@ -124,24 +124,29 @@ def map_files() -> dict[str, bytes]:
 
 
 class DestructData(unittest.TestCase):
-    def test_model_support_uses_only_touching_triangle(self) -> None:
+    def test_props_stand_on_only_touching_triangle(self) -> None:
         import dig_cover
         import map_underlay
         grid = (0., 0., 1., 1., 9, 9)
         heights = np.zeros((9, 9))
-        ceil = np.full_like(heights, np.inf)
-        ceil[7, 0] = 4.0  # existing bridge ceiling
         pos = np.array([120., 20., -40.])
         rot = map_underlay._rotation((0, 90, 0))
         # A tree over the first triangle, a second on a bridge, a root exactly on a sample.
         roots = np.array([[1.75, .05, 2.25], [3.3, 6., 1.6], [8., .05, 8.]])
         # Both endpoints of the first rock's edge are far from ground, but the edge intersects it.
         edges = np.array([[[5.6, -1, 3.2], [5.6, 2, 3.2]], [[6.1, 4, 0.2], [6.3, 4.1, 0.5]]])
-        supports = dig_cover.Supports([roots @ rot.T + pos], [edges @ rot.T + pos])
-        dig_cover.keep_support(ceil, heights, grid, pos, rot, supports)
-        self.assertEqual(set(map(tuple, np.argwhere(ceil < -100))), {(1, 2), (2, 2), (2, 3),
-                                                                     (5, 3), (6, 3), (6, 4), (8, 8)})
-        self.assertEqual(ceil[7, 0], 4.)
+        world = roots @ rot.T + pos
+        supports = dig_cover.Supports([(7, 3, world)], [(9, (1., 2., 3.), edges @ rot.T + pos)])
+        props = dig_cover.prop_contacts(heights, grid, pos, rot, supports)
+        cells = lambda q: {(k & 0xFFFF, k >> 16) for k in q.keys}  # noqa: E731
+        # the tree on the bridge stands on nothing here; the rock's second edge floats
+        self.assertEqual([(q.kind, q.record, q.ordinal) for q in props],
+                         [(dig_cover.KIND_ROCK, 9, 0), (dig_cover.KIND_GROWN, 7, 3), (dig_cover.KIND_GROWN, 7, 5)])
+        self.assertEqual(cells(props[0]), {(5, 3), (6, 3), (6, 4)})
+        self.assertEqual(cells(props[1]), {(1, 2), (2, 2), (2, 3)})
+        self.assertEqual(cells(props[2]), {(8, 8)})
+        np.testing.assert_allclose(props[1].anchor, world[0])
+        self.assertEqual(props[0].anchor, (1., 2., 3.))
 
     def test_grown_model_uses_its_jitter_and_world_height_after_cards(self) -> None:
         import fmex
