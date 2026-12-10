@@ -70,7 +70,6 @@ header {
 .emblem-bar { fill: var(--ink); }
 .brand-text { display: flex; flex-direction: column; gap: 1px; }
 .brand { display: flex; align-items: center; gap: 8px; font-size: 16px; letter-spacing: 0.4px; }
-.brand-sub { font: 10.5px/1.2 Consolas, "Cascadia Mono", monospace; color: var(--accent); letter-spacing: 0.9px; opacity: 0.92; }
 .channel-select {
   font: 700 11px/1.2 "Microsoft YaHei UI", Consolas, sans-serif;
   padding: 3px 8px;

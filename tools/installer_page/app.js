@@ -5,7 +5,7 @@
 
 const T = {
   zh: {
-    title: 'EDF6 全军出击启动器', brandSub: '地球防卫军 6 · 战术部署中心', channelStable: '正式版', channelDebug: '测试版',
+    title: 'EDF6 全军出击启动器', channelStable: '正式版', channelDebug: '测试版',
     game: '游戏目录', gameFound: '已定位', gameMissing: '未自动找到，请手动选择', noGame: '尚未选择 EDF6 游戏根目录', pickGame: '更改游戏目录',
     updateOffer: '发现新版（{2}）：{0}（{1}）', updateNow: '立即更新并重启', updateLater: '稍后', dismiss: '关闭提示',
     updateDownloading: '正在 12 线程分片下载并校验 {0}（{1}）……', updateOpened: '新版已启动。', updateFailed: '更新失败，可重试。',
@@ -22,35 +22,35 @@ const T = {
     closeBlocked: '任务还在运行，结束后才能关闭窗口（安装中途关闭会留下一半写入）。',
     heroKicker: 'MOD 部署', heroTitle: '安装 / 更新全军出击',
     heroDesc: '独立目录隔离安装：平时从 Steam 直接启动仍保持原版或你原有的其他 Mod；点本启动器才会挂载并启动全军出击。',
-    heroItem1: '全军出击独立存放在 Mods-AllForces，不覆盖原版 Mods',
+    heroItem1: '全军出击独立存放在 \\Mods-AllForces\\，不覆盖原版 \\Mods\\',
     heroItem2: '完整包含插件、模型、地图资产并自动同步最新版 EDF6Coop',
     heroItem3: '从本启动器启动全军出击，退出游戏后自动还原原版目录',
     launchCta: '启动全军出击', launchMounting: '正在挂载全军出击……', launchStarting: '正在通过 Steam 启动……',
     launchRunning: '全军出击运行中（退出后自动还原）', launchRestoring: '正在还原原版目录……',
     heroCta: '立即安装全军出击', heroUpdateCta: '更新 / 修复安装',
-    heroHintInstalled: 'Steam 直接启动 = 原版 / 原有 Mod；点左侧绿色按钮 = 启动全军出击。',
+    heroHintInstalled: '绿色按钮 = 启动全军出击；Steam 直接启动 = 原版 + 原有 Mod。',
     heroHintNew: '安装前请先关闭游戏；安装完成后即可直接从此处启动全军出击。',
     launchUpdateCta: '更新并启动全军出击',
     heroHintStale: '游戏里装的还是旧版本：本安装器的新内容还没装进游戏。点左侧绿色按钮会先安装这一版，装好后自动启动。',
     staleAfterInstall: '安装结束了，但游戏里的插件仍不是本安装器这一版，没有启动游戏：看上面的输出。',
     launchCloseBlocked: '全军出击正在运行中，请先退出游戏（退出后启动器会自动还原原版目录，再关闭窗口）。',
-    checkTitle: '检查安装状态', checkDesc: '只读核对插件与文件完整性，游戏运行中也可随时检查。', checkBtn: '运行检查',
-    fbCardTitle: '反馈问题 / 上传日志', fbCardDesc: '遇到崩溃或异常？自动打包运行日志并可附带截图提交。', fbCardBtn: '前往反馈',
+    checkTitle: '检查安装状态', checkDesc: '只读核对插件与文件是否完整，不改动任何文件。', checkBtn: '运行检查',
+    fbCardTitle: '反馈问题 / 上传日志', fbCardDesc: '遇到崩溃或异常？自动打包运行日志并可附带截图提交。', fbCardBtn: '提交报告',
     uninstallTitle: '卸载全军出击', uninstallDesc: '移除已安装的插件，并可选清理呼叫武器与生成的模型。', uninstallBtn: '卸载…',
     modes: { install: '安装 / 更新', uninstall: '卸载全军出击', check: '检查安装状态' },
-    fbIntro: '反馈会自动带上日志和右侧列出的信息，只有开发者能看到。发送前请确认附带内容。',
+    fbIntro: '反馈会自动带上你的日志和环境信息，只有开发者能看到。发送前请确认附带内容。',
     fbCollecting: '正在收集日志……', fbWhat: '附带的环境信息', fbVersion: '安装器版本', fbSystem: '系统与游戏',
     fbMachine: '机器 ID', fbMachineHelp: 'Windows MachineGuid 加盐后的 SHA-256，不上传原值；仅用于防刷限频（每小时 20 次）。',
     fbFiles: '附带的日志文件', fbOpen: '打开查看', fbRefresh: '重新收集', fbInside: '压缩包里的文件',
     fbShotsTitle: '附带截图（可选）', fbAddShot: '添加截图',
-    fbShotLimit: '最多 {0} 张，超出 {1} MB 将自动本地压缩', fbRemove: '移除', fbNote: '问题描述', fbNotePh: '遇到了什么问题？怎么复现？（一句话也行）',
+    fbShotLimit: '最多 {0} 张，附上能看出问题的画面', fbRemove: '移除', fbNote: '问题描述', fbNotePh: '遇到了什么问题？怎么复现？（一句话也行）',
     fbAsTester: '以测试员 {0} 的身份发送（可选测试用例）', fbCase: '测试用例', fbOther: '其它 / 新问题', fbResult: '结果',
     results: { new: '发现新问题', fail: '还有问题', pass: '修好了', info: '只是补充信息' },
     fbLogin: '测试员登录（可选）', fbUser: '账号', fbPassword: '密码', fbLoginBtn: '登录',
     fbSend: '发送反馈', fbSending: '发送中……', fbSent: '已发送（#{0}），谢谢！', fbNeedNote: '请写一句说明。', fbAgain: '再反馈一条',
   },
   en: {
-    title: 'EDF6 All Forces Launcher', brandSub: 'EARTH DEFENSE FORCE 6 · TACTICAL DEPLOYMENT CENTER', channelStable: 'STABLE', channelDebug: 'DEBUG',
+    title: 'EDF6 All Forces Launcher', channelStable: 'STABLE', channelDebug: 'DEBUG',
     game: 'Game folder', gameFound: 'Ready', gameMissing: 'Not detected automatically', noGame: 'Select your EDF6 installation folder', pickGame: 'Change folder',
     updateOffer: 'Update available ({2}): {0} ({1})', updateNow: 'Update & Restart', updateLater: 'Later', dismiss: 'Dismiss',
     updateDownloading: 'Downloading & verifying {0} ({1})…', updateOpened: 'The new version is open.', updateFailed: 'Update failed. You can retry.',
@@ -67,28 +67,28 @@ const T = {
     closeBlocked: 'A task is still running; the window closes once it ends (closing mid-install would leave it half written).',
     heroKicker: 'MOD DEPLOYMENT', heroTitle: 'Install / Launch All Forces',
     heroDesc: 'Isolated profile installation: launching from Steam keeps vanilla or your other mods intact; launch All Forces here whenever you want to play it.',
-    heroItem1: 'Stored in Mods-AllForces without overwriting your original Mods folder',
+    heroItem1: 'Stored in \\Mods-AllForces\\ without overwriting your original \\Mods\\ folder',
     heroItem2: 'Includes all plugins, models, maps and auto-syncs latest EDF6Coop',
-    heroItem3: 'Automatically restores your original Mods folder when the game exits',
+    heroItem3: 'Automatically restores your original \\Mods\\ folder when the game exits',
     launchCta: 'Launch All Forces', launchMounting: 'Mounting All Forces…', launchStarting: 'Launching via Steam…',
     launchRunning: 'All Forces running (auto-restores on exit)', launchRestoring: 'Restoring vanilla folder…',
     heroCta: 'Install All Forces', heroUpdateCta: 'Update / Repair',
-    heroHintInstalled: 'Steam launch = Vanilla / your other mods; green button = Launch All Forces.',
+    heroHintInstalled: 'Green button = Launch All Forces; Steam launch = Vanilla + your other mods.',
     heroHintNew: 'Close EDF6 before installing; once installed you can launch All Forces right from here.',
     launchUpdateCta: 'Update & Launch All Forces',
     heroHintStale: "The game still has an older build installed: this installer's content is not in the game yet. The green button installs this build first, then launches.",
     staleAfterInstall: "The install ended, but the game's plugins are still not this installer's build, so the game was not launched: see the output above.",
     launchCloseBlocked: 'All Forces is currently running. Exit the game first so your original Mods folder is restored cleanly.',
-    checkTitle: 'Check installation', checkDesc: 'Read-only integrity check of plugins and assets. Safe while the game is running.', checkBtn: 'Run check',
-    fbCardTitle: 'Report a problem', fbCardDesc: 'Hit a crash or bug? Automatically bundles logs and optional screenshots.', fbCardBtn: 'Open feedback',
-    uninstallTitle: 'Uninstall mod', uninstallDesc: 'Remove installed plugins and optionally clean up call weapons and generated models.', uninstallBtn: 'Uninstall…',
+    checkTitle: 'Check installation', checkDesc: 'Checks that plugins and assets are intact. Changes nothing.', checkBtn: 'Run check',
+    fbCardTitle: 'Report a problem', fbCardDesc: 'Hit a crash or bug? Automatically bundles logs and optional screenshots.', fbCardBtn: 'Send a report',
+    uninstallTitle: 'Uninstall mod', uninstallDesc: 'Remove installed plugins and optionally clean up call-in weapons and generated models.', uninstallBtn: 'Uninstall…',
     modes: { install: 'Install / update', uninstall: 'Uninstall mod', check: 'Check installation' },
-    fbIntro: 'Feedback carries the logs and environment info on the right; only developers can see it.',
+    fbIntro: 'Feedback carries your logs and environment info; only developers can see it.',
     fbCollecting: 'Collecting logs...', fbWhat: 'Attached environment', fbVersion: 'Installer build', fbSystem: 'System and game',
     fbMachine: 'Machine id', fbMachineHelp: 'A salted SHA-256 of Windows\' MachineGuid, never the GUID itself; used only for rate limiting (20/hour).',
     fbFiles: 'Attached log archive', fbOpen: 'Open folder', fbRefresh: 'Recollect', fbInside: 'Files in the archive',
     fbShotsTitle: 'Screenshots (optional)', fbAddShot: 'Add screenshots',
-    fbShotLimit: 'Up to {0} images, auto-compressed locally if over {1} MB', fbRemove: 'Remove', fbNote: 'Description', fbNotePh: 'What went wrong? How to reproduce it? (a sentence will do)',
+    fbShotLimit: 'Attach up to {0} images that show the problem', fbRemove: 'Remove', fbNote: 'Description', fbNotePh: 'What went wrong? How to reproduce it? (a sentence will do)',
     fbAsTester: 'Send as tester {0} (pick a test case)', fbCase: 'Test case', fbOther: 'Something else / new problem', fbResult: 'Result',
     results: { new: 'Found a new problem', fail: 'Still broken', pass: 'Fixed', info: 'Just more information' },
     fbLogin: 'Tester login (optional)', fbUser: 'Account', fbPassword: 'Password', fbLoginBtn: 'Log in',
@@ -114,7 +114,8 @@ function show(id, on) { $(id).hidden = !on; }
 
 function syncGameBar() {
   const hasGame = Boolean(info.game);
-  $('game').textContent = info.game || L.noGame;
+  // Show the drive letter capitalized (D:\Steam\...): the path itself is kept as the backend reported it.
+  $('game').textContent = info.game ? info.game.replace(/^([a-z]):/, (m, d) => d.toUpperCase() + ':') : L.noGame;
   $('game-dot').classList.toggle('missing', !hasGame);
   $('game-state').textContent = hasGame ? L.gameFound : L.gameMissing;
   $('game-state').classList.toggle('missing', !hasGame);
@@ -554,7 +555,7 @@ function renderFeedback() {
     tr.append(el('td', name), el('td', kb(size)));
     table.append(tr);
   }
-  $('fb-shot-limit').textContent = fmt(L.fbShotLimit, fb.limits.shots, Math.floor(fb.limits.shots_bytes / (1 << 20)));
+  $('fb-shot-limit').textContent = fmt(L.fbShotLimit, fb.limits.shots);
   renderShots();
   const acct = fb.account;
   show('fb-tester', Boolean(acct));
