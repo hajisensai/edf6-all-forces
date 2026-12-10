@@ -42,8 +42,8 @@
 
 ## 验证
 
-- 推送、开 PR 前不跑测试，**合并前**跑 **`python tools/remote_check.py`**（参数同 check.py）：把本 worktree 的快照（含未提交、未跟踪文件）推到 PVE 上的 Windows 构建机（VM104）跑 `check.py`，本机不编译不跑测试；构建机平时关机，Fushi 的 VM103 空闲时才休眠它开 VM104，排队时打 `[heartbeat]`。本机配置在 `%APPDATA%\EDF6AllForces\remote-check.json`，没有这份配置的机器才在本机跑 `python tools/check.py`。check.py 本身：本地只跑本分支改动影响到的用例（开头打印选中 / 跳过的域），build 只编插件、工具和选中用例要跑的 exe（编译经 sccache，各 worktree 共用缓存，见细则），生成文件检查总是跑；改了共享底座会自动全跑，`--full` 强制全跑。低优先级运行，全机同一时间只跑一套，其他会话排队；同一 worktree 重复调用直接 exit 3，等前一套的结果。不要手动并行起 `ctest -j` + `selftest`。快速看单个用例、分片规则、CI 流程见细则。
-- 合并不等 CI：审查通过、本地相关检查绿就合，不为等 CI 挂着轮询。CI 只在最后合并发版时看一次，红了那时再修。新增 / 改名测试、或改了测试的 import / 读的文件 / 新目录后跑 `python tools/remote_check.py --write-labels`（没有远端配置的机器跑 `python tools/test_domains.py --write`，细则有步骤），否则 CI 的标签守卫会红。
+- **平时不跑测试**（2026-12-10 用户：「别跑测试了……发正式版的时候跑，或者让 ci 自动检测失败的时候跑」）：推送、开 PR、合并前都不跑 check.py / remote_check.py，审查通过就合。只在两种时候跑：**发正式版**（推 `vX.Y.Z` 标签前跑一次 `python tools/remote_check.py --full`），和 **CI 报红**（用 `python tools/remote_check.py` 复现、修好再跑一次）。`remote_check.py`（参数同 check.py）把本 worktree 的快照（含未提交、未跟踪文件）推到 PVE 上的 Windows 构建机（VM104）跑 `check.py`，本机不编译不跑测试；构建机平时关机，Fushi 的 VM103 空闲时才休眠它开 VM104，排队时打 `[heartbeat]`。本机配置在 `%APPDATA%\EDF6AllForces\remote-check.json`，没有这份配置的机器才在本机跑 `python tools/check.py`。check.py 本身：只跑本分支改动影响到的用例（开头打印选中 / 跳过的域），编译经 sccache，生成文件检查总是跑；改了共享底座会自动全跑，`--full` 强制全跑。全机同一时间只跑一套，其他会话排队；同一 worktree 重复调用直接 exit 3。不要手动并行起 `ctest -j` + `selftest`。写新测试时可以单跑那一个用例确认它红 / 绿（细则有做法），不算「跑测试」。
+- 合并不等 CI：审查通过就合，不为等 CI 挂着轮询。CI 红了（自动通知或发版时看到）再跑上面的检查去修。新增 / 改名测试、或改了测试的 import / 读的文件 / 新目录后跑 `python tools/remote_check.py --write-labels`（没有远端配置的机器跑 `python tools/test_domains.py --write`，细则有步骤），否则 CI 的标签守卫会红。
 - 新测试别写固定的共享路径，也别按墙钟判断时效；单个用例超过约 3 分钟就拆分片。
 
 ## 实机测试（铁律）
