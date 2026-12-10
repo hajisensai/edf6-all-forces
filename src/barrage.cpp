@@ -46,6 +46,7 @@
 #include "map.h"                 // MapHoldsKeys (the smoke probe's key)
 #include "edf/input_source.h"
 #include "edf/patch.h"
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -262,6 +263,30 @@ constexpr ProbeClass kProbeGrenade{"GrenadeBullet01",{0xF50,0},0x1178};   // +0x
 constexpr int kProbeRounds=4,kProbeMostFrames=400,kProbeEvery=15,kProbeFirst=10;
 struct ProbeRound { const unsigned char* b=nullptr; const ProbeClass* k=nullptr; ULONGLONG died=0,last=0; int seq=0; bool deleting=false; };
 ProbeRound probes[kProbeRounds];
+// What RocketBullet01's draw did for a followed round since its last line (render thread; ProbeLine takes and zeroes
+// them). The draw is the drawable vtable 0x17A3990 slot 1 (0x287B70, the drawable obj+0xE90) and its strip calls the
+// redirected 0x2F5940 call sites; "would submit" is 0x2F5940's own test (nodes != 0, vertices > 1) passed, "submitted"
+// its call 0x2F5AA1 of 0x11544F0 reached with that strip's vertices (+0x158).
+struct ProbeDraws {
+    std::atomic<const unsigned char*> b{nullptr};
+    std::atomic<unsigned> pass[2]{},calls[2]{},would[2]{},submitted[2]{};
+    std::atomic<long long> verts[2]{};
+};
+ProbeDraws probeDraws[kProbeRounds];   // [i] follows probes[i]; strip 0 the smoke (+0x1150), 1 the flame (+0xF60)
+void ProbeFollow(ProbeRound& p,const unsigned char* b) noexcept {
+    ProbeDraws& d=probeDraws[&p-probes];
+    for(int i=0;i<2;++i){d.pass[i]=0;d.calls[i]=0;d.would[i]=0;d.submitted[i]=0;d.verts[i]=-1;}
+    d.b.store(b);
+}
+void ProbeForget(ProbeRound& p) noexcept {
+    probeDraws[&p-probes].b.store(nullptr);
+    p=ProbeRound{};
+}
+ProbeDraws* ProbeDrawsOf(const unsigned char* b) noexcept {
+    if(!b)return nullptr;
+    for(auto& d:probeDraws)if(d.b.load(std::memory_order_relaxed)==b)return &d;
+    return nullptr;
+}
 int probeSeq=0;
 unsigned probeDropped=0;
 
@@ -294,10 +319,19 @@ void ProbeLine(const ProbeRound& p,const unsigned char* b,ULONGLONG now,const ch
     const float* at=reinterpret_cast<const float*>(b+kProbeAt);
     char strips[2][192]{};
     for(int i=0;i<2;++i)if(p.k->strips[i])ProbeStrip(b,p.k->strips[i],strips[i],sizeof strips[i]);
-    Log("SMOKEPROBE #%d %s %p %s frame %llu (+%llu dead): dead=%u made=%u at (%.1f %.1f %.1f)%s umbra 0x%08X %s %s",
+    char draws[200]="";
+    if(p.k==&kProbeRocket) {
+        ProbeDraws& d=probeDraws[&p-probes];
+        std::snprintf(draws,sizeof draws," draw pass1 %u pass2 %u smoke calls %u would %u submitted %u verts %lld"
+                      " flame calls %u would %u submitted %u verts %lld",d.pass[0].exchange(0),d.pass[1].exchange(0),
+                      d.calls[0].exchange(0),d.would[0].exchange(0),d.submitted[0].exchange(0),d.verts[0].exchange(-1),
+                      d.calls[1].exchange(0),d.would[1].exchange(0),d.submitted[1].exchange(0),d.verts[1].exchange(-1));
+    }
+    Log("SMOKEPROBE #%d %s %p %s frame %llu (+%llu dead): dead=%u made=%u at (%.1f %.1f %.1f)%s umbra 0x%08X %s %s%s",
         p.seq,p.k->name,static_cast<const void*>(b),what,now,now-p.died,At<std::uint32_t>(b,kProbeDead)&1u,
         p.k->drawFlag ? At<unsigned char>(b,p.k->drawFlag) : 1u,static_cast<double>(at[0]),static_cast<double>(at[1]),
-        static_cast<double>(at[2]),ProbeFinite(at,3) ? "" : " NOT FINITE",At<std::uint32_t>(b,kProbeUmbraBits),strips[0],strips[1]);
+        static_cast<double>(at[2]),ProbeFinite(at,3) ? "" : " NOT FINITE",At<std::uint32_t>(b,kProbeUmbraBits),strips[0],strips[1],
+        draws);
 }
 
 // Round `b`'s update, before the stock one runs (it may delete the round: nothing read after it).
@@ -314,13 +348,14 @@ void ProbeUpdate(const unsigned char* b,const ProbeClass& k) noexcept {
             for(auto& q:probes)if(!q.b){p=&q;break;}
             if(!p){++probeDropped;return;}
             *p=ProbeRound{b,&k,now,now,++probeSeq,false};
+            ProbeFollow(*p,b);
             ProbeLine(*p,b,now,"DIED");
         } else {
             if(p->deleting)return;
             const ULONGLONG since=now-p->died;
             p->last=now;
             if(since<=kProbeFirst || since%kProbeEvery==0)ProbeLine(*p,b,now,"dead");
-            if(since>=kProbeMostFrames && !empty){Log("SMOKEPROBE #%d: %d frames dead, rings not empty: no longer followed",p->seq,kProbeMostFrames);*p=ProbeRound{};return;}
+            if(since>=kProbeMostFrames && !empty){Log("SMOKEPROBE #%d: %d frames dead, rings not empty: no longer followed",p->seq,kProbeMostFrames);ProbeForget(*p);return;}
         }
         if(empty) {
             ProbeLine(*p,b,now,"DELETE (rings empty: the stock update deletes it now, 0x118A1B0)");
@@ -337,7 +372,7 @@ void ProbeTick() noexcept {
         if(!p.deleting)Log("SMOKEPROBE #%d %p GONE: last update frame %llu (+%llu dead), not the stock delete (its rings were not empty)",
                             p.seq,static_cast<const void*>(p.b),p.last,p.last-p.died);
         else Log("SMOKEPROBE #%d: deleted by its own update, %llu frames after it died",p.seq,p.last-p.died);
-        p=ProbeRound{};
+        ProbeForget(p);
     }
     if(probeDropped) {
         Log("SMOKEPROBE: %u dead-round updates not followed (all %d probe slots busy)",probeDropped,kProbeRounds);
@@ -390,13 +425,60 @@ constexpr std::size_t kStripDraw=0x2F5940,kSpriteDraw=0x1155810,kLightDraw=0x112
 using StripDrawFn=void(__fastcall*)(void*,void*,void*);
 using SpriteDrawFn=void(__fastcall*)(void*,void*,void*,void*,unsigned,unsigned);
 using LightDrawFn=void(__fastcall*)(void*,float,void*,float,void*,float,float);
+constexpr std::size_t kRocketSmoke=0x1150,kRocketFlame=0xF60,kStripVertices=0x158,kRocketDrawable=0xE90;
+// Counts a followed round's strip call (strip 0 smoke, 1 flame) and whether 0x2F5940 would submit it.
+void ProbeStripCall(const unsigned char* strip,std::size_t off,int i) noexcept {
+    if(!Cfg().smokeProbe)return;
+    ProbeDraws* d=ProbeDrawsOf(strip-off);
+    if(!d)return;
+    ++d->calls[i];
+    __try {
+        const long long verts=At<long long>(strip,kStripVerts);
+        d->verts[i]=verts;
+        if(At<long long>(strip,kStripNodes)!=0 && verts>1)++d->would[i];
+    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
 void __fastcall HideSmokeStrip(void* strip,void* ctx,void* pass) noexcept {
+    ProbeStripCall(static_cast<const unsigned char*>(strip),kRocketSmoke,0);
     if(Cfg().smokeProbeHide&4)return;
     reinterpret_cast<StripDrawFn>(image+kStripDraw)(strip,ctx,pass);
 }
 void __fastcall HideFlameStrip(void* strip,void* ctx,void* pass) noexcept {
+    ProbeStripCall(static_cast<const unsigned char*>(strip),kRocketFlame,1);
     if(Cfg().smokeProbeHide&1)return;
     reinterpret_cast<StripDrawFn>(image+kStripDraw)(strip,ctx,pass);
+}
+// 0x2F5940's submit (0x2F5AA1: 0x11544F0(renderer, ctx, matrix, strip+0x158 vertices, strip+0x168 count, strip+0x118,
+// 0, 0)), every strip's: a followed round's strip is told by its vertex array.
+constexpr std::size_t kStripSubmitCall=0x2F5AA1,kStripSubmit=0x11544F0;
+using SubmitFn=void(__fastcall*)(void*,void*,void*,void*,unsigned long long,unsigned long long,unsigned long long,
+                                 unsigned long long);
+void __fastcall ProbeSubmit(void* r,void* ctx,void* matrix,void* verts,unsigned long long n,unsigned long long a,
+                            unsigned long long c,unsigned long long e) noexcept {
+    if(Cfg().smokeProbe && verts) {
+        for(auto& d:probeDraws) {
+            const unsigned char* b=d.b.load(std::memory_order_relaxed);
+            if(!b)continue;
+            __try {
+                if(At<void*>(b,kRocketSmoke+kStripVertices)==verts)++d.submitted[0];
+                else if(At<void*>(b,kRocketFlame+kStripVertices)==verts)++d.submitted[1];
+            } __except(EXCEPTION_EXECUTE_HANDLER) {}
+        }
+    }
+    reinterpret_cast<SubmitFn>(image+kStripSubmit)(r,ctx,matrix,verts,n,a,c,e);
+}
+// RocketBullet01's draw (drawable vtable 0x17A3990 slot 1), chained: a followed round's passes counted.
+constexpr std::size_t kRocketDrawVtable=0x17A3990,kSlotDraw=1;
+using DrawFn=void(__fastcall*)(void*,void*,unsigned long long);
+void* nextRocketDraw=nullptr;
+void __fastcall ProbeRocketDraw(void* drawable,void* ctx,unsigned long long pass) noexcept {
+    if(Cfg().smokeProbe) {
+        if(ProbeDraws* d=ProbeDrawsOf(static_cast<const unsigned char*>(drawable)-kRocketDrawable)) {
+            const unsigned p=static_cast<unsigned>(pass);
+            if(p==1 || p==2)++d->pass[p-1];
+        }
+    }
+    reinterpret_cast<DrawFn>(nextRocketDraw)(drawable,ctx,pass);
 }
 void __fastcall HideHeadSprite(void* draw,void* ctx,void* matrix,void* sprite,unsigned count,unsigned flags) noexcept {
     if(Cfg().smokeProbeHide&2)return;
@@ -411,13 +493,17 @@ int InstallProbeHide() noexcept {
     const Site sites[]={{kDrawFlameCall,kStripDraw,reinterpret_cast<void*>(&HideFlameStrip)},
                         {kDrawSpriteCall,kSpriteDraw,reinterpret_cast<void*>(&HideHeadSprite)},
                         {kDrawSmokeCall,kStripDraw,reinterpret_cast<void*>(&HideSmokeStrip)},
-                        {kDrawLightCall,kLightDraw,reinterpret_cast<void*>(&HidePointLight)}};
+                        {kDrawLightCall,kLightDraw,reinterpret_cast<void*>(&HidePointLight)},
+                        {kStripSubmitCall,kStripSubmit,reinterpret_cast<void*>(&ProbeSubmit)}};
     int done=0;
     for(const Site& s:sites) {
         bool changed=false;
         if(RedirectCall(image+s.at,image+s.target,s.hook,changed) || changed)++done;
         else Log("SMOKEPROBE hide: the call at EDF.dll+0x%zX was not redirected",s.at);
     }
+    if(edf::ChainVtableSlot(reinterpret_cast<void**>(image+kRocketDrawVtable)+kSlotDraw,reinterpret_cast<void*>(&ProbeRocketDraw),
+                            &nextRocketDraw))++done;
+    else Log("SMOKEPROBE: RocketBullet01's draw (vtable 0x%zX slot %zu) not chained",kRocketDrawVtable,kSlotDraw);
     return done;
 }
 
@@ -641,7 +727,7 @@ bool InstallBarrages() noexcept {
                             edf::ChainVtableSlot(reinterpret_cast<void**>(image+kGrenadeVtables[1])+kSlotUpdate,
                                                  reinterpret_cast<void*>(&GrenadeProbeHook<1>),&nextGrenade[1]);
         Log("HOOK barrage smoke probe grenades=%d (SMOKEPROBE on GrenadeBullet01's update, off unless SmokeProbe=1)",grenades);
-        Log("HOOK barrage smoke probe hide=%d/4 (RocketBullet01 draw calls skipped by SmokeProbeHide bits, none unless set)",InstallProbeHide());
+        Log("HOOK barrage smoke probe hide=%d/6 (RocketBullet01 draw calls skipped by SmokeProbeHide bits, none unless set; its draws counted for SMOKEPROBE)",InstallProbeHide());
         if(hooked)InstallRuneBeacon();   // the Rune Blade's beacon starts the kind ether (runeblade_beacon.h)
         return hooked;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
