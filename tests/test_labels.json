@@ -10014,6 +10014,13 @@
     "tools/terrain_check.py"
    ]
   },
+  "trail_shrink": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "transport_check": {
    "labels": [
     "plugin-native",

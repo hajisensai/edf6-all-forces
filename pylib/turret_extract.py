@@ -5,7 +5,7 @@ turret and barrel are skinned directly into the hull MDB under `cannon_main` (or
 `Rocketcannon_base` on the Naegling), with zero straddling triangles between turret and hull.
 
 Extracting the 7 stock turret subtrees once at install time into static
-`OBJECT/EDF6VC_TURRET_<KEY>.MRAB` + menu-safe `OBJECT/EDF6VC_TURRET_<KEY>.SGO` files lets both
+`OBJECT/EDF6VC_TURRET_<KEY>.MRAB` + `.SHKT` (the hull ragdoll's turret proxies) + `.SGO` files lets both
 the Armory 3D preview (multi-view bone compositing) and in-game battle (EventAnimationObject
 attachment) swap turrets dynamically at runtime with zero per-loadout model regeneration.
 
@@ -21,8 +21,10 @@ from copy import deepcopy
 from typing import Callable
 
 import dsgo
+import hkfile
 import mdb
 import menu_model
+import ragdoll_fit
 import sgo
 
 # (turret key, source hull SGO in Root.cpk, turret root bone name)
@@ -299,8 +301,8 @@ def extract_turret_mdb(src: mdb.Mdb, root_bone: str) -> mdb.Mdb:
     return out
 
 
-def build_turret_mrab(read: Callable[[str, str], bytes | None], key: str, hull_sgo: str, root_bone: str) -> tuple[bytes, str]:
-    """Build the static turret .MRAB bytes and its internal .mdb filename."""
+def _hull(read: Callable[[str, str], bytes | None], hull_sgo: str) -> tuple[bytes, mdb.Rab, mdb.RabFile, mdb.Mdb]:
+    """(hull SGO bytes, its model archive, the hull .mdb's entry in it, the hull model)."""
     raw = read('OBJECT', hull_sgo)
     if raw is None:
         raise ValueError(f'missing source hull {hull_sgo}')
@@ -313,10 +315,11 @@ def build_turret_mrab(read: Callable[[str, str], bytes | None], key: str, hull_s
     src_mdb_file = next((f for f in src_rab.files if f.name.lower() == mdb_name.lower()), None)
     if src_mdb_file is None:
         raise ValueError(f'{mdb_name} missing in {fname}')
-    src_mdb = mdb.mdb_read(src_mdb_file.data)
-    turret_mdb = extract_turret_mdb(src_mdb, root_bone)
-    out_mdb_name = f'edf6vc_turret_{key.lower()}.mdb'
+    return raw, src_rab, src_mdb_file, mdb.mdb_read(src_mdb_file.data)
 
+
+def _turret_mrab(key: str, src_rab: mdb.Rab, src_mdb_file: mdb.RabFile, turret_mdb: mdb.Mdb) -> tuple[bytes, str]:
+    out_mdb_name = f'edf6vc_turret_{key.lower()}.mdb'
     # Keep only texture files referenced by turret_mdb (plus the extracted .mdb), preserving folder order.
     needed_tex = {t.filename.lower() for t in turret_mdb.textures if t.filename}
     files: list[mdb.RabFile] = []
@@ -337,8 +340,123 @@ def build_turret_mrab(read: Callable[[str, str], bytes | None], key: str, hull_s
     return mdb.rab_write(out_rab), out_mdb_name
 
 
-def build_part_sgo(arc_app: str, mdb_name: str, menu_cas_app: str, stock_menu: dict) -> bytes:
-    """Build a minimal menu-safe SGO for any static part (turret, crawler arm, mech weapon, jet store)."""
+def build_turret_mrab(read: Callable[[str, str], bytes | None], key: str, hull_sgo: str, root_bone: str) -> tuple[bytes, str]:
+    """Build the static turret .MRAB bytes and its internal .mdb filename."""
+    _raw, src_rab, src_mdb_file, src_mdb = _hull(read, hull_sgo)
+    return _turret_mrab(key, src_rab, src_mdb_file, extract_turret_mdb(src_mdb, root_bone))
+
+
+# ------------------------------------------------------------------------------------------ battle members
+
+def _hull_members(raw: bytes) -> tuple[list, list]:
+    """The hull SGO's game_object_camera_setting and its ragdoll [shkt app path, binding blob bytes]."""
+    if raw[:4] == b'DSGO':
+        root = dsgo.parse(raw).root
+        rag = root.get('ragdoll')
+        camera = dsgo.to_py(root.get('game_object_camera_setting'))
+        return camera, [str(rag.items[0]), bytes(rag.items[1].data)]
+    _v, members = sgo.read(raw)
+    return members['game_object_camera_setting'], [str(members['ragdoll'][0]), bytes(members['ragdoll'][1])]
+
+
+def _subset(block: hkfile.Block, keep: list[int]) -> hkfile.Block:
+    out = hkfile.Block(block.type, len(keep))
+    for new, old in enumerate(keep):
+        block.copy_element(old, out, new)
+    return out
+
+
+def _turret_physics(shkt: bytes, proxies: set[str]) -> bytes:
+    """The hull ragdoll cut down to the bodies named `proxies` (one tree: the joints between two kept bodies, ids
+    renumbered; each kept body's material and motion properties; a hknpRagdollData's skeleton cut to the kept bodies'
+    bones, the bone whose parent went becoming the root, posed where its body is)."""
+    phys = hkfile.Physics.read(shkt)
+    if len(phys.systems) != 1:
+        raise ValueError(f'{len(phys.systems)} physics systems, a vehicle ragdoll has one')
+    system = phys.systems[0]
+    v = system.block.value
+    keep = [b.index for b in system.bodies if b.name in proxies]
+    if {system.bodies[k].name for k in keep} != proxies:
+        raise ValueError(f'ragdoll has no body {sorted(proxies - {system.bodies[k].name for k in keep})}')
+    body_new = {old: new for new, old in enumerate(keep)}
+    joints = [j.index for j in system.joints if j.body_a in body_new and j.body_b in body_new]
+    roots = [k for k in keep if not any(system.joints[j].body_a == k for j in joints)]
+    if len(roots) != 1:
+        raise ValueError(f'the turret bodies make {len(roots)} trees, not one: roots '
+                         f'{[system.bodies[k].name for k in roots]}')
+    bodies = _subset(v['bodyCinfos'].target, keep)
+    for key, member in (('materials', 'materialId'), ('motionProperties', 'motionPropertiesId')):
+        used = sorted({bodies[e][member].int() for e in range(bodies.count)})
+        new_id = {old: new for new, old in enumerate(used)}
+        v[key].set_target(_subset(v[key].target, used))
+        for e in range(bodies.count):
+            bodies[e][member].set_int(new_id[bodies[e][member].int()])
+    v['bodyCinfos'].set_target(bodies)
+    cons = _subset(v['constraintCinfos'].target, joints)
+    for e in range(cons.count):
+        for side in ('bodyA', 'bodyB'):
+            cons[e][side].set_int(body_new[cons[e][side].int()])
+    v['constraintCinfos'].set_target(cons)
+    if system.kind == 'hknpRagdollData':
+        if v['bodyTags'].target is not None:
+            raise ValueError('ragdoll has body tags: not what this was written for')
+        skel = system.skeleton.value     # type: ignore[union-attr]
+        parents, bone_body = system.parents(), system.bone_bodies()
+        bones = [k for k, b in enumerate(bone_body) if b in body_new]
+        if sorted(bone_body[k] for k in bones) != sorted(keep):
+            raise ValueError('ragdoll skeleton does not have one bone per kept body')
+        bone_new = {old: new for new, old in enumerate(bones)}
+        for name in ('referenceFloats', 'floatSlots', 'localFrames', 'partitions'):
+            if skel[name].count:
+                raise ValueError(f'ragdoll skeleton has {name}: not what this was written for')
+        for name in ('parentIndices', 'bones', 'referencePose'):
+            skel[name].set_target(_subset(skel[name].target, bones))
+        pose = skel['referencePose'].target
+        par = skel['parentIndices'].target
+        for e, old in enumerate(bones):
+            p = parents[old]
+            par[e].set_int(bone_new[p] if p in bone_new else -1)
+            if p not in bone_new:       # the new root: posed in model space, where its body is
+                body = system.bodies[bone_body[old]]
+                pose[e]['translation'].set_vec(body.position + (0.0,))
+                pose[e]['rotation'].set_vec(body.orientation)
+        b2b = _subset(v['boneToBodyMap'].target, bones)
+        for e in range(b2b.count):
+            b2b[e].set_int(body_new[b2b[e].int()])
+        v['boneToBodyMap'].set_target(b2b)
+    return phys.write()
+
+
+def turret_ragdoll(hull_shkt: bytes, blob: bytes, hull_mdb: mdb.Mdb, turret_mdb: mdb.Mdb) -> tuple[bytes, bytes]:
+    """(SHKT, binding blob) of the turret object: the hull ragdoll's proxies that the turret's bones pose and draw,
+    refitted to the turret model (its root bone at the origin: ragdoll_fit.fit). EventAnimationObject's constructor
+    reads `ragdoll` with no fallback (0x5B61ED -> 0x5B647E throws) and binds every bone the blob names
+    (docs/jet-model-re.md: a bone the model lacks is a null dereference), so the blob may name only turret bones."""
+    bones = {turret_mdb.name_of(b.name) for b in turret_mdb.bones}
+    version, inner = sgo.read(blob)
+    draw = [e for e in inner['animation_from_ragdoll'] if str(e[0][1]) in bones]
+    proxies = {str(e[0][0]) for e in draw}
+    pose = [e for e in inner['ragdoll_from_animation'] if str(e[0][1]) in proxies or str(e[0][0]) in bones]
+    stray = [e[0] for e in pose if str(e[0][0]) not in bones or str(e[0][1]) not in proxies]
+    if stray or not proxies or not pose:
+        raise ValueError(f'turret proxies {sorted(proxies)} are not the turret bones\' own: {stray}')
+    for e in pose:
+        proxies.add(str(e[0][1]))
+    inner['animation_from_ragdoll'], inner['ragdoll_from_animation'] = draw, pose
+    if set(inner) != {'animation_from_ragdoll', 'ragdoll_from_animation'}:
+        raise ValueError(f'ragdoll binding keys {sorted(inner)}')
+    cut = _turret_physics(hull_shkt, proxies), sgo.write_depth_first(version, inner)
+    return ragdoll_fit.fit(turret_mdb, cut[0], cut[1], hull_mdb)
+
+
+def turret_shkt_rel(key: str) -> str:
+    return f'OBJECT/EDF6VC_TURRET_{key.upper()}.SHKT'
+
+
+def build_part_sgo(arc_app: str, mdb_name: str, menu_cas_app: str, stock_menu: dict,
+                   battle: dict | None = None) -> bytes:
+    """Build the SGO of a static part (turret, crawler arm, mech weapon, jet store): menu-safe always; `battle` adds the
+    members a spawned object needs (only the turrets are spawned: src/ground_drive.cpp)."""
     battle_model = [[arc_app, mdb_name], menu_cas_app, 0]
     doc: dict = {
         'xgs_scene_object_class': 'EventAnimationObject',
@@ -346,20 +464,38 @@ def build_part_sgo(arc_app: str, mdb_name: str, menu_cas_app: str, stock_menu: d
         'resource': [arc_app, menu_cas_app],
     }
     doc.update(menu_model.vehicle_menu_keys(stock_menu, battle_model, menu_cas_app))
+    if battle:
+        doc.update(battle)
+        doc['resource'].append(battle['ragdoll'][0])      # the object loads it (as tools/make_edf41_objects.py lists it)
     return sgo.write_depth_first(0x102, doc)
 
 
-def build_turret_sgo(key: str, mdb_name: str, menu_cas_app: str, stock_menu: dict) -> bytes:
-    """Build a minimal menu-safe SGO for UiHQ_3DModelView and EventAnimationObject."""
+def build_turret(read: Callable[[str, str], bytes | None], key: str, hull_sgo: str, root_bone: str,
+                 menu_cas_app: str, stock_menu: dict) -> dict[str, bytes]:
+    """The turret's MRAB, SHKT and SGO. The plugin spawns the SGO in battle (src/ground_drive.cpp UpdateTurret,
+    edf41c::CreateFromPath) as an EventAnimationObject, so it carries what that class's constructors read with no
+    fallback: GameObjectBase (0x545670 -> 0x54DDF0) `game_object_camera_setting` (missing: 0x54DEF1 -> 0x54E350 throws
+    ut::sgs::InvalidVariantException, which the plugin's noexcept update turns into abort()), and EventAnimationObject
+    (0x5B5FB0) `ragdoll`. Both from the hull the turret is cut from."""
+    raw, src_rab, src_mdb_file, hull_mdb = _hull(read, hull_sgo)
+    turret_mdb = extract_turret_mdb(hull_mdb, root_bone)
+    mrab, mdb_name = _turret_mrab(key, src_rab, src_mdb_file, turret_mdb)
+    camera, (shkt_app, blob) = _hull_members(raw)
+    folder, fname = _app_path(shkt_app)
+    hull_shkt = read(folder, fname)
+    if hull_shkt is None:
+        raise ValueError(f'missing source ragdoll {folder}/{fname}')
+    shkt, blob = turret_ragdoll(hull_shkt, blob, hull_mdb, turret_mdb)
     mrab_app = f'app:/object/edf6vc_turret_{key.lower()}.mrab'
-    return build_part_sgo(mrab_app, mdb_name, menu_cas_app, stock_menu)
+    shkt_app = f'app:/object/edf6vc_turret_{key.lower()}.shkt'
+    battle = {'ragdoll': [shkt_app, blob], 'game_object_camera_setting': camera}
+    sgo_bytes = build_part_sgo(mrab_app, mdb_name, menu_cas_app, stock_menu, battle)
+    return {turret_mrab_rel(key): mrab, turret_shkt_rel(key): shkt, turret_sgo_rel(key): sgo_bytes}
 
 
 def build_all(read: Callable[[str, str], bytes | None], menu_cas_app: str, stock_menu: dict) -> dict[str, bytes]:
-    """Build all 7 static turret .MRAB and .SGO files (install-time only)."""
+    """Build all 7 static turret .MRAB, .SHKT and .SGO files (install-time only)."""
     out: dict[str, bytes] = {}
     for key, hull_sgo, root_bone in TURRET_SOURCES:
-        mrab_bytes, mdb_name = build_turret_mrab(read, key, hull_sgo, root_bone)
-        out[turret_mrab_rel(key)] = mrab_bytes
-        out[turret_sgo_rel(key)] = build_turret_sgo(key, mdb_name, menu_cas_app, stock_menu)
+        out.update(build_turret(read, key, hull_sgo, root_bone, menu_cas_app, stock_menu))
     return out

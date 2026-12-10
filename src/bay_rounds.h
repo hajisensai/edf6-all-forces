@@ -39,6 +39,10 @@ bool EmcIfcOk() noexcept;                                    // RoundSize / Roun
 // fields not where they are written).
 bool BarrageFire(const unsigned char* by,const float* from,const float* aim,float damage,float size,float blast,float mark,bool missile) noexcept;
 void BarrageBurst(const unsigned char* by,const float* at) noexcept;
+// jet_bay.cpp: the smoke capture's stock round (barrage.cpp ProbeAuto): the stock DemoIndirectFireE50 made at `at` as
+// RM034A's PointAirStrike makes it (its own SGO's wait, sky start, speed, gravity and flame; no damage). False: not made
+// (SmokeProbe with SmokeProbeCapture off this mission, or the game would not build it).
+bool StockStrike(const float* at) noexcept;
 // jet_bay.cpp: one of the Andryusha's bomblets (andryusha.cpp; docs/andryusha-re.md): two rounds of `by` on one arc from
 // `from` onto `aim` (the IFC's own ballistic solve, both at one speed and gravity): its blast (EmcRound::andryushaBlast,
 // GrenadeBullet01, `blast` damage) and its incendiary (EmcRound::andryushaFire, NapalmBullet01: the ground fire where it

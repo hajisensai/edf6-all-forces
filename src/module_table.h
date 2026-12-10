@@ -247,6 +247,7 @@ constexpr const char* kLoadOnly="install only: its hooks and the addresses they 
     M(kMissiles,"missiles",nullptr) \
     M(kBarrage,"barrage",nullptr) \
     M(kAndryusha,"andryusha",nullptr) \
+    M(kTrailShrink,"trail shrink",nullptr) \
     M(kSplitMissiles,"split missiles",kLoadOnly) \
     M(kSupportUnitOnAllies,"support unit on allies",kLoadOnly) \
     M(kRouteGuide,"route guide",kLoadOnly) \
@@ -497,6 +498,7 @@ constexpr InstallEntry kInstalls[]={
     {IP::kFeatures,Id::kMissiles,&Install<&InstallMissiles>},
     {IP::kFeatures,Id::kBarrage,&Install<&InstallBarrages>},       // the long-range barrages' rounds: RocketBullet01's update (barrage.cpp)
     {IP::kFeatures,Id::kAndryusha,&Install<&InstallAndryusha>},    // the Andryusha's carriers: GrenadeBullet01's update, chained (andryusha.cpp)
+    {IP::kFeatures,Id::kTrailShrink,&Install<&InstallTrailShrink>},    // dead rounds' flames shrink TrailShrinkScale times slower: the rockets', missiles' and grenades' updates, chained (trail_shrink.cpp)
     {IP::kFeatures,Id::kSplitMissiles,&Install<&InstallSplitMissiles>},   // the stock split missiles' split distance to the target's surface
     {IP::kFeatures,Id::kSupportUnitOnAllies,&Install<&InstallSupportUnitOnAllies>},   // support units stick to allies (ini SupportUnitOnAllies, live)
     {IP::kFeatures,Id::kRouteGuide,&Install<&InstallRouteGuide>},  // the stock route guide strip along the navmesh route's corners
@@ -598,6 +600,7 @@ constexpr ResetEntry kResets[]={
     {RP::kMissionState,Id::kLauncher,&Call<&ResetLauncher>},
     {RP::kMissionState,Id::kKatyusha,&Call<&ResetKatyushas>},
     {RP::kMissionState,Id::kAndryusha,&Call<&ResetAndryusha>},
+    {RP::kMissionState,Id::kTrailShrink,&Call<&ResetTrailShrink>},
     {RP::kMissionState,Id::kHighCam,&Call<&ResetHighCam>},
     {RP::kMissionState,Id::kSightZoom,&Call<&ResetSightZoom>},
     {RP::kMissionState,Id::kInfantryScope,&Call<&ResetInfantryScope>},

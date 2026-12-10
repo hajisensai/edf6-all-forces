@@ -63,6 +63,9 @@ const BomberModel kBomberModels[]={{L"bomber501_2",JetBody::bomber501_2},{L"bomb
 constexpr unsigned kDemoVtable=0x17D4B20;
 constexpr std::size_t kDemoIfc=0x170;
 bool shellsOk=false;     // bayOk, and the DemoIndirectFire vtable is there
+// The stock artillery object the smoke capture fires (StockStrike): preloaded only with SmokeProbe and SmokeProbeCapture.
+const wchar_t kStockStrikeSgo[]=L"app:/object/DemoIndirectFireE50.sgo";
+bool stockStrikeReady=false;
 // The gunship's shells (GunshipFire): the missions' whale gunship round, DEMOGUNSHIPFIREE25 (one RocketBullet01
 // round at 8 m/frame, 10 m blast, 60 frames before it goes), from the gunship itself at its target's lock
 // point, so it is seen leaving the gunship instead of the stock off-screen sky point.
@@ -711,6 +714,8 @@ void PreloadShells(void* mgr,bool gunship) noexcept {
         dnRoundReady[i]=gunshipReady && dn && ModFileThere(kDnRounds[i].file);
         if(dnRoundReady[i])reinterpret_cast<PreloadFn>(image+kPreload)(mgr,kDnRounds[i].sgo,2,-1);
     }
+    stockStrikeReady=shellsOk && Cfg().smokeProbe && Cfg().smokeProbeCapture;
+    if(stockStrikeReady)reinterpret_cast<PreloadFn>(image+kPreload)(mgr,kStockStrikeSgo,2,-1);
     char charges[64];
     int at=0;
     for(int i=0;i<kChargeCount;++i) {
@@ -730,6 +735,7 @@ void ResetShells() noexcept {
     drillReady=false;
     for(auto& e:emcReady)e=false;
     for(auto& d:dnRoundReady)d=false;
+    stockStrikeReady=false;
 }
 }  // namespace jet
 
@@ -899,6 +905,29 @@ bool BarrageFire(const unsigned char* by,const float* from,const float* aim,floa
         Put<float>(ifc,kIfcAmmoSize,size);Put<float>(ifc,kIfcAmmoBlast,blast);Put<float>(ifc,kIfcAmmoHit,mark);
         return true;
     } __except(FaultLog("BARRAGE round setup",GetExceptionInformation())){return false;}
+}
+
+// The capture's stock round (SmokeProbe with SmokeProbeCapture; barrage.cpp ProbeAuto): the stock DemoIndirectFireE50,
+// RM034A's opening artillery (its script's PointAirStrike(point, 300, DemoIndirectFireE50, 1, 10, 0.6): native 0x1B82E0,
+// each object made at a random point within the radius by 0x1D8900), made as the script makes it: at `at`, an identity
+// matrix, nothing of its IFC rewritten but the damage (0 here: the script's level message 0x10000008 is the damage's
+// only other writer, and the test range's player stands near). Its own SGO's launch stands: the first round after its
+// wait, from the sky point 0x2B43A0 computes (IFC +0x2F9 = 0), its speed, gravity, size and flame.
+bool StockStrike(const float* at) noexcept {
+    if(!stockStrikeReady || !shellsOk || !At<void*>(image,kObjectMgr))return false;
+    alignas(16) const float m[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, at[0],at[1],at[2],1};
+    unsigned char* const o=ShellCreate(kStockStrikeSgo,m,stockStrikeReady);
+    if(!o)return false;
+    __try {
+        if(At<const void*>(o,0)!=image+kDemoVtable) {
+            Log("SMOKECAP stock strike: %p is no DemoIndirectFire: deleted, off for this mission",o);
+            reinterpret_cast<DeleteFn>(image+kDelete)(o);
+            stockStrikeReady=false;
+            return false;
+        }
+        reinterpret_cast<void(*)(void*,float)>(image+kIfcDamage)(o+kDemoIfc,0.0f);
+        return true;
+    } __except(FaultLog("SMOKECAP stock strike setup",GetExceptionInformation())){return false;}
 }
 
 void BarrageBurst(const unsigned char* by,const float* at) noexcept {

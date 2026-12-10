@@ -163,8 +163,10 @@ def plugins(game: str) -> str:
 
 
 def game_pids() -> list[int]:
+    # tasklist writes the console's OEM code page (e.g. cp936 for its "no task" message), not Python's (UTF-8 under
+    # PYTHONUTF8=1): decoded as that, the fields read here are ASCII anyway
     out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq EDF6.exe', '/FO', 'CSV', '/NH'], capture_output=True,
-                         text=True, check=True).stdout
+                         encoding='oem', errors='replace', check=True).stdout
     return [int(line.split('","')[1]) for line in out.splitlines() if line.startswith('"EDF6.exe"')]
 
 

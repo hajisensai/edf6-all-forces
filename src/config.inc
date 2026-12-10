@@ -245,6 +245,7 @@
     bool fpVehicle=true;            // ...in a vehicle as well: each seat's eye at its station (fp_vehicle.cpp)
     bool fpHideStockHud=true;       // ...and the stock HUD off there (its information on the cockpit's panels)
     int firstPersonKey=0x56;        // ...its key ('V', on its release; on foot, and in every vehicle seat with fpVehicle; 0 none)
+    int trailShrinkScale=4;         // a dead rocket's / missile's / grenade's flame shrinks from its tail this many times slower than stock (1: stock, about 0.4 s for a rocket; trail_shrink.cpp; hot-reloaded)
     bool gpuFx=true;                // GPU particle effects (src/gpufx): the module (world-end draw)
     int gpuFxTest=0;                // ...test cards and a puff column 25 m ahead of the player at mission start (2: and the
                                     // stress: the ultimate strike 60 m ahead, three of them 6 s apart, with no pt asked;
@@ -416,6 +417,14 @@
     int edf41HectorFxDev=0;         // development only (bits, hot-reloaded): the Hector weapons' look the plugin draws (edf41ai.cpp Effects) left out:
                                     // 1 the cannon charge ball, 2 the muzzle flash particle, 4 the cannon light flash, 8 the launcher light flash;
                                     // 16 logs every effect made (part, place, size, the camera and its distance)
+    bool smokeProbe=false;          // development (WIP): SMOKEPROBE lines, a RocketBullet01's or GrenadeBullet01's trails after its death (barrage.cpp
+                                    // ProbeUpdate): each strip's nodes, vertices, node lives and box, its position, each frame until it leaves the update
+                                    // (at most 4 rounds at once)
+    int smokeProbeKey=0;            // development: one barrage round (EDF6VC_BARRAGE_ROUND) fired at the ground 300 m ahead of the player (virtual-key code, 0: none)
+    int smokeProbeHide=0;           // development: RocketBullet01 draw calls skipped, bits (src/barrage.cpp InstallProbeHide): 1 flame strip, 2 head sprite (Particle3_k.dds), 4 smoke strip, 8 point light (0: all drawn)
+    bool smokeProbeCapture=false;   // development (with SmokeProbe): makes the stock DemoIndirectFireE50 (RM034A's opening artillery) on the ground 170 m ahead for SmokeProbeHide / TrailShrinkScale 0/1, 0/4, 4/1, 4/4 in turn and takes pictures
+                                    // around its death (src/smokecap.cpp) into the game's Captures/smokeprobe_<time>/ with meta.txt
+                                    // (tests/autopilot/smokecap_run.py, smokecap_analyze.py); read at load
     bool edf41Mother=true;          // EDF4.1's UfoMother301 and its part classes (edf41mother.cpp)
     float edf41MotherPlace=0.0f;    // development only: the mothership held this many m in front of the camera each frame (0 = its route), to see it
     int edf41MotherParts=31;        // which part groups the mothership builds as real objects (bit 1 hatches, 2 covers, 4 cannons, 8 main cannon, 16 panels); 0 = none
@@ -866,6 +875,7 @@
     n.fpVehicle=ReadBool(L"FirstPersonVehicle",n.fpVehicle);
     n.fpHideStockHud=ReadBool(L"FirstPersonHideStockHud",n.fpHideStockHud);
     n.firstPersonKey=ReadInt(L"FirstPersonKey",static_cast<DWORD>(n.firstPersonKey));
+    n.trailShrinkScale=ReadInt(L"TrailShrinkScale",static_cast<DWORD>(n.trailShrinkScale));
     n.gpuFx=ReadBool(L"GpuFx",n.gpuFx);
     n.gpuFxTest=ReadInt(L"GpuFxTest",static_cast<DWORD>(n.gpuFxTest));
     n.gpuFxNative=ReadInt(L"GpuFxNative",static_cast<DWORD>(n.gpuFxNative));
@@ -1005,6 +1015,10 @@
     n.edf41VoiceProbe=ReadBool(L"Edf41VoiceProbe",n.edf41VoiceProbe);
     n.edf41Ai=ReadBool(L"Edf41Ai",n.edf41Ai);
     n.edf41HectorFxDev=ReadInt(L"Edf41HectorFxDev",static_cast<DWORD>(n.edf41HectorFxDev));
+    n.smokeProbe=ReadBool(L"SmokeProbe",n.smokeProbe);
+    n.smokeProbeKey=ReadInt(L"SmokeProbeKey",static_cast<DWORD>(n.smokeProbeKey));
+    n.smokeProbeHide=ReadInt(L"SmokeProbeHide",static_cast<DWORD>(n.smokeProbeHide));
+    n.smokeProbeCapture=ReadBool(L"SmokeProbeCapture",n.smokeProbeCapture);
     n.edf41Mother=ReadBool(L"Edf41Mother",n.edf41Mother);
     n.edf41MotherPlace=ReadFloat(L"Edf41MotherPlace",n.edf41MotherPlace);
     n.edf41MotherParts=ReadInt(L"Edf41MotherParts",static_cast<DWORD>(n.edf41MotherParts));
@@ -1341,6 +1355,7 @@
     Fix("ScopeHipSpread",n.scopeHipSpread,scopespread::kHipRange.lo,scopespread::kHipRange.hi);
     Fix("ScopeAimSpread",n.scopeAimSpread,scopespread::kAimRange.lo,scopespread::kAimRange.hi);
     n.firstPersonKey=static_cast<int>(FixInt("FirstPersonKey",n.firstPersonKey,0,254));
+    n.trailShrinkScale=static_cast<int>(FixInt("TrailShrinkScale",n.trailShrinkScale,1,16));
     n.gpuFxTest=static_cast<int>(FixInt("GpuFxTest",n.gpuFxTest,0,5));
     n.gpuFxNative=static_cast<int>(FixInt("GpuFxNative",n.gpuFxNative,0,2));
     n.devFrameCap=static_cast<int>(FixInt("DevFrameCap",n.devFrameCap,0,240));
@@ -1439,6 +1454,8 @@
     n.buildingDebrisBudget=static_cast<int>(FixInt("BuildingDebrisBudget",n.buildingDebrisBudget,0,3900));
     Fix("BuildingQuake",n.buildingQuake,0.0f,4.0f);
     n.edf41HectorFxDev=static_cast<int>(FixInt("Edf41HectorFxDev",n.edf41HectorFxDev,0,31));
+    n.smokeProbeKey=static_cast<int>(FixInt("SmokeProbeKey",n.smokeProbeKey,0,254));
+    n.smokeProbeHide=static_cast<int>(FixInt("SmokeProbeHide",n.smokeProbeHide,0,15));
     n.edf41MotherParts=static_cast<int>(FixInt("Edf41MotherParts",n.edf41MotherParts,0,31));
     n.edf41MotherForce=static_cast<int>(FixInt("Edf41MotherForce",n.edf41MotherForce,0,4095));
     n.edf41RoboGunEvery=static_cast<int>(FixInt("Edf41RoboGunEvery",n.edf41RoboGunEvery,0,100000));
