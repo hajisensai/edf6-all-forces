@@ -612,9 +612,10 @@ struct Sortie {
     const void* struck[8]{};
     int struckCount=0;
     sortie::Lap lap{};
-    // A marked strafe's (gunRun with runHalf): the lead its nose keeps on the line ahead (sortie_plan.h StrafeLead, from
-    // its height until its strafe begins, then held) and its leg (src/strike_path.h: in, strafe, over; never back).
-    float strafeLead=0.0f;
+    // A marked strafe's (gunRun with runHalf): the lead its window opens at and the lead it closes to as its point walks
+    // the line (sortie_plan.h ClosingLead / ClosingFor, from its height until its strafe begins, then held; a level bomb
+    // run's both its bombs' throw) and its leg (src/strike_path.h: in, strafe, over; never back).
+    float strafeLead=0.0f,strafeClose=0.0f;
     strike::Leg leg=strike::Leg::in;
     spread::Place place{};   // its slot in its call's formation (flight_spread.h: its lane, its break)
     // Its run planned once before it starts (flight_plan.h; jet_sortie.cpp PlanRun): level (bombs only) or a dive, the
@@ -623,6 +624,10 @@ struct Sortie {
     // formation nor a building's aside turn moves it (planned clear) -- the ground's hard floor still holds.
     bool planned=false,level=false,locked=false;
     float floorOver=sortie::kStrafeFloor,levelOver=0.0f,layer=0.0f;
+    // An air sweep's (airSweep: jet_sortie.cpp): the mark it was called on (its line's point is its lane's, beside it), the
+    // flyers about which it fights (jet_combat.cpp VisitTarget: sortie_plan.h SweepTakes), and how far it is (SweepStep).
+    float mark[3]{};
+    sortie::Sweep sweep{};
 };
 struct Jet {
     ObjRef ref;              // the vehicle: address and weak-this control block, on which a weak reference is
@@ -841,6 +846,14 @@ constexpr ULONGLONG kWithdrawStuckMs=60000;
 // player in the middle of a map whose soft box is under ~900 m a side of them (a stock map's ground ~1500 m: soft +-750
 // m), and flew round inside it under RTB for the rest of the mission.
 inline bool SoftEdgeHolds(const Jet& j) noexcept { return j.phase!=jetphase::Phase::withdraw; }
+// A sortie's straight pass (a gun run or a missile pass: jet_sortie.cpp) is flown on its line from off the map, down it
+// and off the map again (Away): it never turns round inside the ground, so neither the soft edge bends it (SoftEdge, as
+// a ferry's line) nor a small ground's turn holds its speed down (Wing's TightSpeed): it flies its kind's attack speed.
+// Held to TightSpeed a DN fighter's gun run on a stock map flew 138 m/s for its 235 (the user, 2026-12-10: 「他完全不像
+// 一个正常的飞机支援」), its whole plan (leads, turns, floor) made for 235. A gunship's lap circles the mark: held.
+inline bool StraightSortie(const Jet& j) noexcept {
+    return j.sortie.pass==SortiePass::gunRun || j.sortie.pass==SortiePass::missilePass;
+}
 // Withdrawing: its guidance (`want`, `speed`) away from `viewer`, and its reap once out of sight (see kWithdrawFar). `walled`:
 // Sense found it held by a wall this frame.
 void Away(Jet& j,const Kind& kind,const float* pos,const float* nose,const float* viewer,bool walled,ULONGLONG ms,float* want,

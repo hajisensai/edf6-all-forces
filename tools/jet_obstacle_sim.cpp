@@ -384,10 +384,14 @@ struct StrafeResult {
     float fireFrom=-1.0f,fireTo=-1.0f;   // s: its first and last shot
     float turned=0.0f;                   // rad its heading swung through, all told
     float lowest=1e9f;                   // m over the line, firing
+    float lead=0.0f,closing=0.0f;        // m: the leads its window opened at and closed to (jet_sortie.cpp MarkedRun)
+    float slowest=1e9f;                  // m/s: its slowest, firing
     bool done=false;
 };
-StrafeResult StrafeCase(Role role,float half,float cross,float angleDeg) {
+// `ground`: a stock map's ground half (0: the physics square), whose turns cap a patrol's speed (TightSpeed).
+StrafeResult StrafeCase(Role role,float half,float cross,float angleDeg,float ground=0.0f) {
     boxes.clear();
+    const float wasGround=groundHalf;groundHalf=ground;
     const Kind& k=KindOf(role);
     const float mark[3]={0.0f,0.0f,0.0f},heading[3]={0.0f,0.0f,1.0f};
     Arms arms{};arms.gunSpeed=960.0f;arms.gunRange=960.0f;arms.pick=-1;arms.guns=3600;arms.hasGun=true;
@@ -395,13 +399,13 @@ StrafeResult StrafeCase(Role role,float half,float cross,float angleDeg) {
     static std::vector<unsigned char> pod(0x2000,0);
     static const StoreSpec rocketSpec{L"sim","rockets",StoreRole::rocket,1.0f,0.0f};
     arms.stores[0]=Store{pod.data(),&rocketSpec,38,0,0.0f,38};arms.storeCount=1;arms.rocket=0;
-    const float least=k.gunClose*2.6f,reach=GunReach(k,arms);
-    // At the height its plan comes in at (jet_sortie.cpp PlanRun: flat ground, no bombs; flight_plan.h DiveFloor).
-    const float run=half+k.attack*sortie::kStrafeSettleS*0.5f,preferred=std::fmax(least,reach*0.9f);
-    const float base=flightplan::DiveBase(0.0f,false);
-    const float lead=flightplan::DiveLead(base,sortie::StrafeHeight(run,preferred,base),run,least);
-    const float floorOver=flightplan::DiveFloor(0.0f,false,k.attack,k.maxG,lead);
-    const float over=sortie::StrafeHeight(run,preferred,floorOver);
+    const float least=k.gunClose*2.6f,reach=GunReach(k,arms),closeOut=k.gunClose*1.5f;
+    // At the height its plan comes in at (jet_sortie.cpp PlanRun / MarkedRun: flat ground, no bombs; flight_plan.h
+    // DiveFloor at its closing lead; sortie_plan.h ClosingHeight).
+    const float settle=k.attack*sortie::kStrafeSettleS,preferred=std::fmin(std::fmax(least,reach*0.9f),sortie::kStrafeLeadMost);
+    const float floorOver=flightplan::DiveFloor(0.0f,false,k.attack,k.maxG,strike::CloseLead(preferred,closeOut));
+    const float closing=sortie::ClosingLeast(half,preferred,strike::CloseLead(preferred,closeOut),floorOver);
+    const float over=sortie::ClosingHeight(half,settle,preferred,closing,floorOver);
     const float off=angleDeg*kPi/180.0f;
     const float at[3]={cross,over,-half-3000.0f},dir[3]={std::sin(off),0.0f,std::cos(off)};
     std::vector<unsigned char> mem(kBodySize,0),ctrl(kCtrlSize,0);
@@ -444,6 +448,7 @@ StrafeResult StrafeCase(Role role,float half,float cross,float angleDeg) {
             r.fireTo=t;
             if(aimed<r.firstAim)r.firstAim=aimed;
             if(aimed>r.lastAim)r.lastAim=aimed;
+            if(Len(j.m.vel)<r.slowest)r.slowest=Len(j.m.vel);
             if(pos[1]<r.lowest)r.lowest=pos[1];
         }
         const float yaw=std::atan2(j.m.vel[0],j.m.vel[2]);
@@ -453,7 +458,8 @@ StrafeResult StrafeCase(Role role,float half,float cross,float angleDeg) {
         r.turned+=std::fabs(d);lastYaw=yaw;
         Move(j,v);
     }
-    r.done=j.sortie.done;
+    r.done=j.sortie.done;r.lead=j.sortie.strafeLead;r.closing=j.sortie.strafeClose;
+    groundHalf=wasGround;
     return r;
 }
 
@@ -835,30 +841,39 @@ int SelfTest(const char* outDir) {
     }
     // The marked strafe (src/strike_path.h): in straight on its line (no lap: its heading never swings through more than a
     // half turn, from any entry; 2026-11-29: 「那个入场轰炸又绕圈去了」), its guns, rockets and missiles on the line from
-    // near its start to near its end for about the 2 half / speed it takes. Off the line it turns onto it on the way in
+    // near its start to near its end for about the (2 half + lead - closing) / speed its closing run takes (the user,
+    // 2026-12-10: a DN fighter's 260 m line was 1.1 s of fire at its 235, 1.9 s at the 138 it was held to), at its
+    // kind's attack speed (Wing: no TightSpeed on a straight sortie), never under its floor's dip. Off the line it turns onto it on the way in
     // (its lane through the mark itself, flight_spread.h LaneLine onMark: 170 m off is 170 m, the old LineThrough's own
     // clamp made a "250 m" case 170 m); a four-jet flight's outer slot (65 m off its lane) the same, never "missed". Made heading away from
     // it (no call's entry: support_entry.h AirRoute puts every one on its line produced, heading along it) it turns onto
     // it as far as it can and strafes what is left, still no lap (`whole` false: the line's coverage not asked).
     {
-        const struct { Role role; float half,cross,angle; bool whole=true; } runs[]={
+        // The 2026-12-10 log's map: soft -961..958 with a fighter's band 639, its walls +-1600 (TightSpeed 138 m/s).
+        const float stock=1600.0f+area::kVoidMargin;
+        // `twice`: a short line its closing run fires on at least twice as long as its point walked at its speed did.
+        const struct { Role role; float half,cross,angle; bool whole=true; float ground=0.0f; bool twice=false; } runs[]={
             {Role::strike,250.0f,0.0f,0.0f},{Role::strike,600.0f,0.0f,0.0f},
             {Role::multirole,400.0f,0.0f,0.0f},{Role::multirole,150.0f,0.0f,0.0f},
             {Role::strike,400.0f,170.0f,0.0f},{Role::strike,300.0f,-150.0f,10.0f},
             {Role::strike,300.0f,65.0f,0.0f},{Role::fighter,300.0f,-65.0f,0.0f},{Role::interceptor,200.0f,65.0f,-5.0f},
+            {Role::fighter,130.0f,0.0f,0.0f,true,stock,true},{Role::fighter,130.0f,65.0f,0.0f,true,stock,true},   // the user's 260 m line
             {Role::strike,300.0f,600.0f,100.0f,false}};
         for(const auto& c:runs) {
-            const StrafeResult s=StrafeCase(c.role,c.half,c.cross,c.angle);
-            const float window=sortie::StrafeSeconds(c.half,KindOf(c.role).attack),span=s.fireTo-s.fireFrom;
-            const bool covered=s.firstAim<=-c.half+0.25f*c.half && s.lastAim>=c.half-0.25f*c.half && span>=0.7f*window;
-            const bool ok=s.done && s.turned<kPi && (!c.whole || (covered && s.gunFrames>=30 && s.rockets>=2 && s.missiles>=1));
+            const StrafeResult s=StrafeCase(c.role,c.half,c.cross,c.angle,c.ground);
+            const float window=sortie::ClosingSeconds(c.half,s.lead,s.closing,KindOf(c.role).attack),span=s.fireTo-s.fireFrom;
+            const bool covered=s.firstAim<=-c.half+0.25f*c.half && s.lastAim>=c.half-0.25f*c.half && span>=0.7f*window &&
+                               (!c.twice || span>=2.0f*sortie::StrafeSeconds(c.half,KindOf(c.role).attack)) &&
+                               s.lowest>=sortie::kStrafeFloor-flightplan::kFloorDip;
+            const bool fast=s.slowest>=0.85f*KindOf(c.role).attack;   // its kind's attack speed, whatever the map
+            const bool ok=s.done && s.turned<kPi && (!c.whole || (covered && fast && s.gunFrames>=30 && s.rockets>=2 && s.missiles>=1));
             if(!ok)++bad;
             std::printf("strafe %-9s line %4.0f m, %4.0f m off at %3.0f deg: fired %.1f-%.1f s (%.1f of %.1f), aim %5.0f..%5.0f m, "
-                        "guns %d frames, %d ripples, %d missiles, lowest %.0f m, turned %.0f deg %s\n",KindOf(c.role).name,
+                        "guns %d frames, %d ripples, %d missiles, lowest %.0f m, slowest %.0f m/s, turned %.0f deg %s\n",KindOf(c.role).name,
                         static_cast<double>(2.0f*c.half),static_cast<double>(c.cross),static_cast<double>(c.angle),
                         static_cast<double>(s.fireFrom),static_cast<double>(s.fireTo),static_cast<double>(span),
                         static_cast<double>(window),static_cast<double>(s.firstAim),static_cast<double>(s.lastAim),s.gunFrames,
-                        s.rockets,s.missiles,static_cast<double>(s.lowest),static_cast<double>(s.turned*180.0f/kPi),
+                        s.rockets,s.missiles,static_cast<double>(s.lowest),static_cast<double>(s.slowest),static_cast<double>(s.turned*180.0f/kPi),
                         ok ? "ok" : "FAIL");
         }
     }

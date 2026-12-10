@@ -2219,6 +2219,11 @@ def sortie_copies_agree() -> None:
     assert srcscan.has(jet, 'SortieGuide(j,kind,arms,pos,nose,height,ms,want,speed,gunsOk,missileOk)') and srcscan.has(jet, 'SortieFire(*j,v,pos,arms,ms);')
     assert srcscan.has(combat, 'SortieStruck(*k.j,object)') and srcscan.has(combat, 'SortieLockMs(j,kLockMs)')
     assert srcscan.has(air, 'out->sortie=c.sortie;')
+    # The air sweep (2026-12-10): a jet airframe's pass follows its stores (tools/gen_calls.py sortie_errors: all air-to-air,
+    # the sweep; anything for the ground, a ground pass), its targets the flyers about the mark alone.
+    assert not gen_calls.sortie_errors(), gen_calls.sortie_errors()
+    assert {c.role for c in sorties if c.sortie == 'airSweep'} >= {'fighter', 'interceptor'}
+    assert srcscan.has(combat, 'sortie::SweepTakes(run.mark,p,flyer)') and 'case SortiePass::airSweep:' in src('src/jet_sortie.cpp')
     # No second waves (2026-11-27: a sortie is its airframe's one pass): nothing queues, ticks or resets one.
     dispatch = src('src/support_dispatch.cpp')
     assert 'SupportFollowUp' not in air + dispatch and not ticks('SupportFollowUpTick') and not resets('ResetSupportFollowUps')
@@ -7854,7 +7859,12 @@ def soft_edge_wired() -> None:
     assert 'airbound::KeepIn(soft,pos,j.m.vel,r,react,dive || line || leaving ? kept : want,&j.m.edgeBack,&j.m.edgeTurn);' in soft_edge
     # And the paratroop plane on its pass line (ferry_line.h, 2026-10-10): its line's ends stand off the map with room to
     # turn (support_entry.h PassEnd); the soft edge turned it back the moment it was made.
-    assert 'const bool line=j.phase==jetphase::Phase::ferry;' in soft_edge, 'a ferry on its line keeps it'
+    # A sortie's straight pass on its line too (2026-12-10: at its attack speed, jet_internal.h StraightSortie).
+    assert 'const bool line=j.phase==jetphase::Phase::ferry || (StraightSortie(j) && !j.sortie.done);' in soft_edge, \
+        'a ferry or a straight sortie on its line keeps it'
+    # Nor does a small map's turn hold a straight sortie's speed down (Wing's TightSpeed; 2026-12-10 log: 138 of 235).
+    wing = flight.split('void Wing(', 1)[1].split('\n}\n', 1)[0]
+    assert "if(j.mode!=Mode::bomb && !StraightSortie(j)){const float most=TightSpeed(" in wing, 'a straight sortie at its speed'
     # A withdrawing jet is not held either (the user, 2026-10-26: 「空中支援不会退场」): it leaves the map and is reaped out
     # there (jet_internal.h SoftEdgeHolds; tools/jet_obstacle_sim --withdraw-suite, tests/support_exit_guard.py).
     assert 'const bool leaving=!SoftEdgeHolds(j);' in soft_edge, 'a withdrawal leaves the map'
@@ -7885,7 +7895,7 @@ def soft_edge_wired() -> None:
     sortie = src('src/jet_sortie.cpp')
     for alt in ('kMissilePassAlt',):
         assert f'mark+sortie::{alt}' not in sortie and f'mark+mapcmd::JetOver(sortie::{alt},j.high)' in sortie, alt
-    assert 'mark+mapcmd::JetOver(sortie::StrafeHeight(run,preferred,floorOver),j.high)' in sortie
+    assert 'mark+mapcmd::JetOver(sortie::ClosingHeight(half,settle,preferred,planClose,floorOver),j.high)' in sortie
     assert '#include "../src/airbound.h"' in src('tools/airbound_check.cpp')
     plugin, ini, readme = src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
     for key, default in (('AirSoftEdge', '600'), ('AirSoftTurns', '1'), ('AirSoftCeil', '150'), ('HeliSoftEdge', '150')):

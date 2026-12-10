@@ -267,6 +267,30 @@ int main() {
         Check(end>=0.0f,"rotor started past the soft line comes back in");
     }
     std::printf("rotor: with room at most %.1f m past the soft line\n",worstRotor);
+    // A wall met (jet_flight.cpp Sense, 2026-12-10 log: a head-on block while climbing turned it straight up, vy 110
+    // of 110, then on its back): its climb kept, its level way along the wall's face.
+    {
+        const float n[3]={0.0f,0.0f,-1.0f};   // the wall's normal toward the jet, which flies +z into it
+        float out[3];
+        const float c=std::cos(0.15f),sn=std::sin(0.15f);
+        const float headOn[3]={0.0f,sn,c};
+        WallSlide(headOn,n,out);
+        Check(Near(out[1],sn,1e-4f) && Near(std::fabs(out[0]),c,1e-3f) && Near(out[2],0.0f,1e-4f),
+              "head on, climbing 9 deg: still 9 deg, along the wall's face (not straight up)");
+        const float leant[3]={-0.3f*c,sn,0.95f*c};
+        WallSlide(leant,n,out);
+        Check(out[0]<0.0f && Near(out[1],sn,1e-4f) && Near(out[2],0.0f,1e-4f) &&
+              Near(out[0]*out[0]+out[1]*out[1]+out[2]*out[2],1.0f,1e-3f),"leaning left into it: on along it to the left");
+        const float oblique[3]={0.7f*c,sn,0.7f*c};
+        WallSlide(oblique,n,out);
+        Check(out[0]>0.9f*c && Near(out[1],sn,1e-4f) && Near(out[2],0.0f,1e-4f),"obliquely: its way along the face kept");
+        const float away[3]={0.6f,0.0f,-0.8f};
+        WallSlide(away,n,out);
+        Check(Near(out[0],0.6f,1e-4f) && Near(out[2],-0.8f,1e-4f),"flying off it: unchanged");
+        const float steep[3]={0.0f,0.99f,0.141f};
+        WallSlide(steep,n,out);
+        Check(out[1]<=0.951f && Near(out[0]*out[0]+out[1]*out[1]+out[2]*out[2],1.0f,1e-3f),"never vertical");
+    }
     std::printf("airbound_check: %s (%d failed)\n",fails ? "FAILED" : "ok",fails);
     return fails ? 1 : 0;
 }

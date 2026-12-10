@@ -372,7 +372,9 @@ void Away(Jet& j,const Kind& kind,const float* pos,const float* nose,const float
     else if(bomber)std::memcpy(away,j.bay.bombDir,12);
     if(!Normalize(away)){away[0]=nose[0];away[2]=nose[2];}
     const float top=CeilingY()-kCeilingGap*2.0f,climb=viewer[1]+kWithdrawClimb;
-    Level(pos,away,climb<top ? climb : top,want);
+    // A sortie climbs out steadily off its pass (strike::EgressHeight): told to level kWithdrawClimb over the player it
+    // overshot by 80 m and rolled inverted to push back down (2026-12-10 log, bank 150-180 deg).
+    Level(pos,away,sortie ? strike::EgressHeight(pos[1],top) : climb<top ? climb : top,want);
     *speed=bomber && j.bay.bombSpeed>kind.attack ? j.bay.bombSpeed : kind.attack;
     if(sortie) {
         float lo[2],hi[2];support::GroundEdge(MapPlayArea(),lo,hi);
@@ -565,10 +567,9 @@ bool Sense(Jet& j,const float* pos,ULONGLONG ms) noexcept {
     const float clear=GroundClearance(pos);
     const bool jet=JetNear(j,pos,ms);
     if(!jet && (clear==kNoGround || clear>kWallGround))LearnWall(pos,n,ms);
-    float slide[3]={dir[0],dir[1],dir[2]};
-    const float into=Dot(slide,n);
-    for(int i=0;i<3;++i)slide[i]-=n[i]*into;
-    if(!Normalize(slide)){slide[0]=n[2];slide[1]=0;slide[2]=-n[0];}
+    // n: the part of the commanded velocity the body did not make, the wall's normal into it; turned toward the jet.
+    const float toward[3]={-n[0],0.0f,-n[2]};
+    float slide[3];airbound::WallSlide(dir,toward,slide);
     // Along it at the speed the body kept (at least the least it flies at), not at the commanded speed:
     // a jump to that sideways is the snap that slid the body flank first.
     const float kept=Clamp(Dot(moved,slide)/dt,KindOf(j).minSpeed,s);
@@ -797,7 +798,10 @@ void SoftEdge(Jet& j,const float* pos,float* want,ULONGLONG ms) noexcept {
     // away from it: it flew round inside under RTB for the rest of the mission (tools/jet_obstacle_sim --withdraw-suite).
     float kept[3]={want[0],want[1],want[2]};
     const bool dive=j.mode==Mode::dive && j.t.target && !j.t.flyer && airbound::Depth(soft,j.t.aim)>=0.0f;
-    const bool line=j.phase==jetphase::Phase::ferry;   // (withdrawing it is no ferry: jet_logic.h)
+    // A sortie's straight pass on its line keeps it as a ferry does (StraightSortie: planned from off the map down its
+    // line and off it again, never round): at its attack speed now (Wing) the edge's turn back reaches far enough in to
+    // bend a strafe whose line ends near the soft line.
+    const bool line=j.phase==jetphase::Phase::ferry || (StraightSortie(j) && !j.sortie.done);   // (withdrawing it is no ferry: jet_logic.h)
     const bool leaving=!SoftEdgeHolds(j);
     airbound::KeepIn(soft,pos,j.m.vel,r,react,dive || line || leaving ? kept : want,&j.m.edgeBack,&j.m.edgeTurn);
     if(j.m.edgeBack!=was && !line && !leaving)
@@ -1105,8 +1109,9 @@ float Ferry(Jet& j,const float* pos,float height,float* want) noexcept {
 void Wing(Jet& j,const Kind& k,unsigned char* v,const float* pos,float clear,const float* nose,float* want,float speed,float dt,
           ULONGLONG ms) noexcept {
     // A play area too small for its turns at full speed: no faster than turns inside it (TightSpeed). A bomber on its
-    // run keeps its run's speed.
-    if(j.mode!=Mode::bomb){const float most=TightSpeed(k,airbound::HalfOf(PlayBox()));if(speed>most)speed=most;}
+    // run keeps its run's speed, a sortie's straight pass (StraightSortie: in, down its line and out, never round) its
+    // attack speed.
+    if(j.mode!=Mode::bomb && !StraightSortie(j)){const float most=TightSpeed(k,airbound::HalfOf(PlayBox()));if(speed>most)speed=most;}
     Ahead(j,pos,ms);
     Guard(j,pos,clear,want,ms);
     const float* m=reinterpret_cast<const float*>(v+kMatrix);
