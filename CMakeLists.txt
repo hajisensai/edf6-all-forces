@@ -262,6 +262,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/room_pack.cpp)
 # The camcorder: a free / fixed / follow camera, its picture-in-picture (viewport 3), photos (WIC PNG) and recordings
 # (Media Foundation H.264 MP4) taken at the Present (src/camcorder.h, src/camcorder_capture.h).
 target_sources(EDF6VehicleCrew PRIVATE src/camcorder.cpp src/camcorder_capture.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/smokecap.cpp)   # development probe (SmokeProbeCapture)
 target_link_libraries(EDF6VehicleCrew PRIVATE mfplat mfreadwrite mfuuid)
 # edf6common: the memory / patch / image / seat code both plugins link (common/)
 add_subdirectory(common)

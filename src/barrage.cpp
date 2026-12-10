@@ -43,6 +43,7 @@
 #include "support_warning.h"    // WarnBarrage
 #include "runeblade_beacon.h"    // the ether barrage's light
 #include "config.h"
+#include "smokecap.h"            // SmokeProbeCapture's pictures and hide steps
 #include "map.h"                 // MapHoldsKeys (the smoke probe's key)
 #include "edf/input_source.h"
 #include "edf/patch.h"
@@ -443,6 +444,10 @@ constexpr std::size_t kRocketSmoke=0x1150,kRocketFlame=0xF60,kStripVertices=0x15
 // The RocketBullet01 whose strip 0x2F5940 is drawing (its call site hooks below), and which strip (0 smoke, 1 flame).
 thread_local const unsigned char* drawingRocket=nullptr;
 thread_local int drawingStrip=-1;
+// The strip hidden by SmokeProbeHide while followed: 0x2F5940 still lays its vertices (the probes and the capture's
+// screen points read them) but the submit hook hands nothing to the renderer, so nothing of it is drawn.
+thread_local bool hiddenStrip=false;
+int HideBits() noexcept { return smokecap::Hide(Cfg().smokeProbeHide); }
 // Counts a followed round's strip call (strip 0 smoke, 1 flame) and whether 0x2F5940 would submit it.
 void ProbeStripCall(const unsigned char* strip,std::size_t off,int i) noexcept {
     if(!Cfg().smokeProbe)return;
@@ -460,17 +465,17 @@ const unsigned char* drawingRocketOf(void* strip,std::size_t off) noexcept {
 }
 void __fastcall HideSmokeStrip(void* strip,void* ctx,void* pass) noexcept {
     ProbeStripCall(static_cast<const unsigned char*>(strip),kRocketSmoke,0);
-    if(Cfg().smokeProbeHide&4)return;
     drawingRocket=drawingRocketOf(strip,kRocketSmoke);drawingStrip=0;
-    reinterpret_cast<StripDrawFn>(image+kStripDraw)(strip,ctx,pass);
-    drawingRocket=nullptr;
+    hiddenStrip=(HideBits()&4)!=0;
+    if(!hiddenStrip || drawingRocket)reinterpret_cast<StripDrawFn>(image+kStripDraw)(strip,ctx,pass);
+    drawingRocket=nullptr;hiddenStrip=false;
 }
 void __fastcall HideFlameStrip(void* strip,void* ctx,void* pass) noexcept {
     ProbeStripCall(static_cast<const unsigned char*>(strip),kRocketFlame,1);
-    if(Cfg().smokeProbeHide&1)return;
     drawingRocket=drawingRocketOf(strip,kRocketFlame);drawingStrip=1;
-    reinterpret_cast<StripDrawFn>(image+kStripDraw)(strip,ctx,pass);
-    drawingRocket=nullptr;
+    hiddenStrip=(HideBits()&1)!=0;
+    if(!hiddenStrip || drawingRocket)reinterpret_cast<StripDrawFn>(image+kStripDraw)(strip,ctx,pass);
+    drawingRocket=nullptr;hiddenStrip=false;
 }
 
 // The vertex dump (SMOKEPROBE): what RocketBullet01's strips hand the submit (0x2F5AA1: 0x11544F0, strip+0x158, 0x30 a
@@ -665,6 +670,10 @@ void __fastcall ProbeSubmit(void* r,void* ctx,void* matrix,void* verts,unsigned 
     }
     if(drawingRocket && verts) {
         __try { ProbeVertsGuarded(r,ctx,matrix,drawingRocket,drawingStrip,verts,n,a); } __except(EXCEPTION_EXECUTE_HANDLER) {}
+        __try {
+            smokecap::Strip(drawingRocket,drawingStrip,verts,n,(At<std::uint32_t>(drawingRocket,kProbeDead)&1u)!=0);
+        } __except(EXCEPTION_EXECUTE_HANDLER) {}
+        if(hiddenStrip)return;
     }
     reinterpret_cast<SubmitFn>(image+kStripSubmit)(r,ctx,matrix,verts,n,a,c,e);
 }
@@ -683,11 +692,11 @@ void __fastcall ProbeRocketDraw(void* drawable,void* ctx,unsigned long long pass
     reinterpret_cast<DrawFn>(nextRocketDraw)(drawable,ctx,pass);
 }
 void __fastcall HideHeadSprite(void* draw,void* ctx,void* matrix,void* sprite,unsigned count,unsigned flags) noexcept {
-    if(Cfg().smokeProbeHide&2)return;
+    if(HideBits()&2)return;
     reinterpret_cast<SpriteDrawFn>(image+kSpriteDraw)(draw,ctx,matrix,sprite,count,flags);
 }
 void __fastcall HidePointLight(void* lights,float a,void* at,float radius,void* colour,float b,float c) noexcept {
-    if(Cfg().smokeProbeHide&8)return;
+    if(HideBits()&8)return;
     reinterpret_cast<LightDrawFn>(image+kLightDraw)(lights,a,at,radius,colour,b,c);
 }
 int InstallProbeHide() noexcept {
@@ -930,6 +939,7 @@ bool InstallBarrages() noexcept {
                                                  reinterpret_cast<void*>(&GrenadeProbeHook<1>),&nextGrenade[1]);
         Log("HOOK barrage smoke probe grenades=%d (SMOKEPROBE on GrenadeBullet01's update, off unless SmokeProbe=1)",grenades);
         Log("HOOK barrage smoke probe hide=%d/6 (RocketBullet01 draw calls skipped by SmokeProbeHide bits, none unless set; its draws counted for SMOKEPROBE)",InstallProbeHide());
+        if(Cfg().smokeProbeCapture)smokecap::Install();
         if(hooked)InstallRuneBeacon();   // the Rune Blade's beacon starts the kind ether (runeblade_beacon.h)
         return hooked;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}

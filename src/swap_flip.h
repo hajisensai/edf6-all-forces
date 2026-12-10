@@ -28,4 +28,6 @@ PresentStats SwapFlipPresentStats() noexcept;
 // (FrameRateCap=0; the Present's flags stay the game's). False (logged): the Present is not where it should be.
 using SwapFlipPresentFn=void(*)(void* chain) noexcept;
 bool SwapFlipBeforePresent(SwapFlipPresentFn fn) noexcept;
+// A development probe's (smokecap.cpp, SmokeProbeCapture): called the same way, after the camcorder's.
+bool SwapFlipProbePresent(SwapFlipPresentFn fn) noexcept;
 }  // namespace crew

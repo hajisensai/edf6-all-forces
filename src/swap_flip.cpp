@@ -62,6 +62,8 @@ LONGLONG lastSyncQpc=0;
 unsigned failedCalls=0,occludedCalls=0;
 // Called on the render thread before each Present (the camcorder's capture), or null.
 std::atomic<SwapFlipPresentFn> beforePresent{nullptr};
+// The same for a development probe (smokecap.cpp, SmokeProbeCapture), after the camcorder's, or null.
+std::atomic<SwapFlipPresentFn> probePresent{nullptr};
 bool presentInstalled=false;   // the leaf at 0x1118B36 (load only: EML6_Load's installs run on one thread)
 
 void SampleStatistics(IDXGISwapChain* chain,std::uint64_t now) noexcept {
@@ -97,6 +99,7 @@ void SampleStatistics(IDXGISwapChain* chain,std::uint64_t now) noexcept {
 // presentTable, whose slot 8 is this), render thread. The chain's own Present, then the counts.
 HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain,UINT sync,UINT flags) {
     if(const SwapFlipPresentFn before=beforePresent.load(std::memory_order_acquire))before(chain);
+    if(const SwapFlipPresentFn probe=probePresent.load(std::memory_order_acquire))probe(chain);
     const HRESULT hr=reinterpret_cast<PresentFn>((*reinterpret_cast<void***>(chain))[8])(chain,sync,flags);
     if(hr==DXGI_STATUS_OCCLUDED)++occludedCalls;
     else if(FAILED(hr))++failedCalls;
@@ -195,6 +198,12 @@ bool InstallPresent() noexcept {
 bool SwapFlipBeforePresent(SwapFlipPresentFn fn) noexcept {
     if(!InstallPresent())return false;
     beforePresent.store(fn,std::memory_order_release);
+    return true;
+}
+
+bool SwapFlipProbePresent(SwapFlipPresentFn fn) noexcept {
+    if(!InstallPresent())return false;
+    probePresent.store(fn,std::memory_order_release);
     return true;
 }
 

@@ -421,6 +421,8 @@
                                     // (at most 4 rounds at once)
     int smokeProbeKey=0;            // development: one barrage round (EDF6VC_BARRAGE_ROUND) fired at the ground 300 m ahead of the player (virtual-key code, 0: none)
     int smokeProbeHide=0;           // development: RocketBullet01 draw calls skipped, bits (src/barrage.cpp InstallProbeHide): 1 flame strip, 2 head sprite (Particle3_k.dds), 4 smoke strip, 8 point light (0: all drawn)
+    bool smokeProbeCapture=false;   // development (with SmokeProbe): pictures around a RocketBullet01's death for SmokeProbeHide 0, 4, 1 in turn (src/smokecap.cpp),
+                                    // into the game's Captures/smokeprobe_<time>/ with meta.txt (tests/autopilot/smokecap_analyze.py); read at load
     bool edf41Mother=true;          // EDF4.1's UfoMother301 and its part classes (edf41mother.cpp)
     float edf41MotherPlace=0.0f;    // development only: the mothership held this many m in front of the camera each frame (0 = its route), to see it
     int edf41MotherParts=31;        // which part groups the mothership builds as real objects (bit 1 hatches, 2 covers, 4 cannons, 8 main cannon, 16 panels); 0 = none
@@ -1013,6 +1015,7 @@
     n.smokeProbe=ReadBool(L"SmokeProbe",n.smokeProbe);
     n.smokeProbeKey=ReadInt(L"SmokeProbeKey",static_cast<DWORD>(n.smokeProbeKey));
     n.smokeProbeHide=ReadInt(L"SmokeProbeHide",static_cast<DWORD>(n.smokeProbeHide));
+    n.smokeProbeCapture=ReadBool(L"SmokeProbeCapture",n.smokeProbeCapture);
     n.edf41Mother=ReadBool(L"Edf41Mother",n.edf41Mother);
     n.edf41MotherPlace=ReadFloat(L"Edf41MotherPlace",n.edf41MotherPlace);
     n.edf41MotherParts=ReadInt(L"Edf41MotherParts",static_cast<DWORD>(n.edf41MotherParts));
