@@ -51,7 +51,11 @@ def options(argv: list[str]) -> tuple[str, int, bool]:
 
 
 def smokecap_rows(game: str) -> list[str]:
-    return [r for r in drive.crew_rows(game) if 'SMOKECAP' in r]
+    """This launch's SMOKECAP rows: the plugin log is appended across launches, so only those after the last
+    `SMOKECAP installed` (an earlier run's `all steps done` would end this one at once)."""
+    rows = [r for r in drive.crew_rows(game) if 'SMOKECAP' in r]
+    starts = [i for i, r in enumerate(rows) if 'SMOKECAP installed' in r]
+    return rows[starts[-1]:] if starts else rows
 
 
 def until_done(game: str, result: dict):
