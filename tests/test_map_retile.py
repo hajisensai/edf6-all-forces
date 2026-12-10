@@ -295,7 +295,7 @@ class CityBlock(unittest.TestCase):
         import make_destruct_data as dd
         tf = hkfile.read(bigmap.Marc.parse(city_mad()).get('collision.hkt'))
         flat = field(4, 4.)
-        ledge = field(1, 4., 8., 8., lambda x, z: 2.)
+        ledge = field(1, 4., 8., 8., lambda x, z: 3.)        # over GAP_MOST: stays when the flat part is dug
         tris = np.concatenate([flat, ledge])
         materials = np.repeat([2, 5], [len(flat), len(ledge)])
         make_body(tf, 0, 'tile.ground', tris, materials, compound=True)
@@ -306,16 +306,19 @@ class CityBlock(unittest.TestCase):
         lookup = mu.MapLookup(['tile'], {'tile': [((0., 0., 0.), (0., 0., 0.))]})
         result, rep = mu.build(mad, lookup)
         self.assertEqual(rep.pieces[0].split, 1)
-        gaps, = dd.ground_gaps(result, {'tile'})['tile']
+        (gaps, boxes), = dd.ground_gaps(result, {'tile'})['tile']
         self.assertEqual(len(gaps), 2)
         self.assertLessEqual(gaps[0], mu.GAP_MOST)
-        self.assertGreater(gaps[1], 2.)
+        self.assertGreater(gaps[1], mu.GAP_MOST)
+        # each part's XZ box (model space) holds its triangles: the flat 16 m square, the ledge's 4 m one
+        np.testing.assert_allclose(boxes[0], (0., 0., 16., 16.), atol=1e-4)
+        np.testing.assert_allclose(boxes[1], (8., 8., 12., 12.), atol=1e-4)
         hkt = bigmap.Marc.parse(result).get('collision.hkt')
         shape = hkfile.Physics(hkfile.read(hkt)).body('tile.ground').shape
         self.assertEqual([e['destructionTag'].int() for e in shape.value['instances']['elements'].target], [81, 81])
         new_tris, new_materials = read_body(hkt, 'tile.ground')
         np.testing.assert_allclose(new_tris[new_materials == 2, :, 1], 0., atol=1e-5)
-        np.testing.assert_allclose(new_tris[new_materials == 5, :, 1], 2., atol=1e-5)
+        np.testing.assert_allclose(new_tris[new_materials == 5, :, 1], 3., atol=1e-5)
         self.assertEqual(len(new_tris), len(tris))
         self.assertEqual(mu.build(result, lookup)[0], result)
 

@@ -109,8 +109,12 @@ CELL_TRIS = 512          # triangles per `Cells` cell on average
 CELL_PAD = 1e-3          # m a cell's box is grown by: rounding of its transformed corners never culls a triangle the exact
                          # test keeps
 NEAR_PAD = 0.01          # m `_build`'s `near` grows a grid's rectangle by: more than the rounding of a placed box corner
-GAP_MOST = 0.15          # m a dug block's ground mesh instance may lie over its field for the run time to close it over a
-                         # crater (src/terrain_destruct.cpp kGapMost; make_destruct_data writes each instance's gap)
+GAP_MOST = 2.0           # m a dug block's ground mesh instance may lie over its field for the run time to close it over a
+                         # crater, its triangles pressed flat onto the field in the render (src/terrain_destruct_logic.h
+                         # kGapMost; make_destruct_data writes each instance's gap and XZ box): a hump or a rock on the
+                         # ground goes with the crater; more (a big rock, a cliff, a bridge deck, a basement roof
+                         # CITY_CLEAR over its field) stays
+STREET_RELIEF = 0.3      # m a street mesh may rise and fall over its extent and still get a street grid (street_grid)
 SPLIT_MARGIN = 0.02      # m: a ground cell is cut at GAP_MOST minus this, and only when it holds ground within GAP_MOST minus
                          # twice this; the field solved again on the cut ground moves by the mesh codec's step (micrometres)
                          # and the u16 storage's (millimetres), far less: the cut ground is never cut again (`_cuts`)
@@ -1239,7 +1243,7 @@ def street_grid(tri: np.ndarray, lo: np.ndarray, hi: np.ndarray, d: float) -> Gr
     """An entire rectangular grid inside a continuous, shallow street mesh. A COMPOSITE field collides only on
     its triangles, so this second surface may follow that street even where another piece supplies a lower floor.
     It must never span an opening or stick out past the deck (the ordinary grid rounds its bounds outwards)."""
-    if hi[1] - lo[1] > 2 * GAP_MOST:
+    if hi[1] - lo[1] > STREET_RELIEF:
         return None
     import shapely
     span = hi[[0, 2]] - lo[[0, 2]]
@@ -1480,7 +1484,7 @@ def _build(mad: bytes, lookup: MapLookup, stats: bool,
     spacing = spacings()
     # A dug block's ground cells hold ground lying CLEAR on the field and ground standing off it (a kerb, a basement's
     # roof, a hole's edge: the quads that keep CITY_CLEAR): the run time closes a cell's instance only when all of it
-    # lies on the field (GAP_MOST), so such a cell is cut in two (map_retile.split) against the field the ground would
+    # lies within GAP_MOST of the field, so such a cell is cut in two (map_retile.split) against the field the ground would
     # get, and the field is solved again on the cut ground (the same surface: the cut moves no vertex by more than the
     # mesh codec's step). A ground cut already (an earlier install) is left as it is (`_cuts`' margin): the same bytes.
     solved: dict[str, tuple] = {}

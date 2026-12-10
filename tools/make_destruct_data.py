@@ -23,8 +23,10 @@ archives; imported maps: Mods/MAP/<NAME>.MAPINFO.JSON beside them):
   - per terrain piece, the ground gap of every instance of its ground compound shapes (the collision mesh parts a
     crater hands over to the underlay height field, src/terrain_destruct.cpp DisableGroundOver): the most any vertex
     or triangle centre of the instance lies above the underlay field under it (the lower of the field's two folds of
-    the quad there), in metres; +inf when part of it is off the field. Turning an instance off hands its whole area to the field,
-    so the runtime only does that for instances that lie on the field (gap <= GAP_MOST). Only an underlaid MAD
+    the quad there), in metres; +inf when part of it is off the field; and its XZ box in the piece's model space (the
+    grid cells of a crater it overlaps). Turning an instance off hands its whole area to the field, so the runtime only
+    does that for instances that lie within GAP_MOST of it (a hump, a rock; not a cliff or a bridge deck), and only
+    those whose box overlaps the cells dug. Only an underlaid MAD
     (pylib/map_underlay.py, ini MapUnderlay at install time) has a field: without one there are no gaps (and nothing is
     dug at run time: the runtime needs the field).
 
@@ -59,7 +61,7 @@ DATA = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.join(HERE, '..
 OVERRIDES = os.path.join(DATA, 'data', 'terrain_hardness.json')
 
 MAGIC = b'DSTR'
-VERSION = 10                # building contacts carry their kind (bearing / side / attachment) and area
+VERSION = 11                # each ground gap list carries its instances' XZ boxes after their gaps
 KIND_STOCK, KIND_MOD, KIND_IMPORTED = 0, 1, 2
 HEADER = 0x70
 SECTIONS = 9                # pieces, instances, leaves, boxes, hardness, strings, gaps, meshes, covers: (count, offset)
@@ -72,7 +74,8 @@ BOX = struct.Struct('<6fIHH')                    # 0x20
 HARD = struct.Struct('<HBB')                     # 4
 NO_GAPS = 0xFFFFFFFF                             # Piece +0x14: no ground gap list
 NO_COVER = 0xFFFFFFFF                            # Instance +0x3C: nothing lies over the placement's ground (pylib/dig_cover)
-GAP_MOST = 0.15                                  # m: the runtime's limit (src/terrain_destruct.cpp kGapMost, map_underlay.GAP_MOST)
+GAP_MOST = 2.0                                   # m: the runtime's limit (src/terrain_destruct_logic.h kGapMost, map_underlay.GAP_MOST)
+EMPTY_BOX = (math.inf, math.inf, -math.inf, -math.inf)   # an empty instance's XZ box (min x, min z, max x, max z)
 SRC_AUTO, SRC_OVERRIDE, SRC_MAPINFO, SRC_MODEL = 0, 1, 2, 3   # SRC_MODEL: a model block's one default record
 PIECE_FMB, PIECE_MDX = 0, 1                      # Piece kind: an FMB ground tile, an mdx model block
 MDX_HARDNESS = 2                                 # a model block has no colour layers: one default hardness
@@ -185,7 +188,7 @@ class Piece:
     lo: tuple
     hi: tuple
     hard: list[tuple[int, int, int]] = field(default_factory=list)   # (slice, hardness, source)
-    gaps: list[list[float]] = field(default_factory=list)            # per ground compound instance count: gaps
+    gaps: list['GapList'] = field(default_factory=list)              # per ground compound instance count (ascending)
     kind: int = PIECE_FMB
     meshes: list['MeshInfo'] = field(default_factory=list)           # kind PIECE_MDX: the rigid meshes (instead of leaves)
     field: tuple | None = None    # its model's underlay field (ground_fields): x0, z0, sx, sz, res_x, res_z; none: not dug
@@ -765,8 +768,10 @@ def pack(kind: int, rect: list[float], pieces: dict[str, Piece], winst: list, bo
         if p.gaps:
             first_gap = len(gaps) // 4
             gaps += struct.pack('<I', len(p.gaps))
-            for g in p.gaps:
-                gaps += struct.pack('<I%df' % len(g), len(g), *g)
+            for g, bx in p.gaps:
+                if len(bx) != len(g):
+                    raise ValueError(f'{s}: {len(g)} ground gaps, {len(bx)} boxes')
+                gaps += struct.pack('<I%df' % (5 * len(g)), len(g), *g, *(v for b in bx for v in b))
         fld = p.field or (0.0, 0.0, 0.0, 0.0, 0, 0)
         if p.kind == PIECE_MDX:
             prec += PIECE.pack(name_off, nmesh, len(p.meshes), nhard, len(p.hard), first_gap, *p.lo, *p.hi, p.kind, 0,
@@ -854,14 +859,18 @@ def unpack(data: bytes) -> dict:
     for r in rows(0, PIECE):
         end = strings.index(b'\0', r[0])
         lists: list[list[float]] = []
+        boxes: list[list[tuple]] = []
         if r[5] != NO_GAPS:
             at = 4 * r[5]
             for _ in range(struct.unpack_from('<I', words, at)[0]):
                 n = struct.unpack_from('<I', words, at + 4)[0]
                 lists.append(list(struct.unpack_from('<%df' % n, words, at + 8)))
-                at += 4 + 4 * n
+                flat = struct.unpack_from('<%df' % (4 * n), words, at + 8 + 4 * n)
+                boxes.append([flat[4 * k:4 * k + 4] for k in range(n)])
+                at += 4 + 20 * n
         pieces.append({'name': strings[r[0]:end].decode('ascii'), 'first_leaf': r[1], 'leaf_count': r[2],
                        'hard_first': r[3], 'hard_count': r[4], 'min': r[6:9], 'max': r[9:12], 'gaps': lists,
+                       'gap_boxes': boxes,
                        'kind': r[12], 'flags': r[13], 'field': (*r[14:18], *r[18:20]) if r[18] else None})
     return {'kind': kind, 'flags': flags, 'hash': h, 'rect': tuple(rect), 'pieces': pieces,
             'instances': [{'piece': r[0], 'record': r[1], 'pos': r[2:5], 'rot': r[5:8], 'min': r[8:11],
@@ -928,10 +937,32 @@ def ground_fields(mad: bytes, terrain: set[str]) -> dict[str, tuple]:
     return {m: (x0, z0, sx, sz, *h.shape) for m, (x0, z0, sx, sz, h) in underlay_fields(mad).items() if m in terrain}
 
 
-def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
+GapList = tuple[list[float], list[tuple[float, float, float, float]]]   # per instance: gap; XZ box (EMPTY_BOX: none)
+
+
+def xz_box(tri) -> tuple[float, float, float, float]:
+    """The XZ box (min x, min z, max x, max z) of triangles (n, 3, 3), rounded outwards to f32 (it holds every vertex
+    as the runtime reads it); EMPTY_BOX for none."""
+    import numpy as np
+    if not len(tri):
+        return EMPTY_BOX
+    pts = np.asarray(tri, dtype=np.float64).reshape(-1, 3)
+    lo, hi = pts[:, [0, 2]].min(0), pts[:, [0, 2]].max(0)
+    lo32, hi32 = lo.astype(np.float32), hi.astype(np.float32)
+    lo32 = np.where(lo32 > lo, np.nextafter(lo32, np.float32(-np.inf)), lo32)
+    hi32 = np.where(hi32 < hi, np.nextafter(hi32, np.float32(np.inf)), hi32)
+    return float(lo32[0]), float(lo32[1]), float(hi32[0]), float(hi32[1])
+
+
+def box_union(a: tuple, b: tuple) -> tuple[float, float, float, float]:
+    return min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])
+
+
+def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[GapList]]:
     """Per terrain piece (model) of an underlaid MAD: per instance count of its ground compound shapes (ascending), the
-    gap of every instance (instance_gap); compounds of one count merged by their worst gap per index (the runtime
-    tells a compound by its instance count). A MAD without underlay: {}."""
+    gap of every instance (instance_gap) and its XZ box in the piece's model space (xz_box of the same triangles);
+    compounds of one count merged per index by their worst gap and the union of their boxes (the runtime tells a
+    compound by its instance count). A MAD without underlay: {}."""
     import numpy as np
     import bigmap
     import map_underlay
@@ -941,7 +972,7 @@ def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
     hkt = bigmap.Marc.parse(mad).get('collision.hkt')
     shapes = map_underlay.Shapes(hkt)
     t = shapes.tag
-    out: dict[str, dict[int, list[float]]] = {}
+    out: dict[str, dict[int, GapList]] = {}
     for name, item, pos, rot in shapes.bodies:
         model = name.split('.', 1)[0].lower()
         if model not in terrain or model not in fields or map_underlay.TAG in name or not item:
@@ -951,7 +982,7 @@ def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
             continue
         _, iat, n = t.item(t.u32(at + t.offset('hknpCompoundShape', 'instances')))
         moved = any(abs(v) > 1e-6 for v in pos) or abs(abs(rot[3]) - 1) > 1e-6
-        gaps = []
+        gaps, boxes = [], []
         for k in range(n):
             ia = iat + k * shapes.inst
             sh = t.u32(ia + shapes.io['shape'])
@@ -964,9 +995,11 @@ def ground_gaps(mad: bytes, terrain: set[str]) -> dict[str, list[list[float]]]:
                 if moved:
                     tri = tri @ map_underlay._quat_mat(rot).T + np.array(pos)
             gaps.append(map_underlay.instance_gap(tri, *fields[model]))
+            boxes.append(xz_box(tri))
         lists = out.setdefault(model, {})
         old = lists.get(n)
-        lists[n] = gaps if old is None else [max(a, b) for a, b in zip(old, gaps)]
+        lists[n] = (gaps, boxes) if old is None else ([max(a, b) for a, b in zip(old[0], gaps)],
+                                                     [box_union(a, b) for a, b in zip(old[1], boxes)])
     return {m: [lists[c] for c in sorted(lists)] for m, lists in out.items()}
 
 
