@@ -273,6 +273,59 @@ static void TestVoxelWork() {
         if(!i || !j || i>=g.nx-2 || j>=g.nz-2)CHECK(edge.find(Key(i,j))==edge.end());
 }
 
+// Live 2026-12-10 (IG_HEIGEN507, the underlay's 2.25 m grid): a crater stopped near 3 m. The old grade clipped each
+// column to its +X neighbour, whose rim got almost no work. A crater now deepens by widening, and is walkable on every
+// side (the 4 sides and both diagonals), a cliff the ground had kept as it was.
+static void TestDeepCrater() {
+    Params p;
+    Grid g{-45,-45,2.25f,2.25f,41,41};
+    auto flat=[](float,float,float* y){*y=0;return true;};
+    auto none=[](float,float){return false;};
+    Depths d;
+    Blast b{{0,0,0},10.0f,1000.0f};
+    for(int k=0;k<200;++k) {
+        b.centre[1]=-DepthOf(d,20,20);
+        Dig(d,g,b,CentreDepth(b,p,0),flat,none);
+    }
+    CHECK(DepthOf(d,20,20)==kMaxDepth);
+    const auto graded=[&](const Depths& dd,auto height) {
+        bool ok=true;
+        for(int j=0;j<g.nz;++j)for(int i=0;i<g.nx;++i)
+            for(const auto& o:{std::pair<int,int>{1,0},{0,1},{1,1},{1,-1}}) {
+                const int ni=i+o.first,nj=j+o.second;
+                if(ni<0 || nj<0 || ni>=g.nx || nj>=g.nz)continue;
+                const float run=o.first && o.second ? std::sqrt(g.sx*g.sx+g.sz*g.sz) : o.first ? g.sx : g.sz;
+                const float y0=height(g.x0+i*g.sx,g.z0+j*g.sz),y1=height(g.x0+ni*g.sx,g.z0+nj*g.sz);
+                const float s0=y0-DepthOf(dd,i,j),s1=y1-DepthOf(dd,ni,nj);
+                ok&=std::fabs(s0-s1)<=std::max(kExitGrade*run,std::fabs(y0-y1))+1e-4f;
+            }
+        return ok;
+    };
+    CHECK(graded(d,[](float,float){return 0.0f;}));
+    // the -X wall is graded as the +X one (the old exit grade looked at +X alone)
+    CHECK(DepthOf(d,19,20)==DepthOf(d,21,20) || std::fabs(DepthOf(d,19,20)-DepthOf(d,21,20))<=0.5f);
+    CHECK(DepthOf(d,20,20)-DepthOf(d,17,20)<=3*kExitGrade*g.sx+1e-4f);
+    // a column that cannot move (outside the dig rectangle) bounds its neighbours instead of being undercut
+    Depths w;
+    auto wall=[](float x,float){return x<=-4.0f;};
+    b.centre[0]=0;
+    for(int k=0;k<200;++k){b.centre[1]=-DepthOf(w,20,20);Dig(w,g,b,CentreDepth(b,p,0),flat,wall);}
+    CHECK(DepthOf(w,18,20)==0.0f && DepthOf(w,19,20)>0.0f && DepthOf(w,19,20)<=kExitGrade*g.sx+1e-4f);
+    CHECK(graded(w,[](float,float){return 0.0f;}));
+    // a slope steeper than the grade the ground already had stays; only the dug part is graded
+    Depths s;
+    auto cliff=[](float x,float,float* y){*y=x>2.0f ? 6.0f : 0.0f;return true;};
+    b.centre[0]=-6.75f;
+    for(int k=0;k<60;++k){b.centre[1]=-DepthOf(s,17,20);Dig(s,g,b,CentreDepth(b,p,0),cliff,none);}
+    CHECK(DepthOf(s,17,20)>3.0f);
+    CHECK(graded(s,[](float x,float){return x>2.0f ? 6.0f : 0.0f;}));
+    // the same events in the same order: the same columns
+    Depths again;
+    b.centre[0]=-6.75f;
+    for(int k=0;k<60;++k){b.centre[1]=-DepthOf(again,17,20);Dig(again,g,b,CentreDepth(b,p,0),cliff,none);}
+    CHECK(DepthsHash(again)==DepthsHash(s));
+}
+
 static void TestDeterminism() {
     Params p;
     Grid g{0,0,1,1,64,64};
@@ -1201,6 +1254,7 @@ int main() {
     TestDemolitionStrength();
     TestCrater();
     TestVoxelWork();
+    TestDeepCrater();
     TestDeterminism();
     TestQuantize();
     TestRebuild();

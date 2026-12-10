@@ -37,7 +37,7 @@ namespace terraindig {
 constexpr float kVoxelHeight=0.25f;
 constexpr std::uint16_t kVoxelLayers=32;
 constexpr float kMaxDepth=kVoxelLayers*kVoxelHeight;
-constexpr float kExitGrade=0.70f;  // rise/run in the exit direction, about 35 degrees
+constexpr float kExitGrade=0.70f;  // rise/run a crater wall may add to the ground's own slope, about 35 degrees
 constexpr std::uint32_t kMaxVertices=65535;   // maximum count accepted from a stock u16 leaf
 
 // ---------------------------------------------------------------------------------------------------- DESTRUCT
@@ -429,59 +429,118 @@ inline VoxelColumn Excavate(VoxelColumn column,std::uint32_t key,float work,std:
     return column;
 }
 
-// Process each row from the exit side (+model X) inwards. The next surface has already been evaluated, including
-// earlier overlapping blasts. Clip excavation so the rise to that surface remains walkable; leave an existing cliff
-// alone until its high side has been lowered. The final column before a gap or the field edge stays as a rim.
+// The crater's walls stand at most kExitGrade (rise / run) steeper than the ground had them, between every pair of
+// neighbouring columns (the 4 sides and both diagonals): a crater can always be walked out of, whichever side. A blast
+// first spends its work on the exposed voxels inside its radius; then a wall left too steep slumps (its high side
+// loses whole voxels, no work spent) out to kSlumpReach past the radius, so a crater deepens by widening. A column
+// that cannot move (outside the dig rectangle, a field edge, past the slump reach) bounds how deep its neighbours may
+// go instead, and a cliff the ground already had (a rise over kExitGrade) is kept: only the dug part is graded.
+// In voxel counts: the pair c, n holds when D_n <= D_c + Allowance(c -> n), a whole number of voxels >= 0, so the
+// untouched ground (every D 0) always holds and every machine gets the same columns.
+constexpr float kSlumpReach=kMaxDepth/kExitGrade;   // m past a blast's radius its crater's wall may slump
+inline std::int32_t Allowance(float yFrom,float yTo,float run) noexcept {
+    const float rise=std::max(kExitGrade*run,std::fabs(yFrom-yTo));
+    return static_cast<std::int32_t>(std::floor((rise-(yFrom-yTo))/kVoxelHeight+1e-3f));
+}
 template<class Ground,class NoDigFn>
 Changed DigGrid(Depths& depths,const Grid& g,const Blast& b,float centreDepth,Ground ground,NoDigFn noDig) {
     Changed c{};
     if(!(centreDepth>0.0f) || !(b.radius>0.0f) || !InGrid(g,0,0) || !(g.sx>0) || !(g.sz>0) ||
        !std::isfinite(b.centre[0]+b.centre[1]+b.centre[2]+b.radius+g.x0+g.z0+g.sx+g.sz))return c;
-    const auto first=[&](float centre,float origin,float step,int count) {
-        return static_cast<int>(std::clamp(std::ceil((centre-b.radius-origin)/step),0.0f,static_cast<float>(count)));
+    const auto first=[&](float centre,float reach,float origin,float step,int count) {
+        return static_cast<int>(std::clamp(std::ceil((centre-reach-origin)/step),0.0f,static_cast<float>(count)));
     };
-    const auto last=[&](float centre,float origin,float step,int count) {
-        return static_cast<int>(std::clamp(std::floor((centre+b.radius-origin)/step),-1.0f,static_cast<float>(count-1)));
+    const auto last=[&](float centre,float reach,float origin,float step,int count) {
+        return static_cast<int>(std::clamp(std::floor((centre+reach-origin)/step),-1.0f,static_cast<float>(count-1)));
     };
-    const int i0=first(b.centre[0],g.x0,g.sx,g.nx),i1=last(b.centre[0],g.x0,g.sx,g.nx);
-    const int j0=first(b.centre[2],g.z0,g.sz,g.nz),j1=last(b.centre[2],g.z0,g.sz,g.nz);
-    if(i1<i0 || j1<j0)return c;
-    for(int j=j0;j<=j1;++j) {
-        const float z=g.z0+j*g.sz;
-        float next=0.0f;
-        bool hasNext=i1+1<g.nx && ground(i1+1,j,g.x0+(i1+1)*g.sx,z,&next) && std::isfinite(next);
-        if(hasNext)next-=DepthOf(depths,i1+1,j);
-        for(int i=i1;i>=i0;--i) {
-            const float x=g.x0+i*g.sx;
-            float y=0.0f;
-            if(!ground(i,j,x,z,&y) || !std::isfinite(y)){hasNext=false;continue;}
-            const std::uint32_t key=Key(i,j);
-            const auto found=depths.find(key);
-            const VoxelColumn before=found==depths.end() ? VoxelColumn{} : found->second;
-            const float depthLimit=hasNext ? std::clamp(y-next+kExitGrade*g.sx,0.0f,kMaxDepth) : 0.0f;
-            next=y-before.Depth();
-            hasNext=true;
-            // Neighbouring placements have independent collision fields and exit directions. Their shared rim
-            // must meet even if only one placement received the blast (the grid's high end rounds outwards).
-            if(noDig(x,z) || i==0 || j==0 || i>=g.nx-2 || j>=g.nz-2)continue;
-            const float dx=x-b.centre[0],dy=next-b.centre[1],dz=z-b.centre[2];
-            const float distanceSq=dx*dx+dy*dy+dz*dz;
-            c.nearestSq=std::min(c.nearestSq,distanceSq);
-            const float add=centreDepth*Falloff(std::sqrt(distanceSq)/b.radius);
-            if(!(add>0.0f)){++c.beyond;continue;}
-            if(before.removed>=kVoxelLayers){++c.full;continue;}
-            const VoxelColumn after=Excavate(before,key,add,static_cast<std::uint16_t>(depthLimit/kVoxelHeight));
-            if(after==before)continue;
-            depths[key]=after;
-            c.digestDelta^=ColumnHash(key,before)^ColumnHash(key,after);
-            next=y-after.Depth();
-            c.keys.push_back(key);
-            if(after.removed!=before.removed)c.surfaceKeys.push_back(key);
-            if(c.points==0){c.i0=c.i1=i;c.j0=c.j1=j;}
-            c.i0=std::min(c.i0,i);c.i1=std::max(c.i1,i);c.j0=std::min(c.j0,j);c.j1=std::max(c.j1,j);
-            ++c.points;
-            c.deepest=std::max(c.deepest,after.Depth());
+    // the blast's box, and the window: the slump reach and one ring more (columns that only bound)
+    const int bi0=first(b.centre[0],b.radius,g.x0,g.sx,g.nx),bi1=last(b.centre[0],b.radius,g.x0,g.sx,g.nx);
+    const int bj0=first(b.centre[2],b.radius,g.z0,g.sz,g.nz),bj1=last(b.centre[2],b.radius,g.z0,g.sz,g.nz);
+    if(bi1<bi0 || bj1<bj0)return c;
+    const float reach=b.radius+kSlumpReach;
+    const int i0=std::max(0,first(b.centre[0],reach,g.x0,g.sx,g.nx)-1),i1=std::min(g.nx-1,last(b.centre[0],reach,g.x0,g.sx,g.nx)+1);
+    const int j0=std::max(0,first(b.centre[2],reach,g.z0,g.sz,g.nz)-1),j1=std::min(g.nz-1,last(b.centre[2],reach,g.z0,g.sz,g.nz)+1);
+    const int w=i1-i0+1,h=j1-j0+1;
+    struct Cell { float y=0.0f; VoxelColumn before{},after{}; std::int32_t cap=0,low=0; bool ground=false,dig=false; };
+    std::vector<Cell> cells(static_cast<std::size_t>(w)*static_cast<std::size_t>(h));
+    const auto at=[&](int i,int j)->Cell&{ return cells[static_cast<std::size_t>(j-j0)*static_cast<std::size_t>(w)+static_cast<std::size_t>(i-i0)]; };
+    for(int j=j0;j<=j1;++j)for(int i=i0;i<=i1;++i) {
+        Cell& e=at(i,j);
+        const float x=g.x0+i*g.sx,z=g.z0+j*g.sz;
+        float y=0.0f;
+        if(!ground(i,j,x,z,&y) || !std::isfinite(y))continue;
+        e.ground=true;e.y=y;
+        const auto found=depths.find(Key(i,j));
+        if(found!=depths.end())e.before=found->second;
+        e.after=e.before;
+        // Neighbouring placements have independent collision fields; their shared rim must meet even if only one
+        // placement received the blast (the grid's high end rounds outwards): the outer two rings never move.
+        const float dx=x-b.centre[0],dz=z-b.centre[2];
+        e.dig=!(i==0 || j==0 || i>=g.nx-2 || j>=g.nz-2) && dx*dx+dz*dz<=reach*reach && !noDig(x,z);
+        e.cap=e.dig ? std::max<std::int32_t>(kVoxelLayers,e.before.removed) : e.before.removed;
+    }
+    static constexpr int kNear[8][2]={{1,0},{-1,0},{0,1},{0,-1},{1,1},{-1,-1},{1,-1},{-1,1}};
+    const float diagonal=std::sqrt(g.sx*g.sx+g.sz*g.sz);
+    const auto run=[&](int k){ return k<2 ? g.sx : k<4 ? g.sz : diagonal; };
+    // Relax `value` over the window in a fixed order until it holds (the same steps on every machine). Each sweep
+    // takes min (or max) over the neighbours; a cell's bound comes from the cells that cannot move, never from outside.
+    const auto relax=[&](bool upper) {
+        for(int pass=0;pass<w+h+8;++pass) {
+            bool moved=false;
+            for(int dir=0;dir<2;++dir)
+                for(int jj=0;jj<h;++jj)for(int ii=0;ii<w;++ii) {
+                    const int i=dir ? i1-ii : i0+ii,j=dir ? j1-jj : j0+jj;
+                    Cell& e=at(i,j);
+                    if(!e.ground || !e.dig)continue;
+                    for(int k=0;k<8;++k) {
+                        const int ni=i+kNear[k][0],nj=j+kNear[k][1];
+                        if(ni<i0 || nj<j0 || ni>i1 || nj>j1)continue;
+                        const Cell& n=at(ni,nj);
+                        if(!n.ground)continue;
+                        if(upper) {   // D_e <= D_n + Allowance(n -> e)
+                            const std::int32_t bound=n.cap+Allowance(n.y,e.y,run(k));
+                            const std::int32_t next=std::max<std::int32_t>(bound,e.before.removed);
+                            if(next<e.cap){e.cap=next;moved=true;}
+                        } else {      // D_e >= D_n - Allowance(e -> n)
+                            const std::int32_t bound=std::min(e.cap,n.low-Allowance(e.y,n.y,run(k)));
+                            if(bound>e.low){e.low=bound;moved=true;}
+                        }
+                    }
+                }
+            if(!moved)break;
         }
+    };
+    relax(true);
+    // the blast's work on the exposed voxels inside its radius, each column within the bound its neighbours set
+    for(int j=bj0;j<=bj1;++j)for(int i=bi0;i<=bi1;++i) {
+        Cell& e=at(i,j);
+        if(!e.ground || !e.dig)continue;
+        const float x=g.x0+i*g.sx,z=g.z0+j*g.sz;
+        const float dx=x-b.centre[0],dy=e.y-e.before.Depth()-b.centre[1],dz=z-b.centre[2];
+        const float distanceSq=dx*dx+dy*dy+dz*dz;
+        c.nearestSq=std::min(c.nearestSq,distanceSq);
+        const float add=centreDepth*Falloff(std::sqrt(distanceSq)/b.radius);
+        if(!(add>0.0f)){++c.beyond;continue;}
+        if(e.before.removed>=kVoxelLayers){++c.full;continue;}
+        e.after=Excavate(e.before,Key(i,j),add,static_cast<std::uint16_t>(std::clamp<std::int32_t>(e.cap,0,kVoxelLayers)));
+    }
+    // the walls left too steep slump
+    for(Cell& e:cells)e.low=e.after.removed;
+    relax(false);
+    for(int j=j0;j<=j1;++j)for(int i=i0;i<=i1;++i) {
+        Cell& e=at(i,j);
+        if(!e.ground || !e.dig)continue;
+        if(e.low>e.after.removed)e.after=VoxelColumn{static_cast<std::uint16_t>(e.low),0};
+        if(e.after==e.before)continue;
+        const std::uint32_t key=Key(i,j);
+        depths[key]=e.after;
+        c.digestDelta^=ColumnHash(key,e.before)^ColumnHash(key,e.after);
+        c.keys.push_back(key);
+        if(e.after.removed!=e.before.removed)c.surfaceKeys.push_back(key);
+        if(c.points==0){c.i0=c.i1=i;c.j0=c.j1=j;}
+        c.i0=std::min(c.i0,i);c.i1=std::max(c.i1,i);c.j0=std::min(c.j0,j);c.j1=std::max(c.j1,j);
+        ++c.points;
+        c.deepest=std::max(c.deepest,e.after.Depth());
     }
     return c;
 }
