@@ -180,8 +180,12 @@ namespace crew {
 //      the host pushes its collapse effects (dust, screen shake) and its shatters (a falling group handed to the native
 //      CrashModel at the host's pose) as they happen. A build of 44 sends BULD v1 (refused here) and would neither shake
 //      nor raise the dust its host's collapses do; its guests would break the falling groups wherever their last pose was.
+// 46 (2026-12-10): the air sweep (tools/calls.py SORTIE_PASSES airSweep, jet.h SortiePass 6): the DN fighter's and
+//      interceptor's sorties (their stock stores all air-to-air) fight the flyers about the mark alone, no line drawn.
+//      A build of 45 still asks the fighter's call for a ground run's line, which this host refuses (SupportGroundRun),
+//      and would show its guests a gun run's / missile pass's route where the host flies a sweep.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=45;
+constexpr std::int64_t kAllForcesRoomProtocol=46;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

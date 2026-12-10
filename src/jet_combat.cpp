@@ -149,10 +149,16 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     }
     if(k.focus || PastEdge(*k.j,p) || HoldFire(k.j->Vehicle(),object))return;   // no round would hurt it now: no target
     const float d[3]={p[0]-k.anchor[0],p[1]-k.anchor[1],p[2]-k.anchor[2]};
+    // An air sweep (jet_sortie.cpp airSweep) takes the flyers about its mark alone (sortie_plan.h SweepTakes), the one it
+    // fights as well: it never chases one out of there, never goes for the ground.
+    const Sortie& run=k.j->sortie;
+    const bool sweep=run.pass==SortiePass::airSweep && !run.done;
+    if(sweep && !sortie::SweepWithin(run.mark,p))return;
     // A map order bounds the current target too; an uncommanded jet keeps its ordinary pursuit, but a charge drone (or its
     // carrier) is bound by its range always: it does not chase one it cannot catch out of it.
-    if((object!=k.j->t.target || k.j->cmd.order!=Order::none || k.charges) && Dot(d,d)>k.range*k.range)return;
+    if(!sweep && (object!=k.j->t.target || k.j->cmd.order!=Order::none || k.charges) && Dot(d,d)>k.range*k.range)return;
     const bool flyer=Flies(object,p,k.ms);
+    if(sweep && !sortie::SweepTakes(run.mark,p,flyer))return;
     const float f[3]={p[0]-k.pos[0],p[1]-k.pos[1],p[2]-k.pos[2]};
     float score=Len(f);
     if(object==k.j->t.target)score=score*kKeepScale-kKeepTarget;
@@ -161,8 +167,9 @@ void VisitTarget(void* ctx,const void* object,const float* p) noexcept {
     // new one every few seconds, never a dive (the game log read 2026-11-30).
     if(object==k.j->t.target && !k.j->t.flyer && (k.j->mode==Mode::dive || k.j->mode==Mode::pull || k.j->mode==Mode::extend))
         score=-1e29f;
-    // A sortie strikes the ground (jet_sortie.cpp), each missile at another target (SortieStruck).
-    const Prefer prefer=k.j->sortie.pass!=SortiePass::none ? Prefer::ground : k.j->loadSet ? k.j->loadPrefer : KindOf(*k.j).prefer;
+    // A sortie strikes the ground (jet_sortie.cpp), each missile at another target (SortieStruck); an air sweep its flyers.
+    const Prefer prefer=sweep ? Prefer::air : k.j->sortie.pass!=SortiePass::none ? Prefer::ground :
+                        k.j->loadSet ? k.j->loadPrefer : KindOf(*k.j).prefer;
     if(SortieStruck(*k.j,object))score+=4000.0f;
     // One a flight-mate is on counts farther (flight_spread.h): each its own while there are others to go round.
     int mates=0;

@@ -139,6 +139,8 @@ bool FlownOutline(const SupportAircraft& spec,const float* from,const float* mar
     ring.view=WarningView{};
     warning::Circle c;std::memcpy(c.centre,mark,12);
     if(pass==SortiePass::heliCircle){c.radius=sortie::kCircleRadius;SetRing(ring.view,c,Look::strike,true);return true;}
+    // An air sweep: no line on the ground, the sky it fights in (the flyers within kSweepRadius of the mark: jet_sortie.cpp).
+    if(pass==SortiePass::airSweep){c.radius=sortie::kSweepRadius;SetRing(ring.view,c,Look::strike,true);return true;}
     if(pass!=SortiePass::none || spec.follow)return false;
     c.radius=spec.heli>=0 && Cfg().heliGuardRadius>0.0f ? Cfg().heliGuardRadius : kMarkRing;
     SetRing(ring.view,c,Look::orbit,true);

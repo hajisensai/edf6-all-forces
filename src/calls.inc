@@ -3,10 +3,10 @@
 
 // The supports the plugin flies from the map's support bar (src/support_dispatch.cpp catalog 0..kCallCount-1), in tools/calls.py FLOWN order.
 const Call kCalls[]={
-    {7101.0f,Brings::jets,JetRole::interceptor,std::nullopt,2,150,false,"interceptor sortie",L"EDF6VC_CALL_INTERCEPTOR",2,2400u},
+    {7101.0f,Brings::jets,JetRole::interceptor,std::nullopt,2,150,false,"interceptor sortie",L"EDF6VC_CALL_INTERCEPTOR",6,2400u},
     {7103.0f,Brings::jets,JetRole::strike,std::nullopt,2,150,false,"strike sortie",L"EDF6VC_CALL_STRIKE",1,3600u},
     {7105.0f,Brings::jets,JetRole::multirole,std::nullopt,2,150,false,"multirole sortie",L"EDF6VC_CALL_MULTIROLE",2,4400u},
-    {7107.0f,Brings::jets,JetRole::fighter,std::nullopt,4,150,false,"fighter sortie",L"EDF6VC_CALL_FIGHTER",1,4800u},
+    {7107.0f,Brings::jets,JetRole::fighter,std::nullopt,4,150,false,"fighter sortie",L"EDF6VC_CALL_FIGHTER",6,4800u},
     {7109.0f,Brings::jets,JetRole::carrier,std::nullopt,1,600,false,"carrier (guard)",L"EDF6VC_CALL_CARRIER",0,6000u},
     {7110.0f,Brings::jets,JetRole::carrier,std::nullopt,1,600,true,"carrier (follow)",L"EDF6VC_CALL_CARRIER_F",0,6900u},
     {7111.0f,Brings::helis,std::nullopt,HeliBody::brute410,2,360,false,"Brute helis (guard)",L"EDF6VC_CALL_HELI",0,3200u},

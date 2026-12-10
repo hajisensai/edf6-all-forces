@@ -2219,6 +2219,11 @@ def sortie_copies_agree() -> None:
     assert srcscan.has(jet, 'SortieGuide(j,kind,arms,pos,nose,height,ms,want,speed,gunsOk,missileOk)') and srcscan.has(jet, 'SortieFire(*j,v,pos,arms,ms);')
     assert srcscan.has(combat, 'SortieStruck(*k.j,object)') and srcscan.has(combat, 'SortieLockMs(j,kLockMs)')
     assert srcscan.has(air, 'out->sortie=c.sortie;')
+    # The air sweep (2026-12-10): a jet airframe's pass follows its stores (tools/gen_calls.py sortie_errors: all air-to-air,
+    # the sweep; anything for the ground, a ground pass), its targets the flyers about the mark alone.
+    assert not gen_calls.sortie_errors(), gen_calls.sortie_errors()
+    assert {c.role for c in sorties if c.sortie == 'airSweep'} >= {'fighter', 'interceptor'}
+    assert srcscan.has(combat, 'sortie::SweepTakes(run.mark,p,flyer)') and 'case SortiePass::airSweep:' in src('src/jet_sortie.cpp')
     # No second waves (2026-11-27: a sortie is its airframe's one pass): nothing queues, ticks or resets one.
     dispatch = src('src/support_dispatch.cpp')
     assert 'SupportFollowUp' not in air + dispatch and not ticks('SupportFollowUpTick') and not resets('ResetSupportFollowUps')

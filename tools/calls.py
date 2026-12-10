@@ -138,7 +138,10 @@ def mark_bits(call: 'Call') -> int:
 # The sorties' passes: src/jet.h SortiePass after its `none` (1 + the index here; tools/gen_calls.py writes the enum,
 # src/sortie_pass.inc).
 # 2026-11-27: the carpet, the hit and run and the missile hunter went with their calls (Call.retired).
-SORTIE_PASSES = ('gunRun', 'missilePass', 'gunshipLap', 'heliStrafe', 'heliCircle')
+# 2026-12-10 'airSweep' (the user: 「DN 战斗机 这种没对地挂载的改成对空攻击模式不就好了，不让他对地」): in over the mark and
+# only its flyers fought (src/jet_sortie.cpp), for a jet airframe whose stock stores hold nothing for the ground;
+# tools/gen_calls.py holds every jet sortie to that (a ground pass needs ground stores, an all air-to-air load sweeps).
+SORTIE_PASSES = ('gunRun', 'missilePass', 'gunshipLap', 'heliStrafe', 'heliCircle', 'airSweep')
 # The barrage kinds: src/barrage_plan.h Kind and kKindNames in this order (tools/gen_calls.py writes them,
 # src/barrage_kind.inc).
 BARRAGE_KINDS = ('katyusha', 'guided', 'thermobaric', 'cluster', 'creeping', 'mrsi', 'heavy', 'cruise', 'ballistic')
@@ -153,7 +156,7 @@ CALLS: tuple[Call, ...] = (
     # SupportAircraftCount_ etc. as before). Their follow rows and the sortie rows that flew them (SORTIE_DIVE /
     # MISSILE_PASS / WOLFPACK) are retired placeholders.
     Call('EDF6VC_CALL_INTERCEPTOR', 7101, 'interceptor', False, 2, 1200, 0.3, 'jets', 'interceptor sortie', 150, 'interceptor',
-         sortie='missilePass'),
+         sortie='airSweep'),
     Call('EDF6VC_CALL_INTERCEPTOR_F', 7102, 'interceptor', True, 2, 1035, 0.5, 'jets', 'interceptors (follow)', 240, 'interceptor',
          retired='2026-11-29'),
     Call('EDF6VC_CALL_STRIKE', 7103, 'strike', False, 2, 1800, 0.5, 'jets', 'strike sortie', 150, 'strike', sortie='gunRun'),
@@ -163,7 +166,7 @@ CALLS: tuple[Call, ...] = (
          sortie='missilePass'),
     Call('EDF6VC_CALL_MULTIROLE_F', 7106, 'multirole', True, 3, 2070, 1.0, 'jets', 'multirole jets (follow)', 300, 'multirole',
          retired='2026-11-29'),
-    Call('EDF6VC_CALL_FIGHTER', 7107, 'fighter', False, 4, 2400, 1.0, 'jets', 'fighter sortie', 150, 'fighter', sortie='gunRun'),
+    Call('EDF6VC_CALL_FIGHTER', 7107, 'fighter', False, 4, 2400, 1.0, 'jets', 'fighter sortie', 150, 'fighter', sortie='airSweep'),
     Call('EDF6VC_CALL_FIGHTER_F', 7108, 'fighter', True, 4, 2300, 1.2, 'jets', 'fighters (follow)', 300, 'fighter',
          retired='2026-11-29'),
     Call('EDF6VC_CALL_CARRIER', 7109, 'carrier', False, 1, 3000, 1.8, 'jets', 'carrier (guard)', 600, 'carrier'),
@@ -956,10 +959,10 @@ KINDS: dict[str, dict[str, tuple[str, str]]] = {
                                       'the fighter.'),
     },
     'interceptor': {
-        'SC': ('DN 截击机', '出击：两架 DN 截击机高速掠过标记点，用导弹和机炮攻击标记点附近的空中目标，随后离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
-        'CN': ('DN 截擊機', '出擊：兩架 DN 截擊機高速掠過標記點，用飛彈和機砲攻擊標記點附近的空中目標，隨後離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
-        'JA': ('DN 迎撃機', '出撃。DN 迎撃機 2 機が高速で指示地点を航過し、付近の空中の敵をミサイルと機関砲で攻撃して離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
-        'EN': ('DN Interceptor', 'Sortie: two DN Interceptors sweep fast over the mark, engaging flying targets near it with missiles and cannon, then leave. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
+        'SC': ('DN 截击机', '对空出击：两架 DN 截击机从图外高速飞到标记点上空，只攻击标记点周围的空中目标（空空导弹和机炮缠斗），不攻击地面；空域清空、弹药打光或附近没有空中目标时爬升离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('DN 截擊機', '對空出擊：兩架 DN 截擊機從圖外高速飛到標記點上空，只攻擊標記點周圍的空中目標（空空飛彈和機砲纏鬥），不攻擊地面；空域清空、彈藥打光或附近沒有空中目標時爬升離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('DN 迎撃機', '対空出撃。DN 迎撃機 2 機がマップ外から高速で指示地点の上空へ向かい、その周囲の空中の敵だけを空対空ミサイルと機関砲で攻撃する。地上は攻撃しない。空域を制圧するか、弾切れか、付近に空中の敵がいなければ上昇して離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('DN Interceptor', 'Air sweep: two DN Interceptors fly in fast from off the map to the sky over the mark and fight only the flying enemies around it (air-to-air missiles and cannon), never the ground; once that sky is clear, they are out of rounds or no flyer is near, they climb away. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'strike': {
         'SC': ('DN 轰炸机', '出击：两架 DN 轰炸机笔直切入地图上拉出的攻击带（地图上按实际覆盖宽度显示），火箭、对地导弹、炸弹和机炮沿带打完后爬升离场，不绕圈。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
@@ -974,10 +977,10 @@ KINDS: dict[str, dict[str, tuple[str, str]]] = {
         'EN': ('DN Defender', 'Sortie: two DN Defenders sweep fast over the mark, each putting its air-to-ground missiles on different targets and engaging flying ones nearby, and fly on without slowing. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'fighter': {
-        'SC': ('DN 战斗机', '出击：四架 DN 战斗机并排笔直切入地图上拉出的攻击带（地图上按四条航线的实际覆盖宽度显示），各自扫射一轮后散开离场，不绕圈。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
-        'CN': ('DN 戰鬥機', '出擊：四架 DN 戰鬥機並排筆直切入地圖上拉出的攻擊帶（地圖上按四條航線的實際覆蓋寬度顯示），各自掃射一輪後散開離場，不繞圈。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
-        'JA': ('DN 戦闘機', '出撃。DN 戦闘機 4 機が横並びでマップに引いた攻撃帯（4 本の航路が実際に覆う幅で表示）にまっすぐ進入し、それぞれ掃射を 1 回行ってから散開して離脱する。旋回し直さない。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
-        'EN': ('DN Fighter', 'Sortie: four DN Fighters fly abreast straight into the attack band drawn on the map (shown as wide as their four lanes really cover), each makes one strafing run, and they scatter away without circling. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
+        'SC': ('DN 战斗机', '对空出击：四架 DN 战斗机从图外高速飞到标记点上空，只攻击标记点周围的空中目标（空空导弹和机炮缠斗），不攻击地面；空域清空、弹药打光或附近没有空中目标时爬升离场。挂载用出击前为该机型配置的（安装器菜单 7、军械库或房间菜单）。'),
+        'CN': ('DN 戰鬥機', '對空出擊：四架 DN 戰鬥機從圖外高速飛到標記點上空，只攻擊標記點周圍的空中目標（空空飛彈和機砲纏鬥），不攻擊地面；空域清空、彈藥打光或附近沒有空中目標時爬升離場。掛載用出擊前為該機型配置的（安裝器選單 7、軍械庫或房間選單）。'),
+        'JA': ('DN 戦闘機', '対空出撃。DN 戦闘機 4 機がマップ外から高速で指示地点の上空へ向かい、その周囲の空中の敵だけを空対空ミサイルと機関砲で攻撃する。地上は攻撃しない。空域を制圧するか、弾切れか、付近に空中の敵がいなければ上昇して離脱する。搭載は出撃前にその機種へ設定したもの（インストーラーのメニュー 7・武器庫・ルームメニュー）。'),
+        'EN': ('DN Fighter', 'Air sweep: four DN Fighters fly in fast from off the map to the sky over the mark and fight only the flying enemies around it (air-to-air missiles and cannon), never the ground; once that sky is clear, they are out of rounds or no flyer is near, they climb away. It flies the pylons configured for that airframe before the battle (installer menu 7, the armory or the room menu).'),
     },
     'carrier': {
         'SC': ('Helicarrier 空中航母', '呼叫无人机母舰：在空中盘旋，派出无人机攻击范围内的敌人。'),
