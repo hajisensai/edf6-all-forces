@@ -7966,7 +7966,8 @@ def support_arrives_from_off_the_map() -> None:
     assert srcscan.has(spawn, 'if(!At<const void*>(node,kNodeUmbra))return Far::later;'), 'no Umbra object yet: setBitmask would get a null this'
     # The planner's body (PlanAirSupport and the map's preview, PreviewAirRoute, both call it).
     plan = src('src/airstrike.cpp').split('support::Refusal AirRouteFor(', 1)[1].split('\n}\n', 1)[0]
-    assert 'const support::Reach reach{ArrivalHalf(),NearDrawDistance()};' in plan
+    assert 'const support::Reach reach{ArrivalHalf(),NearDrawDistance(),speed*arrival::kEntryMostSec};' in plan, \
+        'the entry pushed past the draw distance, at most kEntryMostSec of flight (support_arrival_logic.h)'
     assert 'std::fabs(at[0])>reach.half || std::fabs(at[2])>reach.half' in plan, 'each formation slot inside the physical square'
     assert 'at[0]<area.lo[0]' not in plan, 'no slot is held to the map any more'
     assert 'SupportPassTurn(spec)' in plan
