@@ -32,6 +32,12 @@ bool ArrivalSettled(const void* hull) noexcept;
 // Whether this machine's player cannot see `at` (a hull's base, `height` m tall): past the near camera's draw distance,
 // or every ray from their eye to it stopped by the map. No player: true.
 bool ArrivalOutOfSight(const float* at,float height) noexcept;
+// A departing support aircraft at `pos` (its viewer: the local player, or the one it left) may be deleted now: past the
+// viewer's draw distance by a margin (support_arrival_logic.h GoneDistance, at most as far as the square lets it fly), in
+// a cloud (ArrivalCloudAt) past kCloudGoneLeast, or `late` (its time cap: the caller logs it).
+bool ArrivalAircraftGone(const float* pos,const float* viewer,bool late) noexcept;
+// m from `viewer` it is deleted at going the way from `viewer` to `pos` (GoneDistance): where a departure is aimed past.
+float ArrivalAircraftGoneAt(const float* pos,const float* viewer) noexcept;
 // Whether nothing of the map is over `at` (a ray from 2 m over it to 3 km up: no roof, bridge, tree or cave roof).
 bool ArrivalSkyClear(const float* at) noexcept;
 // A ground point to leave by from `from`, away from this machine's player (out of their sight where one is found),

@@ -3,6 +3,7 @@
 // the walls it learns.
 // All addresses are RVAs into EDF.dll TimeDateStamp 0x678CCB46.
 #include "jet_internal.h"
+#include "support_arrival.h"
 #include "gear.h"
 #include "jet_pullout.h"
 #include "hover_lift.h"
@@ -391,8 +392,9 @@ void Away(Jet& j,const Kind& kind,const float* pos,const float* nose,const float
     const float gone=Len(d),turn=Len(j.m.vel)*Len(j.m.vel)/(kind.maxG*kG);
     const bool edge=walled || NearWall(j,pos,turn*1.5f,ms);
     const bool stalled=gone>kWithdrawNear && (ms-j.phaseAt>kWithdrawStuckMs || edge);
-    if(gone>kWithdrawFar || stalled) {
-        if(!j.reap)Log("JET v=%p out of sight (%.0f m from the player): deleting",j.Vehicle(),gone);
+    if(ArrivalAircraftGone(pos,viewer,stalled)) {
+        if(!j.reap)Log("JET v=%p out of sight (%.0f m from the player%s): deleting",j.Vehicle(),gone,
+                       stalled ? (edge ? ", held by the map's wall" : ", past kWithdrawStuckMs") : "");
         j.reap=true;
     }
 }

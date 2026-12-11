@@ -40,6 +40,7 @@
 #include "scene.h"
 #include "support_entry.h"
 #include "view.h"
+#include "world.h"
 #include <cmath>
 #include <cstring>
 
@@ -483,6 +484,19 @@ bool ArrivalSettled(const void* hull) noexcept {
     return r->kind!=Kind::emerge;
 }
 
+float ArrivalAircraftGoneAt(const float* pos,const float* viewer) noexcept {
+    float ux=pos[0]-viewer[0],uz=pos[2]-viewer[2];
+    const float l=std::sqrt(ux*ux+uz*uz);
+    if(l>1.0f){ux/=l;uz/=l;}else{ux=0.0f;uz=1.0f;}
+    return arrival::GoneDistance(NearDrawDistance(),arrival::SquareRoom(ArrivalHalf(),viewer[0],viewer[2],ux,uz));
+}
+bool ArrivalAircraftGone(const float* pos,const float* viewer,bool late) noexcept {
+    if(!pos || !viewer)return true;
+    const float dx=pos[0]-viewer[0],dz=pos[2]-viewer[2],gone=std::sqrt(dx*dx+dz*dz);
+    if(late)return true;
+    if(gone>=ArrivalAircraftGoneAt(pos,viewer))return true;
+    return gone>=arrival::kCloudGoneLeast && ArrivalCloudAt(pos);
+}
 bool ArrivalSkyClear(const float* at) noexcept {
     const float from[3]={at[0],at[1]+2.0f,at[2]},to[3]={at[0],at[1]+3000.0f,at[2]};
     float hit[3];return MapRay(from,to,hit)<0.0f;
