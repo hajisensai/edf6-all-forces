@@ -184,6 +184,40 @@ int main() {
         Check(CraterDepth(10.0f,area,r)==kMeltMaxDepth && CraterDepth(0.0f,area,r)==0.0f,"the crater's depth capped");
     }
 
+    // ---- who the stock area hits reach (docs/plume-heat.md 5)
+    Check(StockRelation(kTeamPlayer,kTeamFriend)==1 && StockRelation(kTeamPlayer,kTeamEnemy)==2 &&
+          StockRelation(kTeamFriend,kTeamEnemy)==2 && StockRelation(kTeamDecoy,kTeamEnemy)==2 &&
+          StockRelation(kTeamNeutral,kTeamNeutral)==1 && StockRelation(kTeamVehicle,kTeamPlayer)==0,"the stock relation table");
+    for(int t=-1;t<=6;++t)
+        Check(!AreaTakes(t,kBuildingTeam),"the building melt takes no game object of any team");
+    Check(BreaksBuildings(kBuildingBlast),"the building melt carries the break-building bit (radius >= 3)");
+    Check(kBuildingTeam!=-1,"the building melt's team is never -1 (unfiltered)");
+    Check(std::fabs(BuildingDamage(kBuildingMeltM3)-225.0f)<1e-3f && BuildingDamage(10.0f)==kBuildingDamageMost && BuildingDamage(-1.0f)==0.0f,
+          "the building melt's durability loss: 1500 a m^3, at most 1500 a hit");
+    for(int owner:{kTeamPlayer,kTeamFriend}) {
+        Check(!AreaTakes(kTeamPlayer,owner) && !AreaTakes(kTeamFriend,owner) && !AreaTakes(owner,owner),
+              "a player / friendly plume's heat spares the owner, the player and the friends");
+        Check(AreaTakes(kTeamEnemy,owner),"a player / friendly plume's heat burns the enemy");
+    }
+    Check(!AreaTakes(kTeamEnemy,kTeamEnemy) && AreaTakes(kTeamPlayer,kTeamEnemy) && AreaTakes(kTeamFriend,kTeamEnemy),
+          "an enemy plume's heat spares its own, burns the player and the friends");
+    Check(!BurnTeamOk(-1) && BurnTeamOk(kTeamPlayer) && BurnTeamOk(kTeamVehicle),"an owner of team -1: no heat damage");
+    {
+        bool under=true;
+        for(float r=0.0f;r<=20.0f;r+=0.25f)
+            for(float d=0.0f;d<=80.0f;d+=0.5f) {
+                const float b=BurnRadius(r,d);
+                under=under && !BreaksBuildings(b) && (b==0.0f || (b>=kDamageBlastLeast && b<=d-kSelfClear+1.0f));
+            }
+        Check(under,"the heat hit never breaks a structure and keeps off the nozzle's own body");
+        Check(BurnRadius(10.0f,40.0f)==kDamageBlastMost && BurnRadius(0.2f,40.0f)==1.0f && BurnRadius(5.0f,3.5f)==0.0f,
+              "the heat hit's radius: the impact's, 1 to 2.95 m, none too near the nozzle");
+        Check(BurnDamage(kBurnFlux*0.99f,0.25f,1.0f)==0.0f && BurnDamage(1e5f,0.0f,1.0f)==0.0f &&
+              BurnDamage(1e5f,0.25f,0.0f)==0.0f,"the heat hit: none under 20 kW/m^2, none for no time or scale 0");
+        Check(std::fabs(BurnDamage(1e5f,0.25f,1.0f)-2.5f)<1e-4f && BurnDamage(2e5f,0.25f,1.0f)>BurnDamage(1e5f,0.25f,1.0f),
+              "the heat hit: 2 m^2 exposed, 1 a 20 kJ, growing with the flux");
+    }
+
     std::printf("plume_logic_test: %d checks passed\n",checks);
     return 0;
 }

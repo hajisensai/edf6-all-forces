@@ -60,15 +60,9 @@ constexpr float kMaxContact=12.0f;       // m: the impact's radius the samples c
 constexpr std::size_t kMostCells=4096;
 constexpr ULONGLONG kCellForgetMs=20000; // a patch not heated for this long is forgotten when the table is full
 constexpr float kRayStart=0.3f;          // m past the exit
-constexpr float kSelfClear=4.0f;         // m past the exit the object ray starts (the vehicle's own body before it)
 constexpr float kNormalOffset=0.5f;      // m beside the axis: the two rays that give the face's normal
 constexpr float kSea=0.05f;              // the axis must fall at least this much (its y) to meet the sea's surface
-// The building's face: its removed volume, once kBuildingMeltM3, breaks it as a quiet hit of kBuildingBlast m with
-// kBuildingDamagePerM3 damage per m^3 (the stock structures hold 10 to 1500).
-constexpr float kBuildingMeltM3=0.15f,kBuildingBlast=3.0f,kBuildingDamagePerM3=1500.0f;
-// The heat damage: a body in the impact exposes kExposed m^2; kDamagePerJ damage per J taken (one per 20 kJ), only
-// over kBurnFlux W/m^2 (skin burns at a few kW/m^2, things char at ~20), the hit under 3 m (no break-building bit).
-constexpr float kExposed=2.0f,kDamagePerJ=1.0f/20000.0f,kBurnFlux=20000.0f,kDamageBlastMost=2.95f,kDamageBlastLeast=0.75f;
+// The building melt and the heat damage (kBuilding*, kSelfClear, Burn*): plume_logic.h, who they reach with them.
 // The scorch mark: once a patch has taken kScorchJ J/m^2 with its face over kScorchK, at most one a second a patch and
 // kScorchesPerSecond in all.
 constexpr float kScorchJ=2.0e6f,kScorchK=500.0f,kScorchesPerSecond=4.0f;
@@ -239,8 +233,9 @@ void Emit(Cell& c,const unsigned char* v,ULONGLONG now) noexcept {
         if(!quiet){QuietLog();c.pending=0.0f;return;}
         if(!events.Take(now))return;
         TerrainIgnoreBlast(c.point);
-        const float damage=volume*kBuildingDamagePerM3;
-        if(edf41c::QuietBlast(const_cast<unsigned char*>(v),c.point,kBuildingBlast,damage) && Cfg().debug)
+        const float damage=BuildingDamage(volume);
+        // Team kBuildingTeam (neutral): the stock area filter takes no game object, only the structures (plume_logic.h).
+        if(edf41c::QuietBlast(const_cast<unsigned char*>(v),c.point,kBuildingBlast,damage,kBuildingTeam) && Cfg().debug)
             Log("PLUME building face melted at %.1f %.1f %.1f: %.2f m^3, a %.0f m hit of %.0f",static_cast<double>(c.point[0]),
                 static_cast<double>(c.point[1]),static_cast<double>(c.point[2]),static_cast<double>(volume),
                 static_cast<double>(kBuildingBlast),static_cast<double>(damage));
@@ -327,14 +322,15 @@ void Burn(Slot& s,const unsigned char* v,const Hit& h,const Impact& im,ULONGLONG
     const float flux=(im.heatCoeff)*std::max(0.0f,im.centre.tempK-kAirK);
     if(flux<kBurnFlux)return;
     if(!quiet){QuietLog();return;}
+    // The hit carries the owner's team (FireMade: +0x314): the stock filter spares the owner and its friends.
+    if(!BurnTeamOk(crew::At<std::int32_t>(v,kTeam)))return;
     const float seconds=s.damageMs ? std::min(0.5f,static_cast<float>(now-s.damageMs)*0.001f) : static_cast<float>(kDamageGapMs)*0.001f;
-    float radius=std::min(kDamageBlastMost,std::max(1.0f,im.radius));
-    radius=std::min(radius,h.distance-kSelfClear+1.0f);   // the vehicle's own body past its nozzle kept out
-    if(radius<kDamageBlastLeast)return;
+    const float radius=BurnRadius(im.radius,h.distance);
+    if(!(radius>0.0f))return;
     float at[3];
     const float lift=std::min(1.0f,0.5f*radius);
     for(int k=0;k<3;++k)at[k]=h.point[k]+h.normal[k]*lift;
-    const float damage=flux*kExposed*seconds*kDamagePerJ*cfg.plumeDamageScale;
+    const float damage=BurnDamage(flux,seconds,cfg.plumeDamageScale);
     s.damageMs=now;
     edf41c::QuietBlast(const_cast<unsigned char*>(v),at,radius,damage);
 }
