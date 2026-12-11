@@ -12100,7 +12100,7 @@ def edf41_outfit_item_label() -> None:
     texts = re.findall(r'L"((?:[^"\\]|\\.)*)"', line)
     assert len(texts) == 4 and texts[1] == eo.ITEM_ZH, (texts, eo.ITEM_ZH)
     installer = src('tools/installer.py')
-    assert '{edf41_outfits.ITEM_ZH}' in installer and '选「EDF4.1」' not in installer, 'the installer names the item itself'
+    assert 'item=edf41_outfits.ITEM_ZH' in installer and '选「EDF4.1」' not in installer, 'the installer names the item itself'
 
 
 @test
