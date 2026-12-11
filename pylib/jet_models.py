@@ -512,6 +512,9 @@ C130_FILES = {f'EDF6VC_C130_{m.upper()}.MRAB': m for m in ('gunship', 'transport
 # The support's air carrier (pylib/helicarrier_model.py ARCHIVE: the support carriers' Helicarrier): made from the model
 # pack's folder too.
 HELICARRIER_FILE = 'EDF6VC_HELICARRIER.MRAB'
+# The support calls' real aircraft (pylib/real_jet_model.py FILES, archive -> model: the A-10, F-22, F-14 and F/A-18F the
+# strike jet, fighter, interceptor and multirole fly): made from the model pack's folder too.
+REALJET_FILES = {f'EDF6VC_REALJET_{m.upper()}.MRAB': m for m in ('a10', 'f22', 'f14', 'fa18f')}
 # The Arsenal Bird (pylib/salvo_model.py MODELS, vcobjects.SALVO_MODEL: the salvo and the Arsenal carrier) and its M101
 # drone (vcobjects.M101_MODEL; tools/make_jets.py writes both): made from the model pack's folder too.
 SALVO_FILE = 'EDF6VC_SALVO_INTERCEPTOR.MRAB'
@@ -562,6 +565,8 @@ def model_group(file: str | None) -> str | None:
         return 'c130'
     if file == HELICARRIER_FILE:
         return 'helicarrier'
+    if file in REALJET_FILES:
+        return 'real_jets'
     if file in SALVO_MODEL_NAMES:
         return 'jets'
     return XM_FILES.get(file)
@@ -594,6 +599,12 @@ def _make_model_of(game, file: str | None) -> Mdb:  # noqa: ANN001 - rootcpk.Gam
         if folder is None:
             raise FileNotFoundError(f'no {helicarrier_model.MODEL_SUBDIR} model folder')
         return helicarrier_model.build_model(game, folder, textures=False)[0]
+    if file in REALJET_FILES:   # made from the model pack's folder (pylib/real_jet_model.py), its nozzles on
+        import real_jet_model
+        folder = real_jet_model.model_dir()
+        if folder is None:
+            raise FileNotFoundError(f'no {real_jet_model.MODEL_SUBDIR} model folder')
+        return real_jet_model.build_model(game, folder, REALJET_FILES[file], textures=False)[0]
     if file in SALVO_MODEL_NAMES:   # made from the model pack's folder (pylib/salvo_model.py), its hardpoints on
         import salvo_model
         folder = salvo_model.model_dir()
@@ -724,7 +735,7 @@ NOZZLE_EXITS: dict[str | None, tuple[ExitBox, bool]] = {    # (box, mirrored: a 
     'EDF6VC_DRONE.MRAB': (((-0.3, 0.3), (0.95, 1.55), (-1.3, -1.22)), False),
     'bomber401': (((2.0, 5.8), (0.8, 2.15), (-2.0, -0.2)), True),
     'bomber501_2': (((1.5, 5.6), (-2.3, 2.3), (-12.95, -11.69)), True),
-    # The Dreadnought fighters (pylib/dreadnought_model.py; the support calls fly them too, vcobjects.SUPPORT_JETS), in the
+    # The Dreadnought fighters (pylib/dreadnought_model.py: its hangars'), in the
     # model as built (stood on its lowest point, centred), read off the model folder's meshes (2026-11-08):
     #  - the fighter: two octagonal exhausts either side of the spine, their rims at z -7.6 (an inner ring 0.4 m deeper);
     #  - the interceptor (the game's "Booster"): one booster on the centre line at the tail, its 12-sided end at z -15.1;
@@ -734,6 +745,18 @@ NOZZLE_EXITS: dict[str | None, tuple[ExitBox, bool]] = {    # (box, mirrored: a 
     'EDF6VC_DN_INTERCEPTOR.MRAB': (((-0.6, 0.6), (5.6, 6.7), (-15.15, -15.05)), False),
     'EDF6VC_DN_BOMBER.MRAB': (((5.9, 9.5), (5.7, 9.5), (-10.8, -10.7)), True),
     'EDF6VC_DN_DEFENDER.MRAB': (((12.9, 15.2), (-0.05, 2.0), (-8.4, -7.3)), True),
+    # The support calls' real aircraft (pylib/real_jet_model.py, vcobjects.SUPPORT_JETS), in the model as built (stood on
+    # its lowest point, centred), read off the model folder's meshes (tools/prep_real_jets.py, 2026-12-11), each box a
+    # little wider in z than its rim for the half floats the positions are stored in (7.8 mm steps at |z| 8 m):
+    #  - the A-10: the round ends of its two engine pods high on the rear fuselage, their lips at z -4.56 (1.16 m across,
+    #    centred x 1.45, y 2.0);
+    #  - the F-22: its two flat two-dimensional nozzles, their openings (x 0.15 .. 1.14, y 0.64 .. 1.19) at z -6.84;
+    #  - the F-14: the round ends of its engines, far apart under the tail, their rims at z -8.72 (0.77 m across);
+    #  - the F/A-18F: its two round nozzles close together, their rims at z -8.18 .. -8.20 (0.65 m across).
+    'EDF6VC_REALJET_A10.MRAB': (((0.8, 2.1), (1.35, 2.65), (-4.575, -4.545)), True),
+    'EDF6VC_REALJET_F22.MRAB': (((0.12, 1.15), (0.6, 1.25), (-6.89, -6.79)), True),
+    'EDF6VC_REALJET_F14.MRAB': (((1.0, 1.9), (0.85, 1.75), (-8.75, -8.70)), True),
+    'EDF6VC_REALJET_FA18F.MRAB': (((0.13, 0.85), (0.8, 1.6), (-8.207, -8.17)), True),
 }
 CARRIER_FILE = 'EDF6VC_CARRIER.MRAB'
 CARRIER_SGO = 'V508_TRANSPORT.SGO'   # the stock transport whose model (x MODELS[CARRIER_FILE].scale) the carrier wears

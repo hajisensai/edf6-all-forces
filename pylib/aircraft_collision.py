@@ -41,12 +41,14 @@ DN_FILES = {k: k.replace('.MRAB', '_AIRFRAME.SHKT') for k in jet_models.DN_FILES
 C130_FILES = {k: k.replace('.MRAB', '_AIRFRAME.SHKT') for k in jet_models.C130_FILES}
 # ...and the support's air carrier (pylib/helicarrier_model.py): tools/make_helicarrier.py writes it the same way.
 HELICARRIER_FILES = {jet_models.HELICARRIER_FILE: jet_models.HELICARRIER_FILE.replace('.MRAB', '_AIRFRAME.SHKT')}
+# ...and the support calls' real aircraft (pylib/real_jet_model.py): tools/make_real_jets.py writes them the same way.
+REALJET_FILES = {k: k.replace('.MRAB', '_AIRFRAME.SHKT') for k in jet_models.REALJET_FILES}
 # ...and the Arsenal Bird and its M101 (pylib/salvo_model.py): tools/make_jets.py writes them next to the models, only
 # when the model folder is there (not in its FILES, which it always writes).
 SALVO_FILES = {f: f.replace('.MRAB', '_AIRFRAME.SHKT') for f in jet_models.SALVO_MODEL_NAMES}
 # Every airframe made from the model pack (not tools/make_jets.py's FILES): its SGO's body is its ragdoll's mesh compound
 # (vcobjects.AIRFRAME_MEMBER).
-PACK_FILES = {**DN_FILES, **C130_FILES, **HELICARRIER_FILES, **SALVO_FILES}
+PACK_FILES = {**DN_FILES, **C130_FILES, **HELICARRIER_FILES, **REALJET_FILES, **SALVO_FILES}
 # The 500 m dreadnought's own grid (tools/make_dreadnought.py, tools/prep_dreadnought.py: its markers stand on and clear
 # these cells): a cell is its column's highest point, and at 24 x 32 (9.5 by 15.6 m) 39.5% of its hull's area had its
 # collision more than 1.5 m over the drawn deck (3.1 m on average, 57 m at the worst, by a 96 x 128 grid of the
