@@ -186,7 +186,12 @@ namespace crew {
 //      and would show its guests a gun run's / missile pass's route where the host flies a sweep.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
 // 47: AFCD proximity audio and TDIG v6 terrain boundaries and surface response.
-constexpr std::int64_t kAllForcesRoomProtocol=47;
+// 48 (2026-12-12): the support units' arrivals (support_arrival.h). A ground vehicle under open sky is paradropped: its
+//      plan's hull made high over its crew's ground (support_arrival_logic.h IsDropPlan), which a build of 47 would make
+//      in the air with its crew walking up to board it; every ground hull's crew is made seated in it (NpcSeatCrewNow
+//      before its NetIds are registered); the drill transport's bore down is told by the host (ARRV v1). A build of 47
+//      would neither seat, nor draw the canopies, nor take ARRV.
+constexpr std::int64_t kAllForcesRoomProtocol=48;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

@@ -309,6 +309,7 @@ void LoadConfig() noexcept {
     }
     if(n.dreadnoughtStockMass)Log("CONFIG DreadnoughtStockMass=1 (tests only): the Dreadnought's flight body left at the stock 1 kg");
     if(n.airdropTest)Log("CONFIG AirdropTest=%d (tests only): a container airdrop asked once a mission",n.airdropTest);
+    if(n.arrivalTest)Log("CONFIG ArrivalTest=%d (tests only): a support arrival at a fixed point once a mission",n.arrivalTest);
     if(n.npcCrewTest)Log("CONFIG NpcCrewTest=1 (tests only): empty vehicles are crewed without a player having driven them");
     if(n.testDriveCycle)Log("CONFIG TestDriveCycle=1 (tests only): the player driver's throttle runs a fixed cycle (idle, full, half, brake)");
     GetPrivateProfileStringW(L"VehicleCrew",L"TraceFile",L"",n.traceFile,static_cast<DWORD>(std::size(n.traceFile)),iniPath);

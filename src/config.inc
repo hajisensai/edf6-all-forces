@@ -620,6 +620,8 @@
     int dreadnoughtAheadButton=64;  // the seat's button bits: 0x40 L3; 0 none
     int airdropTest=0;              // tests (tests/autopilot): 1-3 = a container airdrop of the tank / APC / truck asked
                                     // once a mission near the player, then the player put into what it brings
+    int arrivalTest=0;              // tests (tests/autopilot): the support arrivals at a fixed point once a mission: 1 a tank paradropped,
+                                    // 2 a drill transport boring out and back down (offline), 3 a helicopter flown in and sent away
     bool dreadnoughtStockMass=false; // tests (tests/autopilot): the Dreadnought's flight body left at the 506's 1 kg (no HullMass)
     bool npcCrewTest=false;         // tests (tests/autopilot): auto-crew also for empty vehicles no player has driven yet
     bool testDriveCycle=false;      // tests (tests/autopilot): the player driver's throttle a fixed cycle (drivegear.cpp TestDriveInput)
@@ -1191,6 +1193,7 @@
     n.dreadnoughtAheadKey=ReadInt(L"DreadnoughtAheadKey",static_cast<DWORD>(n.dreadnoughtAheadKey));
     n.dreadnoughtAheadButton=ReadInt(L"DreadnoughtAheadButton",static_cast<DWORD>(n.dreadnoughtAheadButton));
     n.airdropTest=ReadInt(L"AirdropTest",static_cast<DWORD>(n.airdropTest));
+    n.arrivalTest=ReadInt(L"ArrivalTest",static_cast<DWORD>(n.arrivalTest));
     n.dreadnoughtStockMass=ReadBool(L"DreadnoughtStockMass",n.dreadnoughtStockMass);
     n.npcCrewTest=ReadBool(L"NpcCrewTest",n.npcCrewTest);
     n.testDriveCycle=ReadBool(L"TestDriveCycle",n.testDriveCycle);
@@ -1571,6 +1574,7 @@
     n.dreadnoughtAheadKey=static_cast<int>(FixInt("DreadnoughtAheadKey",n.dreadnoughtAheadKey,0,254));
     n.dreadnoughtAheadButton=static_cast<int>(FixInt("DreadnoughtAheadButton",n.dreadnoughtAheadButton,0,255));
     n.airdropTest=static_cast<int>(FixInt("AirdropTest",n.airdropTest,0,3));
+    n.arrivalTest=static_cast<int>(FixInt("ArrivalTest",n.arrivalTest,0,3));
     n.debugSpawnKey=static_cast<int>(FixInt("DebugSpawnKey",n.debugSpawnKey,0,254));
     n.debugSpawnPrevKey=static_cast<int>(FixInt("DebugSpawnPrevKey",n.debugSpawnPrevKey,0,254));
     n.debugSpawnNextKey=static_cast<int>(FixInt("DebugSpawnNextKey",n.debugSpawnNextKey,0,254));

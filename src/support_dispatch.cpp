@@ -2247,6 +2247,80 @@ void AirdropTestCall() noexcept {
         target[1],target[2],kAirdropTestAhead,asked ? "accepted" : "refused");
 }
 
+// ArrivalTest (tests only, tests/autopilot; ini ArrivalTest): once a mission, kAirdropTestMs after the play area is
+// measured, at a fixed point kArrivalTestAhead m from the player towards the play area's middle, one arrival to watch:
+//  1: a tank called (soldiers aboard) as the map's bar calls it: paradropped there under open sky (support_arrival.h);
+//  2: a drill transport made there bare (offline only: no transaction), bored up out of the ground, kArrivalTestHoldMs
+//     later bored back down and deleted (no crew: the boring alone);
+//  3: the Eros helicopter called (HELI_F) to the point, sent away (HeliStartLeaving) kArrivalTestHoldMs after it came.
+constexpr float kArrivalTestAhead=60.0f;
+constexpr ULONGLONG kArrivalTestHoldMs=60000;
+struct ArrivalTestState { ULONGLONG since=0,madeAt=0;bool asked=false,sent=false;ObjRef hull{};std::uint64_t id=0; };
+ArrivalTestState arrivalTest{};
+int CallIndexOf(const wchar_t* key) noexcept {
+    for(int i=0;i<SupportCallCount();++i)if(const wchar_t* k=SupportCallKey(i);k && !std::wcscmp(k,key))return i;
+    return -1;
+}
+void ArrivalTestCall() noexcept {
+    auto& t=arrivalTest;
+    if(!Cfg().arrivalTest || !PlayAreaMeasured() || !player.at)return;
+    const ULONGLONG now=GameMs();
+    if(!t.asked) {
+        if(!t.since){t.since=now;return;}
+        if(now-t.since<kAirdropTestMs)return;
+        t.asked=true;
+        const auto area=MapPlayArea();
+        float dx=(area.lo[0]+area.hi[0])*0.5f-player.pos[0],dz=(area.lo[1]+area.hi[1])*0.5f-player.pos[2];
+        const float len=std::sqrt(dx*dx+dz*dz);
+        if(len>1.0f){dx/=len;dz/=len;}else{dx=1.0f;dz=0.0f;}
+        float at[3]={player.pos[0]+kArrivalTestAhead*dx,player.pos[1],player.pos[2]+kArrivalTestAhead*dz};
+        groundsnap::Find(at[0],at[2],player.pos[1],groundsnap::kStandHeight,1.0f,&MapGroundNear,&SeaAt,&MapRay,&at[1]);
+        wchar_t note[128]{};
+        if(Cfg().arrivalTest==2) {
+            if(InSession()){Log("SUPPORT ArrivalTest 2: offline only (a bare hull, no transaction)");return;}
+            const float heading[3]={dx,0.0f,dz};
+            unsigned char* v=SpawnSupportDrillTransport(at,heading,nullptr);
+            if(!v){Log("SUPPORT ArrivalTest 2: the drill transport not made (not preloaded?)");return;}
+            t.hull=ObjRef::Of(v);t.madeAt=now;
+            ArrivalEmergeBegin(v);
+            Log("SUPPORT ArrivalTest 2: a drill transport boring out at (%.0f,%.0f,%.0f)",at[0],at[1],at[2]);
+            return;
+        }
+        const int index=Cfg().arrivalTest==1 ? GroundStart()+static_cast<int>(SupportVehicleKind::tank)*2 : CallIndexOf(L"HELI_F");
+        const bool asked=index>=0 && SupportCallUnpaidAt(index,at,note,_countof(note));   // a test's call: no pt
+        Log("SUPPORT ArrivalTest %d: %ls asked at (%.0f,%.0f,%.0f): %s",Cfg().arrivalTest,index>=0 ? SupportCallKey(index) : L"?",
+            at[0],at[1],at[2],asked ? "accepted" : "refused");
+        return;
+    }
+    if(t.sent)return;
+    if(Cfg().arrivalTest==2) {
+        unsigned char* v=objref::Exists(t.hull) ? static_cast<unsigned char*>(const_cast<void*>(t.hull.obj)) : nullptr;
+        if(!v){t.sent=true;return;}
+        if(!ArrivalSinking(v)) {
+            if(now-t.madeAt>=kArrivalTestHoldMs){ArrivalSinkBegin(v);Log("SUPPORT ArrivalTest 2: boring back down");}
+            return;
+        }
+        if(!ArrivalSunk(v))return;
+        const bool gone=DeleteSupportVehicle(v);
+        ArrivalForget(v);
+        t.sent=true;
+        Log("SUPPORT ArrivalTest 2: sunk, %s",gone ? "deleted" : "not deleted (occupied)");
+        return;
+    }
+    if(Cfg().arrivalTest!=3)return;
+    // The helicopter: its deployment's hull once it set off; sent away kArrivalTestHoldMs after.
+    for(const auto& deployed:deployments) {
+        if(!deployed.used || !deployed.started || deployed.plan.catalogId!=static_cast<std::uint32_t>(CallIndexOf(L"HELI_F")))continue;
+        if(!t.madeAt){t.madeAt=now;t.hull=deployed.objects[0];}
+        break;
+    }
+    if(t.madeAt && now-t.madeAt>=kArrivalTestHoldMs) {
+        t.sent=true;
+        const bool leaving=objref::Exists(t.hull) && HeliStartLeaving(t.hull.obj);
+        Log("SUPPORT ArrivalTest 3: the helicopter sent away: %s",leaving ? "leaving" : "not found / not leaving");
+    }
+}
+
 void SupportActorFrame(const void* actor) noexcept {
     if(!actor)return;
     SeeFrame(actor);
@@ -2261,6 +2335,7 @@ void SupportDispatchTick() noexcept {
     ZwVehicleTick();          // the Vehicler's vehicles: made hulls activated with their transactions
     MissionCrewQuietTick();   // the mission AI vehicles' crews: quiet while aboard (every machine, its own copies)
     AirdropTestCall();
+    ArrivalTestCall();
     if(offlinePending && !LocalAuthority()) {
         offlinePending=false;offlinePlanned=false;planning.active=false;Status(L"已取消离线请求，请通过开房者重新调度");
         SupportPointsRefund(offlineCharge);offlineCharge=0;
@@ -2521,7 +2596,7 @@ void SupportDispatchTick() noexcept {
     }
 }
 void ResetSupportDispatch() noexcept {
-    airdropTestSince=0;airdropTestAsked=false;
+    airdropTestSince=0;airdropTestAsked=false;arrivalTest=ArrivalTestState{};
     // Mission reset invalidates the old objects; do not delete through last mission's borrowed pointers.
     ResetArrivals();
     Renew(planning);for(auto& row:deployments)Renew(row);offlinePending=false;offlinePlanned=false;offlineCharge=0;offlineSince=0;nextOffline=1;status[0]=0;configNoticeShown=false;
