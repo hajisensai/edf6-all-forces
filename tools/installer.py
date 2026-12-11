@@ -189,8 +189,9 @@ def plugin_files() -> dict[str, tuple[bytes, bytes]]:
     paths = [os.path.join(src, name + ext) for name, _ in PLUGINS for ext in PLUGIN_FILES]
     missing = [p for p in paths if not os.path.isfile(p)]
     if missing:
-        raise SystemExit(tr(f'找不到 {", ".join(missing)}：先运行 build.cmd 构建插件',
-                            f'{", ".join(missing)} not found: run build.cmd first to build the plugins'))
+        raise SystemExit(tr('找不到 {join_missing}：先运行 build.cmd 构建插件',
+                            '{join_missing} not found: run build.cmd first to build the '
+                            'plugins').format(join_missing=', '.join(missing)))
     out: dict[str, tuple[bytes, bytes]] = {}
     for name, _ in PLUGINS:
         dll, ini = (modfiles.read(os.path.join(src, name + ext)) for ext in PLUGIN_FILES)
@@ -210,8 +211,8 @@ def wt_sound_files() -> dict[str, bytes]:
     names = wt_sound.out_names()
     missing = [n for n in names if not os.path.isfile(os.path.join(src, n))]
     if missing:
-        raise SystemExit(tr(f'找不到 {WT_DIR} 里的 {", ".join(missing)}：先运行 build.cmd 构建插件',
-                            f'{", ".join(missing)} not found in {WT_DIR}: run build.cmd first'))
+        raise SystemExit(tr('找不到 {WT_DIR} 里的 {join_missing}：先运行 build.cmd 构建插件',
+                            '{join_missing} not found in {WT_DIR}: run build.cmd first').format(WT_DIR=WT_DIR, join_missing=', '.join(missing)))
     return {n: modfiles.read(os.path.join(src, n)) for n in names}
 
 
@@ -225,7 +226,8 @@ def ask(prompt: str) -> str:
 def pick_game() -> str | None:
     found = gamedir.find()
     if found:
-        print(tr(f'游戏目录：{found}', f'Game folder: {found}'))
+        print(tr('游戏目录：{found}',
+                 'Game folder: {found}').format(found=found))
         return found
     print(tr('没有自动找到游戏目录（需要同时有 EDF6.exe 和 Root.cpk）。',
              'The game folder was not found automatically (it is the one with both EDF6.exe and Root.cpk).'))
@@ -398,17 +400,23 @@ def install_plugin(game: str, dll: bytes, shipped_ini: bytes, name: str = PLUGIN
     if text != user:   # the migration marker itself must persist even when every default was already current
         modfiles.atomic_write(ini, (b'\xef\xbb\xbf' if bom else b'') + text.encode('utf-8', errors='surrogateescape'))
     if added:
-        print(tr(f'保留你的 {ini}，补入新版本新增的设置：{", ".join(added)}',
-                 f'Kept your {ini}, adding the settings this version adds: {", ".join(added)}'))
+        print(tr('保留你的 {ini}，补入新版本新增的设置：{join_added}',
+                 'Kept your {ini}, adding the settings this version adds: '
+                 '{join_added}').format(ini=ini, join_added=', '.join(added)))
     elif not flipped:
-        print(tr(f'保留你的 {ini}（没有需要补的新设置）', f'Kept your {ini} (no new settings to add)'))
+        print(tr('保留你的 {ini}（没有需要补的新设置）',
+                 'Kept your {ini} (no new settings to add)').format(ini=ini))
     if flipped:
-        print(tr(f'  这些设置的出厂默认值已更新，你的 ini 里还是旧默认值，已改成新默认值：{", ".join(flipped)}（想改就改回，之后安装不会再改）',
-                 f'  These settings have new defaults and yours still had the old ones, so they now have the new ones: '
-                 f'{", ".join(flipped)} (change them back if you like; later installs will not touch them again)'))
+        print(tr('  这些设置的出厂默认值已更新，你的 ini 里还是旧默认值，已改成新默认值：{join_flipped}（想改就改回，'
+                 '之后安装不会再改）',
+                 '  These settings have new defaults and yours still had the '
+                 'old ones, so they now have the new ones: {join_flipped} '
+                 '(change them back if you like; later installs will not touch '
+                 'them again)').format(join_flipped=', '.join(flipped)))
     if gone:
-        print(tr(f'  其中 {", ".join(gone)} 新版本已不再使用，可以手动删掉',
-                 f'  {", ".join(gone)}: no longer used by this version, you may delete them'))
+        print(tr('  其中 {join_gone} 新版本已不再使用，可以手动删掉',
+                 '  {join_gone}: no longer used by this version, you may delete '
+                 'them').format(join_gone=', '.join(gone)))
 
 
 def install_wt_sounds(game: str, files: dict[str, bytes]) -> None:
@@ -418,7 +426,8 @@ def install_wt_sounds(game: str, files: dict[str, bytes]) -> None:
         path = os.path.join(dst, name)
         if modfiles.read(path) != data:
             modfiles.atomic_write(path, data)
-    print(tr('写入', 'Writing'), dst, tr(f'（{len(files)} 个文件）', f'({len(files)} files)'))
+    print(tr('写入', 'Writing'), dst, tr('（{len_files} 个文件）',
+                                       '({len_files} files)').format(len_files=len(files)))
 
 
 def remove_wt_sounds(game: str) -> None:
@@ -481,11 +490,13 @@ def sync_edf6_coop(game: str) -> bool:
         if hashlib.sha256(raw).hexdigest() != expected:
             raise ValueError('EDF6Coop.dll SHA-256 mismatch')
         modfiles.atomic_write(dst, raw)
-        print(tr(f'已同步更新 EDF6Coop：{dst}', f'Updated EDF6Coop: {dst}'), flush=True)
+        print(tr('已同步更新 EDF6Coop：{dst}',
+                 'Updated EDF6Coop: {dst}').format(dst=dst), flush=True)
         return True
     except (OSError, HTTPException, ValueError) as exc:
-        print(tr(f'！ 无法自动同步 EDF6Coop（{exc}）；如需联机请手动更新 EDF Coop。',
-                 f'! Could not auto-sync EDF6Coop ({exc}); for online play please update EDF Coop manually.'), flush=True)
+        print(tr('！ 无法自动同步 EDF6Coop（{exc}）；如需联机请手动更新 EDF Coop。',
+                 '! Could not auto-sync EDF6Coop ({exc}); for online play '
+                 'please update EDF Coop manually.').format(exc=exc), flush=True)
         return False
 
 
@@ -512,10 +523,12 @@ def misaligned(game: str, error: Exception) -> bool:
         return False
     later = call_weapons.changed_since(game, call_weapons.load_manifest(game), call_weapons.SHARED)
     if later:
-        print(tr('  注意：这些文件在本插件上次安装之后被别的工具改过，恢复会丢掉那些改动（之后重新运行那个 MOD 的安装即可补回）：'
-                 + '、'.join(later),
-                 '  Note: these files were changed by another tool after this plugin\'s last install; restoring them loses '
-                 'those changes (run that mod\'s install again afterwards to get them back): ' + ', '.join(later)))
+        print(tr('  注意：这些文件在本插件上次安装之后被别的工具改过，恢复会丢掉那些改动（之后重新运行那个 MOD 的安装即可补回）'
+                 '：{join_later}',
+                 '  Note: these files were changed by another tool after this '
+                 "plugin's last install; restoring them loses those changes "
+                 "(run that mod's install again afterwards to get them back): "
+                 '{p0}').format(join_later='、'.join(later), p0=', '.join(later)))
     return True
 
 
@@ -554,11 +567,12 @@ def retire_weapons(game: str) -> bool:
         past = call_weapons.past_room_rows(game)
         if past:
             more = ' ……' if len(past) > 6 else ''
-            print(tr(f'武器表有 {call_weapons.NATIVE_WEAPONS + len(past)} 行，没有插件时游戏只能记录 {call_weapons.NATIVE_WEAPONS} 把武器：'
-                     f'卸载要删掉最后 {len(past)} 行（{", ".join(past[:6])}{more}），否则游戏会写坏内存。',
-                     f'The weapon table has {call_weapons.NATIVE_WEAPONS + len(past)} rows, but without the plugin the game keeps only '
-                     f'{call_weapons.NATIVE_WEAPONS} weapons: uninstalling deletes the last {len(past)} rows '
-                     f'({", ".join(past[:6])}{more}), or the game would corrupt its memory.'))
+            print(tr('武器表有 {p0} 行，没有插件时游戏只能记录 {p1} 把武器：卸载要删掉最后 {len_past} 行（{join_past_6}{more}）'
+                     '，否则游戏会写坏内存。',
+                     'The weapon table has {p0} rows, but without the plugin the '
+                     'game keeps only {p1} weapons: uninstalling deletes the last '
+                     '{len_past} rows ({join_past_6}{more}), or the game would '
+                     'corrupt its memory.').format(p0=call_weapons.NATIVE_WEAPONS + len(past), p1=call_weapons.NATIVE_WEAPONS, len_past=len(past), join_past_6=', '.join(past[:6]), more=more))
             if ask(tr('请先在每个存档里卸下这些武器（装备着的存档在删行后会闪退）。已卸下输入 y 继续；其它 = 取消：',
                       'First unequip these weapons in every save (a save with one equipped crashes once its row is gone). '
                       'Done: enter y to go on; anything else = cancel: ')).lower() != 'y':
@@ -584,9 +598,10 @@ def retire_weapons(game: str) -> bool:
     if choice == 's':
         rows = len(call_weapons.row_ids(call_weapons.base(game, call_weapons.TABLE)))
         if rows > call_weapons.NATIVE_WEAPONS:   # the table left as it is, without the plugin: the game writes past
-            print(tr(f'不能跳过：武器表有 {rows} 行，没有插件时游戏只能记录 {call_weapons.NATIVE_WEAPONS} 把武器，会写坏内存。',
-                     f'Cannot skip: the weapon table has {rows} rows, and without the plugin the game keeps only '
-                     f'{call_weapons.NATIVE_WEAPONS} weapons; it would corrupt its memory.'))
+            print(tr('不能跳过：武器表有 {rows} 行，没有插件时游戏只能记录 {p0} 把武器，会写坏内存。',
+                     'Cannot skip: the weapon table has {rows} rows, and without '
+                     'the plugin the game keeps only {p0} weapons; it would corrupt '
+                     'its memory.').format(rows=rows, p0=call_weapons.NATIVE_WEAPONS))
             return False
     return choice == 's'
 
@@ -661,14 +676,16 @@ def build_asset(cache: Any, module: Any, label: str, builder: Any = None, settin
     installed outputs changed. `module`: the group's generator (a make_<group> module, or buildcache.tool's)."""
     started = time.perf_counter()
     if cache.current(module.OWNER, settings):
-        print(tr(f'{label}：校验通过，复用已有资源（{time.perf_counter() - started:.1f} 秒）',
-                 f'{label}: verified, reusing the installed files ({time.perf_counter() - started:.1f} s)'), flush=True)
+        print(tr('{label}：校验通过，复用已有资源（{p0:.1f} 秒）',
+                 '{label}: verified, reusing the installed files ({p0:.1f} '
+                 's)').format(label=label, p0=time.perf_counter() - started), flush=True)
         return None
-    print(tr(f'{label}：生成中（首次安装或输入/输出发生变化）……',
-             f'{label}: generating (first install, or its inputs / outputs changed)...'), flush=True)
+    print(tr('{label}：生成中（首次安装或输入/输出发生变化）……',
+             '{label}: generating (first install, or its inputs / outputs '
+             'changed)...').format(label=label), flush=True)
     built = (builder or module.build)(cache.game)
-    print(tr(f'{label}：生成完成（{time.perf_counter() - started:.1f} 秒）',
-             f'{label}: generated ({time.perf_counter() - started:.1f} s)'), flush=True)
+    print(tr('{label}：生成完成（{p0:.1f} 秒）',
+             '{label}: generated ({p0:.1f} s)').format(label=label, p0=time.perf_counter() - started), flush=True)
     return built
 
 
@@ -688,8 +705,9 @@ def build_assets(cache: Any, assets: list[Asset]) -> dict[str, Any]:
         assert group in buildcache.GROUPS, group
         started = time.perf_counter()
         if cache.current(group, settings):
-            print(tr(f'{label}：校验通过，复用已有资源（{time.perf_counter() - started:.1f} 秒）',
-                     f'{label}: verified, reusing the installed files ({time.perf_counter() - started:.1f} s)'), flush=True)
+            print(tr('{label}：校验通过，复用已有资源（{p0:.1f} 秒）',
+                     '{label}: verified, reusing the installed files ({p0:.1f} '
+                     's)').format(label=label, p0=time.perf_counter() - started), flush=True)
             out[group] = None
         else:
             todo.append((group, label, args, settings))
@@ -698,23 +716,24 @@ def build_assets(cache: Any, assets: list[Asset]) -> dict[str, Any]:
     if workers <= 1 or len(todo) <= 1:
         for group, label, args, _ in todo:
             started = time.perf_counter()
-            print(tr(f'{label}：生成中（首次安装或输入/输出发生变化）……',
-                     f'{label}: generating (first install, or its inputs / outputs changed)...'), flush=True)
+            print(tr('{label}：生成中（首次安装或输入/输出发生变化）……',
+                     '{label}: generating (first install, or its inputs / outputs '
+                     'changed)...').format(label=label), flush=True)
             out[group] = buildcache.builder(group)(cache.game, *args)
-            print(tr(f'{label}：生成完成（{time.perf_counter() - started:.1f} 秒）',
-                     f'{label}: generated ({time.perf_counter() - started:.1f} s)'), flush=True)
+            print(tr('{label}：生成完成（{p0:.1f} 秒）',
+                     '{label}: generated ({p0:.1f} s)').format(label=label, p0=time.perf_counter() - started), flush=True)
         return out
     started = time.perf_counter()
-    print(tr(f'生成 {len(todo)} 组资源（首次安装或输入/输出发生变化），{min(workers, len(todo))} 组同时进行：',
-             f'Generating {len(todo)} asset groups (first install, or their inputs / outputs changed), '
-             f'{min(workers, len(todo))} at a time:'), flush=True)
+    print(tr('生成 {len_todo} 组资源（首次安装或输入/输出发生变化），{p0} 组同时进行：',
+             'Generating {len_todo} asset groups (first install, or their '
+             'inputs / outputs changed), {p0} at a time:').format(len_todo=len(todo), p0=min(workers, len(todo))), flush=True)
     for _, label, _, _ in todo:
         print('  ' + label, flush=True)
     results = model_workers.run_jobs([(buildcache.build_group, (cache.game, group, args), label)
                                       for group, label, args, _ in todo], workers)
     out.update({group: files for (group, *_), files in zip(todo, results)})
-    print(tr(f'{len(todo)} 组资源生成完成（{time.perf_counter() - started:.1f} 秒）',
-             f'{len(todo)} asset groups generated ({time.perf_counter() - started:.1f} s)'), flush=True)
+    print(tr('{len_todo} 组资源生成完成（{p0:.1f} 秒）',
+             '{len_todo} asset groups generated ({p0:.1f} s)').format(len_todo=len(todo), p0=time.perf_counter() - started), flush=True)
     return out
 
 
@@ -738,9 +757,10 @@ def download_assets(cache: Any, todo: list[Asset], out: dict[str, Any]) -> list[
     from concurrent.futures import ThreadPoolExecutor
     started = time.perf_counter()
     keys = prebuilt_keys(cache, todo)
-    print(tr(f'从测试站下载 {len(todo)} 组预生成资源（同一版本生成器对同样输入的结果；没有的再在本机生成）……',
-             f'Downloading {len(todo)} pre-generated asset groups from the test site (the same generator and inputs as here; '
-             'the ones not there are generated here)...'), flush=True)
+    print(tr('从测试站下载 {len_todo} 组预生成资源（同一版本生成器对同样输入的结果；没有的再在本机生成）……',
+             'Downloading {len_todo} pre-generated asset groups from the '
+             'test site (the same generator and inputs as here; the ones '
+             'not there are generated here)...').format(len_todo=len(todo)), flush=True)
     # groups 3 at a time, their files 8 at a time (two pools: a group's task waits on its files')
     with ThreadPoolExecutor(max_workers=8) as files, ThreadPoolExecutor(max_workers=3) as groups:
         got = list(groups.map(lambda asset: prebuilt.fetch(asset[0], keys[asset[0]], files), todo))
@@ -752,10 +772,10 @@ def download_assets(cache: Any, todo: list[Asset], out: dict[str, Any]) -> list[
             continue
         out[asset[0]] = prebuilt.from_files(asset[0], files)
         size += sum(len(data) for data in files.values())
-    print(tr(f'下载了 {len(todo) - len(left)} 组（{size / 1e6:.0f} MB，{time.perf_counter() - started:.1f} 秒），'
-             f'{len(left)} 组在本机生成',
-             f'Downloaded {len(todo) - len(left)} groups ({size / 1e6:.0f} MB, {time.perf_counter() - started:.1f} s), '
-             f'{len(left)} to generate here'), flush=True)
+    print(tr('下载了 {len_todo_len_left} 组（{size_1000000_0:.0f} MB，{p0:.1f} '
+             '秒），{len_left} 组在本机生成',
+             'Downloaded {len_todo_len_left} groups ({size_1000000_0:.0f} '
+             'MB, {p0:.1f} s), {len_left} to generate here').format(len_todo_len_left=len(todo) - len(left), size_1000000_0=size / 1000000.0, p0=time.perf_counter() - started, len_left=len(left)), flush=True)
     return left
 
 
@@ -767,8 +787,9 @@ def seed(game: str) -> int:
     import prebuilt
     import rootcpk
     if modfiles.game_running():   # the call weapons' stack refuses then (call_weapons): every group built for nothing
-        print(tr(f'{PROCESS} 正在运行，seed 不做（完整安装要求游戏关着）；下次再试。',
-                 f'{PROCESS} is running: no seed now (its install needs the game closed); try again later.'), flush=True)
+        print(tr('{PROCESS} 正在运行，seed 不做（完整安装要求游戏关着）；下次再试。',
+                 '{PROCESS} is running: no seed now (its install needs the '
+                 'game closed); try again later.').format(PROCESS=PROCESS), flush=True)
         return 1
     rootcpk.use(game)
     plugins = plugin_files()
@@ -785,10 +806,12 @@ def seed(game: str) -> int:
             else:
                 missing.append(asset)
     except prebuilt.Offline as e:
-        print(tr(f'测试站没有响应（{e}），seed 不做；下次再试。', f'The test site did not answer ({e}): no seed now.'),
+        print(tr('测试站没有响应（{e}），seed 不做；下次再试。',
+                 'The test site did not answer ({e}): no seed now.').format(e=e),
               flush=True)
         return 1
-    print(tr(f'{len(missing)} 组要生成并上传', f'{len(missing)} groups to generate and upload'), flush=True)
+    print(tr('{len_missing} 组要生成并上传',
+             '{len_missing} groups to generate and upload').format(len_missing=len(missing)), flush=True)
     workers = model_workers.group_workers()
 
     def send(batch: list, results: list) -> int:
@@ -852,7 +875,8 @@ def seed_maps(game: str) -> int:
     try:
         linked = link_tree(game, copy)
         os.makedirs(os.path.join(copy, 'Mods'))
-        print(tr(f'硬链接了 {linked} 个游戏文件', f'{linked} game files hard-linked'), flush=True)
+        print(tr('硬链接了 {linked} 个游戏文件',
+                 '{linked} game files hard-linked').format(linked=linked), flush=True)
         for other in (gamedir.EDF41, gamedir.EDF5):   # the other games the real folder's install finds next to it
             found = gamedir.find_other(other, near=game)
             if found:
@@ -861,9 +885,9 @@ def seed_maps(game: str) -> int:
         os.environ[prebuilt.ENV_SEED] = '1'
         failed_list = os.path.join(scratch, 'not-uploaded.txt')
         os.environ[prebuilt.ENV_SEED_FAILED] = failed_list
-        print(tr(f'在临时副本 {copy} 里完整安装一次，上传测试站没有的地图托底与地形破坏数据……',
-                 f'A whole install into the scratch copy {copy}, uploading the map underlays and destruction data the '
-                 'test site lacks...'), flush=True)
+        print(tr('在临时副本 {copy} 里完整安装一次，上传测试站没有的地图托底与地形破坏数据……',
+                 'A whole install into the scratch copy {copy}, uploading '
+                 'the map underlays and destruction data the test site lacks...').format(copy=copy), flush=True)
         install(copy)
         try:
             with open(failed_list, encoding='utf-8') as f:
@@ -871,16 +895,18 @@ def seed_maps(game: str) -> int:
         except FileNotFoundError:
             failed = []
         if failed:
-            print(tr(f'！ {len(failed)} 份地图结果没传上测试站（再跑一次 seed 补上）：', f'! {len(failed)} map results not '
-                     'uploaded (run the seed again for them):'), ', '.join(failed), flush=True)
+            print(tr('！ {len_failed} 份地图结果没传上测试站（再跑一次 seed 补上）：',
+                     '! {len_failed} map results not uploaded (run the seed again '
+                     'for them):').format(len_failed=len(failed)), ', '.join(failed), flush=True)
     finally:
         os.environ.clear()
         os.environ.update(saved)
         try:   # never in place of the install's own error
             shutil.rmtree(scratch)
         except OSError as e:
-            print(tr(f'！ 没能删除临时副本 {scratch}（{e}），下次 seed 开头会再删', f'! Could not remove {scratch} ({e}); '
-                     'the next seed removes it first'), flush=True)
+            print(tr('！ 没能删除临时副本 {scratch}（{e}），下次 seed 开头会再删',
+                     '! Could not remove {scratch} ({e}); the next seed removes '
+                     'it first').format(scratch=scratch, e=e), flush=True)
     return 1 if failed else 0
 
 
@@ -920,9 +946,9 @@ def asset_groups(planned: str) -> list[Asset]:
         ('sedan', tr('民用轿车', 'Civilian sedan'), (), None),
         ('aura_vehicles', tr('光环载具（指挥车、维修车、弹药车）', 'Aura trucks (command, repair, ammo)'), (), None),
         ('sazabi', tr('沙扎比（模型生成约 1.5 分钟）', 'Sazabi (about 1.5 minutes to generate)'), (), None),
-        ('dreadnought', tr(f'无畏舰与舰载机（机库模块：{make_dreadnought.fitting_text(hangars)}；模型生成约 3 分钟）',
-                           f'Dreadnought and its aircraft (hangar modules: {make_dreadnought.fitting_text(hangars)}; '
-                           'about 3 minutes to generate)'),
+        ('dreadnought', tr('无畏舰与舰载机（机库模块：{p0}；模型生成约 3 分钟）',
+                           'Dreadnought and its aircraft (hangar modules: {p0}; about '
+                           '3 minutes to generate)').format(p0=make_dreadnought.fitting_text(hangars)),
          (hangars,), {'hangars': make_dreadnought.dm.hangars_text(hangars)}),
         ('c130', tr('炮舰机与伞兵运输机（模型包的 C-130；模型与座舱生成约 4 分钟）',
                     'Gunship and paratrooper transport (the model pack\'s C-130; about 4 minutes for the model and cockpit)'), (), None),
@@ -986,21 +1012,25 @@ class StageClock:
     def __init__(self, total: int = 30) -> None:
         self.start = self.last = time.perf_counter()
         self.total = max(1, total)
-        self.laps: list[tuple[str, str, float]] = []
+        self.laps: list[tuple[str, float]] = []
 
-    def lap(self, zh: str, en: str) -> None:
+    def lap(self, name: str) -> None:
+        """One stage ended; `name` is its tr()'d name."""
         now = time.perf_counter()
         seconds, self.last = now - self.last, now
-        self.laps.append((zh, en, seconds))
+        self.laps.append((name, seconds))
         done = len(self.laps)
-        print(tr(f'  [耗时 {done}/{self.total}] {zh}：{seconds:.1f} 秒',
-                 f'  [time {done}/{self.total}] {en}: {seconds:.1f} s'), flush=True)
+        # `[time n/m]` is a fixed marker: the installer window's progress bar reads it (installer_page/app.js parseStageProgress)
+        print(f'  [time {done}/{self.total}] ' + tr('{name}：{seconds:.1f} 秒', '{name}: {seconds:.1f} s').format(
+            name=name, seconds=seconds), flush=True)
 
     def summary(self) -> None:
         total = time.perf_counter() - self.start
-        print(tr(f'\n各阶段耗时（共 {total:.0f} 秒）：', f'\nTime by stage ({total:.0f} s in all):'))
-        for zh, en, seconds in sorted(self.laps, key=lambda lap: -lap[2]):
-            print(tr(f'  {seconds:7.1f} 秒  {zh}', f'  {seconds:7.1f} s  {en}'))
+        print(tr('\n各阶段耗时（共 {total:.0f} 秒）：',
+                 '\nTime by stage ({total:.0f} s in all):').format(total=total))
+        for name, seconds in sorted(self.laps, key=lambda lap: -lap[1]):
+            print(tr('  {seconds:7.1f} 秒  {name}',
+                     '  {seconds:7.1f} s  {name}').format(seconds=seconds, name=name))
 
 
 def install(game: str, campaign_requested: bool = False) -> None:
@@ -1069,20 +1099,20 @@ def install(game: str, campaign_requested: bool = False) -> None:
     if call_weapons.recover(game):
         print(tr('上次运行没有完成：已把武器表相关文件恢复到那次运行之前。',
                  'The last run did not finish: the weapon table\'s files are back as they were before it.'))
-    clock.lap('准备', 'Preparing')
+    clock.lap(tr('准备', 'Preparing'))
     print(tr('检查武器表并生成呼叫武器（只读 Root.cpk 与现有武器表）……',
              'Checking the weapon table and generating the call weapons (reading Root.cpk and the current table only)...'))
     weapons = stack_weapons(game)
     if weapons is None:
         print(tr('已取消，没有写入任何文件。', 'Cancelled; nothing was written.'))
         return
-    clock.lap('检查武器表、生成呼叫武器', 'Weapon table, call weapons')
+    clock.lap(tr('检查武器表、生成呼叫武器', 'Weapon table, call weapons'))
     print(tr('生成 EDF6AutoTurret 的车辆数据（只读 Root.cpk）……', 'Generating EDF6AutoTurret\'s vehicle data (reading Root.cpk only)...'))
     turret = build_autoturret(game)
     if turret is None:
         print(tr('已取消，没有写入任何文件。', 'Cancelled; nothing was written.'))
         return
-    clock.lap('生成 AutoTurret 车辆数据', 'AutoTurret vehicle data')
+    clock.lap(tr('生成 AutoTurret 车辆数据', 'AutoTurret vehicle data'))
     want_campaign = campaign_requested or make_edf5_campaign.wanted(game)
     if want_campaign and getattr(sys, 'frozen', False):
         # Resolve before planning missions or installing any partial campaign without 4.1.
@@ -1090,19 +1120,19 @@ def install(game: str, campaign_requested: bool = False) -> None:
         try:
             root41 = installer_edf41.supplied(edf41src.find(near=game)) or installer_edf41.download(bundle_dir())
         except Exception as e:
-            raise SystemExit(tr(f'EDF4.1 素材未就绪，无法安装战役。请重新安装以续传，或把完整 edf41 文件夹放在安装器旁。{e}',
-                                f'EDF4.1 assets unavailable. Run Install again to resume or place a complete edf41 '
-                                f'folder beside the installer. {e}')) from e
+            raise SystemExit(tr('EDF4.1 素材未就绪，无法安装战役。请重新安装以续传，或把完整 edf41 文件夹放在安装器旁。{e}',
+                                'EDF4.1 assets unavailable. Run Install again to resume or '
+                                'place a complete edf41 folder beside the installer. {e}').format(e=e)) from e
     else:
         root41 = find_edf41(game)
-    clock.lap('核验 EDF4.1 战役素材', 'Checking EDF4.1 campaign assets')
+    clock.lap(tr('核验 EDF4.1 战役素材', 'Checking EDF4.1 campaign assets'))
     cache = buildcache.Cache(game)
     tracked_kinds = [*(k for k in make_tracked_combat.LABELS if k not in make_emp.KINDS),
                      *(u.key for u in (*xm_units.ported('heli'), *xm_units.ported('jet')))]
     xmorph_kinds = [kind for kind in make_xmorph.LABELS if kind in make_xmorph.OWN]
     assets = asset_groups(planned)
     built = build_assets(cache, assets)
-    clock.lap('资产组（模型、挂载、载具）', 'Asset groups (models, stores, vehicles)')
+    clock.lap(tr('资产组（模型、挂载、载具）', 'Asset groups (models, stores, vehicles)'))
     optics, jets, sub, katyusha, artillery, chute, drill, emc, ult, barrage = (
         built[g] for g in ('optics', 'jets', 'sub', 'katyusha', 'artillery', 'chute', 'drill', 'emc', 'ultimate', 'barrage'))
     tracked = {kind: built[kind] for kind in tracked_kinds}
@@ -1123,11 +1153,11 @@ def install(game: str, campaign_requested: bool = False) -> None:
                                                                        if rel.upper().startswith('WEAPON/')})
         turret = ({**turret[0], **handed}, turret[1])
         stock = files, skipped
-    clock.lap('原版载具挂载', 'Stock vehicle stores')
+    clock.lap(tr('原版载具挂载', 'Stock vehicle stores'))
     print(tr('突击兵的霰弹枪改成像突击步枪那样握持（原版霰弹枪与移植霰弹枪；只读 Root.cpk，不修改它）……',
              'Making the Ranger hold shotguns like assault rifles (stock and ported shotguns; reads Root.cpk without changing it)...'))
     holds = make_stock_holds.build(game)
-    clock.lap('霰弹枪握持', 'Shotgun holds')
+    clock.lap(tr('霰弹枪握持', 'Shotgun holds'))
     # What EDF4.1's objects and maps will leave out, as far as it can be told now; settled after they are written.
     skip41 = make_edf5_campaign.unavailable41(game, root41)
     # a map the underlay reworks (after every writer of Mods/MAP) and Mods holds as the underlay's result of the bytes
@@ -1141,9 +1171,9 @@ def install(game: str, campaign_requested: bool = False) -> None:
             print(tr('写入', 'Writing'), path)
         cache.record(make_mushroom_district.OWNER, district)
     campaign = build_packs(game, want_campaign, root41, skip41, underlaid)
-    clock.lap('生成任务包', 'Mission packs')
+    clock.lap(tr('生成任务包', 'Mission packs'))
     room = build_room_layouts(game)
-    clock.lap('房间界面布局', 'Room layouts')
+    clock.lap(tr('房间界面布局', 'Room layouts'))
     print(tr('\n全部生成完毕，开始写入。', '\nEverything generated; writing.'))
     if campaign is None and not make_edf5_campaign.wanted(game) and make_edf5_campaign.enabled(game):
         # An opt-out (finished by the packs rebuilt without the campaign) that cannot be: refused before writing.
@@ -1192,11 +1222,11 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for rel in holds[1]:
         print(tr('跳过（别的 mod 已经放了自己的武器文件，保持原样）', 'Skipped (another mod placed its own weapon file, left as it is)'), rel)
-    clock.lap('写入模型与挂载', 'Writing models and stores')
+    clock.lap(tr('写入模型与挂载', 'Writing models and stores'))
     print(tr('写入呼叫武器（武器表只动本插件的行，其它行不动；全部写完或全部不写）……',
              'Writing the call weapons (only this plugin\'s rows of the weapon table change; all written or none)...'))
     call_weapons.install(game, weapons)
-    clock.lap('写入呼叫武器', 'Writing the call weapons')
+    clock.lap(tr('写入呼叫武器', 'Writing the call weapons'))
     # The new player classes' battle / menu SGOs and colour sets (plan-2026-11-28-new-classes: the SoldierInit the
     # plugin adds names them; their weapon rows came with the call weapons, their texts go on last: install_zw_texts)
     print(tr('写入新兵种（载具手、刻印剑士）的战斗与菜单 SGO、配色（模型暂用突击兵的占位）……',
@@ -1218,33 +1248,35 @@ def install(game: str, campaign_requested: bool = False) -> None:
              "Writing the Vehicler's vehicles (HSTV-L, M247, MBT-70; stock hulls' models stand in for now)..."))
     for path in make_zw_vehicles.install(game, zwvehicle) if zwvehicle is not None else ():
         print(tr('写入', 'Writing'), path)
-    clock.lap('新兵种、空降兵支援兵、载具手载具', 'New classes, Air Raider NPC, Vehicler vehicles')
+    clock.lap(tr('新兵种、空降兵支援兵、载具手载具', 'New classes, Air Raider NPC, Vehicler vehicles'))
     # After the weapons: a model both ship (EDF5's Blacker No.4.1, the 4.1 AI tank's look) is shared only once the
     # weapons' install has recorded it in the ledger; built before, a first upgrade from a version whose weapons
     # recorded it in their own manifest only would leave the 4.1 tank out (2026-10-12, real install).
     objects41, skipped41 = edf41_objects.build(game, material_compat=material_compat)
     count41 = len(edf41_objects.registry()["objects"])
-    print(tr(f'写入 EDF4.1 的敌人与 NPC（EDF6 没有、4.1 任务要用的 {count41} 种，'
-             '预先转换好，不需要装 4.1；用 4.1 原来的文件名）……',
-             f'Writing EDF4.1\'s enemies and NPCs (the {count41} kinds the 4.1 missions use that EDF6 lacks; converted '
-             'ahead of time, EDF4.1 not needed; under their 4.1 file names)...'))
+    print(tr('写入 EDF4.1 的敌人与 NPC（EDF6 没有、4.1 任务要用的 {count41} 种，预先转换好，不需要装 '
+             '4.1；用 4.1 原来的文件名）……',
+             "Writing EDF4.1's enemies and NPCs (the {count41} kinds the "
+             '4.1 missions use that EDF6 lacks; converted ahead of time,'
+             ' EDF4.1 not needed; under their 4.1 file names)...').format(count41=count41))
     for obj, why in skipped41:
         print(tr('  跳过', '  Skipped'), obj, why)
     edf41_objects.install(game, objects41)
-    clock.lap('EDF4.1 敌人与 NPC', 'EDF4.1 enemies and NPCs')
+    clock.lap(tr('EDF4.1 敌人与 NPC', 'EDF4.1 enemies and NPCs'))
     outfits41, skipped_outfits = edf41_outfits.build(game, material_compat=material_compat)
-    print(tr('写入 EDF4.1 外观（突击兵、空袭兵、飞翼潜行兵、剑兵各一套，作为新增外观；预先转换好，不需要装 4.1；'
-             f'不替换任何原版文件，在战前外观菜单里选「{edf41_outfits.ITEM_ZH}」才使用；'
-             'EDF4.1 任务包里外观为「配合任务」或外观更改未解锁时默认使用）……',
-             'Writing the EDF4.1 outfits (one each for the Ranger, Air Raider, Wing Diver and Fencer, as extra outfits; '
-             'converted ahead of time, EDF4.1 not needed; no stock file replaced: used when picked in the pre-mission '
-             'outfit menu, and by default in the EDF4.1 packs when the outfit is "match the mission" or outfit changes are '
-             'not unlocked)...'))
+    print(tr('写入 EDF4.1 外观（突击兵、空袭兵、飞翼潜行兵、剑兵各一套，作为新增外观；预先转换好，不需要装 4.1；不替换任何原版文件，'
+             '在战前外观菜单里选「{item}」才使用；EDF4.1 任务包里外观为「配合任务」或外观更改未解锁时默认使用）……',
+             'Writing the EDF4.1 outfits (one each for the Ranger, Air '
+             'Raider, Wing Diver and Fencer, as extra outfits; converted '
+             'ahead of time, EDF4.1 not needed; no stock file replaced: '
+             'used when picked in the pre-mission outfit menu, and by '
+             'default in the EDF4.1 packs when the outfit is "match the '
+             'mission" or outfit changes are not unlocked)...').format(item=edf41_outfits.ITEM_ZH))
     for cls, why in skipped_outfits:
         print(tr('  跳过', '  Skipped'), cls, why)
     for path in edf41_outfits.install(game, outfits41):
         print(tr('写入', 'Writing'), path)
-    clock.lap('EDF4.1 外观', 'EDF4.1 outfits')
+    clock.lap(tr('EDF4.1 外观', 'EDF4.1 outfits'))
     # EDF5 Mission Pack 1's two maps and DLC fortress (pre-generated, the members EDF6 ships read from it): what the
     # campaign plan offered DM015 / DM018 / DM019 / DM020 on (make_edf5_campaign.plan asks edf5_dlc.offered)
     files5, skipped5 = edf5_dlc.build(game, underlaid)
@@ -1255,18 +1287,20 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('  跳过', '  Skipped'), group, why)
     for path in edf5_dlc.install(game, files5, underlaid):   # `underlaid`: as decided before build_packs
         print(tr('写入', 'Writing'), path)
-    clock.lap('EDF5 任务包１地图与要塞', 'EDF5 Mission Pack 1 maps')
-    print((tr(f'转换 EDF4.1 的任务地图（4.1 本篇任务包要用；从{edf41src.describe(root41)}转换，16 张地图按空闲内存'
-              '分几个进程同时转换，共约 0.5–2 分钟，已转换且未变的跳过）……',
-              f'Converting EDF4.1\'s mission maps (the 4.1 story pack needs them; from {edf41src.describe(root41)}; the 16 '
-              'maps in a few processes at once by free memory, about 0.5-2 minutes; converted and unchanged ones skipped)...'))
-          if root41 else tr(f'{edf41src.describe(root41)}：跳过 4.1 地图（4.1 本篇任务包需要它）。',
-                            f'{edf41src.describe(root41)}: skipping the 4.1 maps (the 4.1 story pack needs them).'))
+    clock.lap(tr('EDF5 任务包１地图与要塞', 'EDF5 Mission Pack 1 maps'))
+    print((tr('转换 EDF4.1 的任务地图（4.1 本篇任务包要用；从{p0}转换，16 张地图按空闲内存分几个进程同时转换，'
+              '共约 0.5–2 分钟，已转换且未变的跳过）……',
+              "Converting EDF4.1's mission maps (the 4.1 story pack needs "
+              'them; from {p0}; the 16 maps in a few processes at once '
+              'by free memory, about 0.5-2 minutes; converted and unchanged '
+              'ones skipped)...').format(p0=edf41src.describe(root41)))
+          if root41 else tr('{p0}：跳过 4.1 地图（4.1 本篇任务包需要它）。',
+                            '{p0}: skipping the 4.1 maps (the 4.1 story pack needs them).').format(p0=edf41src.describe(root41)))
     # The final pass bakes both agent sizes once, from the post-underlay geometry.
     written41, skipped_maps = edf41_maps.install(game, root41, material_compat=material_compat, defer_navigation=True)
     for name, why in skipped_maps:
         print(tr('  跳过', '  Skipped'), name, why)
-    clock.lap('EDF4.1 任务地图', 'EDF4.1 maps')
+    clock.lap(tr('EDF4.1 任务地图', 'EDF4.1 maps'))
     print(tr('安装 X-Morph: Defense 的 5 张地图（模型包的 xm_maps，借用 EDF6 地图的天气与寻路网格）……',
              'Installing the 5 X-Morph: Defense maps (the model pack\'s xm_maps, with EDF6 maps\' weather and path grids)...'))
     written_xm, skipped_xm = make_xm_maps.install(game, underlaid=underlaid)
@@ -1274,7 +1308,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for name, why in skipped_xm:
         print(tr('  跳过', '  Skipped'), name, why)
-    clock.lap('X-Morph 地图', 'X-Morph maps')
+    clock.lap(tr('X-Morph 地图', 'X-Morph maps'))
     print(tr('安装自制导入地图、天气和导航网格……',
              'Installing imported maps, weather and navigation meshes...'))
     written_im, skipped_im = map_import.install(game)
@@ -1282,7 +1316,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for name, why in skipped_im:
         print(tr('  跳过', '  Skipped'), name, why)
-    clock.lap('自制导入地图', 'Imported maps')
+    clock.lap(tr('自制导入地图', 'Imported maps'))
     print(tr('安装世界地图的卫星底图（模型包的 worldmap_tex，NASA Blue Marble 全球瓦片；只复制，不转换）……',
              'Installing the world map\'s satellite base map (the model pack\'s worldmap_tex, NASA Blue Marble tiles of the whole Earth; copied as it is)...'))
     written_wm, skipped_wm = worldmap_pack.install(game)
@@ -1290,7 +1324,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for name, why in skipped_wm:
         print(tr('  跳过', '  Skipped'), name, why)
-    clock.lap('世界地图底图', 'World map base map')
+    clock.lap(tr('世界地图底图', 'World map base map'))
     # The pack's rows may name only what is on disk now: objects and maps left out (a shared file's owner only known
     # after the weapons' install, a map whose conversion failed) take their missions out of the pack, rebuilt here.
     left_out41 = {**dict(skipped41), **dict(skipped_maps)}
@@ -1298,13 +1332,14 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('  4.1 的地图或敌人没有装全，重新生成 4.1 本篇任务包（不含用到它们的任务）……',
                  '  Not every 4.1 map or enemy was installed: regenerating the 4.1 story pack without the missions that use them...'))
         campaign = build_packs(game, want_campaign, root41, left_out41, underlaid)
-    clock.lap('重建 4.1 任务包', 'Rebuilding the 4.1 pack')
-    print((tr(f'转换 EDF4.1 的武器音效、语音和字幕（4.1 的武器与任务无线电要用；从{edf41src.describe(root41)}转换，'
-              '语音约 1.6 GB，已转换且未变的跳过）……',
-              f'Converting EDF4.1\'s weapon sounds, voices and subtitles (the 4.1 weapons and mission radio need them; from '
-              f'{edf41src.describe(root41)}; about 1.6 GB of voices; converted and unchanged ones skipped)...'))
-          if root41 else tr(f'{edf41src.describe(root41)}：跳过 4.1 的音效和语音。',
-                            f'{edf41src.describe(root41)}: skipping the 4.1 sounds and voices.'))
+    clock.lap(tr('重建 4.1 任务包', 'Rebuilding the 4.1 pack'))
+    print((tr('转换 EDF4.1 的武器音效、语音和字幕（4.1 的武器与任务无线电要用；从{p0}转换，语音约 1.6 GB，'
+              '已转换且未变的跳过）……',
+              "Converting EDF4.1's weapon sounds, voices and subtitles "
+              '(the 4.1 weapons and mission radio need them; from {p0};'
+              ' about 1.6 GB of voices; converted and unchanged ones skipped)...').format(p0=edf41src.describe(root41)))
+          if root41 else tr('{p0}：跳过 4.1 的音效和语音。',
+                            '{p0}: skipping the 4.1 sounds and voices.').format(p0=edf41src.describe(root41)))
     if getattr(sys, 'frozen', False):
         import installer_edf41
         written_sound, skipped_sound = edf41_sounds.install(game, root41, subtitles=installer_edf41.subtitles)
@@ -1314,18 +1349,18 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for group, why in skipped_sound:
         print(tr('  跳过', '  Skipped'), group, why)
-    clock.lap('EDF4.1 音效与语音', 'EDF4.1 sounds and voices')
-    print((tr(f'转换 EDF4.1 的本部（出击界面）背景（只在 4.1 的三个任务包显示；从{edf41src.describe(root41)}转换）……',
-              f'Converting EDF4.1\'s HQ (sortie screen) background (shown in the three 4.1 packs only; from '
-              f'{edf41src.describe(root41)})...'))
-          if root41 else tr(f'{edf41src.describe(root41)}：跳过 4.1 的本部背景。',
-                            f'{edf41src.describe(root41)}: skipping the 4.1 HQ background.'))
+    clock.lap(tr('EDF4.1 音效与语音', 'EDF4.1 sounds and voices'))
+    print((tr('转换 EDF4.1 的本部（出击界面）背景（只在 4.1 的三个任务包显示；从{p0}转换）……',
+              "Converting EDF4.1's HQ (sortie screen) background (shown "
+              'in the three 4.1 packs only; from {p0})...').format(p0=edf41src.describe(root41)))
+          if root41 else tr('{p0}：跳过 4.1 的本部背景。',
+                            '{p0}: skipping the 4.1 HQ background.').format(p0=edf41src.describe(root41)))
     written_bg, skipped_bg = edf41_menu_bg.install(game, root41)
     for path in written_bg:
         print(tr('写入', 'Writing'), path)
     for why in skipped_bg:
         print(tr('  跳过 4.1 本部背景', '  Skipped the 4.1 HQ background'), why)
-    clock.lap('EDF4.1 本部背景', 'EDF4.1 HQ background')
+    clock.lap(tr('EDF4.1 本部背景', 'EDF4.1 HQ background'))
     print(tr('原版界面贴图（插件的整备 / 选关界面用原版窗口、按钮、光标）……',
              'The stock UI textures (the plugin\'s armory / mission select screens use the stock windows, buttons, cursor)...'))
     written_skin, skipped_skin = ui_skin.install(game)
@@ -1333,7 +1368,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('写入', 'Writing'), path)
     for why in skipped_skin:
         print(tr('  跳过原版界面贴图', '  Skipped the stock UI textures'), why)
-    clock.lap('原版界面贴图', 'Stock UI textures')
+    clock.lap(tr('原版界面贴图', 'Stock UI textures'))
     install_autoturret(game, *turret)
     # Mutable stock SGOs are read after every primary writer, outside the expensive model cache.
     # AutoTurret's SGOs were redirected before its own manifest write; never layer another hash over them.
@@ -1377,7 +1412,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
         cache.record('bigmap', {f'MAP/{make_bigmap.MAP_FILE}': mac,
                                 **{f'MAP/{name}': data for name, data in pieces.items()}})
     cache.save()  # assets succeeded: a later mission failure must not force expensive regeneration
-    clock.lap('写入 AutoTurret、插件、ini、任务包、大地图', 'Writing AutoTurret, plugins, ini, packs, big map')
+    clock.lap(tr('写入 AutoTurret、插件、ini、任务包、大地图', 'Writing AutoTurret, plugins, ini, packs, big map'))
     print(tr('写入测试场关卡（「EDF6VehicleCrew 测试场」任务包：测试场一关只有靶子、没有敌人，之后是几关对战预制关；联机时大家要有同样的关卡和物体）……',
              'Writing the test range missions (the "EDF6VehicleCrew test range" pack: the range itself with targets and no '
              'enemies, then a few preset versus missions; everyone in an online room needs the same missions and objects)...'))
@@ -1388,33 +1423,33 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('！ 测试场任务包这次没有注册（原因见上），测试场保持原样；补齐上面缺的资源后再运行安装器。',
                  '! The test range\'s pack was not registered this time (see why above) and the range stays as it was; '
                  'run the installer again once the missing resources above are there.'))
-    clock.lap('测试场关卡', 'Test range missions')
+    clock.lap(tr('测试场关卡', 'Test range missions'))
     install_zw_texts(game)   # after every writer of the text tables above (the packs, the range's registration)
     # The underlay and the terrain destruction data (tools/make_map_underlay.py, tools/make_destruct_data.py): after
     # every writer of Mods/MAP above (EDF5 / 4.1 / X-Morph maps, the big map, its cache record), one pool, before the
     # texture pool.
-    clock.lap('新兵种文本', 'New class texts')
+    clock.lap(tr('新兵种文本', 'New class texts'))
     sweep_ledger(game)   # before the underlay: an earlier product of ours left over is not taken for a map to keep
     print(tr('正在生成地图托底与地形破坏数据（首次或地图变动时耗时较长，请稍候）……',
              'Building map underlays and destruction data (may take a while on first run)...'), flush=True)
     make_map_underlay.run(game, make_map_underlay.wanted(planned), cache, destruct=True)
-    clock.lap('地图托底与地形破坏数据', 'Map underlay and destruction data')
+    clock.lap(tr('地图托底与地形破坏数据', 'Map underlay and destruction data'))
     # Geometry is final only after every writer, including underlay, has committed its MAC/MAD.
     import rebuild_navigation
     print(tr('正在根据最终地图碰撞数据重建全部地图的导航网格，首次安装可能耗时较长……',
              'Rebuilding navigation meshes for all maps from their final collision geometry. '
              'The first install may take a while...'), flush=True)
     rebuild_navigation.install(game, cache)
-    clock.lap('全地图导航网格', 'Navigation meshes for all maps')
+    clock.lap(tr('全地图导航网格', 'Navigation meshes for all maps'))
     # The map texture pool (pylib/maptexpool.py, MapTexturePool): last, over every map archive the writers above left.
     print(tr('正在生成地图贴图池（最后一步，请稍候）……',
              'Building map texture pool (final step, please wait)...'), flush=True)
     import maptexpool
     for line in maptexpool.install(game, maptexpool.wanted(planned)):
         print(line, flush=True)
-    clock.lap('地图贴图池', 'Map texture pool')
+    clock.lap(tr('地图贴图池', 'Map texture pool'))
     coop_synced = sync_edf6_coop(game)
-    clock.lap('同步 EDF6Coop', 'Sync EDF6Coop')
+    clock.lap(tr('同步 EDF6Coop', 'Sync EDF6Coop'))
     finish_ledger(game)
     clock.summary()
     print(tr('\n安装完成。启动游戏即可。', '\nInstall complete. Start the game.'))
@@ -1434,8 +1469,9 @@ def sweep_ledger(game: str) -> None:
     import ledger
     swept = ledger.Ledger(game).sweep()
     if swept:
-        print(tr(f'清理了 {len(swept)} 个本项目早先写下、已不再需要的文件：',
-                 f'Removed {len(swept)} earlier files of ours nothing needs any more:'))
+        print(tr('清理了 {len_swept} 个本项目早先写下、已不再需要的文件：',
+                 'Removed {len_swept} earlier files of ours nothing needs '
+                 'any more:').format(len_swept=len(swept)))
         for path in swept:
             print('  ', path)
 
@@ -1447,12 +1483,13 @@ def finish_ledger(game: str) -> None:
     sweep_ledger(game)
     refused = ledger.refused()
     if refused:
-        lines = '\n'.join(f'  Mods/{k}（{", ".join(writers)}）' for k, writers in refused)
-        raise SystemExit(tr(f'Mods 里有 {len(refused)} 个来源不明的文件（本项目的工具从没写过这些字节），用到它们的内容'
-                            f'没有安装；移走它们（或卸载放进它们的 MOD）后重新运行安装：\n{lines}',
-                            f'{len(refused)} files of unknown origin in Mods (bytes no tool of ours ever wrote there); '
-                            f'what needs them was not installed. Move them away (or uninstall the mod that put them '
-                            f'there) and run the install again:\n{lines}'))
+        lines = '\n'.join(f'  Mods/{k} ({", ".join(writers)})' for k, writers in refused)
+        raise SystemExit(tr('Mods 里有 {len_refused} 个来源不明的文件（本项目的工具从没写过这些字节），用到它们的内容没有安装；'
+                            '移走它们（或卸载放进它们的 MOD）后重新运行安装：\n{lines}',
+                            '{len_refused} files of unknown origin in Mods (bytes no '
+                            'tool of ours ever wrote there); what needs them was not '
+                            'installed. Move them away (or uninstall the mod that put '
+                            'them there) and run the install again:\n{lines}').format(len_refused=len(refused), lines=lines))
 
 
 def build_room_layouts(game: str) -> dict[str, bytes] | None:
@@ -1587,11 +1624,12 @@ def uninstall(game: str) -> None:
         import call_weapons
         rows = len(call_weapons.row_ids(call_weapons.base(game, call_weapons.TABLE)))
         if rows > call_weapons.NATIVE_WEAPONS:
-            print(tr(f'已取消：武器表有 {rows} 行，超过游戏自身能记录的 {call_weapons.NATIVE_WEAPONS} 把武器，只有插件在时才安全；'
-                     '只删插件会让游戏写坏内存。请选 1（删掉超出的行）。',
-                     f'Cancelled: the weapon table has {rows} rows, more than the {call_weapons.NATIVE_WEAPONS} weapons the game '
-                     'itself keeps, safe only with the plugin; deleting only the plugins would make the game corrupt its '
-                     'memory. Choose 1 (deletes the extra rows).'))
+            print(tr('已取消：武器表有 {rows} 行，超过游戏自身能记录的 {p0} 把武器，只有插件在时才安全；只删插件会让游戏写坏内存。'
+                     '请选 1（删掉超出的行）。',
+                     'Cancelled: the weapon table has {rows} rows, more than the '
+                     '{p0} weapons the game itself keeps, safe only with the plugin;'
+                     ' deleting only the plugins would make the game corrupt its '
+                     'memory. Choose 1 (deletes the extra rows).').format(rows=rows, p0=call_weapons.NATIVE_WEAPONS))
             return
     if choice == '1' and not retire_weapons(game):
         print(tr('已取消，没有删除任何文件。', 'Cancelled; nothing was deleted.'))
@@ -1680,10 +1718,12 @@ def check_range(game: str) -> bool:
         missing.append(tr('任务包（模式表里没有测试场）', 'the mission pack (no test range in the mode table)'))
     legacy = [m for m in gen.LEGACY_SLOTS if gen.ours(game, m)]
     print(tr('\n测试场关卡：', '\nTest range missions: ')
-          + (tr(f'缺失或为空：{", ".join(missing)}', f'missing or empty: {", ".join(missing)}') if missing
+          + (tr('缺失或为空：{join_missing}',
+                'missing or empty: {join_missing}').format(join_missing=', '.join(missing)) if missing
              else tr('文件齐全，任务包已注册', 'all files there, the pack registered'))
-          + (tr(f'；旧版测试场还占着剧情关 {", ".join(legacy)}（重新安装会还原）',
-                f'; an old test range still occupies the story missions {", ".join(legacy)} (a reinstall restores them)')
+          + (tr('；旧版测试场还占着剧情关 {join_legacy}（重新安装会还原）',
+                '; an old test range still occupies the story missions {join_legacy} '
+                '(a reinstall restores them)').format(join_legacy=', '.join(legacy))
              if legacy else ''))
     return not missing and not legacy
 
@@ -1703,8 +1743,9 @@ def check(game: str) -> bool:
     stale_wt = [n for n, data in wt_sound_files().items()
                 if modfiles.read(os.path.join(game, 'Mods', 'Plugins', WT_DIR, n)) != data]
     ok &= not stale_wt
-    print(f'{WT_DIR}: ' + (tr(f'{len(stale_wt)} 个文件缺失或与本安装包不同（选 1 更新）',
-                              f'{len(stale_wt)} files missing or different from this package (1 updates them)')
+    print(f'{WT_DIR}: ' + (tr('{len_stale_wt} 个文件缺失或与本安装包不同（选 1 更新）',
+                              '{len_stale_wt} files missing or different from this package '
+                              '(1 updates them)').format(len_stale_wt=len(stale_wt))
                            if stale_wt else tr('与本安装包相同', 'the same as this package')))
     for name, section in PLUGINS:
         have = modfiles.read(os.path.join(game, 'Mods', 'Plugins', name + '.dll'))
@@ -1719,8 +1760,8 @@ def check(game: str) -> bool:
         lacking = merge_ini(text, shipped[name][1].decode('utf-8'), section)[1] if text is not None else []
         ok &= text is not None and not lacking
         print(f'{name}.ini: ' + (tr('缺失', 'missing') if text is None else
-                                 tr(f'缺少新版本的设置 {", ".join(lacking)}（选 1 会补上）',
-                                    f'lacks this version\'s settings {", ".join(lacking)} (1 adds them)')
+                                 tr('缺少新版本的设置 {join_lacking}（选 1 会补上）',
+                                    "lacks this version's settings {join_lacking} (1 adds them)").format(join_lacking=', '.join(lacking))
                                  if lacking else tr('完整', 'complete')))
     print(tr('\nEDF6AutoTurret 车辆数据（Mods/.edf6at_data.json）：', '\nEDF6AutoTurret vehicle data (Mods/.edf6at_data.json):'))
     ok &= at_build.check(os.path.join(game, 'Mods'))
@@ -1730,8 +1771,10 @@ def check(game: str) -> bool:
     gone = [k for k in sorted(led.files) if not os.path.isfile(led.disk(k))]
     changed = [k for k in sorted(led.files) if led.changed(k)]
     ok &= bool(led.files) and not gone and not changed
-    print(tr(f'\n生成的文件（Mods/{ledger.MANIFEST}）：{len(led.files)} 个，缺失 {len(gone)}，被改过 {len(changed)}',
-             f'\nGenerated files (Mods/{ledger.MANIFEST}): {len(led.files)}, {len(gone)} missing, {len(changed)} changed'))
+    print(tr('\n生成的文件（Mods/{ledger_MANIFEST}）：{len_led_files} 个，缺失 {len_gone}，'
+             '被改过 {len_changed}',
+             '\nGenerated files (Mods/{ledger_MANIFEST}): {len_led_files},'
+             ' {len_gone} missing, {len_changed} changed').format(ledger_MANIFEST=ledger.MANIFEST, len_led_files=len(led.files), len_gone=len(gone), len_changed=len(changed)))
     for k in gone:
         print(tr('  缺失', '  Missing'), k)
     for k in changed:
@@ -1739,8 +1782,8 @@ def check(game: str) -> bool:
     import rebuild_navigation
     nav_faults = rebuild_navigation.check(game)
     ok &= not nav_faults
-    print(tr(f'全地图导航网格检查发现 {len(nav_faults)} 个问题。',
-             f'Navigation mesh check found {len(nav_faults)} problems.'))
+    print(tr('全地图导航网格检查发现 {len_nav_faults} 个问题。',
+             'Navigation mesh check found {len_nav_faults} problems.').format(len_nav_faults=len(nav_faults)))
     for fault in nav_faults:
         print('  ', fault)
     ok &= check_range(game)
@@ -1753,16 +1796,19 @@ def check(game: str) -> bool:
     ok &= make_edf5_campaign.check(game)
     ok &= check_edf41_source(game)
     if os.path.isfile(os.path.join(game, 'Mods', 'Plugins', vanilla_launch.STATE)):   # the game may be running vanilla now
-        print(tr(f'\n原版启动：{vanilla_launch.INI} 现在是原版设置（不加载 MOD）；游戏退出后会自动恢复，'
-                 '没恢复的话下次原版启动或运行安装器选 1 时恢复。',
-                 f'\nVanilla launch: {vanilla_launch.INI} is set to vanilla now (no mods loaded); it is put back when the '
-                 'game exits, or else at the next vanilla launch or installer run (1).'))
+        print(tr('\n原版启动：{vanilla_launch_INI} 现在是原版设置（不加载 MOD）；游戏退出后会自动恢复，没恢复的话下次原版启动或运行安装器选 '
+                 '1 时恢复。',
+                 '\nVanilla launch: {vanilla_launch_INI} is set to vanilla '
+                 'now (no mods loaded); it is put back when the game exits,'
+                 ' or else at the next vanilla launch or installer run (1).').format(vanilla_launch_INI=vanilla_launch.INI))
     vanilla_slots = [s for s in vanilla_launch.slots() if vanilla_launch._mode(s) != 'mod']
     if vanilla_slots:
-        print(tr(f'\n原版启动：{len(vanilla_slots)} 个存档槽现在是原版存档（MOD 存档以 .edf6mod 在同一槽里）；'
-                 '游戏退出后下次原版启动或运行安装器选 1 时换回。',
-                 f'\nVanilla launch: {len(vanilla_slots)} save slots hold vanilla saves now (the mod saves are beside them '
-                 'as .edf6mod); switched back at the next vanilla launch or installer run (1) after the game exits.'))
+        print(tr('\n原版启动：{len_vanilla_slots} 个存档槽现在是原版存档（MOD 存档以 .edf6mod 在同一槽里）'
+                 '；游戏退出后下次原版启动或运行安装器选 1 时换回。',
+                 '\nVanilla launch: {len_vanilla_slots} save slots hold vanilla '
+                 'saves now (the mod saves are beside them as .edf6mod); switched '
+                 'back at the next vanilla launch or installer run (1) after '
+                 'the game exits.').format(len_vanilla_slots=len(vanilla_slots)))
     print(tr('\n检查结果：', '\nResult: ') + (tr('全部是本安装包的，完整。', 'everything is this package\'s, complete.') if ok else
                                               tr('有缺失或不一致（见上），退出游戏后运行安装器选 1 即可修复。',
                                                  'something is missing or differs (see above); close the game and run '
@@ -1785,12 +1831,14 @@ def check_edf41_source(game: str) -> bool:
     if not edf41src.is_pack(root41):
         return True
     faults = edf41src.check(root41)
-    print(tr(f'  素材包：{len(faults)} 个问题', f'  Asset pack: {len(faults)} problems') if faults else
+    print(tr('  素材包：{len_faults} 个问题',
+             '  Asset pack: {len_faults} problems').format(len_faults=len(faults)) if faults else
           tr('  素材包：清单里的文件齐全，大小一致', '  Asset pack: every file of its list there, sizes right'))
     for why in faults[:20]:
         print('   ', why)
     if len(faults) > 20:
-        print(tr(f'    ……另有 {len(faults) - 20} 个', f'    ... and {len(faults) - 20} more'))
+        print(tr('    ……另有 {len_faults_20} 个',
+                 '    ... and {len_faults_20} more').format(len_faults_20=len(faults) - 20))
     return not faults
 
 
@@ -1907,15 +1955,17 @@ def write_loadout_files(game: str) -> bool:
         text = (raw[3:] if raw.startswith(b'\xef\xbb\xbf') else raw).decode('utf-8', errors='replace')
         files = support_loadout.build(game, text, pending=support_loadout.read_pending(game), errors=errors)
     except (OSError, ValueError, KeyError, AssertionError) as e:
-        print(tr(f'！ 支援预设的文件没有生成（带颜色的士兵、配了挂载的载具将按原版出动，插件日志会说明）：{e}',
-                 f'! The support presets\' files were not generated (coloured soldiers and loaded vehicles go out stock; '
-                 f'the plugin log says so): {e}'))
+        print(tr('！ 支援预设的文件没有生成（带颜色的士兵、配了挂载的载具将按原版出动，插件日志会说明）：{e}',
+                 "! The support presets' files were not generated (coloured "
+                 'soldiers and loaded vehicles go out stock; the plugin log '
+                 'says so): {e}').format(e=e))
         return False
     print(tr('生成支援预设用的文件（带颜色的士兵模板、配了挂载的坦克 / 战机；只读 Root.cpk）……',
              'Generating the support presets\' files (coloured soldier templates, tanks / jets with stores; reading Root.cpk only)...'))
     for name, why in errors.items():
-        print(tr(f'！ {name} 没有生成（留在待生成清单里，插件按原版出动）：{why}',
-                 f'! {name} not generated (left on the pending list; the plugin sends it out stock): {why}'))
+        print(tr('！ {name} 没有生成（留在待生成清单里，插件按原版出动）：{why}',
+                 '! {name} not generated (left on the pending list; the plugin '
+                 'sends it out stock): {why}').format(name=name, why=why))
     for written in support_loadout.install(game, files, keep=['OBJECT/' + name for name in errors]):
         print(tr('写入', 'Writing'), written)
     cleanup_variants(game)   # before the pending list is cleared: what it names is still wanted this time
@@ -1954,9 +2004,12 @@ def offer_variant_cleanup(game: str) -> int:
     stale = support_loadout.stale(game, text, support_loadout.read_pending(game))
     if not stale:
         return 0
-    if ask(tr(f'有 {len(stale)} 个生成的士兵 / 载具文件已不被 ini 或待生成清单引用（房间预同步等留下的）。输入 y 删除；其它 = 保留：',
-              f'{len(stale)} generated soldier / vehicle files are named by neither the ini nor the pending list any more '
-              '(left by a room\'s pre-sync and the like). Enter y to delete them; anything else = keep: ')).lower() != 'y':
+    if ask(tr('有 {len_stale} 个生成的士兵 / 载具文件已不被 ini 或待生成清单引用（房间预同步等留下的）。输入 '
+              'y 删除；其它 = 保留：',
+              '{len_stale} generated soldier / vehicle files are named '
+              'by neither the ini nor the pending list any more (left by '
+              "a room's pre-sync and the like). Enter y to delete them;"
+              ' anything else = keep: ').format(len_stale=len(stale))).lower() != 'y':
         return 0
     return cleanup_variants(game)
 
@@ -2015,7 +2068,9 @@ def manage_support(game: str, loadout_only: bool = False) -> int:
         if not held:
             return 1
         modfiles.atomic_write(path, (b'\xef\xbb\xbf' if bom else b'') + edited.encode('utf-8'))
-        print(tr(f'已保存 {path}：下一次在地图呼叫支援时生效。', f'Saved {path}: takes effect at the next support call on the map.'))
+        print(tr('已保存 {path}：下一次在地图呼叫支援时生效。',
+                 'Saved {path}: takes effect at the next support call on the '
+                 'map.').format(path=path))
         # The presets' colours and the AP tank need generated files, read at a mission's start: written only with the game
         # closed (the installer never writes game files under a running game).
         if modfiles.game_running():
@@ -2063,7 +2118,8 @@ def fresh_source_generator() -> str | None:
         subprocess.run([sys.executable, os.path.join(HERE, 'build_release.py'), '--generator-to', slim], check=True,
                        env={**os.environ, 'PYTHONPATH': os.pathsep.join(SOURCE_PATH)})
     except (OSError, subprocess.CalledProcessError) as e:
-        print(tr(f'！ 生成器打包失败（{e}）', f'! Could not freeze the generator ({e})'))
+        print(tr('！ 生成器打包失败（{e}）',
+                 '! Could not freeze the generator ({e})').format(e=e))
         return None
     return slim
 
@@ -2081,8 +2137,9 @@ def install_generator(game: str, exe: str | None) -> str | None:
     try:
         modfiles.atomic_write(dst, data)
     except OSError as e:   # the old copy still running (started by the game just closed): kept, said, the rest installed
-        print(tr(f'！ 没能更新 {dst}（{e}）：它可能还在运行，稍后重新安装即可',
-                 f'! Could not update {dst} ({e}): it may still be running; install again later'))
+        print(tr('！ 没能更新 {dst}（{e}）：它可能还在运行，稍后重新安装即可',
+                 '! Could not update {dst} ({e}): it may still be running;'
+                 ' install again later').format(dst=dst, e=e))
         return None
     return dst
 
@@ -2116,13 +2173,15 @@ def remove_generator(game: str, lock: bool = True) -> None:
             os.remove(path)
             print(tr('删除', 'Deleting'), path)
         except OSError as e:
-            print(tr(f'！ 没能删除 {path}（{e}）：生成器可能还在运行，结束后手动删除即可',
-                     f'! Could not delete {path} ({e}): the generator may still be running; delete it by hand once it ends'))
+            print(tr('！ 没能删除 {path}（{e}）：生成器可能还在运行，结束后手动删除即可',
+                     '! Could not delete {path} ({e}): the generator may still '
+                     'be running; delete it by hand once it ends').format(path=path, e=e))
 
 
 def main(argv: list[str]) -> int:
     argv = take_lang_arg(argv)
-    print(tr(f'== {PLUGIN} 安装程序 {build_name()} ==\n', f'== {PLUGIN} installer {build_name()} ==\n'))
+    print(tr('== {PLUGIN} 安装程序 {build_name} ==\n',
+             '== {PLUGIN} installer {build_name} ==\n').format(PLUGIN=PLUGIN, build_name=build_name()))
     mode = argv[0] if argv else ''
     if mode not in ('install', 'uninstall', 'update', 'logs', 'check', 'campaign', 'support', 'loadout', 'seed'):
         pick = ask(tr('输入 1 安装 / 更新，2 卸载，3 下载最新测试版，4 反馈问题（日志自动附上），5 检查安装状态，6 管理 EDF5 实验战役，'
@@ -2160,11 +2219,13 @@ def main(argv: list[str]) -> int:
         try:
             return download_latest() if mode == 'update' else send_logs()
         except testhub.HubError as e:
-            print(tr(f'\n没有完成：{e}', f'\nNot done: {e}'))
+            print(tr('\n没有完成：{e}',
+                     '\nNot done: {e}').format(e=e))
             return 1
     if modfiles.game_running():
-        print(tr(f'{PROCESS} 正在运行。请先退出游戏再运行本程序（本程序不会替你关游戏）。',
-                 f'{PROCESS} is running. Close the game first, then run this program (it will not close the game for you).'))
+        print(tr('{PROCESS} 正在运行。请先退出游戏再运行本程序（本程序不会替你关游戏）。',
+                 '{PROCESS} is running. Close the game first, then run this '
+                 'program (it will not close the game for you).').format(PROCESS=PROCESS))
         return 1
     game = pick_game()
     if not game:
@@ -2174,7 +2235,8 @@ def main(argv: list[str]) -> int:
     import gamelease   # run from source (a developer's session): wait for the game like every other test step
     with gamelease.lease(game, f'installer.py {mode}'):
         if modfiles.game_running():
-            print(tr(f'{PROCESS} 正在运行（排队期间别的会话启动了它）。', f'{PROCESS} is running (another session started it while queued).'))
+            print(tr('{PROCESS} 正在运行（排队期间别的会话启动了它）。',
+                     '{PROCESS} is running (another session started it while queued).').format(PROCESS=PROCESS))
             return 1
         return write_game(mode, game)
 
@@ -2225,10 +2287,12 @@ def offer_error_report(text: str) -> None:
         game = gamedir.find()
         if game:
             files.append(('logs.zip', testhub.collect(game, build_name())[0]))
-        rid = testhub.post_report(hub, None, 'new', '安装器出错（自动回传）', build_name(), files)
-        print(tr(f'已发送（#{rid}）。', f'Sent (#{rid}).'))
+        rid = testhub.post_report(hub, None, 'new', tr('安装器出错（自动回传）', 'Installer error (sent automatically)'), build_name(), files)
+        print(tr('已发送（#{rid}）。',
+                 'Sent (#{rid}).').format(rid=rid))
     except Exception as e:   # a courtesy: its failure must not hide the error above
-        print(tr(f'发送失败：{e}', f'Sending failed: {e}'))
+        print(tr('发送失败：{e}',
+                 'Sending failed: {e}').format(e=e))
 
 
 def check_package() -> int:
@@ -2357,7 +2421,8 @@ def run() -> int:
         code = main(args)
     except SystemExit as e:  # the tools report refusals this way
         if e.code not in (None, 0):
-            print(tr(f'\n未完成：{e.code}', f'\nNot finished: {e.code}'))
+            print(tr('\n未完成：{e_code}',
+                     '\nNot finished: {e_code}').format(e_code=e.code))
         code = 0 if e.code in (None, 0) else 1
     except OSError as e:
         if e.errno == errno.ENOSPC or getattr(e, 'winerror', None) == 112:

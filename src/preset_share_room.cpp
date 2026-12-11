@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cwchar>
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew::presetshare {
 namespace {
@@ -122,8 +123,8 @@ bool PublishToRoom(const std::string& code,wchar_t* why,std::size_t cap) noexcep
             return true;
         }
         Log("PRESET SHARE EDF6Coop refused the share (%u)",err);
-        Say(why,cap,err==EDF6COOP_MA_VALUE_BUDGET ? L"房间属性空间不够，没有发给房间（剪贴板里有）" :
-                    L"EDF6Coop 没收下分享（剪贴板里有）");
+        Say(why,cap,err==EDF6COOP_MA_VALUE_BUDGET ? T(L"房间属性空间不够，没有发给房间（剪贴板里有）") :
+                    T(L"EDF6Coop 没收下分享（剪贴板里有）"));
         return false;
     } catch(...) { Say(why,cap,L"out of memory");return false; }
 }

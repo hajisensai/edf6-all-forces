@@ -3,8 +3,1074 @@
 // namespace i18n; the source language has none: its text is the msgid).
 static_assert(HashLiteral(L"\u652F\u63F4 \u00E9 \U0001F600")==0x9114CF2914036772ull,
               "src/i18n.h HashOf is not tools/gen_i18n.py text_hash");
-inline constexpr Entry kPack_en[]={   // en: 2
+inline constexpr Entry kPack_en[]={   // en: 1068
+    {0x0004CEA07C81668Aull,L"Light Truck 512 (BGP)"},   // 轻卡车 512（BGP）
+    {0x0007AE6FC5C323F9ull,L"Deroy"},   // 迪洛伊
+    {0x00624F7F4776C585ull,L"Undo"},   // 撤回
+    {0x006AA22027B159FFull,L"Flying Aggressor 02"},   // 飞天型侵略生物 02（飞）
+    {0x008A1CF32E0D3B50ull,L"Special 2"},   // 特殊动作二
+    {0x00A4DCF32E239648ull,L"Special 5"},   // 特殊动作五
+    {0x018D45E1E8D875D8ull,L"Primary color (Esc to close)"},   // 选择主色 (Esc 关闭)
+    {0x02A7F4E961E64B5Cull,L"Queen Bee"},   // 女王（飞）
+    {0x02A84B5230CF17C9ull,L"Giant Ant (EDF6)"},   // 巨蚁（EDF6）
+    {0x02CA8A410295B335ull,L"Jump"},   // 跳跃
+    {0x03332E0B031CE45Aull,L"4.1 Tank VEHICLE301_TANK_NATSUIRO"},   // 4.1 坦克 VEHICLE301_TANK_NATSUIRO
+    {0x035CE1CDD4D85FC8ull,L"4.1 Deroy DEIROI401S"},   // 4.1 迪洛伊 DEIROI401S
+    {0x038FDBCDD503AF2Full,L"4.1 Deroy DEIROI401L"},   // 4.1 迪洛伊 DEIROI401L
+    {0x03E8146674AC3B86ull,L"Prepare Empty Capsule"},   // 准备原生胶囊（空舱）
+    {0x0404C17FB4ADF544ull,L"Invalid left shoulder: "},   // 左肩装不了：
+    {0x048402324737E0AFull,L"Turret Panel: Single Shot"},   // 炮台面板单次发射
+    {0x04F3901A9DBE0EFAull,L"Warp Away (Style 1, End Control)"},   // 跃迁撤离（样式一，结束操控）
+    {0x0506EE1044915B68ull,L"Invalid unit name"},   // 单位名无效
+    {0x0533F4C28B92325Cull,L"Generating"},   // 生成中
+    {0x053663705FACEC5Dull,L"Armored Colonist"},   // 装甲青蛙
+    {0x055198426E8EB26Cull,L"Step and Chop Right"},   // 踏步右劈
+    {0x0562EDEAFEB9FE62ull,L"The room's mission pack is \"%ls\". It is installed here, but %d of its missions have missing assets and the mission-select hook that locks them is not installed (log: HOOK ported missions=0), so this mission pack cannot be used.\n\nPlease send the log to the author."},   // 房间的任务包是「%ls」。本机装了它，但它有 %d 关缺资源，而锁住这些关的选关钩子没有装上（日志 HOOK porte...
+    {0x058A0EC6688FE829ull,L"Leaping Strike"},   // 跃击
+    {0x05980DB5C8A6D541ull,L"Support assembled. Crews boarding."},   // 支援已在入口集结，真实机组正在登车
+    {0x05E19B40DED97B51ull,L"Cosmonaut Captain"},   // 异星航天员（队长）
+    {0x0651FDF013DA5F71ull,L"Kruul Captain GGSS"},   // 库鲁鲁队长 GGSS
+    {0x06746AD114AC881Cull,L"Sidestep"},   // 侧步回避
+    {0x068F91F0C9EC79E8ull,L"Object or input version mismatch"},   // 原生对象或输入版本不匹配
+    {0x06BEE76C4D57DAC3ull,L"Heavy Grenadier"},   // 大型掷弹兵
+    {0x06C0B363211C38A4ull,L"Quad Vulcan AA Vehicle"},   // 四联装火神防空车
+    {0x06EEC3F4CD4410B6ull,L"Spinning Cannon"},   // 旋转炮击
+    {0x070FCABFC593E181ull,L"Rolling Combo 1 (Giant Target)"},   // 翻滚连击一（巨型目标）
+    {0x0739F7BD2E89CBF7ull,L"Carrier drones confirmed and deployed"},   // 舰载无人机已由全员确认并出动
+    {0x07774079B99B2C45ull,L"Pick a unit on the map, on the right, or with keys 1-6. Deploy when everyone is ready."},   // 点击地图节点或右侧卡片选择编队（1-6 键），全员确认后出击
+    {0x07CAD5DC3F7459E0ull,L"4.1 UFO UFO301ACE"},   // 4.1 UFO（飞） UFO301ACE
+    {0x07E2DBFA6FD6B6CFull,L"Request does not match vehicle type: "},   // 请求不是这一类载具的：
+    {0x07F6644D5FA105E0ull,L"Kraken GGSS"},   // 海怪克拉肯 GGSS（飞）
+    {0x080FBA2D040561EDull,L"Select 1-16 NPC squads. Order canceled."},   // 请选择 1～16 个 NPC 小队，超出数量不会截断执行
+    {0x082F1207B4E87194ull,L", "},   // 、
+    {0x0837AE02541F80D1ull,L"Apply colors to squad"},   // 全队应用此配色
+    {0x0887C907B5341E5Full,L"; "},   // ；
+    {0x08B3DFCF8228861Full,L"4.1 Vegalta VEHICLE406_BEGARUTA_GOLD"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA_GOLD
+    {0x09194307B5AF28CAull,L"Foe"},   // 敌
+    {0x095B457FB9D3901Eull,L"Too many soldiers for this unit"},   // 人数超过该单位的座位数
+    {0x095F17C9697F9647ull,L"Doll Drone Carrier (Support)"},   // 人偶无人机母舰（支援呼叫）
+    {0x096832E76C32DDEAull,L"Spiked Roll 1 (Giant Target)"},   // 刺弹翻滚一（巨型目标）
+    {0x0997D6015BD25E04ull,L"88 mm Flak Gun"},   // 88 毫米高射炮
+    {0x09EFE1C0561B7350ull,L"Could not load rescue crew weapons"},   // 救援机组的武器无法载入
+    {0x0A15B97A080E9921ull,L"Unknown engine: "},   // 未知的引擎：
+    {0x0AF471CBB53C40D3ull,L"Target or abilities changed. Select again."},   // 目标或技能列表已变化，请重新选择
+    {0x0B065007B7524BA8ull,L"Ally"},   // 盟
+    {0x0B5877330542916Aull,L"Step Forward"},   // 向前踏步
+    {0x0B5F4B332C850A95ull,L"Support preload failed. Restart the game."},   // 本进程因支援资源预载异常已停止生成，请重启游戏
+    {0x0BA5088CCD5097C5ull,L"[6] Gunship gunner (rear airfield)"},   // [6] 炮舰机 · 侧炮手（后方机场）
+    {0x0C0336F11EE2BC6Eull,L"Light Truck·Crewed"},   // 民用轻卡·有人
+    {0x0C300EC1ACA80B1Bull,L"AGM-114 Light Air-to-Ground Missile"},   // AGM-114 轻型空地导弹
+    {0x0C5F703EDE3EB76Aull,L"Golden Alpha (EDF6)"},   // 金色侵略生物α（EDF6）
+    {0x0D08E21B8034C9CCull,L"Single Charged Shot"},   // 单次蓄力发射
+    {0x0D08F8153BC999C9ull,L"Tank 403"},   // 坦克 403
+    {0x0D7B0F1331DCF287ull,L"4.1 Shield Bearer ALIENTRAILER401"},   // 4.1 护盾运载者 ALIENTRAILER401
+    {0x0DFAE8D183BF34FFull,L"My Mech"},   // 我召唤的·机甲
+    {0x0E0E8A4AFE4B336Cull,L"Fire Both Fists"},   // 双拳齐发
+    {0x0E21D91C48FD7B9Bull,L"Wing Diver (Lightning Chain)"},   // 飞翼潜行兵（雷链）
+    {0x0E34B566CF8E3266ull,L"Medevac Helicopter (Support)"},   // 医疗直升机（支援呼叫）
+    {0x0E35AE80BF927993ull,L"Planning entry route and synchronizing units"},   // 支援调度中：规划入场路线并同步部署
+    {0x0E3AF08174BF2B4Cull,L"Paste code to join (Ctrl+Shift+V)"},   // 粘贴房间码 / 直连码加入 (Ctrl+Shift+V)
+    {0x0E75E9C0DFC39EF8ull,L"Elite Type 3 Drone"},   // 高阶第３类无人机（飞）
+    {0x0E76D9D130BDB65Aull,L"No entry method available for this unit"},   // 该单位尚无可用的实际入场方式
+    {0x0EAF1902DBE76E1Dull,L"Transfer to rear airfield... %.0f%%"},   // 前线 FARP 转运回后方机场... %.0f%%
+    {0x0EBC312606034677ull,L"Balam 515 (Gold)"},   // 巨型机甲 Balam 515（金）
+    {0x0F091AA6021B90B3ull,L"Submarine Carrier Support"},   // 潜水母舰支援
+    {0x0F0CCF90B6231CECull,L"Gunship (Support)"},   // 炮舰机（支援呼叫）
+    {0x0F98A6CACC1D5681ull,L"Self-Propelled Howitzer"},   // 自行榴弹炮
+    {0x0F98E66D984BE5B9ull,L"Share current preset with room"},   // 分享当前方案给全房队友
+    {0x0FB3AB24442FE032ull,L"Kruul N"},   // 库鲁鲁 N
+    {0x1089695589C4C990ull,L"King Spider"},   // 国王
+    {0x10A3167632B91669ull,L"Circular Two-Hand Beam Sweep"},   // 双手环形光束扫射
+    {0x10EFF3792FFC9F88ull,L"Kraken LLSS"},   // 海怪克拉肯 LLSS（飞）
+    {0x11201A9D9977844Cull,L"Could not kick this player"},   // 无法踢出该成员
+    {0x112E5904D3009418ull,L"Teammate shared a preset: %ls"},   // 队友分享了方案：%ls
+    {0x1158CC9A6AA43D06ull,L"Copy room code"},   // 复制邀请/直连码
+    {0x11A27E089F864A0Aull,L"Phase 2: Vertical Flame"},   // 二阶段垂直火焰
+    {0x11AB24250FCF77B2ull,L"Double Stomp"},   // 双脚践踏
+    {0x11F1F9B98D583059ull,L"Kick requested"},   // 已发起踢出请求
+    {0x11F79B18E5C03452ull,L"Eros 506 Helicopter"},   // 直升机 506 Eros
+    {0x122FABBB87B65E71ull,L"No new shared preset in this room"},   // 房间里没有新的分享
+    {0x1240176518510E5Aull,L"APFSDS Penetrator"},   // APFSDS 穿甲弹
+    {0x12FA80A1F42D3D55ull,L"Rear airfield reached. Disembark here to change aircraft."},   // 已抵达后方机场停机坪，可下机换乘战机
+    {0x1341E00CAA13B753ull,L" (Support setup error: %ls)"},   // （支援配置有误：%ls）
+    {0x134F29A650A88A53ull,L"Transport inbound. Paratroopers will drop over target."},   // 运输机已入场，将在目标上空空降
+    {0x138B7DA35B554D94ull,L"Archelus"},   // 亚凯鲁斯
+    {0x13BF7204B3E09E05ull,L"Could not encode preset for sharing"},   // 这个方案编不成分享码
+    {0x13CEC0125C925C91ull,L"C-130 Airlift·Squad (4)"},   // C-130 运输机·小队（4人）
+    {0x13EDEC4E7ADBF4F4ull,L"Toggle High-Power Shield"},   // 切换高功率护盾
+    {0x1443B7EA45A4B86Cull,L"Armored Gamma (Large)"},   // 重装侵略生物γ（大）
+    {0x1473370EB70A51C6ull,L"Deployment timed out. Support points refunded."},   // 支援安排超时，已取消并退还支援点数
+    {0x14AABE490A59C5E2ull,L"4.1 Giant Ant GIANTANT04SBMP02"},   // 4.1 巨蚁 GIANTANT04SBMP02
     {0x14DB959CA1020A24ull,L"Support"},   // 支援
+    {0x14FDDAB83CC77852ull,L"Transport helicopter inbound. Squad will land near target."},   // 运输直升机已入场，将在目标附近降落放下小队
+    {0x15798D42C5D441B2ull,L"Transferring to the rear airfield. Stay on the pad for 5 seconds..."},   // 正在从前线 FARP 转运回后方机场（保持在坪内 5 秒）...
+    {0x157BECE8238604A4ull,L"Standing: Roar"},   // 站立：咆哮
+    {0x15C31FA3300F20FCull,L"Charge"},   // 突进
+    {0x15F8B31C9A8C8744ull,L"Medium Naker"},   // 中型涅加
+    {0x164EBFF726844DFFull,L"Grab / Shake Prey"},   // 抓取／咬甩
+    {0x16517591A1F8F6F9ull,L"PzH 2000 Howitzer"},   // PzH 2000 自行榴弹炮
+    {0x165E9153234BA96Bull,L"Host: deploy everyone"},   // 房主：立即全员出击
+    {0x166987E8922FAE8Aull,L"Flying Giant Bee"},   // 巨蜂（飞）
+    {0x1670A83B81F1AC9Full,L"Enable crew piloting and boarding for air transport"},   // 真实机组驾驶或登乘功能未启用，无法空运
+    {0x16B0C84A623967E1ull,L"Your \"%ls\" mission pack has %d missions with missing assets (mission %d and others), and the host can pick those missions.\n\nPlease complete the assets and rerun the installer (EDF4.1 packs need EDF4.1 or the EDF4.1 asset pack)."},   // 本机的「%ls」任务包有 %d 关缺资源（第 %d 关等），开房者可以选这些关。\n\n请补齐资源后重新运行安装器（ED...
+    {0x174D4E5B4F7C6D3Dull,L"Default"},   // 原版
+    {0x179D88D1B9CDF1B1ull,L"Aircraft assets missing. Install the model pack and rerun the installer."},   // 这架支援飞机的资源未安装（模型包缺失？）：请装好模型包后用安装器重新安装
+    {0x17AF338B5EED4D18ull,L"Support sync paused. Restart the mission to request more."},   // 联机参与者同步已暂停，现有支援保留；重新开始关卡后可再呼叫
+    {0x184B9B95CAB68771ull,L"Brute 410 Sea Rescue"},   // Brute 410 海上救援型
+    {0x18EB5594498D3DFAull,L"Loadout"},   // 装配
+    {0x18FA7D3D4A2510C9ull,L"Warp Out / Reappear"},   // 跃迁消失／再现
+    {0x19302FD4EC110940ull,L"%ls (%ls)"},   // %ls（%ls）
+    {0x1958A9270B2C746Cull,L"4.1 Shield Bearer ALIENTRAILER401_XL"},   // 4.1 护盾运载者 ALIENTRAILER401_XL
+    {0x19966ED468FEB129ull,L"This EDF6Coop build (version unreadable)"},   // 这个 EDF6Coop（读不出版本）
+    {0x19BC20AB652E5665ull,L"Mission pack"},   // 切换任务包
+    {0x19BD1F0E0B2FAD48ull,L"Tail Anchor"},   // 尾型锚塔
+    {0x19C42F887D878A80ull,L"DN Interceptor"},   // DN 截击机
+    {0x19CB21BA4145FF73ull,L"DN Defender"},   // DN 防御者战斗机
+    {0x19E709944A6346FCull,L"Gear"},   // 装备
+    {0x1A532B2E494EC8EEull,L"All classes"},   // 全兵种
+    {0x1A9F35BA43DD1CBCull,L"Tank supports up to 4 hardpoints"},   // 坦克最多 4 个挂点
+    {0x1AA6F3BD34B41A87ull,L"Completion %d.%02d%% · %ls (Y)"},   // 达成率 %d.%02d%% · %ls (Y)
+    {0x1AD31DE89DC1E54Eull,L"Android (Beam B)"},   // 机械生命体（光束 B）
+    {0x1AEBDE96C8151F0Aull,L"[F8] Transfer to rear airfield   |   [F7] Call rescue helicopter"},   // [F8] 从前线 FARP 转运回后方机场   |   [F7] 呼叫后方搜救直升机
+    {0x1B0E65BCA5548AD5ull,L"EDF6Coop lacks mission admission or player ID support."},   // EDF6Coop 缺少本版全军出击所需的任务准入与玩家身份接口。
+    {0x1B411E7323BB6F11ull,L"Drop Capsule at Reticle"},   // 向瞄准区域投放胶囊
+    {0x1B99236ADF86F213ull,L"Left Foot Stomp"},   // 左脚踩踏
+    {0x1BF50E68E83A9272ull,L"Weapon %u: Fire"},   // 武器 %u：独立开火
+    {0x1C052EA48E7F06FFull,L"Vehicle delivered. Driver dismounted."},   // 空车已到达交付点，司机已下车
+    {0x1C0D6C115AC31A59ull,L"4.1 Hector HECTOR301CC"},   // 4.1 赫克托 HECTOR301CC
+    {0x1C1B04115ACEA6FDull,L"4.1 Hector HECTOR301CG"},   // 4.1 赫克托 HECTOR301CG
+    {0x1C399A115AE8A36Eull,L"4.1 Hector HECTOR301CL"},   // 4.1 赫克托 HECTOR301CL
+    {0x1C4FBEE62DB76175ull,L"Enable NPC command to dispatch support crews"},   // NPC 指挥功能未启用，无法调度支援机组
+    {0x1C65F836C5F59C13ull,L"No open sky for the transport plane"},   // 此处没有开放天空，运输机无法进入
+    {0x1CABA65E174E08CDull,L"Cosmonaut (Shotgun)"},   // 异星航天员（霰弹）
+    {0x1CD5506821BBE8F6ull,L"X-Morph Infantry"},   // X-Morph 步兵
+    {0x1D255077B07506B2ull,L"Uncrewed Gun Drone"},   // 机炮无人机（无人驾驶）
+    {0x1DAC03B21CE008E3ull,L"(No mission selected)"},   // （未选择任务）
+    {0x1DB55486E76EBB4Full,L"First tank item must be HE or AP: "},   // 坦克的第一项是主炮 HE 或 AP：
+    {0x1DB7B2AE76584948ull,L"Interceptor (Parked)"},   // 截击机·停放
+    {0x1DD1C605B1C27CA4ull,L"Cannot control your own character"},   // 不能操控自己的角色
+    {0x1DE5817842B8E104ull,L"Lunge and Detonate"},   // 前扑自爆
+    {0x1DF925983A7F7A03ull,L"Roll"},   // 滚动
+    {0x1E358D4DB506C783ull,L"Cannot join: the room's terrain destruction fingerprint (AF_TERRAIN) could not be read.\n\nBoth players need to install the same version of the All Forces package before playing online."},   // 无法读取房间的地形破坏数据指纹（AF_TERRAIN），无法加入房间。\n\n请双方安装同一版本的全军出击安装包后再联机...
+    {0x1E409DE0C715C1E1ull,L"Main Cannon: Stop Attack"},   // 主炮停止攻击
+    {0x1F530735AA425D02ull,L"Armored Colonist Captain"},   // 装甲殖民者（队长）
+    {0x1FF690DE2E9F8185ull,L"Red Alpha (EDF6)"},   // 侵略生物α（红，EDF6）
+    {0x201D16F02073D7CBull,L"Room not ready for enemy control sync"},   // 房间尚未准备好敌方操控同步
+    {0x201EA5D8B402E86Aull,L"Fencer·Shotgun"},   // 剑兵·霰弹
+    {0x203B1667E480A402ull,L"Selection expired or lacks a network ID. Select again."},   // 所选单位已失效或没有联机身份，请重新选择
+    {0x20D8134E3DC8B4B6ull,L"Hull exceeds base level: "},   // 车体等级高于底座请求：
+    {0x210113A4EFEDAAC3ull,L"External support restricted. Infantry and light trucks only."},   // 本关限制外部支援：只能呼叫步兵或民用轻卡
+    {0x228C5F33F1B2B983ull,L"Copy mount"},   // 复制挂架
+    {0x22CB97D2BFAA3C77ull,L"Special Move"},   // 特殊移动
+    {0x23241EDF4CE3B1E6ull,L"Primer Starship"},   // 星导者新舰（飞）
+    {0x237C0B47253DA91Dull,L"(unit name too long)"},   // (过长的单位名)
+    {0x23AB6736E9D751B6ull,L"Tackle"},   // 冲撞
+    {0x242A7D953117B1CDull,L"Crawling: Stand Up"},   // 爬行：起身
+    {0x2452BDE1AABF98F3ull,L"Remove mount (Del)"},   // 移除挂架 (Del)
+    {0x2461D8BB39DF8B08ull,L"Helicopter Landing: Platoon"},   // 直升机机降·大队
+    {0x24A0B7FED1D01EAAull,L"Waiting for host to confirm previous point balance. Call held."},   // 本机之前的支援 pt 变动尚未得到开房者确认，本次呼叫未发出
+    {0x24CF2F59E6D4DACDull,L"Spider Egg Sac"},   // 蜘蛛卵囊
+    {0x24F48454244301C0ull,L"Kraken CCSS"},   // 海怪克拉肯 CCSS（飞）
+    {0x2542961BAAAE7A9Eull,L"More than 12 soldiers"},   // 超过 12 人
+    {0x2565D675E6E05C1Bull,L"Double Arm Smash"},   // 双臂重击
+    {0x25C8FBE02A9E6C16ull,L"Dive"},   // 俯冲
+    {0x26007E38369ED531ull,L"Attack Jet (Parked)"},   // 对地攻击机·停放
+    {0x2628BB1E0ABCF058ull,L"Rescue helicopter requested from the host."},   // 已向房主请求后方搜救直升机！
+    {0x262F605C9BD16D6Dull,L"Out of memory"},   // 内存不足
+    {0x265833016664A6DBull,L"Open Shell"},   // 打开甲壳
+    {0x26A72AC7458F02CFull,L"Air support or crew piloting disabled"},   // 航空支援或真实机组驾驶功能未启用
+    {0x26B4A92348E78C57ull,L"4.1 UFO UFO401ACE"},   // 4.1 UFO（飞） UFO401ACE
+    {0x26BE8002913FD292ull,L"Stationary Target"},   // 训练靶子（不动）
+    {0x26C8F441855EDFA1ull,L"Creeping Barrage"},   // 徐进弹幕
+    {0x26DA84D105F3E188ull,L"AGM-65 Air-to-Ground Missile"},   // AGM-65 空地导弹
+    {0x2704055921E5C71Eull,L"The room's mission pack info does not match its content ID (\"%ls\"), so it cannot be verified.\n\nPlease both update to the same version of All Forces."},   // 房间的任务包信息与它的内容编号对不上（「%ls」），无法核对。\n\n请双方更新到同一版本的全军出击。
+    {0x270FBAD9C1DAFC03ull,L"Brute 410 Helicopter"},   // 直升机 410 Brute
+    {0x27123BB0A42F6247ull,L"Preset %d · %ls [edited] ▾"},   // 方案 %d · %ls [已改] ▾
+    {0x272973774CC4B9EAull,L"Power Charge"},   // 强力突进
+    {0x281EE5CFDDD1C20Full,L"Parachute Drop: Squad"},   // 运输机空降·小队
+    {0x28421875C792E97Cull,L"4.1 Giant Ant GIANTANT04"},   // 4.1 巨蚁 GIANTANT04
+    {0x28E560300C1D59EDull,L"Medium Cannon: Disable"},   // 停用中型炮
+    {0x2923200A04321BE3ull,L"Transport plane assets missing. Rerun the installer."},   // 运输机资源未安装：请用安装器重新安装
+    {0x293EDDED8CEB18F5ull,L"Chat unavailable"},   // 聊天接口未就绪
+    {0x299ED555F308005Cull,L"Helicarrier·Follow"},   // Helicarrier 空中航母·跟随
+    {0x29AC8E683DA3D5BDull,L"X-Morph Missile Support Vehicle"},   // X-Morph 移动导弹支援车
+    {0x29C3AEF40449C948ull,L"Secondary color (Esc to close)"},   // 选择副色 (Esc 关闭)
+    {0x2A0A20FF1962F82Bull,L"Appearance"},   // 外观与配色
+    {0x2A2F26516F5E177Cull,L"Yellow Tadpole"},   // 蝌蚪（黄，飞）
+    {0x2A4C4068FB74BD23ull,L"The host switched the room's mission pack to \"%ls\", which this copy cannot follow. You have left the room.\n\n%ls"},   // 开房者把房间的任务包换成了「%ls」，本机不能跟随，已退出房间。\n\n%ls
+    {0x2B33179640918E81ull,L"Could not allocate support assets, crew or seats"},   // 支援资源、真实机组或席位分配失败
+    {0x2C074DEAA6A58B6Cull,L"Multirole Fighter (Support)"},   // 多用途战斗机（支援呼叫）
+    {0x2C1AF3D3B3377C27ull,L"Roll Right"},   // 右侧翻滚
+    {0x2C87201CD1E297D5ull,L"Lightning Cannon: Native Charge and Five-Shot Burst"},   // 闪电炮：原生蓄力与五连射
+    {0x2D0F86685C91B82Aull,L"Brute 410·Sortie"},   // Brute 410·出击
+    {0x2D5F4BFA333103C7ull,L"Aircraft supports up to 5 hardpoints"},   // 飞机最多 5 个挂点
+    {0x2D650704C3B67615ull,L"X-Morph Advanced Tank"},   // X-Morph 高级铠甲坦克
+    {0x2DA457E71346EDD4ull,L"Use base,hull,slot1,slot2,slot3,slot4,engine (- = stock)"},   // 写成 底座请求,车体,槽1,槽2,槽3,槽4,引擎（7 项，原样写 -）
+    {0x2DBF17DE353A69CFull,L"Enter a count from *1 to *12: "},   // 人数应为 *1 到 *12：
+    {0x2DCF9700C38FCD95ull,L"Brute 410 Transport·Squad (4)"},   // Brute 410 运输型·小队（4人）
+    {0x2E3AD47F358BB741ull,L"Kruul Captain AASS"},   // 库鲁鲁队长 AASS
+    {0x2E7CEB822B4A9CE6ull,L"Motorbike 503 (Omega Z)"},   // 摩托 503（Omega Z）
+    {0x2EA23C3D196EBEF6ull,L"My role"},   // 我的身份
+    {0x2EF8A23E5C3E8034ull,L"Rear runway"},   // 后方机场跑道
+    {0x2EFD3122EBD74116ull,L"Central plains (enemy advance)"},   // 中央平原主战场（敌军推进方向）
+    {0x2F0847BCEEB934E4ull,L"Crew setup failed. Restart the game."},   // 本进程因支援士兵配置异常已停止生成，请重启游戏
+    {0x300AAFA69B47A82Dull,L"Type a message and press Enter to send…"},   // 点击输入聊天内容，回车直接发送…
+    {0x300E189186D527F1ull,L"Support request declined"},   // 本机支援请求未受理
+    {0x309CF9C7E57D353Dull,L"Join by code"},   // 粘贴码进其他房
+    {0x30DCF30369910E98ull,L"Vehicler"},   // 载具手
+    {0x30E712418E241F52ull,L"The host's mission pack list has no ID for \"%ls\" (it exceeded the length limit), so the two mission lists cannot be confirmed identical."},   // 开房者的任务包列表里没有「%ls」的身份（超出了长度上限），无法确认两边的关卡列表一致。
+    {0x31022F8E8B3A625Aull,L"APC·Crewed"},   // 装甲运兵车·有人
+    {0x310C4123A749F281ull,L"Vehicle expired or lacks a network ID. Select again."},   // 要上的载具已失效或没有联机身份，请重新选择
+    {0x311C6B6F72DC78C7ull,L"This room runs an older All Forces (room protocol %lld); this copy uses room protocol %lld.\n\nOnline play requires everyone in the room to run the same version of All Forces, so older versions cannot join. Ask the host to update to the same version as yours, then join again."},   // 这个房间是旧版本的全军出击（房间协议 %lld），本机是房间协议 %lld。\n\n联机要求房间内所有人使用同一版本的全...
+    {0x32BD454761B2EEBFull,L"The table has %u rows but the game can track only %u weapons%ls. Exceeding this limit can cause crashes or corrupt saves.\n\nRerun the installer, or send the WEAPONREC lines from EDF6VehicleCrew.log to the author."},   // 武器表有 %u 行，但游戏只能记录 %u 把武器的拥有状态%ls。超出的武器会写坏内存，可能导致闪退或存档损坏。\n\n...
+    {0x32C95F247008A811ull,L"Last generation incomplete. Generate again."},   // 上次生成没有完成，请重新生成
+    {0x330435354BD5DBF2ull,L"Golden Alpha"},   // 金色侵略生物α
+    {0x334831718C36E8EDull,L"Preset received!"},   // 收到方案!
+    {0x3427ED9606161220ull,L"Player assignments"},   // 全员对战编排
+    {0x3490ACD083A9BC2Dull,L"Fire Cannon"},   // 炮口射击
+    {0x34E38EEE86491702ull,L"Colonist Captain (Shotgun)"},   // 异星殖民者（霰弹·队长）
+    {0x3555E62C8C0222A2ull,L"Support on station"},   // 支援已抵达并进入任务区域
+    {0x3556B9547402C76Aull,L"Brute 410 Lift·APC"},   // Brute 410 吊运型·装甲运兵车
+    {0x35B45B4C845EA356ull,L"Shock Volley"},   // 电击齐射
+    {0x360601541569ACC9ull,L"Tank·Crewed"},   // 坦克·有人
+    {0x3622B221F74EC5F6ull,L"EDF5 DLC Fortress E510"},   // EDF5 DLC 要塞 E510_DLC_FORTRESS
+    {0x363668D16B948300ull,L"Arsenal Bird M101 Drone (Sortie)"},   // 武库鸟·M101 无人机（支援呼叫·出击）
+    {0x3658BE087A97F50Eull,L"Request queued for host confirmation"},   // 本机支援请求已排队，等待开房者确认
+    {0x36D650C69E5F7D52ull,L"Preset %d · %ls ▾"},   // 方案 %d · %ls ▾
+    {0x37455E39A8412859ull,L"Extinction Cannon: Native Charge and Fire"},   // 灭绝炮：原生蓄力与发射
+    {0x3760489F327876E1ull,L"Cyclops (Fists)"},   // 独眼巨人（拳）
+    {0x3765BC24C94882A9ull,L"Homing Beam"},   // 追踪光束
+    {0x376698762F0448CBull,L"X-Morph AA Machine Gun"},   // X-Morph 防空机枪炮台
+    {0x378FE3C7D393BE68ull,L"Roll Back (Giant Target)"},   // 后方翻滚（巨型目标）
+    {0x3824A2466B4E2E4Eull,L"Native controls unverified for this family"},   // 该家族的原生操控尚未验证
+    {0x383DF8172377526Full,L"4.1 UFO UFO301"},   // 4.1 UFO（飞） UFO301
+    {0x389AA55AD1DAE5D4ull,L"Online play in All Forces needs a matching EDF6Coop build.\n\n%ls\n\nPlease update both All Forces and EDF6Coop. Offline play still works."},   // 全军出击联机需要匹配版本的 EDF6Coop。\n\n%ls\n\n请同时更新全军出击与 EDF6Coop。单机游戏仍可...
+    {0x3918B2C5C3D49C28ull,L"Standing: Two-Handed Strike"},   // 站立：双手攻击
+    {0x39209D04FAD853A2ull,L"Select an enemy unit"},   // 这不是敌方单位
+    {0x3964055636530045ull,L"Depth Crawler 502"},   // 多足机 Depth Crawler 502
+    {0x396A9131875BB28Cull,L"Rescue helicopter"},   // 搜救直升机
+    {0x39730D23EB4EAF98ull,L"No seats to configure"},   // 该单位没有可编组的座位
+    {0x398947662D92EDBFull,L"Vehicler (Personal Vehicle)"},   // 载具手（自带车）
+    {0x3996D584C2FB2CC1ull,L"Rear airfield (runway, repairs, rearming and rescue helicopter)"},   // 后方野战机场（跑道起降 / 降落维修装填 / 搜救直升机）
+    {0x3A0EA60A58CE7D5Cull,L"Martian LS"},   // 火星人 LS
+    {0x3A40A0E2D9A866E0ull,L"Infantry Squad (4)"},   // 步兵小队（4人）
+    {0x3A5615C4EA437E0Eull,L"My Interceptor"},   // 我召唤的·截击机
+    {0x3A80D0BDFB496867ull,L"M163 Vulcan"},   // M163 火神炮车
+    {0x3AA8699B4A6E4978ull,L"All players need the matching EDF Coop update"},   // 敌方操控需要配套新版 EDF Coop，请所有玩家更新
+    {0x3AEA76F229A7E250ull,L"AIM-9X Short-Range AAM"},   // AIM-9X 近程空空导弹
+    {0x3B009E0B43CE3A9Aull,L"4.1 Nereid Helicopter VEHICLE302_HELI"},   // 4.1 直升机 Nereid VEHICLE302_HELI
+    {0x3B1AF0D1B1AD1E20ull,L"Warp Away (End Control)"},   // 跃迁撤离（结束操控）
+    {0x3BE639269893F9F5ull,L"Squad only. Use SupportPreset_ for its colors."},   // 该单位没有乘员，只有小队（颜色用 SupportPreset_）
+    {0x3C16F320A6ABB913ull,L"Arrived on the rear airfield apron."},   // 已转运回后方野战机场停机坪
+    {0x3C5F235083A87888ull,L"[4] Attack aircraft (rear airfield)"},   // [4] 对地攻击机（后方机场）
+    {0x3D336483B38C9B24ull,L"Room data full. Preset copied to clipboard."},   // 房间属性空间不够，没有发给房间（剪贴板里有）
+    {0x3DBFABF32840B41Cull,L"Unknown unit"},   // 未知编队
+    {0x3DC4E1C502F9529Aull,L"Ranger (Rifle)"},   // 突击兵（步枪）
+    {0x3DFBF43EEB4B81A9ull,L"APC·Empty delivery"},   // 装甲运兵车·空车交付
+    {0x3EC5AFF8D2B4F9FFull,L"Colonist Captain"},   // 青蛙兵（队长）
+    {0x3F4A109F34F45938ull,L"Ammo Vehicle"},   // 弹药车
+    {0x3F59B6A36FEA2086ull,L"Phase 2: Reverse Flame"},   // 二阶段反向火焰
+    {0x3F949B1042169062ull,L"LAHAT Gun-Launched Missile"},   // LAHAT 炮射导弹
+    {0x3F99F72F5BEA8194ull,L"Enemy control disabled"},   // 敌方单位操控已关闭
+    {0x3FA1AE0D1576F87Cull,L"Mother Monster (EDF6)"},   // 母体生物（EDF6）
+    {0x40428750956B6810ull,L"Infantry Platoon (12)"},   // 步兵大队（12人）
+    {0x40B6DEA84ADF6FA0ull,L"Could not start generator"},   // 生成器没能启动
+    {0x40D28D1A3C84B446ull,L"Queen Bee 02"},   // 女王 02（飞）
+    {0x40DE48D1AD618333ull,L"Air sortie complete. Aircraft withdrawing."},   // 空中支援出击完成，正在撤离
+    {0x4102DD3ED3213313ull,L"All Forces: Cannot Join Room"},   // 全军出击：无法加入联机房间
+    {0x417E90805A9E462Eull,L"Sniper"},   // 狙击
+    {0x417FB9A8A3F4AC1Dull,L"Player Attack Jet"},   // 玩家攻击机
+    {0x41C0EA4B81EA7226ull,L": missing locally"},   // ：本机未安装
+    {0x4250B649AA07CC00ull,L"4.1 Transport Ship UFOCARRIER401"},   // 4.1 运输船（飞） UFOCARRIER401
+    {0x4270C714CA8A7308ull,L"Spawn timed out and was rolled back"},   // 成员加载或生成确认超时，已取消并回滚本次生成
+    {0x4273DDBA25AC6D11ull,L"Weapons"},   // 武器装备
+    {0x4279829112E50EEAull,L"Equip at least one weapon"},   // 至少装一件武器
+    {0x42FC7744F5ACAE39ull,L"Mission admission checks pending. Online entry blocked."},   // EDF6Coop 的任务准入保护尚未就绪，已阻止进入联机。
+    {0x439E6E02DE8D1283ull,L"Doll Drone Carrier (Parked)"},   // 人偶无人机母舰·停放
+    {0x43C3379FE4145F26ull,L"Ant Egg"},   // 蚁卵
+    {0x44015CC39B2288E4ull,L"Balam 515 (Green)"},   // 巨型机甲 Balam 515（绿）
+    {0x45505A6E7ABE2075ull,L"Native control available"},   // 可使用该单位的原生操控
+    {0x455E91CA11A7EB8Bull,L"Heavy Cosmonaut (Machine Gun)"},   // 重装航天员（重机枪）
+    {0x45E1571A82950C23ull,L"Annihilation Cannon"},   // 歼灭炮
+    {0x466437F7F2583E74ull,L"Shotgun"},   // 霰弹
+    {0x46DAC4161CA69791ull,L"Engine does not match vehicle type: "},   // 引擎不是这一类载具的：
+    {0x46FAD916FCE1222Eull,L"Arsenal Bird"},   // 武库鸟
+    {0x475F61D8EA9FF173ull,L"Panel: Sustained Attack"},   // 面板持续攻击
+    {0x47C8C8CEADD08028ull,L"Left Sweep"},   // 左手横扫
+    {0x48251B13D8EC8D86ull,L"Imperial UFO"},   // 帝国 UFO（飞）
+    {0x4848968D105157E8ull,L"Ranger (Shotgun)"},   // 突击兵（霰弹）
+    {0x48E776CBA4FC4FE6ull,L"Ranger (Rocket)"},   // 突击兵（火箭）
+    {0x4943FF6767EABBE7ull,L"Checking the entry point and route"},   // 正在核实支援入口及可达路线
+    {0x4956251BFA182DB4ull,L"Could not create support soldier"},   // 创建支援士兵失败
+    {0x49A98278761D1F78ull,L"Standing: Spit"},   // 站立：喷吐
+    {0x4A75F7A4B9F9B3E1ull,L"Heavy Cosmonaut (Flame)"},   // 重装航天员（火焰）
+    {0x4AF3558375A655F4ull,L"Player or controlled unit died"},   // 角色或受控单位已死亡
+    {0x4B101054D649DBD0ull,L"Primary Attack"},   // 主攻击
+    {0x4BD18951615E90F1ull,L"All Forces: Rerun Installer"},   // 全军出击：请重新运行安装器
+    {0x4C010347D07556AEull,L"Ranger (Sniper)"},   // 突击兵（狙击）
+    {0x4C0CC57AA2F0DFF8ull,L"Action 1"},   // 动作一
+    {0x4C2BE77AA30BCA4Dull,L"Action 3"},   // 动作三
+    {0x4C5D5A5EE7F17086ull,L"Left Stomp"},   // 左脚践踏
+    {0x4C6FED4891EF6255ull,L"Legacy Mech 608 (NPC)"},   // 旧型机甲 608（NPC 型）
+    {0x4C7652DC5DAB195Bull,L"X-Morph Humvee"},   // X-Morph 悍马
+    {0x4C845FBC927D1CDEull,L"4.1 Shield Bearer ALIENTRAILER401_FIXED"},   // 4.1 护盾运载者 ALIENTRAILER401_FIXED
+    {0x4CCAB315D49FD08Full,L"Rescue helicopter is already on a mission."},   // 搜救直升机正在执行任务中
+    {0x4D2F914406B17D51ull,L"Vegalta 504"},   // 机甲 Begaruta 504
+    {0x4D772E072A644453ull,L"Scylla"},   // 斯库拉
+    {0x4DD99662A5811CACull,L"Air support inbound from the map edge"},   // 空中支援已从场外空中入场，正在飞往目标
+    {0x4DE8857AA4850CCCull,L"Action 2"},   // 动作二
+    {0x4E590C25AF1FD799ull,L"X-Morph Grasshopper Assault Trooper"},   // X-Morph 蚱蜢突击步兵
+    {0x4E6B46017D3DBFAEull,L"Unknown hull: "},   // 未知的车体：
+    {0x4EBAE0EFC1ACDC54ull,L"Generator already running"},   // 生成器已在运行
+    {0x4EDAC9B27AFA98A7ull,L"EDF4.1 Mothership"},   // EDF4.1 母舰
+    {0x4EE7DF7AA55E65B7ull,L"Action 4"},   // 动作四
+    {0x4EF1BC952EF67A14ull,L"Enter / Leave Cover"},   // 进入／退出掩体
+    {0x4F306D9431A7F9E3ull,L"Dreadnought Turret (Long Barrel)"},   // 无畏舰副炮炮台·长管
+    {0x4F3935A9BE6D51CFull,L"Ranged Shock"},   // 远程电击
+    {0x4F46E1889AF7A87Full,L"Unknown vehicle request: "},   // 未知的载具请求：
+    {0x4FB7E755B1DFA994ull,L"Armed Pickup 611 (NPC Rockets)"},   // 武装皮卡 611 火箭（NPC 型）
+    {0x4FBC7E48455F7348ull,L"Fighter"},   // 战机
+    {0x4FD042716158E389ull,L"Brute 410 Medic·Hold"},   // Brute 410 救护型·守点
+    {0x51326970028031E0ull,L"Wing Diver·Lance"},   // 飞翼潜行兵·长矛
+    {0x5142A0AE8BF8CF1Dull,L"Rescue helicopter assets unavailable. Rerun the installer."},   // 救援直升机资源未安装或本关未预载：请用安装器重新安装
+    {0x51B4DFC061803F7Eull,L"Armored Kraken GGGG"},   // 装甲克拉肯 GGGG（飞）
+    {0x521AC96F76900F1Cull,L"4.1 Vegalta VEHICLE406_BEGARUTA_RED"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA_RED
+    {0x522DB115F45C3EE0ull,L"Invalid slot 3: "},   // 第 3 槽装不了：
+    {0x5239C97E1814D084ull,L"Kruul LLSS"},   // 库鲁鲁 LLSS
+    {0x52CED67C54531D1Eull,L"Nereid 409 Helicopter"},   // 直升机 409 Nereid
+    {0x52EA86E05DEDB3AEull,L"Laser Cannon: Charge and Fire"},   // 激光炮：蓄力与发射
+    {0x53474A186244BB00ull,L"Right Shock (Giant Target)"},   // 右侧电击（巨型目标）
+    {0x53A62B576C91B22Dull,L"Main Cannon: Open Hatch, Charge and Laser Sweep"},   // 主炮：开门、蓄力与激光扫射
+    {0x53D2B353457E71EDull,L"Flying Aggressor"},   // 飞天型侵略生物（飞）
+    {0x5433A47BE7092678ull,L"Doll Drone Carrier·Hold"},   // Helicarrier 空中航母（人偶无人机型）·守点
+    {0x547DEFD7156AC682ull,L"Sturmtiger"},   // 突击虎
+    {0x5500004BDD411B13ull,L"Two-Hand Straight Beam"},   // 双手直射光束
+    {0x55A8B3C553F53B9Eull,L"Crew colors: RRGGBB or RRGGBB:RRGGBB (X = stock): "},   // 乘员颜色应为 RRGGBB 或 RRGGBB:RRGGBB（X = 原色）：
+    {0x55BC6D7D5BC57C07ull,L"My Ground Vehicle"},   // 我召唤的·地面载具
+    {0x55C43B9BFB337246ull,L"%ls  ·  %d kg free"},   // %ls  ·  剩余 %d kg
+    {0x562E32E146738401ull,L"Paste room code"},   // 粘贴房间码加入
+    {0x5657E5F4C3C2DE22ull,L"Super Android"},   // 超级机械生命体
+    {0x5671AC31D9FC8EB7ull,L"Roar 2"},   // 咆哮二
+    {0x56C5A32EEDFEC0B2ull,L"Cannot verify \"%ls\"."},   // 无法核对「%ls」。
+    {0x579815BB93792CD6ull,L"4.1 Hector HECTOR401GG"},   // 4.1 赫克托 HECTOR401GG
+    {0x57AFDFBB938D62F5ull,L"4.1 Hector HECTOR401GL"},   // 4.1 赫克托 HECTOR401GL
+    {0x57E8A634061E8587ull,L"Martian GS"},   // 火星人 GS
+    {0x584D6C31DB90BB8Bull,L"Roar 1"},   // 咆哮一
+    {0x58A912CF00269E42ull,L"Sidecar Motorcycle"},   // 边三轮摩托
+    {0x58EDD8883CC495FDull,L"AA Laser Turret"},   // 激光防空炮台
+    {0x59A1A68897C03C83ull,L"Balam 515 (Ultimate)"},   // 巨型机甲 Balam 515（终极）
+    {0x5A336F7BBBCC9E9Full,L"Roll Left (Giant Target)"},   // 左侧翻滚（巨型目标）
+    {0x5A5CAF7F71526845ull,L"Naker"},   // 涅加
+    {0x5A700EEE8EA2FF56ull,L"Medium Cannon: Enhance"},   // 中型炮强化
+    {0x5A9E9B4829933853ull,L"Railgun Emplacement"},   // 电磁炮炮台
+    {0x5AB0DF90D91FD937ull,L"Two-Handed Slam"},   // 双手重砸
+    {0x5AB681050DB03C0Cull,L"4.1 Quadruped Fortress ALIEN4LEGTANK301"},   // 4.1 四足步行要塞 ALIEN4LEGTANK301
+    {0x5B534BF12CE2E86Dull,L"Aggressor Alpha (Red)"},   // 侵略生物α（红）
+    {0x5B56A5D355FA3C5Aull,L"All Forces: Weapon Tracking Recovery Failed"},   // 全军出击：武器记录补丁回滚失败
+    {0x5C0D830A3BC2DBB5ull,L"Update EDF6Coop for player attributes and outfit sync."},   // EDF6Coop 缺少成员属性接口（各玩家的 4.1 外观等联机同步需要），版本过旧。
+    {0x5C36B095D8A6C01Aull,L"All Support Crews (Default)"},   // 所有支援乘员（默认）
+    {0x5C39F734DC65A045ull,L"Jormungandr"},   // 耶梦加得
+    {0x5C7E40BF1B908274ull,L"Loading rescue crew weapons. Will retry automatically."},   // 救援机组的武器正在载入，稍后自动重试
+    {0x5CCE816B9B242EBCull,L"Kruul SSSS"},   // 库鲁鲁 SSSS
+    {0x5CFCE1AE742EA748ull,L"Divine Punishment"},   // 天罚
+    {0x5D1FB53369229C86ull,L"Light Truck 512"},   // 轻卡车 512
+    {0x5D4D0C69D6CEFB0Cull,L"Dodge Roll"},   // 翻滚回避
+    {0x5D7C3576AA16591Dull,L"Attack / Hold Grab"},   // 攻击／抓取保持
+    {0x5DA9F2AD8139916Dull,L"Fire Tentacles"},   // 触手射击
+    {0x5DAC67E64006B186ull,L"Main Cannon: Deploy"},   // 展开主炮
+    {0x5E8B07F190811E6Cull,L"Shared presets"},   // 房间方案互传
+    {0x5F69262DE7D29A88ull,L"Helicarrier (Support)"},   // 空中航母（支援呼叫）
+    {0x5F7C718FB18D03EBull,L"Flak Tank 603"},   // 高射炮车 603
+    {0x5FADC6A77ED88A23ull,L"Disable recognized units"},   // 按已识别的停用
+    {0x5FB96153D6B83EE1ull,L"Fire Spines"},   // 针弹射击
+    {0x5FCAE852B8108E68ull,L"Panel: Enhance"},   // 面板强化
+    {0x5FD2B6C7AD272A84ull,L"Command Vehicle"},   // 指挥车
+    {0x612B57E7D70709B4ull,L"High Breath"},   // 上方吐息
+    {0x61306D6B26FE1B47ull,L"Aggressor Beta"},   // 侵略生物β
+    {0x6133D56B270101D6ull,L"Aggressor Gamma"},   // 侵略生物γ
+    {0x613556F4980E61CDull,L"Fencer (Heavy Cannon)"},   // 剑兵（重炮）
+    {0x61986F1EEF73CC75ull,L"Player or target already under control"},   // 玩家或目标已有另一个操控会话
+    {0x6199CEB28F54644Full,L"Phalanx CIWS"},   // 密集阵近防炮
+    {0x620CE76A63EC23E1ull,L"Unknown or unsupported backpack: "},   // 未知或不支持的背包武器：
+    {0x6216B0310E460285ull,L"King Erginus"},   // 艾尔基努斯（王）
+    {0x628EAD18B3733CF3ull,L"Support disabled"},   // 支援已关闭
+    {0x62971C3E4D77246Cull,L"Send"},   // 发送
+    {0x62A57F51759CBA9Cull,L"Roll Left"},   // 左侧翻滚
+    {0x62C10AE26727FA72ull,L"Order sent. Waiting for host response."},   // 已请求开房者执行，等待真实指挥结果
+    {0x62DA79D59866A079ull,L"Remove mount"},   // 删除挂架
+    {0x630A8221B89C5B00ull,L"Crew colors"},   // 支援乘员配色
+    {0x632527FDE2BC23F4ull,L"Rapid Cannon: Charge and Sustained Sweep"},   // 速射炮：蓄力与持续扫射
+    {0x632C742717C0BD44ull,L"Air Superiority Fighter"},   // 制空战斗机
+    {0x6345A4AD7FB6C0FBull,L"Dismount before taking control"},   // 请先下车：只有步行时才能操控敌方单位
+    {0x634AA71C0AEA1497ull,L"Armored Gamma (Medium)"},   // 重装侵略生物γ（中）
+    {0x63946A23342D352Eull,L"My faction"},   // 我的阵营
+    {0x64ADCFD1B9D32F5Dull,L"Attack Jet (Support)"},   // 对地攻击机（支援呼叫）
+    {0x64B443CE0E7FC652ull,L"Dive Attack"},   // 俯冲攻击
+    {0x64C850BEB5051648ull,L"Current class"},   // 当前兵种
+    {0x6548A0CBF9A08143ull,L"Panel: Stop Attack"},   // 面板停止攻击
+    {0x65AA1CB860256682ull,L"DN Fighter"},   // DN 战斗机
+    {0x65ADEF763434B976ull,L"Support soldier limit reached"},   // 支援兵员已达上限
+    {0x65B74D4E43B71023ull,L"Leg %u Gun %u: Resume Auto"},   // 腿 %u 炮位 %u：恢复自动
+    {0x65BAABC6BCE4EF28ull,L"Motorbike 503"},   // 摩托 503
+    {0x6689910609D06AA9ull,L"Soldier assets not loaded for this mission"},   // 本关尚未预载支援士兵
+    {0x66E3AA343C716C80ull,L"My Air Superiority Fighter"},   // 我召唤的·制空战斗机
+    {0x6751BC8B74A8C224ull,L"Update EDF6Coop for batch reception and congestion recovery."},   // EDF6Coop 缺少批量收包与拥塞后自动恢复的联机扩展接口，版本过旧。
+    {0x6760EAB91CA4836Full,L"Rescue APC 507"},   // 救援装甲车 507
+    {0x678E270D6FAC3A37ull,L"Generator missing. Rerun the installer."},   // 找不到生成器（请用安装器重新安装）
+    {0x67BF0245A6EDF192ull,L"Another generator is running"},   // 另一个生成器正在运行
+    {0x67DE8DA530020588ull,L"Golden UFO"},   // 金色 UFO（飞）
+    {0x67F88F601C4E32DCull,L"4.1 DLC Yellow Dragon YERROWSMALLDRAGON_HS"},   // 4.1 DLC 小龙（黄，飞） YERROWSMALLDRAGON_HS
+    {0x6858A4E66213DC7Bull,L"Wing Diver (Sniper)"},   // 飞翼潜行兵（狙击）
+    {0x68CEA47F6A6FD819ull,L"Blacker Tank 505"},   // 布莱克战车 505
+    {0x69C1D4EAD0A14122ull,L"Medium Elite Naker"},   // 中型高阶涅加
+    {0x69EE6DEBE8F25057ull,L"Transport helicopter assets missing. Rerun the installer."},   // 运输直升机资源未安装：请用安装器重新安装
+    {0x6A404F0696143E53ull,L"(Untitled)"},   // （未命名）
+    {0x6A5FFF151E9937D1ull,L"Shield Bearer E513"},   // 护盾运载者 E513
+    {0x6AA92C113768C2F3ull,L"Drop Anchor at Reticle and Leave"},   // 向准星投放锚并撤离
+    {0x6ACCBA832B13A0C0ull,L"Kick"},   // 踢出
+    {0x6B0E57F8541F9518ull,L"Crew creation failed. Restart the game."},   // 本进程因支援士兵构造异常已停止生成，请重启游戏
+    {0x6B5A86200D7B0445ull,L"Engine exceeds base level: "},   // 引擎等级高于底座请求：
+    {0x6B82DB1E1DE3781Full,L"Crouch"},   // 蹲伏
+    {0x6BC6B0ABCAC4D3C8ull,L"Enter Second Form"},   // 进入第二形态
+    {0x6BCFF44506ABE0F8ull,L"Your terrain destruction data (Mods\\MAP\\*.DESTRUCT) differs from the host's (host %016llX, you %016llX%ls), so craters would differ between players online. You have left the room.\n\nBoth players need to install the same version of the All Forces package before playing online."},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者的不一致（开房者 %016llX，本机 %016...
+    {0x6CF6E4113DEE6B26ull,L"Protector L"},   // 防护者 L
+    {0x6D3A225887864553ull,L"Attach / Detach"},   // 吸附／脱离
+    {0x6D41F3A553805ADDull,L"▼ Scroll for more stats"},   // ▼ 滚轮查看更多属性
+    {0x6DDF46FC65FCC643ull,L"Large Android (Fists)"},   // 大型机械生命体（拳）
+    {0x6E2EA05CC9D4F158ull,L"Stop Rotation Immediately"},   // 立即停止旋转
+    {0x6E89C6C2F588F995ull,L"%ls is too old: online rooms in this build need EDF6Coop %d.%d.%d or newer (older versions do not understand the new room protocol, and rejoining or virtual rooms will be refused). Please upgrade EDF6Coop to %d.%d.%d."},   // %ls 版本过旧：本版全军出击的联机房间需要 EDF6Coop %d.%d.%d 及以上（旧版不认新的房间协议，重新加入...
+    {0x6EE2008842C22BA3ull,L"Quick Dodge"},   // 快速回避
+    {0x6F4A978857FB5491ull,L"4.1 Mothership UFOMOTHER301"},   // 4.1 母船（飞） UFOMOTHER301
+    {0x6F5487A1710C9DB3ull,L"Vegalta 504 G"},   // 机甲 Begaruta 504（G）
+    {0x6FAC150EC4E0524Aull,L"4.1 Shield Bearer ALIENTRAILER401_FIXEDXL"},   // 4.1 护盾运载者 ALIENTRAILER401_FIXEDXL
+    {0x6FAC6B588C514F25ull,L"4.1 DLC Red Dragon REDSMALLDRAGON_HS"},   // 4.1 DLC 小龙（红，飞） REDSMALLDRAGON_HS
+    {0x6FFF27FCD7998423ull,L"Step Back"},   // 向后踏步
+    {0x6FFFC3364950E5B2ull,L"Motorbike 613"},   // 摩托 613
+    {0x70B11625502AE1ECull,L"Armored Colonist (Laser)"},   // 装甲殖民者（激光）
+    {0x70C4DF24CBE9B85Cull,L"Crawling: Leap"},   // 爬行：跃起
+    {0x70CBBBB1D38CFB6Full,L"PvP off"},   // 对战：已关闭
+    {0x70D630FCAA627933ull,L"Could not send chat. Check that you are in an online room."},   // 聊天发送失败（请确认已在联机房间内）
+    {0x70E5B1AD47FE60C5ull,L"TOS-1 Rocket Launcher"},   // TOS-1 喷火兵火箭炮
+    {0x710E8E6B2FD43111ull,L"Summon Mission-Configured Enemies"},   // 召唤任务配置的敌人
+    {0x71EA7FD9DF0FAE7Aull,L"Preset slots full. Delete a preset first."},   // 方案已满，先删掉一个再导入
+    {0x7225314792E700E3ull,L"Fly Left"},   // 向左飞步
+    {0x727351F61EF2FC5Dull,L"GDF-005 Twin AA Gun"},   // GDF-005 双联高炮
+    {0x72F1E7B722096AC5ull,L"Fire Stingers"},   // 针刺射击
+    {0x72FDAB1D62F09DA8ull,L"Medium Queen Bee"},   // 女王（中型，飞）
+    {0x7301FF45DA7663B9ull,L"Follow current"},   // 跟随当前
+    {0x731F5C3A5FE5AAFFull,L"Black Hole"},   // 黑洞
+    {0x7329AA34DFE1B439ull,L"Preset %ls is missing. Using stock equipment. Save it in installer menu 7 after exiting."},   // 预设文件 %ls 还没生成：本次按原版出动（退出游戏后运行安装器菜单 7 保存即可生成）
+    {0x7352316E286886CAull,L"Light Spider"},   // 蜘蛛（轻）
+    {0x736980B3C45ACD5Cull,L"EDF5 Main Story"},   // EDF5 本篇
+    {0x736F58B987988AC8ull,L"Vertical Flame"},   // 垂直火焰
+    {0x738579247EA0381Full,L"Room"},   // 房间
+    {0x7388A7F271765A2Cull,L"Use @RRGGBB or @RRGGBB:RRGGBB (X = stock): "},   // 颜色应为 @RRGGBB 或 @RRGGBB:RRGGBB（X = 原色）：
+    {0x73CF2C23C102F111ull,L"AIM-120 Medium-Range AAM"},   // AIM-120 中程空空导弹
+    {0x740F0DD9CA71BC93ull,L"Could not read the room's mission pack (content ID).\n\nPlease retry, or ask the host to recreate the room."},   // 无法读取房间的任务包（内容编号）。\n\n请稍后重试，或请开房者重新创建房间。
+    {0x74285CCC3C421168ull,L"Teleportation Anchor"},   // 传送锚塔
+    {0x7442B5A6D63E082Eull,L"Actions / Chat"},   // 操作 / 聊天
+    {0x744C392F5A810C2Dull,L"Rune Blade"},   // 刻印剑士
+    {0x74776E29BC06A14Aull,L"Blue Type 3 Drone"},   // 第３类无人机（蓝，飞）
+    {0x74A2B7E212E4E9F8ull,L"Andryusha Incendiary Rocket Launcher"},   // 安德柳沙燃烧子母火箭炮车
+    {0x74AC5F76794B65A6ull,L"4.1 Transforming Robot UFOROBO401"},   // 4.1 UFO 机器人（飞船 / 机器人形态） UFOROBO401
+    {0x758A25604D789592ull,L"Rifle"},   // 步枪
+    {0x75EB293752F55497ull,L"AF v%d · %ls%ls"},   // 协议 AF v%d · %ls%ls
+    {0x7656568D0BC59E72ull,L"Target Command"},   // 目标指令
+    {0x7658FBE3A7771B97ull,L"Heavy Mech 407 (Prototype)"},   // 大型机甲 407（原型）
+    {0x7660C042E3670099ull,L"Doll Drone Carrier·Follow"},   // Helicarrier 空中航母（人偶无人机型）·跟随
+    {0x7660EBB2B85A1CF6ull,L"4.1 Tank VEHICLE301_TANK_BULLETGIRLS"},   // 4.1 坦克 VEHICLE301_TANK_BULLETGIRLS
+    {0x7675E2284EC7689Cull,L"Kruul GGSS"},   // 库鲁鲁 GGSS
+    {0x768199AC0BB8DB84ull,L"4.1 Ant Nest ANTHILL301"},   // 4.1 蚁巢 ANTHILL301
+    {0x76ED39773136DA9Bull,L"Hold formation expired. Select it again."},   // 守点阵形选择已失效，请重新选择
+    {0x7738DB12EACA62DBull,L"4.1 Deroy DEIROI401"},   // 4.1 迪洛伊 DEIROI401
+    {0x776DC518CAB81444ull,L"4.1 Tank VEHICLE301_TANK"},   // 4.1 坦克 VEHICLE301_TANK
+    {0x7797CDE5A0CE601Dull,L"Brute 410 Lift·Tank"},   // Brute 410 吊运型·坦克
+    {0x77B2832DCFAC37CEull,L"Order result received"},   // 指挥请求已有结果
+    {0x783DC0E9014DC67Cull,L"High-Mobility Android"},   // 高机动型机械生命体
+    {0x78953FF0C1D73852ull,L"Support vehicles at destination"},   // 支援车辆已抵达目的地
+    {0x78BD52385ABEA14Bull,L"Type 2 Drone"},   // 第２类无人机（飞）
+    {0x79557908A221CD09ull,L"AIM-54 Long-Range AAM"},   // AIM-54 远程空空导弹
+    {0x7A3C2DC68F9B0D69ull,L"Kruul Captain CS"},   // 库鲁鲁队长 CS
+    {0x7A426BFE36975CD3ull,L"Tank 601 (NPC)"},   // 坦克 601（NPC 型）
+    {0x7AD5C9E25E9253A2ull,L"Proteus 614"},   // 机甲 Proteus 614
+    {0x7AD82C257598EBE9ull,L"Path too long"},   // 路径太长
+    {0x7AF907D29C35137Eull,L"Hull does not match vehicle type: "},   // 车体不是这一类载具的：
+    {0x7B07C7E047B42BA1ull,L"Android (Beam A)"},   // 机械生命体（光束 A）
+    {0x7BB4A6CAB4DFF4D0ull,L"Right Chop"},   // 右手劈击
+    {0x7BD4C7E412242C9Aull,L"Unknown mech body: "},   // 未知的机体：
+    {0x7BF9B65D1DE1355Dull,L"No messages yet. Click below to chat."},   // 暂无聊天消息 · 点击下方输入框直接发言
+    {0x7C17BEFCAFD75C7Bull,L"4.1 Giant Spider NEPHILA03L"},   // 4.1 巨型蜘蛛 NEPHILA03L
+    {0x7C5A5BFDF47F1ED9ull,L"Pilot"},   // 炮舰驾驶
+    {0x7C8EF711D2840FB6ull,L"Colonist (Laser)"},   // 异星殖民者（激光）
+    {0x7C92F1FEC41DFBBCull,L"Small Tail Anchor (Heavy Weapons)"},   // 小型尾型锚塔（重火力）
+    {0x7CB8E5A0CB297155ull,L"X-Morph Heavy Infantry"},   // X-Morph 重甲兵
+    {0x7D15E8205A75593Cull,L"Ranged Shock (Giant Target)"},   // 远程电击（巨型目标）
+    {0x7DFE39770D585A24ull,L"Stop Rotation Slowly"},   // 缓慢停止旋转
+    {0x7E6AA026584DA920ull,L"Primary Attack (Equipped)"},   // 主攻击（依装备）
+    {0x7ECDC0758B9C9660ull,L"Kruul WS"},   // 库鲁鲁 WS
+    {0x7ECF264A54C24548ull,L"Cannot write EDF6VehicleCrew.ini"},   // 写不进 EDF6VehicleCrew.ini
+    {0x7ED7BC997B416544ull,L"4.1 Sidecar Motorcycle VEHICLE408_MOTORBIKE"},   // 4.1 边三轮摩托 VEHICLE408_MOTORBIKE
+    {0x7EF22BF3719BD6C2ull,L"Tractor Unit 513"},   // 拖车头 513
+    {0x7EF28E35DE56FE51ull,L"PvP mode"},   // 对战模式 (PvP)
+    {0x7F1CC3425A265086ull,L"4.1 Deroy DEIROI401_2"},   // 4.1 迪洛伊 DEIROI401_2
+    {0x7F2029425A2933AFull,L"4.1 Deroy DEIROI401_3"},   // 4.1 迪洛伊 DEIROI401_3
+    {0x7F3A58F73BEB2761ull,L"Balam 515 (Gray)"},   // 巨型机甲 Balam 515（灰）
+    {0x7F66F7F0287A8C84ull,L"Kruul GG"},   // 库鲁鲁 GG
+    {0x7FF097D436B5A201ull,L"4.1 Ant Nest ANTHILL301UGMP02"},   // 4.1 蚁巢 ANTHILL301UGMP02
+    {0x80168F0DD7DFD5CEull,L"4.1 Tank VEHICLE301_TANK_DCZERO"},   // 4.1 坦克 VEHICLE301_TANK_DCZERO
+    {0x8033B29086CE5394ull,L"%ls,%ls,%ls (exactly three required)"},   // %ls,%ls,%ls（需正好三个）
+    {0x80699383BCCA73A8ull,L"Ranger·Rifle"},   // 突击兵·步枪
+    {0x80777FC4E998F632ull,L"Attack target expired or lacks a network ID. Mark again."},   // 攻击目标已失效或没有联机身份，请重新标记
+    {0x80E68E3834A2D07Dull,L"Older All Forces version in room. Using stock %ls until everyone updates."},   // 房间里有旧版全军出击：%ls 本次按原版出动（全员更新后生效）
     {0x80EB483ED4C20753ull,L"Invalid support request or target"},   // 支援请求或目标无效
+    {0x8120373579753DA2ull,L"Class model missing: "},   // 该兵种未安装（缺少它的模型文件）：
+    {0x813D166C9783D4BEull,L"Warp Away (Style 2, End Control)"},   // 跃迁撤离（样式二，结束操控）
+    {0x8140B81456BB1B19ull,L"Clipboard busy. Copy failed."},   // 剪贴板被占用，没复制成
+    {0x825048DBAB799BCEull,L"Silver King Spider"},   // 银色国王
+    {0x82A2970A5BF71480ull,L"X-Morph Transport Truck"},   // X-Morph 运输卡车
+    {0x832A2ED7212C2C62ull,L"Rear airfield: rearming and repairing... %.0f%%"},   // 后方机场装填与维修中... %.0f%%
+    {0x83643B75B018E38Full,L"Flying Kick"},   // 飞踢
+    {0x83AF9C0907898B58ull,L"Unarmored Cosmonaut"},   // 异星航天员（无护甲）
+    {0x83F4A40AD975D910ull,L"Red Mother Monster"},   // 红色母体生物
+    {0x8410DC9BBBEBCFA5ull,L"Player aboard. Withdrawal canceled."},   // 玩家已登乘，撤离取消
+    {0x84170FEAF4972885ull,L"Elite Imperial Drone"},   // 帝国无人机（高阶，飞）
+    {0x843517D3F036BC1Cull,L"Spit Acid / Throw Prey"},   // 喷酸／投掷捕获物
+    {0x8451331D72530DDCull,L"Close terminal"},   // 关闭终端
+    {0x84955BC3AAE48C91ull,L"Punch Combo: Right First"},   // 先右后左连拳
+    {0x8544BFA46602AA0Bull,L"Mission restrictions unknown. Infantry and light trucks only."},   // 无法读取本关的支援限制：只能呼叫步兵或民用轻卡
+    {0x85565092D6987411ull,L"Stock stores (%ls)"},   // 原版挂载（%ls）
+    {0x856D30EB3C1F5C9Bull,L"Default count (0-%d allowed)"},   // 默认数量（允许 0-%d）
+    {0x858C95496422E830ull,L"Warp In (Style 1)"},   // 跃迁再现（原版样式一）
+    {0x85CD501E466CBFDBull,L"Blast Drone Carrier·Hold"},   // Helicarrier 空中航母（自爆无人机型）·守点
+    {0x85DF08F0A10874E2ull,L"At the rear airfield. Board your aircraft and take off from the runway."},   // 已部署至后方野战机场停机坪：登机后沿跑道滑跑起飞
+    {0x85F2D3EB517E48CCull,L"Medium Cannon: Toggle Beam Attack"},   // 切换中型炮束流攻击
+    {0x8618EC9516DAD7CFull,L"Class has no paint or backpack: "},   // 该兵种没有涂装与背包：
+    {0x86574CC638BBFB8Full,L"My Player Fighter"},   // 我召唤的·玩家战斗机
+    {0x866965653654C09Eull,L"A player failed to spawn the unit. Spawn rolled back."},   // 成员生成失败，本次生成已回滚
+    {0x866FDA7BC7B6D49Bull,L"Cosmonaut (Assault)"},   // 异星航天员（突击）
+    {0x86A718BCF91CBCD4ull,L"Elite Blue Type 3 Drone"},   // 高阶第３类无人机（蓝，飞）
+    {0x87CDEC503FA41EB7ull,L"Dreadnought Turret (Short Barrel)"},   // 无畏舰副炮炮台·短管
+    {0x880024EA6FE7781Bull,L"Cluster Rockets"},   // 子母火箭
+    {0x8800BCC7DBF5FFB1ull,L"At the forward base. Advance to the central plains!"},   // 已部署至前线集结地：向中央平原推进！
+    {0x88020877439B0700ull,L"Container or vehicle assets unavailable for delivery"},   // 集装箱或该车辆的资源不可用，无法投送
+    {0x880F1BE0D5D26237ull,L"Room settings"},   // 房间设置
+    {0x8828CB6B4B5CCF5Bull,L"Import failed: %ls"},   // 导入失败：%ls
+    {0x8843B9EB5A730351ull,L"4.1 Balam VEHICLE501_FORTRESSROBO"},   // 4.1 巨型机甲 Balam VEHICLE501_FORTRESSROBO
+    {0x88884FD50EFF7674ull,L"Offline HQ · Quick Join"},   // 离线总部 · 快速加入联机房间
+    {0x88FFCDA05368208Cull,L"Mother Monster (Queen Ant)"},   // 母体（女王巨蚁）
+    {0x891C31C7FA943F26ull,L"A player lacks %ls. Using stock equipment. Run installer menu 7 after exiting."},   // 房间里有人还没有 %ls：本次按原版出动；对方退出游戏后运行安装器菜单 7 即可自动生成
+    {0x8982DCD054A99015ull,L"Helicarrier·Hold"},   // Helicarrier 空中航母·守点
+    {0x8A633E62880686CBull,L"X-Morph Mobile Artillery"},   // X-Morph 移动火炮
+    {0x8A8C07ABECD2F9D3ull,L"Roll Back"},   // 后方翻滚
+    {0x8B24287330E6DABFull,L"X-Morph Tank"},   // X-Morph 坦克
+    {0x8B3407C680F9EB14ull,L"Too long"},   // 太长
+    {0x8B74FF2FC1BF3636ull,L"Use name:count. Counts: 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40: "},   // 挂点写成 名称:数量，数量可选 1 2 3 4 5 6 8 10 12 15 19 20 25 30 38 40：
+    {0x8CA269F48846EA6Full,L"Legacy Mech 608 (NPC Long Cannon)"},   // 旧型机甲 608 长炮（NPC 型）
+    {0x8CB5CBED9B79AA83ull,L"Invalid right arm: "},   // 右臂装不了：
+    {0x8D43A1165F89AF49ull,L"Single Shot"},   // 单次发射
+    {0x8D55CBA59C91CB98ull,L"Colonist Captain (Laser)"},   // 异星殖民者（激光·队长）
+    {0x8DB98D9FA7F1F0BFull,L"Water: Breach"},   // 水中：跃出水面
+    {0x8DBA9D60EA32C986ull,L"Mech Truck 607 F (NPC)"},   // 机器人卡车 607 F（NPC 型）
+    {0x8DF1B92D1F2E3F02ull,L"Helicopter"},   // 直升机
+    {0x8E6C170859469D8Cull,L"Bite"},   // 撕咬
+    {0x8EA59ED82D33B777ull,L"Mech Truck 607 G (NPC)"},   // 机器人卡车 607 G（NPC 型）
+    {0x8EC1CB039F5A6587ull,L"PvP on"},   // 对战：已开启
+    {0x8EDB08BDC4C04F41ull,L"Sea rescue disabled in SupportDisabled (installer menu 7)"},   // 海上救援已在配置中停用（EDF6VehicleCrew.ini SupportDisabled / 安装器菜单 7）
+    {0x8EF402D6EF7972E5ull,L"Use printable ASCII characters"},   // 只能写 ASCII 可见字符
+    {0x8F92E14D14782968ull,L"Deployed to the forward helipad."},   // 已部署至前线 FARP 直升机坪
+    {0x8F95E298EC6022D4ull,L"Preset (none) ▾"},   // 方案 (无) ▾
+    {0x8FA2C1CB46807558ull,L"Balam 515"},   // 巨型机甲 Balam 515
+    {0x8FB1DF32529971A4ull,L"My Multirole Fighter"},   // 我召唤的·多用途机
+    {0x8FB4BA68A4498CEFull,L"4.1 Transport Ship UFOCARRIER301"},   // 4.1 运输船（飞） UFOCARRIER301
+    {0x8FDD88D3C2D86109ull,L"Target left the scene"},   // 目标已离开当前场景
+    {0x8FF6650F68328668ull,L"Control unavailable"},   // 操控不可用
+    {0x901421343350188Dull,L"Offline request canceled. Request again through the host."},   // 已取消离线请求，请通过开房者重新调度
+    {0x903C869951F2F3FBull,L"Right Sweep"},   // 右手横扫
+    {0x9078FAA6E9F2F550ull,L"Blast Drone Carrier (Parked)"},   // 自爆无人机母舰·停放
+    {0x90935A1856359B16ull,L"Pounce"},   // 跳跃扑击
+    {0x90A536D425D9DCEEull,L"Giant Spider"},   // 巨蜘蛛
+    {0x90DDC19B018E7C18ull,L"Head Cannon"},   // 头部炮击
+    {0x90F10CA74C00E8F4ull,L"No valid player ID for this mission"},   // 当前玩家缺少有效的本关联机身份
+    {0x911877D0C150518Full,L"Weapon table still loading. Try again shortly."},   // 武器表还没载入，稍后再导入
+    {0x9119B736EF293D1Full,L"Underground support is infantry by drill transport. Air Raiders can request the drill tank."},   // 地下只能呼叫步兵支援（由钻地坦克运送）；钻地战车请用空袭兵的载具请求呼叫
+    {0x9148F8B4A3530553ull,L"C-130 Gunship·Follow"},   // C-130 炮艇机·跟随
+    {0x91616FC2BF91139Dull,L"Weapon tracking could not be installed or fully restored. Exit without saving and send EDF6VehicleCrew.log to the author."},   // 扩展武器记录的补丁写入失败，而且没能完全撤回。请不要存档，立即退出游戏，并把 EDF6VehicleCrew.log 发...
+    {0x917BA6896103A9B1ull,L"Soldier creation unavailable"},   // 士兵创建接口不可用
+    {0x918A8D404EFA208Eull,L"Infantry Platoon"},   // 步兵大队
+    {0x91AA2AA9122906DAull,L"The host enabled building physics, but this copy could not load that feature. Please check your game version and plugins before playing online."},   // 开房者启用了建筑物理，本机未能加载对应功能。请核对游戏版本和插件后再联机。
+    {0x91E05B7A697C45CCull,L"Flying Dinosaur"},   // 飞行恐龙（飞）
+    {0x91F52B112F54F6E8ull,L"Room chat"},   // 房间聊天（原生同步）
+    {0x91F9FB6558CD70C2ull,L"Civilian Sedan"},   // 民用轿车
+    {0x929C7A18E3220369ull,L"Map too small for an aerial approach"},   // 本图场地过小，无法安排空中入场
+    {0x9373D17B9807DE42ull,L"Another player controls this unit"},   // 此操控属于另一名玩家
+    {0x93AA538C18BA1692ull,L"4.1 Yellow Dragon EDF41_YERROWSMALLDRAGON"},   // 4.1 小龙（黄，飞） EDF41_YERROWSMALLDRAGON
+    {0x93E200EBBF1A08A1ull,L"Medium Cannon: Sustained Attack"},   // 中型炮持续攻击
+    {0x9426C0D628E549E9ull,L"Close Shell"},   // 关闭甲壳
+    {0x951E475870FCDDB6ull,L"Red Drone"},   // 红色无人机（飞）
+    {0x95C202C5DC8C1B92ull,L"Phase 2: Horizontal Flame"},   // 二阶段水平火焰
+    {0x95CCDAF198A3588Full,L"Copy a preset code before importing."},   // 剪贴板里没有文字：先复制好友发来的方案码
+    {0x9681A51F9ECCBB8Bull,L" · Armor limit"},   //  · 护甲限制
+    {0x96EAA384DD859D31ull,L"Thermobaric Salvo"},   // 温压齐射
+    {0x970598929812EBB3ull,L"Ready up"},   // 确认就绪
+    {0x97112AD36902161Full,L"Mothership (EDF5)"},   // 母舰（EDF5，飞）
+    {0x971F3429DA4BB7CEull,L"Pick a unit on the map, on the right, or with keys 1-6. Click Deploy or press Enter."},   // 点击地图节点或右侧卡片选择编队（1-6 键），按 Enter / 点击确认出击
+    {0x97575FE648F049A8ull,L"Cannot read EDF6VehicleCrew.ini"},   // 读不到 EDF6VehicleCrew.ini
+    {0x976E8F877A481765ull,L"Rocket Truck 402 (NPC)"},   // 火箭车 402（NPC 型）
+    {0x97AE3BCA0AD418B0ull,L"Drill Tank"},   // 钻头战车
+    {0x97E7A05B0BFF2D98ull,L"Change mission ▶"},   // 去地图换关 ▶
+    {0x97F6DB6DB9780267ull,L"Main Cannon: Single Sweep"},   // 主炮单次扫射
+    {0x9897215B6B4CD892ull,L"Forward base"},   // 前线 FARP
+    {0x98D1CAC64DBC9C8Aull,L"No open sky for air support here"},   // 此处没有开放天空，航空支援无法进入
+    {0x98F0D7BE0D018BC6ull,L"Silver Man"},   // 银之人
+    {0x98F540C4E7A4746Dull,L"Stock colors (squad only)"},   // 原色（该单位没有乘员，只有小队）
+    {0x9901D7533C15E2FEull,L"Rescue helicopter airborne. Returning to the rear airfield."},   // 搜救直升机起飞返航：正在运回后方机场
+    {0x9955CEC70932CAA6ull,L"Nix G 612"},   // 机甲 Nix G 612
+    {0x995CC95DBC9117D3ull,L"Player Fighter"},   // 玩家战斗机
+    {0x99707C6E943C3CCFull,L"Helicopter Landing: Squad"},   // 直升机机降·小队
+    {0x9980F2E4006FD76Dull,L"Silver Beta"},   // 银色侵略生物β
+    {0x99A83EA581C22BB1ull,L"No new presets from teammates"},   // 暂无队友分享新方案
+    {0x99AABDD2C3B43738ull,L"Crawling: Roll Right"},   // 爬行：右翻滚
+    {0x99E60C2BF492FCEAull,L"Interceptor"},   // 截击机
+    {0x9AC28E4681A689EAull,L"Session ended before support arrived"},   // 联机会话中断，本机支援请求未完成
+    {0x9B12FDB922A95644ull,L"Roll Right (Giant Target)"},   // 右侧翻滚（巨型目标）
+    {0x9B26A753349FB9DCull,L"★ Make leader"},   // ★ 设为队长
+    {0x9B2F2FC6CB5922FCull,L"Turret Panel: Disable"},   // 停用炮台面板
+    {0x9B4E67443F8C597Aull,L"Heavy Mech 407"},   // 大型机甲 407
+    {0x9B5C5E2EDAC6BAF4ull,L"Vehicle assets or delivery unavailable"},   // 该车辆的资源或交付能力不可用
+    {0x9B83FEF705B9EC9Full,L"Join Room"},   // 加入房间
+    {0x9C0502A4DB533B1Aull,L"View map ▶"},   // 在地图查看 ▶
+    {0x9C31F7137E005CD4ull,L"Helicarrier (Parked)"},   // 空中航母·停放
+    {0x9C3F63CE99E932DCull,L"Support soldier setup failed"},   // 支援士兵配置失败
+    {0x9CAB281184B81679ull,L"[1] Ground forces (armor / infantry)"},   // [1] 地面部队（装甲 / 步兵）
+    {0x9CBC0F8A1E9FA71Cull,L"Kruul WWSS"},   // 库鲁鲁 WWSS
+    {0x9CCDF0477765E002ull,L"All Forces: Cannot Create or Join Room"},   // 全军出击：无法创建或加入联机房间
+    {0x9CD06BDD5E98E940ull,L"Rescue timed out during planning or synchronization"},   // 救援请求超时：部署规划或对象同步超时
+    {0x9CD94D93CDC1F697ull,L"Insufficient payload capacity"},   // 剩余载重不足
+    {0x9CFF286B0CB563DAull,L"C-130 Gunship·Hold"},   // C-130 炮艇机·守点
+    {0x9D2D59130FBE23A4ull,L"Warp In (Style 2)"},   // 跃迁再现（原版样式二）
+    {0x9D81F94D0095CDC8ull,L"Proteus 614 (NPC Flamer)"},   // 机甲 Proteus 614 火焰（NPC 型）
+    {0x9D9D8432B5001479ull,L"4.1 Hector HECTOR301GG"},   // 4.1 赫克托 HECTOR301GG
+    {0x9DAB1C32B50BA11Dull,L"4.1 Hector HECTOR301GC"},   // 4.1 赫克托 HECTOR301GC
+    {0x9DBC1A32B51A10EAull,L"4.1 Hector HECTOR301GL"},   // 4.1 赫克托 HECTOR301GL
+    {0x9DBC3CAFF2ECDB71ull,L"Fencer (Pile Driver)"},   // 剑兵（打桩）
+    {0x9DC727A554E165B2ull,L"X-Morph Bulldog Superheavy Tank"},   // X-Morph 超重型斗牛犬坦克
+    {0x9DCCA1A3866BD0DCull,L"Fire All Weapons"},   // 装备武器齐射
+    {0x9DEA36D6C246E007ull,L"Stepping Right Sweep"},   // 踏步右横扫
+    {0x9E08E25FCFE73966ull,L"Sea rescue is automatic when a player falls into the sea"},   // 海上救援只在玩家落海时自动呼叫
+    {0x9E13F59472D9A08Cull,L"Kruul LL"},   // 库鲁鲁 LL
+    {0x9E2502137975B4A2ull,L"Use #right:left weapon table rows: "},   // 左右手应为 #右手行号:左手行号（武器表行号）：
+    {0x9E2DA47F6C5783DAull,L"Knee Twin Beam Cannons / Ship Small Barrage"},   // 膝部双管光束炮 / 飞船小型齐射
+    {0x9E6E22AA42C1CA1Cull,L"EDF4.1 Mission Pack 2"},   // EDF4.1 任务包２
+    {0x9E7222AA42C5B2F3ull,L"EDF4.1 Mission Pack 1"},   // EDF4.1 任务包１
+    {0x9E766AB322DF46D3ull,L"Invalid order target or selection"},   // 命令目标或单位选择无效
+    {0x9E767B21E45BE3CAull,L"Golden Mother Monster"},   // 金色母体生物
+    {0x9E9B54B4C375DE8Dull,L"Invalid slot 2: "},   // 第 2 槽装不了：
+    {0x9ED40B1BA2D8A8CEull,L"Force Hatch Open"},   // 强制打开舱门
+    {0x9ED438E97B4C58CAull,L"2S6 Tunguska"},   // 2S6 通古斯卡防空车
+    {0x9F09AC89AC70A071ull,L"Wild Colonist 2"},   // 野生殖民者 2
+    {0x9F5C661FC3EB6C75ull,L"Support en route"},   // 支援已出发，正在沿路线入场
+    {0x9FAB6C198708E6AFull,L"Fencer·Heavy Cannon"},   // 剑兵·重炮
+    {0xA0940989F8F2EAF8ull,L"Mothership"},   // 母舰（飞）
+    {0xA0D39E0E568B1BADull,L"Rolling Combo 2 (Giant Target)"},   // 翻滚连击二（巨型目标）
+    {0xA17ACE5A6BBBAFF7ull,L"X-Morph AA Turret"},   // X-Morph 防空炮台
+    {0xA1927C1FF079BC49ull,L"Medium Cannon: Stop Attack"},   // 中型炮停止攻击
+    {0xA1AB09DFC240C627ull,L"Forward base / FARP (ground forces and helicopters)"},   // 前线集结地 / FARP（地面部队 + 直升机）
+    {0xA1C3A9D713448E7Bull,L"Default crew colors (%ls)"},   // 默认乘员颜色（%ls）
+    {0xA2313839F55F9E2Bull,L"Rescue helicopter en route to player in water"},   // 救援直升机已起飞，正在飞往落水的玩家
+    {0xA291BFF7D694B86Dull,L"Shock Volley (Giant Target)"},   // 电击齐射（巨型目标）
+    {0xA2A9C4D5ADAB74B6ull,L"Session ended before rescue completed"},   // 联机会话中断，救援请求未完成
+    {0xA2E565FB0A7A6A3Cull,L"Support deployment canceled"},   // 本机这次支援部署已取消
+    {0xA31F592A3F43A242ull,L"Support unavailable"},   // 支援不可用
+    {0xA3D03FB11F82F7E0ull,L"Ranger·Sniper"},   // 突击兵·狙击
+    {0xA3D3C179EB143614ull,L"Support timed out during planning or synchronization"},   // 本机支援请求超时：部署规划或对象同步超时
+    {0xA3D4D6D0F405423Cull,L"Stepping Left Sweep"},   // 踏步左横扫
+    {0xA3FFF2D2C21D90F3ull,L"All Forces: Weapon Limit Exceeded"},   // 全军出击：武器数量超出上限
+    {0xA43AEEF18234BD45ull,L"Mk 82 Bomb"},   // Mk 82 炸弹
+    {0xA4E2530B92877C46ull,L"Black Haze (Flying)"},   // 黑霾（飞）
+    {0xA5978F3B2CEFBA0Aull,L"Crossed Two-Hand Beam Sweep"},   // 双手交叉光束扫射
+    {0xA5DFB435760A67F0ull,L"X-Morph APC"},   // X-Morph 运兵车
+    {0xA60B255BE1A29F50ull,L"4.1 Vegalta VEHICLE406_BEGARUTA"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA
+    {0xA6347808C4DE9522ull,L"Cruise Missile"},   // 巡航导弹
+    {0xA6B89CAEBB0D75F0ull,L"Large Red Tadpole"},   // 大型蝌蚪（红，飞）
+    {0xA6F5D73BC4C24782ull,L"Start Roll"},   // 开始翻滚
+    {0xA7000DC8A5CBDBA8ull,L"Raise Bomb and Detonate"},   // 举弹自爆
+    {0xA7294D451C3B56BAull,L"BMPT Fire Support Vehicle"},   // BMPT 火力支援车
+    {0xA76E9CFD93686A6Aull,L"Attack"},   // 攻击机
+    {0xA773C8F07B63AE1Cull,L"Heavy Cosmonaut (Missile)"},   // 重装航天员（导弹）
+    {0xA78B05144EE6A3EAull,L"Open Hatch / Land"},   // 打开舱门／登陆
+    {0xA78BE8ECA73D0C7Full,L"Tadpole (EDF5/6)"},   // 蝌蚪（五六代，飞）
+    {0xA7B9D39498B0B034ull,L"Heavy Tank 404"},   // 大型坦克 404
+    {0xA840758091475D5Aull,L"Body Press"},   // 近身压击
+    {0xA88486B058CFF278ull,L"Left Shock"},   // 左侧电击
+    {0xA9945FC489BC5358ull,L"Invalid left arm: "},   // 左臂装不了：
+    {0xAA05D4E38927FCFEull,L"Sniper Cannon: Charge and Fire"},   // 狙击炮：蓄力与发射
+    {0xAA631D6145485A11ull,L"Unknown core: "},   // 未知的核心：
+    {0xAA98F8FDCE8B556Full,L"Host has not enabled online NPC commands. Check versions and wait for sync."},   // 开房者尚未启用联机 NPC 指挥，请确认版本并等待本关同步
+    {0xAB226ADF3C435254ull,L" · Password"},   //  · 有密码
+    {0xAB89EF734051BC9Aull,L"Blast Drone Carrier·Follow"},   // Helicarrier 空中航母（自爆无人机型）·跟随
+    {0xABAE75E7BC5409C5ull,L"[5] Gunship pilot (rear airfield)"},   // [5] 炮舰机 · 飞行员（后方机场）
+    {0xABD902134E4D5F9Cull,L"Cannot determine ground bounds for a support entry"},   // 无法测定本图的地面范围，无法规划支援入口
+    {0xABF1A0895B23306Cull,L"Fencer (Medium Cannon)"},   // 剑兵（中炮）
+    {0xAC0557CA624F04B4ull,L"Interceptor (Support)"},   // 截击机（支援呼叫）
+    {0xAC2CA0ADE72A60D4ull,L"First item must be a base request"},   // 第一项是底座请求
+    {0xAC34C06EA3D3CD00ull,L"Rescue deployment canceled"},   // 这次救援部署已取消
+    {0xAC39B377308A4E2Cull,L"UFO E605"},   // UFO E605（飞）
+    {0xAC54809F5C541699ull,L"All Forces: Left Room"},   // 全军出击：已退出联机房间
+    {0xAC56652D9CC5278Eull,L"Leave room"},   // 退出房间
+    {0xAC6911D0ED9EA791ull,L"Spiked Roll 1"},   // 刺弹翻滚一
+    {0xAC9B565513AF2705ull,L"Silver Beta (EDF6)"},   // 银色侵略生物β（EDF6）
+    {0xACD0D3063509C29Aull,L"Grape APC 401"},   // 装甲车 Grape 401
+    {0xACFC40F6B5DAAB71ull,L"Giant Ant"},   // 巨蚁
+    {0xAD091691FFB98ED0ull,L"Vegalta 504 (DLC High-Speed)"},   // 机甲 Begaruta 504（DLC 高速型）
+    {0xAD35284FE2B351B1ull,L"Online support needs verified soldier synchronization"},   // 联机支援需要已验证的兵员生成同步
+    {0xAE05FD536FB42346ull,L"Forward base repairs and resupply complete."},   // 前线 FARP 补给与维修完成！
+    {0xAE2A31D0EF1CAFCDull,L"Spiked Roll 2"},   // 刺弹翻滚二
+    {0xAE505FEDF6B8EC68ull,L"No entries to save"},   // 没有要保存的项
+    {0xAEEFE7FC3FB010DDull,L"Forward base: repairing and resupplying... %.0f%%"},   // 前线 FARP 维修与补给中... %.0f%%
+    {0xAF1376A097DA2259ull,L"Meteor Strike"},   // 陨石攻击
+    {0xAFAFDA533F69670Eull,L"Sent to teammates. Clipboard busy."},   // 已发给房间里的队友（剪贴板被占用，没复制成）
+    {0xAFC21A7CF8ACEAE0ull,L"Right Arm Smash"},   // 右臂重击
+    {0xB0154B576D7E3C5Bull,L"Small Dirt Mound"},   // 小型土巢
+    {0xB085E5FC4D606450ull,L"Brute 410 Medic·Follow"},   // Brute 410 救护型·跟随
+    {0xB0B610A6B7AD5DECull,L"/ Search missions or locations..."},   // / 搜索任务 / 地点...
+    {0xB0CEC3784D8A9CE3ull,L"Wild Colonist"},   // 野生殖民者
+    {0xB138E5F308FB493Dull,L"4.1 Great Dragon DRAGONBIG401"},   // 4.1 大龙（飞） DRAGONBIG401
+    {0xB14BE19200E4B06Eull,L"Faction relations (click to switch between ally and enemy)"},   // 自定义阵营关系（点击切换 同盟 / 敌对）
+    {0xB1C9AFEC4282093Cull,L"Right Foot Stomp"},   // 右脚踩踏
+    {0xB1CA39A3BC9C062Dull,L"Right Stomp"},   // 右脚践踏
+    {0xB1D73DAD6E752A5Aull,L"[F7] Call for rescue. A teammate can also pick you up, or you can reach the forward base."},   // [F7] 呼叫后方搜救直升机接回机场（也可由队友直升机接应或前往前线 FARP）
+    {0xB241EBDCE554C20Eull,L"Ship Buster Cannon"},   // 飞船巴斯特炮
+    {0xB310421C83751048ull,L"Parachute Drop: Platoon"},   // 运输机空降·大队
+    {0xB33AFC20C5028C6Dull,L"Support channel connected. Waiting for deployment handshake."},   // 支援自动握手尚未完成：联机通道已连接，但部署协议未就绪
+    {0xB34ADED04B06FAFCull,L"4.1 Queen Bee GIANTBEEQUEEN02"},   // 4.1 巨蜂女王（飞） GIANTBEEQUEEN02
+    {0xB3560E28AF831270ull,L"Outpost Base"},   // 前哨基地
+    {0xB413EB65464E16BDull,L"Ignore unknown units"},   // 忽略这些未知单位
+    {0xB47BB8D15BDEF959ull,L"Distress call received. Rescue helicopter en route!"},   // 收到飞行员求救：后方搜救直升机已起飞！
+    {0xB48BF66B80D60601ull,L"Fire Onboard Weapon"},   // 机载武器开火
+    {0xB4C7EC0AA1D1EA5Dull,L"Unfinished support deployment canceled"},   // 支援部署取消，已撤销未完成的部署
+    {0xB504D19939204362ull,L"EDF4.1 Main Story"},   // EDF4.1 本篇
+    {0xB5053AD790B3CF26ull,L"Rocket"},   // 火箭
+    {0xB562D93806E57AC2ull,L"Gunner"},   // 炮舰炮手
+    {0xB6636DE453888519ull,L"Host has enabled PvP"},   // 开房者已开启对战
+    {0xB66D39D791E57679ull,L"Fireball"},   // 火球
+    {0xB688F9AC86379A3Cull,L"Variant has unverified abilities"},   // 该变种仍有未验证的技能，暂不开放操控
+    {0xB6934B8A76EF2A0Dull,L"Infantry Squad"},   // 步兵小队
+    {0xB696249E0EF62E27ull,L"Left Chop"},   // 左手劈击
+    {0xB69EF858DA56AD98ull,L"Medium King Spider"},   // 国王（中型）
+    {0xB6BFED132A050BD5ull,L"Air support restricted in this mission or underground"},   // 本关限制外部航空支援，或处于地下环境
+    {0xB71444D79273D351ull,L"Flame"},   // 火焰
+    {0xB77F3766454CAED4ull,L"Invalid Fencer hand weapon (categories 200-205): "},   // 不是剑兵的手持武器（武器表 200-205 类）：
+    {0xB7C2B3EA440EF688ull,L"X-Morph Manticore Tank"},   // X-Morph 蝎狮坦克
+    {0xB7EB80F1ADEBECBCull,L"4.1 Green Dragon EDF41_DRAGONSMALL401"},   // 4.1 小龙（绿，飞） EDF41_DRAGONSMALL401
+    {0xB8989F6A52396E2Dull,L"C-130 Airlift·Platoon (12)"},   // C-130 运输机·大队（12人）
+    {0xB89BF3203ACA9BC6ull,L"Armed Pickup 610 (NPC Machine Gun)"},   // 武装皮卡 610 机枪（NPC 型）
+    {0xB8DE9DB91F9EF62Bull,L"4.1 Red Dragon EDF41_REDSMALLDRAGON"},   // 4.1 小龙（红，飞） EDF41_REDSMALLDRAGON
+    {0xB8E7ED6291271C2Full,L"Rolling Attack"},   // 滚动攻击
+    {0xB8EFA0510272A7F3ull,L"Teleporter"},   // 传送装置
+    {0xB8FD36E4B2E62E63ull,L"Invalid slot 4: "},   // 第 4 槽装不了：
+    {0xB91C9D9B9C5EB292ull,L"Large Android (Scattergun)"},   // 大型机械生命体（散射）
+    {0xB927956246E33F89ull,L"Deployment canceled. Player-occupied vehicles and crews retained."},   // 部署已取消，保留玩家已经登乘的车辆及其机组
+    {0xB94FBE9173897AE2ull,L"Mission Vehicle Support Crews"},   // 任务载具的支援乘员
+    {0xB96287CA29F64893ull,L"The room's mission pack is \"%ls\", but the host's All Forces does not publish a mission pack ID (older version), so the two mission lists cannot be confirmed identical.\n\nPlease both update to the same version of All Forces."},   // 房间的任务包是「%ls」，但开房者的全军出击没有发布任务包身份（旧版本），无法确认两边的关卡列表一致。\n\n请双方更新...
+    {0xB9D7A83C8B06C3F7ull,L"Spawn refused. Check range, assets and versions."},   // 开房者或成员拒绝生成（测试场、资源加载或版本不一致：旧版本只认敌人行）
+    {0xB9FB19AFCE5BE14Bull,L"Apocalypse Tank"},   // 天启坦克
+    {0xBA60AD28D8751CB3ull,L"Control or recovery failed. Check unit status."},   // 单位操控或恢复失败，请查看当前状态
+    {0xBA63F371F1727BFFull,L"EDF6Coop interface incomplete or incompatible."},   // EDF6Coop 联机扩展接口不兼容或不完整。
+    {0xBAD70EFADEA11580ull,L"Run"},   // 奔跑
+    {0xBAF5025B27F07315ull,L"Light Truck·Empty delivery"},   // 民用轻卡·空车交付
+    {0xBB59B83544079793ull,L"Stepping Double Chop"},   // 踏步双劈
+    {0xBBA3FF7787D5FEBEull,L"Crewed Truck (Passengers)"},   // 民用轻卡·有人（乘客）
+    {0xBBC2E9B9572775ECull,L"Blast Drone Carrier (Support)"},   // 自爆无人机母舰（支援呼叫）
+    {0xBBF946D90C1A0970ull,L"All players ready. Submarine carrier surfacing."},   // 全员已确认，潜水母舰正在上浮
+    {0xBBFC7D38F839953Dull,L"Ready (click to cancel)"},   // 已就绪（点击取消）
+    {0xBC1F8FDDBF572D64ull,L"This room runs a newer All Forces (room protocol %lld); this copy uses room protocol %lld.\n\nOnline play requires everyone in the room to run the same version of All Forces, so older versions cannot join. Update this copy of All Forces to the host's version, then join again."},   // 这个房间是新版本的全军出击（房间协议 %lld），本机是房间协议 %lld。\n\n联机要求房间内所有人使用同一版本的全...
+    {0xBC2A36DD3F03F624ull,L"Kraken GS"},   // 海怪克拉肯 GS（飞）
+    {0xBC45A11CF48E2211ull,L"Unit's own crew (%ls)"},   // 该单位自己的兵员（%ls）
+    {0xBC6E8F9934E9111Full,L"No open sky for the transport helicopter"},   // 此处没有开放天空，运输直升机无法进入
+    {0xBC7BBB5E59217DA3ull,L"Turret Panel: Deploy"},   // 展开炮台面板
+    {0xBCD9BC17FC492BA0ull,L"Multirole Fighter"},   // 多用途机
+    {0xBD1892C9C154BCCCull,L"Dreadnought"},   // 无畏舰
+    {0xBD22DF3CCF4DBF1Bull,L"Toggle Beam Attack"},   // 切换束流攻击
+    {0xBD501465F1D133B9ull,L"Ground Strike / Glide / Throw"},   // 地面攻击／滑翔飞扑／投掷
+    {0xBDA7E7FF8E03325Cull,L"Scene changed. Control ended."},   // 场景已切换，操控已结束
+    {0xBDD3F191519A3B95ull,L"Switch tab"},   // 切换工作台
+    {0xBE0EDD3E373FCE6Aull,L"Dreadnought Turret (Medium)"},   // 无畏舰副炮炮台·中型
+    {0xBE32DF1716D0DB25ull,L"Tank accepts AP / HE / GLM. Invalid: "},   // 坦克可挂：AP / HE / GLM，不能挂：
+    {0xBE5D64AA2CEA81EEull,L"Invalid support entry position"},   // 支援入口坐标无效
+    {0xBEB16731F95BBFD0ull,L"Multirole Fighter (Parked)"},   // 多用途战斗机·停放
+    {0xBF91F26CC37A9308ull,L"King Spider (EDF6)"},   // 国王（EDF6）
+    {0xBFE7E74A78950307ull,L"Fencers have no backpack weapon: "},   // 剑兵没有背包武器：
+    {0xBFFFB8A98EE258CBull,L"Wing Diver (Thunder Bow)"},   // 飞翼潜行兵（雷弓）
+    {0xC03A8C6F9A9E7F76ull,L"Choose unit (%d / %d ready)"},   // 选择出击编队（已就绪 %d / %d）
+    {0xC04549350F25D905ull,L"Co-op is active. The host can enable PvP here, assign factions and roles (soldier, commander or unit), and set which factions are allies."},   // 当前为合作模式。开房者可在此直接开启对战并配置阵营、身份（士兵/指挥官/操控单位）与自定义阵营关系矩阵，无需跳出原版弹窗...
+    {0xC09721CDAFDD84B7ull,L"HE Shell"},   // HE 榴弹
+    {0xC0C3F794FB292A03ull,L"Step and Chop Left"},   // 踏步左劈
+    {0xC0E298A58FD58F39ull,L"X-Morph Tortuga Shield Vehicle"},   // X-Morph 托尔图加移动护盾战车
+    {0xC13146C99E5E15D7ull,L"Aircraft accepts AAM_S / AAM_M / AAM_L / AGM / AGM_L / MK82 / RKT. Invalid: "},   // 飞机可挂：AAM_S / AAM_M / AAM_L / AGM / AGM_L / MK82 / RKT，不能挂：
+    {0xC13414AD3DAA1361ull,L"Large Teleportation Anchor"},   // 传送锚塔（大）
+    {0xC135464B7DFE5F68ull,L"Drill transport arrived. Infantry defending. Tank returning."},   // 钻地运兵车已抵达：步兵下车守点，钻地坦克返回入口
+    {0xC140F02D2B7CF2C3ull,L"Repair Vehicle"},   // 维修车
+    {0xC1855E48E57058A3ull,L"Extra-Large Teleportation Anchor"},   // 传送锚塔（超大）
+    {0xC1A1E87615FE1BE9ull,L"DN Bomber"},   // DN 轰炸机
+    {0xC1B47DFE222E9E12ull,L"Aggressor Alpha (Acid)"},   // 侵略生物α（酸）
+    {0xC1E3E4233E13B4CAull,L"Eros 506 (Follow)"},   // 直升机 Eros 506（支援呼叫·跟随）
+    {0xC29F49264EBB2A4Eull,L"Spiked Roll 2 (Giant Target)"},   // 刺弹翻滚二（巨型目标）
+    {0xC2C19172BA6D8615ull,L"Wing Diver·Laser"},   // 飞翼潜行兵·激光
+    {0xC30ED3ED6CE0FA8Eull,L"Support request unavailable"},   // 支援请求不可用
+    {0xC315EB44070CF9C5ull,L"Deploy [Enter]"},   // 确认出击 [Enter]
+    {0xC34D44C65ECBEB44ull,L"Horizontal Flame"},   // 水平火焰
+    {0xC3A8B4536C5B98A0ull,L"Ranger·Rocket"},   // 突击兵·火箭
+    {0xC4111055BCB32793ull,L"Nix 612 (NPC)"},   // 机甲 Nix 612（NPC 型）
+    {0xC418C7E92C015835ull,L"Structure or attached part has no independent controls"},   // 该目标是建筑或依附部件，没有独立角色控制
+    {0xC42AE3D54B7069D5ull,L"Reverse Horizontal Flame"},   // 反向水平火焰
+    {0xC4358B4E75797A30ull,L": local data missing"},   // ：本机没有装
+    {0xC4393F80D98CD05Eull,L"No clear flight path from map edge to target"},   // 从地图边缘到目标没有净空的空中航线
+    {0xC47EA1C81F7EB9FEull,L"Air Superiority Fighter (Support)"},   // 制空战斗机（支援呼叫）
+    {0xC48EBFFB9F89836Bull,L"Ground"},   // 地面
+    {0xC508F9FE9EE18FCFull,L"Brute 410·Hold"},   // Brute 410·守点
+    {0xC513C2536D8F8F47ull,L"Ranger·Flamer"},   // 突击兵·火焰
+    {0xC55F8F645BBB3F9Bull,L"Backpack does not match class: "},   // 背包武器与兵种不符：
+    {0xC56402F99F454EDAull,L"Aim Weapon"},   // 举枪瞄准
+    {0xC56C869756366D8Eull,L"Medium Cannon: Deploy"},   // 展开中型炮
+    {0xC5AFBD9C7765AC9Eull,L"Waiting for host to confirm the previous order"},   // 上一条指挥请求仍在等待开房者结果
+    {0xC5BC4FF6AA0D94FFull,L"Rocket Salvo"},   // 火箭齐射
+    {0xC66AEEFBA11E6CDCull,L"Map"},   // 地图
+    {0xC697AACCA0A32B78ull,L"Palm Strike"},   // 掌击
+    {0xC701A151B75BA570ull,L"Generator exited with code %lu"},   // 生成器异常退出（退出码 %lu）
+    {0xC707F074DBA624A6ull,L"Brute 410 Lift·Light truck"},   // Brute 410 吊运型·民用轻卡
+    {0xC712D1EA19305D7Aull,L"Foot Stomp"},   // 足部践踏
+    {0xC766A28F0C098640ull,L"Support stopped after an error. Restart the game."},   // 本进程因支援异常已停止生成，请重启游戏
+    {0xC7855A741934EC6Dull,L"Presets"},   // 方案管理
+    {0xC79FFCCA70865F11ull,L"Gun %u: Fire"},   // 炮位 %u：独立开火
+    {0xC83C124BDA80867Eull,L"Ranger·Shotgun"},   // 突击兵·霰弹
+    {0xC8B03D982E5CDEE1ull,L"Motorbike 503 (Bonus)"},   // 摩托 503（特典）
+    {0xC8E336489B709B30ull,L"Cannot confirm target identity in this scene"},   // 无法确认目标的当前场景身份
+    {0xC8EBEC0FCF7C4C9Dull,L"Use base,body,right arm,left arm,right shoulder,left shoulder,core (- = empty)"},   // 机甲写成 底座请求,机体,右臂,左臂,右肩,左肩,核心（7 项，空槽写 -）
+    {0xC9320A4A1FAC78A7ull,L"Colonist"},   // 青蛙兵
+    {0xC947E1FE2F441A84ull,L"MSN-04 Sazabi"},   // 沙扎比 MSN-04
+    {0xC9790E3BBC842C20ull,L"Host declined rescue: conditions or resources unavailable"},   // 开房者拒绝了救援请求：环境、资源或当前部署条件不满足
+    {0xCA0BD4D8AB488A20ull,L"Route blocked. Crew proceeding on foot."},   // 支援车辆无法继续前进：乘员就地下车步行前往
+    {0xCA9991389D0A6FD8ull,L"Choose unit"},   // 选择出击编队
+    {0xCAADB0BB2CA833ECull,L"Fencer (Shotgun)"},   // 剑兵（霰弹）
+    {0xCACD1300CE6DB98Aull,L"Transport helicopter inbound. Vehicle will drop over target."},   // 运输直升机已入场，将在目标上空投下载具
+    {0xCAD6B499BE3B9DBAull,L"Previous support route still being checked"},   // 上一项支援仍在核实入场路线
+    {0xCADD283A139C3B39ull,L"Unknown class: "},   // 未知兵种：
+    {0xCB702284C201F74Cull,L"EDF6Coop declined the preset. Copy available on clipboard."},   // EDF6Coop 没收下分享（剪贴板里有）
+    {0xCB8F9060B44FFF13ull,L"Vehicles withdrawing to their entry point"},   // 支援车辆撤离中：返回入场点后离开战场
+    {0xCC6757371585B493ull,L"Crawling: Roll Left"},   // 爬行：左翻滚
+    {0xCC88E8A5DCFE1D75ull,L"Unbind"},   // 取消绑定
+    {0xCCD6AF6A3F739A96ull,L"Hydra 70 Rocket Pod"},   // Hydra 70 火箭巢
+    {0xCD05B176A762E293ull,L"Arm Cannon Volley"},   // 臂炮齐射
+    {0xCD5BD04D69204A0Cull,L"%d selected"},   // %d 人已选
+    {0xCDF5CB9BDBB985AFull,L"Combined Arms: Battle on the Plains — Deployment"},   // 空地联合：平原激战 — 开局战术部署小地图
+    {0xCE1E804AF3954216ull,L"Large Android (Machine Gun)"},   // 大型机械生命体（机枪）
+    {0xCE387A68662960E3ull,L"Rescue helicopter has landed. Board it to return to the rear airfield."},   // 搜救直升机已降落，请登机返回后方机场！
+    {0xCEA494140A7BF924ull,L"Landing Craft"},   // 运兵艇（飞）
+    {0xCEF5636FA86713CBull,L"Eros 506·Sortie"},   // Eros 506·出击
+    {0xCF3A775F8F4D22E1ull,L"EDF4.1 Mothership Combat Part"},   // EDF4.1 母舰战斗部件
+    {0xCFFDA0D8DF99C7BEull,L"Brute 410 (Hold)"},   // 直升机 Brute 410（支援呼叫·守点）
+    {0xD069F789A48D7BA4ull,L"Release Hatch Override"},   // 解除强制打开舱门
+    {0xD078EFF02AE3C6EEull,L"Transform into Robot"},   // 变形为机器人
+    {0xD082FA5939482A22ull,L"Crewed APC (Passengers)"},   // 装甲运兵车·有人（乘客）
+    {0xD0996AEA28FE11E2ull,L"Erginus"},   // 艾尔基努斯
+    {0xD0CAFE8A41D65B9Aull,L"Air Raider"},   // 空袭兵
+    {0xD17A40D96F436A1Bull,L"X-Morph AA Tank"},   // X-Morph 防空坦克
+    {0xD19E67129435E102ull,L"4.1 Tank VEHICLE301_TANK_EDF2PV2"},   // 4.1 坦克 VEHICLE301_TANK_EDF2PV2
+    {0xD200BA6358F4FA72ull,L"4.1 DLC Green Dragon DRAGONSMALL401_HS"},   // 4.1 DLC 小龙（绿，飞） DRAGONSMALL401_HS
+    {0xD21DA0CB5D59AA8Dull,L"Support took losses. Survivors continuing mission."},   // 支援途中遭受损失，存活单位继续执行任务
+    {0xD2258F5DBADB08D4ull,L"Synchronizing spawn request"},   // 正在同步生成请求
+    {0xD2D7298D5D76DF87ull,L"Eros 506·Follow"},   // Eros 506·跟随
+    {0xD315623ECCA61C97ull,L"Main Cannon: Retract"},   // 收起主炮
+    {0xD38C15EF8607EFB1ull,L"Shake Captured Target"},   // 捕获后的咬甩
+    {0xD3CF967DFEE29B8Dull,L"4.1 Giant Ant GIANTANT04SB"},   // 4.1 巨蚁 GIANTANT04SB
+    {0xD43F7DDC54004051ull,L"Hold Hatch Open and Deploy"},   // 保持开舱投送
+    {0xD5269066A660637Bull,L"%d %ls: %ls"},   // %d %ls：%ls
+    {0xD5B495DCEAC77152ull,L"4.1 Hector HECTOR401CG"},   // 4.1 赫克托 HECTOR401CG
+    {0xD5C22DDCEAD2FDF6ull,L"4.1 Hector HECTOR401CC"},   // 4.1 赫克托 HECTOR401CC
+    {0xD5EF3E71C6BF5396ull,L"Weapon exceeds base level: "},   // 武器等级高于底座请求：
+    {0xD5F88DDCEB013086ull,L"4.1 Hector HECTOR401CS"},   // 4.1 赫克托 HECTOR401CS
+    {0xD607381F50132277ull,L"Aranea"},   // 厄拉尼亚
+    {0xD64017C9F6B577D2ull,L"Head Beam"},   // 头部光束
+    {0xD66B4A3FC5159EB1ull,L" · Weapon limit"},   //  · 武器限制
+    {0xD728BDCDA394AD20ull,L"Request declined: deployment busy, rate limit or mission quota reached"},   // 支援请求未受理：已有部署、调用过快或本关支援额度已满
+    {0xD72CE7D828663D33ull,L"Shoulder Missiles / Ship Medium Barrage"},   // 肩部导弹 / 飞船中型齐射
+    {0xD72DB820CD873DAFull,L"The room's \"%ls\" mission pack differs from this copy (host %hs / %d missions, you %hs / %d missions): the same mission number would be a different mission on each side.\n\nPlease both use the same version of All Forces and rerun the installer."},   // 房间的「%ls」任务包与本机的版本不同（开房者 %hs / %d 关，本机 %hs / %d 关）：同一个关号在两边会是...
+    {0xD7940D5788BA96D6ull,L"4.1 Hector HECTOR401SS"},   // 4.1 赫克托 HECTOR401SS
+    {0xD7ABED065D5C79D4ull,L"First tank item must be HE or AP"},   // 坦克的第一项是主炮 HE 或 AP
+    {0xD7BCD55788DD3CC2ull,L"4.1 Hector HECTOR401SG"},   // 4.1 赫克托 HECTOR401SG
+    {0xD7CA6D5788E8C966ull,L"4.1 Hector HECTOR401SC"},   // 4.1 赫克托 HECTOR401SC
+    {0xD871FC265C086167ull,L"Invalid right shoulder: "},   // 右肩装不了：
+    {0xD875304A74748A9Cull,L"Leg %u Gun %u: Aim and Fire"},   // 腿 %u 炮位 %u：准星射击
+    {0xD882C6CEE52AAEFAull,L"EMC 510"},   // EMC 510
+    {0xD8C8E086977ED99Dull,L"Core exceeds base level: "},   // 核心等级高于底座请求：
+    {0xD90F37FD352D42D6ull,L"Elite Cyclops"},   // 独眼巨人（高阶）
+    {0xD910B8290B10A2DBull,L"Standing: Dive"},   // 站立：俯冲
+    {0xD94A81AAEE742763ull,L"Support squad"},   // 支援小队编成
+    {0xD94AF8860EEAF59Dull,L"Low Breath"},   // 下方吐息
+    {0xD94B60499AA7E47Bull,L"Medium Cannon: Single Charged Shot"},   // 中型炮单次蓄力发射
+    {0xD9B12E18A9EB8590ull,L"All 8 mounts in use"},   // 挂架已满 (上限 8)
+    {0xDA1C6BE862C0AE37ull,L"Only Fencers can choose left/right weapons: "},   // 只有剑兵能指定左右手武器：
+    {0xDA23BEB71F95B816ull,L"Unknown vehicle weapon: "},   // 未知的载具武器：
+    {0xDA30B7914296F173ull,L"Ballistic Missile"},   // 弹道导弹
+    {0xDA45CED112F4E7C5ull,L"[2] Helicopters (forward base)"},   // [2] 直升机分队（前线 FARP）
+    {0xDABCFEA73B341148ull,L"First item must be a base mech request"},   // 机甲的第一项是底座请求
+    {0xDAE638231A32EF42ull,L"Air Superiority Fighter (Parked)"},   // 制空战斗机·停放
+    {0xDB1FCD00685896B2ull,L"Heavy Cosmonaut (Laser)"},   // 重装航天员（激光）
+    {0xDB611E7E952D6EDDull,L"Rear airfield repairs and rearming complete."},   // 后方机场装填与维修完成！
+    {0xDB6378633A0258F9ull,L"Patriot Missile Battery"},   // 爱国者防空导弹
+    {0xDB69A0344C703CFCull,L"Long Tackle"},   // 长距离冲撞
+    {0xDB6E50F8D37D6D05ull,L"Matching EDF6Coop version missing or outdated."},   // 未安装匹配版本的 EDF6Coop，或当前版本过旧。
+    {0xDBA8250CBFDF845Bull,L"This mission"},   // 本关专属
+    {0xDC13CE03E81EC1ACull,L"Medium Flying Aggressor"},   // 中型飞天型侵略生物（飞）
+    {0xDC4D4624A38C5B88ull,L"Unknown mech weapon: "},   // 未知的机甲武器：
+    {0xDC7DAFE8DC25CF9Full,L"Co-op mode"},   // 合作模式（未开启对战）
+    {0xDC9A5D40BC40BB47ull,L"Updating model…"},   // 配置已改 · 后台生成模型中
+    {0xDC9E83B835E5EBEDull,L"The saves are still the vanilla set (left over from a vanilla launch) and could not be switched back to the MOD saves; see EDF6VehicleCrew.log.\n\nTo keep the MOD game from running on vanilla saves (this run's progress would be saved to the wrong set), the game will not start this time.\nClose any open \"vanilla launch\" window, or run the installer and choose 1 (Install / Update) to switch the saves back, then start the game."},   // 存档还在原版那套（原版启动留下的），没能换回 MOD 存档，详见 EDF6VehicleCrew.log。\n\n为了不...
+    {0xDCBBB379CD61B497ull,L"%hs=%d in EDF6VehicleCrew.ini is a mission pack ID written by an old installer (it is now fixed at %d).\n\nMission packs of the new All Forces must be regenerated by the new installer (IDs, mission lists and pack identities have changed). Until you rerun it, the EDF5 / Test Range / EDF4.1 packs show as \"not purchased\".\n\nPlease quit the game and run the new All Forces installer, choosing \"Install\"."},   // EDF6VehicleCrew.ini 里的 %hs=%d 是旧版安装器写的任务包编号（现在固定为 %d）。\n\n新版...
+    {0xDCC620AE4A52C292ull,L"4.1 Earth Eater UFOMOTHER401"},   // 4.1 地球吞噬者（飞） UFOMOTHER401
+    {0xDD87E71837030296ull,L"Rolling Combo 2"},   // 翻滚连击二
+    {0xDDB78740243C400Bull,L"Guided Rockets"},   // 精确制导火箭
+    {0xDE0672F45B4166FAull,L"4.1 Giant Spider NEPHILA02L"},   // 4.1 巨型蜘蛛 NEPHILA02L
+    {0xDE7E27A374CDA2C0ull,L"Copy / Paste code"},   // 复制 / 粘贴房间码
+    {0xDE966284B628DCC4ull,L"Mech Truck 607 (NPC)"},   // 机器人卡车 607（NPC 型）
+    {0xDEA3B8AD9B465421ull,L"Tail Sweep"},   // 甩尾
+    {0xDEE3A79B083CD269ull,L"Crawling: Slide"},   // 爬行：滑铲
+    {0xDF49071838810AD2ull,L"Rolling Combo 1"},   // 翻滚连击一
+    {0xDF59BFA52062F289ull,L"Kruul NS"},   // 库鲁鲁 NS
+    {0xDF7C430676570A8Eull,L"Shoot Web"},   // 吐丝
+    {0xDFB581A520B0E7DCull,L"Kruul NN"},   // 库鲁鲁 NN
+    {0xDFF2ABF35E324EF9ull,L"Simultaneous Impact"},   // 同时弹着射击
+    {0xE007AE9168C599FFull,L"All Forces: Update EDF6Coop"},   // 全军出击：请升级 EDF6Coop
+    {0xE051A26E1F6521F0ull,L"Plasma Cannon: Charge and Fire"},   // 等离子炮：蓄力与发射
+    {0xE0810BB7BAC92599ull,L"Main Cannon: Sustained Attack"},   // 主炮持续攻击
+    {0xE097152D821EA2A2ull,L"Golden Mother Monster (EDF6)"},   // 金色母体生物（EDF6）
+    {0xE0A420B8034170A4ull,L"Menu cannot edit UTF-16 INI files"},   // ini 是 UTF-16 编码，菜单不改写它
+    {0xE0CAFAA97C8C753Dull,L"(Unknown Mission Pack)"},   // （未知任务包）
+    {0xE16206708A5AFD27ull,L"Multiplayer Room"},   // 联机作战房间
+    {0xE17EA19BBA2E1416ull,L"Planning support entry and route"},   // 正在安排支援入口及路线
+    {0xE19802F219A4E140ull,L"Colonist (Shotgun)"},   // 异星殖民者（霰弹）
+    {0xE208E2360AF0628Aull,L"Fencer·Medium Cannon"},   // 剑兵·中炮
+    {0xE210B20C6C9B8750ull,L"Large Drone"},   // 大型无人机（飞）
+    {0xE24D8C13935314E1ull,L"Brute 410 Transport·Platoon (12)"},   // Brute 410 运输型·大队（12人）
+    {0xE27DD676DB9670D7ull,L"Wing Diver (Laser)"},   // 飞翼潜行兵（激光）
+    {0xE2B03BFE2DCBD985ull,L"Unit disabled in EDF6VehicleCrew.ini (SupportDisabled)"},   // 该支援单位已在配置中停用（EDF6VehicleCrew.ini SupportDisabled）
+    {0xE38857EC3106CA17ull,L"The Ring"},   // 圆环（飞）
+    {0xE4045E69BB68B636ull,L"Mission restricts external air support or this vehicle"},   // 本关限制外部航空支援或该车辆
+    {0xE4952DBDBF78D05Bull,L"The room's mission pack is \"%ls\" (content ID %lld), which is not installed on this machine.\n\nPlease run the All Forces installer (EDF4.1 packs need EDF4.1 or the EDF4.1 asset pack installed)."},   // 房间的任务包是「%ls」（内容编号 %lld），本机没有安装它。\n\n请运行全军出击安装器（EDF4.1 的任务包需要...
+    {0xE532C95C7FC7C908ull,L"Eros No. 6 Helicopter"},   // 直升机 Eros No.6
+    {0xE54BCD9057E169F4ull,L"4.1 Shield Bearer ALIENTRAILER401_L"},   // 4.1 护盾运载者 ALIENTRAILER401_L
+    {0xE5668EF4DABB54EEull,L"4.1 Giant Nest ANTHILL301LARGEMP02"},   // 4.1 巨型巢穴 ANTHILL301LARGEMP02
+    {0xE58754B5D1AC5331ull,L"Submarine carrier needs confirmed water, loaded assets and an open berth"},   // 潜水母舰需要已核实水域、已预载资源及空余舰位
+    {0xE5902F9DD7816F99ull,L"Cyclops"},   // 独眼巨人
+    {0xE5AE24E3D64DAFFBull,L"Right Shock"},   // 右侧电击
+    {0xE5AE5F43708EA7A5ull,L"Wing Diver·Sniper"},   // 飞翼潜行兵·狙击
+    {0xE6A1A3B683CE7575ull,L"Medium Alpha"},   // 中型侵略生物α
+    {0xE6ABD3B683D71B8Aull,L"Medium Beta"},   // 中型侵略生物β
+    {0xE6DF3EBE7B7290B7ull,L"Cosmonaut (Laser)"},   // 异星航天员（激光）
+    {0xE7689D4980B4E23Eull,L"[3] Fighters (rear airfield)"},   // [3] 战斗机中队（后方机场）
+    {0xE785F13D396F33FEull,L"4.1 Transport Formation TRANSPORTER401_FORMATION"},   // 4.1 运输船编队（飞） TRANSPORTER401_FORMATION
+    {0xE7C547E36DB4FB6Eull,L"Protector XL"},   // 防护者 XL
+    {0xE88C3E361BF8BBBFull,L"Proteus 614 (NPC Laser)"},   // 机甲 Proteus 614 激光（NPC 型）
+    {0xE8AF3E58FDF060C8ull,L"All players ready. Crews boarding."},   // 全员已确认，真实机组正在登车
+    {0xE8EB5B78BB607336ull,L"Launch Bay %d: Summon Mission-Configured Enemies"},   // 发进舱 %d：召唤任务配置的敌人
+    {0xE8F92B2AD18723BFull,L"Unit disabled in SupportDisabled (installer menu 7)"},   // 该支援单位已在配置中停用（EDF6VehicleCrew.ini SupportDisabled / 安装器菜单 7）
+    {0xE900DE9E77792BACull,L"Fly Right"},   // 向右飞步
+    {0xEA4ED4AC7E26196Eull,L"Armored Kraken BB"},   // 装甲克拉肯 BB（飞）
+    {0xEA75B6E7790A434Dull,L"Local player character required"},   // 需要当前本地玩家角色
+    {0xEAAC6AA5370115F9ull,L"Barga Cannon 605"},   // 巴尔加炮 605
+    {0xEAD4C419C561E46Cull,L"Hand Beam"},   // 手部光束
+    {0xEAD9F3F829359180ull,L"4.1 UFO UFO401"},   // 4.1 UFO（飞） UFO401
+    {0xEB602E7939D5DCB1ull,L"Support channel waiting for player or connection sync"},   // 支援联机通道未就绪：当前参与者或认证直连尚未同步
+    {0xEB9F2C6CB2F2A694ull,L"No safe approach within 100-500 m or at the map edge"},   // 找不到与目的地连通的支援入口（周围 100-500 米及场地边缘无安全入场通道）
+    {0xEBA7EA6C0A05A5BAull,L"Wing Diver (Lance)"},   // 飞翼潜行兵（长矛）
+    {0xEBD54811149FC8ACull,L"%ls%ls=%ls is invalid. Using %ls"},   // %ls%ls=%ls 无效，改用 %ls
+    {0xECBF6D482809A751ull,L"Vegalta 504 FW"},   // 机甲 Begaruta 504（FW）
+    {0xED9C5A096818B27Aull,L"Support dispatched"},   // 支援已出动
+    {0xEDAEB4B4DBE3D885ull,L"Grenadier"},   // 掷弹兵
+    {0xEDD43B022065EC8Cull,L"/ Search weapons..."},   // / 搜索武器...
+    {0xEE0F6AAE12EA2D71ull,L"Rescue helicopter, crew or seat allocation failed"},   // 救援直升机、真实机组或席位分配失败
+    {0xEE100B9AA46CC9F4ull,L"4.1 Tank VEHICLE301_TANK_DC55"},   // 4.1 坦克 VEHICLE301_TANK_DC55
+    {0xEE680FDC2259B908ull,L"Missing value"},   // 没有值
+    {0xEEA4D1D4E839D646ull,L"Fire Main Gun"},   // 主炮射击
+    {0xEEB54DCA4E94092Dull,L"Rescue helicopter called. Hold position for pickup."},   // 已呼叫后方搜救直升机，请原地等待接应！
+    {0xEF08498E9653C84Cull,L"EDF6VehicleCrew Test Range"},   // EDF6VehicleCrew 测试场
+    {0xEF3596F954496CEFull,L"Take Off"},   // 起飞
+    {0xEF3DD8156D5FC1AAull,L"Tank·Empty delivery"},   // 坦克·空车交付
+    {0xEF65F5CC2BB27170ull,L"The room's mission pack is \"%ls\". It is installed here, but the load hook that converts mission numbers for the pack's save is not installed (log: CALLS ownership), so this mission pack cannot be used.\n\nPlease send the log to the author."},   // 房间的任务包是「%ls」。本机装了它，但给任务包存档换算关号的读档钩子没有装上（日志 CALLS ownership），...
+    {0xF05AF56496ED68FCull,L"Aggressor Alpha 04"},   // 侵略生物α 04
+    {0xF0C956F97762F2CDull,L"GUNS means guns only. Remove other stores."},   // GUNS 表示只带机炮，不能再写挂载
+    {0xF0E054EA960C845Bull,L"Elite Naker"},   // 高阶涅加
+    {0xF11A0CC95E9FD94Eull,L"X-Morph Ravager Missile Launcher"},   // X-Morph 破坏者移动导弹发射器
+    {0xF12B0D7E1B053A55ull,L"Ranger (Flamer)"},   // 突击兵（火焰）
+    {0xF1460B7EEF00295Aull,L" (%ls)"},   // （%ls）
+    {0xF160ACCC90529137ull,L"Fencer·Pile Driver"},   // 剑兵·打桩
+    {0xF1954E7BA67AE86Cull,L"Kruul LLLL"},   // 库鲁鲁 LLLL
+    {0xF1CF0424F49926C4ull,L"4.1 Vegalta VEHICLE406_BEGARUTA_GREEN"},   // 4.1 步行机 Begaruta VEHICLE406_BEGARUTA_GREEN
+    {0xF1DC2F32B3FAC6CAull,L"Armored Colonist (Shotgun)"},   // 装甲殖民者（霰弹）
+    {0xF21076F4F7FA5351ull,L"Unknown support unit"},   // 没有这个支援单位
+    {0xF229791F92A923AFull,L"Katyusha Rocket Launcher"},   // 喀秋莎火箭炮车
+    {0xF2517065ACCDBDF7ull,L"Support unit limit reached"},   // 支援单位过多
+    {0xF26CCDDCE3694972ull,L"Drill transport missing. Rerun the installer for underground infantry support."},   // 钻地运兵车资源未安装：地下的步兵支援由钻地坦克运送，请用安装器重新安装
+    {0xF27EB469707BD02Bull,L"Legacy Mech 608"},   // 旧型机甲 608
+    {0xF284B9E6AD5BD618ull,L"Secondary Attack"},   // 副攻击
+    {0xF299B2B41CBCA2EEull,L"4.1 Ant Nest ANTHILL301UG"},   // 4.1 蚁巢 ANTHILL301UG
+    {0xF33FE30A07072216ull,L"Aircraft leaving the combat zone"},   // 支援飞机撤离中：飞离战场
+    {0xF41B75476E015EBBull,L"Large Android"},   // 大型机械生命体
+    {0xF43770C176FEB707ull,L"C-130 Gunship·Sortie"},   // C-130 炮艇机·出击
+    {0xF460CADEC3517F9Full,L"Attack Jet"},   // 对地攻击机
+    {0xF470CF05B2B836F8ull,L"Paste a room invite code (AF42-...), direct code (AFD42-...) or Steam invite link to join in one step, without leaving the loadout. Version, mission pack and terrain destruction data are verified automatically before you enter."},   // 无需退出整备，直接粘贴房间邀请码（AF42-...）、直连码（AFD42-...）或 Steam 邀请链接即可一键进房。...
+    {0xF4A7BB6C66FC38A7ull,L"Left Arm Smash"},   // 左臂重击
+    {0xF4BADB0C7458648Dull,L"EDF5 Mission Pack 1"},   // EDF5 任务包１
+    {0xF4C4DB0C7460B912ull,L"EDF5 Mission Pack 2"},   // EDF5 任务包２
+    {0xF4D0723CEA0F3F2Aull,L"Support assembled. Synchronizing units."},   // 支援已在入口集结，正在自动同步部署对象
+    {0xF50BCD1FC0BE8300ull,L"Aircraft & tank mounts"},   // 战机与坦克挂载
+    {0xF50FBB301F137B52ull,L"Dirt Mound"},   // 土巢
+    {0xF53344F6AC59C011ull,L"All Forces: Vanilla Saves Active"},   // 全军出击：存档还在原版那套
+    {0xF590740719A74925ull,L"Wing Diver·Thunder Bow"},   // 飞翼潜行兵·雷弓
+    {0xF603AEEF3F21B140ull,L"Heavy Mortar"},   // 重型臼炮
+    {0xF64957ADEA69F852ull,L"Mechs & vehicles"},   // 机甲与自定义载具
+    {0xF6772811A2639766ull,L"Armored Kraken WW"},   // 装甲克拉肯 WW（飞）
+    {0xF68BE4E2F7C54E7Cull,L"Host preset requires %ls. Support held. Run installer menu 7 after exiting."},   // 开房者的武器预设需要 %ls，本机没有：本次支援未出动；退出游戏后运行安装器菜单 7 即可生成
+    {0xF709552DB633AB4Full,L"Cannot join: your terrain destruction data (Mods\\MAP\\*.DESTRUCT) differs from the host's (host %016llX, you %016llX%ls).\n\nBoth players need to install the same version of the All Forces package before playing online."},   // 本机的地形破坏数据（Mods\\MAP\\*.DESTRUCT）与开房者不一致（开房者 %016llX，本机 %016l...
+    {0xF73B83AFBEB86E21ull,L"My Attack Jet"},   // 我召唤的·玩家攻击机
+    {0xF75B27B9C2978BA0ull,L"My Depth Crawler"},   // 我召唤的·深渊爬行战车
+    {0xF7751937DDDFC007ull,L"Player list or connection changed. Spawn interrupted."},   // 联机参与者或连接已变化，本次生成中断
+    {0xF7A8FD8137EFB1E9ull,L"4.1 Hector HECTOR401LC"},   // 4.1 赫克托 HECTOR401LC
+    {0xF7B0411AE11A91ECull,L"Asset did not create a soldier"},   // 支援资源未生成真实士兵
+    {0xF7B6958137FB3E8Dull,L"4.1 Hector HECTOR401LG"},   // 4.1 赫克托 HECTOR401LG
+    {0xF7D52B8138153AFEull,L"4.1 Hector HECTOR401LL"},   // 4.1 赫克托 HECTOR401LL
+    {0xF7DF5D81381DE479ull,L"4.1 Hector HECTOR401LS"},   // 4.1 赫克托 HECTOR401LS
+    {0xF87FBF071C25CB31ull,L"Wing Diver·Lightning Chain"},   // 飞翼潜行兵·雷链
+    {0xF8D7779D1D2E97EDull,L"Punch Combo: Left First"},   // 先左后右连拳
+    {0xF917A0DB3EC30638ull,L"Heron 602 Helicopter"},   // 直升机 602 Heron
+    {0xF9DAEBF92EC9260Cull,L"Host declined support: conditions or resources unavailable"},   // 开房者拒绝了本机支援请求：环境、资源或当前部署条件不满足
+    {0xFB0FA9056374CD4Eull,L"Current mission"},   // 当前任务
+    {0xFB64A574175001CAull,L"Invalid slot 1: "},   // 第 1 槽装不了：
+    {0xFBB3E7455E1F0AE8ull,L"X-Morph Jaguar S Tank"},   // X-Morph 美洲虎 S 型坦克
+    {0xFC02F0AEC4C89D9Bull,L"Unit has no configurable hardpoints"},   // 该单位没有可配置的挂点
+    {0xFC18BEBC26C5F091ull,L"Add to my presets"},   // 收下并新增到我的方案
+    {0xFC33F205B4402202ull,L" (extended weapon tracking unavailable)"},   // （扩展武器记录的补丁没有装上）
+    {0xFC466F20D334CB68ull,L"Sea rescue, crew boarding or helicopter AI disabled"},   // 海上救援、真实机组登乘或直升机驾驶功能未启用
+    {0xFC6C69CCF32F6293ull,L"Left Shock (Giant Target)"},   // 左侧电击（巨型目标）
+    {0xFCA1BDF0E65C4D7Full,L"Stores weigh %d kg. Aircraft limit: %d kg"},   // 挂载共重 %d kg，超过该机可挂的 %d kg
+    {0xFCA7580C1355BD61ull,L"Mech Truck 607 M (NPC)"},   // 机器人卡车 607 M（NPC 型）
+    {0xFCC43BF44801678Dull,L"Berserker E602"},   // 狂战士 E602
+    {0xFD2F3852F6C16EC9ull,L"★ Cleared"},   // ★ 已通关
+    {0xFD7F046D107E02C2ull,L"4.1 Hector HECTOR301LG"},   // 4.1 赫克托 HECTOR301LG
+    {0xFD8C9C6D10898F66ull,L"4.1 Hector HECTOR301LC"},   // 4.1 赫克托 HECTOR301LC
+    {0xFD96CE6D109238E1ull,L"4.1 Hector HECTOR301LL"},   // 4.1 赫克托 HECTOR301LL
+    {0xFDF309F32BD98E42ull,L"Special 10"},   // 特殊动作十
+    {0xFE36FEF32C13485Dull,L"Special 9"},   // 特殊动作九
+    {0xFE53C21C299E7698ull,L"Teleportation Ship"},   // 传送舰（飞）
+    {0xFE6DBFF32C421FC0ull,L"Special 6"},   // 特殊动作六
+    {0xFE740BF32C470C92ull,L"Special 8"},   // 特殊动作八
+    {0xFE745A6E49ED7287ull,L"Resume Slow Rotation"},   // 恢复缓慢旋转
+    {0xFEB34215B6329EB0ull,L"Heavy Mech 407 (NPC Flamer)"},   // 大型机甲 407 火焰（NPC 型）
+    {0xFEB35F065D212327ull,L"All players registered. Native sync active."},   // 全员已创建并登记，已启用原生联机同步
+    {0xFEC61EF32C8D3703ull,L"Special 7"},   // 特殊动作七
+    {0xFEC91CF32C8F6974ull,L"Special 1"},   // 特殊动作一
+    {0xFEE81EF32CAA1D69ull,L"Special 3"},   // 特殊动作三
+    {0xFF8AD709FE861DE1ull,L"Unknown mech request: "},   // 未知的机甲请求：
+    {0xFFF0C6F32D8A9C63ull,L"Special 4"},   // 特殊动作四
 };
-inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,2},{nullptr,0},{nullptr,0}};
+inline constexpr Table kTables[kLanguageCount]={{nullptr,0},{kPack_en,1068},{nullptr,0},{nullptr,0}};

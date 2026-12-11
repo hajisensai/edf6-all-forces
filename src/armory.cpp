@@ -75,6 +75,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew::armoryui {
 namespace {
@@ -475,7 +476,7 @@ ar::edit::Session& History() noexcept { return sessions[editingPlayer]; }
 bool SaveSupport(void*,const crew::roomui::SaveItem* items,int n,wchar_t* why,std::size_t cap) noexcept {
     if(n<=0)return true;
     const std::unique_ptr<LoadoutSave[]> lines(new(std::nothrow) LoadoutSave[n]);
-    if(!lines){if(why && cap)wcsncpy_s(why,cap,L"内存不足",_TRUNCATE);return false;}
+    if(!lines){if(why && cap)wcsncpy_s(why,cap,T(L"内存不足"),_TRUNCATE);return false;}
     for(int i=0;i<n;++i)lines[i]=LoadoutSave{items[i].field,items[i].unit,items[i].value};
     int failed=-1;
     if(!SaveSupportLoadouts(lines.get(),n,&failed,why,cap)) {
@@ -829,7 +830,7 @@ void FillRoom() noexcept {
         const int c=unitCatalog[i];
         const wchar_t* label=support.menu.unit[i].label;
         if(c<0 || hostcfg::SupportCallable(r,c) || !label || !*label)continue;
-        if(disabled[0])wcsncat_s(disabled,L"、",_TRUNCATE);
+        if(disabled[0])wcsncat_s(disabled,T(L"、"),_TRUNCATE);
         wcsncat_s(disabled,label,_TRUNCATE);
     }
     rv::ComposeRules(r.known,host,r.ptScale,disabled,roomWords,&roomPanel);
@@ -1254,12 +1255,12 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
             break;
         case ar::roomws::ActionKind::kickMember:
             if(roomnative::KickNativeMember(openOn,ra.memberIndex))
-                ar::Note(state,L"\x5DF2\x53D1\x8D77\x8E22\x51FA\x8BF7\x6C42",false);
-            else ar::Note(state,L"\x65E0\x6CD5\x8E22\x51FA\x8BE5\x6210\x5458",true);
+                ar::Note(state,T(L"已发起踢出请求"),false);
+            else ar::Note(state,T(L"无法踢出该成员"),true);
             break;
         case ar::roomws::ActionKind::sendChat:
             if(!roomnative::SendNativeChat(ra.chatText))
-                ar::Note(state,L"\x804A\x5929\x53D1\x9001\x5931\x8D25\xFF08\x8BF7\x786E\x8BA4\x5DF2\x5728\x8054\x673A\x623F\x95F4\x5185\xFF09",true);
+                ar::Note(state,T(L"聊天发送失败（请确认已在联机房间内）"),true);
             break;
         case ar::roomws::ActionKind::pvpChange:
             RoomPvpChange(ra.pvp);

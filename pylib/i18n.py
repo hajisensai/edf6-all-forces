@@ -47,6 +47,11 @@ def codes() -> tuple[str, ...]:
     return tuple(x['code'] for x in _languages()['languages'])
 
 
+def languages() -> list[dict[str, str]]:
+    """The languages to pick from, in languages.json's order: [{code, name (the language's own)}]."""
+    return [{'code': x['code'], 'name': x['name']} for x in _languages()['languages']]
+
+
 def parse(text: str) -> str | None:
     """A language's code from its code or alias (any case), None for anything else."""
     t = text.strip().lower()

@@ -4,6 +4,7 @@
 #include "armory_nav.h"
 #include "support_edit_logic.h"
 #include <vector>
+#include "i18n.h"
 
 namespace crew::supportpages::hardpointview {
 namespace nav=crew::armory::nav;
@@ -158,7 +159,7 @@ public:
             region_==2 ? Caps(hudtext::Tr(first),L"\x271A",nullptr,L"\x2190\x2192",nullptr)
                        : Caps(hudtext::Tr(first),L"\x271A",nullptr,L"\x2191\x2193",nullptr),
             Caps(hudtext::Tr(Tx::armoryHpHintEnter),L"A",nullptr,L"Enter",nullptr),
-            Caps(L"\x5220\x9664\x6302\x67B6",nullptr,nullptr,L"Del",nullptr),
+            Caps(T(L"删除挂架"),nullptr,nullptr,L"Del",nullptr),
             Caps(hudtext::Tr(Tx::armoryUnitHintCam),L"LT",L"RT",L"Z",L"C"),
             Caps(hudtext::Tr(Tx::armoryUnitHintBack),L"B",nullptr,L"Esc",nullptr,true)};
         int n=0;
@@ -172,15 +173,15 @@ public:
         const int curGroup=curU ? GroupOf(*curU) : kGroupMech;
         const int activeSub=curGroup==kGroupMech ? 0 : curGroup==kGroupCrew ? 3 : 1;
         static constexpr const wchar_t* kSubNames[geo::kSubTabs]={
-            L"\x673A\x7532\x4E0E\x81EA\x5B9A\x4E49\x8F7D\x5177",
-            L"\x6218\x673A\x4E0E\x5766\x514B\x6302\x8F7D",
-            L"\x652F\x63F4\x5C0F\x961F\x7F16\x6210",
-            L"\x652F\x63F4\x4E58\x5458\x914D\x8272"};
+            N_(L"机甲与自定义载具"),
+            N_(L"战机与坦克挂载"),
+            N_(L"支援小队编成"),
+            N_(L"支援乘员配色")};
         for(int i=0;i<geo::kSubTabs;++i){
             const skin::Rect r=geo::SubTab(i);
             const bool on=i==activeSub;
             skin::Pill(&b.quads,r,on,on,hoverKnown_ && r.Contains(hoverX_,hoverY_));
-            b.Say(kSubNames[i],(r.x0+r.x1)*0.5f,r.y0+9,19,skin::TextOn(on),ar::Align::centre,on,r.W()-12);
+            b.Say(i18n::Tr(kSubNames[i]),(r.x0+r.x1)*0.5f,r.y0+9,19,skin::TextOn(on),ar::Align::centre,on,r.W()-12);
         }
 
         skin::Rect hole{};
@@ -444,7 +445,7 @@ private:
                 const skin::Rect badge{geo::kHole.x1-310,geo::kHole.y0+10,geo::kHole.x1-10,geo::kHole.y0+42};
                 b.quads.Box(badge,0xE8382808u);
                 detail::Frame(&b.quads,badge,0xFFF0C010u,1.5f);
-                b.Say(L"\x914D\x7F6E\x5DF2\x6539 \x00B7 \x540E\x53F0\x751F\x6210\x6A21\x578B\x4E2D",
+                b.Say(T(L"配置已改 · 后台生成模型中"),
                       (badge.x0+badge.x1)*0.5f,badge.y0+7,16,0xFFF5D060u,ar::Align::centre,true,badge.W()-12);
             }
             static constexpr Tx kCams[rp::kCameraPresetCount]={Tx::spCamFree,Tx::spCamFront,Tx::spCamSide,Tx::spCamTop,
@@ -475,7 +476,7 @@ private:
             b.quads.Box(r,0xC0141310u);
             detail::Frame(&b.quads,r,c,sel ? 3.f : 1.f);
             wchar_t t[ar::kTextMost];
-            if(mech)detail::Put(t,L"%d %ls\xFF1A%ls",k+1,roomdialog::PartsRowName(u.body,s[k].row),
+            if(mech)detail::Put(t,T(L"%d %ls：%ls"),k+1,roomdialog::PartsRowName(u.body,s[k].row),
                                 roomdialog::PartsValueName(u.vehicle,s[k].row));
             else {
                 const int i=s[k].row-1;
@@ -491,18 +492,17 @@ private:
         skin::PanelSolid(&b.quads,p);
         wchar_t t[ar::kTextMost];
         const int remain=budget-mass;
-        detail::Put(t,L"%ls  (\x5269\x4F59 %d kg)",hudtext::Tr(Tx::armoryHpLoad),remain>0 ? remain : 0);
         // Format mass/budget into armoryHpLoad first
         wchar_t base[ar::kTextMost];
         detail::Put(base,hudtext::Tr(Tx::armoryHpLoad),mass,budget);
-        detail::Put(t,L"%ls  \x00B7  \x5269\x4F59 %d kg",base,remain>0 ? remain : 0);
+        detail::Put(t,T(L"%ls  ·  剩余 %d kg"),base,remain>0 ? remain : 0);
         const bool over=mass>budget;
         b.Say(t,p.x0+20,p.y0+14,20,over ? ar::kStatusWarn : skin::kText,ar::Align::left,true,p.W()-240);
         // Explicit cap reason right-aligned when cannot add pylon
         if(!rm::CanAddPylon(u)){
             const wchar_t* reason=u.vehicle.count>=kPylonsMost
-                ? L"\x6302\x67B6\x5DF2\x6EE1 (\x4E0A\x9650 8)"
-                : L"\x5269\x4F59\x8F7D\x91CD\x4E0D\x8DB3";
+                ? T(L"挂架已满 (上限 8)")
+                : T(L"剩余载重不足");
             b.Say(reason,p.x1-20,p.y0+16,18,ar::kStatusWarn,ar::Align::right,true,220);
         }
         // Segmented weight bar (each pylon gets its proportional colored segment)
@@ -574,10 +574,10 @@ private:
         if(ItemAt(u).kind==It::pylon){
             const bool canDup=rm::CanAddPylon(u);
             skin::Pill(&b.quads,geo::kBtnDupPylon,canDup ? uiskin::State::normal : uiskin::State::disable,false,canDup && hoverKnown_ && geo::kBtnDupPylon.Contains(hoverX_,hoverY_));
-            b.Say(L"\x590D\x5236\x6302\x67B6",(geo::kBtnDupPylon.x0+geo::kBtnDupPylon.x1)*0.5f,geo::kBtnDupPylon.y0+7,18,
+            b.Say(T(L"复制挂架"),(geo::kBtnDupPylon.x0+geo::kBtnDupPylon.x1)*0.5f,geo::kBtnDupPylon.y0+7,18,
                   canDup ? skin::kText : skin::kTextDim,ar::Align::centre,true);
             skin::Pill(&b.quads,geo::kBtnDelPylon,uiskin::State::normal,false,hoverKnown_ && geo::kBtnDelPylon.Contains(hoverX_,hoverY_));
-            b.Say(L"\x79FB\x9664\x6302\x67B6 (Del)",(geo::kBtnDelPylon.x0+geo::kBtnDelPylon.x1)*0.5f,geo::kBtnDelPylon.y0+7,18,
+            b.Say(T(L"移除挂架 (Del)"),(geo::kBtnDelPylon.x0+geo::kBtnDelPylon.x1)*0.5f,geo::kBtnDelPylon.y0+7,18,
                   ar::kStatusWarn,ar::Align::centre,true);
         }
         const int fields=Fields();

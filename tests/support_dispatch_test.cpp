@@ -527,6 +527,7 @@ static void TestIniPath(wchar_t (&path)[MAX_PATH],const wchar_t* stem) {
 }
 int RunSupportDispatch() {
     using namespace crew;
+    i18n::Use(i18n::kSource);   // the checks read the Chinese source texts
     int checks=0;const auto check=[&](bool condition,const char* why){++checks;if(!condition){std::fprintf(stderr,"FAIL %s\n",why);std::exit(1);}};
     float target[3]={0,0,0};wchar_t note[128];
     airSortie=static_cast<int>(SortiePass::gunRun);

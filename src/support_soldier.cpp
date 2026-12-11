@@ -13,6 +13,7 @@
 #include "config.h"
 #include "plugin_log.h"
 #include "netprobe.h"
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew {
 namespace support_native {
@@ -431,26 +432,26 @@ SupportSpawnFailure SupportSoldierLastFailure() noexcept { return support_native
 const wchar_t* SupportSoldierFailureText() noexcept {
     if(support_native::faulted) {
         switch(support_native::firstFault) {
-        case SupportSpawnFailure::create:return L"本进程因支援士兵构造异常已停止生成，请重启游戏";
-        case SupportSpawnFailure::setup:return L"本进程因支援士兵配置异常已停止生成，请重启游戏";
-        case SupportSpawnFailure::mission:return L"本进程因支援资源预载异常已停止生成，请重启游戏";
-        default:return L"本进程因支援异常已停止生成，请重启游戏";
+        case SupportSpawnFailure::create:return T(L"本进程因支援士兵构造异常已停止生成，请重启游戏");
+        case SupportSpawnFailure::setup:return T(L"本进程因支援士兵配置异常已停止生成，请重启游戏");
+        case SupportSpawnFailure::mission:return T(L"本进程因支援资源预载异常已停止生成，请重启游戏");
+        default:return T(L"本进程因支援异常已停止生成，请重启游戏");
         }
     }
     switch(support_native::failure) {
     case SupportSpawnFailure::none:return L"";
-    case SupportSpawnFailure::disabled:return L"支援已关闭";
-    case SupportSpawnFailure::profile:return L"士兵创建接口不可用";
-    case SupportSpawnFailure::mission:return L"本关尚未预载支援士兵";
-    case SupportSpawnFailure::onlineReplication:return L"联机支援需要已验证的兵员生成同步";
-    case SupportSpawnFailure::transform:return L"支援入口坐标无效";
-    case SupportSpawnFailure::capacity:return L"支援兵员已达上限";
-    case SupportSpawnFailure::create:return L"创建支援士兵失败";
-    case SupportSpawnFailure::wrongClass:return L"支援资源未生成真实士兵";
-    case SupportSpawnFailure::setup:return L"支援士兵配置失败";
+    case SupportSpawnFailure::disabled:return T(L"支援已关闭");
+    case SupportSpawnFailure::profile:return T(L"士兵创建接口不可用");
+    case SupportSpawnFailure::mission:return T(L"本关尚未预载支援士兵");
+    case SupportSpawnFailure::onlineReplication:return T(L"联机支援需要已验证的兵员生成同步");
+    case SupportSpawnFailure::transform:return T(L"支援入口坐标无效");
+    case SupportSpawnFailure::capacity:return T(L"支援兵员已达上限");
+    case SupportSpawnFailure::create:return T(L"创建支援士兵失败");
+    case SupportSpawnFailure::wrongClass:return T(L"支援资源未生成真实士兵");
+    case SupportSpawnFailure::setup:return T(L"支援士兵配置失败");
     case SupportSpawnFailure::notInstalled:return hudtext::Tr(hudtext::Tx::supportKindNotInstalled);
     }
-    return L"支援不可用";
+    return T(L"支援不可用");
 }
 bool SpawnSupportSoldier(const float* matrix,ObjRef* out) noexcept {
     if(!out)return false;

@@ -12,6 +12,7 @@
 #include <random>
 #include <string>
 #include <vector>
+#include "../src/i18n_lang.h"
 
 namespace {
 int checks=0;
@@ -418,6 +419,7 @@ void RandomWalk() {
 }  // namespace
 
 int main() {
+    i18n::Use(i18n::kSource);   // the tests assert the source (zh-CN) texts; the game default is en
     Offsets();
     Colours();
     OptionTables();

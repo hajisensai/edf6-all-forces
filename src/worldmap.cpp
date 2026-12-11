@@ -60,6 +60,7 @@
 #include <mutex>
 #include <new>
 #include <vector>
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew {
 namespace {
@@ -2525,8 +2526,8 @@ uichrome::Canvas ChromeCanvas() noexcept {
 void DrawTopBar() noexcept {
     const Shot& d=drawn;
     uichrome::DrawTopBar(ChromeCanvas(),nullptr,nullptr,nullptr,uichrome::TopKind::map);
-    const wchar_t* const wsLabels[ml::kShellTabs]={d.online ? L"\x623F\x95F4" : L"\x52A0\x5165\x623F\x95F4",
-                                                   L"\x88C5\x5907",L"\x88C5\x914D",L"\x5730\x56FE"};
+    const wchar_t* const wsLabels[ml::kShellTabs]={d.online ? T(L"房间") : T(L"加入房间"),
+                                                   T(L"装备"),T(L"装配"),T(L"地图")};
     for(int i=0;i<ml::kShellTabs;++i){
         const ml::Box tb=ml::ShellTab(i);
         const bool active=i==3;
@@ -2538,9 +2539,9 @@ void DrawTopBar() noexcept {
         const ml::Box& mb=ml::kMedalToggle;
         Button(mb,d.medalAllClasses ? uiskin::State::focus : uiskin::State::normal);
         wchar_t mtext[96]{};
-        _snwprintf_s(mtext,_TRUNCATE,L"\x8FBE\x6210\x7387 %d.%02d%% \x00B7 %ls (Y)",
+        _snwprintf_s(mtext,_TRUNCATE,T(L"达成率 %d.%02d%% · %ls (Y)"),
                      d.completionBp/100,d.completionBp%100,
-                     d.medalAllClasses ? L"\x5168\x5175\x79CD" : L"\x5F53\x524D\x5175\x79CD");
+                     d.medalAllClasses ? T(L"全兵种") : T(L"当前兵种"));
         Flat(mtext,(mb.x0+mb.x1)*0.5f,mb.y0+11.f,16.f,true,kInk,uitext::Align::centre,mb.x1-mb.x0-14.f);
     }
     if(d.packShown) {
@@ -2569,7 +2570,7 @@ void DrawTopBar() noexcept {
         Button(cb,uiskin::State::normal);
         Flat(L"\x00D7",(cb.x0+cb.x1)*0.5f,cb.y0+8.f,20.f,true,kInk,uitext::Align::centre);
     } else {
-        Flat(L"/ \x641C\x7D22\x4EFB\x52A1 / \x5730\x70B9...",sb.x0+12.f,sb.y0+11.f,16.f,false,0xFF9A927Cu,uitext::Align::left,
+        Flat(T(L"/ 搜索任务 / 地点..."),sb.x0+12.f,sb.y0+11.f,16.f,false,0xFF9A927Cu,uitext::Align::left,
              sb.x1-sb.x0-24.f);
     }
 }
@@ -2667,7 +2668,7 @@ void DrawSide() noexcept {
         if(d.any && d.state!=3){
             wchar_t badge[24]{};
             if(d.medalAllClasses)_snwprintf_s(badge,_TRUNCATE,L"%ls %d/%d",medalOn ? L"\x2605" : L"\x2606",d.sideClassCleared[k],d.classCount);
-            else wcsncpy_s(badge,medalOn ? L"\x2605 \x5DF2\x901A\x5173" : L"\x2014",_TRUNCATE);
+            else wcsncpy_s(badge,medalOn ? T(L"★ 已通关") : L"\x2014",_TRUNCATE);
             Flat(badge,(b.x0+b.x1)*0.5f,b.y0+27.f,12.f,medalOn,medalOn ? 0xFFF5C842u : kInkSoft,uitext::Align::centre,b.x1-b.x0-6.f);
         }
     }
@@ -2676,11 +2677,11 @@ void DrawSide() noexcept {
     {
         wchar_t pHead[64]{};
         _snwprintf_s(pHead,_TRUNCATE,L"%ls \x00B7 %ls",hudtext::Tr(hudtext::Tx::mapPresets),
-                     d.remembered ? L"\x672C\x5173\x4E13\x5C5E" : L"\x8DDF\x968F\x5F53\x524D");
+                     d.remembered ? T(L"本关专属") : T(L"跟随当前"));
         Flat(pHead,x,ml::kPresetTop-30.f,16.f,d.remembered,d.remembered ? 0xFFF5C842u : kInkSoft,uitext::Align::left,w-92.f);
         if(d.confirmable && d.remembered){
             Button(ml::kUnbindPreset,uiskin::State::normal);
-            Flat(L"\x53D6\x6D88\x7ED1\x5B9A",(ml::kUnbindPreset.x0+ml::kUnbindPreset.x1)*0.5f,
+            Flat(T(L"取消绑定"),(ml::kUnbindPreset.x0+ml::kUnbindPreset.x1)*0.5f,
                  ml::kUnbindPreset.y0+5.f,13.f,false,kInk,uitext::Align::centre,ml::kUnbindPreset.x1-ml::kUnbindPreset.x0-6.f);
         }
     }
@@ -2726,7 +2727,7 @@ void DrawKeyBar() noexcept {
         keys[n++]=Caps(Tr(Tx::mapKeyPick),L"\x271A",nullptr,L"\x2191\x2193",nullptr);
         keys[n++]=Caps(Tr(Tx::mapKeyGo),L"A",nullptr,L"Enter",nullptr);
         keys[n++]=Caps(Tr(Tx::mapKeyDiff),L"X",nullptr,L"\x2190\x2192",nullptr);
-        keys[n++]=Caps(L"\x5207\x6362\x5DE5\x4F5C\x53F0",L"LB",L"RB",L"Q",L"E");
+        keys[n++]=Caps(T(L"切换工作台"),L"LB",L"RB",L"Q",L"E");
         if(drawn.packShown)keys[n++]=Caps(Tr(Tx::mapKeyPack),L"BACK",nullptr,L"Tab",nullptr);
     }
     // (the stacked list's key in the mouse's place while it does something: kMostKeys at most)

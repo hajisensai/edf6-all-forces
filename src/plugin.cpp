@@ -90,6 +90,7 @@
 #include "pad_hold.h"
 #include "aura.h"
 #include "module.h"
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew {
 unsigned char* image=nullptr;
@@ -178,11 +179,11 @@ int PackContent(const char* key,int v,int fixed) noexcept {
     if(v==0 || v==fixed)return v;
     Log("CONFIG %s=%d is an older installer's mission pack id (now fixed %d): its packs are not owned until the "
         "installer runs again",key,v,fixed);
-    wchar_t text[400]{};
-    swprintf_s(text,L"EDF6VehicleCrew.ini 里的 %hs=%d 是旧版安装器写的任务包编号（现在固定为 %d）。\n\n"
+    wchar_t text[1024]{};
+    swprintf_s(text,T(L"EDF6VehicleCrew.ini 里的 %hs=%d 是旧版安装器写的任务包编号（现在固定为 %d）。\n\n"
         L"新版全军出击的任务包需要新版安装器重新生成（编号、关卡列表和任务包身份都变了），在重新运行安装器之前，"
-        L"EDF5 / 测试场 / EDF4.1 任务包会显示为「尚未购买」。\n\n请退出游戏，运行新版全军出击安装器选「安装」。",key,v,fixed);
-    notice::Post("ini-old-pack-ids",L"全军出击：请重新运行安装器",text,notice::kOnce);
+        L"EDF5 / 测试场 / EDF4.1 任务包会显示为「尚未购买」。\n\n请退出游戏，运行新版全军出击安装器选「安装」。"),key,v,fixed);
+    notice::Post("ini-old-pack-ids",T(L"全军出击：请重新运行安装器"),text,notice::kOnce);
     return 0;
 }
 // EDF6VehicleCrew.packs.ini beside the ini (tools/make_edf5_campaign.py PACKS_FILE): [Pack<id>] Tag, Digest, Rows,
@@ -597,10 +598,10 @@ extern "C" __declspec(dllexport) bool EDFMLAPI EML6_Load(PluginInfo* info) {
         Log("REFUSED: the saves are still in the vanilla set (原版启动): the game ended before it reads them");
         FlushLog();
         MessageBoxW(nullptr,
-            L"存档还在原版那套（原版启动留下的），没能换回 MOD 存档，详见 EDF6VehicleCrew.log。\n\n"
-            L"为了不让 MOD 游戏在原版存档上运行（这一局的进度会存错那套），游戏这次不启动。\n"
-            L"先关掉还开着的「原版启动」窗口，或运行安装器选 1（安装 / 更新）换回存档，再启动游戏。",
-            L"全军出击：存档还在原版那套",MB_OK|MB_ICONERROR|MB_TOPMOST|MB_SETFOREGROUND);
+            T(L"存档还在原版那套（原版启动留下的），没能换回 MOD 存档，详见 EDF6VehicleCrew.log。\n\n"
+              L"为了不让 MOD 游戏在原版存档上运行（这一局的进度会存错那套），游戏这次不启动。\n"
+              L"先关掉还开着的「原版启动」窗口，或运行安装器选 1（安装 / 更新）换回存档，再启动游戏。"),
+            T(L"全军出击：存档还在原版那套"),MB_OK|MB_ICONERROR|MB_TOPMOST|MB_SETFOREGROUND);
         TerminateProcess(GetCurrentProcess(),1);
         return false;
     }

@@ -47,18 +47,22 @@ def _index(folder: str | None) -> tuple[dict, str | None]:
     """(the index's files, None) or ({}, why not)."""
     where = f'{worldmap.TEXTURE_DIR}/{worldmap.TEXTURE_INDEX}'
     if folder is None or not os.path.isfile(os.path.join(folder, worldmap.TEXTURE_INDEX)):
-        return {}, tr(f'模型包里没有 {where}', f'the model pack has no {where}')
+        return {}, tr('模型包里没有 {where}',
+                      'the model pack has no {where}').format(where=where)
     try:
         with open(os.path.join(folder, worldmap.TEXTURE_INDEX), encoding='utf-8') as f:
             index = json.load(f)
     except (OSError, ValueError) as e:
-        return {}, tr(f'{where} 读不了：{type(e).__name__}: {e}', f'{where} cannot be read: {type(e).__name__}: {e}')
+        return {}, tr('{where} 读不了：{type_e___name}: {e}',
+                      '{where} cannot be read: {type_e___name}: {e}').format(where=where, type_e___name=type(e).__name__, e=e)
     if not isinstance(index, dict) or index.get('version') != worldmap.TEXTURE_VERSION or not isinstance(index.get('files'), dict):
-        return {}, tr(f'{where} 的版本不是 {worldmap.TEXTURE_VERSION}（模型包与安装器不配套）',
-                      f'{where} is not version {worldmap.TEXTURE_VERSION} (the model pack does not match the installer)')
+        return {}, tr('{where} 的版本不是 {p0}（模型包与安装器不配套）',
+                      '{where} is not version {p0} (the model pack does not match '
+                      'the installer)').format(where=where, p0=worldmap.TEXTURE_VERSION)
     missing = sorted(set(files()) - set(index['files']))
     if missing:
-        return {}, tr(f"{where} 缺少 {', '.join(missing)}", f"{where} lacks {', '.join(missing)}")
+        return {}, tr('{where} 缺少 {join_missing}',
+                      '{where} lacks {join_missing}').format(where=where, join_missing=', '.join(missing))
     return index['files'], None
 
 
@@ -73,20 +77,22 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
     if why is None:
         for name, rel in files().items():
             if led.blocked(OWNER, rel):
-                why = tr(f'Mods 里的 {rel} 是别的 MOD 的，或装后被改过（不覆盖）',
-                         f'{rel} in Mods is another mod\'s, or was changed after it was installed (not written over)')
+                why = tr('Mods 里的 {rel} 是别的 MOD 的，或装后被改过（不覆盖）',
+                         "{rel} in Mods is another mod's, or was changed after it "
+                         'was installed (not written over)').format(rel=rel)
                 break
             entry = entries[name]
             path = os.path.join(folder, name)
             if not os.path.isfile(path) or os.path.getsize(path) != entry.get('size'):
-                why = tr(f'模型包里的 {worldmap.TEXTURE_DIR}/{name} 缺失或大小不对',
-                         f'{worldmap.TEXTURE_DIR}/{name} in the model pack is missing or of the wrong size')
+                why = tr('模型包里的 {p0}/{name} 缺失或大小不对',
+                         '{p0}/{name} in the model pack is missing or of the wrong '
+                         'size').format(p0=worldmap.TEXTURE_DIR, name=name)
                 break
             with open(path, 'rb') as f:
                 blob = f.read()
             if sha256(blob) != entry.get('sha256'):
-                why = tr(f'模型包里的 {worldmap.TEXTURE_DIR}/{name} 内容不对',
-                         f'{worldmap.TEXTURE_DIR}/{name} in the model pack holds other bytes')
+                why = tr('模型包里的 {p0}/{name} 内容不对',
+                         '{p0}/{name} in the model pack holds other bytes').format(p0=worldmap.TEXTURE_DIR, name=name)
                 break
             data[rel] = blob
     written: list[str] = []
@@ -100,8 +106,9 @@ def install(root: str, say: Callable[[str], None] = print) -> tuple[list[str], l
         led.put(OWNER, rel, blob, written=written)
     led.release(OWNER, sorted(mine - {ledger.key(rel) for rel in data}))
     if data:
-        say(tr(f'  {label()}（NASA Blue Marble，全球 {worldmap.tile_count()} 块 JPEG 瓦片）',
-                f'  {label()} (NASA Blue Marble, {worldmap.tile_count()} JPEG tiles of the whole Earth)'))
+        say(tr('  {label}（NASA Blue Marble，全球 {p0} 块 JPEG 瓦片）',
+               '  {label} (NASA Blue Marble, {p0} JPEG tiles of the whole '
+               'Earth)').format(label=label(), p0=worldmap.tile_count()))
     return written, skipped
 
 

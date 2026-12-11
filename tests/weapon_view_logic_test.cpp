@@ -10,6 +10,7 @@
 #include <random>
 #include <string>
 #include <vector>
+#include "../src/i18n_lang.h"
 
 namespace {
 int checks=0;
@@ -401,6 +402,7 @@ void Fuzz() {
 }  // namespace
 
 int main() {
+    i18n::Use(i18n::kSource);   // the tests assert the source (zh-CN) texts; the game default is en
     Opening();
     Equipping();
     SlotsCategoriesFilters();

@@ -9,6 +9,7 @@
 #include <iterator>
 #include <new>
 #include <vector>
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew {
 namespace {
@@ -51,7 +52,7 @@ VariantGenerator* Generator() noexcept {
 
 bool SaveSupportLoadouts(const LoadoutSave* items,int count,int* failed,wchar_t* why,std::size_t capacity) noexcept {
     if(failed)*failed=-1;
-    if(count<0 || (count && !items)){Say(why,capacity,L"没有要保存的项");return false;}
+    if(count<0 || (count && !items)){Say(why,capacity,T(L"没有要保存的项"));return false;}
     const wchar_t* path=ConfigPath();
     std::string before,after;
     try {
@@ -60,25 +61,25 @@ bool SaveSupportLoadouts(const LoadoutSave* items,int count,int* failed,wchar_t*
         for(int i=0;i<count;++i) {
             const LoadoutSave& s=items[i];
             const int seats=LoadoutSeats(s.field,s.unit,&SeatsOf);
-            if(seats<0){if(failed)*failed=i;Say(why,capacity,L"没有这个支援单位");return false;}
+            if(seats<0){if(failed)*failed=i;Say(why,capacity,T(L"没有这个支援单位"));return false;}
             edits.push_back({s.field,s.unit,seats,s.value});
         }
-        if(!ReadFileBytes(path,&before)){Say(why,capacity,L"读不到 EDF6VehicleCrew.ini");return false;}
+        if(!ReadFileBytes(path,&before)){Say(why,capacity,T(L"读不到 EDF6VehicleCrew.ini"));return false;}
         if(!EditLoadoutIniAll(before,edits.data(),count,&after,failed,why,capacity))return false;
     } catch(...) {
-        Say(why,capacity,L"内存不足");return false;
+        Say(why,capacity,T(L"内存不足"));return false;
     }
     // One write, one reload, whatever the count (the UI thread waits on both).
-    if(after!=before && !ReplaceFileAtomic(path,after)){Say(why,capacity,L"写不进 EDF6VehicleCrew.ini");return false;}
+    if(after!=before && !ReplaceFileAtomic(path,after)){Say(why,capacity,T(L"写不进 EDF6VehicleCrew.ini"));return false;}
     for(int i=0;i<count;++i)Log("LOADOUT %ls=%ls saved",LoadoutKey(items[i].field,items[i].unit).c_str(),items[i].value);
     ReloadConfigNow();
     requestownership::RefreshConfiguredRequests();
     return true;
 }
 bool CheckSupportLoadout(LoadoutField field,const wchar_t* unit,const wchar_t* value,wchar_t* why,std::size_t capacity) noexcept {
-    if(!unit || LoadoutKey(field,unit).empty()){Say(why,capacity,L"单位名无效");return false;}
+    if(!unit || LoadoutKey(field,unit).empty()){Say(why,capacity,T(L"单位名无效"));return false;}
     const int seats=LoadoutSeats(field,unit,&SeatsOf);
-    if(seats<0){Say(why,capacity,L"没有这个支援单位");return false;}
+    if(seats<0){Say(why,capacity,T(L"没有这个支援单位"));return false;}
     return ValidLoadoutValue(field,unit,seats,value,why,capacity);
 }
 bool SaveSupportLoadout(LoadoutField field,const wchar_t* unit,const wchar_t* value,wchar_t* why,std::size_t capacity) noexcept {
@@ -98,7 +99,7 @@ bool SaveIniFlag(const char* key,const char* value) noexcept {
 
 bool StartVariantGeneration(wchar_t* why,std::size_t capacity) noexcept {
     wchar_t exe[MAX_PATH],game[MAX_PATH],args[MAX_PATH+40];
-    if(!PluginsPath(kGenerator,exe,std::size(exe)) || !GameDir(game,std::size(game))){Say(why,capacity,L"路径太长");return false;}
+    if(!PluginsPath(kGenerator,exe,std::size(exe)) || !GameDir(game,std::size(game))){Say(why,capacity,T(L"路径太长"));return false;}
     _snwprintf_s(args,_TRUNCATE,L"loadout-generate \"%ls\"",game);
     AcquireSRWLockExclusive(&generatorLock);
     VariantGenerator* g=Generator();
@@ -172,7 +173,7 @@ GenerateStatus VariantGenerationStatus() noexcept {
     ReleaseSRWLockExclusive(&generatorLock);
     if(s.state==GenerateState::idle && GetFileAttributesW(exe)==INVALID_FILE_ATTRIBUTES) {
         s.state=GenerateState::missing;
-        Say(s.message,std::size(s.message),L"找不到生成器（请用安装器重新安装）");
+        Say(s.message,std::size(s.message),T(L"找不到生成器（请用安装器重新安装）"));
     }
     return s;
 }

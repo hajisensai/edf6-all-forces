@@ -40,6 +40,7 @@
 #include <cwchar>
 #include <iterator>
 #include <vector>
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew {
 namespace {
@@ -435,10 +436,10 @@ void WeaponRecordsCheckRows(std::uint32_t rows) noexcept {
     if(logged.exchange(rows)!=rows)Log("WEAPONREC the weapon table has %u rows, the game status holds %u records: the game writes past them (%s)",
                                        rows,most,WeaponRecordsActive() ? "more rows than this build supports" : "the relocation was refused, see above");
     wchar_t text[400];
-    std::swprintf(text,std::size(text),L"武器表有 %u 行，但游戏只能记录 %u 把武器的拥有状态%ls。超出的武器会写坏内存，可能导致闪退或存档损坏。\n\n"
-        L"请重新运行安装器，或把日志（EDF6VehicleCrew.log 里 WEAPONREC 开头的行）发给作者。",rows,most,
-        WeaponRecordsActive() ? L"" : L"（扩展武器记录的补丁没有装上）");
-    notice::Post("weapon-records-rows",L"全军出击：武器数量超出上限",text,notice::kOnce);
+    std::swprintf(text,std::size(text),T(L"武器表有 %u 行，但游戏只能记录 %u 把武器的拥有状态%ls。超出的武器会写坏内存，可能导致闪退或存档损坏。\n\n"
+        L"请重新运行安装器，或把日志（EDF6VehicleCrew.log 里 WEAPONREC 开头的行）发给作者。"),rows,most,
+        WeaponRecordsActive() ? L"" : T(L"（扩展武器记录的补丁没有装上）"));
+    notice::Post("weapon-records-rows",T(L"全军出击：武器数量超出上限"),text,notice::kOnce);
 }
 
 bool InstallWeaponRecords() noexcept {
@@ -520,8 +521,8 @@ bool InstallWeaponRecords() noexcept {
         if(stuck) {   // part of the table's code moved and part not: no save is safe; say so where the player sees it
             Log("WEAPONREC REFUSED: writing the code failed at %s and %zu sites could not be put back: the game's weapon records are "
                 "inconsistent this session",constants ? "the weapon select screen" : "a constant",stuck);
-            notice::Post("weapon-records-stuck",L"全军出击：武器记录补丁回滚失败",
-                         L"扩展武器记录的补丁写入失败，而且没能完全撤回。请不要存档，立即退出游戏，并把 EDF6VehicleCrew.log 发给作者。",
+            notice::Post("weapon-records-stuck",T(L"全军出击：武器记录补丁回滚失败"),
+                         T(L"扩展武器记录的补丁写入失败，而且没能完全撤回。请不要存档，立即退出游戏，并把 EDF6VehicleCrew.log 发给作者。"),
                          notice::kOnce);
             return false;
         }

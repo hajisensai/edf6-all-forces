@@ -1349,19 +1349,20 @@ def install(root: str, enabled: bool) -> list[str]:
         return [tr('还原/删除（MapTexturePool=0）', 'Restoring / deleting (MapTexturePool=0)') + f' {p}' for p in remove(root)]
     r = run(root, log=print)
     if r['skipped'] and r['current']:
-        return [tr(f'地图贴图共享池：已是当前版本（{r["current"]} 个地图包、{r["groups"]} 组共享包按内容核对过，未写盘）',
-                   f'Map texture pool: up to date ({r["current"]} map archives and {r["groups"]} groups checked by '
-                   'content, nothing written)')]
+        return [tr('地图贴图共享池：已是当前版本（{r_current} 个地图包、{r_groups} 组共享包按内容核对过，未写盘）',
+                   'Map texture pool: up to date ({r_current} map archives and '
+                   '{r_groups} groups checked by content, nothing written)').format(r_current=r['current'], r_groups=r['groups'])]
     if r['skipped']:
         return []
     mb = 1 << 20
     o = r['open']
-    return [tr(f'地图贴图共享池：{r["archives"]} 个地图包共用 {r["pool"]} 个贴图（{r["groups"]} 组 MAP/_SHARED_*.RAB，'
-               f'共 {r["pool_size"] / mb:.0f} MB，每张地图只开用到的组：最多 {o["max"] / mb:.0f} MB），'
-               f'Mods/MAP {r["before"] / mb:.0f} MB → {r["after"] / mb:.0f} MB',
-               f'Map texture pool: {r["archives"]} map archives share {r["pool"]} textures ({r["groups"]} groups '
-               f'MAP/_SHARED_*.RAB, {r["pool_size"] / mb:.0f} MB; a map opens only its groups, at most '
-               f'{o["max"] / mb:.0f} MB), Mods/MAP {r["before"] / mb:.0f} MB -> {r["after"] / mb:.0f} MB')]
+    return [tr('地图贴图共享池：{r_archives} 个地图包共用 {r_pool} 个贴图（{r_groups} 组 MAP/_SHARED_*.RAB，'
+               '共 {r_pool_size_mb:.0f} MB，每张地图只开用到的组：最多 {o_max_mb:.0f} MB）'
+               '，Mods/MAP {r_before_mb:.0f} MB → {r_after_mb:.0f} MB',
+               'Map texture pool: {r_archives} map archives share {r_pool} '
+               'textures ({r_groups} groups MAP/_SHARED_*.RAB, {r_pool_size_mb:.0f} '
+               'MB; a map opens only its groups, at most {o_max_mb:.0f} '
+               'MB), Mods/MAP {r_before_mb:.0f} MB -> {r_after_mb:.0f} MB').format(r_archives=r['archives'], r_pool=r['pool'], r_groups=r['groups'], r_pool_size_mb=r['pool_size'] / mb, o_max_mb=o['max'] / mb, r_before_mb=r['before'] / mb, r_after_mb=r['after'] / mb)]
 
 
 def problems(root: str) -> list[str]:

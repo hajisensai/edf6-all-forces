@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew::enemy_native {
 namespace walking_guns {
@@ -47,7 +48,7 @@ const Label* Name(unsigned ordinal) noexcept {
         Names() noexcept {
             for(unsigned i=0;i<kMaxGuns;++i) {
                 std::snprintf(values[i].id,sizeof(values[i].id),"walking_gun_%u",i);
-                _snwprintf_s(values[i].name,_TRUNCATE,L"炮位 %u：独立开火",i+1);
+                _snwprintf_s(values[i].name,_TRUNCATE,N_(L"炮位 %u：独立开火"),i+1);
             }
         }
     };

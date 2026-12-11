@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew::enemy_native {
 #ifdef ENEMY_CONTROL_TIMESHIP_PODS_TEST
@@ -281,10 +282,10 @@ unsigned ListTimeShipPodAbilities(const NativeLease& l,NativeAbility* out,unsign
     __try {
         if(!timeship_pods::Ready(l) || !InstallTimeShipPodControl())return 0;
         static const NativeAbility abilities[]={
-            {"timeship_hatch_open",L"强制打开舱门",0,0,AbilityKind::timeShipCommand,nullptr,7},
-            {"timeship_hatch_close",L"解除强制打开舱门",0,0,AbilityKind::timeShipCommand,nullptr,8},
-            {"timeship_create_pods",L"准备原生胶囊（空舱）",0,0,AbilityKind::timeShipCommand,nullptr,10},
-            {"timeship_drop_pods",L"向瞄准区域投放胶囊",0,0,AbilityKind::timeShipCommand,nullptr,11},
+            {"timeship_hatch_open",N_(L"强制打开舱门"),0,0,AbilityKind::timeShipCommand,nullptr,7},
+            {"timeship_hatch_close",N_(L"解除强制打开舱门"),0,0,AbilityKind::timeShipCommand,nullptr,8},
+            {"timeship_create_pods",N_(L"准备原生胶囊（空舱）"),0,0,AbilityKind::timeShipCommand,nullptr,10},
+            {"timeship_drop_pods",N_(L"向瞄准区域投放胶囊"),0,0,AbilityKind::timeShipCommand,nullptr,11},
         };
         unsigned count=0;for(const auto& a:abilities){if(out && count<capacity)out[count]=a;++count;}return count;
     } __except(EXCEPTION_EXECUTE_HANDLER){return 0;}

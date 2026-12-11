@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include "debug_spawn_files.h"
+#include "i18n.h"   // N_: the rows' names are msgids, shown through i18n::Tr
 
 namespace crew {
 namespace debugspawn {
@@ -65,38 +66,38 @@ struct Entry {
 inline constexpr Entry kEntries[]={
 #include "spawn_catalog.inc"
     // supportCall: kSupportCalls' index. A support call: as many as the call brings (support config), from the map's edge.
-    {Category::aircraft,How::supportCall,"call_strike_f",L"对地攻击机（支援呼叫）",nullptr,0,0.0f},
-    {Category::aircraft,How::supportCall,"call_fighter_f",L"制空战斗机（支援呼叫）",nullptr,1,0.0f},
-    {Category::aircraft,How::supportCall,"call_interceptor_f",L"截击机（支援呼叫）",nullptr,2,0.0f},
-    {Category::aircraft,How::supportCall,"call_multirole_f",L"多用途战斗机（支援呼叫）",nullptr,3,0.0f},
-    {Category::aircraft,How::supportCall,"call_carrier_f",L"空中航母（支援呼叫）",nullptr,4,0.0f},
-    {Category::aircraft,How::supportCall,"call_blast_carrier_f",L"自爆无人机母舰（支援呼叫）",nullptr,5,0.0f},
-    {Category::aircraft,How::supportCall,"call_doll_carrier_f",L"人偶无人机母舰（支援呼叫）",nullptr,6,0.0f},
-    {Category::aircraft,How::supportCall,"call_gunship_f",L"炮舰机（支援呼叫）",nullptr,7,0.0f},
-    {Category::aircraft,How::supportCall,"call_heli_f",L"直升机 Eros 506（支援呼叫·跟随）",nullptr,8,0.0f},
-    {Category::aircraft,How::supportCall,"call_heli",L"直升机 Brute 410（支援呼叫·守点）",nullptr,9,0.0f},
-    {Category::aircraft,How::supportCall,"call_medic_heli_f",L"医疗直升机（支援呼叫）",nullptr,10,0.0f},
-    {Category::aircraft,How::supportCall,"call_arsenal_bird_f",L"武库鸟·M101 无人机（支援呼叫·出击）",nullptr,11,0.0f},
-    {Category::aircraft,How::drone,"jet_drone",L"机炮无人机（无人驾驶）",nullptr,0,60.0f},
+    {Category::aircraft,How::supportCall,"call_strike_f",N_(L"对地攻击机（支援呼叫）"),nullptr,0,0.0f},
+    {Category::aircraft,How::supportCall,"call_fighter_f",N_(L"制空战斗机（支援呼叫）"),nullptr,1,0.0f},
+    {Category::aircraft,How::supportCall,"call_interceptor_f",N_(L"截击机（支援呼叫）"),nullptr,2,0.0f},
+    {Category::aircraft,How::supportCall,"call_multirole_f",N_(L"多用途战斗机（支援呼叫）"),nullptr,3,0.0f},
+    {Category::aircraft,How::supportCall,"call_carrier_f",N_(L"空中航母（支援呼叫）"),nullptr,4,0.0f},
+    {Category::aircraft,How::supportCall,"call_blast_carrier_f",N_(L"自爆无人机母舰（支援呼叫）"),nullptr,5,0.0f},
+    {Category::aircraft,How::supportCall,"call_doll_carrier_f",N_(L"人偶无人机母舰（支援呼叫）"),nullptr,6,0.0f},
+    {Category::aircraft,How::supportCall,"call_gunship_f",N_(L"炮舰机（支援呼叫）"),nullptr,7,0.0f},
+    {Category::aircraft,How::supportCall,"call_heli_f",N_(L"直升机 Eros 506（支援呼叫·跟随）"),nullptr,8,0.0f},
+    {Category::aircraft,How::supportCall,"call_heli",N_(L"直升机 Brute 410（支援呼叫·守点）"),nullptr,9,0.0f},
+    {Category::aircraft,How::supportCall,"call_medic_heli_f",N_(L"医疗直升机（支援呼叫）"),nullptr,10,0.0f},
+    {Category::aircraft,How::supportCall,"call_arsenal_bird_f",N_(L"武库鸟·M101 无人机（支援呼叫·出击）"),nullptr,11,0.0f},
+    {Category::aircraft,How::drone,"jet_drone",N_(L"机炮无人机（无人驾驶）"),nullptr,0,60.0f},
     // soldier: SupportWeapon's order (support_call.h): every kind the support soldiers make (support_soldier.cpp: each
     // class's body is preloaded every mission), the Wing Divers and Fencers too (the user, 2026-10-19: 「载具与npc少了」).
-    {Category::soldier,How::soldier,"ranger_rifle",L"突击兵（步枪）",nullptr,0,0.2f},
-    {Category::soldier,How::soldier,"ranger_flame",L"突击兵（火焰）",nullptr,1,0.2f},
-    {Category::soldier,How::soldier,"ranger_rocket",L"突击兵（火箭）",nullptr,2,0.2f},
-    {Category::soldier,How::soldier,"ranger_shotgun",L"突击兵（霰弹）",nullptr,3,0.2f},
-    {Category::soldier,How::soldier,"ranger_sniper",L"突击兵（狙击）",nullptr,4,0.2f},
-    {Category::soldier,How::soldier,"wing_lance",L"飞翼潜行兵（长矛）",nullptr,5,0.2f},
-    {Category::soldier,How::soldier,"wing_laser",L"飞翼潜行兵（激光）",nullptr,6,0.2f},
-    {Category::soldier,How::soldier,"wing_monster",L"飞翼潜行兵（狙击）",nullptr,7,0.2f},
-    {Category::soldier,How::soldier,"wing_izuna",L"飞翼潜行兵（雷链）",nullptr,8,0.2f},
-    {Category::soldier,How::soldier,"wing_thunderbow",L"飞翼潜行兵（雷弓）",nullptr,9,0.2f},
-    {Category::soldier,How::soldier,"fencer_cannon",L"剑兵（重炮）",nullptr,10,0.2f},
-    {Category::soldier,How::soldier,"fencer_middle_cannon",L"剑兵（中炮）",nullptr,11,0.2f},
-    {Category::soldier,How::soldier,"fencer_pile_banker",L"剑兵（打桩）",nullptr,12,0.2f},
-    {Category::soldier,How::soldier,"fencer_shotgun",L"剑兵（霰弹）",nullptr,13,0.2f},
-    {Category::soldier,How::soldier,"xm_infantry",L"X-Morph 步兵",nullptr,14,0.2f},
-    {Category::soldier,How::soldier,"zw_vehicler",L"载具手（自带车）",nullptr,15,0.2f},
-    {Category::soldier,How::soldier,"zw_runeblade",L"刻印剑士",nullptr,16,0.2f},
+    {Category::soldier,How::soldier,"ranger_rifle",N_(L"突击兵（步枪）"),nullptr,0,0.2f},
+    {Category::soldier,How::soldier,"ranger_flame",N_(L"突击兵（火焰）"),nullptr,1,0.2f},
+    {Category::soldier,How::soldier,"ranger_rocket",N_(L"突击兵（火箭）"),nullptr,2,0.2f},
+    {Category::soldier,How::soldier,"ranger_shotgun",N_(L"突击兵（霰弹）"),nullptr,3,0.2f},
+    {Category::soldier,How::soldier,"ranger_sniper",N_(L"突击兵（狙击）"),nullptr,4,0.2f},
+    {Category::soldier,How::soldier,"wing_lance",N_(L"飞翼潜行兵（长矛）"),nullptr,5,0.2f},
+    {Category::soldier,How::soldier,"wing_laser",N_(L"飞翼潜行兵（激光）"),nullptr,6,0.2f},
+    {Category::soldier,How::soldier,"wing_monster",N_(L"飞翼潜行兵（狙击）"),nullptr,7,0.2f},
+    {Category::soldier,How::soldier,"wing_izuna",N_(L"飞翼潜行兵（雷链）"),nullptr,8,0.2f},
+    {Category::soldier,How::soldier,"wing_thunderbow",N_(L"飞翼潜行兵（雷弓）"),nullptr,9,0.2f},
+    {Category::soldier,How::soldier,"fencer_cannon",N_(L"剑兵（重炮）"),nullptr,10,0.2f},
+    {Category::soldier,How::soldier,"fencer_middle_cannon",N_(L"剑兵（中炮）"),nullptr,11,0.2f},
+    {Category::soldier,How::soldier,"fencer_pile_banker",N_(L"剑兵（打桩）"),nullptr,12,0.2f},
+    {Category::soldier,How::soldier,"fencer_shotgun",N_(L"剑兵（霰弹）"),nullptr,13,0.2f},
+    {Category::soldier,How::soldier,"xm_infantry",N_(L"X-Morph 步兵"),nullptr,14,0.2f},
+    {Category::soldier,How::soldier,"zw_vehicler",N_(L"载具手（自带车）"),nullptr,15,0.2f},
+    {Category::soldier,How::soldier,"zw_runeblade",N_(L"刻印剑士"),nullptr,16,0.2f},
 };
 constexpr int kEntryCount=static_cast<int>(sizeof(kEntries)/sizeof(kEntries[0]));
 // Every Mods row lists its files and nothing else does; a list is not empty.

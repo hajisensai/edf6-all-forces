@@ -12,6 +12,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "i18n.h"
 
 namespace crew {
 // SupportPreset_<KEY>, SupportVehicle_<KEY>, SupportCrewColour_<KEY> (an empty KEY: SupportCrewColour, every crew's default).
@@ -51,21 +52,21 @@ inline std::wstring LoadoutKey(LoadoutField field,const wchar_t* unit) {
 // page). Empty is valid: the key goes, the stock load.
 inline bool ValidLoadoutValue(LoadoutField field,const wchar_t* unit,int seats,const wchar_t* value,wchar_t* why,std::size_t capacity) noexcept {
     using loadout_detail::Say;
-    if(!value){Say(why,capacity,L"没有值");return false;}
+    if(!value){Say(why,capacity,T(L"没有值"));return false;}
     for(const wchar_t* p=value;*p;++p)
-        if(*p<0x20 || *p>0x7E){Say(why,capacity,L"只能写 ASCII 可见字符");return false;}
-    if(std::wcslen(value)>240){Say(why,capacity,L"太长");return false;}
+        if(*p<0x20 || *p>0x7E){Say(why,capacity,T(L"只能写 ASCII 可见字符"));return false;}
+    if(std::wcslen(value)>240){Say(why,capacity,T(L"太长"));return false;}
     if(field==LoadoutField::preset) {
         SupportPreset p;
         return ParseSupportPreset(value,seats,&p,why,capacity);
     }
     if(field==LoadoutField::crew) {
-        if(unit && *unit && !HasCrew(unit)){Say(why,capacity,L"该单位没有乘员，只有小队（颜色用 SupportPreset_）");return false;}
+        if(unit && *unit && !HasCrew(unit)){Say(why,capacity,T(L"该单位没有乘员，只有小队（颜色用 SupportPreset_）"));return false;}
         CrewColour c;
         return ParseCrewColour(value,&c,why,capacity);
     }
     const VehicleBody body=VehicleBodyOfKey(unit);
-    if(body==VehicleBody::none){Say(why,capacity,L"该单位没有可配置的挂点");return false;}
+    if(body==VehicleBody::none){Say(why,capacity,T(L"该单位没有可配置的挂点"));return false;}
     VehicleLoadout l;
     return ParseVehicleLoadout(value,body,&l,why,capacity);
 }
@@ -81,10 +82,10 @@ inline bool RewriteIniKey(const std::string& text,const std::string& section,con
 inline bool EditLoadoutIni(const std::string& ini,LoadoutField field,const wchar_t* unit,int seats,const wchar_t* value,
                            std::string* out,wchar_t* why,std::size_t capacity) {
     const std::wstring key=LoadoutKey(field,unit);
-    if(key.empty()){loadout_detail::Say(why,capacity,L"单位名无效");return false;}
+    if(key.empty()){loadout_detail::Say(why,capacity,T(L"单位名无效"));return false;}
     if(!ValidLoadoutValue(field,unit,seats,value,why,capacity))return false;
     if(RewriteIniKey(ini,"VehicleCrew",loadout_ini_detail::Ascii(key.c_str()),loadout_ini_detail::Ascii(value),out))return true;
-    loadout_detail::Say(why,capacity,L"ini 是 UTF-16 编码，菜单不改写它");
+    loadout_detail::Say(why,capacity,T(L"ini 是 UTF-16 编码，菜单不改写它"));
     return false;
 }
 
@@ -96,10 +97,10 @@ struct LoadoutEdit { LoadoutField field; const wchar_t* unit; int seats; const w
 inline bool EditLoadoutIniAll(const std::string& ini,const LoadoutEdit* edits,int count,std::string* out,int* failed,
                               wchar_t* why,std::size_t capacity) {
     if(failed)*failed=-1;
-    if(count<0 || (count && !edits)){loadout_detail::Say(why,capacity,L"没有要保存的项");return false;}
+    if(count<0 || (count && !edits)){loadout_detail::Say(why,capacity,T(L"没有要保存的项"));return false;}
     for(int i=0;i<count;++i) {
         const LoadoutEdit& e=edits[i];
-        if(LoadoutKey(e.field,e.unit).empty()){if(failed)*failed=i;loadout_detail::Say(why,capacity,L"单位名无效");return false;}
+        if(LoadoutKey(e.field,e.unit).empty()){if(failed)*failed=i;loadout_detail::Say(why,capacity,T(L"单位名无效"));return false;}
         if(!ValidLoadoutValue(e.field,e.unit,e.seats,e.value,why,capacity)){if(failed)*failed=i;return false;}
     }
     std::string text=ini,next;
@@ -107,7 +108,7 @@ inline bool EditLoadoutIniAll(const std::string& ini,const LoadoutEdit* edits,in
         const LoadoutEdit& e=edits[i];
         const std::wstring key=LoadoutKey(e.field,e.unit);
         if(!RewriteIniKey(text,"VehicleCrew",loadout_ini_detail::Ascii(key.c_str()),loadout_ini_detail::Ascii(e.value),&next)) {
-            loadout_detail::Say(why,capacity,L"ini 是 UTF-16 编码，菜单不改写它");
+            loadout_detail::Say(why,capacity,T(L"ini 是 UTF-16 编码，菜单不改写它"));
             return false;
         }
         text.swap(next);

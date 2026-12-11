@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <iterator>
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew::enemy_native {
 namespace timeship_control {
@@ -24,11 +25,11 @@ constexpr Print prints[]={
     {0x3EF651,7,{0x44,0x38,0xB1,0x10,0x14,0x00,0x00}}
 };
 constexpr NativeAbility definitions[]={
-    {"timeship_warp",L"跃迁再现（原版样式一）",0,0,AbilityKind::timeShipCommand,nullptr,0},
-    {"timeship_warp2",L"跃迁再现（原版样式二）",0,0,AbilityKind::timeShipCommand,nullptr,1},
-    {"timeship_anchor",L"向准星投放锚并撤离",0,0,AbilityKind::timeShipCommand,nullptr,2},
-    {"timeship_vanish",L"跃迁撤离（样式一，结束操控）",0,0,AbilityKind::timeShipCommand,nullptr,3},
-    {"timeship_vanish2",L"跃迁撤离（样式二，结束操控）",0,0,AbilityKind::timeShipCommand,nullptr,4}
+    {"timeship_warp",N_(L"跃迁再现（原版样式一）"),0,0,AbilityKind::timeShipCommand,nullptr,0},
+    {"timeship_warp2",N_(L"跃迁再现（原版样式二）"),0,0,AbilityKind::timeShipCommand,nullptr,1},
+    {"timeship_anchor",N_(L"向准星投放锚并撤离"),0,0,AbilityKind::timeShipCommand,nullptr,2},
+    {"timeship_vanish",N_(L"跃迁撤离（样式一，结束操控）"),0,0,AbilityKind::timeShipCommand,nullptr,3},
+    {"timeship_vanish2",N_(L"跃迁撤离（样式二，结束操控）"),0,0,AbilityKind::timeShipCommand,nullptr,4}
 };
 struct Binding {const void* object=nullptr;const void* control=nullptr;std::uint64_t sequence=0;bool faulted=false;};
 Binding bindings[enemy_control::kMaxControllers]{};

@@ -51,6 +51,7 @@
 #include <cwchar>
 #include <algorithm>
 #include <atomic>
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew {
 namespace {
@@ -306,7 +307,7 @@ bool Start(const EDF6CoopSnapshot& next,ULONGLONG now) noexcept {
     return true;
 }
 void Note(wchar_t* note,std::size_t size,const wchar_t* text) noexcept {
-    if(note && size)swprintf_s(note,size,L"%ls",text);
+    if(note && size)_snwprintf_s(note,size,_TRUNCATE,L"%ls",text);
 }
 }
 namespace {
@@ -519,13 +520,13 @@ bool SubmitRequest(int catalogId,const float* target,wchar_t* note,std::size_t s
                    const sortie::RunSpec& run,const unsigned char* commanderSoldier) noexcept {
     SupportNetTick();
     if(blockedUntilMission) {
-        Note(note,size,L"联机参与者同步已暂停，现有支援保留；重新开始关卡后可再呼叫");return false;
+        Note(note,size,T(L"联机参与者同步已暂停，现有支援保留；重新开始关卡后可再呼叫"));return false;
     }
     if(catalogId<0 || !running || !session.Ready()) {
         Log("SUPPORT NET request refused: catalog=%d transport=%d pending=%u ready=%d state=%s",catalogId,running,
             session.PendingHandshakes(),session.Ready(),transportState);
-        Note(note,size,running ? L"支援自动握手尚未完成：联机通道已连接，但部署协议未就绪" :
-            L"支援联机通道未就绪：当前参与者或认证直连尚未同步");return false;
+        Note(note,size,running ? T(L"支援自动握手尚未完成：联机通道已连接，但部署协议未就绪") :
+            T(L"支援联机通道未就绪：当前参与者或认证直连尚未同步"));return false;
     }
     // This player's soldier weapons (docs/feature-npc-weapon-tier.md), decided here and carried by the request: the sea
     // rescue's crew too (2026-11-10, offline as online: support_dispatch.cpp RescueHere); none for the test range's rows.
@@ -536,10 +537,10 @@ bool SubmitRequest(int catalogId,const float* target,wchar_t* note,std::size_t s
     else if(!debugspawn::NetworkCatalog(catalog))LocalRequesterArms(&arms);
     if(!session.Submit(catalog,target,GetTickCount64(),loadout,&arms,run)) {
         Log("SUPPORT NET request not admitted: catalog=%d pending=%u",catalogId,session.PendingHandshakes());
-        Note(note,size,L"支援请求未受理：已有部署、调用过快或本关支援额度已满");return false;
+        Note(note,size,T(L"支援请求未受理：已有部署、调用过快或本关支援额度已满"));return false;
     }
     Log("SUPPORT NET request accepted: catalog=%d host=%u",catalogId,snapshot.isHost);
-    Note(note,size,L"支援调度中：规划入场路线并同步部署");return true;
+    Note(note,size,T(L"支援调度中：规划入场路线并同步部署"));return true;
 }
 }  // namespace
 bool SubmitSupportRequest(int catalogId,const float* target,wchar_t* note,std::size_t size,std::uint64_t loadout,

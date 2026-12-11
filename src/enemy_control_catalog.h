@@ -7,6 +7,9 @@ namespace crew::enemy_control { struct Ability; }
 namespace crew::enemy_native {
 // Total count; at most capacity entries are copied. nullptr queries only count.
 unsigned Abilities(const NativeLease&,NativeAbility* out,unsigned capacity) noexcept;
+// The ability's name as shown, in the language in use: `name` is the msgid (the ids hash it, the same in every
+// language); a name built from a number (a gun, a weapon) is formatted from its argument.
+void AbilityText(const NativeAbility&,wchar_t* out,std::size_t size) noexcept;
 // Called once on an admitted, deduplicated press by the owner runtime. Pad
 // entries belong to RunInput; this executes only catalogue command entries.
 bool ReadAbilityState(const NativeLease&,const NativeAbility&,enemy_control::Ability*) noexcept;

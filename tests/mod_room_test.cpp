@@ -332,6 +332,7 @@ void SaveMigration(){
     Check(Make(65,"EDF5","1a74064786830772",5,"00",none) && MigrateModeSave(fresh.data(),none)==Migration::kNone,"no layout: untouched");
 }
 int main(int argc,char** argv){
+    i18n::Use(i18n::kSource);   // the checks read the source (Chinese) texts
     using namespace crew;
     resolveCoop=&ResolveDependency;showDependencyProblem=&RecordNotice;crew::notice::show=&RecordPackNotice;crew::notice::nowMs=&FakeNow;create=&RecordCreated;
     RoomContent(0);   // every room the game publishes has its content id: EDF6's story here

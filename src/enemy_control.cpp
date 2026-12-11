@@ -54,6 +54,7 @@
 #include <vector>
 #include <iterator>
 #include <deque>
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew {
 namespace {
@@ -170,7 +171,7 @@ bool ReadCatalogue(const ObjRef& target,Catalogue& result) {
         for(const auto& old:result.abilities)if(old.id==ability.id)return false;
         ability.flags=(native.held ? AbilityFlag::held : 0u)|(native.pressed ? AbilityFlag::edge : 0u);
         if(!native.held && !native.pressed)ability.flags=AbilityFlag::edge;
-        wcsncpy_s(ability.name,native.name,_TRUNCATE);
+        enemy_native::AbilityText(native,ability.name,sizeof(ability.name)/sizeof(ability.name[0]));   // the id above hashes the msgid: the same in every language
         result.abilities.push_back(ability);
         Hash32(hash,ability.id);Hash32(hash,ability.flags);Hash32(hash,native.held);Hash32(hash,native.pressed);
         Hash32(hash,static_cast<std::uint32_t>(native.kind));Hash32(hash,static_cast<std::uint32_t>(native.argument));
@@ -309,7 +310,8 @@ void MakeId(const ObjRef& object,unsigned char (&id)[32],std::uint64_t serial,un
 void FillSnapshot(Snapshot& snapshot,const ObjRef& owner,const ObjRef& target,const Catalogue& catalogue) noexcept {
     snapshot={};snapshot.revision=++revision;snapshot.ownerHumanKey=reinterpret_cast<std::uintptr_t>(owner.obj);
     snapshot.profileHash=catalogue.hash;snapshot.abilityCount=static_cast<std::uint32_t>(catalogue.abilities.size());
-    Name(catalogue.adapter ? catalogue.adapter->name : catalogue.profile ? catalogue.profile->name : "Enemy",snapshot.name);
+    if(catalogue.adapter && catalogue.adapter->title)wcsncpy_s(snapshot.name,i18n::Tr(catalogue.adapter->title),_TRUNCATE);
+    else Name(catalogue.adapter ? catalogue.adapter->name : catalogue.profile ? catalogue.profile->name : "Enemy",snapshot.name);
     MakeId(owner,snapshot.owner,snapshot.revision,1);MakeId(target,snapshot.target,snapshot.revision,2);
     ReadBodyStatus(snapshot,target);
     Selected(snapshot,catalogue);
@@ -517,7 +519,7 @@ bool RefreshAdapterCatalogue(Session& session) {
     if(!current.empty() && adapter->Abilities(session.target.obj,current.data(),static_cast<unsigned>(current.size()))!=current.size())return false;
     for(unsigned i=0;i<current.size();++i) {
         const auto& before=session.catalogue.abilities[i];const auto& after=current[i];
-        if(before.id!=after.id || before.flags!=after.flags || std::wcscmp(before.name,after.name))return false;
+        if(before.id!=after.id || before.flags!=after.flags)return false;   // the name is text in the language in use: it may change
         current[i].channel=i;
     }
     session.catalogue.abilities=std::move(current);return true;
