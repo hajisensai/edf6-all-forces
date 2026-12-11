@@ -4,8 +4,13 @@ namespace crew {
 bool InstallHud() noexcept;                         // at load: checks the draw and text functions it calls
 void HudSee(unsigned char* vehicle) noexcept;       // from every vehicle's input hook (game thread): a readout's data
 // The game's text language (Option_Language: 0 ja, 1 en, 2 kr, 3 cn, 4 sc), -1 when its read did not check out at load
-// (docs/hud-re.md §11). The HUD's words follow it unless the ini's HudLanguage names a language (hudtext.h).
+// (docs/hud-re.md §11). The plugin's words follow it unless the ini's Language names a language (i18n_lang.h).
 int GameTextLanguage() noexcept;
+// The language the plugin's words are in now (i18n_lang.h index): the ini's Language over the game's text language.
+int TextLanguage() noexcept;
+// Makes TextLanguage the one in use (i18n::Use) for every text (T(), hudtext's tables): each frame before the HUD and
+// menus draw, so a language changed in the game's options shows the next frame.
+void UseTextLanguage() noexcept;
 // Once a game frame (crew.cpp FrameTick, game thread): what HudSee gathered is published, whole, for the draw.
 void HudPublish() noexcept;
 // A carrier's panel (subcarrier.cpp publishes it from the game thread): the hull, each deck part, and where each

@@ -1491,6 +1491,9 @@ add_test(NAME enemy_control_crosshair_guard COMMAND "${Python3_EXECUTABLE}" "${C
 add_test(NAME player_identity_guard COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/player_identity_guard.py")
 # The shipped ini parsed back equals tools/config_keys.py (defaults, config.h Config initialisers via src/config.inc).
 add_test(NAME config_roundtrip COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/config_roundtrip_test.py")
+# The translations (docs/i18n.md): tools/gen_i18n.py's msgid collection and hash, and its --check on the repository.
+add_test(NAME i18n_catalog COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/i18n_catalog_test.py")
+set_tests_properties(i18n_catalog PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)
 add_test(NAME support_config_ini COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/support_config_ini_test.py")
 # The menu prints Chinese: UTF-8 like the workflow's other Python steps, not the runner's cp1252 console.
 set_tests_properties(support_config_ini PROPERTIES ENVIRONMENT PYTHONIOENCODING=utf-8)

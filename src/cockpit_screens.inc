@@ -94,7 +94,7 @@ void PublishInstruments(const Snapshot& snap) noexcept {
     using namespace instruments;
     const ScreenFeed f=FeedOf(snap);
     Readings r{};
-    r.language=static_cast<int>(hudtext::Resolve(Cfg().hudLanguage,GameTextLanguage()));
+    r.language=static_cast<int>(hudtext::ColumnOf(TextLanguage()));
     for(float& v:r.value)v=-1.0f;
     r.value[hp]=f.vehicleHpMax>0 ? f.vehicleHp : -1.0f;r.share[hp]=f.vehicleHpMax>0 ? f.vehicleHp/f.vehicleHpMax : 0.0f;
     r.value[hull]=f.hull ? f.hullHp : -1.0f;r.share[hull]=f.hullMax>0 ? f.hullHp/f.hullMax : 0.0f;

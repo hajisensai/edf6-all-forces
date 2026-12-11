@@ -195,10 +195,10 @@ bool InstallHud() noexcept {
         if(worldOff)Log("HUD world text off: the text renderer's matrices are not as docs/world-text-re.md 5.2 has them "
                         "(EDF+%X): the world labels flat (2D)",worldOff);
         Log("HOOK hud quad=%d text=%d screen=%d language=%d worldText=%d (drawn from the follower gauge's call: HOOK sub gauge=1 "
-            "needed; screen=0: sized on the viewport; language=0: HudLanguage auto is English; worldText: WorldText3D=%d)",quadOk,
+            "needed; screen=0: sized on the viewport; language=0: Language auto is English; worldText: WorldText3D=%d)",quadOk,
             textOk,uiOk,langOk,worldTextOk,Cfg().worldText3D);
-        Log("HUD language: game %d, HudLanguage %d: %s",GameTextLanguage(),Cfg().hudLanguage,
-            hudtext::Name(hudtext::Resolve(Cfg().hudLanguage,GameTextLanguage())));
+        UseTextLanguage();
+        Log("HUD language: game %d, Language setting %d: %s",GameTextLanguage(),Cfg().language,i18n::Code(TextLanguage()));
         return quadOk;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
@@ -212,6 +212,8 @@ int GameTextLanguage() noexcept {
         return v>=0 && v<=4 ? v : -1;
     } __except(EXCEPTION_EXECUTE_HANDLER){return -1;}
 }
+int TextLanguage() noexcept { return i18n::Resolve(Cfg().language,GameTextLanguage()); }
+void UseTextLanguage() noexcept { i18n::Use(TextLanguage()); }
 
 void HudSee(unsigned char* v) noexcept {
     if(!Cfg().vehicleHud || !quadOk || v[kDead] || IsSub(v))return;
@@ -674,7 +676,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         if(!drawer || w<=0 || h<=0)return;
         const float width=static_cast<float>(w),height=static_cast<float>(h),s=HudScaleOf(w,h);
         // The words in the language the game's text is in now (it may change in the options mid-game), or the ini's.
-        hudtext::Use(hudtext::Resolve(Cfg().hudLanguage,GameTextLanguage()));
+        UseTextLanguage();
         alignas(16) unsigned char renderer[kRendererSize]{},font[kFontSize]{};
         Text text{};
         text.ctx=ctx;text.renderer=renderer;text.font=font;text.mgr=At<unsigned char*>(image,kFontMgr);text.s=s;

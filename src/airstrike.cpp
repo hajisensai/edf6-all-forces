@@ -67,6 +67,7 @@
 #include <cwchar>
 #include <optional>
 #include <vector>
+#include "i18n.h"   // last: T() is a macro
 
 namespace crew {
 namespace {
@@ -611,7 +612,7 @@ const wchar_t* SupportAirCallKey(int index) noexcept {
     return index>=0 && index<kCallCount && std::wcslen(kCalls[index].id)>prefix ? kCalls[index].id+prefix : nullptr;
 }
 const wchar_t* SupportAirCallName(int index) noexcept {
-    return index>=0 && index<kCallCount ? kCallLabels[index] : L"支援";
+    return index>=0 && index<kCallCount ? i18n::Tr(kCallLabels[index]) : T(L"支援");
 }
 std::uint32_t SupportAirCallPt(int index) noexcept { return index>=0 && index<kCallCount ? kCalls[index].pt : 0u; }
 bool SupportGroundRun(int catalog) noexcept {
@@ -624,7 +625,9 @@ bool SupportGroundRun(int catalog) noexcept {
 // ---- The strikes (kStrikes): the map's bar calls them for the local player ----
 int SupportStrikeCount() noexcept { return kStrikeCount; }
 const wchar_t* SupportStrikeKey(int strike) noexcept { return strike>=0 && strike<kStrikeCount ? kStrikes[strike].key : nullptr; }
-const wchar_t* SupportStrikeName(int strike) noexcept { return strike>=0 && strike<kStrikeCount ? kStrikes[strike].label : L"支援"; }
+const wchar_t* SupportStrikeName(int strike) noexcept {
+    return strike>=0 && strike<kStrikeCount ? i18n::Tr(kStrikes[strike].label) : T(L"支援");
+}
 std::uint32_t SupportStrikePt(int strike) noexcept { return strike>=0 && strike<kStrikeCount ? kStrikes[strike].pt : 0u; }
 bool SupportStrikeUltimate(int strike) noexcept { return strike>=0 && strike<kStrikeCount && kStrikes[strike].kind==StrikeKind::ultimate; }
 bool SupportStrikeBlackhole(int strike) noexcept { return strike>=0 && strike<kStrikeCount && kStrikes[strike].kind==StrikeKind::blackhole; }
@@ -645,7 +648,7 @@ bool SupportStrikeAt(int strike,const float* target,wchar_t* note,std::size_t ca
     if(!note || !capacity)return false;
     note[0]=0;
     if(strike<0 || strike>=kStrikeCount || !target || !std::isfinite(target[0]+target[1]+target[2])) {
-        _snwprintf_s(note,capacity,_TRUNCATE,L"%ls",L"支援请求或目标无效");return false;
+        _snwprintf_s(note,capacity,_TRUNCATE,L"%ls",T(L"支援请求或目标无效"));return false;
     }
     const Strike& k=kStrikes[strike];
     unsigned char* const caller=PlayerHuman();
@@ -669,7 +672,7 @@ bool SupportStrikeAt(int strike,const float* target,wchar_t* note,std::size_t ca
             if(!started)_snwprintf_s(note,capacity,_TRUNCATE,L"%ls",hudtext::Tr(hudtext::Tx::ultimateRefused));
         }
     } __except(FaultLog("AIRSTRIKE strike from the map",GetExceptionInformation())){started=false;}
-    if(started)_snwprintf_s(note,capacity,_TRUNCATE,hudtext::Tr(hudtext::Tx::strikeStarted),k.label);
+    if(started)_snwprintf_s(note,capacity,_TRUNCATE,hudtext::Tr(hudtext::Tx::strikeStarted),i18n::Tr(k.label));
     Log("AIRSTRIKE strike %s from the map at (%.0f,%.0f,%.0f): %s",k.name,target[0],target[1],target[2],started ? "started" : "not started");
     return started;
 }

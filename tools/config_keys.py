@@ -448,13 +448,13 @@ K('HudScale', 'hudScale', FLOAT, '1.0',
       '; 插件所有 HUD（载具状态、战斗机 / 直升机 / 原版载具 HUD、瞄准标记、地图）的大小倍率。HUD 本身已按游戏画面大小缩放',
       '; （与原版 HUD 同一基准：游戏画面高度 / 1080，分屏时按整个画面而不是半个视口），这里只是在此基础上再乘的个人微调。',
       '; 范围 0.5 ~ 3.0，默认 1.0')),
-K('HudLanguage', 'hudLanguage', INT, 'auto',
+K('Language', 'language', INT, 'auto',
   cxx='0',
   read='hand',
-  note=("the HUD's words: 0 the game's text language, else hudtext::Setting (en, zh-CN, zh-TW, ja)",),
+  note=("the plugin's words: 0 the game's text language, else an i18n/languages.json index + 1 (src/i18n_lang.h)",),
   ini=(
-      '; 插件 HUD 文字的语言：auto = 跟随游戏「选项 → 语言」（韩文时显示英文）；en / zh-CN / zh-TW / ja = 固定为英文 / 简体中文 /',
-      ';     繁体中文 / 日文。武器型号、按键名和单位保留原文。默认 auto')),
+      '; 插件所有文字（HUD、菜单、提示）的语言：auto = 跟随游戏「选项 → 语言」（韩文时显示英文）；也可写 i18n/languages.json',
+      ';     里的语言代码固定一种：zh-CN / en / zh-TW / ja。缺译文的句子按该语言的后备链显示。武器型号、按键名和单位保留原文。默认 auto')),
 K('WorldText3D', 'worldText3D', BOOL, True,
   note=("the HUD's labels of things in the world stand in it (hologram-like 3D text), else flat (hud.cpp WorldLabel)",),
   ini=(
@@ -3180,6 +3180,7 @@ RETIRED = (
     ('SazabiCannonKey', 'superseded by SazabiMegaCannonKey (X by default since 2026-10-26: E is the stock get-off)'),
     ('PlayerJetGearButton', 'superseded by PlayerJetGearPadButton (the d-pad down held, since 2026-10-26: L3 is the free look)'),
     ('HqAutoMissionSelect', 'superseded by AutoSortiePrep (2026-11-29: the HQ and the room open 出击准备, not the mission map)'),
+    ('HudLanguage', "superseded by Language (2026-12-11: one language for all the plugin's text, docs/i18n.md)"),
 )
 
 BY_NAME = {k.name: k for k in KEYS}

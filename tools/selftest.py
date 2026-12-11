@@ -7761,9 +7761,15 @@ HUD_LITERAL_WORDS = {'LB', 'RB', 'LT', 'RT', 'km'}
 HUD_SPEC = re.compile(r'%[-+ #0]*\d*(?:\.\d+)?(?:hs|ls|l?[dufxXsc]|%)')
 
 
+# A msgid of src/i18n.h (T(L"...") / N_(L"..."), docs/i18n.md): translated, so not a literal left behind.
+I18N_MSGID = re.compile(r'(?<![\w.:>])(?:T|N_)\(\s*(?:L"(?:[^"\\]|\\.)*"\s*)+\)')
+
+
 def hud_literal_words(text: str) -> list[tuple[int, str]]:
-    """The words (two letters or more, or any non-ASCII character) in a source's wide literals, with their lines."""
+    """The words (two letters or more, or any non-ASCII character) in a source's wide literals, with their lines; the
+    msgids of src/i18n.h (I18N_MSGID) are translated and do not count."""
     found = []
+    text = I18N_MSGID.sub(lambda m: '\n' * m.group(0).count('\n'), text)
     # `L"` opens a wide literal only as a token of its own: the L closing a narrow one ("DISMOUNT ALL") is no prefix.
     for m in re.finditer(r'(?<!\w)L"((?:[^"\\]|\\.)*)"', text):
         line = text.count('\n', 0, m.start()) + 1
@@ -7791,7 +7797,7 @@ def hud_text_localized() -> None:
     language's characters its own script's (zh-CN in GB2312, zh-TW in Big5, ja in Shift JIS: a Traditional character in
     the Simplified text, or a Simplified one in the Traditional, is caught), the run-time identifiers the HUD shows (a
     round's class label, a jet's role, a carrier part) each a word of the table; the language follows the game's
-    Option_Language (read signature-checked) and the ini's HudLanguage, which is read, shipped and documented; the
+    Option_Language (read signature-checked) and the ini's Language, which is read, shipped and documented; the
     offline checks (tools/hudtext_check.cpp, hud_view in every language) are CTests. With the game here, every character
     is in one of the game's four fonts (the font chain the game draws with: Root.cpk UI/*.TTF)."""
     for path in hud_parts() + list(HUD_TEXT_SOURCES):
@@ -7826,9 +7832,10 @@ def hud_text_localized() -> None:
     assert shown <= ids, f'shown on the HUD without a word: {sorted(shown - ids)}'
     hud, plugin, ini, readme = hud_src(), src('src/plugin.cpp'), src('EDF6VehicleCrew.ini'), src('README.md')
     assert 'kLangValue=0x20B2B30' in hud and 'CallsTo(0x963724,kLangGet) && CallsTo(0x96372E,kFontLoad)' in hud
-    assert 'hudtext::Use(hudtext::Resolve(Cfg().hudLanguage,GameTextLanguage()));' in hud
-    assert 'GetPrivateProfileStringW(L"VehicleCrew",L"HudLanguage"' in plugin and 'n.hudLanguage=ReadLanguage(' in plugin
-    assert re.search(r'^HudLanguage=auto$', ini, re.M) and 'HudLanguage' in readme and '§11' in src('src/hudtext.h')
+    assert 'void UseTextLanguage() noexcept { i18n::Use(TextLanguage()); }' in hud and '        UseTextLanguage();\n' in hud
+    assert 'i18n::Resolve(Cfg().language,GameTextLanguage())' in hud
+    assert 'GetPrivateProfileStringW(L"VehicleCrew",L"Language"' in plugin and 'n.language=ReadLanguage(' in plugin
+    assert re.search(r'^Language=auto$', ini, re.M) and '`Language`' in readme and '§11' in src('src/hudtext.h')
     cmake = src('CMakeLists.txt')
     assert 'EXCLUDE_FROM_ALL tools/hudtext_check.cpp' in cmake and 'hudtext_check' in cmake.split('set(EDF6_OFFLINE_CHECKS', 1)[1]
     assert 'failed+=Scenes(at);' in src('tools/hud_view.cpp')
@@ -16619,13 +16626,19 @@ def installer_speaks_english() -> None:
     real installer run with --lang en shows its banner and menu in English."""
     import subprocess
     import i18n
-    assert i18n.lang_of(0x0804) == i18n.lang_of(0x0404) == i18n.lang_of(0x0C04) == 'zh'
-    assert i18n.lang_of(0x0409) == i18n.lang_of(0x0411) == i18n.lang_of(0x0809) == 'en'
+    assert i18n.lang_of(0x0804) == i18n.lang_of(0x1004) == 'zh-CN' and i18n.lang_of(0x0404) == i18n.lang_of(0x0C04) == 'zh-TW'
+    assert i18n.lang_of(0x0409) == i18n.lang_of(0x0809) == 'en' and i18n.lang_of(0x0411) == 'ja'
+    assert set(i18n.codes()) >= {'zh-CN', 'en', 'zh-TW', 'ja'} and i18n.parse('ZH') == 'zh-CN' and i18n.parse('fr') is None
     saved = os.environ.get(i18n.ENV)
     try:
         assert i18n.take_lang_arg(['--lang', 'en', 'check']) == ['check'] and i18n.lang() == 'en'
         assert os.environ[i18n.ENV] == 'en' and i18n.tr('中', 'en') == 'en'
-        assert i18n.take_lang_arg(['install', '--lang=zh']) == ['install'] and i18n.tr('中', 'en') == '中'
+        assert i18n.take_lang_arg(['install', '--lang=zh']) == ['install'] and i18n.lang() == 'zh-CN'
+        assert i18n.tr('中', 'en') == '中' and i18n.is_zh()
+        i18n.set_lang('zh-TW')   # no zh-TW text: its fallback, the Chinese
+        assert i18n.tr('一条没有译文的消息', 'en') == '一条没有译文的消息' and i18n.is_zh()
+        i18n.set_lang('ja')      # no ja text: its fallback, the English
+        assert i18n.tr('一条没有译文的消息', 'en') == 'en' and not i18n.is_zh()
         try:
             i18n.take_lang_arg(['--lang', 'fr'])
             raise AssertionError('--lang fr accepted')

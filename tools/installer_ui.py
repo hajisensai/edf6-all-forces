@@ -35,7 +35,7 @@ import allforces_launch
 import gamedir
 import installer_update
 import testhub
-from i18n import lang, set_lang, take_lang_arg, tr
+from i18n import is_zh, lang, parse, set_lang, take_lang_arg, tr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PAGE_DIR = 'installer_page'            # tools/installer_page; build_release.py bundles it under this name
@@ -302,7 +302,8 @@ class Api:
                 pass
         with self._lock:
             lstate = self._launch_state
-        return {'lang': lang(), 'build': self._build, 'channel': self._channel(), 'game': game,
+        # the page's own texts (installer_page/app.js T) are Chinese and English: the one the language reads first
+        return {'lang': 'zh' if is_zh() else 'en', 'build': self._build, 'channel': self._channel(), 'game': game,
                 'modes': list(MODES), 'site': testhub.SITE, 'recent_crash': testhub.recent_crash(game),
                 'af_installed': allforces_launch.is_installed(game), 'af_stale': self._stale(game),
                 'launch_state': lstate}
@@ -628,8 +629,8 @@ def run_window(argv: list[str], build: str = '', shipped: Callable[[], dict[str,
     had_lang_arg = any(a == '--lang' or a.startswith('--lang=') for a in argv)
     take_lang_arg(argv)
     if not had_lang_arg:
-        env_lang = os.environ.get('EDF6_SETUP_LANG', '').strip().lower()
-        if env_lang in ('zh', 'en'):
+        env_lang = parse(os.environ.get('EDF6_SETUP_LANG', ''))
+        if env_lang:
             set_lang(env_lang)
     if getattr(sys, 'frozen', False) and os.environ.get('EDF6_SETUP_MANAGED') != '1':
         try:

@@ -795,7 +795,7 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
         Log("ROOMSYNC stopped (Enabled / RoomLoadout / RoomPreSync off): this machine's keys withdrawn, the host's list dropped");
     }
     if(sw.pass)return Off(screen,self,ctx);
-    hudtext::Use(hudtext::Resolve(Cfg().hudLanguage,GameTextLanguage()));
+    UseTextLanguage();
     bool hasInput=false;
     __try { hasInput=reinterpret_cast<GetInputFn>(image+kGetInput)(self,ctx)!=nullptr; } __except(EXCEPTION_EXECUTE_HANDLER){ hasInput=false; }
     EnsureNativeEntry(self);

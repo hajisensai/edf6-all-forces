@@ -16,6 +16,7 @@
 #include "PluginAPI.h"
 #pragma warning(pop)
 #include "crash_dump.h"
+#include "i18n_lang.h"
 #include "frame_pacing.h"
 #include "perf_probe.h"
 #include "sync_load_probe.h"
@@ -126,15 +127,17 @@ float ReadFloat(const wchar_t* key,float fallback) noexcept {
     if(!edf::ParseFloat(text,&v))Log("CONFIG %ls=%ls is not a number: %g used",key,text,fallback);
     return v;
 }
-// HudLanguage: auto / en / zh-CN / zh-TW / ja (hudtext.h ParseSetting); anything else is logged and auto used.
+// Language: auto or a code of i18n/languages.json (i18n_lang.h ParseSetting); anything else is logged and auto used.
 int ReadLanguage(int fallback) noexcept {
     wchar_t text[32]{};
-    GetPrivateProfileStringW(L"VehicleCrew",L"HudLanguage",L"",text,32,iniPath);
+    GetPrivateProfileStringW(L"VehicleCrew",L"Language",L"",text,32,iniPath);
     if(!text[0])return fallback;
-    const int v=hudtext::ParseSetting(text);
+    const int v=i18n::ParseSetting(text);
     if(v>=0)return v;
-    Log("CONFIG HudLanguage=%ls unknown (auto / en / zh-CN / zh-TW / ja): auto used",text);
-    return static_cast<int>(hudtext::Setting::automatic);
+    char known[160]{};
+    for(int i=0;i<i18n::kLanguageCount;++i){strcat_s(known," / ");strcat_s(known,i18n::Code(i));}
+    Log("CONFIG Language=%ls unknown (auto%s): auto used",text,known);
+    return i18n::kAuto;
 }
 // BuildingCollapseMode: shatter (0) / rigid (1); anything else is logged and shatter used.
 int ReadCollapseMode(int fallback) noexcept {
@@ -292,7 +295,7 @@ void LoadConfig() noexcept {
         n.frameRateCap=framerate::FixCap(raw);
         if(n.frameRateCap!=raw)Log("CONFIG FrameRateCap=%d: %d used (1 the display's refresh rate, 0 the game's own 59.94, -1 no cap, 61..1000)",raw,n.frameRateCap);
     }
-    n.hudLanguage=ReadLanguage(n.hudLanguage);
+    n.language=ReadLanguage(n.language);
     n.buildingCollapseMode=ReadCollapseMode(n.buildingCollapseMode);
     {   // its hangar modules (dreadnought_deck.h module m): the installer builds the model by these same keys
         static const wchar_t* const kHangarKeys[]={L"DreadnoughtHangarLeftFore",L"DreadnoughtHangarLeftAft",L"DreadnoughtHangarRightFore",
@@ -338,7 +341,7 @@ void LoadConfig() noexcept {
     Log("CONFIG soft edge: jets %.0f m / %.1f turns, ceiling %.0f m, helis %.0f m",n.airSoftEdge,n.airSoftTurns,n.airSoftCeil,n.heliSoftEdge);
     Log("CONFIG sub hullHp=%.0f heavyHit=%.0f",n.subHullHp,n.subHeavyHit);
     Log("CONFIG hud vehicles=%d count=%d range=%.0f stockVehicleHud=%d bargaAimMarker=%d hideStockGauges=%d scale=%.2f language=%d worldText3D=%d",
-        n.vehicleHud,n.vehicleHudCount,n.vehicleHudRange,n.stockVehicleHud,n.bargaAimMarker,n.hideStockGauges,n.hudScale,n.hudLanguage,n.worldText3D);
+        n.vehicleHud,n.vehicleHudCount,n.vehicleHudRange,n.stockVehicleHud,n.bargaAimMarker,n.hideStockGauges,n.hudScale,n.language,n.worldText3D);
     Log("CONFIG sazabi=%d walk=%.0f run=%.0f fly=%.0f dash=%.0f climb=%.0f gravity=%.1f turn=%.0f mouse=%.2f thrusters=%.1fs regen=%.2f invert=%d dashKey=0x%X descendKey=0x%X funnels=0x%X/%d cannon=0x%X/%d melee=0x%X/%d guard=0x%X/%d share=%.2f axe=%.0f cannon=%.0f funnel=%.0f testBoard=%d",
         n.sazabi,n.sazabiWalk,n.sazabiRun,n.sazabiFly,n.sazabiDash,n.sazabiClimb,n.sazabiGravity,n.sazabiTurn,n.sazabiMouseTurn,
         n.sazabiThrusterSec,n.sazabiThrusterRegen,n.sazabiInvertAim,n.sazabiDashKey,n.sazabiDescendKey,n.sazabiFunnelKey,

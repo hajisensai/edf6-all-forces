@@ -76,7 +76,7 @@
     int vehicleHudCount=6;          // ...over at most this many of them (nearest first)
     float vehicleHudRange=500.0f;   // ...within this many metres of the player
     float hudScale=1.0f;            // every HUD the plugin draws, times this on top of the screen's own scale (src/hudscale.h)
-    int hudLanguage=0;              // the HUD's words: 0 the game's text language, else hudtext::Setting (en, zh-CN, zh-TW, ja)
+    int language=0;                 // the plugin's words: 0 the game's text language, else an i18n/languages.json index + 1 (src/i18n_lang.h)
     bool worldText3D=true;          // the HUD's labels of things in the world stand in it (hologram-like 3D text), else flat (hud.cpp WorldLabel)
     bool carrierLaser=true;         // with a submarine carrier out, the e508 teleportation ships charge and fire a portal laser (carrierlaser.cpp)
     float carrierLaserDamage=2500.0f; // the main beam's damage
@@ -1609,6 +1609,7 @@
     {L"SazabiCannonKey","superseded by SazabiMegaCannonKey (X by default since 2026-10-26: E is the stock get-off)"},
     {L"PlayerJetGearButton","superseded by PlayerJetGearPadButton (the d-pad down held, since 2026-10-26: L3 is the free look)"},
     {L"HqAutoMissionSelect","superseded by AutoSortiePrep (2026-11-29: the HQ and the room open 出击准备, not the mission map)"},
+    {L"HudLanguage","superseded by Language (2026-12-11: one language for all the plugin's text, docs/i18n.md)"},
 #else
 #error define one of EDF6_CONFIG_FIELDS / _LOAD / _VALIDATE / _RETIRED before including config.inc
 #endif
