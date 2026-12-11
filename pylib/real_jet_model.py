@@ -56,7 +56,7 @@ BODY_SLOTS = ('albedo', 'normal', 'param_r_m_occ_hr')     # R roughness, G metal
 # 17.53 x 16.26, the J-20's 13.0 x 21.2, the MiG-31's 13.46 x 22.69, the J-16's 14.7 x 21.9.
 SIZE = {'a10': (17.53, 16.26), 'j20': (13.0, 21.2), 'mig31': (13.46, 22.69), 'j16': (14.7, 21.9)}
 SIZE_SLACK = 0.3
-MIN_TRIANGLES = 13000   # every model's (13758 .. 86510 as prepared, 2026-12-12)
+MIN_TRIANGLES = 13000   # every model's (14494 .. 87800 as prepared, 2026-12-12)
 
 
 class RealJetModelError(Exception):
