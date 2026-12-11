@@ -53,6 +53,7 @@
 #include "room_pack.h"
 #include "map.h"
 #include "nav_changes.h"
+#include "plume_material.h"
 #include <Windows.h>
 #include <malloc.h>
 #include <algorithm>
@@ -632,6 +633,16 @@ struct Heard { float centre[3]; float radius,damage; std::uint16_t demolitionFla
 SRWLOCK heardLock=SRWLOCK_INIT;
 std::vector<Heard> heard;
 std::vector<terraindig::Seen> seen;
+// The exhaust plumes' melting (TerrainMeltAt, plume_heat.cpp): a crater of a depth worked out by the plume's physics,
+// dug by the host as a blast's (one event per placed piece, the room's TDIG channel), heardLock.
+struct Melt { float centre[3]; float radius,depth; };
+std::vector<Melt> melts;
+// Area hits the plugin makes for a purpose of its own (TerrainIgnoreBlast: a plume melting a building's face) that must
+// dig no crater here: their centres, for a few frames (heardLock).
+struct Muted { float centre[3]; ULONGLONG frame; };
+std::vector<Muted> muted;
+constexpr ULONGLONG kMutedFrames=3;
+constexpr float kMutedReach=0.1f;   // m: the bullet's centre against the asked one (a still bullet moves 0.001 m a frame)
 
 // --------------------------------------------------------------------------------------------------------- math
 void ToWorld(const float* m,const float* p,float* w) noexcept {
@@ -1923,6 +1934,10 @@ extern "C" void OnArea(const unsigned char* gdi) noexcept {
     terraindig::Seen s{gdi,{h.centre[0],h.centre[1],h.centre[2]},GameFrame()};
     AcquireSRWLockExclusive(&heardLock);
     bool twice=false;
+    for(const auto& m:muted) {
+        const float dx=m.centre[0]-h.centre[0],dy=m.centre[1]-h.centre[1],dz=m.centre[2]-h.centre[2];
+        twice=twice || dx*dx+dy*dy+dz*dz<=kMutedReach*kMutedReach;
+    }
     for(const auto& o:seen)twice=twice || terraindig::Same(o,s);
     if(!twice && heard.size()<kMostHeard){heard.push_back(h);seen.push_back(s);}
     ReleaseSRWLockExclusive(&heardLock);
@@ -2116,6 +2131,30 @@ void HostBlasts(std::vector<Heard>& blasts) noexcept {
     }
 }
 
+// The host's side of the plumes' melting: as HostBlasts, the depth the plume's (already the ground's, its material).
+void HostMelts(const std::vector<Melt>& list) noexcept {
+    const auto d=CurrentDestruct();
+    if(!d)return;
+    for(const Melt& m:list) {
+        AcquireSRWLockExclusive(&placeLock);
+        for(auto& entry:placed) {
+            Placed& p=entry.second;
+            if(p.d!=d || p.instance>=d->instances.size())continue;
+            const terraindig::Instance& in=d->instances[p.instance];
+            bool inside=true;
+            for(int k=0;k<3;++k) {
+                const float lo=in.wlo[k]-(k==1 ? terraindig::kMaxDepth : 0.0f);
+                inside=inside && m.centre[k]>=lo-m.radius && m.centre[k]<=in.whi[k]+m.radius;
+            }
+            if(!inside || !Resolve(p))continue;
+            const terraindig::Event e{node.NextSeq(p.instance),p.instance,{m.centre[0],m.centre[1],m.centre[2]},m.radius,0.0f,
+                                      std::min(m.depth,terraindig::kMaxDepth)};
+            if(Apply(e))node.Dug(e,p.applied);
+        }
+        ReleaseSRWLockExclusive(&placeLock);
+    }
+}
+
 bool InstallArea() noexcept {
     if(!Matches(kArea,kAreaSigBytes,kAreaSig))return false;
     // The thunk: OnArea(rcx) with the argument registers kept, then the stolen head, then back at the entry +15.
@@ -2207,6 +2246,47 @@ bool TerrainBuildingGround(float x,float y,float z,float& height) noexcept {
     ReleaseSRWLockShared(&placeLock);
     return sampled>=0;
 }
+int TerrainSurfaceAt(float x,float z,float y) noexcept {
+    const auto d=CurrentDestruct();
+    if(!d || !installed)return plume::kSoil;
+    if(terraindig::HardFootprint(*d,x,z))return plume::kConcrete;
+    int best=plume::kSoil;
+    float bestGap=INFINITY;
+    AcquireSRWLockExclusive(&placeLock);
+    for(auto& entry:placed) {
+        Placed& p=entry.second;
+        if(p.d!=d || p.instance>=d->instances.size())continue;
+        const terraindig::Instance& in=d->instances[p.instance];
+        if(x<in.wlo[0] || x>in.whi[0] || z<in.wlo[2] || z>in.whi[2] || !Resolve(p))continue;
+        const float w[3]={x,y,z};
+        float m[3];
+        ToModel(p.m,w,m);
+        float top=0.0f;
+        // of pieces over one another (a bridge over the ground, a block over the FMB) the one whose surface is at y
+        const float gap=Surface(p,m[0],m[2],&top) ? std::fabs(top-m[1]) : 1e6f;
+        if(gap>=bestGap)continue;
+        bestGap=gap;
+        best=plume::SurfaceFromTerrain(HardnessAt(p,m[0],m[2]),p.block,false);
+    }
+    ReleaseSRWLockExclusive(&placeLock);
+    return best;
+}
+
+void TerrainMeltAt(const float centre[3],float radius,float depth) noexcept {
+    if(!installed || !centre || !std::isfinite(centre[0]+centre[1]+centre[2]+radius+depth) || !(radius>0.0f) ||
+       !(depth>0.0f))return;
+    AcquireSRWLockExclusive(&heardLock);
+    if(melts.size()<kMostHeard)melts.push_back(Melt{{centre[0],centre[1],centre[2]},radius,depth});
+    ReleaseSRWLockExclusive(&heardLock);
+}
+
+void TerrainIgnoreBlast(const float centre[3]) noexcept {
+    if(!centre)return;
+    AcquireSRWLockExclusive(&heardLock);
+    if(muted.size()<kMostHeard)muted.push_back(Muted{{centre[0],centre[1],centre[2]},GameFrame()});
+    ReleaseSRWLockExclusive(&heardLock);
+}
+
 bool InstallTerrainDestruct() noexcept {
     // Installed whatever the ini says: a guest digs as its host does (Digging), offline the ini decides.
     fingerprint.store(ComputeFingerprint(),std::memory_order_release);
@@ -2418,7 +2498,7 @@ void ResetTerrainDestruct() noexcept {
     ResetBuildingMotion(true);
     scorch::Scene(true);
     AcquireSRWLockExclusive(&heardLock);
-    heard.clear();seen.clear();
+    heard.clear();seen.clear();melts.clear();muted.clear();
     ReleaseSRWLockExclusive(&heardLock);
     // A retry keeps the map's shapes and pieces: every crater of the last run put back here, host and guest alike.
     if(installed)RestoreAll("mission start");
@@ -2445,10 +2525,13 @@ void TerrainDestructTick() noexcept {
     DebugKey();
     DesyncKey();
     std::vector<Heard> blasts;
+    std::vector<Melt> melted;
     AcquireSRWLockExclusive(&heardLock);
     blasts.swap(heard);
+    melted.swap(melts);
     const ULONGLONG now=GameFrame();
     seen.erase(std::remove_if(seen.begin(),seen.end(),[now](const terraindig::Seen& s){ return s.frame+1<now; }),seen.end());
+    muted.erase(std::remove_if(muted.begin(),muted.end(),[now](const Muted& m){ return m.frame+kMutedFrames<now; }),muted.end());
     ReleaseSRWLockExclusive(&heardLock);
     // The host digs what it heard (its ini on); a guest drops its own blasts (the host's events dig them everywhere).
     // Online with the room's dig data check not holding, nothing digs and no round goes out (RoomRefuses).
@@ -2461,7 +2544,7 @@ void TerrainDestructTick() noexcept {
     // the run and the dug pieces, and one that lacks some asks for their grids (terrain_destruct_net.h).
     const bool reopened=wasRefused && !refused;
     wasRefused=refused;
-    if(OnlineHostOnly() && Cfg().terrainDestruction && !refused)HostBlasts(blasts);
+    if(OnlineHostOnly() && Cfg().terrainDestruction && !refused){HostBlasts(blasts);HostMelts(melted);}
     AcquireSRWLockExclusive(&placeLock);
     BringAll();
     RefreshGrass();

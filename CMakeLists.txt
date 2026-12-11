@@ -146,6 +146,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/aura.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/vehicle_shield.cpp)
 # Terrain destruction (src/terrain_destruct.cpp; the pure part src/terrain_destruct_logic.h, tests/terrain_destruct_test.cpp).
 target_sources(EDF6VehicleCrew PRIVATE src/terrain_destruct.cpp src/terrain_props.cpp src/building_structure_runtime.cpp src/building_motion_runtime.cpp src/building_sync.cpp)
+# Exhaust plume heat (src/plume_heat.cpp; the physics src/plume_logic.h, src/plume_material.h; tests/plume_logic_test.cpp; docs/plume-heat.md).
+target_sources(EDF6VehicleCrew PRIVATE src/plume_heat.cpp)
 # The Proteus rework (its own line too).
 target_sources(EDF6VehicleCrew PRIVATE src/proteus.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/proteus_net.cpp)
@@ -3778,6 +3780,11 @@ add_executable(aura_logic_test EXCLUDE_FROM_ALL tests/aura_logic_test.cpp)
 target_compile_options(aura_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
 add_dependencies(offline_checks aura_logic_test)
 add_test(NAME aura_logic COMMAND aura_logic_test)
+# The exhaust plume's physics (src/plume_logic.h, src/plume_material.h): the free jet, the impact, the materials, the throttles.
+add_executable(plume_logic_test EXCLUDE_FROM_ALL tests/plume_logic_test.cpp)
+target_compile_options(plume_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
+add_dependencies(offline_checks plume_logic_test)
+add_test(NAME plume_logic COMMAND plume_logic_test)
 # The vehicle shields (src/vehicle_shield.cpp; the rules src/vehicle_shield_logic.h; docs/feature-vehicle-shield.md).
 add_executable(vehicle_shield_logic_test EXCLUDE_FROM_ALL tests/vehicle_shield_logic_test.cpp)
 target_compile_options(vehicle_shield_logic_test PRIVATE /W4 /WX /utf-8 /permissive-)
