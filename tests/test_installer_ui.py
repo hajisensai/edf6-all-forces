@@ -226,6 +226,18 @@ class PublicInstallerUpdateTests(unittest.TestCase):
                     self.assertTrue(Path(edf41src.beside_installer()).samefile(edf41))
                 self.assertIn('error', api.installer_update_download())
 
+    def test_startup_scans_debug_update_by_numeric_version(self):
+        release = self.feed.publish('0.9.0-build.596296b', self.files, channel='debug')
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            exe = installer_update.download(release, root)
+            older = 'EDF6VehicleCrew-0.8.9'
+            self.assertIsNone(installer_update.installed(older, root))
+            installer_update.activate(exe)
+            self.assertEqual(installer_update.installed(older, root), exe)
+            self.assertIsNone(installer_update.installed(release.build, exe.parent))
+            self.assertIsNone(installer_update.installed('EDF6VehicleCrew-0.9.0-build.aaaaaaa', root))
+
     def test_launch_error_does_not_activate_download(self):
         api = installer_ui.Api(self.old_build, {})
         with tempfile.TemporaryDirectory() as folder:
