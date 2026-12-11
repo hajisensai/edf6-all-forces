@@ -68,43 +68,30 @@ def is_mounted(game: str) -> bool:
     return bool(game) and os.path.isfile(os.path.join(game, STATE_FILE))
 
 
+def _install_root(game: str) -> str:
+    # mount() stashes Mods as a whole whenever the isolated directory exists. A missing
+    # DLL there cannot be supplied by the other profile. Legacy and mounted installs
+    # have no Mods-AllForces directory, so their entire tree is still in Mods.
+    mods, af, _, _, _ = _paths(game)
+    return af if os.path.exists(af) else mods
+
+
 def is_installed(game: str) -> bool:
-    """True when All Forces is installed in Mods-AllForces (or legacy/mounted in Mods)."""
-    if not game or not os.path.isdir(game):
-        return False
-    mods, af, _, _, _ = _paths(game)
-    return (os.path.isfile(os.path.join(af, PLUGIN_REL))
-            or os.path.isfile(os.path.join(mods, PLUGIN_REL)))
-
-
-def installed_plugin(game: str, dll: str) -> bytes | None:
-    """The installed All Forces' Plugins/<dll> (Mods-AllForces, else the legacy / mounted Mods, as is_installed)."""
-    if not game or not os.path.isdir(game):
-        return None
-    mods, af, _, _, _ = _paths(game)
-    for base in (af, mods):
-        data = modfiles.read(os.path.join(base, 'Plugins', dll))
-        if data is not None:
-            return data
-    return None
+    """True when the tree mount() selects contains the All Forces plugin."""
+    return bool(game) and os.path.isfile(os.path.join(_install_root(game), PLUGIN_REL))
 
 
 def stale_plugins(game: str, shipped: dict[str, bytes]) -> list[str]:
-    """The DLLs of `shipped` (file name -> this installer's bytes) the installed All Forces lacks or holds another
-    build of: a launch would run that other build's plugins and mission files, not this installer's."""
-    return [name for name, data in shipped.items() if installed_plugin(game, name) != data]
+    """DLLs missing from the selected profile or different from this installer's build."""
+    if not game:
+        return list(shipped)
+    plugins = os.path.join(_install_root(game), 'Plugins')
+    return [name for name, data in shipped.items() if modfiles.read(os.path.join(plugins, name)) != data]
 
 
 def plugins_dir(game: str) -> str:
     """Best Plugins directory for reading All Forces logs/configs (even while unmounted)."""
-    mods, af, _, _, _ = _paths(game)
-    af_plugins = os.path.join(af, 'Plugins')
-    mods_plugins = os.path.join(mods, 'Plugins')
-    if os.path.isfile(os.path.join(mods_plugins, 'EDF6VehicleCrew.dll')):
-        return mods_plugins
-    if os.path.isdir(af_plugins):
-        return af_plugins
-    return mods_plugins
+    return os.path.join(_install_root(game), 'Plugins')
 
 
 def _enable_modloader_ini(text: str) -> str:

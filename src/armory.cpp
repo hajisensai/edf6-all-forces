@@ -12,6 +12,7 @@
 #include "armory_draw.h"
 #include "armory_edit.h"
 #include "armory_look.h"
+#include "disc.h"
 #include "armory_logic.h"
 #include "armory_nav.h"
 #include "armory_presets.h"
@@ -21,6 +22,7 @@
 #include "ini_text.h"
 #include "loadout_file.h"
 #include "loadout_store.h"
+#include "menu_pad.h"
 #include "online_authority.h"
 #include "outfit41.h"
 #include "player_slots.h"
@@ -125,6 +127,8 @@ Geometry geometry;
 // --- Input (the UI thread; the wheel and the typed characters from the window procedure) ---
 std::atomic<bool> wantText{false};   // open: the wheel and WM_CHAR are ours
 std::atomic<int> wheel{0};
+int wheelRemainder=0;   // UI thread: high-resolution wheels send fractions of WHEEL_DELTA
+menupad::Stick moveStick,alternateStick;
 SRWLOCK typedLock=SRWLOCK_INIT;
 wchar_t typed[8]{};
 int ntyped=0;
@@ -232,9 +236,16 @@ ar::Input ReadInput(bool toggleDown) noexcept {
         in.ntyped=ntyped;ntyped=0;
         ReleaseSRWLockExclusive(&typedLock);
     }
-    const int notches=wheel.exchange(0,std::memory_order_relaxed)/WHEEL_DELTA;
-    if(!InFront() || MapHoldsKeys()){in.ntyped=0;return in;}
-    in.wheel=notches;
+    const int delta=wheel.exchange(0,std::memory_order_relaxed);
+    if(!InFront() || MapHoldsKeys()){
+        wheelRemainder=0;moveStick={};alternateStick={};in.ntyped=0;
+        return in;
+    }
+    // AutoOpenArmory can run while the window is in the background. Bind when it first has focus.
+    if(!subclassed)Subclass();
+    wheelRemainder+=delta;
+    in.wheel=wheelRemainder/WHEEL_DELTA;
+    wheelRemainder%=WHEEL_DELTA;
     bool* h=in.held;
     h[ar::kUp]=Down(VK_UP);h[ar::kDown]=Down(VK_DOWN);h[ar::kLeft]=Down(VK_LEFT);h[ar::kRight]=Down(VK_RIGHT);
     h[ar::kConfirm]=Down(VK_RETURN);h[ar::kCancel]=Down(VK_ESCAPE);h[ar::kBackspace]=Down(VK_BACK);
@@ -242,6 +253,7 @@ ar::Input ReadInput(bool toggleDown) noexcept {
     h[ar::kStore]=Down('R');h[ar::kPresetMenu]=Down('F');
     h[ar::kAltPrev]=Down('A');h[ar::kAltNext]=Down('D');h[ar::kJumpPrev]=Down(VK_PRIOR);h[ar::kJumpNext]=Down(VK_NEXT);
     h[ar::kSearch]=Down(VK_TAB);
+    h[ar::kNextPlayer]=Down(VK_F1);
     h[ar::kDelete]=Down(VK_DELETE);
     h[ar::kSlash]=Down(VK_OEM_2);
     h[ar::kSortie]=Down(VK_SPACE);h[ar::kKeyW]=Down('W');h[ar::kKeyS]=Down('S');
@@ -253,28 +265,27 @@ ar::Input ReadInput(bool toggleDown) noexcept {
     XINPUT_STATE pad{};
     if(PadState(&pad)) {
         const WORD b=pad.Gamepad.wButtons;
-        h[ar::kUp]|=(b&XINPUT_GAMEPAD_DPAD_UP)!=0;h[ar::kDown]|=(b&XINPUT_GAMEPAD_DPAD_DOWN)!=0;
-        h[ar::kLeft]|=(b&XINPUT_GAMEPAD_DPAD_LEFT)!=0;h[ar::kRight]|=(b&XINPUT_GAMEPAD_DPAD_RIGHT)!=0;
+        const unsigned dpad=menupad::Direction(b);
+        const unsigned move=moveStick.Read(pad.Gamepad.sThumbLX,pad.Gamepad.sThumbLY);
+        const unsigned dir=dpad ? dpad : move;
+        h[ar::kUp]|=dir==menupad::kUp;h[ar::kDown]|=dir==menupad::kDown;
+        h[ar::kLeft]|=dir==menupad::kLeft;h[ar::kRight]|=dir==menupad::kRight;
         h[ar::kConfirm]|=(b&XINPUT_GAMEPAD_A)!=0;h[ar::kCancel]|=(b&XINPUT_GAMEPAD_B)!=0;
         h[ar::kStore]|=(b&XINPUT_GAMEPAD_X)!=0;h[ar::kPresetMenu]|=(b&XINPUT_GAMEPAD_Y)!=0;
         h[ar::kTabPrev]|=(b&XINPUT_GAMEPAD_LEFT_SHOULDER)!=0;h[ar::kTabNext]|=(b&XINPUT_GAMEPAD_RIGHT_SHOULDER)!=0;
         h[ar::kSubPrev]|=pad.Gamepad.bLeftTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
         h[ar::kSubNext]|=pad.Gamepad.bRightTrigger>XINPUT_GAMEPAD_TRIGGER_THRESHOLD;
         h[ar::kSortie]|=(b&XINPUT_GAMEPAD_START)!=0;
-        // the left stick: the cursor, as the d-pad
-        constexpr int kMove=16000;
-        h[ar::kLeft]|=pad.Gamepad.sThumbLX<-kMove;h[ar::kRight]|=pad.Gamepad.sThumbLX>kMove;
-        h[ar::kUp]|=pad.Gamepad.sThumbLY>kMove;h[ar::kDown]|=pad.Gamepad.sThumbLY<-kMove;
+        h[ar::kNextPlayer]|=(b&XINPUT_GAMEPAD_BACK)!=0;
         // the right stick: left / right a page's alternate (the weapons page's category), up / down its jump; a page
         // looking round its 3D view takes it whole instead (Page::Look: lookX / lookY, the keys only it holds)
-        constexpr int kStick=16000;
-        const bool stick[4]={pad.Gamepad.sThumbRX<-kStick,pad.Gamepad.sThumbRX>kStick,pad.Gamepad.sThumbRY>kStick,
-                             pad.Gamepad.sThumbRY<-kStick};
+        const unsigned alt=alternateStick.Read(pad.Gamepad.sThumbRX,pad.Gamepad.sThumbRY);
+        const bool stick[4]={alt==menupad::kLeft,alt==menupad::kRight,alt==menupad::kUp,alt==menupad::kDown};
         const int keys[4]={ar::kAltPrev,ar::kAltNext,ar::kJumpPrev,ar::kJumpNext};
         for(int i=0;i<4;++i)
             if(stick[i] && !h[keys[i]]){h[keys[i]]=true;in.stickKeys|=ar::KeyBit(keys[i]);}
         in.lookX=StickAxis(pad.Gamepad.sThumbRX);in.lookY=StickAxis(pad.Gamepad.sThumbRY);
-    }
+    }else{moveStick={};alternateStick={};}
     ReadPointer(in);
     return in;
 }
@@ -299,31 +310,32 @@ void ReadOnly(ar::Line* out) noexcept {
 // force for the undo stack (src/armory_edit.h; Frame's Observe).
 bool written=false;
 
-// The weapons page (weapon_page_logic.h) on the game: weapon_equip writes, room_preview shows (player 1).
+// The shared armory edits one local player at a time. The online room always publishes player 0.
+int editingPlayer=0;
 class WeaponsGame final : public ar::wpage::Game {
 public:
     bool built=false;   // the catalog built from the table loaded now (Open)
     bool Ready() const noexcept override { return built && wequip::Ready() && wequip::RowCount()>=0; }
-    int CurrentClass() const noexcept override { return wequip::CurrentClass(0); }
+    int CurrentClass() const noexcept override { return wequip::CurrentClass(editingPlayer); }
     int Classes() const noexcept override { return wequip::ClassCount(); }
     bool Read(int cls,wlist::Loadout* out) noexcept override {
-        try { return wequip::ReadLoadout(0,cls,out); } catch(...) { return false; }
+        try { return wequip::ReadLoadout(editingPlayer,cls,out); } catch(...) { return false; }
     }
     wlist::Verdict Equip(int cls,int slot,int row) noexcept override {
-        const wequip::EquipResult r=wequip::Equip(0,cls,slot,row);
+        const wequip::EquipResult r=wequip::Equip(editingPlayer,cls,slot,row);
         if(r.written)written=true;
-        if(r.written && wequip::CurrentClass(0)==cls)roompreview::ShowPlayerWeapon(cls,slot,row);
+        if(r.written && wequip::CurrentClass(editingPlayer)==cls)roompreview::ShowPlayerWeapon(cls,slot,row);
         return r.verdict;
     }
     void Preview(int cls,int slot,int row) noexcept override { roompreview::ShowPlayerWeapon(cls,slot,row); }
     // The stock class select entry is gone (room_ui.cpp HideStockEntries): the player's class is chosen here.
     bool UseClass(int cls) noexcept override {
-        const int was=wequip::CurrentClass(0);
-        const bool ok=wequip::SetClass(0,cls);
+        const int was=wequip::CurrentClass(editingPlayer);
+        const bool ok=wequip::SetClass(editingPlayer,cls);
         Log("ARMORY the player's class %d -> %d from the weapons page: %s",was,cls,ok ? "written" : "not written");
         if(ok) {   // the 4.1 outfit follows the class (outfit41 recolours / publishes); the HQ model is rebuilt
             written=true;
-            Outfit41Changed(0);
+            Outfit41Changed(editingPlayer);
             roompreview::RefreshPlayer();
         }
         return ok;
@@ -344,21 +356,29 @@ public:
 // (MissionSync); the HQ model is rebuilt from GameStatus.
 class LookGame final : public ar::look::Game {
 public:
+    static_assert(static_cast<int>(disc::Item::None)==0 && static_cast<int>(disc::Item::CD)==1 &&
+                  static_cast<int>(disc::Item::Badge)==2);
+    int Accessory() const noexcept override { return editingPlayer==0 ? static_cast<int>(disc::Equipped()) : -1; }
+    bool Listening() const noexcept override { return disc::Listening(); }
+    void Equip(int item) noexcept override {
+        if(editingPlayer==0 && item>=0 && item<=2)disc::Equip(static_cast<disc::Item>(item));
+    }
+    void Listen(bool on) noexcept override { if(editingPlayer==0)disc::Listen(on); }
     bool Ready() const noexcept override { return armorylook::Ready() && wequip::Ready(); }
-    int CurrentClass() const noexcept override { return wequip::CurrentClass(0); }
+    int CurrentClass() const noexcept override { return wequip::CurrentClass(editingPlayer); }
     int Classes() const noexcept override { return wequip::ClassCount(); }
-    int Outfit() const noexcept override { return armorylook::Outfit(0); }
-    int WornOutfit() const noexcept override { return armorylook::WornOutfit(0); }
+    int Outfit() const noexcept override { return armorylook::Outfit(editingPlayer); }
+    int WornOutfit() const noexcept override { return armorylook::WornOutfit(editingPlayer); }
     bool Unlocked() const noexcept override { return armorylook::Unlocked()==1; }
-    bool Edf41Offered(int cls) const noexcept override { return Outfit41Offered(0,cls); }
-    bool Edf41Chosen() const noexcept override { return Outfit41Chosen(0); }
+    bool Edf41Offered(int cls) const noexcept override { return Outfit41Offered(editingPlayer,cls); }
+    bool Edf41Chosen() const noexcept override { return Outfit41Chosen(editingPlayer); }
     bool PickOutfit(const ar::look::Option& o) noexcept override {
         bool ok=false;
-        if(o.edf41)ok=Outfit41Choose(0);
+        if(o.edf41)ok=Outfit41Choose(editingPlayer);
         else {
-            Outfit41Leave(0);
-            ok=armorylook::WriteOutfit(0,o.outfit);
-            if(ok)Outfit41Changed(0);
+            Outfit41Leave(editingPlayer);
+            ok=armorylook::WriteOutfit(editingPlayer,o.outfit);
+            if(ok)Outfit41Changed(editingPlayer);
         }
         if(ok){written=true;roompreview::RefreshPlayer();}
         Log("ARMORY the player's outfit -> %s%d from the look page: %s",o.edf41 ? "EDF4.1 / " : "",o.outfit,
@@ -366,13 +386,13 @@ public:
         return ok;
     }
     bool ReadColours(int cls,int outfit,ar::look::Palette* out) noexcept override {
-        return armorylook::ReadColours(0,cls,outfit,out);
+        return armorylook::ReadColours(editingPlayer,cls,outfit,out);
     }
     bool PickColour(int cls,int outfit,int ch,int idx) noexcept override {
-        const bool ok=armorylook::WriteColour(0,cls,outfit,ch,idx);
+        const bool ok=armorylook::WriteColour(editingPlayer,cls,outfit,ch,idx);
         if(ok) {
             written=true;
-            Outfit41Changed(0);
+            Outfit41Changed(editingPlayer);
             roompreview::RefreshPlayer();
         }
         Log("ARMORY the player's colour (class %d outfit %d ch %d) -> %d from the look page: %s",cls,outfit,ch,idx,
@@ -414,7 +434,7 @@ static_assert(ar::nav::kKinds==5 && ar::nav::kWeapons==ar::tabs::kPlayer && ar::
 class HubClasses final : public ar::nav::Classes {
 public:
     int Count() const noexcept override { return weaponsPage.Subs(); }
-    int Current() const noexcept override { return wequip::CurrentClass(0); }
+    int Current() const noexcept override { return wequip::CurrentClass(editingPlayer); }
     const wchar_t* Name(int cls) const noexcept override { return weaponsPage.SubName(cls); }
     bool Use(int cls) noexcept override { return weaponsGame.UseClass(cls); }
 };
@@ -447,7 +467,8 @@ GenerateStatus genNow{};
 // not be written then (CommitEdits): why, said at the next open. The edits stay on the page (never thrown away).
 wchar_t editsUnwritten[ar::kTextMost]{};
 // src/armory_edit.h: what is in force as last seen and the undo stack, across opens.
-ar::edit::Session session;
+ar::edit::Session sessions[wequip::kPlayers];
+ar::edit::Session& History() noexcept { return sessions[editingPlayer]; }
 
 // The pages' saver: the lines written as one batch through the loadout store (all or none), the variants then generated
 // (the same path as a preset switch, armory_presets.cpp Switch).
@@ -592,6 +613,15 @@ void FillLookTexts() noexcept {
     t.outfit=hudtext::Tr(Tx::armoryLookOutfit);
     t.primary=hudtext::Tr(Tx::armoryLookPrimary);
     t.secondary=hudtext::Tr(Tx::armoryLookSecondary);
+    t.accessory=hudtext::Tr(Tx::armoryLookAccessory);
+    t.accessories[0]=hudtext::Tr(Tx::armoryLookEmpty);
+    t.accessories[1]=hudtext::Tr(Tx::armoryLookDisc);
+    t.accessories[2]=hudtext::Tr(Tx::armoryLookBadge);
+    t.shareSource=hudtext::Tr(Tx::armoryLookShareSource);
+    t.shareRange=hudtext::Tr(Tx::armoryLookShareRange);
+    t.receive=hudtext::Tr(Tx::armoryLookReceive);
+    t.reception[0]=hudtext::Tr(Tx::armoryLookMute);
+    t.reception[1]=hudtext::Tr(Tx::armoryLookListen);
     t.mission=hudtext::Tr(Tx::armoryLookMission);
     t.numbered=hudtext::Tr(Tx::armoryLookNumbered);
     t.colour=hudtext::Tr(Tx::armoryLookColour);
@@ -630,7 +660,7 @@ std::set<std::wstring> ReadWeaponFavourites() noexcept {
 void WeaponsView(bool active) noexcept {
     if(active && hub.drawer<0 && state.popup==ar::Popup::none) {
         ar::Pos at{};
-        at.sub=wequip::CurrentClass(0);
+        at.sub=wequip::CurrentClass(editingPlayer);
         at.row=hub.section==ar::nav::kWeaponCards ? hub.index[ar::nav::kWeaponCards] : 0;
         weaponsPage.Tick(at,false,true);
         return;
@@ -874,19 +904,25 @@ void Publish(bool open) noexcept {
 
 // What is in force now, seen by the undo stack (src/armory_edit.h Session::Observe: a change puts the state before it
 // on the stack).
-void Observe() noexcept {
+void Observe(bool changedTarget=false) noexcept {
     try {
         ar::edit::Snapshot now;
         wchar_t why[160]{};
-        if(armorypresets::Capture(&now,why,std::size(why)))session.Observe(std::move(now));
+        if(armorypresets::Capture(&now,why,std::size(why),editingPlayer)){
+            // A shared support/preset change by the other player must not enter this player's undo stack.
+            const auto* last=History().Last();
+            if(changedTarget && last && (last->support!=now.support || last->current!=now.current))
+                History()=ar::edit::Session{};
+            History().Observe(std::move(now));
+        }
         else Log("ARMORY what is in force could not be read for the undo: %ls",why);
     } catch(...) {}
 }
 // The chips, the current preset's 已修改 and whether there is something to undo.
 void FillPresets() noexcept {
-    armorypresets::Fill(&presets);
-    presets.canUndo=session.CanUndo();
-    const ar::edit::Snapshot* last=session.Last();
+    armorypresets::Fill(&presets,editingPlayer);
+    presets.canUndo=History().CanUndo();
+    const ar::edit::Snapshot* last=History().Last();
     presets.modified=last && armorypresets::Modified(*last);
 }
 
@@ -925,6 +961,7 @@ void CloseNow(const char* why,bool hold=false) noexcept {
     }
     handoff=ar::HandoffState{};
     holding.store(false);
+    roompreview::SelectPlayer(0);
     Publish(false);
     Log("ARMORY closed (%s)",why);
     openOn=nullptr;
@@ -933,6 +970,7 @@ void EndHandoff(const char* why) noexcept {
     if(handoff.phase==ar::Handoff::none && !holding.load())return;
     handoff=ar::HandoffState{};
     holding.store(false);
+    roompreview::SelectPlayer(0);
     Publish(false);
     openOn=nullptr;
     Log("ARMORY no longer drawn for the world map (%s)",why);
@@ -1029,8 +1067,11 @@ bool Installed() noexcept { return installed; }
 void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::IniRead read,void* readContext,bool previewOn,
           int tab,bool waitInput) noexcept {
     if(!installed || !self)return;
-    Subclass();
+    wheelRemainder=0;moveStick={};alternateStick={};
     openRoomNow=room;
+    editingPlayer=0;
+    hubDef.localPlayer=!room && wequip::SplitScreen() ? 0 : -1;
+    roompreview::SelectPlayer(0);
     FillWords();
     iniRead=read;iniContext=readContext;
     sp::Bind(support,units);
@@ -1074,7 +1115,7 @@ void Open(unsigned char* self,bool room,const roommenu::Menu* units,roommenu::In
     wchar_t why[160]{};
     const bool presetsOn=armorypresets::Load(why,std::size(why));
     written=false;
-    Observe();   // what is in force as the screen opens (a change made elsewhere since: a step of its own)
+    Observe(hubDef.localPlayer>=0);   // shared settings may have changed while the other player edited
     FillPresets();
     openOn=self;
     gone.store(nullptr);
@@ -1238,35 +1279,49 @@ bool Frame(unsigned char* self,bool hasInput,bool toggleDown) noexcept {
     if(he.sortie)mapAsked=true;
     if(he.pvp)pvpAsked=true;
     if(he.arm)roomsync::SetRoomArmed(!roomsync::RoomArmed());   // the guest's 准备 (≡ / Space / the button)
-    if(he.classChanged)Log("ARMORY the player's class -> %d from the hub",wequip::CurrentClass(0));
+    if(he.classChanged)Log("ARMORY the player's class -> %d from the hub",wequip::CurrentClass(editingPlayer));
     // what this frame wrote (an equip, the class, a drawer's batch committed before the operation below): one step
     if(written){written=false;Observe();FillPresets();}
+    if(he.nextPlayer && !openRoom && wequip::SplitScreen()){
+        WeaponsView(false);    // discard the old drawer's held preview, even for identical classes and slots
+        editingPlayer=1-editingPlayer;
+        hubDef.localPlayer=editingPlayer;
+        roompreview::SelectPlayer(editingPlayer);
+        weaponsPage.Refresh();
+        lookEdit.Refresh();
+        Observe(true);
+        FillPresets();
+        const int drawer=hub.drawer==ar::nav::kLook ? ar::nav::kLook : ar::nav::kWeapons;
+        hub.lastEquip=drawer;
+        ar::nav::detail::OpenDrawer(hub,hubDef,drawer,0);
+        Log("ARMORY editing local player %d",editingPlayer+1);
+    }
     bool rewrote=false;   // a switch / an undo wrote the support keys and the player: the pages read them again
     if(fx.op==ar::Op::undo) {
         wchar_t why[160]{};
-        const ar::edit::Snapshot* to=session.UndoTarget();
+        const ar::edit::Snapshot* to=History().UndoTarget();
         if(!to) {
             // nothing to undo (canUndo was stale for a frame): nothing to do
-        } else if(!armorypresets::Restore(*to,why,std::size(why))) {
+        } else if(!armorypresets::Restore(*to,why,std::size(why),editingPlayer)) {
             Log("ARMORY undo refused: %ls (nothing written)",why);
             ar::Note(state,why);
         } else {
             ar::edit::Snapshot now;
             wchar_t read[160]{};
-            if(armorypresets::Capture(&now,read,std::size(read)))session.Undone(std::move(now));
-            else {Log("ARMORY after the undo what is in force could not be read: %ls",read);session.Undone(*to);}
+            if(armorypresets::Capture(&now,read,std::size(read),editingPlayer))History().Undone(std::move(now));
+            else {Log("ARMORY after the undo what is in force could not be read: %ls",read);History().Undone(*to);}
             written=false;
             rewrote=true;
             ar::Note(state,hudtext::Tr(Tx::armoryUndone));
         }
     } else if(fx.op!=ar::Op::none) {
         wchar_t why[160]{};
-        if(!armorypresets::Apply(fx,why,std::size(why))) {
+        if(!armorypresets::Apply(fx,why,std::size(why),editingPlayer)) {
             Log("ARMORY preset op %d refused: %ls",static_cast<int>(fx.op),why);
             ar::Note(state,why);
         } else {
             if(why[0])ar::Note(state,why);   // a share's / an import's line
-            if(fx.op==ar::Op::remove)session.Removed(fx.index);
+            if(fx.op==ar::Op::remove)for(auto& history:sessions)history.Removed(fx.index);
             rewrote=fx.op==ar::Op::switchTo;
             Observe();   // a switch is a change (undoable); the book's own edits are not
         }

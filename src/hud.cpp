@@ -263,6 +263,7 @@ void HudPublish() noexcept {
     s.step=stepfresh::Now();
     std::memcpy(s.me,player.pos,sizeof(s.me));
     s.count=0;
+    s.owner=PlayerHuman();
     s.cockpit=PlayerJetHud(&s.jet);
     s.heli=PlayerHeliCue(&s.heliCue);
     s.heliFly=PlayerHeliHud(&s.heliHud);   // the HUD (HeliFlightHud), or only the mouse-aim flight's square
@@ -300,7 +301,7 @@ void HudPublish() noexcept {
     SetStockGaugeCover(textOk && (s.cockpit || (s.stock && !s.cockpit && !s.stockHud.heli) || heliLists || (s.sazabi && !s.cockpit) || s.dreadnought));
     s.armor=PlayerStockArmor(&s.armorRo);   // the stock armor gauge's numbers while that cover hides it (stockgauge.cpp)
     s.proteus=PlayerProteus(&s.proteusRo);   // the Proteus's stance, shield, field, launcher (proteus.cpp)
-    s.screens=FirstPersonScreens(&s.scr,PlayerHuman());    // the cockpit's screens in a vehicle's first person (firstperson.cpp)
+    s.screens=FirstPersonScreens(&s.scr,s.owner);    // the cockpit's screens in a vehicle's first person (firstperson.cpp)
     if(s.screens && s.scr.physical)PublishInstruments(s);
     if(Cfg().vehicleHud)
         for(const auto& w:work)if(w.ref && stepfresh::Fresh(w.seen,s.step,stepfresh::kEveryStep))s.d[s.count++]=w.d;
@@ -657,7 +658,11 @@ void EnemyControlHud(void* drawer,void* ctx,Text* text,float width,float height,
 void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierPanel* panels,int count) noexcept {
     // The aim's view (CameraRay) stays the game's while the map's camera shows: the turret, the launcher and the sights
     // hold where the player left them.
-    if(viewProj && !MapOwnsView())KeepViewProj(viewProj);
+    // GaugeHook runs once for EACH camera. Consume one complete publication per pass and bind its private
+    // readouts to that player's camera. Neither the order of the passes nor being in the same vehicle identifies it.
+    const Snapshot& snap=Latest();
+    const bool ownPass=HudPassFor(snap.owner);
+    if(viewProj && (ownPass || !snap.owner) && !MapOwnsView())KeepViewProj(viewProj);
     if(!quadOk || !viewProj || !ctx || !viewport)return;   // the carriers' bars are drawn whatever VehicleHud says
     // The pause menu: nothing of the plugin's (docs/hud-re.md §10). The game still draws the scene and this HUD pass every
     // frame, and steps the cameras; the stock HUD slides out (its layouts' transition_slide). The snapshot's own age
@@ -690,17 +695,17 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         if(t && mapGlyphsOk && Cfg().map)WarmMapText(*t);
         EnemyControlHud(drawer,ctx,t,width,height,s,lines,&at);
         const ULONGLONG now=GetTickCount64();
-        const sightzoom::Kind sightKind=SightZoomView();
+        const bool worldFresh=stepfresh::Fresh(snap.step),fresh=worldFresh && ownPass;
+        const sightzoom::Kind sightKind=ownPass ? SightZoomView() : sightzoom::Kind::none;
         // Magnified, or the mounted optic up at 1x in a vehicle's first person (War Thunder's gunner sight): one snapshot
         // of the seat's sight (sightzoom.h ScopeField), the same answer the stock crosshair is held back by.
         SightScope sight{};
-        const bool scopeOverlay=SightZoomScope(&sight);
+        const bool scopeOverlay=ownPass && SightZoomScope(&sight) && HudPassFor(sight.human);
         const float sightMagnification=scopeOverlay ? sight.zoom : 1.0f;
         const sightzoom::Mask sightMask=sightzoom::MaskOf(sight.kind,sight.eyepiece);
         scopeNow=ScopeNow{};
-        {   // A validated seat/weapon chooses the mask. Aircraft/mechs keep their own HUD; overhead has no optic.
-            const Snapshot& z=Latest();
-            const bool drawn=scopeOverlay && stepfresh::Fresh(z.step);
+        if(ownPass) {   // Another view must neither draw the field nor clear its owner's crosshair hold.
+            const bool drawn=scopeOverlay && fresh;
             PublishScopeDrawn(drawn ? sight.human : nullptr);   // the stock crosshair gives way to it (scope_hold.h)
             if(drawn) {
                 ScopeShade(drawer,ctx,t,width,height,s,sightMagnification,sightMask,lines,&at);
@@ -708,7 +713,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
                 if(sightzoom::Round(sightMask))
                     scopeNow=ScopeNow{true,scope::Field{width*0.5f,height*0.5f,
                                       scopeview::Radius(width,height,sightMask==sightzoom::Mask::monocular)},sightMagnification,
-                                      z.stock ? z.stockHud.zero : 0};
+                                      snap.stock ? snap.stockHud.zero : 0};
             }
         }
         // The scope's picture in the picture: every world mark from here on as the screen shows the world, the lens's
@@ -718,16 +723,13 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
             worldLens=ScopeLensView(viewProj,width,height);
         }
         for(int i=0;i<count && i<3;++i)CarrierBars(drawer,ctx,t,viewProj,width,height,s,panels[i],lines,&at,now);
-        const Snapshot& snap=Latest();
         const bool mountedOptic=snap.mountedOptic || scopeOverlay; // also cover the first paint before next HUD publication
         // A switch the player makes shows for a moment (hud_cue.h Change, kSwitchMs): the picked store (forgotten while no
         // aircraft's stores show, so boarding shows none).
         static hudcue::Change storePick{};
-        // The snapshot is the last steps' (step_fresh.h: the draw sees the step the game thread ran last; the pause menu
-        // returned above).
-        const bool fresh=stepfresh::Fresh(snap.step),storesShown=fresh && (snap.cockpit || snap.heliFly || snap.stock);
-        if(!storesShown)storePick.seen=false;
-        const int picked=SeatArmPick(SeatArmList(snap));
+        const bool storesShown=fresh && (snap.cockpit || snap.heliFly || snap.stock);
+        if(ownPass && !storesShown)storePick.seen=false;
+        const int picked=storesShown ? SeatArmPick(SeatArmList(snap)) : -1;
         const bool storeSwitched=storesShown && hudcue::Changed(storePick,picked,now,kSwitchMs);
         const bool rotorHud=snap.cockpit && snap.jet.rotor && Cfg().heliFlightHud;   // a rotor craft: the helicopter HUD
         // A vehicle's first person: the read-outs are on its cockpit's screens (DrawCockpitScreens below); the HUD's own panels
@@ -796,13 +798,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
             HeliGunSight(drawer,ctx,t,viewProj,width,height,s,snap.heliAim,lines,&at);
         if(fresh && snap.launcher && launcherSight)LauncherMarks(drawer,ctx,t,viewProj,width,height,s,snap.launch,lines,&at);
         if(fresh && snap.barga)BargaAimMarks(drawer,ctx,viewProj,width,height,s,snap.bargaAim);
-        if(fresh && snap.highCam && !snap.cockpit)HighCamHint(t,width,height,s,snap.highCamOn,snap.highCamKeys,lines,&at);
-        if(fresh && snap.camcorder)CamcorderLine(t,width,height,s,snap.cam,lines,&at);
-        if(fresh && snap.lookHint) {
-            wchar_t key[32];
-            if(snap.lookKeys)KeyName(Cfg().freeLookKey,key,32);else SeatButtonName(Cfg().freeLookButton,key,32);
-            Label(t,lines,&at,width*0.5f,height*0.86f,1,kLineScale*0.85f*s,kWhite,Tr(Tx::vehicleLookHold),key);
-        }
+        if(fresh)CameraStrip(drawer,ctx,t,width,height,s,snap,lines,&at);
         if(fresh && snap.seats)SeatLine(t,width,height,snap.seatPrompt,lines,&at);
         if(fresh && snap.entrance)EntranceMark(drawer,ctx,t,viewProj,width,height,s,snap.boardingEntrance,lines,&at);
         if(fresh && snap.cmdHint)CommandHintMark(drawer,ctx,t,viewProj,width,height,s,snap.commandHint,lines,&at);
@@ -818,7 +814,7 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         // is no flip.
         static hudcue::Change aimMode{};
         const bool turretRead=fresh && snap.turret;
-        if(!turretRead)aimMode.seen=false;
+        if(ownPass && !turretRead)aimMode.seen=false;
         const bool aimFlipped=turretRead && hudcue::Changed(aimMode,static_cast<int>(snap.turretAim.mode),now,kSwitchMs);
         if(showTurretOverlay) {
             float controlsBottom=-1.0f;
@@ -851,13 +847,15 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         ModuleBanner(t,width,height,s,lines,&at);
         NpcPingHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
         AuraHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
-        CombinedArmsHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
-        VehiclerHud(drawer,ctx,t,width,height,s,lines,&at);
-        RuneBladeHud(drawer,ctx,t,width,height,s,lines,&at);
+        if(ownPass) {
+            CombinedArmsHud(drawer,ctx,t,viewProj,width,height,s,lines,&at);
+            VehiclerHud(drawer,ctx,t,width,height,s,lines,&at);
+            RuneBladeHud(drawer,ctx,t,width,height,s,lines,&at);
+        }
         DebugSpawnHud(drawer,ctx,t,width,height,s,lines,&at);
         PerfPanel(drawer,ctx,t,width,height,s,lines,&at);
         if(Cfg().vehicleHud) {
-            if(fresh)at=Readouts(drawer,ctx,t,viewProj,width,height,s,lines,at,snap,&shown,now);
+            if(worldFresh)at=Readouts(drawer,ctx,t,viewProj,width,height,s,lines,at,snap,&shown,now);
             float top=height*0.28f;
             for(int i=0;i<count && i<3;++i)top=Panel(drawer,ctx,t,panels[i],i,count,width,top,s,lines,&at)+10.0f*s;
         }

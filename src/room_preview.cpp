@@ -1,5 +1,5 @@
 // The room / HQ 3D preview of a support soldier or vehicle (room_preview.h; docs/room-3d-preview-re.md plan A). The game's own
-// UiHQ_3DModelView (index 0) shows the soldier while the menu asks: its async build's Desc copy is rewritten on the
+// UiHQ_3DModelView (the selected local player) shows the soldier while the menu asks: its async build's Desc copy is rewritten on the
 // worker (path, class, colours, a sentinel outfit, the weapons), so the view builds and draws the soldier as it would the
 // player. GameStatus and the save are only read.
 //
@@ -8,13 +8,13 @@
 // broadcast (msg 3 broadcast reaches every UI object; 0x8BDE80 is that broadcast). The build hook runs on the worker and
 // reads only the override, under `shared.lock`, and the Desc copy it is handed.
 //
-// The squad (section 6.3): soldiers 1..3 of a squad each in a UiHQ_3DModelView made here, inside the index-0 view's
+// The squad (section 6.3): soldiers 1..3 of a squad each in a UiHQ_3DModelView made here, inside the selected view's
 // update, as HUiHQ3DModel 0x8782C0 makes its own (operator new 0x450, createInfo, constructor 0x938760: the UI system
 // at view +0x48 holds the only strong ref, ours is dropped at once), each with its own override armed on its own Async
 // (so the game's msg 3 / 6 broadcasts to it build the soldier too), killed by 0x11A4450 (the system's next frame drops
 // its ref; the deleting destructor runs through the hook here). Not in HUiHQ3DModel's list +0x770: its close does not
-// kill them, so they are killed here when the squad ends, the placement ends, TickPreview stops (the index-0 view's
-// orphan count) or the index-0 view goes.
+// kill them, so they are killed here when the squad ends, the placement ends, TickPreview stops (the selected view's
+// orphan count) or the selected view goes.
 #include "room_preview.h"
 #include "room_preview_logic.h"
 #include "exhaust_nozzles.h"
@@ -74,7 +74,7 @@ UpdateFn nextUpdate=nullptr;
 DeleteFn nextDelete=nullptr;
 DoCallFn nextBuild1=nullptr,nextBuild3=nullptr;
 
-// Shared with the worker. Slot 0 the adopted index-0 view's, 1..3 the squad's views made here.
+// Shared with the worker. Slot 0 the adopted selected view's, 1..3 the squad's views made here.
 struct Armed {
     const unsigned char* async=nullptr;   // the view's Async (view +0xD0: made by its constructor, kept for its life)
     bool on=false;
@@ -89,6 +89,7 @@ struct Shared {
 
 // The UI thread's.
 struct Ui {
+    int player=0;   // desired HQ view; the adopted view can still be returning its model to the game
     unsigned char* view=nullptr;
     Want want;
     Plan plan;
@@ -181,11 +182,11 @@ bool PreviewBounds(const void* instance,VehicleBounds& bounds) noexcept {
     }
     return true;
 }
-// The squad's columns now (0: no squad, the index-0 view fills the rect).
+// The squad's columns now (0: no squad, the selected view fills the rect).
 int SquadColumns() noexcept {
     return ui.squadOn && ui.place.on && ui.squadCount>=2 ? (ui.squadCount>kSquadMost ? kSquadMost : ui.squadCount) : 0;
 }
-// Which view `v` is: 0 the index-0 view, 1..kExtraMost-1 an extra view made here, -1 neither.
+// Which view `v` is: 0 the selected view, 1..kExtraMost-1 an extra view made here, -1 neither.
 int SlotOf(const unsigned char* v) noexcept {
     if(!v)return -1;
     if(v==ui.view)return 0;
@@ -262,7 +263,7 @@ void* __fastcall WorldMatrix(void* obj,const float* m) {
             const float yaw=At<float>(view,kViewYaw);
             const auto body=slot==0 && ui.want.on ? ui.want.body : VehicleBody::none;
             VehicleBounds bounds;
-            if(IsGroundBody(body) && At<std::int32_t>(view,kViewShownOutfit)==kVehicleOutfit && PreviewBounds(obj,bounds))
+            if(slot==0 && At<std::int32_t>(view,kViewShownOutfit)==kVehicleOutfit && PreviewBounds(obj,bounds))
                 placed=PlaceVehicle(rect,ui.place.camera,bounds,yaw,ui.place.aspect);
             else {
                 const float scale=body==VehicleBody::none ? 1.f : VehicleScale(body);
@@ -294,8 +295,8 @@ float ScreenAspect() noexcept {
 }
 // While placed the view stays drawn under another screen (the armory covering the HQ): its selection not "another
 // player's" (+0x304 2) and its hidden state not 1 (Draw skips it). Both put back when the placement ends.
-void HoldVisible(unsigned char* view) noexcept {
-    if(ui.place.on) {
+void HoldVisible(unsigned char* view,bool placed) noexcept {
+    if(placed) {
         if(!ui.place.forced){ui.place.savedSelect=At<std::int32_t>(view,kViewSelect);ui.place.savedHidden=At<std::int32_t>(view,kViewHidden);ui.place.forced=true;}
         if(At<std::int32_t>(view,kViewSelect)==kSelectOther)Put<std::int32_t>(view,kViewSelect,kSelectNone);
         if(At<std::int32_t>(view,kViewHidden)==1)Put<std::int32_t>(view,kViewHidden,0);
@@ -489,10 +490,10 @@ void Camera(unsigned char* view) noexcept {
     if(ui.menuOpen)ui.camera.Apply(x,kCameraShiftX,ui.want.on ? VehicleScale(ui.want.body) : 1.f);
     else ui.camera.Restore(x);
 }
-// The index-0 view the game made (not one of ours; not a killed one, which still runs its update this frame).
+// The selected view the game made (not one of ours; not a killed one, which still runs its update this frame).
 bool Adopt(unsigned char* view) noexcept {
     if(ui.view)return ui.view==view;
-    if(At<std::int32_t>(view,kViewPlayer)!=0 || SlotOf(view)>0 || (At<std::uint32_t>(view,kNodeFlags)&kNodeKilled))return false;
+    if(At<std::int32_t>(view,kViewPlayer)!=ui.player || SlotOf(view)>0 || (At<std::uint32_t>(view,kNodeFlags)&kNodeKilled))return false;
     ui.view=view;
     const unsigned char* async=At<const unsigned char*>(view,kViewAsync);
     Arm(0,async);
@@ -561,7 +562,7 @@ void KillExtra(int i) noexcept {
     KillView(view);
 }
 void KillExtras() noexcept { for(int i=1;i<kExtraMost;++i)KillExtra(i); }
-// From the index-0 view's frame: maintain child views for either vehicle composite parts or squad soldiers.
+// From the selected view's frame: maintain child views for either vehicle composite parts or squad soldiers.
 void Squad(unsigned char* main) noexcept {
     const bool vehicleMode=ui.want.on && ui.want.body!=VehicleBody::none && ui.place.on && ui.composite.count>0;
     const int wanted=ui.squadBroken ? 0 :
@@ -617,13 +618,37 @@ void ExtraFrame(unsigned char* view,int i) noexcept {
     if(At<std::int32_t>(view,kViewSelect)==kSelectOther)Put<std::int32_t>(view,kViewSelect,kSelectNone);
 }
 
+// Release only in the adopted view's own update. Do not send messages through a pointer kept by the menu.
+// New requests (including weapon previews) belong to the incoming view and survive the handoff.
+void ReleasePlayer(unsigned char* view) noexcept {
+    KillExtras();
+    // An override already requested for the new view stays armed only against its own incoming Async.
+    AcquireSRWLockExclusive(&shared.lock);
+    shared.slot[0].async=nullptr;
+    if(!ui.want.on)shared.slot[0].on=false;
+    ReleaseSRWLockExclusive(&shared.lock);
+    const bool alive=(At<std::uint32_t>(view,kNodeFlags)&kNodeKilled)==0;
+    if(alive)BuildPlayer(view,At<std::int32_t>(view,kViewPlayer));
+    if(alive && ui.plan.locked){
+        Send(view,kMsgUnlock,nullptr);
+        Put<std::int32_t>(view,kViewHidden,ui.savedHidden);
+    }
+    ui.plan=Plan{};
+    HoldVisible(view,false);
+    float* x[4];
+    for(int i=0;i<4;++i)x[i]=At4(view,kViewCamera[i]);
+    ui.camera.Restore(x);
+    if(ui.turntable.on)Put<float>(view,kViewYaw,ui.turntable.Hold(At<float>(view,kViewYaw),false));
+    ui.view=nullptr;ui.drawn=false;ui.posted=0;
+}
 void Frame(unsigned char* view,float frames) noexcept {
     if(!Adopt(view))return;
+    if(At<std::int32_t>(view,kViewPlayer)!=ui.player){ReleasePlayer(view);return;}
     ++ui.frames;
     if((ui.sinceTick+=frames)>static_cast<float>(kOrphanFrames)){ui.want.on=false;ui.menuOpen=false;}
     const Actions a=Step(ui.plan,ui.want,ReadShown(view,0,ui.posted));
     if(a.Any())Execute(view,a);
-    HoldVisible(view);
+    HoldVisible(view,ui.place.on);
     if(ui.refresh){   // a support soldier shown: its own build stands, the player's is rebuilt when it goes
         ui.refresh=false;
         if(!ui.want.on && !ui.plan.locked)BuildPlayer(view,At<std::int32_t>(view,kViewPlayer));
@@ -633,7 +658,7 @@ void Frame(unsigned char* view,float frames) noexcept {
     Squad(view);
 }
 void Forget() noexcept {
-    KillExtras();   // the index-0 view gone (HUiHQ3DModel closed) or faulted: the made views with it
+    KillExtras();   // the selected view gone (HUiHQ3DModel closed) or faulted: the made views with it
     Arm(0,nullptr);
     ui.view=nullptr;ui.plan=Plan{};ui.camera=CameraShift{};ui.turntable=Turntable{};ui.posted=0;
     ui.place.forced=false;ui.drawn=false;ui.hullPath[0]=0;ui.composite=CompositeSpec{};
@@ -786,6 +811,12 @@ void HidePreview() noexcept {
     ui.want.on=false;ui.composite=CompositeSpec{};ui.hullPath[0]=0;
     for(int i=1;i<kExtraMost;++i)if(ui.extra[i].isAttach){ui.extra[i].isAttach=false;ui.extra[i].want.on=false;ClearOverride(i);}
     HideSquad();
+}
+void SelectPlayer(int who) noexcept {
+    if(!installed || who==ui.player || (who!=0 && who!=1))return;
+    ui.player=who;
+    for(auto& w:ui.weapon)w.pending=false;
+    ui.refresh=true;
 }
 void RefreshPlayer() noexcept { if(installed)ui.refresh=true; }
 void ShowSquad(const SquadSpec& squad) noexcept {

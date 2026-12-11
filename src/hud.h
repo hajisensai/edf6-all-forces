@@ -32,7 +32,7 @@ void ControlPadName(int mask,wchar_t* out,int size) noexcept;
 
 namespace crew {
 void ResetHud() noexcept;         // hud.cpp
-// The camera's view-projection (row vectors, the HUD's) as of the last frame drawn; false before one (hud.cpp).
+// The primary player's last HUD view-projection (row vectors); before the player is known, the last view drawn.
 bool LastViewProj(float* out) noexcept;
 // The camera's eye and its unit look through the screen's centre, from LastViewProj (hud.cpp); false: no camera yet.
 bool CameraRay(float* eye,float* dir) noexcept;

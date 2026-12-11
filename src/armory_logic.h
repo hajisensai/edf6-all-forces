@@ -215,7 +215,7 @@ enum Key : int {
     // Ctrl+Z: undo the last change (src/armory_edit.h); while Ctrl is down Z is not kSubPrev
     kUndo,
     // Delete (quick remove pylon/soldier), Slash '/' (focus search), Ctrl+Shift+C / V (room invite copy/paste)
-    kDelete,kSlash,kRoomCopy,kRoomPaste,kKeyCount
+    kDelete,kSlash,kRoomCopy,kRoomPaste,kNextPlayer,kKeyCount
 };
 static_assert(kKeyCount<=64,"Input::stickKeys holds a bit per key");
 constexpr std::uint64_t KeyBit(int k) noexcept { return std::uint64_t{1}<<k; }

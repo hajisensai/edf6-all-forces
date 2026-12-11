@@ -160,7 +160,7 @@ int main() {
     edf::logfile::buffer.dropped=1;
     counted::Reset();
     edf::logfile::Flush(true);
-    Check(counted::move==1 && counted::create==1 && counted::format>=2,
+    Check(counted::move==2 && counted::create==1 && counted::format>=2,
           "the ordinary flush past the limit rotates (MoveFileExW), reopens (CreateFileW) and formats (_snprintf_s)");
     Check(Exists(old),"the ordinary flush rotated to .log.1");
 

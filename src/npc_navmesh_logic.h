@@ -184,6 +184,47 @@ inline int BlockedCorner(const Corner* c,int n,const float* pos,int k,Clear&& cl
     return -1;
 }
 
+// Local avoidance can point sideways even on a straight baked leg. Check one
+// short stride corridor on the actual heading, including any later wall slide.
+constexpr float kSteerAhead=4.0f;
+template<class Affected>
+inline bool ChangedHeading(const float* pos,const float* dir,Affected&& affected) noexcept {
+    return affected(pos[0],pos[2],pos[0]+dir[0]*kSteerAhead,pos[2]+dir[2]*kSteerAhead);
+}
+template<class Affected>
+inline void ApplySlide(const float* pos,const float* turned,bool wantsJump,float* dir,bool* jump,Affected&& affected) noexcept {
+    *jump=false;
+    const float len=std::sqrt(turned[0]*turned[0]+turned[2]*turned[2]);
+    if(len>1e-3f && std::isfinite(len)) {
+        const float candidate[3]={turned[0]/len,0.0f,turned[2]/len};
+        if(ChangedHeading(pos,candidate,affected))return; // keep the grid edge or the already checked heading
+        dir[0]=candidate[0];dir[1]=0.0f;dir[2]=candidate[2];
+    } else if(!wantsJump || ChangedHeading(pos,dir,affected))return;
+    *jump=wantsJump;
+}
+
+// Walk the actual bend ahead, not a chord to the destination. While the agent
+// is still computing corners, check the projected steering (or the goal if still).
+// The live grid owns the walk until there is a clean, answered path out of the area.
+template<class Affected>
+inline bool ChangedAhead(const Corner* c,int n,int k,const float* pos,const float* steer,const float* goal,
+                         Path path,bool wasChanged,Affected&& affected) noexcept {
+    if(wasChanged && (path==Path::pending || path==Path::none))return true;
+    float dir[3]{};
+    const bool moving=Heading(steer,c,n,k,pos,dir);
+    if(c && k>0 && k<n) {
+        if(moving && ChangedHeading(pos,dir,affected))return true;
+        return BlockedCorner(c,n,pos,k,[&](const float* a,const float* b) noexcept {
+            return !affected(a[0],a[2],b[0],b[2]);
+        })>=0;
+    }
+    if(moving)
+        return affected(pos[0],pos[2],pos[0]+dir[0]*kHullAhead,pos[2]+dir[2]*kHullAhead);
+    const float d=Flat(pos[0],pos[2],goal[0],goal[2]);
+    const float t=d>kHullAhead ? kHullAhead/d : 1.0f;
+    return affected(pos[0],pos[2],pos[0]+t*(goal[0]-pos[0]),pos[2]+t*(goal[2]-pos[2]));
+}
+
 // Which router walks this frame.
 enum class Router : std::uint8_t { navmesh, grid };
 // `path`: Classify's; `left`: m of the path left (PathLeft); `gridUntil` the ms the grid router has this goal until
@@ -198,6 +239,19 @@ inline Router Choose(Path path,float left,std::uint64_t gridUntil,std::uint64_t 
     return Router::grid;
 }
 
+// #128: after a breakdown on a partial path, the end of the grid interval
+// alone does not mean the same corner through the same wall can now be used.
+// A different leg, a complete path, another floor or actual progress releases it.
+struct BlockedLeg { bool active; float at[3]; Corner corner; };
+inline bool StillBlocked(BlockedLeg& leg,Path path,const float* pos,const Corner* next) noexcept {
+    if(!leg.active)return false;
+    if(path==Path::reach || std::fabs(pos[1]-leg.at[1])>=kReachRise ||
+       Flat(leg.at[0],leg.at[2],pos[0],pos[2])>=2.0f*kHandoff ||
+       (next && (Flat(next->x,next->z,leg.corner.x,leg.corner.z)>kHandoff ||
+                 std::fabs(next->y-leg.corner.y)>=kReachRise)))leg.active=false;
+    return leg.active;
+}
+
 // One soldier's navmesh walk (kept in its entry, value-initialised).
 struct Track {
     float asked[3];           // the goal the caller asked for when the agent was last given one (GoalMoved)
@@ -210,10 +264,12 @@ struct Track {
     std::uint64_t waitSince;  // ms since which no path has answered a goal given (Classify's `waited`)
     bool answered;            // a path answered the goal given (reach): the next goal's wait starts afresh
     Progress progress;
+    BlockedLeg blockedLeg;
     std::uint64_t gridUntil;  // ms: the grid router walks until then: a stall's spell (GridUntil)
     std::uint64_t hullAt;     // ms of the last vehicle check of the path ahead
     std::uint64_t blockedAt;  // ms a vehicle's body last blocked the path ahead (0 never): GridUntil
     std::uint64_t logAt;      // ms of its last debug line
+    bool changedGround;       // a damaged corridor is being walked on the live grid
     bool usedLast;            // the navmesh walked it last time: a switch to the grid starts its route afresh
     Path path;
 };

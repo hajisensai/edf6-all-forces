@@ -5829,7 +5829,7 @@ def pack_install_upgrade_uninstall() -> None:
                 assert 'Gain=7.5' in at_text and 'NewTurretKey=5' in at_text and installer.ADDED_HEADER in at_text
                 assert at_text.count('BurstVisualScale=') == 1 and at_text.count('[AutoTurret]') == 1
                 assert installer.check(game)
-                for name in ('.log', '.log.1'):
+                for name in ('.log', '.log.1', '.log.2'):
                     modfiles.atomic_write(os.path.join(plugins, 'EDF6AutoTurret' + name), b'log')
                 answers[:] = ['1']
                 installer.uninstall(game)
@@ -8035,7 +8035,9 @@ def air_chase_wired() -> None:
     assert srcscan.has(heli, 'f(o,a,0.0f,[&]() noexcept { return HoldFire(v,o); });') and heli.count('held())return;') >= 3
     assert srcscan.has(src('src/ground.cpp'), 'if(HoldFire(p.self,object))return;')
     hook = src('src/damagestats.cpp').split('std::uintptr_t __fastcall DamageHook(', 1)[1].split('\n}\n', 1)[0]
-    assert 'const Before b=Read(obj);' in hook and 'NoteWasted(obj,gdi,b);' in hook, 'fed whether the statistics are on or not'
+    assert 'const Before b=Read(obj);' in hook and 'if(b.ok && (!b.dead || on) && ReadAfter(obj,gdi,a))' in hook
+    assert '\n        }\n        NoteWasted(obj,a,b);' in hook, 'feedback must run outside the statistics/kill block'
+    assert hook.count('HitTag(a,tag)') == 1 and '!b.dead && a.dead && VehiclerLogisticsWanted()' in hook
     assert resets('ResetWastedFire')
     cm = src('CMakeLists.txt')
     assert 'add_executable(air_chase_check EXCLUDE_FROM_ALL tools/air_chase_check.cpp)' in cm
@@ -13124,7 +13126,7 @@ def edf41_maps_install() -> None:
 @test
 def edf41_maps_real() -> None:
     """tools/edf41_maps.py on the games: IG_CAVE01 converts to the files files_of names; the MAC re-parses with every
-    member kept and its map.rmpa in EDF6's format; the weather pair and navmesh are the donor's bytes."""
+    member kept and its map.rmpa in EDF6's format; only the weather is the donor's. Both navigation grids are local."""
     import bigmap
     import edf41_maps
     import rmpa_legacy
@@ -13141,7 +13143,8 @@ def edf41_maps_real() -> None:
     assert set(members) == {'map.mapb', 'elec_wire_default.erb', 'map.rmpa', 'map.mapo'}
     assert rmpa_legacy.is_edf6(members['map.rmpa'])
     assert files['MAP/IG_CAVE01_FINE.MAE'] == e6.read('IG_CAVE501_FINE.MAE')
-    assert files['MAP/IG_CAVE01.NAVMESH.HKT'] == e6.read('IG_CAVE501.NAVMESH.HKT')
+    for suffix in edf41_maps.NAVMESH:
+        assert files[f'MAP/IG_CAVE01.{suffix}'] != e6.read(f'IG_CAVE501.{suffix}')
 
 
 
@@ -13305,8 +13308,8 @@ def edf41_sk_maps_real() -> None:
     objects as the stock groups, each model one of the MAC's, its .trb in EDF6's form); the FMB is a piece of 625 leaves
     covering -1000..1000 whose heights are the field's; the MAD holds the ground body (named for the piece, a compound
     of 2500 tiles) and the objects' bodies, and every compound passes hkcms.bound_problems; the RAB has the colour array
-    under the name EDF6's terrain looks up (<map>_color.dds) and the flat normal map; the weather pair and navmesh are the
-    donor's."""
+    under the name EDF6's terrain looks up (<map>_color.dds) and the flat normal map; the weather pair is the donor's,
+    with both navigation grids rebuilt for this field."""
     import struct
     import bigmap
     import edf41_maps
@@ -13383,7 +13386,8 @@ def edf41_sk_maps_real() -> None:
     color = mdb.cmpl_decompress(rab['sk_heigen02_color.dds'].stored)
     assert color[:4] == b'DDS ' and struct.unpack_from('<I', color, 128 + 12)[0] == 8
     assert files['MAP/SK_HEIGEN02_CLOUDY.MAE'] == e6.read('IG_HEIGEN507_CLOUDY.MAE')
-    assert files['MAP/SK_HEIGEN02.NAVMESH.HKT'] == e6.read('IG_HEIGEN507.NAVMESH.HKT')
+    for suffix in edf41_maps.NAVMESH:
+        assert files[f'MAP/SK_HEIGEN02.{suffix}'] != e6.read(f'IG_HEIGEN507.{suffix}')
 
 
 def _stand_in_fmb(stray: bytes = b'') -> bytes:
@@ -15458,7 +15462,7 @@ def edf41_hector_guns() -> None:
                 assert all(abs(a - b) < 1e-5 for a, b in zip(bullet.get('color').items, color, strict=True)), (name, letter)
                 assert hit_adjust is None or abs(bullet.get('hit_size_adjust') - hit_adjust) < 1e-6, (name, letter)
             if w.bullet == 'plasma':
-                assert bullet.get('gravity_factor') == 0.0 and isinstance(bullet.get('explosion_radius'), dsgo.Blob)
+                assert bullet.get('gravity_factor') == 0.5 and isinstance(bullet.get('explosion_radius'), dsgo.Blob)
                 params = bullet.get('custom_parameter')
                 assert params.items == [0.0, 180.0] and not params.names and bullet.get('size') == 3.15, name
     # 401's weapons are skinned: each in its own archive, its blend indices inside its own bone table

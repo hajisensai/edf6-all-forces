@@ -4,6 +4,7 @@
 // tests/armory_look_logic_test.cpp 接假的。抽屉的光标与画面是 src/look_view_logic.h 的 LookView，出击准备的外观卡读
 // CardLine / Swatches。原版整备里的外观 / 配色入口已随原版兵种选择一起去掉（c043e1f7）。
 //
+// 1P 的装饰品和收听开关仅本次运行有效，各兵种共用，不写存档或配装方案。
 // 每兵种三行：外观（值是现在穿的）、主色、副色（值是选中的色号，带色块）。
 //   外观行的选项：随任务、外观 1..4（未解锁时原版不让换，只剩随任务，Locked 说明）、EDF4.1 外观（outfit41 装了且本兵种
 //   有）；主色 / 副色行：12 个色块（原版配色界面的同一组，GameStatus 里每兵种每外观一块）。◆ 现在的选择，Activate
@@ -99,6 +100,10 @@ public:
     virtual bool PickOutfit(const Option& o) noexcept=0;       // 写外观（4.1 走 outfit41），false 没写成
     virtual bool ReadColours(int cls,int outfit,Palette* out) noexcept=0;
     virtual bool PickColour(int cls,int outfit,int ch,int idx) noexcept=0;
+    virtual int Accessory() const noexcept=0;                 // -1 when editing 2P
+    virtual bool Listening() const noexcept=0;
+    virtual void Equip(int item) noexcept=0;
+    virtual void Listen(bool on) noexcept=0;
 protected:
     ~Game()=default;
 };
@@ -110,6 +115,12 @@ struct Texts {
     const wchar_t* outfit=L"Outfit";
     const wchar_t* primary=L"Primary colour";
     const wchar_t* secondary=L"Secondary colour";
+    const wchar_t* accessory=L"Accessory";
+    const wchar_t* accessories[3]{L"None",L"Share Fushi CD",L"HUD badge"};
+    const wchar_t* shareSource=L"";
+    const wchar_t* shareRange=L"";
+    const wchar_t* receive=L"Nearby CDs";
+    const wchar_t* reception[2]{L"Off",L"On"};
     const wchar_t* mission=L"By mission";
     const wchar_t* numbered=L"Outfit %d";      // 一个 %d：外观号（1 起）
     const wchar_t* colour=L"Colour %d";        // 一个 %d：色号（1 起）
@@ -128,7 +139,7 @@ struct Texts {
     const wchar_t* hintBack=L"";               // B：关闭
 };
 
-inline constexpr int kRowOutfit=0, kRowPrimary=1, kRowSecondary=2, kRows=3;
+inline constexpr int kRowOutfit=0, kRowPrimary=1, kRowSecondary=2, kRowAccessory=3, kRowReceive=4;
 
 class LookEdit {
 public:
@@ -137,6 +148,9 @@ public:
     void Refresh() noexcept {
         ready_=game_ && texts_ && game_->Ready();
         shown_=kStockClasses;
+        accessory_=ready_ ? game_->Accessory() : -1;
+        if(accessory_>2)accessory_=-1;
+        listening_=accessory_>=0 && game_->Listening();
         if(ready_){
             const int n=game_->Classes();
             if(n>kStockClasses)shown_=n<kClasses ? n : kClasses;
@@ -157,12 +171,27 @@ public:
         return texts_ && cls>=0 && cls<shown_ ? texts_->cls[cls] : L"";
     }
     // 兵种 cls 的行数：外观一行，配色读得到再加主色 / 副色两行；读不到 0。
-    int Rows(int cls) const noexcept {
+    int OutfitRows(int cls) const noexcept {
         if(!ready_ || cls<0 || cls>=shown_)return 0;
-        return havePalette_[cls] ? kRows : 1;
+        return havePalette_[cls] ? 3 : 1;
+    }
+    int Rows(int cls) const noexcept {
+        const int n=OutfitRows(cls);
+        return n>0 && accessory_>=0 ? n+2 : n;
+    }
+    // Keep the local options reachable even when the current outfit has no palette.
+    int Section(int cls,int row) const noexcept {
+        const int n=OutfitRows(cls);
+        return row<n ? row : kRowAccessory+(row-n);
     }
     void RowLine(int cls,int row,Line* out) const noexcept {
         if(Rows(cls)<=row || row<0)return;
+        const int section=Section(cls,row);
+        if(section>=kRowAccessory){
+            CopyText(out->label,kTextMost,section==kRowAccessory ? texts_->accessory : texts_->receive);
+            CopyText(out->value,kTextMost,LocalName(section,Current(cls,row)));
+            return;
+        }
         if(row==kRowOutfit){
             CopyText(out->label,kTextMost,texts_->outfit);
             Option opts[kOptionMost];
@@ -183,6 +212,9 @@ public:
     // 一行的选项数（外观：可换的外观；配色：12 个色块）。
     int Items(int cls,int row) const noexcept {
         if(Rows(cls)<=row || row<0)return 0;
+        const int section=Section(cls,row);
+        if(section==kRowAccessory)return 3;
+        if(section==kRowReceive)return 2;
         if(row==kRowOutfit){
             Option opts[kOptionMost];
             return OptionsOf(cls,opts);
@@ -193,6 +225,12 @@ public:
     bool Locked() const noexcept { return ready_ && !unlocked_; }
     void ItemLine(int cls,int row,int item,Line* out) const noexcept {
         if(item<0 || item>=Items(cls,row))return;
+        const int section=Section(cls,row);
+        if(section>=kRowAccessory){
+            Mark(out->label,item==Current(cls,row),LocalName(section,item));
+            out->acts=true;
+            return;
+        }
         if(row==kRowOutfit){
             Option opts[kOptionMost];
             const int n=OptionsOf(cls,opts);
@@ -212,6 +250,9 @@ public:
     // 本行现在的选择是第几项，-1 没有。
     int Current(int cls,int row) const noexcept {
         if(Rows(cls)<=row || row<0)return -1;
+        const int section=Section(cls,row);
+        if(section==kRowAccessory)return accessory_;
+        if(section==kRowReceive)return listening_ ? 1 : 0;
         if(row==kRowOutfit){
             Option opts[kOptionMost];
             const int n=OptionsOf(cls,opts);
@@ -223,6 +264,14 @@ public:
     // 换上第 item 项，立即写（已经是它：不写，false）；没写成留一句 note。
     bool Activate(int cls,int row,int item) noexcept {
         if(item<0 || item>=Items(cls,row))return false;
+        const int section=Section(cls,row);
+        if(section>=kRowAccessory){
+            if(item==Current(cls,row))return false;
+            if(section==kRowAccessory)game_->Equip(item);
+            else game_->Listen(item!=0);
+            Refresh();
+            return Current(cls,row)==item;
+        }
         bool ok=false;
         if(row==kRowOutfit){
             Option opts[kOptionMost];
@@ -250,7 +299,7 @@ public:
     // 外观卡：外观行，外加现在穿的主色 / 副色色块（读不到配色：没有色块）。
     int Swatches(int cls,std::uint32_t* out,int most) const noexcept {
         int n=0;
-        if(Rows(cls)<kRows)return 0;
+        if(OutfitRows(cls)<=kRowSecondary)return 0;
         for(int ch=0;ch<kChannels && n<most;++ch){
             const int sel=palette_[cls].selected[ch];
             if(sel>=0 && sel<kSwatches)out[n++]=Argb(palette_[cls].rgba[ch][sel]);
@@ -259,6 +308,9 @@ public:
     }
 
 private:
+    const wchar_t* LocalName(int section,int item) const noexcept {
+        return section==kRowAccessory ? texts_->accessories[item] : texts_->reception[item];
+    }
     int OptionsOf(int cls,Option* out) const noexcept {
         return Options(unlocked_,cls>=0 && cls<kClasses && offered41_[cls],out);
     }
@@ -279,6 +331,8 @@ private:
     const Texts* texts_=nullptr;
     bool ready_=false;
     int shown_=kStockClasses;
+    int accessory_=-1;
+    bool listening_=false;
     int outfit_=kMission, worn_=-1;
     bool unlocked_=false, chosen41_=false;
     bool offered41_[kClasses]{};

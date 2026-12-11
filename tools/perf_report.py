@@ -424,7 +424,7 @@ def read_frame_split(log: str, window: tuple[float, float]) -> dict[str, float]:
     return out
 
 
-PLUGIN_WORK = re.compile(r'\[(\d+):(\d+):(\d+(?:\.\d+)?)\] PERF PLUGIN (tick|vehicle|walk) (\S+): '
+PLUGIN_WORK = re.compile(r'\[(\d+):(\d+):(\d+(?:\.\d+)?)\] PERF PLUGIN (tick|vehicle|walk|hook) (\S+): '
                          r'(\d+) calls ([\d.]+) ms total, (\d+) frames (\d+) steps')
 
 
@@ -1275,6 +1275,8 @@ def report(run_dir: str, top: int = 20, img: Image | None = None) -> str:
     if work:
         out += ['', '## Plugin entry timings (inclusive)', '',
                 'Enemy walks include visitor work and may overlap registry entries. Worker time sums across threads.',
+                'DamageObservers measures the game thread before and after native damage processing. '
+                'DamageNumbers includes the additional HUD notifications for allies.',
                 '', '| pass | function | calls | ms/frame | ms/step |', '|---|---|---:|---:|---:|']
         for (kind, name), (calls, ms, frames, steps) in sorted(work.items(), key=lambda item: -item[1][1]):
             per_frame = f'{ms / frames:.4f}' if frames else '—'

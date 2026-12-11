@@ -402,11 +402,14 @@ def plugin_work_rows() -> None:
                                    (6, ('walk', 'game', 5, 6., 2, 4)),
                                    (16, ('walk', 'game', 0, 0., 8, 1)),
                                    (16, ('walk', 'workers', 1, 1., 8, 1)),
+                                   (16, ('hook', 'DamageObservers', 80, 4., 8, 1)),
+                                   (16, ('hook', 'DamageNumbers', 40, 2., 8, 1)),
                                    (16, ('tick', 'JetSoundTick', 1, 2., 8, 1)),
                                    (16, ('vehicle', 'JetSoundTick', 4, 7., 8, 1))]:
                 file.write(f'[13:00:{second:02d}.000] {fmt % fields}\n')
         work = perf_report.read_plugin_work(log, window)
         check(work == {('walk', 'game'): (5, 6., 10, 5), ('walk', 'workers'): (1, 1., 8, 1),
+                       ('hook', 'DamageObservers'): (80, 4., 8, 1), ('hook', 'DamageNumbers'): (40, 2., 8, 1),
                        ('tick', 'JetSoundTick'): (1, 2., 8, 1), ('vehicle', 'JetSoundTick'): (4, 7., 8, 1)},
               'direct costs retain inactive frames, both entry passes and worker walks')
         with open(os.path.join(folder, 'run.json'), 'w', encoding='utf-8') as file:
@@ -826,6 +829,15 @@ def log_turnover() -> None:
         log = os.path.join(d, 'EDF6VehicleCrew.log')
         with open(log, 'wb') as f:
             f.write(b'old launch\r\n')
+        with open(log + '.1', 'wb') as f:
+            f.write(b'previous generation\r\n')
+        with open(log, 'wb') as f:
+            f.write(b'(log continued: older data)\r\n')
+        check(perfrun.run_log(log, (0, 0)) == b'previous generation\r\n(log continued: older data)\r\n',
+              'fresh install, rotated before first read')
+        with open(log, 'wb') as f:
+            f.write(b'old launch\r\n')
+        check(perfrun.run_log(log, (0, 0)) == b'old launch\r\n', 'an unrelated old backup is excluded')
         mark = perfrun.log_mark(log)
         with open(log, 'ab') as f:
             f.write(b'this launch\r\n')
@@ -837,12 +849,19 @@ def log_turnover() -> None:
             f.write(b'(log continued)\r\nafter\r\n')
         check(perfrun.run_log(log, mark) == b'this launch\r\nbefore the rename\r\n(log continued)\r\nafter\r\n',
               'one turnover: .log.1 from the mark, then the new log')
+        os.replace(log + '.1', log + '.2')
+        os.replace(log, log + '.1')
+        with open(log, 'wb') as f:
+            f.write(b'middle\r\n')
+        check(perfrun.run_log(log, mark) == b'this launch\r\nbefore the rename\r\n(log continued)\r\nafter\r\nmiddle\r\n',
+              'second backup preserves the start of the launch')
+        os.replace(log + '.1', log + '.2')
         os.replace(log, log + '.1')
         with open(log, 'wb') as f:
             f.write(b'third\r\n')
         got = perfrun.run_log(log, mark)
         check(got.startswith(b'(perfrun: the log turned over more than once') and got.endswith(b'third\r\n'),
-              'two turnovers: said so, what is left kept')
+              'three turnovers: said so, what is left kept')
         check(perfrun.run_log(os.path.join(d, 'none.log'), (0, 0)) is None, 'no log: nothing')
     finally:
         shutil.rmtree(d)

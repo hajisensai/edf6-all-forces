@@ -155,6 +155,13 @@ for lea_at, fn_at, off, field in ((0x7D09F, 0x7D0B6, 0xDB8, 0x10), (0x7D0C2, 0x7
     fn = rip(fn_at, 7)
     check(img[lea_at:lea_at + 3] == b'\x48\x8d\x83' and struct.unpack_from('<I', img, lea_at + 3)[0] == off and
           img[fn:fn + 5] == b'\x0f\xb6\x41' + bytes([field]) + b'\xc3', f'the mask at {off:#x} is of wrapper byte {field:#x}')
+# The merged menu inputs are separate from the players. ClearForUi must leave held in place.
+for name, sites in (('kAssignedPressed', (0x7DD09, 0x7DD16, 0x7DD23, 0x7DD30)),
+                    ('kAllPressed', (0x7DAA3, 0x7DAAB, 0x7DAB4, 0x7DABD))):
+    for i, site in enumerate(sites):
+        offset = consts[name] + (i - 1) * 4
+        check(img[site:site + 6] == b'\x09\x83' + struct.pack('<I', offset),
+              f'{name} merged mask {i} at {offset:#x}')
 # 0x1182BC0: the source at +0 (value +0x48, held +0x4C, off +0x4D); value +0xC, held +0x10, edges +0x11/+0x12/+0x13.
 bc = bytes.fromhex('4c8b01448bd24d85c0746d4180784d007566418b4048440fb64910'
                    '89410c4180784d007507410fb6404ceb0233c0884110' '66c741110000c6411300')

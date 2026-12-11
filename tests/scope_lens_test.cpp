@@ -84,6 +84,11 @@ void __fastcall SetCamera(void* slot,void* weak) {
     Put<void*>(s,8,w[0]);Put<void*>(s,0x10,next);
     if(next)--next->weaks;   // the argument's own reference, released by the callee
 }
+int insetCommands=0;
+void SaveInset(void* chain,ID3D11DeviceContext* ctx,const float* share) noexcept {
+    if(chain==commandContext && ctx && share[0]==0.5f && share[1]==0.25f && share[2]==0.25f && share[3]==0.25f)
+        ++insetCommands;
+}
 int factories=0;
 void* followed=nullptr;
 void __fastcall Factory(void*,void* out,unsigned i,const float* world,void* desc) {
@@ -343,6 +348,25 @@ int wmain() {
                   At<int>(SlotAt(3),0x40)==rect[3],"...into its native rectangle on the screen (not the lens's local one)");
         }
         Check(!CurrentOf(SlotAt(3)),"taken off viewport 3 at the submit");
+        SetPipBeforeHud(&SaveInset);
+        Put<void*>(commandContext,0x90,commandContext);
+        Record();
+        Check(Trace()=="P0 T0a T0c P3 T3a T3c C- S ","preserve the inset after the native composite, before the HUD");
+        RenderCommandFn fn=nullptr;
+        std::memcpy(&fn,ring+16*(allocated-1),sizeof(fn));
+        alignas(16) unsigned char native[0x10]{};
+        Put<ID3D11DeviceContext*>(native,8,reinterpret_cast<ID3D11DeviceContext*>(native));
+        if(fn==&PipCommand)fn(native,nullptr);
+        Check(insetCommands==1,"the inset command receives the chain and inset rectangle");
+        WantPip(nullptr,0.0f,nullptr);
+        if(fn==&PipCommand)fn(native,nullptr);
+        Check(!PipShown() && insetCommands==1,"a closed inset cancels its queued command immediately");
+        WantPip(world,0.9f,share);
+        SetSlotCamera(1,otherCam,&otherControl);
+        Record();
+        Check(!PipShown() && !Find(Kind::command),"a second local player joining releases the inset");
+        SetSlotCamera(1,nullptr,nullptr);
+        SetPipBeforeHud(nullptr);
         // The lens first: a wanted scope while the picture-in-picture is wanted.
         Want(cam0,kScopeFov);
         Record();

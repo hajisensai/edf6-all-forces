@@ -83,7 +83,7 @@ def fetch(url: str, target: Path, size: int, digest: str, *, private=False):
 class PinnedZip(io.BufferedIOBase):
     """A seekable view of an immutable multipart archive. Only materialize parts used by ZIP or selected members."""
 
-    def __init__(self, archive, base, cache: Path):
+    def __init__(self, archive, base, cache: Path, *, resume=False):
         self.size = archive['size_bytes']
         self.parts = archive['parts']
         self.ends = []
@@ -101,18 +101,31 @@ class PinnedZip(io.BufferedIOBase):
         self.base = base
         self.cache = cache
         self.pos = 0
-        cache.mkdir()
+        cache.mkdir(exist_ok=resume)
+        self.checked: set[int] = set()
 
     def _part(self, i: int) -> Path:
         part = self.parts[i]
         path = self.cache / part['name']
-        if not path.exists():
-            staging = path.with_suffix('.partial')
-            fetch(f"{self.base}/{part['name']}", staging, part['length'], part['sha256'])
-            staging.replace(path)
+        if i in self.checked:
+            return path
+        # A previous installer may have stopped halfway through this ZIP. Verify old bytes
+        # once before even the ZIP parser sees them. The caller owns an exclusive cache.
+        if path.is_file():
+            try:
+                with path.open('rb') as src:
+                    check_file(src, part['length'], part['sha256'])
+                self.checked.add(i)
+                return path
+            except ValueError:
+                pass
+        staging = path.with_suffix('.partial')
+        fetch(f"{self.base}/{part['name']}", staging, part['length'], part['sha256'])
+        staging.replace(path)
+        self.checked.add(i)
         return path
 
-    def prefetch(self, entries):
+    def prefetch(self, entries, *, progress=None):
         needed = set()
         for info in entries:
             start = info.header_offset
@@ -120,7 +133,9 @@ class PinnedZip(io.BufferedIOBase):
             needed.update(range(bisect.bisect_right(self.ends, start), bisect.bisect_left(self.ends, end) + 1))
         # Extra local header fields are resolved on demand by read().
         with ThreadPoolExecutor(4) as pool:
-            list(pool.map(self._part, sorted(needed)))
+            for count, _ in enumerate(pool.map(self._part, sorted(needed)), 1):
+                if progress:
+                    progress(count, len(needed))
 
     def seekable(self):
         return True

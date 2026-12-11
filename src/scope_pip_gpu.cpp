@@ -27,7 +27,7 @@ constexpr char kShaders[] = R"hlsl(
 cbuffer LensBlock : register(b0) {
     float2 Centre;
     float Radius;
-    float Unused;
+    float Inset;
 };
 
 Texture2D<float4> LensView : register(t0);
@@ -39,6 +39,8 @@ float4 Fullscreen(uint vertex : SV_VertexID) : SV_Position {
 }
 
 float4 Lens(float4 position : SV_Position) : SV_Target0 {
+    if (Inset > 0.0)
+        return LensView.Load(int3(int2(position.xy), 0));
     float2 offset = position.xy - Centre;
     if (dot(offset, offset) > Radius * Radius)
         discard;
@@ -49,7 +51,7 @@ float4 Lens(float4 position : SV_Position) : SV_Target0 {
 struct LensBlock {
     float centre[2];
     float radius;
-    float unused;
+    float inset;
 };
 static_assert(sizeof(LensBlock) == 16, "a constant buffer is a multiple of 16 bytes");
 
@@ -275,6 +277,35 @@ struct LensCompositor::Impl final {
         return true;
     }
 
+    void Draw(ID3D11DeviceContext* context, ID3D11RenderTargetView* target, const LensBlock& block,
+              float w, float h, const D3D11_RECT& scissor) noexcept
+    {
+        // Isolate every pipeline binding (shader constants, predication, UAVs, stream output) behind the private
+        // state; the native one comes back whole when `restore` goes.
+        ScopedContextState restore(context1.Get(), isolatedState.Get());
+        context->ClearState();
+        context->UpdateSubresource(lensBlock.Get(), 0, nullptr, &block, 0, 0);
+        context->OMSetRenderTargets(1, &target, nullptr);
+        context->OMSetBlendState(overwriteBlend.Get(), nullptr, 0xFFFFFFFFu);
+        context->OMSetDepthStencilState(noDepthState.Get(), 0);
+        context->RSSetState(scissorRasterizer.Get());
+        const D3D11_VIEWPORT viewport{0.0f, 0.0f, w, h, 0.0f, 1.0f};
+        context->RSSetViewports(1, &viewport);
+        context->RSSetScissorRects(1, &scissor);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(fullscreenShader.Get(), nullptr, 0);
+        context->PSSetShader(lensShader.Get(), nullptr, 0);
+        ID3D11Buffer* blocks[] = {lensBlock.Get()};
+        context->PSSetConstantBuffers(0, 1, blocks);
+        ID3D11SamplerState* samplers[] = {linearSampler.Get()};
+        context->PSSetSamplers(0, 1, samplers);
+        ID3D11ShaderResourceView* inputs[] = {lensResource.Get()};
+        context->PSSetShaderResources(0, 1, inputs);
+        context->Draw(3, 0);
+        // No native resource stays referenced by the private state.
+        context->ClearState();
+    }
+
     void DropView() noexcept {
         lensResource.Reset();
         viewTexture.Reset();
@@ -400,38 +431,41 @@ bool LensCompositor::Composite(ID3D11DeviceContext* context, float* mainHeight, 
     source.mainHeight = state.mainHeight;
     if (source.lensBoundAsTarget || state.mainTexture.Get() == state.lensTexture.Get() || !state.PrepareView()) return false;
     const LensBlock block{{lens.cx, lens.cy}, lens.r, 0.0f};
-    {
-        // Isolate every pipeline binding (shader constants, predication, UAVs, stream output) behind the private
-        // state; the native one comes back whole when `restore` goes.
-        ScopedContextState restore(state.context1.Get(), state.isolatedState.Get());
-        context->ClearState();
-        context->UpdateSubresource(state.lensBlock.Get(), 0, nullptr, &block, 0, 0);
-        ID3D11RenderTargetView* target = state.mainView.Get();
-        context->OMSetRenderTargets(1, &target, nullptr);
-        context->OMSetBlendState(state.overwriteBlend.Get(), nullptr, 0xFFFFFFFFu);
-        context->OMSetDepthStencilState(state.noDepthState.Get(), 0);
-        context->RSSetState(state.scissorRasterizer.Get());
-        const D3D11_VIEWPORT viewport{0.0f, 0.0f, w, h, 0.0f, 1.0f};
-        context->RSSetViewports(1, &viewport);
-        const D3D11_RECT scissor{left, top, right, bottom};
-        context->RSSetScissorRects(1, &scissor);
-        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        context->VSSetShader(state.fullscreenShader.Get(), nullptr, 0);
-        context->PSSetShader(state.lensShader.Get(), nullptr, 0);
-        ID3D11Buffer* blocks[] = {state.lensBlock.Get()};
-        context->PSSetConstantBuffers(0, 1, blocks);
-        ID3D11SamplerState* samplers[] = {state.linearSampler.Get()};
-        context->PSSetSamplers(0, 1, samplers);
-        ID3D11ShaderResourceView* inputs[] = {state.lensResource.Get()};
-        context->PSSetShaderResources(0, 1, inputs);
-        context->Draw(3, 0);
-        // No native resource stays referenced by the private state.
-        context->ClearState();
-    }
+    state.Draw(context, state.mainView.Get(), block, w, h, {left, top, right, bottom});
     if (mainHeight) *mainHeight = h;
     if (radius) *radius = lens.r;
     if (lensYScale) *lensYScale = state.lensYScale;
     return true;
+}
+
+bool LensCompositor::RestoreInset(ID3D11DeviceContext* context, ID3D11Texture2D* back,
+                                  ID3D11Texture2D* resolved, const int* rect) noexcept {
+    if (!context || !back || !resolved || !rect || !Ready(context)) return false;
+    D3D11_TEXTURE2D_DESC dst{}, src{};
+    back->GetDesc(&dst);
+    resolved->GetDesc(&src);
+    if (dst.SampleDesc.Count <= 1 || !SimpleTexture(src) || !ColorFormat(src.Format) ||
+        src.Width != dst.Width || src.Height != dst.Height || src.Format != dst.Format ||
+        rect[0] < 0 || rect[1] < 0 || rect[2] <= 0 || rect[3] <= 0 ||
+        rect[0] > static_cast<int>(dst.Width) - rect[2] ||
+        rect[1] > static_cast<int>(dst.Height) - rect[3]) return false;
+    Impl& state = *impl_;
+    ComPtr<ID3D11RenderTargetView> target;
+    if (FAILED(state.device->CreateRenderTargetView(back, nullptr, &target))) return false;
+    state.lensTexture = resolved;
+    state.lensDesc = src;
+    state.lensViewFormat = src.Format;
+    const bool ready = state.PrepareView();
+    state.ReleaseLens();
+    if (!ready) return false;
+    const LensBlock block{{0.0f, 0.0f}, 1.0f, 1.0f};
+    state.Draw(context, target.Get(), block, static_cast<float>(dst.Width), static_cast<float>(dst.Height),
+               {rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3]});
+    return true;
+}
+
+void LensCompositor::DiscardInset() noexcept {
+    if (impl_) impl_->DropView();
 }
 
 void LensCompositor::Reset() noexcept {

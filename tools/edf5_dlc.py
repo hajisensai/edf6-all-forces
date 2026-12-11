@@ -278,7 +278,14 @@ Underlaid = Callable[[str, ledger.Ledger, dict[str, str]], set[str]]
 def _in_place(led: ledger.Ledger, rel: str, sha: str, over: set[str] | frozenset[str] = frozenset()) -> bool:
     """Ours already, with its final bytes (or `over`: as the map underlay, which runs after this step, left them over
     these bytes): nothing to write (install skips it alike), no source needed."""
-    return OWNER in led.owners(rel) and (rel in over or _installed_sha(led.disk(rel)) == sha)
+    if OWNER not in led.owners(rel):
+        return False
+    if rel in over or _installed_sha(led.disk(rel)) == sha:
+        return True
+    # The final installer pass replaces the template with a bake of the installed
+    # MAC/MAD. Only that pass may reuse it and validate its key after the map changes.
+    import rebuild_navigation
+    return rebuild_navigation.finalized(led, rel)
 
 
 def unavailable(root: str, underlaid: Underlaid | None = None) -> list[tuple[str, str]]:
@@ -404,7 +411,7 @@ def install(root: str, files: Files, underlaid: Underlaid | None = None) -> list
     over = underlaid(root, led, {rel: files.sha(rel) for rel in files if ledger.key(rel) in before}) if underlaid else set()
     paths = []
     for rel in files:
-        if ledger.key(rel) in before and (_installed_sha(led.disk(rel)) == files.sha(rel) or rel in over):
+        if _in_place(led, rel, files.sha(rel), over):
             continue
         led.put(OWNER, rel, files[rel], written=paths)
     led.release(OWNER, sorted(before - {ledger.key(rel) for rel in files}))
@@ -422,11 +429,16 @@ def status(root: str) -> list[str]:
     if not reg:
         return [tr('EDF5 任务包１的地图与要塞：安装包里没有这部分数据',
                    'EDF5 Mission Pack 1\'s maps and fortress: this package does not carry them')]
+    import make_map_underlay
     led = ledger.Ledger(root)
-    why = dict(unavailable(root))
+    # Check against the same settled files as Install, including the underlaid
+    # geometry. The installer checks the navigation geometry key separately.
+    over = make_map_underlay.underlaid_files(root, led, {rel: entry['sha'] for rel, entry in reg['files'].items()
+                                                        if OWNER in led.owners(rel)})
+    why = dict(unavailable(root, lambda *_: over))
     out = []
     for g, group in reg['groups'].items():
-        ok = all(_in_place(led, rel, reg['files'][rel]['sha']) for rel in group['files'])
+        ok = all(_in_place(led, rel, reg['files'][rel]['sha'], over) for rel in group['files'])
         missions = tr('、', ', ').join(group['missions'])
         out.append(tr(f'EDF5 任务包１ {g}（{missions}）：', f'EDF5 Mission Pack 1 {g} ({missions}): ')
                    + (tr('已安装', 'installed') if ok else tr('未安装：', 'not installed: ') + why[g] if g in why

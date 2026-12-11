@@ -52,6 +52,47 @@ class Edf41InstallSafetyTests(unittest.TestCase):
             self.assertEqual(len(written), len(maps.files_of(names[1])))
             self.assertTrue(all(Path(ledger.Ledger(root).disk(rel)).exists() for rel in maps.files_of(names[1])))
 
+    def test_full_install_defers_both_grids_and_preserves_the_previous_bake(self) -> None:
+        name = next(iter(maps.MAPS))
+        geometry = {rel: rel.encode() for rel in maps.files_of(name, include_navigation=False)}
+        grids = {ext: f'final {ext}'.encode() for ext in maps.NAVMESH}
+        with tempfile.TemporaryDirectory() as root, \
+                patch.object(maps, 'MAPS', {name: maps.MAPS[name]}), \
+                patch.object(maps, 'Archives', return_value=Archives()), \
+                patch.object(maps, '_geometry', side_effect=lambda *_: geometry.copy()) as generate, \
+                patch.object(maps, 'navigation', return_value=grids) as bake:
+            def install(defer=True):
+                return maps.install(root, 'edf41', lambda _: None, defer_navigation=defer)
+
+            # First pass and a retry before the final pass: no donor inputs, no provisional grids.
+            written, skipped = install()
+            self.assertFalse(skipped)
+            self.assertEqual(len(written), len(geometry))
+            self.assertEqual(install(), ([], []))
+            self.assertEqual(generate.call_count, 1)
+            with patch.object(maps, '_archives', return_value=Archives()):
+                self.assertEqual(maps.convert_job(name, 'edf41', root, True), (True, geometry))
+            led = ledger.Ledger(root)
+            paths = {ext: f'MAP/{name}.{ext}' for ext in maps.NAVMESH}
+            for ext, rel in paths.items():
+                self.assertFalse(Path(led.disk(rel)).exists())
+                led.put(maps.OWNER, rel, grids[ext])
+            # Even a geometry version bump must not clobber a previously baked sidecar.
+            with patch.object(maps, 'VERSION', maps.VERSION + 1):
+                self.assertEqual(install(), ([], []))
+                bake.assert_not_called()
+                led = ledger.Ledger(root)
+                for ext, rel in paths.items():
+                    self.assertEqual(led.owners(rel), [maps.OWNER])
+                    self.assertEqual(Path(led.disk(rel)).read_bytes(), grids[ext])
+                self.assertEqual(install(False), ([], []))
+                bake.assert_called_once()
+                self.assertEqual(install(False), ([], []))
+                bake.assert_called_once()
+                Path(led.disk(paths['NAVMESH_H.NVMD'])).unlink()
+                self.assertEqual(len(install(False)[0]), 1)
+                self.assertEqual(bake.call_count, 2)
+
     def test_changed_owned_map_is_preserved_and_not_cached_as_available(self) -> None:
         name = next(iter(maps.MAPS))
         with tempfile.TemporaryDirectory() as root, \

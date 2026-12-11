@@ -108,6 +108,10 @@ FITS: dict[str, tuple[Fit, ...]] = {
     # station came in off the roof 0.74, 0.75, 0.23, 1.27, 1.52, 0.58): lower, at the guns' height, their breeches'
     # angular backs filled the sight; from up here the view runs ahead between them.
     'EDF6VC_ARTILLERY': (Fit(0, 'cannon_main', (0.0, 2.65, -0.3), 'tank_gunner'),),
+    # The Vehicler's own tracked models use the same remote display as other V603 conversions.
+    'EDF6VC_ZW_HSTVL': (Fit(0, 'cannon_main', (-0.45, 2.60, 1.0), 'remote_display'),),
+    'EDF6VC_ZW_M247': (Fit(0, 'cannon_main', (-0.80, 3.40, 0.0), 'remote_display'),),
+    'EDF6VC_ZW_MBT70': (Fit(0, 'cannon_main', (-0.80, 3.00, 1.0), 'remote_display'),),
     # The BMPT (tools/make_bmpt.py; its War Thunder model, pylib/wt_tracked.py, models/wt_bmpt; the Kepler's class: one
     # seat, its driver lays the guns): the Terminator's weapon module is unmanned, its crew in the hull see it through
     # the gunner's sight. The seat sees that sight's picture (remote_display), the eye at the gunner sight's window on

@@ -5,7 +5,7 @@
 
 namespace crew {
 // At load: the stock press (seat 0's A|B|L3, 0x6472C0) patched out and the body input history's shift (controller
-// slot 1, 0x63C4C0) chained, so the press is the plugin's (the player's MechJumpKey / MechJumpButton, an NPC driver's
+// slot 1, 0x63C4C0) chained, so the press is the plugin's (the player's combat action / MechJumpButton, an NPC driver's
 // decision, another machine's press replayed); the online kind registered. False: the mechs jump as stock.
 bool InstallMechJump() noexcept;
 void ResetMechJump() noexcept;                    // a new mission

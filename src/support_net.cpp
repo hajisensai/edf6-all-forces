@@ -37,6 +37,7 @@
 #include "net_object_ref.h"
 #include "hudtext.h"
 #include "plugin_net.h"
+#include "disc.h"
 #include "qmark.h"
 #include "qmark_protocol.h"
 #include "enemy_control_protocol.h"
@@ -234,6 +235,7 @@ void RegisterPluginChannels() noexcept {
     plugin_net::RegisterChannel(BuildingNetChannel());
     plugin_net::RegisterChannel(AirdropNetChannel());
     plugin_net::RegisterChannel(CombinedArmsNetChannel());
+    plugin_net::RegisterChannel(disc::Channel());
 }
 // A message no channel and not the support protocol owns (a newer build's channel this one does not have): dropped,
 // said once a magic (a few magics), never once a message.

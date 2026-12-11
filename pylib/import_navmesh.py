@@ -42,6 +42,7 @@ class Section:
     links: np.ndarray        # (L, 2) int32, sorted within-section cluster pairs
     bmin: np.ndarray         # (3,) float32
     bmax: np.ndarray         # (3,) float32
+    face_data: np.ndarray | None = None
 
     @property
     def nfaces(self) -> int:
@@ -432,7 +433,8 @@ def _split_tile_pair(tile_a: dict, tile_b: dict, axis: int, plane_val: float, pl
                     continue
                 blo, bhi = (tb0, tb1) if tb0 < tb1 else (tb1, tb0)
                 ov_lo, ov_hi = max(alo, blo), min(ahi, bhi)
-                if ov_hi - ov_lo < 0.05:
+                eps = 0.001 if plane_tol <= 0.001 else 0.02
+                if ov_hi - ov_lo < eps:
                     continue
                 # Check vertical overlap at overlap midpoint.
                 mid = 0.5 * (ov_lo + ov_hi)
@@ -442,7 +444,7 @@ def _split_tile_pair(tile_a: dict, tile_b: dict, axis: int, plane_val: float, pl
                     continue
                 # Insert B's interior endpoints into A's edge if strictly inside (alo, ahi).
                 for pt_t, pt_v in ((tb0, vb[ub]), (tb1, vb[vb_idx])):
-                    if alo + 0.02 < pt_t < ahi - 0.02:
+                    if alo + eps < pt_t < ahi - eps:
                         s = (pt_t - ta0) / (ta1 - ta0)
                         p = va[ua] * (1.0 - s) + va[va_idx] * s
                         p[axis] = plane_val
@@ -450,7 +452,7 @@ def _split_tile_pair(tile_a: dict, tile_b: dict, axis: int, plane_val: float, pl
                         splits_a.setdefault((fa, ua, va_idx), []).append((s, p))
                 # Insert A's interior endpoints into B's edge if strictly inside (blo, bhi).
                 for pt_t, pt_v in ((ta0, va[ua]), (ta1, va[va_idx])):
-                    if blo + 0.02 < pt_t < bhi - 0.02:
+                    if blo + eps < pt_t < bhi - eps:
                         s = (pt_t - tb0) / (tb1 - tb0)
                         p = vb[ub] * (1.0 - s) + vb[vb_idx] * s
                         p[axis] = plane_val
@@ -477,7 +479,9 @@ def _split_tile_pair(tile_a: dict, tile_b: dict, axis: int, plane_val: float, pl
                 dedup: list[int] = []
                 last_s = 0.0
                 for s, coord in pts:
-                    if s - last_s < 1e-3 or 1.0 - s < 1e-3:
+                    tol = (0.001 / max(0.001, abs(float(tile['verts'][u, 2-axis] - tile['verts'][v, 2-axis])))
+                           if plane_tol <= 0.001 else 1e-3)
+                    if s - last_s < tol or 1.0 - s < tol:
                         continue
                     last_s = s
                     vid = len(new_verts)
@@ -503,6 +507,7 @@ def _match_tile_pair(tile_a: dict, tile_b: dict, axis: int, plane_val: float, pl
     makes one point (_snap_matched aligns them once every pair is matched: a corner vertex is in two pairs)."""
     ea = _boundary_edges(tile_a, axis, plane_val, plane_tol)
     eb = _boundary_edges(tile_b, axis, plane_val, plane_tol)
+    tangent_tol = 0.001 if plane_tol <= 0.001 else 0.05
     used_b: set[int] = set()
     matches: list[tuple[int, int, int, int]] = []
     joined: list[tuple[int, int]] = []
@@ -519,7 +524,7 @@ def _match_tile_pair(tile_a: dict, tile_b: dict, axis: int, plane_val: float, pl
             dt1 = abs(ta1 - tb0)
             dy0 = abs(ya0 - yb1)
             dy1 = abs(ya1 - yb0)
-            if dt0 <= 0.05 and dt1 <= 0.05 and dy0 <= climb_tol and dy1 <= climb_tol:
+            if dt0 <= tangent_tol and dt1 <= tangent_tol and dy0 <= climb_tol and dy1 <= climb_tol:
                 err = dt0 + dt1 + dy0 + dy1
                 if err < best_err:
                     best_err = err
@@ -584,6 +589,13 @@ def _finalize_section(tile: dict, cluster_xy: float = 16.0, cluster_y: float = 8
     polys = tile['polys']
     starts, nverts_arr, edge_a, edge_b, edge_face, opposite = _build_section_edges(polys, len(verts))
     nf = len(polys)
+    data = tile.get('face_data')
+    if data is not None:
+        data = np.asarray(data)
+        if (data.shape != (nf,) or data.dtype.kind not in 'iu' or np.any(data < 1)
+                or np.any(data > 0x7fffffff)):
+            raise ValueError('invalid navigation face states')
+        data = np.ascontiguousarray(data, dtype='<i4')
     if 2 * nf - 1 > 65535:
         raise ValueError(f'tile ({tile["tx"]}, {tile["tz"]}) has {nf} faces, exceeding Havok u16 BVH limit (32768); reduce tile_size_m or increase cell_size')
 
@@ -642,6 +654,7 @@ def _finalize_section(tile: dict, cluster_xy: float = 16.0, cluster_y: float = 8
         links=links,
         bmin=verts.min(axis=0).astype('<f4'),
         bmax=verts.max(axis=0).astype('<f4'),
+        face_data=data,
     )
 
 
@@ -651,6 +664,7 @@ def bake_triangles(
     *,
     large: bool = False,
     config: BakeConfig | None = None,
+    partition=None,
 ) -> TiledNavMesh:
     """Bake an arbitrary 3D triangle mesh (multi-story interiors, stairs, bridges, scaled maps)
     into a tiled multi-section Havok NavMesh using the native Recast baker."""
@@ -661,7 +675,11 @@ def bake_triangles(
         raise RuntimeError('edf6cmpl.dll is not built; run build.cmd to enable 3D Recast NavMesh baking')
 
     v = np.ascontiguousarray(verts, dtype=np.float32).reshape(-1, 3)
-    t = np.ascontiguousarray(tris, dtype=np.int32).reshape(-1, 3)
+    indices = np.asarray(tris)
+    if (not np.isfinite(v).all() or indices.dtype.kind not in 'iu' or np.any(indices < 0)
+            or np.any(indices >= len(v)) or len(v) > 0x7fffffff):
+        raise ValueError('invalid navigation vertices or triangle indices')
+    t = np.ascontiguousarray(indices, dtype=np.int32).reshape(-1, 3)
     if len(v) < 3 or len(t) < 1:
         raise ValueError('input mesh has no triangles')
 
@@ -699,6 +717,8 @@ def bake_triangles(
     tiles = _parse_nvbk(raw)
     if not tiles:
         raise ValueError('input 3D mesh has no walkable surfaces for the requested agent size')
+    if partition is not None:
+        partition(tiles, cfg)
     return assemble_tiles(tiles, cfg)
 
 
@@ -707,7 +727,9 @@ def assemble_tiles(tiles: list[dict], cfg: BakeConfig) -> TiledNavMesh:
     sections and their streamingSet connections."""
     # Map (tx, tz) -> section index for neighbor lookup.
     by_coord = {(tile['tx'], tile['tz']): idx for idx, tile in enumerate(tiles)}
-    plane_tol = float(cfg.cell_size) * 0.5 + 0.02
+    # Recast vertices are cell-spaced, but clipped lots can be millimetres
+    # from a tile edge. Snapping nearby interior edges can turn a face inside out.
+    plane_tol = 0.001 if any('face_data' in t or 'records' in t for t in tiles) else float(cfg.cell_size) * 0.5 + 0.02
     climb_tol = float(cfg.agent_max_climb) + float(cfg.cell_height) + 0.05
 
     # Stitch adjacent tile pairs (X+ and Z+) before finalizing flat edge indices: every pair split, then every pair
@@ -801,19 +823,31 @@ def bake_scene(scene, large: bool = False, config: BakeConfig | None = None) -> 
     return bake_triangles(verts, tris, large=large, config=config)
 
 
-def map_triangles(mac_bytes: bytes, mad_bytes: bytes) -> tuple[np.ndarray, np.ndarray]:
+def map_triangles(mac_bytes: bytes, mad_bytes: bytes, *, blockers: set[int] | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Extract all placed world-space collision triangles from an EDF6 .MAC + .MAD pair."""
     import bigmap
     import map_underlay
 
-    lookup = map_underlay.MapLookup.from_mac(mac_bytes)
+    if blockers is None:
+        placements = map_underlay.MapLookup.from_mac(mac_bytes).placements
+    else:
+        # A few MOSB names are also MAD body names. A destructible footprint
+        # baked into the floor as a static obstacle could never open again.
+        mb = bigmap.MapB(bigmap.Marc.parse(mac_bytes).get('map.mapb'))
+        placements = {}
+        for i in range(mb.rec_n):
+            at = mb.rec_off + i * bigmap.REC
+            if i in blockers or struct.unpack_from('<i', mb.raw, at + map_underlay.FAR_ONLY)[0]:
+                continue
+            stem = mb.def_name(mb.def_index(i)).lower().rpartition('.')[0]
+            placements.setdefault(stem, []).append((mb.pos(i), struct.unpack_from('<3f', mb.raw, at + 0x10)))
     mad = bigmap.Marc.parse(mad_bytes)
     shapes = map_underlay.Shapes(mad.get('collision.hkt'))
 
     parts: list[np.ndarray] = []
     for k, (bname, *_rest) in enumerate(shapes.bodies):
         model = bname.split('.', 1)[0].lower()
-        placed = lookup.placements.get(model)
+        placed = placements.get(model)
         if not placed:
             continue
         tri, _ = shapes.body(k)
@@ -825,6 +859,10 @@ def map_triangles(mac_bytes: bytes, mad_bytes: bytes) -> tuple[np.ndarray, np.nd
             pvec = np.asarray(pos, dtype=np.float32)
             parts.append(tri32 @ rmat.T + pvec)
 
+    # Underground corridors can consist entirely of type 3 MOSB composites.
+    # Their placed sub-bodies are named in MAPO, not after the MAPB model.
+    import nav_buildings
+    parts.extend(nav_buildings.static_triangles(mac_bytes, mad_bytes))
     if not parts:
         raise ValueError('no placed collision bodies found in MAC/MAD')
     all_tris = np.concatenate(parts, axis=0)
@@ -909,7 +947,7 @@ def _populate_section(tf, nav, graph, sec: Section, old_margin: tuple[np.ndarray
     array(nav, 'vertices', 'hkVector4', vectors(sec.vertices))
     nav['faceDataStriding'].set_int(1)
     nav['edgeDataStriding'].set_int(1)
-    array(nav, 'faceData', 'hkInt32', np.ones(nf, dtype='<i4'))
+    array(nav, 'faceData', 'hkInt32', sec.face_data if sec.face_data is not None else np.ones(nf, dtype='<i4'))
     array(nav, 'edgeData', 'hkInt32', np.zeros(ne, dtype='<i4'))
     nav['streamingSets'].set_target(None)
     graph['streamingSets'].set_target(None)
@@ -1126,6 +1164,11 @@ def verify(blob: bytes) -> int:
         edge_face = np.repeat(np.arange(n, dtype='<i4'), counts)
         if np.any(es[:, :2] < 0) or np.any(es[:, :2] >= len(vs)):
             raise ValueError(f'section {k} vertex index out of range')
+        # Use double precision: a narrow urban lot may be kilometres from the origin.
+        a, b = (vs[es[:, i]].astype(np.float64) for i in (0, 1))
+        areas = np.add.reduceat(a[:, 2]*b[:, 0] - a[:, 0]*b[:, 2], starts)
+        if not np.isfinite(vs).all() or not np.all(areas > 0) or np.any(np.sum((a-b)**2, axis=1) < 0.0002**2):
+            raise ValueError(f'section {k} collapsed edge or non-positive navigation face')
         # Every face's edge loop must close: edge[j].b == edge[(j+1)%k].a.
         for fi in range(n):
             st = int(starts[fi])

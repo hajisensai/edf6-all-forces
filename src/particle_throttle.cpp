@@ -5,7 +5,7 @@
 #include "config.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
-#include "scene.h"
+#include "edf/game_frame.h"
 #include "edf/memory.h"
 #include "edf/patch.h"
 #include <cstring>
@@ -32,10 +32,18 @@ Settings CurrentSettings() noexcept {
 template<std::size_t EmittingOff,std::size_t AliveOff>
 void DispatchUpdate(unsigned char* obj,void* ctx,UpdateFn stock) noexcept {
     if(!obj || !stock)return;
+    // This runs inside System's slot-5 traversal. A BEFORE scene need not have a player or a vehicle
+    // calling SeeFrame: a cached GameFrame could leave the same particles skipped forever, counting
+    // the entire cutscene against one step's emission budget. Use the traversal's own counter here.
+    const auto* const sys=edf::At<const unsigned char*>(image,gameframe::kSystem);
+    const auto* const scene=sys && edf::At<const void*>(sys,0)==image+gameframe::kSystemVtable
+        ? edf::At<const void*>(sys,gameframe::kSystemScene) : nullptr;
+    if(!scene){stock(obj,ctx);return;}
+    const auto step=edf::At<std::uint32_t>(sys,gameframe::kSystemStep);
     const bool emitting=obj[EmittingOff]!=0;
     std::int64_t alive=0;
     std::memcpy(&alive,obj+AliveOff,sizeof(alive));
-    const Decision d=controller.OnUpdate(GameFrame(),reinterpret_cast<std::uintptr_t>(obj),emitting,alive,CurrentSettings());
+    const Decision d=controller.OnUpdate(step,reinterpret_cast<std::uintptr_t>(obj),emitting,alive,CurrentSettings(),scene);
     if(d.stopEmitting)obj[EmittingOff]=0;
     if(d.skipUpdate)return;
     stock(obj,ctx);
@@ -64,7 +72,7 @@ bool PatchSlot(unsigned slotRva,unsigned expectedFnRva,void* hookFn,UpdateFn& ou
 }  // namespace
 
 bool InstallParticleThrottle() noexcept {
-    if(!image)return false;
+    if(!image || !gameframe::CounterAsExpected(image))return false;
     controller.Reset();
     const bool pOk=PatchSlot(kParticleVtableSlot5,kParticleOnUpdate,reinterpret_cast<void*>(&ParticleOnUpdateHook),
                              stockParticleUpdate);

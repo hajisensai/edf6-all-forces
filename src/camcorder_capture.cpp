@@ -12,6 +12,10 @@
 #include "camcorder_capture.h"
 #include "plugin_log.h"
 #include "swap_flip.h"
+#include "scope_lens.h"
+#include "scope_pip_gpu.h"
+#include "scene.h"
+#include <wrl/client.h>
 #include "edf41classes.h"
 #include <atomic>
 #include <cstdio>
@@ -383,16 +387,18 @@ bool Region(const D3D11_TEXTURE2D_DESC& desc,const camcorder::Share& share,int* 
 // A multisampled back buffer is resolved into a one-sample texture of its size and format (render thread) before it is
 // copied: CopySubresourceRegion cannot read a multisampled source into a staging texture. The texture is kept for the next
 // Present while the buffer's size and format stay. nullptr: it could not be made.
-ID3D11Texture2D* resolved=nullptr;
+using Microsoft::WRL::ComPtr;
+ComPtr<ID3D11Texture2D> resolved;
+ID3D11Device* resolvedDevice=nullptr;   // identity only, while the texture keeps the device alive
 D3D11_TEXTURE2D_DESC resolvedDesc{};
 ID3D11Texture2D* Resolve(ID3D11Device* device,ID3D11DeviceContext* ctx,ID3D11Texture2D* back,const D3D11_TEXTURE2D_DESC& desc) noexcept {
-    if(!resolved || resolvedDesc.Width!=desc.Width || resolvedDesc.Height!=desc.Height || resolvedDesc.Format!=desc.Format) {
-        if(resolved){resolved->Release();resolved=nullptr;}
+    if(!resolved || resolvedDevice!=device || resolvedDesc.Width!=desc.Width || resolvedDesc.Height!=desc.Height || resolvedDesc.Format!=desc.Format) {
+        resolved.Reset();
         D3D11_TEXTURE2D_DESC d{};
         d.Width=desc.Width;d.Height=desc.Height;d.MipLevels=1;d.ArraySize=1;d.Format=desc.Format;
-        d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;
+        d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
         if(FAILED(device->CreateTexture2D(&d,nullptr,&resolved)) || !resolved){resolved=nullptr;return nullptr;}
-        resolvedDesc=d;
+        resolvedDesc=d;resolvedDevice=device;
     }
     DXGI_FORMAT typed=desc.Format;   // ResolveSubresource wants a format that is not typeless
     switch(desc.Format) {
@@ -402,8 +408,8 @@ ID3D11Texture2D* Resolve(ID3D11Device* device,ID3D11DeviceContext* ctx,ID3D11Tex
     case DXGI_FORMAT_R10G10B10A2_TYPELESS: typed=DXGI_FORMAT_R10G10B10A2_UNORM; break;
     default: break;
     }
-    ctx->ResolveSubresource(resolved,0,back,0,typed);
-    return resolved;
+    ctx->ResolveSubresource(resolved.Get(),0,back,0,typed);
+    return resolved.Get();
 }
 
 void Copy(ID3D11DeviceContext* ctx,ID3D11Texture2D* back,Slot& s,const int* rect,Kind kind,LONGLONG qpc) noexcept {
@@ -420,6 +426,66 @@ void EndRecording(const char* why) noexcept {
     recOn.store(false,std::memory_order_release);
 }
 
+// Render thread only. Viewport 3's native composite is complete at this point, but the game's HUD
+// and the plugin's HUD have yet to run. Keep just the inset on the GPU, never a back-buffer reference.
+// With MSAA, a partial copy is illegal: keep the resolve and draw the inset through a scissor.
+struct Inset {
+    ComPtr<ID3D11Texture2D> pixels;
+    ID3D11Device* device=nullptr;  // identity only
+    void* chain=nullptr;
+    int rect[4]{};
+    DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
+    bool msaa=false,pending=false;
+};
+Inset inset;
+scopepip::LensCompositor insetPass;
+bool insetError=false;
+
+void KeepInset(void* chainPtr,ID3D11DeviceContext* ctx,const float* share) noexcept {
+    inset.pending=false;
+    if(!chainPtr || !ctx || closing.load(std::memory_order_acquire))return;
+    ComPtr<ID3D11Texture2D> back;
+    auto* const chain=static_cast<IDXGISwapChain*>(chainPtr);
+    if(FAILED(chain->GetBuffer(0,IID_PPV_ARGS(&back))) || !back)return;
+    D3D11_TEXTURE2D_DESC desc{};
+    back->GetDesc(&desc);
+    int rect[4];
+    if(!Region(desc,{share[0],share[1],share[2],share[3]},rect))return;
+    ComPtr<ID3D11Device> device;
+    back->GetDevice(&device);
+    const bool msaa=desc.SampleDesc.Count>1;
+    if(msaa) {
+        if(!Resolve(device.Get(),ctx,back.Get(),desc))return;
+        inset.pixels.Reset();
+    } else {
+        if(!inset.pixels || inset.device!=device.Get() || inset.format!=desc.Format ||
+           inset.rect[2]!=rect[2] || inset.rect[3]!=rect[3]) {
+            inset.pixels.Reset();
+            D3D11_TEXTURE2D_DESC d{};
+            d.Width=static_cast<UINT>(rect[2]);d.Height=static_cast<UINT>(rect[3]);
+            d.Format=desc.Format;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;
+            if(FAILED(device->CreateTexture2D(&d,nullptr,&inset.pixels)))return;
+        }
+        const D3D11_BOX box{static_cast<UINT>(rect[0]),static_cast<UINT>(rect[1]),0,static_cast<UINT>(rect[0]+rect[2]),
+                            static_cast<UINT>(rect[1]+rect[3]),1};
+        ctx->CopySubresourceRegion(inset.pixels.Get(),0,0,0,0,back.Get(),0,&box);
+    }
+    std::memcpy(inset.rect,rect,sizeof(rect));
+    inset.device=device.Get();inset.chain=chainPtr;inset.format=desc.Format;inset.msaa=msaa;inset.pending=true;
+}
+
+void RestoreInset(ID3D11DeviceContext* ctx,ID3D11Texture2D* back,const D3D11_TEXTURE2D_DESC& desc) noexcept {
+    const int* r=inset.rect;
+    if(desc.Format!=inset.format || inset.msaa!=(desc.SampleDesc.Count>1) ||
+       r[0]+r[2]>static_cast<int>(desc.Width) || r[1]+r[3]>static_cast<int>(desc.Height))return;
+    if(inset.msaa) {
+        if(!insetPass.RestoreInset(ctx,back,resolved.Get(),r) && !insetError) {
+            insetError=true;
+            Log("CAMERA the MSAA inset cannot be restored above the HUD");
+        }
+    } else ctx->CopySubresourceRegion(back,0,static_cast<UINT>(r[0]),static_cast<UINT>(r[1]),0,inset.pixels.Get(),0,nullptr);
+}
+
 void OnPresent(void* chainPtr) noexcept {
     ++presents;
     if(closing.load(std::memory_order_acquire))return;   // the game is shutting down: the worker is finishing the file
@@ -428,7 +494,16 @@ void OnPresent(void* chainPtr) noexcept {
     r=request;request=Request{};
     ReleaseSRWLockExclusive(&reqLock);
     const bool busy=r.photo || r.start || rec.active || [](){for(const Slot& s:ring)if(s.pending)return true;return false;}();
-    if(!busy && !r.stop)return;
+    // Consume only the inset issued for this Present. Never paint over a pause menu, a split screen,
+    // a closed inset or the first frame on a replacement swap chain.
+    const bool restore=inset.pending && chainPtr==inset.chain && scopelens::PipShown() && !GamePaused();
+    inset.pending=false;
+    if(!restore && inset.chain) {
+        inset=Inset{};
+        insetPass.DiscardInset();
+        if(!busy)resolved.Reset();
+    }
+    if(!busy && !r.stop && !restore)return;
     auto* const chain=static_cast<IDXGISwapChain*>(chainPtr);
     ID3D11Texture2D* back=nullptr;
     ID3D11Device* device=nullptr;
@@ -444,6 +519,8 @@ void OnPresent(void* chainPtr) noexcept {
     device->GetImmediateContext(&ctx);
     D3D11_TEXTURE2D_DESC desc{};
     back->GetDesc(&desc);
+    if(restore && inset.device==device)RestoreInset(ctx,back,desc);
+    if(!busy && !r.stop){ctx->Release();device->Release();back->Release();return;}
     ID3D11Texture2D* source=back;   // what is read: the back buffer, or its resolve when it is multisampled
     if(desc.SampleDesc.Count>1) {
         source=Resolve(device,ctx,back,desc);
@@ -523,6 +600,7 @@ void Shutdown() noexcept {
 bool Install() noexcept {
     if(installed.load(std::memory_order_acquire))return true;
     if(!SwapFlipBeforePresent(&OnPresent)){Log("CAMERA the Present cannot be hooked: no photo / recording");return false;}
+    scopelens::SetPipBeforeHud(&KeepInset);
     installed.store(true,std::memory_order_release);
     edf41c::AtGameShutdown(&Shutdown);
     return true;

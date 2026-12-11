@@ -51,9 +51,28 @@ void CellIndex() {
     Check(s->FindCell(-90,collidingZ,0.0f)==3 && s->FindCell(10,-20,0.0f)==1,"hash collisions keep both coordinates");
     s->length=1;
     s->path[0]={2,9,3};
-    BeginAhead(*s,{13,9,12},{});
+    BeginAhead(*s,{13,9,12},{},{1,2,3});
     Check(s->FindCell(10,-20,0.0f)==-1 && s->FindCell(0,0,9.0f)==0 && s->count==1,
           "the next leg starts a fresh index at the end of the path");
+    Check(s->areas.used==1 && s->areas.boxes[0].x0<1 && s->areas.boxes[0].z1>3,
+          "the next search still watches the retained leg and both sides of the body");
+    RouteAreas areas;
+    for(int i=0;i<300;++i) {
+        const float d=static_cast<float>(i)*3.0f;
+        areas.Include({d,0,d},{d+3,0,d+3},1.0f);
+    }
+    bool covered=true,offRoute=false;
+    for(int i=0;i<300;++i) {
+        const float d=static_cast<float>(i)*3.0f;
+        bool found=false;
+        for(int j=0;j<areas.used;++j) {
+            const auto& box=areas.boxes[j];
+            if(box.x0<=d-1 && box.z0<=d-1 && box.x1>=d+4 && box.z1>=d+4)found=true;
+            if(box.x0<=0 && box.z1>=900)offRoute=true;
+        }
+        covered&=found;
+    }
+    Check(covered && !offRoute,"bounded boxes keep every swept edge without watching the entire diagonal rectangle");
 }
 void Routing() {
     auto s=std::make_unique<State>();World w;Point from{},to{12,0,0},next{};std::uint64_t ms=1;

@@ -3,6 +3,7 @@
 #include "config.h"
 #include "hudtext.h"
 #include "plugin_log.h"
+#include "outfit41.h"
 #include "preset_share.h"
 #include "preset_share_room.h"
 #include "scene.h"
@@ -92,7 +93,7 @@ playerslots::RowInfo Lookup(const std::string& name) {
 
 // The preset's player written into GameStatus through weapon_equip (the one writer of GS+0x6E98 / +0x6E90), then the 3D
 // view told of the class's slots 0..3 (room_preview, the one msg 4 sender); false when there is nothing to write into.
-bool WritePlayer(const preset::Player& p) {
+bool WritePlayer(const preset::Player& p,int who) {
     if(p.cls<0)return true;   // the preset does not hold the player's loadout
     if(wequip::RowCount()<0)return false;   // not ready or no weapon table yet
     const int classes=(std::min)(wequip::ClassCount(),playerslots::kClasses);   // 4: the plugin's classes not in the game
@@ -109,14 +110,19 @@ bool WritePlayer(const preset::Player& p) {
     std::array<int,wlist::kSlotsMost> shown{};
     shown.fill(-1);
     for(int c=0;c<classes;++c){   // a class the game lacks keeps its cells (the preset's names stay in the book)
-        const wlist::ClassPlan r=wequip::SetClassSlots(0,c,want[static_cast<std::size_t>(c)]);
+        const wlist::ClassPlan r=wequip::SetClassSlots(who,c,want[static_cast<std::size_t>(c)]);
         written+=r.changed;
         for(std::size_t s=0;s<r.verdict.size();++s)
             if(want[static_cast<std::size_t>(c)][s]>=0 && r.verdict[s]!=wlist::Verdict::ok && r.verdict[s]!=wlist::Verdict::same)
                 ++refused;
         if(c==plan.cls)shown=r.slots;
     }
-    if(plan.cls>=0 && !wequip::SetClass(0,plan.cls))return false;
+    if(plan.cls>=0) {
+        if(!wequip::SetClass(who,plan.cls))return false;
+        Outfit41Changed(who);
+        roompreview::SelectPlayer(who);
+        roompreview::RefreshPlayer();
+    }
     for(int s=0;s<(std::min)(4,playerslots::SlotsOf(plan.cls));++s)
         if(shown[static_cast<std::size_t>(s)]>=0)roompreview::ShowPlayerWeapon(plan.cls,s,shown[static_cast<std::size_t>(s)]);
     Log("ARMORY the player's loadout switched: class %d, %d slots written (%d not in the weapon table, %d not owned, "
@@ -153,7 +159,7 @@ bool WriteSupport(const std::vector<preset::Entry>& edits,int index,wchar_t* why
 // ones: the ini written back to what it was, the book back to its old Current=. The variant generator starts only once
 // all three hold the new state. A preset switch (`current` the preset) and an undo (armory_edit.h) both come here.
 bool WriteState(const std::vector<preset::Entry>& support,const preset::Player& to,int current,const char* what,
-                wchar_t* why,std::size_t cap) {
+                wchar_t* why,std::size_t cap,int who) {
     std::vector<preset::Entry> now;
     if(!ReadSupport(&now,why,cap))return false;
     const std::vector<preset::Entry> edits=preset::SwitchEdits(now,support);
@@ -162,30 +168,31 @@ bool WriteState(const std::vector<preset::Entry>& support,const preset::Player& 
         if(!preset::ParseSupportKey(e.key,&key)){Say(why,cap,L"a support key the preset holds is malformed");return false;}
     }
     preset::Player was;
-    if(to.cls>=0 && !ReadPlayer(&was)) {
+    if(to.cls>=0 && !ReadPlayer(&was,who)) {
         Say(why,cap,L"the player's loadout cannot be read or written yet (no weapon table): nothing switched");
         return false;
     }
-    const int wasCurrent=book.current;
+    int& selected=book.Current(who);
+    const int wasCurrent=selected;
     if(current!=wasCurrent) {
-        book.current=current;
-        if(!Save(why,cap)){book.current=wasCurrent;return false;}
+        selected=current;
+        if(!Save(why,cap)){selected=wasCurrent;return false;}
     }
     const auto undoBook=[&]() {
-        if(book.current==wasCurrent)return;
-        book.current=wasCurrent;
+        if(selected==wasCurrent)return;
+        selected=wasCurrent;
         wchar_t again[160]{};
         if(!Save(again,std::size(again)))
             Log("ARMORY the book could not be put back to preset %d either: %ls (it names preset %d)",wasCurrent+1,again,current+1);
     };
     if(!WriteSupport(edits,current,why,cap)){undoBook();return false;}
-    if(!WritePlayer(to)) {
+    if(!WritePlayer(to,who)) {
         Say(why,cap,L"the player's loadout could not be written: the switch was undone");
         std::vector<preset::Entry> after;
         wchar_t back[160]{};
         if(!ReadSupport(&after,back,std::size(back)) || !WriteSupport(preset::SwitchEdits(after,now),current,back,std::size(back)))
             Log("ARMORY %s: the support keys could not be put back: %ls",what,back);
-        if(to.cls>=0 && !WritePlayer(was))Log("ARMORY %s: the player's old loadout could not be put back",what);
+        if(to.cls>=0 && !WritePlayer(was,who))Log("ARMORY %s: the player's old loadout could not be put back",what);
         undoBook();
         return false;
     }
@@ -197,10 +204,10 @@ bool WriteState(const std::vector<preset::Entry>& support,const preset::Player& 
     return true;
 }
 
-bool SwitchTo(int index,wchar_t* why,std::size_t cap) {
+bool SwitchTo(int index,wchar_t* why,std::size_t cap,int who) {
     if(index<0 || index>=static_cast<int>(book.presets.size())){Say(why,cap,L"no such preset");return false;}
     const preset::Preset& to=book.presets[static_cast<std::size_t>(index)];
-    return WriteState(to.support,to.player,index,"the preset switch",why,cap);
+    return WriteState(to.support,to.player,index,"the preset switch",why,cap,who);
 }
 
 // The preset's player as the game can apply it (the names WritePlayer would skip left out): what Holds compares.
@@ -272,18 +279,18 @@ bool Share(int index,wchar_t* why,std::size_t cap) {
 
 }  // namespace
 
-bool ReadPlayer(preset::Player* out) noexcept {
+bool ReadPlayer(preset::Player* out,int who) noexcept {
     try {
         *out=preset::Player{};
         if(wequip::RowCount()<0)return false;   // weapon_equip refused or no weapon table yet
-        const int cls=wequip::CurrentClass(0);
+        const int cls=wequip::CurrentClass(who);
         if(cls<0)return false;
         out->cls=cls;
         // the classes the game has now; the others (the plugin's 4 / 5 when soldier_classes is off) stored empty
         const int classes=(std::min)(wequip::ClassCount(),playerslots::kClasses);
         for(int c=0;c<classes;++c) {
             std::array<int,wlist::kSlotsMost> rows{};
-            if(!wequip::ReadEquipped(0,c,&rows))return false;
+            if(!wequip::ReadEquipped(who,c,&rows))return false;
             for(int s=0;s<playerslots::SlotsOf(c);++s) {
                 const int id=rows[static_cast<std::size_t>(s)];
                 wequip::RowFacts f;
@@ -297,29 +304,29 @@ bool ReadPlayer(preset::Player* out) noexcept {
     } catch(...) { return false; }
 }
 
-bool Capture(armory::edit::Snapshot* out,wchar_t* why,std::size_t cap) noexcept {
+bool Capture(armory::edit::Snapshot* out,wchar_t* why,std::size_t cap,int who) noexcept {
     try {
         armory::edit::Snapshot s;
         if(!ReadSupport(&s.support,why,cap))return false;
-        if(!ReadPlayer(&s.player))s.player=preset::Player{};
-        s.current=book.current;
+        if(!ReadPlayer(&s.player,who))s.player=preset::Player{};
+        s.current=book.Current(who);
         *out=std::move(s);
         return true;
     } catch(...) { Say(why,cap,L"out of memory");return false; }
 }
 
-bool Restore(const armory::edit::Snapshot& to,wchar_t* why,std::size_t cap) noexcept {
+bool Restore(const armory::edit::Snapshot& to,wchar_t* why,std::size_t cap,int who) noexcept {
     if(!readable){Say(why,cap,L"EDF6VehicleCrew.presets.ini did not read: presets off");return false;}
     try {
         const int current=to.current<static_cast<int>(book.presets.size()) ? to.current : -1;
-        return WriteState(to.support,to.player,current,"the undo",why,cap);
+        return WriteState(to.support,to.player,current,"the undo",why,cap,who);
     } catch(...) { Say(why,cap,L"out of memory");return false; }
 }
 
 bool Modified(const armory::edit::Snapshot& now) noexcept {
-    if(book.current<0 || book.current>=static_cast<int>(book.presets.size()))return false;
+    if(now.current<0 || now.current>=static_cast<int>(book.presets.size()))return false;
     try {
-        preset::Preset p=book.presets[static_cast<std::size_t>(book.current)];
+        preset::Preset p=book.presets[static_cast<std::size_t>(now.current)];
         p.player=Applicable(p.player);
         return !armory::edit::Holds(p,now);
     } catch(...) { return false; }
@@ -347,11 +354,12 @@ bool Load(wchar_t* why,std::size_t cap) noexcept {
     } catch(...) { Say(why,cap,L"out of memory");return false; }
 }
 
-void Fill(armory::Presets* out) noexcept {
+void Fill(armory::Presets* out,int who) noexcept {
     *out=armory::Presets{};
     const int n=static_cast<int>(book.presets.size());
     out->count=n<armory::kPresetMost ? n : armory::kPresetMost;
-    out->current=book.current<out->count ? book.current : -1;
+    const int selected=book.Current(who);
+    out->current=selected<out->count ? selected : -1;
     for(int i=0;i<out->count;++i) {
         try {
             const std::wstring w=Wide(book.presets[static_cast<std::size_t>(i)].name);
@@ -387,7 +395,7 @@ bool ForgetMission(const wchar_t* key,wchar_t* why,std::size_t cap) noexcept {
     } catch(...) { Say(why,cap,L"out of memory");return false; }
 }
 
-bool Apply(const armory::Effects& fx,wchar_t* why,std::size_t cap) noexcept {
+bool Apply(const armory::Effects& fx,wchar_t* why,std::size_t cap,int who) noexcept {
     if(fx.op==armory::Op::none)return true;
     if(!readable){Say(why,cap,L"EDF6VehicleCrew.presets.ini did not read: presets off");return false;}
     try {
@@ -395,7 +403,7 @@ bool Apply(const armory::Effects& fx,wchar_t* why,std::size_t cap) noexcept {
         bool ok=false;
         const std::string name=Utf8(fx.name);
         switch(fx.op) {
-        case armory::Op::switchTo: return SwitchTo(fx.index,why,cap);
+        case armory::Op::switchTo: return SwitchTo(fx.index,why,cap,who);
         case armory::Op::share: return Share(fx.index,why,cap);
         case armory::Op::import: {
             std::string text;
@@ -414,11 +422,11 @@ bool Apply(const armory::Effects& fx,wchar_t* why,std::size_t cap) noexcept {
             // The player's loadout unreadable (no weapon table yet, weapon_equip refused): refused, never stored as "no
             // player" (that would wipe the weapons a stored preset held).
             preset::Player now;
-            if(!ReadPlayer(&now)){Say(why,cap,L"the player's loadout could not be read (no weapon table): not stored");return false;}
+            if(!ReadPlayer(&now,who)){Say(why,cap,L"the player's loadout could not be read (no weapon table): not stored");return false;}
             if(fx.op==armory::Op::store)ok=preset::StorePreset(book,fx.index,std::move(support),now);
             else {
                 const int at=preset::AddPreset(book,name,std::move(support),now);
-                if(at>=0)book.current=at;   // it holds what is in force now
+                if(at>=0)book.Current(who)=at;   // it holds what is in force now
                 ok=at>=0;
             }
             break;

@@ -7,7 +7,7 @@
 namespace crew {
 void ResetShields() noexcept;     // shield.cpp
 bool InstallShields() noexcept;                    // shield.cpp: the Shield Bearer's shield lets slow things through
-// shield.cpp: whether a round (its candidate collector) passes a shield layer's body (slow: true, so it is left out)
+// True skips a layer in the native collector. EDF4.1 packs never skip it, other packs skip slow rounds.
 bool ShieldLetsThrough(void* collector,std::uint32_t body) noexcept;
 // shield.cpp: a fast vehicle's velocity (m/s) kept from crossing a hostile shield's face; the speed it lost
 float ShieldBlock(const unsigned char* vehicle,float* vel) noexcept;

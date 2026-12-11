@@ -37,7 +37,7 @@
 
 namespace terraindig::net {
 constexpr std::uint32_t kMagic=0x47494454;   // 'TDIG'
-constexpr std::uint32_t kVersion=5;   // 5: voxel columns, including damage to the next layer
+constexpr std::uint32_t kVersion=6;   // 6: pin exposed edges and paved columns when replaying a dig
 constexpr std::size_t kMaxPayload=1024;      // plugin_net::kMaxPayload (EDF6COOP_EXTENSION_MAX_PAYLOAD)
 enum class Kind : std::uint32_t { event=1, hashes=2, snapshot=3, request=4, hello=5 };
 constexpr std::size_t kHead=24;              // magic, version, u64 data, u32 run, u32 kind

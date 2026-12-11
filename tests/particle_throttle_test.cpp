@@ -74,6 +74,24 @@ void TestFinishedParticleNeverSkipped() {
     }
 }
 
+void TestCutsceneBudget() {
+    Controller c;
+    const Settings cfg{true,3,5};
+    int scene=0,mission=0;
+    for(unsigned step=1;step<=500;++step) {
+        for(unsigned i=0;i<3;++i) {
+            const Decision d=c.OnUpdate(step,0x300000ull+0x430ull*i,true,4,cfg,&scene);
+            Check(!d.skipUpdate && !d.stopEmitting,"cutscene without input uses a new budget each scene step");
+        }
+    }
+    for(unsigned i=0;i<20;++i)c.OnUpdate(500,0x300000ull+0x430ull*i,true,4,cfg,&scene);
+    Decision d=c.OnUpdate(500,0x300000ull,true,4,cfg,&mission);
+    Check(d.stride==1 && !d.stopEmitting && c.SeenThisStep()==1,"scene change at the same count clears pressure");
+    for(unsigned i=0;i<20;++i)c.OnUpdate(500,0x300000ull+0x430ull*i,true,4,cfg,&mission);
+    d=c.OnUpdate(0,0x300000ull,true,4,cfg,&mission);
+    Check(d.stride==1 && !d.stopEmitting && c.SeenThisStep()==1,"reused scene starts with a fresh budget");
+}
+
 void TestDisabledPassesThrough() {
     Controller c;
     const Settings cfg{false,10,20};
@@ -89,6 +107,7 @@ int main() {
     TestBelowSoftCap();
     TestHighLoadDecimationAndHardCap();
     TestFinishedParticleNeverSkipped();
+    TestCutsceneBudget();
     TestDisabledPassesThrough();
     if(failures){std::printf("FAILED: %d\n",failures);return 1;}
     std::printf("OK: particle_throttle_test\n");

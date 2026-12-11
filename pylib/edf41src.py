@@ -100,6 +100,9 @@ class Pack:
 
     def __init__(self, root: str) -> None:
         self.root = root
+        # Memory only, never trusted across installer runs. A preflight and the converters
+        # asking about the same unchanged source should not hash the 800 MB voice banks twice.
+        self._verified: dict[str, tuple[int, ...]] = {}
         try:
             with open(os.path.join(root, MANIFEST), encoding='utf-8') as f:
                 doc = json.load(f)
@@ -131,11 +134,23 @@ class Pack:
         why = self.problem(rel)
         if why:
             return why
-        h = hashlib.sha256()
+        name = key(rel)
         with open(self.path(rel), 'rb') as f:
+            def stamp() -> tuple[int, ...]:
+                s = os.fstat(f.fileno())
+                return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+            before = stamp()
+            if self._verified.get(name) == before:
+                return None
+            h = hashlib.sha256()
             for block in iter(lambda: f.read(1 << 22), b''):
                 h.update(block)
-        return None if h.hexdigest() == self.files[key(rel)]['sha256'] else f'素材包里的 {rel} 内容和清单不符（被改过）'
+            if stamp() != before or h.hexdigest() != self.files[name]['sha256']:
+                self._verified.pop(name, None)
+                return f'素材包里的 {rel} 内容和清单不符（被改过）'
+            self._verified[name] = before
+        return None
 
     def read(self, rel: str) -> bytes:
         """The file's bytes as the manifest records them: KeyError when it does not list it, ValueError otherwise."""

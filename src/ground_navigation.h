@@ -56,6 +56,38 @@ constexpr int kNodes=1536,kRouteNodes=4096,kPath=512;
 // A support route's greed (Profile::greed): it must find a way in, not the shortest; with it a route of RouteState gets
 // round a wall 400 m long across its middle, where the shortest-route search runs out of nodes (ground_navigation_test).
 constexpr float kRouteGreed=2.0f;
+// Keep a bounded description of the collision queries behind this search, including
+// closed edges. A demolished wall can reopen a failed search as well as a detour.
+// Consecutive boxes keep a diagonal route from depending on its entire enclosing
+// rectangle. Coalesce on overflow; no edge is dropped, even for a 900 m route.
+struct RouteAreas {
+    struct Box {
+        float x0,z0,x1,z1;
+        Box With(Box b) const noexcept {
+            return {(std::min)(x0,b.x0),(std::min)(z0,b.z0),(std::max)(x1,b.x1),(std::max)(z1,b.z1)};
+        }
+    };
+    static constexpr int kBoxes=8;
+    Box boxes[kBoxes]{};
+    int used{};
+    float span=24.0f;
+    std::uint64_t seen{};
+    void Clear() noexcept {used=0;span=24.0f;}
+    void Include(Point a,Point b,float radius) noexcept {
+        const Box edge{(std::min)(a.x,b.x)-radius,(std::min)(a.z,b.z)-radius,
+                       (std::max)(a.x,b.x)+radius,(std::max)(a.z,b.z)+radius};
+        if(used) {
+            const Box both=boxes[used-1].With(edge);
+            if(both.x1-both.x0<=span && both.z1-both.z0<=span){boxes[used-1]=both;return;}
+        }
+        if(used==kBoxes) {
+            used=kBoxes/2;
+            for(int i=0;i<used;++i)boxes[i]=boxes[2*i].With(boxes[2*i+1]);
+            span*=2.0f;
+        }
+        boxes[used++]=edge;
+    }
+};
 // A bucket stores one-based node indices; the link fits in Node's trailing padding.
 struct Node { Point at;float g{},f{};int x{},z{},parent=-1;bool closed{};std::uint16_t nextInBucket{}; };
 static_assert(sizeof(Node)==36);
@@ -154,11 +186,13 @@ struct BasicState {
     bool searchingAhead{},aheadFailed{};
     // The goal and stop of the last Navigate call (Coast walks on only for the same ones).
     Point target{};float stop{};
+    RouteAreas areas{};
 };
 using State=BasicState<kNodes>;
 using RouteState=BasicState<kRouteNodes>;
 template<class State>
 inline void Begin(State& s,Point from,Point goal,Profile p,std::uint64_t ms) noexcept {
+    s.areas.Clear();
     s.active=-1;s.direction=0;s.length=s.cursor=0;s.partial=false;
     s.origin=from;s.goal=goal;s.profile=p;s.failed=false;s.initialized=true;
     s.progress=from;s.progressAt=ms;s.lastAt=ms;s.checked=false;
@@ -170,8 +204,11 @@ inline void Begin(State& s,Point from,Point goal,Profile p,std::uint64_t ms) noe
 // Profile::ahead: a search to `goal` from the end of the path being walked, the path kept (its end now a corner). The
 // actor's progress clock is the walk's, untouched; the leg it walks meanwhile is one walked (Partial's legStale).
 template<class State>
-inline void BeginAhead(State& s,Point goal,Profile p) noexcept {
+inline void BeginAhead(State& s,Point goal,Profile p,Point actor) noexcept {
     const Point from=s.path[s.length-1];
+    // The search behind us can be forgotten, but not the path still being walked.
+    s.areas.Clear();
+    for(int i=s.cursor;i<s.length;++i){s.areas.Include(actor,s.path[i],p.radius);actor=s.path[i];}
     s.active=-1;s.direction=0;s.partial=true;
     s.origin=from;s.goal=goal;s.profile=p;s.failed=false;
     s.searchingAhead=true;s.aheadFailed=false;s.legWalked=true;
@@ -386,7 +423,7 @@ Result Navigate(State& s,Point from,Point goal,float stop,std::uint64_t ms,Point
     // path it walks still ends nearer the new goal than it stands, it walks on and the route on is searched from there.
     if(other || (moved && !(p.ahead && p.horizon>0.0f && !s.failed && s.cursor<s.length &&
                             Horizontal(s.path[s.length-1],goal)<Horizontal(from,goal))))Begin(s,from,goal,p,ms);
-    else if(moved)BeginAhead(s,goal,p);
+    else if(moved)BeginAhead(s,goal,p,from);
     s.lastAt=ms;
     if(s.failed) {if(ms<s.retryAt)return Result::blocked;Begin(s,from,goal,p,ms);}
     if(Horizontal(from,s.progress)>0.3f) {s.progress=from;s.progressAt=ms;}
@@ -416,7 +453,7 @@ Result Navigate(State& s,Point from,Point goal,float stop,std::uint64_t ms,Point
                 else {s.checked=true;s.checkedAt=ms;}
             }
             if(s.length) {
-                if(WantsAhead(s,from,goal,stop))BeginAhead(s,goal,p);
+                if(WantsAhead(s,from,goal,stop))BeginAhead(s,goal,p,from);
                 if(s.searchingAhead)Search(s,from,ms,edge,p,budget);
                 next=s.path[s.cursor];return Result::moving;
             }

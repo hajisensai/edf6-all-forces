@@ -173,6 +173,34 @@ bool Said(const View& v,const wchar_t* s) {
     return false;
 }
 
+void LocalPlayer() {
+    Rig r;
+    r.hub.flatShell=true;
+    nv::Open(r.h,Input{},r.hub,nv::kWeapons);
+    Check(!r.Tap(kNextPlayer).nextPlayer,"no player switch at solo HQ");
+    r.hub.localPlayer=0;
+    Input in;
+    in.held[kNextPlayer]=true;
+    Check(r.Frame(in).nextPlayer && !r.Frame(in).nextPlayer,"one local player switch per press");
+    r.Frame(Input{});
+    const auto button=nv::geo::kShellOffer;
+    Check(r.Click(button.x0+3,button.y0+3).nextPlayer,"the split HQ player button switches the target");
+    r.weapons().failCommit=true;
+    Check(!r.Tap(kNextPlayer).nextPlayer,"a refused drawer commit keeps the old player");
+    r.weapons().failCommit=false;
+    r.weapons().typing=true;
+    Check(!r.Tap(kNextPlayer).nextPlayer,"a search keeps its player");
+    r.weapons().typing=false;
+    r.hub.localPlayer=1;
+    static View view;
+    nv::Build(r.h,r.hub,r.ps,r.w,r.hw,nullptr,&view);
+    Check(Said(view,L"2P  F1 / BACK"),"the active player and controls are visible");
+    r.hub.pvp=true;
+    r.ps.roomOffer=true;
+    Check(!r.Tap(kNextPlayer).nextPlayer,"no player switch in an online room");
+    Check(r.Click(button.x0+3,button.y0+3).fx.op==Op::takeRoom,"room offers keep the same click target");
+}
+
 void Opening() {
     Rig r;
     Check(r.h.screen.open && r.h.drawer<0,"opens on the hub");
@@ -758,6 +786,7 @@ void RandomWalk() {
 }  // namespace
 
 int main() {
+    LocalPlayer();
     Opening();
     Moving();
     Classes();

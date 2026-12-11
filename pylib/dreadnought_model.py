@@ -333,7 +333,10 @@ def build_model(game, folder: str, model: str,  # noqa: ANN001 - rootcpk.Game
     if model in NOZZLED:   # a fighter's exhausts as bones of its own (jet_models.NOZZLE_EXITS: the plugin's flames)
         import jet_models
         md = jet_models.with_nozzles(md, jet_models.exit_nozzles(md, archive_name(model)))
-    info = {'triangles': tris, 'meshes': len(meshes), 'materials': len(md.materials), 'bones': len(skel),
+    if model != SHIP:   # The ship has its own bridge and turret camera markers.
+        import cockpits
+        md = cockpits.airframe_eyes(md, HULL)
+    info = {'triangles': tris, 'meshes': len(meshes), 'materials': len(md.materials), 'bones': len(md.bones),
             'size': [round(float(x), 1) for x in np.ptp(np.vstack([q for q, _ in posed]), axis=0)]}
     if model == SHIP:
         info['hangars'] = hangars_text(hangars)

@@ -19,6 +19,7 @@
 #include "edf_layout.h"
 #include "edf/patch.h"
 #include "memory.h"
+#include "objref.h"
 #include "config.h"
 #include "netprobe.h"
 #include "plugin_log.h"
@@ -185,6 +186,7 @@ struct Collapse {
 };
 struct Pending {
     unsigned record=0;
+    WeakRef owner;
     buildingdata::Fragment fragment;
     ULONGLONG dueMs=0,sinceMs=0;
     Vec3 velocity{};
@@ -323,6 +325,7 @@ struct Event {
         crashMatrix=matrix;
         reinterpret_cast<Release>(image+kRelease)(object,&hit,native[id],false,false);
         crashMatrix=outer;
+        BuildingCollisionRemoved(Record(),model->parts[id],matrix ? matrix : reinterpret_cast<const float*>(object+0x60));
         Publish(static_cast<unsigned>(id),hit);
         return true;
     }
@@ -375,7 +378,7 @@ struct Event {
         const float height=(std::max)(0.f,fragment.centre[1]);
         const ULONGLONG crack=impact ? ULONGLONG{150} : (std::min)(ULONGLONG{400},150+seed%151+static_cast<ULONGLONG>((std::min)(100.f,height*4.f)));
         for(std::size_t b=0;b<bands.size();++b) {
-            Pending p;p.record=Record();p.fragment=std::move(bands[b]);p.velocity=velocity;
+            Pending p;p.record=Record();p.owner=ObjRef::Of(object);p.fragment=std::move(bands[b]);p.velocity=velocity;
             p.dueMs=now+crack+(b ? (std::min)(ULONGLONG{600},ULONGLONG{150}*b) : 0);p.sinceMs=p.dueMs;
             for(auto k:p.fragment.parts)state.reserved[k]=1;
             Fx(0,p.fragment,0);
@@ -482,12 +485,35 @@ void __fastcall AddWreckPiece(Byte* context,void* transform,Byte* descriptor,voi
     using Add=void(__fastcall*)(Byte*,void*,Byte*,void*);
     reinterpret_cast<Add>(image+0x1422c0)(context,transform,descriptor,colour);
 }
+// The foundation has no descriptor of its own. Include the placed footprint even when the native
+// removes everything in a single operation (including a guest replaying a foundation change).
+void RemovedFoundation(Byte* object) {
+    const auto map=currentMap ? currentMap() : nullptr;
+    if(!map)return;
+    const auto* preload=At<Byte*>(object,0x190);
+    if(!Readable(preload,0x40))return;
+    const auto record=At<unsigned>(preload,0x3c);
+    const auto* model=map->buildings.Find(record);
+    if(!model)return;
+    buildingdata::Part bounds{};
+    bool any=false;
+    for(std::size_t i=0;i<model->parts.size();++i)if(!model->VisualOnly(i)) {
+        const auto& part=model->parts[i];
+        for(int k=0;k<3;++k) {
+            bounds.lo[k]=any ? (std::min)(bounds.lo[k],part.lo[k]) : part.lo[k];
+            bounds.hi[k]=any ? (std::max)(bounds.hi[k],part.hi[k]) : part.hi[k];
+        }
+        any=true;
+    }
+    if(any)BuildingCollisionRemoved(record,bounds,reinterpret_cast<const float*>(object+0x60));
+}
 void RootOnly(Byte* object,Byte* gdi) {
     Byte* preload=At<Byte*>(object,0x190);
     Byte* root=At<Byte*>(preload,0x300);
     if(!root || !reinterpret_cast<bool(__fastcall*)(Byte*)>(image+0x17e7a0)(root))return;
     Hit hit{};
     reinterpret_cast<FindHit>(image+0x197a20)(&hit,gdi,root);
+    RemovedFoundation(object);
     Byte* outer=finishing;finishing=object;
     reinterpret_cast<Release>(image+kRelease)(object,&hit,root,true,true);
     finishing=outer;
@@ -610,7 +636,11 @@ bool __fastcall RootDecision(Byte* object,Byte* gdi) {
     const bool standing=buildingmotion::BuildingKept(e.Standing(),BuildingShatterPending(object));
     e.KeepDurability();
     e.partial=true;  // The original slot 14's all-mesh job has already been resolved above.
-    if(!standing){RootOnly(object,gdi);e.Publish(buildingnet::kFoundation,hit);}
+    if(!standing) {
+        // 0x1267A0 sets +0x188 before DamageHook returns, so FinishEvent cannot start these falls later.
+        UpdateBuildingVisualParts(object,*e.model,e.native,e.present);
+        RootOnly(object,gdi);e.Publish(buildingnet::kFoundation,hit);
+    }
     return !standing;
 }
 
@@ -691,16 +721,24 @@ void LoosenDue(unsigned record,std::vector<Pending>& due,std::vector<Pending>& l
     const auto known=collapses.find(record);
     if(known!=collapses.end())for(auto& p:due)for(auto k:p.fragment.parts)
         if(k<known->second.reserved.size())known->second.reserved[k]=0;
-    Strong ref;
-    if(!LockBuilding(record,ref))return;
+    // This local queue already knows the hit object. A stale or not-yet-indexed map slot must not
+    // discard the only release of a cracked storey, nor transfer it to a replacement at the same record.
+    due.erase(std::remove_if(due.begin(),due.end(),[](const Pending& p){
+        return !objref::ExistsHeld(p.owner.Ref());
+    }),due.end());
+    if(due.empty())return;
+    auto* object=due.front().owner.Obj();
+    unsigned id=0;
+    if(!Record(object,id) || id!=record)return;
     buildingnet::Break b;b.flags=1;b.direction={0,-1,0};
     Vec3 pos{};float yaw=0;
-    if(Placement(ref.object,pos,yaw))b.centre=b.contact=pos;
+    if(Placement(object,pos,yaw))b.centre=b.contact=pos;
     ImpactBuffer impact(b);
-    Event e{};e.object=ref.object;e.gdi=impact.gdi;
-    if(!e.Bind(false) || At<Byte>(ref.object,0x188))return;
+    Event e{};e.object=object;e.gdi=impact.gdi;
+    if(!e.Bind(false) || At<Byte>(object,0x188))return;
     auto& state=CollapseOf(record,*e.model);
     for(auto& p:due) {
+        if(!p.owner.Is(object))continue;
         // The native breaks the pieces at the hit's centre: the group's own.
         const Vec3 centre=e.World(p.fragment.centre);
         std::memcpy(impact.gdi+0x30,&centre,12);std::memcpy(impact.contact,&centre,12);
@@ -922,6 +960,7 @@ namespace {
 // The native forced destruction of the whole building (the host passed its root decision, or a guest gives up on it).
 // Slot 15 is the native forced-destruction path used by 0x11E880: it runs the MAP's linked objects and final fanout.
 void DestroyWhole(Byte* object,ImpactBuffer& impact,unsigned flags) {
+    RemovedFoundation(object);
     Put<unsigned short>(impact.gdi,0x60,static_cast<unsigned short>(flags|4));
     Byte* outer=finishing;
     finishing=object;

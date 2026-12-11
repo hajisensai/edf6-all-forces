@@ -253,6 +253,7 @@ struct DrawSnap {
     bool hasCam;                // a camera is bound to this state (the single-view route without native parameters)
     M4 camera;                  // the camera matrix the step left (a draw without its own native view)
     int rideSeat;               // riding: the seat, its instruments' readings (FirstPersonInstrumentReadings)
+    M4 seatInView;bool seatInViewOk;  // rigid cockpit placement relative to this seat's final camera
     bool instrumentsReady;
     instruments::Readings instruments;
     bool panoramic;             // riding a panoramic seat (RideView::panoramic): the vehicle's own bones folded in its draw
@@ -1459,6 +1460,15 @@ bool HandBounds(int hand,const unsigned char* w,M4* out) noexcept {
     return Current().boundsOk[hand];
 }
 
+// A short, upright handheld controller has no fore-end. In particular the Air Raider's handset
+// measures 0.05 x 0.16 x 0.05 m (half extents). Pulling the opposite wrist to its little box
+// put an open palm across its display. Use the model's own axes, independent of camera pitch.
+bool Handheld(const M4& box) noexcept {
+    float half[3];fpview::HalfSizes(box,half);
+    return half[1]>0.0f && half[1]<=0.25f && half[0]<=0.12f && half[2]<=0.12f &&
+           half[1]>=1.5f*std::fmax(half[0],half[2]);
+}
+
 // A bulky or long weapon held further off (measured half sizes right x up x ahead: the Air Raider's limpet gun
 // 0.28 x 0.17 x 0.46 filled half the view at the rifle's grip; the Mag Blaster 0.03 x 0.12 x 0.50 did not), a shield
 // out to the side (fp_view.h FitGrip). The size is the weapon's along its own axes (WeaponBounds), never the Umbra box
@@ -1473,6 +1483,11 @@ void Fit(int hand,bool dual,float* grip) noexcept {
     if(!HandBounds(hand,w,&box))return;
     float half[3];
     fpview::HalfSizes(box,half);
+    if(!dual && !flip && Handheld(box) && !NativeGrip(w)) {
+        // Keep the centre of a short prop above the lower edge even if its mount is at the top.
+        grip[1]=std::fmax(grip[1],-0.28f*grip[2]-box.m[13]);
+        return;
+    }
     fpview::FitGrip(half,dual,flip,hand==kRight ? -1.0f : 1.0f,grip);   // away from the middle, in the camera's x
 }
 
@@ -1518,6 +1533,12 @@ void BuildViews(const unsigned char* h,const unsigned char* cam,const M4* anchor
             const auto weapon=HandWeapon(other,&flip);
             M4 box;
             Current().onOther[hand]=HandBounds(other,weapon,&box);
+            if(Current().onOther[hand] && !flip && !Current().nativeWeapon[other] && Handheld(box) && !Current().reloadLeft) {
+                // Hide the idle limb through the existing per-arm skin mask. A reload or stock
+                // gesture owns both hands and gets them back without any controller-specific pose.
+                Current().shown[hand]=false;
+                Current().onOther[hand]=false;
+            }
             if(Current().onOther[hand])Current().otherBox[hand]=fpview::Mul(fpview::Mul(box,anchor[other]),Current().view[other]);
             Current().axisOk[hand]=true;
             for(int i=0;i<3;++i)Current().axis[hand][i]=Current().axis[other][i];
@@ -1689,7 +1710,8 @@ bool Ride(unsigned char* cam,unsigned char* h) noexcept {
     // the weapon lists, otherwise StillPlayers cannot return even a surviving weapon's batch.
     Gather(h);
     Rebatch(true);
-    if(!Current().riding || Current().ride.vehicle!=ride.vehicle || Current().ride.seat!=ride.seat) {
+    if(!Current().riding || Current().ride.vehicle!=ride.vehicle || Current().ride.seat!=ride.seat ||
+       Current().rideCtrl!=At<const void*>(ride.vehicle,kSelfCtrl)) {
         Current().instrumentsReady=false;
         // A panoramic cockpit boots on the vehicle's first start only: nobody (no NPC, no other machine's player, not
         // this one before) has been aboard it this mission (crew.cpp VehiclePowered).
@@ -1735,6 +1757,11 @@ bool Ride(unsigned char* cam,unsigned char* h) noexcept {
     std::memcpy(cam+kCamMatrix,gunCamera ? gunCam.m : ride.frame,64);
     VehicleLookCamera(h,reinterpret_cast<float*>(cam+kCamMatrix));
     std::memcpy(Current().screens.frame,Current().ride.frame,64);
+    std::memcpy(Current().screens.camera,cam+kCamMatrix,64);
+    Current().screens.panoramic=ride.panoramic;
+    const ULONGLONG now=GameMs(),start=Current().bootAt;
+    Current().screens.boot=start ? (now>start ? static_cast<float>(now-start)*0.001f : 0.0f) : instruments::kBootEnd+1.0f;
+    Current().screens.phase=static_cast<float>(now%2400u)/2400.0f;
     ReturnNear(cam);
     if(Current().smoothSet){Put<float>(h,kLookSmooth,Current().savedSmooth);Current().smoothSet=false;}
     Current().body=h+kBodyModel;Current().weaponCount=0;Current().inHandCount=0;
@@ -1878,14 +1905,20 @@ void Publish() noexcept {
         }
         d.reloadLeft=c.reloadLeft;
         d.hasCam=c.cam!=nullptr;d.camera=c.builtReady ? c.built : fpview::Identity();
+        if(c.riding)std::memcpy(d.camera.m,c.screens.camera,64);
         d.rideSeat=c.ride.seat;d.instrumentsReady=c.instrumentsReady;d.instruments=c.instruments;
         d.panoramic=c.riding && c.ride.panoramic;
-        d.boot=instruments::kBootEnd+1.0f;
-        std::memcpy(d.stick,c.stick,sizeof(d.stick));
-        if(d.panoramic && c.bootAt) {
-            const ULONGLONG now=GameMs();
-            d.boot=now>c.bootAt ? static_cast<float>(now-c.bootAt)*0.001f : 0.0f;
+        d.seatInViewOk=false;
+        if(c.riding && c.screens.physical) {
+            M4 eye,inverse;
+            std::memcpy(eye.m,c.screens.frame,64);
+            if(fpview::InverseAffine(d.camera,&inverse)) {
+                d.seatInView=fpview::Mul(eye,inverse);
+                d.seatInViewOk=fpview::Finite(d.seatInView);
+            }
         }
+        d.boot=d.panoramic ? c.screens.boot : instruments::kBootEnd+1.0f;
+        std::memcpy(d.stick,c.stick,sizeof(d.stick));
         for(int k=0;k<2;++k){d.probeAnchor[k]=c.probeAnchor[k];d.probeAnchored[k]=c.probeAnchored[k];}
         d.nativeArms=c.nativeArms && !c.riding;
     });
@@ -2181,7 +2214,29 @@ void AttitudeProbe(const wchar_t* name,const M4& original,const M4& moved,const 
         name,ready,r.flight,r.value[instruments::pitch],r.value[instruments::roll],turned,drop,sx,sy,len(original.m+8));
 }
 
-void InstrumentPose(unsigned char* inst,float* backup,PoseRestore* captured=nullptr) noexcept {
+// The high-rate renderer blends a vehicle by pose[0], but a cockpit follows an animated child
+// (e.g. Nix's torso). Fit the *drawn* eye back to its camera-relative placement. Use one
+// transform for the bezel, widgets and seat, including the non-panoramic kits mounted directly
+// on a hull bone. This is a reversible local draw edit, never a write to the native simulation.
+void AlignSeat(unsigned char* inst,float* pose,int n,const M4& camera,const DrawSnap& d) noexcept {
+    if(!d.seatInViewOk || !fpview::Finite(camera))return;
+    wchar_t name[24];
+    std::swprintf(name,_countof(name),L"vc_eye_%d",d.rideSeat);
+    const int index=BoneIndex(inst,name);
+    if(index<0 || index>=n)return;
+    M4 eye,inverse;
+    if(!fpview::Orthonormal(MatrixAt(reinterpret_cast<const unsigned char*>(pose+index*16)),&eye) ||
+       !fpview::InverseAffine(eye,&inverse))return;
+    const M4 correction=fpview::Mul(inverse,fpview::Mul(d.seatInView,camera));
+    if(!fpview::Finite(correction))return;
+    for(int i=0;i<n;++i) {
+        float* row=pose+i*16;
+        const M4 adjusted=fpview::Mul(MatrixAt(reinterpret_cast<const unsigned char*>(row)),correction);
+        std::memcpy(row,adjusted.m,64);
+    }
+}
+
+void InstrumentPose(unsigned char* inst,float* backup,PoseRestore* captured=nullptr,const M4* camera=nullptr) noexcept {
     const DrawSnap& d=Snap();
     const auto n=At<std::int32_t>(inst,kInstCount);
     auto pose=At<float*>(inst,kInstPose);
@@ -2189,6 +2244,7 @@ void InstrumentPose(unsigned char* inst,float* backup,PoseRestore* captured=null
     if(!pose || !bones || n<=0 || n>kMostBones)return;
     std::memcpy(backup,pose,static_cast<std::size_t>(n)*64);
     if(captured)*captured=PoseRestore{inst,pose,bones,n,0};
+    if(camera)AlignSeat(inst,pose,n,*camera,d);
     for(int i=0;i<n;++i) {
         const auto name=At<const wchar_t*>(bones+static_cast<std::size_t>(i)*kBoneStride,0);
         // A panoramic seat: the vehicle's own bones (its hull, its shell regions) folded; the kit rides vc_pan_.
@@ -2372,7 +2428,7 @@ __declspec(noinline) void DrawOwnedModel(void* model,void* ctx,int pass,void* vi
         const DrawSnap& d=Snap();
         if(part==Part::instruments || (d.viewOk[kRight] && d.viewOk[kLeft])) {
             const M4 stepT[2]={part==Part::body ? d.view[kRight] : d.view[hand],part==Part::body ? d.view[kLeft] : d.view[hand]};
-            const M4 camera=part==Part::instruments ? M4{} : DrawCamera(view);
+            const M4 camera=DrawCamera(view);
             const fpview::Frustum frustum=DrawFrustum(view,camera);
             // A free hand's weapon box, placed as the draw shows that weapon (its box along its own axes, at the
             // other hand's placement, from this draw's camera).
@@ -2384,7 +2440,7 @@ __declspec(noinline) void DrawOwnedModel(void* model,void* ctx,int pass,void* vi
             }
             n=InstancesOf(static_cast<unsigned char*>(model),insts);
             for(int i=0;i<n;++i) {
-                if(part==Part::instruments){InstrumentPose(insts[i],saved[i],&captured[i]);continue;}
+                if(part==Part::instruments){InstrumentPose(insts[i],saved[i],&captured[i],view ? &camera : nullptr);continue;}
                 M4 t[2];
                 const bool drawn=!d.riding && DrawTransforms(insts[i],part,hand,camera,t);
                 if(!drawn){t[0]=stepT[0];t[1]=stepT[1];}

@@ -30,11 +30,13 @@ void Check(bool ok,const char* what) {
 }  // namespace
 
 int main() {
-    wchar_t dir[MAX_PATH],path[MAX_PATH],oldPath[MAX_PATH+2];
+    wchar_t dir[MAX_PATH],path[MAX_PATH],oldPath[MAX_PATH+2],olderPath[MAX_PATH+2];
     if(!GetTempPathW(MAX_PATH,dir) || !GetTempFileNameW(dir,L"edf",0,path))return 1;
     DeleteFileW(path);
     swprintf_s(oldPath,L"%ls.1",path);
     DeleteFileW(oldPath);
+    swprintf_s(olderPath,L"%ls.2",path);
+    DeleteFileW(olderPath);
 
     Say("before start");   // no path yet: nothing, no writer thread
     Check(GetFileAttributesW(path)==INVALID_FILE_ATTRIBUTES,"no line before Start");
@@ -83,6 +85,9 @@ int main() {
         WIN32_FILE_ATTRIBUTE_DATA now{},old{};
         const bool both=GetFileAttributesExW(path,GetFileExInfoStandard,&now) && GetFileAttributesExW(oldPath,GetFileExInfoStandard,&old);
         Check(both,"rotated to .log.1");
+        WIN32_FILE_ATTRIBUTE_DATA older{};
+        Check(GetFileAttributesExW(olderPath,GetFileExInfoStandard,&older) && !older.nFileSizeHigh &&
+              older.nFileSizeLow && older.nFileSizeLow<=kMax,"retained a second backup within the limit");
         Check(both && !now.nFileSizeHigh && now.nFileSizeLow<=kMax && !old.nFileSizeHigh && old.nFileSizeLow<=kMax,
               "both files within the limit");
         const auto lines=Lines(path);

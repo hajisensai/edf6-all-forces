@@ -320,23 +320,17 @@ def _hull(read: Callable[[str, str], bytes | None], hull_sgo: str) -> tuple[byte
 
 def _turret_mrab(key: str, src_rab: mdb.Rab, src_mdb_file: mdb.RabFile, turret_mdb: mdb.Mdb) -> tuple[bytes, str]:
     out_mdb_name = f'edf6vc_turret_{key.lower()}.mdb'
-    # Keep only texture files referenced by turret_mdb (plus the extracted .mdb), preserving folder order.
+    # The loader binds by the name without '.lod' when it encounters the model. The HD member
+    # alone is skipped then. Keep both members in source order and place the model between them.
     needed_tex = {t.filename.lower() for t in turret_mdb.textures if t.filename}
-    files: list[mdb.RabFile] = []
-    for rf in src_rab.files:
-        low = rf.name.lower()
-        if low.endswith('.mdb') or low.endswith('.cas') or low.endswith('.mab'):
-            continue
-        if low in needed_tex:
-            files.append(rf)
-    files.append(mdb.RabFile(
+    files = [rf for rf in src_rab.files if rf.name.replace('.lod.', '.', 1).lower() in needed_tex]
+    out_rab = mdb.Rab(src_rab.version, list(src_rab.folders), files)
+    mdb.insert_member(out_rab, mdb.RabFile(
         name=out_mdb_name,
         folder=src_mdb_file.folder,
         flag=src_mdb_file.flag,
         stored=mdb.cmpl_compress(mdb.mdb_write(turret_mdb)),
     ))
-    out_rab = deepcopy(src_rab)
-    out_rab.files = files
     return mdb.rab_write(out_rab), out_mdb_name
 
 

@@ -245,6 +245,52 @@ void Stalls() {
     Check(!Stalled(r,up,1000+kStallMs),"climbing a stair in place horizontally (a spiral): progress");
 }
 
+void ChangedCorridors() {
+    const float pos[3]{},goal[3]={6,0,20},steer[3]={1,0,0};
+    const Corner bends[]={{0,0,0,0},{6,0,0,0},{6,0,20,0}};
+    Box area{5,7,3,5};
+    auto hit=[&](float x,float z,float endX,float endZ) noexcept {
+        const float a[3]={x,0,z},b[3]={endX,0,endZ};
+        return Crosses(area,a,b);
+    };
+    Check(ChangedAhead(bends,3,1,pos,steer,goal,Path::reach,false,hit),"destruction after a bend selects the live grid");
+    area={-1,1,3.9f,4.1f};
+    const float sideways[3]={0,0,5},backward[3]={-0.01f,0,1};
+    Check(ChangedAhead(bends,3,1,pos,sideways,goal,Path::reach,false,hit),"sideways avoidance enters a changed cell off the path");
+    Check(!ChangedAhead(bends,3,1,pos,backward,goal,Path::reach,false,hit),"rejected steering leaves the intact leg eligible");
+    float dir[3]={1,0,0};
+    bool jump=true;
+    ApplySlide(pos,sideways,true,dir,&jump,hit);
+    Check(!jump && Close(dir[0],1) && Close(dir[2],0),"unsafe wall slide keeps the validated grid direction and cancels the jump");
+    float alongZ[3]={0,0,1};
+    const float zero[3]={};
+    ApplySlide(pos,zero,true,alongZ,&jump,hit);
+    Check(!jump && Close(alongZ[2],1),"a jump with no turn still checks the existing heading");
+    area={2,4,3,5};
+    ApplySlide(pos,sideways,true,dir,&jump,hit);
+    Check(jump && Close(dir[0],0) && Close(dir[2],1),"intact wall slide retains the original jump");
+    Check(!ChangedAhead(bends,3,1,pos,steer,goal,Path::reach,true,hit),"an intact route past adjacent rubble resumes");
+    Check(ChangedAhead(nullptr,0,0,pos,steer,goal,Path::pending,true,hit),"pending corners do not interrupt the live search");
+    area={5,7,13,14};
+    Check(!ChangedAhead(bends,3,1,pos,steer,goal,Path::reach,false,hit),"a distant change waits until it is nearby");
+    area={3,5,-1,1};
+    Check(ChangedAhead(nullptr,0,0,pos,steer,goal,Path::pending,false,hit),"steering is checked before corners arrive");
+}
+
+void BlockedLegs() {
+    const float here[3]={0,0,0},nearby[3]={0.4f,0,0},past[3]={4,0,0};
+    const Corner wall{8,0,0,0},jitter{8.3f,0,0,0},turn{0,0,7,0};
+    const BlockedLeg stuck{true,{0,0,0},wall};
+    auto leg=stuck;
+    Check(StillBlocked(leg,Path::partial,nearby,&jitter),"a partial path through the same wall stays on the grid");
+    Check(StillBlocked(leg,Path::pending,here,nullptr),"waiting for new corners does not clear a blocked leg");
+    Check(!StillBlocked(leg,Path::partial,here,&turn),"the new route turns around the wall");
+    leg=stuck;
+    Check(!StillBlocked(leg,Path::partial,past,&wall),"a detour past the stuck spot releases the leg");
+    leg=stuck;
+    Check(!StillBlocked(leg,Path::reach,here,&wall),"a complete path releases the leg");
+}
+
 void Routers() {
     Check(Choose(Path::reach,30,0,100)==Router::navmesh,"a path to the goal: the navmesh");
     Check(Choose(Path::pending,0,0,100)==Router::navmesh,"pending: the navmesh (the old path or the steering, else stand)");
@@ -275,6 +321,8 @@ int main() {
     Reads();
     Claims();
     Stalls();
+    ChangedCorridors();
+    BlockedLegs();
     Routers();
     std::printf("npc_navmesh_logic: %d checks passed\n",checks);
     return 0;

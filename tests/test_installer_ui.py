@@ -911,6 +911,27 @@ class ApiTests(unittest.TestCase):
             self.assertEqual((g / 'Mods' / 'OtherMod' / 'custom.txt').read_text(encoding='utf-8'), 'vanilla-mod')
             self.assertIn('LoadPlugins=False', (g / 'ModLoader.ini').read_text(encoding='utf-8'))
 
+    def test_launch_verifies_one_profile_as_a_whole(self) -> None:
+        import allforces_launch
+        with tempfile.TemporaryDirectory() as game:
+            legacy = Path(game) / 'Mods' / 'Plugins'
+            isolated = Path(game) / 'Mods-AllForces' / 'Plugins'
+            legacy.mkdir(parents=True)
+            shipped = {'EDF6VehicleCrew.dll': b'MZcrew', 'EDF6AutoTurret.dll': b'MZturret'}
+            for name, data in shipped.items():
+                (legacy / name).write_bytes(data)
+            self.assertTrue(allforces_launch.is_installed(game))
+            self.assertEqual(allforces_launch.stale_plugins(game, shipped), [])
+            isolated.mkdir(parents=True)
+            self.assertFalse(allforces_launch.is_installed(game))
+            self.assertEqual(allforces_launch.stale_plugins(game, shipped), list(shipped))
+            (isolated / 'EDF6VehicleCrew.dll').write_bytes(b'MZcrew')
+            self.assertTrue(allforces_launch.is_installed(game))
+            self.assertEqual(allforces_launch.stale_plugins(game, shipped), ['EDF6AutoTurret.dll'])
+            with self.assertRaisesRegex(RuntimeError, 'EDF6AutoTurret.dll'):
+                allforces_launch.launch_and_wait(game, start_fn=self.fail, running_fn=lambda: False, shipped=shipped)
+            self.assertFalse(allforces_launch.is_mounted(game))
+
     def test_launch_refuses_an_install_of_another_build(self) -> None:
         """The launcher downloaded a new installer but nobody installed it: the window says so (af_stale) and its
         launch is refused, instead of mounting the old build as if it were this one (2026-12-10)."""

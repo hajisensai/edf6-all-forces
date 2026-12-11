@@ -130,12 +130,15 @@ def _index(folder: str | None) -> dict:
 
 
 def install(root: str, say: Callable[[str], None] = print,
-            underlaid: Callable[[str, ledger.Ledger, dict[str, str]], set[str]] | None = None)         -> tuple[list[str], list[tuple[str, str]]]:
+            underlaid: Callable[[str, ledger.Ledger, dict[str, str]], set[str]] | None = None, *,
+            final_pass: bool = True) -> tuple[list[str], list[tuple[str, str]]]:
     """Every map of the model pack written as OWNER's; (paths written, [(map, why not)]). Whatever OWNER installed
     before and no map installs now (the pack's index gone or of another VERSION, a map left out) is released. A file
     already holding its bytes is not written, nor (`underlaid`: the map underlay runs after this step,
-    tools/make_map_underlay.py underlaid_files) one holding what the underlay made of them."""
+    tools/make_map_underlay.py underlaid_files) one holding what the underlay made of them.
+    Only the full installer runs a final navigation pass to recheck the new geometry."""
     import edf41_maps
+    import rebuild_navigation
     led = ledger.Ledger(root)
     written: list[str] = []
     skipped: list[tuple[str, str]] = []
@@ -190,7 +193,8 @@ def install(root: str, say: Callable[[str], None] = print,
         shas = {rel: sha256(data) for rel, data in files.items()}
         over = underlaid(root, led, {rel: sha for rel, sha in shas.items() if ledger.key(rel) in mine}) if underlaid else set()
         for rel, data in files.items():
-            if ledger.key(rel) in mine and (sha256_file(led.disk(rel)) == shas[rel] or rel in over):
+            if ledger.key(rel) in mine and (rel in over or sha256_file(led.disk(rel)) == shas[rel]
+                                            or (final_pass and rebuild_navigation.finalized(led, rel))):
                 continue
             led.put(OWNER, rel, data, written=written)
     led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))
@@ -258,7 +262,7 @@ def main(argv: list[str]) -> int:
             with open(os.path.join(a.out, fn), 'wb') as f:
                 f.write(data)
     elif a.cmd == 'install':
-        written, skipped = install(a.game)
+        written, skipped = install(a.game, final_pass=False)
         for p in written:
             print('写入', p)
         for n, why in skipped:
