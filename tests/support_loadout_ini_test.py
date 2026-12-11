@@ -280,7 +280,7 @@ check(re.search(r'SupportPreset_[A-Z_]+=[a-z]', shipped) and re.search(r'Support
 
 # Crew colours (stage 5; docs/feature-2026-10-12-room-loadout-menu.md): the same keys, grammar, files and editor rows.
 menu = read('src/room_menu.h')
-crew_specs = re.findall(r'\{(L"[A-Z_]*"|kCrewMissionKey),L"[^"]+",\d+,true\}', menu)
+crew_specs = re.findall(r'\{(L"[A-Z_]*"|kCrewMissionKey),(?:N_\()?L"[^"]+"\)?,\d+,true\}', menu)
 check([s[2:-1] if s.startswith('L"') else sl.MISSION for s in crew_specs] == list(sl.CREW_KEYS),
       'the crews the in-game menu lists are the installer menu 8 ones, in its order')
 check('kCrewMissionKey=L"' + sl.MISSION + '"' in header and
