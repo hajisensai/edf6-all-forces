@@ -6,6 +6,7 @@
 #include "../jet.h"
 #include "../memory.h"
 #include "../scene.h"
+#include "../team_walk.h"
 #include <Windows.h>
 #include <algorithm>
 #include <cmath>
@@ -20,9 +21,13 @@ constexpr std::uint32_t kTdInsect=0x202A270,kTdHumanoid=0x203B5B0,kTdMonster=0x2
 // The cling controller's sphere radius (gravity.cpp kClingRadius at the controller: +0xE00 an insect, +0x1160 a
 // walking enemy), a CarBase's mass (gravity.cpp kCarMass).
 constexpr std::size_t kInsectCling=0xE00,kWalkerCling=0x1160,kClingRadius=0xB0,kCarMass=0x1710;
+// The team manager's every-team walk (docs/team-manager-re.md 3; commander.cpp WalkTeams): every object a side holds,
+// whatever it is (this machine's and the remote players, their NPCs, every vehicle and aircraft, a support's, the
+// enemies lockable or not; team 5, the unmanned vehicles, too). The visitor is {vtable {dtor, Visit(visitor, object)}}.
+constexpr unsigned kEnumAllTeams=0x5E0C80,kTeamManager=0x20B2978;
 
 // The tracks: the objects of the last gather (sorted by address), for their velocity.
-constexpr int kMostTracks=2048;
+constexpr int kMostTracks=4096;
 struct Track { const void* object;float pos[3];float vel[3];float at; };
 Track tracksA[kMostTracks],tracksB[kMostTracks];
 Track* last=tracksA;
@@ -40,17 +45,34 @@ const Track* FindLast(const void* object) noexcept {
     return t!=end && t->object==object ? t : nullptr;
 }
 
-void Visit(void* ctx,const void* object,const float*) {
-    const float now=*static_cast<const float*>(ctx);
-    const auto* o=static_cast<const unsigned char*>(object);
+// Tracked: the objects within the reach (and a margin: one coming in has its velocity when it arrives) of the eye.
+struct Walk { float now;float eye[3]; };
+void Track1(const Walk& w,const unsigned char* o) noexcept {
     if(!o || nextCount>=kMostTracks || !Readable(o,kPosition+12) || o[kDead])return;
-    // One track an object (a body may have several lock points).
-    for(int i=nextCount-1;i>=0 && i>=nextCount-8;--i)if(next[i].object==object)return;
     Track& t=next[nextCount];
     std::memcpy(t.pos,o+kPosition,12);
     if(!std::isfinite(t.pos[0]) || !std::isfinite(t.pos[1]) || !std::isfinite(t.pos[2]))return;
-    t.object=object;t.at=now;t.vel[0]=t.vel[1]=t.vel[2]=0.0f;
+    float d2=0.0f;
+    for(int a=0;a<3;++a){const float d=t.pos[a]-w.eye[a];d2+=d*d;}
+    if(d2>(kReach+300.0f)*(kReach+300.0f))return;
+    t.object=o;t.at=w.now;t.vel[0]=t.vel[1]=t.vel[2]=0.0f;
     ++nextCount;
+}
+struct Visitor { const void* const* vtable;const Walk* walk; };
+void __fastcall Ignore(void*) noexcept {}
+void __fastcall Visit(Visitor* v,const unsigned char* object) noexcept {
+    __try { Track1(*v->walk,object); } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+const void* const kVisitorVtable[]={reinterpret_cast<const void*>(&Ignore),reinterpret_cast<const void*>(&Visit)};
+// Every team's objects, false: no manager (between missions) or its rows not the walk's (team_walk.h).
+bool WalkAll(const Walk& w) noexcept {
+    __try {
+        void* const manager=At<void*>(image,kTeamManager);
+        if(!Readable(manager,0x50) || !team_walk::WalkRows(manager))return false;
+        Visitor visitor{kVisitorVtable,&w};
+        reinterpret_cast<void(__fastcall*)(void*,void*)>(image+kEnumAllTeams)(manager,&visitor);
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
 // The body's class and pose, false: not one that moves air we draw (unreadable).
@@ -89,11 +111,10 @@ bool PoseOf(const unsigned char* o,const Track& t,BodyPose& b) noexcept {
 
 int Gather(const float eye[3],float now,Disturber* out,int most) noexcept {
     nextCount=0;
-    float clock=now;
-    __try {
-        VisitLockPoints(Visit,&clock);
-        if(const unsigned char* h=PlayerHuman())Visit(&clock,h,nullptr);
-    } __except(EXCEPTION_EXECUTE_HANDLER) { nextCount=0; }
+    Walk w{now,{eye[0],eye[1],eye[2]}};
+    if(!WalkAll(w))nextCount=0;
+    // This machine's player even when the walk was refused (it is in a team row otherwise: dropped below as a duplicate).
+    __try { Track1(w,PlayerHuman()); } __except(EXCEPTION_EXECUTE_HANDLER) {}
     std::sort(next,next+nextCount,[](const Track& a,const Track& b) noexcept { return a.object<b.object; });
     // Velocities from the last gather (a jump past 400 m/s: a teleport, a respawn; no air from it), smoothed a little.
     candidateCount=0;

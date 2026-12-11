@@ -263,6 +263,8 @@
                                     // tracers) drawn by the GPU renderer with the stock trail shaders, batched (with GpuFxNative 1 / 2)
     bool gpuFxAir=true;             // ...the GPU smoke, dust and clouds pushed by what moves through them (gpufx_air.h: soldiers, vehicles,
                                     // creatures, jets' wing vortices, helicopters' downwash; blasts' shock waves); local visuals only
+    bool gpuFxHeatHaze=true;        // ...the heat haze (gpufx_heat.h): the scene bent over hot exhaust (plume_heat.cpp) and over a jet-heated
+                                    // surface (GpuFxQueueJetWash), by temperature, hidden behind what stands in front, fading with distance
     bool gpuFxWorld=true;           // ...the world clouds (gpufx_world.h): high cloud banks, low valley fog and city haze, the distant
                                     // aerial perspective; by the map's preset (an unknown map: the general one), GPU particles stirred like the smoke
     float gpuFxCloudDensity=1.0f;   // the world clouds' amount over the map's preset (0 none)
@@ -898,6 +900,7 @@
     n.gpuFxEfs=ReadBool(L"GpuFxEfs",n.gpuFxEfs);
     n.gpuFxTrails=ReadBool(L"GpuFxTrails",n.gpuFxTrails);
     n.gpuFxAir=ReadBool(L"GpuFxAir",n.gpuFxAir);
+    n.gpuFxHeatHaze=ReadBool(L"GpuFxHeatHaze",n.gpuFxHeatHaze);
     n.gpuFxWorld=ReadBool(L"GpuFxWorld",n.gpuFxWorld);
     n.gpuFxCloudDensity=ReadFloat(L"GpuFxCloudDensity",n.gpuFxCloudDensity);
     n.gpuFxFogDensity=ReadFloat(L"GpuFxFogDensity",n.gpuFxFogDensity);

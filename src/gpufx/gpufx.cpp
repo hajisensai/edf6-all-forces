@@ -5,6 +5,7 @@
 #include "gpufx_glow.h"
 #include "gpufx_gpu.h"
 #include "gpufx_gpusim.h"
+#include "gpufx_heat.h"
 #include "gpufx_jetwash.h"
 #include "gpufx_layers.h"
 #include "gpufx_shapes.h"
@@ -87,6 +88,14 @@ constexpr int kMostBlastAir=32;
 struct BlastAir { Disturber d;bool live; };
 BlastAir blastAir[kMostBlastAir]{};
 int blastAirNext=0;
+// The blasts heard since the last GatherAir (QueueBlast, any thread; under eventLock).
+BlastEvent airBlastQueue[kMostBlastAir];
+int airBlastQueued=0;
+// The heat haze's sources (GpuFxQueueHeatHaze, GpuFxQueueJetWash; any thread, under eventLock) and this tick's nearest.
+heat::Table heatTable;
+heat::Prim heatStaging[heat::kMostHeat]{};
+heat::Prim publishedHeat[heat::kMostHeat]{};   // under publishLock
+int publishedHeatCount=0;
 
 // The published frame: the game thread swaps a full vector in, the render thread copies it out.
 SRWLOCK publishLock=SRWLOCK_INIT;
@@ -105,7 +114,7 @@ constexpr float kFillPixels=50.0e6f;
 std::vector<Instance> publishedGlow;
 std::vector<std::uint32_t> publishedGlowIds;
 constexpr float kGlowFillPixels=8.0e6f;
-std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optEfs{false},optTrails{false},optAir{false},optWorld{false};
+std::atomic<bool> optEnabled{false},optProbe{false},optLayers{false},optEfs{false},optTrails{false},optAir{false},optWorld{false},optHeat{false};
 std::atomic<int> optTest{0};   // GpuFxTest: 1 the test cards, 2 the cards and the stress (the ultimate strike, three times)
 bool layersInstalled=false;   // Install: the Explosion hook and its particles' branches (game thread reads after)
 bool trailsInstalled=false;   // Install: the trail draws redirected and their slots hooked
@@ -146,6 +155,8 @@ unsigned renderDescVersion=~0u;
 std::vector<Disturber> renderAir;
 SimFrame renderSim{};
 float renderHaze[4]{},renderHazeColor[3]{};
+heat::Prim renderHeat[heat::kMostHeat]{};
+int renderHeatCount=0;
 int renderLive=0;
 bool simRefusedLogged=false;
 std::vector<Instance> renderGlow;
@@ -1278,6 +1289,7 @@ void PublishOptions() noexcept {
     optProbe.store(c.gpuFxProbe,std::memory_order_relaxed);
     optAir.store(c.enabled && c.gpuFx && c.gpuFxAir,std::memory_order_relaxed);
     optWorld.store(c.enabled && c.gpuFx && c.gpuFxWorld,std::memory_order_relaxed);
+    optHeat.store(c.enabled && c.gpuFx && c.gpuFxHeatHaze,std::memory_order_relaxed);
     optTest.store(c.gpuFxTest,std::memory_order_relaxed);
     shapes::SetEnabled(c.enabled && c.gpuFx);
 }
@@ -1377,6 +1389,12 @@ void QueueBlast(const float* pos,float radius) noexcept {
     // Native visual explosions also run for this peer's replay of remote shots and on non-diggable surfaces.
     // Only the extra particle layers depend on GpuFx; the native explosion continues through its trampoline.
     QueueGroundScorch(blast.pos,radius);
+    // Its shock wave (GatherAir): with the air on, whether or not the layers draw the blast.
+    if(optAir.load(std::memory_order_relaxed)) {
+        AcquireSRWLockExclusive(&eventLock);
+        if(airBlastQueued<kMostBlastAir)airBlastQueue[airBlastQueued++]=blast;
+        ReleaseSRWLockExclusive(&eventLock);
+    }
     if(!optLayers.load(std::memory_order_relaxed))return;
     AcquireSRWLockExclusive(&eventLock);
     if(blastQueued<kQueueMost)blastQueue[blastQueued++]=blast;
@@ -1483,11 +1501,6 @@ void SpawnLayers() noexcept {
     // about a frame's worth of the budget.
     unsigned made=0;
     for(std::size_t i=0;i<nb;++i) {
-        // Its shock wave stirs the air round it (twice the fireball's reach, at most 60 m), from this clock on.
-        BlastAir& air=blastAir[blastAirNext];
-        blastAirNext=(blastAirNext+1)%kMostBlastAir;
-        air.d=MakeBlast(blasts[i].pos,(std::min)(60.0f,2.0f*blasts[i].radius),pool->Now());
-        air.live=true;
         float lod=lodAt(blasts[i].pos);
         if(i>=24)lod*=0.35f;
         made+=static_cast<unsigned>(SpawnBlast(*pool,layerDescs,layerRng,blasts[i],lod));
@@ -1920,6 +1933,7 @@ WorldStreamer::Descs worldDescs;
 bool worldOn=false;
 unsigned worldMapSeen=~0u;
 const world::Preset* worldPresetHere=&world::kGeneric;   // game thread
+world::GroundLevel worldGround;                          // game thread: the haze's ground
 std::atomic<const world::Preset*> worldPreset{nullptr};  // GpuFxCloudCover's (null: the world off)
 std::atomic<float> worldCloudScale{1.0f};
 float publishedHaze[4]{},publishedHazeColor[3]{};       // under publishLock
@@ -1927,7 +1941,7 @@ int WorldLive() noexcept { return worldStream ? worldStream->Clouds()+worldStrea
 
 // Game thread, before the pool's step: the cells around the player streamed in and out (gpufx_world.h Streamer), the
 // map's preset picked when its name changed, the haze published.
-void WorldTick() noexcept {
+void WorldTick(float dt) noexcept {
     const bool on=optWorld.load(std::memory_order_relaxed);
     if(!worldStream) {
         if(!on)return;
@@ -1951,6 +1965,7 @@ void WorldTick() noexcept {
         ReleaseSRWLockShared(&mapLock);
         name[sizeof(name)-1]=0;
         worldPresetHere=&world::PresetFor(name);
+        worldGround.Reset();
         Log("GPUFX world map %s: preset %s (clouds %.2f at %.0f m, fog %.2f, mist %.2f, haze %.2f/km)",name[0] ? name : "(none)",
             worldPresetHere->map ? worldPresetHere->map : "generic",worldPresetHere->cloudCover,worldPresetHere->cloudBase,
             worldPresetHere->fog,worldPresetHere->mist,worldPresetHere->haze);
@@ -1963,27 +1978,50 @@ void WorldTick() noexcept {
     const world::Preset& p=*worldPresetHere;
     worldCloudScale.store(sc.cloud,std::memory_order_relaxed);
     worldPreset.store(&p,std::memory_order_release);
-    const float k=p.haze*sc.haze*0.001f;
-    AcquireSRWLockExclusive(&publishLock);
-    publishedHaze[0]=k;publishedHaze[1]=1.0f/(std::max)(p.hazeHeight,1.0f);publishedHaze[2]=0.0f;publishedHaze[3]=k>0.0f ? 8000.0f : 0.0f;
-    std::memcpy(publishedHazeColor,p.hazeColor,sizeof(publishedHazeColor));
-    ReleaseSRWLockExclusive(&publishLock);
-    float eye[3];
-    if(!ListenerPosition(eye))return;
-    worldStream->Tick(*pool,worldDescs,p,sc,eye,[](float x,float z,float& y) noexcept {
+    auto groundAt=[](float x,float z,float& y) noexcept {
         if(!MapRayReady())return false;
         const float top[3]{x,3000.0f,z},bottom[3]{x,-1000.0f,z};
         float hit[3]{};
         if(!(MapGroundRay(top,bottom,hit)>=0.0f))return false;
         y=hit[1];
         return true;
-    });
+    };
+    float eye[3];
+    const bool haveEye=ListenerPosition(eye);
+    if(haveEye) {
+        float x=0.0f,z=0.0f,y=0.0f;
+        worldGround.Probe(eye,x,z);
+        if(groundAt(x,z,y))worldGround.Add(y,dt);
+    }
+    // The haze waits for the map's ground (none drawn before its first sample).
+    const float k=worldGround.set ? p.haze*sc.haze*0.001f : 0.0f;
+    AcquireSRWLockExclusive(&publishLock);
+    publishedHaze[0]=k;publishedHaze[1]=1.0f/(std::max)(p.hazeHeight,1.0f);publishedHaze[2]=worldGround.y;
+    publishedHaze[3]=k>0.0f ? 8000.0f : 0.0f;
+    std::memcpy(publishedHazeColor,p.hazeColor,sizeof(publishedHazeColor));
+    ReleaseSRWLockExclusive(&publishLock);
+    if(haveEye)worldStream->Tick(*pool,worldDescs,p,sc,eye,groundAt);
 }
 
 // This tick's air (gpufx_disturb.h): the blasts' shock waves still alive, then the moving bodies nearest the player
 // (gpufx_air.h), at most kMostDisturbers.
 int GatherAir() noexcept {
     const float now=pool->Now();
+    {
+        // Each new blast's shock wave stirs the air round it (twice the fireball's reach, at most 60 m) from now on.
+        BlastEvent heard[kMostBlastAir];
+        AcquireSRWLockExclusive(&eventLock);
+        const int count=airBlastQueued;
+        std::memcpy(heard,airBlastQueue,sizeof(BlastEvent)*static_cast<std::size_t>(count));
+        airBlastQueued=0;
+        ReleaseSRWLockExclusive(&eventLock);
+        for(int i=0;i<count;++i) {
+            BlastAir& air=blastAir[blastAirNext];
+            blastAirNext=(blastAirNext+1)%kMostBlastAir;
+            air.d=MakeBlast(heard[i].pos,(std::min)(60.0f,2.0f*heard[i].radius),now);
+            air.live=true;
+        }
+    }
     int n=0;
     for(BlastAir& b:blastAir) {
         if(!b.live)continue;
@@ -2033,7 +2071,7 @@ void TickNative() noexcept {
     pool->SetWind(1.5f,0.0f,0.5f);
     if(optLayers.load(std::memory_order_relaxed))SpawnLayers();
     SpawnJetWashes(dt);
-    WorldTick();
+    WorldTick(dt);
     if(dt>0.0f)pool->Advance(dt);
     shapes::Step(dt);   // also at dt 0: a shape spawned this frame is published (drawn) at its age 0
     poolDropped.store(pool->Dropped(),std::memory_order_relaxed);
@@ -2041,6 +2079,15 @@ void TickNative() noexcept {
     bool cleared=false;
     pool->TakeRecords(recordStaging,cleared);
     const int airCount=GatherAir();
+    int heatCount=0;
+    if(optHeat.load(std::memory_order_relaxed)) {
+        float eye[3];
+        if(ListenerPosition(eye)) {
+            AcquireSRWLockExclusive(&eventLock);
+            heatCount=heatTable.Build(eye,now,heatStaging,heat::kMostHeat);
+            ReleaseSRWLockExclusive(&eventLock);
+        }
+    }
     const int glows=BuildGlows(now);
     std::vector<Instance> nextGlow(glowStaging.begin(),glowStaging.begin()+glows);
     std::vector<std::uint32_t> nextGlowIds(glowStagingIds.begin(),glowStagingIds.begin()+glows);
@@ -2054,6 +2101,7 @@ void TickNative() noexcept {
     publishedNow=pool->Now();std::memcpy(publishedWind,pool->Wind(),sizeof(publishedWind));
     publishedHighWater=pool->HighWater();publishedLive=pool->Live();
     publishedAir.assign(airStaging,airStaging+airCount);
+    std::memcpy(publishedHeat,heatStaging,sizeof(heat::Prim)*static_cast<std::size_t>(heatCount));publishedHeatCount=heatCount;
     publishedGlow.swap(nextGlow);publishedGlowIds.swap(nextGlowIds);
     ReleaseSRWLockExclusive(&publishLock);
 }
@@ -2241,6 +2289,16 @@ void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[
     JetImpact& slot=impacts[at_>=0 ? at_ : oldest];
     if(at_<0)slot.debt=JetWashDebt{};
     slot.e=e;slot.ms=ms;slot.live=true;
+    // The heated surface shimmers (by its skin temperature: nothing below ~450 K).
+    if(optHeat.load(std::memory_order_relaxed))heatTable.Add(e.at,e.normal,e.radius*0.8f,heat::SurfaceLength(e.radius),e.tempK,ms);
+    ReleaseSRWLockExclusive(&eventLock);
+}
+
+void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float length,float tempK) noexcept {
+    if(!optHeat.load(std::memory_order_relaxed) || !at || !axis)return;
+    const ULONGLONG ms=GameMs();
+    AcquireSRWLockExclusive(&eventLock);
+    heatTable.Add(at,axis,radius,length,tempK,ms);
     ReleaseSRWLockExclusive(&eventLock);
 }
 
@@ -2255,6 +2313,10 @@ void Reset() noexcept {
     if(pool)pool->Clear();
     if(worldStream)worldStream->Forget();   // the pool emptied them: the cells stream back in
     for(BlastAir& b:blastAir)b.live=false;
+    AcquireSRWLockExclusive(&eventLock);
+    airBlastQueued=0;
+    heatTable.Clear();
+    ReleaseSRWLockExclusive(&eventLock);
     air::Reset();
     poolDropped.store(0,std::memory_order_relaxed);
     anchored=false;spawnDebt=0.0f;lastMs=0;ticked=~ULONGLONG(0);
@@ -2262,6 +2324,7 @@ void Reset() noexcept {
     anchorReady.store(false,std::memory_order_release);
     AcquireSRWLockExclusive(&publishLock);
     publishedAir.clear();
+    publishedHeatCount=0;
     publishedGlow.clear();publishedGlowIds.clear();
     ReleaseSRWLockExclusive(&publishLock);
     glowCache.Clear();
@@ -2316,6 +2379,8 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         renderAir.assign(publishedAir.begin(),publishedAir.end());
         renderSim.now=publishedNow;std::memcpy(renderSim.wind,publishedWind,sizeof(renderSim.wind));
         renderSim.highWater=publishedHighWater;renderLive=publishedLive;
+        std::memcpy(renderHeat,publishedHeat,sizeof(heat::Prim)*static_cast<std::size_t>(publishedHeatCount));
+        renderHeatCount=publishedHeatCount;
         std::memcpy(renderHaze,publishedHaze,sizeof(renderHaze));std::memcpy(renderHazeColor,publishedHazeColor,sizeof(renderHazeColor));
         renderGlow.assign(publishedGlow.begin(),publishedGlow.end());
         renderGlowIds.assign(publishedGlowIds.begin(),publishedGlowIds.end());
@@ -2360,6 +2425,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         batches.clear();
         // Ours: the GPU particles (simulated in the Draw: vp.sim), culled, thinned to the fill budget and sorted there.
         vp.sim=&renderSim;
+        vp.heat=renderHeat;vp.heatCount=renderHeatCount;vp.clock=renderSim.now;
         std::memcpy(vp.haze,renderHaze,sizeof(vp.haze));std::memcpy(vp.hazeColor,renderHazeColor,sizeof(vp.hazeColor));
         if(renderSim.highWater>0 && flipGiven) {
             Batch b{};b.gpu=true;
@@ -2414,7 +2480,7 @@ void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept {
         Stats st{};
         bool drew=false;
         vp.profile=optProbe.load(std::memory_order_relaxed);
-        if((!batches.empty() || !scarsHere.empty()) && depth)
+        if((!batches.empty() || !scarsHere.empty() || vp.heatCount>0 || vp.haze[3]>0.0f) && depth)
             drew=renderer.Draw(context,depth.Get(),format,vp,batches.data(),static_cast<int>(batches.size()),&st);
         if(drew){Calibrate(st,vp);lastTargetPixels=static_cast<unsigned>(st.viewport[2]*st.viewport[3]);}
         // Applied: gone; else kept (merged with the next frame's) for the next Draw that runs.

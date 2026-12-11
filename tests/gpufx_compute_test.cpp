@@ -239,6 +239,75 @@ int main() {
         std::printf("renderer: centre %.3f corner %.3f\n",static_cast<double>(centre),static_cast<double>(corner));
         CHECK(centre>0.02f && corner==0.0f);
     }
+    // 5. The aerial perspective and the heat haze through the Renderer (no batch): over a striped scene, the haze
+    // brightens the far scene and barely the near; the heat bends the stripes round its capsule, nowhere else, and not
+    // where the scene stands in front of it.
+    {
+        constexpr UINT kSize=384;
+        ComPtr<ID3D11Texture2D> color,depth,read;ComPtr<ID3D11RenderTargetView> rtv;ComPtr<ID3D11DepthStencilView> dsv;
+        D3D11_TEXTURE2D_DESC d{};d.Width=d.Height=kSize;d.MipLevels=d.ArraySize=1;d.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;
+        d.SampleDesc.Count=1;d.Usage=D3D11_USAGE_DEFAULT;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+        CHECK(SUCCEEDED(device->CreateTexture2D(&d,nullptr,&color)) && SUCCEEDED(device->CreateRenderTargetView(color.Get(),nullptr,&rtv)));
+        D3D11_TEXTURE2D_DESC r=d;r.Usage=D3D11_USAGE_STAGING;r.BindFlags=0;r.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        CHECK(SUCCEEDED(device->CreateTexture2D(&r,nullptr,&read)));
+        D3D11_TEXTURE2D_DESC z=d;z.Format=DXGI_FORMAT_R24G8_TYPELESS;z.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        CHECK(SUCCEEDED(device->CreateTexture2D(&z,nullptr,&depth)));
+        D3D11_DEPTH_STENCIL_VIEW_DESC v{};v.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;v.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+        CHECK(SUCCEEDED(device->CreateDepthStencilView(depth.Get(),&v,&dsv)));
+        // vertical stripes 2 px wide: red 0 / 1
+        std::vector<float> stripes(static_cast<std::size_t>(kSize)*kSize*4,0.0f);
+        for(UINT y=0;y<kSize;++y)for(UINT x=0;x<kSize;++x){float* p=&stripes[(static_cast<std::size_t>(y)*kSize+x)*4];p[0]=(x/2)%2 ? 1.0f : 0.0f;p[3]=1.0f;}
+        Renderer renderer;
+        constexpr float kNear=0.5f,kFar=1000.0f;
+        ViewParams vp{};
+        Identity(vp.view);Perspective(vp.proj,kNear,kFar);
+        // the hardware depth of a scene `at` m ahead (z = -at under this projection)
+        auto depthOf=[&](float at){const float zv=-at;return (zv*vp.proj[10]+vp.proj[14])/(zv*vp.proj[11]+vp.proj[15]);};
+        std::vector<float> pixels(stripes.size());
+        auto drawOnce=[&](float sceneAt,Stats& st) {
+            context->UpdateSubresource(color.Get(),0,nullptr,stripes.data(),kSize*16,0);
+            context->ClearDepthStencilView(dsv.Get(),D3D11_CLEAR_DEPTH,sceneAt>0.0f ? depthOf(sceneAt) : 1.0f,0);
+            ID3D11RenderTargetView* t=rtv.Get();
+            context->OMSetRenderTargets(1,&t,dsv.Get());
+            const D3D11_VIEWPORT vpt{0.0f,0.0f,static_cast<float>(kSize),static_cast<float>(kSize),0.0f,1.0f};
+            context->RSSetViewports(1,&vpt);
+            const bool ok=renderer.Draw(context.Get(),depth.Get(),DXGI_FORMAT_D24_UNORM_S8_UINT,vp,nullptr,0,&st);
+            context->CopyResource(read.Get(),color.Get());
+            D3D11_MAPPED_SUBRESOURCE m{};
+            if(SUCCEEDED(context->Map(read.Get(),0,D3D11_MAP_READ,0,&m))) {
+                for(UINT y=0;y<kSize;++y)std::memcpy(&pixels[static_cast<std::size_t>(y)*kSize*4],static_cast<const unsigned char*>(m.pData)+y*m.RowPitch,kSize*16);
+                context->Unmap(read.Get(),0);
+            }
+            return ok;
+        };
+        auto px=[&](UINT x,UINT y,int c){return pixels[(static_cast<std::size_t>(y)*kSize+x)*4+static_cast<std::size_t>(c)];};
+        // haze: a dark stripe's pixel at the centre, the scene far (the sky) and near
+        vp.haze[0]=0.004f;vp.haze[1]=1.0f/700.0f;vp.haze[2]=-10.0f;vp.haze[3]=8000.0f;
+        vp.hazeColor[0]=vp.hazeColor[1]=vp.hazeColor[2]=1.0f;
+        Stats st{};
+        CHECK(drawOnce(0.0f,st));
+        const float farGreen=px(192,192,1);
+        CHECK(drawOnce(5.0f,st));
+        const float nearGreen=px(192,192,1);
+        std::printf("haze: green far %.3f near %.4f\n",static_cast<double>(farGreen),static_cast<double>(nearGreen));
+        CHECK(farGreen>0.2f && nearGreen<farGreen*0.1f && nearGreen>0.0f);
+        vp.haze[3]=0.0f;
+        // heat: a 4 m tall, 1.5 m wide column 15 m ahead
+        heat::Prim h{};
+        h.a[0]=0.0f;h.a[1]=-2.0f;h.a[2]=-15.0f;h.a[3]=1.5f;
+        h.b[0]=0.0f;h.b[1]=2.0f;h.b[2]=-15.0f;h.b[3]=1.4f;
+        vp.heat=&h;vp.heatCount=1;vp.clock=1.3f;
+        auto changed=[&](UINT x0,UINT x1,UINT y0,UINT y1){int n=0;
+            for(UINT y=y0;y<y1;++y)for(UINT x=x0;x<x1;++x)n+=px(x,y,0)!=stripes[(static_cast<std::size_t>(y)*kSize+x)*4] ? 1 : 0;return n;};
+        CHECK(drawOnce(0.0f,st));
+        const int inside=changed(176,208,120,264),outside=changed(0,80,0,kSize)+changed(304,kSize,0,kSize);
+        std::printf("heat: %d pixels bent at the column, %d elsewhere (drawn %d)\n",inside,outside,st.heatDrawn);
+        CHECK(st.heatDrawn==1 && inside>50 && outside==0);
+        CHECK(drawOnce(5.0f,st));   // a wall 5 m ahead: the column behind it
+        const int hidden=changed(0,kSize,0,kSize);
+        std::printf("heat behind a wall: %d pixels bent\n",hidden);
+        CHECK(hidden==0);
+    }
     FreeLibrary(compiler);
     if(failures){std::printf("gpufx_compute: %d failure(s)\n",failures);return 1;}
     std::printf("gpufx_compute: ok\n");

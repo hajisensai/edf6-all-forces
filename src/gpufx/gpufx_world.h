@@ -192,6 +192,32 @@ inline int FogPuffs(const Preset& p,std::int32_t i,std::int32_t j,int band,float
     return n;
 }
 
+// ---- the haze's ground ----
+// The map's ground level the aerial perspective's height fog sits on (ViewParams::haze z): the ground sampled round
+// the eye (Probe: under it, then a 600 m ring in eight directions, one a tick), a low sample pulling the level down
+// within a second, a high one up over a minute (a rooftop, a hill under the player do not lift the whole map's fog).
+struct GroundLevel {
+    float y=0.0f;
+    bool set=false;
+    int next=0;
+    void Reset() noexcept { y=0.0f;set=false;next=0; }
+    void Add(float sample,float dt) noexcept {
+        if(!std::isfinite(sample))return;
+        if(!set){y=sample;set=true;return;}
+        const float rate=sample<y ? 5.0f : 1.0f/60.0f;
+        y+=(sample-y)*(std::min)(1.0f,(std::max)(dt,0.0f)*rate);
+    }
+    // The next sample's place.
+    void Probe(const float eye[3],float& x,float& z) noexcept {
+        const int k=next;
+        next=(next+1)%9;
+        x=eye[0];z=eye[2];
+        if(k==0)return;
+        const float a=static_cast<float>(k-1)*0.785398163f;
+        x+=600.0f*std::cos(a);z+=600.0f*std::sin(a);
+    }
+};
+
 // ---- the streaming ----
 constexpr float kFadeIn=5.0f,kFadeOut=4.0f;   // seconds: a cell streamed in / out
 // The cells within reach of the eye, kept in a window table indexed by (i mod W, j mod W): fixed size, no allocation.

@@ -3,6 +3,7 @@
 // stage), soft against a private copy of the scene depth. The whole native pipeline is swapped out and back with a
 // D3D11.1 context state (SwapDeviceContextState), so no native binding, shader constant or state object changes.
 #pragma once
+#include "gpufx_heat.h"
 #include "gpufx_shapes.h"
 #include "gpufx_sim.h"
 #include "gpufx_trail.h"
@@ -127,6 +128,10 @@ struct ViewParams {
     // distance the sky counts as (0: none drawn); hazeColor the scattered light's tint. Also fades our own particles.
     float haze[4]{};
     float hazeColor[3]{};
+    // The heat haze (gpufx_heat.h Table::Build): its capsules, drawn last (the scene's colour copied once more).
+    const heat::Prim* heat=nullptr;
+    int heatCount=0;
+    float clock=0.0f;   // seconds, the haze's noise
 };
 
 // A unit normal into a float's bits (10 bits a component, below the NaN patterns) and back (the HLSL decodes it).
@@ -158,7 +163,8 @@ struct Stats {
     // The scene's luminance before our draw (the median of five 16x16 blocks of the colour target, read back a few
     // frames late without a stall; -1: none yet) and the brightest block's.
     float sceneLuma=-1.0f,sceneLumaMax=-1.0f;
-    int shapesDrawn=0;      // Kind::shape primitives this Draw (timed in bucket 0, ours)
+    int shapesDrawn=0;
+    int heatDrawn=0;        // heat haze capsules drawn (0: none, or the colour target not copyable)      // Kind::shape primitives this Draw (timed in bucket 0, ours)
     bool sceneColor=false;  // a dark lens bent the scene's own colour (false: drawn with the approximation)
     bool reversed=false,lookNegZ=true;
     const char* refused=nullptr;   // why nothing was drawn (null when drawn)

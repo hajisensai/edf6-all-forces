@@ -1,7 +1,7 @@
 // GPU particle effects (src/gpufx): the moving bodies that stir the air (gpufx_disturb.h), gathered on the game thread
-// once a tick (gpufx.cpp TickNative) from what the game keeps: every lock point's object of every side (heli.h
-// VisitLockPoints: the players, online ones too, the EDF and the enemies, their vehicles) and the local player's
-// soldier. Their velocity is their position's change since the last gather (one rule for every class: no class's own
+// once a tick (gpufx.cpp TickNative) from what the game keeps: every object of every team (the team manager's walk
+// 0x5E0C80, team_walk.h: this machine's and the remote players, every NPC, vehicle and aircraft, a support's, team 5's
+// unmanned ones, the enemies lockable or not) within the reach of the player, and the local player's soldier. Their velocity is their position's change since the last gather (one rule for every class: no class's own
 // velocity field is trusted); their shape is their class's (gravity.h IsA, heli.h / jet.h): a soldier a standing
 // capsule, a vehicle a capsule along its length, a jet its fuselage and its wing, a helicopter its rotor's downwash.
 // Pure local visuals: nothing goes over the network (each machine gathers what it sees).

@@ -1296,6 +1296,13 @@ K('GpuFxAir', 'gpuFxAir', BOOL, True,
   ini=(
       '; 1 = GPU 烟尘与云雾会被穿过它的东西搅动：士兵几乎不动它、坦克推开、战机撕开通道并在两侧卷出翼尖涡、直升机下洗贴地吹散、爆炸冲击波清空一团；',
       ';     被搅散的烟会膨胀变淡。只是本机画面，不走联机。运行中改 ini 即时生效')),
+K('GpuFxHeatHaze', 'gpuFxHeatHaze', BOOL, True,
+  note=(
+      '...the heat haze (gpufx_heat.h): the scene bent over hot exhaust (plume_heat.cpp) and over a jet-heated',
+      'surface (GpuFxQueueJetWash), by temperature, hidden behind what stands in front, fading with distance'),
+  ini=(
+      '; 1 = 热浪扭曲：尾焰喷口和被尾焰烧热的地面上方的画面会随温度抖动折射（被前面的东西挡住、越远越弱）。',
+      ';     只是本机画面，不走联机。运行中改 ini 即时生效')),
 K('GpuFxWorld', 'gpuFxWorld', BOOL, True,
   note=(
       '...the world clouds (gpufx_world.h): high cloud banks, low valley fog and city haze, the distant',

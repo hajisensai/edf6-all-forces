@@ -67,6 +67,12 @@ float MapRay(const float* a,const float* b,float* hit) noexcept {
 }
 float MapFixedRay(const float* a,const float* b,float* hit) noexcept { return MapRay(a,b,hit); }   // nothing moves on it
 float AircraftObstacleRay(const float*,const float*,const void*,const void*,float*) noexcept { return -1.0f; }
+// support_arrival.cpp's (the player's draw distance and the clouds, neither here): the withdrawal's old 1600 m.
+bool ArrivalAircraftGone(const float* pos,const float* viewer,bool late) noexcept {
+    if(!pos || !viewer || late)return true;
+    const float dx=pos[0]-viewer[0],dz=pos[2]-viewer[2];
+    return dx*dx+dz*dz>=1600.0f*1600.0f;
+}
 // What the plugin's other files give the code compiled here, as the simulation needs it: the jets' table and an
 // entry's identity (jet.cpp: the control block's use count, the deleted flag), flights (jet_spawn.cpp: numbers
 // only, no bullets fly here), and nothing for the parts that are not simulated (other bodies' physics and

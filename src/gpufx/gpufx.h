@@ -56,6 +56,12 @@ bool InstallWorld() noexcept;
 // the world off (GpuFxWorld=0, GpuFx off) or a map without clouds (caves).
 bool GpuFxCloudCover(const float pos[3]) noexcept;
 
+// Any thread: hot gas shimmering this frame (plume_heat.cpp: an engine's exhaust, each frame it burns). The capsule
+// from `at` along `axis` for `length` m, `radius` m wide, at `tempK` (gpufx_heat.h Strength: none below ~450 K).
+// Merged by place, drawn while reported (0.25 s past the last report) as a refraction of the scene behind it. Visual
+// only, this machine's: no network message. GpuFxQueueJetWash's hot surfaces add their own.
+void GpuFxQueueHeatHaze(const float at[3],const float axis[3],float radius,float length,float tempK) noexcept;
+
 // Render thread (thermal.cpp's world begin / end redirect, firstperson.cpp's mesh callback).
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept;
 void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept;
