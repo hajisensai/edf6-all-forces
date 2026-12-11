@@ -123,6 +123,10 @@ struct ViewParams {
     // batch (once per clock: a second view of the same frame only applies records it has not seen). Stats::simulated
     // says it ran; when not (the Draw refused), the caller keeps the records for the next Draw.
     const SimFrame* sim=nullptr;
+    // The aerial perspective (gpufx_world.h Preset): x extinction at the height z (1/m), y 1 / scale height, w the
+    // distance the sky counts as (0: none drawn); hazeColor the scattered light's tint. Also fades our own particles.
+    float haze[4]{};
+    float hazeColor[3]{};
 };
 
 // A unit normal into a float's bits (10 bits a component, below the NaN patterns) and back (the HLSL decodes it).

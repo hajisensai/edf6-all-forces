@@ -298,8 +298,34 @@
 
 **测试**：`gpufx_shapes`（纯逻辑：包络、生命周期、平面基、各类发射、暗核绘制顺序、拖尾修剪、逆矩阵、确定性）；`gpufx_gpu` 的 4c 段在 WARP 上实画光球（含软遮挡）、光束、暗核（中心全黑，透镜读场景副本）、符文盘、地裂（板内有裂纹、板外为空）。
 
+## GPU 模拟（2026-12-12，`gpufx_gpusim.h` / `gpufx_compute.{h,cpp}`）
+
+- 自家粒子全部常驻 GPU：65536 槽（`kGpuParticles`）的 RWStructuredBuffer。CPU 只做槽位簿记（`SlotPool`：分配、满时挑最接近寿命终点的槽、记录出生 / 淡出），每帧只上传这一帧的记录（写入 / 淡出 / 清空，按槽合并）和扰动源（≤256）。CPU 侧不保留粒子模拟，也不做回退：设备不到 FL 11_0 或 CS 编译失败时，日志写一行原因（`simRefused`），我方粒子不出。
+- 每帧先跑一次 CsClear、CsSpawn（记录按 8192 分块 scatter）、CsSimulate（扰动源放 groupshared）。每个视图再跑：CsCull（生成实例和覆盖率，并按 128 档对数直方图计数）→ CsCap（求水位 cap，即上节「填充预算」的 GPU 版，精度一档 2^(1/4)）→ CsKeys（按 `SerialUnit` 做稳定抽样、提升 alpha、深度键）→ 双调排序（组内 1024 + 全局两步）→ CsGather（输出排序后的实例和间接参数）。最后 `DrawInstancedIndirect`。
+- 排序选双调全排序而不是分层：半透明必须后到前，65536 规模下全排序在 GPU 上只要几次 dispatch，结果确定、稳定，不会因为分层边界跳动而闪烁。削减由直方图 cap 承担，两者分开。
+- 一致性：记录被拒的 Draw（深度尺寸不符等）不丢，留在 `RecordBacklog` 里等下一次；新设备第一次模拟强制清空；同一帧的第二个视图不重复步进。CS / UAV 只在 gpufx 的隔离状态块（`ScopedContextState`）里绑定，用完 `Unbind`。
+- 容量分区：`Renderer::kMaxInstances`（65536）全部留给接管的原版卡片和 glow；我方粒子在 GPU 的 65536 槽里，特效按 `kEffectsBudget`（49152，`LayerLod` 用「特效活数 = 总活数 − 世界云雾」计算），其余留给世界云雾（≤5500）。
+- 离线测试：`gpufx_gpusim`（CPU 参考实现）、`gpufx_compute`（WARP：4096 槽 90 帧，与 CPU 参考逐槽比对，误差 ≤1e-5；削减后的绘制数与稳定性；Renderer 端到端，含一次被拒的 Draw）。
+- 预算目标（待实测）：65536 活粒子时，模拟约 0.5 ms，剔除加排序约 1 ms（4K、中端卡）。
+
+## 扰动（`gpufx_disturb.h`、`gpufx_air.{h,cpp}`）
+
+- 扰动源有三种：胶囊（两端点 + 半径 + 线速度）、球（爆炸冲击波，随时间扩张，0.8 s）、向下圆盘（旋翼下洗贴地后径向扩散）。核函数在 `gpufx_disturb.h` 用纯 C++ 写，HLSL 是同一个式子（调参常量以宏传入）。粒子的响应：径向外推 ∝ 相对速度 × 源尺寸；尾流卷入；高速细长源（机翼）两侧反向涡旋；累计「搅散度」`stir` 让粒子膨胀、浓度下降（alpha ÷ 膨胀²），按 `Desc::recover` 回落。
+- 采集（游戏线程，每帧）：`VisitLockPoints`（各阵营的可锁定对象）加本机玩家，按指针去重，按离玩家远近取最近的，范围 1500 m。速度来自位置差分（平滑；>400 m/s 视为传送，置 0）。形状按 RTTI 判断：步兵是 1.45 m 的胶囊；载具按质量（`+0x1710`）估算半径；战机（`IsJet`）是机身加翼展；直升机（`IsHelicopter`）是旋翼圆盘，用 `MapGroundRay` 测离地高度，再加一个机身胶囊。爆炸来自 `QueueBlast`（只在 `GpuFxLayers` 开着时）。
+- 只覆盖可锁定的对象：不可锁定的（部分支援机、道具）漏掉，未核实。矩阵行约定：right / up / fwd = `+0 / +0x10 / +0x20`；fwd 有 `PlaceAnchor` 的用法为证，right / up 是推定。
+
+## 世界云雾（`gpufx_world.h`，`GpuFxWorld` 默认开）
+
+- 原版的云层没了，这里全部自己画，有三层：高空云团（500 m 单元，范围 4 km，≤3000 颗，每颗 70–160 m）；低空谷雾 / 城市薄霾（80 m 单元，范围 800 m，≤2500 颗）；远景大气透视（全屏一个三角形，读深度副本，按指数高度雾积分；同一公式也作用在我方粒子上，远处的云团会融进雾里）。
+- 地图预设：用地图名（`.mac` 文件名）查 `kPresets`（前缀匹配），没列出的地图用 `kGeneric`；洞穴、室内、测试场全部关闭。地图名的来源：地图预载 `0x7A3780` 的两个调用点 `0x1B89A0`（脚本）和 `0x2259BD`（bvm）。这两个点 terrain_destruct.cpp 已经重定向过，这里在 mission 安装阶段以 `Claim::kLayered` 链在它上面（`ChainSite`）。ini：`GpuFxCloudDensity` / `GpuFxFogDensity` / `GpuFxHaze` 是乘在预设上的系数（0–3）。
+- 流式加载：每层一张固定大小的窗口表（按单元坐标取模，不做分配）。每帧最多新进 24 个单元，最近的优先；谷雾每个单元要打 5 条地面射线，判断这里是不是比周围低。超出范围 10% 的单元淡出（4 s），新单元淡入（5 s）。超过一半范围的单元归远带：颗数减半、尺寸 ×1.4；换带时带滞回，并交叉淡入淡出。单元内容由它的坐标哈希决定，离开再回来看起来一样。
+- 吹散：云雾粒子的 `home` 弹簧把它拉回出生点，`recover` 让搅散度慢慢回落，所以战机穿云留下的洞会在几十秒里回填。
+- `GpuFxCloudCover(pos)`（`crew::gpufx`，noexcept，任何线程）：按预设的确定性云场作答，判断点是否在云层内、云团穹顶之下。不回读 GPU，各机一致，飞机吹出的洞不计入。
+- 离线测试 `gpufx_world`：预设匹配；云场的确定性和覆盖率；流式加载的预算、远带稀疏、谷雾只出现在洼地、远离后旧单元淡出、同一单元产出相同。
+
 ## 未验证 / 未做
 
 - efs RenderInfo 里 Distortion、Model、Line / LocusLine 未接（ExtLine / LocusExtendLine / EmittingExtendLine 已接，见「efs 拖尾」；Line 系的理由同节）。
 - 集 A 的两条根因修正（去 discard、点光按原版顺序读）后，天罚下我方集 A 约为原版 GPU 时间的一半（见「天罚压测」）；整体帧率在 `GpuFxLitA=1` 默认下的天罚压测（`GpuFxTest=2`）还没重跑。
 - 形状（shapes）全部只在 WARP 离线画过：实机观感（展示组 `GpuFxTest=1`）、HDR 目标上的透镜、地形上的地裂、近相机情形、开销都还没测。
+- GPU 模拟、扰动、世界云雾都只在 WARP 离线跑过：实机开销（CS 耗时、排序）、云层高度是否和各地图的地形尺度相配、雾在城市屋顶上的观感、大气透视在夜图和天空上的观感、地图名钩子与 terrain_destruct 的链是否两边都生效（日志 `GPUFX world: map name hooks` 和 `GPUFX world map`），都还没测。

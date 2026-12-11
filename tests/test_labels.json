@@ -4874,6 +4874,15 @@
     "tools/terrain_check.py"
    ]
   },
+  "gpufx_compute": {
+   "labels": [
+    "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
   "gpufx_glow": {
    "labels": [
     "plugin-core",
@@ -4886,6 +4895,14 @@
   "gpufx_gpu": {
    "labels": [
     "plugin-core",
+    "plugin-hud",
+    "plugin-native",
+    "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_gpusim": {
+   "labels": [
     "plugin-hud",
     "plugin-native",
     "test-data"
@@ -4905,6 +4922,13 @@
     "plugin-hud",
     "plugin-native",
     "test-data"
+   ],
+   "scripts": []
+  },
+  "gpufx_world": {
+   "labels": [
+    "plugin-hud",
+    "plugin-native"
    ],
    "scripts": []
   },

@@ -48,6 +48,14 @@ void ShotEnd(unsigned char* weapon,unsigned muzzle,void* muzzleEffect) noexcept;
 void GpuFxQueueJetWash(const float at[3],const float normal[3],const float flow[3],float radius,float strength,float tempK,
                        int surface) noexcept;
 
+// Plugin setup, the mission phase (after terrain_destruct.cpp's redirects of the same calls): the map preload's two
+// call sites chained, so the world's clouds (gpufx_world.h) know the map's preset.
+bool InstallWorld() noexcept;
+// Any thread: whether `pos` is inside a cloud bank of the world's clouds (gpufx_world.h CloudCover: the map preset's
+// deterministic field, the same on every machine; the holes jets blow in the drawn puffs are not counted). False with
+// the world off (GpuFxWorld=0, GpuFx off) or a map without clouds (caves).
+bool GpuFxCloudCover(const float pos[3]) noexcept;
+
 // Render thread (thermal.cpp's world begin / end redirect, firstperson.cpp's mesh callback).
 void WorldBegin(ID3D11DeviceContext* context,const void* view) noexcept;
 void WorldEnd(ID3D11DeviceContext* context,const void* view) noexcept;

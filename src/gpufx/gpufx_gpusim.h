@@ -271,17 +271,17 @@ public:
         return slot>=0 && slot<Capacity && slots_[static_cast<std::size_t>(slot)].live ? slots_[static_cast<std::size_t>(slot)].serial : 0u;
     }
     // Fades the particle of `slot` spawned as `serial` out over `fade` s (false: that one is gone already).
-    bool Kill(int slot,std::uint32_t serial,float fade) noexcept {
+    bool Kill(int slot,std::uint32_t serial,float over) noexcept {
         if(slot<0 || slot>=Capacity)return false;
         Slot& s=slots_[static_cast<std::size_t>(slot)];
         if(!s.live || s.serial!=serial)return false;
-        fade=(std::max)(fade,0.0f);
-        const float end=now_+fade;
+        over=(std::max)(over,0.0f);
+        const float end=now_+over;
         if(!(end<s.kill))return true;
         s.kill=end;
         const std::int32_t at=pending_[static_cast<std::size_t>(slot)];
-        if(at>=0){records_[static_cast<std::size_t>(at)].p.kill=end;records_[static_cast<std::size_t>(at)].p.killFade=fade;return true;}
-        SpawnRecord r{};r.p=EmptyParticle();r.p.kill=end;r.p.killFade=fade;r.slot=static_cast<std::uint32_t>(slot);r.op=kRecordKill;
+        if(at>=0){records_[static_cast<std::size_t>(at)].p.kill=end;records_[static_cast<std::size_t>(at)].p.killFade=over;return true;}
+        SpawnRecord r{};r.p=EmptyParticle();r.p.kill=end;r.p.killFade=over;r.slot=static_cast<std::uint32_t>(slot);r.op=kRecordKill;
         Put(r);
         return true;
     }
