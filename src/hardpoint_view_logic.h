@@ -39,6 +39,7 @@ inline constexpr skin::Rect kHole{592,176,1336,856};
 inline constexpr skin::Rect kWeight{584,878,1344,996};
 inline constexpr skin::Rect kDetails{1368,136,1872,996};
 inline constexpr float kItemX0=1384,kItemX1=1856,kItemY0=214,kItemPitch=44,kItemH=40;
+inline constexpr int kItemsShown=10;
 inline constexpr skin::Rect kBtnDupPylon{1384,650,1614,686};
 inline constexpr skin::Rect kBtnDelPylon{1626,650,1856,686};
 inline constexpr float kFieldY0=698,kFieldPitch=52,kFieldH=48;
@@ -73,7 +74,7 @@ public:
 
     void Open(int row,int) noexcept override {
         pos_=ar::Pos{0,row,0,0};
-        region_=0;top_=0;hoverKnown_=false;hoverListRow_=-1;reqSwitch_=-1;
+        region_=0;top_=0;browsing_=false;hoverKnown_=false;hoverListRow_=-1;reqSwitch_=-1;
         Settle();
     }
     bool Frame(const nav::DrawerKeys& k) noexcept override {
@@ -95,13 +96,23 @@ public:
         const int dx=(press[ar::kRight] ? 1 : 0)-(press[ar::kLeft] ? 1 : 0);
         const bool overList=in.pointer && geo::kList.Contains(in.x,in.y);
         const bool overDetails=in.pointer && geo::kDetails.Contains(in.x,in.y);
+        const bool overItems=overDetails && in.y>=geo::kItemY0 && in.y<geo::kBtnDupPylon.y0;
+        // Scrolling the catalog never changes the model or abandons the edit on the right.
+        // Selecting a row or moving the keyboard / pad focus returns to following the selection.
+        if(wheel && overList){
+            browsing_=true;
+            top_-=wheel;
+        }
+        if(wheel && overItems && Items()>0){
+            region_=1;
+            itemTop_=ar::detail::Clamp(itemTop_-wheel,0,MaxItemTop());
+        }
         // 1-key Delete on a pylon (when in item or field region)
         if(press[ar::kDelete] && region_>=1){
             if(page_->DeletePylon(pos_)){took=true;Settle();}
         }
         if(region_==0){
-            if(dy)StepUnit(dy);
-            if(wheel && overList)StepUnit(wheel>0 ? -1 : 1);
+            if(dy){browsing_=false;StepUnit(dy);}
             if(dx>0 || press[ar::kConfirm]){region_=1;pos_.item=0;}
         }else if(region_==1){
             const int n=Items();
@@ -125,7 +136,7 @@ public:
         if(in.pointer){
             const bool moved=!hoverKnown_ || in.x!=hoverX_ || in.y!=hoverY_;
             hoverKnown_=true;hoverX_=in.x;hoverY_=in.y;
-            if(moved)Hover(in.x,in.y);
+            if((moved && !wheel) || (wheel && overList))Hover(in.x,in.y);
             if(press[ar::kMouseLeft])took=Click(in.x,in.y) || took;
             Settle();
         }
@@ -194,8 +205,8 @@ private:
     Viewport vp_{};
     bool preview_=true;
     ar::Pos pos_{};
-    int region_=0,top_=0;
-    bool hoverKnown_=false;
+    int region_=0,top_=0,itemTop_=0;
+    bool hoverKnown_=false,browsing_=false;
     float hoverX_=0,hoverY_=0;
     int hoverListRow_=-1;
     int reqSwitch_=-1;
@@ -219,6 +230,10 @@ private:
 
     const rm::Unit* Unit() const noexcept { return page_ ? page_->UnitOfRow(pos_.row) : nullptr; }
     int Items() const noexcept { return page_ ? page_->Items(pos_) : 0; }
+    int MaxItemTop() const noexcept {
+        const int n=Items();
+        return n>geo::kItemsShown ? n-geo::kItemsShown : 0;
+    }
     int Fields() const noexcept { return page_ ? page_->Fields(pos_) : 0; }
     int LineOf(int row) const noexcept {
         for(int i=0;i<static_cast<int>(lines_.size());++i)if(lines_[i].row==row)return i;
@@ -241,6 +256,7 @@ private:
         if(to+1<n)SetUnit(lines_[to+1].row);
     }
     void SetUnit(int row) noexcept {
+        browsing_=false;
         if(row==pos_.row)return;
         pos_=ar::Pos{0,row,0,0};
         region_=0;
@@ -258,11 +274,16 @@ private:
         }
         if(region_<2)pos_.field=0;
         if(region_==0)pos_.item=0;
+        if(pos_.item<itemTop_)itemTop_=pos_.item;
+        if(pos_.item>=itemTop_+geo::kItemsShown)itemTop_=pos_.item-geo::kItemsShown+1;
+        itemTop_=ar::detail::Clamp(itemTop_,0,MaxItemTop());
         // the list scrolled to the cursor
         const int n=static_cast<int>(lines_.size());
         const int at=LineOf(pos_.row);
-        if(at>=0 && at<top_+1)top_=at>0 && lines_[at-1].row<0 ? at-1 : at;   // its group's header shown with the first
-        if(at>=top_+geo::kLinesShown)top_=at-geo::kLinesShown+1;
+        if(!browsing_){
+            if(at>=0 && at<top_+1)top_=at>0 && lines_[at-1].row<0 ? at-1 : at;   // its group's header shown with the first
+            if(at>=top_+geo::kLinesShown)top_=at-geo::kLinesShown+1;
+        }
         top_=ar::detail::Clamp(top_,0,n>geo::kLinesShown ? n-geo::kLinesShown : 0);
     }
     int Spots(const rm::Unit& u,CalloutSpot* s) const noexcept {
@@ -283,7 +304,8 @@ private:
             }
         }
         const int items=Items();
-        for(int i=0;i<items;++i)if(geo::Item(i).Contains(x,y)){if(pos_.item!=i || region_==0)region_=1;pos_.item=i;return;}
+        for(int i=itemTop_;i<items && i<itemTop_+geo::kItemsShown;++i)
+            if(geo::Item(i-itemTop_).Contains(x,y)){if(pos_.item!=i || region_==0)region_=1;pos_.item=i;return;}
         const int fields=region_>=1 ? Fields() : 0;
         for(int f=0;f<fields;++f)if(geo::Field(f).Contains(x,y)){region_=2;pos_.field=f;return;}
     }
@@ -331,8 +353,8 @@ private:
             }
         }
         const int items=Items();
-        for(int i=0;i<items;++i){
-            if(!geo::Item(i).Contains(x,y))continue;
+        for(int i=itemTop_;i<items && i<itemTop_+geo::kItemsShown;++i){
+            if(!geo::Item(i-itemTop_).Contains(x,y))continue;
             pos_.item=i;
             if(Fields()>0){region_=2;pos_.field=0;}
             else{region_=1;page_->Activate(pos_);}
@@ -529,8 +551,8 @@ private:
         CalloutSpot s[kCalloutSpotsMost];
         const int spots=Spots(u,s);
         const int items=Items();
-        for(int i=0;i<items && i<10;++i){
-            const skin::Rect r=geo::Item(i);
+        for(int i=itemTop_;i<items && i<itemTop_+geo::kItemsShown;++i){
+            const skin::Rect r=geo::Item(i-itemTop_);
             ar::Pos p=pos_;
             p.item=i;p.field=0;
             ar::Line l;

@@ -86,6 +86,9 @@ constexpr unsigned kInputManager=0x20B28A0,kWrapTable=0x5AE8;
 // off +0x4D (0x1182A00 writes them, 0x1182BC0 reads them).
 constexpr unsigned kPlayers=4,kPlayerSize=0xDD0,kWrapFirst=8,kWrapSize=0x18,kWrapEnd=0xDB8;
 constexpr unsigned kMaskPressed=0xDBC,kMaskRepeat=0xDC0,kMaskReleased=0xDC4;
+// 0x7CDC0 also ORs the masks into two independent menu snapshots: assigned pads (0x7DD09)
+// and all pads (0x7DAA3). Each starts with held, then three consecutive 32-bit edge masks.
+constexpr unsigned kAssignedPressed=0x4524,kAllPressed=0x4540;
 // The mouse's and the wheel's takes in the input callback 0x1188270, and the accumulator's cleared value.
 constexpr unsigned kMouseCall=0x1188479,kMouseTake=0x11831F0,kWheelCall=0x1188480,kWheelTake=0x11832D0,kMouseCleared=0x1765B30;
 // The swap chain's sync interval.
@@ -303,6 +306,9 @@ void ClearForUi(unsigned char* table) noexcept {
         }
         for(unsigned mask:{kMaskPressed,kMaskRepeat,kMaskReleased})std::memset(block+mask,0,4);
     }
+    // UI still runs at 0x7058F7 on a render-only frame. The skipped wrapper update would
+    // normally rebuild both snapshots. Do not replay the previous tick's menu navigation.
+    for(unsigned pressed:{kAssignedPressed,kAllPressed})std::memset(table+pressed,0,3*sizeof(std::uint32_t));
 }
 
 void SystemUpdateHook(void* system,float dt,int n) {

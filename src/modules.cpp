@@ -112,6 +112,8 @@ void ReportWork(unsigned frames,unsigned steps,double tickMs) noexcept {
         cost={};
     };
     report("tick","KeyConfigTick",perfprobe::work::keyConfig);
+    report("hook","DamageObservers",perfprobe::work::damageObservers);
+    report("hook","DamageNumbers",perfprobe::work::damageNumbers);
     for(std::size_t i=0;i<kTickCount;++i)report("tick",kTicks[i].function,tickCosts[i]);
     for(std::size_t i=0;i<kStepCount;++i)report("vehicle",kVehicleSteps[i].function,vehicleCosts[i]);
     report("walk","game",perfprobe::work::gameWalks);

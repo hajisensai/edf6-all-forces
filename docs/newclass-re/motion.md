@@ -301,12 +301,12 @@
 
 data 结构 0x34 字节，+0 是 op。
 
-- op 0 / 4，+0x14 type == 2：+0x10 是 tcontrol 索引（播放）。
-- op 1：+0x10 是 tcontrol 索引（混合），+0x14 是 type（1 或 2），+0x18 是 vcontrol。名字对照：aim_hammer → t_hammer_aim_l；base_jump_fall → t_base_jump_turn。
+- op 0 / 4（+0x14 == 2，播放）和 op 1（混合）都由 +0x0C 指定 +0x10 的类型，0 是 tcontrol 直接索引，1 是 vcontrol 变量索引。op 1 的 +0x14 和 +0x18 另管混合参数。
+- op 24 写入 v_anim_track 时，+0x10 的直接值是要重排的 tcontrol 索引。原版剑兵 base_stand 的 2..6 分别选中 t_base_stand 和四个方向，base_jump_fall 系列选 29..38。两者都以 op 0 间接播放 v_anim_track。剑兵和游骑兵该变量都是 21，嫁接时必须保留这个索引。
 - op 30：3 组 (type, value)，从 +4 开始。op 31：4 组。type 1 的 value 是 CAS 骨骼表索引。
   - op 30 是注视：(light, light, light_target) 或 (te_r, arms_r, aim_target)。
   - op 31 是双骨 IK：(jowan0, kawan0, te, 目标)。目标可以是骨骼（type 1），也可以是 vcontrol（type 0；游骑兵用的是 v_weapon_grip_ik_target 等）。
-- 其余 op（8 / 11..16 / 18 / 24 / 32 / 33）的参数是 vcontrol 索引或常数。剑兵 22 个 vcontrol 正好是游骑兵 28 个的前缀，所以不用重编号。
+- 其余 op（8 / 11..16 / 18 / 32 / 33）的参数是 vcontrol 索引或常数。剑兵 22 个 vcontrol 正好是游骑兵 28 个的前缀，所以不用重编号。
 - anmdata（0x20 字节）+0 是同一播放器内转移目标状态的索引（-1 表示无），需要重编号。mcanm +0x20 是 tcontrol 索引，或 0xBF800000 表示无。
 - 状态查找 0x11664F0 是对 mcanm 的线性搜索，往播放器末尾追加状态是安全的。
 

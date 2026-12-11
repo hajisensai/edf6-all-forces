@@ -16,6 +16,7 @@
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
+#include "plugin_work_probe.h"
 #include "scene.h"
 #include "seats.h"
 #include "playarea.h"
@@ -60,8 +61,9 @@ constexpr std::int32_t kEnemyRelation=enemypoints::kEnemyRelation,kMostTeams=ene
 // --- Names ---
 // The class name of `o` (".?AV<name>@@" from its vtable's locator), or nullptr.
 const char* ClassOf(const void* o) noexcept {
+    if(!Readable(o,8))return nullptr;
     const auto vt=At<const unsigned char*>(o,0);
-    if(!Readable(o,8) || vt<image+8 || vt>=image+edf::kImageSize || !Readable(vt-8,8))return nullptr;
+    if(vt<image+8 || vt>=image+edf::kImageSize || !Readable(vt-8,8))return nullptr;
     const auto col=*reinterpret_cast<const unsigned char* const*>(vt-8);
     if(!Readable(col,kColHierarchy+4))return nullptr;
     const std::uint32_t td=At<std::uint32_t>(col,kColType);
@@ -89,7 +91,11 @@ void KindName(const unsigned char* o,wchar_t* out,std::size_t size) noexcept {
     std::size_t n=0;
     const wchar_t* file=WeaponFile(o,&n);   // any scene object's resource key at +0x08, not only a weapon's
     if(file && n>4 && _wcsnicmp(file+n-4,L".SGO",4)==0)n-=4;
-    if(file && n){swprintf_s(out,size,L"%.*ls",static_cast<int>(n<size ? n : size-1),file);return;}
+    if(file && n) {
+        const std::size_t take=n<size ? n : size-1;
+        std::wmemcpy(out,file,take);out[take]=0;
+        return;
+    }
     const char* cls=ClassOf(o);
     if(cls && std::strncmp(cls,".?AV",4)==0)cls+=4;
     std::size_t i=0;
@@ -102,7 +108,9 @@ void WeaponName(const unsigned char* w,wchar_t* out,std::size_t size) noexcept {
     const auto name=At<const wchar_t*>(w,kWeaponName);
     if(name && Readable(name,2*sizeof(wchar_t)) && name[0]) {
         std::size_t i=0;
-        for(;i+1<size && Readable(name+i,sizeof(wchar_t)) && name[i];++i)out[i]=name[i];
+        // Usually one readable span. A short name at the end of a page must still work.
+        const bool full=Readable(name,(size-1)*sizeof(wchar_t));
+        for(;i+1<size && (full || Readable(name+i,sizeof(wchar_t))) && name[i];++i)out[i]=name[i];
         out[i]=0;
         return;
     }
@@ -272,26 +280,45 @@ void Summary(const char* why) noexcept {
         top[2]>=0 ? book.source[top[2]].damage : 0.0f,namedByTag,namedByAttacker,namedByEnemy,namedByWorld);
 }
 
-void Record(unsigned char* obj,const unsigned char* gdi,float hpBefore,bool deadBefore) noexcept {
+// One snapshot per invocation, after stock settles the hit. Nested damage has its own
+// stack frame. No game object or weak reference is cached across hits.
+struct Before { float hp; bool dead; bool ok; };
+struct After {
+    float hp;
+    bool dead;
+    std::int32_t team,objTeam;
+    unsigned char* attacker;
+};
+bool ReadAfter(const unsigned char* obj,const unsigned char* gdi,After& a) noexcept {
     __try {
-        if(!Readable(obj,kHp+4) || !Readable(gdi,kGdiTeam+4))return;
-        const float hp=At<float>(obj,kHp);
-        const float change=hpBefore-hp;
-        if(!std::isfinite(change) || change==0.0f)return;
-        // The source: the attacker (alive), the round's tag when it came from a weapon's round.
+        if(!Readable(obj,kTeam+4) || !Readable(gdi,kGdiTeam+4))return false;
+        a.hp=At<float>(obj,kHp);
+        a.dead=obj[kDead]!=0;
+        a.team=At<std::int32_t>(gdi,kGdiTeam);
+        a.objTeam=At<std::int32_t>(obj,kTeam);
         const auto ctrl=At<const unsigned char*>(gdi,kGdiAttackerCtrl);
-        unsigned char* attacker=ctrl && Readable(ctrl,0x10) && At<std::int32_t>(ctrl,0x8)>0 ? At<unsigned char*>(gdi,kGdiAttacker) : nullptr;
-        const std::int32_t team=At<std::int32_t>(gdi,kGdiTeam);
+        a.attacker=ctrl && Readable(ctrl,0x10) && At<std::int32_t>(ctrl,0x8)>0 ? At<unsigned char*>(gdi,kGdiAttacker) : nullptr;
+        return true;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+const Tag* HitTag(const After& a,Tag& tag) noexcept {
+    __try {
+        const unsigned char* settling=Source();
+        return settling && TagOf(settling,a.attacker,&tag) ? &tag : nullptr;
+    } __except(EXCEPTION_EXECUTE_HANDLER) { return nullptr; }
+}
+void Record(unsigned char* obj,const unsigned char* gdi,const Before& b,const After& a,float change,const Tag* tag) noexcept {
+    __try {
+        unsigned char* const attacker=a.attacker;
+        const std::int32_t team=a.team,objTeam=a.objTeam;
         wchar_t source[dmgstat::kNameLen],target[dmgstat::kNameLen];
         dmgstat::Side side;
-        Tag tag;
         int named=0;   // 0 tag, 1 a friendly attacker, 2 an enemy, 3 the world
-        const unsigned char* settling=Source();
-        if(settling && TagOf(settling,attacker,&tag)){
-            side=tag.side;wcscpy_s(source,tag.name);
-            if(tag.dronePass && change>0 && !deadBefore && EnemyTeam(At<std::int32_t>(obj,kTeam)))
+        if(tag){
+            side=tag->side;wcscpy_s(source,tag->name);
+            if(tag->dronePass && change>0 && !b.dead && EnemyTeam(objTeam))
                 Log("JET v=%p M101 gun hit passStart=%llu target=%p before=%.1f after=%.1f attacker=%p",
-                    tag.drone,static_cast<unsigned long long>(tag.dronePass),obj,hpBefore,hp,attacker);
+                    tag->drone,static_cast<unsigned long long>(tag->dronePass),obj,b.hp,a.hp,attacker);
         }
         else if(!attacker && (team<0 || team>=kMostTeams)) {   // nobody's and no side's: a mission script's blast, the world
             named=3;
@@ -310,9 +337,8 @@ void Record(unsigned char* obj,const unsigned char* gdi,float hpBefore,bool dead
             if(attacker && VehicleClassOf(attacker)>=0)KindName(attacker,source,_countof(source));
             else swprintf_s(source,L"%ls",Tr(Tx::statsUnknownWeapon));
         }
-        const std::int32_t objTeam=At<std::int32_t>(obj,kTeam);
         const dmgstat::Group group=GroupOf(obj,objTeam,target,_countof(target));
-        const dmgstat::Hit h{side,source,group,target,change>0.0f ? change : -change,change<0.0f,!deadBefore && obj[kDead]!=0,
+        const dmgstat::Hit h{side,source,group,target,change>0.0f ? change : -change,change<0.0f,!b.dead && a.dead,
                              static_cast<std::uint32_t>(GameMs()-missionAt)};
         AcquireSRWLockExclusive(&lock);
         const std::uint32_t span=book.time.spanMs;
@@ -347,19 +373,11 @@ bool On() noexcept { return Cfg().enabled && Cfg().damageStats; }
 // A kill this machine settled (the hit took a live target to dead: only the victim's authority writes its HP, so one
 // machine a kill), for the Vehicler's logistics points (vehicler_logistics.h VehiclerKill): the shooter the round's tag
 // names (its owner, the weapon that fired it), else the hit's attacker. Nothing booked here: the points are its.
-void NoteKill(unsigned char* obj,const unsigned char* gdi) noexcept {
+void NoteKill(unsigned char* obj,const After& a,const Tag* tag) noexcept {
     __try {
-        if(!Readable(obj,kTeam+4) || !obj[kDead] || !Readable(gdi,kGdiTeam+4))return;
-        const auto ctrl=At<const unsigned char*>(gdi,kGdiAttackerCtrl);
-        unsigned char* attacker=ctrl && Readable(ctrl,0x10) && At<std::int32_t>(ctrl,0x8)>0 ? At<unsigned char*>(gdi,kGdiAttacker) : nullptr;
-        unsigned char* shooter=attacker;
-        const unsigned char* weapon=nullptr;
-        Tag tag;
-        if(const unsigned char* settling=Source(); settling && TagOf(settling,attacker,&tag)) {
-            weapon=tag.weapon;
-            if(!shooter)shooter=const_cast<unsigned char*>(static_cast<const unsigned char*>(tag.owner));
-        }
-        VehiclerKill(obj,shooter,weapon,EnemyTeam(At<std::int32_t>(obj,kTeam)),WeakPartObject(obj));
+        unsigned char* shooter=a.attacker;
+        if(!shooter && tag)shooter=const_cast<unsigned char*>(static_cast<const unsigned char*>(tag->owner));
+        VehiclerKill(obj,shooter,tag ? tag->weapon : nullptr,EnemyTeam(a.objTeam),WeakPartObject(obj));
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
 
@@ -373,7 +391,6 @@ SpawnFn spawnNext=nullptr;
 SettleFn settleNext=nullptr;
 AreaFn areaNext=nullptr;
 
-struct Before { float hp; bool dead; bool ok; };
 Before Read(const unsigned char* obj) noexcept {
     __try {
         if(Readable(obj,kHp+4))return Before{At<float>(obj,kHp),obj[kDead]!=0,true};
@@ -382,15 +399,8 @@ Before Read(const unsigned char* obj) noexcept {
 }
 // The hit's attacker (GameDamageInfo +0x10, alive), and whether the hit took HP off a target alive before it, for
 // wastedfire.cpp (a hit that leaves the HP where it was: the game would not let it hurt).
-void NoteWasted(const unsigned char* obj,const unsigned char* gdi,const Before& b) noexcept {
-    __try {
-        if(!b.ok || b.dead || !Readable(gdi,kGdiAttackerCtrl+8))return;
-        const auto ctrl=At<const unsigned char*>(gdi,kGdiAttackerCtrl);
-        if(!ctrl || !Readable(ctrl,0x10) || At<std::int32_t>(ctrl,0x8)<=0)return;
-        const float hp=At<float>(obj,kHp);
-        if(!std::isfinite(hp))return;
-        WastedFireHit(At<const void*>(gdi,kGdiAttacker),obj,hp<b.hp);
-    } __except(EXCEPTION_EXECUTE_HANDLER) {}
+void NoteWasted(const unsigned char* obj,const After& a,const Before& b) noexcept {
+    if(!b.dead && a.attacker && std::isfinite(a.hp))WastedFireHit(a.attacker,obj,a.hp<b.hp);
 }
 // A hit with HP taken, for the tactical layer (the attacker alive):
 //  - an enemy's on this side (the attacker of a team hostile to the player's, the target not): the attacker ledger
@@ -398,17 +408,14 @@ void NoteWasted(const unsigned char* obj,const unsigned char* gdi,const Before& 
 //    ledger too (NotePlayerHit);
 //  - this side's on an enemy: the shooter's output (NoteDealt; the attacker is the soldier for its own weapons, the
 //    vehicle for a vehicle's, whichever seat fired: the fire board's rate, tactical_team.h OutputRate).
-void NoteTactical(const unsigned char* obj,const unsigned char* gdi,const Before& b) noexcept {
+void NoteTactical(const unsigned char* obj,const After& a,const Before& b) noexcept {
     __try {
-        if(!b.ok || b.dead || !Readable(gdi,kGdiTeam+4) || !Readable(obj,kTeam+4))return;
-        const auto ctrl=At<const unsigned char*>(gdi,kGdiAttackerCtrl);
-        if(!ctrl || !Readable(ctrl,0x10) || At<std::int32_t>(ctrl,0x8)<=0)return;
-        const auto attacker=At<const unsigned char*>(gdi,kGdiAttacker);
+        const float hp=a.hp;
+        if(b.dead || !std::isfinite(hp) || !(hp<b.hp))return;
+        const auto attacker=a.attacker;
         if(!attacker || !Readable(attacker,0x10))return;
-        const bool byEnemy=EnemyTeam(At<std::int32_t>(gdi,kGdiTeam)),onEnemy=EnemyTeam(At<std::int32_t>(obj,kTeam));
+        const bool byEnemy=EnemyTeam(a.team),onEnemy=EnemyTeam(a.objTeam);
         if(byEnemy==onEnemy)return;
-        const float hp=At<float>(obj,kHp);
-        if(!std::isfinite(hp) || !(hp<b.hp))return;
         const std::uint64_t now=GameMs();
         if(byEnemy) {
             tactical::NoteHit(attacker,At<const void*>(attacker,0x08),b.hp-hp,now);
@@ -445,13 +452,30 @@ bool KeyTarget(const void* o) noexcept {
 }
 namespace {
 std::uintptr_t __fastcall DamageHook(unsigned char* obj,unsigned char* gdi,std::uintptr_t r8,std::uintptr_t r9) noexcept {
-    const bool on=On();
+    const auto& cfg=Cfg();
+    const bool on=cfg.enabled && cfg.damageStats;
+    const bool timed=cfg.debug && cfg.perfProbe && perfprobe::work::gameThread;
+    const LONGLONG begin=timed ? perfprobe::work::Now() : 0;
     const Before b=Read(obj);
+    const LONGLONG pre=timed ? perfprobe::work::Now()-begin : 0;
     const std::uintptr_t r=damageNext(obj,gdi,r8,r9);
-    if(on && b.ok)Record(obj,gdi,b.hp,b.dead);
-    if(b.ok && !b.dead && VehiclerLogisticsWanted())NoteKill(obj,gdi);
-    NoteWasted(obj,gdi,b);
-    if(Cfg().enabled)NoteTactical(obj,gdi,b);
+    // Exclude the native handler, including any nested damage and the number hook.
+    const LONGLONG post=timed ? perfprobe::work::Now() : 0;
+    After a;
+    if(b.ok && (!b.dead || on) && ReadAfter(obj,gdi,a)) {
+        const float change=b.hp-a.hp;
+        const bool bookHit=on && std::isfinite(change) && change!=0.0f;
+        const bool credit=!b.dead && a.dead && VehiclerLogisticsWanted();
+        if(bookHit || credit) {
+            Tag tag;
+            const Tag* const source=HitTag(a,tag);
+            if(bookHit)Record(obj,gdi,b,a,change,source);
+            if(credit)NoteKill(obj,a,source);
+        }
+        NoteWasted(obj,a,b);
+        if(Cfg().enabled)NoteTactical(obj,a,b);
+    }
+    if(timed)perfprobe::work::damageObservers.Add(pre+(perfprobe::work::Now()-post));
     return r;
 }
 unsigned char* __fastcall SpawnHook(void* mgr,void* matrix,void* factory,unsigned char* param) noexcept {
@@ -504,7 +528,19 @@ dmgstat::Side AttackerSide(unsigned char* attacker) noexcept {
     return SideOf(attacker,nullptr);
 }
 
-bool WeakPartObject(const unsigned char* victim) noexcept { return victim && dmgnum::WeakPartClass(ClassOf(victim)); }
+bool WeakPartObject(const unsigned char* victim) noexcept {
+    // Repeated hits on the same class need no further RTTI walk. Only ClassOf's
+    // successful stock-image lookups qualify, never object addresses or clones.
+    struct Last { const void* vtable; bool weak; };
+    static thread_local Last last{};
+    if(!Readable(victim,sizeof(void*)))return false;
+    const auto vt=At<const void*>(victim,0);
+    if(vt && vt==last.vtable)return last.weak;
+    const char* cls=ClassOf(victim);
+    if(!cls)return false;
+    last=Last{vt,dmgnum::WeakPartClass(cls)};
+    return last.weak;
+}
 
 bool InstallDamageStats() noexcept {
     __try {

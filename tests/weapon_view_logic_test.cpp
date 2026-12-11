@@ -356,6 +356,24 @@ void Badges() {
     Check(Said(v,r.texts.badgeNew) && Said(v,r.texts.badgeUp),"NEW / UP badges on the rows");
 }
 
+void WheelAndPreview() {
+    Rig r;
+    for(int i=0;i<30;++i){
+        Check(r.catalog.AddExtra(100+i,0,i,L"Test"),"long list");
+        r.game.owned.insert(100+i);
+    }
+    r.page.Refresh();
+    r.OpenDrawer();
+    r.in.pointer=true;r.in.x=800;r.in.y=250;r.in.wheel=-1;
+    r.Frame();
+    Check(r.view.Top()==1 && r.view.At().item==1,"the first notch scrolls the list under the pointer");
+    r.in.wheel=-3;r.Frame();
+    Check(r.view.Top()==4 && r.view.At().item==4,"multiple notches in one frame");
+    r.in.wheel=0;r.in.lookY=-1.f;r.in.stickKeys=KeyBit(kJumpNext);
+    r.Tap(kJumpNext);
+    Check(r.view.At().item==4,"turning the preview does not jump the list");
+}
+
 void Fuzz() {
     Rig r;
     r.OpenDrawer();
@@ -388,6 +406,7 @@ int main() {
     SlotsCategoriesFilters();
     SearchAndFavourite();
     Badges();
+    WheelAndPreview();
     Fuzz();
     std::printf("weapon_view_logic_test: %d checks ok\n",checks);
     return 0;

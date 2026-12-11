@@ -15,6 +15,8 @@ struct Point { float x,z; };
 // lower one; a side contact only touches. An attachment hangs a visual part without a solid contact on the nearest
 // solid part not above it: no support polygon (first=count=0) and no area.
 enum ContactKind : std::uint32_t { kSideContact=0,kACarriesB=1,kBCarriesA=2,kAttached=3 };
+// Runtime only. Two loose fittings can fall together, but cannot prop one another up.
+constexpr std::uint32_t kFixtureBond=4;
 struct Contact { std::uint32_t a,b; float spot[3]; std::uint32_t first,count,kind; float area; };
 struct Anchor { std::uint32_t part; float spot[3]; };
 struct Model {
@@ -67,6 +69,48 @@ struct Catalog {
         return it!=placements.end() && it->record==record ? &models[it->model] : nullptr;
     }
 };
+
+// A shared-body MAPO 2/0 fitting can have its own HKT. On the Kasenjiki apartments the 1 m cells connect
+// upper windows to pipes and doors on the ground floor (#123). They are fixtures of the original type-0
+// shell, not piers. Keep their mass, collision, part ids and native shatter, with load flowing to that shell.
+// Do this once per validated template, before the ground index and the per-placement state are built.
+inline void BindMountedFixtures(Model& m) {
+    const auto n=m.parts.size();
+    const auto shell=[&](std::uint32_t i){return !m.VisualOnly(i) && (m.sourceModes[i]&255u)==0;};
+    std::vector<std::uint8_t> mounted(n);
+    for(const auto& l:m.links) {
+        if(m.VisualOnly(l.a) || m.VisualOnly(l.b))continue;
+        if(shell(l.a) && m.sourceModes[l.b]==2)mounted[l.b]=1;
+        if(shell(l.b) && m.sourceModes[l.a]==2)mounted[l.a]=1;
+    }
+    if(std::find(mounted.begin(),mounted.end(),1)==mounted.end())return;
+
+    // A type 2/0 body can also be a real structural member. Require an intact bearing path for every other
+    // solid without using any proposed fixture, so this change cannot detach part of an undamaged building.
+    std::vector<std::vector<std::uint32_t>> up(n);
+    for(const auto& l:m.links) {
+        if(mounted[l.a] || mounted[l.b] || m.VisualOnly(l.a) || m.VisualOnly(l.b))continue;
+        if(l.kind==kACarriesB)up[l.a].push_back(l.b);
+        if(l.kind==kBCarriesA)up[l.b].push_back(l.a);
+    }
+    std::vector<std::uint8_t> reached(n);
+    std::vector<std::uint32_t> queue;
+    for(std::uint32_t i=0;i<n;++i)if(m.parts[i].anchored && !mounted[i]){reached[i]=1;queue.push_back(i);}
+    for(std::size_t j=0;j<queue.size();++j)for(auto i:up[queue[j]])if(!reached[i]) {
+        reached[i]=1;queue.push_back(i);
+    }
+    for(std::size_t i=0;i<n;++i)if(!mounted[i] && !m.VisualOnly(i) && !reached[i])return;
+
+    for(std::size_t i=0;i<n;++i)if(mounted[i])m.parts[i].anchored=0;
+    m.anchors.erase(std::remove_if(m.anchors.begin(),m.anchors.end(),
+        [&](const Anchor& a){return mounted[a.part]!=0;}),m.anchors.end());
+    for(auto& l:m.links) {
+        if((!mounted[l.a] && !mounted[l.b]) || m.VisualOnly(l.a) || m.VisualOnly(l.b))continue;
+        if(shell(l.a))l.kind=kACarriesB;
+        else if(shell(l.b))l.kind=kBCarriesA;
+        else l.kind=kFixtureBond;
+    }
+}
 
 class Reader {
     const unsigned char* cursor;
@@ -138,6 +182,7 @@ inline bool Parse(const unsigned char* data,std::size_t bytes,Catalog& out) {
                 if(!std::isfinite(anchor.spot[k]) || anchor.spot[k]<m.parts[anchor.part].lo[k] ||
                    anchor.spot[k]>m.parts[anchor.part].hi[k])return false;
         }
+        BindMountedFixtures(m);
     }
     if(r.Remaining())return false;
     out=std::move(parsed);
@@ -188,7 +233,7 @@ inline std::vector<Fragment> AnchorFractures(const Model& model,const std::vecto
     if(active.size()!=n || previousSupport.size()!=model.anchors.size() ||
        currentSupport.size()!=previousSupport.size())return {};
     std::vector<std::vector<std::uint32_t>> adjacent(n),anchors(n);
-    for(const auto& e:model.links)if(!model.VisualOnly(e.a) && !model.VisualOnly(e.b)){
+    for(const auto& e:model.links)if(e.kind!=kFixtureBond && !model.VisualOnly(e.a) && !model.VisualOnly(e.b)){
         adjacent[e.a].push_back(e.b);adjacent[e.b].push_back(e.a);
     }
     for(std::uint32_t i=0;i<model.anchors.size();++i)anchors[model.anchors[i].part].push_back(i);
@@ -334,7 +379,7 @@ inline std::vector<Fragment> Unsupported(const Model& model,const std::vector<st
                 const auto& l=model.links[k];const auto j=l.a==i ? l.b : l.a;
                 if(!g.solid[j])continue;
                 if(!standing[j]){if(!seen[j]){seen[j]=1;group.parts.push_back(j);}continue;}
-                if(Bearing(l))continue;   // a standing part resting on this component does not hold it up
+                if(l.kind!=kSideContact)continue;   // only structural side contacts can hold the group
                 hold.Add(l);
                 detail::AddPatch(model,l,contacts);
                 contactY=(std::max)(contactY,l.spot[1]);
@@ -366,7 +411,7 @@ inline std::vector<Fragment> Unsupported(const Model& model,const std::vector<st
             for(int d=0;d<3;++d)group.centre[d]+=p.mass*p.centre[d];
             for(auto k:g.edges[i]) {
                 const auto& l=model.links[k];const auto j=l.a==i ? l.b : l.a;
-                if(!g.solid[j] || !standing[j])continue;
+                if(l.kind==kFixtureBond || !g.solid[j] || !standing[j])continue;
                 if(!grounded[j]){if(!seen[j]){seen[j]=1;group.parts.push_back(j);}continue;}
                 if(!Bearing(l)){hold.Add(l);continue;}
                 if(Carrier(l)!=j)continue;

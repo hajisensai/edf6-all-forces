@@ -90,6 +90,10 @@ int main() {
           "behind the player's heading, over it, looking down along it");
 
     // The picture-in-picture: its size clamped, its place inside the view, its pixels even and inside.
+    Check(ShowInset(Mode::fixed,true,false) && ShowInset(Mode::follow,true,false),"fixed and follow own the inset");
+    Check(!ShowInset(Mode::free,true,false) && !ShowInset(Mode::off,true,false),"free and off never reserve the inset");
+    Check(!ShowInset(Mode::fixed,true,true) && !ShowInset(Mode::follow,true,true) && !ShowInset(Mode::fixed,false,false),
+          "vehicle free look, the map or the user's toggle releases the inset");
     Share s=PipShare(0.28f,1.0f,0.35f);
     Check(Near(s.w,0.28f) && Near(s.h,0.28f) && Near(s.x,0.72f) && Near(s.y,0.72f*0.35f),"the default share: right, under the radar");
     Check(Near(PipShare(2.0f,0.0f,0.0f).w,0.5f) && Near(PipShare(0.0f,0.0f,0.0f).w,0.1f),"its size clamped to 0.1..0.5");

@@ -13,7 +13,7 @@
 //     slots a class does not have (载具手 2 of 6, 刻印剑士 3 of 6) stay empty.
 // The book (Mods/Plugins/EDF6VehicleCrew.presets.ini, UTF-8, written atomically by the caller) keeps at most kPresetMost
 // presets, the current one and which preset each mission was last started with (the map's 本关出动 row):
-//   [Book]          Format=<kFormat>   Current=<1-based, 0 none>
+//   [Book]          Format=<kFormat>   Current=<1P, 1-based, 0 none>   Current2=<2P, optional>
 //   [Preset<n>]     Name=<UTF-8, 1..kPresetNameMost bytes>   Class=<0..5, absent: player not stored>
 //                   Weapons<c>=<name>,<name>,<name>,<name>,<name>,<name>   (c 0..5; a line not there: all 6 empty)
 //                   S.<ini key>=<value>                                     (one per support key)
@@ -128,7 +128,9 @@ struct Preset {
 };
 struct Book {
     std::vector<Preset> presets;
-    int current=-1;                                         // index; -1 none
+    int current=-1;                                        // 1P and the world map; -1 none
+    int current2=-1;                                       // 2P's independent selection in the same book
+    int& Current(int who) noexcept { return who==1 ? current2 : current; }
     std::vector<std::pair<std::string,int>> missions;       // normalized mission key -> index, sorted by key
 };
 
@@ -217,6 +219,7 @@ inline std::string Serialize(const Book& b) {
     out+=std::to_string(kFormat);
     out+="\r\nCurrent=";
     out+=std::to_string(b.current<0 ? 0 : b.current+1);
+    if(b.current2>=0)out+="\r\nCurrent2="+std::to_string(b.current2+1);
     out+="\r\n";
     for(std::size_t i=0;i<b.presets.size();++i) {
         const Preset& p=b.presets[i];
@@ -242,7 +245,7 @@ inline std::string Serialize(const Book& b) {
 inline bool Parse(std::string_view text,Book* out,std::string* why) {
     auto no=[&](const std::string& w){if(why)*why=w;return false;};
     Book b;
-    int current=0;
+    int current=0,second=0;
     bool formatSeen=false;   // no Format line: version 1, read as it is (see the top)
     std::vector<std::pair<std::string,int>> missions;
     enum class Sec { none, book, preset, missions } sec=Sec::none;
@@ -287,8 +290,9 @@ inline bool Parse(std::string_view text,Book* out,std::string* why) {
                     return no(where+"方案文件格式版本不是 "+std::to_string(kFormat)+"（更新的插件写的？）");
                 formatSeen=true;
             }
-            else if(key!="Current" || !detail::ParseInt(value,0,kPresetMost,&current))
-                return no(where+"[Book] 只认 Format="+std::to_string(kFormat)+" 和 Current=0–8");
+            else if((key!="Current" && key!="Current2") ||
+                    !detail::ParseInt(value,0,kPresetMost,key=="Current2" ? &second : &current))
+                return no(where+"[Book] 只认 Format="+std::to_string(kFormat)+"、Current 和 Current2（0–8）");
             break;
         case Sec::missions: {
             int n=0;
@@ -329,7 +333,9 @@ inline bool Parse(std::string_view text,Book* out,std::string* why) {
         if(!ValidPreset(q,&w))return no("方案 "+std::to_string(i+1)+"："+w);
     }
     if(current>static_cast<int>(b.presets.size()))return no("Current 指向不存在的方案");
+    if(second>static_cast<int>(b.presets.size()))return no("Current2 指向不存在的方案");
     b.current=current-1;
+    b.current2=second-1;
     std::sort(missions.begin(),missions.end());
     for(const auto& m:missions) {
         if(m.second>=static_cast<int>(b.presets.size()))continue;
@@ -405,6 +411,8 @@ inline bool DeletePreset(Book& b,int index) {
     b.missions.swap(kept);
     if(b.current==index)b.current=-1;
     else if(b.current>index)--b.current;
+    if(b.current2==index)b.current2=-1;
+    else if(b.current2>index)--b.current2;
     return true;
 }
 

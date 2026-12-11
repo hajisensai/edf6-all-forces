@@ -156,6 +156,15 @@ ok(all(common[(s_, a)] == v for s_ in range(4) for a, v in
        {0x16: 0x28, 0x17: 0x24, 0x18: 0x12, 0x19: 0x15, 0x1A: 0x16, 0x1B: 0x22, 0x1C: 0x25, 0x1D: 0x58, 0x1E: 0x2D, 0x1F: 0x2E,
         0x20: 0x2F, 0x21: 0x27}.items()),
    'common page defaults W S A D E, Spot Q, Shotcut T, Chat ControlL, 1 2 3, VoiceChat V, in sets 0..3 (0xD48B0)')
+combat = writes(0xD50D0)
+ok('kMechJumpAction=0x3E' in keybind and PAGES[7][-1] == 0x3E and all(combat[(s_, 0x3E)] == 0x0D for s_ in range(4)),
+   'stock mech page jump: middle mouse in all sets (0xD50D0)')
+# 0x7A536 builds the 7-column seat-action rows. In combat row 2, column 4 is the jump.
+ok(p.get_data(0x7A552, 7) == bytes.fromhex('c74558 3d3c3e4e') and
+   ins(0x57339A, 7)[0x57339A] == ('mov', 'r9d, dword ptr [rdx + 0x2b4]'),
+   'combat row (seat+0x2B4): the fifth action is 0x3E')
+ok(p.get_data(0x57340F, 22) == bytes.fromhex('6683c901 4538a8a0090000 660f44c8 66898ae8020000'),
+   'combat jump: key object +0x9A0 writes bit 0x01 at seat+0x2E8')
 drive = writes(0xD52F0)
 ok(all(drive[(s_, a)] == v for s_ in range(4) for a, v in {0x32: 0x28, 0x33: 0x24, 0x34: 0x63, 0x35: 0xC, 0x36: 0xD, 0x4D: 0xE}.items()),
    'drive page defaults W S Space, mouse L, M (0x36), R (0x4D) in sets 0..3 (0xD52F0)')

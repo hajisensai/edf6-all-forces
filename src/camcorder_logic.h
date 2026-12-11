@@ -128,6 +128,11 @@ inline Mode OnFollowKey(Mode m) noexcept { return m==Mode::follow ? Mode::fixed 
 // The soldier is held (no move, look, fire) only while flying free.
 inline bool HoldsSoldier(Mode m) noexcept { return m==Mode::free; }
 
+// A temporary change of view only suspends the inset. Keep the pose, mode and the Home toggle.
+constexpr bool ShowInset(Mode m,bool enabled,bool otherView) noexcept {
+    return enabled && !otherView && (m==Mode::fixed || m==Mode::follow);
+}
+
 // The picture-in-picture's rectangle as shares of the main view {x, y, w, h}: `size` the share of the view's width it is
 // (its height keeps the view's aspect), placed at `px` / `py` across the room left (0 left / top, 1 right / bottom).
 struct Share { float x,y,w,h; };

@@ -112,7 +112,9 @@ struct Data {
 };
 // The published frames: `back` is the game thread's to fill, `front` the draw thread's to read, the third
 // waits in `middle` (its index, kFresh while the draw has not taken it).
-struct Snapshot { stepfresh::Step step; float me[3]; int count; Data d[kEntries]; bool cockpit; PlayerJetReadout jet; bool heli; HeliCue heliCue;
+struct Snapshot { stepfresh::Step step; float me[3]; int count; Data d[kEntries];
+                  const unsigned char* owner; // identity only on the draw thread; the personal readouts below belong to this soldier
+                  bool cockpit; PlayerJetReadout jet; bool heli; HeliCue heliCue;
                   bool drill; DrillCue drillCue; bool emc; EmcCue emcCue;
                   bool launcher; LauncherReadout launch; bool barga; bargaaim::Readout bargaAim; bool heliSight; HeliSightReadout heliAim;
                   bool gunner; GunnerReadout gun; bool highCam,highCamOn,highCamKeys; bool heliFly; PlayerHeliReadout heliHud;
@@ -243,9 +245,8 @@ bool ImpactCross(void* drawer,void* ctx,const float* vp,float width,float height
 void ImpactMark(void* drawer,void* ctx,const float* vp,float width,float height,float s,const PlayerJetReadout& j) noexcept;
 void LauncherMarks(void* drawer,void* ctx,Text* text,const float* vp,float width,float height,float s,const LauncherReadout& l,
                    Line* lines,int* at) noexcept;
-void HighCamHint(Text* text,float width,float height,float s,bool on,bool keys,Line* lines,int* at) noexcept;
-// The camcorder's line (camcorder.cpp PlayerCamcorder): its mode, the recording's time, a capture's result; top centre.
-void CamcorderLine(Text* text,float width,float height,float s,const CamcorderReadout& c,Line* lines,int* at) noexcept;
+// A single measured row for the seat's camera controls and the camcorder.
+void CameraStrip(void* drawer,void* ctx,Text* text,float width,float height,float s,const Snapshot& snap,Line* lines,int* at) noexcept;
 void SeatLine(Text* text,float width,float height,const SeatPrompt& p,Line* lines,int* at) noexcept;
 void TurretMark(void* drawer,void* ctx,const float* vp,float width,float height,float s,const TurretCamReadout& r,bool square) noexcept;
 void GunnerMarks(void* drawer,void* ctx,Text* text,const float* vp,float width,float height,float s,const GunnerReadout& g,
@@ -428,9 +429,13 @@ void StockDockHud(void* drawer,void* ctx,Text* text,const float* vp,float width,
 void ControlKeyName(int vk,wchar_t* out,int size) noexcept;
 
 // The camera of the HUD pass GaugeHook is about to draw (its player's: split screen), for HudDraw's per-player marks.
-static const void* passCamera=nullptr;
+inline const void* passCamera=nullptr;
 inline std::uintptr_t passPlayerRefKey=0,passPlayerSoldierKey=0;
 namespace hudi {
+inline bool HudPassFor(const void* human) noexcept {
+    const auto key=reinterpret_cast<std::uintptr_t>(human);
+    return key && (key==passPlayerRefKey || key==passPlayerSoldierKey);
+}
 bool Invert4(const float* m,float* out) noexcept;
 }  // namespace hudi
 bool CameraRay(float* eye,float* dir) noexcept;

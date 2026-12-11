@@ -320,6 +320,34 @@ int main() {
         Check(Frame(f,c,t,lens,side,LensYFor(64,64)),"after Reset the pass builds itself again");
         LensChecks(before,Read(f,t),lensBefore,0.004f,"after reset");
     }
+    // The camcorder keeps a resolved frame before drawing HUD, restoring just its rectangle to MSAA.
+    {
+        constexpr DXGI_FORMAT fmt=DXGI_FORMAT_R8G8B8A8_UNORM;
+        UINT quality=0;
+        if(SUCCEEDED(f.device->CheckMultisampleQualityLevels(fmt,4,&quality)) && quality>0) {
+            LensCompositor inset;
+            const Target screen=MakeTarget(f,96,64,fmt,fmt,4);
+            const Target saved=MakeTarget(f,96,64,fmt,fmt);
+            const Target output=MakeTarget(f,96,64,fmt,fmt);
+            const float hud[4]={1,0,1,1};
+            f.context->ClearRenderTargetView(screen.rtv.Get(),hud);
+            const int outside[4]={64,12,33,24},box[4]={64,12,32,24};
+            Check(!inset.RestoreInset(f.context.Get(),screen.texture.Get(),saved.texture.Get(),outside),
+                  "a resized back buffer rejects an inset past its edge");
+            Check(inset.RestoreInset(f.context.Get(),screen.texture.Get(),saved.texture.Get(),box),
+                  "a pre-HUD inset can be restored above a multisampled HUD");
+            f.context->ResolveSubresource(output.texture.Get(),0,screen.texture.Get(),0,fmt);
+            const Pixels actual=Read(f,output),expected=Read(f,saved);
+            bool correct=true;
+            for(UINT y=0;y<64;++y)for(UINT x=0;x<96;++x) {
+                const float* pixel=x>=64 && y>=12 && y<36 ? expected.At(x,y) : hud;
+                for(int k=0;k<4;++k)if(std::fabs(actual.At(x,y)[k]-pixel[k])>0.005f)correct=false;
+            }
+            Check(correct,"the inset's own pixels inside, HUD intact outside");
+            inset.DiscardInset();
+            Check(!inset.HoldsLensView(),"no saved frame retained while free look owns the screen");
+        }
+    }
     // The lens view's texture sampled directly: the cached view's life (docs/scope-pip-re.md §5.4).
     {
         c.Reset();

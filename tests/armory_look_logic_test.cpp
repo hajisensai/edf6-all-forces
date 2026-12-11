@@ -28,6 +28,12 @@ struct Pick { int cls,outfit,ch,idx; };
 
 struct FakeGame final : Game {
     bool ready=true;
+    int accessory=-1;
+    bool listening=false;
+    int Accessory() const noexcept override { return accessory; }
+    bool Listening() const noexcept override { return listening; }
+    void Equip(int item) noexcept override { accessory=item; }
+    void Listen(bool on) noexcept override { listening=on; }
     int current=0, classes=6, outfit=kMission, mission=1;
     bool unlocked=true, chosen41=false, fail=false;
     bool offered41[kClasses]{true,true,true,true,false,false};
@@ -356,6 +362,38 @@ void Cards() {
     Check(none.Count(0)==0 && none.Swatches(0,sw,4)==0,"detached cards are empty");
 }
 
+void Accessories() {
+    Rig r;
+    Check(!r.edit.Activate(0,kRowAccessory,1),"no local slot for player two");
+    r.game.accessory=0;
+    r.texts.shareSource=L"Fushi source";
+    r.texts.shareRange=L"40 m online";
+    r.Frame();
+    Check(r.edit.Rows(0)==5 && r.cards.Count(0)==3,"two local rows outside the outfit card");
+    r.Tap(kDown);r.Tap(kDown);r.Tap(kDown);r.Tap(kRight);
+    Check(r.view.Row()==kRowAccessory && r.view.Item()==1 && r.game.accessory==0,"focus does not start sharing");
+    static Layer b;
+    r.view.Build(&b);
+    Check(Said(b,r.texts.shareSource) && Said(b,r.texts.shareRange),"sharing scope visible before equipping");
+    r.Tap(kConfirm);
+    Check(r.game.accessory==1 && r.edit.Current(5,kRowAccessory)==1,"the CD spans classes");
+    r.Tap(kDown);r.Tap(kRight);r.Tap(kConfirm);
+    Check(r.game.listening && r.game.accessory==1,"independent reception");
+    const auto badge=lv::geo::Tile(kRowAccessory,2);
+    const auto listen=lv::geo::Tile(kRowReceive,1);
+    Check(badge.y1+54<lv::geo::Head(kRowReceive).y0 && listen.y1<lv::geo::kList.y1,"text and controls fit the panel");
+    r.in.pointer=true;
+    r.in.x=(badge.x0+badge.x1)/2;r.in.y=(badge.y0+badge.y1)/2;
+    r.Tap(kMouseLeft);
+    Check(r.game.accessory==2 && r.game.listening,"clicking the badge replaces the CD");
+    r.game.mission=-1;
+    r.Frame();
+    Check(r.edit.Rows(0)==3 && r.edit.Section(0,1)==kRowAccessory,"local options independent of palette");
+    Check(r.edit.Activate(0,1,0) && r.game.accessory==0,"unequip without a palette");
+    Check(!r.edit.Activate(0,1,3) && !r.edit.Activate(0,2,2),"no out-of-range local option");
+    Check(r.game.colours.empty() && r.game.outfits.empty(),"local controls never write GameStatus");
+}
+
 void RandomWalk() {
     std::mt19937 rng(20261128u);
     Rig r;
@@ -394,6 +432,7 @@ int main() {
     ViewHints();
     ViewBuild();
     Cards();
+    Accessories();
     RandomWalk();
     std::printf("armory_look_logic: %d checks ok\n",checks);
     return 0;

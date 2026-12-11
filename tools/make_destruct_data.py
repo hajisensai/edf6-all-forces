@@ -19,7 +19,7 @@ archives; imported maps: Mods/MAP/<NAME>.MAPINFO.JSON beside them):
     the pieces' world xz AABBs shrunk by RING metres;
   - a city map's ground is mdx model blocks (mapb def type 3 '.mdx', not far-only, XZ area >= AREA_MIN, with a collision
     body of that name in the MAD): written as pieces of kind PIECE_MDX whose leaves are the model's meshes (MESH rows:
-    object / mesh index, vertex and index counts, topology, local bounds, local -> model matrix); one default hardness;
+    object / mesh index, vertex and index counts, topology, local bounds, local -> model matrix); one material hardness per mesh;
   - per terrain piece, the ground gap of every instance of its ground compound shapes (the collision mesh parts a
     crater hands over to the underlay height field, src/terrain_destruct.cpp DisableGroundOver): the most any vertex
     or triangle centre of the instance lies above the underlay field under it (the lower of the field's two folds of
@@ -61,8 +61,7 @@ DATA = sys._MEIPASS if getattr(sys, 'frozen', False) else os.path.join(HERE, '..
 OVERRIDES = os.path.join(DATA, 'data', 'terrain_hardness.json')
 
 MAGIC = b'DSTR'
-VERSION = 12                # the props a crater takes (rocks, grown models) and the field samples they stand on (v11: each
-                            # ground gap list carries its instances' XZ boxes after their gaps)
+VERSION = 13                # each MDX mesh carries its own surface hardness
 KIND_STOCK, KIND_MOD, KIND_IMPORTED = 0, 1, 2
 HEADER = 0x80
 SECTIONS = 11               # pieces, instances, leaves, boxes, hardness, strings, gaps, meshes, covers, props, prop keys:
@@ -79,9 +78,9 @@ NO_GAPS = 0xFFFFFFFF                             # Piece +0x14: no ground gap li
 NO_COVER = 0xFFFFFFFF                            # Instance +0x3C: nothing lies over the placement's ground (pylib/dig_cover)
 GAP_MOST = 2.0                                   # m: the runtime's limit (src/terrain_destruct_logic.h kGapMost, map_underlay.GAP_MOST)
 EMPTY_BOX = (math.inf, math.inf, -math.inf, -math.inf)   # an empty instance's XZ box (min x, min z, max x, max z)
-SRC_AUTO, SRC_OVERRIDE, SRC_MAPINFO, SRC_MODEL = 0, 1, 2, 3   # SRC_MODEL: a model block's one default record
+SRC_AUTO, SRC_OVERRIDE, SRC_MAPINFO, SRC_MODEL = 0, 1, 2, 3   # SRC_MODEL: derived from the MDB material
 PIECE_FMB, PIECE_MDX = 0, 1                      # Piece kind: an FMB ground tile, an mdx model block
-MDX_HARDNESS = 2                                 # a model block has no colour layers: one default hardness
+MDX_HARDNESS = 2                                 # unclassified model mesh
 TOPO_LIST, TOPO_STRIP = 4, 5                      # Mesh topology (D3D primitive topology: list 4, strip 5)
 MAX_MESH_VERTS = 65535                           # u16 indices
 POS_FORMATS = {4: ('<f4', 3), 7: ('<f2', 4)}     # position element formats a dug mesh may have: float3, half4
@@ -280,14 +279,33 @@ def mdx_meshes(md) -> tuple[list[MeshInfo], dict[str, int], tuple | None]:  # no
     return out, left, ((tuple(float(x) for x in lo), tuple(float(x) for x in hi)) if out else None)
 
 
+def mdx_hardness(md, mesh: MeshInfo) -> int:  # noqa: ANN001
+    """Classify the actual surface, including a road marked only by its texture (NW_SINSUIKOUEN).
+    A single city model contains asphalt, markings, grass and soil. Names of unrelated objects, shaders
+    and the map itself must not turn a whole park into pavement."""
+    index = md.objects[mesh.object].meshes[mesh.mesh].material
+    if not 0 <= index < len(md.materials):
+        return MDX_HARDNESS
+    mat = md.materials[index]
+    names = [md.names[mat.name]] if 0 <= mat.name < len(md.names) else []
+    names.extend(md.textures[t.texture].filename for t in mat.textures if 0 <= t.texture < len(md.textures))
+    label = ' '.join(names).lower()
+    if re.search(r'asphalt|asfalt|syadou|shadou|hodou|pavement|concrete|sidewalk|kouentile|roadway|車道|歩道|舗装', label):
+        return 3
+    if re.search(r'grass|tuti|tsuchi|soil|dirt|sand|芝生|土砂', label):
+        return 1
+    return MDX_HARDNESS
+
+
 def mdx_piece(name: str, data: bytes) -> tuple[Piece | None, dict[str, int]]:
-    """An mdx model block as a piece (kind PIECE_MDX): its meshes, the AABB of every vertex in model space, the one
-    default hardness record. None when no mesh qualifies."""
+    """The MDX meshes and their hardness rows share the same order, including after rejected meshes."""
     import mdb
-    meshes, left, box = mdx_meshes(mdb.mdb_read(data))
+    md = mdb.mdb_read(data)
+    meshes, left, box = mdx_meshes(md)
     if box is None:
         return None, left
-    return Piece(name, [], [], box[0], box[1], [(0xFFFF, MDX_HARDNESS, SRC_MODEL)], kind=PIECE_MDX, meshes=meshes), left
+    hard = [(0xFFFF, mdx_hardness(md, mesh), SRC_MODEL) for mesh in meshes]
+    return Piece(name, [], [], box[0], box[1], hard, kind=PIECE_MDX, meshes=meshes), left
 
 
 # ------------------------------------------------------------------------------------------------ geometry

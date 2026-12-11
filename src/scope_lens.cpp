@@ -147,6 +147,7 @@ struct PipWant { float world[16]; float fov; float share[4]; stepfresh::Step at;
 PipWant pipWant{};
 SRWLOCK pipLock=SRWLOCK_INIT;
 std::atomic<bool> pipShown{false};
+PipBeforeHudFn beforeHud=nullptr;   // installed once at load
 
 // Game thread only (the camera step, the recording, the mission's reset).
 struct Weak { void* object; void* control; };
@@ -259,6 +260,8 @@ bool ArmPip(unsigned char* system,const Weak& follow) noexcept {
     pipNow=pipWant;
     ReleaseSRWLockShared(&pipLock);
     if(!pipNow.on || !stepfresh::Fresh(pipNow.at) || GamePaused() || !(pipNow.fov>0.0f))return false;
+    // A second local player may have joined after the inset was created. Never overlay their HUD.
+    for(unsigned i=1;i<kLensViewport;++i)if(CurrentOf(Slot(system,i)))return false;
     unsigned char* const main=Slot(system,0);
     const int w=At<int>(main,kSlotWidth),h=At<int>(main,kSlotHeight);
     const int* const mainRect=reinterpret_cast<const int*>(main+kSlotRect);
@@ -325,11 +328,23 @@ void __fastcall LensCommand(void* native,void*) {
         InfantryScopeLensCommand(native ? At<ID3D11DeviceContext*>(native,8) : nullptr);
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
 }
-void RecordLensCommand() noexcept {
+// Same one-unit command as the lens. The native renderer owns its swap chain at +0x90
+// (perf_probe.cpp SwapChain); the render thread borrows it only while this command executes.
+void __fastcall PipCommand(void* native,void*) {
+    float share[4];
+    AcquireSRWLockShared(&pipLock);
+    const bool show=pipWant.on && pipShown.load(std::memory_order_acquire);
+    std::memcpy(share,pipWant.share,sizeof(share));
+    ReleaseSRWLockShared(&pipLock);
+    if(!show || !native || !beforeHud || GamePaused())return;
+    __try {
+        beforeHud(At<void*>(commands,0x90),At<ID3D11DeviceContext*>(native,8),share);
+    } __except(EXCEPTION_EXECUTE_HANDLER) { Log("CAMERA inset unavailable before HUD"); }
+}
+using RenderCommandFn=void(__fastcall*)(void*,void*);
+void RecordCommand(RenderCommandFn fn) noexcept {
     void* const ring=static_cast<unsigned char*>(commands)+kRing;
     void** unit=static_cast<void**>(alloc(ring,1));
-    using CommandFn=void(__fastcall*)(void*,void*);
-    const CommandFn fn=&LensCommand;
     std::memcpy(unit,&fn,sizeof(fn));
     commit(ring,1);
 }
@@ -365,7 +380,7 @@ void OnTail(Tail t,void* a,void* b,void* c,void* d) noexcept {
     // Viewport 0's tail stays where the engine records it, right after its own world (every renderer state it reads is
     // viewport 0's, as in a split screen). Armed, and the last recording rendered the lens at this side: the lens command
     // goes in first, drawing that lens view's world colour into viewport 0's before its post stage.
-    if(slotNow==0 && armed && !commandIn && lensLast && lensLastSide==Side()){commandIn=true;RecordLensCommand();}
+    if(slotNow==0 && armed && !commandIn && lensLast && lensLastSide==Side()){commandIn=true;RecordCommand(&LensCommand);}
     tails[t](a,b,c,d);
 }
 template<Tail T> void __fastcall TailHook(void* a,void* b,void* c,void* d) {
@@ -375,10 +390,12 @@ template<Tail T> void __fastcall TailHook(void* a,void* b,void* c,void* d) {
 void __fastcall SubmitHook(void* commandContext) {
     __try {
         lensLast=armed && lensSlot;lensLastSide=lensLast ? Side() : 0;
-        pipShown.store(pipArmed && lensSlot,std::memory_order_release);
+        const bool show=pipArmed && lensSlot;
+        pipShown.store(show,std::memory_order_release);
+        if(show && beforeHud)RecordCommand(&PipCommand);
         if(unsigned char* const system=System())TakeOff(system);
         Forget();
-    } __except(EXCEPTION_EXECUTE_HANDLER) { lensLast=false;Forget(); }
+    } __except(EXCEPTION_EXECUTE_HANDLER) { pipShown.store(false,std::memory_order_release);lensLast=false;Forget(); }
     submit(commandContext);
 }
 }  // namespace
@@ -456,6 +473,8 @@ bool Refused() noexcept { return refused.load(std::memory_order_acquire); }
 
 void WantPip(const float* world,float fov,const float* share) noexcept {
     AcquireSRWLockExclusive(&pipLock);
+    if(pipWant.on && (!world || !share || std::memcmp(share,pipWant.share,sizeof(pipWant.share))!=0))
+        pipShown.store(false,std::memory_order_release);   // no stale reservation between input and the next submit
     if(world && share) {
         std::memcpy(pipWant.world,world,sizeof(pipWant.world));
         pipWant.fov=fov;std::memcpy(pipWant.share,share,sizeof(pipWant.share));
@@ -463,6 +482,7 @@ void WantPip(const float* world,float fov,const float* share) noexcept {
     } else pipWant.on=false;
     ReleaseSRWLockExclusive(&pipLock);
 }
+void SetPipBeforeHud(PipBeforeHudFn fn) noexcept { beforeHud=fn; }
 bool PipShown() noexcept { return pipShown.load(std::memory_order_acquire); }
 int Side() noexcept { return side.load(std::memory_order_acquire); }
 

@@ -487,6 +487,30 @@ int main() {
     Jump(kSeatKick,reinterpret_cast<const void*>(&KickRec));
     Jump(kNotifyBox,reinterpret_cast<const void*>(&NotifyRec));Jump(kApplyBox,reinterpret_cast<const void*>(&ApplyRec));Jump(kHealHuman,reinterpret_cast<const void*>(&HealRec));
     Jump(kNodePos,reinterpret_cast<const void*>(&NodePosRec));
+    {
+        const float at[3]={0,0,0},east[3]={1,0,0},away[3]={0,0,128};
+        navchanges::Reset();
+        Expect(!ChangedRun(at,east,20.0f),"an intact dash corridor is eligible");
+        navchanges::Changed(8,-1,10,1);
+        Expect(ChangedRun(at,east,20.0f) && !ChangedRun(away,east,20.0f),"only a dash crossing the changed floor is suppressed");
+        navchanges::Reset();
+        Expect(!ChangedRun(at,east,20.0f),"next mission forgets the changed floor");
+    }
+    for(bool follower:{false,true}) {
+        Reset();config.npcSquadSuccession=false;
+        Put<void*>(human,kLeader,follower ? other : nullptr);
+        Put<void*>(human,navmesh::kAgent,vehicle);
+        Soldier* const walker=Entry(human,now);
+        walker->navmeshWalk.agent=vehicle;walker->navigation.initialized=true;
+        walker->boardV=ObjRef::Of(vehicle);
+        navmesh::Hold(vehicle);
+        PreThink(human);
+        Expect(navmesh::Claimed(vehicle) && walker->boardV,"a free unit keeps its navigation and seat claim");
+        Put<void*>(follower ? other : human,kRoute,dead);
+        PreThink(human);
+        Expect(!navmesh::Claimed(vehicle) && !walker->navmeshWalk.agent && !walker->navigation.initialized &&
+               !walker->boardV,"a fresh mission route immediately takes over the whole squad before native Think");
+    }
     Reset();Put<int>(human,kTeam,1);PreThink(human);
     Expect(follows==0,"enemy soldiers are never reorganized by friendly NPC AI");
     Reset();Put<unsigned>(human,kObjectFlags,kFixPosition);PreThink(human);

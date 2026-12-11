@@ -307,6 +307,19 @@ static void TestVoxelWork() {
     CHECK(DepthOf(d,12,12)>1 && DepthOf(d,18,12)==0);
     for(int i=12;i<18;++i)
         CHECK(0.18f*g.sx+DepthOf(d,i,12)-DepthOf(d,i+1,12)<=kExitGrade*g.sx+1e-5f);
+    // #121: an interior seam between a diggable area and an opening, basement or rigid road.
+    // Repeated damage and slump must leave the shared corners fixed, including diagonal contacts.
+    Depths interrupted;
+    Blast seam{{0,0,0},10,1000};
+    for(int k=0;k<12;++k) {
+        Dig(interrupted,g,seam,3.0f,[](float x,float z,float* y){
+            *y=0.0f;
+            return x<1.0f && !(x==-2.0f && z==3.0f);
+        },[](float,float){return false;});
+    }
+    CHECK(DepthOf(interrupted,8,12)>0.0f && DepthOf(interrupted,11,12)>0.0f);
+    for(int j=0;j<g.nz;++j)CHECK(!interrupted.count(Key(12,j)));
+    CHECK(!interrupted.count(Key(9,14)) && !interrupted.count(Key(11,16)));
     // Adjacent pieces may have different grid origins/orientations or receive only one side of a blast.
     // Their boundary (including the high end's partly covered quad) stays at the common original height.
     Depths edge;
@@ -810,8 +823,10 @@ static void TestBlockPiece() {
     const std::uint32_t one=1,zero=0,block=kPieceBlock,two=2;
     std::memcpy(&f[0x60],&one,4);std::memcpy(&f[0x64],&oMesh,4);
     std::memcpy(&f[kHeader+0x30],&block,4);   // Piece::kind
+    std::memcpy(&f[kHeader+0x10],&one,4);     // v13: one mesh, one hardness record
     Rehash(f);
     Destruct d;
+    {auto g=f;std::memcpy(&g[kHeader+0x10],&two,4);Rehash(g);CHECK(Parse(g.data(),g.size(),d)==Load::range);}
     CHECK(Parse(f.data(),f.size(),d)==Load::ok);
     CHECK(d.meshes.size()==1 && d.pieces[0].kind==kPieceBlock && d.meshes[0].stride==32 && d.meshes[0].m[8]==1.0f);
     {std::vector<unsigned char> g=f;std::memcpy(&g[0x60],&zero,4);Rehash(g);CHECK(Parse(g.data(),g.size(),d)==Load::range);}
@@ -1000,6 +1015,19 @@ static void TestCarve() {
     for(float& h:low.h)h-=3.0f;
     const Carve cl{&low,nullptr};
     CHECK(Rebuild(v,m,g,d,ov,om,EveryTriangle{},&cl) && ov.size()==v.size() && om[0]==m[0]);
+    // Two ground triangles meet on a diagonal that reaches a basement on one side. A high corner must
+    // not make that triangle reject the entire shared edge. The protected end stays on the original plane.
+    FieldHeights mixed=f;
+    std::unordered_set<std::uint32_t> seam;
+    for(int j=0;j<=20;++j)for(int i=0;i<=20;++i) {
+        if(i<4 && j>14)mixed.h[j*21+i]-=3.0f;
+        if(i<=4 && j>=14)seam.insert(Key(i,j));
+    }
+    const Carve guarded{&mixed,nullptr,&seam};
+    CHECK(Rebuild(v,m,g,d,ov,om,EveryTriangle{},&guarded));
+    float leftY=0.0f,rightY=0.0f;
+    CHECK(SurfaceOn(ov,om[0],9.999f,10.001f,&leftY) && SurfaceOn(ov,om[0],10.001f,9.999f,&rightY));
+    CHECK(Near(leftY,rightY,0.01f) && leftY<0.7f);
     // a ledge over the ground (not IsGround) near the crater goes with its instance; with no field it is kept as before
     std::vector<Vertex> v2=v;
     for(const Vertex& q:v){Vertex r=q;r.p[1]+=1.0f;v2.push_back(r);}
@@ -1012,6 +1040,9 @@ static void TestCarve() {
     const float box[4]={1.5f,14.0f,4.0f,18.5f};   // grid points x 2..4, z 14..18
     MarkBox(g,box,closed);
     CHECK(closed.size()==15 && closed.count(Key(2,14)) && closed.count(Key(4,18)) && !closed.count(Key(1,14)) && !closed.count(Key(2,19)));
+    const std::unordered_set<std::uint32_t> rim{Key(4,16),Key(10,8)};
+    const Carve pinned{&f,&closed,&rim};
+    CHECK(!pinned.Flat(d,4,16) && !pinned.Gone(d,4,16) && pinned.Flat(d,3,16));
     const Carve cb{&f,&closed};
     CHECK(Rebuild(v,m,g,d,ov,om,EveryTriangle{},&cb));
     float y=0.0f,fy=0.0f;

@@ -62,7 +62,7 @@ def context(generator: str, module: str | None = None, **extra: Any) -> dict[str
     if generator not in _CONTEXT:
         import coderecipe   # not buildcache: it names every generator (see coderecipe)
         env = coderecipe.environment()
-        if generator == 'map_underlay':
+        if generator in ('map_underlay', 'rebuild_navigation'):
             import shapely
             env = {**env, 'shapely': shapely.__version__, 'geos': shapely.geos_version_string}
         _CONTEXT[generator] = {'recipe': coderecipe.recipe(generator, module or 'make_' + generator),

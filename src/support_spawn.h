@@ -64,8 +64,8 @@ bool SupportDrillTransportReady() noexcept;
 unsigned char* SpawnSupportDrillTransport(const float* entry,const float* heading,const void* owner) noexcept;
 // The Vehicler's vehicles (zw_vehicle_catalog.h; docs/newclass-re/vehicler-plan.md §2.2): the installer's files (Mods/OBJECT,
 // tools/make_zw_vehicles.py), preloaded when this mission's set has their item (preload_set_logic.h Item::zwVehicle0 + kind),
-// made as the stock hulls are (MakeHull: the class and seats of the generated table required of what the game made, the
-// guns' firepower marked on the vehicle's curve, its mission setup, friend team, level 1). Not wasteland-capable, armed.
+// checked against the generated class and seats. The empty vehicle's setup (CreateVehicle2, team 5, level 1)
+// leaves control to whoever boards. Firepower uses its curve. Not wasteland-capable, armed.
 constexpr SupportVehicleSpec ZwHullSpec(const ZwVehicleSpec& v) noexcept {
     return SupportVehicleSpec{v.row,v.sgo,v.seats,v.halfWidth,v.halfLength,v.height,v.vtable,false,true,v.curve};
 }

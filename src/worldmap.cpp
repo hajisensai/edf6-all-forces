@@ -4,12 +4,12 @@
 // ui::HUiHQMissionSelect's vtable 0x18052E8, three slots chained (read and chained, never assumed stock):
 //  - slot 1, OnUpdate 0x8A4F60 (UI thread): the list's elements hidden (shown flag +0x1F8), the new screen's input
 //    read (Map.dc.html; docs/plan-2026-11-28-armory-redesign.md §2): the left list by chapter (mission_list_logic.h;
-//    up / down walk it, LB / RB and Q / E change chapter, the filter chips, typing searches), the difficulty in place
+//    up / down walk it, PgUp / PgDn change chapter, the filter chips, typing searches), the difficulty in place
 //    (left / right, X, a click: 0xDC0A0 as the stock dialog's result sets it; the dialog still opens at 出击, on it),
 //    the presets, 出击, the map (a left drag pans, the wheel zooms, the right stick pans, LT / RT zoom, R3 / R go to
 //    the current mission; a marker clicked: a gathered one zooms in until it splits, a mission's chooses it), the
 //    任务包 chip / Tab / BACK (the mission packs: pack_switch.cpp AskMissionPack, the select closed with its stock 返回
-//    and the HQ under it switching), B / Esc back to 出击准备 (armory.h AskOpen with the stock 返回); only while the
+//    and the HQ under it switching), B / Esc back to the stock parent (HQ / room); only while the
 //    select owns the input: ctx+8, its ui::Input*, not null. Choosing goes through the
 //    native focus 0x953350, confirming through the stock (A / Enter) or 0x8A85C0 (a click). The stock OnUpdate gets
 //    a copy of the input without up / down / left / right (and without its confirm on a frame that chose); on a
@@ -35,6 +35,7 @@
 #include "weapon_equip.h"
 #include "campaign.h"
 #include "mission_list_logic.h"
+#include "menu_pad.h"
 #include "edf41net.h"
 #include "worldmap_tiles.h"
 #include "edf/input_source.h"
@@ -412,8 +413,8 @@ bool InFront() noexcept {
 bool Down(int vk) noexcept { return (edf::AsyncKey(vk)&0x8000)!=0; }
 
 std::atomic<int> wheel{0};            // WM_MOUSEWHEEL's delta since the UI thread last took it
-// Until when (GetTickCount64) the wheel is the map's: the select taken over and the pointer over the map (not its
-// windows), as its last frame saw it. A deadline, not a flag: a select whose frames stop (hidden under another menu,
+// Until when (GetTickCount64) the wheel belongs to this select's map, lists or briefing, as its last frame saw it.
+// A deadline, not a flag: a select whose frames stop (hidden under another menu,
 // gone) gives the wheel back by itself.
 std::atomic<unsigned long long> wheelToMapUntil{0};
 constexpr unsigned long long kWheelHoldMs=250;
@@ -713,6 +714,14 @@ int ComputeCompletionBp(int rowCount,int clsCount) noexcept {
 // --- What the UI thread hands the draw (under shotLock) ---
 constexpr int kShownLines=24;        // the list's lines on screen (kListTop..kListBottom of 34 / 62 px: about 20)
 constexpr int kBriefingMost=600;
+constexpr float kBriefSize=16.f,kBriefLine=22.f,kBriefBottom=ml::kDiffTop-44.f;
+constexpr float BriefTop(bool confirmable) noexcept {
+    return ml::kSidePanel.y0+ml::kWindowEdge.top+(confirmable ? 0.f : 26.f)+64.f;
+}
+constexpr int BriefRows(bool confirmable) noexcept {
+    return static_cast<int>((kBriefBottom-BriefTop(confirmable))/kBriefLine);
+}
+static_assert(BriefRows(false)>0 && BriefRows(false)<=BriefRows(true));
 constexpr std::size_t kPlaceMost=32;
 struct ShotLine { bool heading; ml::Section section; int state; int missionNum; std::uint8_t medals; bool cursor; wchar_t title[kTitleMost]; wchar_t place[kPlaceMost]; };
 // A marker on screen (Describe, worldmap_logic.h Gather): a gathered group's (count > 1: its count in it, named after
@@ -761,7 +770,9 @@ struct Shot {
     int state=0, sideMissionNum=0;
     std::uint8_t sideMedals=0;
     int sideClassCleared[5]{};
-    int briefScroll=0;
+    int briefRows=0;
+    int briefStart[BriefRows(true)]{},briefLength[BriefRows(true)]{};
+    bool briefAbove=false,briefBelow=false;
     wchar_t sideLabel[96]{},sideTitle[kTitleMost]{},briefing[kBriefingMost]{};
     int difficulty=-1,difficulties=3;
     bool difficultyFree=false;   // changed here (else shown only: in a room, the room's settings; the code not as expected)
@@ -871,6 +882,7 @@ void* updateUser=nullptr;
 
 // --- The UI thread's state ---
 constexpr int kLineMost=kMaxEntries+ml::kSectionCount;   // a search shows the whole list in its three sections
+enum class WheelTarget { none, globe, list, briefing, stack, packs };
 struct Ui {
     unsigned char* self=nullptr;   // the select followed (its destructor not run)
     bool hidden=false;             // the list's elements hidden by us
@@ -880,7 +892,7 @@ struct Ui {
     float moveT=0.f,moveSeconds=1.f;
     bool dragging=false,lbWas=false,rbWas=false,r3Was=false,rKeyWas=false;
     bool padLbWas=false,padRbWas=false,padXWas=false,padYWas=false,qWas=false,eWas=false,yWas=false;
-    bool slashWas=false,enterWas=false,escWas=false,lbrackWas=false,rbrackWas=false,pgUpWas=false,pgDnWas=false;
+    bool slashWas=false,enterWas=false,lbrackWas=false,rbrackWas=false,pgUpWas=false,pgDnWas=false;
     int lastClickEntry=-1;
     ULONGLONG lastClickMs=0;
     Pixel dragAt{};
@@ -892,6 +904,9 @@ struct Ui {
     bool searchFocused=false;
     bool medalAllClasses=false;
     int briefScroll=0;
+    bool windowChecked=false;
+    WheelTarget wheelTarget=WheelTarget::none;
+    int wheelRemainder=0;
     int leaveTab=-1;   // when leaving via Unified Top Bar tab click: ask Armory to open this tab
     wchar_t search[ml::kSearchMost+1]{};
     ml::Cursor cur{};
@@ -1385,7 +1400,7 @@ void ListClick(unsigned char* self) noexcept {
     SetCursor(self,ml::Cursor{ui.cur.chapter,entry},"a list row clicked");
 }
 
-struct Taken { bool used=false; bool chose=false; bool eatBack=false; };
+struct Taken { bool used=false; bool chose=false; };
 // --- The 任务包 menu (pack_switch.cpp: the packs the HQ's Q / E step through) ---
 int CurrentPack() noexcept {
     for(int i=0;i<ui.packCount;++i)if(ui.packs[i].current)return i;
@@ -1410,45 +1425,56 @@ void PickPack(unsigned char* self,int i,const char* how) noexcept {
         static_cast<void*>(self),pk.name,pk.mode,how);
 }
 // The menu's frame (open, the host's): up / down / the wheel its cursor, a row clicked or A / Enter picks, B / Esc or a
-// click outside closes it; nothing else of the select's (its confirm and 返回 kept from the stock: *t).
-void PackMenuInput(unsigned char* self,const unsigned char* ctx,bool click,int notches,Taken& t) noexcept {
+// click outside closes it. TakeInput handles cancel before dispatching here.
+void PackMenuInput(unsigned char* self,const unsigned char* ctx,bool click,bool confirm,int notches) noexcept {
     const unsigned repeat=RepeatMask(ctx);
     const int step=(repeat&1u) ? -1 : (repeat&2u) ? 1 : 0;
     const int before=ui.menuCursor;
     if(step!=0)ui.menuCursor=ml::StepPack(ui.menuCursor,step,ui.packCount);
-    if(notches!=0)ui.menuCursor=ml::StepPack(ui.menuCursor,notches>0 ? -1 : 1,ui.packCount);
+    if(notches!=0)ui.menuCursor=ml::StepPack(ui.menuCursor,-notches,ui.packCount);
     if(ui.menuCursor!=before)worldmapui::Sound(worldmapui::Se::move);
     const int first=ml::PackFirst(ui.menuCursor,ui.packCount);
     if(click) {
         const int row=ml::PackRowAt(ml::PackMenuBox(ui.packCount),ui.packCount-first,ui.pointer.x,ui.pointer.y);
         if(row>=0){worldmapui::Sound(worldmapui::Se::confirm);PickPack(self,first+row,"clicked");}
         else {worldmapui::Sound(worldmapui::Se::cancel);OpenPackMenu(false,"a click outside it");}
-    } else if(InputPressed(ctx,kConfirmBit)) {
+    } else if(confirm) {
         worldmapui::Sound(worldmapui::Se::confirm);
         PickPack(self,ui.menuCursor,"A / Enter");
-    } else if(BackPressed(ctx)) {
-        worldmapui::Sound(worldmapui::Se::cancel);
-        OpenPackMenu(false,"B / Esc");
     }
-    t.chose=true;
-    t.eatBack=true;
 }
 
 // This frame's input. The stock OnUpdate gets a copy whose up / down / left / right are taken out every frame (the list
 // is ours: its cursor moves through Choose), its confirm too on a frame that chose (the focus lands in that OnUpdate);
-// *used: none of it at all this frame (a click, a drag, the wheel, a stick, a zoom: the ctx's input null). *back: the
-// stock's 返回 goes through (B / Esc: 出击准备 opened over the select as it closes, armory.h AskOpen).
+// *used: none of it at all this frame (a click, a drag, the wheel, a stick, a zoom: the ctx's input null).
+// ui.leave: UpdateHook passes only a stock 返回 to the select; explicit workspace changes also set leaveTab.
 Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,float dt,bool input) noexcept {
     Taken t;
     const bool front=InFront() && !MapHoldsKeys();   // (the mission's map view is never open over the select; the census)
+    // A select can start in the background. Wait for its first foreground frame to bind the window.
+    if(front && !ui.windowChecked){Subclass();ui.windowChecked=true;}
     ReadPointer(s);
     const bool overMap=ui.pointerShown && OverMap(ui.pointer);
     const bool overList=ui.pointerShown && OverList(ui.pointer);
     const bool overSide=ui.pointerShown && OverSide(ui.pointer);
-    const unsigned long long hold=input && front ? GetTickCount64()+kWheelHoldMs : 0;
-    wheelToMapUntil.store(input && front && (overMap || overList || overSide || ui.menuOpen) ? hold : 0,std::memory_order_relaxed);
+    const bool overStack=ui.pointerShown && stackNow.on && ui.stackOpen && InStack(stackNow.box,ui.pointer.x,ui.pointer.y);
+    const bool active=input && front && !ui.leave;
+    const WheelTarget target=!active ? WheelTarget::none : ui.menuOpen ? WheelTarget::packs :
+        overStack ? WheelTarget::stack : overSide ? WheelTarget::briefing : overList ? WheelTarget::list :
+        overMap ? WheelTarget::globe : WheelTarget::none;
+    const unsigned long long hold=active ? GetTickCount64()+kWheelHoldMs : 0;
+    wheelToMapUntil.store(target!=WheelTarget::none ? hold : 0,std::memory_order_relaxed);
     keysToMapUntil.store(hold,std::memory_order_relaxed);
-    const int notches=wheel.exchange(0);
+    const int delta=wheel.exchange(0);
+    // Only the globe accepts fractional ticks directly. A partial list step cannot carry
+    // into another panel or across a loss of focus.
+    if(ui.wheelTarget!=target){ui.wheelTarget=target;ui.wheelRemainder=0;}
+    int notches=0;
+    if(target!=WheelTarget::none && target!=WheelTarget::globe) {
+        const auto sum=static_cast<long long>(delta)+ui.wheelRemainder;
+        notches=static_cast<int>(sum/WHEEL_DELTA);
+        ui.wheelRemainder=static_cast<int>(sum%WHEEL_DELTA);
+    }
     wchar_t chars[kTypedMost];
     const int charCount=TakeTyped(chars);
     XINPUT_STATE pad{};
@@ -1459,18 +1485,18 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
                padY=(buttons&XINPUT_GAMEPAD_Y)!=0,padBack=(buttons&XINPUT_GAMEPAD_BACK)!=0;
     const bool rKey=front && Down('R'),qKey=front && Down('Q'),eKey=front && Down('E'),yKey=front && Down('Y'),
                tabKey=front && Down(VK_TAB),slashKey=front && Down(VK_OEM_2),enterKey=front && Down(VK_RETURN),
-               escKey=front && Down(VK_ESCAPE),lbrackKey=front && Down(VK_OEM_4),rbrackKey=front && Down(VK_OEM_6),
+               lbrackKey=front && Down(VK_OEM_4),rbrackKey=front && Down(VK_OEM_6),
                pgUpKey=front && Down(VK_PRIOR),pgDnKey=front && Down(VK_NEXT),
                spaceKey=front && Down(VK_SPACE),padL3=(buttons&XINPUT_GAMEPAD_LEFT_THUMB)!=0;
     const bool lb=front && Down(VK_LBUTTON),rb=front && Down(VK_RBUTTON);
-    struct Edges { bool lb,rb,r3,rKey,padLb,padRb,padX,padY,qKey,eKey,yKey,tabKey,padBack,spaceKey,padL3,slashKey,enterKey,escKey,lbrackKey,rbrackKey,pgUpKey,pgDnKey; };
+    struct Edges { bool lb,rb,r3,rKey,padLb,padRb,padX,padY,qKey,eKey,yKey,tabKey,padBack,spaceKey,padL3,slashKey,enterKey,lbrackKey,rbrackKey,pgUpKey,pgDnKey; };
     const Edges was{ui.lbWas,ui.rbWas,ui.r3Was,ui.rKeyWas,ui.padLbWas,ui.padRbWas,ui.padXWas,ui.padYWas,ui.qWas,ui.eWas,ui.yWas,
-                    ui.tabWas,ui.padBackWas,ui.spaceWas,ui.padL3Was,ui.slashWas,ui.enterWas,ui.escWas,ui.lbrackWas,ui.rbrackWas,ui.pgUpWas,ui.pgDnWas};
+                    ui.tabWas,ui.padBackWas,ui.spaceWas,ui.padL3Was,ui.slashWas,ui.enterWas,ui.lbrackWas,ui.rbrackWas,ui.pgUpWas,ui.pgDnWas};
     ui.lbWas=lb;ui.rbWas=rb;ui.r3Was=r3;ui.rKeyWas=rKey;ui.padLbWas=padLb;ui.padRbWas=padRb;ui.padXWas=padX;ui.padYWas=padY;
     ui.qWas=qKey;ui.eWas=eKey;ui.yWas=yKey;ui.tabWas=tabKey;ui.padBackWas=padBack;ui.spaceWas=spaceKey;ui.padL3Was=padL3;
-    ui.slashWas=slashKey;ui.enterWas=enterKey;ui.escWas=escKey;ui.lbrackWas=lbrackKey;ui.rbrackWas=rbrackKey;ui.pgUpWas=pgUpKey;ui.pgDnWas=pgDnKey;
+    ui.slashWas=slashKey;ui.enterWas=enterKey;ui.lbrackWas=lbrackKey;ui.rbrackWas=rbrackKey;ui.pgUpWas=pgUpKey;ui.pgDnWas=pgDnKey;
     if(!input){ui.dragging=false;return t;}
-    if(ui.leave)return t;   // a pack or workspace switch asked: the select closing (UpdateHook)
+    if(ui.leave)return t;   // the select closing (UpdateHook)
     const bool host=Confirmable(self);   // 0: a room guest, shown the host's choice (nothing chosen here)
     const int stockBefore=CursorIndex(self);
     const int chosenBefore=ui.cur.entry;
@@ -1483,14 +1509,38 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
         OpenPackMenu(!ui.menuOpen,tabKey ? "Tab" : "BACK");
         worldmapui::Sound(ui.menuOpen ? worldmapui::Se::move : worldmapui::Se::cancel);
         CloseStack("the 任务包 menu",false);
+        ui.dragging=false;
         t.used=true;
+        return t;
     }
     if(ui.menuOpen && (!host || ui.packCount<=0))OpenPackMenu(false,"no packs to pick");
+    // Resolve one layer per cancel. Read Esc/B once through the game's pressed mask, so the
+    // async keyboard poll cannot clear a search one frame before the same stock press exits.
+    if(!was.rb && (rb || BackPressed(ctx))) {
+        ui.dragging=false;
+        if(ui.menuOpen) {
+            OpenPackMenu(false,"cancel");
+            worldmapui::Sound(worldmapui::Se::cancel);
+        } else if(ui.stackOpen)CloseStack("cancel",true);
+        else if(ui.searchFocused || ui.search[0]) {
+            ui.search[0]=0;ui.searchFocused=false;
+            Refilter(self,"the search cleared");
+            worldmapui::Sound(worldmapui::Se::cancel);
+        } else {
+            // Do not request the armory here: its own offline Back opens this map.
+            ui.leave=1;
+        }
+        t.used=true;
+        return t;
+    }
     if(ui.menuOpen) {
         ui.dragging=false;
-        if(rb && !was.rb){worldmapui::Sound(worldmapui::Se::cancel);OpenPackMenu(false,"right click");}
-        else PackMenuInput(self,ctx,lb && !was.lb && ui.pointerShown && !packKey,notches,t);
-        t.used=t.used || lb || rb || notches!=0;
+        // A mouse gesture owns press through release. A merged confirm from that gesture
+        // must not pick the preselected pack. Keep the hidden layout out of the entire popup.
+        const bool click=lb && !was.lb && ui.pointerShown;
+        const bool confirm=!lb && !was.lb && InputPressed(ctx,kConfirmBit);
+        PackMenuInput(self,ctx,click,confirm,notches);
+        t.used=true;
         return t;
     }
     // '/' focuses search box explicitly (unlocks WASDQER even before first char is typed)
@@ -1530,10 +1580,10 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
     }
     // Up / down (the stock's repeat mask: the d-pad, the stick, the arrows, W / S): the cursor through the list; left /
     // right and X: the difficulty. While typing, W / S / A / D are letters, not steps.
-    const unsigned repeat=RepeatMask(ctx);
+    const unsigned direction=crew::menupad::Direction(RepeatMask(ctx));
     const bool lettersHeld=searching && front && (Down('W') || Down('S') || Down('A') || Down('D'));
-    int step=(repeat&1u) ? -1 : (repeat&2u) ? 1 : 0;
-    int side=(repeat&kLeftBit) ? -1 : (repeat&kRightBit) ? 1 : 0;
+    int step=(direction&1u) ? -1 : (direction&2u) ? 1 : 0;
+    int side=(direction&kLeftBit) ? -1 : (direction&kRightBit) ? 1 : 0;
     if(lettersHeld){step=0;side=0;}
     // Space / L3 (Space only while nothing is typed): the cursor's gathered marker's stacked list opened / closed.
     if(host && ((!searching && spaceKey && !was.spaceKey) || (padL3 && !was.padL3))) {
@@ -1660,29 +1710,29 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
         t.used=true;   // a button held from a click (the stock list's buttons are hidden: none of their presses)
     }
     if(!lb)ui.dragging=false;
-    if(rb){
+    if(rb || was.rb || was.lb)t.used=true;   // keep button releases away from the hidden list
+    if(delta && target!=WheelTarget::none) {
         t.used=true;
-        if(!was.rb){
-            if(ui.stackOpen)CloseStack("right click",true);
-            else if(searching){ui.search[0]=0;ui.searchFocused=false;Refilter(self,"right click clear search");worldmapui::Sound(worldmapui::Se::cancel);}
-        }
-    }
-    if(notches && stackNow.on && ui.stackOpen && InStack(stackNow.box,p.x,p.y)) {
-        // The wheel over the stacked list: through its rows.
-        const int r=StackStep(stackNow.cursor,notches>0 ? -1 : 1,stackNow.count);
-        if(host && r>=0)ChooseEntry(self,stackNow.rows[r],"the wheel on the stacked list");
-        t.used=true;
-    } else if(notches) {
-        if(overMap){ZoomAt(ui.view,s,p,WheelZoom(notches));ui.moving=false;t.used=true;}
-        else if(overSide){
-            ui.briefScroll-=notches;
-            if(ui.briefScroll<0)ui.briefScroll=0;
-            if(ui.briefScroll>28)ui.briefScroll=28;
-            t.used=true;
-        } else if(overList) {
-            if(host)SetCursor(self,ml::Move(rows.items,rows.n,ui.filter,ui.search,ui.cur,notches>0 ? -1 : 1,lines,kLineMost),
-                              "the wheel");
-            t.used=true;
+        if(target==WheelTarget::globe) {
+            ZoomAt(ui.view,s,p,WheelZoom(delta));
+            ui.moving=false;
+        } else if(target==WheelTarget::briefing) {
+            ui.briefScroll-=notches;   // clamped in Describe against this frame's wrapped text
+        } else if(host && notches && target==WheelTarget::stack && stackNow.count>0) {
+            const int from=stackNow.cursor>=0 ? stackNow.cursor : (notches>0 ? stackNow.count : -1);
+            const int r=std::clamp(from-notches,0,stackNow.count-1);
+            ChooseEntry(self,stackNow.rows[r],"the wheel on the stacked list");
+        } else if(host && notches && target==WheelTarget::list) {
+            // Move skips headings and crosses chapter boundaries one row at a time. Apply
+            // every complete notch, then ask native focus only once for the final entry.
+            ml::Cursor c=ui.cur;
+            const int dir=notches>0 ? -1 : 1;
+            for(int n=0;n<rows.n && notches!=0;++n,notches+=dir) {
+                const ml::Cursor next=ml::Move(rows.items,rows.n,ui.filter,ui.search,c,dir,lines,kLineMost);
+                if(next.entry==c.entry && next.chapter==c.chapter)break;
+                c=next;
+            }
+            SetCursor(self,c,"the wheel");
         }
     }
     // R3 / R (R only while nothing is typed): back to the current mission.
@@ -1702,11 +1752,6 @@ Taken TakeInput(unsigned char* self,const unsigned char* ctx,const Screen& s,flo
             t.used=true;ui.moving=false;
         }
     }
-    // B / Esc while typing: the search cleared (the 返回 kept from the stock); else 出击准备.
-    // B / Esc with the stacked list open: the list closed (the 返回 kept from the stock).
-    t.eatBack=searching || ui.stackOpen;
-    if(searching && (BackPressed(ctx) || (escKey && !was.escKey))){ui.search[0]=0;ui.searchFocused=false;Refilter(self,"the search cleared");worldmapui::Sound(worldmapui::Se::cancel);}
-    else if(ui.stackOpen && BackPressed(ctx))CloseStack("B / Esc",true);
     t.chose=ui.cur.entry!=chosenBefore || CursorIndex(self)!=stockBefore || ui.focusing>=0;
     // The stock sounds (0x7B2860): the cursor or the difficulty moved here (the stock list is hidden: it plays none).
     if(host && (ui.cur.entry!=chosenBefore || ReadDifficulty(&allBefore)!=difficultyBefore))worldmapui::Sound(worldmapui::Se::move);
@@ -1724,6 +1769,7 @@ void FollowStock(unsigned char* self) noexcept {
         ui.filter=ml::Filter::all;ui.search[0]=0;
         ml::Show(rows.items,rows.n,ui.filter,ui.search,cursor,c);
     }
+    ui.briefScroll=0;
     ui.cur=c;
     Rebuild();
 }
@@ -1769,7 +1815,9 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
         if(out.markCount>=kShotMarks || !ml::InBox(ml::kMapArea,at.x,at.y))return;
         ShotMark& m=out.marks[out.markCount++];
         m.at=at;m.state=rows.state[lead];m.count=count;m.spread=spread;m.chosen=chosen;m.current=current;m.matched=matched;m.hovered=hovered;
-        wcsncpy_s(m.label,count>1 ? PlaceName(rows.place[lead]) : rows.title[lead],_TRUNCATE);
+        // An open stack already names its place. Its label would sit on the connector.
+        if(!(count>1 && stackNow.on && lay.marks[lead].group==stackNow.group))
+            wcsncpy_s(m.label,count>1 ? PlaceName(rows.place[lead]) : rows.title[lead],_TRUNCATE);
     };
     auto rankOf=[](bool hovered,bool chosen,bool current,int state) {
         return hovered ? 0 : chosen ? 1 : current ? 2 : state==1 || state==2 ? 3 : state==0 ? 4 : 5;
@@ -1805,7 +1853,7 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
                 Shot::StackRow& r=out.stack[out.stackRows++];
                 r.state=rows.state[e];r.current=e==rows.currentEntry;
                 wcsncpy_s(r.title,rows.title[e],_TRUNCATE);
-                wcsncpy_s(r.place,PlaceName(rows.place[e]),_TRUNCATE);
+                if(rows.place[e]!=rows.place[gr.lead])wcsncpy_s(r.place,PlaceName(rows.place[e]),_TRUNCATE);
             }
         }
     }
@@ -1870,7 +1918,6 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
     if(out.lineCount<lineCount-ui.listFirst)out.moreBelow=true;
     // The right column.
     out.any=cursor>=0 && cursor<rows.n;
-    out.briefScroll=ui.briefScroll;
     if(out.any) {
         out.state=rows.state[cursor];
         out.sideMissionNum=rows.row[cursor]+1;
@@ -1879,7 +1926,22 @@ void Describe(Shot& out,unsigned char* self,const Screen& s) noexcept {
         wcsncpy_s(out.sideTitle,rows.title[cursor],_TRUNCATE);
         if(rows.state[cursor]==3)wcsncpy_s(out.briefing,hudtext::Tr(hudtext::Tx::mapLockedHint),_TRUNCATE);
         else Briefing(rows.row[cursor],out.briefing,std::size(out.briefing));
-    }
+        // Wrap once on the UI thread. Even a briefing with a line break after every
+        // character fits; publish just the visible slices, with no scroll debt at either end.
+        int start[kBriefingMost],length[kBriefingMost];
+        bool more=false;
+        const int total=ml::Wrap(out.briefing,ml::kSideX1-ml::kSideX0,kBriefSize,start,length,kBriefingMost,&more);
+        const int visible=BriefRows(out.confirmable);
+        const int maxScroll=total>visible ? total-visible : 0;
+        ui.briefScroll=std::clamp(ui.briefScroll,0,maxScroll);
+        out.briefAbove=ui.briefScroll>0;
+        out.briefBelow=ui.briefScroll<maxScroll;
+        for(int i=0;i<visible && ui.briefScroll+i<total;++i) {
+            out.briefStart[i]=start[ui.briefScroll+i];
+            out.briefLength[i]=length[ui.briefScroll+i];
+            ++out.briefRows;
+        }
+    } else ui.briefScroll=0;
     bool all=false;
     out.difficulty=ReadDifficulty(&all);
     out.difficulties=ml::DifficultyCount(all);
@@ -1899,6 +1961,7 @@ void Follow(unsigned char* self) noexcept {
     unsigned char* const was=gone.exchange(nullptr);
     if(self==ui.self && was!=self)return;
     ui=Ui{};
+    wheel.store(0);
     ui.self=self;
     lineCount=0;
     rows.n=0;
@@ -2016,7 +2079,7 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
         // The list goes only once the map has been drawn (a device the draw cannot use keeps the stock list).
         ShowList(self,false,!ui.hidden);
         ui.hidden=true;
-        if(!ui.started){Start(self,s);Subclass();}
+        if(!ui.started)Start(self,s);
         FollowStock(self);
         t=TakeInput(self,ctx,s,dt,input);
         FollowPlace(s);
@@ -2048,25 +2111,25 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
     if(!ui.started) {
         result=nextUpdate(self,ctx);   // the stock list still shown (the map not drawn yet): its own input
     } else if(ui.leave==1 && input) {
-        // A pack or unified workspace tab asked: press stock Back (and if leaveTab >= 0, ask Armory to open that workspace).
-        if(ui.leaveTab>=0){
-            crew::armoryui::AskOpen(ui.leaveTab);
-            ui.leaveTab=-1;
-        }
+        // Back always leaves the select. Only explicit workspace navigation opens another overlay.
         alignas(8) unsigned char copy[kCtxSize];
         std::memcpy(copy,ctx,kCtxSize);
         if(CopyStripped(ctx,stripped,0xFFFFFFFFu)) {
             PressBack(stripped);
             unsigned char* const in=stripped;
             std::memcpy(copy+kCtxInput,&in,sizeof(in));
+            if(ui.leaveTab>=0)crew::armoryui::AskOpen(ui.leaveTab);
+            ui.confirm=-1;
+            ui.pending=-1;
             ui.leave=2;
-            Log("WORLDMAP select %p: the stock 返回 pressed for pack/workspace switch",static_cast<void*>(self));
+            Log("WORLDMAP select %p: stock 返回 pressed (workspace %d)",static_cast<void*>(self),ui.leaveTab);
         } else {
             std::memset(copy+kCtxInput,0,sizeof(void*));
             ui.leave=0;
             Log("WORLDMAP select %p: its input not readable: the stock 返回 not pressed",
                 static_cast<void*>(self));
         }
+        ui.leaveTab=-1;
         result=nextUpdate(self,copy);
     } else if(t.used || ui.leave) {
         // The stock OnUpdate as when it does not own the input (§5.2): no scroll, no button; its cursor refresh runs.
@@ -2075,13 +2138,7 @@ std::uint64_t __fastcall UpdateHook(unsigned char* self,unsigned char* ctx) {
         std::memset(copy+kCtxInput,0,sizeof(void*));
         result=nextUpdate(self,copy);
     } else if(input) {
-        // B / Esc (not clearing a search): 出击准备 opens over the select as the stock 返回 closes it.
-        const bool back=BackPressed(ctx);
-        if(back && !t.eatBack) {
-            Log("WORLDMAP select %p: B / Esc: back to Armory terminal",static_cast<void*>(self));
-            crew::armoryui::AskOpen(crew::armory::tabs::kMission);
-        }
-        const unsigned strip=kNavBits|(t.chose ? kConfirmBit : 0u)|(t.eatBack ? kBackBit : 0u);
+        const unsigned strip=kNavBits|(t.chose ? kConfirmBit : 0u);
         if(CopyStripped(ctx,stripped,strip)) {
             alignas(8) unsigned char copy[kCtxSize];
             std::memcpy(copy,ctx,kCtxSize);
@@ -2358,7 +2415,8 @@ void DrawMarkers() noexcept {
                               {at.x-bw*0.5f,at.y+r+9.f,at.x+bw*0.5f,at.y+r+9.f+bh}};
         for(const Rect4& t:tries) {
             if(t.x0<ml::kMapArea.x0+6.f || t.x1>ml::kMapArea.x1-6.f || t.y0<ml::kMapArea.y0+6.f || t.y1>ml::kMapArea.y1-6.f)continue;
-            bool clash=false;
+            const StackBox& box=d.stackBox;
+            bool clash=d.stackOn && t.x0<box.x1 && t.x1>box.x0 && t.y0<box.y1 && t.y1>box.y0;
             for(int q=0;q<placedCount && !clash;++q)
                 clash=t.x0<placed[q].x1+4.f && placed[q].x0-4.f<t.x1 && t.y0<placed[q].y1+4.f && placed[q].y0-4.f<t.y1;
             // Also keep labels clear of every other marker disc so dots are never hidden under text!
@@ -2426,23 +2484,29 @@ void DrawStack() noexcept {
     const ml::Box b{d.stackBox.x0,d.stackBox.y0,d.stackBox.x1,d.stackBox.y1};
     const float ex=d.stackAt.x<b.x0 ? b.x0 : d.stackAt.x>b.x1 ? b.x1 : d.stackAt.x;
     const float ey=d.stackAt.y<b.y0 ? b.y0 : d.stackAt.y>b.y1 ? b.y1 : d.stackAt.y;
-    renderer->Line(d.stackAt.x,d.stackAt.y,ex,ey,4.f,0xA0000000u);
-    renderer->Line(d.stackAt.x,d.stackAt.y,ex,ey,2.f,Pal().panelEdge);
+    // Stop outside the selected ring instead of drawing through the count at the pin centre.
+    const float dx=ex-d.stackAt.x,dy=ey-d.stackAt.y,len=std::sqrt(dx*dx+dy*dy);
+    const float edge=PinRadiusOf(d.stackTotal,0,false)+10.f;
+    if(len>edge) {
+        const float sx=d.stackAt.x+dx*edge/len,sy=d.stackAt.y+dy*edge/len;
+        renderer->Line(sx,sy,ex,ey,4.f,0xA0000000u);
+        renderer->Line(sx,sy,ex,ey,2.f,Pal().panelEdge);
+    }
     Window(b);
-    const float inner=b.x1-b.x0-2.f*kStackPad;
-    Flat(d.stackHead,b.x0+kStackPad+6.f,b.y0+12.f,19.f,true,kInk,uitext::Align::left,inner-40.f);
-    renderer->Rect(b.x0+kStackPad,b.y0+kStackHead-4.f,b.x1-kStackPad,b.y0+kStackHead-3.f,Pal().rowEdge);
+    const float left=b.x0+ml::kWindowEdge.left,right=b.x1-ml::kWindowEdge.right;
+    Flat(d.stackHead,left,b.y0+ml::kWindowEdge.top,19.f,true,kInk,uitext::Align::left,right-left-24.f);
+    renderer->Rect(left,b.y0+kStackHead-4.f,right,b.y0+kStackHead-3.f,Pal().rowEdge);
     for(int i=0;i<d.stackRows;++i) {
         const Shot::StackRow& r=d.stack[i];
         const float y=b.y0+kStackHead+kStackRowH*static_cast<float>(i);
-        const ml::Box row{b.x0+kStackPad,y+2.f,b.x1-kStackPad,y+kStackRowH-2.f};
+        const ml::Box row{left,y+2.f,right,y+kStackRowH-2.f};
         const bool cursor=d.stackFirst+i==d.stackCursor,hover=d.stackFirst+i==d.stackHover;
         Row(row,cursor);
         if(hover && !cursor)renderer->Rect(row.x0,row.y0,row.x1,row.y1,0x30FFFFFFu);
         StateMark(r.state,row.x0+20.f,(row.y0+row.y1)*0.5f,18.f);
         if(r.current)Sprite(labels->Ring(*renderer),Pixel{row.x0+20.f,(row.y0+row.y1)*0.5f},12.f,kOrange);
         const bool locked=r.state==3;
-        const float placeW=Flat(r.place,row.x1-8.f,row.y0+11.f,14.f,false,locked ? kInkLocked : kInkSoft,uitext::Align::right,110.f);
+        const float placeW=r.place[0] ? Flat(r.place,row.x1-8.f,row.y0+11.f,14.f,false,locked ? kInkLocked : kInkSoft,uitext::Align::right,110.f) : 0.f;
         Flat(r.title,row.x0+40.f,row.y0+8.f,18.f,cursor,locked ? kInkLocked : kInk,uitext::Align::left,
              row.x1-row.x0-56.f-placeW);
     }
@@ -2568,7 +2632,7 @@ void DrawSide() noexcept {
     const ml::Box& p=ml::kSidePanel;
     Window(p);
     const float x=ml::kSideX0,w=ml::kSideX1-ml::kSideX0;
-    float y=p.y0+18.f;
+    float y=p.y0+ml::kWindowEdge.top;
     if(!d.confirmable) {
         Flat(hudtext::Tr(hudtext::Tx::mapGuest),x,y,16.f,true,kOrange,uitext::Align::left,w);
         y+=26.f;
@@ -2578,24 +2642,16 @@ void DrawSide() noexcept {
         _snwprintf_s(labelNum,_TRUNCATE,L"M%03d \x00B7 %ls",d.sideMissionNum,d.sideLabel);
         Flat(labelNum,x,y,17.f,false,kInkSoft,uitext::Align::left,w);
         Flat(d.sideTitle,x,y+24.f,24.f,true,d.state==3 ? kInkLocked : kInk,uitext::Align::left,w);
-        // Scrollable briefing (up to 32 wrapped lines; wheel over right panel scrolls cleanly!)
-        const float size=16.f,lineH=22.f;
-        const float top=y+64.f,bottom=ml::kDiffTop-44.f;
-        const int vis=static_cast<int>((bottom-top)/lineH);
-        int start[32],length[32];
-        bool more=false;
-        const int total=ml::Wrap(d.briefing,w,size,start,length,32,&more);
-        const int maxScroll=total>vis && vis>0 ? total-vis : 0;
-        const int sc=d.briefScroll>maxScroll ? maxScroll : d.briefScroll;
-        for(int i=0;i<vis && sc+i<total;++i) {
+        const float top=BriefTop(d.confirmable);
+        for(int i=0;i<d.briefRows;++i) {
             wchar_t line[kBriefingMost];
-            const int len=length[sc+i]<kBriefingMost-2 ? length[sc+i] : kBriefingMost-2;
-            std::wmemcpy(line,d.briefing+start[sc+i],static_cast<std::size_t>(len));
+            const int len=d.briefLength[i];
+            std::wmemcpy(line,d.briefing+d.briefStart[i],static_cast<std::size_t>(len));
             line[len]=0;
-            Flat(line,x,top+lineH*static_cast<float>(i),size,false,kInkBrief,uitext::Align::left,w);
+            Flat(line,x,top+kBriefLine*static_cast<float>(i),kBriefSize,false,kInkBrief,uitext::Align::left,w);
         }
-        if(sc>0)Flat(L"\x25B2",ml::kSideX1-4.f,top-16.f,13.f,false,kInkSoft,uitext::Align::right);
-        if(sc<maxScroll || more)Flat(L"\x25BC \x6EDA\x8F6E",ml::kSideX1-4.f,bottom-12.f,12.f,false,kInkSoft,uitext::Align::right);
+        if(d.briefAbove)Flat(L"\x25B2",ml::kSideX1-4.f,top-16.f,13.f,false,kInkSoft,uitext::Align::right);
+        if(d.briefBelow)Flat(L"\x25BC",ml::kSideX1-4.f,kBriefBottom,13.f,false,kInkSoft,uitext::Align::right);
     }
     // Difficulty + 5-Difficulty Medal Wall badges
     Flat(hudtext::Tr(hudtext::Tx::mapDifficulty),x,ml::kDiffTop-30.f,17.f,false,kInkSoft);
@@ -2677,7 +2733,7 @@ void DrawKeyBar() noexcept {
     if(drawn.stackKey)keys[n++]=Caps(Tr(Tx::mapKeyStack),L"L3",nullptr,L"Space",nullptr);
     else keys[n++]=Caps(Tr(Tx::mapKeyView),nullptr,nullptr,nullptr,nullptr);   // the mouse: no key cap
     keys[n++]=Caps(Tr(Tx::mapKeyMedal),L"Y",nullptr,nullptr,nullptr);
-    keys[n++]=Caps(Tr(Tx::mapKeyBack),L"B",nullptr,L"Esc",nullptr,true);
+    keys[n++]=Caps(Tr(drawn.online ? Tx::armoryHintLobbyBack : Tx::mapKeyBack),L"B",nullptr,L"Esc",nullptr,true);
     uichrome::DrawBottomBar(ChromeCanvas(),keys,n);
 }
 

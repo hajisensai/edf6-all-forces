@@ -540,14 +540,14 @@ void Effects(void* self,Entry& e) noexcept {
         if(ball && !(dev&1)) {   // grows through the charge state, as Deiroi's main gun gathers its light (ChargeEffect_DeiroiBody, Particle3_k)
             const float t=1.0f-static_cast<float>(charge)/f.glow;
             const float size=kBallSize*(kBallStart+(1.0f-kBallStart)*t);
-            edf41c::Particle(at,3,size,colour,L"Particle3_k.dds");
+            edf41c::GlowParticle(at,3,size,colour,L"Particle3_k.dds");
             trace("ball",size,3);
         }
         if(!shot)continue;
         ++f.shots;
         if((f.kind==1 || f.kind==3) && !(dev&2)) {
             const float size=f.kind==1 ? kCannonFlash : kGatlingFlash;
-            edf41c::Particle(at,(std::max)(1,f.flashLife),size,colour,L"マズルフラッシュ01.dds");
+            edf41c::GlowParticle(at,(std::max)(1,f.flashLife),size,colour,L"マズルフラッシュ01.dds");
             trace("flash",size,(std::max)(1,f.flashLife));
         }
         if((f.kind==1 && !(dev&4)) || (f.kind==2 && !(dev&8))) {

@@ -137,6 +137,7 @@ public:
                 }
             }
             page_->Relocate(&pos_);
+            Scroll(in,Lines());
             Follow();
             return cancel || press[kMouseRight];
         }
@@ -173,7 +174,10 @@ public:
         if(filter_<0)dcat+=(right ? 1 : 0)-(left ? 1 : 0);
         else filter_=detail::Clamp(filter_+(right ? 1 : 0)-(left ? 1 : 0),0,geo::kFilters-1);
         if(dcat){StepCategory(dcat>0 ? 1 : -1);compareTop_=0;}
-        if(press[kJumpPrev] || press[kJumpNext]){page_->Key(pos_,press[kJumpNext] ? kJumpNext : kJumpPrev);filter_=-1;compareTop_=0;}
+        // A preview owns the right stick. Physical PgUp / PgDn still jump through the list.
+        const bool jumpPrev=press[kJumpPrev] && !(preview_ && (in.stickKeys&KeyBit(kJumpPrev)));
+        const bool jumpNext=press[kJumpNext] && !(preview_ && (in.stickKeys&KeyBit(kJumpNext)));
+        if(jumpPrev || jumpNext){page_->Key(pos_,jumpNext ? kJumpNext : kJumpPrev);filter_=-1;compareTop_=0;}
         if(press[kSearch] || press[kSlash]){page_->StartTyping();filter_=-1;}
         if(press[kStore] && filter_<0)page_->FavouriteAt(pos_);
         // 上下
@@ -183,22 +187,13 @@ public:
         if(dy<0 && filter_<0 && pos_.item<=0)filter_=0;
         else if(dy>0 && filter_>=0)filter_=-1;
         else if(dy && filter_<0 && n>0)pos_.item=detail::Clamp(pos_.item+dy,0,n-1);
-        if(in.wheel && in.pointer){
-            if(geo::kCompare.Contains(in.x,in.y)){
-                const int total=static_cast<int>(page_->Compare(pos_).size());
-                const int maxTop=total>geo::kCompareRowsShown ? total-geo::kCompareRowsShown : 0;
-                compareTop_=detail::Clamp(compareTop_-in.wheel,0,maxTop);
-            }else if(n>0 && geo::kDrawer.Contains(in.x,in.y)){
-                pos_.item=detail::Clamp(pos_.item-in.wheel,0,n-1);
-                filter_=-1;
-            }
-        }
+        Scroll(in,n);
         // 指针：悬停选行，点击做事
         if(in.pointer){
             const bool moved=!hoverKnown_ || in.x!=hoverX_ || in.y!=hoverY_;
             hoverKnown_=true;hoverX_=in.x;hoverY_=in.y;
             const int v=RowAt(in.x,in.y);
-            if(v>=0 && moved && !dragging_){pos_.item=top_+v;filter_=-1;}
+            if(v>=0 && moved && !in.wheel && !dragging_){pos_.item=top_+v;filter_=-1;}
             if(press[kMouseLeft] && !dragging_)took=Click(in.x,in.y)||took;
         }
         if(pos_.item!=prevItem)compareTop_=0;
@@ -377,6 +372,23 @@ private:
 
     int Slots() const noexcept { return page_ && pos_.sub>=0 ? page_->Rows(pos_.sub) : 0; }
     int Lines() const { return static_cast<int>(page_->Lines(pos_).size()); }
+    void Scroll(const Input& in,int n) noexcept {
+        if(!in.wheel || !in.pointer)return;
+        if(geo::kCompare.Contains(in.x,in.y)){
+            const int total=static_cast<int>(page_->Compare(pos_).size());
+            const int maxTop=total>geo::kCompareRowsShown ? total-geo::kCompareRowsShown : 0;
+            compareTop_=detail::Clamp(compareTop_-in.wheel,0,maxTop);
+        }else if(n>0 && geo::kDrawer.Contains(in.x,in.y)){
+            // Scroll the visible window immediately. Merely moving the cursor left the first
+            // eleven notches on one screen, and a hover could move it back each frame.
+            const int maxTop=n>geo::kRowsShown ? n-geo::kRowsShown : 0;
+            top_=detail::Clamp(top_-in.wheel,0,maxTop);
+            const int v=RowAt(in.x,in.y);
+            const int last=maxTop ? top_+geo::kRowsShown-1 : n-1;
+            pos_.item=maxTop && v>=0 ? top_+v : detail::Clamp(pos_.item-in.wheel,top_,last);
+            filter_=-1;
+        }
+    }
     void Follow() noexcept {
         const int n=Lines();
         if(n<=0){pos_.item=0;top_=0;return;}

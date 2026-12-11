@@ -52,6 +52,7 @@
 #include "formation.h"
 #include "ground_navigation.h"
 #include "npc_navmesh.h"
+#include "nav_changes.h"
 #include "pickup.h"
 #include "npc_logic.h"
 #include "npc_grid.h"
@@ -1299,7 +1300,7 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
             walk.usedLast=true;
             std::memcpy(dir,step.dir,12);
             bool jump=false;
-            navmesh::Slide(h,dir,&jump);   // the stock's wall slide / step jump, once a frame on this heading
+            navmesh::Slide(h,pos,dir,&jump);   // the stock's wall slide / step jump, once a frame on this heading
             const float ease=(std::min)(1.0f,(std::max)(floorEase,(step.left-stop)/kEaseMetres+kEaseLeast));
             Move(h,dir,ease*(pace<1.0f ? pace : 1.0f));
             if(jump)h[kJumpPress]=1;
@@ -1332,7 +1333,10 @@ void MoveTo(unsigned char* h,const float* pos,const float* to,float stop,ULONGLO
     const float left=npc::navigation::FinalLeft(soldier->navigation,{pos[0],pos[1],pos[2]});
     const float ease=left<0.0f ? 1.0f : (std::min)(1.0f,(std::max)(floorEase,(left-stop)/kEaseMetres+kEaseLeast));
     bool jump=false;
-    navmesh::Slide(h,dir,&jump);   // the grid route on the stock's wall slide / step jump too, while the agent is the plugin's
+    // On a newly broken floor the grid has validated this edge only. The baked
+    // slide can turn it back into the hole or jump over the next untested edge.
+    if(!navchanges::Affected(pos[0],pos[2],waypoint[0],waypoint[2],SoldierRoute().radius))
+        navmesh::Slide(h,pos,dir,&jump);
     Move(h,dir,ease*(pace<1.0f ? pace : 1.0f));
     if(jump)h[kJumpPress]=1;
     // The walk this frame, for its own dashes (Mobility): along the route, never straight at the goal. The route's next
@@ -2235,6 +2239,11 @@ npc::mobility::Need NeedOf(const Soldier& s,const Plan& p) noexcept {
     if(std::strcmp(p.move,"move order")==0 || std::strcmp(p.move,"attack-move")==0)return npc::mobility::Need::order;
     return s.target.obj ? npc::mobility::Need::fight : npc::mobility::Need::keepUp;
 }
+// A clear waist ray cannot tell whether there is still a floor to land on.
+// Walk the live grid there instead of starting a long, unsteerable dash.
+bool ChangedRun(const float* pos,const float* dir,float span) noexcept {
+    return navchanges::Affected(pos[0],pos[2],pos[0]+dir[0]*span,pos[2]+dir[2]*span,SoldierRoute().radius);
+}
 // The m free along horizontal `dir` at the waist on the map (terrain, buildings: no vehicles, VehicleNear), up to `most`.
 float ClearAhead(const float* pos,const float* dir,float most) noexcept {
     const float from[3]={pos[0],pos[1]+1.0f,pos[2]},to[3]={from[0]+dir[0]*most,from[1],from[2]+dir[2]*most};
@@ -2339,6 +2348,7 @@ void WingDash(Soldier& s,unsigned char* h,const float* pos,const Plan& p,ULONGLO
     }
     const WingVerdict v=WingDecide(g,c.npcWingDashFar);
     if(v.why==Why::none)return;
+    if(ChangedRun(pos,dir,kWingCarry))return;
     if(Begin(s.mob,Act::dash,Ability{0,-1},frame)<0)return;
     Move(h,dir,1.0f);   // a full stick: +0x11E0 past 0.5 (0x583947), else the dash goes straight ahead
     h[kDashPress]=1;
@@ -2421,6 +2431,7 @@ void FencerMove(Soldier& s,unsigned char* h,const float* pos,const Plan& p,ULONG
     // go (they stop the dashes, never make a boost: Situation::vehicle).
     if(!sit.evade && (act==Act::dash || act==Act::dashJump)){sit.vehicle=VehicleNear(s,pos,dir,kDashJumpClear,ms);act=Choose(use,sit,ranges);}
     if(act==Act::none)return;
+    if(ChangedRun(pos,dir,act==Act::dashJump ? 35.0f : 20.0f))return;
     const int set=Begin(s.mob,act,use,frame);
     if(set<0)return;
     s.mobDashBefore=dashLeft;s.mobBoostBefore=boostLeft;
@@ -2470,6 +2481,7 @@ void SprintRoll(Soldier& s,unsigned char* h,const float* pos,const Plan& p,ULONG
         }
         return;
     }
+    if(ChangedRun(pos,way,kSprintRollClear))return;
     Put<float>(h,kMoveX,rx);Put<float>(h,kMoveY,0.0f);Put<float>(h,kMoveZ,rz);Put<float>(h,kMoveW,1.0f);
     h[kJumpPress]=1;
     s.sprintRollAt=ms;s.sprintRollRight=right;
@@ -2486,7 +2498,8 @@ void RuneHop(Soldier& s,unsigned char* h,const float* pos,const Plan& p,ULONGLON
     const Config& c=Cfg();
     const Way w=WayOf(s,pos);
     hop::In in;
-    in.walking=w.walking;in.free=DashFree(p) && (At<std::uint32_t>(h,kControlMask)&kMaskMove)!=0;
+    in.walking=w.walking;in.free=DashFree(p) && (At<std::uint32_t>(h,kControlMask)&kMaskMove)!=0 &&
+        w.walking && !ChangedRun(pos,w.runDir,hop::kStepFar);
     in.left=w.walking ? w.goalDist-w.stop : 0.0f;
     in.ground=h[kSupport]==2;in.airFrames=At<std::int32_t>(h,kAirFrames);
     in.ether=crew::runeblade::EtherLevel(h);in.depleted=crew::runeblade::EtherDepleted(h);
@@ -2900,6 +2913,7 @@ void Think(unsigned char* h,int cls) noexcept {
         s->control=control;s->controlSet=true;
         std::memcpy(s->home,pos,12);s->homeSet=true;s->spotSet=false;
     }
+    if(npc::Scripted(control))s->boardV={}; // the stock Think can itself change the lead
     if(s->boardV && Board(*s,h,pos,ms))return; // boarding does not depend on readable hand weapons
     const Arms a=ArmsOf(h,s->arms);
     if(a.n==0) {   // its weapons cannot be read: nothing to fight with that the plugin knows of, so all of it stays stock
@@ -3069,9 +3083,20 @@ void Succeed(unsigned char* dead) noexcept {
 // read off it (IsAnyPlayerSelf), not asked of Readable first (stress:100, 2026-11-07: IsAnyPlayer here was 2.4% of the
 // frame, nearly all the working-set ask of each soldier's page).
 void PreThink(unsigned char* h) noexcept {
-    if(!followOk || !Cfg().npcSquadSuccession || IsAnyPlayerSelf(h) || h[kDead] || !IsOnlineAuthority(h))return;
+    if(IsAnyPlayerSelf(h) || h[kDead] || !IsOnlineAuthority(h))return;
     const auto team=At<std::int32_t>(h,kTeam);
     if(team!=0 && team!=kTeamFriend)return;
+    // #128: Think() runs AFTER the native Think. By then the first script goal at
+    // 0x584F6D may already have been dropped by the previous walk's two-frame claim.
+    // Release before that call, also for members following a newly scripted leader.
+    if(Soldier* s=FindSoldier(h);s && (s->navmeshWalk.agent || s->boardV || s->navigation.initialized) &&
+       npc::Scripted(ControlOf(h,RootLeader(h)))) {
+        if(s->navmeshWalk.agent)navmesh::ReleaseGoal(h);
+        s->navmeshWalk={};
+        s->navigation.initialized=false;
+        s->boardV={};
+    }
+    if(!followOk || !Cfg().npcSquadSuccession)return;
     const auto leader=At<unsigned char*>(h,kLeader);
     if(!leader || !stepobj::Reads(leader,kObjectFlags+4) || !leader[kDead] || IsAnyPlayer(leader))return;
     if(At<std::uint32_t>(leader,kObjectFlags)&kAutoResurrect)return;   // it comes back: the stock keeps following it

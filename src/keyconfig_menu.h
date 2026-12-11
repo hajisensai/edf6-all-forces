@@ -108,9 +108,9 @@ inline void BuildTable(const unsigned char* stock,unsigned char* out) noexcept {
     std::memset(out+kStockRows*kRowBytes,0,kb::kPages*kRowBytes);
     for(int p=0;p<kb::kPages;++p) {
         unsigned char* row=out+(kStockRows+p)*kRowBytes;
-        int n=0;
-        for(const kb::Slot& s:kb::kSlots)if(s.page==kb::kFirstPage+p)row[n++]=s.action;
-        row[n]=static_cast<unsigned char>(kb::kListEnd);
+        const int page=kb::kFirstPage+p;
+        for(const kb::Slot& s:kb::kSlots)if(s.page==page)row[s.row]=s.action;
+        row[kb::RowsOf(page)]=static_cast<unsigned char>(kb::kListEnd);
     }
 }
 

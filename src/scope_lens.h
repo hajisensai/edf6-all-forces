@@ -49,7 +49,11 @@ int Side() noexcept;
 // that rectangle, a split screen's second viewport). The lens comes first: while the scope wants it there is no
 // picture-in-picture. Stale after stepfresh::kEveryStep steps; nullptr: none.
 void WantPip(const float* world,float fov,const float* share) noexcept;
-// Whether the last recording rendered the picture-in-picture (any thread).
+// Install at load. Called on the render thread after the inset's native composite, before the HUD.
+// The swap chain and rectangle are borrowed for this call only.
+using PipBeforeHudFn=void(*)(void* chain,ID3D11DeviceContext* ctx,const float* share) noexcept;
+void SetPipBeforeHud(PipBeforeHudFn fn) noexcept;
+// Whether the last recording rendered the picture-in-picture and it is still requested (any thread).
 bool PipShown() noexcept;
 // Mission start (game thread): the lens camera (the engine destroyed it with the mission's cameras) let go, a refusal
 // forgotten.

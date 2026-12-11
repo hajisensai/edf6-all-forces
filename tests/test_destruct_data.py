@@ -417,16 +417,16 @@ class DestructData(unittest.TestCase):
                 dd.unpack(bytes(bad))
         old = bytearray(self.data)   # an older file is refused whole (no reading it the old way)
         struct.pack_into('<I', old, 4, 6)
-        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v12'):
+        with self.assertRaisesRegex(ValueError, 'not a DESTRUCT v13'):
             dd.unpack(bytes(old))
 
-    def test_v12_layout_of_an_fmb_map(self) -> None:
-        """v12: header 0x80 (11 terrain sections incl. props and prop keys, +0x0C building-tail pointer), piece 0x50, mesh 0x60,
+    def test_v13_layout_of_an_fmb_map(self) -> None:
+        """v13: header 0x80 (11 terrain sections incl. props and prop keys, +0x0C building-tail pointer), piece 0x50, mesh 0x60,
         instance 0x40 ending in its cover word; an FMB-only map has no meshes, a map without MAD no covers, props and no field."""
         self.assertEqual((dd.VERSION, dd.HEADER, dd.PIECE.size, dd.MESH.size, dd.LEAF.size, dd.INST.size),
-                         (12, 0x80, 0x50, 0x60, 0x20, 0x40))
+                         (13, 0x80, 0x50, 0x60, 0x20, 0x40))
         self.assertEqual(0x28 + 8 * dd.SECTIONS, dd.HEADER)
-        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 12)
+        self.assertEqual(struct.unpack_from('<I', self.data, 4)[0], 13)
         self.assertIsNone(self.d['pieces'][0]['field'])
         secs = [struct.unpack_from('<2I', self.data, 0x28 + 8 * j) for j in range(dd.SECTIONS)]
         self.assertEqual((secs[7][0], secs[8][0], secs[9][0], secs[10][0]), (0, 0, 0, 0))
@@ -512,6 +512,18 @@ def block_mdb(too_big: bool = False) -> bytes:
 
 
 class MdxBlocks(unittest.TestCase):
+    def test_mixed_street_and_park(self) -> None:
+        md = mdb.mdb_read(block_mdb())
+        for i, name in enumerate(('FLDP_syadou', 'tuti1', 'floor')):
+            md.materials.append(mdb.Material(i, 0, 0, len(md.names), 'ground', [], [], 3))
+            md.names.append(name)
+        md.objects[0].meshes[1].material = 1
+        md.objects[1].meshes[0].material = 2
+        md.textures.append(mdb.Texture(0, 'surface', 'nw_fld_SyadouAsphaltDF03_NT.dds', 0))
+        md.materials[2].textures.append(mdb.MatTex(0, 'albedo', (0,) * 5))
+        piece, _ = dd.mdx_piece('park', mdb.mdb_write(md))
+        self.assertEqual([h for _, h, _ in piece.hard], [3, 1, 3])
+
     def test_meshes_matrix_and_bounds(self) -> None:
         meshes, left, box = dd.mdx_meshes(mdb.mdb_read(block_mdb(too_big=True)))
         self.assertEqual([(m.object, m.mesh, m.verts, m.indices, m.topology) for m in meshes],
@@ -589,10 +601,10 @@ class MdxBlocks(unittest.TestCase):
         self.assertEqual([(m['object'], m['mesh'], m['topology']) for m in d['meshes'][:3]],
                          [(0, 0, dd.TOPO_LIST), (0, 1, dd.TOPO_STRIP), (1, 0, dd.TOPO_LIST)])
         self.assertEqual(d['meshes'][0]['m'][9:12], (10.0, 2.0, 5.0))
-        # hardness: one default record per block, source SRC_MODEL
-        self.assertEqual(blk['hard_count'], 1)
-        self.assertEqual((tile['hard_first'], tile['hard_count']), (1, 1))
-        self.assertEqual(d['hardness'], [{'slice': 0xFFFF, 'hardness': 2, 'source': dd.SRC_MODEL}] * 2)
+        # hardness: one unclassified record per accepted mesh, source SRC_MODEL
+        self.assertEqual(blk['hard_count'], 3)
+        self.assertEqual((tile['hard_first'], tile['hard_count']), (3, 3))
+        self.assertEqual(d['hardness'], [{'slice': 0xFFFF, 'hardness': 2, 'source': dd.SRC_MODEL}] * 6)
         # gaps: the compound's instance gaps ride along as for an FMB piece
         self.assertEqual([[round(g, 5) for g in lst] for lst in blk['gaps']], [lists])
         self.assertEqual(blk['gap_boxes'], [boxes])

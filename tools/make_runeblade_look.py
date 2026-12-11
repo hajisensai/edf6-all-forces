@@ -170,7 +170,7 @@ def graft_states(target: bytes, donor: bytes, plan=PLAN, bone_as: dict[str, str]
 
     What a state brings (cas_legacy's struct tree; cas_graft's module docstring): the mcanm (renamed), its anmdatas
     (+0 the next state's index: renumbered in the target player), their datagroups and data commands, the tcontrols the
-    commands and the mcanm name (play 0 / 4 type 2, blend 1: +0x10; mcanm +0x20; one of the target's own of the same
+    commands and the mcanm name (including indirect play via v_anim_track; one of the target's own of the same
     name and clips instead, the shared common_* / noWeapon_* ones), and every CANM clip those tcontrols play that the
     target has no clip of that name of: the clip, its tracks (each bone by name onto the target's CANM bone table; a
     bone the target lacks: its track dropped) and their channels with their key blocks (quaternion keys 16-aligned).
@@ -206,6 +206,7 @@ def graft_states(target: bytes, donor: bytes, plan=PLAN, bone_as: dict[str, str]
     next_state: dict[int, dict[int, int]] = {}    # donor anmdata (address in b) -> {donor state index: target index}
     rewrite: dict[int, list[tuple[int, int]]] = {}   # donor data command -> [(argument field, new bone index)]
     counts: dict[int, int] = {}            # donor datagroup -> its kept commands' count
+    tc_commands: set[int] = set()  # data commands with a literal tcontrol at +0x10, before relocation
     used_tc: list[int] = []
     for t_player, d_player, seed, rename in plan:
         t_at, t_ms = tg[t_player]
@@ -227,13 +228,23 @@ def graft_states(target: bytes, donor: bytes, plan=PLAN, bone_as: dict[str, str]
             for g in _datagroups(m):
                 kept, seen = [], set()
                 for d in g.data:
-                    op, = struct.unpack_from('<I', b, d)
-                    if op in (0, 4) and struct.unpack_from('<I', b, d + 0x14)[0] == 2 or op == 1:
-                        if op == 1 and struct.unpack_from('<I', b, d + 0x14)[0] not in (1, 2):
-                            raise ValueError(f'{d_names[i]}: blend command of an unknown kind')
-                        tc, = struct.unpack_from('<I', b, d + 0x10)
-                        if tc not in used_tc:
-                            used_tc.append(tc)
+                    op, dst_type, dst, src_type, tc, kind = struct.unpack_from('<6I', b, d)
+                    # +0x0C tags +0x10: 0 literal, 1 variable. Stand and fall first assign a
+                    # tcontrol to v_anim_track (op 24), then play that variable (op 0). Moving
+                    # the variable index instead leaves the body with no valid idle animation.
+                    play = op in (0, 4) and kind == 2 or op == 1
+                    if op == 24 and dst_type == 1 and dst >= len(dv):
+                        raise ValueError(f'{d_names[i]}: unknown assignment variable {dst}')
+                    assign = op == 24 and dst_type == 1 and dv[dst] == 'v_anim_track'
+                    if op == 1 and kind not in (1, 2):
+                        raise ValueError(f'{d_names[i]}: blend command of an unknown kind')
+                    if play or assign:
+                        if src_type == 0:
+                            tc_commands.add(d)
+                            if tc not in used_tc:
+                                used_tc.append(tc)
+                        elif src_type != 1 or tc >= len(dv) or dv[tc] != 'v_anim_track':
+                            raise ValueError(f'{d_names[i]}: unknown animation track reference {src_type}/{tc}')
                     if op in (30, 31):
                         args = []
                         for k in range(3 if op == 30 else 4):
@@ -315,8 +326,7 @@ def graft_states(target: bytes, donor: bytes, plan=PLAN, bone_as: dict[str, str]
         if kind == 'datagroup' and old in counts:
             struct.pack_into('<I', area, new, counts[old])
         elif kind == 'data':
-            op, = struct.unpack_from('<I', area, new)
-            if op in (0, 4) and struct.unpack_from('<I', area, new + 0x14)[0] == 2 or op == 1:
+            if old in tc_commands:
                 tc, = struct.unpack_from('<I', area, new + 0x10)
                 struct.pack_into('<I', area, new + 0x10, tc_index[tc])
             for field, v in rewrite.get(old, []):

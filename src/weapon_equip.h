@@ -42,6 +42,7 @@ wlist::Badge Badge(int row) noexcept;
 // 表里没有这一行 / 读不到：false。
 bool ReadSpec(int row,wlist::WeaponSpec* out);
 int LevelCap() noexcept;                                  // -1：不封顶（GS+0x14FC8 为 0，或 0xD8850 返回 -1）
+bool SplitScreen() noexcept;                              // 两位本机玩家（GS+0x14FF4），不计远端成员
 int CurrentClass(int player) noexcept;                    // GS+0x6E90+player*0x3E60；-1 读不到 / 不小于 ClassCount
 // 某兵种 6 个槽当前的行（-1 空；该兵种没有的槽也是 GS 里的原值）。
 bool ReadEquipped(int player,int cls,std::array<int,wlist::kSlotsMost>* out) noexcept;

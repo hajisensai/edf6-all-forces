@@ -3,6 +3,7 @@
 #include "../src/scene.h"
 #include "../src/heli.h"
 #include "../src/ground_navigation.h"
+#include "../src/nav_changes.h"
 #include <cstdio>
 #include <array>
 #include <cmath>
@@ -11,6 +12,7 @@
 namespace {
 ULONGLONG frame=100;int queries=0,floors=0,waters=0,walls=0,cases=0,failures=0;
 float floorHeight=0,surface=0;crew::Sea sea=crew::Sea::land;bool cornerWall=false;
+bool crater=false,enclosed=false;
 void Check(bool yes,const char* what){++cases;if(!yes){++failures;std::printf("FAIL %s\n",what);}}
 void Scene(float floor,crew::Sea water,float waterAt=0){++frame;queries=floors=waters=walls=0;floorHeight=floor;sea=water;surface=waterAt;cornerWall=false;}
 void Next(){++frame;queries=0;}
@@ -19,11 +21,14 @@ namespace crew {
 ULONGLONG GameFrame() noexcept{return frame;}
 float MapFloorRay(const float* a,const float* b,float* hit) noexcept {
     ++queries;++floors;
-    if(a[1]<floorHeight || b[1]>floorHeight)return -1;
-    hit[0]=a[0];hit[1]=floorHeight;hit[2]=a[2];return a[1]-floorHeight;
+    const float r2=a[0]*a[0]+a[2]*a[2];
+    const float y=crater && r2>0.04f && r2<2.25f ? -6.0f : floorHeight;
+    if(a[1]<y || b[1]>y)return -1;
+    hit[0]=a[0];hit[1]=y;hit[2]=a[2];return a[1]-y;
 }
 float MapRay(const float* a,const float* b,float*) noexcept {
     ++queries;
+    if(enclosed){++walls;return 0.1f;}
     if(cornerWall)for(int i=0;i<=32;++i){
         const float t=static_cast<float>(i)/32.0f,x=a[0]+(b[0]-a[0])*t,z=a[2]+(b[2]-a[2])*t;
         if(x>3.3f && x<3.9f && z>1.0f && z<2.0f){++walls;return 0.5f;}
@@ -266,6 +271,39 @@ void CoastHull() {
     Check(crew::GroundCoast(*s,from,to,0.1f,at+32,next,blind)==Result::moving && next[0]==s->path[s->cursor].x,
         "GroundCoast: a hull without its query is none (GroundNavigate's), walked on");
 }
+void ChangedGround() {
+    Settle();Scene(0,crew::Sea::land);crew::navchanges::Reset();
+    Profile p;p.horizon=48.0f;p.ahead=true;
+    const float from[3]={0,0,0},to[3]={12,0,0};float next[3]{};
+    auto a=std::make_unique<State>(),b=std::make_unique<State>();
+    Check(Advance(*a,from,to,next,p)==Result::moving,"prepare a budget-deferred route");
+    Check(Advance(*b,from,to,next,p)==Result::moving,"prepare a checked route");
+    Next();
+    Check(crew::GroundNavigate(*a,from,to,0.1f,frame*16,next,p)==Result::moving && a->checked,"refresh first edge");
+    crew::navchanges::Changed(-302,-302,-300,-300);
+    Next();
+    Check(crew::GroundCoast(*a,from,to,0.1f,frame*16,next)==Result::moving && queries==0,
+          "unrelated damage retains the coast and consumes no world queries");
+    crater=true;crew::navchanges::Changed(-1.5f,-1.5f,1.5f,1.5f);
+    Check(crew::GroundCoast(*a,from,to,0.1f,frame*16,next)==Result::pending && queries==0 && !a->initialized && next[0]==0,
+          "a newly unsupported coast stops without taking the next caller's budget");
+    Check(crew::GroundNavigate(*b,from,to,0.1f,frame*16,next,p)!=Result::moving && queries>0 && queries<=4096,
+          "a fresh check cannot hide a new hole even inside 100 ms");
+    Check(Advance(*a,from,to,next,p,8)==Result::blocked,"the new floor six metres down is not a connected step");
+    crater=false;enclosed=true;crew::navchanges::Changed(-2,-2,2,2);
+    Check(Advance(*a,from,to,next,p,8)==Result::blocked && walls>0,"solid collision still closes the route");
+    const auto retry=a->retryAt;
+    enclosed=false;crew::navchanges::Changed(-2,-2,2,2);
+    Check(Advance(*a,from,to,next,p)==Result::moving && frame*16<retry,
+          "demolition reopens a blocked search without waiting for its one-second retry");
+    auto support=std::make_unique<RouteState>();Next();
+    Check(crew::GroundNavigate(*support,from,to,0.1f,frame*16,next)==Result::pending && support->count>1,
+          "support search retains a partial frontier");
+    crater=true;crew::navchanges::Changed(-2,-2,2,2);Next();
+    Check(crew::GroundNavigate(*support,from,to,0.1f,frame*16,next)!=Result::moving && support->count==1 && queries<=4096,
+          "new hole drops the support search's obsolete frontier");
+    crater=false;crew::navchanges::Reset();
+}
 // 2026-11-21 (「npc 寻路好像不会绕开载具」): every soldier's route (npcai.cpp MoveTo: RouteHull) goes round the vehicles'
 // bodies, not only the one it boards -- a move order's, no vehicle boarded (Hull::object none). Two parked vehicles side by
 // side, touching, across the straight line to the goal: the map ray alone routes
@@ -345,4 +383,4 @@ void VehicleRoute() {
     Check(blind>0 && seeing*100>=blind*50,"the vehicles' unspent rays given back to the frame's shared budget");
 }
 }
-int main(){Water();Corners();LongSearch();Fairness();SupportBeforeNpcs();DeferredTurn();HullRoute();VehicleRoute();SquadAhead();CoastHull();std::printf("ground navigation runtime: %d checks, %d failures\n",cases,failures);return failures ? 1 : 0;}
+int main(){Water();Corners();LongSearch();Fairness();SupportBeforeNpcs();DeferredTurn();HullRoute();VehicleRoute();SquadAhead();CoastHull();ChangedGround();std::printf("ground navigation runtime: %d checks, %d failures\n",cases,failures);return failures ? 1 : 0;}

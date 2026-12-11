@@ -10,9 +10,12 @@
 
 #include "edf_layout.h"
 #include "edf/host.h"
+#include "memory.h"
+#include "campaign.h"
 #include "config.h"
 #include "plugin_log.h"
 #include "stores.h"
+#include "unlock_ported.h"
 
 namespace crew::perfcensus {
 namespace {
@@ -110,18 +113,42 @@ void CountTeam(int team,const unsigned char* o,Bucket*& last,unsigned& dropped) 
     ++b->now;last=b;
 }
 
+// BVM 9100 / AllEnemyDestroy (M515 uses it for BOTH waves) checks the raw set size at
+// 0x1F90D5 -> 0x5E14E0. PERF OBJECTS instead reports 0x5E13E0's filtered count. A dead object
+// not yet unregistered can hold the former open. Keep this snapshot separate from the PERF buckets.
+struct WaveSnapshot {
+    struct Entry { char name[48]; float x,y,z; bool dead,excluded; };
+    static constexpr unsigned limit=6;
+    Entry items[limit]{};
+    unsigned registered=0,seen=0;
+};
+
 // Team `team`'s set walked in order, as 0x5E13E0 walks it (its lock held by the caller). False: it faulted.
-bool WalkTeam(const unsigned char* manager,int team,unsigned& dropped) noexcept {
+bool WalkTeam(const unsigned char* manager,int team,unsigned& dropped,WaveSnapshot* wave=nullptr) noexcept {
     __try {
         const auto rows=At<const unsigned char*>(manager,kTeamRows);
-        if(!rows)return true;
-        const auto head=At<const unsigned char*>(rows,static_cast<std::size_t>(team)*kTeamRowStride);
-        if(!head)return true;
+        if(!rows)return !wave;
+        const auto row=rows+static_cast<std::size_t>(team)*kTeamRowStride;
+        const auto head=At<const unsigned char*>(row,0);
+        if(!head)return !wave;
+        if(wave) {
+            wave->registered=At<unsigned>(row,8);
+            if(wave->registered>WaveSnapshot::limit)return true;   // no extra walk in a crowd
+        }
         Bucket* last=nullptr;
         const unsigned char* n=At<const unsigned char*>(head,kNodeLeft);
         for(unsigned k=0;n && n!=head && k<kWalkMost;++k) {
             const auto o=At<const unsigned char*>(n,kNodeObject);
-            if(o && !(At<std::uint32_t>(o,kObjectFlags)&kNotCounted) && !At<std::uint8_t>(o,kDeadNotDeleted))
+            if(wave) {
+                if(!o || wave->seen>=wave->registered)return false;
+                auto& item=wave->items[wave->seen++];
+                if(!ClassName(At<const unsigned char*>(o,0),item.name,sizeof(item.name)))item.name[0]='?';
+                item.x=At<float>(o,kPosition);
+                item.y=At<float>(o,kPosition+4);
+                item.z=At<float>(o,kPosition+8);
+                item.dead=At<std::uint8_t>(o,kDeadNotDeleted)!=0;
+                item.excluded=(At<std::uint32_t>(o,kObjectFlags)&kNotCounted)!=0;
+            } else if(o && !(At<std::uint32_t>(o,kObjectFlags)&kNotCounted) && !At<std::uint8_t>(o,kDeadNotDeleted))
                 CountTeam(team,o,last,dropped);
             // the in-order successor (0x5E1464..0x5E14AD)
             const auto right=At<const unsigned char*>(n,kNodeRight);
@@ -134,8 +161,32 @@ bool WalkTeam(const unsigned char* manager,int team,unsigned& dropped) noexcept 
                 n=p;
             }
         }
-        return true;
+        return !wave || (n==head && wave->seen==wave->registered);
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+}
+
+// Once per five-second debug report, even with PerfProbe off. Never dereference the objects
+// after releasing the team lock, never call the logger while holding it.
+void ReportWave() noexcept {
+    const int pack=GameContentId();
+    if(!ported::Edf41Pack(pack,Cfg().edf41Content))return;
+    auto* const manager=At<unsigned char*>(image,kTeamManager);
+    if(!manager)return;
+    auto* const lock=reinterpret_cast<CRITICAL_SECTION*>(manager+kTeamLock);
+    WaveSnapshot wave{};
+    unsigned unused=0;
+    if(!TryEnterCriticalSection(lock))return;
+    const bool ok=WalkTeam(manager,1,unused,&wave);
+    LeaveCriticalSection(lock);
+    if(!ok)return;
+    // The active mission's snapshot (0x70F100), independent of the menu cursor.
+    const auto gs=At<const unsigned char*>(image,0x20B2890);
+    const int row=gs && Readable(gs+0x15000,sizeof(int)) ? At<int>(gs,0x15000) : -1;
+    Log("EDF41 WAVE pack=%d row=%d team 1 registered=%u",pack,row,wave.registered);
+    for(unsigned i=0;i<wave.seen;++i) {
+        const auto& b=wave.items[i];
+        Log("EDF41 WAVE %s pos=(%.2f,%.2f,%.2f) dead=%d excluded=%d",b.name,b.x,b.y,b.z,b.dead,b.excluded);
+    }
 }
 
 // The System's scene list walked (its lock held by the caller), each object by class. False: it faulted.
@@ -223,7 +274,9 @@ void Tick() noexcept {
 }
 
 void Report() noexcept {
-    if(!Cfg().debug || Cfg().perfProbe<1)return;
+    if(!Cfg().debug)return;
+    ReportWave();
+    if(Cfg().perfProbe<1)return;
     if(samples || skipped) {
         const double f=samples ? samples : 1.0;
         double teamAll=static_cast<double>(teamOverflowSum),sceneAll=static_cast<double>(sceneOverflowSum);

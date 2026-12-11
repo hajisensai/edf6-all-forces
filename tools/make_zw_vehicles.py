@@ -261,6 +261,12 @@ def build(root: str) -> dict[str, bytes]:
         raise AssertionError('build and zw_vehicles.files disagree')
     # every model merged by material and given its LODs (pylib/model_lod.py), as every generated vehicle's
     import model_lod
+    import cockpits
+    # One archive at a time: this generator is also called from non-spawn-safe offline tools.
+    for v in zv.VEHICLES:
+        if v.model:
+            arc = model_paths(v)[0]
+            out.update(cockpits.graft_files(game, {arc: out[arc]}))
     out = model_lod.finish(out)
     return {rel: out[rel] for rel in zv.files()}
 

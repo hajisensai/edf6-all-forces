@@ -10,7 +10,7 @@ bool InstallKeyConfig() noexcept;
 // Once a frame (the HQ / room screens, the mission's frame): this plugin's slots seeded from the ini once (the store's
 // marker), then the published config's keys made the store's when they changed.
 void KeyConfigTick() noexcept;
-// The config's keys from the store (LoadConfig, before it publishes): the slots' keys, the Q mark from the stock 「标记」.
+// The config's keys from the store (LoadConfig, before it publishes): the plugin slots, stock Spot and stock mech jump.
 // False (the config left as the ini has it) while the store is not built or not seeded yet. `fromIni`: `c` is the ini's
 // (LoadConfig), whose NpcMarkKey says whether the Q mark is on at all.
 bool OverlayStockKeys(Config& c,bool fromIni) noexcept;

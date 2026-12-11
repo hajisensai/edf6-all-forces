@@ -85,7 +85,7 @@ PLUGIN_FILES = ('.dll', '.ini')            # shipped
 WT_DIR = PLUGIN + '_wt'
 # What a plugin writes beside itself: its log, the log rotated away (src/plugin.cpp RotateLog), the Primers' trace
 # (src/primer.cpp TraceFile, ini PrimerTrace).
-PLUGIN_RUNTIME = ('.log', '.log.1', '.primer.csv', '.variants_pending.txt')
+PLUGIN_RUNTIME = ('.log', '.log.1', '.log.2', '.primer.csv', '.variants_pending.txt')
 # The in-game loadout menu's generator (the installer copied: install_generator), its status file and its lock
 # (loadout_generate); uninstall removes them (remove_generator).
 # The generator itself is tools/loadout_generator.py (frozen on its own, small: build_release.py GENERATOR_EXE).
@@ -942,8 +942,12 @@ def asset_groups(planned: str) -> list[Asset]:
 
 def find_edf41(game: str) -> str | None:
     """Where EDF4.1 is read from, looked up once per install (its maps, sounds and the EDF4.1 story pack need it): the
-    player's EDF4.1, else the EDF4.1 asset pack next to the installer (pylib/edf41src.py find)."""
-    return edf41src.find(near=game)
+    player's EDF4.1, a supplied asset pack, or a previously downloaded pack. Never downloads during Check."""
+    local = edf41src.find(near=game)
+    if not getattr(sys, 'frozen', False):
+        return local
+    import installer_edf41
+    return installer_edf41.supplied(local) or installer_edf41.cached()
 
 
 def build_packs(game: str, campaign: bool, root41: str | None = None,
@@ -979,7 +983,7 @@ class StageClock:
     """The install's time by stage: one line as each stage ends (`lap`), all of them at the end, longest first
     (`summary`). 2026-12-02: a reinstall of nothing new took 842 s and its log told where only a third of it went."""
 
-    def __init__(self, total: int = 28) -> None:
+    def __init__(self, total: int = 30) -> None:
         self.start = self.last = time.perf_counter()
         self.total = max(1, total)
         self.laps: list[tuple[str, str, float]] = []
@@ -1079,6 +1083,19 @@ def install(game: str, campaign_requested: bool = False) -> None:
         print(tr('已取消，没有写入任何文件。', 'Cancelled; nothing was written.'))
         return
     clock.lap('生成 AutoTurret 车辆数据', 'AutoTurret vehicle data')
+    want_campaign = campaign_requested or make_edf5_campaign.wanted(game)
+    if want_campaign and getattr(sys, 'frozen', False):
+        # Resolve before planning missions or installing any partial campaign without 4.1.
+        import installer_edf41
+        try:
+            root41 = installer_edf41.supplied(edf41src.find(near=game)) or installer_edf41.download(bundle_dir())
+        except Exception as e:
+            raise SystemExit(tr(f'EDF4.1 素材未就绪，无法安装战役。请重新安装以续传，或把完整 edf41 文件夹放在安装器旁。{e}',
+                                f'EDF4.1 assets unavailable. Run Install again to resume or place a complete edf41 '
+                                f'folder beside the installer. {e}')) from e
+    else:
+        root41 = find_edf41(game)
+    clock.lap('核验 EDF4.1 战役素材', 'Checking EDF4.1 campaign assets')
     cache = buildcache.Cache(game)
     tracked_kinds = [*(k for k in make_tracked_combat.LABELS if k not in make_emp.KINDS),
                      *(u.key for u in (*xm_units.ported('heli'), *xm_units.ported('jet')))]
@@ -1111,8 +1128,6 @@ def install(game: str, campaign_requested: bool = False) -> None:
              'Making the Ranger hold shotguns like assault rifles (stock and ported shotguns; reads Root.cpk without changing it)...'))
     holds = make_stock_holds.build(game)
     clock.lap('霰弹枪握持', 'Shotgun holds')
-    root41 = find_edf41(game)
-    want_campaign = campaign_requested or make_edf5_campaign.wanted(game)
     # What EDF4.1's objects and maps will leave out, as far as it can be told now; settled after they are written.
     skip41 = make_edf5_campaign.unavailable41(game, root41)
     # a map the underlay reworks (after every writer of Mods/MAP) and Mods holds as the underlay's result of the bytes
@@ -1247,7 +1262,8 @@ def install(game: str, campaign_requested: bool = False) -> None:
               'maps in a few processes at once by free memory, about 0.5-2 minutes; converted and unchanged ones skipped)...'))
           if root41 else tr(f'{edf41src.describe(root41)}：跳过 4.1 地图（4.1 本篇任务包需要它）。',
                             f'{edf41src.describe(root41)}: skipping the 4.1 maps (the 4.1 story pack needs them).'))
-    written41, skipped_maps = edf41_maps.install(game, root41, material_compat=material_compat)
+    # The final pass bakes both agent sizes once, from the post-underlay geometry.
+    written41, skipped_maps = edf41_maps.install(game, root41, material_compat=material_compat, defer_navigation=True)
     for name, why in skipped_maps:
         print(tr('  跳过', '  Skipped'), name, why)
     clock.lap('EDF4.1 任务地图', 'EDF4.1 maps')
@@ -1289,7 +1305,11 @@ def install(game: str, campaign_requested: bool = False) -> None:
               f'{edf41src.describe(root41)}; about 1.6 GB of voices; converted and unchanged ones skipped)...'))
           if root41 else tr(f'{edf41src.describe(root41)}：跳过 4.1 的音效和语音。',
                             f'{edf41src.describe(root41)}: skipping the 4.1 sounds and voices.'))
-    written_sound, skipped_sound = edf41_sounds.install(game, root41)
+    if getattr(sys, 'frozen', False):
+        import installer_edf41
+        written_sound, skipped_sound = edf41_sounds.install(game, root41, subtitles=installer_edf41.subtitles)
+    else:
+        written_sound, skipped_sound = edf41_sounds.install(game, root41)
     for path in written_sound:
         print(tr('写入', 'Writing'), path)
     for group, why in skipped_sound:
@@ -1379,6 +1399,13 @@ def install(game: str, campaign_requested: bool = False) -> None:
              'Building map underlays and destruction data (may take a while on first run)...'), flush=True)
     make_map_underlay.run(game, make_map_underlay.wanted(planned), cache, destruct=True)
     clock.lap('地图托底与地形破坏数据', 'Map underlay and destruction data')
+    # Geometry is final only after every writer, including underlay, has committed its MAC/MAD.
+    import rebuild_navigation
+    print(tr('正在根据最终地图碰撞数据重建全部地图的导航网格，首次安装可能耗时较长……',
+             'Rebuilding navigation meshes for all maps from their final collision geometry. '
+             'The first install may take a while...'), flush=True)
+    rebuild_navigation.install(game, cache)
+    clock.lap('全地图导航网格', 'Navigation meshes for all maps')
     # The map texture pool (pylib/maptexpool.py, MapTexturePool): last, over every map archive the writers above left.
     print(tr('正在生成地图贴图池（最后一步，请稍候）……',
              'Building map texture pool (final step, please wait)...'), flush=True)
@@ -1566,10 +1593,14 @@ def uninstall(game: str) -> None:
                      'itself keeps, safe only with the plugin; deleting only the plugins would make the game corrupt its '
                      'memory. Choose 1 (deletes the extra rows).'))
             return
+    if choice == '1' and not retire_weapons(game):
+        print(tr('已取消，没有删除任何文件。', 'Cancelled; nothing was deleted.'))
+        return
+    # Both choices withdraw the plug-in's map overrides. Undo navigation first, while the
+    # map writers' original files and ownership records still exist.
+    import rebuild_navigation
+    rebuild_navigation.uninstall(game)
     if choice == '1':   # the call weapons point at the generated SGOs: those go only with the rows
-        if not retire_weapons(game):
-            print(tr('已取消，没有删除任何文件。', 'Cancelled; nothing was deleted.'))
-            return
         # First detach stock paths, preserving other writers' fields; consumers keep shared optic models.
         make_optics.remove(game)
         remove_autoturret(game)
@@ -1705,6 +1736,13 @@ def check(game: str) -> bool:
         print(tr('  缺失', '  Missing'), k)
     for k in changed:
         print(tr('  被改过', '  Changed'), k)
+    import rebuild_navigation
+    nav_faults = rebuild_navigation.check(game)
+    ok &= not nav_faults
+    print(tr(f'全地图导航网格检查发现 {len(nav_faults)} 个问题。',
+             f'Navigation mesh check found {len(nav_faults)} problems.'))
+    for fault in nav_faults:
+        print('  ', fault)
     ok &= check_range(game)
     import edf5_dlc   # what of EDF5 Mission Pack 1's content is in (its files are in the ledger count above)
     print()
@@ -1734,11 +1772,16 @@ def check(game: str) -> bool:
 
 def check_edf41_source(game: str) -> bool:
     """Where an install would read EDF4.1 from (find_edf41) and, for an asset pack, whether it is whole by the manifest
-    (sizes; the contents are hashed when a part is converted from it). False only for a pack with a fault: its maps and
-    sounds would be left out."""
+    (the frozen installer also validates content hashes and coverage when selecting the source)."""
     root41 = find_edf41(game)
     print()
     print(tr('EDF4.1 来源：', 'EDF4.1 source: ') + edf41src.describe(root41))
+    if not root41 and getattr(sys, 'frozen', False):
+        import make_edf5_campaign
+        if make_edf5_campaign.wanted(game):
+            print(tr('  缺少完整的 EDF4.1 素材，运行安装 / 更新可自动补齐。',
+                     '  Complete EDF4.1 assets missing. Run Install / Update to fetch them.'))
+            return False
     if not edf41src.is_pack(root41):
         return True
     faults = edf41src.check(root41)
@@ -2262,6 +2305,22 @@ def check_package() -> int:
     assert mdb.native_cmpl(), 'edf6cmpl.dll not bundled: models would use the pure Python CMPL encoder'
     probe = bytes(range(256)) * 40 + b'EDF6' * 300
     assert mdb.cmpl_compress(probe) == mdb.cmpl_compress_py(probe)
+    import installer_edf41
+    if hasattr(sys, '_MEIPASS'):   # the PyInstaller bundle, absent when checking from the checkout
+        installer_edf41.source(bundle_dir())   # offline check of the bundled public archive identity
+        # Exercise the actual Recast entry points in the frozen DLL without reading any game files.
+        import rebuild_navigation
+        import import_navmesh
+        import nvmd
+        importlib.import_module('nav_geometry')
+        assert all(callable(fn) for fn in (rebuild_navigation.install, rebuild_navigation.uninstall, rebuild_navigation.check))
+        assert buildcache.recipes()['rebuild_navigation']
+        floor = np.array([[0, 0, 0], [0, 0, 32], [32, 0, 32], [32, 0, 0]], dtype=np.float32)
+        faces = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32)
+        for large in (False, True):
+            mesh = import_navmesh.bake_triangles(floor, faces, large=large)
+            assert mesh.total_faces > 0
+            nvmd.validate(nvmd.sections(len(mesh.sections)), expected_sections=len(mesh.sections))
     import installer_ui   # the installer window: its page and pywebview's WebView2 engine with pythonnet
     window = installer_ui.check_package()
     print(f'EDF6VC_PACKAGE_OK cockpit families=4 tracked_collision=1 {window}')

@@ -139,9 +139,9 @@ constexpr std::size_t kObjectHp=0x2F8,kObjectHpMost=0x2F4;   // a soldier's armo
 SRWLOCK armorLock=SRWLOCK_INIT;
 struct ArmorShown { const void* soldier; stepfresh::Step at; armorhud::Readout r; } armorShown{};
 
-// The vehicle whose weapons our HUD lists (SetStockGaugeCover), by its object and its weak-this control block.
+// The vehicle whose weapons our HUD lists (SetStockGaugeCover) and the soldier whose gauge it replaces.
 SRWLOCK coverLock=SRWLOCK_INIT;
-struct Cover { const void* vehicle; const void* ctrl; } cover{};
+struct Cover { const void* vehicle; const void* ctrl; const void* soldier; } cover{};
 
 // A vehicle gauge (one a local player): the seat its list was made for, whether its panels are hidden here.
 struct Gauge { const unsigned char* gauge; const void* seat; bool hidden; };
@@ -203,7 +203,7 @@ void HoldWeaponRoot(unsigned char* g,bool hide) noexcept {
 bool Covered(const Ride& r) noexcept {
     if(!Cfg().enabled || !Cfg().hideStockGauges)return false;
     AcquireSRWLockShared(&coverLock);
-    const bool on=cover.vehicle==r.vehicle && cover.ctrl==r.ctrl;
+    const bool on=cover.vehicle==r.vehicle && cover.ctrl==r.ctrl && cover.soldier==r.soldier;
     ReleaseSRWLockShared(&coverLock);
     return on;
 }
@@ -247,7 +247,7 @@ void __fastcall ArmorHook(unsigned char* g,void* context) {
     // player's gauge stays, its armor shown nowhere else.
     // Its player controlling an enemy: hidden too (that enemy's HUD in its place), and no armor of theirs published.
     const bool enemy=ControlsEnemy(g);
-    const bool hide=enemy || (RideOf(g,&r) && Covered(r) && r.soldier==PlayerHuman());
+    const bool hide=enemy || (RideOf(g,&r) && Covered(r));
     __try {
         const auto ctrl=At<const unsigned char*>(g,kHudRootCtrl);
         unsigned char* const root=At<unsigned char*>(g,kHudRoot);
@@ -336,7 +336,7 @@ void SetStockGaugeCover(bool lists) noexcept {
     __try {
         if(const unsigned char* const human=lists ? PlayerHuman() : nullptr) {
             const auto ctrl=At<const unsigned char*>(human,kSoldierVehicleCtrl);
-            if(ctrl && At<std::int32_t>(ctrl,kUses)!=0)c=Cover{At<const void*>(human,kSoldierVehicle),ctrl};
+            if(ctrl && At<std::int32_t>(ctrl,kUses)!=0)c=Cover{At<const void*>(human,kSoldierVehicle),ctrl,human};
         }
     } __except(EXCEPTION_EXECUTE_HANDLER){c=Cover{};}
     AcquireSRWLockExclusive(&coverLock);

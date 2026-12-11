@@ -9,7 +9,7 @@
 // for a lock, rotating or formatting, opening the log at most once (CrashFlush): its own log in Crash, EDF6AutoTurret's through
 // kCrashFlush below. Two buffers of kBuffer: the writer takes the full one and the lines go on into the other; a line that does
 // not fit is dropped and counted (said with the next write), never waited for. Past kLogMax the file is renamed to
-// .log.1 (the one before replaced) and a new one begun, by the writer. No FILE_SHARE_DELETE: a log deleted while the
+// .log.1 (the previous one becomes .log.2) and a new one begun, by the writer. No FILE_SHARE_DELETE: a log deleted while the
 // game runs would take the rest unseen. Process exit (DllMain's DLL_PROCESS_DETACH) writes what is left, best-effort.
 #include <Windows.h>
 #include <cstdarg>
@@ -72,7 +72,7 @@ inline void AppendCrashLine(const wchar_t* path,const char* text,std::size_t siz
     CloseHandle(file);
 }
 
-constexpr long long kLogMax=32ll<<20;
+constexpr long long kLogMax=64ll<<20;
 constexpr std::size_t kBuffer=1u<<20;
 constexpr DWORD kFlushMs=50;
 

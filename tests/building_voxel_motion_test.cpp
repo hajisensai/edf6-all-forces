@@ -359,6 +359,36 @@ void TurnedAngles() {
           "a turned box beside a box's top edge does not overlap it, though its bounds do");
 }
 
+void MountedFixtures() {
+    using namespace buildingdata;
+    // Two storeys and a pair of doors. The lower door reaches grade and its voxels touch the upper
+    // door and floor. It cannot keep the upper storey standing after the bottom storey breaks.
+    Model m;
+    m.parts={{{0,0,0},{8,3,8},{4,1.5f,4},100,1},
+             {{0,3,0},{8,6,8},{4,4.5f,4},100,0},
+             {{0,0,0},{1,2.6f,1},{.5f,1.3f,.5f},4,1},
+             {{0,3,0},{1,5.6f,1},{.5f,4.3f,.5f},4,0}};
+    m.sourceModes={0,0,2,2};
+    m.anchors={{0,{0,0,0}},{2,{0,0,0}}};
+    m.links={{0,1,{},0,0,kACarriesB,20},{0,2,{},0,0,kBCarriesA,2},{1,2,{},0,0,kBCarriesA,1},
+             {1,3,{},0,0,kSideContact,1},{2,3,{},0,0,kACarriesB,1}};
+    auto pier=m;
+    pier.links.erase(pier.links.begin());
+    BindMountedFixtures(pier);
+    Check(pier.parts[2].anchored && pier.anchors.size()==2,"a real load path through type 2 is retained");
+    BindMountedFixtures(m);
+    Check(m.anchors.size()==1 && !m.parts[2].anchored && !m.VisualOnly(2),"door keeps collision, not a ground anchor");
+    const SupportRules rules;
+    Check(Unsupported(m,{1,1,1,1},rules).empty(),"the intact walls carry the fittings");
+    Check(std::fabs(CarriedWeight(m,{1,1,1,1})[0]-208.)<1e-6,"fittings still weigh on their shell");
+    auto lost=Unsupported(m,{0,1,1,1},rules);
+    Check(lost.size()==1 && lost[0].parts==std::vector<std::uint32_t>{1,2,3},"a door cannot hold up the next floor");
+    lost=Unsupported(m,{1,0,1,1},rules);
+    Check(lost.size()==1 && lost[0].parts==std::vector<std::uint32_t>{3},"a lower door cannot support an upper door");
+    lost=Unsupported(m,{0,0,1,1},rules);
+    Check(lost.size()==1 && lost[0].parts==std::vector<std::uint32_t>{2,3},"adjacent fittings fall together");
+}
+
 void VisualContacts() {
     VisualSupport fixed;
     fixed.Consider(3,10,0,15,-1);
@@ -483,6 +513,7 @@ int main() {
     HangingStorey();
     OverTheRim();
     TurnedAngles();
+    MountedFixtures();
     VisualContacts();
     Budget();
     FrameBudget();

@@ -289,7 +289,8 @@ bool PlayerNixTorso(NixTorso* o) noexcept { if(hasNix)*o=sceneNix;return hasNix;
 bool PlayerProteus(ProteusReadout* o) noexcept { if(hasProteus)*o=sceneProteus;return hasProteus; }
 bool PlayerSazabiCue(SazabiCue* o) noexcept { if(hasSazabi)*o=sceneSazabi;return hasSazabi; }
 bool hasScreens=false;CockpitScreens sceneScreens{};   // a vehicle's first person: its cockpit's screens
-unsigned char* PlayerHuman() noexcept { return nullptr; }
+unsigned char sceneScopeSoldier=0;
+unsigned char* PlayerHuman() noexcept { return &sceneScopeSoldier; }
 bool FirstPersonScreens(CockpitScreens* o,const unsigned char*) noexcept { if(hasScreens)*o=sceneScreens;return hasScreens; }
 instruments::Readings deliveredInstruments{};
 void FirstPersonInstrumentReadings(const instruments::Readings& r,const unsigned char*) noexcept { deliveredInstruments=r; }
@@ -311,7 +312,6 @@ sightzoom::Kind sceneSight=sightzoom::Kind::optical;
 sightzoom::Eyepiece sceneEyepiece=sightzoom::Eyepiece::binocular;   // the scene's optic anchor's (optic_mount.h kFamilies)
 sightzoom::Kind SightZoomView(const void*) noexcept { return sceneSight; }
 // The soldier looking through the scenes' sight (sightzoom.cpp SightZoomScope): the field as the plugin answers it.
-const int sceneScopeSoldier=0;
 bool SightZoomScope(SightScope* o) noexcept {
     *o=SightScope{};
     if(!sightzoom::ScopeField(sceneSight,sceneZoom,hasMountedOptic))return false;
@@ -1477,6 +1477,49 @@ bool PausedDrawsNothing(const float* pos,const float* fwd) {
     return ok;
 }
 
+// One publication, two cameras, either draw order. World bars stay visible to the other player; the private
+// readout, optic, primary camera and crosshair hold stay with the soldier who owns them.
+bool SplitVehiclePasses(const float* pos,const float* fwd) {
+    struct { std::int32_t x,y,w,h; } viewport{0,0,960,1080};
+    float first[16],second[16],last[16];
+    const float side[3]={1,0,0};
+    Camera(pos,fwd,960,1080,first);
+    Camera(pos,side,960,1080,second);
+    const auto oldSight=sceneSight;
+    const float oldZoom=sceneZoom;
+    sceneSight=sightzoom::Kind::optical;sceneZoom=3.0f;
+    HudPublish();
+    unsigned char other=0;
+    alignas(16) unsigned char camera[0x368]{};
+    CarrierPanel carrier{};carrier.key=&carrier;carrier.hull=carrier.hullMax=100;
+    std::memcpy(carrier.at,pos,sizeof(carrier.at));
+    const auto draw=[&](const void* ref,const void* soldier,const float* vp,int carriers) {
+        std::memcpy(camera+0x350,&ref,sizeof(ref));
+        std::memcpy(camera+0x360,&soldier,sizeof(soldier));
+        KeepPlayerViewProj(camera,vp);
+        boxing=true;drawn=scopePieces=0;
+        HudDraw(vp,image,&viewport,&carrier,carriers);
+        boxing=false;
+        return drawn;
+    };
+    const int before=draw(&other,&other,second,0);
+    const int mine=draw(nullptr,PlayerHuman(),first,0);
+    const bool field=scopePieces>0 && scopeDrawn.soldier==PlayerHuman();
+    const int after=draw(&other,&other,second,0);
+    const bool kept=scopePieces==0 && scopeDrawn.soldier==PlayerHuman() &&
+                    LastViewProj(last) && std::memcmp(first,last,sizeof(last))==0;
+    const int shared=draw(&other,&other,second,1);
+    const int missing=draw(nullptr,nullptr,second,0);
+    const int byRef=draw(PlayerHuman(),nullptr,first,0);
+    passCamera=nullptr;
+    sceneSight=oldSight;sceneZoom=oldZoom;
+    PublishScopeDrawn(nullptr);
+    const bool ok=mine>0 && byRef>0 && field && kept && before==0 && after==0 && missing==0 && shared>0;
+    std::printf("%s  split vehicle HUD: owner %d/%d, other %d/%d, unknown %d, shared %d, scope %d/%d\n",
+                ok ? "ok" : "FAIL",mine,byRef,before,after,missing,shared,field,kept);
+    return ok;
+}
+
 // The map open over a stock vehicle (docs/hud-re.md §11): the map's layer alone, the very quads and lines the map draws
 // with no vehicle; easing back (the map's view, no readout): nothing; the camera back: the vehicle HUD again.
 bool MapDrawsMapAlone(const float* pos,const float* fwd) {
@@ -1939,7 +1982,7 @@ int InfantryScopeScenes(const std::wstring& dir,const float* ground) {
     const Case cases[]={{L"infantry_scope_marksman",scope::Look::marksman,5.5f,2},{L"infantry_scope_combat",scope::Look::combat,4.0f,1},
                         {L"infantry_scope_launcher",scope::Look::launcher,3.0f,3}};
     for(const Case& c:cases) {
-        hasInfantry=true;sceneInfantry=InfantryScopeCue{&sceneInfantry,c.zoom,c.look};
+        hasInfantry=true;sceneInfantry=InfantryScopeCue{PlayerHuman(),c.zoom,c.look};
         sceneFov=55.0f/c.zoom;
         StockTank(ground);hasStock=false;
         sceneJet.sym.nose[0]=0.0f;sceneJet.sym.nose[1]=0.0f;sceneJet.sym.nose[2]=1.0f;   // the camera along +Z (Scene)
@@ -1968,7 +2011,7 @@ int InfantryScopeScenes(const std::wstring& dir,const float* ground) {
     // stock one), the lens round the centre; the HUD draws the scope's rim (kSides black pieces, no eyepiece black all
     // round, nothing dimmed round it) and the etched numbers inside the lens.
     for(const Case& c:cases) {
-        hasInfantry=true;sceneInfantry=InfantryScopeCue{&sceneInfantry,c.zoom,c.look,true,scopepip::ScopeFov(c.zoom)};
+        hasInfantry=true;sceneInfantry=InfantryScopeCue{PlayerHuman(),c.zoom,c.look,true,scopepip::ScopeFov(c.zoom)};
         sceneFov=55.0f;
         StockTank(ground);hasStock=false;
         sceneJet.sym.nose[0]=0.0f;sceneJet.sym.nose[1]=0.0f;sceneJet.sym.nose[2]=1.0f;
@@ -2689,6 +2732,7 @@ int Scenes(const std::wstring& dir) {
     StockTank(ground);
     Scene(dir,L"stock_tank",ground);
     Scene(dir,L"stock_tank_219",ground,2520);
+    failed+=!SplitVehiclePasses(ground,sceneStock.hull);
     const StockHudReadout savedStock=sceneStock;
     sceneStock.arms=kStockArms;sceneStock.selected=7;
     for(int i=0;i<kStockArms;++i) {
@@ -3087,6 +3131,7 @@ int wmain(int argc,wchar_t** argv) {
     *reinterpret_cast<void**>(uiHolder+kUiScreenObj)=uiScreen;
     SetScreen(1920,1080);
     quadOk=textOk=uiOk=worldTextOk=true;
+    passPlayerRefKey=reinterpret_cast<std::uintptr_t>(PlayerHuman());
     int failed=PhysicalInstrumentFeedChecks();
     failed+=RestoreCaught();
     for(int l=0;l<hudtext::kLangs;++l) {   // English first: the others are compared with it

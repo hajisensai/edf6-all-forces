@@ -25,12 +25,18 @@ namespace crew {
 namespace {
 constexpr unsigned kPreload=0x7A3780,kCreate=0x11945E0,kDelete=0x118A1B0,kReadSetup=0x62D6E0;
 constexpr unsigned kInitVtable=0x1762068,kSetupDtors=0x1765220,kSetLevel=0x54E740;
+constexpr unsigned kVehicleLevelSetup=0x633280,kLevelScale=0xD7AE0;
+constexpr std::size_t kGameStatus=0x20B2890;
 constexpr std::size_t kPreloadMgr=0x20B29A8,kObjectMgr=0x20B2958,kApplySetupSlot=46;
 const unsigned char kPreloadSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48};
 const unsigned char kCreateSig[]={0x40,0x55,0x53,0x56,0x57,0x41,0x54,0x41,0x56,0x41,0x57,0x48,0x8D,0x6C,0x24,0xD9};
 const unsigned char kReadSetupSig[]={0x48,0x89,0x5C,0x24,0x18,0x56,0x57,0x41,0x56,0x48,0x83,0xEC,0x40,0x48,0x8B,0xDA};
 const unsigned char kSetTeamSig[]={0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x74,0x24,0x10,0x57,0x48,0x83,0xEC,0x20,0x41};
 const unsigned char kSetLevelSig[]={0x48,0x8B,0xC4,0x48,0x89,0x58,0x18,0x55,0x56,0x57,0x41,0x56,0x41,0x57,0x48,0x8D};
+const unsigned char kVehicleLevelSetupSig[]={0x40,0x53,0x48,0x83,0xEC,0x60,0x0F,0x29,0x74,0x24,0x50,0x48,0x8B,0x05};
+const unsigned char kLevelScaleSig[]={0x40,0x53,0x48,0x83,0xEC,0x30,0x80,0x79,0x44,0x00,0x48,0x8B,0xD9,0x0F,0x29,0x74,0x24,0x20};
+using VehicleLevelSetupFn=void(__fastcall*)(void*,float);
+using LevelScaleFn=float(__fastcall*)(void*,float);
 struct alignas(16) InitParam { const void* vtable; unsigned char rest[0x28]; };
 using CreateFn=unsigned char*(*)(void*,const float*,const wchar_t*,InitParam*);
 using SetupFn=void(__fastcall*)(void*,void*);
@@ -44,6 +50,8 @@ bool CheckProfile() noexcept {
     return image && Matches(kPreload,kPreloadSig,sizeof(kPreloadSig)) &&
         Matches(kCreate,kCreateSig,sizeof(kCreateSig)) && Matches(kDelete,scene::kDeleteObjectEntry,sizeof(scene::kDeleteObjectEntry)) &&
         Matches(kReadSetup,kReadSetupSig,sizeof(kReadSetupSig)) && Matches(kSetTeam,kSetTeamSig,sizeof(kSetTeamSig)) &&
+        Matches(kVehicleLevelSetup,kVehicleLevelSetupSig,sizeof(kVehicleLevelSetupSig)) &&
+        Matches(kLevelScale,kLevelScaleSig,sizeof(kLevelScaleSig)) &&
         Matches(kSetLevel,kSetLevelSig,sizeof(kSetLevelSig)) && Readable(image+kInitVtable,8);
 }
 bool Finite3(const float* p) noexcept {
@@ -148,11 +156,39 @@ bool ZwVehicleReady(int kind) noexcept {
 }
 
 namespace {
-// One hull of `row` (a stock row, or the drill transport): created at the entry, checked to be the class and seats the
-// row says, its firepower marked, its mission setup applied, friend team, level 1. A failure of the resource itself (not
+enum class HullSetup { support, vehicler };
+
+// #118: SetLevel enrolls the hull itself in the AI list. CarBase slot 7 (0x673300)
+// then clears the driver's controls every frame. A Vehicler hull can pass from
+// a courier to the player, so use the empty CreateVehicle2 path throughout (as
+// in debug_spawn.cpp). The real NPC driver has its own pass in npcai.cpp.
+bool PrepareHull(unsigned char* v,HullSetup setup) {
+    using TeamFn=void(__fastcall*)(void*,std::int32_t,bool);
+    const auto team=reinterpret_cast<TeamFn>(image+kSetTeam);
+    if(setup==HullSetup::support) {
+        if(!ApplyMissionSetup(v))return false;
+        team(v,2,true);
+        reinterpret_cast<void(__fastcall*)(void*,float)>(image+kSetLevel)(v,1.0f);
+        return true;
+    }
+    void* const status=At<void*>(image,kGameStatus);
+    if(!status)return false;
+    team(v,kTeamVehicle,true);
+    const float scaled=reinterpret_cast<LevelScaleFn>(image+kLevelScale)(status,1.0f)/10.0f;
+    // Reads and applies mission_setup itself. Never call slot 46 a second time.
+    reinterpret_cast<VehicleLevelSetupFn>(image+kVehicleLevelSetup)(v,scaled>1.0f ? scaled : 1.0f);
+    if(At<unsigned char>(v,0x1A)&8) {
+        Log("SUPPORT ground: Vehicler hull %p on the native AI list after empty setup",v);
+        return false;
+    }
+    return ApplySupportFirepower(v);
+}
+
+// One hull of `row`: created at the entry, checked against the expected class and seats,
+// its firepower marked before setup. A failure of the resource itself (not
 // of a loaded variant or of the firepower mark) sets `rowBroken` and clears `rowReady`: it stays off until restart.
 unsigned char* MakeHull(const SupportVehicleSpec& row,bool& rowReady,bool& rowBroken,const float* entry,const float* heading,
-                        const void* owner,const wchar_t* variant) noexcept {
+                        const void* owner,const wchar_t* variant,HullSetup setup) noexcept {
     if(!Finite3(entry) || !Finite3(heading))return nullptr;
     const float length=std::hypot(heading[0],heading[2]);
     if(!std::isfinite(length) || length<0.001f)return nullptr;
@@ -173,9 +209,7 @@ unsigned char* MakeHull(const SupportVehicleSpec& row,bool& rowReady,bool& rowBr
         // Its firepower by level (support_firepower.h): marked before the setup, which writes it.
         const bool same=At<const void*>(v,0)==image+row.vtable && SeatCount(v)==row.seats;
         unmarked=same && !MarkFirepower(v,row);
-        if(same && !unmarked && ApplyMissionSetup(v)) {
-            reinterpret_cast<void(*)(void*,std::int32_t,bool)>(image+kSetTeam)(v,2,true);
-            reinterpret_cast<void(__fastcall*)(void*,float)>(image+kSetLevel)(v,1.0f);
+        if(same && !unmarked && PrepareHull(v,setup)) {
             NoteLocalCopy(v,owner);
             *slot=ObjRef::Of(v);
             initialized=slot->ctrl && slot->Is(v);
@@ -204,17 +238,17 @@ unsigned char* SpawnSupportVehicle(SupportVehicleKind kind,SupportCrewMode mode,
                                    const float* heading,const void* owner,const wchar_t* variant) noexcept {
     if(!SupportVehicleReady(kind,mode))return nullptr;
     const auto index=static_cast<unsigned>(kind);
-    return MakeHull(*SupportVehicleInfo(kind),preloaded[index],broken[index],entry,heading,owner,variant);
+    return MakeHull(*SupportVehicleInfo(kind),preloaded[index],broken[index],entry,heading,owner,variant,HullSetup::support);
 }
 
 unsigned char* SpawnSupportDrillTransport(const float* entry,const float* heading,const void* owner) noexcept {
     if(!SupportDrillTransportReady())return nullptr;
-    return MakeHull(kSupportDrillTransport,drillPreloaded,drillBroken,entry,heading,owner,nullptr);
+    return MakeHull(kSupportDrillTransport,drillPreloaded,drillBroken,entry,heading,owner,nullptr,HullSetup::support);
 }
 
 unsigned char* SpawnZwVehicle(int kind,const float* entry,const float* heading,const void* owner) noexcept {
     if(!ZwVehicleReady(kind))return nullptr;
-    return MakeHull(ZwHullSpec(kZwVehicles[kind]),zwPreloaded[kind],zwBroken[kind],entry,heading,owner,nullptr);
+    return MakeHull(ZwHullSpec(kZwVehicles[kind]),zwPreloaded[kind],zwBroken[kind],entry,heading,owner,nullptr,HullSetup::vehicler);
 }
 
 // airdrop.cpp: a vehicle the game's container made for the plugin's transport plane gets the same setup step.

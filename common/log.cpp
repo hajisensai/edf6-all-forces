@@ -7,7 +7,7 @@ namespace edf::logfile {
 namespace {
 Buffer<kBuffer> buffer;
 INIT_ONCE writerOnce=INIT_ONCE_STATIC_INIT;
-wchar_t logPath[MAX_PATH]{},oldPath[MAX_PATH+2]{};
+wchar_t logPath[MAX_PATH]{},oldPath[MAX_PATH+2]{},olderPath[MAX_PATH+2]{};
 long long logMax=kLogMax;
 HANDLE file=nullptr;   // under buffer.fileLock
 long long fileSize=0;
@@ -29,7 +29,9 @@ void Put(const char* text,std::size_t n) noexcept {
 // without sharing delete) is said in the log, which then grows another logMax first.
 void Rotate() noexcept {
     CloseHandle(file);
-    const BOOL moved=MoveFileExW(logPath,oldPath,MOVEFILE_REPLACE_EXISTING);
+    // Never overwrite the last backup if the oldest file cannot be replaced.
+    const bool archived=MoveFileExW(oldPath,olderPath,MOVEFILE_REPLACE_EXISTING) || GetLastError()==ERROR_FILE_NOT_FOUND;
+    const BOOL moved=archived && MoveFileExW(logPath,oldPath,MOVEFILE_REPLACE_EXISTING);
     const DWORD error=moved ? 0 : GetLastError();
     file=Open();
     if(!file)return;
@@ -96,6 +98,7 @@ BOOL CALLBACK StartWriter(PINIT_ONCE,void*,void**) {
 void Start(const wchar_t* path,long long maxBytes) noexcept {
     wcscpy_s(logPath,path);
     swprintf_s(oldPath,L"%ls.1",logPath);
+    swprintf_s(olderPath,L"%ls.2",logPath);
     logMax=maxBytes;
 }
 

@@ -303,7 +303,13 @@ def check_real(game: object, game_dir: str) -> None:
                       and rag[0] == 'app:/' + shkt_rel.lower() and shkt_rel in files,
                       f'{rel}: camera setting and its own ragdoll {shkt_rel} ({sorted(part)})')
                 rab = mdb.rab_read(files[rel[:-len('.SGO')] + '.MRAB'])
-                model = mdb.mdb_read(next(f for f in rab.files if f.name.lower().endswith('.mdb')).data)
+                index = next(i for i, f in enumerate(rab.files) if f.name.lower().endswith('.mdb'))
+                model = mdb.mdb_read(rab.files[index].data)
+                bound = {f.name.replace('.lod.', '.', 1).lower() for f in rab.files[:index]
+                         if rab.folders[f.folder] == 'TEXTURE' and f.flag == 0}
+                missing = {t.filename.lower() for t in model.textures} - bound
+                check(mdb.folder_order_ok(rab) and not missing,
+                      f'{rel}: texture bindings available before the model (missing {sorted(missing)})')
                 bad = ragdoll_fit.problems(model, files[shkt_rel], rag[1])
                 check(bad == [], f'{rel}: its ragdoll on the turret model ({bad})')
             continue

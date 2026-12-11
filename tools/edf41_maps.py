@@ -24,12 +24,16 @@ The SK_* maps (their ground is a heightfield, .shfb, that EDF6 has no loader for
               stays, EDF6 loads it like any of its maps
   <MAP>.RAB   the field's colour array as <map>_color.dds, EDF6's flat normal map as <map>_normal.dds (the two textures
               EDF6's terrain looks up by the map's name)
-  <MAP>_<WEATHER>.MAE / .RAB, <MAP>.NAVMESH(_H).HKT / .NVMD
+  <MAP>_<WEATHER>.MAE / .RAB
               the donor EDF6 map's, read from the player's EDF6: EDF6 keeps a map's weather (lights, fog, sky, its
               env-map shapes and textures) in these, which 4.1 has elsewhere, and 4.1 has no navmesh. A donor's MAE
               names its own rmpa member and textures, all in the copied pair, so the pair loads as it does for the
-              donor (real game, IG_CAVE01 on IG_CAVE501's, 2026-10-10). The sky and reflections are the donor's, and
-              the navmesh does not match 4.1's ground: AI walking routes are the donor's (open issue).
+              donor (real game, IG_CAVE01 on IG_CAVE501's, 2026-10-10). The sky and reflections are the donor's.
+  <MAP>.NAVMESH(_H).HKT / .NVMD
+              both navigation grids built from this map's converted collision using the installer's Recast baker.
+              The full installer defers this to rebuild_navigation, after the map underlay is in place.
+              Only the Havok type tables come from EDF6. Copying its routes put M515's second wave's paths
+              around y=6 on streets at y=12..17.
 
     install(root, root41, say) -> (written, skipped)   map by map, each written as soon as it is converted
     remove(root) -> (deleted, kept)
@@ -63,16 +67,17 @@ import terrain_check  # noqa: E402
 from modfiles import load_json, sha256, sha256_file  # noqa: E402
 
 OWNER = 'edf41maps'   # pylib/ledger.py OWNERS
-VERSION = 6           # raise when a converter's output changes: installed maps are converted again
+VERSION = 7           # raise when a converter's output changes: installed maps are converted again
 # 2: wire textures in the MAC, cross-route wire links kept, SK grass, SK leaf shader records (docs/feedback-2026-10-17-edf41-maps.md)
 # 3: .trb in EDF6's form, SK trees / bushes / small objects as plant groups
 # 4: optional SHFB multipliers use an explicit identity; all positive leaf layers retained (up to native 15)
 # 6: SK object collision converted from 4.1 hkt with baked body poses; hkcms_build drops degenerate/folded primitives
+# 7: both navigation grids and their section IDs follow the placed collision on each map
 STAMP = '.edf41maps.json'   # Mods/: {map: {'version': VERSION, 'source': {4.1 file: [size, CRC]}}}
 ARCHIVES = ('Root.cpk', 'Chunk01.cpk', 'Chunk02.cpk', 'DX11.cpk')
 NAVMESH = ('NAVMESH.HKT', 'NAVMESH.NVMD', 'NAVMESH_H.HKT', 'NAVMESH_H.NVMD')
 
-# 4.1's mission maps: map -> (the EDF6 donor of weather and navmesh, the weathers 4.1's mission scripts load it with:
+# 4.1's mission maps: map -> (the EDF6 donor of weather and navigation templates, the weathers 4.1's mission scripts load it with:
 # the story's and its two DLC mission packs', selftest edf41_maps_cover_the_scripts).
 # The donor has every one. The SK_* maps are built from the field (SK_MAPS); the weathers are the ones the scripts name
 # (selftest edf41_maps_cover_the_scripts).
@@ -140,13 +145,13 @@ class Archives:
         return [entry['ExtractSize'], entry['CRC']]
 
 
-def files_of(name: str) -> list[str]:
+def files_of(name: str, *, include_navigation: bool = True) -> list[str]:
     """The Mods paths map `name` installs."""
     weathers = MAPS[name][1]
     return ([f'MAP/{name}.{ext}' for ext in ('MAC', 'MAD', 'RAB')]
             + ([f'MAP/{sk_map.fmb_file(name)}'] if name in SK_MAPS else [])
             + [f'MAP/{name}_{w}.{ext}' for w in weathers for ext in ('MAE', 'RAB')]
-            + [f'MAP/{name}.{n}' for n in NAVMESH])
+            + ([f'MAP/{name}.{n}' for n in NAVMESH] if include_navigation else []))
 
 
 def with_wire_textures(mac: bigmap.Marc, rab: bytes) -> None:
@@ -180,7 +185,46 @@ def with_wire_textures(mac: bigmap.Marc, rab: bytes) -> None:
     mac.files[at:at] = add
 
 
-def convert(name: str, e41: Archives, e6: Archives) -> dict[str, bytes]:
+def navigation(mac: bytes, mad: bytes, donor: str, e6: Archives) -> dict[str, bytes]:
+    """Bake the same geometry for both agent sizes, including bridges and cave floors at different Y."""
+    import import_navmesh
+    import nav_buildings
+    import nav_obstacles
+    import nvmd
+    import numpy as np
+    buildings = nav_buildings.extract(mac, mad)
+    vertices, triangles = import_navmesh.map_triangles(mac, mad, blockers={b.record for b in buildings if b.hulls})
+    # Recast's greedy polygon merge compares every remaining pair on every step.
+    # A dense, wide mountain can have enormous contours. Keep its triangulation.
+    dense = len(triangles) > 2_500_000 and max(np.ptp(vertices[:, 0]), np.ptp(vertices[:, 2])) > 3000
+    heights = {b.record: b.height for b in buildings}
+    metadata = b''
+
+    def partition(tiles, cfg):
+        nonlocal metadata
+        nav_obstacles.partition(tiles, buildings, cfg.agent_radius)
+        used = {int(v) for t in tiles if 'records' in t for v in np.unique(t['records']) if v >= 0}
+        metadata, states = nvmd.obstacles(len(tiles), {i: heights[i] for i in used})
+        for t in tiles:
+            records = t.pop('records', None)
+            if records is not None:
+                t['face_data'] = np.array([states.get(int(v), 1) for v in records], dtype='<i4')
+
+    files = {}
+    for suffix, large in (('NAVMESH', False), ('NAVMESH_H', True)):
+        # Map conversions are themselves parallel. Bound each worker's concurrent Recast tiles.
+        cfg = import_navmesh.BakeConfig(large=large, max_threads=3, max_verts_per_poly=3 if dense else 6)
+        mesh = import_navmesh.bake_triangles(vertices, triangles, large=large, config=cfg, partition=partition)
+        hkt = import_navmesh.hkt(e6.read(f'{donor}.{suffix}.HKT'), mesh)
+        if import_navmesh.verify(hkt) != mesh.total_faces or nvmd.verify_pair(hkt, metadata) != mesh.total_faces:
+            raise ValueError(f'{suffix}: navigation face count changed during serialization')
+        nvmd.validate(metadata, expected_sections=len(mesh.sections))
+        files[f'{suffix}.HKT'] = hkt
+        files[f'{suffix}.NVMD'] = metadata
+    return files
+
+
+def _geometry(name: str, e41: Archives, e6: Archives) -> dict[str, bytes]:
     """Map `name`'s files (rel under Mods -> bytes)."""
     donor, weathers = MAPS[name]
     mac = bigmap.Marc.parse(map_legacy.mac_from_legacy(e41.read(f'{name}.MAC')))
@@ -209,8 +253,15 @@ def convert(name: str, e41: Archives, e6: Archives) -> dict[str, bytes]:
     for w in weathers:
         for ext in ('MAE', 'RAB'):
             out[f'MAP/{name}_{w}.{ext}'] = e6.read(f'{donor}_{w}.{ext}')
-    for n in NAVMESH:
-        out[f'MAP/{name}.{n}'] = e6.read(f'{donor}.{n}')
+    return out
+
+
+def convert(name: str, e41: Archives, e6: Archives) -> dict[str, bytes]:
+    """Standalone conversion includes both agent sizes even without the full installer's final pass."""
+    out = _geometry(name, e41, e6)
+    grids = navigation(out[f'MAP/{name}.MAC'], out[f'MAP/{name}.MAD'], MAPS[name][0], e6)
+    for filename, data in grids.items():
+        out[f'MAP/{name}.{filename}'] = data
     return out
 
 
@@ -219,15 +270,19 @@ def _source(name: str, e41: Archives) -> dict[str, list[int]]:
 
 
 def _current(led: ledger.Ledger, stamp: dict, name: str, source: dict[str, list[int]],
-             material_compat: bool = False) -> bool:
+             material_compat: bool = False, *, defer_navigation: bool = False) -> bool:
     """Map `name` is installed by this VERSION from these 4.1 files, every file still as written."""
     entry = stamp.get(name, {})
     if (entry.get('version') != VERSION or entry.get('source') != source
             or bool(entry.get('material_compat', False)) != material_compat):
         return False
+    # A deferred conversion may still have all four previous grids on disk after an interruption.
+    # Only the final pass checks their geometry receipt. A standalone install must bake its own.
+    if not defer_navigation and entry.get('navigation_deferred'):
+        return False
     mine = set(led.owned_by(OWNER))
-    return all(ledger.key(rel) in mine and led.state(rel) == ledger.CURRENT
-               for rel in files_of(name) + entry.get('material_shaders', []))
+    required = files_of(name, include_navigation=not defer_navigation) + entry.get('material_shaders', [])
+    return all(ledger.key(rel) in mine and led.state(rel) == ledger.CURRENT for rel in required)
 
 
 NO_EDF41 = '没有找到 EDF4.1 也没有 EDF4.1 素材包（需要其中之一才能转换它的地图）'
@@ -271,11 +326,12 @@ def _archives(root: str) -> Archives:
     return Archives(root)
 
 
-def convert_job(name: str, root41: str, root: str) -> tuple[bool, dict[str, bytes] | str]:
+def convert_job(name: str, root41: str, root: str, defer_navigation: bool = False) -> tuple[bool, dict[str, bytes] | str]:
     """convert(name) in a conversion process (pylib/model_workers.py): (True, files), or (False, why) for the errors
     install reports as a skipped map; any other error is raised in the installer as it would be there."""
     try:
-        return True, convert(name, _archives(root41), _archives(root))
+        build = _geometry if defer_navigation else convert
+        return True, build(name, _archives(root41), _archives(root))
     except CONVERT_ERRORS as e:
         return False, f'转换失败：{type(e).__name__}: {e}'
 
@@ -291,7 +347,7 @@ def workers() -> int:
 
 
 def install(root: str, root41: str | None, say: Callable[[str], None] = print, *,
-            material_compat: bool = False) -> tuple[list[str], list[tuple[str, str]]]:
+            material_compat: bool = False, defer_navigation: bool = False) -> tuple[list[str], list[tuple[str, str]]]:
     """Every map of MAPS converted and written as OWNER's; (paths written, [(map, why not)]). With more than one map to
     convert and workers() > 1 they convert in processes of their own, several at once (convert_job; nothing patched
     into this module reaches them); each is written, in MAPS order, as soon as it and the maps before it are
@@ -317,18 +373,20 @@ def install(root: str, root41: str | None, say: Callable[[str], None] = print, *
             plan.append((name, None, f'源地图不可用：{type(e).__name__}: {e}'))
             continue
         plan.append((name, source, ''))
-    todo = [name for name, source, _ in plan if source is not None and not _current(led, stamp, name, source, material_compat)]
+    todo = [name for name, source, _ in plan if source is not None and
+            not _current(led, stamp, name, source, material_compat, defer_navigation=defer_navigation)]
     count = workers() if len(todo) > 1 else 1
     if count > 1:
-        jobs = [(convert_job, (name, root41, root), f'地图 {name}') for name in todo]
+        jobs = [(convert_job, (name, root41, root, defer_navigation), f'地图 {name}') for name in todo]
         results = model_workers.ordered_jobs(jobs, count)
     else:   # here, one by one (what the processes do, without starting one)
         e6 = Archives(root)
+        build = _geometry if defer_navigation else convert
 
         def here() -> Iterator[tuple[bool, dict[str, bytes] | str]]:
             for name in todo:
                 try:
-                    yield True, convert(name, e41, e6)
+                    yield True, build(name, e41, e6)
                 except CONVERT_ERRORS as e:
                     yield False, f'转换失败：{type(e).__name__}: {e}'
         results = here()
@@ -336,12 +394,14 @@ def install(root: str, root41: str | None, say: Callable[[str], None] = print, *
         if source is None:
             skipped.append((name, why))
             continue
+        # Keep the map's existing grid ownership through upgrades; the final pass replaces
+        # changed grids and creates missing ones under this same owner, without a donor copy.
         wanted.update(ledger.key(rel) for rel in files_of(name))
         if name not in todo:
             wanted.update(ledger.key(rel) for rel in stamp[name].get('material_shaders', []))
             continue
-        say(tr(f'  转换 4.1 地图 {name}（借用 EDF6 {MAPS[name][0]} 的天气与寻路网格）……',
-               f'  Converting 4.1 map {name} (with the weather and path grid of EDF6 {MAPS[name][0]})...'))
+        say(tr(f'  转换 4.1 地图 {name}（借用 EDF6 {MAPS[name][0]} 的天气）……',
+               f'  Converting 4.1 map {name} (using weather from EDF6 {MAPS[name][0]})...'))
         ok, files = next(results)
         if not ok:
             skipped.append((name, files))
@@ -366,6 +426,8 @@ def install(root: str, root41: str | None, say: Callable[[str], None] = print, *
         del files
         stamp[name] = {'version': VERSION, 'source': source, 'material_compat': material_compat,
                        'material_shaders': material_shaders}
+        if defer_navigation:
+            stamp[name]['navigation_deferred'] = True
         with open(stamp_path, 'w', encoding='utf-8') as f:
             json.dump(stamp, f, indent=1)
     led.release(OWNER, sorted(set(led.owned_by(OWNER)) - wanted))

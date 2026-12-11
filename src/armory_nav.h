@@ -137,6 +137,7 @@ struct Hub {
     // the room: the host's pick). Empty: the block is left out.
     const wchar_t* mission=L"";
     const wchar_t* missionDifficulty=L"";
+    int localPlayer=-1;    // split-screen HQ: 0 or 1. No switch in a room or at a solo HQ.
 };
 
 enum Section : int { kClassRow, kWeaponCards, kSquadCards, kVehicleCards, kSections };
@@ -202,6 +203,7 @@ struct HubEffects {
     bool pvp=false;             // the 对战 pages asked (the screen closed)
     bool arm=false;             // the room guest toggled its 准备 (the screen stays)
     bool classChanged=false;    // Classes::Use wrote a class this frame
+    bool nextPlayer=false;      // rebind the local loadout after committing this drawer
     bool roomCopy=false;        // Ctrl+Shift+C: copy room invite directly anywhere in terminal
     bool roomPaste=false;       // Ctrl+Shift+V: paste & join room code directly anywhere in terminal
 };
@@ -599,6 +601,13 @@ inline void ViewFrame(HubState& h,const Hub& hub,const Presets& ps,const Words& 
     for(int i=0;i<kKeyCount;++i)k.press[i]=Pressed(s,in,i);
     k.cls=CurrentClass(hub);
     if(!v.Typing()){
+        // The offline HQ uses the room offer's space for its local player switch.
+        if(hub.flatShell && !hub.pvp && hub.localPlayer>=0 &&
+           (k.press[kNextPlayer] || (k.press[kMouseLeft] && in.pointer && geo::kShellOffer.Contains(in.x,in.y)))){
+            if(CommitView(s,v))e->nextPlayer=true;
+            done();
+            return;
+        }
         if(k.press[kRoomCopy]){e->roomCopy=true;done();return;}
         if(k.press[kRoomPaste]){e->roomPaste=true;done();return;}
         // Unified top shell bar mouse interactions (y = 0..80)
@@ -847,8 +856,13 @@ inline void DrawShellBar(Layer& b,const HubState& h,const Hub& hub,const Presets
     skin::Pill(&b.quads,geo::kShellUndo,ps.canUndo ? uiskin::State::normal : uiskin::State::disable,false,ps.canUndo && hovered(geo::kShellUndo));
     b.Say(L"\x64A4\x56DE",(geo::kShellUndo.x0+geo::kShellUndo.x1)*0.5f,geo::kShellUndo.y0+12,18,
           ps.canUndo ? skin::kText : skin::kTextDim,Align::centre,ps.canUndo,geo::kShellUndo.W()-10);
-    // Incoming Room Preset Offer badge
-    if(ps.roomOffer){
+    // A local player switch, or in a room the incoming preset offer.
+    if(!hub.pvp && hub.localPlayer>=0){
+        const skin::Rect r=geo::kShellOffer;
+        skin::Pill(&b.quads,r,uiskin::State::focus,true,hovered(r));
+        b.Say(hub.localPlayer==1 ? L"2P  F1 / BACK" : L"1P  F1 / BACK",(r.x0+r.x1)*0.5f,r.y0+13,17,
+              skin::kText,Align::centre,true,r.W()-10);
+    }else if(ps.roomOffer){
         b.quads.Box(geo::kShellOffer,0xE8163A24u);
         b.quads.Box(skin::Rect{geo::kShellOffer.x0,geo::kShellOffer.y0,geo::kShellOffer.x1,geo::kShellOffer.y0+2},0xFF5CD070u);
         b.Say(L"\x6536\x5230\x65B9\x6848!",(geo::kShellOffer.x0+geo::kShellOffer.x1)*0.5f,geo::kShellOffer.y0+13,18,

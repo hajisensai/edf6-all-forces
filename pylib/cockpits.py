@@ -167,6 +167,35 @@ def asset_root() -> str:
     raise CockpitAssetsMissing(f'no {ASSET_DIR}/ in the model directories {om.model_roots()}')
 
 
+def airframe_eyes(md: Mdb, hull: str, passengers: int = 0) -> Mdb:
+    """Sensor views for custom airframes without a crew cabin. A bare eye keeps the flight HUD.
+    Attach it to the actual skin bone, outside the airframe, independent of propellers, rotors or gear.
+    Passenger views alternate down the sides of the transport. Do not use the chase-camera offset.
+    """
+    import jet_models
+    import vehicle_optics
+    bone = md.bone_index(hull)
+    if bone < 0:
+        raise ValueError(f'missing airframe skin bone {hull}')
+    points = jet_models.bind_positions(md, {bone})
+    lo, hi = jet_models.bbox(points)
+    # At the centre of the fuselage, not the tips of swept or forward-projecting wings.
+    centre = [p for p in points if abs(p[0]) <= (hi[0] - lo[0]) * 0.05]
+    nose = max(p[2] for p in centre or points)
+    front = [p[1] for p in centre if p[2] >= nose - (hi[2] - lo[2]) * 0.05]
+    y = (max(front) + min(front)) * 0.5 if front else (lo[1] + hi[1]) * 0.5
+    pilot = Fit(0, hull, (0.0, y, nose + 0.08), '')
+    md = vehicle_optics.add_marker(md, hull, MARKER.format(0), frame(pilot))
+    rows = (passengers + 1) // 2
+    for n in range(passengers):
+        side = 1 if n % 2 == 0 else -1
+        z = lo[2] + (hi[2] - lo[2]) * (0.7 - 0.4 * (n // 2 + 0.5) / rows)
+        x = (hi[0] if side == 1 else lo[0]) + side * 0.08
+        seat = Fit(n + 1, hull, (x, (lo[1] + hi[1]) * 0.5, z), '', yaw=90.0 * side)
+        md = vehicle_optics.add_marker(md, hull, MARKER.format(n + 1), frame(seat))
+    return vehicle_optics.preorder(md)
+
+
 def frame(fit: Fit) -> list[float]:
     """The eye's model-space matrix (rows: +x left, +y up, +z ahead, the eye)."""
     y, p = math.radians(fit.yaw), math.radians(fit.pitch)

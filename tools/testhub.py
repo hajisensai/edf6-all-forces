@@ -69,11 +69,12 @@ import urllib.parse
 import urllib.request
 import uuid
 import zipfile
+import zlib
 from typing import BinaryIO, NamedTuple
 
 SITE = os.environ.get('EDF6_TESTHUB_URL', 'https://edf6.fushi.moe').rstrip('/')
 CONFIG = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'EDF6AllForces', 'testhub.json')
-LOG_TAIL = 12 << 20           # the last 12 MB of each log: the plugin's log grows to 32 MB before it rotates
+LOG_TAIL = 12 << 20           # the last 12 MB of each log: the plugin's log grows to 64 MiB before it rotates
 DUMP_MAX = 60 << 20           # crash dumps bigger than this stay home
 DUMP_AGE = 3 * 86400            # older crash dumps are named in crash/dumps.txt with their crash, not sent
 DUMP_LISTED = 20                # the newest this many in CrashDumps are named there (LocalDumps keeps 10 by default)
@@ -339,27 +340,55 @@ def dump_times(path: str) -> tuple[int | None, int | None]:
 # Report #22 (2026-10-22): matching the bare form only dated the run by an old build's line and refused its own dumps.
 _LOADING = re.compile(rb'\[(\d\d):(\d\d):(\d\d)(?:\.\d{3})?\] EDF6(?:VehicleCrew|AutoTurret) [^\r\n]* loading'
                       rb'(?: \(build [^\r\n]*\))?\r?$', re.M)
-SESSION_LOGS = ('EDF6VehicleCrew.log', 'EDF6VehicleCrew.log.1', 'EDF6AutoTurret.log', 'EDF6AutoTurret.log.1')
+ROTATIONS = ('.log.2', '.log.1', '.log')
+CREW_LOGS = tuple('EDF6VehicleCrew' + ext for ext in ROTATIONS)
+SESSION_LOGS = CREW_LOGS + tuple('EDF6AutoTurret' + ext for ext in ROTATIONS)
 SESSION_EARLY = 120   # a run's process starts at most this long before its plugins log `loading` (seconds; 0-1 s
                       # measured 2026-10-18: EDF6.exe.51968 started 03:51:57, its log's loading 03:51:58)
 SESSION_SKEW = 5      # clock rounding between the log's time of day and a dump's whole seconds
 
 
-def _last_loading(path: str) -> float | None:
-    """When the last run in this log began (its last `loading` line), seconds since the epoch. The line has the time of
-    day; its date is the latest one that puts it no later than the log's last write (a run is shorter than a day)."""
+def _last_load(path: str) -> tuple[float, str] | None:
+    """Time and observed build of the last launch in this file, reading back from its tail.
+    Keep the incomplete line across block boundaries, not an entire 64 MiB log.
+    """
     try:
         with open(path, 'rb') as f:
-            data = f.read()
-        written = os.path.getmtime(path)
+            written = os.path.getmtime(path)
+            pos = f.seek(0, os.SEEK_END)
+            carry = b''
+            while pos:
+                n = min(pos, 128 << 10)
+                pos -= n
+                f.seek(pos)
+                lines = (f.read(n) + carry).split(b'\n')
+                carry = lines.pop(0)[:4096] if pos else b''
+                for line in reversed(lines):
+                    if b' loading' not in line:
+                        continue
+                    match = _LOADING.search(line)
+                    if match:
+                        tag = re.search(rb' loading \(build ([a-fA-F0-9]{7,40}(?:\+dirty)?),', match[0])
+                        return _at_or_before(match.group(1, 2, 3), written), tag[1].decode('ascii') if tag else '?'
     except OSError:
-        return None
-    last = None
-    for last in _LOADING.finditer(data):
         pass
-    if last is None:
-        return None
-    return _at_or_before(last.group(1, 2, 3), written)
+    return None
+
+
+def _last_loading(path: str) -> float | None:
+    last = _last_load(path)
+    return last[0] if last else None
+
+
+def _last_crew_build(game: str) -> str:
+    """The last recorded load, independent of the current DLLs or reporting installer (#129)."""
+    if game:
+        directory = _plugins_dir(game)
+        for name in reversed(CREW_LOGS):
+            last = _last_load(os.path.join(directory, name))
+            if last:
+                return last[1]
+    return '?'
 
 
 def _at_or_before(hms, limit: float) -> float:  # noqa: ANN001 - (h, m, s) as bytes or str
@@ -377,7 +406,7 @@ def _at_or_before(hms, limit: float) -> float:  # noqa: ANN001 - (h, m, s) as by
 def session_start(game: str) -> float | None:
     """When the game run the sent logs end with began: the latest `loading` line of the plugins' logs (SESSION_LOGS),
     None when no log has one (the plugins never ran from this game folder)."""
-    starts = [t for t in (_last_loading(os.path.join(game, 'Mods', 'Plugins', n)) for n in SESSION_LOGS) if t is not None]
+    starts = [t for t in (_last_loading(os.path.join(_plugins_dir(game), n)) for n in SESSION_LOGS) if t is not None]
     return max(starts) if starts else None
 
 
@@ -395,7 +424,7 @@ class Run(NamedTuple):
     end: float | None
 
 
-def logged_runs(game: str) -> dict[int, list[Run]]:
+def logged_runs(game: str, tails: dict[str, int] | None = None) -> dict[int, list[Run]]:
     """The runs the sent logs hold (the same tails collect() sends), by process id: pid -> its runs. A tester sends the
     logs after starting the game again, so the run that crashed is seldom the one the logs end with (reports #29 / #30,
     2026-10-28..29: the plugin's dump of the crashed run, 22:18:37, was left out as 「早于本次游戏」 while its run's lines
@@ -403,11 +432,11 @@ def logged_runs(game: str) -> dict[int, list[Run]]:
     (dump_in_run: Windows reuses process ids, so a pid alone may name a later run's dump). A log's lines carry the time
     of day only: the last `loading` is dated by the log's last write, each earlier one by the one after it."""
     order: list[tuple[str, float | None, list[int]]] = []
-    for name in ('EDF6VehicleCrew.log.1', 'EDF6VehicleCrew.log'):
-        path = os.path.join(game, 'Mods', 'Plugins', name)
+    for name in CREW_LOGS:
+        path = os.path.join(_plugins_dir(game), name)
         if not os.path.isfile(path):
             continue
-        data = _tail(path, LOG_TAIL)
+        data = _tail(path, (tails or {}).get(name, LOG_TAIL))
         found = list(re.finditer(_LOADING.pattern + rb'|' + _INSTALLED.pattern, data, re.M))
         at: dict[int, float] = {}
         limit = os.path.getmtime(path)
@@ -560,7 +589,7 @@ def dump_matches(path: str, game: str) -> str:
         return '转储里没有 EDF6.exe'
     if os.path.normcase(os.path.normpath(os.path.dirname(exe[0]))) != os.path.normcase(os.path.normpath(game)):
         return f'来自另一个游戏目录 {os.path.dirname(exe[0])}'
-    for dll in sorted(glob.glob(os.path.join(game, 'Mods', 'Plugins', '*.dll'))):
+    for dll in sorted(glob.glob(os.path.join(_plugins_dir(game), '*.dll'))):
         loaded = mods.get(os.path.basename(dll).lower())
         now = _pe_image(dll)
         if loaded and now and (loaded[1], loaded[2]) != now:
@@ -570,19 +599,22 @@ def dump_matches(path: str, game: str) -> str:
 
 
 def _session_log(game: str) -> str | None:
-    """EDF6VehicleCrew's log of the run the sent logs end with: what follows its last `loading` line (.log.1 first when
+    """Crash evidence for the run the sent logs end with: what follows its last `loading` line (oldest first when
     the log was rotated during the run). None when it has no loading line."""
-    data = b''
-    for name in ('EDF6VehicleCrew.log.1', 'EDF6VehicleCrew.log'):
+    # Only crash metadata is consumed. Stream the files so three generations of
+    # verbose logging never become a 192 MiB byte string plus a Unicode copy.
+    evidence: list[bytes] = []
+    for name in CREW_LOGS:
         try:
-            with open(os.path.join(game, 'Mods', 'Plugins', name), 'rb') as f:
-                data += f.read()
+            with open(os.path.join(_plugins_dir(game), name), 'rb') as f:
+                for line in f:
+                    if b' loading' in line and _LOADING.search(line):
+                        evidence = [line]
+                    elif evidence and b'CRASH' in line:
+                        evidence.append(line)
         except OSError:
             pass
-    last = None
-    for last in _LOADING.finditer(data):
-        pass
-    return None if last is None else data[last.start():].decode('utf-8', 'replace')
+    return b''.join(evidence).decode('utf-8', 'replace') if evidence else None
 
 
 def plugin_crash_note(game: str) -> str:
@@ -692,13 +724,10 @@ def wer_report(game: str, start: float | None) -> tuple[str | None, str]:
 
 def _plugins_dir(game: str) -> str:
     """Resolve the Plugins folder holding All Forces (supports isolated Mods-AllForces when unmounted)."""
-    mods_plugins = os.path.join(game, 'Mods', 'Plugins')
-    af_plugins = os.path.join(game, 'Mods-AllForces', 'Plugins')
-    if os.path.isfile(os.path.join(mods_plugins, 'EDF6VehicleCrew.dll')):
-        return mods_plugins
-    if os.path.isdir(af_plugins):
-        return af_plugins
-    return mods_plugins
+    # Match allforces_launch.mount even if the other profile also has an old DLL.
+    # This script is distributed on its own, so keep the path choice stdlib-only.
+    base = 'Mods-AllForces' if os.path.exists(os.path.join(game, 'Mods-AllForces')) else 'Mods'
+    return os.path.join(game, base, 'Plugins')
 
 
 def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[bytes, list[str]]:
@@ -718,17 +747,30 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
             z.writestr(arc, data if data is not None else _tail(path, LOG_TAIL))
             names.append(arc)
 
-        for path in sorted(glob.glob(os.path.join(plugins, '*.log')) + glob.glob(os.path.join(plugins, '*.log.1'))):
-            add(path, 'Plugins/' + os.path.basename(path))
+        # Keep the local rotation independent of the upload limit. Prefer recent
+        # bytes, while reserving space for dump metadata and a crash dump.
+        tails: dict[str, int] = {}
+        for path in sorted(path for ext in ROTATIONS for path in glob.glob(os.path.join(plugins, '*' + ext))):
+            name = os.path.basename(path)
+            limit = LOG_TAIL
+            data = _tail(path, limit)
+            if name in SESSION_LOGS and upload_max < UPLOAD_MAX:
+                share = upload_max // (8 if name.endswith('.log') else 16)
+                while len(data) > share and len(zlib.compress(data)) > share and limit > 1 << 16:
+                    limit //= 2
+                    data = _tail(path, limit)
+                tails[name] = limit
+            add(path, 'Plugins/' + name, data)
         for path in sorted(glob.glob(os.path.join(plugins, '*.ini'))):
             add(path, 'Plugins/' + os.path.basename(path))
         for path in sorted(glob.glob(os.path.join(game, '*.log')) + glob.glob(os.path.join(game, 'ModLoader.ini'))):
             add(path, 'game/' + os.path.basename(path))
-        for path in sorted(glob.glob(os.path.join(game, 'Mods', '.edf6*.json'))):
+        for path in sorted(glob.glob(os.path.join(os.path.dirname(plugins), '.edf6*.json'))):
             if os.path.getsize(path) < (4 << 20):
                 add(path, 'Mods/' + os.path.basename(path))
 
-        lines = [f'installer build: {build or "?"}', f'game: {game}', f'os: {platform.platform()}',
+        lines = [f'installer build: {build or "?"}', f'last logged VehicleCrew build: {_last_crew_build(game)}',
+                 f'game: {game}', f'os: {platform.platform()}',
                  f'time: {time.strftime("%Y-%m-%d %H:%M:%S")}', '']
         for path in [os.path.join(game, 'EDF6.exe'), os.path.join(game, 'EDF.dll')] + \
                 sorted(glob.glob(os.path.join(plugins, '*.dll'))) + sorted(glob.glob(os.path.join(game, '*.dll'))):
@@ -745,7 +787,7 @@ def collect(game: str, build: str = '', upload_max: int = UPLOAD_MAX) -> tuple[b
         if start is not None:
             verdicts.append(f'本次游戏：插件日志 loading {time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(start))}')
 
-        runs = logged_runs(game)
+        runs = logged_runs(game, tails)
 
         def matches(path: str) -> bool:
             """Whether the dump goes with the sent logs; its line in dumps.txt either way, with the crash it records
@@ -922,6 +964,7 @@ def system_summary(game: str, build: str) -> str:
     for name in ('EDF6VehicleCrew.dll', 'EDF6AutoTurret.dll'):
         path = os.path.join(_plugins_dir(game), name) if game else ''
         parts.append(f'{name[:-4]} {_pe_stamp(path) if path and os.path.isfile(path) else "not installed"}')
+    parts.append(f'last logged VehicleCrew {_last_crew_build(game)}')
     return '; '.join(parts)
 
 

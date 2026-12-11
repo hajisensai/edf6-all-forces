@@ -185,10 +185,12 @@ def build_model(game, folder: str, key: str,  # noqa: ANN001 - rootcpk.Game
     md = replace(md, bones=skel, objects=[Object(names.index(key), names.index(key), meshes)])
     pivots = {n: a for n, _p, a in bones}
     md = _with_frames(md, frames, pivots, posed, names)
+    import cockpits
+    md = cockpits.airframe_eyes(md, HULL, xm_units.UNITS[key].air.get('seats', 0))
     anim = retarget(cas, stock, md, {'default'})
     tris = sum(len(me.indices) // 6 for me in meshes)
     _req(tris >= MIN_TRIANGLES, f'{key}: {tris} triangles: the model folder is not tools/prep_xmorph.py\'s')
-    out = {'triangles': tris, 'meshes': len(meshes), 'materials': len(md.materials), 'bones': len(skel),
+    out = {'triangles': tris, 'meshes': len(meshes), 'materials': len(md.materials), 'bones': len(md.bones),
            'size': [round(float(x), 1) for x in info['size']]}
     return md, tex, anim, out
 

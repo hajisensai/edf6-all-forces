@@ -223,7 +223,10 @@ inline constexpr Box kMedalToggle{576.f,19.f,896.f,61.f};
 inline constexpr Box kListPanel{48.f,112.f,568.f,944.f};
 inline constexpr Box kChapterPrev{kListPanel.x1-92.f,kListPanel.y0+16.f,kListPanel.x1-56.f,kListPanel.y0+48.f};
 inline constexpr Box kChapterNext{kListPanel.x1-50.f,kListPanel.y0+16.f,kListPanel.x1-14.f,kListPanel.y0+48.f};
-inline constexpr Box kSidePanel{1552.f,112.f,1872.f,944.f};
+// All three stock window skins have a decorative left rail inside the unscaled edge.
+// Keep the briefing and its interactive controls together in the stretchable centre.
+inline constexpr auto kWindowEdge=crew::uiskin::GeometryOf(crew::uiskin::Piece::window,0);
+inline constexpr Box kSidePanel{1528.f,112.f,1872.f,944.f};
 inline constexpr Box kKeyBar{0.f,crew::uichrome::kFootTop,crew::uichrome::kWidth,crew::uichrome::kHeight};
 inline constexpr Box kSearchBox{1562.f,19.f,1830.f,61.f};
 inline constexpr Box kSearchClear{1834.f,19.f,1872.f,61.f};
@@ -283,7 +286,7 @@ inline int RowAt(const Line* lines,int count,int first,float x,float y) noexcept
     return -1;
 }
 // The right column: the difficulty grid (three a row), the presets, the 出击 button.
-inline constexpr float kSideX0=kSidePanel.x0+18.f,kSideX1=kSidePanel.x1-18.f;
+inline constexpr float kSideX0=kSidePanel.x0+kWindowEdge.left,kSideX1=kSidePanel.x1-kWindowEdge.right;
 inline constexpr float kDiffTop=420.f,kDiffH=48.f,kDiffGap=6.f;
 inline constexpr int kDifficulties=5;
 // The difficulties' names as the game shows them (the same in every language); out of range: empty.
@@ -304,7 +307,7 @@ inline constexpr Box PresetBox(int i) noexcept {
     const float x=kSideX0+static_cast<float>(i%kPresetRow)*(w+kPresetGap),y=kPresetTop+static_cast<float>(i/kPresetRow)*(kPresetH+kPresetGap);
     return Box{x,y,x+w,y+kPresetH};
 }
-inline constexpr Box kLaunchButton{kSideX0,kSidePanel.y1-18.f-64.f,kSideX1,kSidePanel.y1-18.f};
+inline constexpr Box kLaunchButton{kSideX0,kSidePanel.y1-kWindowEdge.bottom-64.f,kSideX1,kSidePanel.y1-kWindowEdge.bottom};
 // The difficulties the stock dialog offers: five once GS+0x300 is set, else EASY to HARD (its constructor 0x885DE0
 // clamps the focus to 2 and hides ButtonHardest when GS+0x300 is 0).
 inline int DifficultyCount(bool allOpen) noexcept { return allOpen ? kDifficulties : 3; }

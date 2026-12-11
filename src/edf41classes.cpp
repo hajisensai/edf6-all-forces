@@ -1369,7 +1369,7 @@ bool ParticlePrims() noexcept {
 // +0xF8 the size, +0xFC -size / life, +0x110 the colour, +0x130 its rgb with alpha 0. The texture (`texture`) is a
 // TextureRef (0x30 bytes) at +0x158 that 0x300C80 constructs (0x1120520): got by name from EffectGenUtil (0x2E8510, as
 // UfoRoboCanonChargeEffect's constructor does at 0x306D4B), assigned with 0xF5E10, the temporary freed with 0x1120820.
-bool Particle(const float* pos,int life,float size,const float* colour,const wchar_t* texture) noexcept {
+static bool MakeParticle(const float* pos,int life,float size,const float* colour,const wchar_t* texture,bool additive) noexcept {
     void* mgr=Manager();
     void* egu=Global(kEffects);
     if(!ParticlePrims() || !mgr || !egu || !texture || life<=0 || !(size>0.0f))return false;
@@ -1377,6 +1377,12 @@ bool Particle(const float* pos,int life,float size,const float* colour,const wch
     const void* base=image+kInitParamBase;
     std::memcpy(param,&base,8);
     At<void*(__fastcall*)(void*)>(kParticleParamInit)(param+0x30);
+    // EDF+300D07 defaults the emitter blend to alpha (1). EDF+301F04 copies it directly to
+    // the render core (+0x14, also read by gpufx). Black in the glow textures means no added light.
+    if(additive) {
+        constexpr std::int32_t blendAdd=2;
+        std::memcpy(param+0x30+0x14,&blendAdd,sizeof(blendAdd));
+    }
     const void* vt=image+kParticleParamVtable;
     std::memcpy(param,&vt,8);
     const void* at90=param+0x90;
@@ -1422,6 +1428,14 @@ bool Particle(const float* pos,int life,float size,const float* colour,const wch
     objref::Release(weak[1]);   // the creator's weak pointer, not kept
     At<void*(__fastcall*)(void*,unsigned)>(kParticleParamFree)(param,0);
     return made;
+}
+
+bool Particle(const float* pos,int life,float size,const float* colour,const wchar_t* texture) noexcept {
+    return MakeParticle(pos,life,size,colour,texture,false);
+}
+
+bool GlowParticle(const float* pos,int life,float size,const float* colour,const wchar_t* texture) noexcept {
+    return MakeParticle(pos,life,size,colour,texture,true);
 }
 
 // ---- shutdown callbacks (the 401's charge glows; the 301's emitters) ----------------------------------------------------------

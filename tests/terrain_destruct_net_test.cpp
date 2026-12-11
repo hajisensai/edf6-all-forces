@@ -122,6 +122,7 @@ static void TestWire() {
     {Bytes c=b;c[4]=2;CHECK(!Decode(c.data(),c.size(),m));}            // TDIG v2
     {Bytes c=b;c[4]=3;CHECK(!Decode(c.data(),c.size(),m));}            // TDIG v3 (its hello had no run left)
     {Bytes c=b;c[4]=4;CHECK(!Decode(c.data(),c.size(),m));}            // TDIG v4 exchanged continuous depths
+    {Bytes c=b;c[4]=5;CHECK(!Decode(c.data(),c.size(),m));}            // v5 could dig across a protected edge
     {Bytes c=b;std::memset(c.data()+16,0,4);CHECK(!Decode(c.data(),c.size(),m));}   // no run
     {Bytes c=b;c[20]=9;CHECK(!Decode(c.data(),c.size(),m));}           // no such kind
     // hashes: split at kHashRows

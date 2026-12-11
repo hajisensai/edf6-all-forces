@@ -5,6 +5,7 @@ the SGOs built from the Ranger's. Plain asserts: python tests/zw_classes_test.py
 from pathlib import Path
 import hashlib
 import os
+import struct
 import sys
 import tempfile
 
@@ -150,6 +151,32 @@ else:
     check(gaps == [], f'runeblade motions its CAS lacks: {gaps}')
     import cas_legacy  # noqa: E402
     import mab_legacy  # noqa: E402
+
+    # Feedback 114: a state can exist and still play no pose. Check both the variable used by
+    # indirect play and the actual track names selected on every branch after grafting.
+    def indirect_tracks(cas: bytes) -> dict[str, list[str]]:
+        cg, _ = rl._cas()
+        lay = cas_legacy.cas_layout(cas)
+        var = [cg._name(cas, v) for v in lay.tree.vcontrols].index('v_anim_track')
+        tracks = {}
+        for m in rl._groups(cg, cas, lay)['main'][1]:
+            name = cg._name(cas, m.at)
+            if name != 'base_stand' and not name.startswith('base_jump_fall'):
+                continue
+            selected, played = [], []
+            for group in rl._datagroups(m):
+                for d in group.data:
+                    op, dt, dst, st, src, kind = struct.unpack_from('<6I', cas, d)
+                    if (op, dt, dst, st) == (24, 1, var, 0):
+                        selected.append(cg._name(cas, lay.tree.tcontrols[src][0]))
+                    if (op, st, kind) == (0, 1, 2):
+                        played.append(src)
+            check(bool(selected) and played == [var], f'{name}: play the selected variable, got {played}')
+            tracks[name] = selected
+        return tracks
+
+    donor = vc.Game(game_root).read(*rl.FENCER_CAS)
+    check(indirect_tracks(built[rl.CAS_OUT]) == indirect_tracks(donor), 'stand/fall track selection changed')
     rune_clips = [c.name for c in cas_legacy.cas_layout(built[rl.CAS_OUT]).canm.clips]
     rune = zc.RUNEBLADE
     for rel in [rune.battle(n) for n in range(1, zc.APPEARANCES + 1)] + [rune.npc(x) for x in (False, True)]:

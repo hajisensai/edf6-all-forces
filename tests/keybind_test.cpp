@@ -92,8 +92,7 @@ void Catalog(const char* crewIni,const char* turretIni) {
         "MapAttackMoveKey","MapStopKey","MapReverseMoveKey","MapFireMissionKey","MapUnloadKey",
         "MapHoldFireKey","MapSprintKey","MapDecoyKey","MapAltitudeKey","MapBackKey","MapSubgroupKey",
         "MapPing1Key","MapPing2Key","MapPing3Key","MapPing4Key",
-        // the camcorder's keys (src/camcorder.cpp): the key config's pages are full, the ini's alone
-        "CameraKey","CameraFollowKey","CameraOffKey","CameraPipKey","CameraPhotoKey","CameraRecordKey"};
+        "MechJumpKey"};   // the stock combat page now owns this binding
     for(const auto* ini:{&crew,&turret})
         for(const auto& [key,value]:*ini) {
             const auto ends=[&](const char* t){ const std::size_t n=std::strlen(t);return key.size()>=n && !key.compare(key.size()-n,n,t); };
@@ -135,7 +134,8 @@ std::vector<Bind> Binds() {
         kJet,kJet|kHeli,kJet,kJet,kJet,kDrill,kProteus,kProteus,kProteus,
         kDread,kDread,kDread,kDread,kDread,kDread,
         kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,kSazabi,
-        kGround,kGround,kGround,kGround,kGround,kGround,kGround,kHeli,0,kMech};
+        kGround,kGround,kGround,kGround,kGround,kGround,kGround,kHeli,0,
+        kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles,kFoot|kVehicles};
     for(int i=0;i<kb::kSlotCount;++i)b.push_back({Narrow(kb::kSlots[i].ini),kb::CodeOfVk(kb::kSlots[i].defaultVk),ctx[i],kb::kSlots[i].page});
     return b;
 }
@@ -323,6 +323,25 @@ void Store() {
           kb::Seeded(old.data(),kb::Owner::turret) && kb::SlotVk(old.data(),0x53)=='P',
           "the turret's marker its own: its one slot seeded, the crew's left alone");
 
+    // A 12/06 marker may say the old Space -> middle mouse migration ran even though Sazabi's
+    // middle mouse blocked the move. Only the stock mech action can control jump now.
+    {
+        std::vector<unsigned char> previous(kb::kStoreSize,0);
+        auto* st=previous.data();
+        *kb::SlotPtr(st,0,0,kb::kMarkerAction[0])=kb::MarkerOf(0x83,3);
+        kb::WriteSynced(st,0,0x82,kb::CodeOfVk(0x20));
+        kb::WriteSynced(st,0,0x72,kb::kMouseM);
+        kb::WriteSynced(st,0,0x3E,kb::kMouseM);
+        kb::WriteSynced(st,0,0x5E,kb::CodeOfVk('P'));
+        Check(kb::Seed(st,kb::Owner::crew,[](const kb::Slot& s){return s.defaultVk;})==6 &&
+              kb::SlotVk(st,0x83)==0x2D && kb::SlotVk(st,0x5E)=='P',"seed only the six camera keys; keep the moved seat binding");
+        Check(!kb::SlotOf(0x82) && kb::SlotVk(st,0x82)==0x20 && kb::SlotVk(st,kb::kMechJumpAction)==0x04,
+              "retired Space cannot override the stock middle mouse jump");
+        kb::WriteSynced(st,0,0x3E,kb::CodeOfVk('J'));
+        Check(kb::SlotVk(st,kb::kMechJumpAction)=='J',"rebind jump on the stock page");
+        kb::WriteSynced(st,0,0x3E,kb::kNoAssign);
+        Check(kb::SlotVk(st,kb::kMechJumpAction)==0,"unassigned jump stays off");
+    }
     // The default steps (kCrewSteps): the marker keeps the steps taken beside the end; one written before them has none.
     Check(kb::MarkerEnd(kb::MarkerOf(0x80,1))==0x80 && kb::MarkerSteps(kb::MarkerOf(0x80,1))==1 &&
           kb::MarkerSteps(kb::MarkerOf(0x80))==0 && kb::MarkerSteps(0)==0,"the marker: the end and the steps apart");

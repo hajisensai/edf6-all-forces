@@ -53,11 +53,20 @@ class CrewLog:
         info = self.path.stat()
         data = b''
         if self.identity and self.identity != info.st_ino:
-            older = self.path.with_suffix('.log.1')
-            if older.is_file() and older.stat().st_ino == self.identity:
-                with older.open('rb') as f:
-                    f.seek(self.offset)
-                    data = f.read()
+            generations = [self.path.with_suffix(ext) for ext in ('.log.2', '.log.1')]
+            found = False
+            for older in generations:
+                if not older.is_file():
+                    continue
+                if older.stat().st_ino == self.identity:
+                    with older.open('rb') as f:
+                        f.seek(self.offset)
+                        data = f.read()
+                    found = True
+                elif found:
+                    data += older.read_bytes()
+            if not found:
+                self.partial = b''
             self.offset = 0
         self.identity = info.st_ino
         if info.st_size < self.offset:
