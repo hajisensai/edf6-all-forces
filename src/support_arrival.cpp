@@ -41,22 +41,11 @@
 #include "support_entry.h"
 #include "view.h"
 #include "world.h"
+#include "gpufx/gpufx.h"
+#include "terrain_destruct.h"
 #include <cmath>
 #include <cstring>
 
-namespace crew {
-// The peers' calls this module makes (terrain_destruct: B's ground melt; gpufx: A's cloud probe). Bound to the stand-ins
-// below by the linker when their modules do not define them (an /alternatename: the real one wins wherever it is linked).
-void TerrainMeltAt(const float centre[3],float radius,float depth);
-bool GpuFxCloudCover(const float pos[3]);
-}  // namespace crew
-extern "C" void edf6_arrival_no_melt(const float*,float,float) {}
-extern "C" bool edf6_arrival_no_cloud(const float*) { return false; }
-// Both manglings of each (an array parameter `const float x[3]` mangles QEBM, `const float* x` PEBM).
-#pragma comment(linker,"/alternatename:?TerrainMeltAt@crew@@YAXQEBMMM@Z=edf6_arrival_no_melt")
-#pragma comment(linker,"/alternatename:?TerrainMeltAt@crew@@YAXPEBMMM@Z=edf6_arrival_no_melt")
-#pragma comment(linker,"/alternatename:?GpuFxCloudCover@crew@@YA_NQEBM@Z=edf6_arrival_no_cloud")
-#pragma comment(linker,"/alternatename:?GpuFxCloudCover@crew@@YA_NPEBM@Z=edf6_arrival_no_cloud")
 namespace crew {
 
 namespace {
@@ -440,11 +429,11 @@ void PreloadHeavyChute(bool wanted) noexcept {
 }
 bool ArrivalCloudAt(const float* pos) noexcept {
     if(!pos)return false;
-    __try { return GpuFxCloudCover(pos); } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
+    return gpufx::GpuFxCloudCover(pos);
 }
 void ArrivalBreakGround(const float* centre,float radius,float depth) noexcept {
     if(!centre)return;
-    __try { TerrainMeltAt(centre,radius,depth); } __except(EXCEPTION_EXECUTE_HANDLER){}
+    TerrainMeltAt(centre,radius,depth);
 }
 
 void ArrivalDropBegin(unsigned char* hull,float halfWidth,float halfLength,float height,const float* landing) noexcept {
