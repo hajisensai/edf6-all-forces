@@ -49,15 +49,15 @@ inline void Rgb(float* c,float r,float g,float b) noexcept { c[0]=r;c[1]=g;c[2]=
 }
 
 // The layers' descriptions into `pool` (once; sizes are at a unit scale, Spawn's scale sets each event's).
-template<int N>
-LayerDescs RegisterLayers(Pool<N>& pool) noexcept {
+template<class P>
+LayerDescs RegisterLayers(P& pool) noexcept {
     using namespace layers_detail;
     LayerDescs l{};
     {   // the muzzle flash: a short additive burst
         Desc d{};d.lifeMin=0.07f;d.lifeMax=0.12f;d.sizeMin=1.0f;d.sizeMax=1.3f;
         d.size=Keys({{0.0f,0.6f},{0.3f,1.0f},{1.0f,1.2f}});d.alpha=Keys({{0.0f,1.0f},{1.0f,0.0f}});
         Rgb(d.color0,9.0f,5.0f,1.8f);Rgb(d.color1,4.0f,1.4f,0.3f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
-        d.drag=0.0f;d.buoyancy=0.0f;d.windFollow=0.0f;d.spin=0.0f;d.emissive=1.0f;d.soft=0.5f;d.frameRate=30.0f;
+        d.drag=0.0f;d.buoyancy=0.0f;d.windFollow=0.0f;d.spin=0.0f;d.emissive=1.0f;d.soft=0.5f;d.frameRate=30.0f;d.stir=0.0f;
         l.flash=pool.Register(d);
     }
     {   // the shock ring: pale, fast, gone in under a second
@@ -93,7 +93,7 @@ LayerDescs RegisterLayers(Pool<N>& pool) noexcept {
         Desc d{};d.lifeMin=1.4f;d.lifeMax=2.8f;d.sizeMin=0.25f;d.sizeMax=0.4f;
         d.size=Keys({{0.0f,0.6f},{0.4f,1.3f},{1.0f,1.8f}});d.alpha=Keys({{0.0f,0.95f},{0.6f,0.8f},{1.0f,0.0f}});
         Rgb(d.color0,0.2f,0.16f,0.12f);Rgb(d.color1,0.36f,0.31f,0.25f);d.colorMix=Keys({{0.0f,0.0f},{1.0f,1.0f}});
-        d.drag=0.35f;d.buoyancy=-9.0f;d.windFollow=0.3f;d.spin=0.6f;d.soft=1.0f;
+        d.drag=0.35f;d.buoyancy=-9.0f;d.windFollow=0.3f;d.spin=0.6f;d.soft=1.0f;d.stir=0.3f;
         l.dirt=pool.Register(d);
     }
     {   // the black smoke column: rising, spreading 8-9 s
@@ -107,7 +107,7 @@ LayerDescs RegisterLayers(Pool<N>& pool) noexcept {
         Desc d{};d.lifeMin=1.0f;d.lifeMax=2.2f;d.sizeMin=0.12f;d.sizeMax=0.25f;
         d.alpha=Keys({{0.0f,1.0f},{0.8f,1.0f},{1.0f,0.0f}});
         Rgb(d.color0,0.05f,0.045f,0.04f);Rgb(d.color1,0.05f,0.045f,0.04f);
-        d.drag=0.08f;d.buoyancy=-9.8f;d.windFollow=0.0f;d.spin=6.0f;d.soft=0.2f;
+        d.drag=0.08f;d.buoyancy=-9.8f;d.windFollow=0.0f;d.spin=6.0f;d.soft=0.2f;d.stir=0.0f;
         l.debris=pool.Register(d);
     }
     {   // residual smoke: low, grey-brown, lingering 8-9.5 s
@@ -143,7 +143,7 @@ LayerDescs RegisterLayers(Pool<N>& pool) noexcept {
         Desc d{};d.lifeMin=1.2f;d.lifeMax=2.6f;d.sizeMin=0.1f;d.sizeMax=0.22f;
         d.alpha=Keys({{0.0f,1.0f},{0.8f,1.0f},{1.0f,0.0f}});
         Rgb(d.color0,0.62f,0.61f,0.58f);Rgb(d.color1,0.62f,0.61f,0.58f);
-        d.drag=0.08f;d.buoyancy=-9.8f;d.windFollow=0.0f;d.spin=6.0f;d.soft=0.2f;
+        d.drag=0.08f;d.buoyancy=-9.8f;d.windFollow=0.0f;d.spin=6.0f;d.soft=0.2f;d.stir=0.0f;
         l.chips=pool.Register(d);
     }
     {   // a crack's quick puff: small, fast, gone in 0.6-1.2 s
@@ -277,8 +277,8 @@ inline void Across(const float* d,float* a,float* b) noexcept {
 }
 
 // A shot's layers into the pool; returns the particles spawned.
-template<int N>
-int SpawnShot(Pool<N>& pool,const LayerDescs& l,Rng& rng,const ShotEvent& e,float lod) noexcept {
+template<class P>
+int SpawnShot(P& pool,const LayerDescs& l,Rng& rng,const ShotEvent& e,float lod) noexcept {
     using namespace layers_detail;
     const ShotCounts c=CountShot(e,lod);
     const float g=LodGrow(lod);
@@ -317,8 +317,8 @@ int SpawnShot(Pool<N>& pool,const LayerDescs& l,Rng& rng,const ShotEvent& e,floa
 }
 
 // A blast's layers into the pool; returns the particles spawned.
-template<int N>
-int SpawnBlast(Pool<N>& pool,const LayerDescs& l,Rng& rng,const BlastEvent& e,float lod) noexcept {
+template<class P>
+int SpawnBlast(P& pool,const LayerDescs& l,Rng& rng,const BlastEvent& e,float lod) noexcept {
     const BlastCounts c=CountBlast(e,lod);
     const float g=LodGrow(lod);
     const float r=e.radius;
@@ -372,8 +372,8 @@ int SpawnBlast(Pool<N>& pool,const LayerDescs& l,Rng& rng,const BlastEvent& e,fl
 
 // A collapse event's layers into the pool; returns the particles spawned. Puffs are sized by the footprint's square
 // root (BlastScale), so a wide slab is a wide low cloud, not a wall.
-template<int N>
-int SpawnCollapse(Pool<N>& pool,const LayerDescs& l,Rng& rng,const CollapseEvent& e,float lod) noexcept {
+template<class P>
+int SpawnCollapse(P& pool,const LayerDescs& l,Rng& rng,const CollapseEvent& e,float lod) noexcept {
     const CollapseCounts c=CountCollapse(e,lod);
     const float g=LodGrow(lod);
     const float fx=std::clamp(std::isfinite(e.footprint[0]) ? e.footprint[0] : 4.0f,0.5f,200.0f);
