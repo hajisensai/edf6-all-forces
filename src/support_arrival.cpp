@@ -283,7 +283,8 @@ void DropFrame(Row& r,unsigned char* v,ULONGLONG ms,float dt) noexcept {
         float vel[3]{};
         const bool read=ReadVelocity(v,vel);
         // Stopped on something the ray did not see (a roof's edge, its own origin over its tracks): down.
-        if(read && r.commanded< -1.0f && vel[1]> -0.2f && ms-r.start>1000 && r.drop.phase!=arrival::DropPhase::drogue)
+        // (The machine that drives it only: a guest's copy is moved by the native sync, its body's velocity not the fall's.)
+        if(read && OnlineRunsHere(v) && r.commanded< -1.0f && vel[1]> -0.2f && ms-r.start>1000 && r.drop.phase!=arrival::DropPhase::drogue)
             r.drop=arrival::DropState{arrival::DropPhase::landed,0.0f};
         if(!r.measured && r.drop.phase==arrival::DropPhase::main && read && r.drop.vy>= -arrival::kMainSink-0.01f) {
             r.measured=true;
