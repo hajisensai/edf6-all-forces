@@ -7114,7 +7114,7 @@ def map_wired() -> None:
     # The scene's end (mission.cpp ReleaseGroupHook, FreeResourceGroup(2)): every step stamp stale, the scope wheel let go.
     # (the group's test inline, or named `scene` once: the texture pool's step runs after the original release)
     assert re.search(r'if\(static_cast<std::uint32_t>\(group\)==kSceneGroup\)\s*\{?\s*SceneOver\(\);', mission) or \
-        re.search(r'const bool scene=static_cast<std::uint32_t>\(group\)==kSceneGroup;\s*if\(scene\)\s*\{?\s*SceneOver\(\);',
+        re.search(r'const bool scene=static_cast<std::uint32_t>\(group\)==kSceneGroup;\s*if\(scene\)\s*\{?\s*(?:disc::Stop\(\);\s*)?SceneOver\(\);',
                   mission), 'the scene end must reach SceneOver'
     for key in ('Map', 'MapKey', 'MapButton', 'MapViewDistance'):
         assert f'L"{key}"' in plugin and re.search(rf'^{key}=', ini, re.M) and key in readme, key
