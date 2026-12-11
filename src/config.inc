@@ -404,6 +404,11 @@
     int terrainDestructDebugKey=0;  // development: a dig blast (8 m, full damage) where the crosshair meets the ground (virtual-key code, 0: none)
     int terrainDestructHashSeconds=10; // online: seconds between the host's crater checks (each dug piece's hash; a guest that differs gets the host's grid; 0: none)
     int terrainDestructDesyncKey=0; // development, a guest's: every dug piece put back whole on this machine alone, for the host's next check to repair (virtual-key code, 0: none)
+    bool plumeHeat=true;            // exhaust plumes heat what they strike by throttle and nozzle size (plume_heat.cpp): dust, glow, scorch, damage; read live
+    bool plumeMelt=true;            // the plumes' heat and pressure really remove ground and building faces (TerrainMeltAt, the quiet building blast); host-only online
+    float plumeHeatScale=4.0f;      // the game's multiplier on the plume's heat transfer to a face (1: the real impinging jet's)
+    float plumeMeltScale=1.0f;      // the multiplier on the volume a plume removes (heat past the removal temperature, the pressure's erosion)
+    float plumeDamageScale=1.0f;    // the multiplier on the plume's heat damage to the things in its impact (1: 1 damage per 20 kJ on 2 m^2)
     int buildingCollapseMode=0;     // how a building's unsupported groups come down (building_structure_runtime.cpp): 0 shatter (the native pre-broken pieces where the group is), 1 rigid (whole parts fall)
     float buildingSideStrength=8.0f; // how much a side contact holds of a part nothing carries from below (DSTR weight per m^2 of contact, the lever counted; building_structure_data.h SupportRules)
     float buildingBearingStrength=250.0f; // what a bearing contact carries per m^2 before a falling group's impact breaks it (building_structure_data.h ImpactLoad)
@@ -1005,6 +1010,11 @@
     n.terrainDestructDebugKey=ReadInt(L"TerrainDestructDebugKey",static_cast<DWORD>(n.terrainDestructDebugKey));
     n.terrainDestructHashSeconds=ReadInt(L"TerrainDestructHashSeconds",static_cast<DWORD>(n.terrainDestructHashSeconds));
     n.terrainDestructDesyncKey=ReadInt(L"TerrainDestructDesyncKey",static_cast<DWORD>(n.terrainDestructDesyncKey));
+    n.plumeHeat=ReadBool(L"PlumeHeat",n.plumeHeat);
+    n.plumeMelt=ReadBool(L"PlumeMelt",n.plumeMelt);
+    n.plumeHeatScale=ReadFloat(L"PlumeHeatScale",n.plumeHeatScale);
+    n.plumeMeltScale=ReadFloat(L"PlumeMeltScale",n.plumeMeltScale);
+    n.plumeDamageScale=ReadFloat(L"PlumeDamageScale",n.plumeDamageScale);
     n.buildingSideStrength=ReadFloat(L"BuildingSideStrength",n.buildingSideStrength);
     n.buildingBearingStrength=ReadFloat(L"BuildingBearingStrength",n.buildingBearingStrength);
     n.buildingCrushRatio=ReadFloat(L"BuildingCrushRatio",n.buildingCrushRatio);
@@ -1447,6 +1457,9 @@
     n.terrainDestructDebugKey=static_cast<int>(FixInt("TerrainDestructDebugKey",n.terrainDestructDebugKey,0,254));
     n.terrainDestructHashSeconds=static_cast<int>(FixInt("TerrainDestructHashSeconds",n.terrainDestructHashSeconds,0,600));
     n.terrainDestructDesyncKey=static_cast<int>(FixInt("TerrainDestructDesyncKey",n.terrainDestructDesyncKey,0,254));
+    Fix("PlumeHeatScale",n.plumeHeatScale,0.0f,100.0f);
+    Fix("PlumeMeltScale",n.plumeMeltScale,0.0f,100.0f);
+    Fix("PlumeDamageScale",n.plumeDamageScale,0.0f,100.0f);
     Fix("BuildingSideStrength",n.buildingSideStrength,0.0f,1000.0f);
     Fix("BuildingBearingStrength",n.buildingBearingStrength,1.0f,100000.0f);
     Fix("BuildingCrushRatio",n.buildingCrushRatio,1.0f,1000.0f);
