@@ -90,6 +90,7 @@
 #include "pad_hold.h"
 #include "aura.h"
 #include "module.h"
+#include "hud.h"
 #include "i18n.h"   // last: T() is a macro
 
 namespace crew {
@@ -297,6 +298,9 @@ void LoadConfig() noexcept {
         if(n.frameRateCap!=raw)Log("CONFIG FrameRateCap=%d: %d used (1 the display's refresh rate, 0 the game's own 59.94, -1 no cap, 61..1000)",raw,n.frameRateCap);
     }
     n.language=ReadLanguage(n.language);
+    // At once: the texts made while loading (PackContent's notes below) are in this language. The game's own language is read
+    // live (GameTextLanguage: -1 until InstallHud has checked it, never cached here); the frame ticks follow it from then on.
+    i18n::Use(i18n::Resolve(n.language,GameTextLanguage()));
     n.buildingCollapseMode=ReadCollapseMode(n.buildingCollapseMode);
     {   // its hangar modules (dreadnought_deck.h module m): the installer builds the model by these same keys
         static const wchar_t* const kHangarKeys[]={L"DreadnoughtHangarLeftFore",L"DreadnoughtHangarLeftAft",L"DreadnoughtHangarRightFore",

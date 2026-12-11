@@ -8,8 +8,9 @@ void HudSee(unsigned char* vehicle) noexcept;       // from every vehicle's inpu
 int GameTextLanguage() noexcept;
 // The language the plugin's words are in now (i18n_lang.h index): the ini's Language over the game's text language.
 int TextLanguage() noexcept;
-// Makes TextLanguage the one in use (i18n::Use) for every text (T(), hudtext's tables): each frame before the HUD and
-// menus draw, so a language changed in the game's options shows the next frame.
+// Makes TextLanguage the one in use (i18n::Use) for every text (T(), hudtext's tables): crew.cpp SharedFrameTick (missions,
+// the HUD draws after it), room_ui.cpp Frame (room and HQ screens: the 整备 / map / support / mod-room menus) and plugin.cpp
+// LoadConfig (loading), so a language changed in the game's options shows the next frame.
 void UseTextLanguage() noexcept;
 // Once a game frame (crew.cpp FrameTick, game thread): what HudSee gathered is published, whole, for the draw.
 void HudPublish() noexcept;

@@ -775,6 +775,7 @@ std::uint64_t Off(Screen& screen,unsigned char* self,void* ctx) noexcept {
 }
 std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
     uiThread.store(GetCurrentThreadId());
+    UseTextLanguage();   // every frame of the room / HQ screens (the menus draw from here; no mission tick runs in them)
     if(resetAsked.exchange(false)) {
         Log("ROOMUI a mission started since the last screen frame: the room is left, the menu dropped");
         ForgetMenu();
@@ -795,7 +796,6 @@ std::uint64_t Frame(Screen& screen,unsigned char* self,void* ctx) noexcept {
         Log("ROOMSYNC stopped (Enabled / RoomLoadout / RoomPreSync off): this machine's keys withdrawn, the host's list dropped");
     }
     if(sw.pass)return Off(screen,self,ctx);
-    UseTextLanguage();
     bool hasInput=false;
     __try { hasInput=reinterpret_cast<GetInputFn>(image+kGetInput)(self,ctx)!=nullptr; } __except(EXCEPTION_EXECUTE_HANDLER){ hasInput=false; }
     EnsureNativeEntry(self);

@@ -197,7 +197,6 @@ bool InstallHud() noexcept {
         Log("HOOK hud quad=%d text=%d screen=%d language=%d worldText=%d (drawn from the follower gauge's call: HOOK sub gauge=1 "
             "needed; screen=0: sized on the viewport; language=0: Language auto is English; worldText: WorldText3D=%d)",quadOk,
             textOk,uiOk,langOk,worldTextOk,Cfg().worldText3D);
-        UseTextLanguage();
         Log("HUD language: game %d, Language setting %d: %s",GameTextLanguage(),Cfg().language,i18n::Code(TextLanguage()));
         return quadOk;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
@@ -675,8 +674,6 @@ void HudDraw(const float* viewProj,void* ctx,const void* viewport,const CarrierP
         const int w=At<std::int32_t>(viewport,8),h=At<std::int32_t>(viewport,0xC);
         if(!drawer || w<=0 || h<=0)return;
         const float width=static_cast<float>(w),height=static_cast<float>(h),s=HudScaleOf(w,h);
-        // The words in the language the game's text is in now (it may change in the options mid-game), or the ini's.
-        UseTextLanguage();
         alignas(16) unsigned char renderer[kRendererSize]{},font[kFontSize]{};
         Text text{};
         text.ctx=ctx;text.renderer=renderer;text.font=font;text.mgr=At<unsigned char*>(image,kFontMgr);text.s=s;
