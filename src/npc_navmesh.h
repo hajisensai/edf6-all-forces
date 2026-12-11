@@ -10,10 +10,8 @@ namespace crew::navmesh {
 // At load (InstallNpcAi): the agent's API and the three stock call sites checked, all redirected or none.
 bool Install() noexcept;
 bool Ready() noexcept;
-// The map about to load (terrain_destruct.cpp's preload hook has its name): an imported one (tools/map_import.py) has the
-// donor map's navmesh, which does not fit its ground and buildings, so the soldiers walk the grid router there (it reads
-// the map's own collision). Per map, set before the scene loads.
-void MapLoading(bool imported) noexcept;
+// Before a scripted soldier's native Think: the first route goal and wall slide belong to the game immediately.
+void ReleaseGoal(const unsigned char* h) noexcept;
 
 // What the walk does this frame.
 enum class Outcome : std::uint8_t {
@@ -38,5 +36,5 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
 // The wall slide / jump (0x58F7E0) on the heading the walk takes this frame, once a frame for a soldier whose agent the
 // plugin holds (Walk claimed it, so the stock's own call was skipped): `dir` turned along the wall while it slides,
 // `jump` true the frame it jumps a low wall or a step. False: not the plugin's (nothing done).
-bool Slide(unsigned char* h,float* dir,bool* jump) noexcept;
+bool Slide(unsigned char* h,const float* pos,float* dir,bool* jump) noexcept;
 }  // namespace crew::navmesh

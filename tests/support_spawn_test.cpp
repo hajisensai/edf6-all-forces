@@ -42,8 +42,25 @@ void Apply(void*,void*) {
 }
 void Dispose(void*,void*) { ++disposals; }
 void Delete(void*) { ++deletes; }
-void Team(void*,std::int32_t team,bool registered) { Check(team==2 && registered,"friend registration");++teams; }
-void Level(void*,float level) { Check(level==1.0f,"mission level uses native scaling");++levels; }
+int emptySetups=0,lastTeam=-1;
+float scaledLevel=25.0f;
+void Team(void*,std::int32_t team,bool registered) {
+    Check(registered && (team==2 || team==crew::kTeamVehicle),"team registered");
+    lastTeam=team;++teams;
+}
+float Scale(void* status,float level) {
+    Check(status==crew::image && level==1.0f,"empty vehicle level scaling");
+    return scaledLevel;
+}
+void EmptySetup(void* v,float level) {
+    Check(v==object && lastTeam==crew::kTeamVehicle,"empty vehicle team before its setup");
+    Check(level==(scaledLevel>10.0f ? scaledLevel/10.0f : 1.0f),"empty vehicle scaled level and floor");
+    ++emptySetups;
+    Apply(v,nullptr);
+}
+void Level(void*,float level) {
+    Check(lastTeam==2 && level==1.0f,"friend registration and mission level use native scaling");++levels;
+}
 unsigned char* Create(void*,const float* matrix,const wchar_t* path,crew::InitParam* param) {
     ++makes;
     Check(param->vtable==crew::image+crew::kInitVtable,"native init parameter");
@@ -112,6 +129,8 @@ int main() {
     fixture::Jump(kPreload,&fixture::Preload);fixture::Jump(kCreate,&fixture::Create);
     fixture::Jump(kReadSetup,&fixture::ReadSetup);fixture::Jump(kDelete,&fixture::Delete);
     fixture::Jump(kSetTeam,&fixture::Team);fixture::Jump(kSetLevel,&fixture::Level);
+    fixture::Jump(kVehicleLevelSetup,&fixture::EmptySetup);fixture::Jump(kLevelScale,&fixture::Scale);
+    Put<void*>(image,kGameStatus,image);
     Put<SetupFn>(image,kSetupDtors,&fixture::Dispose);
     Put<void*>(image,kPreloadMgr,image);Put<void*>(image,kObjectMgr,image);
     const float at[]={100,20,300},forward[]={1,0,1},zero[]={0,0,0};
@@ -215,8 +234,14 @@ int main() {
         Check(!ZwVehicleReady(-1) && !ZwVehicleReady(kZwVehicleCount) && !SpawnZwVehicle(kZwVehicleCount,at,forward,nullptr),
               "no such kind");
         for(int k=0;k<kZwVehicleCount;++k) {
-            const int marks=fixture::marks;
+            const int marks=fixture::marks,levels=fixture::levels,empty=fixture::emptySetups;
+            const int applies=fixture::applies,powers=fixture::firepowers;
+            fixture::lastTeam=-1;
+            fixture::scaledLevel=k%2 ? 25.0f : 5.0f;
             v=SpawnZwVehicle(k,at,forward,nullptr);
+            Check(fixture::levels==levels && fixture::emptySetups==empty+1 &&
+                  fixture::applies==applies+1 && fixture::firepowers==powers+1,
+                  "Vehicler: one empty setup, no AI registration, firepower once");
             Check(v && !std::wcscmp(fixture::lastPath,kZwVehicles[k].sgo) && SeatCount(v)==kZwVehicles[k].seats &&
                   fixture::marks==marks+1 && fixture::lastCurve==kZwVehicles[k].curve && fixture::lastPosition[0]==at[0],
                   "a Vehicler vehicle made from its own SGO, its firepower on its curve, at the entry");

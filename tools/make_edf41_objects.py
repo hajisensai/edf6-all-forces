@@ -3564,7 +3564,10 @@ def hector_bullet(games: 'Games', w: HectorWeapon, hp_ratio: float, custom: list
         if w.bullet == 'plasma':
             bullet.set('speed', level_affine(w.speed, 0.0225))
             bullet.set('explosion_radius', level_lerp(lo, hi, (hi - lo) / 0.45))
-            bullet.set('gravity_factor', 0.0)    # 4.1's plasma flies straight
+            # EDF41 0x225822 writes 0.5 to +0x770, InitParam (+0x6D0 at 0x225B55) +0xA0.
+            # EDF6's empty aiming node already defaults is_aim_adjust_gravity_factor to 1
+            # (0x6D64CB, consumed at 0x6D2BEB). Keep that native adjustment, once.
+            bullet.set('gravity_factor', 0.5)
             bullet.set('color', dsgo.Node([float(x) for x in HECTOR_PLASMA_COLOR]))
             # Both engines read the positional mode and trail lifetime. EDF6's optional density/grain lifetime
             # default to 0.5 / 16 (0x25B650), matching the fixed 4.1 settings (0x18D001 / 0x18C523).

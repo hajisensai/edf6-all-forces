@@ -445,33 +445,92 @@ void HeadUpGlass(void* drawer,void* ctx,Text* t,const canvas::Glass& g,const Scr
     }
 }
 
+// A physical screen is attached to the seat the renderer just aligned (firstperson.cpp AlignSeat).
+// Rotate its camera-step vectors by C_step^-1 C_draw. Position is relative to the eye, so
+// no absolute world coordinates survive a moving camera. The native camera's first axis points left.
+void OrientScreens(CockpitScreens& screens,const float* vp,const float* ahead) noexcept {
+    if(!screens.physical || screens.camera[15]!=1.0f)return;
+    float left[3]={-vp[0],-vp[4],-vp[8]},up[3]={vp[1],vp[5],vp[9]};
+    if(!fpview::Unit(left) || !fpview::Unit(up))return;
+    const float* from=screens.camera;
+    auto rotate=[&](float* v) {
+        const float x=fpview::Dot3(v,from),y=fpview::Dot3(v,from+4),z=fpview::Dot3(v,from+8);
+        for(int i=0;i<3;++i)v[i]=left[i]*x+up[i]*y+ahead[i]*z;
+    };
+    for(int k=0;k<screens.n;++k) {
+        auto& c=screens.s[k];
+        rotate(c.off);rotate(c.right);rotate(c.up);
+    }
+}
+
+// Light travelling around each glass panel, in the panel's own plane. Only the start-up
+// sweep crosses the readouts. Thereafter the centre stays clear even at low health.
+void PanoramicTrim(void* drawer,void* ctx,float cw,const CockpitScreens& screens,bool alarm) noexcept {
+    if(!instruments::BootScreensOn(screens.boot))return;
+    const float h=kCanvasH;
+    const float k=vec::Clamp((screens.boot-instruments::kBootScreens)/0.6f,0.0f,1.0f);
+    const float wave=std::sin(kTurn*screens.phase);
+    alignas(16) const float aqua[4]={0.15f,0.87f,1.0f,k*(0.65f+0.12f*wave)};
+    alignas(16) const float hot[4]={1.0f,0.38f,0.10f,k*(0.72f+0.24f*wave)};
+    alignas(16) const float halo[4]={0.05f,0.70f,1.0f,0.12f*k};
+    const float* ink=alarm ? hot : aqua;
+    screenCanvas.on=true;
+    for(int i=0;i<4;++i) {
+        const float x=(i&1) ? cw : 0.0f,y=(i&2) ? h : 0.0f;
+        const float dx=(i&1) ? -1.0f : 1.0f,dy=(i&2) ? -1.0f : 1.0f;
+        Seg(drawer,ctx,x,y,x+dx*0.14f*cw*k,y,30.0f,halo);
+        Seg(drawer,ctx,x,y,x+dx*0.14f*cw*k,y,9.0f,ink);
+        Seg(drawer,ctx,x,y,x,y+dy*0.11f*h*k,9.0f,ink);
+    }
+    const float pulse=cw*(0.18f+0.58f*(1.0f-wave*wave));
+    Seg(drawer,ctx,pulse,0.0f,pulse+cw*0.06f,0.0f,14.0f,ink);
+    if(screens.boot<instruments::kBootEnd) {
+        const float y=h*(screens.boot-instruments::kBootScreens)/(instruments::kBootEnd-instruments::kBootScreens);
+        Seg(drawer,ctx,0.0f,y,cw,y,42.0f,halo);
+        Seg(drawer,ctx,0.0f,y,cw,y,6.0f,aqua);
+    }
+    screenCanvas.on=false;
+}
+
 // Every screen of the snapshot's cockpit drawn onto the view (`vp`, width x height) round its eye.
 void DrawCockpitScreens(void* drawer,void* ctx,Text* t,const float* vp,float width,float height,float s,const Snapshot& snap,
                     Line* lines,int* at) noexcept {
     float eye[3],dir[3];
     if(!RayOf(vp,eye,dir))return;
+    CockpitScreens screens=snap.scr;
+    OrientScreens(screens,vp,dir);
     const ScreenFeed feed=FeedOf(snap);
     const float ts=t ? t->s : s;
     for(int i=0;i<snap.scr.n;++i)if(snap.scr.s[i].kind==ScreenKind::sensor){RwsDisplay(drawer,ctx,t,width,height,s,feed,snap,lines,at);break;}
     // The screen's canvas mapped onto its quad on the view (false: not in front of the eye).
     auto onto=[&](const CockpitScreen& c,float cw) {
         float px[4],py[4];
-        bool ok=true;
         const float hw=c.w*0.5f,hh=c.h*0.5f,corner[4][2]={{-hw,hh},{hw,hh},{hw,-hh},{-hw,-hh}};   // TL TR BR BL
-        for(int k=0;k<4 && ok;++k) {
+        for(int k=0;k<4;++k) {
             float p[3],q[4];
-            for(int a=0;a<3;++a)p[a]=eye[a]+c.off[a]+c.right[a]*corner[k][0]+c.up[a]*corner[k][1];
-            for(int a=0;a<4;++a)q[a]=p[0]*vp[a]+p[1]*vp[4+a]+p[2]*vp[8+a]+vp[12+a];
-            ok=q[3]>0.05f;
+            // Perspective x, y and w are zero at the eye. Project the offset as a direction to
+            // avoid cancellation when the vehicle is kilometres from the map origin.
+            for(int a=0;a<3;++a)p[a]=c.off[a]+c.right[a]*corner[k][0]+c.up[a]*corner[k][1];
+            for(int a=0;a<4;++a)q[a]=p[0]*vp[a]+p[1]*vp[4+a]+p[2]*vp[8+a];
+            if(!(q[3]>0.05f))return false;
             px[k]=width*0.5f*(1.0f+q[0]/q[3]);py[k]=height*0.5f*(1.0f-q[1]/q[3]);
         }
-        return ok && canvas::Onto(screenCanvas,px,py,cw,kCanvasH);
+        return canvas::Onto(screenCanvas,px,py,cw,kCanvasH);
     };
-    if(snap.scr.physical) {   // its screens are model geometry (cockpit_instruments.h): only the head-up glass is drawn
+    if(screens.panoramic) {
+        const bool alarm=feed.warn!=0 || (feed.vehicleHpMax>0.0f && feed.vehicleHp>=0.0f && feed.vehicleHp<0.25f*feed.vehicleHpMax);
+        for(int i=0;i<screens.n;++i) {
+            const auto& panel=screens.s[i];
+            if(panel.kind==ScreenKind::hud || panel.kind==ScreenKind::sensor)continue;
+            const float cw=kCanvasH*panel.w/panel.h;
+            if(onto(panel,cw))PanoramicTrim(drawer,ctx,cw,screens,alarm);
+        }
+    }
+    if(screens.physical) {   // the readouts themselves are already model geometry
         if(!feed.flies)return;
         const float bank=instruments::BankOf(snap.scr.frame);
         for(int i=0;i<snap.scr.n;++i) {
-            const CockpitScreen& c=snap.scr.s[i];
+            const CockpitScreen& c=screens.s[i];
             const float cw=kCanvasH*c.w/c.h;
             if(c.kind!=ScreenKind::hud || !onto(c,cw))continue;
             canvas::Glass g{};

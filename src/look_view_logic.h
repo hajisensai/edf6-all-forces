@@ -29,14 +29,17 @@ inline skin::Rect CamBtn(int k) noexcept {
     return skin::Rect{x1-w,952,x1,986};
 }
 inline constexpr skin::Rect kList{1016,136,1872,996};
-inline constexpr float kX0=1040,kX1=1848,kHeadH=48,kTileH=52,kTileGap=8,kSectionGap=28;
+inline constexpr float kX0=1040,kX1=1848,kHeadH=42,kTileH=46,kTileGap=6,kSectionGap=16;
 inline constexpr int kOutfitColumns=3,kSwatchColumns=6;
-inline constexpr int Columns(int row) noexcept { return row==look::kRowOutfit ? kOutfitColumns : kSwatchColumns; }
-inline constexpr int TileRows(int) noexcept { return 2; }
+inline constexpr int Columns(int row) noexcept {
+    if(row==look::kRowReceive)return 2;
+    return row==look::kRowOutfit || row==look::kRowAccessory ? kOutfitColumns : kSwatchColumns;
+}
+inline constexpr int TileRows(int row) noexcept { return row>=look::kRowAccessory ? 1 : 2; }
 inline float SectionY(int row) noexcept {
     float y=kList.y0+24;
     for(int r=0;r<row;++r)
-        y+=kHeadH+kTileGap+static_cast<float>(TileRows(r))*(kTileH+kTileGap)+(r==look::kRowOutfit ? 36 : 0)+kSectionGap;
+        y+=kHeadH+kTileGap+static_cast<float>(TileRows(r))*(kTileH+kTileGap)+(r==look::kRowOutfit ? 30 : r==look::kRowAccessory ? 54 : 0)+kSectionGap;
     return y;
 }
 inline skin::Rect Head(int row) noexcept { const float y=SectionY(row); return skin::Rect{kX0,y,kX1,y+kHeadH}; }
@@ -69,8 +72,9 @@ public:
         if(!edit_)return false;
         const Input& in=*k.in;
         const bool* press=k.press;
+        const int oldRows=edit_->Rows(cls_);
         edit_->Refresh();
-        if(k.cls!=cls_){cls_=k.cls;Place();}
+        if(k.cls!=cls_ || edit_->Rows(k.cls)!=oldRows){cls_=k.cls;Place();}
         // Rotatable 3D preview
         if(preview_){
             if(in.lookX!=0.f || in.lookY!=0.f){
@@ -246,12 +250,13 @@ private:
         for(int r=0;r<rows;++r){
             const int n=edit_->Items(cls_,r);
             for(int i=0;i<n;++i)
-                if(geo::Tile(r,i).Contains(x,y)){*row=r;*item=i;return true;}
+                if(geo::Tile(edit_->Section(cls_,r),i).Contains(x,y)){*row=r;*item=i;return true;}
         }
         return false;
     }
     void DrawSection(Layer& b,const look::Texts& t,int r) const noexcept {
-        const skin::Rect h=geo::Head(r);
+        const int section=edit_->Section(cls_,r);
+        const skin::Rect h=geo::Head(section);
         Line l;
         edit_->RowLine(cls_,r,&l);
         const bool here=r==row_;
@@ -260,20 +265,26 @@ private:
         b.Say(l.value,h.x1,h.y0+12,22,skin::kTextDim,Align::right,false,260);
         const int n=edit_->Items(cls_,r);
         for(int i=0;i<n;++i){
-            const skin::Rect c=geo::Tile(r,i);
+            const skin::Rect c=geo::Tile(section,i);
             Line it;
             edit_->ItemLine(cls_,r,i,&it);
             const bool at=here && i==item_;
             const bool current=i==edit_->Current(cls_,r);
-            if(r==look::kRowOutfit){
+            if(section==look::kRowOutfit || section>=look::kRowAccessory){
                 skin::Button(&b.quads,c,current);
-                b.Say(it.label,(c.x0+c.x1)*0.5f,c.y0+13,22,skin::TextOn(current),Align::centre,at,c.W()-12);
+                b.Say(it.label,(c.x0+c.x1)*0.5f,c.y0+10,22,skin::TextOn(current),Align::centre,at,c.W()-12);
             }else{
                 skin::Cell(&b.quads,c);
                 b.quads.Box(skin::Rect{c.x0+6,c.y0+6,c.x1-6,c.y1-6},it.chip);
-                if(current)b.Say(L"\x25C6",(c.x0+c.x1)*0.5f,c.y0+12,24,skin::kText,Align::centre,true);
+                if(current)b.Say(L"\x25C6",(c.x0+c.x1)*0.5f,c.y0+9,24,skin::kText,Align::centre,true);
             }
             if(at)skin::Cursor(&b.quads,c);
+        }
+        if(section==look::kRowAccessory){
+            const float y=geo::Tile(section,0).y1+8;
+            const bool sharing=edit_->Current(cls_,r)==1;
+            b.Say(t.shareSource,geo::kX0,y,19,sharing ? skin::kCursor : skin::kText,Align::left,sharing,geo::kX1-geo::kX0);
+            b.Say(t.shareRange,geo::kX0,y+24,19,skin::kTextDim,Align::left,false,geo::kX1-geo::kX0);
         }
         if(r==look::kRowOutfit && edit_->Locked()){
             const skin::Rect last=geo::Tile(r,geo::kOutfitColumns*geo::TileRows(r)-1);
@@ -287,7 +298,7 @@ class LookCards final : public nav::Cards {
 public:
     explicit LookCards(const LookEdit* edit=nullptr) noexcept : edit_(edit) {}
     void Attach(const LookEdit* edit) noexcept { edit_=edit; }
-    int Count(int cls) const noexcept override { return edit_ ? edit_->Rows(cls) : 0; }
+    int Count(int cls) const noexcept override { return edit_ ? edit_->OutfitRows(cls) : 0; }
     void CardLine(int cls,int /*row*/,Line* out) const noexcept override {
         if(edit_)edit_->RowLine(cls,look::kRowOutfit,out);
     }

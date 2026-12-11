@@ -640,7 +640,7 @@ inline bool RouteClear(Pixel a,Pixel b,float radius,float* cut) noexcept {
 // group as the view moves and zooms (StackGroup: the group holding its anchor mission), and goes when that group is
 // no longer a gathered one (split to one, spread at ExpandZoom) or is off the map area.
 inline constexpr int kStackRows=7;   // rows shown at once (more: scrolled to keep the cursor's in view)
-inline constexpr float kStackW=360.f,kStackHead=44.f,kStackRowH=40.f,kStackPad=12.f,kStackGap=10.f;
+inline constexpr float kStackW=396.f,kStackHead=52.f,kStackRowH=40.f,kStackPad=24.f,kStackGap=10.f;
 struct StackBox { float x0,y0,x1,y1; };
 inline bool InStack(const StackBox& b,float x,float y) noexcept { return x>=b.x0 && x<b.x1 && y>=b.y0 && y<b.y1; }
 // Whether a disc (centre c, radius r) and the box share any point.

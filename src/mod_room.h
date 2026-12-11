@@ -185,7 +185,8 @@ namespace crew {
 //      A build of 45 still asks the fighter's call for a ground run's line, which this host refuses (SupportGroundRun),
 //      and would show its guests a gun run's / missile pass's route where the host flies a sweep.
 // EDF6Coop reads both values from All Forces (EDF6AF_RoomPrefix / EDF6AF_RoomProfile) rather than keeping its own.
-constexpr std::int64_t kAllForcesRoomProtocol=46;
+// 47: AFCD proximity audio and TDIG v6 terrain boundaries and surface response.
+constexpr std::int64_t kAllForcesRoomProtocol=47;
 constexpr std::int64_t kAllForcesRoomPrefix=0x41460000+(kAllForcesRoomProtocol<<8);
 constexpr std::int64_t kAllForcesRoomInvalid=-1;
 constexpr bool AllForcesWireType(std::int64_t value) noexcept {

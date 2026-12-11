@@ -9,6 +9,7 @@
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
+#include "disc.h"
 #include "carrierlaser.h"
 #include "debug_spawn_api.h"
 #include "jet.h"
@@ -127,6 +128,7 @@ bool sceneEndHooked=false;
 std::uintptr_t __fastcall ReleaseGroupHook(std::uintptr_t manager,std::uintptr_t group) {
     const bool scene=static_cast<std::uint32_t>(group)==kSceneGroup;
     if(scene) {
+        disc::Stop();
         SceneOver();
         loadtime::SceneReleased();   // the next load's start (loadtime.h)
         frameobjects::SceneOver();   // the unlimited frame rate's weak counts on the scene's objects (frame_rate_objects.h)

@@ -10,6 +10,7 @@
 #include "heli.h"
 #include "hud.h"
 #include "memory.h"
+#include "nav_changes.h"
 #include "objref.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -62,6 +63,7 @@ struct Island {
     float yaw=0,floor=0,mass=0;
     Body motion;
     bool remote=false,visualFall=false;
+    bool navRest=false;           // this pose has been reported as stationary
     // Shatter mode: when due (buildingmotion::ShatterClock: a while after it came loose, or at once on a landing
     // harder than ini BuildingShatterSpeed) the island's parts go to the native CrashModel where they are
     // (ShatterBuildingParts). Once: an island that could not goes on rigid.
@@ -240,6 +242,24 @@ void ExpireVisuals(ULONGLONG now) {
 }
 Delta Current(const Island& g) {return {g.origin,g.motion.centre,RelativeAttitude(g.motion.angles,g.yaw)};}
 Vec3 V(const float (&v)[3]) {return {v[0],v[1],v[2]};}
+// Game thread, under stateLock. A collapsing facade can remove many individual collision bodies in
+// one tick. Accumulate their XZ footprints by placement, never from DrawUnit or each physics substep.
+struct NavArea { Vec3 lo{INFINITY,INFINITY,INFINITY},hi{-INFINITY,-INFINITY,-INFINITY}; };
+std::unordered_map<unsigned,NavArea> navAreas;
+void MarkArea(unsigned record,Vec3 centre,Vec3 half) {
+    const auto lo=centre-half,hi=centre+half;
+    if(!Finite(lo) || !Finite(hi))return;
+    auto& r=navAreas[record];r.lo=Low(r.lo,lo);r.hi=Largest(r.hi,hi);
+}
+void MarkGroup(const Island& g,bool placed=false) {
+    if(g.visualFall)return;
+    const auto pose=Current(g);
+    const Vec3 yaw{0,g.yaw,0};
+    for(const auto& p:g.parts)if(!p.bodies.empty()) {
+        const auto centre=g.placement+Rotate((p.lo+p.hi)*0.5f,yaw);
+        MarkArea(g.record,placed ? centre : pose.Point(centre),Extent((p.hi-p.lo)*0.5f,placed ? yaw : g.motion.angles));
+    }
+}
 void SetGeometry(Part& out,const buildingdata::Part& p) {
     out.lo=V(p.lo);out.hi=V(p.hi);out.centre=V(p.centre);out.mass=p.mass;
 }
@@ -323,10 +343,21 @@ void FollowRemote(ULONGLONG now) {
         g.motion.centre=pose.centre;g.motion.angles=pose.angles;
         g.still=buildingnet::Settled(g.net,age);
         Show(g);
+        if(g.still && !g.navRest){MarkGroup(g);g.navRest=true;}
     }
 }
 }
 
+void BuildingCollisionRemoved(std::uint32_t record,const buildingdata::Part& part,const float* matrix) noexcept {
+    const Vec3 lo=V(part.lo),hi=V(part.hi);
+    const auto c=(lo+hi)*0.5f,h=(hi-lo)*0.5f;
+    const auto axis=[&](int i){return Vec3{matrix[i],matrix[i+1],matrix[i+2]};};
+    const Vec3 x=axis(0),y=axis(4),z=axis(8);
+    const Vec3 half{std::fabs(x.x)*h.x+std::fabs(y.x)*h.y+std::fabs(z.x)*h.z,0,
+                    std::fabs(x.z)*h.x+std::fabs(y.z)*h.y+std::fabs(z.z)*h.z};
+    std::lock_guard<std::recursive_mutex> lock(stateLock);
+    MarkArea(record,axis(12)+x*c.x+y*c.y+z*c.z,half);
+}
 bool InstallBuildingMotion() noexcept {
     static constexpr unsigned char nativeWrite[]={0x4c,0x8b,0x51,0x28,0xb9,0xff,0xff,0x00,0x00};
     if(!Matches(0x1701d0,nativeWrite,sizeof nativeWrite) ||
@@ -430,6 +461,7 @@ bool DetachBuildingGroup(Byte* object,const buildingdata::Model& model,const bui
                        island.parts.size(),island.origin.x,island.origin.y,island.origin.z,fragment.tips);
     for(unsigned k:fragment.parts)ForgetBuildingPart(object,k);
     std::sort(island.parts.begin(),island.parts.end(),[](const Part& a,const Part& b){return a.ordinal<b.ordinal;});
+    MarkGroup(island,true);
     PublishGroup(island);
     islands.push_back(std::move(island));return true;
 }
@@ -572,6 +604,7 @@ bool ApplyBuildingPose(const buildingnet::Group& state,Byte* object,const buildi
         if(!Readable(descriptors,model.parts.size()*4) || count>8192 || !Readable(records,count*0x120))return false;
         Island remote{};remote.owner=ObjRef::Of(object);if(!remote.owner)return false;
         remote.remote=true;remote.record=state.record;remote.preload=preload;remote.origin=state.origin;remote.yaw=state.yaw;
+        remote.placement=At<Vec3>(object,0x90);
         for(auto ordinal:state.parts) {
             if(ordinal>=model.parts.size())return false;
             // Another hit may have divided a cluster since the previous packet. Reuse the original
@@ -593,13 +626,27 @@ bool ApplyBuildingPose(const buildingnet::Group& state,Byte* object,const buildi
         }
         for(auto& previous:islands)if(previous.remote && previous.owner.Is(object)) {
             auto& parts=previous.parts;
-            parts.erase(std::remove_if(parts.begin(),parts.end(),[&](const Part& p){
+            const auto transferred=[&](const Part& p){
                 return std::binary_search(state.parts.begin(),state.parts.end(),p.ordinal);
-            }),parts.end());
+            };
+            // Invalidate the group's old footprint before remove_if moves its body bindings.
+            if(std::any_of(parts.begin(),parts.end(),[&](const Part& p){return !p.bodies.empty() && transferred(p);}))
+                MarkGroup(previous);
+            parts.erase(std::remove_if(parts.begin(),parts.end(),transferred),parts.end());
         }
         islands.push_back(std::move(remote));group=std::prev(islands.end());
     }
     if(!Valid(*group) || group->parts.size()!=state.parts.size())return false;
+    if(!group->tracked)MarkGroup(*group,true);
+    // A dropped wake packet can make a second sleeping pose the first evidence of a move. Clear the
+    // old footprint now and let FollowRemote mark the corrected one after blending, once per change.
+    if(group->navRest) {
+        const auto same=[](Vec3 a,Vec3 b){return a.x==b.x && a.y==b.y && a.z==b.z;};
+        if(!state.sleeping || !same(group->origin,state.origin) || group->yaw!=state.yaw ||
+           !same(group->motion.centre,state.centre) || !same(group->motion.angles,state.angles)) {
+            MarkGroup(*group);group->navRest=false;
+        }
+    }
     group->origin=state.origin;group->yaw=state.yaw;
     group->net=buildingnet::Arrive(state,snap || !showing ? nullptr : &shown);
     group->netMs=GameMs();group->tracked=true;group->still=false;
@@ -672,12 +719,13 @@ void DropLostParts(Island& island,std::vector<Island>& extra) {
         if(!gone){++p;continue;}
         if(Cfg().debug)Log("BUILDING record=%u part=%u lost its body while moving; the rest keep their pose",
                            island.record,p->ordinal);
+        if(!lost)MarkGroup(island);
         RemoveVisual(*p);p=island.parts.erase(p);lost=true;
     }
     if(lost && !island.parts.empty())SplitRemaining(island,extra);
 }
 }
-void BuildingMotionTick() noexcept {
+static void AdvanceBuildingMotion() noexcept {
     BuildingCollapseTick();
     const auto now=GameMs();
     ExpireVisuals(now);
@@ -690,6 +738,7 @@ void BuildingMotionTick() noexcept {
         if(alive && !i->remote && !i->motion.sleeping)DropLostParts(*i,extra);
         if(!alive || i->parts.empty()) {
             // Never written back: a destroyed or reused object has no bodies of ours left to restore.
+            if(!alive)MarkGroup(*i);
             WakeDependents(Key(*i));
             for(const auto& p:i->parts)RemoveVisual(p);
             for(const auto& p:i->attachments)RemoveVisual(p);
@@ -777,6 +826,7 @@ void BuildingMotionTick() noexcept {
             return found;
         };
         const bool wasAsleep=group.motion.sleeping;
+        if(group.navRest){MarkGroup(group);group.navRest=false;}
         const auto step=Step(group.motion,elapsed,left,sweep,stride);
         if(!step.steps)return;
         ++group.steps;
@@ -784,6 +834,7 @@ void BuildingMotionTick() noexcept {
         if(!group.visualFall) {
             if(step.impact.speed>3.f)after.fx.push_back(Effect(group,2,step.impact.point,step.impact.speed));
             if(!wasAsleep && group.motion.sleeping) {
+                MarkGroup(group);group.navRest=true;
                 const auto half=Extent(group.motion.half,group.motion.angles);
                 after.fx.push_back(Effect(group,3,BoxCentre(group.motion)-Vec3{0,half.y,0},0));
             }
@@ -833,9 +884,23 @@ void BuildingMotionTick() noexcept {
     lock.unlock();
     Dispatch(after);
 }
+void BuildingMotionTick() noexcept {
+    AdvanceBuildingMotion();
+    // Include the native shatters dispatched after integration, even if the last island disappeared.
+    std::unique_lock<std::recursive_mutex> lock(stateLock);
+    if(navAreas.empty())return;
+    std::unordered_map<unsigned,NavArea> changed;
+    changed.swap(navAreas);
+    lock.unlock();
+    for(const auto& entry:changed) {
+        const auto& r=entry.second;
+        navchanges::Changed(r.lo.x,r.lo.z,r.hi.x,r.hi.z);
+    }
+}
 void ResetBuildingMotion(bool restore) noexcept {
     ResetBuildingCollapse();
     std::lock_guard<std::recursive_mutex> lock(stateLock);
+    navAreas.clear();
     for(auto& group:islands) {
         if(restore && Valid(group))
             for(const auto& p:group.parts)for(const auto& b:p.bodies)WriteBody(b,Delta{});

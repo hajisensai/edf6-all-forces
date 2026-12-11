@@ -90,9 +90,11 @@ README = """EDF6VehicleCrew {version}（空中支援 / 载具乘员插件）
   首次使用支持增量更新的安装器仍需生成一次，之后更新可复用。每一步会显示生成或复用及耗时。
   自行榴弹炮的外形来自压缩包里的 models 文件夹（双管坦克模型），请和 exe 放在一起解压；
   没有这个文件夹时自行榴弹炮用 Kepler 原版外形。
-  EDF4.1 的任务地图和 4.1 的音效 / 语音 / 字幕在安装时从已安装的 EDF4.1 转换；没装 EDF4.1 时改用和 exe
-  放在一起的 edf41 文件夹（EDF4.1 素材包，约 3.5 GB，分享包的模型包附带）；两样都没有就跳过这部分并说明。
+  EDF4.1 任务地图、音效、语音和字幕优先从已安装的 EDF4.1 或 exe 旁的 edf41 素材包转换。
+  启用战役且本机缺少来源时，安装器自动下载并校验约 3.5 GB 素材，更新时复用。首次下载请在系统盘预留 8 GB。
+  中断后重新安装即可续传。离线安装可预先准备好 edf41 文件夹。
   安装器还会写入：
+    - 全地图导航网格：按地图最终碰撞数据生成普通与大型单位的寻路数据，首次安装可能耗时较长。
     - 大地图：测试场那张平原拼成 3 x 3 块（无缝），只影响测试场那一关；
     - 测试场关卡：没有敌人，只有靶子（地面和空中各一半，打掉了会重新出现）；地上停着本插件新加 / 改造的
       每种可驾驶载具（战斗机、攻击机、各种可开的飞机和空中航母、喀秋莎、自行榴弹炮、钻头战车、边三轮、
@@ -179,10 +181,12 @@ Install / update:
   reused and how long it took.
   The self-propelled howitzer's shape comes from the models folder in the zip (the twin tank model): unpack it together
   with the exe.
-  EDF4.1's mission maps and its sounds / voices / subtitles are converted at install time from an installed EDF4.1; without
-  one, from the edf41 folder beside the exe (the EDF4.1 asset pack, about 3.5 GB, in the share package's model pack); with
-  neither, that part is skipped and the installer says so.
+  Mission maps, sounds, voices and subtitles come from an installed EDF4.1 or the edf41 folder beside the exe.
+  With campaigns enabled and no local source, the installer downloads and verifies about 3.5 GB once. Allow 8 GB of
+  space on the system drive. Run Install again to resume. For offline installs, supply the edf41 folder in advance.
   The installer also writes:
+    - navigation meshes for regular and large units, built from each map's final collision geometry.
+      The first install may take a while.
     - the big map: the test range's plain as a seamless 3 x 3, used by the test range only;
     - the test range missions: no enemies, only targets (half on the ground, half in the air; they come back when shot
       down); parked on the ground every drivable vehicle this plugin adds or changes, and one NPC-flown fighter.
@@ -242,6 +246,8 @@ def notices() -> str:
     for name in sorted(f for f in os.listdir(folder) if f.startswith('LICENSE.')):
         with open(os.path.join(folder, name), encoding='utf-8') as h:
             parts.append(f'{"=" * 78}\n{name[len("LICENSE."):]}\n{"=" * 78}\n\n{h.read().strip()}\n')
+    recast = (Path(ROOT) / 'third_party/recastnavigation/License.txt').read_text(encoding='utf-8')
+    parts.append(f'{"=" * 78}\nRecast Navigation\n{"=" * 78}\n\n{recast.strip()}\n')
     for dist, text in bundled_licences():
         parts.append(f'{"=" * 78}\n{dist}\n{"=" * 78}\n\n{text.strip()}\n')
     return 'EDF6VehicleCrew - third-party notices\n\n' + '\n'.join(parts)
@@ -392,6 +398,12 @@ def build_exe(name: str, generator: str | None = None) -> str:
     info = os.path.join(WORK, 'build_info.json')
     with open(info, 'w', encoding='utf-8') as f:
         json.dump({'name': name}, f)
+    # Bundle only the public multipart index, never the CI overlay or the game files.
+    import installer_edf41
+    asset_index = Path(WORK) / installer_edf41.INDEX
+    inputs = json.loads((Path(ROOT) / 'data/release-model-inputs.json').read_bytes())
+    asset_index.write_text(json.dumps(inputs['archives'][0]), encoding='utf-8')
+    installer_edf41.source(WORK)
     import buildcache
     recipes = os.path.join(WORK, buildcache.RECIPES)
     with open(recipes, 'w', encoding='utf-8') as f:
@@ -401,9 +413,9 @@ def build_exe(name: str, generator: str | None = None) -> str:
            '--specpath', WORK]
     for p in paths:
         cmd += ['--paths', p]
-    for mod in ('call_weapons', 'prebuilt', 'zw_weapons', 'make_zw_classes', 'make_zw_vehicles', 'make_air_raider_npc', 'zw_vehicles', 'edf41_objects', 'edf41_outfits', 'edf41_maps', 'make_xm_maps', 'make_mushroom_district', 'map_import', 'make_destruct_data', 'worldmap_pack', 'worldmap', 'edf41_menu_bg', 'ui_skin', 'edf41_sounds', 'edf5_dlc', 'awe', 'map_legacy', 'rmpa_legacy', 'legacy_sgo', 'make_jets', 'make_sub', 'make_katyusha', 'katyusha_model', 'make_artillery', 'artillery_model', 'ragdoll_fit', 'make_chute', 'chute_model', 'obj_model', 'texfile', 'make_drill', 'drill_model', 'make_stock_stores', 'make_stock_holds', 'ranger_hold', 'graft_pure', 'primer_fighter_model', 'calls', 'make_sidecar', 'sidecar_model', 'make_sedan', 'make_aura_vehicles',
+    for mod in ('call_weapons', 'prebuilt', 'zw_weapons', 'make_zw_classes', 'make_zw_vehicles', 'make_air_raider_npc', 'zw_vehicles', 'edf41_objects', 'edf41_outfits', 'edf41_maps', 'make_xm_maps', 'make_mushroom_district', 'map_import', 'make_destruct_data', 'rebuild_navigation', 'nav_geometry', 'import_navmesh', 'nvmd', 'worldmap_pack', 'worldmap', 'edf41_menu_bg', 'ui_skin', 'edf41_sounds', 'edf5_dlc', 'awe', 'map_legacy', 'rmpa_legacy', 'legacy_sgo', 'make_jets', 'make_sub', 'make_katyusha', 'katyusha_model', 'make_artillery', 'artillery_model', 'ragdoll_fit', 'make_chute', 'chute_model', 'obj_model', 'texfile', 'make_drill', 'drill_model', 'make_stock_stores', 'make_stock_holds', 'ranger_hold', 'graft_pure', 'primer_fighter_model', 'calls', 'make_sidecar', 'sidecar_model', 'make_sedan', 'make_aura_vehicles',
                 'make_bigmap', 'bigmap', 'seams', 'terrain_check', 'fmb', 'fmb_build', 'hkcms', 'hkcms_build', 'hktag', 'hkfile', 'hkshape', 'hk2014', 'shkt_check', 'vehicle_check', 'model_pieces', 'sk_map', 'sk_terrain', 'gen', 'catalog', 'rmpa', 'jet_models', 'jet_gear', 'weapons',
-                'testhub', 'installer_ui', 'allforces_launch', 'make_emc', 'make_ultimate', 'make_barrage', 'magic_circle', 'make_vulcan', 'make_bmpt', 'make_quadvulcan', 'make_emp', 'make_tunguska', 'make_pzh2000', 'make_sturmtiger', 'make_ciws_phalanx', 'make_flak88', 'make_apocalypse', 'make_gdf005', 'make_laser', 'make_railgun', 'make_tos1', 'make_patriot', 'make_xmorph', 'xm_units', 'xm_heli', 'xm_jet', 'xm_air_model', 'car_model', 'xm_walker', 'xm_infantry', 'xm_rig', 'emplacement_model', 'quadvulcan_model', 'make_tracked_combat', 'tracked_combat_model', 'tracked_collision', 'frozen_collision_probe', 'vulcan_model', 'bmpt_model',
+                'testhub', 'installer_ui', 'installer_edf41', 'allforces_launch', 'make_emc', 'make_ultimate', 'make_barrage', 'magic_circle', 'make_vulcan', 'make_bmpt', 'make_quadvulcan', 'make_emp', 'make_tunguska', 'make_pzh2000', 'make_sturmtiger', 'make_ciws_phalanx', 'make_flak88', 'make_apocalypse', 'make_gdf005', 'make_laser', 'make_railgun', 'make_tos1', 'make_patriot', 'make_xmorph', 'xm_units', 'xm_heli', 'xm_jet', 'xm_air_model', 'car_model', 'xm_walker', 'xm_infantry', 'xm_rig', 'emplacement_model', 'quadvulcan_model', 'make_tracked_combat', 'tracked_combat_model', 'tracked_collision', 'frozen_collision_probe', 'vulcan_model', 'bmpt_model',
                 'edf41_materials', 'edf41materials', 'goldcoat', 'centipede_model', 'dragonfly_model', 'buildcache', 'derivedcache', 'mapcache', 'rootcpk', 'ledger', 'maptexpool', 'make_map_underlay', 'map_underlay', 'map_clone', 'block_visibility',
                 'cas_pose', 'aircraft_collision', 'support_config', 'support_loadout', 'room_layout', 'menu_preview',
                 'make_sazabi', 'sazabi_model', 'sazabi_arms', 'make_dreadnought', 'dreadnought_model', 'make_c130', 'c130_model', 'make_helicarrier', 'helicarrier_model', 'make_dolls', 'doll_model','procmesh', 'make_edf5_campaign', 'ported_weapons', 'edf5port', 'mab_legacy', 'acb', 'legacy_assets', 'rabpool', 'mdb_legacy', 'cas_legacy', 'make_proteus', 'proteus_describe', 'make_optics', 'vehicle_optics', 'cockpit_instruments', 'cockpit_label_glyphs', 'cockpit_retrofit', 'cockpit_shell', 'cockpit_shapes', 'cockpit_tub', 'texfile_accel', 'bc7', 'model_workers', 'model_lod', 'mesh_simplify', 'mdb', 'edf6native', 'crilayla', 'wt_sound',
@@ -417,6 +429,7 @@ def build_exe(name: str, generator: str | None = None) -> str:
         cmd += ['--add-data', f'{os.path.join(PLUGINS, name)}{seps}plugin']
     cmd += ['--add-data', f'{os.path.join(PLUGINS, installer.WT_DIR)}{seps}plugin/{installer.WT_DIR}']
     cmd += ['--add-data', f'{info}{seps}plugin']
+    cmd += ['--add-data', f'{asset_index}{seps}plugin']
     cmd += cmpl_binary()
     cmd += ['--add-data', f'{recipes}{seps}plugin']
     if generator:   # beside the plugin files: installer.generator_source finds it there

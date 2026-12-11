@@ -120,11 +120,17 @@ void File() {
     Check(r.presets[0].player==b.presets[0].player && r.presets[1].player.cls==-1,"player back");
     Check(MissionPreset(r,"edf6/m013_5")==0 && MissionPreset(r,"EDF6/M013_5")==0,"mission key normalized");
     Check(MissionPreset(r,"EDF6/M999")==-1,"unknown mission");
+    Check(r.current2==-1,"a book without Current2 keeps 2P unbound");
+    r.current2=0;
+    Book split;
+    Check(Parse(Serialize(r),&split,&why) && split.current==1 && split.current2==0,"two independent selections");
+    Check(DeletePreset(split,0) && split.current==0 && split.current2==-1,"removing 2P selection leaves 1P selected");
     Book empty;
     Check(Parse("",&empty,&why) && empty.presets.empty() && empty.current==-1,"empty file");
 
     const char* bad[]={
         "Name=x\r\n",                                                    // before any section
+        "[Book]\r\nCurrent2=1\r\n",                                      // no such preset for 2P
         "[Book]\r\nCurrent=9\r\n",                                       // out of range
         "[Book]\r\nCurrent=1\r\n",                                       // no such preset
         "[Preset2]\r\nName=x\r\n",                                       // not from 1

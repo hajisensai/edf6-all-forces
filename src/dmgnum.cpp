@@ -9,6 +9,7 @@
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
+#include "plugin_work_probe.h"
 #include "scene.h"
 #include "payload.h"
 #include "damagestats.h"
@@ -47,8 +48,7 @@ static_assert(sizeof(Notice)==kNoticeSize && offsetof(Notice,fill)==kNoticeFill 
 using PlayerNoticeFn=void(__fastcall*)(void*,Notice*);
 std::uint32_t allyShown=0,tinted=0;   // game thread: counted for the log
 
-dmgnum::Colors ColorsNow() noexcept {
-    const Config& c=Cfg();
+dmgnum::Colors ColorsNow(const Config& c) noexcept {
     dmgnum::Colors k;
     k.tint=c.enabled && c.damageNumberColors;
     k.weak=static_cast<std::uint32_t>(c.damageNumberWeakColor);
@@ -64,15 +64,21 @@ void Store(unsigned char* notice,const dmgnum::Rgba& fill) noexcept {
 
 // The shim's call (dmgnum.h kStub), on the damage function's thread, in its frame: write the notice's colours, and
 // hand an ally's hit to the player's HUD.
-void __fastcall Hit(unsigned char* notice,unsigned char* victim,unsigned char* gdi,const unsigned char* frame,
-                    unsigned char* attacker,float change) noexcept {
+void ShowNumber(unsigned char* notice,unsigned char* victim,unsigned char* gdi,const unsigned char* frame,
+                unsigned char* attacker,float change,const Config& c) noexcept {
     Store(notice,dmgnum::kStockFill);   // the stock's, whatever happens below
     __try {
-        const dmgnum::Colors colors=ColorsNow();
-        const dmgnum::Kind kind=dmgnum::Classify(frame[kFrameFriendly]!=0,At<float>(frame,kFramePart),WeakPartObject(victim));
-        Store(notice,dmgnum::Fill(colors,kind,false));
-        if(kind!=dmgnum::Kind::normal && colors.tint)++tinted;
-        const Config& c=Cfg();
+        const dmgnum::Colors colors=ColorsNow(c);
+        dmgnum::Kind kind=dmgnum::Kind::normal;
+        if(colors.tint) {
+            // Friendly fire takes precedence; a multiplier alone may already identify a weak hit.
+            kind=dmgnum::Classify(frame[kFrameFriendly]!=0,At<float>(frame,kFramePart),false);
+            if(kind==dmgnum::Kind::normal && WeakPartObject(victim))kind=dmgnum::Kind::weak;
+            if(kind!=dmgnum::Kind::normal) {
+                Store(notice,dmgnum::Fill(colors,kind,false));
+                ++tinted;
+            }
+        }
         if(!c.enabled || !c.damageNumberAllies || !dmgnum::WorthShowing(change))return;
         unsigned char* const me=PlayerHuman();
         if(!me || me==attacker || !Readable(me,kPlayerInput+8) || !At<void*>(me,kPlayerInput))return;
@@ -81,6 +87,14 @@ void __fastcall Hit(unsigned char* notice,unsigned char* victim,unsigned char* g
         reinterpret_cast<PlayerNoticeFn>(image+kPlayerNotice)(me,&n);
         ++allyShown;
     } __except(EXCEPTION_EXECUTE_HANDLER) {}
+}
+void __fastcall Hit(unsigned char* notice,unsigned char* victim,unsigned char* gdi,const unsigned char* frame,
+                    unsigned char* attacker,float change) noexcept {
+    const auto& cfg=Cfg();
+    const bool timed=cfg.debug && cfg.perfProbe && perfprobe::work::gameThread;
+    const LONGLONG begin=timed ? perfprobe::work::Now() : 0;
+    ShowNumber(notice,victim,gdi,frame,attacker,change,cfg);
+    if(timed)perfprobe::work::damageNumbers.Add(perfprobe::work::Now()-begin);
 }
 }  // namespace
 

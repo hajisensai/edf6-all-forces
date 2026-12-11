@@ -6,6 +6,7 @@
 // keeps the plugin's goal, and its wall slide is stepped once a frame by the plugin (Slide), on the plugin's heading.
 // All addresses are RVAs into EDF.dll 0x678CCB46.
 #include "npc_navmesh.h"
+#include "nav_changes.h"
 #include "edf_layout.h"
 #include "config.h"
 #include "memory.h"
@@ -62,20 +63,22 @@ bool ready=false;
 constexpr std::size_t kSlots=1024,kProbe=32;
 struct Claim { std::atomic<const void*> agent{nullptr}; std::atomic<std::uint64_t> frame{0}; };
 Claim claims[kSlots];
-std::atomic<bool> importedMap{false};   // the map's navmesh is another map's (MapLoading)
 std::size_t SlotOf(const void* agent) noexcept {
     auto v=reinterpret_cast<std::uintptr_t>(agent)>>4;
     v^=v>>17;v*=0x9E3779B97F4A7C15ull;
     return static_cast<std::size_t>(v>>40)&(kSlots-1);
 }
-bool Claimed(const void* agent) noexcept {
-    const std::uint64_t now=GameFrame();
+Claim* FindClaim(const void* agent) noexcept {
     for(std::size_t i=0,s=SlotOf(agent);i<kProbe;++i,s=(s+1)&(kSlots-1)) {
         const void* a=claims[s].agent.load(std::memory_order_relaxed);
-        if(!a)return false;
-        if(a==agent)return npc::navmesh::ClaimFresh(claims[s].frame.load(std::memory_order_relaxed),now);
+        if(!a)break;
+        if(a==agent)return &claims[s];
     }
-    return false;
+    return nullptr;
+}
+bool Claimed(const void* agent) noexcept {
+    const Claim* c=FindClaim(agent);
+    return c && npc::navmesh::ClaimFresh(c->frame.load(std::memory_order_relaxed),GameFrame());
 }
 void Hold(const void* agent) noexcept {
     const std::uint64_t now=GameFrame(),stamp=now+1;
@@ -149,6 +152,9 @@ bool Give(unsigned char* agent,const float* goal,float* steer) noexcept {
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
     return true;
 }
+bool Changed(float x,float z,float endX,float endZ) noexcept {
+    return navchanges::Affected(x,z,endX,endZ,npc::navigation::Profile{}.radius);
+}
 const char* PathName(npc::navmesh::Path p) noexcept {
     switch(p) {
     case npc::navmesh::Path::pending: return "pending";
@@ -162,10 +168,10 @@ const char* PathName(npc::navmesh::Path p) noexcept {
 
 bool Ready() noexcept { return ready; }
 
-void MapLoading(bool imported) noexcept {
-    if(importedMap.exchange(imported)!=imported)
-        Log("NAVMESH %s",imported ? "imported map: its navmesh is the donor's, the soldiers walk the grid router"
-                                  : "stock map: the soldiers walk the stock navmesh");
+void ReleaseGoal(const unsigned char* h) noexcept {
+    // Keep the key so a collision chain remains searchable. Only the game thread changes claims.
+    const auto* agent=At<const void*>(h,kAgent);
+    if(agent)if(auto* c=FindClaim(agent))c->frame.store(0,std::memory_order_relaxed);
 }
 
 bool Install() noexcept {
@@ -199,11 +205,11 @@ bool Install() noexcept {
 Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const float* to,float stop,ULONGLONG ms,
              const Hull& hull,FloorFn floor,Step& out) noexcept {
     using namespace npc::navmesh;
-    if(!ready || !Cfg().npcNavmesh || importedMap.load(std::memory_order_relaxed) || hull.object || !Finite3(pos) ||
+    if(!ready || !Cfg().npcNavmesh || hull.object || !Finite3(pos) ||
        !Finite3(to))return Outcome::grid;
     unsigned char* agent=nullptr;
     if(!ReadAgent(h,&agent))return Outcome::grid;
-    if(agent!=t.agent)t.hasSent=false;
+    if(agent!=t.agent)t=Track{};
     if(GoalMoved(t.hasSent,t.asked,to,pos)) {
         float goal[3];
         floor(to,goal);
@@ -222,6 +228,9 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
     const Path path=Judge(t,corners,n,ms);
     const int k=n>=2 ? NextCorner(corners,n,pos) : 0;
     const float left=n>=2 ? PathLeft(corners,n,pos,k) : flat;
+    // The baked path still provides the exit. Never clear the grid search here:
+    // MoveTo invalidates it once on the transition, and A* continues across frames.
+    t.changedGround=navchanges::Any() && ChangedAhead(corners,n,k,pos,steer,t.sent,path,t.changedGround,Changed);
     // Track per-step navmesh walker count so high-load scenes can stagger HullClear object rays.
     static ULONGLONG walkStep=~0ull;
     static unsigned walksThisStep=0,prevWalks=0;
@@ -250,8 +259,10 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
             Log("NAVMESH %p: a vehicle on the leg to corner %d/%d, the grid router walks round",h,blocked,n);
         HullChecked(t,blocked>=0,ms);
     }
-    Router router=Choose(path,left,GridUntil(t),ms);
+    Router router=t.changedGround ? Router::grid : Choose(path,left,GridUntil(t),ms);
+    if(StillBlocked(t.blockedLeg,path,pos,k ? &corners[k] : nullptr))router=Router::grid;
     if(router==Router::navmesh && Stalled(t.progress,pos,ms)) {
+        if(path==Path::partial && k)t.blockedLeg=BlockedLeg{true,{pos[0],pos[1],pos[2]},corners[k]};
         t.gridUntil=ms+kGridMs;
         router=Router::grid;
         Log("NAVMESH %p: stalled %llu ms %s at %.1f m left (%d corners), the grid router walks %llu ms",h,
@@ -260,7 +271,7 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
     if(Cfg().debug && ms-t.logAt>=5000) {
         t.logAt=ms;
         Log("NAVMESH %p: %s, %d corners, next %d, %.1f m left, steer %.2f %.2f, %s",h,PathName(path),n,k,left,steer[0],
-            steer[2],router==Router::navmesh ? "navmesh" : "grid");
+            steer[2],router==Router::navmesh ? "navmesh" : t.changedGround ? "grid (changed ground)" : "grid");
     }
     t.path=path;
     if(router==Router::grid){Restart(t.progress);return Outcome::grid;}
@@ -277,7 +288,7 @@ Outcome Walk(unsigned char* h,npc::navmesh::Track& t,const float* pos,const floa
     return Outcome::walk;
 }
 
-bool Slide(unsigned char* h,float* dir,bool* jump) noexcept {
+bool Slide(unsigned char* h,const float* pos,float* dir,bool* jump) noexcept {
     *jump=false;
     if(!ready || !Cfg().npcNavmesh)return false;
     const void* agent=nullptr;
@@ -291,9 +302,7 @@ bool Slide(unsigned char* h,float* dir,bool* jump) noexcept {
     if(!state)return true;
     float turned[3];
     std::memcpy(turned,result+0x10,12);
-    const float len=std::sqrt(turned[0]*turned[0]+turned[2]*turned[2]);
-    if(len>1e-3f && std::isfinite(len)){dir[0]=turned[0]/len;dir[1]=0.0f;dir[2]=turned[2]/len;}
-    *jump=result[4]!=0;
+    npc::navmesh::ApplySlide(pos,turned,result[4]!=0,dir,jump,Changed);
     return true;
 }
 }  // namespace crew::navmesh

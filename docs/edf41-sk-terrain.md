@@ -125,8 +125,8 @@ Everything below is in the selftests, on the real files.
 2. The ground shows the field's layers (grass / soil / cliff blend with the colour array), not black or one layer.
 3. Vehicles and soldiers stand on and drive on the ground (render and collision are one lattice) and rocks, knolls and
    the bridge of SK_VALLEY01 collide.
-4. AI: the navmesh is the donor EDF6 map's (as for the other converted maps), which does not match this ground: ground units
-   walk the donor's routes (open issue, unchanged).
+4. AI: converter version 7 bakes both navigation meshes from the converted map's collision and placed objects.
+   Check that ground units follow the correct elevation on the bridge, on the ground below it and on slopes.
 
 ## 6. Open
 

@@ -13,6 +13,7 @@
 #include <memory>
 
 struct ID3D11DeviceContext;
+struct ID3D11Texture2D;
 
 namespace crew::scopepip {
 
@@ -50,6 +51,14 @@ public:
     // LensFor / LensSample) when it magnifies over the frame (LensPower >= kLeast). Both released either way. True when
     // it drew; then *mainHeight, *radius and *lensYScale are the geometry it drew with (the HUD's reticle).
     bool Composite(ID3D11DeviceContext* context, float* mainHeight, float* radius, float* lensYScale) noexcept;
+
+    // Camcorder's separate instance: write just the inset of a pre-HUD resolve back to the
+    // multisampled swap chain. CopySubresourceRegion cannot target an MSAA subrectangle.
+    bool RestoreInset(ID3D11DeviceContext* context, ID3D11Texture2D* back, ID3D11Texture2D* resolved,
+                      const int* rect) noexcept;
+
+    // Release the saved frame but keep the shaders when a seat's free look suspends the inset.
+    void DiscardInset() noexcept;
 
     // Whether a main view / a lens view is held (tests; the lens command's diagnostics).
     bool HoldsMain() const noexcept;

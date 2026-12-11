@@ -5,7 +5,7 @@
 //   - seeds each of its slots once from its ini (the store's marker slot says up to which byte; EDF6AutoTurret seeds its
 //     own the same way, while this plugin says the pages are offered: EDF6VehicleCrew_KeyConfigPagesV1),
 //   - reads its keys from them (OverlayStockKeys: into the published config, so every module's Cfg().xxxKey is the
-//     store's), the Q mark from the stock 「标记」 (Spot, action 0x1B),
+//     store's), the Q mark and the walkers' jump from their stock actions (0x1B and 0x3E),
 //   - and offers them as six more pages of the stock key config (pages 11..16, the top list's 「插件」 items): the
 //     stock rows, the stock 「按下新键」 dialog and the stock conflict check within a page (a key taken by another row of
 //     the page swaps), the stock 「恢复默认」 (the slots' defaults). keyconfig_menu.h has the sites and the stubs.
@@ -155,10 +155,12 @@ constexpr hudtext::Tx kSlotText[]={
     hudtext::Tx::kbSzMelee,hudtext::Tx::kbSzGuard,
     hudtext::Tx::kbFire3,hudtext::Tx::kbFire4,hudtext::Tx::kbFire5,hudtext::Tx::kbFire6,hudtext::Tx::kbAutoTurret,
     hudtext::Tx::kbCruiseUp,hudtext::Tx::kbCruiseDown,hudtext::Tx::kbHeliHover,
-    hudtext::Tx::kbVehiclerLogistics,hudtext::Tx::kbMechJump,
+    hudtext::Tx::kbVehiclerLogistics,
+    hudtext::Tx::kbCamera,hudtext::Tx::kbCameraFollow,hudtext::Tx::kbCameraOff,hudtext::Tx::kbCameraPip,
+    hudtext::Tx::kbCameraPhoto,hudtext::Tx::kbCameraRecord,
 };
 static_assert(sizeof(kSlotText)/sizeof(kSlotText[0])==static_cast<std::size_t>(kb::kSlotCount),"a label for every slot");
-constexpr hudtext::Tx kPageText[kb::kPages]={hudtext::Tx::kbPageFoot,hudtext::Tx::kbPageVehicle,hudtext::Tx::kbPageAir,
+constexpr hudtext::Tx kPageText[kb::kPages]={hudtext::Tx::kbPageGeneral,hudtext::Tx::kbPageCamera,hudtext::Tx::kbPageAir,
                                               hudtext::Tx::kbPageGround,hudtext::Tx::kbPageDreadnought,hudtext::Tx::kbPageSazabi};
 
 // The config's key of each of this plugin's slots (by the slot's ini name).
@@ -193,27 +195,29 @@ constexpr KeyField kFields[]={
     {L"VehicleCruiseUpKey",&Config::vehicleCruiseUpKey},{L"VehicleCruiseDownKey",&Config::vehicleCruiseDownKey},
     {L"HeliHoverKey",&Config::heliHoverKey},
     {L"VehiclerLogisticsKey",&Config::vehiclerLogisticsKey},
-    {L"MechJumpKey",&Config::mechJumpKey},
+    {L"CameraKey",&Config::cameraKey},{L"CameraFollowKey",&Config::cameraFollowKey},
+    {L"CameraOffKey",&Config::cameraOffKey},{L"CameraPipKey",&Config::cameraPipKey},
+    {L"CameraPhotoKey",&Config::cameraPhotoKey},{L"CameraRecordKey",&Config::cameraRecordKey},
 };
 constexpr int kFieldCount=static_cast<int>(sizeof(kFields)/sizeof(kFields[0]));
 constexpr bool SameName(const wchar_t* a,const wchar_t* b) noexcept {
     while(*a && *a==*b){++a;++b;}
     return *a==*b;
 }
-constexpr const KeyField* FieldOf(const wchar_t* ini) noexcept {
-    for(const KeyField& f:kFields)if(SameName(f.ini,ini))return &f;
-    return nullptr;
-}
-constexpr bool EveryCrewSlotHasAField() noexcept {
-    int crew=0;
-    for(const kb::Slot& s:kb::kSlots) {
-        if(s.owner!=kb::Owner::crew)continue;
-        ++crew;
-        if(!FieldOf(s.ini))return false;
+// Resolve field names once, at compile time. KeyConfigTick runs every frame.
+struct SlotFields {
+    const KeyField* fields[kb::kSlotCount]{};
+    int count=0;
+    constexpr SlotFields() noexcept {
+        for(const kb::Slot& s:kb::kSlots) {
+            if(s.owner!=kb::Owner::crew)continue;
+            if(count>=kFieldCount || !SameName(kFields[count].ini,s.ini)){count=-1;return;}
+            fields[kb::IndexOf(&s)]=&kFields[count++];
+        }
     }
-    return crew==kFieldCount;
-}
-static_assert(EveryCrewSlotHasAField(),"each of this plugin's slots is one config key, each listed key one slot");
+};
+constexpr SlotFields slotFields{};
+static_assert(slotFields.count==kFieldCount,"the crew bindings follow their permanent save IDs");
 
 int Get(const Config& c,const KeyField& f) noexcept { return c.*f.key; }
 void Set(Config& c,const KeyField& f,int vk) noexcept {
@@ -244,7 +248,7 @@ void EnsureSeeded(unsigned char* store) noexcept {
     const int from=kb::SeededEnd(store,kb::Owner::crew),steps=kb::SeededSteps(store,kb::Owner::crew);
     int unmapped=0,moved=0;
     const int written=kb::Seed(store,kb::Owner::crew,[&](const kb::Slot& s) noexcept {
-        const KeyField* f=FieldOf(s.ini);
+        const KeyField* f=slotFields.fields[kb::IndexOf(&s)];
         const int vk=f ? iniKeys[f-kFields].load() : s.defaultVk;
         if(vk && kb::CodeOfVk(vk)==kb::kNoAssign) {
             Log("KEYCONFIG %ls=0x%X has no key code in the game: the slot left unassigned (set it in the key config)",s.ini,vk);
@@ -391,17 +395,19 @@ bool OverlayStockKeys(Config& c,bool fromIni) noexcept {
         if(!kb::Seeded(store,kb::Owner::crew))return false;
         for(const kb::Slot& s:kb::kSlots) {
             if(s.owner!=kb::Owner::crew)continue;
-            if(const KeyField* f=FieldOf(s.ini))Set(c,*f,kb::SlotVk(store,s.action));
+            if(const KeyField* f=slotFields.fields[kb::IndexOf(&s)])Set(c,*f,kb::SlotVk(store,s.action));
         }
         // The Q mark is the stock 「标记」's key (NpcMarkKey 0: the custom Q off, as ever)
         c.npcMarkKey=markWanted.load() ? kb::SlotVk(store,kb::kSpotAction) : 0;
+        // Follow the same action the player sees in the stock mech page. Never seed or reset it from a plugin page.
+        c.mechJumpKey=kb::SlotVk(store,kb::kMechJumpAction);
         return true;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
 }
 
 bool StockKeysDiffer(const Config& a,const Config& b) noexcept {
     for(const KeyField& f:kFields)if(Get(a,f)!=Get(b,f))return true;
-    return a.npcMarkKey!=b.npcMarkKey;
+    return a.npcMarkKey!=b.npcMarkKey || a.mechJumpKey!=b.mechJumpKey;
 }
 
 void KeyConfigTick() noexcept {
@@ -415,9 +421,10 @@ void KeyConfigTick() noexcept {
         const Config& now=Cfg();
         for(const kb::Slot& s:kb::kSlots) {
             if(s.owner!=kb::Owner::crew)continue;
-            const KeyField* f=FieldOf(s.ini);
+            const KeyField* f=slotFields.fields[kb::IndexOf(&s)];
             changed=changed || (f && Get(now,*f)!=kb::SlotVk(store,s.action));
         }
+        changed=changed || now.mechJumpKey!=kb::SlotVk(store,kb::kMechJumpAction);
         changed=changed || now.npcMarkKey!=(markWanted.load() ? kb::SlotVk(store,kb::kSpotAction) : 0);
     } __except(EXCEPTION_EXECUTE_HANDLER){return;}
     if(changed)RepublishStockKeys();

@@ -8,7 +8,9 @@ from __future__ import annotations
 from pathlib import Path
 import struct
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 import awe
@@ -31,6 +33,46 @@ def native_key(cue: str) -> str:
 
 
 class CaptionContract(unittest.TestCase):
+    def test_stock_install_gets_pack_dialogue_and_keeps_local_text(self):
+        row = dsgo.Node(['speaker', 'stock'], {0: 'name', 1: 'caption'})
+        rows = dsgo.Node([row], {0: 'stock'})
+        stock = dsgo.write(dsgo.Document(dsgo.Node([rows], {0: 'table'}), []))
+        line = 'E001_02'
+        packed = {name: f'\ufeff{line}=dialogue\r\n'.encode() for name in sounds.CAPTIONS.values()}
+        messages = []
+
+        def offline():
+            raise OSError('offline')
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sounds, 'GROUPS', {'table': sounds.GROUPS['table']}), \
+                patch.object(sounds.edf41src, 'beside_installer', return_value=tmp), \
+                patch.object(sounds.rootcpk, 'Game') as game, patch.object(sounds, 'cue_keys', return_value=[line]):
+            game.return_value.read.return_value = stock
+            source = str(Path(tmp) / 'original')
+            for _awb, awe_name in sounds.VOICES.values():
+                path = Path(sounds.sound_path(source, awe_name))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            (Path(tmp) / 'Root.cpk').touch()
+            (Path(tmp) / 'Mods').mkdir()
+            local = Path(sounds.plugin_path(source, sounds.CAPTIONS['SC']))
+            local.parent.mkdir(parents=True)
+            local.write_text(f'{line}=local', encoding='utf-8')
+
+            def caption(language):
+                path = Path(tmp) / 'Mods' / sounds.table_rel(language)
+                table = dsgo.parse(path.read_bytes()).root.items[0]
+                return next(table.items[i].items[1] for i, k in table.names.items() if k == line)
+
+            self.assertTrue(sounds.install(tmp, source, messages.append)[0])
+            self.assertEqual(caption('EN'), line)
+            self.assertTrue(sounds.install(tmp, source, messages.append, subtitles=lambda: packed)[0])
+            self.assertEqual(caption('EN'), 'dialogue')
+            self.assertEqual(caption('SC'), 'local')
+            self.assertEqual(sounds.install(tmp, source, messages.append, subtitles=offline), ([], []))
+            self.assertEqual(caption('EN'), 'dialogue')
+            self.assertFalse(Path(sounds.plugin_path(source, sounds.CAPTIONS['EN'])).exists())
+
     def test_suffix_is_terminal_and_removed_once(self):
         cases = {
             'A001AA': 'A001AA', 'A001AA_E': 'A001AA', 'A001AA_S': 'A001AA',

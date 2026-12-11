@@ -449,6 +449,31 @@ int main() {
     Put<const wchar_t*>(bones+kBoneStride,0,L"vc_i_1_0_d_0_0_1");
     const auto id=fpview::Identity();std::memcpy(pose,id.m,64);std::memcpy(pose+16,id.m,64);
     const float originals[32]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1,1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    {
+        M4 controllerBox=fpview::Identity();
+        controllerBox.m[0]=0.05f;controllerBox.m[5]=0.16f;controllerBox.m[10]=0.05f;
+        check(Handheld(controllerBox),"a short upright controller does not invite a support hand");
+        controllerBox.m[10]=0.42f;
+        check(!Handheld(controllerBox),"a long prop keeps its two-handed animation");
+        // A torso already moved in the recorded draw. Its panel must stay 0.5 m from
+        // the rendered eye and turn with it, with no write surviving the pass.
+        Put<const wchar_t*>(bones,0,L"vc_eye_0");
+        Put<const wchar_t*>(bones+kBoneStride,0,L"vc_pan_0");
+        pose[12]=pose[28]=3.0f;pose[30]=0.5f;
+        DrawSnap placedSeat{};placedSeat.seatInViewOk=true;placedSeat.seatInView=id;
+        const float camAt[3]={7,8,9};
+        const auto targetCamera=fpview::HeadingFrame(0.45f,0.1f,camAt);
+        SnapScope heldSeat(&placedSeat);
+        InstrumentPose(inst,backup,nullptr,&targetCamera);
+        for(int coord=0;coord<3;++coord)
+            check(std::fabs(pose[28+coord]-camAt[coord]-targetCamera.m[8+coord]*0.5f)<1e-5f,
+                  "animated cockpit anchor and bezel match the actual view");
+        Unpose(inst,backup);
+        check(pose[12]==3.0f && pose[28]==3.0f && pose[30]==0.5f,"cockpit rebasing is draw-only");
+        std::memcpy(pose,originals,sizeof(pose));
+        Put<const wchar_t*>(bones,0,L"vc_i_0_0_d_0_0_1");
+        Put<const wchar_t*>(bones+kBoneStride,0,L"vc_i_1_0_d_0_0_1");
+    }
     // The draw (render thread) poses from the camera step's published copy, never from State (§17.5).
     const auto drawInstruments=[&]{Publish();DrawSnap s{};TakeSnapshot(&s);SnapScope taken(&s);InstrumentPose(inst,backup);};
     Current().ride.seat=0;Current().instrumentsReady=true;Current().instruments.value[0]=5;

@@ -8,7 +8,7 @@
 //  - Rounds: the bullets' candidate collector's addBody (jet_hooks.cpp AddBodyHook, stock 0x232AA0) takes a body
 //    with BarrierInfo (key 2) as a shield: the round stops on its face. ShieldLetsThrough leaves a layer's body out
 //    of the candidates when the round is slower than kPassSpeed (core = collector+0x88, velocity core+0xB90 in m/s,
-//    every BulletBase: H): the round goes through as if no shield were there. The stock team test stays as it is.
+//    every BulletBase: H). In the EDF4.1 packs every speed keeps the native shield and team test (#124).
 //  - Vehicles: the stock shield has no contact with any vehicle (the heli's CheckBarrierCollision 0x64FB20 asks a
 //    flag no code sets: M). Every vehicle faster than kBlockSpeed is kept from crossing a hostile layer's face as
 //    from a building's wall (the user, 2026-10-05: "it threw me back; it should be a hit like a building's"): the
@@ -20,6 +20,8 @@
 // Centre and the half of its x extent. The shields are gathered once a frame from the lock-on registry (the EDF side's enemies).
 #include "edf_layout.h"
 #include "config.h"
+#include "campaign.h"
+#include "unlock_ported.h"
 #include "plugin_log.h"
 #include "scene.h"
 #include "plugin_body.h"
@@ -124,6 +126,17 @@ float Glance(const Sphere& s,const float* pos,float* vel) noexcept {
     return std::fabs(across);
 }
 
+// EDF4.1 M015's scripted DemoAirStrikeE50_10 drops at 1.5 m/frame initially, below the slow-pass
+// threshold. Its shield is meant to intercept the strike. Leave *all* layer candidates in those
+// campaigns to the original collector, including in co-op. No change to the bearer's body or vehicles.
+// Check only for a confirmed layer, at most once per game-thread period.
+stepobj::PerPeriod<bool> nativeBarriers;
+bool NativeBarrierRules() noexcept {
+    return stepobj::Once(nativeBarriers,[]() noexcept {
+        return ported::Edf41Pack(GameContentId(),Cfg().edf41Content);
+    });
+}
+
 struct PassLog { ULONGLONG at; unsigned passed,stopped; };
 PassLog passLog{};
 
@@ -185,7 +198,7 @@ bool ShieldLetsThrough(void* collector,std::uint32_t body) noexcept {
         const unsigned char* b=LayerBody(target,i);
         layer=layer || (b && At<std::uint32_t>(b,kBodyId)==body);
     }
-    if(!layer)return false;   // the bearer's own body: hit as ever
+    if(!layer || NativeBarrierRules())return false;
     const auto core=At<const unsigned char*>(collector,kCollectorCore);
     if(!core)return false;
     const float* v=reinterpret_cast<const float*>(core+kBulletVelocity);
@@ -242,7 +255,7 @@ bool InstallShields() noexcept {
     __try {
         ok=Matches(kBodyShape,kBodyShapeSig,sizeof(kBodyShapeSig)) && Matches(kBodyObject,kBodyObjectSig,sizeof(kBodyObjectSig));
     } __except(EXCEPTION_EXECUTE_HANDLER){ok=false;}
-    Log("HOOK shields=%d (slow rounds and vehicles through the Shield Bearer's shield)",ok);
+    Log("HOOK shields=%d (native projectile barriers in EDF4.1, slow rounds pass elsewhere)",ok);
     return ok;
 }
 

@@ -3,6 +3,7 @@
 // Dreadnought, the Balam's marks, the turret's aim, and the stock vehicles' HUD and ammo (vhud.cpp gathers it).
 #include "hud_internal.h"
 #include "config.h"
+#include "disc.h"
 #include "plugin_log.h"
 
 namespace crew {
@@ -237,36 +238,79 @@ void LauncherMarks(void* drawer,void* ctx,Text* text,const float* vp,float width
     fuse.x=fuseX-fuse.w*0.5f;fuse.y=fuseY;
 }
 
-// The artillery's high camera toggle (highcam.cpp, the user 2026-10-05): a line low on the screen naming its key,
-// green while the high view is on.
-void HighCamHint(Text* text,float width,float height,float s,bool on,bool keys,Line* lines,int* at) noexcept {
-    if(!LineSink{lines,at}.Room(1,__func__))return;
-    wchar_t key[32]=L"R3";
-    if(keys)KeyName(Cfg().highCamKey,key,32);
-    else if(Cfg().highCamButton!=0x80)std::swprintf(key,32,Tr(Tx::padButton),Cfg().highCamButton);
-    if((keys && Cfg().highCamKey<=0) || (!keys && Cfg().highCamButton<=0))return;
-    Line& l=lines[(*at)++];
-    Format(l,Tr(on ? Tx::highCamOn : Tx::highCamOff),key);
-    l.scale=kLineScale*0.85f;l.rgba=on ? kGreen : kWhite;l.w=l.h=0.0f;
-    if(text)MeasureAll(*text,&l,1);
-    l.x=(width-l.w)*0.5f;l.y=height*0.86f+2.0f*s;
-}
-
-void CamcorderLine(Text* text,float width,float height,float s,const CamcorderReadout& c,Line* lines,int* at) noexcept {
-    if(!LineSink{lines,at}.Room(1,__func__))return;
-    Line& l=lines[(*at)++];
-    Format(l,L"%ls",Tr(c.mode==camcorder::Mode::free ? Tx::camFree : c.mode==camcorder::Mode::fixed ? Tx::camFixed :
-                       c.mode==camcorder::Mode::follow ? Tx::camFollow : Tx::camIdle));
-    if(c.recording) {
-        const int sec=static_cast<int>(c.seconds);
-        Append(l,Tr(Tx::camRec),sec/60,sec%60);
+// A shared camera strip above the heading tape, clear of the seat and loadout rows. Label scales
+// are design sizes (MeasureAll applies Text::s), the gaps and panel edges are in screen pixels.
+void CameraStrip(void* drawer,void* ctx,Text* text,float width,float height,float s,const Snapshot& snap,Line* lines,int* at) noexcept {
+    const auto accessory=disc::Equipped();
+    if(!text || (!snap.lookHint && !snap.highCam && !snap.camcorder && accessory==disc::Item::None))return;
+    const bool high=snap.highCam && !snap.cockpit && (snap.highCamKeys ? Cfg().highCamKey : Cfg().highCamButton)>0;
+    const int n=(snap.lookHint ? 1 : 0)+(high ? 1 : 0)+(snap.camcorder ? 1 : 0)+(accessory!=disc::Item::None ? 1 : 0);
+    if(!n || !LineSink{lines,at}.Room(n,__func__))return;
+    Line* const row=lines+*at;
+    if(snap.lookHint) {
+        wchar_t key[32];
+        if(snap.lookKeys)KeyName(Cfg().freeLookKey,key,32);else SeatButtonName(Cfg().freeLookButton,key,32);
+        Line& l=lines[(*at)++];
+        Format(l,L"[%ls] %ls",key,Tr(Tx::kbFreeLook));
+        l.rgba=kTitle;
     }
-    if(c.saved==1)Append(l,L"%ls",Tr(Tx::camPhotoSaved));
-    else if(c.saved==2)Append(l,L"%ls",Tr(Tx::camVideoSaved));
-    else if(c.saved<0)Append(l,L"%ls",Tr(Tx::camSaveFailed));
-    l.scale=kLineScale*0.85f;l.rgba=c.recording ? kRed : c.saved<0 ? kAmber : kWhite;l.w=l.h=0.0f;
-    if(text)MeasureAll(*text,&l,1);
-    l.x=(width-l.w)*0.5f;l.y=height*0.04f+2.0f*s;
+    if(high) {
+        wchar_t key[32];
+        if(snap.highCamKeys)KeyName(Cfg().highCamKey,key,32);else SeatButtonName(Cfg().highCamButton,key,32);
+        Line& l=lines[(*at)++];
+        Format(l,Tr(snap.highCamOn ? Tx::highCamOn : Tx::highCamOff),key);
+        l.rgba=snap.highCamOn ? kGreen : kTitle;
+    }
+    if(snap.camcorder) {
+        const auto& c=snap.cam;
+        Line& l=lines[(*at)++];
+        Format(l,L"%ls",Tr(c.mode==camcorder::Mode::free ? Tx::camFree : c.mode==camcorder::Mode::fixed ? Tx::camFixed :
+                           c.mode==camcorder::Mode::follow ? Tx::camFollow : Tx::camIdle));
+        if(c.recording) {
+            const int sec=static_cast<int>(c.seconds);
+            Append(l,Tr(Tx::camRec),sec/60,sec%60);
+        }
+        if(c.saved==1)Append(l,L"%ls",Tr(Tx::camPhotoSaved));
+        else if(c.saved==2)Append(l,L"%ls",Tr(Tx::camVideoSaved));
+        else if(c.saved<0)Append(l,L"%ls",Tr(Tx::camSaveFailed));
+        l.rgba=c.saved<0 ? kAmber : c.recording ? kRed : c.pip ? kCyan : kTitle;
+    }
+    if(accessory!=disc::Item::None) {
+        Line& l=lines[(*at)++];
+        if(accessory==disc::Item::CD) {
+            const bool live=disc::Broadcasting();
+            Format(l,L"%ls",Tr(live ? Tx::discLive : Tx::discIdle));
+            l.rgba=live ? kAmber : kTeal;
+        } else {
+            Format(l,L"\x25C6  E D F  \x25C6");
+            l.rgba=kAmber;
+        }
+    }
+    const float fit=hudscale::FitMap(s,width,height);
+    for(int i=0;i<n;++i)row[i].scale=kLineScale*0.85f*fit/s;
+    MeasureAll(*text,row,n);
+    const float pad=12.0f*fit,edge=std::fmax(1.0f,2.0f*fit);
+    float room=width*0.48f-2.0f*pad*n;
+    // Share unused space with longer translations before fitting.
+    float total=0.0f;
+    for(int i=0;i<n;++i)total+=row[i].w;
+    const float fraction=total>room ? room/total : 1.0f;
+    float w=0.0f,h=0.0f;
+    for(int i=0;i<n;++i) {
+        FitLine(text,row[i],0.0f,row[i].w*fraction);
+        w+=row[i].w+2.0f*pad;
+        h=std::fmax(h,row[i].h);
+    }
+    if(h<=0.0f)return;
+    const float y=height*0.04f,half=h*0.5f+6.0f*fit;
+    float x=(width-w)*0.5f;
+    Rect(drawer,ctx,x,y-half,x+w,y+half,kPanel);
+    Rect(drawer,ctx,x,y-half,x+w,y-half+edge,kCyan);
+    for(int i=0;i<n;++i) {
+        if(i)Rect(drawer,ctx,x,y-h*0.5f,x+edge,y+h*0.5f,kTeal);
+        row[i].x=x+pad;row[i].y=y-row[i].h*0.5f;
+        x+=row[i].w+2.0f*pad;
+    }
 }
 
 // The seats of the vehicle the player sits in (seatswitch.cpp, the user 2026-10-06 / 2026-10-07): a line low on the

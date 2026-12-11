@@ -17,6 +17,9 @@ inline LONGLONG Now() noexcept {
 
 inline thread_local bool gameThread=false,insideWalk=false;
 inline Cost keyConfig{},gameWalks{},workerWalks{};
+// Only the frame anchor's thread records these. The two scopes are disjoint:
+// damage observers surround the native handler, numbers run inside it.
+inline Cost damageObservers{},damageNumbers{};
 inline SRWLOCK workerLock=SRWLOCK_INIT;
 
 inline Cost TakeWorkerWalks() noexcept {

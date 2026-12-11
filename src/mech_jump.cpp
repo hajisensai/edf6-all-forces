@@ -6,13 +6,14 @@
 // controller's slot 2 (0x6472C0), only while the controller is enabled (+0x1540) and seat 0 has a living rider. That
 // mask is patched to nothing (and slot 2 keeps bit 0 instead of clearing it), and the history's shift (slot 1, 0x63C4C0,
 // which runs every frame with or without a rider) is chained: after the stock shift, bit 0 is this frame's press
-// (mech_jump_logic.h Source): the local player's MechJumpKey / MechJumpButton, the NPC driver's NpcStep, or a press the
+// (mech_jump_logic.h Source): the local player's combat jump action / MechJumpButton, the NPC driver's NpcStep, or a press the
 // running machine sent. The idle / walk states see its rising edge as the stock's (0x639E6A, 0x63A50C, 0x63A845).
 #include "mech_jump.h"
 #include "mech_jump_logic.h"
 #include "edf/input_source.h"
 #include "edf/patch.h"
 #include "objref.h"
+#include "ride_native.h"    // kSeatKeyRow
 #include "edf_layout.h"
 #include "config.h"
 #include "plugin_log.h"
@@ -132,8 +133,11 @@ bool PressNow(unsigned char* v,ULONGLONG ms) noexcept {
     bool press=false;
     switch(m->source) {
     case Source::player:
-        press=At<unsigned char>(seat,edf::kSeatPad)==0 ? KeyHeld(c.mechJumpKey)
-                                                  : (At<std::uint16_t>(seat,edf::kSeatButtons)&static_cast<std::uint16_t>(c.mechJumpButton))!=0;
+        // 0x641842 shifts the controller history, leaving the seat input intact for
+        // 0x641871. Read it here, before the later seat-switch phase can transfer it.
+        press=!MapHoldsKeys() && PlayerPress(At<unsigned char>(seat,edf::kSeatPad)!=0,
+            At<std::int32_t>(seat,ride_native::kSeatKeyRow),At<std::uint16_t>(seat,edf::kSeatButtons),
+            static_cast<std::uint16_t>(c.mechJumpButton),[&c]() noexcept {return KeyHeld(c.mechJumpKey);});
         m->reason=0;
         break;
     case Source::npc:
@@ -230,7 +234,7 @@ bool InstallMechJump() noexcept {
             Log("HOOK mechjump: the stock press could not be patched out (A|B|L3 still jump too)");
         }
         netReady=hooked && object_net::Install() && object_net::Register(kMagic,&Received);
-        Log("HOOK mechjump=%d online=%d (the walkers' jump on MechJumpKey / MechJumpButton, NPC drivers too; tag 15 'MCJP')",
+        Log("HOOK mechjump=%d online=%d (the walkers' jump on combat action / MechJumpButton, NPC drivers too; tag 15 'MCJP')",
             hooked,netReady);
         return hooked;
     } __except(EXCEPTION_EXECUTE_HANDLER){return false;}

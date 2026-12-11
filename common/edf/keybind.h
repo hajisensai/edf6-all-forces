@@ -95,6 +95,8 @@ constexpr bool ValidCode(std::int32_t code) noexcept { return code>=kNoAssign &&
 constexpr bool BindableCode(std::int32_t code) noexcept { return ValidCode(code) && VkOfCode(code)!=0; }
 
 // --- The stock actions the plugins follow
+inline constexpr int kMechJumpAction=0x3E;   // vehicle -> combat, fifth row. Stock 0xD50D0 writes middle mouse to all four sets.
+inline constexpr int kRetiredJump=0x82;      // the old independent jump binding in COMMON.CFG
 inline constexpr int kSpotAction=0x1B;   // the common page's 「标记」 (OptionPlayer_KeyboardSpot): the plugin's Q mark and
                                          // EDF6AutoTurret's lock key are this key (NpcMarkKey / LockKey 0: off)
 
@@ -112,69 +114,65 @@ struct Slot {
                             // written back by the page's 「恢复默认」
 };
 inline constexpr Slot kSlots[]={
-    // page 11: on foot and anywhere
-    {0x4F,11,0,Owner::crew,L"NpcFormationCycleKey",0x55},
-    {0x50,11,1,Owner::crew,L"NpcPickupKey",0x59},
-    {0x51,11,2,Owner::crew,L"PlayerJetHailKey",0x48},
+    // Permanent save IDs, followed by the current menu page and display row.
+    {0x4F,11,4,Owner::crew,L"NpcFormationCycleKey",0x55},
+    {0x50,11,5,Owner::crew,L"NpcPickupKey",0x59},
+    {0x51,11,7,Owner::crew,L"PlayerJetHailKey",0x48},
     {0x52,11,3,Owner::crew,L"FirstPersonKey",0x56},
-    {0x53,11,4,Owner::crew,L"MapKey",0x4D},
-    {0x54,11,5,Owner::crew,L"DamageStatsKey",0x49},
-    {0x55,11,6,Owner::crew,L"RoomLoadoutKey",0x71},
-    {0x56,11,7,Owner::crew,L"PlayerJetChuteCutKey",0x58},
-    {0x57,11,8,Owner::turret,L"AutoAimKey",0x4A},
-    // page 12: every vehicle
+    {0x53,11,0,Owner::crew,L"MapKey",0x4D},
+    {0x54,11,1,Owner::crew,L"DamageStatsKey",0x49},
+    {0x55,11,2,Owner::crew,L"RoomLoadoutKey",0x71},
+    {0x56,11,8,Owner::crew,L"PlayerJetChuteCutKey",0x58},
+    {0x57,14,2,Owner::turret,L"AutoAimKey",0x4A},
     {0x58,12,0,Owner::crew,L"FreeLookKey",0x43},   // C since 2026-11-10 (kSteps; the middle button is the Grape's horn)
     {0x59,12,1,Owner::crew,L"HighCamKey",0x4C},    // L since 2026-11-10 (C went to free look)
-    {0x5A,12,2,Owner::crew,L"SightZoomKey",0x5A},
-    {0x5B,12,3,Owner::crew,L"SightRangeUpKey",0x21},
-    {0x5C,12,4,Owner::crew,L"SightRangeDownKey",0x22},
-    {0x5D,12,5,Owner::crew,L"VehicleThermalKey",0x4E},
-    {0x5E,12,6,Owner::crew,L"SeatNextKey",0x46},
-    {0x5F,12,7,Owner::crew,L"PlayerJetSwitchKey",0x52},
-    {0x60,12,8,Owner::crew,L"VehicleSecondarySwitchKey",0x54},
-    {0x61,12,9,Owner::crew,L"GunshipGunnerKey",0x56},
-    {0x62,12,10,Owner::crew,L"GunshipGatlingKey",0x02},
-    // page 13: the jets
+    {0x5A,12,3,Owner::crew,L"SightZoomKey",0x5A},
+    {0x5B,12,4,Owner::crew,L"SightRangeUpKey",0x21},
+    {0x5C,12,5,Owner::crew,L"SightRangeDownKey",0x22},
+    {0x5D,12,2,Owner::crew,L"VehicleThermalKey",0x4E},
+    {0x5E,11,9,Owner::crew,L"SeatNextKey",0x46},
+    {0x5F,11,10,Owner::crew,L"PlayerJetSwitchKey",0x52},
+    {0x60,11,11,Owner::crew,L"VehicleSecondarySwitchKey",0x54},
+    {0x61,13,6,Owner::crew,L"GunshipGunnerKey",0x56},
+    {0x62,13,7,Owner::crew,L"GunshipGatlingKey",0x02},
     {0x63,13,0,Owner::crew,L"PlayerJetBoostKey",0x10},
     {0x64,13,1,Owner::crew,L"PlayerJetBrakeKey",0x11},
-    {0x65,13,2,Owner::crew,L"PlayerJetTargetKey",0x51},
-    {0x66,13,3,Owner::crew,L"PlayerJetFlareKey",0x58},
-    {0x67,13,4,Owner::crew,L"PlayerJetGearKey",0x47},
-    // page 14: the drill tank, the Proteus (its stance on G, the jets' gear key: the 形态 family, plan §3.3 A; so not
-    // on the jets' page, where one key is one row)
-    {0x68,14,0,Owner::crew,L"DrillLaunchKey",0x52},
-    {0x69,14,1,Owner::crew,L"ProteusStanceKey",0x47},
-    {0x6A,14,2,Owner::crew,L"ProteusShieldKey",0x42},
-    {0x6B,14,3,Owner::crew,L"ProteusSalvoKey",0x02},
-    // page 15: the Dreadnought
+    {0x65,13,3,Owner::crew,L"PlayerJetTargetKey",0x51},
+    {0x66,13,4,Owner::crew,L"PlayerJetFlareKey",0x58},
+    {0x67,13,2,Owner::crew,L"PlayerJetGearKey",0x47},
+    {0x68,14,8,Owner::crew,L"DrillLaunchKey",0x52},
+    {0x69,14,9,Owner::crew,L"ProteusStanceKey",0x47},
+    {0x6A,14,10,Owner::crew,L"ProteusShieldKey",0x42},
+    {0x6B,14,11,Owner::crew,L"ProteusSalvoKey",0x02},
     {0x6C,15,0,Owner::crew,L"DreadnoughtBoostKey",0x10},
     {0x6D,15,1,Owner::crew,L"DreadnoughtDescendKey",0x11},
     {0x6E,15,2,Owner::crew,L"DreadnoughtStrafeLeftKey",0x51},
     {0x6F,15,3,Owner::crew,L"DreadnoughtStrafeRightKey",0x45},
-    {0x70,15,4,Owner::crew,L"DreadnoughtHangarKey",0x48},
-    {0x71,15,5,Owner::crew,L"DreadnoughtAheadKey",0x02},
-    // page 16: the Sazabi
-    {0x72,16,0,Owner::crew,L"SazabiLockKey",0x04},
-    {0x73,16,1,Owner::crew,L"SazabiDashKey",0x10},
-    {0x74,16,2,Owner::crew,L"SazabiDescendKey",0x11},
-    {0x75,16,3,Owner::crew,L"SazabiFunnelKey",0x52},
-    {0x76,16,4,Owner::crew,L"SazabiMegaCannonKey",0x58},
-    {0x77,16,5,Owner::crew,L"SazabiMeleeKey",0x56},
-    {0x78,16,6,Owner::crew,L"SazabiGuardKey",0x42},
-    // page 14 again: every ground vehicle's own fire keys and its auto turrets (src/payload.cpp OwnKey, AutoShot)
+    {0x70,15,5,Owner::crew,L"DreadnoughtHangarKey",0x48},
+    {0x71,15,4,Owner::crew,L"DreadnoughtAheadKey",0x02},
+    {0x72,16,2,Owner::crew,L"SazabiLockKey",0x04},
+    {0x73,16,0,Owner::crew,L"SazabiDashKey",0x10},
+    {0x74,16,1,Owner::crew,L"SazabiDescendKey",0x11},
+    {0x75,16,5,Owner::crew,L"SazabiFunnelKey",0x52},
+    {0x76,16,6,Owner::crew,L"SazabiMegaCannonKey",0x58},
+    {0x77,16,4,Owner::crew,L"SazabiMeleeKey",0x56},
+    {0x78,16,3,Owner::crew,L"SazabiGuardKey",0x42},
     {0x79,14,4,Owner::crew,L"VehicleFire3Key",0x58},
     {0x7A,14,5,Owner::crew,L"VehicleFire4Key",0x05},
     {0x7B,14,6,Owner::crew,L"VehicleFire5Key",0x06},
     {0x7C,14,7,Owner::crew,L"VehicleFire6Key",0x48},
-    {0x7D,14,8,Owner::crew,L"VehicleAutoTurretKey",0x59},
-    // ...and the stock ground vehicles' cruise gears, two keys of their own that W / S override (src/drivegear.cpp)
-    {0x7E,14,9,Owner::crew,L"VehicleCruiseUpKey",0x09},
-    {0x7F,14,10,Owner::crew,L"VehicleCruiseDownKey",0x70},
+    {0x7D,14,3,Owner::crew,L"VehicleAutoTurretKey",0x59},
+    {0x7E,14,0,Owner::crew,L"VehicleCruiseUpKey",0x09},
+    {0x7F,14,1,Owner::crew,L"VehicleCruiseDownKey",0x70},
     {0x80,13,5,Owner::crew,L"HeliHoverKey",0x48},
-    // page 11 again: the Vehicler's resupply (src/vehicler_logistics.cpp: tap the next vehicle, hold to call it)
-    {0x81,11,9,Owner::crew,L"VehiclerLogisticsKey",0x4F},
-    // page 12 again: the walking mechs' jump (src/mech_jump.cpp: read in a walker's seat 0; default middle mouse as stock)
-    {0x82,12,11,Owner::crew,L"MechJumpKey",0x04},
+    {0x81,11,6,Owner::crew,L"VehiclerLogisticsKey",0x4F},
+    // Never reuse 0x82: a saved plugin jump binding could otherwise become a camera shortcut.
+    {0x83,12,6,Owner::crew,L"CameraKey",0x2D},
+    {0x84,12,7,Owner::crew,L"CameraFollowKey",0x23},
+    {0x85,12,8,Owner::crew,L"CameraOffKey",0x2E},
+    {0x86,12,9,Owner::crew,L"CameraPipKey",0x24},
+    {0x87,12,10,Owner::crew,L"CameraPhotoKey",0x7A},
+    {0x88,12,11,Owner::crew,L"CameraRecordKey",0x13},
 };
 inline constexpr int kSlotCount=static_cast<int>(sizeof(kSlots)/sizeof(kSlots[0]));
 inline constexpr int kFirstAction=0x4F;
@@ -207,8 +205,8 @@ struct Step { const Move* moves; int count; };
 // stock row that sounds the Grape's horn (docs/keyconfig-re.md §8), onto C; the high view off C onto L.
 inline constexpr Move kMoves1110[]={{0x59,0x43,0x4C},{0x58,0x04,0x43}};
 inline constexpr Move kMoves1126[]={{0x80,0x24,0x48}};
-inline constexpr Move kMoves1206[]={{0x82,0x20,0x04}};
-inline constexpr Step kCrewSteps[]={{kMoves1110,2},{kMoves1126,1},{kMoves1206,1}};
+// Keep the third step's number in saved markers. Its old target (0x82) is no longer an input.
+inline constexpr Step kCrewSteps[]={{kMoves1110,2},{kMoves1126,1},{nullptr,0}};
 constexpr int StepsOf(Owner owner) noexcept {
     return owner==Owner::crew ? static_cast<int>(sizeof(kCrewSteps)/sizeof(kCrewSteps[0])) : 0;
 }
@@ -245,34 +243,38 @@ constexpr int OwnerEnd(Owner owner) noexcept {
     return end;
 }
 
-// The catalog's own rules (also tests/keybind_test.cpp's): bytes in order from kFirstAction (a slot added later takes
-// the next byte, whatever its page: COMMON.CFG keeps the bytes), each page's rows 0.. in the order of its slots, every
-// page used and a list the stock page code can hold, no slot on a marker.
+// Save IDs stay in their historical order. UI rows may move independently, but each page
+// must be dense, unambiguous and small enough for the stock action list.
 constexpr bool CatalogValid() noexcept {
     int rows[kPages]{};
-    for(int i=0;i<kSlotCount;++i) {
-        const Slot& s=kSlots[i];
-        if(s.action!=kFirstAction+i || !PluginPage(s.page))return false;
-        int& row=rows[s.page-kFirstPage];
-        if(s.row!=row || ++row>kMaxRows)return false;
-        if(s.action==kMarkerAction[0] || s.action==kMarkerAction[1])return false;
+    int next=kFirstAction;
+    for(const Slot& s:kSlots) {
+        if(next==kRetiredJump)++next;
+        if(s.action!=next++ || s.action>=kMarkerAction[1] || !PluginPage(s.page))return false;
+        if(s.row>=kMaxRows || SlotAt(s.page,s.row)!=&s)return false;
+        ++rows[s.page-kFirstPage];
     }
+    for(const Slot& s:kSlots)if(s.row>=rows[s.page-kFirstPage])return false;
     for(const int n:rows)if(!n)return false;
     return true;
 }
-static_assert(CatalogValid(),"the slots' bytes, pages and rows are in order and fit the stock page lists");
+static_assert(CatalogValid(),"stable save IDs and complete, unique menu rows");
 // Each step's moves: slots of the crew, from another key to the slot's default now, at most 8 to a step (ApplyStep).
 constexpr bool StepsValid() noexcept {
     for(const Step& st:kCrewSteps) {
-        if(st.count<1 || st.count>8)return false;
+        if(st.count<0 || st.count>8 || (st.count==0)!=(st.moves==nullptr))return false;
         for(int i=0;i<st.count;++i) {
             const Slot* s=SlotOf(st.moves[i].action);
             if(!s || s->owner!=Owner::crew || st.moves[i].fromVk==st.moves[i].toVk)return false;
         }
     }
-    // the last step's moves end on the defaults (an earlier step's may have been moved on by a later one)
-    const Step& last=kCrewSteps[sizeof(kCrewSteps)/sizeof(kCrewSteps[0])-1];
-    for(int i=0;i<last.count;++i)if(SlotOf(last.moves[i].action)->defaultVk!=last.moves[i].toVk)return false;
+    // Skip retired steps when checking that the last active moves reach the current defaults.
+    for(std::size_t n=sizeof(kCrewSteps)/sizeof(kCrewSteps[0]);n>0;--n) {
+        const Step& last=kCrewSteps[n-1];
+        if(!last.count)continue;
+        for(int i=0;i<last.count;++i)if(SlotOf(last.moves[i].action)->defaultVk!=last.moves[i].toVk)return false;
+        break;
+    }
     return true;
 }
 static_assert(StepsValid(),"the default steps move crew slots onto their defaults");

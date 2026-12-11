@@ -207,6 +207,23 @@ def _main() -> int:
         # The log line is the time of day only: a run that began before midnight of a log written after it.
         write_log(game, [f'{tod(now - 3 * 3600)} EDF6VehicleCrew 0.8.0 loading'], now)
         expect(abs(testhub.session_start(game) - int(now - 3 * 3600)) < 1, 'a loading line is dated no later than the log')
+        # The launcher unmounted Mods. The session started two generations ago.
+        isolated = os.path.join(root, 'unmounted')
+        plugins = os.path.join(isolated, 'Mods-AllForces', 'Plugins')
+        os.makedirs(plugins)
+        write_pe(os.path.join(isolated, 'Mods', 'Plugins', 'EDF6VehicleCrew.dll'), 0x6AC9C50B, 9416704)
+        for suffix, text in (('.2', f'{tod(run)} EDF6VehicleCrew 0.9.0 loading (build 914b5e47d6, test)'),
+                             ('.1', f'{tod(run)} CRASHDUMP installed: EDF6.exe.7511.plugin.dmp (test)'),
+                             ('', 'CRASH dump written to disk')):
+            path = os.path.join(plugins, 'EDF6VehicleCrew.log' + suffix)
+            with open(path, 'wb') as f:
+                f.write((text + '\r\n').encode())
+            os.utime(path, (now, now))
+        expect(abs(testhub.session_start(isolated) - run) < 1 and 7511 in testhub.logged_runs(isolated),
+               'unmounted launcher logs span two rotations')
+        expect('CRASH dump written' in testhub.plugin_crash_note(isolated), 'session crash survives both rotations')
+        expect('last logged VehicleCrew 914b5e47d6' in testhub.system_summary(isolated, '627e27b'),
+               'the reporting installer does not stand in for the last plugin loaded')
         # No loading line at all: no run to match, no dump sent.
         write_log(game, ['[00:00:01.000] something else'], now)
         expect(testhub.session_start(game) is None, 'a log without a loading line has no session')

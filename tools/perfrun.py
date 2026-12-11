@@ -417,26 +417,26 @@ def log_mark(log: str) -> tuple[int, int]:
 
 
 def run_log(log: str, mark: tuple[int, int]) -> bytes | None:
-    """What one launch wrote to the plugin log, `mark` its log_mark from before. Past 32 MB the plugin renames the log to
-    .log.1 and opens a new one (src/plugin.cpp): a rename keeps the file id, so the part before the rename is read from
-    .log.1 (from `mark`'s size when it is the same file, whole when the log turned over more than once and the start is
-    gone) ahead of the new log."""
+    """Read from the marked file id through up to two rotations, oldest first."""
     if not os.path.exists(log):
         return None
     ino, size = mark
-    with open(log, 'rb') as f:
-        if ino and os.stat(log).st_ino == ino:
-            f.seek(size)
-            return f.read()
-        now = f.read()
-    old = log + '.1'
-    if not ino or not os.path.exists(old):
-        return now
-    with open(old, 'rb') as f:
-        if os.stat(old).st_ino == ino:
-            f.seek(size)
-            return f.read() + now
-        return b'(perfrun: the log turned over more than once; its start is lost)\r\n' + f.read() + now
+    parts: list[bytes] = []
+    for suffix in ('', '.1', '.2'):
+        try:
+            with open(log + suffix, 'rb') as f:
+                hit = ino and os.fstat(f.fileno()).st_ino == ino
+                if hit:
+                    f.seek(size)
+                parts.append(f.read())
+                if hit or (not ino and not parts[-1].startswith(b'(log continued:')):
+                    break
+        except FileNotFoundError:
+            if not ino:
+                break
+    else:
+        parts.append(b'(perfrun: the log turned over more than once; its start is lost)\r\n')
+    return b''.join(reversed(parts))
 
 
 WAVE_OBJECTS = re.compile(rb'(?m)^\[[^\]\r\n]+\] PERF OBJECTS enemies (-?\d+), player team ')

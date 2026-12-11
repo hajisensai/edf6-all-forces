@@ -432,6 +432,8 @@ def build_model(game, folder: str, textures: bool = True, name: str = 'arsenal_b
     want = [v * k_ for v in entry['size']] if blender else spec.size
     _req(all(abs(size[k] - want[k]) < SIZE_SLACK * max(1.0, want[k] / 10.0) for k in range(3)),
          f'{name}: {[round(float(x), 2) for x in size]} m, expected {want}')
+    import cockpits
+    md = cockpits.airframe_eyes(md, spec.hull)
     info = {'triangles': tris, 'meshes': len(meshes), 'materials': len(md.materials), 'bones': len(md.bones),
             'size': [round(float(x), 2) for x in size], 'shift': list(shift)}
     return md, tex, info

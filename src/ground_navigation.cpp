@@ -1,5 +1,6 @@
 #include "scene.h"
 #include "ground_navigation.h"
+#include "nav_changes.h"
 #include "heli.h"
 namespace crew {
 namespace {
@@ -21,10 +22,31 @@ bool Deferred(const void* state) noexcept {
     }
     return waiting && start!=state;
 }
+// Check before both the 100 ms shortcut and the 500 ms budget-deferred coast.
+// A changed search is restarted through Begin under the usual shared ray budget.
+// Never clear another actor's search or spend a ray in the deferred path.
+template<class State>
+bool RefreshGround(State& state) noexcept {
+    auto& areas=state.areas;
+    const auto latest=navchanges::Latest();
+    if(latest==areas.seen)return false;
+    const auto previous=areas.seen;
+    areas.seen=latest;
+    for(int i=0;i<areas.used;++i) {
+        const auto& b=areas.boxes[i];
+        if(navchanges::Version(b.x0,b.z0,b.x1,b.z1)<=previous)continue;
+        state.initialized=state.checked=state.searchingAhead=false;
+        state.length=state.cursor=0;
+        areas.Clear();
+        return true;
+    }
+    return false;
+}
 template<class State>
 npc::navigation::Result Navigate(State& state,const float* from,const float* to,float stop,
     std::uint64_t ms,float* waypoint,npc::navigation::Profile profile,Hull hull) noexcept {
     using namespace npc::navigation;
+    RefreshGround(state);
     if(Deferred(&state)) {
         waypoint[0]=from[0];waypoint[1]=from[1];waypoint[2]=from[2];return Result::pending;
     }
@@ -73,12 +95,17 @@ npc::navigation::Result Navigate(State& state,const float* from,const float* to,
                 return hull.clear(hull.object,a1,b1);
             });
         };
+        state.areas.Include(a,b,profile.radius);
         const bool walkable=WalkEdge(a,b,out,profile,ground,clear,body);
         queries+=(std::min)(cast,worst);
         return walkable ? Edge::open : waterUnknown ? Edge::pending : Edge::blocked;
     };
     Point next{};
     const Result result=npc::navigation::Navigate(state,{from[0],from[1],from[2]},{to[0],to[1],to[2]},stop,ms,next,edge,profile);
+    // A physics commit during a sweep must not publish a waypoint from mixed floors.
+    if(result!=Result::pending && RefreshGround(state)) {
+        waypoint[0]=from[0];waypoint[1]=from[1];waypoint[2]=from[2];return Result::pending;
+    }
     waypoint[0]=next.x;waypoint[1]=next.y;waypoint[2]=next.z;return result;
 }
 }  // namespace
@@ -89,6 +116,7 @@ npc::navigation::Result GroundNavigate(npc::navigation::State& state,const float
 }
 npc::navigation::Result GroundCoast(npc::navigation::State& state,const float* from,const float* to,float stop,
     std::uint64_t ms,float* waypoint,Hull hull) noexcept {
+    RefreshGround(state);
     npc::navigation::Point next{};
     const auto result=npc::navigation::Coast(state,{from[0],from[1],from[2]},{to[0],to[1],to[2]},stop,
         hull.clear ? hull.object : nullptr,ms,next);

@@ -59,6 +59,7 @@ enum class StateStream : std::uint32_t {
     jetLever=5,        // a registered jet's engine lever (object: its slot on the machine that runs it, jet_lever_net.cpp)
     auraVehicles=6,    // the aura trucks' standing auras, the host's (object 0, aura.cpp)
     runeBlade=7,       // a Rune Blade's ether gauge, its own machine's (object: its player slot, runeblade.cpp)
+    disc=9,            // AFCD: offer, accept and four interleaved audio packet keys
     blackholeKeep=8,   // the black hole call: a playing show's keep (object: its show slot, < blackhole::kMaxShows)
 };
 constexpr std::uint32_t kStateObjects=1024,kStateStreams=64;

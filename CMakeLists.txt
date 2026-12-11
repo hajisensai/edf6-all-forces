@@ -53,7 +53,8 @@ target_sources(EDF6VehicleCrew PRIVATE src/gravitygun.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/gravity_net.cpp src/gravity_net_protocol.cpp)
 # The plugin's online message channels (src/plugin_net.cpp: the registry every plugin-to-plugin message goes through, the
 # host's roster of the peers' features; the pure part src/plugin_net_logic.h and src/wire.h, tests/plugin_net_test.cpp).
-target_sources(EDF6VehicleCrew PRIVATE src/plugin_net.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/plugin_net.cpp src/disc.cpp src/disc_capture.cpp src/disc_output.cpp)
+target_link_libraries(EDF6VehicleCrew PRIVATE mmdevapi)
 # The float guns (src/floatgun.cpp: EDF5's last mission's dropped colonist guns and vehicle guns that float round the player).
 target_sources(EDF6VehicleCrew PRIVATE src/floatgun.cpp)
 # The gun stabilizer (its own line, as the Nix's).

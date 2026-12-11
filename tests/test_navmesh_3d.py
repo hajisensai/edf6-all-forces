@@ -74,6 +74,60 @@ def _reachable(adj: dict[tuple[int, int], list[tuple[int, int]]], start: tuple[i
     return False
 
 
+class NavigationInstallTest(unittest.TestCase):
+    def test_final_geometry_and_ownership(self) -> None:
+        import ledger
+        import mapcache
+        import rebuild_navigation as nav
+        from pathlib import Path
+        from unittest.mock import Mock
+
+        maps = Mock()
+        maps.names.return_value = ['STOCK', 'PORT', 'EDF41']
+        maps.key.side_effect = lambda name: name + str(version[name])
+        maps.read.side_effect = lambda name: (name.encode(), str(version[name]).encode())
+        version = {'STOCK': 1, 'PORT': 1, 'EDF41': 1}
+
+        def bake(mac, mad, *_):
+            return {ext: mac + mad + ext.encode() for ext in nav.FILES}
+
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {mapcache.ENV: root + '/cache'}), \
+                patch.object(nav.nav_geometry, 'Maps', return_value=maps), \
+                patch.object(nav.make_map_underlay, 'workers', return_value=1), \
+                patch.object(nav.edf41_maps, 'navigation', side_effect=bake) as cooked:
+            port = 'MAP/PORT.NAVMESH.HKT'
+            led = ledger.Ledger(root)
+            led.put('edf5dlc', port, b'donor')
+            led.put('edf41maps', 'MAP/EDF41.MAC', b'geometry')
+            nav.install(root)
+            self.assertEqual(nav.check(root), [])
+            self.assertEqual(cooked.call_count, 3)
+            self.assertEqual(ledger.Ledger(root).owners(port), ['edf5dlc'])
+            self.assertTrue(nav.finalized(ledger.Ledger(root), port))
+            self.assertEqual(ledger.Ledger(root).owners('MAP/EDF41.NAVMESH_H.HKT'), ['edf41maps'])
+            # The original map installer rewrites a donor on upgrade.
+            ledger.Ledger(root).put('edf5dlc', port, b'donor')
+            nav.install(root)
+            self.assertEqual(cooked.call_count, 3)
+            self.assertEqual(Path(led.disk(port)).read_bytes(), b'PORT1NAVMESH.HKT')
+            # Only the edited map is baked again.
+            version['STOCK'] = 2
+            self.assertEqual(len(nav.check(root)), 1)
+            nav.install(root)
+            self.assertEqual(cooked.call_count, 4)
+            stock = Path(led.disk('MAP/STOCK.NAVMESH_H.NVMD'))
+            stock.write_bytes(b'foreign')
+            self.assertFalse(nav.finalized(ledger.Ledger(root), 'MAP/STOCK.NAVMESH_H.NVMD'))
+            with self.assertRaisesRegex(ValueError, 'STOCK'):
+                nav.install(root)
+            nav.uninstall(root)
+            self.assertEqual(stock.read_bytes(), b'foreign')
+            self.assertTrue(Path(led.disk(port)).is_file())
+            self.assertFalse(Path(led.disk('MAP/STOCK.NAVMESH.HKT')).exists())
+            ledger.clear_refused()
+            nav._worker_maps.cache_clear()
+
+
 class NvmdMultiSectionTest(unittest.TestCase):
     def test_sections_roundtrip(self) -> None:
         for count in (1, 4, 16):
@@ -140,6 +194,94 @@ def _connection_mismatches(nav) -> list[tuple[int, int, int]]:
 
 
 class TileStitchTest(unittest.TestCase):
+    def test_building_blocker_splits_both_sides_and_preserves_bridge(self) -> None:
+        from types import SimpleNamespace
+        import nav_obstacles
+
+        tile = _tile(0, 0, [[(0, 0), (0, 10), (5, 10), (5, 0)],
+                            [(5, 0), (5, 10), (10, 10), (10, 0)]])
+        bridge = _tile(0, 0, [[(0, 0), (0, 10), (10, 10), (10, 0)]])
+        bridge['verts'][:, 1] = 12
+        hull = np.array([[3, 3], [3, 7], [7, 7], [7, 3]], dtype=float)
+        building = SimpleNamespace(hulls=[hull], height=8.0, base_y=0., record=37)
+        nav_obstacles.partition([tile, bridge], [building], 0.5)
+        self.assertNotIn('records', bridge)   # untouched tile retains implicit static face data
+        sec = import_navmesh._finalize_section(tile)
+        area = {37: 0., -1: 0.}
+        for record, poly in zip(tile['records'], tile['polys']):
+            x, z = tile['verts'][poly][:, (0, 2)].T
+            area[record] += abs(float(np.dot(x, np.roll(z, 1)) - np.dot(z, np.roll(x, 1))))/2
+        self.assertAlmostEqual(area[37], 25.)
+        self.assertAlmostEqual(area[-1], 75.)
+        # Removing the blocker restores an unbroken floor across the old lot.
+        for edge in np.flatnonzero(sec.opposite == -1):
+            a, b = sec.vertices[[sec.edge_a[edge], sec.edge_b[edge]]]
+            self.assertTrue(any(a[d] == b[d] and a[d] in (0., 10.) for d in (0, 2)), (a, b))
+        meta, ids = nvmd.obstacles(1, {37: 8.})
+        index = nvmd.read(meta)
+        self.assertEqual(index.links[37], index.face_states[ids[37]][1])
+        self.assertEqual(index.links[36], -1)
+        self.assertEqual(nvmd.validate(meta), 1)
+
+    def test_composite_floor_without_same_named_body(self) -> None:
+        import nav_buildings
+        from types import SimpleNamespace
+        tri = np.array([[[0, 1, 0], [0, 1, 6], [8, 1, 0]]], dtype='<f4')
+        with patch('bigmap.Marc.parse', return_value={'collision.hkt': b'hkt'}), \
+                patch('map_underlay.MapLookup.from_mac', return_value=SimpleNamespace(placements={})), \
+                patch('map_underlay.Shapes', return_value=SimpleNamespace(bodies=[])), \
+                patch.object(nav_buildings, 'static_triangles', return_value=[tri]):
+            v, idx = import_navmesh.map_triangles(b'mac', b'mad')
+            np.testing.assert_array_equal(v[idx], tri)
+
+    def test_different_cut_order_preserves_shared_boundary(self) -> None:
+        import nav_obstacles
+        cutter = nav_obstacles.Cutter(_tile(0, 0, [[(0, 0), (0, 10), (10, 10), (10, 0)]]))
+        first = cutter.cut_edge(0, 1, .3)
+        last = cutter.cut_edge(1, 0, .2)
+        self.assertEqual(cutter.cut_edge(first, 1, 5/7), last)
+        middle = cutter.cut_edge(0, last, 5/8)
+        self.assertEqual(cutter.conform([first, last, 2]), [first, middle, last, 2])
+
+    def test_staggered_boundary_breaks_keep_both_passages(self) -> None:
+        a = _tile(0, 0, [[(0, 0), (0, 5), (10, 5), (10, 0)], [(0, 5), (0, 10), (10, 10), (10, 5)]])
+        b = _tile(1, 0, [[(10, 0), (10, 5.0015), (20, 5.0015), (20, 0)],
+                         [(10, 5.0015), (10, 10), (20, 10), (20, 5.0015)]])
+        a['face_data'] = np.array([1, 2])
+        nav = import_navmesh.assemble_tiles([a, b], import_navmesh.BakeConfig().resolved())
+        self.assertGreaterEqual(len(nav.mesh_connections[0, 1]), 2)
+        self.assertEqual(_connection_mismatches(nav), [])
+        self.assertEqual(nav.sections[0].face_data.dtype, np.dtype('<i4'))
+
+    def test_rounding_at_lot_boundary_preserves_shared_edges(self) -> None:
+        import nav_obstacles
+        # The middle point of a long thin lot edge is almost collinear in XZ.
+        verts = np.array([(457.804443, 0, 145.92560), (457.805573, 0, 141.87091),
+                          (457.805145, 0, 143.46220), (456, 0, 144), (460, 0, 144)], dtype='<f4')
+        rings, owners = nav_obstacles._weld(verts, [[0, 1, 2], [1, 0, 4], [0, 2, 1, 3]], [1, 1, -1])
+        self.assertEqual(owners, [1, -1])
+        self.assertEqual(rings[0], [1, 2, 0, 4])
+        self.assertEqual(rings[1], [0, 2, 1, 3])
+
+    def test_submillimetre_strip_cannot_flip_at_final_snap(self) -> None:
+        import nav_obstacles
+        verts = np.array([(0, 0, 10), (0, 0, 0), (.00001, 0, 5), (-5, 0, 5), (5, 0, 5)], dtype='<f4')
+        rings, owners = nav_obstacles._weld(verts, [[0, 1, 2], [1, 0, 4], [0, 2, 1, 3]], [2, 2, -1])
+        self.assertEqual(rings, [[1, 2, 0, 4], [0, 2, 1, 3]])
+        self.assertEqual(owners, [2, -1])
+
+    def test_lot_along_seam_does_not_move_the_street(self) -> None:
+        # 4.1 M515. The original half-cell tolerance captured a parallel
+        # interior cut 6 cm away and folded a narrow face onto the tile border.
+        a = _tile(0, 0, [[(0, 0), (0, 10), (10, 10), (10, 0)]])
+        b = _tile(1, 0, [[(10.06, 0), (10.06, 10), (10.16, 10), (10.16, 0)]])
+        b['face_data'] = np.array([2], dtype='<i4')
+        original = b['verts'].copy()
+        nav = import_navmesh.assemble_tiles([a, b], import_navmesh.BakeConfig(large=True).resolved())
+        self.assertFalse(nav.mesh_connections)
+        np.testing.assert_array_equal(original, nav.sections[1].vertices)
+        self.assertEqual(nav.sections[1].face_data[0], 2)
+
     def test_corner_face_split_by_a_later_neighbour(self) -> None:
         """Tile (0,0)'s one quad borders both (1,0) and (0,1); (0,1) is split at x = 5, so stitching it inserts a
         T-junction into that quad ahead of the edge already matched with (1,0). Matching each pair as it was split

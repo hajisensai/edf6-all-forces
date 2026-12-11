@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <vector>
 #include "building_voxel_motion.h"
-namespace buildingdata { struct Fragment;struct Model; }
+namespace buildingdata { struct Fragment;struct Model;struct Part; }
 namespace crew {
 namespace buildingnet { struct Group; }
 // How a group comes loose: its first velocity (world, m/s), and whether it is handed to the native CrashModel
@@ -12,6 +12,8 @@ struct DetachOptions {
     float shatterSeconds=-1.f;
 };
 bool InstallBuildingMotion() noexcept;
+// Queue a removed part at the transform passed to the native wreck builder.
+void BuildingCollisionRemoved(std::uint32_t record,const buildingdata::Part& part,const float* matrix) noexcept;
 bool DetachBuildingGroup(unsigned char* object,const buildingdata::Model& model,const buildingdata::Fragment& fragment,
                          const std::vector<unsigned char*>& native,const std::vector<std::uint8_t>& present,
                          const DetachOptions& options={}) noexcept;

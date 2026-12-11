@@ -67,6 +67,7 @@ inline bool ShouldRunUpdate(std::uintptr_t addr,unsigned stepIndex,unsigned stri
 class Controller {
 public:
     void Reset() noexcept {
+        scene_=nullptr;
         hasStep_=false;
         currentStep_=0;
         stepIndex_=0;
@@ -78,7 +79,14 @@ public:
     // Evaluate one particle object's OnUpdate call on the game thread.
     // `emitting` is the object's current +0x1F0 flag; `aliveCount` is its active particle count (+0x330 / +0x2E0).
     Decision OnUpdate(std::uint64_t gameStep,std::uintptr_t objAddr,bool emitting,std::int64_t aliveCount,
-                      const Settings& cfg) noexcept {
+                      const Settings& cfg,const void* scene=nullptr) noexcept {
+        // A different scene (or the same allocation restarted at step zero) has its own budget.
+        if(scene!=scene_ || gameStep<currentStep_) {
+            scene_=scene;
+            hasStep_=false;
+            prevStepCount_=0;
+            stepIndex_=0;
+        }
         if(!hasStep_ || gameStep!=currentStep_) {
             if(hasStep_) {
                 prevStepCount_=seenThisStep_;
@@ -132,6 +140,7 @@ public:
     unsigned SeenThisStep() const noexcept { return seenThisStep_; }
 
 private:
+    const void* scene_=nullptr;
     bool hasStep_=false;
     std::uint64_t currentStep_=0;
     unsigned stepIndex_=0;

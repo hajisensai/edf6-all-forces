@@ -77,7 +77,11 @@ def installed_signature(root: str, *, keep_installed_terrain: bool = False) -> s
         # Terrain underlay can rewrite MADs after the mission is indexed. Accept its
         # output only if its own memo proves that it was built from these source hashes.
         import make_map_underlay
-        if not changed <= make_map_underlay.underlaid_files(root, led, inventory):
+        import rebuild_navigation
+        # Keep the source inventory as the mission identity. An altered navigation
+        # sidecar also needs the final pass's matching, ledger-owned receipt.
+        changed = {rel for rel in changed if not rebuild_navigation.finalized(led, rel)}
+        if changed and not changed <= make_map_underlay.underlaid_files(root, led, inventory):
             return None
     return digest
 

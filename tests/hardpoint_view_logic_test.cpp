@@ -166,6 +166,11 @@ void LargeCatalog() {
     Check(lines.size()==93 && lines[1].row==90 && lines.back().row==89,"late mech is promoted and the final crew is listed");
     r.OpenDrawer(90);
     Check(rm::IsMech(r.Unit()),"the card past row 56 opens the mech");
+    r.in.pointer=true;r.in.x=100;r.in.y=240;r.in.wheel=-2;
+    r.Frame();
+    r.in.wheel=0;r.Frame();
+    Check(r.view.Top()==2 && r.view.At().row==90,"scrolling the list persists without changing the model");
+    r.in.pointer=false;
     r.Tap(ar::kTabNext);
     Check(r.view.At().row==0,"the next group starts on the first crew");
     r.view.Open(88,0);

@@ -58,7 +58,12 @@ bool EnemyControlWeaponAim(const void* object,float* out) noexcept {
 }
 namespace crew::edf41c {
 int BoneIndex(void*,const wchar_t*) noexcept {return -1;}
-bool Particle(const float*,int,float,const float*,const wchar_t*) noexcept {return true;}
+int glows=0,flashes=0;
+bool GlowParticle(const float*,int,float,const float*,const wchar_t* name) noexcept {
+ if(std::wcscmp(name,L"Particle3_k.dds")==0)++glows;
+ if(std::wcscmp(name,L"マズルフラッシュ01.dds")==0)++flashes;
+ return true;
+}
 void StencilLight(const float*,const float*,float,int) noexcept {}
 bool CameraNow(float*,float*) noexcept {return false;}   // Edf41HectorFxDev bit 16 logs the camera: none here
 bool AimPoint(const void*,float* out) noexcept {out[0]=10;out[1]=100;out[2]=20;return true;}
@@ -130,6 +135,23 @@ int main(){
  *reinterpret_cast<std::int32_t*>(bones+kBoneParentAt)=-1;for(int i=0;i<16;i+=5)reinterpret_cast<float*>(bones+kBoneWorldAt)[i]=1;
  reinterpret_cast<float*>(bones+kBoneWorldAt)[12]=31;
  *reinterpret_cast<unsigned char**>(object+kSkeletonAt+0x10)=bones;*reinterpret_cast<std::int64_t*>(object+kSkeletonAt+0x20)=1;
+ {
+  Entry visual{};
+  visual.fxRead=true;visual.arm[0]=0;
+  auto& fx=visual.fx[0];fx.kind=1;fx.glow=180;fx.flashLife=10;
+  alignas(16) unsigned char battery[kBatteryChargeAt+4]{};
+  *reinterpret_cast<unsigned char**>(gun[0])=battery;
+  *reinterpret_cast<int*>(battery+kBatteryChargeAt)=1;
+  *reinterpret_cast<unsigned*>(battery+kBatteryLeftAt)=1;
+  Effects(object,visual);
+  *reinterpret_cast<int*>(battery+kBatteryChargeAt)=0;
+  *reinterpret_cast<unsigned*>(battery+kBatteryLeftAt)=0;
+  Effects(object,visual);
+  fx.kind=3;fx.left=1;
+  Effects(object,visual);
+  Check(edf41c::glows==1 && edf41c::flashes==2,"charge and both flashes use additive cards");
+  *reinterpret_cast<unsigned char**>(gun[0])=nullptr;
+ }
  entry->weaponsRead=false;entry->bonesTried=true;entry->arm[1]=0;
  animState=1;active=false;entry->pickTick=entry->tick;entry->pickMask=hector::kArmLeft|hector::kArmRight;const int fired=starts;
  GunStartHook(gun[1]);animState=2;   // the SGO readers checked once (the fake image has no prints); head / lights stay off below

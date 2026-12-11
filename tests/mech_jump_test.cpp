@@ -32,6 +32,14 @@ int main() {
     Check(Sends(Source::player) && Sends(Source::npc) && !Sends(Source::remote) && !Sends(Source::none),
           "only the pressing machine sends (no echo)");
 
+    // The stock keyboard row takes exactly its routed jump, independent of stale plugin keys.
+    const auto down=[]() noexcept {return true;};
+    const auto up=[]() noexcept {return false;};
+    Check(PlayerPress(false,2,0x01,0,up),"combat jump pulse even without a held VK");
+    Check(!PlayerPress(false,2,0x42,0x42,down),"B, L3 and an old held key cannot trigger a keyboard jump");
+    Check(!PlayerPress(false,0,0x01,0x01,up) && PlayerPress(false,0,0,0,down),"other seat rows use the configured key");
+    Check(!PlayerPress(true,2,0x01,0x04,down) && PlayerPress(true,2,0x04,0x04,up),"pad keeps its own mask");
+
     // A held press jumps once.
     Edge e;
     Check(e.Rise(true) && !e.Rise(true) && !e.Rise(false) && e.Rise(true),"rising edges only");

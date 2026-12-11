@@ -29,8 +29,8 @@ Four groups (GROUPS), each written whole or not at all:
              length in seconds from the wave's HCA header (what the subtitle stays up for).
   table      MISSION/EDF6_VOICETABLE.<CN|EN|JA|KR|SC>.SGO: EDF6's own table plus one row per 4.1 cue key. The game finds a
              cue's caption by its key with one trailing '_E' or '_S' removed (EDF.dll 0x7B17F0), so a row is the cut key; no row
-             prints '＊＊不明な再生キー＊＊'. The text is read at install from the subtitle plugin the player has in
-             EDF4.1/mods/Plugins (subtitles.txt: Simplified, subtitles_zh.txt: Traditional, subtitles_en.txt): CN gets the
+             prints '＊＊不明な再生キー＊＊'. The text is read at install from the subtitle plugin in EDF4.1/mods/Plugins
+             or the verified model pack (subtitles.txt: Simplified, subtitles_zh.txt: Traditional, subtitles_en.txt): CN gets the
              Traditional, SC the Simplified, EN / JA / KR the English (the plugin has no Japanese or Korean text); a key
              with no line there gets the English line, else its cue name. The speaker (name) member is empty. None of the text is shipped with the tools.
 
@@ -256,13 +256,49 @@ def read_captions(path: str) -> dict[str, str]:
     """The subtitle plugin's KEY=text lines ({} when the player has no such file)."""
     if not os.path.isfile(path):
         return {}
+    with open(path, 'rb') as f:
+        return parse_captions(f.read())
+
+
+def parse_captions(data: bytes) -> dict[str, str]:
     out: dict[str, str] = {}
-    with open(path, encoding='utf-8-sig') as f:
-        for line in f:
-            key, eq, text = line.rstrip('\r\n').partition('=')
-            if eq and key:
-                out[key] = text
+    for line in data.decode('utf-8-sig').splitlines():
+        key, eq, text = line.partition('=')
+        if eq and key:
+            out[key] = text
     return out
+
+
+def subtitle_extras(root41: str, download: Callable[[], dict[str, bytes]] | None,
+                    say: Callable[[str], None]) -> dict[str, bytes]:
+    """A stock Steam install has the recordings but none of the separate subtitle plug-in's text.
+    Keep the player's own files. Read missing translations from the verified pack, never into EDF4.1."""
+    need = {name for name in CAPTIONS.values() if not os.path.isfile(plugin_path(root41, name))}
+    if not need:
+        return {}
+    extra = {}
+    if not edf41src.is_pack(root41):
+        beside = edf41src.beside_installer()
+        if edf41src.is_pack(beside):
+            try:
+                pack = edf41src.pack(beside)
+                for name in sorted(need):
+                    rel = '/'.join((*PLUGINS, name))
+                    if edf41src.key(rel) in pack.files:
+                        extra[name] = pack.read(rel)
+            except (OSError, ValueError, KeyError) as exc:
+                say(tr(f'  EDF4.1 本地字幕包校验失败：{exc}', f'  EDF4.1 local subtitle verification failed: {exc}'))
+    if download and need - extra.keys():
+        try:
+            files = download()
+            extra.update({name: files[name] for name in need - extra.keys() if name in files})
+        except (OSError, ValueError) as exc:
+            say(tr(f'  EDF4.1 字幕下载失败：{exc}', f'  EDF4.1 subtitle download failed: {exc}'))
+    if missing_text := sorted(need - extra.keys()):
+        names = ', '.join(missing_text)
+        say(tr(f'  EDF4.1 缺少字幕文件 {names}，部分对白可能只能显示英文或语音编号。',
+               f'  Missing EDF4.1 subtitles ({names}). Some dialogue may show English or cue IDs.'))
+    return extra
 
 
 def cue_keys(root41: str) -> list[str]:
@@ -316,12 +352,14 @@ def add_rows(table: bytes, keys: list[str], text: dict[str, str]) -> bytes:
     return dsgo.write(doc)
 
 
-def voice_tables(root6: str, root41: str) -> dict[str, Blob]:
+def voice_tables(root6: str, root41: str, extra: dict[str, bytes] | None = None) -> dict[str, Blob]:
     game = rootcpk.Game(root6)
     keys = cue_keys(root41)
     out: dict[str, Blob] = {}
+    captions = {name: parse_captions(extra[name]) if extra and name in extra else read_captions(plugin_path(root41, name))
+                for name in set(CAPTIONS.values())}
     for lang, name in CAPTIONS.items():
-        text = {**read_captions(plugin_path(root41, CAPTIONS['EN'])), **read_captions(plugin_path(root41, name))}
+        text = {**captions[CAPTIONS['EN']], **captions[name]}
         out[table_rel(lang)] = add_rows(game.read('MISSION', f'EDF6_VOICETABLE.{lang}.SGO'), keys, text)
     return out
 
@@ -407,7 +445,8 @@ def _current(led: ledger.Ledger, stamp: dict, group: str, source: dict[str, list
     return all(ledger.key(rel) in mine and led.state(rel) == ledger.CURRENT for rel in GROUPS[group])
 
 
-def install(root6: str, root41: str | None, say: Callable[[str], None] = print) -> tuple[list[str], list[tuple[str, str]]]:
+def install(root6: str, root41: str | None, say: Callable[[str], None] = print, *,
+            subtitles: Callable[[], dict[str, bytes]] | None = None) -> tuple[list[str], list[tuple[str, str]]]:
     """Every group written as OWNER's; (paths written, [(group, why not)])."""
     if not root41:
         return [], [(g, '没有找到 EDF4.1 也没有 EDF4.1 素材包（需要其中之一才能转换它的音效和语音）') for g in GROUPS]
@@ -428,6 +467,18 @@ def install(root6: str, root41: str | None, say: Callable[[str], None] = print) 
             continue
         source = fingerprint([p for p in sources_of(group, root6, root41) if os.path.isfile(p)], root41)
         wanted.update(ledger.key(rel) for rel in rels)
+        extra = subtitle_extras(root41, subtitles, say) if group == 'table' and subtitles else {}
+        # A table of raw cue IDs from an earlier install must be rebuilt when text becomes available.
+        # Include the content hash, independent of how the installer cached or obtained the text.
+        for name, data in extra.items():
+            source[f'pack:{name}'] = [len(data), int(sha256(data), 16)]
+        if group == 'table':
+            # A disconnected reinstall must not replace known good translations with placeholder IDs.
+            old = stamp.get(group, {}).get('source', {})
+            if (any(f'pack:{name}' in old and name not in extra and name not in source for name in CAPTIONS.values())
+                    and _current(led, stamp, group, old)):
+                say(tr('  保留已安装的 EDF4.1 字幕。', '  Keeping the installed EDF4.1 subtitles.'))
+                continue
         if _current(led, stamp, group, source):
             continue
         bad = corrupt(group, root6, root41)
@@ -437,7 +488,7 @@ def install(root6: str, root41: str | None, say: Callable[[str], None] = print) 
             continue
         say(tr(f'  转换 4.1 的{group}……', f'  Converting 4.1: {group}...'))
         try:
-            files = make(group, root6, root41)
+            files = voice_tables(root6, root41, extra) if extra else make(group, root6, root41)
         except (ValueError, KeyError, struct.error) as e:
             skipped.append((group, f'转换失败：{e}'))
             wanted.difference_update(ledger.key(rel) for rel in rels)

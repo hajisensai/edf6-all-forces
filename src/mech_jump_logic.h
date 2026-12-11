@@ -34,6 +34,16 @@ constexpr Source SourceOf(bool localPlayer,bool npcDriver,bool authority,bool se
 // Whether this machine tells the others about its presses (it is the one pressing for the mech).
 constexpr bool Sends(Source s) noexcept { return s==Source::player || s==Source::npc; }
 
+// The stock keyboard combat row (0x7A552) translates action 0x3E to seat bit 0x01
+// (0x57340F). Read the routed action, including a wheel pulse. Never OR in a second
+// binding: on a different row the same bit can be e.g. the handbrake.
+template<class ReadKey>
+inline bool PlayerPress(bool pad,int row,std::uint16_t buttons,std::uint16_t padMask,ReadKey readKey) noexcept {
+    if(pad)return (buttons&padMask)!=0;
+    if(row==2)return (buttons&0x01)!=0;
+    return readKey();
+}
+
 // A level that only counts its rising edges (a held key jumps once; the stock edge test is the same).
 struct Edge {
     bool last=false;

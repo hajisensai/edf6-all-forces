@@ -73,12 +73,7 @@ void ScopeShade(void* drawer,void* ctx,Text* text,float width,float height,float
 namespace {
 // The open scope's cue, for this HUD pass only when its camera follows the soldier looking through it.
 bool ScopeCueHere(InfantryScopeCue* c) noexcept {
-    if(!InfantryScopeNow(c))return false;
-    __try {
-        if(passCamera && (!Readable(passCamera,0x368) ||
-           (At<const void*>(passCamera,0x350)!=c->human && At<const void*>(passCamera,0x360)!=c->human)))return false;   // another player's view
-    } __except(EXCEPTION_EXECUTE_HANDLER){return false;}
-    return true;
+    return InfantryScopeNow(c) && HudPassFor(c->human);
 }
 }  // namespace
 

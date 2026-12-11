@@ -44,14 +44,16 @@ ZW_GROUPS = ('zwclass', 'airraider', 'zwvehicle')
 GROUPS += ('mushroom_district',)
 MODEL_INPUTS['mushroom_district'] = 'mushroom_district'
 GROUPS += ZW_GROUPS
+COCKPIT_GROUPS += ('zwvehicle',)
 MODEL_INPUTS['zwvehicle'] = ('wt_hstvl', 'wt_m247', 'wt_mbt70')
 # Steps with no build group whose code version the installer still needs (pylib/mapcache.py keys its memo by it): their
 # recipe is in asset_recipes.json beside the groups'.
-RECIPE_ONLY = ('map_underlay', 'destruct_data', 'maptexpool', 'edf41materials', 'call_weapons', 'ported_weapons',
+RECIPE_ONLY = ('map_underlay', 'destruct_data', 'rebuild_navigation', 'maptexpool', 'edf41materials', 'call_weapons', 'ported_weapons',
                'autoturret_texts', 'range_jet')
 # Their modules, when not tools/make_<name>.py (pylib/maptexpool.py's Memo, tools/edf41_materials.py's memo of
 # pylib/edf41materials.py; the new classes' generators).
-RECIPE_MODULES = {'maptexpool': 'maptexpool', 'edf41materials': 'edf41materials', 'zwclass': 'make_zw_classes',
+RECIPE_MODULES = {'rebuild_navigation': 'rebuild_navigation',
+                  'maptexpool': 'maptexpool', 'edf41materials': 'edf41materials', 'zwclass': 'make_zw_classes',
                   'airraider': 'make_air_raider_npc', 'zwvehicle': 'make_zw_vehicles', 'call_weapons': 'call_weapons',
                   'ported_weapons': 'ported_weapons', 'autoturret_texts': 'describe', 'range_jet': 'gen'}
 

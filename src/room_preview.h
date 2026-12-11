@@ -35,6 +35,8 @@ bool PreviewCallouts(const wchar_t* modsFile,menucallouts::Callouts* out) noexce
 
 // Installs the hooks the preview needs; false (and logged) when the code does not match: the menu then runs without it.
 bool InstallPreviewHooks() noexcept;
+// The HQ's local player to show. The old view restores itself in its own update before the new one takes over.
+void SelectPlayer(int who) noexcept;
 // Shows `spec` in place of the player's soldier (again with a new spec: rebuilt or recoloured as needed).
 void ShowPreview(const PreviewSpec& spec) noexcept;
 // Puts the player's own soldier back (and ends a squad: HideSquad). Idempotent.

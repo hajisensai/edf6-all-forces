@@ -219,6 +219,10 @@ jobs:
             New-Item -ItemType Directory -Force (Split-Path $to) | Out-Null
             Copy-Item -LiteralPath $f $to
           }
+          # Source tools load the same Recast-enabled native helper as the frozen installer.
+          New-Item -ItemType Directory -Force "$root/build/pylib" | Out-Null
+          Copy-Item build/pylib/edf6cmpl.dll "$root/build/pylib/"
+          Copy-Item third_party/recastnavigation/License.txt "$root/LICENSE.recastnavigation.txt"
           Copy-Item README.md, autoturret/LICENSE $root
           Copy-Item autoturret/README.md "$root/README.autoturret.md"
           Copy-Item autoturret/README.zh-CN.md "$root/README.autoturret.zh-CN.md"

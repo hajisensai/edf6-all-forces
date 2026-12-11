@@ -71,6 +71,87 @@ class Models(unittest.TestCase):
         self.local_overlay.write_bytes(self.overlay)
         self.output = self.root / 'build/models'
 
+    def test_edf41_fresh_install_resumes_and_publishes_verified_sources(self):
+        import edf41src
+        import export_edf41_assets
+        import installer_edf41 as assets
+        files = {name: b'asset-' + name.encode() for name in export_edf41_assets.wanted()}
+        records = {name: {'size': len(data), 'sha256': fingerprint(data)['sha256'], 'source': [1, 2]}
+                   for name, data in files.items()}
+        manifest = json.dumps({'kind': edf41src.KIND, 'format': edf41src.FORMAT, 'files': records}).encode()
+        packed = archive({'edf41/' + edf41src.MANIFEST: manifest,
+                          **{'edf41/' + name: data for name, data in files.items()}})
+        chunks = [packed[i:i+1024] for i in range(0, len(packed), 1024)]
+        parts = [{'name': f'part-{i:03d}', 'offset': i*1024, 'length': len(chunk), 'sha256': fingerprint(chunk)['sha256']}
+                 for i, chunk in enumerate(chunks)]
+        spec = {**fingerprint(packed), 'parts': parts, 'part_base_urls': [self.base_url]}
+        requests = []
+
+        def fetch(url, path, length, digest):
+            i = int(url.rsplit('-', 1)[-1])
+            requests.append(i)
+            block = chunks[i]
+            if i == 0 and requests.count(i) == 1:
+                block = bytes(len(block))
+            with io.BytesIO(block) as src, path.open('wb') as dst:
+                hydrate.check_file(src, length, digest, dst)
+
+        with patch.object(assets, 'folder', return_value=self.root / 'assets'), \
+                patch.object(assets, 'MANIFEST_SHA', fingerprint(manifest)['sha256']), \
+                patch.object(assets, 'source', return_value=(spec, self.base_url)), \
+                patch.object(hydrate, 'fetch', side_effect=fetch):
+            self.assertIsNone(assets.cached())
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                assets.download('bundle')
+            self.assertIsNone(assets.cached())
+            # Preserve the verified central directory part but damage another saved part.
+            damaged = self.root / 'assets/parts' / parts[-2]['name']
+            damaged.write_bytes(bytes(parts[-2]['length']))
+            dest = assets.download('bundle')
+            self.assertEqual(requests.count(0), 2)
+            self.assertEqual(requests.count(len(parts) - 1), 1)
+            self.assertEqual(requests.count(len(parts) - 2), 2)
+            self.assertEqual(export_edf41_assets.check(dest, full=True), [])
+            before = list(requests)
+            self.assertEqual(assets.cached(), dest)
+            self.assertEqual(assets.download('bundle'), dest)
+            self.assertEqual(requests, before)
+            # A supplied pack missing a required map must not block automatic acquisition.
+            partial = self.root / 'supplied'
+            partial.mkdir()
+            (partial / edf41src.MANIFEST).write_bytes(manifest)
+            self.assertIsNone(assets.supplied(str(partial)))
+            self.assertEqual((partial / edf41src.MANIFEST).read_bytes(), manifest)
+            self.assertEqual(assets.supplied(dest), dest)
+            # Replacing a file with different bytes of the same length invalidates prior
+            # in-process verification, even if the original mtime is restored.
+            for prefix in ('MAP/', 'SOUND/'):
+                rel = next(name for name in files if name.startswith(prefix))
+                path = Path(dest) / rel
+                original = path.stat()
+                replacement = path.with_suffix('.bad')
+                replacement.write_bytes(bytes(len(files[rel])))
+                os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+                replacement.replace(path)
+                self.assertIsNone(assets.cached())
+                self.assertEqual(assets.download('bundle'), dest)
+                self.assertEqual(path.read_bytes(), files[rel])
+                self.assertEqual(assets.cached(), dest)
+            before = list(requests)
+            with patch.object(assets.sys, '_MEIPASS', 'bundle', create=True):
+                self.addCleanup(assets.subtitles.cache_clear)
+                captions = {Path(k).name: v for k, v in files.items() if k.startswith('mods/Plugins/')}
+                self.assertEqual(assets.subtitles(), captions)
+                self.assertEqual(requests, before)
+                assets.subtitles.cache_clear()
+                (Path(dest) / edf41src.MANIFEST).unlink()
+                self.assertEqual(assets.subtitles(), captions)
+                self.assertGreater(len(requests), len(before))
+                assets.subtitles.cache_clear()
+                before = list(requests)
+                self.assertEqual(assets.subtitles(), captions)
+                self.assertEqual(requests, before)
+
     def test_public_parts_and_private_scope(self):
         calls = []
         routes = {**self.parts, self.private: self.overlay}

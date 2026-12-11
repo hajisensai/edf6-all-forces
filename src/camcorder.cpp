@@ -16,6 +16,9 @@
 #include "edf/input_source.h"
 #include "edf_layout.h"
 #include "map.h"
+#include "heli.h"
+#include "turretcam_api.h"
+#include "vehicle_look.h"
 #include "memory.h"
 #include "objref.h"
 #include "plugin_log.h"
@@ -43,6 +46,7 @@ struct Cam {
     camcorder::Follow follow{};
     bool pip=true;                 // the picture-in-picture wanted (CameraPipKey; ini CameraPip at the mission's start)
     bool pipInit=false;
+    bool suspended=false;           // the map, TV, or a seat's free look owns this step
     ObjRef owner{};
     LONGLONG lastQpc=0;
     bool keysKnown=false;
@@ -140,7 +144,7 @@ void Unpublish() noexcept {
 
 // The picture-in-picture's want this step (fixed / follow with it on), else none.
 void FeedPip() noexcept {
-    if((cam.mode!=Mode::fixed && cam.mode!=Mode::follow) || !cam.pip){scopelens::WantPip(nullptr,0.0f,nullptr);return;}
+    if(!camcorder::ShowInset(cam.mode,cam.pip,cam.suspended)){scopelens::WantPip(nullptr,0.0f,nullptr);return;}
     float look[3];
     camcorder::LookPoint(cam.pose,look);
     alignas(16) float m[16];
@@ -172,6 +176,15 @@ void SetMode(Mode next,const unsigned char* human,const char* why) noexcept {
         cam.pose.eye[1],cam.pose.eye[2]);
 }
 
+// Both vehicle camera paths publish their actual state, including the return to centre. Reading C
+// directly would miss pad/remapped controls and suspend the inset on a seat where the key has another job.
+bool OtherView(const unsigned char* human,bool mapOpen) noexcept {
+    if(mapOpen || MapOwnsView() || GamePaused())return true;
+    if(HumanOnFoot(human))return false;
+    TurretCamReadout turret{};
+    return VehicleLookActive(At<const void*>(human,0x1548)) || (PlayerTurretCam(&turret) && turret.freeLook);
+}
+
 // The keys' presses this frame (edge: a key held over the frames counts once).
 void Keys(const unsigned char* human,bool front,bool mapOpen) noexcept {
     const Config& c=Cfg();
@@ -185,9 +198,12 @@ void Keys(const unsigned char* human,bool front,bool mapOpen) noexcept {
     else if(press[0])SetMode(camcorder::OnCameraKey(cam.mode),human,"camera key");
     else if(press[1])SetMode(camcorder::OnFollowKey(cam.mode),human,"follow key");
     if(press[3]){cam.pip=!cam.pip;Log("CAMERA picture-in-picture %s",cam.pip ? "on" : "off");}
+    if(mapOpen && cam.mode==Mode::free)SetMode(Mode::fixed,human,"the map opened");
+    cam.suspended=camcorder::ShowInset(cam.mode,cam.pip,false) && OtherView(human,mapOpen);
+    const bool show=camcorder::ShowInset(cam.mode,cam.pip,cam.suspended);
     if(press[4] || press[5]) {
         // The capture's region: the picture-in-picture while it shows, else the whole screen.
-        const camcorder::Share region=scopelens::PipShown() ? camcorder::PipShare(c.cameraPipSize,c.cameraPipX,c.cameraPipY)
+        const camcorder::Share region=show && scopelens::PipShown() ? camcorder::PipShare(c.cameraPipSize,c.cameraPipX,c.cameraPipY)
                                                              : camcorder::kWhole;
         if(press[4])camcap::Photo(region);
         if(press[5]) {
@@ -196,7 +212,7 @@ void Keys(const unsigned char* human,bool front,bool mapOpen) noexcept {
         }
     }
     // A recording of the picture-in-picture ends when the picture-in-picture does (the region is fixed at its start).
-    if(camcap::Recording() && camcap::RecordingPip() && (!cam.pip || (cam.mode!=Mode::fixed && cam.mode!=Mode::follow)))
+    if(camcap::Recording() && camcap::RecordingPip() && (!show || !scopelens::PipShown()))
         camcap::Stop("the picture-in-picture closed");
 }
 
@@ -240,7 +256,6 @@ bool CamcorderFrame(unsigned char* human,bool mapOpen,const CamInput& in) noexce
     if(!cam.owner.Is(human))cam.owner=ObjRef::Of(human);   // the player's soldier (a new one after a respawn)
     const float dt=Seconds();
     Keys(human,in.front,mapOpen);
-    if(mapOpen && cam.mode==Mode::free)SetMode(Mode::fixed,human,"the map opened");   // the map takes the view
     switch(cam.mode) {
     case Mode::off: Unpublish(); return false;
     case Mode::free: camcorder::Fly(cam.pose,FreeMove(in),c.cameraSpeed,dt); break;
@@ -281,9 +296,9 @@ bool CamcorderHoldsHumanKeys(const unsigned char* human) noexcept {
 bool PlayerCamcorder(CamcorderReadout* out) noexcept {
     const camcap::Status st=camcap::Read();
     const bool recent=st.savedAt && GetTickCount64()-st.savedAt<kSavedShowMs;
-    if(cam.mode==Mode::off && !st.recording && !recent)return false;
+    if((cam.mode==Mode::off || cam.suspended) && !st.recording && !recent)return false;
     out->mode=cam.mode;
-    out->pip=scopelens::PipShown();
+    out->pip=camcorder::ShowInset(cam.mode,cam.pip,cam.suspended) && scopelens::PipShown();
     out->recording=st.recording;
     out->seconds=st.seconds;
     out->saved=recent ? st.saved : 0;
