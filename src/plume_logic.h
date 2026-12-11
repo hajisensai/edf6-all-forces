@@ -78,12 +78,13 @@ inline Exit ExitOf(Cycle cycle,float throttle,bool burner,float diameter) noexce
     e.density=kAirPressure/(kGasR*e.tempK);
     e.speed=cycle==Cycle::flare ? kFlareSpeed*t : std::sqrt(dynamic/e.density);
     e.thrust=e.density*e.speed*e.speed*area;
-    e.coreLength=std::max(1.5f*e.diameter,kCoreDiameters*e.diameter*std::sqrt(e.density/kAirDensity));
-    e.thermalCore=std::max(e.diameter,kThermalCore*e.coreLength);
+    e.coreLength=(std::max)(1.5f*e.diameter,kCoreDiameters*e.diameter*std::sqrt(e.density/kAirDensity));
+    e.thermalCore=(std::max)(e.diameter,kThermalCore*e.coreLength);
     const float bySpeed=e.speed>kGoneSpeed ? e.coreLength*e.speed/kGoneSpeed : e.coreLength;
     const float heat=e.tempK-kAirK;
     const float byHeat=heat>kGoneHeat ? e.thermalCore*heat/kGoneHeat : e.thermalCore;
-    e.reach=t>0.0f ? std::min(kMaxReach,std::max({2.0f,bySpeed,byHeat})) : 0.0f;
+    // the heat carried only as far as there is flow to carry it (a flare's hot, slow smoke: a couple of metres)
+    e.reach=t>0.0f ? (std::min)(kMaxReach,(std::max)(2.0f,(std::min)((std::max)(bySpeed,byHeat),4.0f*bySpeed))) : 0.0f;
     return e;
 }
 
@@ -92,17 +93,17 @@ inline Exit ExitOf(Cycle cycle,float throttle,bool burner,float diameter) noexce
 // width growing linearly past the core; the gas density from its temperature (the pressure the air's).
 struct Station { float tempK,speed,radius,density; };
 inline Station At(const Exit& e,float x) noexcept {
-    x=std::max(0.0f,x);
+    x=(std::max)(0.0f,x);
     Station s;
-    s.speed=e.speed*std::min(1.0f,e.coreLength/std::max(x,1e-3f));
-    s.tempK=kAirK+(e.tempK-kAirK)*std::min(1.0f,e.thermalCore/std::max(x,1e-3f));
-    s.radius=0.5f*e.diameter+kSpread*std::max(0.0f,x-e.coreLength);
+    s.speed=e.speed*(std::min)(1.0f,e.coreLength/(std::max)(x,1e-3f));
+    s.tempK=kAirK+(e.tempK-kAirK)*(std::min)(1.0f,e.thermalCore/(std::max)(x,1e-3f));
+    s.radius=0.5f*e.diameter+kSpread*(std::max)(0.0f,x-e.coreLength);
     s.density=kAirPressure/(kGasR*s.tempK);
     return s;
 }
 // `d` m off the axis at a station: speed and temperature excess fall as a Gaussian, half at the half width.
 inline Station Off(const Station& s,float d) noexcept {
-    const float u=d/std::max(s.radius,1e-3f);
+    const float u=d/(std::max)(s.radius,1e-3f);
     const float f=std::exp(-0.6931472f*u*u);
     Station o=s;
     o.speed=s.speed*f;
@@ -120,7 +121,7 @@ inline float Pressure(const Station& s,float cosTheta) noexcept { return 0.5f*s.
 // area pi r^2 / cos; a grazing face is held at 1/0.15 of it.
 constexpr float kGrazingCos=0.15f;
 inline float ContactArea(float radius,float cosTheta) noexcept {
-    return 3.14159265f*radius*radius/std::max(kGrazingCos,Clamp01(cosTheta));
+    return 3.14159265f*radius*radius/(std::max)(kGrazingCos,Clamp01(cosTheta));
 }
 
 struct Impact {
@@ -173,12 +174,12 @@ inline StepOut Step(Patch& p,const Material& m,float gasK,float h,float pressure
     StepOut out;
     Begin(p,m);
     if(!(dt>0.0f) || !std::isfinite(dt+gasK+h+pressure))return out;
-    const float he=std::max(0.0f,h*heatScale);
+    const float he=(std::max)(0.0f,h*heatScale);
     const float ta=m.ambientK;
     const float cs=m.volHeat*kSkin,cb=m.volHeat*kDeep;
     const float g=m.conductivity/(0.5f*(kSkin+kDeep)),gb=m.conductivity/kDeep;
-    const float perVolume=m.volHeat*std::max(1.0f,m.removeK-ta)+m.latent;
-    const int n=std::min(20,std::max(1,static_cast<int>(std::ceil(dt/kSubStep))));
+    const float perVolume=m.volHeat*(std::max)(1.0f,m.removeK-ta)+m.latent;
+    const int n=(std::min)(20,(std::max)(1,static_cast<int>(std::ceil(dt/kSubStep))));
     const float d=dt/static_cast<float>(n);
     for(int k=0;k<n;++k) {
         const float ts=p.skinK;
@@ -188,7 +189,7 @@ inline StepOut Step(Patch& p,const Material& m,float gasK,float h,float pressure
         const float det=a11*a22-a12*a21;
         float ns=(b1*a22-a12*b2)/det;
         float nb=(a11*b2-a21*b1)/det;
-        out.absorbed+=he*std::max(0.0f,gasK-ns)*d;
+        out.absorbed+=he*(std::max)(0.0f,gasK-ns)*d;
         if(ns>m.removeK) {
             out.removed+=cs*(ns-m.removeK)/perVolume*meltScale;
             ns=m.removeK;
@@ -202,18 +203,18 @@ inline StepOut Step(Patch& p,const Material& m,float gasK,float h,float pressure
 // The skin's temperature the jet would hold it at (no removal): the effects' glow on a face not tracked (a moving
 // vehicle's hull).
 inline float SteadySkin(const Material& m,float gasK,float h,float heatScale) noexcept {
-    const float he=std::max(0.0f,h*heatScale);
+    const float he=(std::max)(0.0f,h*heatScale);
     const float g=m.conductivity/(0.5f*(kSkin+kDeep)),gb=m.conductivity/kDeep;
     const float series=g*gb/(g+gb);
     const float t=(he*gasK+(kAirH+series)*m.ambientK)/(he+kAirH+series);
-    return std::min(t,m.removeK);
+    return (std::min)(t,m.removeK);
 }
 
 // ------------------------------------------------------------------------------------------------- the throttles
 // The terrain's removal goes out in events of at least one voxel layer (terrain_destruct_logic.h kVoxelHeight: a
 // shallower one changes no column), each patch at most every kCellGapMs, the whole plugin at most kEventsPerSecond.
 constexpr float kMeltLayer=0.25f;
-constexpr float kMeltMaxDepth=2.0f;   // terrain_destruct_logic.h kMaxDepth
+constexpr float kMeltMaxDepth=8.0f;   // terrain_destruct_logic.h kMaxDepth (32 layers)
 constexpr std::uint64_t kCellGapMs=500;
 constexpr float kEventsPerSecond=8.0f;
 constexpr int kTraceFrames=3;         // a nozzle's rays every 3rd frame
@@ -228,7 +229,7 @@ struct Bucket {
     float tokens=kEventsPerSecond;
     std::uint64_t lastMs=0;
     bool Take(std::uint64_t now,float perSecond=kEventsPerSecond,float burst=kEventsPerSecond) noexcept {
-        if(lastMs && now>lastMs)tokens=std::min(burst,tokens+perSecond*static_cast<float>(now-lastMs)*0.001f);
+        if(lastMs && now>lastMs)tokens=(std::min)(burst,tokens+perSecond*static_cast<float>(now-lastMs)*0.001f);
         lastMs=now;
         if(tokens<1.0f)return false;
         tokens-=1.0f;
@@ -240,11 +241,11 @@ struct Bucket {
 // centre `pending` deep; held at kMinCrater (the dig grid's spacing), the depth then less, the same volume.
 constexpr float kMinCrater=1.0f;
 inline float CraterRadius(float area) noexcept {
-    return std::max(kMinCrater,std::sqrt(3.0f*std::max(0.0f,area)/3.14159265f));
+    return (std::max)(kMinCrater,std::sqrt(3.0f*(std::max)(0.0f,area)/3.14159265f));
 }
 inline float CraterDepth(float pending,float area,float radius) noexcept {
     if(!(pending>0.0f) || !(radius>0.0f) || !(area>0.0f))return 0.0f;
-    return std::min(kMeltMaxDepth,3.0f*pending*area/(3.14159265f*radius*radius));
+    return (std::min)(kMeltMaxDepth,3.0f*pending*area/(3.14159265f*radius*radius));
 }
 
 }  // namespace crew::plume

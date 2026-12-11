@@ -53,7 +53,7 @@
 #include "room_pack.h"
 #include "map.h"
 #include "nav_changes.h"
-#include "plume_material.h"
+#include "plume_logic.h"
 #include <Windows.h>
 #include <malloc.h>
 #include <algorithm>
@@ -635,6 +635,8 @@ std::vector<Heard> heard;
 std::vector<terraindig::Seen> seen;
 // The exhaust plumes' melting (TerrainMeltAt, plume_heat.cpp): a crater of a depth worked out by the plume's physics,
 // dug by the host as a blast's (one event per placed piece, the room's TDIG channel), heardLock.
+static_assert(plume::kMeltLayer==terraindig::kVoxelHeight,"a plume melt event is one voxel layer");
+static_assert(plume::kMeltMaxDepth==terraindig::kMaxDepth,"a plume crater at most the dig's depth");
 struct Melt { float centre[3]; float radius,depth; };
 std::vector<Melt> melts;
 // Area hits the plugin makes for a purpose of its own (TerrainIgnoreBlast: a plume melting a building's face) that must

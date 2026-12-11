@@ -36,6 +36,7 @@
 #include "exhaust_nozzles.h"
 #include "exhaust_pose.h"
 #include "jet_internal.h"   // FaultLog, BoosterSweep
+#include "plume_heat.h"
 #include "memory.h"
 #include "smoke_trail.h"
 #include <cmath>
@@ -394,23 +395,61 @@ void FlareSweep(ULONGLONG ms) noexcept {
 }
 }  // namespace
 
+// The plumes' heat (plume_heat.h): each flame's nozzle with the throttle it burns at, apart from the stock Booster (a
+// fault in the Booster's code leaves the heat, and the other way round). A jet's nozzles are the flames' (ExhaustOf,
+// worked out once a frame), their width the exit's diameter.
+namespace {
+void JetPlumes(const unsigned char* v,float intensity,bool burner,ULONGLONG ms) noexcept {
+    const Exhaust* const e=ExhaustOf(v,ms);
+    if(!e)return;
+    for(int i=0;i<e->set.count;++i)plume::Nozzle(v,i,plume::Cycle::turbofan,e->world[i],e->set.size[i][1],intensity,burner);
+}
+// A flare's fire: its hot smoke trailing against its motion (FlareFrame's +z), ~15 cm across.
+constexpr float kFlareDiameter=0.15f;
+void FlarePlumes(const unsigned char* v,const float (*at)[3],const float (*vel)[3],int n) noexcept {
+    for(int i=0;i<n && i<kFlareFlames;++i) {
+        float m[16]={};
+        float back[3]={-vel[i][0],-vel[i][1],-vel[i][2]};
+        const float l=std::sqrt(back[0]*back[0]+back[1]*back[1]+back[2]*back[2]);
+        if(!(l>1e-3f))continue;   // a still flare: its smoke rises, no jet
+        for(int k=0;k<3;++k){m[8+k]=back[k]/l;m[12+k]=at[i][k];}
+        m[15]=1.0f;
+        plume::Nozzle(v,i,plume::Cycle::flare,m,kFlareDiameter,1.0f,false);
+    }
+}
+}  // namespace
+
 void FlareFlames(const unsigned char* v,const float (*at)[3],const float (*vel)[3],int n,ULONGLONG ms) noexcept {
-    if(!sigOk || broken || !v)return;
-    __try { FlareFrame(v,at,vel,n,ms); }
-    __except(MakeFault(GetExceptionInformation())) {}
+    if(!v)return;
+    if(sigOk && !broken) {
+        __try { FlareFrame(v,at,vel,n,ms); }
+        __except(MakeFault(GetExceptionInformation())) {}
+    }
+    if(n>0 && at && vel) {
+        __try { FlarePlumes(v,at,vel,n); }
+        __except(FaultLog("PLUME flares",GetExceptionInformation())) {}
+    }
 }
 
 void JetFlames(const unsigned char* v,float intensity,bool burner,ULONGLONG ms) noexcept {
-    if(!sigOk || broken || !v)return;
-    __try { JetFrame(v,intensity,burner,ms); }
-    __except(MakeFault(GetExceptionInformation())) {}
+    if(!v)return;
+    if(sigOk && !broken) {
+        __try { JetFrame(v,intensity,burner,ms); }
+        __except(MakeFault(GetExceptionInformation())) {}
+    }
+    __try { JetPlumes(v,intensity,burner,ms); }
+    __except(FaultLog("PLUME jet",GetExceptionInformation())) {}
 }
 
 // Flames on nozzles the caller places in the world (the Sazabi's thrust bells and soles, sazabi_arms.inc Flames): each
 // matrix's +z the way its flame leaves, rows unit; `size[i]` its length and width (m) when made; `level[i]` how strongly
 // they burn this frame (0: they burn down, the boosters kept for the next burst). At most kNozzles a vehicle.
 void NozzleFlames(const unsigned char* v,const float (*m)[16],int n,const float (*size)[2],const float* level,ULONGLONG ms) noexcept {
-    if(!sigOk || broken || !v || !m || !size || !level)return;
+    if(!v || !m || !size || !level)return;
+    // the heat (plume_heat.h): a thruster's plume, its width the exit's diameter
+    __try { for(int i=0;i<n && i<kNozzles;++i)plume::Nozzle(v,i,plume::Cycle::rocket,m[i],size[i][1],level[i],false); }
+    __except(FaultLog("PLUME nozzles",GetExceptionInformation())) {}
+    if(!sigOk || broken)return;
     __try {
         Carrier* const c=Find(v,ms);
         if(!c)return;
@@ -633,6 +672,7 @@ bool InstallBoosters() noexcept {
                 Matches(kTexFree,kTexFreeSig,sizeof(kTexFreeSig)) && Matches(kSmokeName,kSmokeNameBytes,sizeof(kSmokeNameBytes)) &&
                 Readable(image+kTrailVtable,8) && Readable(image+kTrailParamVtable,8);
         Log("HOOK arrival smoke=%d%s",smokeOk,smokeOk ? "" : " (off: unexpected EDF.dll code)");
+        plume::Install();
         return sigOk;
     } __except(FaultLog("FLAME install",GetExceptionInformation())){return false;}
 }
@@ -653,5 +693,6 @@ void ResetBoosters() noexcept {
         s=SmokeSet{};
     }
     for(auto& e:exhausts)e=Exhaust{};
+    plume::Reset();
 }
 }  // namespace crew
