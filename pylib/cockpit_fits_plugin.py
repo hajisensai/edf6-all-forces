@@ -214,7 +214,7 @@ FITS: dict[str, tuple[Fit, ...]] = {
     # top y 2.6 there, the windscreen from z 6.6, the front seat's back z 5.75-6.1, the rear seat's 4.0-4.3; the tube's
     # centre x 0.02; 0.35, 0.35, 0.32, 0.46, 0.75, 0.21). make_real_jets.check holds the canopy round each eye hidden from
     # the seat.
-    'EDF6VC_REALJET_A10': (Fit(0, 'rj_hull', (0.002, 2.45, 4.75), 'jet_f16_narrow'),),
+    'EDF6VC_REALJET_A10': (Fit(0, 'rj_hull', (0.002, 2.45, 4.75), 'jet_f16'),),
     'EDF6VC_REALJET_J20': (Fit(0, 'rj_hull', (0.002, 2.38, 6.05), 'jet_f16'),),
     'EDF6VC_REALJET_MIG31': (Fit(0, 'rj_hull', (0.002, 2.7, 4.85), 'jet_f16'),),
     'EDF6VC_REALJET_J16': (Fit(0, 'rj_hull', (0.022, 2.25, 6.2), 'jet_f16'),),

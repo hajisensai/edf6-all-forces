@@ -7,7 +7,7 @@ vc_eye_<seat> marker and the screens' vc_scr_ markers for every fitted seat, und
 The plugin's own vehicles (FITS stems their generators make) are left to their generators' builds, but for the ones that
 wear a stock model under a name of their own (tools/make_jets.py: the gunship, the transport plane, the transport
 helicopter), whose fits are laid out on that model as make_jets makes it, and the ones whose model is built from the
-model folder without textures (GENERATED_MODELS: the C-130s, the Helicarrier), laid out on the model as built. A kit no seat takes yet (ALTERNATES) is laid
+model folder without textures (GENERATED_MODELS: the C-130s, the Helicarrier, the real jets), laid out on the model as built. A kit no seat takes yet (ALTERNATES) is laid
 out in the seats of the kit it stands beside.
 A kit that promises a closed tub (an aircraft cockpit: Kit.sill) is closed under its sill: every line of sight from the
 eye further down meets a front face of the kit (cockpits.leaks; the user, 2026-10-14: "固定翼的底部是空白，完全能看过去"),
@@ -110,6 +110,16 @@ def _c130(model: str):  # noqa: ANN202
 GENERATED_MODELS = {c130_model.archive_name(m).removesuffix('.MRAB'): (c130_model.model_dir, _c130(m)) for m in c130_model.MODELS}
 GENERATED_MODELS[helicarrier_model.ARCHIVE.removesuffix('.MRAB')] = (
     helicarrier_model.model_dir, lambda game, folder: helicarrier_model.build_model(game, folder, textures=False)[0])
+import real_jet_model  # noqa: E402
+
+
+def _real_jet(model: str):  # noqa: ANN202
+    return lambda game, folder: real_jet_model.build_model(game, folder, model, textures=False)[0]
+
+
+# The support's real jets (pylib/real_jet_model.py; tools/make_real_jets.py grafts their pilots' cockpits).
+GENERATED_MODELS.update({real_jet_model.archive_name(m).removesuffix('.MRAB'): (real_jet_model.model_dir, _real_jet(m))
+                         for m in real_jet_model.MODELS})
 ROOM = dict(left=1.5, right=1.5, up=1.0, down=1.0, ahead=2.0, back=2.0)
 
 

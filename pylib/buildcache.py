@@ -28,7 +28,7 @@ MODEL_INPUTS = {'artillery': 'twin_tank', 'drill': 'drill_tank', 'sazabi': 'saza
 # The groups whose model folders the jets' build also reads (inputs).
 JETS_READ = ('sazabi', 'dreadnought', 'c130', 'helicarrier', 'real_jets', *(u.key for u in xm_units.ported('jet')))
 # The groups whose models carry first-person cockpits (pylib/cockpits.py): the cockpits' asset folder is an input.
-COCKPIT_GROUPS = ('jets', 'sub', 'katyusha', 'artillery', 'drill', 'sidecar', 'sedan', 'vulcan', 'bmpt', 'quadvulcan', 'emp', 'tunguska', 'pzh2000', 'sturmtiger', 'ciws_phalanx', 'flak88', 'apocalypse', 'gdf005', 'laser', 'railgun', 'tos1', 'patriot', 'sazabi', 'optics', 'c130', 'helicarrier', 'aura_vehicles')
+COCKPIT_GROUPS = ('jets', 'sub', 'katyusha', 'artillery', 'drill', 'sidecar', 'sedan', 'vulcan', 'bmpt', 'quadvulcan', 'emp', 'tunguska', 'pzh2000', 'sturmtiger', 'ciws_phalanx', 'flak88', 'apocalypse', 'gdf005', 'laser', 'railgun', 'tos1', 'patriot', 'sazabi', 'optics', 'c130', 'helicarrier', 'real_jets', 'aura_vehicles')
 # Every X-Morph unit is a group of its own (its ledger owner, its model folder; pylib/xm_units.py), all built by the one
 # generator tools/make_xmorph.py (generator(), tool()); the V603 ones, the cars and the walkers carry cockpits (the
 # aircraft none yet, the infantry none).

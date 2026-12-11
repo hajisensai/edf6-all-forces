@@ -28,9 +28,10 @@ navigation lights are left out (Source.keep / drop), and the A-10's cockpit inte
 the same meshes as the hull and stays (seen from the seat, the first-person cockpit replaces it: cockpit_shell).
 Canopies are drawn opaque (the game's hull material is), a dark tint of the source's glass colour, one-sided facing out:
 from the seat they are back faces, not drawn. Where a source closes its canopy into a solid (the J-20's lens, the
-MiG-31's painted canopy frame and windscreen, the J-16's glass tube) its floor is left out (canopy_floor, Source.floor):
+MiG-31's painted canopy frame and windscreen, the J-16's glass tube) its floor is left out (canopy_floor, Source.canopy):
 seen from nowhere outside (under the opaque canopy, over the cockpit), it stood where the pilot's cockpit is and cut the
-room the first-person cockpit is laid out in (cockpits.clearance) off at the canopy's sill. Each source's own frame and units are turned into game space
+room the first-person cockpit is laid out in (cockpits.clearance) off at the canopy's sill. A skirt hangs from each
+canopy's side rims into the fuselage (skirt): the slit the sources leave between canopy and fuselage shut. Each source's own frame and units are turned into game space
 by a rotation and a uniform scale (Source.nose, Source.scale: windings kept); each is held to the real aircraft's span
 and length (Source.span, Source.length).
 """
@@ -79,7 +80,7 @@ class Source:
     drop: frozenset[int] = frozenset()      # source materials left out (lights, a HUD's glow)
     gear: tuple[Box, ...] = field(default=())   # source-space boxes: a piece wholly inside one is left out
     mirror_gear: bool = True                # each gear box stands for its twin at -x too
-    floor: Box | None = None                # game-space box round the floor closing its canopy (canopy_floor)
+    canopy: Box = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))   # game-space box round its canopy (canopy_floor, skirt)
 
 
 SOURCES = {
@@ -88,7 +89,8 @@ SOURCES = {
     'a10': Source('sketchfab_a10', 'f297968397534b59bd41fe989497ffcb', 'A-10 Thunderbolt II - Free',
                   'https://sketchfab.com/3d-models/a-10-thunderbolt-ii-free-f297968397534b59bd41fe989497ffcb',
                   'Fairchild Republic A-10 Thunderbolt II', 17.53, 16.26, 47944, 'x', 0.1, green='down',
-                  keep=r'-(airframe|canopy|instrGlass|landingOff)_\d+$', glass=frozenset({1}), drop=frozenset({2, 3})),
+                  keep=r'-(airframe|canopy|instrGlass|landingOff)_\d+$', glass=frozenset({1}), drop=frozenset({2, 3}),
+                  canopy=((-0.6, 1.8, 3.3), (0.6, 3.0, 6.7))),        # the bubble: open under, no floor
     # mgg8's: metres, +z the nose, the gear down. Materials: 0-2 the paint (top / side / bottom), 3 / 5 the details,
     # 4 the canopy, 6-8 the engines' paint, 9 / 10 the navigation lights.
     'j20': Source('sketchfab_j20_mgg8', '28275101534249d98fecfdfdce221921', 'Chengdu J-20 — 62103',
@@ -97,7 +99,7 @@ SOURCES = {
                   glass=frozenset({4}), drop=frozenset({9, 10}),
                   gear=(((-0.35, 0.0, 3.7), (0.45, 1.6, 6.3)),       # the nose gear, its doors
                         ((1.0, 0.0, -3.3), (2.0, 1.95, -1.1))),      # a main gear, its doors
-                  floor=((-0.55, 1.8, 4.7), (0.55, 2.4, 7.75))),     # the canopy lens's underside (y 1.84-2.34)
+                  canopy=((-0.55, 1.8, 4.7), (0.55, 2.7, 7.75))),    # a lens closed under (its floor y 1.84-2.34)
     # Materials: 0 / 4 the details, 1-3 the paint, 5 / 6 the navigation lights, 7 the canopy.
     'mig31': Source('sketchfab_mig31_mgg8', '8a12484bc1e745ffb59f7326b7e70c1d', 'Mikoyan-Gurevich MiG-31BM — RF-92379',
                     'https://sketchfab.com/3d-models/mikoyan-gurevich-mig-31bm-rf-92379-8a12484bc1e745ffb59f7326b7e70c1d',
@@ -107,14 +109,14 @@ SOURCES = {
                           ((1.45, 0.0, -4.45), (2.2, 1.75, -2.2)),        # a main gear (two wheels in tandem)
                           ((1.0, 0.5, -1.1), (1.65, 1.55, 0.25))),        # its doors
                     # the canopy frame's solid (painted) closed at the sill (y 2.22-2.49) and the windscreen's underside
-                    floor=((-0.55, 2.15, 1.8), (0.55, 2.55, 6.1))),
+                    canopy=((-0.55, 2.15, 1.8), (0.55, 3.05, 6.1))),
     # andertan's: +x the nose, 29.86 units long (the J-16's 21.9 m), no gear. Materials: 0 the paint, 1 / 4 black,
     # 2 the tails' markings, 3 the canopy, 5 the HUD's glow.
     'j16': Source('sketchfab_j16_andertan', '2b950f910677457fbb52b6096f81e70b', 'Shenyang J16 "Hidden Dragon"',
                   'https://sketchfab.com/3d-models/shenyang-j16-hidden-dragon-2b950f910677457fbb52b6096f81e70b',
                   'Shenyang J-16', 14.7, 21.9, 14392, 'x', 21.9 / 29.86,
                   glass=frozenset({3}), drop=frozenset({5}),
-                  floor=((-0.45, 1.2, 4.2), (0.45, 2.4, 7.7))),       # the canopy's glass tube's lower half
+                  canopy=((-0.45, 1.2, 4.2), (0.45, 2.95, 7.7))),     # a glass tube: its lower half the floor
 }
 
 
@@ -216,8 +218,10 @@ def build(src: Source, glb: str) -> dict:
     _req(abs(size[0] - src.span) < SLACK and abs(size[2] - src.length) < SLACK,
          f'{src.real}: {size[0]:.2f} m across, {size[2]:.2f} m long, not {src.span} x {src.length}')
     T, M = remap[T], s.material[keep]
-    floor = canopy_floor(P, T, np.isin(M, list(src.glass)), src.floor)
-    return {'positions': P, 'normals': N, 'uvs': s.uvs[used], 'tris': T[~floor], 'material': M[~floor],
+    glass = np.isin(M, list(src.glass))
+    floor = canopy_floor(P, T, glass, src.canopy)
+    P, N, UV, T, M = skirt(P, N, s.uvs[used], T, M, floor, glass, src.canopy)
+    return {'positions': P, 'normals': N, 'uvs': UV, 'tris': T, 'material': M,
             'materials': s.materials, 'size': [round(float(v), 3) for v in size], 'gear': gear,
             'canopy_floor': int(floor.sum())}
 
@@ -225,16 +229,14 @@ def build(src: Source, glb: str) -> dict:
 FLOOR_NORMAL = -0.5   # canopy_floor: a face turned more downward than this (its normal's y)
 
 
-def canopy_floor(P, T, glass, box: Box | None):  # noqa: ANN001, ANN201 - numpy in, a bool per triangle out
-    """The floor closing a canopy into a solid (Source.floor: the box round it): the triangles in `box` facing down
+def canopy_floor(P, T, glass, box: Box):  # noqa: ANN001, ANN201 - numpy in, a bool per triangle out
+    """The floor closing a canopy into a solid (Source.canopy: the box round it): the triangles in `box` facing down
     (their winding's normal, the side drawn, FLOOR_NORMAL) with the canopy's glass (`glass`, a bool per triangle of T)
     straight above their centre. Down-facing, they are drawn only to an eye under them (none: the canopy is opaque, the
     cockpit under it); to the seat's eye above them they are back faces, yet a wall: cockpits.clearance measures the
     cockpit's room to them."""
     import numpy as np
     floor = np.zeros(len(T), dtype=bool)
-    if box is None:
-        return floor
     t = P[T]
     n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
     n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
@@ -261,8 +263,64 @@ def canopy_floor(P, T, glass, box: Box | None):  # noqa: ANN001, ANN201 - numpy 
 
     if len(cand):
         floor[cand] = hit(centre, t[glass], True)
-    _req(floor.any(), f'no canopy floor in {box}')
     return floor
+
+
+SKIRT = 0.3        # m: how far skirt() hangs a canopy's open rim down into the fuselage
+SKIRT_OUT = 0.6    # skirt(): a side rim is this much of the canopy box's half-width or more from its middle
+
+
+def skirt(P, N, UV, T, M, floor, glass, box: Box):  # noqa: ANN001, ANN201 - numpy in and out
+    """(positions, normals, uvs, triangles, materials) without the `floor` triangles, a skirt hung from the canopy's
+    side rims: each open edge in `box` (one kept triangle on it, corners welded at 1 mm) that the floor left (a canopy
+    closed into a solid) or, a canopy open under (no floor: the A-10's), the glass's own (`glass`, a bool per
+    triangle; a closed canopy's windows' own edges lie in its frame), out at its sides (SKIRT_OUT of the box's
+    half-width from its middle: not a latch's or a rail's on the canopy's floor), running along the aircraft (its z at least twice its x and y)
+    with its triangle rising from it, drawn down SKIRT as a wall of its triangle's material facing away from the
+    middle (x). The sources' canopies stand a little over their fuselage's opening (the J-20's 4 cm at its sills, the
+    A-10's 3 cm): a ray from the cockpit under the sill leaves sideways through that slit (cockpits.exposed: the
+    first-person cockpit "seen from outside"), and the slit is a hairline of daylight under the canopy. The skirt
+    shuts it and stands inside the fuselage: drawn to nobody outside, a back face to the seat."""
+    import numpy as np
+    key = np.unique(np.round(P / 1e-3).astype(np.int64), axis=0, return_inverse=True)[1].reshape(-1)
+
+    def edges(tris):  # noqa: ANN001, ANN202 - {welded edge: [(triangle, corner a, corner b, the third corner)]}
+        out: dict = {}
+        for k, t in enumerate(tris):
+            for a, b, c in ((t[0], t[1], t[2]), (t[1], t[2], t[0]), (t[2], t[0], t[1])):
+                out.setdefault(frozenset((int(key[a]), int(key[b]))), []).append((k, int(a), int(b), int(c)))
+        return out
+    kept = np.flatnonzero(~floor)
+    floor_edges = edges(T[floor])
+    lo, hi = np.array(box[0]), np.array(box[1])
+    middle = (lo[0] + hi[0]) / 2.0
+    P, N, UV = list(P), list(N), list(UV)
+    tris, mats = list(T[kept]), list(M[kept])
+    for e, uses in edges(T[kept]).items():
+        if len(e) < 2 or len(uses) != 1:
+            continue
+        k, a, b, c = uses[0]
+        if e not in floor_edges and (floor.any() or not glass[kept[k]]):
+            continue
+        pa, pb = np.array(P[a]), np.array(P[b])
+        mid, d = (pa + pb) / 2.0, np.abs(pb - pa)
+        if not ((lo <= mid).all() and (mid <= hi).all() and d[2] >= 2.0 * max(d[0], d[1]) and P[c][1] > mid[1]
+                and abs(mid[0] - middle) >= SKIRT_OUT * (hi[0] - lo[0]) / 2.0):
+            continue
+        down = np.array([0.0, -SKIRT, 0.0])
+        n = np.cross(pb - pa, down)
+        if n[0] * (mid[0] - middle) < 0:   # wind it facing away from the middle
+            a, b, pa, pb = b, a, pb, pa
+            n = -n
+        n = n / max(np.linalg.norm(n), 1e-12)
+        base = len(P)
+        P += [pa, pb, pb + down, pa + down]
+        N += [n, n, n, n]
+        UV += [UV[a], UV[b], UV[b], UV[a]]
+        # winding as the hull's: a face's drawn side is the cross of its first two edges (the sources' convention)
+        tris += [(base, base + 1, base + 2), (base, base + 2, base + 3)]
+        mats += [M[kept[k]]] * 2
+    return np.array(P), np.array(N), np.array(UV), np.array(tris, dtype=np.int64), np.array(mats)
 
 
 def _png(rgb, path: str) -> None:  # noqa: ANN001 - numpy array

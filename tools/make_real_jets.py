@@ -112,14 +112,19 @@ def check(files: dict[str, bytes], game: vc.Game) -> None:
 
 
 CANOPY_REACH = 2.5   # m round the eye: the canopy (the farthest glass of the four, the A-10's bubble's back, 2.3 m)
+CANOPY_UNDER = 0.6   # m: the canopy's glass reaches no lower under the eye (its sills; a light's lens under the
+                     # fuselage, the A-10's 2 m down, is behind the fuselage's skin)
+EDGE_ON = 0.1        # a face turned to the eye less than this (cosine, 6 degrees) is seen edge-on: it covers nothing
+                     # (the J-20 lens's back end, slivers at eye height 1.3 m behind it)
 SHELL_SEAT0 = 1      # cockpit_shell's seat mask bit of the pilot's seat
 
 
 def check_cockpit(md, archive: str) -> None:  # noqa: ANN001 - mdb.Mdb, as written
     """The pilot's cockpit (pylib/cockpits.py) where its fit puts it, and the canopy kept out of its view: the eye's
     marker on the hull at the fit's eye; the room round the eye closed on every side (its native cabin a shell region,
-    cockpit_shell: hidden from the seat); every glass triangle within CANOPY_REACH of the eye that faces it (would be
-    drawn to it: the canopy is opaque) on a shell child hidden from seat 0. Without the cockpit assets nothing is
+    cockpit_shell: hidden from the seat); every glass triangle of the canopy (within CANOPY_REACH of the eye, at most
+    CANOPY_UNDER under it) that faces it more than EDGE_ON (would be drawn to it: the canopy is opaque) on a shell
+    child hidden from seat 0. Without the cockpit assets nothing is
     grafted (cockpits.graft_files says so): then no eye at all."""
     import numpy as np
     import cockpits
@@ -141,7 +146,7 @@ def check_cockpit(md, archive: str) -> None:  # noqa: ANN001 - mdb.Mdb, as writt
     shells = [n for n in names if n.startswith(cockpit_shell.PREFIX)]
     assert shells, f'{archive}: the native cabin round the eye is not a shell region (its room open on a side)'
     o = np.array(fit.eye)
-    drawn = 0
+    drawn = []
     for me in md.objects[0].meshes:
         if 'glass' not in md.name_of(md.materials[me.material].name):
             continue
@@ -150,12 +155,16 @@ def check_cockpit(md, archive: str) -> None:  # noqa: ANN001 - mdb.Mdb, as writt
         bone = np.array(read_elem(me, 'BLENDINDICES', 0))[np.array(g.triangles(me))[:, 0], 0]
         c = t.mean(1)
         n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-        facing = ((n * (o - c)).sum(1) > 0) & (np.linalg.norm(c - o, axis=1) < CANOPY_REACH)
+        to_eye = o - c
+        dist = np.linalg.norm(to_eye, axis=1)
+        cos = (n * to_eye).sum(1) / np.maximum(np.linalg.norm(n, axis=1) * dist, 1e-12)
+        facing = (cos > EDGE_ON) & (dist < CANOPY_REACH) & (c[:, 1] > o[1] - CANOPY_UNDER)
         for k in np.flatnonzero(facing):
             name = names[int(bone[k])]
             hidden = name.startswith(cockpit_shell.PREFIX) and int(name.split('_')[2]) & SHELL_SEAT0
-            drawn += not hidden
-    assert not drawn, f'{archive}: {drawn} canopy triangles face the pilot\'s eye and are drawn to it'
+            if not hidden:
+                drawn.append(tuple(round(float(x), 2) for x in c[k]))
+    assert not drawn, f'{archive}: {len(drawn)} canopy triangles face the pilot\'s eye and are drawn to it: {drawn[:6]}'
 
 
 def names() -> list[str]:
