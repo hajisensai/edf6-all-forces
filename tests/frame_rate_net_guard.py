@@ -159,6 +159,8 @@ PLUGIN_SENDERS = {'barrage.cpp', 'floatgun.cpp', 'gravity_net.cpp', 'player_vehi
                                             # dug, the hash round every TerrainDestructHashSeconds (GetTickCount64)
                   'building_sync.cpp',      # Guest polls from TerrainDestructTick at nextPoll; host replies only in Receive.
                   'combined_arms.cpp',      # Module tick + plugin_net pump; host roster broadcasts paced by 500 ms wall clock.
+                  'support_arrival.cpp',    # From the support tick's withdrawal (support_dispatch.cpp WithdrawGround, module
+                                            # tick): one ARRV a drill transport, when the host starts its bore down
                   'zw_ringgun.cpp'}  # ZwRingGunTick from ZwVehicleGearTick (module tick kAfterHudPublish, SharedFrameTick:
                                      # once a logic frame); a shot a zwring::Fire clock step (kInterval logic frames) held
 senders = {n for n, t in src.items() if re.search(r'plugin_net::(Send|Broadcast|SendHost)\(', t)} - {'plugin_net.cpp'}

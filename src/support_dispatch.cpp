@@ -1,6 +1,8 @@
 // Support requests select and verify an entry before any object exists. The host sends the resulting
 // matrices to peers. Real soldiers board stationary hulls, then the existing vehicle controllers enter.
 #include "flight_plan.h"
+#include "support_arrival.h"
+#include "support_arrival_logic.h"
 #include "edf_layout.h"
 #include "plugin_log.h"
 #include "scene.h"
@@ -90,8 +92,12 @@ struct Planning {
     // Underground an infantry call is planned as a drill transport (DrillPlan) first; no entry connected to the point by a
     // route that hull can drive (the caves narrower than it), its soldiers walk in from the entries instead.
     bool onFoot=false;
+    // A ground vehicle under open sky comes down on canopies near the point (support_arrival_logic.h DropCandidates, the
+    // entries then its landing points); none of them fit (roofed, steep, no route): its ground entries as before.
+    bool dropDecided=false,drop=false;
 };
 Planning planning{};
+static_assert(arrival::kDropMost<=support::kGroundEntryMost,"the landing points fit the entries' table");
 // The planning and deployment rows hold route states (ground_navigation.h RouteState, ~150 KB each): `row={}` would
 // build the empty value as a stack temporary first. Renew value-initialises the row where it stands.
 template<class T>
@@ -112,7 +118,10 @@ struct Deployment {
     float vehicleSample[3]{};ULONGLONG vehicleSampleAt=0;
     InfantryRoute infantry[3]{}; // one bounded coarse route per leader, not per follower
     ULONGLONG retiredFrame[support_net::kMaxUnits]{}; // an aircraft's crew deleted at this frame + 1 (Retire)
-    bool withdrawing=false; // its ground vehicle sent off by a map order (SupportWithdrawVehicle): back to its entry, removed
+    bool withdrawing=false; // its ground vehicle sent off by a map order (SupportWithdrawVehicle): driven off, removed unseen
+    // Where it drives to leave (support_arrival.h ArrivalWithdrawPoint: away from the player, out of sight first) and since
+    // when it has been leaving (kWithdrawMostMs: removed where it is, logged, rather than driven about for ever).
+    bool exitChosen=false;float exitAt[3]{};ULONGLONG withdrawSince=0;
     // The soldiers it delivered as a squad (handed to transport.cpp TransportDeliver): the player's now. Retire /
     // WithdrawGround put one still seated off, never delete it with the crew (2026-10-11 review: a squad that left its
     // trip while aboard went home with the vehicle and was deleted there).
@@ -212,6 +221,15 @@ bool InfantryCatalog(std::uint32_t catalog) noexcept {
 // transports, the airdrops, the strikes, the rescue) and add an airdrop. Its plan: the hull, its driver, the riders.
 bool DrillPlan(const SupportPlan& plan) noexcept {
     return plan.count && plan.units[0].resourceId==kSupportDrillTransportResource && InfantryCatalog(plan.catalogId);
+}
+// A ground hull of the dispatcher's (a stock kind's, the drill transport): not the submarine's / drones' (their own range).
+bool GroundHullResource(std::uint32_t resource) noexcept {
+    return (resource>=kVehicle && resource<kVehicle+static_cast<unsigned>(kSupportVehicleCount)) || resource==kSupportDrillTransportResource;
+}
+// A ground vehicle's plan whose hull comes down on canopies (support_arrival_logic.h IsDropPlan: made over its crew's ground).
+bool DropPlan(const SupportPlan& plan) noexcept {
+    return plan.count>=2 && plan.units[0].resourceId>=kVehicle && plan.units[0].resourceId<kVehicle+static_cast<unsigned>(kSupportVehicleCount) &&
+           plan.units[1].role==1 && arrival::IsDropPlan(plan.units[0].matrix[13],plan.units[1].matrix[13]);
 }
 npc::navigation::Profile InfantryRouteProfile() noexcept {
     npc::navigation::Profile profile;profile.cell=4;profile.waypointRadius=kInfantryWaypointRadius;profile.greed=npc::navigation::kRouteGreed;return profile;
@@ -811,6 +829,30 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
     if(vehicle && (!spec || !Cfg().npcBoarding || !SupportVehicleReady(kind,mode))) {
         Refuse(catalog,"vehicle resource not preloaded / NpcBoarding off",L"该车辆的资源或交付能力不可用");return PlanResult::refused;
     }
+    // A ground vehicle on a map with open sky over the point is paradropped (2026-12-12, the user: 「地表地面载具的话降落伞
+    // 不错吧」): its landing points round the point first. Its canopy is the installer's file: not preloaded, the install is
+    // broken and the call is refused (nothing stands in for it). Underground / roofed over: driven in from an entry.
+    if(vehicle && !planning.dropDecided) {
+        planning.dropDecided=true;
+        planning.drop=!SupportMissionPolicy().underground && ArrivalSkyClear(target);
+        if(planning.drop && !SupportHeavyChuteReady()) {
+            Refuse(catalog,"EDF6VC_CHUTE_HEAVY.SGO not installed / preloaded (ground vehicles are paradropped under open sky)",
+                   L"载具伞降资源未安装：露天地图的地面载具支援由伞降送达，请用安装器重新安装");
+            return PlanResult::refused;
+        }
+    }
+    if(planning.drop && !planning.entriesMade) {
+        const auto points=arrival::DropCandidates(target,player.at ? player.pos : nullptr,player.at ? player.pos : nullptr);
+        planning.entries=support::GroundEntries{};
+        for(int i=0;i<points.count;++i){planning.entries.at[i][0]=points.at[i][0];planning.entries.at[i][1]=points.at[i][1];}
+        planning.entries.count=points.count;
+        planning.entriesMade=true;planning.edge=0;
+        Log("SUPPORT plan catalog=%u: %d landing points round (%.0f,%.0f,%.0f) for a paradrop",catalog,points.count,target[0],target[1],target[2]);
+    }
+    if(planning.drop && planning.edge>=planning.entries.count) {
+        Log("SUPPORT plan catalog=%u: no landing point open, level and connected: driven in from a ground entry",catalog);
+        planning.drop=false;planning.entriesMade=false;planning.edge=0;Renew(planning.navigation);return PlanResult::pending;
+    }
     // Fix physical candidates at request start; visibility does not filter or reorder them.
     if(!planning.entriesMade) {
         planning.entries=support::GroundEntryCandidates(area,target,player.pos,NearDrawDistance(),[](const float*) noexcept {return false;});
@@ -833,6 +875,28 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
     };
     if(!groundsnap::Find(entry[0],entry[2],target[1],groundsnap::kStandHeight,npc::navigation::Profile{}.maxWaterDepth,&MapGroundNear,&SeaAt,&MapRay,&entry[1]))
         return nextEdge("no dry standable ground");
+    if(planning.drop) {
+        // The landing point: the sky clear over it and round it (the canopies' spread), its four corners on ground level
+        // enough (support_arrival_logic.h JudgeSite), the hull facing the point.
+        const float dx=target[0]-entry[0],dz=target[2]-entry[2],dl=std::sqrt(dx*dx+dz*dz);
+        const float hx=dl>0.1f ? dx/dl : 0.0f,hz=dl>0.1f ? dz/dl : 1.0f;
+        arrival::DropSite site{};
+        constexpr float kCorner[4][2]={{-1,1},{1,1},{-1,-1},{1,-1}};   // (right, ahead) signs: front left, front right, back left, back right
+        for(int c=0;c<4;++c) {
+            const float r=kCorner[c][0]*spec->halfWidth,a=kCorner[c][1]*spec->halfLength;
+            const float x=entry[0]+hz*r+hx*a,z=entry[2]-hx*r+hz*a;
+            float h=0.0f;
+            site.corner[c]=MapGroundNear(x,z,entry[1],&h,true) && std::isfinite(h) ? h : NAN;
+        }
+        site.sky[0]=ArrivalSkyClear(entry);
+        for(int k=0;k<4;++k) {
+            const float a=1.5707963f*static_cast<float>(k);
+            const float at[3]={entry[0]+std::cos(a)*arrival::kDropSkyAside,entry[1],entry[2]+std::sin(a)*arrival::kDropSkyAside};
+            site.sky[1+k]=ArrivalSkyClear(at);
+        }
+        if(const auto verdict=arrival::JudgeSite(site,spec->halfWidth,spec->halfLength);verdict!=arrival::SiteVerdict::ok)
+            return nextEdge(arrival::SiteText(verdict));
+    }
     auto profile=InfantryRouteProfile();
     if(spec)profile=VehicleRouteProfile(*spec);
     // Admission needs a safe initial movement corridor, not a complete cross-map A* search. The actual crew
@@ -871,9 +935,18 @@ support_net::PlanResult Plan(std::uint32_t catalog,const float* target,std::uint
         if(mode==SupportCrewMode::soldiers && composed)count=1+static_cast<unsigned>(load.count);
         if(count>support_net::kMaxUnits-1)count=support_net::kMaxUnits-1;
         for(unsigned i=0;i<count;++i)crew[i]=i>0 && composed ? SupportLoadoutResource(load,static_cast<int>(i-1)) : driver;
-        if(!AddUnit(plan,kVehicle+static_cast<unsigned>(kind),0,entry,heading) ||
+        // Paradropped: the hull made kDropHeight over its landing point (into the lowest cloud over it, gpufx), its crew
+        // planned on the ground there (made inside it at once: SpawnDeployment), which marks the plan a drop on every peer
+        // (arrival::IsDropPlan).
+        float hullAt[3]={entry[0],entry[1],entry[2]};
+        if(planning.drop)hullAt[1]=entry[1]+arrival::DropAltitude(entry[1],[&](float y) noexcept {
+            const float at[3]={entry[0],y,entry[2]};return ArrivalCloudAt(at);
+        });
+        if(!AddUnit(plan,kVehicle+static_cast<unsigned>(kind),0,hullAt,heading) ||
            !AddCrew(plan,1,entry,heading,count,spec->halfWidth,crew,0.55f))
             return nextEdge("no level ground for the crew");
+        if(planning.drop)Log("SUPPORT plan catalog=%u: paradropped from %.0f m onto (%.0f,%.0f,%.0f), %.0f m from the point",catalog,
+                             hullAt[1]-entry[1],entry[0],entry[1],entry[2],distance);
         // The hull's pylons (SupportVehicle_<key>); its crew's colours (SupportCrewColour: the driver, and every seat when
         // the call brings its own crew), a composed load's passengers' the preset's (unit 1 is the driver, 2.. the load).
         plan.units[plan.count-count-1].variant=HullVariant(catalog);
@@ -1081,6 +1154,12 @@ bool Validate(const SupportPlan& plan) noexcept {
            plan.units[0].resourceId!=kVehicle+static_cast<unsigned>(kind))return false;
         if(!member(plan.units[1].resourceId) || plan.units[1].role!=1)return false;
         for(unsigned i=2;i<plan.count;++i)if(!IsSupportSoldierResource(plan.units[i].resourceId) || plan.units[i].role!=1)return false;
+        // A paradrop (its hull over its crew's ground): its canopies drawn here too, never under a roof of this mission's.
+        if(arrival::IsDropPlan(plan.units[0].matrix[13],plan.units[1].matrix[13]) &&
+           (SupportMissionPolicy().underground || !SupportHeavyChuteReady())) {
+            Log("SUPPORT validate catalog=%u: a paradrop plan, underground here or EDF6VC_CHUTE_HEAVY.SGO not preloaded",plan.catalogId);
+            return false;
+        }
     } else {
         // The call's own 4 / 12, or a composed load of one to twelve.
         if(!plan.count || plan.count>static_cast<unsigned>(kSupportLoadoutMost))return false;
@@ -1242,6 +1321,8 @@ void Retire(Deployment& deployed) noexcept {
 // A support ground vehicle withdrawn by a map order (SupportWithdrawVehicle): driven back along a ground route to the entry
 // it came in at, there its own crew still aboard deleted and then the hull once its seats are empty (as Retire does an
 // aircraft's). With no driver it goes where it stands. A player aboard keeps it (the withdrawal ends).
+// The longest a withdrawn ground vehicle drives about to get out of sight before it is removed where it is.
+constexpr ULONGLONG kWithdrawMostMs=90000;
 void WithdrawGround(Deployment& deployed) noexcept {
     if(!Alive(deployed.objects[0])){deployed.withdrawing=false;return;}
     auto* hull=static_cast<unsigned char*>(const_cast<void*>(deployed.objects[0].obj));
@@ -1251,6 +1332,7 @@ void WithdrawGround(Deployment& deployed) noexcept {
     auto& retired=deployed.retiredFrame[0];
     if(retired) {
         if(DeleteSupportVehicle(hull)) {
+            ArrivalForget(hull);   // its sink's draw offset dropped with it (the model's address is free now)
             Log("SUPPORT deployment %llu: its vehicle withdrawn (deleted)",static_cast<unsigned long long>(deployed.id));
             deployed.withdrawing=false;return;
         }
@@ -1272,17 +1354,39 @@ void WithdrawGround(Deployment& deployed) noexcept {
                                    GroundCatalog(deployed.plan.catalogId,kind,mode) ? SupportVehicleInfo(kind) : nullptr;
     if(!spec){deployed.withdrawing=false;return;}
     const float* position=reinterpret_cast<const float*>(hull+kPosition);
-    const float* exit=deployed.plan.units[0].matrix+12;
-    bool there=!NpcDriver(hull);
-    if(!there) {
-        float waypoint[3];
-        const auto path=GroundNavigate(deployed.navigation,position,exit,kVehicleArrival,GameMs(),waypoint,VehicleRouteProfile(*spec));
-        if(path==npc::navigation::Result::moving)NpcPrepareVehicleRoutePost(hull,waypoint,kVehicleDriverHold);
-        else if(path==npc::navigation::Result::arrived)there=true;
-        else if(path==npc::navigation::Result::blocked)there=support::FlatDistance(position,player.pos)>300.0f;   // out of the way
-        else NpcPrepareVehicleRoutePost(hull,position,kVehicleDriverHold);
+    const bool drill=DrillPlan(deployed.plan);
+    // The drill transport bores down where it got to (its sink drawn on every machine: SupportWithdrawNote), then goes.
+    if(ArrivalSinking(hull)) {
+        if(!ArrivalSunk(hull))return;
+    } else {
+        // It drives away from the player to a point out of sight (ArrivalWithdrawPoint, chosen once) and is removed the
+        // moment no one here can see it (behind the ground / buildings, or past the draw distance): never before the
+        // player's eyes (2026-12-12: 「凭空出现」 the other way). Past kWithdrawMostMs it is removed where it is (logged).
+        if(!deployed.exitChosen) {
+            deployed.exitChosen=true;
+            if(!ArrivalWithdrawPoint(position,deployed.exitAt))std::memcpy(deployed.exitAt,position,sizeof deployed.exitAt);
+            Log("SUPPORT deployment %llu: withdrawing to (%.0f,%.0f,%.0f), %.0f m off",static_cast<unsigned long long>(deployed.id),
+                deployed.exitAt[0],deployed.exitAt[1],deployed.exitAt[2],support::FlatDistance(position,deployed.exitAt));
+        }
+        const bool late=GameMs()-deployed.withdrawSince>kWithdrawMostMs;
+        bool there=!NpcDriver(hull);
+        if(!there) {
+            float waypoint[3];
+            const auto path=GroundNavigate(deployed.navigation,position,deployed.exitAt,kVehicleArrival,GameMs(),waypoint,VehicleRouteProfile(*spec));
+            if(path==npc::navigation::Result::moving)NpcPrepareVehicleRoutePost(hull,waypoint,kVehicleDriverHold);
+            else if(path==npc::navigation::Result::arrived || path==npc::navigation::Result::blocked)there=true;
+            else NpcPrepareVehicleRoutePost(hull,position,kVehicleDriverHold);
+        }
+        if(drill) {
+            if(!there && !late)return;
+            NpcPrepareVehicleRoutePost(hull,position,kVehicleDriverHold);
+            ArrivalSinkBegin(hull);
+            return;
+        }
+        if(!ArrivalOutOfSight(position,spec->height) && !late)return;
+        if(late)Log("SUPPORT deployment %llu: still in sight after %llu s withdrawing: removed where it is",
+                    static_cast<unsigned long long>(deployed.id),static_cast<unsigned long long>(kWithdrawMostMs/1000));
     }
-    if(!there)return;
     ClearSeated(deployed,0,hull);
     retired=GameFrame()+1;
     Log("SUPPORT deployment %llu: its withdrawn vehicle is out: its crew deleted",static_cast<unsigned long long>(deployed.id));
@@ -1393,6 +1497,38 @@ bool BoardAirborne(Deployment& deployed,bool networked) noexcept {
     }
     return true;
 }
+// A ground hull of a just created deployment (a tank / APC / truck, the drill transport): its real crew (made unregistered
+// beside it) seated in it at once (NpcSeatCrewNow: the stock RideVehicle, no walk), then hull and crew registered
+// (networked), as BoardAirborne does an aircraft's: no ride event crosses the network before peers know the objects.
+// Then its arrival as it is seen starts on every machine (support_arrival.h): a paradrop falls under its canopies to
+// its landing point (the crew's planned ground), the drill transport bores up out of the ground at its entry.
+bool BoardGround(Deployment& deployed,bool networked) noexcept {
+    const auto& plan=deployed.plan;
+    for(unsigned i=0;i<plan.count;++i) {
+        if(plan.units[i].role || !GroundHullResource(plan.units[i].resourceId))continue;
+        auto* vehicle=static_cast<unsigned char*>(const_cast<void*>(deployed.objects[i].obj));
+        unsigned char* crew[support_net::kMaxUnits];int count=0;
+        unsigned first=0;
+        for(unsigned k=0;k<plan.count;++k)if(plan.units[k].role==i+1){if(!count)first=k;crew[count++]=static_cast<unsigned char*>(const_cast<void*>(deployed.objects[k].obj));}
+        const int seated=count ? NpcSeatCrewNow(vehicle,crew,count) : 0;
+        if(seated!=count) {
+            Log("SUPPORT spawn %llu: %d of %d crew seated in its ground vehicle %u",static_cast<unsigned long long>(deployed.id),seated,count,i);
+            return false;
+        }
+        if(networked) {
+            if(!RegisterSupportObject(vehicle,plan.units[i].netId))return false;
+            for(unsigned k=0;k<plan.count;++k)if(plan.units[k].role==i+1 && !RegisterSupportObject(deployed.objects[k].obj,plan.units[k].netId))return false;
+        }
+        if(plan.units[i].resourceId==kSupportDrillTransportResource)ArrivalEmergeBegin(vehicle);
+        else if(count && arrival::IsDropPlan(plan.units[i].matrix[13],plan.units[first].matrix[13])) {
+            SupportVehicleKind kind{};SupportCrewMode mode{};
+            const SupportVehicleSpec* spec=GroundCatalog(plan.catalogId,kind,mode) ? SupportVehicleInfo(kind) : nullptr;
+            const float landing[3]={plan.units[i].matrix[12],plan.units[first].matrix[13],plan.units[i].matrix[14]};
+            if(spec)ArrivalDropBegin(vehicle,spec->halfWidth,spec->halfLength,spec->height,landing);
+        }
+    }
+    return true;
+}
 bool SpawnDeployment(std::uint64_t id,const SupportPlan& plan,bool remote,bool networked) noexcept {
     if((InSession() && !networked) || !Validate(plan))return false;
     Deployment* deployed=deployments.FindOrAppend("support deployments",[](const Deployment& row){return !row.used;});
@@ -1402,7 +1538,10 @@ bool SpawnDeployment(std::uint64_t id,const SupportPlan& plan,bool remote,bool n
         const auto& unit=plan.units[i];ObjRef object;
         // An airborne aircraft's crew: made unregistered, seated below, then registered (no ride event before peers
         // know the objects); every other soldier as before.
-        const bool aboard=unit.role && IsSupportAirborneAircraft(plan.units[unit.role-1].resourceId);
+        // A ground hull's crew (the drill transport's, a paradropped one's, one driven in) the same: they come seated
+        // (2026-12-12, the user: 「乘员改用 NpcSeatCrewNow 直接坐进车里出场是肯定的」).
+        const bool aboard=unit.role && (IsSupportAirborneAircraft(plan.units[unit.role-1].resourceId) ||
+                                        GroundHullResource(plan.units[unit.role-1].resourceId));
         // The unit's variant file (Validate decoded it): made from it when applied and here; a wanted one this machine
         // lacks goes on its pending list (the host's preset), a soldier whose applied look is missing here comes stock.
         wchar_t file[96]{},path[128]{};
@@ -1443,7 +1582,8 @@ bool SpawnDeployment(std::uint64_t id,const SupportPlan& plan,bool remote,bool n
                 Destroy(id);return false;
             }
             object=ObjRef::Of(vehicle);deployed->objects[i]=object;
-            if(networked && !IsSupportAirborneAircraft(unit.resourceId) && !RegisterSupportObject(vehicle,unit.netId)){Destroy(id);return false;}
+            if(networked && !IsSupportAirborneAircraft(unit.resourceId) && !GroundHullResource(unit.resourceId) &&
+               !RegisterSupportObject(vehicle,unit.netId)){Destroy(id);return false;}
         }
         deployed->objects[i]=object;
     }
@@ -1459,7 +1599,7 @@ bool SpawnDeployment(std::uint64_t id,const SupportPlan& plan,bool remote,bool n
                !AddSupportSubmarineDrone(parent,deployed->objects[0])){Destroy(id);return false;}
         }
     }
-    if(!BoardAirborne(*deployed,networked)){Destroy(id);return false;}
+    if(!BoardAirborne(*deployed,networked) || !BoardGround(*deployed,networked)){Destroy(id);return false;}
     // A support Vehicler (the ZwVehicler factory's body) gets a vehicle of its own once it stands on its feet: the host's
     // (offline this machine's) to ask (zw_vehicle_dispatch.h NoteZwCrewVehicler; it checks the class and the authority).
     if(!remote)
@@ -1488,7 +1628,9 @@ bool SpawnDeployment(std::uint64_t id,const SupportPlan& plan,bool remote,bool n
         return true;
     }
     if(deployed->started)Status(L"空中支援已从场外空中入场，正在飞往目标");
-    else Status(networked ? L"支援已在入口集结，正在自动同步部署对象" : L"支援已在入口集结，真实机组正在登车");
+    else if(DropPlan(plan))Status(L"支援载具正在伞降，机组已在车内");
+    else if(DrillPlan(plan))Status(L"钻地运兵车正在钻出地面");
+    else Status(networked ? L"支援已在入口集结，正在自动同步部署对象" : L"支援已在入口集结，机组已在车内");
     return true;
 }
 bool Spawn(std::uint64_t id,const SupportPlan& plan,bool remote) noexcept {
@@ -1528,7 +1670,8 @@ bool Assign(Deployment& deployed) noexcept {
         const auto& unit=plan.units[i];
         if(IsSupportLeaderResource(unit.resourceId)){leader=deployed.objects[i];continue;}
         if(IsSupportSoldierResource(unit.resourceId) && !unit.role && leader && !FollowSupportSoldier(deployed.objects[i],leader))return false;
-        if(unit.resourceId<kAircraft || deployed.remote || IsSupportAirborneAircraft(unit.resourceId))continue;   // aboard already
+        if(unit.resourceId<kAircraft || deployed.remote || IsSupportAirborneAircraft(unit.resourceId) ||
+           GroundHullResource(unit.resourceId))continue;   // aboard already (BoardAirborne / BoardGround)
         unsigned char* crew[support_net::kMaxUnits];int count=0;
         for(unsigned k=0;k<plan.count;++k)if(plan.units[k].role==i+1)crew[count++]=static_cast<unsigned char*>(const_cast<void*>(deployed.objects[k].obj));
         if(NpcBoardCrew(static_cast<unsigned char*>(const_cast<void*>(deployed.objects[i].obj)),crew,count)!=count)return false;
@@ -1569,7 +1712,7 @@ bool Assign(Deployment& deployed) noexcept {
         return true;
     }
     deployed.assigned=true;
-    if(!IsRescue(plan.catalogId))Status(L"全员已确认，真实机组正在登车");   // the rescue's line is its own (RescueNote)
+    if(!IsRescue(plan.catalogId))Status(L"全员已确认，支援正在入场");   // the rescue's line is its own (RescueNote)
     return true;
 }
 void Configure() noexcept {
@@ -1613,6 +1756,7 @@ bool SupportWithdrawVehicle(const void* vehicle) noexcept {
         if(!deployed)return false;
         if(deployed->plan.units[unit].resourceId>=kVehicle) {
             deployed->withdrawing=true;deployed->delivered=true;deployed->retiredFrame[0]=0;deployed->navigation.initialized=false;
+            deployed->exitChosen=false;deployed->withdrawSince=GameMs();
             Log("SUPPORT deployment %llu: its vehicle withdrawn by order: back to its entry",static_cast<unsigned long long>(deployed->id));
             Status(L"支援车辆撤离中：返回入场点后离开战场");
             return true;
@@ -2113,6 +2257,7 @@ void SupportDispatchTick() noexcept {
     if(dispatchFrame==GameFrame())return;
     dispatchFrame=GameFrame();
     Configure();SupportNetTick();
+    ArrivalTick();            // the arrivals as they are seen: the paradrops' fall and canopies, the drill transport's boring
     ZwVehicleTick();          // the Vehicler's vehicles: made hulls activated with their transactions
     MissionCrewQuietTick();   // the mission AI vehicles' crews: quiet while aboard (every machine, its own copies)
     AirdropTestCall();
@@ -2232,6 +2377,8 @@ void SupportDispatchTick() noexcept {
                 alive ? "boarding took past kBoardLimit" : "a unit lost before it set off",boarded);
             const auto id=deployed.id;if(deployed.networked)ReportSupportFailure(id);else Destroy(id);continue;
         }
+        // A paradropped hull sets off once down, the drill transport once out of the ground (support_arrival.h).
+        if(!deployed.started && boarded && !ArrivalSettled(deployed.objects[0].obj))continue;
         if(!deployed.started && boarded) {
             bool started=true;
             for(unsigned i=0;i<deployed.plan.count;++i) {
@@ -2376,6 +2523,7 @@ void SupportDispatchTick() noexcept {
 void ResetSupportDispatch() noexcept {
     airdropTestSince=0;airdropTestAsked=false;
     // Mission reset invalidates the old objects; do not delete through last mission's borrowed pointers.
+    ResetArrivals();
     Renew(planning);for(auto& row:deployments)Renew(row);offlinePending=false;offlinePlanned=false;offlineCharge=0;offlineSince=0;nextOffline=1;status[0]=0;configNoticeShown=false;
     rescueNote[0]=0;rescueSubmitting=false;rescueEnded=false;rescueRequest=0;
     legacyNoticed=false;loadoutNoticed=false;variantNote[0]=0;

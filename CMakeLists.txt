@@ -196,7 +196,7 @@ target_sources(EDF6VehicleCrew PRIVATE src/support_soldier.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/npc_arms.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/npc_gunner_aim.cpp src/real_driver_native.cpp src/mission_crew.cpp src/vehicle_target.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/command_unit.cpp)
-target_sources(EDF6VehicleCrew PRIVATE src/support_spawn.cpp src/support_firepower.cpp)
+target_sources(EDF6VehicleCrew PRIVATE src/support_spawn.cpp src/support_firepower.cpp src/support_arrival.cpp)
 target_sources(EDF6VehicleCrew PRIVATE src/zw_vehicle_catalog.cpp src/zw_vehicle_dispatch.cpp)
 # The Vehicler's V4..V9: unlocks by progress and capture, 1K17's heat, TV-8's fallout (src/zw_vehicle_gear.h).
 target_sources(EDF6VehicleCrew PRIVATE src/zw_vehicle_gear.cpp)
