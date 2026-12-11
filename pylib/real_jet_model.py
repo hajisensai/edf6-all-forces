@@ -220,11 +220,13 @@ def check_archive(arc: bytes, model: str) -> None:
         _req(err < 1e-4, f'bone {md.name_of(b.name)}: bind x inverse bind off identity by {err}')
     lo = 1e9
     hull = names.index(HULL)
+    shown: list[tuple[list, list]] = []
     for j, me in enumerate(md.objects[0].meshes):
         idx = struct.unpack(f'<{len(me.indices) // 2}H', me.indices)
         _req(bool(idx) and len(idx) % 3 == 0 and max(idx) < me.nverts < 0x10000, f'mesh {j}: index buffer')
         if cockpits.grafted_material(md.name_of(md.materials[me.material].name)):
             continue
+        shown.append((g.mesh_positions(me), idx))
         bi, bw = g.skin_columns(me)
         for p, r, wt in zip(g.mesh_positions(me), bi, bw):
             # a cockpit shell region's child stands for the hull (cockpits.own_bone)
@@ -232,6 +234,25 @@ def check_archive(arc: bytes, model: str) -> None:
                  f'mesh {j}: skin {r} {wt}')
             lo = min(lo, p[1])
     _req(-0.05 < lo < 0.05, f'{model}: its lowest point at y {lo:.3f}, not the origin')
+    check_sides(shown, model)
+
+
+BACK_VIEWS_PIXEL = 0.05   # m: check_sides' views' pixel
+BACK_SEEN_MOST = 0.002    # of a view's covered pixels, the most showing a back face (tools/prep_real_jets.py back_faces
+                          # leaves 0.0004 at most; a one-sheet fin seen from behind is 0.14 of the J-16's side view)
+
+
+def check_sides(meshes: list[tuple[list, list]], model: str) -> None:
+    """Seen from outside (pylib/outside_views.py: the 6 axes and 8 corners), the model shows back faces nowhere: the game
+    culls them, a part the source drew one-sided (a fin, a strake: tools/prep_real_jets.py back_faces) would be a hole."""
+    import numpy as np
+    import outside_views
+    P = np.concatenate([np.asarray(p, dtype=np.float64) for p, _ in meshes])
+    starts = np.cumsum([0] + [len(p) for p, _ in meshes[:-1]])
+    T = np.concatenate([np.asarray(i, dtype=np.int64).reshape(-1, 3) + o for (_p, i), o in zip(meshes, starts)])
+    for d, covered, back, where in outside_views.back_fraction(P, T, outside_views.directions(False), BACK_VIEWS_PIXEL):
+        _req(back <= BACK_SEEN_MOST, f'{model}: seen along {np.round(d, 2).tolist()}, {100 * back:.2f} % of its {covered} '
+             f'pixels are back faces (the game culls them: holes), round {np.round(where[:4], 1).tolist()}')
 
 
 def main(argv: list[str]) -> int:

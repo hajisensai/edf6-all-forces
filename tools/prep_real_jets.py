@@ -18,7 +18,10 @@ out of four Sketchfab models (SOURCES; their licences: SOURCE.txt) into the mode
     python tools/prep_real_jets.py <downloads folder> [<models folder>]
 
 The downloads folder holds one folder per model (SOURCES' folder), each with the model's Sketchfab download as
-model.glb (the glTF binary the download API gives, read as data by pylib/gltf.py: nothing in it runs).
+model_gltf.zip, the download API's gltf flavour (scene.gltf, its buffers and images: the textures at their full
+resolution; the glb flavour caps them at 1024 x 1024, which made the models look blurred). It is read as data only:
+glb_from_zip repacks the zip's members, by the names scene.gltf gives, into one glTF binary that pylib/gltf.py reads;
+nothing is extracted and nothing in it runs. Textures are held to MAX_SIDE on their longer side.
 
 Flying, not parked: the landing gear is left out. The A-10 (bohmerang's series) has it twice, down ("landingOn") and
 stowed with its doors shut ("landingOff"): the stowed one is kept, by node (Source.keep). mgg8's J-20 and MiG-31 have it
@@ -31,7 +34,13 @@ from the seat they are back faces, not drawn. Where a source closes its canopy i
 MiG-31's painted canopy frame and windscreen, the J-16's glass tube) its floor is left out (canopy_floor, Source.canopy):
 seen from nowhere outside (under the opaque canopy, over the cockpit), it stood where the pilot's cockpit is and cut the
 room the first-person cockpit is laid out in (cockpits.clearance) off at the canopy's sill. A skirt hangs from each
-canopy's side rims into the fuselage (skirt): the slit the sources leave between canopy and fuselage shut. Each source's own frame and units are turned into game space
+canopy's side rims into the fuselage (skirt): the slit the sources leave between canopy and fuselage shut.
+Every source's materials are glTF doubleSided (drawn from both sides); the game culls back faces. Where a source models a
+thin part as one sheet (the J-16's fins, its strakes' sides, the MiG-31's fins' inner faces) the game would draw it
+from one side only (a fin seen from its back: a stick, its edge): every triangle seen from its back from anywhere
+outside (pylib/outside_views.py seen_sides, 26 views round the model) is given a back face (back_faces: its corners
+again, normals turned round, the winding reversed), as doubleSided draws it; nothing seen from outside shows a back
+face then (held: BACK_SEEN_MOST). Each source's own frame and units are turned into game space
 by a rotation and a uniform scale (Source.nose, Source.scale: windings kept); each is held to the real aircraft's span
 and length (Source.span, Source.length).
 """
@@ -47,6 +56,10 @@ import tempfile
 from dataclasses import dataclass, field
 
 import _paths  # noqa: F401  直接运行时补上 PYTHONPATH 的目录
+import outside_views  # noqa: E402
+
+GLTF_ZIP = 'model_gltf.zip'
+MAX_SIDE = 2048       # px: a texture's longer side at most (the sources' 4096 maps halved: 1.2 cm a texel on the A-10)
 
 DEV_MODELS = r'D:\APP\edf6-models'
 OUT_SUBDIR = 'real_jets'
@@ -221,9 +234,33 @@ def build(src: Source, glb: str) -> dict:
     glass = np.isin(M, list(src.glass))
     floor = canopy_floor(P, T, glass, src.canopy)
     P, N, UV, T, M = skirt(P, N, s.uvs[used], T, M, floor, glass, src.canopy)
+    P, N, UV, T, M, backed = back_faces(P, N, UV, T, M)
+    worst = max(r[2] for r in outside_views.back_fraction(P, T))
+    _req(worst <= BACK_SEEN_MOST, f'{src.real}: {100 * worst:.2f} % of a view outside still shows back faces')
     return {'positions': P, 'normals': N, 'uvs': UV, 'tris': T, 'material': M,
             'materials': s.materials, 'size': [round(float(v), 3) for v in size], 'gear': gear,
-            'canopy_floor': int(floor.sum())}
+            'canopy_floor': int(floor.sum()), 'back_faces': backed}
+
+
+SEEN_BACK = 2          # pixels (outside_views.PIXEL, every view): a triangle seen from its back this much gets its back face
+BACK_SEEN_MOST = 0.001  # of a view's covered pixels, the most still showing a back face (two sheets nearly coinciding)
+
+
+def back_faces(P, N, UV, T, M):  # noqa: ANN001, ANN201 - numpy in and out
+    """Every triangle seen from its back from outside (outside_views.seen_sides: SEEN_BACK pixels) again, turned round:
+    its corners copied with their normals negated and its winding reversed (a doubleSided material's back face as
+    glTF draws it); the count of them besides."""
+    import numpy as np
+    _front, back = outside_views.seen_sides(P, T)
+    two = np.flatnonzero(back >= SEEN_BACK)
+    if not len(two):
+        return P, N, UV, T, M, 0
+    used = np.unique(T[two])
+    remap = np.full(len(P), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used)) + len(P)
+    T2 = remap[T[two]][:, ::-1]
+    return (np.concatenate([P, P[used]]), np.concatenate([N, -N[used]]), np.concatenate([UV, UV[used]]),
+            np.concatenate([T, T2]), np.concatenate([M, M[two]]), int(len(two)))
 
 
 FLOOR_NORMAL = -0.5   # canopy_floor: a face turned more downward than this (its normal's y)
@@ -323,6 +360,60 @@ def skirt(P, N, UV, T, M, floor, glass, box: Box):  # noqa: ANN001, ANN201 - num
     return np.array(P), np.array(N), np.array(UV), np.array(tris, dtype=np.int64), np.array(mats)
 
 
+def glb_from_zip(path: str) -> bytes:
+    """The gltf flavour's zip at `path` as one glTF binary: scene.gltf's buffers and image files (members named by its
+    URIs, relative, no '..') packed into the binary chunk, each image a buffer view."""
+    import zipfile
+    from urllib.parse import unquote
+    with zipfile.ZipFile(path) as z:
+        names = {n.replace('\\', '/'): n for n in z.namelist()}
+        gl = [n for n in names if n.lower().endswith('.gltf')]
+        _req(len(gl) == 1, f'{path}: glTF files {gl}')
+        base = gl[0].rsplit('/', 1)[0] + '/' if '/' in gl[0] else ''
+        g = json.loads(z.read(names[gl[0]]))
+
+        def member(uri: str) -> bytes:
+            rel = unquote(uri)
+            _req(not uri.startswith('data:') and '..' not in rel and not rel.startswith('/') and base + rel in names,
+                 f'{path}: URI {uri!r}')
+            return z.read(names[base + rel])
+        blob = bytearray()
+
+        def put(data: bytes) -> int:
+            blob.extend(b'\0' * (-len(blob) % 8))
+            blob.extend(data)
+            return len(blob) - len(data)
+        offsets = [put(member(b['uri'])) for b in g['buffers']]
+        for v in g.get('bufferViews', []):
+            v['byteOffset'] = v.get('byteOffset', 0) + offsets[v['buffer']]
+            v['buffer'] = 0
+        for im in g.get('images', []):
+            if 'uri' in im:
+                uri = im.pop('uri')
+                data = member(uri)
+                g['bufferViews'].append({'buffer': 0, 'byteOffset': put(data), 'byteLength': len(data)})
+                im['bufferView'] = len(g['bufferViews']) - 1
+                im.setdefault('mimeType', 'image/png' if uri.lower().endswith('.png') else 'image/jpeg')
+    blob.extend(b'\0' * (-len(blob) % 4))
+    g['buffers'] = [{'byteLength': len(blob)}]
+    js = json.dumps(g, separators=(',', ':')).encode('utf-8')
+    js += b' ' * (-len(js) % 4)
+    return (struct.pack('<III', 0x46546C67, 2, 28 + len(js) + len(blob)) + struct.pack('<II', len(js), 0x4E4F534A) + js
+            + struct.pack('<II', len(blob), 0x004E4942) + bytes(blob))
+
+
+def _fit(rgb):  # noqa: ANN001, ANN202 - numpy array in and out
+    """`rgb` scaled down (Lanczos) to MAX_SIDE on its longer side, if longer."""
+    import numpy as np
+    from PIL import Image
+    h, w = rgb.shape[:2]
+    if max(h, w) <= MAX_SIDE:
+        return rgb
+    k = MAX_SIDE / max(h, w)
+    im = Image.fromarray(rgb, 'RGB').resize((max(1, round(w * k)), max(1, round(h * k))), Image.LANCZOS)
+    return np.asarray(im)
+
+
 def _png(rgb, path: str) -> None:  # noqa: ANN001 - numpy array
     """`rgb` as a PNG; a palette strip (mgg8's 128 x 4 / 256 x 4 colour tables, one colour per texel) blown up PALETTE
     times, nearest, so that each of the game's 4 x 4 compression blocks holds one colour (pylib/real_jet_model.py
@@ -331,6 +422,8 @@ def _png(rgb, path: str) -> None:  # noqa: ANN001 - numpy array
     from PIL import Image
     if min(rgb.shape[:2]) < PALETTE_BELOW:
         rgb = np.repeat(np.repeat(rgb, PALETTE, 0), PALETTE, 1)
+    else:
+        rgb = _fit(rgb)
     Image.fromarray(rgb, 'RGB').save(path)
 
 
@@ -363,7 +456,9 @@ def write_material(folder: str, name: str, mat, glass: bool, green: str) -> list
     else:
         Image.new('RGB', (FLAT, FLAT), (128, 128, 255)).save(os.path.join(folder, f'{name}_nm.png'))
     _png(pbr_maps.roughness_metal(mat), os.path.join(folder, f'{name}_rml.png'))
-    return [int(df.shape[1]), int(df.shape[0])]
+    h, w = df.shape[:2]
+    k = min(1.0, MAX_SIDE / max(h, w)) if min(h, w) >= PALETTE_BELOW else 1.0
+    return [max(1, round(w * k)), max(1, round(h * k))]
 
 
 def write(folder: str, model: str, made: dict) -> dict:
@@ -396,7 +491,7 @@ def write(folder: str, model: str, made: dict) -> dict:
     meta = read_meta(model)
     return {'bones': {model: {'parent': None, 'pivot': [0.0, 0.0, 0.0]}}, 'materials': out_names,
             'size': made['size'], 'polygons': int(len(made['tris'])), 'gear_left_out': made['gear'],
-            'canopy_floor_left_out': made['canopy_floor'], 'textures': sizes,
+            'canopy_floor_left_out': made['canopy_floor'], 'back_faces_added': made['back_faces'], 'textures': sizes,
             'aircraft': src.real,
             'source': {'url': src.url, 'uid': src.uid, 'title': src.title, 'author': meta['author'],
                        'license': meta['license']}}
@@ -433,12 +528,13 @@ def source_text(manifest: dict) -> str:
 fighter (J-20), interceptor (MiG-31) and multirole (J-16).
 
 """ + '\n'.join(rows) + """
-Downloaded 2026-12-11 through the Sketchfab download API (glTF binary).
+Downloaded 2026-12-11 through the Sketchfab download API (the glTF flavour, full-resolution textures, 2026-12-12).
 Changes: the landing gear down, the HUD glass and the navigation lights left out (the A-10's gear stowed, as its
 source has it too, and its cockpit interior left out); canopies drawn as opaque dark glass, the floor of a canopy closed
 into a solid left out; maps on the second UV set dropped; scaled to
 metres, turned nose-forward, stood on the lowest point and centred; normal maps flipped to DirectX green where needed;
-converted to the game's model format by the mod's installer, which adds its bones, exhaust points and collision.
+textures at most 2048 px a side; triangles seen from their back from outside given a back face (the sources draw
+both sides); converted to the game's model format by the mod's installer, which adds its bones, exhaust points and collision.
 Made by tools/prep_real_jets.py.
 """)
 
@@ -456,7 +552,11 @@ def main(argv: list[str]) -> int:
     manifest: dict = {'models': {}}
     for model, src in SOURCES.items():
         load_meta(argv[0], model)
-        made = build(src, os.path.join(argv[0], src.folder, 'model.glb'))
+        with tempfile.TemporaryDirectory() as tmp:
+            glb = os.path.join(tmp, 'model.glb')
+            with open(glb, 'wb') as h:
+                h.write(glb_from_zip(os.path.join(argv[0], src.folder, GLTF_ZIP)))
+            made = build(src, glb)
         manifest['models'][model] = write(folder, model, made)
         print(model, json.dumps({k: v for k, v in manifest['models'][model].items() if k not in ('bones', 'source')}))
     with open(os.path.join(folder, MANIFEST), 'w', encoding='utf-8', newline='\n') as h:
