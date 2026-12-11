@@ -126,7 +126,14 @@ def mission_files(game) -> dict[str, bytes]:
     overlook = (-940.0, 6.0, -365.0)
     face = (ship.pos[0], overlook[1], ship.pos[2])
     other = points.get('プレイヤー2')
-    starts = {player.name: (overlook, face)}
+    # The initial placement precedes the first fortress update. Start at the
+    # fitted M045 tread plane, so the hull never drops from the old walking
+    # fortress's elevated spawn while its parts are being attached.
+    initial_y = -9.57
+    starts = {
+        player.name: (overlook, face),
+        ship.name: ((ship.pos[0], initial_y, ship.pos[2]), (ship.face[0], initial_y, ship.face[2])),
+    }
     if other:
         starts[other.name] = ((overlook[0] - 3.0, overlook[1], overlook[2] + 3.0), face)
     first = rmpa.moved(source, starts)

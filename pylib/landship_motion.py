@@ -177,6 +177,15 @@ class Rig:
             # source origin while keeping the EDF skeleton's high body pivot.
             origin = self.origin - self.shift
             xyzw = rotation.as_quat()[:, [1, 2, 0, 3]]
+            if clip.name != 'destroy':
+                # Terrain sets the rigid hull's slope. Bound the secondary motion
+                # at the tread ends instead of replaying a full airborne bank.
+                angles = Rotation.from_quat(xyzw).as_rotvec()
+                excursion = 177. * np.abs(angles[:, 0]) + 35. * np.abs(angles[:, 2]) + np.abs(location[:, 2])
+                gain = .16 / max(.16, float(excursion.max()))
+                angles[:, [0, 2]] *= gain
+                location[:, 2] *= gain
+                xyzw = Rotation.from_rotvec(angles).as_quat()
             placed = Rotation.from_quat(xyzw).apply(origin) + self.shift + location[:, [1, 2, 0]]
             tracks[self.body] = _rows(xyzw)
             tracks[self.body + '_translation'] = _rows(placed)
@@ -186,6 +195,9 @@ class Rig:
                 curve = phase if clip.name == 'destroy' else _repeat(phase, seconds, src)
                 pos, _ = src.sample(suspension, curve)
                 delta = (pos - src.keys[0, src.names.index(suspension), :3] / 100.)[:, [2, 1, 0]]
+                if clip.name != 'destroy':
+                    # The source alternates 1.5 m lifts on level ground.
+                    delta[:, 1] *= .1
                 tracks[name + '_translation'] = _rows(self.pivots[name] - self.origin + delta)
         return mushroom_animation.bake_channels(data, motion)
 
@@ -216,5 +228,5 @@ def validate(data, md):
             for name in names - lids:
                 channel = tracks[name].translation
                 heights = [pose.translation(channel, frame)[1] for frame in range(cas_pose.clip_info(pose, clips[clip])[2])]
-                if not 1.4 < max(heights) - min(heights) < 1.6:
+                if not .14 < max(heights) - min(heights) < .16:
                     raise ValueError(f'{name}: suspension stroke mismatch')
