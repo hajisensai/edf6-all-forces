@@ -524,11 +524,11 @@ def misaligned(game: str, error: Exception) -> bool:
     later = call_weapons.changed_since(game, call_weapons.load_manifest(game), call_weapons.SHARED)
     if later:
         print(tr('  注意：这些文件在本插件上次安装之后被别的工具改过，恢复会丢掉那些改动（之后重新运行那个 MOD 的安装即可补回）'
-                 '：{join_later}',
+                 '：{files}',
                  '  Note: these files were changed by another tool after this '
                  "plugin's last install; restoring them loses those changes "
                  "(run that mod's install again afterwards to get them back): "
-                 '{p0}').format(join_later='、'.join(later), p0=', '.join(later)))
+                 '{files}').format(files=tr('、', ', ').join(later)))
     return True
 
 
@@ -1269,7 +1269,7 @@ def install(game: str, campaign_requested: bool = False) -> None:
              'Writing the EDF4.1 outfits (one each for the Ranger, Air '
              'Raider, Wing Diver and Fencer, as extra outfits; converted '
              'ahead of time, EDF4.1 not needed; no stock file replaced: '
-             'used when picked in the pre-mission outfit menu, and by '
+             'used when "{item}" is picked in the pre-mission outfit menu, and by '
              'default in the EDF4.1 packs when the outfit is "match the '
              'mission" or outfit changes are not unlocked)...').format(item=edf41_outfits.ITEM_ZH))
     for cls, why in skipped_outfits:
