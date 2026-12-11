@@ -195,6 +195,7 @@ bool EscortsMother(const Jet& d,const Jet& mother) noexcept {
 bool HostileJet(const unsigned char*) noexcept { return false; }   // the sim's jets one side (PickTarget's claims)
 }  // namespace jet
 }  // namespace crew
+#include "arrival_gone_standin.h"   // support_arrival.cpp's reap (jet_flight.cpp Away)
 
 using namespace crew;
 using namespace crew::jet;

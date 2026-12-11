@@ -37,6 +37,8 @@ bool Alive(const ObjRef& ref) noexcept {
 
 }
 
+#include "../tools/arrival_gone_standin.h"   // support_arrival.cpp's reap (jet_flight.cpp Away)
+
 int main() {
     using namespace crew;
     using namespace crew::jet;

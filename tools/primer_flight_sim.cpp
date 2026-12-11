@@ -107,6 +107,7 @@ bool PlayerJetMessage(unsigned char*,std::uint32_t,void*,MessageRestore*) noexce
 bool SazabiMessage(unsigned char*,std::uint32_t,void*,MessageRestore*) noexcept { return false; }
 bool DreadnoughtMessage(unsigned char*,std::uint32_t,void*,MessageRestore*) noexcept { return false; }
 }  // namespace crew
+#include "arrival_gone_standin.h"   // support_arrival.cpp's reap (jet_flight.cpp Away)
 
 using namespace crew;
 using namespace crew::jet;

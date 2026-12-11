@@ -15,6 +15,21 @@
 #include "../src/support_config.cpp"
 #include <memory>
 namespace crew {
+// support_arrival.cpp: no sky over this test's map (ground vehicles driven in), nothing arriving or sinking.
+bool SupportHeavyChuteReady() noexcept {return true;}
+bool ArrivalSkyClear(const float*) noexcept {return false;}
+bool ArrivalCloudAt(const float*) noexcept {return false;}
+void ArrivalDropBegin(unsigned char*,float,float,float,const float*) noexcept {}
+void ArrivalEmergeBegin(unsigned char*) noexcept {}
+void ArrivalSinkBegin(unsigned char*) noexcept {}
+bool ArrivalSinking(const void*) noexcept {return false;}
+bool ArrivalSunk(const void*) noexcept {return true;}
+void ArrivalForget(const void*) noexcept {}
+bool ArrivalSettled(const void*) noexcept {return true;}
+bool ArrivalOutOfSight(const float*,float) noexcept {return true;}
+bool ArrivalWithdrawPoint(const float*,float*) noexcept {return false;}
+void ArrivalTick() noexcept {}
+void ResetArrivals() noexcept {}
 void PlayAreaTick() noexcept {}
 int PvpSupportTeam(const char*) noexcept {return 0;}
 unsigned routePvpForgotten=0;
