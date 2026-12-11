@@ -248,4 +248,64 @@ inline float CraterDepth(float pending,float area,float radius) noexcept {
     return (std::min)(kMeltMaxDepth,3.0f*pending*area/(3.14159265f*radius*radius));
 }
 
+// ------------------------------------------------------------------------------------------------- the stock area hit
+// Both of plume_heat.cpp's hits are a GrenadeBullet01 area hit (edf41c::QuietBlast); who they reach is the stock rule,
+// read off EDF.dll (docs/plume-heat.md 5):
+// - GDI +0x24 is the bullet's team (InitParam +0x90 → core+0xA00, 0x232015). The friendly-fire bit GDI +0x60 0x20 comes
+//   from InitParam +0xB6 (core+0xA26, 0x23206C..0x2320CD): FireMade leaves it 0 (the InitParam ctor 0x1001D0 zeroes it).
+// - Without 0x20 and with a team other than -1, the area query (0x542490 / 0x542670) filters with 0x543DD0: a game
+//   object is taken only when rel[its team +0x318][GDI team] == 2 (0x5E1540) or it carries +0x380 0x100000; anything
+//   else (the map's structures) passes unless it has a team block hostile-checked at 0x22E800.
+// - The struck object's own check 0x547C30: a friend (rel 1) loses nothing without 0x20 (0x547DFC).
+// - A structure (MapObject_Base slot 13 0x1267A0) loses durability +0x19C by the damage when GDI 0x01 is set (or its
+//   kind is 2/4/5/6), the loss kept; it falls (0x126EF0) once that is <= 0 (kinds 2/4/5/6: on any explosive hit).
+//   GrenadeBullet01 sets 0x01 when its radius is >= 3.0 (0x2320F8..0x232117, the constant at 0x1C369BC).
+// The stock relation table (TeamManager ctor 0x5E03C0): 1 on the diagonal; 0-1, 1-2, 1-4 hostile (2); 0-2 friends (1);
+// every other pair (3, 5, 6 with anything but itself) 0.
+constexpr int kTeamPlayer=0,kTeamEnemy=1,kTeamFriend=2,kTeamNeutral=3,kTeamDecoy=4,kTeamVehicle=5,kTeamUnlisted=6;
+inline int StockRelation(int a,int b) noexcept {
+    if(a<0 || b<0 || a>6 || b>6)return 0;
+    if(a==b)return 1;
+    const int lo=(std::min)(a,b),hi=(std::max)(a,b);
+    if(lo==0 && hi==1)return 2;
+    if(lo==1 && (hi==2 || hi==4))return 2;
+    if(lo==0 && hi==2)return 1;
+    return 0;
+}
+// Does a stock area hit of `blastTeam` (no friendly-fire bit) take a game object of `targetTeam` (no +0x380 0x100000)?
+inline bool AreaTakes(int targetTeam,int blastTeam) noexcept {
+    return blastTeam==-1 || StockRelation(targetTeam,blastTeam)==2;
+}
+constexpr float kBreakBuildingRadius=3.0f;
+inline bool BreaksBuildings(float radius) noexcept { return radius>=kBreakBuildingRadius; }
+
+// The building's melt: once its face lost kBuildingMeltM3 m^3, a hit of kBuildingBlast m (the break-building bit) takes
+// kBuildingDamagePerM3 a m^3 off the durability (the stock structures hold 10 to 1500; the loss adds up over hits), at
+// most kBuildingDamageMost a hit. It is a team-kNeutral hit (kBuildingTeam): rel 2 with no team, so no game object, the
+// plume's owner, its friends and its foes alike, is taken; only the structures are.
+constexpr float kBuildingMeltM3=0.15f,kBuildingBlast=3.0f,kBuildingDamagePerM3=1500.0f,kBuildingDamageMost=1500.0f;
+constexpr int kBuildingTeam=kTeamNeutral;
+inline float BuildingDamage(float volume) noexcept {
+    return (std::min)(kBuildingDamageMost,(std::max)(0.0f,volume)*kBuildingDamagePerM3);
+}
+
+// The heat damage at the impact: a body there exposes kExposed m^2 and takes kDamagePerJ damage a J (one per 20 kJ),
+// only over kBurnFlux W/m^2 (skin burns at a few kW/m^2, things char at ~20). The owner's team: the stock friendly
+// rule, the owner and its friends untouched. Under 3 m (no break-building bit: no structure broken, no crater dug) and
+// within the ray's distance past kSelfClear (the vehicle's own body before it kept out).
+constexpr float kSelfClear=4.0f;   // m past the exit the object ray starts
+constexpr float kExposed=2.0f,kDamagePerJ=1.0f/20000.0f,kBurnFlux=20000.0f,kDamageBlastMost=2.95f,kDamageBlastLeast=0.75f;
+// The hit's radius at an impact `impactRadius` wide, `distance` m from the exit; 0: no hit.
+inline float BurnRadius(float impactRadius,float distance) noexcept {
+    float r=(std::min)(kDamageBlastMost,(std::max)(1.0f,impactRadius));
+    r=(std::min)(r,distance-kSelfClear+1.0f);
+    return r>=kDamageBlastLeast ? r : 0.0f;
+}
+inline float BurnDamage(float flux,float seconds,float scale) noexcept {
+    if(!(flux>=kBurnFlux) || !(seconds>0.0f) || !(scale>0.0f))return 0.0f;
+    return flux*kExposed*seconds*kDamagePerJ*scale;
+}
+// An owner of team -1 would make the hit unfiltered (every object, the player too): no heat damage then.
+inline bool BurnTeamOk(int ownerTeam) noexcept { return ownerTeam>=0; }
+
 }  // namespace crew::plume

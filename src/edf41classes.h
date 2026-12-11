@@ -119,6 +119,9 @@ struct Bullet {
     // (added for the 401) the same preset from a raw ACB cue and PlayCue-style numbers (FireHit); `hitSe` wins when both are set.
     const wchar_t* hitCue=nullptr;
     const SeParams* hitCueParams=nullptr;
+    // (added for plume_heat.cpp's building melt) InitParam +0x90, the bullet's team (GDI +0x24: whom the stock filters
+    // let it hurt, docs/plume-heat.md 5); < 0: the owner's (+0x314). -1 itself is never written: it turns the filters off.
+    std::int32_t team=-2;
 };
 // One bullet along the matrix's +Z from its position, owned by `owner` (its team and weak pointer); false when the
 // factory is unknown.
@@ -251,6 +254,9 @@ bool Blast(void* owner,const float* pos,float radius,float damage) noexcept;
 // False when the redirect is not in (the code differs: logged once) or the bullet could not be made.
 bool InstallQuietBlasts() noexcept;
 bool QuietBlast(void* owner,const float* pos,float radius,float damage) noexcept;
+// The same as a hit of team `team` (>= 0; the owner still its shooter): a stock area hit takes only the game objects
+// hostile (rel 2) to that team; the map's structures regardless (plume_heat.cpp: team 3, no game object at all).
+bool QuietBlast(void* owner,const float* pos,float radius,float damage,std::int32_t team) noexcept;
 // The skeleton rebuilt from `matrix` (0x1100B90 on EventAnimationObject's +0x660): called after the stock Update it draws the
 // model there instead of at +0x60 (scaled, or hidden at a tiny scale); the ragdoll stays where the stock Update put it.
 bool ModelMatrix(void* object,const float* matrix) noexcept;
