@@ -75,6 +75,7 @@ import mdb  # noqa: E402
 import modfiles  # noqa: E402
 import combined_arms_mission  # noqa: E402
 import mushroom_mission  # noqa: E402
+import land_battleship_mission  # noqa: E402
 import rootcpk  # noqa: E402
 import sgo  # noqa: E402
 
@@ -721,7 +722,7 @@ def pack_image(game: rootcpk.Game, rows: list[dict], kind: str = OFFLINE) -> byt
     return mdb.rab_write(rab)
 
 
-def range_rows(game: rootcpk.Game, district: dict | None = None) -> list[dict]:
+def range_rows(game: rootcpk.Game, district: dict | None = None, battleship: dict | None = None) -> list[dict]:
     """The test range pack's rows: RANGE_ROW, then the PvP presets (PVP_ROWS), with RANGE_LIKE's music, progress and
     flags as the game has them."""
     table = dsgo.parse(game.read('MISSION', 'MISSIONLIST.OFFLINE.LIST.SGO')).root.get('table').items
@@ -730,9 +731,10 @@ def range_rows(game: rootcpk.Game, district: dict | None = None) -> list[dict]:
         raise Refused(f'原版离线任务列表里没有 {RANGE_LIKE}：不知道测试场这一关按什么取参数。')
     # stable: every install since the range had a pack (2026-10-09) has had this one row
     combined = combined_arms_mission.row()
+    extra = tuple(row for row in (district, battleship) if row)
     return [{**row, 'ui': like.items[7], 'bgm': like.items[8], 'progress': like.items[9], 'flags': like.items[10],
-             'stable': row not in (combined, district)}
-            for row in (RANGE_ROW, *PVP_ROWS, combined, *((district,) if district else ()))]
+             'stable': row not in (combined, *extra)}
+            for row in (RANGE_ROW, *PVP_ROWS, combined, *extra)]
 
 
 def pack_files(game: rootcpk.Game, pack: Pack, rows: list[dict]) -> dict[str, bytes]:
@@ -872,7 +874,7 @@ def build(root: str, campaign: bool = True, test_range: bool = True,
     if empty:
         raise Refused(f'没有可安装的任务：{", ".join(empty)}（不写入空任务包）。')
     district = mushroom_mission.row(root) if test_range else None
-    by_pack[RANGE.group] = range_rows(game, district) if test_range else []
+    by_pack[RANGE.group] = range_rows(game, district, land_battleship_mission.row(root)) if test_range else []
     for p41 in PACKS41:
         by_pack[p41.pack.group] = [r for r in p['rows'] if r['group'] == p41.pack.group]
     with41 = [p41 for p41 in PACKS41 if campaign and any(available(r) for r in by_pack[p41.pack.group])]
@@ -1207,7 +1209,7 @@ def refresh_range(root: str) -> list[str]:
         raise Refused(f'{PACKS_FILE} 不是安装器登记的版本，无法只更新测试场。')
     game = rootcpk.Game(root)
     district = mushroom_mission.row(root)
-    rows = range_rows(game, district)
+    rows = range_rows(game, district, land_battleship_mission.row(root))
     legacy = legacy_layouts(root, manifest, (RANGE,), {RANGE.group: rows})
     new_ini = packs_ini((RANGE,), {RANGE.group: rows}, legacy)
     header = f'[Pack{CONTENT[RANGE.tag]}]'.encode('ascii')
