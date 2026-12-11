@@ -53,11 +53,14 @@
 #include "view.h"
 #include <cmath>
 #include <cstdio>
+#include "support_arrival.h"
+#include "support_arrival_logic.h"
 #include <cstring>
 #include <new>
 #include <type_traits>
 
 namespace crew {
+int NpcSeatCrewNow(unsigned char*,unsigned char* const*,int) noexcept;   // npcai.cpp: seated at once (no walk)
 static_assert(kZwVehicleResource==kSupportVehicleResource+0x200u,"the Vehicler's plan resources sit at the vehicles' + 0x200");
 static_assert(kZwVehicleResource+kZwVehicleMost<=kSupportVehicleResource+0x300u,"clear of anything above");
 static_assert(zwdispatch::kZwStartCatalog<support_net::kMissionCrewCatalog && zwdispatch::kZwDeliverCatalog<support_net::kMissionCrewCatalog,
@@ -78,8 +81,7 @@ constexpr ULONGLONG kStuckMs=20000;      // making no way this long: the courier
 constexpr float kStuckMove=5.0f;         // m: moved this far from where its wait began, it is making way
 constexpr ULONGLONG kBoardMs=45000;      // the courier aboard (the new vehicle, the old one) within this, else it walks
 constexpr ULONGLONG kOldWaitMs=60000;    // the old vehicle's riders off it within this, else it is left (ownerless)
-constexpr ULONGLONG kOutMs=180000;       // the old vehicle at its exit within this, else deleted where it stands
-constexpr float kOutOfSight=300.0f;      // m: an old vehicle that cannot go on is deleted only this far from this machine's player
+constexpr ULONGLONG kOutMs=180000;       // the old vehicle out of sight within this, else deleted where it stands
 constexpr ULONGLONG kHoldMs=90000;       // a held price with no transaction made for it this long: given back
 constexpr int kPlanCallsPerFrame=3;
 constexpr float kCourierSide=1.5f;       // m: the courier beside the hull, past its half width
@@ -574,6 +576,54 @@ support_net::PlanResult PlanDeliver(const unsigned char* soldier,const unsigned 
     }
     const ZwVehicleSpec* v=ZwVehicleInfo(p.kind);
     const float target[3]={p.park.x,p.level,p.park.z};
+    // A ground kind with open sky over the whole parking spot comes down on canopies onto it (support_arrival.h: the
+    // courier seated inside from the start, ApplyDeliver), not driven in from the field's edge. Its canopy is the
+    // installer's file: not preloaded, the install is broken and the call refused (nothing stands in for it).
+    if(!HeliKind(p.kind)) {
+        bool open=ArrivalSkyClear(target);
+        for(int c=0;c<4 && open;++c) {
+            const float r=((c&1) ? 1.0f : -1.0f)*v->halfWidth,a=((c&2) ? 1.0f : -1.0f)*v->halfLength;
+            const float at[3]={target[0]+p.park.fz*r+p.park.fx*a,target[1],target[2]-p.park.fx*r+p.park.fz*a};
+            open=ArrivalSkyClear(at);
+        }
+        if(open) {
+            if(!SupportHeavyChuteReady()) {
+                Log("ZW DELIVER plan (%s) refused: EDF6VC_CHUTE_HEAVY.SGO not installed / preloaded (it would be paradropped)",who);
+                EndPlanning(p,"no heavy canopy");return PlanResult::refused;
+            }
+            const float hx=p.park.fx,hz=p.park.fz;
+            float side[3]{};bool placed=false;
+            for(int s2=0;s2<2 && !placed;++s2) {
+                const float off=(v->halfWidth+kCourierSide)*(s2 ? -1.0f : 1.0f);
+                side[0]=target[0]+hz*off;side[2]=target[2]-hx*off;
+                float floor=0.0f;
+                placed=Foot(side[0],side[2],target[1],1.8f,floor) && std::fabs(floor-target[1])<=kRise;
+                side[1]=floor;
+            }
+            Held* h=nullptr;
+            for(auto& e:held)if(!e.used){h=&e;break;}
+            if(placed && h) {
+                *out=SupportPlan{};
+                out->catalogId=zwdispatch::kZwDeliverCatalog;out->count=2;
+                std::memcpy(out->target,target,sizeof(target));
+                std::memcpy(out->requester,id,32);
+                out->units[0].resourceId=ZwVehicleResource(p.kind);
+                const float drop=arrival::DropAltitude(target[1],[&](float y) noexcept {
+                    const float at[3]={target[0],y,target[2]};return ArrivalCloudAt(at);
+                });
+                const float hullAt[3]={target[0],target[1]+drop,target[2]};
+                SetMatrix(out->units[0].matrix,hullAt,hx,hz);
+                out->units[1].resourceId=kSupportRangerResource;out->units[1].role=1;
+                SetMatrix(out->units[1].matrix,side,hx,hz);
+                *h=Held{};h->used=true;std::memcpy(h->requester,id,32);h->ticket=p.ticket;h->since=now;
+                Log("ZW DELIVER plan (%s) ready: paradropped from %.0f m onto the parking spot",who,drop);
+                p.active=false;p.ticket=0;
+                return PlanResult::ready;
+            }
+            Log("ZW DELIVER plan (%s): %s: driven in instead",who,placed ? "no held record free" : "no ground for the courier beside the spot");
+            if(!h){EndPlanning(p,"no held record");return PlanResult::refused;}
+        }
+    }
     if(!p.entriesMade) {
         p.entries=support::GroundEntryCandidates(MapPlayArea(),target,target,NearDrawDistance(),[](const float*) noexcept {return false;});
         p.entriesMade=true;p.edge=0;
@@ -641,7 +691,10 @@ bool ValidDeliver(const SupportPlan& plan) noexcept {
     if(kind<0 || !ZwVehicleReady(kind) || h.role || h.variant || h.arms || h.offhand)return false;
     if(c.resourceId!=kSupportRangerResource || c.role!=1 || c.variant)return false;
     if(!MatrixOk(h.matrix) || !MatrixOk(c.matrix) || !std::isfinite(plan.target[0]+plan.target[1]+plan.target[2]))return false;
-    if(Flat(h.matrix+12,plan.target)<support::kGroundMinJourney-1.0f)return false;   // driven in, never made on the spot
+    // Paradropped onto the spot (over its courier's ground: its canopies drawn here too), else driven in from an entry.
+    if(arrival::IsDropPlan(h.matrix[13],c.matrix[13])) {
+        if(HeliKind(kind) || !SupportHeavyChuteReady() || Flat(h.matrix+12,plan.target)>1.0f)return false;
+    } else if(Flat(h.matrix+12,plan.target)<support::kGroundMinJourney-1.0f)return false;   // never made on the spot
     return Flat(c.matrix+12,h.matrix+12)<=kCourierReach;
 }
 
@@ -662,16 +715,22 @@ bool ApplyDeliver(std::uint64_t tx,const SupportPlan& plan,bool remote) noexcept
     unsigned char* vehicle=SpawnZwVehicle(kind,hu.matrix+12,hu.matrix+8,nullptr);
     if(!vehicle){Log("ZW DELIVER spawn %llu: kind %d not made",static_cast<unsigned long long>(tx),kind);return false;}
     ObjRef objects[2]={ObjRef::Of(vehicle),ObjRef{}};
-    if(networked && !RegisterSupportObject(vehicle,hu.netId)) {
-        Log("ZW DELIVER spawn %llu: its hull's NetId not registered: rolled back",static_cast<unsigned long long>(tx));
-        DeleteSupportVehicle(vehicle);return false;
-    }
-    if(!ApplySupportSoldierResource(cu.matrix,cu.resourceId,networked ? cu.netId : nullptr,!networked,&objects[1],nullptr,cu.arms,cu.offhand) ||
+    // The courier made unregistered and seated at the controls at once (NpcSeatCrewNow: the hull still unregistered, so
+    // every machine may seat its own copies), then both registered (2026-12-12, the user: 乘员直接坐进车里出场).
+    unsigned char* seat[1]{};
+    const bool courierMade=CreateSupportSoldierUnregistered(cu.matrix,cu.resourceId,networked ? cu.netId : nullptr,!networked,&objects[1],nullptr,cu.arms,cu.offhand);
+    if(courierMade)seat[0]=static_cast<unsigned char*>(const_cast<void*>(objects[1].obj));
+    if(!courierMade || NpcSeatCrewNow(vehicle,seat,1)!=1 || (networked && (!RegisterSupportObject(vehicle,hu.netId) || !RegisterSupportObject(objects[1].obj,cu.netId))) ||
        !HoldSupportSoldier(objects[1],true)) {
-        Log("ZW DELIVER spawn %llu: its courier not made: rolled back",static_cast<unsigned long long>(tx));
+        Log("ZW DELIVER spawn %llu: its courier not made / seated / registered: rolled back",static_cast<unsigned long long>(tx));
         if(objects[1].obj)DeleteSupportSoldier(objects[1]);
         DeleteSupportVehicle(vehicle);return false;
     }
+    if(arrival::IsDropPlan(hu.matrix[13],cu.matrix[13]))
+        if(const ZwVehicleSpec* v=ZwVehicleInfo(kind)) {
+            const float landing[3]={plan.target[0],cu.matrix[13],plan.target[2]};
+            ArrivalDropBegin(vehicle,v->halfWidth,v->halfLength,v->height,landing);
+        }
     if(!PvpAttachSupportPlan(plan,objects,2)) {
         Log("ZW DELIVER spawn %llu: not attached to its PvP owner: rolled back",static_cast<unsigned long long>(tx));
         PvpForgetSupportObject(objects[0]);PvpForgetSupportObject(objects[1]);
@@ -722,7 +781,9 @@ void ActivateDelivery(Made& m) noexcept {
     if(m.ticket){ledger.settle(m.ticket);m.ticket=0;}
     m.since=GameMs();m.stuckSince=0;m.sampleAt=0;
     unsigned char* courier[1]={m.courier.Obj()};
-    if(!routes.Allocate("ZW DELIVER routes") || !Alive(m.vehicle) || !Alive(m.courier) || NpcBoardCrew(m.vehicle.Obj(),courier,1)!=1) {
+    // Seated at the spawn (ApplyDeliver): the board leg finds it aboard and drives on.
+    if(!routes.Allocate("ZW DELIVER routes") || !Alive(m.vehicle) || !Alive(m.courier) ||
+       (!Seated(m.vehicle.Obj(),m.courier) && NpcBoardCrew(m.vehicle.Obj(),courier,1)!=1)) {
         Log("ZW DELIVER %llu: its courier not sent aboard (no route row, hull / courier gone, or refused): handed over at the entry",
             static_cast<unsigned long long>(m.transaction));
         m.handed=true;m.leg=Leg::follow;
@@ -838,6 +899,7 @@ void Couriers() noexcept {
             }
             if(PlayerAboard(hull)){Log("ZW DELIVER %llu: a player boarded it on the way",static_cast<unsigned long long>(m.transaction));Handover(m);continue;}
             if(HeliKind(m.kind)){FlyIn(m,hull,now);continue;}
+            if(!ArrivalSettled(hull)){m.since=now;m.sampleAt=0;continue;}   // still coming down on its canopies
             bool stuck=false,stopped=false;
             if(!DriveStep(m,hull,m.kind,m.parkAt,&stuck,&stopped))continue;
             if(!(stopped || stuck) || !NpcReleaseVehicleCrew(hull))continue;
@@ -861,7 +923,14 @@ void Couriers() noexcept {
         }
         if(PlayerAboard(old)){LeaveOld(m,"a player took it");continue;}
         if(m.leg==Leg::boardOld) {
-            if(Seated(old,m.courier)){m.leg=Leg::driveOut;m.since=now;m.stuckSince=0;m.sampleAt=0;Renew(routes[IndexOf(m)]);continue;}
+            if(Seated(old,m.courier)) {
+                m.leg=Leg::driveOut;m.since=now;m.stuckSince=0;m.sampleAt=0;Renew(routes[IndexOf(m)]);
+                // Out the way away from the player, out of sight first (support_arrival.h), not back where the new one
+                // came from (a paradropped one came from overhead).
+                const float* at=reinterpret_cast<const float*>(old+kPosition);
+                if(!ArrivalWithdrawPoint(at,m.exit))std::memcpy(m.exit,at,sizeof m.exit);
+                continue;
+            }
             if(now-m.since>kBoardMs)LeaveOld(m,"the courier not aboard in time");
             continue;
         }
@@ -875,9 +944,14 @@ void Couriers() noexcept {
             stuck=!flying && now-m.since>kBoardMs;   // heli.cpp does not fly it (HeliPilot off, its table full)
             there=there || stuck;
         } else there=DriveStep(m,old,m.oldKind,m.exit,&stuck,&stopped);
-        const unsigned char* me=PlayerHuman();
-        const bool unseen=!me || Flat(reinterpret_cast<const float*>(old+kPosition),reinterpret_cast<const float*>(me+kPosition))>kOutOfSight;
-        if((there && (!stuck || unseen)) || now-m.since>kOutMs) {
+        // Deleted the moment no one here sees it (ArrivalOutOfSight: behind the ground / buildings, past the draw
+        // distance), wherever it got to; past kOutMs where it is (logged).
+        const ZwVehicleSpec* ov=ZwVehicleInfo(m.oldKind);
+        const bool unseen=ArrivalOutOfSight(reinterpret_cast<const float*>(old+kPosition),ov ? ov->height : 3.0f);
+        if(unseen || now-m.since>kOutMs) {
+            if(!unseen)Log("ZW DELIVER %llu: the old vehicle still in sight after %llu s (%s): deleted where it is",
+                           static_cast<unsigned long long>(m.transaction),static_cast<unsigned long long>(kOutMs/1000),
+                           there ? "at its exit" : stuck ? "stuck" : "on its way");
             StartRetire(m);
             if(InSession())VehiclerSendDelivery(true,m.oldNet,m.courierNet,false);
         }

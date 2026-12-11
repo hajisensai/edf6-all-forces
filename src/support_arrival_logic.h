@@ -117,8 +117,8 @@ constexpr int kDropBearings=8,kDropMost=kDropRingCount*kDropBearings;
 constexpr float kDropPlayerClear=25.0f,kDropSlope=0.21f,kDropSkyAside=8.0f;   // 0.21 = 12 deg
 struct DropPoints { float at[kDropMost][2]{}; int count=0; };
 // The candidate landing points round `target` (x, z), the nearest ring first, each ring's bearings starting from the one
-// toward `from` (the caller: it lands between them and the target), skipping any within kDropPlayerClear of `player`.
-inline DropPoints DropCandidates(const float* target,const float* from,const float* player) noexcept {
+// toward `from` (the caller: it lands between them and the target), skipping any within kDropPlayerClear of `viewer` (the player).
+inline DropPoints DropCandidates(const float* target,const float* from,const float* viewer) noexcept {
     DropPoints out;
     constexpr float kPi=3.14159265f;
     float a0=0.0f;
@@ -132,8 +132,8 @@ inline DropPoints DropCandidates(const float* target,const float* from,const flo
             const int k=(b+1)/2*((b&1) ? 1 : -1);
             const float a=a0+2.0f*kPi*static_cast<float>(k)/kDropBearings+static_cast<float>(r&1)*kPi/kDropBearings;
             const float x=target[0]+std::cos(a)*kDropRings[r],z=target[2]+std::sin(a)*kDropRings[r];
-            if(player) {
-                const float px=x-player[0],pz=z-player[2];
+            if(viewer) {
+                const float px=x-viewer[0],pz=z-viewer[2];
                 if(px*px+pz*pz<kDropPlayerClear*kDropPlayerClear)continue;
             }
             out.at[out.count][0]=x;out.at[out.count][1]=z;++out.count;
