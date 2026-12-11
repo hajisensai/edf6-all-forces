@@ -15,6 +15,8 @@
 
 ## 2. 机型对应
 
+> 2026-12-11 起四种支援改飞现实机型（A-10 / 歼-20 / 米格-31 / 歼-16，标记 7073–7076），见 §9；本节与 §3–§5 是 DN 外形时的记录。
+
 | 支援（`kLaunchRows` 的 JetRole） | 新机体 | 模型 | 标记 | SGO |
 |---|---|---|---|---|
 | 对地攻击机 strike（含 DN 轰炸机·出击） | `Body::supStrike` | DN Bomber（27.6 × 22.9 m） | 7061 | `EDF6VC_DN_SUPPORT_STRIKE.SGO` |
@@ -246,10 +248,10 @@
 
 | 机型（标记） | 原型 | 质量（旧 → 新） | 口径 | 来源 |
 |---|---|---|---|---|
-| 攻击机 7001、玩家攻击机 7202、支援 7061、无畏舰轰炸机 7043 | F-15E | 22 / 22 / 22 / 22 t → 21.6 t | 15,694 空重 + 5,858 内油 | Wikipedia F-15E |
-| 战斗机 7002、玩家战斗机 7201、支援 7062、无畏舰战斗机 7041 | F-15C | 16 / 16 / 16 / 14 t → 19.3 t | 13,154 + 6,103 | Wikipedia F-15 |
-| 截击机 7003、支援 7063、无畏舰截击机 7044 | F-14D（AIM-54 挂载） | 20 / 20 / 13 t → 27.2 t | 19,838 + 7,348 | Wikipedia F-14 |
-| 多用途机 7004、支援 7064、无畏舰防卫机 7042 | F/A-18E | 18 / 18 / 15 t → 21.2 t | 14,552 + 6,668 | Wikipedia F/A-18E/F |
+| 攻击机 7001、玩家攻击机 7202、支援 7073（A-10，原 7061）、无畏舰轰炸机 7043 | F-15E | 22 / 22 / 22 / 22 t → 21.6 t | 15,694 空重 + 5,858 内油 | Wikipedia F-15E |
+| 战斗机 7002、玩家战斗机 7201、支援 7074（歼-20，原 7062）、无畏舰战斗机 7041 | F-15C | 16 / 16 / 16 / 14 t → 19.3 t | 13,154 + 6,103 | Wikipedia F-15 |
+| 截击机 7003、支援 7075（米格-31，原 7063）、无畏舰截击机 7044 | F-14D（AIM-54 挂载） | 20 / 20 / 13 t → 27.2 t | 19,838 + 7,348 | Wikipedia F-14 |
+| 多用途机 7004、支援 7076（歼-16，原 7064）、无畏舰防卫机 7042 | F/A-18E | 18 / 18 / 15 t → 21.2 t | 14,552 + 6,668 | Wikipedia F/A-18E/F |
 | 空中航母 7005 / 7009 / 7010、Helicarrier 7067–7069 | C-5M（尺寸 67.9 × 19.8 × 75.3 m；V508×1.6 为 59.4 × 17.0 × 76.8 m，Helicarrier 46.0 × 16.4 × 80.0 m） | 120 t → 327.2 t | 172,365 + 154,880 | Wikipedia C-5 Galaxy |
 | 无人机 7006–7008（含爆破 / 人偶无人机） | BQM-167A（6.1 m 长、3.4 m 翼展；模型 5.7 m） | 2.2 t → 0.7 t | 313 空重 + 约 435 L 燃油 ×0.8 | Kratos 公开资料（Wikipedia 条目未取到）；油量**未核实** |
 | 炮舰机 7011、C-130 炮舰机 7065、C-130 运输机 7066 | C-130J 机体 | 70 t → 54.6 t | 34,274 + 6,700 US gal（25,360 L）×0.8；AC-130J 的炮与任务设备没有公开重量，不计（武器挂载另算） | Wikipedia C-130J；内油量**待复核** |
@@ -276,3 +278,62 @@
   （10 t × 327.2 / 120 = 27.3 t），空母 / Helicarrier 保持 10.57、无人机仍是满额；`hover_lift_check` 改用真实的 327.2 t。
 - 原版直升机的净重（`store_burden.h` `kHeliMass506` 5.5 t / `409` 6.8 t / `410` 15 t）这次没动。
 - 需实机确认：空母 / Helicarrier 玩家悬停爬升是否与之前一致；X-Morph 机与无人机满挂的手感；武库鸟撞击与满挂手感；各机撞击伤害量级。
+
+## 9. 支援战机换成现实机型：A-10 / 歼-20 / 米格-31 / 歼-16（2026-12-11）
+
+原话见 `docs/feedback-2026-12-11-real-support-jets.md`：「召唤的飞机换成现实的那种飞机，不要用无畏舰的那几个」，追加「来个歼-20、歼-16之类的？
+苏联的或者说俄罗斯的也来一个」。§2–§5 的 DN 外形由本节取代；无畏舰机库自己的舰载机（`Body::dn*`，7041–7044）不变。
+
+### 9.1 机型与来源
+
+| 支援 | 机型 | Sketchfab 来源（uid） | 作者 / 许可 | 整理后（翼展 × 高 × 长，三角形） |
+|---|---|---|---|---|
+| 对地攻击机 strike（含其出击） | A-10 雷电 II | "A-10 Thunderbolt II - Free"（f297968397534b59bd41fe989497ffcb） | bohmerang / CC BY-NC-SA 4.0 | 17.62 × 3.55 × 16.22 m，31,819 |
+| 制空战斗机 fighter（含其出击） | 歼-20 | "Chengdu J-20 — 62103"（28275101534249d98fecfdfdce221921） | mgg8 / CC0 | 13.01 × 3.67 × 21.20 m，78,721 |
+| 截击机 interceptor | 米格-31BM | "Mikoyan-Gurevich MiG-31BM — RF-92379"（8a12484bc1e745ffb59f7326b7e70c1d） | mgg8 / CC0 | 13.45 × 5.08 × 22.68 m，93,675 |
+| 多用途机 multirole（含其出击） | 歼-16 | 'Shenyang J16 "Hidden Dragon"'（2b950f910677457fbb52b6096f81e70b） | andertan / CC BY 4.0 | 14.68 × 4.75 × 21.90 m，14,384 |
+
+- 每架都按真机翼展 / 机长核对（`tools/prep_real_jets.py` `SOURCES`，误差 < 0.3 m；歼-16 原件约大 1.36 倍，按机长 21.9 m 统一缩放）。
+- 落选：Sketchfab 上其余 J-20（一份比例矮胖、外形粗糙；一份用第三套 UV，`pylib/gltf.py` 读不了）、另一份 J-16（无 UV）、
+  其余 MiG-31（一份贴图粗、机体偏转约 30° 且带导弹；一份自称取自 DCS，来源可疑、带杂物）。最早下载的 F-22 / F-14 / F/A-18F / F-16 未接入。
+- 起落架：A-10 原件有收起 / 放下两套，保留收起的（按节点名）；歼-20、米格-31 原件只有放下的，按「完全落在起落架框内的连通件」去掉
+  机轮、支柱和舱门（`Source.gear`，各剔 9,904 / 19,210 个三角形），轮舱开口保留；歼-16 原件没有起落架。
+- 座舱内部、HUD 玻璃、航行灯去掉；座舱盖画成不透明的深色玻璃（游戏的车体材质不透明）。mgg8 两份的法线 / 金属粗糙度贴图在第二套 UV 上，
+  不读（材质按其系数），颜色走第一套 UV 的投影贴图；调色板式小贴图（128 × 4 / 256 × 4）放大 4 倍，免得 BC7 / DXT1 的 4 × 4 块串色。
+- 模型包新目录 `real_jets/`（`D:\APP\edf6-models\real_jets`，不入库）：每架一个 OBJ / MTL、每个材质的 `_df / _nm / _rml.png`、
+  `real_jets.json`、`SOURCE.txt`（URL、作者、uid、许可、改动）。原件在 `D:\APP\edf6-models\downloads\sketchfab_*`。
+
+### 9.2 生成与接入
+
+- `pylib/real_jet_model.py`：每架一个 `EDF6VC_REALJET_<MODEL>.MRAB`，V506 骨架（`mdl → <model>`、`globalSRT → body → rj_hull`），
+  材质借 V505 车体材质；`nozzle_<i>`（`jet_models.NOZZLE_EXITS` 实测）与 `vc_eye_0`（传感器视角）挂在 hull 下。
+- 喷口（按网格实测尾喷口口缘，凸包质心 + 等面积圆直径；火焰长 = 5 × 直径）：
+  A-10 (±1.45, 2.00, −4.56) 直径 1.16 m；歼-20 (±0.70, 1.06, −9.60) 0.82 m；米格-31 (±0.72, 1.50, −11.34) 1.32 m；
+  歼-16 (±1.12, 0.67, −8.96) 1.11 m（模型左右略不对称，左侧实测 x −1.21，镜像取右侧）。
+- `tools/make_real_jets.py`（账本 owner / 构建组 `real_jets`）：四个档案、各自的 `_AIRFRAME.SHKT` 碰撞（`aircraft_collision.REALJET_FILES`）、
+  四个支援 SGO `EDF6VC_REALJET_SUPPORT_<ROLE>.SGO`；`check` 校验模型 / CAS / 标记 / 同类耐久与挂载 / 碰撞 / 武器骨骼 / 喷口。武器全挂 `body`（模型无挂架）。
+- 耐久、挂载、净重与同类机一致（`vcobjects.SUPPORT_JETS`、`JET_MASSES` 取同类值），支援战前配置 `kVehicleBodies` 的载重上限不变。
+- 撞击半径（`playerjet_kinds.h` Wing 的 ram，约半翼展）：A-10 9、歼-20 7、米格-31 7、歼-16 7.5 m。
+- `tools/make_dreadnought.py` 不再生成支援机 SGO（`EDF6VC_DN_SUPPORT_*` 删除，不留兼容层）。
+
+### 9.3 标记与联机
+
+- 新标记 7073–7076（strike / fighter / interceptor / multirole），理由同 §6.3：一个标记对应一种模型。7061–7064 不再使用。
+- 房间协议 47 → 48（`src/mod_room.h`）：每台机器按计划自己造支援机，旧版会造 DN 外形、标记 7061–7064，新版造现实机型；旧版不能进新版房间。
+
+### 9.4 安装、发版与缺模型
+
+- 安装器新增资产组 `real_jets`（`tools/installer.py`，`pylib/buildcache.py` 的 `GROUPS` / `MODEL_INPUTS` / `JETS_READ`，`pylib/ledger.py` `OWNERS`）。
+- 没有 `real_jets/` 时 `make_real_jets` 什么也不写、提示一行；插件在规划阶段拒绝这四种支援（`SupportAircraftReady`，同 §4），不退回旧外形。
+- 发版：`tools/build_release.py` `RELEASE_MODELS` 与冻结安装器 hiddenimports 加入 `real_jets` / `make_real_jets` / `real_jet_model`；
+  分享包 `run_export.py` `EXTERNAL_MODELS` 加 `real_jets`。`data/release-model-inputs.json` 的私有 overlay 换成新包
+  （原 44 个文件 + `real_jets` 76 个，sha256 `8d4d9978…c072`，本机 `D:\APP\edf6-share\.work\release-models\`）：**合并前须上传到测试站 R2**
+  `ci/release-models/<sha256>.zip`，否则 main 的 CI 拉模型失败。
+
+### 9.5 验证与待实测
+
+- 离线：`python tools/make_real_jets.py --out <scratch>`（生成 + `check`）、`python pylib/real_jet_model.py <scratch>`（四个档案 `check_archive`）、
+  `selftest` 的 `support_jets_wear_their_models`（协议 ≥ 48、模型与 `real_jet_model.MODELS` 一一对应）、`hand_copies_agree`、
+  `tests/test_hydrate_release_models.py`。
+- 需实机确认：四种机型的大小与飞行观感、尾焰是否正好在尾喷口、碰撞（整机框与 SHKT）与编队间距、导弹 / 机炮从 `body` 发出的观感、
+  歼-20 / 米格-31 机腹开着的轮舱是否显眼、座舱盖深色玻璃观感、玩家登机视角（无座舱内饰）。
