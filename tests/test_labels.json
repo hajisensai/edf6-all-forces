@@ -7996,6 +7996,13 @@
    ],
    "scripts": []
   },
+  "plume_logic": {
+   "labels": [
+    "plugin-core",
+    "plugin-native"
+   ],
+   "scripts": []
+  },
   "pn": {
    "labels": [
     "plugin-core",
